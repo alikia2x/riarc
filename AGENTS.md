@@ -7,7 +7,7 @@ This document defines repository standards, architecture boundaries, and workflo
 riarc is a native macOS browser implementing the Arc workflow on top of a custom Chromium SDK.
 
 The core principles:
-1. Native macOS client: Hot-path windowing, sidebar layout, and animations are built in AppKit and Swift.
+1. Native macOS client: AppKit owns windows, Chromium content hosting, and sidebar presentation. SwiftUI renders sidebar content and its state-driven interactions.
 2. Decoupled data model: Spaces, profiles, pinned tabs, and folders persist in SQLite. Chromium web contents are runtime attachments.
 3. Inversion of control: Chromium runs as a headless rendering host. The AppKit client owns top-level windows and user commands.
 4. Kernel upgrade resilience: Chromium version upgrades must only touch the SDK adapter; client code and test fixtures remain unchanged.
@@ -42,7 +42,7 @@ Agents and contributors must follow these VCS rules:
 
 Implementation split:
 - Chromium SDK and bridge: Objective-C++ (.mm) and C++20.
-- Native client: Swift and AppKit. Auxiliary panels may use SwiftUI, but window and content stage hierarchies remain AppKit.
+- Native client: Swift, AppKit, and SwiftUI. Window and content stage hierarchies remain AppKit. Sidebar content uses SwiftUI through a persistent AppKit hosting view; sidebar presentation and resize handling remain AppKit.
 - Automation and harness: Python 3.11+ and zsh/bash.
 
 Safety and lifetimes:

@@ -24,11 +24,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
         super.init()
         window.contentView = layout
         layout.layoutSubtreeIfNeeded()
-        window.placeTrafficLights(in: layout.sidebar.header)
+        window.placeTrafficLights(in: layout.sidebar)
         window.commandDelegate = self
         window.delegate = self
-        layout.sidebar.header.delegate = self
-        layout.sidebar.tabs.delegate = self
+        layout.sidebar.actionDelegate = self
         layout.commandBar.delegate = self
         _ = api.pointee.set_event_callback?(receiveEvent, Unmanaged.passUnretained(self).toOpaque())
         let status = "default".withCString { api.pointee.profile_open?($0, &profile) ?? RI_FAILED }
@@ -54,9 +53,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
         var p = layout.presentation
         p.hasActiveTab = (active != nil)
         layout.apply(p)
-        layout.sidebar.header.update(url: active.map { tabs[$0].url } ?? "", favicon: active.flatMap { tabs[$0].favicon })
-        layout.sidebar.tabs.update(items: tabs.map { SidebarTabItem(id: $0.handle, title: $0.title, favicon: $0.favicon) },
-                                   activeHandle: activeHandle)
+        layout.sidebar.update(items: tabs.map { SidebarTabItem(id: $0.handle, title: $0.title, favicon: $0.favicon) },
+                              activeHandle: activeHandle, url: active.map { tabs[$0].url } ?? "",
+                              favicon: active.flatMap { tabs[$0].favicon })
     }
     private func select(_ index: Int?) {
         if let index, !tabs.indices.contains(index) { return }

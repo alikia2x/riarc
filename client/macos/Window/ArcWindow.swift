@@ -26,9 +26,9 @@ final class ArcWindow: NSWindow {
 	override var canBecomeKey: Bool { true }
 	override var canBecomeMain: Bool { true }
 
-	func placeTrafficLights(in header: SidebarHeaderView) {
+	func placeTrafficLights(in sidebar: SidebarContainerView) {
 		let kinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
-		header.trafficLightHost.install(kinds.compactMap { standardWindowButton($0) })
+		sidebar.trafficLightHost.install(kinds.compactMap { standardWindowButton($0) })
 	}
 
 	override func performKeyEquivalent(with event: NSEvent) -> Bool {

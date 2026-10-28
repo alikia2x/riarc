@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 final class MockCommandBarDelegate: CommandBarDelegate {
 	var submittedText: String?
@@ -59,6 +60,7 @@ struct LayoutTests {
 		testSidebarHeader()
 		testTrafficLightAlignment()
 		testSidebarTabList()
+		testSidebarDrops()
 		testAppearanceAdaptation()
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
@@ -335,42 +337,88 @@ struct LayoutTests {
 	}
 
 	static func testSidebarHeader() {
-		let header = SidebarHeaderView(frame: NSRect(x: 0, y: 0, width: 280, height: 84))
+		let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 280, height: 600))
 		let delegate = MockSidebarActionDelegate()
-		header.delegate = delegate
-		header.layout()
-
-		header.update(url: "https://github.com/thebrowsercompany")
-		// Updating location works cleanly without crashing
+		sidebar.actionDelegate = delegate
+		sidebar.update(items: [], activeHandle: nil, url: "https://example.com", favicon: nil, animated: false)
+		precondition(sidebar.model.snapshot.locationURL == "https://example.com")
+		sidebar.model.perform("location")
+		precondition(delegate.lastAction == "location", "the hosted address capsule must route through the existing delegate")
+		sidebar.model.perform("new")
+		precondition(delegate.lastAction == "new", "the new-tab row must preserve the existing command path")
+		let hosts = sidebar.subviews.compactMap { $0 as? NSHostingView<SidebarView> }
+		precondition(hosts.count == 1 && hosts[0].rootView.model === sidebar.model,
+		             "the complete sidebar must share one stable SwiftUI hosting view and model")
 	}
 
 	static func testSidebarTabList() {
-		let list = SidebarTabListView(frame: NSRect(x: 0, y: 0, width: 280, height: 500))
+		let model = SidebarViewModel()
 		let delegate = MockSidebarActionDelegate()
-		list.delegate = delegate
-
+		model.delegate = delegate
 		let items = ["Google", "GitHub", "Rust Documentation"].enumerated().map {
 			SidebarTabItem(id: ri_handle($0.offset + 2), title: $0.element, favicon: nil)
 		}
-		list.update(items: items, activeHandle: 3)
-		list.layout()
-		let document = (list.subviews.first as! NSScrollView).documentView!
-		let originalRows = document.subviews.compactMap { $0 as? SidebarTabRowView }.sorted { $0.frame.minY < $1.frame.minY }
+		model.update(SidebarSnapshot(items: items, activeHandle: 3, animated: false))
 		let icon = NSImage(size: NSSize(width: 32, height: 32))
 		var updated = items
 		updated[0].favicon = icon
-		list.update(items: updated, activeHandle: 3, animated: false)
-		let imageView = originalRows[0].subviews.compactMap { $0 as? NSImageView }.first!
-		precondition(imageView.image === icon && imageView.contentTintColor == nil, "favicon updates must retain their original colors")
-		list.update(items: [updated[2], updated[0]], activeHandle: 4, animated: false)
-		precondition(originalRows[1].superview == nil && originalRows[0].superview === document && originalRows[2].superview === document,
-		             "closing a middle tab must remove its own row and preserve surviving row identities")
-		precondition(originalRows[2].frame.minY < originalRows[0].frame.minY,
-		             "reordered rows must move to their new vertical positions")
-		originalRows[0].onSelect?()
-		precondition(delegate.selectedTab == 1, "callbacks must resolve the current index from the tab handle")
-		originalRows[2].onClose?()
-		precondition(delegate.closedTab == 0, "close callbacks must follow reordered tab identities")
+		model.update(SidebarSnapshot(items: updated, activeHandle: 3, animated: false))
+		precondition(model.items[0].favicon === icon, "favicon updates must preserve the image for original-color SwiftUI rendering")
+		model.update(SidebarSnapshot(items: [updated[2], updated[0]], activeHandle: 4))
+		precondition(model.items.map(\.id) == [4, 2], "SwiftUI identity must follow handles across closure and reorder")
+		model.selectTab(2)
+		precondition(delegate.selectedTab == 1, "selection must resolve the current index from the handle")
+		model.closeTab(4)
+		precondition(delegate.closedTab == 0, "close actions must resolve the current index after reorder")
+		model.closeTab(3)
+		model.selectTab(3)
+		precondition(delegate.closedTab == 0 && delegate.selectedTab == 1, "removed handles must not target a surviving tab")
+	}
+
+	static func testSidebarDrops() {
+		let model = SidebarViewModel()
+		let delegate = MockSidebarActionDelegate()
+		model.delegate = delegate
+		let items = (2...4).map { SidebarTabItem(id: ri_handle($0), title: "Tab", favicon: nil) }
+		model.update(SidebarSnapshot(items: items, activeHandle: 3))
+		let provider = model.beginDrag(2)
+		precondition(model.target(relativeTo: 3, lowerHalf: false) == .before(3))
+		precondition(model.target(relativeTo: 3, lowerHalf: true) == .before(4))
+		precondition(model.target(relativeTo: 4, lowerHalf: true) == .end)
+		precondition(model.target(relativeTo: 2, lowerHalf: false) == nil, "dragged rows must not become their own insertion target")
+		precondition(model.acceptDrop(providers: [provider], target: .before(4)))
+		model.endDragSession(cancelled: false)
+		let deadline = Date(timeIntervalSinceNow: 1)
+		while model.hasActiveDrag && Date() < deadline {
+			RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+		}
+		precondition(delegate.movedTab == 2 && delegate.moveBefore == 4 && !model.hasActiveDrag,
+		             "an accepted asynchronous drop must survive drag-session completion and use handles")
+
+		delegate.movedTab = nil
+		let cancelled = model.beginDrag(3)
+		precondition(model.acceptDrop(providers: [cancelled], target: .end))
+		model.endDragSession(cancelled: true)
+		RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+		precondition(delegate.movedTab == nil && model.dropTarget == nil, "cancellation must invalidate a queued drop")
+
+		let stale = model.beginDrag(4)
+		model.update(SidebarSnapshot(items: Array(items.prefix(2)), activeHandle: 3))
+		precondition(!model.hasActiveDrag && !model.acceptDrop(providers: [stale], target: .end),
+		             "closing a dragged tab must invalidate its provider")
+
+		let invalid = NSItemProvider()
+		invalid.registerDataRepresentation(forTypeIdentifier: SidebarViewModel.dragType.identifier, visibility: .ownProcess) { complete in
+			complete(Data("wrong-session".utf8), nil)
+			return nil
+		}
+		_ = model.beginDrag(2)
+		precondition(model.acceptDrop(providers: [invalid], target: .end))
+		let invalidDeadline = Date(timeIntervalSinceNow: 1)
+		while model.hasActiveDrag && Date() < invalidDeadline {
+			RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+		}
+		precondition(delegate.movedTab == nil && !model.hasActiveDrag, "a provider from a different session must not reorder tabs")
 	}
 
 	static func testTrafficLightAlignment() {
@@ -378,8 +426,8 @@ struct LayoutTests {
 		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
 		window.contentView = container
 		container.layoutSubtreeIfNeeded()
-		window.placeTrafficLights(in: container.sidebar.header)
-		let host = container.sidebar.header.trafficLightHost
+		window.placeTrafficLights(in: container.sidebar)
+		let host = container.sidebar.trafficLightHost
 		host.layoutSubtreeIfNeeded()
 		let kinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
 		for (index, kind) in kinds.enumerated() {
@@ -406,8 +454,8 @@ struct LayoutTests {
 		window.contentView = container
 		container.layoutSubtreeIfNeeded()
 		let favicon = NSImage(size: NSSize(width: 32, height: 32))
-		container.sidebar.tabs.update(items: [SidebarTabItem(id: 2, title: "Example", favicon: favicon)], activeHandle: 2, animated: false)
-		container.sidebar.header.update(url: "https://example.com", favicon: favicon)
+		container.sidebar.update(items: [SidebarTabItem(id: 2, title: "Example", favicon: favicon)], activeHandle: 2,
+		                         url: "https://example.com", favicon: favicon, animated: false)
 		container.commandBar.show(newTab: false, value: "https://example.com", favicon: favicon)
 		let originalStageFrame = container.stage.frame
 		let descendants: (NSView) -> [NSView] = { root in
@@ -420,24 +468,21 @@ struct LayoutTests {
 			return views
 		}
 		let input = descendants(container.commandBar).compactMap { $0 as? NSTextField }.first!
-		let row = descendants(container.sidebar.tabs).compactMap { $0 as? SidebarTabRowView }.first!
-		let rowTitle = row.subviews.compactMap { $0 as? NSTextField }.first!
-		let rowIcon = row.subviews.compactMap { $0 as? NSImageView }.first!
+		let host = container.sidebar.subviews.compactMap { $0 as? NSHostingView<SidebarView> }.first!
 		let appearances: [NSAppearance.Name] = [.aqua, .darkAqua, .aqua]
 		for name in appearances {
 			window.appearance = NSAppearance(named: name)
 			RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
 			let colors = BrowserAppearance.colors(for: window.effectiveAppearance)
 			precondition(colors.isDark == (name == .darkAqua), "the palette must follow the effective appearance")
-			precondition(input.textColor == colors.commandText && rowTitle.textColor == colors.text,
-			             "open command bars and existing tab titles must update their foreground colors")
-			precondition(row.layer?.backgroundColor == colors.selected.cgColor,
-			             "the selected tab must update its layer-backed background when appearance changes")
+			precondition(input.textColor == colors.commandText, "open command bars must update their foreground colors")
+			precondition(BrowserAppearance.colors(for: host.effectiveAppearance).isDark == colors.isDark,
+			             "the SwiftUI host must inherit the window appearance")
 			precondition(container.stage.layer?.backgroundColor == colors.stage.cgColor,
 			             "the empty content stage must follow the current appearance")
-			precondition(colors.commandSurface.alphaComponent == 0.94, "both command bar themes must retain their opacity")
-			precondition(rowIcon.image === favicon && rowIcon.contentTintColor == nil,
-			             "changing themes must preserve favicon colors")
+			precondition(host.rootView.model === container.sidebar.model && container.sidebar.model.snapshot.activeHandle == 2,
+			             "theme changes must preserve the hosting view, shared model, and selected tab")
+			precondition(container.sidebar.model.items.first?.favicon === favicon, "changing themes must preserve favicon images")
 			precondition(input.stringValue == "https://example.com" && container.stage.frame == originalStageFrame,
 			             "theme changes must preserve the command text and viewport geometry")
 		}

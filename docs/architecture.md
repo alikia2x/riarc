@@ -38,6 +38,14 @@ Startup integration hooks into Chromium using ChromeBrowserMainExtraParts:
 - Calling `tab_attach(handle, parent_nsview)` reparents the view into the client display stage.
 - The adapter guarantees that `WasShown()` on the renderer host is synchronized with the outer Cocoa view's visibility state.
 
+### Native Sidebar
+
+- `SidebarContainerView` owns one persistent `NSHostingView<SidebarView>`. SwiftUI renders the toolbar, location capsule, new-tab action, and tab list. Native traffic-light buttons remain in `TrafficLightHostView` above the hosting view.
+- `SidebarViewModel` publishes a single snapshot containing tab handles, titles, favicons, active selection, and location state. SwiftUI view identity follows tab handles; array positions are resolved only when routing an action to `BrowserSessionCoordinator`.
+- SwiftUI owns tab insertion/removal transitions, list reordering, and hover backgrounds. The AppKit container owns edge tracking, floating/docked presentation, and the resize handle. Appearance propagates from the window into the SwiftUI environment.
+- Drag providers carry a process-local session token. The model checks the token and current handles before accepting an asynchronous drop. Closing a dragged tab or cancelling a session invalidates pending callbacks.
+- SwiftUI view creation and updates do not create, attach, detach, or destroy Chromium contents. The coordinator owns those operations; changing the sidebar snapshot preserves the window and content stage hierarchies.
+
 ### Profiles and Storage Isolation
 
 - Profiles are managed via Chromium's ProfileManager.

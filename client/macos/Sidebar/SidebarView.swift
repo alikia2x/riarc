@@ -1,0 +1,93 @@
+import AppKit
+import SwiftUI
+
+struct SidebarView: View {
+	@ObservedObject var model: SidebarViewModel
+
+	var body: some View {
+		VStack(spacing: 0) {
+			SidebarHeaderView(model: model)
+			SidebarTabListView(model: model)
+				.padding(.top, 8)
+		}
+		.padding(.bottom, 8)
+		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+		.background(Color.clear)
+		.onHover { inside in
+			if !inside { model.dropTarget = nil }
+		}
+	}
+}
+
+struct SidebarDragLifecycle: ViewModifier {
+	let model: SidebarViewModel
+
+	@ViewBuilder func body(content: Content) -> some View {
+		if #available(macOS 26.0, *) {
+			content.onDragSessionUpdated { session in
+				switch session.phase {
+				case .ended(let operation):
+					switch operation {
+					case .move: model.endDragSession(cancelled: false)
+					default: model.endDragSession(cancelled: true)
+					}
+				default:
+					break
+				}
+			}
+		} else {
+			content
+		}
+	}
+}
+
+struct SidebarIconButton: View {
+	let symbol: String
+	let label: String
+	let foreground: NSColor
+	let hoverFill: NSColor
+	var symbolSize: CGFloat = 19.2
+	let action: () -> Void
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+	@State private var hovered = false
+
+	var body: some View {
+		Button(action: action) {
+			Image(systemName: symbol)
+				.font(.system(size: symbolSize, weight: .regular))
+				.foregroundColor(Color(nsColor: foreground))
+				.frame(width: 24, height: 24)
+				.contentShape(RoundedRectangle(cornerRadius: 6))
+		}
+		.buttonStyle(PlainButtonStyle())
+		.background(RoundedRectangle(cornerRadius: 6).fill(hovered ? Color(nsColor: hoverFill) : .clear))
+		.onHover { hovered = $0 }
+		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
+		.help(label)
+		.accessibilityLabel(Text(label))
+	}
+}
+
+struct SidebarFavicon: View {
+	let image: NSImage?
+	let fallback: String
+	let tint: NSColor
+
+	var body: some View {
+		Group {
+			if let image {
+				Image(nsImage: image)
+					.renderingMode(.original)
+					.resizable()
+					.interpolation(.high)
+					.scaledToFit()
+			} else {
+				Image(systemName: fallback)
+					.font(.system(size: 14))
+					.foregroundColor(Color(nsColor: tint))
+			}
+		}
+		.frame(width: 14, height: 14)
+		.accessibilityHidden(true)
+	}
+}

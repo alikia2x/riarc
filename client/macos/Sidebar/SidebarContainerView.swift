@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 protocol SidebarLayoutDelegate: AnyObject {
 	func sidebarResize(to width: CGFloat)
@@ -8,8 +9,12 @@ protocol SidebarLayoutDelegate: AnyObject {
 
 final class SidebarContainerView: NSView {
 	weak var layoutDelegate: SidebarLayoutDelegate?
-	let header = SidebarHeaderView()
-	let tabs = SidebarTabListView()
+	weak var actionDelegate: SidebarActionDelegate? {
+		didSet { model.delegate = actionDelegate }
+	}
+	let model: SidebarViewModel
+	let trafficLightHost = TrafficLightHostView()
+	private let content: NSHostingView<SidebarView>
 
 	private let surface = NSVisualEffectView()
 	private let shade = NSView()
@@ -22,6 +27,9 @@ final class SidebarContainerView: NSView {
 	private var presented = true
 
 	override init(frame: NSRect) {
+		let model = SidebarViewModel()
+		self.model = model
+		content = NSHostingView(rootView: SidebarView(model: model))
 		super.init(frame: frame)
 		wantsLayer = true
 		layer?.masksToBounds = false
@@ -38,8 +46,9 @@ final class SidebarContainerView: NSView {
 		shade.layer?.cornerRadius = 12
 		addSubview(shade)
 
-		addSubview(header)
-		addSubview(tabs)
+		if #available(macOS 13.0, *) { content.sizingOptions = [] }
+		addSubview(content)
+		addSubview(trafficLightHost)
 		addSubview(resizeHandle)
 
 		resizeHandle.onBegin = { [weak self] in
@@ -55,6 +64,11 @@ final class SidebarContainerView: NSView {
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	func update(items: [SidebarTabItem], activeHandle: ri_handle?, url: String, favicon: NSImage?, animated: Bool = true) {
+		model.update(SidebarSnapshot(items: items, activeHandle: activeHandle, locationURL: url,
+		                             locationFavicon: favicon, animated: animated))
+	}
 
 	override func viewDidChangeEffectiveAppearance() {
 		super.viewDidChangeEffectiveAppearance()
@@ -89,8 +103,8 @@ final class SidebarContainerView: NSView {
 		super.layout()
 		surface.frame = bounds
 		shade.frame = bounds
-		header.frame = NSRect(x: 0, y: bounds.height - 84, width: bounds.width, height: 84)
-		tabs.frame = NSRect(x: 0, y: 8, width: bounds.width, height: max(0, bounds.height - 100))
+		content.frame = bounds
+		trafficLightHost.frame = NSRect(x: 14, y: bounds.height - 34, width: 60, height: 24)
 		resizeHandle.frame = NSRect(x: bounds.width - 4, y: 0, width: 8, height: bounds.height)
 	}
 
