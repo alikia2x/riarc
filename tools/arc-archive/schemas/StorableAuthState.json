@@ -1,0 +1,14 @@
+{
+  "version" : 1,
+  "session" : {
+    "finishedOnboarding" : true,
+    "wasExistingUser" : true,
+    "user" : {
+      "id" : "sXtH2DRjGIX2hLRfngltryjLoLH3",
+      "avatarUrl" : "https:\/\/www.gravatar.com\/avatar\/00000000000000000000000000000000?d=mp&f=y",
+      "name" : "alikia",
+      "createdAt" : 755252008.15026,
+      "email" : "ziwen243@outlook.com"
+    }
+  }
+}

@@ -1,0 +1,12 @@
+target_cpu = "arm64"
+is_official_build = false
+is_debug = false
+is_component_build = false
+dcheck_always_on = false
+enable_expensive_dchecks = false
+symbol_level = 1
+enable_dsyms = false
+chrome_pgo_phase = 0
+use_thin_lto = false
+use_lld = true
+enable_precompiled_headers = false

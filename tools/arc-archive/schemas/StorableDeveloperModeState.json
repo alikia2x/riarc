@@ -1,0 +1,12 @@
+{
+  "state" : {
+    "disabledDefaultHosts" : [
+      "localhost",
+      "127.0.0.1"
+    ],
+    "enabledHosts" : [
+
+    ]
+  },
+  "version" : 1
+}

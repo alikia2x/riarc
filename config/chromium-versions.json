@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "repository": "https://chromium.googlesource.com/chromium/src.git",
+  "architecture": "arm64",
+  "versions": {
+    "155.0.8059.79": {
+      "milestone": 155,
+      "tag": "155.0.8059.79",
+      "commit": "a49e2e3d4addfd84e765b52afe230bedb81096db",
+      "sourceArchive": "https://commondatastorage.googleapis.com/chromium-browser-official/chromium-155.0.8059.79-lite.tar.xz",
+      "sourceArchiveSha256": "fcb5be44f1f5916ac23309c706146819c792c0d0e9c1a8220b7fbc046d79f15e",
+      "role": "same-milestone-upgrade-base"
+    },
+    "155.0.8059.84": {
+      "milestone": 155,
+      "tag": "155.0.8059.84",
+      "commit": "5869fe313571d75152b77813cf0a4ee26a4e6df0",
+      "sourceArchive": "https://commondatastorage.googleapis.com/chromium-browser-official/chromium-155.0.8059.84-lite.tar.xz",
+      "sourceArchiveSha256": "2063834f528029ad02a6a3de6d229c3e8b19bc43864be397944cbda18d7ee680",
+      "role": "security-patch-validation"
+    },
+    "156.0.8078.48": {
+      "milestone": 156,
+      "tag": "156.0.8078.48",
+      "commit": "d0c02bfad08ec92a6ffcf989e53cd995e6381a4c",
+      "role": "adjacent-milestone-validation"
+    }
+  },
+  "default": "155.0.8059.84"
+}

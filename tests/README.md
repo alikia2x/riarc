@@ -1,0 +1,53 @@
+# Chromium SDK Contract Test Harness
+
+This directory contains the test harness that validates the SDK's C ABI contract, lifecycle invariants, profile isolation, and cross-version upgrade immutability.
+
+---
+
+## Architecture
+
+* `run_sdk_contract.py`: The test runner. Launches Chromium with the native client dylib, serves deterministic web fixtures on an ephemeral local HTTP port, and validates the generated JSON event report.
+* `contract_fixture.py`: Local HTTP fixture server delivering test pages for navigation, title updates, cookies, `localStorage`, script execution, and popups.
+* `source_boundary.py`: Scans native client sources to verify that no direct Chromium internal headers are included.
+* `test_contract_validator.py`: Unit test suite ensuring the validator correctly rejects non-conforming or corrupted event reports.
+
+---
+
+## Verification Criteria
+
+Each test run verifies:
+1. **Engine Version Manifest**: The engine reports valid `engine_version` and `engine_revision` identifiers.
+2. **Native View Attachment**: The attached view is an active, unhidden `NSView` (`is_nsview: true`, positive frame, `is_hidden: false`).
+3. **Profile Isolation**: Two distinct profiles are initialized. Cookies and storage written in one profile are completely inaccessible from the other, verified across engine restarts.
+4. **Navigation & Scripting**: Start, next, back, and forward navigations complete with status code 0. JavaScript evaluation returns expected JSON document properties.
+5. **Opener-Preserving Popups**: Child popup views adopt their original `WebContents` and report their parent opener handle.
+6. **Clean Teardown**: All tabs and profiles close cleanly. Post-closure callbacks are strictly dropped.
+7. **Source & Binary Immutability**: Cryptographic hashes of client headers, Objective-C facade, and test sources remain identical before and after engine upgrades.
+
+---
+
+## Running the Harness
+
+### Run Automated Upgrade Pipeline
+```bash
+# Builds both engines and performs dual-engine verification
+./scripts/verify-sdk-upgrade.sh --help
+```
+
+### Run Single-Engine Smoke Test
+```bash
+python3 tests/run_sdk_contract.py \
+  --engine /path/to/Chromium.app/Contents/MacOS/Chromium \
+  --riarc-client build/libRiarcSample.dylib \
+  --riarc-test-report build/smoke.json
+```
+
+### Run Cross-Version Acceptance (Dual-Engine Mode)
+```bash
+python3 tests/run_sdk_contract.py \
+  --engine /path/to/EngineA.app/Contents/MacOS/Chromium \
+  --engine /path/to/EngineB.app/Contents/MacOS/Chromium \
+  --baseline build/baseline-smoke.json \
+  --riarc-client build/frozen/libRiarcSample.dylib \
+  --riarc-test-report build/upgrade-report.json
+```

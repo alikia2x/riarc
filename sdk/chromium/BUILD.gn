@@ -1,0 +1,5 @@
+# Integration alias. The adapter sources are compiled in //chrome/browser:core
+# to avoid a browser -> SDK -> browser dependency cycle. See sdk/README.md.
+group("riarc") {
+  deps = [ "//chrome" ]
+}

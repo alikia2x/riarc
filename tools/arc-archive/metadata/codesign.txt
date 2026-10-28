@@ -1,0 +1,23 @@
+Executable=/Applications/Arc.app/Contents/MacOS/Arc
+Identifier=company.thebrowser.Browser
+Format=app bundle with Mach-O universal (x86_64 arm64)
+CodeDirectory v=20500 size=155878 flags=0x10000(runtime) hashes=4860+7 location=embedded
+Hash type=sha256 size=32
+CandidateCDHash sha256=4178821d0d9d02355cecc6f561476bc63b0c3f91
+CandidateCDHashFull sha256=4178821d0d9d02355cecc6f561476bc63b0c3f91f2d2c81aa3c2532a6274d0f6
+Hash choices=sha256
+CMSDigest=4178821d0d9d02355cecc6f561476bc63b0c3f91f2d2c81aa3c2532a6274d0f6
+CMSDigestType=2
+CDHash=4178821d0d9d02355cecc6f561476bc63b0c3f91
+Signature size=9023
+Authority=Developer ID Application: The Browser Company of New York Inc. (S6N382Y83G)
+Authority=Developer ID Certification Authority
+Authority=Apple Root CA
+Timestamp=Oct 22, 2026 at 05:05:31
+Info.plist entries=56
+TeamIdentifier=S6N382Y83G
+Runtime Version=26.4.0
+Sealed Resources version=2 rules=13 files=728
+Internal requirements count=1 size=220
+Total signatures=1
+Chosen signature=1

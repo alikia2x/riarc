@@ -1,0 +1,867 @@
+          cmd LC_LOAD_DYLIB
+      cmdsize 48
+         name /usr/lib/libc++.1.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 2100.43.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/AppKit.framework/Versions/C/AppKit (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 2685.50.120
+compatibility version 45.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 48
+         name /usr/lib/libz.1.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.2.12
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 112
+         name /System/Library/Frameworks/SystemConfiguration.framework/Versions/A/SystemConfiguration (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1405.100.8
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 56
+         name /usr/lib/libxml2.2.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 10.9.0
+compatibility version 10.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/Security.framework/Versions/A/Security (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 61901.101.4
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/AVKit.framework/Versions/A/AVKit (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/CloudKit.framework/Versions/A/CloudKit (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 2350.34.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name @executable_path/../Frameworks/ArcCore.framework/Versions/A/ArcCore (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 8078.0.48
+compatibility version 8078.0.48
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 72
+         name @rpath/Lottie.framework/Versions/A/Lottie (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 72
+         name @rpath/Sparkle.framework/Versions/B/Sparkle (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 2.9.4
+compatibility version 1.6.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/Foundation.framework/Versions/C/Foundation (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 4424.1.255
+compatibility version 300.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 56
+         name /usr/lib/libobjc.A.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 228.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 56
+         name /usr/lib/libSystem.B.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1356.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/AVFAudio.framework/Versions/A/AVFAudio (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 104
+         name /System/Library/Frameworks/AVFoundation.framework/Versions/A/AVFoundation (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 2.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/Accelerate.framework/Versions/A/Accelerate (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 4.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/CFNetwork.framework/Versions/A/CFNetwork (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 3860.255.112
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/Carbon.framework/Versions/A/Carbon (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 170.0.0
+compatibility version 2.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/Combine.framework/Versions/A/Combine (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 3023.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/CoreData.framework/Versions/A/CoreData (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1526.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 104
+         name /System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 4424.1.255
+compatibility version 150.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 104
+         name /System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1965.4.5
+compatibility version 64.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/CoreImage.framework/Versions/A/CoreImage (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 7.0.0
+compatibility version 1.0.1
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 104
+         name /System/Library/Frameworks/CoreLocation.framework/Versions/A/CoreLocation (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 3072.0.46
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/CoreMedia.framework/Versions/A/CoreMedia (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 3305.24.5
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 104
+         name /System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1226.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/CoreText.framework/Versions/A/CoreText (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 877.4.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/CoreVideo.framework/Versions/A/CoreVideo (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 734.4.0
+compatibility version 1.2.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/CryptoKit.framework/Versions/A/CryptoKit (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/GameplayKit.framework/Versions/A/GameplayKit (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 101.4.1
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/IOKit.framework/Versions/A/IOKit (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 275.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/ImageIO.framework/Versions/A/ImageIO (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/Metal.framework/Versions/A/Metal (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 372.16.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/MetalKit.framework/Versions/A/MetalKit (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 173.7.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 104
+         name /System/Library/Frameworks/NaturalLanguage.framework/Versions/A/NaturalLanguage (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 114.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/PDFKit.framework/Versions/A/PDFKit (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1451.4.2
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1195.9.0
+compatibility version 1.2.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 120
+         name /System/Library/Frameworks/QuickLookThumbnailing.framework/Versions/A/QuickLookThumbnailing (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 0.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/QuickLookUI.framework/Versions/A/QuickLookUI (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 0.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 112
+         name /System/Library/Frameworks/ScreenCaptureKit.framework/Versions/A/ScreenCaptureKit (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 104
+         name /System/Library/Frameworks/ScriptingBridge.framework/Versions/A/ScriptingBridge (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/SwiftUI.framework/Versions/A/SwiftUI (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 7.4.27
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 112
+         name /System/Library/Frameworks/UserNotifications.framework/Versions/A/UserNotifications (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/WebKit.framework/Versions/A/WebKit (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 624.1.16
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 56
+         name /usr/lib/libcompression.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 64
+         name /usr/lib/swift/libswiftCore.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 0.0.0
+compatibility version 0.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 72
+         name /usr/lib/swift/libswiftCoreFoundation.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 120.100.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 64
+         name /usr/lib/swift/libswiftCoreMedia.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 3305.24.5
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 64
+         name /usr/lib/swift/libswiftDarwin.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 377.100.15
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 64
+         name /usr/lib/swift/libswiftDispatch.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1542.100.32
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 72
+         name /usr/lib/swift/libswiftNaturalLanguage.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 4.3.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 64
+         name /usr/lib/swift/libswiftObjectiveC.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 951.7.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 64
+         name /usr/lib/swift/libswiftQuartzCore.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 5.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 72
+         name /usr/lib/swift/libswiftRegexBuilder.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 0.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 80
+         name /usr/lib/swift/libswiftUniformTypeIdentifiers.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 877.4.9
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 72
+         name /usr/lib/swift/libswift_Concurrency.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 0.0.0
+compatibility version 0.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 72
+         name /usr/lib/swift/libswift_StringProcessing.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 0.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 56
+         name /usr/lib/swift/libswiftos.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1082.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 64
+         name /usr/lib/swift/libswiftAppKit.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 72
+         name /usr/lib/swift/libswiftCoreGraphics.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 64
+         name /usr/lib/swift/libswiftNetwork.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 5812.101.2
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 48
+         name /usr/lib/libc++.1.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 2100.43.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/AppKit.framework/Versions/C/AppKit (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 2685.50.120
+compatibility version 45.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 48
+         name /usr/lib/libz.1.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.2.12
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 112
+         name /System/Library/Frameworks/SystemConfiguration.framework/Versions/A/SystemConfiguration (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1405.100.8
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 56
+         name /usr/lib/libxml2.2.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 10.9.0
+compatibility version 10.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/Security.framework/Versions/A/Security (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 61901.101.4
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/AVKit.framework/Versions/A/AVKit (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/CloudKit.framework/Versions/A/CloudKit (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 2350.34.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name @executable_path/../Frameworks/ArcCore.framework/Versions/A/ArcCore (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 8078.0.48
+compatibility version 8078.0.48
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 72
+         name @rpath/Lottie.framework/Versions/A/Lottie (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 72
+         name @rpath/Sparkle.framework/Versions/B/Sparkle (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 2.9.4
+compatibility version 1.6.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/Foundation.framework/Versions/C/Foundation (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 4424.1.255
+compatibility version 300.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 56
+         name /usr/lib/libobjc.A.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 228.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 56
+         name /usr/lib/libSystem.B.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1356.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/AVFAudio.framework/Versions/A/AVFAudio (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 104
+         name /System/Library/Frameworks/AVFoundation.framework/Versions/A/AVFoundation (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 2.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/Accelerate.framework/Versions/A/Accelerate (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 4.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/CFNetwork.framework/Versions/A/CFNetwork (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 3860.255.112
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/Carbon.framework/Versions/A/Carbon (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 170.0.0
+compatibility version 2.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/Combine.framework/Versions/A/Combine (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 3023.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/CoreData.framework/Versions/A/CoreData (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1526.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 104
+         name /System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 4424.1.255
+compatibility version 150.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 104
+         name /System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1965.4.5
+compatibility version 64.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/CoreImage.framework/Versions/A/CoreImage (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 7.0.0
+compatibility version 1.0.1
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 104
+         name /System/Library/Frameworks/CoreLocation.framework/Versions/A/CoreLocation (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 3072.0.46
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/CoreMedia.framework/Versions/A/CoreMedia (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 3305.24.5
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 104
+         name /System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1226.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/CoreText.framework/Versions/A/CoreText (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 877.4.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/CoreVideo.framework/Versions/A/CoreVideo (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 734.4.0
+compatibility version 1.2.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/CryptoKit.framework/Versions/A/CryptoKit (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/GameplayKit.framework/Versions/A/GameplayKit (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 101.4.1
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/IOKit.framework/Versions/A/IOKit (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 275.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/ImageIO.framework/Versions/A/ImageIO (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/Metal.framework/Versions/A/Metal (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 372.16.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/MetalKit.framework/Versions/A/MetalKit (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 173.7.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 104
+         name /System/Library/Frameworks/NaturalLanguage.framework/Versions/A/NaturalLanguage (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 114.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/PDFKit.framework/Versions/A/PDFKit (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1451.4.2
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1195.9.0
+compatibility version 1.2.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 120
+         name /System/Library/Frameworks/QuickLookThumbnailing.framework/Versions/A/QuickLookThumbnailing (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 0.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/QuickLookUI.framework/Versions/A/QuickLookUI (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 0.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 112
+         name /System/Library/Frameworks/ScreenCaptureKit.framework/Versions/A/ScreenCaptureKit (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 104
+         name /System/Library/Frameworks/ScriptingBridge.framework/Versions/A/ScriptingBridge (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/SwiftUI.framework/Versions/A/SwiftUI (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 7.4.27
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 112
+         name /System/Library/Frameworks/UserNotifications.framework/Versions/A/UserNotifications (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/WebKit.framework/Versions/A/WebKit (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 624.1.16
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 56
+         name /usr/lib/libcompression.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 64
+         name /usr/lib/swift/libswiftCore.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 0.0.0
+compatibility version 0.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 72
+         name /usr/lib/swift/libswiftCoreFoundation.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 120.100.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 64
+         name /usr/lib/swift/libswiftCoreMedia.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 3305.24.5
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 64
+         name /usr/lib/swift/libswiftDarwin.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 377.100.15
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 64
+         name /usr/lib/swift/libswiftDispatch.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1542.100.32
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 72
+         name /usr/lib/swift/libswiftNaturalLanguage.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 4.3.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 64
+         name /usr/lib/swift/libswiftObjectiveC.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 951.7.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 64
+         name /usr/lib/swift/libswiftQuartzCore.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 5.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 72
+         name /usr/lib/swift/libswiftRegexBuilder.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 0.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 80
+         name /usr/lib/swift/libswiftUniformTypeIdentifiers.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 877.4.9
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 72
+         name /usr/lib/swift/libswift_Concurrency.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 0.0.0
+compatibility version 0.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 72
+         name /usr/lib/swift/libswift_StringProcessing.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 0.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 56
+         name /usr/lib/swift/libswiftos.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1082.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 64
+         name /usr/lib/swift/libswiftAppKit.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 72
+         name /usr/lib/swift/libswiftCoreGraphics.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 1.0.0
+compatibility version 1.0.0
+--
+          cmd LC_LOAD_DYLIB
+      cmdsize 64
+         name /usr/lib/swift/libswiftNetwork.dylib (offset 24)
+   time stamp 2 Thu Jan  1 08:00:02 1970
+      current version 5812.101.2
+compatibility version 1.0.0

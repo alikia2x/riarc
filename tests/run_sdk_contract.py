@@ -1,0 +1,620 @@
+#!/usr/bin/env python3
+"""Run and verify the real native sample against the localhost SDK contract fixture.
+
+The sample's ``--riarc-test-*`` mode must exercise a real SDK-created Chromium
+view. This runner only supplies deterministic pages and validates the sample's
+machine-readable report; it does not emulate a browser or count a fake backend.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+try:  # Support both direct script execution and importing as tests.run_sdk_contract.
+    from .contract_fixture import ContractFixture
+    from .source_boundary import chromium_include_violations, source_digest
+except ImportError:
+    from contract_fixture import ContractFixture
+    from source_boundary import chromium_include_violations, source_digest
+
+
+TIMEOUT_SECONDS = 120
+REPO_ROOT = Path(__file__).resolve().parents[1]
+GRACEFUL_EXIT_TIMEOUT_SECONDS = 20
+PROCESS_GROUP_EXIT_TIMEOUT_SECONDS = 3
+REQUIRED_TITLES = {"Riarc Contract Start", "Riarc Contract Next", "Riarc Fixture Popup"}
+
+
+class ContractFailure(RuntimeError):
+    pass
+
+
+def verify_baseline(baseline: dict[str, Any], source_hashes: dict[str, str],
+                    client_hash: str) -> dict[str, Any]:
+    """Bind upgrade acceptance to a successful run recorded before the upgrade."""
+    if (baseline.get("contract") != "riarc.chromium-sdk.v1"
+            or baseline.get("status") != "smoke-pass"
+            or baseline.get("mode") != "smoke"):
+        raise ContractFailure("baseline must be a successful first-engine smoke report")
+    builds = baseline.get("builds")
+    if not isinstance(builds, list) or len(builds) != 1 or not isinstance(builds[0], dict):
+        raise ContractFailure("baseline must identify exactly one original Chromium build")
+    if str(builds[0].get("api_version")) != "1":
+        raise ContractFailure("baseline does not use SDK API version 1")
+    if baseline.get("client_dylib_sha256") != client_hash:
+        raise ContractFailure("native client bytes changed since the first-engine baseline")
+    if baseline.get("upper_source_sha256") != source_hashes:
+        raise ContractFailure("frozen source roots or their contents changed since the first-engine baseline")
+    return builds[0]
+
+
+def _events(report: dict[str, Any]) -> list[dict[str, Any]]:
+    events = report.get("events")
+    if not isinstance(events, list) or not all(isinstance(item, dict) for item in events):
+        raise ContractFailure("report must contain an events array of objects")
+    return events
+
+
+def _event_kind(event: dict[str, Any]) -> str:
+    value = event.get("type", event.get("name", event.get("event", "")))
+    return str(value).lower().replace("-", "_")
+
+
+def _field(event: dict[str, Any], name: str) -> Any:
+    if name in event:
+        return event[name]
+    payload = event.get("payload")
+    return payload.get(name) if isinstance(payload, dict) else None
+
+
+def _script_value(event: dict[str, Any]) -> Any:
+    value = _field(event, "json")
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except json.JSONDecodeError as exc:
+            raise ContractFailure("JavaScript callback returned invalid JSON") from exc
+    return value
+
+
+def _profile_value(event: dict[str, Any], expected: str | None) -> bool:
+    value = _script_value(event)
+    if not isinstance(value, dict) or value.get("storage") != expected:
+        return False
+    cookies = str(value.get("cookie", "")).split(";")
+    profile_cookies = [cookie.strip() for cookie in cookies
+                       if cookie.strip().startswith("riarc_sdk_profile=")]
+    return profile_cookies == ([] if expected is None else [f"riarc_sdk_profile={expected}"])
+
+
+def _parse_label_values(parser: argparse.ArgumentParser, values: list[str], option: str) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for value in values:
+        label, separator, expected = value.partition("=")
+        if not separator or not label or not expected:
+            parser.error(f"invalid {option} {value!r}; expected LABEL=VALUE")
+        if label in parsed:
+            parser.error(f"{option} repeats label {label!r}")
+        parsed[label] = expected
+    return parsed
+
+
+def verify_report(report: dict[str, Any], label: str, expected_url: str,
+                  expected_version: str | None = None,
+                  expected_revision: str | None = None,
+                  storage_phase: str = "write") -> dict[str, Any]:
+    """Fail closed unless the report proves the required real-engine behaviors."""
+    if report.get("schema_version") != 1:
+        raise ContractFailure(f"unsupported/missing report schema version: {report.get('schema_version')!r}")
+    lifecycle = report.get("lifecycle")
+    if not isinstance(lifecycle, dict) or lifecycle.get("client_stop_complete") is not True:
+        raise ContractFailure("report omitted the successful native client stop marker")
+    sdk = report.get("sdk")
+    if not isinstance(sdk, dict):
+        raise ContractFailure("report must contain sdk metadata")
+    engine_kind = str(sdk.get("engine", "")).lower()
+    if engine_kind != "chromium":
+        raise ContractFailure(f"expected real Chromium engine, got {engine_kind or 'missing'}")
+    version = str(sdk.get("engine_version", "")).strip()
+    revision = str(sdk.get("engine_revision", "")).strip()
+    api_version = str(sdk.get("api_version", "")).strip()
+    if not version or not revision or not api_version:
+        raise ContractFailure("engine version, Chromium revision, and SDK API version are required")
+    if api_version != "1":
+        raise ContractFailure(f"expected SDK API version 1, got {api_version}")
+    if report.get("storage_phase") != storage_phase:
+        raise ContractFailure(f"expected storage phase {storage_phase}")
+    if expected_version and version != expected_version:
+        raise ContractFailure(f"{label} reports Chromium {version}, expected pinned version {expected_version}")
+    if expected_revision and revision != expected_revision:
+        raise ContractFailure(f"{label} reports Chromium revision {revision}, expected pin {expected_revision}")
+
+    events = _events(report)
+    kinds = [_event_kind(event) for event in events]
+    if "renderer_terminated" in kinds:
+        raise ContractFailure("renderer terminated during the contract run")
+    if "callback_after_close" in kinds:
+        raise ContractFailure("the SDK delivered a browser callback after its tab was closed")
+    # Inspect ordering ourselves rather than trusting the client's diagnostic.
+    closed_in_order: set[str] = set()
+    sdk_tab_events = {"navigation_started", "navigation_finished", "title_changed",
+                      "script_result", "renderer_terminated", "close_requested"}
+    for event, kind in zip(events, kinds):
+        tab = str(_field(event, "tab"))
+        if kind == "tab_closed" and str(_field(event, "code")) == "0":
+            closed_in_order.add(tab)
+        elif kind in sdk_tab_events and tab in closed_in_order:
+            raise ContractFailure(f"SDK event {kind} followed successful close of tab {tab}")
+    ready_profiles: set[str] = set()
+    for event, kind in zip(events, kinds):
+        if kind in {"profile_ready", "navigation_finished", "script_result", "popup_created"}:
+            code = _field(event, "code")
+            if code is None:
+                raise ContractFailure(f"{kind} omitted its status code")
+            try:
+                if int(code) != 0:
+                    raise ContractFailure(f"{kind} reported nonzero code {code}")
+            except (TypeError, ValueError) as exc:
+                raise ContractFailure(f"{kind} reported invalid status code {code!r}") from exc
+        if kind == "profile_ready":
+            profile = _field(event, "profile")
+            if profile is not None:
+                ready_profiles.add(str(profile))
+    if len(ready_profiles) < 2:
+        raise ContractFailure(f"expected two ready, distinct profiles; observed {sorted(ready_profiles)}")
+
+    closed_tab_events = [e for e, kind in zip(events, kinds) if kind == "tab_closed"]
+    closed_tab_ids = {str(_field(e, "tab")) for e in closed_tab_events
+                      if str(_field(e, "code")) == "0"}
+    if len(closed_tab_ids) != len(closed_tab_events):
+        raise ContractFailure("one or more tab close operations failed or omitted a successful status")
+    observed_tab_ids = {str(_field(e, "tab")) for e, kind in zip(events, kinds)
+                        if kind in {"navigation_finished", "load_finished", "did_finish_navigation"}
+                        and _field(e, "tab") is not None}
+    if not observed_tab_ids.issubset(closed_tab_ids):
+        raise ContractFailure(f"observed tabs were not all closed: {sorted(observed_tab_ids - closed_tab_ids)}")
+
+    stale_handle_events = [e for e, kind in zip(events, kinds) if kind == "closed_handle_rejected"]
+    stale_handle_ids = {str(_field(e, "tab")) for e in stale_handle_events
+                        if str(_field(e, "code")) == "2"}
+    if len(stale_handle_ids) != len(stale_handle_events) or stale_handle_ids != closed_tab_ids:
+        raise ContractFailure("closed tab handles were not all rejected as invalid")
+
+    probes = [e for e, k in zip(events, kinds) if k == "close_probe_submitted"]
+    barriers = [e for e, k in zip(events, kinds) if k == "close_probe_barrier"]
+    if (len(probes) != 1 or str(_field(probes[0], "code")) != "0"
+            or len(barriers) != 1 or str(_field(barriers[0], "code")) != "0"):
+        raise ContractFailure("tab-close probe and survivor callback barrier must both succeed")
+    probe_tab = str(_field(probes[0], "tab"))
+    barrier_tab = str(_field(barriers[0], "tab"))
+    if (probe_tab not in closed_tab_ids or barrier_tab == probe_tab
+            or str(_field(barriers[0], "closed_tab")) != probe_tab):
+        raise ContractFailure("tab-close probe did not keep a distinct survivor tab")
+    probe_index = events.index(probes[0])
+    barrier_index = events.index(barriers[0])
+    if not any(k == "tab_closed" and str(_field(e, "tab")) == probe_tab
+               for e, k in zip(events[probe_index + 1:barrier_index],
+                               kinds[probe_index + 1:barrier_index])):
+        raise ContractFailure("survivor callback barrier did not follow the probed tab close")
+    if any(k == "profile_closed" or
+           (k == "tab_closed" and str(_field(e, "tab")) == barrier_tab)
+           for e, k in zip(events[:barrier_index], kinds[:barrier_index])):
+        raise ContractFailure("Profile or survivor teardown masked tab-close callback cancellation")
+
+    closed_profile_events = [e for e, kind in zip(events, kinds) if kind == "profile_closed"]
+    closed_profile_ids = {str(_field(e, "profile")) for e in closed_profile_events
+                          if str(_field(e, "code")) == "0"}
+    if len(closed_profile_ids) != len(closed_profile_events) or not ready_profiles.issubset(closed_profile_ids):
+        raise ContractFailure("one or more ready profiles failed to close cleanly")
+    attached = [event for event, kind in zip(events, kinds) if kind in {"native_attached", "view_attached"}]
+    if not attached:
+        raise ContractFailure("no native NSView attachment event was reported")
+    primary_tab = _field(attached[0], "tab")
+    if primary_tab is None:
+        raise ContractFailure("native attachment event omitted its tab handle")
+    primary_tab = str(primary_tab)
+    isolation_events = [e for e, kind in zip(events, kinds) if kind == "profile_isolation"]
+    if len(isolation_events) != 1 or _field(isolation_events[0], "passed") is not True:
+        raise ContractFailure("same-origin Profile storage isolation did not pass exactly once")
+    secondary_tab_value = _field(isolation_events[0], "secondary_tab")
+    if secondary_tab_value is None or str(_field(isolation_events[0], "primary_tab")) != primary_tab:
+        raise ContractFailure("Profile isolation event did not identify the attached primary and secondary tabs")
+    secondary_tab = str(secondary_tab_value)
+    if secondary_tab == primary_tab:
+        raise ContractFailure("Profile isolation used the same tab for both Profiles")
+    if storage_phase == "verify":
+        persistence = [e for e, k in zip(events, kinds) if k == "profile_persistence"]
+        if (len(persistence) != 1 or _field(persistence[0], "passed") is not True
+                or str(_field(persistence[0], "primary_tab")) != primary_tab
+                or str(_field(persistence[0], "secondary_tab")) != secondary_tab):
+            raise ContractFailure("two Profile stores did not survive a clean process restart")
+    all_script_events = [e for e, kind in zip(events, kinds)
+                         if kind in {"script_result", "javascript_result"}]
+    isolation_requests = {str(_field(e, "request_id")): str(_field(e, "tab"))
+                          for e in all_script_events
+                          if str(_field(e, "request_id")) in {"10", "11", "12", "13"}}
+    expected_request_tabs = {"10": primary_tab, "11": secondary_tab,
+                             "12": secondary_tab, "13": primary_tab}
+    if any(isolation_requests.get(request_id) != tab
+           for request_id, tab in expected_request_tabs.items()):
+        raise ContractFailure("Profile isolation JavaScript probes did not round-trip on the expected tabs")
+    script_by_request = {str(_field(e, "request_id")): e for e in all_script_events}
+    if (_script_value(script_by_request["10"]) is not True
+            or _script_value(script_by_request["12"]) is not True
+            or not _profile_value(script_by_request["11"], "work" if storage_phase == "verify" else None)
+            or not _profile_value(script_by_request["13"], "personal")):
+        raise ContractFailure("raw JavaScript values do not prove same-origin Profile isolation")
+    if not any(str(_field(e, "tab")) == secondary_tab
+               and str(_field(e, "url") or "").startswith(expected_url)
+               for e, kind in zip(events, kinds)
+               if kind in {"navigation_finished", "load_finished", "did_finish_navigation"}):
+        raise ContractFailure("secondary Profile did not load the same-origin fixture")
+    if storage_phase == "verify":
+        persistence_requests = {str(_field(e, "request_id")): str(_field(e, "tab"))
+                                for e in all_script_events
+                                if str(_field(e, "request_id")) in {"20", "21"}}
+        if persistence_requests != {"20": primary_tab, "21": secondary_tab}:
+            raise ContractFailure("persistent storage probes did not use the two expected tabs")
+        if (not _profile_value(script_by_request["20"], "personal")
+                or not _profile_value(script_by_request["21"], "work")):
+            raise ContractFailure("raw JavaScript values do not prove Profile persistence")
+        if max(events.index(script_by_request[request]) for request in ("20", "21")) >= min(
+                events.index(script_by_request[request]) for request in ("10", "12")):
+            raise ContractFailure("Profile persistence was checked after storage was overwritten")
+    reopens = [e for e, k in zip(events, kinds) if k == "app_reopen_requested"]
+    url_requests = [e for e, k in zip(events, kinds) if k == "open_url_requested"]
+    if not reopens or not any(str(_field(e, "url") or "") ==
+                             expected_url.removesuffix("/start") + "/host-request"
+                             for e in url_requests):
+        raise ContractFailure("native client did not receive Dock reopen and external URL requests")
+    for event in reopens + url_requests:
+        if str(_field(event, "profile")) != "0" or str(_field(event, "tab")) != "0":
+            raise ContractFailure("application requests leaked a Chromium-selected Profile or tab")
+    for event in attached:
+        frame = _field(event, "frame")
+        is_nsview = _field(event, "is_nsview") is True
+        if is_nsview and _field(event, "is_hidden") is False and isinstance(frame, dict):
+            try:
+                if float(frame.get("width", 0)) > 0 and float(frame.get("height", 0)) > 0:
+                    break
+            except (TypeError, ValueError):
+                pass
+    else:
+        raise ContractFailure("native attachment must report a visible NSView with a nonzero frame")
+
+    primary_finished_events = [e for e, kind in zip(events, kinds)
+                               if kind in {"navigation_finished", "load_finished", "did_finish_navigation"}
+                               and str(_field(e, "tab")) == primary_tab]
+    finished = [str(_field(e, "url") or "") for e in primary_finished_events]
+    required_paths = ["/start", "/next", "/start", "/next"]
+    cursor = 0
+    for url in finished:
+        if cursor < len(required_paths) and required_paths[cursor] in url:
+            cursor += 1
+    if cursor != len(required_paths):
+        raise ContractFailure(f"navigation/history sequence incomplete; expected {required_paths}, observed {finished}")
+    if not finished or not finished[0].startswith(expected_url):
+        raise ContractFailure("first finished navigation did not load the supplied localhost fixture")
+
+    title_events = [e for e, kind in zip(events, kinds)
+                    if kind in {"title_changed", "title", "document_title_changed"}]
+    primary_titles = {str(_field(e, "title") or "") for e in title_events
+                      if str(_field(e, "tab")) == primary_tab}
+    missing_primary_titles = REQUIRED_TITLES - {"Riarc Fixture Popup"} - primary_titles
+    if missing_primary_titles:
+        raise ContractFailure(f"missing primary-tab title callbacks: {sorted(missing_primary_titles)}")
+
+    popup_events = [e for e, kind in zip(events, kinds)
+                    if kind in {"popup_created", "popup_opened"}
+                    and str(_field(e, "tab")) == primary_tab]
+    if not popup_events:
+        raise ContractFailure("no native popup creation callback from the primary tab was reported")
+    popup_tabs = {str(_field(e, "related_tab")) for e in popup_events
+                  if _field(e, "related_tab") is not None}
+    if not popup_tabs:
+        raise ContractFailure("popup creation callback omitted its child tab handle")
+    popup_finished = [str(_field(e, "url") or "") for e, kind in zip(events, kinds)
+                      if kind in {"navigation_finished", "load_finished", "did_finish_navigation"}
+                      and str(_field(e, "tab")) in popup_tabs]
+    popup_titles = {str(_field(e, "title") or "") for e in title_events
+                    if str(_field(e, "tab")) in popup_tabs}
+    if not any("/popup" in url for url in popup_finished):
+        raise ContractFailure(f"popup child tab did not finish loading the fixture popup: {popup_finished}")
+    if "Riarc Fixture Popup" not in popup_titles:
+        raise ContractFailure("popup child tab did not deliver its document title callback")
+
+    missing_titles = REQUIRED_TITLES - (primary_titles | popup_titles)
+    if missing_titles:
+        raise ContractFailure(f"missing document title callbacks: {sorted(missing_titles)}")
+
+    script_events = [e for e, kind in zip(events, kinds)
+                     if kind in {"script_result", "javascript_result"}
+                     and str(_field(e, "tab")) == primary_tab]
+    js_results: list[dict[str, Any]] = []
+    for event in script_events:
+        if str(_field(event, "request_id")) != "1":
+            continue
+        raw = _field(event, "json")
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+        if isinstance(raw, dict):
+            js_results.append(raw)
+    if not any(result.get("title") == "Riarc Contract Next"
+               and "/next" in str(result.get("href", ""))
+               and result.get("readyState") == "complete" for result in js_results):
+        raise ContractFailure("JavaScript evaluation callback did not return the loaded /next document state")
+
+    return {"label": label, "engine_version": version, "chromium_revision": revision,
+            "api_version": api_version, "events": len(events)}
+
+
+def run_launch(executable: Path, client: Path, label: str, fixture: ContractFixture,
+            user_data_dir: Path, storage_phase: str,
+            expected_version: str | None = None,
+            expected_revision: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    if not executable.exists():
+        raise ContractFailure(f"sample executable does not exist: {executable}")
+    if not os.access(executable, os.X_OK):
+        raise ContractFailure(f"sample is not executable: {executable}")
+    with tempfile.TemporaryDirectory(prefix="riarc-contract-") as temp_dir:
+        report_path = Path(temp_dir) / "report.json"
+        log_path = Path(temp_dir) / "sample.log"
+        start_url = f"{fixture.base_url}/start"
+        command = [str(executable), f"--riarc-client={client}",
+                   f"--riarc-test-url={start_url}", f"--riarc-test-report={report_path}",
+                   f"--riarc-test-storage-phase={storage_phase}",
+                   f"--user-data-dir={user_data_dir}", "--no-startup-window",
+                   "--no-first-run", "--disable-default-apps", "--use-mock-keychain",
+                   "--enable-logging=stderr"]
+        try:
+            log_file = log_path.open("w", encoding="utf-8")
+            process = subprocess.Popen(command, stdout=log_file, stderr=subprocess.STDOUT,
+                                       text=True, start_new_session=True)
+        except OSError as exc:
+            if "log_file" in locals():
+                log_file.close()
+            raise ContractFailure(f"could not launch {executable}: {exc}") from exc
+        try:
+            deadline = time.monotonic() + TIMEOUT_SECONDS
+            success = False
+            while time.monotonic() < deadline:
+                if report_path.exists():
+                    # Atomic report writes let us parse the completed JSON directly.
+                    try:
+                        report = json.loads(report_path.read_text(encoding="utf-8"))
+                    except (OSError, json.JSONDecodeError):
+                        time.sleep(0.1)
+                        continue
+                    if not isinstance(report, dict):
+                        raise ContractFailure("report JSON root must be an object")
+                    if report.get("schema_version") != 1:
+                        raise ContractFailure("sample wrote an unsupported or malformed report schema")
+                    lifecycle = report.get("lifecycle")
+                    if not isinstance(lifecycle, dict) or lifecycle.get("client_stop_complete") is not True:
+                        if process.poll() is not None:
+                            log_file.flush()
+                            raise ContractFailure(
+                                f"sample exited {process.returncode} without completing native client stop: "
+                                f"{log_path.read_text(errors='replace')[-4000:]}")
+                        time.sleep(0.1)
+                        continue
+                    summary = verify_report(report, label, start_url,
+                                            expected_version, expected_revision, storage_phase)
+                    try:
+                        process.wait(timeout=GRACEFUL_EXIT_TIMEOUT_SECONDS)
+                    except subprocess.TimeoutExpired as exc:
+                        raise ContractFailure(
+                            f"sample wrote its report but did not exit cleanly within "
+                            f"{GRACEFUL_EXIT_TIMEOUT_SECONDS}s") from exc
+                    log_file.flush()
+                    if process.returncode != 0:
+                        raise ContractFailure(
+                            f"sample exited {process.returncode} after reporting success: "
+                            f"{log_path.read_text(errors='replace')[-4000:]}")
+                    group_deadline = time.monotonic() + PROCESS_GROUP_EXIT_TIMEOUT_SECONDS
+                    while time.monotonic() < group_deadline and _process_group_exists(process.pid):
+                        time.sleep(0.1)
+                    if _process_group_exists(process.pid):
+                        raise ContractFailure("sample exited but Chromium child processes remain")
+                    counts = re.findall(r"RIARC_HOST_BROWSER_COUNT phase=(\w+) count=(\d+)",
+                                        log_path.read_text(errors="replace"))
+                    if (not {"start", "stop"}.issubset({phase for phase, _ in counts})
+                            or any(int(count) != 0 for _, count in counts)):
+                        raise ContractFailure(f"standard Chrome windows bypassed the native client, or diagnostics missing: {counts}")
+                    success = True
+                    return report, summary
+                if process.poll() is not None:
+                    log_file.flush()
+                    raise ContractFailure(f"sample exited {process.returncode} before writing report: {log_path.read_text(errors='replace')[-4000:]}")
+                time.sleep(0.1)
+            raise ContractFailure(f"sample timed out after {TIMEOUT_SECONDS}s without a complete report")
+        finally:
+            if not success:
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                cleanup_deadline = time.monotonic() + 3
+                while time.monotonic() < cleanup_deadline and _process_group_exists(process.pid):
+                    time.sleep(0.1)
+                if _process_group_exists(process.pid):
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                if process.poll() is None:
+                    try:
+                        process.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        pass
+            log_file.close()
+
+
+def run_one(executable: Path, client: Path, label: str, fixture: ContractFixture,
+            expected_version: str | None = None,
+            expected_revision: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    with tempfile.TemporaryDirectory(prefix="riarc-profile-restart-") as directory:
+        user_data_dir = Path(directory) / "profile"
+        first_report, first = run_launch(executable, client, label, fixture, user_data_dir,
+                              "write", expected_version, expected_revision)
+        report, second = run_launch(executable, client, label, fixture, user_data_dir,
+                                    "verify", expected_version, expected_revision)
+        for key in ("engine_version", "chromium_revision", "api_version"):
+            if first[key] != second[key]:
+                raise ContractFailure("engine metadata changed across the Profile restart test")
+        second["profile_restart_verified"] = True
+        second["launches"] = 2
+        second["events"] += first["events"]
+        return {"write": first_report, "verify": report}, second
+
+
+def _process_group_exists(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--engine", action="append", required=True, metavar="LABEL=PATH",
+                        help="Chromium app executable; pass once for smoke or twice for acceptance")
+    parser.add_argument("--client", type=Path, required=True, help="same native client dylib used with each engine")
+    parser.add_argument("--source-root", action="append", required=True, type=Path,
+                        help="frozen source root (cover sdk/include, sdk/macos, samples, and tests)")
+    parser.add_argument("--client-source-root", type=Path, required=True,
+                        help="client source root audited for forbidden direct Chromium includes")
+    parser.add_argument("--expected-version", action="append", default=[], metavar="LABEL=VERSION",
+                        help="require an engine to report this version from SDK runtime metadata")
+    parser.add_argument("--expected-revision", action="append", default=[], metavar="LABEL=REVISION",
+                        help="optionally require an exact Chromium revision from SDK runtime metadata")
+    parser.add_argument("--baseline", type=Path,
+                        help="first-engine smoke JSON; required for two-engine acceptance")
+    parser.add_argument("--output", type=Path, help="write machine-readable aggregate JSON here")
+    args = parser.parse_args()
+    if len(args.engine) not in (1, 2):
+        parser.error("pass one --engine for first-version smoke, or two for full acceptance")
+    if len(args.engine) == 2 and not args.baseline:
+        parser.error("two-engine acceptance requires --baseline from the first-engine smoke run")
+    if not args.client.is_file():
+        parser.error(f"client dylib does not exist: {args.client}")
+    engines: list[tuple[str, Path]] = []
+    for item in args.engine:
+        label, sep, path = item.partition("=")
+        if not sep or not label or not path:
+            parser.error(f"invalid --engine {item!r}; expected LABEL=PATH")
+        engines.append((label, Path(path).expanduser().resolve()))
+    if len({label for label, _ in engines}) != len(engines):
+        parser.error("engine labels must be unique")
+    expected_versions = _parse_label_values(parser, args.expected_version, "--expected-version")
+    expected_revisions = _parse_label_values(parser, args.expected_revision, "--expected-revision")
+    engine_labels = {label for label, _ in engines}
+    for mapping, option in ((expected_versions, "--expected-version"),
+                            (expected_revisions, "--expected-revision")):
+        unknown_labels = set(mapping) - engine_labels
+        if unknown_labels:
+            parser.error(f"{option} names unknown engine labels: {sorted(unknown_labels)}")
+    roots = [path.expanduser().resolve() for path in args.source_root]
+    client_source_root = args.client_source_root.expanduser().resolve()
+    for root in roots + [client_source_root]:
+        if not root.is_dir():
+            parser.error(f"source root does not exist: {root}")
+    protected_roots = [REPO_ROOT / "sdk/include", REPO_ROOT / "sdk/macos",
+                       REPO_ROOT / "tests", client_source_root]
+    for protected in protected_roots:
+        if not any(protected == root or root in protected.parents for root in roots):
+            parser.error(f"--source-root must cover the frozen source directory: {protected}")
+    audited_roots = {client_source_root, REPO_ROOT / "sdk/include", REPO_ROOT / "sdk/macos"}
+    forbidden = [f"{root}: {violation}" for root in sorted(audited_roots)
+                 for violation in chromium_include_violations(root)]
+    if forbidden:
+        print("FAIL: client source imports Chromium internals:\n" + "\n".join(forbidden), file=sys.stderr)
+        return 1
+    source_hashes_before = {str(root): source_digest(root) for root in roots}
+    client_hash_before = hashlib.sha256(args.client.read_bytes()).hexdigest()
+
+    results: list[dict[str, Any]] = []
+    run_reports: dict[str, Any] = {}
+    baseline_build = None
+    try:
+        if args.baseline:
+            baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
+            if not isinstance(baseline, dict):
+                raise ContractFailure("baseline JSON root must be an object")
+            baseline_build = verify_baseline(baseline, source_hashes_before, client_hash_before)
+        with ContractFixture() as fixture:
+            for label, executable in engines:
+                current_client_hash = hashlib.sha256(args.client.read_bytes()).hexdigest()
+                if current_client_hash != client_hash_before:
+                    raise ContractFailure(f"client dylib bytes changed before running {label}")
+                current_source_hashes = {str(root): source_digest(root) for root in roots}
+                if current_source_hashes != source_hashes_before:
+                    raise ContractFailure(f"upper-layer source changed before running {label}")
+                reports, summary = run_one(executable, args.client.resolve(), label, fixture,
+                                     expected_versions.get(label), expected_revisions.get(label))
+                results.append(summary)
+                run_reports[label] = reports
+                if hashlib.sha256(args.client.read_bytes()).hexdigest() != client_hash_before:
+                    raise ContractFailure(f"client dylib changed during {label} run")
+                if {str(root): source_digest(root) for root in roots} != source_hashes_before:
+                    raise ContractFailure(f"upper-layer source changed during {label} run")
+        api_versions = {item["api_version"] for item in results}
+        if len(api_versions) != 1:
+            raise ContractFailure("builds report different SDK API versions; they do not share one SDK API contract")
+        if len(results) == 2:
+            revisions = {item["chromium_revision"] for item in results}
+            versions = {item["engine_version"] for item in results}
+            if len(revisions) != 2 or len(versions) != 2:
+                raise ContractFailure("the two runs must report distinct actual Chromium builds")
+        if baseline_build and not any(
+                item["engine_version"] == baseline_build.get("engine_version")
+                and item["chromium_revision"] == baseline_build.get("chromium_revision")
+                for item in results):
+            raise ContractFailure("acceptance did not rerun the original baseline Chromium build")
+        source_hashes_after = {str(root): source_digest(root) for root in roots}
+        if source_hashes_after != source_hashes_before:
+            raise ContractFailure("upper-layer source changed during the two engine runs")
+        if hashlib.sha256(args.client.read_bytes()).hexdigest() != client_hash_before:
+            raise ContractFailure("client dylib changed during the two engine runs")
+    except (ContractFailure, OSError, json.JSONDecodeError) as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 1
+
+    status = "smoke-pass" if len(results) == 1 else "pass"
+    output = {"status": status, "mode": "smoke" if len(results) == 1 else "acceptance",
+              "contract": "riarc.chromium-sdk.v1", "builds": results,
+              "upper_source_sha256": source_hashes_before,
+              "client_source_sha256": source_digest(client_source_root),
+              "client_dylib_sha256": client_hash_before,
+              "sdk_internal_source_sha256": source_digest(REPO_ROOT / "sdk/chromium"),
+              "run_reports": run_reports,
+              "chromium_internal_includes": []}
+    if args.baseline:
+        output["baseline_report_sha256"] = hashlib.sha256(args.baseline.read_bytes()).hexdigest()
+    encoded = json.dumps(output, indent=2, sort_keys=True)
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(encoded + "\n", encoding="utf-8")
+    print(encoded)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

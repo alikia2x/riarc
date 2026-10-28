@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "host": "macOS arm64",
+  "xcodeMajor": 27,
+  "gnOutput": "out/Riarc",
+  "gnArguments": {
+    "target_cpu": "arm64",
+    "is_debug": false,
+    "is_component_build": false,
+    "symbol_level": 1,
+    "enable_dsyms": false
+  },
+  "chromiumTargets": ["chrome"],
+  "sdkTarget": "//riarc/sdk/chromium:riarc"
+}

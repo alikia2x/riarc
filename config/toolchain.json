@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "host": {
+    "os": "macOS",
+    "architecture": "arm64",
+    "xcodeMajor": 27,
+    "observedXcodeBuild": "27A266a"
+  },
+  "bootstrap": {
+    "depotToolsRepository": "https://chromium.googlesource.com/chromium/tools/depot_tools.git",
+    "requiredCommands": ["git", "python3", "clang", "clang++", "ninja", "gn", "autoninja", "gclient"]
+  },
+  "officialChromiumResources": {
+    "sourceVersion": "155.0.8059.84",
+    "from": "DEPS and third_party/devtools-frontend/src/DEPS at the pinned Chromium source revision",
+      "installCommand": "scripts/prepare-source.sh --source /external/chromium/src --version 155.0.8059.84",
+    "macArm64": {
+      "clang": {
+        "revision": "llvmorg-24-init-7747-g62397f8b-27",
+        "sha256": "b1d5d53f8dba60834fc3287ff53276fbed4273eee6a8f31a1ff7825f91db77c1",
+        "sizeBytes": 47539924
+      },
+      "cpythonCipd": "version:3@3.11.9.chromium.38",
+      "rust": {
+        "revision": "1edd55dcfcd573872c727fa3e086369a71661ee0-1-llvmorg-24-init-7747-g62397f8b",
+        "sha256": "35435e060b8ab5c3d53eee81ca2ac36116c176f81b357acf425ccb53d4dfebd9",
+        "sizeBytes": 248298456
+      },
+      "rustLibclang": {
+        "revision": "1edd55dcfcd573872c727fa3e086369a71661ee0-1-llvmorg-24-init-7747-g62397f8b",
+        "url": "https://storage.googleapis.com/chromium-browser-clang/Mac_arm64/rust-libclang-1edd55dcfcd573872c727fa3e086369a71661ee0-1-llvmorg-24-init-7747-g62397f8b.tar.xz",
+        "objectName": "Mac_arm64/rust-libclang-1edd55dcfcd573872c727fa3e086369a71661ee0-1-llvmorg-24-init-7747-g62397f8b.tar.xz",
+        "sha256": "e25987c48c069da46e7f5d9af3e8f2cd72da36e5f0ab4c40bf1eb890ee83f5de",
+        "sizeBytes": 20693412
+      },
+      "node": {
+        "url": "https://storage.googleapis.com/chromium-nodejs/6661e9b9bd7df6b45daf506c82d06d303597cb27",
+        "objectName": "6661e9b9bd7df6b45daf506c82d06d303597cb27",
+        "sha256": "b1be502d1635330ebf51d85f8d32a0d3dd92b35c6700def56ae6f903906ea825",
+        "sizeBytes": 48369082
+      },
+      "typescriptCipd": "version:2@7.0.2",
+      "esbuildCipd": "version:3@0.28.2.chromium.2"
+    }
+  },
+  "dependencyPolicy": "Use the selected Chromium archive's DEPS pins and official update/CIPD packages; source version and archive SHA256 are pinned in chromium-versions.json. Chromium's source archive is non-git and current gclient runhooks fails while asking Git for submodule diffs. prepare-source installs the exact official macOS arm64 clang, CPython, Rust, Node, TypeScript, and esbuild packages, then builds GN from the archive. Do not substitute Homebrew tools.",
+  "macOSBuildNotes": [
+    "Use the active Xcode 27 toolchain and SDK selected by xcode-select.",
+    "Do not build source or products inside the riarc checkout.",
+    "The full Chromium dependency checkout and browser build are large; preserve at least 100 GiB free before syncing and recheck free space before building."
+  ]
+}

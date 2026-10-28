@@ -1,0 +1,8 @@
+/build/
+/out/
+*.dylib
+*.framework/
+*.app/
+.DS_Store
+__pycache__/
+*.py[cod]
