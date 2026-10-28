@@ -1,78 +1,70 @@
-# SDK Testing & Kernel Upgrade Verification
+# Testing and Upgrade Verification
 
-This document specifies the automated contract testing harness and verification standards used to validate kernel upgrade resilience.
+This document specifies the contract testing harness and verification standards used to validate kernel upgrade resilience.
 
+## Upgrade Verification Pipeline
 
-## 1. Upgrade Verification Pipeline (`scripts/verify-sdk-upgrade.sh`)
+The primary quality gate of riarc is that upgrading the underlying Chromium version requires zero modifications to client source code, client binaries, or test fixtures.
 
-The primary quality gate of **riarc** is that upgrading Chromium must require **zero modifications** to client source code, client binaries, or test fixtures.
+The verification pipeline executes the following stages:
+1. Build the baseline Chromium engine and native client dylib.
+2. Run smoke acceptance tests using the contract harness.
+3. Freeze the client dylib and smoke report outside the working copy.
+4. Apply SDK adapter modifications for the upgraded Chromium version.
+5. Build only the upgraded Chromium engine.
+6. Run cross-version acceptance tests comparing both engines against the frozen client and baseline report.
+7. Assert that all client sources and the client binary have identical cryptographic hashes before and after the upgrade.
 
-### Pipeline Execution Flow
+The pipeline is automated by `scripts/verify-sdk-upgrade.sh`.
+
+## Test Harness Invariants (tests/run_sdk_contract.py)
+
+The contract harness launches Chromium with the native client and asserts the following requirements:
+
+Engine version reporting:
+- The engine must report valid compiled Chromium version and revision identifiers.
+- In dual-engine mode, both engines must report distinct version identifiers.
+
+Native view attachment:
+- The attached view must be an NSView instance (`is_nsview: true`).
+- The view must have non-zero frame dimensions.
+- The view must not be hidden (`is_hidden: false`), confirming that Cocoa visibility is synchronized with renderer visibility.
+
+Profile isolation:
+- Two distinct profiles are initialized.
+- Cookies and localStorage values written in profile 1 must not be accessible in profile 2.
+- Isolation must persist across engine restarts.
+
+Navigation and script execution:
+- Start, forward, back, and reload navigations must complete with status code 0.
+- JavaScript evaluation in an isolated world must return valid document state without polluting the page script context.
+- Popups must adopt their child WebContents while preserving opener relationships.
+
+Client immutability:
+- SHA-256 hashes of client headers, Objective-C facade, sample client source, and Python test scripts are computed before and after the run.
+- Upgrades pass only if all client-side hashes remain identical.
+
+## Execution
+
+Run the automated cross-version upgrade pipeline:
+```bash
+./scripts/verify-sdk-upgrade.sh --help
 ```
-                     [Baseline Source Engine: v155.0.8059.79]
-                                     │
-                                     ▼
-                        Build Chromium + Client Dylib
-                                     │
-                                     ▼
-                       Run Smoke Acceptance (Harness)
-                                     │
-                                     ▼
-                     Freeze Client Dylib & Smoke Report
-                                     │
-                                     ▼
-                     [Upgraded Source Engine: v155.0.8059.84]
-                                     │
-                                     ▼
-                         Build Only Upgraded Engine
-                                     │
-                                     ▼
-                    Run Cross-Version Acceptance (Harness)
-                                     │
-                   (Check zero source hash diff & exact byte match)
-```
 
-
-## 2. Test Harness Requirements (`tests/run_sdk_contract.py`)
-
-The contract validator verifies the following assertions against a real running Chromium instance:
-
-1. **Version Reporting**:
-   - Engine must report its compiled Chromium version and revision string.
-   - For dual-engine cross-version runs, both engines must report distinct version identifiers.
-2. **Native View Attachment**:
-   - The attached view must be an `NSView` instance (`is_nsview: true`).
-   - The view must have a non-zero frame (`width > 0`, `height > 0`).
-   - `is_hidden` must be `false` (validates that the Cocoa view hierarchy is unhidden on attach).
-3. **Profile Isolation**:
-   - Engine creates two distinct profiles (`profile_1` and `profile_2`).
-   - Identical origin cookies and `localStorage` values written in `profile_1` must not be visible or accessible within `profile_2`.
-   - Isolation state is verified across an engine cold restart.
-4. **Navigation & Execution**:
-   - Exercises forward/backward navigation and reload cycles.
-   - Evaluates JavaScript in an isolated world and checks returned JSON results.
-   - Handles popup creation while maintaining opener relationships.
-5. **Client Immutability**:
-   - Computes cryptographic SHA-256 hashes of client headers, Objective-C facade, sample client source, and Python test scripts.
-   - Asserts that hashes before and after engine upgrades remain 100% identical.
-
-
-## 3. Running Tests Manually
-
-### Single-Engine Smoke Test
+Run single-engine smoke verification:
 ```bash
 python3 tests/run_sdk_contract.py \
-  --engine /path/to/Chromium.app/Contents/MacOS/Chromium \
-  --riarc-client build/libRiarcSample.dylib \
-  --riarc-test-report build/test-report.json
+	--engine /path/to/Chromium.app/Contents/MacOS/Chromium \
+	--riarc-client build/libRiarcSample.dylib \
+	--riarc-test-report build/smoke.json
 ```
 
-### Full Dual-Engine Cross-Version Acceptance
+Run dual-engine cross-version acceptance:
 ```bash
 python3 tests/run_sdk_contract.py \
-  --engine /path/to/EngineA.app/Contents/MacOS/Chromium \
-  --engine /path/to/EngineB.app/Contents/MacOS/Chromium \
-  --baseline build/baseline-smoke.json \
-  --riarc-client build/frozen/libRiarcSample.dylib \
-  --riarc-test-report build/upgrade-report.json
+	--engine /path/to/EngineA.app/Contents/MacOS/Chromium \
+	--engine /path/to/EngineB.app/Contents/MacOS/Chromium \
+	--baseline build/baseline-smoke.json \
+	--riarc-client build/frozen/libRiarcSample.dylib \
+	--riarc-test-report build/upgrade-report.json
 ```

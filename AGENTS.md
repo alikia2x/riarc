@@ -57,8 +57,9 @@ Formatting and indentation standards:
 - C, C++, Objective-C, and Shell files MUST use real tabs (`\t`) with 4-column tab width. Soft tabs or 2-space indentation in C code are strictly forbidden.
 - Python files use 4 spaces.
 - JSON, YAML, and GN files use 2 spaces.
-- Run `./scripts/format.sh` to format C/C++/ObjC code using the repository `.clang-format`.
-- Run `./scripts/lint.sh` to verify formatting, language compliance, boundary rules, and unit tests before committing.
+- Run `make format` to format C/C++/ObjC code using the repository `.clang-format`.
+- Run `make lint` to verify formatting, language compliance, boundary rules, and unit tests before committing.
+- Run `make help` to inspect all available engineering and verification targets.
 
 ## Documentation Standards
 
@@ -67,3 +68,4 @@ Documentation must remain factual, dense, and evergreen:
 - Do not write bug-hunting narratives, personal diaries, or ephemeral status logs into specification or architecture documents.
 - Only link to files and symbols that exist in the repository.
 - Avoid decorative formatting such as ASCII art boxes, repetitive horizontal rules, and excessive bolding.
+- Always reference existing documentations to keep style consistent.

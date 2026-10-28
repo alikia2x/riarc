@@ -6,10 +6,10 @@ This directory contains the test harness that validates the SDK's C ABI contract
 
 ## Architecture
 
-* `run_sdk_contract.py`: The test runner. Launches Chromium with the native client dylib, serves deterministic web fixtures on an ephemeral local HTTP port, and validates the generated JSON event report.
-* `contract_fixture.py`: Local HTTP fixture server delivering test pages for navigation, title updates, cookies, `localStorage`, script execution, and popups.
-* `source_boundary.py`: Scans native client sources to verify that no direct Chromium internal headers are included.
-* `test_contract_validator.py`: Unit test suite ensuring the validator correctly rejects non-conforming or corrupted event reports.
+- `run_sdk_contract.py`: The test runner. Launches Chromium with the native client dylib, serves deterministic web fixtures on an ephemeral local HTTP port, and validates the generated JSON event report.
+- `contract_fixture.py`: Local HTTP fixture server delivering test pages for navigation, title updates, cookies, `localStorage`, script execution, and popups.
+- `source_boundary.py`: Scans native client sources to verify that no direct Chromium internal headers are included.
+- `test_contract_validator.py`: Unit test suite ensuring the validator correctly rejects non-conforming or corrupted event reports.
 
 ---
 

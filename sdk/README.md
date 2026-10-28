@@ -19,21 +19,21 @@ The public interface is defined in `include/riarc.h`. The client receives a vers
 ## Current Capability Boundary (ABI v1)
 
 The v1 implementation provides:
-* **Isolated Chrome Profiles**: Persistent profile instances mapped to subdirectories under `--user-data-dir`.
-* **Native Content Views**: Direct hosting of Chromium `WebContents` native views (`NSView`) inside client windows.
-* **Navigation & History**: Full forward/back/reload controls with status code reporting.
-* **Isolated-World JavaScript**: Script execution in isolated script contexts with JSON results.
-* **Popup Adoption**: Preserves opener relationships and forwards child `WebContents` to the client.
-* **Process Diagnostics**: Renderer termination observation with exit codes.
+- **Isolated Chrome Profiles**: Persistent profile instances mapped to subdirectories under `--user-data-dir`.
+- **Native Content Views**: Direct hosting of Chromium `WebContents` native views (`NSView`) inside client windows.
+- **Navigation & History**: Full forward/back/reload controls with status code reporting.
+- **Isolated-World JavaScript**: Script execution in isolated script contexts with JSON results.
+- **Popup Adoption**: Preserves opener relationships and forwards child `WebContents` to the client.
+- **Process Diagnostics**: Renderer termination observation with exit codes.
 
 ---
 
 ## Lifecycle & Threading Invariants
 
-* **Main Thread Execution**: All SDK API calls, client callbacks, and facade operations must execute on the browser UI / AppKit main thread.
-* **Event Dispatch**: Events are queued asynchronously to the message loop. Handles are monotonically increasing 64-bit integers and are never recycled.
-* **Callback Epochs**: Changing the registered event callback invalidates previously queued events through an epoch counter, preventing dangling callbacks.
-* **Teardown Sequence**: The client must detach tabs (`tab_attach(tab, NULL)`) before destroying parent views. Profiles can only be closed once all child tabs have been closed.
+- **Main Thread Execution**: All SDK API calls, client callbacks, and facade operations must execute on the browser UI / AppKit main thread.
+- **Event Dispatch**: Events are queued asynchronously to the message loop. Handles are monotonically increasing 64-bit integers and are never recycled.
+- **Callback Epochs**: Changing the registered event callback invalidates previously queued events through an epoch counter, preventing dangling callbacks.
+- **Teardown Sequence**: The client must detach tabs (`tab_attach(tab, NULL)`) before destroying parent views. Profiles can only be closed once all child tabs have been closed.
 
 ---
 

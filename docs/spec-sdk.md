@@ -16,8 +16,8 @@ The boundary maintains a strict separation:
 ## Types and Capabilities
 
 ### Handles and Return Codes
-* `ri_handle`: Monotonically increasing 64-bit identifier. Never recycled within a process lifetime.
-* `ri_status`:
+- `ri_handle`: Monotonically increasing 64-bit identifier. Never recycled within a process lifetime.
+- `ri_status`:
   - `RI_OK (0)`: Operation accepted and succeeded.
   - `RI_INVALID_ARGUMENT (1)`: Null pointer or invalid value.
   - `RI_INVALID_HANDLE (2)`: Handle does not exist or has been closed.
@@ -29,39 +29,39 @@ The boundary maintains a strict separation:
   - `RI_FAILED (8)`: Underlying engine failure.
 
 ### Capability Flags (`ri_sdk_info.capabilities`)
-* `RI_CAP_NATIVE_VIEW`: Can attach Cocoa NSView.
-* `RI_CAP_PERSISTENT_PROFILES`: Isolated on-disk profiles.
-* `RI_CAP_NAVIGATION`: Full navigation, history, and reload.
-* `RI_CAP_JAVASCRIPT`: Isolated-world script execution.
-* `RI_CAP_POPUP_CONTENTS`: Opener-preserving popup adoption.
-* `RI_CAP_APPLICATION_EVENTS`: Dock reopen, URL launch events.
-* `RI_CAP_FAVICON`: Favicon bitmap/URL extraction.
-* `RI_CAP_AUDIO_MONITOR`: Tab audio playback state detection.
-* `RI_CAP_MUTING`: Per-tab audio muting.
-* `RI_CAP_FIND_IN_PAGE`: In-page search with match counts.
-* `RI_CAP_DOWNLOADS`: Download lifecycle delegation.
-* `RI_CAP_PERMISSIONS`: Native permission prompts (Camera, Mic, Location).
-* `RI_CAP_CONTEXT_MENU`: Native NSMenu context menu delegation.
-* `RI_CAP_DEVTOOLS`: Chrome DevTools inspection.
-* `RI_CAP_ZOOM`: Page scale and zoom control.
-* `RI_CAP_NAVIGATION_POLICY`: Interception of departing cross-origin links for Peek.
+- `RI_CAP_NATIVE_VIEW`: Can attach Cocoa NSView.
+- `RI_CAP_PERSISTENT_PROFILES`: Isolated on-disk profiles.
+- `RI_CAP_NAVIGATION`: Full navigation, history, and reload.
+- `RI_CAP_JAVASCRIPT`: Isolated-world script execution.
+- `RI_CAP_POPUP_CONTENTS`: Opener-preserving popup adoption.
+- `RI_CAP_APPLICATION_EVENTS`: Dock reopen, URL launch events.
+- `RI_CAP_FAVICON`: Favicon bitmap/URL extraction.
+- `RI_CAP_AUDIO_MONITOR`: Tab audio playback state detection.
+- `RI_CAP_MUTING`: Per-tab audio muting.
+- `RI_CAP_FIND_IN_PAGE`: In-page search with match counts.
+- `RI_CAP_DOWNLOADS`: Download lifecycle delegation.
+- `RI_CAP_PERMISSIONS`: Native permission prompts (Camera, Mic, Location).
+- `RI_CAP_CONTEXT_MENU`: Native NSMenu context menu delegation.
+- `RI_CAP_DEVTOOLS`: Chrome DevTools inspection.
+- `RI_CAP_ZOOM`: Page scale and zoom control.
+- `RI_CAP_NAVIGATION_POLICY`: Interception of departing cross-origin links for Peek.
 
 ## Arc Workflow Feature Mapping
 
 ### 1. Visual Indicators and Loading State
-* Event `RI_FAVICON_CHANGED`: Fired when the tab extracts a new favicon URL or bitmap. Delivers `event->url`.
-* Event `RI_LOAD_PROGRESS_CHANGED`: Delivers normalized progress from 0.0 to 1.0 via `event->progress`.
-* Event `RI_NAV_STATE_CHANGED`: Supplies boolean flags for `can_go_back`, `can_go_forward`, and loading status.
-* Function `tab_stop`: Halts ongoing page loading.
+- Event `RI_FAVICON_CHANGED`: Fired when the tab extracts a new favicon URL or bitmap. Delivers `event->url`.
+- Event `RI_LOAD_PROGRESS_CHANGED`: Delivers normalized progress from 0.0 to 1.0 via `event->progress`.
+- Event `RI_NAV_STATE_CHANGED`: Supplies boolean flags for `can_go_back`, `can_go_forward`, and loading status.
+- Function `tab_stop`: Halts ongoing page loading.
 
 ### 2. Audio Indicators and Tab Muting
-* Event `RI_AUDIO_STATE_CHANGED`: Fired when a tab starts or stops emitting sound. Enables animated equalizer icons in the sidebar.
-* Functions `tab_set_muted` and `tab_is_muted`: Allows one-click muting of noisy background tabs.
+- Event `RI_AUDIO_STATE_CHANGED`: Fired when a tab starts or stops emitting sound. Enables animated equalizer icons in the sidebar.
+- Functions `tab_set_muted` and `tab_is_muted`: Allows one-click muting of noisy background tabs.
 
 ### 3. Peek and Little Arc (Navigation Policy Interception)
 When clicking a link inside a Pinned Tab that leads outside the pinned anchor domain, Arc presents the destination inside a modal Peek card rather than navigating in-place.
-* Event `RI_NAVIGATION_POLICY_REQUESTED`: Emitted before navigation commits.
-* Function `tab_respond_navigation_policy(request_id, decision)`:
+- Event `RI_NAVIGATION_POLICY_REQUESTED`: Emitted before navigation commits.
+- Function `tab_respond_navigation_policy(request_id, decision)`:
   - `RI_NAV_DECISION_ALLOW`: Proceeds with in-place navigation.
   - `RI_NAV_DECISION_CANCEL`: Aborts the navigation.
   - `RI_NAV_DECISION_OPEN_IN_NEW_TAB`: Opens destination as an unpinned Today tab.
@@ -69,26 +69,26 @@ When clicking a link inside a Pinned Tab that leads outside the pinned anchor do
 
 ### 4. Native macOS Context Menus
 Arc uses native AppKit menus rather than Chromium Views menus.
-* Event `RI_CONTEXT_MENU_REQUESTED`: Delivers selection text, link target URL, media source URL, screen coordinates (x, y), and editing flags (`can_copy`, `can_paste`, `is_editable`).
-* The client presents an AppKit `NSMenu`.
-* Function `tab_execute_edit_command(tab, "Copy" | "Paste" | "Cut" | "SelectAll" | "Undo" | "Redo")`: Dispatches standard editing actions back to the engine.
+- Event `RI_CONTEXT_MENU_REQUESTED`: Delivers selection text, link target URL, media source URL, screen coordinates (x, y), and editing flags (`can_copy`, `can_paste`, `is_editable`).
+- The client presents an AppKit `NSMenu`.
+- Function `tab_execute_edit_command(tab, "Copy" | "Paste" | "Cut" | "SelectAll" | "Undo" | "Redo")`: Dispatches standard editing actions back to the engine.
 
 ### 5. Find in Page
-* Function `tab_find(tab, query, forward, match_case, find_next)`: Starts or advances in-page search.
-* Event `RI_FIND_RESULT`: Returns `number_of_matches`, `active_match_ordinal`, and `final_update`.
-* Function `tab_stop_find(tab, clear_selection)`: Dismisses search highlighting.
+- Function `tab_find(tab, query, forward, match_case, find_next)`: Starts or advances in-page search.
+- Event `RI_FIND_RESULT`: Returns `number_of_matches`, `active_match_ordinal`, and `final_update`.
+- Function `tab_stop_find(tab, clear_selection)`: Dismisses search highlighting.
 
 ### 6. Native Permission Requests
-* Event `RI_PERMISSION_REQUESTED`: Relays site requests for Camera, Microphone, Geolocation, or Notifications.
-* Function `tab_respond_permission(request_id, decision)`: Responds with `ALLOW_ONCE`, `ALLOW_PERSISTENT`, or `DENY`.
+- Event `RI_PERMISSION_REQUESTED`: Relays site requests for Camera, Microphone, Geolocation, or Notifications.
+- Function `tab_respond_permission(request_id, decision)`: Responds with `ALLOW_ONCE`, `ALLOW_PERSISTENT`, or `DENY`.
 
 ### 7. Download Management
-* Event `RI_DOWNLOAD_UPDATED`: Streams progress (`received_bytes`, `total_bytes`), target path, MIME type, and state (`IN_PROGRESS`, `COMPLETED`, `CANCELLED`, `FAILED`).
-* Functions `download_pause`, `download_resume`, `download_cancel`: Controls active downloads.
+- Event `RI_DOWNLOAD_UPDATED`: Streams progress (`received_bytes`, `total_bytes`), target path, MIME type, and state (`IN_PROGRESS`, `COMPLETED`, `CANCELLED`, `FAILED`).
+- Functions `download_pause`, `download_resume`, `download_cancel`: Controls active downloads.
 
 ### 8. DevTools and Zoom
-* Functions `tab_show_devtools`, `tab_close_devtools`, `tab_inspect_element_at`: Opens detached or docked Chrome DevTools for developer inspection.
-* Functions `tab_set_zoom` and `tab_get_zoom`: Controls page scale (Cmd + / Cmd -).
+- Functions `tab_show_devtools`, `tab_close_devtools`, `tab_inspect_element_at`: Opens detached or docked Chrome DevTools for developer inspection.
+- Functions `tab_set_zoom` and `tab_get_zoom`: Controls page scale (Cmd + / Cmd -).
 
 ## Function Table Definitions
 
