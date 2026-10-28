@@ -1,119 +1,300 @@
-/* Riarc browser SDK, ABI 1. No Chromium headers are part of this interface. */
+/*
+ * riarc browser SDK public C ABI.
+ * No Chromium headers are part of this interface.
+ * Indentation standard: Real tabs (\t), 4-column tab width.
+ */
+
 #ifndef RIARC_SDK_H
 #define RIARC_SDK_H
+
 #include <stddef.h>
 #include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define RI_API_VERSION 1u
-typedef uint64_t ri_handle;
-typedef enum ri_status {
-  RI_OK = 0,
-  RI_INVALID_ARGUMENT = 1,
-  RI_INVALID_HANDLE = 2,
-  RI_WRONG_THREAD = 3,
-  RI_NOT_READY = 4,
-  RI_BUSY = 5,
-  RI_UNSUPPORTED = 6
-} ri_status;
-typedef enum ri_event_type {
-  RI_PROFILE_READY = 1,
-  RI_NAVIGATION_STARTED,
-  RI_NAVIGATION_FINISHED,
-  RI_TITLE_CHANGED,
-  RI_SCRIPT_RESULT,
-  RI_POPUP_CREATED,
-  RI_RENDERER_TERMINATED,
-  RI_CLOSE_REQUESTED,
-  RI_APP_REOPEN_REQUESTED,
-  RI_OPEN_URL_REQUESTED,
-  RI_NEW_TAB_REQUESTED,
-  RI_NEW_WINDOW_REQUESTED
-} ri_event_type;
-typedef enum ri_renderer_exit_reason {
-  RI_RENDERER_EXIT_UNKNOWN = 0,
-  RI_RENDERER_EXIT_NORMAL = 1,
-  RI_RENDERER_EXIT_ABNORMAL = 2,
-  RI_RENDERER_EXIT_CRASHED = 3,
-  RI_RENDERER_EXIT_KILLED = 4,
-  RI_RENDERER_EXIT_OUT_OF_MEMORY = 5,
-  RI_RENDERER_EXIT_LAUNCH_FAILED = 6
-} ri_renderer_exit_reason;
-enum {
-  RI_CAP_NATIVE_VIEW = 1u << 0,
-  RI_CAP_PERSISTENT_PROFILES = 1u << 1,
-  RI_CAP_NAVIGATION = 1u << 2,
-  RI_CAP_JAVASCRIPT = 1u << 3,
-  RI_CAP_POPUP_CONTENTS = 1u << 4,
-  RI_CAP_APPLICATION_EVENTS = 1u << 5
-};
-typedef struct ri_sdk_info {
-  uint32_t struct_size;
-  uint32_t api_version;
-  uint64_t capabilities;
-  const char* engine;          /* "chromium" */
-  const char* engine_version;  /* Compiled Chromium version. */
-  const char* engine_revision; /* Compiled Chromium last-change identifier. */
-} ri_sdk_info;
-typedef struct ri_event {
-  uint32_t struct_size;
-  ri_event_type type;
-  ri_handle profile; /* Application requests use profile=tab=0. */
-  ri_handle tab;
-  ri_handle related_tab; /* POPUP_CREATED: child handle; tab is its opener. */
-  uint64_t request_id;
-  int32_t code;     /* Net error, ri_renderer_exit_reason, or ri_status. */
-  const char* text; /* Title or JSON result, valid in callback only. */
-  const char* url;  /* UTF-8, valid in callback only. */
-} ri_event;
-typedef void (*ri_event_callback)(void* context, const ri_event* event);
 
-/* All calls and events run on the browser's AppKit main/UI thread. Events are
- * queued and never called inside the originating API call. Handles are unique
- * for a process lifetime and are invalid immediately after close returns.
- * Closing an object discards its queued callbacks. A popup handoff belongs to
- * its child and can report an already-closed opener. Cancelling a handoff by
- * replacing the callback destroys the unexposed child. Callback strings are
- * borrowed; copy them before returning. No client code or context may be
- * unloaded until set_event_callback(NULL, NULL) returns. Profiles may close
- * only after all their tabs close; this releases the SDK lease, without
- * deleting on-disk data. NSView ownership stays in the engine; attach(NULL)
- * detaches. The caller owns the parent NSView and must detach before destroying
- * it. */
+#define RI_API_VERSION 1u
+#define RI_API_VERSION_2 2u
+
+typedef uint64_t ri_handle;
+
+/* Status codes */
+typedef enum ri_status {
+	RI_OK = 0,
+	RI_INVALID_ARGUMENT = 1,
+	RI_INVALID_HANDLE = 2,
+	RI_WRONG_THREAD = 3,
+	RI_NOT_READY = 4,
+	RI_BUSY = 5,
+	RI_UNSUPPORTED = 6,
+	RI_CANCELLED = 7,
+	RI_FAILED = 8
+} ri_status;
+
+/* Event types */
+typedef enum ri_event_type {
+	/* ABI v1 baseline events */
+	RI_PROFILE_READY = 1,
+	RI_NAVIGATION_STARTED,
+	RI_NAVIGATION_FINISHED,
+	RI_TITLE_CHANGED,
+	RI_SCRIPT_RESULT,
+	RI_POPUP_CREATED,
+	RI_RENDERER_TERMINATED,
+	RI_CLOSE_REQUESTED,
+	RI_APP_REOPEN_REQUESTED,
+	RI_OPEN_URL_REQUESTED,
+	RI_NEW_TAB_REQUESTED,
+	RI_NEW_WINDOW_REQUESTED,
+
+	/* ABI v2 Arc workflow additions */
+	RI_FAVICON_CHANGED = 100,
+	RI_LOAD_PROGRESS_CHANGED,
+	RI_NAV_STATE_CHANGED,
+	RI_AUDIO_STATE_CHANGED,
+	RI_NAVIGATION_POLICY_REQUESTED,
+	RI_CONTEXT_MENU_REQUESTED,
+	RI_PERMISSION_REQUESTED,
+	RI_FIND_RESULT,
+	RI_DOWNLOAD_UPDATED,
+	RI_ZOOM_CHANGED
+} ri_event_type;
+
+/* Renderer termination reason */
+typedef enum ri_renderer_exit_reason {
+	RI_RENDERER_EXIT_UNKNOWN = 0,
+	RI_RENDERER_EXIT_NORMAL = 1,
+	RI_RENDERER_EXIT_ABNORMAL = 2,
+	RI_RENDERER_EXIT_CRASHED = 3,
+	RI_RENDERER_EXIT_KILLED = 4,
+	RI_RENDERER_EXIT_OUT_OF_MEMORY = 5,
+	RI_RENDERER_EXIT_LAUNCH_FAILED = 6
+} ri_renderer_exit_reason;
+
+/* Navigation policy decisions (critical for Peek link interception) */
+typedef enum ri_navigation_policy_decision {
+	RI_NAV_DECISION_ALLOW = 0,
+	RI_NAV_DECISION_CANCEL = 1,
+	RI_NAV_DECISION_OPEN_IN_NEW_TAB = 2,
+	RI_NAV_DECISION_OPEN_IN_PEEK = 3
+} ri_navigation_policy_decision;
+
+/* Permission types */
+typedef enum ri_permission_type {
+	RI_PERMISSION_GEOLOCATION = 1,
+	RI_PERMISSION_NOTIFICATIONS,
+	RI_PERMISSION_AUDIO_CAPTURE,
+	RI_PERMISSION_VIDEO_CAPTURE
+} ri_permission_type;
+
+/* Permission decisions */
+typedef enum ri_permission_decision {
+	RI_PERMISSION_DENY = 0,
+	RI_PERMISSION_ALLOW_ONCE = 1,
+	RI_PERMISSION_ALLOW_PERSISTENT = 2
+} ri_permission_decision;
+
+/* Download states */
+typedef enum ri_download_state {
+	RI_DOWNLOAD_IN_PROGRESS = 0,
+	RI_DOWNLOAD_COMPLETED = 1,
+	RI_DOWNLOAD_CANCELLED = 2,
+	RI_DOWNLOAD_FAILED = 3
+} ri_download_state;
+
+/* Capabilities flags */
+enum {
+	RI_CAP_NATIVE_VIEW = 1u << 0,
+	RI_CAP_PERSISTENT_PROFILES = 1u << 1,
+	RI_CAP_NAVIGATION = 1u << 2,
+	RI_CAP_JAVASCRIPT = 1u << 3,
+	RI_CAP_POPUP_CONTENTS = 1u << 4,
+	RI_CAP_APPLICATION_EVENTS = 1u << 5,
+	RI_CAP_FAVICON = 1u << 6,
+	RI_CAP_AUDIO_MONITOR = 1u << 7,
+	RI_CAP_MUTING = 1u << 8,
+	RI_CAP_FIND_IN_PAGE = 1u << 9,
+	RI_CAP_DOWNLOADS = 1u << 10,
+	RI_CAP_PERMISSIONS = 1u << 11,
+	RI_CAP_CONTEXT_MENU = 1u << 12,
+	RI_CAP_DEVTOOLS = 1u << 13,
+	RI_CAP_ZOOM = 1u << 14,
+	RI_CAP_NAVIGATION_POLICY = 1u << 15
+};
+
+typedef struct ri_sdk_info {
+	uint32_t struct_size;
+	uint32_t api_version;
+	uint64_t capabilities;
+	const char *engine;
+	const char *engine_version;
+	const char *engine_revision;
+} ri_sdk_info;
+
+/* Context menu request payload */
+typedef struct ri_context_menu_data {
+	int32_t x;
+	int32_t y;
+	const char *link_url;
+	const char *src_url;
+	const char *selection_text;
+	int32_t can_copy;
+	int32_t can_cut;
+	int32_t can_paste;
+	int32_t can_undo;
+	int32_t can_redo;
+	int32_t is_editable;
+} ri_context_menu_data;
+
+/* Find in page result payload */
+typedef struct ri_find_data {
+	uint64_t request_id;
+	int32_t number_of_matches;
+	int32_t active_match_ordinal;
+	int32_t final_update;
+} ri_find_data;
+
+/* Download update payload */
+typedef struct ri_download_data {
+	uint64_t download_id;
+	ri_download_state state;
+	int64_t received_bytes;
+	int64_t total_bytes;
+	const char *target_path;
+	const char *mime_type;
+	const char *file_name;
+} ri_download_data;
+
+/* Comprehensive event structure */
+typedef struct ri_event {
+	uint32_t struct_size;
+	ri_event_type type;
+	ri_handle profile;
+	ri_handle tab;
+	ri_handle related_tab;
+	uint64_t request_id;
+	int32_t code;
+	const char *text;
+	const char *url;
+
+	/* Extended v2 event properties */
+	double progress;
+	int32_t boolean_flag;
+	const ri_context_menu_data *context_menu;
+	const ri_find_data *find_result;
+	const ri_download_data *download;
+} ri_event;
+
+typedef void (*ri_event_callback)(void *context, const ri_event *event);
+
+/*
+ * ABI v1 Function Table:
+ * Baseline function table for cross-version contract acceptance.
+ */
 typedef struct ri_api_v1 {
-  uint32_t struct_size;
-  uint32_t api_version;
-  ri_status (*get_info)(ri_sdk_info* info);
-  ri_status (*set_event_callback)(ri_event_callback callback, void* context);
-  /* profile_key: [A-Za-z0-9_-], 1..64 chars, relative to --user-data-dir. */
-  ri_status (*profile_open)(const char* profile_key, ri_handle* profile);
-  ri_status (*profile_close)(ri_handle profile);
-  ri_status (*tab_create)(ri_handle profile, const char* url, ri_handle* tab);
-  ri_status (*tab_close)(ri_handle tab);
-  ri_status (*tab_attach)(ri_handle tab, void* parent_nsview);
-  ri_status (*tab_set_visible)(ri_handle tab, int visible);
-  ri_status (*tab_focus)(ri_handle tab);
-  ri_status (*tab_navigate)(ri_handle tab, const char* url);
-  ri_status (*tab_back)(ri_handle tab);
-  ri_status (*tab_forward)(ri_handle tab);
-  ri_status (*tab_reload)(ri_handle tab);
-  /* Isolated-world JS is privileged application code, never untrusted page
-   * input. Results are JSON encoded. Navigation may cancel an outstanding
-   * request. */
-  ri_status (*tab_evaluate_javascript)(ri_handle tab,
-                                       uint64_t request_id,
-                                       const char* script);
-  ri_status (*request_quit)(void);
+	uint32_t struct_size;
+	uint32_t api_version;
+	ri_status (*get_info)(ri_sdk_info *info);
+	ri_status (*set_event_callback)(ri_event_callback callback, void *context);
+	ri_status (*profile_open)(const char *profile_key, ri_handle *profile);
+	ri_status (*profile_close)(ri_handle profile);
+	ri_status (*tab_create)(ri_handle profile, const char *url, ri_handle *tab);
+	ri_status (*tab_close)(ri_handle tab);
+	ri_status (*tab_attach)(ri_handle tab, void *parent_nsview);
+	ri_status (*tab_set_visible)(ri_handle tab, int visible);
+	ri_status (*tab_focus)(ri_handle tab);
+	ri_status (*tab_navigate)(ri_handle tab, const char *url);
+	ri_status (*tab_back)(ri_handle tab);
+	ri_status (*tab_forward)(ri_handle tab);
+	ri_status (*tab_reload)(ri_handle tab);
+	ri_status (*tab_evaluate_javascript)(ri_handle tab, uint64_t request_id, const char *script);
+	ri_status (*request_quit)(void);
 } ri_api_v1;
 
-/* Engine entry point. Clients normally receive its table at startup,
- * so they need no link-time dependency on Chromium or this symbol. */
-const ri_api_v1* ri_get_api(uint32_t requested_version);
-/* The independent native client dylib exports these two symbols. */
-typedef int (*ri_client_start_fn)(const ri_api_v1* api);
+/*
+ * ABI v2 Function Table:
+ * Comprehensive function table providing all native Arc browser capabilities.
+ */
+typedef struct ri_api_v2 {
+	uint32_t struct_size;
+	uint32_t api_version;
+
+	/* Runtime and events */
+	ri_status (*get_info)(ri_sdk_info *info);
+	ri_status (*set_event_callback)(ri_event_callback callback, void *context);
+
+	/* Profile management */
+	ri_status (*profile_open)(const char *profile_key, ri_handle *profile);
+	ri_status (*profile_close)(ri_handle profile);
+
+	/* Tab lifecycle and view hierarchy */
+	ri_status (*tab_create)(ri_handle profile, const char *url, ri_handle *tab);
+	ri_status (*tab_close)(ri_handle tab);
+	ri_status (*tab_attach)(ri_handle tab, void *parent_nsview);
+	ri_status (*tab_detach)(ri_handle tab);
+	ri_status (*tab_set_visible)(ri_handle tab, int visible);
+	ri_status (*tab_focus)(ri_handle tab);
+	ri_status (*tab_resign_focus)(ri_handle tab);
+
+	/* Navigation controls */
+	ri_status (*tab_navigate)(ri_handle tab, const char *url);
+	ri_status (*tab_stop)(ri_handle tab);
+	ri_status (*tab_reload)(ri_handle tab, int ignore_cache);
+	ri_status (*tab_back)(ri_handle tab);
+	ri_status (*tab_forward)(ri_handle tab);
+
+	/* Audio and muting */
+	ri_status (*tab_set_muted)(ri_handle tab, int muted);
+	ri_status (*tab_is_muted)(ri_handle tab, int *muted);
+
+	/* Navigation policy (Peek link routing) */
+	ri_status (*tab_respond_navigation_policy)(uint64_t request_id,
+											   ri_navigation_policy_decision decision);
+
+	/* Find in page */
+	ri_status (*tab_find)(ri_handle tab, const char *query, int forward, int match_case,
+						  int find_next);
+	ri_status (*tab_stop_find)(ri_handle tab, int clear_selection);
+
+	/* Context menu commands */
+	ri_status (*tab_execute_edit_command)(ri_handle tab, const char *command);
+
+	/* Permissions */
+	ri_status (*tab_respond_permission)(uint64_t request_id, ri_permission_decision decision);
+
+	/* Downloads */
+	ri_status (*download_cancel)(uint64_t download_id);
+	ri_status (*download_pause)(uint64_t download_id);
+	ri_status (*download_resume)(uint64_t download_id);
+
+	/* Page zoom */
+	ri_status (*tab_set_zoom)(ri_handle tab, double factor);
+	ri_status (*tab_get_zoom)(ri_handle tab, double *factor);
+
+	/* DevTools */
+	ri_status (*tab_show_devtools)(ri_handle tab, int detached);
+	ri_status (*tab_close_devtools)(ri_handle tab);
+	ri_status (*tab_inspect_element_at)(ri_handle tab, int x, int y);
+
+	/* JavaScript evaluation */
+	ri_status (*tab_evaluate_javascript)(ri_handle tab, uint64_t request_id, const char *script);
+
+	/* Application */
+	ri_status (*request_quit)(void);
+} ri_api_v2;
+
+/* Engine entry points */
+const ri_api_v1 *ri_get_api(uint32_t requested_version);
+const void *ri_get_api_versioned(uint32_t requested_version);
+
+/* Native client entry points */
+typedef int (*ri_client_start_fn)(const ri_api_v1 *api);
+typedef int (*ri_client_start_v2_fn)(const ri_api_v2 *api);
 typedef void (*ri_client_stop_fn)(void);
+
 #ifdef __cplusplus
 }
 #endif
-#endif
+
+#endif /* RIARC_SDK_H */

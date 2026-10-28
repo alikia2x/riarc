@@ -53,6 +53,13 @@ Safety and lifetimes:
 Language requirement:
 - All code, comments, docstrings, commit messages, and documentation must be in English.
 
+Formatting and indentation standards:
+- C, C++, Objective-C, and Shell files MUST use real tabs (`\t`) with 4-column tab width. Soft tabs or 2-space indentation in C code are strictly forbidden.
+- Python files use 4 spaces.
+- JSON, YAML, and GN files use 2 spaces.
+- Run `./scripts/format.sh` to format C/C++/ObjC code using the repository `.clang-format`.
+- Run `./scripts/lint.sh` to verify formatting, language compliance, boundary rules, and unit tests before committing.
+
 ## Documentation Standards
 
 Documentation must remain factual, dense, and evergreen:

@@ -6,5 +6,5 @@ namespace riarc {
 std::unique_ptr<ChromeBrowserMainExtraParts> CreateBrowserMainExtraParts();
 void ShutdownSDK();
 void ReleaseAppKeepAlive();
-}  // namespace riarc
+} // namespace riarc
 #endif

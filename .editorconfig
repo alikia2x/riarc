@@ -1,0 +1,35 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+# C / C++ / Objective-C: Tabs only, 4-column tab width
+[*.{c,h,cpp,hpp,mm,m}]
+indent_style = tab
+indent_size = 4
+tab_width = 4
+
+# Shell scripts: Tabs only, 4-column tab width
+[*.sh]
+indent_style = tab
+indent_size = 4
+tab_width = 4
+
+# Python: 4 spaces
+[*.py]
+indent_style = space
+indent_size = 4
+
+# Data / Configuration: 2 spaces
+[*.{json,yaml,yml,gn,gni}]
+indent_style = space
+indent_size = 2
+
+# Documentation
+[*.md]
+indent_style = space
+indent_size = 2
+trim_trailing_whitespace = false

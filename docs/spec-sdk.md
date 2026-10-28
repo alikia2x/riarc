@@ -1,109 +1,201 @@
-# SDK Interface Specification (C ABI & Evolution)
+# SDK Interface Specification (C ABI & Arc Capabilities)
 
-This document specifies the stable C Application Binary Interface (ABI) exported by the Riarc Chromium SDK and used by the native AppKit client.
+This document specifies the stable C Application Binary Interface (ABI) exported by the riarc Chromium SDK and consumed by the native AppKit client.
 
+All C header definitions reside in `sdk/include/riarc.h`.
+Indentation standard: Real tabs (`\t`), 4-column tab width.
 
-## 1. ABI Version 1 Baseline (`RI_API_VERSION 1`)
+## Architecture and Versioning Strategy
 
-Defined in `sdk/include/riarc.h`, this interface represents the frozen baseline for cross-version validation.
+The boundary maintains a strict separation:
+1. Chromium C++ types (`content::WebContents*`, `Profile*`) never cross into client code.
+2. The client interacts solely with opaque 64-bit integer handles (`ri_handle`), plain structs, and versioned function tables.
+3. ABI v1 (`RI_API_VERSION 1u`) serves as the frozen baseline for kernel upgrade validation.
+4. ABI v2 (`RI_API_VERSION_2 2u`) expands the interface to deliver all native browser features required by the Arc workflow.
 
-### 1.1 Types & Enumerations
+## Types and Capabilities
 
-```c
-typedef uint64_t ri_handle;
+### Handles and Return Codes
+* `ri_handle`: Monotonically increasing 64-bit identifier. Never recycled within a process lifetime.
+* `ri_status`:
+  - `RI_OK (0)`: Operation accepted and succeeded.
+  - `RI_INVALID_ARGUMENT (1)`: Null pointer or invalid value.
+  - `RI_INVALID_HANDLE (2)`: Handle does not exist or has been closed.
+  - `RI_WRONG_THREAD (3)`: Invoked outside the main UI thread.
+  - `RI_NOT_READY (4)`: Subsystem or target not initialized.
+  - `RI_BUSY (5)`: Profile has open tabs or operation is pending.
+  - `RI_UNSUPPORTED (6)`: Feature not supported by this build.
+  - `RI_CANCELLED (7)`: User or system cancelled.
+  - `RI_FAILED (8)`: Underlying engine failure.
 
-typedef enum ri_status {
-  RI_OK = 0,
-  RI_INVALID_ARGUMENT = 1,
-  RI_INVALID_HANDLE = 2,
-  RI_WRONG_THREAD = 3,
-  RI_NOT_READY = 4,
-  RI_BUSY = 5,
-  RI_UNSUPPORTED = 6
-} ri_status;
+### Capability Flags (`ri_sdk_info.capabilities`)
+* `RI_CAP_NATIVE_VIEW`: Can attach Cocoa NSView.
+* `RI_CAP_PERSISTENT_PROFILES`: Isolated on-disk profiles.
+* `RI_CAP_NAVIGATION`: Full navigation, history, and reload.
+* `RI_CAP_JAVASCRIPT`: Isolated-world script execution.
+* `RI_CAP_POPUP_CONTENTS`: Opener-preserving popup adoption.
+* `RI_CAP_APPLICATION_EVENTS`: Dock reopen, URL launch events.
+* `RI_CAP_FAVICON`: Favicon bitmap/URL extraction.
+* `RI_CAP_AUDIO_MONITOR`: Tab audio playback state detection.
+* `RI_CAP_MUTING`: Per-tab audio muting.
+* `RI_CAP_FIND_IN_PAGE`: In-page search with match counts.
+* `RI_CAP_DOWNLOADS`: Download lifecycle delegation.
+* `RI_CAP_PERMISSIONS`: Native permission prompts (Camera, Mic, Location).
+* `RI_CAP_CONTEXT_MENU`: Native NSMenu context menu delegation.
+* `RI_CAP_DEVTOOLS`: Chrome DevTools inspection.
+* `RI_CAP_ZOOM`: Page scale and zoom control.
+* `RI_CAP_NAVIGATION_POLICY`: Interception of departing cross-origin links for Peek.
 
-typedef enum ri_event_type {
-  RI_PROFILE_READY = 1,
-  RI_NAVIGATION_STARTED,
-  RI_NAVIGATION_FINISHED,
-  RI_TITLE_CHANGED,
-  RI_SCRIPT_RESULT,
-  RI_POPUP_CREATED,
-  RI_RENDERER_TERMINATED,
-  RI_CLOSE_REQUESTED,
-  RI_APP_REOPEN_REQUESTED,
-  RI_OPEN_URL_REQUESTED,
-  RI_NEW_TAB_REQUESTED,
-  RI_NEW_WINDOW_REQUESTED
-} ri_event_type;
-```
+## Arc Workflow Feature Mapping
 
-### 1.2 Function Table (`ri_api_v1`)
+### 1. Visual Indicators and Loading State
+* Event `RI_FAVICON_CHANGED`: Fired when the tab extracts a new favicon URL or bitmap. Delivers `event->url`.
+* Event `RI_LOAD_PROGRESS_CHANGED`: Delivers normalized progress from 0.0 to 1.0 via `event->progress`.
+* Event `RI_NAV_STATE_CHANGED`: Supplies boolean flags for `can_go_back`, `can_go_forward`, and loading status.
+* Function `tab_stop`: Halts ongoing page loading.
 
+### 2. Audio Indicators and Tab Muting
+* Event `RI_AUDIO_STATE_CHANGED`: Fired when a tab starts or stops emitting sound. Enables animated equalizer icons in the sidebar.
+* Functions `tab_set_muted` and `tab_is_muted`: Allows one-click muting of noisy background tabs.
+
+### 3. Peek and Little Arc (Navigation Policy Interception)
+When clicking a link inside a Pinned Tab that leads outside the pinned anchor domain, Arc presents the destination inside a modal Peek card rather than navigating in-place.
+* Event `RI_NAVIGATION_POLICY_REQUESTED`: Emitted before navigation commits.
+* Function `tab_respond_navigation_policy(request_id, decision)`:
+  - `RI_NAV_DECISION_ALLOW`: Proceeds with in-place navigation.
+  - `RI_NAV_DECISION_CANCEL`: Aborts the navigation.
+  - `RI_NAV_DECISION_OPEN_IN_NEW_TAB`: Opens destination as an unpinned Today tab.
+  - `RI_NAV_DECISION_OPEN_IN_PEEK`: Client spawns an overlay Peek card to render the target.
+
+### 4. Native macOS Context Menus
+Arc uses native AppKit menus rather than Chromium Views menus.
+* Event `RI_CONTEXT_MENU_REQUESTED`: Delivers selection text, link target URL, media source URL, screen coordinates (x, y), and editing flags (`can_copy`, `can_paste`, `is_editable`).
+* The client presents an AppKit `NSMenu`.
+* Function `tab_execute_edit_command(tab, "Copy" | "Paste" | "Cut" | "SelectAll" | "Undo" | "Redo")`: Dispatches standard editing actions back to the engine.
+
+### 5. Find in Page
+* Function `tab_find(tab, query, forward, match_case, find_next)`: Starts or advances in-page search.
+* Event `RI_FIND_RESULT`: Returns `number_of_matches`, `active_match_ordinal`, and `final_update`.
+* Function `tab_stop_find(tab, clear_selection)`: Dismisses search highlighting.
+
+### 6. Native Permission Requests
+* Event `RI_PERMISSION_REQUESTED`: Relays site requests for Camera, Microphone, Geolocation, or Notifications.
+* Function `tab_respond_permission(request_id, decision)`: Responds with `ALLOW_ONCE`, `ALLOW_PERSISTENT`, or `DENY`.
+
+### 7. Download Management
+* Event `RI_DOWNLOAD_UPDATED`: Streams progress (`received_bytes`, `total_bytes`), target path, MIME type, and state (`IN_PROGRESS`, `COMPLETED`, `CANCELLED`, `FAILED`).
+* Functions `download_pause`, `download_resume`, `download_cancel`: Controls active downloads.
+
+### 8. DevTools and Zoom
+* Functions `tab_show_devtools`, `tab_close_devtools`, `tab_inspect_element_at`: Opens detached or docked Chrome DevTools for developer inspection.
+* Functions `tab_set_zoom` and `tab_get_zoom`: Controls page scale (Cmd + / Cmd -).
+
+## Function Table Definitions
+
+### ABI v1 Baseline (`ri_api_v1`)
 ```c
 typedef struct ri_api_v1 {
-  uint32_t struct_size;
-  uint32_t api_version;
-
-  ri_status (*get_info)(ri_sdk_info* info);
-  ri_status (*set_event_callback)(ri_event_callback callback, void* context);
-
-  /* Profile Management */
-  ri_status (*profile_open)(const char* profile_key, ri_handle* profile);
-  ri_status (*profile_close)(ri_handle profile);
-
-  /* Tab Lifecycle */
-  ri_status (*tab_create)(ri_handle profile, const char* url, ri_handle* tab);
-  ri_status (*tab_close)(ri_handle tab);
-
-  /* Cocoa View Attachment & State */
-  ri_status (*tab_attach)(ri_handle tab, void* parent_nsview);
-  ri_status (*tab_set_visible)(ri_handle tab, int visible);
-  ri_status (*tab_focus)(ri_handle tab);
-
-  /* Navigation Commands */
-  ri_status (*tab_navigate)(ri_handle tab, const char* url);
-  ri_status (*tab_back)(ri_handle tab);
-  ri_status (*tab_forward)(ri_handle tab);
-  ri_status (*tab_reload)(ri_handle tab);
-
-  /* Script Execution */
-  ri_status (*tab_evaluate_javascript)(ri_handle tab,
-                                       uint64_t request_id,
-                                       const char* script);
-
-  ri_status (*request_quit)(void);
+	uint32_t struct_size;
+	uint32_t api_version;
+	ri_status (*get_info)(ri_sdk_info* info);
+	ri_status (*set_event_callback)(ri_event_callback callback, void* context);
+	ri_status (*profile_open)(const char* profile_key, ri_handle* profile);
+	ri_status (*profile_close)(ri_handle profile);
+	ri_status (*tab_create)(ri_handle profile, const char* url, ri_handle* tab);
+	ri_status (*tab_close)(ri_handle tab);
+	ri_status (*tab_attach)(ri_handle tab, void* parent_nsview);
+	ri_status (*tab_set_visible)(ri_handle tab, int visible);
+	ri_status (*tab_focus)(ri_handle tab);
+	ri_status (*tab_navigate)(ri_handle tab, const char* url);
+	ri_status (*tab_back)(ri_handle tab);
+	ri_status (*tab_forward)(ri_handle tab);
+	ri_status (*tab_reload)(ri_handle tab);
+	ri_status (*tab_evaluate_javascript)(ri_handle tab,
+										 uint64_t request_id,
+										 const char* script);
+	ri_status (*request_quit)(void);
 } ri_api_v1;
 ```
 
-
-## 2. Planned ABI Version 2 Extensions
-
-To support richer product features without breaking ABI v1 binary stability, ABI v2 will introduce additional capability flags and event types:
-
-### 2.1 Proposed New Event Types
-* `RI_FAVICON_UPDATED`: Notifies client of new Favicon image data/URL.
-* `RI_LOAD_PROGRESS_CHANGED`: Delivers double value (0.0 to 1.0) for progress indicators.
-* `RI_AUDIO_STATE_CHANGED`: Indicates whether tab is actively playing audio, enabling mute buttons.
-* `RI_NAV_STATE_CHANGED`: Supplies `can_go_back` and `can_go_forward` boolean states.
-* `RI_PERMISSION_REQUESTED`: Relays camera/microphone/location permission prompts to native dialogs.
-
-### 2.2 Proposed Function Table Additions
+### ABI v2 Complete Arc Suite (`ri_api_v2`)
 ```c
-/* Tab Visuals & Audio */
-ri_status (*tab_set_muted)(ri_handle tab, int muted);
+typedef struct ri_api_v2 {
+	uint32_t struct_size;
+	uint32_t api_version;
 
-/* In-Page Search */
-ri_status (*tab_find)(ri_handle tab, const char* query, int forward);
-ri_status (*tab_stop_find)(ri_handle tab, int clear_selection);
+	/* Runtime and events */
+	ri_status (*get_info)(ri_sdk_info* info);
+	ri_status (*set_event_callback)(ri_event_callback callback, void* context);
 
-/* Download Observation */
-ri_status (*set_download_callback)(ri_download_callback callback, void* context);
+	/* Profile management */
+	ri_status (*profile_open)(const char* profile_key, ri_handle* profile);
+	ri_status (*profile_close)(ri_handle profile);
+
+	/* Tab lifecycle and view hierarchy */
+	ri_status (*tab_create)(ri_handle profile, const char* url, ri_handle* tab);
+	ri_status (*tab_close)(ri_handle tab);
+	ri_status (*tab_attach)(ri_handle tab, void* parent_nsview);
+	ri_status (*tab_detach)(ri_handle tab);
+	ri_status (*tab_set_visible)(ri_handle tab, int visible);
+	ri_status (*tab_focus)(ri_handle tab);
+	ri_status (*tab_resign_focus)(ri_handle tab);
+
+	/* Navigation controls */
+	ri_status (*tab_navigate)(ri_handle tab, const char* url);
+	ri_status (*tab_stop)(ri_handle tab);
+	ri_status (*tab_reload)(ri_handle tab, int ignore_cache);
+	ri_status (*tab_back)(ri_handle tab);
+	ri_status (*tab_forward)(ri_handle tab);
+
+	/* Audio and muting */
+	ri_status (*tab_set_muted)(ri_handle tab, int muted);
+	ri_status (*tab_is_muted)(ri_handle tab, int* muted);
+
+	/* Navigation policy (Peek link routing) */
+	ri_status (*tab_respond_navigation_policy)(uint64_t request_id,
+											  ri_navigation_policy_decision decision);
+
+	/* Find in page */
+	ri_status (*tab_find)(ri_handle tab,
+						  const char* query,
+						  int forward,
+						  int match_case,
+						  int find_next);
+	ri_status (*tab_stop_find)(ri_handle tab, int clear_selection);
+
+	/* Context menu commands */
+	ri_status (*tab_execute_edit_command)(ri_handle tab, const char* command);
+
+	/* Permissions */
+	ri_status (*tab_respond_permission)(uint64_t request_id,
+										ri_permission_decision decision);
+
+	/* Downloads */
+	ri_status (*download_cancel)(uint64_t download_id);
+	ri_status (*download_pause)(uint64_t download_id);
+	ri_status (*download_resume)(uint64_t download_id);
+
+	/* Page zoom */
+	ri_status (*tab_set_zoom)(ri_handle tab, double factor);
+	ri_status (*tab_get_zoom)(ri_handle tab, double* factor);
+
+	/* DevTools */
+	ri_status (*tab_show_devtools)(ri_handle tab, int detached);
+	ri_status (*tab_close_devtools)(ri_handle tab);
+	ri_status (*tab_inspect_element_at)(ri_handle tab, int x, int y);
+
+	/* JavaScript evaluation */
+	ri_status (*tab_evaluate_javascript)(ri_handle tab,
+										 uint64_t request_id,
+										 const char* script);
+
+	/* Application */
+	ri_status (*request_quit)(void);
+} ri_api_v2;
 ```
 
+## Threading and Memory Guarantees
 
-## 3. Memory & Lifetime Invariants
-
-1. **Borrow Semantics**: Pointers passed into `ri_event` are owned by the SDK engine and valid only for the duration of the callback. The client must make a deep copy if retaining data.
-2. **Handle Invalidation**: Calling `tab_close` or `profile_close` invalidates the handle immediately upon return. Any subsequent API calls referencing that handle return `RI_INVALID_HANDLE`.
-3. **Safe Teardown**: Before destroying a parent `NSView`, the client must invoke `tab_attach(tab, NULL)` to disconnect the Cocoa view hierarchy safely.
+1. Main UI Thread Invariant: All functions and callbacks run on the main AppKit thread.
+2. Borrowed String Lifetime: Strings in `ri_event` are borrowed and valid only during the callback.
+3. Monotonic Invalidation: Closing a tab immediately invalidates its handle and drops queued tasks for that handle.
