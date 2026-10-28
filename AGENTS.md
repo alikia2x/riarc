@@ -1,98 +1,62 @@
-# AGENTS.md - Contributor & Agent Engineering Guide
+# Contributor and Agent Guide
 
-Welcome to **riarc**. This guide defines the core mission, architectural invariants, code quality standards, and documentation guidelines for all agents and contributors. Read this before designing, implementing, or modifying anything in this repository.
+This document defines repository standards, architecture boundaries, and workflow conventions for contributors and automated agents.
 
----
+## Project Overview
 
-## 1. Project Mission & Identity
+riarc is a native macOS browser implementing the Arc workflow on top of a custom Chromium SDK.
 
-**riarc** is a native macOS browser engineered to replicate and evolve the Arc browser workflow.
+The core principles:
+1. Native macOS client: Hot-path windowing, sidebar layout, and animations are built in AppKit and Swift.
+2. Decoupled data model: Spaces, profiles, pinned tabs, and folders persist in SQLite. Chromium web contents are runtime attachments.
+3. Inversion of control: Chromium runs as a headless rendering host. The AppKit client owns top-level windows and user commands.
+4. Kernel upgrade resilience: Chromium version upgrades must only touch the SDK adapter; client code and test fixtures remain unchanged.
 
-Our foundational principles:
-1. **Native macOS Excellence**: Built with AppKit and modern Swift. UI animations (spring physics, non-reflow compact sidebar overlays, borderless rounded stage) must feel first-class on Apple Silicon and ProMotion (120Hz).
-2. **Decoupled Data Architecture**: Workspaces (Spaces), Profiles, Pinned Tabs, and Folders exist as permanent, durable records in SQLite. Running Chromium web pages are ephemeral runtime attachments.
-3. **Inversion of Control (ADK Pattern)**: Chromium runs strictly as a headless rendering and browser-services host. All native windowing, command routing, and tab organization belong to the AppKit client.
-4. **Resilient Kernel Upgrades**: Upgrading the underlying Chromium version MUST NOT require code changes in the upper-layer native client or contract test harness.
+## Architecture Boundaries
 
----
+The architecture maintains four key boundaries:
 
-## 2. Architectural Invariants
+Window management
+Chromium runs with --no-startup-window and never creates top-level NSWindow instances. It yields content views (WebContentsViewCocoa) to the client.
 
-Agents and contributors must never violate the following boundaries:
+C ABI boundary
+The boundary in sdk/include/riarc.h uses C ABI conventions: opaque 64-bit integer handles (ri_handle), versioned function tables, and plain structs. Client code does not include Chromium C++ headers or link Chromium symbols.
 
-```
-┌────────────────────────────────────────────────────────┐
-│               AppKit / Swift Native Client             │
-│        (Window, Sidebar, Command Bar, Workspaces)      │
-└───────────────────────────┬────────────────────────────┘
-                            │ Pure C ABI (sdk/include/riarc.h)
-┌───────────────────────────▼────────────────────────────┐
-│                    Riarc Chromium SDK                  │
-│             (ri_sdk.mm, WebContents Adapter)           │
-└───────────────────────────┬────────────────────────────┘
-                            │
-┌───────────────────────────▼────────────────────────────┐
-│                      Chromium Core                     │
-│      (ProfileManager, Network, GPU, Sandboxed Renderers)│
-└────────────────────────────────────────────────────────┘
-```
+State and runtime decoupling
+Sidebar items (pinned tabs, folders, favorites) exist independently of whether their backing web page is instantiated. Closing a pinned tab destroys its WebContents to free resources while retaining the sidebar entry. Navigating a pinned tab updates currentURL while preserving anchorURL.
 
-1. **Window Ownership**: Chromium NEVER creates top-level windows in SDK mode. The host injects `--no-startup-window`, suppresses default Chrome UI, and passes `WebContentsViewCocoa` (`NSView*`) to the client.
-2. **Pure C ABI Boundary (`sdk/include/riarc.h`)**:
-   - The native client NEVER includes Chromium headers or links against Chromium C++ symbols.
-   - Communication across the boundary occurs strictly via versioned function tables, 64-bit opaque integer handles (`ri_handle`), and plain value structs.
-3. **Item vs Live Tab Decoupling**:
-   - An item (Pin, Folder, Favorite) exists independently of whether its web page is instantiated.
-   - Closing a pinned tab (`Cmd+W`) destroys its Chromium `WebContents` to reclaim resources, but the item NEVER disappears from the sidebar.
-   - Clicking an uninstantiated item lazily creates the live tab from `anchorURL`.
-4. **Profile Isolation**:
-   - Profiles are the fundamental security and storage boundary (Cookie, LocalStorage, IndexedDB, History).
-   - Spaces belong to a Profile. Switching Spaces within the same Profile preserves authentication states. Switching Profiles switches storage contexts completely.
+Profile isolation
+Profiles define the physical storage and security boundary for cookies, storage, and history. Spaces belong to a profile; spaces sharing a profile share authentication context, while switching profiles switches storage partitions.
 
----
+## Version Control
 
-## 3. Reference Assets & Tooling
+This repository uses Jujutsu (jj) instead of Git.
 
-When implementing features, inspect existing reference projects before writing code:
-* **Reference Repositories** (`/Users/alikia/Code/Reference/`):
-  - `Crest`: Reference implementation for AppKit/SwiftUI bridging to Chromium via C ABI.
-  - `Stedding`: Reference implementation for Chromium tab lifecycle and browser services.
-  - `Zen`: Reference implementation for compact vertical tabs and pinned tab state machines.
-* **Local Arc Preservation & Reverse Engineering**:
-  - Live local app: `/Applications/Arc.app`
-  - Frozen schemas & metadata: `tools/arc-archive/`
-  - Arc's data model reference: `tools/arc-archive/schemas/StorableSidebar.json`
-  - Analysis workflows (REA, `open-computer-use`, binary inspection): see `docs/reverse-engineering.md`.
+Agents and contributors must follow these VCS rules:
+1. Use jj commands (e.g. `jj status`, `jj diff`, `jj describe`, `jj log`) for inspecting and recording changes.
+2. When running jj in scripts or non-interactive shells, pass `--no-pager` or set `TERM=dumb` to prevent interactive pagers from hanging.
+3. Keep the working copy clean. Use `jj describe -m "..."` to give every logical change a clear, concise description.
+4. Review changes with `jj diff` before completing tasks.
 
----
+## Code Standards
 
-## 4. Coding Standards
+Implementation split:
+- Chromium SDK and bridge: Objective-C++ (.mm) and C++20.
+- Native client: Swift and AppKit. Auxiliary panels may use SwiftUI, but window and content stage hierarchies remain AppKit.
+- Automation and harness: Python 3.11+ and zsh/bash.
 
-1. **Language Split**:
-   - **Chromium SDK & Bridge**: Objective-C++ (`.mm`) / C++20.
-   - **Native Client UI & Logic**: Modern Swift & AppKit. SwiftUI may be used for standalone auxiliary views (e.g., settings panels), but hot-path window and content hierarchy must remain AppKit.
-   - **Harness & Automation**: Python 3.11+ / Shell (`zsh` / `bash`).
-2. **Strict Encapsulation**:
-   - Never expose `content::WebContents*`, `Profile*`, or internal C++ pointers to client code.
-   - Always retain generation tokens and handle-validation to prevent dangling callbacks when tabs or profiles are closed.
-3. **Thread Safety**:
-   - All SDK API calls and client callbacks execute on the browser UI / AppKit main thread.
-   - Long-running disk or network operations must not block the main thread.
-4. **Language Rule**:
-   - **Strictly English**: All code, symbol names, comments, docstrings, commit messages, and documentation files MUST be written in English.
+Safety and lifetimes:
+- Never expose content::WebContents or internal Chromium pointers across the SDK boundary.
+- Validate handles and monotonic generation tokens in callbacks to prevent delivery to closed tabs or profiles.
+- SDK calls and client callbacks execute on the main UI thread. Disk and network I/O must not block the main thread.
 
----
+Language requirement:
+- All code, comments, docstrings, commit messages, and documentation must be in English.
 
-## 5. Documentation Standards (Anti-Slop Guidelines)
+## Documentation Standards
 
-To prevent documentation rot and maintain engineering rigor:
-1. **Evergreen Over Ephemeral**:
-   - Never write personal logs, bug-hunting narratives, or daily diary entries into architectural or specification files (*e.g., "Yesterday we fixed a blank window bug..."*).
-   - Document **invariants, state transitions, API contracts, and usage instructions**.
-2. **Zero Defensive Disclaimers**:
-   - Eliminate AI defensive filler (*e.g., "This does not guarantee...", "We cannot promise...", "This is not an endorsement..."*). State concrete capabilities and limitations plainly.
-3. **No Phantom Links or Fake Personas**:
-   - Link only to files and symbols that actually exist in the repository.
-   - Never use fictional personas or AI agent names in specifications.
-4. **Clarity and Density**:
-   - Use tables, type definitions, ASCII/Mermaid flowcharts, and clear step-by-step instructions.
+Documentation must remain factual, dense, and evergreen:
+- State concrete capabilities, invariants, and limitations directly without defensive disclaimers.
+- Do not write bug-hunting narratives, personal diaries, or ephemeral status logs into specification or architecture documents.
+- Only link to files and symbols that exist in the repository.
+- Avoid decorative formatting such as ASCII art boxes, repetitive horizontal rules, and excessive bolding.

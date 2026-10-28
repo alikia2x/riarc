@@ -1,49 +1,30 @@
-# riarc
+# RiArc
 
-A native macOS browser engineered to replicate and evolve the Arc browser workflow.
+RiArc is a native macOS browser engineered to replicate and evolve the Arc browser workflow. It embeds a custom Chromium SDK through a versioned C ABI, with an independent AppKit and Swift client owning the window hierarchy, animations, and workspace state.
 
-**riarc** embeds a custom Chromium SDK via a clean, versioned C ABI, with an independent native AppKit/Swift client owning the window hierarchy, animations, and workspace state.
+## Core Principles
 
----
+- Inversion of control: Chromium runs strictly as a headless rendering and browser services engine using --no-startup-window. Window management, command palettes, and sidebar interactions belong to the native macOS client.
+- Decoupled data architecture: Spaces, profiles, pinned tabs, and folders are durable records stored in SQLite. Chromium web contents are runtime attachments lazily instantiated on demand.
+- Immersive native UI: ProMotion (120Hz) animations, non-reflow compact sidebar overlays, borderless rounded stage, and centered Command Bar (Cmd+T and Cmd+L).
+- Kernel upgrade resilience: Upgrades to the underlying Chromium version require adaptations strictly inside the SDK adapter. Client code and contract test harnesses remain unmodified.
 
-## Key Pillars
+## Architecture
 
-* **Inversion of Control (ADK Pattern)**: Chromium runs strictly as a headless rendering and browser services engine (`--no-startup-window`). All window management, command palettes, and sidebar interactions belong to the native macOS client.
-* **Decoupled Data Architecture**: Spaces, Profiles, Pinned Tabs, and Folders are durable records stored in SQLite. Chromium web pages (`WebContents`) are ephemeral runtime attachments lazily instantiated on demand.
-* **Immersive Native UI**: Full ProMotion (120Hz) fluid interactions, non-reflow compact sidebar overlays, borderless rounded stage, and centered Command Bar (`Cmd+T` / `Cmd+L`).
-* **Kernel Upgrade Resilience**: Upgrading the underlying Chromium version requires adaptations strictly inside the SDK adapter. The native client code and contract test harness remain completely unmodified.
-
----
-
-## Architectural Topology
-
-```
-               ┌────────────────────────────────────────┐
-               │         AppKit Native Client           │
-               │   Spaces / Pins / Sidebar / Animation  │
-               └───────────────────┬────────────────────┘
-                                   │ C ABI (sdk/include/riarc.h)
-               ┌───────────────────▼────────────────────┐
-               │          Riarc Chromium SDK            │
-               │   (ri_sdk.mm / WebContents Adapter)    │
-               └───────────────────┬────────────────────┘
-                                   │
-               ┌───────────────────▼────────────────────┐
-               │             Chromium Core              │
-               │   (ProfileManager / Network / GPU)     │
-               └────────────────────────────────────────┘
-```
-
----
+The project is structured across three layers:
+1. Native Client (AppKit/Swift): Owns NSWindow, sidebar, tabs, space organization, and command routing.
+2. RiArc SDK Adapter (Objective-C++): Translates the C ABI (sdk/include/riarc.h) to Chromium internals.
+3. Chromium Core: Provides ProfileManager, network stack, GPU process, and sandboxed renderers.
 
 ## Quickstart
 
-### Prerequisites
-* macOS 14.0+ (Apple Silicon)
-* Python 3.11+
-* Ninja, Clang (Xcode Command Line Tools)
+Prerequisites:
+- macOS 14.0+ (Apple Silicon)
+- Python 3.11+
+- Ninja and Clang (Xcode Command Line Tools)
+- Jujutsu (jj) for version control
 
-### Run Contract Validation Harness
+Run contract validation harness:
 ```bash
 # Run automated cross-version upgrade acceptance pipeline
 ./scripts/verify-sdk-upgrade.sh --help
@@ -55,15 +36,12 @@ python3 tests/run_sdk_contract.py \
   --riarc-test-report build/smoke.json
 ```
 
----
+## Documentation
 
-## Documentation Index
-
-* **[AGENTS.md](AGENTS.md)**: Contributor playbook, architectural boundaries, coding and documentation standards.
-* **[Architecture](docs/architecture.md)**: Deep dive into the inversion of control host, C ABI, and Chromium integration.
-* **[Product Specification](docs/spec-product.md)**: Arc workflow specifications, state machine, and interaction models.
-* **[SDK Specification](docs/spec-sdk.md)**: C ABI function table, events, and API version evolution.
-* **[Reverse Engineering](docs/reverse-engineering.md)**: Arc preservation, schema analysis (`StorableSidebar.json`), and REA workflows.
-* **[Testing & Upgrades](docs/testing.md)**: Cross-version acceptance pipeline, smoke criteria, and verification scripts.
-* **[SDK Developer Guide](sdk/README.md)**: Guide for compiling and embedding the SDK within Chromium GN targets.
-* **[Contract Harness Guide](tests/README.md)**: Running standalone contract tests and inspecting JSON event traces.
+- [Architecture](docs/architecture.md): Inversion of control host, C ABI, and Chromium integration details.
+- [Product Specification](docs/spec-product.md): Arc workflow specifications, state machine, and interaction models.
+- [SDK Specification](docs/spec-sdk.md): C ABI function table, events, and API version evolution.
+- [Reverse Engineering](docs/reverse-engineering.md): Arc preservation, schema analysis (StorableSidebar.json), and REA workflows.
+- [Testing and Upgrades](docs/testing.md): Cross-version acceptance pipeline, smoke criteria, and verification scripts.
+- [SDK Developer Guide](sdk/README.md): Compiling and embedding the SDK within Chromium GN targets.
+- [Contract Harness Guide](tests/README.md): Running contract tests and inspecting JSON event traces.

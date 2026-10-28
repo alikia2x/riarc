@@ -2,7 +2,6 @@
 
 This document specifies the automated contract testing harness and verification standards used to validate kernel upgrade resilience.
 
----
 
 ## 1. Upgrade Verification Pipeline (`scripts/verify-sdk-upgrade.sh`)
 
@@ -33,7 +32,6 @@ The primary quality gate of **riarc** is that upgrading Chromium must require **
                    (Check zero source hash diff & exact byte match)
 ```
 
----
 
 ## 2. Test Harness Requirements (`tests/run_sdk_contract.py`)
 
@@ -58,7 +56,6 @@ The contract validator verifies the following assertions against a real running 
    - Computes cryptographic SHA-256 hashes of client headers, Objective-C facade, sample client source, and Python test scripts.
    - Asserts that hashes before and after engine upgrades remain 100% identical.
 
----
 
 ## 3. Running Tests Manually
 

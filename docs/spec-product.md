@@ -2,7 +2,6 @@
 
 This document defines the functional behavior, data state machine, and interaction specifications for the native client.
 
----
 
 ## 1. Core Entity State Machine
 
@@ -35,7 +34,6 @@ Behavioral rules:
 * Closing the page (`Cmd+W`) destroys the live web view, clears `currentURL`, and resets state to dormant. The next click opens `anchorURL`.
 * "Replace Pinned URL" explicitly updates `anchorURL` to the current page location.
 
----
 
 ## 2. Interaction Specifications
 
@@ -67,7 +65,6 @@ Behavioral rules:
   - Pressing `Esc` or clicking outside dismisses and destroys the Peek view immediately.
   - An action button ("Open in Today Tabs") allows converting the Peek view into a regular tab in the sidebar.
 
----
 
 ## 3. Data Persistence & Recovery
 

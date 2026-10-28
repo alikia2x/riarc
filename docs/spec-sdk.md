@@ -2,7 +2,6 @@
 
 This document specifies the stable C Application Binary Interface (ABI) exported by the Riarc Chromium SDK and used by the native AppKit client.
 
----
 
 ## 1. ABI Version 1 Baseline (`RI_API_VERSION 1`)
 
@@ -77,7 +76,6 @@ typedef struct ri_api_v1 {
 } ri_api_v1;
 ```
 
----
 
 ## 2. Planned ABI Version 2 Extensions
 
@@ -103,7 +101,6 @@ ri_status (*tab_stop_find)(ri_handle tab, int clear_selection);
 ri_status (*set_download_callback)(ri_download_callback callback, void* context);
 ```
 
----
 
 ## 3. Memory & Lifetime Invariants
 

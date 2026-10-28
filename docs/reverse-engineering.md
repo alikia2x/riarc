@@ -2,7 +2,6 @@
 
 This document defines how we inspect, preserve, and reverse engineer Arc's data structures, window layout, and interaction behaviors.
 
----
 
 ## 1. Arc Preservation & Offline Bypass
 
@@ -47,7 +46,6 @@ To prevent local Arc from locking up or forcing a redirect after sunset:
    ```
    Retain this file to bypass onboarding dialogs if network checks fail.
 
----
 
 ## 2. Arc Data Schema (`StorableSidebar.json`)
 
@@ -74,7 +72,6 @@ Every item in `containers[1].items` possesses:
 
 This confirms our architectural choice: **a Tab in the sidebar is simply an item metadata node, not a running web process.**
 
----
 
 ## 3. Reverse Engineering with REA (`morluto/rea`)
 
@@ -97,7 +94,6 @@ When analyzing Arc's binary behavior:
 2. **Hit-Testing Coordinates**: The tracking rectangle thresholds used to reveal the compact sidebar on edge hover.
 3. **Cross-Origin Link Routing**: Exact logic distinguishing in-place navigation from opening a modal Peek window.
 
----
 
 ## 4. Behavior Capture with `open-computer-use`
 
