@@ -10,11 +10,14 @@
 #include "base/values.h"
 #include "base/version_info/version_info.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/favicon/favicon_utils.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "components/favicon/content/content_favicon_driver.h"
+#include "components/favicon/core/favicon_driver_observer.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
@@ -29,12 +32,17 @@
 #include "riarc/sdk/include/riarc.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
+#include "ui/gfx/codec/png_codec.h"
+#include "ui/gfx/image/image.h"
+#include "ui/gfx/image/image_skia.h"
+#include "ui/gfx/image/image_skia_rep.h"
 #include "url/gurl.h"
 #import <AppKit/AppKit.h>
 #include <map>
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace riarc {
 namespace {
@@ -44,6 +52,8 @@ struct PendingEvent {
 	uint64_t request = 0;
 	int code = 0;
 	std::string text, url;
+	std::vector<uint8_t> favicon_png;
+	uint64_t document_epoch = 0;
 };
 struct ProfileLease {
 	std::string key;
@@ -76,21 +86,48 @@ ri_status UI() {
 			   ? RI_OK
 			   : RI_WRONG_THREAD;
 }
-class Tab final : public content::WebContentsObserver, public content::WebContentsDelegate {
+class Tab final : public content::WebContentsObserver,
+				  public content::WebContentsDelegate,
+				  public favicon::FaviconDriverObserver {
 public:
 	Tab(ri_handle id, ri_handle profile, std::unique_ptr<content::WebContents> contents)
 		: content::WebContentsObserver(contents.get()), id_(id), profile_(profile),
 		  contents_(std::move(contents)) {
 		contents_->SetDelegate(this);
+		favicon::CreateContentFaviconDriverForWebContents(contents_.get());
+		auto *driver = favicon::ContentFaviconDriver::FromWebContents(contents_.get());
+		driver->AddObserver(this);
 	}
 	~Tab() override {
 		weak_.InvalidateWeakPtrs();
+		favicon::ContentFaviconDriver::FromWebContents(contents_.get())->RemoveObserver(this);
 		contents_->SetDelegate(nullptr);
 		[contents_->GetNativeView().GetNativeNSView() removeFromSuperview];
 		Observe(nullptr);
 	}
 	content::WebContents *contents() { return contents_.get(); }
 	ri_handle profile() const { return profile_; }
+	uint64_t document_epoch() const { return document_epoch_; }
+	void PublishCurrentFavicon() {
+		auto *driver = favicon::ContentFaviconDriver::FromWebContents(contents_.get());
+		if (driver->FaviconIsValid())
+			PublishFavicon({}, driver->GetFavicon());
+	}
+	void OnFaviconUpdated(favicon::FaviconDriver *driver, NotificationIconType type,
+						  const GURL &url, bool, const gfx::Image &image) override {
+		if (type == NON_TOUCH_16_DIP && driver->GetActiveURL() == contents_->GetVisibleURL())
+			PublishFavicon(url, image);
+	}
+	void PublishFavicon(const GURL &url, const gfx::Image &image) {
+		PendingEvent event{RI_FAVICON_CHANGED, profile_, id_, 0, 0, RI_OK, {}, url.spec()};
+		event.document_epoch = document_epoch_;
+		if (!image.IsEmpty()) {
+			const auto &bitmap = image.ToImageSkia()->GetRepresentation(2.0f).GetBitmap();
+			if (auto png = gfx::PNGCodec::EncodeBGRASkBitmap(bitmap, false))
+				event.favicon_png = std::move(*png);
+		}
+		Engine::Get().Emit(std::move(event));
+	}
 	void Event(ri_event_type type, int code = 0, std::string text = {}, uint64_t request = 0,
 			   ri_handle related = 0) {
 		Engine::Get().Emit({type, profile_, id_, related, request, code, std::move(text),
@@ -100,6 +137,8 @@ public:
 		if (navigation->IsInPrimaryMainFrame()) {
 			++document_epoch_;
 			last_error_ = 0;
+			if (!navigation->IsSameDocument())
+				PublishFavicon({}, {});
 			Engine::Get().Emit(
 				{RI_NAVIGATION_STARTED, profile_, id_, 0, 0, 0, {}, navigation->GetURL().spec()});
 		}
@@ -159,11 +198,13 @@ public:
 		auto &engine = Engine::Get();
 		const auto id = engine.Next();
 		auto child = std::make_unique<Tab>(id, profile_, std::move(contents));
+		auto *child_tab = child.get();
 		auto *result = child->contents();
 		engine.tabs.emplace(id, std::move(child));
 		if (blocked)
 			*blocked = false;
 		Event(RI_POPUP_CREATED, 0, {}, 0, id);
+		child_tab->PublishCurrentFavicon();
 		return result; // Preserve Chromium's original popup/opener/partition
 					   // objects.
 	}
@@ -218,9 +259,14 @@ void Engine::Emit(PendingEvent event) {
 				}
 				if (!popup && value.tab && !e.tabs.contains(value.tab))
 					return;
+				if (value.type == RI_FAVICON_CHANGED &&
+					e.tabs.at(value.tab)->document_epoch() != value.document_epoch)
+					return;
 				ri_event public_event{sizeof(ri_event), value.type,			value.profile,
 									  value.tab,		value.related,		value.request,
 									  value.code,		value.text.c_str(), value.url.c_str()};
+				public_event.favicon_png = value.favicon_png.data();
+				public_event.favicon_png_size = value.favicon_png.size();
 				e.callback(e.context, &public_event);
 			},
 			std::move(event), epoch));
@@ -235,9 +281,10 @@ ri_status Info(ri_sdk_info *info) {
 	if (!info || info->struct_size < sizeof(ri_sdk_info))
 		return RI_INVALID_ARGUMENT;
 	*info = {sizeof(ri_sdk_info),
-			 RI_API_VERSION,
+			 RI_API_VERSION_2,
 			 RI_CAP_NATIVE_VIEW | RI_CAP_PERSISTENT_PROFILES | RI_CAP_NAVIGATION |
-				 RI_CAP_JAVASCRIPT | RI_CAP_POPUP_CONTENTS | RI_CAP_APPLICATION_EVENTS,
+				 RI_CAP_JAVASCRIPT | RI_CAP_POPUP_CONTENTS | RI_CAP_APPLICATION_EVENTS |
+				 RI_CAP_FAVICON,
 			 "chromium",
 			 version_info::GetVersionNumber().data(),
 			 version_info::GetLastChange().data()};
@@ -410,15 +457,6 @@ ri_status Forward(ri_handle id) {
 	tab->contents()->GetController().GoForward();
 	return RI_OK;
 }
-ri_status Reload(ri_handle id) {
-	if (auto status = UI(); status != RI_OK)
-		return status;
-	auto *tab = Find(id);
-	if (!tab)
-		return RI_INVALID_HANDLE;
-	tab->contents()->GetController().Reload(content::ReloadType::NORMAL, false);
-	return RI_OK;
-}
 ri_status Evaluate(ri_handle id, uint64_t request, const char *script) {
 	if (auto status = UI(); status != RI_OK)
 		return status;
@@ -439,12 +477,6 @@ ri_status Quit() {
 	chrome::AttemptExit();
 	return RI_OK;
 }
-ri_status InfoV2(ri_sdk_info *info) {
-	auto status = Info(info);
-	if (status == RI_OK)
-		info->api_version = RI_API_VERSION_2;
-	return status;
-}
 ri_status Detach(ri_handle tab) {
 	return Attach(tab, nullptr);
 }
@@ -462,7 +494,7 @@ const ri_api_v2 kAPIv2 = [] {
 	ri_api_v2 api{};
 	api.struct_size = sizeof(api);
 	api.api_version = RI_API_VERSION_2;
-	api.get_info = InfoV2;
+	api.get_info = Info;
 	api.set_event_callback = SetCallback;
 	api.profile_open = OpenProfile;
 	api.profile_close = CloseProfile;
@@ -480,23 +512,6 @@ const ri_api_v2 kAPIv2 = [] {
 	api.request_quit = Quit;
 	return api;
 }();
-const ri_api_v1 kAPI = {sizeof(ri_api_v1),
-						RI_API_VERSION,
-						Info,
-						SetCallback,
-						OpenProfile,
-						CloseProfile,
-						CreateTab,
-						CloseTab,
-						Attach,
-						Visible,
-						Focus,
-						Navigate,
-						Back,
-						Forward,
-						Reload,
-						Evaluate,
-						Quit};
 } // namespace
 void EmitApplicationEvent(ri_event_type type, std::string url) {
 	Engine::Get().Emit({type, 0, 0, 0, 0, RI_OK, {}, std::move(url)});
@@ -511,12 +526,6 @@ void ShutdownSDK() {
 	e.profiles.clear();
 }
 } // namespace riarc
-extern "C" const ri_api_v1 *ri_get_api(uint32_t version) {
-	return version == RI_API_VERSION ? &riarc::kAPI : nullptr;
-}
-
 extern "C" const void *ri_get_api_versioned(uint32_t version) {
-	if (version == RI_API_VERSION_2)
-		return &riarc::kAPIv2;
-	return ri_get_api(version);
+	return version == RI_API_VERSION_2 ? &riarc::kAPIv2 : nullptr;
 }

@@ -43,15 +43,15 @@ class ContractFailure(RuntimeError):
 def verify_baseline(baseline: dict[str, Any], source_hashes: dict[str, str],
                     client_hash: str) -> dict[str, Any]:
     """Bind upgrade acceptance to a successful run recorded before the upgrade."""
-    if (baseline.get("contract") != "riarc.chromium-sdk.v1"
+    if (baseline.get("contract") != "riarc.chromium-sdk.v2"
             or baseline.get("status") != "smoke-pass"
             or baseline.get("mode") != "smoke"):
         raise ContractFailure("baseline must be a successful first-engine smoke report")
     builds = baseline.get("builds")
     if not isinstance(builds, list) or len(builds) != 1 or not isinstance(builds[0], dict):
         raise ContractFailure("baseline must identify exactly one original Chromium build")
-    if str(builds[0].get("api_version")) != "1":
-        raise ContractFailure("baseline does not use SDK API version 1")
+    if str(builds[0].get("api_version")) != "2":
+        raise ContractFailure("baseline does not use SDK API version 2")
     if baseline.get("client_dylib_sha256") != client_hash:
         raise ContractFailure("native client bytes changed since the first-engine baseline")
     if baseline.get("upper_source_sha256") != source_hashes:
@@ -131,8 +131,8 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
     api_version = str(sdk.get("api_version", "")).strip()
     if not version or not revision or not api_version:
         raise ContractFailure("engine version, Chromium revision, and SDK API version are required")
-    if api_version != "1":
-        raise ContractFailure(f"expected SDK API version 1, got {api_version}")
+    if api_version != "2":
+        raise ContractFailure(f"expected SDK API version 2, got {api_version}")
     if report.get("storage_phase") != storage_phase:
         raise ContractFailure(f"expected storage phase {storage_phase}")
     if expected_version and version != expected_version:
@@ -599,7 +599,7 @@ def main() -> int:
 
     status = "smoke-pass" if len(results) == 1 else "pass"
     output = {"status": status, "mode": "smoke" if len(results) == 1 else "acceptance",
-              "contract": "riarc.chromium-sdk.v1", "builds": results,
+              "contract": "riarc.chromium-sdk.v2", "builds": results,
               "upper_source_sha256": source_hashes_before,
               "client_source_sha256": source_digest(client_source_root),
               "client_dylib_sha256": client_hash_before,

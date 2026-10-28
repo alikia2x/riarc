@@ -4,6 +4,7 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarAction(_ action: String)
 	func sidebarSelectTab(_ index: Int)
 	func sidebarCloseTab(_ index: Int)
+	func sidebarMoveTab(_ handle: ri_handle, before next: ri_handle?)
 }
 
 final class SidebarHeaderButton: NSControl {
@@ -20,16 +21,29 @@ final class SidebarHeaderButton: NSControl {
 		layer?.masksToBounds = true
 
 		imageView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: actionName)
-		imageView.contentTintColor = NSColor(white: 0.72, alpha: 1.0)
-		imageView.imageScaling = .scaleProportionallyDown
+		imageView.imageScaling = .scaleProportionallyUpOrDown
 		addSubview(imageView)
+		updateAppearance(animated: false)
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+	override func viewDidChangeEffectiveAppearance() {
+		super.viewDidChangeEffectiveAppearance()
+		updateAppearance(animated: false)
+	}
+
+	private func updateAppearance(animated: Bool = true) {
+		let colors = BrowserAppearance.colors(for: effectiveAppearance)
+		imageView.contentTintColor = colors.toolbarIcon
+		SidebarAppearance.setBackground(isHovered ? colors.hover : .clear, on: self, animated: animated)
+	}
+
 	override func layout() {
 		super.layout()
-		imageView.frame = bounds.insetBy(dx: 4, dy: 4)
+		let iconSize: CGFloat = 16 * 1.2
+		imageView.frame = NSRect(x: (bounds.width - iconSize) / 2, y: (bounds.height - iconSize) / 2,
+		                         width: iconSize, height: iconSize)
 	}
 
 	override func updateTrackingAreas() {
@@ -40,12 +54,12 @@ final class SidebarHeaderButton: NSControl {
 
 	override func mouseEntered(with event: NSEvent) {
 		isHovered = true
-		layer?.backgroundColor = NSColor(white: 1.0, alpha: 0.12).cgColor
+		updateAppearance()
 	}
 
 	override func mouseExited(with event: NSEvent) {
 		isHovered = false
-		layer?.backgroundColor = NSColor.clear.cgColor
+		updateAppearance()
 	}
 
 	override func mouseUp(with event: NSEvent) {
@@ -60,6 +74,8 @@ final class SidebarLocationCapsule: NSControl {
 	private let iconView = NSImageView()
 	private let label = NSTextField(labelWithString: "Search or Enter URL...")
 	private var isHovered = false
+	private var hasLocation = false
+	private var hasFavicon = false
 	var onClick: (() -> Void)?
 
 	override init(frame: NSRect) {
@@ -67,22 +83,30 @@ final class SidebarLocationCapsule: NSControl {
 		wantsLayer = true
 		layer?.cornerRadius = 8
 		layer?.masksToBounds = true
-		layer?.backgroundColor = NSColor(white: 1.0, alpha: 0.08).cgColor
-		layer?.borderWidth = 0.5
-		layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
 
 		iconView.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "Search")
-		iconView.contentTintColor = NSColor(white: 0.65, alpha: 1.0)
 		iconView.imageScaling = .scaleProportionallyDown
 		addSubview(iconView)
 
 		label.font = .systemFont(ofSize: 12.5, weight: .regular)
-		label.textColor = NSColor(white: 0.82, alpha: 1.0)
 		label.lineBreakMode = .byTruncatingTail
 		addSubview(label)
+		updateAppearance(animated: false)
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	override func viewDidChangeEffectiveAppearance() {
+		super.viewDidChangeEffectiveAppearance()
+		updateAppearance(animated: false)
+	}
+
+	private func updateAppearance(animated: Bool = true) {
+		let colors = BrowserAppearance.colors(for: effectiveAppearance)
+		label.textColor = hasLocation ? colors.text : colors.placeholder
+		iconView.contentTintColor = hasFavicon ? nil : colors.secondaryText
+		SidebarAppearance.setBackground(isHovered ? colors.locationHover : colors.location, on: self, animated: animated)
+	}
 
 	override func layout() {
 		super.layout()
@@ -99,12 +123,12 @@ final class SidebarLocationCapsule: NSControl {
 
 	override func mouseEntered(with event: NSEvent) {
 		isHovered = true
-		layer?.backgroundColor = NSColor(white: 1.0, alpha: 0.14).cgColor
+		updateAppearance()
 	}
 
 	override func mouseExited(with event: NSEvent) {
 		isHovered = false
-		layer?.backgroundColor = NSColor(white: 1.0, alpha: 0.08).cgColor
+		updateAppearance()
 	}
 
 	override func mouseUp(with event: NSEvent) {
@@ -114,35 +138,37 @@ final class SidebarLocationCapsule: NSControl {
 		}
 	}
 
-	func update(url: String) {
+	func update(url: String, favicon: NSImage? = nil) {
+		hasLocation = !url.isEmpty
+		hasFavicon = hasLocation && favicon != nil
 		if url.isEmpty {
 			label.stringValue = "Search or Enter URL..."
-			label.textColor = NSColor(white: 0.65, alpha: 1.0)
 			iconView.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "Search")
 		} else {
 			let display = URL(string: url)?.host ?? url
 			label.stringValue = display
-			label.textColor = NSColor(white: 0.92, alpha: 1.0)
-			iconView.image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: "Secure")
+			iconView.image = favicon ?? NSImage(systemSymbolName: "globe", accessibilityDescription: "Page")
 		}
+		updateAppearance(animated: false)
 	}
 }
 
 final class SidebarHeaderView: NSView {
 	weak var delegate: SidebarActionDelegate?
+	let trafficLightHost = TrafficLightHostView()
 
 	private let toggleSidebarButton = SidebarHeaderButton(symbolName: "sidebar.left", actionName: "sidebar")
-	private let backButton = SidebarHeaderButton(symbolName: "chevron.left", actionName: "back")
-	private let forwardButton = SidebarHeaderButton(symbolName: "chevron.right", actionName: "forward")
+	private let backButton = SidebarHeaderButton(symbolName: "arrow.left", actionName: "back")
+	private let forwardButton = SidebarHeaderButton(symbolName: "arrow.right", actionName: "forward")
 	private let reloadButton = SidebarHeaderButton(symbolName: "arrow.clockwise", actionName: "reload")
-	private let newTabButton = SidebarHeaderButton(symbolName: "plus", actionName: "new")
 	private let locationCapsule = SidebarLocationCapsule()
 
 	override init(frame: NSRect) {
 		super.init(frame: frame)
 		wantsLayer = true
+		addSubview(trafficLightHost)
 
-		let buttons = [toggleSidebarButton, backButton, forwardButton, reloadButton, newTabButton]
+		let buttons = [toggleSidebarButton, backButton, forwardButton, reloadButton]
 		for button in buttons {
 			addSubview(button)
 			button.onAction = { [weak self, weak button] in
@@ -162,14 +188,13 @@ final class SidebarHeaderView: NSView {
 	override func layout() {
 		super.layout()
 
-		// Top row buttons:
-		// Left space reserved for window traffic lights: ~76pt
 		let buttonSize: CGFloat = 24
 		let topRowY = bounds.height - 34
+		trafficLightHost.frame = NSRect(x: 14, y: topRowY, width: 60, height: buttonSize)
 
 		toggleSidebarButton.frame = NSRect(x: 80, y: topRowY, width: buttonSize, height: buttonSize)
 
-		let rightControls = [newTabButton, reloadButton, forwardButton, backButton]
+		let rightControls = [reloadButton, forwardButton, backButton]
 		for (index, button) in rightControls.enumerated() {
 			let x = bounds.width - 12 - CGFloat(index + 1) * 28
 			button.frame = NSRect(x: x, y: topRowY, width: buttonSize, height: buttonSize)
@@ -179,7 +204,45 @@ final class SidebarHeaderView: NSView {
 		locationCapsule.frame = NSRect(x: 10, y: bounds.height - 74, width: max(0, bounds.width - 20), height: 32)
 	}
 
-	func update(url: String) {
-		locationCapsule.update(url: url)
+	func update(url: String, favicon: NSImage? = nil) {
+		locationCapsule.update(url: url, favicon: favicon)
 	}
+}
+
+final class TrafficLightHostView: NSView {
+	private var buttons: [NSButton] = []
+	private var frameObservers: [NSObjectProtocol] = []
+	private var positioning = false
+
+	func install(_ buttons: [NSButton]) {
+		frameObservers.forEach { NotificationCenter.default.removeObserver($0) }
+		frameObservers.removeAll()
+		self.buttons = buttons
+		for button in buttons {
+			addSubview(button)
+			button.autoresizingMask = []
+			button.postsFrameChangedNotifications = true
+			// AppKit can reposition standard buttons during titlebar and window layout.
+			frameObservers.append(NotificationCenter.default.addObserver(
+				forName: NSView.frameDidChangeNotification, object: button, queue: nil
+			) { [weak self] _ in self?.positionButtons() })
+		}
+		positionButtons()
+	}
+
+	override func layout() {
+		super.layout()
+		positionButtons()
+	}
+
+	private func positionButtons() {
+		guard !positioning else { return }
+		positioning = true
+		defer { positioning = false }
+		for (index, button) in buttons.enumerated() {
+			button.setFrameOrigin(NSPoint(x: CGFloat(index) * 20, y: ((bounds.height - button.frame.height) / 2).rounded()))
+		}
+	}
+
+	deinit { frameObservers.forEach { NotificationCenter.default.removeObserver($0) } }
 }

@@ -19,6 +19,8 @@ final class MockSidebarActionDelegate: SidebarActionDelegate {
 	var lastAction: String?
 	var selectedTab: Int?
 	var closedTab: Int?
+	var movedTab: ri_handle?
+	var moveBefore: ri_handle?
 
 	func sidebarAction(_ action: String) {
 		lastAction = action
@@ -31,6 +33,11 @@ final class MockSidebarActionDelegate: SidebarActionDelegate {
 	func sidebarCloseTab(_ index: Int) {
 		closedTab = index
 	}
+
+	func sidebarMoveTab(_ handle: ri_handle, before next: ri_handle?) {
+		movedTab = handle
+		moveBefore = next
+	}
 }
 
 @main
@@ -39,12 +46,20 @@ struct LayoutTests {
 		_ = NSApplication.shared
 
 		testSidebarPresentation()
+		testExplicitSidebarCollapse()
 		testPointerTracker()
 		testTabSelection()
+		testClosingTabs()
+		testFailedTabClose()
+		testTabReordering()
 		testLayoutContainer()
+		testStageTransition()
+		testContentStageBounds()
 		testCommandBar()
 		testSidebarHeader()
+		testTrafficLightAlignment()
 		testSidebarTabList()
+		testAppearanceAdaptation()
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
 	}
@@ -99,6 +114,21 @@ struct LayoutTests {
 		precondition(!tracker.shouldReveal(x: 25, timestamp: 3.02), "moving rightwards must not trigger reveal")
 	}
 
+	static func testExplicitSidebarCollapse() {
+		for hasActiveTab in [false, true] {
+			var presentation = SidebarPresentation()
+			presentation.hasActiveTab = hasActiveTab
+			presentation.hovered = true
+			presentation.togglePinned()
+			precondition(!presentation.pinned && !presentation.visible, "explicit collapse must hide even an empty or hovered sidebar")
+			precondition(!presentation.hovered && !presentation.interacting, "collapse must clear transient interaction state")
+			presentation.setHovered(true)
+			precondition(presentation.visible && !presentation.pinned, "edge hover must reveal the collapsed sidebar without docking")
+			presentation.togglePinned()
+			precondition(presentation.pinned && presentation.visible, "toggling a floating sidebar must dock it")
+		}
+	}
+
 	static func testTabSelection() {
 		// Closing active middle tab selects next
 		precondition(TabSelection.afterClosing(1, active: 1, remaining: 2) == 1)
@@ -120,13 +150,13 @@ struct LayoutTests {
 		presentation.hovered = false
 		container.apply(presentation, animated: false)
 		container.layout()
-		precondition(container.stage.frame == container.bounds, "stage must occupy full bounds in floating mode")
+		precondition(container.stage.frame == container.bounds.insetBy(dx: 6, dy: 6), "floating mode must preserve the viewport edge insets")
 
 		// Floating mode hovered does not alter stage geometry
 		presentation.hovered = true
 		container.apply(presentation, animated: false)
 		container.layout()
-		precondition(container.stage.frame == container.bounds, "floating sidebar hover must not resize the stage")
+		precondition(container.stage.frame == container.bounds.insetBy(dx: 6, dy: 6), "floating sidebar hover must not resize the stage")
 
 		// Pinned mode layout: stage is inset
 		presentation.pinned = true
@@ -135,6 +165,95 @@ struct LayoutTests {
 		container.layout()
 		precondition(container.stage.frame.width == 1000 - 300 - 12, "pinned sidebar must offset and shrink stage")
 		precondition(container.sidebar.frame.width == 300 - 6, "sidebar frame width matches presentation")
+	}
+
+	static func testClosingTabs() {
+		for count in 1...3 {
+			for selected in 0..<count {
+				for closed in 0..<count {
+					for route in 0...2 {
+						if route == 1 && selected != closed { continue }
+						MockSessionSDK.reset()
+						var api = MockSessionSDK.makeAPI()
+						withUnsafePointer(to: &api) { pointer in
+							let session = BrowserSessionCoordinator(api: pointer, showWindow: false)
+							defer { session.stop() }
+							MockSessionSDK.emit(RI_PROFILE_READY)
+							for _ in 0..<count { session.commandBarSubmit("https://example.com", newTab: true) }
+							session.sidebarSelectTab(selected)
+							let handles = (0..<count).map { ri_handle($0 + 2) }
+							var remaining = handles
+							let closedHandle = remaining.remove(at: closed)
+							let next = TabSelection.afterClosing(closed, active: selected, remaining: remaining.count)
+							let expected = next.map { remaining[$0] }
+							MockSessionSDK.detached.removeAll()
+							switch route {
+							case 0: session.sidebarCloseTab(closed)
+							case 1: session.perform(.closeTab)
+							default: MockSessionSDK.emit(RI_CLOSE_REQUESTED, tab: closedHandle)
+							}
+							precondition(MockSessionSDK.live == Set(remaining), "each close path must remove exactly the requested handle")
+							precondition(MockSessionSDK.attached == expected, "closing active and background tabs must retain the correct attachment")
+							precondition(MockSessionSDK.detached.isEmpty, "closing must not detach a destroyed tab or an unrelated background tab")
+							session.perform(.reload)
+							precondition(MockSessionSDK.reloaded == expected, "commands must target the surviving active handle after index changes")
+							MockSessionSDK.emit(RI_CLOSE_REQUESTED, tab: closedHandle)
+							session.sidebarCloseTab(-1)
+							session.sidebarCloseTab(remaining.count)
+							session.sidebarSelectTab(-1)
+							precondition(MockSessionSDK.attached == expected && MockSessionSDK.live == Set(remaining),
+							             "stale close events and invalid sidebar indexes must leave the session unchanged")
+						}
+					}
+				}
+			}
+		}
+	}
+
+	static func testFailedTabClose() {
+		MockSessionSDK.reset()
+		var api = MockSessionSDK.makeAPI()
+		withUnsafePointer(to: &api) { pointer in
+			let session = BrowserSessionCoordinator(api: pointer, showWindow: false)
+			defer { session.stop() }
+			MockSessionSDK.emit(RI_PROFILE_READY)
+			session.commandBarSubmit("https://example.com", newTab: true)
+			MockSessionSDK.failNextClose = true
+			session.sidebarCloseTab(0)
+			session.perform(.reload)
+			precondition(MockSessionSDK.live == [2] && MockSessionSDK.attached == 2 && MockSessionSDK.reloaded == 2,
+			             "a failed SDK close must retain the active tab and its attachment")
+			session.perform(.closeTab)
+			precondition(MockSessionSDK.live.isEmpty && MockSessionSDK.attached == nil,
+			             "retrying a failed close must still close the intended tab")
+		}
+	}
+
+	static func testTabReordering() {
+		MockSessionSDK.reset()
+		var api = MockSessionSDK.makeAPI()
+		withUnsafePointer(to: &api) { pointer in
+			let session = BrowserSessionCoordinator(api: pointer, showWindow: false)
+			defer { session.stop() }
+			MockSessionSDK.emit(RI_PROFILE_READY)
+			for _ in 0..<3 { session.commandBarSubmit("https://example.com", newTab: true) }
+			MockSessionSDK.detached.removeAll()
+			session.sidebarMoveTab(2, before: nil)
+			session.perform(.reload)
+			precondition(MockSessionSDK.reloaded == 4 && MockSessionSDK.attached == 4 && MockSessionSDK.detached.isEmpty,
+			             "reordering must preserve the active contents without detaching it")
+			session.sidebarSelectTab(2)
+			precondition(MockSessionSDK.attached == 2, "moving to the end must update sidebar selection order")
+			session.sidebarMoveTab(2, before: 3)
+			session.sidebarSelectTab(0)
+			precondition(MockSessionSDK.attached == 2, "moving upward must place the handle before the requested target")
+			session.sidebarMoveTab(2, before: 99)
+			session.sidebarMoveTab(99, before: 2)
+			session.sidebarMoveTab(2, before: 2)
+			session.sidebarCloseTab(0)
+			precondition(!MockSessionSDK.live.contains(2) && MockSessionSDK.attached == 3,
+			             "closing after reorder must close the intended handle and select its neighbor")
+		}
 	}
 
 	static func testCommandBar() {
@@ -156,6 +275,65 @@ struct LayoutTests {
 		precondition(delegate.dismissed)
 	}
 
+	static func testStageTransition() {
+		guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+		container.layoutSubtreeIfNeeded()
+		let content = NSView(frame: container.stage.bounds)
+		content.autoresizingMask = [.width, .height]
+		container.stage.addSubview(content)
+		let dockedWidth = container.stage.frame.width
+		let verticalOrigin = container.stage.frame.minY
+		let viewportHeight = container.stage.frame.height
+		var state = container.presentation
+		state.hasActiveTab = true
+		state.togglePinned()
+		container.apply(state)
+		RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.10))
+		precondition(container.stage.frame.width > dockedWidth && container.stage.frame.width < container.bounds.width - 12,
+		             "undocking must pass through intermediate native viewport sizes")
+		precondition(container.stage.frame.minY == verticalOrigin && container.stage.frame.height == viewportHeight,
+		             "sidebar animation must keep the vertical viewport fixed")
+		precondition(content.frame == container.stage.bounds, "attached content must resize with every transition frame")
+		let intermediate = container.stage.frame
+		state.togglePinned()
+		container.apply(state)
+		precondition(container.stage.frame == intermediate, "reversing a transition must continue from the current viewport")
+		RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.40))
+		precondition(abs(container.stage.frame.width - dockedWidth) < 0.01, "reversed transition must reach docked geometry")
+		state.togglePinned()
+		container.apply(state)
+		container.apply(state, animated: false)
+		precondition(container.stage.frame == container.bounds.insetBy(dx: 6, dy: 6), "nonanimated updates must finish an active transition immediately")
+	}
+
+	static func testContentStageBounds() {
+		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+		container.layoutSubtreeIfNeeded()
+		let content = NSView(frame: container.stage.bounds)
+		content.autoresizingMask = [.width, .height]
+		container.stage.addSubview(content)
+		let originalHeight = container.stage.frame.height
+		var state = container.presentation
+		state.hasActiveTab = true
+		for _ in 0..<10 {
+			state.togglePinned()
+			container.apply(state, animated: false)
+			precondition(container.stage.frame.minY == 6 && container.stage.frame.height == originalHeight,
+			             "repeated sidebar toggles must not accumulate a vertical viewport offset")
+			// A late native frame update must not leave a displaced or undersized attachment.
+			content.frame = NSRect(x: 0, y: 180, width: 500, height: 400)
+			precondition(content.frame == container.stage.bounds, "late content frame changes must be corrected immediately")
+			let floatingFrame = container.stage.frame
+			container.sidebarHoverChanged(true)
+			precondition(container.stage.frame == floatingFrame, "hover reveal must preserve the viewport geometry")
+		}
+		content.removeFromSuperview()
+		let detachedFrame = NSRect(x: 0, y: 120, width: 300, height: 200)
+		content.frame = detachedFrame
+		precondition(content.frame == detachedFrame, "detaching content must remove its bounds observer")
+	}
+
 	static func testSidebarHeader() {
 		let header = SidebarHeaderView(frame: NSRect(x: 0, y: 0, width: 280, height: 84))
 		let delegate = MockSidebarActionDelegate()
@@ -171,8 +349,179 @@ struct LayoutTests {
 		let delegate = MockSidebarActionDelegate()
 		list.delegate = delegate
 
-		list.update(titles: ["Google", "GitHub", "Rust Documentation"], active: 1)
+		let items = ["Google", "GitHub", "Rust Documentation"].enumerated().map {
+			SidebarTabItem(id: ri_handle($0.offset + 2), title: $0.element, favicon: nil)
+		}
+		list.update(items: items, activeHandle: 3)
 		list.layout()
-		// Tab list updates and renders cleanly without errors
+		let document = (list.subviews.first as! NSScrollView).documentView!
+		let originalRows = document.subviews.compactMap { $0 as? SidebarTabRowView }.sorted { $0.frame.minY < $1.frame.minY }
+		let icon = NSImage(size: NSSize(width: 32, height: 32))
+		var updated = items
+		updated[0].favicon = icon
+		list.update(items: updated, activeHandle: 3, animated: false)
+		let imageView = originalRows[0].subviews.compactMap { $0 as? NSImageView }.first!
+		precondition(imageView.image === icon && imageView.contentTintColor == nil, "favicon updates must retain their original colors")
+		list.update(items: [updated[2], updated[0]], activeHandle: 4, animated: false)
+		precondition(originalRows[1].superview == nil && originalRows[0].superview === document && originalRows[2].superview === document,
+		             "closing a middle tab must remove its own row and preserve surviving row identities")
+		precondition(originalRows[2].frame.minY < originalRows[0].frame.minY,
+		             "reordered rows must move to their new vertical positions")
+		originalRows[0].onSelect?()
+		precondition(delegate.selectedTab == 1, "callbacks must resolve the current index from the tab handle")
+		originalRows[2].onClose?()
+		precondition(delegate.closedTab == 0, "close callbacks must follow reordered tab identities")
+	}
+
+	static func testTrafficLightAlignment() {
+		let window = ArcWindow()
+		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+		window.contentView = container
+		container.layoutSubtreeIfNeeded()
+		window.placeTrafficLights(in: container.sidebar.header)
+		let host = container.sidebar.header.trafficLightHost
+		host.layoutSubtreeIfNeeded()
+		let kinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+		for (index, kind) in kinds.enumerated() {
+			let button = window.standardWindowButton(kind)!
+			let nativeSize = button.frame.size
+			// Simulate AppKit repositioning a standard button during titlebar layout.
+			button.setFrameOrigin(NSPoint(x: 200, y: -20))
+			precondition(button.frame.minX == CGFloat(index) * 20, "standard buttons must retain their header spacing")
+			precondition(abs(button.frame.midY - host.bounds.midY) <= 0.5, "traffic lights must share the header controls' centerline")
+			precondition(button.frame.size == nativeSize, "traffic lights must preserve their native size")
+		}
+		container.setFrameSize(NSSize(width: 1200, height: 850))
+		container.layoutSubtreeIfNeeded()
+		for kind in kinds {
+			precondition(abs(window.standardWindowButton(kind)!.frame.midY - host.bounds.midY) <= 0.5,
+			             "resizing the window must retain traffic light alignment")
+		}
+	}
+
+	static func testAppearanceAdaptation() {
+		let window = ArcWindow()
+		precondition(window.appearance == nil, "browser windows must inherit the system appearance")
+		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+		window.contentView = container
+		container.layoutSubtreeIfNeeded()
+		let favicon = NSImage(size: NSSize(width: 32, height: 32))
+		container.sidebar.tabs.update(items: [SidebarTabItem(id: 2, title: "Example", favicon: favicon)], activeHandle: 2, animated: false)
+		container.sidebar.header.update(url: "https://example.com", favicon: favicon)
+		container.commandBar.show(newTab: false, value: "https://example.com", favicon: favicon)
+		let originalStageFrame = container.stage.frame
+		let descendants: (NSView) -> [NSView] = { root in
+			var views = root.subviews
+			var index = 0
+			while index < views.count {
+				views.append(contentsOf: views[index].subviews)
+				index += 1
+			}
+			return views
+		}
+		let input = descendants(container.commandBar).compactMap { $0 as? NSTextField }.first!
+		let row = descendants(container.sidebar.tabs).compactMap { $0 as? SidebarTabRowView }.first!
+		let rowTitle = row.subviews.compactMap { $0 as? NSTextField }.first!
+		let rowIcon = row.subviews.compactMap { $0 as? NSImageView }.first!
+		let appearances: [NSAppearance.Name] = [.aqua, .darkAqua, .aqua]
+		for name in appearances {
+			window.appearance = NSAppearance(named: name)
+			RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+			let colors = BrowserAppearance.colors(for: window.effectiveAppearance)
+			precondition(colors.isDark == (name == .darkAqua), "the palette must follow the effective appearance")
+			precondition(input.textColor == colors.commandText && rowTitle.textColor == colors.text,
+			             "open command bars and existing tab titles must update their foreground colors")
+			precondition(row.layer?.backgroundColor == colors.selected.cgColor,
+			             "the selected tab must update its layer-backed background when appearance changes")
+			precondition(container.stage.layer?.backgroundColor == colors.stage.cgColor,
+			             "the empty content stage must follow the current appearance")
+			precondition(colors.commandSurface.alphaComponent == 0.94, "both command bar themes must retain their opacity")
+			precondition(rowIcon.image === favicon && rowIcon.contentTintColor == nil,
+			             "changing themes must preserve favicon colors")
+			precondition(input.stringValue == "https://example.com" && container.stage.frame == originalStageFrame,
+			             "theme changes must preserve the command text and viewport geometry")
+		}
+		container.commandBar.dismiss()
+	}
+}
+
+private enum MockSessionSDK {
+	static var callback: ri_event_callback?
+	static var context: UnsafeMutableRawPointer?
+	static var live: Set<ri_handle> = []
+	static var nextHandle: ri_handle = 2
+	static var attached: ri_handle?
+	static var reloaded: ri_handle?
+	static var detached: [ri_handle] = []
+	static var failNextClose = false
+
+	static func reset() {
+		callback = nil
+		context = nil
+		live.removeAll()
+		nextHandle = 2
+		attached = nil
+		reloaded = nil
+		detached.removeAll()
+		failNextClose = false
+	}
+
+	static func emit(_ type: ri_event_type, tab: ri_handle = 0) {
+		var event = ri_event()
+		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+		event.type = type
+		event.profile = 1
+		event.tab = tab
+		event.code = Int32(RI_OK.rawValue)
+		withUnsafePointer(to: &event) { callback?(context, $0) }
+	}
+
+	static func makeAPI() -> ri_api_v2 {
+		var api = ri_api_v2()
+		api.set_event_callback = { callback, context in
+			MockSessionSDK.callback = callback
+			MockSessionSDK.context = context
+			return RI_OK
+		}
+		api.profile_open = { _, profile in profile?.pointee = 1; return RI_OK }
+		api.profile_close = { _ in RI_OK }
+		api.tab_create = { _, _, tab in
+			let handle = MockSessionSDK.nextHandle
+			MockSessionSDK.nextHandle += 1
+			MockSessionSDK.live.insert(handle)
+			tab?.pointee = handle
+			return RI_OK
+		}
+		api.tab_close = { handle in
+			precondition(MockSessionSDK.live.contains(handle), "the SDK must not close an already destroyed handle")
+			if MockSessionSDK.failNextClose {
+				MockSessionSDK.failNextClose = false
+				return RI_FAILED
+			}
+			MockSessionSDK.live.remove(handle)
+			if MockSessionSDK.attached == handle { MockSessionSDK.attached = nil }
+			return RI_OK
+		}
+		api.tab_attach = { handle, _ in
+			precondition(MockSessionSDK.live.contains(handle), "only live handles may be attached")
+			MockSessionSDK.attached = handle
+			return RI_OK
+		}
+		api.tab_detach = { handle in
+			precondition(MockSessionSDK.live.contains(handle), "destroyed handles must not be detached")
+			MockSessionSDK.detached.append(handle)
+			if MockSessionSDK.attached == handle { MockSessionSDK.attached = nil }
+			return RI_OK
+		}
+		api.tab_focus = { handle in
+			precondition(MockSessionSDK.live.contains(handle), "only live handles may be focused")
+			return RI_OK
+		}
+		api.tab_reload = { handle, _ in
+			precondition(MockSessionSDK.live.contains(handle), "commands must not target destroyed handles")
+			MockSessionSDK.reloaded = handle
+			return RI_OK
+		}
+		return api
 	}
 }

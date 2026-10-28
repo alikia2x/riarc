@@ -14,7 +14,6 @@
 extern "C" {
 #endif
 
-#define RI_API_VERSION 1u
 #define RI_API_VERSION_2 2u
 
 typedef uint64_t ri_handle;
@@ -34,7 +33,7 @@ typedef enum ri_status {
 
 /* Event types */
 typedef enum ri_event_type {
-	/* ABI v1 baseline events */
+	/* Core lifecycle events */
 	RI_PROFILE_READY = 1,
 	RI_NAVIGATION_STARTED,
 	RI_NAVIGATION_FINISHED,
@@ -48,7 +47,7 @@ typedef enum ri_event_type {
 	RI_NEW_TAB_REQUESTED,
 	RI_NEW_WINDOW_REQUESTED,
 
-	/* ABI v2 Arc workflow additions */
+	/* Browser workflow events */
 	RI_FAVICON_CHANGED = 100,
 	RI_LOAD_PROGRESS_CHANGED,
 	RI_NAV_STATE_CHANGED,
@@ -184,33 +183,13 @@ typedef struct ri_event {
 	const ri_context_menu_data *context_menu;
 	const ri_find_data *find_result;
 	const ri_download_data *download;
+
+	/* Borrowed PNG bytes for RI_FAVICON_CHANGED. Empty data clears the icon. */
+	const uint8_t *favicon_png;
+	size_t favicon_png_size;
 } ri_event;
 
 typedef void (*ri_event_callback)(void *context, const ri_event *event);
-
-/*
- * ABI v1 Function Table:
- * Baseline function table for cross-version contract acceptance.
- */
-typedef struct ri_api_v1 {
-	uint32_t struct_size;
-	uint32_t api_version;
-	ri_status (*get_info)(ri_sdk_info *info);
-	ri_status (*set_event_callback)(ri_event_callback callback, void *context);
-	ri_status (*profile_open)(const char *profile_key, ri_handle *profile);
-	ri_status (*profile_close)(ri_handle profile);
-	ri_status (*tab_create)(ri_handle profile, const char *url, ri_handle *tab);
-	ri_status (*tab_close)(ri_handle tab);
-	ri_status (*tab_attach)(ri_handle tab, void *parent_nsview);
-	ri_status (*tab_set_visible)(ri_handle tab, int visible);
-	ri_status (*tab_focus)(ri_handle tab);
-	ri_status (*tab_navigate)(ri_handle tab, const char *url);
-	ri_status (*tab_back)(ri_handle tab);
-	ri_status (*tab_forward)(ri_handle tab);
-	ri_status (*tab_reload)(ri_handle tab);
-	ri_status (*tab_evaluate_javascript)(ri_handle tab, uint64_t request_id, const char *script);
-	ri_status (*request_quit)(void);
-} ri_api_v1;
 
 /*
  * ABI v2 Function Table:
@@ -285,11 +264,9 @@ typedef struct ri_api_v2 {
 } ri_api_v2;
 
 /* Engine entry points */
-const ri_api_v1 *ri_get_api(uint32_t requested_version);
 const void *ri_get_api_versioned(uint32_t requested_version);
 
 /* Native client entry points */
-typedef int (*ri_client_start_fn)(const ri_api_v1 *api);
 typedef int (*ri_client_start_v2_fn)(const ri_api_v2 *api);
 typedef void (*ri_client_stop_fn)(void);
 

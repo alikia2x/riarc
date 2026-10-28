@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".h", ".hh", ".hpp", ".m", ".mm", ".swift", ".py"}
-EXCLUDED_PARTS = {".git", ".build", "build", "DerivedData", "out", "node_modules"}
+EXCLUDED_PARTS = {".git", ".build", "build", "DerivedData", "out", "node_modules", "engine"}
 CHROMIUM_INCLUDE = re.compile(
     r"^\s*#\s*(?:include|import)\s*[<\"]"
     r"(?:base/|chrome/|components/|content/|media/|mojo/|net/|third_party/|ui/|v8/|url/)"

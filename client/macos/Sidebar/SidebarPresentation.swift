@@ -8,8 +8,21 @@ struct SidebarPresentation: Equatable {
 	var hovered = false
 	var hasActiveTab = false
 	var interacting = false
+	private(set) var explicitlyHidden = false
 
-	var visible: Bool { pinned || hovered || !hasActiveTab || interacting }
+	var visible: Bool { pinned || (!explicitlyHidden && (hovered || !hasActiveTab || interacting)) }
+
+	mutating func togglePinned() {
+		pinned.toggle()
+		hovered = false
+		interacting = false
+		explicitlyHidden = !pinned
+	}
+
+	mutating func setHovered(_ hovered: Bool) {
+		self.hovered = hovered
+		if hovered { explicitlyHidden = false }
+	}
 
 	mutating func resize(to requestedWidth: CGFloat) {
 		width = min(Self.maximumWidth, max(Self.minimumWidth, requestedWidth))

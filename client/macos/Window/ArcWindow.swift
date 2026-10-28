@@ -2,7 +2,6 @@ import AppKit
 
 final class ArcWindow: NSWindow {
 	weak var commandDelegate: WindowCommandDelegate?
-	private var trafficLights: [NSButton] = []
 
 	init() {
 		super.init(
@@ -14,7 +13,6 @@ final class ArcWindow: NSWindow {
 		title = "riarc"
 		titlebarAppearsTransparent = true
 		titleVisibility = .hidden
-		appearance = NSAppearance(named: .darkAqua)
 		isOpaque = false
 		backgroundColor = .clear
 		hasShadow = true
@@ -28,15 +26,9 @@ final class ArcWindow: NSWindow {
 	override var canBecomeKey: Bool { true }
 	override var canBecomeMain: Bool { true }
 
-	func placeTrafficLights(in header: NSView) {
+	func placeTrafficLights(in header: SidebarHeaderView) {
 		let kinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
-		for (index, kind) in kinds.enumerated() {
-			guard let button = standardWindowButton(kind) else { continue }
-			header.addSubview(button)
-			button.frame = NSRect(x: 14 + CGFloat(index) * 20, y: header.bounds.height - 30, width: 14, height: 14)
-			button.autoresizingMask = [.minYMargin]
-			trafficLights.append(button)
-		}
+		header.trafficLightHost.install(kinds.compactMap { standardWindowButton($0) })
 	}
 
 	override func performKeyEquivalent(with event: NSEvent) -> Bool {

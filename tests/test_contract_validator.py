@@ -61,7 +61,7 @@ def report(phase="write"):
     return {"schema_version": 1, "storage_phase": phase,
             "lifecycle": {"client_stop_complete": True},
             "sdk": {"engine": "chromium", "engine_version": "155.0.8059.79",
-                    "engine_revision": "original", "api_version": 1}, "events": events}
+                    "engine_revision": "original", "api_version": 2}, "events": events}
 
 
 class ContractValidatorTests(unittest.TestCase):
@@ -70,7 +70,7 @@ class ContractValidatorTests(unittest.TestCase):
 
     def test_accepts_complete_write_and_restart_traces(self):
         for phase in ("write", "verify"):
-            self.assertEqual(self.verify(report(phase))["api_version"], "1")
+            self.assertEqual(self.verify(report(phase))["api_version"], "2")
 
     def test_rejects_late_callback_without_client_diagnostic(self):
         value = report()
@@ -108,8 +108,8 @@ class ContractValidatorTests(unittest.TestCase):
 
     def test_rejects_wrong_sdk_api(self):
         value = copy.deepcopy(report())
-        value["sdk"]["api_version"] = 2
-        with self.assertRaisesRegex(ContractFailure, "SDK API version 1"):
+        value["sdk"]["api_version"] = 1
+        with self.assertRaisesRegex(ContractFailure, "SDK API version 2"):
             self.verify(value)
 
     def test_rejects_attached_but_hidden_content(self):

@@ -555,7 +555,7 @@ static NSDictionary *ResultObject(NSString *json) {
 }
 @end
 static RiarcSample *gSample;
-extern "C" __attribute__((visibility("default"))) int riarc_client_start(const ri_api_v1 *api) {
+extern "C" __attribute__((visibility("default"))) int riarc_client_start_v2(const ri_api_v2 *api) {
 	@autoreleasepool {
 		RIBrowser *browser = [[RIBrowser alloc] initWithAPI:api];
 		if (!browser)

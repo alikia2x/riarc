@@ -4,6 +4,7 @@ private struct BrowserTab {
     let handle: ri_handle
     var title: String
     var url: String
+    var favicon: NSImage?
 }
 
 final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarActionDelegate, CommandBarDelegate, NSWindowDelegate {
@@ -13,9 +14,12 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
     private var profile: ri_handle = 0
     private var ready = false
     private var tabs: [BrowserTab] = []
-    private var active: Int?
+    private var activeHandle: ri_handle?
+    private var active: Int? {
+        activeHandle.flatMap { handle in tabs.firstIndex { $0.handle == handle } }
+    }
 
-    init(api: UnsafePointer<ri_api_v2>) {
+    init(api: UnsafePointer<ri_api_v2>, showWindow: Bool = true) {
         self.api = api
         super.init()
         window.contentView = layout
@@ -29,13 +33,16 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
         _ = api.pointee.set_event_callback?(receiveEvent, Unmanaged.passUnretained(self).toOpaque())
         let status = "default".withCString { api.pointee.profile_open?($0, &profile) ?? RI_FAILED }
         report(status, operation: "open profile")
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if showWindow {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
         refresh()
     }
     func stop() {
         _ = api.pointee.set_event_callback?(nil, nil)
         for tab in tabs { _ = api.pointee.tab_close?(tab.handle) }
+        activeHandle = nil
         tabs.removeAll()
         if profile != 0 { _ = api.pointee.profile_close?(profile) }
         window.orderOut(nil)
@@ -47,27 +54,46 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
         var p = layout.presentation
         p.hasActiveTab = (active != nil)
         layout.apply(p)
-        layout.sidebar.header.update(url: active.map { tabs[$0].url } ?? "")
-        layout.sidebar.tabs.update(titles: tabs.map { $0.title }, active: active)
+        layout.sidebar.header.update(url: active.map { tabs[$0].url } ?? "", favicon: active.flatMap { tabs[$0].favicon })
+        layout.sidebar.tabs.update(items: tabs.map { SidebarTabItem(id: $0.handle, title: $0.title, favicon: $0.favicon) },
+                                   activeHandle: activeHandle)
     }
     private func select(_ index: Int?) {
-        if let active { _ = api.pointee.tab_detach?(tabs[active].handle) }
-        active = index
-        if let index {
+        if let index, !tabs.indices.contains(index) { return }
+        let nextHandle = index.map { tabs[$0].handle }
+        let previousHandle = activeHandle
+        activeHandle = nextHandle
+        if previousHandle != nextHandle, let previousHandle {
+            _ = api.pointee.tab_detach?(previousHandle)
+        }
+        if let nextHandle {
             let view = Unmanaged.passUnretained(layout.stage).toOpaque()
-            report(api.pointee.tab_attach?(tabs[index].handle, view) ?? RI_FAILED, operation: "attach tab")
-            _ = api.pointee.tab_focus?(tabs[index].handle)
+            if previousHandle != nextHandle {
+                report(api.pointee.tab_attach?(nextHandle, view) ?? RI_FAILED, operation: "attach tab")
+            }
+            _ = api.pointee.tab_focus?(nextHandle)
         }
         refresh()
     }
     private func closeActive() {
         guard let index = active else { return }
+        closeTab(at: index)
+    }
+    private func closeTab(at index: Int) {
+        guard tabs.indices.contains(index) else { return }
         let handle = tabs[index].handle
         let previous = active
-        active = nil
-        report(api.pointee.tab_close?(handle) ?? RI_FAILED, operation: "close tab")
+        let status = api.pointee.tab_close?(handle) ?? RI_FAILED
+        report(status, operation: "close tab")
+        guard status == RI_OK else { return }
         tabs.remove(at: index)
-        select(TabSelection.afterClosing(index, active: previous, remaining: tabs.count))
+        if activeHandle == handle {
+            // Closing destroys the attached view; never detach it using a shifted index.
+            activeHandle = nil
+            select(TabSelection.afterClosing(index, active: previous, remaining: tabs.count))
+        } else {
+            refresh()
+        }
     }
     private func address(_ input: String) -> String {
         let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -102,12 +128,12 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
         switch command {
         case .toggleSidebar:
             var p = layout.presentation
-            p.pinned.toggle()
+            p.togglePinned()
             layout.apply(p)
         case .newTab:
             layout.commandBar.show(newTab: true, value: "")
         case .editLocation:
-            layout.commandBar.show(newTab: false, value: active.map { tabs[$0].url } ?? "")
+            layout.commandBar.show(newTab: false, value: active.map { tabs[$0].url } ?? "", favicon: active.flatMap { tabs[$0].favicon })
         case .closeTab:
             closeActive()
         case .reload:
@@ -135,12 +161,15 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
     }
     func sidebarSelectTab(_ index: Int) { select(index) }
     func sidebarCloseTab(_ index: Int) {
-        guard index < tabs.count else { return }
-        let handle = tabs[index].handle
-        let previous = active
-        report(api.pointee.tab_close?(handle) ?? RI_FAILED, operation: "close tab")
-        tabs.remove(at: index)
-        select(TabSelection.afterClosing(index, active: previous, remaining: tabs.count))
+        closeTab(at: index)
+    }
+    func sidebarMoveTab(_ handle: ri_handle, before next: ri_handle?) {
+        guard handle != next, let source = tabs.firstIndex(where: { $0.handle == handle }) else { return }
+        if let next, !tabs.contains(where: { $0.handle == next }) { return }
+        let tab = tabs.remove(at: source)
+        let destination = next.flatMap { next in tabs.firstIndex { $0.handle == next } } ?? tabs.endIndex
+        tabs.insert(tab, at: destination)
+        refresh()
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         _ = api.pointee.request_quit?()
@@ -160,18 +189,20 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
             return
         }
         guard let index = tabs.firstIndex(where: { $0.handle == event.tab }) else { return }
+        if event.type == RI_FAVICON_CHANGED {
+            guard event.struct_size >= MemoryLayout<ri_event>.size else { return }
+            if let bytes = event.favicon_png, event.favicon_png_size > 0 {
+                tabs[index].favicon = NSImage(data: Data(bytes: bytes, count: event.favicon_png_size))
+            } else {
+                tabs[index].favicon = nil
+            }
+        }
         if event.type == RI_TITLE_CHANGED, let text = event.text { tabs[index].title = String(cString: text) }
         if event.type == RI_NAVIGATION_STARTED || event.type == RI_NAVIGATION_FINISHED {
             if let url = event.url { tabs[index].url = String(cString: url) }
         }
         if event.type == RI_CLOSE_REQUESTED {
-            if index == active { closeActive() }
-            else {
-                _ = api.pointee.tab_close?(tabs[index].handle)
-                tabs.remove(at: index)
-                active = TabSelection.afterClosing(index, active: active, remaining: tabs.count)
-                refresh()
-            }
+            closeTab(at: index)
             return
         }
         refresh()

@@ -10,7 +10,7 @@ riarc employs an inversion of control pattern:
 - Chromium's browser process initializes headless with `--no-startup-window`.
 - The application event loop is kept alive using Chromium's `ScopedKeepAlive`.
 - Once browser startup completes, Chromium loads the independent native client dylib (e.g. `libRiarcSample.dylib`) via `dlopen`.
-- The client receives a stable C function table (`ri_api_v1`) and owns the top-level NSWindow, view hierarchy, and animation loops.
+- The client receives a stable C function table (`ri_api_v2`) and owns the top-level NSWindow, view hierarchy, and animation loops.
 - Chromium serves strictly as a provider of WebContents instances and browser background services (Network, Storage, Renderers).
 
 ## Public C ABI Boundary (sdk/include/riarc.h)
@@ -28,7 +28,7 @@ To decouple the client entirely from Chromium build tools and upstream C++ chang
 Startup integration hooks into Chromium using ChromeBrowserMainExtraParts:
 - PreEarlyInitialization: Checks for the `--riarc-client` command line switch. Appends `--no-startup-window`, `--no-first-run`, and `--no-default-browser-check`.
 - PreBrowserStart: Instantiates a `ScopedKeepAlive(KeepAliveOrigin::APP_CONTROLLER)` to prevent Chromium from terminating when zero windows exist.
-- PostBrowserStart: Dynamically loads the native client library via `dlopen`, resolves `riarc_client_start`, and passes `ri_get_api(RI_API_VERSION)`.
+- PostBrowserStart: Dynamically loads the native client library via `dlopen`, resolves `riarc_client_start_v2`, and passes `ri_get_api_versioned(RI_API_VERSION_2)`.
 - PostMainMessageLoopRun: Invokes `riarc_client_stop` and shuts down SDK resources. The client dylib is deliberately not unloaded via `dlclose` because Objective-C runtime class registrations persist for the process lifetime.
 
 ### Content Hosting (ri_sdk.mm)

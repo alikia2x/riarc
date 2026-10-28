@@ -7,6 +7,8 @@ final class ArcLayoutContainerView: NSView {
     private let background = NSVisualEffectView()
     private let tint = NSView()
     private(set) var presentation = SidebarPresentation()
+    private var dockingProgress: CGFloat = 1
+    private var dockingAnimation: SidebarDockingAnimation?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -17,7 +19,6 @@ final class ArcLayoutContainerView: NSView {
         background.blendingMode = .behindWindow
         background.state = .active
         tint.wantsLayer = true
-        tint.layer?.backgroundColor = NSColor(white: 0.12, alpha: 0.72).cgColor
         addSubview(background)
         addSubview(tint)
         addSubview(stage)
@@ -25,14 +26,44 @@ final class ArcLayoutContainerView: NSView {
         addSubview(commandBar)
         sidebar.layoutDelegate = self
         sidebar.installEdgeTracking(in: self)
+        updateAppearance()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    private func updateAppearance() {
+        let colors = BrowserAppearance.colors(for: effectiveAppearance)
+        tint.layer?.backgroundColor = colors.windowTint.cgColor
+    }
+
     func apply(_ presentation: SidebarPresentation, animated: Bool = true) {
         let geometryChanged = self.presentation.width != presentation.width || self.presentation.pinned != presentation.pinned
         self.presentation = presentation
-        if geometryChanged { needsLayout = true; layoutSubtreeIfNeeded() }
+        let target: CGFloat = presentation.pinned ? 1 : 0
+        if geometryChanged || (!animated && dockingProgress != target) {
+            dockingAnimation?.stop()
+            dockingAnimation = nil
+            if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && dockingProgress != target {
+                let start = dockingProgress
+                let animation = SidebarDockingAnimation { [weak self] progress in
+                    guard let self else { return }
+                    self.dockingProgress = start + (target - start) * progress
+                    self.needsLayout = true
+                    self.layoutSubtreeIfNeeded()
+                }
+                dockingAnimation = animation
+                animation.start()
+            } else {
+                dockingProgress = target
+            }
+            needsLayout = true
+            layoutSubtreeIfNeeded()
+        }
         sidebar.apply(presentation, animated: animated)
     }
 
@@ -40,17 +71,36 @@ final class ArcLayoutContainerView: NSView {
         super.layout()
         background.frame = bounds
         tint.frame = bounds
-        let stageRect: NSRect
-        if presentation.pinned {
-            stageRect = NSRect(x: presentation.width + 6, y: 6,
-                               width: max(0, bounds.width - presentation.width - 12), height: max(0, bounds.height - 12))
-        } else {
-            stageRect = bounds
-        }
+        // Update the native view frame on every tick so Chromium resizes its viewport too.
+        // Sidebar transitions only change width. Keep the vertical viewport stable
+        // and use whole points to match Chromium's integer viewport coordinates.
+        let inset: CGFloat = 6
+        let leading = inset + (presentation.width * dockingProgress).rounded()
+        let stageRect = NSRect(x: leading, y: inset, width: max(0, bounds.width - leading - inset),
+                               height: max(0, bounds.height - 2 * inset))
         if stage.frame != stageRect { stage.frame = stageRect }
         sidebar.frame = NSRect(x: 6, y: 6, width: presentation.width - 6, height: max(0, bounds.height - 12))
         sidebar.updatePresentationGeometry()
         commandBar.frame = bounds
+    }
+
+    deinit { dockingAnimation?.stop() }
+}
+
+private final class SidebarDockingAnimation: NSAnimation {
+    private let update: (CGFloat) -> Void
+
+    init(update: @escaping (CGFloat) -> Void) {
+        self.update = update
+        super.init(duration: 0.28, animationCurve: .easeInOut)
+        animationBlockingMode = .nonblocking
+        frameRate = 60
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override var currentProgress: NSAnimation.Progress {
+        didSet { update(CGFloat(currentValue)) }
     }
 }
 
@@ -63,7 +113,7 @@ extension ArcLayoutContainerView: SidebarLayoutDelegate {
 
     func sidebarHoverChanged(_ visible: Bool) {
         var p = presentation
-        p.hovered = visible
+        p.setHovered(visible)
         apply(p, animated: true)
     }
 

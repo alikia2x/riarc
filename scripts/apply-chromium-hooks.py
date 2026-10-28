@@ -132,6 +132,10 @@ def main():
     has_keep_alive = '"//components/keep_alive_registry"' in dep_entries
     has_url_formatter = '"//components/url_formatter"' in dep_entries
     deps_add = ""
+    for dependency in ("//chrome/browser/favicon", "//components/favicon/content",
+                       "//components/favicon/core", "//ui/gfx/image", "//ui/gfx/codec"):
+        if f'"{dependency}"' not in dep_entries:
+            deps_add += f'    "{dependency}",\n'
     if not has_profile:
         deps_add += '    "//chrome/browser/profiles:profile",\n'
     if not has_keep_alive:

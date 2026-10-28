@@ -13,10 +13,10 @@ class UpgradeBaselineTests(unittest.TestCase):
     def setUp(self):
         self.sources = {"/sdk/include": "public", "/tests": "tests"}
         self.baseline = {
-            "contract": "riarc.chromium-sdk.v1", "mode": "smoke",
+            "contract": "riarc.chromium-sdk.v2", "mode": "smoke",
             "status": "smoke-pass", "upper_source_sha256": self.sources,
             "client_dylib_sha256": "frozen-client",
-            "builds": [{"api_version": "1", "engine_version": "155.0.8059.79",
+            "builds": [{"api_version": "2", "engine_version": "155.0.8059.79",
                         "chromium_revision": "original-revision"}],
         }
 
@@ -42,7 +42,7 @@ class UpgradeBaselineTests(unittest.TestCase):
             with self.assertRaises(ContractFailure):
                 verify_baseline(baseline, self.sources, "frozen-client")
         baseline = copy.deepcopy(self.baseline)
-        baseline["builds"][0]["api_version"] = "2"
+        baseline["builds"][0]["api_version"] = "1"
         with self.assertRaises(ContractFailure):
             verify_baseline(baseline, self.sources, "frozen-client")
 

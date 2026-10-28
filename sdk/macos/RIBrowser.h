@@ -7,7 +7,7 @@ typedef void (^RIEventHandler)(NSDictionary<NSString *, id> *event);
 @interface RIBrowser : NSObject
 @property(nonatomic, copy, nullable) RIEventHandler eventHandler;
 @property(nonatomic, readonly) NSDictionary<NSString *, id> *information;
-- (nullable instancetype)initWithAPI:(const ri_api_v1 *)api;
+- (nullable instancetype)initWithAPI:(const ri_api_v2 *)api;
 - (ri_handle)openProfile:(NSString *)key;
 - (ri_handle)createTabInProfile:(ri_handle)profile URL:(NSString *)url;
 - (ri_status)closeProfile:(ri_handle)profile;

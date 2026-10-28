@@ -6,7 +6,7 @@ import re
 import sys
 
 ZH_PATTERN = re.compile(r"[\u4e00-\u9fff]")
-IGNORED_PATTERNS = ["/.", "/build", "/__pycache__", "/tools/arc-archive", "/references"]
+IGNORED_PATTERNS = ["/.", "/build", "/__pycache__", "/tools/arc-archive", "/references", "/engine"]
 IGNORED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".dylib", ".so", ".o", ".a", ".pdf", ".zip"}
 
 

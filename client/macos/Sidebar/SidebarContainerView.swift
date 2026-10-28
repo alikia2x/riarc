@@ -35,7 +35,6 @@ final class SidebarContainerView: NSView {
 		addSubview(surface)
 
 		shade.wantsLayer = true
-		shade.layer?.backgroundColor = NSColor(white: 0.14, alpha: 0.75).cgColor
 		shade.layer?.cornerRadius = 12
 		addSubview(shade)
 
@@ -52,9 +51,22 @@ final class SidebarContainerView: NSView {
 		resizeHandle.onEnd = { [weak self] in
 			self?.layoutDelegate?.sidebarResizeInteractionChanged(false)
 		}
+		updateAppearance()
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	override func viewDidChangeEffectiveAppearance() {
+		super.viewDidChangeEffectiveAppearance()
+		updateAppearance()
+	}
+
+	private func updateAppearance() {
+		let colors = BrowserAppearance.colors(for: effectiveAppearance)
+		shade.layer?.backgroundColor = colors.sidebarSurface.cgColor
+		layer?.borderColor = colors.border.cgColor
+		layer?.shadowOpacity = presentation.pinned ? 0 : colors.floatingShadowOpacity
+	}
 
 	func installEdgeTracking(in host: NSView) {
 		if let tracking { trackingHost?.removeTrackingArea(tracking) }
@@ -83,30 +95,29 @@ final class SidebarContainerView: NSView {
 	}
 
 	func apply(_ state: SidebarPresentation, animated: Bool) {
+		let floatingTransition = !presentation.pinned && !state.pinned
+		if presentation.pinned != state.pinned { pointer.reset() }
 		presentation = state
 		if state.pinned {
 			layer?.cornerRadius = 10
 			layer?.borderWidth = 0
 			layer?.shadowOpacity = 0
-			shade.layer?.backgroundColor = NSColor(white: 0.12, alpha: 0.40).cgColor
 			surface.material = .underWindowBackground
 		} else {
 			layer?.cornerRadius = 12
 			layer?.borderWidth = 0.5
-			layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
 			layer?.shadowColor = NSColor.black.cgColor
-			layer?.shadowOpacity = 0.42
 			layer?.shadowRadius = 18
 			layer?.shadowOffset = CGSize(width: 4, height: -2)
-			shade.layer?.backgroundColor = NSColor(white: 0.14, alpha: 0.88).cgColor
 			surface.material = .hudWindow
 		}
+		updateAppearance()
 
 		if presented != state.visible {
 			presented = state.visible
-			slide(animated: animated)
+			slide(animated: animated, floating: floatingTransition)
 		}
-		if state.pinned || state.interacting || !state.hasActiveTab {
+		if state.pinned || state.interacting || !state.hasActiveTab || !state.visible {
 			hideTimer?.invalidate()
 			hideTimer = nil
 		}
@@ -114,11 +125,14 @@ final class SidebarContainerView: NSView {
 
 	func updatePresentationGeometry() {
 		if !presented {
+			CATransaction.begin()
+			CATransaction.setDisableActions(true)
 			layer?.setValue(-bounds.width - 16, forKeyPath: "transform.translation.x")
+			CATransaction.commit()
 		}
 	}
 
-	private func slide(animated: Bool) {
+	private func slide(animated: Bool, floating: Bool) {
 		guard let layer else { return }
 		let target: CGFloat = presented ? 0 : -bounds.width - 16
 		let from = (layer.presentation()?.value(forKeyPath: "transform.translation.x") as? CGFloat)
@@ -130,15 +144,24 @@ final class SidebarContainerView: NSView {
 		layer.setValue(target, forKeyPath: "transform.translation.x")
 		CATransaction.commit()
 
-		if animated {
-			let spring = CASpringAnimation(keyPath: "transform.translation.x")
-			spring.fromValue = from
-			spring.toValue = target
-			spring.mass = 1.0
-			spring.stiffness = 450
-			spring.damping = 38
-			spring.duration = spring.settlingDuration
-			layer.add(spring, forKey: "sidebarSlide")
+		if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+			let slide: CABasicAnimation
+			if floating {
+				let spring = CASpringAnimation(keyPath: "transform.translation.x")
+				spring.mass = 1
+				spring.stiffness = 2400
+				spring.damping = 78
+				spring.duration = 0.22
+				spring.timingFunction = CAMediaTimingFunction(name: .linear)
+				slide = spring
+			} else {
+				slide = CABasicAnimation(keyPath: "transform.translation.x")
+				slide.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+				slide.duration = 0.28
+			}
+			slide.fromValue = from
+			slide.toValue = target
+			layer.add(slide, forKey: "sidebarSlide")
 		}
 	}
 
@@ -183,7 +206,7 @@ final class SidebarContainerView: NSView {
 
 	private func scheduleHide() {
 		guard !presentation.pinned, !presentation.interacting, presentation.hasActiveTab, presentation.hovered, hideTimer?.isValid != true else { return }
-		hideTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [weak self] _ in
+		hideTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: false) { [weak self] _ in
 			guard let self, !self.isMouseInsideSidebar() else { return }
 			self.layoutDelegate?.sidebarHoverChanged(false)
 		}

@@ -4,22 +4,38 @@ from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
+import struct
+import zlib
 
 
 START_HTML = b"""<!doctype html>
-<html><head><meta charset=utf-8><title>Riarc Contract Start</title></head>
+<html><head><meta charset=utf-8><link rel=icon href=/favicon.png><title>Riarc Contract Start</title></head>
 <body><h1 id=page>start</h1><a id=next href=/next>next</a>
 <button id=popup onclick=\"window.open('/popup','riarc-contract-popup','width=360,height=240')\">popup</button>
 <script>window.riarcContract = { page: 'start', callbackValue: 'js-callback-ok' };</script>
 </body></html>"""
 
 NEXT_HTML = b"""<!doctype html>
-<html><head><meta charset=utf-8><title>Riarc Contract Next</title></head>
+<html><head><meta charset=utf-8><link rel=icon href=/favicon.png><title>Riarc Contract Next</title></head>
 <body><h1 id=page>next</h1><a href=/start>start</a></body></html>"""
 
 POPUP_HTML = b"""<!doctype html>
-<html><head><meta charset=utf-8><title>Riarc Fixture Popup</title></head>
+<html><head><meta charset=utf-8><link rel=icon href=/favicon.png><title>Riarc Fixture Popup</title></head>
 <body><h1 id=page>popup</h1></body></html>"""
+
+
+def _favicon_png() -> bytes:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data)))
+
+    pixels = (b"\x00" + bytes((66, 172, 118, 255)) * 32) * 32
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", 32, 32, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+
+
+FAVICON_PNG = _favicon_png()
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -31,7 +47,8 @@ class _Handler(BaseHTTPRequestHandler):
             "/start": (START_HTML, "text/html; charset=utf-8"),
             "/next": (NEXT_HTML, "text/html; charset=utf-8"),
             "/popup": (POPUP_HTML, "text/html; charset=utf-8"),
-            "/favicon.ico": (b"", "image/x-icon"),
+            "/favicon.ico": (FAVICON_PNG, "image/png"),
+            "/favicon.png": (FAVICON_PNG, "image/png"),
         }
         body, content_type = pages.get(self.path.split("?", 1)[0], (b"not found", "text/plain"))
         self.send_response(200 if content_type != "text/plain" else 404)

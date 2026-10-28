@@ -10,11 +10,11 @@ Indentation standard: Real tabs (`\t`), 4-column tab width.
 The boundary maintains a strict separation:
 1. Chromium C++ types (`content::WebContents*`, `Profile*`) never cross into client code.
 2. The client interacts solely with opaque 64-bit integer handles (`ri_handle`), plain structs, and versioned function tables.
-3. ABI v1 (`RI_API_VERSION 1u`) serves as the frozen baseline for kernel upgrade validation.
-4. ABI v2 (`RI_API_VERSION_2 2u`) expands the interface to deliver all native browser features required by the Arc workflow.
+3. ABI v2 (`RI_API_VERSION_2 2u`) is the only supported interface. Unsupported version requests return null.
+4. Kernel upgrade acceptance freezes the v2 header, native client, and test fixture.
 
 The current v2 implementation supports profile lifecycle, native view attachment
-and detachment, visibility, focus, navigation, script evaluation, and application
+and detachment, visibility, focus, navigation, script evaluation, favicon loading, and application
 quit. Optional operations without an implementation are null in the function
 table. The feature descriptions below describe the remaining interface design.
 
@@ -54,7 +54,7 @@ table. The feature descriptions below describe the remaining interface design.
 ## Arc Workflow Feature Mapping
 
 ### 1. Visual Indicators and Loading State
-- Event `RI_FAVICON_CHANGED`: Fired when the tab extracts a new favicon URL or bitmap. Delivers `event->url`.
+- Event `RI_FAVICON_CHANGED`: Chromium's `ContentFaviconDriver` loads icons through the tab's profile and favicon cache. The event supplies the icon URL in `url` and borrowed PNG bytes in `favicon_png` / `favicon_png_size`. The PNG contains the driver's 2x representation for native display. Empty bytes clear the icon on document changes or removal. Clients copy bytes during the callback; they do not download favicon URLs themselves. Closing a tab or changing its document generation invalidates queued icon events.
 - Event `RI_LOAD_PROGRESS_CHANGED`: Delivers normalized progress from 0.0 to 1.0 via `event->progress`.
 - Event `RI_NAV_STATE_CHANGED`: Supplies boolean flags for `can_go_back`, `can_go_forward`, and loading status.
 - Function `tab_stop`: Halts ongoing page loading.
@@ -96,31 +96,6 @@ Arc uses native AppKit menus rather than Chromium Views menus.
 - Functions `tab_set_zoom` and `tab_get_zoom`: Controls page scale (Cmd + / Cmd -).
 
 ## Function Table Definitions
-
-### ABI v1 Baseline (`ri_api_v1`)
-```c
-typedef struct ri_api_v1 {
-	uint32_t struct_size;
-	uint32_t api_version;
-	ri_status (*get_info)(ri_sdk_info* info);
-	ri_status (*set_event_callback)(ri_event_callback callback, void* context);
-	ri_status (*profile_open)(const char* profile_key, ri_handle* profile);
-	ri_status (*profile_close)(ri_handle profile);
-	ri_status (*tab_create)(ri_handle profile, const char* url, ri_handle* tab);
-	ri_status (*tab_close)(ri_handle tab);
-	ri_status (*tab_attach)(ri_handle tab, void* parent_nsview);
-	ri_status (*tab_set_visible)(ri_handle tab, int visible);
-	ri_status (*tab_focus)(ri_handle tab);
-	ri_status (*tab_navigate)(ri_handle tab, const char* url);
-	ri_status (*tab_back)(ri_handle tab);
-	ri_status (*tab_forward)(ri_handle tab);
-	ri_status (*tab_reload)(ri_handle tab);
-	ri_status (*tab_evaluate_javascript)(ri_handle tab,
-										 uint64_t request_id,
-										 const char* script);
-	ri_status (*request_quit)(void);
-} ri_api_v1;
-```
 
 ### ABI v2 Complete Arc Suite (`ri_api_v2`)
 ```c
@@ -204,3 +179,5 @@ typedef struct ri_api_v2 {
 1. Main UI Thread Invariant: All functions and callbacks run on the main AppKit thread.
 2. Borrowed String Lifetime: Strings in `ri_event` are borrowed and valid only during the callback.
 3. Monotonic Invalidation: Closing a tab immediately invalidates its handle and drops queued tasks for that handle.
+
+Favicon PNG bytes follow the same callback lifetime as strings. Native clients copy them before returning.

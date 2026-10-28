@@ -3,7 +3,7 @@ static NSString *RIString(const char *value) {
 	return value ? ([NSString stringWithUTF8String:value] ?: @"") : @"";
 }
 @implementation RIBrowser {
-	const ri_api_v1 *_api;
+	const ri_api_v2 *_api;
 	NSDictionary *_information;
 }
 static void RIReceive(void *context, const ri_event *event) {
@@ -17,7 +17,9 @@ static void RIReceive(void *context, const ri_event *event) {
 		@"close_requested", @"app_reopen_requested", @"open_url_requested", @"new_tab_requested",
 		@"new_window_requested"
 	];
-	NSString *type = (NSUInteger)event->type < names.count ? names[event->type] : names[0];
+	NSString *type = event->type == RI_FAVICON_CHANGED
+						 ? @"favicon_changed"
+						 : ((NSUInteger)event->type < names.count ? names[event->type] : names[0]);
 	NSMutableDictionary *value = [@{
 		@"type": type,
 		@"profile": @(event->profile),
@@ -32,10 +34,15 @@ static void RIReceive(void *context, const ri_event *event) {
 		value[@"title"] = RIString(event->text);
 	if (event->type == RI_SCRIPT_RESULT)
 		value[@"json"] = RIString(event->text);
+	if (event->type == RI_FAVICON_CHANGED) {
+		NSData *png = [NSData dataWithBytes:event->favicon_png length:event->favicon_png_size];
+		value[@"favicon_png_base64"] = [png base64EncodedStringWithOptions:0];
+		value[@"favicon_png_size"] = @(event->favicon_png_size);
+	}
 	handler(value);
 }
-- (instancetype)initWithAPI:(const ri_api_v1 *)api {
-	if (!api || api->api_version != RI_API_VERSION || api->struct_size < sizeof(ri_api_v1))
+- (instancetype)initWithAPI:(const ri_api_v2 *)api {
+	if (!api || api->api_version != RI_API_VERSION_2 || api->struct_size < sizeof(ri_api_v2))
 		return nil;
 	if ((self = [super init])) {
 		_api = api;
@@ -77,13 +84,9 @@ static void RIReceive(void *context, const ri_event *event) {
 	return _api ? _api->tab_close(t) : RI_NOT_READY;
 }
 - (ri_status)attachTab:(ri_handle)t toView:(NSView *)view {
-	ri_status status = _api ? _api->tab_attach(t, (__bridge void *)view) : RI_NOT_READY;
-	// Older SDK hosts mark initially-hidden contents' outer NSView hidden but
-	// only notify the renderer on attach. Keep the Cocoa facade usable with
-	// those hosts; the engine-side attach now synchronizes both states too.
-	if (status == RI_OK && view)
-		view.subviews.lastObject.hidden = NO;
-	return status;
+	if (!_api)
+		return RI_NOT_READY;
+	return view ? _api->tab_attach(t, (__bridge void *)view) : _api->tab_detach(t);
 }
 - (ri_status)setTab:(ri_handle)t visible:(BOOL)v {
 	return _api ? _api->tab_set_visible(t, v) : RI_NOT_READY;
@@ -101,7 +104,7 @@ static void RIReceive(void *context, const ri_event *event) {
 	return _api ? _api->tab_forward(t) : RI_NOT_READY;
 }
 - (ri_status)reload:(ri_handle)t {
-	return _api ? _api->tab_reload(t) : RI_NOT_READY;
+	return _api ? _api->tab_reload(t, 0) : RI_NOT_READY;
 }
 - (ri_status)evaluateTab:(ri_handle)t request:(uint64_t)r script:(NSString *)script {
 	return _api ? _api->tab_evaluate_javascript(t, r, script.UTF8String) : RI_NOT_READY;
