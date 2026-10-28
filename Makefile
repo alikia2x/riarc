@@ -4,7 +4,7 @@
 CLANG_FORMAT ?= clang-format
 PYTHON ?= python3
 
-.PHONY: all help format format-check lang-check boundary-check test lint archive-arc
+.PHONY: all help format format-check lang-check boundary-check test lint archive-arc client run
 
 all: help
 
@@ -19,14 +19,14 @@ help:
 format:
 	@command -v $(CLANG_FORMAT) >/dev/null 2>&1 || { echo "Error: $(CLANG_FORMAT) not found in PATH." >&2; exit 1; }
 	@echo "==> Formatting C/C++/ObjC source files with $(CLANG_FORMAT)..."
-	@find sdk samples -type f \( -name "*.h" -o -name "*.c" -o -name "*.mm" -o -name "*.cpp" \) -exec $(CLANG_FORMAT) -i {} +
+	@find sdk samples tests/macos -type f \( -name "*.h" -o -name "*.c" -o -name "*.mm" -o -name "*.cpp" \) -exec $(CLANG_FORMAT) -i {} +
 	@echo "==> Formatting complete."
 
 ## format-check: Verify formatting without modifying files
 format-check:
 	@command -v $(CLANG_FORMAT) >/dev/null 2>&1 || { echo "Warning: $(CLANG_FORMAT) not found; skipping format check." >&2; exit 0; }
 	@echo "==> Checking code formatting..."
-	@find sdk samples -type f \( -name "*.h" -o -name "*.c" -o -name "*.mm" -o -name "*.cpp" \) | while read -r file; do \
+	@find sdk samples tests/macos -type f \( -name "*.h" -o -name "*.c" -o -name "*.mm" -o -name "*.cpp" \) | while read -r file; do \
 		if ! $(CLANG_FORMAT) --dry-run --Werror "$$file" 2>/dev/null; then \
 			echo "Formatting violation in: $$file" >&2; \
 			echo "Run 'make format' to fix." >&2; \
@@ -44,12 +44,24 @@ lang-check:
 boundary-check:
 	@echo "==> Verifying source boundaries..."
 	@$(PYTHON) tests/source_boundary.py --scan-dir samples
+	@$(PYTHON) tests/source_boundary.py --scan-dir client
 	@echo "    Source boundaries clean."
+
+## client: Build the native macOS client library
+client:
+	@./scripts/build-client.sh
+
+## run: Build and launch the native riarc browser
+run: client
+	@./scripts/run.sh
 
 ## test: Run unit tests for contract validator
 test:
 	@echo "==> Running contract validator unit tests..."
 	@$(PYTHON) -m unittest discover -s tests -p "test_*.py"
+	@mkdir -p build
+	@xcrun swiftc -import-objc-header sdk/include/riarc.h $$(find client/macos -name "*.swift" | sort) tests/macos/LayoutTests.swift -o build/riarc-layout-tests
+	@build/riarc-layout-tests
 
 ## lint: Run all verification checks (formatting, language, boundaries, unit tests)
 lint: format-check lang-check boundary-check test

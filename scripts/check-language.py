@@ -6,7 +6,8 @@ import re
 import sys
 
 ZH_PATTERN = re.compile(r"[\u4e00-\u9fff]")
-IGNORED_PATTERNS = ["/.", "/build", "/__pycache__", "/tools/arc-archive"]
+IGNORED_PATTERNS = ["/.", "/build", "/__pycache__", "/tools/arc-archive", "/references"]
+IGNORED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".dylib", ".so", ".o", ".a", ".pdf", ".zip"}
 
 
 def check_language(root_dir="."):
@@ -15,6 +16,9 @@ def check_language(root_dir="."):
         if any(ignored in root for ignored in IGNORED_PATTERNS):
             continue
         for filename in files:
+            ext = os.path.splitext(filename)[1].lower()
+            if ext in IGNORED_EXTENSIONS:
+                continue
             filepath = os.path.join(root, filename)
             try:
                 with open(filepath, "r", encoding="utf-8", errors="ignore") as fp:

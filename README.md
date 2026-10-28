@@ -45,3 +45,22 @@ python3 tests/run_sdk_contract.py \
 - [Testing and Upgrades](docs/testing.md): Cross-version acceptance pipeline, smoke criteria, and verification scripts.
 - [SDK Developer Guide](sdk/README.md): Compiling and embedding the SDK within Chromium GN targets.
 - [Contract Harness Guide](tests/README.md): Running contract tests and inspecting JSON event traces.
+
+## Native client
+
+Build and launch the browser with a single command:
+
+```sh
+make run
+```
+
+This compiles the Swift client to `build/libRiarc.dylib`, locates the built Chromium SDK host, and launches the native browser window. You can also specify an engine binary explicitly:
+
+```sh
+RIARC_CHROMIUM=/path/to/Chromium.app/Contents/MacOS/Chromium make run
+```
+
+The client uses SDK ABI v2. Command-S toggles the sidebar, Command-T opens a
+new-tab input, Command-L edits the active address, Command-W closes the active
+tab, and Command-R reloads it. The sidebar can be resized by dragging its right
+edge. Tabs in this initial client are kept for the current session only.

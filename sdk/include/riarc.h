@@ -214,7 +214,7 @@ typedef struct ri_api_v1 {
 
 /*
  * ABI v2 Function Table:
- * Comprehensive function table providing all native Arc browser capabilities.
+ * Unsupported optional operations are NULL. Check capabilities before use.
  */
 typedef struct ri_api_v2 {
 	uint32_t struct_size;

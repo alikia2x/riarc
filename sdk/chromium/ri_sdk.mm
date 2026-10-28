@@ -439,6 +439,47 @@ ri_status Quit() {
 	chrome::AttemptExit();
 	return RI_OK;
 }
+ri_status InfoV2(ri_sdk_info *info) {
+	auto status = Info(info);
+	if (status == RI_OK)
+		info->api_version = RI_API_VERSION_2;
+	return status;
+}
+ri_status Detach(ri_handle tab) {
+	return Attach(tab, nullptr);
+}
+ri_status ReloadV2(ri_handle id, int ignore_cache) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	auto *tab = Find(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	tab->contents()->GetController().Reload(
+		ignore_cache ? content::ReloadType::BYPASSING_CACHE : content::ReloadType::NORMAL, false);
+	return RI_OK;
+}
+const ri_api_v2 kAPIv2 = [] {
+	ri_api_v2 api{};
+	api.struct_size = sizeof(api);
+	api.api_version = RI_API_VERSION_2;
+	api.get_info = InfoV2;
+	api.set_event_callback = SetCallback;
+	api.profile_open = OpenProfile;
+	api.profile_close = CloseProfile;
+	api.tab_create = CreateTab;
+	api.tab_close = CloseTab;
+	api.tab_attach = Attach;
+	api.tab_detach = Detach;
+	api.tab_set_visible = Visible;
+	api.tab_focus = Focus;
+	api.tab_navigate = Navigate;
+	api.tab_reload = ReloadV2;
+	api.tab_back = Back;
+	api.tab_forward = Forward;
+	api.tab_evaluate_javascript = Evaluate;
+	api.request_quit = Quit;
+	return api;
+}();
 const ri_api_v1 kAPI = {sizeof(ri_api_v1),
 						RI_API_VERSION,
 						Info,
@@ -472,4 +513,10 @@ void ShutdownSDK() {
 } // namespace riarc
 extern "C" const ri_api_v1 *ri_get_api(uint32_t version) {
 	return version == RI_API_VERSION ? &riarc::kAPI : nullptr;
+}
+
+extern "C" const void *ri_get_api_versioned(uint32_t version) {
+	if (version == RI_API_VERSION_2)
+		return &riarc::kAPIv2;
+	return ri_get_api(version);
 }

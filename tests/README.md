@@ -51,3 +51,12 @@ python3 tests/run_sdk_contract.py \
   --riarc-client build/frozen/libRiarcSample.dylib \
   --riarc-test-report build/upgrade-report.json
 ```
+
+## ABI v2 contract smoke test
+
+Run `scripts/build-v2-contract-client.sh` to build the adapter that exercises
+the existing contract fixture through the v2 function table. Use the resulting
+`build/libRiarcV2Contract.dylib` as `--client` with `run_sdk_contract.py` and a
+Chromium SDK build that supports v2. The adapter presents v1 metadata to the
+existing fixture after verifying the real v2 version and translates the fixture
+calls to v2, including explicit detachment and reload.

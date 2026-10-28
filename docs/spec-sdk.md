@@ -13,6 +13,11 @@ The boundary maintains a strict separation:
 3. ABI v1 (`RI_API_VERSION 1u`) serves as the frozen baseline for kernel upgrade validation.
 4. ABI v2 (`RI_API_VERSION_2 2u`) expands the interface to deliver all native browser features required by the Arc workflow.
 
+The current v2 implementation supports profile lifecycle, native view attachment
+and detachment, visibility, focus, navigation, script evaluation, and application
+quit. Optional operations without an implementation are null in the function
+table. The feature descriptions below describe the remaining interface design.
+
 ## Types and Capabilities
 
 ### Handles and Return Codes

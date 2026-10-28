@@ -57,10 +57,18 @@ public:
 			base::CommandLine::ForCurrentProcess()->GetSwitchValuePath("riarc-client");
 		client_ = dlopen(path.value().c_str(), RTLD_NOW | RTLD_LOCAL);
 		CHECK(client_) << "Cannot load Riarc native client: " << dlerror();
+		auto start_v2 =
+			reinterpret_cast<ri_client_start_v2_fn>(dlsym(client_, "riarc_client_start_v2"));
 		auto start = reinterpret_cast<ri_client_start_fn>(dlsym(client_, "riarc_client_start"));
 		stop_ = reinterpret_cast<ri_client_stop_fn>(dlsym(client_, "riarc_client_stop"));
-		CHECK(start && stop_) << "Riarc client must export start and stop";
-		CHECK_EQ(start(ri_get_api(RI_API_VERSION)), 0);
+		CHECK((start_v2 || start) && stop_) << "Riarc client must export start and stop";
+		if (start_v2) {
+			auto *api = static_cast<const ri_api_v2 *>(ri_get_api_versioned(RI_API_VERSION_2));
+			CHECK(api);
+			CHECK_EQ(start_v2(api), 0);
+		} else {
+			CHECK_EQ(start(ri_get_api(RI_API_VERSION)), 0);
+		}
 	}
 	void PostMainMessageLoopRun() override {
 		if (!active_)
