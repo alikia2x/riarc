@@ -47,6 +47,8 @@ final class SidebarContainerView: NSView {
 		addSubview(shade)
 
 		if #available(macOS 13.0, *) { content.sizingOptions = [] }
+		// AppKit owns the full sidebar frame; SwiftUI must not add a titlebar inset.
+		if #available(macOS 13.3, *) { content.safeAreaRegions = [] }
 		addSubview(content)
 		addSubview(trafficLightHost)
 		addSubview(resizeHandle)

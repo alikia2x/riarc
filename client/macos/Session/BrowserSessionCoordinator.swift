@@ -29,6 +29,15 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
         window.delegate = self
         layout.sidebar.actionDelegate = self
         layout.commandBar.delegate = self
+        if let getInfo = api.pointee.get_info {
+            var info = ri_sdk_info()
+            info.struct_size = UInt32(MemoryLayout<ri_sdk_info>.size)
+            let status = getInfo(&info)
+            report(status, operation: "read SDK capabilities")
+            if status == RI_OK && info.capabilities & UInt64(RI_CAP_FAVICON) == 0 {
+                NSLog("Riarc: host SDK lacks RI_CAP_FAVICON; favicon events are unavailable. The host must be built with the current SDK overlay.")
+            }
+        }
         _ = api.pointee.set_event_callback?(receiveEvent, Unmanaged.passUnretained(self).toOpaque())
         let status = "default".withCString { api.pointee.profile_open?($0, &profile) ?? RI_FAILED }
         report(status, operation: "open profile")

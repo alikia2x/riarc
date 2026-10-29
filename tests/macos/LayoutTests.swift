@@ -53,6 +53,7 @@ struct LayoutTests {
 		testClosingTabs()
 		testFailedTabClose()
 		testTabReordering()
+		testFaviconDelivery()
 		testLayoutContainer()
 		testStageTransition()
 		testContentStageBounds()
@@ -277,6 +278,42 @@ struct LayoutTests {
 		precondition(delegate.dismissed)
 	}
 
+	static func testFaviconDelivery() {
+		MockSessionSDK.reset()
+		var api = MockSessionSDK.makeAPI()
+		withUnsafePointer(to: &api) { pointer in
+			let session = BrowserSessionCoordinator(api: pointer, showWindow: false)
+			defer { session.stop() }
+			MockSessionSDK.emit(RI_PROFILE_READY)
+			for _ in 0..<2 { session.commandBarSubmit("https://example.com", newTab: true) }
+			let window = NSApp.windows.first { $0.delegate === session }!
+			let model = (window.contentView as! ArcLayoutContainerView).sidebar.model
+			let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2,
+			                              bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+			                              isPlanar: false, colorSpaceName: .deviceRGB,
+			                              bytesPerRow: 0, bitsPerPixel: 0)!
+			for x in 0..<2 { for y in 0..<2 { bitmap.setColor(.systemBlue, atX: x, y: y) } }
+			var png = bitmap.representation(using: .png, properties: [:])!
+			MockSessionSDK.emitFavicon(png, tab: 2)
+			png.resetBytes(in: 0..<png.count)
+			let image = model.items[0].favicon!
+			precondition(image.size.width == 2 && model.snapshot.locationFavicon == nil,
+			             "borrowed PNG bytes must be decoded and retained on the matching background tab")
+			session.sidebarSelectTab(0)
+			precondition(model.snapshot.locationFavicon === image,
+			             "selecting a tab must show its SDK favicon in the address capsule")
+			session.sidebarCloseTab(0)
+			MockSessionSDK.emitFavicon(Data(), tab: 2)
+			precondition(model.items.count == 1 && model.items[0].id == 3 && model.items[0].favicon == nil,
+			             "late favicon events for closed handles must not change the next tab")
+			MockSessionSDK.emitFavicon(bitmap.representation(using: .png, properties: [:])!, tab: 3)
+			precondition(model.snapshot.locationFavicon != nil, "active-tab favicon updates must reach the address capsule")
+			MockSessionSDK.emitFavicon(Data(), tab: 3)
+			precondition(model.items[0].favicon == nil && model.snapshot.locationFavicon == nil,
+			             "clearing a favicon must update both the tab and address capsule")
+		}
+	}
+
 	static func testStageTransition() {
 		guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
 		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
@@ -349,6 +386,9 @@ struct LayoutTests {
 		let hosts = sidebar.subviews.compactMap { $0 as? NSHostingView<SidebarView> }
 		precondition(hosts.count == 1 && hosts[0].rootView.model === sidebar.model,
 		             "the complete sidebar must share one stable SwiftUI hosting view and model")
+		if #available(macOS 13.3, *) {
+			precondition(hosts[0].safeAreaRegions == [], "AppKit sidebar geometry must not receive another titlebar safe-area inset")
+		}
 	}
 
 	static func testSidebarTabList() {
@@ -430,20 +470,35 @@ struct LayoutTests {
 		let host = container.sidebar.trafficLightHost
 		host.layoutSubtreeIfNeeded()
 		let kinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+		let buttons = host.subviews.compactMap { $0 as? NSButton }
+		precondition(buttons.count == 3, "the sidebar must own a complete native window control group")
 		for (index, kind) in kinds.enumerated() {
-			let button = window.standardWindowButton(kind)!
-			let nativeSize = button.frame.size
-			// Simulate AppKit repositioning a standard button during titlebar layout.
-			button.setFrameOrigin(NSPoint(x: 200, y: -20))
+			let original = window.standardWindowButton(kind)!
+			let button = buttons[index]
+			precondition(original !== button && original.isHidden, "titlebar-owned controls must remain separate and hidden")
+			// Titlebar layout must have no ownership of sidebar button geometry.
+			original.setFrameOrigin(NSPoint(x: 200, y: -20))
 			precondition(button.frame.minX == CGFloat(index) * 20, "standard buttons must retain their header spacing")
 			precondition(abs(button.frame.midY - host.bounds.midY) <= 0.5, "traffic lights must share the header controls' centerline")
-			precondition(button.frame.size == nativeSize, "traffic lights must preserve their native size")
+			precondition(button.frame.size == original.frame.size, "traffic lights must preserve their native size")
 		}
-		container.setFrameSize(NSSize(width: 1200, height: 850))
-		container.layoutSubtreeIfNeeded()
-		for kind in kinds {
-			precondition(abs(window.standardWindowButton(kind)!.frame.midY - host.bounds.midY) <= 0.5,
-			             "resizing the window must retain traffic light alignment")
+		precondition(buttons[0].target === window && buttons[0].action == #selector(NSWindow.performClose(_:)))
+		precondition(buttons[1].target === window && buttons[1].action == #selector(NSWindow.performMiniaturize(_:)))
+		for width in [CGFloat(1200), 900, 1100] {
+			container.setFrameSize(NSSize(width: width, height: 850))
+			var state = container.presentation
+			state.togglePinned()
+			container.apply(state, animated: false)
+			container.layoutSubtreeIfNeeded()
+			host.layoutSubtreeIfNeeded()
+			for (index, button) in buttons.enumerated() {
+				precondition(button.superview === host && button.frame.minX == CGFloat(index) * 20,
+				             "sidebar toggles and resizing must preserve button ownership and spacing")
+				precondition(abs(button.frame.midY - host.bounds.midY) <= 0.5,
+				             "resizing the window must retain traffic light alignment")
+			}
+			precondition(host.frame.maxY == container.sidebar.bounds.maxY - 10,
+			             "traffic lights and SwiftUI toolbar must share the same top inset")
 		}
 	}
 
@@ -519,6 +574,19 @@ private enum MockSessionSDK {
 		event.tab = tab
 		event.code = Int32(RI_OK.rawValue)
 		withUnsafePointer(to: &event) { callback?(context, $0) }
+	}
+
+	static func emitFavicon(_ data: Data, tab: ri_handle) {
+		data.withUnsafeBytes { bytes in
+			var event = ri_event()
+			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+			event.type = RI_FAVICON_CHANGED
+			event.profile = 1
+			event.tab = tab
+			event.favicon_png = bytes.bindMemory(to: UInt8.self).baseAddress
+			event.favicon_png_size = bytes.count
+			withUnsafePointer(to: &event) { callback?(context, $0) }
+		}
 	}
 
 	static func makeAPI() -> ri_api_v2 {

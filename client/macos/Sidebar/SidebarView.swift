@@ -13,6 +13,7 @@ struct SidebarView: View {
 		.padding(.bottom, 8)
 		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 		.background(Color.clear)
+		.ignoresSafeArea(.container)
 		.onHover { inside in
 			if !inside { model.dropTarget = nil }
 		}

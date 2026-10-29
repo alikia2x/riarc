@@ -144,8 +144,18 @@ public:
 		}
 	}
 	void DidFinishNavigation(content::NavigationHandle *navigation) override {
-		if (navigation->IsInPrimaryMainFrame())
-			last_error_ = navigation->GetNetErrorCode();
+		if (!navigation->IsInPrimaryMainFrame())
+			return;
+		last_error_ = navigation->GetNetErrorCode();
+		// Run after ContentFaviconDriver observes the navigation. Same-document
+		// navigations and restored entries can retain an icon without another update.
+		base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+			FROM_HERE, base::BindOnce(
+						   [](base::WeakPtr<Tab> tab, uint64_t epoch) {
+							   if (tab && tab->document_epoch_ == epoch)
+								   tab->PublishCurrentFavicon();
+						   },
+						   weak_.GetWeakPtr(), document_epoch_));
 	}
 	void DidStopLoading() override { Event(RI_NAVIGATION_FINISHED, last_error_); }
 	void TitleWasSet(content::NavigationEntry *) override {
