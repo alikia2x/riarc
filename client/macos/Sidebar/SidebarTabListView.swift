@@ -18,7 +18,11 @@ struct SidebarTabListView: View {
 						.frame(height: max(40, geometry.size.height - CGFloat(model.items.count + 1) * stride))
 						.contentShape(Rectangle())
 						.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarTabDropDelegate(model: model, target: nil))
-						.overlay(SidebarInsertionMarker(visible: model.dropTarget == .end).offset(y: -SidebarAppearance.rowSpacing / 2), alignment: .top)
+						.overlay(
+							SidebarInsertionMarker(visible: model.dropTarget == .end)
+								.offset(y: -(SidebarAppearance.rowSpacing + 6) / 2),
+							alignment: .top
+						)
 				}
 				.padding(.horizontal, 6)
 				.animation(reduceMotion || !model.snapshot.animated ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: model.items.map(\.id))
@@ -45,24 +49,21 @@ struct SidebarTabRowView: View {
 
 	var body: some View {
 		HStack(spacing: 0) {
-			Button { model.selectTab(item.id) } label: {
-				HStack(spacing: 11) {
-					SidebarFavicon(image: item.favicon, fallback: "globe", tint: colors.tabIcon)
-					Text(item.title.isEmpty ? "New Tab" : item.title)
-						.font(.system(size: 14))
-						.foregroundColor(Color(nsColor: colors.text))
-						.lineLimit(1)
-						.truncationMode(.tail)
-					Spacer(minLength: 0)
-				}
-				.padding(.leading, 11)
-				.padding(.trailing, hovered ? 6 : 12)
-				.frame(maxWidth: .infinity)
-				.frame(height: SidebarAppearance.rowHeight)
-				.contentShape(Rectangle())
+			HStack(spacing: 11) {
+				SidebarFavicon(image: item.favicon, fallback: "globe", tint: colors.tabIcon)
+				Text(item.title.isEmpty ? "New Tab" : item.title)
+					.font(.system(size: 14))
+					.foregroundColor(Color(nsColor: colors.text))
+					.lineLimit(1)
+					.truncationMode(.tail)
+				Spacer(minLength: 0)
 			}
-			.buttonStyle(PlainButtonStyle())
-			.focusable(false)
+			.padding(.leading, 11)
+			.padding(.trailing, hovered ? 6 : 12)
+			.frame(maxWidth: .infinity)
+			.frame(height: SidebarAppearance.rowHeight)
+			.contentShape(Rectangle())
+			.onTapGesture { model.selectTab(item.id) }
 			.accessibilityAddTraits(active ? .isSelected : [])
 			if hovered {
 				SidebarIconButton(symbol: "xmark", label: "Close Tab", foreground: colors.closeIcon,
@@ -80,7 +81,11 @@ struct SidebarTabRowView: View {
 		.onDrag { model.beginDrag(item.id) }
 		.modifier(SidebarDragLifecycle(model: model))
 		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarTabDropDelegate(model: model, target: item.id))
-		.overlay(SidebarInsertionMarker(visible: model.dropTarget == .before(item.id)).offset(y: -SidebarAppearance.rowSpacing / 2), alignment: .top)
+		.overlay(
+			SidebarInsertionMarker(visible: model.dropTarget == .before(item.id))
+				.offset(y: -(SidebarAppearance.rowSpacing + 6) / 2),
+			alignment: .top
+		)
 	}
 }
 
@@ -120,11 +125,11 @@ private struct SidebarInsertionMarker: View {
 	var body: some View {
 		HStack(spacing: 0) {
 			Circle().frame(width: 6, height: 6)
-			Rectangle().frame(height: 1.5)
+			Rectangle().frame(height: 2)
 		}
-		.foregroundColor(Color(nsColor: BrowserColors(isDark: colorScheme == .dark).insertionIndicator))
+		.foregroundColor(Color.accentColor)
 		.padding(.horizontal, 6)
-		.frame(height: 0)
+		.frame(height: 6)
 		.opacity(visible ? 1 : 0)
 		.allowsHitTesting(false)
 		.accessibilityHidden(true)
@@ -136,7 +141,7 @@ private struct SidebarTabDropDelegate: DropDelegate {
 	let target: ri_handle?
 
 	func validateDrop(info: DropInfo) -> Bool {
-		model.hasActiveDrag && info.hasItemsConforming(to: [SidebarViewModel.dragType])
+		model.hasActiveDrag || info.hasItemsConforming(to: [SidebarViewModel.dragType])
 	}
 
 	func dropEntered(info: DropInfo) { updateTarget(info) }

@@ -137,7 +137,12 @@ final class SidebarViewModel: ObservableObject {
 		if cancelled {
 			finishDrag()
 		} else if pendingDropToken == nil {
-			finishDrag()
+			dropTarget = nil
+			DispatchQueue.main.async { [weak self] in
+				if self?.pendingDropToken == nil {
+					self?.finishDrag()
+				}
+			}
 		} else {
 			dropTarget = nil
 		}
