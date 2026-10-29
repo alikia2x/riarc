@@ -15,6 +15,8 @@ final class TrafficLightHostView: NSView {
 			// Use independently created native controls so it cannot reposition this group.
 			window.standardWindowButton(kind)?.isHidden = true
 			guard let button = NSWindow.standardWindowButton(kind, for: window.styleMask) else { continue }
+			button.refusesFirstResponder = true
+			button.focusRingType = .none
 			button.target = window
 			switch kind {
 			case .closeButton: button.action = #selector(NSWindow.performClose(_:))

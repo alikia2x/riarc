@@ -5,6 +5,9 @@ private struct BrowserTab {
     var title: String
     var url: String
     var favicon: NSImage?
+    var canGoBack = false
+    var canGoForward = false
+    var isLoading = false
 }
 
 final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarActionDelegate, CommandBarDelegate, NSWindowDelegate {
@@ -64,7 +67,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
         layout.apply(p)
         layout.sidebar.update(items: tabs.map { SidebarTabItem(id: $0.handle, title: $0.title, favicon: $0.favicon) },
                               activeHandle: activeHandle, url: active.map { tabs[$0].url } ?? "",
-                              favicon: active.flatMap { tabs[$0].favicon })
+                              favicon: active.flatMap { tabs[$0].favicon },
+                              canGoBack: active.map { tabs[$0].canGoBack } ?? false,
+                              canGoForward: active.map { tabs[$0].canGoForward } ?? false,
+                              isLoading: active.map { tabs[$0].isLoading } ?? false)
     }
     private func select(_ index: Int?) {
         if let index, !tabs.indices.contains(index) { return }
@@ -162,6 +168,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
         case "new": perform(.newTab)
         case "location": perform(.editLocation)
         case "reload": perform(.reload)
+        case "stop": perform(.stop)
         case "back": perform(.back)
         case "forward": perform(.forward)
         default: break
@@ -197,6 +204,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
             return
         }
         guard let index = tabs.firstIndex(where: { $0.handle == event.tab }) else { return }
+        if event.type == RI_NAV_STATE_CHANGED {
+            tabs[index].canGoBack = event.code & Int32(RI_NAV_CAN_GO_BACK) != 0
+            tabs[index].canGoForward = event.code & Int32(RI_NAV_CAN_GO_FORWARD) != 0
+            tabs[index].isLoading = event.code & Int32(RI_NAV_IS_LOADING) != 0
+        }
+        if event.type == RI_NAVIGATION_STARTED { tabs[index].isLoading = true }
+        if event.type == RI_NAVIGATION_FINISHED || event.type == RI_RENDERER_TERMINATED { tabs[index].isLoading = false }
         if event.type == RI_FAVICON_CHANGED {
             guard event.struct_size >= MemoryLayout<ri_event>.size else { return }
             if let bytes = event.favicon_png, event.favicon_png_size > 0 {

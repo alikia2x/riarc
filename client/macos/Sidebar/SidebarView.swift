@@ -47,7 +47,8 @@ struct SidebarIconButton: View {
 	let label: String
 	let foreground: NSColor
 	let hoverFill: NSColor
-	var symbolSize: CGFloat = 19.2
+	var symbolSize: CGFloat = 14
+	var enabled = true
 	let action: () -> Void
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
@@ -57,11 +58,14 @@ struct SidebarIconButton: View {
 			Image(systemName: symbol)
 				.font(.system(size: symbolSize, weight: .regular))
 				.foregroundColor(Color(nsColor: foreground))
+				.opacity(enabled ? 1 : 0.35)
 				.frame(width: 24, height: 24)
 				.contentShape(RoundedRectangle(cornerRadius: 6))
 		}
 		.buttonStyle(PlainButtonStyle())
-		.background(RoundedRectangle(cornerRadius: 6).fill(hovered ? Color(nsColor: hoverFill) : .clear))
+		.focusable(false)
+		.disabled(!enabled)
+		.background(RoundedRectangle(cornerRadius: 6).fill(hovered && enabled ? Color(nsColor: hoverFill) : .clear))
 		.onHover { hovered = $0 }
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
 		.help(label)

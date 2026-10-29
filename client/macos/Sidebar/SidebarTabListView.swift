@@ -23,6 +23,7 @@ struct SidebarTabListView: View {
 				.padding(.horizontal, 6)
 				.animation(reduceMotion || !model.snapshot.animated ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: model.items.map(\.id))
 			}
+			.focusable(false)
 		}
 	}
 
@@ -61,6 +62,7 @@ struct SidebarTabRowView: View {
 				.contentShape(Rectangle())
 			}
 			.buttonStyle(PlainButtonStyle())
+			.focusable(false)
 			.accessibilityAddTraits(active ? .isSelected : [])
 			if hovered {
 				SidebarIconButton(symbol: "xmark", label: "Close Tab", foreground: colors.closeIcon,
@@ -104,6 +106,7 @@ private struct SidebarNewTabRowView: View {
 			.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius))
 		}
 		.buttonStyle(PlainButtonStyle())
+		.focusable(false)
 		.background(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius).fill(hovered ? Color(nsColor: colors.hover) : .clear))
 		.onHover { hovered = $0 }
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)

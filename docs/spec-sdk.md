@@ -56,7 +56,7 @@ table. The feature descriptions below describe the remaining interface design.
 ### 1. Visual Indicators and Loading State
 - Event `RI_FAVICON_CHANGED`: Chromium's `ContentFaviconDriver` loads icons through the tab's profile and favicon cache. The event supplies the icon URL in `url` and borrowed PNG bytes in `favicon_png` / `favicon_png_size`. The PNG contains the driver's 2x representation for native display. Empty bytes clear the icon on document changes or removal. Clients copy bytes during the callback; they do not download favicon URLs themselves. Closing a tab or changing its document generation invalidates queued icon events.
 - Event `RI_LOAD_PROGRESS_CHANGED`: Delivers normalized progress from 0.0 to 1.0 via `event->progress`.
-- Event `RI_NAV_STATE_CHANGED`: Supplies boolean flags for `can_go_back`, `can_go_forward`, and loading status.
+- Event `RI_NAV_STATE_CHANGED`: Supplies the bit flags `RI_NAV_CAN_GO_BACK`, `RI_NAV_CAN_GO_FORWARD`, and `RI_NAV_IS_LOADING` in `event->code`. The SDK publishes changes to history availability and loading state, including same-document navigation. Clients retain the state per tab and show the active tab's state in the sidebar controls.
 - Function `tab_stop`: Halts ongoing page loading.
 
 ### 2. Audio Indicators and Tab Muting

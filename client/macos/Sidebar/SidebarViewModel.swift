@@ -20,6 +20,9 @@ struct SidebarSnapshot {
 	var activeHandle: ri_handle?
 	var locationURL = ""
 	var locationFavicon: NSImage?
+	var canGoBack = false
+	var canGoForward = false
+	var isLoading = false
 	var animated = true
 }
 

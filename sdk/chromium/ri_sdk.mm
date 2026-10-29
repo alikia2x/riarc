@@ -143,10 +143,22 @@ public:
 				{RI_NAVIGATION_STARTED, profile_, id_, 0, 0, 0, {}, navigation->GetURL().spec()});
 		}
 	}
+	void PublishNavigationState() {
+		auto &controller = contents_->GetController();
+		const int flags = (controller.CanGoBack() ? RI_NAV_CAN_GO_BACK : 0) |
+						  (controller.CanGoForward() ? RI_NAV_CAN_GO_FORWARD : 0) |
+						  (contents_->IsLoading() ? RI_NAV_IS_LOADING : 0);
+		Event(RI_NAV_STATE_CHANGED, flags);
+	}
+	void NavigationStateChanged(content::WebContents *, content::InvalidateTypes) override {
+		PublishNavigationState();
+	}
+	void DidStartLoading() override { PublishNavigationState(); }
 	void DidFinishNavigation(content::NavigationHandle *navigation) override {
 		if (!navigation->IsInPrimaryMainFrame())
 			return;
 		last_error_ = navigation->GetNetErrorCode();
+		PublishNavigationState();
 		// Run after ContentFaviconDriver observes the navigation. Same-document
 		// navigations and restored entries can retain an icon without another update.
 		base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -157,7 +169,10 @@ public:
 						   },
 						   weak_.GetWeakPtr(), document_epoch_));
 	}
-	void DidStopLoading() override { Event(RI_NAVIGATION_FINISHED, last_error_); }
+	void DidStopLoading() override {
+		Event(RI_NAVIGATION_FINISHED, last_error_);
+		PublishNavigationState();
+	}
 	void TitleWasSet(content::NavigationEntry *) override {
 		Event(RI_TITLE_CHANGED, 0, base::UTF16ToUTF8(contents_->GetTitle()));
 	}
@@ -214,6 +229,7 @@ public:
 		if (blocked)
 			*blocked = false;
 		Event(RI_POPUP_CREATED, 0, {}, 0, id);
+		child_tab->PublishNavigationState();
 		child_tab->PublishCurrentFavicon();
 		return result; // Preserve Chromium's original popup/opener/partition
 					   // objects.

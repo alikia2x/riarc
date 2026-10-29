@@ -54,6 +54,7 @@ struct LayoutTests {
 		testFailedTabClose()
 		testTabReordering()
 		testFaviconDelivery()
+		testNavigationState()
 		testLayoutContainer()
 		testStageTransition()
 		testContentStageBounds()
@@ -314,6 +315,41 @@ struct LayoutTests {
 		}
 	}
 
+	static func testNavigationState() {
+		MockSessionSDK.reset()
+		var api = MockSessionSDK.makeAPI()
+		withUnsafePointer(to: &api) { pointer in
+			let session = BrowserSessionCoordinator(api: pointer, showWindow: false)
+			defer { session.stop() }
+			MockSessionSDK.emit(RI_PROFILE_READY)
+			let window = NSApp.windows.first { $0.delegate === session }!
+			let model = (window.contentView as! ArcLayoutContainerView).sidebar.model
+			precondition(model.snapshot.activeHandle == nil && !model.snapshot.canGoBack && !model.snapshot.canGoForward)
+			for _ in 0..<2 { session.commandBarSubmit("https://example.com", newTab: true) }
+			MockSessionSDK.emit(RI_NAV_STATE_CHANGED, tab: 2, code: Int32(RI_NAV_CAN_GO_BACK | RI_NAV_IS_LOADING))
+			precondition(!model.snapshot.canGoBack && !model.snapshot.isLoading,
+			             "background navigation must not change the active tab's controls")
+			session.sidebarSelectTab(0)
+			precondition(model.snapshot.canGoBack && !model.snapshot.canGoForward && model.snapshot.isLoading,
+			             "switching tabs must restore that tab's history and loading state")
+			session.sidebarAction("stop")
+			precondition(MockSessionSDK.stopped == 2, "the loading control must stop the active tab")
+			MockSessionSDK.emit(RI_NAV_STATE_CHANGED, tab: 2, code: Int32(RI_NAV_CAN_GO_FORWARD))
+			precondition(!model.snapshot.canGoBack && model.snapshot.canGoForward && !model.snapshot.isLoading,
+			             "returning to the first history entry must disable Back and enable Forward")
+			MockSessionSDK.emit(RI_NAVIGATION_STARTED, tab: 2)
+			precondition(model.snapshot.isLoading)
+			MockSessionSDK.emit(RI_NAVIGATION_FINISHED, tab: 2)
+			precondition(!model.snapshot.isLoading)
+			session.sidebarCloseTab(0)
+			MockSessionSDK.emit(RI_NAV_STATE_CHANGED, tab: 2, code: Int32(RI_NAV_CAN_GO_BACK))
+			precondition(model.snapshot.activeHandle == 3 && !model.snapshot.canGoBack && !model.snapshot.canGoForward,
+			             "late events for closed tabs must not enable the surviving tab's controls")
+			session.sidebarCloseTab(0)
+			precondition(model.snapshot.activeHandle == nil && !model.snapshot.isLoading)
+		}
+	}
+
 	static func testStageTransition() {
 		guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
 		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
@@ -554,6 +590,7 @@ private enum MockSessionSDK {
 	static var nextHandle: ri_handle = 2
 	static var attached: ri_handle?
 	static var reloaded: ri_handle?
+	static var stopped: ri_handle?
 	static var detached: [ri_handle] = []
 	static var failNextClose = false
 
@@ -564,17 +601,18 @@ private enum MockSessionSDK {
 		nextHandle = 2
 		attached = nil
 		reloaded = nil
+		stopped = nil
 		detached.removeAll()
 		failNextClose = false
 	}
 
-	static func emit(_ type: ri_event_type, tab: ri_handle = 0) {
+	static func emit(_ type: ri_event_type, tab: ri_handle = 0, code: Int32 = Int32(RI_OK.rawValue)) {
 		var event = ri_event()
 		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
 		event.type = type
 		event.profile = 1
 		event.tab = tab
-		event.code = Int32(RI_OK.rawValue)
+		event.code = code
 		withUnsafePointer(to: &event) { callback?(context, $0) }
 	}
 
@@ -635,6 +673,11 @@ private enum MockSessionSDK {
 		api.tab_reload = { handle, _ in
 			precondition(MockSessionSDK.live.contains(handle), "commands must not target destroyed handles")
 			MockSessionSDK.reloaded = handle
+			return RI_OK
+		}
+		api.tab_stop = { handle in
+			precondition(MockSessionSDK.live.contains(handle), "stop must target a live handle")
+			MockSessionSDK.stopped = handle
 			return RI_OK
 		}
 		return api

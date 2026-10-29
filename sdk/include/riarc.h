@@ -60,6 +60,9 @@ typedef enum ri_event_type {
 	RI_ZOOM_CHANGED
 } ri_event_type;
 
+/* Bit flags in ri_event.code for RI_NAV_STATE_CHANGED. */
+enum { RI_NAV_CAN_GO_BACK = 1u << 0, RI_NAV_CAN_GO_FORWARD = 1u << 1, RI_NAV_IS_LOADING = 1u << 2 };
+
 /* Renderer termination reason */
 typedef enum ri_renderer_exit_reason {
 	RI_RENDERER_EXIT_UNKNOWN = 0,

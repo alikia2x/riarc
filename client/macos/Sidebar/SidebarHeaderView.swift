@@ -14,18 +14,21 @@ struct SidebarHeaderView: View {
 	}
 
 	var body: some View {
-		VStack(spacing: 8) {
+		VStack(spacing: 16) {
 			HStack(spacing: 0) {
 				Color.clear.frame(width: 68, height: 24)
 				control("sidebar.left", label: "Toggle Sidebar", action: "sidebar")
 				Spacer(minLength: 4)
-				HStack(spacing: 4) {
-					control("arrow.left", label: "Back", action: "back")
-					control("arrow.right", label: "Forward", action: "forward")
-					control("arrow.clockwise", label: "Reload", action: "reload")
+				HStack(spacing: 8) {
+					control("arrow.left", label: "Back", action: "back", enabled: model.snapshot.canGoBack)
+					control("arrow.right", label: "Forward", action: "forward", enabled: model.snapshot.canGoForward)
+					control(model.snapshot.isLoading ? "xmark" : "arrow.clockwise",
+					        label: model.snapshot.isLoading ? "Stop Loading" : "Reload",
+					        action: model.snapshot.isLoading ? "stop" : "reload",
+					        enabled: model.snapshot.activeHandle != nil)
 				}
 			}
-			.padding(.horizontal, 12)
+			.padding(.horizontal, 10)
 			Button { model.perform("location") } label: {
 				HStack(spacing: 6) {
 					SidebarFavicon(image: model.snapshot.locationFavicon,
@@ -39,12 +42,13 @@ struct SidebarHeaderView: View {
 					Spacer(minLength: 0)
 				}
 				.padding(.horizontal, 10)
-				.frame(height: 32)
+				.frame(height: 36)
 				.frame(maxWidth: .infinity)
-				.contentShape(RoundedRectangle(cornerRadius: 8))
+				.contentShape(RoundedRectangle(cornerRadius: 12))
 			}
 			.buttonStyle(PlainButtonStyle())
-			.background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: locationHovered ? colors.locationHover : colors.location)))
+			.focusable(false)
+			.background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: locationHovered ? colors.locationHover : colors.location)))
 			.onHover { locationHovered = $0 }
 			.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: locationHovered)
 			.accessibilityLabel(Text("Address: " + location))
@@ -53,11 +57,12 @@ struct SidebarHeaderView: View {
 		}
 		.padding(.top, 10)
 		.padding(.bottom, 10)
-		.frame(height: 84)
+		.frame(height: 96)
 	}
 
-	private func control(_ symbol: String, label: String, action: String) -> some View {
+	private func control(_ symbol: String, label: String, action: String, enabled: Bool = true) -> some View {
 		SidebarIconButton(symbol: symbol, label: label, foreground: colors.toolbarIcon,
-		                  hoverFill: colors.hover) { model.perform(action) }
+		                  hoverFill: colors.hover, symbolSize: symbol == "sidebar.left" ? 16 : 14,
+		                  enabled: enabled) { model.perform(action) }
 	}
 }
