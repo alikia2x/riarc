@@ -48,7 +48,13 @@ Building the SDK into the active Chromium source tree:
 
 ```sh
 # Build using the active engine workspace
-./scripts/build-sdk.sh --source "$PWD/engine/current/src" --jobs 8
+./scripts/build-sdk.sh --engine-only --jobs 8 --verify-incremental
 ```
 
 The script verifies source tree hashes against `config/chromium-versions.json`, applies SDK overlay hooks into `chrome/browser`, generates Ninja build rules with `config/args.gn`, and compiles the `chrome` target to `out/Riarc`.
+
+The default source is `engine/current/src`, and the default depot tools directory is `engine/depot_tools`. `RIARC_CHROMIUM_SRC`, `DEPOT_TOOLS_DIR`, and `RIARC_NINJA_BIN` select explicit alternatives. Canonical version workspaces and external source trees use the same source-pin validation.
+
+Ninja owns compilation, response files, framework linking, bundle assembly, signing, and incremental metadata. Preserve the entire `out/Riarc` directory, including `.ninja_log` and `.ninja_deps`, when moving an engine workspace. Object files alone do not provide the command hashes needed to establish that they are current. An incomplete build directory must complete a normal `chrome` build; command records must not be synthesized from existing objects.
+
+Overlay synchronization and Chromium hooks preserve unchanged files. `--verify-incremental` checks that a dry run after the completed build reports no pending actions. A client-only build does not update the SDK implementation embedded in Chromium.

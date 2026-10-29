@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify an external Chromium source tree against the repository's exact pins."""
+"""Verify a canonical or external Chromium source tree against the exact pins."""
 
 import argparse
 import json
@@ -16,13 +16,16 @@ def fail(message):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path, help="Chromium src directory, kept outside this checkout")
+    parser.add_argument("source", type=Path, help="Chromium src directory in engine/versions or an external workspace")
     parser.add_argument("--version", default=PINS["default"], choices=PINS["versions"])
     args = parser.parse_args()
     source = args.source.resolve()
     repo = REPO.resolve()
     if source == repo or repo in source.parents:
-        fail("Chromium source and build output must live outside the riarc checkout")
+        relative = source.relative_to(repo).parts
+        if not (len(relative) == 4 and relative[:2] == ("engine", "versions")
+                and relative[2] in PINS["versions"] and relative[3] == "src"):
+            fail("Chromium sources inside the checkout must use engine/versions/<pinned-version>/src")
     version_file = source / "chrome/VERSION"
     if not version_file.is_file():
         fail(f"not a Chromium src tree: missing {version_file}")

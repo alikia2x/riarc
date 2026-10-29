@@ -127,13 +127,17 @@ def main():
     dep_end = text.find("\n  ]\n", dep_start)
     if dep_end < 0 or (next_target >= 0 and dep_end > next_target):
         raise SystemExit("error: core source_set dependency list changed; refusing a fuzzy edit")
-    dep_entries = text[dep_start:next_target if next_target >= 0 else len(text)]
+    # gfx/image sources belong to //ui/gfx; there is no separate image target.
+    core_end = next_target if next_target >= 0 else len(text)
+    core_deps = text[dep_start:core_end].replace('    "//ui/gfx/image",\n', '')
+    text = text[:dep_start] + core_deps + text[core_end:]
+    dep_entries = core_deps
     has_profile = '"//chrome/browser/profiles:profile"' in dep_entries
     has_keep_alive = '"//components/keep_alive_registry"' in dep_entries
     has_url_formatter = '"//components/url_formatter"' in dep_entries
     deps_add = ""
     for dependency in ("//chrome/browser/favicon", "//components/favicon/content",
-                       "//components/favicon/core", "//ui/gfx/image", "//ui/gfx/codec"):
+                       "//components/favicon/core", "//ui/gfx", "//ui/gfx/codec"):
         if f'"{dependency}"' not in dep_entries:
             deps_add += f'    "{dependency}",\n'
     if not has_profile:
@@ -171,12 +175,14 @@ def main():
         # is dependency-only and explicitly clears sources at its end.
         text = text[:dep_end + len("\n  ]\n")] + source_add + text[dep_end + len("\n  ]\n"):]
 
-    build_gn.write_text(text)
+    if build_gn.read_text() != text:
+        build_gn.write_text(text)
 
     sdk_build = sdk_dir / "BUILD.gn"
     if sdk_build.exists() and sdk_build.read_text() != SDK_BUILD:
         raise SystemExit("error: riarc/sdk/chromium/BUILD.gn exists with different contents")
-    sdk_build.write_text(SDK_BUILD)
+    if not sdk_build.exists():
+        sdk_build.write_text(SDK_BUILD)
     print(f"Applied reviewed Chromium hooks for {args.version} in {source}")
 
 
