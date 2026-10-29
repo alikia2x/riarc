@@ -292,7 +292,7 @@ struct LayoutTests {
 			                              bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
 			                              isPlanar: false, colorSpaceName: .deviceRGB,
 			                              bytesPerRow: 0, bitsPerPixel: 0)!
-			for x in 0..<2 { for y in 0..<2 { bitmap.setColor(.systemBlue, atX: x, y: y) } }
+			for x in 0..<2 { for y in 0..<2 { bitmap.setColor(NSColor.systemBlue.usingColorSpace(.deviceRGB)!, atX: x, y: y) } }
 			var png = bitmap.representation(using: .png, properties: [:])!
 			MockSessionSDK.emitFavicon(png, tab: 2)
 			png.resetBytes(in: 0..<png.count)
@@ -321,6 +321,8 @@ struct LayoutTests {
 		let content = NSView(frame: container.stage.bounds)
 		content.autoresizingMask = [.width, .height]
 		container.stage.addSubview(content)
+		// Settle queued SwiftUI layout before timing the native animation.
+		RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
 		let dockedWidth = container.stage.frame.width
 		let verticalOrigin = container.stage.frame.minY
 		let viewportHeight = container.stage.frame.height
