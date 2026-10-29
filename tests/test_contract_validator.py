@@ -1,10 +1,12 @@
 """Synthetic validator cases, never a substitute for Chromium runtime tests."""
 
 import copy
+import base64
 import json
 import unittest
 
 from run_sdk_contract import ContractFailure, verify_report
+from contract_fixture import FAVICON_PNG
 
 
 URL = "http://127.0.0.1:12345/start"
@@ -75,6 +77,25 @@ class ContractValidatorTests(unittest.TestCase):
     def test_rejects_late_callback_without_client_diagnostic(self):
         value = report()
         value["events"].insert(-2, script(99, 3, "late"))
+        with self.assertRaisesRegex(ContractFailure, "followed successful close"):
+            self.verify(value)
+
+    def test_favicon_capability_requires_actual_png_delivery(self):
+        value = report()
+        value["sdk"]["capabilities"] = 1 << 6
+        with self.assertRaisesRegex(ContractFailure, "without delivering"):
+            self.verify(value)
+        icon = event("favicon_changed", 3, favicon_png_size=len(FAVICON_PNG),
+                     favicon_png_base64=base64.b64encode(FAVICON_PNG).decode())
+        value["events"].insert(4, icon)
+        self.assertTrue(self.verify(value)["favicon_verified"])
+        icon["favicon_png_size"] += 1
+        with self.assertRaisesRegex(ContractFailure, "byte count"):
+            self.verify(value)
+
+    def test_rejects_late_favicon_without_client_diagnostic(self):
+        value = report()
+        value["events"].insert(-2, event("favicon_changed", 3, favicon_png_size=0, favicon_png_base64=""))
         with self.assertRaisesRegex(ContractFailure, "followed successful close"):
             self.verify(value)
 

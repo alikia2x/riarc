@@ -31,6 +31,7 @@ static NSDictionary *ResultObject(NSString *json) {
 @property(nonatomic) ri_handle testTab;
 @property(nonatomic) NSInteger testStage;
 @property(nonatomic) BOOL scriptDone;
+@property(nonatomic) BOOL faviconDone;
 @property(nonatomic) BOOL popupDone;
 @property(nonatomic) BOOL popupTitleDone;
 @property(nonatomic) BOOL secondaryLoaded;
@@ -206,6 +207,12 @@ static NSDictionary *ResultObject(NSString *json) {
 	[self.events addObject:event];
 	NSString *type = event[@"type"];
 	ri_handle tab = [event[@"tab"] unsignedLongLongValue];
+	if ([type isEqualToString:@"favicon_changed"] && tab == self.testTab &&
+		[event[@"favicon_png_size"] unsignedLongLongValue] > 0) {
+		NSData *png = [[NSData alloc] initWithBase64EncodedString:event[@"favicon_png_base64"]
+														  options:0];
+		self.faviconDone = [[NSImage alloc] initWithData:png].isValid;
+	}
 	if ([type isEqualToString:@"app_reopen_requested"]) {
 		self.appReopenReceived = YES;
 		if (!self.background)
@@ -389,6 +396,9 @@ static NSDictionary *ResultObject(NSString *json) {
 - (void)writeReportIfReady {
 	if (self.testFinishing || !self.reportPath || !self.scriptDone || !self.popupDone ||
 		!self.popupTitleDone || self.profileTabs.count < 2 || !self.secondaryLoaded)
+		return;
+	if (([self.browser.information[@"capabilities"] unsignedLongLongValue] & RI_CAP_FAVICON) &&
+		!self.faviconDone)
 		return;
 	if ([self.storagePhase isEqualToString:@"verify"] && !self.persistenceDone) {
 		if (!self.persistenceStarted) {

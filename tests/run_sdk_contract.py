@@ -9,6 +9,8 @@ machine-readable report; it does not emulate a browser or count a fake backend.
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -148,7 +150,7 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
         raise ContractFailure("the SDK delivered a browser callback after its tab was closed")
     # Inspect ordering ourselves rather than trusting the client's diagnostic.
     closed_in_order: set[str] = set()
-    sdk_tab_events = {"navigation_started", "navigation_finished", "title_changed",
+    sdk_tab_events = {"navigation_started", "navigation_finished", "title_changed", "favicon_changed",
                       "script_result", "renderer_terminated", "close_requested"}
     for event, kind in zip(events, kinds):
         tab = str(_field(event, "tab"))
@@ -224,6 +226,31 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
     if primary_tab is None:
         raise ContractFailure("native attachment event omitted its tab handle")
     primary_tab = str(primary_tab)
+    capabilities = sdk.get("capabilities", 0)
+    if not isinstance(capabilities, int) or capabilities < 0:
+        raise ContractFailure("SDK capabilities must be a nonnegative bitmask")
+    favicon_verified = False
+    for event, kind in zip(events, kinds):
+        if kind != "favicon_changed":
+            continue
+        size = _field(event, "favicon_png_size")
+        if not isinstance(size, int) or size < 0:
+            raise ContractFailure("favicon event omitted its PNG byte count")
+        try:
+            png = base64.b64decode(_field(event, "favicon_png_base64"), validate=True)
+        except (TypeError, ValueError, binascii.Error) as exc:
+            raise ContractFailure("favicon event contains invalid base64 PNG data") from exc
+        if len(png) != size:
+            raise ContractFailure("favicon PNG byte count does not match its payload")
+        if not size:
+            continue
+        if (len(png) < 33 or not png.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+                or int.from_bytes(png[16:20], "big") == 0 or int.from_bytes(png[20:24], "big") == 0):
+            raise ContractFailure("favicon payload is not a PNG with positive dimensions")
+        if str(_field(event, "tab")) == primary_tab:
+            favicon_verified = True
+    if capabilities & (1 << 6) and not favicon_verified:
+        raise ContractFailure("RI_CAP_FAVICON was advertised without delivering the fixture favicon")
     isolation_events = [e for e, kind in zip(events, kinds) if kind == "profile_isolation"]
     if len(isolation_events) != 1 or _field(isolation_events[0], "passed") is not True:
         raise ContractFailure("same-origin Profile storage isolation did not pass exactly once")
@@ -359,7 +386,7 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
         raise ContractFailure("JavaScript evaluation callback did not return the loaded /next document state")
 
     return {"label": label, "engine_version": version, "chromium_revision": revision,
-            "api_version": api_version, "events": len(events)}
+            "api_version": api_version, "events": len(events), "favicon_verified": favicon_verified}
 
 
 def run_launch(executable: Path, client: Path, label: str, fixture: ContractFixture,

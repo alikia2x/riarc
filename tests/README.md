@@ -23,6 +23,7 @@ Each test run verifies:
 5. **Opener-Preserving Popups**: Child popup views adopt their original `WebContents` and report their parent opener handle.
 6. **Clean Teardown**: All tabs and profiles close cleanly. Post-closure callbacks are strictly dropped.
 7. **Source & Binary Immutability**: Cryptographic hashes of client headers, Objective-C facade, and test sources remain identical before and after engine upgrades.
+8. **Favicon Delivery**: Hosts advertising `RI_CAP_FAVICON` deliver the fixture favicon as a valid PNG to the attached tab. Native decoding succeeds, payload sizes match, and favicon callbacks stop after tab closure.
 
 ---
 
