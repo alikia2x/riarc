@@ -497,6 +497,13 @@ struct LayoutTests {
 			RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
 		}
 		precondition(delegate.movedTab == nil && !model.hasActiveDrag, "a provider from a different session must not reorder tabs")
+
+		// Test synchronous in-process fallback when item providers are empty
+		delegate.movedTab = nil
+		_ = model.beginDrag(2)
+		precondition(model.acceptDrop(providers: [], target: .before(3)))
+		precondition(delegate.movedTab == 2 && delegate.moveBefore == 3 && !model.hasActiveDrag,
+		             "in-process synchronous drop must reorder tabs immediately")
 	}
 
 	static func testTrafficLightAlignment() {

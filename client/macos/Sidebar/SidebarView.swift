@@ -29,8 +29,10 @@ struct SidebarDragLifecycle: ViewModifier {
 				switch session.phase {
 				case .ended(let operation):
 					switch operation {
-					case .move: model.endDragSession(cancelled: false)
-					default: model.endDragSession(cancelled: true)
+					case .cancel, .forbidden:
+						model.endDragSession(cancelled: true)
+					default:
+						model.endDragSession(cancelled: false)
 					}
 				default:
 					break

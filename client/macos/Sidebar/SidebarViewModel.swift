@@ -98,29 +98,45 @@ final class SidebarViewModel: ObservableObject {
 		return index + 1 < others.count ? .before(others[index + 1].id) : .end
 	}
 
-	func acceptDrop(providers: [NSItemProvider], target: SidebarDropTarget?) -> Bool {
-		guard let handle = draggedHandle, let token = dragToken, let target,
-		      let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(Self.dragType.identifier) }) else { return false }
-		pendingDropToken = token
-		provider.loadDataRepresentation(forTypeIdentifier: Self.dragType.identifier) { [weak self] data, _ in
-			DispatchQueue.main.async {
-				guard let self, self.dragToken == token else { return }
-				defer { self.finishDrag() }
-				guard data == Data(token.uuidString.utf8), self.items.contains(where: { $0.id == handle }) else { return }
-				switch target {
-				case .before(let next):
-					guard next != handle, self.items.contains(where: { $0.id == next }) else { return }
-					self.delegate?.sidebarMoveTab(handle, before: next)
-				case .end:
-					self.delegate?.sidebarMoveTab(handle, before: nil)
+	func acceptDrop(providers: [NSItemProvider] = [], target: SidebarDropTarget?) -> Bool {
+		guard let handle = draggedHandle, let token = dragToken, let target else { return false }
+		let matchingProvider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(Self.dragType.identifier) })
+		if let provider = matchingProvider {
+			pendingDropToken = token
+			provider.loadDataRepresentation(forTypeIdentifier: Self.dragType.identifier) { [weak self] data, _ in
+				DispatchQueue.main.async {
+					guard let self else { return }
+					defer { self.finishDrag() }
+					guard self.dragToken == token, data == Data(token.uuidString.utf8),
+					      self.items.contains(where: { $0.id == handle }) else { return }
+					self.applyMove(handle: handle, target: target)
 				}
 			}
+			DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+				if self?.dragToken == token { self?.finishDrag() }
+			}
+		} else {
+			defer { finishDrag() }
+			guard items.contains(where: { $0.id == handle }) else { return false }
+			applyMove(handle: handle, target: target)
 		}
 		return true
 	}
 
+	private func applyMove(handle: ri_handle, target: SidebarDropTarget) {
+		switch target {
+		case .before(let next):
+			guard next != handle, items.contains(where: { $0.id == next }) else { return }
+			delegate?.sidebarMoveTab(handle, before: next)
+		case .end:
+			delegate?.sidebarMoveTab(handle, before: nil)
+		}
+	}
+
 	func endDragSession(cancelled: Bool) {
-		if cancelled || pendingDropToken == nil {
+		if cancelled {
+			finishDrag()
+		} else if pendingDropToken == nil {
 			finishDrag()
 		} else {
 			dropTarget = nil
