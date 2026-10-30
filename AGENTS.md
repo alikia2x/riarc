@@ -69,3 +69,4 @@ Documentation must remain factual, dense, and evergreen:
 - Only link to files and symbols that exist in the repository.
 - Avoid decorative formatting such as ASCII art boxes, repetitive horizontal rules, and excessive bolding.
 - Always reference existing documentations to keep style consistent.
+- Never use split lines, use bold syntax on every list item, or use ASCII graph.

@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -76,37 +77,59 @@ class EngineWorkflowTests(unittest.TestCase):
             "sourceArchiveSha256": pin["sourceArchiveSha256"],
         }))
 
-    def test_hooks_correct_gfx_dependency_and_preserve_unchanged_files(self):
-        module = load_script("apply-chromium-hooks")
+    def test_reviewed_patches_apply_once_and_fail_closed(self):
+        module = load_script("verify-source")
+        version = module.PINS["default"]
         with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory)
-            browser = source / "chrome/browser"
-            browser.mkdir(parents=True)
-            sdk = source / "riarc/sdk/chromium"
-            sdk.mkdir(parents=True)
-            for name in ("ri_sdk.mm", "ri_chrome_main_extra_parts.h", "ri_chrome_main_extra_parts.mm",
-                         "ri_application_events.h", "ri_application_events.mm"):
-                (sdk / name).touch()
-            (browser / "chrome_browser_main.cc").write_text(
-                '#include "build/build_config.h"\n'
-                '  main_parts->AddParts(std::make_unique<ChromeBrowserMainExtraPartsMac>());\n'
-                '  StartupProfilePathInfo startup_profile_path_info =\n'
-                '      GetStartupProfilePath(current_directory, command_line,\n')
-            (browser / "app_controller_mac.mm").write_text(
-                '#import "chrome/browser/app_controller_mac.h"\n'
-                '- (void)openStartupTabsReplacingNTP:(StartupTabs)tabs {\n'
-                '  // Handle the case where we\'re dispatching a command from a sender that\'s in a\n'
-                '  // Bring all browser windows to the front. Specifically, this brings them in\n')
-            (browser / "BUILD.gn").write_text(
-                'source_set("core") {\n  deps = [\n    "//ui/gfx/image",\n  ]\n}\n')
-            with patch("sys.argv", ["apply-chromium-hooks", str(source)]), redirect_stdout(io.StringIO()):
-                module.main()
-                tracked = [browser / "BUILD.gn", browser / "chrome_browser_main.cc",
-                           browser / "app_controller_mac.mm", sdk / "BUILD.gn"]
-                before = [(path.read_bytes(), path.stat().st_mtime_ns) for path in tracked]
-                module.main()
-                after = [(path.read_bytes(), path.stat().st_mtime_ns) for path in tracked]
-            self.assertEqual(before, after)
-            deps = (browser / "BUILD.gn").read_text()
-            self.assertIn('"//ui/gfx"', deps)
-            self.assertNotIn('"//ui/gfx/image"', deps)
+            repo = Path(directory) / "repo"
+            self.copy_pipeline(repo)
+            source = repo / "engine/versions" / version / "src"
+            self.write_source(source, module, version)
+            (source / "probe.txt").write_text("alpha\n")
+            patch_dir = repo / "patches/chromium" / version
+            patch_dir.mkdir(parents=True, exist_ok=True)
+            probe = patch_dir / "0001-probe.patch"
+            probe.write_text("--- a/probe.txt\n+++ b/probe.txt\n@@ -1 +1 @@\n-alpha\n+beta\n")
+            script = repo / "scripts/apply-patches.sh"
+
+            result = subprocess.run(["bash", str(script), "--source", str(source)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((source / "probe.txt").read_text(), "beta\n")
+            record = json.loads((source / ".riarc-patches.json").read_text())
+            self.assertEqual([entry["name"] for entry in record["patches"]], ["0001-probe.patch"])
+
+            before = (source / "probe.txt").stat().st_mtime_ns
+            result = subprocess.run(["bash", str(script), "--source", str(source)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((source / "probe.txt").stat().st_mtime_ns, before)
+
+            probe.write_text("--- a/probe.txt\n+++ b/probe.txt\n@@ -1 +1 @@\n-gamma\n+delta\n")
+            result = subprocess.run(["bash", str(script), "--source", str(source)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("no longer applies", result.stderr)
+            self.assertEqual((source / "probe.txt").read_text(), "beta\n")
+
+    def test_patches_require_a_reviewed_patch_set(self):
+        module = load_script("verify-source")
+        version = module.PINS["default"]
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory) / "repo"
+            self.copy_pipeline(repo)
+            source = repo / "engine/versions" / version / "src"
+            self.write_source(source, module, version)
+            result = subprocess.run(["bash", str(repo / "scripts/apply-patches.sh"),
+                                     "--source", str(source)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("No reviewed Chromium patches exist", result.stderr)
+
+    @staticmethod
+    def copy_pipeline(repo):
+        shutil.copytree(REPO / "scripts", repo / "scripts",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(REPO / "sdk", repo / "sdk")
+        (repo / "patches/chromium").mkdir(parents=True)
+        shutil.copytree(REPO / "config", repo / "config")
+        (repo / "engine").mkdir()

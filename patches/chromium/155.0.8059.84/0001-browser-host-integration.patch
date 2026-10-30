@@ -1,0 +1,102 @@
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -29,6 +29,11 @@
+ #include "base/values.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
++#include "riarc/sdk/chromium/ri_application_events.h"
++#endif  // BUILDFLAG(IS_MAC)
+ #include "chrome/browser/active_use_util.h"
+ #include "chrome/browser/after_startup_task_utils.h"
+ #include "chrome/browser/browser_features.h"
+@@ -556,6 +561,11 @@
+   }
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++  if (riarc::HandleApplicationSingletonCommand(command_line, current_directory))
++    return;
++#endif  // BUILDFLAG(IS_MAC)
++
+   StartupProfilePathInfo startup_profile_path_info =
+       GetStartupProfilePath(current_directory, command_line,
+                             /*ignore_profile_picker=*/false);
+@@ -821,6 +831,7 @@
+ 
+ #if BUILDFLAG(IS_MAC)
+   main_parts->AddParts(std::make_unique<ChromeBrowserMainExtraPartsMac>());
++  main_parts->AddParts(riarc::CreateBrowserMainExtraParts());
+ #endif
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+--- a/chrome/browser/app_controller_mac.mm
++++ b/chrome/browser/app_controller_mac.mm
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #import "chrome/browser/app_controller_mac.h"
++#include "riarc/sdk/chromium/ri_application_events.h"
+ 
+ #include <AppKit/AppKit.h>
+ #include <dispatch/dispatch.h>
+@@ -1254,6 +1255,8 @@
+ }
+ 
+ - (void)openStartupTabsReplacingNTP:(StartupTabs)tabs {
++  if (riarc::HandleApplicationOpenTabs(tabs))
++    return;
+   if (tabs.empty()) {
+     return;
+   }
+@@ -1677,6 +1680,9 @@
+     return;
+   }
+ 
++  if (riarc::HandleApplicationCommand(static_cast<int>([sender tag])))
++    return;
++
+   // Handle the case where we're dispatching a command from a sender that's in a
+   // browser window. This means that the command came from a background window
+   // and is getting here because the foreground window is not a browser window.
+@@ -1855,6 +1861,9 @@
+   // If the browser is currently trying to quit, don't do anything and return NO
+   // to prevent AppKit from doing anything.
+   if (browser_shutdown::IsTryingToQuit())
++    return NO;
++
++  if (riarc::HandleApplicationReopen())
+     return NO;
+ 
+   // Bring all browser windows to the front. Specifically, this brings them in
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -879,6 +879,12 @@
+   }
+ 
+   deps = [
++    "//ui/gfx",
++    "//components/favicon/content",
++    "//components/favicon/core",
++    "//ui/gfx/codec",
++    "//chrome/browser/profiles:profile",
++    "//components/url_formatter",
+     ":active_use_util",
+     ":after_startup_task_utils",
+     ":bad_message",
+@@ -1261,6 +1267,13 @@
+     "//ui/webui:buildflags",
+     "//ui/webui/tracked_element",
+   ]
++  if (is_mac) {
++    sources += [
++      "//riarc/sdk/chromium/ri_sdk.mm",
++      "//riarc/sdk/chromium/ri_chrome_main_extra_parts.mm",
++      "//riarc/sdk/chromium/ri_application_events.mm",
++    ]
++  }
+ 
+   if (!is_android) {
+     public_deps = [

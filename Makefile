@@ -4,7 +4,7 @@
 CLANG_FORMAT ?= clang-format
 PYTHON ?= python3
 
-.PHONY: all help format format-check lang-check boundary-check test lint archive-arc client run
+.PHONY: all help format format-check lang-check boundary-check test lint archive-arc sdk client package sample smoke run
 
 all: help
 
@@ -47,9 +47,39 @@ boundary-check:
 	@$(PYTHON) tests/source_boundary.py --scan-dir client
 	@echo "    Source boundaries clean."
 
+## sdk: Build the engine, apply reviewed patches, and package build/Riarc.app
+sdk:
+	@./scripts/build-sdk.sh --engine-only
+
+## package: Repackage the built engine as build/Riarc.app without rebuilding
+package:
+	@./scripts/package-app.sh
+
 ## client: Build the native macOS client library
 client:
 	@./scripts/build-client.sh
+
+## sample: Build the sample client library (Objective-C++)
+sample:
+	@mkdir -p build
+	@xcrun clang++ -std=c++20 -fobjc-arc -fmodules -dynamiclib -framework AppKit \
+		-I"sdk/include" -I"sdk/macos" \
+		sdk/macos/RIBrowser.mm samples/macos/main.mm \
+		-o build/libRiarcSample.dylib
+	@echo "Built build/libRiarcSample.dylib"
+
+## smoke: Run the SDK contract smoke test against the packaged Riarc.app
+smoke: sample package
+	@mkdir -p build
+	@$(PYTHON) tests/run_sdk_contract.py \
+		--engine "155.0.8059.84=build/Riarc.app/Contents/MacOS/Riarc" \
+		--client "build/libRiarcSample.dylib" \
+		--source-root sdk/include \
+		--source-root sdk/macos \
+		--source-root samples \
+		--source-root tests \
+		--client-source-root samples/macos \
+		--output build/smoke.json
 
 ## run: Build and launch the native riarc browser
 run: client

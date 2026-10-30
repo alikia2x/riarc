@@ -16,9 +16,10 @@ fi
 
 chromium_bin="${RIARC_CHROMIUM:-}"
 
-# Check standard engine workspace and local build paths
+# Check the packaged Riarc bundle first, then the raw engine workspace.
 if [[ -z "$chromium_bin" || ! -x "$chromium_bin" ]]; then
 	candidates=(
+		"$repo/build/Riarc.app/Contents/MacOS/Riarc"
 		"$repo/engine/current/src/out/Riarc/Chromium.app/Contents/MacOS/Chromium"
 		"$repo/engine/current/src/out/Release/Chromium.app/Contents/MacOS/Chromium"
 		"$repo/build/Chromium.app/Contents/MacOS/Chromium"
@@ -33,31 +34,40 @@ if [[ -z "$chromium_bin" || ! -x "$chromium_bin" ]]; then
 fi
 
 if [[ -z "$chromium_bin" || ! -x "$chromium_bin" ]]; then
-	echo "Error: Chromium SDK host executable not found." >&2
+	echo "Error: Riarc engine executable not found." >&2
 	echo "" >&2
-	echo "Expected location:" >&2
+	echo "Expected locations:" >&2
+	echo "  $repo/build/Riarc.app/Contents/MacOS/Riarc" >&2
 	echo "  $repo/engine/current/src/out/Riarc/Chromium.app" >&2
 	echo "" >&2
-	echo "Configure the host location using any of the following:" >&2
+	echo "Build the engine and package the bundle:" >&2
+	echo "  make sdk" >&2
+	echo "" >&2
+	echo "Or configure an existing host:" >&2
 	echo "  1. Symlink your Chromium build to engine/current:" >&2
 	echo "     ln -s versions/<version> \"$repo/engine/current\"" >&2
 	echo "  2. Specify in .riarc.env (gitignored):" >&2
-	echo "     echo 'RIARC_CHROMIUM=/path/to/Chromium.app/Contents/MacOS/Chromium' > \"$repo/.riarc.env\"" >&2
+	echo "     echo 'RIARC_CHROMIUM=/path/to/Riarc.app/Contents/MacOS/Riarc' > \"$repo/.riarc.env\"" >&2
 	echo "  3. Pass via environment variable:" >&2
-	echo "     RIARC_CHROMIUM=/path/to/Chromium.app/Contents/MacOS/Chromium make run" >&2
+	echo "     RIARC_CHROMIUM=/path/to/Riarc.app/Contents/MacOS/Riarc make run" >&2
 	exit 1
 fi
 
 profile_dir="${RIARC_PROFILE_DIR:-/tmp/riarc-profile}"
 mkdir -p "$profile_dir"
 
+# Optional Swift client; the ObjC sample exports the same v2 entry point.
+client="${RIARC_CLIENT:-$repo/build/libRiarc.dylib}"
+[[ -f "$client" ]] || client="$repo/build/libRiarcSample.dylib"
+[[ -f "$client" ]] || { echo "Error: no client dylib in $repo/build." >&2; echo "Run 'make client' first." >&2; exit 1; }
+
 echo "==> Launching riarc..."
-echo "    Engine : $chromium_bin"
-echo "    Client : $repo/build/libRiarc.dylib"
+echo "    Host   : $chromium_bin"
+echo "    Client : $client"
 echo "    Profile: $profile_dir"
 
 exec "$chromium_bin" \
-	--riarc-client="$repo/build/libRiarc.dylib" \
+	--riarc-client="$client" \
 	--user-data-dir="$profile_dir" \
 	--no-first-run \
 	--no-default-browser-check \

@@ -51,7 +51,7 @@ To prevent local Arc from locking up or forcing a redirect after sunset:
 
 Analysis of `tools/arc-archive/schemas/StorableSidebar.json` reveals the exact data model used by Arc:
 
-```
+```text
 sidebar
  └── containers[]
       ├── [0]: global / system state

@@ -6,7 +6,7 @@ This document defines the functional behavior, data state machine, and interacti
 
 The product hierarchy separates persistent user organization from ephemeral browser tabs:
 
-```
+```text
 Profile (Independent cookie and storage identity)
  └── Space (Work context, visual theme, sidebar tree)
       ├── Favorites (Global or top-grid pinned items)

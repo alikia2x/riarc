@@ -53,18 +53,31 @@ Run the automated cross-version upgrade pipeline:
 
 Run single-engine smoke verification:
 ```bash
+make smoke
+
+# Or invoke the contract test harness directly:
 python3 tests/run_sdk_contract.py \
-	--engine /path/to/Chromium.app/Contents/MacOS/Chromium \
-	--riarc-client build/libRiarcSample.dylib \
-	--riarc-test-report build/smoke.json
+	--engine 155.0.8059.84=build/Riarc.app/Contents/MacOS/Riarc \
+	--client build/libRiarcSample.dylib \
+	--source-root sdk/include \
+	--source-root sdk/macos \
+	--source-root samples \
+	--source-root tests \
+	--client-source-root samples/macos \
+	--output build/smoke.json
 ```
 
 Run dual-engine cross-version acceptance:
 ```bash
 python3 tests/run_sdk_contract.py \
-	--engine /path/to/EngineA.app/Contents/MacOS/Chromium \
-	--engine /path/to/EngineB.app/Contents/MacOS/Chromium \
+	--engine 155.0.8059.79=build/EngineA.app/Contents/MacOS/Riarc \
+	--engine 155.0.8059.84=build/EngineB.app/Contents/MacOS/Riarc \
 	--baseline build/baseline-smoke.json \
-	--riarc-client build/frozen/libRiarcSample.dylib \
-	--riarc-test-report build/upgrade-report.json
+	--client build/libRiarcSample.dylib \
+	--source-root sdk/include \
+	--source-root sdk/macos \
+	--source-root samples \
+	--source-root tests \
+	--client-source-root samples/macos \
+	--output build/upgrade-report.json
 ```

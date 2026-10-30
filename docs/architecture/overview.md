@@ -1,17 +1,16 @@
 # Architecture and Subsystem Design
 
-This document details the architectural foundation of riarc, explaining how Chromium is embedded, how the C ABI boundary is maintained, and how the native AppKit client communicates with the browser host.
+This document details the architectural foundation of RiArc, explaining how Chromium is embedded, how the C ABI boundary is maintained, and how the native AppKit client communicates with the browser host.
 
-## System Topology and Inversion of Control
+## System Topology
 
 Standard Chromium embeds custom UI inside views::Widget and BrowserView, requiring extensive modifications to Chromium's C++ UI code.
 
-riarc employs an inversion of control pattern:
-- Chromium's browser process initializes headless with `--no-startup-window`.
-- The application event loop is kept alive using Chromium's `ScopedKeepAlive`.
-- Once browser startup completes, Chromium loads the independent native client dylib (e.g. `libRiarcSample.dylib`) via `dlopen`.
-- The client receives a stable C function table (`ri_api_v2`) and owns the top-level NSWindow, view hierarchy, and animation loops.
-- Chromium serves strictly as a provider of WebContents instances and browser background services (Network, Storage, Renderers).
+RiArc employs a native host architecture with an embedded Chromium engine:
+- Primary Application Ownership: `Riarc.app` is the top-level macOS application bundle. The native client owns `NSApplication`, `NSWindow` hierarchies, menu bar routing, Dock presence, and TCC security permissions.
+- Embedded Engine Runtime: Chromium Framework and its sandboxed helper processes (`RiarcEngine Helper.app`) are hosted inside the application bundle. Chromium serves strictly as a headless provider of WebContents views and browser services (networking, profiles, storage partitions, GPU rendering).
+- RunLoop Fusion: The native `NSApplication` conforms to `CrAppProtocol` and `CrAppControlProtocol`, attaching Chromium's `base::MessagePumpApple` to AppKit's `CFRunLoop` (`kCFRunLoopCommonModes`).
+- Strict C ABI Boundary: All communication between the native client and the embedded Chromium engine passes through `sdk/include/riarc.h`. The native client links no Chromium C++ symbols and includes zero Chromium headers.
 
 ## Public C ABI Boundary (sdk/include/riarc.h)
 
@@ -20,16 +19,18 @@ To decouple the client entirely from Chromium build tools and upstream C++ chang
 2. Opaque 64-bit handles: Profiles and tabs are represented as `ri_handle` values (monotonically increasing 64-bit integers). Handles are unique across the process lifetime and are never recycled.
 3. Struct size versioning: All structs exchange a `struct_size` field to preserve prefix compatibility across ABI iterations.
 4. Borrowed data in callbacks: Event strings and payloads are borrowed and valid only for the duration of the callback invocation. The client copies data if needed beyond the callback stack.
+5. Engine Lifecycle Functions:
+   - `ri_engine_init(argc, argv)`: Initializes the embedded browser engine on the main UI thread.
+   - `ri_engine_shutdown()`: Cleans up profiles, destroys active tabs, and halts engine background tasks before application termination.
+   - `ri_get_api_versioned(version)`: Returns the versioned function table (`ri_api_v2`).
 
-## Chromium Host Integration
+## Chromium Engine Integration
 
-### Startup Injection (ri_chrome_main_extra_parts.mm)
+### Lifecycle and RunLoop
 
-Startup integration hooks into Chromium using ChromeBrowserMainExtraParts:
-- PreEarlyInitialization: Checks for the `--riarc-client` command line switch. Appends `--no-startup-window`, `--no-first-run`, and `--no-default-browser-check`.
-- PreBrowserStart: Instantiates a `ScopedKeepAlive(KeepAliveOrigin::APP_CONTROLLER)` to prevent Chromium from terminating when zero windows exist.
-- PostBrowserStart: Dynamically loads the native client library via `dlopen`, resolves `riarc_client_start_v2`, and passes `ri_get_api_versioned(RI_API_VERSION_2)`.
-- PostMainMessageLoopRun: Invokes `riarc_client_stop` and shuts down SDK resources. The client dylib is deliberately not unloaded via `dlclose` because Objective-C runtime class registrations persist for the process lifetime.
+- Initialization: The native client invokes `ri_engine_init(argc, argv)` during application startup. Chromium initializes without opening default browser windows (`--no-startup-window`).
+- Message Pump: `base::MessagePumpApple` processes Chromium tasks directly on the main AppKit runloop, preventing event starvation while preserving native Cocoa event dispatching.
+- Teardown: `ri_engine_shutdown()` releases profile leases, clears active tab allocations, and shuts down SDK resources before process exit.
 
 ### Content Hosting (ri_sdk.mm)
 
@@ -63,6 +64,6 @@ Startup integration hooks into Chromium using ChromeBrowserMainExtraParts:
 ## Upgrade Acceptance Strategy
 
 The defining architectural metric of this project is kernel upgrade resilience:
-- When upgrading Chromium (e.g. from version N to N+1), necessary adaptations (adjusting for renamed upstream internal APIs or parameter changes) must occur strictly inside `sdk/chromium/`.
-- The public header `sdk/include/riarc.h`, the native client code, and the Python test harness must remain identical.
-- The verification script `scripts/verify-sdk-upgrade.sh` enforces this constraint by compiling both versions and verifying identical source hashes for all upper-layer code.
+- When upgrading Chromium (e.g. from version N to N+1), necessary adaptations (adjusting for renamed upstream internal APIs or parameter changes) must occur strictly inside `sdk/chromium/` and the reviewed patches in `patches/chromium/`.
+- The public header `sdk/include/riarc.h` and the native client code must remain identical.
+- The verification script `scripts/verify-sdk-upgrade.sh` enforces this constraint by compiling both versions against the same client binary and the same contract run.

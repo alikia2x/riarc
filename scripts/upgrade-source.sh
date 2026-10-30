@@ -16,7 +16,7 @@ Both source trees must be archive-backed, SHA-stamped Chromium pins. The target
 tree is updated in place to match the new archive's source files. Its out/
 directory, Chromium-downloaded host tools, and local Riarc overlay remain in
 place so Ninja can reuse valid outputs. Upstream-deleted files are removed.
-Reapply the overlay and exact reviewed Chromium hooks after syncing.
+Reapply the overlay and exact reviewed Chromium patches after syncing.
 EOF
 }
 
@@ -71,4 +71,4 @@ rsync -rlp --checksum --delete \
 cp "$staging/.riarc-source.json" "$source/.riarc-source.json"
 python3 "$repo/scripts/verify-source.py" "$source" --version "$version"
 echo "Updated $source from Chromium $old_version to $version; existing out/ and toolchain outputs were retained."
-echo "Reapply the SDK overlay and reviewed Chromium hooks, then run scripts/build-sdk.sh to regenerate GN and build."
+echo "Reapply the SDK overlay and reviewed Chromium patches, then run scripts/build-sdk.sh to regenerate GN and build."

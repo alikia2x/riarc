@@ -17,9 +17,11 @@ static void RIReceive(void *context, const ri_event *event) {
 		@"close_requested", @"app_reopen_requested", @"open_url_requested", @"new_tab_requested",
 		@"new_window_requested"
 	];
-	NSString *type = event->type == RI_FAVICON_CHANGED
-						 ? @"favicon_changed"
-						 : ((NSUInteger)event->type < names.count ? names[event->type] : names[0]);
+	NSString *type = (NSUInteger)event->type < names.count ? names[event->type] : names[0];
+	if (event->type == RI_FAVICON_CHANGED)
+		type = @"favicon_changed";
+	if (event->type == RI_NAV_STATE_CHANGED)
+		type = @"navigation_state_changed";
 	NSMutableDictionary *value = [@{
 		@"type": type,
 		@"profile": @(event->profile),

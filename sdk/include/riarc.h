@@ -269,7 +269,11 @@ typedef struct ri_api_v2 {
 /* Engine entry points */
 const void *ri_get_api_versioned(uint32_t requested_version);
 
-/* Native client entry points */
+/* Forward engine lifecycle entry points */
+ri_status ri_engine_init(int argc, const char *argv[]);
+ri_status ri_engine_shutdown(void);
+
+/* Native client entry points (host-started contract) */
 typedef int (*ri_client_start_v2_fn)(const ri_api_v2 *api);
 typedef void (*ri_client_stop_fn)(void);
 

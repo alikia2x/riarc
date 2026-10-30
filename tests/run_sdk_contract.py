@@ -22,6 +22,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 try:  # Support both direct script execution and importing as tests.run_sdk_contract.
     from .contract_fixture import ContractFixture
@@ -150,7 +151,7 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
         raise ContractFailure("the SDK delivered a browser callback after its tab was closed")
     # Inspect ordering ourselves rather than trusting the client's diagnostic.
     closed_in_order: set[str] = set()
-    sdk_tab_events = {"navigation_started", "navigation_finished", "title_changed", "favicon_changed",
+    sdk_tab_events = {"navigation_started", "navigation_finished", "navigation_state_changed", "title_changed", "favicon_changed",
                       "script_result", "renderer_terminated", "close_requested"}
     for event, kind in zip(events, kinds):
         tab = str(_field(event, "tab"))
@@ -334,6 +335,25 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
     if not finished or not finished[0].startswith(expected_url):
         raise ContractFailure("first finished navigation did not load the supplied localhost fixture")
 
+    # Navigation commands succeeding does not prove that native controls receive
+    # the controller state. Require settled snapshots for each history position.
+    expected_states = [("/start", 0), ("/next", 1), ("/start", 2), ("/next", 1)]
+    state_cursor = 0
+    loading_seen = False
+    for event, kind in zip(events, kinds):
+        if kind != "navigation_state_changed" or str(_field(event, "tab")) != primary_tab:
+            continue
+        flags = _field(event, "code")
+        if not isinstance(flags, int) or flags < 0 or flags & ~7:
+            raise ContractFailure("navigation state callback reported invalid flags")
+        loading_seen |= bool(flags & 4)
+        if state_cursor < len(expected_states):
+            path, expected_flags = expected_states[state_cursor]
+            if urlparse(str(_field(event, "url") or "")).path == path and flags == expected_flags:
+                state_cursor += 1
+    if state_cursor != len(expected_states) or not loading_seen:
+        raise ContractFailure("navigation state callbacks did not report loading and the start/next/back/forward history states")
+
     title_events = [e for e, kind in zip(events, kinds)
                     if kind in {"title_changed", "title", "document_title_changed"}]
     primary_titles = {str(_field(e, "title") or "") for e in title_events
@@ -386,7 +406,8 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
         raise ContractFailure("JavaScript evaluation callback did not return the loaded /next document state")
 
     return {"label": label, "engine_version": version, "chromium_revision": revision,
-            "api_version": api_version, "events": len(events), "favicon_verified": favicon_verified}
+            "api_version": api_version, "events": len(events), "favicon_verified": favicon_verified,
+            "navigation_state_verified": True}
 
 
 def run_launch(executable: Path, client: Path, label: str, fixture: ContractFixture,

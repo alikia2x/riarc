@@ -29,11 +29,16 @@ def report(phase="write"):
         event("profile_ready", profile=1), event("profile_ready", profile=2),
         event("native_attached", 3, is_nsview=True, is_hidden=False, frame={"width": 100, "height": 100}),
         event("navigation_finished", 3, url=URL),
+        event("navigation_state_changed", 3, url=URL, code=4),
+        event("navigation_state_changed", 3, url=URL, code=0),
         event("title_changed", 3, title="Riarc Contract Start"),
         event("navigation_finished", 3, url=origin + "/next"),
+        event("navigation_state_changed", 3, url=origin + "/next", code=1),
         event("title_changed", 3, title="Riarc Contract Next"),
         event("navigation_finished", 3, url=URL),
+        event("navigation_state_changed", 3, url=URL, code=2),
         event("navigation_finished", 3, url=origin + "/next"),
+        event("navigation_state_changed", 3, url=origin + "/next", code=1),
         event("navigation_finished", 4, profile=2, url=URL),
         event("popup_created", 3, related_tab=5),
         event("navigation_finished", 5, url=origin + "/popup"),
@@ -80,6 +85,38 @@ class ContractValidatorTests(unittest.TestCase):
         with self.assertRaisesRegex(ContractFailure, "followed successful close"):
             self.verify(value)
 
+    def test_navigation_commands_require_history_state_callbacks(self):
+        value = report()
+        value["events"] = [e for e in value["events"] if e["type"] != "navigation_state_changed"]
+        with self.assertRaisesRegex(ContractFailure, "navigation state callbacks"):
+            self.verify(value)
+
+    def test_navigation_state_must_match_primary_tab_history(self):
+        for mutation in ("wrong_tab", "always_disabled", "wrong_direction", "never_settled", "never_loading"):
+            with self.subTest(mutation=mutation):
+                value = report()
+                for e in value["events"]:
+                    if e["type"] != "navigation_state_changed":
+                        continue
+                    if mutation == "wrong_tab":
+                        e["tab"] = 4
+                    elif mutation == "always_disabled":
+                        e["code"] &= 4
+                    elif mutation == "wrong_direction":
+                        e["code"] = (e["code"] & 4) | ((e["code"] & 1) << 1) | ((e["code"] & 2) >> 1)
+                    elif mutation == "never_settled":
+                        e["code"] |= 4
+                    else:
+                        e["code"] &= ~4
+                with self.assertRaisesRegex(ContractFailure, "navigation state callbacks"):
+                    self.verify(value)
+
+    def test_rejects_late_navigation_state(self):
+        value = report()
+        value["events"].insert(-2, event("navigation_state_changed", 3, code=1))
+        with self.assertRaisesRegex(ContractFailure, "followed successful close"):
+            self.verify(value)
+
     def test_favicon_capability_requires_actual_png_delivery(self):
         value = report()
         value["sdk"]["capabilities"] = 1 << 6
@@ -115,9 +152,11 @@ class ContractValidatorTests(unittest.TestCase):
 
     def test_rejects_persistence_checked_after_writes(self):
         value = report("verify")
-        probe = next(e for e in value["events"] if e.get("request_id") == 20)
-        value["events"].remove(probe)
-        value["events"].insert(20, probe)
+        events = value["events"]
+        probe = next(e for e in events if e.get("request_id") == 20)
+        events.remove(probe)
+        last_write = max(i for i, e in enumerate(events) if e.get("request_id") == 12)
+        events.insert(last_write + 1, probe)
         with self.assertRaisesRegex(ContractFailure, "after storage was overwritten"):
             self.verify(value)
 

@@ -174,6 +174,17 @@ typedef struct ri_api_v2 {
 } ri_api_v2;
 ```
 
+## Engine Entry Points
+
+```c
+/* Versioned function table retrieval */
+const void* ri_get_api_versioned(uint32_t requested_version);
+
+/* Forward engine lifecycle entry points */
+ri_status ri_engine_init(int argc, const char* argv[]);
+ri_status ri_engine_shutdown(void);
+```
+
 ## Threading and Memory Guarantees
 
 1. Main UI Thread Invariant: All functions and callbacks run on the main AppKit thread.

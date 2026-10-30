@@ -8,6 +8,7 @@ jobs="${RIARC_BUILD_JOBS:-4}"
 skip_chromium=0
 skip_client=0
 verify_incremental=0
+package_app=1
 depot_tools="${DEPOT_TOOLS_DIR:-}"
 if [[ -z "$depot_tools" && -d "$repo/engine/depot_tools" ]]; then
 	depot_tools="$repo/engine/depot_tools"
@@ -18,12 +19,13 @@ ninja_bin="${RIARC_NINJA_BIN:-$(command -v ninja || true)}"
 usage() {
 	cat <<'EOF'
 Usage: scripts/build-sdk.sh [--source /absolute/chromium/src] [--version VERSION] [--jobs N]
-       [--client-only | --engine-only] [--verify-incremental]
+       [--client-only | --engine-only] [--verify-incremental] [--no-package]
 
-Build the Chromium-hosted Riarc SDK and the independent AppKit client dylib.
+Build the Chromium-hosted Riarc SDK as the Riarc application bundle.
 The default source is engine/current/src. Canonical engine/versions workspaces
 and external source trees are supported. Source pins are checked before builds.
 Existing GN outputs and Ninja command/dependency records are retained.
+The engine build is repackaged as build/Riarc.app unless --no-package is set.
 EOF
 }
 
@@ -35,6 +37,7 @@ while (($#)); do
 		--client-only) skip_chromium=1; shift ;;
 		--engine-only) skip_client=1; shift ;;
 		--verify-incremental) verify_incremental=1; shift ;;
+		--no-package) package_app=0; shift ;;
 		-h|--help) usage; exit 0 ;;
 		*) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
 	esac
@@ -78,9 +81,7 @@ if ((skip_chromium == 0)); then
 		exit 2
 	fi
 	RIARC_NINJA_BIN="$ninja_bin" DEPOT_TOOLS_DIR="$depot_tools" "$repo/scripts/prepare-source.sh" --source "$source" --version "$version"
-	"$repo/scripts/apply-sdk-overlay.sh" "$source" "$version"
-	python3 "$repo/scripts/apply-chromium-hooks.py" "$source" --version "$version"
-	python3 "$repo/scripts/configure-bindings.py" "$source"
+	"$repo/scripts/apply-patches.sh" --source "$source" --version "$version"
 	out="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["gnOutput"])' "$repo/config/chromium-build.json")"
 	args_file="$repo/config/args.gn"
 	gn_bin="$source/out/Riarc/gn"
@@ -97,6 +98,9 @@ if ((skip_chromium == 0)); then
 			echo "Incremental verification failed: the completed engine still has pending build actions." >&2
 			exit 1
 		fi
+	fi
+	if ((package_app)); then
+		"$repo/scripts/package-app.sh" --engine "$source/$out/Chromium.app"
 	fi
 fi
 

@@ -555,3 +555,10 @@ void ShutdownSDK() {
 extern "C" const void *ri_get_api_versioned(uint32_t version) {
 	return version == RI_API_VERSION_2 ? &riarc::kAPIv2 : nullptr;
 }
+extern "C" ri_status ri_engine_init(int argc, const char *argv[]) {
+	return RI_OK;
+}
+extern "C" ri_status ri_engine_shutdown(void) {
+	riarc::ShutdownSDK();
+	return RI_OK;
+}
