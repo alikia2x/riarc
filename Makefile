@@ -90,7 +90,7 @@ test:
 	@echo "==> Running contract validator unit tests..."
 	@$(PYTHON) -m unittest discover -s tests -p "test_*.py"
 	@mkdir -p build
-	@xcrun swiftc -import-objc-header sdk/include/riarc.h $$(find client/macos -name "*.swift" | sort) tests/macos/LayoutTests.swift -o build/riarc-layout-tests
+	@xcrun swiftc -import-objc-header sdk/include/riarc.h $$(find client/macos -name "*.swift" -not -path "*/App/*" | sort) tests/macos/LayoutTests.swift -o build/riarc-layout-tests
 	@build/riarc-layout-tests
 
 ## lint: Run all verification checks (formatting, language, boundaries, unit tests)

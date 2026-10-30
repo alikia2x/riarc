@@ -17,6 +17,7 @@ namespace riarc {
 namespace {
 class MainParts;
 MainParts *g_main_parts = nullptr;
+const ri_engine_config *g_forward_config = nullptr;
 class MainParts final : public ChromeBrowserMainExtraParts {
 public:
 	MainParts() { g_main_parts = this; }
@@ -28,7 +29,7 @@ public:
 	void ReleaseKeepAlive() { keep_alive_.reset(); }
 	void PreEarlyInitialization() override {
 		auto *command = base::CommandLine::ForCurrentProcess();
-		active_ = command->HasSwitch("riarc-client");
+		active_ = command->HasSwitch("riarc-client") || g_forward_config != nullptr;
 		SetApplicationEventsActive(active_);
 		if (!active_)
 			return;
@@ -53,6 +54,16 @@ public:
 	void PostBrowserStart() override {
 		if (!active_)
 			return;
+		auto *api = static_cast<const ri_api_v2 *>(ri_get_api_versioned(RI_API_VERSION_2));
+		CHECK(api);
+		// A --riarc-client switch selects the host-injected client used by the
+		// SDK contract harness; otherwise the embedding executable drives the UI.
+		const bool inject = base::CommandLine::ForCurrentProcess()->HasSwitch("riarc-client");
+		if (g_forward_config && !inject) {
+			forward_ = true;
+			g_forward_config->on_engine_ready(g_forward_config->context, api);
+			return;
+		}
 		const auto path =
 			base::CommandLine::ForCurrentProcess()->GetSwitchValuePath("riarc-client");
 		client_ = dlopen(path.value().c_str(), RTLD_NOW | RTLD_LOCAL);
@@ -62,15 +73,17 @@ public:
 		stop_ = reinterpret_cast<ri_client_stop_fn>(dlsym(client_, "riarc_client_stop"));
 		CHECK(start && stop_)
 			<< "Riarc client must export riarc_client_start_v2 and riarc_client_stop";
-		auto *api = static_cast<const ri_api_v2 *>(ri_get_api_versioned(RI_API_VERSION_2));
-		CHECK(api);
 		CHECK_EQ(start(api), 0);
 	}
 	void PostMainMessageLoopRun() override {
 		if (!active_)
 			return;
-		if (stop_)
+		if (forward_) {
+			if (g_forward_config->on_engine_shutdown)
+				g_forward_config->on_engine_shutdown(g_forward_config->context);
+		} else if (stop_) {
 			stop_();
+		}
 		ShutdownSDK();
 		StopApplicationWindowDiagnostics();
 		SetApplicationEventsActive(false);
@@ -80,12 +93,19 @@ public:
 
 private:
 	bool active_ = false;
+	bool forward_ = false;
 	raw_ptr<void> client_ = nullptr;
 	ri_client_stop_fn stop_ = nullptr;
 	std::unique_ptr<ScopedKeepAlive> keep_alive_;
 	id termination_observer_ = nil;
 };
 } // namespace
+void SetForwardEngineConfig(const ri_engine_config *config) {
+	g_forward_config = config;
+}
+const ri_engine_config *ForwardEngineConfig() {
+	return g_forward_config;
+}
 void ReleaseAppKeepAlive() {
 	if (g_main_parts)
 		g_main_parts->ReleaseKeepAlive();

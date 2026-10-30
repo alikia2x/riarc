@@ -65,13 +65,24 @@ version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$engi
 	exit 2
 }
 
+# The shipped executable is the RiArc client, not Chromium's launcher. It owns
+# main() and links Chromium Framework from Contents/Frameworks.
+client_executable="${RIARC_CLIENT_EXECUTABLE:-$repo/build/RiArc}"
+[[ -x "$client_executable" ]] || {
+	echo "Missing client executable: $client_executable" >&2
+	echo "Run 'make client' first, or pass RIARC_CLIENT_EXECUTABLE." >&2
+	exit 2
+}
+
 staging="$output.staging"
 rm -rf "$staging" "$output"
 mkdir -p "$(dirname "$output")"
 # Clone the bundle without duplicating blocks on APFS; fall back to a copy.
 ditto "$engine" "$staging"
 
-mv "$staging/Contents/MacOS/$source_executable" "$staging/Contents/MacOS/$display_name"
+rm -f "$staging/Contents/MacOS/$source_executable"
+cp "$client_executable" "$staging/Contents/MacOS/$display_name"
+chmod +x "$staging/Contents/MacOS/$display_name"
 plist="$staging/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable $display_name" "$plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleName $display_name" "$plist"

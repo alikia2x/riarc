@@ -7,10 +7,10 @@ This document details the architectural foundation of RiArc, explaining how Chro
 Standard Chromium embeds custom UI inside views::Widget and BrowserView, requiring extensive modifications to Chromium's C++ UI code.
 
 RiArc employs a native host architecture with an embedded Chromium engine:
-- Primary Application Ownership: `Riarc.app` is the top-level macOS application bundle. The native client owns `NSApplication`, `NSWindow` hierarchies, menu bar routing, Dock presence, and TCC security permissions.
-- Embedded Engine Runtime: Chromium Framework and its sandboxed helper processes (`RiarcEngine Helper.app`) are hosted inside the application bundle. Chromium serves strictly as a headless provider of WebContents views and browser services (networking, profiles, storage partitions, GPU rendering).
-- RunLoop Fusion: The native `NSApplication` conforms to `CrAppProtocol` and `CrAppControlProtocol`, attaching Chromium's `base::MessagePumpApple` to AppKit's `CFRunLoop` (`kCFRunLoopCommonModes`).
-- Strict C ABI Boundary: All communication between the native client and the embedded Chromium engine passes through `sdk/include/riarc.h`. The native client links no Chromium C++ symbols and includes zero Chromium headers.
+- Primary Application Ownership: `Riarc.app` is the top-level macOS application bundle. Its executable is the Swift client, which owns `main()`, `NSApplication`, `NSWindow` hierarchies, menu bar routing, Dock presence, and TCC security permissions.
+- Embedded Engine Runtime: Chromium Framework and its sandboxed helper processes are hosted inside `Contents/Frameworks` and loaded by the client executable at launch. Chromium serves as a headless provider of WebContents views and browser services (networking, profiles, storage partitions, GPU rendering).
+- RunLoop Fusion: Chromium's `BrowserCrApplication` conforms to `CrAppProtocol` and `CrAppControlProtocol`, attaching `base::MessagePumpApple` to AppKit's `CFRunLoop` (`kCFRunLoopCommonModes`).
+- Strict C ABI Boundary: All communication between the native client and the embedded Chromium engine passes through `sdk/include/riarc.h`. The native client includes zero Chromium headers.
 
 ## Public C ABI Boundary (sdk/include/riarc.h)
 
@@ -20,17 +20,19 @@ To decouple the client entirely from Chromium build tools and upstream C++ chang
 3. Struct size versioning: All structs exchange a `struct_size` field to preserve prefix compatibility across ABI iterations.
 4. Borrowed data in callbacks: Event strings and payloads are borrowed and valid only for the duration of the callback invocation. The client copies data if needed beyond the callback stack.
 5. Engine Lifecycle Functions:
-   - `ri_engine_init(argc, argv)`: Initializes the embedded browser engine on the main UI thread.
-   - `ri_engine_shutdown()`: Cleans up profiles, destroys active tabs, and halts engine background tasks before application termination.
+   - `ri_engine_run(config)`: Starts the embedded engine from the client executable's `main()`. Blocks for the browser lifetime.
+   - The `ri_engine_config` callback `on_engine_ready` delivers the versioned function table once browser services are available.
+   - The `ri_engine_config` callback `on_engine_shutdown` runs before SDK teardown on exit.
    - `ri_get_api_versioned(version)`: Returns the versioned function table (`ri_api_v2`).
 
 ## Chromium Engine Integration
 
 ### Lifecycle and RunLoop
 
-- Initialization: The native client invokes `ri_engine_init(argc, argv)` during application startup. Chromium initializes without opening default browser windows (`--no-startup-window`).
+- Initialization: The client executable invokes `ri_engine_run(&config)` from `main()`. Chromium initializes without opening default browser windows (`--no-startup-window`).
 - Message Pump: `base::MessagePumpApple` processes Chromium tasks directly on the main AppKit runloop, preventing event starvation while preserving native Cocoa event dispatching.
-- Teardown: `ri_engine_shutdown()` releases profile leases, clears active tab allocations, and shuts down SDK resources before process exit.
+- Ready callback: `on_engine_ready` runs inside `ChromeBrowserMainExtraParts::PostBrowserStart`, where the client builds its windows.
+- Teardown: `on_engine_shutdown` runs in `PostMainMessageLoopRun`, then the SDK releases profile leases, clears active tab allocations, and returns from `ri_engine_run`.
 
 ### Content Hosting (ri_sdk.mm)
 

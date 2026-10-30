@@ -324,9 +324,24 @@ typedef struct ri_api_v2 {
 /* Engine entry points */
 const void *ri_get_api_versioned(uint32_t requested_version);
 
-/* Forward engine lifecycle entry points */
-ri_status ri_engine_init(int argc, const char *argv[]);
-ri_status ri_engine_shutdown(void);
+/*
+ * Forward engine startup.
+ *
+ * The client executable owns main() and calls ri_engine_run exactly once from
+ * the main thread. The call blocks while the browser runs. on_engine_ready
+ * fires once browser services are available and receives the versioned table;
+ * the client creates its windows from that callback.
+ */
+typedef struct ri_engine_config {
+	uint32_t struct_size;
+	int argc;
+	const char *const *argv;
+	void (*on_engine_ready)(void *context, const ri_api_v2 *api);
+	void (*on_engine_shutdown)(void *context);
+	void *context;
+} ri_engine_config;
+
+ri_status ri_engine_run(const ri_engine_config *config);
 
 /* Native client entry points (host-started contract) */
 typedef int (*ri_client_start_v2_fn)(const ri_api_v2 *api);

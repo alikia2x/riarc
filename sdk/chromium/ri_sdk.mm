@@ -942,10 +942,13 @@ void ShutdownSDK() {
 extern "C" const void *ri_get_api_versioned(uint32_t version) {
 	return version == RI_API_VERSION_2 ? &riarc::kAPIv2 : nullptr;
 }
-extern "C" ri_status ri_engine_init(int argc, const char *argv[]) {
-	return RI_OK;
-}
-extern "C" ri_status ri_engine_shutdown(void) {
-	riarc::ShutdownSDK();
-	return RI_OK;
+extern "C" int ChromeMain(int argc, const char **argv);
+extern "C" __attribute__((visibility("default"))) ri_status
+ri_engine_run(const ri_engine_config *config) {
+	if (!config || config->struct_size < sizeof(ri_engine_config) || !config->on_engine_ready ||
+		config->argc <= 0 || !config->argv)
+		return RI_INVALID_ARGUMENT;
+	riarc::SetForwardEngineConfig(config);
+	return ChromeMain(config->argc, const_cast<const char **>(config->argv)) == 0 ? RI_OK
+																				  : RI_FAILED;
 }

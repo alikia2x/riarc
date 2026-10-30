@@ -1,18 +1,20 @@
 # Riarc Chromium SDK
 
-This module compiles inside the Chromium build image and exposes a lightweight, versioned C ABI to an independently built native AppKit client dylib. There is no CEF, WKWebView, Electron, or dependency on proprietary browser binary frameworks.
+This module compiles inside the Chromium build image and exposes a lightweight, versioned C ABI to an independently built native AppKit client. There is no CEF, WKWebView, Electron, or dependency on proprietary browser binary frameworks.
 
-ABI v2 is the single supported function table, including profile-scoped omnibar and favicon-cache operations. Unsupported version requests return null; the loader requires `riarc_client_start_v2`.
+ABI v2 is the single supported function table, including profile-scoped omnibar and favicon-cache operations. Unsupported version requests return null.
 
 The public interface is defined in `include/riarc.h`. The client receives a versioned function table and never links against Chromium C++ headers or libraries.
 
 ## Architecture & Startup Flow
 
 `chromium/ri_chrome_main_extra_parts.mm` integrates into Chromium's browser-process startup pipeline:
-1. PreEarlyInitialization: Checks for `--riarc-client=/path/to/client.dylib`. When active, appends `--no-startup-window`, `--no-first-run`, and `--no-default-browser-check`.
+1. PreEarlyInitialization: activates the SDK host when the embedding executable registered an engine config or when `--riarc-client=/path/to/client.dylib` is present. Both paths append `--no-startup-window`, `--no-first-run`, and `--no-default-browser-check`.
 2. PreBrowserStart: Instantiates a `ScopedKeepAlive(KeepAliveOrigin::APP_CONTROLLER)` to keep Chromium's event loop running even with zero browser windows open.
-3. PostBrowserStart: Dynamically loads the client library using `dlopen`, resolves `riarc_client_start_v2`, and passes `ri_get_api_versioned(RI_API_VERSION_2)`.
-4. PostMainMessageLoopRun: Calls `riarc_client_stop` and shuts down SDK resources. The client dylib is deliberately not unloaded via `dlclose` because registered Objective-C classes persist for the process lifetime.
+3. PostBrowserStart: calls the registered `on_engine_ready` callback with `ri_get_api_versioned(RI_API_VERSION_2)`. When `--riarc-client` is present instead, it loads that library with `dlopen` and calls `riarc_client_start_v2`.
+4. PostMainMessageLoopRun: calls `on_engine_shutdown` or `riarc_client_stop`, then shuts down SDK resources. An injected client dylib is deliberately not unloaded via `dlclose` because registered Objective-C classes persist for the process lifetime.
+
+The embedding path is what the shipped application uses: `client/macos/App/RiArcMain.swift` owns `main()`, links `Chromium Framework`, and calls `ri_engine_run`. The injected path exists so the SDK contract harness can drive the same engine with a fixed client binary.
 
 ## Current Capability Boundary (ABI v2)
 
@@ -57,9 +59,11 @@ the `chrome` target to `out/Riarc/Chromium.app` and then repackages it as
 name. Chromium Framework and its helper processes stay inside that bundle
 unchanged and keep their own signatures.
 
-The client is a separate dylib built by `scripts/build-client.sh`. It exports
-`riarc_client_start_v2` and `riarc_client_stop`, and the host loads it at
-`PostBrowserStart` from the `--riarc-client` switch.
+The client executable is built by `scripts/build-client.sh`. It owns `main()`,
+links `Chromium Framework`, and starts the engine with `ri_engine_run`. The
+same sources also produce a dylib that exports `riarc_client_start_v2`; that
+dylib exists so the SDK contract harness can drive the engine through the
+`--riarc-client` switch with a fixed client binary.
 
 ## Omnibar and History
 

@@ -47,6 +47,14 @@ directory and is replaced wholesale on every build.
 
 - `chrome/browser/history/history_tab_helper.cc`: accepts SDK-owned contents through `riarc::IsSDKWebContents`, preserving Chromium's history recording implementation and profile policies.
 
+`0005-framework-exports.patch`
+
+- `chrome/app/framework.exports`: exports `_ri_engine_run` so the client executable can link the framework and start the engine.
+
+`0006-framework-order.patch`
+
+- `chrome/app/framework.order`: places `_ri_engine_run` ahead of `_ChromeMain`, which the framework order verification requires to stay last.
+
 The SDK adapter sources must compile inside `//chrome/browser:core`, not a
 separate target, because `//chrome/browser` is not visible to new targets and a
 `browser -> SDK -> browser` dependency cycle is rejected by GN. `sdk/README.md`
