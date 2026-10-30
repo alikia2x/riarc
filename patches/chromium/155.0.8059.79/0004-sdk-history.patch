@@ -1,0 +1,20 @@
+--- a/chrome/browser/history/history_tab_helper.cc
++++ b/chrome/browser/history/history_tab_helper.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/history/history_tab_helper.h"
++#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
+ 
+ #include <optional>
+ #include <string>
+@@ -695,6 +696,9 @@
+   }
+   return true;
+ #else
++  if (riarc::IsSDKWebContents(web_contents())) {
++    return true;
++  }
+   // Don't update history if this web contents isn't associated with a tab.
+   return GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+              web_contents()) != nullptr;

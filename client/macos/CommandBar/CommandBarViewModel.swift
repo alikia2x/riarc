@@ -1,0 +1,104 @@
+import AppKit
+import Combine
+
+struct CommandBarSuggestion {
+	let title: String
+	let detail: String
+	let isSearch: Bool
+	var faviconKey: String? = nil
+}
+
+struct CommandBarSnapshot {
+	var suggestions: [CommandBarSuggestion] = []
+	var selected = 0
+	var explicitSelection = false
+	var pending = false
+	var revision = 0
+}
+
+final class CommandBarViewModel: ObservableObject {
+	@Published var text = ""
+	@Published private(set) var snapshot = CommandBarSnapshot()
+	@Published private(set) var presentationID = 0
+	@Published var isPresented = false
+	@Published private(set) var favicon: NSImage?
+	@Published private(set) var newTab = true
+	@Published private var faviconImages: [String: NSImage] = [:]
+	@Published var listHeight: CGFloat = 0
+	@Published var colors = BrowserColors(isDark: false)
+	var onChange: ((String) -> Void)?
+	var onSubmit: (() -> Void)?
+	var onDismiss: (() -> Void)?
+	var onFocus: (() -> Void)?
+	var hasMarkedText: (() -> Bool)?
+	private var reportedText = ""
+
+	func show(newTab: Bool, text: String, favicon: NSImage?) {
+		self.newTab = newTab
+		self.favicon = favicon
+		reportedText = text
+		self.text = text
+		faviconImages.removeAll()
+		snapshot = CommandBarSnapshot()
+		isPresented = true
+		presentationID += 1
+	}
+
+	func textChanged(_ value: String) {
+		guard value != reportedText, hasMarkedText?() != true else { return }
+		reportedText = value
+		snapshot.explicitSelection = false
+		onChange?(value)
+	}
+
+	func update(_ suggestions: [CommandBarSuggestion], selected: Int) {
+		var next = snapshot
+		next.suggestions = suggestions
+		next.selected = min(max(0, selected), max(0, suggestions.count - 1))
+		next.pending = false
+		next.revision += 1
+		snapshot = next
+		let keys = Set(suggestions.compactMap(\.faviconKey))
+		faviconImages = faviconImages.filter { keys.contains($0.key) }
+	}
+
+	func favicon(for key: String?) -> NSImage? {
+		guard let key else { return nil }
+		return faviconImages[key]
+	}
+
+	func setFavicon(_ image: NSImage?, for key: String) {
+		guard snapshot.suggestions.contains(where: { $0.faviconKey == key }) else { return }
+		if let image {
+			faviconImages[key] = image
+		} else {
+			faviconImages.removeValue(forKey: key)
+		}
+	}
+
+	func markPending() { snapshot.pending = true }
+
+	func select(_ index: Int) {
+		guard !snapshot.pending, snapshot.suggestions.indices.contains(index) else { return }
+		var next = snapshot
+		next.selected = index
+		next.explicitSelection = true
+		snapshot = next
+	}
+
+	func moveSelection(by delta: Int) {
+		guard hasMarkedText?() != true else { return }
+		select(min(max(0, snapshot.selected + delta), max(0, snapshot.suggestions.count - 1)))
+	}
+
+	func choose(_ index: Int) {
+		guard !snapshot.pending else { return }
+		select(index)
+		submit()
+	}
+
+	func submit() {
+		guard hasMarkedText?() != true else { return }
+		onSubmit?()
+	}
+}

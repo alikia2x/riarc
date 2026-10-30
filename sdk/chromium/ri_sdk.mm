@@ -1,3 +1,4 @@
+#include "base/containers/span.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/json/json_writer.h"
@@ -5,21 +6,32 @@
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/process/kill.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/cancelable_task_tracker.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/values.h"
 #include "base/version_info/version_info.h"
+#include "chrome/browser/autocomplete/chrome_autocomplete_provider_client.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/favicon/favicon_service_factory.h"
 #include "chrome/browser/favicon/favicon_utils.h"
+#include "chrome/browser/history/history_tab_helper.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/ui/omnibox/chrome_omnibox_client.h"
 #include "components/favicon/content/content_favicon_driver.h"
 #include "components/favicon/core/favicon_driver_observer.h"
+#include "components/favicon/core/favicon_service.h"
+#include "components/omnibox/browser/autocomplete_controller.h"
+#include "components/omnibox/browser/autocomplete_input.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/favicon_status.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -30,6 +42,7 @@
 #include "riarc/sdk/chromium/ri_application_events.h"
 #include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
 #include "riarc/sdk/include/riarc.h"
+#include "services/network/public/cpp/resource_request_body.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
 #include "ui/gfx/codec/png_codec.h"
@@ -40,6 +53,7 @@
 #import <AppKit/AppKit.h>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -62,12 +76,16 @@ struct ProfileLease {
 	// destroy the Profile allocation owned by ProfileManager.
 	raw_ptr<Profile> profile = nullptr;
 };
+class FaviconSession;
+class OmnibarSession;
 class Tab;
 class Engine {
 public:
 	static Engine &Get();
 	ri_handle Next() { return ++next_; } // No ID is ever reused in this process.
 	void Emit(PendingEvent event);
+	std::map<ri_handle, std::unique_ptr<FaviconSession>> favicons;
+	std::map<ri_handle, std::unique_ptr<OmnibarSession>> omnibars;
 	std::map<ri_handle, ProfileLease> profiles;
 	std::map<ri_handle, std::unique_ptr<Tab>> tabs;
 	ri_event_callback callback = nullptr;
@@ -86,6 +104,17 @@ ri_status UI() {
 			   ? RI_OK
 			   : RI_WRONG_THREAD;
 }
+std::vector<uint8_t> EncodeFaviconPNG(const gfx::Image &image) {
+	if (image.IsEmpty() || !image.ToImageSkia())
+		return {};
+	auto rep = image.ToImageSkia()->GetRepresentation(2.0f);
+	if (rep.is_null())
+		rep = image.ToImageSkia()->GetRepresentation(1.0f);
+	if (rep.is_null())
+		return {};
+	auto png = gfx::PNGCodec::EncodeBGRASkBitmap(rep.GetBitmap(), false);
+	return png ? std::move(*png) : std::vector<uint8_t>();
+}
 class Tab final : public content::WebContentsObserver,
 				  public content::WebContentsDelegate,
 				  public favicon::FaviconDriverObserver {
@@ -94,6 +123,7 @@ public:
 		: content::WebContentsObserver(contents.get()), id_(id), profile_(profile),
 		  contents_(std::move(contents)) {
 		contents_->SetDelegate(this);
+		HistoryTabHelper::CreateForWebContents(contents_.get());
 		favicon::CreateContentFaviconDriverForWebContents(contents_.get());
 		auto *driver = favicon::ContentFaviconDriver::FromWebContents(contents_.get());
 		driver->AddObserver(this);
@@ -110,8 +140,9 @@ public:
 	uint64_t document_epoch() const { return document_epoch_; }
 	void PublishCurrentFavicon() {
 		auto *driver = favicon::ContentFaviconDriver::FromWebContents(contents_.get());
-		if (driver->FaviconIsValid())
-			PublishFavicon({}, driver->GetFavicon());
+		auto *entry = contents_->GetController().GetLastCommittedEntry();
+		if (driver->FaviconIsValid() && entry)
+			PublishFavicon(entry->GetFavicon().url, driver->GetFavicon());
 	}
 	void OnFaviconUpdated(favicon::FaviconDriver *driver, NotificationIconType type,
 						  const GURL &url, bool, const gfx::Image &image) override {
@@ -121,11 +152,7 @@ public:
 	void PublishFavicon(const GURL &url, const gfx::Image &image) {
 		PendingEvent event{RI_FAVICON_CHANGED, profile_, id_, 0, 0, RI_OK, {}, url.spec()};
 		event.document_epoch = document_epoch_;
-		if (!image.IsEmpty()) {
-			const auto &bitmap = image.ToImageSkia()->GetRepresentation(2.0f).GetBitmap();
-			if (auto png = gfx::PNGCodec::EncodeBGRASkBitmap(bitmap, false))
-				event.favicon_png = std::move(*png);
-		}
+		event.favicon_png = EncodeFaviconPNG(image);
 		Engine::Get().Emit(std::move(event));
 	}
 	void Event(ri_event_type type, int code = 0, std::string text = {}, uint64_t request = 0,
@@ -154,9 +181,30 @@ public:
 		PublishNavigationState();
 	}
 	void DidStartLoading() override { PublishNavigationState(); }
+	void NavigateMatch(const content::NavigationController::LoadURLParams &params,
+					   const std::u16string &text, const AutocompleteMatch &match) {
+		auto navigation = contents_->GetController().LoadURLWithParams(params);
+		if (navigation) {
+			accepted_navigation_ = navigation->GetNavigationId();
+			accepted_text_ = text;
+			accepted_match_ = match;
+			// Shortcut learning needs match metadata after the query session can
+			// close. None of the enabled providers is a zero-suggest provider.
+			accepted_match_->provider = nullptr;
+			accepted_match_->duplicate_matches.clear();
+		}
+	}
 	void DidFinishNavigation(content::NavigationHandle *navigation) override {
 		if (!navigation->IsInPrimaryMainFrame())
 			return;
+		if (accepted_match_ && navigation->GetNavigationId() == accepted_navigation_) {
+			if (navigation->HasCommitted() && !navigation->IsErrorPage() &&
+				navigation->GetNetErrorCode() == 0)
+				ChromeOmniboxClient::OnSuccessfulNavigation(
+					Profile::FromBrowserContext(contents_->GetBrowserContext()), accepted_text_,
+					*accepted_match_);
+			accepted_match_.reset();
+		}
 		last_error_ = navigation->GetNetErrorCode();
 		PublishNavigationState();
 		// Run after ContentFaviconDriver observes the navigation. Same-document
@@ -253,10 +301,175 @@ public:
 
 private:
 	ri_handle id_, profile_;
+	std::optional<AutocompleteMatch> accepted_match_;
+	std::u16string accepted_text_;
+	int64_t accepted_navigation_ = 0;
 	int last_error_ = 0;
 	uint64_t document_epoch_ = 0;
 	std::unique_ptr<content::WebContents> contents_;
 	base::WeakPtrFactory<Tab> weak_{this};
+};
+class OmnibarSession final : public AutocompleteController::Observer {
+public:
+	OmnibarSession(ri_handle id, ri_handle profile, Profile *native_profile,
+				   ri_omnibar_callback callback, void *context)
+		: id(id), profile(profile), callback(callback), context(context) {
+		auto client = std::make_unique<ChromeAutocompleteProviderClient>(
+			native_profile, base::BindRepeating(
+								[](ri_handle session_id) -> content::WebContents * {
+									auto &engine = Engine::Get();
+									auto session = engine.omnibars.find(session_id);
+									if (session == engine.omnibars.end())
+										return nullptr;
+									auto tab = engine.tabs.find(session->second->active_tab);
+									return tab == engine.tabs.end() ? nullptr
+																	: tab->second->contents();
+								},
+								id));
+		AutocompleteControllerConfig config;
+		config.provider_types =
+			AutocompleteProvider::TYPE_HISTORY_URL | AutocompleteProvider::TYPE_HISTORY_QUICK |
+			AutocompleteProvider::TYPE_SEARCH | AutocompleteProvider::TYPE_KEYWORD |
+			AutocompleteProvider::TYPE_SHORTCUTS | AutocompleteProvider::TYPE_BOOKMARK;
+		controller = std::make_unique<AutocompleteController>(std::move(client), config);
+		controller->AddObserver(this);
+	}
+	~OmnibarSession() override { controller->RemoveObserver(this); }
+	void BeginQuery() {
+		// Start() supersedes provider work while retaining Chromium's cached
+		// matches. Invalidate our payloads without clearing that engine state.
+		++epoch;
+		snapshots.clear();
+	}
+	void Cancel() {
+		++epoch;
+		controller->Stop(AutocompleteStopReason::kClobbered);
+		++epoch;
+		snapshots.clear();
+	}
+	void OnResultChanged(AutocompleteController *, bool) override {
+		const auto generation = ++next_generation;
+		auto matches = std::make_shared<std::vector<AutocompleteMatch>>();
+		for (const auto &match : controller->result()) {
+			// Chromium also emits instructional keyword placeholders without a
+			// navigable destination. Only actionable candidates cross the ABI.
+			if (match.destination_url.is_valid())
+				matches->push_back(match);
+		}
+		const bool done = controller->done();
+		base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+			FROM_HERE,
+			base::BindOnce(
+				[](base::WeakPtr<OmnibarSession> session, uint64_t epoch, uint64_t request,
+				   uint64_t generation, bool done,
+				   std::shared_ptr<std::vector<AutocompleteMatch>> matches) {
+					if (!session || session->epoch != epoch || session->request != request ||
+						generation != session->next_generation)
+						return;
+					session->snapshots.clear();
+					session->snapshots[generation] = matches;
+					std::vector<std::string> strings;
+					strings.reserve(matches->size() * 4);
+					std::vector<ri_omnibar_candidate> candidates;
+					for (size_t i = 0; i < matches->size(); ++i) {
+						const auto &m = (*matches)[i];
+						strings.push_back(m.destination_url.spec());
+						strings.push_back(base::UTF16ToUTF8(m.contents));
+						strings.push_back(base::UTF16ToUTF8(m.description));
+						strings.push_back(base::UTF16ToUTF8(m.fill_into_edit));
+						const auto n = i * 4;
+						candidates.push_back({i + 1, strings[n].c_str(), strings[n + 1].c_str(),
+											  strings[n + 2].c_str(), strings[n + 3].c_str(),
+											  i == 0 && m.allowed_to_be_default_match,
+											  AutocompleteMatch::IsSearchType(m.type)});
+					}
+					ri_omnibar_snapshot snapshot{session->id,		request,		   generation,
+												 candidates.data(), candidates.size(), done};
+					// Copy these before calling out: the callback may close this session.
+					auto callback = session->callback;
+					void *context = session->context;
+					callback(context, &snapshot);
+				},
+				weak.GetWeakPtr(), epoch, request, generation, done, matches));
+	}
+	ri_handle id, profile, active_tab = 0;
+	uint64_t epoch = 0, request = 0, next_generation = 0;
+	std::u16string text;
+	ri_omnibar_callback callback;
+	raw_ptr<void> context;
+	std::unique_ptr<AutocompleteController> controller;
+	std::map<uint64_t, std::shared_ptr<std::vector<AutocompleteMatch>>> snapshots;
+	base::WeakPtrFactory<OmnibarSession> weak{this};
+};
+class FaviconSession final {
+public:
+	FaviconSession(ri_handle id, ri_handle profile, Profile *native_profile,
+				   ri_favicon_callback callback, void *context)
+		: id(id), profile(profile), callback(callback), context(context),
+		  service(FaviconServiceFactory::GetForProfile(native_profile,
+													   ServiceAccessType::EXPLICIT_ACCESS)) {}
+	~FaviconSession() {
+		++epoch;
+		weak.InvalidateWeakPtrs();
+		tracker.TryCancelAll();
+	}
+	void Query(uint64_t request, const GURL &page_url) {
+		const uint64_t request_epoch = epoch;
+		if (!service) {
+			base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+				FROM_HERE,
+				base::BindOnce(&FaviconSession::Deliver, weak.GetWeakPtr(), request_epoch, request,
+							   page_url.spec(), std::string(), std::vector<uint8_t>()));
+			return;
+		}
+		service->GetFaviconImageForPageURL(page_url,
+										   base::BindOnce(&FaviconSession::OnFavicon,
+														  weak.GetWeakPtr(), request_epoch, request,
+														  page_url.spec()),
+										   &tracker);
+	}
+	void Cancel() {
+		++epoch;
+		tracker.TryCancelAll();
+	}
+	ri_handle profile_handle() const { return profile; }
+
+private:
+	void OnFavicon(uint64_t request_epoch, uint64_t request, std::string page_url,
+				   const favicon_base::FaviconImageResult &result) {
+		if (request_epoch != epoch)
+			return;
+		auto png = EncodeFaviconPNG(result.image);
+		base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+			FROM_HERE,
+			base::BindOnce(&FaviconSession::Deliver, weak.GetWeakPtr(), request_epoch, request,
+						   std::move(page_url), result.icon_url.spec(), std::move(png)));
+	}
+	void Deliver(uint64_t request_epoch, uint64_t request, std::string page_url,
+				 std::string icon_url, std::vector<uint8_t> png) {
+		if (request_epoch != epoch)
+			return;
+		ri_favicon_result result{};
+		result.struct_size = sizeof(result);
+		result.session = id;
+		result.request_id = request;
+		result.page_url = page_url.c_str();
+		result.icon_url = icon_url.c_str();
+		result.png = png.empty() ? nullptr : png.data();
+		result.png_size = png.size();
+		result.found = png.empty() ? 0 : 1;
+		// Copy these before calling out: the callback may close this session.
+		auto completion = callback;
+		void *completion_context = context;
+		completion(completion_context, &result);
+	}
+	ri_handle id, profile;
+	uint64_t epoch = 0;
+	ri_favicon_callback callback;
+	raw_ptr<void> context;
+	raw_ptr<favicon::FaviconService> service;
+	base::CancelableTaskTracker tracker;
+	base::WeakPtrFactory<FaviconSession> weak{this};
 };
 Engine::Engine() = default;
 Engine::~Engine() = default;
@@ -373,6 +586,9 @@ ri_status CloseProfile(ri_handle id) {
 	for (auto &[tab_id, tab] : e.tabs)
 		if (tab->profile() == id)
 			return RI_BUSY;
+	std::erase_if(e.omnibars, [id](const auto &entry) { return entry.second->profile == id; });
+	std::erase_if(e.favicons,
+				  [id](const auto &entry) { return entry.second->profile_handle() == id; });
 	e.profiles.erase(id);
 	return RI_OK;
 }
@@ -516,6 +732,160 @@ ri_status ReloadV2(ri_handle id, int ignore_cache) {
 		ignore_cache ? content::ReloadType::BYPASSING_CACHE : content::ReloadType::NORMAL, false);
 	return RI_OK;
 }
+ri_status OmnibarOpen(ri_handle profile, ri_omnibar_callback callback, void *context,
+					  ri_handle *out) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	if (!callback || !out)
+		return RI_INVALID_ARGUMENT;
+	auto &e = Engine::Get();
+	auto it = e.profiles.find(profile);
+	if (it == e.profiles.end())
+		return RI_INVALID_HANDLE;
+	if (!it->second.profile)
+		return RI_NOT_READY;
+	const auto id = e.Next();
+	e.omnibars.emplace(
+		id, std::make_unique<OmnibarSession>(id, profile, it->second.profile, callback, context));
+	*out = id;
+	return RI_OK;
+}
+ri_status OmnibarClose(ri_handle id) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	return Engine::Get().omnibars.erase(id) ? RI_OK : RI_INVALID_HANDLE;
+}
+ri_status OmnibarCancel(ri_handle id) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	auto &sessions = Engine::Get().omnibars;
+	if (!sessions.contains(id))
+		return RI_INVALID_HANDLE;
+	sessions.at(id)->Cancel();
+	return RI_OK;
+}
+ri_status OmnibarQuery(ri_handle id, uint64_t request, const char *text, size_t cursor,
+					   ri_handle active) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	if (!text || !base::IsStringUTF8(text))
+		return RI_INVALID_ARGUMENT;
+	std::string value(text);
+	if (cursor > value.size() || !base::IsStringUTF8(value.substr(0, cursor)))
+		return RI_INVALID_ARGUMENT;
+	auto &sessions = Engine::Get().omnibars;
+	if (!sessions.contains(id))
+		return RI_INVALID_HANDLE;
+	auto &session = *sessions.at(id);
+	auto *tab = active ? Find(active) : nullptr;
+	if (active && (!tab || tab->profile() != session.profile))
+		return RI_INVALID_HANDLE;
+	session.BeginQuery();
+	session.active_tab = active;
+	session.request = request;
+	session.text = base::UTF8ToUTF16(value);
+	AutocompleteInput input(
+		session.text, base::UTF8ToUTF16(value.substr(0, cursor)).size(),
+		metrics::OmniboxEventProto::OTHER,
+		session.controller->autocomplete_provider_client()->GetSchemeClassifier());
+	if (tab)
+		input.set_current_url(tab->contents()->GetLastCommittedURL());
+	session.controller->Start(input);
+	return RI_OK;
+}
+ri_status OmnibarAccept(ri_handle id, uint64_t generation, uint64_t candidate, ri_handle target,
+						ri_handle *out) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	if (!out)
+		return RI_INVALID_ARGUMENT;
+	auto &e = Engine::Get();
+	if (!e.omnibars.contains(id))
+		return RI_INVALID_HANDLE;
+	auto &session = *e.omnibars.at(id);
+	auto it = session.snapshots.find(generation);
+	if (it == session.snapshots.end() || candidate == 0 || candidate > it->second->size())
+		return RI_CANCELLED;
+	AutocompleteMatch match((*it->second)[candidate - 1]);
+	if (match.takeover_action)
+		return RI_UNSUPPORTED;
+	auto *tab = target ? Find(target) : nullptr;
+	if (target && (!tab || tab->profile() != session.profile))
+		return RI_INVALID_HANDLE;
+	if (match.search_terms_args)
+		session.controller->SetMatchDestinationURL(&match);
+	if (!match.destination_url.is_valid())
+		return RI_NOT_READY;
+	if (!target) {
+		auto status = CreateTab(session.profile, "about:blank", &target);
+		if (status != RI_OK)
+			return status;
+		tab = Find(target);
+	}
+	content::NavigationController::LoadURLParams params(match.destination_url);
+	params.transition_type = match.transition;
+	if (match.post_content) {
+		params.load_type = content::NavigationController::LOAD_TYPE_HTTP_POST;
+		params.post_data = network::ResourceRequestBody::CreateFromCopyOfBytes(
+			base::as_byte_span(match.post_content->second));
+		params.extra_headers = "Content-Type: " + match.post_content->first;
+	}
+	for (const auto &[name, value] : match.extra_headers) {
+		if (!params.extra_headers.empty())
+			params.extra_headers += "\r\n";
+		params.extra_headers += name + ": " + value;
+	}
+	tab->NavigateMatch(params, session.text, match);
+	session.Cancel();
+	*out = target;
+	return RI_OK;
+}
+ri_status FaviconOpen(ri_handle profile, ri_favicon_callback callback, void *context,
+					  ri_handle *out) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	if (!callback || !out)
+		return RI_INVALID_ARGUMENT;
+	auto &e = Engine::Get();
+	auto it = e.profiles.find(profile);
+	if (it == e.profiles.end())
+		return RI_INVALID_HANDLE;
+	if (!it->second.profile)
+		return RI_NOT_READY;
+	const auto id = e.Next();
+	e.favicons.emplace(
+		id, std::make_unique<FaviconSession>(id, profile, it->second.profile, callback, context));
+	*out = id;
+	return RI_OK;
+}
+ri_status FaviconClose(ri_handle id) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	return Engine::Get().favicons.erase(id) ? RI_OK : RI_INVALID_HANDLE;
+}
+ri_status FaviconQuery(ri_handle id, uint64_t request, const char *page_url) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	if (!page_url || !base::IsStringUTF8(page_url))
+		return RI_INVALID_ARGUMENT;
+	GURL url(page_url);
+	if (!url.is_valid())
+		return RI_INVALID_ARGUMENT;
+	auto &sessions = Engine::Get().favicons;
+	if (!sessions.contains(id))
+		return RI_INVALID_HANDLE;
+	sessions.at(id)->Query(request, url);
+	return RI_OK;
+}
+ri_status FaviconCancel(ri_handle id) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	auto &sessions = Engine::Get().favicons;
+	if (!sessions.contains(id))
+		return RI_INVALID_HANDLE;
+	sessions.at(id)->Cancel();
+	return RI_OK;
+}
 const ri_api_v2 kAPIv2 = [] {
 	ri_api_v2 api{};
 	api.struct_size = sizeof(api);
@@ -536,9 +906,24 @@ const ri_api_v2 kAPIv2 = [] {
 	api.tab_forward = Forward;
 	api.tab_evaluate_javascript = Evaluate;
 	api.request_quit = Quit;
+	api.omnibar_open = OmnibarOpen;
+	api.omnibar_close = OmnibarClose;
+	api.omnibar_query = OmnibarQuery;
+	api.omnibar_cancel = OmnibarCancel;
+	api.omnibar_accept = OmnibarAccept;
+	api.favicon_open = FaviconOpen;
+	api.favicon_close = FaviconClose;
+	api.favicon_query = FaviconQuery;
+	api.favicon_cancel = FaviconCancel;
 	return api;
 }();
 } // namespace
+bool IsSDKWebContents(content::WebContents *contents) {
+	for (const auto &[id, tab] : Engine::Get().tabs)
+		if (tab->contents() == contents)
+			return true;
+	return false;
+}
 void EmitApplicationEvent(ri_event_type type, std::string url) {
 	Engine::Get().Emit({type, 0, 0, 0, 0, RI_OK, {}, std::move(url)});
 }
@@ -548,6 +933,8 @@ void ShutdownSDK() {
 	e.context = nullptr;
 	++e.callback_epoch;
 	ApplicationEventCallbackChanged(false);
+	e.favicons.clear();
+	e.omnibars.clear();
 	e.tabs.clear();
 	e.profiles.clear();
 }

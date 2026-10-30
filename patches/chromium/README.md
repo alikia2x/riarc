@@ -8,7 +8,7 @@ and records the applied set in `.riarc-patches.json` inside the source tree.
 ## Why Upstream Files Change At All
 
 The browser host runs Chromium's own `ChromeMain` because the rendering,
-network, storage, and helper-process lifecycle live there. Two integration
+network, storage, and helper-process lifecycle live there. Three integration
 points cannot be expressed through public APIs:
 
 1. `ChromeBrowserMainExtraParts` instances must be registered while
@@ -17,6 +17,8 @@ points cannot be expressed through public APIs:
 2. Chromium's `AppController` is the `NSApplication` delegate on macOS and
    consumes reopen, open-URL, and command-dispatch events before any embedder
    sees them. The startup path must hand those events to the SDK instead.
+
+3. HistoryTabHelper must recognize SDK-managed WebContents as eligible tabs without requiring Chrome browser windows.
 
 Everything else, including all tab, profile, favicon, script, and view hosting,
 lives in `sdk/chromium/` and is copied into `src/riarc/sdk/` by
@@ -40,6 +42,10 @@ directory and is replaced wholesale on every build.
 - `third_party/blink/renderer/bindings/BUILD.gn`: passes `--single_process` to
   the bindings generator. Nested multiprocessing in the generator deadlocks on
   this build host.
+
+`0004-sdk-history.patch`
+
+- `chrome/browser/history/history_tab_helper.cc`: accepts SDK-owned contents through `riarc::IsSDKWebContents`, preserving Chromium's history recording implementation and profile policies.
 
 The SDK adapter sources must compile inside `//chrome/browser:core`, not a
 separate target, because `//chrome/browser` is not visible to new targets and a

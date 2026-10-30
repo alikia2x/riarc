@@ -10,13 +10,14 @@ Indentation standard: Real tabs (`\t`), 4-column tab width.
 The boundary maintains a strict separation:
 1. Chromium C++ types (`content::WebContents*`, `Profile*`) never cross into client code.
 2. The client interacts solely with opaque 64-bit integer handles (`ri_handle`), plain structs, and versioned function tables.
-3. ABI v2 (`RI_API_VERSION_2 2u`) is the only supported interface. Unsupported version requests return null.
+3. ABI v2 (`RI_API_VERSION_2 2u`) is the single supported interface. Unsupported version requests return null.
 4. Kernel upgrade acceptance freezes the v2 header, native client, and test fixture.
 
 The current v2 implementation supports profile lifecycle, native view attachment
-and detachment, visibility, focus, navigation, script evaluation, favicon loading, and application
-quit. Optional operations without an implementation are null in the function
-table. The feature descriptions below describe the remaining interface design.
+and detachment, visibility, focus, navigation, script evaluation, live favicon
+events, profile favicon cache lookup, and application quit. Optional operations
+without an implementation are null in the function table. The feature
+descriptions below describe the remaining interface design.
 
 ## Types and Capabilities
 
@@ -40,7 +41,7 @@ table. The feature descriptions below describe the remaining interface design.
 - `RI_CAP_JAVASCRIPT`: Isolated-world script execution.
 - `RI_CAP_POPUP_CONTENTS`: Opener-preserving popup adoption.
 - `RI_CAP_APPLICATION_EVENTS`: Dock reopen, URL launch events.
-- `RI_CAP_FAVICON`: Favicon bitmap/URL extraction.
+- `RI_CAP_FAVICON`: Favicon bitmap/URL extraction and profile cache lookup.
 - `RI_CAP_AUDIO_MONITOR`: Tab audio playback state detection.
 - `RI_CAP_MUTING`: Per-tab audio muting.
 - `RI_CAP_FIND_IN_PAGE`: In-page search with match counts.
@@ -54,7 +55,8 @@ table. The feature descriptions below describe the remaining interface design.
 ## Arc Workflow Feature Mapping
 
 ### 1. Visual Indicators and Loading State
-- Event `RI_FAVICON_CHANGED`: Chromium's `ContentFaviconDriver` loads icons through the tab's profile and favicon cache. The event supplies the icon URL in `url` and borrowed PNG bytes in `favicon_png` / `favicon_png_size`. The PNG contains the driver's 2x representation for native display. Empty bytes clear the icon on document changes or removal. Clients copy bytes during the callback; they do not download favicon URLs themselves. Closing a tab or changing its document generation invalidates queued icon events.
+- Event `RI_FAVICON_CHANGED`: Chromium's `ContentFaviconDriver` loads icons through the tab's profile and favicon cache. The event supplies the icon URL in `url` and borrowed PNG bytes in `favicon_png` / `favicon_png_size`. The PNG encodes the driver's 2x representation when available and falls back to 1x. Empty bytes clear the icon on document changes or removal. Clients copy bytes during the callback; they do not download favicon URLs themselves. Closing a tab or changing its document generation invalidates queued icon events.
+- Functions `favicon_open`, `favicon_query`, `favicon_cancel`, and `favicon_close`: Read icons already associated with a page URL in the profile's Chromium favicon database. The query path performs no network request and does not require a live `WebContents`, so omnibar history rows and dormant pinned tabs can resolve icons. See the Favicon Cache Service section.
 - Event `RI_LOAD_PROGRESS_CHANGED`: Delivers normalized progress from 0.0 to 1.0 via `event->progress`.
 - Event `RI_NAV_STATE_CHANGED`: Supplies the bit flags `RI_NAV_CAN_GO_BACK`, `RI_NAV_CAN_GO_FORWARD`, and `RI_NAV_IS_LOADING` in `event->code`. The SDK publishes changes to history availability and loading state, including same-document navigation. Clients retain the state per tab and show the active tab's state in the sidebar controls.
 - Function `tab_stop`: Halts ongoing page loading.
@@ -171,6 +173,23 @@ typedef struct ri_api_v2 {
 
 	/* Application */
 	ri_status (*request_quit)(void);
+
+	/* Profile-scoped omnibar */
+	ri_status (*omnibar_open)(ri_handle profile, ri_omnibar_callback callback, void *context,
+							  ri_handle *session);
+	ri_status (*omnibar_close)(ri_handle session);
+	ri_status (*omnibar_query)(ri_handle session, uint64_t request_id, const char *text,
+							   size_t cursor_utf8, ri_handle active_tab);
+	ri_status (*omnibar_cancel)(ri_handle session);
+	ri_status (*omnibar_accept)(ri_handle session, uint64_t generation, uint64_t candidate_id,
+								ri_handle target_tab, ri_handle *out_tab);
+
+	/* Profile-scoped favicon cache lookup */
+	ri_status (*favicon_open)(ri_handle profile, ri_favicon_callback callback, void *context,
+							  ri_handle *session);
+	ri_status (*favicon_close)(ri_handle session);
+	ri_status (*favicon_query)(ri_handle session, uint64_t request_id, const char *page_url);
+	ri_status (*favicon_cancel)(ri_handle session);
 } ri_api_v2;
 ```
 
@@ -192,3 +211,30 @@ ri_status ri_engine_shutdown(void);
 3. Monotonic Invalidation: Closing a tab immediately invalidates its handle and drops queued tasks for that handle.
 
 Favicon PNG bytes follow the same callback lifetime as strings. Native clients copy them before returning.
+
+## Omnibar Service
+
+`ri_api_v2` contains navigation and profile-scoped omnibar operations in a single table. The native browser and sample use `riarc_client_start_v2`. The function table is developed together with its clients.
+
+`omnibar_open` binds a callback and context to a ready profile. `omnibar_query` accepts a caller request ID, UTF-8 text, a cursor byte offset at a Unicode scalar boundary, and an optional active tab from the same profile. Chromium owns URL classification, default search-engine resolution, provider ranking, and search suggestions. Queries supersede previous queries. SDK delivery captures the request ID and cancellation epoch, coalesces queued updates to the newest generation, and excludes candidates without a valid navigation destination. The native client independently rejects results for older requests and generations. Callbacks are always asynchronous on the main UI thread; payload strings and arrays are borrowed until callback return.
+
+A snapshot identifies its session, request, and monotonically increasing generation. Candidate IDs are valid only in the latest delivered snapshot of the current query. `omnibar_accept` validates that identity and navigates an existing same-profile tab, or creates one when target is zero. It preserves Chromium transitions and POST search data. Successful committed navigation updates shortcut ranking. Cancellation, session closure, and profile closure invalidate queued results and candidate identities. Profile closure still requires all tabs to be closed.
+
+The native command bar uses a persistent SwiftUI hosting view for its text field, candidate rows, and scrolling over an AppKit glass panel with rounded clipping and shadow. It displays up to six ranked candidates and supports arrow-key selection, Return, mouse selection, and Escape. Its top-center anchor is one third of the content viewport height from the top; result growth extends downward, with a scrolling list when vertical space is limited. Website rows distinguish titles from domains, and search rows use the search classification supplied by Chromium. Typing preserves the displayed list until a new snapshot replaces it as a batch; empty intermediate snapshots do not collapse the list. The displayed rows retain their appearance while awaiting replacement and cannot execute candidates from an older query. It waits for the first result when Return arrives before asynchronous delivery. SDK tabs attach Chromium's HistoryTabHelper; the version-pinned history eligibility patch recognizes SDK-managed contents while preserving Chromium history recording, titles, redirects, and private-profile policies.
+
+The initial snapshot exposes destination, contents, description, edit text, default eligibility, and Chromium search-type classification. The native client resolves website-row icons through the profile favicon service using the candidate URL; icons are not embedded in snapshots. Classification spans, inline completion, candidate deletion, zero-input recommendations, native command matching, and persistent sidebar-item matching are not exposed by this version.
+
+## Favicon Cache Service
+
+Favicon storage is split between Chromium and the native client. Chromium owns the persistent per-profile favicon database and writes icons as page visits commit. The native client owns an in-memory cache of decoded `NSImage` objects and the page-to-icon associations used by the sidebar, address field, and command bar. The client never creates a second on-disk icon database and never fetches `/favicon.ico` or a third-party icon service itself.
+
+- `favicon_open` binds a callback and context to a ready profile. The session reads that profile's favicon database only.
+- `favicon_query` accepts a caller request ID and a valid page URL. Each request is independent; the service does not supersede earlier requests because the command bar can resolve several candidates at once.
+- `ri_favicon_result` identifies the session, request, page URL, and icon URL. `found=1` accompanies borrowed PNG bytes; `found=0` reports a cache miss, not a failure.
+- Callbacks are asynchronous on the main UI thread. Results posted after `favicon_cancel`, `favicon_close`, or profile closure are discarded.
+- A page URL maps to an icon URL, and an icon URL maps to one decoded image. Multiple pages that reference the same icon share the image object. Queries must not be collapsed to a bare host name because paths on one site can publish different icons.
+- The client validates the session-bound profile, page URL, request identity, and current row identity before applying a late result. An icon that arrives after the row or tab changed is cached but not attached to the new destination.
+
+Live tab icons continue to arrive through `RI_FAVICON_CHANGED`. The SDK populates the event's icon URL from the committed navigation entry, including when it republishes a retained icon after same-document navigation. The client stores decoded images by icon URL and updates the page association from the tab's current URL. Empty bytes remove the page association but do not evict an image still referenced by other pages. Negative lookups are cached briefly to avoid repeated database reads while a page has no icon.
+
+The cache is profile-scoped and bounded by decoded pixel cost, not PNG byte size. Closing a profile releases its decoded images, page associations, negative entries, and in-flight requests. Closing a live tab does not evict the page icon; dormant sidebar items can retrieve the same association without instantiating a `WebContents`.

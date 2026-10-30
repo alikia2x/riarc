@@ -34,8 +34,8 @@ final class SidebarContainerView: NSView {
 		wantsLayer = true
 		layer?.masksToBounds = false
 
-		surface.material = .hudWindow
-		surface.blendingMode = .withinWindow
+		surface.material = .underWindowBackground
+		surface.blendingMode = .behindWindow
 		surface.state = .active
 		surface.wantsLayer = true
 		surface.layer?.cornerRadius = 12
@@ -81,7 +81,11 @@ final class SidebarContainerView: NSView {
 
 	private func updateAppearance() {
 		let colors = BrowserAppearance.colors(for: effectiveAppearance)
-		shade.layer?.backgroundColor = colors.sidebarSurface.cgColor
+		// Docked content reveals the window's shared backdrop; floating
+		// content uses the same material and tint as the window itself.
+		surface.isHidden = presentation.pinned
+		shade.isHidden = presentation.pinned
+		shade.layer?.backgroundColor = colors.windowTint.cgColor
 		layer?.borderColor = colors.border.cgColor
 		layer?.shadowOpacity = presentation.pinned ? 0 : colors.floatingShadowOpacity
 	}
@@ -120,14 +124,12 @@ final class SidebarContainerView: NSView {
 			layer?.cornerRadius = 10
 			layer?.borderWidth = 0
 			layer?.shadowOpacity = 0
-			surface.material = .underWindowBackground
 		} else {
 			layer?.cornerRadius = 12
 			layer?.borderWidth = 0.5
 			layer?.shadowColor = NSColor.black.cgColor
 			layer?.shadowRadius = 18
 			layer?.shadowOffset = CGSize(width: 4, height: -2)
-			surface.material = .hudWindow
 		}
 		updateAppearance()
 

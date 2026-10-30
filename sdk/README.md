@@ -2,7 +2,7 @@
 
 This module compiles inside the Chromium build image and exposes a lightweight, versioned C ABI to an independently built native AppKit client dylib. There is no CEF, WKWebView, Electron, or dependency on proprietary browser binary frameworks.
 
-ABI v2 is the only supported function table. Unsupported version requests return null; the loader requires `riarc_client_start_v2`.
+ABI v2 is the single supported function table, including profile-scoped omnibar and favicon-cache operations. Unsupported version requests return null; the loader requires `riarc_client_start_v2`.
 
 The public interface is defined in `include/riarc.h`. The client receives a versioned function table and never links against Chromium C++ headers or libraries.
 
@@ -22,7 +22,7 @@ The v2 implementation provides:
 - Navigation & History: Full forward/back/reload controls with status code reporting.
 - Isolated-World JavaScript: Script execution in isolated script contexts with JSON results.
 - Popup Adoption: Preserves opener relationships and forwards child `WebContents` to the client.
-- Favicons: Chromium loads and caches each document icon; `RI_FAVICON_CHANGED` carries the icon URL and borrowed PNG bytes. The client renders the bytes without a separate network request.
+- Favicons: Chromium loads and caches each document icon; `RI_FAVICON_CHANGED` carries the icon URL and borrowed PNG bytes. The profile-scoped `favicon_*` functions read the existing favicon database by page URL without a network request or a live `WebContents`, so command-bar history rows and dormant sidebar items can resolve icons. The client renders decoded images from its own bounded in-memory cache.
 - Process Diagnostics: Renderer termination observation with exit codes.
 
 ## Lifecycle & Threading Invariants
@@ -60,3 +60,8 @@ unchanged and keep their own signatures.
 The client is a separate dylib built by `scripts/build-client.sh`. It exports
 `riarc_client_start_v2` and `riarc_client_stop`, and the host loads it at
 `PostBrowserStart` from the `--riarc-client` switch.
+
+## Omnibar and History
+
+The native command bar uses the completion service in `chromium/ri_sdk.mm`. Chromium's AutocompleteController and profile-backed providers resolve input and rank candidates. Candidate acceptance preserves search POST data and navigation transitions. HistoryTabHelper records SDK-managed contents through the version-pinned eligibility patch. The public contract and current payload limits are documented in `docs/specs/sdk-abi.md`.
+

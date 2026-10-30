@@ -1,58 +1,96 @@
 import AppKit
+import SwiftUI
 
 protocol CommandBarDelegate: AnyObject {
 	func commandBarSubmit(_ text: String, newTab: Bool)
+	func commandBarChanged(_ text: String, cursorUTF8: Int)
 	func commandBarDismiss()
 }
 
-final class CommandBarView: NSView, NSTextFieldDelegate {
+final class CommandBarView: NSView {
 	weak var delegate: CommandBarDelegate?
-
-	private let shadowHost = NSView()
-	private let card = NSVisualEffectView()
-	private let surfaceTint = NSView()
-	private let iconView = NSImageView()
-	private let input = NSTextField()
-	private var isNewTab = true
-	private var hasFavicon = false
+	static let topInsetRatio: CGFloat = 1.0 / 3.0
+	static let panelRadius: CGFloat = 12
+	let model: CommandBarViewModel
+	private let content: NSHostingView<CommandBarContent>
+	private let panel = NSView()
+	private let glass = NSVisualEffectView()
+	private var keyMonitor: Any?
+	private(set) var panelFrame = NSRect.zero
+	var selectedSuggestion: Int { model.snapshot.selected }
+	var hasExplicitSelection: Bool { model.snapshot.explicitSelection }
+	var queryText: String { model.text }
 
 	override init(frame: NSRect) {
+		let model = CommandBarViewModel()
+		self.model = model
+		content = NSHostingView(rootView: CommandBarContent(model: model))
 		super.init(frame: frame)
-		wantsLayer = true
 		isHidden = true
-
-		shadowHost.wantsLayer = true
-		shadowHost.layer?.cornerRadius = 14
-		shadowHost.layer?.shadowColor = NSColor.black.cgColor
-		shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -6)
-		shadowHost.layer?.shadowRadius = 18
-		addSubview(shadowHost)
-
-		card.material = .hudWindow
-		card.blendingMode = .withinWindow
-		card.state = .active
-		card.wantsLayer = true
-		card.layer?.cornerRadius = 14
-		card.layer?.masksToBounds = true
-		card.layer?.borderWidth = 1.0
-		shadowHost.addSubview(card)
-		surfaceTint.wantsLayer = true
-		card.addSubview(surfaceTint)
-
-		iconView.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "Search")
-		iconView.imageScaling = .scaleProportionallyDown
-		card.addSubview(iconView)
-
-		input.focusRingType = .none
-		input.isBordered = false
-		input.drawsBackground = false
-		input.font = .systemFont(ofSize: 20, weight: .regular)
-		input.delegate = self
-		card.addSubview(input)
+		panel.wantsLayer = true
+		panel.layer?.masksToBounds = false
+		glass.material = .popover
+		glass.blendingMode = .withinWindow
+		glass.state = .active
+		glass.maskImage = Self.panelMask
+		glass.autoresizingMask = [.width, .height]
+		panel.addSubview(glass)
+		addSubview(panel)
+		if #available(macOS 13.0, *) { content.sizingOptions = [] }
+		if #available(macOS 13.3, *) { content.safeAreaRegions = [] }
+		addSubview(content)
+		model.onChange = { [weak self] value in self?.textChanged(value) }
+		model.onSubmit = { [weak self] in
+			guard let self else { return }
+			delegate?.commandBarSubmit(self.model.text, newTab: self.model.newTab)
+		}
+		model.onDismiss = { [weak self] in self?.dismiss() }
+		model.onFocus = { [weak self] in
+			DispatchQueue.main.async { [weak self] in
+				guard let self, self.model.isPresented, !self.model.text.isEmpty else { return }
+				(window?.firstResponder as? NSTextView)?.selectAll(nil)
+			}
+		}
+		model.hasMarkedText = { [weak self] in (self?.window?.firstResponder as? NSTextView)?.hasMarkedText() ?? false }
+		// The native field editor consumes vertical arrows before SwiftUI's
+		// movement commands. Route only unmodified arrows while this input owns
+		// focus, leaving marked-text navigation to the input method.
+		keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+			guard let self, !isHidden, event.window === window,
+				let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor,
+				!editor.hasMarkedText(),
+				event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+				event.keyCode == 125 || event.keyCode == 126 else { return event }
+			model.moveSelection(by: event.keyCode == 125 ? 1 : -1)
+			return nil
+		}
 		updateAppearance()
 	}
 
+	override var isHidden: Bool {
+		didSet { if isHidden { model.isPresented = false } }
+	}
+
+	deinit { if let keyMonitor { NSEvent.removeMonitor(keyMonitor) } }
+
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	func updateSuggestions(_ values: [CommandBarSuggestion], selectedIndex: Int = 0) {
+		model.update(values, selected: selectedIndex)
+		needsLayout = true
+		layoutSubtreeIfNeeded()
+	}
+
+	func markSuggestionsPending() { model.markPending() }
+
+	func setFavicon(_ image: NSImage?, for key: String) { model.setFavicon(image, for: key) }
+
+	private func textChanged(_ value: String) {
+		let text = value as NSString
+		let editor = window?.firstResponder as? NSTextView
+		let cursor = min(editor?.selectedRange().location ?? text.length, text.length)
+		delegate?.commandBarChanged(value, cursorUTF8: text.substring(to: cursor).utf8.count)
+	}
 
 	override func viewDidChangeEffectiveAppearance() {
 		super.viewDidChangeEffectiveAppearance()
@@ -61,68 +99,48 @@ final class CommandBarView: NSView, NSTextFieldDelegate {
 
 	private func updateAppearance() {
 		let colors = BrowserAppearance.colors(for: effectiveAppearance)
-		card.layer?.borderColor = colors.border.cgColor
-		surfaceTint.layer?.backgroundColor = colors.commandSurface.cgColor
-		shadowHost.layer?.shadowOpacity = colors.commandShadowOpacity
-		iconView.contentTintColor = hasFavicon ? nil : colors.secondaryText
-		input.textColor = colors.commandText
-		input.placeholderAttributedString = NSAttributedString(
-			string: "Search or enter URL...",
-			attributes: [.foregroundColor: colors.placeholder, .font: NSFont.systemFont(ofSize: 20, weight: .regular)]
-		)
-		if let editor = input.currentEditor() as? NSTextView {
-			editor.textColor = colors.commandText
-			editor.insertionPointColor = colors.commandText
-		}
-	}
-
-	func controlTextDidBeginEditing(_ notification: Notification) {
-		updateAppearance()
+		model.colors = colors
+		panel.layer?.shadowColor = NSColor.black.cgColor
+		panel.layer?.shadowOpacity = colors.commandShadowOpacity
+		panel.layer?.shadowRadius = 24
+		panel.layer?.shadowOffset = CGSize(width: 0, height: -10)
 	}
 
 	override func layout() {
 		super.layout()
-		let cardWidth = min(640, max(0, bounds.width - 64))
-		let cardHeight: CGFloat = 54
-		let cardX = (bounds.width - cardWidth) / 2
-		let cardY = max(60, bounds.height * 0.65 - cardHeight / 2)
-		shadowHost.frame = NSRect(x: cardX, y: cardY, width: cardWidth, height: cardHeight)
-		card.frame = shadowHost.bounds
-		surfaceTint.frame = card.bounds
-		shadowHost.layer?.shadowPath = CGPath(roundedRect: shadowHost.bounds, cornerWidth: 14, cornerHeight: 14, transform: nil)
+		let width = min(768, max(0, bounds.width - 64))
+		let top = bounds.height * Self.topInsetRatio
+		let listHeight = min(CGFloat(model.snapshot.suggestions.count) * 50, max(0, bounds.height - top - 94))
+		let height = 64 + (model.snapshot.suggestions.isEmpty ? 0 : listHeight + 15)
+		panelFrame = NSRect(x: bounds.midX - width / 2, y: bounds.maxY - top - height, width: width, height: height)
+		if model.listHeight != listHeight { model.listHeight = listHeight }
+		panel.frame = panelFrame
+		glass.frame = panel.bounds
+		panel.layer?.shadowPath = CGPath(roundedRect: panel.bounds,
+		                                 cornerWidth: Self.panelRadius,
+		                                 cornerHeight: Self.panelRadius,
+		                                 transform: nil)
+		// The host includes transparent margins so the AppKit shadow is not
+		// clipped to the glass panel's layout bounds.
+		content.frame = panelFrame.insetBy(dx: -48, dy: -48)
+	}
 
-		iconView.frame = NSRect(x: 18, y: (cardHeight - 20) / 2, width: 20, height: 20)
-
-		let inputX: CGFloat = 48
-		let inputWidth = max(0, cardWidth - inputX - 18)
-		let inputHeight = input.fittingSize.height
-		input.frame = NSRect(x: inputX, y: (cardHeight - inputHeight) / 2, width: inputWidth, height: inputHeight)
+	override func hitTest(_ point: NSPoint) -> NSView? {
+		guard !isHidden else { return nil }
+		if !panelFrame.contains(convert(point, from: superview)) { return self }
+		return super.hitTest(point)
 	}
 
 	override func mouseDown(with event: NSEvent) {
-		let pointInCard = card.convert(event.locationInWindow, from: nil)
-		if !card.bounds.contains(pointInCard) {
-			dismiss()
-		}
+		if !panelFrame.contains(convert(event.locationInWindow, from: nil)) { dismiss() }
 	}
 
 	func show(newTab: Bool, value: String, favicon: NSImage? = nil) {
-		isNewTab = newTab
-		hasFavicon = favicon != nil
-		iconView.image = favicon ?? NSImage(
-			systemSymbolName: newTab ? "magnifyingglass" : "globe",
-			accessibilityDescription: newTab ? "Search" : "URL"
-		)
-		updateAppearance()
-		input.stringValue = value
+		model.show(newTab: newTab, text: value, favicon: favicon)
 		isHidden = false
 		needsLayout = true
 		layoutSubtreeIfNeeded()
-
-		window?.makeFirstResponder(input)
-		if !value.isEmpty {
-			input.currentEditor()?.selectAll(nil)
-		}
+		delegate?.commandBarChanged(value, cursorUTF8: value.utf8.count)
 	}
 
 	func dismiss() {
@@ -130,17 +148,16 @@ final class CommandBarView: NSView, NSTextFieldDelegate {
 		delegate?.commandBarDismiss()
 	}
 
-	func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-		if selector == #selector(NSResponder.insertNewline(_:)) {
-			let text = input.stringValue
-			dismiss()
-			delegate?.commandBarSubmit(text, newTab: isNewTab)
+	private static let panelMask: NSImage = {
+		let size = NSSize(width: 28, height: 28)
+		let image = NSImage(size: size, flipped: false) { rect in
+			NSColor.black.setFill()
+			NSBezierPath(roundedRect: rect, xRadius: CommandBarView.panelRadius,
+			             yRadius: CommandBarView.panelRadius).fill()
 			return true
 		}
-		if selector == #selector(NSResponder.cancelOperation(_:)) {
-			dismiss()
-			return true
-		}
-		return false
-	}
+		image.capInsets = NSEdgeInsets(top: 13, left: 13, bottom: 13, right: 13)
+		image.resizingMode = .stretch
+		return image
+	}()
 }

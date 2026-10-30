@@ -40,10 +40,7 @@ Text classification and match payload:
 
 SDK tabs manage WebContents directly and intentionally do not belong to Chromium's native desktop browser window collections. Consequently, `HistoryTabHelper::IsEligibleTab` rejects SDK tabs by default.
 
-To record browsing history without violating window inversion:
-- The adapter integrates directly with the profile's `history::HistoryService`.
-- Navigations record committed main-frame visits, redirects, titles, page transition metrics, and deletions.
-- The adapter preserves ShortcutsBackend bookkeeping upon candidate acceptance to maintain learned ranking. Directly navigating to raw URLs without dispatching acceptance updates breaks suggestion scoring.
+To record browsing history without violating window inversion, the adapter attaches Chromium's HistoryTabHelper to SDK contents. A version-pinned eligibility patch recognizes SDK-managed WebContents through `riarc::IsSDKWebContents`. Chromium retains responsibility for visit transitions, redirect chains, titles, and private-profile restrictions. Successful candidate navigation updates ShortcutsBackend learning.
 
 ### C ABI and Session Contract
 
@@ -67,11 +64,11 @@ The autocomplete service boundary operates as a stateful session:
 
 - The command bar in the native client requests candidate snapshots from the autocomplete session while typing.
 - Switch-to-tab candidates remain a native client responsibility: Chromium's `TabMatcherDesktop` enumerates desktop `Browser` instances and cannot inspect dormant or active items in riarc's persistent sidebar model. The client merges its own tab matches with SDK candidate snapshots.
-- Suggestion favicons reuse profile favicon services for historical entries. Live tab favicons remain scoped to live `ri_handle` tabs.
+- Suggestion favicons reuse the profile-scoped favicon cache lookup for candidate page URLs. The native client requests icons only for visible website rows; search rows keep their search icon. Live tab favicons remain scoped to live `ri_handle` tabs and share decoded images with command-bar rows that reference the same icon URL.
 
 ## Drawbacks and Invariants
 
-- Direct HistoryService binding requires maintaining visit transitions and redirect chains manually inside the adapter.
+- HistoryTabHelper eligibility requires a small version-pinned Chromium patch.
 - Text classification spans must be converted from UTF-16 to UTF-8 byte offsets on the adapter side before crossing the C ABI boundary.
 - Memory lifetimes for candidate snapshots follow standard SDK borrowed-payload semantics: strings and arrays are borrowed for the duration of the event callback.
 
@@ -85,3 +82,7 @@ The following upstream Chromium components provide the completion infrastructure
 - `chrome/browser/autocomplete/chrome_autocomplete_provider_client.h`: Profile-backed completion dependencies.
 - `chrome/browser/history/history_tab_helper.cc`: Navigation visit recording logic.
 - `chrome/browser/ui/omnibox/chrome_omnibox_client.cc`: Candidate acceptance and shortcut updates.
+
+## Implementation Scope
+
+The initial implementation provides profile-scoped sessions, asynchronous ranked snapshots, stale-result invalidation, candidate acceptance with POST and transition semantics, native candidate selection, and Chromium history recording. Website-row icons are resolved separately through the profile favicon cache service rather than embedded in each snapshot. See `docs/specs/sdk-abi.md` for the shipped contract and remaining payload features. Classification spans, inline completion, candidate deletion, and zero-input contracts remain design targets.

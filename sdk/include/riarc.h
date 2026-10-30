@@ -198,6 +198,41 @@ typedef void (*ri_event_callback)(void *context, const ri_event *event);
  * ABI v2 Function Table:
  * Unsupported optional operations are NULL. Check capabilities before use.
  */
+/* Completion strings and arrays are UTF-8 and borrowed during callbacks.
+ * Candidate IDs belong to the latest delivered snapshot of the current query.
+ */
+typedef struct ri_omnibar_candidate {
+	uint64_t candidate_id;
+	const char *url;
+	const char *contents;
+	const char *description;
+	const char *fill_into_edit;
+	int32_t is_default;
+	int32_t is_search;
+} ri_omnibar_candidate;
+typedef struct ri_omnibar_snapshot {
+	ri_handle session;
+	uint64_t request_id;
+	uint64_t generation;
+	const ri_omnibar_candidate *candidates;
+	size_t count;
+	int32_t done;
+} ri_omnibar_snapshot;
+typedef void (*ri_omnibar_callback)(void *context, const ri_omnibar_snapshot *snapshot);
+
+/* Result of a profile favicon cache lookup. Strings and bytes are borrowed for
+ * the duration of the callback. found=0 reports a cache miss, not a failure. */
+typedef struct ri_favicon_result {
+	uint32_t struct_size;
+	ri_handle session;
+	uint64_t request_id;
+	const char *page_url;
+	const char *icon_url;
+	const uint8_t *png;
+	size_t png_size;
+	int32_t found;
+} ri_favicon_result;
+typedef void (*ri_favicon_callback)(void *context, const ri_favicon_result *result);
 typedef struct ri_api_v2 {
 	uint32_t struct_size;
 	uint32_t api_version;
@@ -264,6 +299,26 @@ typedef struct ri_api_v2 {
 
 	/* Application */
 	ri_status (*request_quit)(void);
+
+	/* Profile-scoped omnibar */
+	ri_status (*omnibar_open)(ri_handle profile, ri_omnibar_callback callback, void *context,
+							  ri_handle *session);
+	ri_status (*omnibar_close)(ri_handle session);
+	/* cursor_utf8 is a byte offset at a Unicode scalar boundary. */
+	ri_status (*omnibar_query)(ri_handle session, uint64_t request_id, const char *text,
+							   size_t cursor_utf8, ri_handle active_tab);
+	ri_status (*omnibar_cancel)(ri_handle session);
+	/* target_tab=0 creates a tab; out_tab receives the navigated tab handle. */
+	ri_status (*omnibar_accept)(ri_handle session, uint64_t generation, uint64_t candidate_id,
+								ri_handle target_tab, ri_handle *out_tab);
+
+	/* Profile-scoped favicon cache lookup. Queries read Chromium's on-disk
+	 * favicon database and never initiate a network request. */
+	ri_status (*favicon_open)(ri_handle profile, ri_favicon_callback callback, void *context,
+							  ri_handle *session);
+	ri_status (*favicon_close)(ri_handle session);
+	ri_status (*favicon_query)(ri_handle session, uint64_t request_id, const char *page_url);
+	ri_status (*favicon_cancel)(ri_handle session);
 } ri_api_v2;
 
 /* Engine entry points */

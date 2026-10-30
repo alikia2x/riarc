@@ -5,6 +5,12 @@ final class MockCommandBarDelegate: CommandBarDelegate {
 	var submittedText: String?
 	var submittedNewTab: Bool?
 	var dismissed = false
+	var changedText: String?
+	var cursorUTF8: Int?
+	func commandBarChanged(_ text: String, cursorUTF8: Int) {
+		changedText = text
+		self.cursorUTF8 = cursorUTF8
+	}
 
 	func commandBarSubmit(_ text: String, newTab: Bool) {
 		submittedText = text
@@ -54,6 +60,8 @@ struct LayoutTests {
 		testFailedTabClose()
 		testTabReordering()
 		testFaviconDelivery()
+		testFaviconStore()
+		testFaviconQuery()
 		testNavigationState()
 		testLayoutContainer()
 		testStageTransition()
@@ -183,7 +191,7 @@ struct LayoutTests {
 							let session = BrowserSessionCoordinator(api: pointer, showWindow: false)
 							defer { session.stop() }
 							MockSessionSDK.emit(RI_PROFILE_READY)
-							for _ in 0..<count { session.commandBarSubmit("https://example.com", newTab: true) }
+							for _ in 0..<count { MockSessionSDK.openTab() }
 							session.sidebarSelectTab(selected)
 							let handles = (0..<count).map { ri_handle($0 + 2) }
 							var remaining = handles
@@ -221,7 +229,7 @@ struct LayoutTests {
 			let session = BrowserSessionCoordinator(api: pointer, showWindow: false)
 			defer { session.stop() }
 			MockSessionSDK.emit(RI_PROFILE_READY)
-			session.commandBarSubmit("https://example.com", newTab: true)
+			MockSessionSDK.openTab()
 			MockSessionSDK.failNextClose = true
 			session.sidebarCloseTab(0)
 			session.perform(.reload)
@@ -240,7 +248,7 @@ struct LayoutTests {
 			let session = BrowserSessionCoordinator(api: pointer, showWindow: false)
 			defer { session.stop() }
 			MockSessionSDK.emit(RI_PROFILE_READY)
-			for _ in 0..<3 { session.commandBarSubmit("https://example.com", newTab: true) }
+			for _ in 0..<3 { MockSessionSDK.openTab() }
 			MockSessionSDK.detached.removeAll()
 			session.sidebarMoveTab(2, before: nil)
 			session.perform(.reload)
@@ -273,6 +281,47 @@ struct LayoutTests {
 		commandBar.show(newTab: true, value: "")
 		precondition(!commandBar.isHidden)
 
+		commandBar.show(newTab: false, value: "https://example.com")
+		precondition(delegate.changedText == "https://example.com" && delegate.cursorUTF8 == 19)
+		commandBar.updateSuggestions([
+			CommandBarSuggestion(title: "First", detail: "example.com", isSearch: false),
+			CommandBarSuggestion(title: "Second", detail: "", isSearch: true)
+		])
+		commandBar.model.moveSelection(by: 1)
+		precondition(commandBar.selectedSuggestion == 1)
+		commandBar.model.submit()
+		precondition(delegate.submittedText == "https://example.com" && delegate.submittedNewTab == false)
+		precondition(!commandBar.isHidden, "submission must wait for SDK acceptance before hiding")
+
+		// Result growth must preserve the panel's top-center anchor.
+		for height: CGFloat in [420, 480, 700, 1000] {
+			commandBar.frame.size = NSSize(width: 1000, height: height)
+			for count in [0, 1, 6] {
+				commandBar.updateSuggestions((0..<count).map { CommandBarSuggestion(title: "Result \($0)", detail: "example.com", isSearch: false) })
+				commandBar.layout()
+				let panel = commandBar.panelFrame
+				precondition(abs((height - panel.maxY) / height - 1.0 / 3.0) < 0.0001, "the top inset must remain proportional regardless of result count")
+				precondition(panel.midX == 500 && panel.minY >= 0, "the panel must remain centered and fit short windows")
+			}
+		}
+
+		// Dismiss
+		let icon = NSImage(size: NSSize(width: 16, height: 16))
+		commandBar.updateSuggestions([
+			CommandBarSuggestion(title: "Website", detail: "example.com", isSearch: false,
+			                     faviconKey: "https://example.com/"),
+			CommandBarSuggestion(title: "Search", detail: "", isSearch: true)
+		])
+		commandBar.setFavicon(icon, for: "https://example.com/")
+		precondition(commandBar.model.favicon(for: "https://example.com/") === icon,
+		             "an asynchronous icon must populate only the matching current row")
+		commandBar.setFavicon(icon, for: "https://stale.example/")
+		precondition(commandBar.model.favicon(for: "https://stale.example/") == nil,
+		             "icons from a previous snapshot must not enter the current list")
+		commandBar.setFavicon(nil, for: "https://example.com/")
+		precondition(commandBar.model.favicon(for: "https://example.com/") == nil,
+		             "clearing an icon must not rebuild or invalidate the row list")
+
 		// Dismiss
 		commandBar.dismiss()
 		precondition(commandBar.isHidden)
@@ -286,7 +335,7 @@ struct LayoutTests {
 			let session = BrowserSessionCoordinator(api: pointer, showWindow: false)
 			defer { session.stop() }
 			MockSessionSDK.emit(RI_PROFILE_READY)
-			for _ in 0..<2 { session.commandBarSubmit("https://example.com", newTab: true) }
+			for _ in 0..<2 { MockSessionSDK.openTab() }
 			let window = NSApp.windows.first { $0.delegate === session }!
 			let model = (window.contentView as! ArcLayoutContainerView).sidebar.model
 			let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2,
@@ -315,6 +364,86 @@ struct LayoutTests {
 		}
 	}
 
+	static func testFaviconStore() {
+		MockFaviconSDK.reset()
+		var api = MockFaviconSDK.makeAPI()
+		withUnsafePointer(to: &api) { pointer in
+			let store = FaviconStore(api: pointer, profile: 1)
+			store.open()
+			let png = MockFaviconSDK.png
+			let first = store.ingest(png, pageURL: "https://a.example/page#section",
+			                         iconURL: "https://a.example/icon.png")
+			let second = store.ingest(png, pageURL: "https://b.example/",
+			                          iconURL: "https://a.example/icon.png")
+			precondition(first != nil && first === second,
+			             "pages sharing an icon URL must share one decoded image")
+			precondition(store.image(forPageURL: "https://a.example/page") === first,
+			             "a fragment must not split the page association")
+			precondition(store.image(forPageURL: "https://b.example/") === first,
+			             "the second page must reuse the shared image")
+			precondition(FaviconStore.canonicalURL("https://example.com") == "https://example.com/",
+			             "an empty path must normalize to the repository URL form")
+			precondition(FaviconStore.canonicalURL("https://example.com:443/a") == "https://example.com/a",
+			             "a default HTTPS port must not split page identity")
+			let updated = store.ingest(MockFaviconSDK.alternatePNG,
+			                           pageURL: "https://a.example/page",
+			                           iconURL: "https://a.example/icon.png")
+			precondition(updated != nil && updated !== first && updated?.size.width == 3,
+			             "an icon update at the same URL must replace the decoded image")
+			precondition(store.image(forPageURL: "https://b.example/") === updated,
+			             "pages sharing an icon URL must observe the replacement image")
+			store.clear(pageURL: "https://a.example/page")
+			precondition(store.image(forPageURL: "https://a.example/page") == nil,
+			             "clearing a page must remove only its association")
+			precondition(store.image(forPageURL: "https://b.example/") === updated,
+			             "clearing a page must not evict a shared icon")
+			store.close()
+			precondition(store.image(forPageURL: "https://b.example/") == nil,
+			             "closing the profile must release cached images")
+		}
+	}
+
+	static func testFaviconQuery() {
+		MockFaviconSDK.reset()
+		var api = MockFaviconSDK.makeAPI()
+		withUnsafePointer(to: &api) { pointer in
+			let store = FaviconStore(api: pointer, profile: 1)
+			store.open()
+			var images: [NSImage?] = []
+			store.requestImage(forPageURL: "https://history.example/page") { images.append($0) }
+			store.requestImage(forPageURL: "https://history.example/page") { images.append($0) }
+			precondition(MockFaviconSDK.queries.count == 1,
+			             "concurrent lookups for one page must share one SDK request")
+			precondition(images.isEmpty, "a cache miss must not complete before the SDK response")
+			let request = MockFaviconSDK.queries[0].0
+			MockFaviconSDK.complete(request: request, pageURL: "https://history.example/page",
+			                        png: MockFaviconSDK.png, iconURL: "https://history.example/icon.png")
+			precondition(images.count == 2 && images[0] != nil && images[0] === images[1],
+			             "all callers waiting on one page must receive the shared image")
+			precondition(store.image(forPageURL: "https://history.example/page") === images[0],
+			             "a query hit must populate the page association")
+			var miss: NSImage?
+			var missCompleted = false
+			store.requestImage(forPageURL: "https://missing.example/") {
+				miss = $0
+				missCompleted = true
+			}
+			precondition(MockFaviconSDK.queries.count == 2 && !missCompleted,
+			             "a new page must issue a lookup without an immediate result")
+			MockFaviconSDK.complete(request: MockFaviconSDK.queries[1].0,
+			                        pageURL: "https://missing.example/", png: nil, iconURL: nil)
+			precondition(missCompleted && miss == nil, "an empty SDK result must be reported as a miss")
+			var repeatCompleted = false
+			store.requestImage(forPageURL: "https://missing.example/") {
+				precondition($0 == nil, "the negative cache must keep returning a miss")
+				repeatCompleted = true
+			}
+			precondition(repeatCompleted && MockFaviconSDK.queries.count == 2,
+			             "a recent miss must not query Chromium again")
+			store.close()
+		}
+	}
+
 	static func testNavigationState() {
 		MockSessionSDK.reset()
 		var api = MockSessionSDK.makeAPI()
@@ -325,7 +454,7 @@ struct LayoutTests {
 			let window = NSApp.windows.first { $0.delegate === session }!
 			let model = (window.contentView as! ArcLayoutContainerView).sidebar.model
 			precondition(model.snapshot.activeHandle == nil && !model.snapshot.canGoBack && !model.snapshot.canGoForward)
-			for _ in 0..<2 { session.commandBarSubmit("https://example.com", newTab: true) }
+			for _ in 0..<2 { MockSessionSDK.openTab() }
 			MockSessionSDK.emit(RI_NAV_STATE_CHANGED, tab: 2, code: Int32(RI_NAV_CAN_GO_BACK | RI_NAV_IS_LOADING))
 			precondition(!model.snapshot.canGoBack && !model.snapshot.isLoading,
 			             "background navigation must not change the active tab's controls")
@@ -567,7 +696,7 @@ struct LayoutTests {
 			}
 			return views
 		}
-		let input = descendants(container.commandBar).compactMap { $0 as? NSTextField }.first!
+		let commandHost = descendants(container.commandBar).compactMap { $0 as? NSHostingView<CommandBarContent> }.first!
 		let host = container.sidebar.subviews.compactMap { $0 as? NSHostingView<SidebarView> }.first!
 		let appearances: [NSAppearance.Name] = [.aqua, .darkAqua, .aqua]
 		for name in appearances {
@@ -575,7 +704,7 @@ struct LayoutTests {
 			RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
 			let colors = BrowserAppearance.colors(for: window.effectiveAppearance)
 			precondition(colors.isDark == (name == .darkAqua), "the palette must follow the effective appearance")
-			precondition(input.textColor == colors.commandText, "open command bars must update their foreground colors")
+			precondition(commandHost.rootView.model === container.commandBar.model && container.commandBar.model.colors.commandText == colors.commandText, "the persistent command host must follow the window appearance")
 			precondition(BrowserAppearance.colors(for: host.effectiveAppearance).isDark == colors.isDark,
 			             "the SwiftUI host must inherit the window appearance")
 			precondition(container.stage.layer?.backgroundColor == colors.stage.cgColor,
@@ -583,7 +712,7 @@ struct LayoutTests {
 			precondition(host.rootView.model === container.sidebar.model && container.sidebar.model.snapshot.activeHandle == 2,
 			             "theme changes must preserve the hosting view, shared model, and selected tab")
 			precondition(container.sidebar.model.items.first?.favicon === favicon, "changing themes must preserve favicon images")
-			precondition(input.stringValue == "https://example.com" && container.stage.frame == originalStageFrame,
+			precondition(container.commandBar.queryText == "https://example.com" && container.stage.frame == originalStageFrame,
 			             "theme changes must preserve the command text and viewport geometry")
 		}
 		container.commandBar.dismiss()
@@ -636,6 +765,18 @@ private enum MockSessionSDK {
 		}
 	}
 
+	static func openTab() {
+		let handle = nextHandle
+		nextHandle += 1
+		live.insert(handle)
+		var event = ri_event()
+		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+		event.type = RI_POPUP_CREATED
+		event.profile = 1
+		event.related_tab = handle
+		withUnsafePointer(to: &event) { callback?(context, $0) }
+	}
+
 	static func makeAPI() -> ri_api_v2 {
 		var api = ri_api_v2()
 		api.set_event_callback = { callback, context in
@@ -645,6 +786,9 @@ private enum MockSessionSDK {
 		}
 		api.profile_open = { _, profile in profile?.pointee = 1; return RI_OK }
 		api.profile_close = { _ in RI_OK }
+		api.omnibar_open = { _, _, _, session in session?.pointee = 99; return RI_OK }
+		api.omnibar_close = { _ in RI_OK }
+		api.omnibar_cancel = { _ in RI_OK }
 		api.tab_create = { _, _, tab in
 			let handle = MockSessionSDK.nextHandle
 			MockSessionSDK.nextHandle += 1
@@ -686,6 +830,84 @@ private enum MockSessionSDK {
 			precondition(MockSessionSDK.live.contains(handle), "stop must target a live handle")
 			MockSessionSDK.stopped = handle
 			return RI_OK
+		}
+		return api
+	}
+}
+
+private enum MockFaviconSDK {
+	static var callback: ri_favicon_callback?
+	static var context: UnsafeMutableRawPointer?
+	static var queries: [(UInt64, String)] = []
+	static var closed = false
+	static let session: ri_handle = 7
+
+	static let png = makePNG(side: 2)
+	static let alternatePNG = makePNG(side: 3)
+
+	private static func makePNG(side: Int) -> Data {
+		let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side,
+		                              bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+		                              isPlanar: false, colorSpaceName: .deviceRGB,
+		                              bytesPerRow: 0, bitsPerPixel: 0)!
+		for x in 0..<side {
+			for y in 0..<side {
+				bitmap.setColor(NSColor.systemGreen.usingColorSpace(.deviceRGB)!, atX: x, y: y)
+			}
+		}
+		return bitmap.representation(using: .png, properties: [:])!
+	}
+
+	static func reset() {
+		callback = nil
+		context = nil
+		queries.removeAll()
+		closed = false
+	}
+
+	static func complete(request: UInt64, pageURL: String, png: Data?, iconURL: String?) {
+		let data = png ?? Data()
+		let icon = iconURL ?? ""
+		data.withUnsafeBytes { bytes in
+			pageURL.withCString { page in
+				icon.withCString { iconName in
+					var result = ri_favicon_result()
+					result.struct_size = UInt32(MemoryLayout<ri_favicon_result>.size)
+					result.session = session
+					result.request_id = request
+					result.page_url = page
+					result.icon_url = iconName
+					result.png = data.isEmpty ? nil : bytes.bindMemory(to: UInt8.self).baseAddress
+					result.png_size = data.count
+					result.found = data.isEmpty ? 0 : 1
+					withUnsafePointer(to: &result) { callback?(context, $0) }
+				}
+			}
+		}
+	}
+
+	static func makeAPI() -> ri_api_v2 {
+		var api = ri_api_v2()
+		api.favicon_open = { _, callback, context, session in
+			MockFaviconSDK.callback = callback
+			MockFaviconSDK.context = context
+			session?.pointee = MockFaviconSDK.session
+			return RI_OK
+		}
+		api.favicon_close = { handle in
+			guard handle == MockFaviconSDK.session else { return RI_INVALID_HANDLE }
+			MockFaviconSDK.closed = true
+			MockFaviconSDK.callback = nil
+			MockFaviconSDK.context = nil
+			return RI_OK
+		}
+		api.favicon_query = { handle, request, pageURL in
+			guard handle == MockFaviconSDK.session, let pageURL else { return RI_INVALID_HANDLE }
+			MockFaviconSDK.queries.append((request, String(cString: pageURL)))
+			return RI_OK
+		}
+		api.favicon_cancel = { handle in
+			handle == MockFaviconSDK.session ? RI_OK : RI_INVALID_HANDLE
 		}
 		return api
 	}
