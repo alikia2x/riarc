@@ -68,6 +68,10 @@ version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$engi
 # The shipped executable is the RiArc client, not Chromium's launcher. It owns
 # main() and links Chromium Framework from Contents/Frameworks.
 client_executable="${RIARC_CLIENT_EXECUTABLE:-$repo/build/RiArc}"
+if [[ ! -x "$client_executable" ]]; then
+	echo "Client executable not found at $client_executable; building with scripts/build-client.sh..."
+	"$repo/scripts/build-client.sh"
+fi
 [[ -x "$client_executable" ]] || {
 	echo "Missing client executable: $client_executable" >&2
 	echo "Run 'make client' first, or pass RIARC_CLIENT_EXECUTABLE." >&2

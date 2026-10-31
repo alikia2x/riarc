@@ -16,6 +16,14 @@ fi
 
 chromium_bin="${RIARC_CHROMIUM:-}"
 
+# Refresh the packaged application bundle if the client executable is newer.
+if [[ -x "$repo/build/RiArc" ]]; then
+	app_bin="$repo/build/Riarc.app/Contents/MacOS/Riarc"
+	if [[ ! -x "$app_bin" || "$repo/build/RiArc" -nt "$app_bin" ]]; then
+		"$repo/scripts/package-app.sh" >/dev/null 2>&1 || true
+	fi
+fi
+
 # Check the packaged Riarc bundle first, then the raw engine workspace.
 if [[ -z "$chromium_bin" || ! -x "$chromium_bin" ]]; then
 	candidates=(
@@ -56,19 +64,29 @@ fi
 profile_dir="${RIARC_PROFILE_DIR:-/tmp/riarc-profile}"
 mkdir -p "$profile_dir"
 
-# Optional Swift client; the ObjC sample exports the same v2 entry point.
-client="${RIARC_CLIENT:-$repo/build/libRiarc.dylib}"
-[[ -f "$client" ]] || client="$repo/build/libRiarcSample.dylib"
-[[ -f "$client" ]] || { echo "Error: no client dylib in $repo/build." >&2; echo "Run 'make client' first." >&2; exit 1; }
+if [[ "$chromium_bin" == *"/Riarc.app/"* || "$(basename "$chromium_bin")" == "Riarc" ]]; then
+	echo "==> Launching RiArc (native embedding)..."
+	echo "    Executable : $chromium_bin"
+	echo "    Profile    : $profile_dir"
+	exec "$chromium_bin" \
+		--user-data-dir="$profile_dir" \
+		--no-first-run \
+		--no-default-browser-check \
+		"$@"
+else
+	# Optional Swift client; the ObjC sample exports the same v2 entry point.
+	client="${RIARC_CLIENT:-$repo/build/libRiarc.dylib}"
+	[[ -f "$client" ]] || client="$repo/build/libRiarcSample.dylib"
+	[[ -f "$client" ]] || { echo "Error: no client dylib in $repo/build." >&2; echo "Run 'make client' first." >&2; exit 1; }
 
-echo "==> Launching riarc..."
-echo "    Host   : $chromium_bin"
-echo "    Client : $client"
-echo "    Profile: $profile_dir"
-
-exec "$chromium_bin" \
-	--riarc-client="$client" \
-	--user-data-dir="$profile_dir" \
-	--no-first-run \
-	--no-default-browser-check \
-	"$@"
+	echo "==> Launching Chromium host (injected client fallback)..."
+	echo "    Host       : $chromium_bin"
+	echo "    Client     : $client"
+	echo "    Profile    : $profile_dir"
+	exec "$chromium_bin" \
+		--riarc-client="$client" \
+		--user-data-dir="$profile_dir" \
+		--no-first-run \
+		--no-default-browser-check \
+		"$@"
+fi
