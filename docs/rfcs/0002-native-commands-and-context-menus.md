@@ -1,123 +1,153 @@
-# RFC 0002: Native Commands and Context Menus
+# RFC 0002: Native Command System and Keyboard Routing
 
 - Status: Draft
-- Date: 2026-11-01
+- Date: 2026-11-03
 
 ## Summary
 
-AppKit owns application menus, shortcut policy, and context menu presentation. A shared native command layer supplies execution and availability for menus, keyboard shortcuts, toolbar controls, and sidebar actions. The Chromium adapter owns page context, renderer input handling, editing operations, and request-scoped page actions. The design preserves the window ownership and C ABI boundaries in [System Architecture](../architecture/overview.md) and [SDK ABI Specification](../specs/sdk-abi.md).
+This RFC specifies a unified native command registry, AppKit application menu installation, and a deterministic keyboard and editing dispatch pipeline across the native client and the embedded Chromium engine. AppKit owns the application menu bar, shortcut registration, and responder-chain validation. The Chromium adapter bridges unhandled renderer key equivalents back to the application menu and executes standard editing actions on focused web content. The boundary preserves the window ownership and C ABI rules in [System Architecture](../architecture/overview.md) and [SDK ABI Specification](../specs/sdk-abi.md).
 
 ## Context and Motivation
 
-[BrowserCommand.swift](../../client/macos/Window/BrowserCommand.swift) recognizes Command-S, Command-T, Command-L, Command-W, and Command-R. [ArcWindow.swift](../../client/macos/Window/ArcWindow.swift) consumes those combinations before forwarding other key equivalents to AppKit. [BrowserSessionCoordinator.swift](../../client/macos/Session/BrowserSessionCoordinator.swift) executes commands, while sidebar controls use a separate string dispatch path. The native client does not install its own application menu. [CommandBarView.swift](../../client/macos/CommandBar/CommandBarView.swift) has a narrowly scoped arrow-key monitor that preserves marked-text handling.
+In [BrowserCommand.swift](../../client/macos/Window/BrowserCommand.swift), the client defines a flat enum matching five hardcoded Command key equivalents (`Cmd+S`, `Cmd+T`, `Cmd+L`, `Cmd+W`, `Cmd+R`). [ArcWindow.swift](../../client/macos/Window/ArcWindow.swift) intercepts those five combinations in `performKeyEquivalent(with:)` before forwarding other events to AppKit. [BrowserSessionCoordinator.swift](../../client/macos/Session/BrowserSessionCoordinator.swift) executes `BrowserCommand` cases while sidebar toolbar buttons route through a separate string-based `sidebarAction(_:)` method. [CommandBarView.swift](../../client/macos/CommandBar/CommandBarView.swift) installs a local `.keyDown` event monitor to route vertical arrow keys while preserving input-method marked text.
 
-[riarc.h](../../sdk/include/riarc.h) declares `RI_CONTEXT_MENU_REQUESTED`, `ri_context_menu_data`, `RI_CAP_CONTEXT_MENU`, and `tab_execute_edit_command`. In [ri_sdk.mm](../../sdk/chromium/ri_sdk.mm), the edit function-table slot is null, the capability bit is unset, and the context menu and keyboard delegates use their upstream defaults. Unhandled context menu requests continue through Chromium's view delegate.
+This arrangement has four structural limitations:
 
-Upstream Chromium on macOS already presents AppKit context menus. Chrome product services own their composition and actions. Client ownership requires command execution, target identities, and window routing to pass through the SDK boundary.
+1. No application menu bar: The native client does not install an AppKit `NSApplication.mainMenu`. Users cannot discover shortcuts in the macOS menu bar, invoke browser commands from menus, or route standard editing selectors (`copy:`, `paste:`, `cut:`, `undo:`, `redo:`, `selectAll:`) through the Cocoa responder chain when switching focus between the command bar's `NSTextView` field editor and an attached Chromium web view.
+2. Fragmented dispatch and validation: Keyboard shortcuts, sidebar buttons, and menu items lack a single command descriptor with shared availability predicates (such as checking `canGoBack`, `canGoForward`, or active tab existence).
+3. Asynchronous renderer key routing: When web content owns focus, the external upstream `RenderWidgetHostViewCocoa::performKeyEquivalent:` forwards non-reserved key equivalents into the Chromium renderer process and returns `YES` synchronously before the renderer evaluates the event. If the page does not consume the shortcut, the key event is dropped unless the embedder implements `WebContentsDelegate::HandleKeyboardEvent` to redispatch the unhandled event to `NSApplication.mainMenu`.
+4. Unwired tab editing ABI: [riarc.h](../../sdk/include/riarc.h) declares `tab_execute_edit_command` in `ri_api_v2`, but [ri_sdk.mm](../../sdk/chromium/ri_sdk.mm) leaves the function pointer slot null. Programmatic editing commands dispatched outside the Cocoa responder chain have no execution path into `content::WebContents`.
+
+Page-originated context menu requests (`RI_CONTEXT_MENU_REQUESTED`), coordinate conversion, and request-scoped page actions are specified separately in [RFC 0003: Page Context Menus and Request Lifecycle](0003-page-context-menus.md).
 
 ## Detailed Design
 
-### Native Command Layer
+### Chromium Adapter Integration
 
-Each browser command has a stable native identity, title, default shortcut, execution scope, availability predicate, and handler. Menus, reserved shortcut matching, toolbar buttons, and sidebar actions consult the same command definitions. A future command-bar command provider can use the same definitions without changing the Chromium omnibar service.
+The adapter in [ri_sdk.mm](../../sdk/chromium/ri_sdk.mm) integrates with Chromium's keyboard and editing hooks on `Tab` (`content::WebContentsDelegate`):
 
-Command context distinguishes the application, key browser window, active sidebar item, live tab, focused editor, and a captured context menu target. Application commands such as Quit remain available without an active tab. Back and Forward use retained navigation state; commands for optional SDK services require both the capability and a non-null function pointer. Dispatch returns whether the command executed.
+1. Pre-renderer keyboard hook (`PreHandleKeyboardEvent`):
+   - `Tab::PreHandleKeyboardEvent(content::WebContents *source, const input::NativeWebKeyboardEvent &event)` returns `content::KeyboardEventProcessingResult::NOT_HANDLED`.
+   - Reserved browser shortcuts are intercepted earlier at the `ArcWindow` boundary before reaching `RenderWidgetHostViewCocoa`, keeping shortcut policy in the native client rather than duplicating key tables in C++.
 
-The client installs its application menu after engine readiness. Browser actions target a native command responder associated with the relevant window. Standard editing items use AppKit selectors such as `copy:`, `paste:`, and `undo:` with a nil target so the responder chain selects the focused editor. A native command-bar field editor receives its own editing commands; an attached Chromium content view receives page editing commands. AppKit menu validation supplies browser-command availability. Chromium's Cocoa view enables several editing actions broadly. Accurate availability for page editing requires fresh editor state from the adapter.
+2. Unhandled renderer keyboard fallback (`HandleKeyboardEvent`):
+   - When the renderer declines a key event, Chromium invokes `Tab::HandleKeyboardEvent(content::WebContents *source, const input::NativeWebKeyboardEvent &event)` on the UI thread.
+   - The adapter ignores events where `event.skip_if_unhandled` is true, where `event.os_event` is null, or where the native `NSEvent` type is not `NSEventTypeKeyDown`.
+   - The adapter verifies that `source->GetNativeView().GetNativeNSView().window` is the current `NSApp.keyWindow`.
+   - To avoid recursive reinjection into `ArcWindow.performKeyEquivalent(with:)` and `RenderWidgetHostViewCocoa`, the adapter dispatches directly to `[NSApp.mainMenu performKeyEquivalent:os_event.Get()]` and returns whether the application menu handled the event.
 
-The existing application-event adapter continues to handle OS launch intents and to intercept Chrome product commands that could create Chrome windows. Client menu items target client actions. Menu installation preserves AppKit application behavior and the Chromium application/runloop integration.
+3. Tab editing execution (`tab_execute_edit_command`):
+   - `Tab` maps a fixed allowlist of case-sensitive ASCII command strings to the external upstream `content::WebContents` editing methods on the active frame:
+     - `"Undo"` -> `contents_->Undo()`
+     - `"Redo"` -> `contents_->Redo()`
+     - `"Cut"` -> `contents_->Cut()`
+     - `"Copy"` -> `contents_->Copy()`
+     - `"Paste"` -> `contents_->Paste()`
+     - `"PasteAndMatchStyle"` -> `contents_->PasteAndMatchStyle()`
+     - `"Delete"` -> `contents_->Delete()`
+     - `"SelectAll"` -> `contents_->SelectAll()`
+     - `"Unselect"` -> `contents_->CollapseSelection()`
+   - Any unrecognized command string returns `RI_INVALID_ARGUMENT`. Calling on a tab whose primary main frame is not live returns `RI_NOT_READY`.
 
-### Keyboard Routing
+4. Application command isolation:
+   - [ri_application_events.mm](../../sdk/chromium/ri_application_events.mm) continues to intercept `AppController` Chrome command IDs via `HandleApplicationCommand` so stock Chrome menu wiring can never open a Chrome browser window. Once the client installs its own `NSApplication.mainMenu`, menu items target native client responders directly rather than `AppController`.
 
-Shortcut priority is explicit:
+### C ABI Boundary
 
-1. System shortcuts and input-method composition retain platform handling.
-2. A small set of reserved browser shortcuts, initially the existing five combinations, runs through the native command layer before page dispatch.
-3. Other input follows the focused native editor or Chromium content view. Editing shortcuts retain the renderer and AppKit text-system path.
-4. Renderer-unhandled key equivalents receive one application-menu fallback through the adapter's keyboard delegate.
+No struct layout changes are required in [riarc.h](../../sdk/include/riarc.h) for command routing and editing. The existing `tab_execute_edit_command` slot in `ri_api_v2` is populated and its contract is formalized:
 
-The external upstream `RenderWidgetHostViewCocoa::performKeyEquivalent:` forwards eligible events into Chromium and returns success before the renderer's asynchronous response. Menu shortcuts with web content focused therefore need a fallback after the renderer declines the event. The adapter implements the unhandled-keyboard delegate with `skip_if_unhandled` checks, key-window and source-tab validation, and direct application-menu dispatch. It returns the actual handled result. Direct menu dispatch completes the event path once and avoids content-view reinjection. SDK event callbacks retain their asynchronous delivery.
+```c
+/* Dispatches a standard editing command to the focused frame in tab.
+ * Supported commands: "Undo", "Redo", "Cut", "Copy", "Paste",
+ * "PasteAndMatchStyle", "Delete", "SelectAll", "Unselect".
+ */
+ri_status (*tab_execute_edit_command)(ri_handle tab, const char *command);
+```
 
-The native window owns reserved shortcut matching. The adapter forwards other combinations through Chromium's keyboard handling. Shortcut normalization explicitly accounts for modifier flags and keyboard layout. Existing modifier equality, case conversion, and repeat behavior require tests before becoming the command layer's matching policy.
+Return code semantics for `tab_execute_edit_command`:
+- `RI_OK`: The command was valid and dispatched to the live `WebContents`.
+- `RI_WRONG_THREAD`: Invoked outside the main AppKit / Chromium UI thread.
+- `RI_INVALID_HANDLE`: `tab` does not name an open tab handle.
+- `RI_INVALID_ARGUMENT`: `command` is null or not in the supported allowlist.
+- `RI_NOT_READY`: The tab's renderer frame is not live.
 
-The command bar keeps its local, focus-scoped arrow handling. The focused editor handles Escape, Return, arrows, and text editing. Page-defined shortcuts, contenteditable editors, composition, and keyboard lock/fullscreen behavior are acceptance cases for the routing policy.
+### Native Client Integration
 
-### Sidebar Context Menus
+#### 1. Command Descriptors and Scope
 
-Sidebar rows use SwiftUI context menus and route selected actions through the native command layer. The captured sidebar item identity is the target, independently of the active page. Right-clicking an inactive row preserves the active page and the row's web contents lifecycle.
+[BrowserCommand.swift](../../client/macos/Window/BrowserCommand.swift) is expanded from a key-matching enum into a structured command model used by the menu bar, keyboard shortcuts, and sidebar controls:
 
-The initial menu exposes operations supported by the session model, such as Close Tab and Reload for a live tab. Pinning, moving between spaces, and restoring an anchor URL depend on the persistent product model and become available with those operations. Once sidebar items have persistent identities, their menus retain those identities as model keys. Actions validate target existence again when selected.
+| Command Case | Menu Title | Default Key Equivalent | Scope | Availability Rule |
+|---|---|---|---|---|
+| `.newTab` | New Tab | `Cmd+T` | Window | Profile is ready |
+| `.editLocation` | Open Location... | `Cmd+L` | Window | Active tab exists and profile is ready |
+| `.closeTab` | Close Tab | `Cmd+W` | Tab / Window | Active tab exists (or command bar is open) |
+| `.reload` | Reload Page | `Cmd+R` | Tab | Active tab exists |
+| `.reloadIgnoringCache` | Force Reload Page | `Cmd+Shift+R` | Tab | Active tab exists |
+| `.stop` | Stop Loading | `Cmd+.` | Tab | Active tab exists and `isLoading == true` |
+| `.back` | Back | `Cmd+[` | Tab | Active tab exists and `canGoBack == true` |
+| `.forward` | Forward | `Cmd+]` | Tab | Active tab exists and `canGoForward == true` |
+| `.toggleSidebar` | Toggle Sidebar | `Cmd+S` | Window | Window is visible |
+| `.selectNextTab` | Select Next Tab | `Ctrl+Tab` / `Cmd+Option+Right` | Window | Tab count > 1 |
+| `.selectPreviousTab` | Select Previous Tab | `Ctrl+Shift+Tab` / `Cmd+Option+Left` | Window | Tab count > 1 |
+| `.quit` | Quit RiArc | `Cmd+Q` | Application | Always enabled |
 
-### Page Context Menu Requests
+Sidebar toolbar buttons and sidebar row context menus (such as closing or reloading a specific tab by `ri_handle`) invoke the coordinator through typed `BrowserCommand` values parameterized with an optional target `ri_handle` (defaulting to the active tab), replacing the string-typed `sidebarAction(_:)` switch in [BrowserSessionCoordinator.swift](../../client/macos/Session/BrowserSessionCoordinator.swift).
 
-The adapter intercepts the external upstream `WebContentsDelegate::HandleContextMenu`, copies the validated context parameters, captures the originating frame and document identity, and creates a monotonically identified request. It returns handled and transfers presentation to the client. The event is delivered asynchronously through the existing SDK event mechanism, with owned staging storage and callback-borrowed strings.
+#### 2. Deterministic Keyboard Routing Pipeline
 
-The request retains the tab, profile, callback epoch, originating frame, document generation, context URLs, selection, editing flags, and supported actions. Frame identities and Chromium objects remain adapter-private. The native client copies the presentation data during the callback and shows an AppKit `NSMenu` only if the owning window and content attachment remain valid.
+Every key equivalent and key-down event follows a four-stage priority pipeline:
 
-Coordinates require an explicit contract. Upstream context parameters describe coordinates relative to a render view, while the existing SDK specification describes screen coordinates. The adapter converts the anchor to the documented coordinate system, including subframe transformation, AppKit axis direction, and logical points. The client converts that anchor to its presentation view. Using the mouse's later position would misplace delayed or keyboard-triggered menus. Tests cover Retina displays, negative display origins, sidebar layout changes, and out-of-process frames.
+1. Input Method (IME) Composition Gate:
+   - If the window's first responder is an `NSTextInputClient` (either the command bar's field editor `NSTextView` or Chromium's `RenderWidgetHostViewCocoa`) and `hasMarkedText()` is `true`, key events (including Escape, Return, and arrows) pass directly to the input method without browser interception.
 
-The initial page menu includes Back, Forward, Reload, selection Copy, editable Cut/Paste/Undo/Redo/Select All, Copy Link Address, and Open Link in New Tab where supported. Browser commands retain native identities; context-specific engine actions use stable SDK action identities. Media commands, downloads, spelling suggestions, dictionary lookup, Services, and Inspect Element are incremental capabilities. Media actions use explicit media type and availability flags from the adapter.
+2. Modal Overlay Gate (`CommandBarView`):
+   - While `CommandBarView` is visible (`!isHidden`) and owns focus:
+     - Unmodified `Up` (`keyCode == 126`), `Down` (`keyCode == 125`), `Return`, and `Escape` are consumed locally by `CommandBarView` to navigate suggestions, submit, or dismiss.
+     - `Cmd+W` dismisses the command bar or closes the active tab according to window policy.
+     - Standard editing shortcuts (`Cmd+A`, `Cmd+C`, `Cmd+V`, `Cmd+X`, `Cmd+Z`, `Cmd+Shift+Z`) route through the responder chain to the field editor `NSTextView`.
 
-### C ABI Evolution
+3. Reserved Browser Shortcut Gate (`ArcWindow.performKeyEquivalent`):
+   - Reserved window/navigation shortcuts (`Cmd+S`, `Cmd+T`, `Cmd+L`, `Cmd+W`, `Cmd+R`, `Cmd+Shift+R`, `Cmd+[`, `Cmd+]`, `Ctrl+Tab`, `Ctrl+Shift+Tab`) are matched in `ArcWindow.performKeyEquivalent(with:)` using normalized device-independent modifier flags (`.command`, `.shift`, `.option`, `.control`) and `charactersIgnoringModifiers`.
+   - Matching commands execute immediately via `WindowCommandDelegate` and return `true`, preventing web pages from hijacking core tab or window controls.
 
-The existing tab-scoped editing operation can dispatch a fixed allowlist of standard commands through Chromium's editing APIs. Keyboard and application-menu edits act on the focused editor. Page context actions validate their captured frame and document; a changed target cancels the action.
+4. Focused View & Renderer Fallback Gate:
+   - Non-reserved key equivalents pass to `super.performKeyEquivalent(with: event)`.
+   - When `RenderWidgetHostViewCocoa` is first responder, it forwards the key equivalent to the Blink renderer.
+   - Standard editing selectors in the Edit menu (`undo:`, `redo:`, `cut:`, `copy:`, `paste:`, `pasteAsPlainText:`, `delete:`, `selectAll:`) use a `nil` target in `NSMenuItem` so AppKit dispatches them down the responder chain to either `NSTextView` (when the command bar is focused) or `RenderWidgetHostViewCocoa` (when web content is focused).
+   - If the renderer does not consume a non-reserved key equivalent, `Tab::HandleKeyboardEvent` forwards the event once to `[NSApp.mainMenu performKeyEquivalent:]`.
 
-The context menu boundary needs request-scoped execution and completion in addition to the existing event:
+#### 3. Application Menu Installation and Validation
 
-- Presentation data identifies the request, tab, generation, anchor, context kind, display fields, and supported actions.
-- Execution selects an allowed action from that request and, for navigation, a client-approved destination disposition.
-- Completion dismisses a request after action selection, Escape, click-away, inability to present, or client teardown.
-- Invalidation closes a presented native menu when navigation, frame destruction, tab detachment/closure, profile teardown, or callback replacement invalidates its target.
+The client installs `NSApplication.shared.mainMenu` during coordinator startup once the engine is ready:
+- Application Menu: About RiArc, Hide RiArc (`Cmd+H`), Hide Others (`Cmd+Option+H`), Show All, Quit RiArc (`Cmd+Q`).
+- File Menu: New Tab (`Cmd+T`), Open Location... (`Cmd+L`), Close Tab (`Cmd+W`).
+- Edit Menu: Undo (`Cmd+Z`), Redo (`Cmd+Shift+Z`), Cut (`Cmd+X`), Copy (`Cmd+C`), Paste (`Cmd+V`), Paste and Match Style (`Cmd+Option+Shift+V`), Delete, Select All (`Cmd+A`).
+- View Menu: Toggle Sidebar (`Cmd+S`), Stop (`Cmd+.`), Reload Page (`Cmd+R`), Force Reload Page (`Cmd+Shift+R`).
+- History Menu: Back (`Cmd+[`), Forward (`Cmd+]`).
+- Window Menu: Minimize (`Cmd+M`), Zoom, Select Next Tab (`Ctrl+Tab`), Select Previous Tab (`Ctrl+Shift+Tab`).
 
-New payloads carry `struct_size`. The published `ri_context_menu_data` has a fixed layout. Extending it requires a separately sized payload/event extension or a new API version. Existing function-table slots retain their offsets; clients validate the advertised table size before reading appended optional operations. The payload layout and function signatures remain design decisions for the implementation stage.
-
-Context actions keep source-frame, referrer, initiator, and profile semantics inside the adapter. `tab_create` accepts a profile and URL; context navigation also needs the retained source navigation parameters. The adapter creates or navigates SDK-owned contents with those parameters, and the client controls foreground/background placement. One ownership handoff delivers each created tab to the client exactly once. The existing `OpenURLFromTab` implementation accepts current-tab dispositions; new-tab context navigation requires an additional adapter path.
-
-Copy Link Address uses upstream's unfiltered link value. Navigation uses the validated link URL and retained source parameters. Selection Copy delegates to Chromium's editing implementation to retain selection and clipboard behavior.
-
-### Request Lifetimes and Menu Tracking
-
-A request transitions from pending presentation to tracking, then to executed, cancelled, or invalidated. Execution is accepted at most once. Unknown requests and closed handles return defined status codes; stale generation tokens produce cancellation. Each request owns separate state.
-
-The adapter maintains the external upstream `SetShowingContextMenu` and `NotifyContextMenuClosed` lifecycle, including the interval before asynchronous presentation. Every terminal path retires state and completes renderer notification while the relevant contents remain live. The adapter also releases requests on event suppression, callback replacement, and tab closure.
-
-AppKit menu tracking permits nested runloop work. An action retains stable identifiers and copied display values. After tracking returns, native code revalidates the request and target. Navigation, renderer termination, frame replacement, or client shutdown cancels tracking and invalidates the action. Menu construction and command validation read in-memory state; disk and network work runs asynchronously.
-
-## Delivery and Validation
-
-1. Introduce the native command definitions, browser command responder, application menus, and shared availability checks. Migrate the five existing shortcuts and sidebar button dispatch. Verify both menu clicks and shortcuts with native text and web content focused; include the minimal unhandled-keyboard bridge needed for that acceptance.
-2. Add sidebar row menus with captured target identities and supported session operations. Verify inactive-row actions without activating the wrong tab.
-3. Finalize request-scoped ABI compatibility, implement basic page menu requests and edit commands, and add SDK-owned link navigation. Advertise `RI_CAP_CONTEXT_MENU` only with a coherent request lifecycle and executable initial actions.
-4. Extend Find, Zoom, Inspect, media, downloads, and spelling as their SDK operations become available. Add configurable shortcuts only after command identities and conflict policy are established.
-
-Contract tests cover borrowed payload copying, unsupported capabilities, wrong-thread calls, invalid handles, stale requests, single execution, cancellation, iframe replacement, profile isolation, and exactly one new-tab ownership handoff. Native integration checks cover focus routing, menu/shortcut parity, renderer-unhandled fallback, no duplicate dispatch, IME composition, non-US layouts, page shortcut handling, mouse and keyboard context menu anchors, and cancellation during menu tracking. Host diagnostics verify that menu actions create no Chrome-owned top-level windows. Both pinned engine versions run the same client and contract fixtures.
+`BrowserSessionCoordinator` conforms to `NSMenuItemValidation` and validates browser command menu items using the availability predicates in the table above.
 
 ## Drawbacks and Invariants
 
-Client-owned page menus require explicit support for platform features that Chrome's full context menu already provides. The initial scope is intentionally bounded by implemented engine operations. Command availability for browser navigation can use retained native state; accurate page editing state needs separate engine support. Request-scoped actions add ABI surface but prevent a menu snapshot from becoming an unchecked operation on a later document.
+- Direct menu fallback invariant: `Tab::HandleKeyboardEvent` must call `[NSApp.mainMenu performKeyEquivalent:]` rather than `[window performKeyEquivalent:]`. Sending an unhandled event back to `NSWindow` re-enters `RenderWidgetHostViewCocoa::performKeyEquivalent:`, creating an infinite asynchronous dispatch loop between the browser and renderer processes.
+- IME preservation invariant: Shortcut matching in both `ArcWindow` and `CommandBarView` must never consume key events while the active `NSTextInputClient` reports `hasMarkedText() == true`.
+- Nil-targeted edit actions: Standard Edit menu items must keep `target == nil` so AppKit routes them to the active first responder (`NSTextView` in the command bar vs. `RenderWidgetHostViewCocoa` in the web stage). `tab_execute_edit_command` is reserved for explicit tab-targeted API calls and context menu actions.
+- Zero Chrome window invariant: Neither menu item selection nor unhandled keyboard fallback may instantiate a Chromium `Browser` or `BrowserView` instance; `GlobalBrowserCollection` count remains zero.
 
 ## Alternatives Considered
 
-Reusing Chrome's complete context menu preserves many page features and imports Chrome product composition and browser-window routing. The adapter can reuse selected operations while the client owns menu composition.
-
-A generic export of Chromium's menu tree would reduce native composition work but would still require opaque request-scoped action identities, lifecycle handling, and interception of Chrome window actions. The basic context model offers tighter product control; a generic model can be reconsidered if broad spelling, extension, or platform menu integration becomes a requirement.
-
-A global key monitor centralizes shortcut matching ahead of responder and renderer handling, requiring separate focus and composition logic. JavaScript menu and clipboard implementations also require separate editing and lifecycle handling. AppKit action dispatch and Chromium editing APIs retain those existing platform behaviors.
+- Intercepting all shortcuts in a global `NSEvent` local monitor: Rejected because a pre-responder monitor bypasses AppKit menu highlighting, breaks standard responder-chain `validateMenuItem:` queries, and requires manually reconstructing IME composition state across both native text views and remote Cocoa web views.
+- Letting Chromium own all shortcuts first and handling `Cmd+T` / `Cmd+W` only in `HandleKeyboardEvent`: Rejected because a hung or slow renderer process would block tab closure (`Cmd+W`) and command bar summoning (`Cmd+T`), violating native shell responsiveness.
+- Reusing Chromium's `BrowserCommandController` and `AppController` main menu: Rejected because Chromium's menu controller binds directly to `Browser*` windows and Chrome profile services, violating RiArc's window ownership inversion.
 
 ## Upstream References
 
-The following are external upstream source references, inspected in the pinned Chromium 155.0.8059.84 tree:
+The following are external upstream source references in the pinned Chromium 155.0.8059.84 tree:
 
-- `content/public/browser/web_contents_delegate.h`: Context menu interception and pre-renderer/unhandled keyboard delegates.
-- `content/public/browser/context_menu_params.h` and `third_party/blink/public/common/context_menu_data/untrustworthy_context_menu_params.h`: Validated context parameters, frame metadata, anchor coordinates, and copy-only link data.
-- `content/public/browser/web_contents.h`: Standard editing operations and context menu lifecycle notification.
-- `content/browser/web_contents/web_contents_impl.cc`: Context menu interception order and renderer notification.
-- `content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm`: Key equivalent dispatch, editing selectors, and menu validation.
-- `content/shell/browser/shell_platform_delegate_mac.mm`: Application-menu fallback for renderer-unhandled keyboard events.
-- `ui/views/controls/webview/unhandled_keyboard_event_handler_mac.mm`: Redispatch through a Views-owned window host.
-- `chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views_mac.mm`: Native context menu construction and asynchronous clipboard availability.
-- `chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac.mm`: Chrome's macOS menu integration and text services.
-- `components/renderer_context_menu/render_view_context_menu_base.cc`: Menu shown/closed lifecycle.
-- `chrome/browser/renderer_context_menu/render_view_context_menu.cc`: Editing and source-aware context navigation behavior.
-
-Apple AppKit references are `NSMenu`, `NSMenuItem`, `NSMenuItemValidation`, `NSResponder`, and the Cocoa Event Handling Guide's key event and responder-chain sections.
+- `content/public/browser/web_contents_delegate.h`: `PreHandleKeyboardEvent` and `HandleKeyboardEvent` delegate contracts.
+- `content/public/browser/web_contents.h`: `Undo`, `Redo`, `Cut`, `Copy`, `Paste`, `PasteAndMatchStyle`, `Delete`, `SelectAll`, and `CollapseSelection`.
+- `content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm`: `performKeyEquivalent:`, `keyDown:`, `NSTextInputClient` marked-text handling, and responder-chain editing selectors.
+- `content/shell/browser/shell_platform_delegate_mac.mm`: Reference pattern for dispatching unhandled renderer keyboard events to `NSApp.mainMenu` when `skip_if_unhandled` is false.
+- `chrome/browser/app_controller_mac.mm`: Host `NSApplication` delegate command interception seams patched by `0001-browser-host-integration.patch`.

@@ -63,10 +63,13 @@ Language:
 - All documentation must be written in English. Non-English characters are rejected by scripts/check-language.py during make lint.
 
 Tone and style:
-- State concrete capabilities and limitations directly.
+- State concrete capabilities, invariants, and verified limits directly without defensive disclaimers or legalistic hedging.
+- Strictly avoid phantom disclaimers: do not fabricate unmentioned requirements (B, C, D) to proclaim that "A does not imply B, prove C, or guarantee D", and do not write CYA (Cover Your Ass) hedging.
+- Strictly avoid corporate jargon and audit theatre (e.g. gatekeeper, probe, audit evidence chain, non-repudiation, acceptance matrix, fingerprint/baseline verification, canary rollout, fault injection).
 - Avoid first-person pronouns (I, we, our).
 - Prohibit speculative phrasing (e.g. "we could possibly", "a first step might be"). State accepted design choices directly.
-- Avoid decorative formatting: no ASCII art borders, no repetitive horizontal rules, and no decorative emojis.
+- Avoid decorative formatting: no ASCII art borders, no repetitive horizontal rules, no decorative emojis, and no excessive bolding on list items.
+- Maintain documentation boundaries: automated agents must not modify documentation files without explicit user instructions; obsolete sections caused by code changes must be surfaced as notices in conversation.
 
 References and links:
 - Markdown links must only target tracked repository files.

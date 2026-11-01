@@ -81,3 +81,15 @@ python3 tests/run_sdk_contract.py \
 	--client-source-root samples/macos \
 	--output build/upgrade-report.json
 ```
+
+## Testing Principles
+
+Tests guard externally visible behavior and provide a safety net for future refactorings, not to inflate coverage metrics or take snapshots of internal implementations:
+
+- Test public behavior, not implementation details:
+  Tests must interact exclusively through public APIs, SDK entry points, or protocol interfaces, asserting on returned values, final persistence states, or emitted domain events. Do not mock private methods, assert on internal execution paths, or inspect temporary variable state. When internal logic is rewritten without altering external behavior, the tests must continue to pass without change.
+- Deterministic and zero-flakiness:
+  Do not rely on fragile real-time timeouts (such as arbitrary millisecond sleeps) or uncoordinated network races. Use virtual clocks or explicit synchronization for time-dependent logic. Every test must be self-contained and idempotent, never relying on execution order or residual database state from preceding cases.
+- Meaningful business contracts:
+  Test descriptions must clearly describe the scenario and expected outcome, acting as readable specifications of system behavior. Do not write tautological assertions that only re-verify compiler types, and do not introduce ad-hoc test suites or arbitrary AST/regex scanners masquerading as architectural tests.
+

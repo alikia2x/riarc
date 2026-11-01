@@ -12,6 +12,54 @@ The core principles:
 3. Inversion of control: Chromium runs as a headless rendering host. The AppKit client owns top-level windows and user commands.
 4. Kernel upgrade resilience: Chromium version upgrades must only touch the SDK adapter; client code and test fixtures remain unchanged.
 
+## Pragmatic Engineering and Anti-Defensiveness
+
+### No Phantom Disclaimers
+- Address only the explicit scope requested.
+- Do not fabricate unmentioned requirements (B, C, D) just to proclaim that "A does not imply B, prove C, or guarantee D".
+- Do not write legalistic disclaimers or defensive hedging in technical documents, pull requests, or conversational responses (e.g., "does not constitute proof of...", "cannot be claimed as...", "this is not...", "does not guarantee...", "while this passes, it does not prove extreme concurrency safety...").
+- State what the system does and its verified limits plainly; do not write CYA (Cover Your Ass) contracts.
+
+### No Jargon Theater and Audit Fiction
+- Strictly avoid pseudo-rigorous corporate jargon and audit theatre in code, commit messages, documentation, and chat:
+  Avoid buzzwords such as gatekeeper, probe, audit evidence chain, non-repudiation, acceptance matrix, fingerprint/baseline verification, canary rollout, fault injection drills, and fixture paranoia.
+- Describe technical mechanisms by their concrete system role (e.g. validator, assertion, callback, schema check) without bureaucratic embellishments.
+
+### No Performative Introspection
+- When corrected or when an implementation fails, never write meta-introspective essays or long emotional self-criticisms (e.g. analyzing why the agent "failed to take ownership" or "sought a comfortable appearance of prudence").
+- Acknowledge the specific technical flaw in one direct sentence, revert the invalid state, and fix the code. Act as a pragmatic engineer, not a bureaucrat presenting a self-criticism speech.
+
+### No Paranoid Defensive Coding
+- Trust system boundaries: Validate inputs strictly at runtime entry boundaries (C ABI entry points, external file loaders, IPC handlers).
+- Once inside the application domain, trust the static type system (C++20, Swift, Rust).
+- Do not write redundant null/nil checks, fallback defaults, or defensive type guards for values already validated upstream.
+- Do not wrap internal logic in catch-all try-catch or @catch blocks that silently swallow exceptions or return arbitrary fallbacks. Let unexpected errors bubble to centralized error handling.
+
+### Testing Principles
+Tests guard externally visible behavior and provide a safety net for future refactorings, not to inflate coverage metrics or take snapshots of internal implementations:
+- Test public behavior, not implementation details:
+  Tests must interact exclusively through public APIs, SDK entry points, or protocol interfaces, asserting on returned values, final persistence states, or emitted domain events.
+  Do not mock private methods, assert on internal execution paths, or inspect temporary variable state. When internal logic is rewritten without altering external behavior, tests must continue to pass without modification.
+- Deterministic and zero-flakiness:
+  Do not rely on fragile real-time timeouts (such as arbitrary millisecond sleeps) or uncoordinated network races. Use virtual clocks or explicit synchronization for time-dependent logic.
+  Every test must be self-contained and idempotent, never relying on execution order or residual database state from preceding cases.
+- Meaningful business contracts:
+  Test descriptions must clearly describe the scenario and expected outcome, acting as readable specifications of system behavior.
+  Do not write tautological assertions that only re-verify compiler types, and do not introduce ad-hoc test suites or arbitrary AST/regex scanners masquerading as architectural tests.
+
+### No Ad-hoc Solutions
+- Unless explicitly requested by the user, do not introduce one-off scripts, ad-hoc validation tools, temporary monkey-patches, or arbitrary regex scanners to bypass or plaster over architectural issues.
+- Solve problems at their architectural root using the repository's established tools (Make, clang-format, Python test harness, Swift compiler, Jujutsu). Do not invent custom ad-hoc conventions or temporary band-aids.
+
+## Interaction and Execution Principles
+
+1. Read-only by default: Treat all questions, architecture discussions, root cause investigations, and reviews as read-only. Do not create, edit, or delete files in the workspace unless the user explicitly asks to implement changes or write code.
+2. Grounded and verified: Never assume architecture, dependencies, or data flows without checking the code first. Verify numbers and metrics with actual runs internally rather than estimating or hand-calculating, and present only the clean, final findings without dumping raw inspection dumps or bookkeeping noise.
+3. Drive to completion: When explicitly instructed to implement, complete all planned steps and run verification (`make lint`, `make test`, `make smoke`) before handing control back. Do not stop halfway through an agreed task just to report partial progress.
+4. Natural language and documentation boundaries: Unless explicitly requested by the user, do not edit documentation files, READMEs, or add verbose explanatory comments. If code changes make existing documentation or README sections obsolete, explicitly report this in the response (e.g., `[Notice] README section X is now obsolete due to Y`) instead of modifying it unilaterally.
+5. Concrete constraint reporting: If a genuine technical limitation exists, state it in one concrete factual sentence (e.g., `batch query is limited to 500 IDs due to parameter limits`), never as an abstract legal disclaimer.
+6. Concise and objective communication: State facts and findings plainly. If a mistake is pointed out, acknowledge it in one sentence, correct it, and proceed. Avoid defensive apologies, performative self-criticisms, or unsolicited background lectures.
+
 ## Architecture Boundaries
 
 The architecture maintains four key boundaries:
@@ -28,15 +76,16 @@ Sidebar items (pinned tabs, folders, favorites) exist independently of whether t
 Profile isolation
 Profiles define the physical storage and security boundary for cookies, storage, and history. Spaces belong to a profile; spaces sharing a profile share authentication context, while switching profiles switches storage partitions.
 
-## Version Control
+## Version Control and Workspace Hygiene
 
 This repository uses Jujutsu (jj) instead of Git.
 
-Agents and contributors must follow these VCS rules:
-1. Use jj commands (e.g. `jj status`, `jj diff`, `jj describe`, `jj log`) for inspecting and recording changes.
-2. When running jj in scripts or non-interactive shells, pass `--no-pager` or set `TERM=dumb` to prevent interactive pagers from hanging.
-3. Keep the working copy clean. Use `jj describe -m "..."` to give every logical change a clear, concise description.
-4. Review changes with `jj diff` before completing tasks.
+### VCS Hygiene and Change Isolation
+- Never mix changes into existing dirty work: Check VCS status (`jj status --no-pager`) before making edits. If the working copy contains pre-existing uncommitted user changes, do not write over them or bundle them into your task.
+- In Jujutsu (`jj`), create a separate change revision (`jj new`) off the appropriate base instead of dumping edits into a dirty working copy.
+- Always pass `--no-pager` or set `TERM=dumb` when running jj commands in scripts or non-interactive shells to avoid hanging pagers.
+- Keep the working copy clean. Use `jj describe -m "..."` to give every logical change a clear, concise description.
+- Review changes with `jj diff --git --no-pager` before completing tasks.
 
 ## Code Standards
 
@@ -64,9 +113,20 @@ Formatting and indentation standards:
 ## Documentation Standards
 
 Documentation must remain factual, dense, and evergreen:
-- State concrete capabilities, invariants, and limitations directly without defensive disclaimers.
+- State concrete capabilities, invariants, and limitations directly without defensive disclaimers or legalistic hedging.
+- Do not fabricate unmentioned requirements to qualify completed work or write CYA hedging.
+- Strictly avoid corporate jargon, bureaucratic buzzwords, and audit theatre.
 - Do not write bug-hunting narratives, personal diaries, or ephemeral status logs into specification or architecture documents.
 - Only link to files and symbols that exist in the repository.
-- Avoid decorative formatting such as ASCII art boxes, repetitive horizontal rules, and excessive bolding.
-- Always reference existing documentations to keep style consistent.
-- Never use split lines, use bold syntax on every list item, or use ASCII graph.
+- Avoid decorative formatting: no ASCII art boxes, no repetitive horizontal rules, and no excessive bolding on list items.
+- Reference existing documentation to keep style consistent across `docs/`.
+- Automated agents must respect documentation boundaries and never modify documentation without explicit instructions.
+
+## Quality Check
+
+After any changes exceeding 2 files or 30 lines, explicitly verify:
+1. Did the code follow general best practices and respect existing architecture boundaries?
+2. Did I implicitly make any changes that the user did not request?
+3. Did I strictly follow all instructions and constraints in AGENTS.md and related project guidelines?
+
+State the verification result plainly upon task completion.
