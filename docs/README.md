@@ -17,6 +17,7 @@ Documentation is organized by operational purpose and audience into dedicated su
 ### RFCs (Future Plans)
 - [RFC Index and Template](rfcs/template.md): Template and lifecycle process for architectural proposals and subsystem designs.
 - [RFC 0001: Omnibar Completion Service](rfcs/0001-omnibar-service.md): Architecture proposal for driving the native command bar from Chromium's autocomplete engine.
+- [RFC 0002: Native Commands and Context Menus](rfcs/0002-native-commands-and-context-menus.md): Shared native commands, shortcut routing, and request-scoped page context menus.
 
 ### Developer Guides (How-To & Manuals)
 - [Documentation Standards](guides/documentation.md): Purpose-driven taxonomy, evergreen rules, and language compliance.
