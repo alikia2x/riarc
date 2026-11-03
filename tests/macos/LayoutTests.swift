@@ -896,6 +896,8 @@ private enum MockSessionSDK {
 
 	static func makeAPI() -> ri_api_v2 {
 		var api = ri_api_v2()
+		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
+		api.api_version = RI_API_VERSION_2
 		api.set_event_callback = { callback, context in
 			MockSessionSDK.callback = callback
 			MockSessionSDK.context = context
@@ -1061,6 +1063,8 @@ private enum MockFaviconSDK {
 
 	static func makeAPI() -> ri_api_v2 {
 		var api = ri_api_v2()
+		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
+		api.api_version = RI_API_VERSION_2
 		api.favicon_open = { _, callback, context, session in
 			MockFaviconSDK.callback = callback
 			MockFaviconSDK.context = context

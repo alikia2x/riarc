@@ -82,6 +82,8 @@ if ((skip_chromium == 0)); then
 	fi
 	RIARC_NINJA_BIN="$ninja_bin" DEPOT_TOOLS_DIR="$depot_tools" "$repo/scripts/prepare-source.sh" --source "$source" --version "$version"
 	"$repo/scripts/apply-patches.sh" --source "$source" --version "$version"
+	hermetic_sdk="$("$repo/scripts/ensure-hermetic-sdk.sh")"
+	export RIARC_HERMETIC_SDK_PATH="$hermetic_sdk"
 	out="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["gnOutput"])' "$repo/config/chromium-build.json")"
 	args_file="$repo/config/args.gn"
 	gn_bin="$source/out/Riarc/gn"

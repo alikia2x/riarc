@@ -410,7 +410,12 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
         return menu
     }
 
+    private var canExecuteContextMenu: Bool {
+        api.pointee.struct_size == 0 || api.pointee.struct_size >= MemoryLayout<ri_api_v2>.size
+    }
+
     private func handleContextMenu(event: ri_event) {
+        guard canExecuteContextMenu else { return }
         guard let contextData = event.context_menu?.pointee else {
             _ = api.pointee.tab_context_menu_dismiss?(event.tab, event.request_id)
             return
@@ -579,7 +584,7 @@ private let receiveOmnibar: ri_omnibar_callback = { context, snapshot in
 @_cdecl("riarc_client_start_v2")
 public func riarcClientStart(_ api: UnsafePointer<ri_api_v2>?) -> Int32 {
     guard let api, api.pointee.api_version == RI_API_VERSION_2,
-          api.pointee.struct_size >= MemoryLayout<ri_api_v2>.size,
+          api.pointee.struct_size >= RI_API_V2_MIN_STRUCT_SIZE,
           api.pointee.omnibar_open != nil, api.pointee.omnibar_query != nil,
           api.pointee.omnibar_accept != nil, api.pointee.omnibar_cancel != nil,
           api.pointee.omnibar_close != nil else { return 1 }

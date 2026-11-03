@@ -1247,8 +1247,6 @@ const ri_api_v2 kAPIv2 = [] {
 	api.tab_back = Back;
 	api.tab_forward = Forward;
 	api.tab_execute_edit_command = TabExecuteEditCommand;
-	api.tab_context_menu_execute = TabContextMenuExecute;
-	api.tab_context_menu_dismiss = TabContextMenuDismiss;
 	api.tab_evaluate_javascript = Evaluate;
 	api.request_quit = Quit;
 	api.omnibar_open = OmnibarOpen;
@@ -1260,6 +1258,8 @@ const ri_api_v2 kAPIv2 = [] {
 	api.favicon_close = FaviconClose;
 	api.favicon_query = FaviconQuery;
 	api.favicon_cancel = FaviconCancel;
+	api.tab_context_menu_execute = TabContextMenuExecute;
+	api.tab_context_menu_dismiss = TabContextMenuDismiss;
 	return api;
 }();
 } // namespace

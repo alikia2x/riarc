@@ -44,7 +44,8 @@ static void RIReceive(void *context, const ri_event *event) {
 	handler(value);
 }
 - (instancetype)initWithAPI:(const ri_api_v2 *)api {
-	if (!api || api->api_version != RI_API_VERSION_2 || api->struct_size < sizeof(ri_api_v2))
+	if (!api || api->api_version != RI_API_VERSION_2 ||
+		api->struct_size < RI_API_V2_MIN_STRUCT_SIZE)
 		return nil;
 	if ((self = [super init])) {
 		_api = api;

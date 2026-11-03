@@ -15,6 +15,7 @@ extern "C" {
 #endif
 
 #define RI_API_VERSION_2 2u
+#define RI_API_V2_MIN_STRUCT_SIZE 344u
 
 typedef uint64_t ri_handle;
 
@@ -294,11 +295,8 @@ typedef struct ri_api_v2 {
 						  int find_next);
 	ri_status (*tab_stop_find)(ri_handle tab, int clear_selection);
 
-	/* Context menu commands and request completion */
+	/* Edit commands */
 	ri_status (*tab_execute_edit_command)(ri_handle tab, const char *command);
-	ri_status (*tab_context_menu_execute)(ri_handle tab, uint64_t request_id,
-										  ri_context_menu_action action, ri_handle *out_tab);
-	ri_status (*tab_context_menu_dismiss)(ri_handle tab, uint64_t request_id);
 
 	/* Permissions */
 	ri_status (*tab_respond_permission)(uint64_t request_id, ri_permission_decision decision);
@@ -342,6 +340,11 @@ typedef struct ri_api_v2 {
 	ri_status (*favicon_close)(ri_handle session);
 	ri_status (*favicon_query)(ri_handle session, uint64_t request_id, const char *page_url);
 	ri_status (*favicon_cancel)(ri_handle session);
+
+	/* Context menu commands and request completion (RFC 0003) */
+	ri_status (*tab_context_menu_execute)(ri_handle tab, uint64_t request_id,
+										  ri_context_menu_action action, ri_handle *out_tab);
+	ri_status (*tab_context_menu_dismiss)(ri_handle tab, uint64_t request_id);
 } ri_api_v2;
 
 /* Engine entry points */
