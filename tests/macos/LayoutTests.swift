@@ -24,10 +24,15 @@ final class MockCommandBarDelegate: CommandBarDelegate {
 
 final class MockSidebarActionDelegate: SidebarActionDelegate {
 	var lastAction: String?
+	var lastCommand: BrowserCommand?
 	var selectedTab: Int?
 	var closedTab: Int?
 	var movedTab: ri_handle?
 	var moveBefore: ri_handle?
+
+	func sidebarPerform(_ command: BrowserCommand) {
+		lastCommand = command
+	}
 
 	func sidebarAction(_ action: String) {
 		lastAction = action
@@ -72,6 +77,8 @@ struct LayoutTests {
 		testSidebarTabList()
 		testSidebarDrops()
 		testAppearanceAdaptation()
+		testBrowserCommandsAndRouting()
+		testContextMenuHandling()
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
 	}
@@ -201,13 +208,13 @@ struct LayoutTests {
 							MockSessionSDK.detached.removeAll()
 							switch route {
 							case 0: session.sidebarCloseTab(closed)
-							case 1: session.perform(.closeTab)
+							case 1: session.perform(.closeTab())
 							default: MockSessionSDK.emit(RI_CLOSE_REQUESTED, tab: closedHandle)
 							}
 							precondition(MockSessionSDK.live == Set(remaining), "each close path must remove exactly the requested handle")
 							precondition(MockSessionSDK.attached == expected, "closing active and background tabs must retain the correct attachment")
 							precondition(MockSessionSDK.detached.isEmpty, "closing must not detach a destroyed tab or an unrelated background tab")
-							session.perform(.reload)
+							session.perform(.reload())
 							precondition(MockSessionSDK.reloaded == expected, "commands must target the surviving active handle after index changes")
 							MockSessionSDK.emit(RI_CLOSE_REQUESTED, tab: closedHandle)
 							session.sidebarCloseTab(-1)
@@ -232,10 +239,10 @@ struct LayoutTests {
 			MockSessionSDK.openTab()
 			MockSessionSDK.failNextClose = true
 			session.sidebarCloseTab(0)
-			session.perform(.reload)
+			session.perform(.reload())
 			precondition(MockSessionSDK.live == [2] && MockSessionSDK.attached == 2 && MockSessionSDK.reloaded == 2,
 			             "a failed SDK close must retain the active tab and its attachment")
-			session.perform(.closeTab)
+			session.perform(.closeTab())
 			precondition(MockSessionSDK.live.isEmpty && MockSessionSDK.attached == nil,
 			             "retrying a failed close must still close the intended tab")
 		}
@@ -251,7 +258,7 @@ struct LayoutTests {
 			for _ in 0..<3 { MockSessionSDK.openTab() }
 			MockSessionSDK.detached.removeAll()
 			session.sidebarMoveTab(2, before: nil)
-			session.perform(.reload)
+			session.perform(.reload())
 			precondition(MockSessionSDK.reloaded == 4 && MockSessionSDK.attached == 4 && MockSessionSDK.detached.isEmpty,
 			             "reordering must preserve the active contents without detaching it")
 			session.sidebarSelectTab(2)
@@ -717,6 +724,108 @@ struct LayoutTests {
 		}
 		container.commandBar.dismiss()
 	}
+
+	static func testBrowserCommandsAndRouting() {
+		let makeEvent: (String, NSEvent.ModifierFlags, UInt16) -> NSEvent = { chars, flags, keyCode in
+			NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+			                 timestamp: 0, windowNumber: 0, context: nil,
+			                 characters: chars, charactersIgnoringModifiers: chars,
+			                 isARepeat: false, keyCode: keyCode)!
+		}
+
+		precondition(BrowserCommand(event: makeEvent("t", .command, 17)) == .newTab)
+		precondition(BrowserCommand(event: makeEvent("l", .command, 37)) == .editLocation)
+		precondition(BrowserCommand(event: makeEvent("w", .command, 13)) == .closeTab())
+		precondition(BrowserCommand(event: makeEvent("r", .command, 15)) == .reload())
+		precondition(BrowserCommand(event: makeEvent("R", [.command, .shift], 15)) == .reloadIgnoringCache())
+		precondition(BrowserCommand(event: makeEvent(".", .command, 47)) == .stop())
+		precondition(BrowserCommand(event: makeEvent("[", .command, 33)) == .back())
+		precondition(BrowserCommand(event: makeEvent("]", .command, 30)) == .forward())
+		precondition(BrowserCommand(event: makeEvent("s", .command, 1)) == .toggleSidebar)
+		precondition(BrowserCommand(event: makeEvent("\t", .control, 48)) == .selectNextTab)
+		precondition(BrowserCommand(event: makeEvent("\t", [.control, .shift], 48)) == .selectPreviousTab)
+		precondition(BrowserCommand(event: makeEvent("", [.command, .option], 124)) == .selectNextTab)
+		precondition(BrowserCommand(event: makeEvent("", [.command, .option], 123)) == .selectPreviousTab)
+		precondition(BrowserCommand(event: makeEvent("q", .command, 12)) == .quit)
+		precondition(BrowserCommand(event: makeEvent("x", .command, 7)) == nil)
+
+		precondition(BrowserCommand.newTab.keyEquivalent == "t" && BrowserCommand.newTab.keyEquivalentModifierMask == .command)
+		precondition(BrowserCommand.reloadIgnoringCache().keyEquivalent == "R" && BrowserCommand.reloadIgnoringCache().keyEquivalentModifierMask == [.command, .shift])
+		precondition(BrowserCommand.selectNextTab.scope == .window)
+		precondition(BrowserCommand.quit.scope == .application)
+		precondition(BrowserCommand.reload().scope == .tab)
+
+		MockSessionSDK.reset()
+		var api = MockSessionSDK.makeAPI()
+		withUnsafePointer(to: &api) { pointer in
+			let session = BrowserSessionCoordinator(api: pointer, showWindow: false)
+			defer { session.stop() }
+			MockSessionSDK.emit(RI_PROFILE_READY)
+
+			precondition(NSApp.mainMenu != nil, "coordinator must install NSApp.mainMenu")
+			let mainMenu = NSApp.mainMenu!
+			let menuTitles = mainMenu.items.compactMap { $0.submenu?.title }
+			precondition(menuTitles.contains("RiArc") && menuTitles.contains("File") && menuTitles.contains("Edit") && menuTitles.contains("View") && menuTitles.contains("History") && menuTitles.contains("Window"))
+
+			let validateAction: (Selector) -> Bool = { action in
+				let item = NSMenuItem(title: "", action: action, keyEquivalent: "")
+				return session.validateMenuItem(item)
+			}
+
+			precondition(validateAction(#selector(BrowserSessionCoordinator.commandNewTab(_:))), "New tab always valid")
+			precondition(validateAction(#selector(BrowserSessionCoordinator.commandToggleSidebar(_:))), "Toggle sidebar always valid")
+			precondition(validateAction(#selector(BrowserSessionCoordinator.commandQuit(_:))), "Quit always valid")
+			precondition(!validateAction(#selector(BrowserSessionCoordinator.commandCloseTab(_:))), "Close tab invalid with 0 tabs")
+			precondition(!validateAction(#selector(BrowserSessionCoordinator.commandReload(_:))), "Reload invalid with 0 tabs")
+			precondition(!validateAction(#selector(BrowserSessionCoordinator.commandReloadIgnoringCache(_:))), "Force reload invalid with 0 tabs")
+			precondition(!validateAction(#selector(BrowserSessionCoordinator.commandSelectNextTab(_:))), "Select next tab invalid with 0 tabs")
+
+			MockSessionSDK.openTab()
+			session.sidebarSelectTab(0)
+			precondition(validateAction(#selector(BrowserSessionCoordinator.commandCloseTab(_:))), "Close tab valid with 1 tab")
+			precondition(validateAction(#selector(BrowserSessionCoordinator.commandReload(_:))), "Reload valid with 1 tab")
+			precondition(validateAction(#selector(BrowserSessionCoordinator.commandEditLocation(_:))), "Edit location valid with 1 tab")
+			precondition(!validateAction(#selector(BrowserSessionCoordinator.commandSelectNextTab(_:))), "Select next tab invalid with 1 tab")
+			precondition(!validateAction(#selector(BrowserSessionCoordinator.commandSelectPreviousTab(_:))), "Select previous tab invalid with 1 tab")
+
+			MockSessionSDK.openTab()
+			precondition(validateAction(#selector(BrowserSessionCoordinator.commandSelectNextTab(_:))), "Select next tab valid with 2 tabs")
+			precondition(validateAction(#selector(BrowserSessionCoordinator.commandSelectPreviousTab(_:))), "Select previous tab valid with 2 tabs")
+
+			precondition(MockSessionSDK.attached == 3, "second tab selected on popup")
+			session.perform(.selectNextTab)
+			precondition(MockSessionSDK.attached == 2, "cycling next wrapped to first tab")
+			session.perform(.selectNextTab)
+			precondition(MockSessionSDK.attached == 3, "cycling next moved to second tab")
+			session.perform(.selectPreviousTab)
+			precondition(MockSessionSDK.attached == 2, "cycling prev wrapped back to first tab")
+
+			session.perform(.reloadIgnoringCache())
+			precondition(MockSessionSDK.reloaded == 2 && MockSessionSDK.reloadedFlags == 1, "force reload must pass mode 1")
+		}
+	}
+
+	static func testContextMenuHandling() {
+		MockSessionSDK.reset()
+		var api = MockSessionSDK.makeAPI()
+		withUnsafePointer(to: &api) { pointer in
+			let session = BrowserSessionCoordinator(api: pointer, showWindow: false)
+			defer { session.stop() }
+			MockSessionSDK.emit(RI_PROFILE_READY)
+
+			MockSessionSDK.emitContextMenu(tab: 99, reqID: 1001, linkURL: "https://example.com")
+			precondition(MockSessionSDK.contextMenuDismissed?.0 == 99 && MockSessionSDK.contextMenuDismissed?.1 == 1001,
+			             "context menu on non-active tab must be dismissed immediately")
+
+			MockSessionSDK.openTab()
+			session.sidebarSelectTab(0)
+			MockSessionSDK.newTabOnExecute = 10
+			var execOutTab: ri_handle = 0
+			let execStatus = pointer.pointee.tab_context_menu_execute?(2, 1002, RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB, &execOutTab) ?? RI_FAILED
+			precondition(execStatus == RI_OK && execOutTab == 10 && MockSessionSDK.live.contains(10),
+			             "executing OPEN_LINK_NEW_TAB must create and return new tab handle")
+		}
+	}
 }
 
 private enum MockSessionSDK {
@@ -726,9 +835,13 @@ private enum MockSessionSDK {
 	static var nextHandle: ri_handle = 2
 	static var attached: ri_handle?
 	static var reloaded: ri_handle?
+	static var reloadedFlags: Int32 = 0
 	static var stopped: ri_handle?
 	static var detached: [ri_handle] = []
 	static var failNextClose = false
+	static var contextMenuExecuted: (ri_handle, UInt64, ri_context_menu_action)?
+	static var contextMenuDismissed: (ri_handle, UInt64)?
+	static var newTabOnExecute: ri_handle?
 
 	static func reset() {
 		callback = nil
@@ -737,9 +850,13 @@ private enum MockSessionSDK {
 		nextHandle = 2
 		attached = nil
 		reloaded = nil
+		reloadedFlags = 0
 		stopped = nil
 		detached.removeAll()
 		failNextClose = false
+		contextMenuExecuted = nil
+		contextMenuDismissed = nil
+		newTabOnExecute = nil
 	}
 
 	static func emit(_ type: ri_event_type, tab: ri_handle = 0, code: Int32 = Int32(RI_OK.rawValue)) {
@@ -821,9 +938,10 @@ private enum MockSessionSDK {
 			precondition(MockSessionSDK.live.contains(handle), "only live handles may be focused")
 			return RI_OK
 		}
-		api.tab_reload = { handle, _ in
+		api.tab_reload = { handle, flags in
 			precondition(MockSessionSDK.live.contains(handle), "commands must not target destroyed handles")
 			MockSessionSDK.reloaded = handle
+			MockSessionSDK.reloadedFlags = flags
 			return RI_OK
 		}
 		api.tab_stop = { handle in
@@ -831,7 +949,62 @@ private enum MockSessionSDK {
 			MockSessionSDK.stopped = handle
 			return RI_OK
 		}
+		api.tab_context_menu_execute = { tab, reqID, action, outTab in
+			MockSessionSDK.contextMenuExecuted = (tab, reqID, action)
+			if action == RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB {
+				let handle = MockSessionSDK.newTabOnExecute ?? MockSessionSDK.nextHandle
+				if MockSessionSDK.newTabOnExecute == nil {
+					MockSessionSDK.nextHandle += 1
+				}
+				MockSessionSDK.live.insert(handle)
+				outTab?.pointee = handle
+			}
+			return RI_OK
+		}
+		api.tab_context_menu_dismiss = { tab, reqID in
+			MockSessionSDK.contextMenuDismissed = (tab, reqID)
+			return RI_OK
+		}
+		api.tab_execute_edit_command = { tab, cmd in
+			return RI_OK
+		}
 		return api
+	}
+
+	static func emitContextMenu(tab: ri_handle, reqID: UInt64, x: Int32 = 100, y: Int32 = 100,
+	                            linkURL: String = "", srcURL: String = "",
+	                            selectionText: String = "", isEditable: Bool = false) {
+		linkURL.withCString { link in
+			srcURL.withCString { src in
+				selectionText.withCString { sel in
+					var data = ri_context_menu_data()
+					data.x = x
+					data.y = y
+					data.link_url = link.pointee == 0 ? nil : link
+					data.src_url = src.pointee == 0 ? nil : src
+					data.selection_text = sel.pointee == 0 ? nil : sel
+					data.is_editable = isEditable ? 1 : 0
+					data.can_undo = isEditable ? 1 : 0
+					data.can_redo = isEditable ? 1 : 0
+					data.can_cut = isEditable ? 1 : 0
+					data.can_copy = (isEditable || !selectionText.isEmpty) ? 1 : 0
+					data.can_paste = isEditable ? 1 : 0
+
+					var event = ri_event()
+					event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+					event.type = RI_CONTEXT_MENU_REQUESTED
+					event.profile = 1
+					event.tab = tab
+					event.request_id = reqID
+					withUnsafePointer(to: &data) { dataPtr in
+						event.context_menu = dataPtr
+						withUnsafePointer(to: &event) { eventPtr in
+							callback?(context, eventPtr)
+						}
+					}
+				}
+			}
+		}
 	}
 }
 

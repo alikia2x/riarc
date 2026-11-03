@@ -11,7 +11,21 @@ private struct BrowserTab {
     var isLoading = false
 }
 
-final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarActionDelegate, CommandBarDelegate, NSWindowDelegate {
+private struct ActiveContextMenu {
+    let tab: ri_handle
+    let requestID: UInt64
+    weak var menu: NSMenu?
+}
+
+private final class ContextMenuReceiver: NSObject {
+    var selectedAction: ri_context_menu_action = RI_CONTEXT_ACTION_NONE
+
+    @objc func handleAction(_ sender: NSMenuItem) {
+        selectedAction = ri_context_menu_action(rawValue: UInt32(sender.tag))
+    }
+}
+
+final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarActionDelegate, CommandBarDelegate, NSWindowDelegate, NSMenuItemValidation {
     private let api: UnsafePointer<ri_api_v2>
     private var omnibar: ri_handle = 0
     private var favicons: FaviconStore?
@@ -27,6 +41,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
     private var ready = false
     private var tabs: [BrowserTab] = []
     private var activeHandle: ri_handle?
+    private var activeContextMenu: ActiveContextMenu?
     private var active: Int? {
         activeHandle.flatMap { handle in tabs.firstIndex { $0.handle == handle } }
     }
@@ -57,9 +72,12 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         }
+        MainMenuController.install(with: self)
         refresh()
     }
     func stop() {
+        activeContextMenu?.menu?.cancelTracking()
+        activeContextMenu = nil
         favicons?.close()
         favicons = nil
         if omnibar != 0 { _ = api.pointee.omnibar_close?(omnibar) }
@@ -85,6 +103,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
                               isLoading: active.map { tabs[$0].isLoading } ?? false)
     }
     private func select(_ index: Int?) {
+        if activeContextMenu != nil {
+            activeContextMenu?.menu?.cancelTracking()
+            activeContextMenu = nil
+        }
         if let index, !tabs.indices.contains(index) { return }
         let nextHandle = index.map { tabs[$0].handle }
         let previousHandle = activeHandle
@@ -108,6 +130,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
     private func closeTab(at index: Int) {
         guard tabs.indices.contains(index) else { return }
         let handle = tabs[index].handle
+        if activeContextMenu?.tab == handle {
+            activeContextMenu?.menu?.cancelTracking()
+            activeContextMenu = nil
+        }
         let previous = active
         let status = api.pointee.tab_close?(handle) ?? RI_FAILED
         report(status, operation: "close tab")
@@ -243,18 +269,186 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
             let cached = favicons?.image(forPageURL: url)
             layout.commandBar.show(newTab: false, value: url,
                                    favicon: cached ?? active.flatMap { tabs[$0].favicon })
-        case .closeTab:
-            closeActive()
-        case .reload:
-            if let active { report(api.pointee.tab_reload?(tabs[active].handle, 0) ?? RI_FAILED, operation: "reload") }
-        case .back:
-            if let active { _ = api.pointee.tab_back?(tabs[active].handle) }
-        case .forward:
-            if let active { _ = api.pointee.tab_forward?(tabs[active].handle) }
-        case .stop:
-            if let active { _ = api.pointee.tab_stop?(tabs[active].handle) }
+        case .closeTab(let target):
+            if let target, let idx = tabs.firstIndex(where: { $0.handle == target }) {
+                closeTab(at: idx)
+            } else {
+                closeActive()
+            }
+        case .reload(let target):
+            let handle = target ?? activeHandle
+            if let handle { report(api.pointee.tab_reload?(handle, 0) ?? RI_FAILED, operation: "reload") }
+        case .reloadIgnoringCache(let target):
+            let handle = target ?? activeHandle
+            if let handle { report(api.pointee.tab_reload?(handle, 1) ?? RI_FAILED, operation: "reload ignoring cache") }
+        case .back(let target):
+            let handle = target ?? activeHandle
+            if let handle { _ = api.pointee.tab_back?(handle) }
+        case .forward(let target):
+            let handle = target ?? activeHandle
+            if let handle { _ = api.pointee.tab_forward?(handle) }
+        case .stop(let target):
+            let handle = target ?? activeHandle
+            if let handle { _ = api.pointee.tab_stop?(handle) }
+        case .selectNextTab:
+            guard tabs.count > 1 else { return }
+            let current = active ?? 0
+            let next = (current + 1) % tabs.count
+            select(next)
+        case .selectPreviousTab:
+            guard tabs.count > 1 else { return }
+            let current = active ?? 0
+            let prev = (current - 1 + tabs.count) % tabs.count
+            select(prev)
         case .quit:
             _ = api.pointee.request_quit?()
+        }
+    }
+
+    func sidebarPerform(_ command: BrowserCommand) {
+        perform(command)
+    }
+
+    @objc func commandNewTab(_ sender: Any?) { perform(.newTab) }
+    @objc func commandEditLocation(_ sender: Any?) { perform(.editLocation) }
+    @objc func commandCloseTab(_ sender: Any?) { perform(.closeTab()) }
+    @objc func commandReload(_ sender: Any?) { perform(.reload()) }
+    @objc func commandReloadIgnoringCache(_ sender: Any?) { perform(.reloadIgnoringCache()) }
+    @objc func commandStop(_ sender: Any?) { perform(.stop()) }
+    @objc func commandBack(_ sender: Any?) { perform(.back()) }
+    @objc func commandForward(_ sender: Any?) { perform(.forward()) }
+    @objc func commandToggleSidebar(_ sender: Any?) { perform(.toggleSidebar) }
+    @objc func commandSelectNextTab(_ sender: Any?) { perform(.selectNextTab) }
+    @objc func commandSelectPreviousTab(_ sender: Any?) { perform(.selectPreviousTab) }
+    @objc func commandQuit(_ sender: Any?) { perform(.quit) }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(commandNewTab(_:)),
+             #selector(commandToggleSidebar(_:)),
+             #selector(commandQuit(_:)):
+            return true
+        case #selector(commandEditLocation(_:)),
+             #selector(commandCloseTab(_:)),
+             #selector(commandReload(_:)),
+             #selector(commandReloadIgnoringCache(_:)):
+            return active != nil
+        case #selector(commandStop(_:)):
+            return active.map { tabs[$0].isLoading } ?? false
+        case #selector(commandBack(_:)):
+            return active.map { tabs[$0].canGoBack } ?? false
+        case #selector(commandForward(_:)):
+            return active.map { tabs[$0].canGoForward } ?? false
+        case #selector(commandSelectNextTab(_:)),
+             #selector(commandSelectPreviousTab(_:)):
+            return tabs.count > 1
+        default:
+            return true
+        }
+    }
+
+    private func buildContextMenu(data: ri_context_menu_data, receiver: ContextMenuReceiver) -> NSMenu {
+        let menu = NSMenu(title: "Context Menu")
+        menu.autoenablesItems = false
+
+        let linkURL = data.link_url.map { String(cString: $0) } ?? ""
+        let srcURL = data.src_url.map { String(cString: $0) } ?? ""
+        let selectionText = data.selection_text.map { String(cString: $0) } ?? ""
+        let isEditable = data.is_editable != 0
+        let canUndo = data.can_undo != 0
+        let canRedo = data.can_redo != 0
+        let canCut = data.can_cut != 0
+        let canCopy = data.can_copy != 0
+        let canPaste = data.can_paste != 0
+
+        func addItem(title: String, action: ri_context_menu_action, enabled: Bool = true) {
+            let item = NSMenuItem(title: title, action: #selector(ContextMenuReceiver.handleAction(_:)), keyEquivalent: "")
+            item.target = receiver
+            item.tag = Int(action.rawValue)
+            item.isEnabled = enabled
+            menu.addItem(item)
+        }
+
+        if !linkURL.isEmpty {
+            addItem(title: "Open Link in New Tab", action: RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB)
+            addItem(title: "Open Link", action: RI_CONTEXT_ACTION_OPEN_LINK_CURRENT_TAB)
+            addItem(title: "Copy Link Address", action: RI_CONTEXT_ACTION_COPY_LINK_ADDRESS)
+        }
+
+        if !srcURL.isEmpty {
+            if menu.numberOfItems > 0 { menu.addItem(NSMenuItem.separator()) }
+            addItem(title: "Copy Image Address", action: RI_CONTEXT_ACTION_COPY_IMAGE_ADDRESS)
+        }
+
+        if isEditable {
+            if menu.numberOfItems > 0 { menu.addItem(NSMenuItem.separator()) }
+            addItem(title: "Undo", action: RI_CONTEXT_ACTION_UNDO, enabled: canUndo)
+            addItem(title: "Redo", action: RI_CONTEXT_ACTION_REDO, enabled: canRedo)
+            menu.addItem(NSMenuItem.separator())
+            addItem(title: "Cut", action: RI_CONTEXT_ACTION_CUT, enabled: canCut)
+            addItem(title: "Copy", action: RI_CONTEXT_ACTION_COPY, enabled: canCopy)
+            addItem(title: "Paste", action: RI_CONTEXT_ACTION_PASTE, enabled: canPaste)
+            addItem(title: "Paste and Match Style", action: RI_CONTEXT_ACTION_PASTE_AND_MATCH_STYLE, enabled: canPaste)
+            addItem(title: "Delete", action: RI_CONTEXT_ACTION_DELETE, enabled: canCut || canCopy || isEditable)
+            menu.addItem(NSMenuItem.separator())
+            addItem(title: "Select All", action: RI_CONTEXT_ACTION_SELECT_ALL, enabled: true)
+        } else if !selectionText.isEmpty {
+            if menu.numberOfItems > 0 { menu.addItem(NSMenuItem.separator()) }
+            addItem(title: "Copy", action: RI_CONTEXT_ACTION_COPY, enabled: true)
+        }
+
+        if menu.numberOfItems == 0 {
+            let canGoBack = active.map { tabs[$0].canGoBack } ?? false
+            let canGoForward = active.map { tabs[$0].canGoForward } ?? false
+            addItem(title: "Back", action: RI_CONTEXT_ACTION_BACK, enabled: canGoBack)
+            addItem(title: "Forward", action: RI_CONTEXT_ACTION_FORWARD, enabled: canGoForward)
+            addItem(title: "Reload", action: RI_CONTEXT_ACTION_RELOAD, enabled: true)
+            menu.addItem(NSMenuItem.separator())
+            addItem(title: "Select All", action: RI_CONTEXT_ACTION_SELECT_ALL, enabled: true)
+        }
+
+        return menu
+    }
+
+    private func handleContextMenu(event: ri_event) {
+        guard let contextData = event.context_menu?.pointee else {
+            _ = api.pointee.tab_context_menu_dismiss?(event.tab, event.request_id)
+            return
+        }
+        guard event.tab == activeHandle, window.isVisible, layout.commandBar.isHidden else {
+            _ = api.pointee.tab_context_menu_dismiss?(event.tab, event.request_id)
+            return
+        }
+
+        let tabHandle = event.tab
+        let reqID = event.request_id
+        let receiver = ContextMenuReceiver()
+        let menu = buildContextMenu(data: contextData, receiver: receiver)
+
+        let screenPoint = NSPoint(x: CGFloat(contextData.x), y: CGFloat(contextData.y))
+        let windowPoint = window.convertPoint(fromScreen: screenPoint)
+        let stagePoint = layout.stage.convert(windowPoint, from: nil)
+
+        activeContextMenu?.menu?.cancelTracking()
+        activeContextMenu = ActiveContextMenu(tab: tabHandle, requestID: reqID, menu: menu)
+
+        menu.popUp(positioning: nil, at: stagePoint, in: layout.stage)
+
+        activeContextMenu = nil
+
+        if receiver.selectedAction != RI_CONTEXT_ACTION_NONE {
+            var outTab: ri_handle = 0
+            let status = api.pointee.tab_context_menu_execute?(tabHandle, reqID, receiver.selectedAction, &outTab) ?? RI_FAILED
+            report(status, operation: "execute context menu action")
+            if status == RI_OK && receiver.selectedAction == RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB && outTab != 0 {
+                let linkURL = contextData.link_url.map { String(cString: $0) } ?? ""
+                let title = linkURL.isEmpty ? "about:blank" : linkURL
+                tabs.append(BrowserTab(handle: outTab, title: title, url: title))
+                select(tabs.count - 1)
+            }
+        } else {
+            let status = api.pointee.tab_context_menu_dismiss?(tabHandle, reqID) ?? RI_FAILED
+            report(status, operation: "dismiss context menu")
         }
     }
     func sidebarAction(_ action: String) {
@@ -262,10 +456,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
         case "sidebar": perform(.toggleSidebar)
         case "new": perform(.newTab)
         case "location": perform(.editLocation)
-        case "reload": perform(.reload)
-        case "stop": perform(.stop)
-        case "back": perform(.back)
-        case "forward": perform(.forward)
+        case "reload": perform(.reload())
+        case "stop": perform(.stop())
+        case "back": perform(.back())
+        case "forward": perform(.forward())
         default: break
         }
     }
@@ -307,6 +501,18 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
             tabs.append(BrowserTab(handle: event.related_tab, title: url, url: url))
             select(tabs.count - 1)
             return
+        }
+        if event.type == RI_CONTEXT_MENU_REQUESTED {
+            handleContextMenu(event: event)
+            return
+        }
+        if let active = activeContextMenu, active.tab == event.tab {
+            if event.type == RI_NAVIGATION_STARTED ||
+               event.type == RI_RENDERER_TERMINATED ||
+               event.type == RI_CLOSE_REQUESTED {
+                active.menu?.cancelTracking()
+                activeContextMenu = nil
+            }
         }
         guard let index = tabs.firstIndex(where: { $0.handle == event.tab }) else { return }
         if event.type == RI_NAV_STATE_CHANGED {

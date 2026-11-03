@@ -31,6 +31,9 @@ final class ArcWindow: NSWindow {
 	}
 
 	override func performKeyEquivalent(with event: NSEvent) -> Bool {
+		if let textInputClient = firstResponder as? NSTextInputClient, textInputClient.hasMarkedText() {
+			return super.performKeyEquivalent(with: event)
+		}
 		if let command = BrowserCommand(event: event) {
 			commandDelegate?.perform(command)
 			return true

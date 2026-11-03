@@ -3,10 +3,16 @@ import Combine
 import UniformTypeIdentifiers
 
 protocol SidebarActionDelegate: AnyObject {
+	func sidebarPerform(_ command: BrowserCommand)
 	func sidebarAction(_ action: String)
 	func sidebarSelectTab(_ index: Int)
 	func sidebarCloseTab(_ index: Int)
 	func sidebarMoveTab(_ handle: ri_handle, before next: ri_handle?)
+}
+
+extension SidebarActionDelegate {
+	func sidebarPerform(_ command: BrowserCommand) {}
+	func sidebarAction(_ action: String) {}
 }
 
 struct SidebarTabItem: Identifiable {
@@ -56,9 +62,24 @@ final class SidebarViewModel: ObservableObject {
 		}
 	}
 
+	func perform(_ command: BrowserCommand) {
+		finishDrag()
+		delegate?.sidebarPerform(command)
+	}
+
 	func perform(_ action: String) {
 		finishDrag()
 		delegate?.sidebarAction(action)
+		switch action {
+		case "sidebar": delegate?.sidebarPerform(.toggleSidebar)
+		case "new": delegate?.sidebarPerform(.newTab)
+		case "location": delegate?.sidebarPerform(.editLocation)
+		case "reload": delegate?.sidebarPerform(.reload())
+		case "stop": delegate?.sidebarPerform(.stop())
+		case "back": delegate?.sidebarPerform(.back())
+		case "forward": delegate?.sidebarPerform(.forward())
+		default: break
+		}
 	}
 
 	func selectTab(_ handle: ri_handle) {

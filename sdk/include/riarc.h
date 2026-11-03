@@ -134,6 +134,26 @@ typedef struct ri_sdk_info {
 	const char *engine_revision;
 } ri_sdk_info;
 
+/* Actions executable against an active RI_CONTEXT_MENU_REQUESTED request_id. */
+typedef enum ri_context_menu_action {
+	RI_CONTEXT_ACTION_NONE = 0,
+	RI_CONTEXT_ACTION_BACK = 1,
+	RI_CONTEXT_ACTION_FORWARD = 2,
+	RI_CONTEXT_ACTION_RELOAD = 3,
+	RI_CONTEXT_ACTION_OPEN_LINK_CURRENT_TAB = 4,
+	RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB = 5,
+	RI_CONTEXT_ACTION_COPY_LINK_ADDRESS = 6,
+	RI_CONTEXT_ACTION_COPY_IMAGE_ADDRESS = 7,
+	RI_CONTEXT_ACTION_UNDO = 8,
+	RI_CONTEXT_ACTION_REDO = 9,
+	RI_CONTEXT_ACTION_CUT = 10,
+	RI_CONTEXT_ACTION_COPY = 11,
+	RI_CONTEXT_ACTION_PASTE = 12,
+	RI_CONTEXT_ACTION_PASTE_AND_MATCH_STYLE = 13,
+	RI_CONTEXT_ACTION_DELETE = 14,
+	RI_CONTEXT_ACTION_SELECT_ALL = 15
+} ri_context_menu_action;
+
 /* Context menu request payload */
 typedef struct ri_context_menu_data {
 	int32_t x;
@@ -274,8 +294,11 @@ typedef struct ri_api_v2 {
 						  int find_next);
 	ri_status (*tab_stop_find)(ri_handle tab, int clear_selection);
 
-	/* Context menu commands */
+	/* Context menu commands and request completion */
 	ri_status (*tab_execute_edit_command)(ri_handle tab, const char *command);
+	ri_status (*tab_context_menu_execute)(ri_handle tab, uint64_t request_id,
+										  ri_context_menu_action action, ri_handle *out_tab);
+	ri_status (*tab_context_menu_dismiss)(ri_handle tab, uint64_t request_id);
 
 	/* Permissions */
 	ri_status (*tab_respond_permission)(uint64_t request_id, ri_permission_decision decision);

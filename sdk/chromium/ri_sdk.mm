@@ -26,10 +26,13 @@
 #include "components/favicon/content/content_favicon_driver.h"
 #include "components/favicon/core/favicon_driver_observer.h"
 #include "components/favicon/core/favicon_service.h"
+#include "components/input/native_web_keyboard_event.h"
 #include "components/omnibox/browser/autocomplete_controller.h"
 #include "components/omnibox/browser/autocomplete_input.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/context_menu_params.h"
 #include "content/public/browser/favicon_status.h"
+#include "content/public/browser/keyboard_event_processing_result.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
@@ -43,6 +46,7 @@
 #include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
 #include "riarc/sdk/include/riarc.h"
 #include "services/network/public/cpp/resource_request_body.h"
+#include "third_party/blink/public/common/context_menu_data/edit_flags.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
 #include "ui/gfx/codec/png_codec.h"
@@ -51,10 +55,12 @@
 #include "ui/gfx/image/image_skia_rep.h"
 #include "url/gurl.h"
 #import <AppKit/AppKit.h>
+#include <cmath>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -68,6 +74,10 @@ struct PendingEvent {
 	std::string text, url;
 	std::vector<uint8_t> favicon_png;
 	uint64_t document_epoch = 0;
+	std::optional<ri_context_menu_data> context_menu_data;
+	std::string context_menu_link_url;
+	std::string context_menu_src_url;
+	std::string context_menu_selection;
 };
 struct ProfileLease {
 	std::string key;
@@ -129,6 +139,7 @@ public:
 		driver->AddObserver(this);
 	}
 	~Tab() override {
+		CancelActiveContextMenu();
 		weak_.InvalidateWeakPtrs();
 		favicon::ContentFaviconDriver::FromWebContents(contents_.get())->RemoveObserver(this);
 		contents_->SetDelegate(nullptr);
@@ -162,6 +173,7 @@ public:
 	}
 	void DidStartNavigation(content::NavigationHandle *navigation) override {
 		if (navigation->IsInPrimaryMainFrame()) {
+			CancelActiveContextMenu();
 			++document_epoch_;
 			last_error_ = 0;
 			if (!navigation->IsSameDocument())
@@ -249,7 +261,14 @@ public:
 		default:
 			break;
 		}
+		CancelActiveContextMenu();
 		Event(RI_RENDERER_TERMINATED, reason);
+	}
+	void RenderFrameDeleted(content::RenderFrameHost *render_frame_host) override {
+		if (active_context_menu_ &&
+			active_context_menu_->rfh_id == render_frame_host->GetGlobalId()) {
+			CancelActiveContextMenu();
+		}
 	}
 	void CloseContents(content::WebContents *) override { Event(RI_CLOSE_REQUESTED); }
 	content::WebContents *
@@ -298,8 +317,295 @@ public:
 				weak_.GetWeakPtr(), document_epoch_, request),
 			content::ISOLATED_WORLD_ID_CONTENT_END);
 	}
+	content::KeyboardEventProcessingResult
+	PreHandleKeyboardEvent(content::WebContents *, const input::NativeWebKeyboardEvent &) override {
+		return content::KeyboardEventProcessingResult::NOT_HANDLED;
+	}
+	bool HandleKeyboardEvent(content::WebContents *,
+							 const input::NativeWebKeyboardEvent &event) override {
+		if (event.skip_if_unhandled || !event.os_event ||
+			event.os_event.Get().type != NSEventTypeKeyDown) {
+			return false;
+		}
+		NSView *web_view = contents_->GetNativeView().GetNativeNSView();
+		if (!web_view || web_view.window != [NSApp keyWindow]) {
+			return false;
+		}
+		return [[NSApp mainMenu] performKeyEquivalent:event.os_event.Get()];
+	}
+	bool HandleContextMenu(content::RenderFrameHost &render_frame_host,
+						   const content::ContextMenuParams &params) override {
+		if (!Engine::Get().callback)
+			return true;
+		CancelActiveContextMenu();
+		NSView *web_view = contents_->GetNativeView().GetNativeNSView();
+		if (!web_view || !web_view.window)
+			return true;
+
+		NSPoint local_point;
+		if (web_view.isFlipped) {
+			local_point = NSMakePoint(params.x, params.y);
+		} else {
+			local_point = NSMakePoint(params.x, NSHeight(web_view.bounds) - params.y);
+		}
+		NSPoint window_point = [web_view convertPoint:local_point toView:nil];
+		NSPoint screen_point = [web_view.window convertPointToScreen:window_point];
+
+		const uint64_t request_id = Engine::Get().Next();
+		active_context_menu_ = std::make_unique<ContextMenuRequest>();
+		active_context_menu_->request_id = request_id;
+		active_context_menu_->rfh_id = render_frame_host.GetGlobalId();
+		active_context_menu_->document_epoch = document_epoch_;
+		active_context_menu_->params = params;
+		active_context_menu_->showing = true;
+		contents_->SetShowingContextMenu(true);
+
+		ri_context_menu_data data{};
+		data.x = static_cast<int32_t>(std::lround(screen_point.x));
+		data.y = static_cast<int32_t>(std::lround(screen_point.y));
+		data.can_copy = (params.edit_flags & blink::ContextMenuDataEditFlags::kCanCopy) != 0;
+		data.can_cut = (params.edit_flags & blink::ContextMenuDataEditFlags::kCanCut) != 0;
+		data.can_paste = (params.edit_flags & blink::ContextMenuDataEditFlags::kCanPaste) != 0;
+		data.can_undo = (params.edit_flags & blink::ContextMenuDataEditFlags::kCanUndo) != 0;
+		data.can_redo = (params.edit_flags & blink::ContextMenuDataEditFlags::kCanRedo) != 0;
+		data.is_editable = params.is_editable ? 1 : 0;
+
+		PendingEvent event{RI_CONTEXT_MENU_REQUESTED, profile_, id_, 0, request_id, RI_OK, {}, {}};
+		event.context_menu_data = data;
+		event.context_menu_link_url = params.link_url.is_valid() ? params.link_url.spec() : "";
+		event.context_menu_src_url = params.src_url.is_valid() ? params.src_url.spec() : "";
+		event.context_menu_selection = base::UTF16ToUTF8(params.selection_text);
+		event.document_epoch = document_epoch_;
+		Engine::Get().Emit(std::move(event));
+		return true;
+	}
+	void FinishContextMenu(bool link_followed) {
+		if (active_context_menu_) {
+			if (active_context_menu_->showing) {
+				active_context_menu_->showing = false;
+				contents_->SetShowingContextMenu(false);
+				GURL link = link_followed ? active_context_menu_->params.link_url : GURL();
+				contents_->NotifyContextMenuClosed(link);
+			}
+			active_context_menu_.reset();
+		}
+	}
+	void CancelActiveContextMenu() { FinishContextMenu(false); }
+	ri_status ExecuteEditCommand(const char *command) {
+		if (!command)
+			return RI_INVALID_ARGUMENT;
+		auto *frame = contents_->GetPrimaryMainFrame();
+		if (!frame || !frame->IsRenderFrameLive())
+			return RI_NOT_READY;
+		std::string_view cmd(command);
+		if (cmd == "Undo") {
+			contents_->Undo();
+		} else if (cmd == "Redo") {
+			contents_->Redo();
+		} else if (cmd == "Cut") {
+			contents_->Cut();
+		} else if (cmd == "Copy") {
+			contents_->Copy();
+		} else if (cmd == "Paste") {
+			contents_->Paste();
+		} else if (cmd == "PasteAndMatchStyle") {
+			contents_->PasteAndMatchStyle();
+		} else if (cmd == "Delete") {
+			contents_->Delete();
+		} else if (cmd == "SelectAll") {
+			contents_->SelectAll();
+		} else if (cmd == "Unselect") {
+			contents_->CollapseSelection();
+		} else {
+			return RI_INVALID_ARGUMENT;
+		}
+		return RI_OK;
+	}
+	ri_status ContextMenuExecute(uint64_t request_id, ri_context_menu_action action,
+								 ri_handle *out_tab) {
+		if (!active_context_menu_ || active_context_menu_->request_id != request_id ||
+			active_context_menu_->document_epoch != document_epoch_) {
+			return RI_CANCELLED;
+		}
+		auto *rfh = content::RenderFrameHost::FromID(active_context_menu_->rfh_id);
+		if (!rfh || !rfh->IsRenderFrameLive()) {
+			CancelActiveContextMenu();
+			return RI_CANCELLED;
+		}
+
+		const auto &params = active_context_menu_->params;
+		bool link_followed = false;
+
+		switch (action) {
+		case RI_CONTEXT_ACTION_BACK: {
+			auto &controller = contents_->GetController();
+			if (controller.CanGoBack()) {
+				controller.GoBack();
+			}
+			if (out_tab)
+				*out_tab = id_;
+			break;
+		}
+		case RI_CONTEXT_ACTION_FORWARD: {
+			auto &controller = contents_->GetController();
+			if (controller.CanGoForward()) {
+				controller.GoForward();
+			}
+			if (out_tab)
+				*out_tab = id_;
+			break;
+		}
+		case RI_CONTEXT_ACTION_RELOAD: {
+			contents_->GetController().Reload(content::ReloadType::NORMAL, false);
+			if (out_tab)
+				*out_tab = id_;
+			break;
+		}
+		case RI_CONTEXT_ACTION_OPEN_LINK_CURRENT_TAB: {
+			if (!params.link_url.is_valid())
+				return RI_NOT_READY;
+			content::Referrer referrer = content::Referrer::SanitizeForRequest(
+				params.link_url,
+				content::Referrer(params.frame_url.GetAsReferrer(), params.referrer_policy));
+			content::OpenURLParams open_url_params(
+				params.link_url, referrer, WindowOpenDisposition::CURRENT_TAB,
+				ui::PAGE_TRANSITION_LINK, /*is_renderer_initiated=*/false);
+			open_url_params.initiator_origin = params.frame_origin;
+			open_url_params.source_site_instance = rfh->GetSiteInstance();
+			contents_->GetController().LoadURLWithParams(
+				content::NavigationController::LoadURLParams(open_url_params));
+			link_followed = true;
+			if (out_tab)
+				*out_tab = id_;
+			break;
+		}
+		case RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB: {
+			if (!params.link_url.is_valid())
+				return RI_NOT_READY;
+			if (!out_tab)
+				return RI_INVALID_ARGUMENT;
+			auto &e = Engine::Get();
+			auto profile_it = e.profiles.find(profile_);
+			if (profile_it == e.profiles.end() || !profile_it->second.profile)
+				return RI_NOT_READY;
+
+			content::Referrer referrer = content::Referrer::SanitizeForRequest(
+				params.link_url,
+				content::Referrer(params.frame_url.GetAsReferrer(), params.referrer_policy));
+			content::OpenURLParams open_url_params(
+				params.link_url, referrer, WindowOpenDisposition::NEW_BACKGROUND_TAB,
+				ui::PAGE_TRANSITION_LINK, /*is_renderer_initiated=*/false);
+			open_url_params.initiator_origin = params.frame_origin;
+			open_url_params.source_site_instance = rfh->GetSiteInstance();
+
+			const auto new_id = e.Next();
+			content::WebContents::CreateParams create_params(profile_it->second.profile,
+															 rfh->GetSiteInstance());
+			create_params.initially_hidden = true;
+			auto new_contents = content::WebContents::Create(create_params);
+			new_contents->GetController().LoadURLWithParams(
+				content::NavigationController::LoadURLParams(open_url_params));
+
+			auto child = std::make_unique<Tab>(new_id, profile_, std::move(new_contents));
+			auto *child_tab = child.get();
+			e.tabs.emplace(new_id, std::move(child));
+			child_tab->PublishNavigationState();
+			child_tab->PublishCurrentFavicon();
+
+			*out_tab = new_id;
+			link_followed = true;
+			break;
+		}
+		case RI_CONTEXT_ACTION_COPY_LINK_ADDRESS: {
+			const std::string text = params.unfiltered_link_url.is_valid()
+										 ? params.unfiltered_link_url.spec()
+										 : params.link_url.spec();
+			if (!text.empty()) {
+				NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+				[pasteboard clearContents];
+				[pasteboard setString:[NSString stringWithUTF8String:text.c_str()]
+							  forType:NSPasteboardTypeString];
+			}
+			if (out_tab)
+				*out_tab = id_;
+			break;
+		}
+		case RI_CONTEXT_ACTION_COPY_IMAGE_ADDRESS: {
+			if (params.src_url.is_valid()) {
+				std::string text = params.src_url.spec();
+				NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+				[pasteboard clearContents];
+				[pasteboard setString:[NSString stringWithUTF8String:text.c_str()]
+							  forType:NSPasteboardTypeString];
+			}
+			if (out_tab)
+				*out_tab = id_;
+			break;
+		}
+		case RI_CONTEXT_ACTION_UNDO:
+			contents_->Undo();
+			if (out_tab)
+				*out_tab = id_;
+			break;
+		case RI_CONTEXT_ACTION_REDO:
+			contents_->Redo();
+			if (out_tab)
+				*out_tab = id_;
+			break;
+		case RI_CONTEXT_ACTION_CUT:
+			contents_->Cut();
+			if (out_tab)
+				*out_tab = id_;
+			break;
+		case RI_CONTEXT_ACTION_COPY:
+			contents_->Copy();
+			if (out_tab)
+				*out_tab = id_;
+			break;
+		case RI_CONTEXT_ACTION_PASTE:
+			contents_->Paste();
+			if (out_tab)
+				*out_tab = id_;
+			break;
+		case RI_CONTEXT_ACTION_PASTE_AND_MATCH_STYLE:
+			contents_->PasteAndMatchStyle();
+			if (out_tab)
+				*out_tab = id_;
+			break;
+		case RI_CONTEXT_ACTION_DELETE:
+			contents_->Delete();
+			if (out_tab)
+				*out_tab = id_;
+			break;
+		case RI_CONTEXT_ACTION_SELECT_ALL:
+			contents_->SelectAll();
+			if (out_tab)
+				*out_tab = id_;
+			break;
+		default:
+			return RI_INVALID_ARGUMENT;
+		}
+
+		FinishContextMenu(link_followed);
+		return RI_OK;
+	}
+	ri_status ContextMenuDismiss(uint64_t request_id) {
+		if (!active_context_menu_ || active_context_menu_->request_id != request_id) {
+			return RI_CANCELLED;
+		}
+		FinishContextMenu(false);
+		return RI_OK;
+	}
 
 private:
+	struct ContextMenuRequest {
+		uint64_t request_id = 0;
+		content::GlobalRenderFrameHostId rfh_id;
+		uint64_t document_epoch = 0;
+		content::ContextMenuParams params;
+		bool showing = false;
+	};
+	std::unique_ptr<ContextMenuRequest> active_context_menu_;
 	ri_handle id_, profile_;
 	std::optional<AutocompleteMatch> accepted_match_;
 	std::u16string accepted_text_;
@@ -506,6 +812,14 @@ void Engine::Emit(PendingEvent event) {
 									  value.code,		value.text.c_str(), value.url.c_str()};
 				public_event.favicon_png = value.favicon_png.data();
 				public_event.favicon_png_size = value.favicon_png.size();
+				ri_context_menu_data menu_data{};
+				if (value.context_menu_data) {
+					menu_data = *value.context_menu_data;
+					menu_data.link_url = value.context_menu_link_url.c_str();
+					menu_data.src_url = value.context_menu_src_url.c_str();
+					menu_data.selection_text = value.context_menu_selection.c_str();
+					public_event.context_menu = &menu_data;
+				}
 				e.callback(e.context, &public_event);
 			},
 			std::move(event), epoch));
@@ -523,7 +837,7 @@ ri_status Info(ri_sdk_info *info) {
 			 RI_API_VERSION_2,
 			 RI_CAP_NATIVE_VIEW | RI_CAP_PERSISTENT_PROFILES | RI_CAP_NAVIGATION |
 				 RI_CAP_JAVASCRIPT | RI_CAP_POPUP_CONTENTS | RI_CAP_APPLICATION_EVENTS |
-				 RI_CAP_FAVICON,
+				 RI_CAP_FAVICON | RI_CAP_CONTEXT_MENU,
 			 "chromium",
 			 version_info::GetVersionNumber().data(),
 			 version_info::GetLastChange().data()};
@@ -533,6 +847,8 @@ ri_status SetCallback(ri_event_callback callback, void *context) {
 	if (auto status = UI(); status != RI_OK)
 		return status;
 	auto &e = Engine::Get();
+	for (auto &[_, tab] : e.tabs)
+		tab->CancelActiveContextMenu();
 	++e.callback_epoch;
 	e.callback = callback;
 	e.context = context;
@@ -638,6 +954,7 @@ ri_status Attach(ri_handle id, void *parent) {
 		view.hidden = NO;
 		tab->contents()->WasShown();
 	} else {
+		tab->CancelActiveContextMenu();
 		view.hidden = YES;
 		tab->contents()->WasHidden();
 	}
@@ -886,6 +1203,31 @@ ri_status FaviconCancel(ri_handle id) {
 	sessions.at(id)->Cancel();
 	return RI_OK;
 }
+ri_status TabExecuteEditCommand(ri_handle tab_id, const char *command) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	auto *tab = Find(tab_id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	return tab->ExecuteEditCommand(command);
+}
+ri_status TabContextMenuExecute(ri_handle tab_id, uint64_t request_id,
+								ri_context_menu_action action, ri_handle *out_tab) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	auto *tab = Find(tab_id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	return tab->ContextMenuExecute(request_id, action, out_tab);
+}
+ri_status TabContextMenuDismiss(ri_handle tab_id, uint64_t request_id) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	auto *tab = Find(tab_id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	return tab->ContextMenuDismiss(request_id);
+}
 const ri_api_v2 kAPIv2 = [] {
 	ri_api_v2 api{};
 	api.struct_size = sizeof(api);
@@ -904,6 +1246,9 @@ const ri_api_v2 kAPIv2 = [] {
 	api.tab_reload = ReloadV2;
 	api.tab_back = Back;
 	api.tab_forward = Forward;
+	api.tab_execute_edit_command = TabExecuteEditCommand;
+	api.tab_context_menu_execute = TabContextMenuExecute;
+	api.tab_context_menu_dismiss = TabContextMenuDismiss;
 	api.tab_evaluate_javascript = Evaluate;
 	api.request_quit = Quit;
 	api.omnibar_open = OmnibarOpen;
