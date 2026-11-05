@@ -15,7 +15,6 @@ extern "C" {
 #endif
 
 #define RI_API_VERSION_2 2u
-#define RI_API_V2_MIN_STRUCT_SIZE 344u
 
 typedef uint64_t ri_handle;
 
