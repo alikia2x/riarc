@@ -36,17 +36,20 @@
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/page_navigator.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/isolated_world_ids.h"
 #include "content/public/common/referrer.h"
+#include "content/public/common/url_constants.h"
 #include "riarc/sdk/chromium/ri_application_events.h"
 #include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
 #include "riarc/sdk/include/riarc.h"
 #include "services/network/public/cpp/resource_request_body.h"
 #include "third_party/blink/public/common/context_menu_data/edit_flags.h"
+#include "third_party/blink/public/mojom/context_menu/context_menu.mojom-shared.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
 #include "ui/gfx/codec/png_codec.h"
@@ -370,7 +373,8 @@ public:
 		data.can_redo = (params.edit_flags & blink::ContextMenuDataEditFlags::kCanRedo) != 0;
 		data.is_editable = params.is_editable ? 1 : 0;
 
-		PendingEvent event{RI_CONTEXT_MENU_REQUESTED, profile_, id_, 0, request_id, RI_OK, {}, {}};
+		const int flags = CanOpenContextImage(params) ? RI_CONTEXT_MENU_CAN_OPEN_IMAGE : 0;
+		PendingEvent event{RI_CONTEXT_MENU_REQUESTED, profile_, id_, 0, request_id, flags, {}, {}};
 		event.context_menu_data = data;
 		event.context_menu_link_url = params.link_url.is_valid() ? params.link_url.spec() : "";
 		event.context_menu_src_url = params.src_url.is_valid() ? params.src_url.spec() : "";
@@ -391,6 +395,31 @@ public:
 		}
 	}
 	void CancelActiveContextMenu() { FinishContextMenu(false); }
+	bool HasContextMenuRequest(uint64_t request_id, uint64_t document_epoch) const {
+		return active_context_menu_ && active_context_menu_->request_id == request_id &&
+			   document_epoch_ == document_epoch;
+	}
+	static bool CanOpenContextImage(const content::ContextMenuParams &params) {
+		return params.media_type == blink::mojom::ContextMenuDataMediaType::kImage &&
+			   params.src_url.is_valid() && !params.src_url.SchemeIs(content::kChromeUIScheme);
+	}
+	static content::NavigationController::LoadURLParams
+	ContextMenuNavigation(const GURL &url, const content::ContextMenuParams &params,
+						  content::RenderFrameHost &frame, WindowOpenDisposition disposition) {
+		const auto id = frame.GetGlobalId();
+		auto referrer = content::Referrer::SanitizeForRequest(
+			url, content::Referrer(params.frame_url.GetAsReferrer(), params.referrer_policy));
+		auto navigation = content::OpenURLParams::CreateBrowserInitiated(
+			url, disposition, ui::PAGE_TRANSITION_LINK, referrer,
+			/*started_from_context_menu=*/true);
+		navigation.source_render_process_id = id.child_id.value();
+		navigation.source_render_frame_id = id.frame_routing_id;
+		navigation.initiator_process_id = id.child_id.value();
+		navigation.initiator_frame_token = frame.GetFrameToken();
+		navigation.initiator_origin = params.frame_origin;
+		navigation.source_site_instance = frame.GetSiteInstance();
+		return content::NavigationController::LoadURLParams(navigation);
+	}
 	ri_status ExecuteEditCommand(const char *command) {
 		if (!command)
 			return RI_INVALID_ARGUMENT;
@@ -464,23 +493,20 @@ public:
 		case RI_CONTEXT_ACTION_OPEN_LINK_CURRENT_TAB: {
 			if (!params.link_url.is_valid())
 				return RI_NOT_READY;
-			content::Referrer referrer = content::Referrer::SanitizeForRequest(
-				params.link_url,
-				content::Referrer(params.frame_url.GetAsReferrer(), params.referrer_policy));
-			content::OpenURLParams open_url_params(
-				params.link_url, referrer, WindowOpenDisposition::CURRENT_TAB,
-				ui::PAGE_TRANSITION_LINK, /*is_renderer_initiated=*/false);
-			open_url_params.initiator_origin = params.frame_origin;
-			open_url_params.source_site_instance = rfh->GetSiteInstance();
-			contents_->GetController().LoadURLWithParams(
-				content::NavigationController::LoadURLParams(open_url_params));
-			link_followed = true;
+			auto navigation = ContextMenuNavigation(params.link_url, params, *rfh,
+													WindowOpenDisposition::CURRENT_TAB);
+			// Starting navigation invalidates the active request synchronously.
+			FinishContextMenu(true);
+			contents_->GetController().LoadURLWithParams(navigation);
 			if (out_tab)
 				*out_tab = id_;
-			break;
+			return RI_OK;
 		}
-		case RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB: {
-			if (!params.link_url.is_valid())
+		case RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB:
+		case RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB: {
+			const bool open_image = action == RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB;
+			const GURL &url = open_image ? params.src_url : params.link_url;
+			if (open_image ? !CanOpenContextImage(params) : !url.is_valid())
 				return RI_NOT_READY;
 			if (!out_tab)
 				return RI_INVALID_ARGUMENT;
@@ -489,31 +515,21 @@ public:
 			if (profile_it == e.profiles.end() || !profile_it->second.profile)
 				return RI_NOT_READY;
 
-			content::Referrer referrer = content::Referrer::SanitizeForRequest(
-				params.link_url,
-				content::Referrer(params.frame_url.GetAsReferrer(), params.referrer_policy));
-			content::OpenURLParams open_url_params(
-				params.link_url, referrer, WindowOpenDisposition::NEW_BACKGROUND_TAB,
-				ui::PAGE_TRANSITION_LINK, /*is_renderer_initiated=*/false);
-			open_url_params.initiator_origin = params.frame_origin;
-			open_url_params.source_site_instance = rfh->GetSiteInstance();
+			auto navigation =
+				ContextMenuNavigation(url, params, *rfh, WindowOpenDisposition::NEW_BACKGROUND_TAB);
 
 			const auto new_id = e.Next();
 			content::WebContents::CreateParams create_params(profile_it->second.profile,
 															 rfh->GetSiteInstance());
 			create_params.initially_hidden = true;
 			auto new_contents = content::WebContents::Create(create_params);
-			new_contents->GetController().LoadURLWithParams(
-				content::NavigationController::LoadURLParams(open_url_params));
-
 			auto child = std::make_unique<Tab>(new_id, profile_, std::move(new_contents));
 			auto *child_tab = child.get();
 			e.tabs.emplace(new_id, std::move(child));
-			child_tab->PublishNavigationState();
-			child_tab->PublishCurrentFavicon();
+			child_tab->contents()->GetController().LoadURLWithParams(navigation);
 
 			*out_tab = new_id;
-			link_followed = true;
+			link_followed = !open_image;
 			break;
 		}
 		case RI_CONTEXT_ACTION_COPY_LINK_ADDRESS: {
@@ -803,6 +819,10 @@ void Engine::Emit(PendingEvent event) {
 					return;
 				}
 				if (!popup && value.tab && !e.tabs.contains(value.tab))
+					return;
+				if (value.type == RI_CONTEXT_MENU_REQUESTED &&
+					!e.tabs.at(value.tab)->HasContextMenuRequest(value.request,
+																 value.document_epoch))
 					return;
 				if (value.type == RI_FAVICON_CHANGED &&
 					e.tabs.at(value.tab)->document_epoch() != value.document_epoch)

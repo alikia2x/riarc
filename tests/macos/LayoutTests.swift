@@ -23,7 +23,6 @@ final class MockCommandBarDelegate: CommandBarDelegate {
 }
 
 final class MockSidebarActionDelegate: SidebarActionDelegate {
-	var lastAction: String?
 	var lastCommand: BrowserCommand?
 	var selectedTab: Int?
 	var closedTab: Int?
@@ -32,10 +31,6 @@ final class MockSidebarActionDelegate: SidebarActionDelegate {
 
 	func sidebarPerform(_ command: BrowserCommand) {
 		lastCommand = command
-	}
-
-	func sidebarAction(_ action: String) {
-		lastAction = action
 	}
 
 	func sidebarSelectTab(_ index: Int) {
@@ -468,7 +463,7 @@ struct LayoutTests {
 			session.sidebarSelectTab(0)
 			precondition(model.snapshot.canGoBack && !model.snapshot.canGoForward && model.snapshot.isLoading,
 			             "switching tabs must restore that tab's history and loading state")
-			session.sidebarAction("stop")
+			model.perform(.stop())
 			precondition(MockSessionSDK.stopped == 2, "the loading control must stop the active tab")
 			MockSessionSDK.emit(RI_NAV_STATE_CHANGED, tab: 2, code: Int32(RI_NAV_CAN_GO_FORWARD))
 			precondition(!model.snapshot.canGoBack && model.snapshot.canGoForward && !model.snapshot.isLoading,
@@ -553,10 +548,10 @@ struct LayoutTests {
 		sidebar.actionDelegate = delegate
 		sidebar.update(items: [], activeHandle: nil, url: "https://example.com", favicon: nil, animated: false)
 		precondition(sidebar.model.snapshot.locationURL == "https://example.com")
-		sidebar.model.perform("location")
-		precondition(delegate.lastAction == "location", "the hosted address capsule must route through the existing delegate")
-		sidebar.model.perform("new")
-		precondition(delegate.lastAction == "new", "the new-tab row must preserve the existing command path")
+		sidebar.model.perform(.editLocation)
+		precondition(delegate.lastCommand == .editLocation, "the address capsule must route the location command")
+		sidebar.model.perform(.newTab)
+		precondition(delegate.lastCommand == .newTab, "the new-tab row must route the new tab command")
 		let hosts = sidebar.subviews.compactMap { $0 as? NSHostingView<SidebarView> }
 		precondition(hosts.count == 1 && hosts[0].rootView.model === sidebar.model,
 		             "the complete sidebar must share one stable SwiftUI hosting view and model")
@@ -744,8 +739,8 @@ struct LayoutTests {
 		precondition(BrowserCommand(event: makeEvent("s", .command, 1)) == .toggleSidebar)
 		precondition(BrowserCommand(event: makeEvent("\t", .control, 48)) == .selectNextTab)
 		precondition(BrowserCommand(event: makeEvent("\t", [.control, .shift], 48)) == .selectPreviousTab)
-		precondition(BrowserCommand(event: makeEvent("", [.command, .option], 124)) == .selectNextTab)
-		precondition(BrowserCommand(event: makeEvent("", [.command, .option], 123)) == .selectPreviousTab)
+		precondition(BrowserCommand(event: makeEvent("", [.command, .option, .numericPad], 124)) == .selectNextTab)
+		precondition(BrowserCommand(event: makeEvent("", [.command, .option, .numericPad], 123)) == .selectPreviousTab)
 		precondition(BrowserCommand(event: makeEvent("q", .command, 12)) == .quit)
 		precondition(BrowserCommand(event: makeEvent("x", .command, 7)) == nil)
 
@@ -767,30 +762,44 @@ struct LayoutTests {
 			let menuTitles = mainMenu.items.compactMap { $0.submenu?.title }
 			precondition(menuTitles.contains("RiArc") && menuTitles.contains("File") && menuTitles.contains("Edit") && menuTitles.contains("View") && menuTitles.contains("History") && menuTitles.contains("Window"))
 
-			let validateAction: (Selector) -> Bool = { action in
-				let item = NSMenuItem(title: "", action: action, keyEquivalent: "")
-				return session.validateMenuItem(item)
+			let menuItem: (BrowserCommand) -> NSMenuItem = { command in
+				mainMenu.items.compactMap(\.submenu).flatMap(\.items).first { $0.title == command.title }!
 			}
+			let validate: (BrowserCommand) -> Bool = { session.validateMenuItem(menuItem($0)) }
 
-			precondition(validateAction(#selector(BrowserSessionCoordinator.commandNewTab(_:))), "New tab always valid")
-			precondition(validateAction(#selector(BrowserSessionCoordinator.commandToggleSidebar(_:))), "Toggle sidebar always valid")
-			precondition(validateAction(#selector(BrowserSessionCoordinator.commandQuit(_:))), "Quit always valid")
-			precondition(!validateAction(#selector(BrowserSessionCoordinator.commandCloseTab(_:))), "Close tab invalid with 0 tabs")
-			precondition(!validateAction(#selector(BrowserSessionCoordinator.commandReload(_:))), "Reload invalid with 0 tabs")
-			precondition(!validateAction(#selector(BrowserSessionCoordinator.commandReloadIgnoringCache(_:))), "Force reload invalid with 0 tabs")
-			precondition(!validateAction(#selector(BrowserSessionCoordinator.commandSelectNextTab(_:))), "Select next tab invalid with 0 tabs")
+			precondition(validate(.newTab), "New Tab is available when the profile is ready")
+			precondition(validate(.toggleSidebar))
+			precondition(validate(.quit))
+			precondition(!validate(.closeTab()), "Close Tab requires a tab or an open command bar")
+			precondition(!validate(.reload()), "Reload requires an open tab")
+			precondition(!validate(.reloadIgnoringCache()), "Force Reload requires an open tab")
+			precondition(!validate(.selectNextTab), "Switching tabs requires two open tabs")
 
 			MockSessionSDK.openTab()
 			session.sidebarSelectTab(0)
-			precondition(validateAction(#selector(BrowserSessionCoordinator.commandCloseTab(_:))), "Close tab valid with 1 tab")
-			precondition(validateAction(#selector(BrowserSessionCoordinator.commandReload(_:))), "Reload valid with 1 tab")
-			precondition(validateAction(#selector(BrowserSessionCoordinator.commandEditLocation(_:))), "Edit location valid with 1 tab")
-			precondition(!validateAction(#selector(BrowserSessionCoordinator.commandSelectNextTab(_:))), "Select next tab invalid with 1 tab")
-			precondition(!validateAction(#selector(BrowserSessionCoordinator.commandSelectPreviousTab(_:))), "Select previous tab invalid with 1 tab")
+			precondition(validate(.closeTab()))
+			precondition(validate(.reload()))
+			precondition(validate(.editLocation))
+			precondition(!validate(.selectNextTab))
+			precondition(!validate(.selectPreviousTab))
+
+			let window = NSApp.windows.first { $0.delegate === session } as! ArcWindow
+			let layout = window.contentView as! ArcLayoutContainerView
+			precondition(window.performKeyEquivalent(with: makeEvent("l", .command, 37)))
+			precondition(!layout.commandBar.isHidden)
+			precondition(window.performKeyEquivalent(with: makeEvent("w", .command, 13)))
+			precondition(layout.commandBar.isHidden && MockSessionSDK.live == [2],
+			             "Close Tab must dismiss the open command bar and keep the current tab")
 
 			MockSessionSDK.openTab()
-			precondition(validateAction(#selector(BrowserSessionCoordinator.commandSelectNextTab(_:))), "Select next tab valid with 2 tabs")
-			precondition(validateAction(#selector(BrowserSessionCoordinator.commandSelectPreviousTab(_:))), "Select previous tab valid with 2 tabs")
+			precondition(validate(.selectNextTab))
+			precondition(validate(.selectPreviousTab))
+			layout.sidebar.model.perform(.reload(2))
+			precondition(MockSessionSDK.reloaded == 2 && MockSessionSDK.attached == 3,
+			             "Reloading a sidebar tab must target its row while preserving selection")
+			layout.sidebar.model.perform(.closeTab(99))
+			precondition(MockSessionSDK.live == [2, 3],
+			             "A stale sidebar action must not close the selected tab")
 
 			precondition(MockSessionSDK.attached == 3, "second tab selected on popup")
 			session.perform(.selectNextTab)
@@ -800,7 +809,8 @@ struct LayoutTests {
 			session.perform(.selectPreviousTab)
 			precondition(MockSessionSDK.attached == 2, "cycling prev wrapped back to first tab")
 
-			session.perform(.reloadIgnoringCache())
+			let forceReload = menuItem(.reloadIgnoringCache())
+			precondition(NSApp.sendAction(forceReload.action!, to: forceReload.target, from: forceReload))
 			precondition(MockSessionSDK.reloaded == 2 && MockSessionSDK.reloadedFlags == 1, "force reload must pass mode 1")
 		}
 	}

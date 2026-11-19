@@ -78,47 +78,14 @@ enum BrowserCommand: Equatable {
         }
     }
 
+    private static let shortcuts: [Self] = [
+        .newTab, .editLocation, .closeTab(), .reload(), .reloadIgnoringCache(),
+        .stop(), .back(), .forward(), .toggleSidebar, .selectNextTab, .selectPreviousTab, .quit
+    ]
+
     init?(event: NSEvent) {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
-
-        if flags == .command {
-            switch chars {
-            case "s": self = .toggleSidebar
-            case "t": self = .newTab
-            case "l": self = .editLocation
-            case "w": self = .closeTab()
-            case "r": self = .reload()
-            case ".": self = .stop()
-            case "[": self = .back()
-            case "]": self = .forward()
-            case "q": self = .quit
-            default: return nil
-            }
-            return
-        }
-
-        if flags == [.command, .shift] {
-            if chars == "r" {
-                self = .reloadIgnoringCache()
-                return
-            }
-        }
-
-        if flags == .control {
-            if event.keyCode == 48 || chars == "\t" {
-                self = .selectNextTab
-                return
-            }
-        }
-
-        if flags == [.control, .shift] {
-            if event.keyCode == 48 || chars == "\t" {
-                self = .selectPreviousTab
-                return
-            }
-        }
-
+        guard event.type == .keyDown else { return nil }
+        let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
         if flags == [.command, .option] {
             if event.keyCode == 124 {
                 self = .selectNextTab
@@ -128,8 +95,11 @@ enum BrowserCommand: Equatable {
                 return
             }
         }
-
-        return nil
+        let key = event.keyCode == 48 ? "\t" : event.charactersIgnoringModifiers?.lowercased()
+        guard let command = Self.shortcuts.first(where: {
+            $0.keyEquivalentModifierMask == flags && $0.keyEquivalent.lowercased() == key
+        }) else { return nil }
+        self = command
     }
 }
 

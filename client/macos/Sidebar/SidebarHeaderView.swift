@@ -17,19 +17,18 @@ struct SidebarHeaderView: View {
 		VStack(spacing: 16) {
 			HStack(spacing: 0) {
 				Color.clear.frame(width: 68, height: 24)
-				control("sidebar.left", label: "Toggle Sidebar", action: "sidebar")
+				control("sidebar.left", command: .toggleSidebar)
 				Spacer(minLength: 4)
 				HStack(spacing: 8) {
-					control("arrow.left", label: "Back", action: "back", enabled: model.snapshot.canGoBack)
-					control("arrow.right", label: "Forward", action: "forward", enabled: model.snapshot.canGoForward)
+					control("arrow.left", command: .back(), enabled: model.snapshot.canGoBack)
+					control("arrow.right", command: .forward(), enabled: model.snapshot.canGoForward)
 					control(model.snapshot.isLoading ? "xmark" : "arrow.clockwise",
-					        label: model.snapshot.isLoading ? "Stop Loading" : "Reload",
-					        action: model.snapshot.isLoading ? "stop" : "reload",
+					        command: model.snapshot.isLoading ? .stop() : .reload(),
 					        enabled: model.snapshot.activeHandle != nil)
 				}
 			}
 			.padding(.horizontal, 10)
-			Button { model.perform("location") } label: {
+			Button { model.perform(.editLocation) } label: {
 				HStack(spacing: 6) {
 					SidebarFavicon(image: model.snapshot.locationFavicon,
 					               fallback: model.snapshot.locationURL.isEmpty ? "magnifyingglass" : "globe",
@@ -60,9 +59,9 @@ struct SidebarHeaderView: View {
 		.frame(height: 96)
 	}
 
-	private func control(_ symbol: String, label: String, action: String, enabled: Bool = true) -> some View {
-		SidebarIconButton(symbol: symbol, label: label, foreground: colors.toolbarIcon,
+	private func control(_ symbol: String, command: BrowserCommand, enabled: Bool = true) -> some View {
+		SidebarIconButton(symbol: symbol, label: command.title, foreground: colors.toolbarIcon,
 		                  hoverFill: colors.hover, symbolSize: symbol == "sidebar.left" ? 16 : 14,
-		                  enabled: enabled) { model.perform(action) }
+		                  enabled: enabled) { model.perform(command) }
 	}
 }

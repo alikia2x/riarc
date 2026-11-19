@@ -3,6 +3,14 @@ import AppKit
 final class MainMenuController {
     static func install(with coordinator: BrowserSessionCoordinator) {
         let mainMenu = NSMenu(title: "MainMenu")
+        func add(_ command: BrowserCommand, to menu: NSMenu) {
+            let item = menu.addItem(withTitle: command.title,
+                                    action: #selector(BrowserSessionCoordinator.performMenuCommand(_:)),
+                                    keyEquivalent: command.keyEquivalent)
+            item.target = coordinator
+            item.representedObject = command
+            item.keyEquivalentModifierMask = command.keyEquivalentModifierMask
+        }
 
         // 1. Application Menu
         let appMenuItem = NSMenuItem()
@@ -15,24 +23,16 @@ final class MainMenuController {
         hideOthersItem.keyEquivalentModifierMask = [.command, .option]
         appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
         appMenu.addItem(NSMenuItem.separator())
-        let quitItem = appMenu.addItem(withTitle: "Quit RiArc", action: #selector(BrowserSessionCoordinator.commandQuit(_:)), keyEquivalent: "q")
-        quitItem.target = coordinator
-        quitItem.keyEquivalentModifierMask = .command
+        add(.quit, to: appMenu)
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
         // 2. File Menu
         let fileMenuItem = NSMenuItem()
         let fileMenu = NSMenu(title: "File")
-        let newTabItem = fileMenu.addItem(withTitle: "New Tab", action: #selector(BrowserSessionCoordinator.commandNewTab(_:)), keyEquivalent: "t")
-        newTabItem.target = coordinator
-        newTabItem.keyEquivalentModifierMask = .command
-        let openLocationItem = fileMenu.addItem(withTitle: "Open Location…", action: #selector(BrowserSessionCoordinator.commandEditLocation(_:)), keyEquivalent: "l")
-        openLocationItem.target = coordinator
-        openLocationItem.keyEquivalentModifierMask = .command
-        let closeTabItem = fileMenu.addItem(withTitle: "Close Tab", action: #selector(BrowserSessionCoordinator.commandCloseTab(_:)), keyEquivalent: "w")
-        closeTabItem.target = coordinator
-        closeTabItem.keyEquivalentModifierMask = .command
+        add(.newTab, to: fileMenu)
+        add(.editLocation, to: fileMenu)
+        add(.closeTab(), to: fileMenu)
         fileMenuItem.submenu = fileMenu
         mainMenu.addItem(fileMenuItem)
 
@@ -61,31 +61,19 @@ final class MainMenuController {
         // 4. View Menu
         let viewMenuItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
-        let toggleSidebarItem = viewMenu.addItem(withTitle: "Toggle Sidebar", action: #selector(BrowserSessionCoordinator.commandToggleSidebar(_:)), keyEquivalent: "s")
-        toggleSidebarItem.target = coordinator
-        toggleSidebarItem.keyEquivalentModifierMask = .command
+        add(.toggleSidebar, to: viewMenu)
         viewMenu.addItem(NSMenuItem.separator())
-        let stopItem = viewMenu.addItem(withTitle: "Stop Loading", action: #selector(BrowserSessionCoordinator.commandStop(_:)), keyEquivalent: ".")
-        stopItem.target = coordinator
-        stopItem.keyEquivalentModifierMask = .command
-        let reloadItem = viewMenu.addItem(withTitle: "Reload Page", action: #selector(BrowserSessionCoordinator.commandReload(_:)), keyEquivalent: "r")
-        reloadItem.target = coordinator
-        reloadItem.keyEquivalentModifierMask = .command
-        let forceReloadItem = viewMenu.addItem(withTitle: "Force Reload Page", action: #selector(BrowserSessionCoordinator.commandReloadIgnoringCache(_:)), keyEquivalent: "R")
-        forceReloadItem.target = coordinator
-        forceReloadItem.keyEquivalentModifierMask = [.command, .shift]
+        add(.stop(), to: viewMenu)
+        add(.reload(), to: viewMenu)
+        add(.reloadIgnoringCache(), to: viewMenu)
         viewMenuItem.submenu = viewMenu
         mainMenu.addItem(viewMenuItem)
 
         // 5. History Menu
         let historyMenuItem = NSMenuItem()
         let historyMenu = NSMenu(title: "History")
-        let backItem = historyMenu.addItem(withTitle: "Back", action: #selector(BrowserSessionCoordinator.commandBack(_:)), keyEquivalent: "[")
-        backItem.target = coordinator
-        backItem.keyEquivalentModifierMask = .command
-        let forwardItem = historyMenu.addItem(withTitle: "Forward", action: #selector(BrowserSessionCoordinator.commandForward(_:)), keyEquivalent: "]")
-        forwardItem.target = coordinator
-        forwardItem.keyEquivalentModifierMask = .command
+        add(.back(), to: historyMenu)
+        add(.forward(), to: historyMenu)
         historyMenuItem.submenu = historyMenu
         mainMenu.addItem(historyMenuItem)
 
@@ -96,12 +84,8 @@ final class MainMenuController {
         minItem.keyEquivalentModifierMask = .command
         windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         windowMenu.addItem(NSMenuItem.separator())
-        let nextTabItem = windowMenu.addItem(withTitle: "Select Next Tab", action: #selector(BrowserSessionCoordinator.commandSelectNextTab(_:)), keyEquivalent: "\t")
-        nextTabItem.target = coordinator
-        nextTabItem.keyEquivalentModifierMask = .control
-        let prevTabItem = windowMenu.addItem(withTitle: "Select Previous Tab", action: #selector(BrowserSessionCoordinator.commandSelectPreviousTab(_:)), keyEquivalent: "\t")
-        prevTabItem.target = coordinator
-        prevTabItem.keyEquivalentModifierMask = [.control, .shift]
+        add(.selectNextTab, to: windowMenu)
+        add(.selectPreviousTab, to: windowMenu)
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
 

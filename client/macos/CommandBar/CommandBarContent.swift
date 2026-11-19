@@ -28,7 +28,9 @@ struct CommandBarContent: View {
 					.focused($inputFocused)
 					.onSubmit { model.submit() }
 					.onChange(of: model.text) { _, value in model.textChanged(value) }
-					.onExitCommand { model.onDismiss?() }
+					.onExitCommand {
+						if model.hasMarkedText?() != true { model.onDismiss?() }
+					}
 			}
 			.padding(.horizontal, 22)
 			.frame(height: 64)

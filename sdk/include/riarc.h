@@ -151,8 +151,12 @@ typedef enum ri_context_menu_action {
 	RI_CONTEXT_ACTION_PASTE = 12,
 	RI_CONTEXT_ACTION_PASTE_AND_MATCH_STYLE = 13,
 	RI_CONTEXT_ACTION_DELETE = 14,
-	RI_CONTEXT_ACTION_SELECT_ALL = 15
+	RI_CONTEXT_ACTION_SELECT_ALL = 15,
+	RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB = 16
 } ri_context_menu_action;
+
+/* Flags in ri_event.code for RI_CONTEXT_MENU_REQUESTED. */
+enum { RI_CONTEXT_MENU_CAN_OPEN_IMAGE = 1u << 0 };
 
 /* Context menu request payload */
 typedef struct ri_context_menu_data {

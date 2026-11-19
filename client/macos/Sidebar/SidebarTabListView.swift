@@ -81,6 +81,10 @@ struct SidebarTabRowView: View {
 		.onDrag { model.beginDrag(item.id) }
 		.modifier(SidebarDragLifecycle(model: model))
 		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarTabDropDelegate(model: model, target: item.id))
+		.contextMenu {
+			Button("Reload Tab") { model.perform(.reload(item.id)) }
+			Button("Close Tab") { model.perform(.closeTab(item.id)) }
+		}
 		.overlay(
 			SidebarInsertionMarker(visible: model.dropTarget == .before(item.id))
 				.offset(y: -(SidebarAppearance.rowSpacing + 6) / 2),
@@ -98,7 +102,7 @@ private struct SidebarNewTabRowView: View {
 	private var colors: BrowserColors { BrowserColors(isDark: colorScheme == .dark) }
 
 	var body: some View {
-		Button { model.perform("new") } label: {
+		Button { model.perform(.newTab) } label: {
 			HStack(spacing: 11) {
 				Image(systemName: "plus").font(.system(size: 14)).frame(width: 14, height: 14)
 				Text("New Tab").font(.system(size: 14))
