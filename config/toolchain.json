@@ -3,7 +3,6 @@
   "host": {
     "os": "macOS",
     "architecture": "arm64",
-    "xcodeMajor": 27,
     "observedXcodeBuild": "27A266a"
   },
   "bootstrap": {
@@ -45,7 +44,7 @@
   },
   "dependencyPolicy": "Use the selected Chromium archive's DEPS pins and official update/CIPD packages; source version and archive SHA256 are pinned in chromium-versions.json. Chromium's source archive is non-git and current gclient runhooks fails while asking Git for submodule diffs. prepare-source installs the exact official macOS arm64 clang, CPython, Rust, Node, TypeScript, and esbuild packages, then builds GN from the archive. Do not substitute Homebrew tools.",
   "macOSBuildNotes": [
-    "Use the active Xcode 27 toolchain and SDK selected by xcode-select.",
+    "scripts/ensure-hermetic-sdk.sh snapshots the macOS SDK and toolchain metadata into engine/sdk/MacOSX.sdk and engine/sdk/riarc-sdk-metadata.json.",
     "Do not build source or products inside the riarc checkout.",
     "The full Chromium dependency checkout and browser build are large; preserve at least 100 GiB free before syncing and recheck free space before building."
   ]

@@ -829,11 +829,27 @@ struct LayoutTests {
 
 			MockSessionSDK.openTab()
 			session.sidebarSelectTab(0)
+			let window = NSApp.windows.first { $0.delegate === session } as! ArcWindow
+			let layout = window.contentView as! ArcLayoutContainerView
+			session.perform(.editLocation)
+			precondition(!layout.commandBar.isHidden)
+			MockSessionSDK.emitContextMenu(tab: 2, reqID: 1002, srcURL: "https://example.com/a.png")
+			precondition(MockSessionSDK.contextMenuDismissed?.0 == 2 && MockSessionSDK.contextMenuDismissed?.1 == 1002,
+			             "context menu requested while command bar is open must be dismissed immediately")
+			session.perform(.closeTab())
+			precondition(layout.commandBar.isHidden)
+
 			MockSessionSDK.newTabOnExecute = 10
 			var execOutTab: ri_handle = 0
-			let execStatus = pointer.pointee.tab_context_menu_execute?(2, 1002, RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB, &execOutTab) ?? RI_FAILED
+			let execStatus = pointer.pointee.tab_context_menu_execute?(2, 1003, RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB, &execOutTab) ?? RI_FAILED
 			precondition(execStatus == RI_OK && execOutTab == 10 && MockSessionSDK.live.contains(10),
 			             "executing OPEN_LINK_NEW_TAB must create and return new tab handle")
+
+			MockSessionSDK.newTabOnExecute = 11
+			var imageOutTab: ri_handle = 0
+			let imageStatus = pointer.pointee.tab_context_menu_execute?(2, 1004, RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB, &imageOutTab) ?? RI_FAILED
+			precondition(imageStatus == RI_OK && imageOutTab == 11 && MockSessionSDK.live.contains(11),
+			             "executing OPEN_IMAGE_NEW_TAB must create and return new tab handle")
 		}
 	}
 }
@@ -963,7 +979,8 @@ private enum MockSessionSDK {
 		}
 		api.tab_context_menu_execute = { tab, reqID, action, outTab in
 			MockSessionSDK.contextMenuExecuted = (tab, reqID, action)
-			if action == RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB {
+			if action == RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB ||
+			   action == RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB {
 				let handle = MockSessionSDK.newTabOnExecute ?? MockSessionSDK.nextHandle
 				if MockSessionSDK.newTabOnExecute == nil {
 					MockSessionSDK.nextHandle += 1

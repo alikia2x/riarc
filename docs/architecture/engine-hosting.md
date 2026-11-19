@@ -45,17 +45,40 @@ export RIARC_BUILD_JOBS=8
 
 ## Compilation Workflow
 
-Building the SDK into the active Chromium source tree and packaging the application bundle:
+Two build loops keep client iteration fast while keeping engine builds incremental:
+
+1. Swift client changes (`client/macos/**`):
 
 ```sh
-# Build using the active engine workspace, then package build/Riarc.app
-./scripts/build-sdk.sh --engine-only --jobs 8 --verify-incremental
+# Rebuild build/RiArc and build/libRiarc.dylib against the existing engine framework
+make client
 
-# Equivalent to the engine and packaging stages of the command above
+# Or rebuild, refresh build/Riarc.app when a local engine bundle exists, and launch
+make run
+```
+
+2. Chromium SDK or upstream patch changes (`sdk/chromium/**`, `sdk/include/**`, `patches/chromium/**`):
+
+```sh
+# Preview Ninja's build plan without compiling
+./scripts/build-sdk.sh --engine-only --plan
+
+# Compile chrome, verify zero remaining Ninja actions, then run smoke tests
+./scripts/build-sdk.sh --engine-only --no-package --verify-incremental
+make client
+make smoke
+
+# Or run the combined engine + packaging target directly
 make sdk
 ```
 
-The script verifies source tree hashes against `config/chromium-versions.json`, applies the SDK source overlay and the reviewed Chromium patches, generates Ninja build rules with `config/args.gn`, compiles the `chrome` target to `out/Riarc`, and repackages the result as `build/Riarc.app`.
+`scripts/build-sdk.sh` verifies source tree hashes against `config/chromium-versions.json`, applies the SDK source overlay and the reviewed Chromium patches, ensures the hermetic macOS SDK snapshot exists, generates Ninja build rules only when `args.gn` changes, compiles the `chrome` target to `out/Riarc`, and repackages `build/Riarc.app` unless `--no-package` is passed. Concurrency defaults to host `hw.ncpu` and can be overridden with `RIARC_BUILD_JOBS` or `--jobs`.
+
+### Hermetic macOS SDK Isolation
+
+`scripts/ensure-hermetic-sdk.sh` snapshots the active macOS SDK into `engine/sdk/MacOSX.sdk` and records the snapshot's SDK and Xcode metadata (`sdkVersion`, `sdkBuildVersion`, `xcodeVersion`, `xcodeBuild`, `machineOSBuild`, and toolchain paths) in `engine/sdk/riarc-sdk-metadata.json`. `scripts/build-sdk.sh` exports `RIARC_HERMETIC_SDK_PATH`, symlinks `out/Riarc/sdk/MacOSX.sdk` to that snapshot, removes dangling legacy symlinks in `out/Riarc/sdk/xcode_links/`, and pins `mac_sdk_path = "//out/Riarc/sdk/MacOSX.sdk"` in `args.gn`.
+
+With `0007-hermetic-mac-sdk.patch`, Chromium's `sdk_info.py` and `find_sdk.py` read macOS SDK and Xcode metadata from the snapshot and `riarc-sdk-metadata.json` instead of querying host `xcodebuild`, `xcrun`, or `sw_vers`. Subsequent host macOS or Xcode updates do not alter `CR_XCODE_BUILD` or invalidate `.ninja_deps`. Run `./scripts/ensure-hermetic-sdk.sh --force` only when intentionally adopting a newer macOS SDK.
 
 The default source is `engine/current/src`, and the default depot tools directory is `engine/depot_tools`. `RIARC_CHROMIUM_SRC`, `DEPOT_TOOLS_DIR`, and `RIARC_NINJA_BIN` select explicit alternatives. Canonical version workspaces and external source trees use the same source-pin validation.
 
@@ -71,6 +94,6 @@ Upstream Chromium files change only through reviewed patches under `patches/chro
 
 ## Application Bundle
 
-`scripts/package-app.sh` clones the engine build and rewrites the outer bundle only: executable name, `CFBundleIdentifier`, display name, icon, and captured updater keys. Chromium Framework, its helper processes, and their signatures remain untouched, so the rendering host is unchanged while macOS attributes windows, Dock presence, the menu bar, privacy prompts, and code signing to Riarc.
+`scripts/package-app.sh` clones the engine build and rewrites the outer bundle only: executable name, `CFBundleIdentifier`, display name, icon, and captured updater keys. When using the default `build/RiArc` binary, it automatically rebuilds the Swift client if `Chromium Framework`, `sdk/include/riarc.h`, or any `client/macos/**/*.swift` file is newer. Chromium Framework, its helper processes, and their signatures remain untouched, so the rendering host is unchanged while macOS attributes windows, Dock presence, the menu bar, privacy prompts, and code signing to Riarc.
 
 Packaging is a copy stage; `make package` re-packages an existing engine build without recompiling. The bundle is re-signed ad hoc because the Info.plist is part of the signature.

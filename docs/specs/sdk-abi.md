@@ -76,9 +76,9 @@ When clicking a link inside a Pinned Tab that leads outside the pinned anchor do
 
 ### 4. Native macOS Context Menus
 Arc uses native AppKit menus rather than Chromium Views menus.
-- Event `RI_CONTEXT_MENU_REQUESTED`: Delivers selection text, link target URL, media source URL, screen coordinates (x, y), and editing flags (`can_copy`, `can_paste`, `is_editable`).
-- The client presents an AppKit `NSMenu`.
-- Function `tab_execute_edit_command(tab, "Copy" | "Paste" | "Cut" | "SelectAll" | "Undo" | "Redo")`: Dispatches standard editing actions back to the engine.
+- Event `RI_CONTEXT_MENU_REQUESTED`: Delivers `request_id`, Cocoa screen coordinates (`x`, `y`), validated `link_url`, media `src_url`, `selection_text`, editing flags (`can_copy`, `can_cut`, `can_paste`, `can_undo`, `can_redo`, `is_editable`), and `RI_CONTEXT_MENU_CAN_OPEN_IMAGE` in `event->code`.
+- The client presents an AppKit `NSMenu` and completes every request once via either `tab_context_menu_execute(tab, request_id, action, &out_tab)` (supporting navigation, opening links or images in the current/new tab, pasteboard copy, and editing actions) or `tab_context_menu_dismiss(tab, request_id)`.
+- Function `tab_execute_edit_command(tab, "Undo" | "Redo" | "Cut" | "Copy" | "Paste" | "PasteAndMatchStyle" | "Delete" | "SelectAll" | "Unselect")`: Dispatches standard editing actions back to the focused `WebContents`.
 
 ### 5. Find in Page
 - Function `tab_find(tab, query, forward, match_case, find_next)`: Starts or advances in-page search.
@@ -190,6 +190,11 @@ typedef struct ri_api_v2 {
 	ri_status (*favicon_close)(ri_handle session);
 	ri_status (*favicon_query)(ri_handle session, uint64_t request_id, const char *page_url);
 	ri_status (*favicon_cancel)(ri_handle session);
+
+	/* Context menu commands and request completion */
+	ri_status (*tab_context_menu_execute)(ri_handle tab, uint64_t request_id,
+										  ri_context_menu_action action, ri_handle *out_tab);
+	ri_status (*tab_context_menu_dismiss)(ri_handle tab, uint64_t request_id);
 } ri_api_v2;
 ```
 

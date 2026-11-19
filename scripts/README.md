@@ -9,15 +9,16 @@ Scripts are grouped by lifecycle phase and audience:
 ### 1. Developer Entry Points
 Primary commands invoked by developers and root `Makefile` targets:
 
-- `run.sh`: Builds the Swift client dylib and launches the packaged browser application (`build/Riarc.app`). Backs `make run`.
-- `build-client.sh`: Compiles client Swift sources into `build/libRiarc.dylib`. Backs `make client`.
-- `package-app.sh`: Repackages the built Chromium host bundle as `build/Riarc.app` with custom bundle identifier, executable name, and code signature. Backs `make package`.
-- `build-sdk.sh`: Top-level orchestrator that prepares source trees, applies patches, executes Ninja, and packages `build/Riarc.app`. Backs `make sdk`.
+- `run.sh`: Builds the Swift client, conditionally refreshes `build/Riarc.app` when an engine bundle is available, and launches the browser. Backs `make run`.
+- `build-client.sh`: Compiles client Swift sources into `build/libRiarc.dylib` and `build/RiArc`. Backs `make client`.
+- `package-app.sh`: Rebuilds `build/RiArc` if out of date relative to `Chromium Framework`, `riarc.h`, or Swift sources, then repackages the built Chromium host bundle as `build/Riarc.app` with custom bundle identifier, executable name, and code signature. Backs `make package`.
+- `build-sdk.sh`: Top-level orchestrator that prepares source trees, applies patches, provisions the hermetic macOS SDK, runs Ninja (or `--plan` dry-run), and packages `build/Riarc.app`. Backs `make sdk`.
 
 ### 2. Upstream Engine Provisioning
 Automated preparation of verified official Chromium archives without Git submodule overhead:
 
 - `prepare-source.sh`: Validates official archive source hashes, installs pinned host tools, and bootstraps the pinned GN binary.
+- `ensure-hermetic-sdk.sh`: Snapshots the active macOS SDK to `engine/sdk/MacOSX.sdk` and records pinned SDK and Xcode metadata in `engine/sdk/riarc-sdk-metadata.json` (pass `--force` to refresh intentionally).
 - `install-pinned-tools.py`: Downloads and verifies pinned macOS-arm64 clang, Rust, Node, TypeScript, and esbuild binaries.
 - `verify-source.py`: Cryptographically verifies source trees against `config/chromium-versions.json`.
 - `stamp-source.py`: Records SHA256 provenance in `.riarc-source.json` upon archive extraction.
@@ -44,5 +45,6 @@ Code quality and reverse-engineering utilities:
 
 The user-facing make targets invoke scripts in this order:
 
-- make run calls scripts/run.sh, which runs scripts/build-client.sh and executes build/Riarc.app.
-- make sdk calls scripts/build-sdk.sh, which runs scripts/prepare-source.sh (source verification and pinned tools), scripts/apply-patches.sh (overlay sync and patch application), gn gen and ninja, followed by scripts/package-app.sh.
+- `make client` calls `scripts/build-client.sh` to compile `build/libRiarc.dylib` and `build/RiArc` against the existing engine framework in 1-2 seconds without invoking GN or Ninja.
+- `make run` calls `scripts/run.sh`, which runs `scripts/build-client.sh`, updates `build/Riarc.app` via `scripts/package-app.sh` when a local engine bundle exists, and launches the browser.
+- `make sdk` calls `scripts/build-sdk.sh --engine-only`, which runs `scripts/prepare-source.sh`, `scripts/apply-patches.sh`, `scripts/ensure-hermetic-sdk.sh`, `gn gen` (only when generated `args.gn` changes), Ninja `chrome`, and `scripts/package-app.sh`. Pass `--plan` to inspect Ninja's plan without compiling, and `--verify-incremental` to confirm zero pending actions after completion.

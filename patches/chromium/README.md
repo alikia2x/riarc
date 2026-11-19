@@ -8,7 +8,7 @@ and records the applied set in `.riarc-patches.json` inside the source tree.
 ## Why Upstream Files Change At All
 
 The browser host runs Chromium's own `ChromeMain` because the rendering,
-network, storage, and helper-process lifecycle live there. Three integration
+network, storage, and helper-process lifecycle live there. Four integration
 points cannot be expressed through public APIs:
 
 1. `ChromeBrowserMainExtraParts` instances must be registered while
@@ -17,8 +17,11 @@ points cannot be expressed through public APIs:
 2. Chromium's `AppController` is the `NSApplication` delegate on macOS and
    consumes reopen, open-URL, and command-dispatch events before any embedder
    sees them. The startup path must hand those events to the SDK instead.
-
 3. HistoryTabHelper must recognize SDK-managed WebContents as eligible tabs without requiring Chrome browser windows.
+4. Chromium's macOS GN helpers (`sdk_info.py` and `find_sdk.py`) query the host
+   Xcode installation by default, embedding host build strings into every
+   compiler command line. The hermetic SDK patch resolves macOS SDK and Xcode
+   metadata from the repository snapshot when provisioned.
 
 Everything else, including all tab, profile, favicon, script, and view hosting,
 lives in `sdk/chromium/` and is copied into `src/riarc/sdk/` by
@@ -54,6 +57,11 @@ directory and is replaced wholesale on every build.
 `0006-framework-order.patch`
 
 - `chrome/app/framework.order`: places `_ri_engine_run` ahead of `_ChromeMain`, which the framework order verification requires to stay last.
+
+`0007-hermetic-mac-sdk.patch`
+
+- `build/config/apple/sdk_info.py`: when `platform == 'macosx'` and `--developer_dir` is unset, resolves `RIARC_HERMETIC_SDK_PATH` or `<cwd>/sdk/MacOSX.sdk` and reads SDK and Xcode metadata from the adjacent `riarc-sdk-metadata.json` instead of querying host `xcodebuild`, `xcrun`, or `sw_vers`.
+- `build/mac/find_sdk.py`: resolves the same hermetic macOS SDK and `riarc-sdk-metadata.json` manifest instead of scanning system Xcode SDK directories.
 
 The SDK adapter sources must compile inside `//chrome/browser:core`, not a
 separate target, because `//chrome/browser` is not visible to new targets and a

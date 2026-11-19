@@ -1,7 +1,6 @@
 {
   "schemaVersion": 1,
   "host": "macOS arm64",
-  "xcodeMajor": 27,
   "gnOutput": "out/Riarc",
   "gnArguments": {
     "target_cpu": "arm64",

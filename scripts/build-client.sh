@@ -10,7 +10,9 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$repo/build"
 
 framework_dir="$repo/engine/current/src/out/Riarc/Chromium.app/Contents/Frameworks"
-if [[ -n "${RIARC_ENGINE_OUT:-}" ]]; then
+if [[ -n "${RIARC_FRAMEWORK_DIR:-}" ]]; then
+	framework_dir="$RIARC_FRAMEWORK_DIR"
+elif [[ -n "${RIARC_ENGINE_OUT:-}" ]]; then
 	framework_dir="$RIARC_ENGINE_OUT/Chromium.app/Contents/Frameworks"
 elif [[ ! -d "$framework_dir/Chromium Framework.framework" && -d "$repo/build/Riarc.app/Contents/Frameworks/Chromium Framework.framework" ]]; then
 	framework_dir="$repo/build/Riarc.app/Contents/Frameworks"

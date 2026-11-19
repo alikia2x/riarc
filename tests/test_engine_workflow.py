@@ -125,6 +125,60 @@ class EngineWorkflowTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn("No reviewed Chromium patches exist", result.stderr)
 
+    def test_hermetic_sdk_replaces_symlink_and_pins_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            sys_sdk = root / "Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX28.0.sdk"
+            (sys_sdk / "System/Library/CoreServices").mkdir(parents=True)
+            (sys_sdk / "SDKSettings.json").write_text(json.dumps({"Version": "28.0"}))
+            with (sys_sdk / "System/Library/CoreServices/SystemVersion.plist").open("wb") as handle:
+                import plistlib
+                plistlib.dump({"ProductBuildVersion": "28A10"}, handle)
+
+            state_file = root / "xcode_state.txt"
+            state_file.write_text("28.0\n28A10\n28A10\n")
+            (bin_dir / "xcrun").write_text(f"#!/usr/bin/env bash\n"
+                                           f"if [[ \"$*\" == *\"--show-sdk-path\"* ]]; then echo {sys_sdk}; "
+                                           f"elif [[ \"$*\" == *\"--show-sdk-platform-path\"* ]]; then echo {root}/Xcode.app/Contents/Developer/Platforms/MacOSX.platform; fi\n")
+            (bin_dir / "xcodebuild").write_text(f"#!/usr/bin/env bash\n"
+                                                f"read -r v < {state_file}\n"
+                                                f"b=$(sed -n '2p' {state_file})\n"
+                                                f"echo \"Xcode $v\"\necho \"Build version $b\"\n")
+            (bin_dir / "xcode-select").write_text(f"#!/usr/bin/env bash\necho {root}/Xcode.app/Contents/Developer\n")
+            (bin_dir / "sw_vers").write_text(f"#!/usr/bin/env bash\nsed -n '3p' {state_file}\n")
+            for tool in ("xcrun", "xcodebuild", "xcode-select", "sw_vers"):
+                (bin_dir / tool).chmod(0o755)
+
+            sdk_root = root / "engine/sdk"
+            (sdk_root / "MacOSX27.sdk").mkdir(parents=True)
+            target = sdk_root / "MacOSX.sdk"
+            target.symlink_to("MacOSX27.sdk")
+
+            env = dict(**__import__("os").environ)
+            env["PATH"] = f"{bin_dir}:{env['PATH']}"
+            result = subprocess.run(
+                ["bash", str(REPO / "scripts/ensure-hermetic-sdk.sh"), "--target", str(target)],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(target.is_symlink())
+            self.assertTrue((target / "SDKSettings.json").is_file())
+            metadata = json.loads((sdk_root / "riarc-sdk-metadata.json").read_text())
+            self.assertEqual(metadata["sdkVersion"], "28.0")
+            self.assertEqual(metadata["xcodeBuild"], "28A10")
+
+            # Subsequent Xcode upgrades must not alter the pinned metadata or re-sync.
+            state_file.write_text("29.0\n29B99\n29B99\n")
+            second = subprocess.run(
+                ["bash", str(REPO / "scripts/ensure-hermetic-sdk.sh"), "--target", str(target)],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(second.returncode, 0, second.stderr)
+            metadata_after = json.loads((sdk_root / "riarc-sdk-metadata.json").read_text())
+            self.assertEqual(metadata_after["xcodeBuild"], "28A10")
+
     @staticmethod
     def copy_pipeline(repo):
         shutil.copytree(REPO / "scripts", repo / "scripts",

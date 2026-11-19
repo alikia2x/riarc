@@ -68,9 +68,23 @@ version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$engi
 # The shipped executable is the RiArc client, not Chromium's launcher. It owns
 # main() and links Chromium Framework from Contents/Frameworks.
 client_executable="${RIARC_CLIENT_EXECUTABLE:-$repo/build/RiArc}"
-if [[ ! -x "$client_executable" ]]; then
-	echo "Client executable not found at $client_executable; building with scripts/build-client.sh..."
-	"$repo/scripts/build-client.sh"
+if [[ -z "${RIARC_CLIENT_EXECUTABLE:-}" ]]; then
+	rebuild_client=0
+	framework_bin="$engine/Contents/Frameworks/Chromium Framework.framework/Chromium Framework"
+	if [[ ! -x "$client_executable" || "$framework_bin" -nt "$client_executable" || "$repo/sdk/include/riarc.h" -nt "$client_executable" ]]; then
+		rebuild_client=1
+	else
+		while IFS= read -r swift_file; do
+			if [[ "$swift_file" -nt "$client_executable" ]]; then
+				rebuild_client=1
+				break
+			fi
+		done < <(find "$repo/client/macos" -name '*.swift' -type f)
+	fi
+	if ((rebuild_client)); then
+		echo "Building native client at $client_executable with scripts/build-client.sh..."
+		RIARC_FRAMEWORK_DIR="$engine/Contents/Frameworks" "$repo/scripts/build-client.sh"
+	fi
 fi
 [[ -x "$client_executable" ]] || {
 	echo "Missing client executable: $client_executable" >&2

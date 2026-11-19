@@ -16,11 +16,19 @@ fi
 
 chromium_bin="${RIARC_CHROMIUM:-}"
 
-# Refresh the packaged application bundle if the client executable is newer.
+# Refresh the packaged application bundle when an engine bundle exists and the client binary is newer.
 if [[ -x "$repo/build/RiArc" ]]; then
-	app_bin="$repo/build/Riarc.app/Contents/MacOS/Riarc"
-	if [[ ! -x "$app_bin" || "$repo/build/RiArc" -nt "$app_bin" ]]; then
-		"$repo/scripts/package-app.sh" >/dev/null 2>&1 || true
+	has_engine_bundle=0
+	if [[ -n "${RIARC_CHROMIUM_APP:-}" && -d "$RIARC_CHROMIUM_APP" ]] || \
+		[[ -d "$repo/engine/current/src/out/Riarc/Chromium.app" ]] || \
+		[[ -d "$repo/build/Chromium.app" ]]; then
+		has_engine_bundle=1
+	fi
+	if ((has_engine_bundle)); then
+		app_bin="$repo/build/Riarc.app/Contents/MacOS/Riarc"
+		if [[ ! -x "$app_bin" || "$repo/build/RiArc" -nt "$app_bin" ]]; then
+			"$repo/scripts/package-app.sh"
+		fi
 	fi
 fi
 
