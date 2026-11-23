@@ -14,14 +14,18 @@
 #include "base/version_info/version_info.h"
 #include "chrome/browser/autocomplete/chrome_autocomplete_provider_client.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
 #include "chrome/browser/favicon/favicon_utils.h"
 #include "chrome/browser/history/history_tab_helper.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
+#include "chrome/browser/printing/print_view_manager_common.h"
+#include "chrome/browser/printing/printing_init.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/omnibox/chrome_omnibox_client.h"
 #include "components/favicon/content/content_favicon_driver.h"
 #include "components/favicon/core/favicon_driver_observer.h"
@@ -29,6 +33,11 @@
 #include "components/input/native_web_keyboard_event.h"
 #include "components/omnibox/browser/autocomplete_controller.h"
 #include "components/omnibox/browser/autocomplete_input.h"
+#include "components/search_engines/template_url.h"
+#include "components/search_engines/template_url_service.h"
+#include "components/shared_highlighting/core/common/disabled_sites.h"
+#include "components/shared_highlighting/core/common/fragment_directives_utils.h"
+#include "components/shared_highlighting/core/common/shared_highlighting_metrics.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/context_menu_params.h"
 #include "content/public/browser/favicon_status.h"
@@ -44,12 +53,17 @@
 #include "content/public/common/isolated_world_ids.h"
 #include "content/public/common/referrer.h"
 #include "content/public/common/url_constants.h"
+#include "mojo/public/cpp/bindings/remote.h"
+#include "printing/buildflags/buildflags.h"
 #include "riarc/sdk/chromium/ri_application_events.h"
 #include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
+#include "riarc/sdk/chromium/ri_platform.h"
 #include "riarc/sdk/include/riarc.h"
 #include "services/network/public/cpp/resource_request_body.h"
+#include "services/service_manager/public/cpp/interface_provider.h"
 #include "third_party/blink/public/common/context_menu_data/edit_flags.h"
 #include "third_party/blink/public/mojom/context_menu/context_menu.mojom-shared.h"
+#include "third_party/blink/public/mojom/link_to_text/link_to_text.mojom.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
 #include "ui/gfx/codec/png_codec.h"
@@ -57,11 +71,12 @@
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/image/image_skia_rep.h"
 #include "url/gurl.h"
-#import <AppKit/AppKit.h>
-#include <cmath>
+#include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -69,6 +84,15 @@
 
 namespace riarc {
 namespace {
+struct DynamicContextMenuItem {
+	int32_t command_id = 0;
+	ri_context_menu_item_type type = RI_CONTEXT_ITEM_COMMAND;
+	std::string label;
+	bool enabled = true;
+	bool checked = false;
+	std::vector<uint8_t> icon_png;
+	std::vector<DynamicContextMenuItem> children;
+};
 struct PendingEvent {
 	ri_event_type type;
 	ri_handle profile = 0, tab = 0, related = 0;
@@ -81,7 +105,31 @@ struct PendingEvent {
 	std::string context_menu_link_url;
 	std::string context_menu_src_url;
 	std::string context_menu_selection;
+	std::string context_menu_search_provider;
+	std::vector<DynamicContextMenuItem> context_menu_dynamic_items;
 };
+const ri_context_menu_item *
+MarshalDynamicMenuItems(const std::vector<DynamicContextMenuItem> &items,
+						std::deque<std::vector<ri_context_menu_item>> &storage) {
+	if (items.empty())
+		return nullptr;
+	auto &out = storage.emplace_back();
+	out.reserve(items.size());
+	for (const auto &item : items) {
+		ri_context_menu_item c_item{};
+		c_item.command_id = item.command_id;
+		c_item.type = item.type;
+		c_item.label = item.label.c_str();
+		c_item.enabled = item.enabled ? 1 : 0;
+		c_item.checked = item.checked ? 1 : 0;
+		c_item.icon_png = item.icon_png.empty() ? nullptr : item.icon_png.data();
+		c_item.icon_png_size = item.icon_png.size();
+		c_item.children = MarshalDynamicMenuItems(item.children, storage);
+		c_item.child_count = item.children.size();
+		out.push_back(c_item);
+	}
+	return out.data();
+}
 struct ProfileLease {
 	std::string key;
 	std::unique_ptr<ScopedProfileKeepAlive> keep_alive;
@@ -113,7 +161,7 @@ private:
 };
 ri_status UI() {
 	return content::BrowserThread::CurrentlyOn(content::BrowserThread::UI) &&
-				   [NSThread isMainThread]
+				   platform::IsMainUIThread()
 			   ? RI_OK
 			   : RI_WRONG_THREAD;
 }
@@ -137,6 +185,7 @@ public:
 		  contents_(std::move(contents)) {
 		contents_->SetDelegate(this);
 		HistoryTabHelper::CreateForWebContents(contents_.get());
+		printing::InitializePrintingForWebContents(contents_.get());
 		favicon::CreateContentFaviconDriverForWebContents(contents_.get());
 		auto *driver = favicon::ContentFaviconDriver::FromWebContents(contents_.get());
 		driver->AddObserver(this);
@@ -146,7 +195,7 @@ public:
 		weak_.InvalidateWeakPtrs();
 		favicon::ContentFaviconDriver::FromWebContents(contents_.get())->RemoveObserver(this);
 		contents_->SetDelegate(nullptr);
-		[contents_->GetNativeView().GetNativeNSView() removeFromSuperview];
+		platform::DetachWebContentsView(contents_.get());
 		Observe(nullptr);
 	}
 	content::WebContents *contents() { return contents_.get(); }
@@ -326,33 +375,15 @@ public:
 	}
 	bool HandleKeyboardEvent(content::WebContents *,
 							 const input::NativeWebKeyboardEvent &event) override {
-		if (event.skip_if_unhandled || !event.os_event ||
-			event.os_event.Get().type != NSEventTypeKeyDown) {
-			return false;
-		}
-		NSView *web_view = contents_->GetNativeView().GetNativeNSView();
-		if (!web_view || web_view.window != [NSApp keyWindow]) {
-			return false;
-		}
-		return [[NSApp mainMenu] performKeyEquivalent:event.os_event.Get()];
+		return platform::HandleUnhandledKeyboardEvent(contents_.get(), event);
 	}
 	bool HandleContextMenu(content::RenderFrameHost &render_frame_host,
 						   const content::ContextMenuParams &params) override {
 		if (!Engine::Get().callback)
 			return true;
 		CancelActiveContextMenu();
-		NSView *web_view = contents_->GetNativeView().GetNativeNSView();
-		if (!web_view || !web_view.window)
+		if (!platform::IsWebContentsViewAttached(contents_.get()))
 			return true;
-
-		NSPoint local_point;
-		if (web_view.isFlipped) {
-			local_point = NSMakePoint(params.x, params.y);
-		} else {
-			local_point = NSMakePoint(params.x, NSHeight(web_view.bounds) - params.y);
-		}
-		NSPoint window_point = [web_view convertPoint:local_point toView:nil];
-		NSPoint screen_point = [web_view.window convertPointToScreen:window_point];
 
 		const uint64_t request_id = Engine::Get().Next();
 		active_context_menu_ = std::make_unique<ContextMenuRequest>();
@@ -363,22 +394,61 @@ public:
 		active_context_menu_->showing = true;
 		contents_->SetShowingContextMenu(true);
 
-		ri_context_menu_data data{};
-		data.x = static_cast<int32_t>(std::lround(screen_point.x));
-		data.y = static_cast<int32_t>(std::lround(screen_point.y));
-		data.can_copy = (params.edit_flags & blink::ContextMenuDataEditFlags::kCanCopy) != 0;
-		data.can_cut = (params.edit_flags & blink::ContextMenuDataEditFlags::kCanCut) != 0;
-		data.can_paste = (params.edit_flags & blink::ContextMenuDataEditFlags::kCanPaste) != 0;
-		data.can_undo = (params.edit_flags & blink::ContextMenuDataEditFlags::kCanUndo) != 0;
-		data.can_redo = (params.edit_flags & blink::ContextMenuDataEditFlags::kCanRedo) != 0;
-		data.is_editable = params.is_editable ? 1 : 0;
+		std::string provider_name;
+		const bool can_search =
+			!params.is_editable &&
+			params.form_control_type != blink::mojom::FormControlType::kInputPassword &&
+			ResolveSearchSelection(params.selection_text, &provider_name).is_valid();
+		const bool can_look_up =
+			!params.selection_text.empty() && params.link_url.is_empty() &&
+			params.form_control_type != blink::mojom::FormControlType::kInputPassword &&
+			platform::CanLookUpSelection(&render_frame_host);
+		const bool can_link_to_highlight = CanCopyLinkToHighlight(render_frame_host, params);
+#if BUILDFLAG(ENABLE_PRINTING)
+		const bool can_print = !contents_->IsCrashed();
+#else
+		const bool can_print = false;
+#endif
+		const bool can_inspect = render_frame_host.IsRenderFrameLive();
 
-		const int flags = CanOpenContextImage(params) ? RI_CONTEXT_MENU_CAN_OPEN_IMAGE : 0;
-		PendingEvent event{RI_CONTEXT_MENU_REQUESTED, profile_, id_, 0, request_id, flags, {}, {}};
+		uint64_t flags = 0;
+		if (params.is_editable)
+			flags |= RI_CONTEXT_FLAG_EDITABLE;
+		if ((params.edit_flags & blink::ContextMenuDataEditFlags::kCanUndo) != 0)
+			flags |= RI_CONTEXT_FLAG_CAN_UNDO;
+		if ((params.edit_flags & blink::ContextMenuDataEditFlags::kCanRedo) != 0)
+			flags |= RI_CONTEXT_FLAG_CAN_REDO;
+		if ((params.edit_flags & blink::ContextMenuDataEditFlags::kCanCut) != 0)
+			flags |= RI_CONTEXT_FLAG_CAN_CUT;
+		if ((params.edit_flags & blink::ContextMenuDataEditFlags::kCanCopy) != 0)
+			flags |= RI_CONTEXT_FLAG_CAN_COPY;
+		if ((params.edit_flags & blink::ContextMenuDataEditFlags::kCanPaste) != 0)
+			flags |= RI_CONTEXT_FLAG_CAN_PASTE;
+		if (CanOpenContextImage(params))
+			flags |= RI_CONTEXT_FLAG_CAN_OPEN_IMAGE;
+		if (can_look_up)
+			flags |= RI_CONTEXT_FLAG_CAN_LOOK_UP;
+		if (can_search)
+			flags |= RI_CONTEXT_FLAG_CAN_SEARCH_WEB;
+		if (can_link_to_highlight)
+			flags |= RI_CONTEXT_FLAG_CAN_COPY_LINK_TO_HIGHLIGHT;
+		if (can_print)
+			flags |= RI_CONTEXT_FLAG_CAN_PRINT;
+		if (can_inspect)
+			flags |= RI_CONTEXT_FLAG_CAN_INSPECT;
+
+		ri_context_menu_data data{};
+		data.x = params.x;
+		data.y = params.y;
+		data.flags = flags;
+
+		PendingEvent event{RI_CONTEXT_MENU_REQUESTED, profile_, id_, 0, request_id, RI_OK, {}, {}};
 		event.context_menu_data = data;
 		event.context_menu_link_url = params.link_url.is_valid() ? params.link_url.spec() : "";
 		event.context_menu_src_url = params.src_url.is_valid() ? params.src_url.spec() : "";
 		event.context_menu_selection = base::UTF16ToUTF8(params.selection_text);
+		event.context_menu_search_provider = std::move(provider_name);
+		event.context_menu_dynamic_items = active_context_menu_->dynamic_items;
 		event.document_epoch = document_epoch_;
 		Engine::Get().Emit(std::move(event));
 		return true;
@@ -402,6 +472,60 @@ public:
 	static bool CanOpenContextImage(const content::ContextMenuParams &params) {
 		return params.media_type == blink::mojom::ContextMenuDataMediaType::kImage &&
 			   params.src_url.is_valid() && !params.src_url.SchemeIs(content::kChromeUIScheme);
+	}
+	bool CanCopyLinkToHighlight(content::RenderFrameHost &rfh,
+								const content::ContextMenuParams &params) const {
+		return !params.selection_text.empty() && !params.is_editable &&
+			   &rfh == contents_->GetPrimaryMainFrame() && params.page_url.SchemeIsHTTPOrHTTPS() &&
+			   shared_highlighting::ShouldOfferLinkToText(params.page_url);
+	}
+	GURL ResolveSearchSelection(const std::u16string &selection,
+								std::string *out_provider_name) const {
+		std::u16string trimmed;
+		base::TrimWhitespace(selection, base::TRIM_ALL, &trimmed);
+		if (trimmed.empty())
+			return GURL();
+		auto *profile_ptr = Profile::FromBrowserContext(contents_->GetBrowserContext());
+		auto *service =
+			profile_ptr ? TemplateURLServiceFactory::GetForProfile(profile_ptr) : nullptr;
+		const TemplateURL *provider = service ? service->GetDefaultSearchProvider() : nullptr;
+		if (!provider)
+			return GURL();
+		if (out_provider_name)
+			*out_provider_name = base::UTF16ToUTF8(provider->short_name());
+		return service->GenerateSearchURLForDefaultSearchProvider(trimmed);
+	}
+	ri_handle OpenNewTab(const content::NavigationController::LoadURLParams &navigation,
+						 content::SiteInstance *site_instance) {
+		auto &e = Engine::Get();
+		auto profile_it = e.profiles.find(profile_);
+		if (profile_it == e.profiles.end() || !profile_it->second.profile)
+			return 0;
+		const auto new_id = e.Next();
+		content::WebContents::CreateParams create_params(profile_it->second.profile, site_instance);
+		create_params.initially_hidden = true;
+		auto new_contents = content::WebContents::Create(create_params);
+		auto child = std::make_unique<Tab>(new_id, profile_, std::move(new_contents));
+		auto *child_tab = child.get();
+		e.tabs.emplace(new_id, std::move(child));
+		child_tab->contents()->GetController().LoadURLWithParams(navigation);
+		return new_id;
+	}
+	content::RenderFrameHost *ValidateContextMenuRequest(uint64_t request_id,
+														 ri_status *out_status) {
+		if (!active_context_menu_ || active_context_menu_->request_id != request_id ||
+			active_context_menu_->document_epoch != document_epoch_) {
+			*out_status = RI_CANCELLED;
+			return nullptr;
+		}
+		auto *rfh = content::RenderFrameHost::FromID(active_context_menu_->rfh_id);
+		if (!rfh || !rfh->IsRenderFrameLive()) {
+			CancelActiveContextMenu();
+			*out_status = RI_CANCELLED;
+			return nullptr;
+		}
+		*out_status = RI_OK;
+		return rfh;
 	}
 	static content::NavigationController::LoadURLParams
 	ContextMenuNavigation(const GURL &url, const content::ContextMenuParams &params,
@@ -451,15 +575,23 @@ public:
 		return RI_OK;
 	}
 	ri_status ContextMenuExecute(uint64_t request_id, ri_context_menu_action action,
-								 ri_handle *out_tab) {
-		if (!active_context_menu_ || active_context_menu_->request_id != request_id ||
-			active_context_menu_->document_epoch != document_epoch_) {
-			return RI_CANCELLED;
-		}
-		auto *rfh = content::RenderFrameHost::FromID(active_context_menu_->rfh_id);
-		if (!rfh || !rfh->IsRenderFrameLive()) {
-			CancelActiveContextMenu();
-			return RI_CANCELLED;
+								 int32_t dynamic_command_id, ri_handle *out_tab) {
+		ri_status validation = RI_OK;
+		auto *rfh = ValidateContextMenuRequest(request_id, &validation);
+		if (!rfh)
+			return validation;
+
+		if (action == RI_CONTEXT_ACTION_DYNAMIC) {
+			if (!active_context_menu_->dynamic_command_ids.contains(dynamic_command_id) ||
+				!active_context_menu_->dynamic_executor) {
+				return RI_INVALID_ARGUMENT;
+			}
+			if (out_tab)
+				*out_tab = id_;
+			const bool handled =
+				active_context_menu_->dynamic_executor(dynamic_command_id, out_tab);
+			FinishContextMenu(false);
+			return handled ? RI_OK : RI_FAILED;
 		}
 
 		const auto &params = active_context_menu_->params;
@@ -510,24 +642,11 @@ public:
 				return RI_NOT_READY;
 			if (!out_tab)
 				return RI_INVALID_ARGUMENT;
-			auto &e = Engine::Get();
-			auto profile_it = e.profiles.find(profile_);
-			if (profile_it == e.profiles.end() || !profile_it->second.profile)
-				return RI_NOT_READY;
-
 			auto navigation =
 				ContextMenuNavigation(url, params, *rfh, WindowOpenDisposition::NEW_BACKGROUND_TAB);
-
-			const auto new_id = e.Next();
-			content::WebContents::CreateParams create_params(profile_it->second.profile,
-															 rfh->GetSiteInstance());
-			create_params.initially_hidden = true;
-			auto new_contents = content::WebContents::Create(create_params);
-			auto child = std::make_unique<Tab>(new_id, profile_, std::move(new_contents));
-			auto *child_tab = child.get();
-			e.tabs.emplace(new_id, std::move(child));
-			child_tab->contents()->GetController().LoadURLWithParams(navigation);
-
+			const ri_handle new_id = OpenNewTab(navigation, rfh->GetSiteInstance());
+			if (!new_id)
+				return RI_NOT_READY;
 			*out_tab = new_id;
 			link_followed = !open_image;
 			break;
@@ -536,24 +655,73 @@ public:
 			const std::string text = params.unfiltered_link_url.is_valid()
 										 ? params.unfiltered_link_url.spec()
 										 : params.link_url.spec();
-			if (!text.empty()) {
-				NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
-				[pasteboard clearContents];
-				[pasteboard setString:[NSString stringWithUTF8String:text.c_str()]
-							  forType:NSPasteboardTypeString];
-			}
+			platform::WriteClipboardText(text);
 			if (out_tab)
 				*out_tab = id_;
 			break;
 		}
 		case RI_CONTEXT_ACTION_COPY_IMAGE_ADDRESS: {
-			if (params.src_url.is_valid()) {
-				std::string text = params.src_url.spec();
-				NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
-				[pasteboard clearContents];
-				[pasteboard setString:[NSString stringWithUTF8String:text.c_str()]
-							  forType:NSPasteboardTypeString];
-			}
+			if (params.src_url.is_valid())
+				platform::WriteClipboardText(params.src_url.spec());
+			if (out_tab)
+				*out_tab = id_;
+			break;
+		}
+		case RI_CONTEXT_ACTION_LOOK_UP: {
+			platform::LookUpSelection(rfh);
+			if (out_tab)
+				*out_tab = id_;
+			break;
+		}
+		case RI_CONTEXT_ACTION_SEARCH_WEB: {
+			if (!out_tab)
+				return RI_INVALID_ARGUMENT;
+			const GURL search_url = ResolveSearchSelection(params.selection_text, nullptr);
+			if (!search_url.is_valid())
+				return RI_NOT_READY;
+			auto navigation = ContextMenuNavigation(search_url, params, *rfh,
+													WindowOpenDisposition::NEW_FOREGROUND_TAB);
+			const ri_handle new_id = OpenNewTab(navigation, rfh->GetSiteInstance());
+			if (!new_id)
+				return RI_NOT_READY;
+			*out_tab = new_id;
+			break;
+		}
+		case RI_CONTEXT_ACTION_COPY_LINK_TO_HIGHLIGHT: {
+			if (!CanCopyLinkToHighlight(*rfh, params))
+				return RI_NOT_READY;
+			GURL base_url = shared_highlighting::RemoveFragmentSelectorDirectives(params.page_url);
+			mojo::Remote<blink::mojom::TextFragmentReceiver> remote;
+			rfh->GetRemoteInterfaces()->GetInterface(remote.BindNewPipeAndPassReceiver());
+			auto *raw = remote.get();
+			raw->RequestSelectorForSelection(base::BindOnce(
+				[](mojo::Remote<blink::mojom::TextFragmentReceiver>, GURL target_url,
+				   const std::string &selector, shared_highlighting::LinkGenerationError,
+				   shared_highlighting::LinkGenerationReadyStatus) {
+					if (selector.empty())
+						return;
+					GURL link = shared_highlighting::AppendSelectors(target_url, {selector});
+					if (link.is_valid())
+						platform::WriteClipboardText(link.spec());
+				},
+				std::move(remote), std::move(base_url)));
+			if (out_tab)
+				*out_tab = id_;
+			break;
+		}
+		case RI_CONTEXT_ACTION_PRINT: {
+#if BUILDFLAG(ENABLE_PRINTING)
+			printing::StartPrint(contents_.get(), /*print_preview_disabled=*/true,
+								 !params.selection_text.empty());
+			if (out_tab)
+				*out_tab = id_;
+			break;
+#else
+			return RI_UNSUPPORTED;
+#endif
+		}
+		case RI_CONTEXT_ACTION_INSPECT: {
+			DevToolsWindow::InspectElement(rfh, params.x, params.y);
 			if (out_tab)
 				*out_tab = id_;
 			break;
@@ -620,6 +788,9 @@ private:
 		uint64_t document_epoch = 0;
 		content::ContextMenuParams params;
 		bool showing = false;
+		std::vector<DynamicContextMenuItem> dynamic_items;
+		std::set<int32_t> dynamic_command_ids;
+		std::function<bool(int32_t, ri_handle *)> dynamic_executor;
 	};
 	std::unique_ptr<ContextMenuRequest> active_context_menu_;
 	ri_handle id_, profile_;
@@ -833,11 +1004,19 @@ void Engine::Emit(PendingEvent event) {
 				public_event.favicon_png = value.favicon_png.data();
 				public_event.favicon_png_size = value.favicon_png.size();
 				ri_context_menu_data menu_data{};
+				std::deque<std::vector<ri_context_menu_item>> dynamic_storage;
 				if (value.context_menu_data) {
 					menu_data = *value.context_menu_data;
 					menu_data.link_url = value.context_menu_link_url.c_str();
 					menu_data.src_url = value.context_menu_src_url.c_str();
 					menu_data.selection_text = value.context_menu_selection.c_str();
+					menu_data.search_provider_name =
+						value.context_menu_search_provider.empty()
+							? nullptr
+							: value.context_menu_search_provider.c_str();
+					menu_data.dynamic_items =
+						MarshalDynamicMenuItems(value.context_menu_dynamic_items, dynamic_storage);
+					menu_data.dynamic_item_count = value.context_menu_dynamic_items.size();
 					public_event.context_menu = &menu_data;
 				}
 				e.callback(e.context, &public_event);
@@ -962,22 +1141,9 @@ ri_status Attach(ri_handle id, void *parent) {
 	auto *tab = Find(id);
 	if (!tab)
 		return RI_INVALID_HANDLE;
-	NSView *view = tab->contents()->GetNativeView().GetNativeNSView();
-	[view removeFromSuperview];
-	if (parent) {
-		NSView *container = (__bridge NSView *)parent;
-		view.frame = container.bounds;
-		view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-		[container addSubview:view];
-		// initially_hidden hides the outer Cocoa view as well as the renderer.
-		// WasShown() alone does not undo that NSView hidden state.
-		view.hidden = NO;
-		tab->contents()->WasShown();
-	} else {
+	if (!parent)
 		tab->CancelActiveContextMenu();
-		view.hidden = YES;
-		tab->contents()->WasHidden();
-	}
+	platform::AttachWebContentsView(tab->contents(), parent);
 	return RI_OK;
 }
 ri_status Visible(ri_handle id, int visible) {
@@ -986,11 +1152,7 @@ ri_status Visible(ri_handle id, int visible) {
 	auto *tab = Find(id);
 	if (!tab)
 		return RI_INVALID_HANDLE;
-	tab->contents()->GetNativeView().GetNativeNSView().hidden = !visible;
-	if (visible)
-		tab->contents()->WasShown();
-	else
-		tab->contents()->WasHidden();
+	platform::SetWebContentsViewVisible(tab->contents(), visible != 0);
 	return RI_OK;
 }
 ri_status Focus(ri_handle id) {
@@ -1232,13 +1394,14 @@ ri_status TabExecuteEditCommand(ri_handle tab_id, const char *command) {
 	return tab->ExecuteEditCommand(command);
 }
 ri_status TabContextMenuExecute(ri_handle tab_id, uint64_t request_id,
-								ri_context_menu_action action, ri_handle *out_tab) {
+								ri_context_menu_action action, int32_t dynamic_command_id,
+								ri_handle *out_tab) {
 	if (auto status = UI(); status != RI_OK)
 		return status;
 	auto *tab = Find(tab_id);
 	if (!tab)
 		return RI_INVALID_HANDLE;
-	return tab->ContextMenuExecute(request_id, action, out_tab);
+	return tab->ContextMenuExecute(request_id, action, dynamic_command_id, out_tab);
 }
 ri_status TabContextMenuDismiss(ri_handle tab_id, uint64_t request_id) {
 	if (auto status = UI(); status != RI_OK)
@@ -1307,13 +1470,11 @@ void ShutdownSDK() {
 extern "C" const void *ri_get_api_versioned(uint32_t version) {
 	return version == RI_API_VERSION_2 ? &riarc::kAPIv2 : nullptr;
 }
-extern "C" int ChromeMain(int argc, const char **argv);
 extern "C" __attribute__((visibility("default"))) ri_status
 ri_engine_run(const ri_engine_config *config) {
 	if (!config || config->struct_size < sizeof(ri_engine_config) || !config->on_engine_ready ||
 		config->argc <= 0 || !config->argv)
 		return RI_INVALID_ARGUMENT;
 	riarc::SetForwardEngineConfig(config);
-	return ChromeMain(config->argc, const_cast<const char **>(config->argv)) == 0 ? RI_OK
-																				  : RI_FAILED;
+	return riarc::platform::RunEngineMain(config->argc, config->argv) == 0 ? RI_OK : RI_FAILED;
 }

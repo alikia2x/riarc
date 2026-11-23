@@ -1,0 +1,31 @@
+#ifndef RIARC_SDK_CHROMIUM_RI_PLATFORM_H_
+#define RIARC_SDK_CHROMIUM_RI_PLATFORM_H_
+
+#include <string>
+
+namespace content {
+class RenderFrameHost;
+class WebContents;
+} // namespace content
+
+namespace input {
+struct NativeWebKeyboardEvent;
+} // namespace input
+
+namespace riarc::platform {
+
+bool IsMainUIThread();
+void AttachWebContentsView(content::WebContents *contents, void *parent_view);
+void DetachWebContentsView(content::WebContents *contents);
+void SetWebContentsViewVisible(content::WebContents *contents, bool visible);
+bool IsWebContentsViewAttached(content::WebContents *contents);
+void WriteClipboardText(const std::string &text);
+bool CanLookUpSelection(content::RenderFrameHost *rfh);
+void LookUpSelection(content::RenderFrameHost *rfh);
+bool HandleUnhandledKeyboardEvent(content::WebContents *contents,
+								  const input::NativeWebKeyboardEvent &event);
+int RunEngineMain(int argc, const char *const *argv);
+
+} // namespace riarc::platform
+
+#endif // RIARC_SDK_CHROMIUM_RI_PLATFORM_H_

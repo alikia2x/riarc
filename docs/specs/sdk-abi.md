@@ -74,10 +74,10 @@ When clicking a link inside a Pinned Tab that leads outside the pinned anchor do
   - `RI_NAV_DECISION_OPEN_IN_NEW_TAB`: Opens destination as an unpinned Today tab.
   - `RI_NAV_DECISION_OPEN_IN_PEEK`: Client spawns an overlay Peek card to render the target.
 
-### 4. Native macOS Context Menus
-Arc uses native AppKit menus rather than Chromium Views menus.
-- Event `RI_CONTEXT_MENU_REQUESTED`: Delivers `request_id`, Cocoa screen coordinates (`x`, `y`), validated `link_url`, media `src_url`, `selection_text`, editing flags (`can_copy`, `can_cut`, `can_paste`, `can_undo`, `can_redo`, `is_editable`), and `RI_CONTEXT_MENU_CAN_OPEN_IMAGE` in `event->code`.
-- The client presents an AppKit `NSMenu` and completes every request once via either `tab_context_menu_execute(tab, request_id, action, &out_tab)` (supporting navigation, opening links or images in the current/new tab, pasteboard copy, and editing actions) or `tab_context_menu_dismiss(tab, request_id)`.
+### 4. Native Context Menus
+Clients present native OS menus (AppKit `NSMenu` on macOS) rather than Chromium Views menus.
+- Event `RI_CONTEXT_MENU_REQUESTED`: Delivers `request_id`, web-view-relative top-left DIP coordinates (`x`, `y`), unified capability and editing bitmask (`flags`), validated `link_url`, media `src_url`, `selection_text`, `search_provider_name`, and dynamic `ri_context_menu_item` tree (`dynamic_items`, `dynamic_item_count`).
+- The client presents a native context menu (on macOS using `NSMenu.popUpContextMenu` for automatic system Services integration and native Speech controls) and completes every request once via `tab_context_menu_execute(tab, request_id, action, dynamic_command_id, &out_tab)` (handling built-in actions and `RI_CONTEXT_ACTION_DYNAMIC` items) or `tab_context_menu_dismiss(tab, request_id)`.
 - Function `tab_execute_edit_command(tab, "Undo" | "Redo" | "Cut" | "Copy" | "Paste" | "PasteAndMatchStyle" | "Delete" | "SelectAll" | "Unselect")`: Dispatches standard editing actions back to the focused `WebContents`.
 
 ### 5. Find in Page
@@ -116,7 +116,7 @@ typedef struct ri_api_v2 {
 	/* Tab lifecycle and view hierarchy */
 	ri_status (*tab_create)(ri_handle profile, const char* url, ri_handle* tab);
 	ri_status (*tab_close)(ri_handle tab);
-	ri_status (*tab_attach)(ri_handle tab, void* parent_nsview);
+	ri_status (*tab_attach)(ri_handle tab, void* parent_view);
 	ri_status (*tab_detach)(ri_handle tab);
 	ri_status (*tab_set_visible)(ri_handle tab, int visible);
 	ri_status (*tab_focus)(ri_handle tab);
@@ -193,7 +193,8 @@ typedef struct ri_api_v2 {
 
 	/* Context menu commands and request completion */
 	ri_status (*tab_context_menu_execute)(ri_handle tab, uint64_t request_id,
-										  ri_context_menu_action action, ri_handle *out_tab);
+										  ri_context_menu_action action, int32_t dynamic_command_id,
+										  ri_handle *out_tab);
 	ri_status (*tab_context_menu_dismiss)(ri_handle tab, uint64_t request_id);
 } ri_api_v2;
 ```

@@ -152,25 +152,64 @@ typedef enum ri_context_menu_action {
 	RI_CONTEXT_ACTION_PASTE_AND_MATCH_STYLE = 13,
 	RI_CONTEXT_ACTION_DELETE = 14,
 	RI_CONTEXT_ACTION_SELECT_ALL = 15,
-	RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB = 16
+	RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB = 16,
+	RI_CONTEXT_ACTION_LOOK_UP = 17,
+	RI_CONTEXT_ACTION_SEARCH_WEB = 18,
+	RI_CONTEXT_ACTION_COPY_LINK_TO_HIGHLIGHT = 19,
+	RI_CONTEXT_ACTION_PRINT = 20,
+	RI_CONTEXT_ACTION_INSPECT = 21,
+	RI_CONTEXT_ACTION_DYNAMIC = 22
 } ri_context_menu_action;
 
-/* Flags in ri_event.code for RI_CONTEXT_MENU_REQUESTED. */
-enum { RI_CONTEXT_MENU_CAN_OPEN_IMAGE = 1u << 0 };
+/* Bit flags in ri_context_menu_data.flags. */
+enum {
+	RI_CONTEXT_FLAG_EDITABLE = 1u << 0,
+	RI_CONTEXT_FLAG_CAN_UNDO = 1u << 1,
+	RI_CONTEXT_FLAG_CAN_REDO = 1u << 2,
+	RI_CONTEXT_FLAG_CAN_CUT = 1u << 3,
+	RI_CONTEXT_FLAG_CAN_COPY = 1u << 4,
+	RI_CONTEXT_FLAG_CAN_PASTE = 1u << 5,
+	RI_CONTEXT_FLAG_CAN_OPEN_IMAGE = 1u << 6,
+	RI_CONTEXT_FLAG_CAN_LOOK_UP = 1u << 7,
+	RI_CONTEXT_FLAG_CAN_SEARCH_WEB = 1u << 8,
+	RI_CONTEXT_FLAG_CAN_COPY_LINK_TO_HIGHLIGHT = 1u << 9,
+	RI_CONTEXT_FLAG_CAN_PRINT = 1u << 10,
+	RI_CONTEXT_FLAG_CAN_INSPECT = 1u << 11
+};
 
-/* Context menu request payload */
+/* Dynamic context menu item types for extension and provider-supplied menus. */
+typedef enum ri_context_menu_item_type {
+	RI_CONTEXT_ITEM_COMMAND = 0,
+	RI_CONTEXT_ITEM_CHECK = 1,
+	RI_CONTEXT_ITEM_RADIO = 2,
+	RI_CONTEXT_ITEM_SEPARATOR = 3,
+	RI_CONTEXT_ITEM_SUBMENU = 4
+} ri_context_menu_item_type;
+
+typedef struct ri_context_menu_item ri_context_menu_item;
+struct ri_context_menu_item {
+	int32_t command_id;
+	ri_context_menu_item_type type;
+	const char *label;
+	int32_t enabled;
+	int32_t checked;
+	const uint8_t *icon_png;
+	size_t icon_png_size;
+	const ri_context_menu_item *children;
+	size_t child_count;
+};
+
+/* Context menu request payload. Coordinates are DIPs relative to the top-left of the web view. */
 typedef struct ri_context_menu_data {
 	int32_t x;
 	int32_t y;
+	uint64_t flags;
 	const char *link_url;
 	const char *src_url;
 	const char *selection_text;
-	int32_t can_copy;
-	int32_t can_cut;
-	int32_t can_paste;
-	int32_t can_undo;
-	int32_t can_redo;
-	int32_t is_editable;
+	const char *search_provider_name;
+	const ri_context_menu_item *dynamic_items;
+	size_t dynamic_item_count;
 } ri_context_menu_data;
 
 /* Find in page result payload */
@@ -272,7 +311,7 @@ typedef struct ri_api_v2 {
 	/* Tab lifecycle and view hierarchy */
 	ri_status (*tab_create)(ri_handle profile, const char *url, ri_handle *tab);
 	ri_status (*tab_close)(ri_handle tab);
-	ri_status (*tab_attach)(ri_handle tab, void *parent_nsview);
+	ri_status (*tab_attach)(ri_handle tab, void *parent_view);
 	ri_status (*tab_detach)(ri_handle tab);
 	ri_status (*tab_set_visible)(ri_handle tab, int visible);
 	ri_status (*tab_focus)(ri_handle tab);
@@ -344,9 +383,10 @@ typedef struct ri_api_v2 {
 	ri_status (*favicon_query)(ri_handle session, uint64_t request_id, const char *page_url);
 	ri_status (*favicon_cancel)(ri_handle session);
 
-	/* Context menu commands and request completion (RFC 0003) */
+	/* Context menu commands and request completion */
 	ri_status (*tab_context_menu_execute)(ri_handle tab, uint64_t request_id,
-										  ri_context_menu_action action, ri_handle *out_tab);
+										  ri_context_menu_action action, int32_t dynamic_command_id,
+										  ri_handle *out_tab);
 	ri_status (*tab_context_menu_dismiss)(ri_handle tab, uint64_t request_id);
 } ri_api_v2;
 

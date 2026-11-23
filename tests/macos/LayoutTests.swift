@@ -841,15 +841,26 @@ struct LayoutTests {
 
 			MockSessionSDK.newTabOnExecute = 10
 			var execOutTab: ri_handle = 0
-			let execStatus = pointer.pointee.tab_context_menu_execute?(2, 1003, RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB, &execOutTab) ?? RI_FAILED
+			let execStatus = pointer.pointee.tab_context_menu_execute?(2, 1003, RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB, 0, &execOutTab) ?? RI_FAILED
 			precondition(execStatus == RI_OK && execOutTab == 10 && MockSessionSDK.live.contains(10),
 			             "executing OPEN_LINK_NEW_TAB must create and return new tab handle")
 
 			MockSessionSDK.newTabOnExecute = 11
 			var imageOutTab: ri_handle = 0
-			let imageStatus = pointer.pointee.tab_context_menu_execute?(2, 1004, RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB, &imageOutTab) ?? RI_FAILED
+			let imageStatus = pointer.pointee.tab_context_menu_execute?(2, 1004, RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB, 0, &imageOutTab) ?? RI_FAILED
 			precondition(imageStatus == RI_OK && imageOutTab == 11 && MockSessionSDK.live.contains(11),
 			             "executing OPEN_IMAGE_NEW_TAB must create and return new tab handle")
+
+			MockSessionSDK.newTabOnExecute = 12
+			var searchOutTab: ri_handle = 0
+			let searchStatus = pointer.pointee.tab_context_menu_execute?(2, 1005, RI_CONTEXT_ACTION_SEARCH_WEB, 0, &searchOutTab) ?? RI_FAILED
+			precondition(searchStatus == RI_OK && searchOutTab == 12 && MockSessionSDK.live.contains(12),
+			             "executing SEARCH_WEB must create and return search tab handle")
+
+			var dynOutTab: ri_handle = 0
+			let dynStatus = pointer.pointee.tab_context_menu_execute?(2, 1006, RI_CONTEXT_ACTION_DYNAMIC, 9001, &dynOutTab) ?? RI_FAILED
+			precondition(dynStatus == RI_OK && MockSessionSDK.dynamicMenuExecuted?.2 == 9001,
+			             "executing dynamic context menu action must forward command id")
 		}
 	}
 }
@@ -866,6 +877,7 @@ private enum MockSessionSDK {
 	static var detached: [ri_handle] = []
 	static var failNextClose = false
 	static var contextMenuExecuted: (ri_handle, UInt64, ri_context_menu_action)?
+	static var dynamicMenuExecuted: (ri_handle, UInt64, Int32)?
 	static var contextMenuDismissed: (ri_handle, UInt64)?
 	static var newTabOnExecute: ri_handle?
 
@@ -881,6 +893,7 @@ private enum MockSessionSDK {
 		detached.removeAll()
 		failNextClose = false
 		contextMenuExecuted = nil
+		dynamicMenuExecuted = nil
 		contextMenuDismissed = nil
 		newTabOnExecute = nil
 	}
@@ -977,10 +990,16 @@ private enum MockSessionSDK {
 			MockSessionSDK.stopped = handle
 			return RI_OK
 		}
-		api.tab_context_menu_execute = { tab, reqID, action, outTab in
+		api.tab_context_menu_execute = { tab, reqID, action, dynamicID, outTab in
 			MockSessionSDK.contextMenuExecuted = (tab, reqID, action)
+			if action == RI_CONTEXT_ACTION_DYNAMIC {
+				MockSessionSDK.dynamicMenuExecuted = (tab, reqID, dynamicID)
+				outTab?.pointee = tab
+				return RI_OK
+			}
 			if action == RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB ||
-			   action == RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB {
+			   action == RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB ||
+			   action == RI_CONTEXT_ACTION_SEARCH_WEB {
 				let handle = MockSessionSDK.newTabOnExecute ?? MockSessionSDK.nextHandle
 				if MockSessionSDK.newTabOnExecute == nil {
 					MockSessionSDK.nextHandle += 1
@@ -1012,12 +1031,15 @@ private enum MockSessionSDK {
 					data.link_url = link.pointee == 0 ? nil : link
 					data.src_url = src.pointee == 0 ? nil : src
 					data.selection_text = sel.pointee == 0 ? nil : sel
-					data.is_editable = isEditable ? 1 : 0
-					data.can_undo = isEditable ? 1 : 0
-					data.can_redo = isEditable ? 1 : 0
-					data.can_cut = isEditable ? 1 : 0
-					data.can_copy = (isEditable || !selectionText.isEmpty) ? 1 : 0
-					data.can_paste = isEditable ? 1 : 0
+					var flags: UInt64 = 0
+					if isEditable {
+						flags |= UInt64(RI_CONTEXT_FLAG_EDITABLE | RI_CONTEXT_FLAG_CAN_UNDO |
+						                RI_CONTEXT_FLAG_CAN_REDO | RI_CONTEXT_FLAG_CAN_CUT |
+						                RI_CONTEXT_FLAG_CAN_COPY | RI_CONTEXT_FLAG_CAN_PASTE)
+					} else if !selectionText.isEmpty {
+						flags |= UInt64(RI_CONTEXT_FLAG_CAN_COPY)
+					}
+					data.flags = flags
 
 					var event = ri_event()
 					event.struct_size = UInt32(MemoryLayout<ri_event>.size)

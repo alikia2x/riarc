@@ -17,7 +17,7 @@ RiArc employs a native host architecture with an embedded Chromium engine:
 To decouple the client entirely from Chromium build tools and upstream C++ changes:
 1. Zero header contamination: The native client never includes Chromium headers (`base/`, `content/`, `chrome/`).
 2. Opaque 64-bit handles: Profiles and tabs are represented as `ri_handle` values (monotonically increasing 64-bit integers). Handles are unique across the process lifetime and are never recycled.
-3. Struct size versioning: All structs exchange a `struct_size` field to preserve prefix compatibility across ABI iterations.
+3. Shared header contract: Native clients and the embedded Chromium SDK compile against the same `sdk/include/riarc.h` in lockstep; rebuild both whenever the C interface changes.
 4. Borrowed data in callbacks: Event strings and payloads are borrowed and valid only for the duration of the callback invocation. The client copies data if needed beyond the callback stack.
 5. Engine Lifecycle Functions:
    - `ri_engine_run(config)`: Starts the embedded engine from the client executable's `main()`. Blocks for the browser lifetime.
