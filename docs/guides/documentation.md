@@ -33,22 +33,22 @@ docs/
 
 ### Decisions, RFCs, and Plans
 
-- **Decisions (`decisions/`)**: Numbered records (`0001-...md`) capturing why a hard-to-reverse choice was made, which alternatives were rejected, and when to revisit the choice. Keep accepted records unchanged. When a choice changes, add a new numbered record and mark the older one `Superseded`.
-- **RFCs (`rfcs/`)**: Concrete subsystem and C ABI designs written before implementation. Once implemented, merge normative behavior into `architecture/` or `specs/` and mark the RFC `Implemented`.
-- **Plans (`plans/`)**: Active roadmaps and multi-step delivery plans. Every plan separates **Current State** from **Planned Direction** and **Open Decisions**.
+- Decisions hold numbered records (`0001-...md`) explaining why a hard-to-reverse choice was made, which alternatives were rejected, and when to revisit the choice. Keep accepted records unchanged. When a choice changes, add a new numbered record and mark the older one Superseded.
+- RFCs hold concrete subsystem and C ABI designs written before implementation. Once implemented, merge normative behavior into `architecture/` or `specs/` and mark the RFC Implemented.
+- Plans hold active roadmaps and multi-step delivery plans. Every plan separates Current State from Planned Direction and Open Decisions.
 
-### Current Behavior (`architecture/` and `specs/`)
+### Current Behavior
 
 Pages in `architecture/` and `specs/` describe existing code and settled contracts. Write in third-person present tense without temporal labels such as currently, soon, planned, or WIP. Keep internal Chromium C++ types out of `specs/sdk-abi.md`.
 
-### Research (`research/`) and Ideas (`ideas/`)
+### Research and Ideas
 
-- **Research (`research/`)**: Dated investigations of Arc, Yab, and upstream browser internals. Notes here record external evidence and do not establish RiArc contracts.
-- **Ideas (`ideas/`)**: Early unscheduled thoughts marked `Status: Draft`. When an idea matures into a plan or decision, keep a link to the owning document.
+- Research holds dated investigations of Arc, Yab, and upstream browser internals. Notes here record external evidence and do not establish RiArc contracts.
+- Ideas hold early unscheduled thoughts marked with Draft status. When an idea matures into a plan or decision, keep a link to the owning document.
 
 ## Metadata and Review Status
 
-Every new or updated file under `docs/` places a metadata list directly below its `# Title`:
+Every new or updated file under `docs/` places a metadata list directly below its title:
 
 ```markdown
 - DocType: reference | explanation | how-to | plan | tutorial
@@ -57,9 +57,9 @@ Every new or updated file under `docs/` places a metadata list directly below it
 - Updated: YYYY-MM-DD
 ```
 
-- Set `DocType` to match the single goal of the page: `tutorial` for a linear walkthrough, `how-to` for task steps, `reference` for lookup contracts, `explanation` for rationale or analysis, and `plan` for current status plus upcoming work.
-- Omit `Status` on `architecture/`, `specs/`, and `guides/` pages unless needed.
-- Never set `Reviewed: true` from an automated agent. Whenever an agent edits a page marked `Reviewed: true`, reset `Reviewed` to `false` so a human reviews the diff.
+- Set DocType to match the single goal of the page: tutorial for a linear walkthrough, how-to for task steps, reference for lookup contracts, explanation for rationale or analysis, and plan for current status plus upcoming work.
+- Omit Status on `architecture/`, `specs/`, and `guides/` pages unless needed.
+- Never set Reviewed to true from an automated agent. Whenever an agent edits a page marked as reviewed, reset Reviewed to false so a human reviews the diff.
 
 ## Writing Style
 
@@ -67,30 +67,31 @@ Write plain, direct English that states concrete system behavior and technical t
 
 ### Sentences and Punctuation
 
-- Open with the subject directly. Skip meta-openings such as `This document defines...` or `This directory stores...`.
-- Do not use em dashes (`—`) or semicolons (`;`) in prose. Split independent ideas into separate sentences.
+- Open with the subject directly. Skip meta-openings such as "This document defines...".
+- Do not use em dashes or semicolons in prose. Split independent ideas into separate sentences.
 - Split distinct sequential actions into separate sentences or numbered steps instead of chaining them with `and`.
 - Avoid packing long lists of directories, classes, or flags into a single narrative sentence with commas and parenthetical notes. Move dense enumerations into a structured list or table.
 - Keep parentheses brief (for an acronym or single path), never full clauses.
-- Avoid arrows (`->`) in running prose. Use `from ... to ...` or `maps ... into ...`.
+- Avoid arrows in running prose. Use words such as "from ... to ..." or "maps ... into ...".
 
 ### Prose and Formatting
 
-- Do not prepend bold summary labels (`**Label**: ...`) to every bullet point. Reserve bold lead-ins for concrete defined terms, document types, or named configuration fields.
+- Do not prepend bold summary labels before a colon on every bullet point. Reserve bold lead-ins for concrete defined terms or named entities when a list defines those terms.
+- Use inline code backticks sparingly. Reserve them for literal commands, file paths, and verbatim code identifiers. Do not wrap keyboard shortcuts, durations, pixel measurements, UI labels, or ordinary concepts in backticks.
 - Introduce every table with a complete sentence, keep cells concise, and limit tables to roughly four columns.
-- Write in literal technical terms. Avoid marketing adjectives (`seamless`, `robust`, `comprehensive`, `production-grade`), metaphors (`backbone`, `umbrella`, `silver bullet`, `north star`), slang (`nuke`, `bleeding edge`), corporate jargon (`guardrails`, `hygiene`, `deliverable`, `surface area`, `blast radius`, `audit`), and legalistic disclaimers.
-- Drop filler contrasts (`instead of`, `rather than`) when stating the positive requirement directly is clear and unambiguous. Keep contrasts only for real design trade-offs.
+- Write in literal technical terms. Avoid promotional adjectives, metaphors, slang, corporate jargon, and legalistic disclaimers.
+- Drop filler contrasts when stating the positive requirement directly is clear and unambiguous. Keep contrasts only for real design trade-offs.
 
 ### Links and Verification
 
 - Write all documentation and skills in English. `scripts/check-language.py` rejects non-English characters during `make lint`.
 - Use relative links targeting tracked repository files only. Never link to gitignored paths such as `engine/`, `build/`, `references/`, or `tools/arc-archive/`.
 - Format C ABI symbols to match `sdk/include/riarc.h`, and mark upstream Chromium classes or files as external references.
-- Run `make lang-check` (or `make lint`) after editing any file under `docs/` or `.agents/`.
+- Run `make lang-check` or `make lint` after editing any file under `docs/` or `.agents/`.
 
 ## Documentation Sync Boundary
 
-When code changes alter external behavior, commands, or module state, update the owning `docs/` page in place:
+When code changes alter external behavior, commands, or module state, update the owning page under `docs/` in place:
 
-- Automated agents may autonomously update confirmed implementation facts, file paths, commands, `Current State` entries in `docs/plans/`, and objective measurements (resetting `Reviewed: true` to `false`).
+- Automated agents may autonomously update confirmed implementation facts, file paths, commands, Current State entries in `docs/plans/`, and objective measurements (resetting Reviewed to false).
 - Changing settled `architecture/` principles, `specs/` contracts, `decisions/`, `rfcs/`, or roadmap priorities in `docs/plans/` requires explicit user confirmation.
