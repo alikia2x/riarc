@@ -1,78 +1,96 @@
-# Documentation Standards and Taxonomy
+# Documentation Standards
 
-This document specifies the categorization, lifecycle rules, and writing standards for documentation in docs/.
+- DocType: reference
+- Reviewed: false
+- Updated: 2026-11-26
 
-## Purpose Taxonomy
+RiArc stores all project knowledge in plain Markdown files under `docs/`. No separate documentation site or build pipeline is used.
 
-Documentation is divided into physical directories by operational purpose. A document must fulfill one primary role and avoid mixing conflicting purposes.
+## Information Placement
 
-Directory layout:
+Keep each kind of information in one place so files stay easy to find and do not drift apart:
+
+- Store architecture, contracts, decisions, roadmaps, guides, research notes, and early ideas under `docs/`.
+- Store repository-wide rules in `AGENTS.md` and task-specific agent instructions in `.agents/skills/`.
+- Keep local implementation details in code comments beside the code they explain.
+
+## Directory Taxonomy
+
+Documentation is grouped by purpose under `docs/`:
 
 ```text
 docs/
-├── README.md              Global documentation index and map
-├── architecture/          Current system topology and host integration
-├── specs/                 Current product and C ABI contracts
-├── rfcs/                  Future architectural plans and design proposals
-├── guides/                Developer workflows, operations, and runbooks
-└── research/              Auxiliary investigation, forensics, and upstream references
+├── README.md              Global documentation index
+├── architecture/          Current system topology and engine hosting
+├── specs/                 Current product rules and C ABI contracts
+├── decisions/             Numbered architectural and product decisions
+├── rfcs/                  C ABI and subsystem design proposals
+├── plans/                 Active roadmaps and multi-step plans
+├── guides/                Task-oriented developer instructions
+├── research/              External product analyses and upstream notes
+└── ideas/                 Early exploratory notes
 ```
 
-### Current State: architecture/ and specs/
+### Decisions, RFCs, and Plans
 
-These documents describe existing code and established system behavior.
+- **Decisions (`decisions/`)**: Numbered records (`0001-...md`) capturing why a hard-to-reverse choice was made, which alternatives were rejected, and when to revisit the choice. Keep accepted records unchanged. When a choice changes, add a new numbered record and mark the older one `Superseded`.
+- **RFCs (`rfcs/`)**: Concrete subsystem and C ABI designs written before implementation. Once implemented, merge normative behavior into `architecture/` or `specs/` and mark the RFC `Implemented`.
+- **Plans (`plans/`)**: Active roadmaps and multi-step delivery plans. Every plan separates **Current State** from **Planned Direction** and **Open Decisions**.
 
-Requirements:
-- Strict evergreen invariant: content must remain accurate over time without requiring updates as unrelated work proceeds.
-- Write in third-person declarative statements (e.g. "The adapter synchronizes visibility", "The client owns the top-level window").
-- Never use temporal markers such as currently, soon, planned, or WIP.
-- State invariants and architectural boundaries directly without defensive disclaimers or implementation status logs.
-- specs/product-model.md defines data schemas, state machines, and UX invariants.
-- specs/sdk-abi.md defines stable C ABI contracts, handle types, function tables, and event lifetimes. Internal Chromium C++ types must never appear in public specifications.
+### Current Behavior (`architecture/` and `specs/`)
 
-### Future Plans: rfcs/
+Pages in `architecture/` and `specs/` describe existing code and settled contracts. Write in third-person present tense without temporal labels such as currently, soon, planned, or WIP. Keep internal Chromium C++ types out of `specs/sdk-abi.md`.
 
-These documents propose changes, new subsystems, and architectural evolution before implementation.
+### Research (`research/`) and Ideas (`ideas/`)
 
-Requirements:
-- State machine lifecycle: every RFC must declare its status in the front matter: Draft, Accepted, Implemented, or Superseded.
-- Detail the problem context, proposed C ABI or architecture boundary, alternatives considered, and trade-offs.
-- Once an RFC is implemented, its normative contracts are incorporated into architecture/ or specs/. The original RFC remains immutable as an architectural decision record.
+- **Research (`research/`)**: Dated investigations of Arc, Yab, and upstream browser internals. Notes here record external evidence and do not establish RiArc contracts.
+- **Ideas (`ideas/`)**: Early unscheduled thoughts marked `Status: Draft`. When an idea matures into a plan or decision, keep a link to the owning document.
 
-### Developer Guides: guides/
+## Metadata and Review Status
 
-These documents provide task-oriented procedures, workflows, and runbooks.
+Every new or updated file under `docs/` places a metadata list directly below its `# Title`:
 
-Requirements:
-- Task-oriented: focus on concrete actions (compiling the engine, running contract tests, writing documentation).
-- Operational verification: commands and steps must run cleanly against the active repository tooling.
-- Factual and concise: exclude theoretical digressions not required to complete the task.
+```markdown
+- DocType: reference | explanation | how-to | plan | tutorial
+- Status: Draft | Planned | Accepted | Implemented | Superseded
+- Reviewed: false | true
+- Updated: YYYY-MM-DD
+```
 
-### Auxiliary Research: research/
+- Set `DocType` to match the single goal of the page: `tutorial` for a linear walkthrough, `how-to` for task steps, `reference` for lookup contracts, `explanation` for rationale or analysis, and `plan` for current status plus upcoming work.
+- Omit `Status` on `architecture/`, `specs/`, and `guides/` pages unless needed.
+- Never set `Reviewed: true` from an automated agent. Whenever an agent edits a page marked `Reviewed: true`, reset `Reviewed` to `false` so a human reviews the diff.
 
-These documents capture reverse engineering findings, upstream investigations, and exploratory spikes.
+## Writing Style
 
-Requirements:
-- Contextual evergreen: documents capture technical observations at the time of investigation.
-- Clearly identify external subjects (e.g. Arc binary schemas, upstream Chromium autocomplete internals).
-- Exploratory material in this directory does not constitute an accepted system contract or public ABI commitment.
+Write plain, direct English that states concrete system behavior and technical trade-offs clearly.
 
-## Writing and Language Standards
+### Sentences and Punctuation
 
-Language:
-- All documentation must be written in English. Non-English characters are rejected by scripts/check-language.py during make lint.
+- Open with the subject directly. Skip meta-openings such as `This document defines...` or `This directory stores...`.
+- Do not use em dashes (`—`) or semicolons (`;`) in prose. Split independent ideas into separate sentences.
+- Split distinct sequential actions into separate sentences or numbered steps instead of chaining them with `and`.
+- Avoid packing long lists of directories, classes, or flags into a single narrative sentence with commas and parenthetical notes. Move dense enumerations into a structured list or table.
+- Keep parentheses brief (for an acronym or single path), never full clauses.
+- Avoid arrows (`->`) in running prose. Use `from ... to ...` or `maps ... into ...`.
 
-Tone and style:
-- State concrete capabilities, invariants, and verified limits directly without defensive disclaimers or legalistic hedging.
-- Strictly avoid phantom disclaimers: do not fabricate unmentioned requirements (B, C, D) to proclaim that "A does not imply B, prove C, or guarantee D", and do not write CYA (Cover Your Ass) hedging.
-- Strictly avoid corporate jargon and audit theatre (e.g. gatekeeper, probe, audit evidence chain, non-repudiation, acceptance matrix, fingerprint/baseline verification, canary rollout, fault injection).
-- Avoid first-person pronouns (I, we, our).
-- Prohibit speculative phrasing (e.g. "we could possibly", "a first step might be"). State accepted design choices directly.
-- Avoid decorative formatting: no ASCII art borders, no repetitive horizontal rules, no decorative emojis, and no excessive bolding on list items.
-- Maintain documentation boundaries: automated agents must not modify documentation files without explicit user instructions; obsolete sections caused by code changes must be surfaced as notices in conversation.
+### Prose and Formatting
 
-References and links:
-- Markdown links must only target tracked repository files.
-- Never link to gitignored paths such as engine/ or build/.
-- Upstream Chromium classes, functions, and source files must be formatted as verbatim inline code identifiers and explicitly identified as external upstream references.
-- C ABI symbols (handles, functions, structs, status codes) must strictly match sdk/include/riarc.h.
+- Do not prepend bold summary labels (`**Label**: ...`) to every bullet point. Reserve bold lead-ins for concrete defined terms, document types, or named configuration fields.
+- Introduce every table with a complete sentence, keep cells concise, and limit tables to roughly four columns.
+- Write in literal technical terms. Avoid marketing adjectives (`seamless`, `robust`, `comprehensive`, `production-grade`), metaphors (`backbone`, `umbrella`, `silver bullet`, `north star`), slang (`nuke`, `bleeding edge`), corporate jargon (`guardrails`, `hygiene`, `deliverable`, `surface area`, `blast radius`, `audit`), and legalistic disclaimers.
+- Drop filler contrasts (`instead of`, `rather than`) when stating the positive requirement directly is clear and unambiguous. Keep contrasts only for real design trade-offs.
+
+### Links and Verification
+
+- Write all documentation and skills in English. `scripts/check-language.py` rejects non-English characters during `make lint`.
+- Use relative links targeting tracked repository files only. Never link to gitignored paths such as `engine/`, `build/`, `references/`, or `tools/arc-archive/`.
+- Format C ABI symbols to match `sdk/include/riarc.h`, and mark upstream Chromium classes or files as external references.
+- Run `make lang-check` (or `make lint`) after editing any file under `docs/` or `.agents/`.
+
+## Documentation Sync Boundary
+
+When code changes alter external behavior, commands, or module state, update the owning `docs/` page in place:
+
+- Automated agents may autonomously update confirmed implementation facts, file paths, commands, `Current State` entries in `docs/plans/`, and objective measurements (resetting `Reviewed: true` to `false`).
+- Changing settled `architecture/` principles, `specs/` contracts, `decisions/`, `rfcs/`, or roadmap priorities in `docs/plans/` requires explicit user confirmation.

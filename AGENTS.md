@@ -110,17 +110,28 @@ Formatting and indentation standards:
 - Run `make lint` to verify formatting, language compliance, boundary rules, and unit tests before committing.
 - Run `make help` to inspect all available engineering and verification targets.
 
+## Documentation and Workflow Map
+
+Read the repository documentation under `docs/` instead of guessing conventions or roadmap priorities:
+
+- Documentation index and directory map: [docs/README.md](docs/README.md)
+- Documentation standards, review rules, and writing style: [docs/guides/documentation.md](docs/guides/documentation.md)
+- System architecture and engine hosting: [docs/architecture/overview.md](docs/architecture/overview.md) and [docs/architecture/engine-hosting.md](docs/architecture/engine-hosting.md)
+- Normative product and C ABI contracts: [docs/specs/product-model.md](docs/specs/product-model.md) and [docs/specs/sdk-abi.md](docs/specs/sdk-abi.md)
+- Decisions and active roadmap: [docs/decisions/README.md](docs/decisions/README.md) and [docs/plans/roadmap.md](docs/plans/roadmap.md)
+
+Task-scoped procedures live in `.agents/skills/<name>/SKILL.md` (`docs-authoring`, `engineering-workflow`, `code-verification`, `testing`, `benchmark-research`, `improve-instructions`, `jujutsu-vcs`).
+
 ## Documentation Standards
 
-Documentation must remain factual, dense, and evergreen:
-- State concrete capabilities, invariants, and limitations directly without defensive disclaimers or legalistic hedging.
-- Do not fabricate unmentioned requirements to qualify completed work or write CYA hedging.
-- Strictly avoid corporate jargon, bureaucratic buzzwords, and audit theatre.
-- Do not write bug-hunting narratives, personal diaries, or ephemeral status logs into specification or architecture documents.
+Documentation uses plain Markdown under `docs/` without a documentation site and must remain factual and aligned with the codebase:
+- Follow [docs/guides/documentation.md](docs/guides/documentation.md) and `.agents/skills/docs-authoring/SKILL.md` when creating or updating documentation.
+- State concrete capabilities, invariants, and verified limits plainly without legalistic hedging or filler buzzwords.
+- Do not write personal diaries or transient debugging logs into architecture or specification documents.
 - Only link to files and symbols that exist in the repository.
-- Avoid decorative formatting: no ASCII art boxes, no repetitive horizontal rules, and no excessive bolding on list items.
-- Reference existing documentation to keep style consistent across `docs/`.
-- Automated agents must respect documentation boundaries and never modify documentation without explicit instructions.
+- Keep formatting plain: avoid ASCII art boxes, repetitive horizontal rules, and bold summary labels on every bullet.
+- Never set `Reviewed: true`. Whenever an agent edits a page marked `Reviewed: true`, reset it to `Reviewed: false`.
+- Update confirmed implementation facts, file paths, commands, and `Current State` entries in `docs/plans/` autonomously after implementation work. Ask the user before changing `docs/architecture/`, `docs/specs/`, `docs/decisions/`, `docs/rfcs/`, or roadmap direction.
 
 ## Quality Check
 
