@@ -81,10 +81,11 @@ Profiles define the physical storage and security boundary for cookies, storage,
 This repository uses Jujutsu (jj) instead of Git.
 
 ### VCS Hygiene and Change Isolation
-- Never mix changes into existing dirty work: Check VCS status (`jj status --no-pager`) before making edits. If the working copy contains pre-existing uncommitted user changes, do not write over them or bundle them into your task.
-- In Jujutsu (`jj`), create a separate change revision (`jj new`) off the appropriate base instead of dumping edits into a dirty working copy.
-- Always pass `--no-pager` or set `TERM=dumb` when running jj commands in scripts or non-interactive shells to avoid hanging pagers.
-- Keep the working copy clean. Use `jj describe -m "..."` to give every logical change a clear, concise description.
+- Never leave a non-empty commit without a description (`jj describe -m "..."`).
+- Before modifying any files, inspect `jj status --no-pager` and create a fresh described empty commit first (`jj new --no-pager -m "..."`) so edits never mix into existing dirty work or prior commits.
+- After completing edits, if no further changes are pending in the working copy, finalize the commit by running `jj new --no-pager` to leave an empty `@` revision on top.
+- Whenever rewriting history (including `rebase`, `describe` on existing commits, `squash`, `split`, or `metaedit`), follow `.agents/skills/jujutsu-vcs/SKILL.md` (`JJ_TIMESTAMP` and `jj metaedit --force-rewrite`) to preserve or adjust commit timestamps properly.
+- Always pass `--no-pager` or set `TERM=dumb` when running `jj` commands in scripts or non-interactive shells to avoid hanging pagers.
 - Review changes with `jj diff --git --no-pager` before completing tasks.
 
 ## Code Standards

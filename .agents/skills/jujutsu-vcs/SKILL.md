@@ -182,6 +182,35 @@ After
 |  commit message for x
 ```
 
+### Keeping timestamp when rebasing or rewriting history
+
+As mentioned in [#1387](https://github.com/jj-vcs/jj/discussions/1387), `jj` updates the **committer timestamp** (`committer.timestamp()`, which `jj log` displays by default) to the current time whenever a commit is rebased, re-described, or rewritten. Always preserve or restore the intended timestamps using `JJ_TIMESTAMP` (in strict RFC 3339 format, e.g., `2026-11-26T20:40:00+08:00`) and `jj metaedit`:
+
+```bash
+# Preserve or set a specific committer timestamp during rebase or re-describe
+JJ_TIMESTAMP=2026-11-26T20:40:00+08:00 jj rebase -r x -o y
+JJ_TIMESTAMP=2026-11-26T20:40:00+08:00 jj describe -r x -m "msg"
+
+# Set both committer and author timestamps on revision x
+JJ_TIMESTAMP=2026-11-26T20:40:00+08:00 jj metaedit --author-timestamp 2026-11-26T20:40:00+08:00 -r x
+
+# Update only the committer timestamp on revision x without changing other metadata
+JJ_TIMESTAMP=2026-11-26T20:40:00+08:00 jj metaedit --force-rewrite -r x
+```
+
+**Important caveat for commit stacks**: Rewriting, re-describing, or rebasing an ancestor commit automatically rebases all of its descendants and applies the active `JJ_TIMESTAMP` to them as well. To preserve individual timestamps when rewriting or rebasing a stack of commits (`x::y`):
+
+1. Inspect the original timestamps from oldest ancestor to newest descendant (`--reversed`). If you already ran the rewrite, read them from the prior operation in `jj op log` using `--at-op=<op_id>`:
+   ```bash
+   jj log --no-pager --reversed --no-graph -r 'x::y' \
+     -T 'change_id.shortest(8) ++ " " ++ committer.timestamp().format("%+") ++ "\n"'
+   ```
+2. Run the rebase or history rewrite (e.g., `jj rebase -s x -o main`).
+3. Replay the saved timestamps in topological order (from oldest ancestor `x` to newest descendant `y`), so that each child's timestamp is restored after its parent is rewritten:
+   ```bash
+   JJ_TIMESTAMP=<ts> jj metaedit --no-pager --force-rewrite -r <change_id>
+   ```
+
 ## Additional Notes
 
 **IMPORTANT**: Read this section to prevent users from been fired!
