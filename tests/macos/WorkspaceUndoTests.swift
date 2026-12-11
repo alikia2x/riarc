@@ -13,6 +13,8 @@ enum WorkspaceUndoTests {
 		testUndoRedoClearTodayBatch()
 		testUndoRedoDeletedSpaceWithNestedHierarchy()
 		testShortcutsAndEditMenuValidation()
+		testCrossSpaceMoveDetachesActiveTabAndUndoReconciles()
+		testUndoTidyTabsIgnoresItemMovedOutOfToday()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -775,6 +777,176 @@ enum WorkspaceUndoTests {
 			preconditionFailure("testShortcutsAndEditMenuValidation failed: \(error)")
 		}
 	}
+
+	// MARK: - Test 11: Cross-Space Move Detaches Active Tab
+
+	static func testCrossSpaceMoveDetachesActiveTabAndUndoReconciles() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space1 = SpaceRecord(profileID: profile.id, name: "Space 1", sortOrder: 0)
+		let space2 = SpaceRecord(profileID: profile.id, name: "Space 2", sortOrder: 1)
+		let fav = SidebarItemRecord(
+			profileID: profile.id,
+			section: .favorite,
+			kind: .tab,
+			title: "Mail",
+			anchorURL: "https://mail.example/",
+			currentURL: "https://mail.example/",
+			sortOrder: 0
+		)
+		let s2Pinned = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space2.id,
+			section: .pinned,
+			kind: .tab,
+			title: "S2 Pin",
+			anchorURL: "https://s2.example/",
+			currentURL: "https://s2.example/",
+			sortOrder: 0
+		)
+
+		UndoMockSDK.reset()
+		var api = UndoMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space1, space2],
+				items: [fav, s2Pinned],
+				boosts: [],
+				setActiveSpaceID: space1.id
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			try withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let profileHandle = coordinator.profileHandle(for: profile.id)!
+				UndoMockSDK.emitProfileReady(profile: profileHandle)
+
+				// Activate Favorite in Space 1, then demote it to Space 2.
+				coordinator.activateItem(fav.id)
+				let favHandle = coordinator.liveHandle(for: fav.id)!
+				precondition(UndoMockSDK.attachedHandle == favHandle)
+				precondition(coordinator.activeSpace?.id == space1.id)
+				precondition(coordinator.activeSpace?.activeItemID == fav.id)
+
+				UndoMockSDK.detachedTabs.removeAll()
+				coordinator.demoteFromFavorite(fav.id, toSection: .pinned, spaceID: space2.id)
+				precondition(UndoMockSDK.detachedTabs.contains(favHandle), "moving active Favorite to another space must call tab_detach")
+				precondition(UndoMockSDK.attachedHandle == nil, "layout.stage must not retain a tab moved to another space")
+				precondition(coordinator.activeSpace?.id == space1.id)
+				precondition(coordinator.activeSpace?.activeItemID == nil)
+
+				// Undoing keeps attachment clear (not attached to another space).
+				precondition(coordinator.undoWorkspaceAction())
+				precondition(coordinator.snapshot.items.first { $0.id == fav.id }?.section == .favorite)
+				precondition(UndoMockSDK.attachedHandle == nil)
+
+				// Switch to Space 2, activate s2Pinned, move it to Space 1 while Space 2 is active.
+				coordinator.switchToSpace(space2.id)
+				coordinator.activateItem(s2Pinned.id)
+				let s2Handle = coordinator.liveHandle(for: s2Pinned.id)!
+				precondition(UndoMockSDK.attachedHandle == s2Handle)
+
+				UndoMockSDK.detachedTabs.removeAll()
+				try coordinator.moveItem(s2Pinned.id, toSection: .pinned, spaceID: space1.id, parentFolderID: nil, index: 0)
+				precondition(UndoMockSDK.detachedTabs.contains(s2Handle))
+				precondition(UndoMockSDK.attachedHandle == nil)
+				precondition(coordinator.activeSpace?.id == space2.id && coordinator.activeSpace?.activeItemID == nil)
+
+				// Switch to Space 1, activate s2Pinned there, then undo move back to Space 2 -> must detach from Space 1.
+				coordinator.switchToSpace(space1.id)
+				coordinator.activateItem(s2Pinned.id)
+				precondition(UndoMockSDK.attachedHandle == s2Handle)
+				UndoMockSDK.detachedTabs.removeAll()
+				precondition(coordinator.undoWorkspaceAction())
+				precondition(UndoMockSDK.detachedTabs.contains(s2Handle), "undoing cross-space move of attached tab must call tab_detach")
+				precondition(UndoMockSDK.attachedHandle == nil)
+				precondition(coordinator.activeSpace?.id == space1.id && coordinator.activeSpace?.activeItemID == nil)
+				precondition(coordinator.snapshot.items.first { $0.id == s2Pinned.id }?.spaceID == space2.id)
+			}
+		} catch {
+			preconditionFailure("testCrossSpaceMoveDetachesActiveTabAndUndoReconciles failed: \(error)")
+		}
+	}
+
+	// MARK: - Test 12: undoTidyTabs Guards Against Non-Today Items
+
+	static func testUndoTidyTabsIgnoresItemMovedOutOfToday() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+		let pinnedExisting = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .pinned, kind: .tab, title: "Pinned", anchorURL: "https://pin.example/", sortOrder: 0)
+		let pinnedFolder = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .pinned, kind: .folder, title: "Pinned Folder", sortOrder: 1)
+		let dev1 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Repo", currentURL: "https://github.com/org/repo", sortOrder: 0)
+		let dev2 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Q&A", currentURL: "https://stackoverflow.com/questions/42", sortOrder: 1)
+		let singleton = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Singleton", currentURL: "https://unique.example/", sortOrder: 2)
+
+		UndoMockSDK.reset()
+		var api = UndoMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space],
+				items: [pinnedExisting, pinnedFolder, dev1, dev2, singleton],
+				boosts: [],
+				setActiveSpaceID: space.id
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			try withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let tidyResult = coordinator.tidyTodayTabs(in: space.id)!
+				precondition(tidyResult.createdFolderIDs.count == 1)
+
+				// Move dev1 out of Today into a Pinned folder before running undoTidyTabs.
+				try store.moveItem(
+					itemID: dev1.id,
+					toSection: .pinned,
+					spaceID: space.id,
+					parentFolderID: pinnedFolder.id,
+					index: 0
+				)
+				try store.undoTidyTabs(
+					spaceID: space.id,
+					createdFolderIDs: tidyResult.createdFolderIDs,
+					originalLocations: tidyResult.originalLocations
+				)
+
+				let snapshot = try store.loadSnapshot()
+				let reloadedDev1 = snapshot.items.first { $0.id == dev1.id }!
+				precondition(reloadedDev1.section == .pinned && reloadedDev1.parentFolderID == pinnedFolder.id && reloadedDev1.sortOrder == 0,
+				             "undoTidyTabs must not touch items moved out of Today")
+
+				let reloadedPinnedExisting = snapshot.items.first { $0.id == pinnedExisting.id }!
+				let reloadedPinnedFolder = snapshot.items.first { $0.id == pinnedFolder.id }!
+				precondition(reloadedPinnedExisting.sortOrder == 0 && reloadedPinnedFolder.sortOrder == 1)
+
+				let todayItems = snapshot.items
+					.filter { $0.spaceID == space.id && $0.section == .today }
+					.sorted { $0.sortOrder < $1.sortOrder }
+				precondition(todayItems.map(\.id) == [singleton.id, dev2.id])
+				precondition(todayItems.map(\.sortOrder) == [0, 1])
+			}
+		} catch {
+			preconditionFailure("testUndoTidyTabsIgnoresItemMovedOutOfToday failed: \(error)")
+		}
+	}
 }
 
 private enum UndoMockSDK {
@@ -783,6 +955,7 @@ private enum UndoMockSDK {
 	static var nextHandle: ri_handle = 200
 	static var attachedHandle: ri_handle?
 	static var closedTabs: [ri_handle] = []
+	static var detachedTabs: [ri_handle] = []
 	static var liveTabs: Set<ri_handle> = []
 	static var createdTabsCount = 0
 	static var failNextClose = false
@@ -793,6 +966,7 @@ private enum UndoMockSDK {
 		nextHandle = 200
 		attachedHandle = nil
 		closedTabs.removeAll()
+		detachedTabs.removeAll()
 		liveTabs.removeAll()
 		createdTabsCount = 0
 		failNextClose = false
@@ -869,6 +1043,7 @@ private enum UndoMockSDK {
 		}
 		api.tab_detach = { handle in
 			precondition(UndoMockSDK.liveTabs.contains(handle), "must not detach non-live tab \(handle)")
+			UndoMockSDK.detachedTabs.append(handle)
 			if UndoMockSDK.attachedHandle == handle {
 				UndoMockSDK.attachedHandle = nil
 			}

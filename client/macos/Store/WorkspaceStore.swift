@@ -1015,14 +1015,20 @@ final class WorkspaceStore {
 			var parentOrder: [UUID?] = []
 
 			let moveStmt = try prepare(
-				"UPDATE sidebar_items SET parent_folder_id = ?, sort_order = ? WHERE id = ? AND space_id = ?;"
+				"""
+				UPDATE sidebar_items
+				SET parent_folder_id = ?, sort_order = ?
+				WHERE id = ? AND space_id = ? AND section = 'today' AND kind = 'tab';
+				"""
 			)
 			defer { sqlite3_finalize(moveStmt) }
 
 			for loc in originalLocations {
 				guard let existing = try fetchItem(id: loc.itemID),
 				      existing.spaceID == spaceID,
-				      existing.profileID == profileID else {
+				      existing.profileID == profileID,
+				      existing.section == .today,
+				      existing.kind == .tab else {
 					continue
 				}
 				var resolvedParentID: UUID?
@@ -1058,7 +1064,7 @@ final class WorkspaceStore {
 
 			if !createdFolderIDs.isEmpty {
 				let deleteStmt = try prepare(
-					"DELETE FROM sidebar_items WHERE id = ? AND space_id = ? AND kind = 'folder';"
+					"DELETE FROM sidebar_items WHERE id = ? AND space_id = ? AND section = 'today' AND kind = 'folder';"
 				)
 				defer { sqlite3_finalize(deleteStmt) }
 				for folderID in createdFolderIDs {

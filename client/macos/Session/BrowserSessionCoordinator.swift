@@ -933,6 +933,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			try store.setActiveItem(spaceID: currentSpace.id, itemID: item.id)
 			state.updateSpaceInMemory(currentSpace.id) { $0.activeItemID = item.id }
 		}
+		reconcileAttachmentAfterMove()
 		if let updated = state.item(for: item.id) {
 			let toLocation = ItemLocation(item: updated)
 			let newAnchorURL = updated.anchorURL
@@ -1399,11 +1400,26 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				try store.setActiveItem(spaceID: currentSpace.id, itemID: itemID)
 				state.updateSpaceInMemory(currentSpace.id) { $0.activeItemID = itemID }
 			}
+			reconcileAttachmentAfterMove()
 			refresh()
 			return true
 		} catch {
 			reportStoreError(error, operation: "undo/redo move item")
 			return false
+		}
+	}
+
+	private func reconcileAttachmentAfterMove() {
+		guard let attached = state.activeAttachedHandle else { return }
+		guard let attachedItemID = state.itemIDsByTabHandle[attached],
+		      let currentSpace = state.activeSpace,
+		      currentSpace.activeItemID == attachedItemID,
+		      let attachedItem = state.item(for: attachedItemID),
+		      attachedItem.profileID == currentSpace.profileID,
+		      attachedItem.section == .favorite || attachedItem.spaceID == currentSpace.id else {
+			_ = api.pointee.tab_detach?(attached)
+			state.activeAttachedHandle = nil
+			return
 		}
 	}
 
