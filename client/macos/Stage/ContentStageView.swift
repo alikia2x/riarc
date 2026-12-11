@@ -120,10 +120,14 @@ final class StageOverlayHostView: NSView {
 	}
 
 	func focusFindBar() {
-		findModel.focusToken &+= 1
-		if let field = firstTextField(in: findHostingView) {
-			window?.makeFirstResponder(field)
+		if let field = firstTextField(in: findHostingView),
+		   let window,
+		   !field.isHiddenOrHasHiddenAncestor {
+			findModel.pendingFocusRequest = false
+			window.makeFirstResponder(field)
 			field.currentEditor()?.selectAll(nil)
+		} else {
+			findModel.pendingFocusRequest = true
 		}
 	}
 
@@ -142,14 +146,14 @@ final class StageOverlayHostView: NSView {
 	override func hitTest(_ point: NSPoint) -> NSView? {
 		let localPoint = superview.map { convert(point, from: $0) } ?? point
 		guard bounds.contains(localPoint) else { return nil }
-		if model.isPresented {
-			return recoveryHostingView.hitTest(localPoint) ?? recoveryHostingView
-		}
 		if findModel.isPresented && !findHostingView.isHidden && findHostingView.frame.contains(localPoint) {
 			return findHostingView.hitTest(localPoint) ?? findHostingView
 		}
 		if permissionModel.isPresented && !permissionHostingView.isHidden && permissionHostingView.frame.contains(localPoint) {
 			return permissionHostingView.hitTest(localPoint) ?? permissionHostingView
+		}
+		if model.isPresented && !recoveryHostingView.isHidden && recoveryHostingView.frame.contains(localPoint) {
+			return recoveryHostingView.hitTest(localPoint) ?? recoveryHostingView
 		}
 		return nil
 	}
@@ -235,6 +239,9 @@ final class ContentStageView: NSView {
 	}
 
 	func setFindState(_ findState: TabFindState) {
+		if !findState.isVisible {
+			overlayHostView.findModel.pendingFocusRequest = false
+		}
 		if overlayHostView.findModel.findState != findState {
 			overlayHostView.findModel.findState = findState
 		}

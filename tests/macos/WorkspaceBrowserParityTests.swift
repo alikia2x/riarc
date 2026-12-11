@@ -11,6 +11,8 @@ enum WorkspaceBrowserParityTests {
 		testPermissionQueueTabSwitchAndSequentialMediaPrompts()
 		testPrintAndDevToolsControls()
 		testStageOverlayHitTestingPassThrough()
+		testSwitchRollbackAndFailedDormantActivationCleanup()
+		testFindBarRecoveryPrecedenceAndTabSwitchFocus()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -512,6 +514,41 @@ enum WorkspaceBrowserParityTests {
 			ParityMockSDK.emit(RI_RENDERER_TERMINATED, profile: profileHandle, tab: handleA, code: Int32(RI_RENDERER_EXIT_CRASHED.rawValue))
 			precondition(coordinator.runtimeState(for: tabA.id)?.pendingPermissions.isEmpty == true)
 			precondition(coordinator.stagePermissionModel.prompt == nil)
+
+			// Navigating clears stale pending permissions and hides the permission banner.
+			coordinator.reloadItem(tabA.id, ignoreCache: false)
+			let reloadedHandleA = coordinator.liveHandle(for: tabA.id)!
+			ParityMockSDK.emitPermissionRequested(
+				profile: profileHandle,
+				tab: reloadedHandleA,
+				requestID: 7004,
+				type: RI_PERMISSION_NOTIFICATIONS,
+				origin: "https://meet.example/"
+			)
+			precondition(coordinator.stagePermissionModel.prompt?.requestID == 7004)
+			ParityMockSDK.emit(
+				RI_NAVIGATION_STARTED,
+				profile: profileHandle,
+				tab: reloadedHandleA,
+				url: "https://other.example/page"
+			)
+			precondition(coordinator.runtimeState(for: tabA.id)?.pendingPermissions.isEmpty == true)
+			precondition(coordinator.stagePermissionModel.prompt == nil)
+
+			// Engine returning RI_INVALID_HANDLE for an already-cancelled prompt discards it cleanly.
+			ParityMockSDK.emitPermissionRequested(
+				profile: profileHandle,
+				tab: reloadedHandleA,
+				requestID: 7005,
+				type: RI_PERMISSION_GEOLOCATION,
+				origin: "https://other.example/page"
+			)
+			precondition(coordinator.stagePermissionModel.prompt?.requestID == 7005)
+			ParityMockSDK.permissionRespondStatus = RI_INVALID_HANDLE
+			coordinator.respondToPermission(requestID: 7005, decision: RI_PERMISSION_ALLOW_ONCE)
+			ParityMockSDK.permissionRespondStatus = RI_OK
+			precondition(coordinator.runtimeState(for: tabA.id)?.pendingPermissions.isEmpty == true)
+			precondition(coordinator.stagePermissionModel.prompt == nil)
 		}
 	}
 
@@ -562,6 +599,40 @@ enum WorkspaceBrowserParityTests {
 			precondition(coordinator.isDevToolsOpen(for: handle))
 			coordinator.toggleDevToolsForActiveTab()
 			precondition(ParityMockSDK.devToolsClosed == [handle, handle])
+
+			// Context menu Inspect and manual DevTools NSWindow close synchronize devToolsOpenTabs and menu state.
+			let previousMainMenu = NSApp.mainMenu
+			defer { NSApp.mainMenu = previousMainMenu }
+			MainMenuController.install(with: coordinator)
+			let toggleDevToolsItem = NSApp.mainMenu!.items
+				.compactMap(\.submenu)
+				.flatMap(\.items)
+				.first { ($0.representedObject as? BrowserCommand) == .toggleDevTools }!
+
+			ParityMockSDK.spawnDevToolsWindow = true
+			coordinator.executeContextMenuAction(
+				tabHandle: handle,
+				requestID: 901,
+				action: RI_CONTEXT_ACTION_INSPECT
+			)
+			precondition(ParityMockSDK.contextMenuExecutions.last.map { $0 == (handle, 901, RI_CONTEXT_ACTION_INSPECT) } == true)
+			precondition(coordinator.isDevToolsOpen(for: handle))
+			precondition(toggleDevToolsItem.state == .on, "Toggle Developer Tools menu item must reflect open DevTools state")
+			precondition(ParityMockSDK.spawnedDevToolsWindows.count == 1)
+
+			ParityMockSDK.spawnedDevToolsWindows[0].close()
+			precondition(!coordinator.isDevToolsOpen(for: handle), "closing DevTools NSWindow must remove tab handle from devToolsOpenTabs")
+			precondition(toggleDevToolsItem.state == .off, "closing DevTools NSWindow must update menu item state to .off")
+			precondition(coordinator.validateMenuItem(toggleDevToolsItem) && toggleDevToolsItem.state == .off)
+
+			// Re-toggling after manual window close opens DevTools again rather than calling tab_close_devtools.
+			let closedCountBeforeReopen = ParityMockSDK.devToolsClosed.count
+			coordinator.toggleDevToolsForActiveTab()
+			precondition(ParityMockSDK.devToolsClosed.count == closedCountBeforeReopen)
+			precondition(coordinator.isDevToolsOpen(for: handle))
+			precondition(ParityMockSDK.spawnedDevToolsWindows.count == 2)
+			ParityMockSDK.spawnedDevToolsWindows[1].close()
+			precondition(!coordinator.isDevToolsOpen(for: handle))
 		}
 	}
 
@@ -604,6 +675,256 @@ enum WorkspaceBrowserParityTests {
 		             "click inside visible Permission Banner must hit overlayHostView")
 		precondition(stage.hitTest(webCenterPoint) === stage.webHostView,
 		             "click outside visible Permission Banner must pass through to webHostView")
+
+		// When recovery and permission overlays are both visible, permission banner takes precedence.
+		stage.setRecoveryState(.crashed(reasonCode: Int32(RI_RENDERER_EXIT_CRASHED.rawValue)))
+		stage.layoutSubtreeIfNeeded()
+
+		let recoveryHit = stage.hitTest(webCenterPoint)
+		precondition(recoveryHit != nil && recoveryHit!.isDescendant(of: stage.overlayHostView),
+		             "recovery overlay must capture clicks outside interactive cards")
+		let bannerOverRecoveryHit = stage.hitTest(bannerPoint)
+		precondition(bannerOverRecoveryHit != nil && bannerOverRecoveryHit!.isDescendant(of: stage.overlayHostView) && !bannerOverRecoveryHit!.isDescendant(of: recoveryHit!),
+		             "permission banner must take hitTest precedence over recovery overlay")
+
+		// When all three overlays are visible, permission banner shifts below the find bar and hitTest checks front-to-back.
+		stage.setFindState(TabFindState(isVisible: true, query: "hello", matchCase: false, numberOfMatches: 1, activeMatchOrdinal: 1))
+		stage.layoutSubtreeIfNeeded()
+
+		let frontFindHit = stage.hitTest(findPoint)
+		precondition(frontFindHit != nil && frontFindHit!.isDescendant(of: stage.overlayHostView) && !frontFindHit!.isDescendant(of: recoveryHit!),
+		             "find bar must take hitTest precedence over recovery overlay")
+		let shiftedBannerPoint = NSPoint(x: stage.bounds.midX, y: stage.bounds.maxY - 95)
+		let frontBannerHit = stage.hitTest(shiftedBannerPoint)
+		precondition(frontBannerHit != nil && frontBannerHit!.isDescendant(of: stage.overlayHostView) && !frontBannerHit!.isDescendant(of: recoveryHit!),
+		             "shifted permission banner must take hitTest precedence over recovery overlay")
+	}
+
+	// MARK: - 9. Switch Rollback & Dormant Activation Failure Cleanup
+
+	static func testSwitchRollbackAndFailedDormantActivationCleanup() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		var spaceA = SpaceRecord(profileID: profile.id, name: "Space A", sortOrder: 0)
+		var spaceB = SpaceRecord(profileID: profile.id, name: "Space B", sortOrder: 1)
+
+		let tabA1 = SidebarItemRecord(
+			profileID: profile.id, spaceID: spaceA.id, section: .today, kind: .tab,
+			title: "A1", currentURL: "https://a1.example/", sortOrder: 0
+		)
+		let tabA2 = SidebarItemRecord(
+			profileID: profile.id, spaceID: spaceA.id, section: .today, kind: .tab,
+			title: "A2", currentURL: "https://a2.example/", sortOrder: 1
+		)
+		let dormantTab = SidebarItemRecord(
+			profileID: profile.id, spaceID: spaceA.id, section: .pinned, kind: .tab,
+			title: "Dormant", anchorURL: "https://dormant.example/", sortOrder: 0
+		)
+		let tabB1 = SidebarItemRecord(
+			profileID: profile.id, spaceID: spaceB.id, section: .today, kind: .tab,
+			title: "B1", currentURL: "https://b1.example/", sortOrder: 0
+		)
+		spaceA.activeItemID = tabA1.id
+		spaceB.activeItemID = tabB1.id
+
+		let db1URL = tempDir.appendingPathComponent("workspace1.sqlite")
+		let seed1 = try! WorkspaceStore(databaseURL: db1URL)
+		try! seed1.applyImport(
+			profiles: [profile],
+			spaces: [spaceA, spaceB],
+			items: [tabA1, tabA2, dormantTab, tabB1],
+			boosts: [],
+			setActiveSpaceID: spaceA.id
+		)
+		seed1.close()
+
+		ParityMockSDK.reset()
+		var api = ParityMockSDK.makeAPI()
+		let store1 = try! WorkspaceStore(databaseURL: db1URL)
+		withUnsafePointer(to: &api) { pointer in
+			let coordinator = BrowserSessionCoordinator(api: pointer, store: store1, showWindow: false)
+			defer { coordinator.stop() }
+			let profileHandle = coordinator.profileHandle(for: profile.id)!
+			ParityMockSDK.emitProfileReady(profile: profileHandle)
+
+			coordinator.activateItem(tabA2.id)
+			coordinator.switchToSpace(spaceB.id)
+			coordinator.switchToSpace(spaceA.id)
+			coordinator.activateItem(tabA1.id)
+
+			let handleA1 = coordinator.liveHandle(for: tabA1.id)!
+			let handleA2 = coordinator.liveHandle(for: tabA2.id)!
+			let handleB1 = coordinator.liveHandle(for: tabB1.id)!
+			precondition(ParityMockSDK.attachedHandle == handleA1)
+
+			// 1) Dormant tab activation failure must detach previous handle so stale content is not left on stage.
+			var timeline: [String] = []
+			ParityMockSDK.onCall = { timeline.append($0) }
+			ParityMockSDK.tabCreateStatus = RI_FAILED
+			coordinator.activateItem(dormantTab.id)
+			ParityMockSDK.tabCreateStatus = RI_OK
+
+			precondition(coordinator.activeItem?.id == dormantTab.id)
+			precondition(coordinator.liveHandle(for: dormantTab.id) == nil)
+			precondition(ParityMockSDK.attachedHandle == nil,
+			             "failed dormant instantiation must detach previous handle from stage")
+			precondition(timeline.contains("tab_set_visible(\(handleA1),0)"))
+			precondition(timeline.contains("tab_detach(\(handleA1))"))
+
+			// Re-attach tabA1 and verify SQLite failure during activateItem rolls back engine attachment.
+			coordinator.activateItem(tabA1.id)
+			precondition(ParityMockSDK.attachedHandle == handleA1)
+			timeline.removeAll()
+			store1.onWrite = { op in
+				if op == "setActiveItem" {
+					store1.close()
+				}
+			}
+			coordinator.activateItem(tabA2.id)
+			store1.onWrite = nil
+
+			precondition(coordinator.activeItem?.id == tabA1.id,
+			             "failed activateItem SQLite write must preserve previous active item")
+			precondition(ParityMockSDK.attachedHandle == handleA1,
+			             "failed activateItem SQLite write must roll back engine attachment to tabA1")
+			precondition(timeline.contains("tab_detach(\(handleA2))"))
+			precondition(timeline.contains("tab_attach(\(handleA1))"))
+			precondition(timeline.contains("tab_set_visible(\(handleA1),1)"))
+			precondition(timeline.contains("tab_focus(\(handleA1))"))
+			_ = handleB1
+		}
+
+		// 2) Failed switchToSpace SQLite write must roll back engine attachment to previous space's tab.
+		let db2URL = tempDir.appendingPathComponent("workspace2.sqlite")
+		let seed2 = try! WorkspaceStore(databaseURL: db2URL)
+		try! seed2.applyImport(
+			profiles: [profile],
+			spaces: [spaceA, spaceB],
+			items: [tabA1, tabB1],
+			boosts: [],
+			setActiveSpaceID: spaceA.id
+		)
+		seed2.close()
+
+		ParityMockSDK.reset()
+		let store2 = try! WorkspaceStore(databaseURL: db2URL)
+		withUnsafePointer(to: &api) { pointer in
+			let coordinator = BrowserSessionCoordinator(api: pointer, store: store2, showWindow: false)
+			defer { coordinator.stop() }
+			let profileHandle = coordinator.profileHandle(for: profile.id)!
+			ParityMockSDK.emitProfileReady(profile: profileHandle)
+
+			coordinator.switchToSpace(spaceB.id)
+			coordinator.switchToSpace(spaceA.id)
+			let handleA1 = coordinator.liveHandle(for: tabA1.id)!
+			let handleB1 = coordinator.liveHandle(for: tabB1.id)!
+			precondition(ParityMockSDK.attachedHandle == handleA1)
+
+			var timeline: [String] = []
+			ParityMockSDK.onCall = { timeline.append($0) }
+			store2.close()
+			coordinator.switchToSpace(spaceB.id)
+
+			precondition(coordinator.activeSpace?.id == spaceA.id,
+			             "failed switchToSpace SQLite write must preserve previous active space")
+			precondition(ParityMockSDK.attachedHandle == handleA1,
+			             "failed switchToSpace SQLite write must roll back engine attachment to spaceA tab")
+			precondition(timeline.contains("tab_detach(\(handleB1))"))
+			precondition(timeline.contains("tab_attach(\(handleA1))"))
+			precondition(timeline.contains("tab_set_visible(\(handleA1),1)"))
+			precondition(timeline.contains("tab_focus(\(handleA1))"))
+		}
+	}
+
+	// MARK: - 10. Find Bar Crash Precedence & Focus Preservation Across Tab Switches
+
+	static func testFindBarRecoveryPrecedenceAndTabSwitchFocus() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Main", sortOrder: 0)
+		let tabA = SidebarItemRecord(
+			profileID: profile.id, spaceID: space.id, section: .today, kind: .tab,
+			title: "A", currentURL: "https://a.example/", sortOrder: 0
+		)
+		let tabB = SidebarItemRecord(
+			profileID: profile.id, spaceID: space.id, section: .today, kind: .tab,
+			title: "B", currentURL: "https://b.example/", sortOrder: 1
+		)
+
+		let store = try! WorkspaceStore(databaseURL: tempDir.appendingPathComponent("workspace.sqlite"))
+		try! store.createProfile(profile)
+		try! store.createSpace(space)
+		try! store.insertItem(tabA)
+		try! store.insertItem(tabB)
+		try! store.setActiveSpace(id: space.id)
+
+		ParityMockSDK.reset()
+		var api = ParityMockSDK.makeAPI()
+		withUnsafePointer(to: &api) { pointer in
+			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+			defer { coordinator.stop() }
+			let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+			let profileHandle = coordinator.profileHandle(for: profile.id)!
+			ParityMockSDK.emitProfileReady(profile: profileHandle)
+
+			let previousMainMenu = NSApp.mainMenu
+			defer { NSApp.mainMenu = previousMainMenu }
+			MainMenuController.install(with: coordinator)
+			let findMenuItem = NSApp.mainMenu!.items
+				.compactMap(\.submenu)
+				.flatMap(\.items)
+				.first { ($0.representedObject as? BrowserCommand) == .find }!
+
+			coordinator.activateItem(tabA.id)
+			let handleA = coordinator.liveHandle(for: tabA.id)!
+			coordinator.activateItem(tabB.id)
+			coordinator.activateItem(tabA.id)
+
+			final class FocusableWebStubView: NSView {
+				override var acceptsFirstResponder: Bool { true }
+			}
+			let webStub = FocusableWebStubView(frame: coordinator.stageView.webHostView.bounds)
+			coordinator.stageView.webHostView.addSubview(webStub)
+
+			// Open Find Bar on tabA, then simulate user clicking back into the web view.
+			coordinator.openFindBar()
+			coordinator.stageView.layoutSubtreeIfNeeded()
+			_ = RunLoop.main.run(mode: .default, before: .distantPast)
+			precondition(coordinator.stageFindModel.isPresented)
+			precondition(!coordinator.stageFindModel.pendingFocusRequest)
+
+			precondition(window.makeFirstResponder(webStub))
+			precondition(window.firstResponder === webStub)
+
+			// Switching to tabB and back to tabA must restore Find Bar visibility without stealing focus.
+			coordinator.activateItem(tabB.id)
+			precondition(!coordinator.stageFindModel.isPresented)
+			precondition(!coordinator.stageFindModel.pendingFocusRequest)
+
+			coordinator.activateItem(tabA.id)
+			coordinator.stageView.layoutSubtreeIfNeeded()
+			_ = RunLoop.main.run(mode: .default, before: .distantPast)
+			precondition(coordinator.stageFindModel.isPresented)
+			precondition(!coordinator.stageFindModel.pendingFocusRequest)
+			precondition(window.firstResponder === webStub,
+			             "switching back to a tab with an already-open Find Bar must not steal first responder from the web view")
+
+			// Crashing tabA dismisses Find Bar and disables .find command / openFindBar().
+			precondition(coordinator.validateMenuItem(findMenuItem))
+			ParityMockSDK.emit(RI_RENDERER_TERMINATED, profile: profileHandle, tab: handleA, code: Int32(RI_RENDERER_EXIT_CRASHED.rawValue))
+			precondition(coordinator.recoveryState(for: tabA.id) != .healthy)
+			precondition(coordinator.runtimeState(for: tabA.id)?.findState.isVisible == false)
+			precondition(!coordinator.stageFindModel.isPresented)
+			precondition(!coordinator.validateMenuItem(findMenuItem),
+			             "find menu item must be disabled when active tab is crashed")
+			coordinator.openFindBar()
+			precondition(coordinator.runtimeState(for: tabA.id)?.findState.isVisible == false)
+			precondition(!coordinator.stageFindModel.isPresented)
+		}
 	}
 }
 
@@ -625,8 +946,25 @@ private enum ParityMockSDK {
 	static var devToolsShown: [(ri_handle, Int32)] = []
 	static var devToolsClosed: [ri_handle] = []
 	static var inspectedPoints: [(ri_handle, Int32, Int32)] = []
+	static var permissionRespondStatus: ri_status = RI_OK
+	static var tabCreateStatus: ri_status = RI_OK
+	static var spawnDevToolsWindow = false
+	static var spawnedDevToolsWindows: [NSWindow] = []
+	static var contextMenuExecutions: [(ri_handle, UInt64, ri_context_menu_action)] = []
 	static var onCall: ((String) -> Void)?
 	static var onPermissionRespond: ((UInt64, ri_permission_decision) -> Void)?
+
+	static func spawnMockDevToolsWindowIfNeeded() {
+		guard spawnDevToolsWindow else { return }
+		let devWin = NSWindow(
+			contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+			styleMask: [.titled, .closable],
+			backing: .buffered,
+			defer: false
+		)
+		devWin.isReleasedWhenClosed = false
+		spawnedDevToolsWindows.append(devWin)
+	}
 
 	static func reset() {
 		callback = nil
@@ -646,6 +984,14 @@ private enum ParityMockSDK {
 		devToolsShown.removeAll()
 		devToolsClosed.removeAll()
 		inspectedPoints.removeAll()
+		permissionRespondStatus = RI_OK
+		tabCreateStatus = RI_OK
+		spawnDevToolsWindow = false
+		for win in spawnedDevToolsWindows {
+			win.close()
+		}
+		spawnedDevToolsWindows.removeAll()
+		contextMenuExecutions.removeAll()
 		onCall = nil
 		onPermissionRespond = nil
 	}
@@ -787,6 +1133,10 @@ private enum ParityMockSDK {
 		api.favicon_query = { _, _, _ in RI_OK }
 
 		api.tab_create = { _, _, outTab in
+			guard ParityMockSDK.tabCreateStatus == RI_OK else {
+				outTab?.pointee = 0
+				return ParityMockSDK.tabCreateStatus
+			}
 			let handle = ParityMockSDK.nextHandle
 			ParityMockSDK.nextHandle += 1
 			ParityMockSDK.liveTabs.insert(handle)
@@ -852,7 +1202,7 @@ private enum ParityMockSDK {
 		api.tab_respond_permission = { requestID, decision in
 			ParityMockSDK.permissionResponses.append((requestID, decision))
 			ParityMockSDK.onPermissionRespond?(requestID, decision)
-			return RI_OK
+			return ParityMockSDK.permissionRespondStatus
 		}
 		api.tab_execute_edit_command = { handle, cmdPtr in
 			let cmd = cmdPtr.map { String(cString: $0) } ?? ""
@@ -861,6 +1211,7 @@ private enum ParityMockSDK {
 		}
 		api.tab_show_devtools = { handle, detached in
 			ParityMockSDK.devToolsShown.append((handle, detached))
+			ParityMockSDK.spawnMockDevToolsWindowIfNeeded()
 			return RI_OK
 		}
 		api.tab_close_devtools = { handle in
@@ -869,6 +1220,15 @@ private enum ParityMockSDK {
 		}
 		api.tab_inspect_element_at = { handle, x, y in
 			ParityMockSDK.inspectedPoints.append((handle, x, y))
+			ParityMockSDK.spawnMockDevToolsWindowIfNeeded()
+			return RI_OK
+		}
+		api.tab_context_menu_execute = { handle, requestID, action, _, outTab in
+			ParityMockSDK.contextMenuExecutions.append((handle, requestID, action))
+			if action == RI_CONTEXT_ACTION_INSPECT {
+				outTab?.pointee = handle
+				ParityMockSDK.spawnMockDevToolsWindowIfNeeded()
+			}
 			return RI_OK
 		}
 		return api

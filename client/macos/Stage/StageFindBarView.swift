@@ -6,7 +6,7 @@ final class StageFindBarModel: ObservableObject {
 	@Published var colors: BrowserColors = BrowserAppearance.colors(
 		for: NSAppearance(named: .aqua) ?? NSAppearance.currentDrawing()
 	)
-	@Published var focusToken: UInt64 = 0
+	var pendingFocusRequest: Bool = false
 
 	var isPresented: Bool {
 		findState.isVisible
@@ -22,7 +22,7 @@ private struct FindInputTextField: NSViewRepresentable {
 	@Binding var text: String
 	let textColor: NSColor
 	let matchCase: Bool
-	let focusToken: UInt64
+	let consumeFocusRequest: () -> Bool
 	let onTextChanged: (String) -> Void
 	let onSubmit: (Bool) -> Void
 	let onCancel: () -> Void
@@ -44,6 +44,7 @@ private struct FindInputTextField: NSViewRepresentable {
 		field.cell?.isScrollable = true
 		field.delegate = context.coordinator
 		field.stringValue = text
+		consumePendingFocusIfNeeded(field)
 		return field
 	}
 
@@ -55,19 +56,27 @@ private struct FindInputTextField: NSViewRepresentable {
 		if nsView.stringValue != text {
 			nsView.stringValue = text
 		}
-		if context.coordinator.lastFocusToken != focusToken {
-			context.coordinator.lastFocusToken = focusToken
-			DispatchQueue.main.async {
-				guard let window = nsView.window else { return }
-				window.makeFirstResponder(nsView)
-				nsView.currentEditor()?.selectAll(nil)
+		consumePendingFocusIfNeeded(nsView)
+	}
+
+	private func consumePendingFocusIfNeeded(_ field: NSTextField) {
+		guard consumeFocusRequest() else { return }
+		if let window = field.window, !field.isHiddenOrHasHiddenAncestor {
+			window.makeFirstResponder(field)
+			field.currentEditor()?.selectAll(nil)
+		} else {
+			DispatchQueue.main.async { [weak field] in
+				guard let field,
+				      let window = field.window,
+				      !field.isHiddenOrHasHiddenAncestor else { return }
+				window.makeFirstResponder(field)
+				field.currentEditor()?.selectAll(nil)
 			}
 		}
 	}
 
 	final class Coordinator: NSObject, NSTextFieldDelegate {
 		var parent: FindInputTextField
-		var lastFocusToken: UInt64 = 0
 
 		init(_ parent: FindInputTextField) {
 			self.parent = parent
@@ -119,7 +128,11 @@ struct StageFindBarView: View {
 					),
 					textColor: model.colors.text,
 					matchCase: model.findState.matchCase,
-					focusToken: model.focusToken,
+					consumeFocusRequest: {
+						guard model.pendingFocusRequest else { return false }
+						model.pendingFocusRequest = false
+						return true
+					},
 					onTextChanged: { query in
 						model.onQueryChanged?(query, model.findState.matchCase)
 					},
