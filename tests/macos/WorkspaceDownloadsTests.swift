@@ -133,6 +133,9 @@ enum WorkspaceDownloadsTests {
 		testV2ToV3MigrationAndDownloadStoreCRUD()
 		testCoordinatorDownloadFlowExemptionsControlsAndDragOut()
 		testSidebarViewModelDownloadForwardingFilteringAndStackLimit()
+		testStartupReconciliationMarksStaleInProgressDownloadsFailed()
+		testUnknownProfileDownloadIgnoredAndRemoveResurrectionPrevented()
+		testActiveDownloadProgressIgnoresUnknownSizeDownloads()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -485,6 +488,7 @@ enum WorkspaceDownloadsTests {
 				precondition(inProgressRecord.state == .inProgress)
 				precondition(inProgressRecord.progressFraction == 0.25)
 				precondition(coordinator.tabExemptions[downloadTab.id]?.hasActiveDownload == true)
+				precondition(coordinator.associatedTabItemID(forDownloadRecordID: inProgressRecord.id) == downloadTab.id)
 				precondition(
 					SidebarViewModel.finderItemProvider(for: inProgressRecord) == nil,
 					"finderItemProvider must return nil while download is inProgress"
@@ -520,6 +524,7 @@ enum WorkspaceDownloadsTests {
 				)
 				precondition(viewModel.snapshot.downloads[0].isPaused)
 				precondition(coordinator.tabExemptions[downloadTab.id]?.hasActiveDownload == true)
+				precondition(coordinator.associatedTabItemID(forDownloadRecordID: inProgressRecord.id) == downloadTab.id)
 
 				viewModel.resumeDownload(inProgressRecord.id)
 				precondition(DownloadsMockSDK.resumedIDs == [sdkDownloadID])
@@ -543,6 +548,10 @@ enum WorkspaceDownloadsTests {
 				)
 
 				precondition(coordinator.tabExemptions[downloadTab.id]?.hasActiveDownload != true, "completed download must clear hasActiveDownload")
+				precondition(
+					coordinator.associatedTabItemID(forDownloadRecordID: inProgressRecord.id) == nil,
+					"completed download with non-zero tab handle must clear downloadTabItemIDsByRecordID"
+				)
 				precondition(!viewModel.snapshot.hasActiveDownloads)
 				let completedMissingFile = viewModel.snapshot.downloads[0]
 				precondition(completedMissingFile.state == .completed)
@@ -660,5 +669,268 @@ enum WorkspaceDownloadsTests {
 		precondition(mockDelegate.removedDownloadIDs == [sampleID])
 		precondition(mockDelegate.dismissedStackDownloadIDs == [sampleID])
 		precondition(mockDelegate.clearedCompletedDownloadsCount == 1)
+	}
+
+	// MARK: - 4. Startup Reconciliation of Stale In-Progress Downloads
+
+	static func testStartupReconciliationMarksStaleInProgressDownloadsFailed() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let baseDate = Date(timeIntervalSince1970: 1_760_000_000)
+		let startupNow = baseDate.addingTimeInterval(300)
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0, createdAt: baseDate)
+		let space = SpaceRecord(profileID: profile.id, name: "Personal", sortOrder: 0, createdAt: baseDate)
+		let staleInProgress = DownloadRecord(
+			sdkDownloadID: 401,
+			profileID: profile.id,
+			fileName: "interrupted.dmg",
+			targetPath: tempDir.appendingPathComponent("interrupted.dmg").path,
+			mimeType: "application/x-apple-diskimage",
+			receivedBytes: 2048,
+			totalBytes: 4096,
+			state: .inProgress,
+			isPaused: true,
+			startedAt: baseDate,
+			updatedAt: baseDate.addingTimeInterval(10)
+		)
+		let finished = DownloadRecord(
+			sdkDownloadID: 402,
+			profileID: profile.id,
+			fileName: "done.zip",
+			targetPath: tempDir.appendingPathComponent("done.zip").path,
+			mimeType: "application/zip",
+			receivedBytes: 1024,
+			totalBytes: 1024,
+			state: .completed,
+			isPaused: false,
+			startedAt: baseDate,
+			updatedAt: baseDate.addingTimeInterval(20)
+		)
+
+		DownloadsMockSDK.reset()
+		var api = DownloadsMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space],
+				items: [],
+				boosts: [],
+				setActiveSpaceID: space.id
+			)
+			try seedStore.upsertDownload(staleInProgress)
+			try seedStore.upsertDownload(finished)
+
+			// loadSnapshot must stay pure and report the raw persisted .inProgress state.
+			let rawSnapshot = try seedStore.loadSnapshot()
+			precondition(
+				rawSnapshot.downloads.first { $0.id == staleInProgress.id }?.state == .inProgress,
+				"loadSnapshot must remain pure without mutating persisted download rows"
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			try withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(
+					api: pointer,
+					store: store,
+					showWindow: false,
+					now: { startupNow }
+				)
+				defer { coordinator.stop() }
+
+				let viewModel = coordinator.sidebarView.model
+				precondition(!viewModel.snapshot.hasActiveDownloads, "startup reconciliation must clear hasActiveDownloads")
+
+				let reconciled = viewModel.snapshot.downloads.first { $0.id == staleInProgress.id }
+				precondition(reconciled?.state == .failed, "stale .inProgress row must be marked .failed on startup")
+				precondition(reconciled?.isPaused == false, "stale .inProgress row must clear isPaused on startup")
+				precondition(reconciled?.updatedAt == startupNow)
+
+				let completed = viewModel.snapshot.downloads.first { $0.id == finished.id }
+				precondition(completed?.state == .completed, "completed row must remain .completed on startup")
+
+				// Verify persisted state and that Clear Completed can remove the reconciled row.
+				let persisted = try store.listDownloads(profileID: profile.id)
+				precondition(persisted.first { $0.id == staleInProgress.id }?.state == .failed)
+				viewModel.clearCompletedDownloads()
+				precondition(viewModel.snapshot.downloads.isEmpty, "reconciled .failed download must be clearable")
+				let afterClear = try store.listDownloads(profileID: profile.id)
+				precondition(afterClear.isEmpty)
+
+				// Verify markInProgressDownloadsFailed return count directly.
+				let zeroReconciled = try store.markInProgressDownloadsFailed(at: startupNow)
+				precondition(zeroReconciled == 0)
+				try store.upsertDownload(staleInProgress)
+				let oneReconciled = try store.markInProgressDownloadsFailed(at: startupNow)
+				precondition(oneReconciled == 1)
+				let afterDirectReconcile = try store.listDownloads(profileID: profile.id)
+				precondition(afterDirectReconcile.first?.state == .failed)
+			}
+		} catch {
+			preconditionFailure("testStartupReconciliationMarksStaleInProgressDownloadsFailed failed: \(error)")
+		}
+	}
+
+	// MARK: - 5. Profile Isolation & Remove Resurrection Guard
+
+	static func testUnknownProfileDownloadIgnoredAndRemoveResurrectionPrevented() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let baseDate = Date(timeIntervalSince1970: 1_760_000_000)
+		var virtualNow = baseDate
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0, createdAt: baseDate)
+		let otherProfile = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 1, createdAt: baseDate)
+		let space = SpaceRecord(profileID: profile.id, name: "Personal", sortOrder: 0, createdAt: baseDate)
+
+		DownloadsMockSDK.reset()
+		var api = DownloadsMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile, otherProfile],
+				spaces: [space],
+				items: [],
+				boosts: [],
+				setActiveSpaceID: space.id
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			try withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(
+					api: pointer,
+					store: store,
+					showWindow: false,
+					now: { virtualNow }
+				)
+				defer { coordinator.stop() }
+
+				let viewModel = coordinator.sidebarView.model
+				let profileHandle = coordinator.profileHandle(for: profile.id)!
+				DownloadsMockSDK.emitProfileReady(profile: profileHandle)
+
+				// Unknown or closed profile handle must never leak into activeProfile.
+				DownloadsMockSDK.emitDownloadUpdated(
+					profile: 99_999,
+					tab: 0,
+					downloadID: 501,
+					state: RI_DOWNLOAD_IN_PROGRESS,
+					receivedBytes: 128,
+					totalBytes: 1024,
+					targetPath: tempDir.appendingPathComponent("orphan.zip").path,
+					mimeType: "application/zip",
+					fileName: "orphan.zip"
+				)
+				precondition(viewModel.snapshot.downloads.isEmpty, "unknown profile download must be ignored")
+				let defaultDownloadsAfterOrphan = try store.listDownloads(profileID: profile.id)
+				let otherDownloadsAfterOrphan = try store.listDownloads(profileID: otherProfile.id)
+				precondition(defaultDownloadsAfterOrphan.isEmpty)
+				precondition(otherDownloadsAfterOrphan.isEmpty)
+
+				// Removing an active download must suppress trailing SDK events until terminal cancellation.
+				virtualNow = virtualNow.addingTimeInterval(10)
+				let sdkDownloadID: UInt64 = 888
+				let targetPath = tempDir.appendingPathComponent("cancelled-race.zip").path
+				DownloadsMockSDK.emitDownloadUpdated(
+					profile: profileHandle,
+					tab: 0,
+					downloadID: sdkDownloadID,
+					state: RI_DOWNLOAD_IN_PROGRESS,
+					receivedBytes: 100,
+					totalBytes: 1000,
+					targetPath: targetPath,
+					mimeType: "application/zip",
+					fileName: "cancelled-race.zip"
+				)
+				precondition(viewModel.snapshot.downloads.count == 1)
+				let recordID = viewModel.snapshot.downloads[0].id
+
+				viewModel.removeDownload(recordID)
+				precondition(DownloadsMockSDK.cancelledIDs.contains(sdkDownloadID))
+				precondition(viewModel.snapshot.downloads.isEmpty)
+				let afterRemove = try store.listDownloads(profileID: profile.id)
+				precondition(afterRemove.isEmpty)
+
+				// Trailing in-progress and cancelled events for the removed SDK ID must not resurrect the row.
+				virtualNow = virtualNow.addingTimeInterval(1)
+				DownloadsMockSDK.emitDownloadUpdated(
+					profile: profileHandle,
+					tab: 0,
+					downloadID: sdkDownloadID,
+					state: RI_DOWNLOAD_IN_PROGRESS,
+					receivedBytes: 200,
+					totalBytes: 1000,
+					targetPath: targetPath,
+					mimeType: "application/zip",
+					fileName: "cancelled-race.zip"
+				)
+				DownloadsMockSDK.emitDownloadUpdated(
+					profile: profileHandle,
+					tab: 0,
+					downloadID: sdkDownloadID,
+					state: RI_DOWNLOAD_CANCELLED,
+					receivedBytes: 200,
+					totalBytes: 1000,
+					targetPath: targetPath,
+					mimeType: "application/zip",
+					fileName: "cancelled-race.zip"
+				)
+				precondition(viewModel.snapshot.downloads.isEmpty, "removed download must not be resurrected by trailing SDK events")
+				let afterTrailing = try store.listDownloads(profileID: profile.id)
+				precondition(afterTrailing.isEmpty)
+			}
+		} catch {
+			preconditionFailure("testUnknownProfileDownloadIgnoredAndRemoveResurrectionPrevented failed: \(error)")
+		}
+	}
+
+	// MARK: - 6. Aggregate Active Download Progress with Unknown Sizes
+
+	static func testActiveDownloadProgressIgnoresUnknownSizeDownloads() {
+		let profileID = UUID()
+		let knownHalf = DownloadRecord(
+			profileID: profileID,
+			fileName: "known.iso",
+			receivedBytes: 500,
+			totalBytes: 1000,
+			state: .inProgress
+		)
+		let unknownLarge = DownloadRecord(
+			profileID: profileID,
+			fileName: "stream.bin",
+			receivedBytes: 800,
+			totalBytes: -1,
+			state: .inProgress
+		)
+		let unknownZero = DownloadRecord(
+			profileID: profileID,
+			fileName: "zero.bin",
+			receivedBytes: 200,
+			totalBytes: 0,
+			state: .inProgress
+		)
+		let completed = DownloadRecord(
+			profileID: profileID,
+			fileName: "done.pkg",
+			receivedBytes: 500,
+			totalBytes: 500,
+			state: .completed
+		)
+
+		let mixedProgress = SidebarSpaceSwitcherView.activeDownloadProgress(for: [knownHalf, unknownLarge, completed])
+		precondition(
+			mixedProgress != nil && abs(mixedProgress! - 0.5) < 1e-9,
+			"unknown-size active downloads must not inflate known-size aggregate progress"
+		)
+
+		let allUnknown = SidebarSpaceSwitcherView.activeDownloadProgress(for: [unknownLarge, unknownZero, completed])
+		precondition(allUnknown == nil, "activeDownloadProgress must return nil when no active download has totalBytes > 0")
 	}
 }

@@ -339,6 +339,7 @@ struct SidebarFullDownloadsView: View {
 		}
 		.padding(12)
 		.frame(width: 340)
+		.id(model.snapshot.activeProfile?.id)
 		.onChange(of: model.snapshot.activeProfile?.id) { _, _ in
 			searchQuery = ""
 		}

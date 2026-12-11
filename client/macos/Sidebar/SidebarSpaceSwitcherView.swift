@@ -16,13 +16,17 @@ struct SidebarSpaceSwitcherView: View {
 		SidebarAppearance.adaptiveColors(for: model.snapshot.activeTheme, systemColorScheme: colorScheme)
 	}
 
-	private var activeDownloadProgress: Double? {
-		let active = model.snapshot.downloads.filter { $0.state == .inProgress }
-		guard !active.isEmpty else { return nil }
-		let total = active.reduce(Int64(0)) { $0 + max(0, $1.totalBytes) }
+	static func activeDownloadProgress(for downloads: [DownloadRecord]) -> Double? {
+		let knownSizedActive = downloads.filter { $0.state == .inProgress && $0.totalBytes > 0 }
+		guard !knownSizedActive.isEmpty else { return nil }
+		let total = knownSizedActive.reduce(0.0) { $0 + Double($1.totalBytes) }
 		guard total > 0 else { return nil }
-		let received = active.reduce(Int64(0)) { $0 + max(0, $1.receivedBytes) }
-		return min(1.0, max(0.0, Double(received) / Double(total)))
+		let received = knownSizedActive.reduce(0.0) { $0 + Double(max(0, $1.receivedBytes)) }
+		return min(1.0, max(0.0, received / total))
+	}
+
+	private var activeDownloadProgress: Double? {
+		Self.activeDownloadProgress(for: model.snapshot.downloads)
 	}
 
 	var body: some View {

@@ -106,6 +106,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	func faviconStore(for profileID: UUID) -> FaviconStore? { state.faviconStores[profileID] }
 	func faviconImage(for itemID: UUID) -> NSImage? { state.faviconImagesByItemID[itemID] }
 	func isProfileReady(_ profileID: UUID) -> Bool { state.isProfileReady(profileID) }
+	func associatedTabItemID(forDownloadRecordID id: UUID) -> UUID? { state.downloadTabItemIDsByRecordID[id] }
 
 	convenience init(api: UnsafePointer<ri_api_v2>, showWindow: Bool = true) {
 		do {
@@ -196,6 +197,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		_ = api.pointee.set_event_callback?(receiveEvent, Unmanaged.passUnretained(self).toOpaque())
 
 		do {
+			_ = try? store.markInProgressDownloadsFailed(at: now())
 			state.snapshot = try store.loadSnapshot()
 			if state.snapshot.profiles.isEmpty {
 				try store.bootstrapIfNeeded()
@@ -244,6 +246,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		state.downloadRecordIDsBySDKID.removeAll()
 		state.downloadTabItemIDsByRecordID.removeAll()
 		state.dismissedStackDownloadIDs.removeAll()
+		state.clearRemovedSDKDownloads()
 		tabExemptions.removeAll()
 		undoStack.clear()
 		cancelContextMenu()
@@ -1816,8 +1819,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	func removeDownload(_ id: UUID) {
 		guard let record = state.snapshot.downloads.first(where: { $0.id == id }) else { return }
 		if record.state == .inProgress {
-			cancelDownload(id)
 			if let sdkID = record.sdkDownloadID, state.downloadRecordIDsBySDKID[sdkID] == id {
+				state.markSDKDownloadRemoved(sdkID)
+				cancelDownload(id)
 				state.downloadRecordIDsBySDKID.removeValue(forKey: sdkID)
 			}
 		}
@@ -1846,6 +1850,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			try store.clearCompletedDownloads(profileID: profileID)
 			state.snapshot.downloads.removeAll { clearedIDs.contains($0.id) }
 			state.dismissedStackDownloadIDs.subtract(clearedIDs)
+			for recordID in clearedIDs {
+				state.downloadTabItemIDsByRecordID.removeValue(forKey: recordID)
+			}
 			for (sdkID, recordID) in state.downloadRecordIDsBySDKID where clearedIDs.contains(recordID) {
 				state.downloadRecordIDsBySDKID.removeValue(forKey: sdkID)
 			}
@@ -4317,12 +4324,15 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		default:
 			mappedState = .failed
 		}
+		if state.removedSDKDownloadIDs.contains(dl.download_id) {
+			if mappedState != .inProgress {
+				state.finishRemovedSDKDownload(dl.download_id)
+			}
+			return
+		}
 		let isPaused = (event.boolean_flag != 0)
 		let tabItem = event.tab != 0 ? state.item(forHandle: event.tab) : nil
-		guard let profileID = state.profileIDsByHandle[event.profile]
-			?? tabItem?.profileID
-			?? state.activeProfile?.id
-			?? state.snapshot.profiles.first?.id else {
+		guard let profileID = state.profileIDsByHandle[event.profile] ?? tabItem?.profileID else {
 			return
 		}
 
@@ -4381,7 +4391,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			state.dismissedStackDownloadIDs.remove(record.id)
 			associatedTabID = tabItem?.id ?? state.downloadTabItemIDsByRecordID[record.id]
 		} else {
-			associatedTabID = tabItem?.id ?? state.downloadTabItemIDsByRecordID.removeValue(forKey: record.id)
+			let storedTabID = state.downloadTabItemIDsByRecordID.removeValue(forKey: record.id)
+			associatedTabID = tabItem?.id ?? storedTabID
 		}
 
 		if let associatedTabID {

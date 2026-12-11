@@ -937,6 +937,26 @@ final class WorkspaceStore {
 	}
 
 	@discardableResult
+	func markInProgressDownloadsFailed(at now: Date = Date()) throws -> Int {
+		try withTransaction {
+			let db = try requireDB()
+			let stmt = try prepare(
+				"""
+				UPDATE downloads
+				SET state = ?, is_paused = 0, updated_at = ?
+				WHERE state = ?;
+				"""
+			)
+			defer { sqlite3_finalize(stmt) }
+			bindString(stmt, index: 1, value: DownloadState.failed.rawValue)
+			bindDate(stmt, index: 2, value: now)
+			bindString(stmt, index: 3, value: DownloadState.inProgress.rawValue)
+			try stepDone(stmt)
+			return Int(sqlite3_changes(db))
+		}
+	}
+
+	@discardableResult
 	func tidyTodayTabs(
 		spaceID: UUID,
 		groups: [(folderTitle: String, itemIDs: [UUID])]

@@ -42,6 +42,44 @@ struct LiveTabRuntimeState {
 	var faviconRevision: UInt64 = 0
 }
 
+private struct BoundedFIFOIdentifierSet<ID: Hashable> {
+	let capacity: Int
+	private(set) var values: Set<ID> = []
+	private var order: [ID] = []
+	private var head = 0
+
+	mutating func insert(_ id: ID) {
+		if values.insert(id).inserted {
+			order.append(id)
+		}
+		pruneIfNeeded()
+	}
+
+	@discardableResult
+	mutating func remove(_ id: ID) -> Bool {
+		values.remove(id) != nil
+	}
+
+	mutating func removeAll() {
+		values.removeAll()
+		order.removeAll()
+		head = 0
+	}
+
+	private mutating func pruneIfNeeded() {
+		while values.count > capacity, head < order.count {
+			let oldest = order[head]
+			head += 1
+			values.remove(oldest)
+		}
+		let remainingCount = order.count - head
+		if head >= capacity || remainingCount > capacity * 2 {
+			order = order[head...].filter { values.contains($0) }
+			head = 0
+		}
+	}
+}
+
 final class WorkspaceSessionState {
 	var snapshot = WorkspaceSnapshot()
 
@@ -64,44 +102,38 @@ final class WorkspaceSessionState {
 	var downloadRecordIDsBySDKID: [UInt64: UUID] = [:]
 	var downloadTabItemIDsByRecordID: [UUID: UUID] = [:]
 	var dismissedStackDownloadIDs: Set<UUID> = []
-	private static let maxIntentionalClosingHandles = 256
-	private(set) var intentionalClosingHandles: Set<ri_handle> = []
-	private var intentionalClosingOrder: [ri_handle] = []
-	private var intentionalClosingOrderHead = 0
+	private static let maxTrackedIDs = 256
+	private var intentionalClosingTracker = BoundedFIFOIdentifierSet<ri_handle>(capacity: maxTrackedIDs)
+	private var removedSDKDownloadTracker = BoundedFIFOIdentifierSet<UInt64>(capacity: maxTrackedIDs)
 	var activeAttachedHandle: ri_handle?
 
+	var intentionalClosingHandles: Set<ri_handle> { intentionalClosingTracker.values }
+	var removedSDKDownloadIDs: Set<UInt64> { removedSDKDownloadTracker.values }
+
 	func markIntentionalClose(_ handle: ri_handle) {
-		if intentionalClosingHandles.insert(handle).inserted {
-			intentionalClosingOrder.append(handle)
-		}
-		pruneIntentionalClosingHandlesIfNeeded()
+		intentionalClosingTracker.insert(handle)
 	}
 
 	@discardableResult
 	func consumeIntentionalClose(_ handle: ri_handle) -> Bool {
-		intentionalClosingHandles.remove(handle) != nil
+		intentionalClosingTracker.remove(handle)
 	}
 
 	func clearIntentionalClosingHandles() {
-		intentionalClosingHandles.removeAll()
-		intentionalClosingOrder.removeAll()
-		intentionalClosingOrderHead = 0
+		intentionalClosingTracker.removeAll()
 	}
 
-	private func pruneIntentionalClosingHandlesIfNeeded() {
-		while intentionalClosingHandles.count > Self.maxIntentionalClosingHandles,
-		      intentionalClosingOrderHead < intentionalClosingOrder.count {
-			let oldest = intentionalClosingOrder[intentionalClosingOrderHead]
-			intentionalClosingOrderHead += 1
-			intentionalClosingHandles.remove(oldest)
-		}
-		let remainingCount = intentionalClosingOrder.count - intentionalClosingOrderHead
-		if intentionalClosingOrderHead >= Self.maxIntentionalClosingHandles ||
-		   remainingCount > Self.maxIntentionalClosingHandles * 2 {
-			intentionalClosingOrder = intentionalClosingOrder[intentionalClosingOrderHead...]
-				.filter { intentionalClosingHandles.contains($0) }
-			intentionalClosingOrderHead = 0
-		}
+	func markSDKDownloadRemoved(_ sdkDownloadID: UInt64) {
+		removedSDKDownloadTracker.insert(sdkDownloadID)
+	}
+
+	@discardableResult
+	func finishRemovedSDKDownload(_ sdkDownloadID: UInt64) -> Bool {
+		removedSDKDownloadTracker.remove(sdkDownloadID)
+	}
+
+	func clearRemovedSDKDownloads() {
+		removedSDKDownloadTracker.removeAll()
 	}
 
 	var activeSpace: SpaceRecord? {
