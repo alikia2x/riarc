@@ -1,0 +1,637 @@
+import Foundation
+
+enum WorkspaceStoreTests {
+	static func runAll() {
+		testWALModeAndBootstrap()
+		testFullWorkspaceRoundTrip()
+		testFolderCyclePreventionAndSortOrderIntegrity()
+		testFiveHundredPinnedTabsPersistence()
+		testStoragePathResolution()
+		testProfileKeySanitization()
+		testValidationAndBoundaryGuards()
+	}
+
+	private static func makeTempDir() -> URL {
+		let dir = FileManager.default.temporaryDirectory
+			.appendingPathComponent("riarc-store-tests-\(UUID().uuidString)", isDirectory: true)
+		try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+		return dir
+	}
+
+	static func testWALModeAndBootstrap() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		do {
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			let journalMode = try store.queryJournalMode()
+			precondition(journalMode == "wal", "file-backed workspace store must run in WAL mode, got \(journalMode)")
+
+			try store.bootstrapIfNeeded()
+			let firstSnapshot = try store.loadSnapshot()
+			precondition(firstSnapshot.profiles.count == 1, "bootstrap must create one default profile")
+			precondition(firstSnapshot.profiles[0].engineKey == "default" && firstSnapshot.profiles[0].name == "Default")
+			precondition(firstSnapshot.spaces.count == 1, "bootstrap must create one default space")
+			precondition(firstSnapshot.spaces[0].name == "Personal" && firstSnapshot.spaces[0].profileID == firstSnapshot.profiles[0].id)
+			precondition(firstSnapshot.activeSpaceID == firstSnapshot.spaces[0].id, "bootstrap must set activeSpaceID")
+
+			try store.bootstrapIfNeeded()
+			let secondSnapshot = try store.loadSnapshot()
+			precondition(secondSnapshot == firstSnapshot, "bootstrapIfNeeded must be idempotent")
+			store.close()
+
+			let reopened = try WorkspaceStore(databaseURL: dbURL)
+			defer { reopened.close() }
+			let reloaded = try reopened.loadSnapshot()
+			precondition(reloaded == firstSnapshot, "bootstrapped workspace must persist across close and reopen")
+		} catch {
+			preconditionFailure("testWALModeAndBootstrap failed: \(error)")
+		}
+	}
+
+	static func testFullWorkspaceRoundTrip() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		do {
+			let workProfile = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 0)
+			let personalProfile = ProfileRecord(engineKey: "personal", name: "Personal", sortOrder: 1)
+			let tempProfile = ProfileRecord(engineKey: "temp", name: "Temp", sortOrder: 2)
+
+			let spaceA = SpaceRecord(
+				profileID: workProfile.id,
+				name: "Engineering",
+				iconName: "hammer",
+				theme: .ocean,
+				sortOrder: 0
+			)
+			let spaceB = SpaceRecord(
+				profileID: workProfile.id,
+				name: "Design",
+				iconName: "paintbrush",
+				theme: .sunset,
+				sortOrder: 1
+			)
+			let spaceC = SpaceRecord(
+				profileID: personalProfile.id,
+				name: "Home",
+				iconName: "house",
+				theme: .forest,
+				sortOrder: 0
+			)
+
+			let favoriteItem = SidebarItemRecord(
+				profileID: workProfile.id,
+				spaceID: nil,
+				section: .favorite,
+				kind: .tab,
+				title: "Mail",
+				anchorURL: "https://EXAMPLE.COM",
+				currentURL: "https://example.com/",
+				sortOrder: 0
+			)
+			precondition(!favoriteItem.isAwayFromAnchor, "normalized case/empty-path URLs must not count as away from anchor")
+
+			let rootFolder = SidebarItemRecord(
+				profileID: workProfile.id,
+				spaceID: spaceA.id,
+				section: .pinned,
+				kind: .folder,
+				title: "Docs",
+				iconName: "folder",
+				colorTintHex: "#3B82F6",
+				isCollapsed: false,
+				sortOrder: 0
+			)
+			let nestedFolder = SidebarItemRecord(
+				profileID: workProfile.id,
+				spaceID: spaceA.id,
+				parentFolderID: rootFolder.id,
+				section: .pinned,
+				kind: .folder,
+				title: "RFCs",
+				iconName: "doc.text",
+				colorTintHex: "#10B981",
+				isCollapsed: true,
+				sortOrder: 0
+			)
+			let pinnedTab = SidebarItemRecord(
+				profileID: workProfile.id,
+				spaceID: spaceA.id,
+				parentFolderID: nestedFolder.id,
+				section: .pinned,
+				kind: .tab,
+				title: "Chromium Design",
+				customTitle: "Engine Notes",
+				anchorURL: "https://chromium.org/developers",
+				currentURL: "https://chromium.org/developers",
+				sortOrder: 0
+			)
+			precondition(pinnedTab.displayTitle == "Engine Notes")
+			precondition(pinnedTab.effectiveURL == "https://chromium.org/developers")
+			precondition(!pinnedTab.isAwayFromAnchor)
+
+			let today1 = SidebarItemRecord(
+				profileID: workProfile.id,
+				spaceID: spaceA.id,
+				section: .today,
+				kind: .tab,
+				title: "Pull Request #42",
+				currentURL: "https://github.com/org/repo/pull/42",
+				sortOrder: 0
+			)
+			let today2 = SidebarItemRecord(
+				profileID: workProfile.id,
+				spaceID: spaceA.id,
+				section: .today,
+				kind: .tab,
+				title: "Issue #99",
+				currentURL: "https://github.com/org/repo/issues/99",
+				sortOrder: 1
+			)
+
+			let boost = ImportedBoostRecord(
+				profileID: workProfile.id,
+				hostPattern: "*.github.com",
+				name: "Compact PRs",
+				css: "body { font-size: 14px; }",
+				js: "console.log('boost');",
+				isEnabled: true
+			)
+
+			do {
+				let store = try WorkspaceStore(databaseURL: dbURL)
+				try store.createProfile(workProfile)
+				try store.createProfile(personalProfile)
+				try store.createProfile(tempProfile)
+				try store.renameProfile(id: personalProfile.id, name: "Home Profile")
+				try store.deleteProfile(id: tempProfile.id)
+
+				try store.createSpace(spaceA)
+				try store.createSpace(spaceB)
+				try store.createSpace(spaceC)
+
+				var updatedSpaceB = spaceB
+				updatedSpaceB.name = "Product Design"
+				updatedSpaceB.theme = .slate
+				try store.updateSpace(updatedSpaceB)
+				try store.reorderSpaces(profileID: workProfile.id, orderedSpaceIDs: [spaceB.id, spaceA.id])
+				try store.setActiveSpace(id: spaceA.id)
+
+				try store.insertItem(favoriteItem)
+				try store.insertItem(rootFolder)
+				try store.insertItem(nestedFolder)
+				try store.insertItem(pinnedTab)
+				try store.insertItem(today1)
+				try store.insertItem(today2)
+				try store.setActiveItem(spaceID: spaceA.id, itemID: pinnedTab.id)
+
+				// Navigate pinned tab away from anchor, verify customTitle and anchorURL stay intact
+				try store.updateNavigation(
+					itemID: pinnedTab.id,
+					currentURL: "https://chromium.org/developers/design-documents",
+					title: "Design Docs",
+					lastActiveAt: Date(timeIntervalSince1970: 1_700_000_123)
+				)
+				var snapshot = try store.loadSnapshot()
+				var loadedPinned = snapshot.items.first { $0.id == pinnedTab.id }!
+				precondition(loadedPinned.anchorURL == "https://chromium.org/developers")
+				precondition(loadedPinned.currentURL == "https://chromium.org/developers/design-documents")
+				precondition(loadedPinned.customTitle == "Engine Notes")
+				precondition(loadedPinned.displayTitle == "Engine Notes")
+				precondition(loadedPinned.isAwayFromAnchor)
+
+				// Reset back to anchor
+				try store.resetToAnchor(itemID: pinnedTab.id)
+				snapshot = try store.loadSnapshot()
+				loadedPinned = snapshot.items.first { $0.id == pinnedTab.id }!
+				precondition(!loadedPinned.isAwayFromAnchor)
+				precondition(loadedPinned.effectiveURL == "https://chromium.org/developers")
+
+				// Navigate again and replace anchor URL
+				try store.updateNavigation(itemID: pinnedTab.id, currentURL: "https://chromium.org/new-anchor", title: "New Anchor")
+				try store.replaceAnchorURL(itemID: pinnedTab.id)
+				snapshot = try store.loadSnapshot()
+				loadedPinned = snapshot.items.first { $0.id == pinnedTab.id }!
+				precondition(loadedPinned.anchorURL == "https://chromium.org/new-anchor")
+				precondition(!loadedPinned.isAwayFromAnchor)
+
+				// Clear currentURL (closing a pinned tab to dormant state)
+				try store.clearCurrentURL(itemID: pinnedTab.id)
+				snapshot = try store.loadSnapshot()
+				loadedPinned = snapshot.items.first { $0.id == pinnedTab.id }!
+				precondition(loadedPinned.currentURL == nil && loadedPinned.effectiveURL == "https://chromium.org/new-anchor")
+				precondition(!loadedPinned.isAwayFromAnchor)
+
+				// Rename & update folder appearance + collapsed state
+				try store.renameItem(itemID: pinnedTab.id, customTitle: nil)
+				try store.updateFolderAppearance(itemID: nestedFolder.id, title: "Specs", iconName: "book", colorTintHex: "#F59E0B")
+				try store.setFolderCollapsed(itemID: nestedFolder.id, isCollapsed: false)
+
+				// Archive first Today tab and verify remaining Today tab reindexes to 0
+				let archived = try store.archiveAndDeleteTodayItem(itemID: today1.id, reason: .closed)
+				precondition(archived.url == "https://github.com/org/repo/pull/42" && archived.reason == .closed)
+
+				// Import boost and out-of-order parent/child items into personal profile
+				let importedChild = SidebarItemRecord(
+					profileID: personalProfile.id,
+					spaceID: spaceC.id,
+					parentFolderID: nil,
+					section: .pinned,
+					kind: .tab,
+					title: "Child",
+					anchorURL: "https://example.org/child",
+					sortOrder: 0
+				)
+				let importedParent = SidebarItemRecord(
+					profileID: personalProfile.id,
+					spaceID: spaceC.id,
+					section: .pinned,
+					kind: .folder,
+					title: "Imported Folder",
+					sortOrder: 0
+				)
+				var childWithParent = importedChild
+				childWithParent.parentFolderID = importedParent.id
+				try store.applyImport(
+					profiles: [],
+					spaces: [],
+					items: [childWithParent, importedParent],
+					boosts: [boost],
+					setActiveSpaceID: spaceB.id
+				)
+
+				// Move rootFolder to spaceB and verify descendants move with it
+				try store.moveItem(
+					itemID: rootFolder.id,
+					toSection: .pinned,
+					spaceID: spaceB.id,
+					parentFolderID: nil,
+					index: 0
+				)
+
+				store.close()
+			}
+
+			// Reopen from disk and validate every persisted record
+			let reopened = try WorkspaceStore(databaseURL: dbURL)
+			defer { reopened.close() }
+			let reloaded = try reopened.loadSnapshot()
+
+			precondition(reloaded.profiles.map(\.engineKey) == ["work", "personal"])
+			precondition(reloaded.profiles[1].name == "Home Profile")
+			precondition(reloaded.activeSpaceID == spaceB.id)
+
+			let workSpaces = reloaded.spaces.filter { $0.profileID == workProfile.id }
+			precondition(workSpaces.map(\.id) == [spaceB.id, spaceA.id], "reordered spaces must persist in sortOrder")
+			precondition(workSpaces[0].name == "Product Design" && workSpaces[0].theme == .slate)
+			precondition(workSpaces[1].activeItemID == pinnedTab.id)
+
+			let fav = reloaded.items.first { $0.id == favoriteItem.id }!
+			precondition(fav.spaceID == nil && fav.section == .favorite)
+
+			let reloadedRoot = reloaded.items.first { $0.id == rootFolder.id }!
+			let reloadedNested = reloaded.items.first { $0.id == nestedFolder.id }!
+			let reloadedPinned = reloaded.items.first { $0.id == pinnedTab.id }!
+			precondition(reloadedRoot.spaceID == spaceB.id)
+			precondition(reloadedNested.spaceID == spaceB.id && reloadedNested.title == "Specs" && reloadedNested.iconName == "book" && reloadedNested.colorTintHex == "#F59E0B" && !reloadedNested.isCollapsed)
+			precondition(reloadedPinned.spaceID == spaceB.id && reloadedPinned.displayTitle == "New Anchor" && reloadedPinned.anchorURL == "https://chromium.org/new-anchor")
+
+			let reloadedToday2 = reloaded.items.first { $0.id == today2.id }!
+			precondition(reloadedToday2.sortOrder == 0, "deleting first Today item must reindex sibling to 0")
+
+			let archives = try reopened.listArchives(profileID: workProfile.id, limit: 10)
+			precondition(archives.count == 1 && archives[0].url == "https://github.com/org/repo/pull/42")
+
+			precondition(reloaded.boosts.count == 1 && reloaded.boosts[0] == boost)
+		} catch {
+			preconditionFailure("testFullWorkspaceRoundTrip failed: \(error)")
+		}
+	}
+
+	static func testFolderCyclePreventionAndSortOrderIntegrity() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		do {
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			defer { store.close() }
+			try store.bootstrapIfNeeded()
+			let initial = try store.loadSnapshot()
+			let profile = initial.profiles[0]
+			let space = initial.spaces[0]
+
+			let folderA = SidebarItemRecord(
+				profileID: profile.id,
+				spaceID: space.id,
+				section: .pinned,
+				kind: .folder,
+				title: "Folder A",
+				sortOrder: 0
+			)
+			let tabD = SidebarItemRecord(
+				profileID: profile.id,
+				spaceID: space.id,
+				section: .pinned,
+				kind: .tab,
+				title: "Tab D",
+				anchorURL: "https://example.com/d",
+				sortOrder: 1
+			)
+			let folderB = SidebarItemRecord(
+				profileID: profile.id,
+				spaceID: space.id,
+				parentFolderID: folderA.id,
+				section: .pinned,
+				kind: .folder,
+				title: "Folder B",
+				sortOrder: 0
+			)
+			let folderC = SidebarItemRecord(
+				profileID: profile.id,
+				spaceID: space.id,
+				parentFolderID: folderB.id,
+				section: .pinned,
+				kind: .folder,
+				title: "Folder C",
+				sortOrder: 0
+			)
+
+			try store.insertItem(folderA)
+			try store.insertItem(tabD)
+			try store.insertItem(folderB)
+			try store.insertItem(folderC)
+
+			let beforeSnapshot = try store.loadSnapshot()
+
+			for targetParentID in [folderA.id, folderB.id, folderC.id] {
+				var threwCycle = false
+				do {
+					try store.moveItem(
+						itemID: folderA.id,
+						toSection: .pinned,
+						spaceID: space.id,
+						parentFolderID: targetParentID,
+						index: 0
+					)
+				} catch WorkspaceStoreError.folderCycleDetected {
+					threwCycle = true
+				}
+				precondition(threwCycle, "moving folder into itself or descendant must throw folderCycleDetected")
+				let afterFailedMove = try store.loadSnapshot()
+				precondition(afterFailedMove == beforeSnapshot, "rejected cycle move must leave sort orders and hierarchy untouched")
+			}
+		} catch {
+			preconditionFailure("testFolderCyclePreventionAndSortOrderIntegrity failed: \(error)")
+		}
+	}
+
+	static func testFiveHundredPinnedTabsPersistence() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		do {
+			let profileID: UUID
+			let spaceID: UUID
+			do {
+				let store = try WorkspaceStore(databaseURL: dbURL)
+				try store.bootstrapIfNeeded()
+				let snapshot = try store.loadSnapshot()
+				profileID = snapshot.profiles[0].id
+				spaceID = snapshot.spaces[0].id
+
+				let items = (0..<500).map { index in
+					SidebarItemRecord(
+						profileID: profileID,
+						spaceID: spaceID,
+						section: .pinned,
+						kind: .tab,
+						title: "Pinned \(index)",
+						anchorURL: "https://example.com/pin/\(index)",
+						sortOrder: index
+					)
+				}
+				try store.applyImport(profiles: [], spaces: [], items: items, boosts: [])
+				store.close()
+			}
+
+			let reopened = try WorkspaceStore(databaseURL: dbURL)
+			defer { reopened.close() }
+			let reloaded = try reopened.loadSnapshot()
+			let pinned = reloaded.items.filter { $0.spaceID == spaceID && $0.section == .pinned }
+			precondition(pinned.count == 500, "all 500 pinned tabs must reload cleanly, got \(pinned.count)")
+			for index in 0..<500 {
+				precondition(pinned[index].sortOrder == index)
+				precondition(pinned[index].anchorURL == "https://example.com/pin/\(index)")
+			}
+		} catch {
+			preconditionFailure("testFiveHundredPinnedTabsPersistence failed: \(error)")
+		}
+	}
+
+	static func testStoragePathResolution() {
+		let equalsURL = WorkspaceStoragePath.resolveDatabaseURL(arguments: ["RiArc", "--user-data-dir=/tmp/x"])
+		precondition(equalsURL.path == "/tmp/x/workspace.sqlite", "expected /tmp/x/workspace.sqlite, got \(equalsURL.path)")
+
+		let separateURL = WorkspaceStoragePath.resolveDatabaseURL(arguments: ["RiArc", "--user-data-dir", "/tmp/y"])
+		precondition(separateURL.path == "/tmp/y/workspace.sqlite", "expected /tmp/y/workspace.sqlite, got \(separateURL.path)")
+
+		let fallbackURL = WorkspaceStoragePath.resolveDatabaseURL(arguments: ["RiArc", "--user-data-dir="])
+		let expectedSuffix = "Library/Application Support/RiArc/workspace.sqlite"
+		precondition(fallbackURL.path.hasSuffix(expectedSuffix), "expected suffix \(expectedSuffix), got \(fallbackURL.path)")
+	}
+
+	static func testProfileKeySanitization() {
+		precondition(ProfileKeySanitizer.sanitize("Work Profile", existingKeys: []) == "Work-Profile")
+		precondition(ProfileKeySanitizer.sanitize("alikia.dev@outlook.com", existingKeys: []) == "alikia-dev-outlook-com")
+		precondition(ProfileKeySanitizer.sanitize("   ...   ", existingKeys: []) == "profile")
+		precondition(ProfileKeySanitizer.sanitize("\u{4E2D}\u{6587}", existingKeys: []) == "profile")
+
+		let longInput = String(repeating: "a", count: 80)
+		let firstLong = ProfileKeySanitizer.sanitize(longInput, existingKeys: [])
+		precondition(firstLong.count == 64 && ProfileKeySanitizer.isValid(firstLong))
+
+		let existing: Set<String> = [
+			firstLong,
+			String(firstLong.prefix(62)) + "-2"
+		]
+		let deduplicated = ProfileKeySanitizer.sanitize(longInput, existingKeys: existing)
+		precondition(deduplicated == String(firstLong.prefix(62)) + "-3")
+		precondition(!existing.contains(deduplicated) && deduplicated.count <= 64 && ProfileKeySanitizer.isValid(deduplicated))
+
+		let collision = ProfileKeySanitizer.sanitize("Default", existingKeys: ["Default", "Default-2"])
+		precondition(collision == "Default-3" && ProfileKeySanitizer.isValid(collision))
+	}
+
+	static func testValidationAndBoundaryGuards() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		do {
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			defer { store.close() }
+
+			let profileA = ProfileRecord(engineKey: "profile-a", name: "Profile A", sortOrder: 0)
+			let profileB = ProfileRecord(engineKey: "profile-b", name: "Profile B", sortOrder: 1)
+			let spaceA1 = SpaceRecord(profileID: profileA.id, name: "A1", sortOrder: 0)
+			let spaceA2 = SpaceRecord(profileID: profileA.id, name: "A2", sortOrder: 1)
+			let spaceB1 = SpaceRecord(profileID: profileB.id, name: "B1", sortOrder: 0)
+
+			try store.createProfile(profileA)
+			try store.createProfile(profileB)
+			try store.createSpace(spaceA1)
+			try store.createSpace(spaceA2)
+			try store.createSpace(spaceB1)
+
+			// 1. Duplicate item IDs in applyImport must throw invalidInput cleanly without crashing
+			let duplicateID = UUID()
+			let dup1 = SidebarItemRecord(
+				id: duplicateID,
+				profileID: profileA.id,
+				spaceID: spaceA1.id,
+				section: .pinned,
+				kind: .tab,
+				title: "Dup 1",
+				anchorURL: "https://example.com/1",
+				sortOrder: 0
+			)
+			let dup2 = SidebarItemRecord(
+				id: duplicateID,
+				profileID: profileA.id,
+				spaceID: spaceA1.id,
+				section: .pinned,
+				kind: .tab,
+				title: "Dup 2",
+				anchorURL: "https://example.com/2",
+				sortOrder: 1
+			)
+			var threwDuplicate = false
+			do {
+				try store.applyImport(profiles: [], spaces: [], items: [dup1, dup2], boosts: [])
+			} catch WorkspaceStoreError.invalidInput {
+				threwDuplicate = true
+			}
+			precondition(threwDuplicate, "duplicate item IDs in applyImport must throw invalidInput")
+			let postDupItems = try store.loadSnapshot().items
+			precondition(postDupItems.isEmpty, "failed applyImport must not insert partial items")
+
+			// 2. Favorite item with non-nil spaceID must be rejected
+			let scopedFavorite = SidebarItemRecord(
+				profileID: profileA.id,
+				spaceID: spaceA1.id,
+				section: .favorite,
+				kind: .tab,
+				title: "Scoped Fav",
+				anchorURL: "https://example.com/fav"
+			)
+			var threwScopedFavorite = false
+			do {
+				try store.insertItem(scopedFavorite)
+			} catch WorkspaceStoreError.invalidContainer {
+				threwScopedFavorite = true
+			}
+			precondition(threwScopedFavorite, "favorite item with non-nil spaceID must throw invalidContainer")
+
+			// 3. Cross-profile spaceID on pinned item must be rejected
+			let crossProfileItem = SidebarItemRecord(
+				profileID: profileA.id,
+				spaceID: spaceB1.id,
+				section: .pinned,
+				kind: .tab,
+				title: "Cross Profile",
+				anchorURL: "https://example.com/cross"
+			)
+			var threwCrossProfile = false
+			do {
+				try store.insertItem(crossProfileItem)
+			} catch WorkspaceStoreError.invalidContainer {
+				threwCrossProfile = true
+			}
+			precondition(threwCrossProfile, "pinned item referencing another profile's space must throw invalidContainer")
+
+			// 4. setActiveItem validation: rejects folders, cross-profile items, and cross-space items
+			let folderA1 = SidebarItemRecord(
+				profileID: profileA.id,
+				spaceID: spaceA1.id,
+				section: .pinned,
+				kind: .folder,
+				title: "Folder A1"
+			)
+			let tabA2 = SidebarItemRecord(
+				profileID: profileA.id,
+				spaceID: spaceA2.id,
+				section: .pinned,
+				kind: .tab,
+				title: "Tab A2",
+				anchorURL: "https://example.com/a2"
+			)
+			let tabB1 = SidebarItemRecord(
+				profileID: profileB.id,
+				spaceID: spaceB1.id,
+				section: .pinned,
+				kind: .tab,
+				title: "Tab B1",
+				anchorURL: "https://example.com/b1"
+			)
+			let favA = SidebarItemRecord(
+				profileID: profileA.id,
+				spaceID: nil,
+				section: .favorite,
+				kind: .tab,
+				title: "Fav A",
+				anchorURL: "https://example.com/fav-a"
+			)
+			try store.insertItem(folderA1)
+			try store.insertItem(tabA2)
+			try store.insertItem(tabB1)
+			try store.insertItem(favA)
+
+			var threwFolderActive = false
+			do {
+				try store.setActiveItem(spaceID: spaceA1.id, itemID: folderA1.id)
+			} catch WorkspaceStoreError.invalidInput {
+				threwFolderActive = true
+			}
+			precondition(threwFolderActive, "setActiveItem must reject folder items")
+
+			var threwCrossSpaceActive = false
+			do {
+				try store.setActiveItem(spaceID: spaceA1.id, itemID: tabA2.id)
+			} catch WorkspaceStoreError.invalidContainer {
+				threwCrossSpaceActive = true
+			}
+			precondition(threwCrossSpaceActive, "setActiveItem must reject pinned item from another space")
+
+			var threwCrossProfileActive = false
+			do {
+				try store.setActiveItem(spaceID: spaceA1.id, itemID: tabB1.id)
+			} catch WorkspaceStoreError.invalidContainer {
+				threwCrossProfileActive = true
+			}
+			precondition(threwCrossProfileActive, "setActiveItem must reject item from another profile")
+
+			try store.setActiveItem(spaceID: spaceA1.id, itemID: favA.id)
+			let snapshotWithFavActive = try store.loadSnapshot()
+			precondition(snapshotWithFavActive.spaces.first { $0.id == spaceA1.id }?.activeItemID == favA.id,
+			             "setActiveItem must allow profile-wide favorite item in space of same profile")
+
+			// 5. Reassigning a non-empty space to another profile must be rejected
+			var movedSpace = spaceA2
+			movedSpace.profileID = profileB.id
+			var threwReassignSpace = false
+			do {
+				try store.updateSpace(movedSpace)
+			} catch WorkspaceStoreError.invalidInput {
+				threwReassignSpace = true
+			}
+			precondition(threwReassignSpace, "updateSpace must reject changing profileID when space still has items")
+		} catch {
+			preconditionFailure("testValidationAndBoundaryGuards failed: \(error)")
+		}
+	}
+}

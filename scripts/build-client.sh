@@ -31,7 +31,7 @@ for path in "${sources[@]}"; do
 done
 
 xcrun swiftc -emit-library -import-objc-header "$repo/sdk/include/riarc.h" \
-	"${library_sources[@]}" -o "$repo/build/libRiarc.dylib"
+	"${library_sources[@]}" -lsqlite3 -o "$repo/build/libRiarc.dylib"
 echo "Built $repo/build/libRiarc.dylib"
 
 if [[ -n "$framework_dir" ]]; then
@@ -39,6 +39,6 @@ if [[ -n "$framework_dir" ]]; then
 		"${sources[@]}" \
 		-F "$framework_dir" -framework "Chromium Framework" \
 		-Xlinker -rpath -Xlinker @executable_path/../Frameworks \
-		-o "$repo/build/RiArc"
+		-lsqlite3 -o "$repo/build/RiArc"
 	echo "Built $repo/build/RiArc"
 fi

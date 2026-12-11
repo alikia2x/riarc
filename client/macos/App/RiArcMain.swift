@@ -8,7 +8,9 @@ private func engineReady(_ context: UnsafeMutableRawPointer?, _ api: UnsafePoint
 	_ = riarcClientStart(api)
 }
 
-private func engineShutdown(_ context: UnsafeMutableRawPointer?) {}
+private func engineShutdown(_ context: UnsafeMutableRawPointer?) {
+	riarcClientStop()
+}
 
 @main
 struct RiArcMain {

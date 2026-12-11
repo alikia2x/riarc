@@ -74,6 +74,7 @@ struct LayoutTests {
 		testAppearanceAdaptation()
 		testBrowserCommandsAndRouting()
 		testContextMenuHandling()
+		WorkspaceStoreTests.runAll()
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
 	}
