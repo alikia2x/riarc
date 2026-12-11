@@ -47,6 +47,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	private let faviconStoreFactory: (UnsafePointer<ri_api_v2>, ri_handle) -> FaviconStore
 	private let now: () -> Date
 	private var autoArchiveTimer: Timer?
+	private let scriptTracker = JavaScriptRequestTracker()
+	let tabSleepManager: TabSleepManager
+	let recoveryMonitor: TabRecoveryMonitor
 	private(set) var tabExemptions: [UUID: TabExemptionFlags] = [:]
 
 	private var queryID: UInt64 = 0
@@ -71,8 +74,11 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var activeItem: SidebarItemRecord? { state.activeItem }
 	var displayedItems: [SidebarItemRecord] { state.displayedTabItems(for: state.activeSpace) }
 	var sidebarView: SidebarContainerView { layout.sidebar }
+	var stageView: ContentStageView { layout.stage }
+	var stageRecoveryModel: StageRecoveryOverlayModel { layout.stage.recoveryModel }
 
 	func liveHandle(for itemID: UUID) -> ri_handle? { state.tabHandles[itemID] }
+	func recoveryState(for itemID: UUID) -> TabRecoveryState { recoveryMonitor.state(for: itemID) }
 	func profileHandle(for profileID: UUID) -> ri_handle? { state.profileHandles[profileID] }
 	func omnibarHandle(for profileID: UUID) -> ri_handle? { state.omnibarHandles[profileID] }
 	func faviconStore(for profileID: UUID) -> FaviconStore? { state.faviconStores[profileID] }
@@ -94,13 +100,32 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		store: WorkspaceStore,
 		showWindow: Bool = true,
 		faviconStoreFactory: ((UnsafePointer<ri_api_v2>, ri_handle) -> FaviconStore)? = nil,
-		now: @escaping () -> Date = Date.init
+		now: @escaping () -> Date = Date.init,
+		hangTimeoutSeconds: TimeInterval = 10.0
 	) {
 		self.api = api
 		self.store = store
 		self.faviconStoreFactory = faviconStoreFactory ?? { FaviconStore(api: $0, profile: $1) }
 		self.now = now
+		self.tabSleepManager = TabSleepManager(now: now)
+		self.recoveryMonitor = TabRecoveryMonitor(now: now, hangTimeoutSeconds: hangTimeoutSeconds)
 		super.init()
+
+		tabSleepManager.delegate = self
+		recoveryMonitor.delegate = self
+
+		layout.stage.recoveryModel.onReload = { [weak self] in
+			guard let self, let activeID = self.state.activeItem?.id else { return }
+			self.reloadItem(activeID, ignoreCache: false)
+		}
+		layout.stage.recoveryModel.onClose = { [weak self] in
+			guard let self, let activeID = self.state.activeItem?.id else { return }
+			self.closeItem(activeID)
+		}
+		layout.stage.recoveryModel.onWait = { [weak self] in
+			guard let self, let activeID = self.state.activeItem?.id else { return }
+			self.recoveryMonitor.waitForUnresponsiveTab(itemID: activeID)
+		}
 
 		window.contentView = layout
 		layout.layoutSubtreeIfNeeded()
@@ -157,11 +182,17 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		timer.tolerance = 10.0
 		autoArchiveTimer = timer
+		tabSleepManager.start()
+		recoveryMonitor.start()
 	}
 
 	func stop() {
 		autoArchiveTimer?.invalidate()
 		autoArchiveTimer = nil
+		tabSleepManager.stop()
+		recoveryMonitor.stop()
+		scriptTracker.cancelAll()
+		state.pendingScrollRestore.removeAll()
 		tabExemptions.removeAll()
 		undoStack.clear()
 		cancelContextMenu()
@@ -169,6 +200,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		_ = api.pointee.set_event_callback?(nil, nil)
 
 		for (_, handle) in state.tabHandles {
+			state.intentionalClosingHandles.insert(handle)
 			_ = api.pointee.tab_close?(handle)
 		}
 		state.tabHandles.removeAll()
@@ -176,7 +208,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		state.liveTabStates.removeAll()
 		state.pendingNavigations.removeAll()
 		state.pendingActivationItemIDs.removeAll()
+		state.intentionalClosingHandles.removeAll()
 		state.activeAttachedHandle = nil
+		layout.stage.setRecoveryState(.healthy)
 
 		for (_, favStore) in state.faviconStores {
 			favStore.close()
@@ -308,6 +342,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			return
 		}
 		activateSpaceContext(nextSpace)
+		recoveryMonitor.handleActiveTabChanged(to: state.activeItem?.id)
 		refresh()
 	}
 
@@ -366,6 +401,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			if let updated = state.space(for: spaceID) {
 				activateSpaceContext(updated)
 			}
+			recoveryMonitor.handleActiveTabChanged(to: state.activeItem?.id)
 		}
 		refresh()
 	}
@@ -444,8 +480,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			cancelContextMenu()
 		}
 
+		let previousActiveItemID = state.activeItem?.id
 		do {
 			let activeTimestamp = now()
+			if let previousActiveItemID, previousActiveItemID != item.id {
+				try store.updateLastActiveAt(itemID: previousActiveItemID, at: activeTimestamp)
+				state.updateItemInMemory(previousActiveItemID) { $0.lastActiveAt = activeTimestamp }
+			}
 			try store.setActiveItem(spaceID: targetSpace.id, itemID: item.id)
 			try store.updateLastActiveAt(itemID: item.id, at: activeTimestamp)
 			state.updateSpaceInMemory(targetSpace.id) { $0.activeItemID = item.id }
@@ -454,6 +495,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			reportStoreError(error, operation: "set active item")
 			return
 		}
+		recoveryMonitor.handleActiveTabChanged(to: item.id)
 
 		openProfileIfNeeded(item.profileID)
 		guard state.isProfileReady(item.profileID) else {
@@ -581,9 +623,14 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			if activeContextMenu?.tab == liveHandle {
 				cancelContextMenu()
 			}
+			state.intentionalClosingHandles.insert(liveHandle)
 			let status = api.pointee.tab_close?(liveHandle) ?? RI_FAILED
 			report(status, operation: "close tab")
-			guard status == RI_OK else { return false }
+			guard status == RI_OK else {
+				state.intentionalClosingHandles.remove(liveHandle)
+				return false
+			}
+			scriptTracker.cancelRequests(forTabHandle: liveHandle)
 			state.tabHandles.removeValue(forKey: itemID)
 			state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
 			state.liveTabStates.removeValue(forKey: itemID)
@@ -592,13 +639,28 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				state.activeAttachedHandle = nil
 			}
 		}
+		tabSleepManager.cancelProbe(for: itemID)
+		recoveryMonitor.clearState(for: itemID)
+		state.pendingScrollRestore.removeValue(forKey: itemID)
+		if var flags = tabExemptions[itemID], flags.isPlayingAudio {
+			flags.isPlayingAudio = false
+			setTabExemption(flags, for: itemID)
+		}
 		for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == itemID {
 			state.pendingActivationItemIDs.removeValue(forKey: pid)
 		}
 
 		do {
 			try store.clearCurrentURL(itemID: itemID)
-			state.updateItemInMemory(itemID) { $0.currentURL = nil }
+			if item.isSleeping || item.savedScrollX != nil || item.savedScrollY != nil {
+				try store.setTabSleeping(itemID: itemID, isSleeping: false, savedScroll: nil)
+			}
+			state.updateItemInMemory(itemID) {
+				$0.currentURL = nil
+				$0.isSleeping = false
+				$0.savedScrollX = nil
+				$0.savedScrollY = nil
+			}
 			let activeSpaceID = state.activeSpace?.id
 			let referencingSpaces = state.snapshot.spaces.filter { $0.activeItemID == itemID }
 			for space in referencingSpaces {
@@ -664,9 +726,14 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			if activeContextMenu?.tab == liveHandle {
 				cancelContextMenu()
 			}
+			state.intentionalClosingHandles.insert(liveHandle)
 			let status = api.pointee.tab_close?(liveHandle) ?? RI_FAILED
 			report(status, operation: "close tab")
-			guard status == RI_OK else { return nil }
+			guard status == RI_OK else {
+				state.intentionalClosingHandles.remove(liveHandle)
+				return nil
+			}
+			scriptTracker.cancelRequests(forTabHandle: liveHandle)
 			state.tabHandles.removeValue(forKey: itemID)
 			state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
 			state.liveTabStates.removeValue(forKey: itemID)
@@ -675,6 +742,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				state.activeAttachedHandle = nil
 			}
 		}
+		tabSleepManager.cancelProbe(for: itemID)
+		recoveryMonitor.clearState(for: itemID)
+		state.pendingScrollRestore.removeValue(forKey: itemID)
 
 		for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == itemID {
 			state.pendingActivationItemIDs.removeValue(forKey: pid)
@@ -1024,6 +1094,46 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		} catch {
 			reportStoreError(error, operation: "set auto-archive schedule")
 		}
+	}
+
+	func setTabSleepSchedule(_ schedule: TabSleepSchedule) {
+		do {
+			try store.setTabSleepSchedule(schedule)
+			state.snapshot.tabSleepSchedule = schedule
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "set tab sleep schedule")
+		}
+	}
+
+	func runTabSleepSweep() {
+		tabSleepManager.runSweep()
+	}
+
+	func runHangCheck() {
+		recoveryMonitor.runHangCheck()
+	}
+
+	func reloadItem(_ itemID: UUID, ignoreCache: Bool = false) {
+		guard let item = state.item(for: itemID), item.kind == .tab else { return }
+		recoveryMonitor.clearState(for: itemID)
+		if let handle = state.tabHandles[itemID] {
+			scriptTracker.cancelRequests(forTabHandle: handle)
+			let status = api.pointee.tab_reload?(handle, ignoreCache ? 1 : 0) ?? RI_FAILED
+			if status == RI_OK {
+				refresh()
+				return
+			}
+			report(status, operation: ignoreCache ? "reload ignoring cache" : "reload")
+			closeLiveHandleOnly(for: itemID)
+		}
+		if state.isProfileReady(item.profileID) {
+			instantiateAndAttach(item)
+		} else {
+			openProfileIfNeeded(item.profileID)
+			state.pendingActivationItemIDs[item.profileID] = item.id
+		}
+		refresh()
 	}
 
 	@discardableResult
@@ -1485,9 +1595,14 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 					cancelContextMenu()
 				}
 				let wasAttached = (state.activeAttachedHandle == liveHandle)
+				state.intentionalClosingHandles.insert(liveHandle)
 				let status = api.pointee.tab_close?(liveHandle) ?? RI_FAILED
 				report(status, operation: "close archived today tab")
-				guard status == RI_OK else { continue }
+				guard status == RI_OK else {
+					state.intentionalClosingHandles.remove(liveHandle)
+					continue
+				}
+				scriptTracker.cancelRequests(forTabHandle: liveHandle)
 				state.tabHandles.removeValue(forKey: itemID)
 				state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
 				state.liveTabStates.removeValue(forKey: itemID)
@@ -1497,6 +1612,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 					activeStageCleared = true
 				}
 			}
+			tabSleepManager.cancelProbe(for: itemID)
+			recoveryMonitor.clearState(for: itemID)
+			state.pendingScrollRestore.removeValue(forKey: itemID)
 			for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == itemID {
 				state.pendingActivationItemIDs.removeValue(forKey: pid)
 			}
@@ -1627,11 +1745,37 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		var handle = state.tabHandles[item.id]
 		if handle == nil {
 			guard let profileHandle = state.profileHandles[item.profileID] else { return }
+			let wasSleeping = item.isSleeping
+			let savedScroll = item.savedScrollPosition
 			let targetURL = (item.effectiveURL?.isEmpty == false) ? item.effectiveURL! : "about:blank"
+
+			if wasSleeping {
+				do {
+					try store.setTabSleeping(itemID: item.id, isSleeping: false, savedScroll: savedScroll)
+					state.updateItemInMemory(item.id) { $0.isSleeping = false }
+				} catch {
+					reportStoreError(error, operation: "clear sleeping state on wake")
+				}
+			}
+
 			var newHandle: ri_handle = 0
-			let status = targetURL.withCString { api.pointee.tab_create?(profileHandle, $0, &newHandle) ?? RI_FAILED }
+			let status: ri_status
+			if wasSleeping && targetURL != "about:blank" && api.pointee.tab_navigate != nil {
+				status = "about:blank".withCString { api.pointee.tab_create?(profileHandle, $0, &newHandle) ?? RI_FAILED }
+				if status == RI_OK && newHandle != 0 {
+					let navStatus = targetURL.withCString { api.pointee.tab_navigate?(newHandle, $0) ?? RI_FAILED }
+					report(navStatus, operation: "navigate woken sleeping tab")
+				}
+			} else {
+				status = targetURL.withCString { api.pointee.tab_create?(profileHandle, $0, &newHandle) ?? RI_FAILED }
+			}
 			report(status, operation: "create tab")
 			guard status == RI_OK, newHandle != 0 else { return }
+
+			if wasSleeping, let savedScroll {
+				state.pendingScrollRestore[item.id] = savedScroll
+			}
+
 			state.tabHandles[item.id] = newHandle
 			state.itemIDsByTabHandle[newHandle] = item.id
 			state.liveTabStates[item.id] = LiveTabRuntimeState(itemID: item.id, profileID: item.profileID, handle: newHandle)
@@ -1644,21 +1788,31 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				_ = api.pointee.tab_detach?(prev)
 			}
 			state.activeAttachedHandle = liveHandle
-			let view = Unmanaged.passUnretained(layout.stage).toOpaque()
+			let view = Unmanaged.passUnretained(layout.stage.webHostView).toOpaque()
 			report(api.pointee.tab_attach?(liveHandle, view) ?? RI_FAILED, operation: "attach tab")
 		}
 		_ = api.pointee.tab_focus?(liveHandle)
 	}
 
 	private func closeLiveHandleOnly(for itemID: UUID) {
-		guard let handle = state.tabHandles.removeValue(forKey: itemID) else { return }
+		guard let handle = state.tabHandles.removeValue(forKey: itemID) else {
+			tabSleepManager.cancelProbe(for: itemID)
+			recoveryMonitor.clearState(for: itemID)
+			state.pendingScrollRestore.removeValue(forKey: itemID)
+			return
+		}
 		if activeContextMenu?.tab == handle {
 			cancelContextMenu()
 		}
 		if state.activeAttachedHandle == handle {
 			state.activeAttachedHandle = nil
 		}
+		state.intentionalClosingHandles.insert(handle)
 		_ = api.pointee.tab_close?(handle)
+		scriptTracker.cancelRequests(forTabHandle: handle)
+		tabSleepManager.cancelProbe(for: itemID)
+		recoveryMonitor.clearState(for: itemID)
+		state.pendingScrollRestore.removeValue(forKey: itemID)
 		state.itemIDsByTabHandle.removeValue(forKey: handle)
 		state.liveTabStates.removeValue(forKey: itemID)
 		state.pendingNavigations.removeValue(forKey: handle)
@@ -1716,6 +1870,39 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 		let sidebarSnapshot = state.sidebarSnapshot(animated: true)
 		layout.sidebar.update(sidebarSnapshot)
+		syncRecoveryOverlay()
+	}
+
+	private func syncRecoveryOverlay() {
+		if let activeID = state.activeItem?.id,
+		   state.tabHandles[activeID] != nil || recoveryMonitor.state(for: activeID) != .healthy {
+			layout.stage.setRecoveryState(recoveryMonitor.state(for: activeID))
+		} else {
+			layout.stage.setRecoveryState(.healthy)
+		}
+	}
+
+	private func evaluateJavaScript(
+		tabHandle: ri_handle,
+		itemID: UUID,
+		script: String,
+		completion: @escaping (ScriptEvaluationOutcome) -> Void
+	) -> (requestID: UInt64, status: ri_status) {
+		guard let evaluate = api.pointee.tab_evaluate_javascript else {
+			return (0, RI_UNSUPPORTED)
+		}
+		let requestID = scriptTracker.allocateRequestID()
+		scriptTracker.register(
+			requestID: requestID,
+			itemID: itemID,
+			tabHandle: tabHandle,
+			completion: completion
+		)
+		let status = script.withCString { evaluate(tabHandle, requestID, $0) }
+		if status != RI_OK {
+			scriptTracker.failPendingIfPresent(requestID: requestID, code: Int32(status.rawValue))
+		}
+		return (requestID, status)
 	}
 
 	private func insertTodayTab(
@@ -2004,7 +2191,11 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		case .closeTab(let target):
 			return (target == nil && !layout.commandBar.isHidden) || targetItemID(for: target) != nil
 		case .reload(let target), .reloadIgnoringCache(let target):
-			return targetLiveHandle(for: target) != nil
+			if targetLiveHandle(for: target) != nil {
+				return true
+			}
+			guard target == nil, let activeID = state.activeItem?.id else { return false }
+			return recoveryMonitor.state(for: activeID) != .healthy
 		case .back(let target):
 			return targetItemID(for: target).flatMap { state.liveTabStates[$0]?.canGoBack } ?? false
 		case .forward(let target):
@@ -2175,12 +2366,12 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				closeItem(itemID)
 			}
 		case .reload(let target):
-			if let handle = targetLiveHandle(for: target) {
-				report(api.pointee.tab_reload?(handle, 0) ?? RI_FAILED, operation: "reload")
+			if let itemID = targetItemID(for: target) ?? (target == nil ? state.activeItem?.id : nil) {
+				reloadItem(itemID, ignoreCache: false)
 			}
 		case .reloadIgnoringCache(let target):
-			if let handle = targetLiveHandle(for: target) {
-				report(api.pointee.tab_reload?(handle, 1) ?? RI_FAILED, operation: "reload ignoring cache")
+			if let itemID = targetItemID(for: target) ?? (target == nil ? state.activeItem?.id : nil) {
+				reloadItem(itemID, ignoreCache: true)
 			}
 		case .back(let target):
 			if let handle = targetLiveHandle(for: target) {
@@ -2521,7 +2712,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		let receiver = ContextMenuReceiver()
 		let menu = buildContextMenu(data: contextData, receiver: receiver)
 
-		let webView = layout.stage.subviews.first ?? layout.stage
+		let webView = layout.stage.webHostView.subviews.first ?? layout.stage.webHostView
 		let localPoint = webView.isFlipped
 			? NSPoint(x: CGFloat(contextData.x), y: CGFloat(contextData.y))
 			: NSPoint(x: CGFloat(contextData.x), y: webView.bounds.height - CGFloat(contextData.y))
@@ -2531,7 +2722,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		activeContextMenu = ActiveContextMenu(tab: tabHandle, requestID: reqID, menu: menu)
 
 		let targetView: NSView
-		if let responderView = window.firstResponder as? NSView, responderView.isDescendant(of: layout.stage) {
+		if let responderView = window.firstResponder as? NSView, responderView.isDescendant(of: layout.stage.webHostView) {
 			targetView = responderView
 		} else {
 			targetView = webView
@@ -2992,6 +3183,16 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			handleContextMenu(event: event)
 			return
 		}
+		if event.type == RI_SCRIPT_RESULT {
+			let text = event.text.map { String(cString: $0) }
+			scriptTracker.handleScriptResult(
+				requestID: event.request_id,
+				tabHandle: event.tab,
+				code: event.code,
+				text: text
+			)
+			return
+		}
 		if activeContextMenu?.tab == event.tab {
 			if event.type == RI_NAVIGATION_STARTED ||
 			   event.type == RI_RENDERER_TERMINATED ||
@@ -3003,6 +3204,11 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		guard let itemID = state.itemIDsByTabHandle[event.tab],
 		      let currentItem = state.item(for: itemID) else { return }
 
+		if event.type == RI_AUDIO_STATE_CHANGED {
+			var flags = tabExemptions[itemID] ?? TabExemptionFlags()
+			flags.isPlayingAudio = (event.boolean_flag != 0)
+			setTabExemption(flags, for: itemID)
+		}
 		if event.type == RI_NAV_STATE_CHANGED {
 			state.liveTabStates[itemID]?.canGoBack = event.code & Int32(RI_NAV_CAN_GO_BACK) != 0
 			state.liveTabStates[itemID]?.canGoForward = event.code & Int32(RI_NAV_CAN_GO_FORWARD) != 0
@@ -3010,9 +3216,25 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		if event.type == RI_NAVIGATION_STARTED {
 			state.liveTabStates[itemID]?.isLoading = true
+			scriptTracker.cancelRequests(forTabHandle: event.tab)
+			tabSleepManager.cancelProbe(for: itemID)
+			recoveryMonitor.handleNavigationStarted(itemID: itemID)
 		}
 		if event.type == RI_NAVIGATION_FINISHED || event.type == RI_RENDERER_TERMINATED {
 			state.liveTabStates[itemID]?.isLoading = false
+		}
+		if event.type == RI_RENDERER_TERMINATED {
+			var flags = tabExemptions[itemID] ?? TabExemptionFlags()
+			if flags.isPlayingAudio {
+				flags.isPlayingAudio = false
+				setTabExemption(flags, for: itemID)
+			}
+			scriptTracker.cancelRequests(forTabHandle: event.tab)
+			tabSleepManager.cancelProbe(for: itemID)
+			if !state.intentionalClosingHandles.contains(event.tab) &&
+			   event.code != Int32(RI_RENDERER_EXIT_NORMAL.rawValue) {
+				recoveryMonitor.markCrashed(itemID: itemID, reasonCode: event.code)
+			}
 		}
 		if event.type == RI_FAVICON_CHANGED {
 			guard event.struct_size >= MemoryLayout<ri_event>.size else { return }
@@ -3063,11 +3285,150 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				requestCachedFavicon(for: itemID, profileID: refreshedItem.profileID, url: effective)
 			}
 		}
+		if event.type == RI_NAVIGATION_FINISHED, let scroll = state.pendingScrollRestore[itemID] {
+			let finishedURL = event.url.map { String(cString: $0) }
+			let expectedURL = state.pendingNavigations[event.tab] ?? state.item(for: itemID)?.effectiveURL ?? ""
+			let isIntermediateBlank = (finishedURL == "about:blank" && !expectedURL.isEmpty && expectedURL != "about:blank")
+			if !isIntermediateBlank {
+				state.pendingScrollRestore.removeValue(forKey: itemID)
+				_ = evaluateJavaScript(
+					tabHandle: event.tab,
+					itemID: itemID,
+					script: "window.scrollTo(\(scroll.x), \(scroll.y));"
+				) { _ in }
+				do {
+					try store.setTabSleeping(itemID: itemID, isSleeping: false, savedScroll: nil)
+					state.updateItemInMemory(itemID) {
+						$0.isSleeping = false
+						$0.savedScrollX = nil
+						$0.savedScrollY = nil
+					}
+				} catch {
+					reportStoreError(error, operation: "clear saved scroll position after wake")
+				}
+			}
+		}
 		if event.type == RI_CLOSE_REQUESTED {
 			closeItem(itemID)
 			return
 		}
 		refresh()
+	}
+}
+
+extension BrowserSessionCoordinator: TabSleepDelegate {
+	func sleepEvaluationSnapshot() -> TabSleepEvaluationSnapshot {
+		let loadingIDs = Set(state.liveTabStates.values.filter(\.isLoading).map(\.itemID))
+		return TabSleepEvaluationSnapshot(
+			schedule: state.snapshot.tabSleepSchedule,
+			activeItemID: state.activeItem?.id,
+			activeAttachedHandle: state.activeAttachedHandle,
+			items: state.snapshot.items,
+			tabHandles: state.tabHandles,
+			loadingItemIDs: loadingIDs,
+			exemptions: effectiveExemptions()
+		)
+	}
+
+	func dispatchSleepProbe(
+		itemID: UUID,
+		tabHandle: ri_handle,
+		script: String,
+		completion: @escaping (ScriptEvaluationOutcome) -> Void
+	) -> SleepProbeDispatchResult {
+		let (requestID, status) = evaluateJavaScript(
+			tabHandle: tabHandle,
+			itemID: itemID,
+			script: script,
+			completion: completion
+		)
+		if status == RI_OK {
+			return .dispatched(requestID: requestID)
+		}
+		if status == RI_UNSUPPORTED || status == RI_NOT_READY {
+			return .nonInteractiveFallback
+		}
+		return .unavailable
+	}
+
+	func commitTabSleep(itemID: UUID, tabHandle: ri_handle, savedScroll: SavedScrollPosition?) {
+		guard state.tabHandles[itemID] == tabHandle else { return }
+		do {
+			try store.setTabSleeping(itemID: itemID, isSleeping: true, savedScroll: savedScroll)
+		} catch {
+			reportStoreError(error, operation: "persist sleeping tab state")
+			return
+		}
+
+		state.intentionalClosingHandles.insert(tabHandle)
+		if activeContextMenu?.tab == tabHandle {
+			cancelContextMenu()
+		}
+		let status = api.pointee.tab_close?(tabHandle) ?? RI_FAILED
+		report(status, operation: "close sleeping tab")
+		guard status == RI_OK else {
+			state.intentionalClosingHandles.remove(tabHandle)
+			try? store.setTabSleeping(itemID: itemID, isSleeping: false, savedScroll: nil)
+			return
+		}
+
+		scriptTracker.cancelRequests(forTabHandle: tabHandle)
+		recoveryMonitor.clearState(for: itemID)
+		state.pendingScrollRestore.removeValue(forKey: itemID)
+		state.tabHandles.removeValue(forKey: itemID)
+		state.itemIDsByTabHandle.removeValue(forKey: tabHandle)
+		state.liveTabStates.removeValue(forKey: itemID)
+		state.pendingNavigations.removeValue(forKey: tabHandle)
+		if state.activeAttachedHandle == tabHandle {
+			state.activeAttachedHandle = nil
+		}
+		if var flags = tabExemptions[itemID], flags.isPlayingAudio {
+			flags.isPlayingAudio = false
+			setTabExemption(flags, for: itemID)
+		}
+		state.updateItemInMemory(itemID) {
+			$0.isSleeping = true
+			$0.savedScrollX = savedScroll?.x
+			$0.savedScrollY = savedScroll?.y
+		}
+		refresh()
+	}
+}
+
+extension BrowserSessionCoordinator: TabRecoveryMonitorDelegate {
+	func activeRecoveryTarget() -> TabRecoveryTarget? {
+		guard let activeItem = state.activeItem,
+		      let handle = state.tabHandles[activeItem.id] else {
+			return nil
+		}
+		let isLoading = state.liveTabStates[activeItem.id]?.isLoading ?? false
+		return TabRecoveryTarget(
+			itemID: activeItem.id,
+			tabHandle: handle,
+			isLoading: isLoading,
+			isSleeping: activeItem.isSleeping
+		)
+	}
+
+	func dispatchHangHeartbeat(
+		itemID: UUID,
+		tabHandle: ri_handle,
+		script: String,
+		completion: @escaping (ScriptEvaluationOutcome) -> Void
+	) -> UInt64? {
+		let (requestID, status) = evaluateJavaScript(
+			tabHandle: tabHandle,
+			itemID: itemID,
+			script: script,
+			completion: completion
+		)
+		return status == RI_OK ? requestID : nil
+	}
+
+	func recoveryStateDidChange(for itemID: UUID) {
+		if state.activeItem?.id == itemID {
+			syncRecoveryOverlay()
+		}
 	}
 }
 

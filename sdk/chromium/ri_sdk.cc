@@ -294,6 +294,12 @@ public:
 	void TitleWasSet(content::NavigationEntry *) override {
 		Event(RI_TITLE_CHANGED, 0, base::UTF16ToUTF8(contents_->GetTitle()));
 	}
+	void OnAudioStateChanged(bool audible) override {
+		PendingEvent event{RI_AUDIO_STATE_CHANGED,			 profile_, id_, 0, 0, 0, {},
+						   contents_->GetVisibleURL().spec()};
+		event.boolean_flag = audible ? 1 : 0;
+		Engine::Get().Emit(std::move(event));
+	}
 	void PrimaryMainFrameRenderProcessGone(base::TerminationStatus status) override {
 		ri_renderer_exit_reason reason = RI_RENDERER_EXIT_UNKNOWN;
 		switch (status) {
@@ -1070,7 +1076,7 @@ ri_status Info(ri_sdk_info *info) {
 			 RI_API_VERSION_2,
 			 RI_CAP_NATIVE_VIEW | RI_CAP_PERSISTENT_PROFILES | RI_CAP_NAVIGATION |
 				 RI_CAP_JAVASCRIPT | RI_CAP_POPUP_CONTENTS | RI_CAP_APPLICATION_EVENTS |
-				 RI_CAP_FAVICON | RI_CAP_CONTEXT_MENU,
+				 RI_CAP_FAVICON | RI_CAP_AUDIO_MONITOR | RI_CAP_CONTEXT_MENU,
 			 "chromium",
 			 version_info::GetVersionNumber().data(),
 			 version_info::GetLastChange().data()};

@@ -87,6 +87,7 @@ struct LayoutTests {
 		WorkspaceImporterTests.runAll()
 		WorkspaceArchiveTests.runAll()
 		WorkspaceUndoTests.runAll()
+		WorkspaceRecoverySleepTests.runAll()
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
 	}
@@ -498,9 +499,9 @@ struct LayoutTests {
 		guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
 		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
 		container.layoutSubtreeIfNeeded()
-		let content = NSView(frame: container.stage.bounds)
+		let content = NSView(frame: container.stage.webHostView.bounds)
 		content.autoresizingMask = [.width, .height]
-		container.stage.addSubview(content)
+		container.stage.webHostView.addSubview(content)
 		// Settle queued SwiftUI layout before timing the native animation.
 		RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
 		let dockedWidth = container.stage.frame.width
@@ -515,7 +516,9 @@ struct LayoutTests {
 		             "undocking must pass through intermediate native viewport sizes")
 		precondition(container.stage.frame.minY == verticalOrigin && container.stage.frame.height == viewportHeight,
 		             "sidebar animation must keep the vertical viewport fixed")
-		precondition(content.frame == container.stage.bounds, "attached content must resize with every transition frame")
+		precondition(container.stage.webHostView.frame == container.stage.bounds, "web host must resize with every transition frame")
+		precondition(container.stage.overlayHostView.frame == container.stage.bounds, "overlay host must resize with every transition frame")
+		precondition(content.frame == container.stage.webHostView.bounds, "attached content must resize with every transition frame")
 		let intermediate = container.stage.frame
 		state.togglePinned()
 		container.apply(state)
@@ -531,9 +534,13 @@ struct LayoutTests {
 	static func testContentStageBounds() {
 		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
 		container.layoutSubtreeIfNeeded()
-		let content = NSView(frame: container.stage.bounds)
+		precondition(container.stage.subviews == [container.stage.webHostView, container.stage.overlayHostView],
+		             "stage must stack overlayHostView above webHostView")
+		precondition(container.stage.overlayHostView.hitTest(NSPoint(x: 20, y: 20)) == nil,
+		             "healthy overlayHostView must pass mouse events through")
+		let content = NSView(frame: container.stage.webHostView.bounds)
 		content.autoresizingMask = [.width, .height]
-		container.stage.addSubview(content)
+		container.stage.webHostView.addSubview(content)
 		let originalHeight = container.stage.frame.height
 		var state = container.presentation
 		state.hasActiveTab = true
@@ -542,9 +549,11 @@ struct LayoutTests {
 			container.apply(state, animated: false)
 			precondition(container.stage.frame.minY == 6 && container.stage.frame.height == originalHeight,
 			             "repeated sidebar toggles must not accumulate a vertical viewport offset")
+			precondition(container.stage.webHostView.frame == container.stage.bounds && container.stage.overlayHostView.frame == container.stage.bounds,
+			             "stage host views must match stage bounds")
 			// A late native frame update must not leave a displaced or undersized attachment.
 			content.frame = NSRect(x: 0, y: 180, width: 500, height: 400)
-			precondition(content.frame == container.stage.bounds, "late content frame changes must be corrected immediately")
+			precondition(content.frame == container.stage.webHostView.bounds, "late content frame changes must be corrected immediately")
 			let floatingFrame = container.stage.frame
 			container.sidebarHoverChanged(true)
 			precondition(container.stage.frame == floatingFrame, "hover reveal must preserve the viewport geometry")

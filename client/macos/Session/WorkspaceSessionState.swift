@@ -28,6 +28,8 @@ final class WorkspaceSessionState {
 
 	var pendingNavigations: [ri_handle: String] = [:]
 	var pendingActivationItemIDs: [UUID: UUID] = [:]
+	var pendingScrollRestore: [UUID: SavedScrollPosition] = [:]
+	var intentionalClosingHandles: Set<ri_handle> = []
 	var activeAttachedHandle: ri_handle?
 
 	var activeSpace: SpaceRecord? {
