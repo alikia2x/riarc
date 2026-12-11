@@ -370,6 +370,18 @@ enum WorkspaceUITests {
 
 				coordinator.perform(.importWorkspace(.arc))
 				precondition(coordinator.lastRequestedImportSource == .arc)
+
+				// Deleting all Spaces must not crash selectSpace(1) validation or execution
+				for spaceID in coordinator.snapshot.spaces.map(\.id) {
+					try coordinator.deleteSpace(spaceID)
+				}
+				precondition(coordinator.snapshot.spaces.isEmpty)
+				let space1MenuItem = findMenuItem(title: BrowserCommand.selectSpace(1).title)!
+				precondition(!coordinator.validateMenuItem(space1MenuItem),
+				             "selectSpace(1) must be disabled when workspace has no spaces")
+				coordinator.perform(.selectSpace(1))
+				coordinator.perform(.selectSpace(0))
+				precondition(coordinator.activeSpace == nil)
 			}
 		} catch {
 			preconditionFailure("testSpaceSwitchingAndTabPinCommandsAndMenus failed: \(error)")

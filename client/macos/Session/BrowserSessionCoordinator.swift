@@ -1280,7 +1280,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		case .selectNextTab, .selectPreviousTab:
 			return displayedItems.count > 1
 		case .selectSpace(let index):
-			return (1...state.snapshot.spaces.count).contains(index)
+			return index >= 1 && index <= state.snapshot.spaces.count
 		case .selectPreviousSpace, .selectNextSpace:
 			return state.snapshot.spaces.count > 1
 		case .togglePinActiveTab:
@@ -1361,7 +1361,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			activateItem(items[prev].id)
 		case .selectSpace(let index):
 			let spaces = state.snapshot.spaces
-			guard (1...spaces.count).contains(index) else { return }
+			guard index >= 1 && index <= spaces.count else { return }
 			switchToSpace(spaces[index - 1].id)
 		case .selectPreviousSpace:
 			let spaces = state.snapshot.spaces
