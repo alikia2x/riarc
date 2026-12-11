@@ -1,5 +1,11 @@
 import AppKit
 
+final class PassThroughToastContainerView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+}
+
 final class ArcLayoutContainerView: NSView {
     static let stageInset: CGFloat = 8
     let stage = ContentStageView()
@@ -10,7 +16,7 @@ final class ArcLayoutContainerView: NSView {
     private let tint = NSView()
     let themeGradientLayer = CAGradientLayer()
     let themeNoiseLayer = CALayer()
-    private let toastContainer = NSView()
+    let toastContainer: NSView = PassThroughToastContainerView()
     private let toastLabel = NSTextField(labelWithString: "")
     private let toastIcon = NSImageView()
     private var toastTimer: Timer?
@@ -48,6 +54,12 @@ final class ArcLayoutContainerView: NSView {
         addSubview(commandBar)
         sidebar.layoutDelegate = self
         sidebar.installEdgeTracking(in: self)
+        inlineURLBar.onOutsideMouseDown = { [weak self] windowPoint in
+            self?.sidebar.recordPointerLocation(inWindow: windowPoint)
+        }
+        inlineURLBar.onPresentationChanged = { [weak self] visible in
+            self?.handleInlineURLBarPresentationChanged(visible)
+        }
         updateAppearance()
     }
 
@@ -166,10 +178,14 @@ final class ArcLayoutContainerView: NSView {
     }
 
     func apply(_ presentation: SidebarPresentation, animated: Bool = true) {
+        var resolvedPresentation = presentation
+        if !inlineURLBar.isHidden && !resolvedPresentation.explicitlyHidden {
+            resolvedPresentation.setEditingInlineURLBar(true)
+        }
         presentationApplyCount += 1
-        let geometryChanged = self.presentation.width != presentation.width || self.presentation.pinned != presentation.pinned
-        self.presentation = presentation
-        let target: CGFloat = presentation.pinned ? 1 : 0
+        let geometryChanged = self.presentation.width != resolvedPresentation.width || self.presentation.pinned != resolvedPresentation.pinned
+        self.presentation = resolvedPresentation
+        let target: CGFloat = resolvedPresentation.pinned ? 1 : 0
         if geometryChanged || (!animated && dockingProgress != target) {
             dockingAnimation?.stop()
             dockingAnimation = nil
@@ -189,7 +205,23 @@ final class ArcLayoutContainerView: NSView {
             needsLayout = true
             layoutSubtreeIfNeeded()
         }
-        sidebar.apply(presentation, animated: animated)
+        sidebar.apply(resolvedPresentation, animated: animated)
+    }
+
+    private func handleInlineURLBarPresentationChanged(_ visible: Bool) {
+        var p = presentation
+        if visible {
+            p.setEditingInlineURLBar(true)
+            apply(p, animated: true)
+        } else {
+            p.setEditingInlineURLBar(false)
+            if !p.pinned && p.hasActiveTab && p.hovered && !sidebar.shouldRetainHoverAfterInlineURLBar() {
+                p.setHovered(false)
+            }
+            if p != presentation {
+                apply(p, animated: true)
+            }
+        }
     }
 
     func stepDockingTransition(progress: CGFloat) {

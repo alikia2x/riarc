@@ -31,6 +31,7 @@ final class SidebarContainerView: NSView {
 	private var presentation = SidebarPresentation()
 	private var hideTimer: Timer?
 	private var presented = true
+	private var pointerInsideSidebar: Bool?
 
 	override init(frame: NSRect) {
 		let model = SidebarViewModel()
@@ -208,7 +209,10 @@ final class SidebarContainerView: NSView {
 
 	func apply(_ state: SidebarPresentation, animated: Bool) {
 		let floatingTransition = !presentation.pinned && !state.pinned
-		if presentation.pinned != state.pinned { pointer.reset() }
+		if presentation.pinned != state.pinned {
+			pointer.reset()
+			pointerInsideSidebar = nil
+		}
 		presentation = state
 		if state.pinned {
 			layer?.cornerRadius = 10
@@ -227,7 +231,7 @@ final class SidebarContainerView: NSView {
 			presented = state.visible
 			slide(animated: animated, floating: floatingTransition)
 		}
-		if state.pinned || state.interacting || !state.hasActiveTab || !state.visible {
+		if state.pinned || state.interacting || state.editingInlineURLBar || !state.hasActiveTab || !state.visible {
 			hideTimer?.invalidate()
 			hideTimer = nil
 		}
@@ -290,13 +294,28 @@ final class SidebarContainerView: NSView {
 	override func mouseMoved(with event: NSEvent) { updatePointer(event) }
 	override func mouseExited(with event: NSEvent) {
 		pointer.reset()
+		pointerInsideSidebar = false
 		if !isMouseInsideSidebar() {
 			scheduleHide()
 		}
 	}
 
+	func recordPointerLocation(inWindow locationInWindow: NSPoint) {
+		guard let host = trackingHost else { return }
+		let point = host.convert(locationInWindow, from: nil)
+		pointerInsideSidebar = point.x <= frame.maxX + 16
+	}
+
+	func shouldRetainHoverAfterInlineURLBar() -> Bool {
+		if pointerInsideSidebar == false { return false }
+		if let window, window.isVisible {
+			return isMouseInsideSidebar()
+		}
+		return pointerInsideSidebar ?? true
+	}
+
 	private func isMouseInsideSidebar() -> Bool {
-		guard let window, let host = trackingHost else { return false }
+		guard let window, window.isVisible, let host = trackingHost else { return false }
 		let pointInWindow = window.mouseLocationOutsideOfEventStream
 		let pointInHost = host.convert(pointInWindow, from: nil)
 		return frame.insetBy(dx: -12, dy: -12).contains(pointInHost)
@@ -305,25 +324,36 @@ final class SidebarContainerView: NSView {
 	private func updatePointer(_ event: NSEvent) {
 		guard let host = trackingHost else { return }
 		let point = host.convert(event.locationInWindow, from: nil)
+		let inside = point.x <= frame.maxX + 16
+		pointerInsideSidebar = inside
 		let reveal = pointer.shouldReveal(x: point.x, timestamp: event.timestamp)
 
 		if presentation.pinned { return }
 
-		if point.x <= frame.maxX + 16 {
+		if inside {
 			hideTimer?.invalidate()
 			hideTimer = nil
 			if reveal && !presentation.visible {
 				layoutDelegate?.sidebarHoverChanged(true)
 			}
-		} else if presentation.hovered {
+		} else if presentation.hovered && !presentation.interacting && !presentation.editingInlineURLBar {
 			scheduleHide()
 		}
 	}
 
 	private func scheduleHide() {
-		guard !presentation.pinned, !presentation.interacting, presentation.hasActiveTab, presentation.hovered, hideTimer?.isValid != true else { return }
+		guard !presentation.pinned,
+		      !presentation.interacting,
+		      !presentation.editingInlineURLBar,
+		      presentation.hasActiveTab,
+		      presentation.hovered,
+		      hideTimer?.isValid != true else { return }
 		hideTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: false) { [weak self] _ in
-			guard let self, !self.isMouseInsideSidebar() else { return }
+			guard let self,
+			      !self.presentation.pinned,
+			      !self.presentation.interacting,
+			      !self.presentation.editingInlineURLBar,
+			      !self.isMouseInsideSidebar() else { return }
 			self.layoutDelegate?.sidebarHoverChanged(false)
 		}
 	}

@@ -2618,8 +2618,15 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			return
 		}
 		if state.tabHandles[itemID] != nil {
-			_ = unloadPinnedOrFavoriteItem(itemID)
+			guard unloadPinnedOrFavoriteItem(itemID) else { return }
 		}
+		for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == itemID {
+			state.pendingActivationItemIDs.removeValue(forKey: pid)
+		}
+		tabSleepManager.cancelProbe(for: itemID)
+		recoveryMonitor.clearState(for: itemID)
+		state.pendingScrollRestore.removeValue(forKey: itemID)
+		clearDownloadTabAssociations(forItemIDs: [itemID])
 		do {
 			try store.deleteItem(itemID: itemID)
 			state.faviconImagesByItemID.removeValue(forKey: itemID)
@@ -3110,6 +3117,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 		let activeItemID = state.activeItem?.id
 		let activeSpaceID = state.activeSpace?.id
+		let activeProfileID = state.activeSpace?.profileID
 		let spacesByID = Dictionary(uniqueKeysWithValues: state.snapshot.spaces.map { ($0.id, $0) })
 
 		func appendTabEntry(_ item: SidebarItemRecord, spaceName: String?) {
@@ -3152,9 +3160,20 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 
 		// 2. Cross-space tabs (from other Spaces).
+		var excludedIDs = includedItemIDs
+		if let activeItemID {
+			excludedIDs.insert(activeItemID)
+		}
 		var crossSpaceCount = 0
 		for space in state.snapshot.spaces where space.id != activeSpaceID {
 			let otherTabs = state.displayedTabItems(for: space)
+				.filter { item in
+					guard !excludedIDs.contains(item.id) else { return false }
+					if item.section == .favorite && item.profileID == activeProfileID {
+						return false
+					}
+					return true
+				}
 				.sorted { lhs, rhs in
 					let lhsLive = state.tabHandles[lhs.id] != nil
 					let rhsLive = state.tabHandles[rhs.id] != nil
@@ -3164,6 +3183,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			for tab in otherTabs {
 				guard crossSpaceCount < 2 else { break }
 				appendTabEntry(tab, spaceName: spacesByID[space.id]?.name ?? space.name)
+				excludedIDs.insert(tab.id)
 				crossSpaceCount += 1
 			}
 			if crossSpaceCount >= 2 { break }
@@ -3610,6 +3630,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		case .toggleSidebar:
 			var p = layout.presentation
 			p.togglePinned()
+			if !p.visible && !layout.inlineURLBar.isHidden {
+				layout.inlineURLBar.dismiss()
+			}
 			layout.apply(p)
 		case .newTab:
 			cancelContextMenu()

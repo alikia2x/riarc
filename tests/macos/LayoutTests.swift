@@ -302,6 +302,20 @@ struct LayoutTests {
 			precondition(presentation.visible && !presentation.pinned, "edge hover must reveal the collapsed sidebar without docking")
 			presentation.togglePinned()
 			precondition(presentation.pinned && presentation.visible, "toggling a floating sidebar must dock it")
+
+			var editing = SidebarPresentation()
+			editing.pinned = false
+			editing.hasActiveTab = true
+			precondition(!editing.visible)
+			editing.setEditingInlineURLBar(true)
+			precondition(editing.visible, "editing inline URL bar must keep floating sidebar visible")
+			editing.setEditingInlineURLBar(false)
+			precondition(!editing.visible, "clearing inline URL bar lock without hover must hide floating sidebar")
+
+			editing.setEditingInlineURLBar(true)
+			editing.pinned = true
+			editing.togglePinned()
+			precondition(!editing.editingInlineURLBar && !editing.visible, "collapsing sidebar must clear inline URL bar editing state")
 		}
 	}
 
@@ -341,6 +355,18 @@ struct LayoutTests {
 		container.layout()
 		precondition(container.stage.frame.width == 1000 - 300 - 16, "pinned sidebar must offset and shrink stage")
 		precondition(container.sidebar.frame.width == 300 - 8, "sidebar frame width matches presentation")
+
+		// Visible toast must pass clicks through without intercepting stage or sidebar hits
+		container.showToast("Copied Current URL", duration: 0)
+		container.layoutSubtreeIfNeeded()
+		precondition(container.isToastVisible)
+		let toastMidPoint = NSPoint(x: container.toastContainer.frame.midX, y: container.toastContainer.frame.midY)
+		precondition(container.toastContainer.hitTest(toastMidPoint) == nil,
+		             "visible toastContainer must return nil from hitTest")
+		precondition(container.hitTest(toastMidPoint) !== container.toastContainer,
+		             "container hitTest over toast bounds must pass through to underlying views")
+		container.dismissToast()
+		precondition(!container.isToastVisible)
 	}
 
 	static func testClosingTabs() {

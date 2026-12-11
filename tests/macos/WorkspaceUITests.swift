@@ -859,6 +859,24 @@ enum WorkspaceUITests {
 		var workSpace = SpaceRecord(profileID: profile.id, name: "Work", iconName: "briefcase", theme: .ocean, sortOrder: 0)
 		let devSpace = SpaceRecord(profileID: profile.id, name: "Dev", iconName: "terminal", theme: .forest, sortOrder: 1)
 
+		let favActive = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: nil,
+			section: .favorite,
+			kind: .tab,
+			title: "Active Favorite",
+			anchorURL: "https://mail.work.example/",
+			sortOrder: 0
+		)
+		let favInactive = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: nil,
+			section: .favorite,
+			kind: .tab,
+			title: "Inactive Favorite",
+			anchorURL: "https://calendar.work.example/",
+			sortOrder: 1
+		)
 		let workTab1 = SidebarItemRecord(
 			profileID: profile.id,
 			spaceID: workSpace.id,
@@ -877,6 +895,15 @@ enum WorkspaceUITests {
 			currentURL: "https://mixkit.co/free-stock-music/",
 			sortOrder: 1
 		)
+		let workTab3 = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: workSpace.id,
+			section: .today,
+			kind: .tab,
+			title: "Release Notes",
+			currentURL: "https://releases.work.example/",
+			sortOrder: 2
+		)
 		let devTab = SidebarItemRecord(
 			profileID: profile.id,
 			spaceID: devSpace.id,
@@ -886,7 +913,7 @@ enum WorkspaceUITests {
 			anchorURL: "https://dev.example/crawler",
 			sortOrder: 0
 		)
-		workSpace.activeItemID = workTab1.id
+		workSpace.activeItemID = favActive.id
 
 		UIMockSDK.reset()
 		var api = UIMockSDK.makeAPI()
@@ -895,7 +922,7 @@ enum WorkspaceUITests {
 			try seedStore.applyImport(
 				profiles: [profile],
 				spaces: [workSpace, devSpace],
-				items: [workTab1, workTab2, devTab],
+				items: [favActive, favInactive, workTab1, workTab2, workTab3, devTab],
 				boosts: [],
 				setActiveSpaceID: workSpace.id
 			)
@@ -924,6 +951,10 @@ enum WorkspaceUITests {
 				             "Cmd+T Command Bar selection must tint with active Space theme")
 
 				let suggestions = layout.commandBar.model.snapshot.suggestions
+				precondition(!suggestions.contains { $0.title == "Active Favorite" },
+				             "active Favorite must not appear in zero-query current or cross-space suggestions")
+				precondition(!suggestions.contains { $0.kind == .switchToTab(spaceName: "Dev") && $0.title == "Inactive Favorite" },
+				             "active-profile Favorites must not be duplicated under a sibling Space badge")
 				let switchIdx = suggestions.firstIndex {
 					$0.kind == .switchToTab(spaceName: nil) && $0.title == "Mixkit Audio"
 				}!
@@ -1069,6 +1100,85 @@ enum WorkspaceUITests {
 				precondition(!layout.inlineURLBar.isHidden)
 				coordinator.perform(.newTab)
 				precondition(layout.inlineURLBar.isHidden && !layout.commandBar.isHidden)
+				precondition(coordinator.handleEscapeKey())
+
+				// Floating sidebar must remain locked open while inline URL bar is open even when pointer leaves sidebar width
+				coordinator.perform(.toggleSidebar)
+				precondition(!layout.presentation.pinned && !layout.presentation.visible)
+				layout.sidebarHoverChanged(true)
+				precondition(layout.presentation.visible)
+				model.openInlineURLBar()
+				precondition(!layout.inlineURLBar.isHidden && layout.presentation.visible)
+
+				let moveOutsideEvent = NSEvent.mouseEvent(
+					with: .mouseMoved,
+					location: NSPoint(x: 600, y: 300),
+					modifierFlags: [],
+					timestamp: 1.0,
+					windowNumber: window.windowNumber,
+					context: nil,
+					eventNumber: 1,
+					clickCount: 0,
+					pressure: 0
+				)!
+				layout.sidebar.mouseMoved(with: moveOutsideEvent)
+				layout.sidebar.mouseExited(with: moveOutsideEvent)
+				layout.sidebarHoverChanged(false)
+				precondition(layout.presentation.visible,
+				             "floating sidebar must not hide while inline URL bar is open")
+
+				let clickOutsideEvent = NSEvent.mouseEvent(
+					with: .leftMouseDown,
+					location: NSPoint(x: 600, y: 300),
+					modifierFlags: [],
+					timestamp: 1.1,
+					windowNumber: window.windowNumber,
+					context: nil,
+					eventNumber: 2,
+					clickCount: 1,
+					pressure: 1
+				)!
+				layout.inlineURLBar.mouseDown(with: clickOutsideEvent)
+				precondition(layout.inlineURLBar.isHidden && !layout.presentation.visible,
+				             "dismissing inline URL bar after pointer moved outside must hide floating sidebar")
+
+				// Re-hovering with pointer inside sidebar keeps floating sidebar visible on Esc dismiss
+				layout.sidebarHoverChanged(true)
+				let moveInsideEvent = NSEvent.mouseEvent(
+					with: .mouseMoved,
+					location: NSPoint(x: 100, y: 300),
+					modifierFlags: [],
+					timestamp: 2.0,
+					windowNumber: window.windowNumber,
+					context: nil,
+					eventNumber: 3,
+					clickCount: 0,
+					pressure: 0
+				)!
+				layout.sidebar.mouseMoved(with: moveInsideEvent)
+				model.openInlineURLBar()
+				precondition(!layout.inlineURLBar.isHidden)
+				precondition(coordinator.handleEscapeKey())
+				precondition(layout.inlineURLBar.isHidden && layout.presentation.visible,
+				             "dismissing inline URL bar while pointer remains inside sidebar must keep floating sidebar visible")
+
+				// Collapsing sidebar via .toggleSidebar must dismiss inline URL bar cleanly
+				coordinator.perform(.toggleSidebar)
+				precondition(layout.presentation.pinned && layout.presentation.visible)
+				model.openInlineURLBar()
+				precondition(!layout.inlineURLBar.isHidden)
+				coordinator.perform(.toggleSidebar)
+				precondition(!layout.presentation.visible && layout.inlineURLBar.isHidden,
+				             "collapsing sidebar via .toggleSidebar must dismiss inline URL bar")
+
+				// Toast pass-through hitTest while visible
+				layout.showToast("Copied Current URL", duration: 0)
+				layout.layoutSubtreeIfNeeded()
+				precondition(layout.isToastVisible)
+				let toastPoint = NSPoint(x: layout.toastContainer.frame.midX, y: layout.toastContainer.frame.midY)
+				precondition(layout.toastContainer.hitTest(toastPoint) == nil,
+				             "visible toastContainer must return nil from hitTest")
+				layout.dismissToast()
 			}
 		} catch {
 			preconditionFailure("testInlineURLBarAnchoredOpenSubmitDismiss failed: \(error)")
@@ -1081,8 +1191,10 @@ enum WorkspaceUITests {
 		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
 
 		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let secondProfile = ProfileRecord(engineKey: "secondary", name: "Secondary", sortOrder: 1)
 		var spaceA = SpaceRecord(profileID: profile.id, name: "Fun", iconName: "music.note", theme: .sunset, sortOrder: 0)
 		let spaceB = SpaceRecord(profileID: profile.id, name: "Research", iconName: "book", theme: .ocean, sortOrder: 1)
+		let secondarySpace = SpaceRecord(profileID: secondProfile.id, name: "Secondary", iconName: "tray", theme: .slate, sortOrder: 0)
 		let pinnedTab = SidebarItemRecord(
 			profileID: profile.id,
 			spaceID: spaceA.id,
@@ -1092,17 +1204,44 @@ enum WorkspaceUITests {
 			anchorURL: "https://pinned.example/",
 			sortOrder: 0
 		)
+		let livePin2 = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: spaceA.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Second Pinned",
+			anchorURL: "https://pinned2.example/",
+			sortOrder: 1
+		)
+		let dormantPin = SidebarItemRecord(
+			profileID: secondProfile.id,
+			spaceID: secondarySpace.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Dormant Pin",
+			anchorURL: "https://dormant.example/",
+			sortOrder: 0,
+			savedScrollX: 10,
+			savedScrollY: 220,
+			isSleeping: true
+		)
 		spaceA.activeItemID = pinnedTab.id
 
 		UIMockSDK.reset()
 		var api = UIMockSDK.makeAPI()
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
-			try seedStore.applyImport(profiles: [profile], spaces: [spaceA, spaceB], items: [pinnedTab], boosts: [], setActiveSpaceID: spaceA.id)
+			try seedStore.applyImport(
+				profiles: [profile, secondProfile],
+				spaces: [spaceA, spaceB, secondarySpace],
+				items: [pinnedTab, livePin2, dormantPin],
+				boosts: [],
+				setActiveSpaceID: spaceA.id
+			)
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
-			withUnsafePointer(to: &api) { pointer in
+			try withUnsafePointer(to: &api) { pointer in
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 				let pHandle = coordinator.profileHandle(for: profile.id)!
@@ -1112,12 +1251,71 @@ enum WorkspaceUITests {
 				let headerA = SidebarSpaceHeaderView.display(for: model.snapshot)!
 				precondition(headerA.title == "Fun" && headerA.iconName == "music.note" && headerA.theme == .sunset)
 
-				// Live pinned tab unload keeps pin in dormant state; dormant pin removePinnedItem deletes it
+				// Live pinned tab unload with download association; dormant removePinnedItem deletes it and clears download link
 				precondition(model.node(for: pinnedTab.id)?.isLive == true)
+				let pinHandle = coordinator.liveHandle(for: pinnedTab.id)!
+				UIMockSDK.emitDownload(
+					profile: pHandle,
+					tab: pinHandle,
+					downloadID: 777,
+					url: "https://pinned.example/file.zip",
+					filename: "file.zip",
+					state: RI_DOWNLOAD_IN_PROGRESS
+				)
+				let dlRecordID = coordinator.snapshot.downloads.first!.id
+				precondition(coordinator.associatedTabItemID(forDownloadRecordID: dlRecordID) == pinnedTab.id)
 				model.closeItem(id: pinnedTab.id)
 				precondition(model.node(for: pinnedTab.id)?.isLive == false, "unloading live pin must retain dormant pin")
 				model.removePinnedItem(pinnedTab.id)
 				precondition(model.node(for: pinnedTab.id) == nil, "removing dormant pin must delete it from pinned section")
+				precondition(coordinator.associatedTabItemID(forDownloadRecordID: dlRecordID) == nil,
+				             "removing dormant pin must clear download tab associations")
+
+				// Live pin removePinnedItem must abort cleanly when tab_close fails without deleting SQLite row
+				coordinator.activateItem(livePin2.id)
+				let livePin2Handle = coordinator.liveHandle(for: livePin2.id)!
+				UIMockSDK.failNextClose = true
+				model.removePinnedItem(livePin2.id)
+				precondition(coordinator.liveHandle(for: livePin2.id) == livePin2Handle,
+				             "failed tab_close must not orphan live handle")
+				precondition(UIMockSDK.liveTabs.contains(livePin2Handle))
+				precondition(model.node(for: livePin2.id) != nil)
+				let hasLivePin2AfterFail = try store.loadSnapshot().items.contains(where: { $0.id == livePin2.id })
+				precondition(hasLivePin2AfterFail,
+				             "failed tab_close must abort before deleting SQLite row")
+				model.removePinnedItem(livePin2.id)
+				precondition(coordinator.liveHandle(for: livePin2.id) == nil)
+				let hasLivePin2AfterRetry = try store.loadSnapshot().items.contains(where: { $0.id == livePin2.id })
+				precondition(!hasLivePin2AfterRetry,
+				             "retrying removePinnedItem after tab_close recovers must delete row")
+
+				// Dormant pin with pending activation & recovery state cleans up cleanly before deletion
+				coordinator.activateItem(dormantPin.id)
+				coordinator.recoveryMonitor.markCrashed(itemID: dormantPin.id, reasonCode: 9)
+				precondition(coordinator.recoveryState(for: dormantPin.id) != .healthy)
+				model.removePinnedItem(dormantPin.id)
+				let hasDormantPinAfterDelete = try store.loadSnapshot().items.contains(where: { $0.id == dormantPin.id })
+				precondition(!hasDormantPinAfterDelete)
+				precondition(coordinator.recoveryState(for: dormantPin.id) == .healthy,
+				             "removing dormant pin must clear recovery state")
+				let secondHandle = coordinator.profileHandle(for: secondProfile.id)!
+				let liveCountBeforeReady = UIMockSDK.liveTabs.count
+				UIMockSDK.emitProfileReady(profile: secondHandle)
+				precondition(coordinator.liveHandle(for: dormantPin.id) == nil && UIMockSDK.liveTabs.count == liveCountBeforeReady,
+				             "removing dormant pin must clear pendingActivationItemIDs before profile ready")
+
+				// Switching Spaces mid-rename resets rename state and guards against stale Space commit
+				var renameState = SidebarSpaceRenameState()
+				renameState.begin(space: spaceA)
+				renameState.draftName = "Stale Space A Draft"
+				precondition(renameState.isRenaming && renameState.editingSpaceID == spaceA.id)
+				renameState.sync(activeSpace: spaceB)
+				precondition(!renameState.isRenaming && renameState.draftName == spaceB.name && renameState.editingSpaceID == spaceB.id,
+				             "switching Spaces mid-rename must reset isRenaming and sync draftName")
+				renameState.begin(space: spaceA)
+				renameState.draftName = "Stale Space A Draft"
+				precondition(renameState.commitName(for: spaceB) == nil && !renameState.isRenaming,
+				             "committing a draft started in Space A against Space B must be rejected")
 
 				model.selectSpace(spaceB.id)
 				let headerB = SidebarSpaceHeaderView.display(for: model.snapshot)!
@@ -1138,6 +1336,7 @@ private enum UIMockSDK {
 	static var omnibarCallback: (ri_omnibar_callback, UnsafeMutableRawPointer?)?
 	static var queriedRequestID: UInt64 = 0
 	static var acceptedTargetTab: ri_handle?
+	static var failNextClose = false
 
 	static func reset() {
 		callback = nil
@@ -1148,6 +1347,7 @@ private enum UIMockSDK {
 		omnibarCallback = nil
 		queriedRequestID = 0
 		acceptedTargetTab = nil
+		failNextClose = false
 	}
 
 	static func emitProfileReady(profile: ri_handle) {
@@ -1187,6 +1387,41 @@ private enum UIMockSDK {
 			withUnsafePointer(to: &event) { callback?(context, $0) }
 		}
 		return handle
+	}
+
+	static func emitDownload(
+		profile: ri_handle,
+		tab: ri_handle,
+		downloadID: UInt64,
+		url: String,
+		filename: String,
+		state: ri_download_state
+	) {
+		url.withCString { cURL in
+			filename.withCString { cName in
+				"/tmp/\(filename)".withCString { cPath in
+					var dl = ri_download_data(
+						download_id: downloadID,
+						state: state,
+						received_bytes: 64,
+						total_bytes: 256,
+						target_path: cPath,
+						mime_type: nil,
+						file_name: cName
+					)
+					withUnsafePointer(to: &dl) { dlPtr in
+						var event = ri_event()
+						event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+						event.type = RI_DOWNLOAD_UPDATED
+						event.profile = profile
+						event.tab = tab
+						event.url = cURL
+						event.download = dlPtr
+						withUnsafePointer(to: &event) { callback?(context, $0) }
+					}
+				}
+			}
+		}
 	}
 
 	static func makeAPI() -> ri_api_v2 {
@@ -1242,6 +1477,10 @@ private enum UIMockSDK {
 			return RI_OK
 		}
 		api.tab_close = { handle in
+			if UIMockSDK.failNextClose {
+				UIMockSDK.failNextClose = false
+				return RI_FAILED
+			}
 			UIMockSDK.liveTabs.remove(handle)
 			if UIMockSDK.attachedHandle == handle { UIMockSDK.attachedHandle = nil }
 			return RI_OK

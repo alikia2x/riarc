@@ -3,6 +3,8 @@ import SwiftUI
 
 final class SidebarInlineURLBarView: NSView {
 	weak var delegate: CommandBarDelegate?
+	var onPresentationChanged: ((Bool) -> Void)?
+	var onOutsideMouseDown: ((NSPoint) -> Void)?
 	static let panelRadius: CGFloat = 12
 	static let preferredWidth: CGFloat = 480
 	let model: CommandBarViewModel
@@ -60,7 +62,12 @@ final class SidebarInlineURLBarView: NSView {
 	}
 
 	override var isHidden: Bool {
-		didSet { if isHidden { model.isPresented = false } }
+		didSet {
+			if isHidden { model.isPresented = false }
+			if oldValue != isHidden {
+				onPresentationChanged?(!isHidden)
+			}
+		}
 	}
 
 	deinit { if let keyMonitor { NSEvent.removeMonitor(keyMonitor) } }
@@ -130,7 +137,10 @@ final class SidebarInlineURLBarView: NSView {
 	}
 
 	override func mouseDown(with event: NSEvent) {
-		if !panelFrame.contains(convert(event.locationInWindow, from: nil)) { dismiss() }
+		if !panelFrame.contains(convert(event.locationInWindow, from: nil)) {
+			onOutsideMouseDown?(event.locationInWindow)
+			dismiss()
+		}
 	}
 
 	func show(
