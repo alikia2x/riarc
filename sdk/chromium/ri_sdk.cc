@@ -97,7 +97,6 @@
 #include <set>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -174,7 +173,9 @@ struct PendingPermissionRequest {
 	ri_handle tab = 0;
 	content::MediaStreamRequest request;
 	content::MediaResponseCallback callback;
-	std::vector<ri_permission_type> types;
+	std::deque<ri_permission_type> remaining_types;
+	std::vector<ri_permission_type> persist_types;
+	std::vector<ri_permission_type> allow_once_types;
 	std::string origin_spec;
 };
 class FaviconSession;
@@ -191,7 +192,6 @@ public:
 	std::map<ri_handle, std::unique_ptr<Tab>> tabs;
 	std::map<uint64_t, raw_ptr<download::DownloadItem>> downloads;
 	std::map<uint64_t, PendingPermissionRequest> pending_permissions;
-	std::map<std::tuple<ri_handle, std::string, ri_permission_type>, bool> permission_decisions;
 	ri_event_callback callback = nullptr;
 	raw_ptr<void> context = nullptr;
 	uint64_t callback_epoch = 0;
@@ -219,47 +219,51 @@ std::vector<uint8_t> EncodeFaviconPNG(const gfx::Image &image) {
 	auto png = gfx::PNGCodec::EncodeBGRASkBitmap(rep.GetBitmap(), false);
 	return png ? std::move(*png) : std::vector<uint8_t>();
 }
+std::optional<ContentSettingsType> MediaContentSettingType(ri_permission_type type) {
+	switch (type) {
+	case RI_PERMISSION_AUDIO_CAPTURE:
+		return ContentSettingsType::MEDIASTREAM_MIC;
+	case RI_PERMISSION_VIDEO_CAPTURE:
+		return ContentSettingsType::MEDIASTREAM_CAMERA;
+	default:
+		return std::nullopt;
+	}
+}
 void GrantMediaAccess(content::WebContents *contents, const content::MediaStreamRequest &request,
-					  content::MediaResponseCallback callback, bool persist) {
+					  content::MediaResponseCallback callback,
+					  const std::vector<ri_permission_type> &persist_types,
+					  const std::vector<ri_permission_type> &allow_once_types) {
 	HostContentSettingsMap *settings_map = nullptr;
-	std::optional<ContentSetting> prev_audio;
-	std::optional<ContentSetting> prev_video;
+	std::vector<std::pair<ContentSettingsType, ContentSetting>> restore_settings;
 	if (auto *profile_ptr = Profile::FromBrowserContext(contents->GetBrowserContext()))
 		settings_map = HostContentSettingsMapFactory::GetForProfile(profile_ptr);
 	if (settings_map && request.security_origin.is_valid()) {
-		if (request.audio_type == blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE) {
-			prev_audio =
-				settings_map->GetContentSetting(request.security_origin, request.security_origin,
-												ContentSettingsType::MEDIASTREAM_MIC);
-			settings_map->SetContentSettingDefaultScope(
-				request.security_origin, request.security_origin,
-				ContentSettingsType::MEDIASTREAM_MIC, CONTENT_SETTING_ALLOW);
+		for (ri_permission_type type : persist_types) {
+			if (auto cs_type = MediaContentSettingType(type)) {
+				settings_map->SetContentSettingDefaultScope(request.security_origin,
+															request.security_origin, *cs_type,
+															CONTENT_SETTING_ALLOW);
+			}
 		}
-		if (request.video_type == blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE) {
-			prev_video =
-				settings_map->GetContentSetting(request.security_origin, request.security_origin,
-												ContentSettingsType::MEDIASTREAM_CAMERA);
-			settings_map->SetContentSettingDefaultScope(
-				request.security_origin, request.security_origin,
-				ContentSettingsType::MEDIASTREAM_CAMERA, CONTENT_SETTING_ALLOW);
+		for (ri_permission_type type : allow_once_types) {
+			if (auto cs_type = MediaContentSettingType(type)) {
+				const ContentSetting prev = settings_map->GetContentSetting(
+					request.security_origin, request.security_origin, *cs_type);
+				restore_settings.emplace_back(*cs_type, prev);
+				settings_map->SetContentSettingDefaultScope(request.security_origin,
+															request.security_origin, *cs_type,
+															CONTENT_SETTING_ALLOW);
+			}
 		}
 	}
 	MediaCaptureDevicesDispatcher::GetInstance()->ProcessMediaAccessRequest(
 		contents, request, std::move(callback), nullptr);
-	if (!persist && settings_map && request.security_origin.is_valid()) {
-		if (prev_audio.has_value()) {
+	if (settings_map && request.security_origin.is_valid()) {
+		for (const auto &[cs_type, prev] : restore_settings) {
 			const ContentSetting restore =
-				(*prev_audio == CONTENT_SETTING_ASK) ? CONTENT_SETTING_DEFAULT : *prev_audio;
-			settings_map->SetContentSettingDefaultScope(
-				request.security_origin, request.security_origin,
-				ContentSettingsType::MEDIASTREAM_MIC, restore);
-		}
-		if (prev_video.has_value()) {
-			const ContentSetting restore =
-				(*prev_video == CONTENT_SETTING_ASK) ? CONTENT_SETTING_DEFAULT : *prev_video;
-			settings_map->SetContentSettingDefaultScope(
-				request.security_origin, request.security_origin,
-				ContentSettingsType::MEDIASTREAM_CAMERA, restore);
+				(prev == CONTENT_SETTING_ASK) ? CONTENT_SETTING_DEFAULT : prev;
+			settings_map->SetContentSettingDefaultScope(request.security_origin,
+														request.security_origin, cs_type, restore);
 		}
 	}
 }
@@ -272,7 +276,9 @@ public:
 		  contents_(std::move(contents)) {
 		contents_->SetDelegate(this);
 		HistoryTabHelper::CreateForWebContents(contents_.get());
+#if BUILDFLAG(ENABLE_PRINTING)
 		printing::InitializePrintingForWebContents(contents_.get());
+#endif
 		favicon::CreateContentFaviconDriverForWebContents(contents_.get());
 		auto *driver = favicon::ContentFaviconDriver::FromWebContents(contents_.get());
 		driver->AddObserver(this);
@@ -501,48 +507,52 @@ public:
 				contents_.get(), request, std::move(callback), nullptr);
 			return;
 		}
-		auto &engine = Engine::Get();
-		const std::string origin_spec = request.security_origin.spec();
+		HostContentSettingsMap *settings_map = nullptr;
+		if (auto *profile_ptr = Profile::FromBrowserContext(contents_->GetBrowserContext()))
+			settings_map = HostContentSettingsMapFactory::GetForProfile(profile_ptr);
 		bool audio_allowed = false;
 		bool video_allowed = false;
-		if (wants_audio) {
-			auto it = engine.permission_decisions.find(
-				{profile_, origin_spec, RI_PERMISSION_AUDIO_CAPTURE});
-			if (it != engine.permission_decisions.end()) {
-				if (!it->second) {
+		if (settings_map && request.security_origin.is_valid()) {
+			if (wants_audio) {
+				const ContentSetting audio_setting = settings_map->GetContentSetting(
+					request.security_origin, request.security_origin,
+					ContentSettingsType::MEDIASTREAM_MIC);
+				if (audio_setting == CONTENT_SETTING_BLOCK) {
 					std::move(callback).Run(
 						blink::mojom::StreamDevicesSet(),
 						blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED, nullptr);
 					return;
 				}
-				audio_allowed = true;
+				audio_allowed = (audio_setting == CONTENT_SETTING_ALLOW);
 			}
-		}
-		if (wants_video) {
-			auto it = engine.permission_decisions.find(
-				{profile_, origin_spec, RI_PERMISSION_VIDEO_CAPTURE});
-			if (it != engine.permission_decisions.end()) {
-				if (!it->second) {
+			if (wants_video) {
+				const ContentSetting video_setting = settings_map->GetContentSetting(
+					request.security_origin, request.security_origin,
+					ContentSettingsType::MEDIASTREAM_CAMERA);
+				if (video_setting == CONTENT_SETTING_BLOCK) {
 					std::move(callback).Run(
 						blink::mojom::StreamDevicesSet(),
 						blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED, nullptr);
 					return;
 				}
-				video_allowed = true;
+				video_allowed = (video_setting == CONTENT_SETTING_ALLOW);
 			}
 		}
 		if ((!wants_audio || audio_allowed) && (!wants_video || video_allowed)) {
-			GrantMediaAccess(contents_.get(), request, std::move(callback), true);
+			MediaCaptureDevicesDispatcher::GetInstance()->ProcessMediaAccessRequest(
+				contents_.get(), request, std::move(callback), nullptr);
 			return;
 		}
-		PendingPermissionRequest pending{profile_, id_,		   request, std::move(callback),
-										 {},	   origin_spec};
+		auto &engine = Engine::Get();
+		const std::string origin_spec = request.security_origin.spec();
+		PendingPermissionRequest pending{profile_, id_, request, std::move(callback),
+										 {},	   {},	{},		 origin_spec};
 		if (wants_audio && !audio_allowed)
-			pending.types.push_back(RI_PERMISSION_AUDIO_CAPTURE);
+			pending.remaining_types.push_back(RI_PERMISSION_AUDIO_CAPTURE);
 		if (wants_video && !video_allowed)
-			pending.types.push_back(RI_PERMISSION_VIDEO_CAPTURE);
+			pending.remaining_types.push_back(RI_PERMISSION_VIDEO_CAPTURE);
 		const uint64_t request_id = engine.Next();
-		const ri_permission_type reported_type = pending.types.front();
+		const ri_permission_type reported_type = pending.remaining_types.front();
 		engine.pending_permissions.emplace(request_id, std::move(pending));
 		PendingEvent event{RI_PERMISSION_REQUESTED,			profile_, id_,		  0, request_id,
 						   static_cast<int>(reported_type), {},		  origin_spec};
@@ -551,17 +561,6 @@ public:
 	bool CheckMediaAccessPermission(content::RenderFrameHost *render_frame_host,
 									const url::Origin &security_origin,
 									blink::mojom::MediaStreamType type) override {
-		std::optional<ri_permission_type> perm_type;
-		if (type == blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE)
-			perm_type = RI_PERMISSION_AUDIO_CAPTURE;
-		else if (type == blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE)
-			perm_type = RI_PERMISSION_VIDEO_CAPTURE;
-		if (perm_type) {
-			auto &decisions = Engine::Get().permission_decisions;
-			auto it = decisions.find({profile_, security_origin.GetURL().spec(), *perm_type});
-			if (it != decisions.end() && !it->second)
-				return false;
-		}
 		return MediaCaptureDevicesDispatcher::GetInstance()->CheckMediaAccessPermission(
 			render_frame_host, security_origin, type);
 	}
@@ -1532,8 +1531,6 @@ ri_status CloseProfile(ri_handle id) {
 	std::erase_if(e.omnibars, [id](const auto &entry) { return entry.second->profile == id; });
 	std::erase_if(e.favicons,
 				  [id](const auto &entry) { return entry.second->profile_handle() == id; });
-	std::erase_if(e.permission_decisions,
-				  [id](const auto &entry) { return std::get<0>(entry.first) == id; });
 	e.profiles.erase(id);
 	return RI_OK;
 }
@@ -1890,12 +1887,26 @@ ri_status TabRespondPermission(uint64_t request_id, ri_permission_decision decis
 				 blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED, nullptr);
 		return RI_OK;
 	}
-	const bool persist = (decision == RI_PERMISSION_ALLOW_PERSISTENT);
-	if (persist) {
-		for (ri_permission_type type : pending.types)
-			e.permission_decisions[{pending.profile, pending.origin_spec, type}] = true;
+	const ri_permission_type current_type = pending.remaining_types.front();
+	pending.remaining_types.pop_front();
+	if (decision == RI_PERMISSION_ALLOW_PERSISTENT)
+		pending.persist_types.push_back(current_type);
+	else
+		pending.allow_once_types.push_back(current_type);
+	if (!pending.remaining_types.empty()) {
+		const uint64_t next_request_id = e.Next();
+		const ri_permission_type next_type = pending.remaining_types.front();
+		const ri_handle profile_id = pending.profile;
+		const ri_handle tab_id = pending.tab;
+		const std::string origin_spec = pending.origin_spec;
+		e.pending_permissions.emplace(next_request_id, std::move(pending));
+		PendingEvent event{RI_PERMISSION_REQUESTED,		profile_id, tab_id,		0, next_request_id,
+						   static_cast<int>(next_type), {},			origin_spec};
+		e.Emit(std::move(event));
+		return RI_OK;
 	}
-	GrantMediaAccess(tab->contents(), pending.request, std::move(pending.callback), persist);
+	GrantMediaAccess(tab->contents(), pending.request, std::move(pending.callback),
+					 pending.persist_types, pending.allow_once_types);
 	return RI_OK;
 }
 ri_status DownloadCancel(uint64_t download_id) {
@@ -2079,7 +2090,6 @@ void ShutdownSDK() {
 	e.omnibars.clear();
 	e.tabs.clear();
 	e.pending_permissions.clear();
-	e.permission_decisions.clear();
 	e.profiles.clear();
 	e.downloads.clear();
 }
