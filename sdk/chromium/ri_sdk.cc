@@ -393,6 +393,8 @@ public:
 		contents_->SetDelegate(nullptr);
 		platform::DetachWebContentsView(contents_.get());
 		Observe(nullptr);
+		for (auto &entry : navigation_registries_)
+			entry.second->DetachHandle();
 	}
 	content::WebContents *contents() { return contents_.get(); }
 	ri_handle profile() const { return profile_; }
