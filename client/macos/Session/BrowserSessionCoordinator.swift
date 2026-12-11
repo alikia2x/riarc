@@ -66,6 +66,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var activeProfile: ProfileRecord? { state.activeProfile }
 	var activeItem: SidebarItemRecord? { state.activeItem }
 	var displayedItems: [SidebarItemRecord] { state.displayedTabItems(for: state.activeSpace) }
+	var sidebarView: SidebarContainerView { layout.sidebar }
 
 	func liveHandle(for itemID: UUID) -> ri_handle? { state.tabHandles[itemID] }
 	func profileHandle(for profileID: UUID) -> ri_handle? { state.profileHandles[profileID] }
@@ -1295,12 +1296,105 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 	}
 
+	@discardableResult
+	func importWorkspace(from url: URL, source: ImportSource) throws -> ImportSummary {
+		let existingKeys = Set(state.snapshot.profiles.map(\.engineKey))
+		let baseSortOrder = (state.snapshot.spaces.map(\.sortOrder).max() ?? -1) + 1
+		let plan = try WorkspaceImporter.buildPlan(
+			from: url,
+			source: source,
+			existingProfileKeys: existingKeys,
+			existingProfiles: state.snapshot.profiles,
+			baseSortOrder: baseSortOrder
+		)
+
+		let previousActiveSpaceID = state.activeSpace?.id
+		try store.applyImport(
+			profiles: plan.profiles,
+			spaces: plan.spaces,
+			items: plan.items,
+			boosts: plan.boosts,
+			setActiveSpaceID: plan.activeSpaceID
+		)
+		try reloadSnapshot()
+
+		if let importedActiveSpaceID = plan.activeSpaceID,
+		   let targetSpace = state.space(for: importedActiveSpaceID) {
+			if previousActiveSpaceID != importedActiveSpaceID {
+				cancelContextMenu()
+				if !layout.commandBar.isHidden {
+					commandBarDismiss()
+				}
+				if let prev = state.activeAttachedHandle {
+					_ = api.pointee.tab_detach?(prev)
+					state.activeAttachedHandle = nil
+				}
+			}
+			activateSpaceContext(targetSpace)
+		}
+
+		refresh()
+		return plan.summary
+	}
+
 	func importWorkspace(from source: ImportSource) {
 		lastRequestedImportSource = source
 		guard window.isVisible else { return }
+
+		let panel = NSOpenPanel()
+		panel.title = "Import from \(source.displayName)"
+		panel.prompt = "Import"
+		panel.canChooseFiles = true
+		panel.canChooseDirectories = true
+		panel.allowsMultipleSelection = false
+		if let defaultDir = defaultImportDirectory(for: source) {
+			panel.directoryURL = defaultDir
+		}
+
+		panel.beginSheetModal(for: window) { [weak self] response in
+			guard let self, response == .OK, let selectedURL = panel.url else { return }
+			do {
+				let summary = try self.importWorkspace(from: selectedURL, source: source)
+				self.presentImportSummaryAlert(source: source, summary: summary)
+			} catch {
+				self.presentImportErrorAlert(source: source, error: error)
+			}
+		}
+	}
+
+	private func defaultImportDirectory(for source: ImportSource) -> URL? {
+		let fm = FileManager.default
+		let home = fm.homeDirectoryForCurrentUser
+		switch source {
+		case .arc:
+			let dir = home.appendingPathComponent("Library/Application Support/Arc/User Data", isDirectory: true)
+			return fm.fileExists(atPath: dir.path) ? dir : nil
+		case .chrome:
+			let dir = home.appendingPathComponent("Library/Application Support/Google/Chrome", isDirectory: true)
+			return fm.fileExists(atPath: dir.path) ? dir : nil
+		case .safari:
+			let plist = home.appendingPathComponent("Library/Safari/Bookmarks.plist", isDirectory: false)
+			if fm.fileExists(atPath: plist.path) {
+				return plist.deletingLastPathComponent()
+			}
+			let dir = home.appendingPathComponent("Library/Safari", isDirectory: true)
+			return fm.fileExists(atPath: dir.path) ? dir : nil
+		}
+	}
+
+	private func presentImportSummaryAlert(source: ImportSource, summary: ImportSummary) {
 		let alert = NSAlert()
-		alert.messageText = "Import from \(source.displayName)"
-		alert.informativeText = "\(source.displayName) workspace import will be enabled in a follow-up update."
+		alert.messageText = "Imported from \(source.displayName)"
+		alert.informativeText = "Imported \(summary.spacesCount) spaces, \(summary.favoritesCount) favorites, \(summary.pinnedTabsCount) pinned tabs, \(summary.foldersCount) folders, \(summary.todayTabsCount) today tabs, and \(summary.boostsCount) boosts."
+		alert.addButton(withTitle: "OK")
+		alert.beginSheetModal(for: window, completionHandler: nil)
+	}
+
+	private func presentImportErrorAlert(source: ImportSource, error: Error) {
+		let alert = NSAlert()
+		alert.alertStyle = .warning
+		alert.messageText = "Failed to Import from \(source.displayName)"
+		alert.informativeText = error.localizedDescription
 		alert.addButton(withTitle: "OK")
 		alert.beginSheetModal(for: window, completionHandler: nil)
 	}
