@@ -1,3 +1,4 @@
+#include "base/callback_list.h"
 #include "base/containers/span.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
@@ -14,11 +15,13 @@
 #include "base/version_info/version_info.h"
 #include "chrome/browser/autocomplete/chrome_autocomplete_provider_client.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
 #include "chrome/browser/favicon/favicon_utils.h"
 #include "chrome/browser/history/history_tab_helper.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
+#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
 #include "chrome/browser/printing/print_view_manager_common.h"
 #include "chrome/browser/printing/printing_init.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
@@ -27,6 +30,10 @@
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/omnibox/chrome_omnibox_client.h"
+#include "components/content_settings/core/browser/host_content_settings_map.h"
+#include "components/content_settings/core/common/content_settings.h"
+#include "components/content_settings/core/common/content_settings_types.h"
+#include "components/download/public/common/download_item.h"
 #include "components/favicon/content/content_favicon_driver.h"
 #include "components/favicon/core/favicon_driver_observer.h"
 #include "components/favicon/core/favicon_service.h"
@@ -40,8 +47,12 @@
 #include "components/shared_highlighting/core/common/shared_highlighting_metrics.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/context_menu_params.h"
+#include "content/public/browser/download_item_utils.h"
+#include "content/public/browser/download_manager.h"
 #include "content/public/browser/favicon_status.h"
+#include "content/public/browser/host_zoom_map.h"
 #include "content/public/browser/keyboard_event_processing_result.h"
+#include "content/public/browser/media_stream_request.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
@@ -52,6 +63,7 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/isolated_world_ids.h"
 #include "content/public/common/referrer.h"
+#include "content/public/common/stop_find_action.h"
 #include "content/public/common/url_constants.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "printing/buildflags/buildflags.h"
@@ -62,8 +74,11 @@
 #include "services/network/public/cpp/resource_request_body.h"
 #include "services/service_manager/public/cpp/interface_provider.h"
 #include "third_party/blink/public/common/context_menu_data/edit_flags.h"
+#include "third_party/blink/public/common/page/page_zoom.h"
 #include "third_party/blink/public/mojom/context_menu/context_menu.mojom-shared.h"
+#include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
 #include "third_party/blink/public/mojom/link_to_text/link_to_text.mojom.h"
+#include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
 #include "ui/gfx/codec/png_codec.h"
@@ -71,14 +86,18 @@
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/image/image_skia_rep.h"
 #include "url/gurl.h"
+#include <algorithm>
+#include <cmath>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -108,6 +127,16 @@ struct PendingEvent {
 	std::string context_menu_selection;
 	std::string context_menu_search_provider;
 	std::vector<DynamicContextMenuItem> context_menu_dynamic_items;
+	double progress = 0.0;
+	std::optional<ri_find_data> find_result;
+	bool has_download = false;
+	uint64_t download_id = 0;
+	ri_download_state download_state = RI_DOWNLOAD_IN_PROGRESS;
+	int64_t received_bytes = 0;
+	int64_t total_bytes = 0;
+	std::string target_path;
+	std::string mime_type;
+	std::string file_name;
 };
 const ri_context_menu_item *
 MarshalDynamicMenuItems(const std::vector<DynamicContextMenuItem> &items,
@@ -131,12 +160,22 @@ MarshalDynamicMenuItems(const std::vector<DynamicContextMenuItem> &items,
 	}
 	return out.data();
 }
+class ProfileDownloadObserver;
 struct ProfileLease {
 	std::string key;
 	std::unique_ptr<ScopedProfileKeepAlive> keep_alive;
 	// Clear this non-owning reference before releasing the lease, which can
 	// destroy the Profile allocation owned by ProfileManager.
 	raw_ptr<Profile> profile = nullptr;
+	std::unique_ptr<ProfileDownloadObserver> download_observer;
+};
+struct PendingPermissionRequest {
+	ri_handle profile = 0;
+	ri_handle tab = 0;
+	content::MediaStreamRequest request;
+	content::MediaResponseCallback callback;
+	std::vector<ri_permission_type> types;
+	std::string origin_spec;
 };
 class FaviconSession;
 class OmnibarSession;
@@ -150,6 +189,9 @@ public:
 	std::map<ri_handle, std::unique_ptr<OmnibarSession>> omnibars;
 	std::map<ri_handle, ProfileLease> profiles;
 	std::map<ri_handle, std::unique_ptr<Tab>> tabs;
+	std::map<uint64_t, raw_ptr<download::DownloadItem>> downloads;
+	std::map<uint64_t, PendingPermissionRequest> pending_permissions;
+	std::map<std::tuple<ri_handle, std::string, ri_permission_type>, bool> permission_decisions;
 	ri_event_callback callback = nullptr;
 	raw_ptr<void> context = nullptr;
 	uint64_t callback_epoch = 0;
@@ -177,6 +219,50 @@ std::vector<uint8_t> EncodeFaviconPNG(const gfx::Image &image) {
 	auto png = gfx::PNGCodec::EncodeBGRASkBitmap(rep.GetBitmap(), false);
 	return png ? std::move(*png) : std::vector<uint8_t>();
 }
+void GrantMediaAccess(content::WebContents *contents, const content::MediaStreamRequest &request,
+					  content::MediaResponseCallback callback, bool persist) {
+	HostContentSettingsMap *settings_map = nullptr;
+	std::optional<ContentSetting> prev_audio;
+	std::optional<ContentSetting> prev_video;
+	if (auto *profile_ptr = Profile::FromBrowserContext(contents->GetBrowserContext()))
+		settings_map = HostContentSettingsMapFactory::GetForProfile(profile_ptr);
+	if (settings_map && request.security_origin.is_valid()) {
+		if (request.audio_type == blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE) {
+			prev_audio =
+				settings_map->GetContentSetting(request.security_origin, request.security_origin,
+												ContentSettingsType::MEDIASTREAM_MIC);
+			settings_map->SetContentSettingDefaultScope(
+				request.security_origin, request.security_origin,
+				ContentSettingsType::MEDIASTREAM_MIC, CONTENT_SETTING_ALLOW);
+		}
+		if (request.video_type == blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE) {
+			prev_video =
+				settings_map->GetContentSetting(request.security_origin, request.security_origin,
+												ContentSettingsType::MEDIASTREAM_CAMERA);
+			settings_map->SetContentSettingDefaultScope(
+				request.security_origin, request.security_origin,
+				ContentSettingsType::MEDIASTREAM_CAMERA, CONTENT_SETTING_ALLOW);
+		}
+	}
+	MediaCaptureDevicesDispatcher::GetInstance()->ProcessMediaAccessRequest(
+		contents, request, std::move(callback), nullptr);
+	if (!persist && settings_map && request.security_origin.is_valid()) {
+		if (prev_audio.has_value()) {
+			const ContentSetting restore =
+				(*prev_audio == CONTENT_SETTING_ASK) ? CONTENT_SETTING_DEFAULT : *prev_audio;
+			settings_map->SetContentSettingDefaultScope(
+				request.security_origin, request.security_origin,
+				ContentSettingsType::MEDIASTREAM_MIC, restore);
+		}
+		if (prev_video.has_value()) {
+			const ContentSetting restore =
+				(*prev_video == CONTENT_SETTING_ASK) ? CONTENT_SETTING_DEFAULT : *prev_video;
+			settings_map->SetContentSettingDefaultScope(
+				request.security_origin, request.security_origin,
+				ContentSettingsType::MEDIASTREAM_CAMERA, restore);
+		}
+	}
+}
 class Tab final : public content::WebContentsObserver,
 				  public content::WebContentsDelegate,
 				  public favicon::FaviconDriverObserver {
@@ -190,9 +276,17 @@ public:
 		favicon::CreateContentFaviconDriverForWebContents(contents_.get());
 		auto *driver = favicon::ContentFaviconDriver::FromWebContents(contents_.get());
 		driver->AddObserver(this);
+		last_zoom_factor_ =
+			blink::ZoomLevelToZoomFactor(content::HostZoomMap::GetZoomLevel(contents_.get()));
+		if (auto *zoom_map = content::HostZoomMap::GetForWebContents(contents_.get())) {
+			zoom_subscription_ = zoom_map->AddZoomLevelChangedCallback(
+				base::BindRepeating(&Tab::OnZoomLevelChanged, weak_.GetWeakPtr()));
+		}
 	}
 	~Tab() override {
 		CancelActiveContextMenu();
+		CancelPendingPermissions();
+		zoom_subscription_ = {};
 		weak_.InvalidateWeakPtrs();
 		favicon::ContentFaviconDriver::FromWebContents(contents_.get())->RemoveObserver(this);
 		contents_->SetDelegate(nullptr);
@@ -251,6 +345,26 @@ public:
 		PublishNavigationState();
 	}
 	void DidStartLoading() override { PublishNavigationState(); }
+	void LoadProgressChanged(double progress) override {
+		PendingEvent event{RI_LOAD_PROGRESS_CHANGED,		 profile_, id_, 0, 0, 0, {},
+						   contents_->GetVisibleURL().spec()};
+		event.progress = progress;
+		Engine::Get().Emit(std::move(event));
+	}
+	void OnZoomLevelChanged(const content::HostZoomMap::ZoomLevelChange &) {
+		PublishZoomIfChanged();
+	}
+	void PublishZoomIfChanged() {
+		const double factor =
+			blink::ZoomLevelToZoomFactor(content::HostZoomMap::GetZoomLevel(contents_.get()));
+		if (!blink::ZoomValuesEqual(factor, last_zoom_factor_)) {
+			last_zoom_factor_ = factor;
+			PendingEvent event{
+				RI_ZOOM_CHANGED, profile_, id_, 0, 0, 0, {}, contents_->GetVisibleURL().spec()};
+			event.progress = factor;
+			Engine::Get().Emit(std::move(event));
+		}
+	}
 	void NavigateMatch(const content::NavigationController::LoadURLParams &params,
 					   const std::u16string &text, const AutocompleteMatch &match) {
 		auto navigation = contents_->GetController().LoadURLWithParams(params);
@@ -277,6 +391,7 @@ public:
 		}
 		last_error_ = navigation->GetNetErrorCode();
 		PublishNavigationState();
+		PublishZoomIfChanged();
 		// Run after ContentFaviconDriver observes the navigation. Same-document
 		// navigations and restored entries can retain an icon without another update.
 		base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -326,12 +441,149 @@ public:
 			break;
 		}
 		CancelActiveContextMenu();
+		CancelPendingPermissions();
 		Event(RI_RENDERER_TERMINATED, reason);
 	}
 	void RenderFrameDeleted(content::RenderFrameHost *render_frame_host) override {
 		if (active_context_menu_ &&
 			active_context_menu_->rfh_id == render_frame_host->GetGlobalId()) {
 			CancelActiveContextMenu();
+		}
+		CancelPendingPermissions(render_frame_host->GetGlobalId());
+	}
+	void FindInPage(const char *query, bool forward, bool match_case, bool find_next) {
+		if (query[0] == '\0') {
+			contents_->StopFinding(content::STOP_FIND_ACTION_CLEAR_SELECTION);
+			return;
+		}
+		if (next_find_request_id_ == std::numeric_limits<int>::max())
+			next_find_request_id_ = 1;
+		else
+			++next_find_request_id_;
+		const int req_id = next_find_request_id_;
+		auto options = blink::mojom::FindOptions::New();
+		options->forward = forward;
+		options->match_case = match_case;
+		options->new_session = !find_next;
+		options->find_match = true;
+		contents_->Find(req_id, base::UTF8ToUTF16(query), std::move(options), false);
+	}
+	void FindReply(content::WebContents *web_contents, int request_id, int number_of_matches,
+				   const gfx::Rect &, int active_match_ordinal, bool final_update) override {
+		if (web_contents != contents_.get())
+			return;
+		PendingEvent event{RI_FIND_RESULT,
+						   profile_,
+						   id_,
+						   0,
+						   static_cast<uint64_t>(request_id),
+						   0,
+						   {},
+						   contents_->GetVisibleURL().spec()};
+		event.find_result = ri_find_data{static_cast<uint64_t>(request_id), number_of_matches,
+										 active_match_ordinal, final_update ? 1 : 0};
+		Engine::Get().Emit(std::move(event));
+	}
+	void RequestMediaAccessPermission(content::WebContents *web_contents,
+									  const content::MediaStreamRequest &request,
+									  content::MediaResponseCallback callback) override {
+		if (web_contents != contents_.get()) {
+			std::move(callback).Run(blink::mojom::StreamDevicesSet(),
+									blink::mojom::MediaStreamRequestResult::INVALID_STATE, nullptr);
+			return;
+		}
+		const bool wants_audio =
+			request.audio_type == blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE;
+		const bool wants_video =
+			request.video_type == blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE;
+		if (!wants_audio && !wants_video) {
+			MediaCaptureDevicesDispatcher::GetInstance()->ProcessMediaAccessRequest(
+				contents_.get(), request, std::move(callback), nullptr);
+			return;
+		}
+		auto &engine = Engine::Get();
+		const std::string origin_spec = request.security_origin.spec();
+		bool audio_allowed = false;
+		bool video_allowed = false;
+		if (wants_audio) {
+			auto it = engine.permission_decisions.find(
+				{profile_, origin_spec, RI_PERMISSION_AUDIO_CAPTURE});
+			if (it != engine.permission_decisions.end()) {
+				if (!it->second) {
+					std::move(callback).Run(
+						blink::mojom::StreamDevicesSet(),
+						blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED, nullptr);
+					return;
+				}
+				audio_allowed = true;
+			}
+		}
+		if (wants_video) {
+			auto it = engine.permission_decisions.find(
+				{profile_, origin_spec, RI_PERMISSION_VIDEO_CAPTURE});
+			if (it != engine.permission_decisions.end()) {
+				if (!it->second) {
+					std::move(callback).Run(
+						blink::mojom::StreamDevicesSet(),
+						blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED, nullptr);
+					return;
+				}
+				video_allowed = true;
+			}
+		}
+		if ((!wants_audio || audio_allowed) && (!wants_video || video_allowed)) {
+			GrantMediaAccess(contents_.get(), request, std::move(callback), true);
+			return;
+		}
+		PendingPermissionRequest pending{profile_, id_,		   request, std::move(callback),
+										 {},	   origin_spec};
+		if (wants_audio && !audio_allowed)
+			pending.types.push_back(RI_PERMISSION_AUDIO_CAPTURE);
+		if (wants_video && !video_allowed)
+			pending.types.push_back(RI_PERMISSION_VIDEO_CAPTURE);
+		const uint64_t request_id = engine.Next();
+		const ri_permission_type reported_type = pending.types.front();
+		engine.pending_permissions.emplace(request_id, std::move(pending));
+		PendingEvent event{RI_PERMISSION_REQUESTED,			profile_, id_,		  0, request_id,
+						   static_cast<int>(reported_type), {},		  origin_spec};
+		engine.Emit(std::move(event));
+	}
+	bool CheckMediaAccessPermission(content::RenderFrameHost *render_frame_host,
+									const url::Origin &security_origin,
+									blink::mojom::MediaStreamType type) override {
+		std::optional<ri_permission_type> perm_type;
+		if (type == blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE)
+			perm_type = RI_PERMISSION_AUDIO_CAPTURE;
+		else if (type == blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE)
+			perm_type = RI_PERMISSION_VIDEO_CAPTURE;
+		if (perm_type) {
+			auto &decisions = Engine::Get().permission_decisions;
+			auto it = decisions.find({profile_, security_origin.GetURL().spec(), *perm_type});
+			if (it != decisions.end() && !it->second)
+				return false;
+		}
+		return MediaCaptureDevicesDispatcher::GetInstance()->CheckMediaAccessPermission(
+			render_frame_host, security_origin, type);
+	}
+	void CancelPendingPermissions(
+		std::optional<content::GlobalRenderFrameHostId> rfh_id = std::nullopt) {
+		auto &pending = Engine::Get().pending_permissions;
+		std::vector<content::MediaResponseCallback> to_deny;
+		for (auto it = pending.begin(); it != pending.end();) {
+			const bool matches_tab = it->second.tab == id_;
+			const bool matches_rfh = !rfh_id || content::GlobalRenderFrameHostId(
+													it->second.request.render_process_id,
+													it->second.request.render_frame_id) == *rfh_id;
+			if (matches_tab && matches_rfh) {
+				to_deny.push_back(std::move(it->second.callback));
+				it = pending.erase(it);
+			} else {
+				++it;
+			}
+		}
+		for (auto &cb : to_deny) {
+			std::move(cb).Run(blink::mojom::StreamDevicesSet(),
+							  blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED, nullptr);
 		}
 	}
 	void CloseContents(content::WebContents *) override { Event(RI_CLOSE_REQUESTED); }
@@ -608,6 +860,12 @@ public:
 			contents_->SelectAll();
 		} else if (cmd == "Unselect") {
 			contents_->CollapseSelection();
+		} else if (cmd == "Print") {
+#if BUILDFLAG(ENABLE_PRINTING)
+			printing::StartPrint(contents_.get(), /*print_preview_disabled=*/true, false);
+#else
+			return RI_UNSUPPORTED;
+#endif
 		} else {
 			return RI_INVALID_ARGUMENT;
 		}
@@ -837,8 +1095,11 @@ private:
 	std::u16string accepted_text_;
 	int64_t accepted_navigation_ = 0;
 	int last_error_ = 0;
+	int next_find_request_id_ = 0;
+	double last_zoom_factor_ = 1.0;
 	uint64_t document_epoch_ = 0;
 	std::unique_ptr<content::WebContents> contents_;
+	base::CallbackListSubscription zoom_subscription_;
 	base::WeakPtrFactory<Tab> weak_{this};
 };
 class OmnibarSession final : public AutocompleteController::Observer {
@@ -1003,6 +1264,102 @@ private:
 	base::CancelableTaskTracker tracker;
 	base::WeakPtrFactory<FaviconSession> weak{this};
 };
+ri_download_state MapDownloadState(download::DownloadItem::DownloadState state) {
+	switch (state) {
+	case download::DownloadItem::IN_PROGRESS:
+		return RI_DOWNLOAD_IN_PROGRESS;
+	case download::DownloadItem::COMPLETE:
+		return RI_DOWNLOAD_COMPLETED;
+	case download::DownloadItem::CANCELLED:
+		return RI_DOWNLOAD_CANCELLED;
+	case download::DownloadItem::INTERRUPTED:
+		return RI_DOWNLOAD_FAILED;
+	default:
+		return RI_DOWNLOAD_FAILED;
+	}
+}
+ri_handle ResolveDownloadTab(const download::DownloadItem *item) {
+	content::WebContents *wc = content::DownloadItemUtils::GetWebContents(item);
+	if (!wc)
+		wc = content::DownloadItemUtils::GetOriginalWebContents(item);
+	if (!wc)
+		return 0;
+	for (const auto &[tab_id, tab] : Engine::Get().tabs) {
+		if (tab->contents() == wc)
+			return tab_id;
+	}
+	return 0;
+}
+class ProfileDownloadObserver final : public content::DownloadManager::Observer,
+									  public download::DownloadItem::Observer {
+public:
+	ProfileDownloadObserver(ri_handle profile_handle, content::DownloadManager *manager)
+		: profile_handle_(profile_handle), manager_(manager) {
+		if (manager_)
+			manager_->AddObserver(this);
+	}
+	~ProfileDownloadObserver() override { DetachAll(); }
+	void OnDownloadCreated(content::DownloadManager *, download::DownloadItem *item) override {
+		if (!item || item_to_id_.contains(item))
+			return;
+		auto &e = Engine::Get();
+		const uint64_t dl_id = e.Next();
+		item_to_id_.emplace(item, dl_id);
+		e.downloads.emplace(dl_id, item);
+		item->AddObserver(this);
+		EmitDownload(dl_id, item);
+	}
+	void OnDownloadUpdated(download::DownloadItem *item) override {
+		auto it = item_to_id_.find(item);
+		if (it == item_to_id_.end())
+			return;
+		EmitDownload(it->second, item);
+	}
+	void OnDownloadDestroyed(download::DownloadItem *item) override {
+		auto it = item_to_id_.find(item);
+		if (it == item_to_id_.end())
+			return;
+		Engine::Get().downloads.erase(it->second);
+		item->RemoveObserver(this);
+		item_to_id_.erase(it);
+	}
+	void ManagerGoingDown(content::DownloadManager *manager) override {
+		if (manager == manager_)
+			DetachAll();
+	}
+
+private:
+	void DetachAll() {
+		auto &e = Engine::Get();
+		for (auto &[item, dl_id] : item_to_id_) {
+			e.downloads.erase(dl_id);
+			item->RemoveObserver(this);
+		}
+		item_to_id_.clear();
+		if (manager_) {
+			manager_->RemoveObserver(this);
+			manager_ = nullptr;
+		}
+	}
+	void EmitDownload(uint64_t dl_id, const download::DownloadItem *item) {
+		PendingEvent event{
+			RI_DOWNLOAD_UPDATED,  profile_handle_, ResolveDownloadTab(item), 0, 0, 0, {},
+			item->GetURL().spec()};
+		event.boolean_flag = item->IsPaused() ? 1 : 0;
+		event.has_download = true;
+		event.download_id = dl_id;
+		event.download_state = MapDownloadState(item->GetState());
+		event.received_bytes = item->GetReceivedBytes();
+		event.total_bytes = item->GetTotalBytes();
+		event.target_path = item->GetTargetFilePath().AsUTF8Unsafe();
+		event.mime_type = item->GetMimeType();
+		event.file_name = item->GetFileNameToReportUser().AsUTF8Unsafe();
+		Engine::Get().Emit(std::move(event));
+	}
+	ri_handle profile_handle_ = 0;
+	raw_ptr<content::DownloadManager> manager_ = nullptr;
+	std::map<download::DownloadItem *, uint64_t> item_to_id_;
+};
 Engine::Engine() = default;
 Engine::~Engine() = default;
 Engine &Engine::Get() {
@@ -1028,11 +1385,18 @@ void Engine::Emit(PendingEvent event) {
 						e.tabs.erase(value.related);
 					return;
 				}
-				if (!popup && value.tab && !e.tabs.contains(value.tab))
-					return;
+				if (!popup && value.tab && !e.tabs.contains(value.tab)) {
+					if (value.type == RI_DOWNLOAD_UPDATED)
+						value.tab = 0;
+					else
+						return;
+				}
 				if (value.type == RI_CONTEXT_MENU_REQUESTED &&
 					!e.tabs.at(value.tab)->HasContextMenuRequest(value.request,
 																 value.document_epoch))
+					return;
+				if (value.type == RI_PERMISSION_REQUESTED &&
+					!e.pending_permissions.contains(value.request))
 					return;
 				if (value.type == RI_FAVICON_CHANGED &&
 					e.tabs.at(value.tab)->document_epoch() != value.document_epoch)
@@ -1040,9 +1404,26 @@ void Engine::Emit(PendingEvent event) {
 				ri_event public_event{sizeof(ri_event), value.type,			value.profile,
 									  value.tab,		value.related,		value.request,
 									  value.code,		value.text.c_str(), value.url.c_str()};
+				public_event.progress = value.progress;
 				public_event.boolean_flag = value.boolean_flag;
 				public_event.favicon_png = value.favicon_png.data();
 				public_event.favicon_png_size = value.favicon_png.size();
+				ri_find_data find_copy{};
+				if (value.find_result.has_value()) {
+					find_copy = *value.find_result;
+					public_event.find_result = &find_copy;
+				}
+				ri_download_data dl_copy{};
+				if (value.has_download) {
+					dl_copy.download_id = value.download_id;
+					dl_copy.state = value.download_state;
+					dl_copy.received_bytes = value.received_bytes;
+					dl_copy.total_bytes = value.total_bytes;
+					dl_copy.target_path = value.target_path.c_str();
+					dl_copy.mime_type = value.mime_type.c_str();
+					dl_copy.file_name = value.file_name.c_str();
+					public_event.download = &dl_copy;
+				}
 				ri_context_menu_data menu_data{};
 				std::deque<std::vector<ri_context_menu_item>> dynamic_storage;
 				if (value.context_menu_data) {
@@ -1076,7 +1457,9 @@ ri_status Info(ri_sdk_info *info) {
 			 RI_API_VERSION_2,
 			 RI_CAP_NATIVE_VIEW | RI_CAP_PERSISTENT_PROFILES | RI_CAP_NAVIGATION |
 				 RI_CAP_JAVASCRIPT | RI_CAP_POPUP_CONTENTS | RI_CAP_APPLICATION_EVENTS |
-				 RI_CAP_FAVICON | RI_CAP_AUDIO_MONITOR | RI_CAP_CONTEXT_MENU,
+				 RI_CAP_FAVICON | RI_CAP_AUDIO_MONITOR | RI_CAP_MUTING | RI_CAP_FIND_IN_PAGE |
+				 RI_CAP_DOWNLOADS | RI_CAP_PERMISSIONS | RI_CAP_CONTEXT_MENU | RI_CAP_DEVTOOLS |
+				 RI_CAP_ZOOM,
 			 "chromium",
 			 version_info::GetVersionNumber().data(),
 			 version_info::GetLastChange().data()};
@@ -1124,9 +1507,14 @@ ri_status OpenProfile(const char *key, ri_handle *out) {
 				if (it == e.profiles.end())
 					return;
 				it->second.profile = profile;
-				if (profile)
+				if (profile) {
 					it->second.keep_alive = std::make_unique<ScopedProfileKeepAlive>(
 						profile, ProfileKeepAliveOrigin::kAppWindow);
+					if (auto *dm = profile->GetDownloadManager()) {
+						it->second.download_observer =
+							std::make_unique<ProfileDownloadObserver>(id, dm);
+					}
+				}
 				e.Emit({RI_PROFILE_READY, id, 0, 0, 0, profile ? RI_OK : RI_NOT_READY, {}, {}});
 			},
 			id));
@@ -1144,6 +1532,8 @@ ri_status CloseProfile(ri_handle id) {
 	std::erase_if(e.omnibars, [id](const auto &entry) { return entry.second->profile == id; });
 	std::erase_if(e.favicons,
 				  [id](const auto &entry) { return entry.second->profile_handle() == id; });
+	std::erase_if(e.permission_decisions,
+				  [id](const auto &entry) { return std::get<0>(entry.first) == id; });
 	e.profiles.erase(id);
 	return RI_OK;
 }
@@ -1425,6 +1815,176 @@ ri_status FaviconCancel(ri_handle id) {
 	sessions.at(id)->Cancel();
 	return RI_OK;
 }
+ri_status TabStop(ri_handle id) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	auto *tab = Find(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	tab->contents()->Stop();
+	return RI_OK;
+}
+ri_status TabSetMuted(ri_handle id, int muted) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	auto *tab = Find(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	tab->contents()->SetAudioMuted(muted != 0);
+	return RI_OK;
+}
+ri_status TabIsMuted(ri_handle id, int *muted) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	if (!muted)
+		return RI_INVALID_ARGUMENT;
+	auto *tab = Find(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	*muted = tab->contents()->IsAudioMuted() ? 1 : 0;
+	return RI_OK;
+}
+ri_status TabFind(ri_handle id, const char *query, int forward, int match_case, int find_next) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	if (!query || !base::IsStringUTF8(query))
+		return RI_INVALID_ARGUMENT;
+	auto *tab = Find(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	tab->FindInPage(query, forward != 0, match_case != 0, find_next != 0);
+	return RI_OK;
+}
+ri_status TabStopFind(ri_handle id, int clear_selection) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	auto *tab = Find(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	tab->contents()->StopFinding(clear_selection ? content::STOP_FIND_ACTION_CLEAR_SELECTION
+												 : content::STOP_FIND_ACTION_KEEP_SELECTION);
+	return RI_OK;
+}
+ri_status TabRespondPermission(uint64_t request_id, ri_permission_decision decision) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	if (decision != RI_PERMISSION_DENY && decision != RI_PERMISSION_ALLOW_ONCE &&
+		decision != RI_PERMISSION_ALLOW_PERSISTENT)
+		return RI_INVALID_ARGUMENT;
+	auto &e = Engine::Get();
+	auto it = e.pending_permissions.find(request_id);
+	if (it == e.pending_permissions.end())
+		return RI_INVALID_HANDLE;
+	PendingPermissionRequest pending = std::move(it->second);
+	e.pending_permissions.erase(it);
+	auto *tab = Find(pending.tab);
+	if (!tab) {
+		std::move(pending.callback)
+			.Run(blink::mojom::StreamDevicesSet(),
+				 blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED, nullptr);
+		return RI_INVALID_HANDLE;
+	}
+	if (decision == RI_PERMISSION_DENY) {
+		std::move(pending.callback)
+			.Run(blink::mojom::StreamDevicesSet(),
+				 blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED, nullptr);
+		return RI_OK;
+	}
+	const bool persist = (decision == RI_PERMISSION_ALLOW_PERSISTENT);
+	if (persist) {
+		for (ri_permission_type type : pending.types)
+			e.permission_decisions[{pending.profile, pending.origin_spec, type}] = true;
+	}
+	GrantMediaAccess(tab->contents(), pending.request, std::move(pending.callback), persist);
+	return RI_OK;
+}
+ri_status DownloadCancel(uint64_t download_id) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	auto &downloads = Engine::Get().downloads;
+	auto it = downloads.find(download_id);
+	if (it == downloads.end() || !it->second)
+		return RI_INVALID_HANDLE;
+	it->second->Cancel(true);
+	return RI_OK;
+}
+ri_status DownloadPause(uint64_t download_id) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	auto &downloads = Engine::Get().downloads;
+	auto it = downloads.find(download_id);
+	if (it == downloads.end() || !it->second)
+		return RI_INVALID_HANDLE;
+	it->second->Pause();
+	return RI_OK;
+}
+ri_status DownloadResume(uint64_t download_id) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	auto &downloads = Engine::Get().downloads;
+	auto it = downloads.find(download_id);
+	if (it == downloads.end() || !it->second)
+		return RI_INVALID_HANDLE;
+	it->second->Resume(true);
+	return RI_OK;
+}
+ri_status TabSetZoom(ri_handle id, double factor) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	if (!std::isfinite(factor) || factor <= 0.0)
+		return RI_INVALID_ARGUMENT;
+	auto *tab = Find(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	const double clamped =
+		std::clamp(factor, blink::kMinimumBrowserZoomFactor, blink::kMaximumBrowserZoomFactor);
+	content::HostZoomMap::SetZoomLevel(tab->contents(), blink::ZoomFactorToZoomLevel(clamped));
+	tab->PublishZoomIfChanged();
+	return RI_OK;
+}
+ri_status TabGetZoom(ri_handle id, double *factor) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	if (!factor)
+		return RI_INVALID_ARGUMENT;
+	auto *tab = Find(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	*factor = blink::ZoomLevelToZoomFactor(content::HostZoomMap::GetZoomLevel(tab->contents()));
+	return RI_OK;
+}
+ri_status TabShowDevTools(ri_handle id, int /*detached*/) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	auto *tab = Find(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	DevToolsWindow::OpenDevToolsWindow(tab->contents(), DevToolsToggleAction::Show(),
+									   DevToolsOpenedByAction::kMainMenuOrMainShortcut);
+	return RI_OK;
+}
+ri_status TabCloseDevTools(ri_handle id) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	auto *tab = Find(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	if (auto *win = DevToolsWindow::GetInstanceForInspectedWebContents(tab->contents()))
+		static_cast<DevToolsUIBindings::Delegate *>(win)->CloseWindow();
+	return RI_OK;
+}
+ri_status TabInspectElementAt(ri_handle id, int x, int y) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	auto *tab = Find(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	auto *frame = tab->contents()->GetPrimaryMainFrame();
+	if (!frame || !frame->IsRenderFrameLive())
+		return RI_NOT_READY;
+	DevToolsWindow::InspectElement(frame, x, y);
+	return RI_OK;
+}
 ri_status TabExecuteEditCommand(ri_handle tab_id, const char *command) {
 	if (auto status = UI(); status != RI_OK)
 		return status;
@@ -1466,10 +2026,24 @@ const ri_api_v2 kAPIv2 = [] {
 	api.tab_set_visible = Visible;
 	api.tab_focus = Focus;
 	api.tab_navigate = Navigate;
+	api.tab_stop = TabStop;
 	api.tab_reload = ReloadV2;
 	api.tab_back = Back;
 	api.tab_forward = Forward;
+	api.tab_set_muted = TabSetMuted;
+	api.tab_is_muted = TabIsMuted;
+	api.tab_find = TabFind;
+	api.tab_stop_find = TabStopFind;
 	api.tab_execute_edit_command = TabExecuteEditCommand;
+	api.tab_respond_permission = TabRespondPermission;
+	api.download_cancel = DownloadCancel;
+	api.download_pause = DownloadPause;
+	api.download_resume = DownloadResume;
+	api.tab_set_zoom = TabSetZoom;
+	api.tab_get_zoom = TabGetZoom;
+	api.tab_show_devtools = TabShowDevTools;
+	api.tab_close_devtools = TabCloseDevTools;
+	api.tab_inspect_element_at = TabInspectElementAt;
 	api.tab_evaluate_javascript = Evaluate;
 	api.request_quit = Quit;
 	api.omnibar_open = OmnibarOpen;
@@ -1504,7 +2078,10 @@ void ShutdownSDK() {
 	e.favicons.clear();
 	e.omnibars.clear();
 	e.tabs.clear();
+	e.pending_permissions.clear();
+	e.permission_decisions.clear();
 	e.profiles.clear();
+	e.downloads.clear();
 }
 } // namespace riarc
 extern "C" const void *ri_get_api_versioned(uint32_t version) {
