@@ -61,6 +61,9 @@ final class WorkspaceSessionState {
 	var pendingNavigations: [ri_handle: String] = [:]
 	var pendingActivationItemIDs: [UUID: UUID] = [:]
 	var pendingScrollRestore: [UUID: SavedScrollPosition] = [:]
+	var downloadRecordIDsBySDKID: [UInt64: UUID] = [:]
+	var downloadTabItemIDsByRecordID: [UUID: UUID] = [:]
+	var dismissedStackDownloadIDs: Set<UUID> = []
 	private static let maxIntentionalClosingHandles = 256
 	private(set) var intentionalClosingHandles: Set<ri_handle> = []
 	private var intentionalClosingOrder: [ri_handle] = []
@@ -362,10 +365,13 @@ final class WorkspaceSessionState {
 		let activeHandle = currentItemID.flatMap { tabHandles[$0] }
 		let activeRuntime = currentItemID.flatMap { liveTabStates[$0] }
 		let recentArchives: [ArchiveRecord]
+		let profileDownloads: [DownloadRecord]
 		if let profileID = profile?.id {
 			recentArchives = Array(snapshot.archives.filter { $0.profileID == profileID }.prefix(100))
+			profileDownloads = snapshot.downloads.filter { $0.profileID == profileID }
 		} else {
 			recentArchives = []
+			profileDownloads = []
 		}
 
 		return SidebarSnapshot(
@@ -383,6 +389,8 @@ final class WorkspaceSessionState {
 			todayNodes: sidebarTreeNodes(for: space, section: .today, recoveryStates: recoveryStates),
 			workspaceItems: workspaceItems(for: space),
 			recentArchives: recentArchives,
+			downloads: profileDownloads,
+			dismissedStackDownloadIDs: dismissedStackDownloadIDs,
 			autoArchiveSchedule: snapshot.autoArchiveSchedule,
 			tabSleepSchedule: snapshot.tabSleepSchedule,
 			canUndoWorkspace: canUndoWorkspace,

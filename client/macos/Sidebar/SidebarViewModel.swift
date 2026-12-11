@@ -38,6 +38,14 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarClearArchives()
 	func sidebarSetAutoArchiveSchedule(_ schedule: AutoArchiveSchedule)
 	func sidebarSetTabSleepSchedule(_ schedule: TabSleepSchedule)
+	func sidebarCancelDownload(_ id: UUID)
+	func sidebarPauseDownload(_ id: UUID)
+	func sidebarResumeDownload(_ id: UUID)
+	func sidebarRevealDownload(_ id: UUID)
+	func sidebarOpenDownload(_ id: UUID)
+	func sidebarRemoveDownload(_ id: UUID)
+	func sidebarClearCompletedDownloads()
+	func sidebarDismissStackDownload(_ id: UUID)
 }
 
 extension SidebarActionDelegate {
@@ -72,6 +80,14 @@ extension SidebarActionDelegate {
 	func sidebarClearArchives() {}
 	func sidebarSetAutoArchiveSchedule(_ schedule: AutoArchiveSchedule) {}
 	func sidebarSetTabSleepSchedule(_ schedule: TabSleepSchedule) {}
+	func sidebarCancelDownload(_ id: UUID) {}
+	func sidebarPauseDownload(_ id: UUID) {}
+	func sidebarResumeDownload(_ id: UUID) {}
+	func sidebarRevealDownload(_ id: UUID) {}
+	func sidebarOpenDownload(_ id: UUID) {}
+	func sidebarRemoveDownload(_ id: UUID) {}
+	func sidebarClearCompletedDownloads() {}
+	func sidebarDismissStackDownload(_ id: UUID) {}
 }
 
 struct SidebarSpaceItem: Identifiable, Equatable {
@@ -251,6 +267,8 @@ struct SidebarSnapshot {
 	var todayNodes: [SidebarTreeNode] = []
 	var workspaceItems: [SidebarItemRecord] = []
 	var recentArchives: [ArchiveRecord] = []
+	var downloads: [DownloadRecord] = []
+	var dismissedStackDownloadIDs: Set<UUID> = []
 	var autoArchiveSchedule: AutoArchiveSchedule = .twelveHours
 	var tabSleepSchedule: TabSleepSchedule = .thirtyMinutes
 	var canUndoWorkspace = false
@@ -263,6 +281,19 @@ struct SidebarSnapshot {
 	var loadProgress: Double = 0
 	var zoomFactor: Double = 1.0
 	var animated = true
+
+	var stackDownloads: [DownloadRecord] {
+		let visible = downloads.filter { record in
+			record.state == .inProgress || !dismissedStackDownloadIDs.contains(record.id)
+		}
+		let active = visible.filter { $0.state == .inProgress }
+		let finished = visible.filter { $0.state != .inProgress }
+		return Array((active + finished).prefix(3))
+	}
+
+	var hasActiveDownloads: Bool {
+		downloads.contains { $0.state == .inProgress }
+	}
 }
 
 enum SidebarDropTarget: Equatable {
@@ -529,6 +560,61 @@ final class SidebarViewModel: ObservableObject {
 
 	func setTabSleepSchedule(_ schedule: TabSleepSchedule) {
 		delegate?.sidebarSetTabSleepSchedule(schedule)
+	}
+
+	func cancelDownload(_ id: UUID) {
+		finishDrag()
+		delegate?.sidebarCancelDownload(id)
+	}
+
+	func pauseDownload(_ id: UUID) {
+		finishDrag()
+		delegate?.sidebarPauseDownload(id)
+	}
+
+	func resumeDownload(_ id: UUID) {
+		finishDrag()
+		delegate?.sidebarResumeDownload(id)
+	}
+
+	func revealDownload(_ id: UUID) {
+		finishDrag()
+		delegate?.sidebarRevealDownload(id)
+	}
+
+	func openDownload(_ id: UUID) {
+		finishDrag()
+		delegate?.sidebarOpenDownload(id)
+	}
+
+	func removeDownload(_ id: UUID) {
+		finishDrag()
+		delegate?.sidebarRemoveDownload(id)
+	}
+
+	func clearCompletedDownloads() {
+		finishDrag()
+		delegate?.sidebarClearCompletedDownloads()
+	}
+
+	func dismissStackDownload(_ id: UUID) {
+		finishDrag()
+		delegate?.sidebarDismissStackDownload(id)
+	}
+
+	static func finderItemProvider(for record: DownloadRecord) -> NSItemProvider? {
+		guard let url = record.finderDragURL else { return nil }
+		return NSItemProvider(contentsOf: url)
+	}
+
+	static func filteredDownloads(_ downloads: [DownloadRecord], matching query: String) -> [DownloadRecord] {
+		let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return downloads }
+		return downloads.filter { record in
+			record.fileName.localizedCaseInsensitiveContains(trimmed)
+				|| record.mimeType.localizedCaseInsensitiveContains(trimmed)
+				|| record.targetPath.localizedCaseInsensitiveContains(trimmed)
+		}
 	}
 
 	static func filteredArchives(_ archives: [ArchiveRecord], matching query: String) -> [ArchiveRecord] {

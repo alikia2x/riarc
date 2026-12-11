@@ -241,6 +241,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		recoveryMonitor.stop()
 		scriptTracker.cancelAll()
 		state.pendingScrollRestore.removeAll()
+		state.downloadRecordIDsBySDKID.removeAll()
+		state.downloadTabItemIDsByRecordID.removeAll()
+		state.dismissedStackDownloadIDs.removeAll()
 		tabExemptions.removeAll()
 		undoStack.clear()
 		cancelContextMenu()
@@ -343,6 +346,14 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		for item in state.items(inProfile: profileID) {
 			state.faviconImagesByItemID.removeValue(forKey: item.id)
 			tabExemptions.removeValue(forKey: item.id)
+		}
+		let profileDownloadIDs = Set(state.snapshot.downloads.filter { $0.profileID == profileID }.map(\.id))
+		for recordID in profileDownloadIDs {
+			state.downloadTabItemIDsByRecordID.removeValue(forKey: recordID)
+			state.dismissedStackDownloadIDs.remove(recordID)
+		}
+		for (sdkID, recordID) in state.downloadRecordIDsBySDKID where profileDownloadIDs.contains(recordID) {
+			state.downloadRecordIDsBySDKID.removeValue(forKey: sdkID)
 		}
 		state.pendingActivationItemIDs.removeValue(forKey: profileID)
 		state.faviconStores.removeValue(forKey: profileID)?.close()
@@ -901,6 +912,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		state.faviconImagesByItemID.removeValue(forKey: itemID)
 		tabExemptions.removeValue(forKey: itemID)
+		clearDownloadTabAssociations(forItemIDs: [itemID])
 
 		do {
 			let archiveIDMap = archiveID.map { [itemID: $0] } ?? [:]
@@ -1199,6 +1211,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				todayDescendants.append(item)
 			}
 		}
+		clearDownloadTabAssociations(forItemIDs: subtreeSet)
 
 		do {
 			for todayItem in todayDescendants {
@@ -1747,6 +1760,139 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 	}
 
+	// MARK: - Downloads
+
+	func cancelDownload(_ id: UUID) {
+		guard let record = state.snapshot.downloads.first(where: { $0.id == id }),
+		      record.state == .inProgress,
+		      let sdkID = record.sdkDownloadID,
+		      state.downloadRecordIDsBySDKID[sdkID] == id else {
+			return
+		}
+		let status = api.pointee.download_cancel?(sdkID) ?? RI_UNSUPPORTED
+		report(status, operation: "cancel download")
+	}
+
+	func pauseDownload(_ id: UUID) {
+		guard let record = state.snapshot.downloads.first(where: { $0.id == id }),
+		      record.state == .inProgress,
+		      let sdkID = record.sdkDownloadID,
+		      state.downloadRecordIDsBySDKID[sdkID] == id else {
+			return
+		}
+		let status = api.pointee.download_pause?(sdkID) ?? RI_UNSUPPORTED
+		report(status, operation: "pause download")
+	}
+
+	func resumeDownload(_ id: UUID) {
+		guard let record = state.snapshot.downloads.first(where: { $0.id == id }),
+		      record.state == .inProgress,
+		      let sdkID = record.sdkDownloadID,
+		      state.downloadRecordIDsBySDKID[sdkID] == id else {
+			return
+		}
+		let status = api.pointee.download_resume?(sdkID) ?? RI_UNSUPPORTED
+		report(status, operation: "resume download")
+	}
+
+	func revealDownloadInFinder(_ id: UUID) {
+		guard let record = state.snapshot.downloads.first(where: { $0.id == id }),
+		      !record.targetPath.isEmpty,
+		      FileManager.default.fileExists(atPath: record.targetPath) else {
+			return
+		}
+		let url = URL(fileURLWithPath: record.targetPath)
+		NSWorkspace.shared.activateFileViewerSelecting([url])
+	}
+
+	func openDownloadedFile(_ id: UUID) {
+		guard let record = state.snapshot.downloads.first(where: { $0.id == id }),
+		      let url = record.finderDragURL else {
+			return
+		}
+		NSWorkspace.shared.open(url)
+	}
+
+	func removeDownload(_ id: UUID) {
+		guard let record = state.snapshot.downloads.first(where: { $0.id == id }) else { return }
+		if record.state == .inProgress {
+			cancelDownload(id)
+			if let sdkID = record.sdkDownloadID, state.downloadRecordIDsBySDKID[sdkID] == id {
+				state.downloadRecordIDsBySDKID.removeValue(forKey: sdkID)
+			}
+		}
+		let associatedTabID = state.downloadTabItemIDsByRecordID.removeValue(forKey: id)
+		state.dismissedStackDownloadIDs.remove(id)
+		do {
+			try store.deleteDownload(id: id)
+			state.snapshot.downloads.removeAll { $0.id == id }
+			if let associatedTabID {
+				syncDownloadExemption(forTabItemID: associatedTabID)
+			}
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "remove download")
+		}
+	}
+
+	func clearCompletedDownloads() {
+		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else { return }
+		let clearedIDs = Set(
+			state.snapshot.downloads
+				.filter { $0.profileID == profileID && $0.state != .inProgress }
+				.map(\.id)
+		)
+		do {
+			try store.clearCompletedDownloads(profileID: profileID)
+			state.snapshot.downloads.removeAll { clearedIDs.contains($0.id) }
+			state.dismissedStackDownloadIDs.subtract(clearedIDs)
+			for (sdkID, recordID) in state.downloadRecordIDsBySDKID where clearedIDs.contains(recordID) {
+				state.downloadRecordIDsBySDKID.removeValue(forKey: sdkID)
+			}
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "clear completed downloads")
+		}
+	}
+
+	func dismissDownloadFromStack(_ id: UUID) {
+		guard let record = state.snapshot.downloads.first(where: { $0.id == id }),
+		      record.state != .inProgress else {
+			return
+		}
+		state.dismissedStackDownloadIDs.insert(id)
+		refresh()
+	}
+
+	private func clearDownloadTabAssociations<S: Sequence>(forItemIDs itemIDs: S) where S.Element == UUID {
+		let itemIDSet = Set(itemIDs)
+		guard !itemIDSet.isEmpty else { return }
+		for (recordID, tabID) in state.downloadTabItemIDsByRecordID where itemIDSet.contains(tabID) {
+			state.downloadTabItemIDsByRecordID.removeValue(forKey: recordID)
+		}
+	}
+
+	private func hasActiveDownload(forTabItemID itemID: UUID) -> Bool {
+		let inProgressIDs = Set(
+			state.snapshot.downloads
+				.filter { $0.state == .inProgress }
+				.map(\.id)
+		)
+		return state.downloadTabItemIDsByRecordID.contains { recordID, tabID in
+			tabID == itemID && inProgressIDs.contains(recordID)
+		}
+	}
+
+	private func syncDownloadExemption(forTabItemID itemID: UUID) {
+		guard state.item(for: itemID) != nil else { return }
+		let hasActive = hasActiveDownload(forTabItemID: itemID)
+		var flags = tabExemptions[itemID] ?? TabExemptionFlags()
+		if flags.hasActiveDownload != hasActive {
+			flags.hasActiveDownload = hasActive
+			setTabExemption(flags, for: itemID)
+		}
+	}
+
 	private func archiveTodayBatch(
 		in spaceID: UUID,
 		itemIDs: [UUID],
@@ -1794,6 +1940,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			}
 			state.faviconImagesByItemID.removeValue(forKey: itemID)
 			tabExemptions.removeValue(forKey: itemID)
+			clearDownloadTabAssociations(forItemIDs: [itemID])
 			closableIDs.append(itemID)
 		}
 
@@ -3811,6 +3958,38 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		setTabSleepSchedule(schedule)
 	}
 
+	func sidebarCancelDownload(_ id: UUID) {
+		cancelDownload(id)
+	}
+
+	func sidebarPauseDownload(_ id: UUID) {
+		pauseDownload(id)
+	}
+
+	func sidebarResumeDownload(_ id: UUID) {
+		resumeDownload(id)
+	}
+
+	func sidebarRevealDownload(_ id: UUID) {
+		revealDownloadInFinder(id)
+	}
+
+	func sidebarOpenDownload(_ id: UUID) {
+		openDownloadedFile(id)
+	}
+
+	func sidebarRemoveDownload(_ id: UUID) {
+		removeDownload(id)
+	}
+
+	func sidebarClearCompletedDownloads() {
+		clearCompletedDownloads()
+	}
+
+	func sidebarDismissStackDownload(_ id: UUID) {
+		dismissDownloadFromStack(id)
+	}
+
 	func windowShouldClose(_ sender: NSWindow) -> Bool {
 		_ = api.pointee.request_quit?()
 		return false
@@ -3943,6 +4122,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				code: event.code,
 				text: text
 			)
+			return
+		}
+		if event.type == RI_DOWNLOAD_UPDATED {
+			handleDownloadUpdated(event)
 			return
 		}
 		if activeContextMenu?.tab == event.tab {
@@ -4116,6 +4299,95 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		let x = max(0, scroll.x)
 		let y = max(0, scroll.y)
 		return "window.scrollTo(\(x), \(y));"
+	}
+
+	private func handleDownloadUpdated(_ event: ri_event) {
+		guard let dl = event.download?.pointee else { return }
+		let targetPath = dl.target_path.map { String(cString: $0) } ?? ""
+		let mimeType = dl.mime_type.map { String(cString: $0) } ?? ""
+		let rawFileName = dl.file_name.map { String(cString: $0) } ?? ""
+		let mappedState: DownloadState
+		switch dl.state {
+		case RI_DOWNLOAD_IN_PROGRESS:
+			mappedState = .inProgress
+		case RI_DOWNLOAD_COMPLETED:
+			mappedState = .completed
+		case RI_DOWNLOAD_CANCELLED:
+			mappedState = .cancelled
+		default:
+			mappedState = .failed
+		}
+		let isPaused = (event.boolean_flag != 0)
+		let tabItem = event.tab != 0 ? state.item(forHandle: event.tab) : nil
+		guard let profileID = state.profileIDsByHandle[event.profile]
+			?? tabItem?.profileID
+			?? state.activeProfile?.id
+			?? state.snapshot.profiles.first?.id else {
+			return
+		}
+
+		let timestamp = now()
+		let existingID = state.downloadRecordIDsBySDKID[dl.download_id]
+		let existingRecord = existingID.flatMap { id in
+			state.snapshot.downloads.first(where: { $0.id == id })
+		}
+		let fallbackName = (targetPath as NSString).lastPathComponent
+		let resolvedFileName: String
+		if !rawFileName.isEmpty {
+			resolvedFileName = rawFileName
+		} else if !fallbackName.isEmpty {
+			resolvedFileName = fallbackName
+		} else if let existingName = existingRecord?.fileName, !existingName.isEmpty {
+			resolvedFileName = existingName
+		} else {
+			resolvedFileName = "Download"
+		}
+
+		let record = DownloadRecord(
+			id: existingID ?? UUID(),
+			sdkDownloadID: dl.download_id,
+			profileID: profileID,
+			fileName: resolvedFileName,
+			targetPath: targetPath,
+			mimeType: mimeType,
+			receivedBytes: max(0, dl.received_bytes),
+			totalBytes: dl.total_bytes,
+			state: mappedState,
+			isPaused: isPaused,
+			startedAt: existingRecord?.startedAt ?? timestamp,
+			updatedAt: timestamp
+		)
+
+		do {
+			try store.upsertDownload(record)
+		} catch {
+			reportStoreError(error, operation: "upsert download")
+			return
+		}
+
+		state.downloadRecordIDsBySDKID[dl.download_id] = record.id
+		if let existingIndex = state.snapshot.downloads.firstIndex(where: { $0.id == record.id }) {
+			state.snapshot.downloads[existingIndex] = record
+		} else {
+			state.snapshot.downloads.insert(record, at: 0)
+		}
+		state.snapshot.downloads.sort { $0.updatedAt > $1.updatedAt }
+
+		let associatedTabID: UUID?
+		if mappedState == .inProgress {
+			if let tabItem {
+				state.downloadTabItemIDsByRecordID[record.id] = tabItem.id
+			}
+			state.dismissedStackDownloadIDs.remove(record.id)
+			associatedTabID = tabItem?.id ?? state.downloadTabItemIDsByRecordID[record.id]
+		} else {
+			associatedTabID = tabItem?.id ?? state.downloadTabItemIDsByRecordID.removeValue(forKey: record.id)
+		}
+
+		if let associatedTabID {
+			syncDownloadExemption(forTabItemID: associatedTabID)
+		}
+		refresh()
 	}
 
 	private func restoreScrollPosition(_ scroll: SavedScrollPosition, tabHandle: ri_handle, itemID: UUID) {

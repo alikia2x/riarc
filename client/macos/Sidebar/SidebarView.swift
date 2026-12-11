@@ -10,6 +10,9 @@ struct SidebarView: View {
 			SidebarFavoritesGridView(model: model)
 			SidebarTabListView(model: model)
 				.padding(.top, 4)
+			if !model.snapshot.stackDownloads.isEmpty {
+				SidebarDownloadsStackView(model: model)
+			}
 			SidebarSpaceSwitcherView(model: model)
 		}
 		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

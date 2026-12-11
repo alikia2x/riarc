@@ -8,11 +8,21 @@ struct SidebarSpaceSwitcherView: View {
 
 	@State private var showingCreateSpace = false
 	@State private var showingArchives = false
+	@State private var showingDownloads = false
 	@State private var renamingSpace: SidebarSpaceItem?
 	@State private var renameDraft = ""
 
 	private var colors: BrowserColors {
 		SidebarAppearance.adaptiveColors(for: model.snapshot.activeTheme, systemColorScheme: colorScheme)
+	}
+
+	private var activeDownloadProgress: Double? {
+		let active = model.snapshot.downloads.filter { $0.state == .inProgress }
+		guard !active.isEmpty else { return nil }
+		let total = active.reduce(Int64(0)) { $0 + max(0, $1.totalBytes) }
+		guard total > 0 else { return nil }
+		let received = active.reduce(Int64(0)) { $0 + max(0, $1.receivedBytes) }
+		return min(1.0, max(0.0, Double(received) / Double(total)))
 	}
 
 	var body: some View {
@@ -28,6 +38,39 @@ struct SidebarSpaceSwitcherView: View {
 			}
 			.popover(isPresented: $showingArchives, arrowEdge: .top) {
 				SidebarRecentArchivesView(model: model, isPresented: $showingArchives)
+					.id(model.snapshot.activeProfile?.id)
+			}
+
+			ZStack {
+				SidebarIconButton(
+					symbol: "arrow.down.circle",
+					label: "Downloads",
+					foreground: colors.toolbarIcon,
+					hoverFill: colors.hover,
+					symbolSize: 13
+				) {
+					showingDownloads = true
+				}
+
+				if model.snapshot.hasActiveDownloads {
+					if let progress = activeDownloadProgress {
+						Circle()
+							.trim(from: 0, to: max(0.08, progress))
+							.stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
+							.frame(width: 18, height: 18)
+							.rotationEffect(.degrees(-90))
+							.allowsHitTesting(false)
+					} else {
+						Circle()
+							.fill(Color.accentColor)
+							.frame(width: 5, height: 5)
+							.offset(x: 6, y: -6)
+							.allowsHitTesting(false)
+					}
+				}
+			}
+			.popover(isPresented: $showingDownloads, arrowEdge: .top) {
+				SidebarFullDownloadsView(model: model, isPresented: $showingDownloads)
 					.id(model.snapshot.activeProfile?.id)
 			}
 

@@ -37,6 +37,14 @@ final class MockSidebarActionDelegate: SidebarActionDelegate {
 	var clearedArchivesCount = 0
 	var autoArchiveSchedules: [AutoArchiveSchedule] = []
 	var tabSleepSchedules: [TabSleepSchedule] = []
+	var cancelledDownloadIDs: [UUID] = []
+	var pausedDownloadIDs: [UUID] = []
+	var resumedDownloadIDs: [UUID] = []
+	var revealedDownloadIDs: [UUID] = []
+	var openedDownloadIDs: [UUID] = []
+	var removedDownloadIDs: [UUID] = []
+	var dismissedStackDownloadIDs: [UUID] = []
+	var clearedCompletedDownloadsCount = 0
 
 	func sidebarPerform(_ command: BrowserCommand) {
 		lastCommand = command
@@ -87,6 +95,38 @@ final class MockSidebarActionDelegate: SidebarActionDelegate {
 	func sidebarSetTabSleepSchedule(_ schedule: TabSleepSchedule) {
 		tabSleepSchedules.append(schedule)
 	}
+
+	func sidebarCancelDownload(_ id: UUID) {
+		cancelledDownloadIDs.append(id)
+	}
+
+	func sidebarPauseDownload(_ id: UUID) {
+		pausedDownloadIDs.append(id)
+	}
+
+	func sidebarResumeDownload(_ id: UUID) {
+		resumedDownloadIDs.append(id)
+	}
+
+	func sidebarRevealDownload(_ id: UUID) {
+		revealedDownloadIDs.append(id)
+	}
+
+	func sidebarOpenDownload(_ id: UUID) {
+		openedDownloadIDs.append(id)
+	}
+
+	func sidebarRemoveDownload(_ id: UUID) {
+		removedDownloadIDs.append(id)
+	}
+
+	func sidebarClearCompletedDownloads() {
+		clearedCompletedDownloadsCount += 1
+	}
+
+	func sidebarDismissStackDownload(_ id: UUID) {
+		dismissedStackDownloadIDs.append(id)
+	}
 }
 
 @main
@@ -124,6 +164,7 @@ struct LayoutTests {
 		WorkspaceUndoTests.runAll()
 		WorkspaceRecoverySleepTests.runAll()
 		WorkspaceBrowserParityTests.runAll()
+		WorkspaceDownloadsTests.runAll()
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
 	}

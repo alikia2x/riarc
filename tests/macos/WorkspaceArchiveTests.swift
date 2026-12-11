@@ -181,7 +181,7 @@ enum WorkspaceArchiveTests {
 			var verifyDB: OpaquePointer?
 			precondition(sqlite3_open_v2(dbURL.path, &verifyDB, SQLITE_OPEN_READONLY, nil) == SQLITE_OK && verifyDB != nil)
 			defer { sqlite3_close_v2(verifyDB) }
-			precondition(querySchemaVersion(verifyDB!) == 2, "schema_migrations must be upgraded to version 2")
+			precondition(querySchemaVersion(verifyDB!) >= 2, "schema_migrations must be upgraded to at least version 2")
 			let archiveCols = queryTableColumns(verifyDB!, table: "archives")
 			precondition(archiveCols.contains("original_section") && archiveCols.contains("original_folder_title"))
 			let itemCols = queryTableColumns(verifyDB!, table: "sidebar_items")

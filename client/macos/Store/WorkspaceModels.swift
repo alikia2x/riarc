@@ -481,12 +481,77 @@ struct ImportedBoostRecord: Identifiable, Codable, Equatable, Sendable {
 	}
 }
 
+enum DownloadState: String, Codable, Equatable, Sendable {
+	case inProgress
+	case completed
+	case cancelled
+	case failed
+}
+
+struct DownloadRecord: Identifiable, Equatable, Sendable {
+	var id: UUID
+	var sdkDownloadID: UInt64?
+	var profileID: UUID
+	var fileName: String
+	var targetPath: String
+	var mimeType: String
+	var receivedBytes: Int64
+	var totalBytes: Int64
+	var state: DownloadState
+	var isPaused: Bool
+	var startedAt: Date
+	var updatedAt: Date
+
+	init(
+		id: UUID = UUID(),
+		sdkDownloadID: UInt64? = nil,
+		profileID: UUID,
+		fileName: String,
+		targetPath: String = "",
+		mimeType: String = "",
+		receivedBytes: Int64 = 0,
+		totalBytes: Int64 = 0,
+		state: DownloadState = .inProgress,
+		isPaused: Bool = false,
+		startedAt: Date = Date(),
+		updatedAt: Date = Date()
+	) {
+		self.id = id
+		self.sdkDownloadID = sdkDownloadID
+		self.profileID = profileID
+		self.fileName = fileName
+		self.targetPath = targetPath
+		self.mimeType = mimeType
+		self.receivedBytes = receivedBytes
+		self.totalBytes = totalBytes
+		self.state = state
+		self.isPaused = isPaused
+		self.startedAt = startedAt
+		self.updatedAt = updatedAt
+	}
+
+	var progressFraction: Double? {
+		guard totalBytes > 0 else { return nil }
+		return min(1.0, max(0.0, Double(receivedBytes) / Double(totalBytes)))
+	}
+
+	var finderDragURL: URL? {
+		guard state == .completed,
+		      !targetPath.isEmpty,
+		      FileManager.default.fileExists(atPath: targetPath) else {
+			return nil
+		}
+		return URL(fileURLWithPath: targetPath)
+	}
+}
+
 struct WorkspaceSnapshot: Equatable, Sendable {
 	var profiles: [ProfileRecord]
 	var spaces: [SpaceRecord]
 	var items: [SidebarItemRecord]
 	var archives: [ArchiveRecord]
 	var boosts: [ImportedBoostRecord]
+	var downloads: [DownloadRecord]
 	var activeSpaceID: UUID?
 	var autoArchiveSchedule: AutoArchiveSchedule
 	var tabSleepSchedule: TabSleepSchedule
@@ -497,6 +562,7 @@ struct WorkspaceSnapshot: Equatable, Sendable {
 		items: [SidebarItemRecord] = [],
 		archives: [ArchiveRecord] = [],
 		boosts: [ImportedBoostRecord] = [],
+		downloads: [DownloadRecord] = [],
 		activeSpaceID: UUID? = nil,
 		autoArchiveSchedule: AutoArchiveSchedule = .twelveHours,
 		tabSleepSchedule: TabSleepSchedule = .thirtyMinutes
@@ -506,6 +572,7 @@ struct WorkspaceSnapshot: Equatable, Sendable {
 		self.items = items
 		self.archives = archives
 		self.boosts = boosts
+		self.downloads = downloads
 		self.activeSpaceID = activeSpaceID
 		self.autoArchiveSchedule = autoArchiveSchedule
 		self.tabSleepSchedule = tabSleepSchedule

@@ -49,7 +49,7 @@ struct TidyTabsResult: Equatable, Sendable {
 /// Synchronous SQLite WAL persistence store for workspace state.
 /// All calls must execute on the main UI thread (`SQLITE_OPEN_NOMUTEX`).
 final class WorkspaceStore {
-	private static let currentSchemaVersion = 2
+	private static let currentSchemaVersion = 3
 	private static let activeSpaceMetaKey = "active_space_id"
 	private static let autoArchiveScheduleMetaKey = "auto_archive_schedule"
 	private static let tabSleepScheduleMetaKey = "tab_sleep_schedule"
@@ -159,6 +159,7 @@ final class WorkspaceStore {
 		let items = try loadItems()
 		let archives = try loadArchives(profileID: nil, limit: nil)
 		let boosts = try loadBoosts()
+		let downloads = try loadDownloads(profileID: nil, limit: nil)
 		let activeSpaceID = try metaValue(Self.activeSpaceMetaKey).flatMap(UUID.init(uuidString:))
 		let autoArchiveSchedule = try metaValue(Self.autoArchiveScheduleMetaKey)
 			.flatMap(AutoArchiveSchedule.init(rawValue:)) ?? .twelveHours
@@ -170,6 +171,7 @@ final class WorkspaceStore {
 			items: items,
 			archives: archives,
 			boosts: boosts,
+			downloads: downloads,
 			activeSpaceID: activeSpaceID,
 			autoArchiveSchedule: autoArchiveSchedule,
 			tabSleepSchedule: tabSleepSchedule
@@ -868,6 +870,72 @@ final class WorkspaceStore {
 		}
 	}
 
+	// MARK: - Downloads
+
+	func upsertDownload(_ record: DownloadRecord) throws {
+		try withTransaction {
+			let stmt = try prepare(
+				"""
+				INSERT INTO downloads (
+					id, sdk_download_id, profile_id, file_name, target_path, mime_type,
+					received_bytes, total_bytes, state, is_paused, started_at, updated_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(id) DO UPDATE SET
+					sdk_download_id = excluded.sdk_download_id,
+					profile_id = excluded.profile_id,
+					file_name = excluded.file_name,
+					target_path = excluded.target_path,
+					mime_type = excluded.mime_type,
+					received_bytes = excluded.received_bytes,
+					total_bytes = excluded.total_bytes,
+					state = excluded.state,
+					is_paused = excluded.is_paused,
+					started_at = excluded.started_at,
+					updated_at = excluded.updated_at;
+				"""
+			)
+			defer { sqlite3_finalize(stmt) }
+			bindUUID(stmt, index: 1, value: record.id)
+			bindUInt64(stmt, index: 2, value: record.sdkDownloadID)
+			bindUUID(stmt, index: 3, value: record.profileID)
+			bindString(stmt, index: 4, value: record.fileName)
+			bindString(stmt, index: 5, value: record.targetPath)
+			bindString(stmt, index: 6, value: record.mimeType)
+			bindInt64(stmt, index: 7, value: record.receivedBytes)
+			bindInt64(stmt, index: 8, value: record.totalBytes)
+			bindString(stmt, index: 9, value: record.state.rawValue)
+			bindBool(stmt, index: 10, value: record.isPaused)
+			bindDate(stmt, index: 11, value: record.startedAt)
+			bindDate(stmt, index: 12, value: record.updatedAt)
+			try stepDone(stmt)
+		}
+	}
+
+	func listDownloads(profileID: UUID, limit: Int = 200) throws -> [DownloadRecord] {
+		guard limit > 0 else { return [] }
+		return try loadDownloads(profileID: profileID, limit: limit)
+	}
+
+	func deleteDownload(id: UUID) throws {
+		try withTransaction {
+			let stmt = try prepare("DELETE FROM downloads WHERE id = ?;")
+			defer { sqlite3_finalize(stmt) }
+			bindUUID(stmt, index: 1, value: id)
+			try stepDone(stmt)
+			try requireChanges(entity: "download", id: id)
+		}
+	}
+
+	func clearCompletedDownloads(profileID: UUID) throws {
+		try withTransaction {
+			let stmt = try prepare("DELETE FROM downloads WHERE profile_id = ? AND state != ?;")
+			defer { sqlite3_finalize(stmt) }
+			bindUUID(stmt, index: 1, value: profileID)
+			bindString(stmt, index: 2, value: DownloadState.inProgress.rawValue)
+			try stepDone(stmt)
+		}
+	}
+
 	@discardableResult
 	func tidyTodayTabs(
 		spaceID: UUID,
@@ -1481,6 +1549,40 @@ final class WorkspaceStore {
 					"INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?);"
 				)
 				defer { sqlite3_finalize(stmt) }
+				bindInt(stmt, index: 1, value: 2)
+				bindDate(stmt, index: 2, value: Date())
+				try stepDone(stmt)
+			}
+		}
+
+		if currentVersion < 3 {
+			try withTransaction {
+				try execute(
+					"""
+					CREATE TABLE IF NOT EXISTS downloads (
+						id TEXT PRIMARY KEY,
+						sdk_download_id INTEGER,
+						profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+						file_name TEXT NOT NULL,
+						target_path TEXT NOT NULL,
+						mime_type TEXT NOT NULL,
+						received_bytes INTEGER NOT NULL,
+						total_bytes INTEGER NOT NULL,
+						state TEXT NOT NULL,
+						is_paused INTEGER NOT NULL DEFAULT 0,
+						started_at REAL NOT NULL,
+						updated_at REAL NOT NULL
+					);
+
+					CREATE INDEX IF NOT EXISTS idx_downloads_profile_updated
+						ON downloads(profile_id, updated_at DESC);
+					"""
+				)
+
+				let stmt = try prepare(
+					"INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?);"
+				)
+				defer { sqlite3_finalize(stmt) }
 				bindInt(stmt, index: 1, value: Self.currentSchemaVersion)
 				bindDate(stmt, index: 2, value: Date())
 				try stepDone(stmt)
@@ -1919,6 +2021,76 @@ final class WorkspaceStore {
 			}
 		}
 		return result
+	}
+
+	private func loadDownloads(profileID: UUID?, limit: Int?) throws -> [DownloadRecord] {
+		var sql = """
+		SELECT id, sdk_download_id, profile_id, file_name, target_path, mime_type,
+		       received_bytes, total_bytes, state, is_paused, started_at, updated_at
+		FROM downloads
+		"""
+		if profileID != nil {
+			sql += " WHERE profile_id = ?"
+		}
+		sql += " ORDER BY updated_at DESC, rowid DESC"
+		if limit != nil {
+			sql += " LIMIT ?"
+		}
+		sql += ";"
+
+		let stmt = try prepare(sql)
+		defer { sqlite3_finalize(stmt) }
+		var bindIndex: Int32 = 1
+		if let profileID {
+			bindUUID(stmt, index: bindIndex, value: profileID)
+			bindIndex += 1
+		}
+		if let limit {
+			bindInt(stmt, index: bindIndex, value: limit)
+		}
+
+		var result: [DownloadRecord] = []
+		while true {
+			let rc = sqlite3_step(stmt)
+			if rc == SQLITE_ROW {
+				result.append(try readDownloadRow(stmt))
+			} else if rc == SQLITE_DONE {
+				break
+			} else {
+				throw lastSQLiteError()
+			}
+		}
+		return result
+	}
+
+	private func readDownloadRow(_ stmt: OpaquePointer) throws -> DownloadRecord {
+		guard let id = try columnUUID(stmt, index: 0),
+		      let rowProfileID = try columnUUID(stmt, index: 2),
+		      let fileName = columnString(stmt, index: 3),
+		      let targetPath = columnString(stmt, index: 4),
+		      let mimeType = columnString(stmt, index: 5),
+		      let receivedBytes = columnInt64(stmt, index: 6),
+		      let totalBytes = columnInt64(stmt, index: 7),
+		      let stateRaw = columnString(stmt, index: 8),
+		      let state = DownloadState(rawValue: stateRaw),
+		      let startedAt = columnDate(stmt, index: 10),
+		      let updatedAt = columnDate(stmt, index: 11) else {
+			throw WorkspaceStoreError.corruptedData("Invalid downloads row.")
+		}
+		return DownloadRecord(
+			id: id,
+			sdkDownloadID: columnUInt64(stmt, index: 1),
+			profileID: rowProfileID,
+			fileName: fileName,
+			targetPath: targetPath,
+			mimeType: mimeType,
+			receivedBytes: receivedBytes,
+			totalBytes: totalBytes,
+			state: state,
+			isPaused: columnBool(stmt, index: 9),
+			startedAt: startedAt,
+			updatedAt: updatedAt
+		)
 	}
 
 	// MARK: - Tree & Container Helpers
@@ -2392,6 +2564,22 @@ final class WorkspaceStore {
 		}
 	}
 
+	private func bindInt64(_ stmt: OpaquePointer, index: Int32, value: Int64?) {
+		if let value {
+			sqlite3_bind_int64(stmt, index, value)
+		} else {
+			sqlite3_bind_null(stmt, index)
+		}
+	}
+
+	private func bindUInt64(_ stmt: OpaquePointer, index: Int32, value: UInt64?) {
+		if let value {
+			sqlite3_bind_int64(stmt, index, Int64(bitPattern: value))
+		} else {
+			sqlite3_bind_null(stmt, index)
+		}
+	}
+
 	private func bindBool(_ stmt: OpaquePointer, index: Int32, value: Bool) {
 		sqlite3_bind_int(stmt, index, value ? 1 : 0)
 	}
@@ -2431,6 +2619,16 @@ final class WorkspaceStore {
 	private func columnInt(_ stmt: OpaquePointer, index: Int32) -> Int? {
 		guard sqlite3_column_type(stmt, index) != SQLITE_NULL else { return nil }
 		return Int(sqlite3_column_int64(stmt, index))
+	}
+
+	private func columnInt64(_ stmt: OpaquePointer, index: Int32) -> Int64? {
+		guard sqlite3_column_type(stmt, index) != SQLITE_NULL else { return nil }
+		return sqlite3_column_int64(stmt, index)
+	}
+
+	private func columnUInt64(_ stmt: OpaquePointer, index: Int32) -> UInt64? {
+		guard sqlite3_column_type(stmt, index) != SQLITE_NULL else { return nil }
+		return UInt64(bitPattern: sqlite3_column_int64(stmt, index))
 	}
 
 	private func columnBool(_ stmt: OpaquePointer, index: Int32) -> Bool {
