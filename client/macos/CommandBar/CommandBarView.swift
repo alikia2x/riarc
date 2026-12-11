@@ -10,6 +10,7 @@ protocol CommandBarDelegate: AnyObject {
 final class CommandBarView: NSView {
 	weak var delegate: CommandBarDelegate?
 	static let topInsetRatio: CGFloat = 1.0 / 3.0
+	static let compactWidth: CGFloat = 640
 	static let panelRadius: CGFloat = 12
 	let model: CommandBarViewModel
 	private let content: NSHostingView<CommandBarContent>
@@ -112,7 +113,7 @@ final class CommandBarView: NSView {
 
 	override func layout() {
 		super.layout()
-		let width = min(768, max(0, bounds.width - 64))
+		let width = min(Self.compactWidth, max(0, bounds.width - 64))
 		let top = bounds.height * Self.topInsetRatio
 		let listHeight = min(CGFloat(model.snapshot.suggestions.count) * 50, max(0, bounds.height - top - 94))
 		let height = 64 + (model.snapshot.suggestions.isEmpty ? 0 : listHeight + 15)
@@ -139,8 +140,8 @@ final class CommandBarView: NSView {
 		if !panelFrame.contains(convert(event.locationInWindow, from: nil)) { dismiss() }
 	}
 
-	func show(newTab: Bool, value: String, favicon: NSImage? = nil) {
-		model.show(newTab: newTab, text: value, favicon: favicon)
+	func show(newTab: Bool, value: String, favicon: NSImage? = nil, theme: SpaceTheme = .default) {
+		model.show(newTab: newTab, text: value, favicon: favicon, theme: theme)
 		isHidden = false
 		needsLayout = true
 		layoutSubtreeIfNeeded()

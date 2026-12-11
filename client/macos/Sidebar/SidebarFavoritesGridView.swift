@@ -6,14 +6,14 @@ struct SidebarFavoritesGridView: View {
 	@Environment(\.colorScheme) private var colorScheme
 	@State private var containerWidth: CGFloat = 260
 
+	static let gridColumnCount = 3
+
 	private var colors: BrowserColors {
 		SidebarAppearance.adaptiveColors(for: model.snapshot.activeTheme, systemColorScheme: colorScheme)
 	}
 
 	private var columnCount: Int {
-		let count = model.favorites.count
-		let maxColumns = containerWidth >= 290 ? 4 : (containerWidth >= 230 ? 3 : 2)
-		return min(maxColumns, max(2, count))
+		Self.gridColumnCount
 	}
 
 	var body: some View {
@@ -82,8 +82,6 @@ private struct SidebarFavoriteTileView: View {
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	@State private var hovered = false
-	@State private var showPreview = false
-	@State private var hoverWorkItem: DispatchWorkItem?
 	@State private var showingRename = false
 	@State private var draftTitle = ""
 
@@ -95,9 +93,13 @@ private struct SidebarFavoriteTileView: View {
 		model.snapshot.activeItemID == item.id
 	}
 
+	private var hasCommandBarFocusRing: Bool {
+		isActive && model.snapshot.commandBarFocusTarget == .activeTab
+	}
+
 	private var fillColor: NSColor {
 		if isActive {
-			return hovered ? colors.selectedHover : colors.selected
+			return SidebarAppearance.favoriteActiveFill(for: model.snapshot.activeTheme, colors: colors)
 		}
 		return hovered ? colors.hover : colors.location
 	}
@@ -123,7 +125,6 @@ private struct SidebarFavoriteTileView: View {
 	var body: some View {
 		ZStack(alignment: .topTrailing) {
 			Button {
-				cancelHoverPreview()
 				model.selectItem(id: item.id)
 			} label: {
 				ZStack {
@@ -177,18 +178,6 @@ private struct SidebarFavoriteTileView: View {
 					.frame(width: 6, height: 6)
 					.padding(6)
 					.allowsHitTesting(false)
-			} else if item.isSleeping {
-				Image(systemName: "moon.zzz")
-					.font(.system(size: 9.5))
-					.foregroundColor(Color(nsColor: colors.mutedText))
-					.padding(5)
-					.allowsHitTesting(false)
-			} else if item.isAwayFromAnchor {
-				Image(systemName: "arrow.uturn.backward.circle.fill")
-					.font(.system(size: 10))
-					.foregroundColor(Color(nsColor: colors.secondaryText))
-					.padding(5)
-					.allowsHitTesting(false)
 			}
 
 			if item.isAudible || item.isMuted {
@@ -197,7 +186,6 @@ private struct SidebarFavoriteTileView: View {
 					HStack {
 						Spacer(minLength: 0)
 						Button {
-							cancelHoverPreview()
 							model.toggleMute(item.id)
 						} label: {
 							Image(systemName: item.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
@@ -225,8 +213,10 @@ private struct SidebarFavoriteTileView: View {
 		.overlay(
 			RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius)
 				.strokeBorder(
-					isActive ? Color.accentColor.opacity(0.85) : Color.clear,
-					lineWidth: isActive ? 1.5 : 0
+					hasCommandBarFocusRing
+						? Color.accentColor
+						: (isActive ? Color(nsColor: colors.border).opacity(0.65) : Color.clear),
+					lineWidth: hasCommandBarFocusRing ? 2 : (isActive ? 0.5 : 0)
 				)
 		)
 		.overlay(
@@ -235,49 +225,15 @@ private struct SidebarFavoriteTileView: View {
 				trailing: model.dropTarget == .after(item.id)
 			)
 		)
-		.onHover { inside in
-			hovered = inside
-			if inside {
-				scheduleHoverPreview()
-			} else {
-				cancelHoverPreview()
-			}
-		}
+		.onHover { hovered = $0 }
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isActive)
 		.onDrag {
-			cancelHoverPreview()
 			return model.beginDrag(item.id)
 		}
 		.modifier(SidebarDragLifecycle(model: model))
 		.onDrop(of: [SidebarViewModel.dragType],
 		        delegate: FavoriteTileDropDelegate(model: model, itemID: item.id, tileWidth: tileWidth))
-		.popover(isPresented: $showPreview, arrowEdge: .trailing) {
-			VStack(alignment: .leading, spacing: 4) {
-				Text(item.title.isEmpty ? "Favorite" : item.title)
-					.font(.system(size: 12.5, weight: .semibold))
-					.lineLimit(2)
-				if !hostDisplay.isEmpty {
-					Text(hostDisplay)
-						.font(.system(size: 11))
-						.foregroundColor(.secondary)
-						.lineLimit(1)
-				}
-				HStack(spacing: 6) {
-					Label(item.isLive ? "Live" : "Dormant",
-					      systemImage: item.isLive ? "circle.fill" : "circle.dashed")
-						.font(.system(size: 10.5))
-						.foregroundColor(item.isLive ? .green : .secondary)
-					if item.isAwayFromAnchor {
-						Text("Away from Anchor")
-							.font(.system(size: 10.5))
-							.foregroundColor(.orange)
-					}
-				}
-			}
-			.padding(10)
-			.frame(minWidth: 160, maxWidth: 240, alignment: .leading)
-		}
 		.popover(isPresented: $showingRename, arrowEdge: .bottom) {
 			VStack(alignment: .leading, spacing: 8) {
 				Text("Rename Favorite")
@@ -304,7 +260,6 @@ private struct SidebarFavoriteTileView: View {
 			Button("Unpin to Today") { model.demoteFromFavorite(item.id, toSection: .today) }
 			Divider()
 			Button("Rename…") {
-				cancelHoverPreview()
 				draftTitle = item.title
 				showingRename = true
 			}
@@ -317,23 +272,6 @@ private struct SidebarFavoriteTileView: View {
 		showingRename = false
 		let trimmed = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
 		model.renameItem(item.id, customTitle: trimmed.isEmpty ? nil : trimmed)
-	}
-
-	private func scheduleHoverPreview() {
-		hoverWorkItem?.cancel()
-		let work = DispatchWorkItem {
-			if hovered && !showingRename && !model.hasActiveDrag {
-				showPreview = true
-			}
-		}
-		hoverWorkItem = work
-		DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
-	}
-
-	private func cancelHoverPreview() {
-		hoverWorkItem?.cancel()
-		hoverWorkItem = nil
-		showPreview = false
 	}
 }
 

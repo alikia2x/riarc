@@ -7,9 +7,6 @@ struct SidebarSpaceSwitcherView: View {
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	@State private var showingCreateSpace = false
-	@State private var showingHistory = false
-	@State private var showingArchives = false
-	@State private var showingDownloads = false
 	@State private var renamingSpace: SidebarSpaceItem?
 	@State private var renameDraft = ""
 
@@ -32,43 +29,15 @@ struct SidebarSpaceSwitcherView: View {
 
 	var body: some View {
 		HStack(spacing: 6) {
-			SidebarIconButton(
-				symbol: "clock.arrow.circlepath",
-				label: "History",
-				foreground: colors.toolbarIcon,
-				hoverFill: colors.hover,
-				symbolSize: 13
-			) {
-				showingHistory = true
-			}
-			.popover(isPresented: $showingHistory, arrowEdge: .top) {
-				SidebarHistoryView(model: model, isPresented: $showingHistory)
-					.id(model.snapshot.activeProfile?.id)
-			}
-
-			SidebarIconButton(
-				symbol: "archivebox",
-				label: "Recent Archives",
-				foreground: colors.toolbarIcon,
-				hoverFill: colors.hover,
-				symbolSize: 13
-			) {
-				showingArchives = true
-			}
-			.popover(isPresented: $showingArchives, arrowEdge: .top) {
-				SidebarRecentArchivesView(model: model, isPresented: $showingArchives)
-					.id(model.snapshot.activeProfile?.id)
-			}
-
 			ZStack {
 				SidebarIconButton(
-					symbol: "arrow.down.circle",
-					label: "Downloads",
+					symbol: "archivebox",
+					label: "Library",
 					foreground: colors.toolbarIcon,
 					hoverFill: colors.hover,
 					symbolSize: 13
 				) {
-					showingDownloads = true
+					model.isLibraryPresented.toggle()
 				}
 
 				if model.snapshot.hasActiveDownloads {
@@ -88,10 +57,12 @@ struct SidebarSpaceSwitcherView: View {
 					}
 				}
 			}
-			.popover(isPresented: $showingDownloads, arrowEdge: .top) {
-				SidebarFullDownloadsView(model: model, isPresented: $showingDownloads)
+			.popover(isPresented: $model.isLibraryPresented, arrowEdge: .top) {
+				SidebarLibraryView(model: model, isPresented: $model.isLibraryPresented)
 					.id(model.snapshot.activeProfile?.id)
 			}
+
+			Spacer(minLength: 4)
 
 			ScrollView(.horizontal, showsIndicators: false) {
 				HStack(spacing: 4) {
@@ -109,31 +80,54 @@ struct SidebarSpaceSwitcherView: View {
 				}
 				.padding(.vertical, 2)
 			}
-			.frame(maxWidth: .infinity, alignment: .leading)
+			.fixedSize(horizontal: true, vertical: false)
+			.frame(maxWidth: .infinity, alignment: .center)
 
-			SidebarIconButton(
-				symbol: "plus",
-				label: "New Space",
-				foreground: colors.toolbarIcon,
-				hoverFill: colors.hover,
-				symbolSize: 13
-			) {
-				showingCreateSpace = true
+			Spacer(minLength: 4)
+
+			Menu {
+				Button {
+					model.createFolder(title: "New Folder", parentFolderID: nil)
+				} label: {
+					Label("New Folder", systemImage: "folder.badge.plus")
+				}
+
+				Button {
+					showingCreateSpace = true
+				} label: {
+					Label("New Space", systemImage: "plus.rectangle.on.folder")
+				}
+
+				Divider()
+
+				Menu("Import…") {
+					ForEach(ImportSource.allCases, id: \.self) { source in
+						Button(source.displayName) {
+							model.perform(.importWorkspace(source))
+						}
+					}
+				}
+			} label: {
+				Image(systemName: "plus")
+					.font(.system(size: 13, weight: .regular))
+					.foregroundColor(Color(nsColor: colors.toolbarIcon))
+					.frame(width: 24, height: 24)
+					.contentShape(RoundedRectangle(cornerRadius: 6))
 			}
+			.menuStyle(.borderlessButton)
+			.menuIndicator(.hidden)
+			.fixedSize()
+			.focusable(false)
+			.help("New Folder, Space, or Import")
+			.accessibilityLabel(Text("Create or Import"))
 			.popover(isPresented: $showingCreateSpace, arrowEdge: .top) {
 				CreateSpacePopover(model: model, isPresented: $showingCreateSpace)
 			}
 		}
 		.padding(.horizontal, 10)
-		.padding(.top, 6)
+		.padding(.top, 4)
 		.padding(.bottom, 6)
-		.frame(height: 38)
-		.overlay(
-			Rectangle()
-				.fill(Color(nsColor: colors.border))
-				.frame(height: 0.5),
-			alignment: .top
-		)
+		.frame(height: 36)
 		.popover(item: $renamingSpace, arrowEdge: .top) { space in
 			VStack(alignment: .leading, spacing: 8) {
 				Text("Rename Space")
@@ -154,16 +148,6 @@ struct SidebarSpaceSwitcherView: View {
 			.padding(10)
 		}
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: model.snapshot.activeSpaceID)
-		.onChange(of: model.snapshot.historyPresentationToken) { _, token in
-			if token > 0 {
-				showingHistory = true
-			}
-		}
-		.onChange(of: model.snapshot.downloadsPresentationToken) { _, token in
-			if token > 0 {
-				showingDownloads.toggle()
-			}
-		}
 	}
 
 	private func commitSpaceRename(_ space: SidebarSpaceItem) {
@@ -186,24 +170,23 @@ private struct SidebarSpaceButton: View {
 		Button {
 			model.selectSpace(space.id)
 		} label: {
-			HStack(spacing: 5) {
-				Image(systemName: space.iconName)
-					.font(.system(size: 12.5, weight: space.isActive ? .semibold : .regular))
-				if space.isActive {
-					Text(space.name)
-						.font(.system(size: 11.5, weight: .medium))
-						.lineLimit(1)
-						.truncationMode(.tail)
+			Group {
+				if space.isActive || hovered {
+					Image(systemName: space.iconName)
+						.font(.system(size: 11.5, weight: space.isActive ? .semibold : .regular))
+				} else {
+					Circle()
+						.fill(Color(nsColor: colors.mutedText).opacity(0.75))
+						.frame(width: 5, height: 5)
 				}
 			}
 			.foregroundColor(Color(nsColor: space.isActive ? colors.text : colors.secondaryText))
-			.padding(.horizontal, space.isActive ? 9 : 7)
-			.frame(height: 26)
+			.frame(width: 22, height: 22)
 			.background(
-				RoundedRectangle(cornerRadius: 8)
-					.fill(Color(nsColor: space.isActive ? colors.selected : (hovered ? colors.hover : .clear)))
+				RoundedRectangle(cornerRadius: 6)
+					.fill(Color(nsColor: space.isActive ? colors.hover : (hovered ? colors.hover : .clear)))
 			)
-			.contentShape(RoundedRectangle(cornerRadius: 8))
+			.contentShape(RoundedRectangle(cornerRadius: 6))
 		}
 		.buttonStyle(PlainButtonStyle())
 		.focusable(false)

@@ -29,24 +29,18 @@ struct SidebarFolderRowView: View {
 
 	var body: some View {
 		HStack(spacing: 8) {
-			Button {
-				model.toggleFolderCollapsed(node.id)
-			} label: {
+			if let customIcon = node.iconName, !customIcon.isEmpty, customIcon != "folder" {
+				Image(systemName: customIcon)
+					.font(.system(size: 13, weight: .medium))
+					.foregroundColor(Color(nsColor: tintNSColor))
+					.frame(width: 14, height: 14)
+			} else {
 				Image(systemName: "chevron.right")
 					.font(.system(size: 10.5, weight: .semibold))
-					.foregroundColor(Color(nsColor: colors.mutedText))
+					.foregroundColor(Color(nsColor: node.colorTintHex == nil ? colors.mutedText : tintNSColor))
 					.rotationEffect(.degrees(node.isCollapsed ? 0 : 90))
 					.frame(width: 14, height: 14)
-					.contentShape(Rectangle())
 			}
-			.buttonStyle(PlainButtonStyle())
-			.focusable(false)
-			.accessibilityLabel(Text(node.isCollapsed ? "Expand Folder" : "Collapse Folder"))
-
-			Image(systemName: node.iconName ?? "folder")
-				.font(.system(size: 13.5, weight: .medium))
-				.foregroundColor(Color(nsColor: tintNSColor))
-				.frame(width: 16, height: 14)
 
 			if isRenaming {
 				TextField("Folder Name", text: $draftTitle)
@@ -65,21 +59,8 @@ struct SidebarFolderRowView: View {
 			}
 
 			Spacer(minLength: 0)
-
-			if hovered && !isRenaming {
-				SidebarIconButton(
-					symbol: "ellipsis",
-					label: "Folder Options",
-					foreground: colors.secondaryText,
-					hoverFill: colors.closeHover,
-					symbolSize: 12
-				) {
-					draftIcon = node.iconName ?? "folder"
-					draftColorHex = node.colorTintHex
-					showingAppearance = true
-				}
-			}
 		}
+		.accessibilityLabel(Text("\(node.title.isEmpty ? "Folder" : node.title), \(node.isCollapsed ? "collapsed" : "expanded")"))
 		.padding(.leading, 8 + CGFloat(node.depth) * SidebarAppearance.folderIndentWidth)
 		.padding(.trailing, 8)
 		.frame(height: SidebarAppearance.rowHeight)

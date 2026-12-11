@@ -118,6 +118,7 @@ final class WorkspaceSessionState {
 	var copiedCleanURLToken: Int = 0
 	var historyPresentationToken: Int = 0
 	var downloadsPresentationToken: Int = 0
+	var libraryPresentationToken: Int = 0
 	private static let maxTrackedIDs = 256
 	private var intentionalClosingTracker = BoundedFIFOIdentifierSet<ri_handle>(capacity: maxTrackedIDs)
 	private var removedSDKDownloadTracker = BoundedFIFOIdentifierSet<UInt64>(capacity: maxTrackedIDs)
@@ -414,7 +415,8 @@ final class WorkspaceSessionState {
 		animated: Bool = true,
 		recoveryStates: [UUID: TabRecoveryState] = [:],
 		canUndoWorkspace: Bool = false,
-		undoActionName: String? = nil
+		undoActionName: String? = nil,
+		commandBarFocusTarget: CommandBarFocusTarget = .none
 	) -> SidebarSnapshot {
 		let space = activeSpace
 		let profile = activeProfile ?? snapshot.profiles.first
@@ -486,6 +488,8 @@ final class WorkspaceSessionState {
 			copiedCleanURLToken: copiedCleanURLToken,
 			historyPresentationToken: historyPresentationToken,
 			downloadsPresentationToken: downloadsPresentationToken,
+			libraryPresentationToken: libraryPresentationToken,
+			commandBarFocusTarget: commandBarFocusTarget,
 			animated: animated
 		)
 	}

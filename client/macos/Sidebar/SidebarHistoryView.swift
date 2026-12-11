@@ -4,6 +4,7 @@ import SwiftUI
 struct SidebarHistoryView: View {
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
+	var embedded: Bool = false
 	@State private var searchQuery = ""
 
 	private static let relativeFormatter: RelativeDateTimeFormatter = {
@@ -95,7 +96,8 @@ struct SidebarHistoryView: View {
 			}
 		}
 		.padding(12)
-		.frame(width: 340)
+		.frame(width: embedded ? nil : 340)
+		.frame(maxWidth: embedded ? .infinity : nil)
 		.id(model.snapshot.activeProfile?.id)
 		.onChange(of: model.snapshot.activeProfile?.id) { _, _ in
 			searchQuery = ""

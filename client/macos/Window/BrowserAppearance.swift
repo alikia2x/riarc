@@ -32,8 +32,39 @@ struct BrowserColors {
 	var locationHover: NSColor { overlay(dark: 0.07, light: 0.07) }
 	var closeHover: NSColor { overlay(dark: 0.10, light: 0.07) }
 	var border: NSColor { overlay(dark: 0.18, light: 0.12) }
+	var activeTabFill: NSColor { isDark ? NSColor(white: 0.25, alpha: 0.96) : NSColor(white: 0.98, alpha: 0.96) }
+	var activeTabHoverFill: NSColor { isDark ? NSColor(white: 0.29, alpha: 0.98) : NSColor(white: 1.0, alpha: 0.99) }
+	var activeTabText: NSColor { isDark ? NSColor(white: 0.96, alpha: 1.0) : NSColor(white: 0.11, alpha: 1.0) }
+	var activeTabSecondaryText: NSColor { isDark ? NSColor(white: 0.72, alpha: 1.0) : NSColor(white: 0.42, alpha: 1.0) }
+	var toastFill: NSColor { isDark ? NSColor(white: 0.16, alpha: 0.94) : NSColor(white: 0.98, alpha: 0.95) }
+	var toastText: NSColor { isDark ? NSColor(white: 0.95, alpha: 1.0) : NSColor(white: 0.12, alpha: 1.0) }
 	var floatingShadowOpacity: Float { isDark ? 0.42 : 0.18 }
 	var commandShadowOpacity: Float { isDark ? 0.55 : 0.20 }
+
+	func commandSelectionColor(for theme: SpaceTheme) -> NSColor {
+		guard theme.style != .default, let primary = theme.colors.first else {
+			return commandSelection
+		}
+		let base: CGFloat = isDark ? 0.18 : 0.88
+		let weight: CGFloat = isDark ? 0.62 : 0.42
+		let r = min(1, max(0, CGFloat(primary.red) * weight + base * (1 - weight)))
+		let g = min(1, max(0, CGFloat(primary.green) * weight + base * (1 - weight)))
+		let b = min(1, max(0, CGFloat(primary.blue) * weight + base * (1 - weight)))
+		return NSColor(srgbRed: r, green: g, blue: b, alpha: isDark ? 0.86 : 0.78)
+	}
+
+	func commandSelectionTextColor(for theme: SpaceTheme) -> NSColor {
+		guard theme.style != .default, let primary = theme.colors.first else {
+			return commandText
+		}
+		let base: CGFloat = isDark ? 0.18 : 0.88
+		let weight: CGFloat = isDark ? 0.62 : 0.42
+		let r = min(1, max(0, CGFloat(primary.red) * weight + base * (1 - weight)))
+		let g = min(1, max(0, CGFloat(primary.green) * weight + base * (1 - weight)))
+		let b = min(1, max(0, CGFloat(primary.blue) * weight + base * (1 - weight)))
+		let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+		return luminance < 0.56 ? NSColor(white: 0.98, alpha: 1.0) : NSColor(white: 0.10, alpha: 1.0)
+	}
 
 	private func gray(dark: CGFloat, light: CGFloat, alpha: CGFloat = 1) -> NSColor {
 		NSColor(white: isDark ? dark : light, alpha: alpha)

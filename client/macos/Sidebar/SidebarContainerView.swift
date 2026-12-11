@@ -69,7 +69,7 @@ final class SidebarContainerView: NSView {
 			self?.layoutDelegate?.sidebarResizeInteractionChanged(true)
 		}
 		resizeHandle.onResize = { [weak self] width in
-			self?.layoutDelegate?.sidebarResize(to: width + 6)
+			self?.layoutDelegate?.sidebarResize(to: width + ArcLayoutContainerView.stageInset)
 		}
 		resizeHandle.onEnd = { [weak self] in
 			self?.layoutDelegate?.sidebarResizeInteractionChanged(false)
@@ -231,6 +231,12 @@ final class SidebarContainerView: NSView {
 			hideTimer?.invalidate()
 			hideTimer = nil
 		}
+	}
+
+	var urlBarAnchorFrameInSuperview: NSRect {
+		let localMaxY = bounds.height - 50
+		let localRect = NSRect(x: 10, y: localMaxY - 36, width: max(0, bounds.width - 20), height: 36)
+		return convert(localRect, to: superview)
 	}
 
 	func updatePresentationGeometry() {

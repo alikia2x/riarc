@@ -89,13 +89,8 @@ struct SidebarDownloadsStackView: View {
 			}
 		}
 		.padding(.horizontal, 10)
-		.padding(.vertical, 6)
-		.overlay(
-			Rectangle()
-				.fill(Color(nsColor: colors.border))
-				.frame(height: 0.5),
-			alignment: .top
-		)
+		.padding(.bottom, 4)
+		.shadow(color: Color.black.opacity(colors.isDark ? 0.30 : 0.12), radius: 6, x: 0, y: 2)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: stackItems.map(\.id))
 	}
 }
@@ -251,6 +246,7 @@ private struct DownloadStackCardView: View {
 struct SidebarFullDownloadsView: View {
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
+	var embedded: Bool = false
 	@State private var searchQuery = ""
 
 	private var filteredDownloads: [DownloadRecord] {
@@ -338,7 +334,8 @@ struct SidebarFullDownloadsView: View {
 			}
 		}
 		.padding(12)
-		.frame(width: 340)
+		.frame(width: embedded ? nil : 340)
+		.frame(maxWidth: embedded ? .infinity : nil)
 		.id(model.snapshot.activeProfile?.id)
 		.onChange(of: model.snapshot.activeProfile?.id) { _, _ in
 			searchQuery = ""

@@ -59,4 +59,16 @@ enum SidebarAppearance {
 		}
 		return BrowserColors(isDark: systemColorScheme == .dark)
 	}
+
+	static func favoriteActiveFill(for theme: SpaceTheme, colors: BrowserColors) -> NSColor {
+		guard theme.style != .default, let primary = theme.colors.first else {
+			return colors.isDark ? NSColor(white: 1.0, alpha: 0.22) : NSColor(white: 1.0, alpha: 0.72)
+		}
+		let base: CGFloat = colors.isDark ? 0.25 : 0.92
+		let weight: CGFloat = colors.isDark ? 0.45 : 0.35
+		let r = min(1, max(0, CGFloat(primary.red) * weight + base * (1 - weight)))
+		let g = min(1, max(0, CGFloat(primary.green) * weight + base * (1 - weight)))
+		let b = min(1, max(0, CGFloat(primary.blue) * weight + base * (1 - weight)))
+		return NSColor(srgbRed: r, green: g, blue: b, alpha: colors.isDark ? 0.78 : 0.82)
+	}
 }

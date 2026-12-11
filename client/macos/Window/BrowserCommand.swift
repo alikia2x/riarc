@@ -58,6 +58,7 @@ enum BrowserCommand: Equatable {
     case copyCleanURL
     case showHistory
     case showDownloads
+    case openLibrary
     case quit
 
     var title: String {
@@ -99,6 +100,7 @@ enum BrowserCommand: Equatable {
         case .copyCleanURL: return "Copy Clean URL"
         case .showHistory: return "Show History"
         case .showDownloads: return "Show Downloads"
+        case .openLibrary: return "Open Library"
         case .quit: return "Quit RiArc"
         }
     }
@@ -142,6 +144,7 @@ enum BrowserCommand: Equatable {
         case .copyCleanURL: return "C"
         case .showHistory: return "y"
         case .showDownloads: return "J"
+        case .openLibrary: return ""
         case .quit: return "q"
         }
     }
@@ -161,7 +164,7 @@ enum BrowserCommand: Equatable {
             return .control
         case .selectPreviousTab:
             return [.control, .shift]
-        case .resetPinnedTab, .newFolder, .newSpace, .toggleMuteTab, .importWorkspace:
+        case .resetPinnedTab, .newFolder, .newSpace, .toggleMuteTab, .importWorkspace, .openLibrary:
             return []
         }
     }
@@ -173,7 +176,7 @@ enum BrowserCommand: Equatable {
         case .newTab, .editLocation, .toggleSidebar, .selectNextTab, .selectPreviousTab,
              .selectTab, .selectSpace, .selectPreviousSpace, .selectNextSpace, .clearTodayTabs,
              .newFolder, .newSpace, .reopenClosedTab, .undoWorkspace, .redoWorkspace,
-             .showHistory, .showDownloads:
+             .showHistory, .showDownloads, .openLibrary:
             return .window
         case .closeTab, .reload, .reloadIgnoringCache, .stop, .back, .forward,
              .togglePinActiveTab, .resetPinnedTab, .find, .findNext, .findPrevious,

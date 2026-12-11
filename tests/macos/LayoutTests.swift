@@ -326,21 +326,21 @@ struct LayoutTests {
 		presentation.hovered = false
 		container.apply(presentation, animated: false)
 		container.layout()
-		precondition(container.stage.frame == container.bounds.insetBy(dx: 6, dy: 6), "floating mode must preserve the viewport edge insets")
+		precondition(container.stage.frame == container.bounds.insetBy(dx: 8, dy: 8), "floating mode must preserve the viewport edge insets")
 
 		// Floating mode hovered does not alter stage geometry
 		presentation.hovered = true
 		container.apply(presentation, animated: false)
 		container.layout()
-		precondition(container.stage.frame == container.bounds.insetBy(dx: 6, dy: 6), "floating sidebar hover must not resize the stage")
+		precondition(container.stage.frame == container.bounds.insetBy(dx: 8, dy: 8), "floating sidebar hover must not resize the stage")
 
 		// Pinned mode layout: stage is inset
 		presentation.pinned = true
 		presentation.resize(to: 300)
 		container.apply(presentation, animated: false)
 		container.layout()
-		precondition(container.stage.frame.width == 1000 - 300 - 12, "pinned sidebar must offset and shrink stage")
-		precondition(container.sidebar.frame.width == 300 - 6, "sidebar frame width matches presentation")
+		precondition(container.stage.frame.width == 1000 - 300 - 16, "pinned sidebar must offset and shrink stage")
+		precondition(container.sidebar.frame.width == 300 - 8, "sidebar frame width matches presentation")
 	}
 
 	static func testClosingTabs() {
@@ -444,8 +444,12 @@ struct LayoutTests {
 		// Show as New Tab
 		commandBar.show(newTab: true, value: "")
 		precondition(!commandBar.isHidden)
+		commandBar.layout()
+		precondition(commandBar.panelFrame.width == CommandBarView.compactWidth, "command bar must use compact Arc width")
 
-		commandBar.show(newTab: false, value: "https://example.com")
+		commandBar.show(newTab: false, value: "https://example.com", theme: .ocean)
+		precondition(commandBar.model.selectionFillColor != BrowserColors(isDark: false).commandSelection,
+		             "themed space must tint Command Bar selection color")
 		precondition(delegate.changedText == "https://example.com" && delegate.cursorUTF8 == 19)
 		commandBar.updateSuggestions([
 			CommandBarSuggestion(title: "First", detail: "example.com", isSearch: false),
@@ -651,7 +655,7 @@ struct LayoutTests {
 		content.autoresizingMask = [.width, .height]
 		container.stage.webHostView.addSubview(content)
 		let dockedWidth = container.stage.frame.width
-		let floatingFrame = container.bounds.insetBy(dx: 6, dy: 6)
+		let floatingFrame = container.bounds.insetBy(dx: 8, dy: 8)
 		let floatingWidth = floatingFrame.width
 		let verticalOrigin = container.stage.frame.minY
 		let viewportHeight = container.stage.frame.height
@@ -717,7 +721,7 @@ struct LayoutTests {
 		for _ in 0..<10 {
 			state.togglePinned()
 			container.apply(state, animated: false)
-			precondition(container.stage.frame.minY == 6 && container.stage.frame.height == originalHeight,
+			precondition(container.stage.frame.minY == 8 && container.stage.frame.height == originalHeight,
 			             "repeated sidebar toggles must not accumulate a vertical viewport offset")
 			precondition(container.stage.webHostView.frame == container.stage.bounds && container.stage.overlayHostView.frame == container.stage.bounds,
 			             "stage host views must match stage bounds")
@@ -738,8 +742,11 @@ struct LayoutTests {
 		let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 280, height: 600))
 		let delegate = MockSidebarActionDelegate()
 		sidebar.actionDelegate = delegate
-		sidebar.update(items: [], activeHandle: nil, url: "https://example.com", favicon: nil, animated: false)
-		precondition(sidebar.model.snapshot.locationURL == "https://example.com")
+		sidebar.update(items: [], activeHandle: nil, url: "https://www.example.com/path", favicon: nil, animated: false)
+		precondition(sidebar.model.snapshot.locationURL == "https://www.example.com/path")
+		precondition(SidebarHeaderView.displayHost(for: "https://www.example.com/path") == "example.com")
+		precondition(SidebarHeaderView.displayHost(for: "") == "Search or Enter URL...")
+		precondition(SidebarFavoritesGridView.gridColumnCount == 3)
 		sidebar.model.perform(.editLocation)
 		precondition(delegate.lastCommand == .editLocation, "the address capsule must route the location command")
 		sidebar.model.perform(.newTab)

@@ -8,8 +8,9 @@ struct SidebarView: View {
 		VStack(spacing: 0) {
 			SidebarHeaderView(model: model)
 			SidebarFavoritesGridView(model: model)
+			SidebarSpaceHeaderView(model: model)
 			SidebarTabListView(model: model)
-				.padding(.top, 4)
+				.padding(.top, 2)
 			if !model.snapshot.stackDownloads.isEmpty {
 				SidebarDownloadsStackView(model: model)
 			}

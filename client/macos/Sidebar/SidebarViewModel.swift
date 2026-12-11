@@ -60,6 +60,8 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarFind()
 	func sidebarPrint()
 	func sidebarToggleDevTools()
+	func sidebarOpenInlineURLBar()
+	func sidebarRemovePinnedItem(_ itemID: UUID)
 }
 
 extension SidebarActionDelegate {
@@ -116,6 +118,8 @@ extension SidebarActionDelegate {
 	func sidebarFind() {}
 	func sidebarPrint() {}
 	func sidebarToggleDevTools() {}
+	func sidebarOpenInlineURLBar() {}
+	func sidebarRemovePinnedItem(_ itemID: UUID) {}
 }
 
 struct SidebarSpaceItem: Identifiable, Equatable {
@@ -315,6 +319,8 @@ struct SidebarSnapshot {
 	var copiedCleanURLToken: Int = 0
 	var historyPresentationToken: Int = 0
 	var downloadsPresentationToken: Int = 0
+	var libraryPresentationToken: Int = 0
+	var commandBarFocusTarget: CommandBarFocusTarget = .none
 	var animated = true
 
 	var stackDownloads: [DownloadRecord] {
@@ -331,6 +337,36 @@ struct SidebarSnapshot {
 	}
 }
 
+enum CommandBarFocusTarget: Equatable, Sendable {
+	case none
+	case newTab
+	case activeTab
+}
+
+enum SidebarLibraryTab: String, CaseIterable, Identifiable, Equatable, Sendable {
+	case archives
+	case downloads
+	case history
+
+	var id: String { rawValue }
+
+	var title: String {
+		switch self {
+		case .archives: return "Archives"
+		case .downloads: return "Downloads"
+		case .history: return "History"
+		}
+	}
+
+	var symbol: String {
+		switch self {
+		case .archives: return "archivebox"
+		case .downloads: return "arrow.down.circle"
+		case .history: return "clock.arrow.circlepath"
+		}
+	}
+}
+
 enum SidebarDropTarget: Equatable {
 	case before(UUID)
 	case after(UUID)
@@ -344,6 +380,8 @@ final class SidebarViewModel: ObservableObject {
 	weak var delegate: SidebarActionDelegate?
 	@Published private(set) var snapshot = SidebarSnapshot()
 	@Published var dropTarget: SidebarDropTarget?
+	@Published var selectedLibraryTab: SidebarLibraryTab = .archives
+	@Published var isLibraryPresented = false
 	private(set) var draggedItemID: UUID?
 	private var dragToken: UUID?
 	private var pendingDropToken: UUID?
@@ -387,7 +425,20 @@ final class SidebarViewModel: ObservableObject {
 	}
 
 	func update(_ snapshot: SidebarSnapshot) {
+		let previousHistoryToken = self.snapshot.historyPresentationToken
+		let previousDownloadsToken = self.snapshot.downloadsPresentationToken
+		let previousLibraryToken = self.snapshot.libraryPresentationToken
 		self.snapshot = snapshot
+		if snapshot.historyPresentationToken > previousHistoryToken {
+			selectedLibraryTab = .history
+			isLibraryPresented = true
+		} else if snapshot.downloadsPresentationToken > previousDownloadsToken {
+			selectedLibraryTab = .downloads
+			isLibraryPresented = true
+		} else if snapshot.libraryPresentationToken > previousLibraryToken {
+			selectedLibraryTab = .archives
+			isLibraryPresented = true
+		}
 		if let draggedItemID, !containsItem(draggedItemID) {
 			finishDrag()
 		}
@@ -696,6 +747,21 @@ final class SidebarViewModel: ObservableObject {
 		delegate?.sidebarToggleDevTools()
 	}
 
+	func openInlineURLBar() {
+		finishDrag()
+		delegate?.sidebarOpenInlineURLBar()
+	}
+
+	func removePinnedItem(_ itemID: UUID) {
+		finishDrag()
+		delegate?.sidebarRemovePinnedItem(itemID)
+	}
+
+	func openLibrary(tab: SidebarLibraryTab = .archives) {
+		selectedLibraryTab = tab
+		isLibraryPresented = true
+	}
+
 	static func finderItemProvider(for record: DownloadRecord) -> NSItemProvider? {
 		guard let url = record.finderDragURL else { return nil }
 		return NSItemProvider(contentsOf: url)
@@ -755,6 +821,19 @@ final class SidebarViewModel: ObservableObject {
 		hasActiveDrag: Bool
 	) -> Bool {
 		!pinnedNodes.isEmpty || !todayNodes.isEmpty || hasActiveDrag
+	}
+
+	static func shouldShowTidyButton(todayCount: Int) -> Bool {
+		todayCount >= 6
+	}
+
+	static func todayTabCount(in nodes: [SidebarTreeNode]) -> Int {
+		nodes.reduce(0) { partial, node in
+			if node.kind == .tab {
+				return partial + 1
+			}
+			return partial + todayTabCount(in: node.children)
+		}
 	}
 
 	// MARK: - Drag and Drop

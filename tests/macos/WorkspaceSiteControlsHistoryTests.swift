@@ -498,11 +498,19 @@ enum WorkspaceSiteControlsHistoryTests {
 			precondition(copiedStrings == ["https://news.example:8443/story?id=42#comments"],
 			             "Cmd+Shift+C must copy cleaned URL without tracking params")
 			precondition(coordinator.sidebarView.model.snapshot.copiedCleanURLToken == initialCopiedToken + 1)
+			let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+			let layout = window.contentView as! ArcLayoutContainerView
+			precondition(layout.isToastVisible && layout.activeToastMessage == "Copied Current URL",
+			             "copyCleanURL must show floating Copied Current URL toast")
+			layout.dismissToast()
+			precondition(!layout.isToastVisible)
 
-			// .showHistory increments presentation token for History popover.
+			// .showHistory increments presentation token and selects Library History tab.
 			let initialHistoryToken = coordinator.sidebarView.model.snapshot.historyPresentationToken
 			coordinator.perform(.showHistory)
 			precondition(coordinator.sidebarView.model.snapshot.historyPresentationToken == initialHistoryToken + 1)
+			precondition(coordinator.sidebarView.model.isLibraryPresented && coordinator.sidebarView.model.selectedLibraryTab == .history,
+			             "Cmd+Y must open Library to History tab")
 
 			// Opening a history URL creates and attaches a new tab.
 			let countBeforeOpen = SiteControlsMockSDK.createdTabURLs.count

@@ -618,6 +618,11 @@ enum WorkspaceDownloadsTests {
 				precondition(viewModel.snapshot.downloads.isEmpty)
 				let afterLiveRemove = try store.listDownloads(profileID: profile.id)
 				precondition(afterLiveRemove.isEmpty)
+
+				// Cmd+Shift+J opens unified Library directly to Downloads tab.
+				coordinator.perform(.showDownloads)
+				precondition(viewModel.isLibraryPresented && viewModel.selectedLibraryTab == .downloads,
+				             "showDownloads must open Library to Downloads tab")
 			}
 		} catch {
 			preconditionFailure("testCoordinatorDownloadFlowExemptionsControlsAndDragOut failed: \(error)")

@@ -207,53 +207,27 @@ struct SidebarSiteControlsView: View {
 
 			Divider()
 
-			VStack(spacing: 6) {
-				HStack(spacing: 6) {
-					Button {
-						model.copyCleanURL()
-					} label: {
-						Label("Copy Clean URL", systemImage: "link")
-							.frame(maxWidth: .infinity)
-					}
-					.buttonStyle(.bordered)
-					.controlSize(.small)
-					.disabled(model.snapshot.locationURL.isEmpty)
-
-					Button {
-						model.find()
-						isPresented = false
-					} label: {
-						Label("Find in Page", systemImage: "magnifyingglass")
-							.frame(maxWidth: .infinity)
-					}
-					.buttonStyle(.bordered)
-					.controlSize(.small)
-					.disabled(!hasLiveTab)
+			HStack(spacing: 6) {
+				Button {
+					model.copyCleanURL()
+				} label: {
+					Label("Copy Clean URL", systemImage: "link")
+						.frame(maxWidth: .infinity)
 				}
+				.buttonStyle(.bordered)
+				.controlSize(.small)
+				.disabled(model.snapshot.locationURL.isEmpty)
 
-				HStack(spacing: 6) {
-					Button {
-						model.print()
-						isPresented = false
-					} label: {
-						Label("Print", systemImage: "printer")
-							.frame(maxWidth: .infinity)
-					}
-					.buttonStyle(.bordered)
-					.controlSize(.small)
-					.disabled(!hasLiveTab)
-
-					Button {
-						model.toggleDevTools()
-						isPresented = false
-					} label: {
-						Label("Developer Tools", systemImage: "wrench.and.screwdriver")
-							.frame(maxWidth: .infinity)
-					}
-					.buttonStyle(.bordered)
-					.controlSize(.small)
-					.disabled(!hasLiveTab)
+				Button {
+					model.toggleDevTools()
+					isPresented = false
+				} label: {
+					Label("Developer Tools", systemImage: "wrench.and.screwdriver")
+						.frame(maxWidth: .infinity)
 				}
+				.buttonStyle(.bordered)
+				.controlSize(.small)
+				.disabled(!hasLiveTab)
 			}
 		}
 		.padding(12)

@@ -53,14 +53,23 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	let recoveryMonitor: TabRecoveryMonitor
 	private(set) var tabExemptions: [UUID: TabExemptionFlags] = [:]
 
+	private enum ActiveOmnibarSurface {
+		case commandBar
+		case inlineURLBar
+	}
+
 	private enum CommandBarEntry {
 		case omnibar(candidateID: UInt64, url: String, title: String)
 		case archive(archiveID: UUID, url: String, title: String)
+		case switchToTab(itemID: UUID, title: String, url: String)
+		case action(command: BrowserCommand, title: String)
 	}
 
 	private var queryID: UInt64 = 0
 	private var snapshotGeneration: UInt64 = 0
 	private var presentedQueryID: UInt64?
+	private var activeOmnibarSurface: ActiveOmnibarSurface = .commandBar
+	private var lastCommandBarQueryText = ""
 	private var commandBarEntries: [CommandBarEntry] = []
 	private var commandBarEntryKeys: [String] = []
 	private var currentArchiveMatches: [ArchiveRecord] = []
@@ -195,6 +204,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		window.delegate = self
 		layout.sidebar.actionDelegate = self
 		layout.commandBar.delegate = self
+		layout.inlineURLBar.delegate = self
 
 		if let getInfo = api.pointee.get_info {
 			var info = ri_sdk_info()
@@ -263,7 +273,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		undoStack.clear()
 		cancelContextMenu()
 		speechController.stop()
-		if !layout.commandBar.isHidden {
+		if isAnyOmnibarOpen {
 			commandBarDismiss()
 		} else {
 			clearCommandBarState()
@@ -347,7 +357,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 	func deleteProfile(_ profileID: UUID) throws {
 		let previousActiveSpaceID = state.activeSpace?.id
-		if !layout.commandBar.isHidden {
+		if isAnyOmnibarOpen {
 			commandBarDismiss()
 		} else {
 			clearCommandBarState()
@@ -442,7 +452,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			switchedEngineHandle = nil
 		}
 		cancelContextMenu()
-		if !layout.commandBar.isHidden {
+		if isAnyOmnibarOpen {
 			commandBarDismiss()
 		}
 		if liveNextItem == nil, let prev = state.activeAttachedHandle {
@@ -514,7 +524,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		try reloadSnapshot()
 		if state.activeSpace?.id == spaceID && oldProfileID != profileID {
 			cancelContextMenu()
-			if !layout.commandBar.isHidden {
+			if isAnyOmnibarOpen {
 				commandBarDismiss()
 			}
 			if let prev = state.activeAttachedHandle {
@@ -538,7 +548,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		let wasActiveSpace = state.activeSpace?.id == spaceID
 		if wasActiveSpace {
 			cancelContextMenu()
-			if !layout.commandBar.isHidden {
+			if isAnyOmnibarOpen {
 				commandBarDismiss()
 			}
 		}
@@ -594,7 +604,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		let previousActiveSpaceID = state.snapshot.activeSpaceID
 		if didChangeSpace {
 			cancelContextMenu()
-			if !layout.commandBar.isHidden {
+			if isAnyOmnibarOpen {
 				commandBarDismiss()
 			}
 			if readyLiveHandle == nil, let prev = state.activeAttachedHandle {
@@ -1553,7 +1563,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			do {
 				if wasActiveSpace {
 					cancelContextMenu()
-					if !layout.commandBar.isHidden {
+					if isAnyOmnibarOpen {
 						commandBarDismiss()
 					}
 					if let prev = state.activeAttachedHandle {
@@ -2257,11 +2267,19 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			lastAppliedSpaceTheme = targetTheme
 		}
 
+		let focusTarget: CommandBarFocusTarget
+		if !layout.commandBar.isHidden {
+			focusTarget = layout.commandBar.model.newTab ? .newTab : .activeTab
+		} else {
+			focusTarget = .none
+		}
+
 		let sidebarSnapshot = state.sidebarSnapshot(
 			animated: true,
 			recoveryStates: recoveryMonitor.nonHealthyStates,
 			canUndoWorkspace: undoStack.canUndo,
-			undoActionName: undoStack.undoActionName
+			undoActionName: undoStack.undoActionName,
+			commandBarFocusTarget: focusTarget
 		)
 		layout.sidebar.update(sidebarSnapshot)
 		syncStageOverlays()
@@ -2574,6 +2592,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		let cleaned = URLCleaner.clean(url)
 		copyTextToPasteboard(cleaned)
 		state.copiedCleanURLToken &+= 1
+		layout.showToast("Copied Current URL")
 		refresh()
 	}
 
@@ -2585,6 +2604,31 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	func showDownloadsView() {
 		state.downloadsPresentationToken &+= 1
 		refresh()
+	}
+
+	func openLibraryView() {
+		state.libraryPresentationToken &+= 1
+		refresh()
+	}
+
+	func removePinnedItem(_ itemID: UUID) {
+		guard let item = state.item(for: itemID),
+		      item.kind == .tab,
+		      item.section == .pinned else {
+			return
+		}
+		if state.tabHandles[itemID] != nil {
+			_ = unloadPinnedOrFavoriteItem(itemID)
+		}
+		do {
+			try store.deleteItem(itemID: itemID)
+			state.faviconImagesByItemID.removeValue(forKey: itemID)
+			tabExemptions.removeValue(forKey: itemID)
+			try reloadSnapshot()
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "remove pinned item")
+		}
 	}
 
 	func setSitePermission(origin: String, permissionType: Int32, decision: Int32) {
@@ -2854,26 +2898,88 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 	// MARK: - Command Bar
 
+	private var isAnyOmnibarOpen: Bool {
+		!layout.commandBar.isHidden || !layout.inlineURLBar.isHidden
+	}
+
+	private var activeOmnibarQueryText: String {
+		activeOmnibarSurface == .inlineURLBar ? layout.inlineURLBar.queryText : layout.commandBar.queryText
+	}
+
+	private var activeOmnibarSelectedSuggestion: Int {
+		activeOmnibarSurface == .inlineURLBar ? layout.inlineURLBar.selectedSuggestion : layout.commandBar.selectedSuggestion
+	}
+
+	private var activeOmnibarHasExplicitSelection: Bool {
+		activeOmnibarSurface == .inlineURLBar ? layout.inlineURLBar.hasExplicitSelection : layout.commandBar.hasExplicitSelection
+	}
+
+	private func updateActiveOmnibarSuggestions(
+		_ suggestions: [CommandBarSuggestion],
+		selectedIndex: Int,
+		preserveExplicitSelection: Bool
+	) {
+		switch activeOmnibarSurface {
+		case .commandBar:
+			layout.commandBar.updateSuggestions(
+				suggestions,
+				selectedIndex: selectedIndex,
+				preserveExplicitSelection: preserveExplicitSelection
+			)
+		case .inlineURLBar:
+			layout.inlineURLBar.updateSuggestions(
+				suggestions,
+				selectedIndex: selectedIndex,
+				preserveExplicitSelection: preserveExplicitSelection
+			)
+		}
+	}
+
+	private func markActiveOmnibarPending() {
+		switch activeOmnibarSurface {
+		case .commandBar:
+			layout.commandBar.markSuggestionsPending()
+		case .inlineURLBar:
+			layout.inlineURLBar.markSuggestionsPending()
+		}
+	}
+
+	private func setActiveOmnibarFavicon(_ image: NSImage?, for key: String) {
+		if !layout.commandBar.isHidden {
+			layout.commandBar.setFavicon(image, for: key)
+		}
+		if !layout.inlineURLBar.isHidden {
+			layout.inlineURLBar.setFavicon(image, for: key)
+		}
+	}
+
 	private func clearCommandBarState(resetModel: Bool = true) {
 		pendingSubmit = nil
 		omnibarResultsDone = false
 		snapshotGeneration = 0
 		presentedQueryID = nil
+		lastCommandBarQueryText = ""
 		commandBarEntries = []
 		commandBarEntryKeys = []
 		currentArchiveMatches = []
 		if resetModel {
 			layout.commandBar.model.reset()
+			layout.inlineURLBar.model.reset()
 		}
 	}
 
 	func commandBarChanged(_ text: String, cursorUTF8: Int) {
 		clearCommandBarState(resetModel: false)
 		queryID += 1
+		lastCommandBarQueryText = text
 
 		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-		currentArchiveMatches = trimmed.isEmpty ? [] : searchArchives(query: trimmed, limit: 4)
-		presentCommandBarEntries(omnibarCandidates: [], omnibarDone: false)
+		if trimmed.isEmpty {
+			presentZeroQueryEntries()
+		} else {
+			currentArchiveMatches = searchArchives(query: trimmed, limit: 4)
+			presentCommandBarEntries(omnibarCandidates: [], omnibarDone: false)
+		}
 
 		guard state.isActiveProfileReady, let omnibar = state.activeOmnibarHandle else { return }
 		let status = text.withCString {
@@ -2884,12 +2990,15 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 	func commandBarSubmit(_ text: String, newTab: Bool) {
 		guard state.isActiveProfileReady,
-		      let activeSpace = state.activeSpace,
-		      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-		let selected = layout.commandBar.selectedSuggestion
+		      let activeSpace = state.activeSpace else { return }
+		let selected = activeOmnibarSelectedSuggestion
+		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+		if trimmed.isEmpty && !commandBarEntries.indices.contains(selected) {
+			return
+		}
 		guard presentedQueryID == queryID,
 		      commandBarEntries.indices.contains(selected),
-		      omnibarResultsDone || layout.commandBar.hasExplicitSelection || state.omnibarHandles[activeSpace.profileID] == nil else {
+		      omnibarResultsDone || activeOmnibarHasExplicitSelection || state.omnibarHandles[activeSpace.profileID] == nil else {
 			if state.omnibarHandles[activeSpace.profileID] != nil {
 				pendingSubmit = newTab
 			}
@@ -2897,6 +3006,12 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 
 		switch commandBarEntries[selected] {
+		case .switchToTab(let itemID, _, _):
+			commandBarDismiss()
+			activateItem(itemID)
+		case .action(let command, _):
+			commandBarDismiss()
+			perform(command)
 		case .archive(let archiveID, _, _):
 			_ = restoreArchivedTab(archiveID)
 			commandBarDismiss()
@@ -2934,24 +3049,39 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			_ = api.pointee.omnibar_cancel?(omnibar)
 		}
 		layout.commandBar.isHidden = true
+		layout.inlineURLBar.isHidden = true
 		if let attached = state.activeAttachedHandle {
 			_ = api.pointee.tab_focus?(attached)
 		}
+		refresh()
 	}
 
 	fileprivate func receiveCompletion(_ snapshot: ri_omnibar_snapshot) {
 		guard snapshot.session == state.activeOmnibarHandle,
 		      snapshot.request_id == queryID,
 		      snapshot.generation > snapshotGeneration,
-		      !layout.commandBar.isHidden else { return }
+		      isAnyOmnibarOpen else { return }
 		snapshotGeneration = snapshot.generation
 		let candidates = snapshot.candidates.map { Array(UnsafeBufferPointer(start: $0, count: snapshot.count)) } ?? []
+		if lastCommandBarQueryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+			omnibarResultsDone = true
+			if !candidates.isEmpty {
+				presentZeroQueryEntries(omnibarCandidates: candidates)
+			}
+			if let newTab = pendingSubmit, !commandBarEntries.isEmpty {
+				pendingSubmit = nil
+				commandBarSubmit(activeOmnibarQueryText, newTab: newTab)
+			} else if snapshot.done != 0 && commandBarEntries.isEmpty {
+				pendingSubmit = nil
+			}
+			return
+		}
 		if candidates.isEmpty && snapshot.done == 0 {
 			if currentArchiveMatches.isEmpty {
 				commandBarEntries = []
 				commandBarEntryKeys = []
 				presentedQueryID = nil
-				layout.commandBar.markSuggestionsPending()
+				markActiveOmnibarPending()
 			}
 			return
 		}
@@ -2959,15 +3089,157 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		presentCommandBarEntries(omnibarCandidates: candidates, omnibarDone: snapshot.done != 0)
 		if let newTab = pendingSubmit, !commandBarEntries.isEmpty {
 			pendingSubmit = nil
-			commandBarSubmit(layout.commandBar.queryText, newTab: newTab)
+			commandBarSubmit(activeOmnibarQueryText, newTab: newTab)
 		} else if snapshot.done != 0 && commandBarEntries.isEmpty {
 			pendingSubmit = nil
 		}
 	}
 
+	private func presentZeroQueryEntries(omnibarCandidates: [ri_omnibar_candidate] = []) {
+		let previousIndex = activeOmnibarSelectedSuggestion
+		let hadExplicitSelection = presentedQueryID == queryID && activeOmnibarHasExplicitSelection
+		let selectedKey = hadExplicitSelection && commandBarEntryKeys.indices.contains(previousIndex)
+			? commandBarEntryKeys[previousIndex]
+			: nil
+
+		var entries: [CommandBarEntry] = []
+		var keys: [String] = []
+		var suggestions: [CommandBarSuggestion] = []
+		var includedItemIDs = Set<UUID>()
+		var seenURLs = Set<String>()
+
+		let activeItemID = state.activeItem?.id
+		let activeSpaceID = state.activeSpace?.id
+		let spacesByID = Dictionary(uniqueKeysWithValues: state.snapshot.spaces.map { ($0.id, $0) })
+
+		func appendTabEntry(_ item: SidebarItemRecord, spaceName: String?) {
+			guard includedItemIDs.insert(item.id).inserted else { return }
+			let url = item.effectiveURL ?? ""
+			if let normalized = FaviconStore.canonicalURL(url) {
+				seenURLs.insert(normalized)
+			}
+			let title = item.displayTitle
+			let host = URL(string: url)?.host.flatMap { $0.isEmpty ? nil : $0 } ?? ""
+			let favKey = FaviconStore.canonicalURL(url) ?? "tab:\(item.id.uuidString)"
+			entries.append(.switchToTab(itemID: item.id, title: title, url: url))
+			keys.append("switch\n" + item.id.uuidString)
+			suggestions.append(
+				CommandBarSuggestion(
+					title: title,
+					detail: host,
+					kind: .switchToTab(spaceName: spaceName),
+					faviconKey: favKey
+				)
+			)
+		}
+
+		// 1. Open and recent tabs in active Space (excluding active tab).
+		if let activeSpace = state.activeSpace {
+			let currentSpaceTabs = state.displayedTabItems(for: activeSpace)
+				.filter { $0.id != activeItemID }
+				.sorted { lhs, rhs in
+					let lhsLive = state.tabHandles[lhs.id] != nil
+					let rhsLive = state.tabHandles[rhs.id] != nil
+					if lhsLive != rhsLive { return lhsLive }
+					let lhsDate = lhs.lastActiveAt ?? lhs.createdAt
+					let rhsDate = rhs.lastActiveAt ?? rhs.createdAt
+					if lhsDate != rhsDate { return lhsDate > rhsDate }
+					return WorkspaceSessionState.sortComparator(lhs, rhs)
+				}
+			for tab in currentSpaceTabs.prefix(3) {
+				appendTabEntry(tab, spaceName: nil)
+			}
+		}
+
+		// 2. Cross-space tabs (from other Spaces).
+		var crossSpaceCount = 0
+		for space in state.snapshot.spaces where space.id != activeSpaceID {
+			let otherTabs = state.displayedTabItems(for: space)
+				.sorted { lhs, rhs in
+					let lhsLive = state.tabHandles[lhs.id] != nil
+					let rhsLive = state.tabHandles[rhs.id] != nil
+					if lhsLive != rhsLive { return lhsLive }
+					return WorkspaceSessionState.sortComparator(lhs, rhs)
+				}
+			for tab in otherTabs {
+				guard crossSpaceCount < 2 else { break }
+				appendTabEntry(tab, spaceName: spacesByID[space.id]?.name ?? space.name)
+				crossSpaceCount += 1
+			}
+			if crossSpaceCount >= 2 { break }
+		}
+
+		// 3. Built-in Arc actions.
+		var builtInActions: [(command: BrowserCommand, title: String, symbol: String)] = [
+			(.newFolder, "New Folder", "folder.badge.plus")
+		]
+		if let activeItem = state.activeItem, activeItem.kind == .tab {
+			let pinTitle = activeItem.section == .pinned ? "Unpin Tab" : "Pin Tab"
+			builtInActions.append((.togglePinActiveTab, pinTitle, "pin"))
+		}
+		if canPerform(.clearTodayTabs) {
+			builtInActions.append((.clearTodayTabs, "Clear Today Tabs", "trash"))
+		}
+		builtInActions.append((.openLibrary, "Open Library", "archivebox"))
+		builtInActions.append((.toggleSidebar, "Toggle Sidebar", "sidebar.left"))
+
+		for action in builtInActions {
+			entries.append(.action(command: action.command, title: action.title))
+			keys.append("action\n" + action.title)
+			suggestions.append(
+				CommandBarSuggestion(
+					title: action.title,
+					detail: "",
+					kind: .action(symbol: action.symbol),
+					faviconKey: nil
+				)
+			)
+		}
+
+		// 4. Optional trailing omnibar candidates up to 8 total rows.
+		for candidate in omnibarCandidates {
+			guard entries.count < 8 else { break }
+			let address = candidate.url.map { String(cString: $0) } ?? ""
+			let contents = candidate.contents.map { String(cString: $0) } ?? ""
+			let description = candidate.description.map { String(cString: $0) } ?? ""
+			let isSearch = candidate.is_search != 0
+			if !isSearch, let normalized = FaviconStore.canonicalURL(address), seenURLs.contains(normalized) {
+				continue
+			}
+			if !isSearch, let normalized = FaviconStore.canonicalURL(address) {
+				seenURLs.insert(normalized)
+			}
+			let title = (isSearch || description.isEmpty) ? contents : description
+			let fillIntoEdit = candidate.fill_into_edit.map { String(cString: $0) } ?? ""
+			entries.append(.omnibar(candidateID: candidate.candidate_id, url: address, title: title))
+			keys.append("omnibar\n" + address + "\n" + fillIntoEdit)
+			suggestions.append(
+				CommandBarSuggestion(
+					title: title,
+					detail: isSearch ? "" : (URL(string: address)?.host ?? ""),
+					kind: isSearch ? .search : .web,
+					faviconKey: isSearch ? nil : FaviconStore.canonicalURL(address)
+				)
+			)
+		}
+
+		let matchedSelectedIndex = selectedKey.flatMap { keys.firstIndex(of: $0) }
+		let selectedIndex = matchedSelectedIndex ?? 0
+		commandBarEntries = entries
+		commandBarEntryKeys = keys
+		presentedQueryID = queryID
+		omnibarResultsDone = true
+		updateActiveOmnibarSuggestions(
+			suggestions,
+			selectedIndex: selectedIndex,
+			preserveExplicitSelection: matchedSelectedIndex != nil
+		)
+		resolveFavicons(for: suggestions)
+	}
+
 	private func presentCommandBarEntries(omnibarCandidates: [ri_omnibar_candidate], omnibarDone: Bool) {
-		let previousIndex = layout.commandBar.selectedSuggestion
-		let hadExplicitSelection = presentedQueryID == queryID && layout.commandBar.hasExplicitSelection
+		let previousIndex = activeOmnibarSelectedSuggestion
+		let hadExplicitSelection = presentedQueryID == queryID && activeOmnibarHasExplicitSelection
 		let selectedKey = hadExplicitSelection && commandBarEntryKeys.indices.contains(previousIndex)
 			? commandBarEntryKeys[previousIndex]
 			: nil
@@ -3070,7 +3342,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			commandBarEntries = []
 			commandBarEntryKeys = []
 			presentedQueryID = nil
-			layout.commandBar.markSuggestionsPending()
+			markActiveOmnibarPending()
 			return
 		}
 
@@ -3079,7 +3351,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		commandBarEntries = entries
 		commandBarEntryKeys = keys
 		presentedQueryID = queryID
-		layout.commandBar.updateSuggestions(
+		updateActiveOmnibarSuggestions(
 			suggestions,
 			selectedIndex: selectedIndex,
 			preserveExplicitSelection: matchedSelectedIndex != nil
@@ -3088,16 +3360,22 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	}
 
 	private func resolveFavicons(for suggestions: [CommandBarSuggestion]) {
-		guard let favicons = state.activeFaviconStore else { return }
-		for suggestion in suggestions {
+		for (index, suggestion) in suggestions.enumerated() {
 			guard let key = suggestion.faviconKey else { continue }
+			if commandBarEntries.indices.contains(index),
+			   case .switchToTab(let itemID, _, _) = commandBarEntries[index],
+			   let inMemory = state.faviconImagesByItemID[itemID] {
+				setActiveOmnibarFavicon(inMemory, for: key)
+				continue
+			}
+			guard let favicons = state.activeFaviconStore else { continue }
 			if let image = favicons.image(forPageURL: key) {
-				layout.commandBar.setFavicon(image, for: key)
+				setActiveOmnibarFavicon(image, for: key)
 				continue
 			}
 			favicons.requestImage(forPageURL: key) { [weak self] image in
 				guard let self, let image else { return }
-				self.layout.commandBar.setFavicon(image, for: key)
+				self.setActiveOmnibarFavicon(image, for: key)
 			}
 		}
 	}
@@ -3147,7 +3425,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		case .newWindow, .toggleSidebar, .quit, .importWorkspace:
 			return true
 		case .closeTab(let target):
-			return (target == nil && !layout.commandBar.isHidden) || targetItemID(for: target) != nil
+			return (target == nil && isAnyOmnibarOpen) || targetItemID(for: target) != nil
 		case .reload(let target), .reloadIgnoringCache(let target):
 			if targetLiveHandle(for: target) != nil {
 				return true
@@ -3207,7 +3485,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			return state.activeAttachedHandle != nil
 		case .copyCleanURL:
 			return !(state.activeItem?.effectiveURL ?? "").isEmpty
-		case .showHistory, .showDownloads:
+		case .showHistory, .showDownloads, .openLibrary:
 			return state.isActiveProfileReady
 		}
 	}
@@ -3249,7 +3527,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		   let targetSpace = state.space(for: importedActiveSpaceID) {
 			if previousActiveSpaceID != importedActiveSpaceID {
 				cancelContextMenu()
-				if !layout.commandBar.isHidden {
+				if isAnyOmnibarOpen {
 					commandBarDismiss()
 				}
 				if let prev = state.activeAttachedHandle {
@@ -3335,20 +3613,32 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			layout.apply(p)
 		case .newTab:
 			cancelContextMenu()
-			layout.commandBar.show(newTab: true, value: "")
+			if !layout.inlineURLBar.isHidden {
+				layout.inlineURLBar.hideSilently()
+			}
+			activeOmnibarSurface = .commandBar
+			layout.commandBar.show(newTab: true, value: "", theme: state.activeSpace?.theme ?? .default)
+			refresh()
 		case .newWindow:
 			if showWindow {
 				window.makeKeyAndOrderFront(nil)
 			}
 		case .editLocation:
 			cancelContextMenu()
+			if !layout.inlineURLBar.isHidden {
+				layout.inlineURLBar.hideSilently()
+			}
+			activeOmnibarSurface = .commandBar
 			let url = state.activeItem?.effectiveURL ?? ""
 			let cached = state.activeFaviconStore?.image(forPageURL: url)
 			let itemFavicon = state.activeItem.flatMap { state.faviconImagesByItemID[$0.id] }
-			layout.commandBar.show(newTab: false, value: url, favicon: cached ?? itemFavicon)
+			layout.commandBar.show(newTab: false, value: url, favicon: cached ?? itemFavicon, theme: state.activeSpace?.theme ?? .default)
+			refresh()
 		case .closeTab(let target):
 			if target == nil && !layout.commandBar.isHidden {
 				layout.commandBar.dismiss()
+			} else if target == nil && !layout.inlineURLBar.isHidden {
+				layout.inlineURLBar.dismiss()
 			} else if let itemID = targetItemID(for: target) {
 				closeItem(itemID)
 			}
@@ -3483,6 +3773,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			showHistoryView()
 		case .showDownloads:
 			showDownloadsView()
+		case .openLibrary:
+			openLibraryView()
 		case .quit:
 			_ = api.pointee.request_quit?()
 		}
@@ -3506,6 +3798,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	func handleEscapeKey() -> Bool {
 		if !layout.commandBar.isHidden {
 			layout.commandBar.dismiss()
+			return true
+		}
+		if !layout.inlineURLBar.isHidden {
+			layout.inlineURLBar.dismiss()
 			return true
 		}
 		if let responderView = window.firstResponder as? NSView,
@@ -3809,7 +4105,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			_ = api.pointee.tab_context_menu_dismiss?(event.tab, event.request_id)
 			return
 		}
-		guard event.tab == state.activeAttachedHandle, window.isVisible, layout.commandBar.isHidden else {
+		guard event.tab == state.activeAttachedHandle, window.isVisible, !isAnyOmnibarOpen else {
 			_ = api.pointee.tab_context_menu_dismiss?(event.tab, event.request_id)
 			return
 		}
@@ -4316,6 +4612,32 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		toggleDevToolsForActiveTab()
 	}
 
+	func sidebarOpenInlineURLBar() {
+		guard state.isActiveProfileReady else { return }
+		cancelContextMenu()
+		if !layout.commandBar.isHidden {
+			layout.commandBar.isHidden = true
+			layout.commandBar.model.reset()
+		}
+		activeOmnibarSurface = .inlineURLBar
+		let url = state.activeItem?.effectiveURL ?? ""
+		let cached = state.activeFaviconStore?.image(forPageURL: url)
+		let itemFavicon = state.activeItem.flatMap { state.faviconImagesByItemID[$0.id] }
+		let anchorRect = layout.sidebar.urlBarAnchorFrameInSuperview
+		layout.inlineURLBar.show(
+			value: url,
+			favicon: cached ?? itemFavicon,
+			theme: state.activeSpace?.theme ?? .default,
+			anchorRect: anchorRect,
+			newTab: false
+		)
+		refresh()
+	}
+
+	func sidebarRemovePinnedItem(_ itemID: UUID) {
+		removePinnedItem(itemID)
+	}
+
 	func windowShouldClose(_ sender: NSWindow) -> Bool {
 		_ = api.pointee.request_quit?()
 		return false
@@ -4360,8 +4682,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		hydrateDormantFavicons(for: profileID)
 
 		if state.activeSpace?.profileID == profileID {
-			if !layout.commandBar.isHidden {
-				let text = layout.commandBar.queryText
+			if isAnyOmnibarOpen {
+				let text = activeOmnibarQueryText
 				commandBarChanged(text, cursorUTF8: text.utf8.count)
 			}
 			let targetItemID = state.pendingActivationItemIDs.removeValue(forKey: profileID) ?? state.activeSpace?.activeItemID
@@ -4566,7 +4888,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				if let image,
 				   let key = FaviconStore.canonicalURL(pageURL),
 				   currentItem.profileID == state.activeSpace?.profileID {
-					layout.commandBar.setFavicon(image, for: key)
+					setActiveOmnibarFavicon(image, for: key)
 				}
 			} else {
 				favStore?.clear(pageURL: pageURL)

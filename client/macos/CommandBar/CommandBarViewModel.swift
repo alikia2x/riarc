@@ -5,6 +5,8 @@ enum CommandBarSuggestionKind: Equatable, Sendable {
 	case web
 	case search
 	case archive
+	case switchToTab(spaceName: String?)
+	case action(symbol: String)
 }
 
 struct CommandBarSuggestion {
@@ -59,6 +61,7 @@ final class CommandBarViewModel: ObservableObject {
 	@Published private var faviconImages: [String: NSImage] = [:]
 	@Published var listHeight: CGFloat = 0
 	@Published var colors = BrowserColors(isDark: false)
+	@Published var activeTheme: SpaceTheme = .default
 	var onChange: ((String) -> Void)?
 	var onSubmit: (() -> Void)?
 	var onDismiss: (() -> Void)?
@@ -66,9 +69,18 @@ final class CommandBarViewModel: ObservableObject {
 	var hasMarkedText: (() -> Bool)?
 	private var reportedText = ""
 
-	func show(newTab: Bool, text: String, favicon: NSImage?) {
+	var selectionFillColor: NSColor {
+		colors.commandSelectionColor(for: activeTheme)
+	}
+
+	var selectionTextColor: NSColor {
+		colors.commandSelectionTextColor(for: activeTheme)
+	}
+
+	func show(newTab: Bool, text: String, favicon: NSImage?, theme: SpaceTheme = .default) {
 		self.newTab = newTab
 		self.favicon = favicon
+		self.activeTheme = theme
 		reportedText = text
 		self.text = text
 		faviconImages.removeAll()

@@ -1,0 +1,253 @@
+import AppKit
+import SwiftUI
+
+final class SidebarInlineURLBarView: NSView {
+	weak var delegate: CommandBarDelegate?
+	static let panelRadius: CGFloat = 12
+	static let preferredWidth: CGFloat = 480
+	let model: CommandBarViewModel
+	private let content: NSHostingView<SidebarInlineURLBarContent>
+	private let panel = NSView()
+	private let glass = NSVisualEffectView()
+	private var keyMonitor: Any?
+	private var anchorRect: NSRect?
+	private(set) var panelFrame = NSRect.zero
+	var selectedSuggestion: Int { model.snapshot.selected }
+	var hasExplicitSelection: Bool { model.snapshot.explicitSelection }
+	var queryText: String { model.text }
+
+	override init(frame: NSRect) {
+		let model = CommandBarViewModel()
+		self.model = model
+		content = NSHostingView(rootView: SidebarInlineURLBarContent(model: model))
+		super.init(frame: frame)
+		isHidden = true
+		panel.wantsLayer = true
+		panel.layer?.masksToBounds = false
+		glass.material = .popover
+		glass.blendingMode = .withinWindow
+		glass.state = .active
+		glass.maskImage = Self.panelMask
+		glass.autoresizingMask = [.width, .height]
+		panel.addSubview(glass)
+		addSubview(panel)
+		if #available(macOS 13.0, *) { content.sizingOptions = [] }
+		if #available(macOS 13.3, *) { content.safeAreaRegions = [] }
+		addSubview(content)
+		model.onChange = { [weak self] value in self?.textChanged(value) }
+		model.onSubmit = { [weak self] in
+			guard let self else { return }
+			delegate?.commandBarSubmit(self.model.text, newTab: self.model.newTab)
+		}
+		model.onDismiss = { [weak self] in self?.dismiss() }
+		model.onFocus = { [weak self] in
+			DispatchQueue.main.async { [weak self] in
+				guard let self, self.model.isPresented, !self.model.text.isEmpty else { return }
+				(window?.firstResponder as? NSTextView)?.selectAll(nil)
+			}
+		}
+		model.hasMarkedText = { [weak self] in (self?.window?.firstResponder as? NSTextView)?.hasMarkedText() ?? false }
+		keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+			guard let self, !isHidden, event.window === window,
+			      let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor,
+			      !editor.hasMarkedText(),
+			      event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+			      event.keyCode == 125 || event.keyCode == 126 else { return event }
+			model.moveSelection(by: event.keyCode == 125 ? 1 : -1)
+			return nil
+		}
+		updateAppearance()
+	}
+
+	override var isHidden: Bool {
+		didSet { if isHidden { model.isPresented = false } }
+	}
+
+	deinit { if let keyMonitor { NSEvent.removeMonitor(keyMonitor) } }
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	func updateSuggestions(
+		_ values: [CommandBarSuggestion],
+		selectedIndex: Int = 0,
+		preserveExplicitSelection: Bool = true
+	) {
+		model.update(values, selected: selectedIndex, preserveExplicitSelection: preserveExplicitSelection)
+		needsLayout = true
+		layoutSubtreeIfNeeded()
+	}
+
+	func markSuggestionsPending() { model.markPending() }
+
+	func setFavicon(_ image: NSImage?, for key: String) { model.setFavicon(image, for: key) }
+
+	private func textChanged(_ value: String) {
+		let text = value as NSString
+		let editor = window?.firstResponder as? NSTextView
+		let cursor = min(editor?.selectedRange().location ?? text.length, text.length)
+		delegate?.commandBarChanged(value, cursorUTF8: text.substring(to: cursor).utf8.count)
+	}
+
+	override func viewDidChangeEffectiveAppearance() {
+		super.viewDidChangeEffectiveAppearance()
+		updateAppearance()
+	}
+
+	private func updateAppearance() {
+		let colors = BrowserAppearance.colors(for: effectiveAppearance)
+		model.colors = colors
+		panel.layer?.shadowColor = NSColor.black.cgColor
+		panel.layer?.shadowOpacity = colors.commandShadowOpacity
+		panel.layer?.shadowRadius = 20
+		panel.layer?.shadowOffset = CGSize(width: 0, height: -8)
+	}
+
+	override func layout() {
+		super.layout()
+		let anchorX = max(12, anchorRect?.minX ?? 18)
+		let anchorTopY = min(bounds.height - 12, anchorRect?.maxY ?? max(48, bounds.height - 58))
+		let width = min(Self.preferredWidth, max(240, bounds.width - anchorX - 16))
+		let inputHeight: CGFloat = 40
+		let listHeight = min(CGFloat(model.snapshot.suggestions.count) * 42, max(0, anchorTopY - inputHeight - 20))
+		let height = inputHeight + (model.snapshot.suggestions.isEmpty ? 0 : listHeight + 12)
+		panelFrame = NSRect(x: anchorX, y: max(12, anchorTopY - height), width: width, height: height)
+		if model.listHeight != listHeight { model.listHeight = listHeight }
+		panel.frame = panelFrame
+		glass.frame = panel.bounds
+		panel.layer?.shadowPath = CGPath(
+			roundedRect: panel.bounds,
+			cornerWidth: Self.panelRadius,
+			cornerHeight: Self.panelRadius,
+			transform: nil
+		)
+		content.frame = panelFrame.insetBy(dx: -36, dy: -36)
+	}
+
+	override func hitTest(_ point: NSPoint) -> NSView? {
+		guard !isHidden else { return nil }
+		if !panelFrame.contains(convert(point, from: superview)) { return self }
+		return super.hitTest(point)
+	}
+
+	override func mouseDown(with event: NSEvent) {
+		if !panelFrame.contains(convert(event.locationInWindow, from: nil)) { dismiss() }
+	}
+
+	func show(
+		value: String,
+		favicon: NSImage? = nil,
+		theme: SpaceTheme = .default,
+		anchorRect: NSRect? = nil,
+		newTab: Bool = false
+	) {
+		self.anchorRect = anchorRect
+		model.show(newTab: newTab, text: value, favicon: favicon, theme: theme)
+		isHidden = false
+		needsLayout = true
+		layoutSubtreeIfNeeded()
+		delegate?.commandBarChanged(value, cursorUTF8: value.utf8.count)
+	}
+
+	func dismiss() {
+		isHidden = true
+		delegate?.commandBarDismiss()
+	}
+
+	func hideSilently() {
+		isHidden = true
+		model.reset()
+	}
+
+	private static let panelMask: NSImage = {
+		let size = NSSize(width: 28, height: 28)
+		let image = NSImage(size: size, flipped: false) { rect in
+			NSColor.black.setFill()
+			NSBezierPath(
+				roundedRect: rect,
+				xRadius: SidebarInlineURLBarView.panelRadius,
+				yRadius: SidebarInlineURLBarView.panelRadius
+			).fill()
+			return true
+		}
+		image.capInsets = NSEdgeInsets(top: 13, left: 13, bottom: 13, right: 13)
+		image.resizingMode = .stretch
+		return image
+	}()
+}
+
+private struct SidebarInlineURLBarContent: View {
+	@ObservedObject var model: CommandBarViewModel
+	@FocusState private var inputFocused: Bool
+
+	private var colors: BrowserColors { model.colors }
+
+	var body: some View {
+		VStack(spacing: 0) {
+			HStack(spacing: 8) {
+				Group {
+					if let favicon = model.favicon {
+						Image(nsImage: favicon).resizable().scaledToFit()
+					} else {
+						Image(systemName: model.text.isEmpty ? "magnifyingglass" : "globe")
+							.font(.system(size: 13.5, weight: .regular))
+							.foregroundColor(Color(nsColor: colors.secondaryText))
+					}
+				}
+				.frame(width: 15, height: 15)
+				.accessibilityHidden(true)
+
+				TextField("Search or Enter URL...", text: $model.text)
+					.textFieldStyle(.plain)
+					.font(.system(size: 13.5, weight: .medium))
+					.foregroundColor(Color(nsColor: colors.commandText))
+					.focused($inputFocused)
+					.onSubmit { model.submit() }
+					.onChange(of: model.text) { _, value in model.textChanged(value) }
+					.onExitCommand {
+						if model.hasMarkedText?() != true { model.onDismiss?() }
+					}
+			}
+			.padding(.horizontal, 12)
+			.frame(height: 40)
+
+			if !model.snapshot.suggestions.isEmpty {
+				Rectangle()
+					.fill(Color(nsColor: colors.border))
+					.frame(height: 0.5)
+					.padding(.horizontal, 10)
+				ScrollViewReader { proxy in
+					ScrollView(.vertical) {
+						VStack(spacing: 0) {
+							ForEach(Array(model.snapshot.suggestions.enumerated()), id: \.offset) { index, suggestion in
+								CommandBarSuggestionRow(
+									model: model,
+									suggestion: suggestion,
+									index: index,
+									rowHeight: 38,
+									outerHeight: 42
+								)
+								.id(index)
+							}
+						}
+					}
+					.onChange(of: model.snapshot.selected) { _, index in proxy.scrollTo(index) }
+					.onChange(of: model.snapshot.revision) { _, _ in proxy.scrollTo(model.snapshot.selected) }
+				}
+				.frame(height: model.listHeight)
+				.padding(.horizontal, 7)
+				.padding(.top, 5)
+				.padding(.bottom, 6)
+			}
+		}
+		.background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: colors.commandGlassTint)))
+		.overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(nsColor: colors.commandBorder), lineWidth: 1))
+		.padding(36)
+		.transaction { $0.animation = nil }
+		.onChange(of: model.presentationID) { _, _ in inputFocused = true }
+		.onChange(of: model.isPresented) { _, presented in inputFocused = presented }
+		.onChange(of: inputFocused) { _, focused in
+			if focused { model.onFocus?() }
+		}
+		.onAppear { inputFocused = model.isPresented }
+	}
+}

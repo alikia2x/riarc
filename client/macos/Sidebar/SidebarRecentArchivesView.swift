@@ -4,6 +4,7 @@ import SwiftUI
 struct SidebarRecentArchivesView: View {
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
+	var embedded: Bool = false
 	@State private var searchQuery = ""
 
 	private static let relativeFormatter: RelativeDateTimeFormatter = {
@@ -94,54 +95,57 @@ struct SidebarRecentArchivesView: View {
 				.frame(minHeight: 160, maxHeight: 220)
 			}
 
-			Divider()
+			if !embedded {
+				Divider()
 
-			VStack(spacing: 6) {
-				HStack {
-					Text("Auto-Archive")
-						.font(.system(size: 11.5))
-						.foregroundColor(.secondary)
-					Spacer()
-					Picker(
-						"Auto-Archive",
-						selection: Binding(
-							get: { model.snapshot.autoArchiveSchedule },
-							set: { model.setAutoArchiveSchedule($0) }
-						)
-					) {
-						ForEach(AutoArchiveSchedule.allCases, id: \.self) { schedule in
-							Text(schedule.displayName).tag(schedule)
+				VStack(spacing: 6) {
+					HStack {
+						Text("Auto-Archive")
+							.font(.system(size: 11.5))
+							.foregroundColor(.secondary)
+						Spacer()
+						Picker(
+							"Auto-Archive",
+							selection: Binding(
+								get: { model.snapshot.autoArchiveSchedule },
+								set: { model.setAutoArchiveSchedule($0) }
+							)
+						) {
+							ForEach(AutoArchiveSchedule.allCases, id: \.self) { schedule in
+								Text(schedule.displayName).tag(schedule)
+							}
 						}
+						.labelsHidden()
+						.controlSize(.small)
+						.frame(width: 128)
 					}
-					.labelsHidden()
-					.controlSize(.small)
-					.frame(width: 128)
-				}
 
-				HStack {
-					Text("Tab Sleep")
-						.font(.system(size: 11.5))
-						.foregroundColor(.secondary)
-					Spacer()
-					Picker(
-						"Tab Sleep",
-						selection: Binding(
-							get: { model.snapshot.tabSleepSchedule },
-							set: { model.setTabSleepSchedule($0) }
-						)
-					) {
-						ForEach(TabSleepSchedule.allCases, id: \.self) { schedule in
-							Text(schedule.displayName).tag(schedule)
+					HStack {
+						Text("Tab Sleep")
+							.font(.system(size: 11.5))
+							.foregroundColor(.secondary)
+						Spacer()
+						Picker(
+							"Tab Sleep",
+							selection: Binding(
+								get: { model.snapshot.tabSleepSchedule },
+								set: { model.setTabSleepSchedule($0) }
+							)
+						) {
+							ForEach(TabSleepSchedule.allCases, id: \.self) { schedule in
+								Text(schedule.displayName).tag(schedule)
+							}
 						}
+						.labelsHidden()
+						.controlSize(.small)
+						.frame(width: 128)
 					}
-					.labelsHidden()
-					.controlSize(.small)
-					.frame(width: 128)
 				}
 			}
 		}
 		.padding(12)
-		.frame(width: 340)
+		.frame(width: embedded ? nil : 340)
+		.frame(maxWidth: embedded ? .infinity : nil)
 		.onChange(of: model.snapshot.activeProfile?.id) { _, _ in
 			searchQuery = ""
 		}

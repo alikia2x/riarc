@@ -7,31 +7,29 @@ struct SidebarHeaderView: View {
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var locationHovered = false
 	@State private var showingSiteControls = false
-	@State private var showCopiedFeedback = false
-	@State private var activeCopiedToken = 0
+
+	static func displayHost(for rawURL: String) -> String {
+		guard !rawURL.isEmpty else { return "Search or Enter URL..." }
+		if let host = URL(string: rawURL)?.host, !host.isEmpty {
+			return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+		}
+		return rawURL
+	}
 
 	private var colors: BrowserColors {
 		SidebarAppearance.adaptiveColors(for: model.snapshot.activeTheme, systemColorScheme: colorScheme)
 	}
 
-	private var location: String {
-		let url = model.snapshot.locationURL
-		return url.isEmpty ? "Search or Enter URL..." : (URL(string: url)?.host ?? url)
+	private var isEmptyLocation: Bool {
+		model.snapshot.locationURL.isEmpty
 	}
 
-	private var siteControlSymbol: String {
-		switch URL(string: model.snapshot.locationURL)?.scheme?.lowercased() {
-		case "https":
-			return "lock.fill"
-		case "http":
-			return "exclamationmark.shield"
-		default:
-			return "slider.horizontal.3"
-		}
+	private var location: String {
+		Self.displayHost(for: model.snapshot.locationURL)
 	}
 
 	private var showZoomPill: Bool {
-		abs(model.snapshot.zoomFactor - 1.0) > 0.01
+		!isEmptyLocation && abs(model.snapshot.zoomFactor - 1.0) > 0.01
 	}
 
 	private var zoomLabel: String {
@@ -56,30 +54,17 @@ struct SidebarHeaderView: View {
 
 			HStack(spacing: 4) {
 				Button {
-					showingSiteControls = true
+					model.openInlineURLBar()
 				} label: {
-					Image(systemName: siteControlSymbol)
-						.font(.system(size: 11.5, weight: .medium))
-						.foregroundColor(Color(nsColor: colors.secondaryText))
-						.frame(width: 22, height: 22)
-						.contentShape(RoundedRectangle(cornerRadius: 6))
-				}
-				.buttonStyle(PlainButtonStyle())
-				.focusable(false)
-				.help("Site Controls")
-				.accessibilityLabel(Text("Site Controls"))
-				.popover(isPresented: $showingSiteControls, arrowEdge: .bottom) {
-					SidebarSiteControlsView(model: model, isPresented: $showingSiteControls)
-				}
-
-				Button { model.perform(.editLocation) } label: {
-					HStack(spacing: 5) {
-						if let favicon = model.snapshot.locationFavicon {
-							SidebarFavicon(image: favicon, fallback: "globe", tint: colors.secondaryText)
+					HStack(spacing: 6) {
+						if isEmptyLocation {
+							Image(systemName: "magnifyingglass")
+								.font(.system(size: 11.5, weight: .medium))
+								.foregroundColor(Color(nsColor: colors.placeholder))
 						}
 						Text(location)
 							.font(.system(size: 12.5))
-							.foregroundColor(Color(nsColor: model.snapshot.locationURL.isEmpty ? colors.placeholder : colors.text))
+							.foregroundColor(Color(nsColor: isEmptyLocation ? colors.placeholder : colors.text))
 							.lineLimit(1)
 							.truncationMode(.tail)
 						Spacer(minLength: 0)
@@ -90,7 +75,7 @@ struct SidebarHeaderView: View {
 				.buttonStyle(PlainButtonStyle())
 				.focusable(false)
 				.accessibilityLabel(Text("Address: " + location))
-				.help(model.snapshot.locationURL.isEmpty ? "Search or Enter URL" : model.snapshot.locationURL)
+				.help(isEmptyLocation ? "Search or Enter URL" : model.snapshot.locationURL)
 
 				if showZoomPill {
 					Button {
@@ -112,41 +97,40 @@ struct SidebarHeaderView: View {
 					.accessibilityLabel(Text("Zoom \(zoomLabel)"))
 				}
 
-				if !model.snapshot.locationURL.isEmpty {
+				if !isEmptyLocation {
 					Button {
 						model.copyCleanURL()
 					} label: {
-						Group {
-							if showCopiedFeedback {
-								HStack(spacing: 3) {
-									Image(systemName: "checkmark")
-										.font(.system(size: 10, weight: .semibold))
-									Text("Copied")
-										.font(.system(size: 10.5, weight: .medium))
-								}
-								.foregroundColor(Color.accentColor)
-								.padding(.horizontal, 5)
-								.padding(.vertical, 2)
-								.background(
-									Capsule()
-										.fill(Color.accentColor.opacity(0.14))
-								)
-							} else {
-								Image(systemName: "link")
-									.font(.system(size: 11.5, weight: .medium))
-									.foregroundColor(Color(nsColor: colors.secondaryText))
-									.frame(width: 22, height: 22)
-									.contentShape(RoundedRectangle(cornerRadius: 6))
-							}
-						}
+						Image(systemName: "link")
+							.font(.system(size: 11.5, weight: .medium))
+							.foregroundColor(Color(nsColor: colors.secondaryText))
+							.frame(width: 22, height: 22)
+							.contentShape(RoundedRectangle(cornerRadius: 6))
 					}
 					.buttonStyle(PlainButtonStyle())
 					.focusable(false)
 					.help("Copy Clean URL")
 					.accessibilityLabel(Text("Copy Clean URL"))
+
+					Button {
+						showingSiteControls = true
+					} label: {
+						Image(systemName: "slider.horizontal.3")
+							.font(.system(size: 11.5, weight: .medium))
+							.foregroundColor(Color(nsColor: colors.secondaryText))
+							.frame(width: 22, height: 22)
+							.contentShape(RoundedRectangle(cornerRadius: 6))
+					}
+					.buttonStyle(PlainButtonStyle())
+					.focusable(false)
+					.help("Site Controls")
+					.accessibilityLabel(Text("Site Controls"))
+					.popover(isPresented: $showingSiteControls, arrowEdge: .bottom) {
+						SidebarSiteControlsView(model: model, isPresented: $showingSiteControls)
+					}
 				}
 			}
-			.padding(.horizontal, 8)
+			.padding(.horizontal, 10)
 			.frame(height: 36)
 			.frame(maxWidth: .infinity)
 			.background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: locationHovered ? colors.locationHover : colors.location)))
@@ -169,16 +153,6 @@ struct SidebarHeaderView: View {
 		.padding(.top, 10)
 		.padding(.bottom, 10)
 		.frame(height: 96)
-		.onChange(of: model.snapshot.copiedCleanURLToken) { _, newToken in
-			guard newToken > 0 else { return }
-			activeCopiedToken = newToken
-			showCopiedFeedback = true
-			DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-				if activeCopiedToken == newToken {
-					showCopiedFeedback = false
-				}
-			}
-		}
 	}
 
 	private func control(_ symbol: String, command: BrowserCommand, enabled: Bool = true) -> some View {

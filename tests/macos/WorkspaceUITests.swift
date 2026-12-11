@@ -11,6 +11,9 @@ enum WorkspaceUITests {
 		testSpaceThemeResolutionAndLayers()
 		testSidebarDividerArchivesFilteringAndDelegateForwarding()
 		testWorkspaceSessionStateProjectsArchivesSleepAndRecovery()
+		testCommandBarZeroQueryTabsActionsFocusRingAndSpaceTint()
+		testInlineURLBarAnchoredOpenSubmitDismiss()
+		testSpaceTitleHeaderProjectionAndPinnedRemoval()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -364,6 +367,11 @@ enum WorkspaceUITests {
 				let initialDownloadsToken = coordinator.sidebarView.model.snapshot.downloadsPresentationToken
 				coordinator.perform(.showDownloads)
 				precondition(coordinator.sidebarView.model.snapshot.downloadsPresentationToken == initialDownloadsToken + 1)
+				precondition(coordinator.sidebarView.model.isLibraryPresented && coordinator.sidebarView.model.selectedLibraryTab == .downloads,
+				             "Cmd+Shift+J must open Library to Downloads tab")
+				coordinator.perform(.openLibrary)
+				precondition(coordinator.sidebarView.model.isLibraryPresented && coordinator.sidebarView.model.selectedLibraryTab == .archives,
+				             "openLibrary must open Library to Archives tab")
 
 				// Space switching commands
 				coordinator.perform(.selectSpace(2))
@@ -705,6 +713,19 @@ enum WorkspaceUITests {
 		precondition(SidebarViewModel.shouldShowDivider(pinnedNodes: [pinnedNode], todayNodes: [], hasActiveDrag: false))
 		precondition(SidebarViewModel.shouldShowDivider(pinnedNodes: [], todayNodes: [], hasActiveDrag: true))
 
+		precondition(!SidebarViewModel.shouldShowTidyButton(todayCount: 0))
+		precondition(!SidebarViewModel.shouldShowTidyButton(todayCount: 5))
+		precondition(SidebarViewModel.shouldShowTidyButton(todayCount: 6))
+		precondition(SidebarViewModel.shouldShowTidyButton(todayCount: 12))
+		let folderWithToday = SidebarTreeNode(
+			id: UUID(),
+			kind: .folder,
+			title: "Group",
+			section: .today,
+			children: [todayNode, SidebarTreeNode(id: UUID(), kind: .tab, title: "Child 2", section: .today)]
+		)
+		precondition(SidebarViewModel.todayTabCount(in: [folderWithToday, todayNode]) == 3)
+
 		let model = SidebarViewModel()
 		let delegate = MockSidebarActionDelegate()
 		model.delegate = delegate
@@ -828,6 +849,284 @@ enum WorkspaceUITests {
 		precondition(!projected.todayNodes[0].isSleeping)
 		precondition(projected.todayNodes[0].recoveryState == .crashed(reasonCode: Int32(RI_RENDERER_EXIT_CRASHED.rawValue)))
 	}
+
+	static func testCommandBarZeroQueryTabsActionsFocusRingAndSpaceTint() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		var workSpace = SpaceRecord(profileID: profile.id, name: "Work", iconName: "briefcase", theme: .ocean, sortOrder: 0)
+		let devSpace = SpaceRecord(profileID: profile.id, name: "Dev", iconName: "terminal", theme: .forest, sortOrder: 1)
+
+		let workTab1 = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: workSpace.id,
+			section: .today,
+			kind: .tab,
+			title: "Docs Home",
+			currentURL: "https://docs.work.example/",
+			sortOrder: 0
+		)
+		let workTab2 = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: workSpace.id,
+			section: .today,
+			kind: .tab,
+			title: "Mixkit Audio",
+			currentURL: "https://mixkit.co/free-stock-music/",
+			sortOrder: 1
+		)
+		let devTab = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: devSpace.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Crawler Control Panel",
+			anchorURL: "https://dev.example/crawler",
+			sortOrder: 0
+		)
+		workSpace.activeItemID = workTab1.id
+
+		UIMockSDK.reset()
+		var api = UIMockSDK.makeAPI()
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [workSpace, devSpace],
+				items: [workTab1, workTab2, devTab],
+				boosts: [],
+				setActiveSpaceID: workSpace.id
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let pHandle = coordinator.profileHandle(for: profile.id)!
+				UIMockSDK.emitProfileReady(profile: pHandle)
+
+				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+				let layout = window.contentView as! ArcLayoutContainerView
+				let model = layout.sidebar.model
+
+				// Cmd+T zero-query Command Bar
+				precondition(model.snapshot.commandBarFocusTarget == .none)
+				coordinator.perform(.newTab)
+				precondition(!layout.commandBar.isHidden && layout.inlineURLBar.isHidden)
+				precondition(model.snapshot.commandBarFocusTarget == .newTab,
+				             "Cmd+T must highlight + New Tab row with focus target .newTab")
+				precondition(layout.commandBar.model.activeTheme == .ocean)
+				precondition(layout.commandBar.model.selectionFillColor != BrowserColors(isDark: false).commandSelection,
+				             "Cmd+T Command Bar selection must tint with active Space theme")
+
+				let suggestions = layout.commandBar.model.snapshot.suggestions
+				let switchIdx = suggestions.firstIndex {
+					$0.kind == .switchToTab(spaceName: nil) && $0.title == "Mixkit Audio"
+				}!
+				precondition(suggestions.contains {
+					$0.kind == .switchToTab(spaceName: "Dev") && $0.title == "Crawler Control Panel"
+				})
+				precondition(suggestions.contains { $0.title == "New Folder" && $0.kind == .action(symbol: "folder.badge.plus") })
+				precondition(suggestions.contains { $0.title == "Open Library" })
+				precondition(suggestions.contains { $0.title == "Toggle Sidebar" })
+
+				// Accepting Switch to Tab switches straight to workTab2 and clears focus target
+				layout.commandBar.model.choose(switchIdx)
+				precondition(layout.commandBar.isHidden)
+				precondition(coordinator.activeItem?.id == workTab2.id)
+				precondition(model.snapshot.commandBarFocusTarget == .none)
+
+				// Reopen Cmd+T and accept cross-space tab -> switches Space + activates tab
+				coordinator.perform(.newTab)
+				let crossIdx2 = layout.commandBar.model.snapshot.suggestions.firstIndex {
+					$0.kind == .switchToTab(spaceName: "Dev") && $0.title == "Crawler Control Panel"
+				}!
+				layout.commandBar.model.choose(crossIdx2)
+				precondition(coordinator.activeSpace?.id == devSpace.id)
+				precondition(coordinator.activeItem?.id == devTab.id)
+				precondition(layout.commandBar.isHidden)
+
+				// Reopen Cmd+T in Dev Space (forest theme) and execute New Folder built-in action
+				coordinator.perform(.newTab)
+				precondition(layout.commandBar.model.activeTheme == .forest)
+				let newFolderIdx = layout.commandBar.model.snapshot.suggestions.firstIndex { $0.title == "New Folder" }!
+				layout.commandBar.model.choose(newFolderIdx)
+				precondition(layout.commandBar.isHidden)
+				precondition(coordinator.snapshot.items.contains { $0.kind == .folder && $0.spaceID == devSpace.id },
+				             "accepting New Folder action from Command Bar must create folder in active Space")
+
+				// Cmd+L sets .activeTab focus target and dismiss resets to .none
+				coordinator.perform(.editLocation)
+				precondition(!layout.commandBar.isHidden)
+				precondition(layout.commandBar.queryText == "https://dev.example/crawler")
+				precondition(model.snapshot.commandBarFocusTarget == .activeTab,
+				             "Cmd+L must focus active tab row in sidebar")
+				precondition(coordinator.handleEscapeKey())
+				precondition(layout.commandBar.isHidden && model.snapshot.commandBarFocusTarget == .none)
+			}
+		} catch {
+			preconditionFailure("testCommandBarZeroQueryTabsActionsFocusRingAndSpaceTint failed: \(error)")
+		}
+	}
+
+	static func testInlineURLBarAnchoredOpenSubmitDismiss() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		var space = SpaceRecord(profileID: profile.id, name: "Work", iconName: "sparkles", theme: .ocean, sortOrder: 0)
+		let tab = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .today,
+			kind: .tab,
+			title: "Example",
+			currentURL: "https://example.com/",
+			sortOrder: 0
+		)
+		space.activeItemID = tab.id
+
+		UIMockSDK.reset()
+		var api = UIMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(profiles: [profile], spaces: [space], items: [tab], boosts: [], setActiveSpaceID: space.id)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let pHandle = coordinator.profileHandle(for: profile.id)!
+				UIMockSDK.emitProfileReady(profile: pHandle)
+				let tabHandle = coordinator.liveHandle(for: tab.id)!
+
+				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+				let layout = window.contentView as! ArcLayoutContainerView
+				layout.frame = NSRect(x: 0, y: 0, width: 1000, height: 700)
+				layout.layoutSubtreeIfNeeded()
+				let model = layout.sidebar.model
+
+				// Clicking sidebar URL bar opens anchored inline URL bar, NOT centered Command Bar
+				model.openInlineURLBar()
+				precondition(!layout.inlineURLBar.isHidden, "clicking URL capsule must open inline URL bar")
+				precondition(layout.commandBar.isHidden, "inline URL bar must keep centered Command Bar hidden")
+				precondition(model.snapshot.commandBarFocusTarget == .none)
+				precondition(layout.inlineURLBar.queryText == "https://example.com/")
+				precondition(layout.inlineURLBar.panelFrame.minX >= 12 && layout.inlineURLBar.panelFrame.width <= SidebarInlineURLBarView.preferredWidth)
+
+				// Esc dismisses inline URL bar
+				precondition(coordinator.handleEscapeKey())
+				precondition(layout.inlineURLBar.isHidden)
+
+				// Open inline URL bar, type query, receive omnibar suggestion, and submit in active tab
+				model.openInlineURLBar()
+				layout.inlineURLBar.model.text = "docs.swift.org"
+				layout.inlineURLBar.model.textChanged("docs.swift.org")
+				let omnibarSession = coordinator.omnibarHandle(for: profile.id)!
+				if let (cb, ctx) = UIMockSDK.omnibarCallback {
+					"https://docs.swift.org/".withCString { cURL in
+						"docs.swift.org".withCString { cContents in
+							"Swift Docs".withCString { cDesc in
+								var candidate = ri_omnibar_candidate(
+									candidate_id: 9,
+									url: cURL,
+									contents: cContents,
+									description: cDesc,
+									fill_into_edit: cURL,
+									is_default: 1,
+									is_search: 0
+								)
+								withUnsafePointer(to: &candidate) { ptr in
+									var snap = ri_omnibar_snapshot(
+										session: omnibarSession,
+										request_id: UIMockSDK.queriedRequestID,
+										generation: 1,
+										candidates: ptr,
+										count: 1,
+										done: 1
+									)
+									withUnsafePointer(to: &snap) { cb(ctx, $0) }
+								}
+							}
+						}
+					}
+				}
+				precondition(layout.inlineURLBar.model.snapshot.suggestions.count == 1)
+				layout.inlineURLBar.model.submit()
+				precondition(UIMockSDK.acceptedTargetTab == tabHandle, "inline URL bar submit must navigate the active tab")
+				precondition(layout.inlineURLBar.isHidden)
+
+				// Opening Cmd+T while inline URL bar is open hides inline URL bar cleanly
+				model.openInlineURLBar()
+				precondition(!layout.inlineURLBar.isHidden)
+				coordinator.perform(.newTab)
+				precondition(layout.inlineURLBar.isHidden && !layout.commandBar.isHidden)
+			}
+		} catch {
+			preconditionFailure("testInlineURLBarAnchoredOpenSubmitDismiss failed: \(error)")
+		}
+	}
+
+	static func testSpaceTitleHeaderProjectionAndPinnedRemoval() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		var spaceA = SpaceRecord(profileID: profile.id, name: "Fun", iconName: "music.note", theme: .sunset, sortOrder: 0)
+		let spaceB = SpaceRecord(profileID: profile.id, name: "Research", iconName: "book", theme: .ocean, sortOrder: 1)
+		let pinnedTab = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: spaceA.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Pinned Site",
+			anchorURL: "https://pinned.example/",
+			sortOrder: 0
+		)
+		spaceA.activeItemID = pinnedTab.id
+
+		UIMockSDK.reset()
+		var api = UIMockSDK.makeAPI()
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(profiles: [profile], spaces: [spaceA, spaceB], items: [pinnedTab], boosts: [], setActiveSpaceID: spaceA.id)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+				let pHandle = coordinator.profileHandle(for: profile.id)!
+				UIMockSDK.emitProfileReady(profile: pHandle)
+
+				let model = coordinator.sidebarView.model
+				let headerA = SidebarSpaceHeaderView.display(for: model.snapshot)!
+				precondition(headerA.title == "Fun" && headerA.iconName == "music.note" && headerA.theme == .sunset)
+
+				// Live pinned tab unload keeps pin in dormant state; dormant pin removePinnedItem deletes it
+				precondition(model.node(for: pinnedTab.id)?.isLive == true)
+				model.closeItem(id: pinnedTab.id)
+				precondition(model.node(for: pinnedTab.id)?.isLive == false, "unloading live pin must retain dormant pin")
+				model.removePinnedItem(pinnedTab.id)
+				precondition(model.node(for: pinnedTab.id) == nil, "removing dormant pin must delete it from pinned section")
+
+				model.selectSpace(spaceB.id)
+				let headerB = SidebarSpaceHeaderView.display(for: model.snapshot)!
+				precondition(headerB.title == "Research" && headerB.iconName == "book" && headerB.theme == .ocean)
+			}
+		} catch {
+			preconditionFailure("testSpaceTitleHeaderProjectionAndPinnedRemoval failed: \(error)")
+		}
+	}
 }
 
 private enum UIMockSDK {
@@ -836,6 +1135,9 @@ private enum UIMockSDK {
 	static var nextHandle: ri_handle = 100
 	static var liveTabs: Set<ri_handle> = []
 	static var attachedHandle: ri_handle?
+	static var omnibarCallback: (ri_omnibar_callback, UnsafeMutableRawPointer?)?
+	static var queriedRequestID: UInt64 = 0
+	static var acceptedTargetTab: ri_handle?
 
 	static func reset() {
 		callback = nil
@@ -843,6 +1145,9 @@ private enum UIMockSDK {
 		nextHandle = 100
 		liveTabs.removeAll()
 		attachedHandle = nil
+		omnibarCallback = nil
+		queriedRequestID = 0
+		acceptedTargetTab = nil
 	}
 
 	static func emitProfileReady(profile: ri_handle) {
@@ -900,10 +1205,22 @@ private enum UIMockSDK {
 			return RI_OK
 		}
 		api.profile_close = { _ in RI_OK }
-		api.omnibar_open = { _, _, _, outSession in
+		api.omnibar_open = { _, cb, ctx, outSession in
 			let handle = UIMockSDK.nextHandle
 			UIMockSDK.nextHandle += 1
+			if let cb {
+				UIMockSDK.omnibarCallback = (cb, ctx)
+			}
 			outSession?.pointee = handle
+			return RI_OK
+		}
+		api.omnibar_query = { _, reqID, _, _, _ in
+			UIMockSDK.queriedRequestID = reqID
+			return RI_OK
+		}
+		api.omnibar_accept = { _, _, _, targetTab, outTab in
+			UIMockSDK.acceptedTargetTab = targetTab
+			outTab?.pointee = targetTab
 			return RI_OK
 		}
 		api.omnibar_close = { _ in RI_OK }

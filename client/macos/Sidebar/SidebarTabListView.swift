@@ -142,7 +142,14 @@ struct SidebarTabRowView: View {
 	}
 
 	private var fill: NSColor {
-		active ? (hovered ? colors.selectedHover : colors.selected) : (hovered ? colors.hover : .clear)
+		if active {
+			return hovered ? colors.activeTabHoverFill : colors.activeTabFill
+		}
+		return hovered ? colors.hover : .clear
+	}
+
+	private var hasCommandBarFocusRing: Bool {
+		active && model.snapshot.commandBarFocusTarget == .activeTab
 	}
 
 	private var isPinned: Bool {
@@ -175,12 +182,14 @@ struct SidebarTabRowView: View {
 						.onExitCommand { cancelRename() }
 				} else {
 					Text(node.title.isEmpty ? "New Tab" : node.title)
-						.font(.system(size: 14))
+						.font(.system(size: 14, weight: active ? .medium : .regular))
 						.foregroundColor(
 							Color(
-								nsColor: node.isSleeping && !active
-									? colors.mutedText
-									: (isPinned && !node.isLive && !active ? colors.secondaryText : colors.text)
+								nsColor: active
+									? colors.activeTabText
+									: (node.isSleeping
+										? colors.mutedText
+										: (isPinned && !node.isLive ? colors.secondaryText : colors.text))
 							)
 						)
 						.lineLimit(1)
@@ -195,35 +204,17 @@ struct SidebarTabRowView: View {
 						.foregroundColor(node.recoveryState == .unresponsive ? .orange : .red)
 						.help(node.recoveryState == .unresponsive ? "Tab Unresponsive" : "Tab Crashed")
 						.accessibilityLabel(Text(node.recoveryState == .unresponsive ? "Unresponsive" : "Crashed"))
-				} else if node.isSleeping && !isRenaming {
-					Image(systemName: "moon.zzz")
-						.font(.system(size: 10.5))
-						.foregroundColor(Color(nsColor: colors.mutedText))
-						.help("Tab Sleeping")
-						.accessibilityLabel(Text("Sleeping"))
 				}
 
 				if (node.isAudible || node.isMuted) && !isRenaming {
 					SidebarIconButton(
 						symbol: node.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
 						label: node.isMuted ? "Unmute Tab" : "Mute Tab",
-						foreground: node.isMuted ? colors.mutedText : colors.secondaryText,
+						foreground: active ? colors.activeTabSecondaryText : (node.isMuted ? colors.mutedText : colors.secondaryText),
 						hoverFill: colors.closeHover,
 						symbolSize: 10.5
 					) {
 						model.toggleMute(node.id)
-					}
-				}
-
-				if isPinned && node.isAwayFromAnchor && !isRenaming {
-					SidebarIconButton(
-						symbol: "arrow.uturn.backward",
-						label: "Reset to Anchor",
-						foreground: colors.secondaryText,
-						hoverFill: colors.closeHover,
-						symbolSize: 10.5
-					) {
-						model.resetToAnchor(node.id)
 					}
 				}
 			}
@@ -239,22 +230,55 @@ struct SidebarTabRowView: View {
 			}
 			.accessibilityAddTraits(active ? .isSelected : [])
 
-			if hovered && !isRenaming && (!isPinned || node.isLive) {
-				SidebarIconButton(
-					symbol: "xmark",
-					label: isPinned ? "Unload Tab" : "Close Tab",
-					foreground: colors.closeIcon,
-					hoverFill: colors.closeHover,
-					symbolSize: 11
-				) {
-					model.closeItem(id: node.id)
+			if hovered && !isRenaming {
+				if isPinned {
+					if node.isLive {
+						SidebarIconButton(
+							symbol: "minus",
+							label: "Unload Tab",
+							foreground: active ? colors.activeTabSecondaryText : colors.closeIcon,
+							hoverFill: colors.closeHover,
+							symbolSize: 11
+						) {
+							model.closeItem(id: node.id)
+						}
+						.padding(.trailing, 6)
+						.transition(.opacity)
+					} else {
+						SidebarIconButton(
+							symbol: "xmark",
+							label: "Unpin Tab",
+							foreground: colors.closeIcon,
+							hoverFill: colors.closeHover,
+							symbolSize: 11
+						) {
+							model.removePinnedItem(node.id)
+						}
+						.padding(.trailing, 6)
+						.transition(.opacity)
+					}
+				} else {
+					SidebarIconButton(
+						symbol: "xmark",
+						label: "Close Tab",
+						foreground: active ? colors.activeTabSecondaryText : colors.closeIcon,
+						hoverFill: colors.closeHover,
+						symbolSize: 11
+					) {
+						model.closeItem(id: node.id)
+					}
+					.padding(.trailing, 6)
+					.transition(.opacity)
 				}
-				.padding(.trailing, 6)
-				.transition(.opacity)
 			}
 		}
 		.frame(height: SidebarAppearance.rowHeight)
 		.background(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius).fill(Color(nsColor: fill)))
+		.overlay(
+			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
+				.strokeBorder(hasCommandBarFocusRing ? Color.accentColor : Color.clear, lineWidth: hasCommandBarFocusRing ? 2 : 0)
+		)
+		.shadow(color: active ? Color.black.opacity(colors.isDark ? 0.28 : 0.08) : .clear, radius: active ? 4 : 0, x: 0, y: active ? 1 : 0)
 		.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius))
 		.onHover { hovered = $0 }
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
@@ -319,7 +343,7 @@ struct SidebarTabRowView: View {
 }
 
 private struct SidebarDividerActionButton: View {
-	let title: String
+	let title: String?
 	let symbol: String?
 	let help: String
 	let accessibilityLabel: String
@@ -333,13 +357,15 @@ private struct SidebarDividerActionButton: View {
 			HStack(spacing: 3) {
 				if let symbol {
 					Image(systemName: symbol)
-						.font(.system(size: 10, weight: .medium))
+						.font(.system(size: 11, weight: .medium))
 				}
-				Text(title)
-					.font(.system(size: 11, weight: .medium))
+				if let title {
+					Text(title)
+						.font(.system(size: 11, weight: .medium))
+				}
 			}
 			.foregroundColor(Color(nsColor: isHovered ? colors.text : colors.mutedText))
-			.padding(.horizontal, 6)
+			.padding(.horizontal, title == nil ? 5 : 6)
 			.padding(.vertical, 2)
 			.background(
 				RoundedRectangle(cornerRadius: 5)
@@ -359,8 +385,12 @@ private struct SidebarSectionDividerRow: View {
 	@ObservedObject var model: SidebarViewModel
 	let colors: BrowserColors
 
+	private var todayCount: Int {
+		SidebarViewModel.todayTabCount(in: model.todayNodes)
+	}
+
 	private var hasTodayTabs: Bool {
-		!model.snapshot.todayNodes.isEmpty
+		todayCount > 0 || !model.snapshot.todayNodes.isEmpty
 	}
 
 	var body: some View {
@@ -371,14 +401,16 @@ private struct SidebarSectionDividerRow: View {
 
 			if hasTodayTabs {
 				HStack(spacing: 4) {
-					SidebarDividerActionButton(
-						title: "Tidy",
-						symbol: "sparkles",
-						help: "Organize Today Tabs",
-						accessibilityLabel: "Tidy Today Tabs",
-						colors: colors
-					) {
-						model.tidyTodayTabs()
+					if SidebarViewModel.shouldShowTidyButton(todayCount: todayCount) {
+						SidebarDividerActionButton(
+							title: nil,
+							symbol: "paintbrush",
+							help: "Organize Today Tabs",
+							accessibilityLabel: "Tidy Today Tabs",
+							colors: colors
+						) {
+							model.tidyTodayTabs()
+						}
 					}
 
 					SidebarDividerActionButton(
@@ -416,14 +448,18 @@ private struct SidebarNewTabRowView: View {
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
 
+	private var isCommandBarFocused: Bool {
+		model.snapshot.commandBarFocusTarget == .newTab
+	}
+
 	var body: some View {
 		Button { model.perform(.newTab) } label: {
 			HStack(spacing: 11) {
 				Image(systemName: "plus").font(.system(size: 14)).frame(width: 14, height: 14)
-				Text("New Tab").font(.system(size: 14))
+				Text("New Tab").font(.system(size: 14, weight: isCommandBarFocused ? .medium : .regular))
 				Spacer(minLength: 0)
 			}
-			.foregroundColor(Color(nsColor: colors.mutedText))
+			.foregroundColor(Color(nsColor: isCommandBarFocused ? colors.activeTabText : colors.mutedText))
 			.padding(.horizontal, 11)
 			.frame(height: SidebarAppearance.rowHeight)
 			.frame(maxWidth: .infinity)
@@ -431,9 +467,19 @@ private struct SidebarNewTabRowView: View {
 		}
 		.buttonStyle(PlainButtonStyle())
 		.focusable(false)
-		.background(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius).fill(hovered ? Color(nsColor: colors.hover) : .clear))
+		.background(
+			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
+				.fill(Color(nsColor: isCommandBarFocused ? colors.activeTabFill : (hovered ? colors.hover : .clear)))
+		)
+		.overlay(
+			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
+				.strokeBorder(isCommandBarFocused ? Color.accentColor : Color.clear, lineWidth: isCommandBarFocused ? 2 : 0)
+		)
+		.shadow(color: isCommandBarFocused ? Color.black.opacity(colors.isDark ? 0.28 : 0.08) : .clear,
+		        radius: isCommandBarFocused ? 4 : 0, x: 0, y: isCommandBarFocused ? 1 : 0)
 		.onHover { hovered = $0 }
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
+		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isCommandBarFocused)
 	}
 }
 

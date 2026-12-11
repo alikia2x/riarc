@@ -42,7 +42,8 @@ struct CommandBarContent: View {
 					ScrollView(.vertical) {
 						VStack(spacing: 0) {
 							ForEach(Array(model.snapshot.suggestions.enumerated()), id: \.offset) { index, suggestion in
-								row(suggestion, index: index).id(index)
+								CommandBarSuggestionRow(model: model, suggestion: suggestion, index: index, rowHeight: 46, outerHeight: 50)
+									.id(index)
 							}
 						}
 					}
@@ -66,13 +67,122 @@ struct CommandBarContent: View {
 		}
 		.onAppear { inputFocused = model.isPresented }
 	}
+}
+
+struct CommandBarSuggestionRow: View {
+	@ObservedObject var model: CommandBarViewModel
+	let suggestion: CommandBarSuggestion
+	let index: Int
+	var rowHeight: CGFloat = 46
+	var outerHeight: CGFloat = 50
+
+	private var colors: BrowserColors { model.colors }
+	private var selected: Bool { index == model.snapshot.selected }
+
+	private var trailingBadgeText: String? {
+		switch suggestion.kind {
+		case .archive:
+			return "Archived"
+		case .switchToTab(let spaceName):
+			return spaceName ?? "Switch to Tab"
+		case .action:
+			return "Action"
+		case .web, .search:
+			return nil
+		}
+	}
+
+	private var showsArrowBadge: Bool {
+		switch suggestion.kind {
+		case .switchToTab, .action:
+			return true
+		case .web, .search, .archive:
+			return false
+		}
+	}
+
+	var body: some View {
+		Button { model.choose(index) } label: {
+			HStack(spacing: 10) {
+				Group {
+					if let image = model.favicon(for: suggestion.faviconKey) {
+						Image(nsImage: image)
+							.renderingMode(.original)
+							.resizable()
+							.interpolation(.high)
+							.scaledToFit()
+					} else {
+						Image(systemName: fallbackSymbol(for: suggestion.kind))
+							.font(.system(size: 15, weight: .regular))
+							.foregroundColor(Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.85) : colors.secondaryText))
+					}
+				}
+				.frame(width: 18, height: 18)
+				.accessibilityHidden(true)
+
+				label(suggestion, selected: selected)
+					.font(.system(size: 14, weight: .medium))
+					.lineLimit(1).truncationMode(.tail)
+					.frame(maxWidth: .infinity, alignment: .leading)
+
+				if let badge = trailingBadgeText {
+					HStack(spacing: 6) {
+						Text(badge)
+							.font(.system(size: 11.5, weight: .medium))
+							.foregroundColor(Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.92) : colors.secondaryText))
+							.lineLimit(1)
+						if showsArrowBadge {
+							Image(systemName: "arrow.right")
+								.font(.system(size: 10.5, weight: .semibold))
+								.foregroundColor(Color(nsColor: selected ? model.selectionFillColor : colors.secondaryText))
+								.frame(width: 20, height: 20)
+								.background(
+									RoundedRectangle(cornerRadius: 5)
+										.fill(selected ? Color(nsColor: model.selectionTextColor) : Color.clear)
+								)
+						}
+					}
+					.padding(.horizontal, showsArrowBadge ? 0 : 7)
+					.padding(.vertical, showsArrowBadge ? 0 : 2)
+					.background(
+						Group {
+							if !showsArrowBadge {
+								Capsule().fill(Color(nsColor: colors.hover))
+							}
+						}
+					)
+				}
+			}
+			.padding(.horizontal, 14)
+			.frame(height: rowHeight)
+			.background(RoundedRectangle(cornerRadius: 7).fill(selected ? Color(nsColor: model.selectionFillColor) : .clear))
+			.contentShape(Rectangle())
+		}
+		.buttonStyle(.plain)
+		.focusable(false)
+		.frame(height: outerHeight)
+		.onHover { inside in if inside { model.select(index) } }
+		.accessibilityLabel(accessibilityText)
+		.accessibilityAddTraits(selected ? .isSelected : [])
+	}
+
+	private var accessibilityText: String {
+		var parts = [suggestion.title]
+		if !suggestion.detail.isEmpty {
+			parts.append(suggestion.detail)
+		}
+		if let badge = trailingBadgeText {
+			parts.append(badge)
+		}
+		return parts.joined(separator: ", ")
+	}
 
 	private func label(_ suggestion: CommandBarSuggestion, selected: Bool) -> Text {
 		var title = AttributedString(suggestion.title)
-		title.foregroundColor = Color(nsColor: selected ? colors.commandText : colors.text)
+		title.foregroundColor = Color(nsColor: selected ? model.selectionTextColor : colors.text)
 		if !suggestion.detail.isEmpty {
 			var detail = AttributedString(" — " + suggestion.detail)
-			detail.foregroundColor = Color(nsColor: colors.mutedText)
+			detail.foregroundColor = Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.72) : colors.mutedText)
 			title.append(detail)
 		}
 		return Text(title)
@@ -86,58 +196,10 @@ struct CommandBarContent: View {
 			return "magnifyingglass"
 		case .archive:
 			return "archivebox"
+		case .switchToTab:
+			return "macwindow"
+		case .action(let symbol):
+			return symbol
 		}
-	}
-
-	private func row(_ suggestion: CommandBarSuggestion, index: Int) -> some View {
-		let selected = index == model.snapshot.selected
-		return Button { model.choose(index) } label: {
-			HStack(spacing: 10) {
-				Group {
-					if let image = model.favicon(for: suggestion.faviconKey) {
-						Image(nsImage: image)
-							.renderingMode(.original)
-							.resizable()
-							.interpolation(.high)
-							.scaledToFit()
-					} else {
-						Image(systemName: fallbackSymbol(for: suggestion.kind))
-							.font(.system(size: 16, weight: .regular))
-							.foregroundColor(Color(nsColor: colors.secondaryText))
-					}
-				}
-				.frame(width: 18, height: 18)
-				.accessibilityHidden(true)
-				label(suggestion, selected: selected)
-					.font(.system(size: 14, weight: .medium))
-					.lineLimit(1).truncationMode(.tail)
-					.frame(maxWidth: .infinity, alignment: .leading)
-				if suggestion.kind == .archive {
-					Text("Archived")
-						.font(.system(size: 10.5, weight: .medium))
-						.foregroundColor(Color(nsColor: colors.secondaryText))
-						.padding(.horizontal, 7)
-						.padding(.vertical, 2)
-						.background(
-							Capsule()
-								.fill(Color(nsColor: colors.hover))
-						)
-				}
-			}
-			.padding(.horizontal, 14)
-			.frame(height: 46)
-			.background(RoundedRectangle(cornerRadius: 6).fill(selected ? Color(nsColor: colors.commandSelection) : .clear))
-			.contentShape(Rectangle())
-		}
-		.buttonStyle(.plain)
-		.focusable(false)
-		.frame(height: 50)
-		.onHover { inside in if inside { model.select(index) } }
-		.accessibilityLabel(
-			suggestion.title
-				+ (suggestion.detail.isEmpty ? "" : " — " + suggestion.detail)
-				+ (suggestion.kind == .archive ? ", Archived" : "")
-		)
-		.accessibilityAddTraits(selected ? .isSelected : [])
 	}
 }
