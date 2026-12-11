@@ -3,18 +3,20 @@
 - DocType: plan
 - Status: Planned
 - Reviewed: false
-- Updated: 2026-11-26
+- Updated: 2026-12-12
 
-*Updated 2026-11-26.* RiArc aims to reproduce the complete core feature set, workspace workflow, and visual polish of Arc for macOS behind a unified C ABI engine boundary (`sdk/include/riarc.h`).
+*Updated 2026-12-12.* RiArc aims to reproduce the complete core feature set, workspace workflow, and visual polish of Arc for macOS behind a unified C ABI engine boundary (`sdk/include/riarc.h`).
 
 ## Current State
 
-RiArc has established the native macOS host shell and an initial Chromium SDK implementation under `ri_api_v2`:
+RiArc has completed Milestone 1 on top of the native macOS host shell and the Chromium 155 SDK (`ri_api_v2`):
 
 - The Swift executable owns application startup, embeds Chromium in-process on the main AppKit run loop, isolates macOS SDK builds, and keeps Chromium 155 upstream changes to six reviewed patches.
-- The implemented C ABI covers profile lifecycle, tab creation and closure, native view attachment and visibility, basic navigation, isolated-world JavaScript evaluation, live favicon events, profile favicon cache lookup, profile-scoped Omnibar autocomplete, and native page context menus.
-- The macOS client provides a borderless window, rounded content stage, docked and floating sidebar presentation, glass command bar, native menu routing, and an in-memory favicon cache, verified by `make lint` and `make smoke`.
-- Persistence, Spaces, pinned tabs, folders, Archive, Split View, Peek, Little Arc, extensions, and several declared `ri_api_v2` capabilities (stop loading, load progress, muting, navigation policy, find in page, permissions, downloads, zoom, and DevTools) are not yet implemented.
+- The Chromium SDK (`sdk/chromium/ri_sdk.cc`) implements profile lifecycle, tab creation and closure, native view attachment and visibility, basic navigation, isolated-world JavaScript evaluation, live favicon events, profile favicon cache lookup, profile-scoped Omnibar autocomplete, native page context menus, and `OpenURLFromTab` new-tab link dispositions (`NEW_BACKGROUND_TAB`, `NEW_FOREGROUND_TAB`, `NEW_POPUP`, `NEW_WINDOW`) with background activation signaling while preserving `sdk/include/riarc.h` unchanged.
+- The persistent workspace store (`client/macos/Store/`) uses SQLite with WAL mode enabled to store Profiles, Spaces, profile-wide Favorites, Pinned Tabs (`anchorURL` vs `currentURL`, custom titles, away-from-anchor reset, and dormant `WebContents` lifecycle with cold-startup single-active-tab instantiation), nested Folders (tints, icons, and collapse state preserving live child tabs), and Today Tabs.
+- The multi-profile session, sidebar, and window layer (`client/macos/Session/`, `client/macos/Sidebar/`, `client/macos/Window/`) provides a borderless window, rounded content stage, docked and floating sidebar presentation, profile-scoped storage, omnibar, and favicon isolation shared across Spaces of the same Profile, Favorites grid with hover previews and corner badges, Space switcher, `SpaceTheme` gradients and grain, horizontal trackpad swipe switching, keyboard shortcuts (Ctrl+1..9, Ctrl+Left/Right, Cmd+D, Cmd+Option+N), and zero-empty-tab Command Bar flow with parent-adjacent link placement.
+- Workspace importers (`client/macos/Import/`) support importing from Arc (`StorableSidebar.json`, `StorableWindows.json`, boosts, profiles, themes, folders, pinned tabs, and split views), Chrome (`Local State` and `Bookmarks`), and Safari (`Bookmarks.plist`).
+- Milestone 2 and later features remain unimplemented: Auto-Archive scheduling, Clear, Tidy Tabs, Recent Archives UI, Command Bar archive search, per-window Undo, idle tab sleep, crash and hang recovery cards, Split View, Peek, Little Arc, extensions, and remaining declared `ri_api_v2` capabilities (stop loading, load progress, muting, navigation policy, find in page, permissions, downloads, zoom, and DevTools).
 
 ## Planned Direction
 
