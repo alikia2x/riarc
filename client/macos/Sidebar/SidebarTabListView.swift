@@ -83,9 +83,9 @@ struct SidebarTabRowView: View {
 		.onHover { hovered = $0 }
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: active)
-		.onDrag { model.beginDrag(item.id) }
+		.onDrag { model.beginDrag(item.itemID) }
 		.modifier(SidebarDragLifecycle(model: model))
-		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarTabDropDelegate(model: model, target: item.id))
+		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarTabDropDelegate(model: model, target: item.itemID))
 		.contextMenu {
 			if item.id != 0 {
 				Button("Reload Tab") { model.perform(.reload(item.id)) }
@@ -95,7 +95,7 @@ struct SidebarTabRowView: View {
 			}
 		}
 		.overlay(
-			SidebarInsertionMarker(visible: model.dropTarget == .before(item.id))
+			SidebarInsertionMarker(visible: model.dropTarget == .before(item.itemID))
 				.offset(y: -(SidebarAppearance.rowSpacing + 6) / 2),
 			alignment: .top
 		)
@@ -151,7 +151,7 @@ private struct SidebarInsertionMarker: View {
 
 private struct SidebarTabDropDelegate: DropDelegate {
 	let model: SidebarViewModel
-	let target: ri_handle?
+	let target: UUID?
 
 	func validateDrop(info: DropInfo) -> Bool {
 		model.hasActiveDrag || info.hasItemsConforming(to: [SidebarViewModel.dragType])

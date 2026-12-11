@@ -287,7 +287,7 @@ enum WorkspaceStoreTests {
 			let workSpaces = reloaded.spaces.filter { $0.profileID == workProfile.id }
 			precondition(workSpaces.map(\.id) == [spaceB.id, spaceA.id], "reordered spaces must persist in sortOrder")
 			precondition(workSpaces[0].name == "Product Design" && workSpaces[0].theme == .slate)
-			precondition(workSpaces[1].activeItemID == pinnedTab.id)
+			precondition(workSpaces[1].activeItemID == nil)
 
 			let fav = reloaded.items.first { $0.id == favoriteItem.id }!
 			precondition(fav.spaceID == nil && fav.section == .favorite)

@@ -10,6 +10,11 @@ enum WorkspaceSessionTests {
 		testClosingTodayTabArchivesAndDeletes()
 		testTabPlacementAndBackgroundPopups()
 		testPinUnpinPromoteDemotePreservesLiveHandle()
+		testDeleteActiveSpaceWithFavoriteAcrossProfiles()
+		testReassignSpaceProfileClearsStaleFavoriteActiveItem()
+		testBackgroundSpaceCloseAndPreReadyPendingActivation()
+		testFailedProfileReadyAllowsRetryAndLateReadyOnSwitchedSpace()
+		testDormantDragDropAndCrossSpaceMoveClearsSourceActiveItem()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -578,6 +583,325 @@ enum WorkspaceSessionTests {
 			preconditionFailure("testPinUnpinPromoteDemotePreservesLiveHandle failed: \(error)")
 		}
 	}
+
+	// MARK: - Test 8
+
+	static func testDeleteActiveSpaceWithFavoriteAcrossProfiles() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let p1 = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 0)
+		let p2 = ProfileRecord(engineKey: "personal", name: "Personal", sortOrder: 1)
+		let fav1 = SidebarItemRecord(
+			profileID: p1.id,
+			spaceID: nil,
+			section: .favorite,
+			kind: .tab,
+			title: "Mail",
+			anchorURL: "https://mail.example/",
+			sortOrder: 0
+		)
+		let s1 = SpaceRecord(profileID: p1.id, name: "WorkSpace", sortOrder: 0, activeItemID: fav1.id)
+		let s2 = SpaceRecord(profileID: p2.id, name: "HomeSpace", sortOrder: 1, activeItemID: nil)
+
+		WorkspaceMockSDK.reset()
+		var api = WorkspaceMockSDK.makeAPI()
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(profiles: [p1, p2], spaces: [s1, s2], items: [fav1], boosts: [], setActiveSpaceID: s1.id)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			try withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let p1Handle = coordinator.profileHandle(for: p1.id)!
+				WorkspaceMockSDK.emitProfileReady(profile: p1Handle)
+				let favHandle = coordinator.liveHandle(for: fav1.id)!
+				precondition(WorkspaceMockSDK.attachedHandle == favHandle)
+
+				try coordinator.deleteSpace(s1.id)
+				precondition(coordinator.activeSpace?.id == s2.id)
+				precondition(WorkspaceMockSDK.attachedHandle == nil,
+				             "deleting an active Space whose active item was a Favorite must detach it before switching profiles")
+				precondition(WorkspaceMockSDK.detachedTabs.contains(favHandle))
+				precondition(WorkspaceMockSDK.liveTabs.contains(favHandle), "profile-wide Favorite must remain live")
+
+				// Deleting the final Space must also leave stage detached and clean.
+				try coordinator.deleteSpace(s2.id)
+				precondition(coordinator.activeSpace == nil && WorkspaceMockSDK.attachedHandle == nil)
+			}
+		} catch {
+			preconditionFailure("testDeleteActiveSpaceWithFavoriteAcrossProfiles failed: \(error)")
+		}
+	}
+
+	// MARK: - Test 9
+
+	static func testReassignSpaceProfileClearsStaleFavoriteActiveItem() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let p1 = ProfileRecord(engineKey: "p1", name: "P1", sortOrder: 0)
+		let p2 = ProfileRecord(engineKey: "p2", name: "P2", sortOrder: 1)
+		let fav1 = SidebarItemRecord(
+			profileID: p1.id,
+			spaceID: nil,
+			section: .favorite,
+			kind: .tab,
+			title: "Mail",
+			anchorURL: "https://mail.example/",
+			sortOrder: 0
+		)
+		let s1 = SpaceRecord(profileID: p1.id, name: "Shared", sortOrder: 0, activeItemID: fav1.id)
+
+		WorkspaceMockSDK.reset()
+		var api = WorkspaceMockSDK.makeAPI()
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(profiles: [p1, p2], spaces: [s1], items: [fav1], boosts: [], setActiveSpaceID: s1.id)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			try withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let p1Handle = coordinator.profileHandle(for: p1.id)!
+				WorkspaceMockSDK.emitProfileReady(profile: p1Handle)
+				let favHandle = coordinator.liveHandle(for: fav1.id)!
+				precondition(WorkspaceMockSDK.attachedHandle == favHandle)
+
+				try coordinator.reassignSpaceProfile(s1.id, to: p2.id)
+				precondition(coordinator.activeSpace?.profileID == p2.id)
+				precondition(coordinator.activeSpace?.activeItemID == nil,
+				             "reassigning a Space to a new Profile must clear stale activeItemID")
+				precondition(coordinator.activeItem == nil)
+				precondition(WorkspaceMockSDK.attachedHandle == nil)
+				precondition(WorkspaceMockSDK.detachedTabs.contains(favHandle))
+
+				let persistedSpace = try store.loadSnapshot().spaces.first(where: { $0.id == s1.id })!
+				precondition(persistedSpace.profileID == p2.id && persistedSpace.activeItemID == nil)
+
+				// Also verify WorkspaceStore.updateSpace directly clears stale cross-profile activeItemID.
+				var directSpace = persistedSpace
+				directSpace.profileID = p1.id
+				directSpace.activeItemID = nil
+				try store.updateSpace(directSpace)
+				directSpace.activeItemID = fav1.id
+				try store.updateSpace(directSpace)
+				directSpace.profileID = p2.id
+				try store.updateSpace(directSpace)
+				let reloaded = try store.loadSnapshot().spaces.first(where: { $0.id == s1.id })!
+				precondition(reloaded.activeItemID == nil)
+			}
+		} catch {
+			preconditionFailure("testReassignSpaceProfileClearsStaleFavoriteActiveItem failed: \(error)")
+		}
+	}
+
+	// MARK: - Test 10
+
+	static func testBackgroundSpaceCloseAndPreReadyPendingActivation() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let p1 = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 0)
+		var s1 = SpaceRecord(profileID: p1.id, name: "S1", sortOrder: 0)
+		var s2 = SpaceRecord(profileID: p1.id, name: "S2", sortOrder: 1)
+		let pin1 = SidebarItemRecord(profileID: p1.id, spaceID: s1.id, section: .pinned, kind: .tab, title: "Pin1", anchorURL: "https://one.example/", sortOrder: 0)
+		let pin2 = SidebarItemRecord(profileID: p1.id, spaceID: s2.id, section: .pinned, kind: .tab, title: "Pin2", anchorURL: "https://two.example/", sortOrder: 0)
+		s1.activeItemID = pin1.id
+		s2.activeItemID = pin2.id
+
+		WorkspaceMockSDK.reset()
+		var api = WorkspaceMockSDK.makeAPI()
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(profiles: [p1], spaces: [s1, s2], items: [pin1, pin2], boosts: [], setActiveSpaceID: s2.id)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let p1Handle = coordinator.profileHandle(for: p1.id)!
+				WorkspaceMockSDK.emitProfileReady(profile: p1Handle)
+				let pin2Handle = coordinator.liveHandle(for: pin2.id)!
+
+				// Switch to S1 so S2 becomes a background Space with a live pinned tab.
+				coordinator.switchToSpace(s1.id)
+				let pin1Handle = coordinator.liveHandle(for: pin1.id)!
+				precondition(WorkspaceMockSDK.attachedHandle == pin1Handle)
+
+				// Emit RI_CLOSE_REQUESTED for background Space S2's pinned tab.
+				WorkspaceMockSDK.emitCloseRequested(profile: p1Handle, tab: pin2Handle)
+				precondition(WorkspaceMockSDK.closedTabs.contains(pin2Handle))
+				precondition(coordinator.liveHandle(for: pin2.id) == nil)
+				precondition(coordinator.snapshot.spaces.first(where: { $0.id == s2.id })?.activeItemID == nil,
+				             "closing a background Space's active pinned tab must clear that Space's activeItemID")
+				precondition(coordinator.activeSpace?.id == s1.id && WorkspaceMockSDK.attachedHandle == pin1Handle)
+			}
+		} catch {
+			preconditionFailure("testBackgroundSpaceCloseAndPreReadyPendingActivation part A failed: \(error)")
+		}
+
+		// Part B: closing a pending-activation item before RI_PROFILE_READY must cancel pending activation.
+		WorkspaceMockSDK.reset()
+		let dbURL2 = tempDir.appendingPathComponent("workspace-pre-ready.sqlite")
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL2)
+			try seedStore.applyImport(profiles: [p1], spaces: [s1], items: [pin1], boosts: [], setActiveSpaceID: s1.id)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL2)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let p1Handle = coordinator.profileHandle(for: p1.id)!
+				coordinator.activateItem(pin1.id)
+				precondition(WorkspaceMockSDK.createdTabs.isEmpty, "must not create tab before RI_PROFILE_READY")
+				coordinator.closeItem(pin1.id)
+				WorkspaceMockSDK.emitProfileReady(profile: p1Handle)
+				precondition(WorkspaceMockSDK.createdTabs.isEmpty,
+				             "closing a pre-ready item must cancel its pending activation")
+			}
+		} catch {
+			preconditionFailure("testBackgroundSpaceCloseAndPreReadyPendingActivation part B failed: \(error)")
+		}
+	}
+
+	// MARK: - Test 11
+
+	static func testFailedProfileReadyAllowsRetryAndLateReadyOnSwitchedSpace() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let p1 = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 0)
+		let p2 = ProfileRecord(engineKey: "personal", name: "Personal", sortOrder: 1)
+		var s1 = SpaceRecord(profileID: p1.id, name: "WorkSpace", sortOrder: 0)
+		let s2 = SpaceRecord(profileID: p2.id, name: "HomeSpace", sortOrder: 1, activeItemID: nil)
+		let pin1 = SidebarItemRecord(profileID: p1.id, spaceID: s1.id, section: .pinned, kind: .tab, title: "Docs", anchorURL: "https://docs.example/", sortOrder: 0)
+		s1.activeItemID = pin1.id
+
+		WorkspaceMockSDK.reset()
+		var api = WorkspaceMockSDK.makeAPI()
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(profiles: [p1, p2], spaces: [s1, s2], items: [pin1], boosts: [], setActiveSpaceID: s1.id)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let failedHandle = coordinator.profileHandle(for: p1.id)!
+				WorkspaceMockSDK.emitProfileReady(profile: failedHandle, code: Int32(RI_NOT_READY.rawValue))
+				precondition(!coordinator.isProfileReady(p1.id))
+				precondition(coordinator.profileHandle(for: p1.id) == nil, "failed RI_PROFILE_READY must clear profile handle")
+				precondition(WorkspaceMockSDK.closedProfiles.contains(failedHandle), "failed profile handle must be closed")
+				precondition(WorkspaceMockSDK.createdTabs.isEmpty)
+
+				// Retrying activation after failed ready must reopen the profile cleanly.
+				coordinator.activateItem(pin1.id)
+				let retryHandle = coordinator.profileHandle(for: p1.id)!
+				precondition(retryHandle != failedHandle && WorkspaceMockSDK.openedProfiles.count == 2)
+
+				// Switch away to S2 (on P2) before P1 finishes initializing.
+				coordinator.switchToSpace(s2.id)
+				let p2Handle = coordinator.profileHandle(for: p2.id)!
+
+				// Late RI_PROFILE_READY for P1 must NOT instantiate S1's active item while S2 is active.
+				WorkspaceMockSDK.emitProfileReady(profile: retryHandle)
+				precondition(coordinator.isProfileReady(p1.id))
+				precondition(WorkspaceMockSDK.createdTabs.isEmpty,
+				             "late RI_PROFILE_READY for non-active profile must not instantiate tabs")
+				precondition(WorkspaceMockSDK.attachedHandle == nil)
+
+				WorkspaceMockSDK.emitProfileReady(profile: p2Handle)
+				precondition(WorkspaceMockSDK.createdTabs.isEmpty)
+			}
+		} catch {
+			preconditionFailure("testFailedProfileReadyAllowsRetryAndLateReadyOnSwitchedSpace failed: \(error)")
+		}
+	}
+
+	// MARK: - Test 12
+
+	static func testDormantDragDropAndCrossSpaceMoveClearsSourceActiveItem() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let p1 = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let s1 = SpaceRecord(profileID: p1.id, name: "S1", sortOrder: 0)
+		let s2 = SpaceRecord(profileID: p1.id, name: "S2", sortOrder: 1)
+		let pinA = SidebarItemRecord(profileID: p1.id, spaceID: s1.id, section: .pinned, kind: .tab, title: "A", anchorURL: "https://a.example/", sortOrder: 0)
+		let pinB = SidebarItemRecord(profileID: p1.id, spaceID: s1.id, section: .pinned, kind: .tab, title: "B", anchorURL: "https://b.example/", sortOrder: 1)
+		let folder = SidebarItemRecord(profileID: p1.id, spaceID: s1.id, section: .pinned, kind: .folder, title: "Folder", sortOrder: 2)
+		let childPin = SidebarItemRecord(profileID: p1.id, spaceID: s1.id, parentFolderID: folder.id, section: .pinned, kind: .tab, title: "Child", anchorURL: "https://child.example/", sortOrder: 0)
+
+		var s1WithActive = s1
+		s1WithActive.activeItemID = childPin.id
+
+		WorkspaceMockSDK.reset()
+		var api = WorkspaceMockSDK.makeAPI()
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [p1],
+				spaces: [s1WithActive, s2],
+				items: [pinA, pinB, folder, childPin],
+				boosts: [],
+				setActiveSpaceID: s1.id
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			try withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				// Dormant items (id == 0) must drag-and-drop cleanly by UUID without handle collisions.
+				let window = NSApp.windows.first { $0.delegate === coordinator }!
+				let model = (window.contentView as! ArcLayoutContainerView).sidebar.model
+				precondition(model.items.allSatisfy { $0.id == 0 })
+
+				let provider = model.beginDrag(pinB.id)
+				precondition(model.target(relativeTo: pinA.id, lowerHalf: false) == .before(pinA.id))
+				precondition(model.acceptDrop(providers: [provider], target: .before(pinA.id)))
+				model.endDragSession(cancelled: false)
+				let deadline = Date(timeIntervalSinceNow: 1)
+				while model.hasActiveDrag && Date() < deadline {
+					RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+				}
+				precondition(!model.hasActiveDrag)
+				precondition(coordinator.displayedItems.map(\.id) == [pinB.id, pinA.id, childPin.id],
+				             "dormant items must reorder cleanly by UUID")
+				precondition(WorkspaceMockSDK.createdTabs.isEmpty)
+
+				// Moving a folder subtree across Spaces must clear stale active_item_id on the source Space.
+				try coordinator.moveItem(folder.id, toSection: .pinned, spaceID: s2.id, parentFolderID: nil)
+				let updatedS1 = coordinator.snapshot.spaces.first(where: { $0.id == s1.id })!
+				precondition(updatedS1.activeItemID == nil,
+				             "moving a folder subtree to another Space must clear stale active_item_id on source Space")
+				let persistedS1 = try store.loadSnapshot().spaces.first(where: { $0.id == s1.id })!
+				precondition(persistedS1.activeItemID == nil)
+				let movedChild = coordinator.snapshot.items.first(where: { $0.id == childPin.id })!
+				precondition(movedChild.spaceID == s2.id)
+			}
+		} catch {
+			preconditionFailure("testDormantDragDropAndCrossSpaceMoveClearsSourceActiveItem failed: \(error)")
+		}
+	}
 }
 
 private enum WorkspaceMockSDK {
@@ -600,6 +924,10 @@ private enum WorkspaceMockSDK {
 	static var detachedTabs: [ri_handle] = []
 	static var focusedTabs: [ri_handle] = []
 	static var liveTabs: Set<ri_handle> = []
+	static var openProfileHandles: Set<ri_handle> = []
+	static var tabProfiles: [ri_handle: ri_handle] = [:]
+	static var omnibarProfiles: [ri_handle: ri_handle] = [:]
+	static var faviconProfiles: [ri_handle: ri_handle] = [:]
 
 	static func reset() {
 		callback = nil
@@ -620,6 +948,19 @@ private enum WorkspaceMockSDK {
 		detachedTabs.removeAll()
 		focusedTabs.removeAll()
 		liveTabs.removeAll()
+		openProfileHandles.removeAll()
+		tabProfiles.removeAll()
+		omnibarProfiles.removeAll()
+		faviconProfiles.removeAll()
+	}
+
+	static func emitCloseRequested(profile: ri_handle, tab: ri_handle) {
+		var event = ri_event()
+		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+		event.type = RI_CLOSE_REQUESTED
+		event.profile = profile
+		event.tab = tab
+		withUnsafePointer(to: &event) { callback?(context, $0) }
 	}
 
 	static func emitProfileReady(profile: ri_handle, code: Int32 = Int32(RI_OK.rawValue)) {
@@ -660,6 +1001,7 @@ private enum WorkspaceMockSDK {
 		let handle = nextHandle
 		nextHandle += 1
 		liveTabs.insert(handle)
+		tabProfiles[handle] = profile
 		url.withCString { cURL in
 			var event = ri_event()
 			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
@@ -713,17 +1055,26 @@ private enum WorkspaceMockSDK {
 			let key = keyPtr.map { String(cString: $0) } ?? ""
 			let handle = WorkspaceMockSDK.nextHandle
 			WorkspaceMockSDK.nextHandle += 1
+			WorkspaceMockSDK.openProfileHandles.insert(handle)
 			WorkspaceMockSDK.openedProfiles.append((key: key, handle: handle))
 			outProfile?.pointee = handle
 			return RI_OK
 		}
 		api.profile_close = { handle in
+			guard WorkspaceMockSDK.openProfileHandles.contains(handle) else { return RI_INVALID_HANDLE }
+			if WorkspaceMockSDK.tabProfiles.values.contains(handle)
+				|| WorkspaceMockSDK.omnibarProfiles.values.contains(handle)
+				|| WorkspaceMockSDK.faviconProfiles.values.contains(handle) {
+				return RI_BUSY
+			}
+			WorkspaceMockSDK.openProfileHandles.remove(handle)
 			WorkspaceMockSDK.closedProfiles.append(handle)
 			return RI_OK
 		}
 		api.omnibar_open = { profile, cb, ctx, outSession in
 			let handle = WorkspaceMockSDK.nextHandle
 			WorkspaceMockSDK.nextHandle += 1
+			WorkspaceMockSDK.omnibarProfiles[handle] = profile
 			WorkspaceMockSDK.openedOmnibars.append((profile: profile, handle: handle))
 			if let cb {
 				WorkspaceMockSDK.omnibarCallbacks[handle] = (cb, ctx)
@@ -734,6 +1085,7 @@ private enum WorkspaceMockSDK {
 		api.omnibar_close = { handle in
 			WorkspaceMockSDK.closedOmnibars.append(handle)
 			WorkspaceMockSDK.omnibarCallbacks.removeValue(forKey: handle)
+			WorkspaceMockSDK.omnibarProfiles.removeValue(forKey: handle)
 			return RI_OK
 		}
 		api.omnibar_query = { session, requestID, textPtr, _, activeTab in
@@ -747,6 +1099,9 @@ private enum WorkspaceMockSDK {
 				let handle = WorkspaceMockSDK.nextHandle
 				WorkspaceMockSDK.nextHandle += 1
 				WorkspaceMockSDK.liveTabs.insert(handle)
+				if let profile = WorkspaceMockSDK.omnibarProfiles[session] {
+					WorkspaceMockSDK.tabProfiles[handle] = profile
+				}
 				WorkspaceMockSDK.createdTabs.append((profile: session, url: "omnibar", handle: handle))
 				outTab?.pointee = handle
 			} else {
@@ -754,9 +1109,10 @@ private enum WorkspaceMockSDK {
 			}
 			return RI_OK
 		}
-		api.favicon_open = { _, cb, ctx, outSession in
+		api.favicon_open = { profile, cb, ctx, outSession in
 			let handle = WorkspaceMockSDK.nextHandle
 			WorkspaceMockSDK.nextHandle += 1
+			WorkspaceMockSDK.faviconProfiles[handle] = profile
 			if let cb {
 				WorkspaceMockSDK.faviconCallbacks[handle] = (cb, ctx)
 			}
@@ -765,6 +1121,7 @@ private enum WorkspaceMockSDK {
 		}
 		api.favicon_close = { handle in
 			WorkspaceMockSDK.faviconCallbacks.removeValue(forKey: handle)
+			WorkspaceMockSDK.faviconProfiles.removeValue(forKey: handle)
 			return RI_OK
 		}
 		api.favicon_query = { session, requestID, pageURLPtr in
@@ -778,6 +1135,7 @@ private enum WorkspaceMockSDK {
 			let handle = WorkspaceMockSDK.nextHandle
 			WorkspaceMockSDK.nextHandle += 1
 			WorkspaceMockSDK.liveTabs.insert(handle)
+			WorkspaceMockSDK.tabProfiles[handle] = profile
 			WorkspaceMockSDK.createdTabs.append((profile: profile, url: url, handle: handle))
 			outTab?.pointee = handle
 			return RI_OK
@@ -785,6 +1143,7 @@ private enum WorkspaceMockSDK {
 		api.tab_close = { handle in
 			precondition(WorkspaceMockSDK.liveTabs.contains(handle), "must not close non-live tab \(handle)")
 			WorkspaceMockSDK.liveTabs.remove(handle)
+			WorkspaceMockSDK.tabProfiles.removeValue(forKey: handle)
 			WorkspaceMockSDK.closedTabs.append(handle)
 			if WorkspaceMockSDK.attachedHandle == handle {
 				WorkspaceMockSDK.attachedHandle = nil

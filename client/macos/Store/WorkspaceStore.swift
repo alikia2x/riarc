@@ -207,12 +207,19 @@ final class WorkspaceStore {
 			guard let existingProfileID = try spaceProfileID(id: space.id) else {
 				throw WorkspaceStoreError.notFound("space \(space.id.uuidString)")
 			}
+			var resolvedActiveItemID = space.activeItemID
 			if existingProfileID != space.profileID {
 				let itemCount = try countItemsInSpace(space.id)
 				if itemCount > 0 {
 					throw WorkspaceStoreError.invalidInput(
 						"Cannot reassign space \(space.id.uuidString) to another profile while it contains sidebar items."
 					)
+				}
+				if let activeID = resolvedActiveItemID {
+					let activeItem = try fetchItem(id: activeID)
+					if activeItem == nil || activeItem?.profileID != space.profileID || (activeItem?.section != .favorite && activeItem?.spaceID != space.id) {
+						resolvedActiveItemID = nil
+					}
 				}
 			}
 			let stmt = try prepare(
@@ -228,7 +235,7 @@ final class WorkspaceStore {
 			bindString(stmt, index: 3, value: space.iconName)
 			bindString(stmt, index: 4, value: themeJSON)
 			bindInt(stmt, index: 5, value: space.sortOrder)
-			bindUUID(stmt, index: 6, value: space.activeItemID)
+			bindUUID(stmt, index: 6, value: resolvedActiveItemID)
 			bindUUID(stmt, index: 7, value: space.id)
 			try stepDone(stmt)
 		}
@@ -478,6 +485,7 @@ final class WorkspaceStore {
 
 			let insertionIndex = max(0, min(index ?? targetSiblings.count, targetSiblings.count))
 			targetSiblings.insert(itemID, at: insertionIndex)
+			let movedSubtreeIDs = item.kind == .folder ? try collectSubtreeIDs(rootID: itemID) : [itemID]
 
 			let updateStmt = try prepare(
 				"UPDATE sidebar_items SET section = ?, space_id = ?, parent_folder_id = ? WHERE id = ?;"
@@ -491,6 +499,10 @@ final class WorkspaceStore {
 
 			if item.kind == .folder && (item.section != targetSection || item.spaceID != targetSpaceID) {
 				try updateDescendantLocation(folderID: itemID, section: targetSection, spaceID: targetSpaceID)
+			}
+
+			if item.spaceID != targetSpaceID {
+				try clearActiveItemReferences(for: movedSubtreeIDs, excludingSpaceID: targetSpaceID)
 			}
 
 			try reindexContainer(targetSiblings)
@@ -1272,14 +1284,20 @@ final class WorkspaceStore {
 		}
 	}
 
-	private func clearActiveItemReferences(for itemIDs: [UUID]) throws {
+	private func clearActiveItemReferences(for itemIDs: [UUID], excludingSpaceID: UUID? = nil) throws {
 		guard !itemIDs.isEmpty else { return }
-		let stmt = try prepare("UPDATE spaces SET active_item_id = NULL WHERE active_item_id = ?;")
+		let sql = excludingSpaceID == nil
+			? "UPDATE spaces SET active_item_id = NULL WHERE active_item_id = ?;"
+			: "UPDATE spaces SET active_item_id = NULL WHERE active_item_id = ? AND id != ?;"
+		let stmt = try prepare(sql)
 		defer { sqlite3_finalize(stmt) }
 		for id in itemIDs {
 			sqlite3_reset(stmt)
 			sqlite3_clear_bindings(stmt)
 			bindUUID(stmt, index: 1, value: id)
+			if let excludingSpaceID {
+				bindUUID(stmt, index: 2, value: excludingSpaceID)
+			}
 			try stepDone(stmt)
 		}
 	}

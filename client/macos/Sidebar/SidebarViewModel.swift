@@ -9,11 +9,13 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarMoveTab(_ handle: ri_handle, before next: ri_handle?)
 	func sidebarSelectItem(_ itemID: UUID)
 	func sidebarCloseItem(_ itemID: UUID)
+	func sidebarMoveItem(_ itemID: UUID, before nextItemID: UUID?)
 }
 
 extension SidebarActionDelegate {
 	func sidebarSelectItem(_ itemID: UUID) {}
 	func sidebarCloseItem(_ itemID: UUID) {}
+	func sidebarMoveItem(_ itemID: UUID, before nextItemID: UUID?) {}
 }
 
 struct SidebarTabItem: Identifiable {
@@ -25,9 +27,7 @@ struct SidebarTabItem: Identifiable {
 	var isLive: Bool = true
 	var isAwayFromAnchor: Bool = false
 
-	var stableID: String {
-		id != 0 ? "h:\(id)" : "u:\(itemID.uuidString)"
-	}
+	var stableID: UUID { itemID }
 
 	init(
 		id: ri_handle,
@@ -66,7 +66,7 @@ struct SidebarSnapshot {
 }
 
 enum SidebarDropTarget: Equatable {
-	case before(ri_handle)
+	case before(UUID)
 	case end
 }
 
@@ -75,22 +75,22 @@ final class SidebarViewModel: ObservableObject {
 	weak var delegate: SidebarActionDelegate?
 	@Published private(set) var snapshot = SidebarSnapshot()
 	@Published var dropTarget: SidebarDropTarget?
-	private(set) var draggedHandle: ri_handle?
+	private(set) var draggedItemID: UUID?
 	private var dragToken: UUID?
 	private var pendingDropToken: UUID?
 
 	var items: [SidebarTabItem] { snapshot.items }
 	var hasActiveDrag: Bool {
-		guard let draggedHandle else { return false }
-		return items.contains { $0.id == draggedHandle }
+		guard let draggedItemID else { return false }
+		return items.contains { $0.itemID == draggedItemID }
 	}
 
 	func update(_ snapshot: SidebarSnapshot) {
 		self.snapshot = snapshot
-		if let draggedHandle, !snapshot.items.contains(where: { $0.id == draggedHandle }) {
+		if let draggedItemID, !snapshot.items.contains(where: { $0.itemID == draggedItemID }) {
 			finishDrag()
 		}
-		if case .before(let next)? = dropTarget, !snapshot.items.contains(where: { $0.id == next }) {
+		if case .before(let nextID)? = dropTarget, !snapshot.items.contains(where: { $0.itemID == nextID }) {
 			dropTarget = nil
 		}
 	}
@@ -130,11 +130,11 @@ final class SidebarViewModel: ObservableObject {
 		}
 	}
 
-	func beginDrag(_ handle: ri_handle) -> NSItemProvider {
+	func beginDrag(_ itemID: UUID) -> NSItemProvider {
 		let provider = NSItemProvider()
-		guard items.contains(where: { $0.id == handle }) else { return provider }
+		guard items.contains(where: { $0.itemID == itemID }) else { return provider }
 		let token = UUID()
-		draggedHandle = handle
+		draggedItemID = itemID
 		dragToken = token
 		pendingDropToken = nil
 		dropTarget = nil
@@ -146,17 +146,17 @@ final class SidebarViewModel: ObservableObject {
 		return provider
 	}
 
-	func target(relativeTo handle: ri_handle?, lowerHalf: Bool) -> SidebarDropTarget? {
+	func target(relativeTo itemID: UUID?, lowerHalf: Bool) -> SidebarDropTarget? {
 		guard hasActiveDrag else { return nil }
-		guard let handle else { return .end }
-		let others = items.filter { $0.id != draggedHandle }
-		guard let index = others.firstIndex(where: { $0.id == handle }) else { return nil }
-		if !lowerHalf { return .before(handle) }
-		return index + 1 < others.count ? .before(others[index + 1].id) : .end
+		guard let itemID else { return .end }
+		let others = items.filter { $0.itemID != draggedItemID }
+		guard let index = others.firstIndex(where: { $0.itemID == itemID }) else { return nil }
+		if !lowerHalf { return .before(itemID) }
+		return index + 1 < others.count ? .before(others[index + 1].itemID) : .end
 	}
 
 	func acceptDrop(providers: [NSItemProvider] = [], target: SidebarDropTarget?) -> Bool {
-		guard let handle = draggedHandle, let token = dragToken, let target else { return false }
+		guard let itemID = draggedItemID, let token = dragToken, let target else { return false }
 		let matchingProvider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(Self.dragType.identifier) })
 		if let provider = matchingProvider {
 			pendingDropToken = token
@@ -165,8 +165,8 @@ final class SidebarViewModel: ObservableObject {
 					guard let self else { return }
 					defer { self.finishDrag() }
 					guard self.dragToken == token, data == Data(token.uuidString.utf8),
-					      self.items.contains(where: { $0.id == handle }) else { return }
-					self.applyMove(handle: handle, target: target)
+					      self.items.contains(where: { $0.itemID == itemID }) else { return }
+					self.applyMove(itemID: itemID, target: target)
 				}
 			}
 			DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
@@ -174,19 +174,19 @@ final class SidebarViewModel: ObservableObject {
 			}
 		} else {
 			defer { finishDrag() }
-			guard items.contains(where: { $0.id == handle }) else { return false }
-			applyMove(handle: handle, target: target)
+			guard items.contains(where: { $0.itemID == itemID }) else { return false }
+			applyMove(itemID: itemID, target: target)
 		}
 		return true
 	}
 
-	private func applyMove(handle: ri_handle, target: SidebarDropTarget) {
+	private func applyMove(itemID: UUID, target: SidebarDropTarget) {
 		switch target {
-		case .before(let next):
-			guard next != handle, items.contains(where: { $0.id == next }) else { return }
-			delegate?.sidebarMoveTab(handle, before: next)
+		case .before(let nextID):
+			guard nextID != itemID, items.contains(where: { $0.itemID == nextID }) else { return }
+			delegate?.sidebarMoveItem(itemID, before: nextID)
 		case .end:
-			delegate?.sidebarMoveTab(handle, before: nil)
+			delegate?.sidebarMoveItem(itemID, before: nil)
 		}
 	}
 
@@ -206,7 +206,7 @@ final class SidebarViewModel: ObservableObject {
 	}
 
 	func finishDrag() {
-		draggedHandle = nil
+		draggedItemID = nil
 		dragToken = nil
 		pendingDropToken = nil
 		dropTarget = nil

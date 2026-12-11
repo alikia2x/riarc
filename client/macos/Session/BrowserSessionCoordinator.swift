@@ -320,14 +320,22 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			throw WorkspaceStoreError.notFound("space \(spaceID.uuidString)")
 		}
 		let oldProfileID = space.profileID
+		if oldProfileID != profileID {
+			space.activeItemID = nil
+		}
 		space.profileID = profileID
 		try store.updateSpace(space)
 		try reloadSnapshot()
 		if state.activeSpace?.id == spaceID && oldProfileID != profileID {
+			cancelContextMenu()
+			if !layout.commandBar.isHidden {
+				commandBarDismiss()
+			}
 			if let prev = state.activeAttachedHandle {
 				_ = api.pointee.tab_detach?(prev)
 				state.activeAttachedHandle = nil
 			}
+			state.pendingActivationItemIDs.removeValue(forKey: oldProfileID)
 			if let updated = state.space(for: spaceID) {
 				activateSpaceContext(updated)
 			}
@@ -337,14 +345,26 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 	func deleteSpace(_ spaceID: UUID) throws {
 		let wasActiveSpace = state.activeSpace?.id == spaceID
+		if wasActiveSpace {
+			cancelContextMenu()
+			if !layout.commandBar.isHidden {
+				commandBarDismiss()
+			}
+		}
 		for item in state.items(inSpace: spaceID) {
 			closeLiveHandleOnly(for: item.id)
 			state.faviconImagesByItemID.removeValue(forKey: item.id)
 		}
 		try store.deleteSpace(id: spaceID)
 		try reloadSnapshot()
-		if wasActiveSpace, let nextSpace = state.activeSpace {
-			activateSpaceContext(nextSpace)
+		if wasActiveSpace {
+			if let prev = state.activeAttachedHandle {
+				_ = api.pointee.tab_detach?(prev)
+				state.activeAttachedHandle = nil
+			}
+			if let nextSpace = state.activeSpace {
+				activateSpaceContext(nextSpace)
+			}
 		}
 		refresh()
 	}
@@ -505,21 +525,42 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			}
 		}
 
+		for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == itemID {
+			state.pendingActivationItemIDs.removeValue(forKey: pid)
+		}
+
 		if item.section == .favorite || item.section == .pinned {
 			do {
 				try store.clearCurrentURL(itemID: itemID)
 				state.updateItemInMemory(itemID) { $0.currentURL = nil }
-				if wasActiveItem || wasAttached, let space = state.activeSpace {
+				let activeSpaceID = state.activeSpace?.id
+				let referencingSpaces = state.snapshot.spaces.filter { $0.activeItemID == itemID }
+				for space in referencingSpaces {
 					let nextLive = state.displayedTabItems(for: space).first {
 						$0.id != itemID && state.tabHandles[$0.id] != nil
 					}
+					try store.setActiveItem(spaceID: space.id, itemID: nextLive?.id)
+					state.updateSpaceInMemory(space.id) { $0.activeItemID = nextLive?.id }
+					if space.id == activeSpaceID, let nextLive {
+						if state.isProfileReady(nextLive.profileID) {
+							instantiateAndAttach(nextLive)
+						} else {
+							state.pendingActivationItemIDs[nextLive.profileID] = nextLive.id
+						}
+					}
+				}
+				if wasAttached, let space = state.activeSpace, !referencingSpaces.contains(where: { $0.id == space.id }) {
+					let nextLive = state.displayedTabItems(for: space).first {
+						$0.id != itemID && state.tabHandles[$0.id] != nil
+					}
+					try store.setActiveItem(spaceID: space.id, itemID: nextLive?.id)
+					state.updateSpaceInMemory(space.id) { $0.activeItemID = nextLive?.id }
 					if let nextLive {
-						try store.setActiveItem(spaceID: space.id, itemID: nextLive.id)
-						state.updateSpaceInMemory(space.id) { $0.activeItemID = nextLive.id }
-						instantiateAndAttach(nextLive)
-					} else {
-						try store.setActiveItem(spaceID: space.id, itemID: nil)
-						state.updateSpaceInMemory(space.id) { $0.activeItemID = nil }
+						if state.isProfileReady(nextLive.profileID) {
+							instantiateAndAttach(nextLive)
+						} else {
+							state.pendingActivationItemIDs[nextLive.profileID] = nextLive.id
+						}
 					}
 				}
 			} catch {
@@ -541,7 +582,11 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 					if let nextIdx, let nextItem = state.item(for: remaining[nextIdx].id) {
 						try store.setActiveItem(spaceID: space.id, itemID: nextItem.id)
 						state.updateSpaceInMemory(space.id) { $0.activeItemID = nextItem.id }
-						instantiateAndAttach(nextItem)
+						if state.isProfileReady(nextItem.profileID) {
+							instantiateAndAttach(nextItem)
+						} else {
+							state.pendingActivationItemIDs[nextItem.profileID] = nextItem.id
+						}
 					} else {
 						try store.setActiveItem(spaceID: space.id, itemID: nil)
 						state.updateSpaceInMemory(space.id) { $0.activeItemID = nil }
@@ -600,6 +645,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 	func promoteToFavorite(_ itemID: UUID, index: Int? = nil) {
 		guard let item = state.item(for: itemID), item.kind == .tab else { return }
+		let wasActiveInCurrentSpace = state.activeSpace?.activeItemID == itemID && state.activeSpace?.profileID == item.profileID
 		do {
 			if item.anchorURL == nil || item.anchorURL?.isEmpty == true {
 				try store.replaceAnchorURL(itemID: itemID)
@@ -612,6 +658,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				index: index
 			)
 			try reloadSnapshot()
+			if wasActiveInCurrentSpace, let space = state.activeSpace {
+				try store.setActiveItem(spaceID: space.id, itemID: itemID)
+				state.updateSpaceInMemory(space.id) { $0.activeItemID = itemID }
+			}
 			refresh()
 		} catch {
 			reportStoreError(error, operation: "promote item to favorite")
@@ -782,7 +832,11 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				if let nextLive {
 					try store.setActiveItem(spaceID: space.id, itemID: nextLive.id)
 					state.updateSpaceInMemory(space.id) { $0.activeItemID = nextLive.id }
-					instantiateAndAttach(nextLive)
+					if state.isProfileReady(nextLive.profileID) {
+						instantiateAndAttach(nextLive)
+					} else {
+						state.pendingActivationItemIDs[nextLive.profileID] = nextLive.id
+					}
 				}
 			}
 		} catch {
@@ -1642,22 +1696,31 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 	func sidebarMoveTab(_ handle: ri_handle, before next: ri_handle?) {
 		guard handle != next,
-		      let movedID = state.itemIDsByTabHandle[handle],
-		      let movedItem = state.item(for: movedID) else { return }
-
+		      let movedID = state.itemIDsByTabHandle[handle] else { return }
 		if let next {
-			guard let nextID = state.itemIDsByTabHandle[next],
-			      let nextItem = state.item(for: nextID) else { return }
+			guard let nextID = state.itemIDsByTabHandle[next] else { return }
+			sidebarMoveItem(movedID, before: nextID)
+		} else {
+			sidebarMoveItem(movedID, before: nil)
+		}
+	}
+
+	func sidebarMoveItem(_ itemID: UUID, before nextItemID: UUID?) {
+		guard itemID != nextItemID,
+		      let movedItem = state.item(for: itemID) else { return }
+
+		if let nextItemID {
+			guard let nextItem = state.item(for: nextItemID) else { return }
 			let targetSiblings = state.containerSiblings(
 				profileID: nextItem.profileID,
 				section: nextItem.section,
 				spaceID: nextItem.spaceID,
 				parentFolderID: nextItem.parentFolderID
-			).filter { $0.id != movedID }
-			let destination = targetSiblings.firstIndex(where: { $0.id == nextID }) ?? targetSiblings.count
+			).filter { $0.id != itemID }
+			let destination = targetSiblings.firstIndex(where: { $0.id == nextItemID }) ?? targetSiblings.count
 			do {
 				try store.moveItem(
-					itemID: movedID,
+					itemID: itemID,
 					toSection: nextItem.section,
 					spaceID: nextItem.spaceID,
 					parentFolderID: nextItem.parentFolderID,
@@ -1666,7 +1729,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				try reloadSnapshot()
 				refresh()
 			} catch {
-				reportStoreError(error, operation: "move tab before sibling")
+				reportStoreError(error, operation: "move item before sibling")
 			}
 		} else {
 			let siblings = state.containerSiblings(
@@ -1674,10 +1737,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				section: movedItem.section,
 				spaceID: movedItem.spaceID,
 				parentFolderID: movedItem.parentFolderID
-			).filter { $0.id != movedID }
+			).filter { $0.id != itemID }
 			do {
 				try store.moveItem(
-					itemID: movedID,
+					itemID: itemID,
 					toSection: movedItem.section,
 					spaceID: movedItem.spaceID,
 					parentFolderID: movedItem.parentFolderID,
@@ -1686,7 +1749,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				try reloadSnapshot()
 				refresh()
 			} catch {
-				reportStoreError(error, operation: "move tab to end")
+				reportStoreError(error, operation: "move item to end")
 			}
 		}
 	}
@@ -1704,6 +1767,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		let ready = event.code == Int32(RI_OK.rawValue)
 		guard ready else {
 			state.readyProfileIDs.remove(profileID)
+			state.profileHandles.removeValue(forKey: profileID)
+			state.profileIDsByHandle.removeValue(forKey: event.profile)
+			state.pendingActivationItemIDs.removeValue(forKey: profileID)
+			_ = api.pointee.profile_close?(event.profile)
 			NSLog("Riarc: profile initialization failed (%d)", event.code)
 			return
 		}

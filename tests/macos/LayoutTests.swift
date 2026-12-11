@@ -28,6 +28,8 @@ final class MockSidebarActionDelegate: SidebarActionDelegate {
 	var closedTab: Int?
 	var movedTab: ri_handle?
 	var moveBefore: ri_handle?
+	var movedItemID: UUID?
+	var moveBeforeItemID: UUID?
 
 	func sidebarPerform(_ command: BrowserCommand) {
 		lastCommand = command
@@ -44,6 +46,11 @@ final class MockSidebarActionDelegate: SidebarActionDelegate {
 	func sidebarMoveTab(_ handle: ri_handle, before next: ri_handle?) {
 		movedTab = handle
 		moveBefore = next
+	}
+
+	func sidebarMoveItem(_ itemID: UUID, before nextItemID: UUID?) {
+		movedItemID = itemID
+		moveBeforeItemID = nextItemID
 	}
 }
 
@@ -591,29 +598,32 @@ struct LayoutTests {
 		let delegate = MockSidebarActionDelegate()
 		model.delegate = delegate
 		let items = (2...4).map { SidebarTabItem(id: ri_handle($0), title: "Tab", favicon: nil) }
+		let id0 = items[0].itemID
+		let id1 = items[1].itemID
+		let id2 = items[2].itemID
 		model.update(SidebarSnapshot(items: items, activeHandle: 3))
-		let provider = model.beginDrag(2)
-		precondition(model.target(relativeTo: 3, lowerHalf: false) == .before(3))
-		precondition(model.target(relativeTo: 3, lowerHalf: true) == .before(4))
-		precondition(model.target(relativeTo: 4, lowerHalf: true) == .end)
-		precondition(model.target(relativeTo: 2, lowerHalf: false) == nil, "dragged rows must not become their own insertion target")
-		precondition(model.acceptDrop(providers: [provider], target: .before(4)))
+		let provider = model.beginDrag(id0)
+		precondition(model.target(relativeTo: id1, lowerHalf: false) == .before(id1))
+		precondition(model.target(relativeTo: id1, lowerHalf: true) == .before(id2))
+		precondition(model.target(relativeTo: id2, lowerHalf: true) == .end)
+		precondition(model.target(relativeTo: id0, lowerHalf: false) == nil, "dragged rows must not become their own insertion target")
+		precondition(model.acceptDrop(providers: [provider], target: .before(id2)))
 		model.endDragSession(cancelled: false)
 		let deadline = Date(timeIntervalSinceNow: 1)
 		while model.hasActiveDrag && Date() < deadline {
 			RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
 		}
-		precondition(delegate.movedTab == 2 && delegate.moveBefore == 4 && !model.hasActiveDrag,
-		             "an accepted asynchronous drop must survive drag-session completion and use handles")
+		precondition(delegate.movedItemID == id0 && delegate.moveBeforeItemID == id2 && !model.hasActiveDrag,
+		             "an accepted asynchronous drop must survive drag-session completion and use item UUIDs")
 
-		delegate.movedTab = nil
-		let cancelled = model.beginDrag(3)
+		delegate.movedItemID = nil
+		let cancelled = model.beginDrag(id1)
 		precondition(model.acceptDrop(providers: [cancelled], target: .end))
 		model.endDragSession(cancelled: true)
 		RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
-		precondition(delegate.movedTab == nil && model.dropTarget == nil, "cancellation must invalidate a queued drop")
+		precondition(delegate.movedItemID == nil && model.dropTarget == nil, "cancellation must invalidate a queued drop")
 
-		let stale = model.beginDrag(4)
+		let stale = model.beginDrag(id2)
 		model.update(SidebarSnapshot(items: Array(items.prefix(2)), activeHandle: 3))
 		precondition(!model.hasActiveDrag && !model.acceptDrop(providers: [stale], target: .end),
 		             "closing a dragged tab must invalidate its provider")
@@ -623,19 +633,19 @@ struct LayoutTests {
 			complete(Data("wrong-session".utf8), nil)
 			return nil
 		}
-		_ = model.beginDrag(2)
+		_ = model.beginDrag(id0)
 		precondition(model.acceptDrop(providers: [invalid], target: .end))
 		let invalidDeadline = Date(timeIntervalSinceNow: 1)
 		while model.hasActiveDrag && Date() < invalidDeadline {
 			RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
 		}
-		precondition(delegate.movedTab == nil && !model.hasActiveDrag, "a provider from a different session must not reorder tabs")
+		precondition(delegate.movedItemID == nil && !model.hasActiveDrag, "a provider from a different session must not reorder tabs")
 
 		// Test synchronous in-process fallback when item providers are empty
-		delegate.movedTab = nil
-		_ = model.beginDrag(2)
-		precondition(model.acceptDrop(providers: [], target: .before(3)))
-		precondition(delegate.movedTab == 2 && delegate.moveBefore == 3 && !model.hasActiveDrag,
+		delegate.movedItemID = nil
+		_ = model.beginDrag(id0)
+		precondition(model.acceptDrop(providers: [], target: .before(id1)))
+		precondition(delegate.movedItemID == id0 && delegate.moveBeforeItemID == id1 && !model.hasActiveDrag,
 		             "in-process synchronous drop must reorder tabs immediately")
 	}
 
