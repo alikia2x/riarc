@@ -147,14 +147,9 @@ final class WorkspaceSessionState {
 			parentFolderID: nil
 		).filter { $0.kind == .tab }
 
-		let pinned = pinnedTabsInTreeOrder(profileID: space.profileID, spaceID: space.id)
+		let pinned = tabsInTreeOrder(profileID: space.profileID, spaceID: space.id, section: .pinned)
 
-		let today = containerSiblings(
-			profileID: space.profileID,
-			section: .today,
-			spaceID: space.id,
-			parentFolderID: nil
-		).filter { $0.kind == .tab }
+		let today = tabsInTreeOrder(profileID: space.profileID, spaceID: space.id, section: .today)
 
 		return favorites + pinned + today
 	}
@@ -302,11 +297,11 @@ final class WorkspaceSessionState {
 		return favorites + spaceItems
 	}
 
-	private func pinnedTabsInTreeOrder(profileID: UUID, spaceID: UUID) -> [SidebarItemRecord] {
-		let pinnedItems = snapshot.items
-			.filter { $0.profileID == profileID && $0.spaceID == spaceID && $0.section == .pinned }
+	private func tabsInTreeOrder(profileID: UUID, spaceID: UUID, section: SidebarSection) -> [SidebarItemRecord] {
+		let sectionItems = snapshot.items
+			.filter { $0.profileID == profileID && $0.spaceID == spaceID && $0.section == section }
 			.sorted(by: Self.sortComparator)
-		let childrenByParent = Dictionary(grouping: pinnedItems, by: \.parentFolderID)
+		let childrenByParent = Dictionary(grouping: sectionItems, by: \.parentFolderID)
 
 		var result: [SidebarItemRecord] = []
 		var visited: Set<UUID> = []

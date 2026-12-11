@@ -156,6 +156,124 @@ struct SpaceRecord: Identifiable, Codable, Equatable, Sendable {
 	}
 }
 
+enum AutoArchiveSchedule: String, Codable, CaseIterable, Equatable, Sendable {
+	case never
+	case twelveHours
+	case twentyFourHours
+	case sevenDays
+	case thirtyDays
+
+	var timeInterval: TimeInterval? {
+		switch self {
+		case .never:
+			return nil
+		case .twelveHours:
+			return 12 * 3600
+		case .twentyFourHours:
+			return 24 * 3600
+		case .sevenDays:
+			return 7 * 24 * 3600
+		case .thirtyDays:
+			return 30 * 24 * 3600
+		}
+	}
+
+	var displayName: String {
+		switch self {
+		case .never:
+			return "Never"
+		case .twelveHours:
+			return "12 Hours"
+		case .twentyFourHours:
+			return "24 Hours"
+		case .sevenDays:
+			return "7 Days"
+		case .thirtyDays:
+			return "30 Days"
+		}
+	}
+}
+
+enum TabSleepSchedule: String, Codable, CaseIterable, Equatable, Sendable {
+	case never
+	case fifteenMinutes
+	case thirtyMinutes
+	case oneHour
+
+	var timeInterval: TimeInterval? {
+		switch self {
+		case .never:
+			return nil
+		case .fifteenMinutes:
+			return 15 * 60
+		case .thirtyMinutes:
+			return 30 * 60
+		case .oneHour:
+			return 60 * 60
+		}
+	}
+
+	var displayName: String {
+		switch self {
+		case .never:
+			return "Never"
+		case .fifteenMinutes:
+			return "15 Minutes"
+		case .thirtyMinutes:
+			return "30 Minutes"
+		case .oneHour:
+			return "1 Hour"
+		}
+	}
+}
+
+struct TabExemptionFlags: Equatable, Sendable {
+	var isActiveTab: Bool
+	var isPlayingAudio: Bool
+	var hasActiveDownload: Bool
+	var isPictureInPicture: Bool
+	var hasUnsavedDraft: Bool
+
+	init(
+		isActiveTab: Bool = false,
+		isPlayingAudio: Bool = false,
+		hasActiveDownload: Bool = false,
+		isPictureInPicture: Bool = false,
+		hasUnsavedDraft: Bool = false
+	) {
+		self.isActiveTab = isActiveTab
+		self.isPlayingAudio = isPlayingAudio
+		self.hasActiveDownload = hasActiveDownload
+		self.isPictureInPicture = isPictureInPicture
+		self.hasUnsavedDraft = hasUnsavedDraft
+	}
+
+	var isProtected: Bool {
+		isActiveTab
+			|| isPlayingAudio
+			|| hasActiveDownload
+			|| isPictureInPicture
+			|| hasUnsavedDraft
+	}
+
+	var isProtectedFromClear: Bool {
+		isPlayingAudio
+			|| hasActiveDownload
+			|| isPictureInPicture
+			|| hasUnsavedDraft
+	}
+}
+
+struct SavedScrollPosition: Codable, Equatable, Sendable {
+	var x: Double
+	var y: Double
+
+	init(x: Double = 0, y: Double = 0) {
+		self.x = x
+		self.y = y
+	}
+}
+
 enum SidebarSection: String, Codable, Equatable, Sendable {
 	case favorite
 	case pinned
@@ -186,6 +304,9 @@ struct SidebarItemRecord: Identifiable, Codable, Equatable, Sendable {
 	var sortOrder: Int
 	var createdAt: Date
 	var lastActiveAt: Date?
+	var savedScrollX: Double?
+	var savedScrollY: Double?
+	var isSleeping: Bool
 
 	init(
 		id: UUID = UUID(),
@@ -205,7 +326,10 @@ struct SidebarItemRecord: Identifiable, Codable, Equatable, Sendable {
 		badgeText: String? = nil,
 		sortOrder: Int = 0,
 		createdAt: Date = Date(),
-		lastActiveAt: Date? = nil
+		lastActiveAt: Date? = nil,
+		savedScrollX: Double? = nil,
+		savedScrollY: Double? = nil,
+		isSleeping: Bool = false
 	) {
 		self.id = id
 		self.profileID = profileID
@@ -225,6 +349,14 @@ struct SidebarItemRecord: Identifiable, Codable, Equatable, Sendable {
 		self.sortOrder = sortOrder
 		self.createdAt = createdAt
 		self.lastActiveAt = lastActiveAt
+		self.savedScrollX = savedScrollX
+		self.savedScrollY = savedScrollY
+		self.isSleeping = isSleeping
+	}
+
+	var savedScrollPosition: SavedScrollPosition? {
+		guard let savedScrollX, let savedScrollY else { return nil }
+		return SavedScrollPosition(x: savedScrollX, y: savedScrollY)
 	}
 
 	var displayTitle: String {
@@ -285,7 +417,9 @@ struct ArchiveRecord: Identifiable, Codable, Equatable, Sendable {
 	var url: String
 	var title: String
 	var reason: ArchiveReason
+	var originalSection: SidebarSection
 	var originalParentFolderID: UUID?
+	var originalFolderTitle: String?
 	var originalSortOrder: Int?
 	var archivedAt: Date
 
@@ -296,7 +430,9 @@ struct ArchiveRecord: Identifiable, Codable, Equatable, Sendable {
 		url: String,
 		title: String,
 		reason: ArchiveReason,
+		originalSection: SidebarSection = .today,
 		originalParentFolderID: UUID? = nil,
+		originalFolderTitle: String? = nil,
 		originalSortOrder: Int? = nil,
 		archivedAt: Date = Date()
 	) {
@@ -306,7 +442,9 @@ struct ArchiveRecord: Identifiable, Codable, Equatable, Sendable {
 		self.url = url
 		self.title = title
 		self.reason = reason
+		self.originalSection = originalSection
 		self.originalParentFolderID = originalParentFolderID
+		self.originalFolderTitle = originalFolderTitle
 		self.originalSortOrder = originalSortOrder
 		self.archivedAt = archivedAt
 	}
@@ -350,6 +488,8 @@ struct WorkspaceSnapshot: Equatable, Sendable {
 	var archives: [ArchiveRecord]
 	var boosts: [ImportedBoostRecord]
 	var activeSpaceID: UUID?
+	var autoArchiveSchedule: AutoArchiveSchedule
+	var tabSleepSchedule: TabSleepSchedule
 
 	init(
 		profiles: [ProfileRecord] = [],
@@ -357,7 +497,9 @@ struct WorkspaceSnapshot: Equatable, Sendable {
 		items: [SidebarItemRecord] = [],
 		archives: [ArchiveRecord] = [],
 		boosts: [ImportedBoostRecord] = [],
-		activeSpaceID: UUID? = nil
+		activeSpaceID: UUID? = nil,
+		autoArchiveSchedule: AutoArchiveSchedule = .twelveHours,
+		tabSleepSchedule: TabSleepSchedule = .thirtyMinutes
 	) {
 		self.profiles = profiles
 		self.spaces = spaces
@@ -365,6 +507,8 @@ struct WorkspaceSnapshot: Equatable, Sendable {
 		self.archives = archives
 		self.boosts = boosts
 		self.activeSpaceID = activeSpaceID
+		self.autoArchiveSchedule = autoArchiveSchedule
+		self.tabSleepSchedule = tabSleepSchedule
 	}
 }
 

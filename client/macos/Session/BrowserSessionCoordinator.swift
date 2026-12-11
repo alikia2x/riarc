@@ -45,6 +45,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	private let store: WorkspaceStore
 	private let state = WorkspaceSessionState()
 	private let faviconStoreFactory: (UnsafePointer<ri_api_v2>, ri_handle) -> FaviconStore
+	private let now: () -> Date
+	private var autoArchiveTimer: Timer?
+	private(set) var tabExemptions: [UUID: TabExemptionFlags] = [:]
 
 	private var queryID: UInt64 = 0
 	private var snapshotGeneration: UInt64 = 0
@@ -89,11 +92,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		api: UnsafePointer<ri_api_v2>,
 		store: WorkspaceStore,
 		showWindow: Bool = true,
-		faviconStoreFactory: ((UnsafePointer<ri_api_v2>, ri_handle) -> FaviconStore)? = nil
+		faviconStoreFactory: ((UnsafePointer<ri_api_v2>, ri_handle) -> FaviconStore)? = nil,
+		now: @escaping () -> Date = Date.init
 	) {
 		self.api = api
 		self.store = store
 		self.faviconStoreFactory = faviconStoreFactory ?? { FaviconStore(api: $0, profile: $1) }
+		self.now = now
 		super.init()
 
 		window.contentView = layout
@@ -141,9 +146,22 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			NSApp.activate(ignoringOtherApps: true)
 		}
 		MainMenuController.install(with: self)
+		start()
+	}
+
+	func start() {
+		autoArchiveTimer?.invalidate()
+		let timer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
+			_ = self?.runAutoArchiveSweep()
+		}
+		timer.tolerance = 10.0
+		autoArchiveTimer = timer
 	}
 
 	func stop() {
+		autoArchiveTimer?.invalidate()
+		autoArchiveTimer = nil
+		tabExemptions.removeAll()
 		cancelContextMenu()
 		speechController.stop()
 		_ = api.pointee.set_event_callback?(nil, nil)
@@ -219,6 +237,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		for item in state.items(inProfile: profileID) {
 			state.faviconImagesByItemID.removeValue(forKey: item.id)
+			tabExemptions.removeValue(forKey: item.id)
 		}
 		state.pendingActivationItemIDs.removeValue(forKey: profileID)
 		state.faviconStores.removeValue(forKey: profileID)?.close()
@@ -356,6 +375,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		for item in state.items(inSpace: spaceID) {
 			closeLiveHandleOnly(for: item.id)
 			state.faviconImagesByItemID.removeValue(forKey: item.id)
+			tabExemptions.removeValue(forKey: item.id)
 		}
 		try store.deleteSpace(id: spaceID)
 		try reloadSnapshot()
@@ -408,8 +428,11 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 
 		do {
+			let activeTimestamp = now()
 			try store.setActiveItem(spaceID: targetSpace.id, itemID: item.id)
+			try store.updateLastActiveAt(itemID: item.id, at: activeTimestamp)
 			state.updateSpaceInMemory(targetSpace.id) { $0.activeItemID = item.id }
+			state.updateItemInMemory(item.id) { $0.lastActiveAt = activeTimestamp }
 		} catch {
 			reportStoreError(error, operation: "set active item")
 			return
@@ -573,6 +596,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 
 		state.faviconImagesByItemID.removeValue(forKey: itemID)
+		tabExemptions.removeValue(forKey: itemID)
 		do {
 			try store.archiveAndDeleteTodayItem(itemID: itemID, reason: .closed)
 			try reloadSnapshot()
@@ -816,6 +840,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		for id in subtreeIDs {
 			closeLiveHandleOnly(for: id)
 			state.faviconImagesByItemID.removeValue(forKey: id)
+			tabExemptions.removeValue(forKey: id)
 			if let item = state.item(for: id), item.section == .today, item.kind == .tab {
 				todayDescendants.append(item)
 			}
@@ -845,6 +870,256 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			reportStoreError(error, operation: "delete folder")
 		}
 		refresh()
+	}
+
+	// MARK: - Auto-Archive, Clear, Tidy & Restore
+
+	func setTabExemption(_ flags: TabExemptionFlags, for itemID: UUID) {
+		if flags == TabExemptionFlags() {
+			tabExemptions.removeValue(forKey: itemID)
+		} else {
+			tabExemptions[itemID] = flags
+		}
+	}
+
+	func setAutoArchiveSchedule(_ schedule: AutoArchiveSchedule) {
+		do {
+			try store.setAutoArchiveSchedule(schedule)
+			state.snapshot.autoArchiveSchedule = schedule
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "set auto-archive schedule")
+		}
+	}
+
+	@discardableResult
+	func runAutoArchiveSweep(now overrideNow: Date? = nil) -> [ArchiveRecord] {
+		let currentTime = overrideNow ?? now()
+		let staleIDs = AutoArchiveEvaluator.staleTodayTabIDs(
+			snapshot: state.snapshot,
+			schedule: state.snapshot.autoArchiveSchedule,
+			exemptionsByItemID: effectiveExemptions(),
+			now: currentTime
+		)
+		guard !staleIDs.isEmpty else { return [] }
+
+		var spaceOrder: [UUID] = []
+		var idsBySpace: [UUID: [UUID]] = [:]
+		for itemID in staleIDs {
+			guard let spaceID = state.item(for: itemID)?.spaceID else { continue }
+			if idsBySpace[spaceID] == nil {
+				spaceOrder.append(spaceID)
+			}
+			idsBySpace[spaceID, default: []].append(itemID)
+		}
+
+		var archived: [ArchiveRecord] = []
+		for spaceID in spaceOrder {
+			guard let ids = idsBySpace[spaceID] else { continue }
+			archived.append(
+				contentsOf: archiveTodayBatch(
+					in: spaceID,
+					itemIDs: ids,
+					reason: .autoArchived,
+					archivedAt: currentTime
+				)
+			)
+		}
+		return archived
+	}
+
+	@discardableResult
+	func clearTodayTabs(in spaceID: UUID? = nil) -> [ArchiveRecord] {
+		guard let targetSpaceID = spaceID ?? state.activeSpace?.id,
+		      let space = state.space(for: targetSpaceID) else {
+			return []
+		}
+		let exemptions = effectiveExemptions()
+		let clearableIDs = state.snapshot.items
+			.filter {
+				$0.profileID == space.profileID
+					&& $0.spaceID == targetSpaceID
+					&& $0.section == .today
+					&& $0.kind == .tab
+					&& exemptions[$0.id]?.isProtectedFromClear != true
+			}
+			.sorted(by: WorkspaceSessionState.sortComparator)
+			.map(\.id)
+		guard !clearableIDs.isEmpty else { return [] }
+		return archiveTodayBatch(
+			in: targetSpaceID,
+			itemIDs: clearableIDs,
+			reason: .cleared,
+			archivedAt: now()
+		)
+	}
+
+	@discardableResult
+	func tidyTodayTabs(in spaceID: UUID? = nil) -> TidyTabsResult? {
+		guard let targetSpaceID = spaceID ?? state.activeSpace?.id else {
+			return nil
+		}
+		let groups = TidyTabsOrganizer.organize(items: state.snapshot.items, spaceID: targetSpaceID)
+		do {
+			let result = try store.tidyTodayTabs(spaceID: targetSpaceID, groups: groups)
+			try reloadSnapshot()
+			refresh()
+			return result
+		} catch {
+			reportStoreError(error, operation: "tidy today tabs")
+			return nil
+		}
+	}
+
+	@discardableResult
+	func restoreArchivedTab(_ archiveID: UUID) -> SidebarItemRecord? {
+		do {
+			let restored = try store.restoreArchivedItem(archiveID: archiveID)
+			try reloadSnapshot()
+			activateItem(restored.id)
+			return state.item(for: restored.id) ?? restored
+		} catch {
+			reportStoreError(error, operation: "restore archived tab")
+			return nil
+		}
+	}
+
+	@discardableResult
+	func reopenLastClosedTab() -> SidebarItemRecord? {
+		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else {
+			return nil
+		}
+		do {
+			guard let latest = try store.listArchives(profileID: profileID, limit: 1).first else {
+				return nil
+			}
+			return restoreArchivedTab(latest.id)
+		} catch {
+			reportStoreError(error, operation: "reopen last closed tab")
+			return nil
+		}
+	}
+
+	func searchArchives(query: String, limit: Int = 20) -> [ArchiveRecord] {
+		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else {
+			return []
+		}
+		do {
+			return try store.searchArchives(profileID: profileID, query: query, limit: limit)
+		} catch {
+			reportStoreError(error, operation: "search archives")
+			return []
+		}
+	}
+
+	private func archiveTodayBatch(
+		in spaceID: UUID,
+		itemIDs: [UUID],
+		reason: ArchiveReason,
+		archivedAt: Date
+	) -> [ArchiveRecord] {
+		guard !itemIDs.isEmpty else { return [] }
+		let spaceBefore = state.space(for: spaceID)
+		let activeItemIDBefore = spaceBefore?.activeItemID
+
+		var closableIDs: [UUID] = []
+		closableIDs.reserveCapacity(itemIDs.count)
+		var activeStageCleared = false
+
+		for itemID in itemIDs {
+			if let liveHandle = state.tabHandles[itemID] {
+				if activeContextMenu?.tab == liveHandle {
+					cancelContextMenu()
+				}
+				let wasAttached = (state.activeAttachedHandle == liveHandle)
+				let status = api.pointee.tab_close?(liveHandle) ?? RI_FAILED
+				report(status, operation: "close archived today tab")
+				guard status == RI_OK else { continue }
+				state.tabHandles.removeValue(forKey: itemID)
+				state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
+				state.liveTabStates.removeValue(forKey: itemID)
+				state.pendingNavigations.removeValue(forKey: liveHandle)
+				if wasAttached {
+					state.activeAttachedHandle = nil
+					activeStageCleared = true
+				}
+			}
+			for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == itemID {
+				state.pendingActivationItemIDs.removeValue(forKey: pid)
+			}
+			state.faviconImagesByItemID.removeValue(forKey: itemID)
+			tabExemptions.removeValue(forKey: itemID)
+			closableIDs.append(itemID)
+		}
+
+		guard !closableIDs.isEmpty else { return [] }
+		let archivedSet = Set(closableIDs)
+		let activeItemWasArchived = activeItemIDBefore.map { archivedSet.contains($0) } ?? false
+
+		do {
+			let archived = try store.archiveTodayItems(
+				spaceID: spaceID,
+				itemIDs: closableIDs,
+				reason: reason,
+				archivedAt: archivedAt
+			)
+			try reloadSnapshot()
+
+			if (activeItemWasArchived || activeStageCleared),
+			   let updatedSpace = state.space(for: spaceID) {
+				let remainingLive = state.displayedTabItems(for: updatedSpace).first {
+					state.tabHandles[$0.id] != nil
+				}
+				if let remainingLive {
+					try store.setActiveItem(spaceID: spaceID, itemID: remainingLive.id)
+					state.updateSpaceInMemory(spaceID) { $0.activeItemID = remainingLive.id }
+					if state.activeSpace?.id == spaceID {
+						if state.isProfileReady(remainingLive.profileID) {
+							instantiateAndAttach(remainingLive)
+						} else {
+							state.pendingActivationItemIDs[remainingLive.profileID] = remainingLive.id
+						}
+					}
+				} else {
+					try store.setActiveItem(spaceID: spaceID, itemID: nil)
+					state.updateSpaceInMemory(spaceID) { $0.activeItemID = nil }
+				}
+			}
+
+			refresh()
+			return archived
+		} catch {
+			reportStoreError(error, operation: "archive today batch")
+			return []
+		}
+	}
+
+	private func syncActiveTabExemption() {
+		let activeID = state.activeItem?.id
+		for key in Array(tabExemptions.keys) {
+			guard var flags = tabExemptions[key] else { continue }
+			let shouldBeActive = (key == activeID)
+			if flags.isActiveTab != shouldBeActive {
+				flags.isActiveTab = shouldBeActive
+				if flags == TabExemptionFlags() {
+					tabExemptions.removeValue(forKey: key)
+				} else {
+					tabExemptions[key] = flags
+				}
+			}
+		}
+		if let activeID {
+			var flags = tabExemptions[activeID] ?? TabExemptionFlags()
+			if !flags.isActiveTab {
+				flags.isActiveTab = true
+				tabExemptions[activeID] = flags
+			}
+		}
+	}
+
+	private func effectiveExemptions() -> [UUID: TabExemptionFlags] {
+		syncActiveTabExemption()
+		return tabExemptions
 	}
 
 	// MARK: - Internal Lifecycle Helpers
@@ -974,6 +1249,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	}
 
 	private func refresh() {
+		syncActiveTabExemption()
 		let space = state.activeSpace
 		let activeItem = state.activeItem
 		let activeItemID = activeItem?.id
@@ -1034,6 +1310,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			spaceID: targetSpace.id,
 			parentFolderID: targetParentFolderID
 		)
+		let createdAt = now()
 		let item = SidebarItemRecord(
 			profileID: profileID,
 			spaceID: targetSpace.id,
@@ -1043,7 +1320,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			title: title,
 			anchorURL: nil,
 			currentURL: normalizedURL,
-			sortOrder: siblings.count
+			sortOrder: siblings.count,
+			createdAt: createdAt,
+			lastActiveAt: createdAt
 		)
 
 		do {
@@ -1938,7 +2217,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	func sidebarMoveItem(_ itemID: UUID, toSection section: SidebarSection, parentFolderID: UUID?, index: Int?) {
 		guard let movedItem = state.item(for: itemID) else { return }
 		let targetSpaceID: UUID? = section == .favorite ? nil : (movedItem.spaceID ?? state.activeSpace?.id)
-		let targetParentID: UUID? = section == .pinned ? parentFolderID : nil
+		let targetParentID: UUID? = (section == .pinned || section == .today) ? parentFolderID : nil
 		moveItemAcrossContainers(
 			movedItem,
 			toSection: section,
@@ -2212,10 +2491,11 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		if urlString != item.currentURL {
 			do {
-				try store.updateNavigation(itemID: item.id, currentURL: urlString)
+				let timestamp = now()
+				try store.updateNavigation(itemID: item.id, currentURL: urlString, lastActiveAt: timestamp)
 				state.updateItemInMemory(item.id) {
 					$0.currentURL = urlString
-					$0.lastActiveAt = Date()
+					$0.lastActiveAt = timestamp
 				}
 				state.liveTabStates[item.id]?.faviconRevision &+= 1
 			} catch {
@@ -2287,8 +2567,17 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			let newTitle = String(cString: text)
 			if newTitle != currentItem.title {
 				do {
-					try store.updateNavigation(itemID: itemID, currentURL: currentItem.currentURL, title: newTitle)
-					state.updateItemInMemory(itemID) { $0.title = newTitle }
+					let timestamp = now()
+					try store.updateNavigation(
+						itemID: itemID,
+						currentURL: currentItem.currentURL,
+						title: newTitle,
+						lastActiveAt: timestamp
+					)
+					state.updateItemInMemory(itemID) {
+						$0.title = newTitle
+						$0.lastActiveAt = timestamp
+					}
 				} catch {
 					reportStoreError(error, operation: "update navigation title")
 				}
