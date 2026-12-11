@@ -46,3 +46,80 @@ struct SidebarPointerTracker {
 		previous = nil
 	}
 }
+
+enum SpaceSwipeDirection: Equatable {
+	case previous
+	case next
+}
+
+struct SpaceSwipeRecognizer {
+	let threshold: CGFloat
+	let dominanceRatio: CGFloat
+	let cooldown: TimeInterval
+
+	private var accumulatedX: CGFloat = 0
+	private var accumulatedY: CGFloat = 0
+	private var triggeredInCurrentGesture = false
+	private var lastTriggerTimestamp: TimeInterval?
+
+	init(threshold: CGFloat = 48, dominanceRatio: CGFloat = 1.6, cooldown: TimeInterval = 0.35) {
+		self.threshold = threshold
+		self.dominanceRatio = dominanceRatio
+		self.cooldown = cooldown
+	}
+
+	mutating func process(
+		deltaX: CGFloat,
+		deltaY: CGFloat,
+		phase: NSEvent.Phase,
+		momentumPhase: NSEvent.Phase = [],
+		timestamp: TimeInterval
+	) -> SpaceSwipeDirection? {
+		if !momentumPhase.isEmpty {
+			if momentumPhase == .ended || momentumPhase == .cancelled {
+				resetGesture()
+			}
+			return nil
+		}
+
+		if phase == .began || phase == .mayBegin {
+			resetGesture()
+		}
+
+		if phase == .ended || phase == .cancelled {
+			resetGesture()
+			return nil
+		}
+
+		guard !triggeredInCurrentGesture else { return nil }
+
+		if let lastTriggerTimestamp, timestamp - lastTriggerTimestamp < cooldown {
+			return nil
+		}
+
+		accumulatedX += deltaX
+		accumulatedY += deltaY
+
+		let absX = abs(accumulatedX)
+		let absY = abs(accumulatedY)
+
+		guard absX >= threshold, absX > absY * dominanceRatio else {
+			return nil
+		}
+
+		triggeredInCurrentGesture = true
+		lastTriggerTimestamp = timestamp
+		return accumulatedX < 0 ? .next : .previous
+	}
+
+	mutating func reset() {
+		resetGesture()
+		lastTriggerTimestamp = nil
+	}
+
+	private mutating func resetGesture() {
+		accumulatedX = 0
+		accumulatedY = 0
+		triggeredInCurrentGesture = false
+	}
+}

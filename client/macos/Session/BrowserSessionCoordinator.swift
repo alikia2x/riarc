@@ -59,6 +59,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	private let layout = ArcLayoutContainerView()
 	private var activeContextMenu: ActiveContextMenu?
 	private let speechController = ContextSpeechController()
+	private(set) var lastRequestedImportSource: ImportSource?
 
 	var snapshot: WorkspaceSnapshot { state.snapshot }
 	var activeSpace: SpaceRecord? { state.activeSpace }
@@ -976,28 +977,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		let activeItem = state.activeItem
 		let activeItemID = activeItem?.id
 		let activeHandle = activeItemID.flatMap { state.tabHandles[$0] }
-		let activeRuntime = activeItemID.flatMap { state.liveTabStates[$0] }
 
 		var p = layout.presentation
 		p.hasActiveTab = (activeHandle != nil)
 		layout.apply(p)
+		layout.applyTheme(space?.theme ?? .default, animated: true)
 
-		let sidebarSnapshot = SidebarSnapshot(
-			items: state.sidebarTabItems(for: space),
-			activeHandle: activeHandle,
-			activeItemID: activeItemID,
-			activeSpace: space,
-			activeProfile: state.activeProfile,
-			spaces: state.snapshot.spaces,
-			profiles: state.snapshot.profiles,
-			workspaceItems: state.workspaceItems(for: space),
-			locationURL: activeItem?.effectiveURL ?? "",
-			locationFavicon: activeItemID.flatMap { state.faviconImagesByItemID[$0] },
-			canGoBack: activeRuntime?.canGoBack ?? false,
-			canGoForward: activeRuntime?.canGoForward ?? false,
-			isLoading: activeRuntime?.isLoading ?? false,
-			animated: true
-		)
+		let sidebarSnapshot = state.sidebarSnapshot(animated: true)
 		layout.sidebar.update(sidebarSnapshot)
 	}
 
@@ -1279,7 +1265,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		switch command {
 		case .newTab, .editLocation:
 			return state.isActiveProfileReady
-		case .toggleSidebar, .quit:
+		case .toggleSidebar, .quit, .importWorkspace:
 			return true
 		case .closeTab(let target):
 			return (target == nil && !layout.commandBar.isHidden) || targetItemID(for: target) != nil
@@ -1293,7 +1279,30 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			return targetItemID(for: target).flatMap { state.liveTabStates[$0]?.isLoading } ?? false
 		case .selectNextTab, .selectPreviousTab:
 			return displayedItems.count > 1
+		case .selectSpace(let index):
+			return (1...state.snapshot.spaces.count).contains(index)
+		case .selectPreviousSpace, .selectNextSpace:
+			return state.snapshot.spaces.count > 1
+		case .togglePinActiveTab:
+			return state.activeItem != nil
+		case .resetPinnedTab:
+			guard let item = state.activeItem else { return false }
+			return (item.section == .favorite || item.section == .pinned) && !(item.anchorURL ?? "").isEmpty
+		case .newFolder:
+			return state.activeSpace != nil
+		case .newSpace:
+			return !state.snapshot.profiles.isEmpty
 		}
+	}
+
+	func importWorkspace(from source: ImportSource) {
+		lastRequestedImportSource = source
+		guard window.isVisible else { return }
+		let alert = NSAlert()
+		alert.messageText = "Import from \(source.displayName)"
+		alert.informativeText = "\(source.displayName) workspace import will be enabled in a follow-up update."
+		alert.addButton(withTitle: "OK")
+		alert.beginSheetModal(for: window, completionHandler: nil)
 	}
 
 	func perform(_ command: BrowserCommand) {
@@ -1350,6 +1359,51 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			let current = state.activeSpace?.activeItemID.flatMap { aid in items.firstIndex(where: { $0.id == aid }) } ?? 0
 			let prev = (current - 1 + items.count) % items.count
 			activateItem(items[prev].id)
+		case .selectSpace(let index):
+			let spaces = state.snapshot.spaces
+			guard (1...spaces.count).contains(index) else { return }
+			switchToSpace(spaces[index - 1].id)
+		case .selectPreviousSpace:
+			let spaces = state.snapshot.spaces
+			guard spaces.count > 1 else { return }
+			let current = state.activeSpace.flatMap { active in spaces.firstIndex(where: { $0.id == active.id }) } ?? 0
+			let prev = (current - 1 + spaces.count) % spaces.count
+			switchToSpace(spaces[prev].id)
+		case .selectNextSpace:
+			let spaces = state.snapshot.spaces
+			guard spaces.count > 1 else { return }
+			let current = state.activeSpace.flatMap { active in spaces.firstIndex(where: { $0.id == active.id }) } ?? 0
+			let next = (current + 1) % spaces.count
+			switchToSpace(spaces[next].id)
+		case .togglePinActiveTab:
+			guard let activeItem = state.activeItem else { return }
+			if activeItem.section == .today {
+				pinItem(activeItem.id)
+			} else {
+				unpinItem(activeItem.id)
+			}
+		case .resetPinnedTab:
+			guard let activeItem = state.activeItem else { return }
+			resetItemToAnchor(activeItem.id)
+		case .newFolder:
+			do {
+				_ = try createFolder(title: "New Folder")
+			} catch {
+				reportStoreError(error, operation: "create folder")
+			}
+		case .newSpace:
+			guard let profile = state.activeProfile ?? state.snapshot.profiles.first else { return }
+			do {
+				let created = try createSpace(
+					profileID: profile.id,
+					name: "Space \(state.snapshot.spaces.count + 1)"
+				)
+				switchToSpace(created.id)
+			} catch {
+				reportStoreError(error, operation: "create space")
+			}
+		case .importWorkspace(let source):
+			importWorkspace(from: source)
 		case .quit:
 			_ = api.pointee.request_quit?()
 		}
@@ -1718,19 +1772,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				parentFolderID: nextItem.parentFolderID
 			).filter { $0.id != itemID }
 			let destination = targetSiblings.firstIndex(where: { $0.id == nextItemID }) ?? targetSiblings.count
-			do {
-				try store.moveItem(
-					itemID: itemID,
-					toSection: nextItem.section,
-					spaceID: nextItem.spaceID,
-					parentFolderID: nextItem.parentFolderID,
-					index: destination
-				)
-				try reloadSnapshot()
-				refresh()
-			} catch {
-				reportStoreError(error, operation: "move item before sibling")
-			}
+			moveItemAcrossContainers(
+				movedItem,
+				toSection: nextItem.section,
+				spaceID: nextItem.spaceID,
+				parentFolderID: nextItem.parentFolderID,
+				index: destination
+			)
 		} else {
 			let siblings = state.containerSiblings(
 				profileID: movedItem.profileID,
@@ -1738,19 +1786,230 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				spaceID: movedItem.spaceID,
 				parentFolderID: movedItem.parentFolderID
 			).filter { $0.id != itemID }
-			do {
-				try store.moveItem(
-					itemID: itemID,
-					toSection: movedItem.section,
-					spaceID: movedItem.spaceID,
-					parentFolderID: movedItem.parentFolderID,
-					index: siblings.count
-				)
-				try reloadSnapshot()
-				refresh()
-			} catch {
-				reportStoreError(error, operation: "move item to end")
+			moveItemAcrossContainers(
+				movedItem,
+				toSection: movedItem.section,
+				spaceID: movedItem.spaceID,
+				parentFolderID: movedItem.parentFolderID,
+				index: siblings.count
+			)
+		}
+	}
+
+	func sidebarMoveItem(_ itemID: UUID, after siblingID: UUID) {
+		guard itemID != siblingID,
+		      let movedItem = state.item(for: itemID),
+		      let sibling = state.item(for: siblingID) else { return }
+		let targetSiblings = state.containerSiblings(
+			profileID: sibling.profileID,
+			section: sibling.section,
+			spaceID: sibling.spaceID,
+			parentFolderID: sibling.parentFolderID
+		).filter { $0.id != itemID }
+		let destination = (targetSiblings.firstIndex(where: { $0.id == siblingID }).map { $0 + 1 }) ?? targetSiblings.count
+		moveItemAcrossContainers(
+			movedItem,
+			toSection: sibling.section,
+			spaceID: sibling.spaceID,
+			parentFolderID: sibling.parentFolderID,
+			index: destination
+		)
+	}
+
+	func sidebarMoveItem(_ itemID: UUID, intoFolder folderID: UUID) {
+		guard itemID != folderID,
+		      let movedItem = state.item(for: itemID),
+		      let folder = state.item(for: folderID),
+		      folder.kind == .folder else { return }
+		moveItemAcrossContainers(
+			movedItem,
+			toSection: folder.section,
+			spaceID: folder.spaceID,
+			parentFolderID: folder.id,
+			index: nil
+		)
+	}
+
+	func sidebarMoveItem(_ itemID: UUID, toSection section: SidebarSection, parentFolderID: UUID?, index: Int?) {
+		guard let movedItem = state.item(for: itemID) else { return }
+		let targetSpaceID: UUID? = section == .favorite ? nil : (movedItem.spaceID ?? state.activeSpace?.id)
+		let targetParentID: UUID? = section == .pinned ? parentFolderID : nil
+		moveItemAcrossContainers(
+			movedItem,
+			toSection: section,
+			spaceID: targetSpaceID,
+			parentFolderID: targetParentID,
+			index: index
+		)
+	}
+
+	private func moveItemAcrossContainers(
+		_ movedItem: SidebarItemRecord,
+		toSection section: SidebarSection,
+		spaceID: UUID?,
+		parentFolderID: UUID?,
+		index: Int?
+	) {
+		let wasActiveInCurrentSpace = state.activeSpace?.activeItemID == movedItem.id
+			&& state.activeSpace?.profileID == movedItem.profileID
+		do {
+			if (section == .pinned || section == .favorite),
+			   movedItem.kind == .tab,
+			   (movedItem.anchorURL == nil || movedItem.anchorURL?.isEmpty == true) {
+				try store.replaceAnchorURL(itemID: movedItem.id)
 			}
+			try store.moveItem(
+				itemID: movedItem.id,
+				toSection: section,
+				spaceID: spaceID,
+				parentFolderID: parentFolderID,
+				index: index
+			)
+			try reloadSnapshot()
+			if wasActiveInCurrentSpace,
+			   let currentSpace = state.activeSpace,
+			   (section == .favorite || spaceID == currentSpace.id) {
+				try store.setActiveItem(spaceID: currentSpace.id, itemID: movedItem.id)
+				state.updateSpaceInMemory(currentSpace.id) { $0.activeItemID = movedItem.id }
+			}
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "move sidebar item")
+		}
+	}
+
+	func sidebarResetToAnchor(_ itemID: UUID) {
+		resetItemToAnchor(itemID)
+	}
+
+	func sidebarReplaceAnchorURL(_ itemID: UUID) {
+		replaceItemAnchorURL(itemID)
+	}
+
+	func sidebarRenameItem(_ itemID: UUID, customTitle: String?) {
+		guard let item = state.item(for: itemID) else { return }
+		if item.kind == .folder {
+			let trimmed = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+			guard !trimmed.isEmpty else { return }
+			do {
+				if item.customTitle != nil {
+					try store.renameItem(itemID: itemID, customTitle: nil)
+				}
+				try renameFolder(itemID, title: trimmed)
+			} catch {
+				reportStoreError(error, operation: "rename folder")
+			}
+		} else {
+			renameItem(itemID, customTitle: customTitle)
+		}
+	}
+
+	func sidebarToggleFolderCollapsed(_ folderID: UUID) {
+		toggleFolderCollapsed(folderID)
+	}
+
+	func sidebarCreateFolder(title: String, parentFolderID: UUID?) {
+		do {
+			_ = try createFolder(title: title, parentFolderID: parentFolderID)
+		} catch {
+			reportStoreError(error, operation: "create folder")
+		}
+	}
+
+	func sidebarDeleteFolder(_ folderID: UUID) {
+		deleteFolder(folderID)
+	}
+
+	func sidebarUpdateFolderAppearance(_ folderID: UUID, title: String?, iconName: String?, colorTintHex: String?) {
+		guard let folder = state.item(for: folderID), folder.kind == .folder else { return }
+		do {
+			try store.updateFolderAppearance(
+				itemID: folderID,
+				title: title ?? folder.title,
+				iconName: iconName ?? folder.iconName,
+				colorTintHex: colorTintHex
+			)
+			try reloadSnapshot()
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "update folder appearance")
+		}
+	}
+
+	func sidebarPinItem(_ itemID: UUID, parentFolderID: UUID?, index: Int?) {
+		pinItem(itemID, parentFolderID: parentFolderID, index: index)
+	}
+
+	func sidebarUnpinItem(_ itemID: UUID, index: Int?) {
+		unpinItem(itemID, index: index)
+	}
+
+	func sidebarPromoteToFavorite(_ itemID: UUID, index: Int?) {
+		promoteToFavorite(itemID, index: index)
+	}
+
+	func sidebarDemoteFromFavorite(_ itemID: UUID, toSection section: SidebarSection, parentFolderID: UUID?, index: Int?) {
+		demoteFromFavorite(itemID, toSection: section, parentFolderID: parentFolderID, index: index)
+	}
+
+	func sidebarSelectSpace(_ spaceID: UUID) {
+		switchToSpace(spaceID)
+	}
+
+	func sidebarCreateSpace(name: String, iconName: String, theme: SpaceTheme, profileID: UUID?, newProfileName: String?) {
+		do {
+			let resolvedProfileID: UUID
+			if let newProfileName, !newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+				let profile = try createProfile(name: newProfileName)
+				resolvedProfileID = profile.id
+			} else if let profileID {
+				resolvedProfileID = profileID
+			} else if let fallback = state.activeProfile?.id ?? state.snapshot.profiles.first?.id {
+				resolvedProfileID = fallback
+			} else {
+				return
+			}
+			let created = try createSpace(
+				profileID: resolvedProfileID,
+				name: name,
+				iconName: iconName,
+				theme: theme
+			)
+			switchToSpace(created.id)
+		} catch {
+			reportStoreError(error, operation: "create space from sidebar")
+		}
+	}
+
+	func sidebarRenameSpace(_ spaceID: UUID, name: String) {
+		do {
+			try renameSpace(spaceID, name: name)
+		} catch {
+			reportStoreError(error, operation: "rename space")
+		}
+	}
+
+	func sidebarUpdateSpaceTheme(_ spaceID: UUID, theme: SpaceTheme, iconName: String?) {
+		do {
+			try updateSpaceTheme(spaceID, theme: theme, iconName: iconName)
+		} catch {
+			reportStoreError(error, operation: "update space theme")
+		}
+	}
+
+	func sidebarReassignSpaceProfile(_ spaceID: UUID, to profileID: UUID) {
+		do {
+			try reassignSpaceProfile(spaceID, to: profileID)
+		} catch {
+			reportStoreError(error, operation: "reassign space profile")
+		}
+	}
+
+	func sidebarDeleteSpace(_ spaceID: UUID) {
+		do {
+			try deleteSpace(spaceID)
+		} catch {
+			reportStoreError(error, operation: "delete space")
 		}
 	}
 

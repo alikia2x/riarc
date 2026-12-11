@@ -1,5 +1,19 @@
 import AppKit
 
+enum ImportSource: String, Equatable, CaseIterable {
+    case arc
+    case chrome
+    case safari
+
+    var displayName: String {
+        switch self {
+        case .arc: return "Arc"
+        case .chrome: return "Chrome"
+        case .safari: return "Safari"
+        }
+    }
+}
+
 enum BrowserCommandScope: Equatable {
     case application
     case window
@@ -18,6 +32,14 @@ enum BrowserCommand: Equatable {
     case toggleSidebar
     case selectNextTab
     case selectPreviousTab
+    case selectSpace(Int)
+    case selectPreviousSpace
+    case selectNextSpace
+    case togglePinActiveTab
+    case resetPinnedTab
+    case newFolder
+    case newSpace
+    case importWorkspace(ImportSource)
     case quit
 
     var title: String {
@@ -33,6 +55,14 @@ enum BrowserCommand: Equatable {
         case .toggleSidebar: return "Toggle Sidebar"
         case .selectNextTab: return "Select Next Tab"
         case .selectPreviousTab: return "Select Previous Tab"
+        case .selectSpace(let index): return "Select Space \(index)"
+        case .selectPreviousSpace: return "Previous Space"
+        case .selectNextSpace: return "Next Space"
+        case .togglePinActiveTab: return "Pin / Unpin Tab"
+        case .resetPinnedTab: return "Reset Pinned Tab"
+        case .newFolder: return "New Folder"
+        case .newSpace: return "New Space"
+        case .importWorkspace(let source): return source.displayName
         case .quit: return "Quit RiArc"
         }
     }
@@ -50,37 +80,53 @@ enum BrowserCommand: Equatable {
         case .toggleSidebar: return "s"
         case .selectNextTab: return "\t"
         case .selectPreviousTab: return "\t"
+        case .selectSpace(let index): return (1...9).contains(index) ? String(index) : ""
+        case .selectPreviousSpace: return String(UnicodeScalar(NSLeftArrowFunctionKey)!)
+        case .selectNextSpace: return String(UnicodeScalar(NSRightArrowFunctionKey)!)
+        case .togglePinActiveTab: return "d"
+        case .resetPinnedTab: return ""
+        case .newFolder: return "n"
+        case .newSpace: return ""
+        case .importWorkspace: return ""
         case .quit: return "q"
         }
     }
 
     var keyEquivalentModifierMask: NSEvent.ModifierFlags {
         switch self {
-        case .newTab, .editLocation, .closeTab, .reload, .stop, .back, .forward, .toggleSidebar, .quit:
+        case .newTab, .editLocation, .closeTab, .reload, .stop, .back, .forward, .toggleSidebar,
+             .togglePinActiveTab, .quit:
             return .command
         case .reloadIgnoringCache:
             return [.command, .shift]
-        case .selectNextTab:
+        case .newFolder:
+            return [.command, .option]
+        case .selectNextTab, .selectSpace, .selectPreviousSpace, .selectNextSpace:
             return .control
         case .selectPreviousTab:
             return [.control, .shift]
+        case .resetPinnedTab, .newSpace, .importWorkspace:
+            return []
         }
     }
 
     var scope: BrowserCommandScope {
         switch self {
-        case .quit:
+        case .quit, .importWorkspace:
             return .application
-        case .newTab, .editLocation, .toggleSidebar, .selectNextTab, .selectPreviousTab:
+        case .newTab, .editLocation, .toggleSidebar, .selectNextTab, .selectPreviousTab,
+             .selectSpace, .selectPreviousSpace, .selectNextSpace, .newFolder, .newSpace:
             return .window
-        case .closeTab, .reload, .reloadIgnoringCache, .stop, .back, .forward:
+        case .closeTab, .reload, .reloadIgnoringCache, .stop, .back, .forward,
+             .togglePinActiveTab, .resetPinnedTab:
             return .tab
         }
     }
 
     private static let shortcuts: [Self] = [
         .newTab, .editLocation, .closeTab(), .reload(), .reloadIgnoringCache(),
-        .stop(), .back(), .forward(), .toggleSidebar, .selectNextTab, .selectPreviousTab, .quit
+        .stop(), .back(), .forward(), .toggleSidebar, .togglePinActiveTab,
+        .newFolder, .selectNextTab, .selectPreviousTab, .quit
     ]
 
     init?(event: NSEvent) {
@@ -92,6 +138,22 @@ enum BrowserCommand: Equatable {
                 return
             } else if event.keyCode == 123 {
                 self = .selectPreviousTab
+                return
+            }
+        }
+        if flags == .control {
+            if event.keyCode == 124 {
+                self = .selectNextSpace
+                return
+            } else if event.keyCode == 123 {
+                self = .selectPreviousSpace
+                return
+            }
+            if let chars = event.charactersIgnoringModifiers,
+               chars.count == 1,
+               let digit = Int(chars),
+               (1...9).contains(digit) {
+                self = .selectSpace(digit)
                 return
             }
         }

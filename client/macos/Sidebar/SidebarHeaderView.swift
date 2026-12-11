@@ -7,7 +7,10 @@ struct SidebarHeaderView: View {
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var locationHovered = false
 
-	private var colors: BrowserColors { BrowserColors(isDark: colorScheme == .dark) }
+	private var colors: BrowserColors {
+		SidebarAppearance.adaptiveColors(for: model.snapshot.activeTheme, systemColorScheme: colorScheme)
+	}
+
 	private var location: String {
 		let url = model.snapshot.locationURL
 		return url.isEmpty ? "Search or Enter URL..." : (URL(string: url)?.host ?? url)

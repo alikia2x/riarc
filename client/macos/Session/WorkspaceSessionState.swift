@@ -174,6 +174,120 @@ final class WorkspaceSessionState {
 		}
 	}
 
+	func sidebarSpaces() -> [SidebarSpaceItem] {
+		let profilesByID = Dictionary(uniqueKeysWithValues: snapshot.profiles.map { ($0.id, $0) })
+		let currentSpaceID = activeSpace?.id
+		return snapshot.spaces.map { space in
+			SidebarSpaceItem(
+				id: space.id,
+				profileID: space.profileID,
+				profileName: profilesByID[space.profileID]?.name ?? "Profile",
+				name: space.name,
+				iconName: space.iconName,
+				theme: space.theme,
+				isActive: space.id == currentSpaceID
+			)
+		}
+	}
+
+	func sidebarFavorites(for space: SpaceRecord?) -> [SidebarFavoriteItem] {
+		guard let space else { return [] }
+		return containerSiblings(
+			profileID: space.profileID,
+			section: .favorite,
+			spaceID: nil,
+			parentFolderID: nil
+		)
+		.filter { $0.kind == .tab }
+		.map { item in
+			SidebarFavoriteItem(
+				id: item.id,
+				title: item.displayTitle,
+				urlString: item.effectiveURL ?? "",
+				anchorURL: item.anchorURL,
+				favicon: faviconImagesByItemID[item.id],
+				isLive: tabHandles[item.id] != nil,
+				isAwayFromAnchor: item.isAwayFromAnchor,
+				isUnread: item.isUnread,
+				badgeText: item.badgeText
+			)
+		}
+	}
+
+	func sidebarTreeNodes(for space: SpaceRecord?, section: SidebarSection) -> [SidebarTreeNode] {
+		guard let space, section == .pinned || section == .today else { return [] }
+		let sectionItems = snapshot.items
+			.filter {
+				$0.profileID == space.profileID
+					&& $0.spaceID == space.id
+					&& $0.section == section
+			}
+			.sorted(by: Self.sortComparator)
+		let childrenByParent = Dictionary(grouping: sectionItems, by: \.parentFolderID)
+		var visited: Set<UUID> = []
+
+		func buildNodes(parentID: UUID?, depth: Int) -> [SidebarTreeNode] {
+			guard let children = childrenByParent[parentID] else { return [] }
+			var result: [SidebarTreeNode] = []
+			for item in children {
+				guard visited.insert(item.id).inserted else { continue }
+				let childNodes = item.kind == .folder ? buildNodes(parentID: item.id, depth: depth + 1) : []
+				result.append(
+					SidebarTreeNode(
+						id: item.id,
+						kind: item.kind,
+						title: item.displayTitle,
+						customTitle: item.customTitle,
+						urlString: item.effectiveURL,
+						anchorURL: item.anchorURL,
+						favicon: faviconImagesByItemID[item.id],
+						iconName: item.iconName,
+						colorTintHex: item.colorTintHex,
+						isCollapsed: item.isCollapsed,
+						isLive: item.kind == .tab && tabHandles[item.id] != nil,
+						isAwayFromAnchor: item.isAwayFromAnchor,
+						depth: depth,
+						section: section,
+						children: childNodes
+					)
+				)
+			}
+			return result
+		}
+
+		return buildNodes(parentID: nil, depth: 0)
+	}
+
+	func sidebarSnapshot(animated: Bool = true) -> SidebarSnapshot {
+		let space = activeSpace
+		let currentItem = activeItem
+		let currentItemID = currentItem?.id
+		let activeHandle = currentItemID.flatMap { tabHandles[$0] }
+		let activeRuntime = currentItemID.flatMap { liveTabStates[$0] }
+
+		return SidebarSnapshot(
+			items: sidebarTabItems(for: space),
+			activeHandle: activeHandle,
+			activeItemID: currentItemID,
+			activeSpace: space,
+			activeProfile: activeProfile,
+			spaces: sidebarSpaces(),
+			profiles: snapshot.profiles,
+			activeSpaceID: space?.id,
+			activeTheme: space?.theme ?? .default,
+			favorites: sidebarFavorites(for: space),
+			pinnedNodes: sidebarTreeNodes(for: space, section: .pinned),
+			todayNodes: sidebarTreeNodes(for: space, section: .today),
+			workspaceItems: workspaceItems(for: space),
+			locationURL: currentItem?.effectiveURL ?? "",
+			locationFavicon: currentItemID.flatMap { faviconImagesByItemID[$0] },
+			canGoBack: activeRuntime?.canGoBack ?? false,
+			canGoForward: activeRuntime?.canGoForward ?? false,
+			isLoading: activeRuntime?.isLoading ?? false,
+			animated: animated
+		)
+	}
+
 	func workspaceItems(for space: SpaceRecord?) -> [SidebarItemRecord] {
 		guard let space else { return [] }
 		let favorites = containerSiblings(

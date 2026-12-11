@@ -3,78 +3,212 @@ import SwiftUI
 
 struct SidebarTabListView: View {
 	@ObservedObject var model: SidebarViewModel
+	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+	private var colors: BrowserColors {
+		SidebarAppearance.adaptiveColors(for: model.snapshot.activeTheme, systemColorScheme: colorScheme)
+	}
+
+	private var isLegacyFlatMode: Bool {
+		model.snapshot.pinnedNodes.isEmpty
+			&& model.snapshot.todayNodes.isEmpty
+			&& model.snapshot.favorites.isEmpty
+	}
 
 	var body: some View {
 		GeometryReader { geometry in
 			ScrollView(.vertical) {
 				VStack(spacing: SidebarAppearance.rowSpacing) {
-					SidebarNewTabRowView(model: model)
-					ForEach(model.items, id: \.stableID) { item in
-						SidebarTabRowView(item: item, model: model)
+					if !model.snapshot.pinnedNodes.isEmpty || model.hasActiveDrag {
+						ForEach(model.snapshot.pinnedNodes) { node in
+							SidebarTreeNodeView(node: node, model: model)
+						}
+
+						SidebarSectionDividerRow(model: model, colors: colors)
+					}
+
+					SidebarNewTabRowView(model: model, colors: colors)
+
+					ForEach(model.todayNodes) { node in
+						SidebarTreeNodeView(node: node, model: model)
 							.transition(.opacity.combined(with: .scale(scale: 0.96)))
 					}
+
 					Color.clear
-						.frame(height: max(40, geometry.size.height - CGFloat(model.items.count + 1) * stride))
+						.frame(height: max(40, geometry.size.height - estimatedRowsHeight))
 						.contentShape(Rectangle())
-						.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarTabDropDelegate(model: model, target: nil))
+						.onDrop(
+							of: [SidebarViewModel.dragType],
+							delegate: SidebarSectionEndDropDelegate(
+								model: model,
+								target: isLegacyFlatMode ? .end : .endOfSection(.today, parentFolderID: nil)
+							)
+						)
 						.overlay(
-							SidebarInsertionMarker(visible: model.dropTarget == .end)
-								.offset(y: -(SidebarAppearance.rowSpacing + 6) / 2),
+							SidebarInsertionMarker(
+								visible: model.dropTarget == .end
+									|| model.dropTarget == .endOfSection(.today, parentFolderID: nil)
+							)
+							.offset(y: -(SidebarAppearance.rowSpacing + 6) / 2),
 							alignment: .top
 						)
 				}
 				.padding(.horizontal, 6)
-				.animation(reduceMotion || !model.snapshot.animated ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: model.items.map(\.stableID))
+				.animation(
+					reduceMotion || !model.snapshot.animated ? nil : .spring(response: 0.28, dampingFraction: 0.86),
+					value: model.visiblePinnedNodes.map(\.id) + model.visibleTodayNodes.map(\.id)
+				)
 			}
 			.focusable(false)
 		}
 	}
 
-	private var stride: CGFloat { SidebarAppearance.rowHeight + SidebarAppearance.rowSpacing }
+	private var estimatedRowsHeight: CGFloat {
+		let count = model.visiblePinnedNodes.count + model.visibleTodayNodes.count + 2
+		return CGFloat(count) * (SidebarAppearance.rowHeight + SidebarAppearance.rowSpacing)
+	}
+}
+
+private struct SidebarTreeNodeView: View {
+	let node: SidebarTreeNode
+	@ObservedObject var model: SidebarViewModel
+
+	var body: some View {
+		if node.kind == .folder {
+			SidebarFolderRowView(node: node, model: model)
+			if !node.isCollapsed {
+				ForEach(node.children) { child in
+					SidebarTreeNodeView(node: child, model: model)
+				}
+			}
+		} else {
+			SidebarTabRowView(node: node, model: model)
+		}
+	}
 }
 
 struct SidebarTabRowView: View {
-	let item: SidebarTabItem
+	let node: SidebarTreeNode
 	@ObservedObject var model: SidebarViewModel
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
+	@State private var isRenaming = false
+	@State private var draftTitle = ""
+	@FocusState private var renameFocused: Bool
 
-	private var colors: BrowserColors { BrowserColors(isDark: colorScheme == .dark) }
+	init(node: SidebarTreeNode, model: SidebarViewModel) {
+		self.node = node
+		self.model = model
+	}
+
+	init(item: SidebarTabItem, model: SidebarViewModel) {
+		self.node = SidebarTreeNode(
+			id: item.itemID,
+			kind: .tab,
+			title: item.title,
+			favicon: item.favicon,
+			isLive: item.isLive,
+			isAwayFromAnchor: item.isAwayFromAnchor,
+			depth: 0,
+			section: item.section
+		)
+		self.model = model
+	}
+
+	private var colors: BrowserColors {
+		SidebarAppearance.adaptiveColors(for: model.snapshot.activeTheme, systemColorScheme: colorScheme)
+	}
+
 	private var active: Bool {
 		if let activeItemID = model.snapshot.activeItemID {
-			return activeItemID == item.itemID
+			return activeItemID == node.id
 		}
-		return model.snapshot.activeHandle != nil && model.snapshot.activeHandle == item.id
+		if let legacy = model.items.first(where: { $0.itemID == node.id }) {
+			return model.snapshot.activeHandle != nil && model.snapshot.activeHandle == legacy.id
+		}
+		return false
 	}
+
 	private var fill: NSColor {
 		active ? (hovered ? colors.selectedHover : colors.selected) : (hovered ? colors.hover : .clear)
 	}
 
+	private var isPinned: Bool {
+		node.section == .pinned
+	}
+
+	private var legacyHandle: ri_handle? {
+		guard let match = model.items.first(where: { $0.itemID == node.id }), match.id != 0 else { return nil }
+		return match.id
+	}
+
 	var body: some View {
 		HStack(spacing: 0) {
-			HStack(spacing: 11) {
-				SidebarFavicon(image: item.favicon, fallback: "globe", tint: colors.tabIcon)
-				Text(item.title.isEmpty ? "New Tab" : item.title)
-					.font(.system(size: 14))
-					.foregroundColor(Color(nsColor: colors.text))
-					.lineLimit(1)
-					.truncationMode(.tail)
+			HStack(spacing: 10) {
+				SidebarFavicon(image: node.favicon, fallback: "globe", tint: colors.tabIcon)
+					.opacity(isPinned && !node.isLive && !active ? 0.65 : 1.0)
+					.onTapGesture(count: 2) {
+						if isPinned {
+							model.resetToAnchor(node.id)
+						}
+					}
+
+				if isRenaming {
+					TextField("Tab Title", text: $draftTitle)
+						.textFieldStyle(.plain)
+						.font(.system(size: 14))
+						.foregroundColor(Color(nsColor: colors.text))
+						.focused($renameFocused)
+						.onSubmit { commitRename() }
+						.onExitCommand { cancelRename() }
+				} else {
+					Text(node.title.isEmpty ? "New Tab" : node.title)
+						.font(.system(size: 14))
+						.foregroundColor(Color(nsColor: isPinned && !node.isLive && !active ? colors.secondaryText : colors.text))
+						.lineLimit(1)
+						.truncationMode(.tail)
+				}
+
 				Spacer(minLength: 0)
+
+				if isPinned && node.isAwayFromAnchor && !isRenaming {
+					SidebarIconButton(
+						symbol: "arrow.uturn.backward",
+						label: "Reset to Anchor",
+						foreground: colors.secondaryText,
+						hoverFill: colors.closeHover,
+						symbolSize: 10.5
+					) {
+						model.resetToAnchor(node.id)
+					}
+				}
 			}
-			.padding(.leading, 11)
+			.padding(.leading, 11 + CGFloat(node.depth) * SidebarAppearance.folderIndentWidth)
 			.padding(.trailing, hovered ? 6 : 12)
 			.frame(maxWidth: .infinity)
 			.frame(height: SidebarAppearance.rowHeight)
 			.contentShape(Rectangle())
-			.onTapGesture { model.selectItem(item) }
+			.onTapGesture {
+				if !isRenaming {
+					model.selectItem(id: node.id)
+				}
+			}
 			.accessibilityAddTraits(active ? .isSelected : [])
-			if hovered {
-				SidebarIconButton(symbol: "xmark", label: "Close Tab", foreground: colors.closeIcon,
-				                  hoverFill: colors.closeHover, symbolSize: 11) { model.closeItem(item) }
-					.padding(.trailing, 6)
-					.transition(.opacity)
+
+			if hovered && !isRenaming && (!isPinned || node.isLive) {
+				SidebarIconButton(
+					symbol: "xmark",
+					label: isPinned ? "Unload Tab" : "Close Tab",
+					foreground: colors.closeIcon,
+					hoverFill: colors.closeHover,
+					symbolSize: 11
+				) {
+					model.closeItem(id: node.id)
+				}
+				.padding(.trailing, 6)
+				.transition(.opacity)
 			}
 		}
 		.frame(height: SidebarAppearance.rowHeight)
@@ -83,32 +217,97 @@ struct SidebarTabRowView: View {
 		.onHover { hovered = $0 }
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: active)
-		.onDrag { model.beginDrag(item.itemID) }
+		.onDrag { model.beginDrag(node.id) }
 		.modifier(SidebarDragLifecycle(model: model))
-		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarTabDropDelegate(model: model, target: item.itemID))
+		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarTabDropDelegate(model: model, target: node.id))
 		.contextMenu {
-			if item.id != 0 {
-				Button("Reload Tab") { model.perform(.reload(item.id)) }
-				Button("Close Tab") { model.perform(.closeTab(item.id)) }
+			if isPinned {
+				Button("Reset to Anchor") { model.resetToAnchor(node.id) }
+					.disabled(node.anchorURL == nil || node.anchorURL?.isEmpty == true)
+				Button("Replace Pinned URL") { model.replaceAnchorURL(node.id) }
+				Divider()
+				Button("Move to Favorites") { model.promoteToFavorite(node.id) }
+				Button("Unpin to Today") { model.unpinItem(node.id) }
+				Button("New Folder") { model.createFolder(title: "New Folder", parentFolderID: nil) }
+				Divider()
+				Button("Rename…") { beginRename() }
+				Button(node.isLive ? "Unload Tab" : "Close") { model.closeItem(id: node.id) }
+					.disabled(!node.isLive)
 			} else {
-				Button("Close Tab") { model.closeItem(item) }
+				if let handle = legacyHandle {
+					Button("Reload Tab") { model.perform(.reload(handle)) }
+				}
+				Button("Pin Tab") { model.pinItem(node.id) }
+				Button("Promote to Favorite") { model.promoteToFavorite(node.id) }
+				Button("New Folder") { model.createFolder(title: "New Folder", parentFolderID: nil) }
+				Divider()
+				Button("Rename…") { beginRename() }
+				Button("Close Tab") { model.closeItem(id: node.id) }
 			}
 		}
 		.overlay(
-			SidebarInsertionMarker(visible: model.dropTarget == .before(item.itemID))
+			SidebarInsertionMarker(visible: model.dropTarget == .before(node.id))
 				.offset(y: -(SidebarAppearance.rowSpacing + 6) / 2),
 			alignment: .top
+		)
+		.overlay(
+			SidebarInsertionMarker(visible: model.dropTarget == .after(node.id))
+				.offset(y: (SidebarAppearance.rowSpacing + 6) / 2),
+			alignment: .bottom
+		)
+	}
+
+	private func beginRename() {
+		draftTitle = node.title
+		isRenaming = true
+		DispatchQueue.main.async {
+			renameFocused = true
+		}
+	}
+
+	private func commitRename() {
+		isRenaming = false
+		let trimmed = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+		model.renameItem(node.id, customTitle: trimmed.isEmpty ? nil : trimmed)
+	}
+
+	private func cancelRename() {
+		isRenaming = false
+	}
+}
+
+private struct SidebarSectionDividerRow: View {
+	@ObservedObject var model: SidebarViewModel
+	let colors: BrowserColors
+
+	var body: some View {
+		VStack(spacing: 4) {
+			Rectangle()
+				.fill(Color(nsColor: colors.border))
+				.frame(height: 1)
+				.padding(.horizontal, 10)
+		}
+		.frame(height: 10)
+		.contentShape(Rectangle())
+		.onDrop(
+			of: [SidebarViewModel.dragType],
+			delegate: SidebarSectionEndDropDelegate(
+				model: model,
+				target: .endOfSection(.pinned, parentFolderID: nil)
+			)
+		)
+		.overlay(
+			SidebarInsertionMarker(visible: model.dropTarget == .endOfSection(.pinned, parentFolderID: nil)),
+			alignment: .center
 		)
 	}
 }
 
 private struct SidebarNewTabRowView: View {
 	@ObservedObject var model: SidebarViewModel
-	@Environment(\.colorScheme) private var colorScheme
+	let colors: BrowserColors
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
-
-	private var colors: BrowserColors { BrowserColors(isDark: colorScheme == .dark) }
 
 	var body: some View {
 		Button { model.perform(.newTab) } label: {
@@ -131,9 +330,8 @@ private struct SidebarNewTabRowView: View {
 	}
 }
 
-private struct SidebarInsertionMarker: View {
+struct SidebarInsertionMarker: View {
 	let visible: Bool
-	@Environment(\.colorScheme) private var colorScheme
 
 	var body: some View {
 		HStack(spacing: 0) {
@@ -151,7 +349,7 @@ private struct SidebarInsertionMarker: View {
 
 private struct SidebarTabDropDelegate: DropDelegate {
 	let model: SidebarViewModel
-	let target: UUID?
+	let target: UUID
 
 	func validateDrop(info: DropInfo) -> Bool {
 		model.hasActiveDrag || info.hasItemsConforming(to: [SidebarViewModel.dragType])
@@ -167,11 +365,46 @@ private struct SidebarTabDropDelegate: DropDelegate {
 	func dropExited(info: DropInfo) { model.dropTarget = nil }
 
 	func performDrop(info: DropInfo) -> Bool {
-		let insertion = model.target(relativeTo: target, lowerHalf: info.location.y > SidebarAppearance.rowHeight / 2)
+		let fraction = min(1, max(0, info.location.y / SidebarAppearance.rowHeight))
+		let insertion = model.target(for: target, verticalFraction: fraction)
 		return model.acceptDrop(providers: info.itemProviders(for: [SidebarViewModel.dragType]), target: insertion)
 	}
 
 	private func updateTarget(_ info: DropInfo) {
-		model.dropTarget = model.target(relativeTo: target, lowerHalf: info.location.y > SidebarAppearance.rowHeight / 2)
+		let fraction = min(1, max(0, info.location.y / SidebarAppearance.rowHeight))
+		model.dropTarget = model.target(for: target, verticalFraction: fraction)
+	}
+}
+
+private struct SidebarSectionEndDropDelegate: DropDelegate {
+	let model: SidebarViewModel
+	let target: SidebarDropTarget
+
+	func validateDrop(info: DropInfo) -> Bool {
+		model.hasActiveDrag || info.hasItemsConforming(to: [SidebarViewModel.dragType])
+	}
+
+	func dropEntered(info: DropInfo) {
+		updateTarget()
+	}
+
+	func dropUpdated(info: DropInfo) -> DropProposal? {
+		updateTarget()
+		return DropProposal(operation: .move)
+	}
+
+	func dropExited(info: DropInfo) { model.dropTarget = nil }
+
+	func performDrop(info: DropInfo) -> Bool {
+		guard let draggedID = model.draggedItemID, model.canDrop(draggedID, at: target) else { return false }
+		return model.acceptDrop(providers: info.itemProviders(for: [SidebarViewModel.dragType]), target: target)
+	}
+
+	private func updateTarget() {
+		if let draggedID = model.draggedItemID, model.canDrop(draggedID, at: target) {
+			model.dropTarget = target
+		} else {
+			model.dropTarget = nil
+		}
 	}
 }

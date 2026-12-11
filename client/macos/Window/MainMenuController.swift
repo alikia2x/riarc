@@ -31,7 +31,20 @@ final class MainMenuController {
         let fileMenuItem = NSMenuItem()
         let fileMenu = NSMenu(title: "File")
         add(.newTab, to: fileMenu)
+        add(.newFolder, to: fileMenu)
+        add(.newSpace, to: fileMenu)
         add(.editLocation, to: fileMenu)
+        fileMenu.addItem(NSMenuItem.separator())
+
+        let importItem = NSMenuItem(title: "Import From", action: nil, keyEquivalent: "")
+        let importMenu = NSMenu(title: "Import From")
+        for source in ImportSource.allCases {
+            add(.importWorkspace(source), to: importMenu)
+        }
+        importItem.submenu = importMenu
+        fileMenu.addItem(importItem)
+
+        fileMenu.addItem(NSMenuItem.separator())
         add(.closeTab(), to: fileMenu)
         fileMenuItem.submenu = fileMenu
         mainMenu.addItem(fileMenuItem)
@@ -77,7 +90,27 @@ final class MainMenuController {
         historyMenuItem.submenu = historyMenu
         mainMenu.addItem(historyMenuItem)
 
-        // 6. Window Menu
+        // 6. Tab Menu
+        let tabMenuItem = NSMenuItem()
+        let tabMenu = NSMenu(title: "Tab")
+        add(.togglePinActiveTab, to: tabMenu)
+        add(.resetPinnedTab, to: tabMenu)
+        tabMenu.addItem(NSMenuItem.separator())
+        add(.selectPreviousSpace, to: tabMenu)
+        add(.selectNextSpace, to: tabMenu)
+
+        let switchSpaceItem = NSMenuItem(title: "Switch Space", action: nil, keyEquivalent: "")
+        let switchSpaceMenu = NSMenu(title: "Switch Space")
+        for index in 1...9 {
+            add(.selectSpace(index), to: switchSpaceMenu)
+        }
+        switchSpaceItem.submenu = switchSpaceMenu
+        tabMenu.addItem(switchSpaceItem)
+
+        tabMenuItem.submenu = tabMenu
+        mainMenu.addItem(tabMenuItem)
+
+        // 7. Window Menu
         let windowMenuItem = NSMenuItem()
         let windowMenu = NSMenu(title: "Window")
         let minItem = windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")

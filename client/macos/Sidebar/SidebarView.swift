@@ -7,10 +7,11 @@ struct SidebarView: View {
 	var body: some View {
 		VStack(spacing: 0) {
 			SidebarHeaderView(model: model)
+			SidebarFavoritesGridView(model: model)
 			SidebarTabListView(model: model)
-				.padding(.top, 8)
+				.padding(.top, 4)
+			SidebarSpaceSwitcherView(model: model)
 		}
-		.padding(.bottom, 8)
 		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 		.background(Color.clear)
 		.ignoresSafeArea(.container)

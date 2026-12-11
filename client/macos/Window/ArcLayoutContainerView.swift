@@ -6,6 +6,10 @@ final class ArcLayoutContainerView: NSView {
     let commandBar = CommandBarView()
     private let background = NSVisualEffectView()
     private let tint = NSView()
+    let themeGradientLayer = CAGradientLayer()
+    let themeNoiseLayer = CALayer()
+    private(set) var activeTheme: SpaceTheme = .default
+    private var backdropSwipeRecognizer = SpaceSwipeRecognizer()
     private(set) var presentation = SidebarPresentation()
     private var dockingProgress: CGFloat = 1
     private var dockingAnimation: SidebarDockingAnimation?
@@ -19,6 +23,11 @@ final class ArcLayoutContainerView: NSView {
         background.blendingMode = .behindWindow
         background.state = .active
         tint.wantsLayer = true
+        themeGradientLayer.isHidden = true
+        themeNoiseLayer.isHidden = true
+        themeNoiseLayer.backgroundColor = BrowserAppearance.noisePatternCGColor
+        tint.layer?.addSublayer(themeGradientLayer)
+        tint.layer?.addSublayer(themeNoiseLayer)
         addSubview(background)
         addSubview(tint)
         addSubview(stage)
@@ -36,9 +45,39 @@ final class ArcLayoutContainerView: NSView {
         updateAppearance()
     }
 
+    func applyTheme(_ theme: SpaceTheme, animated: Bool = true) {
+        activeTheme = theme
+        let resolved = BrowserAppearance.resolveTheme(theme, effectiveAppearance: effectiveAppearance)
+        BrowserAppearance.applyTheme(
+            resolved,
+            gradientLayer: themeGradientLayer,
+            noiseLayer: themeNoiseLayer,
+            animated: animated
+        )
+    }
+
     private func updateAppearance() {
         let colors = BrowserAppearance.colors(for: effectiveAppearance)
         tint.layer?.backgroundColor = colors.windowTint.cgColor
+        applyTheme(activeTheme, animated: false)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let localPoint = convert(event.locationInWindow, from: nil)
+        // Preserve WebContentsViewCocoa horizontal scrolling/navigation inside stage.
+        if !stage.frame.contains(localPoint), event.hasPreciseScrollingDeltas {
+            if let direction = backdropSwipeRecognizer.process(
+                deltaX: event.scrollingDeltaX,
+                deltaY: event.scrollingDeltaY,
+                phase: event.phase,
+                momentumPhase: event.momentumPhase,
+                timestamp: event.timestamp
+            ) {
+                sidebar.model.perform(direction == .next ? .selectNextSpace : .selectPreviousSpace)
+                return
+            }
+        }
+        super.scrollWheel(with: event)
     }
 
     func apply(_ presentation: SidebarPresentation, animated: Bool = true) {
@@ -71,6 +110,8 @@ final class ArcLayoutContainerView: NSView {
         super.layout()
         background.frame = bounds
         tint.frame = bounds
+        themeGradientLayer.frame = tint.bounds
+        themeNoiseLayer.frame = tint.bounds
         // Update the native view frame on every tick so Chromium resizes its viewport too.
         // Sidebar transitions only change width. Keep the vertical viewport stable
         // and use whole points to match Chromium's integer viewport coordinates.

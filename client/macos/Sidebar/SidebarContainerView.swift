@@ -18,10 +18,16 @@ final class SidebarContainerView: NSView {
 
 	private let surface = NSVisualEffectView()
 	private let shade = NSView()
+	private let themeLayer = CAGradientLayer()
+	private let noiseLayer = CALayer()
+	private var activeTheme: SpaceTheme = .default
 	private let resizeHandle = SidebarResizeHandle()
 	private weak var trackingHost: NSView?
 	private var tracking: NSTrackingArea?
 	private var pointer = SidebarPointerTracker()
+	private var swipeRecognizer = SpaceSwipeRecognizer()
+	private var scrollMonitor: Any?
+	private var lastMonitoredScrollTimestamp: TimeInterval?
 	private var presentation = SidebarPresentation()
 	private var hideTimer: Timer?
 	private var presented = true
@@ -44,6 +50,12 @@ final class SidebarContainerView: NSView {
 
 		shade.wantsLayer = true
 		shade.layer?.cornerRadius = 12
+		shade.layer?.masksToBounds = true
+		themeLayer.isHidden = true
+		noiseLayer.isHidden = true
+		noiseLayer.backgroundColor = BrowserAppearance.noisePatternCGColor
+		shade.layer?.addSublayer(themeLayer)
+		shade.layer?.addSublayer(noiseLayer)
 		addSubview(shade)
 
 		if #available(macOS 13.0, *) { content.sizingOptions = [] }
@@ -68,6 +80,9 @@ final class SidebarContainerView: NSView {
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
 	func update(_ snapshot: SidebarSnapshot) {
+		if activeTheme != snapshot.activeTheme {
+			applyTheme(snapshot.activeTheme, animated: snapshot.animated)
+		}
 		model.update(snapshot)
 	}
 
@@ -76,6 +91,12 @@ final class SidebarContainerView: NSView {
 		model.update(SidebarSnapshot(items: items, activeHandle: activeHandle, locationURL: url,
 		                             locationFavicon: favicon, canGoBack: canGoBack, canGoForward: canGoForward,
 		                             isLoading: isLoading, animated: animated))
+	}
+
+	func applyTheme(_ theme: SpaceTheme, animated: Bool) {
+		activeTheme = theme
+		let resolved = BrowserAppearance.resolveTheme(theme, effectiveAppearance: effectiveAppearance)
+		BrowserAppearance.applyTheme(resolved, gradientLayer: themeLayer, noiseLayer: noiseLayer, animated: animated)
 	}
 
 	override func viewDidChangeEffectiveAppearance() {
@@ -90,6 +111,8 @@ final class SidebarContainerView: NSView {
 		surface.isHidden = presentation.pinned
 		shade.isHidden = presentation.pinned
 		shade.layer?.backgroundColor = colors.windowTint.cgColor
+		let resolved = BrowserAppearance.resolveTheme(activeTheme, effectiveAppearance: effectiveAppearance)
+		BrowserAppearance.applyTheme(resolved, gradientLayer: themeLayer, noiseLayer: noiseLayer, animated: false)
 		layer?.borderColor = colors.border.cgColor
 		layer?.shadowOpacity = presentation.pinned ? 0 : colors.floatingShadowOpacity
 	}
@@ -106,15 +129,78 @@ final class SidebarContainerView: NSView {
 		tracking = area
 	}
 
+	override func viewWillMove(toWindow newWindow: NSWindow?) {
+		super.viewWillMove(toWindow: newWindow)
+		if newWindow == nil {
+			removeScrollMonitor()
+		}
+	}
+
 	override func viewDidMoveToWindow() {
 		super.viewDidMoveToWindow()
 		window?.acceptsMouseMovedEvents = true
+		if window != nil {
+			installScrollMonitor()
+		}
+	}
+
+	private func installScrollMonitor() {
+		guard scrollMonitor == nil else { return }
+		scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+			guard let self,
+			      let targetWindow = self.window,
+			      event.window === targetWindow,
+			      self.presented else {
+				return event
+			}
+			let localPoint = self.convert(event.locationInWindow, from: nil)
+			guard self.bounds.contains(localPoint) else { return event }
+			self.lastMonitoredScrollTimestamp = event.timestamp
+			if self.processScrollSwipe(event) {
+				return nil
+			}
+			return event
+		}
+	}
+
+	private func removeScrollMonitor() {
+		if let scrollMonitor {
+			NSEvent.removeMonitor(scrollMonitor)
+			self.scrollMonitor = nil
+		}
+	}
+
+	override func scrollWheel(with event: NSEvent) {
+		if lastMonitoredScrollTimestamp != event.timestamp {
+			if processScrollSwipe(event) {
+				return
+			}
+		}
+		super.scrollWheel(with: event)
+	}
+
+	@discardableResult
+	func processScrollSwipe(_ event: NSEvent) -> Bool {
+		guard event.hasPreciseScrollingDeltas else { return false }
+		guard let direction = swipeRecognizer.process(
+			deltaX: event.scrollingDeltaX,
+			deltaY: event.scrollingDeltaY,
+			phase: event.phase,
+			momentumPhase: event.momentumPhase,
+			timestamp: event.timestamp
+		) else {
+			return false
+		}
+		model.perform(direction == .next ? .selectNextSpace : .selectPreviousSpace)
+		return true
 	}
 
 	override func layout() {
 		super.layout()
 		surface.frame = bounds
 		shade.frame = bounds
+		themeLayer.frame = shade.bounds
+		noiseLayer.frame = shade.bounds
 		content.frame = bounds
 		trafficLightHost.frame = NSRect(x: 14, y: bounds.height - 34, width: 60, height: 24)
 		resizeHandle.frame = NSRect(x: bounds.width - 4, y: 0, width: 8, height: bounds.height)
@@ -237,6 +323,7 @@ final class SidebarContainerView: NSView {
 	}
 
 	deinit {
+		removeScrollMonitor()
 		hideTimer?.invalidate()
 		if let tracking { trackingHost?.removeTrackingArea(tracking) }
 	}

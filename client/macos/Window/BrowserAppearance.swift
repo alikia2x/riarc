@@ -1,5 +1,13 @@
 import AppKit
 
+struct ResolvedSpaceTheme: Equatable {
+	let style: SpaceTheme.Style
+	let gradientColors: [NSColor]
+	let solidColor: NSColor?
+	let noiseOpacity: CGFloat
+	let prefersDarkForeground: Bool?
+}
+
 struct BrowserColors {
 	let isDark: Bool
 
@@ -40,4 +48,143 @@ enum BrowserAppearance {
 	static func colors(for appearance: NSAppearance) -> BrowserColors {
 		BrowserColors(isDark: appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
 	}
+
+	static func resolveTheme(_ theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> ResolvedSpaceTheme {
+		let explicitDark: Bool?
+		switch theme.appearance?.lowercased() {
+		case "dark": explicitDark = true
+		case "light": explicitDark = false
+		default: explicitDark = nil
+		}
+
+		let clampedIntensity = CGFloat(min(1.0, max(0.0, theme.intensityFactor)))
+		let clampedNoise = CGFloat(min(0.15, max(0.0, theme.noiseFactor)))
+
+		guard theme.style != .default, !theme.colors.isEmpty else {
+			return ResolvedSpaceTheme(
+				style: .default,
+				gradientColors: [],
+				solidColor: nil,
+				noiseOpacity: 0,
+				prefersDarkForeground: explicitDark
+			)
+		}
+
+		let baseAlpha: CGFloat = theme.isVibrant
+			? (0.35 + 0.55 * clampedIntensity)
+			: (0.65 + 0.35 * clampedIntensity)
+
+		let nsColors = theme.colors.map { rgba in
+			NSColor(
+				srgbRed: CGFloat(min(1, max(0, rgba.red))),
+				green: CGFloat(min(1, max(0, rgba.green))),
+				blue: CGFloat(min(1, max(0, rgba.blue))),
+				alpha: CGFloat(min(1, max(0, rgba.alpha))) * baseAlpha
+			)
+		}
+
+		let inferredDark: Bool
+		if let explicitDark {
+			inferredDark = explicitDark
+		} else {
+			let avgLuminance = theme.colors.reduce(0.0) { partial, rgba in
+				partial + (0.2126 * rgba.red + 0.7152 * rgba.green + 0.0722 * rgba.blue)
+			} / Double(theme.colors.count)
+			inferredDark = avgLuminance < 0.55
+		}
+
+		switch theme.style {
+		case .default:
+			return ResolvedSpaceTheme(
+				style: .default,
+				gradientColors: [],
+				solidColor: nil,
+				noiseOpacity: 0,
+				prefersDarkForeground: explicitDark
+			)
+		case .solid:
+			let color = nsColors[0]
+			return ResolvedSpaceTheme(
+				style: .solid,
+				gradientColors: [color],
+				solidColor: color,
+				noiseOpacity: clampedNoise,
+				prefersDarkForeground: inferredDark
+			)
+		case .gradient:
+			let gradient = nsColors.count == 1 ? [nsColors[0], nsColors[0]] : nsColors
+			return ResolvedSpaceTheme(
+				style: .gradient,
+				gradientColors: gradient,
+				solidColor: nil,
+				noiseOpacity: clampedNoise,
+				prefersDarkForeground: inferredDark
+			)
+		}
+	}
+
+	static func applyTheme(_ resolved: ResolvedSpaceTheme,
+	                       gradientLayer: CAGradientLayer,
+	                       noiseLayer: CALayer,
+	                       animated: Bool) {
+		let disableActions = !animated || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+		CATransaction.begin()
+		CATransaction.setDisableActions(disableActions)
+		if !disableActions {
+			CATransaction.setAnimationDuration(0.24)
+		}
+
+		switch resolved.style {
+		case .default:
+			gradientLayer.isHidden = true
+			gradientLayer.colors = nil
+			noiseLayer.isHidden = true
+			noiseLayer.opacity = 0
+		case .solid:
+			gradientLayer.isHidden = false
+			let cgColor = (resolved.solidColor ?? .clear).cgColor
+			gradientLayer.colors = [cgColor, cgColor]
+			gradientLayer.startPoint = CGPoint(x: 0, y: 1)
+			gradientLayer.endPoint = CGPoint(x: 1, y: 0)
+			noiseLayer.isHidden = resolved.noiseOpacity <= 0
+			noiseLayer.opacity = Float(resolved.noiseOpacity)
+		case .gradient:
+			gradientLayer.isHidden = false
+			gradientLayer.colors = resolved.gradientColors.map(\.cgColor)
+			gradientLayer.startPoint = CGPoint(x: 0, y: 1)
+			gradientLayer.endPoint = CGPoint(x: 1, y: 0)
+			noiseLayer.isHidden = resolved.noiseOpacity <= 0
+			noiseLayer.opacity = Float(resolved.noiseOpacity)
+		}
+
+		CATransaction.commit()
+	}
+
+	static let noisePatternCGColor: CGColor? = {
+		let size = 64
+		var pixels = [UInt8](repeating: 0, count: size * size)
+		var state: UInt32 = 0x1357_9BDF
+		for i in 0..<pixels.count {
+			state = state &* 1664525 &+ 1013904223
+			pixels[i] = UInt8(state >> 24)
+		}
+		guard let provider = CGDataProvider(data: Data(pixels) as CFData),
+		      let cgImage = CGImage(
+				width: size,
+				height: size,
+				bitsPerComponent: 8,
+				bitsPerPixel: 8,
+				bytesPerRow: size,
+				space: CGColorSpaceCreateDeviceGray(),
+				bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+				provider: provider,
+				decode: nil,
+				shouldInterpolate: false,
+				intent: .defaultIntent
+		      ) else {
+			return nil
+		}
+		let nsImage = NSImage(cgImage: cgImage, size: NSSize(width: size, height: size))
+		return NSColor(patternImage: nsImage).cgColor
+	}()
 }

@@ -10,12 +10,148 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarSelectItem(_ itemID: UUID)
 	func sidebarCloseItem(_ itemID: UUID)
 	func sidebarMoveItem(_ itemID: UUID, before nextItemID: UUID?)
+	func sidebarMoveItem(_ itemID: UUID, after siblingID: UUID)
+	func sidebarMoveItem(_ itemID: UUID, intoFolder folderID: UUID)
+	func sidebarMoveItem(_ itemID: UUID, toSection section: SidebarSection, parentFolderID: UUID?, index: Int?)
+	func sidebarResetToAnchor(_ itemID: UUID)
+	func sidebarReplaceAnchorURL(_ itemID: UUID)
+	func sidebarRenameItem(_ itemID: UUID, customTitle: String?)
+	func sidebarToggleFolderCollapsed(_ folderID: UUID)
+	func sidebarCreateFolder(title: String, parentFolderID: UUID?)
+	func sidebarDeleteFolder(_ folderID: UUID)
+	func sidebarUpdateFolderAppearance(_ folderID: UUID, title: String?, iconName: String?, colorTintHex: String?)
+	func sidebarPinItem(_ itemID: UUID, parentFolderID: UUID?, index: Int?)
+	func sidebarUnpinItem(_ itemID: UUID, index: Int?)
+	func sidebarPromoteToFavorite(_ itemID: UUID, index: Int?)
+	func sidebarDemoteFromFavorite(_ itemID: UUID, toSection section: SidebarSection, parentFolderID: UUID?, index: Int?)
+	func sidebarSelectSpace(_ spaceID: UUID)
+	func sidebarCreateSpace(name: String, iconName: String, theme: SpaceTheme, profileID: UUID?, newProfileName: String?)
+	func sidebarRenameSpace(_ spaceID: UUID, name: String)
+	func sidebarUpdateSpaceTheme(_ spaceID: UUID, theme: SpaceTheme, iconName: String?)
+	func sidebarReassignSpaceProfile(_ spaceID: UUID, to profileID: UUID)
+	func sidebarDeleteSpace(_ spaceID: UUID)
 }
 
 extension SidebarActionDelegate {
 	func sidebarSelectItem(_ itemID: UUID) {}
 	func sidebarCloseItem(_ itemID: UUID) {}
 	func sidebarMoveItem(_ itemID: UUID, before nextItemID: UUID?) {}
+	func sidebarMoveItem(_ itemID: UUID, after siblingID: UUID) {}
+	func sidebarMoveItem(_ itemID: UUID, intoFolder folderID: UUID) {}
+	func sidebarMoveItem(_ itemID: UUID, toSection section: SidebarSection, parentFolderID: UUID?, index: Int?) {}
+	func sidebarResetToAnchor(_ itemID: UUID) {}
+	func sidebarReplaceAnchorURL(_ itemID: UUID) {}
+	func sidebarRenameItem(_ itemID: UUID, customTitle: String?) {}
+	func sidebarToggleFolderCollapsed(_ folderID: UUID) {}
+	func sidebarCreateFolder(title: String, parentFolderID: UUID?) {}
+	func sidebarDeleteFolder(_ folderID: UUID) {}
+	func sidebarUpdateFolderAppearance(_ folderID: UUID, title: String?, iconName: String?, colorTintHex: String?) {}
+	func sidebarPinItem(_ itemID: UUID, parentFolderID: UUID?, index: Int?) {}
+	func sidebarUnpinItem(_ itemID: UUID, index: Int?) {}
+	func sidebarPromoteToFavorite(_ itemID: UUID, index: Int?) {}
+	func sidebarDemoteFromFavorite(_ itemID: UUID, toSection section: SidebarSection, parentFolderID: UUID?, index: Int?) {}
+	func sidebarSelectSpace(_ spaceID: UUID) {}
+	func sidebarCreateSpace(name: String, iconName: String, theme: SpaceTheme, profileID: UUID?, newProfileName: String?) {}
+	func sidebarRenameSpace(_ spaceID: UUID, name: String) {}
+	func sidebarUpdateSpaceTheme(_ spaceID: UUID, theme: SpaceTheme, iconName: String?) {}
+	func sidebarReassignSpaceProfile(_ spaceID: UUID, to profileID: UUID) {}
+	func sidebarDeleteSpace(_ spaceID: UUID) {}
+}
+
+struct SidebarSpaceItem: Identifiable, Equatable {
+	let id: UUID
+	let profileID: UUID
+	let profileName: String
+	var name: String
+	var iconName: String
+	var theme: SpaceTheme
+	var isActive: Bool
+}
+
+struct SidebarFavoriteItem: Identifiable {
+	let id: UUID
+	var title: String
+	var urlString: String
+	var anchorURL: String?
+	var favicon: NSImage?
+	var isLive: Bool
+	var isAwayFromAnchor: Bool
+	var isUnread: Bool
+	var badgeText: String?
+
+	init(
+		id: UUID,
+		title: String,
+		urlString: String,
+		anchorURL: String? = nil,
+		favicon: NSImage? = nil,
+		isLive: Bool = false,
+		isAwayFromAnchor: Bool = false,
+		isUnread: Bool = false,
+		badgeText: String? = nil
+	) {
+		self.id = id
+		self.title = title
+		self.urlString = urlString
+		self.anchorURL = anchorURL
+		self.favicon = favicon
+		self.isLive = isLive
+		self.isAwayFromAnchor = isAwayFromAnchor
+		self.isUnread = isUnread
+		self.badgeText = badgeText
+	}
+}
+
+struct SidebarTreeNode: Identifiable {
+	let id: UUID
+	let kind: SidebarItemKind
+	var title: String
+	var customTitle: String?
+	var urlString: String?
+	var anchorURL: String?
+	var favicon: NSImage?
+	var iconName: String?
+	var colorTintHex: String?
+	var isCollapsed: Bool
+	var isLive: Bool
+	var isAwayFromAnchor: Bool
+	var depth: Int
+	var section: SidebarSection
+	var children: [SidebarTreeNode]
+
+	init(
+		id: UUID,
+		kind: SidebarItemKind,
+		title: String,
+		customTitle: String? = nil,
+		urlString: String? = nil,
+		anchorURL: String? = nil,
+		favicon: NSImage? = nil,
+		iconName: String? = nil,
+		colorTintHex: String? = nil,
+		isCollapsed: Bool = false,
+		isLive: Bool = false,
+		isAwayFromAnchor: Bool = false,
+		depth: Int = 0,
+		section: SidebarSection = .pinned,
+		children: [SidebarTreeNode] = []
+	) {
+		self.id = id
+		self.kind = kind
+		self.title = title
+		self.customTitle = customTitle
+		self.urlString = urlString
+		self.anchorURL = anchorURL
+		self.favicon = favicon
+		self.iconName = iconName
+		self.colorTintHex = colorTintHex
+		self.isCollapsed = isCollapsed
+		self.isLive = isLive
+		self.isAwayFromAnchor = isAwayFromAnchor
+		self.depth = depth
+		self.section = section
+		self.children = children
+	}
 }
 
 struct SidebarTabItem: Identifiable {
@@ -54,8 +190,13 @@ struct SidebarSnapshot {
 	var activeItemID: UUID?
 	var activeSpace: SpaceRecord?
 	var activeProfile: ProfileRecord?
-	var spaces: [SpaceRecord] = []
+	var spaces: [SidebarSpaceItem] = []
 	var profiles: [ProfileRecord] = []
+	var activeSpaceID: UUID?
+	var activeTheme: SpaceTheme = .default
+	var favorites: [SidebarFavoriteItem] = []
+	var pinnedNodes: [SidebarTreeNode] = []
+	var todayNodes: [SidebarTreeNode] = []
 	var workspaceItems: [SidebarItemRecord] = []
 	var locationURL = ""
 	var locationFavicon: NSImage?
@@ -67,11 +208,14 @@ struct SidebarSnapshot {
 
 enum SidebarDropTarget: Equatable {
 	case before(UUID)
+	case after(UUID)
+	case intoFolder(UUID)
+	case endOfSection(SidebarSection, parentFolderID: UUID? = nil)
 	case end
 }
 
 final class SidebarViewModel: ObservableObject {
-	static let dragType = UTType(exportedAs: "org.riarc.sidebar-tab", conformingTo: .data)
+	static let dragType = UTType(exportedAs: "org.riarc.sidebar-item", conformingTo: .data)
 	weak var delegate: SidebarActionDelegate?
 	@Published private(set) var snapshot = SidebarSnapshot()
 	@Published var dropTarget: SidebarDropTarget?
@@ -80,20 +224,69 @@ final class SidebarViewModel: ObservableObject {
 	private var pendingDropToken: UUID?
 
 	var items: [SidebarTabItem] { snapshot.items }
+	var favorites: [SidebarFavoriteItem] { snapshot.favorites }
+	var pinnedNodes: [SidebarTreeNode] { snapshot.pinnedNodes }
+	var todayNodes: [SidebarTreeNode] {
+		if !snapshot.todayNodes.isEmpty || !snapshot.pinnedNodes.isEmpty || !snapshot.favorites.isEmpty {
+			return snapshot.todayNodes
+		}
+		return snapshot.items.map { item in
+			SidebarTreeNode(
+				id: item.itemID,
+				kind: .tab,
+				title: item.title,
+				favicon: item.favicon,
+				isLive: item.isLive,
+				isAwayFromAnchor: item.isAwayFromAnchor,
+				depth: 0,
+				section: item.section
+			)
+		}
+	}
+
+	var visiblePinnedNodes: [SidebarTreeNode] {
+		Self.flattenVisible(snapshot.pinnedNodes)
+	}
+
+	var visibleTodayNodes: [SidebarTreeNode] {
+		Self.flattenVisible(todayNodes)
+	}
+
 	var hasActiveDrag: Bool {
 		guard let draggedItemID else { return false }
-		return items.contains { $0.itemID == draggedItemID }
+		return containsItem(draggedItemID)
 	}
 
 	func update(_ snapshot: SidebarSnapshot) {
 		self.snapshot = snapshot
-		if let draggedItemID, !snapshot.items.contains(where: { $0.itemID == draggedItemID }) {
+		if let draggedItemID, !containsItem(draggedItemID) {
 			finishDrag()
 		}
-		if case .before(let nextID)? = dropTarget, !snapshot.items.contains(where: { $0.itemID == nextID }) {
+		if let target = dropTarget, !isTargetValidInSnapshot(target) {
 			dropTarget = nil
 		}
 	}
+
+	func containsItem(_ id: UUID) -> Bool {
+		if snapshot.favorites.contains(where: { $0.id == id }) { return true }
+		if node(for: id) != nil { return true }
+		return snapshot.items.contains(where: { $0.itemID == id })
+	}
+
+	func favorite(for id: UUID) -> SidebarFavoriteItem? {
+		snapshot.favorites.first(where: { $0.id == id })
+	}
+
+	func node(for id: UUID) -> SidebarTreeNode? {
+		Self.findNode(id: id, in: snapshot.pinnedNodes) ?? Self.findNode(id: id, in: snapshot.todayNodes)
+	}
+
+	func isDescendant(_ candidateID: UUID, of ancestorID: UUID) -> Bool {
+		guard let ancestor = Self.findNode(id: ancestorID, in: snapshot.pinnedNodes) else { return false }
+		return Self.subtreeContains(id: candidateID, in: ancestor.children)
+	}
+
+	// MARK: - Item, Folder & Space Actions
 
 	func perform(_ command: BrowserCommand) {
 		finishDrag()
@@ -115,6 +308,17 @@ final class SidebarViewModel: ObservableObject {
 		}
 	}
 
+	func selectItem(id: UUID) {
+		finishDrag()
+		if let legacy = items.first(where: { $0.itemID == id }),
+		   snapshot.pinnedNodes.isEmpty && snapshot.todayNodes.isEmpty && snapshot.favorites.isEmpty,
+		   legacy.id != 0 {
+			selectTab(legacy.id)
+		} else {
+			delegate?.sidebarSelectItem(id)
+		}
+	}
+
 	func closeTab(_ handle: ri_handle) {
 		guard let index = items.firstIndex(where: { $0.id == handle }) else { return }
 		finishDrag()
@@ -130,9 +334,107 @@ final class SidebarViewModel: ObservableObject {
 		}
 	}
 
+	func closeItem(id: UUID) {
+		finishDrag()
+		if let legacy = items.first(where: { $0.itemID == id }),
+		   snapshot.pinnedNodes.isEmpty && snapshot.todayNodes.isEmpty && snapshot.favorites.isEmpty,
+		   legacy.id != 0 {
+			closeTab(legacy.id)
+		} else {
+			delegate?.sidebarCloseItem(id)
+		}
+	}
+
+	func resetToAnchor(_ itemID: UUID) {
+		finishDrag()
+		delegate?.sidebarResetToAnchor(itemID)
+	}
+
+	func replaceAnchorURL(_ itemID: UUID) {
+		finishDrag()
+		delegate?.sidebarReplaceAnchorURL(itemID)
+	}
+
+	func renameItem(_ itemID: UUID, customTitle: String?) {
+		finishDrag()
+		delegate?.sidebarRenameItem(itemID, customTitle: customTitle)
+	}
+
+	func toggleFolderCollapsed(_ folderID: UUID) {
+		finishDrag()
+		delegate?.sidebarToggleFolderCollapsed(folderID)
+	}
+
+	func createFolder(title: String, parentFolderID: UUID? = nil) {
+		finishDrag()
+		delegate?.sidebarCreateFolder(title: title, parentFolderID: parentFolderID)
+	}
+
+	func deleteFolder(_ folderID: UUID) {
+		finishDrag()
+		delegate?.sidebarDeleteFolder(folderID)
+	}
+
+	func updateFolderAppearance(_ folderID: UUID, title: String? = nil, iconName: String? = nil, colorTintHex: String? = nil) {
+		finishDrag()
+		delegate?.sidebarUpdateFolderAppearance(folderID, title: title, iconName: iconName, colorTintHex: colorTintHex)
+	}
+
+	func pinItem(_ itemID: UUID, parentFolderID: UUID? = nil, index: Int? = nil) {
+		finishDrag()
+		delegate?.sidebarPinItem(itemID, parentFolderID: parentFolderID, index: index)
+	}
+
+	func unpinItem(_ itemID: UUID, index: Int? = nil) {
+		finishDrag()
+		delegate?.sidebarUnpinItem(itemID, index: index)
+	}
+
+	func promoteToFavorite(_ itemID: UUID, index: Int? = nil) {
+		finishDrag()
+		delegate?.sidebarPromoteToFavorite(itemID, index: index)
+	}
+
+	func demoteFromFavorite(_ itemID: UUID, toSection section: SidebarSection, parentFolderID: UUID? = nil, index: Int? = nil) {
+		finishDrag()
+		delegate?.sidebarDemoteFromFavorite(itemID, toSection: section, parentFolderID: parentFolderID, index: index)
+	}
+
+	func selectSpace(_ spaceID: UUID) {
+		finishDrag()
+		delegate?.sidebarSelectSpace(spaceID)
+	}
+
+	func createSpace(name: String, iconName: String, theme: SpaceTheme, profileID: UUID?, newProfileName: String?) {
+		finishDrag()
+		delegate?.sidebarCreateSpace(name: name, iconName: iconName, theme: theme, profileID: profileID, newProfileName: newProfileName)
+	}
+
+	func renameSpace(_ spaceID: UUID, name: String) {
+		finishDrag()
+		delegate?.sidebarRenameSpace(spaceID, name: name)
+	}
+
+	func updateSpaceTheme(_ spaceID: UUID, theme: SpaceTheme, iconName: String? = nil) {
+		finishDrag()
+		delegate?.sidebarUpdateSpaceTheme(spaceID, theme: theme, iconName: iconName)
+	}
+
+	func reassignSpaceProfile(_ spaceID: UUID, to profileID: UUID) {
+		finishDrag()
+		delegate?.sidebarReassignSpaceProfile(spaceID, to: profileID)
+	}
+
+	func deleteSpace(_ spaceID: UUID) {
+		finishDrag()
+		delegate?.sidebarDeleteSpace(spaceID)
+	}
+
+	// MARK: - Drag and Drop
+
 	func beginDrag(_ itemID: UUID) -> NSItemProvider {
 		let provider = NSItemProvider()
-		guard items.contains(where: { $0.itemID == itemID }) else { return provider }
+		guard containsItem(itemID) else { return provider }
 		let token = UUID()
 		draggedItemID = itemID
 		dragToken = token
@@ -146,17 +448,107 @@ final class SidebarViewModel: ObservableObject {
 		return provider
 	}
 
+	func canDrop(_ draggedID: UUID, at target: SidebarDropTarget) -> Bool {
+		guard containsItem(draggedID) else { return false }
+		let draggedKind = node(for: draggedID)?.kind ?? .tab
+
+		switch target {
+		case .before(let targetID), .after(let targetID):
+			guard targetID != draggedID else { return false }
+			if draggedKind == .folder {
+				guard let targetNode = node(for: targetID), targetNode.section == .pinned else { return false }
+				return !isDescendant(targetID, of: draggedID)
+			}
+			return containsItem(targetID)
+		case .intoFolder(let folderID):
+			guard folderID != draggedID,
+			      let folder = node(for: folderID),
+			      folder.kind == .folder,
+			      folder.section == .pinned else { return false }
+			if draggedKind == .folder {
+				return !isDescendant(folderID, of: draggedID)
+			}
+			return true
+		case .endOfSection(let section, let parentFolderID):
+			if draggedKind == .folder {
+				guard section == .pinned else { return false }
+				if let parentFolderID {
+					guard let folder = node(for: parentFolderID), folder.kind == .folder else { return false }
+					return parentFolderID != draggedID && !isDescendant(parentFolderID, of: draggedID)
+				}
+			}
+			if let parentFolderID {
+				guard let folder = node(for: parentFolderID), folder.kind == .folder, folder.section == section else { return false }
+			}
+			return true
+		case .end:
+			return draggedKind == .tab || snapshot.pinnedNodes.isEmpty
+		}
+	}
+
 	func target(relativeTo itemID: UUID?, lowerHalf: Bool) -> SidebarDropTarget? {
-		guard hasActiveDrag else { return nil }
-		guard let itemID else { return .end }
-		let others = items.filter { $0.itemID != draggedItemID }
-		guard let index = others.firstIndex(where: { $0.itemID == itemID }) else { return nil }
-		if !lowerHalf { return .before(itemID) }
-		return index + 1 < others.count ? .before(others[index + 1].itemID) : .end
+		guard let draggedItemID, hasActiveDrag else { return nil }
+		guard let itemID else {
+			return canDrop(draggedItemID, at: .end) ? .end : nil
+		}
+		if snapshot.pinnedNodes.isEmpty && snapshot.todayNodes.isEmpty && snapshot.favorites.isEmpty {
+			let others = items.filter { $0.itemID != draggedItemID }
+			guard let index = others.firstIndex(where: { $0.itemID == itemID }) else { return nil }
+			if !lowerHalf { return .before(itemID) }
+			return index + 1 < others.count ? .before(others[index + 1].itemID) : .end
+		}
+		let sequenceIDs = (snapshot.favorites.map(\.id) + visiblePinnedNodes.map(\.id) + visibleTodayNodes.map(\.id))
+			.filter { $0 != draggedItemID }
+		guard let index = sequenceIDs.firstIndex(of: itemID) else { return nil }
+		let candidate: SidebarDropTarget
+		if !lowerHalf {
+			candidate = .before(itemID)
+		} else {
+			candidate = index + 1 < sequenceIDs.count ? .before(sequenceIDs[index + 1]) : .end
+		}
+		return canDrop(draggedItemID, at: candidate) ? candidate : nil
+	}
+
+	func target(for itemID: UUID, verticalFraction: CGFloat) -> SidebarDropTarget? {
+		guard let draggedItemID, hasActiveDrag else { return nil }
+		guard itemID != draggedItemID else { return nil }
+
+		if favorite(for: itemID) != nil {
+			let candidate: SidebarDropTarget = verticalFraction < 0.5 ? .before(itemID) : .after(itemID)
+			return canDrop(draggedItemID, at: candidate) ? candidate : nil
+		}
+
+		if let targetNode = node(for: itemID) {
+			let candidate: SidebarDropTarget
+			if targetNode.kind == .folder {
+				if verticalFraction < 0.25 {
+					candidate = .before(itemID)
+				} else if verticalFraction <= 0.75 {
+					candidate = .intoFolder(itemID)
+				} else if !targetNode.isCollapsed, let firstChild = targetNode.children.first {
+					candidate = .before(firstChild.id)
+				} else {
+					candidate = .after(itemID)
+				}
+			} else {
+				candidate = verticalFraction < 0.5 ? .before(itemID) : .after(itemID)
+			}
+			return canDrop(draggedItemID, at: candidate) ? candidate : nil
+		}
+
+		let candidate: SidebarDropTarget = verticalFraction < 0.5 ? .before(itemID) : .after(itemID)
+		return canDrop(draggedItemID, at: candidate) ? candidate : nil
+	}
+
+	func targetForSectionEnd(_ section: SidebarSection, parentFolderID: UUID? = nil) -> SidebarDropTarget? {
+		guard let draggedItemID, hasActiveDrag else { return nil }
+		let candidate = SidebarDropTarget.endOfSection(section, parentFolderID: parentFolderID)
+		return canDrop(draggedItemID, at: candidate) ? candidate : nil
 	}
 
 	func acceptDrop(providers: [NSItemProvider] = [], target: SidebarDropTarget?) -> Bool {
 		guard let itemID = draggedItemID, let token = dragToken, let target else { return false }
+		guard canDrop(itemID, at: target) else { return false }
 		let matchingProvider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(Self.dragType.identifier) })
 		if let provider = matchingProvider {
 			pendingDropToken = token
@@ -164,8 +556,9 @@ final class SidebarViewModel: ObservableObject {
 				DispatchQueue.main.async {
 					guard let self else { return }
 					defer { self.finishDrag() }
-					guard self.dragToken == token, data == Data(token.uuidString.utf8),
-					      self.items.contains(where: { $0.itemID == itemID }) else { return }
+					guard self.dragToken == token,
+					      data == Data(token.uuidString.utf8),
+					      self.canDrop(itemID, at: target) else { return }
 					self.applyMove(itemID: itemID, target: target)
 				}
 			}
@@ -174,7 +567,6 @@ final class SidebarViewModel: ObservableObject {
 			}
 		} else {
 			defer { finishDrag() }
-			guard items.contains(where: { $0.itemID == itemID }) else { return false }
 			applyMove(itemID: itemID, target: target)
 		}
 		return true
@@ -183,8 +575,16 @@ final class SidebarViewModel: ObservableObject {
 	private func applyMove(itemID: UUID, target: SidebarDropTarget) {
 		switch target {
 		case .before(let nextID):
-			guard nextID != itemID, items.contains(where: { $0.itemID == nextID }) else { return }
+			guard nextID != itemID, containsItem(nextID) else { return }
 			delegate?.sidebarMoveItem(itemID, before: nextID)
+		case .after(let prevID):
+			guard prevID != itemID, containsItem(prevID) else { return }
+			delegate?.sidebarMoveItem(itemID, after: prevID)
+		case .intoFolder(let folderID):
+			guard folderID != itemID, node(for: folderID)?.kind == .folder else { return }
+			delegate?.sidebarMoveItem(itemID, intoFolder: folderID)
+		case .endOfSection(let section, let parentFolderID):
+			delegate?.sidebarMoveItem(itemID, toSection: section, parentFolderID: parentFolderID, index: nil)
 		case .end:
 			delegate?.sidebarMoveItem(itemID, before: nil)
 		}
@@ -210,5 +610,47 @@ final class SidebarViewModel: ObservableObject {
 		dragToken = nil
 		pendingDropToken = nil
 		dropTarget = nil
+	}
+
+	private func isTargetValidInSnapshot(_ target: SidebarDropTarget) -> Bool {
+		switch target {
+		case .before(let id), .after(let id):
+			return containsItem(id)
+		case .intoFolder(let folderID):
+			return node(for: folderID)?.kind == .folder
+		case .endOfSection(_, let parentFolderID):
+			if let parentFolderID {
+				return node(for: parentFolderID)?.kind == .folder
+			}
+			return true
+		case .end:
+			return true
+		}
+	}
+
+	private static func flattenVisible(_ nodes: [SidebarTreeNode]) -> [SidebarTreeNode] {
+		var result: [SidebarTreeNode] = []
+		for node in nodes {
+			result.append(node)
+			if node.kind == .folder && !node.isCollapsed {
+				result.append(contentsOf: flattenVisible(node.children))
+			}
+		}
+		return result
+	}
+
+	private static func findNode(id: UUID, in nodes: [SidebarTreeNode]) -> SidebarTreeNode? {
+		for node in nodes {
+			if node.id == id { return node }
+			if let found = findNode(id: id, in: node.children) { return found }
+		}
+		return nil
+	}
+
+	private static func subtreeContains(id: UUID, in nodes: [SidebarTreeNode]) -> Bool {
+		for node in nodes {
+			if node.id == id || subtreeContains(id: id, in: node.children) { return true }
+		}
+		return false
 	}
 }
