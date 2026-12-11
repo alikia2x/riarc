@@ -64,6 +64,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	private var commandBarEntryKeys: [String] = []
 	private var currentArchiveMatches: [ArchiveRecord] = []
 	private var pendingSubmit: Bool?
+	private var omnibarResultsDone = false
 
 	private let window = ArcWindow()
 	private let layout = ArcLayoutContainerView()
@@ -201,6 +202,11 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		undoStack.clear()
 		cancelContextMenu()
 		speechController.stop()
+		if !layout.commandBar.isHidden {
+			commandBarDismiss()
+		} else {
+			clearCommandBarState()
+		}
 		_ = api.pointee.set_event_callback?(nil, nil)
 
 		for (_, handle) in state.tabHandles {
@@ -269,6 +275,11 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 	func deleteProfile(_ profileID: UUID) throws {
 		let previousActiveSpaceID = state.activeSpace?.id
+		if !layout.commandBar.isHidden {
+			commandBarDismiss()
+		} else {
+			clearCommandBarState()
+		}
 		let profileTabIDs = state.liveTabStates.values
 			.filter { $0.profileID == profileID }
 			.map(\.itemID)
@@ -2066,13 +2077,22 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 	// MARK: - Command Bar
 
-	func commandBarChanged(_ text: String, cursorUTF8: Int) {
+	private func clearCommandBarState(resetModel: Bool = true) {
 		pendingSubmit = nil
-		queryID += 1
+		omnibarResultsDone = false
 		snapshotGeneration = 0
 		presentedQueryID = nil
 		commandBarEntries = []
 		commandBarEntryKeys = []
+		currentArchiveMatches = []
+		if resetModel {
+			layout.commandBar.model.reset()
+		}
+	}
+
+	func commandBarChanged(_ text: String, cursorUTF8: Int) {
+		clearCommandBarState(resetModel: false)
+		queryID += 1
 
 		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
 		currentArchiveMatches = trimmed.isEmpty ? [] : searchArchives(query: trimmed, limit: 4)
@@ -2091,7 +2111,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
 		let selected = layout.commandBar.selectedSuggestion
 		guard presentedQueryID == queryID,
-		      commandBarEntries.indices.contains(selected) else {
+		      commandBarEntries.indices.contains(selected),
+		      omnibarResultsDone || layout.commandBar.hasExplicitSelection || state.omnibarHandles[activeSpace.profileID] == nil else {
 			if state.omnibarHandles[activeSpace.profileID] != nil {
 				pendingSubmit = newTab
 			}
@@ -2130,12 +2151,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	}
 
 	func commandBarDismiss() {
-		pendingSubmit = nil
+		clearCommandBarState()
 		queryID += 1
-		commandBarEntries = []
-		commandBarEntryKeys = []
-		currentArchiveMatches = []
-		presentedQueryID = nil
 		if let omnibar = state.activeOmnibarHandle {
 			_ = api.pointee.omnibar_cancel?(omnibar)
 		}
@@ -2161,6 +2178,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			}
 			return
 		}
+		omnibarResultsDone = true
 		presentCommandBarEntries(omnibarCandidates: candidates, omnibarDone: snapshot.done != 0)
 		if let newTab = pendingSubmit, !commandBarEntries.isEmpty {
 			pendingSubmit = nil
@@ -2172,14 +2190,37 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 	private func presentCommandBarEntries(omnibarCandidates: [ri_omnibar_candidate], omnibarDone: Bool) {
 		let previousIndex = layout.commandBar.selectedSuggestion
-		let selectedKey = presentedQueryID == queryID
-			&& layout.commandBar.hasExplicitSelection
-			&& commandBarEntryKeys.indices.contains(previousIndex)
+		let hadExplicitSelection = presentedQueryID == queryID && layout.commandBar.hasExplicitSelection
+		let selectedKey = hadExplicitSelection && commandBarEntryKeys.indices.contains(previousIndex)
 			? commandBarEntryKeys[previousIndex]
 			: nil
+		let selectedArchiveID: UUID?
+		if hadExplicitSelection,
+		   commandBarEntries.indices.contains(previousIndex),
+		   case .archive(let archiveID, _, _) = commandBarEntries[previousIndex] {
+			selectedArchiveID = archiveID
+		} else {
+			selectedArchiveID = nil
+		}
+		let selectedArchive = selectedArchiveID.flatMap { id in
+			currentArchiveMatches.first { $0.id == id }
+		}
 
 		let maxSuggestions = 6
-		let topOmnibar = Array(omnibarCandidates.prefix(maxSuggestions))
+		let omnibarPreviewLimit = maxSuggestions - 1
+		let selectedArchiveDuplicatedInPreview: Bool
+		if let selectedArchive, let normalized = FaviconStore.canonicalURL(selectedArchive.url) {
+			selectedArchiveDuplicatedInPreview = omnibarCandidates.prefix(omnibarPreviewLimit).contains { candidate in
+				candidate.is_search == 0
+					&& candidate.url.map { FaviconStore.canonicalURL(String(cString: $0)) } == normalized
+			}
+		} else {
+			selectedArchiveDuplicatedInPreview = false
+		}
+		let omnibarLimit = (selectedArchive != nil && !selectedArchiveDuplicatedInPreview)
+			? omnibarPreviewLimit
+			: maxSuggestions
+		let topOmnibar = Array(omnibarCandidates.prefix(omnibarLimit))
 		var entries: [CommandBarEntry] = []
 		var keys: [String] = []
 		var suggestions: [CommandBarSuggestion] = []
@@ -2208,14 +2249,30 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			)
 		}
 
+		var needsReservedSlotForSelectedArchive = false
+		if let selectedArchive {
+			let normalized = FaviconStore.canonicalURL(selectedArchive.url)
+			needsReservedSlotForSelectedArchive = normalized.map { !seenURLs.contains($0) } ?? true
+		}
+
 		for archive in currentArchiveMatches {
 			guard entries.count < maxSuggestions else { break }
+			let isSelectedArchive = archive.id == selectedArchive?.id
+			if !isSelectedArchive && needsReservedSlotForSelectedArchive && entries.count + 1 >= maxSuggestions {
+				continue
+			}
 			let normalized = FaviconStore.canonicalURL(archive.url)
 			if let normalized, seenURLs.contains(normalized) {
+				if isSelectedArchive {
+					needsReservedSlotForSelectedArchive = false
+				}
 				continue
 			}
 			if let normalized {
 				seenURLs.insert(normalized)
+			}
+			if isSelectedArchive {
+				needsReservedSlotForSelectedArchive = false
 			}
 			let title = archive.title.isEmpty ? archive.url : archive.title
 			let host = URL(string: archive.url)?.host
@@ -2240,11 +2297,16 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			return
 		}
 
-		let selectedIndex = selectedKey.flatMap { keys.firstIndex(of: $0) } ?? 0
+		let matchedSelectedIndex = selectedKey.flatMap { keys.firstIndex(of: $0) }
+		let selectedIndex = matchedSelectedIndex ?? 0
 		commandBarEntries = entries
 		commandBarEntryKeys = keys
 		presentedQueryID = queryID
-		layout.commandBar.updateSuggestions(suggestions, selectedIndex: selectedIndex)
+		layout.commandBar.updateSuggestions(
+			suggestions,
+			selectedIndex: selectedIndex,
+			preserveExplicitSelection: matchedSelectedIndex != nil
+		)
 		resolveFavicons(for: suggestions)
 	}
 

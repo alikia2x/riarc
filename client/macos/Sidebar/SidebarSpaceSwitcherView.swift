@@ -28,6 +28,7 @@ struct SidebarSpaceSwitcherView: View {
 			}
 			.popover(isPresented: $showingArchives, arrowEdge: .top) {
 				SidebarRecentArchivesView(model: model, isPresented: $showingArchives)
+					.id(model.snapshot.activeProfile?.id)
 			}
 
 			ScrollView(.horizontal, showsIndicators: false) {

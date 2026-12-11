@@ -84,15 +84,36 @@ final class CommandBarViewModel: ObservableObject {
 		onChange?(value)
 	}
 
-	func update(_ suggestions: [CommandBarSuggestion], selected: Int) {
+	func update(
+		_ suggestions: [CommandBarSuggestion],
+		selected: Int,
+		preserveExplicitSelection: Bool = true
+	) {
 		var next = snapshot
 		next.suggestions = suggestions
-		next.selected = min(max(0, selected), max(0, suggestions.count - 1))
+		if suggestions.indices.contains(selected) {
+			next.selected = selected
+			if !preserveExplicitSelection {
+				next.explicitSelection = false
+			}
+		} else {
+			next.selected = 0
+			next.explicitSelection = false
+		}
 		next.pending = false
 		next.revision += 1
 		snapshot = next
 		let keys = Set(suggestions.compactMap(\.faviconKey))
 		faviconImages = faviconImages.filter { keys.contains($0.key) }
+	}
+
+	func reset() {
+		reportedText = ""
+		text = ""
+		favicon = nil
+		faviconImages.removeAll()
+		snapshot = CommandBarSnapshot()
+		isPresented = false
 	}
 
 	func favicon(for key: String?) -> NSImage? {

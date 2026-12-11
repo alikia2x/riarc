@@ -142,6 +142,9 @@ struct SidebarRecentArchivesView: View {
 		}
 		.padding(12)
 		.frame(width: 340)
+		.onChange(of: model.snapshot.activeProfile?.id) { _, _ in
+			searchQuery = ""
+		}
 	}
 }
 

@@ -10,6 +10,9 @@ enum WorkspaceArchiveTests {
 		testTidyTodayTabs()
 		testRestoreArchivedTabSearchAndReopenLastClosed()
 		testCommandBarArchiveSearchMergeDeduplicationAndRestore()
+		testCoordinatorDeleteArchiveClearArchivesAndProfileIsolation()
+		testCommandBarPreOmnibarSubmitRaceAndExplicitSelection()
+		testCommandBarExplicitArchivePreservedAcrossSixOmnibarCandidatesAndResetOnEviction()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -919,6 +922,398 @@ enum WorkspaceArchiveTests {
 			preconditionFailure("testCommandBarArchiveSearchMergeDeduplicationAndRestore failed: \(error)")
 		}
 	}
+
+	// MARK: - Test 7: Coordinator Delete/Clear Archives & Profile Cleanup
+
+	static func testCoordinatorDeleteArchiveClearArchivesAndProfileIsolation() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profileA = ProfileRecord(engineKey: "alpha", name: "Alpha", sortOrder: 0)
+		let profileB = ProfileRecord(engineKey: "beta", name: "Beta", sortOrder: 1)
+		let spaceA = SpaceRecord(profileID: profileA.id, name: "Work", sortOrder: 0)
+		let spaceB = SpaceRecord(profileID: profileB.id, name: "Personal", sortOrder: 0)
+
+		let tabA1 = SidebarItemRecord(
+			profileID: profileA.id,
+			spaceID: spaceA.id,
+			section: .today,
+			kind: .tab,
+			title: "Alpha One",
+			currentURL: "https://alpha1.example/",
+			sortOrder: 0
+		)
+		let tabA2 = SidebarItemRecord(
+			profileID: profileA.id,
+			spaceID: spaceA.id,
+			section: .today,
+			kind: .tab,
+			title: "Alpha Two",
+			currentURL: "https://alpha2.example/",
+			sortOrder: 1
+		)
+		let tabB1 = SidebarItemRecord(
+			profileID: profileB.id,
+			spaceID: spaceB.id,
+			section: .today,
+			kind: .tab,
+			title: "Beta One",
+			currentURL: "https://beta1.example/",
+			sortOrder: 0
+		)
+
+		ArchiveMockSDK.reset()
+		var api = ArchiveMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profileA, profileB],
+				spaces: [spaceA, spaceB],
+				items: [tabA1, tabA2, tabB1],
+				boosts: [],
+				setActiveSpaceID: spaceA.id
+			)
+			let archiveA1 = try seedStore.archiveAndDeleteTodayItem(itemID: tabA1.id, reason: .closed)
+			let archiveA2 = try seedStore.archiveAndDeleteTodayItem(itemID: tabA2.id, reason: .closed)
+			let archiveB1 = try seedStore.archiveAndDeleteTodayItem(itemID: tabB1.id, reason: .closed)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			try withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				let profileAHandle = coordinator.profileHandle(for: profileA.id)!
+				ArchiveMockSDK.emitProfileReady(profile: profileAHandle)
+
+				// Initial recentArchives reflects only active profile A.
+				let initialIDs = Set(coordinator.sidebarView.model.snapshot.recentArchives.map(\.id))
+				precondition(initialIDs == Set([archiveA1.id, archiveA2.id]),
+				             "recentArchives must only contain active profile archives")
+
+				// Deleting a single archive refreshes SidebarSnapshot.recentArchives immediately and leaves profile B intact.
+				coordinator.deleteArchive(archiveA1.id)
+				precondition(coordinator.sidebarView.model.snapshot.recentArchives.map(\.id) == [archiveA2.id],
+				             "deleteArchive must immediately refresh SidebarSnapshot.recentArchives")
+				let profileBAfterDelete = try store.listArchives(profileID: profileB.id)
+				precondition(profileBAfterDelete.map(\.id) == [archiveB1.id])
+
+				// Clearing archives removes remaining profile A archives without touching profile B.
+				coordinator.clearArchives()
+				precondition(coordinator.sidebarView.model.snapshot.recentArchives.isEmpty,
+				             "clearArchives must immediately empty SidebarSnapshot.recentArchives")
+				let profileBAfterClear = try store.listArchives(profileID: profileB.id)
+				precondition(profileBAfterClear.map(\.id) == [archiveB1.id],
+				             "clearArchives must not affect other profiles")
+
+				// Switching to profile B shows profile B's archive.
+				coordinator.switchToSpace(spaceB.id)
+				let profileBHandle = coordinator.profileHandle(for: profileB.id)!
+				ArchiveMockSDK.emitProfileReady(profile: profileBHandle)
+				precondition(coordinator.sidebarView.model.snapshot.recentArchives.map(\.id) == [archiveB1.id])
+
+				// Deleting profile B while Command Bar is active cancels omnibar and resets Command Bar state.
+				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+				let layout = window.contentView as! ArcLayoutContainerView
+				let commandBar = layout.commandBar
+				coordinator.perform(.newTab)
+				commandBar.model.text = "beta"
+				commandBar.model.textChanged("beta")
+				precondition(!commandBar.isHidden && !commandBar.model.snapshot.suggestions.isEmpty)
+
+				let cancelCountBefore = ArchiveMockSDK.omnibarCancelCount
+				try coordinator.deleteProfile(profileB.id)
+				precondition(ArchiveMockSDK.omnibarCancelCount == cancelCountBefore + 1,
+				             "deleteProfile must cancel active omnibar before closing handle")
+				precondition(commandBar.isHidden, "deleteProfile must dismiss active command bar")
+				precondition(commandBar.model.snapshot.suggestions.isEmpty && commandBar.model.text.isEmpty,
+				             "deleteProfile must reset CommandBarViewModel state")
+
+				// stop() while Command Bar is open must also reset and dismiss cleanly.
+				coordinator.perform(.newTab)
+				commandBar.model.text = "after"
+				commandBar.model.textChanged("after")
+				precondition(!commandBar.isHidden)
+				coordinator.stop()
+				precondition(commandBar.isHidden && commandBar.model.snapshot.suggestions.isEmpty && commandBar.model.text.isEmpty,
+				             "stop() must dismiss and reset CommandBarViewModel state")
+			}
+		} catch {
+			preconditionFailure("testCoordinatorDeleteArchiveClearArchivesAndProfileIsolation failed: \(error)")
+		}
+	}
+
+	// MARK: - Test 8: Pre-Omnibar Return Race vs Explicit Selection
+
+	static func testCommandBarPreOmnibarSubmitRaceAndExplicitSelection() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+		let tabCookbook = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .today,
+			kind: .tab,
+			title: "Cookbook Notes",
+			currentURL: "https://cookbook.example/notes",
+			sortOrder: 0
+		)
+		let tabZero = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .today,
+			kind: .tab,
+			title: "Zero Result Archive",
+			currentURL: "https://zero.example/tab",
+			sortOrder: 1
+		)
+
+		ArchiveMockSDK.reset()
+		var api = ArchiveMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space],
+				items: [tabCookbook, tabZero],
+				boosts: [],
+				setActiveSpaceID: space.id
+			)
+			_ = try seedStore.archiveAndDeleteTodayItem(itemID: tabCookbook.id, reason: .closed)
+			_ = try seedStore.archiveAndDeleteTodayItem(itemID: tabZero.id, reason: .closed)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let profileHandle = coordinator.profileHandle(for: profile.id)!
+				ArchiveMockSDK.emitProfileReady(profile: profileHandle)
+
+				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+				let layout = window.contentView as! ArcLayoutContainerView
+				let commandBar = layout.commandBar
+				let omnibarSession = coordinator.omnibarHandle(for: profile.id)!
+
+				// 1. Pre-omnibar Return WITHOUT explicit selection must wait for omnibar rather than restoring archive.
+				coordinator.perform(.newTab)
+				commandBar.model.text = "cookbook"
+				commandBar.model.textChanged("cookbook")
+				let q1 = ArchiveMockSDK.omnibarQueries.last!.requestID
+				precondition(commandBar.model.snapshot.suggestions.count == 1)
+				precondition(commandBar.model.snapshot.suggestions[0].kind == .archive)
+				precondition(!commandBar.hasExplicitSelection)
+
+				commandBar.model.submit()
+				precondition(!commandBar.isHidden,
+				             "pre-omnibar Return without explicit selection must wait for omnibar snapshot")
+				precondition(coordinator.displayedItems.isEmpty,
+				             "pre-omnibar Return must not restore archive prematurely")
+				precondition(ArchiveMockSDK.omnibarAcceptCalls.isEmpty)
+
+				// Empty done=0 intermediate snapshot must keep waiting.
+				ArchiveMockSDK.emitOmnibarSnapshot(
+					session: omnibarSession,
+					requestID: q1,
+					generation: 1,
+					candidates: [],
+					done: false
+				)
+				precondition(!commandBar.isHidden && coordinator.displayedItems.isEmpty)
+
+				// Omnibar responds with default candidate -> pendingSubmit submits omnibar candidate, not archive.
+				ArchiveMockSDK.emitOmnibarSnapshot(
+					session: omnibarSession,
+					requestID: q1,
+					generation: 2,
+					candidates: [
+						(id: 77, url: "https://search.example/?q=cookbook", contents: "cookbook", description: "Search", fillIntoEdit: "cookbook", isDefault: true, isSearch: true)
+					],
+					done: true
+				)
+				precondition(commandBar.isHidden)
+				precondition(ArchiveMockSDK.omnibarAcceptCalls.count == 1)
+				precondition(ArchiveMockSDK.omnibarAcceptCalls[0].candidateID == 77)
+				precondition(coordinator.searchArchives(query: "cookbook", limit: 10).count == 1,
+				             "archive must remain unconsumed when pendingSubmit resolves to omnibar candidate")
+
+				// 2. Pre-omnibar Return WITH explicit selection on .archive restores immediately without waiting.
+				coordinator.perform(.newTab)
+				commandBar.model.text = "cookbook"
+				commandBar.model.textChanged("cookbook")
+				precondition(commandBar.model.snapshot.suggestions[0].kind == .archive)
+				commandBar.model.select(0)
+				precondition(commandBar.hasExplicitSelection)
+				commandBar.model.submit()
+
+				precondition(commandBar.isHidden, "explicit selection on archive must submit immediately")
+				precondition(ArchiveMockSDK.omnibarAcceptCalls.count == 1,
+				             "restoring explicitly selected archive must not call omnibar_accept")
+				precondition(coordinator.activeItem?.title == "Cookbook Notes")
+				precondition(coordinator.searchArchives(query: "cookbook", limit: 10).isEmpty)
+
+				// 3. Pre-omnibar Return without explicit selection resolves to archive when omnibar finishes with 0 candidates.
+				coordinator.perform(.newTab)
+				commandBar.model.text = "zero"
+				commandBar.model.textChanged("zero")
+				let q3 = ArchiveMockSDK.omnibarQueries.last!.requestID
+				commandBar.model.submit()
+				precondition(!commandBar.isHidden && coordinator.activeItem?.title != "Zero Result Archive")
+
+				ArchiveMockSDK.emitOmnibarSnapshot(
+					session: omnibarSession,
+					requestID: q3,
+					generation: 1,
+					candidates: [],
+					done: true
+				)
+				precondition(commandBar.isHidden)
+				precondition(coordinator.activeItem?.title == "Zero Result Archive")
+				precondition(coordinator.searchArchives(query: "zero", limit: 10).isEmpty)
+			}
+		} catch {
+			preconditionFailure("testCommandBarPreOmnibarSubmitRaceAndExplicitSelection failed: \(error)")
+		}
+	}
+
+	// MARK: - Test 9: Six-Candidate Arrival Preserves Explicit Archive & Resets Stale Selection
+
+	static func testCommandBarExplicitArchivePreservedAcrossSixOmnibarCandidatesAndResetOnEviction() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+		let alphaTab = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .today,
+			kind: .tab,
+			title: "Alpha Archive",
+			currentURL: "https://alpha.archive.example/page",
+			sortOrder: 0
+		)
+		let betaTab = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .today,
+			kind: .tab,
+			title: "Beta Archive",
+			currentURL: "https://beta.archive.example/page",
+			sortOrder: 1
+		)
+
+		ArchiveMockSDK.reset()
+		var api = ArchiveMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space],
+				items: [alphaTab, betaTab],
+				boosts: [],
+				setActiveSpaceID: space.id
+			)
+			_ = try seedStore.archiveAndDeleteTodayItem(itemID: alphaTab.id, reason: .closed)
+			_ = try seedStore.archiveAndDeleteTodayItem(itemID: betaTab.id, reason: .closed)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let profileHandle = coordinator.profileHandle(for: profile.id)!
+				ArchiveMockSDK.emitProfileReady(profile: profileHandle)
+
+				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+				let layout = window.contentView as! ArcLayoutContainerView
+				let commandBar = layout.commandBar
+				let omnibarSession = coordinator.omnibarHandle(for: profile.id)!
+
+				// 1. Explicitly select the 2nd archive match ("Beta Archive"), then receive 6 distinct omnibar candidates.
+				coordinator.perform(.newTab)
+				commandBar.model.text = "archive"
+				commandBar.model.textChanged("archive")
+				let q1 = ArchiveMockSDK.omnibarQueries.last!.requestID
+				let betaIdx = commandBar.model.snapshot.suggestions.firstIndex { $0.title == "Beta Archive" }!
+				commandBar.model.select(betaIdx)
+				precondition(commandBar.hasExplicitSelection)
+
+				let sixDistinctCandidates: [(id: UInt64, url: String, contents: String, description: String, fillIntoEdit: String, isDefault: Bool, isSearch: Bool)] = [
+					(1, "https://one.example/", "one.example", "One", "https://one.example/", true, false),
+					(2, "https://two.example/", "two.example", "Two", "https://two.example/", false, false),
+					(3, "https://three.example/", "three.example", "Three", "https://three.example/", false, false),
+					(4, "https://four.example/", "four.example", "Four", "https://four.example/", false, false),
+					(5, "https://five.example/", "five.example", "Five", "https://five.example/", false, false),
+					(6, "https://six.example/", "six.example", "Six", "https://six.example/", false, false)
+				]
+				ArchiveMockSDK.emitOmnibarSnapshot(
+					session: omnibarSession,
+					requestID: q1,
+					generation: 1,
+					candidates: sixDistinctCandidates,
+					done: true
+				)
+
+				let merged = commandBar.model.snapshot.suggestions
+				precondition(merged.count == 6)
+				precondition(merged[5].kind == .archive && merged[5].title == "Beta Archive",
+				             "explicitly selected archive must keep a reserved slot even when 6 omnibar candidates arrive")
+				precondition(commandBar.selectedSuggestion == 5 && commandBar.hasExplicitSelection)
+
+				// Submitting restores Beta Archive without calling omnibar_accept.
+				commandBar.model.submit()
+				precondition(ArchiveMockSDK.omnibarAcceptCalls.isEmpty)
+				precondition(coordinator.activeItem?.title == "Beta Archive")
+
+				// 2. Explicitly select Alpha Archive, then receive an omnibar candidate with the SAME canonical URL (deduplicating Alpha Archive out).
+				// Selection falls back to index 0, so explicitSelection MUST reset to false.
+				coordinator.perform(.newTab)
+				commandBar.model.text = "alpha"
+				commandBar.model.textChanged("alpha")
+				let q2 = ArchiveMockSDK.omnibarQueries.last!.requestID
+				precondition(commandBar.model.snapshot.suggestions.count == 1)
+				commandBar.model.select(0)
+				precondition(commandBar.hasExplicitSelection)
+
+				ArchiveMockSDK.emitOmnibarSnapshot(
+					session: omnibarSession,
+					requestID: q2,
+					generation: 1,
+					candidates: [
+						(10, "https://alpha.archive.example/page", "alpha.archive.example/page", "Alpha Live", "https://alpha.archive.example/page", true, false),
+						(11, "https://other.example/", "other.example", "Other", "https://other.example/", false, false)
+					],
+					done: true
+				)
+
+				precondition(commandBar.model.snapshot.suggestions[0].kind == .web)
+				precondition(commandBar.selectedSuggestion == 0)
+				precondition(!commandBar.hasExplicitSelection,
+				             "explicitSelection must reset to false when the previously selected entry is replaced by fallback index 0")
+
+				// Direct CommandBarViewModel.update(..., preserveExplicitSelection: false) also clears explicitSelection.
+				commandBar.model.select(1)
+				precondition(commandBar.hasExplicitSelection)
+				commandBar.updateSuggestions(
+					[CommandBarSuggestion(title: "Fallback", detail: "example.com", isSearch: false)],
+					selectedIndex: 0,
+					preserveExplicitSelection: false
+				)
+				precondition(!commandBar.hasExplicitSelection && commandBar.selectedSuggestion == 0)
+			}
+		} catch {
+			preconditionFailure("testCommandBarExplicitArchivePreservedAcrossSixOmnibarCandidatesAndResetOnEviction failed: \(error)")
+		}
+	}
 }
 
 private enum ArchiveMockSDK {
@@ -933,6 +1328,7 @@ private enum ArchiveMockSDK {
 	static var omnibarProfiles: [ri_handle: ri_handle] = [:]
 	static var omnibarCallbacks: [ri_handle: (ri_omnibar_callback, UnsafeMutableRawPointer?)] = [:]
 	static var omnibarQueries: [(session: ri_handle, requestID: UInt64, text: String)] = []
+	static var omnibarCancelCount = 0
 	static var omnibarAcceptCalls: [(session: ri_handle, generation: UInt64, candidateID: UInt64)] = []
 	static var faviconProfiles: [ri_handle: ri_handle] = [:]
 
@@ -948,6 +1344,7 @@ private enum ArchiveMockSDK {
 		omnibarProfiles.removeAll()
 		omnibarCallbacks.removeAll()
 		omnibarQueries.removeAll()
+		omnibarCancelCount = 0
 		omnibarAcceptCalls.removeAll()
 		faviconProfiles.removeAll()
 	}
@@ -1043,7 +1440,10 @@ private enum ArchiveMockSDK {
 			ArchiveMockSDK.omnibarQueries.append((session: session, requestID: requestID, text: query))
 			return RI_OK
 		}
-		api.omnibar_cancel = { _ in RI_OK }
+		api.omnibar_cancel = { _ in
+			ArchiveMockSDK.omnibarCancelCount += 1
+			return RI_OK
+		}
 		api.omnibar_accept = { session, generation, candidateID, targetTab, outTab in
 			ArchiveMockSDK.omnibarAcceptCalls.append((session: session, generation: generation, candidateID: candidateID))
 			if targetTab != 0 {

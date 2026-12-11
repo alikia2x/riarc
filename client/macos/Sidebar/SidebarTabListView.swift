@@ -304,11 +304,46 @@ struct SidebarTabRowView: View {
 	}
 }
 
+private struct SidebarDividerActionButton: View {
+	let title: String
+	let symbol: String?
+	let help: String
+	let accessibilityLabel: String
+	let colors: BrowserColors
+	let action: () -> Void
+
+	@State private var isHovered = false
+
+	var body: some View {
+		Button(action: action) {
+			HStack(spacing: 3) {
+				if let symbol {
+					Image(systemName: symbol)
+						.font(.system(size: 10, weight: .medium))
+				}
+				Text(title)
+					.font(.system(size: 11, weight: .medium))
+			}
+			.foregroundColor(Color(nsColor: isHovered ? colors.text : colors.mutedText))
+			.padding(.horizontal, 6)
+			.padding(.vertical, 2)
+			.background(
+				RoundedRectangle(cornerRadius: 5)
+					.fill(isHovered ? Color(nsColor: colors.hover) : .clear)
+			)
+			.contentShape(RoundedRectangle(cornerRadius: 5))
+		}
+		.buttonStyle(PlainButtonStyle())
+		.focusable(false)
+		.onHover { isHovered = $0 }
+		.help(help)
+		.accessibilityLabel(Text(accessibilityLabel))
+	}
+}
+
 private struct SidebarSectionDividerRow: View {
 	@ObservedObject var model: SidebarViewModel
 	let colors: BrowserColors
-	@State private var tidyHovered = false
-	@State private var clearHovered = false
 
 	private var hasTodayTabs: Bool {
 		!model.snapshot.todayNodes.isEmpty
@@ -322,49 +357,25 @@ private struct SidebarSectionDividerRow: View {
 
 			if hasTodayTabs {
 				HStack(spacing: 4) {
-					Button {
+					SidebarDividerActionButton(
+						title: "Tidy",
+						symbol: "sparkles",
+						help: "Organize Today Tabs",
+						accessibilityLabel: "Tidy Today Tabs",
+						colors: colors
+					) {
 						model.tidyTodayTabs()
-					} label: {
-						HStack(spacing: 3) {
-							Image(systemName: "sparkles")
-								.font(.system(size: 10, weight: .medium))
-							Text("Tidy")
-								.font(.system(size: 11, weight: .medium))
-						}
-						.foregroundColor(Color(nsColor: tidyHovered ? colors.text : colors.mutedText))
-						.padding(.horizontal, 6)
-						.padding(.vertical, 2)
-						.background(
-							RoundedRectangle(cornerRadius: 5)
-								.fill(tidyHovered ? Color(nsColor: colors.hover) : .clear)
-						)
-						.contentShape(RoundedRectangle(cornerRadius: 5))
 					}
-					.buttonStyle(PlainButtonStyle())
-					.focusable(false)
-					.onHover { tidyHovered = $0 }
-					.help("Organize Today Tabs")
-					.accessibilityLabel(Text("Tidy Today Tabs"))
 
-					Button {
+					SidebarDividerActionButton(
+						title: "Clear",
+						symbol: nil,
+						help: "Clear Today Tabs",
+						accessibilityLabel: "Clear Today Tabs",
+						colors: colors
+					) {
 						model.clearTodayTabs()
-					} label: {
-						Text("Clear")
-							.font(.system(size: 11, weight: .medium))
-							.foregroundColor(Color(nsColor: clearHovered ? colors.text : colors.mutedText))
-							.padding(.horizontal, 6)
-							.padding(.vertical, 2)
-							.background(
-								RoundedRectangle(cornerRadius: 5)
-									.fill(clearHovered ? Color(nsColor: colors.hover) : .clear)
-							)
-							.contentShape(RoundedRectangle(cornerRadius: 5))
 					}
-					.buttonStyle(PlainButtonStyle())
-					.focusable(false)
-					.onHover { clearHovered = $0 }
-					.help("Clear Today Tabs")
-					.accessibilityLabel(Text("Clear Today Tabs"))
 				}
 			}
 		}

@@ -75,8 +75,12 @@ final class CommandBarView: NSView {
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-	func updateSuggestions(_ values: [CommandBarSuggestion], selectedIndex: Int = 0) {
-		model.update(values, selected: selectedIndex)
+	func updateSuggestions(
+		_ values: [CommandBarSuggestion],
+		selectedIndex: Int = 0,
+		preserveExplicitSelection: Bool = true
+	) {
+		model.update(values, selected: selectedIndex, preserveExplicitSelection: preserveExplicitSelection)
 		needsLayout = true
 		layoutSubtreeIfNeeded()
 	}
