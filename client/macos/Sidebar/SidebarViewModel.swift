@@ -9,6 +9,7 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarMoveTab(_ handle: ri_handle, before next: ri_handle?)
 	func sidebarSelectItem(_ itemID: UUID)
 	func sidebarCloseItem(_ itemID: UUID)
+	func sidebarToggleMute(_ itemID: UUID)
 	func sidebarMoveItem(_ itemID: UUID, before nextItemID: UUID?)
 	func sidebarMoveItem(_ itemID: UUID, after siblingID: UUID)
 	func sidebarMoveItem(_ itemID: UUID, intoFolder folderID: UUID)
@@ -42,6 +43,7 @@ protocol SidebarActionDelegate: AnyObject {
 extension SidebarActionDelegate {
 	func sidebarSelectItem(_ itemID: UUID) {}
 	func sidebarCloseItem(_ itemID: UUID) {}
+	func sidebarToggleMute(_ itemID: UUID) {}
 	func sidebarMoveItem(_ itemID: UUID, before nextItemID: UUID?) {}
 	func sidebarMoveItem(_ itemID: UUID, after siblingID: UUID) {}
 	func sidebarMoveItem(_ itemID: UUID, intoFolder folderID: UUID) {}
@@ -93,6 +95,8 @@ struct SidebarFavoriteItem: Identifiable {
 	var isUnread: Bool
 	var badgeText: String?
 	var isSleeping: Bool
+	var isAudible: Bool
+	var isMuted: Bool
 	var recoveryState: TabRecoveryState
 
 	init(
@@ -106,6 +110,8 @@ struct SidebarFavoriteItem: Identifiable {
 		isUnread: Bool = false,
 		badgeText: String? = nil,
 		isSleeping: Bool = false,
+		isAudible: Bool = false,
+		isMuted: Bool = false,
 		recoveryState: TabRecoveryState = .healthy
 	) {
 		self.id = id
@@ -118,6 +124,8 @@ struct SidebarFavoriteItem: Identifiable {
 		self.isUnread = isUnread
 		self.badgeText = badgeText
 		self.isSleeping = isSleeping
+		self.isAudible = isAudible
+		self.isMuted = isMuted
 		self.recoveryState = recoveryState
 	}
 }
@@ -136,6 +144,8 @@ struct SidebarTreeNode: Identifiable {
 	var isLive: Bool
 	var isAwayFromAnchor: Bool
 	var isSleeping: Bool
+	var isAudible: Bool
+	var isMuted: Bool
 	var recoveryState: TabRecoveryState
 	var depth: Int
 	var section: SidebarSection
@@ -155,6 +165,8 @@ struct SidebarTreeNode: Identifiable {
 		isLive: Bool = false,
 		isAwayFromAnchor: Bool = false,
 		isSleeping: Bool = false,
+		isAudible: Bool = false,
+		isMuted: Bool = false,
 		recoveryState: TabRecoveryState = .healthy,
 		depth: Int = 0,
 		section: SidebarSection = .pinned,
@@ -173,6 +185,8 @@ struct SidebarTreeNode: Identifiable {
 		self.isLive = isLive
 		self.isAwayFromAnchor = isAwayFromAnchor
 		self.isSleeping = isSleeping
+		self.isAudible = isAudible
+		self.isMuted = isMuted
 		self.recoveryState = recoveryState
 		self.depth = depth
 		self.section = section
@@ -189,6 +203,8 @@ struct SidebarTabItem: Identifiable {
 	var isLive: Bool = true
 	var isAwayFromAnchor: Bool = false
 	var isSleeping: Bool = false
+	var isAudible: Bool = false
+	var isMuted: Bool = false
 	var recoveryState: TabRecoveryState = .healthy
 
 	var stableID: UUID { itemID }
@@ -202,6 +218,8 @@ struct SidebarTabItem: Identifiable {
 		isLive: Bool = true,
 		isAwayFromAnchor: Bool = false,
 		isSleeping: Bool = false,
+		isAudible: Bool = false,
+		isMuted: Bool = false,
 		recoveryState: TabRecoveryState = .healthy
 	) {
 		self.id = id
@@ -212,6 +230,8 @@ struct SidebarTabItem: Identifiable {
 		self.isLive = isLive
 		self.isAwayFromAnchor = isAwayFromAnchor
 		self.isSleeping = isSleeping
+		self.isAudible = isAudible
+		self.isMuted = isMuted
 		self.recoveryState = recoveryState
 	}
 }
@@ -240,6 +260,8 @@ struct SidebarSnapshot {
 	var canGoBack = false
 	var canGoForward = false
 	var isLoading = false
+	var loadProgress: Double = 0
+	var zoomFactor: Double = 1.0
 	var animated = true
 }
 
@@ -276,6 +298,8 @@ final class SidebarViewModel: ObservableObject {
 				isLive: item.isLive,
 				isAwayFromAnchor: item.isAwayFromAnchor,
 				isSleeping: item.isSleeping,
+				isAudible: item.isAudible,
+				isMuted: item.isMuted,
 				recoveryState: item.recoveryState,
 				depth: 0,
 				section: item.section
@@ -387,6 +411,11 @@ final class SidebarViewModel: ObservableObject {
 	func resetToAnchor(_ itemID: UUID) {
 		finishDrag()
 		delegate?.sidebarResetToAnchor(itemID)
+	}
+
+	func toggleMute(_ itemID: UUID) {
+		finishDrag()
+		delegate?.sidebarToggleMute(itemID)
 	}
 
 	func replaceAnchorURL(_ itemID: UUID) {

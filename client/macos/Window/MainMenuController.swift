@@ -46,6 +46,8 @@ final class MainMenuController {
 
         fileMenu.addItem(NSMenuItem.separator())
         add(.closeTab(), to: fileMenu)
+        fileMenu.addItem(NSMenuItem.separator())
+        add(.print, to: fileMenu)
         fileMenuItem.submenu = fileMenu
         mainMenu.addItem(fileMenuItem)
 
@@ -72,6 +74,12 @@ final class MainMenuController {
         editMenu.addItem(withTitle: "Delete", action: NSSelectorFromString("delete:"), keyEquivalent: "")
         let selectAllItem = editMenu.addItem(withTitle: "Select All", action: NSSelectorFromString("selectAll:"), keyEquivalent: "a")
         selectAllItem.keyEquivalentModifierMask = .command
+        editMenu.addItem(NSMenuItem.separator())
+        add(.copyCleanURL, to: editMenu)
+        editMenu.addItem(NSMenuItem.separator())
+        add(.find, to: editMenu)
+        add(.findNext, to: editMenu)
+        add(.findPrevious, to: editMenu)
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 
@@ -83,6 +91,12 @@ final class MainMenuController {
         add(.stop(), to: viewMenu)
         add(.reload(), to: viewMenu)
         add(.reloadIgnoringCache(), to: viewMenu)
+        viewMenu.addItem(NSMenuItem.separator())
+        add(.zoomIn, to: viewMenu)
+        add(.zoomOut, to: viewMenu)
+        add(.resetZoom, to: viewMenu)
+        viewMenu.addItem(NSMenuItem.separator())
+        add(.toggleDevTools, to: viewMenu)
         viewMenuItem.submenu = viewMenu
         mainMenu.addItem(viewMenuItem)
 
@@ -91,6 +105,8 @@ final class MainMenuController {
         let historyMenu = NSMenu(title: "History")
         add(.back(), to: historyMenu)
         add(.forward(), to: historyMenu)
+        historyMenu.addItem(NSMenuItem.separator())
+        add(.showHistory, to: historyMenu)
         historyMenuItem.submenu = historyMenu
         mainMenu.addItem(historyMenuItem)
 
@@ -99,6 +115,8 @@ final class MainMenuController {
         let tabMenu = NSMenu(title: "Tab")
         add(.togglePinActiveTab, to: tabMenu)
         add(.resetPinnedTab, to: tabMenu)
+        tabMenu.addItem(NSMenuItem.separator())
+        add(.toggleMuteTab, to: tabMenu)
         tabMenu.addItem(NSMenuItem.separator())
         add(.selectPreviousSpace, to: tabMenu)
         add(.selectNextSpace, to: tabMenu)

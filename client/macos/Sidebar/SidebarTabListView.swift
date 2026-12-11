@@ -118,6 +118,8 @@ struct SidebarTabRowView: View {
 			isLive: item.isLive,
 			isAwayFromAnchor: item.isAwayFromAnchor,
 			isSleeping: item.isSleeping,
+			isAudible: item.isAudible,
+			isMuted: item.isMuted,
 			recoveryState: item.recoveryState,
 			depth: 0,
 			section: item.section
@@ -199,6 +201,18 @@ struct SidebarTabRowView: View {
 						.foregroundColor(Color(nsColor: colors.mutedText))
 						.help("Tab Sleeping")
 						.accessibilityLabel(Text("Sleeping"))
+				}
+
+				if (node.isAudible || node.isMuted) && !isRenaming {
+					SidebarIconButton(
+						symbol: node.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+						label: node.isMuted ? "Unmute Tab" : "Mute Tab",
+						foreground: node.isMuted ? colors.mutedText : colors.secondaryText,
+						hoverFill: colors.closeHover,
+						symbolSize: 10.5
+					) {
+						model.toggleMute(node.id)
+					}
 				}
 
 				if isPinned && node.isAwayFromAnchor && !isRenaming {

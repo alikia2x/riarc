@@ -1,5 +1,31 @@
 import AppKit
 
+struct TabFindState: Equatable, Sendable {
+	var isVisible: Bool = false
+	var query: String = ""
+	var matchCase: Bool = false
+	var numberOfMatches: Int32 = 0
+	var activeMatchOrdinal: Int32 = 0
+	var isSearching: Bool = false
+	var lastRequestID: UInt64 = 0
+}
+
+struct PendingPermissionPrompt: Equatable, Identifiable, Sendable {
+	let id: UInt64
+	let tabHandle: ri_handle
+	let permissionType: Int32
+	let origin: String
+
+	var requestID: UInt64 { id }
+
+	init(requestID: UInt64, tabHandle: ri_handle, permissionType: Int32, origin: String) {
+		self.id = requestID
+		self.tabHandle = tabHandle
+		self.permissionType = permissionType
+		self.origin = origin
+	}
+}
+
 struct LiveTabRuntimeState {
 	let itemID: UUID
 	let profileID: UUID
@@ -7,6 +33,12 @@ struct LiveTabRuntimeState {
 	var canGoBack = false
 	var canGoForward = false
 	var isLoading = false
+	var loadProgress: Double = 0.0
+	var isAudible: Bool = false
+	var isMuted: Bool = false
+	var zoomFactor: Double = 1.0
+	var findState: TabFindState = TabFindState()
+	var pendingPermissions: [PendingPermissionPrompt] = []
 	var faviconRevision: UInt64 = 0
 }
 
@@ -199,6 +231,7 @@ final class WorkspaceSessionState {
 	) -> [SidebarTabItem] {
 		displayedTabItems(for: space).map { item in
 			let handle = tabHandles[item.id] ?? 0
+			let runtime = liveTabStates[item.id]
 			return SidebarTabItem(
 				id: handle,
 				itemID: item.id,
@@ -208,6 +241,8 @@ final class WorkspaceSessionState {
 				isLive: handle != 0,
 				isAwayFromAnchor: item.isAwayFromAnchor,
 				isSleeping: item.isSleeping,
+				isAudible: runtime?.isAudible ?? false,
+				isMuted: runtime?.isMuted ?? false,
 				recoveryState: recoveryStates[item.id] ?? .healthy
 			)
 		}
@@ -242,7 +277,8 @@ final class WorkspaceSessionState {
 		)
 		.filter { $0.kind == .tab }
 		.map { item in
-			SidebarFavoriteItem(
+			let runtime = liveTabStates[item.id]
+			return SidebarFavoriteItem(
 				id: item.id,
 				title: item.displayTitle,
 				urlString: item.effectiveURL ?? "",
@@ -253,6 +289,8 @@ final class WorkspaceSessionState {
 				isUnread: item.isUnread,
 				badgeText: item.badgeText,
 				isSleeping: item.isSleeping,
+				isAudible: runtime?.isAudible ?? false,
+				isMuted: runtime?.isMuted ?? false,
 				recoveryState: recoveryStates[item.id] ?? .healthy
 			)
 		}
@@ -280,6 +318,7 @@ final class WorkspaceSessionState {
 			for item in children {
 				guard visited.insert(item.id).inserted else { continue }
 				let childNodes = item.kind == .folder ? buildNodes(parentID: item.id, depth: depth + 1) : []
+				let runtime = item.kind == .tab ? liveTabStates[item.id] : nil
 				result.append(
 					SidebarTreeNode(
 						id: item.id,
@@ -295,6 +334,8 @@ final class WorkspaceSessionState {
 						isLive: item.kind == .tab && tabHandles[item.id] != nil,
 						isAwayFromAnchor: item.isAwayFromAnchor,
 						isSleeping: item.kind == .tab && item.isSleeping,
+						isAudible: runtime?.isAudible ?? false,
+						isMuted: runtime?.isMuted ?? false,
 						recoveryState: item.kind == .tab ? (recoveryStates[item.id] ?? .healthy) : .healthy,
 						depth: depth,
 						section: section,
@@ -351,6 +392,8 @@ final class WorkspaceSessionState {
 			canGoBack: activeRuntime?.canGoBack ?? false,
 			canGoForward: activeRuntime?.canGoForward ?? false,
 			isLoading: activeRuntime?.isLoading ?? false,
+			loadProgress: activeRuntime?.loadProgress ?? 0,
+			zoomFactor: activeRuntime?.zoomFactor ?? 1.0,
 			animated: animated
 		)
 	}

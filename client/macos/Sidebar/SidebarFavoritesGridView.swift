@@ -190,6 +190,33 @@ private struct SidebarFavoriteTileView: View {
 					.padding(5)
 					.allowsHitTesting(false)
 			}
+
+			if item.isAudible || item.isMuted {
+				VStack {
+					Spacer(minLength: 0)
+					HStack {
+						Spacer(minLength: 0)
+						Button {
+							cancelHoverPreview()
+							model.toggleMute(item.id)
+						} label: {
+							Image(systemName: item.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+								.font(.system(size: 9.5, weight: .medium))
+								.foregroundColor(Color(nsColor: item.isMuted ? colors.mutedText : colors.secondaryText))
+								.frame(width: 18, height: 18)
+								.background(
+									Circle()
+										.fill(Color(nsColor: colors.stage).opacity(0.82))
+								)
+						}
+						.buttonStyle(.plain)
+						.focusable(false)
+						.help(item.isMuted ? "Unmute Tab" : "Mute Tab")
+						.accessibilityLabel(Text(item.isMuted ? "Unmute Tab" : "Mute Tab"))
+						.padding(3)
+					}
+				}
+			}
 		}
 		.background(
 			RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius)

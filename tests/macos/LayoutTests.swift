@@ -123,6 +123,7 @@ struct LayoutTests {
 		WorkspaceArchiveTests.runAll()
 		WorkspaceUndoTests.runAll()
 		WorkspaceRecoverySleepTests.runAll()
+		WorkspaceBrowserParityTests.runAll()
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
 	}

@@ -11,6 +11,8 @@ final class ArcLayoutContainerView: NSView {
     private(set) var activeTheme: SpaceTheme = .default
     private var backdropSwipeRecognizer = SpaceSwipeRecognizer()
     private(set) var presentation = SidebarPresentation()
+    private(set) var themeApplyCount = 0
+    private(set) var presentationApplyCount = 0
     private var dockingProgress: CGFloat = 1
     private var dockingAnimation: SidebarDockingAnimation?
 
@@ -46,6 +48,7 @@ final class ArcLayoutContainerView: NSView {
     }
 
     func applyTheme(_ theme: SpaceTheme, animated: Bool = true) {
+        themeApplyCount += 1
         activeTheme = theme
         let resolved = BrowserAppearance.resolveTheme(theme, effectiveAppearance: effectiveAppearance)
         BrowserAppearance.applyTheme(
@@ -81,6 +84,7 @@ final class ArcLayoutContainerView: NSView {
     }
 
     func apply(_ presentation: SidebarPresentation, animated: Bool = true) {
+        presentationApplyCount += 1
         let geometryChanged = self.presentation.width != presentation.width || self.presentation.pinned != presentation.pinned
         self.presentation = presentation
         let target: CGFloat = presentation.pinned ? 1 : 0

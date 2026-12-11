@@ -71,7 +71,15 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	private var activeContextMenu: ActiveContextMenu?
 	private let speechController = ContextSpeechController()
 	private(set) var lastRequestedImportSource: ImportSource?
+	private var lastAppliedHasActiveTab: Bool?
+	private var lastAppliedSpaceTheme: SpaceTheme?
+	private var devToolsOpenTabs: Set<ri_handle> = []
 	let undoStack = WorkspaceUndoStack()
+
+	static let zoomSteps: [Double] = [
+		0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0,
+		1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0
+	]
 
 	var snapshot: WorkspaceSnapshot { state.snapshot }
 	var activeSpace: SpaceRecord? { state.activeSpace }
@@ -81,8 +89,12 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var sidebarView: SidebarContainerView { layout.sidebar }
 	var stageView: ContentStageView { layout.stage }
 	var stageRecoveryModel: StageRecoveryOverlayModel { layout.stage.recoveryModel }
+	var stagePermissionModel: StagePermissionBannerModel { layout.stage.permissionModel }
+	var stageFindModel: StageFindBarModel { layout.stage.findModel }
 
 	func liveHandle(for itemID: UUID) -> ri_handle? { state.tabHandles[itemID] }
+	func runtimeState(for itemID: UUID) -> LiveTabRuntimeState? { state.liveTabStates[itemID] }
+	func isDevToolsOpen(for handle: ri_handle) -> Bool { devToolsOpenTabs.contains(handle) }
 	func recoveryState(for itemID: UUID) -> TabRecoveryState { recoveryMonitor.state(for: itemID) }
 	func profileHandle(for profileID: UUID) -> ri_handle? { state.profileHandles[profileID] }
 	func omnibarHandle(for profileID: UUID) -> ri_handle? { state.omnibarHandles[profileID] }
@@ -130,6 +142,32 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		layout.stage.recoveryModel.onWait = { [weak self] in
 			guard let self, let activeID = self.state.activeItem?.id else { return }
 			self.recoveryMonitor.waitForUnresponsiveTab(itemID: activeID)
+		}
+		layout.stage.permissionModel.onRespond = { [weak self] requestID, decision in
+			self?.respondToPermission(requestID: requestID, decision: decision)
+		}
+		layout.stage.findModel.onQueryChanged = { [weak self] query, matchCase in
+			self?.findInActiveTab(query: query, forward: true, matchCase: matchCase, findNext: false)
+		}
+		layout.stage.findModel.onFindNext = { [weak self] forward in
+			guard let self, let activeID = self.state.activeItem?.id else { return }
+			let findState = self.state.liveTabStates[activeID]?.findState ?? TabFindState()
+			guard !findState.query.isEmpty else { return }
+			self.findInActiveTab(query: findState.query, forward: forward, matchCase: findState.matchCase, findNext: true)
+		}
+		layout.stage.findModel.onToggleMatchCase = { [weak self] in
+			guard let self, let activeID = self.state.activeItem?.id else { return }
+			var findState = self.state.liveTabStates[activeID]?.findState ?? TabFindState()
+			findState.matchCase.toggle()
+			self.state.liveTabStates[activeID]?.findState = findState
+			if !findState.query.isEmpty {
+				self.findInActiveTab(query: findState.query, forward: true, matchCase: findState.matchCase, findNext: false)
+			} else {
+				self.syncStageOverlays()
+			}
+		}
+		layout.stage.findModel.onDismiss = { [weak self] in
+			self?.dismissFindBar()
 		}
 
 		window.contentView = layout
@@ -220,7 +258,12 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		state.pendingActivationItemIDs.removeAll()
 		state.clearIntentionalClosingHandles()
 		state.activeAttachedHandle = nil
+		lastAppliedHasActiveTab = nil
+		lastAppliedSpaceTheme = nil
+		devToolsOpenTabs.removeAll()
 		layout.stage.setRecoveryState(.healthy)
+		layout.stage.setPermissionPrompt(nil)
+		layout.stage.setFindState(TabFindState())
 
 		for (_, favStore) in state.faviconStores {
 			favStore.close()
@@ -341,11 +384,27 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			refresh()
 			return
 		}
+		let liveNextItem: SidebarItemRecord?
+		if state.isProfileReady(nextSpace.profileID),
+		   let activeItemID = nextSpace.activeItemID,
+		   let item = state.item(for: activeItemID),
+		   item.kind == .tab,
+		   item.profileID == nextSpace.profileID,
+		   item.section == .favorite || item.spaceID == nextSpace.id,
+		   state.tabHandles[item.id] != nil {
+			liveNextItem = item
+		} else {
+			liveNextItem = nil
+		}
+		if let liveNextItem, let nextHandle = state.tabHandles[liveNextItem.id] {
+			switchEngineToLiveHandle(nextHandle)
+		}
 		cancelContextMenu()
 		if !layout.commandBar.isHidden {
 			commandBarDismiss()
 		}
-		if let prev = state.activeAttachedHandle {
+		if liveNextItem == nil, let prev = state.activeAttachedHandle {
+			_ = api.pointee.tab_set_visible?(prev, 0)
 			_ = api.pointee.tab_detach?(prev)
 			state.activeAttachedHandle = nil
 		}
@@ -356,7 +415,11 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			reportStoreError(error, operation: "switch space")
 			return
 		}
-		activateSpaceContext(nextSpace)
+		if liveNextItem != nil {
+			hydrateDormantFavicons(for: nextSpace.profileID)
+		} else {
+			activateSpaceContext(nextSpace)
+		}
 		recoveryMonitor.handleActiveTabChanged(to: state.activeItem?.id)
 		refresh()
 	}
@@ -475,12 +538,18 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		guard let targetSpace else { return }
 
+		let readyLiveHandle: ri_handle? = state.isProfileReady(item.profileID) ? state.tabHandles[item.id] : nil
+		if let readyLiveHandle {
+			switchEngineToLiveHandle(readyLiveHandle)
+		}
+
 		if state.activeSpace?.id != targetSpace.id {
 			cancelContextMenu()
 			if !layout.commandBar.isHidden {
 				commandBarDismiss()
 			}
-			if let prev = state.activeAttachedHandle {
+			if readyLiveHandle == nil, let prev = state.activeAttachedHandle {
+				_ = api.pointee.tab_set_visible?(prev, 0)
 				_ = api.pointee.tab_detach?(prev)
 				state.activeAttachedHandle = nil
 			}
@@ -512,10 +581,16 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		recoveryMonitor.handleActiveTabChanged(to: item.id)
 
+		if readyLiveHandle != nil {
+			refresh()
+			return
+		}
+
 		openProfileIfNeeded(item.profileID)
 		guard state.isProfileReady(item.profileID) else {
 			state.pendingActivationItemIDs[item.profileID] = item.id
 			if let prev = state.activeAttachedHandle {
+				_ = api.pointee.tab_set_visible?(prev, 0)
 				_ = api.pointee.tab_detach?(prev)
 				state.activeAttachedHandle = nil
 			}
@@ -663,6 +738,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				return false
 			}
 			scriptTracker.cancelRequests(forTabHandle: liveHandle)
+			devToolsOpenTabs.remove(liveHandle)
 			state.tabHandles.removeValue(forKey: itemID)
 			state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
 			state.liveTabStates.removeValue(forKey: itemID)
@@ -766,6 +842,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				return nil
 			}
 			scriptTracker.cancelRequests(forTabHandle: liveHandle)
+			devToolsOpenTabs.remove(liveHandle)
 			state.tabHandles.removeValue(forKey: itemID)
 			state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
 			state.liveTabStates.removeValue(forKey: itemID)
@@ -1658,6 +1735,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 					continue
 				}
 				scriptTracker.cancelRequests(forTabHandle: liveHandle)
+				devToolsOpenTabs.remove(liveHandle)
 				state.tabHandles.removeValue(forKey: itemID)
 				state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
 				state.liveTabStates.removeValue(forKey: itemID)
@@ -1796,6 +1874,26 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 	}
 
+	private func switchEngineToLiveHandle(_ nextHandle: ri_handle) {
+		let prev = state.activeAttachedHandle
+		if prev == nextHandle {
+			_ = api.pointee.tab_set_visible?(nextHandle, 1)
+			_ = api.pointee.tab_focus?(nextHandle)
+			return
+		}
+		if let prev {
+			_ = api.pointee.tab_set_visible?(prev, 0)
+		}
+		state.activeAttachedHandle = nextHandle
+		let view = Unmanaged.passUnretained(layout.stage.webHostView).toOpaque()
+		report(api.pointee.tab_attach?(nextHandle, view) ?? RI_FAILED, operation: "attach tab")
+		_ = api.pointee.tab_set_visible?(nextHandle, 1)
+		_ = api.pointee.tab_focus?(nextHandle)
+		if let prev {
+			_ = api.pointee.tab_detach?(prev)
+		}
+	}
+
 	@discardableResult
 	private func instantiateAndAttach(_ item: SidebarItemRecord) -> Bool {
 		var handle = state.tabHandles[item.id]
@@ -1839,15 +1937,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			handle = newHandle
 		}
 		guard let liveHandle = handle else { return false }
-		if state.activeAttachedHandle != liveHandle {
-			if let prev = state.activeAttachedHandle {
-				_ = api.pointee.tab_detach?(prev)
-			}
-			state.activeAttachedHandle = liveHandle
-			let view = Unmanaged.passUnretained(layout.stage.webHostView).toOpaque()
-			report(api.pointee.tab_attach?(liveHandle, view) ?? RI_FAILED, operation: "attach tab")
-		}
-		_ = api.pointee.tab_focus?(liveHandle)
+		switchEngineToLiveHandle(liveHandle)
 		return true
 	}
 
@@ -1866,6 +1956,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		if state.activeAttachedHandle == handle {
 			state.activeAttachedHandle = nil
 		}
+		devToolsOpenTabs.remove(handle)
 		state.markIntentionalClose(handle)
 		let status = api.pointee.tab_close?(handle) ?? RI_FAILED
 		if status != RI_OK {
@@ -1927,10 +2018,19 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		let activeItemID = activeItem?.id
 		let activeHandle = activeItemID.flatMap { state.tabHandles[$0] }
 
-		var p = layout.presentation
-		p.hasActiveTab = (activeHandle != nil)
-		layout.apply(p)
-		layout.applyTheme(space?.theme ?? .default, animated: true)
+		let hasActiveTab = (activeHandle != nil)
+		if lastAppliedHasActiveTab != hasActiveTab || layout.presentation.hasActiveTab != hasActiveTab {
+			var p = layout.presentation
+			p.hasActiveTab = hasActiveTab
+			layout.apply(p)
+			lastAppliedHasActiveTab = hasActiveTab
+		}
+
+		let targetTheme = space?.theme ?? .default
+		if lastAppliedSpaceTheme != targetTheme {
+			layout.applyTheme(targetTheme, animated: true)
+			lastAppliedSpaceTheme = targetTheme
+		}
 
 		let sidebarSnapshot = state.sidebarSnapshot(
 			animated: true,
@@ -1939,7 +2039,19 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			undoActionName: undoStack.undoActionName
 		)
 		layout.sidebar.update(sidebarSnapshot)
+		syncStageOverlays()
+	}
+
+	private func syncStageOverlays() {
 		syncRecoveryOverlay()
+		if let activeID = state.activeItem?.id, state.tabHandles[activeID] != nil {
+			let runtime = state.liveTabStates[activeID]
+			layout.stage.setPermissionPrompt(runtime?.pendingPermissions.first)
+			layout.stage.setFindState(runtime?.findState ?? TabFindState())
+		} else {
+			layout.stage.setPermissionPrompt(nil)
+			layout.stage.setFindState(TabFindState())
+		}
 	}
 
 	private func syncRecoveryOverlay() {
@@ -1949,6 +2061,200 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		} else {
 			layout.stage.setRecoveryState(.healthy)
 		}
+	}
+
+	// MARK: - Tab Browsing Controls
+
+	func toggleMuteItem(_ itemID: UUID) {
+		guard let handle = state.tabHandles[itemID] else { return }
+		var currentMuted: Int32 = (state.liveTabStates[itemID]?.isMuted == true) ? 1 : 0
+		if let queryMuted = api.pointee.tab_is_muted {
+			var queried: Int32 = 0
+			if queryMuted(handle, &queried) == RI_OK {
+				currentMuted = queried
+			}
+		}
+		let nextMuted: Int32 = (currentMuted != 0) ? 0 : 1
+		let status = api.pointee.tab_set_muted?(handle, nextMuted) ?? RI_UNSUPPORTED
+		report(status, operation: "set tab muted")
+		guard status == RI_OK else { return }
+		state.liveTabStates[itemID]?.isMuted = (nextMuted != 0)
+		refresh()
+	}
+
+	func openFindBar() {
+		guard let activeID = state.activeItem?.id, state.tabHandles[activeID] != nil else { return }
+		state.liveTabStates[activeID]?.findState.isVisible = true
+		syncStageOverlays()
+		layout.stage.focusFindBar()
+	}
+
+	func findInActiveTab(query: String, forward: Bool = true, matchCase: Bool = false, findNext: Bool = false) {
+		guard let activeID = state.activeItem?.id, let handle = state.tabHandles[activeID] else { return }
+		var findState = state.liveTabStates[activeID]?.findState ?? TabFindState()
+		findState.isVisible = true
+		findState.query = query
+		findState.matchCase = matchCase
+		if query.isEmpty {
+			findState.numberOfMatches = 0
+			findState.activeMatchOrdinal = 0
+			findState.isSearching = false
+			state.liveTabStates[activeID]?.findState = findState
+			_ = api.pointee.tab_stop_find?(handle, 1)
+			syncStageOverlays()
+			return
+		}
+		findState.isSearching = true
+		state.liveTabStates[activeID]?.findState = findState
+		let status = query.withCString {
+			api.pointee.tab_find?(handle, $0, forward ? 1 : 0, matchCase ? 1 : 0, findNext ? 1 : 0) ?? RI_UNSUPPORTED
+		}
+		report(status, operation: "find in page")
+		syncStageOverlays()
+	}
+
+	func stopFindInActiveTab(clearSelection: Bool = true) {
+		guard let activeID = state.activeItem?.id, let handle = state.tabHandles[activeID] else { return }
+		_ = api.pointee.tab_stop_find?(handle, clearSelection ? 1 : 0)
+		if var findState = state.liveTabStates[activeID]?.findState {
+			findState.numberOfMatches = 0
+			findState.activeMatchOrdinal = 0
+			findState.isSearching = false
+			state.liveTabStates[activeID]?.findState = findState
+		}
+		syncStageOverlays()
+	}
+
+	func dismissFindBar() {
+		guard let activeID = state.activeItem?.id, let handle = state.tabHandles[activeID] else {
+			layout.stage.setFindState(TabFindState())
+			return
+		}
+		_ = api.pointee.tab_stop_find?(handle, 1)
+		if var findState = state.liveTabStates[activeID]?.findState {
+			findState.isVisible = false
+			findState.numberOfMatches = 0
+			findState.activeMatchOrdinal = 0
+			findState.isSearching = false
+			state.liveTabStates[activeID]?.findState = findState
+		}
+		syncStageOverlays()
+		if state.activeAttachedHandle == handle {
+			_ = api.pointee.tab_focus?(handle)
+		}
+	}
+
+	private func currentZoomFactor(for itemID: UUID) -> Double {
+		if let handle = state.tabHandles[itemID], let getZoom = api.pointee.tab_get_zoom {
+			var queried = 0.0
+			if getZoom(handle, &queried) == RI_OK, queried.isFinite, queried > 0 {
+				return queried
+			}
+		}
+		return state.liveTabStates[itemID]?.zoomFactor ?? 1.0
+	}
+
+	func zoomInActiveTab() {
+		guard let activeID = state.activeItem?.id, state.tabHandles[activeID] != nil else { return }
+		let current = currentZoomFactor(for: activeID)
+		let epsilon = 0.001
+		let next = Self.zoomSteps.first(where: { $0 > current + epsilon }) ?? Self.zoomSteps.last!
+		setZoomActiveTab(next)
+	}
+
+	func zoomOutActiveTab() {
+		guard let activeID = state.activeItem?.id, state.tabHandles[activeID] != nil else { return }
+		let current = currentZoomFactor(for: activeID)
+		let epsilon = 0.001
+		let prev = Self.zoomSteps.last(where: { $0 < current - epsilon }) ?? Self.zoomSteps.first!
+		setZoomActiveTab(prev)
+	}
+
+	func resetZoomActiveTab() {
+		setZoomActiveTab(1.0)
+	}
+
+	func setZoomActiveTab(_ factor: Double) {
+		guard factor.isFinite, factor > 0,
+		      let activeID = state.activeItem?.id,
+		      let handle = state.tabHandles[activeID] else { return }
+		let status = api.pointee.tab_set_zoom?(handle, factor) ?? RI_UNSUPPORTED
+		report(status, operation: "set tab zoom")
+		guard status == RI_OK else { return }
+		state.liveTabStates[activeID]?.zoomFactor = factor
+		refresh()
+	}
+
+	func respondToPermission(requestID: UInt64, decision: ri_permission_decision) {
+		var matchedItemID: UUID?
+		for (itemID, var runtime) in state.liveTabStates {
+			if let index = runtime.pendingPermissions.firstIndex(where: { $0.requestID == requestID }) {
+				runtime.pendingPermissions.remove(at: index)
+				state.liveTabStates[itemID] = runtime
+				matchedItemID = itemID
+				break
+			}
+		}
+		let status = api.pointee.tab_respond_permission?(requestID, decision) ?? RI_UNSUPPORTED
+		report(status, operation: "respond to permission")
+		if matchedItemID == state.activeItem?.id {
+			syncStageOverlays()
+		}
+	}
+
+	func printActiveTab() {
+		guard let handle = state.activeAttachedHandle else { return }
+		let status = "Print".withCString {
+			api.pointee.tab_execute_edit_command?(handle, $0) ?? RI_UNSUPPORTED
+		}
+		report(status, operation: "print tab")
+	}
+
+	func toggleDevToolsForActiveTab() {
+		guard let handle = state.activeAttachedHandle else { return }
+		if devToolsOpenTabs.contains(handle) {
+			closeDevToolsForActiveTab()
+		} else {
+			showDevToolsForActiveTab()
+		}
+	}
+
+	func showDevToolsForActiveTab() {
+		guard let handle = state.activeAttachedHandle else { return }
+		let status = api.pointee.tab_show_devtools?(handle, 1) ?? RI_UNSUPPORTED
+		report(status, operation: "show devtools")
+		if status == RI_OK {
+			devToolsOpenTabs.insert(handle)
+		}
+	}
+
+	func closeDevToolsForActiveTab() {
+		guard let handle = state.activeAttachedHandle else { return }
+		let status = api.pointee.tab_close_devtools?(handle) ?? RI_UNSUPPORTED
+		report(status, operation: "close devtools")
+		if status == RI_OK {
+			devToolsOpenTabs.remove(handle)
+		}
+	}
+
+	func inspectElementInActiveTab(x: Int32, y: Int32) {
+		guard let handle = state.activeAttachedHandle else { return }
+		let status = api.pointee.tab_inspect_element_at?(handle, x, y) ?? RI_UNSUPPORTED
+		report(status, operation: "inspect element")
+		if status == RI_OK {
+			devToolsOpenTabs.insert(handle)
+		}
+	}
+
+	func copyCleanURLForActiveTab() {
+		guard let url = state.activeItem?.effectiveURL, !url.isEmpty else { return }
+		let pasteboard = NSPasteboard.general
+		pasteboard.clearContents()
+		pasteboard.setString(url, forType: .string)
+	}
+
+	func showHistoryView() {
+		// Wired for Slice 3D history viewer presentation.
 	}
 
 	private func evaluateJavaScript(
@@ -2407,6 +2713,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			return undoStack.canUndo
 		case .redoWorkspace:
 			return undoStack.canRedo
+		case .find, .findNext, .findPrevious, .zoomIn, .zoomOut, .resetZoom,
+		     .toggleMuteTab, .print, .toggleDevTools:
+			return state.activeAttachedHandle != nil
+		case .copyCleanURL:
+			return !(state.activeItem?.effectiveURL ?? "").isEmpty
+		case .showHistory:
+			return state.isActiveProfileReady
 		}
 	}
 
@@ -2629,9 +2942,64 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			_ = redoWorkspaceAction()
 		case .importWorkspace(let source):
 			importWorkspace(from: source)
+		case .find:
+			openFindBar()
+		case .findNext:
+			if let activeID = state.activeItem?.id,
+			   let query = state.liveTabStates[activeID]?.findState.query,
+			   !query.isEmpty {
+				let matchCase = state.liveTabStates[activeID]?.findState.matchCase ?? false
+				findInActiveTab(query: query, forward: true, matchCase: matchCase, findNext: true)
+			} else {
+				openFindBar()
+			}
+		case .findPrevious:
+			if let activeID = state.activeItem?.id,
+			   let query = state.liveTabStates[activeID]?.findState.query,
+			   !query.isEmpty {
+				let matchCase = state.liveTabStates[activeID]?.findState.matchCase ?? false
+				findInActiveTab(query: query, forward: false, matchCase: matchCase, findNext: true)
+			} else {
+				openFindBar()
+			}
+		case .zoomIn:
+			zoomInActiveTab()
+		case .zoomOut:
+			zoomOutActiveTab()
+		case .resetZoom:
+			resetZoomActiveTab()
+		case .toggleMuteTab:
+			if let activeID = state.activeItem?.id {
+				toggleMuteItem(activeID)
+			}
+		case .print:
+			printActiveTab()
+		case .toggleDevTools:
+			toggleDevToolsForActiveTab()
+		case .copyCleanURL:
+			copyCleanURLForActiveTab()
+		case .showHistory:
+			showHistoryView()
 		case .quit:
 			_ = api.pointee.request_quit?()
 		}
+	}
+
+	func handleEscapeKey() -> Bool {
+		if !layout.commandBar.isHidden {
+			layout.commandBar.dismiss()
+			return true
+		}
+		if let responderView = window.firstResponder as? NSView,
+		   responderView.isDescendant(of: layout.sidebar) {
+			return false
+		}
+		if let activeID = state.activeItem?.id,
+		   state.liveTabStates[activeID]?.findState.isVisible == true {
+			dismissFindBar()
+			return true
+		}
+		return false
 	}
 
 	func sidebarPerform(_ command: BrowserCommand) {
@@ -2657,6 +3025,12 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			} else {
 				menuItem.title = command.title
 			}
+		case .toggleMuteTab:
+			let isMuted = state.activeItem.flatMap { state.liveTabStates[$0.id]?.isMuted } ?? false
+			menuItem.state = isMuted ? .on : .off
+		case .toggleDevTools:
+			let isOpen = state.activeAttachedHandle.map { devToolsOpenTabs.contains($0) } ?? false
+			menuItem.state = isOpen ? .on : .off
 		default:
 			break
 		}
@@ -2987,6 +3361,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 	func sidebarCloseItem(_ itemID: UUID) {
 		closeItem(itemID)
+	}
+
+	func sidebarToggleMute(_ itemID: UUID) {
+		toggleMuteItem(itemID)
 	}
 
 	func sidebarMoveTab(_ handle: ri_handle, before next: ri_handle?) {
@@ -3419,9 +3797,46 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 
 		if event.type == RI_AUDIO_STATE_CHANGED {
+			let audible = (event.boolean_flag != 0)
 			var flags = tabExemptions[itemID] ?? TabExemptionFlags()
-			flags.isPlayingAudio = (event.boolean_flag != 0)
+			flags.isPlayingAudio = audible
 			setTabExemption(flags, for: itemID)
+			state.liveTabStates[itemID]?.isAudible = audible
+		}
+		if event.type == RI_LOAD_PROGRESS_CHANGED {
+			let raw = event.progress.isFinite ? event.progress : 0.0
+			state.liveTabStates[itemID]?.loadProgress = min(1.0, max(0.0, raw))
+		}
+		if event.type == RI_ZOOM_CHANGED {
+			if event.progress.isFinite && event.progress > 0 {
+				state.liveTabStates[itemID]?.zoomFactor = event.progress
+			}
+		}
+		if event.type == RI_FIND_RESULT, let findData = event.find_result?.pointee {
+			if var findState = state.liveTabStates[itemID]?.findState,
+			   findState.isVisible || !findState.query.isEmpty {
+				findState.numberOfMatches = max(0, findData.number_of_matches)
+				findState.activeMatchOrdinal = max(0, findData.active_match_ordinal)
+				findState.isSearching = (findData.final_update == 0)
+				findState.lastRequestID = findData.request_id
+				state.liveTabStates[itemID]?.findState = findState
+			}
+		}
+		if event.type == RI_PERMISSION_REQUESTED {
+			let origin = event.url.map { String(cString: $0) }
+				?? event.text.map { String(cString: $0) }
+				?? ""
+			let prompt = PendingPermissionPrompt(
+				requestID: event.request_id,
+				tabHandle: event.tab,
+				permissionType: event.code,
+				origin: origin
+			)
+			if var runtime = state.liveTabStates[itemID],
+			   !runtime.pendingPermissions.contains(where: { $0.requestID == prompt.requestID }) {
+				runtime.pendingPermissions.append(prompt)
+				state.liveTabStates[itemID] = runtime
+			}
 		}
 		if event.type == RI_NAV_STATE_CHANGED {
 			state.liveTabStates[itemID]?.canGoBack = event.code & Int32(RI_NAV_CAN_GO_BACK) != 0
@@ -3430,12 +3845,14 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		if event.type == RI_NAVIGATION_STARTED {
 			state.liveTabStates[itemID]?.isLoading = true
+			state.liveTabStates[itemID]?.loadProgress = 0.0
 			scriptTracker.cancelRequests(forTabHandle: event.tab)
 			tabSleepManager.cancelProbe(for: itemID)
 			recoveryMonitor.handleNavigationStarted(itemID: itemID)
 		}
 		if event.type == RI_NAVIGATION_FINISHED || event.type == RI_RENDERER_TERMINATED {
 			state.liveTabStates[itemID]?.isLoading = false
+			state.liveTabStates[itemID]?.loadProgress = 0.0
 		}
 		if event.type == RI_RENDERER_TERMINATED {
 			var flags = tabExemptions[itemID] ?? TabExemptionFlags()
@@ -3443,6 +3860,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				flags.isPlayingAudio = false
 				setTabExemption(flags, for: itemID)
 			}
+			devToolsOpenTabs.remove(event.tab)
+			state.liveTabStates[itemID]?.isAudible = false
+			state.liveTabStates[itemID]?.pendingPermissions.removeAll()
 			scriptTracker.cancelRequests(forTabHandle: event.tab)
 			tabSleepManager.cancelProbe(for: itemID)
 			let wasIntentionalClose = state.consumeIntentionalClose(event.tab)
@@ -3604,6 +4024,7 @@ extension BrowserSessionCoordinator: TabSleepDelegate {
 		}
 
 		scriptTracker.cancelRequests(forTabHandle: tabHandle)
+		devToolsOpenTabs.remove(tabHandle)
 		recoveryMonitor.clearState(for: itemID)
 		state.pendingScrollRestore.removeValue(forKey: itemID)
 		state.tabHandles.removeValue(forKey: itemID)

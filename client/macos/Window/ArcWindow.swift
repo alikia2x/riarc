@@ -34,10 +34,23 @@ final class ArcWindow: NSWindow {
 		if let textInputClient = firstResponder as? NSTextInputClient, textInputClient.hasMarkedText() {
 			return super.performKeyEquivalent(with: event)
 		}
+		if event.type == .keyDown,
+		   event.keyCode == 53,
+		   event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+		   commandDelegate?.handleEscapeKey() == true {
+			return true
+		}
 		if let command = BrowserCommand(event: event) {
 			commandDelegate?.perform(command)
 			return true
 		}
 		return super.performKeyEquivalent(with: event)
+	}
+
+	override func cancelOperation(_ sender: Any?) {
+		if commandDelegate?.handleEscapeKey() == true {
+			return
+		}
+		super.cancelOperation(sender)
 	}
 }

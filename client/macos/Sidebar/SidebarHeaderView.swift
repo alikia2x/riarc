@@ -51,6 +51,18 @@ struct SidebarHeaderView: View {
 			.buttonStyle(PlainButtonStyle())
 			.focusable(false)
 			.background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: locationHovered ? colors.locationHover : colors.location)))
+			.overlay(alignment: .bottomLeading) {
+				if model.snapshot.isLoading && model.snapshot.loadProgress > 0 && model.snapshot.loadProgress < 1 {
+					GeometryReader { proxy in
+						Rectangle()
+							.fill(Color.accentColor)
+							.frame(width: proxy.size.width * CGFloat(model.snapshot.loadProgress), height: 2)
+							.frame(maxHeight: .infinity, alignment: .bottom)
+					}
+					.allowsHitTesting(false)
+				}
+			}
+			.clipShape(RoundedRectangle(cornerRadius: 12))
 			.onHover { locationHovered = $0 }
 			.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: locationHovered)
 			.accessibilityLabel(Text("Address: " + location))

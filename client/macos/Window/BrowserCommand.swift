@@ -43,6 +43,17 @@ enum BrowserCommand: Equatable {
     case undoWorkspace
     case redoWorkspace
     case importWorkspace(ImportSource)
+    case find
+    case findNext
+    case findPrevious
+    case zoomIn
+    case zoomOut
+    case resetZoom
+    case toggleMuteTab
+    case print
+    case toggleDevTools
+    case copyCleanURL
+    case showHistory
     case quit
 
     var title: String {
@@ -69,6 +80,17 @@ enum BrowserCommand: Equatable {
         case .undoWorkspace: return "Undo Workspace Action"
         case .redoWorkspace: return "Redo Workspace Action"
         case .importWorkspace(let source): return source.displayName
+        case .find: return "Find…"
+        case .findNext: return "Find Next"
+        case .findPrevious: return "Find Previous"
+        case .zoomIn: return "Zoom In"
+        case .zoomOut: return "Zoom Out"
+        case .resetZoom: return "Actual Size"
+        case .toggleMuteTab: return "Mute / Unmute Tab"
+        case .print: return "Print…"
+        case .toggleDevTools: return "Toggle Developer Tools"
+        case .copyCleanURL: return "Copy Clean URL"
+        case .showHistory: return "Show History"
         case .quit: return "Quit RiArc"
         }
     }
@@ -97,6 +119,17 @@ enum BrowserCommand: Equatable {
         case .undoWorkspace: return "z"
         case .redoWorkspace: return "Z"
         case .importWorkspace: return ""
+        case .find: return "f"
+        case .findNext: return "g"
+        case .findPrevious: return "G"
+        case .zoomIn: return "="
+        case .zoomOut: return "-"
+        case .resetZoom: return "0"
+        case .toggleMuteTab: return "m"
+        case .print: return "p"
+        case .toggleDevTools: return "i"
+        case .copyCleanURL: return "C"
+        case .showHistory: return "y"
         case .quit: return "q"
         }
     }
@@ -104,11 +137,12 @@ enum BrowserCommand: Equatable {
     var keyEquivalentModifierMask: NSEvent.ModifierFlags {
         switch self {
         case .newTab, .editLocation, .closeTab, .reload, .stop, .back, .forward, .toggleSidebar,
-             .togglePinActiveTab, .quit:
+             .togglePinActiveTab, .find, .findNext, .zoomIn, .zoomOut, .resetZoom, .print,
+             .showHistory, .quit:
             return .command
-        case .reloadIgnoringCache, .reopenClosedTab:
+        case .reloadIgnoringCache, .reopenClosedTab, .findPrevious, .copyCleanURL:
             return [.command, .shift]
-        case .newFolder, .undoWorkspace:
+        case .newFolder, .undoWorkspace, .toggleMuteTab, .toggleDevTools:
             return [.command, .option]
         case .redoWorkspace:
             return [.command, .option, .shift]
@@ -127,10 +161,11 @@ enum BrowserCommand: Equatable {
             return .application
         case .newTab, .editLocation, .toggleSidebar, .selectNextTab, .selectPreviousTab,
              .selectSpace, .selectPreviousSpace, .selectNextSpace, .newFolder, .newSpace,
-             .reopenClosedTab, .undoWorkspace, .redoWorkspace:
+             .reopenClosedTab, .undoWorkspace, .redoWorkspace, .showHistory:
             return .window
         case .closeTab, .reload, .reloadIgnoringCache, .stop, .back, .forward,
-             .togglePinActiveTab, .resetPinnedTab:
+             .togglePinActiveTab, .resetPinnedTab, .find, .findNext, .findPrevious,
+             .zoomIn, .zoomOut, .resetZoom, .toggleMuteTab, .print, .toggleDevTools, .copyCleanURL:
             return .tab
         }
     }
@@ -139,6 +174,8 @@ enum BrowserCommand: Equatable {
         .newTab, .editLocation, .closeTab(), .reload(), .reloadIgnoringCache(),
         .stop(), .back(), .forward(), .toggleSidebar, .togglePinActiveTab,
         .newFolder, .reopenClosedTab, .undoWorkspace, .redoWorkspace,
+        .find, .findNext, .findPrevious, .zoomIn, .zoomOut, .resetZoom,
+        .toggleMuteTab, .print, .toggleDevTools, .copyCleanURL, .showHistory,
         .selectNextTab, .selectPreviousTab, .quit
     ]
 
@@ -171,6 +208,10 @@ enum BrowserCommand: Equatable {
             }
         }
         let key = event.keyCode == 48 ? "\t" : event.charactersIgnoringModifiers?.lowercased()
+        if (flags == .command || flags == [.command, .shift]) && (key == "=" || key == "+") {
+            self = .zoomIn
+            return
+        }
         guard let command = Self.shortcuts.first(where: {
             $0.keyEquivalentModifierMask == flags && $0.keyEquivalent.lowercased() == key
         }) else { return nil }
@@ -180,4 +221,9 @@ enum BrowserCommand: Equatable {
 
 protocol WindowCommandDelegate: AnyObject {
     func perform(_ command: BrowserCommand)
+    func handleEscapeKey() -> Bool
+}
+
+extension WindowCommandDelegate {
+    func handleEscapeKey() -> Bool { false }
 }

@@ -55,6 +55,7 @@ final class WorkspaceStore {
 	private static let tabSleepScheduleMetaKey = "tab_sleep_schedule"
 
 	let databaseURL: URL
+	var onWrite: ((String) -> Void)?
 	private var db: OpaquePointer?
 	private var transactionDepth = 0
 	private let encoder: JSONEncoder = {
@@ -296,6 +297,7 @@ final class WorkspaceStore {
 	}
 
 	func setActiveSpace(id: UUID?) throws {
+		onWrite?("setActiveSpace")
 		try withTransaction {
 			if let id {
 				guard try spaceExists(id: id) else {
@@ -309,6 +311,7 @@ final class WorkspaceStore {
 	}
 
 	func setActiveItem(spaceID: UUID, itemID: UUID?) throws {
+		onWrite?("setActiveItem")
 		try withTransaction {
 			guard let ownerProfileID = try spaceProfileID(id: spaceID) else {
 				throw WorkspaceStoreError.notFound("space \(spaceID.uuidString)")
@@ -387,6 +390,7 @@ final class WorkspaceStore {
 	}
 
 	func updateLastActiveAt(itemID: UUID, at date: Date) throws {
+		onWrite?("updateLastActiveAt")
 		try withTransaction {
 			let stmt = try prepare("UPDATE sidebar_items SET last_active_at = ? WHERE id = ?;")
 			defer { sqlite3_finalize(stmt) }

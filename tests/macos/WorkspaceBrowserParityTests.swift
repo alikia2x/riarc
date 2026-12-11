@@ -1,0 +1,876 @@
+import AppKit
+import Foundation
+
+enum WorkspaceBrowserParityTests {
+	static func runAll() {
+		testEngineFirstTabAndSpaceSwitchAndThemeCache()
+		testStopLoadingAndLoadProgressClamping()
+		testAudioStateAndBackgroundMuteToggle()
+		testFindInPageAndEscapeDismissal()
+		testZoomStepsAndZoomEvents()
+		testPermissionQueueTabSwitchAndSequentialMediaPrompts()
+		testPrintAndDevToolsControls()
+		testStageOverlayHitTestingPassThrough()
+	}
+
+	private static func makeTempDir() -> URL {
+		let dir = FileManager.default.temporaryDirectory
+			.appendingPathComponent("riarc-parity-tests-\(UUID().uuidString)", isDirectory: true)
+		try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+		return dir
+	}
+
+	private static func makeKeyEvent(_ chars: String, _ flags: NSEvent.ModifierFlags, _ keyCode: UInt16) -> NSEvent {
+		NSEvent.keyEvent(
+			with: .keyDown,
+			location: .zero,
+			modifierFlags: flags,
+			timestamp: 0,
+			windowNumber: 0,
+			context: nil,
+			characters: chars,
+			charactersIgnoringModifiers: chars,
+			isARepeat: false,
+			keyCode: keyCode
+		)!
+	}
+
+	// MARK: - 1. Engine-First Switch & Theme Cache
+
+	static func testEngineFirstTabAndSpaceSwitchAndThemeCache() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		var spaceA = SpaceRecord(profileID: profile.id, name: "Work", theme: .ocean, sortOrder: 0)
+		var spaceB = SpaceRecord(profileID: profile.id, name: "Play", theme: .sunset, sortOrder: 1)
+
+		let tabA1 = SidebarItemRecord(
+			profileID: profile.id, spaceID: spaceA.id, section: .today, kind: .tab,
+			title: "A1", currentURL: "https://a1.example/", sortOrder: 0
+		)
+		let tabA2 = SidebarItemRecord(
+			profileID: profile.id, spaceID: spaceA.id, section: .today, kind: .tab,
+			title: "A2", currentURL: "https://a2.example/", sortOrder: 1
+		)
+		let tabB1 = SidebarItemRecord(
+			profileID: profile.id, spaceID: spaceB.id, section: .today, kind: .tab,
+			title: "B1", currentURL: "https://b1.example/", sortOrder: 0
+		)
+		spaceA.activeItemID = tabA1.id
+		spaceB.activeItemID = tabB1.id
+
+		let seed = try! WorkspaceStore(databaseURL: dbURL)
+		try! seed.applyImport(
+			profiles: [profile],
+			spaces: [spaceA, spaceB],
+			items: [tabA1, tabA2, tabB1],
+			boosts: [],
+			setActiveSpaceID: spaceA.id
+		)
+		seed.close()
+
+		ParityMockSDK.reset()
+		var api = ParityMockSDK.makeAPI()
+		let store = try! WorkspaceStore(databaseURL: dbURL)
+
+		withUnsafePointer(to: &api) { pointer in
+			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+			defer { coordinator.stop() }
+			let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+			let layout = window.contentView as! ArcLayoutContainerView
+
+			let profileHandle = coordinator.profileHandle(for: profile.id)!
+			ParityMockSDK.emitProfileReady(profile: profileHandle)
+
+			// Instantiate tabA2 and tabB1 so all three tabs have live handles.
+			coordinator.activateItem(tabA2.id)
+			coordinator.switchToSpace(spaceB.id)
+			coordinator.switchToSpace(spaceA.id)
+			coordinator.activateItem(tabA1.id)
+
+			let handleA1 = coordinator.liveHandle(for: tabA1.id)!
+			let handleA2 = coordinator.liveHandle(for: tabA2.id)!
+			let handleB1 = coordinator.liveHandle(for: tabB1.id)!
+
+			// Verify same-space live tab switch: engine calls strictly precede SQLite writes,
+			// and redundant layout.apply / layout.applyTheme calls are skipped.
+			var timeline: [String] = []
+			ParityMockSDK.onCall = { timeline.append("sdk:\($0)") }
+			store.onWrite = { timeline.append("sqlite:\($0)") }
+			let themeCountBeforeSameSpace = layout.themeApplyCount
+			let presCountBeforeSameSpace = layout.presentationApplyCount
+
+			coordinator.activateItem(tabA2.id)
+
+			precondition(
+				layout.themeApplyCount == themeCountBeforeSameSpace,
+				"same-space tab switch must skip redundant layout.applyTheme"
+			)
+			precondition(
+				layout.presentationApplyCount == presCountBeforeSameSpace,
+				"same-space live tab switch must skip redundant layout.apply"
+			)
+
+			let expectedEngineOps = [
+				"sdk:tab_set_visible(\(handleA1),0)",
+				"sdk:tab_attach(\(handleA2))",
+				"sdk:tab_set_visible(\(handleA2),1)",
+				"sdk:tab_focus(\(handleA2))",
+				"sdk:tab_detach(\(handleA1))"
+			]
+			let firstSQLiteIndex = timeline.firstIndex { $0.hasPrefix("sqlite:") }
+			precondition(firstSQLiteIndex != nil, "tab switch must still persist active item to SQLite")
+			for op in expectedEngineOps {
+				guard let opIndex = timeline.firstIndex(of: op) else {
+					preconditionFailure("expected \(op) in timeline: \(timeline)")
+				}
+				precondition(
+					opIndex < firstSQLiteIndex!,
+					"\(op) must run strictly before SQLite write in timeline: \(timeline)"
+				)
+			}
+
+			// Verify cross-space live switch: engine calls strictly precede SQLite setActiveSpace,
+			// and different theme DOES invoke layout.applyTheme once.
+			timeline.removeAll()
+			let themeCountBeforeSpaceSwitch = layout.themeApplyCount
+			coordinator.switchToSpace(spaceB.id)
+
+			precondition(
+				layout.themeApplyCount == themeCountBeforeSpaceSwitch + 1,
+				"switching to a space with a different theme must apply the new theme"
+			)
+			let spaceSQLiteIndex = timeline.firstIndex(of: "sqlite:setActiveSpace")
+			precondition(spaceSQLiteIndex != nil, "space switch must persist active space")
+			let expectedSpaceEngineOps = [
+				"sdk:tab_set_visible(\(handleA2),0)",
+				"sdk:tab_attach(\(handleB1))",
+				"sdk:tab_set_visible(\(handleB1),1)",
+				"sdk:tab_focus(\(handleB1))",
+				"sdk:tab_detach(\(handleA2))"
+			]
+			for op in expectedSpaceEngineOps {
+				guard let opIndex = timeline.firstIndex(of: op) else {
+					preconditionFailure("expected \(op) in space switch timeline: \(timeline)")
+				}
+				precondition(
+					opIndex < spaceSQLiteIndex!,
+					"\(op) must run strictly before SQLite setActiveSpace in timeline: \(timeline)"
+				)
+			}
+
+			ParityMockSDK.onCall = nil
+			store.onWrite = nil
+		}
+	}
+
+	// MARK: - 2. Stop & Load Progress
+
+	static func testStopLoadingAndLoadProgressClamping() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		var space = SpaceRecord(profileID: profile.id, name: "Main", sortOrder: 0)
+		let tab = SidebarItemRecord(
+			profileID: profile.id, spaceID: space.id, section: .today, kind: .tab,
+			title: "Loading", currentURL: "https://loading.example/", sortOrder: 0
+		)
+		space.activeItemID = tab.id
+
+		let store = try! WorkspaceStore(databaseURL: tempDir.appendingPathComponent("workspace.sqlite"))
+		try! store.createProfile(profile)
+		try! store.createSpace(space)
+		try! store.insertItem(tab)
+		try! store.setActiveSpace(id: space.id)
+
+		ParityMockSDK.reset()
+		var api = ParityMockSDK.makeAPI()
+		withUnsafePointer(to: &api) { pointer in
+			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+			defer { coordinator.stop() }
+			let profileHandle = coordinator.profileHandle(for: profile.id)!
+			ParityMockSDK.emitProfileReady(profile: profileHandle)
+
+			let handle = coordinator.liveHandle(for: tab.id)!
+			ParityMockSDK.emit(RI_NAVIGATION_STARTED, profile: profileHandle, tab: handle, url: "https://loading.example/next")
+			precondition(coordinator.runtimeState(for: tab.id)?.isLoading == true)
+
+			ParityMockSDK.emitProgress(profile: profileHandle, tab: handle, progress: -0.5)
+			precondition(coordinator.runtimeState(for: tab.id)?.loadProgress == 0.0)
+			precondition(coordinator.sidebarView.model.snapshot.loadProgress == 0.0)
+
+			ParityMockSDK.emitProgress(profile: profileHandle, tab: handle, progress: 0.42)
+			precondition(coordinator.runtimeState(for: tab.id)?.loadProgress == 0.42)
+			precondition(coordinator.sidebarView.model.snapshot.loadProgress == 0.42)
+
+			ParityMockSDK.emitProgress(profile: profileHandle, tab: handle, progress: 1.8)
+			precondition(coordinator.runtimeState(for: tab.id)?.loadProgress == 1.0)
+			precondition(coordinator.sidebarView.model.snapshot.loadProgress == 1.0)
+
+			ParityMockSDK.emitProgress(profile: profileHandle, tab: handle, progress: Double.nan)
+			precondition(coordinator.runtimeState(for: tab.id)?.loadProgress == 0.0)
+
+			coordinator.perform(.stop())
+			precondition(ParityMockSDK.stoppedTabs == [handle], "stop command must invoke tab_stop")
+
+			ParityMockSDK.emit(RI_NAVIGATION_FINISHED, profile: profileHandle, tab: handle, url: "https://loading.example/next")
+			precondition(coordinator.runtimeState(for: tab.id)?.isLoading == false)
+			precondition(coordinator.runtimeState(for: tab.id)?.loadProgress == 0.0)
+			precondition(coordinator.sidebarView.model.snapshot.loadProgress == 0.0)
+		}
+	}
+
+	// MARK: - 3. Audio State & Mute Toggle
+
+	static func testAudioStateAndBackgroundMuteToggle() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Main", sortOrder: 0)
+		let fav = SidebarItemRecord(
+			profileID: profile.id, spaceID: nil, section: .favorite, kind: .tab,
+			title: "Music", anchorURL: "https://music.example/", sortOrder: 0
+		)
+		let foreground = SidebarItemRecord(
+			profileID: profile.id, spaceID: space.id, section: .today, kind: .tab,
+			title: "Docs", currentURL: "https://docs.example/", sortOrder: 0
+		)
+
+		let store = try! WorkspaceStore(databaseURL: tempDir.appendingPathComponent("workspace.sqlite"))
+		try! store.createProfile(profile)
+		try! store.createSpace(space)
+		try! store.insertItem(fav)
+		try! store.insertItem(foreground)
+		try! store.setActiveSpace(id: space.id)
+
+		ParityMockSDK.reset()
+		var api = ParityMockSDK.makeAPI()
+		withUnsafePointer(to: &api) { pointer in
+			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+			defer { coordinator.stop() }
+			let profileHandle = coordinator.profileHandle(for: profile.id)!
+			ParityMockSDK.emitProfileReady(profile: profileHandle)
+
+			coordinator.activateItem(fav.id)
+			let favHandle = coordinator.liveHandle(for: fav.id)!
+			coordinator.activateItem(foreground.id)
+			precondition(coordinator.activeItem?.id == foreground.id)
+
+			ParityMockSDK.emit(RI_AUDIO_STATE_CHANGED, profile: profileHandle, tab: favHandle, booleanFlag: 1)
+			precondition(coordinator.tabExemptions[fav.id]?.isPlayingAudio == true)
+			precondition(coordinator.runtimeState(for: fav.id)?.isAudible == true)
+			precondition(coordinator.sidebarView.model.snapshot.favorites.first?.isAudible == true)
+
+			// Toggling mute on background favorite must not change activeItemID.
+			coordinator.sidebarView.model.toggleMute(fav.id)
+			precondition(coordinator.activeItem?.id == foreground.id, "toggling mute must not switch active tab")
+			precondition(ParityMockSDK.mutedCalls.count == 1 && ParityMockSDK.mutedCalls[0] == (favHandle, true))
+			precondition(coordinator.runtimeState(for: fav.id)?.isMuted == true)
+			precondition(coordinator.sidebarView.model.snapshot.favorites.first?.isMuted == true)
+
+			// Second toggle unmutes.
+			coordinator.toggleMuteItem(fav.id)
+			precondition(ParityMockSDK.mutedCalls.count == 2 && ParityMockSDK.mutedCalls[1] == (favHandle, false))
+			precondition(coordinator.runtimeState(for: fav.id)?.isMuted == false)
+			precondition(coordinator.sidebarView.model.snapshot.favorites.first?.isMuted == false)
+
+			// Shortcut Opt+Cmd+M toggles mute on active tab.
+			let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+			let fgHandle = coordinator.liveHandle(for: foreground.id)!
+			precondition(window.performKeyEquivalent(with: makeKeyEvent("m", [.command, .option], 46)))
+			precondition(ParityMockSDK.mutedCalls.last?.0 == fgHandle && ParityMockSDK.mutedCalls.last?.1 == true)
+		}
+	}
+
+	// MARK: - 4. Find in Page
+
+	static func testFindInPageAndEscapeDismissal() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Main", sortOrder: 0)
+		let tabA = SidebarItemRecord(
+			profileID: profile.id, spaceID: space.id, section: .today, kind: .tab,
+			title: "A", currentURL: "https://a.example/", sortOrder: 0
+		)
+		let tabB = SidebarItemRecord(
+			profileID: profile.id, spaceID: space.id, section: .today, kind: .tab,
+			title: "B", currentURL: "https://b.example/", sortOrder: 1
+		)
+
+		let store = try! WorkspaceStore(databaseURL: tempDir.appendingPathComponent("workspace.sqlite"))
+		try! store.createProfile(profile)
+		try! store.createSpace(space)
+		try! store.insertItem(tabA)
+		try! store.insertItem(tabB)
+		try! store.setActiveSpace(id: space.id)
+
+		ParityMockSDK.reset()
+		var api = ParityMockSDK.makeAPI()
+		withUnsafePointer(to: &api) { pointer in
+			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+			defer { coordinator.stop() }
+			let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+			let profileHandle = coordinator.profileHandle(for: profile.id)!
+			ParityMockSDK.emitProfileReady(profile: profileHandle)
+
+			coordinator.activateItem(tabA.id)
+			let handleA = coordinator.liveHandle(for: tabA.id)!
+			coordinator.activateItem(tabB.id)
+			coordinator.activateItem(tabA.id)
+
+			// Cmd+F opens find bar.
+			precondition(window.performKeyEquivalent(with: makeKeyEvent("f", .command, 3)))
+			precondition(coordinator.runtimeState(for: tabA.id)?.findState.isVisible == true)
+			precondition(coordinator.stageFindModel.isPresented)
+
+			coordinator.findInActiveTab(query: "arc", forward: true, matchCase: false, findNext: false)
+			precondition(ParityMockSDK.findCalls.last?.tab == handleA)
+			precondition(ParityMockSDK.findCalls.last?.query == "arc")
+			precondition(ParityMockSDK.findCalls.last?.forward == true)
+			precondition(ParityMockSDK.findCalls.last?.findNext == false)
+			precondition(coordinator.runtimeState(for: tabA.id)?.findState.isSearching == true)
+
+			ParityMockSDK.emitFindResult(profile: profileHandle, tab: handleA, requestID: 1, matches: 5, ordinal: 2, finalUpdate: true)
+			precondition(coordinator.runtimeState(for: tabA.id)?.findState.numberOfMatches == 5)
+			precondition(coordinator.runtimeState(for: tabA.id)?.findState.activeMatchOrdinal == 2)
+			precondition(coordinator.runtimeState(for: tabA.id)?.findState.isSearching == false)
+			precondition(coordinator.stageFindModel.findState.activeMatchOrdinal == 2)
+
+			// Cmd+G / Cmd+Shift+G advance find next / previous.
+			precondition(window.performKeyEquivalent(with: makeKeyEvent("g", .command, 5)))
+			precondition(ParityMockSDK.findCalls.last?.forward == true && ParityMockSDK.findCalls.last?.findNext == true)
+			precondition(window.performKeyEquivalent(with: makeKeyEvent("G", [.command, .shift], 5)))
+			precondition(ParityMockSDK.findCalls.last?.forward == false && ParityMockSDK.findCalls.last?.findNext == true)
+
+			// Per-tab find bar visibility: switching to tabB hides find bar, switching back restores it.
+			coordinator.activateItem(tabB.id)
+			precondition(!coordinator.stageFindModel.isPresented)
+			coordinator.activateItem(tabA.id)
+			precondition(coordinator.stageFindModel.isPresented)
+
+			// Esc dismisses find bar, calls tab_stop_find, and restores tab_focus.
+			let focusCountBeforeEsc = ParityMockSDK.focusedTabs.count
+			precondition(window.performKeyEquivalent(with: makeKeyEvent("\u{1B}", [], 53)))
+			precondition(ParityMockSDK.stopFindCalls.count == 1 && ParityMockSDK.stopFindCalls[0] == (handleA, true))
+			precondition(coordinator.runtimeState(for: tabA.id)?.findState.isVisible == false)
+			precondition(!coordinator.stageFindModel.isPresented)
+			precondition(ParityMockSDK.focusedTabs.count == focusCountBeforeEsc + 1 && ParityMockSDK.focusedTabs.last == handleA)
+		}
+	}
+
+	// MARK: - 5. Zoom
+
+	static func testZoomStepsAndZoomEvents() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		var space = SpaceRecord(profileID: profile.id, name: "Main", sortOrder: 0)
+		let tab = SidebarItemRecord(
+			profileID: profile.id, spaceID: space.id, section: .today, kind: .tab,
+			title: "Zoom", currentURL: "https://zoom.example/", sortOrder: 0
+		)
+		space.activeItemID = tab.id
+
+		let store = try! WorkspaceStore(databaseURL: tempDir.appendingPathComponent("workspace.sqlite"))
+		try! store.createProfile(profile)
+		try! store.createSpace(space)
+		try! store.insertItem(tab)
+		try! store.setActiveSpace(id: space.id)
+
+		ParityMockSDK.reset()
+		var api = ParityMockSDK.makeAPI()
+		withUnsafePointer(to: &api) { pointer in
+			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+			defer { coordinator.stop() }
+			let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+			let profileHandle = coordinator.profileHandle(for: profile.id)!
+			ParityMockSDK.emitProfileReady(profile: profileHandle)
+			let handle = coordinator.liveHandle(for: tab.id)!
+
+			coordinator.zoomInActiveTab()
+			precondition(coordinator.runtimeState(for: tab.id)?.zoomFactor == 1.1)
+			precondition(ParityMockSDK.zoomLevels[handle] == 1.1)
+
+			precondition(window.performKeyEquivalent(with: makeKeyEvent("=", .command, 24)))
+			precondition(coordinator.runtimeState(for: tab.id)?.zoomFactor == 1.25)
+
+			precondition(window.performKeyEquivalent(with: makeKeyEvent("-", .command, 27)))
+			precondition(coordinator.runtimeState(for: tab.id)?.zoomFactor == 1.1)
+
+			coordinator.zoomOutActiveTab()
+			precondition(coordinator.runtimeState(for: tab.id)?.zoomFactor == 1.0)
+
+			coordinator.zoomInActiveTab()
+			coordinator.zoomInActiveTab()
+			precondition(coordinator.runtimeState(for: tab.id)?.zoomFactor == 1.25)
+			precondition(window.performKeyEquivalent(with: makeKeyEvent("0", .command, 29)))
+			precondition(coordinator.runtimeState(for: tab.id)?.zoomFactor == 1.0)
+
+			ParityMockSDK.emitZoomChanged(profile: profileHandle, tab: handle, factor: 1.75)
+			precondition(coordinator.runtimeState(for: tab.id)?.zoomFactor == 1.75)
+			precondition(coordinator.sidebarView.model.snapshot.zoomFactor == 1.75)
+
+			ParityMockSDK.emitZoomChanged(profile: profileHandle, tab: handle, factor: Double.nan)
+			ParityMockSDK.emitZoomChanged(profile: profileHandle, tab: handle, factor: -1.0)
+			precondition(coordinator.runtimeState(for: tab.id)?.zoomFactor == 1.75, "invalid zoom events must be ignored")
+		}
+	}
+
+	// MARK: - 6. Permissions
+
+	static func testPermissionQueueTabSwitchAndSequentialMediaPrompts() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Main", sortOrder: 0)
+		let tabA = SidebarItemRecord(
+			profileID: profile.id, spaceID: space.id, section: .today, kind: .tab,
+			title: "Meet", currentURL: "https://meet.example/", sortOrder: 0
+		)
+		let tabB = SidebarItemRecord(
+			profileID: profile.id, spaceID: space.id, section: .today, kind: .tab,
+			title: "Other", currentURL: "https://other.example/", sortOrder: 1
+		)
+
+		let store = try! WorkspaceStore(databaseURL: tempDir.appendingPathComponent("workspace.sqlite"))
+		try! store.createProfile(profile)
+		try! store.createSpace(space)
+		try! store.insertItem(tabA)
+		try! store.insertItem(tabB)
+		try! store.setActiveSpace(id: space.id)
+
+		ParityMockSDK.reset()
+		var api = ParityMockSDK.makeAPI()
+		withUnsafePointer(to: &api) { pointer in
+			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+			defer { coordinator.stop() }
+			let profileHandle = coordinator.profileHandle(for: profile.id)!
+			ParityMockSDK.emitProfileReady(profile: profileHandle)
+
+			coordinator.activateItem(tabA.id)
+			let handleA = coordinator.liveHandle(for: tabA.id)!
+			coordinator.activateItem(tabB.id)
+			coordinator.activateItem(tabA.id)
+
+			// Emit sequential audio + video prompts triggered when audio is answered.
+			ParityMockSDK.onPermissionRespond = { requestID, decision in
+				if requestID == 7001 && decision == RI_PERMISSION_ALLOW_ONCE {
+					ParityMockSDK.emitPermissionRequested(
+						profile: profileHandle,
+						tab: handleA,
+						requestID: 7002,
+						type: RI_PERMISSION_VIDEO_CAPTURE,
+						origin: "https://meet.example/"
+					)
+				}
+			}
+
+			ParityMockSDK.emitPermissionRequested(
+				profile: profileHandle,
+				tab: handleA,
+				requestID: 7001,
+				type: RI_PERMISSION_AUDIO_CAPTURE,
+				origin: "https://meet.example/"
+			)
+			precondition(coordinator.stagePermissionModel.prompt?.requestID == 7001)
+			precondition(coordinator.stagePermissionModel.prompt?.permissionType == Int32(RI_PERMISSION_AUDIO_CAPTURE.rawValue))
+
+			// Switching to tabB hides the permission banner; switching back restores it.
+			coordinator.activateItem(tabB.id)
+			precondition(coordinator.stagePermissionModel.prompt == nil)
+			coordinator.activateItem(tabA.id)
+			precondition(coordinator.stagePermissionModel.prompt?.requestID == 7001)
+
+			// Respond Allow Once to audio -> pops 7001 and presents sequential video prompt 7002.
+			coordinator.respondToPermission(requestID: 7001, decision: RI_PERMISSION_ALLOW_ONCE)
+			precondition(ParityMockSDK.permissionResponses.count == 1 && ParityMockSDK.permissionResponses[0] == (7001, RI_PERMISSION_ALLOW_ONCE))
+			precondition(coordinator.stagePermissionModel.prompt?.requestID == 7002)
+			precondition(coordinator.stagePermissionModel.prompt?.permissionType == Int32(RI_PERMISSION_VIDEO_CAPTURE.rawValue))
+
+			// Respond Always Allow to video -> pops 7002 and hides banner.
+			coordinator.respondToPermission(requestID: 7002, decision: RI_PERMISSION_ALLOW_PERSISTENT)
+			precondition(ParityMockSDK.permissionResponses.count == 2 && ParityMockSDK.permissionResponses[1] == (7002, RI_PERMISSION_ALLOW_PERSISTENT))
+			precondition(coordinator.stagePermissionModel.prompt == nil)
+
+			// Renderer crash auto-discards pending prompts.
+			ParityMockSDK.emitPermissionRequested(
+				profile: profileHandle,
+				tab: handleA,
+				requestID: 7003,
+				type: RI_PERMISSION_GEOLOCATION,
+				origin: "https://meet.example/"
+			)
+			precondition(coordinator.stagePermissionModel.prompt?.requestID == 7003)
+			ParityMockSDK.emit(RI_RENDERER_TERMINATED, profile: profileHandle, tab: handleA, code: Int32(RI_RENDERER_EXIT_CRASHED.rawValue))
+			precondition(coordinator.runtimeState(for: tabA.id)?.pendingPermissions.isEmpty == true)
+			precondition(coordinator.stagePermissionModel.prompt == nil)
+		}
+	}
+
+	// MARK: - 7. Print & DevTools
+
+	static func testPrintAndDevToolsControls() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Main", sortOrder: 0)
+		let tab = SidebarItemRecord(
+			profileID: profile.id, spaceID: space.id, section: .today, kind: .tab,
+			title: "Inspect", currentURL: "https://inspect.example/", sortOrder: 0
+		)
+
+		let store = try! WorkspaceStore(databaseURL: tempDir.appendingPathComponent("workspace.sqlite"))
+		try! store.createProfile(profile)
+		try! store.createSpace(space)
+		try! store.insertItem(tab)
+		try! store.setActiveSpace(id: space.id)
+
+		ParityMockSDK.reset()
+		var api = ParityMockSDK.makeAPI()
+		withUnsafePointer(to: &api) { pointer in
+			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+			defer { coordinator.stop() }
+			let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+			let profileHandle = coordinator.profileHandle(for: profile.id)!
+			ParityMockSDK.emitProfileReady(profile: profileHandle)
+
+			coordinator.activateItem(tab.id)
+			let handle = coordinator.liveHandle(for: tab.id)!
+
+			precondition(window.performKeyEquivalent(with: makeKeyEvent("p", .command, 35)))
+			precondition(ParityMockSDK.editCommands.count == 1 && ParityMockSDK.editCommands[0] == (handle, "Print"))
+
+			precondition(window.performKeyEquivalent(with: makeKeyEvent("i", [.command, .option], 34)))
+			precondition(ParityMockSDK.devToolsShown.count == 1 && ParityMockSDK.devToolsShown[0] == (handle, 1))
+			precondition(coordinator.isDevToolsOpen(for: handle))
+
+			precondition(window.performKeyEquivalent(with: makeKeyEvent("i", [.command, .option], 34)))
+			precondition(ParityMockSDK.devToolsClosed == [handle])
+			precondition(!coordinator.isDevToolsOpen(for: handle))
+
+			coordinator.inspectElementInActiveTab(x: 42, y: 84)
+			precondition(ParityMockSDK.inspectedPoints.count == 1 && ParityMockSDK.inspectedPoints[0] == (handle, 42, 84))
+			precondition(coordinator.isDevToolsOpen(for: handle))
+			coordinator.toggleDevToolsForActiveTab()
+			precondition(ParityMockSDK.devToolsClosed == [handle, handle])
+		}
+	}
+
+	// MARK: - 8. Stage Overlay Hit-Testing Pass-Through
+
+	static func testStageOverlayHitTestingPassThrough() {
+		let stage = ContentStageView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+		stage.layoutSubtreeIfNeeded()
+
+		let webCenterPoint = NSPoint(x: 300, y: 300)
+		precondition(stage.overlayHostView.hitTest(webCenterPoint) == nil,
+		             "hidden overlay host must return nil from hitTest")
+		precondition(stage.hitTest(webCenterPoint) === stage.webHostView,
+		             "stage hitTest with no overlays must hit webHostView")
+
+		stage.setFindState(TabFindState(isVisible: true, query: "hello", matchCase: false, numberOfMatches: 1, activeMatchOrdinal: 1))
+		stage.layoutSubtreeIfNeeded()
+
+		let findPoint = NSPoint(x: stage.bounds.maxX - 60, y: stage.bounds.maxY - 30)
+		let findHit = stage.hitTest(findPoint)
+		precondition(findHit != nil && findHit!.isDescendant(of: stage.overlayHostView),
+		             "click inside visible Find Bar must hit overlayHostView")
+		precondition(stage.hitTest(webCenterPoint) === stage.webHostView,
+		             "click outside visible Find Bar must pass through to webHostView")
+
+		stage.setFindState(TabFindState())
+		stage.setPermissionPrompt(
+			PendingPermissionPrompt(
+				requestID: 42,
+				tabHandle: 2,
+				permissionType: Int32(RI_PERMISSION_AUDIO_CAPTURE.rawValue),
+				origin: "https://meet.example/"
+			)
+		)
+		stage.layoutSubtreeIfNeeded()
+
+		let bannerPoint = NSPoint(x: stage.bounds.midX, y: stage.bounds.maxY - 40)
+		let bannerHit = stage.hitTest(bannerPoint)
+		precondition(bannerHit != nil && bannerHit!.isDescendant(of: stage.overlayHostView),
+		             "click inside visible Permission Banner must hit overlayHostView")
+		precondition(stage.hitTest(webCenterPoint) === stage.webHostView,
+		             "click outside visible Permission Banner must pass through to webHostView")
+	}
+}
+
+private enum ParityMockSDK {
+	static var callback: ri_event_callback?
+	static var context: UnsafeMutableRawPointer?
+	static var nextHandle: ri_handle = 10
+	static var liveTabs: Set<ri_handle> = []
+	static var attachedHandle: ri_handle?
+	static var focusedTabs: [ri_handle] = []
+	static var stoppedTabs: [ri_handle] = []
+	static var mutedTabs: [ri_handle: Bool] = [:]
+	static var mutedCalls: [(ri_handle, Bool)] = []
+	static var findCalls: [(tab: ri_handle, query: String, forward: Bool, matchCase: Bool, findNext: Bool)] = []
+	static var stopFindCalls: [(ri_handle, Bool)] = []
+	static var zoomLevels: [ri_handle: Double] = [:]
+	static var permissionResponses: [(UInt64, ri_permission_decision)] = []
+	static var editCommands: [(ri_handle, String)] = []
+	static var devToolsShown: [(ri_handle, Int32)] = []
+	static var devToolsClosed: [ri_handle] = []
+	static var inspectedPoints: [(ri_handle, Int32, Int32)] = []
+	static var onCall: ((String) -> Void)?
+	static var onPermissionRespond: ((UInt64, ri_permission_decision) -> Void)?
+
+	static func reset() {
+		callback = nil
+		context = nil
+		nextHandle = 10
+		liveTabs.removeAll()
+		attachedHandle = nil
+		focusedTabs.removeAll()
+		stoppedTabs.removeAll()
+		mutedTabs.removeAll()
+		mutedCalls.removeAll()
+		findCalls.removeAll()
+		stopFindCalls.removeAll()
+		zoomLevels.removeAll()
+		permissionResponses.removeAll()
+		editCommands.removeAll()
+		devToolsShown.removeAll()
+		devToolsClosed.removeAll()
+		inspectedPoints.removeAll()
+		onCall = nil
+		onPermissionRespond = nil
+	}
+
+	static func emitProfileReady(profile: ri_handle) {
+		var event = ri_event()
+		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+		event.type = RI_PROFILE_READY
+		event.profile = profile
+		event.code = Int32(RI_OK.rawValue)
+		withUnsafePointer(to: &event) { callback?(context, $0) }
+	}
+
+	static func emit(
+		_ type: ri_event_type,
+		profile: ri_handle,
+		tab: ri_handle,
+		code: Int32 = 0,
+		booleanFlag: Int32 = 0,
+		url: String? = nil
+	) {
+		let send: (UnsafePointer<CChar>?) -> Void = { cURL in
+			var event = ri_event()
+			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+			event.type = type
+			event.profile = profile
+			event.tab = tab
+			event.code = code
+			event.boolean_flag = booleanFlag
+			event.url = cURL
+			withUnsafePointer(to: &event) { callback?(context, $0) }
+		}
+		if let url {
+			url.withCString { send($0) }
+		} else {
+			send(nil)
+		}
+	}
+
+	static func emitProgress(profile: ri_handle, tab: ri_handle, progress: Double) {
+		var event = ri_event()
+		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+		event.type = RI_LOAD_PROGRESS_CHANGED
+		event.profile = profile
+		event.tab = tab
+		event.progress = progress
+		withUnsafePointer(to: &event) { callback?(context, $0) }
+	}
+
+	static func emitZoomChanged(profile: ri_handle, tab: ri_handle, factor: Double) {
+		var event = ri_event()
+		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+		event.type = RI_ZOOM_CHANGED
+		event.profile = profile
+		event.tab = tab
+		event.progress = factor
+		withUnsafePointer(to: &event) { callback?(context, $0) }
+	}
+
+	static func emitFindResult(
+		profile: ri_handle,
+		tab: ri_handle,
+		requestID: UInt64,
+		matches: Int32,
+		ordinal: Int32,
+		finalUpdate: Bool
+	) {
+		var data = ri_find_data(
+			request_id: requestID,
+			number_of_matches: matches,
+			active_match_ordinal: ordinal,
+			final_update: finalUpdate ? 1 : 0
+		)
+		withUnsafePointer(to: &data) { dataPtr in
+			var event = ri_event()
+			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+			event.type = RI_FIND_RESULT
+			event.profile = profile
+			event.tab = tab
+			event.request_id = requestID
+			event.find_result = dataPtr
+			withUnsafePointer(to: &event) { callback?(context, $0) }
+		}
+	}
+
+	static func emitPermissionRequested(
+		profile: ri_handle,
+		tab: ri_handle,
+		requestID: UInt64,
+		type: ri_permission_type,
+		origin: String
+	) {
+		origin.withCString { cOrigin in
+			var event = ri_event()
+			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+			event.type = RI_PERMISSION_REQUESTED
+			event.profile = profile
+			event.tab = tab
+			event.request_id = requestID
+			event.code = Int32(type.rawValue)
+			event.url = cOrigin
+			withUnsafePointer(to: &event) { callback?(context, $0) }
+		}
+	}
+
+	static func makeAPI() -> ri_api_v2 {
+		var api = ri_api_v2()
+		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
+		api.api_version = RI_API_VERSION_2
+
+		api.set_event_callback = { cb, ctx in
+			ParityMockSDK.callback = cb
+			ParityMockSDK.context = ctx
+			return RI_OK
+		}
+		api.profile_open = { _, outProfile in
+			let handle = ParityMockSDK.nextHandle
+			ParityMockSDK.nextHandle += 1
+			outProfile?.pointee = handle
+			return RI_OK
+		}
+		api.profile_close = { _ in RI_OK }
+		api.omnibar_open = { _, _, _, outSession in
+			let handle = ParityMockSDK.nextHandle
+			ParityMockSDK.nextHandle += 1
+			outSession?.pointee = handle
+			return RI_OK
+		}
+		api.omnibar_close = { _ in RI_OK }
+		api.omnibar_cancel = { _ in RI_OK }
+		api.favicon_open = { _, _, _, outSession in
+			let handle = ParityMockSDK.nextHandle
+			ParityMockSDK.nextHandle += 1
+			outSession?.pointee = handle
+			return RI_OK
+		}
+		api.favicon_close = { _ in RI_OK }
+		api.favicon_cancel = { _ in RI_OK }
+		api.favicon_query = { _, _, _ in RI_OK }
+
+		api.tab_create = { _, _, outTab in
+			let handle = ParityMockSDK.nextHandle
+			ParityMockSDK.nextHandle += 1
+			ParityMockSDK.liveTabs.insert(handle)
+			ParityMockSDK.zoomLevels[handle] = 1.0
+			outTab?.pointee = handle
+			return RI_OK
+		}
+		api.tab_close = { handle in
+			ParityMockSDK.liveTabs.remove(handle)
+			if ParityMockSDK.attachedHandle == handle { ParityMockSDK.attachedHandle = nil }
+			return RI_OK
+		}
+		api.tab_attach = { handle, _ in
+			ParityMockSDK.attachedHandle = handle
+			ParityMockSDK.onCall?("tab_attach(\(handle))")
+			return RI_OK
+		}
+		api.tab_detach = { handle in
+			if ParityMockSDK.attachedHandle == handle { ParityMockSDK.attachedHandle = nil }
+			ParityMockSDK.onCall?("tab_detach(\(handle))")
+			return RI_OK
+		}
+		api.tab_set_visible = { handle, visible in
+			ParityMockSDK.onCall?("tab_set_visible(\(handle),\(visible))")
+			return RI_OK
+		}
+		api.tab_focus = { handle in
+			ParityMockSDK.focusedTabs.append(handle)
+			ParityMockSDK.onCall?("tab_focus(\(handle))")
+			return RI_OK
+		}
+		api.tab_stop = { handle in
+			ParityMockSDK.stoppedTabs.append(handle)
+			return RI_OK
+		}
+		api.tab_set_muted = { handle, muted in
+			let isMuted = muted != 0
+			ParityMockSDK.mutedTabs[handle] = isMuted
+			ParityMockSDK.mutedCalls.append((handle, isMuted))
+			return RI_OK
+		}
+		api.tab_is_muted = { handle, outMuted in
+			outMuted?.pointee = (ParityMockSDK.mutedTabs[handle] == true) ? 1 : 0
+			return RI_OK
+		}
+		api.tab_find = { handle, queryPtr, forward, matchCase, findNext in
+			let query = queryPtr.map { String(cString: $0) } ?? ""
+			ParityMockSDK.findCalls.append((handle, query, forward != 0, matchCase != 0, findNext != 0))
+			return RI_OK
+		}
+		api.tab_stop_find = { handle, clear in
+			ParityMockSDK.stopFindCalls.append((handle, clear != 0))
+			return RI_OK
+		}
+		api.tab_set_zoom = { handle, factor in
+			ParityMockSDK.zoomLevels[handle] = factor
+			return RI_OK
+		}
+		api.tab_get_zoom = { handle, outFactor in
+			outFactor?.pointee = ParityMockSDK.zoomLevels[handle] ?? 1.0
+			return RI_OK
+		}
+		api.tab_respond_permission = { requestID, decision in
+			ParityMockSDK.permissionResponses.append((requestID, decision))
+			ParityMockSDK.onPermissionRespond?(requestID, decision)
+			return RI_OK
+		}
+		api.tab_execute_edit_command = { handle, cmdPtr in
+			let cmd = cmdPtr.map { String(cString: $0) } ?? ""
+			ParityMockSDK.editCommands.append((handle, cmd))
+			return RI_OK
+		}
+		api.tab_show_devtools = { handle, detached in
+			ParityMockSDK.devToolsShown.append((handle, detached))
+			return RI_OK
+		}
+		api.tab_close_devtools = { handle in
+			ParityMockSDK.devToolsClosed.append(handle)
+			return RI_OK
+		}
+		api.tab_inspect_element_at = { handle, x, y in
+			ParityMockSDK.inspectedPoints.append((handle, x, y))
+			return RI_OK
+		}
+		return api
+	}
+}
