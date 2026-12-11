@@ -110,6 +110,15 @@ final class ArcLayoutContainerView: NSView {
         sidebar.apply(presentation, animated: animated)
     }
 
+    func stepDockingTransition(progress: CGFloat) {
+        guard let animation = dockingAnimation else { return }
+        let clamped = min(max(progress, 0), 1)
+        animation.applyStep(clamped)
+        if clamped >= 1 {
+            dockingAnimation = nil
+        }
+    }
+
     override func layout() {
         super.layout()
         background.frame = bounds
@@ -146,6 +155,11 @@ private final class SidebarDockingAnimation: NSAnimation {
 
     override var currentProgress: NSAnimation.Progress {
         didSet { update(CGFloat(currentValue)) }
+    }
+
+    func applyStep(_ progress: CGFloat) {
+        stop()
+        currentProgress = NSAnimation.Progress(progress)
     }
 }
 

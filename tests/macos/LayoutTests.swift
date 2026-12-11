@@ -650,33 +650,55 @@ struct LayoutTests {
 		let content = NSView(frame: container.stage.webHostView.bounds)
 		content.autoresizingMask = [.width, .height]
 		container.stage.webHostView.addSubview(content)
-		// Settle queued SwiftUI layout before timing the native animation.
-		RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
 		let dockedWidth = container.stage.frame.width
+		let floatingFrame = container.bounds.insetBy(dx: 6, dy: 6)
+		let floatingWidth = floatingFrame.width
 		let verticalOrigin = container.stage.frame.minY
 		let viewportHeight = container.stage.frame.height
 		var state = container.presentation
 		state.hasActiveTab = true
 		state.togglePinned()
 		container.apply(state)
-		RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.10))
-		precondition(container.stage.frame.width > dockedWidth && container.stage.frame.width < container.bounds.width - 12,
+		container.stepDockingTransition(progress: 0.0)
+		precondition(abs(container.stage.frame.width - dockedWidth) < 0.01,
+		             "undocking at progress 0.0 must start at docked geometry")
+		container.stepDockingTransition(progress: 0.5)
+		precondition(container.stage.frame.width > dockedWidth && container.stage.frame.width < floatingWidth,
 		             "undocking must pass through intermediate native viewport sizes")
 		precondition(container.stage.frame.minY == verticalOrigin && container.stage.frame.height == viewportHeight,
 		             "sidebar animation must keep the vertical viewport fixed")
 		precondition(container.stage.webHostView.frame == container.stage.bounds, "web host must resize with every transition frame")
 		precondition(container.stage.overlayHostView.frame == container.stage.bounds, "overlay host must resize with every transition frame")
 		precondition(content.frame == container.stage.webHostView.bounds, "attached content must resize with every transition frame")
+		container.stepDockingTransition(progress: 1.0)
+		precondition(container.stage.frame == floatingFrame, "completed undocking transition must reach floating geometry")
+
+		state.togglePinned()
+		container.apply(state)
+		container.stepDockingTransition(progress: 0.0)
+		precondition(container.stage.frame == floatingFrame, "docking at progress 0.0 must start at floating geometry")
+		container.stepDockingTransition(progress: 0.5)
+		precondition(container.stage.frame.width > dockedWidth && container.stage.frame.width < floatingWidth,
+		             "docking must pass through intermediate native viewport sizes")
 		let intermediate = container.stage.frame
 		state.togglePinned()
 		container.apply(state)
 		precondition(container.stage.frame == intermediate, "reversing a transition must continue from the current viewport")
-		RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.40))
-		precondition(abs(container.stage.frame.width - dockedWidth) < 0.01, "reversed transition must reach docked geometry")
+		container.stepDockingTransition(progress: 0.5)
+		precondition(container.stage.frame.width > intermediate.width && container.stage.frame.width < floatingWidth,
+		             "reversing must continue smoothly toward the new target width")
+		container.stepDockingTransition(progress: 1.0)
+		precondition(container.stage.frame == floatingFrame, "reversed transition must reach floating geometry")
+
+		state.togglePinned()
+		container.apply(state)
+		container.stepDockingTransition(progress: 1.0)
+		precondition(abs(container.stage.frame.width - dockedWidth) < 0.01, "completed docking transition must reach docked geometry")
+
 		state.togglePinned()
 		container.apply(state)
 		container.apply(state, animated: false)
-		precondition(container.stage.frame == container.bounds.insetBy(dx: 6, dy: 6), "nonanimated updates must finish an active transition immediately")
+		precondition(container.stage.frame == floatingFrame, "nonanimated updates must finish an active transition immediately")
 	}
 
 	static func testContentStageBounds() {
