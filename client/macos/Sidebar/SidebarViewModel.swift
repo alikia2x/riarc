@@ -46,6 +46,20 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarRemoveDownload(_ id: UUID)
 	func sidebarClearCompletedDownloads()
 	func sidebarDismissStackDownload(_ id: UUID)
+	func sidebarCopyCleanURL()
+	func sidebarSetSitePermission(origin: String, permissionType: Int32, decision: Int32)
+	func sidebarResetSitePermission(origin: String, permissionType: Int32)
+	func sidebarClearSiteData(origin: String)
+	func sidebarToggleBoost(_ boostID: UUID)
+	func sidebarOpenHistoryURL(_ url: String)
+	func sidebarDeleteHistoryEntry(_ id: UUID)
+	func sidebarClearHistory()
+	func sidebarZoomIn()
+	func sidebarZoomOut()
+	func sidebarResetZoom()
+	func sidebarFind()
+	func sidebarPrint()
+	func sidebarToggleDevTools()
 }
 
 extension SidebarActionDelegate {
@@ -88,6 +102,20 @@ extension SidebarActionDelegate {
 	func sidebarRemoveDownload(_ id: UUID) {}
 	func sidebarClearCompletedDownloads() {}
 	func sidebarDismissStackDownload(_ id: UUID) {}
+	func sidebarCopyCleanURL() {}
+	func sidebarSetSitePermission(origin: String, permissionType: Int32, decision: Int32) {}
+	func sidebarResetSitePermission(origin: String, permissionType: Int32) {}
+	func sidebarClearSiteData(origin: String) {}
+	func sidebarToggleBoost(_ boostID: UUID) {}
+	func sidebarOpenHistoryURL(_ url: String) {}
+	func sidebarDeleteHistoryEntry(_ id: UUID) {}
+	func sidebarClearHistory() {}
+	func sidebarZoomIn() {}
+	func sidebarZoomOut() {}
+	func sidebarResetZoom() {}
+	func sidebarFind() {}
+	func sidebarPrint() {}
+	func sidebarToggleDevTools() {}
 }
 
 struct SidebarSpaceItem: Identifiable, Equatable {
@@ -268,6 +296,10 @@ struct SidebarSnapshot {
 	var workspaceItems: [SidebarItemRecord] = []
 	var recentArchives: [ArchiveRecord] = []
 	var downloads: [DownloadRecord] = []
+	var historyEntries: [HistoryEntryRecord] = []
+	var activeSiteOrigin: String? = nil
+	var activeSitePermissions: [SitePermissionRecord] = []
+	var activeSiteBoosts: [ImportedBoostRecord] = []
 	var dismissedStackDownloadIDs: Set<UUID> = []
 	var autoArchiveSchedule: AutoArchiveSchedule = .twelveHours
 	var tabSleepSchedule: TabSleepSchedule = .thirtyMinutes
@@ -280,6 +312,8 @@ struct SidebarSnapshot {
 	var isLoading = false
 	var loadProgress: Double = 0
 	var zoomFactor: Double = 1.0
+	var copiedCleanURLToken: Int = 0
+	var historyPresentationToken: Int = 0
 	var animated = true
 
 	var stackDownloads: [DownloadRecord] {
@@ -602,6 +636,65 @@ final class SidebarViewModel: ObservableObject {
 		delegate?.sidebarDismissStackDownload(id)
 	}
 
+	func copyCleanURL() {
+		delegate?.sidebarCopyCleanURL()
+	}
+
+	func setSitePermission(origin: String, permissionType: Int32, decision: Int32) {
+		delegate?.sidebarSetSitePermission(origin: origin, permissionType: permissionType, decision: decision)
+	}
+
+	func resetSitePermission(origin: String, permissionType: Int32) {
+		delegate?.sidebarResetSitePermission(origin: origin, permissionType: permissionType)
+	}
+
+	func clearSiteData(origin: String) {
+		delegate?.sidebarClearSiteData(origin: origin)
+	}
+
+	func toggleBoost(_ boostID: UUID) {
+		delegate?.sidebarToggleBoost(boostID)
+	}
+
+	func openHistoryURL(_ url: String) {
+		finishDrag()
+		delegate?.sidebarOpenHistoryURL(url)
+	}
+
+	func deleteHistoryEntry(_ id: UUID) {
+		finishDrag()
+		delegate?.sidebarDeleteHistoryEntry(id)
+	}
+
+	func clearHistory() {
+		finishDrag()
+		delegate?.sidebarClearHistory()
+	}
+
+	func zoomIn() {
+		delegate?.sidebarZoomIn()
+	}
+
+	func zoomOut() {
+		delegate?.sidebarZoomOut()
+	}
+
+	func resetZoom() {
+		delegate?.sidebarResetZoom()
+	}
+
+	func find() {
+		delegate?.sidebarFind()
+	}
+
+	func print() {
+		delegate?.sidebarPrint()
+	}
+
+	func toggleDevTools() {
+		delegate?.sidebarToggleDevTools()
+	}
+
 	static func finderItemProvider(for record: DownloadRecord) -> NSItemProvider? {
 		guard let url = record.finderDragURL else { return nil }
 		return NSItemProvider(contentsOf: url)
@@ -623,6 +716,35 @@ final class SidebarViewModel: ObservableObject {
 		return archives.filter { record in
 			record.title.localizedCaseInsensitiveContains(trimmed)
 				|| record.url.localizedCaseInsensitiveContains(trimmed)
+		}
+	}
+
+	static func filteredHistory(_ entries: [HistoryEntryRecord], matching query: String) -> [HistoryEntryRecord] {
+		let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return entries }
+		return entries.filter { entry in
+			entry.title.localizedCaseInsensitiveContains(trimmed)
+				|| entry.url.localizedCaseInsensitiveContains(trimmed)
+		}
+	}
+
+	static func matchingBoosts(forHost host: String?, in boosts: [ImportedBoostRecord]) -> [ImportedBoostRecord] {
+		guard let rawHost = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+		      !rawHost.isEmpty else {
+			return []
+		}
+		return boosts.filter { boost in
+			let pattern = boost.hostPattern.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+			guard !pattern.isEmpty else { return false }
+			if pattern == "*" || pattern == "*.*" {
+				return true
+			}
+			if pattern.hasPrefix("*.") {
+				let suffix = String(pattern.dropFirst(2))
+				guard !suffix.isEmpty else { return false }
+				return rawHost == suffix || rawHost.hasSuffix("." + suffix)
+			}
+			return rawHost == pattern
 		}
 	}
 

@@ -46,6 +46,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	private let state = WorkspaceSessionState()
 	private let faviconStoreFactory: (UnsafePointer<ri_api_v2>, ri_handle) -> FaviconStore
 	private let now: () -> Date
+	private let copyTextToPasteboard: (String) -> Void
 	private var autoArchiveTimer: Timer?
 	private let scriptTracker = JavaScriptRequestTracker()
 	let tabSleepManager: TabSleepManager
@@ -124,12 +125,18 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		showWindow: Bool = true,
 		faviconStoreFactory: ((UnsafePointer<ri_api_v2>, ri_handle) -> FaviconStore)? = nil,
 		now: @escaping () -> Date = Date.init,
-		hangTimeoutSeconds: TimeInterval = 10.0
+		hangTimeoutSeconds: TimeInterval = 10.0,
+		copyTextToPasteboard: @escaping (String) -> Void = { text in
+			let pasteboard = NSPasteboard.general
+			pasteboard.clearContents()
+			pasteboard.setString(text, forType: .string)
+		}
 	) {
 		self.api = api
 		self.store = store
 		self.faviconStoreFactory = faviconStoreFactory ?? { FaviconStore(api: $0, profile: $1) }
 		self.now = now
+		self.copyTextToPasteboard = copyTextToPasteboard
 		self.tabSleepManager = TabSleepManager(now: now)
 		self.recoveryMonitor = TabRecoveryMonitor(now: now, hangTimeoutSeconds: hangTimeoutSeconds)
 		super.init()
@@ -2406,9 +2413,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 	func respondToPermission(requestID: UInt64, decision: ri_permission_decision) {
 		var matchedItemID: UUID?
+		var matchedPrompt: PendingPermissionPrompt?
 		for (itemID, var runtime) in state.liveTabStates {
 			if let index = runtime.pendingPermissions.firstIndex(where: { $0.requestID == requestID }) {
-				runtime.pendingPermissions.remove(at: index)
+				matchedPrompt = runtime.pendingPermissions.remove(at: index)
 				state.liveTabStates[itemID] = runtime
 				matchedItemID = itemID
 				break
@@ -2417,6 +2425,28 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		let status = api.pointee.tab_respond_permission?(requestID, decision) ?? RI_UNSUPPORTED
 		if status != RI_INVALID_HANDLE {
 			report(status, operation: "respond to permission")
+		}
+		if let prompt = matchedPrompt,
+		   let itemID = matchedItemID,
+		   let item = state.item(for: itemID),
+		   decision == RI_PERMISSION_ALLOW_PERSISTENT || decision == RI_PERMISSION_DENY {
+			let normalizedOrigin = URLCleaner.normalizedOrigin(for: prompt.origin)
+				?? prompt.origin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+			if !normalizedOrigin.isEmpty {
+				do {
+					try store.upsertSitePermission(
+						profileID: item.profileID,
+						origin: normalizedOrigin,
+						permissionType: prompt.permissionType,
+						decision: Int32(decision.rawValue),
+						updatedAt: now()
+					)
+					state.snapshot.sitePermissions = try store.listAllSitePermissions()
+					refresh()
+				} catch {
+					reportStoreError(error, operation: "persist site permission")
+				}
+			}
 		}
 		if matchedItemID == state.activeItem?.id || status == RI_INVALID_HANDLE {
 			syncStageOverlays()
@@ -2536,13 +2566,156 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 	func copyCleanURLForActiveTab() {
 		guard let url = state.activeItem?.effectiveURL, !url.isEmpty else { return }
-		let pasteboard = NSPasteboard.general
-		pasteboard.clearContents()
-		pasteboard.setString(url, forType: .string)
+		let cleaned = URLCleaner.clean(url)
+		copyTextToPasteboard(cleaned)
+		state.copiedCleanURLToken &+= 1
+		refresh()
 	}
 
 	func showHistoryView() {
-		// Wired for Slice 3D history viewer presentation.
+		state.historyPresentationToken &+= 1
+		refresh()
+	}
+
+	func setSitePermission(origin: String, permissionType: Int32, decision: Int32) {
+		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else { return }
+		let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin)
+			?? origin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+		guard !normalizedOrigin.isEmpty else { return }
+		do {
+			try store.upsertSitePermission(
+				profileID: profileID,
+				origin: normalizedOrigin,
+				permissionType: permissionType,
+				decision: decision,
+				updatedAt: now()
+			)
+			state.snapshot.sitePermissions = try store.listAllSitePermissions()
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "set site permission")
+		}
+	}
+
+	func resetSitePermission(origin: String, permissionType: Int32) {
+		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else { return }
+		let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin)
+			?? origin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+		guard !normalizedOrigin.isEmpty else { return }
+		do {
+			try store.deleteSitePermission(
+				profileID: profileID,
+				origin: normalizedOrigin,
+				permissionType: permissionType
+			)
+			state.snapshot.sitePermissions = try store.listAllSitePermissions()
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "reset site permission")
+		}
+	}
+
+	func toggleBoostEnabled(_ boostID: UUID) {
+		guard let index = state.snapshot.boosts.firstIndex(where: { $0.id == boostID }) else { return }
+		let nextEnabled = !state.snapshot.boosts[index].isEnabled
+		do {
+			try store.setBoostEnabled(boostID: boostID, isEnabled: nextEnabled)
+			state.snapshot.boosts[index].isEnabled = nextEnabled
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "toggle boost")
+		}
+	}
+
+	func clearSiteData(origin: String) {
+		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else { return }
+		let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin)
+			?? origin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+		guard !normalizedOrigin.isEmpty else { return }
+		do {
+			try store.deleteOriginHistory(profileID: profileID, origin: normalizedOrigin)
+			try store.deleteOriginPermissions(profileID: profileID, origin: normalizedOrigin)
+			state.snapshot.historyEntries = try store.listHistoryEntries()
+			state.snapshot.sitePermissions = try store.listAllSitePermissions()
+		} catch {
+			reportStoreError(error, operation: "clear site data")
+			return
+		}
+
+		let clearStorageScript = "try{localStorage.clear();sessionStorage.clear();}catch(e){}"
+		for itemID in state.tabHandles.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+			guard let handle = state.tabHandles[itemID],
+			      let item = state.item(for: itemID),
+			      item.profileID == profileID,
+			      let itemURL = item.effectiveURL,
+			      URLCleaner.normalizedOrigin(for: itemURL) == normalizedOrigin else {
+				continue
+			}
+			let zoomStatus = api.pointee.tab_set_zoom?(handle, 1.0) ?? RI_UNSUPPORTED
+			if zoomStatus == RI_OK {
+				state.liveTabStates[itemID]?.zoomFactor = 1.0
+			}
+			_ = evaluateJavaScript(tabHandle: handle, itemID: itemID, script: clearStorageScript) { _ in }
+		}
+		refresh()
+	}
+
+	func openHistoryURL(_ url: String) {
+		let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty,
+		      let profile = state.activeProfile ?? state.snapshot.profiles.first,
+		      let profileHandle = state.profileHandles[profile.id] else { return }
+		let matchingTitle = state.snapshot.historyEntries.first {
+			$0.profileID == profile.id && $0.url == trimmed
+		}?.title
+		let title = (matchingTitle?.isEmpty == false) ? matchingTitle! : trimmed
+		var newHandle: ri_handle = 0
+		let status = trimmed.withCString { api.pointee.tab_create?(profileHandle, $0, &newHandle) ?? RI_FAILED }
+		report(status, operation: "open history URL")
+		guard status == RI_OK, newHandle != 0 else { return }
+		insertTodayTab(
+			handle: newHandle,
+			profileID: profile.id,
+			sourceItem: nil,
+			url: trimmed,
+			title: title,
+			insertAtTopByDefault: true,
+			inBackground: false
+		)
+	}
+
+	func deleteHistoryEntry(_ id: UUID) {
+		do {
+			try store.deleteHistoryEntry(id: id)
+			state.snapshot.historyEntries = try store.listHistoryEntries()
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "delete history entry")
+		}
+	}
+
+	func clearHistory() {
+		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else { return }
+		do {
+			try store.clearHistory(profileID: profileID)
+			state.snapshot.historyEntries = try store.listHistoryEntries()
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "clear history")
+		}
+	}
+
+	static func shouldRecordHistoryURL(_ rawURL: String) -> Bool {
+		let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty,
+		      let components = URLComponents(string: trimmed),
+		      let scheme = components.scheme?.lowercased() else {
+			return false
+		}
+		if scheme == "http" || scheme == "https" {
+			return !(components.host ?? "").isEmpty
+		}
+		return scheme == "file"
 	}
 
 	private func evaluateJavaScript(
@@ -3997,6 +4170,62 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		dismissDownloadFromStack(id)
 	}
 
+	func sidebarCopyCleanURL() {
+		copyCleanURLForActiveTab()
+	}
+
+	func sidebarSetSitePermission(origin: String, permissionType: Int32, decision: Int32) {
+		setSitePermission(origin: origin, permissionType: permissionType, decision: decision)
+	}
+
+	func sidebarResetSitePermission(origin: String, permissionType: Int32) {
+		resetSitePermission(origin: origin, permissionType: permissionType)
+	}
+
+	func sidebarClearSiteData(origin: String) {
+		clearSiteData(origin: origin)
+	}
+
+	func sidebarToggleBoost(_ boostID: UUID) {
+		toggleBoostEnabled(boostID)
+	}
+
+	func sidebarOpenHistoryURL(_ url: String) {
+		openHistoryURL(url)
+	}
+
+	func sidebarDeleteHistoryEntry(_ id: UUID) {
+		deleteHistoryEntry(id)
+	}
+
+	func sidebarClearHistory() {
+		clearHistory()
+	}
+
+	func sidebarZoomIn() {
+		zoomInActiveTab()
+	}
+
+	func sidebarZoomOut() {
+		zoomOutActiveTab()
+	}
+
+	func sidebarResetZoom() {
+		resetZoomActiveTab()
+	}
+
+	func sidebarFind() {
+		openFindBar()
+	}
+
+	func sidebarPrint() {
+		printActiveTab()
+	}
+
+	func sidebarToggleDevTools() {
+		toggleDevToolsForActiveTab()
+	}
+
 	func windowShouldClose(_ sender: NSWindow) -> Bool {
 		_ = api.pointee.request_quit?()
 		return false
@@ -4266,12 +4495,38 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 					reportStoreError(error, operation: "update navigation title")
 				}
 			}
+			let pageURL = currentItem.currentURL ?? currentItem.effectiveURL ?? ""
+			if !newTitle.isEmpty, Self.shouldRecordHistoryURL(pageURL) {
+				do {
+					try store.updateHistoryTitle(profileID: currentItem.profileID, url: pageURL, title: newTitle)
+					state.snapshot.historyEntries = try store.listHistoryEntries()
+				} catch {
+					reportStoreError(error, operation: "update history title")
+				}
+			}
 		}
 		if event.type == RI_NAVIGATION_STARTED || event.type == RI_NAVIGATION_FINISHED {
 			if let url = event.url {
 				updateURLFromNavigation(String(cString: url), tabHandle: event.tab, item: currentItem)
 			}
 			let refreshedItem = state.item(for: itemID) ?? currentItem
+			if event.type == RI_NAVIGATION_FINISHED {
+				let visitedURL = event.url.map { String(cString: $0) } ?? refreshedItem.currentURL ?? ""
+				if Self.shouldRecordHistoryURL(visitedURL) {
+					let visitTitle = event.text.map { String(cString: $0) } ?? refreshedItem.title
+					do {
+						try store.recordHistoryVisit(
+							profileID: refreshedItem.profileID,
+							url: visitedURL,
+							title: visitTitle,
+							visitedAt: now()
+						)
+						state.snapshot.historyEntries = try store.listHistoryEntries()
+					} catch {
+						reportStoreError(error, operation: "record history visit")
+					}
+				}
+			}
 			if let effective = refreshedItem.effectiveURL {
 				requestCachedFavicon(for: itemID, profileID: refreshedItem.profileID, url: effective)
 			}

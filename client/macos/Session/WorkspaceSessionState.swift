@@ -102,6 +102,8 @@ final class WorkspaceSessionState {
 	var downloadRecordIDsBySDKID: [UInt64: UUID] = [:]
 	var downloadTabItemIDsByRecordID: [UUID: UUID] = [:]
 	var dismissedStackDownloadIDs: Set<UUID> = []
+	var copiedCleanURLToken: Int = 0
+	var historyPresentationToken: Int = 0
 	private static let maxTrackedIDs = 256
 	private var intentionalClosingTracker = BoundedFIFOIdentifierSet<ri_handle>(capacity: maxTrackedIDs)
 	private var removedSDKDownloadTracker = BoundedFIFOIdentifierSet<UInt64>(capacity: maxTrackedIDs)
@@ -396,14 +398,33 @@ final class WorkspaceSessionState {
 		let currentItemID = currentItem?.id
 		let activeHandle = currentItemID.flatMap { tabHandles[$0] }
 		let activeRuntime = currentItemID.flatMap { liveTabStates[$0] }
+		let locationURL = currentItem?.effectiveURL ?? ""
+		let activeSiteOrigin = URLCleaner.normalizedOrigin(for: locationURL)
+		let activeHost = URL(string: locationURL)?.host
 		let recentArchives: [ArchiveRecord]
 		let profileDownloads: [DownloadRecord]
+		let profileHistory: [HistoryEntryRecord]
+		let activeSitePermissions: [SitePermissionRecord]
+		let activeSiteBoosts: [ImportedBoostRecord]
 		if let profileID = profile?.id {
 			recentArchives = Array(snapshot.archives.filter { $0.profileID == profileID }.prefix(100))
 			profileDownloads = snapshot.downloads.filter { $0.profileID == profileID }
+			profileHistory = Array(snapshot.historyEntries.filter { $0.profileID == profileID }.prefix(200))
+			if let activeSiteOrigin {
+				activeSitePermissions = snapshot.sitePermissions.filter {
+					$0.profileID == profileID && $0.origin == activeSiteOrigin
+				}
+			} else {
+				activeSitePermissions = []
+			}
+			let profileBoosts = snapshot.boosts.filter { $0.profileID == nil || $0.profileID == profileID }
+			activeSiteBoosts = SidebarViewModel.matchingBoosts(forHost: activeHost, in: profileBoosts)
 		} else {
 			recentArchives = []
 			profileDownloads = []
+			profileHistory = []
+			activeSitePermissions = []
+			activeSiteBoosts = []
 		}
 
 		return SidebarSnapshot(
@@ -422,18 +443,24 @@ final class WorkspaceSessionState {
 			workspaceItems: workspaceItems(for: space),
 			recentArchives: recentArchives,
 			downloads: profileDownloads,
+			historyEntries: profileHistory,
+			activeSiteOrigin: activeSiteOrigin,
+			activeSitePermissions: activeSitePermissions,
+			activeSiteBoosts: activeSiteBoosts,
 			dismissedStackDownloadIDs: dismissedStackDownloadIDs,
 			autoArchiveSchedule: snapshot.autoArchiveSchedule,
 			tabSleepSchedule: snapshot.tabSleepSchedule,
 			canUndoWorkspace: canUndoWorkspace,
 			undoActionName: undoActionName,
-			locationURL: currentItem?.effectiveURL ?? "",
+			locationURL: locationURL,
 			locationFavicon: currentItemID.flatMap { faviconImagesByItemID[$0] },
 			canGoBack: activeRuntime?.canGoBack ?? false,
 			canGoForward: activeRuntime?.canGoForward ?? false,
 			isLoading: activeRuntime?.isLoading ?? false,
 			loadProgress: activeRuntime?.loadProgress ?? 0,
 			zoomFactor: activeRuntime?.zoomFactor ?? 1.0,
+			copiedCleanURLToken: copiedCleanURLToken,
+			historyPresentationToken: historyPresentationToken,
 			animated: animated
 		)
 	}

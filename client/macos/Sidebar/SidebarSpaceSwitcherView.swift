@@ -7,6 +7,7 @@ struct SidebarSpaceSwitcherView: View {
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	@State private var showingCreateSpace = false
+	@State private var showingHistory = false
 	@State private var showingArchives = false
 	@State private var showingDownloads = false
 	@State private var renamingSpace: SidebarSpaceItem?
@@ -31,6 +32,20 @@ struct SidebarSpaceSwitcherView: View {
 
 	var body: some View {
 		HStack(spacing: 6) {
+			SidebarIconButton(
+				symbol: "clock.arrow.circlepath",
+				label: "History",
+				foreground: colors.toolbarIcon,
+				hoverFill: colors.hover,
+				symbolSize: 13
+			) {
+				showingHistory = true
+			}
+			.popover(isPresented: $showingHistory, arrowEdge: .top) {
+				SidebarHistoryView(model: model, isPresented: $showingHistory)
+					.id(model.snapshot.activeProfile?.id)
+			}
+
 			SidebarIconButton(
 				symbol: "archivebox",
 				label: "Recent Archives",
@@ -139,6 +154,11 @@ struct SidebarSpaceSwitcherView: View {
 			.padding(10)
 		}
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: model.snapshot.activeSpaceID)
+		.onChange(of: model.snapshot.historyPresentationToken) { _, token in
+			if token > 0 {
+				showingHistory = true
+			}
+		}
 	}
 
 	private func commitSpaceRename(_ space: SidebarSpaceItem) {

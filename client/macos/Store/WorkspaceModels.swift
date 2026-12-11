@@ -545,6 +545,57 @@ struct DownloadRecord: Identifiable, Equatable, Sendable {
 	}
 }
 
+struct HistoryEntryRecord: Identifiable, Equatable, Sendable {
+	var id: UUID
+	var profileID: UUID
+	var url: String
+	var title: String
+	var visitCount: Int
+	var lastVisitedAt: Date
+
+	init(
+		id: UUID = UUID(),
+		profileID: UUID,
+		url: String,
+		title: String,
+		visitCount: Int = 1,
+		lastVisitedAt: Date = Date()
+	) {
+		self.id = id
+		self.profileID = profileID
+		self.url = url
+		self.title = title
+		self.visitCount = visitCount
+		self.lastVisitedAt = lastVisitedAt
+	}
+}
+
+struct SitePermissionRecord: Identifiable, Equatable, Sendable {
+	var profileID: UUID
+	var origin: String
+	var permissionType: Int32
+	var decision: Int32
+	var updatedAt: Date
+
+	var id: String {
+		"\(profileID.uuidString):\(origin):\(permissionType)"
+	}
+
+	init(
+		profileID: UUID,
+		origin: String,
+		permissionType: Int32,
+		decision: Int32,
+		updatedAt: Date = Date()
+	) {
+		self.profileID = profileID
+		self.origin = origin
+		self.permissionType = permissionType
+		self.decision = decision
+		self.updatedAt = updatedAt
+	}
+}
+
 struct WorkspaceSnapshot: Equatable, Sendable {
 	var profiles: [ProfileRecord]
 	var spaces: [SpaceRecord]
@@ -552,6 +603,8 @@ struct WorkspaceSnapshot: Equatable, Sendable {
 	var archives: [ArchiveRecord]
 	var boosts: [ImportedBoostRecord]
 	var downloads: [DownloadRecord]
+	var historyEntries: [HistoryEntryRecord]
+	var sitePermissions: [SitePermissionRecord]
 	var activeSpaceID: UUID?
 	var autoArchiveSchedule: AutoArchiveSchedule
 	var tabSleepSchedule: TabSleepSchedule
@@ -563,6 +616,8 @@ struct WorkspaceSnapshot: Equatable, Sendable {
 		archives: [ArchiveRecord] = [],
 		boosts: [ImportedBoostRecord] = [],
 		downloads: [DownloadRecord] = [],
+		historyEntries: [HistoryEntryRecord] = [],
+		sitePermissions: [SitePermissionRecord] = [],
 		activeSpaceID: UUID? = nil,
 		autoArchiveSchedule: AutoArchiveSchedule = .twelveHours,
 		tabSleepSchedule: TabSleepSchedule = .thirtyMinutes
@@ -573,6 +628,8 @@ struct WorkspaceSnapshot: Equatable, Sendable {
 		self.archives = archives
 		self.boosts = boosts
 		self.downloads = downloads
+		self.historyEntries = historyEntries
+		self.sitePermissions = sitePermissions
 		self.activeSpaceID = activeSpaceID
 		self.autoArchiveSchedule = autoArchiveSchedule
 		self.tabSleepSchedule = tabSleepSchedule

@@ -386,7 +386,7 @@ enum WorkspaceDownloadsTests {
 			var stmt: OpaquePointer?
 			precondition(sqlite3_prepare_v2(verifyDB, "SELECT MAX(version) FROM schema_migrations;", -1, &stmt, nil) == SQLITE_OK && stmt != nil)
 			defer { sqlite3_finalize(stmt) }
-			precondition(sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int64(stmt, 0) == 3, "schema_migrations must be upgraded to version 3")
+			precondition(sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int64(stmt, 0) >= 3, "schema_migrations must be upgraded to at least version 3")
 		} catch {
 			preconditionFailure("testV2ToV3MigrationAndDownloadStoreCRUD failed: \(error)")
 		}

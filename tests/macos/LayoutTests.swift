@@ -45,6 +45,20 @@ final class MockSidebarActionDelegate: SidebarActionDelegate {
 	var removedDownloadIDs: [UUID] = []
 	var dismissedStackDownloadIDs: [UUID] = []
 	var clearedCompletedDownloadsCount = 0
+	var copyCleanURLCount = 0
+	var setPermissions: [(origin: String, type: Int32, decision: Int32)] = []
+	var resetPermissions: [(origin: String, type: Int32)] = []
+	var clearedSiteDataOrigins: [String] = []
+	var toggledBoostIDs: [UUID] = []
+	var openedHistoryURLs: [String] = []
+	var deletedHistoryIDs: [UUID] = []
+	var clearedHistoryCount = 0
+	var zoomInCount = 0
+	var zoomOutCount = 0
+	var resetZoomCount = 0
+	var findCount = 0
+	var printCount = 0
+	var toggleDevToolsCount = 0
 
 	func sidebarPerform(_ command: BrowserCommand) {
 		lastCommand = command
@@ -127,6 +141,62 @@ final class MockSidebarActionDelegate: SidebarActionDelegate {
 	func sidebarDismissStackDownload(_ id: UUID) {
 		dismissedStackDownloadIDs.append(id)
 	}
+
+	func sidebarCopyCleanURL() {
+		copyCleanURLCount += 1
+	}
+
+	func sidebarSetSitePermission(origin: String, permissionType: Int32, decision: Int32) {
+		setPermissions.append((origin, permissionType, decision))
+	}
+
+	func sidebarResetSitePermission(origin: String, permissionType: Int32) {
+		resetPermissions.append((origin, permissionType))
+	}
+
+	func sidebarClearSiteData(origin: String) {
+		clearedSiteDataOrigins.append(origin)
+	}
+
+	func sidebarToggleBoost(_ boostID: UUID) {
+		toggledBoostIDs.append(boostID)
+	}
+
+	func sidebarOpenHistoryURL(_ url: String) {
+		openedHistoryURLs.append(url)
+	}
+
+	func sidebarDeleteHistoryEntry(_ id: UUID) {
+		deletedHistoryIDs.append(id)
+	}
+
+	func sidebarClearHistory() {
+		clearedHistoryCount += 1
+	}
+
+	func sidebarZoomIn() {
+		zoomInCount += 1
+	}
+
+	func sidebarZoomOut() {
+		zoomOutCount += 1
+	}
+
+	func sidebarResetZoom() {
+		resetZoomCount += 1
+	}
+
+	func sidebarFind() {
+		findCount += 1
+	}
+
+	func sidebarPrint() {
+		printCount += 1
+	}
+
+	func sidebarToggleDevTools() {
+		toggleDevToolsCount += 1
+	}
 }
 
 @main
@@ -165,6 +235,7 @@ struct LayoutTests {
 		WorkspaceRecoverySleepTests.runAll()
 		WorkspaceBrowserParityTests.runAll()
 		WorkspaceDownloadsTests.runAll()
+		WorkspaceSiteControlsHistoryTests.runAll()
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
 	}
