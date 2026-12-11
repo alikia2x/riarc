@@ -30,34 +30,56 @@ private enum SiteControlsMockSDK {
 		withUnsafePointer(to: &event) { callback?(context, $0) }
 	}
 
-	static func emitNavigationFinished(profile: ri_handle, tab: ri_handle, url: String, title: String? = nil) {
+	static func emitNavigationStarted(profile: ri_handle, tab: ri_handle, url: String) {
 		url.withCString { cURL in
+			let textPtr = strdup("")
+			defer { free(textPtr) }
+			var event = ri_event()
+			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+			event.type = RI_NAVIGATION_STARTED
+			event.profile = profile
+			event.tab = tab
+			event.code = 0
+			event.url = cURL
+			event.text = UnsafePointer(textPtr)
+			withUnsafePointer(to: &event) { callback?(context, $0) }
+		}
+	}
+
+	static func emitNavigationFinished(
+		profile: ri_handle,
+		tab: ri_handle,
+		url: String,
+		code: Int32 = 0,
+		title: String? = nil
+	) {
+		url.withCString { cURL in
+			let textPtr = strdup(title ?? "")
+			defer { free(textPtr) }
 			var event = ri_event()
 			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
 			event.type = RI_NAVIGATION_FINISHED
 			event.profile = profile
 			event.tab = tab
+			event.code = code
 			event.url = cURL
-			if let title {
-				title.withCString { cTitle in
-					event.text = cTitle
-					withUnsafePointer(to: &event) { callback?(context, $0) }
-				}
-			} else {
-				withUnsafePointer(to: &event) { callback?(context, $0) }
-			}
+			event.text = UnsafePointer(textPtr)
+			withUnsafePointer(to: &event) { callback?(context, $0) }
 		}
 	}
 
-	static func emitTitleChanged(profile: ri_handle, tab: ri_handle, title: String) {
-		title.withCString { cTitle in
-			var event = ri_event()
-			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-			event.type = RI_TITLE_CHANGED
-			event.profile = profile
-			event.tab = tab
-			event.text = cTitle
-			withUnsafePointer(to: &event) { callback?(context, $0) }
+	static func emitTitleChanged(profile: ri_handle, tab: ri_handle, url: String = "", title: String) {
+		url.withCString { cURL in
+			title.withCString { cTitle in
+				var event = ri_event()
+				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+				event.type = RI_TITLE_CHANGED
+				event.profile = profile
+				event.tab = tab
+				event.url = cURL
+				event.text = cTitle
+				withUnsafePointer(to: &event) { callback?(context, $0) }
+			}
 		}
 	}
 
@@ -151,6 +173,7 @@ enum WorkspaceSiteControlsHistoryTests {
 		testURLCleaner()
 		testV3ToV4MigrationAndStoreCRUD()
 		testCoordinatorHistoryRecordingTitleUpdateAndCommands()
+		testHistoryNavigationGuardsAndURLScopedTitles()
 		testPermissionsClearSiteDataAndBoosts()
 		testSidebarViewModelHelpersAndForwarding()
 	}
@@ -451,7 +474,7 @@ enum WorkspaceSiteControlsHistoryTests {
 			// Real HTTP(S) navigation records history and increments visitCount.
 			let dirtyURL = "https://news.example:8443/story?utm_source=digest&id=42&fbclid=xyz#comments"
 			SiteControlsMockSDK.emitNavigationFinished(profile: profileHandle, tab: tabHandle, url: dirtyURL)
-			SiteControlsMockSDK.emitTitleChanged(profile: profileHandle, tab: tabHandle, title: "Breaking Story")
+			SiteControlsMockSDK.emitTitleChanged(profile: profileHandle, tab: tabHandle, url: dirtyURL, title: "Breaking Story")
 
 			virtualNow = virtualNow.addingTimeInterval(30)
 			SiteControlsMockSDK.emitNavigationFinished(profile: profileHandle, tab: tabHandle, url: dirtyURL)
@@ -493,6 +516,126 @@ enum WorkspaceSiteControlsHistoryTests {
 			coordinator.clearHistory()
 			precondition(try! store.searchHistory(profileID: profile.id, query: "").isEmpty)
 			precondition(coordinator.sidebarView.model.snapshot.historyEntries.isEmpty)
+		}
+	}
+
+	static func testHistoryNavigationGuardsAndURLScopedTitles() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		var virtualNow = Date(timeIntervalSince1970: 1_760_001_500)
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0, createdAt: virtualNow)
+		var space = SpaceRecord(profileID: profile.id, name: "Personal", sortOrder: 0, createdAt: virtualNow)
+		let todayTab = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .today,
+			kind: .tab,
+			title: "New Tab",
+			currentURL: "about:blank",
+			sortOrder: 0,
+			createdAt: virtualNow,
+			lastActiveAt: virtualNow
+		)
+		let pinnedTab = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Anchor Docs",
+			anchorURL: "https://anchor.example/docs",
+			currentURL: nil,
+			sortOrder: 1,
+			createdAt: virtualNow,
+			lastActiveAt: virtualNow
+		)
+		space.activeItemID = todayTab.id
+
+		let store = try! WorkspaceStore(databaseURL: dbURL)
+		try! store.applyImport(profiles: [profile], spaces: [space], items: [todayTab, pinnedTab], boosts: [], setActiveSpaceID: space.id)
+		try! store.recordHistoryVisit(
+			profileID: profile.id,
+			url: "https://anchor.example/docs",
+			title: "Anchor Docs",
+			visitedAt: virtualNow
+		)
+
+		SiteControlsMockSDK.reset()
+		var api = SiteControlsMockSDK.makeAPI()
+
+		withUnsafePointer(to: &api) { pointer in
+			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false, now: { virtualNow })
+			defer { coordinator.stop() }
+
+			let profileHandle = coordinator.profileHandle(for: profile.id)!
+			SiteControlsMockSDK.emitProfileReady(profile: profileHandle)
+			let todayHandle = coordinator.liveHandle(for: todayTab.id)!
+
+			// 1. Failed navigation (event.code != 0) must not be recorded in history_entries.
+			let failedURL = "https://unreachable.example/missing"
+			SiteControlsMockSDK.emitNavigationStarted(profile: profileHandle, tab: todayHandle, url: failedURL)
+			SiteControlsMockSDK.emitNavigationFinished(profile: profileHandle, tab: todayHandle, url: failedURL, code: -105)
+			let afterFailure = try! store.searchHistory(profileID: profile.id, query: "")
+			precondition(
+				!afterFailure.contains { $0.url == failedURL },
+				"failed navigation with non-zero event.code must not be recorded in history"
+			)
+
+			// 2. Real Chromium sequence: TitleWasSet fires before DidStopLoading (which sends empty event.text).
+			let urlA = "https://site-a.example/one"
+			let urlB = "https://site-b.example/two"
+			SiteControlsMockSDK.emitNavigationStarted(profile: profileHandle, tab: todayHandle, url: urlA)
+			SiteControlsMockSDK.emitTitleChanged(profile: profileHandle, tab: todayHandle, url: urlA, title: "Page A")
+			SiteControlsMockSDK.emitNavigationFinished(profile: profileHandle, tab: todayHandle, url: urlA, code: 0)
+
+			virtualNow = virtualNow.addingTimeInterval(10)
+			SiteControlsMockSDK.emitNavigationStarted(profile: profileHandle, tab: todayHandle, url: urlB)
+			SiteControlsMockSDK.emitTitleChanged(profile: profileHandle, tab: todayHandle, url: urlB, title: "Page B")
+			SiteControlsMockSDK.emitNavigationFinished(profile: profileHandle, tab: todayHandle, url: urlB, code: 0)
+
+			let afterB = try! store.searchHistory(profileID: profile.id, query: "")
+			let entryB = afterB.first { $0.url == urlB }!
+			precondition(
+				entryB.title == "Page B",
+				"RI_NAVIGATION_FINISHED with empty event.text must resolve title observed for urlB; got '\(entryB.title)'"
+			)
+
+			// 3. Navigating to urlC without RI_TITLE_CHANGED must not inherit Page B's title.
+			let urlC = "https://site-c.example/three"
+			virtualNow = virtualNow.addingTimeInterval(10)
+			SiteControlsMockSDK.emitNavigationStarted(profile: profileHandle, tab: todayHandle, url: urlC)
+			SiteControlsMockSDK.emitNavigationFinished(profile: profileHandle, tab: todayHandle, url: urlC, code: 0)
+
+			let afterC = try! store.searchHistory(profileID: profile.id, query: "")
+			let entryC = afterC.first { $0.url == urlC }!
+			precondition(
+				entryC.title == "site-c.example",
+				"navigation to urlC without RI_TITLE_CHANGED must use host fallback instead of stale Page B title; got '\(entryC.title)'"
+			)
+
+			// Late RI_TITLE_CHANGED for urlC updates urlC's history title.
+			SiteControlsMockSDK.emitTitleChanged(profile: profileHandle, tab: todayHandle, url: urlC, title: "Page C")
+			let entryCAfterTitle = try! store.searchHistory(profileID: profile.id, query: "").first { $0.url == urlC }!
+			precondition(entryCAfterTitle.title == "Page C")
+
+			// 4. Transient RI_TITLE_CHANGED with about:blank on a pinned tab must not overwrite anchorURL history or item title.
+			coordinator.activateItem(pinnedTab.id)
+			let pinnedHandle = coordinator.liveHandle(for: pinnedTab.id)!
+			SiteControlsMockSDK.emitTitleChanged(profile: profileHandle, tab: pinnedHandle, url: "about:blank", title: "about:blank")
+
+			let pinnedItemAfterBlank = coordinator.snapshot.items.first { $0.id == pinnedTab.id }!
+			precondition(
+				pinnedItemAfterBlank.title == "Anchor Docs",
+				"transient about:blank title must not overwrite pinned tab title"
+			)
+			let anchorEntry = try! store.searchHistory(profileID: profile.id, query: "").first {
+				$0.url == "https://anchor.example/docs"
+			}!
+			precondition(
+				anchorEntry.title == "Anchor Docs",
+				"transient about:blank RI_TITLE_CHANGED must not overwrite pinned tab anchorURL history entry; got '\(anchorEntry.title)'"
+			)
 		}
 	}
 

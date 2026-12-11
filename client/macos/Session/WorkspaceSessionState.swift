@@ -26,6 +26,11 @@ struct PendingPermissionPrompt: Equatable, Identifiable, Sendable {
 	}
 }
 
+struct ObservedPageTitle: Equatable, Sendable {
+	let url: String
+	let title: String
+}
+
 struct LiveTabRuntimeState {
 	let itemID: UUID
 	let profileID: UUID
@@ -40,6 +45,14 @@ struct LiveTabRuntimeState {
 	var findState: TabFindState = TabFindState()
 	var pendingPermissions: [PendingPermissionPrompt] = []
 	var faviconRevision: UInt64 = 0
+	var observedPageTitle: ObservedPageTitle?
+
+	func observedTitle(matching url: String) -> String? {
+		guard let observedPageTitle, observedPageTitle.url == url, !observedPageTitle.title.isEmpty else {
+			return nil
+		}
+		return observedPageTitle.title
+	}
 }
 
 private struct BoundedFIFOIdentifierSet<ID: Hashable> {

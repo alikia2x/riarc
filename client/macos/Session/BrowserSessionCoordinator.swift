@@ -4431,6 +4431,12 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			state.liveTabStates[itemID]?.isLoading = true
 			state.liveTabStates[itemID]?.loadProgress = 0.0
 			state.liveTabStates[itemID]?.pendingPermissions.removeAll()
+			if let startedURL = event.url.map({ String(cString: $0) }),
+			   !startedURL.isEmpty,
+			   startedURL != "about:blank",
+			   state.liveTabStates[itemID]?.observedPageTitle?.url != startedURL {
+				state.liveTabStates[itemID]?.observedPageTitle = nil
+			}
 			scriptTracker.cancelRequests(forTabHandle: event.tab)
 			tabSleepManager.cancelProbe(for: itemID)
 			recoveryMonitor.handleNavigationStarted(itemID: itemID)
@@ -4448,6 +4454,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			removeDevToolsTracking(for: event.tab)
 			state.liveTabStates[itemID]?.isAudible = false
 			state.liveTabStates[itemID]?.pendingPermissions.removeAll()
+			state.liveTabStates[itemID]?.observedPageTitle = nil
 			scriptTracker.cancelRequests(forTabHandle: event.tab)
 			tabSleepManager.cancelProbe(for: itemID)
 			let wasIntentionalClose = state.consumeIntentionalClose(event.tab)
@@ -4478,7 +4485,31 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		if event.type == RI_TITLE_CHANGED, let text = event.text {
 			let newTitle = String(cString: text)
-			if newTitle != currentItem.title {
+			let rawEventURL = event.url.map { String(cString: $0) }
+			let hasEventURLField = (rawEventURL != nil)
+			let eventURL = rawEventURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+			let isNonBlankEventURL = !eventURL.isEmpty && eventURL != "about:blank"
+			let matchesCurrentNavigation: Bool = {
+				guard !eventURL.isEmpty else { return false }
+				if eventURL == currentItem.currentURL || eventURL == state.pendingNavigations[event.tab] {
+					return true
+				}
+				return eventURL == "about:blank"
+					&& currentItem.currentURL == nil
+					&& (currentItem.anchorURL == nil || currentItem.anchorURL == "about:blank")
+			}()
+			let shouldUpdateItemTitle: Bool
+			if hasEventURLField {
+				if eventURL.isEmpty {
+					shouldUpdateItemTitle = currentItem.currentURL != nil || currentItem.anchorURL == nil
+				} else {
+					shouldUpdateItemTitle = isNonBlankEventURL || matchesCurrentNavigation
+				}
+			} else {
+				shouldUpdateItemTitle = true
+			}
+
+			if shouldUpdateItemTitle, newTitle != currentItem.title {
 				do {
 					let timestamp = now()
 					try store.updateNavigation(
@@ -4495,8 +4526,15 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 					reportStoreError(error, operation: "update navigation title")
 				}
 			}
-			let pageURL = currentItem.currentURL ?? currentItem.effectiveURL ?? ""
-			if !newTitle.isEmpty, Self.shouldRecordHistoryURL(pageURL) {
+
+			let historyTitleURL: String?
+			if hasEventURLField {
+				historyTitleURL = eventURL.isEmpty ? nil : eventURL
+			} else {
+				historyTitleURL = currentItem.currentURL
+			}
+			if !newTitle.isEmpty, let pageURL = historyTitleURL, Self.shouldRecordHistoryURL(pageURL) {
+				state.liveTabStates[itemID]?.observedPageTitle = ObservedPageTitle(url: pageURL, title: newTitle)
 				do {
 					try store.updateHistoryTitle(profileID: currentItem.profileID, url: pageURL, title: newTitle)
 					state.snapshot.historyEntries = try store.listHistoryEntries()
@@ -4511,20 +4549,28 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			}
 			let refreshedItem = state.item(for: itemID) ?? currentItem
 			if event.type == RI_NAVIGATION_FINISHED {
-				let visitedURL = event.url.map { String(cString: $0) } ?? refreshedItem.currentURL ?? ""
-				if Self.shouldRecordHistoryURL(visitedURL) {
-					let visitTitle = event.text.map { String(cString: $0) } ?? refreshedItem.title
-					do {
-						try store.recordHistoryVisit(
-							profileID: refreshedItem.profileID,
-							url: visitedURL,
-							title: visitTitle,
-							visitedAt: now()
-						)
-						state.snapshot.historyEntries = try store.listHistoryEntries()
-					} catch {
-						reportStoreError(error, operation: "record history visit")
+				if event.code == 0 {
+					let visitedURL = event.url.map { String(cString: $0) } ?? refreshedItem.currentURL ?? ""
+					if Self.shouldRecordHistoryURL(visitedURL) {
+						let rawEventTitle = event.text.map { String(cString: $0) } ?? ""
+						let nonEmptyEventTitle = rawEventTitle.isEmpty ? nil : rawEventTitle
+						let observedTitle = state.liveTabStates[itemID]?.observedTitle(matching: visitedURL)
+						let fallbackTitle = URL(string: visitedURL)?.host.flatMap { $0.isEmpty ? nil : $0 } ?? visitedURL
+						let visitTitle = nonEmptyEventTitle ?? observedTitle ?? fallbackTitle
+						do {
+							try store.recordHistoryVisit(
+								profileID: refreshedItem.profileID,
+								url: visitedURL,
+								title: visitTitle,
+								visitedAt: now()
+							)
+							state.snapshot.historyEntries = try store.listHistoryEntries()
+						} catch {
+							reportStoreError(error, operation: "record history visit")
+						}
 					}
+				} else {
+					state.liveTabStates[itemID]?.observedPageTitle = nil
 				}
 			}
 			if let effective = refreshedItem.effectiveURL {
