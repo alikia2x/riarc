@@ -8,6 +8,8 @@ __pycache__/
 *.py[cod]
 tools/arc-archive/
 references/
+/references/yab/
+/references/zen/
 engine/
 .env
 .env.*
