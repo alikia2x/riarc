@@ -117,6 +117,7 @@ final class WorkspaceSessionState {
 	var dismissedStackDownloadIDs: Set<UUID> = []
 	var copiedCleanURLToken: Int = 0
 	var historyPresentationToken: Int = 0
+	var downloadsPresentationToken: Int = 0
 	private static let maxTrackedIDs = 256
 	private var intentionalClosingTracker = BoundedFIFOIdentifierSet<ri_handle>(capacity: maxTrackedIDs)
 	private var removedSDKDownloadTracker = BoundedFIFOIdentifierSet<UInt64>(capacity: maxTrackedIDs)
@@ -474,6 +475,7 @@ final class WorkspaceSessionState {
 			zoomFactor: activeRuntime?.zoomFactor ?? 1.0,
 			copiedCleanURLToken: copiedCleanURLToken,
 			historyPresentationToken: historyPresentationToken,
+			downloadsPresentationToken: downloadsPresentationToken,
 			animated: animated
 		)
 	}

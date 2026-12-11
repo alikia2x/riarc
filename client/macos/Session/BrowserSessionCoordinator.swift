@@ -69,6 +69,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 	private let window = ArcWindow()
 	private let layout = ArcLayoutContainerView()
+	private let showWindow: Bool
 	private var activeContextMenu: ActiveContextMenu?
 	private let speechController = ContextSpeechController()
 	private(set) var lastRequestedImportSource: ImportSource?
@@ -134,6 +135,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	) {
 		self.api = api
 		self.store = store
+		self.showWindow = showWindow
 		self.faviconStoreFactory = faviconStoreFactory ?? { FaviconStore(api: $0, profile: $1) }
 		self.now = now
 		self.copyTextToPasteboard = copyTextToPasteboard
@@ -2577,6 +2579,11 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		refresh()
 	}
 
+	func showDownloadsView() {
+		state.downloadsPresentationToken &+= 1
+		refresh()
+	}
+
 	func setSitePermission(origin: String, permissionType: Int32, decision: Int32) {
 		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else { return }
 		let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin)
@@ -3134,7 +3141,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		switch command {
 		case .newTab, .editLocation:
 			return state.isActiveProfileReady
-		case .toggleSidebar, .quit, .importWorkspace:
+		case .newWindow, .toggleSidebar, .quit, .importWorkspace:
 			return true
 		case .closeTab(let target):
 			return (target == nil && !layout.commandBar.isHidden) || targetItemID(for: target) != nil
@@ -3152,6 +3159,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			return targetItemID(for: target).flatMap { state.liveTabStates[$0]?.isLoading } ?? false
 		case .selectNextTab, .selectPreviousTab:
 			return displayedItems.count > 1
+		case .selectTab(let index):
+			let items = displayedItems
+			guard (1...9).contains(index), !items.isEmpty else { return false }
+			return index == 9 || index <= items.count
 		case .selectSpace(let index):
 			return index >= 1 && index <= state.snapshot.spaces.count
 		case .selectPreviousSpace, .selectNextSpace:
@@ -3161,6 +3172,16 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		case .resetPinnedTab:
 			guard let item = state.activeItem else { return false }
 			return (item.section == .favorite || item.section == .pinned) && !(item.anchorURL ?? "").isEmpty
+		case .clearTodayTabs:
+			guard let space = state.activeSpace else { return false }
+			let exemptions = effectiveExemptions()
+			return state.snapshot.items.contains {
+				$0.profileID == space.profileID
+					&& $0.spaceID == space.id
+					&& $0.section == .today
+					&& $0.kind == .tab
+					&& exemptions[$0.id]?.isProtectedFromClear != true
+			}
 		case .newFolder:
 			return state.activeSpace != nil
 		case .newSpace:
@@ -3183,7 +3204,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			return state.activeAttachedHandle != nil
 		case .copyCleanURL:
 			return !(state.activeItem?.effectiveURL ?? "").isEmpty
-		case .showHistory:
+		case .showHistory, .showDownloads:
 			return state.isActiveProfileReady
 		}
 	}
@@ -3312,6 +3333,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		case .newTab:
 			cancelContextMenu()
 			layout.commandBar.show(newTab: true, value: "")
+		case .newWindow:
+			if showWindow {
+				window.makeKeyAndOrderFront(nil)
+			}
 		case .editLocation:
 			cancelContextMenu()
 			let url = state.activeItem?.effectiveURL ?? ""
@@ -3356,6 +3381,12 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			let current = state.activeSpace?.activeItemID.flatMap { aid in items.firstIndex(where: { $0.id == aid }) } ?? 0
 			let prev = (current - 1 + items.count) % items.count
 			activateItem(items[prev].id)
+		case .selectTab(let index):
+			let items = displayedItems
+			guard (1...9).contains(index), !items.isEmpty else { return }
+			let targetIndex = index == 9 ? items.count - 1 : index - 1
+			guard items.indices.contains(targetIndex) else { return }
+			activateItem(items[targetIndex].id)
 		case .selectSpace(let index):
 			let spaces = state.snapshot.spaces
 			guard index >= 1 && index <= spaces.count else { return }
@@ -3382,6 +3413,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		case .resetPinnedTab:
 			guard let activeItem = state.activeItem else { return }
 			resetItemToAnchor(activeItem.id)
+		case .clearTodayTabs:
+			_ = clearTodayTabs()
 		case .newFolder:
 			do {
 				_ = try createFolder(title: "New Folder")
@@ -3445,9 +3478,25 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			copyCleanURLForActiveTab()
 		case .showHistory:
 			showHistoryView()
+		case .showDownloads:
+			showDownloadsView()
 		case .quit:
 			_ = api.pointee.request_quit?()
 		}
+	}
+
+	func shouldRouteKeyEquivalentToWebView(_ command: BrowserCommand) -> Bool {
+		guard command == .undoWorkspace || command == .redoWorkspace else { return false }
+		guard let responderView = window.firstResponder as? NSView else { return false }
+		return responderView.isDescendant(of: layout.stage.webHostView)
+	}
+
+	private func activeEditableTextResponder(in targetWindow: NSWindow? = nil) -> NSText? {
+		let activeWindow = targetWindow ?? NSApp.keyWindow ?? window
+		guard let text = activeWindow.firstResponder as? NSText, text.isEditable else {
+			return nil
+		}
+		return text
 	}
 
 	func handleEscapeKey() -> Bool {
@@ -3472,19 +3521,56 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	}
 
 	@objc func performMenuCommand(_ item: NSMenuItem) {
-		if let command = item.representedObject as? BrowserCommand { perform(command) }
+		guard let command = item.representedObject as? BrowserCommand else { return }
+		if command == .undoWorkspace, let text = activeEditableTextResponder() {
+			let undoSelector = NSSelectorFromString("undo:")
+			if text.responds(to: undoSelector) {
+				NSApp.sendAction(undoSelector, to: text, from: item)
+			} else {
+				text.undoManager?.undo()
+			}
+			return
+		}
+		if command == .redoWorkspace, let text = activeEditableTextResponder() {
+			let redoSelector = NSSelectorFromString("redo:")
+			if text.responds(to: redoSelector) {
+				NSApp.sendAction(redoSelector, to: text, from: item)
+			} else {
+				text.undoManager?.redo()
+			}
+			return
+		}
+		perform(command)
 	}
 
 	func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
 		guard let command = menuItem.representedObject as? BrowserCommand else { return false }
 		switch command {
 		case .undoWorkspace:
+			if let text = activeEditableTextResponder() {
+				if let undoManager = text.undoManager, undoManager.canUndo {
+					let actionName = undoManager.undoActionName
+					menuItem.title = actionName.isEmpty ? "Undo" : "Undo \(actionName)"
+					return true
+				}
+				menuItem.title = "Undo"
+				return false
+			}
 			if let actionName = undoStack.undoActionName {
 				menuItem.title = "Undo \(actionName)"
 			} else {
 				menuItem.title = command.title
 			}
 		case .redoWorkspace:
+			if let text = activeEditableTextResponder() {
+				if let undoManager = text.undoManager, undoManager.canRedo {
+					let actionName = undoManager.redoActionName
+					menuItem.title = actionName.isEmpty ? "Redo" : "Redo \(actionName)"
+					return true
+				}
+				menuItem.title = "Redo"
+				return false
+			}
 			if let actionName = undoStack.redoActionName {
 				menuItem.title = "Redo \(actionName)"
 			} else {

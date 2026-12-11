@@ -280,10 +280,13 @@ enum WorkspaceBrowserParityTests {
 			precondition(coordinator.runtimeState(for: fav.id)?.isMuted == false)
 			precondition(coordinator.sidebarView.model.snapshot.favorites.first?.isMuted == false)
 
-			// Shortcut Opt+Cmd+M toggles mute on active tab.
+			// Opt+Cmd+M is unassigned; toggleMuteTab remains accessible via audio button, context menu, and Tab menu.
 			let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
 			let fgHandle = coordinator.liveHandle(for: foreground.id)!
-			precondition(window.performKeyEquivalent(with: makeKeyEvent("m", [.command, .option], 46)))
+			precondition(BrowserCommand(event: makeKeyEvent("m", [.command, .option], 46)) == nil)
+			_ = window.performKeyEquivalent(with: makeKeyEvent("m", [.command, .option], 46))
+			precondition(ParityMockSDK.mutedCalls.count == 2)
+			coordinator.perform(.toggleMuteTab)
 			precondition(ParityMockSDK.mutedCalls.last?.0 == fgHandle && ParityMockSDK.mutedCalls.last?.1 == true)
 		}
 	}

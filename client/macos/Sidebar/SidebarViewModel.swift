@@ -314,6 +314,7 @@ struct SidebarSnapshot {
 	var zoomFactor: Double = 1.0
 	var copiedCleanURLToken: Int = 0
 	var historyPresentationToken: Int = 0
+	var downloadsPresentationToken: Int = 0
 	var animated = true
 
 	var stackDownloads: [DownloadRecord] {

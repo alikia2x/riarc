@@ -289,16 +289,25 @@ enum WorkspaceUITests {
 		for n in 1...9 {
 			precondition(BrowserCommand(event: makeEvent(String(n), .control, UInt16(18 + n))) == .selectSpace(n),
 			             "Ctrl+\(n) must parse to .selectSpace(\(n))")
+			precondition(BrowserCommand(event: makeEvent(String(n), .command, UInt16(18 + n))) == .selectTab(n),
+			             "Cmd+\(n) must parse to .selectTab(\(n))")
 		}
 		precondition(BrowserCommand(event: makeEvent("0", .control, 29)) == nil)
-		precondition(BrowserCommand(event: makeEvent("", [.control, .numericPad, .function], 123)) == .selectPreviousSpace)
-		precondition(BrowserCommand(event: makeEvent("", [.control, .numericPad, .function], 124)) == .selectNextSpace)
-		precondition(BrowserCommand(event: makeEvent("", [.command, .option, .numericPad], 123)) == .selectPreviousTab)
-		precondition(BrowserCommand(event: makeEvent("", [.command, .option, .numericPad], 124)) == .selectNextTab)
+		precondition(BrowserCommand(event: makeEvent("0", .command, 29)) == .resetZoom)
+		precondition(BrowserCommand(event: makeEvent("", [.control, .numericPad, .function], 123)) == nil)
+		precondition(BrowserCommand(event: makeEvent("", [.control, .numericPad, .function], 124)) == nil)
+		precondition(BrowserCommand(event: makeEvent("", [.command, .option, .numericPad], 123)) == .selectPreviousSpace)
+		precondition(BrowserCommand(event: makeEvent("", [.command, .option, .numericPad], 124)) == .selectNextSpace)
+		precondition(BrowserCommand(event: makeEvent("", [.command, .option, .numericPad], 126)) == .selectPreviousTab)
+		precondition(BrowserCommand(event: makeEvent("", [.command, .option, .numericPad], 125)) == .selectNextTab)
 		precondition(BrowserCommand(event: makeEvent("\t", .control, 48)) == .selectNextTab)
 		precondition(BrowserCommand(event: makeEvent("\t", [.control, .shift], 48)) == .selectPreviousTab)
 		precondition(BrowserCommand(event: makeEvent("d", .command, 2)) == .togglePinActiveTab)
-		precondition(BrowserCommand(event: makeEvent("n", [.command, .option], 45)) == .newFolder)
+		precondition(BrowserCommand(event: makeEvent("n", .command, 45)) == .newWindow)
+		precondition(BrowserCommand(event: makeEvent("K", [.command, .shift], 40)) == .clearTodayTabs)
+		precondition(BrowserCommand(event: makeEvent("J", [.command, .shift], 38)) == .showDownloads)
+		precondition(BrowserCommand(event: makeEvent("n", [.command, .option], 45)) == nil)
+		precondition(BrowserCommand(event: makeEvent("m", [.command, .option], 46)) == nil)
 
 		let tempDir = makeTempDir()
 		defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -338,8 +347,22 @@ enum WorkspaceUITests {
 				}
 				precondition(findMenuItem(title: BrowserCommand.resetPinnedTab.title) != nil)
 				precondition(findMenuItem(title: BrowserCommand.togglePinActiveTab.title) != nil)
-				precondition(findMenuItem(title: BrowserCommand.newFolder.title) != nil)
+				let newFolderItem = findMenuItem(title: BrowserCommand.newFolder.title)!
+				precondition(newFolderItem.keyEquivalent.isEmpty && newFolderItem.keyEquivalentModifierMask.isEmpty)
+				let muteTabItem = findMenuItem(title: BrowserCommand.toggleMuteTab.title)!
+				precondition(muteTabItem.keyEquivalent.isEmpty && muteTabItem.keyEquivalentModifierMask.isEmpty)
 				precondition(findMenuItem(title: BrowserCommand.newSpace.title) != nil)
+				let newWindowItem = findMenuItem(title: BrowserCommand.newWindow.title)!
+				precondition(coordinator.validateMenuItem(newWindowItem))
+				coordinator.perform(.newWindow)
+				let clearTodayItem = findMenuItem(title: BrowserCommand.clearTodayTabs.title)!
+				precondition(!coordinator.validateMenuItem(clearTodayItem))
+				let showDownloadsItem = findMenuItem(title: BrowserCommand.showDownloads.title)!
+				precondition(coordinator.validateMenuItem(showDownloadsItem))
+
+				let initialDownloadsToken = coordinator.sidebarView.model.snapshot.downloadsPresentationToken
+				coordinator.perform(.showDownloads)
+				precondition(coordinator.sidebarView.model.snapshot.downloadsPresentationToken == initialDownloadsToken + 1)
 
 				// Space switching commands
 				coordinator.perform(.selectSpace(2))
@@ -355,8 +378,10 @@ enum WorkspaceUITests {
 				let tabHandle = UIMockSDK.emitPopup(profile: pHandle, sourceTab: 0, url: "https://anchor.example/")
 				let tabID = coordinator.activeItem!.id
 				precondition(coordinator.activeItem?.section == .today)
+				precondition(coordinator.validateMenuItem(clearTodayItem))
 				coordinator.perform(.togglePinActiveTab)
 				precondition(coordinator.activeItem?.id == tabID && coordinator.activeItem?.section == .pinned)
+				precondition(!coordinator.validateMenuItem(clearTodayItem))
 
 				UIMockSDK.emitNavigation(RI_NAVIGATION_FINISHED, profile: pHandle, tab: tabHandle, url: "https://anchor.example/other")
 				precondition(coordinator.activeItem?.isAwayFromAnchor == true)
@@ -366,6 +391,39 @@ enum WorkspaceUITests {
 
 				coordinator.perform(.togglePinActiveTab)
 				precondition(coordinator.activeItem?.section == .today)
+
+				// Cmd+1..9 tab selection across Favorites + Pinned + Today
+				_ = UIMockSDK.emitPopup(profile: pHandle, sourceTab: 0, url: "https://fav.example/")
+				let favID = coordinator.activeItem!.id
+				coordinator.promoteToFavorite(favID)
+				_ = UIMockSDK.emitPopup(profile: pHandle, sourceTab: 0, url: "https://pin.example/")
+				let pinID = coordinator.activeItem!.id
+				coordinator.pinItem(pinID)
+				for idx in 1...8 {
+					_ = UIMockSDK.emitPopup(profile: pHandle, sourceTab: 0, url: "https://today\(idx).example/")
+				}
+				let orderedTabs = coordinator.displayedItems
+				precondition(orderedTabs.count == 11)
+				precondition(orderedTabs[0].id == favID && orderedTabs[1].id == pinID)
+				coordinator.perform(.selectTab(1))
+				precondition(coordinator.activeItem?.id == orderedTabs[0].id, "Cmd+1 must select first favorite tab")
+				coordinator.perform(.selectTab(8))
+				precondition(coordinator.activeItem?.id == orderedTabs[7].id, "Cmd+8 must select 8th displayed tab")
+				coordinator.perform(.selectTab(9))
+				precondition(coordinator.activeItem?.id == orderedTabs.last?.id, "Cmd+9 must select the last tab when count > 9")
+				let selectTab8MenuItem = findMenuItem(title: BrowserCommand.selectTab(8).title)!
+				let selectTab9MenuItem = findMenuItem(title: BrowserCommand.selectTab(9).title)!
+				precondition(coordinator.validateMenuItem(selectTab8MenuItem))
+				precondition(coordinator.validateMenuItem(selectTab9MenuItem))
+
+				// Cmd+Shift+K clears Today tabs while preserving Favorites and Pinned tabs
+				coordinator.perform(.clearTodayTabs)
+				precondition(coordinator.displayedItems.count == 2)
+				precondition(!coordinator.validateMenuItem(clearTodayItem))
+				precondition(coordinator.validateMenuItem(selectTab9MenuItem), "Cmd+9 stays enabled when <= 9 tabs exist")
+				precondition(!coordinator.validateMenuItem(selectTab8MenuItem), "Cmd+8 is disabled when fewer than 8 tabs exist")
+				coordinator.perform(.selectTab(9))
+				precondition(coordinator.activeItem?.id == pinID, "Cmd+9 must select last tab when count < 9")
 
 				coordinator.perform(.newFolder)
 				precondition(coordinator.snapshot.items.contains(where: { $0.kind == .folder && $0.spaceID == s3.id }))

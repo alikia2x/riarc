@@ -31,6 +31,7 @@ final class MainMenuController {
         let fileMenuItem = NSMenuItem()
         let fileMenu = NSMenu(title: "File")
         add(.newTab, to: fileMenu)
+        add(.newWindow, to: fileMenu)
         add(.newFolder, to: fileMenu)
         add(.newSpace, to: fileMenu)
         add(.editLocation, to: fileMenu)
@@ -51,14 +52,9 @@ final class MainMenuController {
         fileMenuItem.submenu = fileMenu
         mainMenu.addItem(fileMenuItem)
 
-        // 3. Edit Menu (nil target for responder chain routing)
+        // 3. Edit Menu
         let editMenuItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
-        let undoItem = editMenu.addItem(withTitle: "Undo", action: NSSelectorFromString("undo:"), keyEquivalent: "z")
-        undoItem.keyEquivalentModifierMask = .command
-        let redoItem = editMenu.addItem(withTitle: "Redo", action: NSSelectorFromString("redo:"), keyEquivalent: "Z")
-        redoItem.keyEquivalentModifierMask = [.command, .shift]
-        editMenu.addItem(NSMenuItem.separator())
         add(.undoWorkspace, to: editMenu)
         add(.redoWorkspace, to: editMenu)
         add(.reopenClosedTab, to: editMenu)
@@ -115,6 +111,7 @@ final class MainMenuController {
         let tabMenu = NSMenu(title: "Tab")
         add(.togglePinActiveTab, to: tabMenu)
         add(.resetPinnedTab, to: tabMenu)
+        add(.clearTodayTabs, to: tabMenu)
         tabMenu.addItem(NSMenuItem.separator())
         add(.toggleMuteTab, to: tabMenu)
         tabMenu.addItem(NSMenuItem.separator())
@@ -141,6 +138,17 @@ final class MainMenuController {
         windowMenu.addItem(NSMenuItem.separator())
         add(.selectNextTab, to: windowMenu)
         add(.selectPreviousTab, to: windowMenu)
+
+        let selectTabItem = NSMenuItem(title: "Select Tab", action: nil, keyEquivalent: "")
+        let selectTabMenu = NSMenu(title: "Select Tab")
+        for index in 1...9 {
+            add(.selectTab(index), to: selectTabMenu)
+        }
+        selectTabItem.submenu = selectTabMenu
+        windowMenu.addItem(selectTabItem)
+
+        windowMenu.addItem(NSMenuItem.separator())
+        add(.showDownloads, to: windowMenu)
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
 

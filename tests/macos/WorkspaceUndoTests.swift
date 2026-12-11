@@ -696,12 +696,10 @@ enum WorkspaceUndoTests {
 
 	static func testShortcutsAndEditMenuValidation() {
 		precondition(BrowserCommand(event: makeKeyEvent("T", [.command, .shift], 17)) == .reopenClosedTab)
-		precondition(BrowserCommand(event: makeKeyEvent("z", [.command, .option], 6)) == .undoWorkspace)
-		precondition(BrowserCommand(event: makeKeyEvent("Z", [.command, .option, .shift], 6)) == .redoWorkspace)
-
-		// Standard Cmd+Z and Cmd+Shift+Z must remain unassigned in BrowserCommand so AppKit responder chain handles text editing.
-		precondition(BrowserCommand(event: makeKeyEvent("z", .command, 6)) == nil)
-		precondition(BrowserCommand(event: makeKeyEvent("Z", [.command, .shift], 6)) == nil)
+		precondition(BrowserCommand(event: makeKeyEvent("z", .command, 6)) == .undoWorkspace)
+		precondition(BrowserCommand(event: makeKeyEvent("Z", [.command, .shift], 6)) == .redoWorkspace)
+		precondition(BrowserCommand(event: makeKeyEvent("z", [.command, .option], 6)) == nil)
+		precondition(BrowserCommand(event: makeKeyEvent("Z", [.command, .option, .shift], 6)) == nil)
 
 		let tempDir = makeTempDir()
 		defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -738,10 +736,14 @@ enum WorkspaceUndoTests {
 				let mainMenu = NSApp.mainMenu!
 				let editMenu = mainMenu.items.compactMap(\.submenu).first { $0.title == "Edit" }!
 
-				let standardUndo = editMenu.items.first { $0.action == NSSelectorFromString("undo:") }!
-				let standardRedo = editMenu.items.first { $0.action == NSSelectorFromString("redo:") }!
-				precondition(standardUndo.keyEquivalent == "z" && standardUndo.keyEquivalentModifierMask == .command)
-				precondition(standardRedo.keyEquivalent.lowercased() == "z" && standardRedo.keyEquivalentModifierMask == [.command, .shift])
+				let cmdZItems = editMenu.items.filter {
+					$0.keyEquivalent.lowercased() == "z" && $0.keyEquivalentModifierMask == .command
+				}
+				let cmdShiftZItems = editMenu.items.filter {
+					$0.keyEquivalent.lowercased() == "z" && $0.keyEquivalentModifierMask == [.command, .shift]
+				}
+				precondition(cmdZItems.count == 1 && cmdShiftZItems.count == 1,
+				             "Edit menu must expose single Cmd+Z and Cmd+Shift+Z items without duplicates")
 
 				let undoWorkspaceItem = editMenu.items.first { ($0.representedObject as? BrowserCommand) == .undoWorkspace }!
 				let redoWorkspaceItem = editMenu.items.first { ($0.representedObject as? BrowserCommand) == .redoWorkspace }!
@@ -756,14 +758,14 @@ enum WorkspaceUndoTests {
 				precondition(!coordinator.validateMenuItem(redoWorkspaceItem))
 				precondition(coordinator.validateMenuItem(reopenClosedItem))
 
-				// Cmd+Option+Z undoes Close Tab via ArcWindow.performKeyEquivalent.
-				precondition(window.performKeyEquivalent(with: makeKeyEvent("z", [.command, .option], 6)))
+				// Cmd+Z undoes Close Tab via ArcWindow.performKeyEquivalent when no text editor is active.
+				precondition(window.performKeyEquivalent(with: makeKeyEvent("z", .command, 6)))
 				precondition(coordinator.snapshot.items.contains { $0.id == tabA.id })
 				precondition(!coordinator.validateMenuItem(undoWorkspaceItem))
 				precondition(coordinator.validateMenuItem(redoWorkspaceItem) && redoWorkspaceItem.title == "Redo Close Tab")
 
-				// Cmd+Option+Shift+Z redoes Close Tab via ArcWindow.performKeyEquivalent.
-				precondition(window.performKeyEquivalent(with: makeKeyEvent("Z", [.command, .option, .shift], 6)))
+				// Cmd+Shift+Z redoes Close Tab via ArcWindow.performKeyEquivalent when no text editor is active.
+				precondition(window.performKeyEquivalent(with: makeKeyEvent("Z", [.command, .shift], 6)))
 				precondition(!coordinator.snapshot.items.contains { $0.id == tabA.id })
 				precondition(coordinator.validateMenuItem(reopenClosedItem))
 
@@ -772,6 +774,56 @@ enum WorkspaceUndoTests {
 				let reopened = coordinator.snapshot.items.first { $0.title == "Alpha" && $0.currentURL == "https://alpha.example/" }
 				precondition(reopened != nil)
 				precondition(!coordinator.validateMenuItem(reopenClosedItem))
+
+				// Smart Cmd+Z / Cmd+Shift+Z preserves native text undo/redo when an editable NSTextView is first responder.
+				coordinator.closeItem(tabB.id)
+				precondition(!coordinator.snapshot.items.contains { $0.id == tabB.id })
+
+				let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 220, height: 32))
+				textView.isEditable = true
+				textView.allowsUndo = true
+				window.contentView?.addSubview(textView)
+				defer {
+					window.makeFirstResponder(nil)
+					textView.removeFromSuperview()
+				}
+				precondition(window.makeFirstResponder(textView))
+
+				// Empty editable text field must not fall through and undo the closed tab behind it.
+				precondition(!coordinator.validateMenuItem(undoWorkspaceItem))
+				precondition(!window.performKeyEquivalent(with: makeKeyEvent("z", .command, 6)))
+				_ = mainMenu.performKeyEquivalent(with: makeKeyEvent("z", .command, 6))
+				precondition(!undoWorkspaceItem.isEnabled)
+				precondition(!coordinator.snapshot.items.contains { $0.id == tabB.id },
+				             "Cmd+Z in an empty editable NSTextView must not undo workspace actions")
+
+				textView.undoManager?.groupsByEvent = false
+				textView.undoManager?.beginUndoGrouping()
+				textView.insertText("hello", replacementRange: NSRange(location: 0, length: 0))
+				textView.undoManager?.endUndoGrouping()
+				precondition(textView.string == "hello")
+				precondition(textView.undoManager?.canUndo == true)
+				precondition(coordinator.validateMenuItem(undoWorkspaceItem))
+
+				precondition(!window.performKeyEquivalent(with: makeKeyEvent("z", .command, 6)),
+				             "ArcWindow must yield Cmd+Z when an editable NSTextView is first responder")
+				precondition(mainMenu.performKeyEquivalent(with: makeKeyEvent("z", .command, 6)))
+				precondition(textView.string == "", "Cmd+Z must undo native text typing when editable NSTextView is focused")
+				precondition(!coordinator.snapshot.items.contains { $0.id == tabB.id },
+				             "Cmd+Z while editing text must not reopen closed tab")
+
+				precondition(coordinator.validateMenuItem(redoWorkspaceItem))
+				precondition(!window.performKeyEquivalent(with: makeKeyEvent("Z", [.command, .shift], 6)),
+				             "ArcWindow must yield Cmd+Shift+Z when an editable NSTextView is first responder")
+				precondition(mainMenu.performKeyEquivalent(with: makeKeyEvent("Z", [.command, .shift], 6)))
+				precondition(textView.string == "hello", "Cmd+Shift+Z must redo native text typing when editable NSTextView is focused")
+				precondition(!coordinator.snapshot.items.contains { $0.id == tabB.id })
+
+				// Leaving the text field restores workspace Cmd+Z undo.
+				window.makeFirstResponder(nil)
+				precondition(coordinator.validateMenuItem(undoWorkspaceItem) && undoWorkspaceItem.title == "Undo Close Tab")
+				precondition(window.performKeyEquivalent(with: makeKeyEvent("z", .command, 6)))
+				precondition(coordinator.snapshot.items.contains { $0.id == tabB.id })
 			}
 		} catch {
 			preconditionFailure("testShortcutsAndEditMenuValidation failed: \(error)")

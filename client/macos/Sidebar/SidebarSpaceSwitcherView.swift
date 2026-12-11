@@ -159,6 +159,11 @@ struct SidebarSpaceSwitcherView: View {
 				showingHistory = true
 			}
 		}
+		.onChange(of: model.snapshot.downloadsPresentationToken) { _, token in
+			if token > 0 {
+				showingDownloads.toggle()
+			}
+		}
 	}
 
 	private func commitSpaceRename(_ space: SidebarSpaceItem) {

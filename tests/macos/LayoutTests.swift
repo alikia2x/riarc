@@ -934,8 +934,10 @@ struct LayoutTests {
 		precondition(BrowserCommand(event: makeEvent("s", .command, 1)) == .toggleSidebar)
 		precondition(BrowserCommand(event: makeEvent("\t", .control, 48)) == .selectNextTab)
 		precondition(BrowserCommand(event: makeEvent("\t", [.control, .shift], 48)) == .selectPreviousTab)
-		precondition(BrowserCommand(event: makeEvent("", [.command, .option, .numericPad], 124)) == .selectNextTab)
-		precondition(BrowserCommand(event: makeEvent("", [.command, .option, .numericPad], 123)) == .selectPreviousTab)
+		precondition(BrowserCommand(event: makeEvent("", [.command, .option, .numericPad], 123)) == .selectPreviousSpace)
+		precondition(BrowserCommand(event: makeEvent("", [.command, .option, .numericPad], 124)) == .selectNextSpace)
+		precondition(BrowserCommand(event: makeEvent("", [.command, .option, .numericPad], 126)) == .selectPreviousTab)
+		precondition(BrowserCommand(event: makeEvent("", [.command, .option, .numericPad], 125)) == .selectNextTab)
 		precondition(BrowserCommand(event: makeEvent("q", .command, 12)) == .quit)
 		precondition(BrowserCommand(event: makeEvent("x", .command, 7)) == nil)
 

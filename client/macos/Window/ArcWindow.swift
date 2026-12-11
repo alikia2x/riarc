@@ -41,6 +41,14 @@ final class ArcWindow: NSWindow {
 			return true
 		}
 		if let command = BrowserCommand(event: event) {
+			if command == .undoWorkspace || command == .redoWorkspace {
+				if let text = firstResponder as? NSText, text.isEditable {
+					return super.performKeyEquivalent(with: event)
+				}
+				if commandDelegate?.shouldRouteKeyEquivalentToWebView(command) == true {
+					return super.performKeyEquivalent(with: event)
+				}
+			}
 			commandDelegate?.perform(command)
 			return true
 		}
