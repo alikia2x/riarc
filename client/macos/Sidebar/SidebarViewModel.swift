@@ -7,17 +7,56 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarSelectTab(_ index: Int)
 	func sidebarCloseTab(_ index: Int)
 	func sidebarMoveTab(_ handle: ri_handle, before next: ri_handle?)
+	func sidebarSelectItem(_ itemID: UUID)
+	func sidebarCloseItem(_ itemID: UUID)
+}
+
+extension SidebarActionDelegate {
+	func sidebarSelectItem(_ itemID: UUID) {}
+	func sidebarCloseItem(_ itemID: UUID) {}
 }
 
 struct SidebarTabItem: Identifiable {
 	let id: ri_handle
+	let itemID: UUID
 	var title: String
 	var favicon: NSImage?
+	var section: SidebarSection = .today
+	var isLive: Bool = true
+	var isAwayFromAnchor: Bool = false
+
+	var stableID: String {
+		id != 0 ? "h:\(id)" : "u:\(itemID.uuidString)"
+	}
+
+	init(
+		id: ri_handle,
+		itemID: UUID = UUID(),
+		title: String,
+		favicon: NSImage? = nil,
+		section: SidebarSection = .today,
+		isLive: Bool = true,
+		isAwayFromAnchor: Bool = false
+	) {
+		self.id = id
+		self.itemID = itemID
+		self.title = title
+		self.favicon = favicon
+		self.section = section
+		self.isLive = isLive
+		self.isAwayFromAnchor = isAwayFromAnchor
+	}
 }
 
 struct SidebarSnapshot {
 	var items: [SidebarTabItem] = []
 	var activeHandle: ri_handle?
+	var activeItemID: UUID?
+	var activeSpace: SpaceRecord?
+	var activeProfile: ProfileRecord?
+	var spaces: [SpaceRecord] = []
+	var profiles: [ProfileRecord] = []
+	var workspaceItems: [SidebarItemRecord] = []
 	var locationURL = ""
 	var locationFavicon: NSImage?
 	var canGoBack = false
@@ -67,10 +106,28 @@ final class SidebarViewModel: ObservableObject {
 		delegate?.sidebarSelectTab(index)
 	}
 
+	func selectItem(_ item: SidebarTabItem) {
+		if item.id != 0 {
+			selectTab(item.id)
+		} else {
+			finishDrag()
+			delegate?.sidebarSelectItem(item.itemID)
+		}
+	}
+
 	func closeTab(_ handle: ri_handle) {
 		guard let index = items.firstIndex(where: { $0.id == handle }) else { return }
 		finishDrag()
 		delegate?.sidebarCloseTab(index)
+	}
+
+	func closeItem(_ item: SidebarTabItem) {
+		if item.id != 0 {
+			closeTab(item.id)
+		} else {
+			finishDrag()
+			delegate?.sidebarCloseItem(item.itemID)
+		}
 	}
 
 	func beginDrag(_ handle: ri_handle) -> NSItemProvider {

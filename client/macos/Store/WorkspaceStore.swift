@@ -51,10 +51,17 @@ final class WorkspaceStore {
 	}()
 	private let decoder = JSONDecoder()
 
-	init(databaseURL: URL) throws {
+	static func inMemory() throws -> WorkspaceStore {
+		try WorkspaceStore(storagePath: ":memory:", databaseURL: URL(fileURLWithPath: "/"))
+	}
+
+	convenience init(databaseURL: URL) throws {
+		try self.init(storagePath: databaseURL.path, databaseURL: databaseURL)
+	}
+
+	private init(storagePath path: String, databaseURL: URL) throws {
 		precondition(Thread.isMainThread, "WorkspaceStore must only be initialized on the main thread.")
 		self.databaseURL = databaseURL
-		let path = databaseURL.path
 		let isInMemory = path == ":memory:" || path.isEmpty
 
 		if !isInMemory {

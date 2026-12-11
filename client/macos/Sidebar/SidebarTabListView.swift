@@ -10,7 +10,7 @@ struct SidebarTabListView: View {
 			ScrollView(.vertical) {
 				VStack(spacing: SidebarAppearance.rowSpacing) {
 					SidebarNewTabRowView(model: model)
-					ForEach(model.items) { item in
+					ForEach(model.items, id: \.stableID) { item in
 						SidebarTabRowView(item: item, model: model)
 							.transition(.opacity.combined(with: .scale(scale: 0.96)))
 					}
@@ -25,7 +25,7 @@ struct SidebarTabListView: View {
 						)
 				}
 				.padding(.horizontal, 6)
-				.animation(reduceMotion || !model.snapshot.animated ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: model.items.map(\.id))
+				.animation(reduceMotion || !model.snapshot.animated ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: model.items.map(\.stableID))
 			}
 			.focusable(false)
 		}
@@ -42,7 +42,12 @@ struct SidebarTabRowView: View {
 	@State private var hovered = false
 
 	private var colors: BrowserColors { BrowserColors(isDark: colorScheme == .dark) }
-	private var active: Bool { model.snapshot.activeHandle == item.id }
+	private var active: Bool {
+		if let activeItemID = model.snapshot.activeItemID {
+			return activeItemID == item.itemID
+		}
+		return model.snapshot.activeHandle != nil && model.snapshot.activeHandle == item.id
+	}
 	private var fill: NSColor {
 		active ? (hovered ? colors.selectedHover : colors.selected) : (hovered ? colors.hover : .clear)
 	}
@@ -63,11 +68,11 @@ struct SidebarTabRowView: View {
 			.frame(maxWidth: .infinity)
 			.frame(height: SidebarAppearance.rowHeight)
 			.contentShape(Rectangle())
-			.onTapGesture { model.selectTab(item.id) }
+			.onTapGesture { model.selectItem(item) }
 			.accessibilityAddTraits(active ? .isSelected : [])
 			if hovered {
 				SidebarIconButton(symbol: "xmark", label: "Close Tab", foreground: colors.closeIcon,
-				                  hoverFill: colors.closeHover, symbolSize: 11) { model.closeTab(item.id) }
+				                  hoverFill: colors.closeHover, symbolSize: 11) { model.closeItem(item) }
 					.padding(.trailing, 6)
 					.transition(.opacity)
 			}
@@ -82,8 +87,12 @@ struct SidebarTabRowView: View {
 		.modifier(SidebarDragLifecycle(model: model))
 		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarTabDropDelegate(model: model, target: item.id))
 		.contextMenu {
-			Button("Reload Tab") { model.perform(.reload(item.id)) }
-			Button("Close Tab") { model.perform(.closeTab(item.id)) }
+			if item.id != 0 {
+				Button("Reload Tab") { model.perform(.reload(item.id)) }
+				Button("Close Tab") { model.perform(.closeTab(item.id)) }
+			} else {
+				Button("Close Tab") { model.closeItem(item) }
+			}
 		}
 		.overlay(
 			SidebarInsertionMarker(visible: model.dropTarget == .before(item.id))

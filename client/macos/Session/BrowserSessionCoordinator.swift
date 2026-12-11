@@ -1,779 +1,1916 @@
 import AppKit
 import AVFoundation
 
-private struct BrowserTab {
-    let handle: ri_handle
-    var title: String
-    var url: String
-    var favicon: NSImage?
-    var faviconRevision: UInt64 = 0
-    var canGoBack = false
-    var canGoForward = false
-    var isLoading = false
-}
-
 private struct ActiveContextMenu {
-    let tab: ri_handle
-    let requestID: UInt64
-    weak var menu: NSMenu?
+	let tab: ri_handle
+	let requestID: UInt64
+	weak var menu: NSMenu?
 }
 
 private final class ContextMenuReceiver: NSObject {
-    var selectedAction: ri_context_menu_action = RI_CONTEXT_ACTION_NONE
-    var selectedDynamicCommandID: Int32?
-    var speechAction: ((Int) -> Void)?
+	var selectedAction: ri_context_menu_action = RI_CONTEXT_ACTION_NONE
+	var selectedDynamicCommandID: Int32?
+	var speechAction: ((Int) -> Void)?
 
-    @objc func handleAction(_ sender: NSMenuItem) {
-        selectedAction = ri_context_menu_action(rawValue: UInt32(sender.tag))
-    }
+	@objc func handleAction(_ sender: NSMenuItem) {
+		selectedAction = ri_context_menu_action(rawValue: UInt32(sender.tag))
+	}
 
-    @objc func handleDynamicAction(_ sender: NSMenuItem) {
-        selectedDynamicCommandID = Int32(sender.tag)
-    }
+	@objc func handleDynamicAction(_ sender: NSMenuItem) {
+		selectedDynamicCommandID = Int32(sender.tag)
+	}
 
-    @objc func handleSpeechAction(_ sender: NSMenuItem) {
-        speechAction?(sender.tag)
-    }
+	@objc func handleSpeechAction(_ sender: NSMenuItem) {
+		speechAction?(sender.tag)
+	}
 }
 
 private final class ContextSpeechController {
-    private let synthesizer = AVSpeechSynthesizer()
+	private let synthesizer = AVSpeechSynthesizer()
 
-    var isSpeaking: Bool { synthesizer.isSpeaking }
+	var isSpeaking: Bool { synthesizer.isSpeaking }
 
-    func speak(_ text: String) {
-        synthesizer.stopSpeaking(at: .immediate)
-        synthesizer.speak(AVSpeechUtterance(string: text))
-    }
+	func speak(_ text: String) {
+		synthesizer.stopSpeaking(at: .immediate)
+		synthesizer.speak(AVSpeechUtterance(string: text))
+	}
 
-    func stop() {
-        synthesizer.stopSpeaking(at: .immediate)
-    }
+	func stop() {
+		synthesizer.stopSpeaking(at: .immediate)
+	}
 }
 
 final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarActionDelegate, CommandBarDelegate, NSWindowDelegate, NSMenuItemValidation {
-    private let api: UnsafePointer<ri_api_v2>
-    private var omnibar: ri_handle = 0
-    private var favicons: FaviconStore?
-    private var queryID: UInt64 = 0
-    private var snapshotGeneration: UInt64 = 0
-    private var presentedQueryID: UInt64?
-    private var candidateIDs: [UInt64] = []
-    private var candidateKeys: [String] = []
-    private var pendingSubmit: Bool?
-    private let window = ArcWindow()
-    private let layout = ArcLayoutContainerView()
-    private var profile: ri_handle = 0
-    private var ready = false
-    private var tabs: [BrowserTab] = []
-    private var activeHandle: ri_handle?
-    private var activeContextMenu: ActiveContextMenu?
-    private let speechController = ContextSpeechController()
-    private var active: Int? {
-        activeHandle.flatMap { handle in tabs.firstIndex { $0.handle == handle } }
-    }
+	private let api: UnsafePointer<ri_api_v2>
+	private let store: WorkspaceStore
+	private let state = WorkspaceSessionState()
+	private let faviconStoreFactory: (UnsafePointer<ri_api_v2>, ri_handle) -> FaviconStore
 
-    init(api: UnsafePointer<ri_api_v2>, showWindow: Bool = true) {
-        self.api = api
-        super.init()
-        window.contentView = layout
-        layout.layoutSubtreeIfNeeded()
-        window.placeTrafficLights(in: layout.sidebar)
-        window.commandDelegate = self
-        window.delegate = self
-        layout.sidebar.actionDelegate = self
-        layout.commandBar.delegate = self
-        if let getInfo = api.pointee.get_info {
-            var info = ri_sdk_info()
-            info.struct_size = UInt32(MemoryLayout<ri_sdk_info>.size)
-            let status = getInfo(&info)
-            report(status, operation: "read SDK capabilities")
-            if status == RI_OK && info.capabilities & UInt64(RI_CAP_FAVICON) == 0 {
-                NSLog("Riarc: host SDK lacks RI_CAP_FAVICON; favicon events are unavailable. The host must be built with the current SDK overlay.")
-            }
-        }
-        _ = api.pointee.set_event_callback?(receiveEvent, Unmanaged.passUnretained(self).toOpaque())
-        let status = "default".withCString { api.pointee.profile_open?($0, &profile) ?? RI_FAILED }
-        report(status, operation: "open profile")
-        if showWindow {
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-        }
-        MainMenuController.install(with: self)
-        refresh()
-    }
-    func stop() {
-        cancelContextMenu()
-        speechController.stop()
-        favicons?.close()
-        favicons = nil
-        if omnibar != 0 { _ = api.pointee.omnibar_close?(omnibar) }
-        _ = api.pointee.set_event_callback?(nil, nil)
-        for tab in tabs { _ = api.pointee.tab_close?(tab.handle) }
-        activeHandle = nil
-        tabs.removeAll()
-        if profile != 0 { _ = api.pointee.profile_close?(profile) }
-        window.orderOut(nil)
-    }
-    private func report(_ status: ri_status, operation: String) {
-        if status != RI_OK { NSLog("Riarc: %@ failed (%d)", operation, status.rawValue) }
-    }
-    private func refresh() {
-        var p = layout.presentation
-        p.hasActiveTab = (active != nil)
-        layout.apply(p)
-        layout.sidebar.update(items: tabs.map { SidebarTabItem(id: $0.handle, title: $0.title, favicon: $0.favicon) },
-                              activeHandle: activeHandle, url: active.map { tabs[$0].url } ?? "",
-                              favicon: active.flatMap { tabs[$0].favicon },
-                              canGoBack: active.map { tabs[$0].canGoBack } ?? false,
-                              canGoForward: active.map { tabs[$0].canGoForward } ?? false,
-                              isLoading: active.map { tabs[$0].isLoading } ?? false)
-    }
-    private func select(_ index: Int?) {
-        if let index, !tabs.indices.contains(index) { return }
-        cancelContextMenu()
-        let nextHandle = index.map { tabs[$0].handle }
-        let previousHandle = activeHandle
-        activeHandle = nextHandle
-        if previousHandle != nextHandle, let previousHandle {
-            _ = api.pointee.tab_detach?(previousHandle)
-        }
-        if let nextHandle {
-            let view = Unmanaged.passUnretained(layout.stage).toOpaque()
-            if previousHandle != nextHandle {
-                report(api.pointee.tab_attach?(nextHandle, view) ?? RI_FAILED, operation: "attach tab")
-            }
-            _ = api.pointee.tab_focus?(nextHandle)
-        }
-        refresh()
-    }
-    private func closeTab(at index: Int) {
-        guard tabs.indices.contains(index) else { return }
-        let handle = tabs[index].handle
-        if activeContextMenu?.tab == handle { cancelContextMenu() }
-        let previous = active
-        let status = api.pointee.tab_close?(handle) ?? RI_FAILED
-        report(status, operation: "close tab")
-        guard status == RI_OK else { return }
-        tabs.remove(at: index)
-        if activeHandle == handle {
-            // Closing destroys the attached view; never detach it using a shifted index.
-            activeHandle = nil
-            select(TabSelection.afterClosing(index, active: previous, remaining: tabs.count))
-        } else {
-            refresh()
-        }
-    }
-    func commandBarChanged(_ text: String, cursorUTF8: Int) {
-        pendingSubmit = nil
-        queryID += 1
-        snapshotGeneration = 0
-        layout.commandBar.markSuggestionsPending()
-        guard ready, omnibar != 0 else { return }
-        let status = text.withCString { api.pointee.omnibar_query?(omnibar, queryID, $0, cursorUTF8, activeHandle ?? 0) ?? RI_UNSUPPORTED }
-        report(status, operation: "query omnibar")
-    }
-    func commandBarSubmit(_ text: String, newTab: Bool) {
-        guard ready, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        guard presentedQueryID == queryID, let candidate = (candidateIDs.indices.contains(layout.commandBar.selectedSuggestion) ? candidateIDs[layout.commandBar.selectedSuggestion] : nil) else {
-            // Enter may arrive before the first queued snapshot.
-            pendingSubmit = newTab
-            return
-        }
-        var handle: ri_handle = 0
-        let target = newTab ? 0 : (activeHandle ?? 0)
-        let status = api.pointee.omnibar_accept?(omnibar, snapshotGeneration, candidate, target, &handle) ?? RI_UNSUPPORTED
-        report(status, operation: "accept omnibar candidate")
-        guard status == RI_OK else { return }
-        if target == 0 {
-            tabs.append(BrowserTab(handle: handle, title: text, url: "about:blank"))
-            select(tabs.count - 1)
-        }
-        commandBarDismiss()
-    }
-    func commandBarDismiss() {
-        pendingSubmit = nil
-        queryID += 1
-        candidateIDs = []
-        candidateKeys = []
-        presentedQueryID = nil
-        if omnibar != 0 { _ = api.pointee.omnibar_cancel?(omnibar) }
-        layout.commandBar.isHidden = true
-        if let active { _ = api.pointee.tab_focus?(tabs[active].handle) }
-    }
-    fileprivate func receiveCompletion(_ snapshot: ri_omnibar_snapshot) {
-        guard snapshot.session == omnibar, snapshot.request_id == queryID,
-              snapshot.generation > snapshotGeneration, !layout.commandBar.isHidden else { return }
-        snapshotGeneration = snapshot.generation
-        let candidates = snapshot.candidates.map { Array(UnsafeBufferPointer(start: $0, count: snapshot.count)) } ?? []
-        // An empty intermediate pass must not collapse the visible list while
-        // asynchronous providers are still working on the current query.
-        if candidates.isEmpty && snapshot.done == 0 {
-            presentedQueryID = nil
-            layout.commandBar.markSuggestionsPending()
-            return
-        }
-        let previousIndex = layout.commandBar.selectedSuggestion
-        let selectedKey = presentedQueryID == queryID && layout.commandBar.hasExplicitSelection && candidateKeys.indices.contains(previousIndex) ? candidateKeys[previousIndex] : nil
-        candidateKeys = candidates.prefix(6).map {
-            ($0.url.map { String(cString: $0) } ?? "") + "\n" + ($0.fill_into_edit.map { String(cString: $0) } ?? "")
-        }
-        let selectedIndex = selectedKey.flatMap { candidateKeys.firstIndex(of: $0) } ?? 0
-        presentedQueryID = queryID
-        candidateIDs = candidates.prefix(6).map { $0.candidate_id }
-        let suggestions = candidates.prefix(6).map {
-            let contents = $0.contents.map { String(cString: $0) } ?? ""
-            let description = $0.description.map { String(cString: $0) } ?? ""
-            let isSearch = $0.is_search != 0
-            let address = $0.url.map { String(cString: $0) } ?? ""
-            let url = URL(string: address)
-            return CommandBarSuggestion(title: isSearch || description.isEmpty ? contents : description,
-                                        detail: isSearch ? "" : (url?.host ?? ""), isSearch: isSearch,
-                                        faviconKey: isSearch ? nil : FaviconStore.canonicalURL(address))
-        }
-        layout.commandBar.updateSuggestions(suggestions, selectedIndex: selectedIndex)
-        resolveFavicons(for: suggestions)
-        if let newTab = pendingSubmit, !candidateIDs.isEmpty {
-            pendingSubmit = nil
-            commandBarSubmit(layout.commandBar.queryText, newTab: newTab)
-        } else if snapshot.done != 0 && candidateIDs.isEmpty {
-            pendingSubmit = nil
-        }
-    }
-    private func resolveFavicons(for suggestions: [CommandBarSuggestion]) {
-        guard let favicons else { return }
-        for suggestion in suggestions {
-            guard let key = suggestion.faviconKey else { continue }
-            if let image = favicons.image(forPageURL: key) {
-                layout.commandBar.setFavicon(image, for: key)
-                continue
-            }
-            favicons.requestImage(forPageURL: key) { [weak self] image in
-                guard let self, let image else { return }
-                self.layout.commandBar.setFavicon(image, for: key)
-            }
-        }
-    }
-    private func requestCachedFavicon(for tab: BrowserTab) {
-        guard let favicons, let key = FaviconStore.canonicalURL(tab.url) else { return }
-        if let image = favicons.image(forPageURL: key) {
-            guard let index = tabs.firstIndex(where: { $0.handle == tab.handle }),
-                  tabs[index].faviconRevision == tab.faviconRevision else { return }
-            tabs[index].favicon = image
-            return
-        }
-        let handle = tab.handle
-        let revision = tab.faviconRevision
-        favicons.requestImage(forPageURL: key) { [weak self] image in
-            guard let self, let image,
-                  let index = self.tabs.firstIndex(where: { $0.handle == handle }),
-                  self.tabs[index].faviconRevision == revision,
-                  FaviconStore.canonicalURL(self.tabs[index].url) == key else { return }
-            self.tabs[index].favicon = image
-            self.refresh()
-        }
-    }
-    private func tabIndex(for target: ri_handle?) -> Int? {
-        if let target { return tabs.firstIndex { $0.handle == target } }
-        return active
-    }
+	private var queryID: UInt64 = 0
+	private var snapshotGeneration: UInt64 = 0
+	private var presentedQueryID: UInt64?
+	private var candidateIDs: [UInt64] = []
+	private var candidateKeys: [String] = []
+	private var candidateURLs: [String] = []
+	private var candidateTitles: [String] = []
+	private var pendingSubmit: Bool?
 
-    private func canPerform(_ command: BrowserCommand) -> Bool {
-        switch command {
-        case .newTab, .editLocation:
-            return ready
-        case .toggleSidebar, .quit:
-            return true
-        case .closeTab(let target):
-            return (target == nil && !layout.commandBar.isHidden) || tabIndex(for: target) != nil
-        case .reload(let target), .reloadIgnoringCache(let target):
-            return tabIndex(for: target) != nil
-        case .back(let target):
-            return tabIndex(for: target).map { tabs[$0].canGoBack } ?? false
-        case .forward(let target):
-            return tabIndex(for: target).map { tabs[$0].canGoForward } ?? false
-        case .stop(let target):
-            return tabIndex(for: target).map { tabs[$0].isLoading } ?? false
-        case .selectNextTab, .selectPreviousTab:
-            return tabs.count > 1
-        }
-    }
+	private let window = ArcWindow()
+	private let layout = ArcLayoutContainerView()
+	private var activeContextMenu: ActiveContextMenu?
+	private let speechController = ContextSpeechController()
 
-    func perform(_ command: BrowserCommand) {
-        guard canPerform(command) else { return }
-        switch command {
-        case .toggleSidebar:
-            var p = layout.presentation
-            p.togglePinned()
-            layout.apply(p)
-        case .newTab:
-            cancelContextMenu()
-            layout.commandBar.show(newTab: true, value: "")
-        case .editLocation:
-            cancelContextMenu()
-            let url = active.map { tabs[$0].url } ?? ""
-            let cached = favicons?.image(forPageURL: url)
-            layout.commandBar.show(newTab: false, value: url,
-                                   favicon: cached ?? active.flatMap { tabs[$0].favicon })
-        case .closeTab(let target):
-            if target == nil && !layout.commandBar.isHidden {
-                layout.commandBar.dismiss()
-            } else if let index = tabIndex(for: target) {
-                closeTab(at: index)
-            }
-        case .reload(let target):
-            let handle = target ?? activeHandle
-            if let handle { report(api.pointee.tab_reload?(handle, 0) ?? RI_FAILED, operation: "reload") }
-        case .reloadIgnoringCache(let target):
-            let handle = target ?? activeHandle
-            if let handle { report(api.pointee.tab_reload?(handle, 1) ?? RI_FAILED, operation: "reload ignoring cache") }
-        case .back(let target):
-            let handle = target ?? activeHandle
-            if let handle { _ = api.pointee.tab_back?(handle) }
-        case .forward(let target):
-            let handle = target ?? activeHandle
-            if let handle { _ = api.pointee.tab_forward?(handle) }
-        case .stop(let target):
-            let handle = target ?? activeHandle
-            if let handle { _ = api.pointee.tab_stop?(handle) }
-        case .selectNextTab:
-            let current = active ?? 0
-            let next = (current + 1) % tabs.count
-            select(next)
-        case .selectPreviousTab:
-            let current = active ?? 0
-            let prev = (current - 1 + tabs.count) % tabs.count
-            select(prev)
-        case .quit:
-            _ = api.pointee.request_quit?()
-        }
-    }
+	var snapshot: WorkspaceSnapshot { state.snapshot }
+	var activeSpace: SpaceRecord? { state.activeSpace }
+	var activeProfile: ProfileRecord? { state.activeProfile }
+	var activeItem: SidebarItemRecord? { state.activeItem }
+	var displayedItems: [SidebarItemRecord] { state.displayedTabItems(for: state.activeSpace) }
 
-    func sidebarPerform(_ command: BrowserCommand) {
-        perform(command)
-    }
+	func liveHandle(for itemID: UUID) -> ri_handle? { state.tabHandles[itemID] }
+	func profileHandle(for profileID: UUID) -> ri_handle? { state.profileHandles[profileID] }
+	func omnibarHandle(for profileID: UUID) -> ri_handle? { state.omnibarHandles[profileID] }
+	func faviconStore(for profileID: UUID) -> FaviconStore? { state.faviconStores[profileID] }
+	func faviconImage(for itemID: UUID) -> NSImage? { state.faviconImagesByItemID[itemID] }
+	func isProfileReady(_ profileID: UUID) -> Bool { state.isProfileReady(profileID) }
 
-    @objc func performMenuCommand(_ item: NSMenuItem) {
-        if let command = item.representedObject as? BrowserCommand { perform(command) }
-    }
+	convenience init(api: UnsafePointer<ri_api_v2>, showWindow: Bool = true) {
+		do {
+			let memoryStore = try WorkspaceStore.inMemory()
+			try memoryStore.bootstrapIfNeeded()
+			self.init(api: api, store: memoryStore, showWindow: showWindow)
+		} catch {
+			fatalError("Failed to create in-memory WorkspaceStore: \(error)")
+		}
+	}
 
-    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        guard let command = menuItem.representedObject as? BrowserCommand else { return false }
-        return canPerform(command)
-    }
+	init(
+		api: UnsafePointer<ri_api_v2>,
+		store: WorkspaceStore,
+		showWindow: Bool = true,
+		faviconStoreFactory: ((UnsafePointer<ri_api_v2>, ri_handle) -> FaviconStore)? = nil
+	) {
+		self.api = api
+		self.store = store
+		self.faviconStoreFactory = faviconStoreFactory ?? { FaviconStore(api: $0, profile: $1) }
+		super.init()
 
-    private static func truncatedSelectionTitle(_ text: String, maxLength: Int = 25) -> String {
-        let collapsed = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard collapsed.count > maxLength else { return collapsed }
-        return String(collapsed.prefix(maxLength - 1)) + "…"
-    }
+		window.contentView = layout
+		layout.layoutSubtreeIfNeeded()
+		window.placeTrafficLights(in: layout.sidebar)
+		window.commandDelegate = self
+		window.delegate = self
+		layout.sidebar.actionDelegate = self
+		layout.commandBar.delegate = self
 
-    private func populateDynamicItems(_ items: UnsafePointer<ri_context_menu_item>,
-                                      count: Int,
-                                      into menu: NSMenu,
-                                      receiver: ContextMenuReceiver) {
-        for index in 0..<count {
-            let entry = items[index]
-            switch entry.type {
-            case RI_CONTEXT_ITEM_SEPARATOR:
-                menu.addItem(NSMenuItem.separator())
-            case RI_CONTEXT_ITEM_SUBMENU:
-                let title = entry.label.map { String(cString: $0) } ?? ""
-                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-                item.isEnabled = entry.enabled != 0
-                let submenu = NSMenu(title: title)
-                submenu.autoenablesItems = false
-                if let children = entry.children, entry.child_count > 0 {
-                    populateDynamicItems(children, count: entry.child_count, into: submenu, receiver: receiver)
-                }
-                item.submenu = submenu
-                menu.addItem(item)
-            default:
-                let title = entry.label.map { String(cString: $0) } ?? ""
-                let item = NSMenuItem(title: title,
-                                      action: #selector(ContextMenuReceiver.handleDynamicAction(_:)),
-                                      keyEquivalent: "")
-                item.target = receiver
-                item.tag = Int(entry.command_id)
-                item.isEnabled = entry.enabled != 0
-                if entry.type == RI_CONTEXT_ITEM_CHECK || entry.type == RI_CONTEXT_ITEM_RADIO {
-                    item.state = entry.checked != 0 ? .on : .off
-                }
-                if let png = entry.icon_png, entry.icon_png_size > 0 {
-                    let data = Data(bytes: png, count: entry.icon_png_size)
-                    if let image = NSImage(data: data) {
-                        image.size = NSSize(width: 16, height: 16)
-                        item.image = image
-                    }
-                }
-                menu.addItem(item)
-            }
-        }
-    }
+		if let getInfo = api.pointee.get_info {
+			var info = ri_sdk_info()
+			info.struct_size = UInt32(MemoryLayout<ri_sdk_info>.size)
+			let status = getInfo(&info)
+			report(status, operation: "read SDK capabilities")
+			if status == RI_OK && info.capabilities & UInt64(RI_CAP_FAVICON) == 0 {
+				NSLog("Riarc: host SDK lacks RI_CAP_FAVICON; favicon events are unavailable. The host must be built with the current SDK overlay.")
+			}
+		}
 
-    private func buildContextMenu(data: ri_context_menu_data, receiver: ContextMenuReceiver) -> NSMenu {
-        let menu = NSMenu(title: "Context Menu")
-        menu.autoenablesItems = false
+		_ = api.pointee.set_event_callback?(receiveEvent, Unmanaged.passUnretained(self).toOpaque())
 
-        let linkURL = data.link_url.map { String(cString: $0) } ?? ""
-        let srcURL = data.src_url.map { String(cString: $0) } ?? ""
-        let selectionText = data.selection_text.map { String(cString: $0) } ?? ""
-        let providerName = data.search_provider_name.map { String(cString: $0) } ?? ""
-        let flags = data.flags
-        let isEditable = flags & UInt64(RI_CONTEXT_FLAG_EDITABLE) != 0
-        let canUndo = flags & UInt64(RI_CONTEXT_FLAG_CAN_UNDO) != 0
-        let canRedo = flags & UInt64(RI_CONTEXT_FLAG_CAN_REDO) != 0
-        let canCut = flags & UInt64(RI_CONTEXT_FLAG_CAN_CUT) != 0
-        let canCopy = flags & UInt64(RI_CONTEXT_FLAG_CAN_COPY) != 0
-        let canPaste = flags & UInt64(RI_CONTEXT_FLAG_CAN_PASTE) != 0
-        let canOpenImage = flags & UInt64(RI_CONTEXT_FLAG_CAN_OPEN_IMAGE) != 0
-        let canLookUp = flags & UInt64(RI_CONTEXT_FLAG_CAN_LOOK_UP) != 0
-        let canSearchWeb = flags & UInt64(RI_CONTEXT_FLAG_CAN_SEARCH_WEB) != 0
-        let canCopyHighlight = flags & UInt64(RI_CONTEXT_FLAG_CAN_COPY_LINK_TO_HIGHLIGHT) != 0
-        let canPrint = flags & UInt64(RI_CONTEXT_FLAG_CAN_PRINT) != 0
-        let canInspect = flags & UInt64(RI_CONTEXT_FLAG_CAN_INSPECT) != 0
-        let shortSelection = Self.truncatedSelectionTitle(selectionText)
+		do {
+			state.snapshot = try store.loadSnapshot()
+			if state.snapshot.profiles.isEmpty {
+				try store.bootstrapIfNeeded()
+				state.snapshot = try store.loadSnapshot()
+			}
+			if let activeSpace = state.activeSpace, state.snapshot.activeSpaceID != activeSpace.id {
+				try store.setActiveSpace(id: activeSpace.id)
+				state.snapshot.activeSpaceID = activeSpace.id
+			}
+		} catch {
+			reportStoreError(error, operation: "load workspace snapshot")
+		}
 
-        func addItem(title: String, action: ri_context_menu_action, enabled: Bool = true) {
-            let item = NSMenuItem(title: title, action: #selector(ContextMenuReceiver.handleAction(_:)), keyEquivalent: "")
-            item.target = receiver
-            item.tag = Int(action.rawValue)
-            item.isEnabled = enabled
-            menu.addItem(item)
-        }
+		refresh()
 
-        if canLookUp && !shortSelection.isEmpty {
-            addItem(title: "Look Up “\(shortSelection)”", action: RI_CONTEXT_ACTION_LOOK_UP)
-        }
+		if let activeSpace = state.activeSpace {
+			openProfileIfNeeded(activeSpace.profileID)
+		}
 
-        if !linkURL.isEmpty {
-            if menu.numberOfItems > 0 { menu.addItem(NSMenuItem.separator()) }
-            addItem(title: "Open Link in New Tab", action: RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB)
-            addItem(title: "Open Link", action: RI_CONTEXT_ACTION_OPEN_LINK_CURRENT_TAB)
-            addItem(title: "Copy Link Address", action: RI_CONTEXT_ACTION_COPY_LINK_ADDRESS)
-        }
+		if showWindow {
+			window.makeKeyAndOrderFront(nil)
+			NSApp.activate(ignoringOtherApps: true)
+		}
+		MainMenuController.install(with: self)
+	}
 
-        if !srcURL.isEmpty {
-            if menu.numberOfItems > 0 { menu.addItem(NSMenuItem.separator()) }
-            if canOpenImage {
-                addItem(title: "Open Image in New Tab", action: RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB)
-            }
-            addItem(title: canOpenImage ? "Copy Image Address" : "Copy Media Address",
-                    action: RI_CONTEXT_ACTION_COPY_IMAGE_ADDRESS)
-        }
+	func stop() {
+		cancelContextMenu()
+		speechController.stop()
+		_ = api.pointee.set_event_callback?(nil, nil)
 
-        if isEditable {
-            if menu.numberOfItems > 0 { menu.addItem(NSMenuItem.separator()) }
-            addItem(title: "Undo", action: RI_CONTEXT_ACTION_UNDO, enabled: canUndo)
-            addItem(title: "Redo", action: RI_CONTEXT_ACTION_REDO, enabled: canRedo)
-            menu.addItem(NSMenuItem.separator())
-            addItem(title: "Cut", action: RI_CONTEXT_ACTION_CUT, enabled: canCut)
-            addItem(title: "Copy", action: RI_CONTEXT_ACTION_COPY, enabled: canCopy)
-            addItem(title: "Paste", action: RI_CONTEXT_ACTION_PASTE, enabled: canPaste)
-            addItem(title: "Paste and Match Style", action: RI_CONTEXT_ACTION_PASTE_AND_MATCH_STYLE, enabled: canPaste)
-            addItem(title: "Delete", action: RI_CONTEXT_ACTION_DELETE, enabled: canCut || canCopy || isEditable)
-            menu.addItem(NSMenuItem.separator())
-            addItem(title: "Select All", action: RI_CONTEXT_ACTION_SELECT_ALL, enabled: true)
-        } else if !selectionText.isEmpty {
-            if menu.numberOfItems > 0 { menu.addItem(NSMenuItem.separator()) }
-            if canSearchWeb && !shortSelection.isEmpty {
-                let engine = providerName.isEmpty ? "Web" : providerName
-                addItem(title: "Search \(engine) for “\(shortSelection)”", action: RI_CONTEXT_ACTION_SEARCH_WEB)
-            }
-            addItem(title: "Copy", action: RI_CONTEXT_ACTION_COPY, enabled: true)
-            if canCopyHighlight {
-                addItem(title: "Copy Link to Highlight", action: RI_CONTEXT_ACTION_COPY_LINK_TO_HIGHLIGHT)
-            }
-            if canPrint {
-                addItem(title: "Print…", action: RI_CONTEXT_ACTION_PRINT)
-            }
-        }
+		for (_, handle) in state.tabHandles {
+			_ = api.pointee.tab_close?(handle)
+		}
+		state.tabHandles.removeAll()
+		state.itemIDsByTabHandle.removeAll()
+		state.liveTabStates.removeAll()
+		state.pendingNavigations.removeAll()
+		state.pendingActivationItemIDs.removeAll()
+		state.activeAttachedHandle = nil
 
-        if menu.numberOfItems == 0 {
-            let canGoBack = active.map { tabs[$0].canGoBack } ?? false
-            let canGoForward = active.map { tabs[$0].canGoForward } ?? false
-            addItem(title: "Back", action: RI_CONTEXT_ACTION_BACK, enabled: canGoBack)
-            addItem(title: "Forward", action: RI_CONTEXT_ACTION_FORWARD, enabled: canGoForward)
-            addItem(title: "Reload", action: RI_CONTEXT_ACTION_RELOAD, enabled: true)
-            menu.addItem(NSMenuItem.separator())
-            addItem(title: "Select All", action: RI_CONTEXT_ACTION_SELECT_ALL, enabled: true)
-            if canPrint {
-                addItem(title: "Print…", action: RI_CONTEXT_ACTION_PRINT)
-            }
-        }
+		for (_, favStore) in state.faviconStores {
+			favStore.close()
+		}
+		state.faviconStores.removeAll()
 
-        if let dynamicItems = data.dynamic_items, data.dynamic_item_count > 0 {
-            menu.addItem(NSMenuItem.separator())
-            populateDynamicItems(dynamicItems, count: data.dynamic_item_count, into: menu, receiver: receiver)
-        }
+		for (_, omnibar) in state.omnibarHandles {
+			_ = api.pointee.omnibar_close?(omnibar)
+		}
+		state.omnibarHandles.removeAll()
 
-        if canInspect {
-            menu.addItem(NSMenuItem.separator())
-            addItem(title: "Inspect", action: RI_CONTEXT_ACTION_INSPECT)
-        }
+		for (_, profile) in state.profileHandles {
+			_ = api.pointee.profile_close?(profile)
+		}
+		state.profileHandles.removeAll()
+		state.profileIDsByHandle.removeAll()
+		state.openingProfileIDs.removeAll()
+		state.readyProfileIDs.removeAll()
 
-        if !selectionText.isEmpty {
-            menu.addItem(NSMenuItem.separator())
-            let speechParent = NSMenuItem(title: "Speech", action: nil, keyEquivalent: "")
-            let speechMenu = NSMenu(title: "Speech")
-            speechMenu.autoenablesItems = false
-            let startItem = NSMenuItem(title: "Start Speaking",
-                                       action: #selector(ContextMenuReceiver.handleSpeechAction(_:)),
-                                       keyEquivalent: "")
-            startItem.target = receiver
-            startItem.tag = 0
-            let stopItem = NSMenuItem(title: "Stop Speaking",
-                                      action: #selector(ContextMenuReceiver.handleSpeechAction(_:)),
-                                      keyEquivalent: "")
-            stopItem.target = receiver
-            stopItem.tag = 1
-            stopItem.isEnabled = speechController.isSpeaking
-            let speechText = selectionText
-            let controller = speechController
-            receiver.speechAction = { tag in
-                if tag == 1 {
-                    controller.stop()
-                } else {
-                    controller.speak(speechText)
-                }
-            }
-            speechMenu.addItem(startItem)
-            speechMenu.addItem(stopItem)
-            speechParent.submenu = speechMenu
-            menu.addItem(speechParent)
-        }
+		store.close()
+		window.orderOut(nil)
+	}
 
-        return menu
-    }
+	// MARK: - Profile & Space Management
 
-    private func cancelContextMenu() {
-        guard let active = activeContextMenu else { return }
-        activeContextMenu = nil
-        active.menu?.cancelTracking()
-        _ = api.pointee.tab_context_menu_dismiss?(active.tab, active.requestID)
-    }
+	@discardableResult
+	func createProfile(name: String, engineKey: String? = nil) throws -> ProfileRecord {
+		let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else {
+			throw WorkspaceStoreError.invalidInput("Profile name must not be empty.")
+		}
+		let existingKeys = Set(state.snapshot.profiles.map(\.engineKey))
+		let resolvedKey: String
+		if let engineKey, ProfileKeySanitizer.isValid(engineKey), !existingKeys.contains(engineKey) {
+			resolvedKey = engineKey
+		} else {
+			resolvedKey = ProfileKeySanitizer.sanitize(engineKey ?? trimmed, existingKeys: existingKeys)
+		}
+		let sortOrder = (state.snapshot.profiles.map(\.sortOrder).max() ?? -1) + 1
+		let record = ProfileRecord(engineKey: resolvedKey, name: trimmed, sortOrder: sortOrder)
+		try store.createProfile(record)
+		try reloadSnapshot()
+		refresh()
+		return record
+	}
 
-    private func contextMenuAnchorEvent(windowPoint: NSPoint) -> NSEvent? {
-        if let current = NSApp.currentEvent, current.window === window {
-            switch current.type {
-            case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp:
-                return current
-            default:
-                break
-            }
-        }
-        return NSEvent.mouseEvent(with: .rightMouseDown,
-                                  location: windowPoint,
-                                  modifierFlags: [],
-                                  timestamp: ProcessInfo.processInfo.systemUptime,
-                                  windowNumber: window.windowNumber,
-                                  context: nil,
-                                  eventNumber: 0,
-                                  clickCount: 1,
-                                  pressure: 0)
-    }
+	func renameProfile(_ profileID: UUID, name: String) throws {
+		try store.renameProfile(id: profileID, name: name)
+		try reloadSnapshot()
+		refresh()
+	}
 
-    private func handleContextMenu(event: ri_event) {
-        guard let contextData = event.context_menu?.pointee else {
-            _ = api.pointee.tab_context_menu_dismiss?(event.tab, event.request_id)
-            return
-        }
-        guard event.tab == activeHandle, window.isVisible, layout.commandBar.isHidden else {
-            _ = api.pointee.tab_context_menu_dismiss?(event.tab, event.request_id)
-            return
-        }
+	func deleteProfile(_ profileID: UUID) throws {
+		let previousActiveSpaceID = state.activeSpace?.id
+		let profileTabIDs = state.liveTabStates.values
+			.filter { $0.profileID == profileID }
+			.map(\.itemID)
+		for itemID in profileTabIDs {
+			closeLiveHandleOnly(for: itemID)
+		}
+		for item in state.items(inProfile: profileID) {
+			state.faviconImagesByItemID.removeValue(forKey: item.id)
+		}
+		state.pendingActivationItemIDs.removeValue(forKey: profileID)
+		state.faviconStores.removeValue(forKey: profileID)?.close()
+		if let omnibar = state.omnibarHandles.removeValue(forKey: profileID) {
+			_ = api.pointee.omnibar_close?(omnibar)
+		}
+		if let profileHandle = state.profileHandles.removeValue(forKey: profileID) {
+			state.profileIDsByHandle.removeValue(forKey: profileHandle)
+			_ = api.pointee.profile_close?(profileHandle)
+		}
+		state.openingProfileIDs.remove(profileID)
+		state.readyProfileIDs.remove(profileID)
 
-        let tabHandle = event.tab
-        let reqID = event.request_id
-        let linkURL = contextData.link_url.map { String(cString: $0) } ?? ""
-        let mediaURL = contextData.src_url.map { String(cString: $0) } ?? ""
-        let selectionText = contextData.selection_text.map { String(cString: $0) } ?? ""
-        let receiver = ContextMenuReceiver()
-        let menu = buildContextMenu(data: contextData, receiver: receiver)
+		try store.deleteProfile(id: profileID)
+		try reloadSnapshot()
+		if state.activeSpace?.id != previousActiveSpaceID, let nextSpace = state.activeSpace {
+			activateSpaceContext(nextSpace)
+		}
+		refresh()
+	}
 
-        let webView = layout.stage.subviews.first ?? layout.stage
-        let localPoint = webView.isFlipped
-            ? NSPoint(x: CGFloat(contextData.x), y: CGFloat(contextData.y))
-            : NSPoint(x: CGFloat(contextData.x), y: webView.bounds.height - CGFloat(contextData.y))
-        let windowPoint = webView.convert(localPoint, to: nil)
+	@discardableResult
+	func createSpace(
+		profileID: UUID,
+		name: String,
+		iconName: String = "sparkles",
+		theme: SpaceTheme = .default
+	) throws -> SpaceRecord {
+		let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else {
+			throw WorkspaceStoreError.invalidInput("Space name must not be empty.")
+		}
+		let sortOrder = (state.snapshot.spaces.map(\.sortOrder).max() ?? -1) + 1
+		let record = SpaceRecord(
+			profileID: profileID,
+			name: trimmed,
+			iconName: iconName,
+			theme: theme,
+			sortOrder: sortOrder
+		)
+		try store.createSpace(record)
+		try reloadSnapshot()
+		refresh()
+		return record
+	}
 
-        cancelContextMenu()
-        activeContextMenu = ActiveContextMenu(tab: tabHandle, requestID: reqID, menu: menu)
+	func switchToSpace(_ spaceID: UUID) {
+		guard let nextSpace = state.space(for: spaceID) else { return }
+		if state.snapshot.activeSpaceID == spaceID {
+			refresh()
+			return
+		}
+		cancelContextMenu()
+		if !layout.commandBar.isHidden {
+			commandBarDismiss()
+		}
+		if let prev = state.activeAttachedHandle {
+			_ = api.pointee.tab_detach?(prev)
+			state.activeAttachedHandle = nil
+		}
+		do {
+			try store.setActiveSpace(id: spaceID)
+			state.snapshot.activeSpaceID = spaceID
+		} catch {
+			reportStoreError(error, operation: "switch space")
+			return
+		}
+		activateSpaceContext(nextSpace)
+		refresh()
+	}
 
-        let targetView: NSView
-        if let responderView = window.firstResponder as? NSView, responderView.isDescendant(of: layout.stage) {
-            targetView = responderView
-        } else {
-            targetView = webView
-        }
+	func renameSpace(_ spaceID: UUID, name: String) throws {
+		guard var space = state.space(for: spaceID) else {
+			throw WorkspaceStoreError.notFound("space \(spaceID.uuidString)")
+		}
+		let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else {
+			throw WorkspaceStoreError.invalidInput("Space name must not be empty.")
+		}
+		space.name = trimmed
+		try store.updateSpace(space)
+		try reloadSnapshot()
+		refresh()
+	}
 
-        if let anchorEvent = contextMenuAnchorEvent(windowPoint: windowPoint) {
-            NSMenu.popUpContextMenu(menu, with: anchorEvent, for: targetView)
-        } else {
-            let stagePoint = layout.stage.convert(windowPoint, from: nil)
-            menu.popUp(positioning: nil, at: stagePoint, in: layout.stage)
-        }
+	func updateSpaceTheme(_ spaceID: UUID, theme: SpaceTheme, iconName: String? = nil) throws {
+		guard var space = state.space(for: spaceID) else {
+			throw WorkspaceStoreError.notFound("space \(spaceID.uuidString)")
+		}
+		space.theme = theme
+		if let iconName {
+			space.iconName = iconName
+		}
+		try store.updateSpace(space)
+		try reloadSnapshot()
+		refresh()
+	}
 
-        guard activeContextMenu?.requestID == reqID else { return }
-        activeContextMenu = nil
+	func reassignSpaceProfile(_ spaceID: UUID, to profileID: UUID) throws {
+		guard var space = state.space(for: spaceID) else {
+			throw WorkspaceStoreError.notFound("space \(spaceID.uuidString)")
+		}
+		let oldProfileID = space.profileID
+		space.profileID = profileID
+		try store.updateSpace(space)
+		try reloadSnapshot()
+		if state.activeSpace?.id == spaceID && oldProfileID != profileID {
+			if let prev = state.activeAttachedHandle {
+				_ = api.pointee.tab_detach?(prev)
+				state.activeAttachedHandle = nil
+			}
+			if let updated = state.space(for: spaceID) {
+				activateSpaceContext(updated)
+			}
+		}
+		refresh()
+	}
 
-        let action: ri_context_menu_action
-        let dynamicID: Int32
-        if let selectedDynamic = receiver.selectedDynamicCommandID {
-            action = RI_CONTEXT_ACTION_DYNAMIC
-            dynamicID = selectedDynamic
-        } else {
-            action = receiver.selectedAction
-            dynamicID = 0
-        }
+	func deleteSpace(_ spaceID: UUID) throws {
+		let wasActiveSpace = state.activeSpace?.id == spaceID
+		for item in state.items(inSpace: spaceID) {
+			closeLiveHandleOnly(for: item.id)
+			state.faviconImagesByItemID.removeValue(forKey: item.id)
+		}
+		try store.deleteSpace(id: spaceID)
+		try reloadSnapshot()
+		if wasActiveSpace, let nextSpace = state.activeSpace {
+			activateSpaceContext(nextSpace)
+		}
+		refresh()
+	}
 
-        if action == RI_CONTEXT_ACTION_NONE {
-            _ = api.pointee.tab_context_menu_dismiss?(tabHandle, reqID)
-            return
-        }
+	// MARK: - Item & Folder Lifecycle
 
-        var outTab: ri_handle = 0
-        let status = api.pointee.tab_context_menu_execute?(tabHandle, reqID, action, dynamicID, &outTab) ?? RI_FAILED
-        if status != RI_CANCELLED { report(status, operation: "execute context menu action") }
-        if status == RI_OK && outTab != 0 && outTab != tabHandle {
-            let url: String
-            let title: String
-            switch action {
-            case RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB:
-                url = mediaURL
-                title = mediaURL
-            case RI_CONTEXT_ACTION_SEARCH_WEB:
-                url = ""
-                title = Self.truncatedSelectionTitle(selectionText)
-            case RI_CONTEXT_ACTION_DYNAMIC:
-                url = ""
-                title = Self.truncatedSelectionTitle(selectionText)
-            default:
-                url = linkURL
-                title = linkURL
-            }
-            tabs.append(BrowserTab(handle: outTab, title: title, url: url))
-            select(tabs.count - 1)
-        }
-    }
-    func sidebarSelectTab(_ index: Int) { select(index) }
-    func sidebarCloseTab(_ index: Int) {
-        closeTab(at: index)
-    }
-    func sidebarMoveTab(_ handle: ri_handle, before next: ri_handle?) {
-        guard handle != next, let source = tabs.firstIndex(where: { $0.handle == handle }) else { return }
-        if let next, !tabs.contains(where: { $0.handle == next }) { return }
-        let tab = tabs.remove(at: source)
-        let destination = next.flatMap { next in tabs.firstIndex { $0.handle == next } } ?? tabs.endIndex
-        tabs.insert(tab, at: destination)
-        refresh()
-    }
-    func windowShouldClose(_ sender: NSWindow) -> Bool {
-        _ = api.pointee.request_quit?()
-        return false
-    }
-    fileprivate func receive(_ event: ri_event) {
-        if event.type == RI_PROFILE_READY && event.profile == profile {
-            ready = event.code == Int32(RI_OK.rawValue)
-            if ready {
-                let store = FaviconStore(api: api, profile: profile)
-                store.open()
-                favicons = store
-                report(api.pointee.omnibar_open?(profile, receiveOmnibar, Unmanaged.passUnretained(self).toOpaque(), &omnibar) ?? RI_UNSUPPORTED, operation: "open omnibar")
-                if !layout.commandBar.isHidden {
-                    let text = layout.commandBar.queryText
-                    commandBarChanged(text, cursorUTF8: text.utf8.count)
-                }
-            }
-            if !ready { NSLog("Riarc: profile initialization failed (%d)", event.code) }
-            return
-        }
-        if event.type == RI_NEW_TAB_REQUESTED { perform(.newTab); return }
-        if event.type == RI_POPUP_CREATED {
-            let url = event.url.map { String(cString: $0) } ?? "about:blank"
-            tabs.append(BrowserTab(handle: event.related_tab, title: url, url: url))
-            select(tabs.count - 1)
-            return
-        }
-        if event.type == RI_CONTEXT_MENU_REQUESTED {
-            handleContextMenu(event: event)
-            return
-        }
-        if activeContextMenu?.tab == event.tab {
-            if event.type == RI_NAVIGATION_STARTED ||
-               event.type == RI_RENDERER_TERMINATED ||
-               event.type == RI_CLOSE_REQUESTED {
-                cancelContextMenu()
-            }
-        }
-        guard let index = tabs.firstIndex(where: { $0.handle == event.tab }) else { return }
-        if event.type == RI_NAV_STATE_CHANGED {
-            tabs[index].canGoBack = event.code & Int32(RI_NAV_CAN_GO_BACK) != 0
-            tabs[index].canGoForward = event.code & Int32(RI_NAV_CAN_GO_FORWARD) != 0
-            tabs[index].isLoading = event.code & Int32(RI_NAV_IS_LOADING) != 0
-        }
-        if event.type == RI_NAVIGATION_STARTED { tabs[index].isLoading = true }
-        if event.type == RI_NAVIGATION_FINISHED || event.type == RI_RENDERER_TERMINATED { tabs[index].isLoading = false }
-        if event.type == RI_FAVICON_CHANGED {
-            guard event.struct_size >= MemoryLayout<ri_event>.size else { return }
-            tabs[index].faviconRevision &+= 1
-            let pageURL = tabs[index].url
-            let iconURL = event.url.map { String(cString: $0) }
-            if let bytes = event.favicon_png, event.favicon_png_size > 0 {
-                let data = Data(bytes: bytes, count: event.favicon_png_size)
-                tabs[index].favicon = favicons?.ingest(data, pageURL: pageURL, iconURL: iconURL)
-                    ?? NSImage(data: data)
-                if let image = tabs[index].favicon,
-                   let key = FaviconStore.canonicalURL(pageURL) {
-                    layout.commandBar.setFavicon(image, for: key)
-                }
-            } else {
-                favicons?.clear(pageURL: pageURL)
-                tabs[index].favicon = nil
-            }
-        }
-        if event.type == RI_TITLE_CHANGED, let text = event.text { tabs[index].title = String(cString: text) }
-        if event.type == RI_NAVIGATION_STARTED || event.type == RI_NAVIGATION_FINISHED {
-            if let url = event.url {
-                let value = String(cString: url)
-                if value != tabs[index].url {
-                    tabs[index].url = value
-                    tabs[index].faviconRevision &+= 1
-                }
-            }
-            requestCachedFavicon(for: tabs[index])
-        }
-        if event.type == RI_CLOSE_REQUESTED {
-            closeTab(at: index)
-            return
-        }
-        refresh()
-    }
+	func activateItem(_ itemID: UUID) {
+		guard let item = state.item(for: itemID), item.kind == .tab else { return }
+		let targetSpace: SpaceRecord?
+		if item.section == .favorite {
+			if let current = state.activeSpace, current.profileID == item.profileID {
+				targetSpace = current
+			} else {
+				targetSpace = state.firstSpace(forProfile: item.profileID)
+			}
+		} else {
+			targetSpace = item.spaceID.flatMap { state.space(for: $0) }
+		}
+		guard let targetSpace else { return }
+
+		if state.activeSpace?.id != targetSpace.id {
+			cancelContextMenu()
+			if !layout.commandBar.isHidden {
+				commandBarDismiss()
+			}
+			if let prev = state.activeAttachedHandle {
+				_ = api.pointee.tab_detach?(prev)
+				state.activeAttachedHandle = nil
+			}
+			do {
+				try store.setActiveSpace(id: targetSpace.id)
+				state.snapshot.activeSpaceID = targetSpace.id
+			} catch {
+				reportStoreError(error, operation: "switch space for item activation")
+				return
+			}
+		} else {
+			cancelContextMenu()
+		}
+
+		do {
+			try store.setActiveItem(spaceID: targetSpace.id, itemID: item.id)
+			state.updateSpaceInMemory(targetSpace.id) { $0.activeItemID = item.id }
+		} catch {
+			reportStoreError(error, operation: "set active item")
+			return
+		}
+
+		openProfileIfNeeded(item.profileID)
+		guard state.isProfileReady(item.profileID) else {
+			state.pendingActivationItemIDs[item.profileID] = item.id
+			if let prev = state.activeAttachedHandle {
+				_ = api.pointee.tab_detach?(prev)
+				state.activeAttachedHandle = nil
+			}
+			refresh()
+			return
+		}
+
+		instantiateAndAttach(item)
+		refresh()
+	}
+
+	func resetItemToAnchor(_ itemID: UUID) {
+		guard let item = state.item(for: itemID),
+		      item.kind == .tab,
+		      item.section == .favorite || item.section == .pinned,
+		      let anchorURL = item.anchorURL, !anchorURL.isEmpty else { return }
+
+		if let handle = state.tabHandles[itemID] {
+			do {
+				try store.resetToAnchor(itemID: itemID)
+				state.updateItemInMemory(itemID) { $0.currentURL = anchorURL }
+			} catch {
+				reportStoreError(error, operation: "reset item to anchor")
+				return
+			}
+			state.pendingNavigations[handle] = anchorURL
+			report(anchorURL.withCString { api.pointee.tab_navigate?(handle, $0) ?? RI_FAILED },
+			       operation: "navigate to anchor")
+			refresh()
+		} else {
+			do {
+				try store.clearCurrentURL(itemID: itemID)
+				state.updateItemInMemory(itemID) { $0.currentURL = nil }
+			} catch {
+				reportStoreError(error, operation: "clear current URL on reset")
+				return
+			}
+			activateItem(itemID)
+		}
+	}
+
+	func replaceItemAnchorURL(_ itemID: UUID) {
+		guard let item = state.item(for: itemID),
+		      item.kind == .tab,
+		      item.section == .favorite || item.section == .pinned else { return }
+		do {
+			try store.replaceAnchorURL(itemID: itemID)
+			if let current = item.currentURL, !current.isEmpty {
+				state.updateItemInMemory(itemID) { $0.anchorURL = current }
+			}
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "replace anchor URL")
+		}
+	}
+
+	func renameItem(_ itemID: UUID, customTitle: String?) {
+		do {
+			try store.renameItem(itemID: itemID, customTitle: customTitle)
+			let normalized: String?
+			if let customTitle, !customTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+				normalized = customTitle
+			} else {
+				normalized = nil
+			}
+			state.updateItemInMemory(itemID) { $0.customTitle = normalized }
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "rename item")
+		}
+	}
+
+	func closeItem(_ itemID: UUID) {
+		guard let item = state.item(for: itemID), item.kind == .tab else { return }
+		let activeSpaceBeforeClose = state.activeSpace
+		let wasActiveItem = (activeSpaceBeforeClose?.activeItemID == itemID)
+		let liveHandle = state.tabHandles[itemID]
+		let wasAttached = (liveHandle != nil && state.activeAttachedHandle == liveHandle)
+
+		var todayCandidates: [SidebarItemRecord] = []
+		var closedCandidateIndex: Int?
+		var activeCandidateIndex: Int?
+		if item.section == .today {
+			todayCandidates = state.displayedTabItems(for: activeSpaceBeforeClose).filter {
+				$0.section == .today || state.tabHandles[$0.id] != nil
+			}
+			closedCandidateIndex = todayCandidates.firstIndex(where: { $0.id == itemID })
+			activeCandidateIndex = activeSpaceBeforeClose?.activeItemID.flatMap { activeID in
+				todayCandidates.firstIndex(where: { $0.id == activeID })
+			}
+		}
+
+		if let liveHandle {
+			if activeContextMenu?.tab == liveHandle {
+				cancelContextMenu()
+			}
+			let status = api.pointee.tab_close?(liveHandle) ?? RI_FAILED
+			report(status, operation: "close tab")
+			guard status == RI_OK else { return }
+			state.tabHandles.removeValue(forKey: itemID)
+			state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
+			state.liveTabStates.removeValue(forKey: itemID)
+			state.pendingNavigations.removeValue(forKey: liveHandle)
+			if wasAttached {
+				state.activeAttachedHandle = nil
+			}
+		}
+
+		if item.section == .favorite || item.section == .pinned {
+			do {
+				try store.clearCurrentURL(itemID: itemID)
+				state.updateItemInMemory(itemID) { $0.currentURL = nil }
+				if wasActiveItem || wasAttached, let space = state.activeSpace {
+					let nextLive = state.displayedTabItems(for: space).first {
+						$0.id != itemID && state.tabHandles[$0.id] != nil
+					}
+					if let nextLive {
+						try store.setActiveItem(spaceID: space.id, itemID: nextLive.id)
+						state.updateSpaceInMemory(space.id) { $0.activeItemID = nextLive.id }
+						instantiateAndAttach(nextLive)
+					} else {
+						try store.setActiveItem(spaceID: space.id, itemID: nil)
+						state.updateSpaceInMemory(space.id) { $0.activeItemID = nil }
+					}
+				}
+			} catch {
+				reportStoreError(error, operation: "close pinned item")
+			}
+			refresh()
+			return
+		}
+
+		state.faviconImagesByItemID.removeValue(forKey: itemID)
+		do {
+			try store.archiveAndDeleteTodayItem(itemID: itemID, reason: .closed)
+			try reloadSnapshot()
+			if wasActiveItem || wasAttached, let space = state.activeSpace {
+				if let closedIdx = closedCandidateIndex {
+					var remaining = todayCandidates
+					remaining.remove(at: closedIdx)
+					let nextIdx = TabSelection.afterClosing(closedIdx, active: activeCandidateIndex, remaining: remaining.count)
+					if let nextIdx, let nextItem = state.item(for: remaining[nextIdx].id) {
+						try store.setActiveItem(spaceID: space.id, itemID: nextItem.id)
+						state.updateSpaceInMemory(space.id) { $0.activeItemID = nextItem.id }
+						instantiateAndAttach(nextItem)
+					} else {
+						try store.setActiveItem(spaceID: space.id, itemID: nil)
+						state.updateSpaceInMemory(space.id) { $0.activeItemID = nil }
+					}
+				} else {
+					try store.setActiveItem(spaceID: space.id, itemID: nil)
+					state.updateSpaceInMemory(space.id) { $0.activeItemID = nil }
+				}
+			}
+		} catch {
+			reportStoreError(error, operation: "archive and close today item")
+		}
+		refresh()
+	}
+
+	func pinItem(_ itemID: UUID, spaceID: UUID? = nil, parentFolderID: UUID? = nil, index: Int? = nil) {
+		guard let item = state.item(for: itemID), item.kind == .tab else { return }
+		let targetSpaceID = spaceID ?? item.spaceID ?? state.activeSpace?.id
+		guard let targetSpaceID else { return }
+		do {
+			if item.anchorURL == nil || item.anchorURL?.isEmpty == true {
+				try store.replaceAnchorURL(itemID: itemID)
+			}
+			try store.moveItem(
+				itemID: itemID,
+				toSection: .pinned,
+				spaceID: targetSpaceID,
+				parentFolderID: parentFolderID,
+				index: index
+			)
+			try reloadSnapshot()
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "pin item")
+		}
+	}
+
+	func unpinItem(_ itemID: UUID, spaceID: UUID? = nil, index: Int? = nil) {
+		guard let item = state.item(for: itemID), item.kind == .tab else { return }
+		let targetSpaceID = spaceID ?? item.spaceID ?? state.activeSpace?.id
+		guard let targetSpaceID else { return }
+		do {
+			try store.moveItem(
+				itemID: itemID,
+				toSection: .today,
+				spaceID: targetSpaceID,
+				parentFolderID: nil,
+				index: index ?? 0
+			)
+			try reloadSnapshot()
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "unpin item")
+		}
+	}
+
+	func promoteToFavorite(_ itemID: UUID, index: Int? = nil) {
+		guard let item = state.item(for: itemID), item.kind == .tab else { return }
+		do {
+			if item.anchorURL == nil || item.anchorURL?.isEmpty == true {
+				try store.replaceAnchorURL(itemID: itemID)
+			}
+			try store.moveItem(
+				itemID: itemID,
+				toSection: .favorite,
+				spaceID: nil,
+				parentFolderID: nil,
+				index: index
+			)
+			try reloadSnapshot()
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "promote item to favorite")
+		}
+	}
+
+	func demoteFromFavorite(
+		_ itemID: UUID,
+		toSection section: SidebarSection = .pinned,
+		spaceID: UUID? = nil,
+		parentFolderID: UUID? = nil,
+		index: Int? = nil
+	) {
+		guard let item = state.item(for: itemID),
+		      item.kind == .tab,
+		      section == .pinned || section == .today else { return }
+		let targetSpaceID = spaceID ?? state.firstSpace(forProfile: item.profileID)?.id
+		guard let targetSpaceID else { return }
+		do {
+			try store.moveItem(
+				itemID: itemID,
+				toSection: section,
+				spaceID: targetSpaceID,
+				parentFolderID: section == .pinned ? parentFolderID : nil,
+				index: index
+			)
+			try reloadSnapshot()
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "demote item from favorite")
+		}
+	}
+
+	@discardableResult
+	func createFolder(
+		title: String,
+		spaceID: UUID? = nil,
+		parentFolderID: UUID? = nil,
+		iconName: String? = "folder",
+		colorTintHex: String? = nil,
+		index: Int? = nil
+	) throws -> SidebarItemRecord {
+		let targetSpaceID = spaceID ?? state.activeSpace?.id
+		guard let targetSpaceID, let targetSpace = state.space(for: targetSpaceID) else {
+			throw WorkspaceStoreError.notFound("active space")
+		}
+		let siblings = state.containerSiblings(
+			profileID: targetSpace.profileID,
+			section: .pinned,
+			spaceID: targetSpace.id,
+			parentFolderID: parentFolderID
+		)
+		let folder = SidebarItemRecord(
+			profileID: targetSpace.profileID,
+			spaceID: targetSpace.id,
+			parentFolderID: parentFolderID,
+			section: .pinned,
+			kind: .folder,
+			title: title,
+			iconName: iconName,
+			colorTintHex: colorTintHex,
+			isCollapsed: false,
+			sortOrder: siblings.count
+		)
+		try store.insertItem(folder)
+		if let index {
+			try store.moveItem(
+				itemID: folder.id,
+				toSection: .pinned,
+				spaceID: targetSpace.id,
+				parentFolderID: parentFolderID,
+				index: index
+			)
+		}
+		try reloadSnapshot()
+		refresh()
+		return state.item(for: folder.id) ?? folder
+	}
+
+	func renameFolder(_ folderID: UUID, title: String) throws {
+		guard let folder = state.item(for: folderID), folder.kind == .folder else {
+			throw WorkspaceStoreError.notFound("folder \(folderID.uuidString)")
+		}
+		try store.updateFolderAppearance(
+			itemID: folderID,
+			title: title,
+			iconName: folder.iconName,
+			colorTintHex: folder.colorTintHex
+		)
+		try reloadSnapshot()
+		refresh()
+	}
+
+	func updateFolderAppearance(
+		_ folderID: UUID,
+		title: String? = nil,
+		iconName: String? = nil,
+		colorTintHex: String? = nil
+	) throws {
+		guard let folder = state.item(for: folderID), folder.kind == .folder else {
+			throw WorkspaceStoreError.notFound("folder \(folderID.uuidString)")
+		}
+		try store.updateFolderAppearance(
+			itemID: folderID,
+			title: title ?? folder.title,
+			iconName: iconName ?? folder.iconName,
+			colorTintHex: colorTintHex ?? folder.colorTintHex
+		)
+		try reloadSnapshot()
+		refresh()
+	}
+
+	func moveItem(
+		_ itemID: UUID,
+		toSection section: SidebarSection,
+		spaceID: UUID?,
+		parentFolderID: UUID?,
+		index: Int? = nil
+	) throws {
+		try store.moveItem(
+			itemID: itemID,
+			toSection: section,
+			spaceID: spaceID,
+			parentFolderID: parentFolderID,
+			index: index
+		)
+		try reloadSnapshot()
+		refresh()
+	}
+
+	func toggleFolderCollapsed(_ folderID: UUID) {
+		guard let folder = state.item(for: folderID), folder.kind == .folder else { return }
+		let nextCollapsed = !folder.isCollapsed
+		do {
+			try store.setFolderCollapsed(itemID: folderID, isCollapsed: nextCollapsed)
+			state.updateItemInMemory(folderID) { $0.isCollapsed = nextCollapsed }
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "toggle folder collapsed")
+		}
+	}
+
+	func deleteFolder(_ folderID: UUID) {
+		guard let folder = state.item(for: folderID), folder.kind == .folder else { return }
+		let subtreeIDs = state.descendantIDs(of: folderID)
+		let subtreeSet = Set(subtreeIDs)
+		let activeWasDeleted = state.activeSpace?.activeItemID.map { subtreeSet.contains($0) } ?? false
+
+		var todayDescendants: [SidebarItemRecord] = []
+		for id in subtreeIDs {
+			closeLiveHandleOnly(for: id)
+			state.faviconImagesByItemID.removeValue(forKey: id)
+			if let item = state.item(for: id), item.section == .today, item.kind == .tab {
+				todayDescendants.append(item)
+			}
+		}
+
+		do {
+			for todayItem in todayDescendants {
+				try store.archiveAndDeleteTodayItem(itemID: todayItem.id, reason: .closed)
+			}
+			if state.item(for: folderID) != nil {
+				try store.deleteItem(itemID: folderID)
+			}
+			try reloadSnapshot()
+			if activeWasDeleted, let space = state.activeSpace {
+				let nextLive = state.displayedTabItems(for: space).first { state.tabHandles[$0.id] != nil }
+				if let nextLive {
+					try store.setActiveItem(spaceID: space.id, itemID: nextLive.id)
+					state.updateSpaceInMemory(space.id) { $0.activeItemID = nextLive.id }
+					instantiateAndAttach(nextLive)
+				}
+			}
+		} catch {
+			reportStoreError(error, operation: "delete folder")
+		}
+		refresh()
+	}
+
+	// MARK: - Internal Lifecycle Helpers
+
+	private func report(_ status: ri_status, operation: String) {
+		if status != RI_OK { NSLog("Riarc: %@ failed (%d)", operation, status.rawValue) }
+	}
+
+	private func reportStoreError(_ error: Error, operation: String) {
+		NSLog("Riarc: %@ failed (%@)", operation, String(describing: error))
+	}
+
+	private func reloadSnapshot() throws {
+		state.snapshot = try store.loadSnapshot()
+	}
+
+	private func openProfileIfNeeded(_ profileID: UUID) {
+		guard state.profileHandles[profileID] == nil,
+		      !state.openingProfileIDs.contains(profileID),
+		      let profile = state.snapshot.profiles.first(where: { $0.id == profileID }) else {
+			return
+		}
+		var handle: ri_handle = 0
+		let status = profile.engineKey.withCString { api.pointee.profile_open?($0, &handle) ?? RI_FAILED }
+		report(status, operation: "open profile")
+		guard status == RI_OK, handle != 0 else { return }
+		state.profileHandles[profileID] = handle
+		state.profileIDsByHandle[handle] = profileID
+		state.openingProfileIDs.insert(profileID)
+	}
+
+	private func activateSpaceContext(_ space: SpaceRecord) {
+		openProfileIfNeeded(space.profileID)
+		if state.isProfileReady(space.profileID) {
+			hydrateDormantFavicons(for: space.profileID)
+			if let activeItemID = space.activeItemID,
+			   let item = state.item(for: activeItemID),
+			   item.kind == .tab,
+			   item.profileID == space.profileID,
+			   item.section == .favorite || item.spaceID == space.id {
+				instantiateAndAttach(item)
+			}
+		} else if let activeItemID = space.activeItemID {
+			state.pendingActivationItemIDs[space.profileID] = activeItemID
+		} else {
+			state.pendingActivationItemIDs.removeValue(forKey: space.profileID)
+		}
+	}
+
+	private func instantiateAndAttach(_ item: SidebarItemRecord) {
+		var handle = state.tabHandles[item.id]
+		if handle == nil {
+			guard let profileHandle = state.profileHandles[item.profileID] else { return }
+			let targetURL = (item.effectiveURL?.isEmpty == false) ? item.effectiveURL! : "about:blank"
+			var newHandle: ri_handle = 0
+			let status = targetURL.withCString { api.pointee.tab_create?(profileHandle, $0, &newHandle) ?? RI_FAILED }
+			report(status, operation: "create tab")
+			guard status == RI_OK, newHandle != 0 else { return }
+			state.tabHandles[item.id] = newHandle
+			state.itemIDsByTabHandle[newHandle] = item.id
+			state.liveTabStates[item.id] = LiveTabRuntimeState(itemID: item.id, profileID: item.profileID, handle: newHandle)
+			state.pendingNavigations[newHandle] = targetURL
+			handle = newHandle
+		}
+		guard let liveHandle = handle else { return }
+		if state.activeAttachedHandle != liveHandle {
+			if let prev = state.activeAttachedHandle {
+				_ = api.pointee.tab_detach?(prev)
+			}
+			state.activeAttachedHandle = liveHandle
+			let view = Unmanaged.passUnretained(layout.stage).toOpaque()
+			report(api.pointee.tab_attach?(liveHandle, view) ?? RI_FAILED, operation: "attach tab")
+		}
+		_ = api.pointee.tab_focus?(liveHandle)
+	}
+
+	private func closeLiveHandleOnly(for itemID: UUID) {
+		guard let handle = state.tabHandles.removeValue(forKey: itemID) else { return }
+		if activeContextMenu?.tab == handle {
+			cancelContextMenu()
+		}
+		if state.activeAttachedHandle == handle {
+			state.activeAttachedHandle = nil
+		}
+		_ = api.pointee.tab_close?(handle)
+		state.itemIDsByTabHandle.removeValue(forKey: handle)
+		state.liveTabStates.removeValue(forKey: itemID)
+		state.pendingNavigations.removeValue(forKey: handle)
+	}
+
+	private func hydrateDormantFavicons(for profileID: UUID) {
+		guard let favStore = state.faviconStores[profileID] else { return }
+		let candidates = state.snapshot.items.filter {
+			$0.profileID == profileID && $0.kind == .tab && ($0.section == .favorite || $0.section == .pinned)
+		}
+		var updatedSync = false
+		var isBatching = true
+		for item in candidates {
+			guard state.faviconImagesByItemID[item.id] == nil,
+			      let pageURL = item.effectiveURL,
+			      !pageURL.isEmpty,
+			      pageURL != "about:blank",
+			      let key = FaviconStore.canonicalURL(pageURL) else { continue }
+			if let image = favStore.image(forPageURL: key) {
+				state.faviconImagesByItemID[item.id] = image
+				updatedSync = true
+				continue
+			}
+			let itemID = item.id
+			favStore.requestImage(forPageURL: key) { [weak self] image in
+				guard let self, let image else { return }
+				guard let current = self.state.item(for: itemID),
+				      let currentURL = current.effectiveURL,
+				      FaviconStore.canonicalURL(currentURL) == key else { return }
+				self.state.faviconImagesByItemID[itemID] = image
+				if isBatching {
+					updatedSync = true
+				} else {
+					self.refresh()
+				}
+			}
+		}
+		isBatching = false
+		if updatedSync {
+			refresh()
+		}
+	}
+
+	private func refresh() {
+		let space = state.activeSpace
+		let activeItem = state.activeItem
+		let activeItemID = activeItem?.id
+		let activeHandle = activeItemID.flatMap { state.tabHandles[$0] }
+		let activeRuntime = activeItemID.flatMap { state.liveTabStates[$0] }
+
+		var p = layout.presentation
+		p.hasActiveTab = (activeHandle != nil)
+		layout.apply(p)
+
+		let sidebarSnapshot = SidebarSnapshot(
+			items: state.sidebarTabItems(for: space),
+			activeHandle: activeHandle,
+			activeItemID: activeItemID,
+			activeSpace: space,
+			activeProfile: state.activeProfile,
+			spaces: state.snapshot.spaces,
+			profiles: state.snapshot.profiles,
+			workspaceItems: state.workspaceItems(for: space),
+			locationURL: activeItem?.effectiveURL ?? "",
+			locationFavicon: activeItemID.flatMap { state.faviconImagesByItemID[$0] },
+			canGoBack: activeRuntime?.canGoBack ?? false,
+			canGoForward: activeRuntime?.canGoForward ?? false,
+			isLoading: activeRuntime?.isLoading ?? false,
+			animated: true
+		)
+		layout.sidebar.update(sidebarSnapshot)
+	}
+
+	private func insertTodayTab(
+		handle: ri_handle,
+		profileID: UUID,
+		sourceItem: SidebarItemRecord?,
+		url: String?,
+		title: String,
+		insertAtTopByDefault: Bool,
+		inBackground: Bool
+	) {
+		guard let targetSpace = sourceItem?.spaceID.flatMap({ state.space(for: $0) }) ?? state.firstSpace(forProfile: profileID) else {
+			return
+		}
+		let normalizedURL: String? = (url?.isEmpty == false) ? url : nil
+		let targetParentFolderID: UUID?
+		let targetIndex: Int?
+
+		if let sourceItem, sourceItem.spaceID == targetSpace.id, sourceItem.section == .today {
+			targetParentFolderID = sourceItem.parentFolderID
+			let siblings = state.containerSiblings(
+				profileID: profileID,
+				section: .today,
+				spaceID: targetSpace.id,
+				parentFolderID: targetParentFolderID
+			)
+			if let sourcePos = siblings.firstIndex(where: { $0.id == sourceItem.id }) {
+				targetIndex = sourcePos + 1
+			} else {
+				targetIndex = siblings.count
+			}
+		} else if let sourceItem, sourceItem.section == .favorite || sourceItem.section == .pinned {
+			targetParentFolderID = nil
+			targetIndex = 0
+		} else if insertAtTopByDefault {
+			targetParentFolderID = nil
+			targetIndex = 0
+		} else {
+			targetParentFolderID = nil
+			targetIndex = nil
+		}
+
+		let siblings = state.containerSiblings(
+			profileID: profileID,
+			section: .today,
+			spaceID: targetSpace.id,
+			parentFolderID: targetParentFolderID
+		)
+		let item = SidebarItemRecord(
+			profileID: profileID,
+			spaceID: targetSpace.id,
+			parentFolderID: targetParentFolderID,
+			section: .today,
+			kind: .tab,
+			title: title,
+			anchorURL: nil,
+			currentURL: normalizedURL,
+			sortOrder: siblings.count
+		)
+
+		do {
+			try store.insertItem(item)
+			if let targetIndex {
+				try store.moveItem(
+					itemID: item.id,
+					toSection: .today,
+					spaceID: targetSpace.id,
+					parentFolderID: targetParentFolderID,
+					index: targetIndex
+				)
+			}
+			try reloadSnapshot()
+		} catch {
+			reportStoreError(error, operation: "insert today tab")
+			return
+		}
+
+		state.tabHandles[item.id] = handle
+		state.itemIDsByTabHandle[handle] = item.id
+		state.liveTabStates[item.id] = LiveTabRuntimeState(itemID: item.id, profileID: profileID, handle: handle)
+		if let normalizedURL {
+			state.pendingNavigations[handle] = normalizedURL
+		}
+
+		if !inBackground {
+			if state.activeSpace?.id == targetSpace.id {
+				activateItem(item.id)
+				return
+			} else {
+				do {
+					try store.setActiveItem(spaceID: targetSpace.id, itemID: item.id)
+					state.updateSpaceInMemory(targetSpace.id) { $0.activeItemID = item.id }
+				} catch {
+					reportStoreError(error, operation: "set background space active item")
+				}
+			}
+		}
+		refresh()
+	}
+
+	// MARK: - Command Bar
+
+	func commandBarChanged(_ text: String, cursorUTF8: Int) {
+		pendingSubmit = nil
+		queryID += 1
+		snapshotGeneration = 0
+		layout.commandBar.markSuggestionsPending()
+		guard state.isActiveProfileReady, let omnibar = state.activeOmnibarHandle else { return }
+		let status = text.withCString {
+			api.pointee.omnibar_query?(omnibar, queryID, $0, cursorUTF8, state.activeAttachedHandle ?? 0) ?? RI_UNSUPPORTED
+		}
+		report(status, operation: "query omnibar")
+	}
+
+	func commandBarSubmit(_ text: String, newTab: Bool) {
+		guard state.isActiveProfileReady,
+		      let activeSpace = state.activeSpace,
+		      let omnibar = state.omnibarHandles[activeSpace.profileID],
+		      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+		let selected = layout.commandBar.selectedSuggestion
+		guard presentedQueryID == queryID,
+		      candidateIDs.indices.contains(selected) else {
+			pendingSubmit = newTab
+			return
+		}
+		let candidate = candidateIDs[selected]
+		let candidateURL = candidateURLs.indices.contains(selected) ? candidateURLs[selected] : ""
+		let candidateTitle = candidateTitles.indices.contains(selected) ? candidateTitles[selected] : text
+
+		var handle: ri_handle = 0
+		let createNewTab = newTab || state.activeAttachedHandle == nil
+		let target: ri_handle = createNewTab ? 0 : (state.activeAttachedHandle ?? 0)
+		let status = api.pointee.omnibar_accept?(omnibar, snapshotGeneration, candidate, target, &handle) ?? RI_UNSUPPORTED
+		report(status, operation: "accept omnibar candidate")
+		guard status == RI_OK else { return }
+
+		let resolvedHandle = handle != 0 ? handle : target
+		if createNewTab {
+			insertTodayTab(
+				handle: resolvedHandle,
+				profileID: activeSpace.profileID,
+				sourceItem: nil,
+				url: candidateURL.isEmpty ? nil : candidateURL,
+				title: candidateTitle.isEmpty ? text : candidateTitle,
+				insertAtTopByDefault: true,
+				inBackground: false
+			)
+		} else if !candidateURL.isEmpty {
+			state.pendingNavigations[resolvedHandle] = candidateURL
+		}
+		commandBarDismiss()
+	}
+
+	func commandBarDismiss() {
+		pendingSubmit = nil
+		queryID += 1
+		candidateIDs = []
+		candidateKeys = []
+		candidateURLs = []
+		candidateTitles = []
+		presentedQueryID = nil
+		if let omnibar = state.activeOmnibarHandle {
+			_ = api.pointee.omnibar_cancel?(omnibar)
+		}
+		layout.commandBar.isHidden = true
+		if let attached = state.activeAttachedHandle {
+			_ = api.pointee.tab_focus?(attached)
+		}
+	}
+
+	fileprivate func receiveCompletion(_ snapshot: ri_omnibar_snapshot) {
+		guard snapshot.session == state.activeOmnibarHandle,
+		      snapshot.request_id == queryID,
+		      snapshot.generation > snapshotGeneration,
+		      !layout.commandBar.isHidden else { return }
+		snapshotGeneration = snapshot.generation
+		let candidates = snapshot.candidates.map { Array(UnsafeBufferPointer(start: $0, count: snapshot.count)) } ?? []
+		if candidates.isEmpty && snapshot.done == 0 {
+			presentedQueryID = nil
+			layout.commandBar.markSuggestionsPending()
+			return
+		}
+		let previousIndex = layout.commandBar.selectedSuggestion
+		let selectedKey = presentedQueryID == queryID && layout.commandBar.hasExplicitSelection && candidateKeys.indices.contains(previousIndex)
+			? candidateKeys[previousIndex]
+			: nil
+
+		let topCandidates = Array(candidates.prefix(6))
+		candidateKeys = topCandidates.map {
+			($0.url.map { String(cString: $0) } ?? "") + "\n" + ($0.fill_into_edit.map { String(cString: $0) } ?? "")
+		}
+		candidateURLs = topCandidates.map { $0.url.map { String(cString: $0) } ?? "" }
+		candidateTitles = topCandidates.map {
+			let contents = $0.contents.map { String(cString: $0) } ?? ""
+			let description = $0.description.map { String(cString: $0) } ?? ""
+			return ($0.is_search != 0 || description.isEmpty) ? contents : description
+		}
+		let selectedIndex = selectedKey.flatMap { candidateKeys.firstIndex(of: $0) } ?? 0
+		presentedQueryID = queryID
+		candidateIDs = topCandidates.map { $0.candidate_id }
+		let suggestions = topCandidates.map {
+			let contents = $0.contents.map { String(cString: $0) } ?? ""
+			let description = $0.description.map { String(cString: $0) } ?? ""
+			let isSearch = $0.is_search != 0
+			let address = $0.url.map { String(cString: $0) } ?? ""
+			let url = URL(string: address)
+			return CommandBarSuggestion(
+				title: isSearch || description.isEmpty ? contents : description,
+				detail: isSearch ? "" : (url?.host ?? ""),
+				isSearch: isSearch,
+				faviconKey: isSearch ? nil : FaviconStore.canonicalURL(address)
+			)
+		}
+		layout.commandBar.updateSuggestions(suggestions, selectedIndex: selectedIndex)
+		resolveFavicons(for: suggestions)
+		if let newTab = pendingSubmit, !candidateIDs.isEmpty {
+			pendingSubmit = nil
+			commandBarSubmit(layout.commandBar.queryText, newTab: newTab)
+		} else if snapshot.done != 0 && candidateIDs.isEmpty {
+			pendingSubmit = nil
+		}
+	}
+
+	private func resolveFavicons(for suggestions: [CommandBarSuggestion]) {
+		guard let favicons = state.activeFaviconStore else { return }
+		for suggestion in suggestions {
+			guard let key = suggestion.faviconKey else { continue }
+			if let image = favicons.image(forPageURL: key) {
+				layout.commandBar.setFavicon(image, for: key)
+				continue
+			}
+			favicons.requestImage(forPageURL: key) { [weak self] image in
+				guard let self, let image else { return }
+				self.layout.commandBar.setFavicon(image, for: key)
+			}
+		}
+	}
+
+	private func requestCachedFavicon(for itemID: UUID, profileID: UUID, url: String) {
+		guard !url.isEmpty, url != "about:blank",
+		      let favicons = state.faviconStores[profileID],
+		      let key = FaviconStore.canonicalURL(url),
+		      let revision = state.liveTabStates[itemID]?.faviconRevision else { return }
+		if let image = favicons.image(forPageURL: key) {
+			state.faviconImagesByItemID[itemID] = image
+			return
+		}
+		favicons.requestImage(forPageURL: key) { [weak self] image in
+			guard let self, let image,
+			      self.state.liveTabStates[itemID]?.faviconRevision == revision,
+			      let currentURL = self.state.item(for: itemID)?.effectiveURL,
+			      FaviconStore.canonicalURL(currentURL) == key else { return }
+			self.state.faviconImagesByItemID[itemID] = image
+			self.refresh()
+		}
+	}
+
+	// MARK: - Commands & Menus
+
+	private func targetItemID(for targetHandle: ri_handle?) -> UUID? {
+		if let targetHandle {
+			return state.itemIDsByTabHandle[targetHandle]
+		}
+		if let attached = state.activeAttachedHandle {
+			return state.itemIDsByTabHandle[attached]
+		}
+		return nil
+	}
+
+	private func targetLiveHandle(for targetHandle: ri_handle?) -> ri_handle? {
+		if let targetHandle {
+			return state.itemIDsByTabHandle[targetHandle] != nil ? targetHandle : nil
+		}
+		return state.activeAttachedHandle
+	}
+
+	private func canPerform(_ command: BrowserCommand) -> Bool {
+		switch command {
+		case .newTab, .editLocation:
+			return state.isActiveProfileReady
+		case .toggleSidebar, .quit:
+			return true
+		case .closeTab(let target):
+			return (target == nil && !layout.commandBar.isHidden) || targetItemID(for: target) != nil
+		case .reload(let target), .reloadIgnoringCache(let target):
+			return targetLiveHandle(for: target) != nil
+		case .back(let target):
+			return targetItemID(for: target).flatMap { state.liveTabStates[$0]?.canGoBack } ?? false
+		case .forward(let target):
+			return targetItemID(for: target).flatMap { state.liveTabStates[$0]?.canGoForward } ?? false
+		case .stop(let target):
+			return targetItemID(for: target).flatMap { state.liveTabStates[$0]?.isLoading } ?? false
+		case .selectNextTab, .selectPreviousTab:
+			return displayedItems.count > 1
+		}
+	}
+
+	func perform(_ command: BrowserCommand) {
+		guard canPerform(command) else { return }
+		switch command {
+		case .toggleSidebar:
+			var p = layout.presentation
+			p.togglePinned()
+			layout.apply(p)
+		case .newTab:
+			cancelContextMenu()
+			layout.commandBar.show(newTab: true, value: "")
+		case .editLocation:
+			cancelContextMenu()
+			let url = state.activeItem?.effectiveURL ?? ""
+			let cached = state.activeFaviconStore?.image(forPageURL: url)
+			let itemFavicon = state.activeItem.flatMap { state.faviconImagesByItemID[$0.id] }
+			layout.commandBar.show(newTab: false, value: url, favicon: cached ?? itemFavicon)
+		case .closeTab(let target):
+			if target == nil && !layout.commandBar.isHidden {
+				layout.commandBar.dismiss()
+			} else if let itemID = targetItemID(for: target) {
+				closeItem(itemID)
+			}
+		case .reload(let target):
+			if let handle = targetLiveHandle(for: target) {
+				report(api.pointee.tab_reload?(handle, 0) ?? RI_FAILED, operation: "reload")
+			}
+		case .reloadIgnoringCache(let target):
+			if let handle = targetLiveHandle(for: target) {
+				report(api.pointee.tab_reload?(handle, 1) ?? RI_FAILED, operation: "reload ignoring cache")
+			}
+		case .back(let target):
+			if let handle = targetLiveHandle(for: target) {
+				_ = api.pointee.tab_back?(handle)
+			}
+		case .forward(let target):
+			if let handle = targetLiveHandle(for: target) {
+				_ = api.pointee.tab_forward?(handle)
+			}
+		case .stop(let target):
+			if let handle = targetLiveHandle(for: target) {
+				_ = api.pointee.tab_stop?(handle)
+			}
+		case .selectNextTab:
+			let items = displayedItems
+			guard items.count > 1 else { return }
+			let current = state.activeSpace?.activeItemID.flatMap { aid in items.firstIndex(where: { $0.id == aid }) } ?? 0
+			let next = (current + 1) % items.count
+			activateItem(items[next].id)
+		case .selectPreviousTab:
+			let items = displayedItems
+			guard items.count > 1 else { return }
+			let current = state.activeSpace?.activeItemID.flatMap { aid in items.firstIndex(where: { $0.id == aid }) } ?? 0
+			let prev = (current - 1 + items.count) % items.count
+			activateItem(items[prev].id)
+		case .quit:
+			_ = api.pointee.request_quit?()
+		}
+	}
+
+	func sidebarPerform(_ command: BrowserCommand) {
+		perform(command)
+	}
+
+	@objc func performMenuCommand(_ item: NSMenuItem) {
+		if let command = item.representedObject as? BrowserCommand { perform(command) }
+	}
+
+	func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+		guard let command = menuItem.representedObject as? BrowserCommand else { return false }
+		return canPerform(command)
+	}
+
+	private static func truncatedSelectionTitle(_ text: String, maxLength: Int = 25) -> String {
+		let collapsed = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+		guard collapsed.count > maxLength else { return collapsed }
+		return String(collapsed.prefix(maxLength - 1)) + "…"
+	}
+
+	private func populateDynamicItems(_ items: UnsafePointer<ri_context_menu_item>,
+	                                  count: Int,
+	                                  into menu: NSMenu,
+	                                  receiver: ContextMenuReceiver) {
+		for index in 0..<count {
+			let entry = items[index]
+			switch entry.type {
+			case RI_CONTEXT_ITEM_SEPARATOR:
+				menu.addItem(NSMenuItem.separator())
+			case RI_CONTEXT_ITEM_SUBMENU:
+				let title = entry.label.map { String(cString: $0) } ?? ""
+				let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+				item.isEnabled = entry.enabled != 0
+				let submenu = NSMenu(title: title)
+				submenu.autoenablesItems = false
+				if let children = entry.children, entry.child_count > 0 {
+					populateDynamicItems(children, count: entry.child_count, into: submenu, receiver: receiver)
+				}
+				item.submenu = submenu
+				menu.addItem(item)
+			default:
+				let title = entry.label.map { String(cString: $0) } ?? ""
+				let item = NSMenuItem(title: title,
+				                      action: #selector(ContextMenuReceiver.handleDynamicAction(_:)),
+				                      keyEquivalent: "")
+				item.target = receiver
+				item.tag = Int(entry.command_id)
+				item.isEnabled = entry.enabled != 0
+				if entry.type == RI_CONTEXT_ITEM_CHECK || entry.type == RI_CONTEXT_ITEM_RADIO {
+					item.state = entry.checked != 0 ? .on : .off
+				}
+				if let png = entry.icon_png, entry.icon_png_size > 0 {
+					let data = Data(bytes: png, count: entry.icon_png_size)
+					if let image = NSImage(data: data) {
+						image.size = NSSize(width: 16, height: 16)
+						item.image = image
+					}
+				}
+				menu.addItem(item)
+			}
+		}
+	}
+
+	private func buildContextMenu(data: ri_context_menu_data, receiver: ContextMenuReceiver) -> NSMenu {
+		let menu = NSMenu(title: "Context Menu")
+		menu.autoenablesItems = false
+
+		let linkURL = data.link_url.map { String(cString: $0) } ?? ""
+		let srcURL = data.src_url.map { String(cString: $0) } ?? ""
+		let selectionText = data.selection_text.map { String(cString: $0) } ?? ""
+		let providerName = data.search_provider_name.map { String(cString: $0) } ?? ""
+		let flags = data.flags
+		let isEditable = flags & UInt64(RI_CONTEXT_FLAG_EDITABLE) != 0
+		let canUndo = flags & UInt64(RI_CONTEXT_FLAG_CAN_UNDO) != 0
+		let canRedo = flags & UInt64(RI_CONTEXT_FLAG_CAN_REDO) != 0
+		let canCut = flags & UInt64(RI_CONTEXT_FLAG_CAN_CUT) != 0
+		let canCopy = flags & UInt64(RI_CONTEXT_FLAG_CAN_COPY) != 0
+		let canPaste = flags & UInt64(RI_CONTEXT_FLAG_CAN_PASTE) != 0
+		let canOpenImage = flags & UInt64(RI_CONTEXT_FLAG_CAN_OPEN_IMAGE) != 0
+		let canLookUp = flags & UInt64(RI_CONTEXT_FLAG_CAN_LOOK_UP) != 0
+		let canSearchWeb = flags & UInt64(RI_CONTEXT_FLAG_CAN_SEARCH_WEB) != 0
+		let canCopyHighlight = flags & UInt64(RI_CONTEXT_FLAG_CAN_COPY_LINK_TO_HIGHLIGHT) != 0
+		let canPrint = flags & UInt64(RI_CONTEXT_FLAG_CAN_PRINT) != 0
+		let canInspect = flags & UInt64(RI_CONTEXT_FLAG_CAN_INSPECT) != 0
+		let shortSelection = Self.truncatedSelectionTitle(selectionText)
+
+		func addItem(title: String, action: ri_context_menu_action, enabled: Bool = true) {
+			let item = NSMenuItem(title: title, action: #selector(ContextMenuReceiver.handleAction(_:)), keyEquivalent: "")
+			item.target = receiver
+			item.tag = Int(action.rawValue)
+			item.isEnabled = enabled
+			menu.addItem(item)
+		}
+
+		if canLookUp && !shortSelection.isEmpty {
+			addItem(title: "Look Up “\(shortSelection)”", action: RI_CONTEXT_ACTION_LOOK_UP)
+		}
+
+		if !linkURL.isEmpty {
+			if menu.numberOfItems > 0 { menu.addItem(NSMenuItem.separator()) }
+			addItem(title: "Open Link in New Tab", action: RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB)
+			addItem(title: "Open Link", action: RI_CONTEXT_ACTION_OPEN_LINK_CURRENT_TAB)
+			addItem(title: "Copy Link Address", action: RI_CONTEXT_ACTION_COPY_LINK_ADDRESS)
+		}
+
+		if !srcURL.isEmpty {
+			if menu.numberOfItems > 0 { menu.addItem(NSMenuItem.separator()) }
+			if canOpenImage {
+				addItem(title: "Open Image in New Tab", action: RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB)
+			}
+			addItem(title: canOpenImage ? "Copy Image Address" : "Copy Media Address",
+			        action: RI_CONTEXT_ACTION_COPY_IMAGE_ADDRESS)
+		}
+
+		if isEditable {
+			if menu.numberOfItems > 0 { menu.addItem(NSMenuItem.separator()) }
+			addItem(title: "Undo", action: RI_CONTEXT_ACTION_UNDO, enabled: canUndo)
+			addItem(title: "Redo", action: RI_CONTEXT_ACTION_REDO, enabled: canRedo)
+			menu.addItem(NSMenuItem.separator())
+			addItem(title: "Cut", action: RI_CONTEXT_ACTION_CUT, enabled: canCut)
+			addItem(title: "Copy", action: RI_CONTEXT_ACTION_COPY, enabled: canCopy)
+			addItem(title: "Paste", action: RI_CONTEXT_ACTION_PASTE, enabled: canPaste)
+			addItem(title: "Paste and Match Style", action: RI_CONTEXT_ACTION_PASTE_AND_MATCH_STYLE, enabled: canPaste)
+			addItem(title: "Delete", action: RI_CONTEXT_ACTION_DELETE, enabled: canCut || canCopy || isEditable)
+			menu.addItem(NSMenuItem.separator())
+			addItem(title: "Select All", action: RI_CONTEXT_ACTION_SELECT_ALL, enabled: true)
+		} else if !selectionText.isEmpty {
+			if menu.numberOfItems > 0 { menu.addItem(NSMenuItem.separator()) }
+			if canSearchWeb && !shortSelection.isEmpty {
+				let engine = providerName.isEmpty ? "Web" : providerName
+				addItem(title: "Search \(engine) for “\(shortSelection)”", action: RI_CONTEXT_ACTION_SEARCH_WEB)
+			}
+			addItem(title: "Copy", action: RI_CONTEXT_ACTION_COPY, enabled: true)
+			if canCopyHighlight {
+				addItem(title: "Copy Link to Highlight", action: RI_CONTEXT_ACTION_COPY_LINK_TO_HIGHLIGHT)
+			}
+			if canPrint {
+				addItem(title: "Print…", action: RI_CONTEXT_ACTION_PRINT)
+			}
+		}
+
+		if menu.numberOfItems == 0 {
+			let activeRuntime = state.activeItem.flatMap { state.liveTabStates[$0.id] }
+			let canGoBack = activeRuntime?.canGoBack ?? false
+			let canGoForward = activeRuntime?.canGoForward ?? false
+			addItem(title: "Back", action: RI_CONTEXT_ACTION_BACK, enabled: canGoBack)
+			addItem(title: "Forward", action: RI_CONTEXT_ACTION_FORWARD, enabled: canGoForward)
+			addItem(title: "Reload", action: RI_CONTEXT_ACTION_RELOAD, enabled: true)
+			menu.addItem(NSMenuItem.separator())
+			addItem(title: "Select All", action: RI_CONTEXT_ACTION_SELECT_ALL, enabled: true)
+			if canPrint {
+				addItem(title: "Print…", action: RI_CONTEXT_ACTION_PRINT)
+			}
+		}
+
+		if let dynamicItems = data.dynamic_items, data.dynamic_item_count > 0 {
+			menu.addItem(NSMenuItem.separator())
+			populateDynamicItems(dynamicItems, count: data.dynamic_item_count, into: menu, receiver: receiver)
+		}
+
+		if canInspect {
+			menu.addItem(NSMenuItem.separator())
+			addItem(title: "Inspect", action: RI_CONTEXT_ACTION_INSPECT)
+		}
+
+		if !selectionText.isEmpty {
+			menu.addItem(NSMenuItem.separator())
+			let speechParent = NSMenuItem(title: "Speech", action: nil, keyEquivalent: "")
+			let speechMenu = NSMenu(title: "Speech")
+			speechMenu.autoenablesItems = false
+			let startItem = NSMenuItem(title: "Start Speaking",
+			                           action: #selector(ContextMenuReceiver.handleSpeechAction(_:)),
+			                           keyEquivalent: "")
+			startItem.target = receiver
+			startItem.tag = 0
+			let stopItem = NSMenuItem(title: "Stop Speaking",
+			                          action: #selector(ContextMenuReceiver.handleSpeechAction(_:)),
+			                          keyEquivalent: "")
+			stopItem.target = receiver
+			stopItem.tag = 1
+			stopItem.isEnabled = speechController.isSpeaking
+			let speechText = selectionText
+			let controller = speechController
+			receiver.speechAction = { tag in
+				if tag == 1 {
+					controller.stop()
+				} else {
+					controller.speak(speechText)
+				}
+			}
+			speechMenu.addItem(startItem)
+			speechMenu.addItem(stopItem)
+			speechParent.submenu = speechMenu
+			menu.addItem(speechParent)
+		}
+
+		return menu
+	}
+
+	private func cancelContextMenu() {
+		guard let active = activeContextMenu else { return }
+		activeContextMenu = nil
+		active.menu?.cancelTracking()
+		_ = api.pointee.tab_context_menu_dismiss?(active.tab, active.requestID)
+	}
+
+	private func contextMenuAnchorEvent(windowPoint: NSPoint) -> NSEvent? {
+		if let current = NSApp.currentEvent, current.window === window {
+			switch current.type {
+			case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp:
+				return current
+			default:
+				break
+			}
+		}
+		return NSEvent.mouseEvent(with: .rightMouseDown,
+		                          location: windowPoint,
+		                          modifierFlags: [],
+		                          timestamp: ProcessInfo.processInfo.systemUptime,
+		                          windowNumber: window.windowNumber,
+		                          context: nil,
+		                          eventNumber: 0,
+		                          clickCount: 1,
+		                          pressure: 0)
+	}
+
+	private func handleContextMenu(event: ri_event) {
+		guard let contextData = event.context_menu?.pointee else {
+			_ = api.pointee.tab_context_menu_dismiss?(event.tab, event.request_id)
+			return
+		}
+		guard event.tab == state.activeAttachedHandle, window.isVisible, layout.commandBar.isHidden else {
+			_ = api.pointee.tab_context_menu_dismiss?(event.tab, event.request_id)
+			return
+		}
+
+		let tabHandle = event.tab
+		let reqID = event.request_id
+		let linkURL = contextData.link_url.map { String(cString: $0) } ?? ""
+		let mediaURL = contextData.src_url.map { String(cString: $0) } ?? ""
+		let selectionText = contextData.selection_text.map { String(cString: $0) } ?? ""
+		let receiver = ContextMenuReceiver()
+		let menu = buildContextMenu(data: contextData, receiver: receiver)
+
+		let webView = layout.stage.subviews.first ?? layout.stage
+		let localPoint = webView.isFlipped
+			? NSPoint(x: CGFloat(contextData.x), y: CGFloat(contextData.y))
+			: NSPoint(x: CGFloat(contextData.x), y: webView.bounds.height - CGFloat(contextData.y))
+		let windowPoint = webView.convert(localPoint, to: nil)
+
+		cancelContextMenu()
+		activeContextMenu = ActiveContextMenu(tab: tabHandle, requestID: reqID, menu: menu)
+
+		let targetView: NSView
+		if let responderView = window.firstResponder as? NSView, responderView.isDescendant(of: layout.stage) {
+			targetView = responderView
+		} else {
+			targetView = webView
+		}
+
+		if let anchorEvent = contextMenuAnchorEvent(windowPoint: windowPoint) {
+			NSMenu.popUpContextMenu(menu, with: anchorEvent, for: targetView)
+		} else {
+			let stagePoint = layout.stage.convert(windowPoint, from: nil)
+			menu.popUp(positioning: nil, at: stagePoint, in: layout.stage)
+		}
+
+		guard activeContextMenu?.requestID == reqID else { return }
+		activeContextMenu = nil
+
+		let action: ri_context_menu_action
+		let dynamicID: Int32
+		if let selectedDynamic = receiver.selectedDynamicCommandID {
+			action = RI_CONTEXT_ACTION_DYNAMIC
+			dynamicID = selectedDynamic
+		} else {
+			action = receiver.selectedAction
+			dynamicID = 0
+		}
+
+		if action == RI_CONTEXT_ACTION_NONE {
+			_ = api.pointee.tab_context_menu_dismiss?(tabHandle, reqID)
+			return
+		}
+
+		var outTab: ri_handle = 0
+		let status = api.pointee.tab_context_menu_execute?(tabHandle, reqID, action, dynamicID, &outTab) ?? RI_FAILED
+		if status != RI_CANCELLED { report(status, operation: "execute context menu action") }
+		if status == RI_OK && outTab != 0 && outTab != tabHandle {
+			let url: String
+			let title: String
+			switch action {
+			case RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB:
+				url = mediaURL
+				title = mediaURL
+			case RI_CONTEXT_ACTION_SEARCH_WEB, RI_CONTEXT_ACTION_DYNAMIC:
+				url = ""
+				title = Self.truncatedSelectionTitle(selectionText)
+			default:
+				url = linkURL
+				title = linkURL
+			}
+			let sourceItem = state.item(forHandle: tabHandle)
+			let profileID = sourceItem?.profileID ?? state.activeSpace?.profileID
+			if let profileID {
+				insertTodayTab(
+					handle: outTab,
+					profileID: profileID,
+					sourceItem: sourceItem,
+					url: url,
+					title: title,
+					insertAtTopByDefault: true,
+					inBackground: false
+				)
+			}
+		}
+	}
+
+	// MARK: - SidebarActionDelegate
+
+	func sidebarSelectTab(_ index: Int) {
+		let items = displayedItems
+		guard items.indices.contains(index) else { return }
+		activateItem(items[index].id)
+	}
+
+	func sidebarSelectItem(_ itemID: UUID) {
+		activateItem(itemID)
+	}
+
+	func sidebarCloseTab(_ index: Int) {
+		let items = displayedItems
+		guard items.indices.contains(index) else { return }
+		closeItem(items[index].id)
+	}
+
+	func sidebarCloseItem(_ itemID: UUID) {
+		closeItem(itemID)
+	}
+
+	func sidebarMoveTab(_ handle: ri_handle, before next: ri_handle?) {
+		guard handle != next,
+		      let movedID = state.itemIDsByTabHandle[handle],
+		      let movedItem = state.item(for: movedID) else { return }
+
+		if let next {
+			guard let nextID = state.itemIDsByTabHandle[next],
+			      let nextItem = state.item(for: nextID) else { return }
+			let targetSiblings = state.containerSiblings(
+				profileID: nextItem.profileID,
+				section: nextItem.section,
+				spaceID: nextItem.spaceID,
+				parentFolderID: nextItem.parentFolderID
+			).filter { $0.id != movedID }
+			let destination = targetSiblings.firstIndex(where: { $0.id == nextID }) ?? targetSiblings.count
+			do {
+				try store.moveItem(
+					itemID: movedID,
+					toSection: nextItem.section,
+					spaceID: nextItem.spaceID,
+					parentFolderID: nextItem.parentFolderID,
+					index: destination
+				)
+				try reloadSnapshot()
+				refresh()
+			} catch {
+				reportStoreError(error, operation: "move tab before sibling")
+			}
+		} else {
+			let siblings = state.containerSiblings(
+				profileID: movedItem.profileID,
+				section: movedItem.section,
+				spaceID: movedItem.spaceID,
+				parentFolderID: movedItem.parentFolderID
+			).filter { $0.id != movedID }
+			do {
+				try store.moveItem(
+					itemID: movedID,
+					toSection: movedItem.section,
+					spaceID: movedItem.spaceID,
+					parentFolderID: movedItem.parentFolderID,
+					index: siblings.count
+				)
+				try reloadSnapshot()
+				refresh()
+			} catch {
+				reportStoreError(error, operation: "move tab to end")
+			}
+		}
+	}
+
+	func windowShouldClose(_ sender: NSWindow) -> Bool {
+		_ = api.pointee.request_quit?()
+		return false
+	}
+
+	// MARK: - Event Handling
+
+	private func handleProfileReady(_ event: ri_event) {
+		guard let profileID = state.profileIDsByHandle[event.profile] else { return }
+		state.openingProfileIDs.remove(profileID)
+		let ready = event.code == Int32(RI_OK.rawValue)
+		guard ready else {
+			state.readyProfileIDs.remove(profileID)
+			NSLog("Riarc: profile initialization failed (%d)", event.code)
+			return
+		}
+		state.readyProfileIDs.insert(profileID)
+
+		if state.faviconStores[profileID] == nil {
+			let favStore = faviconStoreFactory(api, event.profile)
+			favStore.open()
+			state.faviconStores[profileID] = favStore
+		}
+		if state.omnibarHandles[profileID] == nil {
+			var omnibarHandle: ri_handle = 0
+			let status = api.pointee.omnibar_open?(
+				event.profile,
+				receiveOmnibar,
+				Unmanaged.passUnretained(self).toOpaque(),
+				&omnibarHandle
+			) ?? RI_UNSUPPORTED
+			report(status, operation: "open omnibar")
+			if status == RI_OK, omnibarHandle != 0 {
+				state.omnibarHandles[profileID] = omnibarHandle
+			}
+		}
+
+		hydrateDormantFavicons(for: profileID)
+
+		if state.activeSpace?.profileID == profileID {
+			if !layout.commandBar.isHidden {
+				let text = layout.commandBar.queryText
+				commandBarChanged(text, cursorUTF8: text.utf8.count)
+			}
+			let targetItemID = state.pendingActivationItemIDs.removeValue(forKey: profileID) ?? state.activeSpace?.activeItemID
+			if let targetItemID,
+			   let item = state.item(for: targetItemID),
+			   item.kind == .tab,
+			   item.profileID == profileID,
+			   item.section == .favorite || item.spaceID == state.activeSpace?.id {
+				instantiateAndAttach(item)
+				refresh()
+			}
+		}
+	}
+
+	private func handlePopupCreated(_ event: ri_event) {
+		guard event.related_tab != 0 else { return }
+		guard let profileID = state.profileIDsByHandle[event.profile] ?? state.activeSpace?.profileID else { return }
+		let sourceItem = event.tab != 0 ? state.item(forHandle: event.tab) : nil
+		let rawURL = event.url.map { String(cString: $0) } ?? ""
+		let title = (rawURL.isEmpty || rawURL == "about:blank") ? "" : rawURL
+		let inBackground = event.boolean_flag != 0
+		insertTodayTab(
+			handle: event.related_tab,
+			profileID: profileID,
+			sourceItem: sourceItem,
+			url: rawURL.isEmpty ? nil : rawURL,
+			title: title,
+			insertAtTopByDefault: false,
+			inBackground: inBackground
+		)
+	}
+
+	private func updateURLFromNavigation(_ urlString: String, tabHandle: ri_handle, item: SidebarItemRecord) {
+		guard !urlString.isEmpty else { return }
+		if urlString == "about:blank" {
+			let pending = state.pendingNavigations[tabHandle]
+			let hasRealPending = pending != nil && pending != "about:blank"
+			let hasRealExisting = (item.anchorURL != nil && !item.anchorURL!.isEmpty && item.anchorURL != "about:blank")
+				|| (item.currentURL != nil && !item.currentURL!.isEmpty && item.currentURL != "about:blank")
+			if hasRealPending || hasRealExisting {
+				return
+			}
+		}
+		if state.pendingNavigations[tabHandle] != nil {
+			state.pendingNavigations.removeValue(forKey: tabHandle)
+		}
+		if urlString != item.currentURL {
+			do {
+				try store.updateNavigation(itemID: item.id, currentURL: urlString)
+				state.updateItemInMemory(item.id) {
+					$0.currentURL = urlString
+					$0.lastActiveAt = Date()
+				}
+				state.liveTabStates[item.id]?.faviconRevision &+= 1
+			} catch {
+				reportStoreError(error, operation: "update navigation URL")
+			}
+		}
+	}
+
+	fileprivate func receive(_ event: ri_event) {
+		if event.type == RI_PROFILE_READY {
+			handleProfileReady(event)
+			return
+		}
+		if event.type == RI_NEW_TAB_REQUESTED {
+			perform(.newTab)
+			return
+		}
+		if event.type == RI_POPUP_CREATED {
+			handlePopupCreated(event)
+			return
+		}
+		if event.type == RI_CONTEXT_MENU_REQUESTED {
+			handleContextMenu(event: event)
+			return
+		}
+		if activeContextMenu?.tab == event.tab {
+			if event.type == RI_NAVIGATION_STARTED ||
+			   event.type == RI_RENDERER_TERMINATED ||
+			   event.type == RI_CLOSE_REQUESTED {
+				cancelContextMenu()
+			}
+		}
+
+		guard let itemID = state.itemIDsByTabHandle[event.tab],
+		      let currentItem = state.item(for: itemID) else { return }
+
+		if event.type == RI_NAV_STATE_CHANGED {
+			state.liveTabStates[itemID]?.canGoBack = event.code & Int32(RI_NAV_CAN_GO_BACK) != 0
+			state.liveTabStates[itemID]?.canGoForward = event.code & Int32(RI_NAV_CAN_GO_FORWARD) != 0
+			state.liveTabStates[itemID]?.isLoading = event.code & Int32(RI_NAV_IS_LOADING) != 0
+		}
+		if event.type == RI_NAVIGATION_STARTED {
+			state.liveTabStates[itemID]?.isLoading = true
+		}
+		if event.type == RI_NAVIGATION_FINISHED || event.type == RI_RENDERER_TERMINATED {
+			state.liveTabStates[itemID]?.isLoading = false
+		}
+		if event.type == RI_FAVICON_CHANGED {
+			guard event.struct_size >= MemoryLayout<ri_event>.size else { return }
+			state.liveTabStates[itemID]?.faviconRevision &+= 1
+			let pageURL = currentItem.effectiveURL ?? ""
+			let iconURL = event.url.map { String(cString: $0) }
+			let favStore = state.faviconStores[currentItem.profileID]
+			if let bytes = event.favicon_png, event.favicon_png_size > 0 {
+				let data = Data(bytes: bytes, count: event.favicon_png_size)
+				let image = favStore?.ingest(data, pageURL: pageURL, iconURL: iconURL) ?? NSImage(data: data)
+				state.faviconImagesByItemID[itemID] = image
+				if let image,
+				   let key = FaviconStore.canonicalURL(pageURL),
+				   currentItem.profileID == state.activeSpace?.profileID {
+					layout.commandBar.setFavicon(image, for: key)
+				}
+			} else {
+				favStore?.clear(pageURL: pageURL)
+				state.faviconImagesByItemID.removeValue(forKey: itemID)
+			}
+		}
+		if event.type == RI_TITLE_CHANGED, let text = event.text {
+			let newTitle = String(cString: text)
+			if newTitle != currentItem.title {
+				do {
+					try store.updateNavigation(itemID: itemID, currentURL: currentItem.currentURL, title: newTitle)
+					state.updateItemInMemory(itemID) { $0.title = newTitle }
+				} catch {
+					reportStoreError(error, operation: "update navigation title")
+				}
+			}
+		}
+		if event.type == RI_NAVIGATION_STARTED || event.type == RI_NAVIGATION_FINISHED {
+			if let url = event.url {
+				updateURLFromNavigation(String(cString: url), tabHandle: event.tab, item: currentItem)
+			}
+			let refreshedItem = state.item(for: itemID) ?? currentItem
+			if let effective = refreshedItem.effectiveURL {
+				requestCachedFavicon(for: itemID, profileID: refreshedItem.profileID, url: effective)
+			}
+		}
+		if event.type == RI_CLOSE_REQUESTED {
+			closeItem(itemID)
+			return
+		}
+		refresh()
+	}
 }
 
 private let receiveEvent: ri_event_callback = { context, event in
-    guard let context, let event else { return }
-    Unmanaged<BrowserSessionCoordinator>.fromOpaque(context).takeUnretainedValue().receive(event.pointee)
+	guard let context, let event else { return }
+	Unmanaged<BrowserSessionCoordinator>.fromOpaque(context).takeUnretainedValue().receive(event.pointee)
 }
 private var coordinator: BrowserSessionCoordinator?
 
 @_cdecl("riarc_client_stop")
 public func riarcClientStop() {
-    coordinator?.stop()
-    coordinator = nil
+	coordinator?.stop()
+	coordinator = nil
 }
 
 private let receiveOmnibar: ri_omnibar_callback = { context, snapshot in
-    guard let context, let snapshot else { return }
-    Unmanaged<BrowserSessionCoordinator>.fromOpaque(context).takeUnretainedValue().receiveCompletion(snapshot.pointee)
+	guard let context, let snapshot else { return }
+	Unmanaged<BrowserSessionCoordinator>.fromOpaque(context).takeUnretainedValue().receiveCompletion(snapshot.pointee)
 }
 
 @_cdecl("riarc_client_start_v2")
 public func riarcClientStart(_ api: UnsafePointer<ri_api_v2>?) -> Int32 {
-    guard let api, api.pointee.api_version == RI_API_VERSION_2,
-          api.pointee.omnibar_open != nil, api.pointee.omnibar_query != nil,
-          api.pointee.omnibar_accept != nil, api.pointee.omnibar_cancel != nil,
-          api.pointee.omnibar_close != nil else { return 1 }
-    coordinator = BrowserSessionCoordinator(api: api)
-    return 0
+	guard let api, api.pointee.api_version == RI_API_VERSION_2,
+	      api.pointee.omnibar_open != nil, api.pointee.omnibar_query != nil,
+	      api.pointee.omnibar_accept != nil, api.pointee.omnibar_cancel != nil,
+	      api.pointee.omnibar_close != nil else { return 1 }
+	let databaseURL = WorkspaceStoragePath.resolveDatabaseURL()
+	do {
+		let store = try WorkspaceStore(databaseURL: databaseURL)
+		try store.bootstrapIfNeeded()
+		coordinator = BrowserSessionCoordinator(api: api, store: store)
+		return 0
+	} catch {
+		NSLog("Riarc: failed to open workspace store at %@: %@", databaseURL.path, String(describing: error))
+		return 1
+	}
 }

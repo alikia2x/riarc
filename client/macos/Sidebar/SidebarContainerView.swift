@@ -67,6 +67,10 @@ final class SidebarContainerView: NSView {
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+	func update(_ snapshot: SidebarSnapshot) {
+		model.update(snapshot)
+	}
+
 	func update(items: [SidebarTabItem], activeHandle: ri_handle?, url: String, favicon: NSImage?,
 	            canGoBack: Bool = false, canGoForward: Bool = false, isLoading: Bool = false, animated: Bool = true) {
 		model.update(SidebarSnapshot(items: items, activeHandle: activeHandle, locationURL: url,
