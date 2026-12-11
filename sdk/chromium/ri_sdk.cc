@@ -4,6 +4,7 @@
 #include "base/functional/bind.h"
 #include "base/json/json_writer.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/process/kill.h"
@@ -56,6 +57,8 @@
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/navigation_throttle.h"
+#include "content/public/browser/navigation_throttle_registry.h"
 #include "content/public/browser/page_navigator.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -180,6 +183,7 @@ struct PendingPermissionRequest {
 };
 class FaviconSession;
 class OmnibarSession;
+class RiNavigationPolicyThrottle;
 class Tab;
 class Engine {
 public:
@@ -192,6 +196,7 @@ public:
 	std::map<ri_handle, std::unique_ptr<Tab>> tabs;
 	std::map<uint64_t, raw_ptr<download::DownloadItem>> downloads;
 	std::map<uint64_t, PendingPermissionRequest> pending_permissions;
+	std::map<uint64_t, base::WeakPtr<RiNavigationPolicyThrottle>> pending_navigation_policies;
 	ri_event_callback callback = nullptr;
 	raw_ptr<void> context = nullptr;
 	uint64_t callback_epoch = 0;
@@ -267,6 +272,95 @@ void GrantMediaAccess(content::WebContents *contents, const content::MediaStream
 		}
 	}
 }
+int PopupDispositionCode(WindowOpenDisposition disposition) {
+	switch (disposition) {
+	case WindowOpenDisposition::NEW_BACKGROUND_TAB:
+		return 1;
+	case WindowOpenDisposition::NEW_POPUP:
+		return 2;
+	case WindowOpenDisposition::NEW_WINDOW:
+		return 3;
+	default:
+		return 0;
+	}
+}
+class SdkNavigationThrottleRegistry final : public content::NavigationThrottleRegistry {
+public:
+	explicit SdkNavigationThrottleRegistry(content::NavigationHandle &handle) : handle_(&handle) {}
+	~SdkNavigationThrottleRegistry() override = default;
+
+	void DetachHandle() { handle_ = nullptr; }
+
+	content::NavigationHandle &GetNavigationHandle() override { return *handle_; }
+	void AddThrottle(std::unique_ptr<content::NavigationThrottle> throttle) override {
+		if (handle_)
+			handle_->RegisterThrottleForTesting(std::move(throttle));
+	}
+	bool HasThrottle(const std::string &) override { return false; }
+	bool EraseThrottleForTesting(const std::string &) override { return false; }
+
+private:
+	raw_ptr<content::NavigationHandle> handle_ = nullptr;
+};
+class RiNavigationPolicyThrottle final : public content::NavigationThrottle {
+public:
+	RiNavigationPolicyThrottle(content::NavigationThrottleRegistry &registry, ri_handle profile_id,
+							   ri_handle tab_id, std::string tab_visible_url)
+		: content::NavigationThrottle(registry), profile_id_(profile_id), tab_id_(tab_id),
+		  tab_visible_url_(std::move(tab_visible_url)) {}
+	~RiNavigationPolicyThrottle() override { CancelRegistration(); }
+
+	ThrottleCheckResult WillStartRequest() override {
+		auto &e = Engine::Get();
+		if (!e.callback)
+			return PROCEED;
+		request_id_ = e.Next();
+		e.pending_navigation_policies.emplace(request_id_, weak_.GetWeakPtr());
+		PendingEvent event{RI_NAVIGATION_POLICY_REQUESTED,
+						   profile_id_,
+						   tab_id_,
+						   0,
+						   request_id_,
+						   0,
+						   tab_visible_url_,
+						   navigation_handle()->GetURL().spec()};
+		e.Emit(std::move(event));
+		return DEFER;
+	}
+
+	const char *GetNameForLogging() override { return "RiNavigationPolicyThrottle"; }
+
+	ri_handle tab_id() const { return tab_id_; }
+
+	void Resolve(ri_navigation_policy_decision decision) {
+		request_id_ = 0;
+		if (decision == RI_NAV_DECISION_ALLOW)
+			Resume();
+		else
+			CancelDeferredNavigation(CANCEL_AND_IGNORE);
+	}
+
+	void CancelDeferred() {
+		request_id_ = 0;
+		CancelDeferredNavigation(CANCEL_AND_IGNORE);
+	}
+
+	void ClearPendingRequestId() { request_id_ = 0; }
+
+private:
+	void CancelRegistration() {
+		if (request_id_ != 0) {
+			Engine::Get().pending_navigation_policies.erase(request_id_);
+			request_id_ = 0;
+		}
+	}
+
+	ri_handle profile_id_ = 0;
+	ri_handle tab_id_ = 0;
+	std::string tab_visible_url_;
+	uint64_t request_id_ = 0;
+	base::WeakPtrFactory<RiNavigationPolicyThrottle> weak_{this};
+};
 class Tab final : public content::WebContentsObserver,
 				  public content::WebContentsDelegate,
 				  public favicon::FaviconDriverObserver {
@@ -292,6 +386,7 @@ public:
 	~Tab() override {
 		CancelActiveContextMenu();
 		CancelPendingPermissions();
+		CancelPendingNavigationPolicies();
 		zoom_subscription_ = {};
 		weak_.InvalidateWeakPtrs();
 		favicon::ContentFaviconDriver::FromWebContents(contents_.get())->RemoveObserver(this);
@@ -325,19 +420,33 @@ public:
 							contents_->GetVisibleURL().spec()});
 	}
 	void EmitPopupCreated(ri_handle child_id, const GURL &url, WindowOpenDisposition disposition) {
-		PendingEvent event{RI_POPUP_CREATED, profile_, id_, child_id, 0, 0, {}, url.spec()};
+		PendingEvent event{
+			RI_POPUP_CREATED, profile_, id_, child_id, 0, PopupDispositionCode(disposition), {},
+			url.spec()};
 		event.boolean_flag = (disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB) ? 1 : 0;
 		Engine::Get().Emit(std::move(event));
 	}
 	void DidStartNavigation(content::NavigationHandle *navigation) override {
-		if (navigation->IsInPrimaryMainFrame()) {
-			CancelActiveContextMenu();
-			++document_epoch_;
-			last_error_ = 0;
-			if (!navigation->IsSameDocument())
-				PublishFavicon({}, {});
-			Engine::Get().Emit(
-				{RI_NAVIGATION_STARTED, profile_, id_, 0, 0, 0, {}, navigation->GetURL().spec()});
+		if (!navigation->IsInPrimaryMainFrame())
+			return;
+		CancelActiveContextMenu();
+		++document_epoch_;
+		last_error_ = 0;
+		if (!navigation->IsSameDocument())
+			PublishFavicon({}, {});
+		Engine::Get().Emit(
+			{RI_NAVIGATION_STARTED, profile_, id_, 0, 0, 0, {}, navigation->GetURL().spec()});
+		if (navigation->IsSameDocument() || navigation->IsPageActivation())
+			return;
+		if (navigation->IsRendererInitiated() && navigation->HasUserGesture() &&
+			ui::PageTransitionCoreTypeIs(navigation->GetPageTransition(),
+										 ui::PAGE_TRANSITION_LINK)) {
+			auto registry = std::make_unique<SdkNavigationThrottleRegistry>(*navigation);
+			auto throttle = std::make_unique<RiNavigationPolicyThrottle>(
+				*registry, profile_, id_, contents_->GetVisibleURL().spec());
+			navigation_registries_.insert_or_assign(navigation->GetNavigationId(),
+													std::move(registry));
+			navigation->RegisterThrottleForTesting(std::move(throttle));
 		}
 	}
 	void PublishNavigationState() {
@@ -387,6 +496,13 @@ public:
 	void DidFinishNavigation(content::NavigationHandle *navigation) override {
 		if (!navigation->IsInPrimaryMainFrame())
 			return;
+		if (auto it = navigation_registries_.find(navigation->GetNavigationId());
+			it != navigation_registries_.end()) {
+			it->second->DetachHandle();
+			base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE,
+																		  std::move(it->second));
+			navigation_registries_.erase(it);
+		}
 		if (accepted_match_ && navigation->GetNavigationId() == accepted_navigation_) {
 			if (navigation->HasCommitted() && !navigation->IsErrorPage() &&
 				navigation->GetNetErrorCode() == 0)
@@ -563,6 +679,19 @@ public:
 									blink::mojom::MediaStreamType type) override {
 		return MediaCaptureDevicesDispatcher::GetInstance()->CheckMediaAccessPermission(
 			render_frame_host, security_origin, type);
+	}
+	void CancelPendingNavigationPolicies() {
+		auto &pending = Engine::Get().pending_navigation_policies;
+		for (auto it = pending.begin(); it != pending.end();) {
+			if (it->second && it->second->tab_id() == id_) {
+				it->second->ClearPendingRequestId();
+				it = pending.erase(it);
+			} else if (!it->second) {
+				it = pending.erase(it);
+			} else {
+				++it;
+			}
+		}
 	}
 	void CancelPendingPermissions(
 		std::optional<content::GlobalRenderFrameHostId> rfh_id = std::nullopt) {
@@ -1097,6 +1226,7 @@ private:
 	int next_find_request_id_ = 0;
 	double last_zoom_factor_ = 1.0;
 	uint64_t document_epoch_ = 0;
+	std::map<int64_t, std::unique_ptr<SdkNavigationThrottleRegistry>> navigation_registries_;
 	std::unique_ptr<content::WebContents> contents_;
 	base::CallbackListSubscription zoom_subscription_;
 	base::WeakPtrFactory<Tab> weak_{this};
@@ -1397,6 +1527,9 @@ void Engine::Emit(PendingEvent event) {
 				if (value.type == RI_PERMISSION_REQUESTED &&
 					!e.pending_permissions.contains(value.request))
 					return;
+				if (value.type == RI_NAVIGATION_POLICY_REQUESTED &&
+					!e.pending_navigation_policies.contains(value.request))
+					return;
 				if (value.type == RI_FAVICON_CHANGED &&
 					e.tabs.at(value.tab)->document_epoch() != value.document_epoch)
 					return;
@@ -1458,7 +1591,7 @@ ri_status Info(ri_sdk_info *info) {
 				 RI_CAP_JAVASCRIPT | RI_CAP_POPUP_CONTENTS | RI_CAP_APPLICATION_EVENTS |
 				 RI_CAP_FAVICON | RI_CAP_AUDIO_MONITOR | RI_CAP_MUTING | RI_CAP_FIND_IN_PAGE |
 				 RI_CAP_DOWNLOADS | RI_CAP_PERMISSIONS | RI_CAP_CONTEXT_MENU | RI_CAP_DEVTOOLS |
-				 RI_CAP_ZOOM,
+				 RI_CAP_ZOOM | RI_CAP_NAVIGATION_POLICY,
 			 "chromium",
 			 version_info::GetVersionNumber().data(),
 			 version_info::GetLastChange().data()};
@@ -1470,6 +1603,18 @@ ri_status SetCallback(ri_event_callback callback, void *context) {
 	auto &e = Engine::Get();
 	for (auto &[_, tab] : e.tabs)
 		tab->CancelActiveContextMenu();
+	std::vector<base::WeakPtr<RiNavigationPolicyThrottle>> pending_policies;
+	for (const auto &[_, throttle] : e.pending_navigation_policies) {
+		if (throttle) {
+			throttle->ClearPendingRequestId();
+			pending_policies.push_back(throttle);
+		}
+	}
+	e.pending_navigation_policies.clear();
+	for (const auto &throttle : pending_policies) {
+		if (throttle)
+			throttle->CancelDeferred();
+	}
 	++e.callback_epoch;
 	e.callback = callback;
 	e.context = context;
@@ -1589,6 +1734,15 @@ ri_status Focus(ri_handle id) {
 	if (!tab)
 		return RI_INVALID_HANDLE;
 	tab->contents()->Focus();
+	return RI_OK;
+}
+ri_status TabResignFocus(ri_handle id) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	auto *tab = Find(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	platform::ResignFocusWebContentsView(tab->contents());
 	return RI_OK;
 }
 ri_status Navigate(ri_handle id, const char *url) {
@@ -1862,6 +2016,23 @@ ri_status TabStopFind(ri_handle id, int clear_selection) {
 												 : content::STOP_FIND_ACTION_KEEP_SELECTION);
 	return RI_OK;
 }
+ri_status TabRespondNavigationPolicy(uint64_t request_id, ri_navigation_policy_decision decision) {
+	if (auto status = UI(); status != RI_OK)
+		return status;
+	if (decision != RI_NAV_DECISION_ALLOW && decision != RI_NAV_DECISION_CANCEL &&
+		decision != RI_NAV_DECISION_OPEN_IN_NEW_TAB && decision != RI_NAV_DECISION_OPEN_IN_PEEK)
+		return RI_INVALID_ARGUMENT;
+	auto &pending = Engine::Get().pending_navigation_policies;
+	auto it = pending.find(request_id);
+	if (it == pending.end())
+		return RI_INVALID_HANDLE;
+	base::WeakPtr<RiNavigationPolicyThrottle> throttle = it->second;
+	pending.erase(it);
+	if (!throttle)
+		return RI_INVALID_HANDLE;
+	throttle->Resolve(decision);
+	return RI_OK;
+}
 ri_status TabRespondPermission(uint64_t request_id, ri_permission_decision decision) {
 	if (auto status = UI(); status != RI_OK)
 		return status;
@@ -2036,6 +2207,7 @@ const ri_api_v2 kAPIv2 = [] {
 	api.tab_detach = Detach;
 	api.tab_set_visible = Visible;
 	api.tab_focus = Focus;
+	api.tab_resign_focus = TabResignFocus;
 	api.tab_navigate = Navigate;
 	api.tab_stop = TabStop;
 	api.tab_reload = ReloadV2;
@@ -2043,6 +2215,7 @@ const ri_api_v2 kAPIv2 = [] {
 	api.tab_forward = Forward;
 	api.tab_set_muted = TabSetMuted;
 	api.tab_is_muted = TabIsMuted;
+	api.tab_respond_navigation_policy = TabRespondNavigationPolicy;
 	api.tab_find = TabFind;
 	api.tab_stop_find = TabStopFind;
 	api.tab_execute_edit_command = TabExecuteEditCommand;
@@ -2090,6 +2263,7 @@ void ShutdownSDK() {
 	e.omnibars.clear();
 	e.tabs.clear();
 	e.pending_permissions.clear();
+	e.pending_navigation_policies.clear();
 	e.profiles.clear();
 	e.downloads.clear();
 }

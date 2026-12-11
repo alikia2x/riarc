@@ -49,6 +49,17 @@ bool IsWebContentsViewAttached(content::WebContents *contents) {
 	return web_view != nil && web_view.window != nil;
 }
 
+void ResignFocusWebContentsView(content::WebContents *contents) {
+	NSView *web_view = contents->GetNativeView().GetNativeNSView();
+	if (!web_view || !web_view.window)
+		return;
+	NSResponder *responder = web_view.window.firstResponder;
+	if (responder == web_view || ([responder isKindOfClass:[NSView class]] &&
+								  [(NSView *)responder isDescendantOf:web_view])) {
+		[web_view.window makeFirstResponder:nil];
+	}
+}
+
 void WriteClipboardText(const std::string &text) {
 	if (text.empty())
 		return;
