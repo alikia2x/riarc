@@ -78,6 +78,17 @@ struct CommandBarContent: View {
 		return Text(title)
 	}
 
+	private func fallbackSymbol(for kind: CommandBarSuggestionKind) -> String {
+		switch kind {
+		case .web:
+			return "globe"
+		case .search:
+			return "magnifyingglass"
+		case .archive:
+			return "archivebox"
+		}
+	}
+
 	private func row(_ suggestion: CommandBarSuggestion, index: Int) -> some View {
 		let selected = index == model.snapshot.selected
 		return Button { model.choose(index) } label: {
@@ -90,7 +101,7 @@ struct CommandBarContent: View {
 							.interpolation(.high)
 							.scaledToFit()
 					} else {
-						Image(systemName: suggestion.isSearch ? "magnifyingglass" : "globe")
+						Image(systemName: fallbackSymbol(for: suggestion.kind))
 							.font(.system(size: 16, weight: .regular))
 							.foregroundColor(Color(nsColor: colors.secondaryText))
 					}
@@ -101,6 +112,17 @@ struct CommandBarContent: View {
 					.font(.system(size: 14, weight: .medium))
 					.lineLimit(1).truncationMode(.tail)
 					.frame(maxWidth: .infinity, alignment: .leading)
+				if suggestion.kind == .archive {
+					Text("Archived")
+						.font(.system(size: 10.5, weight: .medium))
+						.foregroundColor(Color(nsColor: colors.secondaryText))
+						.padding(.horizontal, 7)
+						.padding(.vertical, 2)
+						.background(
+							Capsule()
+								.fill(Color(nsColor: colors.hover))
+						)
+				}
 			}
 			.padding(.horizontal, 14)
 			.frame(height: 46)
@@ -111,7 +133,11 @@ struct CommandBarContent: View {
 		.focusable(false)
 		.frame(height: 50)
 		.onHover { inside in if inside { model.select(index) } }
-		.accessibilityLabel(suggestion.title + (suggestion.detail.isEmpty ? "" : " — " + suggestion.detail))
+		.accessibilityLabel(
+			suggestion.title
+				+ (suggestion.detail.isEmpty ? "" : " — " + suggestion.detail)
+				+ (suggestion.kind == .archive ? ", Archived" : "")
+		)
 		.accessibilityAddTraits(selected ? .isSelected : [])
 	}
 }

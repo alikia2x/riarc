@@ -30,6 +30,13 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarUpdateSpaceTheme(_ spaceID: UUID, theme: SpaceTheme, iconName: String?)
 	func sidebarReassignSpaceProfile(_ spaceID: UUID, to profileID: UUID)
 	func sidebarDeleteSpace(_ spaceID: UUID)
+	func sidebarClearTodayTabs()
+	func sidebarTidyTodayTabs()
+	func sidebarRestoreArchivedTab(_ archiveID: UUID)
+	func sidebarDeleteArchive(_ archiveID: UUID)
+	func sidebarClearArchives()
+	func sidebarSetAutoArchiveSchedule(_ schedule: AutoArchiveSchedule)
+	func sidebarSetTabSleepSchedule(_ schedule: TabSleepSchedule)
 }
 
 extension SidebarActionDelegate {
@@ -56,6 +63,13 @@ extension SidebarActionDelegate {
 	func sidebarUpdateSpaceTheme(_ spaceID: UUID, theme: SpaceTheme, iconName: String?) {}
 	func sidebarReassignSpaceProfile(_ spaceID: UUID, to profileID: UUID) {}
 	func sidebarDeleteSpace(_ spaceID: UUID) {}
+	func sidebarClearTodayTabs() {}
+	func sidebarTidyTodayTabs() {}
+	func sidebarRestoreArchivedTab(_ archiveID: UUID) {}
+	func sidebarDeleteArchive(_ archiveID: UUID) {}
+	func sidebarClearArchives() {}
+	func sidebarSetAutoArchiveSchedule(_ schedule: AutoArchiveSchedule) {}
+	func sidebarSetTabSleepSchedule(_ schedule: TabSleepSchedule) {}
 }
 
 struct SidebarSpaceItem: Identifiable, Equatable {
@@ -78,6 +92,8 @@ struct SidebarFavoriteItem: Identifiable {
 	var isAwayFromAnchor: Bool
 	var isUnread: Bool
 	var badgeText: String?
+	var isSleeping: Bool
+	var recoveryState: TabRecoveryState
 
 	init(
 		id: UUID,
@@ -88,7 +104,9 @@ struct SidebarFavoriteItem: Identifiable {
 		isLive: Bool = false,
 		isAwayFromAnchor: Bool = false,
 		isUnread: Bool = false,
-		badgeText: String? = nil
+		badgeText: String? = nil,
+		isSleeping: Bool = false,
+		recoveryState: TabRecoveryState = .healthy
 	) {
 		self.id = id
 		self.title = title
@@ -99,6 +117,8 @@ struct SidebarFavoriteItem: Identifiable {
 		self.isAwayFromAnchor = isAwayFromAnchor
 		self.isUnread = isUnread
 		self.badgeText = badgeText
+		self.isSleeping = isSleeping
+		self.recoveryState = recoveryState
 	}
 }
 
@@ -115,6 +135,8 @@ struct SidebarTreeNode: Identifiable {
 	var isCollapsed: Bool
 	var isLive: Bool
 	var isAwayFromAnchor: Bool
+	var isSleeping: Bool
+	var recoveryState: TabRecoveryState
 	var depth: Int
 	var section: SidebarSection
 	var children: [SidebarTreeNode]
@@ -132,6 +154,8 @@ struct SidebarTreeNode: Identifiable {
 		isCollapsed: Bool = false,
 		isLive: Bool = false,
 		isAwayFromAnchor: Bool = false,
+		isSleeping: Bool = false,
+		recoveryState: TabRecoveryState = .healthy,
 		depth: Int = 0,
 		section: SidebarSection = .pinned,
 		children: [SidebarTreeNode] = []
@@ -148,6 +172,8 @@ struct SidebarTreeNode: Identifiable {
 		self.isCollapsed = isCollapsed
 		self.isLive = isLive
 		self.isAwayFromAnchor = isAwayFromAnchor
+		self.isSleeping = isSleeping
+		self.recoveryState = recoveryState
 		self.depth = depth
 		self.section = section
 		self.children = children
@@ -162,6 +188,8 @@ struct SidebarTabItem: Identifiable {
 	var section: SidebarSection = .today
 	var isLive: Bool = true
 	var isAwayFromAnchor: Bool = false
+	var isSleeping: Bool = false
+	var recoveryState: TabRecoveryState = .healthy
 
 	var stableID: UUID { itemID }
 
@@ -172,7 +200,9 @@ struct SidebarTabItem: Identifiable {
 		favicon: NSImage? = nil,
 		section: SidebarSection = .today,
 		isLive: Bool = true,
-		isAwayFromAnchor: Bool = false
+		isAwayFromAnchor: Bool = false,
+		isSleeping: Bool = false,
+		recoveryState: TabRecoveryState = .healthy
 	) {
 		self.id = id
 		self.itemID = itemID
@@ -181,6 +211,8 @@ struct SidebarTabItem: Identifiable {
 		self.section = section
 		self.isLive = isLive
 		self.isAwayFromAnchor = isAwayFromAnchor
+		self.isSleeping = isSleeping
+		self.recoveryState = recoveryState
 	}
 }
 
@@ -198,6 +230,11 @@ struct SidebarSnapshot {
 	var pinnedNodes: [SidebarTreeNode] = []
 	var todayNodes: [SidebarTreeNode] = []
 	var workspaceItems: [SidebarItemRecord] = []
+	var recentArchives: [ArchiveRecord] = []
+	var autoArchiveSchedule: AutoArchiveSchedule = .twelveHours
+	var tabSleepSchedule: TabSleepSchedule = .thirtyMinutes
+	var canUndoWorkspace = false
+	var undoActionName: String? = nil
 	var locationURL = ""
 	var locationFavicon: NSImage?
 	var canGoBack = false
@@ -238,6 +275,8 @@ final class SidebarViewModel: ObservableObject {
 				favicon: item.favicon,
 				isLive: item.isLive,
 				isAwayFromAnchor: item.isAwayFromAnchor,
+				isSleeping: item.isSleeping,
+				recoveryState: item.recoveryState,
 				depth: 0,
 				section: item.section
 			)
@@ -428,6 +467,56 @@ final class SidebarViewModel: ObservableObject {
 	func deleteSpace(_ spaceID: UUID) {
 		finishDrag()
 		delegate?.sidebarDeleteSpace(spaceID)
+	}
+
+	func clearTodayTabs() {
+		finishDrag()
+		delegate?.sidebarClearTodayTabs()
+	}
+
+	func tidyTodayTabs() {
+		finishDrag()
+		delegate?.sidebarTidyTodayTabs()
+	}
+
+	func restoreArchivedTab(_ archiveID: UUID) {
+		finishDrag()
+		delegate?.sidebarRestoreArchivedTab(archiveID)
+	}
+
+	func deleteArchive(_ archiveID: UUID) {
+		finishDrag()
+		delegate?.sidebarDeleteArchive(archiveID)
+	}
+
+	func clearArchives() {
+		finishDrag()
+		delegate?.sidebarClearArchives()
+	}
+
+	func setAutoArchiveSchedule(_ schedule: AutoArchiveSchedule) {
+		delegate?.sidebarSetAutoArchiveSchedule(schedule)
+	}
+
+	func setTabSleepSchedule(_ schedule: TabSleepSchedule) {
+		delegate?.sidebarSetTabSleepSchedule(schedule)
+	}
+
+	static func filteredArchives(_ archives: [ArchiveRecord], matching query: String) -> [ArchiveRecord] {
+		let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return archives }
+		return archives.filter { record in
+			record.title.localizedCaseInsensitiveContains(trimmed)
+				|| record.url.localizedCaseInsensitiveContains(trimmed)
+		}
+	}
+
+	static func shouldShowDivider(
+		pinnedNodes: [SidebarTreeNode],
+		todayNodes: [SidebarTreeNode],
+		hasActiveDrag: Bool
+	) -> Bool {
+		!pinnedNodes.isEmpty || !todayNodes.isEmpty || hasActiveDrag
 	}
 
 	// MARK: - Drag and Drop

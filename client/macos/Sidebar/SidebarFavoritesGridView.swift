@@ -146,7 +146,7 @@ private struct SidebarFavoriteTileView: View {
 							.foregroundColor(Color(nsColor: colors.tabIcon))
 					}
 				}
-				.opacity(item.isLive || isActive ? 1.0 : 0.78)
+				.opacity(item.isSleeping && !isActive ? 0.55 : (item.isLive || isActive ? 1.0 : 0.78))
 				.frame(maxWidth: .infinity)
 				.frame(height: SidebarAppearance.favoriteTileHeight)
 				.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius))
@@ -156,7 +156,13 @@ private struct SidebarFavoriteTileView: View {
 			.accessibilityLabel(Text(item.title.isEmpty ? hostDisplay : item.title))
 			.accessibilityAddTraits(isActive ? .isSelected : [])
 
-			if let badge = item.badgeText, !badge.isEmpty {
+			if item.recoveryState != .healthy {
+				Image(systemName: "exclamationmark.triangle.fill")
+					.font(.system(size: 10))
+					.foregroundColor(item.recoveryState == .unresponsive ? .orange : .red)
+					.padding(5)
+					.allowsHitTesting(false)
+			} else if let badge = item.badgeText, !badge.isEmpty {
 				Text(badge)
 					.font(.system(size: 9.5, weight: .bold))
 					.foregroundColor(.white)
@@ -170,6 +176,12 @@ private struct SidebarFavoriteTileView: View {
 					.fill(Color.accentColor)
 					.frame(width: 6, height: 6)
 					.padding(6)
+					.allowsHitTesting(false)
+			} else if item.isSleeping {
+				Image(systemName: "moon.zzz")
+					.font(.system(size: 9.5))
+					.foregroundColor(Color(nsColor: colors.mutedText))
+					.padding(5)
 					.allowsHitTesting(false)
 			} else if item.isAwayFromAnchor {
 				Image(systemName: "arrow.uturn.backward.circle.fill")

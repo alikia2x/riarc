@@ -24,7 +24,13 @@ struct SidebarTabListView: View {
 						ForEach(model.snapshot.pinnedNodes) { node in
 							SidebarTreeNodeView(node: node, model: model)
 						}
+					}
 
+					if SidebarViewModel.shouldShowDivider(
+						pinnedNodes: model.snapshot.pinnedNodes,
+						todayNodes: model.snapshot.todayNodes,
+						hasActiveDrag: model.hasActiveDrag
+					) {
 						SidebarSectionDividerRow(model: model, colors: colors)
 					}
 
@@ -111,6 +117,8 @@ struct SidebarTabRowView: View {
 			favicon: item.favicon,
 			isLive: item.isLive,
 			isAwayFromAnchor: item.isAwayFromAnchor,
+			isSleeping: item.isSleeping,
+			recoveryState: item.recoveryState,
 			depth: 0,
 			section: item.section
 		)
@@ -148,7 +156,7 @@ struct SidebarTabRowView: View {
 		HStack(spacing: 0) {
 			HStack(spacing: 10) {
 				SidebarFavicon(image: node.favicon, fallback: "globe", tint: colors.tabIcon)
-					.opacity(isPinned && !node.isLive && !active ? 0.65 : 1.0)
+					.opacity(node.isSleeping && !active ? 0.55 : (isPinned && !node.isLive && !active ? 0.65 : 1.0))
 					.onTapGesture(count: 2) {
 						if isPinned {
 							model.resetToAnchor(node.id)
@@ -166,12 +174,32 @@ struct SidebarTabRowView: View {
 				} else {
 					Text(node.title.isEmpty ? "New Tab" : node.title)
 						.font(.system(size: 14))
-						.foregroundColor(Color(nsColor: isPinned && !node.isLive && !active ? colors.secondaryText : colors.text))
+						.foregroundColor(
+							Color(
+								nsColor: node.isSleeping && !active
+									? colors.mutedText
+									: (isPinned && !node.isLive && !active ? colors.secondaryText : colors.text)
+							)
+						)
 						.lineLimit(1)
 						.truncationMode(.tail)
 				}
 
 				Spacer(minLength: 0)
+
+				if node.recoveryState != .healthy && !isRenaming {
+					Image(systemName: "exclamationmark.triangle.fill")
+						.font(.system(size: 11))
+						.foregroundColor(node.recoveryState == .unresponsive ? .orange : .red)
+						.help(node.recoveryState == .unresponsive ? "Tab Unresponsive" : "Tab Crashed")
+						.accessibilityLabel(Text(node.recoveryState == .unresponsive ? "Unresponsive" : "Crashed"))
+				} else if node.isSleeping && !isRenaming {
+					Image(systemName: "moon.zzz")
+						.font(.system(size: 10.5))
+						.foregroundColor(Color(nsColor: colors.mutedText))
+						.help("Tab Sleeping")
+						.accessibilityLabel(Text("Sleeping"))
+				}
 
 				if isPinned && node.isAwayFromAnchor && !isRenaming {
 					SidebarIconButton(
@@ -279,15 +307,69 @@ struct SidebarTabRowView: View {
 private struct SidebarSectionDividerRow: View {
 	@ObservedObject var model: SidebarViewModel
 	let colors: BrowserColors
+	@State private var tidyHovered = false
+	@State private var clearHovered = false
+
+	private var hasTodayTabs: Bool {
+		!model.snapshot.todayNodes.isEmpty
+	}
 
 	var body: some View {
-		VStack(spacing: 4) {
+		HStack(spacing: 6) {
 			Rectangle()
 				.fill(Color(nsColor: colors.border))
 				.frame(height: 1)
-				.padding(.horizontal, 10)
+
+			if hasTodayTabs {
+				HStack(spacing: 4) {
+					Button {
+						model.tidyTodayTabs()
+					} label: {
+						HStack(spacing: 3) {
+							Image(systemName: "sparkles")
+								.font(.system(size: 10, weight: .medium))
+							Text("Tidy")
+								.font(.system(size: 11, weight: .medium))
+						}
+						.foregroundColor(Color(nsColor: tidyHovered ? colors.text : colors.mutedText))
+						.padding(.horizontal, 6)
+						.padding(.vertical, 2)
+						.background(
+							RoundedRectangle(cornerRadius: 5)
+								.fill(tidyHovered ? Color(nsColor: colors.hover) : .clear)
+						)
+						.contentShape(RoundedRectangle(cornerRadius: 5))
+					}
+					.buttonStyle(PlainButtonStyle())
+					.focusable(false)
+					.onHover { tidyHovered = $0 }
+					.help("Organize Today Tabs")
+					.accessibilityLabel(Text("Tidy Today Tabs"))
+
+					Button {
+						model.clearTodayTabs()
+					} label: {
+						Text("Clear")
+							.font(.system(size: 11, weight: .medium))
+							.foregroundColor(Color(nsColor: clearHovered ? colors.text : colors.mutedText))
+							.padding(.horizontal, 6)
+							.padding(.vertical, 2)
+							.background(
+								RoundedRectangle(cornerRadius: 5)
+									.fill(clearHovered ? Color(nsColor: colors.hover) : .clear)
+							)
+							.contentShape(RoundedRectangle(cornerRadius: 5))
+					}
+					.buttonStyle(PlainButtonStyle())
+					.focusable(false)
+					.onHover { clearHovered = $0 }
+					.help("Clear Today Tabs")
+					.accessibilityLabel(Text("Clear Today Tabs"))
+				}
+			}
 		}
-		.frame(height: 10)
+		.padding(.horizontal, 10)
+		.frame(height: hasTodayTabs ? 22 : 10)
 		.contentShape(Rectangle())
 		.onDrop(
 			of: [SidebarViewModel.dragType],

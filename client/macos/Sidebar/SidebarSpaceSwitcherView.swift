@@ -7,6 +7,7 @@ struct SidebarSpaceSwitcherView: View {
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	@State private var showingCreateSpace = false
+	@State private var showingArchives = false
 	@State private var renamingSpace: SidebarSpaceItem?
 	@State private var renameDraft = ""
 
@@ -16,6 +17,19 @@ struct SidebarSpaceSwitcherView: View {
 
 	var body: some View {
 		HStack(spacing: 6) {
+			SidebarIconButton(
+				symbol: "archivebox",
+				label: "Recent Archives",
+				foreground: colors.toolbarIcon,
+				hoverFill: colors.hover,
+				symbolSize: 13
+			) {
+				showingArchives = true
+			}
+			.popover(isPresented: $showingArchives, arrowEdge: .top) {
+				SidebarRecentArchivesView(model: model, isPresented: $showingArchives)
+			}
+
 			ScrollView(.horizontal, showsIndicators: false) {
 				HStack(spacing: 4) {
 					ForEach(model.snapshot.spaces) { space in

@@ -8,6 +8,8 @@ enum WorkspaceUITests {
 		testSpaceSwitchingAndTabPinCommandsAndMenus()
 		testSpaceSwipeRecognizer()
 		testSpaceThemeResolutionAndLayers()
+		testSidebarDividerArchivesFilteringAndDelegateForwarding()
+		testWorkspaceSessionStateProjectsArchivesSleepAndRecovery()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -454,6 +456,140 @@ enum WorkspaceUITests {
 
 		container.applyTheme(.default, animated: false)
 		precondition(container.themeGradientLayer.isHidden && container.themeNoiseLayer.isHidden)
+	}
+
+	static func testSidebarDividerArchivesFilteringAndDelegateForwarding() {
+		let todayNode = SidebarTreeNode(id: UUID(), kind: .tab, title: "Today Tab", section: .today)
+		let pinnedNode = SidebarTreeNode(id: UUID(), kind: .tab, title: "Pinned Tab", section: .pinned)
+
+		precondition(!SidebarViewModel.shouldShowDivider(pinnedNodes: [], todayNodes: [], hasActiveDrag: false))
+		precondition(SidebarViewModel.shouldShowDivider(pinnedNodes: [], todayNodes: [todayNode], hasActiveDrag: false),
+		             "divider must show when pinnedNodes is empty and todayNodes is non-empty")
+		precondition(SidebarViewModel.shouldShowDivider(pinnedNodes: [pinnedNode], todayNodes: [], hasActiveDrag: false))
+		precondition(SidebarViewModel.shouldShowDivider(pinnedNodes: [], todayNodes: [], hasActiveDrag: true))
+
+		let model = SidebarViewModel()
+		let delegate = MockSidebarActionDelegate()
+		model.delegate = delegate
+		let archiveID = UUID()
+
+		model.clearTodayTabs()
+		model.tidyTodayTabs()
+		model.restoreArchivedTab(archiveID)
+		model.deleteArchive(archiveID)
+		model.clearArchives()
+		model.setAutoArchiveSchedule(.sevenDays)
+		model.setTabSleepSchedule(.oneHour)
+
+		precondition(delegate.clearedTodayTabsCount == 1)
+		precondition(delegate.tidiedTodayTabsCount == 1)
+		precondition(delegate.restoredArchiveIDs == [archiveID])
+		precondition(delegate.deletedArchiveIDs == [archiveID])
+		precondition(delegate.clearedArchivesCount == 1)
+		precondition(delegate.autoArchiveSchedules == [.sevenDays])
+		precondition(delegate.tabSleepSchedules == [.oneHour])
+
+		let profileID = UUID()
+		let archives = [
+			ArchiveRecord(profileID: profileID, url: "https://docs.swift.org/book", title: "Swift Guide", reason: .closed),
+			ArchiveRecord(profileID: profileID, url: "https://github.com/apple/swift", title: "Repository", reason: .cleared),
+			ArchiveRecord(profileID: profileID, url: "https://example.org/notes", title: "Meeting Notes", reason: .autoArchived)
+		]
+
+		precondition(SidebarViewModel.filteredArchives(archives, matching: "  ").count == 3)
+		precondition(SidebarViewModel.filteredArchives(archives, matching: "GUIDE").map(\.title) == ["Swift Guide"])
+		precondition(SidebarViewModel.filteredArchives(archives, matching: "GITHUB.COM").map(\.title) == ["Repository"])
+		precondition(SidebarViewModel.filteredArchives(archives, matching: "missing").isEmpty)
+	}
+
+	static func testWorkspaceSessionStateProjectsArchivesSleepAndRecovery() {
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let otherProfile = ProfileRecord(engineKey: "other", name: "Other", sortOrder: 1)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+
+		let fav = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: nil,
+			section: .favorite,
+			kind: .tab,
+			title: "Mail",
+			anchorURL: "https://mail.example/",
+			sortOrder: 0,
+			isSleeping: true
+		)
+		let pinned = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Docs",
+			anchorURL: "https://docs.example/",
+			sortOrder: 0,
+			isSleeping: true
+		)
+		let today = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .today,
+			kind: .tab,
+			title: "Crashed Page",
+			currentURL: "https://crash.example/",
+			sortOrder: 0,
+			isSleeping: false
+		)
+		let archiveActive = ArchiveRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			url: "https://archived.example/",
+			title: "Archived Page",
+			reason: .closed
+		)
+		let archiveOther = ArchiveRecord(
+			profileID: otherProfile.id,
+			spaceID: nil,
+			url: "https://other.example/",
+			title: "Other Profile Archive",
+			reason: .cleared
+		)
+
+		let state = WorkspaceSessionState()
+		state.snapshot = WorkspaceSnapshot(
+			profiles: [profile, otherProfile],
+			spaces: [space],
+			items: [fav, pinned, today],
+			archives: [archiveActive, archiveOther],
+			activeSpaceID: space.id,
+			autoArchiveSchedule: .twentyFourHours,
+			tabSleepSchedule: .fifteenMinutes
+		)
+
+		let projected = state.sidebarSnapshot(
+			animated: false,
+			recoveryStates: [
+				fav.id: .unresponsive,
+				today.id: .crashed(reasonCode: Int32(RI_RENDERER_EXIT_CRASHED.rawValue))
+			],
+			canUndoWorkspace: true,
+			undoActionName: "Clear Today Tabs"
+		)
+
+		precondition(projected.recentArchives == [archiveActive],
+		             "recentArchives must only include archives belonging to the active profile")
+		precondition(projected.autoArchiveSchedule == .twentyFourHours)
+		precondition(projected.tabSleepSchedule == .fifteenMinutes)
+		precondition(projected.canUndoWorkspace && projected.undoActionName == "Clear Today Tabs")
+
+		precondition(projected.favorites.count == 1)
+		precondition(projected.favorites[0].isSleeping)
+		precondition(projected.favorites[0].recoveryState == .unresponsive)
+
+		precondition(projected.pinnedNodes.count == 1)
+		precondition(projected.pinnedNodes[0].isSleeping)
+		precondition(projected.pinnedNodes[0].recoveryState == .healthy)
+
+		precondition(projected.todayNodes.count == 1)
+		precondition(!projected.todayNodes[0].isSleeping)
+		precondition(projected.todayNodes[0].recoveryState == .crashed(reasonCode: Int32(RI_RENDERER_EXIT_CRASHED.rawValue)))
 	}
 }
 

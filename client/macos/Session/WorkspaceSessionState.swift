@@ -193,7 +193,10 @@ final class WorkspaceSessionState {
 		return favorites + pinned + today
 	}
 
-	func sidebarTabItems(for space: SpaceRecord?) -> [SidebarTabItem] {
+	func sidebarTabItems(
+		for space: SpaceRecord?,
+		recoveryStates: [UUID: TabRecoveryState] = [:]
+	) -> [SidebarTabItem] {
 		displayedTabItems(for: space).map { item in
 			let handle = tabHandles[item.id] ?? 0
 			return SidebarTabItem(
@@ -203,7 +206,9 @@ final class WorkspaceSessionState {
 				favicon: faviconImagesByItemID[item.id],
 				section: item.section,
 				isLive: handle != 0,
-				isAwayFromAnchor: item.isAwayFromAnchor
+				isAwayFromAnchor: item.isAwayFromAnchor,
+				isSleeping: item.isSleeping,
+				recoveryState: recoveryStates[item.id] ?? .healthy
 			)
 		}
 	}
@@ -224,7 +229,10 @@ final class WorkspaceSessionState {
 		}
 	}
 
-	func sidebarFavorites(for space: SpaceRecord?) -> [SidebarFavoriteItem] {
+	func sidebarFavorites(
+		for space: SpaceRecord?,
+		recoveryStates: [UUID: TabRecoveryState] = [:]
+	) -> [SidebarFavoriteItem] {
 		guard let space else { return [] }
 		return containerSiblings(
 			profileID: space.profileID,
@@ -243,12 +251,18 @@ final class WorkspaceSessionState {
 				isLive: tabHandles[item.id] != nil,
 				isAwayFromAnchor: item.isAwayFromAnchor,
 				isUnread: item.isUnread,
-				badgeText: item.badgeText
+				badgeText: item.badgeText,
+				isSleeping: item.isSleeping,
+				recoveryState: recoveryStates[item.id] ?? .healthy
 			)
 		}
 	}
 
-	func sidebarTreeNodes(for space: SpaceRecord?, section: SidebarSection) -> [SidebarTreeNode] {
+	func sidebarTreeNodes(
+		for space: SpaceRecord?,
+		section: SidebarSection,
+		recoveryStates: [UUID: TabRecoveryState] = [:]
+	) -> [SidebarTreeNode] {
 		guard let space, section == .pinned || section == .today else { return [] }
 		let sectionItems = snapshot.items
 			.filter {
@@ -280,6 +294,8 @@ final class WorkspaceSessionState {
 						isCollapsed: item.isCollapsed,
 						isLive: item.kind == .tab && tabHandles[item.id] != nil,
 						isAwayFromAnchor: item.isAwayFromAnchor,
+						isSleeping: item.kind == .tab && item.isSleeping,
+						recoveryState: item.kind == .tab ? (recoveryStates[item.id] ?? .healthy) : .healthy,
 						depth: depth,
 						section: section,
 						children: childNodes
@@ -292,15 +308,27 @@ final class WorkspaceSessionState {
 		return buildNodes(parentID: nil, depth: 0)
 	}
 
-	func sidebarSnapshot(animated: Bool = true) -> SidebarSnapshot {
+	func sidebarSnapshot(
+		animated: Bool = true,
+		recoveryStates: [UUID: TabRecoveryState] = [:],
+		canUndoWorkspace: Bool = false,
+		undoActionName: String? = nil
+	) -> SidebarSnapshot {
 		let space = activeSpace
+		let profile = activeProfile ?? snapshot.profiles.first
 		let currentItem = activeItem
 		let currentItemID = currentItem?.id
 		let activeHandle = currentItemID.flatMap { tabHandles[$0] }
 		let activeRuntime = currentItemID.flatMap { liveTabStates[$0] }
+		let recentArchives: [ArchiveRecord]
+		if let profileID = profile?.id {
+			recentArchives = Array(snapshot.archives.filter { $0.profileID == profileID }.prefix(100))
+		} else {
+			recentArchives = []
+		}
 
 		return SidebarSnapshot(
-			items: sidebarTabItems(for: space),
+			items: sidebarTabItems(for: space, recoveryStates: recoveryStates),
 			activeHandle: activeHandle,
 			activeItemID: currentItemID,
 			activeSpace: space,
@@ -309,10 +337,15 @@ final class WorkspaceSessionState {
 			profiles: snapshot.profiles,
 			activeSpaceID: space?.id,
 			activeTheme: space?.theme ?? .default,
-			favorites: sidebarFavorites(for: space),
-			pinnedNodes: sidebarTreeNodes(for: space, section: .pinned),
-			todayNodes: sidebarTreeNodes(for: space, section: .today),
+			favorites: sidebarFavorites(for: space, recoveryStates: recoveryStates),
+			pinnedNodes: sidebarTreeNodes(for: space, section: .pinned, recoveryStates: recoveryStates),
+			todayNodes: sidebarTreeNodes(for: space, section: .today, recoveryStates: recoveryStates),
 			workspaceItems: workspaceItems(for: space),
+			recentArchives: recentArchives,
+			autoArchiveSchedule: snapshot.autoArchiveSchedule,
+			tabSleepSchedule: snapshot.tabSleepSchedule,
+			canUndoWorkspace: canUndoWorkspace,
+			undoActionName: undoActionName,
 			locationURL: currentItem?.effectiveURL ?? "",
 			locationFavicon: currentItemID.flatMap { faviconImagesByItemID[$0] },
 			canGoBack: activeRuntime?.canGoBack ?? false,

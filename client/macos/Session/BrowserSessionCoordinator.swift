@@ -52,13 +52,17 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	let recoveryMonitor: TabRecoveryMonitor
 	private(set) var tabExemptions: [UUID: TabExemptionFlags] = [:]
 
+	private enum CommandBarEntry {
+		case omnibar(candidateID: UInt64, url: String, title: String)
+		case archive(archiveID: UUID, url: String, title: String)
+	}
+
 	private var queryID: UInt64 = 0
 	private var snapshotGeneration: UInt64 = 0
 	private var presentedQueryID: UInt64?
-	private var candidateIDs: [UInt64] = []
-	private var candidateKeys: [String] = []
-	private var candidateURLs: [String] = []
-	private var candidateTitles: [String] = []
+	private var commandBarEntries: [CommandBarEntry] = []
+	private var commandBarEntryKeys: [String] = []
+	private var currentArchiveMatches: [ArchiveRecord] = []
 	private var pendingSubmit: Bool?
 
 	private let window = ArcWindow()
@@ -1593,6 +1597,27 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 	}
 
+	func deleteArchive(_ archiveID: UUID) {
+		do {
+			try store.deleteArchive(archiveID: archiveID)
+			try reloadSnapshot()
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "delete archive")
+		}
+	}
+
+	func clearArchives() {
+		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else { return }
+		do {
+			try store.clearArchives(profileID: profileID)
+			try reloadSnapshot()
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "clear archives")
+		}
+	}
+
 	private func archiveTodayBatch(
 		in spaceID: UUID,
 		itemIDs: [UUID],
@@ -1896,7 +1921,12 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		layout.apply(p)
 		layout.applyTheme(space?.theme ?? .default, animated: true)
 
-		let sidebarSnapshot = state.sidebarSnapshot(animated: true)
+		let sidebarSnapshot = state.sidebarSnapshot(
+			animated: true,
+			recoveryStates: recoveryMonitor.nonHealthyStates,
+			canUndoWorkspace: undoStack.canUndo,
+			undoActionName: undoStack.undoActionName
+		)
 		layout.sidebar.update(sidebarSnapshot)
 		syncRecoveryOverlay()
 	}
@@ -2040,7 +2070,14 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		pendingSubmit = nil
 		queryID += 1
 		snapshotGeneration = 0
-		layout.commandBar.markSuggestionsPending()
+		presentedQueryID = nil
+		commandBarEntries = []
+		commandBarEntryKeys = []
+
+		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+		currentArchiveMatches = trimmed.isEmpty ? [] : searchArchives(query: trimmed, limit: 4)
+		presentCommandBarEntries(omnibarCandidates: [], omnibarDone: false)
+
 		guard state.isActiveProfileReady, let omnibar = state.activeOmnibarHandle else { return }
 		let status = text.withCString {
 			api.pointee.omnibar_query?(omnibar, queryID, $0, cursorUTF8, state.activeAttachedHandle ?? 0) ?? RI_UNSUPPORTED
@@ -2051,49 +2088,53 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	func commandBarSubmit(_ text: String, newTab: Bool) {
 		guard state.isActiveProfileReady,
 		      let activeSpace = state.activeSpace,
-		      let omnibar = state.omnibarHandles[activeSpace.profileID],
 		      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
 		let selected = layout.commandBar.selectedSuggestion
 		guard presentedQueryID == queryID,
-		      candidateIDs.indices.contains(selected) else {
-			pendingSubmit = newTab
+		      commandBarEntries.indices.contains(selected) else {
+			if state.omnibarHandles[activeSpace.profileID] != nil {
+				pendingSubmit = newTab
+			}
 			return
 		}
-		let candidate = candidateIDs[selected]
-		let candidateURL = candidateURLs.indices.contains(selected) ? candidateURLs[selected] : ""
-		let candidateTitle = candidateTitles.indices.contains(selected) ? candidateTitles[selected] : text
 
-		var handle: ri_handle = 0
-		let createNewTab = newTab || state.activeAttachedHandle == nil
-		let target: ri_handle = createNewTab ? 0 : (state.activeAttachedHandle ?? 0)
-		let status = api.pointee.omnibar_accept?(omnibar, snapshotGeneration, candidate, target, &handle) ?? RI_UNSUPPORTED
-		report(status, operation: "accept omnibar candidate")
-		guard status == RI_OK else { return }
+		switch commandBarEntries[selected] {
+		case .archive(let archiveID, _, _):
+			_ = restoreArchivedTab(archiveID)
+			commandBarDismiss()
+		case .omnibar(let candidate, let candidateURL, let candidateTitle):
+			guard let omnibar = state.omnibarHandles[activeSpace.profileID] else { return }
+			var handle: ri_handle = 0
+			let createNewTab = newTab || state.activeAttachedHandle == nil
+			let target: ri_handle = createNewTab ? 0 : (state.activeAttachedHandle ?? 0)
+			let status = api.pointee.omnibar_accept?(omnibar, snapshotGeneration, candidate, target, &handle) ?? RI_UNSUPPORTED
+			report(status, operation: "accept omnibar candidate")
+			guard status == RI_OK else { return }
 
-		let resolvedHandle = handle != 0 ? handle : target
-		if createNewTab {
-			insertTodayTab(
-				handle: resolvedHandle,
-				profileID: activeSpace.profileID,
-				sourceItem: nil,
-				url: candidateURL.isEmpty ? nil : candidateURL,
-				title: candidateTitle.isEmpty ? text : candidateTitle,
-				insertAtTopByDefault: true,
-				inBackground: false
-			)
-		} else if !candidateURL.isEmpty {
-			state.pendingNavigations[resolvedHandle] = candidateURL
+			let resolvedHandle = handle != 0 ? handle : target
+			if createNewTab {
+				insertTodayTab(
+					handle: resolvedHandle,
+					profileID: activeSpace.profileID,
+					sourceItem: nil,
+					url: candidateURL.isEmpty ? nil : candidateURL,
+					title: candidateTitle.isEmpty ? text : candidateTitle,
+					insertAtTopByDefault: true,
+					inBackground: false
+				)
+			} else if !candidateURL.isEmpty {
+				state.pendingNavigations[resolvedHandle] = candidateURL
+			}
+			commandBarDismiss()
 		}
-		commandBarDismiss()
 	}
 
 	func commandBarDismiss() {
 		pendingSubmit = nil
 		queryID += 1
-		candidateIDs = []
-		candidateKeys = []
-		candidateURLs = []
-		candidateTitles = []
+		commandBarEntries = []
+		commandBarEntryKeys = []
+		currentArchiveMatches = []
 		presentedQueryID = nil
 		if let omnibar = state.activeOmnibarHandle {
 			_ = api.pointee.omnibar_cancel?(omnibar)
@@ -2112,49 +2153,99 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		snapshotGeneration = snapshot.generation
 		let candidates = snapshot.candidates.map { Array(UnsafeBufferPointer(start: $0, count: snapshot.count)) } ?? []
 		if candidates.isEmpty && snapshot.done == 0 {
+			if currentArchiveMatches.isEmpty {
+				commandBarEntries = []
+				commandBarEntryKeys = []
+				presentedQueryID = nil
+				layout.commandBar.markSuggestionsPending()
+			}
+			return
+		}
+		presentCommandBarEntries(omnibarCandidates: candidates, omnibarDone: snapshot.done != 0)
+		if let newTab = pendingSubmit, !commandBarEntries.isEmpty {
+			pendingSubmit = nil
+			commandBarSubmit(layout.commandBar.queryText, newTab: newTab)
+		} else if snapshot.done != 0 && commandBarEntries.isEmpty {
+			pendingSubmit = nil
+		}
+	}
+
+	private func presentCommandBarEntries(omnibarCandidates: [ri_omnibar_candidate], omnibarDone: Bool) {
+		let previousIndex = layout.commandBar.selectedSuggestion
+		let selectedKey = presentedQueryID == queryID
+			&& layout.commandBar.hasExplicitSelection
+			&& commandBarEntryKeys.indices.contains(previousIndex)
+			? commandBarEntryKeys[previousIndex]
+			: nil
+
+		let maxSuggestions = 6
+		let topOmnibar = Array(omnibarCandidates.prefix(maxSuggestions))
+		var entries: [CommandBarEntry] = []
+		var keys: [String] = []
+		var suggestions: [CommandBarSuggestion] = []
+		var seenURLs = Set<String>()
+
+		for candidate in topOmnibar {
+			let address = candidate.url.map { String(cString: $0) } ?? ""
+			let contents = candidate.contents.map { String(cString: $0) } ?? ""
+			let description = candidate.description.map { String(cString: $0) } ?? ""
+			let isSearch = candidate.is_search != 0
+			let title = (isSearch || description.isEmpty) ? contents : description
+			let fillIntoEdit = candidate.fill_into_edit.map { String(cString: $0) } ?? ""
+			if !isSearch, let normalized = FaviconStore.canonicalURL(address) {
+				seenURLs.insert(normalized)
+			}
+			entries.append(.omnibar(candidateID: candidate.candidate_id, url: address, title: title))
+			keys.append("omnibar\n" + address + "\n" + fillIntoEdit)
+			let url = URL(string: address)
+			suggestions.append(
+				CommandBarSuggestion(
+					title: title,
+					detail: isSearch ? "" : (url?.host ?? ""),
+					kind: isSearch ? .search : .web,
+					faviconKey: isSearch ? nil : FaviconStore.canonicalURL(address)
+				)
+			)
+		}
+
+		for archive in currentArchiveMatches {
+			guard entries.count < maxSuggestions else { break }
+			let normalized = FaviconStore.canonicalURL(archive.url)
+			if let normalized, seenURLs.contains(normalized) {
+				continue
+			}
+			if let normalized {
+				seenURLs.insert(normalized)
+			}
+			let title = archive.title.isEmpty ? archive.url : archive.title
+			let host = URL(string: archive.url)?.host
+			let detail = (host?.isEmpty == false) ? host! : archive.url
+			entries.append(.archive(archiveID: archive.id, url: archive.url, title: title))
+			keys.append("archive\n" + archive.id.uuidString)
+			suggestions.append(
+				CommandBarSuggestion(
+					title: title,
+					detail: detail,
+					kind: .archive,
+					faviconKey: normalized
+				)
+			)
+		}
+
+		if entries.isEmpty && !omnibarDone {
+			commandBarEntries = []
+			commandBarEntryKeys = []
 			presentedQueryID = nil
 			layout.commandBar.markSuggestionsPending()
 			return
 		}
-		let previousIndex = layout.commandBar.selectedSuggestion
-		let selectedKey = presentedQueryID == queryID && layout.commandBar.hasExplicitSelection && candidateKeys.indices.contains(previousIndex)
-			? candidateKeys[previousIndex]
-			: nil
 
-		let topCandidates = Array(candidates.prefix(6))
-		candidateKeys = topCandidates.map {
-			($0.url.map { String(cString: $0) } ?? "") + "\n" + ($0.fill_into_edit.map { String(cString: $0) } ?? "")
-		}
-		candidateURLs = topCandidates.map { $0.url.map { String(cString: $0) } ?? "" }
-		candidateTitles = topCandidates.map {
-			let contents = $0.contents.map { String(cString: $0) } ?? ""
-			let description = $0.description.map { String(cString: $0) } ?? ""
-			return ($0.is_search != 0 || description.isEmpty) ? contents : description
-		}
-		let selectedIndex = selectedKey.flatMap { candidateKeys.firstIndex(of: $0) } ?? 0
+		let selectedIndex = selectedKey.flatMap { keys.firstIndex(of: $0) } ?? 0
+		commandBarEntries = entries
+		commandBarEntryKeys = keys
 		presentedQueryID = queryID
-		candidateIDs = topCandidates.map { $0.candidate_id }
-		let suggestions = topCandidates.map {
-			let contents = $0.contents.map { String(cString: $0) } ?? ""
-			let description = $0.description.map { String(cString: $0) } ?? ""
-			let isSearch = $0.is_search != 0
-			let address = $0.url.map { String(cString: $0) } ?? ""
-			let url = URL(string: address)
-			return CommandBarSuggestion(
-				title: isSearch || description.isEmpty ? contents : description,
-				detail: isSearch ? "" : (url?.host ?? ""),
-				isSearch: isSearch,
-				faviconKey: isSearch ? nil : FaviconStore.canonicalURL(address)
-			)
-		}
 		layout.commandBar.updateSuggestions(suggestions, selectedIndex: selectedIndex)
 		resolveFavicons(for: suggestions)
-		if let newTab = pendingSubmit, !candidateIDs.isEmpty {
-			pendingSubmit = nil
-			commandBarSubmit(layout.commandBar.queryText, newTab: newTab)
-		} else if snapshot.done != 0 && candidateIDs.isEmpty {
-			pendingSubmit = nil
-		}
 	}
 
 	private func resolveFavicons(for suggestions: [CommandBarSuggestion]) {
@@ -3087,6 +3178,34 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 	}
 
+	func sidebarClearTodayTabs() {
+		_ = clearTodayTabs()
+	}
+
+	func sidebarTidyTodayTabs() {
+		_ = tidyTodayTabs()
+	}
+
+	func sidebarRestoreArchivedTab(_ archiveID: UUID) {
+		_ = restoreArchivedTab(archiveID)
+	}
+
+	func sidebarDeleteArchive(_ archiveID: UUID) {
+		deleteArchive(archiveID)
+	}
+
+	func sidebarClearArchives() {
+		clearArchives()
+	}
+
+	func sidebarSetAutoArchiveSchedule(_ schedule: AutoArchiveSchedule) {
+		setAutoArchiveSchedule(schedule)
+	}
+
+	func sidebarSetTabSleepSchedule(_ schedule: TabSleepSchedule) {
+		setTabSleepSchedule(schedule)
+	}
+
 	func windowShouldClose(_ sender: NSWindow) -> Bool {
 		_ = api.pointee.request_quit?()
 		return false
@@ -3476,9 +3595,7 @@ extension BrowserSessionCoordinator: TabRecoveryMonitorDelegate {
 	}
 
 	func recoveryStateDidChange(for itemID: UUID) {
-		if state.activeItem?.id == itemID {
-			syncRecoveryOverlay()
-		}
+		refresh()
 	}
 }
 

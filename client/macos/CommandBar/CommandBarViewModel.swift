@@ -1,11 +1,44 @@
 import AppKit
 import Combine
 
+enum CommandBarSuggestionKind: Equatable, Sendable {
+	case web
+	case search
+	case archive
+}
+
 struct CommandBarSuggestion {
 	let title: String
 	let detail: String
 	let isSearch: Bool
+	let kind: CommandBarSuggestionKind
 	var faviconKey: String? = nil
+
+	init(
+		title: String,
+		detail: String,
+		isSearch: Bool,
+		faviconKey: String? = nil
+	) {
+		self.title = title
+		self.detail = detail
+		self.isSearch = isSearch
+		self.kind = isSearch ? .search : .web
+		self.faviconKey = faviconKey
+	}
+
+	init(
+		title: String,
+		detail: String,
+		kind: CommandBarSuggestionKind,
+		faviconKey: String? = nil
+	) {
+		self.title = title
+		self.detail = detail
+		self.isSearch = (kind == .search)
+		self.kind = kind
+		self.faviconKey = faviconKey
+	}
 }
 
 struct CommandBarSnapshot {

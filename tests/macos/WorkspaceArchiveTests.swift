@@ -9,6 +9,7 @@ enum WorkspaceArchiveTests {
 		testClearTodayTabs()
 		testTidyTodayTabs()
 		testRestoreArchivedTabSearchAndReopenLastClosed()
+		testCommandBarArchiveSearchMergeDeduplicationAndRestore()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -749,6 +750,175 @@ enum WorkspaceArchiveTests {
 			preconditionFailure("testRestoreArchivedTabSearchAndReopenLastClosed failed: \(error)")
 		}
 	}
+
+	// MARK: - Test 6: Command Bar Archive Search, Merge, Deduplication & Restore
+
+	static func testCommandBarArchiveSearchMergeDeduplicationAndRestore() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space1 = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+		let space2 = SpaceRecord(profileID: profile.id, name: "Reading", sortOrder: 1)
+
+		let tabDup = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space1.id,
+			section: .today,
+			kind: .tab,
+			title: "Example Docs Duplicate",
+			currentURL: "https://Example.com:443/docs#section",
+			sortOrder: 0
+		)
+		let tabUnique = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space2.id,
+			section: .today,
+			kind: .tab,
+			title: "Example Archive Notes",
+			currentURL: "https://archive.example/notes",
+			sortOrder: 0
+		)
+		let tabLocalOnly = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space2.id,
+			section: .today,
+			kind: .tab,
+			title: "Offline Cookbook",
+			currentURL: "https://cookbook.local/recipes",
+			sortOrder: 1
+		)
+
+		ArchiveMockSDK.reset()
+		var api = ArchiveMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space1, space2],
+				items: [tabDup, tabUnique, tabLocalOnly],
+				boosts: [],
+				setActiveSpaceID: space1.id
+			)
+			_ = try seedStore.archiveAndDeleteTodayItem(itemID: tabDup.id, reason: .closed)
+			let uniqueArchive = try seedStore.archiveAndDeleteTodayItem(itemID: tabUnique.id, reason: .cleared)
+			let localOnlyArchive = try seedStore.archiveAndDeleteTodayItem(itemID: tabLocalOnly.id, reason: .autoArchived)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let profileHandle = coordinator.profileHandle(for: profile.id)!
+				ArchiveMockSDK.emitProfileReady(profile: profileHandle)
+
+				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+				let layout = window.contentView as! ArcLayoutContainerView
+				let commandBar = layout.commandBar
+				let omnibarSession = coordinator.omnibarHandle(for: profile.id)!
+
+				// 1. Query with empty omnibar response (0 candidates, done=1) -> local archive match stays visible and selectable.
+				coordinator.perform(.newTab)
+				precondition(!commandBar.isHidden)
+				commandBar.model.text = "cookbook"
+				commandBar.model.textChanged("cookbook")
+				precondition(ArchiveMockSDK.omnibarQueries.count == 2) // initial show("") + "cookbook"
+				let cookbookQueryID = ArchiveMockSDK.omnibarQueries.last!.requestID
+
+				precondition(commandBar.model.snapshot.suggestions.count == 1)
+				precondition(commandBar.model.snapshot.suggestions[0].kind == .archive)
+				precondition(commandBar.model.snapshot.suggestions[0].title == "Offline Cookbook")
+
+				ArchiveMockSDK.emitOmnibarSnapshot(
+					session: omnibarSession,
+					requestID: cookbookQueryID,
+					generation: 1,
+					candidates: [],
+					done: true
+				)
+				precondition(commandBar.model.snapshot.suggestions.count == 1)
+				precondition(commandBar.model.snapshot.suggestions[0].kind == .archive)
+				precondition(!commandBar.model.snapshot.pending)
+
+				// 2. Query matching both a normalized-duplicate URL and a unique archive URL, merged with omnibar candidates.
+				commandBar.model.text = "example"
+				commandBar.model.textChanged("example")
+				let exampleQueryID = ArchiveMockSDK.omnibarQueries.last!.requestID
+
+				// Before omnibar responds, both archive matches appear and user explicitly selects Example Archive Notes.
+				precondition(commandBar.model.snapshot.suggestions.count == 2)
+				let preMergeUniqueIdx = commandBar.model.snapshot.suggestions.firstIndex { $0.title == "Example Archive Notes" }!
+				commandBar.model.select(preMergeUniqueIdx)
+				precondition(commandBar.hasExplicitSelection)
+
+				// Omnibar responds with 5 candidates including canonical https://example.com/docs (duplicates tabDup) and 1 search suggestion.
+				// Total must be capped at 6: 5 omnibar + 1 non-duplicate archive = 6, skipping the duplicate archive.
+				ArchiveMockSDK.emitOmnibarSnapshot(
+					session: omnibarSession,
+					requestID: exampleQueryID,
+					generation: 1,
+					candidates: [
+						(id: 1, url: "https://example.com/docs", contents: "example.com/docs", description: "Example Docs Live", fillIntoEdit: "https://example.com/docs", isDefault: true, isSearch: false),
+						(id: 2, url: "https://search.example/?q=example", contents: "example", description: "Search", fillIntoEdit: "example", isDefault: false, isSearch: true),
+						(id: 3, url: "https://one.example/", contents: "one.example", description: "One", fillIntoEdit: "https://one.example/", isDefault: false, isSearch: false),
+						(id: 4, url: "https://two.example/", contents: "two.example", description: "Two", fillIntoEdit: "https://two.example/", isDefault: false, isSearch: false),
+						(id: 5, url: "https://three.example/", contents: "three.example", description: "Three", fillIntoEdit: "https://three.example/", isDefault: false, isSearch: false)
+					],
+					done: true
+				)
+
+				let merged = commandBar.model.snapshot.suggestions
+				precondition(merged.count == 6, "merged suggestions must cap at 6, got \(merged.count)")
+				precondition(merged[0].kind == .web && merged[0].title == "Example Docs Live")
+				precondition(merged[1].kind == .search)
+				precondition(merged[5].kind == .archive && merged[5].title == "Example Archive Notes",
+				             "non-duplicate archive must trail omnibar candidates")
+				precondition(!merged.contains { $0.title == "Example Docs Duplicate" },
+				             "normalized duplicate URL must not appear twice")
+				precondition(commandBar.selectedSuggestion == 5,
+				             "explicit selection must follow the selected archive entry across omnibar update")
+
+				// 3. Submitting the selected .archive suggestion must restore the tab without calling omnibar_accept.
+				commandBar.model.submit()
+				precondition(ArchiveMockSDK.omnibarAcceptCalls.isEmpty,
+				             "submitting an archive suggestion must NOT call omnibar_accept")
+				precondition(commandBar.isHidden, "submitting an archive suggestion must dismiss command bar")
+				precondition(coordinator.activeSpace?.id == space2.id,
+				             "restoring archive must switch to its original space")
+				precondition(coordinator.activeItem?.title == "Example Archive Notes")
+				precondition(coordinator.activeItem?.currentURL == "https://archive.example/notes")
+				precondition(coordinator.liveHandle(for: coordinator.activeItem!.id) != nil)
+				precondition(coordinator.searchArchives(query: "", limit: 20).allSatisfy { $0.id != uniqueArchive.id },
+				             "restored archive record must be consumed")
+
+				// 4. Submitting an .omnibar suggestion calls omnibar_accept normally; local-only archive remains restorable.
+				precondition(coordinator.searchArchives(query: "cookbook", limit: 10).map(\.id) == [localOnlyArchive.id])
+				coordinator.perform(.newTab)
+				commandBar.model.text = "one"
+				commandBar.model.textChanged("one")
+				let oneQueryID = ArchiveMockSDK.omnibarQueries.last!.requestID
+				ArchiveMockSDK.emitOmnibarSnapshot(
+					session: omnibarSession,
+					requestID: oneQueryID,
+					generation: 1,
+					candidates: [
+						(id: 42, url: "https://one.example/", contents: "one.example", description: "One", fillIntoEdit: "https://one.example/", isDefault: true, isSearch: false)
+					],
+					done: true
+				)
+				commandBar.model.select(0)
+				commandBar.model.submit()
+				precondition(ArchiveMockSDK.omnibarAcceptCalls.count == 1)
+				precondition(ArchiveMockSDK.omnibarAcceptCalls[0].candidateID == 42)
+				precondition(commandBar.isHidden)
+			}
+		} catch {
+			preconditionFailure("testCommandBarArchiveSearchMergeDeduplicationAndRestore failed: \(error)")
+		}
+	}
 }
 
 private enum ArchiveMockSDK {
@@ -761,6 +931,9 @@ private enum ArchiveMockSDK {
 	static var openProfileHandles: Set<ri_handle> = []
 	static var tabProfiles: [ri_handle: ri_handle] = [:]
 	static var omnibarProfiles: [ri_handle: ri_handle] = [:]
+	static var omnibarCallbacks: [ri_handle: (ri_omnibar_callback, UnsafeMutableRawPointer?)] = [:]
+	static var omnibarQueries: [(session: ri_handle, requestID: UInt64, text: String)] = []
+	static var omnibarAcceptCalls: [(session: ri_handle, generation: UInt64, candidateID: UInt64)] = []
 	static var faviconProfiles: [ri_handle: ri_handle] = [:]
 
 	static func reset() {
@@ -773,6 +946,9 @@ private enum ArchiveMockSDK {
 		openProfileHandles.removeAll()
 		tabProfiles.removeAll()
 		omnibarProfiles.removeAll()
+		omnibarCallbacks.removeAll()
+		omnibarQueries.removeAll()
+		omnibarAcceptCalls.removeAll()
 		faviconProfiles.removeAll()
 	}
 
@@ -783,6 +959,47 @@ private enum ArchiveMockSDK {
 		event.profile = profile
 		event.code = code
 		withUnsafePointer(to: &event) { callback?(context, $0) }
+	}
+
+	static func emitOmnibarSnapshot(
+		session: ri_handle,
+		requestID: UInt64,
+		generation: UInt64,
+		candidates: [(id: UInt64, url: String, contents: String, description: String, fillIntoEdit: String, isDefault: Bool, isSearch: Bool)],
+		done: Bool
+	) {
+		guard let (cb, ctx) = omnibarCallbacks[session] else { return }
+		var cStrings: [UnsafeMutablePointer<CChar>] = []
+		defer { cStrings.forEach { free($0) } }
+		func dup(_ s: String) -> UnsafePointer<CChar> {
+			let ptr = strdup(s)!
+			cStrings.append(ptr)
+			return UnsafePointer(ptr)
+		}
+		let rawCandidates = candidates.map { item in
+			ri_omnibar_candidate(
+				candidate_id: item.id,
+				url: dup(item.url),
+				contents: dup(item.contents),
+				description: dup(item.description),
+				fill_into_edit: dup(item.fillIntoEdit),
+				is_default: item.isDefault ? 1 : 0,
+				is_search: item.isSearch ? 1 : 0
+			)
+		}
+		rawCandidates.withUnsafeBufferPointer { buffer in
+			var snapshot = ri_omnibar_snapshot(
+				session: session,
+				request_id: requestID,
+				generation: generation,
+				candidates: buffer.baseAddress,
+				count: buffer.count,
+				done: done ? 1 : 0
+			)
+			withUnsafePointer(to: &snapshot) { ptr in
+				cb(ctx, ptr)
+			}
+		}
 	}
 
 	static func makeAPI() -> ri_api_v2 {
@@ -806,18 +1023,40 @@ private enum ArchiveMockSDK {
 			ArchiveMockSDK.openProfileHandles.remove(handle)
 			return RI_OK
 		}
-		api.omnibar_open = { profile, _, _, outSession in
+		api.omnibar_open = { profile, callback, context, outSession in
 			let handle = ArchiveMockSDK.nextHandle
 			ArchiveMockSDK.nextHandle += 1
 			ArchiveMockSDK.omnibarProfiles[handle] = profile
+			if let callback {
+				ArchiveMockSDK.omnibarCallbacks[handle] = (callback, context)
+			}
 			outSession?.pointee = handle
 			return RI_OK
 		}
 		api.omnibar_close = { handle in
 			ArchiveMockSDK.omnibarProfiles.removeValue(forKey: handle)
+			ArchiveMockSDK.omnibarCallbacks.removeValue(forKey: handle)
+			return RI_OK
+		}
+		api.omnibar_query = { session, requestID, text, _, _ in
+			let query = text.map { String(cString: $0) } ?? ""
+			ArchiveMockSDK.omnibarQueries.append((session: session, requestID: requestID, text: query))
 			return RI_OK
 		}
 		api.omnibar_cancel = { _ in RI_OK }
+		api.omnibar_accept = { session, generation, candidateID, targetTab, outTab in
+			ArchiveMockSDK.omnibarAcceptCalls.append((session: session, generation: generation, candidateID: candidateID))
+			if targetTab != 0 {
+				outTab?.pointee = targetTab
+				return RI_OK
+			}
+			let handle = ArchiveMockSDK.nextHandle
+			ArchiveMockSDK.nextHandle += 1
+			ArchiveMockSDK.liveTabs.insert(handle)
+			ArchiveMockSDK.tabProfiles[handle] = ArchiveMockSDK.omnibarProfiles[session]
+			outTab?.pointee = handle
+			return RI_OK
+		}
 		api.favicon_open = { profile, _, _, outSession in
 			let handle = ArchiveMockSDK.nextHandle
 			ArchiveMockSDK.nextHandle += 1

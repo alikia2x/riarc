@@ -30,6 +30,13 @@ final class MockSidebarActionDelegate: SidebarActionDelegate {
 	var moveBefore: ri_handle?
 	var movedItemID: UUID?
 	var moveBeforeItemID: UUID?
+	var clearedTodayTabsCount = 0
+	var tidiedTodayTabsCount = 0
+	var restoredArchiveIDs: [UUID] = []
+	var deletedArchiveIDs: [UUID] = []
+	var clearedArchivesCount = 0
+	var autoArchiveSchedules: [AutoArchiveSchedule] = []
+	var tabSleepSchedules: [TabSleepSchedule] = []
 
 	func sidebarPerform(_ command: BrowserCommand) {
 		lastCommand = command
@@ -51,6 +58,34 @@ final class MockSidebarActionDelegate: SidebarActionDelegate {
 	func sidebarMoveItem(_ itemID: UUID, before nextItemID: UUID?) {
 		movedItemID = itemID
 		moveBeforeItemID = nextItemID
+	}
+
+	func sidebarClearTodayTabs() {
+		clearedTodayTabsCount += 1
+	}
+
+	func sidebarTidyTodayTabs() {
+		tidiedTodayTabsCount += 1
+	}
+
+	func sidebarRestoreArchivedTab(_ archiveID: UUID) {
+		restoredArchiveIDs.append(archiveID)
+	}
+
+	func sidebarDeleteArchive(_ archiveID: UUID) {
+		deletedArchiveIDs.append(archiveID)
+	}
+
+	func sidebarClearArchives() {
+		clearedArchivesCount += 1
+	}
+
+	func sidebarSetAutoArchiveSchedule(_ schedule: AutoArchiveSchedule) {
+		autoArchiveSchedules.append(schedule)
+	}
+
+	func sidebarSetTabSleepSchedule(_ schedule: TabSleepSchedule) {
+		tabSleepSchedules.append(schedule)
 	}
 }
 
