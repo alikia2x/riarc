@@ -93,6 +93,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var activeProfile: ProfileRecord? { state.activeProfile }
 	var activeItem: SidebarItemRecord? { state.activeItem }
 	var displayedItems: [SidebarItemRecord] { state.displayedTabItems(for: state.activeSpace) }
+	private var visibleTabItems: [SidebarItemRecord] {
+		state.displayedTabItems(for: state.activeSpace, includeCollapsedFolders: false)
+	}
 	var sidebarView: SidebarContainerView { layout.sidebar }
 	var stageView: ContentStageView { layout.stage }
 	var stageRecoveryModel: StageRecoveryOverlayModel { layout.stage.recoveryModel }
@@ -3158,9 +3161,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		case .stop(let target):
 			return targetItemID(for: target).flatMap { state.liveTabStates[$0]?.isLoading } ?? false
 		case .selectNextTab, .selectPreviousTab:
-			return displayedItems.count > 1
+			return visibleTabItems.count > 1
 		case .selectTab(let index):
-			let items = displayedItems
+			let items = visibleTabItems
 			guard (1...9).contains(index), !items.isEmpty else { return false }
 			return index == 9 || index <= items.count
 		case .selectSpace(let index):
@@ -3370,19 +3373,19 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				_ = api.pointee.tab_stop?(handle)
 			}
 		case .selectNextTab:
-			let items = displayedItems
+			let items = visibleTabItems
 			guard items.count > 1 else { return }
 			let current = state.activeSpace?.activeItemID.flatMap { aid in items.firstIndex(where: { $0.id == aid }) } ?? 0
 			let next = (current + 1) % items.count
 			activateItem(items[next].id)
 		case .selectPreviousTab:
-			let items = displayedItems
+			let items = visibleTabItems
 			guard items.count > 1 else { return }
 			let current = state.activeSpace?.activeItemID.flatMap { aid in items.firstIndex(where: { $0.id == aid }) } ?? 0
 			let prev = (current - 1 + items.count) % items.count
 			activateItem(items[prev].id)
 		case .selectTab(let index):
-			let items = displayedItems
+			let items = visibleTabItems
 			guard (1...9).contains(index), !items.isEmpty else { return }
 			let targetIndex = index == 9 ? items.count - 1 : index - 1
 			guard items.indices.contains(targetIndex) else { return }
@@ -3487,6 +3490,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 	func shouldRouteKeyEquivalentToWebView(_ command: BrowserCommand) -> Bool {
 		guard command == .undoWorkspace || command == .redoWorkspace else { return false }
+		guard !canPerform(command) else { return false }
 		guard let responderView = window.firstResponder as? NSView else { return false }
 		return responderView.isDescendant(of: layout.stage.webHostView)
 	}

@@ -13,6 +13,7 @@ enum WorkspaceUndoTests {
 		testUndoRedoClearTodayBatch()
 		testUndoRedoDeletedSpaceWithNestedHierarchy()
 		testShortcutsAndEditMenuValidation()
+		testCmdZUndoRedoWhileBrowsingWebHostView()
 		testCrossSpaceMoveDetachesActiveTabAndUndoReconciles()
 		testUndoTidyTabsIgnoresItemMovedOutOfToday()
 	}
@@ -827,6 +828,96 @@ enum WorkspaceUndoTests {
 			}
 		} catch {
 			preconditionFailure("testShortcutsAndEditMenuValidation failed: \(error)")
+		}
+	}
+
+	static func testCmdZUndoRedoWhileBrowsingWebHostView() {
+		final class MockWebContentView: NSView {
+			override var acceptsFirstResponder: Bool { true }
+		}
+
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+		let tabA = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Alpha", currentURL: "https://alpha.example/", sortOrder: 0)
+		let tabB = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Beta", currentURL: "https://beta.example/", sortOrder: 1)
+
+		UndoMockSDK.reset()
+		var api = UndoMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space],
+				items: [tabA, tabB],
+				boosts: [],
+				setActiveSpaceID: space.id
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let profileHandle = coordinator.profileHandle(for: profile.id)!
+				UndoMockSDK.emitProfileReady(profile: profileHandle)
+				coordinator.activateItem(tabA.id)
+
+				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+				let mainMenu = NSApp.mainMenu!
+				let mockWebView = MockWebContentView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+				coordinator.stageView.webHostView.addSubview(mockWebView)
+				defer {
+					window.makeFirstResponder(nil)
+					mockWebView.removeFromSuperview()
+				}
+				precondition(window.makeFirstResponder(mockWebView))
+				precondition((window.firstResponder as? NSView) === mockWebView)
+
+				// When no workspace undo exists, Cmd+Z yields to the web view responder.
+				precondition(coordinator.shouldRouteKeyEquivalentToWebView(.undoWorkspace))
+				precondition(!window.performKeyEquivalent(with: makeKeyEvent("z", .command, 6)))
+
+				// After closing a tab while browsing, Cmd+Z / Cmd+Shift+Z restores and redoes the closed tab.
+				coordinator.closeItem(tabB.id)
+				precondition(!coordinator.snapshot.items.contains { $0.id == tabB.id })
+				precondition((window.firstResponder as? NSView) === mockWebView)
+				precondition(!coordinator.shouldRouteKeyEquivalentToWebView(.undoWorkspace))
+
+				precondition(window.performKeyEquivalent(with: makeKeyEvent("z", .command, 6)),
+				             "Cmd+Z while browsing webHostView must restore closed tab")
+				precondition(coordinator.snapshot.items.contains { $0.id == tabB.id })
+
+				precondition(window.performKeyEquivalent(with: makeKeyEvent("Z", [.command, .shift], 6)),
+				             "Cmd+Shift+Z while browsing webHostView must redo closing tab")
+				precondition(!coordinator.snapshot.items.contains { $0.id == tabB.id })
+
+				// Focusing an editable NSTextView still preserves native text undo instead of restoring tabB.
+				let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 30))
+				textView.isEditable = true
+				textView.allowsUndo = true
+				window.contentView?.addSubview(textView)
+				defer {
+					window.makeFirstResponder(nil)
+					textView.removeFromSuperview()
+				}
+				precondition(window.makeFirstResponder(textView))
+				textView.undoManager?.groupsByEvent = false
+				textView.undoManager?.beginUndoGrouping()
+				textView.insertText("draft", replacementRange: NSRange(location: 0, length: 0))
+				textView.undoManager?.endUndoGrouping()
+				precondition(!window.performKeyEquivalent(with: makeKeyEvent("z", .command, 6)))
+				precondition(mainMenu.performKeyEquivalent(with: makeKeyEvent("z", .command, 6)))
+				precondition(textView.string == "")
+				precondition(!coordinator.snapshot.items.contains { $0.id == tabB.id })
+			}
+		} catch {
+			preconditionFailure("testCmdZUndoRedoWhileBrowsingWebHostView failed: \(error)")
 		}
 	}
 

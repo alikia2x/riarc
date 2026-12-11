@@ -260,7 +260,7 @@ final class WorkspaceSessionState {
 			.sorted(by: Self.sortComparator)
 	}
 
-	func displayedTabItems(for space: SpaceRecord?) -> [SidebarItemRecord] {
+	func displayedTabItems(for space: SpaceRecord?, includeCollapsedFolders: Bool = true) -> [SidebarItemRecord] {
 		guard let space else { return [] }
 		let favorites = containerSiblings(
 			profileID: space.profileID,
@@ -269,9 +269,19 @@ final class WorkspaceSessionState {
 			parentFolderID: nil
 		).filter { $0.kind == .tab }
 
-		let pinned = tabsInTreeOrder(profileID: space.profileID, spaceID: space.id, section: .pinned)
+		let pinned = tabsInTreeOrder(
+			profileID: space.profileID,
+			spaceID: space.id,
+			section: .pinned,
+			includeCollapsedFolders: includeCollapsedFolders
+		)
 
-		let today = tabsInTreeOrder(profileID: space.profileID, spaceID: space.id, section: .today)
+		let today = tabsInTreeOrder(
+			profileID: space.profileID,
+			spaceID: space.id,
+			section: .today,
+			includeCollapsedFolders: includeCollapsedFolders
+		)
 
 		return favorites + pinned + today
 	}
@@ -494,7 +504,12 @@ final class WorkspaceSessionState {
 		return favorites + spaceItems
 	}
 
-	private func tabsInTreeOrder(profileID: UUID, spaceID: UUID, section: SidebarSection) -> [SidebarItemRecord] {
+	private func tabsInTreeOrder(
+		profileID: UUID,
+		spaceID: UUID,
+		section: SidebarSection,
+		includeCollapsedFolders: Bool = true
+	) -> [SidebarItemRecord] {
 		let sectionItems = snapshot.items
 			.filter { $0.profileID == profileID && $0.spaceID == spaceID && $0.section == section }
 			.sorted(by: Self.sortComparator)
@@ -509,7 +524,7 @@ final class WorkspaceSessionState {
 				guard visited.insert(child.id).inserted else { continue }
 				if child.kind == .tab {
 					result.append(child)
-				} else {
+				} else if includeCollapsedFolders || !child.isCollapsed {
 					appendChildren(of: child.id)
 				}
 			}

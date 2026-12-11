@@ -6,6 +6,7 @@ enum WorkspaceUITests {
 		testViewModelProjectionFavoritesFoldersAndAnchorState()
 		testDragDropTargetsIntoFolderAndAcrossSections()
 		testSpaceSwitchingAndTabPinCommandsAndMenus()
+		testCollapsedFolderSkipsHiddenTabsInKeyboardNavigation()
 		testSpaceSwipeRecognizer()
 		testSpaceThemeResolutionAndLayers()
 		testSidebarDividerArchivesFilteringAndDelegateForwarding()
@@ -445,6 +446,184 @@ enum WorkspaceUITests {
 			}
 		} catch {
 			preconditionFailure("testSpaceSwitchingAndTabPinCommandsAndMenus failed: \(error)")
+		}
+	}
+
+	static func testCollapsedFolderSkipsHiddenTabsInKeyboardNavigation() {
+		let makeEvent: (String, NSEvent.ModifierFlags, UInt16) -> NSEvent = { chars, flags, keyCode in
+			NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+			                 timestamp: 0, windowNumber: 0, context: nil,
+			                 characters: chars, charactersIgnoringModifiers: chars,
+			                 isARepeat: false, keyCode: keyCode)!
+		}
+
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+		let fav = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: nil,
+			section: .favorite,
+			kind: .tab,
+			title: "Mail",
+			anchorURL: "https://mail.example/",
+			sortOrder: 0
+		)
+		let pinBefore = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Docs",
+			anchorURL: "https://docs.example/",
+			sortOrder: 0
+		)
+		let collapsedFolder = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .pinned,
+			kind: .folder,
+			title: "Collapsed",
+			isCollapsed: true,
+			sortOrder: 1
+		)
+		let hiddenPin1 = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			parentFolderID: collapsedFolder.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Hidden One",
+			anchorURL: "https://hidden1.example/",
+			sortOrder: 0
+		)
+		let nestedSubfolder = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			parentFolderID: collapsedFolder.id,
+			section: .pinned,
+			kind: .folder,
+			title: "Nested",
+			isCollapsed: false,
+			sortOrder: 1
+		)
+		let hiddenNestedPin = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			parentFolderID: nestedSubfolder.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Hidden Nested",
+			anchorURL: "https://hidden-nested.example/",
+			sortOrder: 0
+		)
+		let pinAfter = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Tracker",
+			anchorURL: "https://tracker.example/",
+			sortOrder: 2
+		)
+		let todayTab = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .today,
+			kind: .tab,
+			title: "Today",
+			currentURL: "https://today.example/",
+			sortOrder: 0
+		)
+
+		UIMockSDK.reset()
+		var api = UIMockSDK.makeAPI()
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space],
+				items: [fav, pinBefore, collapsedFolder, hiddenPin1, nestedSubfolder, hiddenNestedPin, pinAfter, todayTab],
+				boosts: [],
+				setActiveSpaceID: space.id
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let pHandle = coordinator.profileHandle(for: profile.id)!
+				UIMockSDK.emitProfileReady(profile: pHandle)
+
+				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+				let model = coordinator.sidebarView.model
+				let visibleSidebarTabIDs = model.snapshot.favorites.map(\.id)
+					+ model.visiblePinnedNodes.filter { $0.kind == .tab }.map(\.id)
+					+ model.visibleTodayNodes.filter { $0.kind == .tab }.map(\.id)
+				precondition(visibleSidebarTabIDs == [fav.id, pinBefore.id, pinAfter.id, todayTab.id])
+				precondition(coordinator.displayedItems.count == 6,
+				             "full tree order must still retain tabs inside collapsed folders for close fallback")
+
+				// Cmd+1..9 selects visible sidebar rows only, skipping tabs inside collapsed folders.
+				precondition(window.performKeyEquivalent(with: makeEvent("1", .command, 18)))
+				precondition(coordinator.activeItem?.id == fav.id)
+				precondition(window.performKeyEquivalent(with: makeEvent("2", .command, 19)))
+				precondition(coordinator.activeItem?.id == pinBefore.id)
+				precondition(window.performKeyEquivalent(with: makeEvent("3", .command, 20)))
+				precondition(coordinator.activeItem?.id == pinAfter.id,
+				             "Cmd+3 must skip tabs inside collapsed folders")
+				precondition(window.performKeyEquivalent(with: makeEvent("4", .command, 21)))
+				precondition(coordinator.activeItem?.id == todayTab.id)
+				let mainMenu = NSApp.mainMenu!
+				func findMenuItem(title: String, in menu: NSMenu = mainMenu) -> NSMenuItem? {
+					for item in menu.items {
+						if item.title == title { return item }
+						if let sub = item.submenu, let found = findMenuItem(title: title, in: sub) {
+							return found
+						}
+					}
+					return nil
+				}
+				let selectTab5MenuItem = findMenuItem(title: BrowserCommand.selectTab(5).title)!
+				precondition(!coordinator.validateMenuItem(selectTab5MenuItem),
+				             "Cmd+5 must be disabled when only 4 visible tabs exist")
+				precondition(window.performKeyEquivalent(with: makeEvent("5", .command, 23)))
+				precondition(coordinator.activeItem?.id == todayTab.id)
+				precondition(window.performKeyEquivalent(with: makeEvent("9", .command, 25)))
+				precondition(coordinator.activeItem?.id == todayTab.id)
+
+				// Option+Cmd+Down/Up skips collapsed folder tabs and cycles visible rows cleanly.
+				precondition(window.performKeyEquivalent(with: makeEvent("2", .command, 19)))
+				precondition(coordinator.activeItem?.id == pinBefore.id)
+				precondition(window.performKeyEquivalent(with: makeEvent("", [.command, .option, .numericPad], 125)))
+				precondition(coordinator.activeItem?.id == pinAfter.id,
+				             "Option+Cmd+Down must skip collapsed folder children")
+				precondition(window.performKeyEquivalent(with: makeEvent("", [.command, .option, .numericPad], 125)))
+				precondition(coordinator.activeItem?.id == todayTab.id)
+				precondition(window.performKeyEquivalent(with: makeEvent("", [.command, .option, .numericPad], 125)))
+				precondition(coordinator.activeItem?.id == fav.id)
+				precondition(window.performKeyEquivalent(with: makeEvent("", [.command, .option, .numericPad], 126)))
+				precondition(coordinator.activeItem?.id == todayTab.id)
+				precondition(window.performKeyEquivalent(with: makeEvent("", [.command, .option, .numericPad], 126)))
+				precondition(coordinator.activeItem?.id == pinAfter.id)
+				precondition(window.performKeyEquivalent(with: makeEvent("", [.command, .option, .numericPad], 126)))
+				precondition(coordinator.activeItem?.id == pinBefore.id,
+				             "Option+Cmd+Up must skip collapsed folder children")
+
+				// Expanding the folder restores those tabs to Cmd+1..9 and Option+Cmd+Down/Up.
+				coordinator.toggleFolderCollapsed(collapsedFolder.id)
+				precondition(window.performKeyEquivalent(with: makeEvent("3", .command, 20)))
+				precondition(coordinator.activeItem?.id == hiddenPin1.id)
+				precondition(window.performKeyEquivalent(with: makeEvent("", [.command, .option, .numericPad], 125)))
+				precondition(coordinator.activeItem?.id == hiddenNestedPin.id)
+			}
+		} catch {
+			preconditionFailure("testCollapsedFolderSkipsHiddenTabsInKeyboardNavigation failed: \(error)")
 		}
 	}
 
