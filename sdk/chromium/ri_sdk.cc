@@ -332,13 +332,16 @@ public:
 	content::WebContents *
 	OpenURLFromTab(content::WebContents *source, const content::OpenURLParams &params,
 				   base::OnceCallback<void(content::NavigationHandle &)> callback) override {
+		if (source && source != contents_.get())
+			return nullptr;
 		switch (params.disposition) {
 		case WindowOpenDisposition::CURRENT_TAB: {
-			auto handle = source->GetController().LoadURLWithParams(
+			auto weak = weak_.GetWeakPtr();
+			auto handle = contents_->GetController().LoadURLWithParams(
 				content::NavigationController::LoadURLParams(params));
 			if (handle && callback)
 				std::move(callback).Run(*handle);
-			return source;
+			return weak && handle ? weak->contents_.get() : nullptr;
 		}
 		case WindowOpenDisposition::NEW_BACKGROUND_TAB:
 		case WindowOpenDisposition::NEW_FOREGROUND_TAB:
