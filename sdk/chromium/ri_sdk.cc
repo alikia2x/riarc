@@ -101,6 +101,7 @@ struct PendingEvent {
 	std::string text, url;
 	std::vector<uint8_t> favicon_png;
 	uint64_t document_epoch = 0;
+	int32_t boolean_flag = 0;
 	std::optional<ri_context_menu_data> context_menu_data;
 	std::string context_menu_link_url;
 	std::string context_menu_src_url;
@@ -223,6 +224,11 @@ public:
 		Engine::Get().Emit({type, profile_, id_, related, request, code, std::move(text),
 							contents_->GetVisibleURL().spec()});
 	}
+	void EmitPopupCreated(ri_handle child_id, const GURL &url, WindowOpenDisposition disposition) {
+		PendingEvent event{RI_POPUP_CREATED, profile_, id_, child_id, 0, 0, {}, url.spec()};
+		event.boolean_flag = (disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB) ? 1 : 0;
+		Engine::Get().Emit(std::move(event));
+	}
 	void DidStartNavigation(content::NavigationHandle *navigation) override {
 		if (navigation->IsInPrimaryMainFrame()) {
 			CancelActiveContextMenu();
@@ -326,17 +332,34 @@ public:
 	content::WebContents *
 	OpenURLFromTab(content::WebContents *source, const content::OpenURLParams &params,
 				   base::OnceCallback<void(content::NavigationHandle &)> callback) override {
-		if (params.disposition != WindowOpenDisposition::CURRENT_TAB)
+		switch (params.disposition) {
+		case WindowOpenDisposition::CURRENT_TAB: {
+			auto handle = source->GetController().LoadURLWithParams(
+				content::NavigationController::LoadURLParams(params));
+			if (handle && callback)
+				std::move(callback).Run(*handle);
+			return source;
+		}
+		case WindowOpenDisposition::NEW_BACKGROUND_TAB:
+		case WindowOpenDisposition::NEW_FOREGROUND_TAB:
+		case WindowOpenDisposition::NEW_POPUP:
+		case WindowOpenDisposition::NEW_WINDOW: {
+			const ri_handle new_id = OpenNewTab(
+				content::NavigationController::LoadURLParams(params),
+				params.source_site_instance.get(), std::move(callback), params.disposition);
+			if (!new_id)
+				return nullptr;
+			auto &tabs = Engine::Get().tabs;
+			auto it = tabs.find(new_id);
+			return it == tabs.end() ? nullptr : it->second->contents();
+		}
+		default:
 			return nullptr;
-		auto handle = source->GetController().LoadURLWithParams(
-			content::NavigationController::LoadURLParams(params));
-		if (handle && callback)
-			std::move(callback).Run(*handle);
-		return source;
+		}
 	}
 	content::WebContents *AddNewContents(content::WebContents *,
 										 std::unique_ptr<content::WebContents> contents,
-										 const GURL &, WindowOpenDisposition,
+										 const GURL &target_url, WindowOpenDisposition disposition,
 										 const blink::mojom::WindowFeatures &, bool,
 										 bool *blocked) override {
 		auto &engine = Engine::Get();
@@ -347,7 +370,8 @@ public:
 		engine.tabs.emplace(id, std::move(child));
 		if (blocked)
 			*blocked = false;
-		Event(RI_POPUP_CREATED, 0, {}, 0, id);
+		const GURL &popup_url = target_url.is_empty() ? result->GetVisibleURL() : target_url;
+		EmitPopupCreated(id, popup_url, disposition);
 		child_tab->PublishNavigationState();
 		child_tab->PublishCurrentFavicon();
 		return result; // Preserve Chromium's original popup/opener/partition
@@ -496,7 +520,9 @@ public:
 		return service->GenerateSearchURLForDefaultSearchProvider(trimmed);
 	}
 	ri_handle OpenNewTab(const content::NavigationController::LoadURLParams &navigation,
-						 content::SiteInstance *site_instance) {
+						 content::SiteInstance *site_instance,
+						 base::OnceCallback<void(content::NavigationHandle &)> callback = {},
+						 std::optional<WindowOpenDisposition> popup_disposition = std::nullopt) {
 		auto &e = Engine::Get();
 		auto profile_it = e.profiles.find(profile_);
 		if (profile_it == e.profiles.end() || !profile_it->second.profile)
@@ -508,7 +534,11 @@ public:
 		auto child = std::make_unique<Tab>(new_id, profile_, std::move(new_contents));
 		auto *child_tab = child.get();
 		e.tabs.emplace(new_id, std::move(child));
-		child_tab->contents()->GetController().LoadURLWithParams(navigation);
+		if (popup_disposition)
+			EmitPopupCreated(new_id, navigation.url, *popup_disposition);
+		auto handle = child_tab->contents()->GetController().LoadURLWithParams(navigation);
+		if (handle && callback)
+			std::move(callback).Run(*handle);
 		return new_id;
 	}
 	content::RenderFrameHost *ValidateContextMenuRequest(uint64_t request_id,
@@ -1001,6 +1031,7 @@ void Engine::Emit(PendingEvent event) {
 				ri_event public_event{sizeof(ri_event), value.type,			value.profile,
 									  value.tab,		value.related,		value.request,
 									  value.code,		value.text.c_str(), value.url.c_str()};
+				public_event.boolean_flag = value.boolean_flag;
 				public_event.favicon_png = value.favicon_png.data();
 				public_event.favicon_png_size = value.favicon_png.size();
 				ri_context_menu_data menu_data{};
