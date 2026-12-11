@@ -446,6 +446,17 @@ final class WorkspaceStore {
 		}
 	}
 
+	func setItemAnchorURL(itemID: UUID, anchorURL: String?) throws {
+		try withTransaction {
+			let stmt = try prepare("UPDATE sidebar_items SET anchor_url = ? WHERE id = ?;")
+			defer { sqlite3_finalize(stmt) }
+			bindString(stmt, index: 1, value: anchorURL)
+			bindUUID(stmt, index: 2, value: itemID)
+			try stepDone(stmt)
+			try requireChanges(entity: "sidebar item", id: itemID)
+		}
+	}
+
 	func renameItem(itemID: UUID, customTitle: String?) throws {
 		let normalized: String?
 		if let customTitle, !customTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -628,7 +639,8 @@ final class WorkspaceStore {
 		spaceID: UUID,
 		itemIDs: [UUID],
 		reason: ArchiveReason,
-		archivedAt: Date = Date()
+		archivedAt: Date = Date(),
+		archiveIDsByItemID: [UUID: UUID] = [:]
 	) throws -> [ArchiveRecord] {
 		var uniqueIDs: [UUID] = []
 		var seen: Set<UUID> = []
@@ -676,6 +688,7 @@ final class WorkspaceStore {
 					}
 				}
 				let record = ArchiveRecord(
+					id: archiveIDsByItemID[item.id] ?? UUID(),
 					profileID: item.profileID,
 					spaceID: item.spaceID,
 					url: item.effectiveURL ?? "",
@@ -948,6 +961,314 @@ final class WorkspaceStore {
 				createdFolderIDs: createdFolderIDs,
 				originalLocations: originalLocations
 			)
+		}
+	}
+
+	func undoTidyTabs(
+		spaceID: UUID,
+		createdFolderIDs: [UUID],
+		originalLocations: [TidyItemOriginalLocation]
+	) throws {
+		try withTransaction {
+			guard let profileID = try spaceProfileID(id: spaceID) else {
+				throw WorkspaceStoreError.notFound("space \(spaceID.uuidString)")
+			}
+
+			let createdFolderSet = Set(createdFolderIDs)
+			let originalItemIDSet = Set(originalLocations.map(\.itemID))
+
+			// Detach any non-recorded items that may have been moved into a Tidy folder before deleting the folder.
+			if !createdFolderIDs.isEmpty {
+				let rescueStmt = try prepare(
+					"UPDATE sidebar_items SET parent_folder_id = NULL WHERE parent_folder_id = ? AND space_id = ?;"
+				)
+				defer { sqlite3_finalize(rescueStmt) }
+				let selectChildrenStmt = try prepare(
+					"SELECT id FROM sidebar_items WHERE parent_folder_id = ? AND space_id = ?;"
+				)
+				defer { sqlite3_finalize(selectChildrenStmt) }
+				var strayParentReset = false
+				for folderID in createdFolderIDs {
+					sqlite3_reset(selectChildrenStmt)
+					sqlite3_clear_bindings(selectChildrenStmt)
+					bindUUID(selectChildrenStmt, index: 1, value: folderID)
+					bindUUID(selectChildrenStmt, index: 2, value: spaceID)
+					while sqlite3_step(selectChildrenStmt) == SQLITE_ROW {
+						if let childID = try columnUUID(selectChildrenStmt, index: 0),
+						   !originalItemIDSet.contains(childID) {
+							strayParentReset = true
+							break
+						}
+					}
+					if strayParentReset {
+						sqlite3_reset(rescueStmt)
+						sqlite3_clear_bindings(rescueStmt)
+						bindUUID(rescueStmt, index: 1, value: folderID)
+						bindUUID(rescueStmt, index: 2, value: spaceID)
+						try stepDone(rescueStmt)
+						strayParentReset = false
+					}
+				}
+			}
+
+			var locationsByParent: [UUID?: [TidyItemOriginalLocation]] = [:]
+			var parentOrder: [UUID?] = []
+
+			let moveStmt = try prepare(
+				"UPDATE sidebar_items SET parent_folder_id = ?, sort_order = ? WHERE id = ? AND space_id = ?;"
+			)
+			defer { sqlite3_finalize(moveStmt) }
+
+			for loc in originalLocations {
+				guard let existing = try fetchItem(id: loc.itemID),
+				      existing.spaceID == spaceID,
+				      existing.profileID == profileID else {
+					continue
+				}
+				var resolvedParentID: UUID?
+				if let origParentID = loc.parentFolderID,
+				   !createdFolderSet.contains(origParentID),
+				   let parent = try fetchItem(id: origParentID),
+				   parent.kind == .folder,
+				   parent.section == existing.section,
+				   parent.spaceID == spaceID,
+				   parent.profileID == profileID {
+					resolvedParentID = origParentID
+				}
+
+				sqlite3_reset(moveStmt)
+				sqlite3_clear_bindings(moveStmt)
+				bindUUID(moveStmt, index: 1, value: resolvedParentID)
+				bindInt(moveStmt, index: 2, value: loc.sortOrder)
+				bindUUID(moveStmt, index: 3, value: loc.itemID)
+				bindUUID(moveStmt, index: 4, value: spaceID)
+				try stepDone(moveStmt)
+
+				if locationsByParent[resolvedParentID] == nil {
+					parentOrder.append(resolvedParentID)
+				}
+				locationsByParent[resolvedParentID, default: []].append(
+					TidyItemOriginalLocation(
+						itemID: loc.itemID,
+						parentFolderID: resolvedParentID,
+						sortOrder: loc.sortOrder
+					)
+				)
+			}
+
+			if !createdFolderIDs.isEmpty {
+				let deleteStmt = try prepare(
+					"DELETE FROM sidebar_items WHERE id = ? AND space_id = ? AND kind = 'folder';"
+				)
+				defer { sqlite3_finalize(deleteStmt) }
+				for folderID in createdFolderIDs {
+					sqlite3_reset(deleteStmt)
+					sqlite3_clear_bindings(deleteStmt)
+					bindUUID(deleteStmt, index: 1, value: folderID)
+					bindUUID(deleteStmt, index: 2, value: spaceID)
+					try stepDone(deleteStmt)
+				}
+			}
+
+			for parentID in parentOrder {
+				guard let restoredLocs = locationsByParent[parentID] else { continue }
+				let movedIDSet = Set(restoredLocs.map(\.itemID))
+				let remaining = try containerItemIDs(
+					profileID: profileID,
+					section: .today,
+					spaceID: spaceID,
+					parentFolderID: parentID,
+					excluding: nil
+				).filter { !movedIDSet.contains($0) }
+
+				var merged = remaining
+				for loc in restoredLocs.sorted(by: { $0.sortOrder < $1.sortOrder }) {
+					let insertionIndex = max(0, min(loc.sortOrder, merged.count))
+					merged.insert(loc.itemID, at: insertionIndex)
+				}
+				try reindexContainer(merged)
+			}
+		}
+	}
+
+	func redoTidyTabs(
+		spaceID: UUID,
+		folderRecords: [SidebarItemRecord],
+		movedItemIDsByFolderID: [(folderID: UUID, itemIDs: [UUID])]
+	) throws {
+		guard !folderRecords.isEmpty else { return }
+		try withTransaction {
+			guard let profileID = try spaceProfileID(id: spaceID) else {
+				throw WorkspaceStoreError.notFound("space \(spaceID.uuidString)")
+			}
+
+			let sortedFolders = folderRecords.sorted(by: WorkspaceSessionState.sortComparator)
+			let folderIDSet = Set(sortedFolders.map(\.id))
+			let allMovedIDs = Set(movedItemIDsByFolderID.flatMap(\.itemIDs))
+
+			let remainingRootIDs = try containerItemIDs(
+				profileID: profileID,
+				section: .today,
+				spaceID: spaceID,
+				parentFolderID: nil,
+				excluding: nil
+			).filter { !allMovedIDs.contains($0) && !folderIDSet.contains($0) }
+
+			for (index, folder) in sortedFolders.enumerated() {
+				var record = folder
+				record.profileID = profileID
+				record.spaceID = spaceID
+				record.parentFolderID = nil
+				record.section = .today
+				record.kind = .folder
+				record.sortOrder = index
+				try insertItemRow(record)
+			}
+
+			let moveStmt = try prepare(
+				"UPDATE sidebar_items SET parent_folder_id = ?, sort_order = ? WHERE id = ? AND space_id = ?;"
+			)
+			defer { sqlite3_finalize(moveStmt) }
+
+			for (folderID, itemIDs) in movedItemIDsByFolderID {
+				var validIndex = 0
+				for itemID in itemIDs {
+					guard let item = try fetchItem(id: itemID),
+					      item.spaceID == spaceID,
+					      item.profileID == profileID,
+					      item.section == .today,
+					      item.kind == .tab else {
+						continue
+					}
+					sqlite3_reset(moveStmt)
+					sqlite3_clear_bindings(moveStmt)
+					bindUUID(moveStmt, index: 1, value: folderID)
+					bindInt(moveStmt, index: 2, value: validIndex)
+					bindUUID(moveStmt, index: 3, value: itemID)
+					bindUUID(moveStmt, index: 4, value: spaceID)
+					try stepDone(moveStmt)
+					validIndex += 1
+				}
+			}
+
+			try reindexContainer(sortedFolders.map(\.id) + remainingRootIDs)
+		}
+	}
+
+	func restoreSnapshotItems(
+		_ items: [SidebarItemRecord],
+		deletingArchiveIDs archiveIDs: [UUID],
+		setActiveItemID: UUID? = nil,
+		inSpaceID: UUID? = nil
+	) throws {
+		struct ContainerKey: Hashable {
+			let profileID: UUID
+			let spaceID: UUID?
+			let parentFolderID: UUID?
+			let section: SidebarSection
+		}
+
+		try withTransaction {
+			let sorted = try topologicallySortedItems(items)
+			let restoredIDSet = Set(sorted.map(\.id))
+
+			var containerOrder: [ContainerKey] = []
+			var restoredByContainer: [ContainerKey: [SidebarItemRecord]] = [:]
+
+			for item in sorted {
+				var resolvedItem = item
+				if let origParentID = item.parentFolderID {
+					if let parent = try fetchItem(id: origParentID),
+					   parent.kind == .folder,
+					   parent.profileID == item.profileID,
+					   parent.section == item.section,
+					   parent.spaceID == item.spaceID {
+						resolvedItem.parentFolderID = origParentID
+					} else {
+						resolvedItem.parentFolderID = nil
+					}
+				}
+				try validateItemContainer(
+					itemID: resolvedItem.id,
+					profileID: resolvedItem.profileID,
+					section: resolvedItem.section,
+					spaceID: resolvedItem.spaceID,
+					parentFolderID: resolvedItem.parentFolderID,
+					isFolder: resolvedItem.kind == .folder
+				)
+				try insertItemRow(resolvedItem)
+
+				let key = ContainerKey(
+					profileID: resolvedItem.profileID,
+					spaceID: resolvedItem.spaceID,
+					parentFolderID: resolvedItem.parentFolderID,
+					section: resolvedItem.section
+				)
+				if restoredByContainer[key] == nil {
+					containerOrder.append(key)
+				}
+				restoredByContainer[key, default: []].append(resolvedItem)
+			}
+
+			for key in containerOrder {
+				guard let restoredInContainer = restoredByContainer[key] else { continue }
+				let existing = try containerItemIDs(
+					profileID: key.profileID,
+					section: key.section,
+					spaceID: key.spaceID,
+					parentFolderID: key.parentFolderID,
+					excluding: nil
+				).filter { !restoredIDSet.contains($0) }
+
+				var merged = existing
+				for item in restoredInContainer.sorted(by: WorkspaceSessionState.sortComparator) {
+					let insertionIndex = max(0, min(item.sortOrder, merged.count))
+					merged.insert(item.id, at: insertionIndex)
+				}
+				try reindexContainer(merged)
+			}
+
+			if !archiveIDs.isEmpty {
+				let deleteStmt = try prepare("DELETE FROM archives WHERE id = ?;")
+				defer { sqlite3_finalize(deleteStmt) }
+				for archiveID in archiveIDs {
+					sqlite3_reset(deleteStmt)
+					sqlite3_clear_bindings(deleteStmt)
+					bindUUID(deleteStmt, index: 1, value: archiveID)
+					try stepDone(deleteStmt)
+				}
+			}
+
+			if let spaceID = inSpaceID, let activeItemID = setActiveItemID {
+				try setActiveItem(spaceID: spaceID, itemID: activeItemID)
+			}
+		}
+	}
+
+	func restoreDeletedSpace(
+		_ space: SpaceRecord,
+		items: [SidebarItemRecord],
+		setActive: Bool
+	) throws {
+		try withTransaction {
+			try insertSpaceRow(space)
+			for item in try topologicallySortedItems(items) {
+				try validateItemContainer(
+					itemID: item.id,
+					profileID: item.profileID,
+					section: item.section,
+					spaceID: item.spaceID,
+					parentFolderID: item.parentFolderID,
+					isFolder: item.kind == .folder
+				)
+				try insertItemRow(item)
+			}
+			if let activeID = space.activeItemID, try fetchItem(id: activeID) == nil {
+				try setActiveItem(spaceID: space.id, itemID: nil)
+			}
+			if setActive {
+				try setMetaValue(Self.activeSpaceMetaKey, value: space.id.uuidString)
+			}
 		}
 	}
 

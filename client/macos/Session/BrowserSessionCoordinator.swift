@@ -63,6 +63,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	private var activeContextMenu: ActiveContextMenu?
 	private let speechController = ContextSpeechController()
 	private(set) var lastRequestedImportSource: ImportSource?
+	let undoStack = WorkspaceUndoStack()
 
 	var snapshot: WorkspaceSnapshot { state.snapshot }
 	var activeSpace: SpaceRecord? { state.activeSpace }
@@ -162,6 +163,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		autoArchiveTimer?.invalidate()
 		autoArchiveTimer = nil
 		tabExemptions.removeAll()
+		undoStack.clear()
 		cancelContextMenu()
 		speechController.stop()
 		_ = api.pointee.set_event_callback?(nil, nil)
@@ -313,6 +315,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		guard var space = state.space(for: spaceID) else {
 			throw WorkspaceStoreError.notFound("space \(spaceID.uuidString)")
 		}
+		let oldName = space.name
 		let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !trimmed.isEmpty else {
 			throw WorkspaceStoreError.invalidInput("Space name must not be empty.")
@@ -320,6 +323,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		space.name = trimmed
 		try store.updateSpace(space)
 		try reloadSnapshot()
+		if oldName != trimmed {
+			undoStack.record(.renamedSpace(spaceID: spaceID, oldName: oldName, newName: trimmed))
+		}
 		refresh()
 	}
 
@@ -365,6 +371,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	}
 
 	func deleteSpace(_ spaceID: UUID) throws {
+		guard let spaceBeforeDelete = state.space(for: spaceID) else {
+			throw WorkspaceStoreError.notFound("space \(spaceID.uuidString)")
+		}
+		let itemsBeforeDelete = state.items(inSpace: spaceID)
 		let wasActiveSpace = state.activeSpace?.id == spaceID
 		if wasActiveSpace {
 			cancelContextMenu()
@@ -372,7 +382,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				commandBarDismiss()
 			}
 		}
-		for item in state.items(inSpace: spaceID) {
+		for item in itemsBeforeDelete {
 			closeLiveHandleOnly(for: item.id)
 			state.faviconImagesByItemID.removeValue(forKey: item.id)
 			tabExemptions.removeValue(forKey: item.id)
@@ -388,6 +398,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				activateSpaceContext(nextSpace)
 			}
 		}
+		undoStack.record(
+			.deletedSpace(
+				space: spaceBeforeDelete,
+				items: itemsBeforeDelete,
+				wasActiveSpace: wasActiveSpace
+			)
+		)
 		refresh()
 	}
 
@@ -499,6 +516,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	}
 
 	func renameItem(_ itemID: UUID, customTitle: String?) {
+		guard let item = state.item(for: itemID) else { return }
+		let oldTitle = item.customTitle
 		do {
 			try store.renameItem(itemID: itemID, customTitle: customTitle)
 			let normalized: String?
@@ -508,6 +527,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				normalized = nil
 			}
 			state.updateItemInMemory(itemID) { $0.customTitle = normalized }
+			if oldTitle != normalized {
+				undoStack.record(.renamedItem(itemID: itemID, oldTitle: oldTitle, newTitle: normalized))
+			}
 			refresh()
 		} catch {
 			reportStoreError(error, operation: "rename item")
@@ -516,22 +538,126 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 	func closeItem(_ itemID: UUID) {
 		guard let item = state.item(for: itemID), item.kind == .tab else { return }
+		let itemBeforeClose = item
 		let activeSpaceBeforeClose = state.activeSpace
-		let wasActiveItem = (activeSpaceBeforeClose?.activeItemID == itemID)
+		let ownerSpaceBeforeClose = item.spaceID.flatMap { state.space(for: $0) }
+		let wasActiveItem = (activeSpaceBeforeClose?.activeItemID == itemID) || (ownerSpaceBeforeClose?.activeItemID == itemID)
+		let hadLiveHandle = state.tabHandles[itemID] != nil
+
+		if item.section == .favorite || item.section == .pinned {
+			guard unloadPinnedOrFavoriteItem(itemID) else { return }
+			if hadLiveHandle || itemBeforeClose.currentURL != nil || wasActiveItem {
+				undoStack.record(
+					.unloadedPinnedOrFavorite(
+						itemID: itemID,
+						previousCurrentURL: itemBeforeClose.currentURL,
+						wasActive: wasActiveItem
+					)
+				)
+			}
+			return
+		}
+
+		guard let archiveRecord = closeAndArchiveTodayItem(itemID, archiveID: nil) else { return }
+		undoStack.record(
+			.closedTodayTab(
+				item: itemBeforeClose,
+				archiveID: archiveRecord.id,
+				wasActive: wasActiveItem
+			)
+		)
+	}
+
+	@discardableResult
+	private func unloadPinnedOrFavoriteItem(_ itemID: UUID) -> Bool {
+		guard let item = state.item(for: itemID),
+		      item.kind == .tab,
+		      item.section == .favorite || item.section == .pinned else {
+			return false
+		}
+		let liveHandle = state.tabHandles[itemID]
+		let wasAttached = (liveHandle != nil && state.activeAttachedHandle == liveHandle)
+		if let liveHandle {
+			if activeContextMenu?.tab == liveHandle {
+				cancelContextMenu()
+			}
+			let status = api.pointee.tab_close?(liveHandle) ?? RI_FAILED
+			report(status, operation: "close tab")
+			guard status == RI_OK else { return false }
+			state.tabHandles.removeValue(forKey: itemID)
+			state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
+			state.liveTabStates.removeValue(forKey: itemID)
+			state.pendingNavigations.removeValue(forKey: liveHandle)
+			if wasAttached {
+				state.activeAttachedHandle = nil
+			}
+		}
+		for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == itemID {
+			state.pendingActivationItemIDs.removeValue(forKey: pid)
+		}
+
+		do {
+			try store.clearCurrentURL(itemID: itemID)
+			state.updateItemInMemory(itemID) { $0.currentURL = nil }
+			let activeSpaceID = state.activeSpace?.id
+			let referencingSpaces = state.snapshot.spaces.filter { $0.activeItemID == itemID }
+			for space in referencingSpaces {
+				let nextLive = state.displayedTabItems(for: space).first {
+					$0.id != itemID && state.tabHandles[$0.id] != nil
+				}
+				try store.setActiveItem(spaceID: space.id, itemID: nextLive?.id)
+				state.updateSpaceInMemory(space.id) { $0.activeItemID = nextLive?.id }
+				if space.id == activeSpaceID, let nextLive {
+					if state.isProfileReady(nextLive.profileID) {
+						instantiateAndAttach(nextLive)
+					} else {
+						state.pendingActivationItemIDs[nextLive.profileID] = nextLive.id
+					}
+				}
+			}
+			if wasAttached, let space = state.activeSpace, !referencingSpaces.contains(where: { $0.id == space.id }) {
+				let nextLive = state.displayedTabItems(for: space).first {
+					$0.id != itemID && state.tabHandles[$0.id] != nil
+				}
+				try store.setActiveItem(spaceID: space.id, itemID: nextLive?.id)
+				state.updateSpaceInMemory(space.id) { $0.activeItemID = nextLive?.id }
+				if let nextLive {
+					if state.isProfileReady(nextLive.profileID) {
+						instantiateAndAttach(nextLive)
+					} else {
+						state.pendingActivationItemIDs[nextLive.profileID] = nextLive.id
+					}
+				}
+			}
+			refresh()
+			return true
+		} catch {
+			reportStoreError(error, operation: "close pinned item")
+			refresh()
+			return false
+		}
+	}
+
+	private func closeAndArchiveTodayItem(_ itemID: UUID, archiveID: UUID?) -> ArchiveRecord? {
+		guard let item = state.item(for: itemID),
+		      item.kind == .tab,
+		      item.section == .today,
+		      let spaceID = item.spaceID else {
+			return nil
+		}
+		let activeSpaceBeforeClose = state.activeSpace
+		let ownerSpaceBeforeClose = state.space(for: spaceID)
+		let wasActiveItem = (activeSpaceBeforeClose?.activeItemID == itemID) || (ownerSpaceBeforeClose?.activeItemID == itemID)
 		let liveHandle = state.tabHandles[itemID]
 		let wasAttached = (liveHandle != nil && state.activeAttachedHandle == liveHandle)
 
-		var todayCandidates: [SidebarItemRecord] = []
-		var closedCandidateIndex: Int?
-		var activeCandidateIndex: Int?
-		if item.section == .today {
-			todayCandidates = state.displayedTabItems(for: activeSpaceBeforeClose).filter {
-				$0.section == .today || state.tabHandles[$0.id] != nil
-			}
-			closedCandidateIndex = todayCandidates.firstIndex(where: { $0.id == itemID })
-			activeCandidateIndex = activeSpaceBeforeClose?.activeItemID.flatMap { activeID in
-				todayCandidates.firstIndex(where: { $0.id == activeID })
-			}
+		let selectionSpace = ownerSpaceBeforeClose ?? activeSpaceBeforeClose
+		let todayCandidates = state.displayedTabItems(for: selectionSpace).filter {
+			$0.section == .today || state.tabHandles[$0.id] != nil
+		}
+		let closedCandidateIndex = todayCandidates.firstIndex(where: { $0.id == itemID })
+		let activeCandidateIndex = selectionSpace?.activeItemID.flatMap { activeID in
+			todayCandidates.firstIndex(where: { $0.id == activeID })
 		}
 
 		if let liveHandle {
@@ -540,7 +666,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			}
 			let status = api.pointee.tab_close?(liveHandle) ?? RI_FAILED
 			report(status, operation: "close tab")
-			guard status == RI_OK else { return }
+			guard status == RI_OK else { return nil }
 			state.tabHandles.removeValue(forKey: itemID)
 			state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
 			state.liveTabStates.removeValue(forKey: itemID)
@@ -553,79 +679,46 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == itemID {
 			state.pendingActivationItemIDs.removeValue(forKey: pid)
 		}
-
-		if item.section == .favorite || item.section == .pinned {
-			do {
-				try store.clearCurrentURL(itemID: itemID)
-				state.updateItemInMemory(itemID) { $0.currentURL = nil }
-				let activeSpaceID = state.activeSpace?.id
-				let referencingSpaces = state.snapshot.spaces.filter { $0.activeItemID == itemID }
-				for space in referencingSpaces {
-					let nextLive = state.displayedTabItems(for: space).first {
-						$0.id != itemID && state.tabHandles[$0.id] != nil
-					}
-					try store.setActiveItem(spaceID: space.id, itemID: nextLive?.id)
-					state.updateSpaceInMemory(space.id) { $0.activeItemID = nextLive?.id }
-					if space.id == activeSpaceID, let nextLive {
-						if state.isProfileReady(nextLive.profileID) {
-							instantiateAndAttach(nextLive)
-						} else {
-							state.pendingActivationItemIDs[nextLive.profileID] = nextLive.id
-						}
-					}
-				}
-				if wasAttached, let space = state.activeSpace, !referencingSpaces.contains(where: { $0.id == space.id }) {
-					let nextLive = state.displayedTabItems(for: space).first {
-						$0.id != itemID && state.tabHandles[$0.id] != nil
-					}
-					try store.setActiveItem(spaceID: space.id, itemID: nextLive?.id)
-					state.updateSpaceInMemory(space.id) { $0.activeItemID = nextLive?.id }
-					if let nextLive {
-						if state.isProfileReady(nextLive.profileID) {
-							instantiateAndAttach(nextLive)
-						} else {
-							state.pendingActivationItemIDs[nextLive.profileID] = nextLive.id
-						}
-					}
-				}
-			} catch {
-				reportStoreError(error, operation: "close pinned item")
-			}
-			refresh()
-			return
-		}
-
 		state.faviconImagesByItemID.removeValue(forKey: itemID)
 		tabExemptions.removeValue(forKey: itemID)
+
 		do {
-			try store.archiveAndDeleteTodayItem(itemID: itemID, reason: .closed)
+			let archiveIDMap = archiveID.map { [itemID: $0] } ?? [:]
+			let archived = try store.archiveTodayItems(
+				spaceID: spaceID,
+				itemIDs: [itemID],
+				reason: .closed,
+				archivedAt: now(),
+				archiveIDsByItemID: archiveIDMap
+			)
+			guard let archiveRecord = archived.first else { return nil }
 			try reloadSnapshot()
-			if wasActiveItem || wasAttached, let space = state.activeSpace {
+			if (wasActiveItem || wasAttached), let space = state.space(for: spaceID) {
+				var nextItem: SidebarItemRecord?
 				if let closedIdx = closedCandidateIndex {
 					var remaining = todayCandidates
 					remaining.remove(at: closedIdx)
-					let nextIdx = TabSelection.afterClosing(closedIdx, active: activeCandidateIndex, remaining: remaining.count)
-					if let nextIdx, let nextItem = state.item(for: remaining[nextIdx].id) {
-						try store.setActiveItem(spaceID: space.id, itemID: nextItem.id)
-						state.updateSpaceInMemory(space.id) { $0.activeItemID = nextItem.id }
-						if state.isProfileReady(nextItem.profileID) {
-							instantiateAndAttach(nextItem)
-						} else {
-							state.pendingActivationItemIDs[nextItem.profileID] = nextItem.id
-						}
-					} else {
-						try store.setActiveItem(spaceID: space.id, itemID: nil)
-						state.updateSpaceInMemory(space.id) { $0.activeItemID = nil }
+					if let nextIdx = TabSelection.afterClosing(closedIdx, active: activeCandidateIndex, remaining: remaining.count) {
+						nextItem = state.item(for: remaining[nextIdx].id)
 					}
-				} else {
-					try store.setActiveItem(spaceID: space.id, itemID: nil)
-					state.updateSpaceInMemory(space.id) { $0.activeItemID = nil }
+				}
+				try store.setActiveItem(spaceID: space.id, itemID: nextItem?.id)
+				state.updateSpaceInMemory(space.id) { $0.activeItemID = nextItem?.id }
+				if state.activeSpace?.id == spaceID, let nextItem {
+					if state.isProfileReady(nextItem.profileID) {
+						instantiateAndAttach(nextItem)
+					} else {
+						state.pendingActivationItemIDs[nextItem.profileID] = nextItem.id
+					}
 				}
 			}
+			refresh()
+			return archiveRecord
 		} catch {
 			reportStoreError(error, operation: "archive and close today item")
+			refresh()
+			return nil
 		}
-		refresh()
 	}
 
 	func pinItem(_ itemID: UUID, spaceID: UUID? = nil, parentFolderID: UUID? = nil, index: Int? = nil) {
@@ -633,18 +726,14 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		let targetSpaceID = spaceID ?? item.spaceID ?? state.activeSpace?.id
 		guard let targetSpaceID else { return }
 		do {
-			if item.anchorURL == nil || item.anchorURL?.isEmpty == true {
-				try store.replaceAnchorURL(itemID: itemID)
-			}
-			try store.moveItem(
-				itemID: itemID,
+			try performItemMove(
+				item,
 				toSection: .pinned,
 				spaceID: targetSpaceID,
 				parentFolderID: parentFolderID,
-				index: index
+				index: index,
+				assignAnchorIfMissing: true
 			)
-			try reloadSnapshot()
-			refresh()
 		} catch {
 			reportStoreError(error, operation: "pin item")
 		}
@@ -655,15 +744,14 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		let targetSpaceID = spaceID ?? item.spaceID ?? state.activeSpace?.id
 		guard let targetSpaceID else { return }
 		do {
-			try store.moveItem(
-				itemID: itemID,
+			try performItemMove(
+				item,
 				toSection: .today,
 				spaceID: targetSpaceID,
 				parentFolderID: nil,
-				index: index ?? 0
+				index: index ?? 0,
+				assignAnchorIfMissing: false
 			)
-			try reloadSnapshot()
-			refresh()
 		} catch {
 			reportStoreError(error, operation: "unpin item")
 		}
@@ -671,24 +759,15 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 	func promoteToFavorite(_ itemID: UUID, index: Int? = nil) {
 		guard let item = state.item(for: itemID), item.kind == .tab else { return }
-		let wasActiveInCurrentSpace = state.activeSpace?.activeItemID == itemID && state.activeSpace?.profileID == item.profileID
 		do {
-			if item.anchorURL == nil || item.anchorURL?.isEmpty == true {
-				try store.replaceAnchorURL(itemID: itemID)
-			}
-			try store.moveItem(
-				itemID: itemID,
+			try performItemMove(
+				item,
 				toSection: .favorite,
 				spaceID: nil,
 				parentFolderID: nil,
-				index: index
+				index: index,
+				assignAnchorIfMissing: true
 			)
-			try reloadSnapshot()
-			if wasActiveInCurrentSpace, let space = state.activeSpace {
-				try store.setActiveItem(spaceID: space.id, itemID: itemID)
-				state.updateSpaceInMemory(space.id) { $0.activeItemID = itemID }
-			}
-			refresh()
 		} catch {
 			reportStoreError(error, operation: "promote item to favorite")
 		}
@@ -707,15 +786,14 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		let targetSpaceID = spaceID ?? state.firstSpace(forProfile: item.profileID)?.id
 		guard let targetSpaceID else { return }
 		do {
-			try store.moveItem(
-				itemID: itemID,
+			try performItemMove(
+				item,
 				toSection: section,
 				spaceID: targetSpaceID,
 				parentFolderID: section == .pinned ? parentFolderID : nil,
-				index: index
+				index: index,
+				assignAnchorIfMissing: false
 			)
-			try reloadSnapshot()
-			refresh()
 		} catch {
 			reportStoreError(error, operation: "demote item from favorite")
 		}
@@ -807,14 +885,69 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		parentFolderID: UUID?,
 		index: Int? = nil
 	) throws {
+		if state.item(for: itemID) == nil {
+			try reloadSnapshot()
+		}
+		guard let item = state.item(for: itemID) else {
+			throw WorkspaceStoreError.notFound("sidebar item \(itemID.uuidString)")
+		}
+		try performItemMove(
+			item,
+			toSection: section,
+			spaceID: spaceID,
+			parentFolderID: parentFolderID,
+			index: index,
+			assignAnchorIfMissing: false
+		)
+	}
+
+	private func performItemMove(
+		_ item: SidebarItemRecord,
+		toSection section: SidebarSection,
+		spaceID: UUID?,
+		parentFolderID: UUID?,
+		index: Int?,
+		assignAnchorIfMissing: Bool
+	) throws {
+		let fromLocation = ItemLocation(item: item)
+		let previousAnchorURL = item.anchorURL
+		let wasActiveInCurrentSpace = state.activeSpace?.activeItemID == item.id
+			&& state.activeSpace?.profileID == item.profileID
+		if assignAnchorIfMissing,
+		   (section == .pinned || section == .favorite),
+		   item.kind == .tab,
+		   (item.anchorURL == nil || item.anchorURL?.isEmpty == true) {
+			try store.replaceAnchorURL(itemID: item.id)
+		}
 		try store.moveItem(
-			itemID: itemID,
+			itemID: item.id,
 			toSection: section,
 			spaceID: spaceID,
 			parentFolderID: parentFolderID,
 			index: index
 		)
 		try reloadSnapshot()
+		if wasActiveInCurrentSpace,
+		   let currentSpace = state.activeSpace,
+		   (section == .favorite || spaceID == currentSpace.id) {
+			try store.setActiveItem(spaceID: currentSpace.id, itemID: item.id)
+			state.updateSpaceInMemory(currentSpace.id) { $0.activeItemID = item.id }
+		}
+		if let updated = state.item(for: item.id) {
+			let toLocation = ItemLocation(item: updated)
+			let newAnchorURL = updated.anchorURL
+			if fromLocation != toLocation || previousAnchorURL != newAnchorURL {
+				undoStack.record(
+					.movedItem(
+						itemID: item.id,
+						from: fromLocation,
+						to: toLocation,
+						previousAnchorURL: previousAnchorURL,
+						newAnchorURL: newAnchorURL
+					)
+				)
+			}
+		}
 		refresh()
 	}
 
@@ -935,7 +1068,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			return []
 		}
 		let exemptions = effectiveExemptions()
-		let clearableIDs = state.snapshot.items
+		let clearableItems = state.snapshot.items
 			.filter {
 				$0.profileID == space.profileID
 					&& $0.spaceID == targetSpaceID
@@ -944,14 +1077,27 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 					&& exemptions[$0.id]?.isProtectedFromClear != true
 			}
 			.sorted(by: WorkspaceSessionState.sortComparator)
-			.map(\.id)
+		let clearableIDs = clearableItems.map(\.id)
 		guard !clearableIDs.isEmpty else { return [] }
-		return archiveTodayBatch(
+		let archived = archiveTodayBatch(
 			in: targetSpaceID,
 			itemIDs: clearableIDs,
 			reason: .cleared,
 			archivedAt: now()
 		)
+		if !archived.isEmpty {
+			let archivedItems = clearableItems.filter { state.item(for: $0.id) == nil }
+			if archivedItems.count == archived.count {
+				undoStack.record(
+					.clearedTodayTabs(
+						spaceID: targetSpaceID,
+						items: archivedItems,
+						archiveIDs: archived.map(\.id)
+					)
+				)
+			}
+		}
+		return archived
 	}
 
 	@discardableResult
@@ -963,11 +1109,301 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		do {
 			let result = try store.tidyTodayTabs(spaceID: targetSpaceID, groups: groups)
 			try reloadSnapshot()
+			if !result.createdFolderIDs.isEmpty {
+				let folderSnapshots: [TidyFolderSnapshot] = result.createdFolderIDs.compactMap { folderID in
+					guard let folderRecord = state.item(for: folderID) else { return nil }
+					let childIDs = state.containerSiblings(
+						profileID: folderRecord.profileID,
+						section: .today,
+						spaceID: targetSpaceID,
+						parentFolderID: folderID
+					).map(\.id)
+					return TidyFolderSnapshot(folder: folderRecord, itemIDs: childIDs)
+				}
+				if folderSnapshots.count == result.createdFolderIDs.count {
+					undoStack.record(
+						.tidyTabs(
+							spaceID: targetSpaceID,
+							createdFolderIDs: result.createdFolderIDs,
+							originalLocations: result.originalLocations,
+							folderSnapshots: folderSnapshots
+						)
+					)
+				}
+			}
 			refresh()
 			return result
 		} catch {
 			reportStoreError(error, operation: "tidy today tabs")
 			return nil
+		}
+	}
+
+	@discardableResult
+	func undoWorkspaceAction() -> Bool {
+		undoStack.undo { entry in
+			applyUndo(entry)
+		}
+	}
+
+	@discardableResult
+	func redoWorkspaceAction() -> Bool {
+		undoStack.redo { entry in
+			applyRedo(entry)
+		}
+	}
+
+	private func applyUndo(_ entry: WorkspaceUndoEntry) -> Bool {
+		switch entry {
+		case let .closedTodayTab(item, archiveID, wasActive):
+			guard let spaceID = item.spaceID, state.space(for: spaceID) != nil else { return false }
+			do {
+				try store.restoreSnapshotItems(
+					[item],
+					deletingArchiveIDs: [archiveID],
+					setActiveItemID: wasActive ? item.id : nil,
+					inSpaceID: wasActive ? spaceID : nil
+				)
+				try reloadSnapshot()
+				if wasActive {
+					activateItem(item.id)
+				} else {
+					refresh()
+				}
+				return true
+			} catch {
+				reportStoreError(error, operation: "undo close today tab")
+				return false
+			}
+
+		case let .unloadedPinnedOrFavorite(itemID, previousCurrentURL, wasActive):
+			guard let item = state.item(for: itemID),
+			      item.kind == .tab,
+			      item.section == .favorite || item.section == .pinned else {
+				return false
+			}
+			do {
+				try store.updateNavigation(itemID: itemID, currentURL: previousCurrentURL, lastActiveAt: item.lastActiveAt)
+				state.updateItemInMemory(itemID) { $0.currentURL = previousCurrentURL }
+				if wasActive {
+					activateItem(itemID)
+				} else {
+					refresh()
+				}
+				return true
+			} catch {
+				reportStoreError(error, operation: "undo unload pinned tab")
+				return false
+			}
+
+		case let .movedItem(itemID, from, _, previousAnchorURL, _):
+			return applyMoveUndoRedo(itemID: itemID, destination: from, anchorURL: previousAnchorURL)
+
+		case let .renamedItem(itemID, oldTitle, _):
+			guard state.item(for: itemID) != nil else { return false }
+			do {
+				try store.renameItem(itemID: itemID, customTitle: oldTitle)
+				state.updateItemInMemory(itemID) { $0.customTitle = oldTitle }
+				refresh()
+				return true
+			} catch {
+				reportStoreError(error, operation: "undo rename item")
+				return false
+			}
+
+		case let .renamedSpace(spaceID, oldName, _):
+			guard var space = state.space(for: spaceID) else { return false }
+			do {
+				space.name = oldName
+				try store.updateSpace(space)
+				try reloadSnapshot()
+				refresh()
+				return true
+			} catch {
+				reportStoreError(error, operation: "undo rename space")
+				return false
+			}
+
+		case let .tidyTabs(spaceID, createdFolderIDs, originalLocations, _):
+			guard state.space(for: spaceID) != nil else { return false }
+			do {
+				try store.undoTidyTabs(
+					spaceID: spaceID,
+					createdFolderIDs: createdFolderIDs,
+					originalLocations: originalLocations
+				)
+				try reloadSnapshot()
+				refresh()
+				return true
+			} catch {
+				reportStoreError(error, operation: "undo tidy tabs")
+				return false
+			}
+
+		case let .clearedTodayTabs(spaceID, items, archiveIDs):
+			guard state.space(for: spaceID) != nil else { return false }
+			do {
+				try store.restoreSnapshotItems(
+					items,
+					deletingArchiveIDs: archiveIDs,
+					setActiveItemID: nil,
+					inSpaceID: nil
+				)
+				try reloadSnapshot()
+				refresh()
+				return true
+			} catch {
+				reportStoreError(error, operation: "undo clear today tabs")
+				return false
+			}
+
+		case let .deletedSpace(space, items, wasActiveSpace):
+			guard state.space(for: space.id) == nil else { return false }
+			do {
+				if wasActiveSpace {
+					cancelContextMenu()
+					if !layout.commandBar.isHidden {
+						commandBarDismiss()
+					}
+					if let prev = state.activeAttachedHandle {
+						_ = api.pointee.tab_detach?(prev)
+						state.activeAttachedHandle = nil
+					}
+				}
+				try store.restoreDeletedSpace(space, items: items, setActive: wasActiveSpace)
+				try reloadSnapshot()
+				if wasActiveSpace, let restoredSpace = state.space(for: space.id) {
+					activateSpaceContext(restoredSpace)
+				}
+				refresh()
+				return true
+			} catch {
+				reportStoreError(error, operation: "undo delete space")
+				return false
+			}
+		}
+	}
+
+	private func applyRedo(_ entry: WorkspaceUndoEntry) -> Bool {
+		switch entry {
+		case let .closedTodayTab(item, archiveID, _):
+			return closeAndArchiveTodayItem(item.id, archiveID: archiveID) != nil
+
+		case let .unloadedPinnedOrFavorite(itemID, _, _):
+			return unloadPinnedOrFavoriteItem(itemID)
+
+		case let .movedItem(itemID, _, to, _, newAnchorURL):
+			return applyMoveUndoRedo(itemID: itemID, destination: to, anchorURL: newAnchorURL)
+
+		case let .renamedItem(itemID, _, newTitle):
+			guard state.item(for: itemID) != nil else { return false }
+			do {
+				try store.renameItem(itemID: itemID, customTitle: newTitle)
+				state.updateItemInMemory(itemID) { $0.customTitle = newTitle }
+				refresh()
+				return true
+			} catch {
+				reportStoreError(error, operation: "redo rename item")
+				return false
+			}
+
+		case let .renamedSpace(spaceID, _, newName):
+			guard var space = state.space(for: spaceID) else { return false }
+			do {
+				space.name = newName
+				try store.updateSpace(space)
+				try reloadSnapshot()
+				refresh()
+				return true
+			} catch {
+				reportStoreError(error, operation: "redo rename space")
+				return false
+			}
+
+		case let .tidyTabs(spaceID, _, _, folderSnapshots):
+			guard state.space(for: spaceID) != nil else { return false }
+			do {
+				try store.redoTidyTabs(
+					spaceID: spaceID,
+					folderRecords: folderSnapshots.map(\.folder),
+					movedItemIDsByFolderID: folderSnapshots.map { ($0.folder.id, $0.itemIDs) }
+				)
+				try reloadSnapshot()
+				refresh()
+				return true
+			} catch {
+				reportStoreError(error, operation: "redo tidy tabs")
+				return false
+			}
+
+		case let .clearedTodayTabs(spaceID, items, archiveIDs):
+			guard state.space(for: spaceID) != nil else { return false }
+			let pairs = zip(items, archiveIDs).filter { item, _ in state.item(for: item.id) != nil }
+			let itemIDs = pairs.map { $0.0.id }
+			guard !itemIDs.isEmpty else { return false }
+			let archiveIDMap = Dictionary(uniqueKeysWithValues: pairs.map { ($0.0.id, $0.1) })
+			let archived = archiveTodayBatch(
+				in: spaceID,
+				itemIDs: itemIDs,
+				reason: .cleared,
+				archivedAt: now(),
+				archiveIDsByItemID: archiveIDMap
+			)
+			return !archived.isEmpty
+
+		case let .deletedSpace(space, _, _):
+			guard state.space(for: space.id) != nil else { return false }
+			do {
+				try deleteSpace(space.id)
+				return true
+			} catch {
+				reportStoreError(error, operation: "redo delete space")
+				return false
+			}
+		}
+	}
+
+	private func applyMoveUndoRedo(
+		itemID: UUID,
+		destination: ItemLocation,
+		anchorURL: String?
+	) -> Bool {
+		guard let current = state.item(for: itemID), current.profileID == destination.profileID else {
+			return false
+		}
+		let wasActiveInCurrentSpace = (state.activeSpace?.activeItemID == itemID
+			|| (state.activeAttachedHandle != nil && state.tabHandles[itemID] == state.activeAttachedHandle))
+			&& state.activeSpace?.profileID == current.profileID
+		var resolvedParentID: UUID?
+		if let targetParentID = destination.parentFolderID,
+		   let parent = state.item(for: targetParentID),
+		   parent.kind == .folder,
+		   parent.profileID == destination.profileID,
+		   parent.section == destination.section,
+		   parent.spaceID == destination.spaceID {
+			resolvedParentID = targetParentID
+		}
+		do {
+			try store.moveItem(
+				itemID: itemID,
+				toSection: destination.section,
+				spaceID: destination.spaceID,
+				parentFolderID: resolvedParentID,
+				index: destination.sortOrder
+			)
+			try store.setItemAnchorURL(itemID: itemID, anchorURL: anchorURL)
+			try reloadSnapshot()
+			if wasActiveInCurrentSpace,
+			   let currentSpace = state.activeSpace,
+			   (destination.section == .favorite || destination.spaceID == currentSpace.id) {
+				try store.setActiveItem(spaceID: currentSpace.id, itemID: itemID)
+				state.updateSpaceInMemory(currentSpace.id) { $0.activeItemID = itemID }
+			}
+			refresh()
+			return true
+		} catch {
+			reportStoreError(error, operation: "undo/redo move item")
+			return false
 		}
 	}
 
@@ -1016,7 +1452,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		in spaceID: UUID,
 		itemIDs: [UUID],
 		reason: ArchiveReason,
-		archivedAt: Date
+		archivedAt: Date,
+		archiveIDsByItemID: [UUID: UUID] = [:]
 	) -> [ArchiveRecord] {
 		guard !itemIDs.isEmpty else { return [] }
 		let spaceBefore = state.space(for: spaceID)
@@ -1061,7 +1498,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				spaceID: spaceID,
 				itemIDs: closableIDs,
 				reason: reason,
-				archivedAt: archivedAt
+				archivedAt: archivedAt,
+				archiveIDsByItemID: archiveIDsByItemID
 			)
 			try reloadSnapshot()
 
@@ -1572,6 +2010,15 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			return state.activeSpace != nil
 		case .newSpace:
 			return !state.snapshot.profiles.isEmpty
+		case .reopenClosedTab:
+			guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else {
+				return false
+			}
+			return state.snapshot.archives.contains { $0.profileID == profileID }
+		case .undoWorkspace:
+			return undoStack.canUndo
+		case .redoWorkspace:
+			return undoStack.canRedo
 		}
 	}
 
@@ -1786,6 +2233,12 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			} catch {
 				reportStoreError(error, operation: "create space")
 			}
+		case .reopenClosedTab:
+			_ = reopenLastClosedTab()
+		case .undoWorkspace:
+			_ = undoWorkspaceAction()
+		case .redoWorkspace:
+			_ = redoWorkspaceAction()
 		case .importWorkspace(let source):
 			importWorkspace(from: source)
 		case .quit:
@@ -1803,6 +2256,22 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 	func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
 		guard let command = menuItem.representedObject as? BrowserCommand else { return false }
+		switch command {
+		case .undoWorkspace:
+			if let actionName = undoStack.undoActionName {
+				menuItem.title = "Undo \(actionName)"
+			} else {
+				menuItem.title = command.title
+			}
+		case .redoWorkspace:
+			if let actionName = undoStack.redoActionName {
+				menuItem.title = "Redo \(actionName)"
+			} else {
+				menuItem.title = command.title
+			}
+		default:
+			break
+		}
 		return canPerform(command)
 	}
 
@@ -2234,29 +2703,15 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		parentFolderID: UUID?,
 		index: Int?
 	) {
-		let wasActiveInCurrentSpace = state.activeSpace?.activeItemID == movedItem.id
-			&& state.activeSpace?.profileID == movedItem.profileID
 		do {
-			if (section == .pinned || section == .favorite),
-			   movedItem.kind == .tab,
-			   (movedItem.anchorURL == nil || movedItem.anchorURL?.isEmpty == true) {
-				try store.replaceAnchorURL(itemID: movedItem.id)
-			}
-			try store.moveItem(
-				itemID: movedItem.id,
+			try performItemMove(
+				movedItem,
 				toSection: section,
 				spaceID: spaceID,
 				parentFolderID: parentFolderID,
-				index: index
+				index: index,
+				assignAnchorIfMissing: true
 			)
-			try reloadSnapshot()
-			if wasActiveInCurrentSpace,
-			   let currentSpace = state.activeSpace,
-			   (section == .favorite || spaceID == currentSpace.id) {
-				try store.setActiveItem(spaceID: currentSpace.id, itemID: movedItem.id)
-				state.updateSpaceInMemory(currentSpace.id) { $0.activeItemID = movedItem.id }
-			}
-			refresh()
 		} catch {
 			reportStoreError(error, operation: "move sidebar item")
 		}

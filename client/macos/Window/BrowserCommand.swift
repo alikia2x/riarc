@@ -39,6 +39,9 @@ enum BrowserCommand: Equatable {
     case resetPinnedTab
     case newFolder
     case newSpace
+    case reopenClosedTab
+    case undoWorkspace
+    case redoWorkspace
     case importWorkspace(ImportSource)
     case quit
 
@@ -62,6 +65,9 @@ enum BrowserCommand: Equatable {
         case .resetPinnedTab: return "Reset Pinned Tab"
         case .newFolder: return "New Folder"
         case .newSpace: return "New Space"
+        case .reopenClosedTab: return "Reopen Closed Tab"
+        case .undoWorkspace: return "Undo Workspace Action"
+        case .redoWorkspace: return "Redo Workspace Action"
         case .importWorkspace(let source): return source.displayName
         case .quit: return "Quit RiArc"
         }
@@ -87,6 +93,9 @@ enum BrowserCommand: Equatable {
         case .resetPinnedTab: return ""
         case .newFolder: return "n"
         case .newSpace: return ""
+        case .reopenClosedTab: return "T"
+        case .undoWorkspace: return "z"
+        case .redoWorkspace: return "Z"
         case .importWorkspace: return ""
         case .quit: return "q"
         }
@@ -97,10 +106,12 @@ enum BrowserCommand: Equatable {
         case .newTab, .editLocation, .closeTab, .reload, .stop, .back, .forward, .toggleSidebar,
              .togglePinActiveTab, .quit:
             return .command
-        case .reloadIgnoringCache:
+        case .reloadIgnoringCache, .reopenClosedTab:
             return [.command, .shift]
-        case .newFolder:
+        case .newFolder, .undoWorkspace:
             return [.command, .option]
+        case .redoWorkspace:
+            return [.command, .option, .shift]
         case .selectNextTab, .selectSpace, .selectPreviousSpace, .selectNextSpace:
             return .control
         case .selectPreviousTab:
@@ -115,7 +126,8 @@ enum BrowserCommand: Equatable {
         case .quit, .importWorkspace:
             return .application
         case .newTab, .editLocation, .toggleSidebar, .selectNextTab, .selectPreviousTab,
-             .selectSpace, .selectPreviousSpace, .selectNextSpace, .newFolder, .newSpace:
+             .selectSpace, .selectPreviousSpace, .selectNextSpace, .newFolder, .newSpace,
+             .reopenClosedTab, .undoWorkspace, .redoWorkspace:
             return .window
         case .closeTab, .reload, .reloadIgnoringCache, .stop, .back, .forward,
              .togglePinActiveTab, .resetPinnedTab:
@@ -126,7 +138,8 @@ enum BrowserCommand: Equatable {
     private static let shortcuts: [Self] = [
         .newTab, .editLocation, .closeTab(), .reload(), .reloadIgnoringCache(),
         .stop(), .back(), .forward(), .toggleSidebar, .togglePinActiveTab,
-        .newFolder, .selectNextTab, .selectPreviousTab, .quit
+        .newFolder, .reopenClosedTab, .undoWorkspace, .redoWorkspace,
+        .selectNextTab, .selectPreviousTab, .quit
     ]
 
     init?(event: NSEvent) {

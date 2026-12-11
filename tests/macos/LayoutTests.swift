@@ -86,6 +86,7 @@ struct LayoutTests {
 		WorkspaceUITests.runAll()
 		WorkspaceImporterTests.runAll()
 		WorkspaceArchiveTests.runAll()
+		WorkspaceUndoTests.runAll()
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
 	}

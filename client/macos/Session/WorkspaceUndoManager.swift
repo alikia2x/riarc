@@ -1,0 +1,150 @@
+import Foundation
+
+struct ItemLocation: Equatable, Sendable {
+	var profileID: UUID
+	var spaceID: UUID?
+	var parentFolderID: UUID?
+	var section: SidebarSection
+	var sortOrder: Int
+
+	init(
+		profileID: UUID,
+		spaceID: UUID? = nil,
+		parentFolderID: UUID? = nil,
+		section: SidebarSection,
+		sortOrder: Int
+	) {
+		self.profileID = profileID
+		self.spaceID = spaceID
+		self.parentFolderID = parentFolderID
+		self.section = section
+		self.sortOrder = sortOrder
+	}
+
+	init(item: SidebarItemRecord) {
+		self.profileID = item.profileID
+		self.spaceID = item.spaceID
+		self.parentFolderID = item.parentFolderID
+		self.section = item.section
+		self.sortOrder = item.sortOrder
+	}
+}
+
+struct TidyFolderSnapshot: Equatable, Sendable {
+	var folder: SidebarItemRecord
+	var itemIDs: [UUID]
+}
+
+enum WorkspaceUndoEntry: Equatable, Sendable {
+	case closedTodayTab(item: SidebarItemRecord, archiveID: UUID, wasActive: Bool)
+	case unloadedPinnedOrFavorite(itemID: UUID, previousCurrentURL: String?, wasActive: Bool)
+	case movedItem(
+		itemID: UUID,
+		from: ItemLocation,
+		to: ItemLocation,
+		previousAnchorURL: String?,
+		newAnchorURL: String?
+	)
+	case renamedItem(itemID: UUID, oldTitle: String?, newTitle: String?)
+	case renamedSpace(spaceID: UUID, oldName: String, newName: String)
+	case tidyTabs(
+		spaceID: UUID,
+		createdFolderIDs: [UUID],
+		originalLocations: [TidyItemOriginalLocation],
+		folderSnapshots: [TidyFolderSnapshot]
+	)
+	case clearedTodayTabs(spaceID: UUID, items: [SidebarItemRecord], archiveIDs: [UUID])
+	case deletedSpace(space: SpaceRecord, items: [SidebarItemRecord], wasActiveSpace: Bool)
+
+	var actionName: String {
+		switch self {
+		case .closedTodayTab:
+			return "Close Tab"
+		case .unloadedPinnedOrFavorite:
+			return "Unload Tab"
+		case let .movedItem(_, from, to, _, _):
+			if from.section != to.section {
+				switch to.section {
+				case .favorite:
+					return "Favorite Tab"
+				case .pinned:
+					return from.section == .favorite ? "Demote Tab" : "Pin Tab"
+				case .today:
+					return "Unpin Tab"
+				}
+			}
+			return "Move Item"
+		case .renamedItem:
+			return "Rename Item"
+		case .renamedSpace:
+			return "Rename Space"
+		case .tidyTabs:
+			return "Tidy Tabs"
+		case .clearedTodayTabs:
+			return "Clear Today Tabs"
+		case .deletedSpace:
+			return "Delete Space"
+		}
+	}
+}
+
+final class WorkspaceUndoStack {
+	let capacity: Int
+	private var undoEntries: [WorkspaceUndoEntry] = []
+	private var redoEntries: [WorkspaceUndoEntry] = []
+	private(set) var isPerformingUndoOrRedo = false
+
+	init(capacity: Int = 50) {
+		precondition(capacity > 0, "WorkspaceUndoStack capacity must be positive.")
+		self.capacity = capacity
+	}
+
+	var canUndo: Bool { !undoEntries.isEmpty }
+	var canRedo: Bool { !redoEntries.isEmpty }
+	var undoActionName: String? { undoEntries.last?.actionName }
+	var redoActionName: String? { redoEntries.last?.actionName }
+	var undoCount: Int { undoEntries.count }
+	var redoCount: Int { redoEntries.count }
+
+	func record(_ entry: WorkspaceUndoEntry) {
+		guard !isPerformingUndoOrRedo else { return }
+		redoEntries.removeAll()
+		undoEntries.append(entry)
+		if undoEntries.count > capacity {
+			undoEntries.removeFirst(undoEntries.count - capacity)
+		}
+	}
+
+	@discardableResult
+	func undo(applying handler: (WorkspaceUndoEntry) -> Bool) -> Bool {
+		guard !isPerformingUndoOrRedo, let entry = undoEntries.popLast() else {
+			return false
+		}
+		isPerformingUndoOrRedo = true
+		defer { isPerformingUndoOrRedo = false }
+		guard handler(entry) else {
+			return false
+		}
+		redoEntries.append(entry)
+		return true
+	}
+
+	@discardableResult
+	func redo(applying handler: (WorkspaceUndoEntry) -> Bool) -> Bool {
+		guard !isPerformingUndoOrRedo, let entry = redoEntries.popLast() else {
+			return false
+		}
+		isPerformingUndoOrRedo = true
+		defer { isPerformingUndoOrRedo = false }
+		guard handler(entry) else {
+			return false
+		}
+		undoEntries.append(entry)
+		return true
+	}
+
+	func clear() {
+		undoEntries.removeAll()
+		redoEntries.removeAll()
+	}
+}

@@ -1,0 +1,880 @@
+import AppKit
+import Foundation
+
+enum WorkspaceUndoTests {
+	static func runAll() {
+		testUndoStackCapacityRedoClearAndReentrancy()
+		testUndoRedoClosedTodayTabAndFailedCloseSkip()
+		testUndoRedoUnloadedPinnedAndFavoriteTab()
+		testUndoRedoFolderMoveAndReorganizationWithoutReload()
+		testUndoRedoRenameItemAndSpace()
+		testUndoRedoPinPromoteDemoteUnpinWithoutReload()
+		testUndoRedoTidyTabsBatch()
+		testUndoRedoClearTodayBatch()
+		testUndoRedoDeletedSpaceWithNestedHierarchy()
+		testShortcutsAndEditMenuValidation()
+	}
+
+	private static func makeTempDir() -> URL {
+		let dir = FileManager.default.temporaryDirectory
+			.appendingPathComponent("riarc-undo-tests-\(UUID().uuidString)", isDirectory: true)
+		try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+		return dir
+	}
+
+	private static func makeKeyEvent(_ chars: String, _ flags: NSEvent.ModifierFlags, _ keyCode: UInt16) -> NSEvent {
+		NSEvent.keyEvent(
+			with: .keyDown,
+			location: .zero,
+			modifierFlags: flags,
+			timestamp: 0,
+			windowNumber: 0,
+			context: nil,
+			characters: chars,
+			charactersIgnoringModifiers: chars,
+			isARepeat: false,
+			keyCode: keyCode
+		)!
+	}
+
+	// MARK: - Test 1: Stack Capacity, Redo Clear & Reentrancy
+
+	static func testUndoStackCapacityRedoClearAndReentrancy() {
+		let stack = WorkspaceUndoStack(capacity: 3)
+		precondition(!stack.canUndo && !stack.canRedo)
+		precondition(stack.undoActionName == nil && stack.redoActionName == nil)
+
+		let ids = (0..<4).map { _ in UUID() }
+		for (idx, id) in ids.enumerated() {
+			stack.record(.renamedItem(itemID: id, oldTitle: nil, newTitle: "Name \(idx)"))
+		}
+
+		precondition(stack.undoCount == 3, "stack must evict oldest entry beyond capacity 3")
+		precondition(stack.canUndo && !stack.canRedo)
+		precondition(stack.undoActionName == "Rename Item")
+
+		var applied: [WorkspaceUndoEntry] = []
+		precondition(stack.undo { entry in
+			// Recording while performing undo/redo must be ignored.
+			stack.record(.renamedSpace(spaceID: UUID(), oldName: "A", newName: "B"))
+			applied.append(entry)
+			return true
+		})
+		precondition(stack.undoCount == 2 && stack.redoCount == 1)
+		precondition(stack.redoActionName == "Rename Item")
+
+		// Recording a new mutation must clear the redo stack.
+		stack.record(.renamedSpace(spaceID: UUID(), oldName: "Work", newName: "Personal"))
+		precondition(!stack.canRedo && stack.redoCount == 0 && stack.undoCount == 3)
+		precondition(stack.undoActionName == "Rename Space")
+
+		// Failing handler pops entry without pushing it to redo.
+		precondition(!stack.undo { _ in false })
+		precondition(stack.undoCount == 2 && !stack.canRedo)
+	}
+
+	// MARK: - Test 2: Closed Today Tab
+
+	static func testUndoRedoClosedTodayTabAndFailedCloseSkip() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+		let folder = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .folder, title: "Docs", sortOrder: 0)
+		let tab0 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, parentFolderID: folder.id, section: .today, kind: .tab, title: "Tab 0", currentURL: "https://zero.example/", sortOrder: 0)
+		let tab1 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, parentFolderID: folder.id, section: .today, kind: .tab, title: "Tab 1", currentURL: "https://one.example/", sortOrder: 1)
+		let tab2 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, parentFolderID: folder.id, section: .today, kind: .tab, title: "Tab 2", currentURL: "https://two.example/", sortOrder: 2)
+
+		UndoMockSDK.reset()
+		var api = UndoMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space],
+				items: [folder, tab0, tab1, tab2],
+				boosts: [],
+				setActiveSpaceID: space.id
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let profileHandle = coordinator.profileHandle(for: profile.id)!
+				UndoMockSDK.emitProfileReady(profile: profileHandle)
+
+				coordinator.activateItem(tab0.id)
+				coordinator.activateItem(tab1.id)
+				let tab1Handle = coordinator.liveHandle(for: tab1.id)!
+
+				// Failed close must NOT record an undo entry.
+				UndoMockSDK.failNextClose = true
+				coordinator.closeItem(tab1.id)
+				precondition(!coordinator.undoStack.canUndo, "failed tab close must not record undo")
+				precondition(coordinator.snapshot.items.contains { $0.id == tab1.id })
+
+				// Successful close records .closedTodayTab and switches active to neighbor.
+				coordinator.closeItem(tab1.id)
+				precondition(UndoMockSDK.closedTabs.contains(tab1Handle))
+				precondition(!coordinator.snapshot.items.contains { $0.id == tab1.id })
+				precondition(coordinator.searchArchives(query: "", limit: 10).count == 1)
+				precondition(coordinator.undoStack.canUndo && coordinator.undoStack.undoActionName == "Close Tab")
+				precondition(coordinator.activeItem?.id == tab2.id)
+
+				// Undo restores exact folder, sortOrder=1, deletes archive, and reactivates tab1.
+				precondition(coordinator.undoWorkspaceAction())
+				let restored = coordinator.snapshot.items.first { $0.id == tab1.id }!
+				precondition(restored.parentFolderID == folder.id && restored.sortOrder == 1)
+				precondition(coordinator.searchArchives(query: "", limit: 10).isEmpty, "undo must delete the archive record")
+				precondition(coordinator.activeItem?.id == tab1.id, "undo must reactivate wasActive tab")
+				precondition(coordinator.liveHandle(for: tab1.id) != nil)
+				let folderOrder = coordinator.snapshot.items
+					.filter { $0.parentFolderID == folder.id }
+					.sorted { $0.sortOrder < $1.sortOrder }
+				precondition(folderOrder.map(\.id) == [tab0.id, tab1.id, tab2.id])
+				precondition(folderOrder.map(\.sortOrder) == [0, 1, 2])
+
+				// Redo re-archives with same archive ID & closes live handle.
+				let reopenedHandle = coordinator.liveHandle(for: tab1.id)!
+				precondition(coordinator.redoWorkspaceAction())
+				precondition(UndoMockSDK.closedTabs.contains(reopenedHandle))
+				precondition(!coordinator.snapshot.items.contains { $0.id == tab1.id })
+				precondition(coordinator.searchArchives(query: "", limit: 10).count == 1)
+
+				// Second undo verifies archiveID consistency across redo -> undo cycle.
+				precondition(coordinator.undoWorkspaceAction())
+				precondition(coordinator.searchArchives(query: "", limit: 10).isEmpty)
+				precondition(coordinator.snapshot.items.contains { $0.id == tab1.id })
+			}
+		} catch {
+			preconditionFailure("testUndoRedoClosedTodayTabAndFailedCloseSkip failed: \(error)")
+		}
+	}
+
+	// MARK: - Test 3: Unloaded Pinned / Favorite Tab
+
+	static func testUndoRedoUnloadedPinnedAndFavoriteTab() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+		let fav = SidebarItemRecord(
+			profileID: profile.id,
+			section: .favorite,
+			kind: .tab,
+			title: "Mail",
+			anchorURL: "https://mail.example/",
+			currentURL: "https://mail.example/inbox",
+			sortOrder: 0
+		)
+		let pinned = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Repo",
+			anchorURL: "https://github.com/org",
+			currentURL: "https://github.com/org/pulls",
+			sortOrder: 0
+		)
+
+		UndoMockSDK.reset()
+		var api = UndoMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space],
+				items: [fav, pinned],
+				boosts: [],
+				setActiveSpaceID: space.id
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let profileHandle = coordinator.profileHandle(for: profile.id)!
+				UndoMockSDK.emitProfileReady(profile: profileHandle)
+
+				coordinator.activateItem(fav.id)
+				coordinator.activateItem(pinned.id)
+				let pinnedHandle = coordinator.liveHandle(for: pinned.id)!
+
+				// Failed close skips undo recording.
+				UndoMockSDK.failNextClose = true
+				coordinator.closeItem(pinned.id)
+				precondition(!coordinator.undoStack.canUndo)
+
+				// Unload active pinned tab -> becomes dormant with currentURL == nil, switches to fav.
+				coordinator.closeItem(pinned.id)
+				precondition(UndoMockSDK.closedTabs.contains(pinnedHandle))
+				precondition(coordinator.liveHandle(for: pinned.id) == nil)
+				precondition(coordinator.snapshot.items.first { $0.id == pinned.id }?.currentURL == nil)
+				precondition(coordinator.activeItem?.id == fav.id)
+				precondition(coordinator.undoStack.undoActionName == "Unload Tab")
+
+				// Undo restores currentURL and reactivates pinned tab.
+				precondition(coordinator.undoWorkspaceAction())
+				let restoredPinned = coordinator.snapshot.items.first { $0.id == pinned.id }!
+				precondition(restoredPinned.currentURL == "https://github.com/org/pulls")
+				precondition(coordinator.activeItem?.id == pinned.id)
+				let reactivatedHandle = coordinator.liveHandle(for: pinned.id)
+				precondition(reactivatedHandle != nil && UndoMockSDK.attachedHandle == reactivatedHandle)
+
+				// Redo returns pinned tab to dormant state with currentURL == nil.
+				precondition(coordinator.redoWorkspaceAction())
+				precondition(UndoMockSDK.closedTabs.contains(reactivatedHandle!))
+				precondition(coordinator.liveHandle(for: pinned.id) == nil)
+				precondition(coordinator.snapshot.items.first { $0.id == pinned.id }?.currentURL == nil)
+				precondition(coordinator.activeItem?.id == fav.id)
+			}
+		} catch {
+			preconditionFailure("testUndoRedoUnloadedPinnedAndFavoriteTab failed: \(error)")
+		}
+	}
+
+	// MARK: - Test 4: Folder Move & Reorganization Without Reload
+
+	static func testUndoRedoFolderMoveAndReorganizationWithoutReload() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+		let folderA = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .pinned, kind: .folder, title: "Folder A", sortOrder: 0)
+		let folderB = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .pinned, kind: .folder, title: "Folder B", sortOrder: 1)
+		let pin0 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, parentFolderID: folderA.id, section: .pinned, kind: .tab, title: "Pin 0", anchorURL: "https://p0.example/", sortOrder: 0)
+		let pin1 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, parentFolderID: folderA.id, section: .pinned, kind: .tab, title: "Pin 1", anchorURL: "https://p1.example/", sortOrder: 1)
+		let pin2 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, parentFolderID: folderB.id, section: .pinned, kind: .tab, title: "Pin 2", anchorURL: "https://p2.example/", sortOrder: 0)
+
+		UndoMockSDK.reset()
+		var api = UndoMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space],
+				items: [folderA, folderB, pin0, pin1, pin2],
+				boosts: [],
+				setActiveSpaceID: space.id
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let profileHandle = coordinator.profileHandle(for: profile.id)!
+				UndoMockSDK.emitProfileReady(profile: profileHandle)
+
+				coordinator.activateItem(pin0.id)
+				let liveHandle = coordinator.liveHandle(for: pin0.id)!
+				let createdCount = UndoMockSDK.createdTabsCount
+
+				// Move pin0 from Folder A (index 0) before pin2 in Folder B (index 0).
+				coordinator.sidebarMoveItem(pin0.id, before: pin2.id)
+				var moved = coordinator.snapshot.items.first { $0.id == pin0.id }!
+				precondition(moved.parentFolderID == folderB.id && moved.sortOrder == 0)
+				precondition(coordinator.liveHandle(for: pin0.id) == liveHandle)
+				precondition(UndoMockSDK.closedTabs.isEmpty && UndoMockSDK.createdTabsCount == createdCount)
+
+				// Undo move without reloading live tab.
+				precondition(coordinator.undoWorkspaceAction())
+				moved = coordinator.snapshot.items.first { $0.id == pin0.id }!
+				precondition(moved.parentFolderID == folderA.id && moved.sortOrder == 0)
+				let folderAChildren = coordinator.snapshot.items
+					.filter { $0.parentFolderID == folderA.id }
+					.sorted { $0.sortOrder < $1.sortOrder }
+				precondition(folderAChildren.map(\.id) == [pin0.id, pin1.id])
+				precondition(coordinator.liveHandle(for: pin0.id) == liveHandle)
+				precondition(UndoMockSDK.closedTabs.isEmpty && UndoMockSDK.createdTabsCount == createdCount)
+
+				// Redo move without reloading live tab.
+				precondition(coordinator.redoWorkspaceAction())
+				moved = coordinator.snapshot.items.first { $0.id == pin0.id }!
+				precondition(moved.parentFolderID == folderB.id && moved.sortOrder == 0)
+				let folderBChildren = coordinator.snapshot.items
+					.filter { $0.parentFolderID == folderB.id }
+					.sorted { $0.sortOrder < $1.sortOrder }
+				precondition(folderBChildren.map(\.id) == [pin0.id, pin2.id])
+				precondition(coordinator.liveHandle(for: pin0.id) == liveHandle)
+				precondition(UndoMockSDK.closedTabs.isEmpty && UndoMockSDK.createdTabsCount == createdCount)
+			}
+		} catch {
+			preconditionFailure("testUndoRedoFolderMoveAndReorganizationWithoutReload failed: \(error)")
+		}
+	}
+
+	// MARK: - Test 5: Rename Item & Space
+
+	static func testUndoRedoRenameItemAndSpace() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+		let tab = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .pinned, kind: .tab, title: "Original Title", anchorURL: "https://example.com/", sortOrder: 0)
+
+		UndoMockSDK.reset()
+		var api = UndoMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space],
+				items: [tab],
+				boosts: [],
+				setActiveSpaceID: space.id
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			try withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				coordinator.renameItem(tab.id, customTitle: "Custom Label")
+				try coordinator.renameSpace(space.id, name: "Deep Work")
+
+				precondition(coordinator.snapshot.items.first { $0.id == tab.id }?.customTitle == "Custom Label")
+				precondition(coordinator.snapshot.spaces.first { $0.id == space.id }?.name == "Deep Work")
+
+				// Undo rename space.
+				precondition(coordinator.undoWorkspaceAction())
+				precondition(coordinator.snapshot.spaces.first { $0.id == space.id }?.name == "Work")
+
+				// Undo rename item.
+				precondition(coordinator.undoWorkspaceAction())
+				precondition(coordinator.snapshot.items.first { $0.id == tab.id }?.customTitle == nil)
+
+				// Redo both.
+				precondition(coordinator.redoWorkspaceAction())
+				precondition(coordinator.snapshot.items.first { $0.id == tab.id }?.customTitle == "Custom Label")
+				precondition(coordinator.redoWorkspaceAction())
+				precondition(coordinator.snapshot.spaces.first { $0.id == space.id }?.name == "Deep Work")
+			}
+		} catch {
+			preconditionFailure("testUndoRedoRenameItemAndSpace failed: \(error)")
+		}
+	}
+
+	// MARK: - Test 6: Pin / Promote / Demote / Unpin Without Reload
+
+	static func testUndoRedoPinPromoteDemoteUnpinWithoutReload() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+		let todayTab = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .today,
+			kind: .tab,
+			title: "Docs",
+			anchorURL: nil,
+			currentURL: "https://docs.example/guide",
+			sortOrder: 0
+		)
+
+		UndoMockSDK.reset()
+		var api = UndoMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space],
+				items: [todayTab],
+				boosts: [],
+				setActiveSpaceID: space.id
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let profileHandle = coordinator.profileHandle(for: profile.id)!
+				UndoMockSDK.emitProfileReady(profile: profileHandle)
+
+				coordinator.activateItem(todayTab.id)
+				let liveHandle = coordinator.liveHandle(for: todayTab.id)!
+				let createdCount = UndoMockSDK.createdTabsCount
+
+				// 1. Pin Today -> Pinned (assigns anchorURL)
+				coordinator.pinItem(todayTab.id)
+				var current = coordinator.snapshot.items.first { $0.id == todayTab.id }!
+				precondition(current.section == .pinned && current.anchorURL == "https://docs.example/guide")
+
+				// 2. Promote Pinned -> Favorite
+				coordinator.promoteToFavorite(todayTab.id)
+				current = coordinator.snapshot.items.first { $0.id == todayTab.id }!
+				precondition(current.section == .favorite && current.spaceID == nil && coordinator.activeItem?.id == todayTab.id)
+
+				// 3. Demote Favorite -> Pinned
+				coordinator.demoteFromFavorite(todayTab.id, toSection: .pinned, spaceID: space.id)
+				current = coordinator.snapshot.items.first { $0.id == todayTab.id }!
+				precondition(current.section == .pinned && current.spaceID == space.id)
+
+				// 4. Unpin Pinned -> Today
+				coordinator.unpinItem(todayTab.id)
+				current = coordinator.snapshot.items.first { $0.id == todayTab.id }!
+				precondition(current.section == .today && current.spaceID == space.id)
+
+				// Undo all 4 steps in reverse, verifying anchorURL & live handle preservation.
+				precondition(coordinator.undoWorkspaceAction()) // undo unpin -> pinned
+				current = coordinator.snapshot.items.first { $0.id == todayTab.id }!
+				precondition(current.section == .pinned && current.anchorURL == "https://docs.example/guide")
+
+				precondition(coordinator.undoWorkspaceAction()) // undo demote -> favorite
+				current = coordinator.snapshot.items.first { $0.id == todayTab.id }!
+				precondition(current.section == .favorite && current.spaceID == nil && coordinator.activeItem?.id == todayTab.id)
+
+				precondition(coordinator.undoWorkspaceAction()) // undo promote -> pinned
+				current = coordinator.snapshot.items.first { $0.id == todayTab.id }!
+				precondition(current.section == .pinned && current.spaceID == space.id)
+
+				precondition(coordinator.undoWorkspaceAction()) // undo pin -> today & clears anchorURL back to nil
+				current = coordinator.snapshot.items.first { $0.id == todayTab.id }!
+				precondition(current.section == .today && current.anchorURL == nil)
+
+				// Redo pin -> pinned & restores anchorURL
+				precondition(coordinator.redoWorkspaceAction())
+				current = coordinator.snapshot.items.first { $0.id == todayTab.id }!
+				precondition(current.section == .pinned && current.anchorURL == "https://docs.example/guide")
+
+				precondition(coordinator.liveHandle(for: todayTab.id) == liveHandle)
+				precondition(UndoMockSDK.closedTabs.isEmpty && UndoMockSDK.createdTabsCount == createdCount)
+			}
+		} catch {
+			preconditionFailure("testUndoRedoPinPromoteDemoteUnpinWithoutReload failed: \(error)")
+		}
+	}
+
+	// MARK: - Test 7: Tidy Tabs Batch
+
+	static func testUndoRedoTidyTabsBatch() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+		let existingFolder = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .folder, title: "Manual", sortOrder: 0)
+		let dev1 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Repo", currentURL: "https://github.com/org/repo", sortOrder: 1)
+		let doc1 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Tokio Docs", currentURL: "https://docs.rs/tokio", sortOrder: 2)
+		let dev2 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Q&A", currentURL: "https://stackoverflow.com/questions/42", sortOrder: 3)
+		let singleton = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Singleton", currentURL: "https://unique.example/", sortOrder: 4)
+		let doc2 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "MDN", currentURL: "https://developer.mozilla.org/en-US/docs/Web", sortOrder: 5)
+
+		UndoMockSDK.reset()
+		var api = UndoMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space],
+				items: [existingFolder, dev1, doc1, dev2, singleton, doc2],
+				boosts: [],
+				setActiveSpaceID: space.id
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let profileHandle = coordinator.profileHandle(for: profile.id)!
+				UndoMockSDK.emitProfileReady(profile: profileHandle)
+				coordinator.activateItem(dev1.id)
+				let liveDev1Handle = coordinator.liveHandle(for: dev1.id)!
+				let createdCount = UndoMockSDK.createdTabsCount
+
+				let result = coordinator.tidyTodayTabs(in: space.id)!
+				precondition(result.createdFolderIDs.count == 2)
+				precondition(coordinator.undoStack.undoActionName == "Tidy Tabs")
+
+				// Undo Tidy Tabs: restores all root positions and deletes Tidy folders.
+				precondition(coordinator.undoWorkspaceAction())
+				let rootAfterUndo = coordinator.snapshot.items
+					.filter { $0.spaceID == space.id && $0.section == .today && $0.parentFolderID == nil }
+					.sorted { $0.sortOrder < $1.sortOrder }
+				precondition(rootAfterUndo.map(\.id) == [existingFolder.id, dev1.id, doc1.id, dev2.id, singleton.id, doc2.id])
+				precondition(rootAfterUndo.map(\.sortOrder) == [0, 1, 2, 3, 4, 5])
+				for createdID in result.createdFolderIDs {
+					precondition(!coordinator.snapshot.items.contains { $0.id == createdID })
+				}
+				precondition(coordinator.liveHandle(for: dev1.id) == liveDev1Handle)
+				precondition(UndoMockSDK.closedTabs.isEmpty && UndoMockSDK.createdTabsCount == createdCount)
+
+				// Redo Tidy Tabs: recreates folders with original IDs and regroups.
+				precondition(coordinator.redoWorkspaceAction())
+				for createdID in result.createdFolderIDs {
+					precondition(coordinator.snapshot.items.contains { $0.id == createdID && $0.kind == .folder })
+				}
+				let reloadedDev1 = coordinator.snapshot.items.first { $0.id == dev1.id }!
+				let reloadedDev2 = coordinator.snapshot.items.first { $0.id == dev2.id }!
+				precondition(reloadedDev1.parentFolderID != nil && reloadedDev1.parentFolderID == reloadedDev2.parentFolderID)
+				precondition(coordinator.liveHandle(for: dev1.id) == liveDev1Handle)
+			}
+
+			// Confirm SQLite persistence on reopen.
+			let verifyStore = try WorkspaceStore(databaseURL: dbURL)
+			defer { verifyStore.close() }
+			let persistedFolders = try verifyStore.loadSnapshot().items.filter { $0.kind == .folder }
+			precondition(persistedFolders.count == 3)
+		} catch {
+			preconditionFailure("testUndoRedoTidyTabsBatch failed: \(error)")
+		}
+	}
+
+	// MARK: - Test 8: Clear Today Batch
+
+	static func testUndoRedoClearTodayBatch() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+		let tab0 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Clear 0", currentURL: "https://c0.example/", sortOrder: 0)
+		let audioTab = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Audio", currentURL: "https://audio.example/", sortOrder: 1)
+		let tab2 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Clear 2", currentURL: "https://c2.example/", sortOrder: 2)
+
+		UndoMockSDK.reset()
+		var api = UndoMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space],
+				items: [tab0, audioTab, tab2],
+				boosts: [],
+				setActiveSpaceID: space.id
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let profileHandle = coordinator.profileHandle(for: profile.id)!
+				UndoMockSDK.emitProfileReady(profile: profileHandle)
+
+				coordinator.activateItem(audioTab.id)
+				coordinator.setTabExemption(TabExemptionFlags(isPlayingAudio: true), for: audioTab.id)
+				coordinator.activateItem(tab0.id)
+				let tab0Handle = coordinator.liveHandle(for: tab0.id)!
+
+				let cleared = coordinator.clearTodayTabs(in: space.id)
+				precondition(cleared.count == 2)
+				precondition(UndoMockSDK.closedTabs.contains(tab0Handle))
+				precondition(coordinator.searchArchives(query: "", limit: 10).count == 2)
+				precondition(coordinator.undoStack.undoActionName == "Clear Today Tabs")
+
+				// Undo Clear Today restores both cleared tabs around protected audioTab and deletes archives.
+				precondition(coordinator.undoWorkspaceAction())
+				let todayAfterUndo = coordinator.snapshot.items
+					.filter { $0.spaceID == space.id && $0.section == .today }
+					.sorted { $0.sortOrder < $1.sortOrder }
+				precondition(todayAfterUndo.map(\.id) == [tab0.id, audioTab.id, tab2.id])
+				precondition(todayAfterUndo.map(\.sortOrder) == [0, 1, 2])
+				precondition(coordinator.searchArchives(query: "", limit: 10).isEmpty)
+
+				// Redo Clear Today re-archives & removes both tabs again.
+				precondition(coordinator.redoWorkspaceAction())
+				let remaining = coordinator.snapshot.items.filter { $0.spaceID == space.id && $0.section == .today }
+				precondition(remaining.map(\.id) == [audioTab.id])
+				precondition(coordinator.searchArchives(query: "", limit: 10).count == 2)
+			}
+		} catch {
+			preconditionFailure("testUndoRedoClearTodayBatch failed: \(error)")
+		}
+	}
+
+	// MARK: - Test 9: Deleted Space With Nested Folders & Tabs
+
+	static func testUndoRedoDeletedSpaceWithNestedHierarchy() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space1 = SpaceRecord(profileID: profile.id, name: "Space 1", sortOrder: 0)
+		let space2 = SpaceRecord(profileID: profile.id, name: "Space 2", sortOrder: 1)
+		let s1Pin = SidebarItemRecord(profileID: profile.id, spaceID: space1.id, section: .pinned, kind: .tab, title: "S1 Pin", anchorURL: "https://s1.example/", sortOrder: 0)
+
+		let outerFolder = SidebarItemRecord(profileID: profile.id, spaceID: space2.id, section: .pinned, kind: .folder, title: "Outer", sortOrder: 0)
+		let innerFolder = SidebarItemRecord(profileID: profile.id, spaceID: space2.id, parentFolderID: outerFolder.id, section: .pinned, kind: .folder, title: "Inner", sortOrder: 0)
+		let nestedPin = SidebarItemRecord(profileID: profile.id, spaceID: space2.id, parentFolderID: innerFolder.id, section: .pinned, kind: .tab, title: "Nested Pin", anchorURL: "https://nested.example/", sortOrder: 0)
+		let s2Today = SidebarItemRecord(profileID: profile.id, spaceID: space2.id, section: .today, kind: .tab, title: "S2 Today", currentURL: "https://s2-today.example/", sortOrder: 0)
+
+		UndoMockSDK.reset()
+		var api = UndoMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space1, space2],
+				items: [s1Pin, outerFolder, innerFolder, nestedPin, s2Today],
+				boosts: [],
+				setActiveSpaceID: space1.id
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			try withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let profileHandle = coordinator.profileHandle(for: profile.id)!
+				UndoMockSDK.emitProfileReady(profile: profileHandle)
+
+				coordinator.switchToSpace(space2.id)
+				coordinator.activateItem(nestedPin.id)
+				let s2Handle = coordinator.liveHandle(for: nestedPin.id)!
+
+				// Delete active space2 -> closes s2Handle, switches to space1.
+				try coordinator.deleteSpace(space2.id)
+				precondition(UndoMockSDK.closedTabs.contains(s2Handle))
+				precondition(coordinator.activeSpace?.id == space1.id)
+				precondition(!coordinator.snapshot.spaces.contains { $0.id == space2.id })
+				precondition(coordinator.undoStack.undoActionName == "Delete Space")
+
+				// Undo restores space2, nested folder hierarchy, switches back to space2, and reactivates nestedPin.
+				precondition(coordinator.undoWorkspaceAction())
+				precondition(coordinator.activeSpace?.id == space2.id)
+				precondition(coordinator.activeItem?.id == nestedPin.id)
+				let reactivatedHandle = coordinator.liveHandle(for: nestedPin.id)
+				precondition(reactivatedHandle != nil && UndoMockSDK.attachedHandle == reactivatedHandle)
+
+				let restoredItems = coordinator.snapshot.items.filter { $0.spaceID == space2.id }
+				precondition(Set(restoredItems.map(\.id)) == [outerFolder.id, innerFolder.id, nestedPin.id, s2Today.id])
+				precondition(restoredItems.first { $0.id == innerFolder.id }?.parentFolderID == outerFolder.id)
+				precondition(restoredItems.first { $0.id == nestedPin.id }?.parentFolderID == innerFolder.id)
+
+				// Redo deletes space2 again, closes live handle, and switches back to space1.
+				precondition(coordinator.redoWorkspaceAction())
+				precondition(UndoMockSDK.closedTabs.contains(reactivatedHandle!))
+				precondition(coordinator.activeSpace?.id == space1.id)
+				precondition(!coordinator.snapshot.spaces.contains { $0.id == space2.id })
+				precondition(coordinator.snapshot.items.filter { $0.spaceID == space2.id }.isEmpty)
+			}
+		} catch {
+			preconditionFailure("testUndoRedoDeletedSpaceWithNestedHierarchy failed: \(error)")
+		}
+	}
+
+	// MARK: - Test 10: Shortcuts & Edit Menu Validation
+
+	static func testShortcutsAndEditMenuValidation() {
+		precondition(BrowserCommand(event: makeKeyEvent("T", [.command, .shift], 17)) == .reopenClosedTab)
+		precondition(BrowserCommand(event: makeKeyEvent("z", [.command, .option], 6)) == .undoWorkspace)
+		precondition(BrowserCommand(event: makeKeyEvent("Z", [.command, .option, .shift], 6)) == .redoWorkspace)
+
+		// Standard Cmd+Z and Cmd+Shift+Z must remain unassigned in BrowserCommand so AppKit responder chain handles text editing.
+		precondition(BrowserCommand(event: makeKeyEvent("z", .command, 6)) == nil)
+		precondition(BrowserCommand(event: makeKeyEvent("Z", [.command, .shift], 6)) == nil)
+
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+		let tabA = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Alpha", currentURL: "https://alpha.example/", sortOrder: 0)
+		let tabB = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Beta", currentURL: "https://beta.example/", sortOrder: 1)
+
+		UndoMockSDK.reset()
+		var api = UndoMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space],
+				items: [tabA, tabB],
+				boosts: [],
+				setActiveSpaceID: space.id
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let profileHandle = coordinator.profileHandle(for: profile.id)!
+				UndoMockSDK.emitProfileReady(profile: profileHandle)
+
+				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+				let mainMenu = NSApp.mainMenu!
+				let editMenu = mainMenu.items.compactMap(\.submenu).first { $0.title == "Edit" }!
+
+				let standardUndo = editMenu.items.first { $0.action == NSSelectorFromString("undo:") }!
+				let standardRedo = editMenu.items.first { $0.action == NSSelectorFromString("redo:") }!
+				precondition(standardUndo.keyEquivalent == "z" && standardUndo.keyEquivalentModifierMask == .command)
+				precondition(standardRedo.keyEquivalent.lowercased() == "z" && standardRedo.keyEquivalentModifierMask == [.command, .shift])
+
+				let undoWorkspaceItem = editMenu.items.first { ($0.representedObject as? BrowserCommand) == .undoWorkspace }!
+				let redoWorkspaceItem = editMenu.items.first { ($0.representedObject as? BrowserCommand) == .redoWorkspace }!
+				let reopenClosedItem = editMenu.items.first { ($0.representedObject as? BrowserCommand) == .reopenClosedTab }!
+
+				precondition(!coordinator.validateMenuItem(undoWorkspaceItem) && undoWorkspaceItem.title == "Undo Workspace Action")
+				precondition(!coordinator.validateMenuItem(redoWorkspaceItem) && redoWorkspaceItem.title == "Redo Workspace Action")
+				precondition(!coordinator.validateMenuItem(reopenClosedItem))
+
+				coordinator.closeItem(tabA.id)
+				precondition(coordinator.validateMenuItem(undoWorkspaceItem) && undoWorkspaceItem.title == "Undo Close Tab")
+				precondition(!coordinator.validateMenuItem(redoWorkspaceItem))
+				precondition(coordinator.validateMenuItem(reopenClosedItem))
+
+				// Cmd+Option+Z undoes Close Tab via ArcWindow.performKeyEquivalent.
+				precondition(window.performKeyEquivalent(with: makeKeyEvent("z", [.command, .option], 6)))
+				precondition(coordinator.snapshot.items.contains { $0.id == tabA.id })
+				precondition(!coordinator.validateMenuItem(undoWorkspaceItem))
+				precondition(coordinator.validateMenuItem(redoWorkspaceItem) && redoWorkspaceItem.title == "Redo Close Tab")
+
+				// Cmd+Option+Shift+Z redoes Close Tab via ArcWindow.performKeyEquivalent.
+				precondition(window.performKeyEquivalent(with: makeKeyEvent("Z", [.command, .option, .shift], 6)))
+				precondition(!coordinator.snapshot.items.contains { $0.id == tabA.id })
+				precondition(coordinator.validateMenuItem(reopenClosedItem))
+
+				// Cmd+Shift+T reopens last closed tab via ArcWindow.performKeyEquivalent.
+				precondition(window.performKeyEquivalent(with: makeKeyEvent("T", [.command, .shift], 17)))
+				let reopened = coordinator.snapshot.items.first { $0.title == "Alpha" && $0.currentURL == "https://alpha.example/" }
+				precondition(reopened != nil)
+				precondition(!coordinator.validateMenuItem(reopenClosedItem))
+			}
+		} catch {
+			preconditionFailure("testShortcutsAndEditMenuValidation failed: \(error)")
+		}
+	}
+}
+
+private enum UndoMockSDK {
+	static var callback: ri_event_callback?
+	static var context: UnsafeMutableRawPointer?
+	static var nextHandle: ri_handle = 200
+	static var attachedHandle: ri_handle?
+	static var closedTabs: [ri_handle] = []
+	static var liveTabs: Set<ri_handle> = []
+	static var createdTabsCount = 0
+	static var failNextClose = false
+
+	static func reset() {
+		callback = nil
+		context = nil
+		nextHandle = 200
+		attachedHandle = nil
+		closedTabs.removeAll()
+		liveTabs.removeAll()
+		createdTabsCount = 0
+		failNextClose = false
+	}
+
+	static func emitProfileReady(profile: ri_handle) {
+		var event = ri_event()
+		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+		event.type = RI_PROFILE_READY
+		event.profile = profile
+		event.code = Int32(RI_OK.rawValue)
+		withUnsafePointer(to: &event) { callback?(context, $0) }
+	}
+
+	static func makeAPI() -> ri_api_v2 {
+		var api = ri_api_v2()
+		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
+		api.api_version = RI_API_VERSION_2
+
+		api.set_event_callback = { callback, context in
+			UndoMockSDK.callback = callback
+			UndoMockSDK.context = context
+			return RI_OK
+		}
+		api.profile_open = { _, outProfile in
+			let handle = UndoMockSDK.nextHandle
+			UndoMockSDK.nextHandle += 1
+			outProfile?.pointee = handle
+			return RI_OK
+		}
+		api.profile_close = { _ in RI_OK }
+		api.omnibar_open = { _, _, _, outSession in
+			let handle = UndoMockSDK.nextHandle
+			UndoMockSDK.nextHandle += 1
+			outSession?.pointee = handle
+			return RI_OK
+		}
+		api.omnibar_close = { _ in RI_OK }
+		api.omnibar_cancel = { _ in RI_OK }
+		api.favicon_open = { _, _, _, outSession in
+			let handle = UndoMockSDK.nextHandle
+			UndoMockSDK.nextHandle += 1
+			outSession?.pointee = handle
+			return RI_OK
+		}
+		api.favicon_close = { _ in RI_OK }
+		api.favicon_query = { _, _, _ in RI_OK }
+		api.favicon_cancel = { _ in RI_OK }
+		api.tab_create = { _, _, outTab in
+			let handle = UndoMockSDK.nextHandle
+			UndoMockSDK.nextHandle += 1
+			UndoMockSDK.liveTabs.insert(handle)
+			UndoMockSDK.createdTabsCount += 1
+			outTab?.pointee = handle
+			return RI_OK
+		}
+		api.tab_close = { handle in
+			precondition(UndoMockSDK.liveTabs.contains(handle), "must not close non-live tab \(handle)")
+			if UndoMockSDK.failNextClose {
+				UndoMockSDK.failNextClose = false
+				return RI_FAILED
+			}
+			UndoMockSDK.liveTabs.remove(handle)
+			UndoMockSDK.closedTabs.append(handle)
+			if UndoMockSDK.attachedHandle == handle {
+				UndoMockSDK.attachedHandle = nil
+			}
+			return RI_OK
+		}
+		api.tab_attach = { handle, _ in
+			precondition(UndoMockSDK.liveTabs.contains(handle), "must not attach non-live tab \(handle)")
+			UndoMockSDK.attachedHandle = handle
+			return RI_OK
+		}
+		api.tab_detach = { handle in
+			precondition(UndoMockSDK.liveTabs.contains(handle), "must not detach non-live tab \(handle)")
+			if UndoMockSDK.attachedHandle == handle {
+				UndoMockSDK.attachedHandle = nil
+			}
+			return RI_OK
+		}
+		api.tab_focus = { _ in RI_OK }
+		return api
+	}
+}

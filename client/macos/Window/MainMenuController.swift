@@ -57,6 +57,10 @@ final class MainMenuController {
         let redoItem = editMenu.addItem(withTitle: "Redo", action: NSSelectorFromString("redo:"), keyEquivalent: "Z")
         redoItem.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(NSMenuItem.separator())
+        add(.undoWorkspace, to: editMenu)
+        add(.redoWorkspace, to: editMenu)
+        add(.reopenClosedTab, to: editMenu)
+        editMenu.addItem(NSMenuItem.separator())
         let cutItem = editMenu.addItem(withTitle: "Cut", action: NSSelectorFromString("cut:"), keyEquivalent: "x")
         cutItem.keyEquivalentModifierMask = .command
         let copyItem = editMenu.addItem(withTitle: "Copy", action: NSSelectorFromString("copy:"), keyEquivalent: "c")
