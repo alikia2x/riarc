@@ -82,8 +82,13 @@ final class ProfileImportResolver {
 	private var resolvedBySourceKey: [String: ProfileRecord] = [:]
 	private(set) var createdProfiles: [ProfileRecord] = []
 	private var nextSortOrder: Int
+	private var nextFavoriteSortOrderByProfileID: [UUID: Int]
 
-	init(existingProfileKeys: Set<String>, existingProfiles: [ProfileRecord]) {
+	init(
+		existingProfileKeys: Set<String>,
+		existingProfiles: [ProfileRecord],
+		baseFavoriteSortOrderByProfileID: [UUID: Int] = [:]
+	) {
 		var keys = existingProfileKeys
 		var byKey: [String: ProfileRecord] = [:]
 		for profile in existingProfiles {
@@ -95,6 +100,7 @@ final class ProfileImportResolver {
 		self.usedKeys = keys
 		self.existingByKey = byKey
 		self.nextSortOrder = (existingProfiles.map(\.sortOrder).max() ?? -1) + 1
+		self.nextFavoriteSortOrderByProfileID = baseFavoriteSortOrderByProfileID
 	}
 
 	func resolve(sourceKey: String, preferredEngineKey: String, displayName: String) -> ProfileRecord {
@@ -127,6 +133,28 @@ final class ProfileImportResolver {
 		return record
 	}
 
+	func allocateFavoriteSortOrder(for profileID: UUID) -> Int {
+		let order = nextFavoriteSortOrderByProfileID[profileID, default: 0]
+		nextFavoriteSortOrderByProfileID[profileID] = order + 1
+		return order
+	}
+
+	func filterCreatedProfiles(referencedBy spaces: [SpaceRecord], items: [SidebarItemRecord], boosts: [ImportedBoostRecord]) -> [ProfileRecord] {
+		var referencedIDs: Set<UUID> = []
+		for space in spaces {
+			referencedIDs.insert(space.profileID)
+		}
+		for item in items {
+			referencedIDs.insert(item.profileID)
+		}
+		for boost in boosts {
+			if let profileID = boost.profileID {
+				referencedIDs.insert(profileID)
+			}
+		}
+		return createdProfiles.filter { referencedIDs.contains($0.id) }
+	}
+
 	private func matchingExistingProfile(for preferredEngineKey: String) -> ProfileRecord? {
 		if let exact = existingByKey[preferredEngineKey] {
 			return exact
@@ -136,6 +164,10 @@ final class ProfileImportResolver {
 				return defaultExact
 			}
 			return existingByKey.values.first { $0.engineKey.caseInsensitiveCompare("default") == .orderedSame }
+		}
+		let sanitized = ProfileKeySanitizer.sanitize(preferredEngineKey, existingKeys: [])
+		if let sanitizedMatch = existingByKey[sanitized] {
+			return sanitizedMatch
 		}
 		return nil
 	}
@@ -147,12 +179,14 @@ enum WorkspaceImporter {
 		source: ImportSource,
 		existingProfileKeys: Set<String> = [],
 		existingProfiles: [ProfileRecord] = [],
-		baseSortOrder: Int = 0
+		baseSortOrder: Int = 0,
+		baseFavoriteSortOrderByProfileID: [UUID: Int] = [:]
 	) throws -> WorkspaceImportPlan {
 		let standardized = url.standardizedFileURL
 		let resolver = ProfileImportResolver(
 			existingProfileKeys: existingProfileKeys,
-			existingProfiles: existingProfiles
+			existingProfiles: existingProfiles,
+			baseFavoriteSortOrderByProfileID: baseFavoriteSortOrderByProfileID
 		)
 
 		let plan: WorkspaceImportPlan

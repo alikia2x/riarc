@@ -1300,12 +1300,23 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	func importWorkspace(from url: URL, source: ImportSource) throws -> ImportSummary {
 		let existingKeys = Set(state.snapshot.profiles.map(\.engineKey))
 		let baseSortOrder = (state.snapshot.spaces.map(\.sortOrder).max() ?? -1) + 1
+		var baseFavoriteSortOrderByProfileID: [UUID: Int] = [:]
+		for profile in state.snapshot.profiles {
+			let existingMax = state.containerSiblings(
+				profileID: profile.id,
+				section: .favorite,
+				spaceID: nil,
+				parentFolderID: nil
+			).map(\.sortOrder).max() ?? -1
+			baseFavoriteSortOrderByProfileID[profile.id] = existingMax + 1
+		}
 		let plan = try WorkspaceImporter.buildPlan(
 			from: url,
 			source: source,
 			existingProfileKeys: existingKeys,
 			existingProfiles: state.snapshot.profiles,
-			baseSortOrder: baseSortOrder
+			baseSortOrder: baseSortOrder,
+			baseFavoriteSortOrderByProfileID: baseFavoriteSortOrderByProfileID
 		)
 
 		let previousActiveSpaceID = state.activeSpace?.id

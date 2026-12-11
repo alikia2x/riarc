@@ -33,21 +33,8 @@ enum ArcImporter {
 			throw WorkspaceImporterError.fileNotFound(sidebarURL)
 		}
 
-		let sidebarData: Data
-		do {
-			sidebarData = try Data(contentsOf: sidebarURL)
-		} catch {
-			throw WorkspaceImporterError.malformedData("Unable to read StorableSidebar.json: \(error.localizedDescription)")
-		}
-
-		let rawJSON: Any
-		do {
-			rawJSON = try JSONSerialization.jsonObject(with: sidebarData, options: [])
-		} catch {
-			throw WorkspaceImporterError.malformedData("Invalid JSON in StorableSidebar.json: \(error.localizedDescription)")
-		}
-
-		guard let root = rawJSON as? [String: Any],
+		let rootAny = try readJSON(at: sidebarURL, label: "StorableSidebar.json")
+		guard let root = rootAny as? [String: Any],
 		      let sidebar = root["sidebar"] as? [String: Any],
 		      let containers = sidebar["containers"] as? [[String: Any]],
 		      let primaryContainer = containers.first(where: { $0["spaces"] != nil || $0["items"] != nil })
@@ -55,7 +42,7 @@ enum ArcImporter {
 			throw WorkspaceImporterError.malformedData("Missing sidebar container in StorableSidebar.json.")
 		}
 
-		let windowMetadata = loadWindowMetadata(in: baseDirectory)
+		let windowMetadata = try loadWindowMetadata(in: baseDirectory)
 		let itemsByID = buildItemsIndex(from: primaryContainer["items"])
 
 		var importedItems: [SidebarItemRecord] = []
@@ -66,32 +53,36 @@ enum ArcImporter {
 			transformKey: parseProfileSpec(_:),
 			transformValue: { $0 as? String }
 		)
-		var favoriteSortOrderByProfile: [UUID: Int] = [:]
 		for (profileSpec, containerID) in topAppsPairs {
+			guard let containerDict = itemsByID[containerID] else { continue }
+			var pendingOrder = 0
+			var pendingFavorites: [SidebarItemRecord] = []
+			var visited: Set<String> = [containerID]
+			let placeholderProfileID = UUID()
+			let childIDs = stringArray(containerDict["childrenIds"])
+			collectFlattenedTabs(
+				childIDs: childIDs,
+				itemsByID: itemsByID,
+				profileID: placeholderProfileID,
+				spaceID: nil,
+				section: .favorite,
+				nextSortOrder: &pendingOrder,
+				visited: &visited,
+				into: &pendingFavorites
+			)
+			guard !pendingFavorites.isEmpty else { continue }
+
 			let profile = resolver.resolve(
 				sourceKey: profileSpec.sourceKey,
 				preferredEngineKey: profileSpec.engineKey,
 				displayName: profileSpec.displayName
 			)
 			profileBySourceKey[profileSpec.sourceKey] = profile
-
-			if let containerDict = itemsByID[containerID] {
-				let startOrder = favoriteSortOrderByProfile[profile.id, default: 0]
-				var nextOrder = startOrder
-				var visited: Set<String> = [containerID]
-				let childIDs = stringArray(containerDict["childrenIds"])
-				collectFlattenedTabs(
-					childIDs: childIDs,
-					itemsByID: itemsByID,
-					profileID: profile.id,
-					spaceID: nil,
-					section: .favorite,
-					nextSortOrder: &nextOrder,
-					visited: &visited,
-					into: &importedItems
-				)
-				favoriteSortOrderByProfile[profile.id] = nextOrder
+			for index in pendingFavorites.indices {
+				pendingFavorites[index].profileID = profile.id
+				pendingFavorites[index].sortOrder = resolver.allocateFavoriteSortOrder(for: profile.id)
 			}
+			importedItems.append(contentsOf: pendingFavorites)
 		}
 
 		let spacePairs = alternatingPairs(
@@ -142,6 +133,7 @@ enum ArcImporter {
 
 			if let pinnedContainerID, let containerDict = itemsByID[pinnedContainerID] {
 				var visited: Set<String> = [pinnedContainerID]
+				var nextPinnedOrder = 0
 				let childIDs = stringArray(containerDict["childrenIds"])
 				collectPinnedTree(
 					childIDs: childIDs,
@@ -150,6 +142,7 @@ enum ArcImporter {
 					spaceID: spaceRecord.id,
 					parentFolderID: nil,
 					expandedItemIDs: windowMetadata.expandedItemIDs,
+					sortOrder: &nextPinnedOrder,
 					visited: &visited,
 					into: &importedItems
 				)
@@ -172,16 +165,21 @@ enum ArcImporter {
 			}
 		}
 
-		let boosts = loadBoosts(
+		let boosts = try loadBoosts(
 			in: baseDirectory,
 			defaultProfileID: profileBySourceKey["default"]?.id ?? resolver.createdProfiles.first?.id,
 			profileBySourceKey: profileBySourceKey
 		)
 
 		let activeSpaceID = windowMetadata.focusedSpaceID.flatMap { spaceIDMap[$0] } ?? importedSpaces.first?.id
+		let referencedProfiles = resolver.filterCreatedProfiles(
+			referencedBy: importedSpaces,
+			items: importedItems,
+			boosts: boosts
+		)
 
 		return WorkspaceImportPlan(
-			profiles: resolver.createdProfiles,
+			profiles: referencedProfiles,
 			spaces: importedSpaces,
 			items: importedItems,
 			boosts: boosts,
@@ -283,12 +281,13 @@ enum ArcImporter {
 		return (pinnedID, unpinnedID)
 	}
 
-	private static func loadWindowMetadata(in directory: URL) -> WindowMetadata {
+	private static func loadWindowMetadata(in directory: URL) throws -> WindowMetadata {
 		let windowsURL = directory.appendingPathComponent("StorableWindows.json", isDirectory: false)
-		guard FileManager.default.fileExists(atPath: windowsURL.path),
-		      let data = try? Data(contentsOf: windowsURL),
-		      let root = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] else {
+		guard FileManager.default.fileExists(atPath: windowsURL.path) else {
 			return WindowMetadata(expandedItemIDs: nil, focusedSpaceID: nil)
+		}
+		guard let root = try readJSON(at: windowsURL, label: "StorableWindows.json") as? [String: Any] else {
+			throw WorkspaceImporterError.malformedData("StorableWindows.json root must be a JSON object.")
 		}
 
 		var expandedIDs: Set<String> = []
@@ -337,10 +336,10 @@ enum ArcImporter {
 		spaceID: UUID,
 		parentFolderID: UUID?,
 		expandedItemIDs: Set<String>?,
+		sortOrder: inout Int,
 		visited: inout Set<String>,
 		into output: inout [SidebarItemRecord]
 	) {
-		var sortOrder = 0
 		for childID in childIDs {
 			guard visited.insert(childID).inserted,
 			      let itemDict = itemsByID[childID] else {
@@ -388,6 +387,7 @@ enum ArcImporter {
 				output.append(folder)
 				sortOrder += 1
 
+				var folderChildOrder = 0
 				let nestedChildIDs = stringArray(itemDict["childrenIds"])
 				collectPinnedTree(
 					childIDs: nestedChildIDs,
@@ -396,6 +396,7 @@ enum ArcImporter {
 					spaceID: spaceID,
 					parentFolderID: folderID,
 					expandedItemIDs: expandedItemIDs,
+					sortOrder: &folderChildOrder,
 					visited: &visited,
 					into: &output
 				)
@@ -428,35 +429,17 @@ enum ArcImporter {
 				}
 			} else if dataDict["itemContainer"] != nil {
 				let nestedChildIDs = stringArray(itemDict["childrenIds"])
-				for nestedID in nestedChildIDs {
-					guard visited.insert(nestedID).inserted,
-					      let nestedDict = itemsByID[nestedID] else {
-						continue
-					}
-					var single = [nestedID]
-					if let nestedData = nestedDict["data"] as? [String: Any],
-					   let nestedTab = nestedData["tab"] as? [String: Any] {
-						let nestedCreatedAt = (nestedDict["createdAt"] as? Double).map { Date(timeIntervalSinceReferenceDate: $0) } ?? createdAt
-						let nestedUnread = (nestedDict["isUnread"] as? Bool) ?? false
-						let nestedRawTitle = (nestedDict["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-						if let tab = makeTabRecord(
-							tabDict: nestedTab,
-							rawTitle: nestedRawTitle,
-							isUnread: nestedUnread,
-							createdAt: nestedCreatedAt,
-							profileID: profileID,
-							spaceID: spaceID,
-							parentFolderID: parentFolderID,
-							section: .pinned,
-							sortOrder: sortOrder
-						) {
-							output.append(tab)
-							sortOrder += 1
-						}
-					} else {
-						_ = single.popLast()
-					}
-				}
+				collectPinnedTree(
+					childIDs: nestedChildIDs,
+					itemsByID: itemsByID,
+					profileID: profileID,
+					spaceID: spaceID,
+					parentFolderID: parentFolderID,
+					expandedItemIDs: expandedItemIDs,
+					sortOrder: &sortOrder,
+					visited: &visited,
+					into: &output
+				)
 			}
 		}
 	}
@@ -708,45 +691,73 @@ enum ArcImporter {
 		)
 	}
 
-	// MARK: - Optional Boosts
+	// MARK: - Optional Boosts & JSON Reader
+
+	private static func readJSON(at url: URL, label: String) throws -> Any {
+		let data: Data
+		do {
+			data = try Data(contentsOf: url)
+		} catch {
+			throw WorkspaceImporterError.malformedData("Unable to read \(label): \(error.localizedDescription)")
+		}
+		do {
+			return try JSONSerialization.jsonObject(with: data, options: [])
+		} catch {
+			throw WorkspaceImporterError.malformedData("Invalid JSON in \(label): \(error.localizedDescription)")
+		}
+	}
 
 	private static func loadBoosts(
 		in directory: URL,
 		defaultProfileID: UUID?,
 		profileBySourceKey: [String: ProfileRecord]
-	) -> [ImportedBoostRecord] {
+	) throws -> [ImportedBoostRecord] {
 		var result: [ImportedBoostRecord] = []
 		let fm = FileManager.default
 
 		let storableBoostsURL = directory.appendingPathComponent("StorableBoosts.json", isDirectory: false)
-		if fm.fileExists(atPath: storableBoostsURL.path),
-		   let data = try? Data(contentsOf: storableBoostsURL),
-		   let json = try? JSONSerialization.jsonObject(with: data, options: []) {
-			result.append(contentsOf: parseBoostJSON(json, baseDir: directory, defaultProfileID: defaultProfileID, profileBySourceKey: profileBySourceKey))
+		if fm.fileExists(atPath: storableBoostsURL.path) {
+			let json = try readJSON(at: storableBoostsURL, label: "StorableBoosts.json")
+			try result.append(contentsOf: parseBoostJSON(
+				json,
+				baseDir: directory,
+				defaultProfileID: defaultProfileID,
+				profileBySourceKey: profileBySourceKey
+			))
 		}
 
 		for dirName in ["Boosts", "CustomStyles"] {
 			let boostsDir = directory.appendingPathComponent(dirName, isDirectory: true)
 			var isDir: ObjCBool = false
-			guard fm.fileExists(atPath: boostsDir.path, isDirectory: &isDir), isDir.boolValue,
-			      let entries = try? fm.contentsOfDirectory(
+			guard fm.fileExists(atPath: boostsDir.path, isDirectory: &isDir), isDir.boolValue else {
+				continue
+			}
+
+			let entries: [URL]
+			do {
+				entries = try fm.contentsOfDirectory(
 					at: boostsDir,
 					includingPropertiesForKeys: [.isDirectoryKey],
 					options: [.skipsHiddenFiles]
-			      ) else {
-				continue
+				)
+			} catch {
+				throw WorkspaceImporterError.malformedData("Unable to read \(dirName) directory: \(error.localizedDescription)")
 			}
 
 			for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
 				let values = try? entry.resourceValues(forKeys: [.isDirectoryKey])
 				if values?.isDirectory == true {
-					if let boost = parseBoostDirectory(entry, defaultProfileID: defaultProfileID, profileBySourceKey: profileBySourceKey) {
+					if let boost = try parseBoostDirectory(entry, defaultProfileID: defaultProfileID, profileBySourceKey: profileBySourceKey) {
 						result.append(boost)
 					}
-				} else if entry.pathExtension.lowercased() == "json",
-				          let data = try? Data(contentsOf: entry),
-				          let json = try? JSONSerialization.jsonObject(with: data, options: []) {
-					result.append(contentsOf: parseBoostJSON(json, baseDir: boostsDir, defaultProfileID: defaultProfileID, profileBySourceKey: profileBySourceKey))
+				} else if entry.pathExtension.lowercased() == "json" {
+					let json = try readJSON(at: entry, label: entry.lastPathComponent)
+					try result.append(contentsOf: parseBoostJSON(
+						json,
+						baseDir: boostsDir,
+						defaultProfileID: defaultProfileID,
+						profileBySourceKey: profileBySourceKey
+					))
 				}
 			}
 		}
@@ -759,18 +770,24 @@ enum ArcImporter {
 		baseDir: URL,
 		defaultProfileID: UUID?,
 		profileBySourceKey: [String: ProfileRecord]
-	) -> [ImportedBoostRecord] {
+	) throws -> [ImportedBoostRecord] {
 		if let array = json as? [[String: Any]] {
-			return array.compactMap { parseSingleBoostDict($0, baseDir: baseDir, defaultProfileID: defaultProfileID, profileBySourceKey: profileBySourceKey) }
+			return try array.compactMap {
+				try parseSingleBoostDict($0, baseDir: baseDir, defaultProfileID: defaultProfileID, profileBySourceKey: profileBySourceKey)
+			}
 		}
 		if let dict = json as? [String: Any] {
 			if let nested = dict["boosts"] as? [[String: Any]] {
-				return nested.compactMap { parseSingleBoostDict($0, baseDir: baseDir, defaultProfileID: defaultProfileID, profileBySourceKey: profileBySourceKey) }
+				return try nested.compactMap {
+					try parseSingleBoostDict($0, baseDir: baseDir, defaultProfileID: defaultProfileID, profileBySourceKey: profileBySourceKey)
+				}
 			}
 			if let nested = dict["items"] as? [[String: Any]] {
-				return nested.compactMap { parseSingleBoostDict($0, baseDir: baseDir, defaultProfileID: defaultProfileID, profileBySourceKey: profileBySourceKey) }
+				return try nested.compactMap {
+					try parseSingleBoostDict($0, baseDir: baseDir, defaultProfileID: defaultProfileID, profileBySourceKey: profileBySourceKey)
+				}
 			}
-			if let single = parseSingleBoostDict(dict, baseDir: baseDir, defaultProfileID: defaultProfileID, profileBySourceKey: profileBySourceKey) {
+			if let single = try parseSingleBoostDict(dict, baseDir: baseDir, defaultProfileID: defaultProfileID, profileBySourceKey: profileBySourceKey) {
 				return [single]
 			}
 		}
@@ -781,25 +798,26 @@ enum ArcImporter {
 		_ dir: URL,
 		defaultProfileID: UUID?,
 		profileBySourceKey: [String: ProfileRecord]
-	) -> ImportedBoostRecord? {
+	) throws -> ImportedBoostRecord? {
 		let fm = FileManager.default
 		var manifestDict: [String: Any] = [:]
 		for manifestName in ["manifest.json", "boost.json", "info.json"] {
 			let candidate = dir.appendingPathComponent(manifestName, isDirectory: false)
-			if fm.fileExists(atPath: candidate.path),
-			   let data = try? Data(contentsOf: candidate),
-			   let parsed = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] {
+			if fm.fileExists(atPath: candidate.path) {
+				guard let parsed = try readJSON(at: candidate, label: manifestName) as? [String: Any] else {
+					throw WorkspaceImporterError.malformedData("\(manifestName) must be a JSON object.")
+				}
 				manifestDict = parsed
 				break
 			}
 		}
 
-		if var boost = parseSingleBoostDict(manifestDict, baseDir: dir, defaultProfileID: defaultProfileID, profileBySourceKey: profileBySourceKey) {
+		if var boost = try parseSingleBoostDict(manifestDict, baseDir: dir, defaultProfileID: defaultProfileID, profileBySourceKey: profileBySourceKey) {
 			if boost.css == nil {
-				boost.css = readOptionalText(in: dir, names: ["styles.css", "style.css", "boost.css"])
+				boost.css = try readOptionalText(in: dir, names: ["styles.css", "style.css", "boost.css"])
 			}
 			if boost.js == nil {
-				boost.js = readOptionalText(in: dir, names: ["script.js", "content.js", "boost.js"])
+				boost.js = try readOptionalText(in: dir, names: ["script.js", "content.js", "boost.js"])
 			}
 			if boost.css != nil || boost.js != nil {
 				return boost
@@ -813,7 +831,7 @@ enum ArcImporter {
 		baseDir: URL,
 		defaultProfileID: UUID?,
 		profileBySourceKey: [String: ProfileRecord]
-	) -> ImportedBoostRecord? {
+	) throws -> ImportedBoostRecord? {
 		let hostPattern: String? =
 			(dict["hostPattern"] as? String)
 			?? (dict["host"] as? String)
@@ -833,12 +851,22 @@ enum ArcImporter {
 
 		var css = (dict["css"] as? String) ?? (dict["style"] as? String)
 		if css == nil, let cssPath = dict["cssPath"] as? String {
-			css = try? String(contentsOf: baseDir.appendingPathComponent(cssPath), encoding: .utf8)
+			let cssURL = baseDir.appendingPathComponent(cssPath)
+			do {
+				css = try String(contentsOf: cssURL, encoding: .utf8)
+			} catch {
+				throw WorkspaceImporterError.malformedData("Unable to read boost CSS at \(cssURL.path): \(error.localizedDescription)")
+			}
 		}
 
 		var js = (dict["js"] as? String) ?? (dict["script"] as? String)
 		if js == nil, let jsPath = dict["jsPath"] as? String {
-			js = try? String(contentsOf: baseDir.appendingPathComponent(jsPath), encoding: .utf8)
+			let jsURL = baseDir.appendingPathComponent(jsPath)
+			do {
+				js = try String(contentsOf: jsURL, encoding: .utf8)
+			} catch {
+				throw WorkspaceImporterError.malformedData("Unable to read boost JS at \(jsURL.path): \(error.localizedDescription)")
+			}
 		}
 
 		let isEnabled = (dict["isEnabled"] as? Bool) ?? (dict["enabled"] as? Bool) ?? true
@@ -862,11 +890,16 @@ enum ArcImporter {
 		)
 	}
 
-	private static func readOptionalText(in dir: URL, names: [String]) -> String? {
+	private static func readOptionalText(in dir: URL, names: [String]) throws -> String? {
+		let fm = FileManager.default
 		for name in names {
 			let fileURL = dir.appendingPathComponent(name, isDirectory: false)
-			if let text = try? String(contentsOf: fileURL, encoding: .utf8) {
-				return text
+			if fm.fileExists(atPath: fileURL.path) {
+				do {
+					return try String(contentsOf: fileURL, encoding: .utf8)
+				} catch {
+					throw WorkspaceImporterError.malformedData("Unable to read boost file \(name): \(error.localizedDescription)")
+				}
 			}
 		}
 		return nil

@@ -54,7 +54,6 @@ enum SafariImporter {
 		)
 
 		var items: [SidebarItemRecord] = []
-		var favoriteSortOrder = 0
 		var pinnedSortOrder = 0
 
 		let topChildren = root["Children"] as? [[String: Any]] ?? []
@@ -74,16 +73,16 @@ enum SafariImporter {
 						if entryType == "WebBookmarkTypeProxy" {
 							continue
 						} else if entryType == "WebBookmarkTypeLeaf" {
+							let nextOrder = resolver.allocateFavoriteSortOrder(for: profile.id)
 							if let fav = makeLeafRecord(
 								entry,
 								profileID: profile.id,
 								spaceID: nil,
 								parentFolderID: nil,
 								section: .favorite,
-								sortOrder: favoriteSortOrder
+								sortOrder: nextOrder
 							) {
 								items.append(fav)
-								favoriteSortOrder += 1
 							}
 						} else if entryType == "WebBookmarkTypeList" {
 							collectPinnedList(
@@ -122,9 +121,10 @@ enum SafariImporter {
 		}
 
 		let spaces = items.isEmpty ? [] : [safariSpace]
+		let referencedProfiles = resolver.filterCreatedProfiles(referencedBy: spaces, items: items, boosts: [])
 
 		return WorkspaceImportPlan(
-			profiles: resolver.createdProfiles,
+			profiles: referencedProfiles,
 			spaces: spaces,
 			items: items,
 			boosts: [],
@@ -144,7 +144,14 @@ enum SafariImporter {
 		let children = listNode["Children"] as? [[String: Any]] ?? []
 		guard !children.isEmpty else { return }
 
-		let folderTitle = rawTitle.isEmpty ? "Untitled Folder" : rawTitle
+		let folderTitle: String
+		if rawTitle == "com.apple.ReadingList" {
+			folderTitle = "Reading List"
+		} else if !rawTitle.isEmpty {
+			folderTitle = rawTitle
+		} else {
+			folderTitle = "Untitled Folder"
+		}
 		let folderID = UUID()
 		let folder = SidebarItemRecord(
 			id: folderID,

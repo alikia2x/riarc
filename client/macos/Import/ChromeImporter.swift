@@ -45,20 +45,12 @@ enum ChromeImporter {
 				)
 			}
 
-			let preferredEngineKey = source.dirKey.caseInsensitiveCompare("Default") == .orderedSame
-				? "default"
-				: source.dirKey
-			let profile = resolver.resolve(
-				sourceKey: "chrome:\(source.dirKey)",
-				preferredEngineKey: preferredEngineKey,
-				displayName: source.displayName
-			)
-
+			let placeholderProfileID = UUID()
 			let spaceName = source.displayName.caseInsensitiveCompare("Default") == .orderedSame
 				? "Chrome"
 				: source.displayName
-			let space = SpaceRecord(
-				profileID: profile.id,
+			var space = SpaceRecord(
+				profileID: placeholderProfileID,
 				name: spaceName,
 				iconName: "globe",
 				theme: .default,
@@ -74,7 +66,7 @@ enum ChromeImporter {
 			   let children = bookmarkBar["children"] as? [[String: Any]] {
 				collectNodes(
 					children,
-					profileID: profile.id,
+					profileID: placeholderProfileID,
 					spaceID: space.id,
 					parentFolderID: nil,
 					startSortOrder: &topSortOrder,
@@ -93,7 +85,7 @@ enum ChromeImporter {
 				let folderID = UUID()
 				let folder = SidebarItemRecord(
 					id: folderID,
-					profileID: profile.id,
+					profileID: placeholderProfileID,
 					spaceID: space.id,
 					parentFolderID: nil,
 					section: .pinned,
@@ -108,7 +100,7 @@ enum ChromeImporter {
 				var nestedItems: [SidebarItemRecord] = []
 				collectNodes(
 					children,
-					profileID: profile.id,
+					profileID: placeholderProfileID,
 					spaceID: space.id,
 					parentFolderID: folderID,
 					startSortOrder: &nestedStart,
@@ -122,14 +114,27 @@ enum ChromeImporter {
 			}
 
 			if !profileItems.isEmpty {
+				let preferredEngineKey = source.dirKey.caseInsensitiveCompare("Default") == .orderedSame
+					? "default"
+					: source.dirKey
+				let profile = resolver.resolve(
+					sourceKey: "chrome:\(source.dirKey)",
+					preferredEngineKey: preferredEngineKey,
+					displayName: source.displayName
+				)
+				space.profileID = profile.id
+				for index in profileItems.indices {
+					profileItems[index].profileID = profile.id
+				}
 				spaces.append(space)
 				items.append(contentsOf: profileItems)
 				nextSpaceSortOrder += 1
 			}
 		}
 
+		let referencedProfiles = resolver.filterCreatedProfiles(referencedBy: spaces, items: items, boosts: [])
 		return WorkspaceImportPlan(
-			profiles: resolver.createdProfiles,
+			profiles: referencedProfiles,
 			spaces: spaces,
 			items: items,
 			boosts: [],
@@ -162,8 +167,14 @@ enum ChromeImporter {
 				throw WorkspaceImporterError.malformedData("Unable to read Chrome Local State: \(error.localizedDescription)")
 			}
 
-			guard let root = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] else {
-				throw WorkspaceImporterError.malformedData("Invalid JSON in Chrome Local State.")
+			let localStateAny: Any
+			do {
+				localStateAny = try JSONSerialization.jsonObject(with: data, options: [])
+			} catch {
+				throw WorkspaceImporterError.malformedData("Invalid JSON in Chrome Local State: \(error.localizedDescription)")
+			}
+			guard let root = localStateAny as? [String: Any] else {
+				throw WorkspaceImporterError.malformedData("Chrome Local State root must be a JSON object.")
 			}
 
 			if let profileDict = root["profile"] as? [String: Any],
@@ -186,28 +197,32 @@ enum ChromeImporter {
 			}
 		}
 
-		if let entries = try? fm.contentsOfDirectory(
-			at: url,
-			includingPropertiesForKeys: [.isDirectoryKey],
-			options: [.skipsHiddenFiles]
-		) {
-			let sortedEntries = entries.sorted { lhs, rhs in
-				let lName = lhs.lastPathComponent
-				let rName = rhs.lastPathComponent
-				if lName == "Default" && rName != "Default" { return true }
-				if rName == "Default" && lName != "Default" { return false }
-				return lName.localizedStandardCompare(rName) == .orderedAscending
-			}
-			for entry in sortedEntries {
-				let values = try? entry.resourceValues(forKeys: [.isDirectoryKey])
-				guard values?.isDirectory == true else { continue }
-				let dirKey = entry.lastPathComponent
-				guard !seenDirKeys.contains(dirKey) else { continue }
-				let bookmarksURL = entry.appendingPathComponent("Bookmarks", isDirectory: false)
-				if fm.fileExists(atPath: bookmarksURL.path) {
-					seenDirKeys.insert(dirKey)
-					sources.append(ChromeProfileSource(dirKey: dirKey, displayName: dirKey, bookmarksURL: bookmarksURL))
-				}
+		let entries: [URL]
+		do {
+			entries = try fm.contentsOfDirectory(
+				at: url,
+				includingPropertiesForKeys: [.isDirectoryKey],
+				options: [.skipsHiddenFiles]
+			)
+		} catch {
+			throw WorkspaceImporterError.malformedData("Unable to read Chrome directory at \(url.path): \(error.localizedDescription)")
+		}
+		let sortedEntries = entries.sorted { lhs, rhs in
+			let lName = lhs.lastPathComponent
+			let rName = rhs.lastPathComponent
+			if lName == "Default" && rName != "Default" { return true }
+			if rName == "Default" && lName != "Default" { return false }
+			return lName.localizedStandardCompare(rName) == .orderedAscending
+		}
+		for entry in sortedEntries {
+			let values = try? entry.resourceValues(forKeys: [.isDirectoryKey])
+			guard values?.isDirectory == true else { continue }
+			let dirKey = entry.lastPathComponent
+			guard !seenDirKeys.contains(dirKey) else { continue }
+			let bookmarksURL = entry.appendingPathComponent("Bookmarks", isDirectory: false)
+			if fm.fileExists(atPath: bookmarksURL.path) {
+				seenDirKeys.insert(dirKey)
+				sources.append(ChromeProfileSource(dirKey: dirKey, displayName: dirKey, bookmarksURL: bookmarksURL))
 			}
 		}
 

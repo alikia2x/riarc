@@ -9,6 +9,7 @@ enum WorkspaceImporterTests {
 		testSafariXMLAndBinaryPlistImport()
 		testCoordinatorImportEndToEndKeepsTabsDormant()
 		testImportErrors()
+		testReviewerRegressionCases()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -943,6 +944,468 @@ enum WorkspaceImporterTests {
 			preconditionFailure("Expected emptyImport, got \(error)")
 		}
 		precondition(threwEmpty)
+	}
+
+	// MARK: - Regression Tests
+
+	static func testReviewerRegressionCases() {
+		testEmptyChromeAndArcTopAppsDoNotCreateOrphanProfiles()
+		testReimportReusesSanitizedProfileAndAppendsFavoriteSortOrders()
+		testArcNestedItemContainerUnwrapsListFolders()
+		testSafariReadingListDisplayTitleMapping()
+		testCorruptAuxiliaryFilesFailLoudly()
+	}
+
+	static func testEmptyChromeAndArcTopAppsDoNotCreateOrphanProfiles() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+
+		// 1. Empty Chrome profile ("Profile 2") must not create an orphan profile
+		let chromeDir = tempDir.appendingPathComponent("Chrome", isDirectory: true)
+		let defaultDir = chromeDir.appendingPathComponent("Default", isDirectory: true)
+		let emptyProfileDir = chromeDir.appendingPathComponent("Profile 2", isDirectory: true)
+		do {
+			try FileManager.default.createDirectory(at: defaultDir, withIntermediateDirectories: true)
+			try FileManager.default.createDirectory(at: emptyProfileDir, withIntermediateDirectories: true)
+			try writeJSON(
+				[
+					"profile": [
+						"info_cache": [
+							"Default": ["name": "Personal"],
+							"Profile 2": ["name": "Empty Profile"]
+						]
+					]
+				],
+				to: chromeDir.appendingPathComponent("Local State")
+			)
+			try writeJSON(
+				[
+					"roots": [
+						"bookmark_bar": [
+							"type": "folder",
+							"name": "Bookmarks Bar",
+							"children": [
+								["type": "url", "name": "Keep", "url": "https://keep.example/"]
+							]
+						]
+					]
+				],
+				to: defaultDir.appendingPathComponent("Bookmarks")
+			)
+			try writeJSON(
+				[
+					"roots": [
+						"bookmark_bar": ["type": "folder", "name": "Bookmarks Bar", "children": []],
+						"other": ["type": "folder", "name": "Other Bookmarks", "children": []],
+						"synced": ["type": "folder", "name": "Mobile Bookmarks", "children": []]
+					]
+				],
+				to: emptyProfileDir.appendingPathComponent("Bookmarks")
+			)
+
+			let chromePlan = try WorkspaceImporter.buildPlan(from: chromeDir, source: .chrome)
+			precondition(chromePlan.profiles.count == 1 && chromePlan.profiles[0].engineKey == "default",
+			             "empty Chrome profile must not create an orphan ProfileRecord")
+			precondition(chromePlan.spaces.count == 1)
+		} catch {
+			preconditionFailure("Empty Chrome profile regression failed: \(error)")
+		}
+
+		// 2. Empty Arc topAppsContainerIDs profile with no Spaces must not create an orphan profile
+		let arcFile = tempDir.appendingPathComponent("StorableSidebar.json")
+		do {
+			try writeJSON(
+				[
+					"version": 1,
+					"sidebar": [
+						"containers": [
+							["global": [String: Any]()],
+							[
+								"topAppsContainerIDs": [
+									["default": true], "top-default",
+									["custom": ["_0": ["directoryBasename": "Empty TopApps Profile"]]], "top-empty"
+								],
+								"spaces": [
+									"space-1",
+									[
+										"id": "space-1",
+										"title": "Main",
+										"profile": ["default": true],
+										"containerIDs": ["pinned", "pin-1"]
+									]
+								],
+								"items": [
+									"top-default",
+									[
+										"id": "top-default",
+										"childrenIds": ["fav-1"],
+										"data": ["itemContainer": [String: Any]()]
+									],
+									"fav-1",
+									[
+										"id": "fav-1",
+										"childrenIds": [],
+										"data": ["tab": ["savedURL": "https://fav.example/", "savedTitle": "Fav"]]
+									],
+									"top-empty",
+									[
+										"id": "top-empty",
+										"childrenIds": [],
+										"data": ["itemContainer": [String: Any]()]
+									],
+									"pin-1",
+									[
+										"id": "pin-1",
+										"childrenIds": [],
+										"data": ["itemContainer": [String: Any]()]
+									]
+								]
+							]
+						]
+					]
+				],
+				to: arcFile
+			)
+
+			let arcPlan = try WorkspaceImporter.buildPlan(from: arcFile, source: .arc)
+			precondition(arcPlan.profiles.count == 1 && arcPlan.profiles[0].engineKey == "default",
+			             "empty topAppsContainerIDs profile must not create an orphan ProfileRecord")
+		} catch {
+			preconditionFailure("Empty Arc topApps regression failed: \(error)")
+		}
+	}
+
+	static func testReimportReusesSanitizedProfileAndAppendsFavoriteSortOrders() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let arcDir = tempDir.appendingPathComponent("ArcImport", isDirectory: true)
+		let sidebarURL = arcDir.appendingPathComponent("StorableSidebar.json")
+
+		do {
+			try FileManager.default.createDirectory(at: arcDir, withIntermediateDirectories: true)
+			try writeJSON(
+				[
+					"version": 1,
+					"sidebar": [
+						"containers": [
+							["global": [String: Any]()],
+							[
+								"topAppsContainerIDs": [
+									["custom": ["_0": ["directoryBasename": "Profile 2"]]], "top-p2"
+								],
+								"spaces": [
+									"sp-2",
+									[
+										"id": "sp-2",
+										"title": "Work",
+										"profile": ["custom": ["_0": ["directoryBasename": "Profile 2"]]],
+										"containerIDs": ["pinned", "pin-p2"]
+									]
+								],
+								"items": [
+									"top-p2",
+									[
+										"id": "top-p2",
+										"childrenIds": ["fav-new-1", "fav-new-2"],
+										"data": ["itemContainer": [String: Any]()]
+									],
+									"fav-new-1",
+									[
+										"id": "fav-new-1",
+										"childrenIds": [],
+										"data": ["tab": ["savedURL": "https://new-1.example/", "savedTitle": "New One"]]
+									],
+									"fav-new-2",
+									[
+										"id": "fav-new-2",
+										"childrenIds": [],
+										"data": ["tab": ["savedURL": "https://new-2.example/", "savedTitle": "New Two"]]
+									],
+									"pin-p2",
+									[
+										"id": "pin-p2",
+										"childrenIds": [],
+										"data": ["itemContainer": [String: Any]()]
+									]
+								]
+							]
+						]
+					]
+				],
+				to: sidebarURL
+			)
+
+			// Seed existing Profile-2 with two existing favorites (sortOrder 0 and 1)
+			let existingProfile2 = ProfileRecord(engineKey: "Profile-2", name: "Profile 2", sortOrder: 1)
+			let existingSpace = SpaceRecord(profileID: existingProfile2.id, name: "Existing Work", sortOrder: 0)
+			let existingFav0 = SidebarItemRecord(
+				profileID: existingProfile2.id,
+				spaceID: nil,
+				section: .favorite,
+				kind: .tab,
+				title: "Existing 0",
+				anchorURL: "https://existing-0.example/",
+				sortOrder: 0
+			)
+			let existingFav1 = SidebarItemRecord(
+				profileID: existingProfile2.id,
+				spaceID: nil,
+				section: .favorite,
+				kind: .tab,
+				title: "Existing 1",
+				anchorURL: "https://existing-1.example/",
+				sortOrder: 1
+			)
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			try store.applyImport(
+				profiles: [existingProfile2],
+				spaces: [existingSpace],
+				items: [existingFav0, existingFav1],
+				boosts: [],
+				setActiveSpaceID: existingSpace.id
+			)
+
+			ImporterMockSDK.reset()
+			var api = ImporterMockSDK.makeAPI()
+			try withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let summary = try coordinator.importWorkspace(from: sidebarURL, source: .arc)
+				precondition(summary.profilesCount == 0, "re-importing Profile 2 must reuse existing Profile-2")
+				precondition(coordinator.snapshot.profiles.count == 1)
+				precondition(coordinator.snapshot.profiles[0].id == existingProfile2.id)
+
+				let favs = coordinator.snapshot.items
+					.filter { $0.profileID == existingProfile2.id && $0.section == .favorite }
+					.sorted { $0.sortOrder < $1.sortOrder }
+				precondition(favs.map(\.title) == ["Existing 0", "Existing 1", "New One", "New Two"])
+				precondition(favs.map(\.sortOrder) == [0, 1, 2, 3],
+				             "imported favorites must append after existing favorites without sortOrder collision")
+			}
+		} catch {
+			preconditionFailure("testReimportReusesSanitizedProfileAndAppendsFavoriteSortOrders failed: \(error)")
+		}
+	}
+
+	static func testArcNestedItemContainerUnwrapsListFolders() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let sidebarURL = tempDir.appendingPathComponent("StorableSidebar.json")
+
+		do {
+			try writeJSON(
+				[
+					"version": 1,
+					"sidebar": [
+						"containers": [
+							["global": [String: Any]()],
+							[
+								"topAppsContainerIDs": [],
+								"spaces": [
+									"sp-1",
+									[
+										"id": "sp-1",
+										"title": "Nested",
+										"profile": ["default": true],
+										"containerIDs": ["pinned", "pin-root"]
+									]
+								],
+								"items": [
+									"pin-root",
+									[
+										"id": "pin-root",
+										"childrenIds": ["nested-container"],
+										"data": ["itemContainer": [String: Any]()]
+									],
+									"nested-container",
+									[
+										"id": "nested-container",
+										"childrenIds": ["inner-folder", "after-tab"],
+										"data": ["itemContainer": [String: Any]()]
+									],
+									"inner-folder",
+									[
+										"id": "inner-folder",
+										"title": "Wrapped Folder",
+										"childrenIds": ["folder-tab"],
+										"data": ["list": [String: Any]()]
+									],
+									"folder-tab",
+									[
+										"id": "folder-tab",
+										"childrenIds": [],
+										"data": ["tab": ["savedURL": "https://wrapped.example/", "savedTitle": "Wrapped Tab"]]
+									],
+									"after-tab",
+									[
+										"id": "after-tab",
+										"childrenIds": [],
+										"data": ["tab": ["savedURL": "https://after.example/", "savedTitle": "After Tab"]]
+									]
+								]
+							]
+						]
+					]
+				],
+				to: sidebarURL
+			)
+
+			let plan = try WorkspaceImporter.buildPlan(from: sidebarURL, source: .arc)
+			precondition(plan.summary.foldersCount == 1)
+			precondition(plan.summary.pinnedTabsCount == 2)
+			let folder = plan.items.first { $0.kind == .folder && $0.title == "Wrapped Folder" }!
+			let childTab = plan.items.first { $0.anchorURL == "https://wrapped.example/" }!
+			let afterTab = plan.items.first { $0.anchorURL == "https://after.example/" }!
+			precondition(childTab.parentFolderID == folder.id)
+			precondition(folder.sortOrder == 0 && afterTab.sortOrder == 1)
+		} catch {
+			preconditionFailure("testArcNestedItemContainerUnwrapsListFolders failed: \(error)")
+		}
+	}
+
+	static func testSafariReadingListDisplayTitleMapping() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let plistURL = tempDir.appendingPathComponent("Bookmarks.plist")
+
+		let plistPayload: [String: Any] = [
+			"WebBookmarkType": "WebBookmarkTypeList",
+			"Title": "",
+			"Children": [
+				[
+					"WebBookmarkType": "WebBookmarkTypeList",
+					"Title": "com.apple.ReadingList",
+					"Children": [
+						[
+							"WebBookmarkType": "WebBookmarkTypeLeaf",
+							"URLString": "https://read-later.example/",
+							"URIDictionary": ["title": "Read Later Article"]
+						]
+					]
+				]
+			]
+		]
+
+		do {
+			let data = try PropertyListSerialization.data(fromPropertyList: plistPayload, format: .xml, options: 0)
+			try data.write(to: plistURL)
+
+			let plan = try WorkspaceImporter.buildPlan(from: plistURL, source: .safari)
+			precondition(plan.summary.foldersCount == 1)
+			precondition(plan.summary.pinnedTabsCount == 1)
+			let readingFolder = plan.items.first { $0.kind == .folder }!
+			precondition(readingFolder.title == "Reading List",
+			             "com.apple.ReadingList must map to Reading List instead of raw identifier")
+			let item = plan.items.first { $0.kind == .tab }!
+			precondition(item.parentFolderID == readingFolder.id)
+		} catch {
+			preconditionFailure("testSafariReadingListDisplayTitleMapping failed: \(error)")
+		}
+	}
+
+	static func testCorruptAuxiliaryFilesFailLoudly() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+
+		// 1. Corrupt sibling StorableWindows.json in Arc import must throw malformedData
+		let arcDir = tempDir.appendingPathComponent("ArcCorruptWindows", isDirectory: true)
+		do {
+			try FileManager.default.createDirectory(at: arcDir, withIntermediateDirectories: true)
+			try writeJSON(
+				[
+					"version": 1,
+					"sidebar": [
+						"containers": [
+							["global": [String: Any]()],
+							[
+								"topAppsContainerIDs": [],
+								"spaces": ["sp-1", ["id": "sp-1", "title": "One", "profile": ["default": true], "containerIDs": []]],
+								"items": []
+							]
+						]
+					]
+				],
+				to: arcDir.appendingPathComponent("StorableSidebar.json")
+			)
+			try "{corrupt windows json".write(
+				to: arcDir.appendingPathComponent("StorableWindows.json"),
+				atomically: true,
+				encoding: .utf8
+			)
+
+			var threwWindows = false
+			do {
+				_ = try WorkspaceImporter.buildPlan(from: arcDir, source: .arc)
+			} catch WorkspaceImporterError.malformedData {
+				threwWindows = true
+			}
+			precondition(threwWindows, "corrupt StorableWindows.json must throw malformedData")
+		} catch {
+			preconditionFailure("Corrupt StorableWindows.json setup failed: \(error)")
+		}
+
+		// 2. Corrupt sibling StorableBoosts.json in Arc import must throw malformedData
+		let arcBoostDir = tempDir.appendingPathComponent("ArcCorruptBoosts", isDirectory: true)
+		do {
+			try FileManager.default.createDirectory(at: arcBoostDir, withIntermediateDirectories: true)
+			try writeJSON(
+				[
+					"version": 1,
+					"sidebar": [
+						"containers": [
+							["global": [String: Any]()],
+							[
+								"topAppsContainerIDs": [],
+								"spaces": ["sp-1", ["id": "sp-1", "title": "One", "profile": ["default": true], "containerIDs": []]],
+								"items": []
+							]
+						]
+					]
+				],
+				to: arcBoostDir.appendingPathComponent("StorableSidebar.json")
+			)
+			try "[corrupt boosts json".write(
+				to: arcBoostDir.appendingPathComponent("StorableBoosts.json"),
+				atomically: true,
+				encoding: .utf8
+			)
+
+			var threwBoosts = false
+			do {
+				_ = try WorkspaceImporter.buildPlan(from: arcBoostDir, source: .arc)
+			} catch WorkspaceImporterError.malformedData {
+				threwBoosts = true
+			}
+			precondition(threwBoosts, "corrupt StorableBoosts.json must throw malformedData")
+		} catch {
+			preconditionFailure("Corrupt StorableBoosts.json setup failed: \(error)")
+		}
+
+		// 3. Corrupt Chrome Local State must throw malformedData
+		let chromeDir = tempDir.appendingPathComponent("ChromeCorruptLocalState", isDirectory: true)
+		do {
+			try FileManager.default.createDirectory(at: chromeDir.appendingPathComponent("Default"), withIntermediateDirectories: true)
+			try "{corrupt local state".write(
+				to: chromeDir.appendingPathComponent("Local State"),
+				atomically: true,
+				encoding: .utf8
+			)
+			try writeJSON(["roots": [String: Any]()], to: chromeDir.appendingPathComponent("Default/Bookmarks"))
+
+			var threwLocalState = false
+			do {
+				_ = try WorkspaceImporter.buildPlan(from: chromeDir, source: .chrome)
+			} catch WorkspaceImporterError.malformedData {
+				threwLocalState = true
+			}
+			precondition(threwLocalState, "corrupt Chrome Local State must throw malformedData")
+		} catch {
+			preconditionFailure("Corrupt Chrome Local State setup failed: \(error)")
+		}
 	}
 }
 
