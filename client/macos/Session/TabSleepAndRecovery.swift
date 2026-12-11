@@ -55,6 +55,12 @@ final class JavaScriptRequestTracker {
 		}
 	}
 
+	func cancelRequest(_ requestID: UInt64) {
+		if let entry = pending.removeValue(forKey: requestID) {
+			entry.completion(.cancelled)
+		}
+	}
+
 	func cancelRequests(forTabHandle tabHandle: ri_handle) {
 		let matchingIDs = pending.values.filter { $0.tabHandle == tabHandle }.map(\.requestID)
 		for requestID in matchingIDs {
@@ -106,6 +112,27 @@ struct TabSleepEvaluationSnapshot {
 	let tabHandles: [UUID: ri_handle]
 	let loadingItemIDs: Set<UUID>
 	let exemptions: [UUID: TabExemptionFlags]
+	let recoveryStates: [UUID: TabRecoveryState]
+
+	init(
+		schedule: TabSleepSchedule,
+		activeItemID: UUID?,
+		activeAttachedHandle: ri_handle?,
+		items: [SidebarItemRecord],
+		tabHandles: [UUID: ri_handle],
+		loadingItemIDs: Set<UUID>,
+		exemptions: [UUID: TabExemptionFlags],
+		recoveryStates: [UUID: TabRecoveryState] = [:]
+	) {
+		self.schedule = schedule
+		self.activeItemID = activeItemID
+		self.activeAttachedHandle = activeAttachedHandle
+		self.items = items
+		self.tabHandles = tabHandles
+		self.loadingItemIDs = loadingItemIDs
+		self.exemptions = exemptions
+		self.recoveryStates = recoveryStates
+	}
 }
 
 enum SleepProbeDispatchResult {
@@ -122,6 +149,7 @@ protocol TabSleepDelegate: AnyObject {
 		script: String,
 		completion: @escaping (ScriptEvaluationOutcome) -> Void
 	) -> SleepProbeDispatchResult
+	func cancelScriptRequest(_ requestID: UInt64)
 	func commitTabSleep(itemID: UUID, tabHandle: ri_handle, savedScroll: SavedScrollPosition?)
 }
 
@@ -210,18 +238,28 @@ final class TabSleepManager {
 	}
 
 	func cancelProbe(for itemID: UUID) {
-		inFlightProbes.removeValue(forKey: itemID)
+		if let removed = inFlightProbes.removeValue(forKey: itemID),
+		   let requestID = removed.requestID {
+			delegate?.cancelScriptRequest(requestID)
+		}
 	}
 
 	func runSweep() {
 		guard let delegate else { return }
 		let currentTime = now()
 
+		var expiredRequestIDs: [UInt64] = []
 		let expiredIDs = inFlightProbes.values
 			.filter { currentTime.timeIntervalSince($0.sentAt) >= probeTimeoutSeconds }
 			.map(\.itemID)
 		for itemID in expiredIDs {
-			inFlightProbes.removeValue(forKey: itemID)
+			if let expired = inFlightProbes.removeValue(forKey: itemID),
+			   let requestID = expired.requestID {
+				expiredRequestIDs.append(requestID)
+			}
+		}
+		for requestID in expiredRequestIDs {
+			delegate.cancelScriptRequest(requestID)
 		}
 
 		let snapshot = delegate.sleepEvaluationSnapshot()
@@ -247,17 +285,28 @@ final class TabSleepManager {
 			)
 
 			let itemID = item.id
+			var capturedRequestID: UInt64?
+			var completedSynchronously = false
 			let dispatchResult = delegate.dispatchSleepProbe(
 				itemID: itemID,
 				tabHandle: handle,
 				script: Self.probeScript
 			) { [weak self] outcome in
-				self?.handleProbeOutcome(outcome, itemID: itemID, tabHandle: handle)
+				completedSynchronously = true
+				self?.handleProbeOutcome(
+					outcome,
+					itemID: itemID,
+					tabHandle: handle,
+					requestID: capturedRequestID
+				)
 			}
 
 			switch dispatchResult {
 			case .dispatched(let requestID):
-				inFlightProbes[itemID]?.requestID = requestID
+				capturedRequestID = requestID
+				if !completedSynchronously {
+					inFlightProbes[itemID]?.requestID = requestID
+				}
 			case .nonInteractiveFallback:
 				inFlightProbes.removeValue(forKey: itemID)
 				delegate.commitTabSleep(itemID: itemID, tabHandle: handle, savedScroll: nil)
@@ -267,12 +316,19 @@ final class TabSleepManager {
 		}
 	}
 
-	private func handleProbeOutcome(_ outcome: ScriptEvaluationOutcome, itemID: UUID, tabHandle: ri_handle) {
-		guard let probe = inFlightProbes.removeValue(forKey: itemID),
-		      probe.tabHandle == tabHandle,
+	private func handleProbeOutcome(
+		_ outcome: ScriptEvaluationOutcome,
+		itemID: UUID,
+		tabHandle: ri_handle,
+		requestID: UInt64?
+	) {
+		guard let existingProbe = inFlightProbes[itemID],
+		      existingProbe.tabHandle == tabHandle,
+		      existingProbe.requestID == requestID,
 		      let delegate else {
 			return
 		}
+		inFlightProbes.removeValue(forKey: itemID)
 
 		guard case .succeeded(let jsonText) = outcome,
 		      let result = TabSleepProbeResult.parse(jsonText: jsonText),
@@ -289,10 +345,17 @@ final class TabSleepManager {
 			return
 		}
 
+		let savedScroll: SavedScrollPosition?
+		if result.scrollX.isFinite && result.scrollY.isFinite {
+			savedScroll = SavedScrollPosition(x: max(0, result.scrollX), y: max(0, result.scrollY))
+		} else {
+			savedScroll = nil
+		}
+
 		delegate.commitTabSleep(
 			itemID: itemID,
 			tabHandle: tabHandle,
-			savedScroll: SavedScrollPosition(x: result.scrollX, y: result.scrollY)
+			savedScroll: savedScroll
 		)
 	}
 
@@ -302,12 +365,14 @@ final class TabSleepManager {
 		threshold: TimeInterval,
 		now currentTime: Date
 	) -> Bool {
+		let recoveryState = snapshot.recoveryStates[item.id] ?? .healthy
 		guard item.kind == .tab,
 		      !item.isSleeping,
 		      let handle = snapshot.tabHandles[item.id],
 		      item.id != snapshot.activeItemID,
 		      handle != snapshot.activeAttachedHandle,
 		      !snapshot.loadingItemIDs.contains(item.id),
+		      recoveryState == .healthy,
 		      snapshot.exemptions[item.id]?.isProtected != true else {
 			return false
 		}
@@ -390,6 +455,10 @@ final class TabRecoveryMonitor {
 		outstandingHeartbeatIDsByItemID.removeAll()
 		lastCompletedAtByItemID.removeAll()
 		statesByItemID.removeAll()
+	}
+
+	var nonHealthyStates: [UUID: TabRecoveryState] {
+		statesByItemID
 	}
 
 	func state(for itemID: UUID) -> TabRecoveryState {
@@ -495,12 +564,14 @@ final class TabRecoveryMonitor {
 
 	private func sendHeartbeat(itemID: UUID, tabHandle: ri_handle, at sentAt: Date) {
 		guard let delegate else { return }
-		var capturedRequestID: UInt64 = 0
+		var completedSynchronously = false
+		var capturedRequestID: UInt64?
 		guard let requestID = delegate.dispatchHangHeartbeat(
 			itemID: itemID,
 			tabHandle: tabHandle,
 			script: Self.heartbeatScript,
 			completion: { [weak self] outcome in
+				completedSynchronously = true
 				self?.handleHeartbeatOutcome(
 					outcome,
 					itemID: itemID,
@@ -509,6 +580,9 @@ final class TabRecoveryMonitor {
 				)
 			}
 		) else {
+			return
+		}
+		if completedSynchronously {
 			return
 		}
 		capturedRequestID = requestID
@@ -525,10 +599,13 @@ final class TabRecoveryMonitor {
 		_ outcome: ScriptEvaluationOutcome,
 		itemID: UUID,
 		tabHandle: ri_handle,
-		requestID: UInt64
+		requestID: UInt64?
 	) {
-		if requestID != 0 {
+		if let requestID {
 			outstandingHeartbeatIDsByItemID[itemID]?.remove(requestID)
+			if outstandingHeartbeatIDsByItemID[itemID]?.isEmpty == true {
+				outstandingHeartbeatIDsByItemID.removeValue(forKey: itemID)
+			}
 			if activeHeartbeat?.requestID == requestID {
 				activeHeartbeat = nil
 			}

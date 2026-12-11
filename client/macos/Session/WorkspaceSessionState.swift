@@ -29,8 +29,45 @@ final class WorkspaceSessionState {
 	var pendingNavigations: [ri_handle: String] = [:]
 	var pendingActivationItemIDs: [UUID: UUID] = [:]
 	var pendingScrollRestore: [UUID: SavedScrollPosition] = [:]
-	var intentionalClosingHandles: Set<ri_handle> = []
+	private static let maxIntentionalClosingHandles = 256
+	private(set) var intentionalClosingHandles: Set<ri_handle> = []
+	private var intentionalClosingOrder: [ri_handle] = []
+	private var intentionalClosingOrderHead = 0
 	var activeAttachedHandle: ri_handle?
+
+	func markIntentionalClose(_ handle: ri_handle) {
+		if intentionalClosingHandles.insert(handle).inserted {
+			intentionalClosingOrder.append(handle)
+		}
+		pruneIntentionalClosingHandlesIfNeeded()
+	}
+
+	@discardableResult
+	func consumeIntentionalClose(_ handle: ri_handle) -> Bool {
+		intentionalClosingHandles.remove(handle) != nil
+	}
+
+	func clearIntentionalClosingHandles() {
+		intentionalClosingHandles.removeAll()
+		intentionalClosingOrder.removeAll()
+		intentionalClosingOrderHead = 0
+	}
+
+	private func pruneIntentionalClosingHandlesIfNeeded() {
+		while intentionalClosingHandles.count > Self.maxIntentionalClosingHandles,
+		      intentionalClosingOrderHead < intentionalClosingOrder.count {
+			let oldest = intentionalClosingOrder[intentionalClosingOrderHead]
+			intentionalClosingOrderHead += 1
+			intentionalClosingHandles.remove(oldest)
+		}
+		let remainingCount = intentionalClosingOrder.count - intentionalClosingOrderHead
+		if intentionalClosingOrderHead >= Self.maxIntentionalClosingHandles ||
+		   remainingCount > Self.maxIntentionalClosingHandles * 2 {
+			intentionalClosingOrder = intentionalClosingOrder[intentionalClosingOrderHead...]
+				.filter { intentionalClosingHandles.contains($0) }
+			intentionalClosingOrderHead = 0
+		}
+	}
 
 	var activeSpace: SpaceRecord? {
 		if let activeSpaceID = snapshot.activeSpaceID,
