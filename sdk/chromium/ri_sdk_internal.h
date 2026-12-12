@@ -136,6 +136,7 @@ public:
 	void Emit(PendingEvent event);
 	Tab *FindTab(ri_handle id);
 	void CancelAllThrottlesForTab(ri_handle tab_id);
+	void CancelAllPendingPermissions();
 
 	std::map<ri_handle, std::unique_ptr<FaviconSession>> favicons;
 	std::map<ri_handle, std::unique_ptr<OmnibarSession>> omnibars;
@@ -158,11 +159,13 @@ private:
 
 class RiNavigationPolicyThrottle final : public content::NavigationThrottle {
 public:
-	RiNavigationPolicyThrottle(content::NavigationThrottleRegistry &registry, ri_handle profile_id,
-							   ri_handle tab_id, std::string tab_visible_url);
+	RiNavigationPolicyThrottle(content::NavigationThrottleRegistry &registry,
+							   base::WeakPtr<Tab> tab, ri_handle profile_id, ri_handle tab_id,
+							   int64_t navigation_id, std::string tab_visible_url);
 	~RiNavigationPolicyThrottle() override;
 
 	ThrottleCheckResult WillStartRequest() override;
+	ThrottleCheckResult WillRedirectRequest() override;
 	const char *GetNameForLogging() override;
 
 	ri_handle tab_id() const { return tab_id_; }
@@ -171,10 +174,13 @@ public:
 	void ClearPendingRequestId() { request_id_ = 0; }
 
 private:
+	ThrottleCheckResult RequestPolicyOrProceed(bool is_start);
 	void CancelRegistration();
 
+	base::WeakPtr<Tab> tab_;
 	ri_handle profile_id_ = 0;
 	ri_handle tab_id_ = 0;
+	int64_t navigation_id_ = 0;
 	std::string tab_visible_url_;
 	uint64_t request_id_ = 0;
 	base::WeakPtrFactory<RiNavigationPolicyThrottle> weak_{this};
@@ -200,6 +206,7 @@ public:
 	void EmitPopupCreated(ri_handle child_id, const GURL &url, WindowOpenDisposition disposition);
 
 	void DidStartNavigation(content::NavigationHandle *navigation) override;
+	void CommitDeferredNavigationStart(int64_t navigation_id, const GURL &url);
 	void PublishNavigationState();
 	void NavigationStateChanged(content::WebContents *, content::InvalidateTypes) override;
 	void DidStartLoading() override;
@@ -281,6 +288,7 @@ private:
 	static content::NavigationController::LoadURLParams
 	ContextMenuNavigation(const GURL &url, const content::ContextMenuParams &params,
 						  content::RenderFrameHost &frame, WindowOpenDisposition disposition);
+	void ApplyDeferredNavigationStart(const GURL &url);
 
 	std::unique_ptr<ContextMenuRequest> active_context_menu_;
 	ri_handle id_;
@@ -289,9 +297,11 @@ private:
 	std::u16string accepted_text_;
 	int64_t accepted_navigation_ = 0;
 	int last_error_ = 0;
+	bool has_unstopped_started_navigation_ = false;
 	int next_find_request_id_ = 0;
 	double last_zoom_factor_ = 1.0;
 	uint64_t document_epoch_ = 0;
+	std::set<int64_t> deferred_start_navigation_ids_;
 	std::map<int64_t, std::unique_ptr<SdkNavigationThrottleRegistry>> navigation_registries_;
 	std::unique_ptr<content::WebContents> contents_;
 	base::CallbackListSubscription zoom_subscription_;

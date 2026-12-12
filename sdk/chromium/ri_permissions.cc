@@ -123,6 +123,11 @@ void Tab::RequestMediaAccessPermission(content::WebContents *web_contents,
 		return;
 	}
 	auto &engine = Engine::Get();
+	if (!engine.callback) {
+		std::move(callback).Run(blink::mojom::StreamDevicesSet(),
+								blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED, nullptr);
+		return;
+	}
 	const std::string origin_spec = request.security_origin.spec();
 	PendingPermissionRequest pending{profile_, id_, request, std::move(callback),
 									 {},	   {},	{},		 origin_spec};
@@ -143,6 +148,17 @@ bool Tab::CheckMediaAccessPermission(content::RenderFrameHost *render_frame_host
 									 blink::mojom::MediaStreamType type) {
 	return MediaCaptureDevicesDispatcher::GetInstance()->CheckMediaAccessPermission(
 		render_frame_host, security_origin, type);
+}
+
+void Engine::CancelAllPendingPermissions() {
+	std::vector<content::MediaResponseCallback> to_deny;
+	for (auto &[_, pending] : pending_permissions)
+		to_deny.push_back(std::move(pending.callback));
+	pending_permissions.clear();
+	for (auto &cb : to_deny) {
+		std::move(cb).Run(blink::mojom::StreamDevicesSet(),
+						  blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED, nullptr);
+	}
 }
 
 void Tab::CancelPendingPermissions(std::optional<content::GlobalRenderFrameHostId> rfh_id) {

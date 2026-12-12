@@ -80,19 +80,25 @@ private:
 };
 
 RiNavigationPolicyThrottle::RiNavigationPolicyThrottle(
-	content::NavigationThrottleRegistry &registry, ri_handle profile_id, ri_handle tab_id,
-	std::string tab_visible_url)
-	: content::NavigationThrottle(registry), profile_id_(profile_id), tab_id_(tab_id),
-	  tab_visible_url_(std::move(tab_visible_url)) {}
+	content::NavigationThrottleRegistry &registry, base::WeakPtr<Tab> tab, ri_handle profile_id,
+	ri_handle tab_id, int64_t navigation_id, std::string tab_visible_url)
+	: content::NavigationThrottle(registry), tab_(std::move(tab)), profile_id_(profile_id),
+	  tab_id_(tab_id), navigation_id_(navigation_id), tab_visible_url_(std::move(tab_visible_url)) {
+}
 
 RiNavigationPolicyThrottle::~RiNavigationPolicyThrottle() {
 	CancelRegistration();
 }
 
-content::NavigationThrottle::ThrottleCheckResult RiNavigationPolicyThrottle::WillStartRequest() {
+content::NavigationThrottle::ThrottleCheckResult
+RiNavigationPolicyThrottle::RequestPolicyOrProceed(bool is_start) {
+	CancelRegistration();
 	auto &e = Engine::Get();
-	if (!e.callback)
+	if (!e.callback) {
+		if (is_start && tab_)
+			tab_->CommitDeferredNavigationStart(navigation_id_, navigation_handle()->GetURL());
 		return PROCEED;
+	}
 	request_id_ = e.Next();
 	e.pending_navigation_policies.emplace(request_id_, weak_.GetWeakPtr());
 	PendingEvent event{RI_NAVIGATION_POLICY_REQUESTED,
@@ -107,16 +113,27 @@ content::NavigationThrottle::ThrottleCheckResult RiNavigationPolicyThrottle::Wil
 	return DEFER;
 }
 
+content::NavigationThrottle::ThrottleCheckResult RiNavigationPolicyThrottle::WillStartRequest() {
+	return RequestPolicyOrProceed(true);
+}
+
+content::NavigationThrottle::ThrottleCheckResult RiNavigationPolicyThrottle::WillRedirectRequest() {
+	return RequestPolicyOrProceed(false);
+}
+
 const char *RiNavigationPolicyThrottle::GetNameForLogging() {
 	return "RiNavigationPolicyThrottle";
 }
 
 void RiNavigationPolicyThrottle::Resolve(ri_navigation_policy_decision decision) {
 	request_id_ = 0;
-	if (decision == RI_NAV_DECISION_ALLOW)
+	if (decision == RI_NAV_DECISION_ALLOW) {
+		if (tab_)
+			tab_->CommitDeferredNavigationStart(navigation_id_, navigation_handle()->GetURL());
 		Resume();
-	else
+	} else {
 		CancelDeferredNavigation(CANCEL_AND_IGNORE);
+	}
 }
 
 void RiNavigationPolicyThrottle::CancelDeferred() {
@@ -198,26 +215,46 @@ void Tab::EmitPopupCreated(ri_handle child_id, const GURL &url, WindowOpenDispos
 	Engine::Get().Emit(std::move(event));
 }
 
+void Tab::ApplyDeferredNavigationStart(const GURL &url) {
+	++document_epoch_;
+	last_error_ = 0;
+	has_unstopped_started_navigation_ = true;
+	PublishFavicon({}, {});
+	Engine::Get().Emit({RI_NAVIGATION_STARTED, profile_, id_, 0, 0, 0, {}, url.spec()});
+}
+
+void Tab::CommitDeferredNavigationStart(int64_t navigation_id, const GURL &url) {
+	if (deferred_start_navigation_ids_.erase(navigation_id) == 0)
+		return;
+	ApplyDeferredNavigationStart(url);
+}
+
 void Tab::DidStartNavigation(content::NavigationHandle *navigation) {
 	if (!navigation->IsInPrimaryMainFrame())
 		return;
 	CancelActiveContextMenu();
+	const bool is_policy_checked =
+		!navigation->IsSameDocument() && !navigation->IsPageActivation() &&
+		navigation->IsRendererInitiated() && navigation->HasUserGesture() &&
+		ui::PageTransitionCoreTypeIs(navigation->GetPageTransition(), ui::PAGE_TRANSITION_LINK);
+	if (is_policy_checked) {
+		const int64_t nav_id = navigation->GetNavigationId();
+		deferred_start_navigation_ids_.insert(nav_id);
+		auto registry = std::make_unique<SdkNavigationThrottleRegistry>(*navigation);
+		auto throttle = std::make_unique<RiNavigationPolicyThrottle>(
+			*registry, weak_.GetWeakPtr(), profile_, id_, nav_id,
+			contents_->GetVisibleURL().spec());
+		navigation_registries_.insert_or_assign(nav_id, std::move(registry));
+		navigation->RegisterThrottleForTesting(std::move(throttle));
+		return;
+	}
 	++document_epoch_;
 	last_error_ = 0;
+	has_unstopped_started_navigation_ = true;
 	if (!navigation->IsSameDocument())
 		PublishFavicon({}, {});
 	Engine::Get().Emit(
 		{RI_NAVIGATION_STARTED, profile_, id_, 0, 0, 0, {}, navigation->GetURL().spec()});
-	if (navigation->IsSameDocument() || navigation->IsPageActivation())
-		return;
-	if (navigation->IsRendererInitiated() && navigation->HasUserGesture() &&
-		ui::PageTransitionCoreTypeIs(navigation->GetPageTransition(), ui::PAGE_TRANSITION_LINK)) {
-		auto registry = std::make_unique<SdkNavigationThrottleRegistry>(*navigation);
-		auto throttle = std::make_unique<RiNavigationPolicyThrottle>(
-			*registry, profile_, id_, contents_->GetVisibleURL().spec());
-		navigation_registries_.insert_or_assign(navigation->GetNavigationId(), std::move(registry));
-		navigation->RegisterThrottleForTesting(std::move(throttle));
-	}
 }
 
 void Tab::PublishNavigationState() {
@@ -276,12 +313,19 @@ void Tab::NavigateMatch(const content::NavigationController::LoadURLParams &para
 void Tab::DidFinishNavigation(content::NavigationHandle *navigation) {
 	if (!navigation->IsInPrimaryMainFrame())
 		return;
-	if (auto it = navigation_registries_.find(navigation->GetNavigationId());
-		it != navigation_registries_.end()) {
+	const int64_t nav_id = navigation->GetNavigationId();
+	if (auto it = navigation_registries_.find(nav_id); it != navigation_registries_.end()) {
 		it->second->DetachHandle();
 		base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE,
 																	  std::move(it->second));
 		navigation_registries_.erase(it);
+	}
+	if (deferred_start_navigation_ids_.erase(nav_id) > 0) {
+		if (!navigation->HasCommitted()) {
+			PublishNavigationState();
+			return;
+		}
+		ApplyDeferredNavigationStart(navigation->GetURL());
 	}
 	if (accepted_match_ && navigation->GetNavigationId() == accepted_navigation_) {
 		if (navigation->HasCommitted() && !navigation->IsErrorPage() &&
@@ -306,6 +350,11 @@ void Tab::DidFinishNavigation(content::NavigationHandle *navigation) {
 }
 
 void Tab::DidStopLoading() {
+	if (!has_unstopped_started_navigation_) {
+		PublishNavigationState();
+		return;
+	}
+	has_unstopped_started_navigation_ = false;
 	Event(RI_NAVIGATION_FINISHED, last_error_);
 	PublishNavigationState();
 }

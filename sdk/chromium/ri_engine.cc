@@ -163,6 +163,7 @@ ri_status SetCallback(ri_event_callback callback, void *context) {
 	auto &e = Engine::Get();
 	for (auto &[_, tab] : e.tabs)
 		tab->CancelActiveContextMenu();
+	e.CancelAllPendingPermissions();
 	e.CancelAllThrottlesForTab(0);
 	++e.callback_epoch;
 	e.callback = callback;
