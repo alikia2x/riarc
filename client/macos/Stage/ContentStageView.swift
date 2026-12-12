@@ -4,6 +4,7 @@ import SwiftUI
 final class StageWebHostView: NSView {
 	private var frameObservers: [ObjectIdentifier: NSObjectProtocol] = [:]
 	private var fittingContent = false
+	var onWebSubviewsChanged: ((Bool) -> Void)?
 
 	override init(frame: NSRect) {
 		super.init(frame: frame)
@@ -14,6 +15,7 @@ final class StageWebHostView: NSView {
 
 	override func didAddSubview(_ subview: NSView) {
 		super.didAddSubview(subview)
+		onWebSubviewsChanged?(!subviews.isEmpty)
 		guard subview.autoresizingMask.contains([.width, .height]) else { return }
 		subview.postsFrameChangedNotifications = true
 		frameObservers[ObjectIdentifier(subview)] = NotificationCenter.default.addObserver(
@@ -27,6 +29,7 @@ final class StageWebHostView: NSView {
 			NotificationCenter.default.removeObserver(observer)
 		}
 		super.willRemoveSubview(subview)
+		onWebSubviewsChanged?(subviews.contains { $0 !== subview })
 	}
 
 	override func resizeSubviews(withOldSize oldSize: NSSize) {
@@ -207,6 +210,7 @@ final class ContentStageView: NSView {
 	let peekContainerView = StagePeekContainerView()
 	let overlayHostView: StageOverlayHostView
 	let createSpaceBackdropView = NSView()
+	let emptyBackdropGradient = CAGradientLayer()
 	private let createSpaceBackdropGradient = CAGradientLayer()
 	private(set) var isCreateSpaceBackdropVisible = false
 	private var createSpaceBackdropTheme: SpaceTheme = .default
@@ -219,12 +223,25 @@ final class ContentStageView: NSView {
 	private(set) var paneViews: [StagePaneView] = []
 	private(set) var splitDividerViews: [StageSplitDividerView] = []
 	private(set) var splitRatios: [Double] = []
-	private var activeTheme: SpaceTheme = .default
+	private(set) var activeTheme: SpaceTheme = .default
+	private(set) var hasAttachedWebView = false
+	private var hasWebHostSubviews = false
+
+	var showsEmptyBackdrop: Bool {
+		if isCreateSpaceBackdropVisible {
+			return true
+		}
+		if isSplitMode {
+			return false
+		}
+		return !hasAttachedWebView && !hasWebHostSubviews
+	}
 
 	var onFocusPane: ((UUID) -> Void)?
 	var onClosePane: ((UUID) -> Void)?
 	var onCommitSplitRatios: (([Double]) -> Void)?
 	var onSplitModeChanged: ((Bool) -> Void)?
+	var onBackdropVisibilityChanged: (() -> Void)?
 
 	override init(frame: NSRect) {
 		let webHost = StageWebHostView(frame: NSRect(origin: .zero, size: frame.size))
@@ -238,6 +255,21 @@ final class ContentStageView: NSView {
 		layer?.cornerRadius = Self.cornerRadius
 		layer?.cornerCurve = .continuous
 		layer?.masksToBounds = true
+
+		emptyBackdropGradient.startPoint = CGPoint(x: 0, y: 1)
+		emptyBackdropGradient.endPoint = CGPoint(x: 1, y: 0)
+		emptyBackdropGradient.isHidden = true
+		layer?.insertSublayer(emptyBackdropGradient, at: 0)
+
+		webHost.onWebSubviewsChanged = { [weak self] hasSubviews in
+			guard let self, self.hasWebHostSubviews != hasSubviews else { return }
+			let wasShowingEmpty = self.showsEmptyBackdrop
+			self.hasWebHostSubviews = hasSubviews
+			self.updateStageBackground()
+			if wasShowingEmpty != self.showsEmptyBackdrop {
+				self.onBackdropVisibilityChanged?()
+			}
+		}
 
 		splitContainerView.wantsLayer = true
 		splitContainerView.autoresizesSubviews = false
@@ -256,7 +288,35 @@ final class ContentStageView: NSView {
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+	func applyTheme(_ theme: SpaceTheme) {
+		activeTheme = theme
+		updateStageBackground()
+		if isCreateSpaceBackdropVisible {
+			createSpaceBackdropTheme = theme
+			updateCreateSpaceBackdropAppearance()
+		}
+		if isSplitMode {
+			for pane in paneViews {
+				pane.applyTheme(theme)
+			}
+			for divider in splitDividerViews {
+				divider.applyTheme(theme)
+			}
+		}
+	}
+
+	func setHasAttachedWebView(_ hasAttached: Bool) {
+		guard hasAttachedWebView != hasAttached else { return }
+		let wasShowingEmpty = showsEmptyBackdrop
+		hasAttachedWebView = hasAttached
+		updateStageBackground()
+		if wasShowingEmpty != showsEmptyBackdrop {
+			onBackdropVisibilityChanged?()
+		}
+	}
+
 	func setCreateSpaceBackdrop(visible: Bool, theme: SpaceTheme) {
+		let wasShowingEmpty = showsEmptyBackdrop
 		isCreateSpaceBackdropVisible = visible
 		createSpaceBackdropTheme = theme
 		if visible {
@@ -280,6 +340,10 @@ final class ContentStageView: NSView {
 			peekContainerView.isHidden = !peekContainerView.model.isPresented
 			overlayHostView.syncVisibilityAndLayout()
 		}
+		updateStageBackground()
+		if wasShowingEmpty != showsEmptyBackdrop {
+			onBackdropVisibilityChanged?()
+		}
 		needsLayout = true
 		if bounds.width > 0 && bounds.height > 0 {
 			layoutSubtreeIfNeeded()
@@ -288,30 +352,12 @@ final class ContentStageView: NSView {
 
 	private func updateCreateSpaceBackdropAppearance() {
 		guard isCreateSpaceBackdropVisible else { return }
-		let usesLightInk = BrowserAppearance.usesLightBezelInk(
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		createSpaceBackdropGradient.colors = BrowserAppearance.emptyStageBackdropColors(
 			for: createSpaceBackdropTheme,
 			effectiveAppearance: effectiveAppearance
 		)
-		let paperBase: (r: CGFloat, g: CGFloat, b: CGFloat) = usesLightInk
-			? (0.11, 0.11, 0.13)
-			: (0.975, 0.975, 0.985)
-		CATransaction.begin()
-		CATransaction.setDisableActions(true)
-		if createSpaceBackdropTheme.style != .default, !createSpaceBackdropTheme.colors.isEmpty {
-			let blendWeight: CGFloat = usesLightInk ? 0.18 : 0.13
-			let tinted = createSpaceBackdropTheme.colors.map { rgba in
-				NSColor(
-					srgbRed: paperBase.r * (1 - blendWeight) + CGFloat(rgba.red) * blendWeight,
-					green: paperBase.g * (1 - blendWeight) + CGFloat(rgba.green) * blendWeight,
-					blue: paperBase.b * (1 - blendWeight) + CGFloat(rgba.blue) * blendWeight,
-					alpha: 1.0
-				).cgColor
-			}
-			createSpaceBackdropGradient.colors = tinted.count == 1 ? [tinted[0], tinted[0]] : tinted
-		} else {
-			let solid = NSColor(srgbRed: paperBase.r, green: paperBase.g, blue: paperBase.b, alpha: 1.0).cgColor
-			createSpaceBackdropGradient.colors = [solid, solid]
-		}
 		CATransaction.commit()
 	}
 
@@ -370,8 +416,10 @@ final class ContentStageView: NSView {
 		ratios: [Double],
 		theme: SpaceTheme
 	) {
+		let themeChanged = activeTheme != theme
 		activeTheme = theme
 		let wasSplitMode = isSplitMode
+		let wasShowingEmpty = showsEmptyBackdrop
 		guard descriptors.count >= 2 else {
 			if !paneViews.isEmpty || !splitDividerViews.isEmpty {
 				paneViews.forEach { $0.removeFromSuperview() }
@@ -385,9 +433,13 @@ final class ContentStageView: NSView {
 			if splitContainerView.superview === self {
 				splitContainerView.removeFromSuperview()
 			}
-			if wasSplitMode != isSplitMode {
+			if wasSplitMode != isSplitMode || themeChanged {
 				updateStageBackground()
+			}
+			if wasSplitMode != isSplitMode {
 				onSplitModeChanged?(isSplitMode)
+			} else if wasShowingEmpty != showsEmptyBackdrop {
+				onBackdropVisibilityChanged?()
 			}
 			needsLayout = true
 			if bounds.width > 0 && bounds.height > 0 {
@@ -458,6 +510,8 @@ final class ContentStageView: NSView {
 		if wasSplitMode != isSplitMode {
 			updateStageBackground()
 			onSplitModeChanged?(isSplitMode)
+		} else if wasShowingEmpty != showsEmptyBackdrop {
+			onBackdropVisibilityChanged?()
 		}
 		needsLayout = true
 		if bounds.width > 0 && bounds.height > 0 {
@@ -519,7 +573,25 @@ final class ContentStageView: NSView {
 
 	private func updateStageBackground() {
 		let colors = BrowserAppearance.colors(for: effectiveAppearance)
-		layer?.backgroundColor = isSplitMode ? NSColor.clear.cgColor : colors.stage.cgColor
+		let showEmpty = !isCreateSpaceBackdropVisible && !isSplitMode && !hasAttachedWebView && !hasWebHostSubviews
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		if isCreateSpaceBackdropVisible || isSplitMode {
+			emptyBackdropGradient.isHidden = true
+			layer?.backgroundColor = NSColor.clear.cgColor
+		} else if showEmpty {
+			layer?.backgroundColor = NSColor.clear.cgColor
+			emptyBackdropGradient.colors = BrowserAppearance.emptyStageBackdropColors(
+				for: activeTheme,
+				effectiveAppearance: effectiveAppearance
+			)
+			emptyBackdropGradient.frame = bounds
+			emptyBackdropGradient.isHidden = false
+		} else {
+			emptyBackdropGradient.isHidden = true
+			layer?.backgroundColor = colors.stage.cgColor
+		}
+		CATransaction.commit()
 	}
 
 	private func updateAppearance() {
@@ -561,6 +633,7 @@ final class ContentStageView: NSView {
 		}
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
+		emptyBackdropGradient.frame = bounds
 		createSpaceBackdropGradient.frame = createSpaceBackdropView.bounds
 		CATransaction.commit()
 		if isSplitMode {

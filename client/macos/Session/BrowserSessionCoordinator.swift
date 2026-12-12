@@ -295,6 +295,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		lastAppliedHasActiveTab = nil
 		lastAppliedSpaceTheme = nil
 		removeAllDevToolsTracking()
+		layout.stage.setHasAttachedWebView(false)
+		layout.stage.applyTheme(.default)
 		layout.stage.setSplitPanes([], ratios: [], theme: .default)
 		layout.stage.setPeekPresented(false)
 		layout.stage.setRecoveryState(.healthy)
@@ -345,6 +347,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		let activeHandle = activeItemID.flatMap { state.tabHandles[$0] }
 
 		let hasActiveTab = (activeHandle != nil)
+		let hasAttachedWebView = activeHandle.map {
+			state.activeAttachedHandle == $0 || state.attachedHandles.contains($0)
+		} ?? false
 		if lastAppliedHasActiveTab != hasActiveTab || layout.presentation.hasActiveTab != hasActiveTab {
 			var p = layout.presentation
 			p.hasActiveTab = hasActiveTab
@@ -357,6 +362,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			layout.applyTheme(targetTheme, animated: previewingTheme == nil)
 			lastAppliedSpaceTheme = targetTheme
 		}
+		layout.stage.setHasAttachedWebView(hasAttachedWebView)
 
 		let focusTarget: CommandBarFocusTarget
 		if !layout.commandBar.isHidden {

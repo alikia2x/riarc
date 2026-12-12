@@ -818,12 +818,16 @@ extension BrowserSessionCoordinator {
 			let members = state.splitMembers(for: group.id)
 			if members.count >= 2 {
 				let activeID = state.activeItem?.id
-				let descriptors = members.map {
-					StagePaneDescriptor(
-						itemID: $0.id,
-						title: $0.displayTitle,
-						urlString: $0.effectiveURL ?? "",
-						isFocused: $0.id == activeID
+				let descriptors = members.map { member -> StagePaneDescriptor in
+					let handle = state.tabHandles[member.id]
+					let pendingURL = handle.flatMap { state.pendingNavigations[$0] }
+					let effectiveURL = (pendingURL?.isEmpty == false ? pendingURL : nil) ?? member.effectiveURL ?? ""
+					return StagePaneDescriptor(
+						itemID: member.id,
+						title: member.displayTitle,
+						urlString: effectiveURL,
+						isFocused: member.id == activeID,
+						hasAttachedWebView: handle != nil
 					)
 				}
 				layout.stage.setSplitPanes(descriptors, ratios: group.ratios, theme: theme)

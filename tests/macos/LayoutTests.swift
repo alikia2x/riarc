@@ -1153,8 +1153,15 @@ struct LayoutTests {
 			precondition(commandHost.rootView.model === container.commandBar.model && container.commandBar.model.colors.commandText == colors.commandText, "the persistent command host must follow the window appearance")
 			precondition(BrowserAppearance.colors(for: host.effectiveAppearance).isDark == colors.isDark,
 			             "the SwiftUI host must inherit the window appearance")
-			precondition(container.stage.layer?.backgroundColor == colors.stage.cgColor,
-			             "the empty content stage must follow the current appearance")
+			let expectedEmptyBackdrop = BrowserAppearance.emptyStageBackdropColors(
+				for: container.stage.activeTheme,
+				effectiveAppearance: window.effectiveAppearance
+			)
+			precondition(
+				!container.stage.emptyBackdropGradient.isHidden
+					&& (container.stage.emptyBackdropGradient.colors as? [CGColor]) == expectedEmptyBackdrop,
+				"the empty content stage backdrop must follow the current appearance"
+			)
 			precondition(host.rootView.model === container.sidebar.model && container.sidebar.model.snapshot.activeItemID == nodeID,
 			             "theme changes must preserve the hosting view, shared model, and selected tab")
 			precondition(container.sidebar.model.todayNodes.first?.favicon === favicon, "changing themes must preserve favicon images")

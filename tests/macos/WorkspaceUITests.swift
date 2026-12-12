@@ -19,6 +19,7 @@ enum WorkspaceUITests {
 		testCreateSpacePreviewClearedOnSwitchOrActivate()
 		testWave1CommandBarShortcutsLifecycleAndRuntimeFixes()
 		testWave3ArcFidelityBehaviors()
+		testEmptyStageAndSplitPaneSpaceThemedBackdrop()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -1884,6 +1885,111 @@ enum WorkspaceUITests {
 			}
 		} catch {
 			preconditionFailure("testWave3ArcFidelityBehaviors failed: \(error)")
+		}
+	}
+
+	static func testEmptyStageAndSplitPaneSpaceThemedBackdrop() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		UIMockSDK.reset()
+		let mintTheme = SpaceTheme(
+			style: .solid,
+			colors: [ThemeColorRGBA(red: 0.14, green: 0.84, blue: 0.56)],
+			intensityFactor: 0.5,
+			noiseFactor: 0.0,
+			isVibrant: true,
+			appearance: nil
+		)
+		let lavenderTheme = SpaceTheme(
+			style: .solid,
+			colors: [ThemeColorRGBA(red: 0.84, green: 0.84, blue: 0.96)],
+			intensityFactor: 0.5,
+			noiseFactor: 0.0,
+			isVibrant: true,
+			appearance: nil
+		)
+
+		do {
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			try store.bootstrapIfNeeded()
+			let initial = try store.loadSnapshot()
+			let profile = initial.profiles[0]
+
+			var api = UIMockSDK.makeAPI()
+			try withUnsafePointer(to: &api) { apiPtr in
+				let coordinator = BrowserSessionCoordinator(api: apiPtr, store: store, showWindow: false)
+				defer { coordinator.stop() }
+				let layout = coordinator.layout
+				layout.frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
+				layout.layoutSubtreeIfNeeded()
+
+				let profileHandle = coordinator.profileHandle(for: profile.id)!
+				UIMockSDK.emitProfileReady(profile: profileHandle)
+
+				let mintSpace = try coordinator.createSpace(
+					profileID: profile.id,
+					name: "Work",
+					iconName: "",
+					theme: mintTheme
+				)
+				coordinator.switchToSpace(mintSpace.id)
+
+				// Empty themed Space displays Space-tinted backdrop instead of opaque dark stage box.
+				precondition(layout.stage.activeTheme == mintTheme, "empty stage must track active Space theme")
+				precondition(layout.stage.showsEmptyBackdrop, "empty Space with no attached web view must show empty backdrop")
+				precondition(!layout.stage.emptyBackdropGradient.isHidden, "empty stage gradient layer must be visible")
+				precondition(layout.stageShadowView.isHidden, "outer dark stage shadow must stay hidden behind translucent empty backdrop")
+				let expectedMintColors = BrowserAppearance.emptyStageBackdropColors(
+					for: mintTheme,
+					effectiveAppearance: layout.stage.effectiveAppearance
+				)
+				precondition(
+					(layout.stage.emptyBackdropGradient.colors as? [CGColor]) == expectedMintColors,
+					"empty stage backdrop colors must reflect active Space theme"
+				)
+
+				// Live theme preview updates empty stage backdrop immediately.
+				coordinator.sidebarPreviewTheme(lavenderTheme)
+				let expectedLavenderColors = BrowserAppearance.emptyStageBackdropColors(
+					for: lavenderTheme,
+					effectiveAppearance: layout.stage.effectiveAppearance
+				)
+				precondition(
+					(layout.stage.emptyBackdropGradient.colors as? [CGColor]) == expectedLavenderColors,
+					"previewing theme must update empty stage backdrop immediately"
+				)
+				coordinator.sidebarPreviewTheme(nil)
+				precondition(
+					(layout.stage.emptyBackdropGradient.colors as? [CGColor]) == expectedMintColors,
+					"clearing theme preview must restore Space empty stage backdrop"
+				)
+
+				// Opening a real tab attaches a live web view and restores normal stage behavior.
+				UIMockSDK.emitOpenURL("https://example.com/")
+				let realTab = coordinator.activeItem
+				precondition(realTab != nil)
+				precondition(!layout.stage.showsEmptyBackdrop, "attached live tab must hide empty backdrop")
+				precondition(layout.stage.emptyBackdropGradient.isHidden, "empty backdrop gradient must be hidden over live page")
+				precondition(!layout.stageShadowView.isHidden, "outer stage shadow must restore for live page")
+
+				// Creating a New Split keeps the loaded pane visible and renders themed empty backdrop on the blank pane.
+				let splitTab = coordinator.createNewSplitPane()
+				precondition(splitTab != nil && layout.stage.isSplitMode)
+				let loadedPane = layout.stage.paneView(for: realTab!.id)!
+				let blankPane = layout.stage.paneView(for: splitTab!.id)!
+				precondition(!loadedPane.showsEmptyBackdrop && !loadedPane.webHostView.isHidden && loadedPane.emptyBackdropGradient.isHidden,
+				             "loaded split pane must display live web view unobstructed")
+				precondition(blankPane.showsEmptyBackdrop && blankPane.webHostView.isHidden && !blankPane.emptyBackdropGradient.isHidden,
+				             "blank about:blank split pane must display Space-tinted empty backdrop")
+				precondition(
+					(blankPane.emptyBackdropGradient.colors as? [CGColor]) == expectedMintColors,
+					"blank split pane backdrop must reflect active Space theme"
+				)
+			}
+		} catch {
+			preconditionFailure("testEmptyStageAndSplitPaneSpaceThemedBackdrop failed: \(error)")
 		}
 	}
 }

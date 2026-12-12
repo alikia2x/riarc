@@ -85,6 +85,9 @@ final class ArcLayoutContainerView: NSView {
         stage.onSplitModeChanged = { [weak self] _ in
             self?.syncStageChromeVisibility()
         }
+        stage.onBackdropVisibilityChanged = { [weak self] in
+            self?.syncStageChromeVisibility()
+        }
         sidebar.layoutDelegate = self
         sidebar.installEdgeTracking(in: self)
         inlineURLBar.onOutsideMouseDown = { [weak self] windowPoint in
@@ -119,7 +122,7 @@ final class ArcLayoutContainerView: NSView {
 
     private func syncStageChromeVisibility() {
         let hideOuterChrome = stage.isSplitMode
-        stageShadowView.isHidden = hideOuterChrome
+        stageShadowView.isHidden = hideOuterChrome || stage.showsEmptyBackdrop
         stageBorderView.isHidden = hideOuterChrome
     }
 
@@ -128,7 +131,10 @@ final class ArcLayoutContainerView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         stageShadowView.layer?.shadowOpacity = colors.stageShadowOpacity
-        stageBorderView.layer?.borderColor = colors.stageBorder.cgColor
+        stageBorderView.layer?.borderColor = BrowserAppearance.stageBorderColor(
+            for: activeTheme,
+            effectiveAppearance: effectiveAppearance
+        ).cgColor
         CATransaction.commit()
     }
 
@@ -253,6 +259,8 @@ final class ArcLayoutContainerView: NSView {
             noiseLayer: themeNoiseLayer,
             animated: animated
         )
+        stage.applyTheme(theme)
+        updateStageChromeAppearance()
         updateBezelProgressAppearance()
     }
 

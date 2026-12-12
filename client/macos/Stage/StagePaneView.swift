@@ -6,6 +6,27 @@ struct StagePaneDescriptor: Equatable {
 	let title: String
 	let urlString: String
 	let isFocused: Bool
+	let hasAttachedWebView: Bool
+
+	init(
+		itemID: UUID,
+		title: String,
+		urlString: String,
+		isFocused: Bool,
+		hasAttachedWebView: Bool = true
+	) {
+		self.itemID = itemID
+		self.title = title
+		self.urlString = urlString
+		self.isFocused = isFocused
+		self.hasAttachedWebView = hasAttachedWebView
+	}
+
+	var isEmptyOrBlank: Bool {
+		guard hasAttachedWebView else { return true }
+		let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+		return trimmed.isEmpty || trimmed == "about:blank"
+	}
 }
 
 final class StagePaneHeaderModel: ObservableObject {
@@ -119,6 +140,8 @@ final class StagePaneView: NSView {
 	let itemID: UUID
 	let webHostView = StageWebHostView()
 	let headerModel: StagePaneHeaderModel
+	let emptyBackdropGradient = CAGradientLayer()
+	private(set) var showsEmptyBackdrop: Bool
 	private let borderOverlayView = PassThroughChromeView()
 	private let headerHostingView: NSHostingView<StagePaneHeaderView>
 	private var trackingArea: NSTrackingArea?
@@ -130,6 +153,7 @@ final class StagePaneView: NSView {
 
 	init(descriptor: StagePaneDescriptor) {
 		self.itemID = descriptor.itemID
+		self.showsEmptyBackdrop = descriptor.isEmptyOrBlank
 		self.headerModel = StagePaneHeaderModel(
 			title: descriptor.title,
 			urlString: descriptor.urlString,
@@ -142,6 +166,11 @@ final class StagePaneView: NSView {
 		layer?.cornerRadius = ContentStageView.cornerRadius
 		layer?.cornerCurve = .continuous
 		layer?.masksToBounds = true
+
+		emptyBackdropGradient.startPoint = CGPoint(x: 0, y: 1)
+		emptyBackdropGradient.endPoint = CGPoint(x: 1, y: 0)
+		emptyBackdropGradient.isHidden = true
+		layer?.insertSublayer(emptyBackdropGradient, at: 0)
 
 		borderOverlayView.wantsLayer = true
 		borderOverlayView.layer?.backgroundColor = NSColor.clear.cgColor
@@ -165,8 +194,16 @@ final class StagePaneView: NSView {
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+	func applyTheme(_ theme: SpaceTheme) {
+		guard headerModel.theme != theme else { return }
+		headerModel.theme = theme
+		updateBackdropAppearance()
+		updateBorderAppearance()
+	}
+
 	func update(descriptor: StagePaneDescriptor, theme: SpaceTheme) {
 		var borderNeedsUpdate = false
+		var backdropNeedsUpdate = false
 		if headerModel.title != descriptor.title {
 			headerModel.title = descriptor.title
 		}
@@ -180,6 +217,15 @@ final class StagePaneView: NSView {
 		if headerModel.theme != theme {
 			headerModel.theme = theme
 			borderNeedsUpdate = true
+			backdropNeedsUpdate = true
+		}
+		let nextShowsEmpty = descriptor.isEmptyOrBlank
+		if showsEmptyBackdrop != nextShowsEmpty {
+			showsEmptyBackdrop = nextShowsEmpty
+			backdropNeedsUpdate = true
+		}
+		if backdropNeedsUpdate {
+			updateBackdropAppearance()
 		}
 		if borderNeedsUpdate {
 			updateBorderAppearance()
@@ -193,9 +239,29 @@ final class StagePaneView: NSView {
 
 	private func updateAppearance() {
 		let colors = BrowserAppearance.colors(for: effectiveAppearance)
-		layer?.backgroundColor = colors.stage.cgColor
 		headerModel.colors = colors
+		updateBackdropAppearance()
 		updateBorderAppearance()
+	}
+
+	private func updateBackdropAppearance() {
+		let colors = BrowserAppearance.colors(for: effectiveAppearance)
+		webHostView.isHidden = showsEmptyBackdrop
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		if showsEmptyBackdrop {
+			layer?.backgroundColor = NSColor.clear.cgColor
+			emptyBackdropGradient.colors = BrowserAppearance.emptyStageBackdropColors(
+				for: headerModel.theme,
+				effectiveAppearance: effectiveAppearance
+			)
+			emptyBackdropGradient.frame = bounds
+			emptyBackdropGradient.isHidden = false
+		} else {
+			emptyBackdropGradient.isHidden = true
+			layer?.backgroundColor = colors.stage.cgColor
+		}
+		CATransaction.commit()
 	}
 
 	private func updateBorderAppearance() {
@@ -212,7 +278,10 @@ final class StagePaneView: NSView {
 			}
 		} else {
 			borderOverlayView.layer?.borderWidth = 0.5
-			borderOverlayView.layer?.borderColor = colors.stageBorder.cgColor
+			borderOverlayView.layer?.borderColor = BrowserAppearance.stageBorderColor(
+				for: headerModel.theme,
+				effectiveAppearance: effectiveAppearance
+			).cgColor
 		}
 		CATransaction.commit()
 	}
@@ -315,6 +384,10 @@ final class StagePaneView: NSView {
 
 	override func layout() {
 		super.layout()
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		emptyBackdropGradient.frame = bounds
+		CATransaction.commit()
 		webHostView.frame = bounds
 		borderOverlayView.frame = bounds
 		let headerHeight: CGFloat = 34

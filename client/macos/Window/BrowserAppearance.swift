@@ -239,6 +239,43 @@ enum BrowserAppearance {
 		}
 	}
 
+	static func stageBorderColor(for theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> NSColor {
+		let usesLightInk = usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
+		return NSColor(white: usesLightInk ? 1.0 : 0.0, alpha: usesLightInk ? 0.10 : 0.08)
+	}
+
+	static func emptyStageBackdropColors(
+		for theme: SpaceTheme,
+		effectiveAppearance: NSAppearance? = nil
+	) -> [CGColor] {
+		let usesLightInk = usesLightBezelInk(
+			for: theme,
+			effectiveAppearance: effectiveAppearance
+		)
+		if theme.style != .default, !theme.colors.isEmpty {
+			let paperBase: (r: CGFloat, g: CGFloat, b: CGFloat) = usesLightInk
+				? (0.14, 0.14, 0.17)
+				: (0.975, 0.975, 0.985)
+			let blendWeight: CGFloat = usesLightInk ? 0.24 : 0.14
+			let alpha: CGFloat = usesLightInk
+				? (theme.isVibrant ? 0.46 : 0.72)
+				: (theme.isVibrant ? 0.84 : 0.93)
+			let tinted = theme.colors.map { rgba in
+				NSColor(
+					srgbRed: paperBase.r * (1 - blendWeight) + CGFloat(min(1, max(0, rgba.red))) * blendWeight,
+					green: paperBase.g * (1 - blendWeight) + CGFloat(min(1, max(0, rgba.green))) * blendWeight,
+					blue: paperBase.b * (1 - blendWeight) + CGFloat(min(1, max(0, rgba.blue))) * blendWeight,
+					alpha: alpha
+				).cgColor
+			}
+			return tinted.count == 1 ? [tinted[0], tinted[0]] : tinted
+		}
+		let solid = usesLightInk
+			? NSColor(srgbRed: 0.20, green: 0.20, blue: 0.23, alpha: 0.42).cgColor
+			: NSColor(srgbRed: 0.98, green: 0.98, blue: 0.99, alpha: 0.78).cgColor
+		return [solid, solid]
+	}
+
 	static func resolveTheme(_ theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> ResolvedSpaceTheme {
 		let explicitDark: Bool?
 		switch theme.appearance?.lowercased() {

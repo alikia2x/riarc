@@ -26,6 +26,7 @@ struct SidebarTabListView: View {
 						hasActiveDrag: model.hasActiveDrag
 					) {
 						SidebarSectionDividerRow(model: model, colors: colors)
+							.transition(.opacity)
 					}
 
 					SidebarNewTabRowView(model: model, colors: colors)
@@ -713,6 +714,20 @@ private struct SidebarSectionDividerRow: View {
 			SidebarInsertionMarker(visible: model.dropTarget == .endOfSection(.pinned, parentFolderID: nil)),
 			alignment: .center
 		)
+		.modifier(SidebarAtomicRowGeometryModifier())
+	}
+}
+
+private struct SidebarAtomicRowGeometryModifier: ViewModifier {
+	func body(content: Content) -> some View {
+		if #available(macOS 14.0, *) {
+			content
+				.geometryGroup()
+				.compositingGroup()
+		} else {
+			content
+				.compositingGroup()
+		}
 	}
 }
 
@@ -728,12 +743,14 @@ private struct SidebarNewTabRowView: View {
 
 	var body: some View {
 		Button { model.perform(.newTab) } label: {
-			HStack(spacing: 9) {
+			HStack(alignment: .center, spacing: 9) {
 				Image(systemName: "plus")
 					.font(.system(size: 13, weight: .medium))
 					.frame(width: 16, height: 16)
 				Text("New Tab")
 					.font(.system(size: 13, weight: isCommandBarFocused ? .medium : .regular))
+					.lineLimit(1)
+					.animation(nil, value: isCommandBarFocused)
 				Spacer(minLength: 0)
 			}
 			.foregroundColor(Color(nsColor: isCommandBarFocused ? colors.activeTabText : colors.mutedText))
@@ -750,6 +767,7 @@ private struct SidebarNewTabRowView: View {
 		)
 		.shadow(color: isCommandBarFocused ? Color.black.opacity(colors.isDark ? 0.24 : 0.08) : .clear,
 		        radius: isCommandBarFocused ? 4 : 0, x: 0, y: isCommandBarFocused ? 1 : 0)
+		.modifier(SidebarAtomicRowGeometryModifier())
 		.onHover { hovered = $0 }
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
 	}
