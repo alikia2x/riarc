@@ -3060,6 +3060,14 @@ extension BrowserSessionCoordinator {
 		lastAppliedSpaceTheme = targetTheme
 		layout.applyTheme(targetTheme, animated: false)
 		layout.sidebar.applyTheme(targetTheme, animated: false)
+		if layout.sidebar.model.isCreatingSpace {
+			layout.stage.setCreateSpaceBackdrop(visible: true, theme: targetTheme)
+		}
+	}
+
+	func sidebarCreatingSpaceChanged(_ isCreating: Bool) {
+		let targetTheme = previewingTheme ?? state.activeSpace?.theme ?? .default
+		layout.stage.setCreateSpaceBackdrop(visible: isCreating, theme: targetTheme)
 	}
 
 	func sidebarReassignSpaceProfile(_ spaceID: UUID, to profileID: UUID) {

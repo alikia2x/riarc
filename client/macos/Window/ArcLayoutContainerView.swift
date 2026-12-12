@@ -244,6 +244,8 @@ final class ArcLayoutContainerView: NSView {
 
     func applyTheme(_ theme: SpaceTheme, animated: Bool = true) {
         activeTheme = theme
+        let backdropTint = BrowserAppearance.backdropTintColor(for: theme, effectiveAppearance: effectiveAppearance)
+        tint.layer?.backgroundColor = backdropTint.cgColor
         let resolved = BrowserAppearance.resolveTheme(theme, effectiveAppearance: effectiveAppearance)
         BrowserAppearance.applyTheme(
             resolved,
@@ -255,8 +257,6 @@ final class ArcLayoutContainerView: NSView {
     }
 
     private func updateAppearance() {
-        let colors = BrowserAppearance.colors(for: effectiveAppearance)
-        tint.layer?.backgroundColor = colors.windowTint.cgColor
         updateStageChromeAppearance()
         updateToastAppearance()
         updateBezelProgressAppearance()

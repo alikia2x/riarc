@@ -11,11 +11,11 @@ final class CommandBarView: NSView {
 	weak var delegate: CommandBarDelegate?
 	static let topInsetRatio: CGFloat = 1.0 / 3.0
 	static let compactWidth: CGFloat = 640
-	static let panelRadius: CGFloat = 12
+	static let panelRadius: CGFloat = 14
 	let model: CommandBarViewModel
 	private let content: NSHostingView<CommandBarContent>
 	private let panel = NSView()
-	private let glass = NSVisualEffectView()
+	private let panelContent = NSView()
 	private weak var inputField: NSTextField?
 	private(set) var panelFrame = NSRect.zero
 	var selectedSuggestion: Int { model.snapshot.selected }
@@ -29,18 +29,22 @@ final class CommandBarView: NSView {
 		super.init(frame: frame)
 		wantsLayer = true
 		isHidden = true
+
 		panel.wantsLayer = true
 		panel.layer?.masksToBounds = false
-		glass.material = .popover
-		glass.blendingMode = .withinWindow
-		glass.state = .active
-		glass.maskImage = Self.panelMask
-		glass.autoresizingMask = [.width, .height]
-		panel.addSubview(glass)
 		addSubview(panel)
+
+		panelContent.wantsLayer = true
+		panelContent.layer?.masksToBounds = true
+		panelContent.layer?.cornerRadius = Self.panelRadius
+		panelContent.layer?.cornerCurve = .continuous
+		panelContent.layer?.borderWidth = 0.5
+		panel.addSubview(panelContent)
+
 		if #available(macOS 13.0, *) { content.sizingOptions = [] }
 		if #available(macOS 13.3, *) { content.safeAreaRegions = [] }
-		addSubview(content)
+		panelContent.addSubview(content)
+
 		model.onChange = { [weak self] value in self?.textChanged(value) }
 		model.onSubmit = { [weak self] in
 			guard let self else { return }
@@ -88,10 +92,12 @@ final class CommandBarView: NSView {
 	private func updateAppearance() {
 		let colors = BrowserAppearance.colors(for: effectiveAppearance)
 		model.colors = colors
+		panelContent.layer?.backgroundColor = colors.commandSurface.cgColor
+		panelContent.layer?.borderColor = colors.commandBorder.cgColor
 		panel.layer?.shadowColor = NSColor.black.cgColor
 		panel.layer?.shadowOpacity = colors.commandShadowOpacity
-		panel.layer?.shadowRadius = 24
-		panel.layer?.shadowOffset = CGSize(width: 0, height: -10)
+		panel.layer?.shadowRadius = 28
+		panel.layer?.shadowOffset = CGSize(width: 0, height: -12)
 	}
 
 	private func computedListHeight(for size: NSSize) -> CGFloat {
@@ -116,17 +122,15 @@ final class CommandBarView: NSView {
 		let width = min(Self.compactWidth, max(0, bounds.width - 64))
 		let top = bounds.height * Self.topInsetRatio
 		let listHeight = computedListHeight(for: bounds.size)
-		let height = 64 + (model.snapshot.suggestions.isEmpty ? 0 : listHeight + 15)
+		let height = 64 + (model.snapshot.suggestions.isEmpty ? 0 : listHeight + 14)
 		panelFrame = NSRect(x: bounds.midX - width / 2, y: bounds.maxY - top - height, width: width, height: height)
 		panel.frame = panelFrame
-		glass.frame = panel.bounds
+		panelContent.frame = panel.bounds
+		content.frame = panelContent.bounds
 		panel.layer?.shadowPath = CGPath(roundedRect: panel.bounds,
 		                                 cornerWidth: Self.panelRadius,
 		                                 cornerHeight: Self.panelRadius,
 		                                 transform: nil)
-		// The host includes transparent margins so the AppKit shadow is not
-		// clipped to the glass panel's layout bounds.
-		content.frame = panelFrame.insetBy(dx: -48, dy: -48)
 	}
 
 	override func hitTest(_ point: NSPoint) -> NSView? {
@@ -186,17 +190,4 @@ final class CommandBarView: NSView {
 		isHidden = true
 		delegate?.commandBarDismiss()
 	}
-
-	private static let panelMask: NSImage = {
-		let size = NSSize(width: 28, height: 28)
-		let image = NSImage(size: size, flipped: false) { rect in
-			NSColor.black.setFill()
-			NSBezierPath(roundedRect: rect, xRadius: CommandBarView.panelRadius,
-			             yRadius: CommandBarView.panelRadius).fill()
-			return true
-		}
-		image.capInsets = NSEdgeInsets(top: 13, left: 13, bottom: 13, right: 13)
-		image.resizingMode = .stretch
-		return image
-	}()
 }

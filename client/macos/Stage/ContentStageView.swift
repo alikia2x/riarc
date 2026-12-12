@@ -206,6 +206,10 @@ final class ContentStageView: NSView {
 	let splitContainerView = NSView()
 	let peekContainerView = StagePeekContainerView()
 	let overlayHostView: StageOverlayHostView
+	let createSpaceBackdropView = NSView()
+	private let createSpaceBackdropGradient = CAGradientLayer()
+	private(set) var isCreateSpaceBackdropVisible = false
+	private var createSpaceBackdropTheme: SpaceTheme = .default
 	var recoveryModel: StageRecoveryOverlayModel { overlayHostView.model }
 	var permissionModel: StagePermissionBannerModel { overlayHostView.permissionModel }
 	var findModel: StageFindBarModel { overlayHostView.findModel }
@@ -239,12 +243,77 @@ final class ContentStageView: NSView {
 		splitContainerView.autoresizesSubviews = false
 		splitContainerView.isHidden = true
 
+		createSpaceBackdropView.wantsLayer = true
+		createSpaceBackdropView.isHidden = true
+		createSpaceBackdropGradient.startPoint = CGPoint(x: 0, y: 1)
+		createSpaceBackdropGradient.endPoint = CGPoint(x: 1, y: 0)
+		createSpaceBackdropView.layer?.addSublayer(createSpaceBackdropGradient)
+
 		addSubview(webHostView)
 		addSubview(overlayHostView)
 		updateAppearance()
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	func setCreateSpaceBackdrop(visible: Bool, theme: SpaceTheme) {
+		isCreateSpaceBackdropVisible = visible
+		createSpaceBackdropTheme = theme
+		if visible {
+			if createSpaceBackdropView.superview !== self {
+				addSubview(createSpaceBackdropView)
+			}
+			createSpaceBackdropView.frame = bounds
+			createSpaceBackdropView.isHidden = false
+			updateCreateSpaceBackdropAppearance()
+			webHostView.isHidden = true
+			splitContainerView.isHidden = true
+			peekContainerView.isHidden = true
+			overlayHostView.isHidden = true
+		} else {
+			createSpaceBackdropView.isHidden = true
+			if createSpaceBackdropView.superview === self {
+				createSpaceBackdropView.removeFromSuperview()
+			}
+			webHostView.isHidden = isSplitMode
+			splitContainerView.isHidden = !isSplitMode
+			peekContainerView.isHidden = !peekContainerView.model.isPresented
+			overlayHostView.syncVisibilityAndLayout()
+		}
+		needsLayout = true
+		if bounds.width > 0 && bounds.height > 0 {
+			layoutSubtreeIfNeeded()
+		}
+	}
+
+	private func updateCreateSpaceBackdropAppearance() {
+		guard isCreateSpaceBackdropVisible else { return }
+		let usesLightInk = BrowserAppearance.usesLightBezelInk(
+			for: createSpaceBackdropTheme,
+			effectiveAppearance: effectiveAppearance
+		)
+		let paperBase: (r: CGFloat, g: CGFloat, b: CGFloat) = usesLightInk
+			? (0.11, 0.11, 0.13)
+			: (0.975, 0.975, 0.985)
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		if createSpaceBackdropTheme.style != .default, !createSpaceBackdropTheme.colors.isEmpty {
+			let blendWeight: CGFloat = usesLightInk ? 0.18 : 0.13
+			let tinted = createSpaceBackdropTheme.colors.map { rgba in
+				NSColor(
+					srgbRed: paperBase.r * (1 - blendWeight) + CGFloat(rgba.red) * blendWeight,
+					green: paperBase.g * (1 - blendWeight) + CGFloat(rgba.green) * blendWeight,
+					blue: paperBase.b * (1 - blendWeight) + CGFloat(rgba.blue) * blendWeight,
+					alpha: 1.0
+				).cgColor
+			}
+			createSpaceBackdropGradient.colors = tinted.count == 1 ? [tinted[0], tinted[0]] : tinted
+		} else {
+			let solid = NSColor(srgbRed: paperBase.r, green: paperBase.g, blue: paperBase.b, alpha: 1.0).cgColor
+			createSpaceBackdropGradient.colors = [solid, solid]
+		}
+		CATransaction.commit()
+	}
 
 	func setRecoveryState(_ state: TabRecoveryState) {
 		if overlayHostView.model.state != state {
@@ -311,7 +380,7 @@ final class ContentStageView: NSView {
 				splitDividerViews.removeAll()
 				splitRatios = []
 			}
-			webHostView.isHidden = false
+			webHostView.isHidden = isCreateSpaceBackdropVisible
 			splitContainerView.isHidden = true
 			if splitContainerView.superview === self {
 				splitContainerView.removeFromSuperview()
@@ -384,7 +453,7 @@ final class ContentStageView: NSView {
 			addSubview(splitContainerView, positioned: .below, relativeTo: topAnchor)
 		}
 		webHostView.isHidden = true
-		splitContainerView.isHidden = false
+		splitContainerView.isHidden = isCreateSpaceBackdropVisible
 		splitContainerView.frame = bounds
 		if wasSplitMode != isSplitMode {
 			updateStageBackground()
@@ -456,6 +525,7 @@ final class ContentStageView: NSView {
 	private func updateAppearance() {
 		let colors = BrowserAppearance.colors(for: effectiveAppearance)
 		updateStageBackground()
+		updateCreateSpaceBackdropAppearance()
 		overlayHostView.model.colors = colors
 		overlayHostView.permissionModel.colors = colors
 		overlayHostView.findModel.colors = colors
@@ -486,6 +556,13 @@ final class ContentStageView: NSView {
 		if overlayHostView.frame != contentFrame {
 			overlayHostView.frame = contentFrame
 		}
+		if createSpaceBackdropView.frame != contentFrame {
+			createSpaceBackdropView.frame = contentFrame
+		}
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		createSpaceBackdropGradient.frame = createSpaceBackdropView.bounds
+		CATransaction.commit()
 		if isSplitMode {
 			layoutSplitPanes()
 		}

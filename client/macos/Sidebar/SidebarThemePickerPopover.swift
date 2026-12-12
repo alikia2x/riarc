@@ -8,6 +8,7 @@ struct SidebarThemePickerPopover: View {
 
 	@State private var selectedStopIndex: Int = 0
 	@State private var presetPageOffset: Int = 0
+	@State private var hasUserEdited = false
 	@Environment(\.colorScheme) private var colorScheme
 
 	private static let presetPalette: [ThemeColorRGBA?] = [
@@ -41,10 +42,8 @@ struct SidebarThemePickerPopover: View {
 
 	var body: some View {
 		VStack(spacing: 14) {
-			appearanceModeBar
-
 			colorPad
-				.frame(width: 236, height: 214)
+				.frame(width: 276, height: 256)
 
 			presetStrip
 
@@ -59,8 +58,7 @@ struct SidebarThemePickerPopover: View {
 						}
 					)
 				)
-				.frame(height: 32)
-				.accessibilityLabel(Text("Theme Intensity"))
+				.frame(height: 40)
 
 				RotaryGrainDial(
 					value: Binding(
@@ -72,15 +70,16 @@ struct SidebarThemePickerPopover: View {
 						}
 					)
 				)
-				.frame(width: 46, height: 46)
-				.accessibilityLabel(Text("Theme Grain"))
+				.frame(width: 54, height: 54)
 			}
 			.padding(.horizontal, 4)
 		}
 		.padding(14)
-		.frame(width: 264)
+		.frame(width: 304)
 		.onDisappear {
-			onCommit?(theme)
+			if hasUserEdited {
+				onCommit?(theme)
+			}
 		}
 	}
 
@@ -88,7 +87,7 @@ struct SidebarThemePickerPopover: View {
 		HStack(spacing: 10) {
 			appearanceButton(symbol: "sparkles", label: "Auto Appearance", mode: nil)
 			appearanceButton(symbol: "sun.max", label: "Light Appearance", mode: "light")
-			appearanceButton(symbol: "moon.fill", label: "Dark Appearance", mode: "dark")
+			appearanceButton(symbol: "moon.stars", label: "Dark Appearance", mode: "dark")
 		}
 	}
 
@@ -100,16 +99,16 @@ struct SidebarThemePickerPopover: View {
 			applyLiveUpdate(updated)
 		} label: {
 			Image(systemName: symbol)
-				.font(.system(size: 13.5, weight: .medium))
+				.font(.system(size: 15, weight: .medium))
 				.foregroundColor(isSelected ? .primary : .secondary)
-				.frame(width: 30, height: 30)
+				.frame(width: 34, height: 34)
 				.background(
 					RoundedRectangle(cornerRadius: 7)
 						.fill(isSelected ? Color.primary.opacity(0.08) : .clear)
 				)
 				.overlay(
 					RoundedRectangle(cornerRadius: 7)
-						.strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5)
+						.strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.75)
 				)
 				.contentShape(RoundedRectangle(cornerRadius: 7))
 		}
@@ -123,62 +122,57 @@ struct SidebarThemePickerPopover: View {
 		GeometryReader { proxy in
 			let size = proxy.size
 			ZStack {
-				RoundedRectangle(cornerRadius: 12)
-					.fill(padBackdropGradient)
+				ZStack {
+					RoundedRectangle(cornerRadius: 14)
+						.fill(padBackdropGradient)
 
-				DottedGridView()
-					.clipShape(RoundedRectangle(cornerRadius: 12))
-
-				ForEach(Array(theme.colors.enumerated()), id: \.offset) { index, rgba in
-					let point = Self.point(for: rgba, in: size)
-					let isSelected = index == clampedSelectedIndex
-					let diameter: CGFloat = isSelected ? 28 : 18
-					Circle()
-						.fill(Color(red: rgba.red, green: rgba.green, blue: rgba.blue))
-						.frame(width: diameter, height: diameter)
-						.overlay(
-							Circle()
-								.strokeBorder(Color.white, lineWidth: isSelected ? 3 : 2)
-						)
-						.shadow(color: Color.black.opacity(0.24), radius: 4, x: 0, y: 2)
-						.position(point)
-						.gesture(
-							DragGesture(minimumDistance: 0)
-								.onChanged { drag in
-									selectedStopIndex = index
-									let clampedPoint = CGPoint(
-										x: min(max(12, drag.location.x), size.width - 12),
-										y: min(max(12, drag.location.y), size.height - 12)
-									)
-									let nextColor = Self.color(at: clampedPoint, in: size, appearance: theme.appearance)
-									let updated = Self.updatedTheme(theme, settingStopAt: index, to: nextColor)
-									applyLiveUpdate(updated)
-								}
-						)
+					DottedGridView()
+						.clipShape(RoundedRectangle(cornerRadius: 14))
+				}
+				.contentShape(RoundedRectangle(cornerRadius: 14))
+				.onTapGesture { location in
+					let clampedPoint = CGPoint(
+						x: min(max(18, location.x), size.width - 18),
+						y: min(max(18, location.y), size.height - 18)
+					)
+					let nextColor = Self.color(at: clampedPoint, in: size, appearance: theme.appearance)
+					if theme.colors.isEmpty {
+						var updated = theme
+						updated.style = .solid
+						updated.colors = [nextColor]
+						selectedStopIndex = 0
+						applyLiveUpdate(updated)
+					} else {
+						let updated = Self.updatedTheme(theme, settingStopAt: clampedSelectedIndex, to: nextColor)
+						applyLiveUpdate(updated)
+					}
 				}
 
 				if theme.colors.isEmpty {
 					Text("Click + or a swatch to add color")
-						.font(.system(size: 11.5, weight: .medium))
+						.font(.system(size: 12, weight: .medium))
 						.foregroundColor(.secondary)
 						.allowsHitTesting(false)
 				}
 
 				VStack {
+					appearanceModeBar
+						.padding(.top, 12)
 					Spacer()
-					HStack(spacing: 14) {
+					HStack(spacing: 18) {
 						Button {
 							let updated = Self.removingStop(from: theme, at: clampedSelectedIndex)
 							selectedStopIndex = max(0, min(selectedStopIndex, max(0, updated.colors.count - 1)))
 							applyLiveUpdate(updated)
 						} label: {
 							Image(systemName: "minus")
-								.font(.system(size: 12, weight: .semibold))
+								.font(.system(size: 13.5, weight: .semibold))
 								.foregroundColor(theme.colors.isEmpty ? .secondary.opacity(0.4) : .secondary)
-								.frame(width: 24, height: 24)
+								.frame(width: 28, height: 28)
 								.contentShape(Circle())
 						}
 						.buttonStyle(.plain)
+						.focusable(false)
 						.disabled(theme.colors.isEmpty)
 						.help("Remove Color Stop")
 						.accessibilityLabel(Text("Remove Color Stop"))
@@ -189,56 +183,69 @@ struct SidebarThemePickerPopover: View {
 							applyLiveUpdate(updated)
 						} label: {
 							Image(systemName: "plus")
-								.font(.system(size: 12, weight: .semibold))
+								.font(.system(size: 13.5, weight: .semibold))
 								.foregroundColor(theme.colors.count >= 3 ? .secondary.opacity(0.4) : .secondary)
-								.frame(width: 24, height: 24)
+								.frame(width: 28, height: 28)
 								.contentShape(Circle())
 						}
 						.buttonStyle(.plain)
+						.focusable(false)
 						.disabled(theme.colors.count >= 3)
 						.help("Add Color Stop")
 						.accessibilityLabel(Text("Add Color Stop"))
 					}
-					.padding(.bottom, 8)
+					.padding(.bottom, 10)
+				}
+
+				ForEach(Array(theme.colors.enumerated()), id: \.offset) { index, rgba in
+					let point = Self.point(for: rgba, in: size)
+					let isSelected = index == clampedSelectedIndex
+					let diameter: CGFloat = isSelected ? 34 : 22
+					Circle()
+						.fill(Color(red: rgba.red, green: rgba.green, blue: rgba.blue))
+						.frame(width: diameter, height: diameter)
+						.overlay(
+							Circle()
+								.strokeBorder(Color.white, lineWidth: isSelected ? 3.5 : 2.5)
+						)
+						.shadow(color: Color.black.opacity(0.22), radius: 4, x: 0, y: 2)
+						.position(point)
+						.gesture(
+							DragGesture(minimumDistance: 0)
+								.onChanged { drag in
+									selectedStopIndex = index
+									let clampedPoint = CGPoint(
+										x: min(max(18, drag.location.x), size.width - 18),
+										y: min(max(18, drag.location.y), size.height - 18)
+									)
+									let nextColor = Self.color(at: clampedPoint, in: size, appearance: theme.appearance)
+									let updated = Self.updatedTheme(theme, settingStopAt: index, to: nextColor)
+									applyLiveUpdate(updated)
+								}
+						)
 				}
 			}
-			.contentShape(RoundedRectangle(cornerRadius: 12))
-			.onTapGesture { location in
-				let clampedPoint = CGPoint(
-					x: min(max(12, location.x), size.width - 12),
-					y: min(max(12, location.y), size.height - 12)
-				)
-				let nextColor = Self.color(at: clampedPoint, in: size, appearance: theme.appearance)
-				if theme.colors.isEmpty {
-					var updated = theme
-					updated.style = .solid
-					updated.colors = [nextColor]
-					selectedStopIndex = 0
-					applyLiveUpdate(updated)
-				} else {
-					let updated = Self.updatedTheme(theme, settingStopAt: clampedSelectedIndex, to: nextColor)
-					applyLiveUpdate(updated)
-				}
-			}
+			.clipShape(RoundedRectangle(cornerRadius: 14))
 		}
 	}
 
 	private var presetStrip: some View {
-		HStack(spacing: 6) {
+		HStack(spacing: 4) {
 			Button {
 				let total = Self.presetPalette.count
 				presetPageOffset = (presetPageOffset - 1 + total) % total
 			} label: {
 				Image(systemName: "chevron.left")
-					.font(.system(size: 11, weight: .semibold))
+					.font(.system(size: 11.5, weight: .semibold))
 					.foregroundColor(.secondary)
-					.frame(width: 18, height: 22)
+					.frame(width: 16, height: 24)
 					.contentShape(Rectangle())
 			}
 			.buttonStyle(.plain)
+			.focusable(false)
 			.accessibilityLabel(Text("Previous Color Presets"))
 
-			HStack(spacing: 5) {
+			HStack(spacing: 4.5) {
 				ForEach(Array(visiblePresets.enumerated()), id: \.offset) { _, swatch in
 					Button {
 						if let swatch {
@@ -263,7 +270,7 @@ struct SidebarThemePickerPopover: View {
 						if let swatch {
 							Circle()
 								.fill(Color(red: swatch.red, green: swatch.green, blue: swatch.blue))
-								.frame(width: 18, height: 18)
+								.frame(width: 22, height: 22)
 								.overlay(
 									Circle()
 										.strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5)
@@ -271,7 +278,7 @@ struct SidebarThemePickerPopover: View {
 						} else {
 							Circle()
 								.fill(Color.primary.opacity(0.08))
-								.frame(width: 18, height: 18)
+								.frame(width: 22, height: 22)
 								.overlay(
 									Circle()
 										.strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.5)
@@ -279,6 +286,7 @@ struct SidebarThemePickerPopover: View {
 						}
 					}
 					.buttonStyle(.plain)
+					.focusable(false)
 					.help(swatch == nil ? "Default Theme" : "Apply Color")
 				}
 			}
@@ -287,12 +295,13 @@ struct SidebarThemePickerPopover: View {
 				presetPageOffset = (presetPageOffset + 1) % Self.presetPalette.count
 			} label: {
 				Image(systemName: "chevron.right")
-					.font(.system(size: 11, weight: .semibold))
+					.font(.system(size: 11.5, weight: .semibold))
 					.foregroundColor(.secondary)
-					.frame(width: 18, height: 22)
+					.frame(width: 16, height: 24)
 					.contentShape(Rectangle())
 			}
 			.buttonStyle(.plain)
+			.focusable(false)
 			.accessibilityLabel(Text("Next Color Presets"))
 		}
 	}
@@ -304,21 +313,69 @@ struct SidebarThemePickerPopover: View {
 			colors = [base, base]
 		} else if theme.colors.count == 1 {
 			let c = Color(red: theme.colors[0].red, green: theme.colors[0].green, blue: theme.colors[0].blue)
-			colors = [c.opacity(0.24), c.opacity(0.10)]
+			colors = [c.opacity(0.24), c.opacity(0.08)]
 		} else {
 			colors = theme.colors.map {
-				Color(red: $0.red, green: $0.green, blue: $0.blue).opacity(0.22)
+				Color(red: $0.red, green: $0.green, blue: $0.blue).opacity(0.20)
 			}
 		}
 		return LinearGradient(colors: colors, startPoint: .bottomLeading, endPoint: .topTrailing)
 	}
 
 	private func applyLiveUpdate(_ updated: SpaceTheme) {
+		hasUserEdited = true
 		theme = updated
 		onLiveChange(updated)
 	}
 
-	// MARK: - Pure Theme Helpers
+	// MARK: - Pure Deterministic sRGB HSB Helpers
+
+	static func hsbToRGB(hue: Double, saturation: Double, brightness: Double) -> ThemeColorRGBA {
+		let h = (hue.truncatingRemainder(dividingBy: 1.0) + 1.0).truncatingRemainder(dividingBy: 1.0)
+		let s = min(1.0, max(0.0, saturation))
+		let v = min(1.0, max(0.0, brightness))
+		if s <= 0.0 {
+			return ThemeColorRGBA(red: v, green: v, blue: v, alpha: 1.0)
+		}
+		let sector = h * 6.0
+		let i = Int(floor(sector)) % 6
+		let f = sector - floor(sector)
+		let p = v * (1.0 - s)
+		let q = v * (1.0 - s * f)
+		let t = v * (1.0 - s * (1.0 - f))
+		switch i {
+		case 0: return ThemeColorRGBA(red: v, green: t, blue: p, alpha: 1.0)
+		case 1: return ThemeColorRGBA(red: q, green: v, blue: p, alpha: 1.0)
+		case 2: return ThemeColorRGBA(red: p, green: v, blue: t, alpha: 1.0)
+		case 3: return ThemeColorRGBA(red: p, green: q, blue: v, alpha: 1.0)
+		case 4: return ThemeColorRGBA(red: t, green: p, blue: v, alpha: 1.0)
+		default: return ThemeColorRGBA(red: v, green: p, blue: q, alpha: 1.0)
+		}
+	}
+
+	static func rgbToHSB(_ rgba: ThemeColorRGBA) -> (hue: Double, saturation: Double, brightness: Double) {
+		let r = min(1.0, max(0.0, rgba.red))
+		let g = min(1.0, max(0.0, rgba.green))
+		let b = min(1.0, max(0.0, rgba.blue))
+		let maxC = max(r, max(g, b))
+		let minC = min(r, min(g, b))
+		let delta = maxC - minC
+		let brightness = maxC
+		let saturation = maxC > 0.0 ? (delta / maxC) : 0.0
+		var hue = 0.0
+		if delta > 0.0 {
+			if maxC == r {
+				hue = ((g - b) / delta).truncatingRemainder(dividingBy: 6.0)
+			} else if maxC == g {
+				hue = ((b - r) / delta) + 2.0
+			} else {
+				hue = ((r - g) / delta) + 4.0
+			}
+			hue /= 6.0
+			if hue < 0.0 { hue += 1.0 }
+		}
+		return (hue, saturation, brightness)
+	}
 
 	static func updatedTheme(_ theme: SpaceTheme, settingStopAt index: Int, to color: ThemeColorRGBA) -> SpaceTheme {
 		var updated = theme
@@ -337,24 +394,12 @@ struct SidebarThemePickerPopover: View {
 		guard updated.colors.count < 3 else { return updated }
 		let nextColor: ThemeColorRGBA
 		if let last = updated.colors.last {
-			let ns = NSColor(srgbRed: last.red, green: last.green, blue: last.blue, alpha: 1.0)
-			var h: CGFloat = 0
-			var s: CGFloat = 0
-			var b: CGFloat = 0
-			var a: CGFloat = 1
-			ns.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
-			let shifted = NSColor(
-				calibratedHue: (h + 0.35).truncatingRemainder(dividingBy: 1.0),
-				saturation: max(0.45, s),
-				brightness: max(0.55, b),
-				alpha: 1.0
+			let hsb = rgbToHSB(last)
+			nextColor = hsbToRGB(
+				hue: (hsb.hue + 0.35).truncatingRemainder(dividingBy: 1.0),
+				saturation: max(0.55, hsb.saturation),
+				brightness: max(0.65, hsb.brightness)
 			)
-			let srgb = BrowserAppearance.resolveSRGB(shifted)
-			var r: CGFloat = 0
-			var g: CGFloat = 0
-			var bl: CGFloat = 0
-			srgb.getRed(&r, green: &g, blue: &bl, alpha: &a)
-			nextColor = ThemeColorRGBA(red: Double(r), green: Double(g), blue: Double(bl))
 		} else {
 			nextColor = ThemeColorRGBA(red: 0.14, green: 0.84, blue: 0.56)
 		}
@@ -380,47 +425,31 @@ struct SidebarThemePickerPopover: View {
 
 	static func color(at point: CGPoint, in size: CGSize, appearance: String?) -> ThemeColorRGBA {
 		let center = CGPoint(x: size.width / 2, y: size.height / 2)
-		let dx = point.x - center.x
-		let dy = center.y - point.y
-		let maxRadius = max(1, min(size.width, size.height) * 0.46)
+		let dx = Double(point.x - center.x)
+		let dy = Double(center.y - point.y)
+		let maxRadius = max(1.0, Double(min(size.width, size.height)) * 0.44)
 		let radius = hypot(dx, dy)
 		let saturation = min(1.0, max(0.08, radius / maxRadius))
-		var angle = atan2(dy, dx) / (2 * .pi)
-		if angle < 0 { angle += 1.0 }
-		let brightness: CGFloat
+		var hue = atan2(dy, dx) / (2.0 * .pi)
+		if hue < 0.0 { hue += 1.0 }
+		let brightness: Double
 		switch appearance?.lowercased() {
 		case "dark": brightness = 0.62
 		case "light": brightness = 0.94
 		default: brightness = 0.88
 		}
-		let nsColor = NSColor(
-			srgbRed: 0, green: 0, blue: 0, alpha: 1
-		)
-		_ = nsColor
-		let hsb = NSColor(calibratedHue: angle, saturation: saturation, brightness: brightness, alpha: 1.0)
-		let srgb = BrowserAppearance.resolveSRGB(hsb)
-		var r: CGFloat = 0
-		var g: CGFloat = 0
-		var b: CGFloat = 0
-		var a: CGFloat = 1
-		srgb.getRed(&r, green: &g, blue: &b, alpha: &a)
-		return ThemeColorRGBA(red: Double(r), green: Double(g), blue: Double(b), alpha: 1.0)
+		return hsbToRGB(hue: hue, saturation: saturation, brightness: brightness)
 	}
 
 	static func point(for rgba: ThemeColorRGBA, in size: CGSize) -> CGPoint {
-		let ns = NSColor(srgbRed: rgba.red, green: rgba.green, blue: rgba.blue, alpha: 1.0)
-		var h: CGFloat = 0
-		var s: CGFloat = 0
-		var b: CGFloat = 0
-		var a: CGFloat = 1
-		ns.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
-		let maxRadius = max(1, min(size.width, size.height) * 0.46)
-		let radius = min(maxRadius, max(0, s * maxRadius))
-		let radians = h * 2 * .pi
+		let hsb = rgbToHSB(rgba)
+		let maxRadius = max(1.0, Double(min(size.width, size.height)) * 0.44)
+		let radius = min(maxRadius, max(0.0, hsb.saturation * maxRadius))
+		let radians = hsb.hue * 2.0 * .pi
 		let center = CGPoint(x: size.width / 2, y: size.height / 2)
 		return CGPoint(
-			x: center.x + cos(radians) * radius,
-			y: center.y - sin(radians) * radius
+			x: center.x + CGFloat(cos(radians) * radius),
+			y: center.y - CGFloat(sin(radians) * radius)
 		)
 	}
 }
@@ -428,10 +457,10 @@ struct SidebarThemePickerPopover: View {
 private struct DottedGridView: View {
 	var body: some View {
 		Canvas { context, size in
-			let step: CGFloat = 8
-			var y: CGFloat = 8
+			let step: CGFloat = 7
+			var y: CGFloat = 7
 			while y < size.height - 4 {
-				var x: CGFloat = 8
+				var x: CGFloat = 7
 				while x < size.width - 4 {
 					let rect = CGRect(x: x - 0.75, y: y - 0.75, width: 1.5, height: 1.5)
 					context.fill(Path(ellipseIn: rect), with: .color(Color.primary.opacity(0.14)))
@@ -451,7 +480,7 @@ private struct WavyIntensitySlider: View {
 		GeometryReader { proxy in
 			let width = max(1, proxy.size.width)
 			let height = proxy.size.height
-			let thumbWidth: CGFloat = 14
+			let thumbWidth: CGFloat = 16
 			let trackPadding = thumbWidth / 2
 			let usableWidth = max(1, width - thumbWidth)
 			let thumbX = trackPadding + CGFloat(min(1, max(0, value))) * usableWidth
@@ -465,7 +494,7 @@ private struct WavyIntensitySlider: View {
 					for step in 0...samples {
 						let t = CGFloat(step) / CGFloat(samples)
 						let x = trackPadding + t * usableWidth
-						let wave = sin(t * .pi * 11.0) * 6.0
+						let wave = sin(t * .pi * 11.0) * 7.5
 						let pt = CGPoint(x: x, y: midY + wave)
 						if step == 0 {
 							inactivePath.move(to: pt)
@@ -480,18 +509,18 @@ private struct WavyIntensitySlider: View {
 					context.stroke(
 						inactivePath,
 						with: .color(Color.primary.opacity(0.18)),
-						style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round)
+						style: StrokeStyle(lineWidth: 2.75, lineCap: .round, lineJoin: .round)
 					)
 					context.stroke(
 						activePath,
 						with: .color(Color.primary.opacity(0.50)),
-						style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round)
+						style: StrokeStyle(lineWidth: 2.75, lineCap: .round, lineJoin: .round)
 					)
 				}
 
-				RoundedRectangle(cornerRadius: 7)
+				RoundedRectangle(cornerRadius: 8)
 					.fill(Color.white)
-					.frame(width: thumbWidth, height: height - 2)
+					.frame(width: thumbWidth, height: height)
 					.shadow(color: Color.black.opacity(0.18), radius: 3, x: 0, y: 1)
 					.position(x: thumbX, y: height / 2)
 			}
@@ -504,6 +533,13 @@ private struct WavyIntensitySlider: View {
 					}
 			)
 		}
+		.accessibilityRepresentation {
+			Slider(value: $value, in: 0...1) {
+				Text("Theme Intensity")
+			}
+		}
+		.accessibilityLabel(Text("Theme Intensity"))
+		.accessibilityValue(Text("\(Int((min(1, max(0, value)) * 100).rounded()))%"))
 	}
 }
 
@@ -515,7 +551,7 @@ private struct RotaryGrainDial: View {
 		GeometryReader { proxy in
 			let size = proxy.size
 			let center = CGPoint(x: size.width / 2, y: size.height / 2)
-			let outerRadius = min(size.width, size.height) / 2 - 2
+			let outerRadius = min(size.width, size.height) / 2 - 2.5
 			let normalized = min(1.0, max(0.0, value / maxNoise))
 			let angle = -CGFloat.pi / 2 + CGFloat(normalized) * 2 * .pi
 			let knobX = center.x + cos(angle) * (outerRadius - 2)
@@ -523,13 +559,13 @@ private struct RotaryGrainDial: View {
 
 			ZStack {
 				Canvas { context, _ in
-					let dots = 20
+					let dots = 24
 					for i in 0..<dots {
 						let theta = -CGFloat.pi / 2 + (CGFloat(i) / CGFloat(dots)) * 2 * .pi
 						let dx = center.x + cos(theta) * outerRadius
 						let dy = center.y + sin(theta) * outerRadius
 						let active = Double(i) / Double(dots) <= normalized
-						let rect = CGRect(x: dx - 1.4, y: dy - 1.4, width: 2.8, height: 2.8)
+						let rect = CGRect(x: dx - 1.5, y: dy - 1.5, width: 3.0, height: 3.0)
 						context.fill(
 							Path(ellipseIn: rect),
 							with: .color(Color.primary.opacity(active ? 0.48 : 0.16))
@@ -543,7 +579,7 @@ private struct RotaryGrainDial: View {
 
 				Capsule()
 					.fill(Color.white)
-					.frame(width: 5, height: 10)
+					.frame(width: 5.5, height: 11)
 					.rotationEffect(.radians(Double(angle + .pi / 2)))
 					.shadow(color: Color.black.opacity(0.18), radius: 2, x: 0, y: 1)
 					.position(x: knobX, y: knobY)
@@ -561,5 +597,12 @@ private struct RotaryGrainDial: View {
 					}
 			)
 		}
+		.accessibilityRepresentation {
+			Slider(value: $value, in: 0...maxNoise) {
+				Text("Theme Grain")
+			}
+		}
+		.accessibilityLabel(Text("Theme Grain"))
+		.accessibilityValue(Text("\(Int((min(1, max(0, value / maxNoise)) * 100).rounded()))%"))
 	}
 }

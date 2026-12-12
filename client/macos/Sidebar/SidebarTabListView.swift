@@ -169,15 +169,15 @@ struct SidebarTabRowView: View {
 		model.snapshot.activeItemID == node.id
 	}
 
+	private var isHighlightedActive: Bool {
+		active && model.snapshot.commandBarFocusTarget != .newTab
+	}
+
 	private var fill: NSColor {
-		if active {
+		if isHighlightedActive {
 			return hovered ? colors.activeTabHoverFill : colors.activeTabFill
 		}
 		return hovered ? colors.hover : .clear
-	}
-
-	private var hasCommandBarFocusRing: Bool {
-		active && model.snapshot.commandBarFocusTarget == .activeTab
 	}
 
 	private var isSplitDropTarget: Bool {
@@ -190,9 +190,9 @@ struct SidebarTabRowView: View {
 
 	var body: some View {
 		HStack(spacing: 0) {
-			HStack(spacing: 10) {
-				SidebarFavicon(image: node.favicon, fallback: "globe", tint: colors.tabIcon)
-					.opacity(node.isSleeping && !active ? 0.55 : (isPinned && !node.isLive && !active ? 0.65 : 1.0))
+			HStack(spacing: 9) {
+				SidebarFavicon(image: node.favicon, fallback: "globe", tint: isHighlightedActive ? colors.activeTabSecondaryText : colors.tabIcon)
+					.opacity(node.isSleeping && !isHighlightedActive ? 0.55 : (isPinned && !node.isLive && !isHighlightedActive ? 0.65 : 1.0))
 					.onTapGesture(count: 2) {
 						if isPinned {
 							model.resetToAnchor(node.id)
@@ -202,8 +202,8 @@ struct SidebarTabRowView: View {
 				if isRenaming {
 					TextField("Tab Title", text: $draftTitle)
 						.textFieldStyle(.plain)
-						.font(.system(size: 14))
-						.foregroundColor(Color(nsColor: colors.text))
+						.font(.system(size: 13))
+						.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabText : colors.text))
 						.focused($renameFocused)
 						.onSubmit { commitRename() }
 						.onExitCommand { cancelRename() }
@@ -214,10 +214,10 @@ struct SidebarTabRowView: View {
 						}
 				} else {
 					Text(node.title.isEmpty ? "New Tab" : node.title)
-						.font(.system(size: 14, weight: active ? .medium : .regular))
+						.font(.system(size: 13, weight: isHighlightedActive ? .medium : .regular))
 						.foregroundColor(
 							Color(
-								nsColor: active
+								nsColor: isHighlightedActive
 									? colors.activeTabText
 									: (node.isSleeping
 										? colors.mutedText
@@ -242,7 +242,7 @@ struct SidebarTabRowView: View {
 					SidebarIconButton(
 						symbol: node.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
 						label: node.isMuted ? "Unmute Tab" : "Mute Tab",
-						foreground: active ? colors.activeTabSecondaryText : (node.isMuted ? colors.mutedText : colors.secondaryText),
+						foreground: isHighlightedActive ? colors.activeTabSecondaryText : (node.isMuted ? colors.mutedText : colors.secondaryText),
 						hoverFill: colors.closeHover,
 						symbolSize: 10.5
 					) {
@@ -250,7 +250,7 @@ struct SidebarTabRowView: View {
 					}
 				}
 			}
-			.padding(.leading, 11 + CGFloat(node.depth) * SidebarAppearance.folderIndentWidth)
+			.padding(.leading, 10 + CGFloat(node.depth) * SidebarAppearance.folderIndentWidth)
 			.padding(.trailing, hovered ? 6 : 12)
 			.frame(maxWidth: .infinity)
 			.frame(height: SidebarAppearance.rowHeight)
@@ -268,7 +268,7 @@ struct SidebarTabRowView: View {
 						SidebarIconButton(
 							symbol: "minus",
 							label: "Unload Tab",
-							foreground: active ? colors.activeTabSecondaryText : colors.closeIcon,
+							foreground: isHighlightedActive ? colors.activeTabSecondaryText : colors.closeIcon,
 							hoverFill: colors.closeHover,
 							symbolSize: 11
 						) {
@@ -293,7 +293,7 @@ struct SidebarTabRowView: View {
 					SidebarIconButton(
 						symbol: "xmark",
 						label: "Close Tab",
-						foreground: active ? colors.activeTabSecondaryText : colors.closeIcon,
+						foreground: isHighlightedActive ? colors.activeTabSecondaryText : colors.closeIcon,
 						hoverFill: colors.closeHover,
 						symbolSize: 11
 					) {
@@ -312,17 +312,16 @@ struct SidebarTabRowView: View {
 		.overlay(
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
 				.strokeBorder(
-					hasCommandBarFocusRing
-						? SidebarAppearance.focusRingColor(for: model.previewedTheme ?? model.snapshot.activeTheme)
-						: (isSplitDropTarget ? SidebarAppearance.focusRingColor(for: model.previewedTheme ?? model.snapshot.activeTheme).opacity(0.6) : Color.clear),
-					lineWidth: hasCommandBarFocusRing ? 2 : (isSplitDropTarget ? 1.5 : 0)
+					isSplitDropTarget
+						? SidebarAppearance.focusRingColor(for: model.previewedTheme ?? model.snapshot.activeTheme).opacity(0.6)
+						: Color.clear,
+					lineWidth: isSplitDropTarget ? 1.5 : 0
 				)
 		)
-		.shadow(color: active ? Color.black.opacity(colors.isDark ? 0.28 : 0.08) : .clear, radius: active ? 4 : 0, x: 0, y: active ? 1 : 0)
+		.shadow(color: isHighlightedActive ? Color.black.opacity(colors.isDark ? 0.24 : 0.08) : .clear, radius: isHighlightedActive ? 4 : 0, x: 0, y: isHighlightedActive ? 1 : 0)
 		.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius))
 		.onHover { hovered = $0 }
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: active)
 		.onDrag { model.beginDrag(node.id) }
 		.modifier(SidebarDragLifecycle(model: model))
 		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarTabDropDelegate(model: model, target: node.id))
@@ -394,16 +393,12 @@ private struct SidebarSplitGroupRowView: View {
 		SidebarAppearance.adaptiveColors(for: model.previewedTheme ?? model.snapshot.activeTheme, systemColorScheme: colorScheme)
 	}
 
-	private var containsActive: Bool {
-		nodes.contains { $0.id == model.snapshot.activeItemID }
+	private var containsHighlightedActive: Bool {
+		model.snapshot.commandBarFocusTarget != .newTab && nodes.contains { $0.id == model.snapshot.activeItemID }
 	}
 
 	private var isSplitDropTarget: Bool {
 		nodes.contains { model.dropTarget == .splitWith($0.id) }
-	}
-
-	private var hasCommandBarFocusRing: Bool {
-		containsActive && model.snapshot.commandBarFocusTarget == .activeTab
 	}
 
 	var body: some View {
@@ -440,17 +435,17 @@ private struct SidebarSplitGroupRowView: View {
 					Color(
 						nsColor: isSplitDropTarget
 							? colors.selected
-							: (containsActive ? colors.hover : (hoveredSegmentID != nil ? colors.hover : colors.location.withAlphaComponent(0.03)))
+							: (containsHighlightedActive ? colors.hover : (hoveredSegmentID != nil ? colors.hover : colors.location.withAlphaComponent(0.04)))
 					)
 				)
 		)
 		.overlay(
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
 				.strokeBorder(
-					hasCommandBarFocusRing
-						? SidebarAppearance.focusRingColor(for: model.previewedTheme ?? model.snapshot.activeTheme)
-						: (isSplitDropTarget ? SidebarAppearance.focusRingColor(for: model.previewedTheme ?? model.snapshot.activeTheme).opacity(0.6) : Color.clear),
-					lineWidth: hasCommandBarFocusRing ? 2 : (isSplitDropTarget ? 1.5 : 0)
+					isSplitDropTarget
+						? SidebarAppearance.focusRingColor(for: model.previewedTheme ?? model.snapshot.activeTheme).opacity(0.6)
+						: Color.clear,
+					lineWidth: isSplitDropTarget ? 1.5 : 0
 				)
 		)
 		.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius))
@@ -486,25 +481,29 @@ private struct SidebarSplitSegmentView: View {
 		model.snapshot.activeItemID == node.id
 	}
 
+	private var isHighlightedActive: Bool {
+		active && model.snapshot.commandBarFocusTarget != .newTab
+	}
+
 	private var isPinned: Bool {
 		node.section == .pinned
 	}
 
 	private var showTitle: Bool {
-		paneCount <= 2 || active || isHovered
+		paneCount <= 2 || isHighlightedActive || isHovered
 	}
 
 	var body: some View {
 		HStack(spacing: 5) {
-			SidebarFavicon(image: node.favicon, fallback: "globe", tint: active ? colors.activeTabSecondaryText : colors.tabIcon)
-				.opacity(node.isSleeping && !active ? 0.55 : (isPinned && !node.isLive && !active ? 0.65 : 1.0))
+			SidebarFavicon(image: node.favicon, fallback: "globe", tint: isHighlightedActive ? colors.activeTabSecondaryText : colors.tabIcon)
+				.opacity(node.isSleeping && !isHighlightedActive ? 0.55 : (isPinned && !node.isLive && !isHighlightedActive ? 0.65 : 1.0))
 
 			if showTitle {
 				Text(node.title.isEmpty ? "New Tab" : node.title)
-					.font(.system(size: 12.5, weight: active ? .medium : .regular))
+					.font(.system(size: 12.5, weight: isHighlightedActive ? .medium : .regular))
 					.foregroundColor(
 						Color(
-							nsColor: active
+							nsColor: isHighlightedActive
 								? colors.activeTabText
 								: (isPinned && !node.isLive ? colors.secondaryText : colors.text)
 						)
@@ -519,7 +518,7 @@ private struct SidebarSplitSegmentView: View {
 				SidebarIconButton(
 					symbol: (isPinned && node.isLive) ? "minus" : "xmark",
 					label: isPinned ? (node.isLive ? "Unload Tab" : "Remove from Split") : "Close Tab",
-					foreground: active ? colors.activeTabSecondaryText : colors.closeIcon,
+					foreground: isHighlightedActive ? colors.activeTabSecondaryText : colors.closeIcon,
 					hoverFill: colors.closeHover,
 					symbolSize: 10
 				) {
@@ -535,13 +534,13 @@ private struct SidebarSplitSegmentView: View {
 		.frame(maxWidth: .infinity, maxHeight: .infinity)
 		.background(
 			RoundedRectangle(cornerRadius: max(6, SidebarAppearance.rowRadius - 2))
-				.fill(Color(nsColor: active ? colors.activeTabFill : (isHovered ? colors.hover : .clear)))
+				.fill(Color(nsColor: isHighlightedActive ? colors.activeTabFill : (isHovered ? colors.hover : .clear)))
 		)
 		.shadow(
-			color: active ? Color.black.opacity(colors.isDark ? 0.24 : 0.08) : .clear,
-			radius: active ? 3 : 0,
+			color: isHighlightedActive ? Color.black.opacity(colors.isDark ? 0.24 : 0.08) : .clear,
+			radius: isHighlightedActive ? 3 : 0,
 			x: 0,
-			y: active ? 1 : 0
+			y: isHighlightedActive ? 1 : 0
 		)
 		.contentShape(RoundedRectangle(cornerRadius: max(6, SidebarAppearance.rowRadius - 2)))
 		.onTapGesture {
@@ -670,7 +669,7 @@ private struct SidebarSectionDividerRow: View {
 		HStack(alignment: .center, spacing: 6) {
 			Rectangle()
 				.fill(Color(nsColor: colors.border))
-				.frame(height: 0.5)
+				.frame(height: 1)
 				.frame(maxWidth: .infinity)
 
 			if hasTodayTabs {
@@ -729,13 +728,16 @@ private struct SidebarNewTabRowView: View {
 
 	var body: some View {
 		Button { model.perform(.newTab) } label: {
-			HStack(spacing: 11) {
-				Image(systemName: "plus").font(.system(size: 14)).frame(width: 14, height: 14)
-				Text("New Tab").font(.system(size: 14, weight: isCommandBarFocused ? .medium : .regular))
+			HStack(spacing: 9) {
+				Image(systemName: "plus")
+					.font(.system(size: 13, weight: .medium))
+					.frame(width: 16, height: 16)
+				Text("New Tab")
+					.font(.system(size: 13, weight: isCommandBarFocused ? .medium : .regular))
 				Spacer(minLength: 0)
 			}
 			.foregroundColor(Color(nsColor: isCommandBarFocused ? colors.activeTabText : colors.mutedText))
-			.padding(.horizontal, 11)
+			.padding(.horizontal, 10)
 			.frame(height: SidebarAppearance.rowHeight)
 			.frame(maxWidth: .infinity)
 			.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius))
@@ -746,20 +748,10 @@ private struct SidebarNewTabRowView: View {
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
 				.fill(Color(nsColor: isCommandBarFocused ? colors.activeTabFill : (hovered ? colors.hover : .clear)))
 		)
-		.overlay(
-			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
-				.strokeBorder(
-					isCommandBarFocused
-						? SidebarAppearance.focusRingColor(for: model.snapshot.activeTheme)
-						: Color.clear,
-					lineWidth: isCommandBarFocused ? 2 : 0
-				)
-		)
-		.shadow(color: isCommandBarFocused ? Color.black.opacity(colors.isDark ? 0.28 : 0.08) : .clear,
+		.shadow(color: isCommandBarFocused ? Color.black.opacity(colors.isDark ? 0.24 : 0.08) : .clear,
 		        radius: isCommandBarFocused ? 4 : 0, x: 0, y: isCommandBarFocused ? 1 : 0)
 		.onHover { hovered = $0 }
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isCommandBarFocused)
 	}
 }
 

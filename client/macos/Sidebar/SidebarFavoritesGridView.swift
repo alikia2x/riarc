@@ -42,12 +42,13 @@ struct SidebarFavoritesGridView: View {
 							.onDrop(of: [SidebarViewModel.dragType],
 							        delegate: FavoriteSectionDropDelegate(model: model))
 					} else {
+						let spacing = SidebarAppearance.favoriteGridSpacing
 						let columns = Array(
-							repeating: GridItem(.flexible(minimum: 42), spacing: 6),
+							repeating: GridItem(.flexible(minimum: 42), spacing: spacing),
 							count: columnCount
 						)
-						let tileWidth = max(44, (containerWidth - CGFloat(columnCount - 1) * 6) / CGFloat(columnCount))
-						LazyVGrid(columns: columns, spacing: 6) {
+						let tileWidth = max(44, (containerWidth - CGFloat(columnCount - 1) * spacing) / CGFloat(columnCount))
+						LazyVGrid(columns: columns, spacing: spacing) {
 							ForEach(model.favorites) { favorite in
 								SidebarFavoriteTileView(
 									item: favorite,
@@ -93,15 +94,19 @@ private struct SidebarFavoriteTileView: View {
 		model.snapshot.activeItemID == item.id
 	}
 
-	private var hasCommandBarFocusRing: Bool {
-		isActive && model.snapshot.commandBarFocusTarget == .activeTab
+	private var isHighlightedActive: Bool {
+		isActive && model.snapshot.commandBarFocusTarget != .newTab
+	}
+
+	private var activeTheme: SpaceTheme {
+		model.previewedTheme ?? model.snapshot.activeTheme
 	}
 
 	private var fillColor: NSColor {
-		if isActive {
-			return SidebarAppearance.favoriteActiveFill(for: model.snapshot.activeTheme, colors: colors)
+		if isHighlightedActive {
+			return SidebarAppearance.favoriteActiveFill(for: activeTheme, colors: colors)
 		}
-		return hovered ? colors.hover : colors.location
+		return hovered ? colors.locationHover : colors.location
 	}
 
 	private var hostDisplay: String {
@@ -138,7 +143,7 @@ private struct SidebarFavoriteTileView: View {
 					} else if !item.title.isEmpty || !hostDisplay.isEmpty {
 						Text(monogram)
 							.font(.system(size: 13, weight: .semibold, design: .rounded))
-							.foregroundColor(Color(nsColor: colors.text))
+							.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabText : colors.text))
 							.frame(width: 22, height: 22)
 							.background(Circle().fill(Color(nsColor: colors.hover)))
 					} else {
@@ -147,7 +152,7 @@ private struct SidebarFavoriteTileView: View {
 							.foregroundColor(Color(nsColor: colors.tabIcon))
 					}
 				}
-				.opacity(item.isSleeping && !isActive ? 0.55 : (item.isLive || isActive ? 1.0 : 0.78))
+				.opacity(item.isSleeping && !isHighlightedActive ? 0.55 : 1.0)
 				.frame(maxWidth: .infinity)
 				.frame(height: SidebarAppearance.favoriteTileHeight)
 				.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius))
@@ -211,18 +216,16 @@ private struct SidebarFavoriteTileView: View {
 				.fill(Color(nsColor: fillColor))
 		)
 		.shadow(
-			color: isActive ? Color.black.opacity(colors.isDark ? 0.24 : 0.08) : .clear,
-			radius: isActive ? 4 : 0,
+			color: isHighlightedActive ? Color.black.opacity(colors.isDark ? 0.24 : 0.08) : .clear,
+			radius: isHighlightedActive ? 4 : 0,
 			x: 0,
-			y: isActive ? 1 : 0
+			y: isHighlightedActive ? 1 : 0
 		)
 		.overlay(
 			RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius)
 				.strokeBorder(
-					hasCommandBarFocusRing
-						? SidebarAppearance.focusRingColor(for: model.snapshot.activeTheme)
-						: (isActive ? Color(nsColor: colors.border).opacity(0.45) : Color.clear),
-					lineWidth: hasCommandBarFocusRing ? 2 : (isActive ? 0.5 : 0)
+					isHighlightedActive ? Color(nsColor: colors.border).opacity(0.45) : Color.clear,
+					lineWidth: isHighlightedActive ? 0.5 : 0
 				)
 		)
 		.overlay(

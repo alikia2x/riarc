@@ -104,40 +104,45 @@ struct SidebarHeaderView: View {
 					}
 
 					if !isEmptyLocation {
-						Button {
-							model.copyCleanURL()
-						} label: {
-							Image(systemName: "link")
-								.font(.system(size: 11.5, weight: .medium))
-								.foregroundColor(Color(nsColor: colors.secondaryText))
-								.frame(width: 22, height: 22)
-								.contentShape(RoundedRectangle(cornerRadius: 6))
-						}
-						.buttonStyle(PlainButtonStyle())
-						.focusable(false)
-						.help("Copy Clean URL")
-						.accessibilityLabel(Text("Copy Clean URL"))
+						let showTrailingActions = locationHovered || showingSiteControls
+						HStack(spacing: 2) {
+							Button {
+								model.copyCleanURL()
+							} label: {
+								Image(systemName: "link")
+									.font(.system(size: 11.5, weight: .medium))
+									.foregroundColor(Color(nsColor: colors.secondaryText))
+									.frame(width: 22, height: 22)
+									.contentShape(RoundedRectangle(cornerRadius: 6))
+							}
+							.buttonStyle(PlainButtonStyle())
+							.focusable(false)
+							.help("Copy Clean URL")
+							.accessibilityLabel(Text("Copy Clean URL"))
 
-						Button {
-							showingSiteControls = true
-						} label: {
-							Image(systemName: "slider.horizontal.3")
-								.font(.system(size: 11.5, weight: .medium))
-								.foregroundColor(Color(nsColor: showingSiteControls ? colors.text : colors.secondaryText))
-								.frame(width: 22, height: 22)
-								.background(
-									RoundedRectangle(cornerRadius: 6)
-										.fill(showingSiteControls ? Color(nsColor: colors.selected) : .clear)
-								)
-								.contentShape(RoundedRectangle(cornerRadius: 6))
+							Button {
+								showingSiteControls = true
+							} label: {
+								Image(systemName: "slider.horizontal.3")
+									.font(.system(size: 11.5, weight: .medium))
+									.foregroundColor(Color(nsColor: showingSiteControls ? colors.text : colors.secondaryText))
+									.frame(width: 22, height: 22)
+									.background(
+										RoundedRectangle(cornerRadius: 6)
+											.fill(showingSiteControls ? Color(nsColor: colors.selected) : .clear)
+									)
+									.contentShape(RoundedRectangle(cornerRadius: 6))
+							}
+							.buttonStyle(PlainButtonStyle())
+							.focusable(false)
+							.help("Site Controls")
+							.accessibilityLabel(Text("Site Controls"))
+							.popover(isPresented: $showingSiteControls, arrowEdge: .bottom) {
+								SidebarSiteControlsView(model: model, isPresented: $showingSiteControls)
+							}
 						}
-						.buttonStyle(PlainButtonStyle())
-						.focusable(false)
-						.help("Site Controls")
-						.accessibilityLabel(Text("Site Controls"))
-						.popover(isPresented: $showingSiteControls, arrowEdge: .bottom) {
-							SidebarSiteControlsView(model: model, isPresented: $showingSiteControls)
-						}
+						.opacity(showTrailingActions ? 1 : 0.001)
+						.animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: showTrailingActions)
 					}
 				}
 				.padding(.horizontal, 10)

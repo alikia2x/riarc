@@ -97,13 +97,14 @@ struct SidebarFavicon: View {
 					.resizable()
 					.interpolation(.high)
 					.scaledToFit()
+					.clipShape(RoundedRectangle(cornerRadius: 4))
 			} else {
 				Image(systemName: fallback)
-					.font(.system(size: 14))
+					.font(.system(size: 13.5))
 					.foregroundColor(Color(nsColor: tint))
 			}
 		}
-		.frame(width: 14, height: 14)
+		.frame(width: 16, height: 16)
 		.accessibilityHidden(true)
 	}
 }

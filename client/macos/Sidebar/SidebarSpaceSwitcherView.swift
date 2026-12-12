@@ -29,76 +29,84 @@ struct SidebarSpaceSwitcherView: View {
 
 	var body: some View {
 		HStack(spacing: 6) {
-			ZStack {
-				SidebarIconButton(
-					symbol: "archivebox",
-					label: "Library",
-					foreground: colors.toolbarIcon,
-					hoverFill: colors.hover,
-					symbolSize: 13
-				) {
-					model.isLibraryPresented.toggle()
-				}
+			if !model.isCreatingSpace {
+				ZStack {
+					SidebarIconButton(
+						symbol: "archivebox",
+						label: "Library",
+						foreground: colors.toolbarIcon,
+						hoverFill: colors.hover,
+						symbolSize: 13
+					) {
+						model.isLibraryPresented.toggle()
+					}
 
-				if model.snapshot.hasActiveDownloads {
-					if let progress = activeDownloadProgress {
-						Circle()
-							.trim(from: 0, to: max(0.08, progress))
-							.stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
-							.frame(width: 18, height: 18)
-							.rotationEffect(.degrees(-90))
-							.allowsHitTesting(false)
-					} else {
-						Circle()
-							.fill(Color.accentColor)
-							.frame(width: 5, height: 5)
-							.offset(x: 6, y: -6)
-							.allowsHitTesting(false)
+					if model.snapshot.hasActiveDownloads {
+						if let progress = activeDownloadProgress {
+							Circle()
+								.trim(from: 0, to: max(0.08, progress))
+								.stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
+								.frame(width: 18, height: 18)
+								.rotationEffect(.degrees(-90))
+								.allowsHitTesting(false)
+						} else {
+							Circle()
+								.fill(Color.accentColor)
+								.frame(width: 5, height: 5)
+								.offset(x: 6, y: -6)
+								.allowsHitTesting(false)
+						}
 					}
 				}
-			}
-			.popover(isPresented: $model.isLibraryPresented, arrowEdge: .top) {
-				SidebarLibraryView(model: model, isPresented: $model.isLibraryPresented)
-					.id(model.snapshot.activeProfile?.id)
+				.popover(isPresented: $model.isLibraryPresented, arrowEdge: .top) {
+					SidebarLibraryView(model: model, isPresented: $model.isLibraryPresented)
+						.id(model.snapshot.activeProfile?.id)
+				}
 			}
 
-			ScrollView(.horizontal, showsIndicators: false) {
-				HStack(spacing: 4) {
-					ForEach(model.snapshot.spaces) { space in
-						SidebarSpaceButton(
-							space: space,
-							model: model,
-							colors: colors,
-							onBeginRename: {
-								renameDraft = space.name
-								renamingSpace = space
-							}
+			GeometryReader { proxy in
+				ScrollView(.horizontal, showsIndicators: false) {
+					HStack(spacing: 4) {
+						ForEach(model.snapshot.spaces) { space in
+							SidebarSpaceButton(
+								space: space,
+								model: model,
+								colors: colors,
+								onBeginRename: {
+									renameDraft = space.name
+									renamingSpace = space
+								}
+							)
+						}
+					}
+					.padding(.vertical, 1)
+					.frame(minWidth: proxy.size.width, minHeight: proxy.size.height, alignment: .center)
+				}
+			}
+			.frame(height: 26)
+			.frame(maxWidth: .infinity)
+
+			if !model.isCreatingSpace {
+				Button {
+					showingPlusPopover.toggle()
+				} label: {
+					Image(systemName: showingPlusPopover ? "xmark" : "plus")
+						.font(.system(size: 13, weight: showingPlusPopover ? .semibold : .regular))
+						.foregroundColor(Color(nsColor: showingPlusPopover ? colors.text : colors.toolbarIcon))
+						.frame(width: 24, height: 24)
+						.background(
+							RoundedRectangle(cornerRadius: 7)
+								.fill(showingPlusPopover ? Color(nsColor: colors.selected) : .clear)
 						)
-					}
+						.contentShape(RoundedRectangle(cornerRadius: 7))
 				}
-				.padding(.vertical, 2)
-			}
-			.frame(maxWidth: .infinity, alignment: .leading)
-
-			Button {
-				showingPlusPopover.toggle()
-			} label: {
-				Image(systemName: showingPlusPopover ? "xmark" : "plus")
-					.font(.system(size: 13, weight: showingPlusPopover ? .semibold : .regular))
-					.foregroundColor(Color(nsColor: showingPlusPopover ? colors.text : colors.toolbarIcon))
-					.frame(width: 24, height: 24)
-					.background(
-						RoundedRectangle(cornerRadius: 7)
-							.fill(showingPlusPopover ? Color(nsColor: colors.selected) : .clear)
-					)
-					.contentShape(RoundedRectangle(cornerRadius: 7))
-			}
-			.buttonStyle(.plain)
-			.focusable(false)
-			.help("New Space, Folder, or Tab")
-			.accessibilityLabel(Text(showingPlusPopover ? "Close Create Menu" : "Create Menu"))
-			.popover(isPresented: $showingPlusPopover, arrowEdge: .top) {
-				SidebarPlusActionPopover(model: model, isPresented: $showingPlusPopover)
+				.buttonStyle(.plain)
+				.focusable(false)
+				.help("New Space, Folder, or Tab")
+				.accessibilityLabel(Text(showingPlusPopover ? "Close Create Menu" : "Create Menu"))
+				.popover(isPresented: $showingPlusPopover, arrowEdge: .top) {
+					SidebarPlusActionPopover(model: model, isPresented: $showingPlusPopover)
+				}
 			}
 		}
 		.padding(.horizontal, 10)
@@ -245,31 +253,52 @@ private struct SidebarSpaceButton: View {
 	@State private var draftIcon = "sparkles"
 	@State private var showingThemePicker = false
 	@State private var draftTheme: SpaceTheme = .default
+	@State private var suppressThemeCommit = false
 	@State private var showingNewProfile = false
 	@State private var newProfileName = ""
+
+	private var hasCustomIcon: Bool {
+		!space.iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+	}
+
+	private var isPopoverOpen: Bool {
+		showingIconPicker || showingThemePicker || showingNewProfile
+	}
+
+	private var activeHighlighted: Bool {
+		space.isActive && !model.isCreatingSpace
+	}
 
 	var body: some View {
 		Button {
 			model.selectSpace(space.id)
 		} label: {
 			Group {
-				if space.isActive || hovered {
+				if hasCustomIcon {
 					SidebarSpaceIconView(
 						iconName: space.iconName,
-						size: 11.5,
-						weight: space.isActive ? .semibold : .regular,
-						color: Color(nsColor: space.isActive ? colors.text : colors.secondaryText)
+						size: 12,
+						weight: activeHighlighted ? .semibold : .regular,
+						color: Color(
+							nsColor: activeHighlighted
+								? colors.text
+								: (hovered ? colors.text.withAlphaComponent(0.75) : colors.text.withAlphaComponent(0.46))
+						)
 					)
+					.opacity(activeHighlighted ? 1.0 : (hovered ? 0.78 : 0.48))
 				} else {
 					Circle()
-						.fill(Color(nsColor: colors.mutedText).opacity(0.75))
+						.fill(
+							Color(nsColor: colors.text)
+								.opacity(activeHighlighted ? 0.88 : (hovered ? 0.68 : 0.36))
+						)
 						.frame(width: 5, height: 5)
 				}
 			}
 			.frame(width: 24, height: 24)
 			.background(
 				RoundedRectangle(cornerRadius: 7)
-					.fill(Color(nsColor: space.isActive ? colors.selected : (hovered ? colors.hover : .clear)))
+					.fill(Color(nsColor: isPopoverOpen ? colors.selected : (hovered ? colors.hover : .clear)))
 			)
 			.contentShape(RoundedRectangle(cornerRadius: 7))
 		}
@@ -292,6 +321,7 @@ private struct SidebarSpaceButton: View {
 					},
 					onRename: onBeginRename,
 					onEditTheme: {
+						suppressThemeCommit = false
 						draftTheme = space.theme
 						showingThemePicker = true
 					},
@@ -326,6 +356,11 @@ private struct SidebarSpaceButton: View {
 					}
 				},
 				onCommit: { finalTheme in
+					guard !suppressThemeCommit else {
+						suppressThemeCommit = false
+						model.previewTheme(nil)
+						return
+					}
 					model.updateSpaceTheme(space.id, theme: finalTheme, iconName: nil)
 				}
 			)
@@ -339,7 +374,18 @@ private struct SidebarSpaceButton: View {
 				model.createProfileAndAssignSpace(space.id, profileName: createdName)
 			}
 		}
+		.onChange(of: model.snapshot.activeSpaceID) { _, _ in
+			if showingThemePicker {
+				suppressThemeCommit = true
+				showingThemePicker = false
+				model.previewTheme(nil)
+			}
+		}
 		.onChange(of: model.popoverDismissToken) { _, _ in
+			if showingThemePicker {
+				suppressThemeCommit = true
+				model.previewTheme(nil)
+			}
 			showingIconPicker = false
 			showingThemePicker = false
 			showingNewProfile = false

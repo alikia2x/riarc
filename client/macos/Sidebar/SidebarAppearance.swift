@@ -5,8 +5,9 @@ enum SidebarAppearance {
 	static let rowHeight: CGFloat = 36
 	static let rowSpacing: CGFloat = 5
 	static let rowRadius: CGFloat = 10
-	static let favoriteTileHeight: CGFloat = 44
-	static let favoriteTileRadius: CGFloat = 11
+	static let favoriteTileHeight: CGFloat = 48
+	static let favoriteTileRadius: CGFloat = 12
+	static let favoriteGridSpacing: CGFloat = 8
 	static let folderIndentWidth: CGFloat = 14
 
 	static let spaceIconPresets: [String] = [
@@ -54,11 +55,8 @@ enum SidebarAppearance {
 
 	static func adaptiveColors(for theme: SpaceTheme, systemColorScheme: ColorScheme) -> BrowserColors {
 		let appearance = NSAppearance(named: systemColorScheme == .dark ? .darkAqua : .aqua)
-		let resolved = BrowserAppearance.resolveTheme(theme, effectiveAppearance: appearance)
-		if let prefersDark = resolved.prefersDarkForeground {
-			return BrowserColors(isDark: prefersDark)
-		}
-		return BrowserColors(isDark: systemColorScheme == .dark)
+		let usesLightInk = BrowserAppearance.usesLightBezelInk(for: theme, effectiveAppearance: appearance)
+		return BrowserColors(isDark: usesLightInk)
 	}
 
 	static func focusRingColor(for theme: SpaceTheme) -> Color {
@@ -69,6 +67,6 @@ enum SidebarAppearance {
 	}
 
 	static func favoriteActiveFill(for theme: SpaceTheme, colors: BrowserColors) -> NSColor {
-		colors.isDark ? NSColor(white: 0.94, alpha: 0.94) : NSColor(white: 1.0, alpha: 0.95)
+		colors.activeTabFill
 	}
 }

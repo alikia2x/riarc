@@ -54,6 +54,7 @@ struct SidebarSpaceHeaderView: View {
 	@State private var showingThemePicker = false
 	@State private var draftTheme: SpaceTheme = .default
 	@State private var editingThemeSpaceID: UUID?
+	@State private var suppressThemeCommit = false
 	@State private var showingNewProfile = false
 	@State private var newProfileName = ""
 	@FocusState private var renameFocused: Bool
@@ -77,14 +78,22 @@ struct SidebarSpaceHeaderView: View {
 	}
 
 	private func iconColor(for space: SpaceRecord) -> Color {
-		if space.theme.style != .default, let primary = space.theme.colors.first {
-			return Color(red: primary.red, green: primary.green, blue: primary.blue)
+		let theme = model.previewedTheme ?? space.theme
+		if theme.style != .default, let primary = theme.colors.first {
+			let luminance = BrowserAppearance.relativeLuminance(r: primary.red, g: primary.green, b: primary.blue)
+			if (colors.isDark && luminance > 0.22) || (!colors.isDark && luminance < 0.45) {
+				return Color(red: primary.red, green: primary.green, blue: primary.blue)
+			}
 		}
 		return Color(nsColor: colors.secondaryText)
 	}
 
 	private var shouldShowEllipsis: Bool {
 		!renameState.isRenaming && (hovered || isMenuOpen || showingIconPicker || showingThemePicker || showingNewProfile)
+	}
+
+	private var showsHoverPill: Bool {
+		hovered || isMenuOpen || showingIconPicker || showingThemePicker || showingNewProfile
 	}
 
 	var body: some View {
@@ -96,7 +105,7 @@ struct SidebarSpaceHeaderView: View {
 							.font(.system(size: 11, weight: .semibold))
 							.foregroundColor(Color(nsColor: colors.secondaryText))
 							.frame(width: 16, height: 16)
-					} else {
+					} else if !space.iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
 						SidebarSpaceIconView(iconName: space.iconName, size: 12.5, weight: .semibold, color: iconColor(for: space))
 							.frame(width: 16, height: 16)
 					}
@@ -142,9 +151,14 @@ struct SidebarSpaceHeaderView: View {
 						.frame(width: 22, height: 22)
 					}
 				}
-				.padding(.horizontal, 14)
+				.padding(.horizontal, 8)
 				.padding(.vertical, 4)
-				.frame(height: 28)
+				.frame(height: 30)
+				.background(
+					RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
+						.fill(Color(nsColor: showsHoverPill ? colors.hover : .clear))
+				)
+				.padding(.horizontal, 6)
 				.contentShape(Rectangle())
 				.onTapGesture {
 					if hasPinnedItems && !renameState.isRenaming {
@@ -152,7 +166,7 @@ struct SidebarSpaceHeaderView: View {
 					}
 				}
 				.onHover { hovered = $0 }
-				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: shouldShowEllipsis)
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: showsHoverPill)
 				.contextMenu {
 					SidebarSpaceMenuContent(
 						spaceID: space.id,
@@ -177,6 +191,11 @@ struct SidebarSpaceHeaderView: View {
 						onCommit: { finalTheme in
 							let targetID = editingThemeSpaceID ?? space.id
 							editingThemeSpaceID = nil
+							guard !suppressThemeCommit else {
+								suppressThemeCommit = false
+								model.previewTheme(nil)
+								return
+							}
 							model.updateSpaceTheme(targetID, theme: finalTheme, iconName: nil)
 						}
 					)
@@ -195,12 +214,20 @@ struct SidebarSpaceHeaderView: View {
 		.onChange(of: model.snapshot.activeSpace?.id) { _, _ in
 			renameState.sync(activeSpace: model.snapshot.activeSpace)
 			renameFocused = false
+			if showingThemePicker {
+				suppressThemeCommit = true
+				model.previewTheme(nil)
+			}
 			showingIconPicker = false
 			showingThemePicker = false
 			showingNewProfile = false
 			isMenuOpen = false
 		}
 		.onChange(of: model.popoverDismissToken) { _, _ in
+			if showingThemePicker {
+				suppressThemeCommit = true
+				model.previewTheme(nil)
+			}
 			showingIconPicker = false
 			showingThemePicker = false
 			showingNewProfile = false
@@ -218,6 +245,7 @@ struct SidebarSpaceHeaderView: View {
 				beginRename(space)
 			},
 			onEditTheme: {
+				suppressThemeCommit = false
 				editingThemeSpaceID = space.id
 				draftTheme = space.theme
 				showingThemePicker = true

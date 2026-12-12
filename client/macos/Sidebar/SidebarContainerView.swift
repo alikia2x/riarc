@@ -89,6 +89,8 @@ final class SidebarContainerView: NSView {
 
 	func applyTheme(_ theme: SpaceTheme, animated: Bool) {
 		activeTheme = theme
+		let backdropTint = BrowserAppearance.backdropTintColor(for: theme, effectiveAppearance: effectiveAppearance)
+		shade.layer?.backgroundColor = backdropTint.cgColor
 		let resolved = BrowserAppearance.resolveTheme(theme, effectiveAppearance: effectiveAppearance)
 		BrowserAppearance.applyTheme(resolved, gradientLayer: themeLayer, noiseLayer: noiseLayer, animated: animated)
 	}
@@ -104,7 +106,8 @@ final class SidebarContainerView: NSView {
 		// content uses the same material and tint as the window itself.
 		surface.isHidden = presentation.pinned
 		shade.isHidden = presentation.pinned
-		shade.layer?.backgroundColor = colors.windowTint.cgColor
+		let backdropTint = BrowserAppearance.backdropTintColor(for: activeTheme, effectiveAppearance: effectiveAppearance)
+		shade.layer?.backgroundColor = backdropTint.cgColor
 		let resolved = BrowserAppearance.resolveTheme(activeTheme, effectiveAppearance: effectiveAppearance)
 		BrowserAppearance.applyTheme(resolved, gradientLayer: themeLayer, noiseLayer: noiseLayer, animated: false)
 		layer?.borderColor = colors.border.cgColor

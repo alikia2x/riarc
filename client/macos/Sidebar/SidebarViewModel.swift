@@ -30,6 +30,7 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarRenameSpace(_ spaceID: UUID, name: String)
 	func sidebarUpdateSpaceTheme(_ spaceID: UUID, theme: SpaceTheme, iconName: String?)
 	func sidebarPreviewTheme(_ theme: SpaceTheme?)
+	func sidebarCreatingSpaceChanged(_ isCreating: Bool)
 	func sidebarReassignSpaceProfile(_ spaceID: UUID, to profileID: UUID)
 	func sidebarCreateProfileAndAssignSpace(_ spaceID: UUID, profileName: String)
 	func sidebarDeleteSpace(_ spaceID: UUID)
@@ -98,6 +99,7 @@ extension SidebarActionDelegate {
 	func sidebarRenameSpace(_ spaceID: UUID, name: String) {}
 	func sidebarUpdateSpaceTheme(_ spaceID: UUID, theme: SpaceTheme, iconName: String?) {}
 	func sidebarPreviewTheme(_ theme: SpaceTheme?) {}
+	func sidebarCreatingSpaceChanged(_ isCreating: Bool) {}
 	func sidebarReassignSpaceProfile(_ spaceID: UUID, to profileID: UUID) {}
 	func sidebarCreateProfileAndAssignSpace(_ spaceID: UUID, profileName: String) {}
 	func sidebarDeleteSpace(_ spaceID: UUID) {}
@@ -530,11 +532,13 @@ final class SidebarViewModel: ObservableObject {
 	func beginCreateSpace() {
 		finishDrag()
 		isCreatingSpace = true
+		delegate?.sidebarCreatingSpaceChanged(true)
 	}
 
 	func cancelCreateSpace() {
 		previewTheme(nil)
 		isCreatingSpace = false
+		delegate?.sidebarCreatingSpaceChanged(false)
 	}
 
 	func previewTheme(_ theme: SpaceTheme?) {
@@ -547,6 +551,7 @@ final class SidebarViewModel: ObservableObject {
 		previewedTheme = nil
 		isCreatingSpace = false
 		delegate?.sidebarPreviewTheme(nil)
+		delegate?.sidebarCreatingSpaceChanged(false)
 		delegate?.sidebarCreateSpace(name: name, iconName: iconName, theme: theme, profileID: profileID, newProfileName: newProfileName)
 	}
 

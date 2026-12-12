@@ -6,10 +6,11 @@ final class SidebarInlineURLBarView: NSView {
 	var onPresentationChanged: ((Bool) -> Void)?
 	var onOutsideMouseDown: ((NSPoint) -> Void)?
 	static let panelRadius: CGFloat = 12
-	static let preferredWidth: CGFloat = 452
+	static let preferredWidth: CGFloat = 510
 	let model: CommandBarViewModel
 	private let content: NSHostingView<SidebarInlineURLBarContent>
 	private let panel = NSView()
+	private let panelContent = NSView()
 	private weak var inputField: NSTextField?
 	private var anchorRect: NSRect?
 	private(set) var panelFrame = NSRect.zero
@@ -24,14 +25,21 @@ final class SidebarInlineURLBarView: NSView {
 		super.init(frame: frame)
 		wantsLayer = true
 		isHidden = true
+
 		panel.wantsLayer = true
 		panel.layer?.masksToBounds = false
-		panel.layer?.cornerRadius = Self.panelRadius
-		panel.layer?.borderWidth = 0.5
 		addSubview(panel)
+
+		panelContent.wantsLayer = true
+		panelContent.layer?.masksToBounds = true
+		panelContent.layer?.cornerRadius = Self.panelRadius
+		panelContent.layer?.cornerCurve = .continuous
+		panelContent.layer?.borderWidth = 0.5
+		panel.addSubview(panelContent)
+
 		if #available(macOS 13.0, *) { content.sizingOptions = [] }
 		if #available(macOS 13.3, *) { content.safeAreaRegions = [] }
-		addSubview(content)
+		panelContent.addSubview(content)
 		model.onChange = { [weak self] value in self?.textChanged(value) }
 		model.onSubmit = { [weak self] in
 			guard let self else { return }
@@ -84,18 +92,18 @@ final class SidebarInlineURLBarView: NSView {
 	private func updateAppearance() {
 		let colors = BrowserAppearance.colors(for: effectiveAppearance)
 		model.colors = colors
-		panel.layer?.backgroundColor = colors.popoverBackground.cgColor
-		panel.layer?.borderColor = colors.popoverBorder.cgColor
+		panelContent.layer?.backgroundColor = colors.inlineURLSurface.cgColor
+		panelContent.layer?.borderColor = colors.commandBorder.cgColor
 		panel.layer?.shadowColor = NSColor.black.cgColor
 		panel.layer?.shadowOpacity = colors.commandShadowOpacity
-		panel.layer?.shadowRadius = 20
-		panel.layer?.shadowOffset = CGSize(width: 0, height: -8)
+		panel.layer?.shadowRadius = 24
+		panel.layer?.shadowOffset = CGSize(width: 0, height: -10)
 	}
 
 	private func computedListHeight(for size: NSSize) -> CGFloat {
 		let anchorTopY = min(size.height - 12, anchorRect?.maxY ?? max(48, size.height - 48))
-		let inputHeight: CGFloat = 40
-		return min(CGFloat(model.snapshot.suggestions.count) * 42, max(0, anchorTopY - inputHeight - 20))
+		let inputHeight: CGFloat = 44
+		return min(CGFloat(model.snapshot.suggestions.count) * 42, max(0, anchorTopY - inputHeight - 16))
 	}
 
 	private func syncListHeight() {
@@ -112,21 +120,22 @@ final class SidebarInlineURLBarView: NSView {
 
 	override func layout() {
 		super.layout()
-		let anchorX = max(8, anchorRect?.minX ?? 8)
+		let anchorX = max(8, (anchorRect?.minX ?? 16) - 6)
 		let anchorTopY = min(bounds.height - 12, anchorRect?.maxY ?? max(48, bounds.height - 48))
 		let width = min(Self.preferredWidth, max(240, bounds.width - anchorX - 16))
-		let inputHeight: CGFloat = 40
+		let inputHeight: CGFloat = 44
 		let listHeight = computedListHeight(for: bounds.size)
-		let height = inputHeight + (model.snapshot.suggestions.isEmpty ? 0 : listHeight + 12)
+		let height = inputHeight + (model.snapshot.suggestions.isEmpty ? 0 : listHeight + 10)
 		panelFrame = NSRect(x: anchorX, y: max(12, anchorTopY - height), width: width, height: height)
 		panel.frame = panelFrame
+		panelContent.frame = panel.bounds
+		content.frame = panelContent.bounds
 		panel.layer?.shadowPath = CGPath(
 			roundedRect: panel.bounds,
 			cornerWidth: Self.panelRadius,
 			cornerHeight: Self.panelRadius,
 			transform: nil
 		)
-		content.frame = panelFrame.insetBy(dx: -36, dy: -36)
 	}
 
 	override func hitTest(_ point: NSPoint) -> NSView? {
@@ -262,14 +271,10 @@ private struct SidebarInlineURLBarContent: View {
 				)
 				.frame(minHeight: 20, maxHeight: 22)
 			}
-			.padding(.horizontal, 14)
-			.frame(height: 40)
+			.padding(.horizontal, 16)
+			.frame(height: 44)
 
 			if !model.snapshot.suggestions.isEmpty {
-				Rectangle()
-					.fill(Color(nsColor: colors.popoverBorder))
-					.frame(height: 1)
-					.padding(.horizontal, 10)
 				ScrollViewReader { proxy in
 					ScrollView(.vertical) {
 						VStack(spacing: 0) {
@@ -282,6 +287,7 @@ private struct SidebarInlineURLBarContent: View {
 									outerHeight: 42,
 									cornerRadius: 8,
 									showsWhiteIconBackingOnFavicon: true,
+									showsSwitchToTabBadge: false,
 									detailOverride: SidebarInlineURLBarView.disambiguatedDetail(
 										at: index,
 										in: model.snapshot.suggestions
@@ -296,13 +302,12 @@ private struct SidebarInlineURLBarContent: View {
 					.onChange(of: model.snapshot.revision) { _, _ in proxy.scrollTo(model.snapshot.selected) }
 				}
 				.frame(height: model.listHeight)
-				.padding(.horizontal, 7)
-				.padding(.top, 5)
-				.padding(.bottom, 6)
+				.padding(.horizontal, 8)
+				.padding(.top, 2)
+				.padding(.bottom, 8)
 			}
 		}
-		.clipShape(RoundedRectangle(cornerRadius: SidebarInlineURLBarView.panelRadius))
-		.padding(36)
+		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 		.transaction { $0.animation = nil }
 	}
 }

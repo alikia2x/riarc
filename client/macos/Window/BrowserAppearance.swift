@@ -11,27 +11,43 @@ struct ResolvedSpaceTheme: Equatable {
 struct BrowserColors {
 	let isDark: Bool
 
-	var text: NSColor { gray(dark: 0.86, light: 0.14) }
-	var secondaryText: NSColor { gray(dark: 0.65, light: 0.40) }
-	var mutedText: NSColor { gray(dark: 0.50, light: 0.46) }
-	var placeholder: NSColor { gray(dark: 0.55, light: 0.46) }
-	var toolbarIcon: NSColor { gray(dark: 0.72, light: 0.38) }
-	var tabIcon: NSColor { gray(dark: 0.55, light: 0.43) }
-	var closeIcon: NSColor { gray(dark: 0.68, light: 0.42) }
+	var text: NSColor { ink(dark: 0.92, light: 0.88) }
+	var secondaryText: NSColor { ink(dark: 0.66, light: 0.58) }
+	var mutedText: NSColor { ink(dark: 0.50, light: 0.48) }
+	var placeholder: NSColor { ink(dark: 0.52, light: 0.48) }
+	var toolbarIcon: NSColor { ink(dark: 0.72, light: 0.62) }
+	var tabIcon: NSColor { ink(dark: 0.60, light: 0.55) }
+	var closeIcon: NSColor { ink(dark: 0.68, light: 0.56) }
 	var insertionIndicator: NSColor { gray(dark: 0.82, light: 0.30) }
 	var windowTint: NSColor { gray(dark: 0.12, light: 0.91, alpha: 0.72) }
 	var stage: NSColor { gray(dark: 0.08, light: 1) }
-	var commandGlassTint: NSColor { gray(dark: 0.08, light: 0.99, alpha: 0.38) }
-	var commandSelection: NSColor { gray(dark: 0.17, light: 0.86, alpha: 0.72) }
-	var commandBorder: NSColor { gray(dark: 0.32, light: 0.73, alpha: 0.9) }
-	var commandText: NSColor { gray(dark: 0.94, light: 0.10) }
-	var hover: NSColor { overlay(dark: 0.09, light: 0.045) }
-	var selected: NSColor { overlay(dark: 0.18, light: 0.09) }
-	var selectedHover: NSColor { overlay(dark: 0.21, light: 0.12) }
-	var location: NSColor { overlay(dark: 0.04, light: 0.04) }
-	var locationHover: NSColor { overlay(dark: 0.07, light: 0.07) }
-	var closeHover: NSColor { overlay(dark: 0.10, light: 0.07) }
-	var border: NSColor { overlay(dark: 0.18, light: 0.12) }
+	var commandSurface: NSColor {
+		isDark
+			? NSColor(srgbRed: 0.110, green: 0.110, blue: 0.118, alpha: 0.985)
+			: NSColor(srgbRed: 0.984, green: 0.984, blue: 0.984, alpha: 0.985)
+	}
+	var commandGlassTint: NSColor { commandSurface }
+	var inlineURLSurface: NSColor {
+		isDark
+			? NSColor(srgbRed: 0.118, green: 0.118, blue: 0.125, alpha: 0.985)
+			: NSColor(srgbRed: 0.988, green: 0.988, blue: 0.988, alpha: 0.985)
+	}
+	var commandSelection: NSColor {
+		isDark
+			? NSColor(white: 1.0, alpha: 0.15)
+			: NSColor(srgbRed: 0.35, green: 0.46, blue: 0.90, alpha: 0.16)
+	}
+	var commandBorder: NSColor {
+		isDark ? NSColor(white: 1.0, alpha: 0.12) : NSColor(white: 0.0, alpha: 0.10)
+	}
+	var commandText: NSColor { gray(dark: 0.95, light: 0.10) }
+	var hover: NSColor { overlay(dark: 0.09, light: 0.055) }
+	var selected: NSColor { overlay(dark: 0.17, light: 0.10) }
+	var selectedHover: NSColor { overlay(dark: 0.21, light: 0.13) }
+	var location: NSColor { overlay(dark: 0.07, light: 0.065) }
+	var locationHover: NSColor { overlay(dark: 0.11, light: 0.095) }
+	var closeHover: NSColor { overlay(dark: 0.12, light: 0.08) }
+	var border: NSColor { overlay(dark: 0.16, light: 0.13) }
 	var popoverBackground: NSColor {
 		isDark ? NSColor(srgbRed: 0.141, green: 0.141, blue: 0.153, alpha: 1.0) : NSColor(white: 1.0, alpha: 1.0)
 	}
@@ -41,14 +57,14 @@ struct BrowserColors {
 	var stageBorder: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.08) : NSColor(white: 0.0, alpha: 0.08) }
 	var stageFocusedPaneBorder: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.22) : NSColor(white: 0.0, alpha: 0.18) }
 	var stageShadowOpacity: Float { isDark ? 0.28 : 0.10 }
-	var activeTabFill: NSColor { isDark ? NSColor(white: 0.94, alpha: 0.96) : NSColor(white: 0.99, alpha: 0.96) }
-	var activeTabHoverFill: NSColor { isDark ? NSColor(white: 0.97, alpha: 0.98) : NSColor(white: 1.0, alpha: 0.99) }
-	var activeTabText: NSColor { NSColor(white: 0.11, alpha: 1.0) }
-	var activeTabSecondaryText: NSColor { NSColor(white: 0.42, alpha: 1.0) }
+	var activeTabFill: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.18) : NSColor(white: 1.0, alpha: 0.95) }
+	var activeTabHoverFill: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.22) : NSColor(white: 1.0, alpha: 0.99) }
+	var activeTabText: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.96) : NSColor(white: 0.0, alpha: 0.90) }
+	var activeTabSecondaryText: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.72) : NSColor(white: 0.0, alpha: 0.55) }
 	var toastFill: NSColor { isDark ? NSColor(white: 0.16, alpha: 0.94) : NSColor(white: 0.98, alpha: 0.95) }
 	var toastText: NSColor { isDark ? NSColor(white: 0.95, alpha: 1.0) : NSColor(white: 0.12, alpha: 1.0) }
 	var floatingShadowOpacity: Float { isDark ? 0.42 : 0.18 }
-	var commandShadowOpacity: Float { isDark ? 0.55 : 0.20 }
+	var commandShadowOpacity: Float { isDark ? 0.55 : 0.22 }
 
 	func bezelProgressFillColor(for theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> NSColor {
 		let usesLightInk = BrowserAppearance.usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
@@ -71,29 +87,33 @@ struct BrowserColors {
 		guard theme.style != .default, let primary = theme.colors.first else {
 			return commandSelection
 		}
-		let base: CGFloat = isDark ? 0.18 : 0.88
-		let weight: CGFloat = isDark ? 0.62 : 0.42
+		let base: CGFloat = isDark ? 0.16 : 0.52
+		let weight: CGFloat = isDark ? 0.62 : 0.60
 		let r = min(1, max(0, CGFloat(primary.red) * weight + base * (1 - weight)))
 		let g = min(1, max(0, CGFloat(primary.green) * weight + base * (1 - weight)))
 		let b = min(1, max(0, CGFloat(primary.blue) * weight + base * (1 - weight)))
-		return NSColor(srgbRed: r, green: g, blue: b, alpha: isDark ? 0.86 : 0.78)
+		return NSColor(srgbRed: r, green: g, blue: b, alpha: isDark ? 0.88 : 0.86)
 	}
 
 	func commandSelectionTextColor(for theme: SpaceTheme) -> NSColor {
 		guard theme.style != .default, let primary = theme.colors.first else {
 			return commandText
 		}
-		let base: CGFloat = isDark ? 0.18 : 0.88
-		let weight: CGFloat = isDark ? 0.62 : 0.42
-		let r = min(1, max(0, CGFloat(primary.red) * weight + base * (1 - weight)))
-		let g = min(1, max(0, CGFloat(primary.green) * weight + base * (1 - weight)))
-		let b = min(1, max(0, CGFloat(primary.blue) * weight + base * (1 - weight)))
-		let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
-		return luminance < 0.56 ? NSColor(white: 0.98, alpha: 1.0) : NSColor(white: 0.10, alpha: 1.0)
+		let base: CGFloat = isDark ? 0.16 : 0.52
+		let weight: CGFloat = isDark ? 0.62 : 0.60
+		let r = min(1, max(0, Double(primary.red) * Double(weight) + Double(base) * (1 - Double(weight))))
+		let g = min(1, max(0, Double(primary.green) * Double(weight) + Double(base) * (1 - Double(weight))))
+		let b = min(1, max(0, Double(primary.blue) * Double(weight) + Double(base) * (1 - Double(weight))))
+		let luminance = BrowserAppearance.relativeLuminance(r: r, g: g, b: b)
+		return luminance < 0.36 ? NSColor(white: 0.98, alpha: 1.0) : NSColor(white: 0.08, alpha: 1.0)
 	}
 
 	private func gray(dark: CGFloat, light: CGFloat, alpha: CGFloat = 1) -> NSColor {
 		NSColor(white: isDark ? dark : light, alpha: alpha)
+	}
+
+	private func ink(dark: CGFloat, light: CGFloat) -> NSColor {
+		NSColor(white: isDark ? 1 : 0, alpha: isDark ? dark : light)
 	}
 
 	private func overlay(dark: CGFloat, light: CGFloat) -> NSColor {
@@ -146,33 +166,65 @@ enum BrowserAppearance {
 		return NSColor(srgbRed: r, green: g, blue: b, alpha: a)
 	}
 
+	static func relativeLuminance(r: Double, g: Double, b: Double) -> Double {
+		func linearize(_ channel: Double) -> Double {
+			let c = min(1.0, max(0.0, channel))
+			return c <= 0.03928 ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4)
+		}
+		return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+	}
+
+	static func backdropTintColor(for theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> NSColor {
+		let resolvedAppearance = effectiveAppearance ?? NSApp?.effectiveAppearance
+		let colors = BrowserAppearance.colors(for: resolvedAppearance ?? NSAppearance(named: .aqua)!)
+		guard theme.style != .default, !theme.colors.isEmpty else {
+			switch theme.appearance?.lowercased() {
+			case "dark":
+				return BrowserColors(isDark: true).windowTint
+			case "light":
+				return BrowserColors(isDark: false).windowTint
+			default:
+				return colors.windowTint
+			}
+		}
+		switch theme.appearance?.lowercased() {
+		case "light":
+			return NSColor(white: 0.96, alpha: 0.28)
+		case "dark":
+			return NSColor(white: 0.08, alpha: 0.28)
+		default:
+			return .clear
+		}
+	}
+
 	static func bezelSurfaceLuminance(for theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> Double {
 		let resolvedAppearance = effectiveAppearance ?? NSApp?.effectiveAppearance
 		let systemIsDark = resolvedAppearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-		let baseLuminance = systemIsDark ? 0.12 : 0.91
+		let baseChannel: Double
+		switch theme.appearance?.lowercased() {
+		case "dark": baseChannel = 0.12
+		case "light": baseChannel = 0.91
+		default: baseChannel = systemIsDark ? 0.12 : 0.91
+		}
 
 		guard theme.style != .default, !theme.colors.isEmpty else {
-			switch theme.appearance?.lowercased() {
-			case "dark": return 0.12
-			case "light": return 0.91
-			default: return baseLuminance
-			}
+			return relativeLuminance(r: baseChannel, g: baseChannel, b: baseChannel)
 		}
 
 		let clampedIntensity = min(1.0, max(0.0, theme.intensityFactor))
 		let baseAlpha = theme.isVibrant
-			? (0.35 + 0.55 * clampedIntensity)
-			: (0.65 + 0.35 * clampedIntensity)
+			? (0.42 + 0.52 * clampedIntensity)
+			: (0.72 + 0.28 * clampedIntensity)
 
 		let totalLuminance = theme.colors.reduce(0.0) { partial, rgba in
 			let r = min(1.0, max(0.0, rgba.red))
 			let g = min(1.0, max(0.0, rgba.green))
 			let b = min(1.0, max(0.0, rgba.blue))
 			let effectiveAlpha = min(1.0, max(0.0, rgba.alpha)) * baseAlpha
-			let cr = r * effectiveAlpha + baseLuminance * (1.0 - effectiveAlpha)
-			let cg = g * effectiveAlpha + baseLuminance * (1.0 - effectiveAlpha)
-			let cb = b * effectiveAlpha + baseLuminance * (1.0 - effectiveAlpha)
-			return partial + (0.2126 * cr + 0.7152 * cg + 0.0722 * cb)
+			let cr = r * effectiveAlpha + baseChannel * (1.0 - effectiveAlpha)
+			let cg = g * effectiveAlpha + baseChannel * (1.0 - effectiveAlpha)
+			let cb = b * effectiveAlpha + baseChannel * (1.0 - effectiveAlpha)
+			return partial + relativeLuminance(r: cr, g: cg, b: cb)
 		}
 		return totalLuminance / Double(theme.colors.count)
 	}
@@ -182,7 +234,8 @@ enum BrowserAppearance {
 		case "dark": return true
 		case "light": return false
 		default:
-			return bezelSurfaceLuminance(for: theme, effectiveAppearance: effectiveAppearance) < 0.55
+			// WCAG contrast crossover between white (L=1) and black (L=0): sqrt(0.0525) - 0.05 ≈ 0.179.
+			return bezelSurfaceLuminance(for: theme, effectiveAppearance: effectiveAppearance) < 0.179
 		}
 	}
 
@@ -208,8 +261,8 @@ enum BrowserAppearance {
 		}
 
 		let baseAlpha: CGFloat = theme.isVibrant
-			? (0.35 + 0.55 * clampedIntensity)
-			: (0.65 + 0.35 * clampedIntensity)
+			? (0.42 + 0.52 * clampedIntensity)
+			: (0.72 + 0.28 * clampedIntensity)
 
 		let nsColors = theme.colors.map { rgba in
 			NSColor(
@@ -276,36 +329,54 @@ enum BrowserAppearance {
 			gradientLayer.startPoint = CGPoint(x: 0, y: 1)
 			gradientLayer.endPoint = CGPoint(x: 1, y: 0)
 			noiseLayer.isHidden = resolved.noiseOpacity <= 0
-			noiseLayer.opacity = Float(resolved.noiseOpacity)
+			noiseLayer.opacity = Float(min(1.0, resolved.noiseOpacity * 3.2))
 		case .gradient:
 			gradientLayer.isHidden = false
 			gradientLayer.colors = resolved.gradientColors.map(\.cgColor)
 			gradientLayer.startPoint = CGPoint(x: 0, y: 1)
 			gradientLayer.endPoint = CGPoint(x: 1, y: 0)
 			noiseLayer.isHidden = resolved.noiseOpacity <= 0
-			noiseLayer.opacity = Float(resolved.noiseOpacity)
+			noiseLayer.opacity = Float(min(1.0, resolved.noiseOpacity * 3.2))
 		}
 
 		CATransaction.commit()
 	}
 
 	static let noisePatternCGColor: CGColor? = {
-		let size = 64
-		var pixels = [UInt8](repeating: 0, count: size * size)
+		let size = 96
+		var pixels = [UInt8](repeating: 0, count: size * size * 4)
 		var state: UInt32 = 0x1357_9BDF
-		for i in 0..<pixels.count {
+		for i in 0..<(size * size) {
 			state = state &* 1664525 &+ 1013904223
-			pixels[i] = UInt8(state >> 24)
+			let sample = state >> 24
+			state = state &* 1664525 &+ 1013904223
+			let intensity = state >> 24
+			let offset = i * 4
+			// Sparse zero-mean alpha paper grain: dark and bright micro-speckles without a flat gray veil.
+			if sample < 86 {
+				let alpha = UInt8((UInt32(intensity) * 90) / 255)
+				pixels[offset] = 0
+				pixels[offset + 1] = 0
+				pixels[offset + 2] = 0
+				pixels[offset + 3] = alpha
+			} else if sample > 178 {
+				let alpha = UInt8((UInt32(intensity) * 68) / 255)
+				pixels[offset] = alpha
+				pixels[offset + 1] = alpha
+				pixels[offset + 2] = alpha
+				pixels[offset + 3] = alpha
+			}
 		}
 		guard let provider = CGDataProvider(data: Data(pixels) as CFData),
+		      let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
 		      let cgImage = CGImage(
 				width: size,
 				height: size,
 				bitsPerComponent: 8,
-				bitsPerPixel: 8,
-				bytesPerRow: size,
-				space: CGColorSpaceCreateDeviceGray(),
-				bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+				bitsPerPixel: 32,
+				bytesPerRow: size * 4,
+				space: colorSpace,
+				bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
 				provider: provider,
 				decode: nil,
 				shouldInterpolate: false,

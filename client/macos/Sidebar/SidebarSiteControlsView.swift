@@ -170,12 +170,16 @@ struct SidebarSiteControlsView: View {
 						label: perm.label,
 						symbol: perm.symbol,
 						choice: choice,
-						enabled: model.snapshot.activeSiteOrigin != nil
+						enabled: model.snapshot.activeSiteOrigin != nil,
+						colorScheme: colorScheme
 					) {
 						applyChoice(choice.nextCycleChoice, for: perm.type)
 					}
 				}
 			}
+
+			Divider()
+				.opacity(0.75)
 
 			HStack(spacing: 8) {
 				HStack(spacing: 6) {
@@ -330,15 +334,16 @@ private struct SiteControlPermissionRow: View {
 	let symbol: String
 	let choice: SitePermissionChoice
 	let enabled: Bool
+	let colorScheme: ColorScheme
 	let action: () -> Void
 	@State private var hovered = false
 
 	private var badgeFill: Color {
 		switch choice {
 		case .allow:
-			return Color(red: 0.25, green: 0.52, blue: 0.34)
+			return Color(red: 0.25, green: 0.44, blue: 0.31)
 		case .deny, .ask:
-			return Color.primary.opacity(0.16)
+			return colorScheme == .dark ? Color.white.opacity(0.24) : Color.black.opacity(0.32)
 		}
 	}
 

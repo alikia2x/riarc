@@ -73,6 +73,40 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
+	private func isInitialActiveURLQuery(_ trimmed: String) -> Bool {
+		guard !trimmed.isEmpty,
+		      let activeURL = state.activeItem?.effectiveURL,
+		      !SidebarHeaderView.isBlankOrEmptyURL(activeURL) else {
+			return false
+		}
+		if trimmed == activeURL {
+			return true
+		}
+		if let queryCanonical = FaviconStore.canonicalURL(trimmed),
+		   let activeCanonical = FaviconStore.canonicalURL(activeURL) {
+			return queryCanonical == activeCanonical
+		}
+		return false
+	}
+
+	private func shouldSkipDuplicateSearchCandidate(
+		contents: String,
+		seenURLs: Set<String>,
+		normalizedActiveURL: String?
+	) -> Bool {
+		let trimmedContents = contents.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmedContents.isEmpty else { return false }
+		if let normalizedContents = FaviconStore.canonicalURL(trimmedContents) {
+			if seenURLs.contains(normalizedContents) {
+				return true
+			}
+			if let normalizedActiveURL, normalizedContents == normalizedActiveURL {
+				return true
+			}
+		}
+		return false
+	}
+
 	func commandBarChanged(_ text: String, cursorUTF8: Int) {
 		clearCommandBarState(resetModel: false)
 		queryID += 1
@@ -81,6 +115,8 @@ extension BrowserSessionCoordinator {
 		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
 		if trimmed.isEmpty {
 			presentZeroQueryEntries()
+		} else if isInitialActiveURLQuery(trimmed) {
+			presentActiveURLZeroQueryEntries(omnibarCandidates: [])
 		} else {
 			currentArchiveMatches = searchArchives(query: trimmed, limit: 4)
 			presentCommandBarEntries(omnibarCandidates: [], omnibarDone: false)
@@ -231,11 +267,23 @@ extension BrowserSessionCoordinator {
 		      isAnyOmnibarOpen else { return }
 		snapshotGeneration = snapshot.generation
 		let candidates = snapshot.candidates.map { Array(UnsafeBufferPointer(start: $0, count: snapshot.count)) } ?? []
-		if lastCommandBarQueryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+		let trimmedQuery = lastCommandBarQueryText.trimmingCharacters(in: .whitespacesAndNewlines)
+		if trimmedQuery.isEmpty {
 			omnibarResultsDone = true
 			if !candidates.isEmpty {
 				presentZeroQueryEntries(omnibarCandidates: candidates)
 			}
+			if let newTab = pendingSubmit, !commandBarEntries.isEmpty {
+				pendingSubmit = nil
+				commandBarSubmit(activeOmnibarQueryText, newTab: newTab)
+			} else if snapshot.done != 0 && commandBarEntries.isEmpty {
+				pendingSubmit = nil
+			}
+			return
+		}
+		if isInitialActiveURLQuery(trimmedQuery) {
+			omnibarResultsDone = true
+			presentActiveURLZeroQueryEntries(omnibarCandidates: candidates)
 			if let newTab = pendingSubmit, !commandBarEntries.isEmpty {
 				pendingSubmit = nil
 				commandBarSubmit(activeOmnibarQueryText, newTab: newTab)
@@ -261,6 +309,175 @@ extension BrowserSessionCoordinator {
 		} else if snapshot.done != 0 && commandBarEntries.isEmpty {
 			pendingSubmit = nil
 		}
+	}
+
+	private func presentActiveURLZeroQueryEntries(omnibarCandidates: [ri_omnibar_candidate] = []) {
+		let previousIndex = activeOmnibarSelectedSuggestion
+		let hadExplicitSelection = presentedQueryID == queryID && activeOmnibarHasExplicitSelection
+		let selectedKey = hadExplicitSelection && commandBarEntryKeys.indices.contains(previousIndex)
+			? commandBarEntryKeys[previousIndex]
+			: nil
+
+		var entries: [CommandBarEntry] = []
+		var keys: [String] = []
+		var suggestions: [CommandBarSuggestion] = []
+		var includedItemIDs = Set<UUID>()
+		var seenURLs = Set<String>()
+
+		let activeItem = state.activeItem
+		let activeURL = activeItem?.effectiveURL ?? ""
+		let normalizedActiveURL = FaviconStore.canonicalURL(activeURL)
+		let activeSpaceID = state.activeSpace?.id
+		let activeProfileID = state.activeSpace?.profileID
+		let spacesByID = Dictionary(uniqueKeysWithValues: state.snapshot.spaces.map { ($0.id, $0) })
+
+		// 1. Row 0: the active page itself (backed by matching omnibar candidate if available).
+		if let activeItem {
+			includedItemIDs.insert(activeItem.id)
+			if let normalizedActiveURL {
+				seenURLs.insert(normalizedActiveURL)
+			}
+			let host = URL(string: activeURL)?.host.flatMap { $0.isEmpty ? nil : $0 } ?? ""
+			let favKey = normalizedActiveURL ?? "tab:\(activeItem.id.uuidString)"
+			if let matched = omnibarCandidates.first(where: { candidate in
+				guard candidate.is_search == 0,
+				      let raw = candidate.url.map({ String(cString: $0) }),
+				      let candidateCanonical = FaviconStore.canonicalURL(raw),
+				      let normalizedActiveURL else {
+					return false
+				}
+				return candidateCanonical == normalizedActiveURL
+			}) {
+				let address = matched.url.map { String(cString: $0) } ?? activeURL
+				let desc = matched.description.map { String(cString: $0) } ?? ""
+				let title = activeItem.displayTitle.isEmpty ? (desc.isEmpty ? address : desc) : activeItem.displayTitle
+				let fillIntoEdit = matched.fill_into_edit.map { String(cString: $0) } ?? address
+				entries.append(.omnibar(candidateID: matched.candidate_id, url: address, title: title))
+				keys.append("omnibar\n" + address + "\n" + fillIntoEdit)
+				suggestions.append(
+					CommandBarSuggestion(
+						title: title,
+						detail: host,
+						kind: .web,
+						faviconKey: favKey
+					)
+				)
+			} else {
+				entries.append(.switchToTab(itemID: activeItem.id, title: activeItem.displayTitle, url: activeURL))
+				keys.append("switch\n" + activeItem.id.uuidString)
+				suggestions.append(
+					CommandBarSuggestion(
+						title: activeItem.displayTitle,
+						detail: host,
+						kind: .switchToTab(spaceName: nil),
+						faviconKey: favKey
+					)
+				)
+			}
+		}
+
+		func appendTabEntry(_ item: SidebarItemRecord, spaceName: String?) {
+			guard entries.count < 6, includedItemIDs.insert(item.id).inserted else { return }
+			let url = item.effectiveURL ?? ""
+			if let normalized = FaviconStore.canonicalURL(url) {
+				if seenURLs.contains(normalized) { return }
+				seenURLs.insert(normalized)
+			}
+			let title = item.displayTitle
+			let host = URL(string: url)?.host.flatMap { $0.isEmpty ? nil : $0 } ?? ""
+			let favKey = FaviconStore.canonicalURL(url) ?? "tab:\(item.id.uuidString)"
+			entries.append(.switchToTab(itemID: item.id, title: title, url: url))
+			keys.append("switch\n" + item.id.uuidString)
+			suggestions.append(
+				CommandBarSuggestion(
+					title: title,
+					detail: host,
+					kind: .switchToTab(spaceName: spaceName),
+					faviconKey: favKey
+				)
+			)
+		}
+
+		// 2. Favorites, pinned, and open/recent tabs in active Space.
+		if let activeSpace = state.activeSpace {
+			let currentSpaceTabs = state.displayedTabItems(for: activeSpace)
+				.filter { $0.id != activeItem?.id }
+				.sorted { lhs, rhs in
+					let lhsFav = lhs.section == .favorite
+					let rhsFav = rhs.section == .favorite
+					if lhsFav != rhsFav { return lhsFav }
+					let lhsLive = state.tabHandles[lhs.id] != nil
+					let rhsLive = state.tabHandles[rhs.id] != nil
+					if lhsLive != rhsLive { return lhsLive }
+					let lhsDate = lhs.lastActiveAt ?? lhs.createdAt
+					let rhsDate = rhs.lastActiveAt ?? rhs.createdAt
+					if lhsDate != rhsDate { return lhsDate > rhsDate }
+					return WorkspaceSessionState.sortComparator(lhs, rhs)
+				}
+			for tab in currentSpaceTabs where entries.count < 5 {
+				appendTabEntry(tab, spaceName: nil)
+			}
+		}
+
+		// 3. Cross-space tabs if slots remain.
+		for space in state.snapshot.spaces where space.id != activeSpaceID && entries.count < 6 {
+			let otherTabs = state.displayedTabItems(for: space)
+				.filter { item in
+					guard !includedItemIDs.contains(item.id) else { return false }
+					if item.section == .favorite && item.profileID == activeProfileID {
+						return false
+					}
+					return true
+				}
+			for tab in otherTabs where entries.count < 6 {
+				appendTabEntry(tab, spaceName: spacesByID[space.id]?.name ?? space.name)
+			}
+		}
+
+		// 4. Non-duplicate web omnibar candidates (skipping SEARCH_WHAT_YOU_TYPED duplicating the URL).
+		for candidate in omnibarCandidates where entries.count < 6 {
+			let address = candidate.url.map { String(cString: $0) } ?? ""
+			let contents = candidate.contents.map { String(cString: $0) } ?? ""
+			let description = candidate.description.map { String(cString: $0) } ?? ""
+			let isSearch = candidate.is_search != 0
+			if isSearch {
+				if shouldSkipDuplicateSearchCandidate(
+					contents: contents,
+					seenURLs: seenURLs,
+					normalizedActiveURL: normalizedActiveURL
+				) {
+					continue
+				}
+			} else if let normalized = FaviconStore.canonicalURL(address) {
+				if seenURLs.contains(normalized) { continue }
+				seenURLs.insert(normalized)
+			}
+			let title = (isSearch || description.isEmpty) ? contents : description
+			let fillIntoEdit = candidate.fill_into_edit.map { String(cString: $0) } ?? ""
+			entries.append(.omnibar(candidateID: candidate.candidate_id, url: address, title: title))
+			keys.append("omnibar\n" + address + "\n" + fillIntoEdit)
+			suggestions.append(
+				CommandBarSuggestion(
+					title: title,
+					detail: isSearch ? "" : (URL(string: address)?.host ?? ""),
+					kind: isSearch ? .search : .web,
+					faviconKey: isSearch ? nil : FaviconStore.canonicalURL(address)
+				)
+			)
+		}
+
+		let matchedSelectedIndex = selectedKey.flatMap { keys.firstIndex(of: $0) }
+		let selectedIndex = matchedSelectedIndex ?? 0
+		commandBarEntries = entries
+		commandBarEntryKeys = keys
+		presentedQueryID = queryID
+		omnibarResultsDone = true
+		updateActiveOmnibarSuggestions(
+			suggestions,
+			selectedIndex: selectedIndex,
+			preserveExplicitSelection: matchedSelectedIndex != nil
+		)
+		resolveFavicons(for: suggestions)
 	}
 
 	private func presentZeroQueryEntries(omnibarCandidates: [ri_omnibar_candidate] = []) {
@@ -455,6 +672,7 @@ extension BrowserSessionCoordinator {
 		var keys: [String] = []
 		var suggestions: [CommandBarSuggestion] = []
 		var seenURLs = Set<String>()
+		let normalizedActiveURL = state.activeItem?.effectiveURL.flatMap { FaviconStore.canonicalURL($0) }
 
 		for candidate in topOmnibar {
 			let address = candidate.url.map { String(cString: $0) } ?? ""
@@ -469,8 +687,11 @@ extension BrowserSessionCoordinator {
 				}
 				seenURLs.insert(normalized)
 			} else if isSearch,
-			          let normalizedContents = FaviconStore.canonicalURL(contents),
-			          seenURLs.contains(normalizedContents) {
+			          shouldSkipDuplicateSearchCandidate(
+						contents: contents,
+						seenURLs: seenURLs,
+						normalizedActiveURL: normalizedActiveURL
+			          ) {
 				continue
 			}
 			entries.append(.omnibar(candidateID: candidate.candidate_id, url: address, title: title))

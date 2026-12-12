@@ -18,6 +18,7 @@ enum WorkspaceUITests {
 		testPinnedSectionCollapsePersistenceAndKeyboardNav()
 		testCreateSpacePreviewClearedOnSwitchOrActivate()
 		testWave1CommandBarShortcutsLifecycleAndRuntimeFixes()
+		testWave3ArcFidelityBehaviors()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -1700,6 +1701,189 @@ enum WorkspaceUITests {
 			}
 		} catch {
 			preconditionFailure("testWave1CommandBarShortcutsLifecycleAndRuntimeFixes failed: \(error)")
+		}
+	}
+
+	static func testWave3ArcFidelityBehaviors() {
+		// 1. Pure deterministic sRGB HSB orb roundtrip produces zero coordinate drift.
+		let padSize = CGSize(width: 276, height: 256)
+		let samplePoints = [
+			CGPoint(x: 92, y: 146),
+			CGPoint(x: 210, y: 88),
+			CGPoint(x: 175, y: 192),
+			CGPoint(x: 68, y: 90)
+		]
+		for appearance in [nil, "light", "dark"] as [String?] {
+			for pt in samplePoints {
+				let color = SidebarThemePickerPopover.color(at: pt, in: padSize, appearance: appearance)
+				let roundtrip = SidebarThemePickerPopover.point(for: color, in: padSize)
+				precondition(
+					hypot(roundtrip.x - pt.x, roundtrip.y - pt.y) < 0.05,
+					"2D theme color orb must roundtrip without drift (expected \(pt), got \(roundtrip))"
+				)
+			}
+		}
+
+		// 2. WCAG adaptive foreground contrast: bright mint uses dark ink even in system Dark Mode;
+		// vibrant themes clear opaque neutral windowTint so colors stay luminous.
+		let darkAppearance = NSAppearance(named: .darkAqua)!
+		let mintTheme = SpaceTheme(
+			style: .gradient,
+			colors: [
+				ThemeColorRGBA(red: 0.14, green: 0.84, blue: 0.56),
+				ThemeColorRGBA(red: 0.72, green: 0.90, blue: 0.78)
+			],
+			intensityFactor: 0.75,
+			noiseFactor: 0.04,
+			isVibrant: true,
+			appearance: nil
+		)
+		precondition(
+			!BrowserAppearance.usesLightBezelInk(for: mintTheme, effectiveAppearance: darkAppearance),
+			"bright mint Space must use dark foreground ink even in system Dark Mode"
+		)
+		let mintBackdrop = BrowserAppearance.backdropTintColor(for: mintTheme, effectiveAppearance: darkAppearance)
+		precondition(mintBackdrop.alphaComponent == 0, "vibrant Auto Space theme must not layer opaque neutral gray beneath gradient")
+
+		let darkColors = BrowserColors(isDark: true)
+		precondition(
+			darkColors.activeTabFill.alphaComponent < 0.30,
+			"dark mode active tab pill must use translucent elevated surface rather than opaque white"
+		)
+
+		// 3. Create a Space blank stage backdrop & inline URL bar zero-query + SEARCH_WHAT_YOU_TYPED dedup.
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		var space = SpaceRecord(profileID: profile.id, name: "Explore", iconName: "sparkles", theme: mintTheme, sortOrder: 0)
+		let fav = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: nil,
+			section: .favorite,
+			kind: .tab,
+			title: "Google Gemini",
+			anchorURL: "https://gemini.google.com/app",
+			sortOrder: 0
+		)
+		let activeTab = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .today,
+			kind: .tab,
+			title: "Google",
+			currentURL: "https://www.google.com/",
+			sortOrder: 0
+		)
+		let secondTab = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .today,
+			kind: .tab,
+			title: "ChatGPT",
+			currentURL: "https://chatgpt.com/",
+			sortOrder: 1
+		)
+		space.activeItemID = activeTab.id
+
+		UIMockSDK.reset()
+		var api = UIMockSDK.makeAPI()
+		do {
+			let seed = try WorkspaceStore(databaseURL: dbURL)
+			try seed.applyImport(
+				profiles: [profile],
+				spaces: [space],
+				items: [fav, activeTab, secondTab],
+				boosts: [],
+				setActiveSpaceID: space.id
+			)
+			seed.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+				let pHandle = coordinator.profileHandle(for: profile.id)!
+				UIMockSDK.emitProfileReady(profile: pHandle)
+
+				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+				let layout = window.contentView as! ArcLayoutContainerView
+				layout.frame = NSRect(x: 0, y: 0, width: 1000, height: 700)
+				layout.layoutSubtreeIfNeeded()
+				let model = layout.sidebar.model
+
+				// Clicking URL pill immediately populates active page + favorites/open tabs without waiting for omnibar.
+				model.openInlineURLBar()
+				precondition(!layout.inlineURLBar.isHidden)
+				let initialTitles = layout.inlineURLBar.model.snapshot.suggestions.map(\.title)
+				precondition(initialTitles.first == "Google", "inline URL bar must lead with active page")
+				precondition(initialTitles.contains("Google Gemini") && initialTitles.contains("ChatGPT"),
+				             "inline URL bar must immediately populate favorites and open tabs")
+
+				// Omnibar response containing SEARCH_WHAT_YOU_TYPED duplicating the active URL must be deduplicated.
+				let omnibarSession = coordinator.omnibarHandle(for: profile.id)!
+				if let (cb, ctx) = UIMockSDK.omnibarCallback {
+					"https://www.google.com/".withCString { cURL in
+						"https://www.google.com/search?q=https://www.google.com/".withCString { cSearchURL in
+							"Google".withCString { cDesc in
+								let candidates = [
+									ri_omnibar_candidate(
+										candidate_id: 1,
+										url: cURL,
+										contents: cURL,
+										description: cDesc,
+										fill_into_edit: cURL,
+										is_default: 1,
+										is_search: 0
+									),
+									ri_omnibar_candidate(
+										candidate_id: 2,
+										url: cSearchURL,
+										contents: cURL,
+										description: cDesc,
+										fill_into_edit: cURL,
+										is_default: 0,
+										is_search: 1
+									)
+								]
+								candidates.withUnsafeBufferPointer { buf in
+									var snap = ri_omnibar_snapshot(
+										session: omnibarSession,
+										request_id: UIMockSDK.queriedRequestID,
+										generation: 1,
+										candidates: buf.baseAddress,
+										count: buf.count,
+										done: 1
+									)
+									withUnsafePointer(to: &snap) { cb(ctx, $0) }
+								}
+							}
+						}
+					}
+				}
+				let mergedSuggestions = layout.inlineURLBar.model.snapshot.suggestions
+				precondition(
+					!mergedSuggestions.contains { $0.kind == .search && $0.title == "https://www.google.com/" },
+					"SEARCH_WHAT_YOU_TYPED duplicating active URL must be filtered out"
+				)
+				precondition(
+					mergedSuggestions.contains { $0.title == "Google Gemini" },
+					"favorites must remain visible after omnibar completion"
+				)
+				coordinator.commandBarDismiss()
+
+				// Create a Space displays blank tinted backdrop on ContentStageView and restores webHostView on Cancel.
+				precondition(!layout.stage.isCreateSpaceBackdropVisible && !layout.stage.webHostView.isHidden)
+				model.beginCreateSpace()
+				precondition(layout.stage.isCreateSpaceBackdropVisible && layout.stage.webHostView.isHidden,
+				             "Create a Space must display blank tinted stage backdrop over web content")
+				model.cancelCreateSpace()
+				precondition(!layout.stage.isCreateSpaceBackdropVisible && !layout.stage.webHostView.isHidden,
+				             "canceling Create a Space must restore webHostView immediately")
+			}
+		} catch {
+			preconditionFailure("testWave3ArcFidelityBehaviors failed: \(error)")
 		}
 	}
 }

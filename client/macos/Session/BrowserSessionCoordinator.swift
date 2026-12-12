@@ -381,6 +381,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		syncStagePanesOnly()
 		syncPeekUI()
 		syncStageOverlays()
+		layout.stage.setCreateSpaceBackdrop(
+			visible: layout.sidebar.model.isCreatingSpace,
+			theme: targetTheme
+		)
 	}
 
 	func syncStageOverlays() {

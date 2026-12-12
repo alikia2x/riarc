@@ -28,24 +28,23 @@ struct SidebarFolderRowView: View {
 	}
 
 	var body: some View {
-		HStack(spacing: 8) {
+		HStack(spacing: 9) {
 			if let customIcon = node.iconName, !customIcon.isEmpty, customIcon != "folder" {
 				Image(systemName: customIcon)
-					.font(.system(size: 13, weight: .medium))
+					.font(.system(size: 14, weight: .regular))
 					.foregroundColor(Color(nsColor: tintNSColor))
-					.frame(width: 14, height: 14)
+					.frame(width: 16, height: 16)
 			} else {
-				Image(systemName: "chevron.right")
-					.font(.system(size: 10.5, weight: .semibold))
-					.foregroundColor(Color(nsColor: node.colorTintHex == nil ? colors.mutedText : tintNSColor))
-					.rotationEffect(.degrees(node.isCollapsed ? 0 : 90))
-					.frame(width: 14, height: 14)
+				Image(systemName: node.isCollapsed ? "folder" : "folder.fill")
+					.font(.system(size: 14.5, weight: .regular))
+					.foregroundColor(Color(nsColor: node.colorTintHex == nil ? colors.secondaryText : tintNSColor))
+					.frame(width: 16, height: 16)
 			}
 
 			if isRenaming {
 				TextField("Folder Name", text: $draftTitle)
 					.textFieldStyle(.plain)
-					.font(.system(size: 13.5, weight: .medium))
+					.font(.system(size: 13, weight: .medium))
 					.foregroundColor(Color(nsColor: colors.text))
 					.focused($renameFocused)
 					.onSubmit { commitRename() }
@@ -57,7 +56,7 @@ struct SidebarFolderRowView: View {
 					}
 			} else {
 				Text(node.title.isEmpty ? "Folder" : node.title)
-					.font(.system(size: 13.5, weight: .medium))
+					.font(.system(size: 13, weight: .medium))
 					.foregroundColor(Color(nsColor: colors.text))
 					.lineLimit(1)
 					.truncationMode(.tail)
@@ -66,7 +65,7 @@ struct SidebarFolderRowView: View {
 			Spacer(minLength: 0)
 		}
 		.accessibilityLabel(Text("\(node.title.isEmpty ? "Folder" : node.title), \(node.isCollapsed ? "collapsed" : "expanded")"))
-		.padding(.leading, 8 + CGFloat(node.depth) * SidebarAppearance.folderIndentWidth)
+		.padding(.leading, 10 + CGFloat(node.depth) * SidebarAppearance.folderIndentWidth)
 		.padding(.trailing, 8)
 		.frame(height: SidebarAppearance.rowHeight)
 		.background(
