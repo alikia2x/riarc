@@ -37,12 +37,17 @@ extension WorkspaceStore {
 			}
 
 			let profileID = items[0].profileID
-			let resolvedSpaceID = items.compactMap(\.spaceID).first
+			guard let resolvedSpaceID = items[0].spaceID else {
+				throw WorkspaceStoreError.invalidContainer("Favorites cannot join split groups.")
+			}
 			for item in items {
 				guard item.profileID == profileID else {
 					throw WorkspaceStoreError.invalidContainer("Split group tabs must belong to the same profile.")
 				}
-				if let itemSpaceID = item.spaceID, let resolvedSpaceID, itemSpaceID != resolvedSpaceID {
+				guard item.section != .favorite, let itemSpaceID = item.spaceID else {
+					throw WorkspaceStoreError.invalidContainer("Favorites cannot join split groups.")
+				}
+				guard itemSpaceID == resolvedSpaceID else {
 					throw WorkspaceStoreError.invalidContainer("Split group tabs must belong to the same space.")
 				}
 			}
@@ -65,16 +70,14 @@ extension WorkspaceStore {
 			try insertSplitGroupRow(record)
 
 			let anchor = items[0]
-			if anchor.section != .favorite {
-				for member in items.dropFirst() where member.section != .favorite {
-					if member.section != anchor.section
-						|| member.spaceID != anchor.spaceID
-						|| member.parentFolderID != anchor.parentFolderID {
-						try alignSplitMemberContainer(member, toAnchor: anchor)
-					}
+			for member in items.dropFirst() {
+				if member.section != anchor.section
+					|| member.spaceID != anchor.spaceID
+					|| member.parentFolderID != anchor.parentFolderID {
+					try alignSplitMemberContainer(member, toAnchor: anchor)
 				}
-				try makeItemsContiguous(itemIDs, anchoredAt: anchor)
 			}
+			try makeItemsContiguous(itemIDs, anchoredAt: anchor)
 
 			let updateStmt = try prepare("UPDATE sidebar_items SET split_group_id = ?, split_order = ? WHERE id = ?;")
 			defer { sqlite3_finalize(updateStmt) }
@@ -106,7 +109,10 @@ extension WorkspaceStore {
 			guard item.profileID == group.profileID else {
 				throw WorkspaceStoreError.invalidContainer("Split group tab belongs to a different profile.")
 			}
-			if let itemSpaceID = item.spaceID, let groupSpaceID = group.spaceID, itemSpaceID != groupSpaceID {
+			guard item.section != .favorite, let itemSpaceID = item.spaceID else {
+				throw WorkspaceStoreError.invalidContainer("Favorites cannot join split groups.")
+			}
+			if let groupSpaceID = group.spaceID, itemSpaceID != groupSpaceID {
 				throw WorkspaceStoreError.invalidContainer("Split group tab belongs to a different space.")
 			}
 
@@ -129,9 +135,7 @@ extension WorkspaceStore {
 			updatedMembers.insert(itemID, at: insertionIndex)
 
 			if let anchorID = existingMembers.first,
-			   let anchor = try fetchItem(id: anchorID),
-			   anchor.section != .favorite,
-			   item.section != .favorite {
+			   let anchor = try fetchItem(id: anchorID) {
 				if item.section != anchor.section
 					|| item.spaceID != anchor.spaceID
 					|| item.parentFolderID != anchor.parentFolderID {
@@ -211,21 +215,102 @@ extension WorkspaceStore {
 		}
 	}
 
+	struct SplitPaneCommitResult {
+		let group: SplitGroupRecord
+		let createdNewGroup: Bool
+		let previousGroup: SplitGroupRecord?
+		let previousMemberIDs: [UUID]
+		let insertionIndex: Int
+	}
+
+	func createSplitPaneTransaction(
+		firstItem: SidebarItemRecord?,
+		secondItem: SidebarItemRecord,
+		existingGroupID: UUID?,
+		anchorItemID: UUID,
+		insertionIndex: Int?,
+		spaceID: UUID,
+		previousActiveItemID: UUID?,
+		timestamp: Date
+	) throws -> SplitPaneCommitResult {
+		try withTransaction {
+			if let firstItem {
+				try insertItem(firstItem)
+			}
+			try insertItem(secondItem)
+
+			let result: SplitPaneCommitResult
+			if let existingGroupID, let prevGroup = try fetchSplitGroup(id: existingGroupID) {
+				let prevMembers = try splitGroupMemberIDs(groupID: existingGroupID)
+				let clampedIndex = max(0, min(insertionIndex ?? prevMembers.count, prevMembers.count))
+				let updated = try addItemToSplitGroup(groupID: existingGroupID, itemID: secondItem.id, at: clampedIndex)
+				result = SplitPaneCommitResult(
+					group: updated,
+					createdNewGroup: false,
+					previousGroup: prevGroup,
+					previousMemberIDs: prevMembers,
+					insertionIndex: clampedIndex
+				)
+			} else {
+				let created = try createSplitGroup(itemIDs: [anchorItemID, secondItem.id], createdAt: timestamp)
+				result = SplitPaneCommitResult(
+					group: created,
+					createdNewGroup: true,
+					previousGroup: nil,
+					previousMemberIDs: [anchorItemID],
+					insertionIndex: 1
+				)
+			}
+
+			try activateItemTransaction(
+				spaceID: spaceID,
+				itemID: secondItem.id,
+				previousItemID: previousActiveItemID,
+				at: timestamp
+			)
+			return result
+		}
+	}
+
 	func restoreSplitGroup(_ group: SplitGroupRecord, memberItemIDs: [UUID]) throws {
 		try withTransaction {
 			var existingMembers: [SidebarItemRecord] = []
 			for id in memberItemIDs {
-				if let item = try fetchItem(id: id), item.kind == .tab {
+				if let item = try fetchItem(id: id),
+				   item.kind == .tab,
+				   item.section != .favorite,
+				   let itemSpaceID = item.spaceID,
+				   group.spaceID == nil || itemSpaceID == group.spaceID {
 					existingMembers.append(item)
 				}
 			}
-			guard existingMembers.count >= 2 else { return }
+			guard existingMembers.count >= 2 else {
+				let clearStmt = try prepare(
+					"UPDATE sidebar_items SET split_group_id = NULL, split_order = NULL WHERE split_group_id = ?;"
+				)
+				defer { sqlite3_finalize(clearStmt) }
+				bindUUID(clearStmt, index: 1, value: group.id)
+				try stepDone(clearStmt)
+
+				let deleteStmt = try prepare("DELETE FROM split_groups WHERE id = ?;")
+				defer { sqlite3_finalize(deleteStmt) }
+				bindUUID(deleteStmt, index: 1, value: group.id)
+				try stepDone(deleteStmt)
+				return
+			}
 
 			for member in existingMembers {
 				if let prevGroup = member.splitGroupID, prevGroup != group.id {
 					try detachItemFromSplitGroupRow(itemID: member.id)
 				}
 			}
+
+			let clearExistingStmt = try prepare(
+				"UPDATE sidebar_items SET split_group_id = NULL, split_order = NULL WHERE split_group_id = ?;"
+			)
+			defer { sqlite3_finalize(clearExistingStmt) }
+			bindUUID(clearExistingStmt, index: 1, value: group.id)
+			try stepDone(clearExistingStmt)
 
 			let normalized = SplitGroupRecord.normalizedRatios(group.ratios, count: existingMembers.count)
 			if try fetchSplitGroup(id: group.id) == nil {
@@ -237,7 +322,7 @@ extension WorkspaceStore {
 			}
 
 			let orderedIDs = existingMembers.map(\.id)
-			if let anchor = existingMembers.first, anchor.section != .favorite {
+			if let anchor = existingMembers.first {
 				try makeItemsContiguous(orderedIDs, anchoredAt: anchor)
 			}
 

@@ -78,6 +78,12 @@ enum WorkspaceUndoEntry: Equatable, Sendable {
 		splitGroups: [SplitGroupRecord] = []
 	)
 	case createdSplitGroup(group: SplitGroupRecord, memberIDs: [UUID])
+	case addedItemToSplit(
+		itemID: UUID,
+		previousGroup: SplitGroupRecord,
+		previousMemberIDs: [UUID],
+		insertionIndex: Int
+	)
 	case dissolvedSplitGroup(group: SplitGroupRecord, memberIDs: [UUID])
 	case removedItemFromSplit(
 		itemID: UUID,
@@ -113,7 +119,7 @@ enum WorkspaceUndoEntry: Equatable, Sendable {
 			return "Clear Today Tabs"
 		case .deletedSpace:
 			return "Delete Space"
-		case .createdSplitGroup:
+		case .createdSplitGroup, .addedItemToSplit:
 			return "New Split"
 		case .dissolvedSplitGroup:
 			return "Unsplit Tabs"

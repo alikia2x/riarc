@@ -7,7 +7,7 @@ struct SidebarTabListView: View {
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: model.snapshot.activeTheme, systemColorScheme: colorScheme)
+		SidebarAppearance.adaptiveColors(for: model.previewedTheme ?? model.snapshot.activeTheme, systemColorScheme: colorScheme)
 	}
 
 	var body: some View {
@@ -162,7 +162,7 @@ struct SidebarTabRowView: View {
 	}
 
 	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: model.snapshot.activeTheme, systemColorScheme: colorScheme)
+		SidebarAppearance.adaptiveColors(for: model.previewedTheme ?? model.snapshot.activeTheme, systemColorScheme: colorScheme)
 	}
 
 	private var active: Bool {
@@ -308,8 +308,8 @@ struct SidebarTabRowView: View {
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
 				.strokeBorder(
 					hasCommandBarFocusRing
-						? SidebarAppearance.focusRingColor(for: model.snapshot.activeTheme)
-						: (isSplitDropTarget ? SidebarAppearance.focusRingColor(for: model.snapshot.activeTheme).opacity(0.6) : Color.clear),
+						? SidebarAppearance.focusRingColor(for: model.previewedTheme ?? model.snapshot.activeTheme)
+						: (isSplitDropTarget ? SidebarAppearance.focusRingColor(for: model.previewedTheme ?? model.snapshot.activeTheme).opacity(0.6) : Color.clear),
 					lineWidth: hasCommandBarFocusRing ? 2 : (isSplitDropTarget ? 1.5 : 0)
 				)
 		)
@@ -386,7 +386,7 @@ private struct SidebarSplitGroupRowView: View {
 	@State private var hoveredSegmentID: UUID?
 
 	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: model.snapshot.activeTheme, systemColorScheme: colorScheme)
+		SidebarAppearance.adaptiveColors(for: model.previewedTheme ?? model.snapshot.activeTheme, systemColorScheme: colorScheme)
 	}
 
 	private var containsActive: Bool {
@@ -443,8 +443,8 @@ private struct SidebarSplitGroupRowView: View {
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
 				.strokeBorder(
 					hasCommandBarFocusRing
-						? SidebarAppearance.focusRingColor(for: model.snapshot.activeTheme)
-						: (isSplitDropTarget ? SidebarAppearance.focusRingColor(for: model.snapshot.activeTheme).opacity(0.6) : Color.clear),
+						? SidebarAppearance.focusRingColor(for: model.previewedTheme ?? model.snapshot.activeTheme)
+						: (isSplitDropTarget ? SidebarAppearance.focusRingColor(for: model.previewedTheme ?? model.snapshot.activeTheme).opacity(0.6) : Color.clear),
 					lineWidth: hasCommandBarFocusRing ? 2 : (isSplitDropTarget ? 1.5 : 0)
 				)
 		)

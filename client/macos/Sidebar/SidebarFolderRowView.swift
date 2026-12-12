@@ -16,7 +16,7 @@ struct SidebarFolderRowView: View {
 	@FocusState private var renameFocused: Bool
 
 	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: model.snapshot.activeTheme, systemColorScheme: colorScheme)
+		SidebarAppearance.adaptiveColors(for: model.previewedTheme ?? model.snapshot.activeTheme, systemColorScheme: colorScheme)
 	}
 
 	private var tintNSColor: NSColor {

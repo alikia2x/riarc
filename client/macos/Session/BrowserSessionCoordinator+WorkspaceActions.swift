@@ -105,6 +105,8 @@ extension BrowserSessionCoordinator {
 
 	func switchToSpace(_ spaceID: UUID) {
 		previewingTheme = nil
+		layout.sidebar.model.previewedTheme = nil
+		layout.sidebar.model.isCreatingSpace = false
 		guard let nextSpace = state.space(for: spaceID) else { return }
 		if state.activePeek != nil {
 			dismissPeek(restoreFocus: false)
@@ -305,6 +307,13 @@ extension BrowserSessionCoordinator {
 
 	func activateItem(_ itemID: UUID) {
 		guard let item = state.item(for: itemID), item.kind == .tab else { return }
+		if previewingTheme != nil
+			|| layout.sidebar.model.previewedTheme != nil
+			|| layout.sidebar.model.isCreatingSpace {
+			previewingTheme = nil
+			layout.sidebar.model.previewedTheme = nil
+			layout.sidebar.model.isCreatingSpace = false
+		}
 		if state.activePeek != nil {
 			dismissPeek(restoreFocus: false)
 		}
@@ -366,7 +375,6 @@ extension BrowserSessionCoordinator {
 		}
 
 		let didChangeSpace = state.activeSpace?.id != targetSpace.id
-		let previousActiveSpaceID = state.snapshot.activeSpaceID
 		if didChangeSpace {
 			cancelContextMenu()
 			if isAnyOmnibarOpen {
@@ -376,21 +384,6 @@ extension BrowserSessionCoordinator {
 				layout.stage.setSplitPanes([], ratios: [], theme: targetSpace.theme)
 				detachAllStageHandles()
 			}
-			do {
-				try store.setActiveSpace(id: targetSpace.id)
-				state.snapshot.activeSpaceID = targetSpace.id
-			} catch {
-				rollbackEngineAttachment(
-					detachedHandle: readyLiveHandle,
-					detachedHandles: attachedTargetHandles,
-					previousHandle: previousAttachedHandle,
-					previousHandles: previousAttachedHandles,
-					previousSplitGroup: previousSplitGroup,
-					previousSplitItems: previousSplitItems
-				)
-				reportStoreError(error, operation: "switch space for item activation")
-				return
-			}
 		} else {
 			cancelContextMenu()
 		}
@@ -398,21 +391,22 @@ extension BrowserSessionCoordinator {
 		let previousActiveItemID = state.activeItem?.id
 		do {
 			let activeTimestamp = now()
-			if let previousActiveItemID, previousActiveItemID != item.id {
-				try store.updateLastActiveAt(itemID: previousActiveItemID, at: activeTimestamp)
+			try store.activateItemTransaction(
+				spaceID: targetSpace.id,
+				itemID: item.id,
+				previousItemID: previousActiveItemID,
+				newActiveSpaceID: didChangeSpace ? targetSpace.id : nil,
+				at: activeTimestamp
+			)
+			if didChangeSpace {
+				state.snapshot.activeSpaceID = targetSpace.id
 			}
-			try store.setActiveItem(spaceID: targetSpace.id, itemID: item.id)
-			try store.updateLastActiveAt(itemID: item.id, at: activeTimestamp)
 			if let previousActiveItemID, previousActiveItemID != item.id {
 				state.updateItemInMemory(previousActiveItemID) { $0.lastActiveAt = activeTimestamp }
 			}
 			state.updateSpaceInMemory(targetSpace.id) { $0.activeItemID = item.id }
 			state.updateItemInMemory(item.id) { $0.lastActiveAt = activeTimestamp }
 		} catch {
-			if didChangeSpace {
-				state.snapshot.activeSpaceID = previousActiveSpaceID
-				try? store.setActiveSpace(id: previousActiveSpaceID)
-			}
 			rollbackEngineAttachment(
 				detachedHandle: readyLiveHandle,
 				detachedHandles: attachedTargetHandles,
@@ -421,7 +415,7 @@ extension BrowserSessionCoordinator {
 				previousSplitGroup: previousSplitGroup,
 				previousSplitItems: previousSplitItems
 			)
-			reportStoreError(error, operation: "set active item")
+			reportStoreError(error, operation: didChangeSpace ? "switch space for item activation" : "set active item")
 			return
 		}
 		recoveryMonitor.handleActiveTabChanged(to: item.id)
@@ -542,7 +536,7 @@ extension BrowserSessionCoordinator {
 
 		if item.section == .favorite || item.section == .pinned {
 			guard unloadPinnedOrFavoriteItem(itemID) else { return }
-			if hadLiveHandle || itemBeforeClose.currentURL != nil || wasActiveItem {
+			if splitContext == nil && (hadLiveHandle || itemBeforeClose.currentURL != nil || wasActiveItem) {
 				undoStack.record(
 					.unloadedPinnedOrFavorite(
 						itemID: itemID,
@@ -573,7 +567,12 @@ extension BrowserSessionCoordinator {
 			return false
 		}
 		let liveHandle = state.tabHandles[itemID]
-		let wasAttached = (liveHandle != nil && (state.activeAttachedHandle == liveHandle || state.attachedHandles.contains(liveHandle!)))
+		let wasAttached = liveHandle.map {
+			state.activeAttachedHandle == $0 || state.attachedHandles.contains($0)
+		} ?? false
+		let previousSplitGroup = state.splitGroup(forItem: itemID)
+		let previousSplitMembers = previousSplitGroup.map { state.splitMembers(for: $0.id).map(\.id) } ?? []
+		let splitPartnerIDs = previousSplitMembers.filter { $0 != itemID }
 		if let liveHandle {
 			if activeContextMenu?.tab == liveHandle {
 				cancelContextMenu()
@@ -613,16 +612,29 @@ extension BrowserSessionCoordinator {
 			if item.isSleeping || item.savedScrollX != nil || item.savedScrollY != nil {
 				try store.setTabSleeping(itemID: itemID, isSleeping: false, savedScroll: nil)
 			}
-			state.updateItemInMemory(itemID) {
-				$0.currentURL = nil
-				$0.isSleeping = false
-				$0.savedScrollX = nil
-				$0.savedScrollY = nil
+			if let previousSplitGroup {
+				try store.removeItemFromSplitGroup(itemID: itemID)
+				try reloadSnapshot()
+				undoStack.record(
+					.removedItemFromSplit(
+						itemID: itemID,
+						previousGroup: previousSplitGroup,
+						previousMemberIDs: previousSplitMembers
+					)
+				)
+			} else {
+				state.updateItemInMemory(itemID) {
+					$0.currentURL = nil
+					$0.isSleeping = false
+					$0.savedScrollX = nil
+					$0.savedScrollY = nil
+				}
 			}
 			let activeSpaceID = state.activeSpace?.id
 			let referencingSpaces = state.snapshot.spaces.filter { $0.activeItemID == itemID }
 			for space in referencingSpaces {
-				let nextLive = state.displayedTabItems(for: space).first {
+				let splitPartner = splitPartnerIDs.compactMap { state.item(for: $0) }.first
+				let nextLive = splitPartner ?? state.displayedTabItems(for: space).first {
 					$0.id != itemID && state.tabHandles[$0.id] != nil
 				}
 				try store.setActiveItem(spaceID: space.id, itemID: nextLive?.id)
@@ -641,7 +653,8 @@ extension BrowserSessionCoordinator {
 				}
 			}
 			if wasAttached, let space = state.activeSpace, !referencingSpaces.contains(where: { $0.id == space.id }) {
-				let nextLive = state.displayedTabItems(for: space).first {
+				let splitPartner = splitPartnerIDs.compactMap { state.item(for: $0) }.first
+				let nextLive = splitPartner ?? state.displayedTabItems(for: space).first {
 					$0.id != itemID && state.tabHandles[$0.id] != nil
 				}
 				try store.setActiveItem(spaceID: space.id, itemID: nextLive?.id)
@@ -656,6 +669,8 @@ extension BrowserSessionCoordinator {
 					syncStagePanesOnly()
 					detachAllStageHandles()
 				}
+			} else if previousSplitGroup != nil, state.activeSpace?.id == item.spaceID {
+				syncStageForActiveSelection()
 			}
 			refresh()
 			return true
@@ -677,7 +692,9 @@ extension BrowserSessionCoordinator {
 		let ownerSpaceBeforeClose = state.space(for: spaceID)
 		let wasActiveItem = (activeSpaceBeforeClose?.activeItemID == itemID) || (ownerSpaceBeforeClose?.activeItemID == itemID)
 		let liveHandle = state.tabHandles[itemID]
-		let wasAttached = (liveHandle != nil && (state.activeAttachedHandle == liveHandle || state.attachedHandles.contains(liveHandle!)))
+		let wasAttached = liveHandle.map {
+			state.activeAttachedHandle == $0 || state.attachedHandles.contains($0)
+		} ?? false
 		let previousSplitGroupID = item.splitGroupID
 		let splitPartnerIDs = previousSplitGroupID.map { groupID in
 			state.splitMembers(for: groupID).map(\.id).filter { $0 != itemID }
@@ -1565,6 +1582,18 @@ extension BrowserSessionCoordinator {
 				return false
 			}
 
+		case let .addedItemToSplit(_, previousGroup, previousMemberIDs, _):
+			do {
+				try store.restoreSplitGroup(previousGroup, memberItemIDs: previousMemberIDs)
+				try reloadSnapshot()
+				syncStageForActiveSelection()
+				refresh()
+				return true
+			} catch {
+				reportStoreError(error, operation: "undo add item to split")
+				return false
+			}
+
 		case let .dissolvedSplitGroup(group, memberIDs):
 			do {
 				try store.restoreSplitGroup(group, memberItemIDs: memberIDs)
@@ -1680,6 +1709,18 @@ extension BrowserSessionCoordinator {
 				return true
 			} catch {
 				reportStoreError(error, operation: "redo create split group")
+				return false
+			}
+
+		case let .addedItemToSplit(itemID, previousGroup, _, insertionIndex):
+			do {
+				_ = try store.addItemToSplitGroup(groupID: previousGroup.id, itemID: itemID, at: insertionIndex)
+				try reloadSnapshot()
+				syncStageForActiveSelection()
+				refresh()
+				return true
+			} catch {
+				reportStoreError(error, operation: "redo add item to split")
 				return false
 			}
 
@@ -2226,7 +2267,9 @@ extension BrowserSessionCoordinator {
 		case .newTab, .editLocation:
 			return state.isActiveProfileReady
 		case .newSplit:
-			guard state.isActiveProfileReady, state.activeSpace != nil else { return false }
+			guard state.isActiveProfileReady,
+			      state.activeSpace != nil,
+			      state.activeItem?.section != .favorite else { return false }
 			if let group = state.activeSplitGroup {
 				return state.splitMembers(for: group.id).count < SplitGroupRecord.maxPaneCount
 			}

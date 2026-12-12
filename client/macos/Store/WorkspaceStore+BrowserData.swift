@@ -150,10 +150,6 @@ extension WorkspaceStore {
 		return try loadHistoryEntries(profileID: profileID, limit: limit)
 	}
 
-	func listHistoryEntries() throws -> [HistoryEntryRecord] {
-		try loadHistoryEntries(profileID: nil, limit: nil)
-	}
-
 	func searchHistory(profileID: UUID, query: String, limit: Int = 100) throws -> [HistoryEntryRecord] {
 		guard limit > 0 else { return [] }
 		let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -289,10 +285,6 @@ extension WorkspaceStore {
 			return []
 		}
 		return try loadSitePermissions(profileID: profileID, origin: normalizedOrigin)
-	}
-
-	func listAllSitePermissions() throws -> [SitePermissionRecord] {
-		try loadSitePermissions(profileID: nil, origin: nil)
 	}
 
 	func deleteSitePermission(profileID: UUID, origin: String, permissionType: Int32) throws {

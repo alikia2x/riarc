@@ -371,10 +371,12 @@ extension BrowserSessionCoordinator {
 				}
 			}
 		}
-		if event.type == RI_NAVIGATION_STARTED || event.type == RI_NAVIGATION_FINISHED {
+		if event.type == RI_NAVIGATION_STARTED || (event.type == RI_NAVIGATION_FINISHED && event.code != -3) {
 			if let url = event.url {
 				updateURLFromNavigation(String(cString: url), tabHandle: event.tab, item: currentItem)
 			}
+		}
+		if event.type == RI_NAVIGATION_STARTED || event.type == RI_NAVIGATION_FINISHED {
 			let refreshedItem = state.item(for: itemID) ?? currentItem
 			if event.type == RI_NAVIGATION_FINISHED {
 				if event.code == 0 {

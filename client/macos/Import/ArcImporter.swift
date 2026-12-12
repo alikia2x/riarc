@@ -373,7 +373,12 @@ enum ArcImporter {
 					sortOrder += 1
 				}
 			} else if dataDict["list"] != nil {
-				let folderTitle = (rawTitle?.isEmpty == false) ? rawTitle! : "Untitled Folder"
+				let folderTitle: String
+				if let rawTitle, !rawTitle.isEmpty {
+					folderTitle = rawTitle
+				} else {
+					folderTitle = "Untitled Folder"
+				}
 				let isCollapsed = expandedItemIDs.map { !$0.contains(childID) } ?? false
 				let folderID = UUID()
 				let folder = SidebarItemRecord(

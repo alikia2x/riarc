@@ -152,6 +152,58 @@ extension WorkspaceStore {
 		}
 	}
 
+	func activateItemTransaction(
+		spaceID: UUID,
+		itemID: UUID,
+		previousItemID: UUID?,
+		newActiveSpaceID: UUID? = nil,
+		at timestamp: Date
+	) throws {
+		try withTransaction {
+			if let newActiveSpaceID {
+				try setActiveSpace(id: newActiveSpaceID)
+			}
+			if let previousItemID, previousItemID != itemID {
+				try updateLastActiveAt(itemID: previousItemID, at: timestamp)
+			}
+			try setActiveItem(spaceID: spaceID, itemID: itemID)
+			try updateLastActiveAt(itemID: itemID, at: timestamp)
+		}
+	}
+
+	func insertAndActivateTodayTabTransaction(
+		item: SidebarItemRecord,
+		targetIndex: Int?,
+		spaceID: UUID,
+		previousActiveItemID: UUID?,
+		activateInSpace: Bool,
+		setSpaceActiveItemOnly: Bool,
+		timestamp: Date
+	) throws {
+		try withTransaction {
+			try insertItem(item)
+			if let targetIndex {
+				try moveItem(
+					itemID: item.id,
+					toSection: .today,
+					spaceID: spaceID,
+					parentFolderID: item.parentFolderID,
+					index: targetIndex
+				)
+			}
+			if activateInSpace {
+				try activateItemTransaction(
+					spaceID: spaceID,
+					itemID: item.id,
+					previousItemID: previousActiveItemID,
+					at: timestamp
+				)
+			} else if setSpaceActiveItemOnly {
+				try setActiveItem(spaceID: spaceID, itemID: item.id)
+			}
+		}
+	}
+
 	func deleteSpace(id: UUID) throws {
 		try withTransaction {
 			let stmt = try prepare("DELETE FROM spaces WHERE id = ?;")
@@ -223,6 +275,9 @@ extension WorkspaceStore {
 					isFolder: resolvedItem.kind == .folder
 				)
 				try insertItemRow(resolvedItem)
+			}
+			if !splitGroups.isEmpty {
+				try reconcileSplitGroups(groupIDs: Set(splitGroups.map(\.id)))
 			}
 			if let activeID = space.activeItemID, try fetchItem(id: activeID) == nil {
 				try setActiveItem(spaceID: space.id, itemID: nil)

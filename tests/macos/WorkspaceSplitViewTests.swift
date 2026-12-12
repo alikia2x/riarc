@@ -13,6 +13,7 @@ enum WorkspaceSplitViewTests {
 		testLinkPeekNavigationPolicyRoutingAndHostPolicy()
 		testLinkPeekPopupsContextMenuNonSidebarEventsAndPromotions()
 		testLinkPeekDismissalCmdWAndProfileCloseTeardown()
+		testChallengerAndReviewerRegressions()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -549,10 +550,21 @@ enum WorkspaceSplitViewTests {
 				currentURL: "https://linear.app/",
 				sortOrder: 0
 			)
+			let pinned = SidebarItemRecord(
+				profileID: profile.id,
+				spaceID: space.id,
+				section: .pinned,
+				kind: .tab,
+				title: "Docs",
+				anchorURL: "https://developer.apple.com/",
+				currentURL: "https://developer.apple.com/",
+				sortOrder: 0
+			)
 			try! store.createProfile(profile)
 			try! store.createSpace(space)
 			try! store.setActiveSpace(id: space.id)
 			try! store.insertItem(fav)
+			try! store.insertItem(pinned)
 
 			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
 			defer { session.stop() }
@@ -567,7 +579,9 @@ enum WorkspaceSplitViewTests {
 				url: "https://docs.swift.org/"
 			)
 			precondition(session.state.activePeek?.handle == shiftPopup)
-			precondition(session.snapshot.items.count == 1, "Shift-click Peek must not create a Today sidebar item yet")
+			precondition(!session.stageView.peekModel.canOpenInSplit,
+			             "Open in Split must be hidden/disabled when active item is a Favorite")
+			precondition(session.snapshot.items.count == 2, "Shift-click Peek must not create a Today sidebar item yet")
 
 			// 2. Non-sidebar Peek ri_handle receives URL/title/nav-state/permission events and context menu.
 			MockSplitSDK.emitTabString(RI_NAVIGATION_STARTED, tab: shiftPopup, text: "https://docs.swift.org/swift-book")
@@ -593,14 +607,16 @@ enum WorkspaceSplitViewTests {
 			precondition(session.activeItem?.id == promotedToday.id)
 			precondition(session.state.activePeek == nil && session.stageView.peekContainerView.isHidden)
 
-			// 4. target="_blank" (code = 0) external link from Favorite opens in Peek, and Open in Split promotes live.
-			session.activateItem(fav.id)
+			// 4. target="_blank" (code = 0) external link from Pinned opens in Peek, and Open in Split promotes live.
+			session.activateItem(pinned.id)
+			let pinnedHandle = session.liveHandle(for: pinned.id)!
 			let blankPopup = MockSplitSDK.emitPopup(
-				sourceTab: favHandle,
+				sourceTab: pinnedHandle,
 				dispositionCode: 0,
 				url: "https://example.net/issue"
 			)
 			precondition(session.state.activePeek?.handle == blankPopup)
+			precondition(session.stageView.peekModel.canOpenInSplit)
 
 			let createsBeforeSplit = MockSplitSDK.tabCreateCount
 			let splitItem = session.promotePeekToSplit()!
@@ -682,6 +698,319 @@ enum WorkspaceSplitViewTests {
 			precondition(MockSplitSDK.profileCloseReturnedBusy == false)
 		}
 	}
+
+	// MARK: - 10. Gate 2 Challenger & Reviewer Permanent Regression Tests
+
+	static func testChallengerAndReviewerRegressions() {
+		// A. BUG 1 & BUG 5: Disallow Favorite cross-section split groups, hide Open in Split, and guarantee deleteSpace+undo integrity.
+		MockSplitSDK.reset()
+		var api = MockSplitSDK.makeAPI()
+		withUnsafePointer(to: &api) { ptr in
+			let store = try! WorkspaceStore.inMemory()
+			let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+			let space1 = SpaceRecord(profileID: profile.id, name: "Work", theme: .ocean, sortOrder: 0)
+			let space2 = SpaceRecord(profileID: profile.id, name: "Play", theme: .sunset, sortOrder: 1)
+			let fav = SidebarItemRecord(
+				profileID: profile.id, spaceID: nil, section: .favorite, kind: .tab,
+				title: "Fav", anchorURL: "https://fav.example/", currentURL: "https://fav.example/", sortOrder: 0
+			)
+			let today1 = SidebarItemRecord(
+				profileID: profile.id, spaceID: space1.id, section: .today, kind: .tab,
+				title: "Today 1", currentURL: "https://t1.example/", sortOrder: 0
+			)
+			try! store.createProfile(profile)
+			try! store.createSpace(space1)
+			try! store.createSpace(space2)
+			try! store.setActiveSpace(id: space1.id)
+			try! store.insertItem(fav)
+			try! store.insertItem(today1)
+
+			var favRejectedByStore = false
+			do {
+				_ = try store.createSplitGroup(itemIDs: [fav.id, today1.id])
+			} catch {
+				favRejectedByStore = true
+			}
+			precondition(favRejectedByStore, "WorkspaceStore must reject Favorite items in createSplitGroup")
+
+			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { session.stop() }
+			MockSplitSDK.emit(RI_PROFILE_READY)
+
+			session.activateItem(fav.id)
+			precondition(!session.sidebarView.model.snapshot.canCreateSplit)
+			precondition(!session.canPerform(.newSplit))
+			precondition(session.createNewSplitPane() == nil, "createNewSplitPane must disallow Favorite splits")
+			precondition(session.splitItems([fav.id, today1.id]) == nil)
+
+			_ = session.sidebarView.model.beginDrag(fav.id)
+			precondition(!session.sidebarView.model.canDrop(fav.id, at: .splitWith(today1.id)),
+			             "Sidebar must reject drag-to-split from Favorite onto Today tab")
+			session.sidebarView.model.finishDrag()
+
+			let favHandle = session.liveHandle(for: fav.id)!
+			let peekOnFav = MockSplitSDK.emitPopup(sourceTab: favHandle, dispositionCode: 3, url: "https://ext.example/")
+			precondition(!session.stageView.peekModel.canOpenInSplit)
+			let promoted = session.promotePeekToSplit()!
+			precondition(promoted.section == .today && promoted.spaceID == space1.id,
+			             "promotePeekToSplit on Favorite must fall back cleanly to Today tab without creating cross-section split")
+			precondition(session.snapshot.splitGroups.isEmpty)
+			precondition(session.liveHandle(for: promoted.id) == peekOnFav && session.state.activePeek == nil)
+
+			// Verify deleteSpace + undo preserves valid >=2 member split groups (zero 1-member split_groups).
+			let s1Extra = SidebarItemRecord(
+				profileID: profile.id, spaceID: space1.id, section: .today, kind: .tab,
+				title: "Extra", currentURL: "https://extra.example/", sortOrder: 1
+			)
+			try! store.insertItem(s1Extra)
+			try! session.reloadSnapshot()
+			_ = session.splitItems([promoted.id, s1Extra.id])
+			try! session.deleteSpace(space1.id)
+			precondition(session.undoWorkspaceAction())
+			let restoredSnap = try! store.loadSnapshot()
+			for g in restoredSnap.splitGroups {
+				let count = restoredSnap.items.filter { $0.splitGroupID == g.id }.count
+				precondition(count >= 2, "deleteSpace + undo must never leave a 1-member split_groups row")
+			}
+		}
+
+		// B. BUG 2: redoTidyTabs() detaches split groups cleanly.
+		MockSplitSDK.reset()
+		withUnsafePointer(to: &api) { ptr in
+			let store = try! WorkspaceStore.inMemory()
+			let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+			let space = SpaceRecord(profileID: profile.id, name: "Work", theme: .ocean, sortOrder: 0)
+			let tabs = [
+				SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "A", currentURL: "https://github.com/a", sortOrder: 0),
+				SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "B", currentURL: "https://gitlab.com/b", sortOrder: 1),
+				SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "C", currentURL: "https://developer.apple.com/c", sortOrder: 2),
+				SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "D", currentURL: "https://docs.rs/d", sortOrder: 3),
+			]
+			try! store.createProfile(profile)
+			try! store.createSpace(space)
+			try! store.setActiveSpace(id: space.id)
+			for t in tabs { try! store.insertItem(t) }
+
+			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { session.stop() }
+			MockSplitSDK.emit(RI_PROFILE_READY)
+			_ = session.splitItems([tabs[0].id, tabs[2].id])
+			precondition(session.snapshot.splitGroups.count == 1)
+
+			_ = session.tidyTodayTabs()
+			precondition(session.snapshot.splitGroups.isEmpty)
+			precondition(session.undoWorkspaceAction())
+			precondition(session.snapshot.splitGroups.count == 1)
+			precondition(session.redoWorkspaceAction())
+			precondition(session.snapshot.splitGroups.isEmpty, "redoTidyTabs must detach split groups cleanly")
+			precondition(session.snapshot.items.allSatisfy { $0.splitGroupID == nil })
+		}
+
+		// C. BUG 3, Review #4 (addedItemToSplit undo/redo), BUG 7 client guard, & StageSplitDividerView hover tint retention.
+		MockSplitSDK.reset()
+		withUnsafePointer(to: &api) { ptr in
+			let store = try! WorkspaceStore.inMemory()
+			let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+			let space = SpaceRecord(profileID: profile.id, name: "Work", theme: .ocean, sortOrder: 0)
+			let p1 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .pinned, kind: .tab, title: "P1", anchorURL: "https://p1.example/", sortOrder: 0)
+			let p2 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .pinned, kind: .tab, title: "P2", anchorURL: "https://p2.example/", sortOrder: 1)
+			let p3 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .pinned, kind: .tab, title: "P3", anchorURL: "https://p3.example/", sortOrder: 2)
+			try! store.createProfile(profile)
+			try! store.createSpace(space)
+			try! store.setActiveSpace(id: space.id)
+			for p in [p1, p2, p3] { try! store.insertItem(p) }
+
+			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { session.stop() }
+			MockSplitSDK.emit(RI_PROFILE_READY)
+
+			session.activateItem(p1.id)
+			_ = session.splitItems([p1.id, p2.id])
+			precondition(session.stageView.paneViews.count == 2)
+
+			// StageSplitDividerView retains theme accent tint across hover/exit.
+			let divider = session.stageView.splitDividerViews[0]
+			let dividerPill = divider.layer?.sublayers?.first
+			let themedColor = dividerPill?.backgroundColor
+			let dummyEvent = NSEvent.enterExitEvent(
+				with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
+				windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil
+			)!
+			divider.mouseEntered(with: dummyEvent)
+			divider.mouseExited(with: dummyEvent)
+			precondition(dividerPill?.backgroundColor == themedColor,
+			             "StageSplitDividerView must retain its Space theme tint across hover/exit")
+
+			// BUG 7 client guard: aborted RI_NAVIGATION_FINISHED (-3) does not overwrite currentURL.
+			let p2Handle = session.liveHandle(for: p2.id)!
+			MockSplitSDK.emitNavigationFinished(tab: p2Handle, url: "https://aborted-external.example/", code: -3)
+			precondition(session.snapshot.items.first(where: { $0.id == p2.id })?.currentURL != "https://aborted-external.example/",
+			             "aborted navigation (netError == -3) must not overwrite currentURL")
+
+			// Review #4: adding 3rd pane supports undo -> 2 panes, redo -> 3 panes.
+			session.addItemToSplit(p3.id, with: p1.id)
+			precondition(session.stageView.paneViews.count == 3)
+			precondition(session.undoWorkspaceAction())
+			precondition(session.stageView.paneViews.count == 2)
+			precondition(session.redoWorkspaceAction())
+			precondition(session.stageView.paneViews.count == 3)
+
+			// BUG 3: Unloading live Pinned split pane removes it from split without re-creating handle.
+			let createsBeforeUnload = MockSplitSDK.tabCreateCount
+			session.activateItem(p1.id)
+			session.perform(.closeTab())
+			precondition(session.liveHandle(for: p1.id) == nil, "unloaded Pinned split pane must stay unloaded")
+			precondition(MockSplitSDK.tabCreateCount == createsBeforeUnload,
+			             "unloading Pinned split pane must not re-create its handle")
+			precondition(session.stageView.paneViews.count == 2)
+
+			precondition(session.undoWorkspaceAction())
+			precondition(session.stageView.paneViews.count == 3,
+			             "undo unloading Pinned split pane must restore it into the split group")
+		}
+
+		// D. BUG 6 & Review #2: Atomic SQLite transactions across activateItem, createNewSplitPane, promotePeekToTodayTab, promotePeekToSplit.
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+
+		// D1. activateItem failure on 2nd updateLastActiveAt rolls back SQLite active_item_id atomically.
+		let db1URL = tempDir.appendingPathComponent("atomic-activate.sqlite")
+		let seed1 = try! WorkspaceStore(databaseURL: db1URL)
+		let p1 = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let s1 = SpaceRecord(profileID: p1.id, name: "Work", theme: .ocean, sortOrder: 0)
+		let t1 = SidebarItemRecord(profileID: p1.id, spaceID: s1.id, section: .today, kind: .tab, title: "T1", currentURL: "https://t1.example/", sortOrder: 0)
+		let t2 = SidebarItemRecord(profileID: p1.id, spaceID: s1.id, section: .today, kind: .tab, title: "T2", currentURL: "https://t2.example/", sortOrder: 1)
+		try! seed1.applyImport(profiles: [p1], spaces: [s1], items: [t1, t2], boosts: [], setActiveSpaceID: s1.id)
+		seed1.close()
+
+		MockSplitSDK.reset()
+		let store1 = try! WorkspaceStore(databaseURL: db1URL)
+		withUnsafePointer(to: &api) { ptr in
+			let session = BrowserSessionCoordinator(api: ptr, store: store1, showWindow: false)
+			MockSplitSDK.emit(RI_PROFILE_READY)
+			session.activateItem(t1.id)
+
+			var updateCount = 0
+			store1.onWrite = { op in
+				if op == "updateLastActiveAt" {
+					updateCount += 1
+					if updateCount == 2 {
+						store1.close()
+					}
+				}
+			}
+			session.activateItem(t2.id)
+			store1.onWrite = nil
+			precondition(session.activeItem?.id == t1.id)
+			session.stop()
+		}
+		let verify1 = try! WorkspaceStore(databaseURL: db1URL)
+		let persistedActive1 = try! verify1.loadSnapshot().spaces.first(where: { $0.id == s1.id })?.activeItemID
+		verify1.close()
+		precondition(persistedActive1 == t1.id,
+		             "failed 2nd updateLastActiveAt in activateItem must roll back setActiveItem atomically in SQLite")
+
+		// D2. createNewSplitPane SQLite failure rolls back split_groups + items + created handles.
+		let db2URL = tempDir.appendingPathComponent("atomic-split.sqlite")
+		let seed2 = try! WorkspaceStore(databaseURL: db2URL)
+		try! seed2.applyImport(profiles: [p1], spaces: [s1], items: [t1, t2], boosts: [], setActiveSpaceID: s1.id)
+		seed2.close()
+
+		MockSplitSDK.reset()
+		let store2 = try! WorkspaceStore(databaseURL: db2URL)
+		withUnsafePointer(to: &api) { ptr in
+			let session = BrowserSessionCoordinator(api: ptr, store: store2, showWindow: false)
+			MockSplitSDK.emit(RI_PROFILE_READY)
+			session.activateItem(t1.id)
+			let liveBefore = MockSplitSDK.live
+
+			store2.onWrite = { op in
+				if op == "setActiveItem" {
+					store2.close()
+				}
+			}
+			precondition(session.createNewSplitPane() == nil)
+			store2.onWrite = nil
+			precondition(session.snapshot.splitGroups.isEmpty)
+			precondition(session.stageView.paneViews.isEmpty)
+			precondition(MockSplitSDK.live == liveBefore, "failed createNewSplitPane must close newly created handles")
+			session.stop()
+		}
+		let verify2 = try! WorkspaceStore(databaseURL: db2URL)
+		let snap2 = try! verify2.loadSnapshot()
+		verify2.close()
+		precondition(snap2.splitGroups.isEmpty && snap2.items.count == 2,
+		             "failed createNewSplitPane must roll back SQLite split_groups and new item atomically")
+
+		// D3. promotePeekToTodayTab & promotePeekToSplit SQLite failures preserve activePeek with zero leaked handles.
+		let db3URL = tempDir.appendingPathComponent("atomic-peek.sqlite")
+		let seed3 = try! WorkspaceStore(databaseURL: db3URL)
+		try! seed3.applyImport(profiles: [p1], spaces: [s1], items: [t1], boosts: [], setActiveSpaceID: s1.id)
+		seed3.close()
+
+		MockSplitSDK.reset()
+		let store3 = try! WorkspaceStore(databaseURL: db3URL)
+		withUnsafePointer(to: &api) { ptr in
+			let session = BrowserSessionCoordinator(api: ptr, store: store3, showWindow: false)
+			MockSplitSDK.emit(RI_PROFILE_READY)
+			session.activateItem(t1.id)
+			let t1Handle = session.liveHandle(for: t1.id)!
+			let peekHandle = MockSplitSDK.emitPopup(sourceTab: t1Handle, dispositionCode: 3, url: "https://peek-fail.example/")
+
+			store3.onWrite = { op in
+				if op == "setActiveItem" {
+					store3.close()
+				}
+			}
+			precondition(session.promotePeekToSplit() == nil)
+			store3.onWrite = nil
+			precondition(session.state.activePeek?.handle == peekHandle,
+			             "failed promotePeekToSplit must keep activePeek intact without leaking peekHandle")
+
+			MockSplitSDK.enforceNoLiveTabsOnProfileClose = true
+			session.stop()
+			precondition(!MockSplitSDK.profileCloseReturnedBusy,
+			             "stop() must still close activePeek handle after failed promotion")
+		}
+		let verify3 = try! WorkspaceStore(databaseURL: db3URL)
+		let snap3 = try! verify3.loadSnapshot()
+		verify3.close()
+		precondition(snap3.splitGroups.isEmpty && snap3.items.count == 1)
+
+		// D4. promotePeekToTodayTab SQLite failure preserves activePeek with zero leaked handles.
+		let db4URL = tempDir.appendingPathComponent("atomic-peek-today.sqlite")
+		let seed4 = try! WorkspaceStore(databaseURL: db4URL)
+		try! seed4.applyImport(profiles: [p1], spaces: [s1], items: [t1], boosts: [], setActiveSpaceID: s1.id)
+		seed4.close()
+
+		MockSplitSDK.reset()
+		let store4 = try! WorkspaceStore(databaseURL: db4URL)
+		withUnsafePointer(to: &api) { ptr in
+			let session = BrowserSessionCoordinator(api: ptr, store: store4, showWindow: false)
+			MockSplitSDK.emit(RI_PROFILE_READY)
+			session.activateItem(t1.id)
+			let t1Handle = session.liveHandle(for: t1.id)!
+			let peekHandle = MockSplitSDK.emitPopup(sourceTab: t1Handle, dispositionCode: 3, url: "https://peek-today-fail.example/")
+
+			store4.onWrite = { op in
+				if op == "setActiveItem" {
+					store4.close()
+				}
+			}
+			precondition(session.promotePeekToTodayTab() == nil)
+			store4.onWrite = nil
+			precondition(session.state.activePeek?.handle == peekHandle,
+			             "failed promotePeekToTodayTab must keep activePeek intact without leaking peekHandle")
+
+			MockSplitSDK.enforceNoLiveTabsOnProfileClose = true
+			session.stop()
+			precondition(!MockSplitSDK.profileCloseReturnedBusy)
+		}
+		let verify4 = try! WorkspaceStore(databaseURL: db4URL)
+		let snap4 = try! verify4.loadSnapshot()
+		verify4.close()
+		precondition(snap4.items.count == 1)
+	}
 }
 
 private enum MockSplitSDK {
@@ -762,6 +1091,19 @@ private enum MockSplitSDK {
 			event.url = cURL
 			event.boolean_flag = isUserGesture ? 1 : 0
 			event.code = isRendererInitiated ? disposition : -1
+			withUnsafePointer(to: &event) { callback?(context, $0) }
+		}
+	}
+
+	static func emitNavigationFinished(tab: ri_handle, url: String, code: Int32) {
+		url.withCString { cURL in
+			var event = ri_event()
+			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+			event.type = RI_NAVIGATION_FINISHED
+			event.profile = 1
+			event.tab = tab
+			event.url = cURL
+			event.code = code
 			withUnsafePointer(to: &event) { callback?(context, $0) }
 		}
 	}

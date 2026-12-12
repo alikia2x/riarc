@@ -242,6 +242,7 @@ final class StageSplitDividerView: NSView {
 
 	let leftPaneIndex: Int
 	private let pillLayer = CALayer()
+	private var activeTheme: SpaceTheme = .default
 	private var isHovered = false
 	private var isDragging = false
 	private var lastWindowX: CGFloat = 0
@@ -262,14 +263,8 @@ final class StageSplitDividerView: NSView {
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
 	func applyTheme(_ theme: SpaceTheme) {
-		let colors = BrowserAppearance.colors(for: effectiveAppearance)
-		let accent = colors.focusRingColor(for: theme)
-		let alpha: CGFloat = (isDragging || isHovered) ? 0.55 : 0.24
-		if theme.style == .default {
-			pillLayer.backgroundColor = colors.mutedText.withAlphaComponent(alpha).cgColor
-		} else {
-			pillLayer.backgroundColor = accent.withAlphaComponent(alpha).cgColor
-		}
+		activeTheme = theme
+		updateAppearance()
 	}
 
 	override func viewDidChangeEffectiveAppearance() {
@@ -280,7 +275,12 @@ final class StageSplitDividerView: NSView {
 	private func updateAppearance() {
 		let colors = BrowserAppearance.colors(for: effectiveAppearance)
 		let alpha: CGFloat = (isDragging || isHovered) ? 0.55 : 0.24
-		pillLayer.backgroundColor = colors.mutedText.withAlphaComponent(alpha).cgColor
+		if activeTheme.style == .default {
+			pillLayer.backgroundColor = colors.mutedText.withAlphaComponent(alpha).cgColor
+		} else {
+			let accent = colors.focusRingColor(for: activeTheme)
+			pillLayer.backgroundColor = accent.withAlphaComponent(alpha).cgColor
+		}
 	}
 
 	override func resetCursorRects() {

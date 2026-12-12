@@ -9,7 +9,7 @@ struct SidebarFavoritesGridView: View {
 	static let gridColumnCount = 3
 
 	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: model.snapshot.activeTheme, systemColorScheme: colorScheme)
+		SidebarAppearance.adaptiveColors(for: model.previewedTheme ?? model.snapshot.activeTheme, systemColorScheme: colorScheme)
 	}
 
 	private var columnCount: Int {
@@ -86,7 +86,7 @@ private struct SidebarFavoriteTileView: View {
 	@State private var draftTitle = ""
 
 	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: model.snapshot.activeTheme, systemColorScheme: colorScheme)
+		SidebarAppearance.adaptiveColors(for: model.previewedTheme ?? model.snapshot.activeTheme, systemColorScheme: colorScheme)
 	}
 
 	private var isActive: Bool {

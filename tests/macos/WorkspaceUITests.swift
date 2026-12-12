@@ -16,6 +16,7 @@ enum WorkspaceUITests {
 		testSpaceTitleHeaderProjectionAndPinnedRemoval()
 		testBezelProgressPillInlineURLDisambiguationAndThemePicker()
 		testPinnedSectionCollapsePersistenceAndKeyboardNav()
+		testCreateSpacePreviewClearedOnSwitchOrActivate()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -1514,6 +1515,78 @@ enum WorkspaceUITests {
 			reopened.close()
 		} catch {
 			preconditionFailure("testPinnedSectionCollapsePersistenceAndKeyboardNav failed: \(error)")
+		}
+	}
+
+	static func testCreateSpacePreviewClearedOnSwitchOrActivate() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let spaceA = SpaceRecord(profileID: profile.id, name: "Work", iconName: "briefcase", theme: .ocean, sortOrder: 0)
+		let spaceB = SpaceRecord(profileID: profile.id, name: "Play", iconName: "sparkles", theme: .forest, sortOrder: 1)
+		let tabB = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: spaceB.id,
+			section: .today,
+			kind: .tab,
+			title: "Play Tab",
+			currentURL: "https://play.example/",
+			sortOrder: 0
+		)
+
+		UIMockSDK.reset()
+		var api = UIMockSDK.makeAPI()
+		do {
+			let seed = try WorkspaceStore(databaseURL: dbURL)
+			try seed.applyImport(
+				profiles: [profile],
+				spaces: [spaceA, spaceB],
+				items: [tabB],
+				boosts: [],
+				setActiveSpaceID: spaceA.id
+			)
+			seed.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+				UIMockSDK.emitProfileReady(profile: coordinator.profileHandle(for: profile.id)!)
+
+				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+				let layout = window.contentView as! ArcLayoutContainerView
+				let model = layout.sidebar.model
+
+				// 1. Switching Space via keyboard/perform clears Create a Space + preview theme.
+				model.beginCreateSpace()
+				model.previewTheme(.sunset)
+				precondition(model.isCreatingSpace && model.previewedTheme == .sunset)
+				precondition(layout.activeTheme == .sunset)
+
+				coordinator.perform(.selectSpace(2))
+				precondition(coordinator.activeSpace?.id == spaceB.id)
+				precondition(!model.isCreatingSpace && model.previewedTheme == nil,
+				             "switching Space must exit Create a Space and clear theme preview")
+				precondition(layout.activeTheme == .forest,
+				             "switching Space must render destination Space theme, not stale preview theme")
+
+				// 2. Activating an item in another Space clears Create a Space + preview theme.
+				coordinator.perform(.selectSpace(1))
+				precondition(layout.activeTheme == .ocean)
+				model.beginCreateSpace()
+				model.previewTheme(.sunset)
+				precondition(layout.activeTheme == .sunset)
+
+				coordinator.activateItem(tabB.id)
+				precondition(coordinator.activeSpace?.id == spaceB.id)
+				precondition(!model.isCreatingSpace && model.previewedTheme == nil,
+				             "activateItem across Spaces must exit Create a Space and clear theme preview")
+				precondition(layout.activeTheme == .forest)
+			}
+		} catch {
+			preconditionFailure("testCreateSpacePreviewClearedOnSwitchOrActivate failed: \(error)")
 		}
 	}
 }

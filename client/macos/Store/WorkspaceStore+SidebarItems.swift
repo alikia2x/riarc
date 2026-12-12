@@ -572,6 +572,9 @@ extension WorkspaceStore {
 					      item.kind == .tab else {
 						continue
 					}
+					if item.splitGroupID != nil {
+						try detachItemFromSplitGroupRow(itemID: itemID)
+					}
 					sqlite3_reset(moveStmt)
 					sqlite3_clear_bindings(moveStmt)
 					bindUUID(moveStmt, index: 1, value: folderID)

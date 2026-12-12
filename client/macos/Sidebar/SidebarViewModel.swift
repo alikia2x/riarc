@@ -858,11 +858,15 @@ final class SidebarViewModel: ObservableObject {
 		case .splitWith(let targetID):
 			guard draggedKind == .tab,
 			      targetID != draggedID,
+			      favorite(for: draggedID) == nil,
+			      favorite(for: targetID) == nil,
+			      let draggedNode = node(for: draggedID),
+			      draggedNode.section != .favorite,
 			      let targetNode = node(for: targetID),
-			      targetNode.kind == .tab else { return false }
-			let draggedNode = node(for: draggedID)
+			      targetNode.kind == .tab,
+			      targetNode.section != .favorite else { return false }
 			if let groupID = targetNode.splitGroupID {
-				if draggedNode?.splitGroupID == groupID {
+				if draggedNode.splitGroupID == groupID {
 					return false
 				}
 				return splitMemberCount(for: groupID) < SplitGroupRecord.maxPaneCount

@@ -276,7 +276,9 @@ extension BrowserSessionCoordinator {
 			return
 		}
 		let canOpenInSplit: Bool = {
-			guard let active = state.activeItem else { return false }
+			guard let active = state.activeItem,
+			      active.section != .favorite,
+			      active.spaceID != nil else { return false }
 			if let group = state.splitGroup(forItem: active.id) {
 				return state.splitMembers(for: group.id).count < SplitGroupRecord.maxPaneCount
 			}
@@ -314,106 +316,76 @@ extension BrowserSessionCoordinator {
 	@discardableResult
 	func promotePeekToTodayTab() -> SidebarItemRecord? {
 		guard let peek = state.activePeek else { return nil }
-		if activeContextMenu?.tab == peek.handle {
-			cancelContextMenu()
-		}
-		_ = api.pointee.tab_set_visible?(peek.handle, 0)
-		_ = api.pointee.tab_detach?(peek.handle)
-		state.activePeek = nil
-		layout.stage.setPeekPresented(false)
-
 		let sourceItem = peek.sourceItemID.flatMap { state.item(for: $0) }
-		insertTodayTab(
-			handle: peek.handle,
-			profileID: peek.profileID,
-			sourceItem: sourceItem,
-			url: peek.url.isEmpty ? nil : peek.url,
-			title: peek.title.isEmpty ? peek.url : peek.title,
-			insertAtTopByDefault: true,
-			inBackground: false
-		)
-		guard let promotedID = state.itemIDsByTabHandle[peek.handle],
-		      var runtime = state.liveTabStates[promotedID] else {
+		guard let targetSpace = sourceItem?.spaceID.flatMap({ state.space(for: $0) })
+			?? state.activeSpace
+			?? state.firstSpace(forProfile: peek.profileID) else {
 			return nil
 		}
-		runtime.canGoBack = peek.canGoBack
-		runtime.canGoForward = peek.canGoForward
-		runtime.isLoading = peek.isLoading
-		runtime.loadProgress = peek.loadProgress
-		runtime.zoomFactor = peek.zoomFactor
-		runtime.pendingPermissions = peek.pendingPermissions
-		state.liveTabStates[promotedID] = runtime
-		if let favicon = peek.favicon {
-			state.faviconImagesByItemID[promotedID] = favicon
-		}
-		refresh()
-		return state.item(for: promotedID)
-	}
 
-	@discardableResult
-	func promotePeekToSplit() -> SidebarItemRecord? {
-		guard let peek = state.activePeek else { return nil }
-		guard let anchorItem = state.activeItem,
-		      anchorItem.kind == .tab,
-		      anchorItem.profileID == peek.profileID else {
-			return promotePeekToTodayTab()
+		let normalizedURL: String? = peek.url.isEmpty ? nil : peek.url
+		let title = peek.title.isEmpty ? peek.url : peek.title
+		let targetParentFolderID: UUID?
+		let targetIndex: Int?
+		if let sourceItem, sourceItem.spaceID == targetSpace.id, sourceItem.section == .today {
+			targetParentFolderID = sourceItem.parentFolderID
+			let siblings = state.containerSiblings(
+				profileID: peek.profileID,
+				section: .today,
+				spaceID: targetSpace.id,
+				parentFolderID: targetParentFolderID
+			)
+			targetIndex = siblings.firstIndex(where: { $0.id == sourceItem.id }).map { $0 + 1 } ?? siblings.count
+		} else {
+			targetParentFolderID = nil
+			targetIndex = 0
 		}
 
-		let existingGroup = state.splitGroup(forItem: anchorItem.id)
-		if let existingGroup,
-		   state.splitMembers(for: existingGroup.id).count >= SplitGroupRecord.maxPaneCount {
-			return promotePeekToTodayTab()
-		}
-
-		if activeContextMenu?.tab == peek.handle {
-			cancelContextMenu()
-		}
-		_ = api.pointee.tab_set_visible?(peek.handle, 0)
-		_ = api.pointee.tab_detach?(peek.handle)
-		state.activePeek = nil
-		layout.stage.setPeekPresented(false)
-
-		let targetSection: SidebarSection = (anchorItem.section == .favorite) ? .today : anchorItem.section
-		let targetSpaceID: UUID? = (targetSection == .favorite)
-			? nil
-			: (anchorItem.spaceID ?? state.activeSpace?.id ?? state.firstSpace(forProfile: peek.profileID)?.id)
-		let targetParentID: UUID? = (targetSection == .favorite) ? nil : anchorItem.parentFolderID
 		let siblings = state.containerSiblings(
 			profileID: peek.profileID,
-			section: targetSection,
-			spaceID: targetSpaceID,
-			parentFolderID: targetParentID
+			section: .today,
+			spaceID: targetSpace.id,
+			parentFolderID: targetParentFolderID
 		)
 		let createdAt = now()
-		let normalizedURL = peek.url.isEmpty ? nil : peek.url
 		let newItem = SidebarItemRecord(
 			profileID: peek.profileID,
-			spaceID: targetSpaceID,
-			parentFolderID: targetParentID,
-			section: targetSection,
+			spaceID: targetSpace.id,
+			parentFolderID: targetParentFolderID,
+			section: .today,
 			kind: .tab,
-			title: peek.title.isEmpty ? (normalizedURL ?? "New Tab") : peek.title,
-			anchorURL: targetSection == .pinned ? normalizedURL : nil,
+			title: title,
+			anchorURL: nil,
 			currentURL: normalizedURL,
 			sortOrder: siblings.count,
 			createdAt: createdAt,
 			lastActiveAt: createdAt
 		)
 
+		let isTargetSpaceActive = (state.activeSpace?.id == targetSpace.id)
 		do {
-			try store.insertItem(newItem)
-			if let existingGroup {
-				let members = state.splitMembers(for: existingGroup.id)
-				let anchorIdx = members.firstIndex(where: { $0.id == anchorItem.id }) ?? (members.count - 1)
-				_ = try store.addItemToSplitGroup(groupID: existingGroup.id, itemID: newItem.id, at: anchorIdx + 1)
-			} else {
-				_ = try store.createSplitGroup(itemIDs: [anchorItem.id, newItem.id], createdAt: createdAt)
-			}
+			try store.insertAndActivateTodayTabTransaction(
+				item: newItem,
+				targetIndex: targetIndex,
+				spaceID: targetSpace.id,
+				previousActiveItemID: state.activeItem?.id,
+				activateInSpace: isTargetSpaceActive,
+				setSpaceActiveItemOnly: !isTargetSpaceActive,
+				timestamp: createdAt
+			)
 			try reloadSnapshot()
 		} catch {
-			reportStoreError(error, operation: "promote peek to split")
+			reportStoreError(error, operation: "promote peek to today tab")
 			return nil
 		}
+
+		if activeContextMenu?.tab == peek.handle {
+			cancelContextMenu()
+		}
+		_ = api.pointee.tab_set_visible?(peek.handle, 0)
+		_ = api.pointee.tab_detach?(peek.handle)
+		state.activePeek = nil
+		layout.stage.setPeekPresented(false)
 
 		state.tabHandles[newItem.id] = peek.handle
 		state.itemIDsByTabHandle[peek.handle] = newItem.id
@@ -429,7 +401,116 @@ extension BrowserSessionCoordinator {
 			state.faviconImagesByItemID[newItem.id] = favicon
 		}
 
-		activateItem(newItem.id)
+		if isTargetSpaceActive {
+			syncStageForActiveSelection()
+			recoveryMonitor.handleActiveTabChanged(to: newItem.id)
+		}
+		refresh()
+		return state.item(for: newItem.id)
+	}
+
+	@discardableResult
+	func promotePeekToSplit() -> SidebarItemRecord? {
+		guard let peek = state.activePeek else { return nil }
+		guard let anchorItem = state.activeItem,
+		      anchorItem.kind == .tab,
+		      anchorItem.section != .favorite,
+		      let anchorSpaceID = anchorItem.spaceID,
+		      anchorItem.profileID == peek.profileID else {
+			return promotePeekToTodayTab()
+		}
+
+		let existingGroup = state.splitGroup(forItem: anchorItem.id)
+		if let existingGroup,
+		   state.splitMembers(for: existingGroup.id).count >= SplitGroupRecord.maxPaneCount {
+			return promotePeekToTodayTab()
+		}
+
+		let targetSection = anchorItem.section
+		let targetParentID = anchorItem.parentFolderID
+		let siblings = state.containerSiblings(
+			profileID: peek.profileID,
+			section: targetSection,
+			spaceID: anchorSpaceID,
+			parentFolderID: targetParentID
+		)
+		let createdAt = now()
+		let normalizedURL = peek.url.isEmpty ? nil : peek.url
+		let newItem = SidebarItemRecord(
+			profileID: peek.profileID,
+			spaceID: anchorSpaceID,
+			parentFolderID: targetParentID,
+			section: targetSection,
+			kind: .tab,
+			title: peek.title.isEmpty ? (normalizedURL ?? "New Tab") : peek.title,
+			anchorURL: targetSection == .pinned ? normalizedURL : nil,
+			currentURL: normalizedURL,
+			sortOrder: siblings.count,
+			createdAt: createdAt,
+			lastActiveAt: createdAt
+		)
+
+		let insertionIndex: Int? = existingGroup.map { group in
+			let members = state.splitMembers(for: group.id)
+			return (members.firstIndex(where: { $0.id == anchorItem.id }) ?? (members.count - 1)) + 1
+		}
+
+		let commitResult: WorkspaceStore.SplitPaneCommitResult
+		do {
+			commitResult = try store.createSplitPaneTransaction(
+				firstItem: nil,
+				secondItem: newItem,
+				existingGroupID: existingGroup?.id,
+				anchorItemID: anchorItem.id,
+				insertionIndex: insertionIndex,
+				spaceID: anchorSpaceID,
+				previousActiveItemID: anchorItem.id,
+				timestamp: createdAt
+			)
+			try reloadSnapshot()
+		} catch {
+			reportStoreError(error, operation: "promote peek to split")
+			return nil
+		}
+
+		if activeContextMenu?.tab == peek.handle {
+			cancelContextMenu()
+		}
+		_ = api.pointee.tab_set_visible?(peek.handle, 0)
+		_ = api.pointee.tab_detach?(peek.handle)
+		state.activePeek = nil
+		layout.stage.setPeekPresented(false)
+
+		state.tabHandles[newItem.id] = peek.handle
+		state.itemIDsByTabHandle[peek.handle] = newItem.id
+		var runtime = LiveTabRuntimeState(itemID: newItem.id, profileID: peek.profileID, handle: peek.handle)
+		runtime.canGoBack = peek.canGoBack
+		runtime.canGoForward = peek.canGoForward
+		runtime.isLoading = peek.isLoading
+		runtime.loadProgress = peek.loadProgress
+		runtime.zoomFactor = peek.zoomFactor
+		runtime.pendingPermissions = peek.pendingPermissions
+		state.liveTabStates[newItem.id] = runtime
+		if let favicon = peek.favicon {
+			state.faviconImagesByItemID[newItem.id] = favicon
+		}
+
+		if commitResult.createdNewGroup {
+			undoStack.record(.createdSplitGroup(group: commitResult.group, memberIDs: [anchorItem.id, newItem.id]))
+		} else if let prevGroup = commitResult.previousGroup {
+			undoStack.record(
+				.addedItemToSplit(
+					itemID: newItem.id,
+					previousGroup: prevGroup,
+					previousMemberIDs: commitResult.previousMemberIDs,
+					insertionIndex: commitResult.insertionIndex
+				)
+			)
+		}
+
+		syncStageForActiveSelection()
+		recoveryMonitor.handleActiveTabChanged(to: newItem.id)
+		refresh()
 		return state.item(for: newItem.id)
 	}
 
@@ -443,15 +524,24 @@ extension BrowserSessionCoordinator {
 			return nil
 		}
 
-		if let activeItem = state.activeItem,
-		   let group = state.splitGroup(forItem: activeItem.id),
-		   state.splitMembers(for: group.id).count >= SplitGroupRecord.maxPaneCount {
-			return nil
+		if let active = state.activeItem {
+			guard active.section != .favorite, active.spaceID != nil else {
+				return nil
+			}
+			if let group = state.splitGroup(forItem: active.id),
+			   state.splitMembers(for: group.id).count >= SplitGroupRecord.maxPaneCount {
+				return nil
+			}
 		}
 
 		let createdAt = now()
-		var anchorItem = state.activeItem
-		if anchorItem == nil {
+		var createdFirstHandle: ri_handle?
+		var pendingFirstItem: SidebarItemRecord?
+		let anchor: SidebarItemRecord
+
+		if let existingActive = state.activeItem {
+			anchor = existingActive
+		} else {
 			var firstHandle: ri_handle = 0
 			let status = "about:blank".withCString { api.pointee.tab_create?(profileHandle, $0, &firstHandle) ?? RI_FAILED }
 			report(status, operation: "create initial split pane")
@@ -473,34 +563,25 @@ extension BrowserSessionCoordinator {
 				createdAt: createdAt,
 				lastActiveAt: createdAt
 			)
-			do {
-				try store.insertItem(firstItem)
-				try reloadSnapshot()
-			} catch {
-				state.markIntentionalClose(firstHandle)
-				_ = api.pointee.tab_close?(firstHandle)
-				reportStoreError(error, operation: "insert initial split pane")
-				return nil
-			}
-			state.tabHandles[firstItem.id] = firstHandle
-			state.itemIDsByTabHandle[firstHandle] = firstItem.id
-			state.liveTabStates[firstItem.id] = LiveTabRuntimeState(
-				itemID: firstItem.id,
-				profileID: activeSpace.profileID,
-				handle: firstHandle
-			)
-			anchorItem = state.item(for: firstItem.id)
+			createdFirstHandle = firstHandle
+			pendingFirstItem = firstItem
+			anchor = firstItem
 		}
 
-		guard let anchor = anchorItem else { return nil }
 		var secondHandle: ri_handle = 0
 		let secondStatus = "about:blank".withCString { api.pointee.tab_create?(profileHandle, $0, &secondHandle) ?? RI_FAILED }
 		report(secondStatus, operation: "create split pane tab")
-		guard secondStatus == RI_OK, secondHandle != 0 else { return nil }
+		guard secondStatus == RI_OK, secondHandle != 0 else {
+			if let firstHandle = createdFirstHandle {
+				state.markIntentionalClose(firstHandle)
+				_ = api.pointee.tab_close?(firstHandle)
+			}
+			return nil
+		}
 
-		let targetSection: SidebarSection = (anchor.section == .favorite) ? .today : anchor.section
-		let targetSpaceID: UUID? = (targetSection == .favorite) ? nil : (anchor.spaceID ?? activeSpace.id)
-		let targetParentID: UUID? = (targetSection == .favorite) ? nil : anchor.parentFolderID
+		let targetSection = anchor.section
+		let targetSpaceID = anchor.spaceID ?? activeSpace.id
+		let targetParentID = anchor.parentFolderID
 		let siblings = state.containerSiblings(
 			profileID: activeSpace.profileID,
 			section: targetSection,
@@ -516,27 +597,50 @@ extension BrowserSessionCoordinator {
 			title: "New Tab",
 			anchorURL: targetSection == .pinned ? "about:blank" : nil,
 			currentURL: "about:blank",
-			sortOrder: siblings.count,
+			sortOrder: siblings.count + (pendingFirstItem == nil ? 0 : 1),
 			createdAt: createdAt,
 			lastActiveAt: createdAt
 		)
 
+		let existingGroup = state.splitGroup(forItem: anchor.id)
+		let insertionIndex: Int? = existingGroup.map { group in
+			let members = state.splitMembers(for: group.id)
+			return (members.firstIndex(where: { $0.id == anchor.id }) ?? (members.count - 1)) + 1
+		}
+
+		let commitResult: WorkspaceStore.SplitPaneCommitResult
 		do {
-			try store.insertItem(secondItem)
-			if let existingGroup = state.splitGroup(forItem: anchor.id) {
-				let members = state.splitMembers(for: existingGroup.id)
-				let anchorIdx = members.firstIndex(where: { $0.id == anchor.id }) ?? (members.count - 1)
-				_ = try store.addItemToSplitGroup(groupID: existingGroup.id, itemID: secondItem.id, at: anchorIdx + 1)
-			} else {
-				let group = try store.createSplitGroup(itemIDs: [anchor.id, secondItem.id], createdAt: createdAt)
-				undoStack.record(.createdSplitGroup(group: group, memberIDs: [anchor.id, secondItem.id]))
-			}
+			commitResult = try store.createSplitPaneTransaction(
+				firstItem: pendingFirstItem,
+				secondItem: secondItem,
+				existingGroupID: existingGroup?.id,
+				anchorItemID: anchor.id,
+				insertionIndex: insertionIndex,
+				spaceID: targetSpaceID,
+				previousActiveItemID: state.activeItem?.id,
+				timestamp: createdAt
+			)
 			try reloadSnapshot()
 		} catch {
+			if let firstHandle = createdFirstHandle {
+				state.markIntentionalClose(firstHandle)
+				_ = api.pointee.tab_close?(firstHandle)
+			}
 			state.markIntentionalClose(secondHandle)
 			_ = api.pointee.tab_close?(secondHandle)
 			reportStoreError(error, operation: "create split group")
 			return nil
+		}
+
+		if let firstHandle = createdFirstHandle, let firstItem = pendingFirstItem {
+			state.tabHandles[firstItem.id] = firstHandle
+			state.itemIDsByTabHandle[firstHandle] = firstItem.id
+			state.liveTabStates[firstItem.id] = LiveTabRuntimeState(
+				itemID: firstItem.id,
+				profileID: activeSpace.profileID,
+				handle: firstHandle
+			)
+			state.pendingNavigations[firstHandle] = "about:blank"
 		}
 
 		state.tabHandles[secondItem.id] = secondHandle
@@ -548,12 +652,32 @@ extension BrowserSessionCoordinator {
 		)
 		state.pendingNavigations[secondHandle] = "about:blank"
 
-		activateItem(secondItem.id)
+		if commitResult.createdNewGroup {
+			undoStack.record(.createdSplitGroup(group: commitResult.group, memberIDs: [anchor.id, secondItem.id]))
+		} else if let prevGroup = commitResult.previousGroup {
+			undoStack.record(
+				.addedItemToSplit(
+					itemID: secondItem.id,
+					previousGroup: prevGroup,
+					previousMemberIDs: commitResult.previousMemberIDs,
+					insertionIndex: commitResult.insertionIndex
+				)
+			)
+		}
+
+		syncStageForActiveSelection()
+		recoveryMonitor.handleActiveTabChanged(to: secondItem.id)
+		refresh()
 		return state.item(for: secondItem.id)
 	}
 
 	@discardableResult
 	func splitItems(_ itemIDs: [UUID], ratios: [Double]? = nil) -> SplitGroupRecord? {
+		let records = itemIDs.compactMap { state.item(for: $0) }
+		guard records.count == itemIDs.count,
+		      records.allSatisfy({ $0.kind == .tab && $0.section != .favorite && $0.spaceID != nil }) else {
+			return nil
+		}
 		do {
 			let group = try store.createSplitGroup(itemIDs: itemIDs, ratios: ratios, createdAt: now())
 			try reloadSnapshot()
@@ -575,15 +699,29 @@ extension BrowserSessionCoordinator {
 		      let dragged = state.item(for: itemID),
 		      let target = state.item(for: targetItemID),
 		      dragged.kind == .tab,
-		      target.kind == .tab else { return }
+		      target.kind == .tab,
+		      dragged.section != .favorite,
+		      target.section != .favorite,
+		      dragged.spaceID != nil,
+		      target.spaceID != nil else { return }
 
 		do {
 			if let existingGroup = state.splitGroup(forItem: targetItemID) {
 				let currentMembers = state.splitMembers(for: existingGroup.id)
 				guard currentMembers.count < SplitGroupRecord.maxPaneCount,
 				      !currentMembers.contains(where: { $0.id == itemID }) else { return }
-				_ = try store.addItemToSplitGroup(groupID: existingGroup.id, itemID: itemID)
+				let previousMembers = currentMembers.map(\.id)
+				let insertionIndex = previousMembers.count
+				_ = try store.addItemToSplitGroup(groupID: existingGroup.id, itemID: itemID, at: insertionIndex)
 				try reloadSnapshot()
+				undoStack.record(
+					.addedItemToSplit(
+						itemID: itemID,
+						previousGroup: existingGroup,
+						previousMemberIDs: previousMembers,
+						insertionIndex: insertionIndex
+					)
+				)
 			} else {
 				let group = try store.createSplitGroup(itemIDs: [targetItemID, itemID], createdAt: now())
 				try reloadSnapshot()
