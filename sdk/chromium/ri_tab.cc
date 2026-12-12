@@ -829,6 +829,7 @@ ri_status TabShowDevTools(ri_handle id, int /*detached*/) {
 	auto *tab = Engine::Get().FindTab(id);
 	if (!tab)
 		return RI_INVALID_HANDLE;
+	platform::EnsureBookmarksMenuPlaceholder();
 	DevToolsWindow::OpenDevToolsWindow(tab->contents(), DevToolsToggleAction::Show(),
 									   DevToolsOpenedByAction::kMainMenuOrMainShortcut);
 	return RI_OK;

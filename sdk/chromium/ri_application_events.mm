@@ -1,4 +1,5 @@
 #include "riarc/sdk/chromium/ri_application_events.h"
+#include "riarc/sdk/chromium/ri_platform.h"
 
 #include "base/command_line.h"
 #include "base/files/file_path.h"
@@ -41,6 +42,7 @@ public:
 				  << " peak=" << peak_windows << " created=" << created_windows;
 	}
 	void OnBrowserCreated(BrowserWindowInterface *) override {
+		platform::EnsureBookmarksMenuPlaceholder();
 		++created_windows;
 		LogWindows("added");
 	}

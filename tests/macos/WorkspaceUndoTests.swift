@@ -883,18 +883,24 @@ enum WorkspaceUndoTests {
 				precondition(coordinator.shouldRouteKeyEquivalentToWebView(.undoWorkspace))
 				precondition(!window.performKeyEquivalent(with: makeKeyEvent("z", .command, 6)))
 
-				// After closing a tab while browsing, Cmd+Z / Cmd+Shift+Z restores and redoes the closed tab.
+				// After closing a tab while browsing, Cmd+Z / Cmd+Shift+Z still yields to the web view first
+				// so web inputs can undo/redo; unhandled events bounce back via mainMenu to restore/redo the tab.
 				coordinator.closeItem(tabB.id)
 				precondition(!coordinator.snapshot.items.contains { $0.id == tabB.id })
 				precondition((window.firstResponder as? NSView) === mockWebView)
-				precondition(!coordinator.shouldRouteKeyEquivalentToWebView(.undoWorkspace))
+				precondition(coordinator.shouldRouteKeyEquivalentToWebView(.undoWorkspace))
+				precondition(coordinator.shouldRouteKeyEquivalentToWebView(.redoWorkspace))
 
-				precondition(window.performKeyEquivalent(with: makeKeyEvent("z", .command, 6)),
-				             "Cmd+Z while browsing webHostView must restore closed tab")
+				precondition(!window.performKeyEquivalent(with: makeKeyEvent("z", .command, 6)),
+				             "Cmd+Z while focused in webHostView must yield to the web view first")
+				precondition(mainMenu.performKeyEquivalent(with: makeKeyEvent("z", .command, 6)),
+				             "unhandled Cmd+Z routed to mainMenu must restore closed tab")
 				precondition(coordinator.snapshot.items.contains { $0.id == tabB.id })
 
-				precondition(window.performKeyEquivalent(with: makeKeyEvent("Z", [.command, .shift], 6)),
-				             "Cmd+Shift+Z while browsing webHostView must redo closing tab")
+				precondition(!window.performKeyEquivalent(with: makeKeyEvent("Z", [.command, .shift], 6)),
+				             "Cmd+Shift+Z while focused in webHostView must yield to the web view first")
+				precondition(mainMenu.performKeyEquivalent(with: makeKeyEvent("Z", [.command, .shift], 6)),
+				             "unhandled Cmd+Shift+Z routed to mainMenu must redo closing tab")
 				precondition(!coordinator.snapshot.items.contains { $0.id == tabB.id })
 
 				// Focusing an editable NSTextView still preserves native text undo instead of restoring tabB.

@@ -34,7 +34,8 @@ final class StagePaneHeaderModel: ObservableObject {
 	}
 
 	var displayLabel: String {
-		if let host = URL(string: urlString)?.host, !host.isEmpty {
+		if !urlString.isEmpty, urlString.lowercased() != "about:blank",
+		   let host = URL(string: urlString)?.host, !host.isEmpty {
 			return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
 		}
 		let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -124,6 +125,7 @@ final class StagePaneView: NSView {
 	let headerModel: StagePaneHeaderModel
 	private let headerHostingView: NSHostingView<StagePaneHeaderView>
 	private var trackingArea: NSTrackingArea?
+	private var mouseDownMonitor: Any?
 
 	init(descriptor: StagePaneDescriptor) {
 		self.itemID = descriptor.itemID
@@ -202,14 +204,56 @@ final class StagePaneView: NSView {
 		headerModel.isHovered = false
 	}
 
+	override func viewWillMove(toWindow newWindow: NSWindow?) {
+		super.viewWillMove(toWindow: newWindow)
+		if newWindow == nil {
+			removeMouseDownMonitor()
+		}
+	}
+
+	override func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		if window != nil {
+			installMouseDownMonitorIfNeeded()
+		} else {
+			removeMouseDownMonitor()
+		}
+	}
+
+	private func installMouseDownMonitorIfNeeded() {
+		guard mouseDownMonitor == nil else { return }
+		mouseDownMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+			guard let self,
+			      !self.isHiddenOrHasHiddenAncestor,
+			      let window = self.window,
+			      event.window === window,
+			      !self.headerModel.isFocused else {
+				return event
+			}
+			let localPoint = self.convert(event.locationInWindow, from: nil)
+			guard self.bounds.contains(localPoint) else {
+				return event
+			}
+			if let hitView = window.contentView?.hitTest(event.locationInWindow),
+			   hitView === self || hitView.isDescendant(of: self) {
+				if !(self.headerModel.isHovered && self.headerHostingView.frame.contains(localPoint)) {
+					self.headerModel.onFocus?()
+				}
+			}
+			return event
+		}
+	}
+
+	private func removeMouseDownMonitor() {
+		if let mouseDownMonitor {
+			NSEvent.removeMonitor(mouseDownMonitor)
+			self.mouseDownMonitor = nil
+		}
+	}
+
 	override func hitTest(_ point: NSPoint) -> NSView? {
 		let localPoint = superview.map { convert(point, from: $0) } ?? point
 		guard bounds.contains(localPoint) else { return nil }
-		if let event = NSApp.currentEvent,
-		   event.type == .leftMouseDown || event.type == .rightMouseDown,
-		   !headerModel.isFocused {
-			headerModel.onFocus?()
-		}
 		if headerModel.isHovered && headerHostingView.frame.contains(localPoint) {
 			if let hit = headerHostingView.hitTest(localPoint) {
 				return hit
@@ -231,6 +275,7 @@ final class StagePaneView: NSView {
 	}
 
 	deinit {
+		removeMouseDownMonitor()
 		if let trackingArea {
 			removeTrackingArea(trackingArea)
 		}

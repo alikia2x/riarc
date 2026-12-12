@@ -1,0 +1,184 @@
+import AppKit
+import SwiftUI
+
+struct CommandBarInputField: NSViewRepresentable {
+	@Binding var text: String
+	let placeholder: String
+	let font: NSFont
+	let textColor: NSColor
+	let selectionFillColor: NSColor
+	let selectionTextColor: NSColor
+	let presentationID: Int
+	let isPresented: Bool
+	let onTextChanged: (String) -> Void
+	let onMoveSelection: (Int) -> Void
+	let onSubmit: () -> Void
+	let onCancel: () -> Void
+	var onFieldReady: ((NSTextField) -> Void)? = nil
+
+	static func applySelectionStyle(
+		to field: NSTextField,
+		textColor: NSColor,
+		selectionFillColor: NSColor,
+		selectionTextColor: NSColor
+	) {
+		guard let editor = field.currentEditor() as? NSTextView else { return }
+		editor.selectedTextAttributes = [
+			.backgroundColor: selectionFillColor,
+			.foregroundColor: selectionTextColor
+		]
+		editor.insertionPointColor = textColor
+	}
+
+	@discardableResult
+	static func focus(
+		_ field: NSTextField,
+		textColor: NSColor,
+		selectionFillColor: NSColor,
+		selectionTextColor: NSColor,
+		selectAll: Bool,
+		onlySelectIfFocusing: Bool = false
+	) -> Bool {
+		guard let window = field.window, !field.isHiddenOrHasHiddenAncestor else { return false }
+		let alreadyFocused = (window.firstResponder === field) || (window.firstResponder === field.currentEditor())
+		if !alreadyFocused {
+			_ = window.makeFirstResponder(field)
+		}
+		applySelectionStyle(
+			to: field,
+			textColor: textColor,
+			selectionFillColor: selectionFillColor,
+			selectionTextColor: selectionTextColor
+		)
+		if selectAll && !field.stringValue.isEmpty && (!onlySelectIfFocusing || !alreadyFocused) {
+			field.currentEditor()?.selectAll(nil)
+		}
+		return (window.firstResponder === field) || (window.firstResponder === field.currentEditor())
+	}
+
+	func makeCoordinator() -> Coordinator {
+		Coordinator(self)
+	}
+
+	func makeNSView(context: Context) -> NSTextField {
+		let field = NSTextField(frame: .zero)
+		field.isBordered = false
+		field.drawsBackground = false
+		field.focusRingType = .none
+		field.isEditable = true
+		field.isSelectable = true
+		field.font = font
+		field.textColor = textColor
+		field.placeholderString = placeholder
+		field.lineBreakMode = .byTruncatingTail
+		field.cell?.usesSingleLineMode = true
+		field.cell?.isScrollable = true
+		field.delegate = context.coordinator
+		field.stringValue = text
+		onFieldReady?(field)
+		if isPresented {
+			context.coordinator.lastPresentationID = presentationID
+			_ = Self.focus(
+				field,
+				textColor: textColor,
+				selectionFillColor: selectionFillColor,
+				selectionTextColor: selectionTextColor,
+				selectAll: !text.isEmpty
+			)
+		}
+		return field
+	}
+
+	func updateNSView(_ nsView: NSTextField, context: Context) {
+		context.coordinator.parent = self
+		onFieldReady?(nsView)
+		if nsView.font != font {
+			nsView.font = font
+		}
+		if nsView.textColor != textColor {
+			nsView.textColor = textColor
+		}
+		if nsView.placeholderString != placeholder {
+			nsView.placeholderString = placeholder
+		}
+		let isComposing = (nsView.currentEditor() as? NSTextView)?.hasMarkedText() == true
+		if !isComposing && nsView.stringValue != text {
+			nsView.stringValue = text
+		}
+		Self.applySelectionStyle(
+			to: nsView,
+			textColor: textColor,
+			selectionFillColor: selectionFillColor,
+			selectionTextColor: selectionTextColor
+		)
+		if isPresented {
+			if context.coordinator.lastPresentationID != presentationID {
+				context.coordinator.lastPresentationID = presentationID
+				_ = Self.focus(
+					nsView,
+					textColor: textColor,
+					selectionFillColor: selectionFillColor,
+					selectionTextColor: selectionTextColor,
+					selectAll: !text.isEmpty && nsView.stringValue == text,
+					onlySelectIfFocusing: true
+				)
+			}
+		} else {
+			context.coordinator.lastPresentationID = -1
+		}
+	}
+
+	final class Coordinator: NSObject, NSTextFieldDelegate {
+		var parent: CommandBarInputField
+		var lastPresentationID: Int = -1
+
+		init(_ parent: CommandBarInputField) {
+			self.parent = parent
+		}
+
+		func controlTextDidBeginEditing(_ obj: Notification) {
+			guard let field = obj.object as? NSTextField else { return }
+			CommandBarInputField.applySelectionStyle(
+				to: field,
+				textColor: parent.textColor,
+				selectionFillColor: parent.selectionFillColor,
+				selectionTextColor: parent.selectionTextColor
+			)
+		}
+
+		func controlTextDidChange(_ obj: Notification) {
+			guard let field = obj.object as? NSTextField else { return }
+			if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() {
+				return
+			}
+			let value = field.stringValue
+			if parent.text != value {
+				parent.text = value
+			}
+			parent.onTextChanged(value)
+		}
+
+		func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+			if textView.hasMarkedText() {
+				return false
+			}
+			if commandSelector == #selector(NSResponder.moveUp(_:)) {
+				parent.onMoveSelection(-1)
+				return true
+			}
+			if commandSelector == #selector(NSResponder.moveDown(_:)) {
+				parent.onMoveSelection(1)
+				return true
+			}
+			if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+				parent.onSubmit()
+				return true
+			}
+			if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+				parent.onCancel()
+				return true
+			}
+			return false
+		}
+	}
+}

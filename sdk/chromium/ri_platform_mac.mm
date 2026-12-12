@@ -1,5 +1,6 @@
 #include "riarc/sdk/chromium/ri_platform.h"
 
+#include "chrome/app/chrome_command_ids.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host_view.h"
@@ -88,7 +89,38 @@ bool HandleUnhandledKeyboardEvent(content::WebContents *contents,
 	if (!web_view || web_view.window != [NSApp keyWindow]) {
 		return false;
 	}
-	return [[NSApp mainMenu] performKeyEquivalent:event.os_event.Get()];
+	NSEvent *os_event = event.os_event.Get();
+	if ([[NSApp mainMenu] performKeyEquivalent:os_event]) {
+		return true;
+	}
+	NSEventModifierFlags relevant_modifiers =
+		os_event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl |
+								  NSEventModifierFlagOption | NSEventModifierFlagShift);
+	if (os_event.keyCode == 53 && relevant_modifiers == 0) {
+		[web_view.window cancelOperation:nil];
+		return true;
+	}
+	return false;
+}
+
+void EnsureBookmarksMenuPlaceholder() {
+	NSMenu *main_menu = [NSApp mainMenu];
+	if (!main_menu)
+		return;
+	NSMenuItem *existing = [main_menu itemWithTag:IDC_BOOKMARKS_MENU];
+	if (existing && existing.submenu)
+		return;
+	if (!existing) {
+		NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"Bookmarks"
+													  action:nil
+											   keyEquivalent:@""];
+		item.tag = IDC_BOOKMARKS_MENU;
+		item.submenu = [[NSMenu alloc] initWithTitle:@"Bookmarks"];
+		item.hidden = YES;
+		[main_menu addItem:item];
+	} else {
+		existing.submenu = [[NSMenu alloc] initWithTitle:@"Bookmarks"];
+	}
 }
 
 int RunEngineMain(int argc, const char *const *argv) {

@@ -12,6 +12,7 @@ extension BrowserSessionCoordinator {
 			state.profileHandles.removeValue(forKey: profileID)
 			state.profileIDsByHandle.removeValue(forKey: event.profile)
 			state.pendingActivationItemIDs.removeValue(forKey: profileID)
+			state.pendingOpenURLs.removeValue(forKey: profileID)
 			_ = api.pointee.profile_close?(event.profile)
 			NSLog("Riarc: profile initialization failed (%d)", event.code)
 			return
@@ -39,22 +40,46 @@ extension BrowserSessionCoordinator {
 
 		hydrateDormantFavicons(for: profileID)
 
+		let queuedURLs = state.pendingOpenURLs.removeValue(forKey: profileID) ?? []
+		var openedQueuedURL = false
+		for url in queuedURLs {
+			var handle: ri_handle = 0
+			let status = url.withCString { api.pointee.tab_create?(event.profile, $0, &handle) ?? RI_FAILED }
+			report(status, operation: "open queued external URL")
+			if status == RI_OK, handle != 0 {
+				insertTodayTab(
+					handle: handle,
+					profileID: profileID,
+					sourceItem: nil,
+					url: url,
+					title: url,
+					insertAtTopByDefault: true,
+					inBackground: false
+				)
+				openedQueuedURL = true
+			}
+		}
+
 		if state.activeSpace?.profileID == profileID {
 			if isAnyOmnibarOpen {
 				let text = activeOmnibarQueryText
 				commandBarChanged(text, cursorUTF8: text.utf8.count)
 			}
-			let targetItemID = state.pendingActivationItemIDs.removeValue(forKey: profileID) ?? state.activeSpace?.activeItemID
-			if let targetItemID,
-			   let item = state.item(for: targetItemID),
-			   item.kind == .tab,
-			   item.profileID == profileID,
-			   item.section == .favorite || item.spaceID == state.activeSpace?.id {
-				if state.splitGroup(forItem: item.id) != nil {
-					syncStageForActiveSelection()
-				} else {
-					instantiateAndAttach(item)
+			if !openedQueuedURL {
+				let targetItemID = state.pendingActivationItemIDs.removeValue(forKey: profileID) ?? state.activeSpace?.activeItemID
+				if let targetItemID,
+				   let item = state.item(for: targetItemID),
+				   item.kind == .tab,
+				   item.profileID == profileID,
+				   item.section == .favorite || item.spaceID == state.activeSpace?.id {
+					if state.splitGroup(forItem: item.id) != nil {
+						syncStageForActiveSelection()
+					} else {
+						instantiateAndAttach(item)
+					}
 				}
+			} else {
+				state.pendingActivationItemIDs.removeValue(forKey: profileID)
 			}
 			refresh()
 		}
@@ -159,6 +184,24 @@ extension BrowserSessionCoordinator {
 		}
 		if event.type == RI_NEW_TAB_REQUESTED {
 			perform(.newTab)
+			return
+		}
+		if event.type == RI_APP_REOPEN_REQUESTED || event.type == RI_NEW_WINDOW_REQUESTED {
+			if showWindow {
+				window.makeKeyAndOrderFront(nil)
+				NSApp.activate(ignoringOtherApps: true)
+			}
+			return
+		}
+		if event.type == RI_OPEN_URL_REQUESTED {
+			if showWindow {
+				window.makeKeyAndOrderFront(nil)
+				NSApp.activate(ignoringOtherApps: true)
+			}
+			if let rawURL = event.url.map({ String(cString: $0) })?.trimmingCharacters(in: .whitespacesAndNewlines),
+			   !rawURL.isEmpty {
+				openExternalURL(rawURL)
+			}
 			return
 		}
 		if event.type == RI_POPUP_CREATED {
@@ -620,6 +663,32 @@ extension BrowserSessionCoordinator {
 			scriptTracker.failPendingIfPresent(requestID: requestID, code: Int32(status.rawValue))
 		}
 		return (requestID, status)
+	}
+
+	func openExternalURL(_ urlString: String) {
+		let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty,
+		      let targetSpace = state.activeSpace ?? state.snapshot.spaces.first else { return }
+		let profileID = targetSpace.profileID
+		guard state.isProfileReady(profileID),
+		      let profileHandle = state.profileHandles[profileID] else {
+			state.pendingOpenURLs[profileID, default: []].append(trimmed)
+			openProfileIfNeeded(profileID)
+			return
+		}
+		var handle: ri_handle = 0
+		let status = trimmed.withCString { api.pointee.tab_create?(profileHandle, $0, &handle) ?? RI_FAILED }
+		report(status, operation: "open external URL")
+		guard status == RI_OK, handle != 0 else { return }
+		insertTodayTab(
+			handle: handle,
+			profileID: profileID,
+			sourceItem: nil,
+			url: trimmed,
+			title: trimmed,
+			insertAtTopByDefault: true,
+			inBackground: false
+		)
 	}
 
 	static func shouldRecordHistoryURL(_ rawURL: String) -> Bool {

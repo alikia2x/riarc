@@ -93,56 +93,119 @@ extension BrowserSessionCoordinator {
 		report(status, operation: "query omnibar")
 	}
 
+	static func fallbackNavigationURL(for input: String) -> String? {
+		let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return nil }
+		if let components = URLComponents(string: trimmed),
+		   let scheme = components.scheme?.lowercased(),
+		   ["http", "https", "file", "about", "chrome", "data"].contains(scheme) {
+			return trimmed
+		}
+		if !trimmed.contains(where: \.isWhitespace) {
+			let lower = trimmed.lowercased()
+			if lower == "localhost" || lower.hasPrefix("localhost:") {
+				return "http://" + trimmed
+			}
+			if trimmed.contains("."),
+			   let url = URL(string: "https://" + trimmed),
+			   let host = url.host,
+			   !host.isEmpty {
+				return url.absoluteString
+			}
+		}
+		var search = URLComponents(string: "https://www.google.com/search")
+		search?.queryItems = [URLQueryItem(name: "q", value: trimmed)]
+		return search?.url?.absoluteString
+	}
+
 	func commandBarSubmit(_ text: String, newTab: Bool) {
-		guard state.isActiveProfileReady,
-		      let activeSpace = state.activeSpace else { return }
+		guard let activeSpace = state.activeSpace else { return }
 		let selected = activeOmnibarSelectedSuggestion
 		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+		let hasOmnibarHandle = state.omnibarHandles[activeSpace.profileID] != nil
 		if trimmed.isEmpty && !commandBarEntries.indices.contains(selected) {
 			return
 		}
-		guard presentedQueryID == queryID,
-		      commandBarEntries.indices.contains(selected),
-		      omnibarResultsDone || activeOmnibarHasExplicitSelection || state.omnibarHandles[activeSpace.profileID] == nil else {
-			if state.omnibarHandles[activeSpace.profileID] != nil {
-				pendingSubmit = newTab
+		let hasReadyEntry = presentedQueryID == queryID
+			&& commandBarEntries.indices.contains(selected)
+			&& (omnibarResultsDone || activeOmnibarHasExplicitSelection || !hasOmnibarHandle)
+
+		if hasReadyEntry {
+			switch commandBarEntries[selected] {
+			case .switchToTab(let itemID, _, _):
+				commandBarDismiss()
+				activateItem(itemID)
+				return
+			case .action(let command, _):
+				commandBarDismiss()
+				perform(command)
+				return
+			case .archive(let archiveID, _, _):
+				_ = restoreArchivedTab(archiveID)
+				commandBarDismiss()
+				return
+			case .omnibar(let candidate, let candidateURL, let candidateTitle):
+				guard state.isActiveProfileReady,
+				      let omnibar = state.omnibarHandles[activeSpace.profileID] else { break }
+				var handle: ri_handle = 0
+				let createNewTab = newTab || state.activeAttachedHandle == nil
+				let target: ri_handle = createNewTab ? 0 : (state.activeAttachedHandle ?? 0)
+				let status = api.pointee.omnibar_accept?(omnibar, snapshotGeneration, candidate, target, &handle) ?? RI_UNSUPPORTED
+				report(status, operation: "accept omnibar candidate")
+				guard status == RI_OK else { return }
+
+				let resolvedHandle = handle != 0 ? handle : target
+				if createNewTab {
+					insertTodayTab(
+						handle: resolvedHandle,
+						profileID: activeSpace.profileID,
+						sourceItem: nil,
+						url: candidateURL.isEmpty ? nil : candidateURL,
+						title: candidateTitle.isEmpty ? text : candidateTitle,
+						insertAtTopByDefault: true,
+						inBackground: false
+					)
+				} else if !candidateURL.isEmpty {
+					state.pendingNavigations[resolvedHandle] = candidateURL
+				}
+				commandBarDismiss()
+				return
 			}
+		}
+
+		if hasOmnibarHandle && state.isActiveProfileReady {
+			pendingSubmit = newTab
 			return
 		}
 
-		switch commandBarEntries[selected] {
-		case .switchToTab(let itemID, _, _):
-			commandBarDismiss()
-			activateItem(itemID)
-		case .action(let command, _):
-			commandBarDismiss()
-			perform(command)
-		case .archive(let archiveID, _, _):
-			_ = restoreArchivedTab(archiveID)
-			commandBarDismiss()
-		case .omnibar(let candidate, let candidateURL, let candidateTitle):
-			guard let omnibar = state.omnibarHandles[activeSpace.profileID] else { return }
-			var handle: ri_handle = 0
+		guard let fallbackURL = Self.fallbackNavigationURL(for: trimmed) else { return }
+		if state.isProfileReady(activeSpace.profileID),
+		   let profileHandle = state.profileHandles[activeSpace.profileID] {
 			let createNewTab = newTab || state.activeAttachedHandle == nil
-			let target: ri_handle = createNewTab ? 0 : (state.activeAttachedHandle ?? 0)
-			let status = api.pointee.omnibar_accept?(omnibar, snapshotGeneration, candidate, target, &handle) ?? RI_UNSUPPORTED
-			report(status, operation: "accept omnibar candidate")
-			guard status == RI_OK else { return }
-
-			let resolvedHandle = handle != 0 ? handle : target
 			if createNewTab {
+				var handle: ri_handle = 0
+				let status = fallbackURL.withCString { api.pointee.tab_create?(profileHandle, $0, &handle) ?? RI_FAILED }
+				report(status, operation: "create fallback navigation tab")
+				guard status == RI_OK, handle != 0 else { return }
 				insertTodayTab(
-					handle: resolvedHandle,
+					handle: handle,
 					profileID: activeSpace.profileID,
 					sourceItem: nil,
-					url: candidateURL.isEmpty ? nil : candidateURL,
-					title: candidateTitle.isEmpty ? text : candidateTitle,
+					url: fallbackURL,
+					title: trimmed,
 					insertAtTopByDefault: true,
 					inBackground: false
 				)
-			} else if !candidateURL.isEmpty {
-				state.pendingNavigations[resolvedHandle] = candidateURL
+			} else if let attached = state.activeAttachedHandle {
+				let status = fallbackURL.withCString { api.pointee.tab_navigate?(attached, $0) ?? RI_FAILED }
+				report(status, operation: "navigate fallback URL")
+				guard status == RI_OK else { return }
+				state.pendingNavigations[attached] = fallbackURL
 			}
+			commandBarDismiss()
+		} else {
+			state.pendingOpenURLs[activeSpace.profileID, default: []].append(fallbackURL)
+			openProfileIfNeeded(activeSpace.profileID)
 			commandBarDismiss()
 		}
 	}

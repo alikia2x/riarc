@@ -12,6 +12,21 @@ final class MainMenuController {
             item.keyEquivalentModifierMask = command.keyEquivalentModifierMask
         }
 
+        func addAlternate(
+            _ command: BrowserCommand,
+            keyEquivalent: String,
+            modifierMask: NSEvent.ModifierFlags,
+            to menu: NSMenu
+        ) {
+            let item = menu.addItem(withTitle: command.title,
+                                    action: #selector(BrowserSessionCoordinator.performMenuCommand(_:)),
+                                    keyEquivalent: keyEquivalent)
+            item.target = coordinator
+            item.representedObject = command
+            item.keyEquivalentModifierMask = modifierMask
+            item.isAlternate = true
+        }
+
         // 1. Application Menu
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu(title: "RiArc")
@@ -32,6 +47,7 @@ final class MainMenuController {
         let fileMenu = NSMenu(title: "File")
         add(.newTab, to: fileMenu)
         add(.newSplit, to: fileMenu)
+        addAlternate(.newSplit, keyEquivalent: "+", modifierMask: .control, to: fileMenu)
         add(.newWindow, to: fileMenu)
         add(.newFolder, to: fileMenu)
         add(.newSpace, to: fileMenu)
@@ -138,7 +154,19 @@ final class MainMenuController {
         windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         windowMenu.addItem(NSMenuItem.separator())
         add(.selectNextTab, to: windowMenu)
+        addAlternate(
+            .selectNextTab,
+            keyEquivalent: String(UnicodeScalar(NSDownArrowFunctionKey)!),
+            modifierMask: [.command, .option],
+            to: windowMenu
+        )
         add(.selectPreviousTab, to: windowMenu)
+        addAlternate(
+            .selectPreviousTab,
+            keyEquivalent: String(UnicodeScalar(NSUpArrowFunctionKey)!),
+            modifierMask: [.command, .option],
+            to: windowMenu
+        )
 
         let selectTabItem = NSMenuItem(title: "Select Tab", action: nil, keyEquivalent: "")
         let selectTabMenu = NSMenu(title: "Select Tab")

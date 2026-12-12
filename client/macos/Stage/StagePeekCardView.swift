@@ -198,10 +198,12 @@ private struct PeekActionButton: View {
 
 final class StagePeekContainerView: NSView {
 	static let topBarHeight: CGFloat = 38
+	static let cardCornerRadius: CGFloat = 12
 
 	let model = StagePeekCardModel()
 	let peekHostView = StageWebHostView()
 	let cardView = NSView()
+	let cardClipView = NSView()
 	private let topBarHostingView: NSHostingView<StagePeekTopBarView>
 
 	override init(frame: NSRect) {
@@ -213,12 +215,17 @@ final class StagePeekContainerView: NSView {
 
 		cardView.wantsLayer = true
 		cardView.autoresizesSubviews = false
-		cardView.layer?.cornerRadius = 12
-		cardView.layer?.masksToBounds = true
-		cardView.layer?.borderWidth = 0.5
+		cardView.layer?.cornerRadius = Self.cardCornerRadius
+		cardView.layer?.masksToBounds = false
 		cardView.layer?.shadowColor = NSColor.black.cgColor
 		cardView.layer?.shadowRadius = 24
 		cardView.layer?.shadowOffset = CGSize(width: 0, height: -6)
+
+		cardClipView.wantsLayer = true
+		cardClipView.autoresizesSubviews = false
+		cardClipView.layer?.cornerRadius = Self.cardCornerRadius
+		cardClipView.layer?.masksToBounds = true
+		cardClipView.layer?.borderWidth = 0.5
 
 		if #available(macOS 13.0, *) {
 			topBarHostingView.sizingOptions = []
@@ -227,8 +234,9 @@ final class StagePeekContainerView: NSView {
 			topBarHostingView.safeAreaRegions = []
 		}
 
-		cardView.addSubview(peekHostView)
-		cardView.addSubview(topBarHostingView)
+		cardClipView.addSubview(peekHostView)
+		cardClipView.addSubview(topBarHostingView)
+		cardView.addSubview(cardClipView)
 		addSubview(cardView)
 		updateAppearance()
 	}
@@ -252,9 +260,9 @@ final class StagePeekContainerView: NSView {
 		let colors = BrowserAppearance.colors(for: effectiveAppearance)
 		model.colors = colors
 		layer?.backgroundColor = NSColor.black.withAlphaComponent(colors.isDark ? 0.48 : 0.32).cgColor
-		cardView.layer?.backgroundColor = colors.stage.cgColor
-		cardView.layer?.borderColor = colors.popoverBorder.cgColor
 		cardView.layer?.shadowOpacity = colors.commandShadowOpacity
+		cardClipView.layer?.backgroundColor = colors.stage.cgColor
+		cardClipView.layer?.borderColor = colors.popoverBorder.cgColor
 	}
 
 	override func hitTest(_ point: NSPoint) -> NSView? {
@@ -262,7 +270,7 @@ final class StagePeekContainerView: NSView {
 		let localPoint = superview.map { convert(point, from: $0) } ?? point
 		guard bounds.contains(localPoint) else { return nil }
 		if cardView.frame.contains(localPoint) {
-			let cardPoint = cardView.convert(localPoint, from: self)
+			let cardPoint = cardClipView.convert(localPoint, from: self)
 			if topBarHostingView.frame.contains(cardPoint) {
 				return topBarHostingView.hitTest(cardPoint) ?? topBarHostingView
 			}
@@ -283,6 +291,8 @@ final class StagePeekContainerView: NSView {
 		super.layout()
 		guard bounds.width > 0 && bounds.height > 0 else {
 			cardView.frame = .zero
+			cardClipView.frame = .zero
+			cardView.layer?.shadowPath = nil
 			return
 		}
 		let cardWidth = min(max(320, bounds.width - 36), (bounds.width * 0.82).rounded())
@@ -290,6 +300,13 @@ final class StagePeekContainerView: NSView {
 		let x = ((bounds.width - cardWidth) / 2).rounded()
 		let y = ((bounds.height - cardHeight) / 2).rounded()
 		cardView.frame = NSRect(x: x, y: y, width: cardWidth, height: cardHeight)
+		cardClipView.frame = cardView.bounds
+		cardView.layer?.shadowPath = CGPath(
+			roundedRect: cardView.bounds,
+			cornerWidth: Self.cardCornerRadius,
+			cornerHeight: Self.cardCornerRadius,
+			transform: nil
+		)
 
 		let barHeight = min(Self.topBarHeight, cardHeight)
 		topBarHostingView.frame = NSRect(

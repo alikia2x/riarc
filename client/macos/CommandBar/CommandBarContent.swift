@@ -3,7 +3,6 @@ import SwiftUI
 
 struct CommandBarContent: View {
 	@ObservedObject var model: CommandBarViewModel
-	@FocusState private var inputFocused: Bool
 
 	private var colors: BrowserColors { model.colors }
 
@@ -21,16 +20,22 @@ struct CommandBarContent: View {
 				}
 				.frame(width: 18, height: 18)
 				.accessibilityHidden(true)
-				TextField("Search or enter URL...", text: $model.text)
-					.textFieldStyle(.plain)
-					.font(.system(size: 18, weight: .medium))
-					.foregroundColor(Color(nsColor: colors.commandText))
-					.focused($inputFocused)
-					.onSubmit { model.submit() }
-					.onChange(of: model.text) { _, value in model.textChanged(value) }
-					.onExitCommand {
-						if model.hasMarkedText?() != true { model.onDismiss?() }
-					}
+				CommandBarInputField(
+					text: $model.text,
+					placeholder: "Search or enter URL...",
+					font: .systemFont(ofSize: 18, weight: .medium),
+					textColor: colors.commandText,
+					selectionFillColor: model.selectionFillColor,
+					selectionTextColor: model.selectionTextColor,
+					presentationID: model.presentationID,
+					isPresented: model.isPresented,
+					onTextChanged: { value in model.textChanged(value) },
+					onMoveSelection: { delta in model.moveSelection(by: delta) },
+					onSubmit: { model.submit() },
+					onCancel: { model.onDismiss?() },
+					onFieldReady: { field in model.onFieldReady?(field) }
+				)
+				.frame(minHeight: 24, maxHeight: 26)
 			}
 			.padding(.horizontal, 22)
 			.frame(height: 64)
@@ -60,12 +65,6 @@ struct CommandBarContent: View {
 		.overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(nsColor: colors.commandBorder), lineWidth: 1))
 		.padding(48)
 		.transaction { $0.animation = nil }
-		.onChange(of: model.presentationID) { _, _ in inputFocused = true }
-		.onChange(of: model.isPresented) { _, presented in inputFocused = presented }
-		.onChange(of: inputFocused) { _, focused in
-			if focused { model.onFocus?() }
-		}
-		.onAppear { inputFocused = model.isPresented }
 	}
 }
 

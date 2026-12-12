@@ -50,6 +50,11 @@ struct SidebarFolderRowView: View {
 					.focused($renameFocused)
 					.onSubmit { commitRename() }
 					.onExitCommand { cancelRename() }
+					.onChange(of: renameFocused) { wasFocused, isNowFocused in
+						if wasFocused && !isNowFocused && isRenaming {
+							commitRename()
+						}
+					}
 			} else {
 				Text(node.title.isEmpty ? "Folder" : node.title)
 					.font(.system(size: 13.5, weight: .medium))
@@ -73,11 +78,10 @@ struct SidebarFolderRowView: View {
 				.strokeBorder(isDropIntoTarget ? Color.accentColor : Color.clear, lineWidth: isDropIntoTarget ? 1.5 : 0)
 		)
 		.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius))
-		.onTapGesture(count: 2) {
-			beginRename()
-		}
 		.onTapGesture {
-			model.toggleFolderCollapsed(node.id)
+			if !isRenaming {
+				model.toggleFolderCollapsed(node.id)
+			}
 		}
 		.onHover { hovered = $0 }
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
@@ -119,6 +123,9 @@ struct SidebarFolderRowView: View {
 			Button("Delete Folder", role: .destructive) {
 				model.deleteFolder(node.id)
 			}
+		}
+		.onChange(of: model.popoverDismissToken) { _, _ in
+			showingAppearance = false
 		}
 	}
 

@@ -25,6 +25,7 @@ bool CanLookUpSelection(content::RenderFrameHost *rfh);
 void LookUpSelection(content::RenderFrameHost *rfh);
 bool HandleUnhandledKeyboardEvent(content::WebContents *contents,
 								  const input::NativeWebKeyboardEvent &event);
+void EnsureBookmarksMenuPlaceholder();
 int RunEngineMain(int argc, const char *const *argv);
 
 } // namespace riarc::platform

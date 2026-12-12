@@ -126,6 +126,10 @@ struct SidebarSpaceSwitcherView: View {
 		}
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: model.snapshot.activeSpaceID)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: showingPlusPopover)
+		.onChange(of: model.popoverDismissToken) { _, _ in
+			showingPlusPopover = false
+			renamingSpace = nil
+		}
 	}
 
 	private func commitSpaceRename(_ space: SidebarSpaceItem) {
@@ -334,6 +338,11 @@ private struct SidebarSpaceButton: View {
 			) { createdName in
 				model.createProfileAndAssignSpace(space.id, profileName: createdName)
 			}
+		}
+		.onChange(of: model.popoverDismissToken) { _, _ in
+			showingIconPicker = false
+			showingThemePicker = false
+			showingNewProfile = false
 		}
 	}
 }

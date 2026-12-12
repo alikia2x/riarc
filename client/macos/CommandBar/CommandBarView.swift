@@ -16,7 +16,7 @@ final class CommandBarView: NSView {
 	private let content: NSHostingView<CommandBarContent>
 	private let panel = NSView()
 	private let glass = NSVisualEffectView()
-	private var keyMonitor: Any?
+	private weak var inputField: NSTextField?
 	private(set) var panelFrame = NSRect.zero
 	var selectedSuggestion: Int { model.snapshot.selected }
 	var hasExplicitSelection: Bool { model.snapshot.explicitSelection }
@@ -27,6 +27,7 @@ final class CommandBarView: NSView {
 		self.model = model
 		content = NSHostingView(rootView: CommandBarContent(model: model))
 		super.init(frame: frame)
+		wantsLayer = true
 		isHidden = true
 		panel.wantsLayer = true
 		panel.layer?.masksToBounds = false
@@ -46,42 +47,14 @@ final class CommandBarView: NSView {
 			delegate?.commandBarSubmit(self.model.text, newTab: self.model.newTab)
 		}
 		model.onDismiss = { [weak self] in self?.dismiss() }
-		model.onFocus = { [weak self] in
-			DispatchQueue.main.async { [weak self] in
-				guard let self, self.model.isPresented,
-				      let editor = self.window?.firstResponder as? NSTextView else { return }
-				let selectionFill = self.model.colors.commandSelectionColor(for: self.model.activeTheme)
-				let selectionText = self.model.colors.commandSelectionTextColor(for: self.model.activeTheme)
-				editor.selectedTextAttributes = [
-					.backgroundColor: selectionFill,
-					.foregroundColor: selectionText
-				]
-				if !self.model.text.isEmpty {
-					editor.selectAll(nil)
-				}
-			}
-		}
+		model.onFieldReady = { [weak self] field in self?.inputField = field }
 		model.hasMarkedText = { [weak self] in (self?.window?.firstResponder as? NSTextView)?.hasMarkedText() ?? false }
-		// The native field editor consumes vertical arrows before SwiftUI's
-		// movement commands. Route only unmodified arrows while this input owns
-		// focus, leaving marked-text navigation to the input method.
-		keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-			guard let self, !isHidden, event.window === window,
-				let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor,
-				!editor.hasMarkedText(),
-				event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
-				event.keyCode == 125 || event.keyCode == 126 else { return event }
-			model.moveSelection(by: event.keyCode == 125 ? 1 : -1)
-			return nil
-		}
 		updateAppearance()
 	}
 
 	override var isHidden: Bool {
 		didSet { if isHidden { model.isPresented = false } }
 	}
-
-	deinit { if let keyMonitor { NSEvent.removeMonitor(keyMonitor) } }
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
@@ -91,6 +64,7 @@ final class CommandBarView: NSView {
 		preserveExplicitSelection: Bool = true
 	) {
 		model.update(values, selected: selectedIndex, preserveExplicitSelection: preserveExplicitSelection)
+		syncListHeight()
 		needsLayout = true
 		layoutSubtreeIfNeeded()
 	}
@@ -120,14 +94,30 @@ final class CommandBarView: NSView {
 		panel.layer?.shadowOffset = CGSize(width: 0, height: -10)
 	}
 
+	private func computedListHeight(for size: NSSize) -> CGFloat {
+		let top = size.height * Self.topInsetRatio
+		return min(CGFloat(model.snapshot.suggestions.count) * 50, max(0, size.height - top - 94))
+	}
+
+	private func syncListHeight() {
+		let listHeight = computedListHeight(for: bounds.size)
+		if model.listHeight != listHeight {
+			model.listHeight = listHeight
+		}
+	}
+
+	override func setFrameSize(_ newSize: NSSize) {
+		super.setFrameSize(newSize)
+		syncListHeight()
+	}
+
 	override func layout() {
 		super.layout()
 		let width = min(Self.compactWidth, max(0, bounds.width - 64))
 		let top = bounds.height * Self.topInsetRatio
-		let listHeight = min(CGFloat(model.snapshot.suggestions.count) * 50, max(0, bounds.height - top - 94))
+		let listHeight = computedListHeight(for: bounds.size)
 		let height = 64 + (model.snapshot.suggestions.isEmpty ? 0 : listHeight + 15)
 		panelFrame = NSRect(x: bounds.midX - width / 2, y: bounds.maxY - top - height, width: width, height: height)
-		if model.listHeight != listHeight { model.listHeight = listHeight }
 		panel.frame = panelFrame
 		glass.frame = panel.bounds
 		panel.layer?.shadowPath = CGPath(roundedRect: panel.bounds,
@@ -150,11 +140,46 @@ final class CommandBarView: NSView {
 	}
 
 	func show(newTab: Bool, value: String, favicon: NSImage? = nil, theme: SpaceTheme = .default) {
-		model.show(newTab: newTab, text: value, favicon: favicon, theme: theme)
 		isHidden = false
+		model.show(newTab: newTab, text: value, favicon: favicon, theme: theme)
+		syncListHeight()
 		needsLayout = true
 		layoutSubtreeIfNeeded()
+		focusInput(initialValue: value)
 		delegate?.commandBarChanged(value, cursorUTF8: value.utf8.count)
+	}
+
+	private func focusInput(initialValue: String) {
+		let expectedPresentationID = model.presentationID
+		let shouldSelectAll = !initialValue.isEmpty
+		if let field = inputField {
+			if field.stringValue != initialValue {
+				field.stringValue = initialValue
+			}
+			_ = CommandBarInputField.focus(
+				field,
+				textColor: model.colors.commandText,
+				selectionFillColor: model.selectionFillColor,
+				selectionTextColor: model.selectionTextColor,
+				selectAll: shouldSelectAll
+			)
+		}
+		DispatchQueue.main.async { [weak self] in
+			guard let self,
+			      !self.isHidden,
+			      self.model.isPresented,
+			      self.model.presentationID == expectedPresentationID,
+			      let field = self.inputField else { return }
+			let allowSelectAll = shouldSelectAll && field.stringValue == initialValue
+			_ = CommandBarInputField.focus(
+				field,
+				textColor: self.model.colors.commandText,
+				selectionFillColor: self.model.selectionFillColor,
+				selectionTextColor: self.model.selectionTextColor,
+				selectAll: allowSelectAll,
+				onlySelectIfFocusing: true
+			)
+		}
 	}
 
 	func dismiss() {

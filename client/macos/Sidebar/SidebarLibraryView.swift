@@ -79,6 +79,9 @@ struct SidebarLibraryView: View {
 			.id(model.snapshot.activeProfile?.id)
 		}
 		.frame(width: 356)
+		.onChange(of: model.popoverDismissToken) { _, _ in
+			showingSettings = false
+		}
 	}
 }
 

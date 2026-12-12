@@ -287,6 +287,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		state.liveTabStates.removeAll()
 		state.pendingNavigations.removeAll()
 		state.pendingActivationItemIDs.removeAll()
+		state.pendingOpenURLs.removeAll()
 		state.clearIntentionalClosingHandles()
 		state.activeAttachedHandle = nil
 		state.attachedHandles.removeAll()

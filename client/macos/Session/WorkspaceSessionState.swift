@@ -126,6 +126,7 @@ final class WorkspaceSessionState {
 
 	var pendingNavigations: [ri_handle: String] = [:]
 	var pendingActivationItemIDs: [UUID: UUID] = [:]
+	var pendingOpenURLs: [UUID: [String]] = [:]
 	var pendingScrollRestore: [UUID: SavedScrollPosition] = [:]
 	var downloadRecordIDsBySDKID: [UInt64: UUID] = [:]
 	var downloadTabItemIDsByRecordID: [UUID: UUID] = [:]

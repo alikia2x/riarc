@@ -365,6 +365,7 @@ final class SidebarViewModel: ObservableObject {
 	@Published var isLibraryPresented = false
 	@Published var isCreatingSpace = false
 	@Published var previewedTheme: SpaceTheme?
+	@Published var popoverDismissToken: Int = 0
 	private(set) var draggedItemID: UUID?
 	private var dragToken: UUID?
 	private var pendingDropToken: UUID?
@@ -751,6 +752,13 @@ final class SidebarViewModel: ObservableObject {
 		isLibraryPresented = true
 	}
 
+	func dismissAllPopovers() {
+		if isLibraryPresented {
+			isLibraryPresented = false
+		}
+		popoverDismissToken &+= 1
+	}
+
 	static func finderItemProvider(for record: DownloadRecord) -> NSItemProvider? {
 		guard let url = record.finderDragURL else { return nil }
 		return NSItemProvider(contentsOf: url)
@@ -937,11 +945,11 @@ final class SidebarViewModel: ObservableObject {
 					candidate = .after(itemID)
 				}
 			} else {
-				if verticalFraction < 0.25 {
+				if verticalFraction < 0.38 {
 					candidate = .before(itemID)
-				} else if verticalFraction <= 0.75, canDrop(draggedItemID, at: .splitWith(itemID)) {
+				} else if verticalFraction <= 0.62, canDrop(draggedItemID, at: .splitWith(itemID)) {
 					candidate = .splitWith(itemID)
-				} else if verticalFraction > 0.75 {
+				} else if verticalFraction > 0.62 {
 					candidate = .after(itemID)
 				} else {
 					candidate = verticalFraction < 0.5 ? .before(itemID) : .after(itemID)

@@ -59,6 +59,7 @@ extension BrowserSessionCoordinator {
 			state.downloadRecordIDsBySDKID.removeValue(forKey: sdkID)
 		}
 		state.pendingActivationItemIDs.removeValue(forKey: profileID)
+		state.pendingOpenURLs.removeValue(forKey: profileID)
 		state.faviconStores.removeValue(forKey: profileID)?.close()
 		if let omnibar = state.omnibarHandles.removeValue(forKey: profileID) {
 			_ = api.pointee.omnibar_close?(omnibar)
@@ -1275,7 +1276,21 @@ extension BrowserSessionCoordinator {
 			closeLiveHandleOnly(for: itemID, clearRecoveryState: false)
 		}
 		if state.isProfileReady(item.profileID) {
-			if instantiateAndAttach(item) {
+			let isInActiveSplitGroup: Bool = {
+				guard let group = state.splitGroup(forItem: item.id),
+				      state.splitMembers(for: group.id).count >= 2 else { return false }
+				return state.activeSplitGroup?.id == group.id
+			}()
+			if isInActiveSplitGroup {
+				if ensureLiveHandle(for: item) != nil {
+					recoveryMonitor.clearState(for: itemID)
+				}
+				syncStageForActiveSelection()
+			} else if state.activeItem?.id == item.id {
+				if instantiateAndAttach(item) {
+					recoveryMonitor.clearState(for: itemID)
+				}
+			} else if ensureLiveHandle(for: item) != nil {
 				recoveryMonitor.clearState(for: itemID)
 			}
 		} else {
@@ -2265,7 +2280,7 @@ extension BrowserSessionCoordinator {
 	func canPerform(_ command: BrowserCommand) -> Bool {
 		switch command {
 		case .newTab, .editLocation:
-			return state.isActiveProfileReady
+			return state.activeSpace != nil
 		case .newSplit:
 			guard state.isActiveProfileReady,
 			      state.activeSpace != nil,
@@ -2336,7 +2351,7 @@ extension BrowserSessionCoordinator {
 		     .toggleMuteTab, .print, .toggleDevTools:
 			return state.activeAttachedHandle != nil
 		case .copyCleanURL:
-			return !(state.activeItem?.effectiveURL ?? "").isEmpty
+			return !SidebarHeaderView.isBlankOrEmptyURL(state.activeItem?.effectiveURL ?? "")
 		case .showHistory, .showDownloads, .openLibrary:
 			return state.isActiveProfileReady
 		}
@@ -2457,6 +2472,20 @@ extension BrowserSessionCoordinator {
 		alert.beginSheetModal(for: window, completionHandler: nil)
 	}
 
+	func prepareForOverlayFocus() {
+		cancelContextMenu()
+		layout.sidebar.model.dismissAllPopovers()
+		if showWindow && (!window.isVisible || !window.isKeyWindow) {
+			window.makeKeyAndOrderFront(nil)
+		}
+		if let attached = state.activeAttachedHandle {
+			_ = api.pointee.tab_resign_focus?(attached)
+		}
+		if let peek = state.activePeek {
+			_ = api.pointee.tab_resign_focus?(peek.handle)
+		}
+	}
+
 	func perform(_ command: BrowserCommand) {
 		guard canPerform(command) else { return }
 		switch command {
@@ -2468,29 +2497,45 @@ extension BrowserSessionCoordinator {
 			}
 			layout.apply(p)
 		case .newTab:
-			cancelContextMenu()
+			if !layout.commandBar.isHidden && layout.commandBar.model.newTab {
+				layout.commandBar.dismiss()
+				return
+			}
+			guard let activeSpace = state.activeSpace else { return }
+			prepareForOverlayFocus()
 			if !layout.inlineURLBar.isHidden {
 				layout.inlineURLBar.hideSilently()
 			}
+			if !state.isActiveProfileReady {
+				openProfileIfNeeded(activeSpace.profileID)
+			}
 			activeOmnibarSurface = .commandBar
-			layout.commandBar.show(newTab: true, value: "", theme: state.activeSpace?.theme ?? .default)
+			layout.commandBar.show(newTab: true, value: "", theme: activeSpace.theme)
 			refresh()
 		case .newSplit:
-			_ = createNewSplitPane()
+			if createNewSplitPane() != nil {
+				perform(.editLocation)
+			}
 		case .newWindow:
 			if showWindow {
 				window.makeKeyAndOrderFront(nil)
+				NSApp.activate(ignoringOtherApps: true)
 			}
 		case .editLocation:
-			cancelContextMenu()
+			guard let activeSpace = state.activeSpace else { return }
+			prepareForOverlayFocus()
 			if !layout.inlineURLBar.isHidden {
 				layout.inlineURLBar.hideSilently()
 			}
+			if !state.isActiveProfileReady {
+				openProfileIfNeeded(activeSpace.profileID)
+			}
 			activeOmnibarSurface = .commandBar
-			let url = state.activeItem?.effectiveURL ?? ""
-			let cached = state.activeFaviconStore?.image(forPageURL: url)
-			let itemFavicon = state.activeItem.flatMap { state.faviconImagesByItemID[$0.id] }
-			layout.commandBar.show(newTab: false, value: url, favicon: cached ?? itemFavicon, theme: state.activeSpace?.theme ?? .default)
+			let rawURL = state.activeItem?.effectiveURL ?? ""
+			let url = SidebarHeaderView.isBlankOrEmptyURL(rawURL) ? "" : rawURL
+			let cached = url.isEmpty ? nil : state.activeFaviconStore?.image(forPageURL: url)
+			let itemFavicon = url.isEmpty ? nil : state.activeItem.flatMap { state.faviconImagesByItemID[$0.id] }
+			layout.commandBar.show(newTab: false, value: url, favicon: cached ?? itemFavicon, theme: activeSpace.theme)
 			refresh()
 		case .closeTab(let target):
 			if target == nil && !layout.commandBar.isHidden {
@@ -2576,7 +2621,7 @@ extension BrowserSessionCoordinator {
 			}
 		case .newSpace:
 			guard !state.snapshot.profiles.isEmpty else { return }
-			cancelContextMenu()
+			prepareForOverlayFocus()
 			if isAnyOmnibarOpen {
 				commandBarDismiss()
 			}
@@ -2643,7 +2688,6 @@ extension BrowserSessionCoordinator {
 
 	func shouldRouteKeyEquivalentToWebView(_ command: BrowserCommand) -> Bool {
 		guard command == .undoWorkspace || command == .redoWorkspace else { return false }
-		guard !canPerform(command) else { return false }
 		guard let responderView = window.firstResponder as? NSView else { return false }
 		return responderView.isDescendant(of: layout.stage.webHostView)
 			|| responderView.isDescendant(of: layout.stage.splitContainerView)
@@ -3160,21 +3204,25 @@ extension BrowserSessionCoordinator {
 	}
 
 	func sidebarOpenInlineURLBar() {
-		guard state.isActiveProfileReady else { return }
-		cancelContextMenu()
+		guard let activeSpace = state.activeSpace else { return }
+		prepareForOverlayFocus()
 		if !layout.commandBar.isHidden {
 			layout.commandBar.isHidden = true
 			layout.commandBar.model.reset()
 		}
+		if !state.isActiveProfileReady {
+			openProfileIfNeeded(activeSpace.profileID)
+		}
 		activeOmnibarSurface = .inlineURLBar
-		let url = state.activeItem?.effectiveURL ?? ""
-		let cached = state.activeFaviconStore?.image(forPageURL: url)
-		let itemFavicon = state.activeItem.flatMap { state.faviconImagesByItemID[$0.id] }
+		let rawURL = state.activeItem?.effectiveURL ?? ""
+		let url = SidebarHeaderView.isBlankOrEmptyURL(rawURL) ? "" : rawURL
+		let cached = url.isEmpty ? nil : state.activeFaviconStore?.image(forPageURL: url)
+		let itemFavicon = url.isEmpty ? nil : state.activeItem.flatMap { state.faviconImagesByItemID[$0.id] }
 		let anchorRect = layout.sidebar.urlBarAnchorFrameInSuperview
 		layout.inlineURLBar.show(
 			value: url,
 			favicon: cached ?? itemFavicon,
-			theme: state.activeSpace?.theme ?? .default,
+			theme: activeSpace.theme,
 			anchorRect: anchorRect,
 			newTab: false
 		)

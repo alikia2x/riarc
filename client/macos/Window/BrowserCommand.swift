@@ -197,6 +197,71 @@ enum BrowserCommand: Equatable {
         .selectNextTab, .selectPreviousTab, .quit
     ]
 
+    private static func ansiKey(for keyCode: UInt16) -> String? {
+        switch keyCode {
+        case 0: return "a"
+        case 1: return "s"
+        case 2: return "d"
+        case 3: return "f"
+        case 4: return "h"
+        case 5: return "g"
+        case 6: return "z"
+        case 7: return "x"
+        case 8: return "c"
+        case 9: return "v"
+        case 11: return "b"
+        case 12: return "q"
+        case 13: return "w"
+        case 14: return "e"
+        case 15: return "r"
+        case 16: return "y"
+        case 17: return "t"
+        case 18: return "1"
+        case 19: return "2"
+        case 20: return "3"
+        case 21: return "4"
+        case 22: return "6"
+        case 23: return "5"
+        case 24: return "="
+        case 25: return "9"
+        case 26: return "7"
+        case 27: return "-"
+        case 28: return "8"
+        case 29: return "0"
+        case 30: return "]"
+        case 31: return "o"
+        case 32: return "u"
+        case 33: return "["
+        case 34: return "i"
+        case 35: return "p"
+        case 37: return "l"
+        case 38: return "j"
+        case 40: return "k"
+        case 45: return "n"
+        case 46: return "m"
+        case 47: return "."
+        case 48: return "\t"
+        case 69: return "+"
+        case 78: return "-"
+        default: return nil
+        }
+    }
+
+    private static func resolvedKey(for event: NSEvent) -> String? {
+        if event.keyCode == 48 {
+            return "\t"
+        }
+        if let chars = event.charactersIgnoringModifiers, !chars.isEmpty {
+            let isPrintableASCII = chars.unicodeScalars.allSatisfy { scalar in
+                scalar.value >= 0x20 && scalar.value < 0x7F
+            }
+            if isPrintableASCII {
+                return chars.lowercased()
+            }
+        }
+        return ansiKey(for: event.keyCode)
+    }
+
     init?(event: NSEvent) {
         guard event.type == .keyDown else { return nil }
         let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
@@ -215,37 +280,56 @@ enum BrowserCommand: Equatable {
                 self = .selectPreviousTab
                 return
             default:
-                break
+                if let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first {
+                    switch Int(scalar.value) {
+                    case NSLeftArrowFunctionKey:
+                        self = .selectPreviousSpace
+                        return
+                    case NSRightArrowFunctionKey:
+                        self = .selectNextSpace
+                        return
+                    case NSDownArrowFunctionKey:
+                        self = .selectNextTab
+                        return
+                    case NSUpArrowFunctionKey:
+                        self = .selectPreviousTab
+                        return
+                    default:
+                        break
+                    }
+                }
             }
         }
+        let key = Self.resolvedKey(for: event)
         if flags == .control {
-            if let chars = event.charactersIgnoringModifiers,
-               chars.count == 1,
-               let digit = Int(chars),
-               (1...9).contains(digit) {
+            if let key, key.count == 1, let digit = Int(key), (1...9).contains(digit) {
                 self = .selectSpace(digit)
+                return
+            }
+            if key == "+" {
+                self = .newSplit
                 return
             }
         }
         if flags == .command {
-            if let chars = event.charactersIgnoringModifiers,
-               chars.count == 1,
-               let digit = Int(chars),
-               (1...9).contains(digit) {
+            if let key, key.count == 1, let digit = Int(key), (1...9).contains(digit) {
                 self = .selectTab(digit)
                 return
             }
         }
-        let key = event.keyCode == 48 ? "\t" : event.charactersIgnoringModifiers?.lowercased()
-        if flags == [.control, .shift] && (key == "=" || key == "+") {
+        if flags == [.control, .shift] && (key == "=" || key == "+" || event.keyCode == 24) {
             self = .newSplit
             return
         }
-        if (flags == .command || flags == [.command, .shift]) && (key == "=" || key == "+") {
+        if (flags == .command || flags == [.command, .shift]) && (key == "=" || key == "+" || event.keyCode == 24 || event.keyCode == 69) {
             self = .zoomIn
             return
         }
-        guard let command = Self.shortcuts.first(where: {
+        if flags == .command && (key == "-" || event.keyCode == 27 || event.keyCode == 78) {
+            self = .zoomOut
+            return
+        }
+        guard let key, let command = Self.shortcuts.first(where: {
             $0.keyEquivalentModifierMask == flags && $0.keyEquivalent.lowercased() == key
         }) else { return nil }
         self = command
@@ -253,12 +337,14 @@ enum BrowserCommand: Equatable {
 }
 
 protocol WindowCommandDelegate: AnyObject {
+    func canPerform(_ command: BrowserCommand) -> Bool
     func perform(_ command: BrowserCommand)
     func handleEscapeKey() -> Bool
     func shouldRouteKeyEquivalentToWebView(_ command: BrowserCommand) -> Bool
 }
 
 extension WindowCommandDelegate {
+    func canPerform(_ command: BrowserCommand) -> Bool { true }
     func handleEscapeKey() -> Bool { false }
     func shouldRouteKeyEquivalentToWebView(_ command: BrowserCommand) -> Bool { false }
 }

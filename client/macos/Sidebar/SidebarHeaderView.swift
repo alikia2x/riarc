@@ -8,8 +8,13 @@ struct SidebarHeaderView: View {
 	@State private var locationHovered = false
 	@State private var showingSiteControls = false
 
+	static func isBlankOrEmptyURL(_ rawURL: String) -> Bool {
+		let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+		return trimmed.isEmpty || trimmed == "about:blank"
+	}
+
 	static func displayHost(for rawURL: String) -> String {
-		guard !rawURL.isEmpty else { return "Search or Enter URL..." }
+		guard !isBlankOrEmptyURL(rawURL) else { return "Search or Enter URL..." }
 		if let host = URL(string: rawURL)?.host, !host.isEmpty {
 			return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
 		}
@@ -21,7 +26,7 @@ struct SidebarHeaderView: View {
 	}
 
 	private var isEmptyLocation: Bool {
-		model.snapshot.locationURL.isEmpty
+		Self.isBlankOrEmptyURL(model.snapshot.locationURL)
 	}
 
 	private var location: String {
@@ -150,6 +155,9 @@ struct SidebarHeaderView: View {
 		.padding(.top, 8)
 		.padding(.bottom, 6)
 		.frame(height: model.isCreatingSpace ? 40 : 80)
+		.onChange(of: model.popoverDismissToken) { _, _ in
+			showingSiteControls = false
+		}
 	}
 
 	private func control(_ symbol: String, command: BrowserCommand, enabled: Bool = true) -> some View {

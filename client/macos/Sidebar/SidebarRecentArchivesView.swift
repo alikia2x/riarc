@@ -13,6 +13,14 @@ struct SidebarRecentArchivesView: View {
 		return formatter
 	}()
 
+	static func relativeTimestamp(for date: Date, relativeTo referenceDate: Date = Date()) -> String {
+		let elapsed = referenceDate.timeIntervalSince(date)
+		if elapsed < 5 {
+			return "Just now"
+		}
+		return relativeFormatter.localizedString(for: date, relativeTo: referenceDate)
+	}
+
 	private var filteredArchives: [ArchiveRecord] {
 		SidebarViewModel.filteredArchives(model.snapshot.recentArchives, matching: searchQuery)
 	}
@@ -77,7 +85,7 @@ struct SidebarRecentArchivesView: View {
 						ForEach(filteredArchives) { record in
 							ArchiveRowView(
 								record: record,
-								relativeTimestamp: Self.relativeFormatter.localizedString(
+								relativeTimestamp: Self.relativeTimestamp(
 									for: record.archivedAt,
 									relativeTo: Date()
 								),

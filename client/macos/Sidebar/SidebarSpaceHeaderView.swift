@@ -113,6 +113,11 @@ struct SidebarSpaceHeaderView: View {
 								renameState.cancel()
 								renameFocused = false
 							}
+							.onChange(of: renameFocused) { wasFocused, isNowFocused in
+								if wasFocused && !isNowFocused && renameState.isRenaming {
+									commitRename(space)
+								}
+							}
 					} else {
 						Text(space.name)
 							.font(.system(size: 13, weight: .semibold))
@@ -141,9 +146,6 @@ struct SidebarSpaceHeaderView: View {
 				.padding(.vertical, 4)
 				.frame(height: 28)
 				.contentShape(Rectangle())
-				.onTapGesture(count: 2) {
-					beginRename(space)
-				}
 				.onTapGesture {
 					if hasPinnedItems && !renameState.isRenaming {
 						model.togglePinnedSectionCollapsed(space.id)
@@ -193,6 +195,12 @@ struct SidebarSpaceHeaderView: View {
 		.onChange(of: model.snapshot.activeSpace?.id) { _, _ in
 			renameState.sync(activeSpace: model.snapshot.activeSpace)
 			renameFocused = false
+			showingIconPicker = false
+			showingThemePicker = false
+			showingNewProfile = false
+			isMenuOpen = false
+		}
+		.onChange(of: model.popoverDismissToken) { _, _ in
 			showingIconPicker = false
 			showingThemePicker = false
 			showingNewProfile = false

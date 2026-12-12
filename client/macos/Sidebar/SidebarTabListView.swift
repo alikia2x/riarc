@@ -207,6 +207,11 @@ struct SidebarTabRowView: View {
 						.focused($renameFocused)
 						.onSubmit { commitRename() }
 						.onExitCommand { cancelRename() }
+						.onChange(of: renameFocused) { wasFocused, isNowFocused in
+							if wasFocused && !isNowFocused && isRenaming {
+								commitRename()
+							}
+						}
 				} else {
 					Text(node.title.isEmpty ? "New Tab" : node.title)
 						.font(.system(size: 14, weight: active ? .medium : .regular))
@@ -600,9 +605,9 @@ private struct SidebarSplitRowDropDelegate: DropDelegate {
 	private func resolvedTarget(_ info: DropInfo) -> SidebarDropTarget? {
 		guard let first = nodes.first, let last = nodes.last else { return nil }
 		let fraction = min(1, max(0, info.location.y / SidebarAppearance.rowHeight))
-		if fraction < 0.25 {
+		if fraction < 0.38 {
 			return model.target(for: first.id, verticalFraction: 0.1)
-		} else if fraction <= 0.75 {
+		} else if fraction <= 0.62 {
 			return model.target(for: first.id, verticalFraction: 0.5)
 		} else {
 			return model.target(for: last.id, verticalFraction: 0.9)

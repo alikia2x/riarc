@@ -272,6 +272,9 @@ private struct SidebarFavoriteTileView: View {
 			Button(item.isLive ? "Unload Tab" : "Close") { model.closeItem(id: item.id) }
 				.disabled(!item.isLive)
 		}
+		.onChange(of: model.popoverDismissToken) { _, _ in
+			showingRename = false
+		}
 	}
 
 	private func commitRename() {

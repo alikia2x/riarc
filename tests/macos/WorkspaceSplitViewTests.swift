@@ -14,6 +14,7 @@ enum WorkspaceSplitViewTests {
 		testLinkPeekPopupsContextMenuNonSidebarEventsAndPromotions()
 		testLinkPeekDismissalCmdWAndProfileCloseTeardown()
 		testChallengerAndReviewerRegressions()
+		testSplitReloadPreservesSiblingsPeekShadowAndNarrowDropBand()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -1011,6 +1012,61 @@ enum WorkspaceSplitViewTests {
 		verify4.close()
 		precondition(snap4.items.count == 1)
 	}
+
+	static func testSplitReloadPreservesSiblingsPeekShadowAndNarrowDropBand() {
+		// 1. StagePeekContainerView separates shadow container from clipping container.
+		let peekContainer = StagePeekContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+		peekContainer.model.isPresented = true
+		peekContainer.syncVisibilityAndLayout()
+		precondition(peekContainer.cardView.layer?.masksToBounds == false,
+		             "outer Peek card shadow container must not clip its drop shadow")
+		precondition(peekContainer.cardClipView.layer?.masksToBounds == true,
+		             "inner Peek card clip container must clip rounded corners")
+		precondition(peekContainer.cardView.layer?.shadowPath != nil)
+
+		// 2. Sidebar split-drop band is narrowed to middle 0.38...0.62 so reordering is effortless.
+		let (_, _, _, items) = makeStoreFixture()
+		let model = SidebarViewModel()
+		let nodes = items.prefix(2).map {
+			SidebarTreeNode(id: $0.id, kind: .tab, title: $0.title, urlString: $0.currentURL, isLive: true, section: .today)
+		}
+		var snap = SidebarSnapshot()
+		snap.todayNodes = nodes
+		model.update(snap)
+		_ = model.beginDrag(items[0].id)
+		precondition(model.target(for: items[1].id, verticalFraction: 0.30) == .before(items[1].id),
+		             "upper third (0.30) must reorder before rather than split")
+		precondition(model.target(for: items[1].id, verticalFraction: 0.50) == .splitWith(items[1].id),
+		             "center band (0.50) must offer split drop")
+		precondition(model.target(for: items[1].id, verticalFraction: 0.70) == .after(items[1].id),
+		             "lower third (0.70) must reorder after rather than split")
+
+		// 3. reloadItem recreating a crashed/unloaded handle inside a Split View preserves sibling panes.
+		MockSplitSDK.reset()
+		MockSplitSDK.failNextReload = true
+		var api = MockSplitSDK.makeAPI()
+		withUnsafePointer(to: &api) { ptr in
+			let (store, _, _, splitItemsList) = makeStoreFixture()
+			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { session.stop() }
+			MockSplitSDK.emit(RI_PROFILE_READY)
+
+			session.activateItem(splitItemsList[0].id)
+			_ = session.splitItems([splitItemsList[0].id, splitItemsList[1].id])
+			precondition(session.stageView.paneViews.count == 2)
+			let siblingHandle = session.liveHandle(for: splitItemsList[1].id)!
+			precondition(session.state.attachedHandles.contains(siblingHandle))
+
+			// Reloading pane 0 when tab_reload fails recreates handle 0 via syncStageForActiveSelection
+			// without detaching sibling pane 1.
+			session.reloadItem(splitItemsList[0].id)
+			precondition(session.stageView.paneViews.count == 2,
+			             "reloading a split pane must preserve both panes in the stage")
+			precondition(session.state.attachedHandles.contains(siblingHandle),
+			             "reloading one split pane must not detach sibling panes")
+			precondition(session.liveHandle(for: splitItemsList[0].id) != nil)
+		}
+	}
 }
 
 private enum MockSplitSDK {
@@ -1027,6 +1083,7 @@ private enum MockSplitSDK {
 	static var enforceNoLiveTabsOnProfileClose = false
 	static var closedProfiles: [ri_handle] = []
 	static var profileCloseReturnedBusy = false
+	static var failNextReload = false
 
 	static func reset() {
 		callback = nil
@@ -1042,6 +1099,7 @@ private enum MockSplitSDK {
 		enforceNoLiveTabsOnProfileClose = false
 		closedProfiles.removeAll()
 		profileCloseReturnedBusy = false
+		failNextReload = false
 	}
 
 	static func emit(_ type: ri_event_type, tab: ri_handle = 0, code: Int32 = Int32(RI_OK.rawValue)) {
@@ -1210,6 +1268,13 @@ private enum MockSplitSDK {
 		}
 		api.tab_focus = { handle in
 			precondition(MockSplitSDK.live.contains(handle))
+			return RI_OK
+		}
+		api.tab_reload = { _, _ in
+			if MockSplitSDK.failNextReload {
+				MockSplitSDK.failNextReload = false
+				return RI_FAILED
+			}
 			return RI_OK
 		}
 		api.tab_respond_navigation_policy = { reqID, decision in

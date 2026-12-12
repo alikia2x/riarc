@@ -10,7 +10,7 @@ final class SidebarInlineURLBarView: NSView {
 	let model: CommandBarViewModel
 	private let content: NSHostingView<SidebarInlineURLBarContent>
 	private let panel = NSView()
-	private var keyMonitor: Any?
+	private weak var inputField: NSTextField?
 	private var anchorRect: NSRect?
 	private(set) var panelFrame = NSRect.zero
 	var selectedSuggestion: Int { model.snapshot.selected }
@@ -22,6 +22,7 @@ final class SidebarInlineURLBarView: NSView {
 		self.model = model
 		content = NSHostingView(rootView: SidebarInlineURLBarContent(model: model))
 		super.init(frame: frame)
+		wantsLayer = true
 		isHidden = true
 		panel.wantsLayer = true
 		panel.layer?.masksToBounds = false
@@ -37,31 +38,8 @@ final class SidebarInlineURLBarView: NSView {
 			delegate?.commandBarSubmit(self.model.text, newTab: self.model.newTab)
 		}
 		model.onDismiss = { [weak self] in self?.dismiss() }
-		model.onFocus = { [weak self] in
-			DispatchQueue.main.async { [weak self] in
-				guard let self, self.model.isPresented,
-				      let editor = self.window?.firstResponder as? NSTextView else { return }
-				let selectionFill = self.model.colors.commandSelectionColor(for: self.model.activeTheme)
-				let selectionText = self.model.colors.commandSelectionTextColor(for: self.model.activeTheme)
-				editor.selectedTextAttributes = [
-					.backgroundColor: selectionFill,
-					.foregroundColor: selectionText
-				]
-				if !self.model.text.isEmpty {
-					editor.selectAll(nil)
-				}
-			}
-		}
+		model.onFieldReady = { [weak self] field in self?.inputField = field }
 		model.hasMarkedText = { [weak self] in (self?.window?.firstResponder as? NSTextView)?.hasMarkedText() ?? false }
-		keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-			guard let self, !isHidden, event.window === window,
-			      let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor,
-			      !editor.hasMarkedText(),
-			      event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
-			      event.keyCode == 125 || event.keyCode == 126 else { return event }
-			model.moveSelection(by: event.keyCode == 125 ? 1 : -1)
-			return nil
-		}
 		updateAppearance()
 	}
 
@@ -74,8 +52,6 @@ final class SidebarInlineURLBarView: NSView {
 		}
 	}
 
-	deinit { if let keyMonitor { NSEvent.removeMonitor(keyMonitor) } }
-
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
 	func updateSuggestions(
@@ -84,6 +60,7 @@ final class SidebarInlineURLBarView: NSView {
 		preserveExplicitSelection: Bool = true
 	) {
 		model.update(values, selected: selectedIndex, preserveExplicitSelection: preserveExplicitSelection)
+		syncListHeight()
 		needsLayout = true
 		layoutSubtreeIfNeeded()
 	}
@@ -115,16 +92,33 @@ final class SidebarInlineURLBarView: NSView {
 		panel.layer?.shadowOffset = CGSize(width: 0, height: -8)
 	}
 
+	private func computedListHeight(for size: NSSize) -> CGFloat {
+		let anchorTopY = min(size.height - 12, anchorRect?.maxY ?? max(48, size.height - 48))
+		let inputHeight: CGFloat = 40
+		return min(CGFloat(model.snapshot.suggestions.count) * 42, max(0, anchorTopY - inputHeight - 20))
+	}
+
+	private func syncListHeight() {
+		let listHeight = computedListHeight(for: bounds.size)
+		if model.listHeight != listHeight {
+			model.listHeight = listHeight
+		}
+	}
+
+	override func setFrameSize(_ newSize: NSSize) {
+		super.setFrameSize(newSize)
+		syncListHeight()
+	}
+
 	override func layout() {
 		super.layout()
 		let anchorX = max(8, anchorRect?.minX ?? 8)
 		let anchorTopY = min(bounds.height - 12, anchorRect?.maxY ?? max(48, bounds.height - 48))
 		let width = min(Self.preferredWidth, max(240, bounds.width - anchorX - 16))
 		let inputHeight: CGFloat = 40
-		let listHeight = min(CGFloat(model.snapshot.suggestions.count) * 42, max(0, anchorTopY - inputHeight - 20))
+		let listHeight = computedListHeight(for: bounds.size)
 		let height = inputHeight + (model.snapshot.suggestions.isEmpty ? 0 : listHeight + 12)
 		panelFrame = NSRect(x: anchorX, y: max(12, anchorTopY - height), width: width, height: height)
-		if model.listHeight != listHeight { model.listHeight = listHeight }
 		panel.frame = panelFrame
 		panel.layer?.shadowPath = CGPath(
 			roundedRect: panel.bounds,
@@ -156,11 +150,46 @@ final class SidebarInlineURLBarView: NSView {
 		newTab: Bool = false
 	) {
 		self.anchorRect = anchorRect
-		model.show(newTab: newTab, text: value, favicon: favicon, theme: theme)
 		isHidden = false
+		model.show(newTab: newTab, text: value, favicon: favicon, theme: theme)
+		syncListHeight()
 		needsLayout = true
 		layoutSubtreeIfNeeded()
+		focusInput(initialValue: value)
 		delegate?.commandBarChanged(value, cursorUTF8: value.utf8.count)
+	}
+
+	private func focusInput(initialValue: String) {
+		let expectedPresentationID = model.presentationID
+		let shouldSelectAll = !initialValue.isEmpty
+		if let field = inputField {
+			if field.stringValue != initialValue {
+				field.stringValue = initialValue
+			}
+			_ = CommandBarInputField.focus(
+				field,
+				textColor: model.colors.commandText,
+				selectionFillColor: model.selectionFillColor,
+				selectionTextColor: model.selectionTextColor,
+				selectAll: shouldSelectAll
+			)
+		}
+		DispatchQueue.main.async { [weak self] in
+			guard let self,
+			      !self.isHidden,
+			      self.model.isPresented,
+			      self.model.presentationID == expectedPresentationID,
+			      let field = self.inputField else { return }
+			let allowSelectAll = shouldSelectAll && field.stringValue == initialValue
+			_ = CommandBarInputField.focus(
+				field,
+				textColor: self.model.colors.commandText,
+				selectionFillColor: self.model.selectionFillColor,
+				selectionTextColor: self.model.selectionTextColor,
+				selectAll: allowSelectAll,
+				onlySelectIfFocusing: true
+			)
+		}
 	}
 
 	func dismiss() {
@@ -198,7 +227,6 @@ final class SidebarInlineURLBarView: NSView {
 
 private struct SidebarInlineURLBarContent: View {
 	@ObservedObject var model: CommandBarViewModel
-	@FocusState private var inputFocused: Bool
 
 	private var colors: BrowserColors { model.colors }
 
@@ -217,16 +245,22 @@ private struct SidebarInlineURLBarContent: View {
 				.frame(width: 16, height: 16)
 				.accessibilityHidden(true)
 
-				TextField("Search or Enter URL...", text: $model.text)
-					.textFieldStyle(.plain)
-					.font(.system(size: 13.5, weight: .medium))
-					.foregroundColor(Color(nsColor: colors.commandText))
-					.focused($inputFocused)
-					.onSubmit { model.submit() }
-					.onChange(of: model.text) { _, value in model.textChanged(value) }
-					.onExitCommand {
-						if model.hasMarkedText?() != true { model.onDismiss?() }
-					}
+				CommandBarInputField(
+					text: $model.text,
+					placeholder: "Search or Enter URL...",
+					font: .systemFont(ofSize: 13.5, weight: .medium),
+					textColor: colors.commandText,
+					selectionFillColor: model.selectionFillColor,
+					selectionTextColor: model.selectionTextColor,
+					presentationID: model.presentationID,
+					isPresented: model.isPresented,
+					onTextChanged: { value in model.textChanged(value) },
+					onMoveSelection: { delta in model.moveSelection(by: delta) },
+					onSubmit: { model.submit() },
+					onCancel: { model.onDismiss?() },
+					onFieldReady: { field in model.onFieldReady?(field) }
+				)
+				.frame(minHeight: 20, maxHeight: 22)
 			}
 			.padding(.horizontal, 14)
 			.frame(height: 40)
@@ -270,11 +304,5 @@ private struct SidebarInlineURLBarContent: View {
 		.clipShape(RoundedRectangle(cornerRadius: SidebarInlineURLBarView.panelRadius))
 		.padding(36)
 		.transaction { $0.animation = nil }
-		.onChange(of: model.presentationID) { _, _ in inputFocused = true }
-		.onChange(of: model.isPresented) { _, presented in inputFocused = presented }
-		.onChange(of: inputFocused) { _, focused in
-			if focused { model.onFocus?() }
-		}
-		.onAppear { inputFocused = model.isPresented }
 	}
 }

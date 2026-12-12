@@ -262,6 +262,10 @@ struct SidebarCreateSpaceView: View {
 				nameFocused = true
 			}
 		}
+		.onChange(of: model.popoverDismissToken) { _, _ in
+			showingIconPicker = false
+			showingThemePicker = false
+		}
 	}
 
 	private func submitIfValid() {

@@ -66,6 +66,7 @@ final class CommandBarViewModel: ObservableObject {
 	var onSubmit: (() -> Void)?
 	var onDismiss: (() -> Void)?
 	var onFocus: (() -> Void)?
+	var onFieldReady: ((NSTextField) -> Void)?
 	var hasMarkedText: (() -> Bool)?
 	private var reportedText = ""
 

@@ -49,6 +49,9 @@ final class ArcWindow: NSWindow {
 					return super.performKeyEquivalent(with: event)
 				}
 			}
+			guard commandDelegate?.canPerform(command) == true else {
+				return super.performKeyEquivalent(with: event)
+			}
 			commandDelegate?.perform(command)
 			return true
 		}

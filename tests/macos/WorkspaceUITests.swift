@@ -17,6 +17,7 @@ enum WorkspaceUITests {
 		testBezelProgressPillInlineURLDisambiguationAndThemePicker()
 		testPinnedSectionCollapsePersistenceAndKeyboardNav()
 		testCreateSpacePreviewClearedOnSwitchOrActivate()
+		testWave1CommandBarShortcutsLifecycleAndRuntimeFixes()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -603,7 +604,8 @@ enum WorkspaceUITests {
 				let selectTab5MenuItem = findMenuItem(title: BrowserCommand.selectTab(5).title)!
 				precondition(!coordinator.validateMenuItem(selectTab5MenuItem),
 				             "Cmd+5 must be disabled when only 4 visible tabs exist")
-				precondition(window.performKeyEquivalent(with: makeEvent("5", .command, 23)))
+				precondition(!window.performKeyEquivalent(with: makeEvent("5", .command, 23)),
+				             "performKeyEquivalent must not swallow Cmd+5 when canPerform is false")
 				precondition(coordinator.activeItem?.id == todayTab.id)
 				precondition(window.performKeyEquivalent(with: makeEvent("9", .command, 25)))
 				precondition(coordinator.activeItem?.id == todayTab.id)
@@ -1589,6 +1591,117 @@ enum WorkspaceUITests {
 			preconditionFailure("testCreateSpacePreviewClearedOnSwitchOrActivate failed: \(error)")
 		}
 	}
+
+	static func testWave1CommandBarShortcutsLifecycleAndRuntimeFixes() {
+		// 1. Non-Latin layout physical keyCode fallback and normalized Ctrl+Shift+= / Cmd+Opt+Up/Down.
+		func makeEvent(_ chars: String, _ flags: NSEvent.ModifierFlags, _ keyCode: UInt16) -> NSEvent {
+			NSEvent.keyEvent(
+				with: .keyDown,
+				location: .zero,
+				modifierFlags: flags,
+				timestamp: 0,
+				windowNumber: 0,
+				context: nil,
+				characters: chars,
+				charactersIgnoringModifiers: chars,
+				isARepeat: false,
+				keyCode: keyCode
+			)!
+		}
+		precondition(BrowserCommand(event: makeEvent("\u{0435}", .command, 17)) == .newTab,
+		             "non-Latin Cmd+T must resolve via physical ANSI keyCode")
+		precondition(BrowserCommand(event: makeEvent("\u{0434}", .command, 37)) == .editLocation,
+		             "non-Latin Cmd+L must resolve via physical ANSI keyCode")
+		precondition(BrowserCommand(event: makeEvent("\u{0446}", .command, 13)) == .closeTab(),
+		             "non-Latin Cmd+W must resolve via physical ANSI keyCode")
+		precondition(BrowserCommand(event: makeEvent("\u{044F}", .command, 6)) == .undoWorkspace,
+		             "non-Latin Cmd+Z must resolve via physical ANSI keyCode")
+		precondition(BrowserCommand(event: makeEvent("\u{3114}", .command, 17)) == .newTab,
+		             "Bopomofo Cmd+T must resolve via physical ANSI keyCode")
+		precondition(BrowserCommand(event: makeEvent("+", [.control, .shift], 24)) == .newSplit)
+		precondition(BrowserCommand(event: makeEvent("+", .control, 24)) == .newSplit)
+		precondition(BrowserCommand(event: makeEvent("=", [.control, .shift], 24)) == .newSplit)
+		precondition(BrowserCommand(event: makeEvent("", [.command, .option], 125)) == .selectNextTab)
+		precondition(BrowserCommand(event: makeEvent("", [.command, .option], 126)) == .selectPreviousTab)
+
+		// 2. about:blank URL bar handling and relative archive timestamp clamping.
+		precondition(SidebarHeaderView.isBlankOrEmptyURL(""))
+		precondition(SidebarHeaderView.isBlankOrEmptyURL("about:blank"))
+		precondition(SidebarHeaderView.isBlankOrEmptyURL("  ABOUT:BLANK "))
+		precondition(!SidebarHeaderView.isBlankOrEmptyURL("https://example.com"))
+		precondition(SidebarHeaderView.displayHost(for: "about:blank") == "Search or Enter URL...")
+		let now = Date()
+		precondition(SidebarRecentArchivesView.relativeTimestamp(for: now, relativeTo: now) == "Just now")
+		precondition(SidebarRecentArchivesView.relativeTimestamp(for: now.addingTimeInterval(2), relativeTo: now) == "Just now")
+		precondition(SidebarRecentArchivesView.relativeTimestamp(for: now.addingTimeInterval(-3), relativeTo: now) == "Just now")
+		precondition(SidebarRecentArchivesView.relativeTimestamp(for: now.addingTimeInterval(-120), relativeTo: now) != "Just now")
+
+		// 3. Fallback URL resolution.
+		precondition(BrowserSessionCoordinator.fallbackNavigationURL(for: "https://example.com") == "https://example.com")
+		precondition(BrowserSessionCoordinator.fallbackNavigationURL(for: "example.com") == "https://example.com")
+		precondition(BrowserSessionCoordinator.fallbackNavigationURL(for: "localhost:3000") == "http://localhost:3000")
+		precondition(BrowserSessionCoordinator.fallbackNavigationURL(for: "swift appkit")?.hasPrefix("https://www.google.com/search?q=") == true)
+
+		// 4. Command Bar toggle on Cmd+T, popover dismissal, pre-profile-ready fallback, and RI_OPEN_URL_REQUESTED.
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("wave1.sqlite")
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", iconName: "sparkles", theme: .ocean, sortOrder: 0)
+
+		UIMockSDK.reset()
+		var api = UIMockSDK.makeAPI()
+
+		do {
+			let seed = try WorkspaceStore(databaseURL: dbURL)
+			try seed.applyImport(profiles: [profile], spaces: [space], items: [], boosts: [], setActiveSpaceID: space.id)
+			seed.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+				let layout = window.contentView as! ArcLayoutContainerView
+				let model = layout.sidebar.model
+
+				// Pre-profile-ready: Cmd+T is allowed, dismisses open Library popover, and toggles off on second Cmd+T.
+				model.isLibraryPresented = true
+				let dismissTokenBefore = model.popoverDismissToken
+				precondition(coordinator.canPerform(.newTab), "Cmd+T must not block before RI_PROFILE_READY")
+				precondition(coordinator.canPerform(.editLocation), "Cmd+L must not block before RI_PROFILE_READY")
+				coordinator.perform(.newTab)
+				precondition(!layout.commandBar.isHidden, "Cmd+T must open Command Bar before profile ready")
+				precondition(!model.isLibraryPresented && model.popoverDismissToken == dismissTokenBefore + 1,
+				             "opening Command Bar must dismiss open sidebar popovers")
+				coordinator.perform(.newTab)
+				precondition(layout.commandBar.isHidden, "second Cmd+T in .newTab mode must toggle Command Bar closed")
+
+				// Pre-profile-ready RI_OPEN_URL_REQUESTED queues URL until RI_PROFILE_READY.
+				UIMockSDK.emitOpenURL("https://queued.example/")
+				precondition(UIMockSDK.createdURLs.isEmpty, "URL requested before profile ready must wait in pending queue")
+				UIMockSDK.emitProfileReady(profile: coordinator.profileHandle(for: profile.id)!)
+				precondition(UIMockSDK.createdURLs.contains("https://queued.example/"),
+				             "RI_PROFILE_READY must drain queued RI_OPEN_URL_REQUESTED URLs")
+				precondition(coordinator.activeItem?.effectiveURL == "https://queued.example/")
+
+				// Opening Command Bar while a web tab is attached resigns web view focus.
+				let resignBefore = UIMockSDK.resignedFocusCount
+				coordinator.perform(.editLocation)
+				precondition(!layout.commandBar.isHidden)
+				precondition(UIMockSDK.resignedFocusCount == resignBefore + 1,
+				             "opening Command Bar must resign focus from active web tab")
+				coordinator.commandBarDismiss()
+
+				// Post-profile-ready RI_OPEN_URL_REQUESTED opens immediately.
+				UIMockSDK.emitOpenURL("https://immediate.example/")
+				precondition(UIMockSDK.createdURLs.contains("https://immediate.example/"))
+				precondition(coordinator.activeItem?.effectiveURL == "https://immediate.example/")
+			}
+		} catch {
+			preconditionFailure("testWave1CommandBarShortcutsLifecycleAndRuntimeFixes failed: \(error)")
+		}
+	}
 }
 
 private enum UIMockSDK {
@@ -1601,6 +1714,8 @@ private enum UIMockSDK {
 	static var queriedRequestID: UInt64 = 0
 	static var acceptedTargetTab: ri_handle?
 	static var failNextClose = false
+	static var resignedFocusCount = 0
+	static var createdURLs: [String] = []
 
 	static func reset() {
 		callback = nil
@@ -1612,6 +1727,8 @@ private enum UIMockSDK {
 		queriedRequestID = 0
 		acceptedTargetTab = nil
 		failNextClose = false
+		resignedFocusCount = 0
+		createdURLs.removeAll()
 	}
 
 	static func emitProfileReady(profile: ri_handle) {
@@ -1621,6 +1738,16 @@ private enum UIMockSDK {
 		event.profile = profile
 		event.code = Int32(RI_OK.rawValue)
 		withUnsafePointer(to: &event) { callback?(context, $0) }
+	}
+
+	static func emitOpenURL(_ url: String) {
+		url.withCString { cURL in
+			var event = ri_event()
+			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+			event.type = RI_OPEN_URL_REQUESTED
+			event.url = cURL
+			withUnsafePointer(to: &event) { callback?(context, $0) }
+		}
 	}
 
 	static func emitNavigation(_ type: ri_event_type, profile: ri_handle, tab: ri_handle, url: String) {
@@ -1733,7 +1860,10 @@ private enum UIMockSDK {
 		api.favicon_close = { _ in RI_OK }
 		api.favicon_cancel = { _ in RI_OK }
 		api.favicon_query = { _, _, _ in RI_OK }
-		api.tab_create = { _, _, outTab in
+		api.tab_create = { _, rawURL, outTab in
+			if let rawURL {
+				UIMockSDK.createdURLs.append(String(cString: rawURL))
+			}
 			let handle = UIMockSDK.nextHandle
 			UIMockSDK.nextHandle += 1
 			UIMockSDK.liveTabs.insert(handle)
@@ -1758,6 +1888,10 @@ private enum UIMockSDK {
 			return RI_OK
 		}
 		api.tab_focus = { _ in RI_OK }
+		api.tab_resign_focus = { _ in
+			UIMockSDK.resignedFocusCount += 1
+			return RI_OK
+		}
 		api.tab_navigate = { _, _ in RI_OK }
 		return api
 	}
