@@ -14,6 +14,8 @@ enum WorkspaceUITests {
 		testCommandBarZeroQueryTabsActionsFocusRingAndSpaceTint()
 		testInlineURLBarAnchoredOpenSubmitDismiss()
 		testSpaceTitleHeaderProjectionAndPinnedRemoval()
+		testBezelProgressPillInlineURLDisambiguationAndThemePicker()
+		testPinnedSectionCollapsePersistenceAndKeyboardNav()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -855,9 +857,10 @@ enum WorkspaceUITests {
 		defer { try? FileManager.default.removeItem(at: tempDir) }
 		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
 
-		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
-		var workSpace = SpaceRecord(profileID: profile.id, name: "Work", iconName: "briefcase", theme: .ocean, sortOrder: 0)
-		let devSpace = SpaceRecord(profileID: profile.id, name: "Dev", iconName: "terminal", theme: .forest, sortOrder: 1)
+		let baseDate = Date(timeIntervalSince1970: 1_760_005_000)
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0, createdAt: baseDate)
+		var workSpace = SpaceRecord(profileID: profile.id, name: "Work", iconName: "briefcase", theme: .ocean, sortOrder: 0, createdAt: baseDate)
+		let devSpace = SpaceRecord(profileID: profile.id, name: "Dev", iconName: "terminal", theme: .forest, sortOrder: 1, createdAt: baseDate.addingTimeInterval(1))
 
 		let favActive = SidebarItemRecord(
 			profileID: profile.id,
@@ -866,7 +869,8 @@ enum WorkspaceUITests {
 			kind: .tab,
 			title: "Active Favorite",
 			anchorURL: "https://mail.work.example/",
-			sortOrder: 0
+			sortOrder: 0,
+			createdAt: baseDate.addingTimeInterval(1)
 		)
 		let favInactive = SidebarItemRecord(
 			profileID: profile.id,
@@ -875,7 +879,8 @@ enum WorkspaceUITests {
 			kind: .tab,
 			title: "Inactive Favorite",
 			anchorURL: "https://calendar.work.example/",
-			sortOrder: 1
+			sortOrder: 1,
+			createdAt: baseDate.addingTimeInterval(2)
 		)
 		let workTab1 = SidebarItemRecord(
 			profileID: profile.id,
@@ -884,7 +889,8 @@ enum WorkspaceUITests {
 			kind: .tab,
 			title: "Docs Home",
 			currentURL: "https://docs.work.example/",
-			sortOrder: 0
+			sortOrder: 0,
+			createdAt: baseDate.addingTimeInterval(10)
 		)
 		let workTab2 = SidebarItemRecord(
 			profileID: profile.id,
@@ -893,7 +899,8 @@ enum WorkspaceUITests {
 			kind: .tab,
 			title: "Mixkit Audio",
 			currentURL: "https://mixkit.co/free-stock-music/",
-			sortOrder: 1
+			sortOrder: 1,
+			createdAt: baseDate.addingTimeInterval(20)
 		)
 		let workTab3 = SidebarItemRecord(
 			profileID: profile.id,
@@ -902,7 +909,8 @@ enum WorkspaceUITests {
 			kind: .tab,
 			title: "Release Notes",
 			currentURL: "https://releases.work.example/",
-			sortOrder: 2
+			sortOrder: 2,
+			createdAt: baseDate.addingTimeInterval(30)
 		)
 		let devTab = SidebarItemRecord(
 			profileID: profile.id,
@@ -911,7 +919,8 @@ enum WorkspaceUITests {
 			kind: .tab,
 			title: "Crawler Control Panel",
 			anchorURL: "https://dev.example/crawler",
-			sortOrder: 0
+			sortOrder: 0,
+			createdAt: baseDate.addingTimeInterval(40)
 		)
 		workSpace.activeItemID = favActive.id
 
@@ -1051,7 +1060,10 @@ enum WorkspaceUITests {
 				precondition(layout.commandBar.isHidden, "inline URL bar must keep centered Command Bar hidden")
 				precondition(model.snapshot.commandBarFocusTarget == .none)
 				precondition(layout.inlineURLBar.queryText == "https://example.com/")
-				precondition(layout.inlineURLBar.panelFrame.minX >= 12 && layout.inlineURLBar.panelFrame.width <= SidebarInlineURLBarView.preferredWidth)
+				precondition(layout.inlineURLBar.panelFrame.minX >= 8 && layout.inlineURLBar.panelFrame.width <= SidebarInlineURLBarView.preferredWidth)
+				let trafficHostInLayout = layout.sidebar.convert(layout.sidebar.trafficLightHost.frame, to: layout)
+				precondition(layout.inlineURLBar.panelFrame.maxY <= trafficHostInLayout.minY,
+				             "inline URL bar must anchor strictly below traffic lights and toolbar")
 
 				// Esc dismisses inline URL bar
 				precondition(coordinator.handleEscapeKey())
@@ -1323,6 +1335,185 @@ enum WorkspaceUITests {
 			}
 		} catch {
 			preconditionFailure("testSpaceTitleHeaderProjectionAndPinnedRemoval failed: \(error)")
+		}
+	}
+
+	static func testBezelProgressPillInlineURLDisambiguationAndThemePicker() {
+		let suggestions = [
+			CommandBarSuggestion(title: "Google", detail: "google.com", kind: .web),
+			CommandBarSuggestion(title: "Docs", detail: "alpha.example", kind: .web),
+			CommandBarSuggestion(title: "Docs", detail: "beta.example", kind: .web),
+			CommandBarSuggestion(title: "Search query", detail: "", kind: .search),
+			CommandBarSuggestion(title: "Old Page", detail: "archive.example", kind: .archive)
+		]
+		precondition(SidebarInlineURLBarView.disambiguatedDetail(at: 0, in: suggestions) == nil,
+		             "unique web suggestion in inline URL bar must omit redundant domain detail")
+		precondition(SidebarInlineURLBarView.disambiguatedDetail(at: 1, in: suggestions) == "alpha.example",
+		             "duplicate titles with distinct URLs must display disambiguating domain")
+		precondition(SidebarInlineURLBarView.disambiguatedDetail(at: 2, in: suggestions) == "beta.example")
+		precondition(SidebarInlineURLBarView.disambiguatedDetail(at: 3, in: suggestions) == nil)
+		precondition(SidebarInlineURLBarView.disambiguatedDetail(at: 4, in: suggestions) == "archive.example")
+
+		// Theme picker pure transformations
+		var theme = SpaceTheme.default
+		let c1 = SidebarThemePickerPopover.color(at: CGPoint(x: 40, y: 120), in: CGSize(width: 236, height: 214), appearance: "light")
+		theme = SidebarThemePickerPopover.updatedTheme(theme, settingStopAt: 0, to: c1)
+		precondition(theme.style == .solid && theme.colors.count == 1)
+		theme = SidebarThemePickerPopover.addingStop(to: theme)
+		precondition(theme.style == .gradient && theme.colors.count == 2)
+		theme = SidebarThemePickerPopover.addingStop(to: theme)
+		precondition(theme.style == .gradient && theme.colors.count == 3)
+		theme = SidebarThemePickerPopover.removingStop(from: theme, at: 1)
+		precondition(theme.style == .gradient && theme.colors.count == 2)
+		theme = SidebarThemePickerPopover.removingStop(from: theme, at: 0)
+		precondition(theme.style == .solid && theme.colors.count == 1)
+
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		UIMockSDK.reset()
+		var api = UIMockSDK.makeAPI()
+		do {
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			try store.bootstrapIfNeeded()
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+				let pHandle = coordinator.profileHandle(for: coordinator.activeProfile!.id)!
+				UIMockSDK.emitProfileReady(profile: pHandle)
+
+				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+				let layout = window.contentView as! ArcLayoutContainerView
+				let model = layout.sidebar.model
+
+				// Bezel loading progress pill synced from tab loading events
+				let tabHandle = UIMockSDK.emitPopup(profile: pHandle, sourceTab: 0, url: "https://loading.example/")
+				var navStart = ri_event()
+				navStart.struct_size = UInt32(MemoryLayout<ri_event>.size)
+				navStart.type = RI_NAVIGATION_STARTED
+				navStart.profile = pHandle
+				navStart.tab = tabHandle
+				withUnsafePointer(to: &navStart) { UIMockSDK.callback?(UIMockSDK.context, $0) }
+				precondition(layout.isBezelProgressActive && !layout.bezelProgressView.isHidden)
+
+				var progressEvt = ri_event()
+				progressEvt.struct_size = UInt32(MemoryLayout<ri_event>.size)
+				progressEvt.type = RI_LOAD_PROGRESS_CHANGED
+				progressEvt.profile = pHandle
+				progressEvt.tab = tabHandle
+				progressEvt.progress = 0.6
+				withUnsafePointer(to: &progressEvt) { UIMockSDK.callback?(UIMockSDK.context, $0) }
+				precondition(abs(layout.bezelProgressFraction - 0.6) < 0.01)
+
+				UIMockSDK.emitNavigation(RI_NAVIGATION_FINISHED, profile: pHandle, tab: tabHandle, url: "https://loading.example/")
+				precondition(!layout.isBezelProgressActive)
+
+				// Full-sidebar Create a Space flow + live theme preview + cancel revert + create with new profile
+				coordinator.perform(.newSpace)
+				precondition(model.isCreatingSpace)
+				model.previewTheme(.ocean)
+				precondition(layout.activeTheme == .ocean)
+				precondition(coordinator.handleEscapeKey(), "Escape must cancel Create a Space panel")
+				precondition(!model.isCreatingSpace && layout.activeTheme == .default)
+
+				coordinator.perform(.newSpace)
+				precondition(model.isCreatingSpace)
+				model.createSpace(
+					name: "Studio",
+					iconName: "🎨",
+					theme: .sunset,
+					profileID: nil,
+					newProfileName: "Studio Profile"
+				)
+				precondition(!model.isCreatingSpace)
+				precondition(coordinator.activeSpace?.name == "Studio" && coordinator.activeSpace?.iconName == "🎨")
+				precondition(coordinator.activeSpace?.theme == .sunset && layout.activeTheme == .sunset)
+				precondition(coordinator.activeProfile?.name == "Studio Profile")
+			}
+		} catch {
+			preconditionFailure("testBezelProgressPillInlineURLDisambiguationAndThemePicker failed: \(error)")
+		}
+	}
+
+	static func testPinnedSectionCollapsePersistenceAndKeyboardNav() {
+		let makeEvent: (String, NSEvent.ModifierFlags, UInt16) -> NSEvent = { chars, flags, keyCode in
+			NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+			                 timestamp: 0, windowNumber: 0, context: nil,
+			                 characters: chars, charactersIgnoringModifiers: chars,
+			                 isARepeat: false, keyCode: keyCode)!
+		}
+
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let spaceA = SpaceRecord(profileID: profile.id, name: "Work", iconName: "briefcase", theme: .ocean, sortOrder: 0)
+		let spaceB = SpaceRecord(profileID: profile.id, name: "Play", iconName: "flame", theme: .sunset, sortOrder: 1)
+		let fav = SidebarItemRecord(profileID: profile.id, spaceID: nil, section: .favorite, kind: .tab, title: "Mail", anchorURL: "https://mail.example/", sortOrder: 0)
+		let pin1 = SidebarItemRecord(profileID: profile.id, spaceID: spaceA.id, section: .pinned, kind: .tab, title: "Docs", anchorURL: "https://docs.example/", sortOrder: 0)
+		let today1 = SidebarItemRecord(profileID: profile.id, spaceID: spaceA.id, section: .today, kind: .tab, title: "Today", currentURL: "https://today.example/", sortOrder: 0)
+
+		UIMockSDK.reset()
+		var api = UIMockSDK.makeAPI()
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [spaceA, spaceB],
+				items: [fav, pin1, today1],
+				boosts: [],
+				setActiveSpaceID: spaceA.id
+			)
+			seedStore.close()
+
+			do {
+				let store = try WorkspaceStore(databaseURL: dbURL)
+				withUnsafePointer(to: &api) { pointer in
+					let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+					defer { coordinator.stop() }
+					let pHandle = coordinator.profileHandle(for: profile.id)!
+					UIMockSDK.emitProfileReady(profile: pHandle)
+
+					let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+					let model = coordinator.sidebarView.model
+
+					precondition(!model.snapshot.isPinnedSectionCollapsed)
+					precondition(coordinator.visibleTabItems.map(\.id) == [fav.id, pin1.id, today1.id])
+
+					// Collapse Pinned section in Space A
+					model.togglePinnedSectionCollapsed(spaceA.id)
+					precondition(model.snapshot.isPinnedSectionCollapsed)
+					precondition(model.visiblePinnedNodes.isEmpty)
+					precondition(coordinator.visibleTabItems.map(\.id) == [fav.id, today1.id],
+					             "collapsed Pinned section must skip pinned tabs in visibleTabItems")
+					precondition(coordinator.displayedItems.map(\.id) == [fav.id, pin1.id, today1.id],
+					             "displayedItems must retain pinned tabs for close fallback")
+
+					// Cmd+1..9 and Option+Cmd+Down skip collapsed Pinned section
+					precondition(window.performKeyEquivalent(with: makeEvent("1", .command, 18)))
+					precondition(coordinator.activeItem?.id == fav.id)
+					precondition(window.performKeyEquivalent(with: makeEvent("2", .command, 19)))
+					precondition(coordinator.activeItem?.id == today1.id,
+					             "Cmd+2 must skip collapsed Pinned section and select Today tab")
+					precondition(window.performKeyEquivalent(with: makeEvent("", [.command, .option, .numericPad], 126)))
+					precondition(coordinator.activeItem?.id == fav.id)
+
+					// Create Folder targeting non-active Space B from Unified Space Menu
+					model.createFolder(title: "Play Folder", spaceID: spaceB.id)
+					precondition(coordinator.snapshot.items.contains { $0.spaceID == spaceB.id && $0.kind == .folder && $0.title == "Play Folder" })
+				}
+			}
+
+			// Reopen store to verify collapsed_pinned_space_ids persistence
+			let reopened = try WorkspaceStore(databaseURL: dbURL)
+			let reloadedSnapshot = try reopened.loadSnapshot()
+			precondition(reloadedSnapshot.collapsedPinnedSpaceIDs.contains(spaceA.id),
+			             "collapsed Pinned section state must persist in workspace_meta across restarts")
+			reopened.close()
+		} catch {
+			preconditionFailure("testPinnedSectionCollapsePersistenceAndKeyboardNav failed: \(error)")
 		}
 	}
 }

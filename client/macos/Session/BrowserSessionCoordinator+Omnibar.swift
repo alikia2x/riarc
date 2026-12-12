@@ -401,7 +401,14 @@ extension BrowserSessionCoordinator {
 			let title = (isSearch || description.isEmpty) ? contents : description
 			let fillIntoEdit = candidate.fill_into_edit.map { String(cString: $0) } ?? ""
 			if !isSearch, let normalized = FaviconStore.canonicalURL(address) {
+				if seenURLs.contains(normalized) {
+					continue
+				}
 				seenURLs.insert(normalized)
+			} else if isSearch,
+			          let normalizedContents = FaviconStore.canonicalURL(contents),
+			          seenURLs.contains(normalizedContents) {
+				continue
 			}
 			entries.append(.omnibar(candidateID: candidate.candidate_id, url: address, title: title))
 			keys.append("omnibar\n" + address + "\n" + fillIntoEdit)

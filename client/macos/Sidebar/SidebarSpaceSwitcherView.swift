@@ -6,12 +6,12 @@ struct SidebarSpaceSwitcherView: View {
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-	@State private var showingCreateSpace = false
+	@State private var showingPlusPopover = false
 	@State private var renamingSpace: SidebarSpaceItem?
 	@State private var renameDraft = ""
 
 	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: model.snapshot.activeTheme, systemColorScheme: colorScheme)
+		SidebarAppearance.adaptiveColors(for: model.previewedTheme ?? model.snapshot.activeTheme, systemColorScheme: colorScheme)
 	}
 
 	static func activeDownloadProgress(for downloads: [DownloadRecord]) -> Double? {
@@ -62,8 +62,6 @@ struct SidebarSpaceSwitcherView: View {
 					.id(model.snapshot.activeProfile?.id)
 			}
 
-			Spacer(minLength: 4)
-
 			ScrollView(.horizontal, showsIndicators: false) {
 				HStack(spacing: 4) {
 					ForEach(model.snapshot.spaces) { space in
@@ -80,48 +78,27 @@ struct SidebarSpaceSwitcherView: View {
 				}
 				.padding(.vertical, 2)
 			}
-			.fixedSize(horizontal: true, vertical: false)
-			.frame(maxWidth: .infinity, alignment: .center)
+			.frame(maxWidth: .infinity, alignment: .leading)
 
-			Spacer(minLength: 4)
-
-			Menu {
-				Button {
-					model.createFolder(title: "New Folder", parentFolderID: nil)
-				} label: {
-					Label("New Folder", systemImage: "folder.badge.plus")
-				}
-
-				Button {
-					showingCreateSpace = true
-				} label: {
-					Label("New Space", systemImage: "plus.rectangle.on.folder")
-				}
-
-				Divider()
-
-				Menu("Import…") {
-					ForEach(ImportSource.allCases, id: \.self) { source in
-						Button(source.displayName) {
-							model.perform(.importWorkspace(source))
-						}
-					}
-				}
+			Button {
+				showingPlusPopover.toggle()
 			} label: {
-				Image(systemName: "plus")
-					.font(.system(size: 13, weight: .regular))
-					.foregroundColor(Color(nsColor: colors.toolbarIcon))
+				Image(systemName: showingPlusPopover ? "xmark" : "plus")
+					.font(.system(size: 13, weight: showingPlusPopover ? .semibold : .regular))
+					.foregroundColor(Color(nsColor: showingPlusPopover ? colors.text : colors.toolbarIcon))
 					.frame(width: 24, height: 24)
-					.contentShape(RoundedRectangle(cornerRadius: 6))
+					.background(
+						RoundedRectangle(cornerRadius: 7)
+							.fill(showingPlusPopover ? Color(nsColor: colors.selected) : .clear)
+					)
+					.contentShape(RoundedRectangle(cornerRadius: 7))
 			}
-			.menuStyle(.borderlessButton)
-			.menuIndicator(.hidden)
-			.fixedSize()
+			.buttonStyle(.plain)
 			.focusable(false)
-			.help("New Folder, Space, or Import")
-			.accessibilityLabel(Text("Create or Import"))
-			.popover(isPresented: $showingCreateSpace, arrowEdge: .top) {
-				CreateSpacePopover(model: model, isPresented: $showingCreateSpace)
+			.help("New Space, Folder, or Tab")
+			.accessibilityLabel(Text(showingPlusPopover ? "Close Create Menu" : "Create Menu"))
+			.popover(isPresented: $showingPlusPopover, arrowEdge: .top) {
+				SidebarPlusActionPopover(model: model, isPresented: $showingPlusPopover)
 			}
 		}
 		.padding(.horizontal, 10)
@@ -148,6 +125,7 @@ struct SidebarSpaceSwitcherView: View {
 			.padding(10)
 		}
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: model.snapshot.activeSpaceID)
+		.animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: showingPlusPopover)
 	}
 
 	private func commitSpaceRename(_ space: SidebarSpaceItem) {
@@ -158,6 +136,90 @@ struct SidebarSpaceSwitcherView: View {
 	}
 }
 
+private struct SidebarPlusActionPopover: View {
+	@ObservedObject var model: SidebarViewModel
+	@Binding var isPresented: Bool
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: 2) {
+			SidebarPlusActionRow(
+				title: "New Space",
+				symbol: "plus.rectangle.on.folder",
+				shortcut: nil
+			) {
+				isPresented = false
+				model.beginCreateSpace()
+			}
+
+			SidebarPlusActionRow(
+				title: "New Folder",
+				symbol: "folder",
+				shortcut: nil
+			) {
+				isPresented = false
+				model.createFolder(title: "New Folder", parentFolderID: nil)
+			}
+			.disabled(model.snapshot.activeSpace == nil)
+
+			Divider()
+				.padding(.vertical, 4)
+				.padding(.horizontal, 6)
+
+			SidebarPlusActionRow(
+				title: "New Tab",
+				symbol: "plus.square",
+				shortcut: "⌘T"
+			) {
+				isPresented = false
+				model.perform(.newTab)
+			}
+		}
+		.padding(8)
+		.frame(width: 212)
+	}
+}
+
+private struct SidebarPlusActionRow: View {
+	let title: String
+	let symbol: String
+	let shortcut: String?
+	let action: () -> Void
+	@State private var hovered = false
+
+	var body: some View {
+		Button(action: action) {
+			HStack(spacing: 10) {
+				Image(systemName: symbol)
+					.font(.system(size: 13.5, weight: .medium))
+					.foregroundColor(.primary)
+					.frame(width: 18)
+
+				Text(title)
+					.font(.system(size: 13, weight: .medium))
+					.foregroundColor(.primary)
+
+				Spacer(minLength: 8)
+
+				if let shortcut {
+					Text(shortcut)
+						.font(.system(size: 12, weight: .medium))
+						.foregroundColor(.secondary)
+				}
+			}
+			.padding(.horizontal, 10)
+			.frame(height: 30)
+			.background(
+				RoundedRectangle(cornerRadius: 7)
+					.fill(hovered ? Color.primary.opacity(0.08) : .clear)
+			)
+			.contentShape(RoundedRectangle(cornerRadius: 7))
+		}
+		.buttonStyle(.plain)
+		.focusable(false)
+		.onHover { hovered = $0 }
+	}
+}
+
 private struct SidebarSpaceButton: View {
 	let space: SidebarSpaceItem
 	@ObservedObject var model: SidebarViewModel
@@ -165,6 +227,12 @@ private struct SidebarSpaceButton: View {
 	let onBeginRename: () -> Void
 
 	@State private var hovered = false
+	@State private var showingIconPicker = false
+	@State private var draftIcon = "sparkles"
+	@State private var showingThemePicker = false
+	@State private var draftTheme: SpaceTheme = .default
+	@State private var showingNewProfile = false
+	@State private var newProfileName = ""
 
 	var body: some View {
 		Button {
@@ -172,21 +240,24 @@ private struct SidebarSpaceButton: View {
 		} label: {
 			Group {
 				if space.isActive || hovered {
-					Image(systemName: space.iconName)
-						.font(.system(size: 11.5, weight: space.isActive ? .semibold : .regular))
+					SidebarSpaceIconView(
+						iconName: space.iconName,
+						size: 11.5,
+						weight: space.isActive ? .semibold : .regular,
+						color: Color(nsColor: space.isActive ? colors.text : colors.secondaryText)
+					)
 				} else {
 					Circle()
 						.fill(Color(nsColor: colors.mutedText).opacity(0.75))
 						.frame(width: 5, height: 5)
 				}
 			}
-			.foregroundColor(Color(nsColor: space.isActive ? colors.text : colors.secondaryText))
-			.frame(width: 22, height: 22)
+			.frame(width: 24, height: 24)
 			.background(
-				RoundedRectangle(cornerRadius: 6)
-					.fill(Color(nsColor: space.isActive ? colors.hover : (hovered ? colors.hover : .clear)))
+				RoundedRectangle(cornerRadius: 7)
+					.fill(Color(nsColor: space.isActive ? colors.selected : (hovered ? colors.hover : .clear)))
 			)
-			.contentShape(RoundedRectangle(cornerRadius: 6))
+			.contentShape(RoundedRectangle(cornerRadius: 7))
 		}
 		.buttonStyle(PlainButtonStyle())
 		.focusable(false)
@@ -195,158 +266,64 @@ private struct SidebarSpaceButton: View {
 		.accessibilityLabel(Text("\(space.name), \(space.profileName)"))
 		.accessibilityAddTraits(space.isActive ? .isSelected : [])
 		.contextMenu {
-			Button("Rename…") { onBeginRename() }
-			Menu("Theme") {
-				ForEach(SidebarAppearance.spaceThemePresets, id: \.name) { preset in
-					Button {
-						model.updateSpaceTheme(space.id, theme: preset.theme, iconName: nil)
-					} label: {
-						Text(space.theme == preset.theme ? "✓ \(preset.name)" : preset.name)
+			SidebarSpaceMenuContent(
+				spaceID: space.id,
+				currentProfileID: space.profileID,
+				profiles: model.snapshot.profiles,
+				canDeleteSpace: model.snapshot.spaces.count > 1,
+				actions: SidebarSpaceMenuActions(
+					onChangeIcon: {
+						draftIcon = space.iconName
+						showingIconPicker = true
+					},
+					onRename: onBeginRename,
+					onEditTheme: {
+						draftTheme = space.theme
+						showingThemePicker = true
+					},
+					onSelectProfile: { profileID in
+						model.reassignSpaceProfile(space.id, to: profileID)
+					},
+					onNewProfile: {
+						newProfileName = ""
+						showingNewProfile = true
+					},
+					onNewFolder: {
+						model.createFolder(title: "New Folder", spaceID: space.id, parentFolderID: nil)
+					},
+					onDeleteSpace: {
+						model.deleteSpace(space.id)
 					}
-				}
-			}
-			Menu("Profile") {
-				ForEach(model.snapshot.profiles) { profile in
-					Button {
-						model.reassignSpaceProfile(space.id, to: profile.id)
-					} label: {
-						Text(profile.id == space.profileID ? "✓ \(profile.name)" : profile.name)
-					}
-				}
-			}
-			Divider()
-			Button("Delete Space", role: .destructive) {
-				model.deleteSpace(space.id)
-			}
-			.disabled(model.snapshot.spaces.count <= 1)
+				)
+			)
 		}
-	}
-}
-
-private struct CreateSpacePopover: View {
-	@ObservedObject var model: SidebarViewModel
-	@Binding var isPresented: Bool
-
-	@State private var name = ""
-	@State private var selectedIcon = "sparkles"
-	@State private var selectedThemeIndex = 0
-	@State private var selectedProfileID: UUID?
-	@State private var createNewProfile = false
-	@State private var newProfileName = ""
-
-	private var canSubmit: Bool {
-		let spaceValid = !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-		if createNewProfile {
-			return spaceValid && !newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-		}
-		return spaceValid && (selectedProfileID != nil || model.snapshot.profiles.first != nil)
-	}
-
-	var body: some View {
-		VStack(alignment: .leading, spacing: 12) {
-			Text("New Space")
-				.font(.system(size: 13, weight: .semibold))
-
-			TextField("Space Name", text: $name)
-				.textFieldStyle(.roundedBorder)
-				.onSubmit { submitIfValid() }
-
-			VStack(alignment: .leading, spacing: 6) {
-				Text("Icon")
-					.font(.system(size: 11, weight: .medium))
-					.foregroundColor(.secondary)
-				LazyVGrid(columns: Array(repeating: GridItem(.fixed(28), spacing: 6), count: 6), spacing: 6) {
-					ForEach(SidebarAppearance.spaceIconPresets, id: \.self) { symbol in
-						Button {
-							selectedIcon = symbol
-						} label: {
-							Image(systemName: symbol)
-								.font(.system(size: 13))
-								.frame(width: 26, height: 26)
-								.background(
-									RoundedRectangle(cornerRadius: 6)
-										.fill(selectedIcon == symbol ? Color.accentColor.opacity(0.22) : Color.clear)
-								)
-						}
-						.buttonStyle(PlainButtonStyle())
-					}
-				}
-			}
-
-			VStack(alignment: .leading, spacing: 6) {
-				Text("Theme")
-					.font(.system(size: 11, weight: .medium))
-					.foregroundColor(.secondary)
-				HStack(spacing: 8) {
-					ForEach(Array(SidebarAppearance.spaceThemePresets.enumerated()), id: \.offset) { index, preset in
-						Button {
-							selectedThemeIndex = index
-						} label: {
-							ZStack {
-								Circle()
-									.fill(SidebarAppearance.swatchColor(for: preset.theme))
-									.frame(width: 20, height: 20)
-								if selectedThemeIndex == index {
-									Circle()
-										.strokeBorder(Color.primary, lineWidth: 2)
-										.frame(width: 24, height: 24)
-								}
-							}
-						}
-						.buttonStyle(PlainButtonStyle())
-						.help(preset.name)
-					}
-				}
-			}
-
-			VStack(alignment: .leading, spacing: 6) {
-				Toggle("Create New Profile", isOn: $createNewProfile)
-					.font(.system(size: 11.5))
-
-				if createNewProfile {
-					TextField("Profile Name", text: $newProfileName)
-						.textFieldStyle(.roundedBorder)
-				} else if !model.snapshot.profiles.isEmpty {
-					Picker("Profile", selection: Binding(
-						get: { selectedProfileID ?? model.snapshot.activeProfile?.id ?? model.snapshot.profiles[0].id },
-						set: { selectedProfileID = $0 }
-					)) {
-						ForEach(model.snapshot.profiles) { profile in
-							Text(profile.name).tag(profile.id)
-						}
-					}
-					.labelsHidden()
-				}
-			}
-
-			HStack {
-				Spacer()
-				Button("Cancel") { isPresented = false }
-				Button("Create") { submitIfValid() }
-					.disabled(!canSubmit)
-					.keyboardShortcut(.defaultAction)
+		.popover(isPresented: $showingIconPicker, arrowEdge: .top) {
+			SidebarSpaceIconPickerPopover(selectedIcon: $draftIcon) { symbol in
+				showingIconPicker = false
+				model.updateSpaceTheme(space.id, theme: space.theme, iconName: symbol)
 			}
 		}
-		.padding(14)
-		.frame(width: 246)
-		.onAppear {
-			selectedProfileID = model.snapshot.activeProfile?.id ?? model.snapshot.profiles.first?.id
+		.popover(isPresented: $showingThemePicker, arrowEdge: .top) {
+			SidebarThemePickerPopover(
+				theme: $draftTheme,
+				onLiveChange: { updated in
+					if space.isActive {
+						model.previewTheme(updated)
+					}
+				},
+				onCommit: { finalTheme in
+					model.updateSpaceTheme(space.id, theme: finalTheme, iconName: nil)
+				}
+			)
 		}
-	}
-
-	private func submitIfValid() {
-		guard canSubmit else { return }
-		let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-		let theme = SidebarAppearance.spaceThemePresets[selectedThemeIndex].theme
-		let chosenProfileID = createNewProfile ? nil : (selectedProfileID ?? model.snapshot.profiles.first?.id)
-		let trimmedProfileName = createNewProfile ? newProfileName.trimmingCharacters(in: .whitespacesAndNewlines) : nil
-		isPresented = false
-		model.createSpace(
-			name: trimmedName,
-			iconName: selectedIcon,
-			theme: theme,
-			profileID: chosenProfileID,
-			newProfileName: trimmedProfileName
-		)
+		.popover(isPresented: $showingNewProfile, arrowEdge: .top) {
+			SidebarNewProfilePopover(
+				title: "New Profile",
+				profileName: $newProfileName,
+				isPresented: $showingNewProfile
+			) { createdName in
+				model.createProfileAndAssignSpace(space.id, profileName: createdName)
+			}
+		}
 	}
 }

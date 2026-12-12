@@ -75,9 +75,23 @@ struct CommandBarSuggestionRow: View {
 	let index: Int
 	var rowHeight: CGFloat = 46
 	var outerHeight: CGFloat = 50
+	var cornerRadius: CGFloat = 7
+	var showsWhiteIconBackingOnFavicon: Bool = true
+	var detailOverride: String? = nil
+	var useExplicitDetailOverride: Bool = false
 
 	private var colors: BrowserColors { model.colors }
 	private var selected: Bool { index == model.snapshot.selected }
+
+	private var resolvedDetail: String {
+		if useExplicitDetailOverride {
+			return detailOverride ?? ""
+		}
+		if case .switchToTab = suggestion.kind {
+			return ""
+		}
+		return suggestion.detail
+	}
 
 	private var trailingBadgeText: String? {
 		switch suggestion.kind {
@@ -111,16 +125,23 @@ struct CommandBarSuggestionRow: View {
 							.resizable()
 							.interpolation(.high)
 							.scaledToFit()
+							.frame(width: 16, height: 16)
+							.frame(width: 22, height: 22)
+							.background(
+								RoundedRectangle(cornerRadius: 6)
+									.fill(showsWhiteIconBackingOnFavicon ? Color.white : Color.clear)
+							)
+							.clipShape(RoundedRectangle(cornerRadius: 6))
 					} else {
 						Image(systemName: fallbackSymbol(for: suggestion.kind))
-							.font(.system(size: 15, weight: .regular))
-							.foregroundColor(Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.85) : colors.secondaryText))
+							.font(.system(size: 14.5, weight: .regular))
+							.foregroundColor(Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.88) : colors.secondaryText))
+							.frame(width: 22, height: 22)
 					}
 				}
-				.frame(width: 18, height: 18)
 				.accessibilityHidden(true)
 
-				label(suggestion, selected: selected)
+				label(suggestion, detail: resolvedDetail, selected: selected)
 					.font(.system(size: 14, weight: .medium))
 					.lineLimit(1).truncationMode(.tail)
 					.frame(maxWidth: .infinity, alignment: .leading)
@@ -134,11 +155,11 @@ struct CommandBarSuggestionRow: View {
 						if showsArrowBadge {
 							Image(systemName: "arrow.right")
 								.font(.system(size: 10.5, weight: .semibold))
-								.foregroundColor(Color(nsColor: selected ? model.selectionFillColor : colors.secondaryText))
+								.foregroundColor(Color(nsColor: selected ? BrowserColors(isDark: false).text : colors.secondaryText))
 								.frame(width: 20, height: 20)
 								.background(
 									RoundedRectangle(cornerRadius: 5)
-										.fill(selected ? Color(nsColor: model.selectionTextColor) : Color.clear)
+										.fill(selected ? Color.white : Color.clear)
 								)
 						}
 					}
@@ -153,9 +174,9 @@ struct CommandBarSuggestionRow: View {
 					)
 				}
 			}
-			.padding(.horizontal, 14)
+			.padding(.horizontal, 12)
 			.frame(height: rowHeight)
-			.background(RoundedRectangle(cornerRadius: 7).fill(selected ? Color(nsColor: model.selectionFillColor) : .clear))
+			.background(RoundedRectangle(cornerRadius: cornerRadius).fill(selected ? Color(nsColor: model.selectionFillColor) : .clear))
 			.contentShape(Rectangle())
 		}
 		.buttonStyle(.plain)
@@ -168,8 +189,8 @@ struct CommandBarSuggestionRow: View {
 
 	private var accessibilityText: String {
 		var parts = [suggestion.title]
-		if !suggestion.detail.isEmpty {
-			parts.append(suggestion.detail)
+		if !resolvedDetail.isEmpty {
+			parts.append(resolvedDetail)
 		}
 		if let badge = trailingBadgeText {
 			parts.append(badge)
@@ -177,13 +198,13 @@ struct CommandBarSuggestionRow: View {
 		return parts.joined(separator: ", ")
 	}
 
-	private func label(_ suggestion: CommandBarSuggestion, selected: Bool) -> Text {
+	private func label(_ suggestion: CommandBarSuggestion, detail: String, selected: Bool) -> Text {
 		var title = AttributedString(suggestion.title)
 		title.foregroundColor = Color(nsColor: selected ? model.selectionTextColor : colors.text)
-		if !suggestion.detail.isEmpty {
-			var detail = AttributedString(" — " + suggestion.detail)
-			detail.foregroundColor = Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.72) : colors.mutedText)
-			title.append(detail)
+		if !detail.isEmpty {
+			var suffix = AttributedString(" — " + detail)
+			suffix.foregroundColor = Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.72) : colors.mutedText)
+			title.append(suffix)
 		}
 		return Text(title)
 	}

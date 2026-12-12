@@ -32,14 +32,44 @@ struct BrowserColors {
 	var locationHover: NSColor { overlay(dark: 0.07, light: 0.07) }
 	var closeHover: NSColor { overlay(dark: 0.10, light: 0.07) }
 	var border: NSColor { overlay(dark: 0.18, light: 0.12) }
-	var activeTabFill: NSColor { isDark ? NSColor(white: 0.25, alpha: 0.96) : NSColor(white: 0.98, alpha: 0.96) }
-	var activeTabHoverFill: NSColor { isDark ? NSColor(white: 0.29, alpha: 0.98) : NSColor(white: 1.0, alpha: 0.99) }
-	var activeTabText: NSColor { isDark ? NSColor(white: 0.96, alpha: 1.0) : NSColor(white: 0.11, alpha: 1.0) }
-	var activeTabSecondaryText: NSColor { isDark ? NSColor(white: 0.72, alpha: 1.0) : NSColor(white: 0.42, alpha: 1.0) }
+	var popoverBackground: NSColor {
+		isDark ? NSColor(srgbRed: 0.141, green: 0.141, blue: 0.153, alpha: 1.0) : NSColor(white: 1.0, alpha: 1.0)
+	}
+	var popoverBorder: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.13) : NSColor(white: 0.0, alpha: 0.10) }
+	var bezelProgressTrack: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.14) : NSColor(white: 0.0, alpha: 0.14) }
+	var bezelProgressFill: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.68) : NSColor(white: 0.0, alpha: 0.65) }
+	var activeTabFill: NSColor { isDark ? NSColor(white: 0.94, alpha: 0.96) : NSColor(white: 0.99, alpha: 0.96) }
+	var activeTabHoverFill: NSColor { isDark ? NSColor(white: 0.97, alpha: 0.98) : NSColor(white: 1.0, alpha: 0.99) }
+	var activeTabText: NSColor { NSColor(white: 0.11, alpha: 1.0) }
+	var activeTabSecondaryText: NSColor { NSColor(white: 0.42, alpha: 1.0) }
 	var toastFill: NSColor { isDark ? NSColor(white: 0.16, alpha: 0.94) : NSColor(white: 0.98, alpha: 0.95) }
 	var toastText: NSColor { isDark ? NSColor(white: 0.95, alpha: 1.0) : NSColor(white: 0.12, alpha: 1.0) }
 	var floatingShadowOpacity: Float { isDark ? 0.42 : 0.18 }
 	var commandShadowOpacity: Float { isDark ? 0.55 : 0.20 }
+
+	func bezelProgressFillColor(for theme: SpaceTheme) -> NSColor {
+		guard theme.style != .default, let primary = theme.colors.first else {
+			return bezelProgressFill
+		}
+		let ink: CGFloat = isDark ? 0.88 : 0.15
+		let weight: CGFloat = 0.45
+		let r = min(1, max(0, CGFloat(primary.red) * weight + ink * (1 - weight)))
+		let g = min(1, max(0, CGFloat(primary.green) * weight + ink * (1 - weight)))
+		let b = min(1, max(0, CGFloat(primary.blue) * weight + ink * (1 - weight)))
+		return NSColor(srgbRed: r, green: g, blue: b, alpha: 0.68)
+	}
+
+	func focusRingColor(for theme: SpaceTheme) -> NSColor {
+		guard theme.style != .default, let primary = theme.colors.first else {
+			return .controlAccentColor
+		}
+		return NSColor(
+			srgbRed: CGFloat(min(1, max(0, primary.red))),
+			green: CGFloat(min(1, max(0, primary.green))),
+			blue: CGFloat(min(1, max(0, primary.blue))),
+			alpha: 1.0
+		)
+	}
 
 	func commandSelectionColor(for theme: SpaceTheme) -> NSColor {
 		guard theme.style != .default, let primary = theme.colors.first else {

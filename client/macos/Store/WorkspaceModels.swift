@@ -606,6 +606,7 @@ struct WorkspaceSnapshot: Equatable, Sendable {
 	var historyEntries: [HistoryEntryRecord]
 	var sitePermissions: [SitePermissionRecord]
 	var activeSpaceID: UUID?
+	var collapsedPinnedSpaceIDs: Set<UUID>
 	var autoArchiveSchedule: AutoArchiveSchedule
 	var tabSleepSchedule: TabSleepSchedule
 
@@ -619,6 +620,7 @@ struct WorkspaceSnapshot: Equatable, Sendable {
 		historyEntries: [HistoryEntryRecord] = [],
 		sitePermissions: [SitePermissionRecord] = [],
 		activeSpaceID: UUID? = nil,
+		collapsedPinnedSpaceIDs: Set<UUID> = [],
 		autoArchiveSchedule: AutoArchiveSchedule = .twelveHours,
 		tabSleepSchedule: TabSleepSchedule = .thirtyMinutes
 	) {
@@ -631,6 +633,7 @@ struct WorkspaceSnapshot: Equatable, Sendable {
 		self.historyEntries = historyEntries
 		self.sitePermissions = sitePermissions
 		self.activeSpaceID = activeSpaceID
+		self.collapsedPinnedSpaceIDs = collapsedPinnedSpaceIDs
 		self.autoArchiveSchedule = autoArchiveSchedule
 		self.tabSleepSchedule = tabSleepSchedule
 	}

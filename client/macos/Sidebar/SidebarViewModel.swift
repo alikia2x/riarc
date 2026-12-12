@@ -16,7 +16,9 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarReplaceAnchorURL(_ itemID: UUID)
 	func sidebarRenameItem(_ itemID: UUID, customTitle: String?)
 	func sidebarToggleFolderCollapsed(_ folderID: UUID)
+	func sidebarTogglePinnedSectionCollapsed(_ spaceID: UUID)
 	func sidebarCreateFolder(title: String, parentFolderID: UUID?)
+	func sidebarCreateFolder(title: String, spaceID: UUID?, parentFolderID: UUID?)
 	func sidebarDeleteFolder(_ folderID: UUID)
 	func sidebarUpdateFolderAppearance(_ folderID: UUID, title: String?, iconName: String?, colorTintHex: String?)
 	func sidebarPinItem(_ itemID: UUID, parentFolderID: UUID?, index: Int?)
@@ -27,7 +29,9 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarCreateSpace(name: String, iconName: String, theme: SpaceTheme, profileID: UUID?, newProfileName: String?)
 	func sidebarRenameSpace(_ spaceID: UUID, name: String)
 	func sidebarUpdateSpaceTheme(_ spaceID: UUID, theme: SpaceTheme, iconName: String?)
+	func sidebarPreviewTheme(_ theme: SpaceTheme?)
 	func sidebarReassignSpaceProfile(_ spaceID: UUID, to profileID: UUID)
+	func sidebarCreateProfileAndAssignSpace(_ spaceID: UUID, profileName: String)
 	func sidebarDeleteSpace(_ spaceID: UUID)
 	func sidebarClearTodayTabs()
 	func sidebarTidyTodayTabs()
@@ -75,7 +79,11 @@ extension SidebarActionDelegate {
 	func sidebarReplaceAnchorURL(_ itemID: UUID) {}
 	func sidebarRenameItem(_ itemID: UUID, customTitle: String?) {}
 	func sidebarToggleFolderCollapsed(_ folderID: UUID) {}
+	func sidebarTogglePinnedSectionCollapsed(_ spaceID: UUID) {}
 	func sidebarCreateFolder(title: String, parentFolderID: UUID?) {}
+	func sidebarCreateFolder(title: String, spaceID: UUID?, parentFolderID: UUID?) {
+		sidebarCreateFolder(title: title, parentFolderID: parentFolderID)
+	}
 	func sidebarDeleteFolder(_ folderID: UUID) {}
 	func sidebarUpdateFolderAppearance(_ folderID: UUID, title: String?, iconName: String?, colorTintHex: String?) {}
 	func sidebarPinItem(_ itemID: UUID, parentFolderID: UUID?, index: Int?) {}
@@ -86,7 +94,9 @@ extension SidebarActionDelegate {
 	func sidebarCreateSpace(name: String, iconName: String, theme: SpaceTheme, profileID: UUID?, newProfileName: String?) {}
 	func sidebarRenameSpace(_ spaceID: UUID, name: String) {}
 	func sidebarUpdateSpaceTheme(_ spaceID: UUID, theme: SpaceTheme, iconName: String?) {}
+	func sidebarPreviewTheme(_ theme: SpaceTheme?) {}
 	func sidebarReassignSpaceProfile(_ spaceID: UUID, to profileID: UUID) {}
+	func sidebarCreateProfileAndAssignSpace(_ spaceID: UUID, profileName: String) {}
 	func sidebarDeleteSpace(_ spaceID: UUID) {}
 	func sidebarClearTodayTabs() {}
 	func sidebarTidyTodayTabs() {}
@@ -253,6 +263,7 @@ struct SidebarSnapshot {
 	var favorites: [SidebarFavoriteItem] = []
 	var pinnedNodes: [SidebarTreeNode] = []
 	var todayNodes: [SidebarTreeNode] = []
+	var isPinnedSectionCollapsed = false
 	var workspaceItems: [SidebarItemRecord] = []
 	var recentArchives: [ArchiveRecord] = []
 	var downloads: [DownloadRecord] = []
@@ -338,6 +349,8 @@ final class SidebarViewModel: ObservableObject {
 	@Published var dropTarget: SidebarDropTarget?
 	@Published var selectedLibraryTab: SidebarLibraryTab = .archives
 	@Published var isLibraryPresented = false
+	@Published var isCreatingSpace = false
+	@Published var previewedTheme: SpaceTheme?
 	private(set) var draggedItemID: UUID?
 	private var dragToken: UUID?
 	private var pendingDropToken: UUID?
@@ -347,7 +360,7 @@ final class SidebarViewModel: ObservableObject {
 	var todayNodes: [SidebarTreeNode] { snapshot.todayNodes }
 
 	var visiblePinnedNodes: [SidebarTreeNode] {
-		Self.flattenVisible(snapshot.pinnedNodes)
+		snapshot.isPinnedSectionCollapsed ? [] : Self.flattenVisible(snapshot.pinnedNodes)
 	}
 
 	var visibleTodayNodes: [SidebarTreeNode] {
@@ -447,9 +460,18 @@ final class SidebarViewModel: ObservableObject {
 		delegate?.sidebarToggleFolderCollapsed(folderID)
 	}
 
-	func createFolder(title: String, parentFolderID: UUID? = nil) {
+	func togglePinnedSectionCollapsed(_ spaceID: UUID) {
 		finishDrag()
-		delegate?.sidebarCreateFolder(title: title, parentFolderID: parentFolderID)
+		delegate?.sidebarTogglePinnedSectionCollapsed(spaceID)
+	}
+
+	func createFolder(title: String, spaceID: UUID? = nil, parentFolderID: UUID? = nil) {
+		finishDrag()
+		if let spaceID {
+			delegate?.sidebarCreateFolder(title: title, spaceID: spaceID, parentFolderID: parentFolderID)
+		} else {
+			delegate?.sidebarCreateFolder(title: title, parentFolderID: parentFolderID)
+		}
 	}
 
 	func deleteFolder(_ folderID: UUID) {
@@ -484,11 +506,32 @@ final class SidebarViewModel: ObservableObject {
 
 	func selectSpace(_ spaceID: UUID) {
 		finishDrag()
+		if isCreatingSpace {
+			cancelCreateSpace()
+		}
 		delegate?.sidebarSelectSpace(spaceID)
+	}
+
+	func beginCreateSpace() {
+		finishDrag()
+		isCreatingSpace = true
+	}
+
+	func cancelCreateSpace() {
+		previewTheme(nil)
+		isCreatingSpace = false
+	}
+
+	func previewTheme(_ theme: SpaceTheme?) {
+		previewedTheme = theme
+		delegate?.sidebarPreviewTheme(theme)
 	}
 
 	func createSpace(name: String, iconName: String, theme: SpaceTheme, profileID: UUID?, newProfileName: String?) {
 		finishDrag()
+		previewedTheme = nil
+		isCreatingSpace = false
+		delegate?.sidebarPreviewTheme(nil)
 		delegate?.sidebarCreateSpace(name: name, iconName: iconName, theme: theme, profileID: profileID, newProfileName: newProfileName)
 	}
 
@@ -499,12 +542,19 @@ final class SidebarViewModel: ObservableObject {
 
 	func updateSpaceTheme(_ spaceID: UUID, theme: SpaceTheme, iconName: String? = nil) {
 		finishDrag()
+		previewedTheme = nil
+		delegate?.sidebarPreviewTheme(nil)
 		delegate?.sidebarUpdateSpaceTheme(spaceID, theme: theme, iconName: iconName)
 	}
 
 	func reassignSpaceProfile(_ spaceID: UUID, to profileID: UUID) {
 		finishDrag()
 		delegate?.sidebarReassignSpaceProfile(spaceID, to: profileID)
+	}
+
+	func createProfileAndAssignSpace(_ spaceID: UUID, profileName: String) {
+		finishDrag()
+		delegate?.sidebarCreateProfileAndAssignSpace(spaceID, profileName: profileName)
 	}
 
 	func deleteSpace(_ spaceID: UUID) {

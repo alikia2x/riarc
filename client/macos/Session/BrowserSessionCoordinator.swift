@@ -44,6 +44,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var lastRequestedImportSource: ImportSource?
 	var lastAppliedHasActiveTab: Bool?
 	var lastAppliedSpaceTheme: SpaceTheme?
+	var previewingTheme: SpaceTheme?
 
 	struct DevToolsWindowObservation {
 		let windowID: ObjectIdentifier
@@ -316,9 +317,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			lastAppliedHasActiveTab = hasActiveTab
 		}
 
-		let targetTheme = space?.theme ?? .default
+		let targetTheme = previewingTheme ?? space?.theme ?? .default
 		if lastAppliedSpaceTheme != targetTheme {
-			layout.applyTheme(targetTheme, animated: true)
+			layout.applyTheme(targetTheme, animated: previewingTheme == nil)
 			lastAppliedSpaceTheme = targetTheme
 		}
 
@@ -337,6 +338,11 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			commandBarFocusTarget: focusTarget
 		)
 		layout.sidebar.update(sidebarSnapshot)
+		layout.updateLoadingProgress(
+			isLoading: sidebarSnapshot.isLoading,
+			progress: sidebarSnapshot.loadProgress,
+			animated: sidebarSnapshot.animated
+		)
 		syncStageOverlays()
 	}
 

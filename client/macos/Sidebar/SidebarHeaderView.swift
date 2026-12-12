@@ -17,7 +17,7 @@ struct SidebarHeaderView: View {
 	}
 
 	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: model.snapshot.activeTheme, systemColorScheme: colorScheme)
+		SidebarAppearance.adaptiveColors(for: model.previewedTheme ?? model.snapshot.activeTheme, systemColorScheme: colorScheme)
 	}
 
 	private var isEmptyLocation: Bool {
@@ -37,7 +37,7 @@ struct SidebarHeaderView: View {
 	}
 
 	var body: some View {
-		VStack(spacing: 16) {
+		VStack(spacing: 8) {
 			HStack(spacing: 0) {
 				Color.clear.frame(width: 68, height: 24)
 				control("sidebar.left", command: .toggleSidebar)
@@ -52,107 +52,104 @@ struct SidebarHeaderView: View {
 			}
 			.padding(.horizontal, 10)
 
-			HStack(spacing: 4) {
-				Button {
-					model.openInlineURLBar()
-				} label: {
-					HStack(spacing: 6) {
-						if isEmptyLocation {
-							Image(systemName: "magnifyingglass")
-								.font(.system(size: 11.5, weight: .medium))
-								.foregroundColor(Color(nsColor: colors.placeholder))
+			if !model.isCreatingSpace {
+				HStack(spacing: 4) {
+					Button {
+						model.openInlineURLBar()
+					} label: {
+						HStack(spacing: 6) {
+							if isEmptyLocation {
+								Image(systemName: "magnifyingglass")
+									.font(.system(size: 11.5, weight: .medium))
+									.foregroundColor(Color(nsColor: colors.placeholder))
+							}
+							Text(location)
+								.font(.system(size: 12.5))
+								.foregroundColor(Color(nsColor: isEmptyLocation ? colors.placeholder : colors.text))
+								.lineLimit(1)
+								.truncationMode(.tail)
+							Spacer(minLength: 0)
 						}
-						Text(location)
-							.font(.system(size: 12.5))
-							.foregroundColor(Color(nsColor: isEmptyLocation ? colors.placeholder : colors.text))
-							.lineLimit(1)
-							.truncationMode(.tail)
-						Spacer(minLength: 0)
-					}
-					.frame(maxWidth: .infinity, maxHeight: .infinity)
-					.contentShape(Rectangle())
-				}
-				.buttonStyle(PlainButtonStyle())
-				.focusable(false)
-				.accessibilityLabel(Text("Address: " + location))
-				.help(isEmptyLocation ? "Search or Enter URL" : model.snapshot.locationURL)
-
-				if showZoomPill {
-					Button {
-						model.resetZoom()
-					} label: {
-						Text(zoomLabel)
-							.font(.system(size: 10.5, weight: .medium))
-							.foregroundColor(Color(nsColor: colors.secondaryText))
-							.padding(.horizontal, 5)
-							.padding(.vertical, 2)
-							.background(
-								Capsule()
-									.fill(Color(nsColor: colors.hover))
-							)
+						.frame(maxWidth: .infinity, maxHeight: .infinity)
+						.contentShape(Rectangle())
 					}
 					.buttonStyle(PlainButtonStyle())
 					.focusable(false)
-					.help("Reset Zoom to 100%")
-					.accessibilityLabel(Text("Zoom \(zoomLabel)"))
-				}
+					.accessibilityLabel(Text("Address: " + location))
+					.help(isEmptyLocation ? "Search or Enter URL" : model.snapshot.locationURL)
 
-				if !isEmptyLocation {
-					Button {
-						model.copyCleanURL()
-					} label: {
-						Image(systemName: "link")
-							.font(.system(size: 11.5, weight: .medium))
-							.foregroundColor(Color(nsColor: colors.secondaryText))
-							.frame(width: 22, height: 22)
-							.contentShape(RoundedRectangle(cornerRadius: 6))
+					if showZoomPill {
+						Button {
+							model.resetZoom()
+						} label: {
+							Text(zoomLabel)
+								.font(.system(size: 10.5, weight: .medium))
+								.foregroundColor(Color(nsColor: colors.secondaryText))
+								.padding(.horizontal, 5)
+								.padding(.vertical, 2)
+								.background(
+									Capsule()
+										.fill(Color(nsColor: colors.hover))
+								)
+						}
+						.buttonStyle(PlainButtonStyle())
+						.focusable(false)
+						.help("Reset Zoom to 100%")
+						.accessibilityLabel(Text("Zoom \(zoomLabel)"))
 					}
-					.buttonStyle(PlainButtonStyle())
-					.focusable(false)
-					.help("Copy Clean URL")
-					.accessibilityLabel(Text("Copy Clean URL"))
 
-					Button {
-						showingSiteControls = true
-					} label: {
-						Image(systemName: "slider.horizontal.3")
-							.font(.system(size: 11.5, weight: .medium))
-							.foregroundColor(Color(nsColor: colors.secondaryText))
-							.frame(width: 22, height: 22)
-							.contentShape(RoundedRectangle(cornerRadius: 6))
-					}
-					.buttonStyle(PlainButtonStyle())
-					.focusable(false)
-					.help("Site Controls")
-					.accessibilityLabel(Text("Site Controls"))
-					.popover(isPresented: $showingSiteControls, arrowEdge: .bottom) {
-						SidebarSiteControlsView(model: model, isPresented: $showingSiteControls)
+					if !isEmptyLocation {
+						Button {
+							model.copyCleanURL()
+						} label: {
+							Image(systemName: "link")
+								.font(.system(size: 11.5, weight: .medium))
+								.foregroundColor(Color(nsColor: colors.secondaryText))
+								.frame(width: 22, height: 22)
+								.contentShape(RoundedRectangle(cornerRadius: 6))
+						}
+						.buttonStyle(PlainButtonStyle())
+						.focusable(false)
+						.help("Copy Clean URL")
+						.accessibilityLabel(Text("Copy Clean URL"))
+
+						Button {
+							showingSiteControls = true
+						} label: {
+							Image(systemName: "slider.horizontal.3")
+								.font(.system(size: 11.5, weight: .medium))
+								.foregroundColor(Color(nsColor: showingSiteControls ? colors.text : colors.secondaryText))
+								.frame(width: 22, height: 22)
+								.background(
+									RoundedRectangle(cornerRadius: 6)
+										.fill(showingSiteControls ? Color(nsColor: colors.selected) : .clear)
+								)
+								.contentShape(RoundedRectangle(cornerRadius: 6))
+						}
+						.buttonStyle(PlainButtonStyle())
+						.focusable(false)
+						.help("Site Controls")
+						.accessibilityLabel(Text("Site Controls"))
+						.popover(isPresented: $showingSiteControls, arrowEdge: .bottom) {
+							SidebarSiteControlsView(model: model, isPresented: $showingSiteControls)
+						}
 					}
 				}
+				.padding(.horizontal, 10)
+				.frame(height: 34)
+				.frame(maxWidth: .infinity)
+				.background(RoundedRectangle(cornerRadius: 11).fill(Color(nsColor: locationHovered ? colors.locationHover : colors.location)))
+				.clipShape(RoundedRectangle(cornerRadius: 11))
+				.onHover { locationHovered = $0 }
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: locationHovered)
+				.padding(.horizontal, 8)
+			} else {
+				Spacer(minLength: 0)
 			}
-			.padding(.horizontal, 10)
-			.frame(height: 36)
-			.frame(maxWidth: .infinity)
-			.background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: locationHovered ? colors.locationHover : colors.location)))
-			.overlay(alignment: .bottomLeading) {
-				if model.snapshot.isLoading && model.snapshot.loadProgress > 0 && model.snapshot.loadProgress < 1 {
-					GeometryReader { proxy in
-						Rectangle()
-							.fill(Color.accentColor)
-							.frame(width: proxy.size.width * CGFloat(model.snapshot.loadProgress), height: 2)
-							.frame(maxHeight: .infinity, alignment: .bottom)
-					}
-					.allowsHitTesting(false)
-				}
-			}
-			.clipShape(RoundedRectangle(cornerRadius: 12))
-			.onHover { locationHovered = $0 }
-			.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: locationHovered)
-			.padding(.horizontal, 10)
 		}
-		.padding(.top, 10)
-		.padding(.bottom, 10)
-		.frame(height: 96)
+		.padding(.top, 8)
+		.padding(.bottom, 6)
+		.frame(height: model.isCreatingSpace ? 40 : 80)
 	}
 
 	private func control(_ symbol: String, command: BrowserCommand, enabled: Bool = true) -> some View {

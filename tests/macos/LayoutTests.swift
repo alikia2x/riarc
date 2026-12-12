@@ -58,6 +58,8 @@ final class MockSidebarActionDelegate: SidebarActionDelegate {
 	var findCount = 0
 	var printCount = 0
 	var toggleDevToolsCount = 0
+	var toggledPinnedCollapseSpaceIDs: [UUID] = []
+	var previewedThemes: [SpaceTheme?] = []
 
 	func sidebarPerform(_ command: BrowserCommand) {
 		lastCommand = command
@@ -194,6 +196,14 @@ final class MockSidebarActionDelegate: SidebarActionDelegate {
 
 	func sidebarToggleDevTools() {
 		toggleDevToolsCount += 1
+	}
+
+	func sidebarTogglePinnedSectionCollapsed(_ spaceID: UUID) {
+		toggledPinnedCollapseSpaceIDs.append(spaceID)
+	}
+
+	func sidebarPreviewTheme(_ theme: SpaceTheme?) {
+		previewedThemes.append(theme)
 	}
 }
 
@@ -365,6 +375,22 @@ struct LayoutTests {
 		             "container hitTest over toast bounds must pass through to underlying views")
 		container.dismissToast()
 		precondition(!container.isToastVisible)
+
+		// Bezel loading progress pill sits centered inside the top 8pt bezel above stage/sidebar
+		precondition(container.bezelProgressView.isHidden)
+		container.updateLoadingProgress(isLoading: true, progress: 0.45, animated: false)
+		container.layoutSubtreeIfNeeded()
+		precondition(!container.bezelProgressView.isHidden)
+		precondition(container.bezelProgressView.frame.height == 4)
+		precondition(container.bezelProgressView.frame.width == 148)
+		precondition(abs(container.bezelProgressView.frame.midX - container.bounds.midX) <= 1.0)
+		precondition(container.bezelProgressView.frame.minY >= container.stage.frame.maxY,
+		             "bezel progress pill must sit in top window margin above stage")
+		let progressMid = NSPoint(x: container.bezelProgressView.frame.midX, y: container.bezelProgressView.frame.midY)
+		precondition(container.bezelProgressView.hitTest(progressMid) == nil,
+		             "bezel progress pill must pass pointer events through")
+		container.updateLoadingProgress(isLoading: false, progress: 1.0, animated: false)
+		precondition(container.bezelProgressView.isHidden)
 	}
 
 	static func testClosingTabs() {
@@ -796,6 +822,11 @@ struct LayoutTests {
 		if #available(macOS 13.3, *) {
 			precondition(hosts[0].safeAreaRegions == [], "AppKit sidebar geometry must not receive another titlebar safe-area inset")
 		}
+		sidebar.layoutSubtreeIfNeeded()
+		let anchor = sidebar.urlBarAnchorFrameInSuperview
+		precondition(anchor.height == 34 && anchor.minX >= 8)
+		precondition(anchor.maxY <= sidebar.bounds.maxY - 38,
+		             "inline URL bar anchor must remain below top window controls")
 	}
 
 	static func testSidebarTabList() {
@@ -919,8 +950,12 @@ struct LayoutTests {
 				precondition(abs(button.frame.midY - host.bounds.midY) <= 0.5,
 				             "resizing the window must retain traffic light alignment")
 			}
-			precondition(host.frame.maxY == container.sidebar.bounds.maxY - 10,
+			precondition(host.frame.maxY == container.sidebar.bounds.maxY - 8,
 			             "traffic lights and SwiftUI toolbar must share the same top inset")
+			let anchorInContainer = container.sidebar.urlBarAnchorFrameInSuperview
+			let hostInContainer = container.sidebar.convert(host.frame, to: container)
+			precondition(anchorInContainer.maxY < hostInContainer.minY,
+			             "inline URL bar anchor must sit strictly below traffic lights")
 		}
 	}
 

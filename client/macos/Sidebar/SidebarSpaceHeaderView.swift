@@ -47,7 +47,15 @@ struct SidebarSpaceHeaderView: View {
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
+	@State private var isMenuOpen = false
 	@State private var renameState = SidebarSpaceRenameState()
+	@State private var showingIconPicker = false
+	@State private var draftIcon = "sparkles"
+	@State private var showingThemePicker = false
+	@State private var draftTheme: SpaceTheme = .default
+	@State private var editingThemeSpaceID: UUID?
+	@State private var showingNewProfile = false
+	@State private var newProfileName = ""
 	@FocusState private var renameFocused: Bool
 
 	static func display(for snapshot: SidebarSnapshot) -> SidebarSpaceHeaderDisplay? {
@@ -61,7 +69,11 @@ struct SidebarSpaceHeaderView: View {
 	}
 
 	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: model.snapshot.activeTheme, systemColorScheme: colorScheme)
+		SidebarAppearance.adaptiveColors(for: model.previewedTheme ?? model.snapshot.activeTheme, systemColorScheme: colorScheme)
+	}
+
+	private var hasPinnedItems: Bool {
+		!model.pinnedNodes.isEmpty
 	}
 
 	private func iconColor(for space: SpaceRecord) -> Color {
@@ -71,14 +83,23 @@ struct SidebarSpaceHeaderView: View {
 		return Color(nsColor: colors.secondaryText)
 	}
 
+	private var shouldShowEllipsis: Bool {
+		!renameState.isRenaming && (hovered || isMenuOpen || showingIconPicker || showingThemePicker || showingNewProfile)
+	}
+
 	var body: some View {
 		Group {
 			if let space = model.snapshot.activeSpace {
 				HStack(spacing: 7) {
-					Image(systemName: space.iconName)
-						.font(.system(size: 12.5, weight: .semibold))
-						.foregroundColor(iconColor(for: space))
-						.frame(width: 16, height: 16)
+					if hasPinnedItems {
+						Image(systemName: model.snapshot.isPinnedSectionCollapsed ? "chevron.right" : "chevron.down")
+							.font(.system(size: 11, weight: .semibold))
+							.foregroundColor(Color(nsColor: colors.secondaryText))
+							.frame(width: 16, height: 16)
+					} else {
+						SidebarSpaceIconView(iconName: space.iconName, size: 12.5, weight: .semibold, color: iconColor(for: space))
+							.frame(width: 16, height: 16)
+					}
 
 					if renameState.isRenaming {
 						TextField("Space Name", text: $renameState.draftName)
@@ -102,23 +123,18 @@ struct SidebarSpaceHeaderView: View {
 
 					Spacer(minLength: 4)
 
-					if hovered && !renameState.isRenaming {
-						Menu {
-							spaceMenuItems(space)
-						} label: {
-							Image(systemName: "ellipsis")
-								.font(.system(size: 12, weight: .medium))
-								.foregroundColor(Color(nsColor: colors.secondaryText))
-								.frame(width: 22, height: 22)
-								.background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: colors.hover)))
-								.contentShape(RoundedRectangle(cornerRadius: 6))
-						}
-						.menuStyle(.borderlessButton)
-						.menuIndicator(.hidden)
-						.fixedSize()
-						.focusable(false)
-						.help("Space Options")
-						.accessibilityLabel(Text("Space Options"))
+					if shouldShowEllipsis {
+						SpaceMenuOptionsButton(
+							spaceID: space.id,
+							currentProfileID: space.profileID,
+							profiles: model.snapshot.profiles,
+							canDeleteSpace: model.snapshot.spaces.count > 1,
+							foreground: colors.secondaryText,
+							hoverFill: isMenuOpen ? colors.selected : colors.hover,
+							isMenuOpen: $isMenuOpen,
+							actions: menuActions(for: space)
+						)
+						.frame(width: 22, height: 22)
 					}
 				}
 				.padding(.horizontal, 14)
@@ -128,47 +144,90 @@ struct SidebarSpaceHeaderView: View {
 				.onTapGesture(count: 2) {
 					beginRename(space)
 				}
+				.onTapGesture {
+					if hasPinnedItems && !renameState.isRenaming {
+						model.togglePinnedSectionCollapsed(space.id)
+					}
+				}
 				.onHover { hovered = $0 }
-				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: shouldShowEllipsis)
 				.contextMenu {
-					spaceMenuItems(space)
+					SidebarSpaceMenuContent(
+						spaceID: space.id,
+						currentProfileID: space.profileID,
+						profiles: model.snapshot.profiles,
+						canDeleteSpace: model.snapshot.spaces.count > 1,
+						actions: menuActions(for: space)
+					)
+				}
+				.popover(isPresented: $showingIconPicker, arrowEdge: .trailing) {
+					SidebarSpaceIconPickerPopover(selectedIcon: $draftIcon) { symbol in
+						showingIconPicker = false
+						model.updateSpaceTheme(space.id, theme: space.theme, iconName: symbol)
+					}
+				}
+				.popover(isPresented: $showingThemePicker, arrowEdge: .trailing) {
+					SidebarThemePickerPopover(
+						theme: $draftTheme,
+						onLiveChange: { updated in
+							model.previewTheme(updated)
+						},
+						onCommit: { finalTheme in
+							let targetID = editingThemeSpaceID ?? space.id
+							editingThemeSpaceID = nil
+							model.updateSpaceTheme(targetID, theme: finalTheme, iconName: nil)
+						}
+					)
+				}
+				.popover(isPresented: $showingNewProfile, arrowEdge: .trailing) {
+					SidebarNewProfilePopover(
+						title: "New Profile",
+						profileName: $newProfileName,
+						isPresented: $showingNewProfile
+					) { createdName in
+						model.createProfileAndAssignSpace(space.id, profileName: createdName)
+					}
 				}
 			}
 		}
 		.onChange(of: model.snapshot.activeSpace?.id) { _, _ in
 			renameState.sync(activeSpace: model.snapshot.activeSpace)
 			renameFocused = false
+			showingIconPicker = false
+			showingThemePicker = false
+			showingNewProfile = false
+			isMenuOpen = false
 		}
 	}
 
-	@ViewBuilder
-	private func spaceMenuItems(_ space: SpaceRecord) -> some View {
-		Button("Rename…") {
-			beginRename(space)
-		}
-		Menu("Theme") {
-			ForEach(SidebarAppearance.spaceThemePresets, id: \.name) { preset in
-				Button {
-					model.updateSpaceTheme(space.id, theme: preset.theme, iconName: nil)
-				} label: {
-					Text(space.theme == preset.theme ? "✓ \(preset.name)" : preset.name)
-				}
+	private func menuActions(for space: SpaceRecord) -> SidebarSpaceMenuActions {
+		SidebarSpaceMenuActions(
+			onChangeIcon: {
+				draftIcon = space.iconName
+				showingIconPicker = true
+			},
+			onRename: {
+				beginRename(space)
+			},
+			onEditTheme: {
+				editingThemeSpaceID = space.id
+				draftTheme = space.theme
+				showingThemePicker = true
+			},
+			onSelectProfile: { profileID in
+				model.reassignSpaceProfile(space.id, to: profileID)
+			},
+			onNewProfile: {
+				newProfileName = ""
+				showingNewProfile = true
+			},
+			onNewFolder: {
+				model.createFolder(title: "New Folder", spaceID: space.id, parentFolderID: nil)
+			},
+			onDeleteSpace: {
+				model.deleteSpace(space.id)
 			}
-		}
-		Menu("Profile") {
-			ForEach(model.snapshot.profiles) { profile in
-				Button {
-					model.reassignSpaceProfile(space.id, to: profile.id)
-				} label: {
-					Text(profile.id == space.profileID ? "✓ \(profile.name)" : profile.name)
-				}
-			}
-		}
-		Divider()
-		Button("Delete Space", role: .destructive) {
-			model.deleteSpace(space.id)
-		}
-		.disabled(model.snapshot.spaces.count <= 1)
+		)
 	}
 
 	private func beginRename(_ space: SpaceRecord) {

@@ -48,8 +48,17 @@ final class CommandBarView: NSView {
 		model.onDismiss = { [weak self] in self?.dismiss() }
 		model.onFocus = { [weak self] in
 			DispatchQueue.main.async { [weak self] in
-				guard let self, self.model.isPresented, !self.model.text.isEmpty else { return }
-				(window?.firstResponder as? NSTextView)?.selectAll(nil)
+				guard let self, self.model.isPresented,
+				      let editor = self.window?.firstResponder as? NSTextView else { return }
+				let selectionFill = self.model.colors.commandSelectionColor(for: self.model.activeTheme)
+				let selectionText = self.model.colors.commandSelectionTextColor(for: self.model.activeTheme)
+				editor.selectedTextAttributes = [
+					.backgroundColor: selectionFill,
+					.foregroundColor: selectionText
+				]
+				if !self.model.text.isEmpty {
+					editor.selectAll(nil)
+				}
 			}
 		}
 		model.hasMarkedText = { [weak self] in (self?.window?.firstResponder as? NSTextView)?.hasMarkedText() ?? false }

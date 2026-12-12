@@ -159,8 +159,40 @@ extension WorkspaceStore {
 			bindUUID(stmt, index: 1, value: id)
 			try stepDone(stmt)
 			try requireChanges(entity: "space", id: id)
+			var collapsed = try loadCollapsedPinnedSpaceIDs()
+			if collapsed.remove(id) != nil {
+				try persistCollapsedPinnedSpaceIDs(collapsed)
+			}
 			try reconcileActiveSpaceMeta()
 		}
+	}
+
+	func setCollapsedPinnedSpaceIDs(_ spaceIDs: Set<UUID>) throws {
+		try withTransaction {
+			try persistCollapsedPinnedSpaceIDs(spaceIDs)
+		}
+	}
+
+	func loadCollapsedPinnedSpaceIDs() throws -> Set<UUID> {
+		guard let raw = try metaValue(Self.collapsedPinnedSpacesMetaKey),
+		      let data = raw.data(using: .utf8) else {
+			return []
+		}
+		let rawIDs = (try? decoder.decode([String].self, from: data)) ?? []
+		return Set(rawIDs.compactMap(UUID.init(uuidString:)))
+	}
+
+	private func persistCollapsedPinnedSpaceIDs(_ spaceIDs: Set<UUID>) throws {
+		if spaceIDs.isEmpty {
+			try deleteMetaValue(Self.collapsedPinnedSpacesMetaKey)
+			return
+		}
+		let sorted = spaceIDs.map(\.uuidString).sorted()
+		let data = try encoder.encode(sorted)
+		guard let string = String(data: data, encoding: .utf8) else {
+			throw WorkspaceStoreError.invalidInput("Unable to encode collapsed pinned space IDs as UTF-8.")
+		}
+		try setMetaValue(Self.collapsedPinnedSpacesMetaKey, value: string)
 	}
 
 	func restoreDeletedSpace(

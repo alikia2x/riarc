@@ -7,12 +7,16 @@ struct SidebarView: View {
 	var body: some View {
 		VStack(spacing: 0) {
 			SidebarHeaderView(model: model)
-			SidebarFavoritesGridView(model: model)
-			SidebarSpaceHeaderView(model: model)
-			SidebarTabListView(model: model)
-				.padding(.top, 2)
-			if !model.snapshot.stackDownloads.isEmpty {
-				SidebarDownloadsStackView(model: model)
+			if model.isCreatingSpace {
+				SidebarCreateSpaceView(model: model)
+			} else {
+				SidebarFavoritesGridView(model: model)
+				SidebarSpaceHeaderView(model: model)
+				SidebarTabListView(model: model)
+					.padding(.top, 2)
+				if !model.snapshot.stackDownloads.isEmpty {
+					SidebarDownloadsStackView(model: model)
+				}
 			}
 			SidebarSpaceSwitcherView(model: model)
 		}

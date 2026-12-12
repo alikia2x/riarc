@@ -261,6 +261,11 @@ final class WorkspaceSessionState {
 			.sorted(by: Self.sortComparator)
 	}
 
+	func isPinnedSectionCollapsed(for space: SpaceRecord?) -> Bool {
+		guard let space else { return false }
+		return snapshot.collapsedPinnedSpaceIDs.contains(space.id)
+	}
+
 	func displayedTabItems(for space: SpaceRecord?, includeCollapsedFolders: Bool = true) -> [SidebarItemRecord] {
 		guard let space else { return [] }
 		let favorites = containerSiblings(
@@ -270,12 +275,17 @@ final class WorkspaceSessionState {
 			parentFolderID: nil
 		).filter { $0.kind == .tab }
 
-		let pinned = tabsInTreeOrder(
-			profileID: space.profileID,
-			spaceID: space.id,
-			section: .pinned,
-			includeCollapsedFolders: includeCollapsedFolders
-		)
+		let pinned: [SidebarItemRecord]
+		if !includeCollapsedFolders && isPinnedSectionCollapsed(for: space) {
+			pinned = []
+		} else {
+			pinned = tabsInTreeOrder(
+				profileID: space.profileID,
+				spaceID: space.id,
+				section: .pinned,
+				includeCollapsedFolders: includeCollapsedFolders
+			)
+		}
 
 		let today = tabsInTreeOrder(
 			profileID: space.profileID,
@@ -442,6 +452,7 @@ final class WorkspaceSessionState {
 			favorites: sidebarFavorites(for: space, recoveryStates: recoveryStates),
 			pinnedNodes: sidebarTreeNodes(for: space, section: .pinned, recoveryStates: recoveryStates),
 			todayNodes: sidebarTreeNodes(for: space, section: .today, recoveryStates: recoveryStates),
+			isPinnedSectionCollapsed: isPinnedSectionCollapsed(for: space),
 			workspaceItems: workspaceItems(for: space),
 			recentArchives: recentArchives,
 			downloads: profileDownloads,

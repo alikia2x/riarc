@@ -210,12 +210,18 @@ private struct SidebarFavoriteTileView: View {
 			RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius)
 				.fill(Color(nsColor: fillColor))
 		)
+		.shadow(
+			color: isActive ? Color.black.opacity(colors.isDark ? 0.24 : 0.08) : .clear,
+			radius: isActive ? 4 : 0,
+			x: 0,
+			y: isActive ? 1 : 0
+		)
 		.overlay(
 			RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius)
 				.strokeBorder(
 					hasCommandBarFocusRing
-						? Color.accentColor
-						: (isActive ? Color(nsColor: colors.border).opacity(0.65) : Color.clear),
+						? SidebarAppearance.focusRingColor(for: model.snapshot.activeTheme)
+						: (isActive ? Color(nsColor: colors.border).opacity(0.45) : Color.clear),
 					lineWidth: hasCommandBarFocusRing ? 2 : (isActive ? 0.5 : 0)
 				)
 		)

@@ -6,11 +6,10 @@ final class SidebarInlineURLBarView: NSView {
 	var onPresentationChanged: ((Bool) -> Void)?
 	var onOutsideMouseDown: ((NSPoint) -> Void)?
 	static let panelRadius: CGFloat = 12
-	static let preferredWidth: CGFloat = 480
+	static let preferredWidth: CGFloat = 452
 	let model: CommandBarViewModel
 	private let content: NSHostingView<SidebarInlineURLBarContent>
 	private let panel = NSView()
-	private let glass = NSVisualEffectView()
 	private var keyMonitor: Any?
 	private var anchorRect: NSRect?
 	private(set) var panelFrame = NSRect.zero
@@ -26,12 +25,8 @@ final class SidebarInlineURLBarView: NSView {
 		isHidden = true
 		panel.wantsLayer = true
 		panel.layer?.masksToBounds = false
-		glass.material = .popover
-		glass.blendingMode = .withinWindow
-		glass.state = .active
-		glass.maskImage = Self.panelMask
-		glass.autoresizingMask = [.width, .height]
-		panel.addSubview(glass)
+		panel.layer?.cornerRadius = Self.panelRadius
+		panel.layer?.borderWidth = 0.5
 		addSubview(panel)
 		if #available(macOS 13.0, *) { content.sizingOptions = [] }
 		if #available(macOS 13.3, *) { content.safeAreaRegions = [] }
@@ -44,8 +39,17 @@ final class SidebarInlineURLBarView: NSView {
 		model.onDismiss = { [weak self] in self?.dismiss() }
 		model.onFocus = { [weak self] in
 			DispatchQueue.main.async { [weak self] in
-				guard let self, self.model.isPresented, !self.model.text.isEmpty else { return }
-				(window?.firstResponder as? NSTextView)?.selectAll(nil)
+				guard let self, self.model.isPresented,
+				      let editor = self.window?.firstResponder as? NSTextView else { return }
+				let selectionFill = self.model.colors.commandSelectionColor(for: self.model.activeTheme)
+				let selectionText = self.model.colors.commandSelectionTextColor(for: self.model.activeTheme)
+				editor.selectedTextAttributes = [
+					.backgroundColor: selectionFill,
+					.foregroundColor: selectionText
+				]
+				if !self.model.text.isEmpty {
+					editor.selectAll(nil)
+				}
 			}
 		}
 		model.hasMarkedText = { [weak self] in (self?.window?.firstResponder as? NSTextView)?.hasMarkedText() ?? false }
@@ -103,6 +107,8 @@ final class SidebarInlineURLBarView: NSView {
 	private func updateAppearance() {
 		let colors = BrowserAppearance.colors(for: effectiveAppearance)
 		model.colors = colors
+		panel.layer?.backgroundColor = colors.popoverBackground.cgColor
+		panel.layer?.borderColor = colors.popoverBorder.cgColor
 		panel.layer?.shadowColor = NSColor.black.cgColor
 		panel.layer?.shadowOpacity = colors.commandShadowOpacity
 		panel.layer?.shadowRadius = 20
@@ -111,8 +117,8 @@ final class SidebarInlineURLBarView: NSView {
 
 	override func layout() {
 		super.layout()
-		let anchorX = max(12, anchorRect?.minX ?? 18)
-		let anchorTopY = min(bounds.height - 12, anchorRect?.maxY ?? max(48, bounds.height - 58))
+		let anchorX = max(8, anchorRect?.minX ?? 8)
+		let anchorTopY = min(bounds.height - 12, anchorRect?.maxY ?? max(48, bounds.height - 48))
 		let width = min(Self.preferredWidth, max(240, bounds.width - anchorX - 16))
 		let inputHeight: CGFloat = 40
 		let listHeight = min(CGFloat(model.snapshot.suggestions.count) * 42, max(0, anchorTopY - inputHeight - 20))
@@ -120,7 +126,6 @@ final class SidebarInlineURLBarView: NSView {
 		panelFrame = NSRect(x: anchorX, y: max(12, anchorTopY - height), width: width, height: height)
 		if model.listHeight != listHeight { model.listHeight = listHeight }
 		panel.frame = panelFrame
-		glass.frame = panel.bounds
 		panel.layer?.shadowPath = CGPath(
 			roundedRect: panel.bounds,
 			cornerWidth: Self.panelRadius,
@@ -168,21 +173,27 @@ final class SidebarInlineURLBarView: NSView {
 		model.reset()
 	}
 
-	private static let panelMask: NSImage = {
-		let size = NSSize(width: 28, height: 28)
-		let image = NSImage(size: size, flipped: false) { rect in
-			NSColor.black.setFill()
-			NSBezierPath(
-				roundedRect: rect,
-				xRadius: SidebarInlineURLBarView.panelRadius,
-				yRadius: SidebarInlineURLBarView.panelRadius
-			).fill()
-			return true
+	static func disambiguatedDetail(at index: Int, in suggestions: [CommandBarSuggestion]) -> String? {
+		guard suggestions.indices.contains(index) else { return nil }
+		let candidate = suggestions[index]
+		switch candidate.kind {
+		case .search:
+			return nil
+		case .archive:
+			return candidate.detail.isEmpty ? nil : candidate.detail
+		case .web, .switchToTab:
+			let normalizedTitle = candidate.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+			guard !normalizedTitle.isEmpty, !candidate.detail.isEmpty else { return nil }
+			let hasDuplicateTitleWithDifferentDetail = suggestions.enumerated().contains { otherIndex, other in
+				otherIndex != index
+					&& other.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedTitle
+					&& other.detail != candidate.detail
+			}
+			return hasDuplicateTitleWithDifferentDetail ? candidate.detail : nil
+		case .action:
+			return nil
 		}
-		image.capInsets = NSEdgeInsets(top: 13, left: 13, bottom: 13, right: 13)
-		image.resizingMode = .stretch
-		return image
-	}()
+	}
 }
 
 private struct SidebarInlineURLBarContent: View {
@@ -203,7 +214,7 @@ private struct SidebarInlineURLBarContent: View {
 							.foregroundColor(Color(nsColor: colors.secondaryText))
 					}
 				}
-				.frame(width: 15, height: 15)
+				.frame(width: 16, height: 16)
 				.accessibilityHidden(true)
 
 				TextField("Search or Enter URL...", text: $model.text)
@@ -217,13 +228,13 @@ private struct SidebarInlineURLBarContent: View {
 						if model.hasMarkedText?() != true { model.onDismiss?() }
 					}
 			}
-			.padding(.horizontal, 12)
+			.padding(.horizontal, 14)
 			.frame(height: 40)
 
 			if !model.snapshot.suggestions.isEmpty {
 				Rectangle()
-					.fill(Color(nsColor: colors.border))
-					.frame(height: 0.5)
+					.fill(Color(nsColor: colors.popoverBorder))
+					.frame(height: 1)
 					.padding(.horizontal, 10)
 				ScrollViewReader { proxy in
 					ScrollView(.vertical) {
@@ -233,8 +244,15 @@ private struct SidebarInlineURLBarContent: View {
 									model: model,
 									suggestion: suggestion,
 									index: index,
-									rowHeight: 38,
-									outerHeight: 42
+									rowHeight: 40,
+									outerHeight: 42,
+									cornerRadius: 8,
+									showsWhiteIconBackingOnFavicon: true,
+									detailOverride: SidebarInlineURLBarView.disambiguatedDetail(
+										at: index,
+										in: model.snapshot.suggestions
+									),
+									useExplicitDetailOverride: true
 								)
 								.id(index)
 							}
@@ -249,8 +267,7 @@ private struct SidebarInlineURLBarContent: View {
 				.padding(.bottom, 6)
 			}
 		}
-		.background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: colors.commandGlassTint)))
-		.overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(nsColor: colors.commandBorder), lineWidth: 1))
+		.clipShape(RoundedRectangle(cornerRadius: SidebarInlineURLBarView.panelRadius))
 		.padding(36)
 		.transaction { $0.animation = nil }
 		.onChange(of: model.presentationID) { _, _ in inputFocused = true }

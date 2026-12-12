@@ -4,9 +4,9 @@ import SwiftUI
 enum SidebarAppearance {
 	static let rowHeight: CGFloat = 36
 	static let rowSpacing: CGFloat = 5
-	static let rowRadius: CGFloat = 12
+	static let rowRadius: CGFloat = 10
 	static let favoriteTileHeight: CGFloat = 44
-	static let favoriteTileRadius: CGFloat = 10
+	static let favoriteTileRadius: CGFloat = 11
 	static let folderIndentWidth: CGFloat = 14
 
 	static let spaceIconPresets: [String] = [
@@ -60,15 +60,14 @@ enum SidebarAppearance {
 		return BrowserColors(isDark: systemColorScheme == .dark)
 	}
 
-	static func favoriteActiveFill(for theme: SpaceTheme, colors: BrowserColors) -> NSColor {
-		guard theme.style != .default, let primary = theme.colors.first else {
-			return colors.isDark ? NSColor(white: 1.0, alpha: 0.22) : NSColor(white: 1.0, alpha: 0.72)
+	static func focusRingColor(for theme: SpaceTheme) -> Color {
+		guard theme.style != .default, let first = theme.colors.first else {
+			return Color.accentColor
 		}
-		let base: CGFloat = colors.isDark ? 0.25 : 0.92
-		let weight: CGFloat = colors.isDark ? 0.45 : 0.35
-		let r = min(1, max(0, CGFloat(primary.red) * weight + base * (1 - weight)))
-		let g = min(1, max(0, CGFloat(primary.green) * weight + base * (1 - weight)))
-		let b = min(1, max(0, CGFloat(primary.blue) * weight + base * (1 - weight)))
-		return NSColor(srgbRed: r, green: g, blue: b, alpha: colors.isDark ? 0.78 : 0.82)
+		return Color(red: first.red, green: first.green, blue: first.blue)
+	}
+
+	static func favoriteActiveFill(for theme: SpaceTheme, colors: BrowserColors) -> NSColor {
+		colors.isDark ? NSColor(white: 0.94, alpha: 0.94) : NSColor(white: 1.0, alpha: 0.95)
 	}
 }

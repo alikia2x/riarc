@@ -6,6 +6,25 @@ final class PassThroughToastContainerView: NSView {
     }
 }
 
+final class PassThroughBezelProgressView: NSView {
+    let fillLayer = CALayer()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = 2
+        layer?.masksToBounds = true
+        fillLayer.cornerRadius = 2
+        layer?.addSublayer(fillLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+}
+
 final class ArcLayoutContainerView: NSView {
     static let stageInset: CGFloat = 8
     let stage = ContentStageView()
@@ -16,10 +35,14 @@ final class ArcLayoutContainerView: NSView {
     private let tint = NSView()
     let themeGradientLayer = CAGradientLayer()
     let themeNoiseLayer = CALayer()
+    let bezelProgressView = PassThroughBezelProgressView()
     let toastContainer: NSView = PassThroughToastContainerView()
     private let toastLabel = NSTextField(labelWithString: "")
     private let toastIcon = NSImageView()
     private var toastTimer: Timer?
+    private var progressHideGeneration: UInt64 = 0
+    private(set) var isBezelProgressActive = false
+    private(set) var bezelProgressFraction: CGFloat = 0
     private(set) var activeToastMessage: String?
     var isToastVisible: Bool { !toastContainer.isHidden && activeToastMessage != nil }
     private(set) var activeTheme: SpaceTheme = .default
@@ -46,6 +69,8 @@ final class ArcLayoutContainerView: NSView {
         addSubview(tint)
         addSubview(stage)
         addSubview(sidebar)
+        configureBezelProgressView()
+        addSubview(bezelProgressView)
         addSubview(inlineURLBar)
         configureToastView()
         addSubview(toastContainer)
@@ -62,6 +87,81 @@ final class ArcLayoutContainerView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    private func configureBezelProgressView() {
+        bezelProgressView.isHidden = true
+        bezelProgressView.alphaValue = 0
+    }
+
+    func updateLoadingProgress(isLoading: Bool, progress: Double, animated: Bool = true) {
+        let clamped = CGFloat(min(1.0, max(0.0, progress.isFinite ? progress : 0.0)))
+        let shouldAnimate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if isLoading && clamped < 1.0 {
+            progressHideGeneration &+= 1
+            let wasHidden = bezelProgressView.isHidden
+            isBezelProgressActive = true
+            bezelProgressFraction = max(0.08, clamped)
+            bezelProgressView.isHidden = false
+            updateBezelProgressAppearance()
+            layoutBezelProgressView(animated: shouldAnimate && !wasHidden)
+            if shouldAnimate {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.14
+                    bezelProgressView.animator().alphaValue = 1.0
+                }
+            } else {
+                bezelProgressView.alphaValue = 1.0
+            }
+        } else {
+            let wasActive = isBezelProgressActive
+            isBezelProgressActive = false
+            bezelProgressFraction = wasActive ? 1.0 : 0.0
+            guard wasActive, !bezelProgressView.isHidden else {
+                bezelProgressView.isHidden = true
+                bezelProgressView.alphaValue = 0
+                return
+            }
+            layoutBezelProgressView(animated: shouldAnimate)
+            progressHideGeneration &+= 1
+            let gen = progressHideGeneration
+            if shouldAnimate {
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.24
+                    bezelProgressView.animator().alphaValue = 0
+                }, completionHandler: { [weak self] in
+                    guard let self, self.progressHideGeneration == gen, !self.isBezelProgressActive else { return }
+                    self.bezelProgressView.isHidden = true
+                    self.bezelProgressFraction = 0
+                })
+            } else {
+                bezelProgressView.alphaValue = 0
+                bezelProgressView.isHidden = true
+                bezelProgressFraction = 0
+            }
+        }
+    }
+
+    private func updateBezelProgressAppearance() {
+        let colors = BrowserAppearance.colors(for: effectiveAppearance)
+        bezelProgressView.layer?.backgroundColor = colors.bezelProgressTrack.cgColor
+        bezelProgressView.fillLayer.backgroundColor = colors.bezelProgressFillColor(for: activeTheme).cgColor
+    }
+
+    private func layoutBezelProgressView(animated: Bool = false) {
+        let trackWidth = min(148, max(60, bounds.width - 180))
+        let trackHeight: CGFloat = 4
+        let x = ((bounds.width - trackWidth) / 2).rounded()
+        let y = bounds.height - Self.stageInset + ((Self.stageInset - trackHeight) / 2)
+        bezelProgressView.frame = NSRect(x: x, y: y, width: trackWidth, height: trackHeight)
+        let fillWidth = (trackWidth * min(1.0, max(0.0, bezelProgressFraction))).rounded()
+        CATransaction.begin()
+        CATransaction.setDisableActions(!animated)
+        if animated {
+            CATransaction.setAnimationDuration(0.18)
+        }
+        bezelProgressView.fillLayer.frame = CGRect(x: 0, y: 0, width: fillWidth, height: trackHeight)
+        CATransaction.commit()
+    }
 
     private func configureToastView() {
         toastContainer.wantsLayer = true
@@ -147,12 +247,14 @@ final class ArcLayoutContainerView: NSView {
             noiseLayer: themeNoiseLayer,
             animated: animated
         )
+        updateBezelProgressAppearance()
     }
 
     private func updateAppearance() {
         let colors = BrowserAppearance.colors(for: effectiveAppearance)
         tint.layer?.backgroundColor = colors.windowTint.cgColor
         updateToastAppearance()
+        updateBezelProgressAppearance()
         applyTheme(activeTheme, animated: false)
     }
 
@@ -245,6 +347,7 @@ final class ArcLayoutContainerView: NSView {
         if stage.frame != stageRect { stage.frame = stageRect }
         sidebar.frame = NSRect(x: inset, y: inset, width: presentation.width - inset, height: max(0, bounds.height - 2 * inset))
         sidebar.updatePresentationGeometry()
+        layoutBezelProgressView(animated: false)
         inlineURLBar.frame = bounds
         commandBar.frame = bounds
         layoutToastView()

@@ -101,6 +101,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	func switchToSpace(_ spaceID: UUID) {
+		previewingTheme = nil
 		guard let nextSpace = state.space(for: spaceID) else { return }
 		if state.snapshot.activeSpaceID == spaceID {
 			refresh()
@@ -893,6 +894,23 @@ extension BrowserSessionCoordinator {
 			refresh()
 		} catch {
 			reportStoreError(error, operation: "toggle folder collapsed")
+		}
+	}
+
+	func togglePinnedSectionCollapsed(_ spaceID: UUID) {
+		guard state.space(for: spaceID) != nil else { return }
+		var nextSet = state.snapshot.collapsedPinnedSpaceIDs
+		if nextSet.contains(spaceID) {
+			nextSet.remove(spaceID)
+		} else {
+			nextSet.insert(spaceID)
+		}
+		do {
+			try store.setCollapsedPinnedSpaceIDs(nextSet)
+			state.snapshot.collapsedPinnedSpaceIDs = nextSet
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "toggle pinned section collapsed")
 		}
 	}
 
@@ -2181,16 +2199,17 @@ extension BrowserSessionCoordinator {
 				reportStoreError(error, operation: "create folder")
 			}
 		case .newSpace:
-			guard let profile = state.activeProfile ?? state.snapshot.profiles.first else { return }
-			do {
-				let created = try createSpace(
-					profileID: profile.id,
-					name: "Space \(state.snapshot.spaces.count + 1)"
-				)
-				switchToSpace(created.id)
-			} catch {
-				reportStoreError(error, operation: "create space")
+			guard !state.snapshot.profiles.isEmpty else { return }
+			cancelContextMenu()
+			if isAnyOmnibarOpen {
+				commandBarDismiss()
 			}
+			if !layout.presentation.visible {
+				var p = layout.presentation
+				p.setHovered(true)
+				layout.apply(p)
+			}
+			layout.sidebar.model.beginCreateSpace()
 		case .reopenClosedTab:
 			_ = reopenLastClosedTab()
 		case .undoWorkspace:
@@ -2268,6 +2287,10 @@ extension BrowserSessionCoordinator {
 		}
 		if !layout.inlineURLBar.isHidden {
 			layout.inlineURLBar.dismiss()
+			return true
+		}
+		if layout.sidebar.model.isCreatingSpace {
+			layout.sidebar.model.cancelCreateSpace()
 			return true
 		}
 		if let responderView = window.firstResponder as? NSView,
@@ -2507,9 +2530,17 @@ extension BrowserSessionCoordinator {
 		toggleFolderCollapsed(folderID)
 	}
 
+	func sidebarTogglePinnedSectionCollapsed(_ spaceID: UUID) {
+		togglePinnedSectionCollapsed(spaceID)
+	}
+
 	func sidebarCreateFolder(title: String, parentFolderID: UUID?) {
+		sidebarCreateFolder(title: title, spaceID: nil, parentFolderID: parentFolderID)
+	}
+
+	func sidebarCreateFolder(title: String, spaceID: UUID?, parentFolderID: UUID?) {
 		do {
-			_ = try createFolder(title: title, parentFolderID: parentFolderID)
+			_ = try createFolder(title: title, spaceID: spaceID, parentFolderID: parentFolderID)
 		} catch {
 			reportStoreError(error, operation: "create folder")
 		}
@@ -2589,6 +2620,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	func sidebarUpdateSpaceTheme(_ spaceID: UUID, theme: SpaceTheme, iconName: String?) {
+		previewingTheme = nil
 		do {
 			try updateSpaceTheme(spaceID, theme: theme, iconName: iconName)
 		} catch {
@@ -2596,11 +2628,28 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
+	func sidebarPreviewTheme(_ theme: SpaceTheme?) {
+		previewingTheme = theme
+		let targetTheme = theme ?? state.activeSpace?.theme ?? .default
+		lastAppliedSpaceTheme = targetTheme
+		layout.applyTheme(targetTheme, animated: false)
+		layout.sidebar.applyTheme(targetTheme, animated: false)
+	}
+
 	func sidebarReassignSpaceProfile(_ spaceID: UUID, to profileID: UUID) {
 		do {
 			try reassignSpaceProfile(spaceID, to: profileID)
 		} catch {
 			reportStoreError(error, operation: "reassign space profile")
+		}
+	}
+
+	func sidebarCreateProfileAndAssignSpace(_ spaceID: UUID, profileName: String) {
+		do {
+			let created = try createProfile(name: profileName)
+			try reassignSpaceProfile(spaceID, to: created.id)
+		} catch {
+			reportStoreError(error, operation: "create profile and assign space")
 		}
 	}
 

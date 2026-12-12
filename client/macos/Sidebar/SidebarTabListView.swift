@@ -14,7 +14,7 @@ struct SidebarTabListView: View {
 		GeometryReader { geometry in
 			ScrollView(.vertical) {
 				VStack(spacing: SidebarAppearance.rowSpacing) {
-					if !model.snapshot.pinnedNodes.isEmpty || model.hasActiveDrag {
+					if !model.snapshot.isPinnedSectionCollapsed && (!model.snapshot.pinnedNodes.isEmpty || model.hasActiveDrag) {
 						ForEach(model.snapshot.pinnedNodes) { node in
 							SidebarTreeNodeView(node: node, model: model)
 						}
@@ -241,7 +241,12 @@ struct SidebarTabRowView: View {
 		.background(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius).fill(Color(nsColor: fill)))
 		.overlay(
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
-				.strokeBorder(hasCommandBarFocusRing ? Color.accentColor : Color.clear, lineWidth: hasCommandBarFocusRing ? 2 : 0)
+				.strokeBorder(
+					hasCommandBarFocusRing
+						? SidebarAppearance.focusRingColor(for: model.snapshot.activeTheme)
+						: Color.clear,
+					lineWidth: hasCommandBarFocusRing ? 2 : 0
+				)
 		)
 		.shadow(color: active ? Color.black.opacity(colors.isDark ? 0.28 : 0.08) : .clear, radius: active ? 4 : 0, x: 0, y: active ? 1 : 0)
 		.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius))
@@ -359,10 +364,11 @@ private struct SidebarSectionDividerRow: View {
 	}
 
 	var body: some View {
-		HStack(spacing: 6) {
+		HStack(alignment: .center, spacing: 6) {
 			Rectangle()
 				.fill(Color(nsColor: colors.border))
-				.frame(height: 1)
+				.frame(height: 0.5)
+				.frame(maxWidth: .infinity)
 
 			if hasTodayTabs {
 				HStack(spacing: 4) {
@@ -388,10 +394,11 @@ private struct SidebarSectionDividerRow: View {
 						model.clearTodayTabs()
 					}
 				}
+				.fixedSize()
 			}
 		}
 		.padding(.horizontal, 10)
-		.frame(height: hasTodayTabs ? 22 : 10)
+		.frame(height: hasTodayTabs ? 20 : 10)
 		.contentShape(Rectangle())
 		.onDrop(
 			of: [SidebarViewModel.dragType],
@@ -438,7 +445,12 @@ private struct SidebarNewTabRowView: View {
 		)
 		.overlay(
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
-				.strokeBorder(isCommandBarFocused ? Color.accentColor : Color.clear, lineWidth: isCommandBarFocused ? 2 : 0)
+				.strokeBorder(
+					isCommandBarFocused
+						? SidebarAppearance.focusRingColor(for: model.snapshot.activeTheme)
+						: Color.clear,
+					lineWidth: isCommandBarFocused ? 2 : 0
+				)
 		)
 		.shadow(color: isCommandBarFocused ? Color.black.opacity(colors.isDark ? 0.28 : 0.08) : .clear,
 		        radius: isCommandBarFocused ? 4 : 0, x: 0, y: isCommandBarFocused ? 1 : 0)

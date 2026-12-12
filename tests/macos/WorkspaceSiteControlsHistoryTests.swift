@@ -841,6 +841,10 @@ enum WorkspaceSiteControlsHistoryTests {
 		model.find()
 		model.print()
 		model.toggleDevTools()
+		let spaceID = UUID()
+		model.togglePinnedSectionCollapsed(spaceID)
+		model.previewTheme(.ocean)
+		model.previewTheme(nil)
 
 		precondition(delegate.copyCleanURLCount == 1)
 		precondition(delegate.setPermissions.count == 1 && delegate.setPermissions[0] == ("https://example.com", 1, 2))
@@ -852,5 +856,7 @@ enum WorkspaceSiteControlsHistoryTests {
 		precondition(delegate.clearedHistoryCount == 1)
 		precondition(delegate.zoomInCount == 1 && delegate.zoomOutCount == 1 && delegate.resetZoomCount == 1)
 		precondition(delegate.findCount == 1 && delegate.printCount == 1 && delegate.toggleDevToolsCount == 1)
+		precondition(delegate.toggledPinnedCollapseSpaceIDs == [spaceID])
+		precondition(delegate.previewedThemes == [.ocean, nil])
 	}
 }

@@ -49,6 +49,7 @@ struct TidyTabsResult: Equatable, Sendable {
 final class WorkspaceStore {
 	static let currentSchemaVersion = 4
 	static let activeSpaceMetaKey = "active_space_id"
+	static let collapsedPinnedSpacesMetaKey = "collapsed_pinned_space_ids"
 	static let autoArchiveScheduleMetaKey = "auto_archive_schedule"
 	static let tabSleepScheduleMetaKey = "tab_sleep_schedule"
 	static let snapshotHistoryLimitPerProfile = 200
@@ -170,6 +171,7 @@ final class WorkspaceStore {
 		}
 		let sitePermissions = try loadSitePermissions(profileID: nil, origin: nil)
 		let activeSpaceID = try metaValue(Self.activeSpaceMetaKey).flatMap(UUID.init(uuidString:))
+		let collapsedPinnedSpaceIDs = try loadCollapsedPinnedSpaceIDs()
 		let autoArchiveSchedule = try metaValue(Self.autoArchiveScheduleMetaKey)
 			.flatMap(AutoArchiveSchedule.init(rawValue:)) ?? .twelveHours
 		let tabSleepSchedule = try metaValue(Self.tabSleepScheduleMetaKey)
@@ -184,6 +186,7 @@ final class WorkspaceStore {
 			historyEntries: historyEntries,
 			sitePermissions: sitePermissions,
 			activeSpaceID: activeSpaceID,
+			collapsedPinnedSpaceIDs: collapsedPinnedSpaceIDs,
 			autoArchiveSchedule: autoArchiveSchedule,
 			tabSleepSchedule: tabSleepSchedule
 		)

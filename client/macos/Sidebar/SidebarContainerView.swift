@@ -81,7 +81,7 @@ final class SidebarContainerView: NSView {
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
 	func update(_ snapshot: SidebarSnapshot) {
-		if activeTheme != snapshot.activeTheme {
+		if model.previewedTheme == nil && activeTheme != snapshot.activeTheme {
 			applyTheme(snapshot.activeTheme, animated: snapshot.animated)
 		}
 		model.update(snapshot)
@@ -196,7 +196,7 @@ final class SidebarContainerView: NSView {
 		themeLayer.frame = shade.bounds
 		noiseLayer.frame = shade.bounds
 		content.frame = bounds
-		trafficLightHost.frame = NSRect(x: 14, y: bounds.height - 34, width: 60, height: 24)
+		trafficLightHost.frame = NSRect(x: 14, y: bounds.height - 32, width: 60, height: 24)
 		resizeHandle.frame = NSRect(x: bounds.width - 4, y: 0, width: 8, height: bounds.height)
 	}
 
@@ -231,8 +231,8 @@ final class SidebarContainerView: NSView {
 	}
 
 	var urlBarAnchorFrameInSuperview: NSRect {
-		let localMaxY = bounds.height - 50
-		let localRect = NSRect(x: 10, y: localMaxY - 36, width: max(0, bounds.width - 20), height: 36)
+		let localMaxY = bounds.height - 40
+		let localRect = NSRect(x: 8, y: localMaxY - 34, width: max(0, bounds.width - 16), height: 34)
 		return convert(localRect, to: superview)
 	}
 
