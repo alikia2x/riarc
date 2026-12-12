@@ -22,6 +22,7 @@ enum BrowserCommandScope: Equatable {
 
 enum BrowserCommand: Equatable {
     case newTab
+    case newSplit
     case newWindow
     case editLocation
     case closeTab(ri_handle? = nil)
@@ -64,6 +65,7 @@ enum BrowserCommand: Equatable {
     var title: String {
         switch self {
         case .newTab: return "New Tab"
+        case .newSplit: return "New Split"
         case .newWindow: return "New Window"
         case .editLocation: return "Open Location…"
         case .closeTab: return "Close Tab"
@@ -108,6 +110,7 @@ enum BrowserCommand: Equatable {
     var keyEquivalent: String {
         switch self {
         case .newTab: return "t"
+        case .newSplit: return "="
         case .newWindow: return "n"
         case .editLocation: return "l"
         case .closeTab: return "w"
@@ -162,7 +165,7 @@ enum BrowserCommand: Equatable {
             return [.command, .option]
         case .selectNextTab, .selectSpace:
             return .control
-        case .selectPreviousTab:
+        case .selectPreviousTab, .newSplit:
             return [.control, .shift]
         case .resetPinnedTab, .newFolder, .newSpace, .toggleMuteTab, .importWorkspace, .openLibrary:
             return []
@@ -173,7 +176,7 @@ enum BrowserCommand: Equatable {
         switch self {
         case .quit, .newWindow, .importWorkspace:
             return .application
-        case .newTab, .editLocation, .toggleSidebar, .selectNextTab, .selectPreviousTab,
+        case .newTab, .newSplit, .editLocation, .toggleSidebar, .selectNextTab, .selectPreviousTab,
              .selectTab, .selectSpace, .selectPreviousSpace, .selectNextSpace, .clearTodayTabs,
              .newFolder, .newSpace, .reopenClosedTab, .undoWorkspace, .redoWorkspace,
              .showHistory, .showDownloads, .openLibrary:
@@ -186,7 +189,7 @@ enum BrowserCommand: Equatable {
     }
 
     private static let shortcuts: [Self] = [
-        .newTab, .newWindow, .editLocation, .closeTab(), .reload(), .reloadIgnoringCache(),
+        .newTab, .newSplit, .newWindow, .editLocation, .closeTab(), .reload(), .reloadIgnoringCache(),
         .stop(), .back(), .forward(), .toggleSidebar, .togglePinActiveTab,
         .clearTodayTabs, .reopenClosedTab, .undoWorkspace, .redoWorkspace,
         .find, .findNext, .findPrevious, .zoomIn, .zoomOut, .resetZoom,
@@ -234,6 +237,10 @@ enum BrowserCommand: Equatable {
             }
         }
         let key = event.keyCode == 48 ? "\t" : event.charactersIgnoringModifiers?.lowercased()
+        if flags == [.control, .shift] && (key == "=" || key == "+") {
+            self = .newSplit
+            return
+        }
         if (flags == .command || flags == [.command, .shift]) && (key == "=" || key == "+") {
             self = .zoomIn
             return

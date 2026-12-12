@@ -47,7 +47,7 @@ struct TidyTabsResult: Equatable, Sendable {
 /// Synchronous SQLite WAL persistence store for workspace state.
 /// All calls must execute on the main UI thread (`SQLITE_OPEN_NOMUTEX`).
 final class WorkspaceStore {
-	static let currentSchemaVersion = 4
+	static let currentSchemaVersion = 5
 	static let activeSpaceMetaKey = "active_space_id"
 	static let collapsedPinnedSpacesMetaKey = "collapsed_pinned_space_ids"
 	static let autoArchiveScheduleMetaKey = "auto_archive_schedule"
@@ -157,6 +157,7 @@ final class WorkspaceStore {
 		let profiles = try loadProfiles()
 		let spaces = try loadSpaces()
 		let items = try loadItems()
+		let splitGroups = try loadSplitGroups()
 		let archives = try loadArchives(profileID: nil, limit: nil)
 		let boosts = try loadBoosts()
 		let downloads = try loadDownloads(profileID: nil, limit: nil)
@@ -180,6 +181,7 @@ final class WorkspaceStore {
 			profiles: profiles,
 			spaces: spaces,
 			items: items,
+			splitGroups: splitGroups,
 			archives: archives,
 			boosts: boosts,
 			downloads: downloads,

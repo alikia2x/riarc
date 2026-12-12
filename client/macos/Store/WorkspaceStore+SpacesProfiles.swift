@@ -198,20 +198,31 @@ extension WorkspaceStore {
 	func restoreDeletedSpace(
 		_ space: SpaceRecord,
 		items: [SidebarItemRecord],
+		splitGroups: [SplitGroupRecord] = [],
 		setActive: Bool
 	) throws {
 		try withTransaction {
 			try insertSpaceRow(space)
+			for group in splitGroups {
+				if try fetchSplitGroup(id: group.id) == nil {
+					try insertSplitGroupRow(group)
+				}
+			}
 			for item in try topologicallySortedItems(items) {
+				var resolvedItem = item
+				if let gid = resolvedItem.splitGroupID, try fetchSplitGroup(id: gid) == nil {
+					resolvedItem.splitGroupID = nil
+					resolvedItem.splitOrder = nil
+				}
 				try validateItemContainer(
-					itemID: item.id,
-					profileID: item.profileID,
-					section: item.section,
-					spaceID: item.spaceID,
-					parentFolderID: item.parentFolderID,
-					isFolder: item.kind == .folder
+					itemID: resolvedItem.id,
+					profileID: resolvedItem.profileID,
+					section: resolvedItem.section,
+					spaceID: resolvedItem.spaceID,
+					parentFolderID: resolvedItem.parentFolderID,
+					isFolder: resolvedItem.kind == .folder
 				)
-				try insertItemRow(item)
+				try insertItemRow(resolvedItem)
 			}
 			if let activeID = space.activeItemID, try fetchItem(id: activeID) == nil {
 				try setActiveItem(spaceID: space.id, itemID: nil)

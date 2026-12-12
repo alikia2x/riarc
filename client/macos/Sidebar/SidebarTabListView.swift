@@ -15,8 +15,8 @@ struct SidebarTabListView: View {
 			ScrollView(.vertical) {
 				VStack(spacing: SidebarAppearance.rowSpacing) {
 					if !model.snapshot.isPinnedSectionCollapsed && (!model.snapshot.pinnedNodes.isEmpty || model.hasActiveDrag) {
-						ForEach(model.snapshot.pinnedNodes) { node in
-							SidebarTreeNodeView(node: node, model: model)
+						ForEach(SidebarListEntry.group(model.snapshot.pinnedNodes)) { entry in
+							SidebarListEntryView(entry: entry, model: model)
 						}
 					}
 
@@ -30,8 +30,8 @@ struct SidebarTabListView: View {
 
 					SidebarNewTabRowView(model: model, colors: colors)
 
-					ForEach(model.todayNodes) { node in
-						SidebarTreeNodeView(node: node, model: model)
+					ForEach(SidebarListEntry.group(model.todayNodes)) { entry in
+						SidebarListEntryView(entry: entry, model: model)
 							.transition(.opacity.combined(with: .scale(scale: 0.96)))
 					}
 
@@ -70,6 +70,64 @@ struct SidebarTabListView: View {
 	}
 }
 
+private enum SidebarListEntry: Identifiable {
+	case single(SidebarTreeNode)
+	case split(groupID: UUID, nodes: [SidebarTreeNode])
+
+	var id: String {
+		switch self {
+		case .single(let node):
+			return "item-\(node.id.uuidString)"
+		case .split(let groupID, _):
+			return "split-\(groupID.uuidString)"
+		}
+	}
+
+	static func group(_ nodes: [SidebarTreeNode]) -> [SidebarListEntry] {
+		var byGroupID: [UUID: [SidebarTreeNode]] = [:]
+		for node in nodes where node.kind == .tab {
+			if let gid = node.splitGroupID {
+				byGroupID[gid, default: []].append(node)
+			}
+		}
+
+		var emittedGroups: Set<UUID> = []
+		var entries: [SidebarListEntry] = []
+		for node in nodes {
+			if node.kind == .tab,
+			   let gid = node.splitGroupID,
+			   let members = byGroupID[gid],
+			   members.count >= 2 {
+				guard emittedGroups.insert(gid).inserted else { continue }
+				let sorted = members.sorted { lhs, rhs in
+					let lo = lhs.splitOrder ?? Int.max
+					let ro = rhs.splitOrder ?? Int.max
+					if lo != ro { return lo < ro }
+					return lhs.id.uuidString < rhs.id.uuidString
+				}
+				entries.append(.split(groupID: gid, nodes: sorted))
+			} else {
+				entries.append(.single(node))
+			}
+		}
+		return entries
+	}
+}
+
+private struct SidebarListEntryView: View {
+	let entry: SidebarListEntry
+	@ObservedObject var model: SidebarViewModel
+
+	var body: some View {
+		switch entry {
+		case .single(let node):
+			SidebarTreeNodeView(node: node, model: model)
+		case .split(let groupID, let nodes):
+			SidebarSplitGroupRowView(groupID: groupID, nodes: nodes, model: model)
+		}
+	}
+}
+
 private struct SidebarTreeNodeView: View {
 	let node: SidebarTreeNode
 	@ObservedObject var model: SidebarViewModel
@@ -78,8 +136,8 @@ private struct SidebarTreeNodeView: View {
 		if node.kind == .folder {
 			SidebarFolderRowView(node: node, model: model)
 			if !node.isCollapsed {
-				ForEach(node.children) { child in
-					SidebarTreeNodeView(node: child, model: model)
+				ForEach(SidebarListEntry.group(node.children)) { childEntry in
+					SidebarListEntryView(entry: childEntry, model: model)
 				}
 			}
 		} else {
@@ -120,6 +178,10 @@ struct SidebarTabRowView: View {
 
 	private var hasCommandBarFocusRing: Bool {
 		active && model.snapshot.commandBarFocusTarget == .activeTab
+	}
+
+	private var isSplitDropTarget: Bool {
+		model.dropTarget == .splitWith(node.id)
 	}
 
 	private var isPinned: Bool {
@@ -238,14 +300,17 @@ struct SidebarTabRowView: View {
 			}
 		}
 		.frame(height: SidebarAppearance.rowHeight)
-		.background(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius).fill(Color(nsColor: fill)))
+		.background(
+			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
+				.fill(Color(nsColor: isSplitDropTarget ? colors.selected : fill))
+		)
 		.overlay(
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
 				.strokeBorder(
 					hasCommandBarFocusRing
 						? SidebarAppearance.focusRingColor(for: model.snapshot.activeTheme)
-						: Color.clear,
-					lineWidth: hasCommandBarFocusRing ? 2 : 0
+						: (isSplitDropTarget ? SidebarAppearance.focusRingColor(for: model.snapshot.activeTheme).opacity(0.6) : Color.clear),
+					lineWidth: hasCommandBarFocusRing ? 2 : (isSplitDropTarget ? 1.5 : 0)
 				)
 		)
 		.shadow(color: active ? Color.black.opacity(colors.isDark ? 0.28 : 0.08) : .clear, radius: active ? 4 : 0, x: 0, y: active ? 1 : 0)
@@ -309,6 +374,239 @@ struct SidebarTabRowView: View {
 
 	private func cancelRename() {
 		isRenaming = false
+	}
+}
+
+private struct SidebarSplitGroupRowView: View {
+	let groupID: UUID
+	let nodes: [SidebarTreeNode]
+	@ObservedObject var model: SidebarViewModel
+	@Environment(\.colorScheme) private var colorScheme
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+	@State private var hoveredSegmentID: UUID?
+
+	private var colors: BrowserColors {
+		SidebarAppearance.adaptiveColors(for: model.snapshot.activeTheme, systemColorScheme: colorScheme)
+	}
+
+	private var containsActive: Bool {
+		nodes.contains { $0.id == model.snapshot.activeItemID }
+	}
+
+	private var isSplitDropTarget: Bool {
+		nodes.contains { model.dropTarget == .splitWith($0.id) }
+	}
+
+	private var hasCommandBarFocusRing: Bool {
+		containsActive && model.snapshot.commandBarFocusTarget == .activeTab
+	}
+
+	var body: some View {
+		HStack(spacing: 0) {
+			ForEach(Array(nodes.enumerated()), id: \.element.id) { index, node in
+				if index > 0 {
+					Rectangle()
+						.fill(Color(nsColor: colors.border).opacity(0.65))
+						.frame(width: 1, height: 18)
+				}
+
+				SidebarSplitSegmentView(
+					node: node,
+					groupID: groupID,
+					paneCount: nodes.count,
+					isHovered: hoveredSegmentID == node.id,
+					colors: colors,
+					model: model,
+					onHoverChanged: { inside in
+						if inside {
+							hoveredSegmentID = node.id
+						} else if hoveredSegmentID == node.id {
+							hoveredSegmentID = nil
+						}
+					}
+				)
+			}
+		}
+		.padding(2)
+		.frame(height: SidebarAppearance.rowHeight)
+		.background(
+			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
+				.fill(
+					Color(
+						nsColor: isSplitDropTarget
+							? colors.selected
+							: (containsActive ? colors.hover : (hoveredSegmentID != nil ? colors.hover : colors.location.withAlphaComponent(0.03)))
+					)
+				)
+		)
+		.overlay(
+			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
+				.strokeBorder(
+					hasCommandBarFocusRing
+						? SidebarAppearance.focusRingColor(for: model.snapshot.activeTheme)
+						: (isSplitDropTarget ? SidebarAppearance.focusRingColor(for: model.snapshot.activeTheme).opacity(0.6) : Color.clear),
+					lineWidth: hasCommandBarFocusRing ? 2 : (isSplitDropTarget ? 1.5 : 0)
+				)
+		)
+		.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius))
+		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hoveredSegmentID)
+		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: model.snapshot.activeItemID)
+		.onDrop(
+			of: [SidebarViewModel.dragType],
+			delegate: SidebarSplitRowDropDelegate(model: model, nodes: nodes)
+		)
+		.overlay(
+			SidebarInsertionMarker(visible: nodes.first.map { model.dropTarget == .before($0.id) } ?? false)
+				.offset(y: -(SidebarAppearance.rowSpacing + 6) / 2),
+			alignment: .top
+		)
+		.overlay(
+			SidebarInsertionMarker(visible: nodes.last.map { model.dropTarget == .after($0.id) } ?? false)
+				.offset(y: (SidebarAppearance.rowSpacing + 6) / 2),
+			alignment: .bottom
+		)
+	}
+}
+
+private struct SidebarSplitSegmentView: View {
+	let node: SidebarTreeNode
+	let groupID: UUID
+	let paneCount: Int
+	let isHovered: Bool
+	let colors: BrowserColors
+	@ObservedObject var model: SidebarViewModel
+	let onHoverChanged: (Bool) -> Void
+
+	private var active: Bool {
+		model.snapshot.activeItemID == node.id
+	}
+
+	private var isPinned: Bool {
+		node.section == .pinned
+	}
+
+	private var showTitle: Bool {
+		paneCount <= 2 || active || isHovered
+	}
+
+	var body: some View {
+		HStack(spacing: 5) {
+			SidebarFavicon(image: node.favicon, fallback: "globe", tint: active ? colors.activeTabSecondaryText : colors.tabIcon)
+				.opacity(node.isSleeping && !active ? 0.55 : (isPinned && !node.isLive && !active ? 0.65 : 1.0))
+
+			if showTitle {
+				Text(node.title.isEmpty ? "New Tab" : node.title)
+					.font(.system(size: 12.5, weight: active ? .medium : .regular))
+					.foregroundColor(
+						Color(
+							nsColor: active
+								? colors.activeTabText
+								: (isPinned && !node.isLive ? colors.secondaryText : colors.text)
+						)
+					)
+					.lineLimit(1)
+					.truncationMode(.tail)
+			}
+
+			Spacer(minLength: 0)
+
+			if isHovered {
+				SidebarIconButton(
+					symbol: (isPinned && node.isLive) ? "minus" : "xmark",
+					label: isPinned ? (node.isLive ? "Unload Tab" : "Remove from Split") : "Close Tab",
+					foreground: active ? colors.activeTabSecondaryText : colors.closeIcon,
+					hoverFill: colors.closeHover,
+					symbolSize: 10
+				) {
+					if isPinned && !node.isLive {
+						model.removeFromSplit(node.id)
+					} else {
+						model.closeItem(id: node.id)
+					}
+				}
+			}
+		}
+		.padding(.horizontal, 7)
+		.frame(maxWidth: .infinity, maxHeight: .infinity)
+		.background(
+			RoundedRectangle(cornerRadius: max(6, SidebarAppearance.rowRadius - 2))
+				.fill(Color(nsColor: active ? colors.activeTabFill : (isHovered ? colors.hover : .clear)))
+		)
+		.shadow(
+			color: active ? Color.black.opacity(colors.isDark ? 0.24 : 0.08) : .clear,
+			radius: active ? 3 : 0,
+			x: 0,
+			y: active ? 1 : 0
+		)
+		.contentShape(RoundedRectangle(cornerRadius: max(6, SidebarAppearance.rowRadius - 2)))
+		.onTapGesture {
+			model.selectItem(id: node.id)
+		}
+		.onHover { onHoverChanged($0) }
+		.onDrag { model.beginDrag(node.id) }
+		.modifier(SidebarDragLifecycle(model: model))
+		.accessibilityAddTraits(active ? .isSelected : [])
+		.contextMenu {
+			Button("Focus Pane") { model.selectItem(id: node.id) }
+			Button("Remove from Split") { model.removeFromSplit(node.id) }
+			Button("Unsplit All") { model.unsplitGroup(groupID) }
+			Divider()
+			if isPinned {
+				Button("Reset to Anchor") { model.resetToAnchor(node.id) }
+					.disabled(node.anchorURL == nil || node.anchorURL?.isEmpty == true)
+				Button(node.isLive ? "Unload Tab" : "Remove Pin") {
+					if node.isLive {
+						model.closeItem(id: node.id)
+					} else {
+						model.removePinnedItem(node.id)
+					}
+				}
+			} else {
+				if node.isLive {
+					Button("Reload Tab") { model.reloadItem(id: node.id) }
+				}
+				Button("Close Tab") { model.closeItem(id: node.id) }
+			}
+		}
+	}
+}
+
+private struct SidebarSplitRowDropDelegate: DropDelegate {
+	let model: SidebarViewModel
+	let nodes: [SidebarTreeNode]
+
+	func validateDrop(info: DropInfo) -> Bool {
+		model.hasActiveDrag || info.hasItemsConforming(to: [SidebarViewModel.dragType])
+	}
+
+	func dropEntered(info: DropInfo) { updateTarget(info) }
+
+	func dropUpdated(info: DropInfo) -> DropProposal? {
+		updateTarget(info)
+		return DropProposal(operation: .move)
+	}
+
+	func dropExited(info: DropInfo) { model.dropTarget = nil }
+
+	func performDrop(info: DropInfo) -> Bool {
+		let target = resolvedTarget(info)
+		return model.acceptDrop(providers: info.itemProviders(for: [SidebarViewModel.dragType]), target: target)
+	}
+
+	private func updateTarget(_ info: DropInfo) {
+		model.dropTarget = resolvedTarget(info)
+	}
+
+	private func resolvedTarget(_ info: DropInfo) -> SidebarDropTarget? {
+		guard let first = nodes.first, let last = nodes.last else { return nil }
+		let fraction = min(1, max(0, info.location.y / SidebarAppearance.rowHeight))
+		if fraction < 0.25 {
+			return model.target(for: first.id, verticalFraction: 0.1)
+		} else if fraction <= 0.75 {
+			return model.target(for: first.id, verticalFraction: 0.5)
+		} else {
+			return model.target(for: last.id, verticalFraction: 0.9)
+		}
 	}
 }
 

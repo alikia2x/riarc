@@ -50,9 +50,13 @@ extension BrowserSessionCoordinator {
 			   item.kind == .tab,
 			   item.profileID == profileID,
 			   item.section == .favorite || item.spaceID == state.activeSpace?.id {
-				instantiateAndAttach(item)
-				refresh()
+				if state.splitGroup(forItem: item.id) != nil {
+					syncStageForActiveSelection()
+				} else {
+					instantiateAndAttach(item)
+				}
 			}
+			refresh()
 		}
 	}
 
@@ -62,6 +66,21 @@ extension BrowserSessionCoordinator {
 		let sourceItem = event.tab != 0 ? state.item(forHandle: event.tab) : nil
 		let rawURL = event.url.map { String(cString: $0) } ?? ""
 		let title = (rawURL.isEmpty || rawURL == "about:blank") ? "" : rawURL
+		if Self.shouldRoutePopupToPeek(
+			dispositionCode: event.code,
+			targetURL: rawURL,
+			sourceItem: sourceItem,
+			sourceVisibleURL: sourceItem?.effectiveURL
+		) {
+			presentPeek(
+				handle: event.related_tab,
+				profileID: profileID,
+				sourceItemID: sourceItem?.id,
+				url: rawURL,
+				title: title
+			)
+			return
+		}
 		let inBackground = event.boolean_flag != 0
 		insertTodayTab(
 			handle: event.related_tab,
@@ -75,16 +94,29 @@ extension BrowserSessionCoordinator {
 	}
 
 	func handleNavigationPolicyRequest(_ event: ri_event) {
-		let isKnownActiveTab: Bool = {
-			guard event.tab != 0,
-			      !state.intentionalClosingHandles.contains(event.tab),
-			      let itemID = state.itemIDsByTabHandle[event.tab],
-			      state.item(for: itemID) != nil else {
-				return false
+		let decision: ri_navigation_policy_decision
+		if event.tab != 0,
+		   !state.intentionalClosingHandles.contains(event.tab),
+		   event.tab == state.activePeekTabHandle {
+			decision = RI_NAV_DECISION_ALLOW
+		} else if event.tab != 0,
+		          !state.intentionalClosingHandles.contains(event.tab),
+		          let itemID = state.itemIDsByTabHandle[event.tab],
+		          let item = state.item(for: itemID) {
+			let targetURL = event.url.map { String(cString: $0) } ?? ""
+			let sourceVisibleURL = event.text.map { String(cString: $0) }
+			if Self.shouldRouteToPeekOnNavigationPolicy(
+				targetURL: targetURL,
+				sourceItem: item,
+				sourceVisibleURL: sourceVisibleURL
+			), openURLInPeek(url: targetURL, profileID: item.profileID, sourceItemID: item.id) {
+				decision = RI_NAV_DECISION_OPEN_IN_PEEK
+			} else {
+				decision = RI_NAV_DECISION_ALLOW
 			}
-			return true
-		}()
-		let decision: ri_navigation_policy_decision = isKnownActiveTab ? RI_NAV_DECISION_ALLOW : RI_NAV_DECISION_CANCEL
+		} else {
+			decision = RI_NAV_DECISION_CANCEL
+		}
 		let status = api.pointee.tab_respond_navigation_policy?(event.request_id, decision) ?? RI_UNSUPPORTED
 		if status != RI_INVALID_HANDLE && status != RI_CANCELLED {
 			report(status, operation: "respond to navigation policy")
@@ -161,6 +193,11 @@ extension BrowserSessionCoordinator {
 			   event.type == RI_CLOSE_REQUESTED {
 				cancelContextMenu()
 			}
+		}
+
+		if event.tab != 0 && event.tab == state.activePeekTabHandle {
+			handlePeekEvent(event)
+			return
 		}
 
 		guard let itemID = state.itemIDsByTabHandle[event.tab],

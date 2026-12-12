@@ -166,6 +166,16 @@ private struct SidebarPlusActionPopover: View {
 				.padding(.horizontal, 6)
 
 			SidebarPlusActionRow(
+				title: "New Split",
+				symbol: "rectangle.split.2x1",
+				shortcut: "⌃⇧="
+			) {
+				isPresented = false
+				model.perform(.newSplit)
+			}
+			.disabled(!model.snapshot.canCreateSplit)
+
+			SidebarPlusActionRow(
 				title: "New Tab",
 				symbol: "plus.square",
 				shortcut: "⌘T"

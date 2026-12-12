@@ -1,0 +1,308 @@
+import AppKit
+import SwiftUI
+
+final class StagePeekCardModel: ObservableObject {
+	@Published var isPresented: Bool = false
+	@Published var urlString: String = ""
+	@Published var title: String = ""
+	@Published var isLoading: Bool = false
+	@Published var loadProgress: Double = 0.0
+	@Published var canGoBack: Bool = false
+	@Published var canGoForward: Bool = false
+	@Published var favicon: NSImage? = nil
+	@Published var canOpenInSplit: Bool = true
+	@Published var colors: BrowserColors = BrowserAppearance.colors(
+		for: NSAppearance(named: .aqua) ?? NSAppearance.currentDrawing()
+	)
+
+	var onBack: (() -> Void)?
+	var onForward: (() -> Void)?
+	var onExpandToTab: (() -> Void)?
+	var onOpenInSplit: (() -> Void)?
+	var onCopyURL: (() -> Void)?
+	var onDismiss: (() -> Void)?
+
+	var displayHost: String {
+		if let host = URL(string: urlString)?.host, !host.isEmpty {
+			return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+		}
+		let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+		return trimmed.isEmpty ? (urlString.isEmpty ? "Peek" : urlString) : trimmed
+	}
+}
+
+struct StagePeekTopBarView: View {
+	@ObservedObject var model: StagePeekCardModel
+
+	var body: some View {
+		ZStack(alignment: .bottomLeading) {
+			HStack(spacing: 8) {
+				HStack(spacing: 2) {
+					Button {
+						model.onBack?()
+					} label: {
+						Image(systemName: "chevron.left")
+							.font(.system(size: 11.5, weight: .semibold))
+							.foregroundColor(Color(nsColor: model.colors.secondaryText))
+							.frame(width: 24, height: 24)
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.disabled(!model.canGoBack)
+					.opacity(model.canGoBack ? 1.0 : 0.35)
+					.help("Back")
+					.accessibilityLabel(Text("Peek Back"))
+
+					Button {
+						model.onForward?()
+					} label: {
+						Image(systemName: "chevron.right")
+							.font(.system(size: 11.5, weight: .semibold))
+							.foregroundColor(Color(nsColor: model.colors.secondaryText))
+							.frame(width: 24, height: 24)
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.disabled(!model.canGoForward)
+					.opacity(model.canGoForward ? 1.0 : 0.35)
+					.help("Forward")
+					.accessibilityLabel(Text("Peek Forward"))
+				}
+
+				HStack(spacing: 6) {
+					if let favicon = model.favicon {
+						Image(nsImage: favicon)
+							.renderingMode(.original)
+							.resizable()
+							.scaledToFit()
+							.frame(width: 14, height: 14)
+					} else {
+						Image(systemName: "globe")
+							.font(.system(size: 12))
+							.foregroundColor(Color(nsColor: model.colors.secondaryText))
+							.frame(width: 14, height: 14)
+					}
+
+					Text(model.displayHost)
+						.font(.system(size: 12.5, weight: .medium))
+						.foregroundColor(Color(nsColor: model.colors.text))
+						.lineLimit(1)
+						.truncationMode(.tail)
+
+					if !model.title.isEmpty && model.title != model.displayHost {
+						Text(model.title)
+							.font(.system(size: 12))
+							.foregroundColor(Color(nsColor: model.colors.secondaryText))
+							.lineLimit(1)
+							.truncationMode(.tail)
+					}
+				}
+				.frame(maxWidth: .infinity, alignment: .leading)
+
+				HStack(spacing: 6) {
+					PeekActionButton(
+						title: "Expand to Tab",
+						symbol: "arrow.up.left.and.arrow.down.right",
+						colors: model.colors
+					) {
+						model.onExpandToTab?()
+					}
+
+					if model.canOpenInSplit {
+						PeekActionButton(
+							title: "Open in Split",
+							symbol: "rectangle.split.2x1",
+							colors: model.colors
+						) {
+							model.onOpenInSplit?()
+						}
+					}
+
+					Button {
+						model.onCopyURL?()
+					} label: {
+						Image(systemName: "link")
+							.font(.system(size: 11.5, weight: .medium))
+							.foregroundColor(Color(nsColor: model.colors.secondaryText))
+							.frame(width: 24, height: 24)
+							.background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: model.colors.hover)))
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.help("Copy URL")
+					.accessibilityLabel(Text("Copy Peek URL"))
+
+					Button {
+						model.onDismiss?()
+					} label: {
+						Image(systemName: "xmark")
+							.font(.system(size: 11, weight: .semibold))
+							.foregroundColor(Color(nsColor: model.colors.secondaryText))
+							.frame(width: 24, height: 24)
+							.background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: model.colors.hover)))
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.help("Close Peek")
+					.accessibilityLabel(Text("Close Peek"))
+				}
+			}
+			.padding(.horizontal, 12)
+			.frame(height: 38)
+			.background(Color(nsColor: model.colors.popoverBackground))
+
+			if model.isLoading && model.loadProgress < 1.0 {
+				GeometryReader { proxy in
+					Rectangle()
+						.fill(Color.accentColor.opacity(0.75))
+						.frame(width: max(24, proxy.size.width * CGFloat(max(0.05, model.loadProgress))), height: 2)
+				}
+				.frame(height: 2)
+			} else {
+				Rectangle()
+					.fill(Color(nsColor: model.colors.border))
+					.frame(height: 0.5)
+			}
+		}
+	}
+}
+
+private struct PeekActionButton: View {
+	let title: String
+	let symbol: String
+	let colors: BrowserColors
+	let action: () -> Void
+	@State private var hovered = false
+
+	var body: some View {
+		Button(action: action) {
+			HStack(spacing: 5) {
+				Image(systemName: symbol)
+					.font(.system(size: 11, weight: .medium))
+				Text(title)
+					.font(.system(size: 11.5, weight: .medium))
+			}
+			.foregroundColor(Color(nsColor: colors.text))
+			.padding(.horizontal, 8)
+			.frame(height: 24)
+			.background(
+				RoundedRectangle(cornerRadius: 6, style: .continuous)
+					.fill(Color(nsColor: hovered ? colors.selected : colors.hover))
+			)
+		}
+		.buttonStyle(.plain)
+		.focusable(false)
+		.onHover { hovered = $0 }
+	}
+}
+
+final class StagePeekContainerView: NSView {
+	static let topBarHeight: CGFloat = 38
+
+	let model = StagePeekCardModel()
+	let peekHostView = StageWebHostView()
+	let cardView = NSView()
+	private let topBarHostingView: NSHostingView<StagePeekTopBarView>
+
+	override init(frame: NSRect) {
+		self.topBarHostingView = NSHostingView(rootView: StagePeekTopBarView(model: model))
+		super.init(frame: frame)
+		wantsLayer = true
+		autoresizesSubviews = false
+		isHidden = true
+
+		cardView.wantsLayer = true
+		cardView.autoresizesSubviews = false
+		cardView.layer?.cornerRadius = 12
+		cardView.layer?.masksToBounds = true
+		cardView.layer?.borderWidth = 0.5
+		cardView.layer?.shadowColor = NSColor.black.cgColor
+		cardView.layer?.shadowRadius = 24
+		cardView.layer?.shadowOffset = CGSize(width: 0, height: -6)
+
+		if #available(macOS 13.0, *) {
+			topBarHostingView.sizingOptions = []
+		}
+		if #available(macOS 13.3, *) {
+			topBarHostingView.safeAreaRegions = []
+		}
+
+		cardView.addSubview(peekHostView)
+		cardView.addSubview(topBarHostingView)
+		addSubview(cardView)
+		updateAppearance()
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	func syncVisibilityAndLayout() {
+		isHidden = !model.isPresented
+		needsLayout = true
+		if bounds.width > 0 && bounds.height > 0 {
+			layoutSubtreeIfNeeded()
+		}
+	}
+
+	override func viewDidChangeEffectiveAppearance() {
+		super.viewDidChangeEffectiveAppearance()
+		updateAppearance()
+	}
+
+	func updateAppearance() {
+		let colors = BrowserAppearance.colors(for: effectiveAppearance)
+		model.colors = colors
+		layer?.backgroundColor = NSColor.black.withAlphaComponent(colors.isDark ? 0.48 : 0.32).cgColor
+		cardView.layer?.backgroundColor = colors.stage.cgColor
+		cardView.layer?.borderColor = colors.popoverBorder.cgColor
+		cardView.layer?.shadowOpacity = colors.commandShadowOpacity
+	}
+
+	override func hitTest(_ point: NSPoint) -> NSView? {
+		guard model.isPresented, !isHidden else { return nil }
+		let localPoint = superview.map { convert(point, from: $0) } ?? point
+		guard bounds.contains(localPoint) else { return nil }
+		if cardView.frame.contains(localPoint) {
+			let cardPoint = cardView.convert(localPoint, from: self)
+			if topBarHostingView.frame.contains(cardPoint) {
+				return topBarHostingView.hitTest(cardPoint) ?? topBarHostingView
+			}
+			return peekHostView.hitTest(cardPoint) ?? peekHostView
+		}
+		return self
+	}
+
+	override func mouseDown(with event: NSEvent) {
+		guard model.isPresented else { return }
+		let localPoint = convert(event.locationInWindow, from: nil)
+		if !cardView.frame.contains(localPoint) {
+			model.onDismiss?()
+		}
+	}
+
+	override func layout() {
+		super.layout()
+		guard bounds.width > 0 && bounds.height > 0 else {
+			cardView.frame = .zero
+			return
+		}
+		let cardWidth = min(max(320, bounds.width - 36), (bounds.width * 0.82).rounded())
+		let cardHeight = min(max(240, bounds.height - 32), (bounds.height * 0.84).rounded())
+		let x = ((bounds.width - cardWidth) / 2).rounded()
+		let y = ((bounds.height - cardHeight) / 2).rounded()
+		cardView.frame = NSRect(x: x, y: y, width: cardWidth, height: cardHeight)
+
+		let barHeight = min(Self.topBarHeight, cardHeight)
+		topBarHostingView.frame = NSRect(
+			x: 0,
+			y: max(0, cardHeight - barHeight),
+			width: cardWidth,
+			height: barHeight
+		)
+		peekHostView.frame = NSRect(
+			x: 0,
+			y: 0,
+			width: cardWidth,
+			height: max(0, cardHeight - barHeight)
+		)
+	}
+}

@@ -244,6 +244,7 @@ struct LayoutTests {
 		WorkspaceBrowserParityTests.runAll()
 		WorkspaceDownloadsTests.runAll()
 		WorkspaceSiteControlsHistoryTests.runAll()
+		WorkspaceSplitViewTests.runAll()
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
 	}

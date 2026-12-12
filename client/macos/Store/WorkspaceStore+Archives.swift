@@ -93,6 +93,7 @@ extension WorkspaceStore {
 				}
 			}
 
+			let affectedSplitGroupIDs = Set(validatedItems.compactMap(\.splitGroupID))
 			try clearActiveItemReferences(for: uniqueIDs)
 
 			let deleteStmt = try prepare("DELETE FROM sidebar_items WHERE id = ?;")
@@ -103,6 +104,8 @@ extension WorkspaceStore {
 				bindUUID(deleteStmt, index: 1, value: itemID)
 				try stepDone(deleteStmt)
 			}
+
+			try reconcileSplitGroups(groupIDs: affectedSplitGroupIDs)
 
 			for parentFolderID in affectedParentIDs {
 				let remaining = try containerItemIDs(
@@ -250,6 +253,7 @@ extension WorkspaceStore {
 		profiles: [ProfileRecord],
 		spaces: [SpaceRecord],
 		items: [SidebarItemRecord],
+		splitGroups: [SplitGroupRecord] = [],
 		boosts: [ImportedBoostRecord],
 		setActiveSpaceID: UUID? = nil
 	) throws {
@@ -271,6 +275,14 @@ extension WorkspaceStore {
 					throw WorkspaceStoreError.invalidInput("Duplicate space ID in import: \(space.id.uuidString)")
 				}
 				try insertSpaceRow(space)
+			}
+
+			var seenSplitGroupIDs: Set<UUID> = []
+			for splitGroup in splitGroups {
+				guard seenSplitGroupIDs.insert(splitGroup.id).inserted else {
+					throw WorkspaceStoreError.invalidInput("Duplicate split group ID in import: \(splitGroup.id.uuidString)")
+				}
+				try insertSplitGroupRow(splitGroup)
 			}
 
 			for item in try topologicallySortedItems(items) {

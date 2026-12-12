@@ -46,6 +46,7 @@ enum ArcImporter {
 		let itemsByID = buildItemsIndex(from: primaryContainer["items"])
 
 		var importedItems: [SidebarItemRecord] = []
+		var importedSplitGroups: [SplitGroupRecord] = []
 		var profileBySourceKey: [String: ProfileRecord] = [:]
 
 		let topAppsPairs = alternatingPairs(
@@ -68,7 +69,8 @@ enum ArcImporter {
 				section: .favorite,
 				nextSortOrder: &pendingOrder,
 				visited: &visited,
-				into: &pendingFavorites
+				into: &pendingFavorites,
+				splitGroups: &importedSplitGroups
 			)
 			guard !pendingFavorites.isEmpty else { continue }
 
@@ -144,7 +146,8 @@ enum ArcImporter {
 					expandedItemIDs: windowMetadata.expandedItemIDs,
 					sortOrder: &nextPinnedOrder,
 					visited: &visited,
-					into: &importedItems
+					into: &importedItems,
+					splitGroups: &importedSplitGroups
 				)
 			}
 
@@ -160,7 +163,8 @@ enum ArcImporter {
 					section: .today,
 					nextSortOrder: &nextOrder,
 					visited: &visited,
-					into: &importedItems
+					into: &importedItems,
+					splitGroups: &importedSplitGroups
 				)
 			}
 		}
@@ -182,6 +186,7 @@ enum ArcImporter {
 			profiles: referencedProfiles,
 			spaces: importedSpaces,
 			items: importedItems,
+			splitGroups: importedSplitGroups,
 			boosts: boosts,
 			activeSpaceID: activeSpaceID
 		)
@@ -338,7 +343,8 @@ enum ArcImporter {
 		expandedItemIDs: Set<String>?,
 		sortOrder: inout Int,
 		visited: inout Set<String>,
-		into output: inout [SidebarItemRecord]
+		into output: inout [SidebarItemRecord],
+		splitGroups: inout [SplitGroupRecord]
 	) {
 		for childID in childIDs {
 			guard visited.insert(childID).inserted,
@@ -398,10 +404,12 @@ enum ArcImporter {
 					expandedItemIDs: expandedItemIDs,
 					sortOrder: &folderChildOrder,
 					visited: &visited,
-					into: &output
+					into: &output,
+					splitGroups: &splitGroups
 				)
 			} else if let splitDict = dataDict["splitView"] as? [String: Any] {
 				let splitChildIDs = resolveSplitViewChildIDs(itemDict: itemDict, splitDict: splitDict)
+				var splitTabs: [SidebarItemRecord] = []
 				for splitChildID in splitChildIDs {
 					guard visited.insert(splitChildID).inserted,
 					      let childDict = itemsByID[splitChildID],
@@ -423,10 +431,26 @@ enum ArcImporter {
 						section: .pinned,
 						sortOrder: sortOrder
 					) {
-						output.append(tab)
+						splitTabs.append(tab)
 						sortOrder += 1
 					}
 				}
+				let groupedCount = min(splitTabs.count, SplitGroupRecord.maxPaneCount)
+				if groupedCount >= 2 {
+					let ratios = parseSplitRatios(from: splitDict, count: groupedCount)
+					let group = SplitGroupRecord(
+						profileID: profileID,
+						spaceID: spaceID,
+						ratios: ratios,
+						createdAt: createdAt
+					)
+					splitGroups.append(group)
+					for idx in 0..<groupedCount {
+						splitTabs[idx].splitGroupID = group.id
+						splitTabs[idx].splitOrder = idx
+					}
+				}
+				output.append(contentsOf: splitTabs)
 			} else if dataDict["itemContainer"] != nil {
 				let nestedChildIDs = stringArray(itemDict["childrenIds"])
 				collectPinnedTree(
@@ -438,7 +462,8 @@ enum ArcImporter {
 					expandedItemIDs: expandedItemIDs,
 					sortOrder: &sortOrder,
 					visited: &visited,
-					into: &output
+					into: &output,
+					splitGroups: &splitGroups
 				)
 			}
 		}
@@ -452,7 +477,8 @@ enum ArcImporter {
 		section: SidebarSection,
 		nextSortOrder: inout Int,
 		visited: inout Set<String>,
-		into output: inout [SidebarItemRecord]
+		into output: inout [SidebarItemRecord],
+		splitGroups: inout [SplitGroupRecord]
 	) {
 		for childID in childIDs {
 			guard visited.insert(childID).inserted,
@@ -482,6 +508,7 @@ enum ArcImporter {
 				}
 			} else if let splitDict = dataDict["splitView"] as? [String: Any] {
 				let splitChildIDs = resolveSplitViewChildIDs(itemDict: itemDict, splitDict: splitDict)
+				var splitTabs: [SidebarItemRecord] = []
 				collectFlattenedTabs(
 					childIDs: splitChildIDs,
 					itemsByID: itemsByID,
@@ -490,8 +517,27 @@ enum ArcImporter {
 					section: section,
 					nextSortOrder: &nextSortOrder,
 					visited: &visited,
-					into: &output
+					into: &splitTabs,
+					splitGroups: &splitGroups
 				)
+				if section != .favorite {
+					let groupedCount = min(splitTabs.count, SplitGroupRecord.maxPaneCount)
+					if groupedCount >= 2 {
+						let ratios = parseSplitRatios(from: splitDict, count: groupedCount)
+						let group = SplitGroupRecord(
+							profileID: profileID,
+							spaceID: spaceID,
+							ratios: ratios,
+							createdAt: createdAt
+						)
+						splitGroups.append(group)
+						for idx in 0..<groupedCount {
+							splitTabs[idx].splitGroupID = group.id
+							splitTabs[idx].splitOrder = idx
+						}
+					}
+				}
+				output.append(contentsOf: splitTabs)
 			} else if dataDict["list"] != nil || dataDict["itemContainer"] != nil {
 				let nestedChildIDs = stringArray(itemDict["childrenIds"])
 				collectFlattenedTabs(
@@ -502,10 +548,23 @@ enum ArcImporter {
 					section: section,
 					nextSortOrder: &nextSortOrder,
 					visited: &visited,
-					into: &output
+					into: &output,
+					splitGroups: &splitGroups
 				)
 			}
 		}
+	}
+
+	private static func parseSplitRatios(from splitDict: [String: Any], count: Int) -> [Double] {
+		let candidateArrays: [[Double]] = [
+			(splitDict["ratios"] as? [Any])?.compactMap { $0 as? Double } ?? [],
+			(splitDict["paneRatios"] as? [Any])?.compactMap { $0 as? Double } ?? [],
+			(splitDict["fractions"] as? [Any])?.compactMap { $0 as? Double } ?? []
+		]
+		for raw in candidateArrays where raw.count == count {
+			return SplitGroupRecord.normalizedRatios(raw, count: count)
+		}
+		return SplitGroupRecord.equalRatios(count: count)
 	}
 
 	private static func resolveSplitViewChildIDs(itemDict: [String: Any], splitDict: [String: Any]) -> [String] {

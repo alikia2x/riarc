@@ -10,13 +10,21 @@ struct ActiveContextMenu {
 final class ContextMenuReceiver: NSObject {
 	var selectedAction: ri_context_menu_action = RI_CONTEXT_ACTION_NONE
 	var selectedDynamicCommandID: Int32?
+	var selectedOpenInPeek = false
 	var speechAction: ((Int) -> Void)?
 
 	@objc func handleAction(_ sender: NSMenuItem) {
+		selectedOpenInPeek = false
 		selectedAction = ri_context_menu_action(rawValue: UInt32(sender.tag))
 	}
 
+	@objc func handlePeekLinkAction(_ sender: NSMenuItem) {
+		selectedOpenInPeek = true
+		selectedAction = RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB
+	}
+
 	@objc func handleDynamicAction(_ sender: NSMenuItem) {
+		selectedOpenInPeek = false
 		selectedDynamicCommandID = Int32(sender.tag)
 	}
 
@@ -92,7 +100,7 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
-	private func buildContextMenu(data: ri_context_menu_data, receiver: ContextMenuReceiver) -> NSMenu {
+	func buildContextMenu(data: ri_context_menu_data, receiver: ContextMenuReceiver) -> NSMenu {
 		let menu = NSMenu(title: "Context Menu")
 		menu.autoenablesItems = false
 
@@ -129,6 +137,15 @@ extension BrowserSessionCoordinator {
 
 		if !linkURL.isEmpty {
 			if menu.numberOfItems > 0 { menu.addItem(NSMenuItem.separator()) }
+			let peekItem = NSMenuItem(
+				title: "Peek Link",
+				action: #selector(ContextMenuReceiver.handlePeekLinkAction(_:)),
+				keyEquivalent: ""
+			)
+			peekItem.target = receiver
+			peekItem.tag = Int(RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB.rawValue)
+			peekItem.representedObject = "peekLink"
+			menu.addItem(peekItem)
 			addItem(title: "Open Link in New Tab", action: RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB)
 			addItem(title: "Open Link", action: RI_CONTEXT_ACTION_OPEN_LINK_CURRENT_TAB)
 			addItem(title: "Copy Link Address", action: RI_CONTEXT_ACTION_COPY_LINK_ADDRESS)
@@ -255,12 +272,29 @@ extension BrowserSessionCoordinator {
 		                          pressure: 0)
 	}
 
+	func isEligibleContextMenuTab(_ tabHandle: ri_handle) -> Bool {
+		guard tabHandle != 0 else { return false }
+		return tabHandle == state.activePeekTabHandle
+			|| tabHandle == state.activeAttachedHandle
+			|| state.attachedHandles.contains(tabHandle)
+	}
+
+	func contextMenuAnchorHostView(for tabHandle: ri_handle) -> NSView {
+		if tabHandle != 0 && tabHandle == state.activePeekTabHandle {
+			return layout.stage.peekHostView
+		}
+		if let itemID = state.itemIDsByTabHandle[tabHandle] {
+			return layout.stage.webHostView(for: itemID)
+		}
+		return layout.stage.webHostView
+	}
+
 	func handleContextMenu(event: ri_event) {
 		guard let contextData = event.context_menu?.pointee else {
 			_ = api.pointee.tab_context_menu_dismiss?(event.tab, event.request_id)
 			return
 		}
-		guard event.tab == state.activeAttachedHandle, window.isVisible, !isAnyOmnibarOpen else {
+		guard isEligibleContextMenuTab(event.tab), window.isVisible, !isAnyOmnibarOpen else {
 			_ = api.pointee.tab_context_menu_dismiss?(event.tab, event.request_id)
 			return
 		}
@@ -273,7 +307,8 @@ extension BrowserSessionCoordinator {
 		let receiver = ContextMenuReceiver()
 		let menu = buildContextMenu(data: contextData, receiver: receiver)
 
-		let webView = layout.stage.webHostView.subviews.first ?? layout.stage.webHostView
+		let anchorHostView = contextMenuAnchorHostView(for: tabHandle)
+		let webView = anchorHostView.subviews.first ?? anchorHostView
 		let localPoint = webView.isFlipped
 			? NSPoint(x: CGFloat(contextData.x), y: CGFloat(contextData.y))
 			: NSPoint(x: CGFloat(contextData.x), y: webView.bounds.height - CGFloat(contextData.y))
@@ -283,7 +318,7 @@ extension BrowserSessionCoordinator {
 		activeContextMenu = ActiveContextMenu(tab: tabHandle, requestID: reqID, menu: menu)
 
 		let targetView: NSView
-		if let responderView = window.firstResponder as? NSView, responderView.isDescendant(of: layout.stage.webHostView) {
+		if let responderView = window.firstResponder as? NSView, responderView.isDescendant(of: anchorHostView) {
 			targetView = responderView
 		} else {
 			targetView = webView
@@ -321,7 +356,8 @@ extension BrowserSessionCoordinator {
 			dynamicCommandID: dynamicID,
 			linkURL: linkURL,
 			mediaURL: mediaURL,
-			selectionText: selectionText
+			selectionText: selectionText,
+			openInPeek: receiver.selectedOpenInPeek
 		)
 	}
 
@@ -332,7 +368,8 @@ extension BrowserSessionCoordinator {
 		dynamicCommandID: Int32 = 0,
 		linkURL: String = "",
 		mediaURL: String = "",
-		selectionText: String = ""
+		selectionText: String = "",
+		openInPeek: Bool = false
 	) {
 		var outTab: ri_handle = 0
 		let status: ri_status
@@ -359,17 +396,29 @@ extension BrowserSessionCoordinator {
 				title = linkURL
 			}
 			let sourceItem = state.item(forHandle: tabHandle)
-			let profileID = sourceItem?.profileID ?? state.activeSpace?.profileID
+			let profileID = sourceItem?.profileID
+				?? (tabHandle == state.activePeekTabHandle ? state.activePeek?.profileID : nil)
+				?? state.activeSpace?.profileID
 			if let profileID {
-				insertTodayTab(
-					handle: outTab,
-					profileID: profileID,
-					sourceItem: sourceItem,
-					url: url,
-					title: title,
-					insertAtTopByDefault: true,
-					inBackground: false
-				)
+				if openInPeek && action == RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB {
+					presentPeek(
+						handle: outTab,
+						profileID: profileID,
+						sourceItemID: sourceItem?.id,
+						url: url,
+						title: title
+					)
+				} else {
+					insertTodayTab(
+						handle: outTab,
+						profileID: profileID,
+						sourceItem: sourceItem,
+						url: url,
+						title: title,
+						insertAtTopByDefault: true,
+						inBackground: false
+					)
+				}
 			}
 		}
 	}

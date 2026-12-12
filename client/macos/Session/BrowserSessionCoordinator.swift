@@ -159,6 +159,34 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		layout.stage.findModel.onDismiss = { [weak self] in
 			self?.dismissFindBar()
 		}
+		layout.stage.onFocusPane = { [weak self] itemID in
+			self?.activateItem(itemID)
+		}
+		layout.stage.onClosePane = { [weak self] itemID in
+			self?.closePaneFromStage(itemID)
+		}
+		layout.stage.onCommitSplitRatios = { [weak self] ratios in
+			guard let self, let groupID = self.state.activeSplitGroup?.id else { return }
+			self.updateSplitRatios(groupID: groupID, ratios: ratios)
+		}
+		layout.stage.peekModel.onBack = { [weak self] in
+			self?.navigatePeekBack()
+		}
+		layout.stage.peekModel.onForward = { [weak self] in
+			self?.navigatePeekForward()
+		}
+		layout.stage.peekModel.onExpandToTab = { [weak self] in
+			_ = self?.promotePeekToTodayTab()
+		}
+		layout.stage.peekModel.onOpenInSplit = { [weak self] in
+			_ = self?.promotePeekToSplit()
+		}
+		layout.stage.peekModel.onCopyURL = { [weak self] in
+			self?.copyPeekURL()
+		}
+		layout.stage.peekModel.onDismiss = { [weak self] in
+			self?.dismissPeek(restoreFocus: true)
+		}
 
 		window.contentView = layout
 		layout.layoutSubtreeIfNeeded()
@@ -248,6 +276,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		_ = api.pointee.set_event_callback?(nil, nil)
 
+		dismissPeek(restoreFocus: false)
+
 		for (_, handle) in state.tabHandles {
 			state.markIntentionalClose(handle)
 			_ = api.pointee.tab_close?(handle)
@@ -259,9 +289,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		state.pendingActivationItemIDs.removeAll()
 		state.clearIntentionalClosingHandles()
 		state.activeAttachedHandle = nil
+		state.attachedHandles.removeAll()
+		state.attachedHostViewsByHandle.removeAll()
 		lastAppliedHasActiveTab = nil
 		lastAppliedSpaceTheme = nil
 		removeAllDevToolsTracking()
+		layout.stage.setSplitPanes([], ratios: [], theme: .default)
+		layout.stage.setPeekPresented(false)
 		layout.stage.setRecoveryState(.healthy)
 		layout.stage.setPermissionPrompt(nil)
 		layout.stage.setFindState(TabFindState())
@@ -343,11 +377,18 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			progress: sidebarSnapshot.loadProgress,
 			animated: sidebarSnapshot.animated
 		)
+		syncStagePanesOnly()
+		syncPeekUI()
 		syncStageOverlays()
 	}
 
 	func syncStageOverlays() {
 		syncRecoveryOverlay()
+		if let peek = state.activePeek {
+			layout.stage.setPermissionPrompt(peek.pendingPermissions.first)
+			layout.stage.setFindState(TabFindState())
+			return
+		}
 		if let activeID = state.activeItem?.id, state.tabHandles[activeID] != nil {
 			let runtime = state.liveTabStates[activeID]
 			let isHealthy = recoveryMonitor.state(for: activeID) == .healthy
@@ -438,6 +479,8 @@ extension BrowserSessionCoordinator: TabSleepDelegate {
 		state.itemIDsByTabHandle.removeValue(forKey: tabHandle)
 		state.liveTabStates.removeValue(forKey: itemID)
 		state.pendingNavigations.removeValue(forKey: tabHandle)
+		state.attachedHandles.remove(tabHandle)
+		state.attachedHostViewsByHandle.removeValue(forKey: tabHandle)
 		if state.activeAttachedHandle == tabHandle {
 			state.activeAttachedHandle = nil
 		}

@@ -37,6 +37,9 @@ extension BrowserSessionCoordinator {
 		} else {
 			clearCommandBarState()
 		}
+		if state.activePeek?.profileID == profileID {
+			dismissPeek(restoreFocus: false)
+		}
 		let profileTabIDs = state.liveTabStates.values
 			.filter { $0.profileID == profileID }
 			.map(\.itemID)
@@ -103,6 +106,9 @@ extension BrowserSessionCoordinator {
 	func switchToSpace(_ spaceID: UUID) {
 		previewingTheme = nil
 		guard let nextSpace = state.space(for: spaceID) else { return }
+		if state.activePeek != nil {
+			dismissPeek(restoreFocus: false)
+		}
 		if state.snapshot.activeSpaceID == spaceID {
 			refresh()
 			return
@@ -120,9 +126,45 @@ extension BrowserSessionCoordinator {
 			liveNextItem = nil
 		}
 		let previousAttachedHandle = state.activeAttachedHandle
+		let previousAttachedHandles = state.attachedHandles
+		let previousSplitGroup = state.activeSplitGroup
+		let previousSplitItems = state.activeSplitItems
 		let switchedEngineHandle: ri_handle?
+		var switchedSplitHandles: Set<ri_handle> = []
 		if let liveNextItem, let nextHandle = state.tabHandles[liveNextItem.id] {
-			switchEngineToLiveHandle(nextHandle)
+			if let nextGroup = state.splitGroup(forItem: liveNextItem.id),
+			   state.splitMembers(for: nextGroup.id).count >= 2 {
+				let nextMembers = state.splitMembers(for: nextGroup.id)
+				let descriptors = nextMembers.map {
+					StagePaneDescriptor(
+						itemID: $0.id,
+						title: $0.displayTitle,
+						urlString: $0.effectiveURL ?? "",
+						isFocused: $0.id == liveNextItem.id
+					)
+				}
+				layout.stage.setSplitPanes(descriptors, ratios: nextGroup.ratios, theme: nextSpace.theme)
+				for member in nextMembers {
+					if let h = ensureLiveHandle(for: member) {
+						let host = layout.stage.webHostView(for: member.id)
+						attachHandleIfNeeded(h, to: host)
+						_ = api.pointee.tab_set_visible?(h, 1)
+						switchedSplitHandles.insert(h)
+					}
+				}
+				for oldHandle in state.attachedHandles where !switchedSplitHandles.contains(oldHandle) {
+					_ = api.pointee.tab_set_visible?(oldHandle, 0)
+					_ = api.pointee.tab_detach?(oldHandle)
+					state.attachedHandles.remove(oldHandle)
+					state.attachedHostViewsByHandle.removeValue(forKey: oldHandle)
+				}
+				state.activeAttachedHandle = nextHandle
+				_ = api.pointee.tab_focus?(nextHandle)
+			} else {
+				layout.stage.setSplitPanes([], ratios: [], theme: nextSpace.theme)
+				switchEngineToLiveHandle(nextHandle)
+				switchedSplitHandles = [nextHandle]
+			}
 			switchedEngineHandle = nextHandle
 		} else {
 			switchedEngineHandle = nil
@@ -131,10 +173,9 @@ extension BrowserSessionCoordinator {
 		if isAnyOmnibarOpen {
 			commandBarDismiss()
 		}
-		if liveNextItem == nil, let prev = state.activeAttachedHandle {
-			_ = api.pointee.tab_set_visible?(prev, 0)
-			_ = api.pointee.tab_detach?(prev)
-			state.activeAttachedHandle = nil
+		if liveNextItem == nil {
+			layout.stage.setSplitPanes([], ratios: [], theme: nextSpace.theme)
+			detachAllStageHandles()
 		}
 		do {
 			try store.setActiveSpace(id: spaceID)
@@ -142,7 +183,11 @@ extension BrowserSessionCoordinator {
 		} catch {
 			rollbackEngineAttachment(
 				detachedHandle: switchedEngineHandle,
-				previousHandle: previousAttachedHandle
+				detachedHandles: switchedSplitHandles,
+				previousHandle: previousAttachedHandle,
+				previousHandles: previousAttachedHandles,
+				previousSplitGroup: previousSplitGroup,
+				previousSplitItems: previousSplitItems
 			)
 			reportStoreError(error, operation: "switch space")
 			return
@@ -199,14 +244,14 @@ extension BrowserSessionCoordinator {
 		try store.updateSpace(space)
 		try reloadSnapshot()
 		if state.activeSpace?.id == spaceID && oldProfileID != profileID {
+			if state.activePeek != nil {
+				dismissPeek(restoreFocus: false)
+			}
 			cancelContextMenu()
 			if isAnyOmnibarOpen {
 				commandBarDismiss()
 			}
-			if let prev = state.activeAttachedHandle {
-				_ = api.pointee.tab_detach?(prev)
-				state.activeAttachedHandle = nil
-			}
+			detachAllStageHandles()
 			state.pendingActivationItemIDs.removeValue(forKey: oldProfileID)
 			if let updated = state.space(for: spaceID) {
 				activateSpaceContext(updated)
@@ -221,8 +266,12 @@ extension BrowserSessionCoordinator {
 			throw WorkspaceStoreError.notFound("space \(spaceID.uuidString)")
 		}
 		let itemsBeforeDelete = state.items(inSpace: spaceID)
+		let splitGroupsBeforeDelete = state.snapshot.splitGroups.filter { $0.spaceID == spaceID }
 		let wasActiveSpace = state.activeSpace?.id == spaceID
 		if wasActiveSpace {
+			if state.activePeek != nil {
+				dismissPeek(restoreFocus: false)
+			}
 			cancelContextMenu()
 			if isAnyOmnibarOpen {
 				commandBarDismiss()
@@ -236,10 +285,7 @@ extension BrowserSessionCoordinator {
 		try store.deleteSpace(id: spaceID)
 		try reloadSnapshot()
 		if wasActiveSpace {
-			if let prev = state.activeAttachedHandle {
-				_ = api.pointee.tab_detach?(prev)
-				state.activeAttachedHandle = nil
-			}
+			detachAllStageHandles()
 			if let nextSpace = state.activeSpace {
 				activateSpaceContext(nextSpace)
 			}
@@ -248,7 +294,8 @@ extension BrowserSessionCoordinator {
 			.deletedSpace(
 				space: spaceBeforeDelete,
 				items: itemsBeforeDelete,
-				wasActiveSpace: wasActiveSpace
+				wasActiveSpace: wasActiveSpace,
+				splitGroups: splitGroupsBeforeDelete
 			)
 		)
 		refresh()
@@ -258,6 +305,9 @@ extension BrowserSessionCoordinator {
 
 	func activateItem(_ itemID: UUID) {
 		guard let item = state.item(for: itemID), item.kind == .tab else { return }
+		if state.activePeek != nil {
+			dismissPeek(restoreFocus: false)
+		}
 		let targetSpace: SpaceRecord?
 		if item.section == .favorite {
 			if let current = state.activeSpace, current.profileID == item.profileID {
@@ -271,9 +321,48 @@ extension BrowserSessionCoordinator {
 		guard let targetSpace else { return }
 
 		let previousAttachedHandle = state.activeAttachedHandle
+		let previousAttachedHandles = state.attachedHandles
+		let previousSplitGroup = state.activeSplitGroup
+		let previousSplitItems = state.activeSplitItems
+
+		let targetSplitGroup = state.splitGroup(forItem: item.id).flatMap { group in
+			state.splitMembers(for: group.id).count >= 2 ? group : nil
+		}
 		let readyLiveHandle: ri_handle? = state.isProfileReady(item.profileID) ? state.tabHandles[item.id] : nil
+		var attachedTargetHandles: Set<ri_handle> = []
 		if let readyLiveHandle {
-			switchEngineToLiveHandle(readyLiveHandle)
+			if let targetSplitGroup {
+				let members = state.splitMembers(for: targetSplitGroup.id)
+				let descriptors = members.map {
+					StagePaneDescriptor(
+						itemID: $0.id,
+						title: $0.displayTitle,
+						urlString: $0.effectiveURL ?? "",
+						isFocused: $0.id == item.id
+					)
+				}
+				layout.stage.setSplitPanes(descriptors, ratios: targetSplitGroup.ratios, theme: targetSpace.theme)
+				for member in members {
+					if let h = ensureLiveHandle(for: member) {
+						let host = layout.stage.webHostView(for: member.id)
+						attachHandleIfNeeded(h, to: host)
+						_ = api.pointee.tab_set_visible?(h, 1)
+						attachedTargetHandles.insert(h)
+					}
+				}
+				for oldHandle in state.attachedHandles where !attachedTargetHandles.contains(oldHandle) {
+					_ = api.pointee.tab_set_visible?(oldHandle, 0)
+					_ = api.pointee.tab_detach?(oldHandle)
+					state.attachedHandles.remove(oldHandle)
+					state.attachedHostViewsByHandle.removeValue(forKey: oldHandle)
+				}
+				state.activeAttachedHandle = readyLiveHandle
+				_ = api.pointee.tab_focus?(readyLiveHandle)
+			} else {
+				layout.stage.setSplitPanes([], ratios: [], theme: targetSpace.theme)
+				switchEngineToLiveHandle(readyLiveHandle)
+				attachedTargetHandles = [readyLiveHandle]
+			}
 		}
 
 		let didChangeSpace = state.activeSpace?.id != targetSpace.id
@@ -283,10 +372,9 @@ extension BrowserSessionCoordinator {
 			if isAnyOmnibarOpen {
 				commandBarDismiss()
 			}
-			if readyLiveHandle == nil, let prev = state.activeAttachedHandle {
-				_ = api.pointee.tab_set_visible?(prev, 0)
-				_ = api.pointee.tab_detach?(prev)
-				state.activeAttachedHandle = nil
+			if readyLiveHandle == nil {
+				layout.stage.setSplitPanes([], ratios: [], theme: targetSpace.theme)
+				detachAllStageHandles()
 			}
 			do {
 				try store.setActiveSpace(id: targetSpace.id)
@@ -294,7 +382,11 @@ extension BrowserSessionCoordinator {
 			} catch {
 				rollbackEngineAttachment(
 					detachedHandle: readyLiveHandle,
-					previousHandle: previousAttachedHandle
+					detachedHandles: attachedTargetHandles,
+					previousHandle: previousAttachedHandle,
+					previousHandles: previousAttachedHandles,
+					previousSplitGroup: previousSplitGroup,
+					previousSplitItems: previousSplitItems
 				)
 				reportStoreError(error, operation: "switch space for item activation")
 				return
@@ -323,7 +415,11 @@ extension BrowserSessionCoordinator {
 			}
 			rollbackEngineAttachment(
 				detachedHandle: readyLiveHandle,
-				previousHandle: previousAttachedHandle
+				detachedHandles: attachedTargetHandles,
+				previousHandle: previousAttachedHandle,
+				previousHandles: previousAttachedHandles,
+				previousSplitGroup: previousSplitGroup,
+				previousSplitItems: previousSplitItems
 			)
 			reportStoreError(error, operation: "set active item")
 			return
@@ -338,19 +434,16 @@ extension BrowserSessionCoordinator {
 		openProfileIfNeeded(item.profileID)
 		guard state.isProfileReady(item.profileID) else {
 			state.pendingActivationItemIDs[item.profileID] = item.id
-			if let prev = state.activeAttachedHandle {
-				_ = api.pointee.tab_set_visible?(prev, 0)
-				_ = api.pointee.tab_detach?(prev)
-				state.activeAttachedHandle = nil
-			}
+			layout.stage.setSplitPanes([], ratios: [], theme: targetSpace.theme)
+			detachAllStageHandles()
 			refresh()
 			return
 		}
 
-		if !instantiateAndAttach(item), let prev = state.activeAttachedHandle {
-			_ = api.pointee.tab_set_visible?(prev, 0)
-			_ = api.pointee.tab_detach?(prev)
-			state.activeAttachedHandle = nil
+		if targetSplitGroup != nil {
+			syncStageForActiveSelection()
+		} else if !instantiateAndAttach(item) {
+			detachAllStageHandles()
 		}
 		refresh()
 	}
@@ -445,6 +538,7 @@ extension BrowserSessionCoordinator {
 		let ownerSpaceBeforeClose = item.spaceID.flatMap { state.space(for: $0) }
 		let wasActiveItem = (activeSpaceBeforeClose?.activeItemID == itemID) || (ownerSpaceBeforeClose?.activeItemID == itemID)
 		let hadLiveHandle = state.tabHandles[itemID] != nil
+		let splitContext = splitUndoSnapshot(for: itemID)
 
 		if item.section == .favorite || item.section == .pinned {
 			guard unloadPinnedOrFavoriteItem(itemID) else { return }
@@ -465,7 +559,8 @@ extension BrowserSessionCoordinator {
 			.closedTodayTab(
 				item: itemBeforeClose,
 				archiveID: archiveRecord.id,
-				wasActive: wasActiveItem
+				wasActive: wasActiveItem,
+				splitContext: splitContext
 			)
 		)
 	}
@@ -478,7 +573,7 @@ extension BrowserSessionCoordinator {
 			return false
 		}
 		let liveHandle = state.tabHandles[itemID]
-		let wasAttached = (liveHandle != nil && state.activeAttachedHandle == liveHandle)
+		let wasAttached = (liveHandle != nil && (state.activeAttachedHandle == liveHandle || state.attachedHandles.contains(liveHandle!)))
 		if let liveHandle {
 			if activeContextMenu?.tab == liveHandle {
 				cancelContextMenu()
@@ -496,7 +591,9 @@ extension BrowserSessionCoordinator {
 			state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
 			state.liveTabStates.removeValue(forKey: itemID)
 			state.pendingNavigations.removeValue(forKey: liveHandle)
-			if wasAttached {
+			state.attachedHandles.remove(liveHandle)
+			state.attachedHostViewsByHandle.removeValue(forKey: liveHandle)
+			if state.activeAttachedHandle == liveHandle {
 				state.activeAttachedHandle = nil
 			}
 		}
@@ -530,11 +627,16 @@ extension BrowserSessionCoordinator {
 				}
 				try store.setActiveItem(spaceID: space.id, itemID: nextLive?.id)
 				state.updateSpaceInMemory(space.id) { $0.activeItemID = nextLive?.id }
-				if space.id == activeSpaceID, let nextLive {
-					if state.isProfileReady(nextLive.profileID) {
-						instantiateAndAttach(nextLive)
+				if space.id == activeSpaceID {
+					if let nextLive {
+						if state.isProfileReady(nextLive.profileID) {
+							syncStageForActiveSelection()
+						} else {
+							state.pendingActivationItemIDs[nextLive.profileID] = nextLive.id
+						}
 					} else {
-						state.pendingActivationItemIDs[nextLive.profileID] = nextLive.id
+						syncStagePanesOnly()
+						detachAllStageHandles()
 					}
 				}
 			}
@@ -546,10 +648,13 @@ extension BrowserSessionCoordinator {
 				state.updateSpaceInMemory(space.id) { $0.activeItemID = nextLive?.id }
 				if let nextLive {
 					if state.isProfileReady(nextLive.profileID) {
-						instantiateAndAttach(nextLive)
+						syncStageForActiveSelection()
 					} else {
 						state.pendingActivationItemIDs[nextLive.profileID] = nextLive.id
 					}
+				} else {
+					syncStagePanesOnly()
+					detachAllStageHandles()
 				}
 			}
 			refresh()
@@ -572,7 +677,11 @@ extension BrowserSessionCoordinator {
 		let ownerSpaceBeforeClose = state.space(for: spaceID)
 		let wasActiveItem = (activeSpaceBeforeClose?.activeItemID == itemID) || (ownerSpaceBeforeClose?.activeItemID == itemID)
 		let liveHandle = state.tabHandles[itemID]
-		let wasAttached = (liveHandle != nil && state.activeAttachedHandle == liveHandle)
+		let wasAttached = (liveHandle != nil && (state.activeAttachedHandle == liveHandle || state.attachedHandles.contains(liveHandle!)))
+		let previousSplitGroupID = item.splitGroupID
+		let splitPartnerIDs = previousSplitGroupID.map { groupID in
+			state.splitMembers(for: groupID).map(\.id).filter { $0 != itemID }
+		} ?? []
 
 		let selectionSpace = ownerSpaceBeforeClose ?? activeSpaceBeforeClose
 		let todayCandidates = state.displayedTabItems(for: selectionSpace).filter {
@@ -600,7 +709,9 @@ extension BrowserSessionCoordinator {
 			state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
 			state.liveTabStates.removeValue(forKey: itemID)
 			state.pendingNavigations.removeValue(forKey: liveHandle)
-			if wasAttached {
+			state.attachedHandles.remove(liveHandle)
+			state.attachedHostViewsByHandle.removeValue(forKey: liveHandle)
+			if state.activeAttachedHandle == liveHandle {
 				state.activeAttachedHandle = nil
 			}
 		}
@@ -627,8 +738,8 @@ extension BrowserSessionCoordinator {
 			guard let archiveRecord = archived.first else { return nil }
 			try reloadSnapshot()
 			if (wasActiveItem || wasAttached), let space = state.space(for: spaceID) {
-				var nextItem: SidebarItemRecord?
-				if let closedIdx = closedCandidateIndex {
+				var nextItem: SidebarItemRecord? = splitPartnerIDs.compactMap { state.item(for: $0) }.first
+				if nextItem == nil, let closedIdx = closedCandidateIndex {
 					var remaining = todayCandidates
 					remaining.remove(at: closedIdx)
 					if let nextIdx = TabSelection.afterClosing(closedIdx, active: activeCandidateIndex, remaining: remaining.count) {
@@ -637,13 +748,20 @@ extension BrowserSessionCoordinator {
 				}
 				try store.setActiveItem(spaceID: space.id, itemID: nextItem?.id)
 				state.updateSpaceInMemory(space.id) { $0.activeItemID = nextItem?.id }
-				if state.activeSpace?.id == spaceID, let nextItem {
-					if state.isProfileReady(nextItem.profileID) {
-						instantiateAndAttach(nextItem)
+				if state.activeSpace?.id == spaceID {
+					if let nextItem {
+						if state.isProfileReady(nextItem.profileID) {
+							syncStageForActiveSelection()
+						} else {
+							state.pendingActivationItemIDs[nextItem.profileID] = nextItem.id
+						}
 					} else {
-						state.pendingActivationItemIDs[nextItem.profileID] = nextItem.id
+						syncStagePanesOnly()
+						detachAllStageHandles()
 					}
 				}
+			} else if previousSplitGroupID != nil, state.activeSpace?.id == spaceID {
+				syncStageForActiveSelection()
 			}
 			refresh()
 			return archiveRecord
@@ -844,6 +962,7 @@ extension BrowserSessionCoordinator {
 	) throws {
 		let fromLocation = ItemLocation(item: item)
 		let previousAnchorURL = item.anchorURL
+		let previousSplitContext = splitUndoSnapshot(for: item.id)
 		let wasActiveInCurrentSpace = state.activeSpace?.activeItemID == item.id
 			&& state.activeSpace?.profileID == item.profileID
 		if assignAnchorIfMissing,
@@ -870,14 +989,16 @@ extension BrowserSessionCoordinator {
 		if let updated = state.item(for: item.id) {
 			let toLocation = ItemLocation(item: updated)
 			let newAnchorURL = updated.anchorURL
-			if fromLocation != toLocation || previousAnchorURL != newAnchorURL {
+			let splitChanged = previousSplitContext != nil && updated.splitGroupID == nil
+			if fromLocation != toLocation || previousAnchorURL != newAnchorURL || splitChanged {
 				undoStack.record(
 					.movedItem(
 						itemID: item.id,
 						from: fromLocation,
 						to: toLocation,
 						previousAnchorURL: previousAnchorURL,
-						newAnchorURL: newAnchorURL
+						newAnchorURL: newAnchorURL,
+						previousSplitContext: splitChanged ? previousSplitContext : nil
 					)
 				)
 			}
@@ -1201,6 +1322,7 @@ extension BrowserSessionCoordinator {
 			.sorted(by: WorkspaceSessionState.sortComparator)
 		let clearableIDs = clearableItems.map(\.id)
 		guard !clearableIDs.isEmpty else { return [] }
+		let splitSnapshots = splitUndoSnapshots(for: clearableIDs)
 		let archived = archiveTodayBatch(
 			in: targetSpaceID,
 			itemIDs: clearableIDs,
@@ -1214,7 +1336,8 @@ extension BrowserSessionCoordinator {
 					.clearedTodayTabs(
 						spaceID: targetSpaceID,
 						items: archivedItems,
-						archiveIDs: archived.map(\.id)
+						archiveIDs: archived.map(\.id),
+						splitSnapshots: splitSnapshots
 					)
 				)
 			}
@@ -1228,6 +1351,7 @@ extension BrowserSessionCoordinator {
 			return nil
 		}
 		let groups = TidyTabsOrganizer.organize(items: state.snapshot.items, spaceID: targetSpaceID)
+		let splitSnapshots = splitUndoSnapshots(for: groups.flatMap(\.itemIDs))
 		do {
 			let result = try store.tidyTodayTabs(spaceID: targetSpaceID, groups: groups)
 			try reloadSnapshot()
@@ -1248,10 +1372,14 @@ extension BrowserSessionCoordinator {
 							spaceID: targetSpaceID,
 							createdFolderIDs: result.createdFolderIDs,
 							originalLocations: result.originalLocations,
-							folderSnapshots: folderSnapshots
+							folderSnapshots: folderSnapshots,
+							splitSnapshots: splitSnapshots
 						)
 					)
 				}
+			}
+			if state.activeSpace?.id == targetSpaceID {
+				syncStageForActiveSelection()
 			}
 			refresh()
 			return result
@@ -1277,7 +1405,7 @@ extension BrowserSessionCoordinator {
 
 	private func applyUndo(_ entry: WorkspaceUndoEntry) -> Bool {
 		switch entry {
-		case let .closedTodayTab(item, archiveID, wasActive):
+		case let .closedTodayTab(item, archiveID, wasActive, splitContext):
 			guard let spaceID = item.spaceID, state.space(for: spaceID) != nil else { return false }
 			do {
 				try store.restoreSnapshotItems(
@@ -1286,10 +1414,16 @@ extension BrowserSessionCoordinator {
 					setActiveItemID: wasActive ? item.id : nil,
 					inSpaceID: wasActive ? spaceID : nil
 				)
+				if let splitContext {
+					try store.restoreSplitGroup(splitContext.group, memberItemIDs: splitContext.orderedMemberIDs)
+				}
 				try reloadSnapshot()
 				if wasActive {
 					activateItem(item.id)
 				} else {
+					if splitContext != nil {
+						syncStageForActiveSelection()
+					}
 					refresh()
 				}
 				return true
@@ -1318,8 +1452,13 @@ extension BrowserSessionCoordinator {
 				return false
 			}
 
-		case let .movedItem(itemID, from, _, previousAnchorURL, _):
-			return applyMoveUndoRedo(itemID: itemID, destination: from, anchorURL: previousAnchorURL)
+		case let .movedItem(itemID, from, _, previousAnchorURL, _, previousSplitContext):
+			return applyMoveUndoRedo(
+				itemID: itemID,
+				destination: from,
+				anchorURL: previousAnchorURL,
+				restoreSplitContext: previousSplitContext
+			)
 
 		case let .renamedItem(itemID, oldTitle, _):
 			guard state.item(for: itemID) != nil else { return false }
@@ -1346,7 +1485,7 @@ extension BrowserSessionCoordinator {
 				return false
 			}
 
-		case let .tidyTabs(spaceID, createdFolderIDs, originalLocations, _):
+		case let .tidyTabs(spaceID, createdFolderIDs, originalLocations, _, splitSnapshots):
 			guard state.space(for: spaceID) != nil else { return false }
 			do {
 				try store.undoTidyTabs(
@@ -1354,7 +1493,13 @@ extension BrowserSessionCoordinator {
 					createdFolderIDs: createdFolderIDs,
 					originalLocations: originalLocations
 				)
+				for snapshot in splitSnapshots {
+					try store.restoreSplitGroup(snapshot.group, memberItemIDs: snapshot.orderedMemberIDs)
+				}
 				try reloadSnapshot()
+				if state.activeSpace?.id == spaceID {
+					syncStageForActiveSelection()
+				}
 				refresh()
 				return true
 			} catch {
@@ -1362,7 +1507,7 @@ extension BrowserSessionCoordinator {
 				return false
 			}
 
-		case let .clearedTodayTabs(spaceID, items, archiveIDs):
+		case let .clearedTodayTabs(spaceID, items, archiveIDs, splitSnapshots):
 			guard state.space(for: spaceID) != nil else { return false }
 			do {
 				try store.restoreSnapshotItems(
@@ -1371,7 +1516,13 @@ extension BrowserSessionCoordinator {
 					setActiveItemID: nil,
 					inSpaceID: nil
 				)
+				for snapshot in splitSnapshots {
+					try store.restoreSplitGroup(snapshot.group, memberItemIDs: snapshot.orderedMemberIDs)
+				}
 				try reloadSnapshot()
+				if state.activeSpace?.id == spaceID {
+					syncStageForActiveSelection()
+				}
 				refresh()
 				return true
 			} catch {
@@ -1379,7 +1530,7 @@ extension BrowserSessionCoordinator {
 				return false
 			}
 
-		case let .deletedSpace(space, items, wasActiveSpace):
+		case let .deletedSpace(space, items, wasActiveSpace, splitGroups):
 			guard state.space(for: space.id) == nil else { return false }
 			do {
 				if wasActiveSpace {
@@ -1387,12 +1538,9 @@ extension BrowserSessionCoordinator {
 					if isAnyOmnibarOpen {
 						commandBarDismiss()
 					}
-					if let prev = state.activeAttachedHandle {
-						_ = api.pointee.tab_detach?(prev)
-						state.activeAttachedHandle = nil
-					}
+					detachAllStageHandles()
 				}
-				try store.restoreDeletedSpace(space, items: items, setActive: wasActiveSpace)
+				try store.restoreDeletedSpace(space, items: items, splitGroups: splitGroups, setActive: wasActiveSpace)
 				try reloadSnapshot()
 				if wasActiveSpace, let restoredSpace = state.space(for: space.id) {
 					activateSpaceContext(restoredSpace)
@@ -1403,18 +1551,55 @@ extension BrowserSessionCoordinator {
 				reportStoreError(error, operation: "undo delete space")
 				return false
 			}
+
+		case let .createdSplitGroup(group, _):
+			guard state.splitGroup(for: group.id) != nil else { return false }
+			do {
+				try store.dissolveSplitGroup(groupID: group.id)
+				try reloadSnapshot()
+				syncStageForActiveSelection()
+				refresh()
+				return true
+			} catch {
+				reportStoreError(error, operation: "undo create split group")
+				return false
+			}
+
+		case let .dissolvedSplitGroup(group, memberIDs):
+			do {
+				try store.restoreSplitGroup(group, memberItemIDs: memberIDs)
+				try reloadSnapshot()
+				syncStageForActiveSelection()
+				refresh()
+				return true
+			} catch {
+				reportStoreError(error, operation: "undo dissolve split group")
+				return false
+			}
+
+		case let .removedItemFromSplit(_, previousGroup, previousMemberIDs):
+			do {
+				try store.restoreSplitGroup(previousGroup, memberItemIDs: previousMemberIDs)
+				try reloadSnapshot()
+				syncStageForActiveSelection()
+				refresh()
+				return true
+			} catch {
+				reportStoreError(error, operation: "undo remove item from split")
+				return false
+			}
 		}
 	}
 
 	private func applyRedo(_ entry: WorkspaceUndoEntry) -> Bool {
 		switch entry {
-		case let .closedTodayTab(item, archiveID, _):
+		case let .closedTodayTab(item, archiveID, _, _):
 			return closeAndArchiveTodayItem(item.id, archiveID: archiveID) != nil
 
 		case let .unloadedPinnedOrFavorite(itemID, _, _):
 			return unloadPinnedOrFavoriteItem(itemID)
 
-		case let .movedItem(itemID, _, to, _, newAnchorURL):
+		case let .movedItem(itemID, _, to, _, newAnchorURL, _):
 			return applyMoveUndoRedo(itemID: itemID, destination: to, anchorURL: newAnchorURL)
 
 		case let .renamedItem(itemID, _, newTitle):
@@ -1442,7 +1627,7 @@ extension BrowserSessionCoordinator {
 				return false
 			}
 
-		case let .tidyTabs(spaceID, _, _, folderSnapshots):
+		case let .tidyTabs(spaceID, _, _, folderSnapshots, _):
 			guard state.space(for: spaceID) != nil else { return false }
 			do {
 				try store.redoTidyTabs(
@@ -1451,6 +1636,9 @@ extension BrowserSessionCoordinator {
 					movedItemIDsByFolderID: folderSnapshots.map { ($0.folder.id, $0.itemIDs) }
 				)
 				try reloadSnapshot()
+				if state.activeSpace?.id == spaceID {
+					syncStageForActiveSelection()
+				}
 				refresh()
 				return true
 			} catch {
@@ -1458,7 +1646,7 @@ extension BrowserSessionCoordinator {
 				return false
 			}
 
-		case let .clearedTodayTabs(spaceID, items, archiveIDs):
+		case let .clearedTodayTabs(spaceID, items, archiveIDs, _):
 			guard state.space(for: spaceID) != nil else { return false }
 			let pairs = zip(items, archiveIDs).filter { item, _ in state.item(for: item.id) != nil }
 			let itemIDs = pairs.map { $0.0.id }
@@ -1473,7 +1661,7 @@ extension BrowserSessionCoordinator {
 			)
 			return !archived.isEmpty
 
-		case let .deletedSpace(space, _, _):
+		case let .deletedSpace(space, _, _, _):
 			guard state.space(for: space.id) != nil else { return false }
 			do {
 				try deleteSpace(space.id)
@@ -1482,13 +1670,51 @@ extension BrowserSessionCoordinator {
 				reportStoreError(error, operation: "redo delete space")
 				return false
 			}
+
+		case let .createdSplitGroup(group, memberIDs):
+			do {
+				try store.restoreSplitGroup(group, memberItemIDs: memberIDs)
+				try reloadSnapshot()
+				syncStageForActiveSelection()
+				refresh()
+				return true
+			} catch {
+				reportStoreError(error, operation: "redo create split group")
+				return false
+			}
+
+		case let .dissolvedSplitGroup(group, _):
+			guard state.splitGroup(for: group.id) != nil else { return false }
+			do {
+				try store.dissolveSplitGroup(groupID: group.id)
+				try reloadSnapshot()
+				syncStageForActiveSelection()
+				refresh()
+				return true
+			} catch {
+				reportStoreError(error, operation: "redo dissolve split group")
+				return false
+			}
+
+		case let .removedItemFromSplit(itemID, _, _):
+			do {
+				try store.removeItemFromSplitGroup(itemID: itemID)
+				try reloadSnapshot()
+				syncStageForActiveSelection()
+				refresh()
+				return true
+			} catch {
+				reportStoreError(error, operation: "redo remove item from split")
+				return false
+			}
 		}
 	}
 
 	private func applyMoveUndoRedo(
 		itemID: UUID,
 		destination: ItemLocation,
-		anchorURL: String?
+		anchorURL: String?,
+		restoreSplitContext: SplitUndoSnapshot? = nil
 	) -> Bool {
 		guard let current = state.item(for: itemID), current.profileID == destination.profileID else {
 			return false
@@ -1514,6 +1740,9 @@ extension BrowserSessionCoordinator {
 				index: destination.sortOrder
 			)
 			try store.setItemAnchorURL(itemID: itemID, anchorURL: anchorURL)
+			if let restoreSplitContext {
+				try store.restoreSplitGroup(restoreSplitContext.group, memberItemIDs: restoreSplitContext.orderedMemberIDs)
+			}
 			try reloadSnapshot()
 			if wasActiveInCurrentSpace,
 			   let currentSpace = state.activeSpace,
@@ -1522,6 +1751,9 @@ extension BrowserSessionCoordinator {
 				state.updateSpaceInMemory(currentSpace.id) { $0.activeItemID = itemID }
 			}
 			reconcileAttachmentAfterMove()
+			if restoreSplitContext != nil {
+				syncStageForActiveSelection()
+			}
 			refresh()
 			return true
 		} catch {
@@ -1538,10 +1770,10 @@ extension BrowserSessionCoordinator {
 		      let attachedItem = state.item(for: attachedItemID),
 		      attachedItem.profileID == currentSpace.profileID,
 		      attachedItem.section == .favorite || attachedItem.spaceID == currentSpace.id else {
-			_ = api.pointee.tab_detach?(attached)
-			state.activeAttachedHandle = nil
+			detachAllStageHandles()
 			return
 		}
+		syncStagePanesOnly()
 	}
 
 	@discardableResult
@@ -1626,7 +1858,7 @@ extension BrowserSessionCoordinator {
 				if activeContextMenu?.tab == liveHandle {
 					cancelContextMenu()
 				}
-				let wasAttached = (state.activeAttachedHandle == liveHandle)
+				let wasAttached = (state.activeAttachedHandle == liveHandle || state.attachedHandles.contains(liveHandle))
 				state.markIntentionalClose(liveHandle)
 				let status = api.pointee.tab_close?(liveHandle) ?? RI_FAILED
 				report(status, operation: "close archived today tab")
@@ -1640,8 +1872,12 @@ extension BrowserSessionCoordinator {
 				state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
 				state.liveTabStates.removeValue(forKey: itemID)
 				state.pendingNavigations.removeValue(forKey: liveHandle)
-				if wasAttached {
+				state.attachedHandles.remove(liveHandle)
+				state.attachedHostViewsByHandle.removeValue(forKey: liveHandle)
+				if state.activeAttachedHandle == liveHandle {
 					state.activeAttachedHandle = nil
+				}
+				if wasAttached {
 					activeStageCleared = true
 				}
 			}
@@ -1681,7 +1917,7 @@ extension BrowserSessionCoordinator {
 					state.updateSpaceInMemory(spaceID) { $0.activeItemID = remainingLive.id }
 					if state.activeSpace?.id == spaceID {
 						if state.isProfileReady(remainingLive.profileID) {
-							instantiateAndAttach(remainingLive)
+							syncStageForActiveSelection()
 						} else {
 							state.pendingActivationItemIDs[remainingLive.profileID] = remainingLive.id
 						}
@@ -1689,7 +1925,13 @@ extension BrowserSessionCoordinator {
 				} else {
 					try store.setActiveItem(spaceID: spaceID, itemID: nil)
 					state.updateSpaceInMemory(spaceID) { $0.activeItemID = nil }
+					if state.activeSpace?.id == spaceID {
+						syncStagePanesOnly()
+						detachAllStageHandles()
+					}
 				}
+			} else if state.activeSpace?.id == spaceID {
+				syncStageForActiveSelection()
 			}
 
 			refresh()
@@ -1701,10 +1943,13 @@ extension BrowserSessionCoordinator {
 	}
 
 	func syncActiveTabExemption() {
-		let activeID = state.activeItem?.id
+		var activeIDs = Set(state.activeSplitItems.map(\.id))
+		if let activeID = state.activeItem?.id {
+			activeIDs.insert(activeID)
+		}
 		for key in Array(tabExemptions.keys) {
 			guard var flags = tabExemptions[key] else { continue }
-			let shouldBeActive = (key == activeID)
+			let shouldBeActive = activeIDs.contains(key)
 			if flags.isActiveTab != shouldBeActive {
 				flags.isActiveTab = shouldBeActive
 				if flags == TabExemptionFlags() {
@@ -1714,7 +1959,7 @@ extension BrowserSessionCoordinator {
 				}
 			}
 		}
-		if let activeID {
+		for activeID in activeIDs {
 			var flags = tabExemptions[activeID] ?? TabExemptionFlags()
 			if !flags.isActiveTab {
 				flags.isActiveTab = true
@@ -1754,49 +1999,124 @@ extension BrowserSessionCoordinator {
 			   item.kind == .tab,
 			   item.profileID == space.profileID,
 			   item.section == .favorite || item.spaceID == space.id {
-				instantiateAndAttach(item)
+				if state.splitGroup(forItem: item.id) != nil {
+					syncStageForActiveSelection()
+				} else {
+					instantiateAndAttach(item)
+				}
+			} else {
+				syncStagePanesOnly()
 			}
 		} else if let activeItemID = space.activeItemID {
 			state.pendingActivationItemIDs[space.profileID] = activeItemID
+			syncStagePanesOnly()
 		} else {
 			state.pendingActivationItemIDs.removeValue(forKey: space.profileID)
+			syncStagePanesOnly()
 		}
 	}
 
-	func rollbackEngineAttachment(detachedHandle: ri_handle?, previousHandle: ri_handle?) {
-		if let detachedHandle, detachedHandle != previousHandle {
-			_ = api.pointee.tab_set_visible?(detachedHandle, 0)
-			_ = api.pointee.tab_detach?(detachedHandle)
+	func rollbackEngineAttachment(
+		detachedHandle: ri_handle?,
+		detachedHandles: Set<ri_handle> = [],
+		previousHandle: ri_handle?,
+		previousHandles: Set<ri_handle> = [],
+		previousSplitGroup: SplitGroupRecord? = nil,
+		previousSplitItems: [SidebarItemRecord] = []
+	) {
+		var toDetach = detachedHandles
+		if let detachedHandle {
+			toDetach.insert(detachedHandle)
 		}
+		var keepSet = previousHandles
 		if let previousHandle {
-			if state.activeAttachedHandle != previousHandle {
+			keepSet.insert(previousHandle)
+		}
+		for handle in toDetach where !keepSet.contains(handle) {
+			_ = api.pointee.tab_set_visible?(handle, 0)
+			_ = api.pointee.tab_detach?(handle)
+			state.attachedHandles.remove(handle)
+			state.attachedHostViewsByHandle.removeValue(forKey: handle)
+		}
+
+		let theme = previewingTheme ?? state.activeSpace?.theme ?? .default
+		if let prevGroup = previousSplitGroup, previousSplitItems.count >= 2 {
+			let descriptors = previousSplitItems.map {
+				StagePaneDescriptor(
+					itemID: $0.id,
+					title: $0.displayTitle,
+					urlString: $0.effectiveURL ?? "",
+					isFocused: previousHandle != nil && state.tabHandles[$0.id] == previousHandle
+				)
+			}
+			layout.stage.setSplitPanes(descriptors, ratios: prevGroup.ratios, theme: theme)
+			for member in previousSplitItems {
+				if let handle = state.tabHandles[member.id] {
+					let host = layout.stage.webHostView(for: member.id)
+					attachHandleIfNeeded(handle, to: host)
+					_ = api.pointee.tab_set_visible?(handle, 1)
+				}
+			}
+			if let previousHandle {
+				state.activeAttachedHandle = previousHandle
+				_ = api.pointee.tab_focus?(previousHandle)
+			} else {
+				state.activeAttachedHandle = previousSplitItems.compactMap { state.tabHandles[$0.id] }.first
+			}
+			return
+		}
+
+		layout.stage.setSplitPanes([], ratios: [], theme: theme)
+		if let previousHandle {
+			let hostID = ObjectIdentifier(layout.stage.webHostView)
+			for handle in state.attachedHandles where handle != previousHandle {
+				_ = api.pointee.tab_set_visible?(handle, 0)
+				_ = api.pointee.tab_detach?(handle)
+				state.attachedHandles.remove(handle)
+				state.attachedHostViewsByHandle.removeValue(forKey: handle)
+			}
+			if state.activeAttachedHandle != previousHandle
+				|| state.attachedHostViewsByHandle[previousHandle] != hostID {
 				let view = Unmanaged.passUnretained(layout.stage.webHostView).toOpaque()
 				_ = api.pointee.tab_attach?(previousHandle, view)
 				state.activeAttachedHandle = previousHandle
+				state.attachedHandles.insert(previousHandle)
+				state.attachedHostViewsByHandle[previousHandle] = hostID
 			}
 			_ = api.pointee.tab_set_visible?(previousHandle, 1)
 			_ = api.pointee.tab_focus?(previousHandle)
 		} else {
-			state.activeAttachedHandle = nil
+			detachAllStageHandles()
 		}
 	}
 
 	func switchEngineToLiveHandle(_ nextHandle: ri_handle) {
 		let prev = state.activeAttachedHandle
-		if prev == nextHandle {
+		let singleHostID = ObjectIdentifier(layout.stage.webHostView)
+		if prev == nextHandle
+			&& state.attachedHandles == [nextHandle]
+			&& state.attachedHostViewsByHandle[nextHandle] == singleHostID {
 			_ = api.pointee.tab_set_visible?(nextHandle, 1)
 			_ = api.pointee.tab_focus?(nextHandle)
 			return
 		}
-		if let prev {
+		if let prev, prev != nextHandle {
 			_ = api.pointee.tab_set_visible?(prev, 0)
 		}
+		for existing in state.attachedHandles where existing != nextHandle {
+			_ = api.pointee.tab_set_visible?(existing, 0)
+			_ = api.pointee.tab_detach?(existing)
+			state.attachedHandles.remove(existing)
+			state.attachedHostViewsByHandle.removeValue(forKey: existing)
+		}
 		state.activeAttachedHandle = nextHandle
+		state.attachedHandles.insert(nextHandle)
+		state.attachedHostViewsByHandle[nextHandle] = singleHostID
 		let view = Unmanaged.passUnretained(layout.stage.webHostView).toOpaque()
 		report(api.pointee.tab_attach?(nextHandle, view) ?? RI_FAILED, operation: "attach tab")
 		_ = api.pointee.tab_set_visible?(nextHandle, 1)
 		_ = api.pointee.tab_focus?(nextHandle)
-		if let prev {
+		if let prev, prev != nextHandle {
 			_ = api.pointee.tab_detach?(prev)
 		}
 	}
@@ -1863,6 +2183,8 @@ extension BrowserSessionCoordinator {
 		if state.activeAttachedHandle == handle {
 			state.activeAttachedHandle = nil
 		}
+		state.attachedHandles.remove(handle)
+		state.attachedHostViewsByHandle.removeValue(forKey: handle)
 		removeDevToolsTracking(for: handle)
 		state.markIntentionalClose(handle)
 		let status = api.pointee.tab_close?(handle) ?? RI_FAILED
@@ -1903,10 +2225,16 @@ extension BrowserSessionCoordinator {
 		switch command {
 		case .newTab, .editLocation:
 			return state.isActiveProfileReady
+		case .newSplit:
+			guard state.isActiveProfileReady, state.activeSpace != nil else { return false }
+			if let group = state.activeSplitGroup {
+				return state.splitMembers(for: group.id).count < SplitGroupRecord.maxPaneCount
+			}
+			return true
 		case .newWindow, .toggleSidebar, .quit, .importWorkspace:
 			return true
 		case .closeTab(let target):
-			return (target == nil && isAnyOmnibarOpen) || targetItemID(for: target) != nil
+			return (target == nil && (isAnyOmnibarOpen || state.activePeek != nil)) || targetItemID(for: target) != nil
 		case .reload(let target), .reloadIgnoringCache(let target):
 			if targetLiveHandle(for: target) != nil {
 				return true
@@ -1999,6 +2327,7 @@ extension BrowserSessionCoordinator {
 			profiles: plan.profiles,
 			spaces: plan.spaces,
 			items: plan.items,
+			splitGroups: plan.splitGroups,
 			boosts: plan.boosts,
 			setActiveSpaceID: plan.activeSpaceID
 		)
@@ -2007,14 +2336,14 @@ extension BrowserSessionCoordinator {
 		if let importedActiveSpaceID = plan.activeSpaceID,
 		   let targetSpace = state.space(for: importedActiveSpaceID) {
 			if previousActiveSpaceID != importedActiveSpaceID {
+				if state.activePeek != nil {
+					dismissPeek(restoreFocus: false)
+				}
 				cancelContextMenu()
 				if isAnyOmnibarOpen {
 					commandBarDismiss()
 				}
-				if let prev = state.activeAttachedHandle {
-					_ = api.pointee.tab_detach?(prev)
-					state.activeAttachedHandle = nil
-				}
+				detachAllStageHandles()
 			}
 			activateSpaceContext(targetSpace)
 		}
@@ -2103,6 +2432,8 @@ extension BrowserSessionCoordinator {
 			activeOmnibarSurface = .commandBar
 			layout.commandBar.show(newTab: true, value: "", theme: state.activeSpace?.theme ?? .default)
 			refresh()
+		case .newSplit:
+			_ = createNewSplitPane()
 		case .newWindow:
 			if showWindow {
 				window.makeKeyAndOrderFront(nil)
@@ -2123,6 +2454,8 @@ extension BrowserSessionCoordinator {
 				layout.commandBar.dismiss()
 			} else if target == nil && !layout.inlineURLBar.isHidden {
 				layout.inlineURLBar.dismiss()
+			} else if target == nil && state.activePeek != nil {
+				dismissPeek(restoreFocus: true)
 			} else if let itemID = targetItemID(for: target) {
 				closeItem(itemID)
 			}
@@ -2270,6 +2603,8 @@ extension BrowserSessionCoordinator {
 		guard !canPerform(command) else { return false }
 		guard let responderView = window.firstResponder as? NSView else { return false }
 		return responderView.isDescendant(of: layout.stage.webHostView)
+			|| responderView.isDescendant(of: layout.stage.splitContainerView)
+			|| responderView.isDescendant(of: layout.stage.peekContainerView.peekHostView)
 	}
 
 	private func activeEditableTextResponder(in targetWindow: NSWindow? = nil) -> NSText? {
@@ -2291,6 +2626,10 @@ extension BrowserSessionCoordinator {
 		}
 		if layout.sidebar.model.isCreatingSpace {
 			layout.sidebar.model.cancelCreateSpace()
+			return true
+		}
+		if state.activePeek != nil {
+			dismissPeek(restoreFocus: true)
 			return true
 		}
 		if let responderView = window.firstResponder as? NSView,
@@ -2801,6 +3140,27 @@ extension BrowserSessionCoordinator {
 
 	func sidebarRemovePinnedItem(_ itemID: UUID) {
 		removePinnedItem(itemID)
+	}
+
+	func sidebarAddToSplit(_ itemID: UUID, with targetItemID: UUID) {
+		addItemToSplit(itemID, with: targetItemID)
+	}
+
+	func sidebarRemoveFromSplit(_ itemID: UUID) {
+		removeItemFromSplit(itemID)
+	}
+
+	func sidebarUnsplitGroup(_ groupID: UUID) {
+		unsplitGroup(groupID)
+	}
+
+	func closePaneFromStage(_ itemID: UUID) {
+		guard let item = state.item(for: itemID) else { return }
+		if item.section == .today {
+			closeItem(itemID)
+		} else {
+			removeItemFromSplit(itemID)
+		}
 	}
 
 	func windowShouldClose(_ sender: NSWindow) -> Bool {

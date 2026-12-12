@@ -267,13 +267,22 @@ extension BrowserSessionCoordinator {
 
 	func respondToPermission(requestID: UInt64, decision: ri_permission_decision) {
 		var matchedItemID: UUID?
+		var matchedProfileID: UUID?
 		var matchedPrompt: PendingPermissionPrompt?
-		for (itemID, var runtime) in state.liveTabStates {
-			if let index = runtime.pendingPermissions.firstIndex(where: { $0.requestID == requestID }) {
-				matchedPrompt = runtime.pendingPermissions.remove(at: index)
-				state.liveTabStates[itemID] = runtime
-				matchedItemID = itemID
-				break
+		if var peek = state.activePeek,
+		   let index = peek.pendingPermissions.firstIndex(where: { $0.requestID == requestID }) {
+			matchedPrompt = peek.pendingPermissions.remove(at: index)
+			matchedProfileID = peek.profileID
+			state.activePeek = peek
+		} else {
+			for (itemID, var runtime) in state.liveTabStates {
+				if let index = runtime.pendingPermissions.firstIndex(where: { $0.requestID == requestID }) {
+					matchedPrompt = runtime.pendingPermissions.remove(at: index)
+					state.liveTabStates[itemID] = runtime
+					matchedItemID = itemID
+					matchedProfileID = state.item(for: itemID)?.profileID ?? runtime.profileID
+					break
+				}
 			}
 		}
 		let status = api.pointee.tab_respond_permission?(requestID, decision) ?? RI_UNSUPPORTED
@@ -281,8 +290,7 @@ extension BrowserSessionCoordinator {
 			report(status, operation: "respond to permission")
 		}
 		if let prompt = matchedPrompt,
-		   let itemID = matchedItemID,
-		   let item = state.item(for: itemID),
+		   let profileID = matchedProfileID,
 		   decision == RI_PERMISSION_ALLOW_PERSISTENT || decision == RI_PERMISSION_DENY {
 			let normalizedOrigin = URLCleaner.normalizedOrigin(for: prompt.origin)
 				?? prompt.origin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -291,7 +299,7 @@ extension BrowserSessionCoordinator {
 					let updatedAt = now()
 					let rawDecision = Int32(decision.rawValue)
 					try store.upsertSitePermission(
-						profileID: item.profileID,
+						profileID: profileID,
 						origin: normalizedOrigin,
 						permissionType: prompt.permissionType,
 						decision: rawDecision,
@@ -299,7 +307,7 @@ extension BrowserSessionCoordinator {
 					)
 					applyIncrementalSitePermissionUpsert(
 						SitePermissionRecord(
-							profileID: item.profileID,
+							profileID: profileID,
 							origin: normalizedOrigin,
 							permissionType: prompt.permissionType,
 							decision: rawDecision,
@@ -312,7 +320,7 @@ extension BrowserSessionCoordinator {
 				}
 			}
 		}
-		if matchedItemID == state.activeItem?.id || status == RI_INVALID_HANDLE {
+		if matchedItemID == state.activeItem?.id || state.activePeek != nil || status == RI_INVALID_HANDLE {
 			syncStageOverlays()
 		}
 	}

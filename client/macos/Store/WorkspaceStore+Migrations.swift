@@ -206,6 +206,49 @@ extension WorkspaceStore {
 					"INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?);"
 				)
 				defer { sqlite3_finalize(stmt) }
+				bindInt(stmt, index: 1, value: 4)
+				bindDate(stmt, index: 2, value: Date())
+				try stepDone(stmt)
+			}
+		}
+
+		if currentVersion < 5 {
+			try withTransaction {
+				try execute(
+					"""
+					CREATE TABLE IF NOT EXISTS split_groups (
+						id TEXT PRIMARY KEY,
+						profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+						space_id TEXT REFERENCES spaces(id) ON DELETE CASCADE,
+						ratios_json TEXT NOT NULL,
+						created_at REAL NOT NULL
+					);
+
+					CREATE INDEX IF NOT EXISTS idx_split_groups_profile_space
+						ON split_groups(profile_id, space_id);
+					"""
+				)
+				try ensureColumnExists(
+					table: "sidebar_items",
+					column: "split_group_id",
+					definition: "TEXT REFERENCES split_groups(id) ON DELETE SET NULL"
+				)
+				try ensureColumnExists(
+					table: "sidebar_items",
+					column: "split_order",
+					definition: "INTEGER"
+				)
+				try execute(
+					"""
+					CREATE INDEX IF NOT EXISTS idx_sidebar_items_split_group
+						ON sidebar_items(split_group_id, split_order);
+					"""
+				)
+
+				let stmt = try prepare(
+					"INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?);"
+				)
+				defer { sqlite3_finalize(stmt) }
 				bindInt(stmt, index: 1, value: Self.currentSchemaVersion)
 				bindDate(stmt, index: 2, value: Date())
 				try stepDone(stmt)

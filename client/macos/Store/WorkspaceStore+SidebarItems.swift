@@ -197,6 +197,10 @@ extension WorkspaceStore {
 				&& item.spaceID == targetSpaceID
 				&& item.parentFolderID == targetParentFolderID
 
+			if item.splitGroupID != nil {
+				try detachItemFromSplitGroupRow(itemID: itemID)
+			}
+
 			let sourceSiblings = try containerItemIDs(
 				profileID: item.profileID,
 				section: item.section,
@@ -259,12 +263,20 @@ extension WorkspaceStore {
 			}
 
 			let subtreeIDs = try collectSubtreeIDs(rootID: itemID)
+			var affectedSplitGroupIDs: Set<UUID> = []
+			for id in subtreeIDs {
+				if let gid = try fetchItem(id: id)?.splitGroupID {
+					affectedSplitGroupIDs.insert(gid)
+				}
+			}
 			try clearActiveItemReferences(for: subtreeIDs)
 
 			let stmt = try prepare("DELETE FROM sidebar_items WHERE id = ?;")
 			defer { sqlite3_finalize(stmt) }
 			bindUUID(stmt, index: 1, value: itemID)
 			try stepDone(stmt)
+
+			try reconcileSplitGroups(groupIDs: affectedSplitGroupIDs)
 
 			let remaining = try containerItemIDs(
 				profileID: item.profileID,
@@ -359,6 +371,7 @@ extension WorkspaceStore {
 				createdFolderIDs.append(folder.id)
 
 				for (childIndex, itemID) in group.itemIDs.enumerated() {
+					try detachItemFromSplitGroupRow(itemID: itemID)
 					sqlite3_reset(moveStmt)
 					sqlite3_clear_bindings(moveStmt)
 					bindUUID(moveStmt, index: 1, value: folder.id)
@@ -615,6 +628,10 @@ extension WorkspaceStore {
 					parentFolderID: resolvedItem.parentFolderID,
 					isFolder: resolvedItem.kind == .folder
 				)
+				if let groupID = resolvedItem.splitGroupID, try fetchSplitGroup(id: groupID) == nil {
+					resolvedItem.splitGroupID = nil
+					resolvedItem.splitOrder = nil
+				}
 				try insertItemRow(resolvedItem)
 
 				let key = ContainerKey(
@@ -673,8 +690,8 @@ extension WorkspaceStore {
 				id, profile_id, space_id, parent_folder_id, section, kind, title, custom_title,
 				anchor_url, current_url, icon_name, color_tint_hex, is_collapsed, is_unread,
 				badge_text, sort_order, created_at, last_active_at,
-				saved_scroll_x, saved_scroll_y, is_sleeping
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+				saved_scroll_x, saved_scroll_y, is_sleeping, split_group_id, split_order
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 			"""
 		)
 		defer { sqlite3_finalize(stmt) }
@@ -699,6 +716,8 @@ extension WorkspaceStore {
 		bindDouble(stmt, index: 19, value: item.savedScrollX)
 		bindDouble(stmt, index: 20, value: item.savedScrollY)
 		bindBool(stmt, index: 21, value: item.isSleeping)
+		bindUUID(stmt, index: 22, value: item.splitGroupID)
+		bindInt(stmt, index: 23, value: item.splitOrder)
 		try stepDone(stmt)
 	}
 
@@ -708,7 +727,7 @@ extension WorkspaceStore {
 			SELECT id, profile_id, space_id, parent_folder_id, section, kind, title, custom_title,
 			       anchor_url, current_url, icon_name, color_tint_hex, is_collapsed, is_unread,
 			       badge_text, sort_order, created_at, last_active_at,
-			       saved_scroll_x, saved_scroll_y, is_sleeping
+			       saved_scroll_x, saved_scroll_y, is_sleeping, split_group_id, split_order
 			FROM sidebar_items
 			ORDER BY sort_order ASC, created_at ASC;
 			"""
@@ -735,7 +754,7 @@ extension WorkspaceStore {
 			SELECT id, profile_id, space_id, parent_folder_id, section, kind, title, custom_title,
 			       anchor_url, current_url, icon_name, color_tint_hex, is_collapsed, is_unread,
 			       badge_text, sort_order, created_at, last_active_at,
-			       saved_scroll_x, saved_scroll_y, is_sleeping
+			       saved_scroll_x, saved_scroll_y, is_sleeping, split_group_id, split_order
 			FROM sidebar_items
 			WHERE id = ?;
 			"""
@@ -786,7 +805,9 @@ extension WorkspaceStore {
 			lastActiveAt: columnDate(stmt, index: 17),
 			savedScrollX: columnDouble(stmt, index: 18),
 			savedScrollY: columnDouble(stmt, index: 19),
-			isSleeping: columnBool(stmt, index: 20)
+			isSleeping: columnBool(stmt, index: 20),
+			splitGroupID: try columnUUID(stmt, index: 21),
+			splitOrder: columnInt(stmt, index: 22)
 		)
 	}
 

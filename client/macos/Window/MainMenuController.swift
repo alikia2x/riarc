@@ -31,6 +31,7 @@ final class MainMenuController {
         let fileMenuItem = NSMenuItem()
         let fileMenu = NSMenu(title: "File")
         add(.newTab, to: fileMenu)
+        add(.newSplit, to: fileMenu)
         add(.newWindow, to: fileMenu)
         add(.newFolder, to: fileMenu)
         add(.newSpace, to: fileMenu)

@@ -64,6 +64,9 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarToggleDevTools()
 	func sidebarOpenInlineURLBar()
 	func sidebarRemovePinnedItem(_ itemID: UUID)
+	func sidebarAddToSplit(_ itemID: UUID, with targetItemID: UUID)
+	func sidebarRemoveFromSplit(_ itemID: UUID)
+	func sidebarUnsplitGroup(_ groupID: UUID)
 }
 
 extension SidebarActionDelegate {
@@ -129,6 +132,9 @@ extension SidebarActionDelegate {
 	func sidebarToggleDevTools() {}
 	func sidebarOpenInlineURLBar() {}
 	func sidebarRemovePinnedItem(_ itemID: UUID) {}
+	func sidebarAddToSplit(_ itemID: UUID, with targetItemID: UUID) {}
+	func sidebarRemoveFromSplit(_ itemID: UUID) {}
+	func sidebarUnsplitGroup(_ groupID: UUID) {}
 }
 
 struct SidebarSpaceItem: Identifiable, Equatable {
@@ -206,6 +212,8 @@ struct SidebarTreeNode: Identifiable {
 	var recoveryState: TabRecoveryState
 	var depth: Int
 	var section: SidebarSection
+	var splitGroupID: UUID?
+	var splitOrder: Int?
 	var children: [SidebarTreeNode]
 
 	init(
@@ -227,6 +235,8 @@ struct SidebarTreeNode: Identifiable {
 		recoveryState: TabRecoveryState = .healthy,
 		depth: Int = 0,
 		section: SidebarSection = .pinned,
+		splitGroupID: UUID? = nil,
+		splitOrder: Int? = nil,
 		children: [SidebarTreeNode] = []
 	) {
 		self.id = id
@@ -247,6 +257,8 @@ struct SidebarTreeNode: Identifiable {
 		self.recoveryState = recoveryState
 		self.depth = depth
 		self.section = section
+		self.splitGroupID = splitGroupID
+		self.splitOrder = splitOrder
 		self.children = children
 	}
 }
@@ -254,6 +266,7 @@ struct SidebarTreeNode: Identifiable {
 struct SidebarSnapshot {
 	var activeItemID: UUID?
 	var hasActiveLiveTab = false
+	var canCreateSplit = false
 	var activeSpace: SpaceRecord?
 	var activeProfile: ProfileRecord?
 	var spaces: [SidebarSpaceItem] = []
@@ -337,6 +350,7 @@ enum SidebarLibraryTab: String, CaseIterable, Identifiable, Equatable, Sendable 
 enum SidebarDropTarget: Equatable {
 	case before(UUID)
 	case after(UUID)
+	case splitWith(UUID)
 	case intoFolder(UUID)
 	case endOfSection(SidebarSection, parentFolderID: UUID? = nil)
 	case end
@@ -704,6 +718,34 @@ final class SidebarViewModel: ObservableObject {
 		delegate?.sidebarRemovePinnedItem(itemID)
 	}
 
+	func addToSplit(_ itemID: UUID, with targetItemID: UUID) {
+		finishDrag()
+		delegate?.sidebarAddToSplit(itemID, with: targetItemID)
+	}
+
+	func removeFromSplit(_ itemID: UUID) {
+		finishDrag()
+		delegate?.sidebarRemoveFromSplit(itemID)
+	}
+
+	func unsplitGroup(_ groupID: UUID) {
+		finishDrag()
+		delegate?.sidebarUnsplitGroup(groupID)
+	}
+
+	func splitMemberCount(for groupID: UUID) -> Int {
+		var count = 0
+		func countIn(_ nodes: [SidebarTreeNode]) {
+			for node in nodes {
+				if node.splitGroupID == groupID { count += 1 }
+				if !node.children.isEmpty { countIn(node.children) }
+			}
+		}
+		countIn(snapshot.pinnedNodes)
+		countIn(snapshot.todayNodes)
+		return count
+	}
+
 	func openLibrary(tab: SidebarLibraryTab = .archives) {
 		selectedLibraryTab = tab
 		isLibraryPresented = true
@@ -813,6 +855,19 @@ final class SidebarViewModel: ObservableObject {
 				return !isDescendant(targetID, of: draggedID)
 			}
 			return containsItem(targetID)
+		case .splitWith(let targetID):
+			guard draggedKind == .tab,
+			      targetID != draggedID,
+			      let targetNode = node(for: targetID),
+			      targetNode.kind == .tab else { return false }
+			let draggedNode = node(for: draggedID)
+			if let groupID = targetNode.splitGroupID {
+				if draggedNode?.splitGroupID == groupID {
+					return false
+				}
+				return splitMemberCount(for: groupID) < SplitGroupRecord.maxPaneCount
+			}
+			return true
 		case .intoFolder(let folderID):
 			guard folderID != draggedID,
 			      let folder = node(for: folderID),
@@ -878,7 +933,15 @@ final class SidebarViewModel: ObservableObject {
 					candidate = .after(itemID)
 				}
 			} else {
-				candidate = verticalFraction < 0.5 ? .before(itemID) : .after(itemID)
+				if verticalFraction < 0.25 {
+					candidate = .before(itemID)
+				} else if verticalFraction <= 0.75, canDrop(draggedItemID, at: .splitWith(itemID)) {
+					candidate = .splitWith(itemID)
+				} else if verticalFraction > 0.75 {
+					candidate = .after(itemID)
+				} else {
+					candidate = verticalFraction < 0.5 ? .before(itemID) : .after(itemID)
+				}
 			}
 			return canDrop(draggedItemID, at: candidate) ? candidate : nil
 		}
@@ -927,6 +990,9 @@ final class SidebarViewModel: ObservableObject {
 		case .after(let prevID):
 			guard prevID != itemID, containsItem(prevID) else { return }
 			delegate?.sidebarMoveItem(itemID, after: prevID)
+		case .splitWith(let targetID):
+			guard targetID != itemID, containsItem(targetID) else { return }
+			delegate?.sidebarAddToSplit(itemID, with: targetID)
 		case .intoFolder(let folderID):
 			guard folderID != itemID, node(for: folderID)?.kind == .folder else { return }
 			delegate?.sidebarMoveItem(itemID, intoFolder: folderID)
@@ -961,7 +1027,7 @@ final class SidebarViewModel: ObservableObject {
 
 	private func isTargetValidInSnapshot(_ target: SidebarDropTarget) -> Bool {
 		switch target {
-		case .before(let id), .after(let id):
+		case .before(let id), .after(let id), .splitWith(let id):
 			return containsItem(id)
 		case .intoFolder(let folderID):
 			return node(for: folderID)?.kind == .folder

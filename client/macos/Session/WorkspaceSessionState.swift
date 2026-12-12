@@ -31,6 +31,21 @@ struct ObservedPageTitle: Equatable, Sendable {
 	let title: String
 }
 
+struct PeekTabState: Equatable {
+	let handle: ri_handle
+	let profileID: UUID
+	var sourceItemID: UUID?
+	var url: String
+	var title: String
+	var isLoading: Bool = true
+	var loadProgress: Double = 0.0
+	var canGoBack: Bool = false
+	var canGoForward: Bool = false
+	var favicon: NSImage? = nil
+	var zoomFactor: Double = 1.0
+	var pendingPermissions: [PendingPermissionPrompt] = []
+}
+
 struct LiveTabRuntimeState {
 	let itemID: UUID
 	let profileID: UUID
@@ -123,6 +138,11 @@ final class WorkspaceSessionState {
 	private var intentionalClosingTracker = BoundedFIFOIdentifierSet<ri_handle>(capacity: maxTrackedIDs)
 	private var removedSDKDownloadTracker = BoundedFIFOIdentifierSet<UInt64>(capacity: maxTrackedIDs)
 	var activeAttachedHandle: ri_handle?
+	var attachedHandles: Set<ri_handle> = []
+	var attachedHostViewsByHandle: [ri_handle: ObjectIdentifier] = [:]
+	var activePeek: PeekTabState?
+
+	var activePeekTabHandle: ri_handle? { activePeek?.handle }
 
 	var intentionalClosingHandles: Set<ri_handle> { intentionalClosingTracker.values }
 	var removedSDKDownloadIDs: Set<UInt64> { removedSDKDownloadTracker.values }
@@ -226,6 +246,43 @@ final class WorkspaceSessionState {
 
 	func items(inSpace spaceID: UUID) -> [SidebarItemRecord] {
 		snapshot.items.filter { $0.spaceID == spaceID }
+	}
+
+	func splitGroup(for id: UUID) -> SplitGroupRecord? {
+		snapshot.splitGroups.first(where: { $0.id == id })
+	}
+
+	func splitGroup(forItem itemID: UUID) -> SplitGroupRecord? {
+		guard let groupID = item(for: itemID)?.splitGroupID else { return nil }
+		return splitGroup(for: groupID)
+	}
+
+	func splitMembers(for groupID: UUID) -> [SidebarItemRecord] {
+		snapshot.items
+			.filter { $0.splitGroupID == groupID }
+			.sorted { lhs, rhs in
+				let lo = lhs.splitOrder ?? Int.max
+				let ro = rhs.splitOrder ?? Int.max
+				if lo != ro { return lo < ro }
+				return Self.sortComparator(lhs, rhs)
+			}
+	}
+
+	var activeSplitGroup: SplitGroupRecord? {
+		guard let activeItem, let group = splitGroup(forItem: activeItem.id) else { return nil }
+		return splitMembers(for: group.id).count >= 2 ? group : nil
+	}
+
+	var activeSplitItems: [SidebarItemRecord] {
+		if let activeSplitGroup {
+			return splitMembers(for: activeSplitGroup.id)
+		}
+		return activeItem.map { [$0] } ?? []
+	}
+
+	func updateSplitGroupInMemory(_ groupID: UUID, mutate: (inout SplitGroupRecord) -> Void) {
+		guard let index = snapshot.splitGroups.firstIndex(where: { $0.id == groupID }) else { return }
+		mutate(&snapshot.splitGroups[index])
 	}
 
 	func descendantIDs(of rootID: UUID) -> [UUID] {
@@ -388,6 +445,8 @@ final class WorkspaceSessionState {
 						recoveryState: item.kind == .tab ? (recoveryStates[item.id] ?? .healthy) : .healthy,
 						depth: depth,
 						section: section,
+						splitGroupID: item.splitGroupID,
+						splitOrder: item.splitOrder,
 						children: childNodes
 					)
 				)
@@ -443,6 +502,7 @@ final class WorkspaceSessionState {
 		return SidebarSnapshot(
 			activeItemID: currentItemID,
 			hasActiveLiveTab: activeHandle != nil,
+			canCreateSplit: isActiveProfileReady && space != nil && (activeSplitGroup.map { splitMembers(for: $0.id).count < SplitGroupRecord.maxPaneCount } ?? true),
 			activeSpace: space,
 			activeProfile: activeProfile,
 			spaces: sidebarSpaces(),

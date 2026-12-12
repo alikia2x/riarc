@@ -1,0 +1,895 @@
+import AppKit
+import Foundation
+import SQLite3
+
+enum WorkspaceSplitViewTests {
+	static func runAll() {
+		testSchemaV5MigrationAndNoAirTrafficRules()
+		testSplitGroupCRUDMaxFourPanesAndRatios()
+		testArcImporterSplitViewIntoCleanSchemaV5()
+		testStageMultiPaneLayoutDividerDragAndClose()
+		testSidebarSplitDragTargetAndNewSplitCommand()
+		testSplitUndoRedoAndSQLiteFailureRollback()
+		testLinkPeekNavigationPolicyRoutingAndHostPolicy()
+		testLinkPeekPopupsContextMenuNonSidebarEventsAndPromotions()
+		testLinkPeekDismissalCmdWAndProfileCloseTeardown()
+	}
+
+	private static func makeTempDir() -> URL {
+		let dir = FileManager.default.temporaryDirectory
+			.appendingPathComponent("riarc-split-tests-\(UUID().uuidString)", isDirectory: true)
+		try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+		return dir
+	}
+
+	private static func makeKeyEvent(_ chars: String, _ flags: NSEvent.ModifierFlags, _ keyCode: UInt16) -> NSEvent {
+		NSEvent.keyEvent(
+			with: .keyDown,
+			location: .zero,
+			modifierFlags: flags,
+			timestamp: 0,
+			windowNumber: 0,
+			context: nil,
+			characters: chars,
+			charactersIgnoringModifiers: chars,
+			isARepeat: false,
+			keyCode: keyCode
+		)!
+	}
+
+	private static func makeStoreFixture() -> (WorkspaceStore, ProfileRecord, SpaceRecord, [SidebarItemRecord]) {
+		let store = try! WorkspaceStore.inMemory()
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", theme: .ocean, sortOrder: 0)
+		try! store.createProfile(profile)
+		try! store.createSpace(space)
+		try! store.setActiveSpace(id: space.id)
+		let items = (0..<5).map { idx in
+			SidebarItemRecord(
+				profileID: profile.id,
+				spaceID: space.id,
+				section: .today,
+				kind: .tab,
+				title: "Tab \(idx + 1)",
+				currentURL: "https://example\(idx + 1).com/",
+				sortOrder: idx
+			)
+		}
+		for item in items {
+			try! store.insertItem(item)
+		}
+		return (store, profile, space, items)
+	}
+
+	// MARK: - 1. Schema v5 Migration (Zero air_traffic_rules)
+
+	static func testSchemaV5MigrationAndNoAirTrafficRules() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("v4.sqlite")
+
+		var rawDB: OpaquePointer?
+		precondition(sqlite3_open(dbURL.path, &rawDB) == SQLITE_OK && rawDB != nil)
+		let v4SQL = """
+		PRAGMA foreign_keys = ON;
+		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at REAL NOT NULL);
+		INSERT INTO schema_migrations (version, applied_at) VALUES (1, 1.0), (2, 1.0), (3, 1.0), (4, 1.0);
+		CREATE TABLE workspace_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+		CREATE TABLE profiles (id TEXT PRIMARY KEY, engine_key TEXT NOT NULL UNIQUE, name TEXT NOT NULL, sort_order INTEGER NOT NULL, created_at REAL NOT NULL);
+		CREATE TABLE spaces (id TEXT PRIMARY KEY, profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE, name TEXT NOT NULL, icon_name TEXT NOT NULL, theme_json TEXT NOT NULL, sort_order INTEGER NOT NULL, active_item_id TEXT, created_at REAL NOT NULL);
+		CREATE TABLE sidebar_items (id TEXT PRIMARY KEY, profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE, space_id TEXT REFERENCES spaces(id) ON DELETE CASCADE, parent_folder_id TEXT REFERENCES sidebar_items(id) ON DELETE CASCADE, section TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, custom_title TEXT, anchor_url TEXT, current_url TEXT, icon_name TEXT, color_tint_hex TEXT, is_collapsed INTEGER NOT NULL DEFAULT 0, is_unread INTEGER NOT NULL DEFAULT 0, badge_text TEXT, sort_order INTEGER NOT NULL, created_at REAL NOT NULL, last_active_at REAL, saved_scroll_x REAL, saved_scroll_y REAL, is_sleeping INTEGER NOT NULL DEFAULT 0);
+		CREATE TABLE archives (id TEXT PRIMARY KEY, profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE, space_id TEXT REFERENCES spaces(id) ON DELETE SET NULL, url TEXT NOT NULL, title TEXT NOT NULL, reason TEXT NOT NULL, original_parent_folder_id TEXT, original_sort_order INTEGER, archived_at REAL NOT NULL, original_section TEXT NOT NULL DEFAULT 'today', original_folder_title TEXT);
+		CREATE TABLE imported_boosts (id TEXT PRIMARY KEY, profile_id TEXT REFERENCES profiles(id) ON DELETE CASCADE, host_pattern TEXT NOT NULL, name TEXT NOT NULL, css TEXT, js TEXT, is_enabled INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL);
+		CREATE TABLE downloads (id TEXT PRIMARY KEY, sdk_download_id INTEGER, profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE, file_name TEXT NOT NULL, target_path TEXT NOT NULL, mime_type TEXT NOT NULL, received_bytes INTEGER NOT NULL, total_bytes INTEGER NOT NULL, state TEXT NOT NULL, is_paused INTEGER NOT NULL DEFAULT 0, started_at REAL NOT NULL, updated_at REAL NOT NULL);
+		CREATE TABLE history_entries (id TEXT PRIMARY KEY, profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE, url TEXT NOT NULL, title TEXT NOT NULL, visit_count INTEGER NOT NULL DEFAULT 1, last_visited_at REAL NOT NULL, UNIQUE(profile_id, url));
+		CREATE TABLE site_permissions (profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE, origin TEXT NOT NULL, permission_type INTEGER NOT NULL, decision INTEGER NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY(profile_id, origin, permission_type));
+		"""
+		precondition(sqlite3_exec(rawDB, v4SQL, nil, nil, nil) == SQLITE_OK)
+		sqlite3_close(rawDB)
+
+		let store = try! WorkspaceStore(databaseURL: dbURL)
+		let snapshot = try! store.loadSnapshot()
+		precondition(snapshot.splitGroups.isEmpty)
+
+		var verifyDB: OpaquePointer?
+		precondition(sqlite3_open(dbURL.path, &verifyDB) == SQLITE_OK && verifyDB != nil)
+		defer { sqlite3_close(verifyDB) }
+
+		var versionStmt: OpaquePointer?
+		precondition(sqlite3_prepare_v2(verifyDB, "SELECT MAX(version) FROM schema_migrations;", -1, &versionStmt, nil) == SQLITE_OK)
+		precondition(sqlite3_step(versionStmt) == SQLITE_ROW && sqlite3_column_int64(versionStmt, 0) == 5,
+		             "schema_migrations must advance cleanly from v4 to v5")
+		sqlite3_finalize(versionStmt)
+
+		var splitTableStmt: OpaquePointer?
+		precondition(sqlite3_prepare_v2(verifyDB, "SELECT name FROM sqlite_master WHERE type='table' AND name='split_groups';", -1, &splitTableStmt, nil) == SQLITE_OK)
+		precondition(sqlite3_step(splitTableStmt) == SQLITE_ROW, "split_groups table must exist in Schema v5")
+		sqlite3_finalize(splitTableStmt)
+
+		var airTrafficStmt: OpaquePointer?
+		precondition(sqlite3_prepare_v2(verifyDB, "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%air_traffic%';", -1, &airTrafficStmt, nil) == SQLITE_OK)
+		precondition(sqlite3_step(airTrafficStmt) == SQLITE_DONE, "Schema v5 must contain zero air_traffic_rules tables")
+		sqlite3_finalize(airTrafficStmt)
+	}
+
+	// MARK: - 2. Split Group CRUD, Max 4 Panes & Normalized Ratios
+
+	static func testSplitGroupCRUDMaxFourPanesAndRatios() {
+		let (store, _, _, items) = makeStoreFixture()
+		let created = try! store.createSplitGroup(itemIDs: [items[0].id, items[1].id], ratios: [3, 1])
+		precondition(created.ratios.count == 2)
+		precondition(abs(created.ratios[0] - 0.75) < 0.001 && abs(created.ratios[1] - 0.25) < 0.001,
+		             "split ratios must normalize to sum 1.0")
+
+		let added2 = try! store.addItemToSplitGroup(groupID: created.id, itemID: items[2].id)
+		let added3 = try! store.addItemToSplitGroup(groupID: created.id, itemID: items[3].id)
+		precondition(added2.ratios.count == 3 && added3.ratios.count == 4)
+
+		var rejectedFifth = false
+		do {
+			_ = try store.addItemToSplitGroup(groupID: created.id, itemID: items[4].id)
+		} catch {
+			rejectedFifth = true
+		}
+		precondition(rejectedFifth, "split groups must enforce max 4 panes")
+
+		let customRatios = try! store.updateSplitRatios(groupID: created.id, ratios: [0.4, 0.2, 0.2, 0.2])
+		precondition(abs(customRatios.ratios.reduce(0, +) - 1.0) < 0.001)
+
+		try! store.removeItemFromSplitGroup(itemID: items[3].id)
+		try! store.removeItemFromSplitGroup(itemID: items[2].id)
+		var snapshot = try! store.loadSnapshot()
+		precondition(snapshot.splitGroups.count == 1)
+
+		try! store.removeItemFromSplitGroup(itemID: items[1].id)
+		snapshot = try! store.loadSnapshot()
+		precondition(snapshot.splitGroups.isEmpty, "removing second-to-last pane must auto-dissolve split group")
+		precondition(snapshot.items.allSatisfy { $0.splitGroupID == nil && $0.splitOrder == nil })
+	}
+
+	// MARK: - 3. Arc Importer Split View JSON -> Schema v5
+
+	static func testArcImporterSplitViewIntoCleanSchemaV5() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let sidebarJSON = tempDir.appendingPathComponent("StorableSidebar.json")
+		let payload: [String: Any] = [
+			"version": 1,
+			"sidebar": [
+				"containers": [
+					["global": [String: Any]()],
+					[
+						"spaces": [
+							"space-1",
+							[
+								"id": "space-1",
+								"title": "Design",
+								"profile": ["default": true],
+								"containerIDs": ["pinned", "pinned-1", "unpinned", "today-1"],
+								"customInfo": [
+									"iconType": ["icon": "sparkles"]
+								]
+							]
+						],
+						"items": [
+							"pinned-1",
+							[
+								"id": "pinned-1",
+								"parentID": NSNull(),
+								"childrenIds": ["split-1"],
+								"data": ["itemContainer": [String: Any]()]
+							],
+							"split-1",
+							[
+								"id": "split-1",
+								"title": "Split Docs",
+								"parentID": "pinned-1",
+								"childrenIds": ["split-child-1", "split-child-2", "split-child-3"],
+								"data": [
+									"splitView": [
+										"ratios": [0.5, 0.25, 0.25]
+									]
+								]
+							],
+							"split-child-1",
+							[
+								"id": "split-child-1",
+								"parentID": "split-1",
+								"childrenIds": [],
+								"data": ["tab": ["savedTitle": "Docs A", "savedURL": "https://docs.example/a"]]
+							],
+							"split-child-2",
+							[
+								"id": "split-child-2",
+								"parentID": "split-1",
+								"childrenIds": [],
+								"data": ["tab": ["savedTitle": "Docs B", "savedURL": "https://docs.example/b"]]
+							],
+							"split-child-3",
+							[
+								"id": "split-child-3",
+								"parentID": "split-1",
+								"childrenIds": [],
+								"data": ["tab": ["savedTitle": "Docs C", "savedURL": "https://docs.example/c"]]
+							]
+						]
+					]
+				]
+			]
+		]
+		let data = try! JSONSerialization.data(withJSONObject: payload)
+		try! data.write(to: sidebarJSON)
+
+		let plan = try! WorkspaceImporter.buildPlan(
+			from: sidebarJSON,
+			source: .arc,
+			existingProfileKeys: [],
+			existingProfiles: []
+		)
+		precondition(plan.splitGroups.count == 1 && plan.summary.splitGroupsCount == 1,
+		             "ArcImporter must translate splitView JSON containers into Schema v5 SplitGroupRecord")
+		let group = plan.splitGroups[0]
+		let members = plan.items.filter { $0.splitGroupID == group.id }.sorted { ($0.splitOrder ?? 0) < ($1.splitOrder ?? 0) }
+		precondition(members.count == 3 && members.map(\.title) == ["Docs A", "Docs B", "Docs C"])
+		precondition(abs(group.ratios[0] - 0.5) < 0.001)
+
+		let store = try! WorkspaceStore.inMemory()
+		try! store.applyImport(
+			profiles: plan.profiles,
+			spaces: plan.spaces,
+			items: plan.items,
+			splitGroups: plan.splitGroups,
+			boosts: plan.boosts,
+			setActiveSpaceID: plan.activeSpaceID
+		)
+		let snapshot = try! store.loadSnapshot()
+		precondition(snapshot.splitGroups.count == 1)
+	}
+
+	// MARK: - 4. Stage Multi-Pane Layout, Hit Testing & Divider Drag
+
+	static func testStageMultiPaneLayoutDividerDragAndClose() {
+		let stage = ContentStageView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+		stage.layoutSubtreeIfNeeded()
+		let idA = UUID()
+		let idB = UUID()
+		let idC = UUID()
+
+		var committedRatios: [Double]?
+		var focusedPane: UUID?
+		var closedPane: UUID?
+		stage.onCommitSplitRatios = { committedRatios = $0 }
+		stage.onFocusPane = { focusedPane = $0 }
+		stage.onClosePane = { closedPane = $0 }
+
+		let descriptors = [
+			StagePaneDescriptor(itemID: idA, title: "Alpha", urlString: "https://alpha.example/", isFocused: true),
+			StagePaneDescriptor(itemID: idB, title: "Beta", urlString: "https://beta.example/", isFocused: false),
+			StagePaneDescriptor(itemID: idC, title: "Gamma", urlString: "https://gamma.example/", isFocused: false),
+		]
+		stage.setSplitPanes(descriptors, ratios: [0.5, 0.25, 0.25], theme: .ocean)
+		stage.layoutSubtreeIfNeeded()
+
+		precondition(stage.paneViews.count == 3 && stage.splitDividerViews.count == 2)
+		precondition(stage.webHostView.isHidden && !stage.splitContainerView.isHidden)
+
+		let pane0Frame = stage.paneViews[0].frame
+		let pane1Frame = stage.paneViews[1].frame
+		let pane2Frame = stage.paneViews[2].frame
+		precondition(pane0Frame.width > pane1Frame.width && abs(pane1Frame.width - pane2Frame.width) < 2.0,
+		             "split pane frames must reflect [0.5, 0.25, 0.25] ratios")
+		precondition(stage.paneViews[0].wantsLayer && stage.paneViews[0].layer?.cornerRadius == 10.0,
+		             "split panes must use concentric 10pt corner rounding")
+
+		let dividerMid = NSPoint(x: stage.splitDividerViews[0].frame.midX, y: stage.splitDividerViews[0].frame.midY)
+		precondition(stage.hitTest(dividerMid) === stage.splitDividerViews[0], "divider view must hit-test for ratio dragging")
+
+		stage.splitDividerViews[0].onDragDelta?(90)
+		stage.splitDividerViews[0].onDragFinished?()
+		stage.layoutSubtreeIfNeeded()
+		precondition(committedRatios != nil && committedRatios![0] > 0.5 && committedRatios![1] < 0.25)
+
+		stage.paneViews[1].headerModel.onFocus?()
+		precondition(focusedPane == idB)
+		stage.paneViews[2].headerModel.onClose?()
+		precondition(closedPane == idC)
+	}
+
+	// MARK: - 5. Sidebar Drag-to-Split Target & New Split (+) Action
+
+	static func testSidebarSplitDragTargetAndNewSplitCommand() {
+		let (_, profile, space, items) = makeStoreFixture()
+		let nodes = items.map {
+			SidebarTreeNode(id: $0.id, kind: .tab, title: $0.title, isLive: false, section: .today)
+		}
+		let model = SidebarViewModel()
+		model.update(
+			SidebarSnapshot(
+				activeItemID: items[0].id,
+				activeSpace: space,
+				spaces: [SidebarSpaceItem(id: space.id, profileID: profile.id, profileName: profile.name, name: space.name, iconName: space.iconName, theme: space.theme, isActive: true)],
+				profiles: [profile],
+				activeSpaceID: space.id,
+				todayNodes: nodes,
+				animated: false
+			)
+		)
+		_ = model.beginDrag(items[0].id)
+		precondition(model.target(for: items[1].id, verticalFraction: 0.5) == .splitWith(items[1].id),
+		             "center band on tab row must target drag-to-split")
+		precondition(model.target(for: items[1].id, verticalFraction: 0.15) == .before(items[1].id))
+		precondition(model.target(for: items[1].id, verticalFraction: 0.85) == .after(items[1].id))
+		model.finishDrag()
+
+		let fourGroupID = UUID()
+		let fullNodes = (0..<4).map { idx in
+			SidebarTreeNode(
+				id: items[idx].id,
+				kind: .tab,
+				title: items[idx].title,
+				isLive: false,
+				section: .today,
+				splitGroupID: fourGroupID,
+				splitOrder: idx
+			)
+		} + [
+			SidebarTreeNode(id: items[4].id, kind: .tab, title: items[4].title, isLive: false, section: .today)
+		]
+		model.update(
+			SidebarSnapshot(
+				activeItemID: items[0].id,
+				activeSpace: space,
+				spaces: [SidebarSpaceItem(id: space.id, profileID: profile.id, profileName: profile.name, name: space.name, iconName: space.iconName, theme: space.theme, isActive: true)],
+				profiles: [profile],
+				activeSpaceID: space.id,
+				todayNodes: fullNodes,
+				animated: false
+			)
+		)
+		_ = model.beginDrag(items[4].id)
+		precondition(!model.canDrop(items[4].id, at: .splitWith(items[0].id)),
+		             "drag-to-split must reject adding a 5th pane to a 4-pane group")
+		model.finishDrag()
+
+		let newSplitEvent = makeKeyEvent("=", [.control, .shift], 24)
+		precondition(BrowserCommand(event: newSplitEvent) == .newSplit)
+		precondition(BrowserCommand.newSplit.title == "New Split")
+
+		MockSplitSDK.reset()
+		var api = MockSplitSDK.makeAPI()
+		withUnsafePointer(to: &api) { ptr in
+			let (store, _, _, _) = makeStoreFixture()
+			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { session.stop() }
+			MockSplitSDK.emit(RI_PROFILE_READY)
+
+			let fileItems = NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items) ?? []
+			precondition(fileItems.contains(where: { $0.title == "New Split" }),
+			             "main menu must include New Split command")
+			precondition(session.sidebarView.model.snapshot.canCreateSplit)
+			session.sidebarView.model.perform(.newSplit)
+			precondition(session.snapshot.splitGroups.count == 1,
+			             "performing .newSplit from sidebar model (+ popover New Split) must create a split view group")
+			precondition(session.stageView.paneViews.count == 2)
+		}
+	}
+
+	// MARK: - 6. Full Split Undo/Redo & SQLite Write Failure Rollback
+
+	static func testSplitUndoRedoAndSQLiteFailureRollback() {
+		MockSplitSDK.reset()
+		var api = MockSplitSDK.makeAPI()
+		withUnsafePointer(to: &api) { ptr in
+			let (store, _, _, items) = makeStoreFixture()
+			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { session.stop() }
+			MockSplitSDK.emit(RI_PROFILE_READY)
+
+			session.activateItem(items[0].id)
+			let group = session.splitItems([items[0].id, items[1].id])!
+			precondition(session.stageView.paneViews.count == 2)
+			precondition(session.liveHandle(for: items[1].id) != nil)
+
+			// Close one pane in the split -> dissolves split group -> Undo restores both item and split group.
+			session.closeItem(items[1].id)
+			precondition(session.snapshot.splitGroups.isEmpty)
+			precondition(session.stageView.paneViews.isEmpty)
+
+			precondition(session.undoWorkspaceAction())
+			precondition(session.snapshot.splitGroups.count == 1 && session.snapshot.splitGroups[0].id == group.id,
+			             "undo closing a split pane must restore the split group")
+			precondition(session.stageView.paneViews.count == 2)
+
+			precondition(session.redoWorkspaceAction())
+			precondition(session.snapshot.splitGroups.isEmpty)
+			precondition(session.undoWorkspaceAction())
+			precondition(session.snapshot.splitGroups.count == 1)
+
+			// Clear Today Tabs -> Undo restores split group.
+			_ = session.clearTodayTabs()
+			precondition(session.snapshot.splitGroups.isEmpty)
+			precondition(session.undoWorkspaceAction())
+			precondition(session.snapshot.splitGroups.count == 1)
+
+			// SQLite write failure on switch from split group to single item -> rolls back split pane attachments.
+			session.activateItem(items[2].id)
+			session.activateItem(items[0].id)
+			precondition(session.stageView.paneViews.count == 2)
+
+			store.onWrite = { op in
+				if op == "setActiveItem" {
+					store.close()
+				}
+			}
+			session.activateItem(items[2].id)
+			store.onWrite = nil
+
+			precondition(session.activeItem?.id == items[0].id, "active item must stay on split member on SQLite failure")
+			precondition(session.stageView.paneViews.count == 2,
+			             "stage split panes must roll back cleanly on SQLite failure")
+			let handle0 = session.liveHandle(for: items[0].id)!
+			let handle1 = session.liveHandle(for: items[1].id)!
+			precondition(MockSplitSDK.attachedHandles.contains(handle0) && MockSplitSDK.attachedHandles.contains(handle1),
+			             "rollback must re-attach prior split handles via tab_attach")
+		}
+	}
+
+	// MARK: - 7. Link Peek Navigation Policy Routing & Host Policy
+
+	static func testLinkPeekNavigationPolicyRoutingAndHostPolicy() {
+		MockSplitSDK.reset()
+		var api = MockSplitSDK.makeAPI()
+		withUnsafePointer(to: &api) { ptr in
+			let store = try! WorkspaceStore.inMemory()
+			let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+			let space = SpaceRecord(profileID: profile.id, name: "Work", theme: .ocean, sortOrder: 0)
+			let pinned = SidebarItemRecord(
+				profileID: profile.id,
+				spaceID: space.id,
+				section: .pinned,
+				kind: .tab,
+				title: "GitHub",
+				anchorURL: "https://www.github.com/riarc",
+				currentURL: "https://www.github.com/riarc",
+				sortOrder: 0
+			)
+			let today = SidebarItemRecord(
+				profileID: profile.id,
+				spaceID: space.id,
+				section: .today,
+				kind: .tab,
+				title: "Today",
+				currentURL: "https://news.ycombinator.com/",
+				sortOrder: 0
+			)
+			try! store.createProfile(profile)
+			try! store.createSpace(space)
+			try! store.setActiveSpace(id: space.id)
+			try! store.insertItem(pinned)
+			try! store.insertItem(today)
+
+			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { session.stop() }
+			MockSplitSDK.emit(RI_PROFILE_READY)
+
+			session.activateItem(pinned.id)
+			let pinnedHandle = session.liveHandle(for: pinned.id)!
+
+			// Same registrable parent domain (gist.github.com) stays in-tab.
+			MockSplitSDK.emitNavigationPolicy(
+				tab: pinnedHandle,
+				reqID: 101,
+				url: "https://gist.github.com/user/123",
+				isUserGesture: true,
+				isRendererInitiated: true,
+				disposition: 0
+			)
+			precondition(MockSplitSDK.navPolicyResponses.last?.1 == RI_NAV_DECISION_ALLOW,
+			             "same registrable domain on pinned tab must stay in-tab")
+			precondition(session.state.activePeek == nil)
+
+			// External host on pinned tab routes to Peek and responds RI_NAV_DECISION_OPEN_IN_PEEK.
+			MockSplitSDK.emitNavigationPolicy(
+				tab: pinnedHandle,
+				reqID: 102,
+				url: "https://developer.apple.com/documentation",
+				isUserGesture: true,
+				isRendererInitiated: true,
+				disposition: 0
+			)
+			precondition(MockSplitSDK.navPolicyResponses.last?.1 == RI_NAV_DECISION_OPEN_IN_PEEK,
+			             "external host link click from pinned tab must respond OPEN_IN_PEEK")
+			precondition(session.state.activePeek?.url == "https://developer.apple.com/documentation")
+			precondition(!session.stageView.peekContainerView.isHidden)
+
+			// Unknown tab handle must be cancelled cleanly.
+			MockSplitSDK.emitNavigationPolicy(
+				tab: 9999,
+				reqID: 103,
+				url: "https://example.com/",
+				isUserGesture: true,
+				isRendererInitiated: true,
+				disposition: 0
+			)
+			precondition(MockSplitSDK.navPolicyResponses.last?.1 == RI_NAV_DECISION_CANCEL)
+
+			// Today tab external navigation stays in-tab.
+			session.activateItem(today.id)
+			precondition(session.state.activePeek == nil, "activating another item must dismiss Peek")
+			let todayHandle = session.liveHandle(for: today.id)!
+			MockSplitSDK.emitNavigationPolicy(
+				tab: todayHandle,
+				reqID: 104,
+				url: "https://example.org/article",
+				isUserGesture: true,
+				isRendererInitiated: true,
+				disposition: 0
+			)
+			precondition(MockSplitSDK.navPolicyResponses.last?.1 == RI_NAV_DECISION_ALLOW)
+			precondition(session.state.activePeek == nil)
+		}
+	}
+
+	// MARK: - 8. Link Peek Popups, Context Menu, Non-Sidebar Events & Live Promotion
+
+	static func testLinkPeekPopupsContextMenuNonSidebarEventsAndPromotions() {
+		MockSplitSDK.reset()
+		var api = MockSplitSDK.makeAPI()
+		withUnsafePointer(to: &api) { ptr in
+			let store = try! WorkspaceStore.inMemory()
+			let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+			let space = SpaceRecord(profileID: profile.id, name: "Work", theme: .ocean, sortOrder: 0)
+			let fav = SidebarItemRecord(
+				profileID: profile.id,
+				spaceID: nil,
+				section: .favorite,
+				kind: .tab,
+				title: "Linear",
+				anchorURL: "https://linear.app/",
+				currentURL: "https://linear.app/",
+				sortOrder: 0
+			)
+			try! store.createProfile(profile)
+			try! store.createSpace(space)
+			try! store.setActiveSpace(id: space.id)
+			try! store.insertItem(fav)
+
+			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { session.stop() }
+			MockSplitSDK.emit(RI_PROFILE_READY)
+			session.activateItem(fav.id)
+			let favHandle = session.liveHandle(for: fav.id)!
+
+			// 1. Shift-click (NEW_WINDOW = 3) opens popup in Peek instead of Today tabs.
+			let shiftPopup = MockSplitSDK.emitPopup(
+				sourceTab: favHandle,
+				dispositionCode: 3,
+				url: "https://docs.swift.org/"
+			)
+			precondition(session.state.activePeek?.handle == shiftPopup)
+			precondition(session.snapshot.items.count == 1, "Shift-click Peek must not create a Today sidebar item yet")
+
+			// 2. Non-sidebar Peek ri_handle receives URL/title/nav-state/permission events and context menu.
+			MockSplitSDK.emitTabString(RI_NAVIGATION_STARTED, tab: shiftPopup, text: "https://docs.swift.org/swift-book")
+			MockSplitSDK.emitTabString(RI_TITLE_CHANGED, tab: shiftPopup, text: "The Swift Book")
+			MockSplitSDK.emitNavState(tab: shiftPopup, canBack: true, canForward: false, isLoading: false)
+			precondition(session.stageView.peekModel.urlString == "https://docs.swift.org/swift-book")
+			precondition(session.stageView.peekModel.title == "The Swift Book")
+			precondition(session.stageView.peekModel.canGoBack)
+
+			precondition(session.isEligibleContextMenuTab(shiftPopup),
+			             "active Peek ri_handle must be eligible for context menu presentation")
+			precondition(!session.isEligibleContextMenuTab(9999),
+			             "unknown tab handle must not be eligible for context menu presentation")
+			precondition(session.contextMenuAnchorHostView(for: shiftPopup) === session.stageView.peekHostView,
+			             "context menu on active Peek ri_handle must anchor to peekHostView")
+
+			// 3. Expand to Tab promotes live Peek ri_handle without creating another tab_create handle.
+			let createsBeforeExpand = MockSplitSDK.tabCreateCount
+			let promotedToday = session.promotePeekToTodayTab()!
+			precondition(MockSplitSDK.tabCreateCount == createsBeforeExpand,
+			             "Expand to Tab must reuse the live Peek ri_handle without reload")
+			precondition(session.liveHandle(for: promotedToday.id) == shiftPopup)
+			precondition(session.activeItem?.id == promotedToday.id)
+			precondition(session.state.activePeek == nil && session.stageView.peekContainerView.isHidden)
+
+			// 4. target="_blank" (code = 0) external link from Favorite opens in Peek, and Open in Split promotes live.
+			session.activateItem(fav.id)
+			let blankPopup = MockSplitSDK.emitPopup(
+				sourceTab: favHandle,
+				dispositionCode: 0,
+				url: "https://example.net/issue"
+			)
+			precondition(session.state.activePeek?.handle == blankPopup)
+
+			let createsBeforeSplit = MockSplitSDK.tabCreateCount
+			let splitItem = session.promotePeekToSplit()!
+			precondition(MockSplitSDK.tabCreateCount == createsBeforeSplit,
+			             "Open in Split must reuse the live Peek ri_handle without reload")
+			precondition(session.liveHandle(for: splitItem.id) == blankPopup)
+			precondition(session.snapshot.splitGroups.count == 1)
+			precondition(session.stageView.paneViews.count == 2)
+
+			// 5. Context menu "Peek Link" adopts outTab into Peek without creating a Today tab.
+			let peekLinkURL = "https://peeked-via-menu.example/"
+			peekLinkURL.withCString { cLink in
+				var data = ri_context_menu_data()
+				data.x = 120
+				data.y = 140
+				data.link_url = cLink
+				let receiver = ContextMenuReceiver()
+				let menu = session.buildContextMenu(data: data, receiver: receiver)
+				let peekItem = menu.items.first { ($0.representedObject as? String) == "peekLink" }!
+				precondition(peekItem.title == "Peek Link")
+				_ = peekItem.target?.perform(peekItem.action, with: peekItem)
+				precondition(receiver.selectedOpenInPeek && receiver.selectedAction == RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB)
+
+				MockSplitSDK.newTabOnExecute = 777
+				let itemCountBeforeMenuPeek = session.snapshot.items.count
+				session.executeContextMenuAction(
+					tabHandle: favHandle,
+					requestID: 502,
+					action: receiver.selectedAction,
+					linkURL: peekLinkURL,
+					openInPeek: receiver.selectedOpenInPeek
+				)
+				precondition(MockSplitSDK.contextMenuExecuted?.2 == RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB)
+				precondition(session.state.activePeek?.handle == 777)
+				precondition(session.snapshot.items.count == itemCountBeforeMenuPeek,
+				             "Peek Link context menu action must not create a Today sidebar item")
+			}
+		}
+	}
+
+	// MARK: - 9. Peek Dismissal, Cmd+W Priority, Space Switch & RI_BUSY-Free Profile Close
+
+	static func testLinkPeekDismissalCmdWAndProfileCloseTeardown() {
+		MockSplitSDK.reset()
+		var api = MockSplitSDK.makeAPI()
+		withUnsafePointer(to: &api) { ptr in
+			let (store, profile, _, items) = makeStoreFixture()
+			let space2 = SpaceRecord(profileID: profile.id, name: "Personal", theme: .sunset, sortOrder: 1)
+			try! store.createSpace(space2)
+
+			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			MockSplitSDK.emit(RI_PROFILE_READY)
+
+			session.activateItem(items[0].id)
+			let handle0 = session.liveHandle(for: items[0].id)!
+			let peek1 = MockSplitSDK.emitPopup(sourceTab: handle0, dispositionCode: 3, url: "https://peek1.example/")
+			precondition(session.state.activePeek?.handle == peek1)
+
+			// Cmd+W dismisses Peek first, preserving the underlying active tab.
+			session.perform(.closeTab())
+			precondition(session.state.activePeek == nil)
+			precondition(!MockSplitSDK.live.contains(peek1), "dismissing Peek must close its ri_handle")
+			precondition(session.activeItem?.id == items[0].id && session.liveHandle(for: items[0].id) == handle0)
+
+			// Switching space dismisses active Peek cleanly.
+			let peek2 = MockSplitSDK.emitPopup(sourceTab: handle0, dispositionCode: 3, url: "https://peek2.example/")
+			session.switchToSpace(space2.id)
+			precondition(session.state.activePeek == nil && !MockSplitSDK.live.contains(peek2))
+
+			// Stopping session with active Peek closes Peek handle BEFORE profile_close (no RI_BUSY).
+			session.switchToSpace(session.snapshot.spaces[0].id)
+			let peek3 = MockSplitSDK.emitPopup(sourceTab: handle0, dispositionCode: 3, url: "https://peek3.example/")
+			precondition(session.state.activePeek?.handle == peek3)
+
+			MockSplitSDK.enforceNoLiveTabsOnProfileClose = true
+			session.stop()
+			precondition(MockSplitSDK.closedProfiles.contains(1),
+			             "stop() must close active Peek handle before profile_close to prevent RI_BUSY")
+			precondition(MockSplitSDK.profileCloseReturnedBusy == false)
+		}
+	}
+}
+
+private enum MockSplitSDK {
+	static var callback: ri_event_callback?
+	static var context: UnsafeMutableRawPointer?
+	static var live: Set<ri_handle> = []
+	static var attachedHandles: Set<ri_handle> = []
+	static var nextHandle: ri_handle = 10
+	static var tabCreateCount = 0
+	static var navPolicyResponses: [(UInt64, ri_navigation_policy_decision)] = []
+	static var contextMenuExecuted: (ri_handle, UInt64, ri_context_menu_action)?
+	static var contextMenuDismissed: (ri_handle, UInt64)?
+	static var newTabOnExecute: ri_handle?
+	static var enforceNoLiveTabsOnProfileClose = false
+	static var closedProfiles: [ri_handle] = []
+	static var profileCloseReturnedBusy = false
+
+	static func reset() {
+		callback = nil
+		context = nil
+		live.removeAll()
+		attachedHandles.removeAll()
+		nextHandle = 10
+		tabCreateCount = 0
+		navPolicyResponses.removeAll()
+		contextMenuExecuted = nil
+		contextMenuDismissed = nil
+		newTabOnExecute = nil
+		enforceNoLiveTabsOnProfileClose = false
+		closedProfiles.removeAll()
+		profileCloseReturnedBusy = false
+	}
+
+	static func emit(_ type: ri_event_type, tab: ri_handle = 0, code: Int32 = Int32(RI_OK.rawValue)) {
+		var event = ri_event()
+		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+		event.type = type
+		event.profile = 1
+		event.tab = tab
+		event.code = code
+		withUnsafePointer(to: &event) { callback?(context, $0) }
+	}
+
+	@discardableResult
+	static func emitPopup(sourceTab: ri_handle, dispositionCode: Int32, url: String) -> ri_handle {
+		let handle = nextHandle
+		nextHandle += 1
+		live.insert(handle)
+		url.withCString { cURL in
+			var event = ri_event()
+			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+			event.type = RI_POPUP_CREATED
+			event.profile = 1
+			event.tab = sourceTab
+			event.related_tab = handle
+			event.code = dispositionCode
+			event.url = cURL
+			withUnsafePointer(to: &event) { callback?(context, $0) }
+		}
+		return handle
+	}
+
+	static func emitNavigationPolicy(
+		tab: ri_handle,
+		reqID: UInt64,
+		url: String,
+		isUserGesture: Bool,
+		isRendererInitiated: Bool,
+		disposition: Int32
+	) {
+		url.withCString { cURL in
+			var event = ri_event()
+			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+			event.type = RI_NAVIGATION_POLICY_REQUESTED
+			event.profile = 1
+			event.tab = tab
+			event.request_id = reqID
+			event.url = cURL
+			event.boolean_flag = isUserGesture ? 1 : 0
+			event.code = isRendererInitiated ? disposition : -1
+			withUnsafePointer(to: &event) { callback?(context, $0) }
+		}
+	}
+
+	static func emitTabString(_ type: ri_event_type, tab: ri_handle, text: String) {
+		text.withCString { cText in
+			var event = ri_event()
+			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+			event.type = type
+			event.profile = 1
+			event.tab = tab
+			if type == RI_NAVIGATION_STARTED || type == RI_NAVIGATION_FINISHED {
+				event.url = cText
+			} else {
+				event.text = cText
+			}
+			withUnsafePointer(to: &event) { callback?(context, $0) }
+		}
+	}
+
+	static func emitNavState(tab: ri_handle, canBack: Bool, canForward: Bool, isLoading: Bool) {
+		var event = ri_event()
+		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+		event.type = RI_NAV_STATE_CHANGED
+		event.profile = 1
+		event.tab = tab
+		var code: UInt32 = 0
+		if canBack { code |= UInt32(RI_NAV_CAN_GO_BACK) }
+		if canForward { code |= UInt32(RI_NAV_CAN_GO_FORWARD) }
+		if isLoading { code |= UInt32(RI_NAV_IS_LOADING) }
+		event.code = Int32(bitPattern: code)
+		withUnsafePointer(to: &event) { callback?(context, $0) }
+	}
+
+	static func emitContextMenu(tab: ri_handle, reqID: UInt64, linkURL: String) {
+		linkURL.withCString { link in
+			var data = ri_context_menu_data()
+			data.x = 120
+			data.y = 140
+			data.link_url = link
+			var event = ri_event()
+			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+			event.type = RI_CONTEXT_MENU_REQUESTED
+			event.profile = 1
+			event.tab = tab
+			event.request_id = reqID
+			withUnsafePointer(to: &data) { dataPtr in
+				event.context_menu = dataPtr
+				withUnsafePointer(to: &event) { eventPtr in
+					callback?(context, eventPtr)
+				}
+			}
+		}
+	}
+
+	static func makeAPI() -> ri_api_v2 {
+		var api = ri_api_v2()
+		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
+		api.api_version = RI_API_VERSION_2
+		api.set_event_callback = { callback, context in
+			MockSplitSDK.callback = callback
+			MockSplitSDK.context = context
+			return RI_OK
+		}
+		api.profile_open = { _, profile in profile?.pointee = 1; return RI_OK }
+		api.profile_close = { handle in
+			if MockSplitSDK.enforceNoLiveTabsOnProfileClose && !MockSplitSDK.live.isEmpty {
+				MockSplitSDK.profileCloseReturnedBusy = true
+				return RI_BUSY
+			}
+			MockSplitSDK.closedProfiles.append(handle)
+			return RI_OK
+		}
+		api.omnibar_open = { _, _, _, session in session?.pointee = 99; return RI_OK }
+		api.omnibar_close = { _ in RI_OK }
+		api.omnibar_cancel = { _ in RI_OK }
+		api.tab_create = { _, _, tab in
+			let handle = MockSplitSDK.nextHandle
+			MockSplitSDK.nextHandle += 1
+			MockSplitSDK.tabCreateCount += 1
+			MockSplitSDK.live.insert(handle)
+			tab?.pointee = handle
+			return RI_OK
+		}
+		api.tab_close = { handle in
+			precondition(MockSplitSDK.live.contains(handle))
+			MockSplitSDK.live.remove(handle)
+			MockSplitSDK.attachedHandles.remove(handle)
+			return RI_OK
+		}
+		api.tab_attach = { handle, _ in
+			precondition(MockSplitSDK.live.contains(handle))
+			MockSplitSDK.attachedHandles.insert(handle)
+			return RI_OK
+		}
+		api.tab_detach = { handle in
+			precondition(MockSplitSDK.live.contains(handle))
+			MockSplitSDK.attachedHandles.remove(handle)
+			return RI_OK
+		}
+		api.tab_set_visible = { handle, _ in
+			precondition(MockSplitSDK.live.contains(handle))
+			return RI_OK
+		}
+		api.tab_focus = { handle in
+			precondition(MockSplitSDK.live.contains(handle))
+			return RI_OK
+		}
+		api.tab_respond_navigation_policy = { reqID, decision in
+			MockSplitSDK.navPolicyResponses.append((reqID, decision))
+			return RI_OK
+		}
+		api.tab_context_menu_execute = { tab, reqID, action, _, outTab in
+			MockSplitSDK.contextMenuExecuted = (tab, reqID, action)
+			if action == RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB {
+				let handle = MockSplitSDK.newTabOnExecute ?? MockSplitSDK.nextHandle
+				if MockSplitSDK.newTabOnExecute == nil {
+					MockSplitSDK.nextHandle += 1
+				}
+				MockSplitSDK.live.insert(handle)
+				outTab?.pointee = handle
+			}
+			return RI_OK
+		}
+		api.tab_context_menu_dismiss = { tab, reqID in
+			MockSplitSDK.contextMenuDismissed = (tab, reqID)
+			return RI_OK
+		}
+		return api
+	}
+}

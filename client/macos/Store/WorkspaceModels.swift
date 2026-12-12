@@ -274,6 +274,59 @@ struct SavedScrollPosition: Codable, Equatable, Sendable {
 	}
 }
 
+struct SplitGroupRecord: Identifiable, Codable, Equatable, Sendable {
+	static let maxPaneCount = 4
+	static let minPaneRatio = 0.12
+
+	var id: UUID
+	var profileID: UUID
+	var spaceID: UUID?
+	var ratios: [Double]
+	var createdAt: Date
+
+	init(
+		id: UUID = UUID(),
+		profileID: UUID,
+		spaceID: UUID? = nil,
+		ratios: [Double] = [0.5, 0.5],
+		createdAt: Date = Date()
+	) {
+		self.id = id
+		self.profileID = profileID
+		self.spaceID = spaceID
+		self.ratios = Self.normalizedRatios(ratios, count: max(2, min(Self.maxPaneCount, ratios.count)))
+		self.createdAt = createdAt
+	}
+
+	static func equalRatios(count: Int) -> [Double] {
+		let clampedCount = max(1, min(maxPaneCount, count))
+		let value = 1.0 / Double(clampedCount)
+		return Array(repeating: value, count: clampedCount)
+	}
+
+	static func normalizedRatios(_ raw: [Double], count: Int) -> [Double] {
+		let targetCount = max(1, min(maxPaneCount, count))
+		guard raw.count == targetCount else {
+			return equalRatios(count: targetCount)
+		}
+		let sanitized = raw.map { value -> Double in
+			guard value.isFinite, value > 0 else { return 0 }
+			return value
+		}
+		let total = sanitized.reduce(0, +)
+		guard total > 0 else {
+			return equalRatios(count: targetCount)
+		}
+		let floorRatio = min(minPaneRatio, 1.0 / Double(targetCount))
+		let clamped = sanitized.map { max(floorRatio, $0 / total) }
+		let clampedTotal = clamped.reduce(0, +)
+		guard clampedTotal > 0 else {
+			return equalRatios(count: targetCount)
+		}
+		return clamped.map { $0 / clampedTotal }
+	}
+}
+
 enum SidebarSection: String, Codable, Equatable, Sendable {
 	case favorite
 	case pinned
@@ -307,6 +360,8 @@ struct SidebarItemRecord: Identifiable, Codable, Equatable, Sendable {
 	var savedScrollX: Double?
 	var savedScrollY: Double?
 	var isSleeping: Bool
+	var splitGroupID: UUID?
+	var splitOrder: Int?
 
 	init(
 		id: UUID = UUID(),
@@ -329,7 +384,9 @@ struct SidebarItemRecord: Identifiable, Codable, Equatable, Sendable {
 		lastActiveAt: Date? = nil,
 		savedScrollX: Double? = nil,
 		savedScrollY: Double? = nil,
-		isSleeping: Bool = false
+		isSleeping: Bool = false,
+		splitGroupID: UUID? = nil,
+		splitOrder: Int? = nil
 	) {
 		self.id = id
 		self.profileID = profileID
@@ -352,6 +409,8 @@ struct SidebarItemRecord: Identifiable, Codable, Equatable, Sendable {
 		self.savedScrollX = savedScrollX
 		self.savedScrollY = savedScrollY
 		self.isSleeping = isSleeping
+		self.splitGroupID = splitGroupID
+		self.splitOrder = splitOrder
 	}
 
 	var savedScrollPosition: SavedScrollPosition? {
@@ -600,6 +659,7 @@ struct WorkspaceSnapshot: Equatable, Sendable {
 	var profiles: [ProfileRecord]
 	var spaces: [SpaceRecord]
 	var items: [SidebarItemRecord]
+	var splitGroups: [SplitGroupRecord]
 	var archives: [ArchiveRecord]
 	var boosts: [ImportedBoostRecord]
 	var downloads: [DownloadRecord]
@@ -614,6 +674,7 @@ struct WorkspaceSnapshot: Equatable, Sendable {
 		profiles: [ProfileRecord] = [],
 		spaces: [SpaceRecord] = [],
 		items: [SidebarItemRecord] = [],
+		splitGroups: [SplitGroupRecord] = [],
 		archives: [ArchiveRecord] = [],
 		boosts: [ImportedBoostRecord] = [],
 		downloads: [DownloadRecord] = [],
@@ -627,6 +688,7 @@ struct WorkspaceSnapshot: Equatable, Sendable {
 		self.profiles = profiles
 		self.spaces = spaces
 		self.items = items
+		self.splitGroups = splitGroups
 		self.archives = archives
 		self.boosts = boosts
 		self.downloads = downloads

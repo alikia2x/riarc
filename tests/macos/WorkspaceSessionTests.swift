@@ -517,7 +517,8 @@ enum WorkspaceSessionTests {
 				coordinator.activateItem(pin.id)
 				let pinHandle = coordinator.liveHandle(for: pin.id)!
 
-				let fromPinHandle = WorkspaceMockSDK.emitPopup(profile: profileHandle, sourceTab: pinHandle, url: "https://frompin.example/", inBackground: false)
+				// Open same-site popup link from a Pinned tab -> inserted at sortOrder == 0 (top of Today).
+				let fromPinHandle = WorkspaceMockSDK.emitPopup(profile: profileHandle, sourceTab: pinHandle, url: "https://docs.pin.example/", inBackground: false)
 				let fromPin = coordinator.snapshot.items.first(where: { coordinator.liveHandle(for: $0.id) == fromPinHandle })!
 				let todayOrdered = coordinator.displayedItems.filter { $0.section == .today }
 				precondition(todayOrdered.map(\.id) == [fromPin.id, t2.id, t1.id, c2.id, c1.id])

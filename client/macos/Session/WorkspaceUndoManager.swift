@@ -35,15 +35,26 @@ struct TidyFolderSnapshot: Equatable, Sendable {
 	var itemIDs: [UUID]
 }
 
+struct SplitUndoSnapshot: Equatable, Sendable {
+	var group: SplitGroupRecord
+	var orderedMemberIDs: [UUID]
+}
+
 enum WorkspaceUndoEntry: Equatable, Sendable {
-	case closedTodayTab(item: SidebarItemRecord, archiveID: UUID, wasActive: Bool)
+	case closedTodayTab(
+		item: SidebarItemRecord,
+		archiveID: UUID,
+		wasActive: Bool,
+		splitContext: SplitUndoSnapshot? = nil
+	)
 	case unloadedPinnedOrFavorite(itemID: UUID, previousCurrentURL: String?, wasActive: Bool)
 	case movedItem(
 		itemID: UUID,
 		from: ItemLocation,
 		to: ItemLocation,
 		previousAnchorURL: String?,
-		newAnchorURL: String?
+		newAnchorURL: String?,
+		previousSplitContext: SplitUndoSnapshot? = nil
 	)
 	case renamedItem(itemID: UUID, oldTitle: String?, newTitle: String?)
 	case renamedSpace(spaceID: UUID, oldName: String, newName: String)
@@ -51,10 +62,28 @@ enum WorkspaceUndoEntry: Equatable, Sendable {
 		spaceID: UUID,
 		createdFolderIDs: [UUID],
 		originalLocations: [TidyItemOriginalLocation],
-		folderSnapshots: [TidyFolderSnapshot]
+		folderSnapshots: [TidyFolderSnapshot],
+		splitSnapshots: [SplitUndoSnapshot] = []
 	)
-	case clearedTodayTabs(spaceID: UUID, items: [SidebarItemRecord], archiveIDs: [UUID])
-	case deletedSpace(space: SpaceRecord, items: [SidebarItemRecord], wasActiveSpace: Bool)
+	case clearedTodayTabs(
+		spaceID: UUID,
+		items: [SidebarItemRecord],
+		archiveIDs: [UUID],
+		splitSnapshots: [SplitUndoSnapshot] = []
+	)
+	case deletedSpace(
+		space: SpaceRecord,
+		items: [SidebarItemRecord],
+		wasActiveSpace: Bool,
+		splitGroups: [SplitGroupRecord] = []
+	)
+	case createdSplitGroup(group: SplitGroupRecord, memberIDs: [UUID])
+	case dissolvedSplitGroup(group: SplitGroupRecord, memberIDs: [UUID])
+	case removedItemFromSplit(
+		itemID: UUID,
+		previousGroup: SplitGroupRecord,
+		previousMemberIDs: [UUID]
+	)
 
 	var actionName: String {
 		switch self {
@@ -62,7 +91,7 @@ enum WorkspaceUndoEntry: Equatable, Sendable {
 			return "Close Tab"
 		case .unloadedPinnedOrFavorite:
 			return "Unload Tab"
-		case let .movedItem(_, from, to, _, _):
+		case let .movedItem(_, from, to, _, _, _):
 			if from.section != to.section {
 				switch to.section {
 				case .favorite:
@@ -84,6 +113,12 @@ enum WorkspaceUndoEntry: Equatable, Sendable {
 			return "Clear Today Tabs"
 		case .deletedSpace:
 			return "Delete Space"
+		case .createdSplitGroup:
+			return "New Split"
+		case .dissolvedSplitGroup:
+			return "Unsplit Tabs"
+		case .removedItemFromSplit:
+			return "Unsplit Tab"
 		}
 	}
 }
