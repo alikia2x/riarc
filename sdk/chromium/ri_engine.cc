@@ -1,0 +1,336 @@
+#include "riarc/sdk/chromium/ri_sdk_internal.h"
+
+#include "base/files/file_path.h"
+#include "base/functional/bind.h"
+#include "base/no_destructor.h"
+#include "base/task/single_thread_task_runner.h"
+#include "base/version_info/version_info.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/lifetime/application_lifetime.h"
+#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_manager.h"
+#include "content/public/browser/browser_thread.h"
+#include "riarc/sdk/chromium/ri_application_events.h"
+#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
+#include "riarc/sdk/chromium/ri_platform.h"
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace riarc::sdk {
+
+Engine::Engine() = default;
+Engine::~Engine() = default;
+
+Engine &Engine::Get() {
+	static base::NoDestructor<Engine> instance;
+	return *instance;
+}
+
+ri_status Engine::UI() {
+	return content::BrowserThread::CurrentlyOn(content::BrowserThread::UI) &&
+				   platform::IsMainUIThread()
+			   ? RI_OK
+			   : RI_WRONG_THREAD;
+}
+
+Tab *Engine::FindTab(ri_handle id) {
+	auto it = tabs.find(id);
+	return it == tabs.end() ? nullptr : it->second.get();
+}
+
+void Engine::CancelAllThrottlesForTab(ri_handle tab_id) {
+	std::vector<base::WeakPtr<RiNavigationPolicyThrottle>> to_cancel;
+	for (auto it = pending_navigation_policies.begin(); it != pending_navigation_policies.end();) {
+		if (!it->second) {
+			it = pending_navigation_policies.erase(it);
+		} else if (tab_id == 0 || it->second->tab_id() == tab_id) {
+			it->second->ClearPendingRequestId();
+			to_cancel.push_back(it->second);
+			it = pending_navigation_policies.erase(it);
+		} else {
+			++it;
+		}
+	}
+	for (const auto &throttle : to_cancel) {
+		if (throttle)
+			throttle->CancelDeferred();
+	}
+}
+
+void Engine::Emit(PendingEvent event) {
+	const uint64_t epoch = callback_epoch;
+	base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+		FROM_HERE,
+		base::BindOnce(
+			[](PendingEvent value, uint64_t epoch) {
+				auto &e = Get();
+				const bool popup = value.type == RI_POPUP_CREATED;
+				if (popup && !e.tabs.contains(value.related))
+					return;
+				if (!e.callback || epoch != e.callback_epoch ||
+					(value.profile && !e.profiles.contains(value.profile))) {
+					// A popup not yet handed to a client has no external owner.
+					// Retire it when its queued handoff is cancelled, so
+					// profile_close cannot leak.
+					if (popup)
+						e.tabs.erase(value.related);
+					return;
+				}
+				if (!popup && value.tab && !e.tabs.contains(value.tab)) {
+					if (value.type == RI_DOWNLOAD_UPDATED)
+						value.tab = 0;
+					else
+						return;
+				}
+				if (value.type == RI_CONTEXT_MENU_REQUESTED &&
+					!e.tabs.at(value.tab)->HasContextMenuRequest(value.request,
+																 value.document_epoch))
+					return;
+				if (value.type == RI_PERMISSION_REQUESTED &&
+					!e.pending_permissions.contains(value.request))
+					return;
+				if (value.type == RI_NAVIGATION_POLICY_REQUESTED &&
+					!e.pending_navigation_policies.contains(value.request))
+					return;
+				if (value.type == RI_FAVICON_CHANGED &&
+					e.tabs.at(value.tab)->document_epoch() != value.document_epoch)
+					return;
+				ri_event public_event{sizeof(ri_event), value.type,			value.profile,
+									  value.tab,		value.related,		value.request,
+									  value.code,		value.text.c_str(), value.url.c_str()};
+				public_event.progress = value.progress;
+				public_event.boolean_flag = value.boolean_flag;
+				public_event.favicon_png = value.favicon_png.data();
+				public_event.favicon_png_size = value.favicon_png.size();
+				ri_find_data find_copy{};
+				if (value.find_result.has_value()) {
+					find_copy = *value.find_result;
+					public_event.find_result = &find_copy;
+				}
+				ri_download_data dl_copy{};
+				if (value.has_download) {
+					dl_copy.download_id = value.download_id;
+					dl_copy.state = value.download_state;
+					dl_copy.received_bytes = value.received_bytes;
+					dl_copy.total_bytes = value.total_bytes;
+					dl_copy.target_path = value.target_path.c_str();
+					dl_copy.mime_type = value.mime_type.c_str();
+					dl_copy.file_name = value.file_name.c_str();
+					public_event.download = &dl_copy;
+				}
+				ri_context_menu_data menu_data{};
+				std::deque<std::vector<ri_context_menu_item>> dynamic_storage;
+				if (value.context_menu_data) {
+					menu_data = *value.context_menu_data;
+					menu_data.link_url = value.context_menu_link_url.c_str();
+					menu_data.src_url = value.context_menu_src_url.c_str();
+					menu_data.selection_text = value.context_menu_selection.c_str();
+					menu_data.search_provider_name =
+						value.context_menu_search_provider.empty()
+							? nullptr
+							: value.context_menu_search_provider.c_str();
+					menu_data.dynamic_items =
+						MarshalDynamicMenuItems(value.context_menu_dynamic_items, dynamic_storage);
+					menu_data.dynamic_item_count = value.context_menu_dynamic_items.size();
+					public_event.context_menu = &menu_data;
+				}
+				e.callback(e.context, &public_event);
+			},
+			std::move(event), epoch));
+}
+
+ri_status Info(ri_sdk_info *info) {
+	if (!info || info->struct_size < sizeof(ri_sdk_info))
+		return RI_INVALID_ARGUMENT;
+	*info = {sizeof(ri_sdk_info),
+			 RI_API_VERSION_2,
+			 RI_CAP_NATIVE_VIEW | RI_CAP_PERSISTENT_PROFILES | RI_CAP_NAVIGATION |
+				 RI_CAP_JAVASCRIPT | RI_CAP_POPUP_CONTENTS | RI_CAP_APPLICATION_EVENTS |
+				 RI_CAP_FAVICON | RI_CAP_AUDIO_MONITOR | RI_CAP_MUTING | RI_CAP_FIND_IN_PAGE |
+				 RI_CAP_DOWNLOADS | RI_CAP_PERMISSIONS | RI_CAP_CONTEXT_MENU | RI_CAP_DEVTOOLS |
+				 RI_CAP_ZOOM | RI_CAP_NAVIGATION_POLICY,
+			 "chromium",
+			 version_info::GetVersionNumber().data(),
+			 version_info::GetLastChange().data()};
+	return RI_OK;
+}
+
+ri_status SetCallback(ri_event_callback callback, void *context) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	auto &e = Engine::Get();
+	for (auto &[_, tab] : e.tabs)
+		tab->CancelActiveContextMenu();
+	e.CancelAllThrottlesForTab(0);
+	++e.callback_epoch;
+	e.callback = callback;
+	e.context = context;
+	ApplicationEventCallbackChanged(callback != nullptr);
+	return RI_OK;
+}
+
+ri_status OpenProfile(const char *key, ri_handle *out) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	if (!key || !out)
+		return RI_INVALID_ARGUMENT;
+	std::string name(key);
+	if (name.empty() || name.size() > 64 ||
+		name.find_first_not_of(
+			"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") !=
+			std::string::npos)
+		return RI_INVALID_ARGUMENT;
+	auto &e = Engine::Get();
+	for (const auto &[id, lease] : e.profiles)
+		if (lease.key == name)
+			return RI_BUSY;
+	auto *manager = g_browser_process->profile_manager();
+	if (!manager)
+		return RI_NOT_READY;
+	const ri_handle id = e.Next();
+	e.profiles.emplace(id, ProfileLease{name, nullptr, nullptr});
+	*out = id;
+	manager->CreateProfileAsync(
+		manager->user_data_dir().AppendASCII("Riarc-" + name),
+		base::BindOnce(
+			[](ri_handle id, Profile *profile) {
+				auto &e = Engine::Get();
+				auto it = e.profiles.find(id);
+				if (it == e.profiles.end())
+					return;
+				it->second.profile = profile;
+				if (profile) {
+					it->second.keep_alive = std::make_unique<ScopedProfileKeepAlive>(
+						profile, ProfileKeepAliveOrigin::kAppWindow);
+					if (auto *dm = profile->GetDownloadManager()) {
+						it->second.download_observer =
+							std::make_unique<ProfileDownloadObserver>(id, dm);
+					}
+				}
+				e.Emit({RI_PROFILE_READY, id, 0, 0, 0, profile ? RI_OK : RI_NOT_READY, {}, {}});
+			},
+			id));
+	return RI_OK;
+}
+
+ri_status CloseProfile(ri_handle id) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	auto &e = Engine::Get();
+	if (!e.profiles.contains(id))
+		return RI_INVALID_HANDLE;
+	for (auto &[tab_id, tab] : e.tabs)
+		if (tab->profile() == id)
+			return RI_BUSY;
+	std::erase_if(e.omnibars, [id](const auto &entry) { return entry.second->profile == id; });
+	std::erase_if(e.favicons,
+				  [id](const auto &entry) { return entry.second->profile_handle() == id; });
+	e.profiles.erase(id);
+	return RI_OK;
+}
+
+ri_status Quit() {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	ReleaseAppKeepAlive();
+	chrome::AttemptExit();
+	return RI_OK;
+}
+
+const ri_api_v2 kAPIv2 = [] {
+	ri_api_v2 api{};
+	api.struct_size = sizeof(api);
+	api.api_version = RI_API_VERSION_2;
+	api.get_info = Info;
+	api.set_event_callback = SetCallback;
+	api.profile_open = OpenProfile;
+	api.profile_close = CloseProfile;
+	api.tab_create = CreateTab;
+	api.tab_close = CloseTab;
+	api.tab_attach = Attach;
+	api.tab_detach = Detach;
+	api.tab_set_visible = Visible;
+	api.tab_focus = Focus;
+	api.tab_resign_focus = TabResignFocus;
+	api.tab_navigate = Navigate;
+	api.tab_stop = TabStop;
+	api.tab_reload = ReloadV2;
+	api.tab_back = Back;
+	api.tab_forward = Forward;
+	api.tab_set_muted = TabSetMuted;
+	api.tab_is_muted = TabIsMuted;
+	api.tab_respond_navigation_policy = TabRespondNavigationPolicy;
+	api.tab_find = TabFind;
+	api.tab_stop_find = TabStopFind;
+	api.tab_execute_edit_command = TabExecuteEditCommand;
+	api.tab_respond_permission = TabRespondPermission;
+	api.download_cancel = DownloadCancel;
+	api.download_pause = DownloadPause;
+	api.download_resume = DownloadResume;
+	api.tab_set_zoom = TabSetZoom;
+	api.tab_get_zoom = TabGetZoom;
+	api.tab_show_devtools = TabShowDevTools;
+	api.tab_close_devtools = TabCloseDevTools;
+	api.tab_inspect_element_at = TabInspectElementAt;
+	api.tab_evaluate_javascript = Evaluate;
+	api.request_quit = Quit;
+	api.omnibar_open = OmnibarOpen;
+	api.omnibar_close = OmnibarClose;
+	api.omnibar_query = OmnibarQuery;
+	api.omnibar_cancel = OmnibarCancel;
+	api.omnibar_accept = OmnibarAccept;
+	api.favicon_open = FaviconOpen;
+	api.favicon_close = FaviconClose;
+	api.favicon_query = FaviconQuery;
+	api.favicon_cancel = FaviconCancel;
+	api.tab_context_menu_execute = TabContextMenuExecute;
+	api.tab_context_menu_dismiss = TabContextMenuDismiss;
+	return api;
+}();
+
+} // namespace riarc::sdk
+
+namespace riarc {
+
+bool IsSDKWebContents(content::WebContents *contents) {
+	for (const auto &[id, tab] : sdk::Engine::Get().tabs)
+		if (tab->contents() == contents)
+			return true;
+	return false;
+}
+
+void EmitApplicationEvent(ri_event_type type, std::string url) {
+	sdk::Engine::Get().Emit({type, 0, 0, 0, 0, RI_OK, {}, std::move(url)});
+}
+
+void ShutdownSDK() {
+	auto &e = sdk::Engine::Get();
+	e.callback = nullptr;
+	e.context = nullptr;
+	++e.callback_epoch;
+	ApplicationEventCallbackChanged(false);
+	e.CancelAllThrottlesForTab(0);
+	e.favicons.clear();
+	e.omnibars.clear();
+	e.tabs.clear();
+	e.pending_permissions.clear();
+	e.profiles.clear();
+	e.downloads.clear();
+}
+
+} // namespace riarc
+
+extern "C" const void *ri_get_api_versioned(uint32_t version) {
+	return version == RI_API_VERSION_2 ? &riarc::sdk::kAPIv2 : nullptr;
+}
+
+extern "C" __attribute__((visibility("default"))) ri_status
+ri_engine_run(const ri_engine_config *config) {
+	if (!config || config->struct_size < sizeof(ri_engine_config) || !config->on_engine_ready ||
+		config->argc <= 0 || !config->argv)
+		return RI_INVALID_ARGUMENT;
+	riarc::SetForwardEngineConfig(config);
+	return riarc::platform::RunEngineMain(config->argc, config->argv) == 0 ? RI_OK : RI_FAILED;
+}

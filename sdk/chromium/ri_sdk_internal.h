@@ -1,0 +1,443 @@
+#ifndef RIARC_SDK_CHROMIUM_RI_SDK_INTERNAL_H_
+#define RIARC_SDK_CHROMIUM_RI_SDK_INTERNAL_H_
+
+#include "base/callback_list.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
+#include "base/task/cancelable_task_tracker.h"
+#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
+#include "components/download/public/common/download_item.h"
+#include "components/favicon/core/favicon_driver_observer.h"
+#include "components/omnibox/browser/autocomplete_controller.h"
+#include "components/omnibox/browser/autocomplete_match.h"
+#include "content/public/browser/context_menu_params.h"
+#include "content/public/browser/download_manager.h"
+#include "content/public/browser/global_routing_id.h"
+#include "content/public/browser/host_zoom_map.h"
+#include "content/public/browser/media_stream_request.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_throttle.h"
+#include "content/public/browser/web_contents_delegate.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "riarc/sdk/include/riarc.h"
+#include "ui/base/window_open_disposition.h"
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+class GURL;
+class Profile;
+
+namespace content {
+class NavigationHandle;
+class NavigationThrottleRegistry;
+class RenderFrameHost;
+class SiteInstance;
+class WebContents;
+} // namespace content
+
+namespace favicon {
+class FaviconService;
+} // namespace favicon
+
+namespace favicon_base {
+struct FaviconImageResult;
+} // namespace favicon_base
+
+namespace gfx {
+class Image;
+} // namespace gfx
+
+namespace input {
+struct NativeWebKeyboardEvent;
+} // namespace input
+
+namespace riarc::sdk {
+
+class FaviconSession;
+class OmnibarSession;
+class ProfileDownloadObserver;
+class RiNavigationPolicyThrottle;
+class SdkNavigationThrottleRegistry;
+class Tab;
+
+struct DynamicContextMenuItem {
+	int32_t command_id = 0;
+	ri_context_menu_item_type type = RI_CONTEXT_ITEM_COMMAND;
+	std::string label;
+	bool enabled = true;
+	bool checked = false;
+	std::vector<uint8_t> icon_png;
+	std::vector<DynamicContextMenuItem> children;
+};
+
+struct PendingEvent {
+	ri_event_type type;
+	ri_handle profile = 0;
+	ri_handle tab = 0;
+	ri_handle related = 0;
+	uint64_t request = 0;
+	int code = 0;
+	std::string text;
+	std::string url;
+	std::vector<uint8_t> favicon_png;
+	uint64_t document_epoch = 0;
+	int32_t boolean_flag = 0;
+	std::optional<ri_context_menu_data> context_menu_data;
+	std::string context_menu_link_url;
+	std::string context_menu_src_url;
+	std::string context_menu_selection;
+	std::string context_menu_search_provider;
+	std::vector<DynamicContextMenuItem> context_menu_dynamic_items;
+	double progress = 0.0;
+	std::optional<ri_find_data> find_result;
+	bool has_download = false;
+	uint64_t download_id = 0;
+	ri_download_state download_state = RI_DOWNLOAD_IN_PROGRESS;
+	int64_t received_bytes = 0;
+	int64_t total_bytes = 0;
+	std::string target_path;
+	std::string mime_type;
+	std::string file_name;
+};
+
+struct ProfileLease {
+	std::string key;
+	std::unique_ptr<ScopedProfileKeepAlive> keep_alive;
+	// Clear this non-owning reference before releasing the lease, which can
+	// destroy the Profile allocation owned by ProfileManager.
+	raw_ptr<Profile> profile = nullptr;
+	std::unique_ptr<ProfileDownloadObserver> download_observer;
+};
+
+struct PendingPermissionRequest {
+	ri_handle profile = 0;
+	ri_handle tab = 0;
+	content::MediaStreamRequest request;
+	content::MediaResponseCallback callback;
+	std::deque<ri_permission_type> remaining_types;
+	std::vector<ri_permission_type> persist_types;
+	std::vector<ri_permission_type> allow_once_types;
+	std::string origin_spec;
+};
+
+class Engine {
+public:
+	static Engine &Get();
+	static ri_status UI();
+
+	ri_handle Next() { return ++next_; } // No ID is ever reused in this process.
+	void Emit(PendingEvent event);
+	Tab *FindTab(ri_handle id);
+	void CancelAllThrottlesForTab(ri_handle tab_id);
+
+	std::map<ri_handle, std::unique_ptr<FaviconSession>> favicons;
+	std::map<ri_handle, std::unique_ptr<OmnibarSession>> omnibars;
+	std::map<ri_handle, ProfileLease> profiles;
+	std::map<ri_handle, std::unique_ptr<Tab>> tabs;
+	std::map<uint64_t, raw_ptr<download::DownloadItem>> downloads;
+	std::map<uint64_t, PendingPermissionRequest> pending_permissions;
+	std::map<uint64_t, base::WeakPtr<RiNavigationPolicyThrottle>> pending_navigation_policies;
+	ri_event_callback callback = nullptr;
+	raw_ptr<void> context = nullptr;
+	uint64_t callback_epoch = 0;
+
+private:
+	Engine();
+	~Engine();
+	template <typename T> friend class base::NoDestructor;
+
+	ri_handle next_ = 0;
+};
+
+class RiNavigationPolicyThrottle final : public content::NavigationThrottle {
+public:
+	RiNavigationPolicyThrottle(content::NavigationThrottleRegistry &registry, ri_handle profile_id,
+							   ri_handle tab_id, std::string tab_visible_url);
+	~RiNavigationPolicyThrottle() override;
+
+	ThrottleCheckResult WillStartRequest() override;
+	const char *GetNameForLogging() override;
+
+	ri_handle tab_id() const { return tab_id_; }
+	void Resolve(ri_navigation_policy_decision decision);
+	void CancelDeferred();
+	void ClearPendingRequestId() { request_id_ = 0; }
+
+private:
+	void CancelRegistration();
+
+	ri_handle profile_id_ = 0;
+	ri_handle tab_id_ = 0;
+	std::string tab_visible_url_;
+	uint64_t request_id_ = 0;
+	base::WeakPtrFactory<RiNavigationPolicyThrottle> weak_{this};
+};
+
+class Tab final : public content::WebContentsObserver,
+				  public content::WebContentsDelegate,
+				  public favicon::FaviconDriverObserver {
+public:
+	Tab(ri_handle id, ri_handle profile, std::unique_ptr<content::WebContents> contents);
+	~Tab() override;
+
+	content::WebContents *contents() { return contents_.get(); }
+	ri_handle profile() const { return profile_; }
+	uint64_t document_epoch() const { return document_epoch_; }
+
+	void PublishCurrentFavicon();
+	void OnFaviconUpdated(favicon::FaviconDriver *driver, NotificationIconType type,
+						  const GURL &url, bool, const gfx::Image &image) override;
+	void PublishFavicon(const GURL &url, const gfx::Image &image);
+	void Event(ri_event_type type, int code = 0, std::string text = {}, uint64_t request = 0,
+			   ri_handle related = 0);
+	void EmitPopupCreated(ri_handle child_id, const GURL &url, WindowOpenDisposition disposition);
+
+	void DidStartNavigation(content::NavigationHandle *navigation) override;
+	void PublishNavigationState();
+	void NavigationStateChanged(content::WebContents *, content::InvalidateTypes) override;
+	void DidStartLoading() override;
+	void LoadProgressChanged(double progress) override;
+	void OnZoomLevelChanged(const content::HostZoomMap::ZoomLevelChange &);
+	void PublishZoomIfChanged();
+	void NavigateMatch(const content::NavigationController::LoadURLParams &params,
+					   const std::u16string &text, const AutocompleteMatch &match);
+	void DidFinishNavigation(content::NavigationHandle *navigation) override;
+	void DidStopLoading() override;
+	void TitleWasSet(content::NavigationEntry *) override;
+	void OnAudioStateChanged(bool audible) override;
+	void PrimaryMainFrameRenderProcessGone(base::TerminationStatus status) override;
+	void RenderFrameDeleted(content::RenderFrameHost *render_frame_host) override;
+
+	void FindInPage(const char *query, bool forward, bool match_case, bool find_next);
+	void FindReply(content::WebContents *web_contents, int request_id, int number_of_matches,
+				   const gfx::Rect &, int active_match_ordinal, bool final_update) override;
+
+	void RequestMediaAccessPermission(content::WebContents *web_contents,
+									  const content::MediaStreamRequest &request,
+									  content::MediaResponseCallback callback) override;
+	bool CheckMediaAccessPermission(content::RenderFrameHost *render_frame_host,
+									const url::Origin &security_origin,
+									blink::mojom::MediaStreamType type) override;
+	void CancelPendingNavigationPolicies();
+	void
+	CancelPendingPermissions(std::optional<content::GlobalRenderFrameHostId> rfh_id = std::nullopt);
+
+	void CloseContents(content::WebContents *) override;
+	content::WebContents *
+	OpenURLFromTab(content::WebContents *source, const content::OpenURLParams &params,
+				   base::OnceCallback<void(content::NavigationHandle &)> callback) override;
+	content::WebContents *AddNewContents(content::WebContents *,
+										 std::unique_ptr<content::WebContents> contents,
+										 const GURL &target_url, WindowOpenDisposition disposition,
+										 const blink::mojom::WindowFeatures &, bool,
+										 bool *blocked) override;
+	void Evaluate(uint64_t request, const char *script);
+	content::KeyboardEventProcessingResult
+	PreHandleKeyboardEvent(content::WebContents *, const input::NativeWebKeyboardEvent &) override;
+	bool HandleKeyboardEvent(content::WebContents *,
+							 const input::NativeWebKeyboardEvent &event) override;
+
+	bool HandleContextMenu(content::RenderFrameHost &render_frame_host,
+						   const content::ContextMenuParams &params) override;
+	void FinishContextMenu(bool link_followed);
+	void CancelActiveContextMenu();
+	bool HasContextMenuRequest(uint64_t request_id, uint64_t document_epoch) const;
+
+	ri_handle OpenNewTab(const content::NavigationController::LoadURLParams &navigation,
+						 content::SiteInstance *site_instance,
+						 base::OnceCallback<void(content::NavigationHandle &)> callback = {},
+						 std::optional<WindowOpenDisposition> popup_disposition = std::nullopt);
+	ri_status ExecuteEditCommand(const char *command);
+	ri_status ContextMenuExecute(uint64_t request_id, ri_context_menu_action action,
+								 int32_t dynamic_command_id, ri_handle *out_tab);
+	ri_status ContextMenuDismiss(uint64_t request_id);
+
+private:
+	struct ContextMenuRequest {
+		uint64_t request_id = 0;
+		content::GlobalRenderFrameHostId rfh_id;
+		uint64_t document_epoch = 0;
+		content::ContextMenuParams params;
+		bool showing = false;
+		std::vector<DynamicContextMenuItem> dynamic_items;
+		std::set<int32_t> dynamic_command_ids;
+		std::function<bool(int32_t, ri_handle *)> dynamic_executor;
+	};
+
+	static bool CanOpenContextImage(const content::ContextMenuParams &params);
+	bool CanCopyLinkToHighlight(content::RenderFrameHost &rfh,
+								const content::ContextMenuParams &params) const;
+	GURL ResolveSearchSelection(const std::u16string &selection,
+								std::string *out_provider_name) const;
+	content::RenderFrameHost *ValidateContextMenuRequest(uint64_t request_id,
+														 ri_status *out_status);
+	static content::NavigationController::LoadURLParams
+	ContextMenuNavigation(const GURL &url, const content::ContextMenuParams &params,
+						  content::RenderFrameHost &frame, WindowOpenDisposition disposition);
+
+	std::unique_ptr<ContextMenuRequest> active_context_menu_;
+	ri_handle id_;
+	ri_handle profile_;
+	std::optional<AutocompleteMatch> accepted_match_;
+	std::u16string accepted_text_;
+	int64_t accepted_navigation_ = 0;
+	int last_error_ = 0;
+	int next_find_request_id_ = 0;
+	double last_zoom_factor_ = 1.0;
+	uint64_t document_epoch_ = 0;
+	std::map<int64_t, std::unique_ptr<SdkNavigationThrottleRegistry>> navigation_registries_;
+	std::unique_ptr<content::WebContents> contents_;
+	base::CallbackListSubscription zoom_subscription_;
+	base::WeakPtrFactory<Tab> weak_{this};
+};
+
+class OmnibarSession final : public AutocompleteController::Observer {
+public:
+	OmnibarSession(ri_handle id, ri_handle profile, Profile *native_profile,
+				   ri_omnibar_callback callback, void *context);
+	~OmnibarSession() override;
+
+	void BeginQuery();
+	void Cancel();
+	void OnResultChanged(AutocompleteController *, bool) override;
+
+	ri_handle id;
+	ri_handle profile;
+	ri_handle active_tab = 0;
+	uint64_t epoch = 0;
+	uint64_t request = 0;
+	uint64_t next_generation = 0;
+	std::u16string text;
+	ri_omnibar_callback callback;
+	raw_ptr<void> context;
+	std::unique_ptr<AutocompleteController> controller;
+	std::map<uint64_t, std::shared_ptr<std::vector<AutocompleteMatch>>> snapshots;
+	base::WeakPtrFactory<OmnibarSession> weak{this};
+};
+
+class FaviconSession final {
+public:
+	FaviconSession(ri_handle id, ri_handle profile, Profile *native_profile,
+				   ri_favicon_callback callback, void *context);
+	~FaviconSession();
+
+	void Query(uint64_t request, const GURL &page_url);
+	void Cancel();
+	ri_handle profile_handle() const { return profile; }
+
+private:
+	void OnFavicon(uint64_t request_epoch, uint64_t request, std::string page_url,
+				   const favicon_base::FaviconImageResult &result);
+	void Deliver(uint64_t request_epoch, uint64_t request, std::string page_url,
+				 std::string icon_url, std::vector<uint8_t> png);
+
+	ri_handle id;
+	ri_handle profile;
+	uint64_t epoch = 0;
+	ri_favicon_callback callback;
+	raw_ptr<void> context;
+	raw_ptr<favicon::FaviconService> service;
+	base::CancelableTaskTracker tracker;
+	base::WeakPtrFactory<FaviconSession> weak{this};
+};
+
+class ProfileDownloadObserver final : public content::DownloadManager::Observer,
+									  public download::DownloadItem::Observer {
+public:
+	ProfileDownloadObserver(ri_handle profile_handle, content::DownloadManager *manager);
+	~ProfileDownloadObserver() override;
+
+	void OnDownloadCreated(content::DownloadManager *, download::DownloadItem *item) override;
+	void OnDownloadUpdated(download::DownloadItem *item) override;
+	void OnDownloadDestroyed(download::DownloadItem *item) override;
+	void ManagerGoingDown(content::DownloadManager *manager) override;
+
+private:
+	void DetachAll();
+	void EmitDownload(uint64_t dl_id, const download::DownloadItem *item);
+
+	ri_handle profile_handle_ = 0;
+	raw_ptr<content::DownloadManager> manager_ = nullptr;
+	std::map<download::DownloadItem *, uint64_t> item_to_id_;
+};
+
+// Shared helpers
+std::vector<uint8_t> EncodeFaviconPNG(const gfx::Image &image);
+const ri_context_menu_item *
+MarshalDynamicMenuItems(const std::vector<DynamicContextMenuItem> &items,
+						std::deque<std::vector<ri_context_menu_item>> &storage);
+
+// Engine / profile C API handlers
+ri_status Info(ri_sdk_info *info);
+ri_status SetCallback(ri_event_callback callback, void *context);
+ri_status OpenProfile(const char *key, ri_handle *out);
+ri_status CloseProfile(ri_handle id);
+ri_status Quit();
+
+// Tab C API handlers
+ri_status CreateTab(ri_handle profile, const char *url, ri_handle *out);
+ri_status CloseTab(ri_handle id);
+ri_status Attach(ri_handle id, void *parent);
+ri_status Detach(ri_handle tab);
+ri_status Visible(ri_handle id, int visible);
+ri_status Focus(ri_handle id);
+ri_status TabResignFocus(ri_handle id);
+ri_status Navigate(ri_handle id, const char *url);
+ri_status Back(ri_handle id);
+ri_status Forward(ri_handle id);
+ri_status ReloadV2(ri_handle id, int ignore_cache);
+ri_status TabStop(ri_handle id);
+ri_status TabSetMuted(ri_handle id, int muted);
+ri_status TabIsMuted(ri_handle id, int *muted);
+ri_status TabRespondNavigationPolicy(uint64_t request_id, ri_navigation_policy_decision decision);
+ri_status TabFind(ri_handle id, const char *query, int forward, int match_case, int find_next);
+ri_status TabStopFind(ri_handle id, int clear_selection);
+ri_status TabExecuteEditCommand(ri_handle tab_id, const char *command);
+ri_status TabSetZoom(ri_handle id, double factor);
+ri_status TabGetZoom(ri_handle id, double *factor);
+ri_status TabShowDevTools(ri_handle id, int detached);
+ri_status TabCloseDevTools(ri_handle id);
+ri_status TabInspectElementAt(ri_handle id, int x, int y);
+ri_status Evaluate(ri_handle id, uint64_t request, const char *script);
+
+// Context menu C API handlers
+ri_status TabContextMenuExecute(ri_handle tab_id, uint64_t request_id,
+								ri_context_menu_action action, int32_t dynamic_command_id,
+								ri_handle *out_tab);
+ri_status TabContextMenuDismiss(ri_handle tab_id, uint64_t request_id);
+
+// Permissions C API handler
+ri_status TabRespondPermission(uint64_t request_id, ri_permission_decision decision);
+
+// Downloads C API handlers
+ri_status DownloadCancel(uint64_t download_id);
+ri_status DownloadPause(uint64_t download_id);
+ri_status DownloadResume(uint64_t download_id);
+
+// Omnibar C API handlers
+ri_status OmnibarOpen(ri_handle profile, ri_omnibar_callback callback, void *context,
+					  ri_handle *out);
+ri_status OmnibarClose(ri_handle id);
+ri_status OmnibarCancel(ri_handle id);
+ri_status OmnibarQuery(ri_handle id, uint64_t request, const char *text, size_t cursor,
+					   ri_handle active);
+ri_status OmnibarAccept(ri_handle id, uint64_t generation, uint64_t candidate, ri_handle target,
+						ri_handle *out);
+
+// Favicon C API handlers
+ri_status FaviconOpen(ri_handle profile, ri_favicon_callback callback, void *context,
+					  ri_handle *out);
+ri_status FaviconClose(ri_handle id);
+ri_status FaviconCancel(ri_handle id);
+ri_status FaviconQuery(ri_handle id, uint64_t request, const char *page_url);
+
+} // namespace riarc::sdk
+
+#endif // RIARC_SDK_CHROMIUM_RI_SDK_INTERNAL_H_
