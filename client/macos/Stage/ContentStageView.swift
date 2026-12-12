@@ -200,6 +200,8 @@ final class StageOverlayHostView: NSView {
 }
 
 final class ContentStageView: NSView {
+	static let cornerRadius: CGFloat = 10
+
 	let webHostView: NSView
 	let splitContainerView = NSView()
 	let peekContainerView = StagePeekContainerView()
@@ -218,6 +220,7 @@ final class ContentStageView: NSView {
 	var onFocusPane: ((UUID) -> Void)?
 	var onClosePane: ((UUID) -> Void)?
 	var onCommitSplitRatios: (([Double]) -> Void)?
+	var onSplitModeChanged: ((Bool) -> Void)?
 
 	override init(frame: NSRect) {
 		let webHost = StageWebHostView(frame: NSRect(origin: .zero, size: frame.size))
@@ -228,7 +231,8 @@ final class ContentStageView: NSView {
 		super.init(frame: frame)
 		wantsLayer = true
 		autoresizesSubviews = true
-		layer?.cornerRadius = 10
+		layer?.cornerRadius = Self.cornerRadius
+		layer?.cornerCurve = .continuous
 		layer?.masksToBounds = true
 
 		splitContainerView.wantsLayer = true
@@ -298,6 +302,7 @@ final class ContentStageView: NSView {
 		theme: SpaceTheme
 	) {
 		activeTheme = theme
+		let wasSplitMode = isSplitMode
 		guard descriptors.count >= 2 else {
 			if !paneViews.isEmpty || !splitDividerViews.isEmpty {
 				paneViews.forEach { $0.removeFromSuperview() }
@@ -310,6 +315,10 @@ final class ContentStageView: NSView {
 			splitContainerView.isHidden = true
 			if splitContainerView.superview === self {
 				splitContainerView.removeFromSuperview()
+			}
+			if wasSplitMode != isSplitMode {
+				updateStageBackground()
+				onSplitModeChanged?(isSplitMode)
 			}
 			needsLayout = true
 			if bounds.width > 0 && bounds.height > 0 {
@@ -377,6 +386,10 @@ final class ContentStageView: NSView {
 		webHostView.isHidden = true
 		splitContainerView.isHidden = false
 		splitContainerView.frame = bounds
+		if wasSplitMode != isSplitMode {
+			updateStageBackground()
+			onSplitModeChanged?(isSplitMode)
+		}
 		needsLayout = true
 		if bounds.width > 0 && bounds.height > 0 {
 			layoutSubtreeIfNeeded()
@@ -435,9 +448,14 @@ final class ContentStageView: NSView {
 		updateAppearance()
 	}
 
+	private func updateStageBackground() {
+		let colors = BrowserAppearance.colors(for: effectiveAppearance)
+		layer?.backgroundColor = isSplitMode ? NSColor.clear.cgColor : colors.stage.cgColor
+	}
+
 	private func updateAppearance() {
 		let colors = BrowserAppearance.colors(for: effectiveAppearance)
-		layer?.backgroundColor = colors.stage.cgColor
+		updateStageBackground()
 		overlayHostView.model.colors = colors
 		overlayHostView.permissionModel.colors = colors
 		overlayHostView.findModel.colors = colors

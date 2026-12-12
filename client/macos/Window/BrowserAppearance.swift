@@ -36,8 +36,11 @@ struct BrowserColors {
 		isDark ? NSColor(srgbRed: 0.141, green: 0.141, blue: 0.153, alpha: 1.0) : NSColor(white: 1.0, alpha: 1.0)
 	}
 	var popoverBorder: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.13) : NSColor(white: 0.0, alpha: 0.10) }
-	var bezelProgressTrack: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.14) : NSColor(white: 0.0, alpha: 0.14) }
-	var bezelProgressFill: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.68) : NSColor(white: 0.0, alpha: 0.65) }
+	var bezelProgressTrack: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.20) : NSColor(white: 0.0, alpha: 0.20) }
+	var bezelProgressFill: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.72) : NSColor(white: 0.0, alpha: 0.72) }
+	var stageBorder: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.08) : NSColor(white: 0.0, alpha: 0.08) }
+	var stageFocusedPaneBorder: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.22) : NSColor(white: 0.0, alpha: 0.18) }
+	var stageShadowOpacity: Float { isDark ? 0.28 : 0.10 }
 	var activeTabFill: NSColor { isDark ? NSColor(white: 0.94, alpha: 0.96) : NSColor(white: 0.99, alpha: 0.96) }
 	var activeTabHoverFill: NSColor { isDark ? NSColor(white: 0.97, alpha: 0.98) : NSColor(white: 1.0, alpha: 0.99) }
 	var activeTabText: NSColor { NSColor(white: 0.11, alpha: 1.0) }
@@ -47,16 +50,9 @@ struct BrowserColors {
 	var floatingShadowOpacity: Float { isDark ? 0.42 : 0.18 }
 	var commandShadowOpacity: Float { isDark ? 0.55 : 0.20 }
 
-	func bezelProgressFillColor(for theme: SpaceTheme) -> NSColor {
-		guard theme.style != .default, let primary = theme.colors.first else {
-			return bezelProgressFill
-		}
-		let ink: CGFloat = isDark ? 0.88 : 0.15
-		let weight: CGFloat = 0.45
-		let r = min(1, max(0, CGFloat(primary.red) * weight + ink * (1 - weight)))
-		let g = min(1, max(0, CGFloat(primary.green) * weight + ink * (1 - weight)))
-		let b = min(1, max(0, CGFloat(primary.blue) * weight + ink * (1 - weight)))
-		return NSColor(srgbRed: r, green: g, blue: b, alpha: 0.68)
+	func bezelProgressFillColor(for theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> NSColor {
+		let usesLightInk = BrowserAppearance.usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
+		return NSColor(white: usesLightInk ? 1.0 : 0.0, alpha: 0.72)
 	}
 
 	func focusRingColor(for theme: SpaceTheme) -> NSColor {
@@ -150,6 +146,46 @@ enum BrowserAppearance {
 		return NSColor(srgbRed: r, green: g, blue: b, alpha: a)
 	}
 
+	static func bezelSurfaceLuminance(for theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> Double {
+		let resolvedAppearance = effectiveAppearance ?? NSApp?.effectiveAppearance
+		let systemIsDark = resolvedAppearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+		let baseLuminance = systemIsDark ? 0.12 : 0.91
+
+		guard theme.style != .default, !theme.colors.isEmpty else {
+			switch theme.appearance?.lowercased() {
+			case "dark": return 0.12
+			case "light": return 0.91
+			default: return baseLuminance
+			}
+		}
+
+		let clampedIntensity = min(1.0, max(0.0, theme.intensityFactor))
+		let baseAlpha = theme.isVibrant
+			? (0.35 + 0.55 * clampedIntensity)
+			: (0.65 + 0.35 * clampedIntensity)
+
+		let totalLuminance = theme.colors.reduce(0.0) { partial, rgba in
+			let r = min(1.0, max(0.0, rgba.red))
+			let g = min(1.0, max(0.0, rgba.green))
+			let b = min(1.0, max(0.0, rgba.blue))
+			let effectiveAlpha = min(1.0, max(0.0, rgba.alpha)) * baseAlpha
+			let cr = r * effectiveAlpha + baseLuminance * (1.0 - effectiveAlpha)
+			let cg = g * effectiveAlpha + baseLuminance * (1.0 - effectiveAlpha)
+			let cb = b * effectiveAlpha + baseLuminance * (1.0 - effectiveAlpha)
+			return partial + (0.2126 * cr + 0.7152 * cg + 0.0722 * cb)
+		}
+		return totalLuminance / Double(theme.colors.count)
+	}
+
+	static func usesLightBezelInk(for theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> Bool {
+		switch theme.appearance?.lowercased() {
+		case "dark": return true
+		case "light": return false
+		default:
+			return bezelSurfaceLuminance(for: theme, effectiveAppearance: effectiveAppearance) < 0.55
+		}
+	}
+
 	static func resolveTheme(_ theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> ResolvedSpaceTheme {
 		let explicitDark: Bool?
 		switch theme.appearance?.lowercased() {
@@ -184,15 +220,7 @@ enum BrowserAppearance {
 			)
 		}
 
-		let inferredDark: Bool
-		if let explicitDark {
-			inferredDark = explicitDark
-		} else {
-			let avgLuminance = theme.colors.reduce(0.0) { partial, rgba in
-				partial + (0.2126 * rgba.red + 0.7152 * rgba.green + 0.0722 * rgba.blue)
-			} / Double(theme.colors.count)
-			inferredDark = avgLuminance < 0.55
-		}
+		let inferredDark = explicitDark ?? usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
 
 		switch theme.style {
 		case .default:

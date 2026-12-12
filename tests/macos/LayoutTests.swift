@@ -224,6 +224,7 @@ struct LayoutTests {
 		testFaviconQuery()
 		testNavigationState()
 		testLayoutContainer()
+		testTopBezelLoadingIndicatorStateMachine()
 		testStageTransition()
 		testContentStageBounds()
 		testCommandBar()
@@ -343,19 +344,21 @@ struct LayoutTests {
 		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
 		var presentation = SidebarPresentation()
 
-		// Floating mode layout
+		let floatingExpected = NSRect(x: 8, y: 8, width: 1000 - 16, height: 700 - 18)
+
+		// Floating mode layout (8pt left/right/bottom, 10pt top bezel)
 		presentation.pinned = false
 		presentation.hasActiveTab = true
 		presentation.hovered = false
 		container.apply(presentation, animated: false)
 		container.layout()
-		precondition(container.stage.frame == container.bounds.insetBy(dx: 8, dy: 8), "floating mode must preserve the viewport edge insets")
+		precondition(container.stage.frame == floatingExpected, "floating mode must preserve the 8pt side/bottom and 10pt top insets")
 
 		// Floating mode hovered does not alter stage geometry
 		presentation.hovered = true
 		container.apply(presentation, animated: false)
 		container.layout()
-		precondition(container.stage.frame == container.bounds.insetBy(dx: 8, dy: 8), "floating sidebar hover must not resize the stage")
+		precondition(container.stage.frame == floatingExpected, "floating sidebar hover must not resize the stage")
 
 		// Pinned mode layout: stage is inset
 		presentation.pinned = true
@@ -364,6 +367,13 @@ struct LayoutTests {
 		container.layout()
 		precondition(container.stage.frame.width == 1000 - 300 - 16, "pinned sidebar must offset and shrink stage")
 		precondition(container.sidebar.frame.width == 300 - 8, "sidebar frame width matches presentation")
+		precondition(container.stageShadowView.frame == container.stage.frame && container.stageShadowView.layer?.masksToBounds == false,
+		             "outer stage shadow view must match stage frame without clipping")
+		precondition(container.stageBorderView.frame == container.stage.frame && container.stageBorderView.layer?.borderWidth == 0.5,
+		             "outer stage hairline border must match stage frame")
+		let stageMid = NSPoint(x: container.stage.frame.midX, y: container.stage.frame.midY)
+		precondition(container.stageShadowView.hitTest(stageMid) == nil && container.stageBorderView.hitTest(stageMid) == nil,
+		             "stage shadow and hairline border overlays must pass pointer events through")
 
 		// Visible toast must pass clicks through without intercepting stage or sidebar hits
 		container.showToast("Copied Current URL", duration: 0)
@@ -377,21 +387,154 @@ struct LayoutTests {
 		container.dismissToast()
 		precondition(!container.isToastVisible)
 
-		// Bezel loading progress pill sits centered inside the top 8pt bezel above stage/sidebar
+		// Bezel loading indicator sits centered over stage.frame.midX inside the 10pt top bezel (3pt top/bottom)
 		precondition(container.bezelProgressView.isHidden)
 		container.updateLoadingProgress(isLoading: true, progress: 0.45, animated: false)
 		container.layoutSubtreeIfNeeded()
 		precondition(!container.bezelProgressView.isHidden)
 		precondition(container.bezelProgressView.frame.height == 4)
-		precondition(container.bezelProgressView.frame.width == 148)
-		precondition(abs(container.bezelProgressView.frame.midX - container.bounds.midX) <= 1.0)
-		precondition(container.bezelProgressView.frame.minY >= container.stage.frame.maxY,
-		             "bezel progress pill must sit in top window margin above stage")
+		let expectedInitialWidth: CGFloat = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 128 : 48
+		precondition(abs(container.bezelProgressView.frame.width - expectedInitialWidth) <= 0.5)
+		precondition(abs(container.bezelProgressView.frame.midX - container.stage.frame.midX) <= 0.5,
+		             "bezel loading indicator must center over content stage midX, not full window bounds midX")
+		precondition(abs(container.bezelProgressView.frame.minY - (container.stage.frame.maxY + 3.0)) <= 0.5,
+		             "bezel loading indicator must sit 3pt above content stage inside the 10pt top bezel")
+		precondition(abs((container.bounds.maxY - container.bezelProgressView.frame.maxY) - 3.0) <= 0.5,
+		             "bezel loading indicator must leave 3pt margin below top window edge")
 		let progressMid = NSPoint(x: container.bezelProgressView.frame.midX, y: container.bezelProgressView.frame.midY)
 		precondition(container.bezelProgressView.hitTest(progressMid) == nil,
-		             "bezel progress pill must pass pointer events through")
+		             "bezel loading indicator must pass pointer events through")
 		container.updateLoadingProgress(isLoading: false, progress: 1.0, animated: false)
 		precondition(container.bezelProgressView.isHidden)
+	}
+
+	static func testTopBezelLoadingIndicatorStateMachine() {
+		var state = BezelLoadingIndicatorState()
+		precondition(!state.isActive && !state.evaluate(at: 0, reduceMotion: false).isVisible)
+
+		// Phase 1: 48pt breathing pill for 2 cycles (3.10s total)
+		state.setLoading(true, at: 10.0, reduceMotion: false)
+		let p1Start = state.evaluate(at: 10.0, reduceMotion: false)
+		precondition(p1Start.phase == .phase1Pulse && p1Start.isVisible && p1Start.trackWidth == 48.0)
+		precondition(abs(p1Start.trackBackgroundAlpha - 0.0) < 0.001)
+
+		let p1Peak = state.evaluate(at: 10.72, reduceMotion: false)
+		precondition(p1Peak.phase == .phase1Pulse && p1Peak.trackWidth == 48.0)
+		precondition(abs(p1Peak.trackBackgroundAlpha - 0.70) < 0.001)
+
+		let p1Pause = state.evaluate(at: 11.48, reduceMotion: false)
+		precondition(p1Pause.phase == .phase1Pulse && abs(p1Pause.trackBackgroundAlpha - 0.0) < 0.001)
+
+		// Repeated setLoading(true) must not restart the active phase timer
+		state.setLoading(true, at: 11.0, reduceMotion: false)
+		let p1Cycle2Peak = state.evaluate(at: 10.0 + 1.55 + 0.72, reduceMotion: false)
+		precondition(p1Cycle2Peak.phase == .phase1Pulse && abs(p1Cycle2Peak.trackBackgroundAlpha - 0.70) < 0.001)
+
+		// Early completion during Phase 1 fades out cleanly at 48pt without expanding
+		var earlyState = state
+		earlyState.setLoading(false, at: 10.72, reduceMotion: false)
+		let earlyMid = earlyState.evaluate(at: 10.82, reduceMotion: false)
+		precondition(earlyMid.phase == .phase3ExitFromPhase1 && earlyMid.trackWidth == 48.0)
+		precondition(abs(earlyMid.trackBackgroundAlpha - 0.35) < 0.02)
+		let earlyDone = earlyState.advance(to: 10.95, reduceMotion: false)
+		precondition(!earlyDone.isVisible && !earlyState.isActive)
+
+		// Phase 2: Critically-damped expansion 48 -> 128pt + 375ms/375ms/375ms sweep cycles
+		let p2StartTime = 13.10
+		let p2ExpandMid = state.evaluate(at: p2StartTime + 0.1875, reduceMotion: false)
+		precondition(p2ExpandMid.phase == .phase2Sweep)
+		precondition(p2ExpandMid.trackWidth > 48.0 && p2ExpandMid.trackWidth < 128.0)
+		precondition(abs(p2ExpandMid.trackBackgroundAlpha - 0.20) < 0.001)
+		precondition(abs(p2ExpandMid.fillBackgroundAlpha - 0.72) < 0.001)
+		precondition(abs(p2ExpandMid.fillStartFraction - 0.0) < 0.001 && abs(p2ExpandMid.fillEndFraction - 0.5) < 0.01)
+
+		let p2WipeMid = state.evaluate(at: p2StartTime + 0.5625, reduceMotion: false)
+		precondition(abs(p2WipeMid.fillStartFraction - 0.5) < 0.01 && abs(p2WipeMid.fillEndFraction - 1.0) < 0.001)
+
+		let p2Rest = state.evaluate(at: p2StartTime + 0.90, reduceMotion: false)
+		precondition(abs(p2Rest.fillEndFraction - p2Rest.fillStartFraction) < 0.001)
+		precondition(p2Rest.trackWidth > 127.0 && p2Rest.containerAlpha > 0.99)
+
+		let p2Cycle2 = state.evaluate(at: p2StartTime + 1.125 + 0.1875, reduceMotion: false)
+		precondition(abs(p2Cycle2.fillStartFraction - 0.0) < 0.001 && abs(p2Cycle2.fillEndFraction - 0.5) < 0.01)
+
+		// Phase 3 exit from Phase 2: 150ms flash (0.60 -> 0), 300ms shrink (-> 48pt) + fade (-> 0), live sweep
+		let exitTime = p2StartTime + 1.125 + 0.15
+		state.setLoading(false, at: exitTime, reduceMotion: false)
+		let exitStart = state.evaluate(at: exitTime, reduceMotion: false)
+		precondition(exitStart.phase == .phase3ExitFromPhase2)
+		precondition(abs(exitStart.flashAlpha - 0.60) < 0.001)
+		precondition(exitStart.trackWidth > 127.0)
+
+		let exitAt75ms = state.evaluate(at: exitTime + 0.075, reduceMotion: false)
+		precondition(abs(exitAt75ms.flashAlpha - 0.30) < 0.01)
+		precondition(exitAt75ms.trackWidth < exitStart.trackWidth && exitAt75ms.trackWidth > 48.0)
+		precondition(exitAt75ms.containerAlpha < exitStart.containerAlpha && exitAt75ms.containerAlpha > 0)
+		precondition(exitAt75ms.fillEndFraction > exitStart.fillEndFraction,
+		             "inner sweep must keep advancing smoothly during Phase 3 exit")
+
+		let exitAt150ms = state.evaluate(at: exitTime + 0.150, reduceMotion: false)
+		precondition(exitAt150ms.flashAlpha == 0.0 && exitAt150ms.isVisible)
+
+		// Re-trigger during Phase 3 exit cleanly resets to Phase 1
+		var retriggerState = state
+		retriggerState.setLoading(true, at: exitTime + 0.10, reduceMotion: false)
+		let restarted = retriggerState.evaluate(at: exitTime + 0.10, reduceMotion: false)
+		precondition(restarted.phase == .phase1Pulse && restarted.trackWidth == 48.0 && restarted.flashAlpha == 0.0)
+
+		let exitDone = state.advance(to: exitTime + 0.30, reduceMotion: false)
+		precondition(!exitDone.isVisible && !state.isActive)
+
+		// Reduce Motion: static 128pt width with gentle opacity fade and no sweep
+		var rmState = BezelLoadingIndicatorState()
+		rmState.setLoading(true, at: 20.0, reduceMotion: true)
+		let rmMid = rmState.evaluate(at: 20.09, reduceMotion: true)
+		precondition(rmMid.phase == .reduceMotionActive && rmMid.trackWidth == 128.0 && abs(rmMid.containerAlpha - 0.5) < 0.02)
+		precondition(rmMid.fillStartFraction == 0.0 && rmMid.fillEndFraction == 1.0)
+		rmState.setLoading(false, at: 21.0, reduceMotion: true)
+		let rmExitMid = rmState.evaluate(at: 21.10, reduceMotion: true)
+		precondition(rmExitMid.phase == .reduceMotionExit && rmExitMid.trackWidth == 128.0 && abs(rmExitMid.containerAlpha - 0.5) < 0.02)
+		precondition(!rmState.advance(to: 21.25, reduceMotion: true).isVisible)
+
+		// View-level geometry clamping, 90-degree inner fill corners, and monochrome bezel ink polarity
+		let indicator = TopBezelLoadingIndicatorView()
+		indicator.updateStageGeometry(stageFrame: NSRect(x: 200, y: 8, width: 100, height: 682), containerHeight: 700, topBezelHeight: 10)
+		indicator.setLoading(true, animated: false, now: 100.0, reduceMotion: false)
+		indicator.render(at: 104.2, reduceMotion: false)
+		precondition(indicator.fillLayer.cornerRadius == 0, "inner fill layer must keep crisp 90-degree vertical edges")
+		precondition(indicator.layer?.cornerRadius == 2.0 && indicator.layer?.masksToBounds == true)
+		precondition(abs(indicator.frame.width - 68.0) <= 0.5, "narrow stage must clamp expanded width to max(24, stageWidth - 32)")
+		precondition(abs(indicator.frame.midX - 250.0) <= 0.5, "clamped indicator must remain centered over stage midX")
+		indicator.setLoading(false, animated: false, now: 104.3, reduceMotion: false)
+
+		let lightAppearance = NSAppearance(named: .aqua)!
+		let darkAppearance = NSAppearance(named: .darkAqua)!
+		precondition(!BrowserAppearance.usesLightBezelInk(for: .default, effectiveAppearance: lightAppearance),
+		             "light default bezel must use black monochrome ink")
+		precondition(BrowserAppearance.usesLightBezelInk(for: .default, effectiveAppearance: darkAppearance),
+		             "dark default bezel must use white monochrome ink")
+		precondition(BrowserAppearance.usesLightBezelInk(for: .slate, effectiveAppearance: lightAppearance),
+		             "dark slate Space bezel must use white monochrome ink even in light system mode")
+		let lightSage = SpaceTheme(
+			style: .solid,
+			colors: [ThemeColorRGBA(red: 0.65, green: 0.69, blue: 0.64, alpha: 1.0)],
+			intensityFactor: 0.8,
+			noiseFactor: 0.0,
+			isVibrant: false,
+			appearance: nil
+		)
+		precondition(!BrowserAppearance.usesLightBezelInk(for: lightSage, effectiveAppearance: darkAppearance),
+		             "bright light Space bezel must use black monochrome ink")
+		let faintDarkOverLight = SpaceTheme(
+			style: .solid,
+			colors: [ThemeColorRGBA(red: 0.2, green: 0.2, blue: 0.2, alpha: 0.3)],
+			intensityFactor: 0.0,
+			noiseFactor: 0.0,
+			isVibrant: true,
+			appearance: nil
+		)
+		precondition(!BrowserAppearance.usesLightBezelInk(for: faintDarkOverLight, effectiveAppearance: lightAppearance),
+		             "faint dark tint composited over light backdrop must resolve to black ink")
 	}
 
 	static func testClosingTabs() {
@@ -721,7 +864,7 @@ struct LayoutTests {
 		content.autoresizingMask = [.width, .height]
 		container.stage.webHostView.addSubview(content)
 		let dockedWidth = container.stage.frame.width
-		let floatingFrame = container.bounds.insetBy(dx: 8, dy: 8)
+		let floatingFrame = NSRect(x: 8, y: 8, width: container.bounds.width - 16, height: container.bounds.height - 18)
 		let floatingWidth = floatingFrame.width
 		let verticalOrigin = container.stage.frame.minY
 		let viewportHeight = container.stage.frame.height
@@ -938,6 +1081,14 @@ struct LayoutTests {
 		}
 		precondition(buttons[0].target === window && buttons[0].action == #selector(NSWindow.performClose(_:)))
 		precondition(buttons[1].target === window && buttons[1].action == #selector(NSWindow.performMiniaturize(_:)))
+		precondition(!host.isGroupHovered && buttons.allSatisfy { !host._mouseInGroup($0) },
+		             "traffic light group hover must start inactive")
+		host.setGroupHovered(true)
+		precondition(host.isGroupHovered && buttons.allSatisfy { host._mouseInGroup($0) },
+		             "hovering the traffic light cluster must synchronize group hover across all three buttons")
+		host.setGroupHovered(false)
+		precondition(!host.isGroupHovered && buttons.allSatisfy { !host._mouseInGroup($0) },
+		             "exiting the traffic light cluster must clear group hover across all three buttons")
 		for width in [CGFloat(1200), 900, 1100] {
 			container.setFrameSize(NSSize(width: width, height: 850))
 			var state = container.presentation

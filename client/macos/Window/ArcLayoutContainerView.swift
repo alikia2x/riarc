@@ -6,16 +6,14 @@ final class PassThroughToastContainerView: NSView {
     }
 }
 
-final class PassThroughBezelProgressView: NSView {
-    let fillLayer = CALayer()
-
+final class PassThroughChromeView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.cornerRadius = 2
-        layer?.masksToBounds = true
-        fillLayer.cornerRadius = 2
-        layer?.addSublayer(fillLayer)
+        if #available(macOS 14.0, *) {
+            clipsToBounds = false
+        }
+        layer?.masksToBounds = false
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -23,11 +21,19 @@ final class PassThroughBezelProgressView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
     }
+
+    override func layout() {
+        super.layout()
+        layer?.masksToBounds = false
+    }
 }
 
 final class ArcLayoutContainerView: NSView {
     static let stageInset: CGFloat = 8
+    static let topStageInset: CGFloat = 10
     let stage = ContentStageView()
+    let stageShadowView: NSView = PassThroughChromeView()
+    let stageBorderView: NSView = PassThroughChromeView()
     let sidebar = SidebarContainerView()
     let inlineURLBar = SidebarInlineURLBarView()
     let commandBar = CommandBarView()
@@ -35,12 +41,11 @@ final class ArcLayoutContainerView: NSView {
     private let tint = NSView()
     let themeGradientLayer = CAGradientLayer()
     let themeNoiseLayer = CALayer()
-    let bezelProgressView = PassThroughBezelProgressView()
+    let bezelProgressView = TopBezelLoadingIndicatorView()
     let toastContainer: NSView = PassThroughToastContainerView()
     private let toastLabel = NSTextField(labelWithString: "")
     private let toastIcon = NSImageView()
     private var toastTimer: Timer?
-    private var progressHideGeneration: UInt64 = 0
     private(set) var isBezelProgressActive = false
     private(set) var bezelProgressFraction: CGFloat = 0
     private(set) var activeToastMessage: String?
@@ -67,14 +72,19 @@ final class ArcLayoutContainerView: NSView {
         tint.layer?.addSublayer(themeNoiseLayer)
         addSubview(background)
         addSubview(tint)
+        configureStageChromeViews()
+        addSubview(stageShadowView)
         addSubview(stage)
+        addSubview(stageBorderView)
         addSubview(sidebar)
-        configureBezelProgressView()
         addSubview(bezelProgressView)
         addSubview(inlineURLBar)
         configureToastView()
         addSubview(toastContainer)
         addSubview(commandBar)
+        stage.onSplitModeChanged = { [weak self] _ in
+            self?.syncStageChromeVisibility()
+        }
         sidebar.layoutDelegate = self
         sidebar.installEdgeTracking(in: self)
         inlineURLBar.onOutsideMouseDown = { [weak self] windowPoint in
@@ -88,79 +98,73 @@ final class ArcLayoutContainerView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    private func configureBezelProgressView() {
-        bezelProgressView.isHidden = true
-        bezelProgressView.alphaValue = 0
+    private func configureStageChromeViews() {
+        stageShadowView.wantsLayer = true
+        stageShadowView.layer?.masksToBounds = false
+        stageShadowView.layer?.backgroundColor = NSColor.clear.cgColor
+        stageShadowView.layer?.cornerRadius = ContentStageView.cornerRadius
+        stageShadowView.layer?.cornerCurve = .continuous
+        stageShadowView.layer?.shadowColor = NSColor.black.cgColor
+        stageShadowView.layer?.shadowRadius = 4.0
+        stageShadowView.layer?.shadowOffset = CGSize(width: 0, height: -1.0)
+
+        stageBorderView.wantsLayer = true
+        stageBorderView.layer?.masksToBounds = false
+        stageBorderView.layer?.backgroundColor = NSColor.clear.cgColor
+        stageBorderView.layer?.cornerRadius = ContentStageView.cornerRadius
+        stageBorderView.layer?.cornerCurve = .continuous
+        stageBorderView.layer?.borderWidth = 0.5
+        syncStageChromeVisibility()
+    }
+
+    private func syncStageChromeVisibility() {
+        let hideOuterChrome = stage.isSplitMode
+        stageShadowView.isHidden = hideOuterChrome
+        stageBorderView.isHidden = hideOuterChrome
+    }
+
+    private func updateStageChromeAppearance() {
+        let colors = BrowserAppearance.colors(for: effectiveAppearance)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        stageShadowView.layer?.shadowOpacity = colors.stageShadowOpacity
+        stageBorderView.layer?.borderColor = colors.stageBorder.cgColor
+        CATransaction.commit()
     }
 
     func updateLoadingProgress(isLoading: Bool, progress: Double, animated: Bool = true) {
         let clamped = CGFloat(min(1.0, max(0.0, progress.isFinite ? progress : 0.0)))
-        let shouldAnimate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if isLoading && clamped < 1.0 {
-            progressHideGeneration &+= 1
-            let wasHidden = bezelProgressView.isHidden
+        if isLoading {
             isBezelProgressActive = true
             bezelProgressFraction = max(0.08, clamped)
-            bezelProgressView.isHidden = false
-            updateBezelProgressAppearance()
-            layoutBezelProgressView(animated: shouldAnimate && !wasHidden)
-            if shouldAnimate {
-                NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = 0.14
-                    bezelProgressView.animator().alphaValue = 1.0
-                }
-            } else {
-                bezelProgressView.alphaValue = 1.0
-            }
         } else {
             let wasActive = isBezelProgressActive
             isBezelProgressActive = false
-            bezelProgressFraction = wasActive ? 1.0 : 0.0
-            guard wasActive, !bezelProgressView.isHidden else {
-                bezelProgressView.isHidden = true
-                bezelProgressView.alphaValue = 0
-                return
-            }
-            layoutBezelProgressView(animated: shouldAnimate)
-            progressHideGeneration &+= 1
-            let gen = progressHideGeneration
-            if shouldAnimate {
-                NSAnimationContext.runAnimationGroup({ ctx in
-                    ctx.duration = 0.24
-                    bezelProgressView.animator().alphaValue = 0
-                }, completionHandler: { [weak self] in
-                    guard let self, self.progressHideGeneration == gen, !self.isBezelProgressActive else { return }
-                    self.bezelProgressView.isHidden = true
-                    self.bezelProgressFraction = 0
-                })
-            } else {
-                bezelProgressView.alphaValue = 0
-                bezelProgressView.isHidden = true
-                bezelProgressFraction = 0
-            }
+            bezelProgressFraction = wasActive ? (animated ? 1.0 : 0.0) : 0.0
         }
+        updateBezelProgressAppearance()
+        bezelProgressView.updateStageGeometry(
+            stageFrame: stage.frame,
+            containerHeight: bounds.height,
+            topBezelHeight: Self.topStageInset
+        )
+        bezelProgressView.setLoading(isLoading, animated: animated)
     }
 
     private func updateBezelProgressAppearance() {
-        let colors = BrowserAppearance.colors(for: effectiveAppearance)
-        bezelProgressView.layer?.backgroundColor = colors.bezelProgressTrack.cgColor
-        bezelProgressView.fillLayer.backgroundColor = colors.bezelProgressFillColor(for: activeTheme).cgColor
+        let usesLightInk = BrowserAppearance.usesLightBezelInk(
+            for: activeTheme,
+            effectiveAppearance: effectiveAppearance
+        )
+        bezelProgressView.setInkPolarity(usesLightInk: usesLightInk)
     }
 
-    private func layoutBezelProgressView(animated: Bool = false) {
-        let trackWidth = min(148, max(60, bounds.width - 180))
-        let trackHeight: CGFloat = 4
-        let x = ((bounds.width - trackWidth) / 2).rounded()
-        let y = bounds.height - Self.stageInset + ((Self.stageInset - trackHeight) / 2)
-        bezelProgressView.frame = NSRect(x: x, y: y, width: trackWidth, height: trackHeight)
-        let fillWidth = (trackWidth * min(1.0, max(0.0, bezelProgressFraction))).rounded()
-        CATransaction.begin()
-        CATransaction.setDisableActions(!animated)
-        if animated {
-            CATransaction.setAnimationDuration(0.18)
-        }
-        bezelProgressView.fillLayer.frame = CGRect(x: 0, y: 0, width: fillWidth, height: trackHeight)
-        CATransaction.commit()
+    private func layoutBezelProgressView() {
+        bezelProgressView.updateStageGeometry(
+            stageFrame: stage.frame,
+            containerHeight: bounds.height,
+            topBezelHeight: Self.topStageInset
+        )
     }
 
     private func configureToastView() {
@@ -253,6 +257,7 @@ final class ArcLayoutContainerView: NSView {
     private func updateAppearance() {
         let colors = BrowserAppearance.colors(for: effectiveAppearance)
         tint.layer?.backgroundColor = colors.windowTint.cgColor
+        updateStageChromeAppearance()
         updateToastAppearance()
         updateBezelProgressAppearance()
         applyTheme(activeTheme, animated: false)
@@ -341,13 +346,26 @@ final class ArcLayoutContainerView: NSView {
         // Sidebar transitions only change width. Keep the vertical viewport stable
         // and use whole points to match Chromium's integer viewport coordinates.
         let inset = Self.stageInset
+        let topInset = Self.topStageInset
         let leading = inset + (presentation.width * dockingProgress).rounded()
         let stageRect = NSRect(x: leading, y: inset, width: max(0, bounds.width - leading - inset),
-                               height: max(0, bounds.height - 2 * inset))
+                               height: max(0, bounds.height - inset - topInset))
         if stage.frame != stageRect { stage.frame = stageRect }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if stageShadowView.frame != stageRect { stageShadowView.frame = stageRect }
+        stageShadowView.layer?.masksToBounds = false
+        stageShadowView.layer?.shadowPath = CGPath(
+            roundedRect: stageShadowView.bounds,
+            cornerWidth: ContentStageView.cornerRadius,
+            cornerHeight: ContentStageView.cornerRadius,
+            transform: nil
+        )
+        if stageBorderView.frame != stageRect { stageBorderView.frame = stageRect }
+        CATransaction.commit()
         sidebar.frame = NSRect(x: inset, y: inset, width: presentation.width - inset, height: max(0, bounds.height - 2 * inset))
         sidebar.updatePresentationGeometry()
-        layoutBezelProgressView(animated: false)
+        layoutBezelProgressView()
         inlineURLBar.frame = bounds
         commandBar.frame = bounds
         layoutToastView()

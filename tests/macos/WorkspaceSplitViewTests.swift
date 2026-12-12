@@ -282,6 +282,12 @@ enum WorkspaceSplitViewTests {
 		             "split pane frames must reflect [0.5, 0.25, 0.25] ratios")
 		precondition(stage.paneViews[0].wantsLayer && stage.paneViews[0].layer?.cornerRadius == 10.0,
 		             "split panes must use concentric 10pt corner rounding")
+		precondition(stage.paneViews.allSatisfy { !$0.isHeaderOverlayVisible },
+		             "split panes must not display permanent floating dots or header overlays at rest")
+		stage.paneViews[0].setHeaderHovered(true)
+		precondition(stage.paneViews[0].isHeaderOverlayVisible, "hovering top edge must show split pane hover toolbar")
+		stage.paneViews[0].setHeaderHovered(false)
+		precondition(!stage.paneViews[0].isHeaderOverlayVisible, "leaving top edge must hide split pane hover toolbar")
 
 		let dividerMid = NSPoint(x: stage.splitDividerViews[0].frame.midX, y: stage.splitDividerViews[0].frame.midY)
 		precondition(stage.hitTest(dividerMid) === stage.splitDividerViews[0], "divider view must hit-test for ratio dragging")

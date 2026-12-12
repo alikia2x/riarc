@@ -53,7 +53,8 @@ enum SidebarAppearance {
 	}
 
 	static func adaptiveColors(for theme: SpaceTheme, systemColorScheme: ColorScheme) -> BrowserColors {
-		let resolved = BrowserAppearance.resolveTheme(theme)
+		let appearance = NSAppearance(named: systemColorScheme == .dark ? .darkAqua : .aqua)
+		let resolved = BrowserAppearance.resolveTheme(theme, effectiveAppearance: appearance)
 		if let prefersDark = resolved.prefersDarkForeground {
 			return BrowserColors(isDark: prefersDark)
 		}

@@ -47,85 +47,86 @@ struct StagePaneHeaderView: View {
 	@ObservedObject var model: StagePaneHeaderModel
 
 	var body: some View {
-		HStack(spacing: 6) {
-			Circle()
-				.fill(
-					model.isFocused
-						? SidebarAppearance.focusRingColor(for: model.theme)
-						: Color(nsColor: model.colors.mutedText).opacity(0.45)
-				)
-				.frame(width: 6, height: 6)
-
+		Group {
 			if model.isHovered {
-				Text(model.displayLabel)
-					.font(.system(size: 11, weight: .medium))
-					.foregroundColor(Color(nsColor: model.colors.text))
-					.lineLimit(1)
-					.truncationMode(.tail)
-					.transition(.opacity)
-			}
-
-			Spacer(minLength: 0)
-
-			if model.isHovered {
-				Button {
-					model.onClose?()
-				} label: {
-					Image(systemName: "xmark")
-						.font(.system(size: 10, weight: .semibold))
-						.foregroundColor(Color(nsColor: model.colors.secondaryText))
-						.frame(width: 18, height: 18)
-						.background(
-							Circle()
-								.fill(Color(nsColor: model.colors.hover))
+				HStack(spacing: 6) {
+					Circle()
+						.fill(
+							model.isFocused
+								? SidebarAppearance.focusRingColor(for: model.theme)
+								: Color(nsColor: model.colors.mutedText).opacity(0.45)
 						)
+						.frame(width: 6, height: 6)
+
+					Text(model.displayLabel)
+						.font(.system(size: 11, weight: .medium))
+						.foregroundColor(Color(nsColor: model.colors.text))
+						.lineLimit(1)
+						.truncationMode(.tail)
+
+					Spacer(minLength: 0)
+
+					Button {
+						model.onClose?()
+					} label: {
+						Image(systemName: "xmark")
+							.font(.system(size: 10, weight: .semibold))
+							.foregroundColor(Color(nsColor: model.colors.secondaryText))
+							.frame(width: 18, height: 18)
+							.background(
+								Circle()
+									.fill(Color(nsColor: model.colors.hover))
+							)
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.help("Close Split Pane")
+					.accessibilityLabel(Text("Close Split Pane"))
 				}
-				.buttonStyle(.plain)
-				.focusable(false)
-				.help("Close Split Pane")
-				.accessibilityLabel(Text("Close Split Pane"))
+				.padding(.horizontal, 10)
+				.frame(height: 26)
+				.background(
+					RoundedRectangle(cornerRadius: 8, style: .continuous)
+						.fill(Color(nsColor: model.colors.popoverBackground).opacity(0.92))
+				)
+				.overlay(
+					RoundedRectangle(cornerRadius: 8, style: .continuous)
+						.strokeBorder(Color(nsColor: model.colors.border), lineWidth: 0.5)
+				)
+				.shadow(
+					color: Color.black.opacity(model.colors.isDark ? 0.30 : 0.10),
+					radius: 6,
+					y: 2
+				)
+				.padding(.horizontal, 8)
+				.padding(.top, 6)
+				.contentShape(Rectangle())
+				.onTapGesture {
+					model.onFocus?()
+				}
 				.transition(.opacity)
+			} else {
+				Color.clear
 			}
-		}
-		.padding(.horizontal, 10)
-		.frame(height: 26)
-		.background(
-			RoundedRectangle(cornerRadius: 8, style: .continuous)
-				.fill(
-					model.isHovered
-						? Color(nsColor: model.colors.popoverBackground).opacity(0.92)
-						: Color.clear
-				)
-		)
-		.overlay(
-			RoundedRectangle(cornerRadius: 8, style: .continuous)
-				.strokeBorder(
-					model.isHovered ? Color(nsColor: model.colors.border) : Color.clear,
-					lineWidth: 0.5
-				)
-		)
-		.shadow(
-			color: model.isHovered ? Color.black.opacity(model.colors.isDark ? 0.30 : 0.10) : .clear,
-			radius: model.isHovered ? 6 : 0,
-			y: model.isHovered ? 2 : 0
-		)
-		.padding(.horizontal, 8)
-		.padding(.top, 6)
-		.contentShape(Rectangle())
-		.onTapGesture {
-			model.onFocus?()
 		}
 		.animation(.easeInOut(duration: 0.12), value: model.isHovered)
 	}
 }
 
 final class StagePaneView: NSView {
+	static let topHoverZoneHeight: CGFloat = 36
+
 	let itemID: UUID
 	let webHostView = StageWebHostView()
 	let headerModel: StagePaneHeaderModel
+	private let borderOverlayView = PassThroughChromeView()
 	private let headerHostingView: NSHostingView<StagePaneHeaderView>
 	private var trackingArea: NSTrackingArea?
 	private var mouseDownMonitor: Any?
+
+	var isHeaderOverlayVisible: Bool {
+		!headerHostingView.isHidden && headerModel.isHovered
+	}
 
 	init(descriptor: StagePaneDescriptor) {
 		self.itemID = descriptor.itemID
@@ -138,8 +139,15 @@ final class StagePaneView: NSView {
 		super.init(frame: .zero)
 		wantsLayer = true
 		autoresizesSubviews = false
-		layer?.cornerRadius = 10
+		layer?.cornerRadius = ContentStageView.cornerRadius
+		layer?.cornerCurve = .continuous
 		layer?.masksToBounds = true
+
+		borderOverlayView.wantsLayer = true
+		borderOverlayView.layer?.backgroundColor = NSColor.clear.cgColor
+		borderOverlayView.layer?.cornerRadius = ContentStageView.cornerRadius
+		borderOverlayView.layer?.cornerCurve = .continuous
+		borderOverlayView.layer?.masksToBounds = true
 
 		if #available(macOS 13.0, *) {
 			headerHostingView.sizingOptions = []
@@ -147,8 +155,10 @@ final class StagePaneView: NSView {
 		if #available(macOS 13.3, *) {
 			headerHostingView.safeAreaRegions = []
 		}
+		headerHostingView.isHidden = true
 
 		addSubview(webHostView)
+		addSubview(borderOverlayView)
 		addSubview(headerHostingView)
 		updateAppearance()
 	}
@@ -156,6 +166,7 @@ final class StagePaneView: NSView {
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
 	func update(descriptor: StagePaneDescriptor, theme: SpaceTheme) {
+		var borderNeedsUpdate = false
 		if headerModel.title != descriptor.title {
 			headerModel.title = descriptor.title
 		}
@@ -164,9 +175,14 @@ final class StagePaneView: NSView {
 		}
 		if headerModel.isFocused != descriptor.isFocused {
 			headerModel.isFocused = descriptor.isFocused
+			borderNeedsUpdate = true
 		}
 		if headerModel.theme != theme {
 			headerModel.theme = theme
+			borderNeedsUpdate = true
+		}
+		if borderNeedsUpdate {
+			updateBorderAppearance()
 		}
 	}
 
@@ -179,6 +195,36 @@ final class StagePaneView: NSView {
 		let colors = BrowserAppearance.colors(for: effectiveAppearance)
 		layer?.backgroundColor = colors.stage.cgColor
 		headerModel.colors = colors
+		updateBorderAppearance()
+	}
+
+	private func updateBorderAppearance() {
+		let colors = BrowserAppearance.colors(for: effectiveAppearance)
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		if headerModel.isFocused {
+			borderOverlayView.layer?.borderWidth = 1.0
+			if headerModel.theme.style == .default {
+				borderOverlayView.layer?.borderColor = colors.stageFocusedPaneBorder.cgColor
+			} else {
+				borderOverlayView.layer?.borderColor = colors.focusRingColor(for: headerModel.theme)
+					.withAlphaComponent(0.35).cgColor
+			}
+		} else {
+			borderOverlayView.layer?.borderWidth = 0.5
+			borderOverlayView.layer?.borderColor = colors.stageBorder.cgColor
+		}
+		CATransaction.commit()
+	}
+
+	private var topHoverZoneRect: NSRect {
+		let zoneHeight = min(Self.topHoverZoneHeight, bounds.height)
+		return NSRect(
+			x: 0,
+			y: max(0, bounds.height - zoneHeight),
+			width: bounds.width,
+			height: zoneHeight
+		)
 	}
 
 	override func updateTrackingAreas() {
@@ -187,8 +233,8 @@ final class StagePaneView: NSView {
 			removeTrackingArea(trackingArea)
 		}
 		let area = NSTrackingArea(
-			rect: bounds,
-			options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+			rect: topHoverZoneRect,
+			options: [.mouseEnteredAndExited, .activeInKeyWindow],
 			owner: self,
 			userInfo: nil
 		)
@@ -197,11 +243,16 @@ final class StagePaneView: NSView {
 	}
 
 	override func mouseEntered(with event: NSEvent) {
-		headerModel.isHovered = true
+		setHeaderHovered(true)
 	}
 
 	override func mouseExited(with event: NSEvent) {
-		headerModel.isHovered = false
+		setHeaderHovered(false)
+	}
+
+	func setHeaderHovered(_ hovered: Bool) {
+		headerModel.isHovered = hovered
+		headerHostingView.isHidden = !hovered
 	}
 
 	override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -265,6 +316,7 @@ final class StagePaneView: NSView {
 	override func layout() {
 		super.layout()
 		webHostView.frame = bounds
+		borderOverlayView.frame = bounds
 		let headerHeight: CGFloat = 34
 		headerHostingView.frame = NSRect(
 			x: 0,
