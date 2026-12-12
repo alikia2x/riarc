@@ -24,10 +24,9 @@ final class MockCommandBarDelegate: CommandBarDelegate {
 
 final class MockSidebarActionDelegate: SidebarActionDelegate {
 	var lastCommand: BrowserCommand?
-	var selectedTab: Int?
-	var closedTab: Int?
-	var movedTab: ri_handle?
-	var moveBefore: ri_handle?
+	var selectedItemID: UUID?
+	var closedItemID: UUID?
+	var reloadedItemID: UUID?
 	var movedItemID: UUID?
 	var moveBeforeItemID: UUID?
 	var clearedTodayTabsCount = 0
@@ -64,17 +63,16 @@ final class MockSidebarActionDelegate: SidebarActionDelegate {
 		lastCommand = command
 	}
 
-	func sidebarSelectTab(_ index: Int) {
-		selectedTab = index
+	func sidebarSelectItem(_ itemID: UUID) {
+		selectedItemID = itemID
 	}
 
-	func sidebarCloseTab(_ index: Int) {
-		closedTab = index
+	func sidebarCloseItem(_ itemID: UUID) {
+		closedItemID = itemID
 	}
 
-	func sidebarMoveTab(_ handle: ri_handle, before next: ri_handle?) {
-		movedTab = handle
-		moveBefore = next
+	func sidebarReloadItem(_ itemID: UUID) {
+		reloadedItemID = itemID
 	}
 
 	func sidebarMoveItem(_ itemID: UUID, before nextItemID: UUID?) {
@@ -382,29 +380,32 @@ struct LayoutTests {
 							defer { session.stop() }
 							MockSessionSDK.emit(RI_PROFILE_READY)
 							for _ in 0..<count { MockSessionSDK.openTab() }
-							session.sidebarSelectTab(selected)
-							let handles = (0..<count).map { ri_handle($0 + 2) }
-							var remaining = handles
-							let closedHandle = remaining.remove(at: closed)
-							let next = TabSelection.afterClosing(closed, active: selected, remaining: remaining.count)
-							let expected = next.map { remaining[$0] }
+							let itemIDs = session.displayedItems.map(\.id)
+							let handles = itemIDs.map { session.liveHandle(for: $0)! }
+							session.sidebarSelectItem(itemIDs[selected])
+							var remainingIDs = itemIDs
+							var remainingHandles = handles
+							let closedID = remainingIDs.remove(at: closed)
+							let closedHandle = remainingHandles.remove(at: closed)
+							let next = TabSelection.afterClosing(closed, active: selected, remaining: remainingHandles.count)
+							let expected = next.map { remainingHandles[$0] }
 							MockSessionSDK.detached.removeAll()
 							switch route {
-							case 0: session.sidebarCloseTab(closed)
+							case 0: session.sidebarCloseItem(closedID)
 							case 1: session.perform(.closeTab())
 							default: MockSessionSDK.emit(RI_CLOSE_REQUESTED, tab: closedHandle)
 							}
-							precondition(MockSessionSDK.live == Set(remaining), "each close path must remove exactly the requested handle")
+							precondition(MockSessionSDK.live == Set(remainingHandles), "each close path must remove exactly the requested handle")
 							precondition(MockSessionSDK.attached == expected, "closing active and background tabs must retain the correct attachment")
 							precondition(MockSessionSDK.detached.isEmpty, "closing must not detach a destroyed tab or an unrelated background tab")
 							session.perform(.reload())
 							precondition(MockSessionSDK.reloaded == expected, "commands must target the surviving active handle after index changes")
 							MockSessionSDK.emit(RI_CLOSE_REQUESTED, tab: closedHandle)
-							session.sidebarCloseTab(-1)
-							session.sidebarCloseTab(remaining.count)
-							session.sidebarSelectTab(-1)
-							precondition(MockSessionSDK.attached == expected && MockSessionSDK.live == Set(remaining),
-							             "stale close events and invalid sidebar indexes must leave the session unchanged")
+							let staleID = UUID()
+							session.sidebarCloseItem(staleID)
+							session.sidebarSelectItem(staleID)
+							precondition(MockSessionSDK.attached == expected && MockSessionSDK.live == Set(remainingHandles),
+							             "stale close events and unknown item IDs must leave the session unchanged")
 						}
 					}
 				}
@@ -420,8 +421,9 @@ struct LayoutTests {
 			defer { session.stop() }
 			MockSessionSDK.emit(RI_PROFILE_READY)
 			MockSessionSDK.openTab()
+			let tabID = session.displayedItems[0].id
 			MockSessionSDK.failNextClose = true
-			session.sidebarCloseTab(0)
+			session.sidebarCloseItem(tabID)
 			session.perform(.reload())
 			precondition(MockSessionSDK.live == [2] && MockSessionSDK.attached == 2 && MockSessionSDK.reloaded == 2,
 			             "a failed SDK close must retain the active tab and its attachment")
@@ -439,20 +441,26 @@ struct LayoutTests {
 			defer { session.stop() }
 			MockSessionSDK.emit(RI_PROFILE_READY)
 			for _ in 0..<3 { MockSessionSDK.openTab() }
+			let itemIDs = session.displayedItems.map(\.id)
+			let id0 = itemIDs[0]
+			let id1 = itemIDs[1]
+			let id2 = itemIDs[2]
 			MockSessionSDK.detached.removeAll()
-			session.sidebarMoveTab(2, before: nil)
+			session.sidebarMoveItem(id0, before: nil)
 			session.perform(.reload())
 			precondition(MockSessionSDK.reloaded == 4 && MockSessionSDK.attached == 4 && MockSessionSDK.detached.isEmpty,
 			             "reordering must preserve the active contents without detaching it")
-			session.sidebarSelectTab(2)
-			precondition(MockSessionSDK.attached == 2, "moving to the end must update sidebar selection order")
-			session.sidebarMoveTab(2, before: 3)
-			session.sidebarSelectTab(0)
-			precondition(MockSessionSDK.attached == 2, "moving upward must place the handle before the requested target")
-			session.sidebarMoveTab(2, before: 99)
-			session.sidebarMoveTab(99, before: 2)
-			session.sidebarMoveTab(2, before: 2)
-			session.sidebarCloseTab(0)
+			precondition(session.displayedItems.map(\.id) == [id1, id2, id0], "moving to the end must update sidebar order")
+			session.sidebarSelectItem(session.displayedItems[2].id)
+			precondition(MockSessionSDK.attached == 2, "selecting moved item at end must attach its handle")
+			session.sidebarMoveItem(id0, before: id1)
+			precondition(session.displayedItems.map(\.id) == [id0, id1, id2], "moving upward must place the item before the requested target")
+			session.sidebarSelectItem(session.displayedItems[0].id)
+			precondition(MockSessionSDK.attached == 2, "selecting reordered first item must attach handle 2")
+			session.sidebarMoveItem(id0, before: UUID())
+			session.sidebarMoveItem(UUID(), before: id0)
+			session.sidebarMoveItem(id0, before: id0)
+			session.sidebarCloseItem(session.displayedItems[0].id)
 			precondition(!MockSessionSDK.live.contains(2) && MockSessionSDK.attached == 3,
 			             "closing after reorder must close the intended handle and select its neighbor")
 		}
@@ -530,30 +538,33 @@ struct LayoutTests {
 			defer { session.stop() }
 			MockSessionSDK.emit(RI_PROFILE_READY)
 			for _ in 0..<2 { MockSessionSDK.openTab() }
+			let id0 = session.displayedItems[0].id
+			let id1 = session.displayedItems[1].id
 			let window = NSApp.windows.first { $0.delegate === session }!
 			let model = (window.contentView as! ArcLayoutContainerView).sidebar.model
 			let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2,
 			                              bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
 			                              isPlanar: false, colorSpaceName: .deviceRGB,
 			                              bytesPerRow: 0, bitsPerPixel: 0)!
-			for x in 0..<2 { for y in 0..<2 { bitmap.setColor(NSColor.systemBlue.usingColorSpace(.deviceRGB)!, atX: x, y: y) } }
+			let blueColor = BrowserAppearance.resolveDeviceRGB(.systemBlue)
+			for x in 0..<2 { for y in 0..<2 { bitmap.setColor(blueColor, atX: x, y: y) } }
 			var png = bitmap.representation(using: .png, properties: [:])!
 			MockSessionSDK.emitFavicon(png, tab: 2)
 			png.resetBytes(in: 0..<png.count)
-			let image = model.items[0].favicon!
+			let image = model.todayNodes[0].favicon!
 			precondition(image.size.width == 2 && model.snapshot.locationFavicon == nil,
 			             "borrowed PNG bytes must be decoded and retained on the matching background tab")
-			session.sidebarSelectTab(0)
+			session.sidebarSelectItem(id0)
 			precondition(model.snapshot.locationFavicon === image,
 			             "selecting a tab must show its SDK favicon in the address capsule")
-			session.sidebarCloseTab(0)
+			session.sidebarCloseItem(id0)
 			MockSessionSDK.emitFavicon(Data(), tab: 2)
-			precondition(model.items.count == 1 && model.items[0].id == 3 && model.items[0].favicon == nil,
+			precondition(model.todayNodes.count == 1 && model.todayNodes[0].id == id1 && model.todayNodes[0].favicon == nil,
 			             "late favicon events for closed handles must not change the next tab")
 			MockSessionSDK.emitFavicon(bitmap.representation(using: .png, properties: [:])!, tab: 3)
 			precondition(model.snapshot.locationFavicon != nil, "active-tab favicon updates must reach the address capsule")
 			MockSessionSDK.emitFavicon(Data(), tab: 3)
-			precondition(model.items[0].favicon == nil && model.snapshot.locationFavicon == nil,
+			precondition(model.todayNodes[0].favicon == nil && model.snapshot.locationFavicon == nil,
 			             "clearing a favicon must update both the tab and address capsule")
 		}
 	}
@@ -647,12 +658,14 @@ struct LayoutTests {
 			MockSessionSDK.emit(RI_PROFILE_READY)
 			let window = NSApp.windows.first { $0.delegate === session }!
 			let model = (window.contentView as! ArcLayoutContainerView).sidebar.model
-			precondition(model.snapshot.activeHandle == nil && !model.snapshot.canGoBack && !model.snapshot.canGoForward)
+			precondition(!model.snapshot.hasActiveLiveTab && !model.snapshot.canGoBack && !model.snapshot.canGoForward)
 			for _ in 0..<2 { MockSessionSDK.openTab() }
+			let id0 = session.displayedItems[0].id
+			let id1 = session.displayedItems[1].id
 			MockSessionSDK.emit(RI_NAV_STATE_CHANGED, tab: 2, code: Int32(RI_NAV_CAN_GO_BACK | RI_NAV_IS_LOADING))
 			precondition(!model.snapshot.canGoBack && !model.snapshot.isLoading,
 			             "background navigation must not change the active tab's controls")
-			session.sidebarSelectTab(0)
+			session.sidebarSelectItem(id0)
 			precondition(model.snapshot.canGoBack && !model.snapshot.canGoForward && model.snapshot.isLoading,
 			             "switching tabs must restore that tab's history and loading state")
 			model.perform(.stop())
@@ -664,12 +677,12 @@ struct LayoutTests {
 			precondition(model.snapshot.isLoading)
 			MockSessionSDK.emit(RI_NAVIGATION_FINISHED, tab: 2)
 			precondition(!model.snapshot.isLoading)
-			session.sidebarCloseTab(0)
+			session.sidebarCloseItem(id0)
 			MockSessionSDK.emit(RI_NAV_STATE_CHANGED, tab: 2, code: Int32(RI_NAV_CAN_GO_BACK))
-			precondition(model.snapshot.activeHandle == 3 && !model.snapshot.canGoBack && !model.snapshot.canGoForward,
+			precondition(model.snapshot.activeItemID == id1 && model.snapshot.hasActiveLiveTab && !model.snapshot.canGoBack && !model.snapshot.canGoForward,
 			             "late events for closed tabs must not enable the surviving tab's controls")
-			session.sidebarCloseTab(0)
-			precondition(model.snapshot.activeHandle == nil && !model.snapshot.isLoading)
+			session.sidebarCloseItem(id1)
+			precondition(!model.snapshot.hasActiveLiveTab && !model.snapshot.isLoading)
 		}
 	}
 
@@ -768,7 +781,7 @@ struct LayoutTests {
 		let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 280, height: 600))
 		let delegate = MockSidebarActionDelegate()
 		sidebar.actionDelegate = delegate
-		sidebar.update(items: [], activeHandle: nil, url: "https://www.example.com/path", favicon: nil, animated: false)
+		sidebar.update(SidebarSnapshot(locationURL: "https://www.example.com/path", animated: false))
 		precondition(sidebar.model.snapshot.locationURL == "https://www.example.com/path")
 		precondition(SidebarHeaderView.displayHost(for: "https://www.example.com/path") == "example.com")
 		precondition(SidebarHeaderView.displayHost(for: "") == "Search or Enter URL...")
@@ -789,35 +802,40 @@ struct LayoutTests {
 		let model = SidebarViewModel()
 		let delegate = MockSidebarActionDelegate()
 		model.delegate = delegate
-		let items = ["Google", "GitHub", "Rust Documentation"].enumerated().map {
-			SidebarTabItem(id: ri_handle($0.offset + 2), title: $0.element, favicon: nil)
+		let nodes = ["Google", "GitHub", "Rust Documentation"].map {
+			SidebarTreeNode(id: UUID(), kind: .tab, title: $0, isLive: true, section: .today)
 		}
-		model.update(SidebarSnapshot(items: items, activeHandle: 3, animated: false))
+		let id0 = nodes[0].id
+		let id1 = nodes[1].id
+		let id2 = nodes[2].id
+		model.update(SidebarSnapshot(activeItemID: id1, hasActiveLiveTab: true, todayNodes: nodes, animated: false))
 		let icon = NSImage(size: NSSize(width: 32, height: 32))
-		var updated = items
+		var updated = nodes
 		updated[0].favicon = icon
-		model.update(SidebarSnapshot(items: updated, activeHandle: 3, animated: false))
-		precondition(model.items[0].favicon === icon, "favicon updates must preserve the image for original-color SwiftUI rendering")
-		model.update(SidebarSnapshot(items: [updated[2], updated[0]], activeHandle: 4))
-		precondition(model.items.map(\.id) == [4, 2], "SwiftUI identity must follow handles across closure and reorder")
-		model.selectTab(2)
-		precondition(delegate.selectedTab == 1, "selection must resolve the current index from the handle")
-		model.closeTab(4)
-		precondition(delegate.closedTab == 0, "close actions must resolve the current index after reorder")
-		model.closeTab(3)
-		model.selectTab(3)
-		precondition(delegate.closedTab == 0 && delegate.selectedTab == 1, "removed handles must not target a surviving tab")
+		model.update(SidebarSnapshot(activeItemID: id1, hasActiveLiveTab: true, todayNodes: updated, animated: false))
+		precondition(model.todayNodes[0].favicon === icon, "favicon updates must preserve the image for original-color SwiftUI rendering")
+		model.update(SidebarSnapshot(activeItemID: id2, hasActiveLiveTab: true, todayNodes: [updated[2], updated[0]]))
+		precondition(model.todayNodes.map(\.id) == [id2, id0], "SwiftUI identity must follow node UUIDs across closure and reorder")
+		model.selectItem(id: id0)
+		precondition(delegate.selectedItemID == id0, "selection must forward the node UUID")
+		model.closeItem(id: id2)
+		precondition(delegate.closedItemID == id2, "close actions must forward the node UUID")
+		model.reloadItem(id: id0)
+		precondition(delegate.reloadedItemID == id0, "reload actions must forward the node UUID")
+		precondition(model.containsItem(id0) && !model.containsItem(id1), "removed node UUIDs must not remain in the model")
 	}
 
 	static func testSidebarDrops() {
 		let model = SidebarViewModel()
 		let delegate = MockSidebarActionDelegate()
 		model.delegate = delegate
-		let items = (2...4).map { SidebarTabItem(id: ri_handle($0), title: "Tab", favicon: nil) }
-		let id0 = items[0].itemID
-		let id1 = items[1].itemID
-		let id2 = items[2].itemID
-		model.update(SidebarSnapshot(items: items, activeHandle: 3))
+		let nodes = (0..<3).map { index in
+			SidebarTreeNode(id: UUID(), kind: .tab, title: "Tab \(index)", isLive: true, section: .today)
+		}
+		let id0 = nodes[0].id
+		let id1 = nodes[1].id
+		let id2 = nodes[2].id
+		model.update(SidebarSnapshot(activeItemID: id1, hasActiveLiveTab: true, todayNodes: nodes))
 		let provider = model.beginDrag(id0)
 		precondition(model.target(relativeTo: id1, lowerHalf: false) == .before(id1))
 		precondition(model.target(relativeTo: id1, lowerHalf: true) == .before(id2))
@@ -840,7 +858,7 @@ struct LayoutTests {
 		precondition(delegate.movedItemID == nil && model.dropTarget == nil, "cancellation must invalidate a queued drop")
 
 		let stale = model.beginDrag(id2)
-		model.update(SidebarSnapshot(items: Array(items.prefix(2)), activeHandle: 3))
+		model.update(SidebarSnapshot(activeItemID: id1, hasActiveLiveTab: true, todayNodes: Array(nodes.prefix(2))))
 		precondition(!model.hasActiveDrag && !model.acceptDrop(providers: [stale], target: .end),
 		             "closing a dragged tab must invalidate its provider")
 
@@ -913,8 +931,19 @@ struct LayoutTests {
 		window.contentView = container
 		container.layoutSubtreeIfNeeded()
 		let favicon = NSImage(size: NSSize(width: 32, height: 32))
-		container.sidebar.update(items: [SidebarTabItem(id: 2, title: "Example", favicon: favicon)], activeHandle: 2,
-		                         url: "https://example.com", favicon: favicon, animated: false)
+		let nodeID = UUID()
+		container.sidebar.update(
+			SidebarSnapshot(
+				activeItemID: nodeID,
+				hasActiveLiveTab: true,
+				todayNodes: [
+					SidebarTreeNode(id: nodeID, kind: .tab, title: "Example", favicon: favicon, isLive: true, section: .today)
+				],
+				locationURL: "https://example.com",
+				locationFavicon: favicon,
+				animated: false
+			)
+		)
 		container.commandBar.show(newTab: false, value: "https://example.com", favicon: favicon)
 		let originalStageFrame = container.stage.frame
 		let descendants: (NSView) -> [NSView] = { root in
@@ -939,9 +968,9 @@ struct LayoutTests {
 			             "the SwiftUI host must inherit the window appearance")
 			precondition(container.stage.layer?.backgroundColor == colors.stage.cgColor,
 			             "the empty content stage must follow the current appearance")
-			precondition(host.rootView.model === container.sidebar.model && container.sidebar.model.snapshot.activeHandle == 2,
+			precondition(host.rootView.model === container.sidebar.model && container.sidebar.model.snapshot.activeItemID == nodeID,
 			             "theme changes must preserve the hosting view, shared model, and selected tab")
-			precondition(container.sidebar.model.items.first?.favicon === favicon, "changing themes must preserve favicon images")
+			precondition(container.sidebar.model.todayNodes.first?.favicon === favicon, "changing themes must preserve favicon images")
 			precondition(container.commandBar.queryText == "https://example.com" && container.stage.frame == originalStageFrame,
 			             "theme changes must preserve the command text and viewport geometry")
 		}
@@ -1006,7 +1035,7 @@ struct LayoutTests {
 			precondition(!validate(.selectNextTab), "Switching tabs requires two open tabs")
 
 			MockSessionSDK.openTab()
-			session.sidebarSelectTab(0)
+			session.sidebarSelectItem(session.displayedItems[0].id)
 			precondition(validate(.closeTab()))
 			precondition(validate(.reload()))
 			precondition(validate(.editLocation))
@@ -1058,7 +1087,7 @@ struct LayoutTests {
 			             "context menu on non-active tab must be dismissed immediately")
 
 			MockSessionSDK.openTab()
-			session.sidebarSelectTab(0)
+			session.sidebarSelectItem(session.displayedItems[0].id)
 			let window = NSApp.windows.first { $0.delegate === session } as! ArcWindow
 			let layout = window.contentView as! ArcLayoutContainerView
 			session.perform(.editLocation)
@@ -1304,9 +1333,10 @@ private enum MockFaviconSDK {
 		                              bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
 		                              isPlanar: false, colorSpaceName: .deviceRGB,
 		                              bytesPerRow: 0, bitsPerPixel: 0)!
+		let greenColor = BrowserAppearance.resolveDeviceRGB(.systemGreen)
 		for x in 0..<side {
 			for y in 0..<side {
-				bitmap.setColor(NSColor.systemGreen.usingColorSpace(.deviceRGB)!, atX: x, y: y)
+				bitmap.setColor(greenColor, atX: x, y: y)
 			}
 		}
 		return bitmap.representation(using: .png, properties: [:])!

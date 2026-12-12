@@ -41,7 +41,7 @@ struct SidebarSiteControlsView: View {
 	}
 
 	private var hasLiveTab: Bool {
-		model.snapshot.activeHandle != nil
+		model.snapshot.hasActiveLiveTab
 	}
 
 	private static let permissionDefinitions: [(type: Int32, label: String, symbol: String)] = [

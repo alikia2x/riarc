@@ -4,11 +4,9 @@ import UniformTypeIdentifiers
 
 protocol SidebarActionDelegate: AnyObject {
 	func sidebarPerform(_ command: BrowserCommand)
-	func sidebarSelectTab(_ index: Int)
-	func sidebarCloseTab(_ index: Int)
-	func sidebarMoveTab(_ handle: ri_handle, before next: ri_handle?)
 	func sidebarSelectItem(_ itemID: UUID)
 	func sidebarCloseItem(_ itemID: UUID)
+	func sidebarReloadItem(_ itemID: UUID)
 	func sidebarToggleMute(_ itemID: UUID)
 	func sidebarMoveItem(_ itemID: UUID, before nextItemID: UUID?)
 	func sidebarMoveItem(_ itemID: UUID, after siblingID: UUID)
@@ -67,6 +65,7 @@ protocol SidebarActionDelegate: AnyObject {
 extension SidebarActionDelegate {
 	func sidebarSelectItem(_ itemID: UUID) {}
 	func sidebarCloseItem(_ itemID: UUID) {}
+	func sidebarReloadItem(_ itemID: UUID) {}
 	func sidebarToggleMute(_ itemID: UUID) {}
 	func sidebarMoveItem(_ itemID: UUID, before nextItemID: UUID?) {}
 	func sidebarMoveItem(_ itemID: UUID, after siblingID: UUID) {}
@@ -242,52 +241,9 @@ struct SidebarTreeNode: Identifiable {
 	}
 }
 
-struct SidebarTabItem: Identifiable {
-	let id: ri_handle
-	let itemID: UUID
-	var title: String
-	var favicon: NSImage?
-	var section: SidebarSection = .today
-	var isLive: Bool = true
-	var isAwayFromAnchor: Bool = false
-	var isSleeping: Bool = false
-	var isAudible: Bool = false
-	var isMuted: Bool = false
-	var recoveryState: TabRecoveryState = .healthy
-
-	var stableID: UUID { itemID }
-
-	init(
-		id: ri_handle,
-		itemID: UUID = UUID(),
-		title: String,
-		favicon: NSImage? = nil,
-		section: SidebarSection = .today,
-		isLive: Bool = true,
-		isAwayFromAnchor: Bool = false,
-		isSleeping: Bool = false,
-		isAudible: Bool = false,
-		isMuted: Bool = false,
-		recoveryState: TabRecoveryState = .healthy
-	) {
-		self.id = id
-		self.itemID = itemID
-		self.title = title
-		self.favicon = favicon
-		self.section = section
-		self.isLive = isLive
-		self.isAwayFromAnchor = isAwayFromAnchor
-		self.isSleeping = isSleeping
-		self.isAudible = isAudible
-		self.isMuted = isMuted
-		self.recoveryState = recoveryState
-	}
-}
-
 struct SidebarSnapshot {
-	var items: [SidebarTabItem] = []
-	var activeHandle: ri_handle?
 	var activeItemID: UUID?
+	var hasActiveLiveTab = false
 	var activeSpace: SpaceRecord?
 	var activeProfile: ProfileRecord?
 	var spaces: [SidebarSpaceItem] = []
@@ -386,30 +342,9 @@ final class SidebarViewModel: ObservableObject {
 	private var dragToken: UUID?
 	private var pendingDropToken: UUID?
 
-	var items: [SidebarTabItem] { snapshot.items }
 	var favorites: [SidebarFavoriteItem] { snapshot.favorites }
 	var pinnedNodes: [SidebarTreeNode] { snapshot.pinnedNodes }
-	var todayNodes: [SidebarTreeNode] {
-		if !snapshot.todayNodes.isEmpty || !snapshot.pinnedNodes.isEmpty || !snapshot.favorites.isEmpty {
-			return snapshot.todayNodes
-		}
-		return snapshot.items.map { item in
-			SidebarTreeNode(
-				id: item.itemID,
-				kind: .tab,
-				title: item.title,
-				favicon: item.favicon,
-				isLive: item.isLive,
-				isAwayFromAnchor: item.isAwayFromAnchor,
-				isSleeping: item.isSleeping,
-				isAudible: item.isAudible,
-				isMuted: item.isMuted,
-				recoveryState: item.recoveryState,
-				depth: 0,
-				section: item.section
-			)
-		}
-	}
+	var todayNodes: [SidebarTreeNode] { snapshot.todayNodes }
 
 	var visiblePinnedNodes: [SidebarTreeNode] {
 		Self.flattenVisible(snapshot.pinnedNodes)
@@ -449,8 +384,7 @@ final class SidebarViewModel: ObservableObject {
 
 	func containsItem(_ id: UUID) -> Bool {
 		if snapshot.favorites.contains(where: { $0.id == id }) { return true }
-		if node(for: id) != nil { return true }
-		return snapshot.items.contains(where: { $0.itemID == id })
+		return node(for: id) != nil
 	}
 
 	func favorite(for id: UUID) -> SidebarFavoriteItem? {
@@ -473,56 +407,19 @@ final class SidebarViewModel: ObservableObject {
 		delegate?.sidebarPerform(command)
 	}
 
-	func selectTab(_ handle: ri_handle) {
-		guard let index = items.firstIndex(where: { $0.id == handle }) else { return }
-		finishDrag()
-		delegate?.sidebarSelectTab(index)
-	}
-
-	func selectItem(_ item: SidebarTabItem) {
-		if item.id != 0 {
-			selectTab(item.id)
-		} else {
-			finishDrag()
-			delegate?.sidebarSelectItem(item.itemID)
-		}
-	}
-
 	func selectItem(id: UUID) {
 		finishDrag()
-		if let legacy = items.first(where: { $0.itemID == id }),
-		   snapshot.pinnedNodes.isEmpty && snapshot.todayNodes.isEmpty && snapshot.favorites.isEmpty,
-		   legacy.id != 0 {
-			selectTab(legacy.id)
-		} else {
-			delegate?.sidebarSelectItem(id)
-		}
-	}
-
-	func closeTab(_ handle: ri_handle) {
-		guard let index = items.firstIndex(where: { $0.id == handle }) else { return }
-		finishDrag()
-		delegate?.sidebarCloseTab(index)
-	}
-
-	func closeItem(_ item: SidebarTabItem) {
-		if item.id != 0 {
-			closeTab(item.id)
-		} else {
-			finishDrag()
-			delegate?.sidebarCloseItem(item.itemID)
-		}
+		delegate?.sidebarSelectItem(id)
 	}
 
 	func closeItem(id: UUID) {
 		finishDrag()
-		if let legacy = items.first(where: { $0.itemID == id }),
-		   snapshot.pinnedNodes.isEmpty && snapshot.todayNodes.isEmpty && snapshot.favorites.isEmpty,
-		   legacy.id != 0 {
-			closeTab(legacy.id)
-		} else {
-			delegate?.sidebarCloseItem(id)
-		}
+		delegate?.sidebarCloseItem(id)
+	}
+
+	func reloadItem(id: UUID) {
+		finishDrag()
+		delegate?.sidebarReloadItem(id)
 	}
 
 	func resetToAnchor(_ itemID: UUID) {
@@ -896,12 +793,6 @@ final class SidebarViewModel: ObservableObject {
 		guard let draggedItemID, hasActiveDrag else { return nil }
 		guard let itemID else {
 			return canDrop(draggedItemID, at: .end) ? .end : nil
-		}
-		if snapshot.pinnedNodes.isEmpty && snapshot.todayNodes.isEmpty && snapshot.favorites.isEmpty {
-			let others = items.filter { $0.itemID != draggedItemID }
-			guard let index = others.firstIndex(where: { $0.itemID == itemID }) else { return nil }
-			if !lowerHalf { return .before(itemID) }
-			return index + 1 < others.count ? .before(others[index + 1].itemID) : .end
 		}
 		let sequenceIDs = (snapshot.favorites.map(\.id) + visiblePinnedNodes.map(\.id) + visibleTodayNodes.map(\.id))
 			.filter { $0 != draggedItemID }

@@ -870,10 +870,14 @@ enum WorkspaceSessionTests {
 				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
 				defer { coordinator.stop() }
 
-				// Dormant items (id == 0) must drag-and-drop cleanly by UUID without handle collisions.
+				// Dormant items (isLive == false) must drag-and-drop cleanly by UUID without handle collisions.
 				let window = NSApp.windows.first { $0.delegate === coordinator }!
 				let model = (window.contentView as! ArcLayoutContainerView).sidebar.model
-				precondition(model.items.allSatisfy { $0.id == 0 })
+				precondition(
+					model.visiblePinnedNodes.allSatisfy { !$0.isLive }
+						&& model.visibleTodayNodes.allSatisfy { !$0.isLive }
+						&& !model.snapshot.hasActiveLiveTab
+				)
 
 				let provider = model.beginDrag(pinB.id)
 				precondition(model.target(relativeTo: pinA.id, lowerHalf: false) == .before(pinA.id))

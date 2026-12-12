@@ -47,7 +47,7 @@ struct SidebarHeaderView: View {
 					control("arrow.right", command: .forward(), enabled: model.snapshot.canGoForward)
 					control(model.snapshot.isLoading ? "xmark" : "arrow.clockwise",
 					        command: model.snapshot.isLoading ? .stop() : .reload(),
-					        enabled: model.snapshot.activeHandle != nil)
+					        enabled: model.snapshot.hasActiveLiveTab)
 				}
 			}
 			.padding(.horizontal, 10)

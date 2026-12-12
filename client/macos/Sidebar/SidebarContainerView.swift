@@ -87,13 +87,6 @@ final class SidebarContainerView: NSView {
 		model.update(snapshot)
 	}
 
-	func update(items: [SidebarTabItem], activeHandle: ri_handle?, url: String, favicon: NSImage?,
-	            canGoBack: Bool = false, canGoForward: Bool = false, isLoading: Bool = false, animated: Bool = true) {
-		model.update(SidebarSnapshot(items: items, activeHandle: activeHandle, locationURL: url,
-		                             locationFavicon: favicon, canGoBack: canGoBack, canGoForward: canGoForward,
-		                             isLoading: isLoading, animated: animated))
-	}
-
 	func applyTheme(_ theme: SpaceTheme, animated: Bool) {
 		activeTheme = theme
 		let resolved = BrowserAppearance.resolveTheme(theme, effectiveAppearance: effectiveAppearance)
@@ -376,7 +369,8 @@ private final class SidebarResizeHandle: NSView {
 	}
 
 	override func mouseDown(with event: NSEvent) {
-		start = (event.locationInWindow.x, superview!.bounds.width)
+		guard let superview else { return }
+		start = (event.locationInWindow.x, superview.bounds.width)
 		onBegin?()
 	}
 

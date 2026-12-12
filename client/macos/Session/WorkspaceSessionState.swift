@@ -287,29 +287,6 @@ final class WorkspaceSessionState {
 		return favorites + pinned + today
 	}
 
-	func sidebarTabItems(
-		for space: SpaceRecord?,
-		recoveryStates: [UUID: TabRecoveryState] = [:]
-	) -> [SidebarTabItem] {
-		displayedTabItems(for: space).map { item in
-			let handle = tabHandles[item.id] ?? 0
-			let runtime = liveTabStates[item.id]
-			return SidebarTabItem(
-				id: handle,
-				itemID: item.id,
-				title: item.displayTitle,
-				favicon: faviconImagesByItemID[item.id],
-				section: item.section,
-				isLive: handle != 0,
-				isAwayFromAnchor: item.isAwayFromAnchor,
-				isSleeping: item.isSleeping,
-				isAudible: runtime?.isAudible ?? false,
-				isMuted: runtime?.isMuted ?? false,
-				recoveryState: recoveryStates[item.id] ?? .healthy
-			)
-		}
-	}
-
 	func sidebarSpaces() -> [SidebarSpaceItem] {
 		let profilesByID = Dictionary(uniqueKeysWithValues: snapshot.profiles.map { ($0.id, $0) })
 		let currentSpaceID = activeSpace?.id
@@ -454,9 +431,8 @@ final class WorkspaceSessionState {
 		}
 
 		return SidebarSnapshot(
-			items: sidebarTabItems(for: space, recoveryStates: recoveryStates),
-			activeHandle: activeHandle,
 			activeItemID: currentItemID,
+			hasActiveLiveTab: activeHandle != nil,
 			activeSpace: space,
 			activeProfile: activeProfile,
 			spaces: sidebarSpaces(),

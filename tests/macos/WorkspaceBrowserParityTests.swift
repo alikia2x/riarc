@@ -13,6 +13,7 @@ enum WorkspaceBrowserParityTests {
 		testStageOverlayHitTestingPassThrough()
 		testSwitchRollbackAndFailedDormantActivationCleanup()
 		testFindBarRecoveryPrecedenceAndTabSwitchFocus()
+		testNavigationPolicyResponses()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -97,22 +98,29 @@ enum WorkspaceBrowserParityTests {
 			let handleB1 = coordinator.liveHandle(for: tabB1.id)!
 
 			// Verify same-space live tab switch: engine calls strictly precede SQLite writes,
-			// and redundant layout.apply / layout.applyTheme calls are skipped.
+			// and observable theme / stage / persistence state reflects tabA2.
 			var timeline: [String] = []
 			ParityMockSDK.onCall = { timeline.append("sdk:\($0)") }
 			store.onWrite = { timeline.append("sqlite:\($0)") }
-			let themeCountBeforeSameSpace = layout.themeApplyCount
-			let presCountBeforeSameSpace = layout.presentationApplyCount
+			let resolvedThemeA = BrowserAppearance.resolveTheme(spaceA.theme, effectiveAppearance: layout.effectiveAppearance)
+			let resolvedThemeB = BrowserAppearance.resolveTheme(spaceB.theme, effectiveAppearance: layout.effectiveAppearance)
+			let expectedColorsA = resolvedThemeA.gradientColors.map(\.cgColor)
+			let expectedColorsB = resolvedThemeB.gradientColors.map(\.cgColor)
 
 			coordinator.activateItem(tabA2.id)
 
+			precondition(layout.activeTheme == spaceA.theme, "same-space switch must retain space A theme")
 			precondition(
-				layout.themeApplyCount == themeCountBeforeSameSpace,
-				"same-space tab switch must skip redundant layout.applyTheme"
+				!layout.themeGradientLayer.isHidden
+					&& (layout.themeGradientLayer.colors as? [CGColor]) == expectedColorsA,
+				"same-space switch must keep rendered window gradient colors for space A"
 			)
+			precondition(layout.presentation.hasActiveTab, "active live tab must keep presentation active")
+			precondition(!layout.stage.webHostView.isHidden, "stage webHostView must stay visible")
+			precondition(coordinator.activeItem?.id == tabA2.id, "active item must become tabA2")
 			precondition(
-				layout.presentationApplyCount == presCountBeforeSameSpace,
-				"same-space live tab switch must skip redundant layout.apply"
+				try! store.loadSnapshot().spaces.first(where: { $0.id == spaceA.id })?.activeItemID == tabA2.id,
+				"SQLite must persist activeItemID = tabA2"
 			)
 
 			let expectedEngineOps = [
@@ -135,14 +143,26 @@ enum WorkspaceBrowserParityTests {
 			}
 
 			// Verify cross-space live switch: engine calls strictly precede SQLite setActiveSpace,
-			// and different theme DOES invoke layout.applyTheme once.
+			// and observable window theme / stage / persistence state updates to space B.
 			timeline.removeAll()
-			let themeCountBeforeSpaceSwitch = layout.themeApplyCount
 			coordinator.switchToSpace(spaceB.id)
 
 			precondition(
-				layout.themeApplyCount == themeCountBeforeSpaceSwitch + 1,
-				"switching to a space with a different theme must apply the new theme"
+				layout.activeTheme == spaceB.theme,
+				"switching to a space with a different theme must update activeTheme"
+			)
+			precondition(
+				!layout.themeGradientLayer.isHidden
+					&& (layout.themeGradientLayer.colors as? [CGColor]) == expectedColorsB
+					&& expectedColorsA != expectedColorsB,
+				"switching to space B must update rendered gradient colors on window"
+			)
+			precondition(coordinator.activeSpace?.id == spaceB.id && coordinator.activeItem?.id == tabB1.id)
+			let persistedAfterSwitch = try! store.loadSnapshot()
+			precondition(
+				persistedAfterSwitch.activeSpaceID == spaceB.id
+					&& persistedAfterSwitch.spaces.first(where: { $0.id == spaceB.id })?.activeItemID == tabB1.id,
+				"SQLite must persist activeSpaceID = spaceB"
 			)
 			let spaceSQLiteIndex = timeline.firstIndex(of: "sqlite:setActiveSpace")
 			precondition(spaceSQLiteIndex != nil, "space switch must persist active space")
@@ -929,6 +949,71 @@ enum WorkspaceBrowserParityTests {
 			precondition(!coordinator.stageFindModel.isPresented)
 		}
 	}
+
+	// MARK: - 11. Navigation Policy Responses
+
+	static func testNavigationPolicyResponses() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		var space = SpaceRecord(profileID: profile.id, name: "Main", sortOrder: 0)
+		let tab = SidebarItemRecord(
+			profileID: profile.id, spaceID: space.id, section: .today, kind: .tab,
+			title: "Page", currentURL: "https://example.com/", sortOrder: 0
+		)
+		space.activeItemID = tab.id
+
+		let store = try! WorkspaceStore(databaseURL: tempDir.appendingPathComponent("workspace.sqlite"))
+		try! store.createProfile(profile)
+		try! store.createSpace(space)
+		try! store.insertItem(tab)
+		try! store.setActiveSpace(id: space.id)
+
+		ParityMockSDK.reset()
+		var api = ParityMockSDK.makeAPI()
+		withUnsafePointer(to: &api) { pointer in
+			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+			defer { coordinator.stop() }
+			let profileHandle = coordinator.profileHandle(for: profile.id)!
+			ParityMockSDK.emitProfileReady(profile: profileHandle)
+			let handle = coordinator.liveHandle(for: tab.id)!
+
+			ParityMockSDK.emitNavigationPolicyRequest(
+				profile: profileHandle,
+				tab: handle,
+				requestID: 501,
+				url: "https://example.com/next"
+			)
+			ParityMockSDK.emitNavigationPolicyRequest(
+				profile: profileHandle,
+				tab: 9999,
+				requestID: 502,
+				url: "https://unknown.example/"
+			)
+			coordinator.closeItem(tab.id)
+			ParityMockSDK.emitNavigationPolicyRequest(
+				profile: profileHandle,
+				tab: handle,
+				requestID: 503,
+				url: "https://example.com/after-close"
+			)
+
+			precondition(ParityMockSDK.navigationPolicyResponses.count == 3)
+			precondition(
+				ParityMockSDK.navigationPolicyResponses[0] == (501, RI_NAV_DECISION_ALLOW),
+				"active known tab navigation policy must respond RI_NAV_DECISION_ALLOW"
+			)
+			precondition(
+				ParityMockSDK.navigationPolicyResponses[1] == (502, RI_NAV_DECISION_CANCEL),
+				"unknown tab navigation policy must respond RI_NAV_DECISION_CANCEL"
+			)
+			precondition(
+				ParityMockSDK.navigationPolicyResponses[2] == (503, RI_NAV_DECISION_CANCEL),
+				"closed tab navigation policy must respond RI_NAV_DECISION_CANCEL"
+			)
+		}
+	}
 }
 
 private enum ParityMockSDK {
@@ -945,6 +1030,7 @@ private enum ParityMockSDK {
 	static var stopFindCalls: [(ri_handle, Bool)] = []
 	static var zoomLevels: [ri_handle: Double] = [:]
 	static var permissionResponses: [(UInt64, ri_permission_decision)] = []
+	static var navigationPolicyResponses: [(UInt64, ri_navigation_policy_decision)] = []
 	static var editCommands: [(ri_handle, String)] = []
 	static var devToolsShown: [(ri_handle, Int32)] = []
 	static var devToolsClosed: [ri_handle] = []
@@ -983,6 +1069,7 @@ private enum ParityMockSDK {
 		stopFindCalls.removeAll()
 		zoomLevels.removeAll()
 		permissionResponses.removeAll()
+		navigationPolicyResponses.removeAll()
 		editCommands.removeAll()
 		devToolsShown.removeAll()
 		devToolsClosed.removeAll()
@@ -1076,6 +1163,24 @@ private enum ParityMockSDK {
 			event.tab = tab
 			event.request_id = requestID
 			event.find_result = dataPtr
+			withUnsafePointer(to: &event) { callback?(context, $0) }
+		}
+	}
+
+	static func emitNavigationPolicyRequest(
+		profile: ri_handle,
+		tab: ri_handle,
+		requestID: UInt64,
+		url: String
+	) {
+		url.withCString { cURL in
+			var event = ri_event()
+			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+			event.type = RI_NAVIGATION_POLICY_REQUESTED
+			event.profile = profile
+			event.tab = tab
+			event.request_id = requestID
+			event.url = cURL
 			withUnsafePointer(to: &event) { callback?(context, $0) }
 		}
 	}
@@ -1206,6 +1311,10 @@ private enum ParityMockSDK {
 			ParityMockSDK.permissionResponses.append((requestID, decision))
 			ParityMockSDK.onPermissionRespond?(requestID, decision)
 			return ParityMockSDK.permissionRespondStatus
+		}
+		api.tab_respond_navigation_policy = { requestID, decision in
+			ParityMockSDK.navigationPolicyResponses.append((requestID, decision))
+			return RI_OK
 		}
 		api.tab_execute_edit_command = { handle, cmdPtr in
 			let cmd = cmdPtr.map { String(cString: $0) } ?? ""

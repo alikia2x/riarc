@@ -19,6 +19,8 @@ typedef void (^RIEventHandler)(NSDictionary<NSString *, id> *event);
 - (ri_status)goBack:(ri_handle)tab;
 - (ri_status)goForward:(ri_handle)tab;
 - (ri_status)reload:(ri_handle)tab;
+- (ri_status)respondNavigationPolicy:(uint64_t)requestID
+							decision:(ri_navigation_policy_decision)decision;
 - (ri_status)evaluateTab:(ri_handle)tab request:(uint64_t)request script:(NSString *)script;
 - (void)invalidate;
 - (void)stopEvents;

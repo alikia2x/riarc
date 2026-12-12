@@ -80,6 +80,46 @@ enum BrowserAppearance {
 		BrowserColors(isDark: appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
 	}
 
+	static func resolveDeviceRGB(_ color: NSColor, appearance: NSAppearance? = nil) -> NSColor {
+		var converted: NSColor?
+		let resolve = {
+			converted = color.usingColorSpace(.deviceRGB) ?? color.usingColorSpace(.sRGB)
+		}
+		if let appearance {
+			appearance.performAsCurrentDrawingAppearance(resolve)
+		} else if let current = NSApp?.effectiveAppearance {
+			current.performAsCurrentDrawingAppearance(resolve)
+		} else {
+			resolve()
+		}
+		if let converted {
+			var r: CGFloat = 0
+			var g: CGFloat = 0
+			var b: CGFloat = 0
+			var a: CGFloat = 1
+			converted.getRed(&r, green: &g, blue: &b, alpha: &a)
+			return NSColor(deviceRed: r, green: g, blue: b, alpha: a)
+		}
+		if let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB),
+		   let cgConverted = color.cgColor.converted(to: srgbSpace, intent: .defaultIntent, options: nil),
+		   let components = cgConverted.components,
+		   components.count >= 3 {
+			let a = components.count >= 4 ? components[3] : cgConverted.alpha
+			return NSColor(deviceRed: components[0], green: components[1], blue: components[2], alpha: a)
+		}
+		return NSColor(deviceRed: 0, green: 0, blue: 0, alpha: 1)
+	}
+
+	static func resolveSRGB(_ color: NSColor, appearance: NSAppearance? = nil) -> NSColor {
+		let device = resolveDeviceRGB(color, appearance: appearance)
+		var r: CGFloat = 0
+		var g: CGFloat = 0
+		var b: CGFloat = 0
+		var a: CGFloat = 1
+		device.getRed(&r, green: &g, blue: &b, alpha: &a)
+		return NSColor(srgbRed: r, green: g, blue: b, alpha: a)
+	}
+
 	static func resolveTheme(_ theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> ResolvedSpaceTheme {
 		let explicitDark: Bool?
 		switch theme.appearance?.lowercased() {

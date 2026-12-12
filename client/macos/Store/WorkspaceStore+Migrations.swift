@@ -1,0 +1,240 @@
+import Foundation
+import SQLite3
+
+extension WorkspaceStore {
+	func migrateIfNeeded() throws {
+		try execute(
+			"""
+			CREATE TABLE IF NOT EXISTS schema_migrations (
+				version INTEGER PRIMARY KEY,
+				applied_at REAL NOT NULL
+			);
+			"""
+		)
+
+		let currentVersion = try querySingleInt("SELECT COALESCE(MAX(version), 0) FROM schema_migrations;") ?? 0
+		if currentVersion < 1 {
+			try withTransaction {
+				try execute(
+					"""
+					CREATE TABLE IF NOT EXISTS workspace_meta (
+						key TEXT PRIMARY KEY,
+						value TEXT NOT NULL
+					);
+
+					CREATE TABLE IF NOT EXISTS profiles (
+						id TEXT PRIMARY KEY,
+						engine_key TEXT NOT NULL UNIQUE,
+						name TEXT NOT NULL,
+						sort_order INTEGER NOT NULL,
+						created_at REAL NOT NULL
+					);
+
+					CREATE TABLE IF NOT EXISTS spaces (
+						id TEXT PRIMARY KEY,
+						profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+						name TEXT NOT NULL,
+						icon_name TEXT NOT NULL,
+						theme_json TEXT NOT NULL,
+						sort_order INTEGER NOT NULL,
+						active_item_id TEXT,
+						created_at REAL NOT NULL
+					);
+
+					CREATE TABLE IF NOT EXISTS sidebar_items (
+						id TEXT PRIMARY KEY,
+						profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+						space_id TEXT REFERENCES spaces(id) ON DELETE CASCADE,
+						parent_folder_id TEXT REFERENCES sidebar_items(id) ON DELETE CASCADE,
+						section TEXT NOT NULL,
+						kind TEXT NOT NULL,
+						title TEXT NOT NULL,
+						custom_title TEXT,
+						anchor_url TEXT,
+						current_url TEXT,
+						icon_name TEXT,
+						color_tint_hex TEXT,
+						is_collapsed INTEGER NOT NULL DEFAULT 0,
+						is_unread INTEGER NOT NULL DEFAULT 0,
+						badge_text TEXT,
+						sort_order INTEGER NOT NULL,
+						created_at REAL NOT NULL,
+						last_active_at REAL
+					);
+
+					CREATE TABLE IF NOT EXISTS archives (
+						id TEXT PRIMARY KEY,
+						profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+						space_id TEXT REFERENCES spaces(id) ON DELETE SET NULL,
+						url TEXT NOT NULL,
+						title TEXT NOT NULL,
+						reason TEXT NOT NULL,
+						original_parent_folder_id TEXT,
+						original_sort_order INTEGER,
+						archived_at REAL NOT NULL
+					);
+
+					CREATE TABLE IF NOT EXISTS imported_boosts (
+						id TEXT PRIMARY KEY,
+						profile_id TEXT REFERENCES profiles(id) ON DELETE CASCADE,
+						host_pattern TEXT NOT NULL,
+						name TEXT NOT NULL,
+						css TEXT,
+						js TEXT,
+						is_enabled INTEGER NOT NULL DEFAULT 1,
+						created_at REAL NOT NULL
+					);
+
+					CREATE INDEX IF NOT EXISTS idx_sidebar_items_profile_section
+						ON sidebar_items(profile_id, section);
+					CREATE INDEX IF NOT EXISTS idx_sidebar_items_space_parent_sort
+						ON sidebar_items(space_id, parent_folder_id, sort_order);
+					CREATE INDEX IF NOT EXISTS idx_archives_profile_archived_at
+						ON archives(profile_id, archived_at);
+					"""
+				)
+
+				let stmt = try prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);")
+				defer { sqlite3_finalize(stmt) }
+				bindInt(stmt, index: 1, value: 1)
+				bindDate(stmt, index: 2, value: Date())
+				try stepDone(stmt)
+			}
+		}
+
+		if currentVersion < 2 {
+			try withTransaction {
+				try ensureColumnExists(
+					table: "archives",
+					column: "original_section",
+					definition: "TEXT NOT NULL DEFAULT 'today'"
+				)
+				try ensureColumnExists(
+					table: "archives",
+					column: "original_folder_title",
+					definition: "TEXT"
+				)
+				try ensureColumnExists(
+					table: "sidebar_items",
+					column: "saved_scroll_x",
+					definition: "REAL"
+				)
+				try ensureColumnExists(
+					table: "sidebar_items",
+					column: "saved_scroll_y",
+					definition: "REAL"
+				)
+				try ensureColumnExists(
+					table: "sidebar_items",
+					column: "is_sleeping",
+					definition: "INTEGER NOT NULL DEFAULT 0"
+				)
+
+				let stmt = try prepare(
+					"INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?);"
+				)
+				defer { sqlite3_finalize(stmt) }
+				bindInt(stmt, index: 1, value: 2)
+				bindDate(stmt, index: 2, value: Date())
+				try stepDone(stmt)
+			}
+		}
+
+		if currentVersion < 3 {
+			try withTransaction {
+				try execute(
+					"""
+					CREATE TABLE IF NOT EXISTS downloads (
+						id TEXT PRIMARY KEY,
+						sdk_download_id INTEGER,
+						profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+						file_name TEXT NOT NULL,
+						target_path TEXT NOT NULL,
+						mime_type TEXT NOT NULL,
+						received_bytes INTEGER NOT NULL,
+						total_bytes INTEGER NOT NULL,
+						state TEXT NOT NULL,
+						is_paused INTEGER NOT NULL DEFAULT 0,
+						started_at REAL NOT NULL,
+						updated_at REAL NOT NULL
+					);
+
+					CREATE INDEX IF NOT EXISTS idx_downloads_profile_updated
+						ON downloads(profile_id, updated_at DESC);
+					"""
+				)
+
+				let stmt = try prepare(
+					"INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?);"
+				)
+				defer { sqlite3_finalize(stmt) }
+				bindInt(stmt, index: 1, value: 3)
+				bindDate(stmt, index: 2, value: Date())
+				try stepDone(stmt)
+			}
+		}
+
+		if currentVersion < 4 {
+			try withTransaction {
+				try execute(
+					"""
+					CREATE TABLE IF NOT EXISTS history_entries (
+						id TEXT PRIMARY KEY,
+						profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+						url TEXT NOT NULL,
+						title TEXT NOT NULL,
+						visit_count INTEGER NOT NULL DEFAULT 1,
+						last_visited_at REAL NOT NULL,
+						UNIQUE(profile_id, url)
+					);
+
+					CREATE INDEX IF NOT EXISTS idx_history_profile_visited
+						ON history_entries(profile_id, last_visited_at DESC);
+
+					CREATE TABLE IF NOT EXISTS site_permissions (
+						profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+						origin TEXT NOT NULL,
+						permission_type INTEGER NOT NULL,
+						decision INTEGER NOT NULL,
+						updated_at REAL NOT NULL,
+						PRIMARY KEY(profile_id, origin, permission_type)
+					);
+					"""
+				)
+
+				let stmt = try prepare(
+					"INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?);"
+				)
+				defer { sqlite3_finalize(stmt) }
+				bindInt(stmt, index: 1, value: Self.currentSchemaVersion)
+				bindDate(stmt, index: 2, value: Date())
+				try stepDone(stmt)
+			}
+		}
+	}
+
+	func tableColumns(table: String) throws -> Set<String> {
+		let stmt = try prepare("PRAGMA table_info(\(table));")
+		defer { sqlite3_finalize(stmt) }
+		var columns: Set<String> = []
+		while true {
+			let rc = sqlite3_step(stmt)
+			if rc == SQLITE_ROW {
+				if let name = columnString(stmt, index: 1) {
+					columns.insert(name.lowercased())
+				}
+			} else if rc == SQLITE_DONE {
+				break
+			} else {
+				throw lastSQLiteError()
+			}
+		}
+		return columns
+	}
+
+	func ensureColumnExists(table: String, column: String, definition: String) throws {
+		let existing = try tableColumns(table: table)
+		guard !existing.contains(column.lowercased()) else { return }
+		try execute("ALTER TABLE \(table) ADD COLUMN \(column) \(definition);")
+	}
+}

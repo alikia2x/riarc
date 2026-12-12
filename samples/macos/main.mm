@@ -389,6 +389,15 @@ static NSDictionary *ResultObject(NSString *json) {
 			self.persistenceDone = YES;
 		}
 	}
+	if ([type isEqualToString:@"navigation_policy_requested"]) {
+		uint64_t requestID = [event[@"request_id"] unsignedLongLongValue];
+		BOOL knownTab = tab != 0 && ![self.closedTabs containsObject:@(tab)] &&
+						(tab == self.activeTab || self.popups[@(tab)] != nil ||
+						 [self.profileTabs.allValues containsObject:@(tab)]);
+		[self.browser
+			respondNavigationPolicy:requestID
+						   decision:knownTab ? RI_NAV_DECISION_ALLOW : RI_NAV_DECISION_CANCEL];
+	}
 	if ([type isEqualToString:@"close_requested"])
 		[self closeTab:tab];
 	[self writeReportIfReady];
@@ -424,8 +433,8 @@ static NSDictionary *ResultObject(NSString *json) {
 	if (!self.hostProbesStarted) {
 		self.hostProbesStarted = YES;
 		id<NSApplicationDelegate> delegate = NSApp.delegate;
-		if ([delegate respondsToSelector:@selector(applicationShouldHandleReopen:
-															   hasVisibleWindows:)])
+		if ([delegate
+				respondsToSelector:@selector(applicationShouldHandleReopen:hasVisibleWindows:)])
 			[delegate applicationShouldHandleReopen:NSApp hasVisibleWindows:YES];
 		if ([delegate respondsToSelector:@selector(application:openURLs:)]) {
 			NSURL *url = [NSURL URLWithString:@"/host-request"

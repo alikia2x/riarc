@@ -10,12 +10,6 @@ struct SidebarTabListView: View {
 		SidebarAppearance.adaptiveColors(for: model.snapshot.activeTheme, systemColorScheme: colorScheme)
 	}
 
-	private var isLegacyFlatMode: Bool {
-		model.snapshot.pinnedNodes.isEmpty
-			&& model.snapshot.todayNodes.isEmpty
-			&& model.snapshot.favorites.isEmpty
-	}
-
 	var body: some View {
 		GeometryReader { geometry in
 			ScrollView(.vertical) {
@@ -48,7 +42,7 @@ struct SidebarTabListView: View {
 							of: [SidebarViewModel.dragType],
 							delegate: SidebarSectionEndDropDelegate(
 								model: model,
-								target: isLegacyFlatMode ? .end : .endOfSection(.today, parentFolderID: nil)
+								target: .endOfSection(.today, parentFolderID: nil)
 							)
 						)
 						.overlay(
@@ -109,36 +103,12 @@ struct SidebarTabRowView: View {
 		self.model = model
 	}
 
-	init(item: SidebarTabItem, model: SidebarViewModel) {
-		self.node = SidebarTreeNode(
-			id: item.itemID,
-			kind: .tab,
-			title: item.title,
-			favicon: item.favicon,
-			isLive: item.isLive,
-			isAwayFromAnchor: item.isAwayFromAnchor,
-			isSleeping: item.isSleeping,
-			isAudible: item.isAudible,
-			isMuted: item.isMuted,
-			recoveryState: item.recoveryState,
-			depth: 0,
-			section: item.section
-		)
-		self.model = model
-	}
-
 	private var colors: BrowserColors {
 		SidebarAppearance.adaptiveColors(for: model.snapshot.activeTheme, systemColorScheme: colorScheme)
 	}
 
 	private var active: Bool {
-		if let activeItemID = model.snapshot.activeItemID {
-			return activeItemID == node.id
-		}
-		if let legacy = model.items.first(where: { $0.itemID == node.id }) {
-			return model.snapshot.activeHandle != nil && model.snapshot.activeHandle == legacy.id
-		}
-		return false
+		model.snapshot.activeItemID == node.id
 	}
 
 	private var fill: NSColor {
@@ -154,11 +124,6 @@ struct SidebarTabRowView: View {
 
 	private var isPinned: Bool {
 		node.section == .pinned
-	}
-
-	private var legacyHandle: ri_handle? {
-		guard let match = model.items.first(where: { $0.itemID == node.id }), match.id != 0 else { return nil }
-		return match.id
 	}
 
 	var body: some View {
@@ -300,8 +265,8 @@ struct SidebarTabRowView: View {
 				Button(node.isLive ? "Unload Tab" : "Close") { model.closeItem(id: node.id) }
 					.disabled(!node.isLive)
 			} else {
-				if let handle = legacyHandle {
-					Button("Reload Tab") { model.perform(.reload(handle)) }
+				if node.isLive {
+					Button("Reload Tab") { model.reloadItem(id: node.id) }
 				}
 				Button("Pin Tab") { model.pinItem(node.id) }
 				Button("Promote to Favorite") { model.promoteToFavorite(node.id) }

@@ -6,22 +6,62 @@ static NSString *RIString(const char *value) {
 	const ri_api_v2 *_api;
 	NSDictionary *_information;
 }
+static NSString *RIEventTypeName(ri_event_type eventType) {
+	switch (eventType) {
+	case RI_PROFILE_READY:
+		return @"profile_ready";
+	case RI_NAVIGATION_STARTED:
+		return @"navigation_started";
+	case RI_NAVIGATION_FINISHED:
+		return @"navigation_finished";
+	case RI_TITLE_CHANGED:
+		return @"title_changed";
+	case RI_SCRIPT_RESULT:
+		return @"script_result";
+	case RI_POPUP_CREATED:
+		return @"popup_created";
+	case RI_RENDERER_TERMINATED:
+		return @"renderer_terminated";
+	case RI_CLOSE_REQUESTED:
+		return @"close_requested";
+	case RI_APP_REOPEN_REQUESTED:
+		return @"app_reopen_requested";
+	case RI_OPEN_URL_REQUESTED:
+		return @"open_url_requested";
+	case RI_NEW_TAB_REQUESTED:
+		return @"new_tab_requested";
+	case RI_NEW_WINDOW_REQUESTED:
+		return @"new_window_requested";
+	case RI_FAVICON_CHANGED:
+		return @"favicon_changed";
+	case RI_LOAD_PROGRESS_CHANGED:
+		return @"load_progress_changed";
+	case RI_NAV_STATE_CHANGED:
+		return @"navigation_state_changed";
+	case RI_AUDIO_STATE_CHANGED:
+		return @"audio_state_changed";
+	case RI_NAVIGATION_POLICY_REQUESTED:
+		return @"navigation_policy_requested";
+	case RI_CONTEXT_MENU_REQUESTED:
+		return @"context_menu_requested";
+	case RI_PERMISSION_REQUESTED:
+		return @"permission_requested";
+	case RI_FIND_RESULT:
+		return @"find_result";
+	case RI_DOWNLOAD_UPDATED:
+		return @"download_updated";
+	case RI_ZOOM_CHANGED:
+		return @"zoom_changed";
+	default:
+		return @"unknown";
+	}
+}
 static void RIReceive(void *context, const ri_event *event) {
 	RIBrowser *browser = (__bridge RIBrowser *)context;
 	RIEventHandler handler = browser.eventHandler;
 	if (!handler || event->struct_size < sizeof(ri_event))
 		return;
-	NSArray *names = @[
-		@"unknown", @"profile_ready", @"navigation_started", @"navigation_finished",
-		@"title_changed", @"script_result", @"popup_created", @"renderer_terminated",
-		@"close_requested", @"app_reopen_requested", @"open_url_requested", @"new_tab_requested",
-		@"new_window_requested"
-	];
-	NSString *type = (NSUInteger)event->type < names.count ? names[event->type] : names[0];
-	if (event->type == RI_FAVICON_CHANGED)
-		type = @"favicon_changed";
-	if (event->type == RI_NAV_STATE_CHANGED)
-		type = @"navigation_state_changed";
+	NSString *type = RIEventTypeName(event->type);
 	NSMutableDictionary *value = [@{
 		@"type": type,
 		@"profile": @(event->profile),
@@ -107,6 +147,14 @@ static void RIReceive(void *context, const ri_event *event) {
 }
 - (ri_status)reload:(ri_handle)t {
 	return _api ? _api->tab_reload(t, 0) : RI_NOT_READY;
+}
+- (ri_status)respondNavigationPolicy:(uint64_t)requestID
+							decision:(ri_navigation_policy_decision)decision {
+	if (!_api)
+		return RI_NOT_READY;
+	if (!_api->tab_respond_navigation_policy)
+		return RI_UNSUPPORTED;
+	return _api->tab_respond_navigation_policy(requestID, decision);
 }
 - (ri_status)evaluateTab:(ri_handle)t request:(uint64_t)r script:(NSString *)script {
 	return _api ? _api->tab_evaluate_javascript(t, r, script.UTF8String) : RI_NOT_READY;
