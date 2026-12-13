@@ -179,6 +179,61 @@ class EngineWorkflowTests(unittest.TestCase):
             metadata_after = json.loads((sdk_root / "riarc-sdk-metadata.json").read_text())
             self.assertEqual(metadata_after["xcodeBuild"], "28A10")
 
+    def test_release_signing_requires_explicit_developer_id_identity(self):
+        script = str(REPO / "scripts/package-app.sh")
+        base_env = dict(__import__("os").environ)
+        base_env.pop("RIARC_CODESIGN_IDENTITY", None)
+        base_env.pop("RIARC_SIGN_MODE", None)
+        base_env.pop("RIARC_RELEASE", None)
+
+        missing = subprocess.run(
+            ["bash", script],
+            capture_output=True, text=True,
+            env={**base_env, "RIARC_SIGN_MODE": "release"},
+        )
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn("RIARC_CODESIGN_IDENTITY", missing.stderr)
+
+        adhoc = subprocess.run(
+            ["bash", script],
+            capture_output=True, text=True,
+            env={**base_env, "RIARC_RELEASE": "1", "RIARC_CODESIGN_IDENTITY": "-"},
+        )
+        self.assertEqual(adhoc.returncode, 2)
+        self.assertIn("Developer ID Application", adhoc.stderr)
+
+        invalid_mode = subprocess.run(
+            ["bash", script],
+            capture_output=True, text=True,
+            env={**base_env, "RIARC_SIGN_MODE": "invalid"},
+        )
+        self.assertEqual(invalid_mode.returncode, 2)
+        self.assertIn("Unknown RIARC_SIGN_MODE", invalid_mode.stderr)
+
+        # Fake security tool returning only an Apple Development certificate:
+        # release mode must reject non-Developer ID identities and never fall back.
+        with tempfile.TemporaryDirectory() as directory:
+            bin_dir = Path(directory) / "bin"
+            bin_dir.mkdir()
+            (bin_dir / "security").write_text(
+                "#!/usr/bin/env bash\n"
+                "echo '  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA \"Apple Development: test@example.com (TEAM123456)\"'\n"
+                "echo '     1 valid identities found'\n"
+            )
+            (bin_dir / "security").chmod(0o755)
+            wrong_cert = subprocess.run(
+                ["bash", script],
+                capture_output=True, text=True,
+                env={
+                    **base_env,
+                    "PATH": f"{bin_dir}:{base_env['PATH']}",
+                    "RIARC_SIGN_MODE": "release",
+                    "RIARC_CODESIGN_IDENTITY": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                },
+            )
+            self.assertEqual(wrong_cert.returncode, 2)
+            self.assertIn("Developer ID Application", wrong_cert.stderr)
+
     @staticmethod
     def copy_pipeline(repo):
         shutil.copytree(REPO / "scripts", repo / "scripts",
