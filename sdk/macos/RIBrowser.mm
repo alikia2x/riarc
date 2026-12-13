@@ -110,19 +110,6 @@ static void RIReceive(void *context, const ri_event *event) {
 			_api->struct_size >= offsetof(ri_api_v2, profile_clear_site_cookies) +
 									 sizeof(_api->profile_clear_site_cookies) &&
 			_api->profile_clear_site_cookies != NULL;
-		NSMutableDictionary *siteClearingValidation = [NSMutableDictionary dictionary];
-		if (hasClearSiteCache) {
-			siteClearingValidation[@"invalid_origin_cache"] =
-				@(_api->profile_clear_site_cache(0, "not-a-url"));
-			siteClearingValidation[@"invalid_handle_cache"] =
-				@(_api->profile_clear_site_cache(0, "https://example.com"));
-		}
-		if (hasClearSiteCookies) {
-			siteClearingValidation[@"invalid_origin_cookies"] =
-				@(_api->profile_clear_site_cookies(0, "not-a-url"));
-			siteClearingValidation[@"invalid_handle_cookies"] =
-				@(_api->profile_clear_site_cookies(0, "https://example.com"));
-		}
 		_information = @{
 			@"api_version": @(info.api_version),
 			@"engine": RIString(info.engine),
@@ -133,8 +120,7 @@ static void RIReceive(void *context, const ri_event *event) {
 				@"clear_site_data": @(hasClearSiteData),
 				@"clear_site_cache": @(hasClearSiteCache),
 				@"clear_site_cookies": @(hasClearSiteCookies)
-			},
-			@"site_clearing_validation": [siteClearingValidation copy]
+			}
 		};
 		if (_api->set_event_callback(RIReceive, (__bridge void *)self) != RI_OK)
 			return nil;

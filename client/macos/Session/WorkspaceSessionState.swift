@@ -489,7 +489,9 @@ final class WorkspaceSessionState {
 		activeSitePermissions: [SitePermissionRecord] = [],
 		canUndoWorkspace: Bool = false,
 		undoActionName: String? = nil,
-		commandBarFocusTarget: CommandBarFocusTarget = .none
+		commandBarFocusTarget: CommandBarFocusTarget = .none,
+		showFullURLInToolbar: Bool = false,
+		hapticFeedbackOnReorder: Bool = true
 	) -> SidebarSnapshot {
 		let space = activeSpace
 		let profile = activeProfile ?? snapshot.profiles.first
@@ -557,6 +559,8 @@ final class WorkspaceSessionState {
 			downloadsPresentationToken: downloadsPresentationToken,
 			libraryPresentationToken: libraryPresentationToken,
 			commandBarFocusTarget: commandBarFocusTarget,
+			showFullURLInToolbar: showFullURLInToolbar,
+			hapticFeedbackOnReorder: hapticFeedbackOnReorder,
 			animated: animated
 		)
 	}

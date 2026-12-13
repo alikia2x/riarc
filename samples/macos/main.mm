@@ -52,6 +52,7 @@ static NSDictionary *ResultObject(NSString *json) {
 @property(nonatomic, copy) NSString *testURL;
 @property(nonatomic, copy) NSString *reportPath;
 @property(nonatomic, copy) NSString *storagePhase;
+@property(nonatomic, copy) NSDictionary *siteClearingValidation;
 @end
 @implementation RiarcSample
 - (void)addMenuItem:(NSString *)title
@@ -447,6 +448,21 @@ static NSDictionary *ResultObject(NSString *json) {
 	if (!self.appReopenReceived || !self.appURLReceived)
 		return;
 	self.testFinishing = YES;
+	NSMutableDictionary *siteClearingValidation = [NSMutableDictionary dictionary];
+	NSDictionary *siteAPI = self.browser.information[@"site_clearing_api"];
+	if ([siteAPI[@"clear_site_cache"] boolValue]) {
+		siteClearingValidation[@"invalid_origin_cache"] =
+			@([self.browser clearSiteCacheForProfile:0 origin:@"not-a-url"]);
+		siteClearingValidation[@"invalid_handle_cache"] =
+			@([self.browser clearSiteCacheForProfile:0 origin:@"https://example.com"]);
+	}
+	if ([siteAPI[@"clear_site_cookies"] boolValue]) {
+		siteClearingValidation[@"invalid_origin_cookies"] =
+			@([self.browser clearSiteCookiesForProfile:0 origin:@"not-a-url"]);
+		siteClearingValidation[@"invalid_handle_cookies"] =
+			@([self.browser clearSiteCookiesForProfile:0 origin:@"https://example.com"]);
+	}
+	self.siteClearingValidation = [siteClearingValidation copy];
 	[self writeReport];
 	// Queue a JS result and close its owning tab immediately. Any callback after
 	// close is recorded as a contract failure; the SDK must invalidate it.
@@ -476,6 +492,7 @@ static NSDictionary *ResultObject(NSString *json) {
 		@"schema_version": @1,
 		@"storage_phase": self.storagePhase,
 		@"sdk": self.browser.information,
+		@"site_clearing_validation": self.siteClearingValidation ?: @{},
 		@"events": self.events,
 		@"lifecycle": @{@"client_stop_complete": @(self.stopComplete)}
 	};

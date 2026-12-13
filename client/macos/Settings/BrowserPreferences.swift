@@ -37,53 +37,12 @@ enum SettingsTab: String, CaseIterable, Identifiable, Equatable {
 
 	var preferredContentSize: NSSize {
 		switch self {
-		case .general: return NSSize(width: 680, height: 370)
-		case .profiles: return NSSize(width: 720, height: 590)
+		case .general: return NSSize(width: 680, height: 290)
+		case .profiles: return NSSize(width: 720, height: 500)
 		case .links: return NSSize(width: 680, height: 470)
 		case .shortcuts: return NSSize(width: 720, height: 560)
-		case .advanced: return NSSize(width: 680, height: 540)
+		case .advanced: return NSSize(width: 680, height: 320)
 		}
-	}
-}
-
-enum SearchEngine: String, CaseIterable, Identifiable, Codable, Equatable {
-	case google
-	case bing
-	case duckDuckGo
-	case kagi
-	case ecosia
-	case yahoo
-	case perplexity
-
-	var id: String { rawValue }
-
-	var displayName: String {
-		switch self {
-		case .google: return "Google"
-		case .bing: return "Bing"
-		case .duckDuckGo: return "DuckDuckGo"
-		case .kagi: return "Kagi"
-		case .ecosia: return "Ecosia"
-		case .yahoo: return "Yahoo"
-		case .perplexity: return "Perplexity"
-		}
-	}
-
-	var searchURLPrefix: String {
-		switch self {
-		case .google: return "https://www.google.com/search?q="
-		case .bing: return "https://www.bing.com/search?q="
-		case .duckDuckGo: return "https://duckduckgo.com/?q="
-		case .kagi: return "https://kagi.com/search?q="
-		case .ecosia: return "https://www.ecosia.org/search?q="
-		case .yahoo: return "https://search.yahoo.com/search?p="
-		case .perplexity: return "https://www.perplexity.ai/search?q="
-		}
-	}
-
-	func searchURL(for query: String) -> URL? {
-		let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-		return URL(string: searchURLPrefix + encoded)
 	}
 }
 
@@ -147,40 +106,13 @@ enum ChromiumSettingsDestination: String, CaseIterable, Identifiable, Equatable 
 	}
 
 	static let profileDataLinks: [ChromiumSettingsDestination] = [
+		.searchEngines,
 		.privacy,
 		.passwords,
 		.payments,
 		.notifications,
 		.clearBrowsingData
 	]
-}
-
-struct ProfilePreferenceRecord: Codable, Equatable {
-	var searchEngine: SearchEngine
-	var includeSearchSuggestions: Bool
-	var downloadDirectoryPath: String
-
-	static var defaultDownloadDirectoryPath: String {
-		if let url = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
-			return url.path
-		}
-		return (NSHomeDirectory() as NSString).appendingPathComponent("Downloads")
-	}
-
-	static var `default`: ProfilePreferenceRecord {
-		ProfilePreferenceRecord(
-			searchEngine: .google,
-			includeSearchSuggestions: true,
-			downloadDirectoryPath: defaultDownloadDirectoryPath
-		)
-	}
-
-	var downloadDirectoryDisplayName: String {
-		let trimmed = downloadDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard !trimmed.isEmpty else { return "Downloads" }
-		let last = URL(fileURLWithPath: trimmed).lastPathComponent
-		return last.isEmpty ? trimmed : last
-	}
 }
 
 struct ShortcutBinding: Codable, Equatable, Hashable {
@@ -213,15 +145,47 @@ struct ShortcutBinding: Codable, Equatable, Hashable {
 		case 125: key = String(UnicodeScalar(NSDownArrowFunctionKey)!)
 		case 126: key = String(UnicodeScalar(NSUpArrowFunctionKey)!)
 		default:
-			guard let chars = event.charactersIgnoringModifiers, !chars.isEmpty else { return nil }
-			let lower = chars.lowercased()
-			guard lower.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value < 0x7F }) else {
-				return nil
+			if modifiers.contains(.shift),
+			   let mapped = Self.shiftedPunctuationKeyEquivalent(forKeyCode: event.keyCode) {
+				key = mapped
+			} else {
+				guard let chars = event.charactersIgnoringModifiers, !chars.isEmpty else { return nil }
+				let lower = chars.lowercased()
+				guard lower.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value < 0x7F }) else {
+					return nil
+				}
+				key = lower
 			}
-			key = lower
 		}
 
 		self.init(keyEquivalent: key, modifiers: modifiers)
+	}
+
+	private static func shiftedPunctuationKeyEquivalent(forKeyCode keyCode: UInt16) -> String? {
+		switch keyCode {
+		case 18: return "1"
+		case 19: return "2"
+		case 20: return "3"
+		case 21: return "4"
+		case 23: return "5"
+		case 22: return "6"
+		case 26: return "7"
+		case 28: return "8"
+		case 25: return "9"
+		case 29: return "0"
+		case 24: return "="
+		case 27: return "-"
+		case 33: return "["
+		case 30: return "]"
+		case 42: return "\\"
+		case 41: return ";"
+		case 39: return "'"
+		case 43: return ","
+		case 47: return "."
+		case 44: return "/"
+		case 50: return "`"
+		default: return nil
+		}
 	}
 
 	var modifiers: NSEvent.ModifierFlags {
@@ -305,7 +269,6 @@ final class BrowserPreferences: ObservableObject {
 	static let didChangeNotification = Notification.Name("RiArcBrowserPreferencesDidChange")
 
 	private enum Key {
-		static let automaticallyCheckUpdates = "riarc.pref.general.automaticallyCheckUpdates"
 		static let warnBeforeQuitting = "riarc.pref.general.warnBeforeQuitting"
 
 		static let peekOnShiftClick = "riarc.pref.links.peekOnShiftClick"
@@ -313,16 +276,10 @@ final class BrowserPreferences: ObservableObject {
 		static let peekAllowPromoteToSplit = "riarc.pref.links.peekAllowPromoteToSplit"
 		static let dismissPeekOnSpaceSwitch = "riarc.pref.links.dismissPeekOnSpaceSwitch"
 
-		static let playSoundEffects = "riarc.pref.advanced.playSoundEffects"
 		static let hapticFeedbackOnReorder = "riarc.pref.advanced.hapticFeedbackOnReorder"
-		static let restorePreviousSession = "riarc.pref.advanced.restorePreviousSession"
-		static let allowWindowDraggingFromTopOfWebpages = "riarc.pref.advanced.allowWindowDraggingFromTopOfWebpages"
 		static let showFullURLInToolbar = "riarc.pref.advanced.showFullURLInToolbar"
 		static let stripTrackingParametersOnCopy = "riarc.pref.advanced.stripTrackingParametersOnCopy"
-		static let enablePictureInPictureOnTabLeave = "riarc.pref.advanced.enablePictureInPictureOnTabLeave"
-		static let allowWebsitesThemeData = "riarc.pref.advanced.allowWebsitesThemeData"
 
-		static let profilePreferences = "riarc.pref.profiles.records"
 		static let customShortcuts = "riarc.pref.shortcuts.customBindings"
 	}
 
@@ -330,9 +287,6 @@ final class BrowserPreferences: ObservableObject {
 	private var isHydrating = false
 
 	// MARK: General
-	@Published var automaticallyCheckUpdates: Bool {
-		didSet { persistBool(automaticallyCheckUpdates, forKey: Key.automaticallyCheckUpdates) }
-	}
 	@Published var warnBeforeQuitting: Bool {
 		didSet { persistBool(warnBeforeQuitting, forKey: Key.warnBeforeQuitting) }
 	}
@@ -352,17 +306,8 @@ final class BrowserPreferences: ObservableObject {
 	}
 
 	// MARK: Advanced
-	@Published var playSoundEffects: Bool {
-		didSet { persistBool(playSoundEffects, forKey: Key.playSoundEffects) }
-	}
 	@Published var hapticFeedbackOnReorder: Bool {
 		didSet { persistBool(hapticFeedbackOnReorder, forKey: Key.hapticFeedbackOnReorder) }
-	}
-	@Published var restorePreviousSession: Bool {
-		didSet { persistBool(restorePreviousSession, forKey: Key.restorePreviousSession) }
-	}
-	@Published var allowWindowDraggingFromTopOfWebpages: Bool {
-		didSet { persistBool(allowWindowDraggingFromTopOfWebpages, forKey: Key.allowWindowDraggingFromTopOfWebpages) }
 	}
 	@Published var showFullURLInToolbar: Bool {
 		didSet { persistBool(showFullURLInToolbar, forKey: Key.showFullURLInToolbar) }
@@ -370,15 +315,8 @@ final class BrowserPreferences: ObservableObject {
 	@Published var stripTrackingParametersOnCopy: Bool {
 		didSet { persistBool(stripTrackingParametersOnCopy, forKey: Key.stripTrackingParametersOnCopy) }
 	}
-	@Published var enablePictureInPictureOnTabLeave: Bool {
-		didSet { persistBool(enablePictureInPictureOnTabLeave, forKey: Key.enablePictureInPictureOnTabLeave) }
-	}
-	@Published var allowWebsitesThemeData: Bool {
-		didSet { persistBool(allowWebsitesThemeData, forKey: Key.allowWebsitesThemeData) }
-	}
 
-	// MARK: Profiles & Shortcuts
-	@Published private(set) var profilePreferences: [UUID: ProfilePreferenceRecord]
+	// MARK: Shortcuts
 	@Published private(set) var customShortcuts: [String: ShortcutBinding]
 
 	static let defaultShortcutDescriptors: [ShortcutCommandDescriptor] = [
@@ -592,7 +530,6 @@ final class BrowserPreferences: ObservableObject {
 		self.defaults = userDefaults
 		self.isHydrating = true
 
-		self.automaticallyCheckUpdates = Self.readBool(userDefaults, key: Key.automaticallyCheckUpdates, defaultValue: true)
 		self.warnBeforeQuitting = Self.readBool(userDefaults, key: Key.warnBeforeQuitting, defaultValue: false)
 
 		self.peekOnShiftClick = Self.readBool(userDefaults, key: Key.peekOnShiftClick, defaultValue: true)
@@ -600,27 +537,9 @@ final class BrowserPreferences: ObservableObject {
 		self.peekAllowPromoteToSplit = Self.readBool(userDefaults, key: Key.peekAllowPromoteToSplit, defaultValue: true)
 		self.dismissPeekOnSpaceSwitch = Self.readBool(userDefaults, key: Key.dismissPeekOnSpaceSwitch, defaultValue: true)
 
-		self.playSoundEffects = Self.readBool(userDefaults, key: Key.playSoundEffects, defaultValue: true)
 		self.hapticFeedbackOnReorder = Self.readBool(userDefaults, key: Key.hapticFeedbackOnReorder, defaultValue: true)
-		self.restorePreviousSession = Self.readBool(userDefaults, key: Key.restorePreviousSession, defaultValue: true)
-		self.allowWindowDraggingFromTopOfWebpages = Self.readBool(userDefaults, key: Key.allowWindowDraggingFromTopOfWebpages, defaultValue: true)
 		self.showFullURLInToolbar = Self.readBool(userDefaults, key: Key.showFullURLInToolbar, defaultValue: false)
 		self.stripTrackingParametersOnCopy = Self.readBool(userDefaults, key: Key.stripTrackingParametersOnCopy, defaultValue: true)
-		self.enablePictureInPictureOnTabLeave = Self.readBool(userDefaults, key: Key.enablePictureInPictureOnTabLeave, defaultValue: true)
-		self.allowWebsitesThemeData = Self.readBool(userDefaults, key: Key.allowWebsitesThemeData, defaultValue: false)
-
-		if let data = userDefaults.data(forKey: Key.profilePreferences),
-		   let decoded = try? JSONDecoder().decode([String: ProfilePreferenceRecord].self, from: data) {
-			var mapped: [UUID: ProfilePreferenceRecord] = [:]
-			for (rawID, record) in decoded {
-				if let id = UUID(uuidString: rawID) {
-					mapped[id] = record
-				}
-			}
-			self.profilePreferences = mapped
-		} else {
-			self.profilePreferences = [:]
-		}
 
 		if let data = userDefaults.data(forKey: Key.customShortcuts),
 		   let decoded = try? JSONDecoder().decode([String: ShortcutBinding].self, from: data) {
@@ -643,18 +562,6 @@ final class BrowserPreferences: ObservableObject {
 		postDidChange()
 	}
 
-	private func persistProfilePreferences() {
-		guard !isHydrating else { return }
-		var encodedMap: [String: ProfilePreferenceRecord] = [:]
-		for (id, record) in profilePreferences {
-			encodedMap[id.uuidString] = record
-		}
-		if let data = try? JSONEncoder().encode(encodedMap) {
-			defaults.set(data, forKey: Key.profilePreferences)
-		}
-		postDidChange()
-	}
-
 	private func persistCustomShortcuts() {
 		guard !isHydrating else { return }
 		if let data = try? JSONEncoder().encode(customShortcuts) {
@@ -665,43 +572,6 @@ final class BrowserPreferences: ObservableObject {
 
 	private func postDidChange() {
 		NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
-	}
-
-	// MARK: - Profile Preferences
-
-	func preferences(for profileID: UUID) -> ProfilePreferenceRecord {
-		profilePreferences[profileID] ?? .default
-	}
-
-	func setSearchEngine(_ engine: SearchEngine, for profileID: UUID) {
-		var record = preferences(for: profileID)
-		guard record.searchEngine != engine else { return }
-		record.searchEngine = engine
-		profilePreferences[profileID] = record
-		persistProfilePreferences()
-	}
-
-	func setIncludeSearchSuggestions(_ include: Bool, for profileID: UUID) {
-		var record = preferences(for: profileID)
-		guard record.includeSearchSuggestions != include else { return }
-		record.includeSearchSuggestions = include
-		profilePreferences[profileID] = record
-		persistProfilePreferences()
-	}
-
-	func setDownloadDirectoryPath(_ path: String, for profileID: UUID) {
-		let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard !trimmed.isEmpty else { return }
-		var record = preferences(for: profileID)
-		guard record.downloadDirectoryPath != trimmed else { return }
-		record.downloadDirectoryPath = trimmed
-		profilePreferences[profileID] = record
-		persistProfilePreferences()
-	}
-
-	func removePreferences(for profileID: UUID) {
-		guard profilePreferences.removeValue(forKey: profileID) != nil else { return }
-		persistProfilePreferences()
 	}
 
 	// MARK: - Shortcuts
@@ -828,7 +698,6 @@ final class BrowserPreferences: ObservableObject {
 
 	func resetAllPreferences() {
 		isHydrating = true
-		automaticallyCheckUpdates = true
 		warnBeforeQuitting = false
 
 		peekOnShiftClick = true
@@ -836,33 +705,22 @@ final class BrowserPreferences: ObservableObject {
 		peekAllowPromoteToSplit = true
 		dismissPeekOnSpaceSwitch = true
 
-		playSoundEffects = true
 		hapticFeedbackOnReorder = true
-		restorePreviousSession = true
-		allowWindowDraggingFromTopOfWebpages = true
 		showFullURLInToolbar = false
 		stripTrackingParametersOnCopy = true
-		enablePictureInPictureOnTabLeave = true
-		allowWebsitesThemeData = false
 
 		customShortcuts.removeAll()
 		isHydrating = false
 
 		for key in [
-			Key.automaticallyCheckUpdates,
 			Key.warnBeforeQuitting,
 			Key.peekOnShiftClick,
 			Key.peekFromPinnedAndFavorites,
 			Key.peekAllowPromoteToSplit,
 			Key.dismissPeekOnSpaceSwitch,
-			Key.playSoundEffects,
 			Key.hapticFeedbackOnReorder,
-			Key.restorePreviousSession,
-			Key.allowWindowDraggingFromTopOfWebpages,
 			Key.showFullURLInToolbar,
 			Key.stripTrackingParametersOnCopy,
-			Key.enablePictureInPictureOnTabLeave,
-			Key.allowWebsitesThemeData,
 			Key.customShortcuts
 		] {
 			defaults.removeObject(forKey: key)

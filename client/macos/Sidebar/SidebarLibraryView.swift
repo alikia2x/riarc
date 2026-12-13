@@ -105,18 +105,15 @@ struct SidebarLibraryView: View {
 			SidebarRecentArchivesView(model: model, isPresented: $isPresented, embedded: true)
 				.id(model.snapshot.activeProfile?.id)
 		case .history:
-			VStack(spacing: 0) {
-				SidebarHistoryView(model: model, isPresented: $isPresented, embedded: true)
-					.background(
-						RoundedRectangle(cornerRadius: 10, style: .continuous)
-							.fill(Color(nsColor: colors.isDark
-								? NSColor(white: 0.12, alpha: 0.55)
-								: NSColor(white: 1.0, alpha: 0.58)))
-					)
-					.padding(10)
-				Spacer(minLength: 0)
-			}
-			.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+			SidebarHistoryView(model: model, isPresented: $isPresented, embedded: true)
+				.frame(maxWidth: .infinity, maxHeight: .infinity)
+				.background(
+					RoundedRectangle(cornerRadius: 10, style: .continuous)
+						.fill(Color(nsColor: colors.isDark
+							? NSColor(white: 0.12, alpha: 0.55)
+							: NSColor(white: 1.0, alpha: 0.58)))
+				)
+				.padding(10)
 		}
 	}
 }

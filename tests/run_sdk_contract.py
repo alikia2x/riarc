@@ -255,7 +255,9 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
     site_clearing_verified = False
     if capabilities & (1 << 16):
         site_api = sdk.get("site_clearing_api")
-        site_validation = sdk.get("site_clearing_validation")
+        site_validation = report.get("site_clearing_validation")
+        if site_validation is None:
+            site_validation = sdk.get("site_clearing_validation")
         if (not isinstance(site_api, dict)
                 or site_api.get("clear_site_data") is not True
                 or site_api.get("clear_site_cache") is not True

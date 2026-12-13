@@ -154,20 +154,45 @@ extension BrowserSessionCoordinator {
 			if let lowerQuery = normalizedQuery, !queryTokens.isEmpty {
 				let titleLower = item.displayTitle.lowercased()
 				let rawTitleLower = item.title.lowercased()
-				let urlLower = urlString.lowercased()
-				let hostLower = (URL(string: urlString)?.host ?? "").lowercased()
+				let parsedURL = URLComponents(string: urlString)
+				let hostLower = (parsedURL?.host ?? URL(string: urlString)?.host ?? "").lowercased()
 				let bareHost = hostLower.hasPrefix("www.") ? String(hostLower.dropFirst(4)) : hostLower
+				let hostWithoutTLD: String
+				if let lastDot = bareHost.lastIndex(of: "."), lastDot > bareHost.startIndex {
+					hostWithoutTLD = String(bareHost[..<lastDot])
+				} else {
+					hostWithoutTLD = bareHost
+				}
+				let pathLower = (parsedURL?.path ?? URL(string: urlString)?.path ?? "").lowercased()
+				let schemelessURL: String
+				if !bareHost.isEmpty {
+					schemelessURL = bareHost + pathLower
+				} else if let schemeRange = urlString.range(of: "://") {
+					schemelessURL = String(urlString[schemeRange.upperBound...]).lowercased()
+				} else {
+					schemelessURL = urlString.lowercased()
+				}
+				let wordSearchableURL = (hostWithoutTLD.isEmpty ? schemelessURL : hostWithoutTLD + pathLower)
 
 				let allTokensMatch = queryTokens.allSatisfy { token in
-					titleLower.contains(token) || rawTitleLower.contains(token) || urlLower.contains(token)
+					if titleLower.contains(token) || rawTitleLower.contains(token) {
+						return true
+					}
+					if token.contains(".") || token.contains("/") {
+						return schemelessURL.contains(token)
+					}
+					return wordSearchableURL.contains(token)
 				}
 				guard allTokensMatch else { continue }
 
+				let hostContainsQuery = (lowerQuery.contains(".") || lowerQuery.contains("/"))
+					? bareHost.contains(lowerQuery)
+					: hostWithoutTLD.contains(lowerQuery)
 				if titleLower.hasPrefix(lowerQuery)
 					|| bareHost.hasPrefix(lowerQuery)
 					|| hostLower.hasPrefix(lowerQuery) {
 					matchTier = 3
-				} else if titleLower.contains(" " + lowerQuery) || hostLower.contains(lowerQuery) {
+				} else if titleLower.contains(" " + lowerQuery) || hostContainsQuery {
 					matchTier = 2
 				} else {
 					matchTier = 1
@@ -186,11 +211,11 @@ extension BrowserSessionCoordinator {
 		}
 
 		return candidates.sorted { lhs, rhs in
-			if lhs.recencyDate != rhs.recencyDate {
-				return lhs.recencyDate > rhs.recencyDate
-			}
 			if lhs.matchTier != rhs.matchTier {
 				return lhs.matchTier > rhs.matchTier
+			}
+			if lhs.recencyDate != rhs.recencyDate {
+				return lhs.recencyDate > rhs.recencyDate
 			}
 			if lhs.isLive != rhs.isLive {
 				return lhs.isLive
@@ -682,7 +707,59 @@ extension BrowserSessionCoordinator {
 		var seenURLs = Set<String>()
 		let normalizedActiveURL = state.activeItem?.effectiveURL.flatMap { FaviconStore.canonicalURL($0) }
 
-		let initialTabCap = omnibarCandidates.isEmpty ? maxSuggestions : min(matchedTabs.count, 3)
+		func appendOmnibarCandidate(_ candidate: ri_omnibar_candidate, allowDuplicateSearch: Bool) -> Bool {
+			let address = candidate.url.map { String(cString: $0) } ?? ""
+			let contents = candidate.contents.map { String(cString: $0) } ?? ""
+			let description = candidate.description.map { String(cString: $0) } ?? ""
+			let isSearch = candidate.is_search != 0
+			let title = (isSearch || description.isEmpty) ? contents : description
+			let fillIntoEdit = candidate.fill_into_edit.map { String(cString: $0) } ?? ""
+			if !isSearch, let normalized = FaviconStore.canonicalURL(address) {
+				if seenURLs.contains(normalized) {
+					return false
+				}
+				seenURLs.insert(normalized)
+			} else if isSearch,
+			          !allowDuplicateSearch,
+			          shouldSkipDuplicateSearchCandidate(
+						contents: contents,
+						seenURLs: seenURLs,
+						normalizedActiveURL: normalizedActiveURL
+			          ) {
+				return false
+			}
+			entries.append(.omnibar(candidateID: candidate.candidate_id, url: address, title: title))
+			keys.append("omnibar\n" + address + "\n" + fillIntoEdit)
+			let url = URL(string: address)
+			suggestions.append(
+				CommandBarSuggestion(
+					title: title,
+					detail: isSearch ? "" : (url?.host ?? ""),
+					kind: isSearch ? .search : .web,
+					faviconKey: isSearch ? nil : FaviconStore.canonicalURL(address)
+				)
+			)
+			return true
+		}
+
+		// Keep Chromium's primary typed URL/search candidate at index 0 so Enter
+		// always executes what the user typed rather than hijacking into a tab switch.
+		let primaryCandidateIndex: Int?
+		if !trimmedQuery.isEmpty, !omnibarCandidates.isEmpty {
+			let idx = omnibarCandidates.firstIndex(where: { $0.is_default != 0 }) ?? 0
+			_ = appendOmnibarCandidate(omnibarCandidates[idx], allowDuplicateSearch: true)
+			primaryCandidateIndex = idx
+		} else {
+			primaryCandidateIndex = nil
+		}
+
+		let remainingOmnibarCandidates = omnibarCandidates.enumerated()
+			.filter { $0.offset != primaryCandidateIndex }
+			.map(\.element)
+
+		let initialTabCap = remainingOmnibarCandidates.isEmpty
+			? max(0, maxSuggestions - entries.count)
+			: min(matchedTabs.count, 3)
 
 		func appendMatchedTab(_ candidate: RankedTabCandidate, limit: Int) {
 			guard entries.count < limit else { return }
@@ -709,8 +786,10 @@ extension BrowserSessionCoordinator {
 		}
 
 		let reservedForArchive = selectedArchive != nil ? 1 : 0
-		for candidate in matchedTabs.prefix(max(0, min(initialTabCap, maxSuggestions - reservedForArchive))) {
-			appendMatchedTab(candidate, limit: maxSuggestions - reservedForArchive)
+		let tabSlotLimit = min(entries.count + initialTabCap, maxSuggestions - reservedForArchive)
+		for candidate in matchedTabs {
+			guard entries.count < tabSlotLimit else { break }
+			appendMatchedTab(candidate, limit: tabSlotLimit)
 		}
 
 		let remainingForOmnibar = max(0, maxSuggestions - entries.count)
@@ -718,7 +797,7 @@ extension BrowserSessionCoordinator {
 		let selectedArchiveDuplicatedInPreview: Bool
 		if let selectedArchive, let normalized = FaviconStore.canonicalURL(selectedArchive.url) {
 			selectedArchiveDuplicatedInPreview = seenURLs.contains(normalized)
-				|| omnibarCandidates.prefix(omnibarPreviewLimit).contains { candidate in
+				|| remainingOmnibarCandidates.prefix(omnibarPreviewLimit).contains { candidate in
 					candidate.is_search == 0
 						&& candidate.url.map { FaviconStore.canonicalURL(String(cString: $0)) } == normalized
 				}
@@ -730,39 +809,11 @@ extension BrowserSessionCoordinator {
 			: remainingForOmnibar
 
 		var addedOmnibar = 0
-		for candidate in omnibarCandidates {
+		for candidate in remainingOmnibarCandidates {
 			guard addedOmnibar < omnibarLimit, entries.count < maxSuggestions else { break }
-			let address = candidate.url.map { String(cString: $0) } ?? ""
-			let contents = candidate.contents.map { String(cString: $0) } ?? ""
-			let description = candidate.description.map { String(cString: $0) } ?? ""
-			let isSearch = candidate.is_search != 0
-			let title = (isSearch || description.isEmpty) ? contents : description
-			let fillIntoEdit = candidate.fill_into_edit.map { String(cString: $0) } ?? ""
-			if !isSearch, let normalized = FaviconStore.canonicalURL(address) {
-				if seenURLs.contains(normalized) {
-					continue
-				}
-				seenURLs.insert(normalized)
-			} else if isSearch,
-			          shouldSkipDuplicateSearchCandidate(
-						contents: contents,
-						seenURLs: seenURLs,
-						normalizedActiveURL: normalizedActiveURL
-			          ) {
-				continue
+			if appendOmnibarCandidate(candidate, allowDuplicateSearch: false) {
+				addedOmnibar += 1
 			}
-			entries.append(.omnibar(candidateID: candidate.candidate_id, url: address, title: title))
-			keys.append("omnibar\n" + address + "\n" + fillIntoEdit)
-			let url = URL(string: address)
-			suggestions.append(
-				CommandBarSuggestion(
-					title: title,
-					detail: isSearch ? "" : (url?.host ?? ""),
-					kind: isSearch ? .search : .web,
-					faviconKey: isSearch ? nil : FaviconStore.canonicalURL(address)
-				)
-			)
-			addedOmnibar += 1
 		}
 
 		// Fill any remaining slots with additional matched tabs before trailing archives.

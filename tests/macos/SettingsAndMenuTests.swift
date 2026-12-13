@@ -9,6 +9,7 @@ enum SettingsAndMenuTests {
 		testArcMainMenuStructureDynamicSpacesArchivesAndMarkdown()
 		testCreateProfileModalValidationAndWindowPresentation()
 		testCoordinatorSettingsPeekQuitSplitAndCreateProfileWiring()
+		testReviewRegressionFixes()
 	}
 
 	private static func makeIsolatedDefaults() -> (UserDefaults, String) {
@@ -41,69 +42,47 @@ enum SettingsAndMenuTests {
 		let (defaults, suiteName) = makeIsolatedDefaults()
 		defer { defaults.removePersistentDomain(forName: suiteName) }
 
-		let profileID = UUID()
 		let prefs = BrowserPreferences(userDefaults: defaults)
 
-		precondition(prefs.automaticallyCheckUpdates == true)
 		precondition(prefs.warnBeforeQuitting == false)
 		precondition(prefs.peekOnShiftClick == true)
 		precondition(prefs.peekFromPinnedAndFavorites == true)
-		precondition(prefs.playSoundEffects == true)
+		precondition(prefs.peekAllowPromoteToSplit == true)
+		precondition(prefs.dismissPeekOnSpaceSwitch == true)
+		precondition(prefs.hapticFeedbackOnReorder == true)
+		precondition(prefs.showFullURLInToolbar == false)
 		precondition(prefs.stripTrackingParametersOnCopy == true)
-		precondition(prefs.allowWebsitesThemeData == false)
 
-		prefs.automaticallyCheckUpdates = false
 		prefs.warnBeforeQuitting = true
 		prefs.peekOnShiftClick = false
 		prefs.peekFromPinnedAndFavorites = false
 		prefs.peekAllowPromoteToSplit = false
 		prefs.dismissPeekOnSpaceSwitch = false
-		prefs.playSoundEffects = false
 		prefs.hapticFeedbackOnReorder = false
-		prefs.restorePreviousSession = false
-		prefs.allowWindowDraggingFromTopOfWebpages = false
 		prefs.showFullURLInToolbar = true
 		prefs.stripTrackingParametersOnCopy = false
-		prefs.enablePictureInPictureOnTabLeave = false
-		prefs.allowWebsitesThemeData = true
-
-		prefs.setSearchEngine(.kagi, for: profileID)
-		prefs.setIncludeSearchSuggestions(false, for: profileID)
-		prefs.setDownloadDirectoryPath("/tmp/RiArcDownloads", for: profileID)
 
 		// Reload from the same UserDefaults suite and confirm persistence.
 		let reloaded = BrowserPreferences(userDefaults: defaults)
-		precondition(reloaded.automaticallyCheckUpdates == false)
 		precondition(reloaded.warnBeforeQuitting == true)
 		precondition(reloaded.peekOnShiftClick == false)
 		precondition(reloaded.peekFromPinnedAndFavorites == false)
 		precondition(reloaded.peekAllowPromoteToSplit == false)
 		precondition(reloaded.dismissPeekOnSpaceSwitch == false)
-		precondition(reloaded.playSoundEffects == false)
 		precondition(reloaded.hapticFeedbackOnReorder == false)
-		precondition(reloaded.restorePreviousSession == false)
-		precondition(reloaded.allowWindowDraggingFromTopOfWebpages == false)
 		precondition(reloaded.showFullURLInToolbar == true)
 		precondition(reloaded.stripTrackingParametersOnCopy == false)
-		precondition(reloaded.enablePictureInPictureOnTabLeave == false)
-		precondition(reloaded.allowWebsitesThemeData == true)
 
-		let profilePref = reloaded.preferences(for: profileID)
-		precondition(profilePref.searchEngine == .kagi)
-		precondition(profilePref.includeSearchSuggestions == false)
-		precondition(profilePref.downloadDirectoryPath == "/tmp/RiArcDownloads")
-		precondition(profilePref.downloadDirectoryDisplayName == "RiArcDownloads")
+		// showFullURLInToolbar switches SidebarHeaderView display between host and full URL.
+		let sampleURL = "https://www.example.com/docs/guide?tab=1"
+		precondition(SidebarHeaderView.displayLocation(for: sampleURL, showFullURL: false) == "example.com")
+		precondition(SidebarHeaderView.displayLocation(for: sampleURL, showFullURL: true) == sampleURL)
 
-		// Removing profile preferences reverts that profile to defaults.
-		reloaded.removePreferences(for: profileID)
-		precondition(reloaded.preferences(for: profileID).searchEngine == .google)
-		precondition(reloaded.preferences(for: profileID).includeSearchSuggestions == true)
-
-		// Reset restores all general/links/advanced defaults.
+		// Reset restores all defaults.
 		reloaded.resetAllPreferences()
-		precondition(reloaded.automaticallyCheckUpdates == true)
 		precondition(reloaded.warnBeforeQuitting == false)
 		precondition(reloaded.peekOnShiftClick == true)
+		precondition(reloaded.hapticFeedbackOnReorder == true)
 		precondition(reloaded.stripTrackingParametersOnCopy == true)
 		precondition(reloaded.showFullURLInToolbar == false)
 	}
@@ -715,6 +694,305 @@ enum SettingsAndMenuTests {
 			             "rebound command must not still trigger from its old default shortcut")
 			precondition(prefs.resolvedCommand(for: customToggleEvent) == .toggleSidebar,
 			             "custom shortcut must resolve to the rebound command")
+		}
+	}
+
+	// MARK: - 7. Review Regression Tests
+
+	private final class TrackingClosableWindow: NSWindow {
+		var performCloseCount = 0
+
+		override func performClose(_ sender: Any?) {
+			performCloseCount += 1
+		}
+	}
+
+	private enum RegressionMockState {
+		static var createdURLsByProfile: [(ri_handle, String)] = []
+		static var eventCallback: ri_event_callback?
+		static var eventContext: UnsafeMutableRawPointer?
+		static var nextProfileHandle: ri_handle = 50
+		static var nextTabHandle: ri_handle = 200
+
+		static func reset() {
+			createdURLsByProfile = []
+			eventCallback = nil
+			eventContext = nil
+			nextProfileHandle = 50
+			nextTabHandle = 200
+		}
+	}
+
+	static func testReviewRegressionFixes() {
+		let (defaults, suiteName) = makeIsolatedDefaults()
+		defer { defaults.removePersistentDomain(forName: suiteName) }
+		let prefs = BrowserPreferences(userDefaults: defaults)
+
+		let previousMainMenu = NSApp.mainMenu
+		defer { NSApp.mainMenu = previousMainMenu }
+
+		// 1. Shifted punctuation mapping: Ctrl+Shift+= (keyCode 24, "+") matches default newSplit ("=").
+		let ctrlShiftEqualEvent = NSEvent.keyEvent(
+			with: .keyDown,
+			location: .zero,
+			modifierFlags: [.control, .shift],
+			timestamp: 0,
+			windowNumber: 0,
+			context: nil,
+			characters: "+",
+			charactersIgnoringModifiers: "+",
+			isARepeat: false,
+			keyCode: 24
+		)!
+		let recordedSplit = ShortcutBinding(event: ctrlShiftEqualEvent)
+		precondition(recordedSplit == ShortcutBinding(keyEquivalent: "=", modifiers: [.control, .shift]),
+		             "Ctrl+Shift+= must normalize shifted '+' via keyCode 24 to '='")
+		precondition(prefs.conflictingDescriptor(for: recordedSplit!, excluding: "newTab", spaces: [])?.id == "newSplit",
+		             "Ctrl+Shift+= must detect conflict with default newSplit descriptor")
+
+		// 2. SettingsWindowController embeds NSHostingView in a plain container NSView with sizingOptions == [].
+		let settingsController = SettingsWindowController(preferences: prefs)
+		let settingsContent = settingsController.window!.contentView!
+		precondition(type(of: settingsContent) == NSView.self,
+		             "Settings window contentView must be a plain container NSView")
+		precondition(settingsContent.subviews.count == 1)
+
+		// 3. CreateProfileModalPresenter breaks retain cycle and deallocates overlay upon dismiss.
+		weak var weakOverlay: CreateProfileModalOverlayHostView?
+		autoreleasepool {
+			let hostWindow = NSWindow(
+				contentRect: NSRect(x: 0, y: 0, width: 600, height: 420),
+				styleMask: [.titled, .closable],
+				backing: .buffered,
+				defer: false
+			)
+			hostWindow.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 420))
+			let overlay = CreateProfileModalPresenter.present(
+				in: hostWindow,
+				existingProfileNames: ["Default"],
+				onCreate: { _ in },
+				onCancel: {}
+			)
+			weakOverlay = overlay
+			precondition(weakOverlay != nil)
+			overlay?.cancelOperation(nil)
+			precondition(!CreateProfileModalPresenter.isPresented(in: hostWindow))
+		}
+		precondition(weakOverlay == nil, "CreateProfileModalOverlayHostView must deallocate after dismissal without retain cycle")
+
+		// 4. Haptic feedback preference gates SidebarViewModel reorder haptics.
+		let hapticModel = SidebarViewModel()
+		var hapticCount = 0
+		hapticModel.performHapticFeedback = { hapticCount += 1 }
+		let tab1ID = UUID()
+		let tab2ID = UUID()
+		let node1 = SidebarTreeNode(id: tab1ID, kind: .tab, title: "A", section: .today)
+		let node2 = SidebarTreeNode(id: tab2ID, kind: .tab, title: "B", section: .today)
+		var hapticSnap = SidebarSnapshot()
+		hapticSnap.todayNodes = [node1, node2]
+		hapticSnap.hapticFeedbackOnReorder = true
+		hapticModel.update(hapticSnap)
+		_ = hapticModel.beginDrag(tab1ID)
+		hapticModel.setDropTarget(.after(tab2ID))
+		precondition(hapticCount == 1, "crossing a drop target must trigger haptic feedback when enabled")
+		hapticModel.finishDrag()
+
+		hapticSnap.hapticFeedbackOnReorder = false
+		hapticModel.update(hapticSnap)
+		_ = hapticModel.beginDrag(tab1ID)
+		hapticModel.setDropTarget(.after(tab2ID))
+		precondition(hapticCount == 1, "disabled hapticFeedbackOnReorder must suppress reorder haptics")
+		hapticModel.finishDrag()
+
+		// 5. Coordinator tests: Cmd+W in Settings, Shift+Cmd+L toggle & Escape priority,
+		// ArcLayoutContainerView Cmd+S with Library open, multi-menu newSpace sync,
+		// profile settings routing, and offset-based ABI checks.
+		RegressionMockState.reset()
+
+		var api = makeMinimalSDKAPI()
+		api.set_event_callback = { cb, ctx in
+			RegressionMockState.eventCallback = cb
+			RegressionMockState.eventContext = ctx
+			return RI_OK
+		}
+		api.profile_open = { _, outHandle in
+			RegressionMockState.nextProfileHandle += 1
+			outHandle?.pointee = RegressionMockState.nextProfileHandle
+			return RI_OK
+		}
+		api.tab_create = { profileHandle, cURL, outHandle in
+			RegressionMockState.nextTabHandle += 1
+			outHandle?.pointee = RegressionMockState.nextTabHandle
+			RegressionMockState.createdURLsByProfile.append((profileHandle, cURL.map { String(cString: $0) } ?? ""))
+			return RI_OK
+		}
+		api.tab_attach = { _, _ in RI_OK }
+		api.tab_detach = { _ in RI_OK }
+		api.tab_set_visible = { _, _ in RI_OK }
+		api.tab_focus = { _ in RI_OK }
+		api.tab_stop_find = { _, _ in RI_OK }
+		api.profile_clear_site_data = { _, _ in RI_OK }
+		api.profile_clear_site_cache = { _, _ in RI_OK }
+		api.profile_clear_site_cookies = { _, _ in RI_OK }
+		api.tab_is_devtools_open = { _, outOpen in
+			outOpen?.pointee = 1
+			return RI_OK
+		}
+
+		let store = try! WorkspaceStore.inMemory()
+		let profile1 = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let profile2 = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 1)
+		let profile3 = ProfileRecord(engineKey: "orphan", name: "Unassigned", sortOrder: 2)
+		var space1 = SpaceRecord(profileID: profile1.id, name: "Personal", sortOrder: 0)
+		let space2 = SpaceRecord(profileID: profile2.id, name: "Work", sortOrder: 1)
+		let tab1 = SidebarItemRecord(
+			profileID: profile1.id,
+			spaceID: space1.id,
+			section: .today,
+			kind: .tab,
+			title: "Home",
+			currentURL: "https://home.example/",
+			sortOrder: 0
+		)
+		space1.activeItemID = tab1.id
+		try! store.applyImport(
+			profiles: [profile1, profile2, profile3],
+			spaces: [space1, space2],
+			items: [tab1],
+			setActiveSpaceID: space1.id
+		)
+
+		withUnsafePointer(to: &api) { ptr in
+			let coordinator = BrowserSessionCoordinator(
+				api: ptr,
+				store: store,
+				showWindow: false,
+				preferences: prefs
+			)
+			defer { coordinator.stop() }
+
+			let p1Handle = coordinator.profileHandle(for: profile1.id)!
+			var readyEvent = ri_event()
+			readyEvent.struct_size = UInt32(MemoryLayout<ri_event>.size)
+			readyEvent.type = RI_PROFILE_READY
+			readyEvent.profile = p1Handle
+			readyEvent.code = Int32(RI_OK.rawValue)
+			withUnsafePointer(to: &readyEvent) { RegressionMockState.eventCallback?(RegressionMockState.eventContext, $0) }
+
+			// 5a. Cmd+W when Settings window is key closes Settings without closing browser tab.
+			let fakeSettingsWindow = TrackingClosableWindow(
+				contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+				styleMask: [.titled, .closable],
+				backing: .buffered,
+				defer: false
+			)
+			let nonClosableWindow = TrackingClosableWindow(
+				contentRect: NSRect(x: 0, y: 0, width: 500, height: 400),
+				styleMask: [.titled],
+				backing: .buffered,
+				defer: false
+			)
+			let closeMenuItem = NSMenuItem(title: "Close Tab", action: #selector(BrowserSessionCoordinator.performMenuCommand(_:)), keyEquivalent: "w")
+			closeMenuItem.representedObject = BrowserCommand.closeTab()
+
+			coordinator.keyWindowProvider = { fakeSettingsWindow }
+			precondition(coordinator.validateMenuItem(closeMenuItem), "closable auxiliary keyWindow must validate Cmd+W")
+			coordinator.performMenuCommand(closeMenuItem)
+			precondition(fakeSettingsWindow.performCloseCount == 1, "Cmd+W must close key auxiliary window")
+			precondition(coordinator.snapshot.items.contains { $0.id == tab1.id },
+			             "Cmd+W in Settings must not close the active browser tab")
+
+			coordinator.keyWindowProvider = { nonClosableWindow }
+			precondition(!coordinator.validateMenuItem(closeMenuItem),
+			             "non-closable auxiliary keyWindow must not validate Cmd+W")
+			coordinator.keyWindowProvider = { coordinator.window }
+
+			// 5b. Shift+Cmd+L toggles Library open and closed, and Escape respects priority order.
+			precondition(!coordinator.sidebarView.model.isLibraryPresented)
+			coordinator.perform(.openLibrary)
+			precondition(coordinator.sidebarView.model.isLibraryPresented, "first Shift+Cmd+L must open Library")
+			coordinator.perform(.openLibrary)
+			precondition(!coordinator.sidebarView.model.isLibraryPresented, "second Shift+Cmd+L must toggle Library closed")
+
+			// Escape priority: CommandBar -> FindBar -> Library.
+			coordinator.openFindBar()
+			precondition(coordinator.state.liveTabStates[tab1.id]?.findState.isVisible == true)
+			coordinator.perform(.newTab)
+			precondition(!coordinator.layout.commandBar.isHidden)
+			coordinator.sidebarView.model.openLibrary(tab: .archives)
+			precondition(coordinator.sidebarView.model.isLibraryPresented)
+
+			precondition(coordinator.handleEscapeKey())
+			precondition(coordinator.layout.commandBar.isHidden
+			             && coordinator.state.liveTabStates[tab1.id]?.findState.isVisible == true
+			             && coordinator.sidebarView.model.isLibraryPresented,
+			             "Escape must dismiss Command Bar before Find Bar and Library")
+			precondition(coordinator.handleEscapeKey())
+			precondition(coordinator.state.liveTabStates[tab1.id]?.findState.isVisible == false
+			             && coordinator.sidebarView.model.isLibraryPresented,
+			             "Escape must dismiss Find Bar before Library")
+			precondition(coordinator.handleEscapeKey())
+			precondition(!coordinator.sidebarView.model.isLibraryPresented,
+			             "Escape must dismiss Library after higher-priority surfaces")
+
+			// 5c. ArcLayoutContainerView Cmd+S with Library open closes Library and hides sidebar without re-entrancy glitch.
+			coordinator.perform(.openLibrary)
+			precondition(coordinator.layout.presentation.pinned && coordinator.layout.presentation.libraryPresented)
+			coordinator.perform(.toggleSidebar)
+			precondition(!coordinator.layout.presentation.pinned && !coordinator.layout.presentation.visible,
+			             "Cmd+S with Library open must unpin and hide the sidebar cleanly")
+			precondition(!coordinator.layout.presentation.libraryPresented && !coordinator.sidebarView.model.isLibraryPresented,
+			             "Cmd+S with Library open must close Library without reverting pinned state")
+			coordinator.perform(.toggleSidebar)
+			precondition(coordinator.layout.presentation.pinned && coordinator.layout.presentation.visible)
+
+			// 5d. MainMenuController updates BOTH File -> New Space and Spaces -> New Space on shortcut override.
+			let menuController = coordinator.mainMenuController!
+			let newSpaceBinding = ShortcutBinding(keyEquivalent: "n", modifiers: [.command, .option])
+			prefs.setCustomShortcut(newSpaceBinding, for: "newSpace")
+			let fileMenu = menuController.mainMenu.items.compactMap(\.submenu).first { $0.title == "File" }!
+			let spacesMenu = menuController.spacesMenu!
+			let fileNewSpace = fileMenu.items.first { ($0.representedObject as? BrowserCommand) == .newSpace }!
+			let spacesNewSpace = spacesMenu.items.first { ($0.representedObject as? BrowserCommand) == .newSpace }!
+			precondition(fileNewSpace.keyEquivalent == "n" && fileNewSpace.keyEquivalentModifierMask == [.command, .option])
+			precondition(spacesNewSpace.keyEquivalent == "n" && spacesNewSpace.keyEquivalentModifierMask == [.command, .option],
+			             "Spaces -> New Space must also receive custom shortcut overrides")
+
+			// 5e. openInternalSettingsURL refuses 0-space profile and queues non-ready profile until RI_PROFILE_READY.
+			let beforeCount = RegressionMockState.createdURLsByProfile.count
+			coordinator.openInternalSettingsURL("chrome://settings/privacy", inProfileID: profile3.id)
+			precondition(RegressionMockState.createdURLsByProfile.count == beforeCount && coordinator.activeSpace?.id == space1.id,
+			             "profile with no Space must never silently open settings in another profile")
+
+			coordinator.openInternalSettingsURL("chrome://settings/privacy", inProfileID: profile2.id)
+			precondition(coordinator.activeSpace?.id == space2.id,
+			             "opening settings for another profile must switch to that profile's Space")
+			precondition(RegressionMockState.createdURLsByProfile.count == beforeCount,
+			             "unready profile must queue internal settings URL until RI_PROFILE_READY")
+			let p2Handle = coordinator.profileHandle(for: profile2.id)!
+			var p2Ready = ri_event()
+			p2Ready.struct_size = UInt32(MemoryLayout<ri_event>.size)
+			p2Ready.type = RI_PROFILE_READY
+			p2Ready.profile = p2Handle
+			p2Ready.code = Int32(RI_OK.rawValue)
+			withUnsafePointer(to: &p2Ready) { RegressionMockState.eventCallback?(RegressionMockState.eventContext, $0) }
+			precondition(RegressionMockState.createdURLsByProfile.last?.0 == p2Handle && RegressionMockState.createdURLsByProfile.last?.1 == "chrome://settings/privacy",
+			             "RI_PROFILE_READY must open queued internal settings URL in the requested profile")
+		}
+
+		// 6. Offset-based ABI checks allow older struct_size up to profile_clear_site_data while gating granular clearing.
+		var truncatedAPI = api
+		let clearSiteDataEnd = MemoryLayout<ri_api_v2>.offset(of: \.profile_clear_site_data)! + MemoryLayout.size(ofValue: truncatedAPI.profile_clear_site_data)
+		truncatedAPI.struct_size = UInt32(clearSiteDataEnd)
+		let abiStore = try! WorkspaceStore.inMemory()
+		try! abiStore.bootstrapIfNeeded()
+		withUnsafePointer(to: &truncatedAPI) { ptr in
+			let abiCoordinator = BrowserSessionCoordinator(api: ptr, store: abiStore, showWindow: false, preferences: prefs)
+			defer { abiCoordinator.stop() }
+			precondition(abiCoordinator.hasDevToolsStateAPI, "fields within struct_size must remain enabled")
+			precondition(abiCoordinator.hasSiteDataClearingAPI, "profile_clear_site_data within struct_size must remain enabled")
+			precondition(!abiCoordinator.hasHistorySessionAPI, "fields past struct_size must be gated off")
+			precondition(!abiCoordinator.hasGranularSiteClearingAPI, "granular site clearing past struct_size must be gated off")
 		}
 	}
 }

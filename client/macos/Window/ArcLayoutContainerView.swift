@@ -58,6 +58,7 @@ final class ArcLayoutContainerView: NSView {
     private var dockingAnimation: SidebarDockingAnimation?
     private var libraryExpansionProgress: CGFloat = 0
     private var libraryAnimation: SidebarDockingAnimation?
+    private var isClosingLibraryFromApply = false
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -332,15 +333,21 @@ final class ArcLayoutContainerView: NSView {
         if !inlineURLBar.isHidden && !resolvedPresentation.explicitlyHidden {
             resolvedPresentation.setEditingInlineURLBar(true)
         }
+        let shouldCloseLibrary = resolvedPresentation.explicitlyHidden && sidebar.model.isLibraryPresented
         if sidebar.model.isLibraryPresented && !resolvedPresentation.explicitlyHidden {
             resolvedPresentation.setLibraryPresented(true)
-        } else if resolvedPresentation.explicitlyHidden && sidebar.model.isLibraryPresented {
-            sidebar.model.closeLibrary()
+        } else if shouldCloseLibrary {
+            resolvedPresentation.libraryPresented = false
         }
         let geometryChanged = self.presentation.width != resolvedPresentation.width
             || self.presentation.pinned != resolvedPresentation.pinned
             || self.presentation.libraryPresented != resolvedPresentation.libraryPresented
         self.presentation = resolvedPresentation
+        if shouldCloseLibrary {
+            isClosingLibraryFromApply = true
+            sidebar.model.closeLibrary()
+            isClosingLibraryFromApply = false
+        }
         let targetDocking: CGFloat = resolvedPresentation.pinned ? 1 : 0
         let targetLibrary: CGFloat = resolvedPresentation.libraryPresented ? 1 : 0
         let allowAnimation = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -400,6 +407,7 @@ final class ArcLayoutContainerView: NSView {
     }
 
     private func handleLibraryPresentationChanged(_ presented: Bool) {
+        guard !isClosingLibraryFromApply else { return }
         var p = presentation
         p.setLibraryPresented(presented)
         if !presented && !p.pinned && p.hasActiveTab && p.hovered && !sidebar.shouldRetainHoverAfterInlineURLBar() {

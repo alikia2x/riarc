@@ -152,9 +152,12 @@ final class SettingsViewModel: ObservableObject {
 		}
 	}
 
+	func canOpenInternalURL(for profileID: UUID) -> Bool {
+		spaceCount(for: profileID) > 0
+	}
+
 	func deleteSelectedProfile() {
 		guard profiles.count > 1, let target = selectedProfile else { return }
-		preferences.removePreferences(for: target.id)
 		actionDelegate?.settingsDeleteProfile(target.id)
 		profiles.removeAll { $0.id == target.id }
 		if actionDelegate != nil {
@@ -165,31 +168,16 @@ final class SettingsViewModel: ObservableObject {
 
 	func openInternalURL(_ destination: ChromiumSettingsDestination, profileID: UUID? = nil) {
 		let targetProfileID = profileID ?? selectedProfile?.id
+		if let targetProfileID, !spaces.isEmpty, !canOpenInternalURL(for: targetProfileID) {
+			return
+		}
 		lastOpenedInternalURL = destination.urlString
 		actionDelegate?.settingsOpenInternalURL(destination.urlString, inProfileID: targetProfileID)
 	}
 
-	func chooseDownloadFolder(for profileID: UUID, window: NSWindow? = nil) {
-		let panel = NSOpenPanel()
-		panel.canChooseFiles = false
-		panel.canChooseDirectories = true
-		panel.canCreateDirectories = true
-		panel.allowsMultipleSelection = false
-		panel.prompt = "Select"
-		panel.message = "Choose a default download folder for this Profile."
-		let currentPath = preferences.preferences(for: profileID).downloadDirectoryPath
-		panel.directoryURL = URL(fileURLWithPath: currentPath)
-
-		let applySelection: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-			guard response == .OK, let url = panel.url else { return }
-			self?.preferences.setDownloadDirectoryPath(url.path, for: profileID)
-		}
-
-		if let window {
-			panel.beginSheetModal(for: window, completionHandler: applySelection)
-		} else {
-			applySelection(panel.runModal())
-		}
+	func openActiveProfileInternalURL(_ destination: ChromiumSettingsDestination) {
+		lastOpenedInternalURL = destination.urlString
+		actionDelegate?.settingsOpenInternalURL(destination.urlString, inProfileID: nil)
 	}
 
 	func beginRecordingShortcut(for commandID: String) {
@@ -279,6 +267,19 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
 		self.toolbar = NSToolbar(identifier: Self.toolbarIdentifier)
 
 		let initialSize = SettingsTab.general.preferredContentSize
+		let contentContainer = NSView(frame: NSRect(origin: .zero, size: initialSize))
+		if #available(macOS 13.0, *) {
+			hostingView.sizingOptions = []
+		}
+		hostingView.translatesAutoresizingMaskIntoConstraints = false
+		contentContainer.addSubview(hostingView)
+		NSLayoutConstraint.activate([
+			hostingView.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
+			hostingView.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
+			hostingView.topAnchor.constraint(equalTo: contentContainer.topAnchor),
+			hostingView.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor)
+		])
+
 		let window = NSWindow(
 			contentRect: NSRect(origin: .zero, size: initialSize),
 			styleMask: [.titled, .closable, .miniaturizable],
@@ -288,7 +289,7 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
 		window.title = SettingsTab.general.title
 		window.isReleasedWhenClosed = false
 		window.toolbarStyle = .preference
-		window.contentView = hostingView
+		window.contentView = contentContainer
 		window.setFrameAutosaveName("RiArcSettingsWindow")
 
 		super.init(window: window)

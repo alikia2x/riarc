@@ -37,7 +37,6 @@ final class SidebarContainerView: NSView {
 	private var lastMonitoredScrollTimestamp: TimeInterval?
 	private var middleClickMonitor: Any?
 	private var lastMonitoredMiddleClickTimestamp: TimeInterval?
-	private var libraryKeyMonitor: Any?
 	private var dragStateCancellable: AnyCancellable?
 	private var dragPointerTimer: Timer?
 	private var presentation = SidebarPresentation()
@@ -150,7 +149,6 @@ final class SidebarContainerView: NSView {
 		if newWindow == nil {
 			removeScrollMonitor()
 			removeMiddleClickMonitor()
-			removeLibraryKeyMonitor()
 			stopDragPointerTracking()
 		}
 	}
@@ -161,7 +159,6 @@ final class SidebarContainerView: NSView {
 		if window != nil {
 			installScrollMonitor()
 			installMiddleClickMonitor()
-			installLibraryKeyMonitor()
 			if let draggedID = model.draggedItemID, model.hasActiveDrag && model.isDraggedItemTab {
 				syncDragPointerTracking(for: draggedID)
 			}
@@ -248,32 +245,6 @@ final class SidebarContainerView: NSView {
 		if let middleClickMonitor {
 			NSEvent.removeMonitor(middleClickMonitor)
 			self.middleClickMonitor = nil
-		}
-	}
-
-	private func installLibraryKeyMonitor() {
-		guard libraryKeyMonitor == nil else { return }
-		libraryKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-			guard let self,
-			      event.keyCode == 53,
-			      event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
-			      let targetWindow = self.window,
-			      event.window === targetWindow,
-			      self.model.isLibraryPresented else {
-				return event
-			}
-			if targetWindow.firstResponder is NSTextView {
-				return event
-			}
-			self.model.closeLibrary()
-			return nil
-		}
-	}
-
-	private func removeLibraryKeyMonitor() {
-		if let libraryKeyMonitor {
-			NSEvent.removeMonitor(libraryKeyMonitor)
-			self.libraryKeyMonitor = nil
 		}
 	}
 
@@ -569,7 +540,6 @@ final class SidebarContainerView: NSView {
 	deinit {
 		removeScrollMonitor()
 		removeMiddleClickMonitor()
-		removeLibraryKeyMonitor()
 		stopDragPointerTracking()
 		dragStateCancellable?.cancel()
 		hideTimer?.invalidate()

@@ -306,7 +306,8 @@ enum CommandBarTests {
 					preconditionFailure("expected clean action row after top 4 recent tabs")
 				}
 
-				// 2. Typed query preserves previous rows while pending, then merges live/pinned/favorite/cross-space tabs by global recency.
+				// 2. Typed query preserves previous rows while pending, then keeps Chromium's primary
+				// candidate at row 0 and ranks matched tabs after index 0 by matchTier before recency.
 				commandBar.model.text = "dashboard"
 				commandBar.model.textChanged("dashboard")
 				precondition(commandBar.model.snapshot.pending)
@@ -319,21 +320,78 @@ enum CommandBarTests {
 					requestID: queryID,
 					generation: 1,
 					candidates: [
-						(id: 1, url: "https://dev.example/vocalsynth", contents: "dev.example/vocalsynth", description: "VocalSynth Web Dup", fillIntoEdit: "https://dev.example/vocalsynth", isDefault: true, isSearch: false),
-						(id: 2, url: "https://www.google.com/search?q=dashboard", contents: "dashboard", description: "Google Search", fillIntoEdit: "dashboard", isDefault: false, isSearch: true)
+						(id: 10, url: "https://www.google.com/search?q=dashboard", contents: "dashboard", description: "Google Search", fillIntoEdit: "dashboard", isDefault: true, isSearch: true),
+						(id: 11, url: "https://dev.example/vocalsynth", contents: "dev.example/vocalsynth", description: "VocalSynth Web Dup", fillIntoEdit: "https://dev.example/vocalsynth", isDefault: false, isSearch: false)
 					],
 					done: true
 				)
 
 				let typedRows = commandBar.model.snapshot.suggestions
 				precondition(typedRows.count >= 4)
-				precondition(typedRows[0].title == "Music Video Dashboard" && typedRows[0].kind == .switchToTab(spaceName: "Fun"),
-				             "typed query must rank cross-space tab matches by global lastActiveAt")
-				precondition(typedRows[1].title == "VocalSynth Training Dashboard" && typedRows[1].kind == .switchToTab(spaceName: "Dev"))
-				precondition(typedRows[2].title == "Google Gemini Dashboard" && typedRows[2].kind == .switchToTab(spaceName: nil))
+				precondition(typedRows[0].kind == .search && typedRows[0].title == "dashboard",
+				             "typed query must keep Chromium's primary candidate at index 0")
+				precondition(typedRows[1].title == "Music Video Dashboard" && typedRows[1].kind == .switchToTab(spaceName: "Fun"),
+				             "matched cross-space tabs must appear after index 0 ordered by matchTier then recency")
+				precondition(typedRows[2].title == "VocalSynth Training Dashboard" && typedRows[2].kind == .switchToTab(spaceName: "Dev"))
+				precondition(typedRows[3].title == "Google Gemini Dashboard" && typedRows[3].kind == .switchToTab(spaceName: nil))
 				precondition(!typedRows.contains { $0.title == "VocalSynth Web Dup" },
 				             "Chromium web candidate duplicating a matched tab URL must not appear twice")
-				precondition(typedRows.contains { $0.kind == .search && $0.title == "dashboard" })
+
+				// 2b. Scheme and TLD tokens ("https", "com") must not spuriously match tabs.
+				for noisyQuery in ["https", "com"] {
+					commandBar.model.text = noisyQuery
+					commandBar.model.textChanged(noisyQuery)
+					let qid = CommandBarMockSDK.omnibarQueries.last!.requestID
+					CommandBarMockSDK.emitOmnibarSnapshot(
+						session: omnibarSession,
+						requestID: qid,
+						generation: 1,
+						candidates: [
+							(id: 20, url: "https://www.google.com/search?q=\(noisyQuery)", contents: noisyQuery, description: "Google Search", fillIntoEdit: noisyQuery, isDefault: true, isSearch: true)
+						],
+						done: true
+					)
+					let rows = commandBar.model.snapshot.suggestions
+					precondition(rows.count == 1 && rows[0].kind == .search,
+					             "query '\(noisyQuery)' must not spuriously match tabs by scheme or TLD")
+				}
+
+				// 2c. matchTier outranks recency: prefix match beats a more recent substring match.
+				commandBar.model.text = "vocal"
+				commandBar.model.textChanged("vocal")
+				let vocalQueryID = CommandBarMockSDK.omnibarQueries.last!.requestID
+				CommandBarMockSDK.emitOmnibarSnapshot(
+					session: omnibarSession,
+					requestID: vocalQueryID,
+					generation: 1,
+					candidates: [
+						(id: 30, url: "https://www.google.com/search?q=vocal", contents: "vocal", description: "Google Search", fillIntoEdit: "vocal", isDefault: true, isSearch: true)
+					],
+					done: true
+				)
+				let vocalRows = commandBar.model.snapshot.suggestions
+				precondition(vocalRows.count == 2)
+				precondition(vocalRows[0].kind == .search)
+				precondition(vocalRows[1].title == "VocalSynth Training Dashboard")
+
+				// Query "g": Google Gemini Dashboard (prefix -> tier 3, t=100) must beat VocalSynth Training Dashboard (substring -> tier 1, t=200).
+				commandBar.model.text = "g"
+				commandBar.model.textChanged("g")
+				let gQueryID = CommandBarMockSDK.omnibarQueries.last!.requestID
+				CommandBarMockSDK.emitOmnibarSnapshot(
+					session: omnibarSession,
+					requestID: gQueryID,
+					generation: 1,
+					candidates: [
+						(id: 31, url: "https://www.google.com/search?q=g", contents: "g", description: "Google Search", fillIntoEdit: "g", isDefault: true, isSearch: true)
+					],
+					done: true
+				)
+				let gRows = commandBar.model.snapshot.suggestions
+				precondition(gRows.count >= 3)
+				precondition(gRows[0].kind == .search)
+				precondition(gRows[1].title == "Google Gemini Dashboard",
+				             "higher matchTier (prefix) must rank ahead of a more recent substring match")
 
 				commandBar.dismiss()
 
@@ -345,6 +403,28 @@ enum CommandBarTests {
 				             "Cmd+L Row 0 must be .web so Switch to Tab badge is suppressed on the active tab")
 				precondition(editRows[1].title == "Music Video Dashboard" && editRows[1].kind == .switchToTab(spaceName: "Fun"))
 				precondition(editRows[2].title == "VocalSynth Training Dashboard" && editRows[2].kind == .switchToTab(spaceName: "Dev"))
+				commandBar.dismiss()
+
+				// 4. Pressing Enter with default selection on a typed query accepts Chromium's primary row 0 (not a tab switch).
+				coordinator.perform(.newTab)
+				commandBar.model.text = "dashboard"
+				commandBar.model.textChanged("dashboard")
+				let submitQueryID = CommandBarMockSDK.omnibarQueries.last!.requestID
+				CommandBarMockSDK.emitOmnibarSnapshot(
+					session: omnibarSession,
+					requestID: submitQueryID,
+					generation: 1,
+					candidates: [
+						(id: 10, url: "https://www.google.com/search?q=dashboard", contents: "dashboard", description: "Google Search", fillIntoEdit: "dashboard", isDefault: true, isSearch: true)
+					],
+					done: true
+				)
+				CommandBarMockSDK.acceptedCandidateIDs = []
+				commandBar.model.submit()
+				precondition(CommandBarMockSDK.acceptedCandidateIDs == [10],
+				             "Enter on typed query must accept primary omnibar row 0 instead of switching tabs")
+				precondition(coordinator.activeSpace?.id == workSpace.id,
+				             "Enter on typed query must not switch Spaces")
 			}
 		} catch {
 			preconditionFailure("testGlobalRecencyRankingTypedTabMatchesAndEditLocationSuppression failed: \(error)")
@@ -489,6 +569,7 @@ private enum CommandBarMockSDK {
 	static var omnibarContext: UnsafeMutableRawPointer?
 	static var nextHandle: ri_handle = 500
 	static var omnibarQueries: [(session: ri_handle, requestID: UInt64, text: String)] = []
+	static var acceptedCandidateIDs: [UInt64] = []
 
 	static func reset() {
 		callback = nil
@@ -497,6 +578,7 @@ private enum CommandBarMockSDK {
 		omnibarContext = nil
 		nextHandle = 500
 		omnibarQueries = []
+		acceptedCandidateIDs = []
 	}
 
 	static func emitProfileReady(profile: ri_handle) {
@@ -608,6 +690,17 @@ private enum CommandBarMockSDK {
 		api.omnibar_query = { session, requestID, text, _, _ in
 			let queryText = text.map { String(cString: $0) } ?? ""
 			CommandBarMockSDK.omnibarQueries.append((session, requestID, queryText))
+			return RI_OK
+		}
+		api.omnibar_accept = { _, _, candidateID, targetTab, outTab in
+			CommandBarMockSDK.acceptedCandidateIDs.append(candidateID)
+			if targetTab == 0 {
+				let handle = CommandBarMockSDK.nextHandle
+				CommandBarMockSDK.nextHandle += 1
+				outTab?.pointee = handle
+			} else {
+				outTab?.pointee = targetTab
+			}
 			return RI_OK
 		}
 		api.favicon_open = { _, _, _, out in

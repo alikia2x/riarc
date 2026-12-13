@@ -76,7 +76,7 @@ private struct SidebarHistoryStreamContentView: View {
 						.font(.system(size: 12))
 						.foregroundColor(.secondary)
 				}
-				.frame(maxWidth: .infinity, minHeight: 180, maxHeight: 320)
+				.frame(maxWidth: .infinity, minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 320)
 			} else if historyModel.daySections.isEmpty {
 				VStack(spacing: 6) {
 					Image(systemName: "clock.arrow.circlepath")
@@ -86,7 +86,7 @@ private struct SidebarHistoryStreamContentView: View {
 						.font(.system(size: 12))
 						.foregroundColor(.secondary)
 				}
-				.frame(maxWidth: .infinity, minHeight: 180, maxHeight: 320)
+				.frame(maxWidth: .infinity, minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 320)
 			} else {
 				ScrollView(.vertical) {
 					LazyVStack(alignment: .leading, spacing: 2) {
@@ -147,12 +147,12 @@ private struct SidebarHistoryStreamContentView: View {
 					}
 					.padding(.bottom, 2)
 				}
-				.frame(minHeight: 180, maxHeight: 320)
+				.frame(minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 320)
 			}
 		}
 		.padding(12)
 		.frame(width: embedded ? nil : 340)
-		.frame(maxWidth: embedded ? .infinity : nil)
+		.frame(maxWidth: embedded ? .infinity : nil, maxHeight: embedded ? .infinity : nil, alignment: .topLeading)
 		.onAppear {
 			if visibilityToken == nil {
 				visibilityToken = historyModel.acquireVisibilityToken()
@@ -220,7 +220,7 @@ private struct SidebarHistoryFallbackContentView: View {
 						.font(.system(size: 12))
 						.foregroundColor(.secondary)
 				}
-				.frame(maxWidth: .infinity, minHeight: 180, maxHeight: 320)
+				.frame(maxWidth: .infinity, minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 320)
 			} else {
 				ScrollView(.vertical) {
 					LazyVStack(alignment: .leading, spacing: 2) {
@@ -252,12 +252,12 @@ private struct SidebarHistoryFallbackContentView: View {
 					}
 					.padding(.bottom, 2)
 				}
-				.frame(minHeight: 180, maxHeight: 320)
+				.frame(minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 320)
 			}
 		}
 		.padding(12)
 		.frame(width: embedded ? nil : 340)
-		.frame(maxWidth: embedded ? .infinity : nil)
+		.frame(maxWidth: embedded ? .infinity : nil, maxHeight: embedded ? .infinity : nil, alignment: .topLeading)
 		.onValueChange(of: sidebarModel.snapshot.activeProfile?.id) { _ in
 			searchQuery = ""
 		}

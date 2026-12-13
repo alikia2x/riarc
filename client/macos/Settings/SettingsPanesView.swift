@@ -81,18 +81,6 @@ private struct GeneralSettingsPane: View {
 			VStack(spacing: 14) {
 				SettingsCard(isDark: isDark) {
 					SettingsToggleRow(
-						title: "Automatically update my RiArc",
-						infoTooltip: "Checks for new RiArc releases automatically in the background.",
-						isOn: Binding(
-							get: { viewModel.preferences.automaticallyCheckUpdates },
-							set: { viewModel.preferences.automaticallyCheckUpdates = $0 }
-						),
-						isDark: isDark
-					)
-
-					SettingsRowDivider(isDark: isDark)
-
-					SettingsToggleRow(
 						title: "Warn before quitting",
 						isOn: Binding(
 							get: { viewModel.preferences.warnBeforeQuitting },
@@ -129,7 +117,7 @@ private struct GeneralSettingsPane: View {
 					SettingsRowDivider(isDark: isDark)
 
 					HStack(spacing: 12) {
-						Text("Manage your default search engine, Auto-Archive, and downloads in Profile Settings.")
+						Text("Manage Auto-Archive, Tab Sleep, and Profile browsing data in Profile Settings.")
 							.font(.system(size: 12.5))
 							.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark).opacity(0.88))
 							.fixedSize(horizontal: false, vertical: true)
@@ -330,59 +318,9 @@ private struct ProfilesSettingsPane: View {
 	}
 
 	private func profileDetailColumn(for profile: ProfileRecord) -> some View {
-		let record = viewModel.preferences.preferences(for: profile.id)
+		let canOpenSettings = viewModel.canOpenInternalURL(for: profile.id)
 		return ScrollView {
 			VStack(alignment: .leading, spacing: 12) {
-				SettingsCard(isDark: isDark) {
-					HStack {
-						Text("Search engine")
-							.font(.system(size: 13))
-							.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
-						Spacer()
-						Picker(
-							"",
-							selection: Binding(
-								get: { record.searchEngine },
-								set: { viewModel.preferences.setSearchEngine($0, for: profile.id) }
-							)
-						) {
-							ForEach(SearchEngine.allCases) { engine in
-								Text(engine.displayName).tag(engine)
-							}
-						}
-						.labelsHidden()
-						.pickerStyle(.menu)
-						.frame(width: 148)
-					}
-					.padding(.horizontal, 14)
-					.padding(.vertical, 9)
-
-					SettingsRowDivider(isDark: isDark)
-
-					HStack {
-						Text("Manage search")
-							.font(.system(size: 13))
-							.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
-						Spacer()
-						SettingsActionPillButton(title: "Search Settings", isDark: isDark) {
-							viewModel.openInternalURL(.searchEngines, profileID: profile.id)
-						}
-					}
-					.padding(.horizontal, 14)
-					.padding(.vertical, 9)
-
-					SettingsRowDivider(isDark: isDark)
-
-					SettingsToggleRow(
-						title: "Include search engine suggestions",
-						isOn: Binding(
-							get: { record.includeSearchSuggestions },
-							set: { viewModel.preferences.setIncludeSearchSuggestions($0, for: profile.id) }
-						),
-						isDark: isDark
-					)
-				}
-
 				SettingsCard(isDark: isDark) {
 					HStack {
 						HStack(spacing: 5) {
@@ -437,38 +375,6 @@ private struct ProfilesSettingsPane: View {
 					}
 					.padding(.horizontal, 14)
 					.padding(.vertical, 9)
-
-					SettingsRowDivider(isDark: isDark)
-
-					HStack {
-						Text("Download location")
-							.font(.system(size: 13))
-							.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
-						Spacer()
-						Button {
-							viewModel.chooseDownloadFolder(for: profile.id, window: NSApp.keyWindow)
-						} label: {
-							HStack(spacing: 6) {
-								Image(systemName: "folder.fill")
-									.font(.system(size: 11.5))
-									.foregroundColor(Color(red: 0.34, green: 0.68, blue: 0.98))
-								Text(record.downloadDirectoryDisplayName)
-									.font(.system(size: 12, weight: .medium))
-									.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
-									.lineLimit(1)
-							}
-							.padding(.horizontal, 10)
-							.frame(height: 26)
-							.background(
-								RoundedRectangle(cornerRadius: 6, style: .continuous)
-									.fill(SettingsSurfacePalette.secondaryButtonFill(isDark: isDark, hovered: false))
-							)
-						}
-						.buttonStyle(.plain)
-						.help(record.downloadDirectoryPath)
-					}
-					.padding(.horizontal, 14)
-					.padding(.vertical, 9)
 				}
 
 				Text("Your Data and Settings")
@@ -482,10 +388,17 @@ private struct ProfilesSettingsPane: View {
 						if index > 0 {
 							SettingsRowDivider(isDark: isDark)
 						}
-						SettingsLinkRow(destination: destination, isDark: isDark) {
+						SettingsLinkRow(destination: destination, isDark: isDark, disabled: !canOpenSettings) {
 							viewModel.openInternalURL(destination, profileID: profile.id)
 						}
 					}
+				}
+
+				if !canOpenSettings {
+					Text("Assign this Profile to a Space to open its browser settings.")
+						.font(.system(size: 11.5))
+						.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
+						.padding(.leading, 4)
 				}
 			}
 			.padding(.bottom, 8)
@@ -1030,19 +943,6 @@ private struct AdvancedSettingsPane: View {
 			VStack(spacing: 14) {
 				SettingsCard(isDark: isDark) {
 					SettingsIconToggleRow(
-						title: "Play RiArc sound effects",
-						symbolName: "speaker.wave.2.fill",
-						badgeColor: Color(red: 0.16, green: 0.52, blue: 0.96),
-						isOn: Binding(
-							get: { viewModel.preferences.playSoundEffects },
-							set: { viewModel.preferences.playSoundEffects = $0 }
-						),
-						isDark: isDark
-					)
-
-					SettingsRowDivider(isDark: isDark)
-
-					SettingsIconToggleRow(
 						title: "Haptic feedback when reordering tabs",
 						symbolName: "hand.tap.fill",
 						badgeColor: Color(red: 0.16, green: 0.52, blue: 0.96),
@@ -1052,37 +952,11 @@ private struct AdvancedSettingsPane: View {
 						),
 						isDark: isDark
 					)
-				}
-
-				SettingsCard(isDark: isDark) {
-					SettingsIconToggleRow(
-						title: "When opening RiArc, restore windows from previous session",
-						symbolName: "macwindow",
-						badgeColor: Color(red: 0.18, green: 0.78, blue: 0.34),
-						isOn: Binding(
-							get: { viewModel.preferences.restorePreviousSession },
-							set: { viewModel.preferences.restorePreviousSession = $0 }
-						),
-						isDark: isDark
-					)
 
 					SettingsRowDivider(isDark: isDark)
 
 					SettingsIconToggleRow(
-						title: "Allow window dragging from the top of webpages",
-						symbolName: "rectangle.topthird.inset.filled",
-						badgeColor: Color(red: 0.18, green: 0.78, blue: 0.34),
-						isOn: Binding(
-							get: { viewModel.preferences.allowWindowDraggingFromTopOfWebpages },
-							set: { viewModel.preferences.allowWindowDraggingFromTopOfWebpages = $0 }
-						),
-						isDark: isDark
-					)
-
-					SettingsRowDivider(isDark: isDark)
-
-					SettingsIconToggleRow(
-						title: "Show full URL when Toolbar is enabled",
+						title: "Show full URL in sidebar toolbar",
 						symbolName: "link",
 						badgeColor: Color(red: 0.94, green: 0.24, blue: 0.32),
 						isOn: Binding(
@@ -1107,35 +981,9 @@ private struct AdvancedSettingsPane: View {
 					)
 				}
 
-				SettingsCard(isDark: isDark) {
-					SettingsIconToggleRow(
-						title: "Enable Picture in Picture when you leave a video tab",
-						symbolName: "pip.enter",
-						badgeColor: Color(red: 0.68, green: 0.24, blue: 0.92),
-						isOn: Binding(
-							get: { viewModel.preferences.enablePictureInPictureOnTabLeave },
-							set: { viewModel.preferences.enablePictureInPictureOnTabLeave = $0 }
-						),
-						isDark: isDark
-					)
-
-					SettingsRowDivider(isDark: isDark)
-
-					SettingsIconToggleRow(
-						title: "Allow websites to get your theme data",
-						symbolName: "paintpalette.fill",
-						badgeColor: Color(red: 0.68, green: 0.24, blue: 0.92),
-						isOn: Binding(
-							get: { viewModel.preferences.allowWebsitesThemeData },
-							set: { viewModel.preferences.allowWebsitesThemeData = $0 }
-						),
-						isDark: isDark
-					)
-				}
-
 				HStack(spacing: 10) {
 					SettingsActionPillButton(title: "More Settings…", isDark: isDark) {
-						viewModel.openInternalURL(.allSettings)
+						viewModel.openActiveProfileInternalURL(.allSettings)
 					}
 					Spacer()
 					SettingsActionPillButton(title: "Reset Defaults", isDark: isDark) {
@@ -1254,6 +1102,7 @@ private struct SettingsIconToggleRow: View {
 private struct SettingsLinkRow: View {
 	let destination: ChromiumSettingsDestination
 	let isDark: Bool
+	var disabled: Bool = false
 	let action: () -> Void
 
 	@State private var hovered = false
@@ -1266,20 +1115,28 @@ private struct SettingsLinkRow: View {
 					symbolName: destination.symbolName,
 					color: Color(red: rgb.r, green: rgb.g, blue: rgb.b)
 				)
+				.opacity(disabled ? 0.45 : 1.0)
 				Text(destination.title)
 					.font(.system(size: 13))
-					.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
+					.foregroundColor(
+						SettingsSurfacePalette.primaryText(isDark: isDark)
+							.opacity(disabled ? 0.42 : 1.0)
+					)
 				Spacer()
 				Image(systemName: "chevron.right")
 					.font(.system(size: 11, weight: .semibold))
-					.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark).opacity(0.65))
+					.foregroundColor(
+						SettingsSurfacePalette.secondaryText(isDark: isDark)
+							.opacity(disabled ? 0.30 : 0.65)
+					)
 			}
 			.padding(.horizontal, 14)
 			.padding(.vertical, 9)
-			.background(hovered ? Color.white.opacity(isDark ? 0.05 : 0.45) : Color.clear)
+			.background((hovered && !disabled) ? Color.white.opacity(isDark ? 0.05 : 0.45) : Color.clear)
 			.contentShape(Rectangle())
 		}
 		.buttonStyle(.plain)
+		.disabled(disabled)
 		.onHover { hovered = $0 }
 	}
 }

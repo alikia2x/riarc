@@ -313,7 +313,7 @@ private struct SidebarFolderDropDelegate: DropDelegate {
 	func performDrop(info: DropInfo) -> Bool {
 		let fraction = min(1, max(0, info.location.y / SidebarAppearance.rowHeight))
 		let target = model.target(for: nodeID, verticalFraction: fraction)
-		return model.acceptDrop(providers: info.itemProviders(for: [SidebarViewModel.dragType]), target: target)
+		return model.acceptInProcessDrop(info: info, target: target)
 	}
 
 	private func updateTarget(_ info: DropInfo) {

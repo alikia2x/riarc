@@ -357,6 +357,8 @@ struct SidebarSnapshot {
 	var downloadsPresentationToken: Int = 0
 	var libraryPresentationToken: Int = 0
 	var commandBarFocusTarget: CommandBarFocusTarget = .none
+	var showFullURLInToolbar: Bool = false
+	var hapticFeedbackOnReorder: Bool = true
 	var animated = true
 
 	var stackDownloads: [DownloadRecord] {
@@ -488,6 +490,9 @@ final class SidebarViewModel: ObservableObject {
 	private(set) var folderRowFramesInSidebar: [UUID: CGRect] = [:]
 	var onFolderPreviewChanged: ((FolderHoverPreviewAnchor?) -> Void)?
 	var onLibraryPresentationChanged: ((Bool) -> Void)?
+	var performHapticFeedback: () -> Void = {
+		NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+	}
 	@Published private(set) var draggedItemID: UUID?
 	@Published private(set) var dragPointerInSidebar: CGPoint?
 	var favoritesZoneCollapseDelay: TimeInterval = 0.18
@@ -1613,6 +1618,9 @@ final class SidebarViewModel: ObservableObject {
 		}
 		if dropTarget != target {
 			dropTarget = target
+			if target != nil && hasActiveDrag {
+				triggerReorderHapticIfEnabled()
+			}
 		}
 	}
 
@@ -1675,7 +1683,15 @@ final class SidebarViewModel: ObservableObject {
 		}
 		if dropTarget != target {
 			dropTarget = target
+			if target != nil && hasActiveDrag {
+				triggerReorderHapticIfEnabled()
+			}
 		}
+	}
+
+	private func triggerReorderHapticIfEnabled() {
+		guard snapshot.hapticFeedbackOnReorder else { return }
+		performHapticFeedback()
 	}
 
 	func favoritesGridDragExited() {
@@ -2024,6 +2040,7 @@ final class SidebarViewModel: ObservableObject {
 	}
 
 	private func applyMove(itemID: UUID, target: SidebarDropTarget) {
+		triggerReorderHapticIfEnabled()
 		switch target {
 		case .before(let nextID):
 			guard nextID != itemID, containsItem(nextID) else { return }

@@ -2856,8 +2856,10 @@ extension BrowserSessionCoordinator {
 			return state.activeAttachedHandle != nil
 		case .copyCleanURL, .copyURLAsMarkdown:
 			return !SidebarHeaderView.isBlankOrEmptyURL(state.activeItem?.effectiveURL ?? "")
-		case .showHistory, .showDownloads, .openLibrary:
+		case .showHistory, .showDownloads:
 			return state.isActiveProfileReady
+		case .openLibrary:
+			return state.isActiveProfileReady || layout.sidebar.model.isLibraryPresented
 		case .openSettings:
 			return true
 		case .toggleSplitOrientation:
@@ -3242,12 +3244,20 @@ extension BrowserSessionCoordinator {
 			return true
 		}
 		if let responderView = window.firstResponder as? NSView,
+		   (window.firstResponder as? NSText)?.isEditable == true,
 		   responderView.isDescendant(of: layout.sidebar) {
 			return false
 		}
 		if let activeID = state.activeItem?.id,
 		   state.liveTabStates[activeID]?.findState.isVisible == true {
 			dismissFindBar()
+			return true
+		}
+		if layout.sidebar.model.isLibraryPresented {
+			layout.sidebar.model.closeLibrary()
+			if let attached = state.activeAttachedHandle {
+				_ = api.pointee.tab_focus?(attached)
+			}
 			return true
 		}
 		return false
@@ -3259,6 +3269,12 @@ extension BrowserSessionCoordinator {
 
 	@objc func performMenuCommand(_ item: NSMenuItem) {
 		guard let command = item.representedObject as? BrowserCommand else { return }
+		if case .closeTab(nil) = command,
+		   let keyWindow = keyWindowProvider(),
+		   keyWindow !== window {
+			keyWindow.performClose(item)
+			return
+		}
 		if command == .undoWorkspace, let text = activeEditableTextResponder() {
 			let undoSelector = NSSelectorFromString("undo:")
 			if text.responds(to: undoSelector) {
@@ -3283,6 +3299,10 @@ extension BrowserSessionCoordinator {
 	func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
 		guard let command = menuItem.representedObject as? BrowserCommand else { return false }
 		switch command {
+		case .closeTab(nil):
+			if let keyWindow = keyWindowProvider(), keyWindow !== window {
+				return keyWindow.styleMask.contains(.closable)
+			}
 		case .undoWorkspace:
 			if let text = activeEditableTextResponder() {
 				if let undoManager = text.undoManager, undoManager.canUndo {
@@ -3637,6 +3657,59 @@ extension BrowserSessionCoordinator {
 			controller.show(tab: tab)
 		} else if let tab {
 			controller.selectTab(tab, animated: false)
+		}
+	}
+
+	func openInternalSettingsURL(_ urlString: String, inProfileID profileID: UUID?) {
+		let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return }
+
+		let targetSpace: SpaceRecord
+		if let profileID {
+			if let active = state.activeSpace, active.profileID == profileID {
+				targetSpace = active
+			} else if let matched = state.snapshot.spaces
+				.sorted(by: { $0.sortOrder < $1.sortOrder })
+				.first(where: { $0.profileID == profileID }) {
+				targetSpace = matched
+			} else {
+				return
+			}
+		} else if let active = state.activeSpace ?? state.snapshot.spaces.first {
+			targetSpace = active
+		} else {
+			return
+		}
+
+		if state.activeSpace?.id != targetSpace.id {
+			switchToSpace(targetSpace.id)
+		}
+
+		let targetProfileID = targetSpace.profileID
+		if state.isProfileReady(targetProfileID),
+		   let profileHandle = state.profileHandles[targetProfileID] {
+			var handle: ri_handle = 0
+			let status = trimmed.withCString { api.pointee.tab_create?(profileHandle, $0, &handle) ?? RI_FAILED }
+			report(status, operation: "open internal settings URL")
+			if status == RI_OK, handle != 0 {
+				insertTodayTab(
+					handle: handle,
+					profileID: targetProfileID,
+					sourceItem: nil,
+					url: trimmed,
+					title: trimmed,
+					insertAtTopByDefault: true,
+					inBackground: false
+				)
+			}
+		} else {
+			state.pendingOpenURLs[targetProfileID, default: []].append(trimmed)
+			openProfileIfNeeded(targetProfileID)
+		}
+
+		if showWindow {
+			window.makeKeyAndOrderFront(nil)
+			NSApp.activate(ignoringOtherApps: true)
 		}
 	}
 

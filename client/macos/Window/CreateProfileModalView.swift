@@ -503,7 +503,7 @@ enum CreateProfileModalPresenter {
 		guard let contentView = window.contentView else { return nil }
 		dismiss(in: window)
 
-		var overlayRef: CreateProfileModalOverlayHostView?
+		weak var overlayRef: CreateProfileModalOverlayHostView?
 		let dismissOverlay: () -> Void = { [weak window] in
 			guard let window else { return }
 			if let overlay = overlayRef, overlay.superview != nil {

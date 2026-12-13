@@ -35,6 +35,14 @@ struct SidebarHeaderView: View {
 		return rawURL
 	}
 
+	static func displayLocation(for rawURL: String, showFullURL: Bool) -> String {
+		guard !isBlankOrEmptyURL(rawURL) else { return "Search or Enter URL..." }
+		if showFullURL {
+			return rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+		}
+		return displayHost(for: rawURL)
+	}
+
 	private var activeTheme: SpaceTheme {
 		model.previewedTheme ?? model.snapshot.activeTheme
 	}
@@ -48,7 +56,7 @@ struct SidebarHeaderView: View {
 	}
 
 	private var location: String {
-		Self.displayHost(for: model.snapshot.locationURL)
+		Self.displayLocation(for: model.snapshot.locationURL, showFullURL: model.snapshot.showFullURLInToolbar)
 	}
 
 	private var showZoomPill: Bool {

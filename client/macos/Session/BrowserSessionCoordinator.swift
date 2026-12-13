@@ -8,6 +8,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	let now: () -> Date
 	let preferences: BrowserPreferences
 	let copyTextToPasteboard: (String) -> Void
+	var keyWindowProvider: () -> NSWindow? = { NSApp?.keyWindow }
+	private var preferencesObserver: NSObjectProtocol?
 	var mainMenuController: MainMenuController?
 	var lastQuitWarningAt: Date?
 	static let quitWarningConfirmationWindow: TimeInterval = 2.5
@@ -80,14 +82,56 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var stagePermissionModel: StagePermissionBannerModel { layout.stage.permissionModel }
 	var stageFindModel: StageFindBarModel { layout.stage.findModel }
 
-	var hasExtendedV2API: Bool {
-		Int(api.pointee.struct_size) >= MemoryLayout<ri_api_v2>.size
+	static func apiStructHasField<T>(_ api: UnsafePointer<ri_api_v2>, _ keyPath: KeyPath<ri_api_v2, T>) -> Bool {
+		guard let offset = MemoryLayout<ri_api_v2>.offset(of: keyPath) else { return false }
+		return Int(api.pointee.struct_size) >= offset + MemoryLayout<T>.size
+	}
+
+	func hasAPIField<T>(_ keyPath: KeyPath<ri_api_v2, T>) -> Bool {
+		Self.apiStructHasField(api, keyPath)
+	}
+
+	var hasHangMonitorAPI: Bool {
+		hasAPIField(\.tab_wait_for_renderer) && api.pointee.tab_wait_for_renderer != nil
+	}
+
+	var hasDevToolsStateAPI: Bool {
+		hasAPIField(\.tab_is_devtools_open) && api.pointee.tab_is_devtools_open != nil
+	}
+
+	var hasSitePermissionsAPI: Bool {
+		hasAPIField(\.profile_set_site_permission)
+			&& api.pointee.profile_get_site_permission != nil
+			&& api.pointee.profile_set_site_permission != nil
+	}
+
+	var hasSiteDataClearingAPI: Bool {
+		hasAPIField(\.profile_clear_site_data) && api.pointee.profile_clear_site_data != nil
+	}
+
+	var hasHistoryDeleteURLAPI: Bool {
+		hasAPIField(\.profile_delete_history_url) && api.pointee.profile_delete_history_url != nil
+	}
+
+	var hasHistoryClearAPI: Bool {
+		hasAPIField(\.profile_clear_history) && api.pointee.profile_clear_history != nil
+	}
+
+	var hasPublicSuffixAPI: Bool {
+		hasAPIField(\.url_same_registrable_domain) && api.pointee.url_same_registrable_domain != nil
+	}
+
+	var hasGranularSiteClearingAPI: Bool {
+		hasAPIField(\.profile_clear_site_cache)
+			&& hasAPIField(\.profile_clear_site_cookies)
+			&& api.pointee.profile_clear_site_cache != nil
+			&& api.pointee.profile_clear_site_cookies != nil
 	}
 
 	func liveHandle(for itemID: UUID) -> ri_handle? { state.tabHandles[itemID] }
 	func runtimeState(for itemID: UUID) -> LiveTabRuntimeState? { state.liveTabStates[itemID] }
 	func isDevToolsOpen(for handle: ri_handle) -> Bool {
-		guard hasExtendedV2API, let query = api.pointee.tab_is_devtools_open else {
+		guard hasDevToolsStateAPI, let query = api.pointee.tab_is_devtools_open else {
 			return false
 		}
 		var open: Int32 = 0
@@ -262,10 +306,20 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			NSApp.activate(ignoringOtherApps: true)
 		}
 		mainMenuController = MainMenuController.install(with: self, preferences: preferences)
+		preferencesObserver = NotificationCenter.default.addObserver(
+			forName: BrowserPreferences.didChangeNotification,
+			object: preferences,
+			queue: .main
+		) { [weak self] _ in
+			self?.refresh()
+		}
 		start()
 	}
 
 	deinit {
+		if let preferencesObserver {
+			NotificationCenter.default.removeObserver(preferencesObserver)
+		}
 		autoArchiveTimer?.invalidate()
 	}
 
@@ -280,6 +334,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	}
 
 	func stop() {
+		if let preferencesObserver {
+			NotificationCenter.default.removeObserver(preferencesObserver)
+			self.preferencesObserver = nil
+		}
 		autoArchiveTimer?.invalidate()
 		autoArchiveTimer = nil
 		tabSleepManager.stop()
@@ -414,7 +472,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			activeSitePermissions: activeSitePermissionsForCurrentTab(),
 			canUndoWorkspace: undoStack.canUndo,
 			undoActionName: undoStack.undoActionName,
-			commandBarFocusTarget: focusTarget
+			commandBarFocusTarget: focusTarget,
+			showFullURLInToolbar: preferences.showFullURLInToolbar,
+			hapticFeedbackOnReorder: preferences.hapticFeedbackOnReorder
 		)
 		layout.sidebar.update(sidebarSnapshot)
 		layout.updateLoadingProgress(
@@ -547,7 +607,7 @@ extension BrowserSessionCoordinator: TabSleepDelegate {
 
 extension BrowserSessionCoordinator: TabRecoveryMonitorDelegate {
 	func requestWaitForUnresponsiveTab(itemID: UUID) {
-		guard hasExtendedV2API, let handle = state.tabHandles[itemID] else { return }
+		guard hasHangMonitorAPI, let handle = state.tabHandles[itemID] else { return }
 		let status = api.pointee.tab_wait_for_renderer?(handle) ?? RI_UNSUPPORTED
 		if status != RI_UNSUPPORTED && status != RI_INVALID_HANDLE {
 			report(status, operation: "wait for unresponsive renderer")
@@ -594,7 +654,7 @@ let receiveHistoryPage: ri_history_callback = { context, page in
 @_cdecl("riarc_client_start_v2")
 public func riarcClientStart(_ api: UnsafePointer<ri_api_v2>?) -> Int32 {
 	guard let api, api.pointee.api_version == RI_API_VERSION_2,
-	      Int(api.pointee.struct_size) >= MemoryLayout<ri_api_v2>.size,
+	      BrowserSessionCoordinator.apiStructHasField(api, \.omnibar_accept),
 	      api.pointee.omnibar_open != nil, api.pointee.omnibar_query != nil,
 	      api.pointee.omnibar_accept != nil, api.pointee.omnibar_cancel != nil,
 	      api.pointee.omnibar_close != nil else { return 1 }

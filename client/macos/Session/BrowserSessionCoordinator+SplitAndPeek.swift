@@ -40,7 +40,7 @@ extension BrowserSessionCoordinator {
 		guard let referenceHTTPURL else {
 			return false
 		}
-		if hasExtendedV2API, let sameDomainFn = api.pointee.url_same_registrable_domain {
+		if hasPublicSuffixAPI, let sameDomainFn = api.pointee.url_same_registrable_domain {
 			var sameSite: Int32 = 0
 			let status = targetHTTPURL.withCString { cTarget in
 				referenceHTTPURL.withCString { cRef in

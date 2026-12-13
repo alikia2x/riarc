@@ -399,6 +399,11 @@ extension BrowserSessionCoordinator {
 	}
 
 	func openLibraryView() {
+		if layout.sidebar.model.isLibraryPresented {
+			layout.sidebar.model.closeLibrary()
+			refresh()
+			return
+		}
 		try? reloadSnapshot(refreshing: .all)
 		state.libraryPresentationToken &+= 1
 		refresh()
@@ -422,7 +427,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	func activeSitePermissionsForCurrentTab() -> [SitePermissionRecord] {
-		guard hasExtendedV2API,
+		guard hasSitePermissionsAPI,
 		      let queryPermission = api.pointee.profile_get_site_permission,
 		      let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
 		      state.isProfileReady(profileID),
@@ -469,7 +474,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	func setSitePermission(origin: String, permissionType: Int32, decision: Int32) {
-		guard hasExtendedV2API,
+		guard hasSitePermissionsAPI,
 		      let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
 		      let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin),
 		      state.isProfileReady(profileID),
@@ -494,7 +499,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	func resetSitePermission(origin: String, permissionType: Int32) {
-		guard hasExtendedV2API,
+		guard hasSitePermissionsAPI,
 		      let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
 		      let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin),
 		      state.isProfileReady(profileID),
@@ -513,7 +518,7 @@ extension BrowserSessionCoordinator {
 	func clearSiteData(origin: String) {
 		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
 		      let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin) else { return }
-		if hasExtendedV2API,
+		if hasSiteDataClearingAPI,
 		   state.isProfileReady(profileID),
 		   let profileHandle = state.profileHandles[profileID] {
 			let clearStatus = normalizedOrigin.withCString { cOrigin in
@@ -554,7 +559,7 @@ extension BrowserSessionCoordinator {
 	func clearSiteCache(origin: String) {
 		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
 		      let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin),
-		      hasExtendedV2API,
+		      hasGranularSiteClearingAPI,
 		      state.isProfileReady(profileID),
 		      let profileHandle = state.profileHandles[profileID] else {
 			return
@@ -571,7 +576,7 @@ extension BrowserSessionCoordinator {
 	func clearSiteCookies(origin: String) {
 		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
 		      let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin),
-		      hasExtendedV2API,
+		      hasGranularSiteClearingAPI,
 		      state.isProfileReady(profileID),
 		      let profileHandle = state.profileHandles[profileID] else {
 			return
@@ -673,7 +678,7 @@ extension BrowserSessionCoordinator {
 	func deleteHistoryURL(_ url: String, fallbackRecordID: UUID?, profileID: UUID) {
 		let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !trimmedURL.isEmpty else { return }
-		if hasExtendedV2API,
+		if hasHistoryDeleteURLAPI,
 		   state.isProfileReady(profileID),
 		   let profileHandle = state.profileHandles[profileID] {
 			let status = trimmedURL.withCString { cURL in
@@ -719,7 +724,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	func clearHistory(for profileID: UUID) {
-		if hasExtendedV2API,
+		if hasHistoryClearAPI,
 		   state.isProfileReady(profileID),
 		   let profileHandle = state.profileHandles[profileID] {
 			let status = api.pointee.profile_clear_history?(profileHandle) ?? RI_UNSUPPORTED
@@ -738,7 +743,7 @@ extension BrowserSessionCoordinator {
 	// MARK: - Live Chromium History Sessions
 
 	var hasHistorySessionAPI: Bool {
-		hasExtendedV2API
+		hasAPIField(\.history_cancel)
 			&& api.pointee.history_open != nil
 			&& api.pointee.history_close != nil
 			&& api.pointee.history_query != nil

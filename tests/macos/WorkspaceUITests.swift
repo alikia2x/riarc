@@ -377,8 +377,11 @@ enum WorkspaceUITests {
 				precondition(coordinator.sidebarView.model.isLibraryPresented && coordinator.sidebarView.model.selectedLibraryTab == .downloads,
 				             "Cmd+Shift+J must open Library to Downloads tab")
 				coordinator.perform(.openLibrary)
+				precondition(!coordinator.sidebarView.model.isLibraryPresented,
+				             "openLibrary while Library is already open must toggle Library closed")
+				coordinator.perform(.openLibrary)
 				precondition(coordinator.sidebarView.model.isLibraryPresented && coordinator.sidebarView.model.selectedLibraryTab == .archives,
-				             "openLibrary must open Library to Archives tab")
+				             "openLibrary when closed must open Library to Archives tab")
 
 				// Space switching commands
 				coordinator.perform(.selectSpace(2))

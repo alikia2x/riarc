@@ -42,7 +42,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 	private var spacesDynamicEndMarker: NSMenuItem!
 	private var archiveDynamicStartMarker: NSMenuItem!
 	private var archiveDynamicEndMarker: NSMenuItem!
-	private var shortcutMenuItemsByID: [String: NSMenuItem] = [:]
+	private var shortcutMenuItemsByID: [String: [NSMenuItem]] = [:]
 
 	@discardableResult
 	static func install(
@@ -142,7 +142,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			item.representedObject = command
 			item.keyEquivalentModifierMask = modifierMaskOverride ?? command.keyEquivalentModifierMask
 			if let shortcutID {
-				shortcutMenuItemsByID[shortcutID] = item
+				shortcutMenuItemsByID[shortcutID, default: []].append(item)
 			}
 			return item
 		}
@@ -181,7 +181,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		)
 		settingsItem.target = self
 		settingsItem.keyEquivalentModifierMask = .command
-		shortcutMenuItemsByID["openSettings"] = settingsItem
+		shortcutMenuItemsByID["openSettings", default: []].append(settingsItem)
 
 		appMenu.addItem(NSMenuItem.separator())
 
@@ -260,7 +260,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		)
 		copyMarkdownItem.target = self
 		copyMarkdownItem.keyEquivalentModifierMask = [.command, .option, .shift]
-		shortcutMenuItemsByID["copyURLAsMarkdown"] = copyMarkdownItem
+		shortcutMenuItemsByID["copyURLAsMarkdown", default: []].append(copyMarkdownItem)
 
 		let pasteItem = editMenu.addItem(withTitle: "Paste", action: NSSelectorFromString("paste:"), keyEquivalent: "v")
 		pasteItem.keyEquivalentModifierMask = .command
@@ -331,7 +331,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		let spacesMenuItem = NSMenuItem()
 		let spaces = NSMenu(title: "Spaces")
 		spaces.delegate = self
-		add(.newSpace, to: spaces)
+		add(.newSpace, to: spaces, shortcutID: "newSpace")
 		add(.selectPreviousSpace, to: spaces, shortcutID: "selectPreviousSpace")
 		add(.selectNextSpace, to: spaces, shortcutID: "selectNextSpace")
 		spacesDynamicStartMarker = NSMenuItem.separator()
@@ -605,10 +605,12 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 	}
 
 	func applyShortcutOverrides(from preferences: BrowserPreferences) {
-		for (commandID, item) in shortcutMenuItemsByID {
+		for (commandID, items) in shortcutMenuItemsByID {
 			guard let binding = preferences.effectiveBinding(forCommandID: commandID) else { continue }
-			item.keyEquivalent = binding.keyEquivalent
-			item.keyEquivalentModifierMask = binding.isAssigned ? binding.modifiers : []
+			for item in items {
+				item.keyEquivalent = binding.keyEquivalent
+				item.keyEquivalentModifierMask = binding.isAssigned ? binding.modifiers : []
+			}
 		}
 	}
 
@@ -805,13 +807,7 @@ private final class CoordinatorSettingsAdapter: SettingsActionDelegate {
 	}
 
 	func settingsOpenInternalURL(_ urlString: String, inProfileID profileID: UUID?) {
-		guard let coordinator else { return }
-		if let profileID,
-		   coordinator.activeProfile?.id != profileID,
-		   let targetSpace = coordinator.snapshot.spaces.first(where: { $0.profileID == profileID }) {
-			coordinator.sidebarSelectSpace(targetSpace.id)
-		}
-		coordinator.sidebarOpenHistoryURL(urlString)
+		coordinator?.openInternalSettingsURL(urlString, inProfileID: profileID)
 	}
 
 	func settingsShortcutsDidChange(_ preferences: BrowserPreferences) {
