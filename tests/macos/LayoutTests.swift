@@ -242,6 +242,8 @@ struct LayoutTests {
 		WorkspaceSiteControlsHistoryTests.runAll()
 		WorkspaceSplitViewTests.runAll()
 		CommandBarTests.runAll()
+		SidebarDragAndMiddleClickTests.runAll()
+		SettingsAndMenuTests.runAll()
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
 	}
@@ -1333,7 +1335,17 @@ struct LayoutTests {
 			precondition(NSApp.mainMenu != nil, "coordinator must install NSApp.mainMenu")
 			let mainMenu = NSApp.mainMenu!
 			let menuTitles = mainMenu.items.compactMap { $0.submenu?.title }
-			precondition(menuTitles.contains("RiArc") && menuTitles.contains("File") && menuTitles.contains("Edit") && menuTitles.contains("View") && menuTitles.contains("History") && menuTitles.contains("Window"))
+			precondition(
+				menuTitles.contains("RiArc")
+					&& menuTitles.contains("File")
+					&& menuTitles.contains("Edit")
+					&& menuTitles.contains("View")
+					&& menuTitles.contains("Spaces")
+					&& menuTitles.contains("Tabs")
+					&& menuTitles.contains("Archive")
+					&& menuTitles.contains("Window")
+					&& menuTitles.contains("Help")
+			)
 
 			let menuItem: (BrowserCommand) -> NSMenuItem = { command in
 				mainMenu.items.compactMap(\.submenu).flatMap(\.items).first { $0.title == command.title }!

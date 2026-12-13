@@ -1,0 +1,412 @@
+import AppKit
+import Combine
+import SwiftUI
+
+protocol SettingsActionDelegate: AnyObject {
+	func settingsCurrentProfiles() -> [ProfileRecord]
+	func settingsCurrentSpaces() -> [SpaceRecord]
+	func settingsAutoArchiveSchedule() -> AutoArchiveSchedule
+	func settingsTabSleepSchedule() -> TabSleepSchedule
+	func settingsSetAutoArchiveSchedule(_ schedule: AutoArchiveSchedule)
+	func settingsSetTabSleepSchedule(_ schedule: TabSleepSchedule)
+	func settingsCreateProfile(name: String) -> ProfileRecord?
+	func settingsRenameProfile(_ profileID: UUID, name: String)
+	func settingsDeleteProfile(_ profileID: UUID)
+	func settingsOpenInternalURL(_ urlString: String, inProfileID profileID: UUID?)
+	func settingsShortcutsDidChange(_ preferences: BrowserPreferences)
+}
+
+extension SettingsActionDelegate {
+	func settingsCurrentProfiles() -> [ProfileRecord] { [] }
+	func settingsCurrentSpaces() -> [SpaceRecord] { [] }
+	func settingsAutoArchiveSchedule() -> AutoArchiveSchedule { .twelveHours }
+	func settingsTabSleepSchedule() -> TabSleepSchedule { .thirtyMinutes }
+	func settingsSetAutoArchiveSchedule(_ schedule: AutoArchiveSchedule) {}
+	func settingsSetTabSleepSchedule(_ schedule: TabSleepSchedule) {}
+	func settingsCreateProfile(name: String) -> ProfileRecord? { nil }
+	func settingsRenameProfile(_ profileID: UUID, name: String) {}
+	func settingsDeleteProfile(_ profileID: UUID) {}
+	func settingsOpenInternalURL(_ urlString: String, inProfileID profileID: UUID?) {}
+	func settingsShortcutsDidChange(_ preferences: BrowserPreferences) {}
+}
+
+final class SettingsViewModel: ObservableObject {
+	let preferences: BrowserPreferences
+	weak var actionDelegate: SettingsActionDelegate?
+	var onSelectTab: ((SettingsTab) -> Void)?
+	var onRequestCreateProfileModal: (() -> Void)?
+
+	@Published var selectedTab: SettingsTab = .general
+	@Published var profiles: [ProfileRecord] = []
+	@Published var spaces: [SpaceRecord] = []
+	@Published var selectedProfileID: UUID?
+	@Published var autoArchiveSchedule: AutoArchiveSchedule = .twelveHours
+	@Published var tabSleepSchedule: TabSleepSchedule = .thirtyMinutes
+	@Published var shortcutSearchQuery: String = ""
+	@Published var selectedShortcutID: String?
+	@Published var recordingShortcutID: String?
+	@Published var shortcutConflictMessage: String?
+	@Published private(set) var lastOpenedInternalURL: String?
+
+	private var cancellables: Set<AnyCancellable> = []
+
+	init(preferences: BrowserPreferences = .shared) {
+		self.preferences = preferences
+		preferences.objectWillChange
+			.sink { [weak self] _ in
+				self?.objectWillChange.send()
+			}
+			.store(in: &cancellables)
+	}
+
+	var selectedProfile: ProfileRecord? {
+		if let selectedProfileID, let match = profiles.first(where: { $0.id == selectedProfileID }) {
+			return match
+		}
+		return profiles.first
+	}
+
+	var filteredShortcuts: [ShortcutCommandDescriptor] {
+		preferences.filteredShortcuts(query: shortcutSearchQuery, spaces: spaces)
+	}
+
+	var selectedShortcutDescriptor: ShortcutCommandDescriptor? {
+		guard let selectedShortcutID else { return nil }
+		return preferences.shortcutDescriptors(spaces: spaces).first { $0.id == selectedShortcutID }
+	}
+
+	func reloadFromDelegate() {
+		guard let delegate = actionDelegate else {
+			if profiles.isEmpty {
+				let fallback = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+				profiles = [fallback]
+				selectedProfileID = fallback.id
+			}
+			return
+		}
+		profiles = delegate.settingsCurrentProfiles().sorted { lhs, rhs in
+			if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
+			return lhs.createdAt < rhs.createdAt
+		}
+		spaces = delegate.settingsCurrentSpaces().sorted { lhs, rhs in
+			if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
+			return lhs.createdAt < rhs.createdAt
+		}
+		autoArchiveSchedule = delegate.settingsAutoArchiveSchedule()
+		tabSleepSchedule = delegate.settingsTabSleepSchedule()
+		if let selectedProfileID, profiles.contains(where: { $0.id == selectedProfileID }) {
+			// Keep current selection.
+		} else {
+			selectedProfileID = profiles.first?.id
+		}
+	}
+
+	func selectTab(_ tab: SettingsTab) {
+		recordingShortcutID = nil
+		shortcutConflictMessage = nil
+		selectedTab = tab
+		onSelectTab?(tab)
+	}
+
+	func spaceCount(for profileID: UUID) -> Int {
+		spaces.filter { $0.profileID == profileID }.count
+	}
+
+	func setAutoArchiveSchedule(_ schedule: AutoArchiveSchedule) {
+		autoArchiveSchedule = schedule
+		actionDelegate?.settingsSetAutoArchiveSchedule(schedule)
+	}
+
+	func setTabSleepSchedule(_ schedule: TabSleepSchedule) {
+		tabSleepSchedule = schedule
+		actionDelegate?.settingsSetTabSleepSchedule(schedule)
+	}
+
+	func createProfile(name: String) {
+		let trimmed = CreateProfileModalView.normalizedName(name)
+		guard !trimmed.isEmpty else { return }
+		if let delegate = actionDelegate, let created = delegate.settingsCreateProfile(name: trimmed) {
+			reloadFromDelegate()
+			selectedProfileID = created.id
+			return
+		}
+		let slug = trimmed.lowercased().replacingOccurrences(of: " ", with: "-")
+		let record = ProfileRecord(
+			engineKey: "\(slug)-\(UUID().uuidString.prefix(6))",
+			name: trimmed,
+			sortOrder: profiles.count
+		)
+		profiles.append(record)
+		selectedProfileID = record.id
+	}
+
+	func renameProfile(_ profileID: UUID, name: String) {
+		let trimmed = CreateProfileModalView.normalizedName(name)
+		guard !trimmed.isEmpty else { return }
+		actionDelegate?.settingsRenameProfile(profileID, name: trimmed)
+		if let index = profiles.firstIndex(where: { $0.id == profileID }) {
+			profiles[index].name = trimmed
+		}
+		if actionDelegate != nil {
+			reloadFromDelegate()
+		}
+	}
+
+	func deleteSelectedProfile() {
+		guard profiles.count > 1, let target = selectedProfile else { return }
+		preferences.removePreferences(for: target.id)
+		actionDelegate?.settingsDeleteProfile(target.id)
+		profiles.removeAll { $0.id == target.id }
+		if actionDelegate != nil {
+			reloadFromDelegate()
+		}
+		selectedProfileID = profiles.first?.id
+	}
+
+	func openInternalURL(_ destination: ChromiumSettingsDestination, profileID: UUID? = nil) {
+		let targetProfileID = profileID ?? selectedProfile?.id
+		lastOpenedInternalURL = destination.urlString
+		actionDelegate?.settingsOpenInternalURL(destination.urlString, inProfileID: targetProfileID)
+	}
+
+	func chooseDownloadFolder(for profileID: UUID, window: NSWindow? = nil) {
+		let panel = NSOpenPanel()
+		panel.canChooseFiles = false
+		panel.canChooseDirectories = true
+		panel.canCreateDirectories = true
+		panel.allowsMultipleSelection = false
+		panel.prompt = "Select"
+		panel.message = "Choose a default download folder for this Profile."
+		let currentPath = preferences.preferences(for: profileID).downloadDirectoryPath
+		panel.directoryURL = URL(fileURLWithPath: currentPath)
+
+		let applySelection: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+			guard response == .OK, let url = panel.url else { return }
+			self?.preferences.setDownloadDirectoryPath(url.path, for: profileID)
+		}
+
+		if let window {
+			panel.beginSheetModal(for: window, completionHandler: applySelection)
+		} else {
+			applySelection(panel.runModal())
+		}
+	}
+
+	func beginRecordingShortcut(for commandID: String) {
+		guard let descriptor = preferences.shortcutDescriptors(spaces: spaces).first(where: { $0.id == commandID }),
+		      descriptor.isCustomizable else {
+			return
+		}
+		selectedShortcutID = commandID
+		recordingShortcutID = commandID
+		shortcutConflictMessage = nil
+	}
+
+	func cancelRecordingShortcut() {
+		recordingShortcutID = nil
+		shortcutConflictMessage = nil
+	}
+
+	func commitRecordedShortcut(_ binding: ShortcutBinding, for commandID: String) {
+		if let conflict = preferences.conflictingDescriptor(for: binding, excluding: commandID, spaces: spaces) {
+			shortcutConflictMessage = "Already assigned to \"\(conflict.title)\"."
+			return
+		}
+		shortcutConflictMessage = nil
+		preferences.setCustomShortcut(binding, for: commandID)
+		recordingShortcutID = nil
+		actionDelegate?.settingsShortcutsDidChange(preferences)
+	}
+
+	func clearShortcut(for commandID: String) {
+		shortcutConflictMessage = nil
+		preferences.setCustomShortcut(.unassigned, for: commandID)
+		recordingShortcutID = nil
+		actionDelegate?.settingsShortcutsDidChange(preferences)
+	}
+
+	func resetShortcut(for commandID: String) {
+		shortcutConflictMessage = nil
+		preferences.resetShortcut(for: commandID)
+		recordingShortcutID = nil
+		actionDelegate?.settingsShortcutsDidChange(preferences)
+	}
+
+	func resetAllShortcuts() {
+		shortcutConflictMessage = nil
+		preferences.resetAllShortcuts()
+		recordingShortcutID = nil
+		actionDelegate?.settingsShortcutsDidChange(preferences)
+	}
+
+	var isDefaultBrowser: Bool {
+		guard let bundleURL = Bundle.main.bundleURL.standardizedFileURL as URL?,
+		      let httpURL = URL(string: "https://example.com"),
+		      let handlerURL = NSWorkspace.shared.urlForApplication(toOpen: httpURL)?.standardizedFileURL else {
+			return false
+		}
+		return handlerURL == bundleURL
+	}
+
+	func requestSetAsDefaultBrowser() {
+		guard let bundleID = Bundle.main.bundleIdentifier as CFString? else { return }
+		LSSetDefaultHandlerForURLScheme("http" as CFString, bundleID)
+		LSSetDefaultHandlerForURLScheme("https" as CFString, bundleID)
+		objectWillChange.send()
+	}
+}
+
+final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSWindowDelegate {
+	static let shared = SettingsWindowController()
+	private static let toolbarIdentifier = NSToolbar.Identifier("org.riarc.settings.toolbar")
+
+	let preferences: BrowserPreferences
+	let viewModel: SettingsViewModel
+	private let hostingView: NSHostingView<SettingsRootView>
+	private let toolbar: NSToolbar
+	private var hasCenteredWindow = false
+
+	weak var actionDelegate: SettingsActionDelegate? {
+		didSet {
+			viewModel.actionDelegate = actionDelegate
+		}
+	}
+
+	init(preferences: BrowserPreferences = .shared) {
+		self.preferences = preferences
+		self.viewModel = SettingsViewModel(preferences: preferences)
+		self.hostingView = NSHostingView(rootView: SettingsRootView(viewModel: viewModel))
+		self.toolbar = NSToolbar(identifier: Self.toolbarIdentifier)
+
+		let initialSize = SettingsTab.general.preferredContentSize
+		let window = NSWindow(
+			contentRect: NSRect(origin: .zero, size: initialSize),
+			styleMask: [.titled, .closable, .miniaturizable],
+			backing: .buffered,
+			defer: false
+		)
+		window.title = SettingsTab.general.title
+		window.isReleasedWhenClosed = false
+		window.toolbarStyle = .preference
+		window.contentView = hostingView
+		window.setFrameAutosaveName("RiArcSettingsWindow")
+
+		super.init(window: window)
+
+		window.delegate = self
+		toolbar.delegate = self
+		toolbar.displayMode = .iconAndLabel
+		toolbar.allowsUserCustomization = false
+		toolbar.autosavesConfiguration = false
+		toolbar.selectedItemIdentifier = SettingsTab.general.toolbarItemIdentifier
+		window.toolbar = toolbar
+
+		viewModel.onSelectTab = { [weak self] tab in
+			self?.applySelectedTab(tab, animated: true)
+		}
+		viewModel.onRequestCreateProfileModal = { [weak self] in
+			self?.presentCreateProfileModal()
+		}
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	func show(tab: SettingsTab? = nil) {
+		viewModel.reloadFromDelegate()
+		if let tab {
+			viewModel.selectedTab = tab
+			applySelectedTab(tab, animated: false)
+		} else {
+			applySelectedTab(viewModel.selectedTab, animated: false)
+		}
+		if let window, !hasCenteredWindow {
+			window.center()
+			hasCenteredWindow = true
+		}
+		showWindow(nil)
+		window?.makeKeyAndOrderFront(nil)
+		NSApp.activate(ignoringOtherApps: true)
+	}
+
+	func selectTab(_ tab: SettingsTab, animated: Bool = false) {
+		viewModel.selectedTab = tab
+		applySelectedTab(tab, animated: animated)
+	}
+
+	func presentCreateProfileModal() {
+		guard let window else { return }
+		let existingNames = viewModel.profiles.map(\.name)
+		CreateProfileModalPresenter.present(
+			in: window,
+			existingProfileNames: existingNames,
+			onCreate: { [weak self] name in
+				self?.viewModel.createProfile(name: name)
+			}
+		)
+	}
+
+	private func applySelectedTab(_ tab: SettingsTab, animated: Bool) {
+		toolbar.selectedItemIdentifier = tab.toolbarItemIdentifier
+		guard let window else { return }
+		window.title = tab.title
+		let targetContentSize = tab.preferredContentSize
+		let currentFrame = window.frame
+		let targetFrameSize = window.frameRect(forContentRect: NSRect(origin: .zero, size: targetContentSize)).size
+		let newOrigin = NSPoint(
+			x: currentFrame.origin.x,
+			y: currentFrame.maxY - targetFrameSize.height
+		)
+		let targetFrame = NSRect(origin: newOrigin, size: targetFrameSize)
+		if currentFrame.size != targetFrameSize {
+			window.setFrame(targetFrame, display: true, animate: animated && window.isVisible)
+		}
+	}
+
+	@objc private func toolbarItemClicked(_ sender: NSToolbarItem) {
+		guard let tab = SettingsTab.allCases.first(where: { $0.toolbarItemIdentifier == sender.itemIdentifier }) else {
+			return
+		}
+		viewModel.selectTab(tab)
+	}
+
+	// MARK: - NSToolbarDelegate
+
+	func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+		SettingsTab.allCases.map(\.toolbarItemIdentifier)
+	}
+
+	func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+		SettingsTab.allCases.map(\.toolbarItemIdentifier)
+	}
+
+	func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+		SettingsTab.allCases.map(\.toolbarItemIdentifier)
+	}
+
+	func toolbar(
+		_ toolbar: NSToolbar,
+		itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
+		willBeInsertedIntoToolbar flag: Bool
+	) -> NSToolbarItem? {
+		guard let tab = SettingsTab.allCases.first(where: { $0.toolbarItemIdentifier == itemIdentifier }) else {
+			return nil
+		}
+		let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+		item.label = tab.title
+		item.paletteLabel = tab.title
+		item.toolTip = tab.title
+		item.image = NSImage(systemSymbolName: tab.symbolName, accessibilityDescription: tab.title)
+		item.target = self
+		item.action = #selector(toolbarItemClicked(_:))
+		return item
+	}
+
+	// MARK: - NSWindowDelegate
+
+	func windowWillClose(_ notification: Notification) {
+		viewModel.cancelRecordingShortcut()
+		if let window {
+			CreateProfileModalPresenter.dismiss(in: window)
+		}
+	}
+}

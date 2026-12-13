@@ -9,8 +9,8 @@ struct SidebarCreateSpaceView: View {
 	@State private var selectedIcon = ""
 	@State private var draftTheme: SpaceTheme = .default
 	@State private var selectedProfileID: UUID?
-	@State private var creatingNewProfile = false
-	@State private var newProfileName = ""
+	@State private var pendingNewProfileName: String?
+	@State private var hostWindow: NSWindow?
 	@State private var showingIconPicker = false
 	@State private var showingThemePicker = false
 	@State private var iconButtonHovered = false
@@ -30,19 +30,19 @@ struct SidebarCreateSpaceView: View {
 
 	private var canSubmit: Bool {
 		let spaceValid = !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-		if creatingNewProfile {
-			return spaceValid && !newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+		if let pending = pendingNewProfileName {
+			return spaceValid && !pending.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 		}
 		return spaceValid && (selectedProfileID ?? model.snapshot.activeProfile?.id ?? model.snapshot.profiles.first?.id) != nil
 	}
 
 	private var resolvedSelectedProfileID: UUID? {
-		creatingNewProfile ? nil : (selectedProfileID ?? model.snapshot.activeProfile?.id ?? model.snapshot.profiles.first?.id)
+		pendingNewProfileName != nil ? nil : (selectedProfileID ?? model.snapshot.activeProfile?.id ?? model.snapshot.profiles.first?.id)
 	}
 
 	private var selectedProfileName: String {
-		if creatingNewProfile {
-			let trimmed = newProfileName.trimmingCharacters(in: .whitespacesAndNewlines)
+		if let pending = pendingNewProfileName {
+			let trimmed = pending.trimmingCharacters(in: .whitespacesAndNewlines)
 			return trimmed.isEmpty ? "New Profile…" : trimmed
 		}
 		let resolvedID = resolvedSelectedProfileID
@@ -201,14 +201,14 @@ struct SidebarCreateSpaceView: View {
 						title: selectedProfileName,
 						profiles: model.snapshot.profiles,
 						selectedProfileID: resolvedSelectedProfileID,
+						pendingNewProfileName: pendingNewProfileName,
 						colors: colors,
 						onSelectProfile: { profileID in
-							creatingNewProfile = false
+							pendingNewProfileName = nil
 							selectedProfileID = profileID
 						},
-						onNewProfile: {
-							creatingNewProfile = true
-							newProfileName = ""
+						onNewProfile: { anchorWindow in
+							presentCreateProfileModal(in: anchorWindow)
 						}
 					)
 
@@ -227,31 +227,6 @@ struct SidebarCreateSpaceView: View {
 					RoundedRectangle(cornerRadius: 10, style: .continuous)
 						.fill(Color(nsColor: colors.location))
 				)
-
-				if creatingNewProfile {
-					CreateSpaceAdaptiveTextField(
-						text: $newProfileName,
-						placeholder: "New profile name...",
-						isDark: colors.isDark,
-						textColor: colors.text,
-						placeholderColor: colors.placeholder,
-						autoFocus: true,
-						onSubmit: { submitIfValid() },
-						onCancel: { creatingNewProfile = false }
-					)
-					.frame(maxWidth: .infinity)
-					.frame(height: 20)
-					.padding(.horizontal, 10)
-					.frame(height: 34)
-					.background(
-						RoundedRectangle(cornerRadius: 9, style: .continuous)
-							.fill(inputSurfaceFill)
-					)
-					.overlay(
-						RoundedRectangle(cornerRadius: 9, style: .continuous)
-							.strokeBorder(inputSurfaceBorder, lineWidth: 0.5)
-					)
-				}
 
 				Button {
 					showingThemePicker = true
@@ -325,6 +300,7 @@ struct SidebarCreateSpaceView: View {
 				.keyboardShortcut(.defaultAction)
 
 				Button("Cancel") {
+					dismissCreateProfileModal()
 					model.cancelCreateSpace()
 				}
 				.buttonStyle(.plain)
@@ -338,24 +314,54 @@ struct SidebarCreateSpaceView: View {
 		.onAppear {
 			selectedProfileID = model.snapshot.activeProfile?.id ?? model.snapshot.profiles.first?.id
 		}
+		.onDisappear {
+			dismissCreateProfileModal()
+		}
 		.onValueChange(of: model.popoverDismissToken) { _ in
 			showingIconPicker = false
 			showingThemePicker = false
 		}
 	}
 
+	private func presentCreateProfileModal(in anchorWindow: NSWindow?) {
+		let targetWindow = anchorWindow ?? hostWindow ?? NSApp.keyWindow ?? NSApp.mainWindow
+		hostWindow = targetWindow
+		guard let targetWindow else { return }
+		let existingNames = model.snapshot.profiles.map(\.name)
+		CreateProfileModalPresenter.present(
+			in: targetWindow,
+			existingProfileNames: existingNames,
+			initialName: pendingNewProfileName ?? "",
+			onCreate: { createdName in
+				pendingNewProfileName = createdName
+				selectedProfileID = nil
+			}
+		)
+	}
+
+	private func dismissCreateProfileModal() {
+		if let hostWindow {
+			CreateProfileModalPresenter.dismiss(in: hostWindow)
+		} else if let keyWindow = NSApp.keyWindow {
+			CreateProfileModalPresenter.dismiss(in: keyWindow)
+		}
+	}
+
 	private func submitIfValid() {
 		guard canSubmit else { return }
+		dismissCreateProfileModal()
 		let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
 		let chosenIcon = selectedIcon.trimmingCharacters(in: .whitespacesAndNewlines)
-		let chosenProfileID = creatingNewProfile ? nil : (selectedProfileID ?? model.snapshot.profiles.first?.id)
-		let trimmedProfileName = creatingNewProfile ? newProfileName.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+		let trimmedProfileName = pendingNewProfileName?.trimmingCharacters(in: .whitespacesAndNewlines)
+		let chosenProfileID = (trimmedProfileName?.isEmpty == false)
+			? nil
+			: (selectedProfileID ?? model.snapshot.profiles.first?.id)
 		model.createSpace(
 			name: trimmedName,
 			iconName: chosenIcon,
 			theme: draftTheme,
 			profileID: chosenProfileID,
-			newProfileName: trimmedProfileName
+			newProfileName: (trimmedProfileName?.isEmpty == false) ? trimmedProfileName : nil
 		)
 	}
 }
@@ -500,9 +506,10 @@ private struct CreateSpaceProfilePill: View {
 	let title: String
 	let profiles: [ProfileRecord]
 	let selectedProfileID: UUID?
+	let pendingNewProfileName: String?
 	let colors: BrowserColors
 	let onSelectProfile: (UUID) -> Void
-	let onNewProfile: () -> Void
+	let onNewProfile: (NSWindow?) -> Void
 
 	@State private var hovered = false
 
@@ -535,6 +542,7 @@ private struct CreateSpaceProfilePill: View {
 				title: title,
 				profiles: profiles,
 				selectedProfileID: selectedProfileID,
+				pendingNewProfileName: pendingNewProfileName,
 				onSelectProfile: onSelectProfile,
 				onNewProfile: onNewProfile
 			)
@@ -547,8 +555,9 @@ private struct ProfileMenuHitTarget: NSViewRepresentable {
 	let title: String
 	let profiles: [ProfileRecord]
 	let selectedProfileID: UUID?
+	let pendingNewProfileName: String?
 	let onSelectProfile: (UUID) -> Void
-	let onNewProfile: () -> Void
+	let onNewProfile: (NSWindow?) -> Void
 
 	func makeCoordinator() -> Coordinator {
 		Coordinator(self)
@@ -573,20 +582,28 @@ private struct ProfileMenuHitTarget: NSViewRepresentable {
 
 	final class Coordinator: NSObject {
 		var parent: ProfileMenuHitTarget
+		weak var anchorWindow: NSWindow?
 
 		init(_ parent: ProfileMenuHitTarget) {
 			self.parent = parent
 		}
 
 		@objc func openMenu(_ sender: NSButton) {
+			anchorWindow = sender.window
 			let menu = NSMenu(title: "Profile")
 			menu.autoenablesItems = false
 			for profile in parent.profiles {
 				let item = NSMenuItem(title: profile.name, action: #selector(selectProfile(_:)), keyEquivalent: "")
 				item.target = self
 				item.representedObject = profile.id
-				item.state = (profile.id == parent.selectedProfileID) ? .on : .off
+				item.state = (parent.pendingNewProfileName == nil && profile.id == parent.selectedProfileID) ? .on : .off
 				menu.addItem(item)
+			}
+			if let pending = parent.pendingNewProfileName, !pending.isEmpty {
+				let pendingItem = NSMenuItem(title: pending, action: #selector(selectNewProfile), keyEquivalent: "")
+				pendingItem.target = self
+				pendingItem.state = .on
+				menu.addItem(pendingItem)
 			}
 			menu.addItem(NSMenuItem.separator())
 			let newItem = NSMenuItem(title: "New Profile…", action: #selector(selectNewProfile), keyEquivalent: "")
@@ -602,7 +619,7 @@ private struct ProfileMenuHitTarget: NSViewRepresentable {
 		}
 
 		@objc private func selectNewProfile() {
-			parent.onNewProfile()
+			parent.onNewProfile(anchorWindow)
 		}
 	}
 }
