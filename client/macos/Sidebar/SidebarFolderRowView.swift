@@ -35,6 +35,10 @@ struct SidebarFolderRowView: View {
 		model.hoveredFolderPreview?.folderID == node.id
 	}
 
+	private var isPinnedFolder: Bool {
+		node.section == .pinned
+	}
+
 	private var displayTitle: String {
 		node.title.isEmpty ? "Folder" : node.title
 	}
@@ -87,16 +91,18 @@ struct SidebarFolderRowView: View {
 		.background(
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
 				.fill(
-					Color(
-						nsColor: isDropIntoTarget
-							? colors.selected
-							: ((hovered || isPreviewingThisFolder) ? colors.hover : .clear)
-					)
+					isDropIntoTarget
+						? (colors.isDark ? Color.white.opacity(0.26) : Color.black.opacity(0.14))
+						: Color(nsColor: (hovered || isPreviewingThisFolder) ? colors.hover : .clear)
 				)
 		)
-		.overlay(
-			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
-				.strokeBorder(isDropIntoTarget ? Color.accentColor : Color.clear, lineWidth: isDropIntoTarget ? 1.5 : 0)
+		.background(
+			GeometryReader { proxy in
+				Color.clear.preference(
+					key: FolderRowFramePreferenceKey.self,
+					value: [node.id: proxy.frame(in: .named("sidebar-root"))]
+				)
+			}
 		)
 		.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius))
 		.onTapGesture {
@@ -108,16 +114,14 @@ struct SidebarFolderRowView: View {
 		.onHover { inside in
 			hovered = inside
 			if !isRenaming && !showingAppearance {
-				let anchorY = currentPointerYFromSidebarTop()
 				model.folderRowHoverChanged(
 					folderID: node.id,
 					isCollapsed: node.isCollapsed,
-					hovered: inside,
-					rowMidYFromTop: anchorY
+					hovered: inside
 				)
 			}
 		}
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered || isPreviewingThisFolder)
+		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered || isPreviewingThisFolder || isDropIntoTarget)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: node.isCollapsed)
 		.onDrag {
 			model.dismissFolderPreview()
@@ -127,12 +131,12 @@ struct SidebarFolderRowView: View {
 		.onDrop(of: [SidebarViewModel.dragType],
 		        delegate: SidebarFolderDropDelegate(model: model, nodeID: node.id))
 		.overlay(
-			SidebarInsertionMarker(visible: model.dropTarget == .before(node.id))
+			SidebarInsertionMarker(visible: model.dropTarget == .before(node.id), colors: colors)
 				.offset(y: -(SidebarAppearance.rowSpacing + 6) / 2),
 			alignment: .top
 		)
 		.overlay(
-			SidebarInsertionMarker(visible: model.dropTarget == .after(node.id))
+			SidebarInsertionMarker(visible: model.dropTarget == .after(node.id), colors: colors)
 				.offset(y: (SidebarAppearance.rowSpacing + 6) / 2),
 			alignment: .bottom
 		)
@@ -146,11 +150,13 @@ struct SidebarFolderRowView: View {
 			)
 		}
 		.contextMenu {
-			Button("New Nested Folder…") {
-				model.createNestedFolderAndRename(parentFolderID: node.id)
-			}
-			Button("Turn “\(displayTitle)” into Space") {
-				model.turnFolderIntoSpace(node.id)
+			if isPinnedFolder {
+				Button("New Nested Folder…") {
+					model.createNestedFolderAndRename(parentFolderID: node.id)
+				}
+				Button("Turn “\(displayTitle)” into Space") {
+					model.turnFolderIntoSpace(node.id)
+				}
 			}
 			Button("Copy All Links") {
 				model.copyFolderLinks(node.id)
@@ -167,48 +173,56 @@ struct SidebarFolderRowView: View {
 				model.dismissFolderPreview()
 				beginRename()
 			}
-			Divider()
-			Button("Duplicate") {
-				model.duplicateItem(node.id)
-			}
-			Menu("Move to") {
-				let targetFolders = model.availableMoveTargetFolders(excluding: node.id, isFolder: true)
-				let otherSpaces = model.sameProfileOtherSpaces()
-				if model.isItemNestedInFolder(node.id) {
-					Button("Top Level") {
-						if let spaceID = model.snapshot.activeSpaceID {
-							model.moveItem(node.id, toSpace: spaceID, section: .pinned, parentFolderID: nil)
+			if isPinnedFolder {
+				Divider()
+				Button("Duplicate") {
+					model.duplicateItem(node.id)
+				}
+				Menu("Move to") {
+					let targetFolders = model.availableMoveTargetFolders(excluding: node.id, isFolder: true)
+					let otherSpaces = model.sameProfileOtherSpaces()
+					if model.isItemNestedInFolder(node.id) {
+						Button("Top Level") {
+							if let spaceID = model.snapshot.activeSpaceID {
+								model.moveItem(node.id, toSpace: spaceID, section: .pinned, parentFolderID: nil)
+							}
 						}
 					}
-				}
-				if !targetFolders.isEmpty {
-					if model.isItemNestedInFolder(node.id) {
-						Divider()
+					if !targetFolders.isEmpty {
+						if model.isItemNestedInFolder(node.id) {
+							Divider()
+						}
+						ForEach(targetFolders) { folder in
+							Button(folder.title.isEmpty ? "Folder" : folder.title) {
+								if let spaceID = model.snapshot.activeSpaceID {
+									model.moveItem(node.id, toSpace: spaceID, section: .pinned, parentFolderID: folder.id)
+								}
+							}
+						}
 					}
-					ForEach(targetFolders) { folder in
-						Button(folder.title.isEmpty ? "Folder" : folder.title) {
-							if let spaceID = model.snapshot.activeSpaceID {
-								model.moveItem(node.id, toSpace: spaceID, section: .pinned, parentFolderID: folder.id)
+					if !otherSpaces.isEmpty {
+						if model.isItemNestedInFolder(node.id) || !targetFolders.isEmpty {
+							Divider()
+						}
+						ForEach(otherSpaces) { space in
+							Button {
+								model.moveItem(node.id, toSpace: space.id, section: .pinned, parentFolderID: nil)
+							} label: {
+								Label {
+									Text(space.name)
+								} icon: {
+									Image(nsImage: SidebarSpaceMenuIconImage.image(for: space))
+								}
 							}
 						}
 					}
 				}
-				if !otherSpaces.isEmpty {
-					if model.isItemNestedInFolder(node.id) || !targetFolders.isEmpty {
-						Divider()
-					}
-					ForEach(otherSpaces) { space in
-						Button(space.name) {
-							model.moveItem(node.id, toSpace: space.id, section: .pinned, parentFolderID: nil)
-						}
-					}
-				}
+				.disabled(
+					!model.isItemNestedInFolder(node.id)
+						&& model.availableMoveTargetFolders(excluding: node.id, isFolder: true).isEmpty
+						&& model.sameProfileOtherSpaces().isEmpty
+				)
 			}
-			.disabled(
-				!model.isItemNestedInFolder(node.id)
-					&& model.availableMoveTargetFolders(excluding: node.id, isFolder: true).isEmpty
-					&& model.sameProfileOtherSpaces().isEmpty
-			)
 			Divider()
 			Button("Delete", role: .destructive) {
 				model.dismissFolderPreview()
@@ -249,16 +263,6 @@ struct SidebarFolderRowView: View {
 
 	private func cancelRename() {
 		isRenaming = false
-	}
-
-	private func currentPointerYFromSidebarTop() -> CGFloat {
-		guard let window = NSApp.keyWindow ?? NSApp.mainWindow,
-		      let contentView = window.contentView else {
-			return 220
-		}
-		let pointInWindow = window.mouseLocationOutsideOfEventStream
-		let localY = contentView.convert(pointInWindow, from: nil).y
-		return max(40, contentView.bounds.height - localY)
 	}
 }
 
@@ -331,7 +335,16 @@ private struct SidebarFolderDropDelegate: DropDelegate {
 		return DropProposal(operation: .move)
 	}
 
-	func dropExited(info: DropInfo) { model.dropTarget = nil }
+	func dropExited(info: DropInfo) {
+		model.clearDropTargetIfMatches { target in
+			switch target {
+			case .before(nodeID), .after(nodeID), .intoFolder(nodeID):
+				return true
+			default:
+				return false
+			}
+		}
+	}
 
 	func performDrop(info: DropInfo) -> Bool {
 		let fraction = min(1, max(0, info.location.y / SidebarAppearance.rowHeight))
@@ -341,6 +354,6 @@ private struct SidebarFolderDropDelegate: DropDelegate {
 
 	private func updateTarget(_ info: DropInfo) {
 		let fraction = min(1, max(0, info.location.y / SidebarAppearance.rowHeight))
-		model.dropTarget = model.target(for: nodeID, verticalFraction: fraction)
+		model.setDropTarget(model.target(for: nodeID, verticalFraction: fraction))
 	}
 }

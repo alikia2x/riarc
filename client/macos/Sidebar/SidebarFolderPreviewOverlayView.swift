@@ -47,14 +47,23 @@ final class SidebarFolderPreviewModel: ObservableObject {
 	@Published var folderID: UUID?
 	@Published var folderTitle: String = ""
 	@Published var tabs: [SidebarTreeNode] = []
-	@Published var query: String = ""
+	@Published var query: String = "" {
+		didSet {
+			if oldValue != query {
+				selectedIndex = 0
+				onContentSizeChanged?()
+			}
+		}
+	}
 	@Published var selectedIndex: Int = 0
 	@Published var colors: BrowserColors = BrowserColors(isDark: false)
 	@Published var presentationToken: Int = 0
 
 	var onSelectTab: ((UUID) -> Void)?
-	var onDismiss: (() -> Void)?
+	var onDismiss: ((Bool) -> Void)?
 	var onFieldReady: ((NSTextField) -> Void)?
+	var onSearchFocusChanged: ((Bool) -> Void)?
+	var onContentSizeChanged: (() -> Void)?
 
 	var filteredTabs: [SidebarTreeNode] {
 		let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -114,17 +123,21 @@ final class SidebarFolderPreviewOverlayView: NSView {
 	let previewModel = SidebarFolderPreviewModel()
 	var onHoverChanged: ((Bool) -> Void)?
 	var onSelectTab: ((UUID) -> Void)?
-	var onRequestDismiss: (() -> Void)?
+	var onRequestDismiss: ((Bool) -> Void)?
+	var onSearchFocusChanged: ((Bool) -> Void)?
+	var onDidDismissWithFocus: (() -> Void)?
 
 	private let panel = NSView()
 	private let panelContent = NSView()
 	private var content: NSHostingView<SidebarFolderPreviewCardView>?
 	private weak var searchField: NSTextField?
+	private weak var previousFirstResponder: NSResponder?
 	private var panelTracking: NSTrackingArea?
 	private var outsideClickMonitor: Any?
 	private var anchorX: CGFloat = 0
 	private var anchorMidYFromTop: CGFloat = 0
 	private var activeTheme: SpaceTheme = .default
+	private(set) var isSearchFieldFocused = false
 	private(set) var panelFrame: NSRect = .zero
 
 	override init(frame: NSRect) {
@@ -146,11 +159,19 @@ final class SidebarFolderPreviewOverlayView: NSView {
 		previewModel.onSelectTab = { [weak self] tabID in
 			self?.onSelectTab?(tabID)
 		}
-		previewModel.onDismiss = { [weak self] in
-			self?.onRequestDismiss?()
+		previewModel.onDismiss = { [weak self] restoreFocus in
+			self?.onRequestDismiss?(restoreFocus)
 		}
 		previewModel.onFieldReady = { [weak self] field in
 			self?.searchField = field
+		}
+		previewModel.onSearchFocusChanged = { [weak self] focused in
+			self?.handleSearchFocusChanged(focused)
+		}
+		previewModel.onContentSizeChanged = { [weak self] in
+			guard let self, !self.isHidden else { return }
+			self.needsLayout = true
+			self.layoutSubtreeIfNeeded()
 		}
 
 		updateAppearance()
@@ -204,17 +225,39 @@ final class SidebarFolderPreviewOverlayView: NSView {
 		needsLayout = true
 		layoutSubtreeIfNeeded()
 		installOutsideClickMonitor()
-		if switchedFolder {
-			focusSearchField()
-		}
 	}
 
-	func hide() {
+	func hide(restoreFocus: Bool = false) {
 		guard !isHidden else { return }
-		if let window, let field = searchField,
-		   let firstResponder = window.firstResponder as? NSView,
-		   firstResponder === field || firstResponder.isDescendant(of: panelContent) {
-			window.makeFirstResponder(nil)
+		let hadFocus: Bool = {
+			if isSearchFieldFocused { return true }
+			guard let window, let firstResponder = window.firstResponder as? NSView else {
+				return false
+			}
+			if let field = searchField, firstResponder === field {
+				return true
+			}
+			return firstResponder.isDescendant(of: panelContent)
+		}()
+		isSearchFieldFocused = false
+		onSearchFocusChanged?(false)
+		let responderToRestore = previousFirstResponder
+		previousFirstResponder = nil
+		if hadFocus {
+			if restoreFocus {
+				if let window {
+					if let responderView = responderToRestore as? NSView,
+					   responderView.window === window,
+					   !responderView.isDescendant(of: panelContent) {
+						window.makeFirstResponder(responderView)
+					} else {
+						window.makeFirstResponder(nil)
+					}
+				}
+				onDidDismissWithFocus?()
+			} else {
+				window?.makeFirstResponder(nil)
+			}
 		}
 		isHidden = true
 		previewModel.folderID = nil
@@ -228,16 +271,18 @@ final class SidebarFolderPreviewOverlayView: NSView {
 		return panelFrame.insetBy(dx: -8, dy: -8).contains(local)
 	}
 
-	private func focusSearchField() {
-		let expectedToken = previewModel.presentationToken
-		DispatchQueue.main.async { [weak self] in
-			guard let self,
-			      !self.isHidden,
-			      self.previewModel.presentationToken == expectedToken,
-			      let window = self.window,
-			      window.isKeyWindow,
-			      let field = self.searchField else { return }
-			window.makeFirstResponder(field)
+	private func handleSearchFocusChanged(_ focused: Bool) {
+		if focused {
+			if let currentResponder = window?.firstResponder {
+				let isInPanel = (currentResponder as? NSView)?.isDescendant(of: panelContent) ?? false
+				if !isInPanel {
+					previousFirstResponder = currentResponder
+				}
+			}
+		}
+		if isSearchFieldFocused != focused {
+			isSearchFieldFocused = focused
+			onSearchFocusChanged?(focused)
 		}
 	}
 
@@ -303,7 +348,7 @@ final class SidebarFolderPreviewOverlayView: NSView {
 			guard let self, !self.isHidden, event.window === self.window else { return event }
 			let local = self.convert(event.locationInWindow, from: nil)
 			if !self.panelFrame.contains(local) {
-				self.onRequestDismiss?()
+				self.onRequestDismiss?(false)
 			}
 			return event
 		}
@@ -335,7 +380,8 @@ private struct SidebarFolderPreviewCardView: View {
 					textColor: colors.text,
 					onMoveSelection: { delta in model.moveSelection(by: delta) },
 					onSubmit: { model.submitSelection() },
-					onCancel: { model.onDismiss?() },
+					onCancel: { model.onDismiss?(true) },
+					onFocusChanged: { focused in model.onSearchFocusChanged?(focused) },
 					onFieldReady: { field in model.onFieldReady?(field) }
 				)
 				.frame(height: 20)
@@ -464,6 +510,18 @@ private struct FolderPreviewTabRowView: View {
 	}
 }
 
+private final class FolderPreviewNSTextField: NSTextField {
+	var onDidFocus: (() -> Void)?
+
+	override func becomeFirstResponder() -> Bool {
+		let became = super.becomeFirstResponder()
+		if became {
+			onDidFocus?()
+		}
+		return became
+	}
+}
+
 private struct FolderPreviewSearchField: NSViewRepresentable {
 	@Binding var text: String
 	let placeholder: String
@@ -471,6 +529,7 @@ private struct FolderPreviewSearchField: NSViewRepresentable {
 	let onMoveSelection: (Int) -> Void
 	let onSubmit: () -> Void
 	let onCancel: () -> Void
+	let onFocusChanged: (Bool) -> Void
 	let onFieldReady: (NSTextField) -> Void
 
 	func makeCoordinator() -> Coordinator {
@@ -478,7 +537,7 @@ private struct FolderPreviewSearchField: NSViewRepresentable {
 	}
 
 	func makeNSView(context: Context) -> NSTextField {
-		let field = NSTextField()
+		let field = FolderPreviewNSTextField()
 		field.isBordered = false
 		field.isBezeled = false
 		field.drawsBackground = false
@@ -489,6 +548,9 @@ private struct FolderPreviewSearchField: NSViewRepresentable {
 		field.cell?.isScrollable = true
 		field.cell?.wraps = false
 		field.delegate = context.coordinator
+		field.onDidFocus = {
+			context.coordinator.parent.onFocusChanged(true)
+		}
 		updateField(field)
 		onFieldReady(field)
 		return field
@@ -496,6 +558,11 @@ private struct FolderPreviewSearchField: NSViewRepresentable {
 
 	func updateNSView(_ nsView: NSTextField, context: Context) {
 		context.coordinator.parent = self
+		if let custom = nsView as? FolderPreviewNSTextField {
+			custom.onDidFocus = {
+				context.coordinator.parent.onFocusChanged(true)
+			}
+		}
 		if nsView.stringValue != text {
 			nsView.stringValue = text
 		}
@@ -512,6 +579,14 @@ private struct FolderPreviewSearchField: NSViewRepresentable {
 
 		init(parent: FolderPreviewSearchField) {
 			self.parent = parent
+		}
+
+		func controlTextDidBeginEditing(_ obj: Notification) {
+			parent.onFocusChanged(true)
+		}
+
+		func controlTextDidEndEditing(_ obj: Notification) {
+			parent.onFocusChanged(false)
 		}
 
 		func controlTextDidChange(_ obj: Notification) {

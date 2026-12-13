@@ -365,3 +365,292 @@ struct SidebarDragPreviewTile: View {
 		.shadow(color: Color.black.opacity(colors.isDark ? 0.32 : 0.16), radius: 8, x: 0, y: 3)
 	}
 }
+
+struct SidebarDragPreviewPill: View {
+	let favicon: NSImage?
+	let customIconName: String?
+	let title: String
+	let colors: BrowserColors
+
+	var body: some View {
+		HStack(spacing: 8) {
+			if let customIconName, !customIconName.isEmpty {
+				SidebarSpaceIconView(
+					iconName: customIconName,
+					size: 13.5,
+					weight: .medium,
+					color: Color(nsColor: colors.isDark ? colors.activeTabSecondaryText : colors.tabIcon)
+				)
+				.frame(width: 16, height: 16)
+			} else {
+				SidebarFavicon(
+					image: favicon,
+					fallback: "globe",
+					tint: colors.isDark ? colors.activeTabSecondaryText : colors.tabIcon
+				)
+			}
+
+			Text(title.isEmpty ? "New Tab" : title)
+				.font(.system(size: 13, weight: .medium))
+				.foregroundColor(Color(nsColor: colors.isDark ? colors.activeTabText : colors.text))
+				.lineLimit(1)
+				.truncationMode(.tail)
+
+			Spacer(minLength: 4)
+
+			Image(systemName: "xmark")
+				.font(.system(size: 10, weight: .medium))
+				.foregroundColor(Color(nsColor: colors.isDark ? colors.activeTabSecondaryText : colors.closeIcon))
+		}
+		.padding(.horizontal, 10)
+		.frame(width: 212, height: SidebarAppearance.rowHeight)
+		.background(
+			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius, style: .continuous)
+				.fill(
+					colors.isDark
+						? Color(white: 0.24, opacity: 0.92)
+						: Color.white.opacity(0.94)
+				)
+		)
+		.overlay(
+			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius, style: .continuous)
+				.strokeBorder(
+					colors.isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.10),
+					lineWidth: 0.75
+				)
+		)
+		.shadow(color: Color.black.opacity(colors.isDark ? 0.34 : 0.14), radius: 8, x: 0, y: 3)
+	}
+}
+
+enum SidebarSpaceMenuIconImage {
+	static func image(for space: SidebarSpaceItem) -> NSImage {
+		let trimmed = space.iconName.trimmingCharacters(in: .whitespacesAndNewlines)
+		if !trimmed.isEmpty {
+			if let symbol = NSImage(systemSymbolName: trimmed, accessibilityDescription: space.name) {
+				let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+				let configured = symbol.withSymbolConfiguration(config) ?? symbol
+				configured.isTemplate = true
+				return configured
+			}
+			return renderEmojiImage(trimmed)
+		}
+		return renderThemeDotImage(for: space.theme)
+	}
+
+	private static func renderEmojiImage(_ text: String) -> NSImage {
+		let size = NSSize(width: 16, height: 16)
+		let image = NSImage(size: size, flipped: false) { rect in
+			let font = NSFont.systemFont(ofSize: 12.5)
+			let attrs: [NSAttributedString.Key: Any] = [.font: font]
+			let attributed = NSAttributedString(string: text, attributes: attrs)
+			let textSize = attributed.size()
+			let drawPoint = NSPoint(
+				x: (rect.width - textSize.width) / 2,
+				y: (rect.height - textSize.height) / 2
+			)
+			attributed.draw(at: drawPoint)
+			return true
+		}
+		image.isTemplate = false
+		return image
+	}
+
+	private static func renderThemeDotImage(for theme: SpaceTheme) -> NSImage {
+		let size = NSSize(width: 16, height: 16)
+		let dotColor: NSColor
+		if let first = theme.colors.first {
+			dotColor = NSColor(srgbRed: first.red, green: first.green, blue: first.blue, alpha: 1.0)
+		} else {
+			dotColor = NSColor(srgbRed: 0.86, green: 0.86, blue: 0.88, alpha: 1.0)
+		}
+		let image = NSImage(size: size, flipped: false) { rect in
+			let diameter: CGFloat = 11
+			let dotRect = NSRect(
+				x: (rect.width - diameter) / 2,
+				y: (rect.height - diameter) / 2,
+				width: diameter,
+				height: diameter
+			)
+			dotColor.setFill()
+			NSBezierPath(ovalIn: dotRect).fill()
+			NSColor.black.withAlphaComponent(0.12).setStroke()
+			let strokePath = NSBezierPath(ovalIn: dotRect.insetBy(dx: 0.35, dy: 0.35))
+			strokePath.lineWidth = 0.7
+			strokePath.stroke()
+			return true
+		}
+		image.isTemplate = false
+		return image
+	}
+}
+
+struct SidebarMoveToSpaceMenuEntries: View {
+	let spaces: [SidebarSpaceItem]
+	let currentSpaceID: UUID?
+	let onSelectSpace: (UUID) -> Void
+	let onNewSpace: () -> Void
+
+	var body: some View {
+		ForEach(spaces) { space in
+			Toggle(
+				isOn: Binding(
+					get: { space.id == currentSpaceID },
+					set: { _ in
+						if space.id != currentSpaceID {
+							onSelectSpace(space.id)
+						}
+					}
+				)
+			) {
+				Label {
+					Text(space.name)
+				} icon: {
+					Image(nsImage: SidebarSpaceMenuIconImage.image(for: space))
+				}
+			}
+		}
+		Divider()
+		Button("New Space…") {
+			onNewSpace()
+		}
+	}
+}
+
+struct SidebarTabContextMenuContent: View {
+	let node: SidebarTreeNode
+	let model: SidebarViewModel
+	let splitGroupID: UUID?
+	let splitPaneCount: Int
+	let onChangeIcon: () -> Void
+	let onRename: () -> Void
+	let onEditPinnedURL: () -> Void
+
+	private var isPinned: Bool {
+		node.section == .pinned
+	}
+
+	private var canMute: Bool {
+		node.isLive && (node.isAudible || node.isMuted)
+	}
+
+	private var itemURLString: String {
+		node.urlString ?? node.anchorURL ?? ""
+	}
+
+	var body: some View {
+		if let splitGroupID {
+			Button("Separate from Split View") {
+				model.removeFromSplit(node.id)
+			}
+			Button("Separate All Tabs") {
+				model.unsplitGroup(splitGroupID)
+			}
+			if splitPaneCount < SplitGroupRecord.maxPaneCount {
+				Button("Add Tab…") {
+					model.selectItem(id: node.id)
+					model.perform(.newSplit)
+				}
+			}
+			Divider()
+		}
+
+		Button("Copy Link") { model.copyItemLink(node.id) }
+			.disabled(SidebarHeaderView.isBlankOrEmptyURL(itemURLString))
+		SidebarShareMenu(urlString: itemURLString)
+		Divider()
+
+		Button("Change Icon…") {
+			onChangeIcon()
+		}
+		Button("Rename…") {
+			onRename()
+		}
+		Button(node.isMuted ? "Unmute" : "Mute") {
+			model.toggleMute(node.id)
+		}
+		.disabled(!canMute)
+
+		if isPinned {
+			Menu("Edit Pinned Page") {
+				Button("Edit Pinned URL…") {
+					onEditPinnedURL()
+				}
+				Button("Reset to Pinned URL") { model.resetToAnchor(node.id) }
+					.disabled(!node.isAwayFromAnchor || node.anchorURL == nil || node.anchorURL?.isEmpty == true)
+				Button("Replace Pinned URL") { model.replaceAnchorURL(node.id) }
+					.disabled(!node.isAwayFromAnchor)
+			}
+		}
+
+		Divider()
+
+		if splitGroupID == nil {
+			Button("Open in Split View") { model.openInSplitView(node.id) }
+				.disabled(!model.canOpenInSplitView(node.id))
+		}
+		Button("Duplicate") { model.duplicateItem(node.id) }
+
+		Menu("Move to") {
+			if isPinned {
+				Button("Favorites") { model.promoteToFavorite(node.id) }
+				Button("Today") { model.unpinItem(node.id) }
+				let isNested = model.isItemNestedInFolder(node.id)
+				let folders = model.availableMoveTargetFolders(excluding: node.id)
+				if isNested || !folders.isEmpty {
+					Divider()
+					if isNested {
+						Button("Top Level") {
+							if let spaceID = model.snapshot.activeSpaceID {
+								model.moveItem(node.id, toSpace: spaceID, section: .pinned, parentFolderID: nil)
+							}
+						}
+					}
+					ForEach(folders) { folder in
+						Button(folder.title.isEmpty ? "Folder" : folder.title) {
+							model.pinItem(node.id, parentFolderID: folder.id)
+						}
+					}
+				}
+				let spaces = model.sameProfileSpaces()
+				if !spaces.isEmpty {
+					Divider()
+					SidebarMoveToSpaceMenuEntries(
+						spaces: spaces,
+						currentSpaceID: model.snapshot.activeSpaceID,
+						onSelectSpace: { spaceID in
+							model.moveItem(node.id, toSpace: spaceID, section: .pinned)
+						},
+						onNewSpace: {
+							model.beginCreateSpace()
+						}
+					)
+				}
+			} else {
+				SidebarMoveToSpaceMenuEntries(
+					spaces: model.sameProfileSpaces(),
+					currentSpaceID: model.snapshot.activeSpaceID,
+					onSelectSpace: { spaceID in
+						model.moveItem(node.id, toSpace: spaceID, section: .today)
+					},
+					onNewSpace: {
+						model.beginCreateSpace()
+					}
+				)
+			}
+		}
+
+		Divider()
+
+		if isPinned {
+			if node.isLive {
+				Button("Close Tab") { model.closeItem(id: node.id) }
+			}
+			Button("Remove Pin") { model.removePinnedItem(node.id) }
+		} else {
+			Button("Archive Tab") { model.closeItem(id: node.id) }
+			Button("Archive Tabs Below") { model.archiveTabsBelow(node.id) }
+				.disabled(!model.hasTodayTabsBelow(node.id))
+		}
+	}
+}

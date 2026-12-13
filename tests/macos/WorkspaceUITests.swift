@@ -21,6 +21,7 @@ enum WorkspaceUITests {
 		testWave3ArcFidelityBehaviors()
 		testEmptyStageAndSplitPaneSpaceThemedBackdrop()
 		testBatch3ArcSidebarVisualsFolderPreviewAndContextMenus()
+		testSpatialDragProgressionFolderPreviewFixesAndStoreIntegrity()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -2221,6 +2222,279 @@ enum WorkspaceUITests {
 			}
 		} catch {
 			preconditionFailure("testBatch3ArcSidebarVisualsFolderPreviewAndContextMenus failed: \(error)")
+		}
+	}
+
+	static func testSpatialDragProgressionFolderPreviewFixesAndStoreIntegrity() {
+		// 1. Dynamic Favorites column count (full-width for 1-2, 3 cols for 3-6, 4 cols for 7+)
+		precondition(SidebarFavoritesGridView.columnCount(for: 1, containerWidth: 240) == 1)
+		precondition(SidebarFavoritesGridView.columnCount(for: 2, containerWidth: 240) == 2)
+		precondition(SidebarFavoritesGridView.columnCount(for: 3, containerWidth: 240) == 3)
+		precondition(SidebarFavoritesGridView.columnCount(for: 6, containerWidth: 240) == 3)
+		precondition(SidebarFavoritesGridView.columnCount(for: 7, containerWidth: 240) == 4,
+		             "7+ favorites at standard sidebar width must reflow from 3 to 4 columns")
+		precondition(SidebarFavoritesGridView.columnCount(for: 1, containerWidth: 310) == 1)
+		precondition(SidebarFavoritesGridView.columnCount(for: 2, containerWidth: 310) == 2)
+
+		// Single grid-level DropDelegate math: 6 existing favorites + 1 external dragged tab = 7 slots (4 cols)
+		let sixFavs = (0..<6).map { idx in
+			SidebarFavoriteItem(id: UUID(), title: "Fav\(idx)", urlString: "https://fav\(idx).example/")
+		}
+		let externalTabID = UUID()
+		let firstSlotTarget = SidebarFavoritesGridView.dropTarget(
+			at: CGPoint(x: 15, y: 20),
+			containerWidth: 240,
+			favorites: sixFavs,
+			draggedItemID: externalTabID
+		)
+		precondition(firstSlotTarget == .before(sixFavs[0].id))
+		let seventhSlotTarget = SidebarFavoritesGridView.dropTarget(
+			at: CGPoint(x: 150, y: 74),
+			containerWidth: 240,
+			favorites: sixFavs,
+			draggedItemID: externalTabID
+		)
+		precondition(seventhSlotTarget == .endOfSection(.favorite, parentFolderID: nil))
+
+		// 2. End-to-end spatial drag, hover preview fixes, Today context menu, and store integrity
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("spatial-dnd.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let spaceOne = SpaceRecord(profileID: profile.id, name: "Explore", iconName: "sparkles", theme: .forest, sortOrder: 0)
+		let spaceTwo = SpaceRecord(profileID: profile.id, name: "Work", iconName: "", theme: .ocean, sortOrder: 1)
+
+		let folderInSpaceTwo = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: spaceTwo.id,
+			section: .pinned,
+			kind: .folder,
+			title: "Projects",
+			isCollapsed: true,
+			sortOrder: 0
+		)
+		let projTab1 = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: spaceTwo.id,
+			parentFolderID: folderInSpaceTwo.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Roadmap",
+			anchorURL: "https://roadmap.example/",
+			sortOrder: 0
+		)
+		let projTab2 = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: spaceTwo.id,
+			parentFolderID: folderInSpaceTwo.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Specs",
+			anchorURL: "https://specs.example/",
+			sortOrder: 1
+		)
+		let projTab3 = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: spaceTwo.id,
+			parentFolderID: folderInSpaceTwo.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Design Notes",
+			anchorURL: "https://design.example/",
+			sortOrder: 2
+		)
+		let todayA = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: spaceTwo.id,
+			section: .today,
+			kind: .tab,
+			title: "Alpha",
+			currentURL: "https://alpha.example/",
+			sortOrder: 0
+		)
+		let todayB = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: spaceTwo.id,
+			section: .today,
+			kind: .tab,
+			title: "Beta",
+			currentURL: "https://beta.example/",
+			sortOrder: 1
+		)
+		let todayC = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: spaceTwo.id,
+			section: .today,
+			kind: .tab,
+			title: "Gamma",
+			currentURL: "https://gamma.example/",
+			sortOrder: 2
+		)
+
+		var seededSpaceTwo = spaceTwo
+		seededSpaceTwo.activeItemID = todayA.id
+
+		UIMockSDK.reset()
+		var api = UIMockSDK.makeAPI()
+		do {
+			let seed = try WorkspaceStore(databaseURL: dbURL)
+			try seed.applyImport(
+				profiles: [profile],
+				spaces: [spaceOne, seededSpaceTwo],
+				items: [folderInSpaceTwo, projTab1, projTab2, projTab3, todayA, todayB, todayC],
+				setActiveSpaceID: seededSpaceTwo.id
+			)
+			seed.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+				let pHandle = coordinator.profileHandle(for: profile.id)!
+				UIMockSDK.emitProfileReady(profile: pHandle)
+
+				let layout = coordinator.layout
+				layout.frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
+				layout.layoutSubtreeIfNeeded()
+				let model = layout.sidebar.model
+
+				// A. Spatial drag progression with 0 Favorites:
+				// Starting drag does NOT expand empty Favorites drop zone.
+				let dragProvider = model.beginDrag(todayA.id)
+				precondition(!model.shouldShowEmptyFavoritesDropZone,
+				             "dragging a Today tab with 0 Favorites must NOT immediately expand Favorites drop zone")
+
+				// Dragging onto Space header highlights Space header and keeps Favorites collapsed.
+				precondition(model.canDrop(todayA.id, at: .spaceHeader))
+				model.setDropTarget(.spaceHeader)
+				precondition(model.dropTarget == .spaceHeader && !model.shouldShowEmptyFavoritesDropZone)
+
+				// Dragging up into header Favorites trigger zone expands empty Favorites drop zone.
+				model.favoritesHeaderDragChanged(active: true)
+				precondition(model.shouldShowEmptyFavoritesDropZone,
+				             "dragging into upper Favorites trigger zone must expand empty Favorites drop zone")
+				precondition(model.dropTarget == .endOfSection(.favorite, parentFolderID: nil))
+
+				// Moving back down to Space header collapses empty Favorites drop zone cleanly.
+				model.setDropTarget(.spaceHeader)
+				precondition(!model.shouldShowEmptyFavoritesDropZone && model.dropTarget == .spaceHeader)
+
+				// Dropping on Space header pins tab to index 0 and shows temporary rename hint.
+				precondition(model.acceptDrop(providers: [dragProvider], target: .spaceHeader))
+				model.endDragSession(cancelled: false)
+				let pinDeadline = Date(timeIntervalSinceNow: 1)
+				while model.hasActiveDrag && Date() < pinDeadline {
+					RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+				}
+				let pinnedA = coordinator.snapshot.items.first(where: { $0.id == todayA.id })!
+				precondition(pinnedA.section == .pinned && pinnedA.sortOrder == 0 && pinnedA.spaceID == spaceTwo.id)
+				precondition(model.recentlyPinnedHintItemID == todayA.id,
+				             "newly pinned tab must show temporary Double-click to rename hint")
+
+				// B. Non-first-Space Favorite demotion: promote to Favorite and demote while Space 2 is active.
+				model.promoteToFavorite(todayA.id)
+				precondition(model.favorites.map(\.id) == [todayA.id])
+				model.demoteFromFavorite(todayA.id, toSection: .pinned, parentFolderID: folderInSpaceTwo.id)
+				let demotedA = coordinator.snapshot.items.first(where: { $0.id == todayA.id })!
+				precondition(
+					demotedA.section == .pinned && demotedA.spaceID == spaceTwo.id && demotedA.parentFolderID == folderInSpaceTwo.id,
+					"demoting a Favorite while Space 2 is active must target Space 2, not Space 1"
+				)
+
+				// C. removeFavoriteItem must not push bogus undo entries or crash undo stack.
+				model.promoteToFavorite(todayA.id)
+				let undoCountBeforeRemove = coordinator.undoStack.undoCount
+				model.removeFavoriteItem(todayA.id)
+				precondition(model.favorites.isEmpty)
+				precondition(coordinator.undoStack.undoCount == undoCountBeforeRemove,
+				             "removeFavoriteItem must not push phantom undo entries")
+
+				// D. Collapsed folder hover preview fixes: real PreferenceKey geometry, no focus hijack,
+				// keep open while typing, dynamic height on filter, clean dismiss on unpinned sidebar hide.
+				model.updateFolderRowFrames([folderInSpaceTwo.id: CGRect(x: 6, y: 240, width: 220, height: 36)])
+				precondition(model.folderRowMidY(for: folderInSpaceTwo.id) == 258)
+				model.presentFolderPreviewImmediately(folderID: folderInSpaceTwo.id)
+				precondition(!layout.folderPreviewOverlay.isHidden)
+				precondition(!layout.folderPreviewOverlay.isSearchFieldFocused,
+				             "bare hover preview must not steal focus from Chromium")
+				let fullHeight = layout.folderPreviewOverlay.panelFrame.height
+				layout.folderPreviewOverlay.previewModel.query = "Spec"
+				let filteredHeight = layout.folderPreviewOverlay.panelFrame.height
+				precondition(filteredHeight < fullHeight,
+				             "filtering collapsed folder preview must dynamically shrink overlay height")
+
+				// Typing focus keeps preview open even when pointer leaves row & card.
+				model.folderPreviewSearchFocusChanged(true)
+				model.folderPreviewCardHoverChanged(false)
+				RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
+				precondition(model.hoveredFolderPreview != nil && !layout.folderPreviewOverlay.isHidden,
+				             "folder preview must stay open while search field is focused")
+				model.folderPreviewSearchFocusChanged(false)
+
+				// Hiding an unpinned sidebar must dismiss collapsed folder hover preview cleanly.
+				var hiddenPresentation = layout.presentation
+				hiddenPresentation.pinned = false
+				hiddenPresentation.hasActiveTab = true
+				hiddenPresentation.setHovered(false)
+				layout.apply(hiddenPresentation, animated: false)
+				precondition(layout.folderPreviewOverlay.isHidden && model.hoveredFolderPreview == nil,
+				             "hiding an unpinned sidebar must dismiss collapsed folder preview")
+				var restoredPresentation = layout.presentation
+				restoredPresentation.pinned = true
+				layout.apply(restoredPresentation, animated: false)
+
+				// E. Today Move to > Space menu helpers + Archive Tabs Below + Undo.
+				let allSpaces = model.sameProfileSpaces()
+				precondition(allSpaces.map(\.id) == [spaceOne.id, spaceTwo.id])
+				let dotIcon = SidebarSpaceMenuIconImage.image(for: allSpaces[1])
+				precondition(dotIcon.size.width > 0 && dotIcon.size.height > 0)
+				precondition(model.hasTodayTabsBelow(todayB.id))
+				precondition(!model.hasTodayTabsBelow(todayC.id))
+				model.archiveTabsBelow(todayB.id)
+				precondition(coordinator.snapshot.items.first(where: { $0.id == todayC.id }) == nil)
+				precondition(coordinator.snapshot.items.first(where: { $0.id == todayB.id }) != nil)
+				precondition(coordinator.undoWorkspaceAction(), "Archive Tabs Below must support Undo")
+				precondition(coordinator.snapshot.items.first(where: { $0.id == todayC.id }) != nil)
+
+				// F. exportSpaceIntoFolder includes Today tabs and uses standard folder icon atomically.
+				let exported = coordinator.exportSpaceIntoFolder(spaceTwo.id, targetSpaceID: spaceOne.id)
+				precondition(exported != nil && exported?.iconName == "folder",
+				             "exportSpaceIntoFolder must create a folder using the folder icon")
+				let exportedChildren = coordinator.snapshot.items.filter { $0.parentFolderID == exported?.id }
+				precondition(exportedChildren.contains(where: { $0.title == "Projects" && $0.kind == .folder }),
+				             "exportSpaceIntoFolder must include Pinned folders")
+				precondition(exportedChildren.contains(where: { $0.title == "Beta" && $0.anchorURL == "https://beta.example/" }),
+				             "exportSpaceIntoFolder must include Today tabs with anchorURL set")
+				precondition(exportedChildren.contains(where: { $0.title == "Gamma" && $0.anchorURL == "https://gamma.example/" }))
+
+				// G. Today Tidy folder guards (create nested folder, duplicate, turn into space, move to space, drag into pinned).
+				let tidyResult = try! store.tidyTodayTabs(
+					spaceID: spaceTwo.id,
+					groups: [(folderTitle: "Grouped", itemIDs: [todayB.id, todayC.id])]
+				)
+				try! coordinator.reloadSnapshot()
+				coordinator.refresh()
+				let tidyFolderID = tidyResult.createdFolderIDs[0]
+				var threwOnNestedInTidy = false
+				do {
+					_ = try coordinator.createFolder(title: "Invalid", spaceID: spaceTwo.id, parentFolderID: tidyFolderID)
+				} catch {
+					threwOnNestedInTidy = true
+				}
+				precondition(threwOnNestedInTidy, "creating a nested folder inside a Today Tidy folder must throw")
+				precondition(coordinator.duplicateItem(tidyFolderID) == nil, "duplicating a Today Tidy folder must be rejected")
+				precondition(coordinator.turnFolderIntoSpace(tidyFolderID) == nil, "turning a Today Tidy folder into a Space must be rejected")
+				coordinator.moveItemToSpace(tidyFolderID, spaceID: spaceOne.id, section: .pinned)
+				precondition(coordinator.snapshot.items.first(where: { $0.id == tidyFolderID })?.spaceID == spaceTwo.id,
+				             "moving a Today Tidy folder to another Space must be rejected")
+				_ = model.beginDrag(tidyFolderID)
+				precondition(!model.canDrop(tidyFolderID, at: .spaceHeader), "Today Tidy folder must not drop into Pinned")
+				precondition(!model.canDrop(tidyFolderID, at: .intoFolder(folderInSpaceTwo.id)))
+				model.finishDrag()
+			}
+		} catch {
+			preconditionFailure("testSpatialDragProgressionFolderPreviewFixesAndStoreIntegrity failed: \(error)")
 		}
 	}
 }

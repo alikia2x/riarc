@@ -85,6 +85,10 @@ struct SidebarSpaceHeaderView: View {
 		!renameState.isRenaming && (hovered || isMenuOpen || showingIconPicker || showingThemePicker || showingNewProfile)
 	}
 
+	private var isSpaceHeaderDropTarget: Bool {
+		model.dropTarget == .spaceHeader
+	}
+
 	private var showsHoverPill: Bool {
 		hovered || isMenuOpen || showingIconPicker || showingThemePicker || showingNewProfile
 	}
@@ -157,9 +161,17 @@ struct SidebarSpaceHeaderView: View {
 				.frame(height: 30)
 				.background(
 					RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
-						.fill(Color(nsColor: showsHoverPill ? colors.hover : .clear))
+						.fill(Color(nsColor: (!isSpaceHeaderDropTarget && showsHoverPill) ? colors.hover : .clear))
 				)
 				.padding(.horizontal, 6)
+				.background(
+					Rectangle()
+						.fill(
+							isSpaceHeaderDropTarget
+								? (colors.isDark ? Color.white.opacity(0.28) : Color.black.opacity(0.14))
+								: Color.clear
+						)
+				)
 				.contentShape(Rectangle())
 				.onTapGesture {
 					if hasPinnedItems && !renameState.isRenaming {
@@ -167,7 +179,8 @@ struct SidebarSpaceHeaderView: View {
 					}
 				}
 				.onHover { hovered = $0 }
-				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: showsHoverPill)
+				.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarSpaceHeaderDropDelegate(model: model))
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: showsHoverPill || isSpaceHeaderDropTarget)
 				.contextMenu {
 					SidebarSpaceMenuContent(
 						spaceID: space.id,
@@ -282,5 +295,46 @@ struct SidebarSpaceHeaderView: View {
 	private func commitRename(_ space: SpaceRecord) {
 		guard let newName = renameState.commitName(for: space) else { return }
 		model.renameSpace(space.id, name: newName)
+	}
+}
+
+private struct SidebarSpaceHeaderDropDelegate: DropDelegate {
+	let model: SidebarViewModel
+
+	func validateDrop(info: DropInfo) -> Bool {
+		model.hasActiveDrag || info.hasItemsConforming(to: [SidebarViewModel.dragType])
+	}
+
+	func dropEntered(info: DropInfo) {
+		updateTarget()
+	}
+
+	func dropUpdated(info: DropInfo) -> DropProposal? {
+		guard updateTarget() else { return DropProposal(operation: .forbidden) }
+		return DropProposal(operation: .move)
+	}
+
+	func dropExited(info: DropInfo) {
+		model.clearDropTargetIfMatches { $0 == .spaceHeader }
+	}
+
+	func performDrop(info: DropInfo) -> Bool {
+		guard let draggedID = model.draggedItemID, model.canDrop(draggedID, at: .spaceHeader) else {
+			return false
+		}
+		return model.acceptDrop(
+			providers: info.itemProviders(for: [SidebarViewModel.dragType]),
+			target: .spaceHeader
+		)
+	}
+
+	@discardableResult
+	private func updateTarget() -> Bool {
+		if let draggedID = model.draggedItemID, model.canDrop(draggedID, at: .spaceHeader) {
+			model.setDropTarget(.spaceHeader)
+			return true
+		}
+		model.clearDropTargetIfMatches { $0 == .spaceHeader }
+		return false
 	}
 }

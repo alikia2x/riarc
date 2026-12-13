@@ -561,7 +561,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	@discardableResult
-	func unloadPinnedOrFavoriteItem(_ itemID: UUID) -> Bool {
+	func unloadPinnedOrFavoriteItem(_ itemID: UUID, recordSplitUndo: Bool = true) -> Bool {
 		guard let item = state.item(for: itemID),
 		      item.kind == .tab,
 		      item.section == .favorite || item.section == .pinned else {
@@ -615,13 +615,15 @@ extension BrowserSessionCoordinator {
 			if let previousSplitGroup {
 				try store.removeItemFromSplitGroup(itemID: itemID)
 				try reloadSnapshot()
-				undoStack.record(
-					.removedItemFromSplit(
-						itemID: itemID,
-						previousGroup: previousSplitGroup,
-						previousMemberIDs: previousSplitMembers
+				if recordSplitUndo {
+					undoStack.record(
+						.removedItemFromSplit(
+							itemID: itemID,
+							previousGroup: previousSplitGroup,
+							previousMemberIDs: previousSplitMembers
+						)
 					)
-				)
+				}
 			} else {
 				state.updateItemInMemory(itemID) {
 					$0.currentURL = nil
@@ -788,10 +790,24 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
+	private func resolvedTargetSpaceID(forProfile profileID: UUID, preferredSpaceID: UUID? = nil) -> UUID? {
+		if let preferredSpaceID,
+		   let preferred = state.space(for: preferredSpaceID),
+		   preferred.profileID == profileID {
+			return preferredSpaceID
+		}
+		if let activeSpace = state.activeSpace, activeSpace.profileID == profileID {
+			return activeSpace.id
+		}
+		return state.firstSpace(forProfile: profileID)?.id
+	}
+
 	func pinItem(_ itemID: UUID, spaceID: UUID? = nil, parentFolderID: UUID? = nil, index: Int? = nil) {
 		guard let item = state.item(for: itemID), item.kind == .tab else { return }
-		let targetSpaceID = spaceID ?? item.spaceID ?? state.activeSpace?.id
-		guard let targetSpaceID else { return }
+		guard let targetSpaceID = resolvedTargetSpaceID(
+			forProfile: item.profileID,
+			preferredSpaceID: spaceID ?? item.spaceID
+		) else { return }
 		do {
 			try performItemMove(
 				item,
@@ -808,8 +824,10 @@ extension BrowserSessionCoordinator {
 
 	func unpinItem(_ itemID: UUID, spaceID: UUID? = nil, index: Int? = nil) {
 		guard let item = state.item(for: itemID), item.kind == .tab else { return }
-		let targetSpaceID = spaceID ?? item.spaceID ?? state.activeSpace?.id
-		guard let targetSpaceID else { return }
+		guard let targetSpaceID = resolvedTargetSpaceID(
+			forProfile: item.profileID,
+			preferredSpaceID: spaceID ?? item.spaceID
+		) else { return }
 		do {
 			try performItemMove(
 				item,
@@ -850,8 +868,10 @@ extension BrowserSessionCoordinator {
 		guard let item = state.item(for: itemID),
 		      item.kind == .tab,
 		      section == .pinned || section == .today else { return }
-		let targetSpaceID = spaceID ?? state.firstSpace(forProfile: item.profileID)?.id
-		guard let targetSpaceID else { return }
+		guard let targetSpaceID = resolvedTargetSpaceID(
+			forProfile: item.profileID,
+			preferredSpaceID: spaceID
+		) else { return }
 		do {
 			try performItemMove(
 				item,
@@ -878,6 +898,17 @@ extension BrowserSessionCoordinator {
 		let targetSpaceID = spaceID ?? state.activeSpace?.id
 		guard let targetSpaceID, let targetSpace = state.space(for: targetSpaceID) else {
 			throw WorkspaceStoreError.notFound("active space")
+		}
+		if let parentFolderID {
+			guard let parentFolder = state.item(for: parentFolderID),
+			      parentFolder.kind == .folder,
+			      parentFolder.section == .pinned,
+			      parentFolder.spaceID == targetSpace.id,
+			      parentFolder.profileID == targetSpace.profileID else {
+				throw WorkspaceStoreError.invalidContainer(
+					"Nested folders can only be created inside pinned folders in the same Space."
+				)
+			}
 		}
 		let siblings = state.containerSiblings(
 			profileID: targetSpace.profileID,
@@ -995,6 +1026,14 @@ extension BrowserSessionCoordinator {
 			index: index
 		)
 		try reloadSnapshot()
+		if section == .pinned,
+		   let targetSpaceID = spaceID,
+		   state.snapshot.collapsedPinnedSpaceIDs.contains(targetSpaceID) {
+			var expanded = state.snapshot.collapsedPinnedSpaceIDs
+			expanded.remove(targetSpaceID)
+			try store.setCollapsedPinnedSpaceIDs(expanded)
+			state.snapshot.collapsedPinnedSpaceIDs = expanded
+		}
 		if wasActiveInCurrentSpace,
 		   let currentSpace = state.activeSpace,
 		   (section == .favorite || spaceID == currentSpace.id) {
@@ -1017,6 +1056,9 @@ extension BrowserSessionCoordinator {
 						previousSplitContext: splitChanged ? previousSplitContext : nil
 					)
 				)
+			}
+			if item.kind == .tab && item.section != .pinned && section == .pinned && updated.spaceID == state.activeSpace?.id {
+				layout.sidebar.model.showPinnedRenameHint(for: item.id)
 			}
 		}
 		refresh()
@@ -1095,40 +1137,22 @@ extension BrowserSessionCoordinator {
 	}
 
 	func removePinnedItem(_ itemID: UUID) {
-		guard let item = state.item(for: itemID),
-		      item.kind == .tab,
-		      item.section == .pinned else {
-			return
-		}
-		if state.tabHandles[itemID] != nil {
-			guard unloadPinnedOrFavoriteItem(itemID) else { return }
-		}
-		for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == itemID {
-			state.pendingActivationItemIDs.removeValue(forKey: pid)
-		}
-		tabSleepManager.cancelProbe(for: itemID)
-		recoveryMonitor.clearState(for: itemID)
-		state.pendingScrollRestore.removeValue(forKey: itemID)
-		clearDownloadTabAssociations(forItemIDs: [itemID])
-		do {
-			try store.deleteItem(itemID: itemID)
-			state.faviconImagesByItemID.removeValue(forKey: itemID)
-			tabExemptions.removeValue(forKey: itemID)
-			try reloadSnapshot()
-			refresh()
-		} catch {
-			reportStoreError(error, operation: "remove pinned item")
-		}
+		removePinnedOrFavoriteItem(itemID, expectedSection: .pinned)
 	}
 
 	func removeFavoriteItem(_ itemID: UUID) {
+		removePinnedOrFavoriteItem(itemID, expectedSection: .favorite)
+	}
+
+	private func removePinnedOrFavoriteItem(_ itemID: UUID, expectedSection: SidebarSection) {
 		guard let item = state.item(for: itemID),
 		      item.kind == .tab,
-		      item.section == .favorite else {
+		      item.section == expectedSection else {
 			return
 		}
+		let wasActiveInCurrentSpace = state.activeSpace?.activeItemID == itemID
 		if state.tabHandles[itemID] != nil {
-			guard unloadPinnedOrFavoriteItem(itemID) else { return }
+			guard unloadPinnedOrFavoriteItem(itemID, recordSplitUndo: false) else { return }
 		}
 		for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == itemID {
 			state.pendingActivationItemIDs.removeValue(forKey: pid)
@@ -1142,9 +1166,13 @@ extension BrowserSessionCoordinator {
 			state.faviconImagesByItemID.removeValue(forKey: itemID)
 			tabExemptions.removeValue(forKey: itemID)
 			try reloadSnapshot()
+			if wasActiveInCurrentSpace && state.activeItem == nil {
+				syncStagePanesOnly()
+				detachAllStageHandles()
+			}
 			refresh()
 		} catch {
-			reportStoreError(error, operation: "remove favorite item")
+			reportStoreError(error, operation: expectedSection == .favorite ? "remove favorite item" : "remove pinned item")
 		}
 	}
 
@@ -1214,6 +1242,9 @@ extension BrowserSessionCoordinator {
 	@discardableResult
 	func duplicateItem(_ itemID: UUID) -> SidebarItemRecord? {
 		guard let original = state.item(for: itemID) else { return nil }
+		if original.kind == .folder && original.section != .pinned {
+			return nil
+		}
 		let siblings = state.containerSiblings(
 			profileID: original.profileID,
 			section: original.section,
@@ -1223,13 +1254,17 @@ extension BrowserSessionCoordinator {
 		let targetIndex = siblings.firstIndex(where: { $0.id == original.id }).map { $0 + 1 } ?? siblings.count
 		let createdAt = now()
 
-		func cloneSubtree(
+		var descendantClones: [SidebarItemRecord] = []
+		var faviconPairs: [(sourceID: UUID, cloneID: UUID)] = []
+
+		func buildClone(
 			source: SidebarItemRecord,
 			targetSpaceID: UUID?,
 			targetParentFolderID: UUID?,
 			targetSection: SidebarSection,
-			sortOrder: Int
-		) throws -> SidebarItemRecord {
+			sortOrder: Int,
+			isRoot: Bool
+		) -> SidebarItemRecord {
 			let clone = SidebarItemRecord(
 				profileID: source.profileID,
 				spaceID: targetSpaceID,
@@ -1247,10 +1282,10 @@ extension BrowserSessionCoordinator {
 				createdAt: createdAt,
 				lastActiveAt: createdAt
 			)
-			try store.insertItem(clone)
-			if let cachedFavicon = state.faviconImagesByItemID[source.id] {
-				state.faviconImagesByItemID[clone.id] = cachedFavicon
+			if !isRoot {
+				descendantClones.append(clone)
 			}
+			faviconPairs.append((sourceID: source.id, cloneID: clone.id))
 			if source.kind == .folder {
 				let children = state.containerSiblings(
 					profileID: source.profileID,
@@ -1259,40 +1294,46 @@ extension BrowserSessionCoordinator {
 					parentFolderID: source.id
 				)
 				for (idx, child) in children.enumerated() {
-					_ = try cloneSubtree(
+					_ = buildClone(
 						source: child,
 						targetSpaceID: targetSpaceID,
 						targetParentFolderID: clone.id,
 						targetSection: targetSection,
-						sortOrder: idx
+						sortOrder: idx,
+						isRoot: false
 					)
 				}
 			}
 			return clone
 		}
 
+		let rootClone = buildClone(
+			source: original,
+			targetSpaceID: original.spaceID,
+			targetParentFolderID: original.parentFolderID,
+			targetSection: original.section,
+			sortOrder: siblings.count,
+			isRoot: true
+		)
+
 		do {
-			let cloned = try cloneSubtree(
-				source: original,
-				targetSpaceID: original.spaceID,
-				targetParentFolderID: original.parentFolderID,
-				targetSection: original.section,
-				sortOrder: siblings.count
+			try store.insertSubtreeTransaction(
+				root: rootClone,
+				descendants: descendantClones,
+				targetIndex: targetIndex
 			)
-			try store.moveItem(
-				itemID: cloned.id,
-				toSection: original.section,
-				spaceID: original.spaceID,
-				parentFolderID: original.parentFolderID,
-				index: targetIndex
-			)
+			for pair in faviconPairs {
+				if let cachedFavicon = state.faviconImagesByItemID[pair.sourceID] {
+					state.faviconImagesByItemID[pair.cloneID] = cachedFavicon
+				}
+			}
 			try reloadSnapshot()
 			if original.kind == .tab && original.section == .today {
-				activateItem(cloned.id)
+				activateItem(rootClone.id)
 			} else {
 				refresh()
 			}
-			return state.item(for: cloned.id) ?? cloned
+			return state.item(for: rootClone.id) ?? rootClone
 		} catch {
 			reportStoreError(error, operation: "duplicate item")
 			return nil
@@ -1333,6 +1374,9 @@ extension BrowserSessionCoordinator {
 		guard let item = state.item(for: itemID),
 		      let destinationSpace = state.space(for: spaceID),
 		      destinationSpace.profileID == item.profileID else { return }
+		if item.kind == .folder && item.section != .pinned {
+			return
+		}
 		let resolvedSection: SidebarSection = item.kind == .folder ? .pinned : section
 		let resolvedSpaceID: UUID? = resolvedSection == .favorite ? nil : spaceID
 		let resolvedParentID: UUID? = (resolvedSection == .pinned || resolvedSection == .today) ? parentFolderID : nil
@@ -1349,6 +1393,7 @@ extension BrowserSessionCoordinator {
 	func turnFolderIntoSpace(_ folderID: UUID) -> SpaceRecord? {
 		guard let folder = state.item(for: folderID),
 		      folder.kind == .folder,
+		      folder.section == .pinned,
 		      let sourceSpace = folder.spaceID.flatMap({ state.space(for: $0) }) ?? state.activeSpace else {
 			return nil
 		}
@@ -1362,27 +1407,24 @@ extension BrowserSessionCoordinator {
 		let resolvedName = folderTitle.isEmpty ? "New Space" : folderTitle
 		let directChildren = state.containerSiblings(
 			profileID: folder.profileID,
-			section: folder.section,
+			section: .pinned,
 			spaceID: folder.spaceID,
 			parentFolderID: folder.id
 		)
+		let nextSortOrder = (state.snapshot.spaces.map(\.sortOrder).max() ?? -1) + 1
+		let newSpace = SpaceRecord(
+			profileID: folder.profileID,
+			name: resolvedName,
+			iconName: spaceIcon,
+			theme: sourceSpace.theme,
+			sortOrder: nextSortOrder
+		)
 		do {
-			let newSpace = try createSpace(
-				profileID: folder.profileID,
-				name: resolvedName,
-				iconName: spaceIcon,
-				theme: sourceSpace.theme
+			try store.turnFolderIntoSpaceTransaction(
+				folderID: folder.id,
+				newSpace: newSpace,
+				directChildIDs: directChildren.map(\.id)
 			)
-			for (idx, child) in directChildren.enumerated() {
-				try store.moveItem(
-					itemID: child.id,
-					toSection: .pinned,
-					spaceID: newSpace.id,
-					parentFolderID: nil,
-					index: idx
-				)
-			}
-			try store.deleteItem(itemID: folder.id)
 			try reloadSnapshot()
 			switchToSpace(newSpace.id)
 			return state.space(for: newSpace.id) ?? newSpace
@@ -1407,9 +1449,6 @@ extension BrowserSessionCoordinator {
 			spaceID: targetSpace.id,
 			parentFolderID: nil
 		)
-		let folderIcon: String?
-		let trimmedIcon = sourceSpace.iconName.trimmingCharacters(in: .whitespacesAndNewlines)
-		folderIcon = trimmedIcon.isEmpty ? "folder" : trimmedIcon
 		let rootFolder = SidebarItemRecord(
 			profileID: targetSpace.profileID,
 			spaceID: targetSpace.id,
@@ -1417,20 +1456,32 @@ extension BrowserSessionCoordinator {
 			section: .pinned,
 			kind: .folder,
 			title: sourceSpace.name,
-			iconName: folderIcon,
+			iconName: "folder",
 			isCollapsed: false,
 			sortOrder: targetSiblings.count,
 			createdAt: createdAt
 		)
 
-		func copyPinnedChildren(fromParentID: UUID?, intoFolderID: UUID) throws {
+		var descendants: [SidebarItemRecord] = []
+		var faviconPairs: [(sourceID: UUID, cloneID: UUID)] = []
+
+		func collectChildren(
+			sourceSection: SidebarSection,
+			fromParentID: UUID?,
+			intoFolderID: UUID,
+			startingSortOrder: Int
+		) -> Int {
 			let children = state.containerSiblings(
 				profileID: sourceSpace.profileID,
-				section: .pinned,
+				section: sourceSection,
 				spaceID: sourceSpace.id,
 				parentFolderID: fromParentID
 			)
-			for (idx, child) in children.enumerated() {
+			var nextSortOrder = startingSortOrder
+			for child in children {
+				let resolvedAnchorURL: String? = child.kind == .tab
+					? (child.anchorURL?.isEmpty == false ? child.anchorURL : child.effectiveURL)
+					: nil
 				let copied = SidebarItemRecord(
 					profileID: targetSpace.profileID,
 					spaceID: targetSpace.id,
@@ -1439,28 +1490,50 @@ extension BrowserSessionCoordinator {
 					kind: child.kind,
 					title: child.title,
 					customTitle: child.customTitle,
-					anchorURL: child.anchorURL,
+					anchorURL: resolvedAnchorURL,
 					currentURL: child.kind == .tab ? child.effectiveURL : nil,
 					iconName: child.iconName,
 					colorTintHex: child.colorTintHex,
 					isCollapsed: child.isCollapsed,
-					sortOrder: idx,
+					sortOrder: nextSortOrder,
 					createdAt: createdAt,
 					lastActiveAt: createdAt
 				)
-				try store.insertItem(copied)
-				if let cachedFavicon = state.faviconImagesByItemID[child.id] {
-					state.faviconImagesByItemID[copied.id] = cachedFavicon
-				}
+				nextSortOrder += 1
+				descendants.append(copied)
+				faviconPairs.append((sourceID: child.id, cloneID: copied.id))
 				if child.kind == .folder {
-					try copyPinnedChildren(fromParentID: child.id, intoFolderID: copied.id)
+					_ = collectChildren(
+						sourceSection: sourceSection,
+						fromParentID: child.id,
+						intoFolderID: copied.id,
+						startingSortOrder: 0
+					)
 				}
 			}
+			return nextSortOrder
 		}
 
+		let nextRootOrder = collectChildren(
+			sourceSection: .pinned,
+			fromParentID: nil,
+			intoFolderID: rootFolder.id,
+			startingSortOrder: 0
+		)
+		_ = collectChildren(
+			sourceSection: .today,
+			fromParentID: nil,
+			intoFolderID: rootFolder.id,
+			startingSortOrder: nextRootOrder
+		)
+
 		do {
-			try store.insertItem(rootFolder)
-			try copyPinnedChildren(fromParentID: nil, intoFolderID: rootFolder.id)
+			try store.insertSubtreeTransaction(root: rootFolder, descendants: descendants)
+			for pair in faviconPairs {
+				if let cachedFavicon = state.faviconImagesByItemID[pair.sourceID] {
+					state.faviconImagesByItemID[pair.cloneID] = cachedFavicon
+				}
+			}
 			try reloadSnapshot()
 			layout.showToast("Exported \"\(sourceSpace.name)\" into \(targetSpace.name)")
 			refresh()
@@ -1722,6 +1795,53 @@ extension BrowserSessionCoordinator {
 	}
 
 	@discardableResult
+	func archiveTabsBelow(_ itemID: UUID) -> [ArchiveRecord] {
+		guard let item = state.item(for: itemID),
+		      item.kind == .tab,
+		      item.section == .today,
+		      let spaceID = item.spaceID,
+		      let space = state.space(for: spaceID) else {
+			return []
+		}
+		let orderedTodayTabs = state.displayedTabItems(for: space).filter {
+			$0.section == .today && $0.kind == .tab
+		}
+		guard let clickedIndex = orderedTodayTabs.firstIndex(where: { $0.id == itemID }) else {
+			return []
+		}
+		let anchorIndex: Int
+		if let groupID = item.splitGroupID {
+			anchorIndex = orderedTodayTabs.lastIndex(where: { $0.splitGroupID == groupID }) ?? clickedIndex
+		} else {
+			anchorIndex = clickedIndex
+		}
+		guard anchorIndex + 1 < orderedTodayTabs.count else { return [] }
+		let belowItems = Array(orderedTodayTabs[(anchorIndex + 1)...])
+		let belowIDs = belowItems.map(\.id)
+		let splitSnapshots = splitUndoSnapshots(for: belowIDs)
+		let archived = archiveTodayBatch(
+			in: spaceID,
+			itemIDs: belowIDs,
+			reason: .closed,
+			archivedAt: now()
+		)
+		if !archived.isEmpty {
+			let archivedItems = belowItems.filter { state.item(for: $0.id) == nil }
+			if archivedItems.count == archived.count {
+				undoStack.record(
+					.clearedTodayTabs(
+						spaceID: spaceID,
+						items: archivedItems,
+						archiveIDs: archived.map(\.id),
+						splitSnapshots: splitSnapshots
+					)
+				)
+			}
+		}
+		return archived
+	}
+
+	@discardableResult
 	func tidyTodayTabs(in spaceID: UUID? = nil) -> TidyTabsResult? {
 		guard let targetSpaceID = spaceID ?? state.activeSpace?.id else {
 			return nil
@@ -1767,16 +1887,24 @@ extension BrowserSessionCoordinator {
 
 	@discardableResult
 	func undoWorkspaceAction() -> Bool {
-		undoStack.undo { entry in
+		let didUndo = undoStack.undo { entry in
 			applyUndo(entry)
 		}
+		if !didUndo {
+			refresh()
+		}
+		return didUndo
 	}
 
 	@discardableResult
 	func redoWorkspaceAction() -> Bool {
-		undoStack.redo { entry in
+		let didRedo = undoStack.redo { entry in
 			applyRedo(entry)
 		}
+		if !didRedo {
+			refresh()
+		}
+		return didRedo
 	}
 
 	private func applyUndo(_ entry: WorkspaceUndoEntry) -> Bool {
@@ -3049,6 +3177,7 @@ extension BrowserSessionCoordinator {
 			return true
 		}
 		if layout.sidebar.model.hoveredFolderPreview != nil {
+			layout.folderPreviewOverlay.hide(restoreFocus: true)
 			layout.sidebar.model.dismissFolderPreview()
 			if let attached = state.activeAttachedHandle {
 				_ = api.pointee.tab_focus?(attached)
@@ -3238,7 +3367,9 @@ extension BrowserSessionCoordinator {
 
 	func sidebarMoveItem(_ itemID: UUID, toSection section: SidebarSection, parentFolderID: UUID?, index: Int?) {
 		guard let movedItem = state.item(for: itemID) else { return }
-		let targetSpaceID: UUID? = section == .favorite ? nil : (movedItem.spaceID ?? state.activeSpace?.id)
+		let targetSpaceID: UUID? = section == .favorite
+			? nil
+			: resolvedTargetSpaceID(forProfile: movedItem.profileID, preferredSpaceID: movedItem.spaceID)
 		let targetParentID: UUID? = (section == .pinned || section == .today) ? parentFolderID : nil
 		moveItemAcrossContainers(
 			movedItem,
@@ -3652,6 +3783,16 @@ extension BrowserSessionCoordinator {
 
 	func sidebarUnsplitGroup(_ groupID: UUID) {
 		unsplitGroup(groupID)
+	}
+
+	func sidebarArchiveTabsBelow(_ itemID: UUID) {
+		_ = archiveTabsBelow(itemID)
+	}
+
+	func sidebarRestoreWebFocus() {
+		if let attached = state.activeAttachedHandle {
+			_ = api.pointee.tab_focus?(attached)
+		}
 	}
 
 	func closePaneFromStage(_ itemID: UUID) {

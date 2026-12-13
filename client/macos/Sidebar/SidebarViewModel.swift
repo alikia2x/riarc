@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import SwiftUI
 import UniformTypeIdentifiers
 
 protocol SidebarActionDelegate: AnyObject {
@@ -79,6 +80,8 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarAddToSplit(_ itemID: UUID, with targetItemID: UUID)
 	func sidebarRemoveFromSplit(_ itemID: UUID)
 	func sidebarUnsplitGroup(_ groupID: UUID)
+	func sidebarArchiveTabsBelow(_ itemID: UUID)
+	func sidebarRestoreWebFocus()
 }
 
 extension SidebarActionDelegate {
@@ -162,6 +165,8 @@ extension SidebarActionDelegate {
 	func sidebarAddToSplit(_ itemID: UUID, with targetItemID: UUID) {}
 	func sidebarRemoveFromSplit(_ itemID: UUID) {}
 	func sidebarUnsplitGroup(_ groupID: UUID) {}
+	func sidebarArchiveTabsBelow(_ itemID: UUID) {}
+	func sidebarRestoreWebFocus() {}
 }
 
 struct SidebarSpaceItem: Identifiable, Equatable {
@@ -387,6 +392,7 @@ enum SidebarDropTarget: Equatable {
 	case after(UUID)
 	case splitWith(UUID)
 	case intoFolder(UUID)
+	case spaceHeader
 	case endOfSection(SidebarSection, parentFolderID: UUID? = nil)
 	case end
 }
@@ -394,6 +400,14 @@ enum SidebarDropTarget: Equatable {
 struct FolderHoverPreviewAnchor: Equatable {
 	let folderID: UUID
 	let rowMidYFromTop: CGFloat
+}
+
+struct FolderRowFramePreferenceKey: PreferenceKey {
+	static var defaultValue: [UUID: CGRect] = [:]
+
+	static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
+		value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+	}
 }
 
 struct SidebarMoveFolderTarget: Identifiable, Equatable {
@@ -417,13 +431,17 @@ final class SidebarViewModel: ObservableObject {
 	@Published var previewedTheme: SpaceTheme?
 	@Published var popoverDismissToken: Int = 0
 	@Published var pendingRenameItemID: UUID?
+	@Published private(set) var recentlyPinnedHintItemID: UUID?
+	@Published private(set) var isFavoritesZoneRevealed = false
 	@Published private(set) var hoveredFolderPreview: FolderHoverPreviewAnchor?
 	@Published private(set) var trafficLightLeadingClearance: CGFloat = 59
 	@Published private(set) var trafficLightRowTopPadding: CGFloat = 4
 	private(set) var cachedPinnedFolders: [SidebarMoveFolderTarget] = []
+	private(set) var cachedSameProfileSpaces: [SidebarSpaceItem] = []
 	private(set) var cachedOtherSameProfileSpaces: [SidebarSpaceItem] = []
 	private(set) var cachedParentFolderIDByItemID: [UUID: UUID] = [:]
 	private(set) var cachedFolderIDsWithLinks: Set<UUID> = []
+	private(set) var folderRowFramesInSidebar: [UUID: CGRect] = [:]
 	var onFolderPreviewChanged: ((FolderHoverPreviewAnchor?) -> Void)?
 	private(set) var draggedItemID: UUID?
 	private var dragToken: UUID?
@@ -431,12 +449,26 @@ final class SidebarViewModel: ObservableObject {
 	private var pendingPreviewFolderID: UUID?
 	private var previewOpenTimer: Timer?
 	private var previewDismissTimer: Timer?
+	private var pinnedRenameHintTimer: Timer?
+	private var favoritesZoneCollapseTimer: Timer?
+	private var dragCleanupTimer: Timer?
+	private var dragCleanupMonitor: Any?
+	private var dragReleasedTimestamp: TimeInterval?
+	private var isDragInFavoritesHeader = false
+	private var isDragInFavoritesGrid = false
 	private var isPointerInPreviewCard = false
+	private var isFolderPreviewSearchFocused = false
 	private var hoveredFolderRowID: UUID?
 
 	deinit {
 		previewOpenTimer?.invalidate()
 		previewDismissTimer?.invalidate()
+		pinnedRenameHintTimer?.invalidate()
+		favoritesZoneCollapseTimer?.invalidate()
+		dragCleanupTimer?.invalidate()
+		if let dragCleanupMonitor {
+			NSEvent.removeMonitor(dragCleanupMonitor)
+		}
 	}
 
 	var headerURLBarTopOffset: CGFloat {
@@ -482,6 +514,60 @@ final class SidebarViewModel: ObservableObject {
 		return node(for: draggedItemID)?.kind == .tab
 	}
 
+	var isTargetingFavorites: Bool {
+		guard let dropTarget else { return false }
+		return isFavoritesDropTarget(dropTarget)
+	}
+
+	var shouldShowEmptyFavoritesDropZone: Bool {
+		favorites.isEmpty
+			&& isDraggedItemTab
+			&& (isFavoritesZoneRevealed || dropTarget == .endOfSection(.favorite, parentFolderID: nil))
+	}
+
+	var draggedItemPreviewMetadata: (favicon: NSImage?, iconName: String?, title: String)? {
+		guard let draggedItemID, hasActiveDrag else { return nil }
+		if let fav = favorite(for: draggedItemID) {
+			return (fav.favicon, fav.iconName, fav.title.isEmpty ? fav.urlString : fav.title)
+		}
+		if let draggedNode = node(for: draggedItemID) {
+			return (draggedNode.favicon, draggedNode.iconName, draggedNode.title.isEmpty ? (draggedNode.urlString ?? "Tab") : draggedNode.title)
+		}
+		return nil
+	}
+
+	func isFavoritesDropTarget(_ target: SidebarDropTarget) -> Bool {
+		switch target {
+		case .endOfSection(.favorite, _):
+			return true
+		case .before(let id), .after(let id):
+			return favorite(for: id) != nil
+		default:
+			return false
+		}
+	}
+
+	func showPinnedRenameHint(for itemID: UUID, duration: TimeInterval = 2.5) {
+		pinnedRenameHintTimer?.invalidate()
+		pinnedRenameHintTimer = nil
+		recentlyPinnedHintItemID = itemID
+		guard duration > 0 else { return }
+		pinnedRenameHintTimer = Timer.scheduledTimer(withTimeInterval: duration, repeats: false) { [weak self] _ in
+			guard let self, self.recentlyPinnedHintItemID == itemID else { return }
+			self.recentlyPinnedHintItemID = nil
+			self.pinnedRenameHintTimer = nil
+		}
+	}
+
+	func clearPinnedRenameHint(for itemID: UUID? = nil) {
+		if let itemID, recentlyPinnedHintItemID != itemID { return }
+		pinnedRenameHintTimer?.invalidate()
+		pinnedRenameHintTimer = nil
+		if recentlyPinnedHintItemID != nil {
+			recentlyPinnedHintItemID = nil
+		}
+	}
+
 	func update(_ snapshot: SidebarSnapshot) {
 		let previousHistoryToken = self.snapshot.historyPresentationToken
 		let previousDownloadsToken = self.snapshot.downloadsPresentationToken
@@ -501,12 +587,21 @@ final class SidebarViewModel: ObservableObject {
 		}
 		if previousSpaceID != snapshot.activeSpaceID {
 			dismissFolderPreview()
+			clearPinnedRenameHint()
+			folderRowFramesInSidebar.removeAll()
 		} else if let preview = hoveredFolderPreview {
 			if let folder = node(for: preview.folderID), folder.kind == .folder, folder.isCollapsed {
 				onFolderPreviewChanged?(preview)
 			} else {
 				dismissFolderPreview()
 			}
+		}
+		if let hintID = recentlyPinnedHintItemID,
+		   let hintedNode = node(for: hintID),
+		   hintedNode.section != .pinned {
+			clearPinnedRenameHint(for: hintID)
+		} else if let hintID = recentlyPinnedHintItemID, node(for: hintID) == nil {
+			clearPinnedRenameHint(for: hintID)
 		}
 		if let draggedItemID, !containsItem(draggedItemID) {
 			finishDrag()
@@ -548,6 +643,7 @@ final class SidebarViewModel: ObservableObject {
 
 	func closeItem(id: UUID) {
 		finishDrag()
+		clearPinnedRenameHint(for: id)
 		delegate?.sidebarCloseItem(id)
 	}
 
@@ -573,6 +669,7 @@ final class SidebarViewModel: ObservableObject {
 
 	func renameItem(_ itemID: UUID, customTitle: String?) {
 		finishDrag()
+		clearPinnedRenameHint(for: itemID)
 		delegate?.sidebarRenameItem(itemID, customTitle: customTitle)
 	}
 
@@ -826,6 +923,7 @@ final class SidebarViewModel: ObservableObject {
 	func removePinnedItem(_ itemID: UUID) {
 		finishDrag()
 		dismissFolderPreview()
+		clearPinnedRenameHint(for: itemID)
 		delegate?.sidebarRemovePinnedItem(itemID)
 	}
 
@@ -893,6 +991,41 @@ final class SidebarViewModel: ObservableObject {
 		) {
 			pendingRenameItemID = createdID
 		}
+	}
+
+	func archiveTabsBelow(_ itemID: UUID) {
+		finishDrag()
+		dismissFolderPreview()
+		delegate?.sidebarArchiveTabsBelow(itemID)
+	}
+
+	func restoreWebFocus() {
+		delegate?.sidebarRestoreWebFocus()
+	}
+
+	func hasTodayTabsBelow(_ itemID: UUID) -> Bool {
+		let orderedTodayTabs = visibleTodayNodes.filter { $0.kind == .tab }
+		guard let clickedIndex = orderedTodayTabs.firstIndex(where: { $0.id == itemID }) else {
+			return false
+		}
+		let clickedGroupID = orderedTodayTabs[clickedIndex].splitGroupID
+		let anchorIndex: Int
+		if let clickedGroupID {
+			anchorIndex = orderedTodayTabs.lastIndex(where: { $0.splitGroupID == clickedGroupID }) ?? clickedIndex
+		} else {
+			anchorIndex = clickedIndex
+		}
+		return anchorIndex + 1 < orderedTodayTabs.count
+	}
+
+	func sameProfileSpaces(for spaceID: UUID? = nil) -> [SidebarSpaceItem] {
+		if spaceID == nil || spaceID == snapshot.activeSpaceID {
+			return cachedSameProfileSpaces
+		}
+		let targetProfileID = snapshot.spaces.first(where: { $0.id == spaceID })?.profileID
+			?? snapshot.activeProfile?.id
+		guard let targetProfileID else { return [] }
+		return snapshot.spaces.filter { $0.profileID == targetProfileID }
 	}
 
 	func sameProfileOtherSpaces(for spaceID: UUID? = nil) -> [SidebarSpaceItem] {
@@ -990,17 +1123,38 @@ final class SidebarViewModel: ObservableObject {
 		cachedFolderIDsWithLinks = foldersWithLinks
 		if let activeSpaceID = snapshot.activeSpaceID,
 		   let activeProfileID = snapshot.activeProfile?.id ?? snapshot.activeSpace?.profileID {
-			cachedOtherSameProfileSpaces = snapshot.spaces.filter {
-				$0.profileID == activeProfileID && $0.id != activeSpaceID
+			cachedSameProfileSpaces = snapshot.spaces.filter {
+				$0.profileID == activeProfileID
+			}
+			cachedOtherSameProfileSpaces = cachedSameProfileSpaces.filter {
+				$0.id != activeSpaceID
 			}
 		} else {
+			cachedSameProfileSpaces = []
 			cachedOtherSameProfileSpaces = []
 		}
 	}
 
 	// MARK: - Collapsed Folder Hover Preview
 
-	func folderRowHoverChanged(folderID: UUID, isCollapsed: Bool, hovered: Bool, rowMidYFromTop: CGFloat) {
+	func updateFolderRowFrames(_ frames: [UUID: CGRect]) {
+		folderRowFramesInSidebar = frames
+		if let preview = hoveredFolderPreview,
+		   let frame = frames[preview.folderID] {
+			let updatedY = frame.midY
+			if abs(updatedY - preview.rowMidYFromTop) > 0.5 {
+				let updated = FolderHoverPreviewAnchor(folderID: preview.folderID, rowMidYFromTop: updatedY)
+				hoveredFolderPreview = updated
+				onFolderPreviewChanged?(updated)
+			}
+		}
+	}
+
+	func folderRowMidY(for folderID: UUID) -> CGFloat? {
+		folderRowFramesInSidebar[folderID]?.midY
+	}
+
+	func folderRowHoverChanged(folderID: UUID, isCollapsed: Bool, hovered: Bool, rowMidYFromTop: CGFloat? = nil) {
 		if hovered {
 			guard isCollapsed,
 			      !hasActiveDrag,
@@ -1011,7 +1165,8 @@ final class SidebarViewModel: ObservableObject {
 			hoveredFolderRowID = folderID
 			previewDismissTimer?.invalidate()
 			previewDismissTimer = nil
-			let anchor = FolderHoverPreviewAnchor(folderID: folderID, rowMidYFromTop: rowMidYFromTop)
+			let resolvedY = folderRowMidY(for: folderID) ?? rowMidYFromTop ?? 220
+			let anchor = FolderHoverPreviewAnchor(folderID: folderID, rowMidYFromTop: resolvedY)
 			if hoveredFolderPreview?.folderID == folderID {
 				hoveredFolderPreview = anchor
 				onFolderPreviewChanged?(anchor)
@@ -1036,8 +1191,10 @@ final class SidebarViewModel: ObservableObject {
 				      let folder = self.node(for: folderID),
 				      folder.kind == .folder,
 				      folder.isCollapsed else { return }
-				self.hoveredFolderPreview = anchor
-				self.onFolderPreviewChanged?(anchor)
+				let latestY = self.folderRowMidY(for: folderID) ?? anchor.rowMidYFromTop
+				let latestAnchor = FolderHoverPreviewAnchor(folderID: folderID, rowMidYFromTop: latestY)
+				self.hoveredFolderPreview = latestAnchor
+				self.onFolderPreviewChanged?(latestAnchor)
 			}
 		} else {
 			if hoveredFolderRowID == folderID {
@@ -1052,13 +1209,14 @@ final class SidebarViewModel: ObservableObject {
 		}
 	}
 
-	func presentFolderPreviewImmediately(folderID: UUID, rowMidYFromTop: CGFloat) {
+	func presentFolderPreviewImmediately(folderID: UUID, rowMidYFromTop: CGFloat? = nil) {
 		guard let folder = node(for: folderID), folder.kind == .folder, folder.isCollapsed else { return }
 		previewOpenTimer?.invalidate()
 		previewOpenTimer = nil
 		previewDismissTimer?.invalidate()
 		previewDismissTimer = nil
-		let anchor = FolderHoverPreviewAnchor(folderID: folderID, rowMidYFromTop: rowMidYFromTop)
+		let resolvedY = folderRowMidY(for: folderID) ?? rowMidYFromTop ?? 220
+		let anchor = FolderHoverPreviewAnchor(folderID: folderID, rowMidYFromTop: resolvedY)
 		hoveredFolderPreview = anchor
 		onFolderPreviewChanged?(anchor)
 	}
@@ -1066,6 +1224,16 @@ final class SidebarViewModel: ObservableObject {
 	func folderPreviewCardHoverChanged(_ hovered: Bool) {
 		isPointerInPreviewCard = hovered
 		if hovered {
+			previewDismissTimer?.invalidate()
+			previewDismissTimer = nil
+		} else {
+			scheduleFolderPreviewDismissIfNeeded()
+		}
+	}
+
+	func folderPreviewSearchFocusChanged(_ focused: Bool) {
+		isFolderPreviewSearchFocused = focused
+		if focused {
 			previewDismissTimer?.invalidate()
 			previewDismissTimer = nil
 		} else {
@@ -1081,6 +1249,7 @@ final class SidebarViewModel: ObservableObject {
 		pendingPreviewFolderID = nil
 		hoveredFolderRowID = nil
 		isPointerInPreviewCard = false
+		isFolderPreviewSearchFocused = false
 		if hoveredFolderPreview != nil {
 			hoveredFolderPreview = nil
 			onFolderPreviewChanged?(nil)
@@ -1089,10 +1258,13 @@ final class SidebarViewModel: ObservableObject {
 
 	private func scheduleFolderPreviewDismissIfNeeded() {
 		guard hoveredFolderPreview != nil else { return }
-		guard hoveredFolderRowID == nil && !isPointerInPreviewCard else { return }
+		guard hoveredFolderRowID == nil && !isPointerInPreviewCard && !isFolderPreviewSearchFocused else { return }
 		previewDismissTimer?.invalidate()
 		previewDismissTimer = Timer.scheduledTimer(withTimeInterval: 0.20, repeats: false) { [weak self] _ in
-			guard let self, self.hoveredFolderRowID == nil, !self.isPointerInPreviewCard else { return }
+			guard let self,
+			      self.hoveredFolderRowID == nil,
+			      !self.isPointerInPreviewCard,
+			      !self.isFolderPreviewSearchFocused else { return }
 			self.dismissFolderPreview()
 		}
 	}
@@ -1196,6 +1368,8 @@ final class SidebarViewModel: ObservableObject {
 
 	func beginDrag(_ itemID: UUID) -> NSItemProvider {
 		dismissFolderPreview()
+		clearPinnedRenameHint()
+		teardownDragCleanupWatchers()
 		let provider = NSItemProvider()
 		guard containsItem(itemID) else { return provider }
 		let token = UUID()
@@ -1203,6 +1377,13 @@ final class SidebarViewModel: ObservableObject {
 		dragToken = token
 		pendingDropToken = nil
 		dropTarget = nil
+		isDragInFavoritesHeader = false
+		isDragInFavoritesGrid = false
+		isFavoritesZoneRevealed = false
+		dragReleasedTimestamp = nil
+		if (NSEvent.pressedMouseButtons & 1) != 0 {
+			installDragCleanupWatchers(for: token)
+		}
 		let data = Data(token.uuidString.utf8)
 		provider.registerDataRepresentation(forTypeIdentifier: Self.dragType.identifier, visibility: .ownProcess) { completion in
 			completion(data, nil)
@@ -1211,15 +1392,156 @@ final class SidebarViewModel: ObservableObject {
 		return provider
 	}
 
+	func setDropTarget(_ target: SidebarDropTarget?) {
+		if let target, !isFavoritesDropTarget(target) {
+			collapseFavoritesZoneImmediately()
+		}
+		if dropTarget != target {
+			dropTarget = target
+		}
+	}
+
+	func clearDropTargetIfMatches(_ predicate: (SidebarDropTarget) -> Bool) {
+		if let current = dropTarget, predicate(current) {
+			dropTarget = nil
+		}
+	}
+
+	func targetForFavoritesHeaderDrop() -> SidebarDropTarget? {
+		guard let draggedItemID, isDraggedItemTab else { return nil }
+		let remaining = favorites.filter { $0.id != draggedItemID }
+		if let first = remaining.first {
+			let candidate = SidebarDropTarget.before(first.id)
+			return canDrop(draggedItemID, at: candidate) ? candidate : nil
+		}
+		return targetForSectionEnd(.favorite)
+	}
+
+	func favoritesHeaderDragChanged(active: Bool) {
+		if active {
+			guard isDraggedItemTab else { return }
+			isDragInFavoritesHeader = true
+			favoritesZoneCollapseTimer?.invalidate()
+			favoritesZoneCollapseTimer = nil
+			if !isFavoritesZoneRevealed {
+				isFavoritesZoneRevealed = true
+			}
+			if !isTargetingFavorites {
+				dropTarget = targetForFavoritesHeaderDrop()
+			}
+		} else {
+			isDragInFavoritesHeader = false
+			scheduleFavoritesZoneCollapseIfNeeded()
+		}
+	}
+
+	func favoritesGridDragUpdated(target: SidebarDropTarget?) {
+		guard isDraggedItemTab else { return }
+		isDragInFavoritesGrid = true
+		favoritesZoneCollapseTimer?.invalidate()
+		favoritesZoneCollapseTimer = nil
+		if !isFavoritesZoneRevealed {
+			isFavoritesZoneRevealed = true
+		}
+		if dropTarget != target {
+			dropTarget = target
+		}
+	}
+
+	func favoritesGridDragExited() {
+		isDragInFavoritesGrid = false
+		scheduleFavoritesZoneCollapseIfNeeded()
+	}
+
+	private func collapseFavoritesZoneImmediately() {
+		favoritesZoneCollapseTimer?.invalidate()
+		favoritesZoneCollapseTimer = nil
+		isDragInFavoritesHeader = false
+		isDragInFavoritesGrid = false
+		if isFavoritesZoneRevealed {
+			isFavoritesZoneRevealed = false
+		}
+	}
+
+	private func scheduleFavoritesZoneCollapseIfNeeded() {
+		guard !isDragInFavoritesHeader && !isDragInFavoritesGrid else { return }
+		favoritesZoneCollapseTimer?.invalidate()
+		favoritesZoneCollapseTimer = Timer.scheduledTimer(withTimeInterval: 0.18, repeats: false) { [weak self] _ in
+			guard let self,
+			      !self.isDragInFavoritesHeader,
+			      !self.isDragInFavoritesGrid else { return }
+			self.favoritesZoneCollapseTimer = nil
+			if self.isFavoritesZoneRevealed {
+				self.isFavoritesZoneRevealed = false
+			}
+			if self.isTargetingFavorites {
+				self.dropTarget = nil
+			}
+		}
+	}
+
+	private func installDragCleanupWatchers(for token: UUID) {
+		// RunLoop.Mode.default timers pause during AppKit's modal NSDraggingSession tracking loop
+		// and resume immediately once the drag completes or cancels on macOS 13 through 26.
+		let timer = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
+			self?.checkForEndedDragSession(expectedToken: token)
+		}
+		RunLoop.main.add(timer, forMode: .default)
+		dragCleanupTimer = timer
+
+		dragCleanupMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp, .keyDown]) { [weak self] event in
+			guard let self, self.dragToken == token else { return event }
+			if event.type == .keyDown && event.keyCode == 53 {
+				self.endDragSession(cancelled: true)
+			} else if event.type == .leftMouseUp {
+				self.checkForEndedDragSession(expectedToken: token)
+			}
+			return event
+		}
+	}
+
+	private func checkForEndedDragSession(expectedToken: UUID) {
+		guard dragToken == expectedToken else {
+			teardownDragCleanupWatchers()
+			return
+		}
+		guard pendingDropToken == nil else { return }
+		guard (NSEvent.pressedMouseButtons & 1) == 0 else {
+			dragReleasedTimestamp = nil
+			return
+		}
+		let uptime = ProcessInfo.processInfo.systemUptime
+		if let releasedAt = dragReleasedTimestamp {
+			if uptime - releasedAt >= 0.16 {
+				endDragSession(cancelled: true)
+			}
+		} else {
+			dragReleasedTimestamp = uptime
+		}
+	}
+
+	private func teardownDragCleanupWatchers() {
+		dragCleanupTimer?.invalidate()
+		dragCleanupTimer = nil
+		if let dragCleanupMonitor {
+			NSEvent.removeMonitor(dragCleanupMonitor)
+			self.dragCleanupMonitor = nil
+		}
+		dragReleasedTimestamp = nil
+	}
+
 	func canDrop(_ draggedID: UUID, at target: SidebarDropTarget) -> Bool {
 		guard containsItem(draggedID) else { return false }
-		let draggedKind = node(for: draggedID)?.kind ?? .tab
+		let draggedNode = node(for: draggedID)
+		let draggedKind = draggedNode?.kind ?? .tab
 
 		switch target {
 		case .before(let targetID), .after(let targetID):
 			guard targetID != draggedID else { return false }
 			if draggedKind == .folder {
-				guard let targetNode = node(for: targetID), targetNode.section == .pinned else { return false }
+				guard draggedNode?.section == .pinned,
+				      let targetNode = node(for: targetID),
+				      targetNode.section == .pinned else { return false }
 				return !isDescendant(targetID, of: draggedID)
 			}
 			return containsItem(targetID)
@@ -1228,7 +1550,7 @@ final class SidebarViewModel: ObservableObject {
 			      targetID != draggedID,
 			      favorite(for: draggedID) == nil,
 			      favorite(for: targetID) == nil,
-			      let draggedNode = node(for: draggedID),
+			      let draggedNode,
 			      draggedNode.section != .favorite,
 			      let targetNode = node(for: targetID),
 			      targetNode.kind == .tab,
@@ -1246,12 +1568,19 @@ final class SidebarViewModel: ObservableObject {
 			      folder.kind == .folder,
 			      folder.section == .pinned else { return false }
 			if draggedKind == .folder {
+				guard draggedNode?.section == .pinned else { return false }
 				return !isDescendant(folderID, of: draggedID)
+			}
+			return true
+		case .spaceHeader:
+			guard snapshot.activeSpaceID != nil else { return false }
+			if draggedKind == .folder {
+				return draggedNode?.section == .pinned
 			}
 			return true
 		case .endOfSection(let section, let parentFolderID):
 			if draggedKind == .folder {
-				guard section == .pinned else { return false }
+				guard draggedNode?.section == .pinned, section == .pinned else { return false }
 				if let parentFolderID {
 					guard let folder = node(for: parentFolderID), folder.kind == .folder else { return false }
 					return parentFolderID != draggedID && !isDescendant(parentFolderID, of: draggedID)
@@ -1262,7 +1591,7 @@ final class SidebarViewModel: ObservableObject {
 			}
 			return true
 		case .end:
-			return draggedKind == .tab || snapshot.pinnedNodes.isEmpty
+			return draggedKind == .tab || (draggedNode?.section == .pinned && snapshot.pinnedNodes.isEmpty)
 		}
 	}
 
@@ -1368,6 +1697,8 @@ final class SidebarViewModel: ObservableObject {
 		case .intoFolder(let folderID):
 			guard folderID != itemID, node(for: folderID)?.kind == .folder else { return }
 			delegate?.sidebarMoveItem(itemID, intoFolder: folderID)
+		case .spaceHeader:
+			delegate?.sidebarMoveItem(itemID, toSection: .pinned, parentFolderID: nil, index: 0)
 		case .endOfSection(let section, let parentFolderID):
 			delegate?.sidebarMoveItem(itemID, toSection: section, parentFolderID: parentFolderID, index: nil)
 		case .end:
@@ -1380,6 +1711,7 @@ final class SidebarViewModel: ObservableObject {
 			finishDrag()
 		} else if pendingDropToken == nil {
 			dropTarget = nil
+			collapseFavoritesZoneImmediately()
 			DispatchQueue.main.async { [weak self] in
 				if self?.pendingDropToken == nil {
 					self?.finishDrag()
@@ -1387,10 +1719,13 @@ final class SidebarViewModel: ObservableObject {
 			}
 		} else {
 			dropTarget = nil
+			collapseFavoritesZoneImmediately()
 		}
 	}
 
 	func finishDrag() {
+		teardownDragCleanupWatchers()
+		collapseFavoritesZoneImmediately()
 		draggedItemID = nil
 		dragToken = nil
 		pendingDropToken = nil
@@ -1403,6 +1738,8 @@ final class SidebarViewModel: ObservableObject {
 			return containsItem(id)
 		case .intoFolder(let folderID):
 			return node(for: folderID)?.kind == .folder
+		case .spaceHeader:
+			return snapshot.activeSpaceID != nil
 		case .endOfSection(_, let parentFolderID):
 			if let parentFolderID {
 				return node(for: parentFolderID)?.kind == .folder

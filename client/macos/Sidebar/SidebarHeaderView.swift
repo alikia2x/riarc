@@ -151,6 +151,8 @@ struct SidebarHeaderView: View {
 		.padding(.top, model.trafficLightRowTopPadding)
 		.padding(.bottom, 6)
 		.frame(height: model.isCreatingSpace ? (model.trafficLightRowTopPadding + SidebarViewModel.headerToolbarRowHeight + 8) : (model.headerURLBarTopOffset + 34 + 6))
+		.contentShape(Rectangle())
+		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarHeaderFavoritesTriggerDropDelegate(model: model))
 		.onValueChange(of: model.popoverDismissToken) { _ in
 			showingSiteControls = false
 		}
@@ -160,6 +162,34 @@ struct SidebarHeaderView: View {
 		SidebarIconButton(symbol: symbol, label: command.title, foreground: colors.toolbarIcon,
 		                  hoverFill: colors.hover, symbolSize: symbol == "sidebar.left" ? 16 : 14,
 		                  enabled: enabled) { model.perform(command) }
+	}
+}
+
+private struct SidebarHeaderFavoritesTriggerDropDelegate: DropDelegate {
+	let model: SidebarViewModel
+
+	func validateDrop(info: DropInfo) -> Bool {
+		model.isDraggedItemTab && (model.hasActiveDrag || info.hasItemsConforming(to: [SidebarViewModel.dragType]))
+	}
+
+	func dropEntered(info: DropInfo) {
+		model.favoritesHeaderDragChanged(active: true)
+	}
+
+	func dropUpdated(info: DropInfo) -> DropProposal? {
+		guard model.isDraggedItemTab else { return DropProposal(operation: .forbidden) }
+		model.favoritesHeaderDragChanged(active: true)
+		return DropProposal(operation: .move)
+	}
+
+	func dropExited(info: DropInfo) {
+		model.favoritesHeaderDragChanged(active: false)
+	}
+
+	func performDrop(info: DropInfo) -> Bool {
+		guard model.isDraggedItemTab else { return false }
+		let target = model.targetForFavoritesHeaderDrop()
+		return model.acceptDrop(providers: info.itemProviders(for: [SidebarViewModel.dragType]), target: target)
 	}
 }
 

@@ -49,7 +49,8 @@ struct SidebarTabListView: View {
 						.overlay(
 							SidebarInsertionMarker(
 								visible: model.dropTarget == .end
-									|| model.dropTarget == .endOfSection(.today, parentFolderID: nil)
+									|| model.dropTarget == .endOfSection(.today, parentFolderID: nil),
+								colors: colors
 							)
 							.offset(y: -(SidebarAppearance.rowSpacing + 6) / 2),
 							alignment: .top
@@ -199,10 +200,18 @@ struct SidebarTabRowView: View {
 		node.section == .pinned
 	}
 
+	private var showsPinnedRenameHint: Bool {
+		isPinned && !isRenaming && model.recentlyPinnedHintItemID == node.id
+	}
+
+	private var rowHeight: CGFloat {
+		showsPinnedRenameHint ? 42 : SidebarAppearance.rowHeight
+	}
+
 	private var showsTrailingActionButton: Bool {
 		guard !isRenaming else { return false }
 		if isPinned {
-			return hovered
+			return hovered || showsPinnedRenameHint
 		}
 		return hovered || isHighlightedActive
 	}
@@ -252,19 +261,29 @@ struct SidebarTabRowView: View {
 							}
 						}
 				} else {
-					Text(node.title.isEmpty ? "New Tab" : node.title)
-						.font(.system(size: 13, weight: isHighlightedActive ? .medium : .regular))
-						.foregroundColor(
-							Color(
-								nsColor: isHighlightedActive
-									? colors.activeTabText
-									: (node.isSleeping
-										? colors.mutedText
-										: (isPinned && !node.isLive ? colors.secondaryText : colors.text))
+					VStack(alignment: .leading, spacing: 1) {
+						Text(node.title.isEmpty ? "New Tab" : node.title)
+							.font(.system(size: 13, weight: isHighlightedActive ? .medium : .regular))
+							.foregroundColor(
+								Color(
+									nsColor: isHighlightedActive
+										? colors.activeTabText
+										: (node.isSleeping
+											? colors.mutedText
+											: (isPinned && !node.isLive ? colors.secondaryText : colors.text))
+								)
 							)
-						)
-						.lineLimit(1)
-						.truncationMode(.tail)
+							.lineLimit(1)
+							.truncationMode(.tail)
+
+						if showsPinnedRenameHint {
+							Text("Double-click to rename")
+								.font(.system(size: 10.5, weight: .regular))
+								.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabSecondaryText : colors.mutedText))
+								.lineLimit(1)
+								.transition(.opacity)
+						}
+					}
 				}
 
 				Spacer(minLength: 0)
@@ -292,10 +311,14 @@ struct SidebarTabRowView: View {
 			.padding(.leading, 10 + CGFloat(node.depth) * SidebarAppearance.folderIndentWidth)
 			.padding(.trailing, showsTrailingActionButton ? 4 : 12)
 			.frame(maxWidth: .infinity)
-			.frame(height: SidebarAppearance.rowHeight)
+			.frame(height: rowHeight)
 			.contentShape(Rectangle())
 			.onTapGesture {
-				if !isRenaming {
+				guard !isRenaming else { return }
+				if isPinned && (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
+					model.clearPinnedRenameHint(for: node.id)
+					beginRename()
+				} else {
 					model.selectItem(id: node.id)
 				}
 			}
@@ -343,7 +366,7 @@ struct SidebarTabRowView: View {
 				}
 			}
 		}
-		.frame(height: SidebarAppearance.rowHeight)
+		.frame(height: rowHeight)
 		.background(
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
 				.fill(Color(nsColor: isSplitDropTarget ? colors.selected : fill))
@@ -361,19 +384,19 @@ struct SidebarTabRowView: View {
 		.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius))
 		.onHover { hovered = $0 }
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
+		.animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showsPinnedRenameHint)
 		.onDrag {
 			model.beginDrag(node.id)
 		} preview: {
-			SidebarDragPreviewTile(
+			SidebarDragPreviewPill(
 				favicon: node.favicon,
 				customIconName: node.iconName,
-				fallbackTitle: node.title.isEmpty ? "New Tab" : node.title,
-				isFavoriteStyle: false,
+				title: node.title.isEmpty ? "New Tab" : node.title,
 				colors: colors
 			)
 		}
 		.modifier(SidebarDragLifecycle(model: model))
-		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarTabDropDelegate(model: model, target: node.id))
+		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarTabDropDelegate(model: model, target: node.id, rowHeight: rowHeight))
 		.popover(item: $activePopover, arrowEdge: .trailing) { popover in
 			switch popover {
 			case .icon:
@@ -394,91 +417,34 @@ struct SidebarTabRowView: View {
 			}
 		}
 		.contextMenu {
-			Button("Copy Link") { model.copyItemLink(node.id) }
-				.disabled(SidebarHeaderView.isBlankOrEmptyURL(itemURLString))
-			SidebarShareMenu(urlString: itemURLString)
-			Divider()
-			Button("Change Icon…") {
-				draftIcon = node.iconName ?? ""
-				activePopover = .icon
-			}
-			Button("Rename…") { beginRename() }
-			Button(node.isMuted ? "Unmute" : "Mute") {
-				model.toggleMute(node.id)
-			}
-			.disabled(!canMute)
-			if isPinned {
-				Menu("Edit Pinned Page") {
-					Button("Edit Pinned URL…") {
-						draftAnchorURL = node.anchorURL ?? itemURLString
-						activePopover = .editURL
-					}
-					Button("Reset to Pinned URL") { model.resetToAnchor(node.id) }
-						.disabled(!node.isAwayFromAnchor || node.anchorURL == nil || node.anchorURL?.isEmpty == true)
-					Button("Replace Pinned URL") { model.replaceAnchorURL(node.id) }
-						.disabled(!node.isAwayFromAnchor)
+			SidebarTabContextMenuContent(
+				node: node,
+				model: model,
+				splitGroupID: nil,
+				splitPaneCount: 1,
+				onChangeIcon: {
+					draftIcon = node.iconName ?? ""
+					activePopover = .icon
+				},
+				onRename: {
+					beginRename()
+				},
+				onEditPinnedURL: {
+					draftAnchorURL = node.anchorURL ?? itemURLString
+					activePopover = .editURL
 				}
-			} else if node.isLive {
-				Button("Reload Tab") { model.reloadItem(id: node.id) }
-			}
-			Divider()
-			Button("Open in Split View") { model.openInSplitView(node.id) }
-				.disabled(!model.canOpenInSplitView(node.id))
-			Button("Duplicate") { model.duplicateItem(node.id) }
-			Menu("Move to") {
-				Button("Favorites") { model.promoteToFavorite(node.id) }
-				if isPinned {
-					Button("Today") { model.unpinItem(node.id) }
-				} else {
-					Button("Pinned") { model.pinItem(node.id) }
-				}
-				let isNested = model.isItemNestedInFolder(node.id)
-				let folders = model.availableMoveTargetFolders(excluding: node.id)
-				if isNested || !folders.isEmpty {
-					Divider()
-					if isNested {
-						Button("Top Level") {
-							if let spaceID = model.snapshot.activeSpaceID {
-								model.moveItem(node.id, toSpace: spaceID, section: .pinned, parentFolderID: nil)
-							}
-						}
-					}
-					ForEach(folders) { folder in
-						Button(folder.title.isEmpty ? "Folder" : folder.title) {
-							model.pinItem(node.id, parentFolderID: folder.id)
-						}
-					}
-				}
-				let otherSpaces = model.sameProfileOtherSpaces()
-				if !otherSpaces.isEmpty {
-					Divider()
-					ForEach(otherSpaces) { space in
-						Button(space.name) {
-							model.moveItem(node.id, toSpace: space.id, section: isPinned ? .pinned : .today)
-						}
-					}
-				}
-			}
-			Divider()
-			if isPinned {
-				if node.isLive {
-					Button("Close Tab") { model.closeItem(id: node.id) }
-				}
-				Button("Remove Pin") { model.removePinnedItem(node.id) }
-			} else {
-				Button("Close Tab") { model.closeItem(id: node.id) }
-			}
+			)
 		}
 		.onValueChange(of: model.popoverDismissToken) { _ in
 			activePopover = nil
 		}
 		.overlay(
-			SidebarInsertionMarker(visible: model.dropTarget == .before(node.id))
+			SidebarInsertionMarker(visible: model.dropTarget == .before(node.id), colors: colors)
 				.offset(y: -(SidebarAppearance.rowSpacing + 6) / 2),
 			alignment: .top
 		)
 		.overlay(
-			SidebarInsertionMarker(visible: model.dropTarget == .after(node.id))
+			SidebarInsertionMarker(visible: model.dropTarget == .after(node.id), colors: colors)
 				.offset(y: (SidebarAppearance.rowSpacing + 6) / 2),
 			alignment: .bottom
 		)
@@ -607,16 +573,24 @@ private struct SidebarSplitGroupRowView: View {
 			delegate: SidebarSplitRowDropDelegate(model: model, nodes: nodes)
 		)
 		.overlay(
-			SidebarInsertionMarker(visible: nodes.first.map { model.dropTarget == .before($0.id) } ?? false)
+			SidebarInsertionMarker(visible: nodes.first.map { model.dropTarget == .before($0.id) } ?? false, colors: colors)
 				.offset(y: -(SidebarAppearance.rowSpacing + 6) / 2),
 			alignment: .top
 		)
 		.overlay(
-			SidebarInsertionMarker(visible: nodes.last.map { model.dropTarget == .after($0.id) } ?? false)
+			SidebarInsertionMarker(visible: nodes.last.map { model.dropTarget == .after($0.id) } ?? false, colors: colors)
 				.offset(y: (SidebarAppearance.rowSpacing + 6) / 2),
 			alignment: .bottom
 		)
 	}
+}
+
+private enum SplitSegmentPopover: String, Identifiable {
+	case icon
+	case rename
+	case editURL
+
+	var id: String { rawValue }
 }
 
 private struct SidebarSplitSegmentView: View {
@@ -627,6 +601,11 @@ private struct SidebarSplitSegmentView: View {
 	let colors: BrowserColors
 	@ObservedObject var model: SidebarViewModel
 	let onHoverChanged: (Bool) -> Void
+
+	@State private var activePopover: SplitSegmentPopover?
+	@State private var draftIcon = ""
+	@State private var draftTitle = ""
+	@State private var draftAnchorURL = ""
 
 	private var active: Bool {
 		model.snapshot.activeItemID == node.id
@@ -640,14 +619,29 @@ private struct SidebarSplitSegmentView: View {
 		node.section == .pinned
 	}
 
+	private var itemURLString: String {
+		node.urlString ?? node.anchorURL ?? ""
+	}
+
 	private var showTitle: Bool {
 		paneCount <= 2 || isHighlightedActive || isHovered
 	}
 
 	var body: some View {
 		HStack(spacing: 5) {
-			SidebarFavicon(image: node.favicon, fallback: "globe", tint: isHighlightedActive ? colors.activeTabSecondaryText : colors.tabIcon)
+			if let customIcon = node.iconName, !customIcon.isEmpty {
+				SidebarSpaceIconView(
+					iconName: customIcon,
+					size: 13.5,
+					weight: .medium,
+					color: Color(nsColor: isHighlightedActive ? colors.activeTabSecondaryText : colors.tabIcon)
+				)
+				.frame(width: 16, height: 16)
 				.opacity(node.isSleeping && !isHighlightedActive ? 0.55 : (isPinned && !node.isLive && !isHighlightedActive ? 0.65 : 1.0))
+			} else {
+				SidebarFavicon(image: node.favicon, fallback: "globe", tint: isHighlightedActive ? colors.activeTabSecondaryText : colors.tabIcon)
+					.opacity(node.isSleeping && !isHighlightedActive ? 0.55 : (isPinned && !node.isLive && !isHighlightedActive ? 0.65 : 1.0))
+			}
 
 			if showTitle {
 				Text(node.title.isEmpty ? "New Tab" : node.title)
@@ -698,31 +692,82 @@ private struct SidebarSplitSegmentView: View {
 			model.selectItem(id: node.id)
 		}
 		.onHover { onHoverChanged($0) }
-		.onDrag { model.beginDrag(node.id) }
+		.onDrag {
+			model.beginDrag(node.id)
+		} preview: {
+			SidebarDragPreviewPill(
+				favicon: node.favicon,
+				customIconName: node.iconName,
+				title: node.title.isEmpty ? "New Tab" : node.title,
+				colors: colors
+			)
+		}
 		.modifier(SidebarDragLifecycle(model: model))
 		.accessibilityAddTraits(active ? .isSelected : [])
-		.contextMenu {
-			Button("Focus Pane") { model.selectItem(id: node.id) }
-			Button("Remove from Split") { model.removeFromSplit(node.id) }
-			Button("Unsplit All") { model.unsplitGroup(groupID) }
-			Divider()
-			if isPinned {
-				Button("Reset to Anchor") { model.resetToAnchor(node.id) }
-					.disabled(node.anchorURL == nil || node.anchorURL?.isEmpty == true)
-				Button(node.isLive ? "Unload Tab" : "Remove Pin") {
-					if node.isLive {
-						model.closeItem(id: node.id)
-					} else {
-						model.removePinnedItem(node.id)
+		.popover(item: $activePopover, arrowEdge: .trailing) { popover in
+			switch popover {
+			case .icon:
+				SidebarItemIconPickerPopover(selectedIcon: $draftIcon) { symbol in
+					activePopover = nil
+					model.updateItemIcon(node.id, iconName: symbol)
+				}
+			case .rename:
+				VStack(alignment: .leading, spacing: 8) {
+					Text("Rename Tab")
+						.font(.system(size: 12, weight: .semibold))
+					TextField("Title", text: $draftTitle)
+						.textFieldStyle(.roundedBorder)
+						.frame(width: 190)
+						.onSubmit { commitRename() }
+					HStack {
+						Spacer()
+						Button("Cancel") { activePopover = nil }
+						Button("Save") { commitRename() }
+							.keyboardShortcut(.defaultAction)
 					}
 				}
-			} else {
-				if node.isLive {
-					Button("Reload Tab") { model.reloadItem(id: node.id) }
+				.padding(10)
+			case .editURL:
+				SidebarEditPinnedURLPopover(
+					draftURL: $draftAnchorURL,
+					isPresented: Binding(
+						get: { activePopover == .editURL },
+						set: { if !$0 { activePopover = nil } }
+					)
+				) { updatedURL in
+					model.setAnchorURL(node.id, anchorURL: updatedURL)
 				}
-				Button("Close Tab") { model.closeItem(id: node.id) }
 			}
 		}
+		.contextMenu {
+			SidebarTabContextMenuContent(
+				node: node,
+				model: model,
+				splitGroupID: groupID,
+				splitPaneCount: paneCount,
+				onChangeIcon: {
+					draftIcon = node.iconName ?? ""
+					activePopover = .icon
+				},
+				onRename: {
+					draftTitle = node.title
+					activePopover = .rename
+				},
+				onEditPinnedURL: {
+					draftAnchorURL = node.anchorURL ?? itemURLString
+					activePopover = .editURL
+				}
+			)
+		}
+		.onValueChange(of: model.popoverDismissToken) { _ in
+			activePopover = nil
+		}
+	}
+
+	private func commitRename() {
+		activePopover = nil
+		let trimmed = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+		model.renameItem(node.id, customTitle: trimmed.isEmpty ? nil : trimmed)
 	}
 }
 
@@ -741,7 +786,17 @@ private struct SidebarSplitRowDropDelegate: DropDelegate {
 		return DropProposal(operation: .move)
 	}
 
-	func dropExited(info: DropInfo) { model.dropTarget = nil }
+	func dropExited(info: DropInfo) {
+		let memberIDs = Set(nodes.map(\.id))
+		model.clearDropTargetIfMatches { target in
+			switch target {
+			case .before(let id), .after(let id), .splitWith(let id):
+				return memberIDs.contains(id)
+			default:
+				return false
+			}
+		}
+	}
 
 	func performDrop(info: DropInfo) -> Bool {
 		let target = resolvedTarget(info)
@@ -749,7 +804,7 @@ private struct SidebarSplitRowDropDelegate: DropDelegate {
 	}
 
 	private func updateTarget(_ info: DropInfo) {
-		model.dropTarget = resolvedTarget(info)
+		model.setDropTarget(resolvedTarget(info))
 	}
 
 	private func resolvedTarget(_ info: DropInfo) -> SidebarDropTarget? {
@@ -861,7 +916,10 @@ private struct SidebarSectionDividerRow: View {
 			)
 		)
 		.overlay(
-			SidebarInsertionMarker(visible: model.dropTarget == .endOfSection(.pinned, parentFolderID: nil)),
+			SidebarInsertionMarker(
+				visible: model.dropTarget == .endOfSection(.pinned, parentFolderID: nil),
+				colors: colors
+			),
 			alignment: .center
 		)
 		.modifier(SidebarAtomicRowGeometryModifier())
@@ -925,15 +983,28 @@ private struct SidebarNewTabRowView: View {
 
 struct SidebarInsertionMarker: View {
 	let visible: Bool
+	var colors: BrowserColors? = nil
+
+	private var strokeColor: Color {
+		guard let colors else {
+			return Color.primary.opacity(0.75)
+		}
+		return colors.isDark
+			? Color.white.opacity(0.86)
+			: Color.black.opacity(0.62)
+	}
 
 	var body: some View {
 		HStack(spacing: 0) {
-			Circle().frame(width: 6, height: 6)
-			Rectangle().frame(height: 2)
+			Circle()
+				.strokeBorder(strokeColor, lineWidth: 1.5)
+				.frame(width: 6.5, height: 6.5)
+			Rectangle()
+				.fill(strokeColor)
+				.frame(height: 1.5)
 		}
-		.foregroundColor(Color.accentColor)
 		.padding(.horizontal, 6)
-		.frame(height: 6)
+		.frame(height: 6.5)
 		.opacity(visible ? 1 : 0)
 		.allowsHitTesting(false)
 		.accessibilityHidden(true)
@@ -943,6 +1014,7 @@ struct SidebarInsertionMarker: View {
 private struct SidebarTabDropDelegate: DropDelegate {
 	let model: SidebarViewModel
 	let target: UUID
+	let rowHeight: CGFloat
 
 	func validateDrop(info: DropInfo) -> Bool {
 		model.hasActiveDrag || info.hasItemsConforming(to: [SidebarViewModel.dragType])
@@ -955,17 +1027,26 @@ private struct SidebarTabDropDelegate: DropDelegate {
 		return DropProposal(operation: .move)
 	}
 
-	func dropExited(info: DropInfo) { model.dropTarget = nil }
+	func dropExited(info: DropInfo) {
+		model.clearDropTargetIfMatches { dropTarget in
+			switch dropTarget {
+			case .before(target), .after(target), .splitWith(target):
+				return true
+			default:
+				return false
+			}
+		}
+	}
 
 	func performDrop(info: DropInfo) -> Bool {
-		let fraction = min(1, max(0, info.location.y / SidebarAppearance.rowHeight))
+		let fraction = min(1, max(0, info.location.y / max(1, rowHeight)))
 		let insertion = model.target(for: target, verticalFraction: fraction)
 		return model.acceptDrop(providers: info.itemProviders(for: [SidebarViewModel.dragType]), target: insertion)
 	}
 
 	private func updateTarget(_ info: DropInfo) {
-		let fraction = min(1, max(0, info.location.y / SidebarAppearance.rowHeight))
-		model.dropTarget = model.target(for: target, verticalFraction: fraction)
+		let fraction = min(1, max(0, info.location.y / max(1, rowHeight)))
+		model.setDropTarget(model.target(for: target, verticalFraction: fraction))
 	}
 }
 
@@ -986,7 +1067,9 @@ private struct SidebarSectionEndDropDelegate: DropDelegate {
 		return DropProposal(operation: .move)
 	}
 
-	func dropExited(info: DropInfo) { model.dropTarget = nil }
+	func dropExited(info: DropInfo) {
+		model.clearDropTargetIfMatches { $0 == target }
+	}
 
 	func performDrop(info: DropInfo) -> Bool {
 		guard let draggedID = model.draggedItemID, model.canDrop(draggedID, at: target) else { return false }
@@ -995,9 +1078,9 @@ private struct SidebarSectionEndDropDelegate: DropDelegate {
 
 	private func updateTarget() {
 		if let draggedID = model.draggedItemID, model.canDrop(draggedID, at: target) {
-			model.dropTarget = target
+			model.setDropTarget(target)
 		} else {
-			model.dropTarget = nil
+			model.clearDropTargetIfMatches { $0 == target }
 		}
 	}
 }

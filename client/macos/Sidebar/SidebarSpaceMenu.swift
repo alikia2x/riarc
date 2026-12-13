@@ -153,8 +153,14 @@ struct SidebarSpaceMenuContent: View {
 			Divider()
 			Menu("Export “\(spaceName)” into Folder") {
 				ForEach(exportTargetSpaces) { targetSpace in
-					Button(targetSpace.name) {
+					Button {
 						actions.onExportIntoSpace(targetSpace.id)
+					} label: {
+						Label {
+							Text(targetSpace.name)
+						} icon: {
+							Image(nsImage: SidebarSpaceMenuIconImage.image(for: targetSpace))
+						}
 					}
 				}
 			}
@@ -286,6 +292,7 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 					)
 					item.target = self
 					item.representedObject = targetSpace.id
+					item.image = SidebarSpaceMenuIconImage.image(for: targetSpace)
 					exportMenu.addItem(item)
 				}
 				exportParent.submenu = exportMenu

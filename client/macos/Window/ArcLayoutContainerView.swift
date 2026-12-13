@@ -93,7 +93,9 @@ final class ArcLayoutContainerView: NSView {
         sidebar.layoutDelegate = self
         sidebar.installEdgeTracking(in: self)
         sidebar.isPointInAuxiliaryOverlay = { [weak self] pointInWindow in
-            self?.folderPreviewOverlay.containsWindowPoint(pointInWindow) ?? false
+            guard let self else { return false }
+            return self.folderPreviewOverlay.containsWindowPoint(pointInWindow)
+                || self.folderPreviewOverlay.isSearchFieldFocused
         }
         sidebar.model.onFolderPreviewChanged = { [weak self] anchor in
             self?.syncFolderPreviewOverlay(anchor)
@@ -101,13 +103,22 @@ final class ArcLayoutContainerView: NSView {
         folderPreviewOverlay.onHoverChanged = { [weak self] hovered in
             self?.sidebar.model.folderPreviewCardHoverChanged(hovered)
         }
+        folderPreviewOverlay.onSearchFocusChanged = { [weak self] focused in
+            self?.sidebar.model.folderPreviewSearchFocusChanged(focused)
+        }
+        folderPreviewOverlay.onDidDismissWithFocus = { [weak self] in
+            self?.sidebar.model.restoreWebFocus()
+        }
         folderPreviewOverlay.onSelectTab = { [weak self] tabID in
             guard let self else { return }
+            self.folderPreviewOverlay.hide(restoreFocus: false)
             self.sidebar.model.dismissFolderPreview()
             self.sidebar.model.selectItem(id: tabID)
         }
-        folderPreviewOverlay.onRequestDismiss = { [weak self] in
-            self?.sidebar.model.dismissFolderPreview()
+        folderPreviewOverlay.onRequestDismiss = { [weak self] restoreFocus in
+            guard let self else { return }
+            self.folderPreviewOverlay.hide(restoreFocus: restoreFocus)
+            self.sidebar.model.dismissFolderPreview()
         }
         inlineURLBar.onOutsideMouseDown = { [weak self] windowPoint in
             self?.sidebar.recordPointerLocation(inWindow: windowPoint)
@@ -335,6 +346,9 @@ final class ArcLayoutContainerView: NSView {
             needsLayout = true
             layoutSubtreeIfNeeded()
         }
+        if !resolvedPresentation.visible {
+            sidebar.model.dismissFolderPreview()
+        }
         sidebar.apply(resolvedPresentation, animated: animated)
     }
 
@@ -368,10 +382,12 @@ final class ArcLayoutContainerView: NSView {
               inlineURLBar.isHidden,
               commandBar.isHidden,
               presentation.visible,
+              !sidebar.model.isCreatingSpace,
+              !sidebar.model.isLibraryPresented,
               let folder = sidebar.model.node(for: anchor.folderID),
               folder.kind == .folder,
               folder.isCollapsed else {
-            folderPreviewOverlay.hide()
+            folderPreviewOverlay.hide(restoreFocus: false)
             return
         }
         folderPreviewOverlay.present(

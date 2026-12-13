@@ -24,8 +24,13 @@ struct SidebarView: View {
 		.background(Color.clear)
 		.ignoresSafeArea(.container)
 		.coordinateSpace(name: "sidebar-root")
+		.onPreferenceChange(FolderRowFramePreferenceKey.self) { frames in
+			model.updateFolderRowFrames(frames)
+		}
 		.onHover { inside in
-			if !inside { model.dropTarget = nil }
+			if !inside && !model.hasActiveDrag {
+				model.dropTarget = nil
+			}
 		}
 	}
 }

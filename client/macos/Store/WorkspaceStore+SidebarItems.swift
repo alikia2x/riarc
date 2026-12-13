@@ -18,6 +18,82 @@ extension WorkspaceStore {
 		}
 	}
 
+	func insertSubtreeTransaction(
+		root: SidebarItemRecord,
+		descendants: [SidebarItemRecord],
+		targetIndex: Int? = nil
+	) throws {
+		try withTransaction {
+			try validateItemContainer(
+				itemID: root.id,
+				profileID: root.profileID,
+				section: root.section,
+				spaceID: root.spaceID,
+				parentFolderID: root.parentFolderID,
+				isFolder: root.kind == .folder
+			)
+			try insertItemRow(root)
+
+			for child in descendants {
+				try validateItemContainer(
+					itemID: child.id,
+					profileID: child.profileID,
+					section: child.section,
+					spaceID: child.spaceID,
+					parentFolderID: child.parentFolderID,
+					isFolder: child.kind == .folder
+				)
+				try insertItemRow(child)
+			}
+
+			if let targetIndex {
+				try moveItem(
+					itemID: root.id,
+					toSection: root.section,
+					spaceID: root.spaceID,
+					parentFolderID: root.parentFolderID,
+					index: targetIndex
+				)
+			}
+		}
+	}
+
+	func turnFolderIntoSpaceTransaction(
+		folderID: UUID,
+		newSpace: SpaceRecord,
+		directChildIDs: [UUID]
+	) throws {
+		try withTransaction {
+			guard let folder = try fetchItem(id: folderID) else {
+				throw WorkspaceStoreError.notFound("folder \(folderID.uuidString)")
+			}
+			guard folder.kind == .folder, folder.section == .pinned else {
+				throw WorkspaceStoreError.invalidContainer(
+					"Only pinned folders can be converted into a Space."
+				)
+			}
+			guard folder.profileID == newSpace.profileID else {
+				throw WorkspaceStoreError.invalidContainer(
+					"New Space profile must match folder profile."
+				)
+			}
+
+			try insertSpaceRow(newSpace)
+
+			for (index, childID) in directChildIDs.enumerated() {
+				try moveItem(
+					itemID: childID,
+					toSection: .pinned,
+					spaceID: newSpace.id,
+					parentFolderID: nil,
+					index: index
+				)
+			}
+
+			try deleteItem(itemID: folderID)
+		}
+	}
+
 	func updateNavigation(
 		itemID: UUID,
 		currentURL: String?,

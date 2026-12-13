@@ -33,6 +33,49 @@ struct SidebarFavoritesGridView: View {
 		return gridColumnCount
 	}
 
+	static func columnCount(for itemCount: Int, containerWidth: CGFloat) -> Int {
+		guard itemCount > 0 else { return 1 }
+		if itemCount == 1 {
+			return 1
+		}
+		if itemCount == 2 {
+			return 2
+		}
+		let maxColumns: Int
+		if containerWidth < 190 {
+			maxColumns = 2
+		} else if containerWidth >= 285 || itemCount >= 7 {
+			maxColumns = 4
+		} else {
+			maxColumns = gridColumnCount
+		}
+		return min(itemCount, maxColumns)
+	}
+
+	static func dropTarget(
+		at location: CGPoint,
+		containerWidth: CGFloat,
+		favorites: [SidebarFavoriteItem],
+		draggedItemID: UUID?
+	) -> SidebarDropTarget {
+		let remaining = favorites.filter { $0.id != draggedItemID }
+		guard !remaining.isEmpty else {
+			return .endOfSection(.favorite, parentFolderID: nil)
+		}
+		let totalSlots = remaining.count + 1
+		let columns = columnCount(for: totalSlots, containerWidth: containerWidth)
+		let spacing = SidebarAppearance.favoriteGridSpacing
+		let rowStride = SidebarAppearance.favoriteTileHeight + spacing
+		let colStride = max(1, (containerWidth + spacing) / CGFloat(columns))
+		let row = max(0, Int(floor(location.y / rowStride)))
+		let col = max(0, min(columns - 1, Int(floor((location.x + spacing / 2) / colStride))))
+		let slotIndex = max(0, min(remaining.count, row * columns + col))
+		if slotIndex < remaining.count {
+			return .before(remaining[slotIndex].id)
+		}
+		return .endOfSection(.favorite, parentFolderID: nil)
+	}
+
 	static func displaySlots(
 		favorites: [SidebarFavoriteItem],
 		draggedItemID: UUID?,
@@ -77,7 +120,7 @@ struct SidebarFavoritesGridView: View {
 	}
 
 	private var columnCount: Int {
-		Self.columnCount(for: containerWidth)
+		Self.columnCount(for: slots.count, containerWidth: containerWidth)
 	}
 
 	private var slots: [FavoriteGridSlot] {
@@ -88,9 +131,13 @@ struct SidebarFavoritesGridView: View {
 		)
 	}
 
+	private var gridAnimationState: String {
+		"\(columnCount)|" + slots.map(\.id).joined(separator: ",")
+	}
+
 	var body: some View {
-		Group {
-			if !model.favorites.isEmpty || model.isDraggedItemTab {
+		VStack(spacing: 0) {
+			if !model.favorites.isEmpty || model.shouldShowEmptyFavoritesDropZone {
 				VStack(spacing: 6) {
 					if model.favorites.isEmpty {
 						let isTargeted = model.dropTarget == .endOfSection(.favorite, parentFolderID: nil)
@@ -127,55 +174,111 @@ struct SidebarFavoritesGridView: View {
 								.padding(.horizontal, 12)
 							)
 							.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous))
-							.onDrop(of: [SidebarViewModel.dragType],
-							        delegate: FavoriteSectionDropDelegate(model: model))
+							.transition(.opacity.combined(with: .move(edge: .top)))
 					} else {
 						let spacing = SidebarAppearance.favoriteGridSpacing
 						let columns = Array(
 							repeating: GridItem(.flexible(minimum: 42), spacing: spacing),
 							count: columnCount
 						)
-						let tileWidth = max(44, (containerWidth - CGFloat(columnCount - 1) * spacing) / CGFloat(columnCount))
 						LazyVGrid(columns: columns, spacing: spacing) {
 							ForEach(slots) { slot in
 								switch slot {
 								case .item(let favorite):
 									SidebarFavoriteTileView(
 										item: favorite,
-										tileWidth: tileWidth,
 										model: model
 									)
-								case .placeholder(let placeholderTarget):
-									Color.clear
-										.frame(maxWidth: .infinity)
-										.frame(height: SidebarAppearance.favoriteTileHeight)
-										.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous))
-										.onDrop(
-											of: [SidebarViewModel.dragType],
-											delegate: FavoritePlaceholderDropDelegate(model: model, target: placeholderTarget)
-										)
+								case .placeholder:
+									SidebarDraggedFavoritePlaceholderTile(
+										metadata: model.draggedItemPreviewMetadata,
+										colors: colors
+									)
+									.transition(.scale(scale: 0.88).combined(with: .opacity))
 								}
 							}
 						}
 						.animation(
-							reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.82),
-							value: slots.map(\.id)
+							reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.82),
+							value: gridAnimationState
 						)
 					}
 				}
+				.contentShape(Rectangle())
+				.onDrop(
+					of: [SidebarViewModel.dragType],
+					delegate: FavoriteGridDropDelegate(model: model, containerWidth: containerWidth)
+				)
 				.padding(.horizontal, 10)
 				.padding(.bottom, 8)
 				.background(
 					GeometryReader { proxy in
 						Color.clear
-							.onAppear { containerWidth = proxy.size.width }
+							.onAppear { containerWidth = max(1, proxy.size.width - 20) }
 							.onValueChange(of: proxy.size.width) { newWidth in
-								containerWidth = newWidth
+								containerWidth = max(1, newWidth - 20)
 							}
 					}
 				)
 			}
 		}
+		.animation(
+			reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84),
+			value: model.shouldShowEmptyFavoritesDropZone
+		)
+	}
+}
+
+private struct SidebarDraggedFavoritePlaceholderTile: View {
+	let metadata: (favicon: NSImage?, iconName: String?, title: String)?
+	let colors: BrowserColors
+
+	private var monogram: String {
+		let trimmed = (metadata?.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+		return trimmed.first.map { String($0).uppercased() } ?? "•"
+	}
+
+	var body: some View {
+		ZStack {
+			if let customIcon = metadata?.iconName, !customIcon.isEmpty {
+				SidebarSpaceIconView(
+					iconName: customIcon,
+					size: 16,
+					weight: .medium,
+					color: Color(nsColor: colors.isDark ? colors.activeTabText : colors.text)
+				)
+			} else if let favicon = metadata?.favicon {
+				Image(nsImage: favicon)
+					.renderingMode(.original)
+					.resizable()
+					.interpolation(.high)
+					.scaledToFit()
+					.frame(width: 19, height: 19)
+			} else if metadata != nil {
+				Text(monogram)
+					.font(.system(size: 13, weight: .semibold, design: .rounded))
+					.foregroundColor(Color(nsColor: colors.isDark ? colors.activeTabText : colors.text))
+			}
+		}
+		.frame(maxWidth: .infinity)
+		.frame(height: SidebarAppearance.favoriteTileHeight)
+		.background(
+			RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous)
+				.fill(
+					colors.isDark
+						? Color.white.opacity(0.24)
+						: Color.white.opacity(0.86)
+				)
+		)
+		.overlay(
+			RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous)
+				.strokeBorder(
+					colors.isDark ? Color.white.opacity(0.32) : Color.accentColor.opacity(0.38),
+					lineWidth: 1.25
+				)
+		)
+		.shadow(color: Color.black.opacity(colors.isDark ? 0.28 : 0.10), radius: 6, x: 0, y: 2)
+		.allowsHitTesting(false)
 	}
 }
 
@@ -189,7 +292,6 @@ private enum FavoriteTilePopover: String, Identifiable {
 
 private struct SidebarFavoriteTileView: View {
 	let item: SidebarFavoriteItem
-	let tileWidth: CGFloat
 	@ObservedObject var model: SidebarViewModel
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -386,8 +488,6 @@ private struct SidebarFavoriteTileView: View {
 			)
 		}
 		.modifier(SidebarDragLifecycle(model: model))
-		.onDrop(of: [SidebarViewModel.dragType],
-		        delegate: FavoriteTileDropDelegate(model: model, itemID: item.id, tileWidth: tileWidth))
 		.popover(item: $activePopover, arrowEdge: .bottom) { popover in
 			switch popover {
 			case .rename:
@@ -468,8 +568,14 @@ private struct SidebarFavoriteTileView: View {
 				if !otherSpaces.isEmpty {
 					Divider()
 					ForEach(otherSpaces) { space in
-						Button(space.name) {
+						Button {
 							model.moveItem(item.id, toSpace: space.id, section: .pinned)
+						} label: {
+							Label {
+								Text(space.name)
+							} icon: {
+								Image(nsImage: SidebarSpaceMenuIconImage.image(for: space))
+							}
 						}
 					}
 				}
@@ -492,85 +598,49 @@ private struct SidebarFavoriteTileView: View {
 	}
 }
 
-private struct FavoritePlaceholderDropDelegate: DropDelegate {
+private struct FavoriteGridDropDelegate: DropDelegate {
 	let model: SidebarViewModel
-	let target: SidebarDropTarget
+	let containerWidth: CGFloat
 
 	func validateDrop(info: DropInfo) -> Bool {
-		model.hasActiveDrag || info.hasItemsConforming(to: [SidebarViewModel.dragType])
+		model.isDraggedItemTab && (model.hasActiveDrag || info.hasItemsConforming(to: [SidebarViewModel.dragType]))
 	}
 
 	func dropEntered(info: DropInfo) {
-		model.dropTarget = target
+		updateTarget(info)
 	}
 
 	func dropUpdated(info: DropInfo) -> DropProposal? {
-		model.dropTarget = target
-		return DropProposal(operation: .move)
-	}
-
-	func performDrop(info: DropInfo) -> Bool {
-		model.acceptDrop(providers: info.itemProviders(for: [SidebarViewModel.dragType]), target: target)
-	}
-}
-
-private struct FavoriteTileDropDelegate: DropDelegate {
-	let model: SidebarViewModel
-	let itemID: UUID
-	let tileWidth: CGFloat
-
-	func validateDrop(info: DropInfo) -> Bool {
-		model.hasActiveDrag || info.hasItemsConforming(to: [SidebarViewModel.dragType])
-	}
-
-	func dropEntered(info: DropInfo) { updateTarget(info) }
-
-	func dropUpdated(info: DropInfo) -> DropProposal? {
+		guard model.isDraggedItemTab else { return DropProposal(operation: .forbidden) }
 		updateTarget(info)
 		return DropProposal(operation: .move)
 	}
 
 	func dropExited(info: DropInfo) {
-		if case .before(itemID) = model.dropTarget {
-			return
-		}
-		if case .after(itemID) = model.dropTarget {
-			return
-		}
+		model.favoritesGridDragExited()
 	}
 
 	func performDrop(info: DropInfo) -> Bool {
-		let fraction = min(1, max(0, info.location.x / max(1, tileWidth)))
-		let target = model.target(for: itemID, verticalFraction: fraction)
-		return model.acceptDrop(providers: info.itemProviders(for: [SidebarViewModel.dragType]), target: target)
+		guard model.isDraggedItemTab else { return false }
+		let target = resolvedTarget(for: info)
+		return model.acceptDrop(
+			providers: info.itemProviders(for: [SidebarViewModel.dragType]),
+			target: target
+		)
 	}
 
 	private func updateTarget(_ info: DropInfo) {
-		let fraction = min(1, max(0, info.location.x / max(1, tileWidth)))
-		model.dropTarget = model.target(for: itemID, verticalFraction: fraction)
-	}
-}
-
-private struct FavoriteSectionDropDelegate: DropDelegate {
-	let model: SidebarViewModel
-
-	func validateDrop(info: DropInfo) -> Bool {
-		model.hasActiveDrag || info.hasItemsConforming(to: [SidebarViewModel.dragType])
+		model.favoritesGridDragUpdated(target: resolvedTarget(for: info))
 	}
 
-	func dropEntered(info: DropInfo) {
-		model.dropTarget = model.targetForSectionEnd(.favorite)
-	}
-
-	func dropUpdated(info: DropInfo) -> DropProposal? {
-		model.dropTarget = model.targetForSectionEnd(.favorite)
-		return DropProposal(operation: .move)
-	}
-
-	func dropExited(info: DropInfo) { model.dropTarget = nil }
-
-	func performDrop(info: DropInfo) -> Bool {
-		let target = model.targetForSectionEnd(.favorite)
-		return model.acceptDrop(providers: info.itemProviders(for: [SidebarViewModel.dragType]), target: target)
+	private func resolvedTarget(for info: DropInfo) -> SidebarDropTarget? {
+		guard let draggedID = model.draggedItemID, model.hasActiveDrag else { return nil }
+		let candidate = SidebarFavoritesGridView.dropTarget(
+			at: info.location,
+			containerWidth: max(1, containerWidth),
+			favorites: model.favorites,
+			draggedItemID: draggedID
+		)
+		return model.canDrop(draggedID, at: candidate) ? candidate : nil
 	}
 }
