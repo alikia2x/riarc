@@ -52,8 +52,8 @@ struct CommandBarContent: View {
 							}
 						}
 					}
-					.onChange(of: model.snapshot.selected) { _, index in proxy.scrollTo(index) }
-					.onChange(of: model.snapshot.revision) { _, _ in proxy.scrollTo(model.snapshot.selected) }
+					.onValueChange(of: model.snapshot.selected) { index in proxy.scrollTo(index) }
+					.onValueChange(of: model.snapshot.revision) { _ in proxy.scrollTo(model.snapshot.selected) }
 				}
 				.frame(height: model.listHeight)
 				.padding(.horizontal, 9)

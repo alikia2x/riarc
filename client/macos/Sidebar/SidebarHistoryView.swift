@@ -99,7 +99,7 @@ struct SidebarHistoryView: View {
 		.frame(width: embedded ? nil : 340)
 		.frame(maxWidth: embedded ? .infinity : nil)
 		.id(model.snapshot.activeProfile?.id)
-		.onChange(of: model.snapshot.activeProfile?.id) { _, _ in
+		.onValueChange(of: model.snapshot.activeProfile?.id) { _ in
 			searchQuery = ""
 		}
 	}

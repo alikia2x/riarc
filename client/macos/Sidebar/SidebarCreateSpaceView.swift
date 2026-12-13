@@ -273,7 +273,7 @@ struct SidebarCreateSpaceView: View {
 		.onAppear {
 			selectedProfileID = model.snapshot.activeProfile?.id ?? model.snapshot.profiles.first?.id
 		}
-		.onChange(of: model.popoverDismissToken) { _, _ in
+		.onValueChange(of: model.popoverDismissToken) { _ in
 			showingIconPicker = false
 			showingThemePicker = false
 		}

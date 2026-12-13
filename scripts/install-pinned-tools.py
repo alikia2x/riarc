@@ -135,15 +135,17 @@ def install_cipd(cipd, target, package):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
-    parser.add_argument("--version", default="155.0.8059.84", choices=PINS["versions"])
+    parser.add_argument("--version", default=PINS["default"], choices=PINS["versions"])
     parser.add_argument("--depot-tools", type=Path, required=True)
     parser.add_argument("--downloads", type=Path)
     parser.add_argument("--skip-rust", action="store_true")
     args = parser.parse_args()
     source = args.source.resolve()
     subprocess.run([sys.executable, str(REPO / "scripts/verify-source.py"), str(source), "--version", args.version], check=True)
-    if args.version not in ("155.0.8059.79", "155.0.8059.84"):
-        parser.error("official host tool package manifest currently covers the M155 pins only")
+    toolchain_version = TOOLS["officialChromiumResources"]["sourceVersion"]
+    supported_milestone = PINS["versions"][toolchain_version]["milestone"]
+    if PINS["versions"][args.version]["milestone"] != supported_milestone:
+        parser.error(f"official host tool package manifest currently covers M{supported_milestone} pins only")
     downloads = args.downloads.resolve() if args.downloads else source.parent / "downloads"
     install_node(source, downloads)
     install_rust_libclang(source, downloads)

@@ -702,7 +702,9 @@ struct WorkspaceSnapshot: Equatable, Sendable {
 }
 
 enum WorkspaceStoragePath {
-	static func resolveDatabaseURL(arguments: [String] = CommandLine.arguments) -> URL {
+	static let defaultProductDirName = "RiArc"
+
+	static func explicitUserDataDir(arguments: [String] = CommandLine.arguments) -> String? {
 		var userDataDir: String?
 		var index = 1
 		while index < arguments.count {
@@ -721,11 +723,16 @@ enum WorkspaceStoragePath {
 			}
 			index += 1
 		}
+		return userDataDir
+	}
 
-		if let userDataDir {
+	static func resolveUserDataDirectoryURL(
+		arguments: [String] = CommandLine.arguments,
+		infoDictionary: [String: Any]? = Bundle.main.infoDictionary
+	) -> URL {
+		if let userDataDir = explicitUserDataDir(arguments: arguments) {
 			let expanded = (userDataDir as NSString).expandingTildeInPath
 			return URL(fileURLWithPath: expanded, isDirectory: true)
-				.appendingPathComponent("workspace.sqlite", isDirectory: false)
 		}
 
 		let appSupport = FileManager.default.urls(
@@ -734,8 +741,18 @@ enum WorkspaceStoragePath {
 		).first ?? FileManager.default.homeDirectoryForCurrentUser
 			.appendingPathComponent("Library/Application Support", isDirectory: true)
 
-		return appSupport
-			.appendingPathComponent("RiArc", isDirectory: true)
+		let configuredName = (infoDictionary?["CrProductDirName"] as? String)?
+			.trimmingCharacters(in: .whitespacesAndNewlines)
+		let productDirName = (configuredName?.isEmpty == false) ? configuredName! : defaultProductDirName
+
+		return appSupport.appendingPathComponent(productDirName, isDirectory: true)
+	}
+
+	static func resolveDatabaseURL(
+		arguments: [String] = CommandLine.arguments,
+		infoDictionary: [String: Any]? = Bundle.main.infoDictionary
+	) -> URL {
+		resolveUserDataDirectoryURL(arguments: arguments, infoDictionary: infoDictionary)
 			.appendingPathComponent("workspace.sqlite", isDirectory: false)
 	}
 }

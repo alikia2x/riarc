@@ -49,8 +49,8 @@ struct SidebarFolderRowView: View {
 					.focused($renameFocused)
 					.onSubmit { commitRename() }
 					.onExitCommand { cancelRename() }
-					.onChange(of: renameFocused) { wasFocused, isNowFocused in
-						if wasFocused && !isNowFocused && isRenaming {
+					.onValueChange(of: renameFocused) { isNowFocused in
+						if !isNowFocused && isRenaming {
 							commitRename()
 						}
 					}
@@ -123,7 +123,7 @@ struct SidebarFolderRowView: View {
 				model.deleteFolder(node.id)
 			}
 		}
-		.onChange(of: model.popoverDismissToken) { _, _ in
+		.onValueChange(of: model.popoverDismissToken) { _ in
 			showingAppearance = false
 		}
 	}

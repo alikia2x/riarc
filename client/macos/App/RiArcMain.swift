@@ -15,7 +15,15 @@ private func engineShutdown(_ context: UnsafeMutableRawPointer?) {
 @main
 struct RiArcMain {
 	static func main() {
-		let arguments = CommandLine.arguments
+		var arguments = CommandLine.arguments
+		let configuredProductDir = (Bundle.main.object(forInfoDictionaryKey: "CrProductDirName") as? String)?
+			.trimmingCharacters(in: .whitespacesAndNewlines)
+		if WorkspaceStoragePath.explicitUserDataDir(arguments: arguments) == nil,
+			configuredProductDir?.isEmpty != false
+		{
+			let defaultDir = WorkspaceStoragePath.resolveUserDataDirectoryURL(arguments: arguments)
+			arguments.append("--user-data-dir=\(defaultDir.path)")
+		}
 		let strings: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) }
 		defer { strings.forEach { free($0) } }
 

@@ -65,7 +65,7 @@ struct SidebarFavoritesGridView: View {
 					GeometryReader { proxy in
 						Color.clear
 							.onAppear { containerWidth = proxy.size.width }
-							.onChange(of: proxy.size.width) { _, newWidth in
+							.onValueChange(of: proxy.size.width) { newWidth in
 								containerWidth = newWidth
 							}
 					}
@@ -275,7 +275,7 @@ private struct SidebarFavoriteTileView: View {
 			Button(item.isLive ? "Unload Tab" : "Close") { model.closeItem(id: item.id) }
 				.disabled(!item.isLive)
 		}
-		.onChange(of: model.popoverDismissToken) { _, _ in
+		.onValueChange(of: model.popoverDismissToken) { _ in
 			showingRename = false
 		}
 	}

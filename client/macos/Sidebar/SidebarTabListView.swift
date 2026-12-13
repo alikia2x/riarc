@@ -208,8 +208,8 @@ struct SidebarTabRowView: View {
 						.focused($renameFocused)
 						.onSubmit { commitRename() }
 						.onExitCommand { cancelRename() }
-						.onChange(of: renameFocused) { wasFocused, isNowFocused in
-							if wasFocused && !isNowFocused && isRenaming {
+						.onValueChange(of: renameFocused) { isNowFocused in
+							if !isNowFocused && isRenaming {
 								commitRename()
 							}
 						}

@@ -440,9 +440,34 @@ enum WorkspaceStoreTests {
 		let separateURL = WorkspaceStoragePath.resolveDatabaseURL(arguments: ["RiArc", "--user-data-dir", "/tmp/y"])
 		precondition(separateURL.path == "/tmp/y/workspace.sqlite", "expected /tmp/y/workspace.sqlite, got \(separateURL.path)")
 
-		let fallbackURL = WorkspaceStoragePath.resolveDatabaseURL(arguments: ["RiArc", "--user-data-dir="])
+		let fallbackURL = WorkspaceStoragePath.resolveDatabaseURL(arguments: ["RiArc", "--user-data-dir="], infoDictionary: nil)
 		let expectedSuffix = "Library/Application Support/RiArc/workspace.sqlite"
 		precondition(fallbackURL.path.hasSuffix(expectedSuffix), "expected suffix \(expectedSuffix), got \(fallbackURL.path)")
+
+		let plistURL = WorkspaceStoragePath.resolveDatabaseURL(
+			arguments: ["Riarc"],
+			infoDictionary: ["CrProductDirName": "RiArc"]
+		)
+		precondition(plistURL.path.hasSuffix(expectedSuffix), "expected CrProductDirName suffix \(expectedSuffix), got \(plistURL.path)")
+
+		let customPlistURL = WorkspaceStoragePath.resolveDatabaseURL(
+			arguments: ["Riarc"],
+			infoDictionary: ["CrProductDirName": "RiArc Canary"]
+		)
+		let expectedCustomSuffix = "Library/Application Support/RiArc Canary/workspace.sqlite"
+		precondition(
+			customPlistURL.path.hasSuffix(expectedCustomSuffix),
+			"expected custom CrProductDirName suffix \(expectedCustomSuffix), got \(customPlistURL.path)"
+		)
+
+		let explicitOverridesPlist = WorkspaceStoragePath.resolveDatabaseURL(
+			arguments: ["Riarc", "--user-data-dir=/tmp/override"],
+			infoDictionary: ["CrProductDirName": "RiArc Canary"]
+		)
+		precondition(
+			explicitOverridesPlist.path == "/tmp/override/workspace.sqlite",
+			"explicit --user-data-dir must override CrProductDirName, got \(explicitOverridesPlist.path)"
+		)
 	}
 
 	static func testProfileKeySanitization() {

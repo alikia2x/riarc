@@ -122,8 +122,8 @@ struct SidebarSpaceHeaderView: View {
 								renameState.cancel()
 								renameFocused = false
 							}
-							.onChange(of: renameFocused) { wasFocused, isNowFocused in
-								if wasFocused && !isNowFocused && renameState.isRenaming {
+							.onValueChange(of: renameFocused) { isNowFocused in
+								if !isNowFocused && renameState.isRenaming {
 									commitRename(space)
 								}
 							}
@@ -211,7 +211,7 @@ struct SidebarSpaceHeaderView: View {
 				}
 			}
 		}
-		.onChange(of: model.snapshot.activeSpace?.id) { _, _ in
+		.onValueChange(of: model.snapshot.activeSpace?.id) { _ in
 			renameState.sync(activeSpace: model.snapshot.activeSpace)
 			renameFocused = false
 			if showingThemePicker {
@@ -223,7 +223,7 @@ struct SidebarSpaceHeaderView: View {
 			showingNewProfile = false
 			isMenuOpen = false
 		}
-		.onChange(of: model.popoverDismissToken) { _, _ in
+		.onValueChange(of: model.popoverDismissToken) { _ in
 			if showingThemePicker {
 				suppressThemeCommit = true
 				model.previewTheme(nil)

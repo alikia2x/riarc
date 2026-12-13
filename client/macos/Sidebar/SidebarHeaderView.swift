@@ -160,7 +160,7 @@ struct SidebarHeaderView: View {
 		.padding(.top, 8)
 		.padding(.bottom, 6)
 		.frame(height: model.isCreatingSpace ? 40 : 80)
-		.onChange(of: model.popoverDismissToken) { _, _ in
+		.onValueChange(of: model.popoverDismissToken) { _ in
 			showingSiteControls = false
 		}
 	}

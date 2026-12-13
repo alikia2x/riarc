@@ -69,8 +69,8 @@ if [[ -z "$chromium_bin" || ! -x "$chromium_bin" ]]; then
 	exit 1
 fi
 
-profile_dir="${RIARC_PROFILE_DIR:-/tmp/riarc-profile}"
-mkdir -p "$profile_dir"
+profile_dir="${RIARC_PROFILE_DIR:-$HOME/Library/Application Support/RiArc-Dev}"
+install -d -m 700 "$profile_dir"
 
 if [[ "$chromium_bin" == *"/Riarc.app/"* || "$(basename "$chromium_bin")" == "Riarc" ]]; then
 	echo "==> Launching RiArc (native embedding)..."

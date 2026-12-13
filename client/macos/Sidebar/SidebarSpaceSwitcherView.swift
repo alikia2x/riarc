@@ -134,7 +134,7 @@ struct SidebarSpaceSwitcherView: View {
 		}
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: model.snapshot.activeSpaceID)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: showingPlusPopover)
-		.onChange(of: model.popoverDismissToken) { _, _ in
+		.onValueChange(of: model.popoverDismissToken) { _ in
 			showingPlusPopover = false
 			renamingSpace = nil
 		}
@@ -374,14 +374,14 @@ private struct SidebarSpaceButton: View {
 				model.createProfileAndAssignSpace(space.id, profileName: createdName)
 			}
 		}
-		.onChange(of: model.snapshot.activeSpaceID) { _, _ in
+		.onValueChange(of: model.snapshot.activeSpaceID) { _ in
 			if showingThemePicker {
 				suppressThemeCommit = true
 				showingThemePicker = false
 				model.previewTheme(nil)
 			}
 		}
-		.onChange(of: model.popoverDismissToken) { _, _ in
+		.onValueChange(of: model.popoverDismissToken) { _ in
 			if showingThemePicker {
 				suppressThemeCommit = true
 				model.previewTheme(nil)

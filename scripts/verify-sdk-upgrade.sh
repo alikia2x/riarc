@@ -5,8 +5,18 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 source=""
 staging=""
-from_version="155.0.8059.79"
-to_version="155.0.8059.84"
+from_version="$(python3 - "$repo/config/chromium-versions.json" <<'PY'
+import json
+import sys
+
+pins = json.load(open(sys.argv[1]))
+for ver, meta in pins["versions"].items():
+    if meta.get("role") == "same-milestone-upgrade-base":
+        print(ver)
+        break
+PY
+)"
+to_version="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["default"])' "$repo/config/chromium-versions.json")"
 artifacts=""
 jobs="${RIARC_BUILD_JOBS:-4}"
 

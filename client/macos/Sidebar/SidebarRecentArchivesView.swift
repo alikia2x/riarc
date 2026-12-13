@@ -154,7 +154,7 @@ struct SidebarRecentArchivesView: View {
 		.padding(12)
 		.frame(width: embedded ? nil : 340)
 		.frame(maxWidth: embedded ? .infinity : nil)
-		.onChange(of: model.snapshot.activeProfile?.id) { _, _ in
+		.onValueChange(of: model.snapshot.activeProfile?.id) { _ in
 			searchQuery = ""
 		}
 	}
