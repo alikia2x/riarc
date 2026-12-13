@@ -200,7 +200,6 @@ extension BrowserSessionCoordinator {
 		} else {
 			activateSpaceContext(nextSpace)
 		}
-		recoveryMonitor.handleActiveTabChanged(to: state.activeItem?.id)
 		refresh()
 	}
 
@@ -259,7 +258,6 @@ extension BrowserSessionCoordinator {
 			if let updated = state.space(for: spaceID) {
 				activateSpaceContext(updated)
 			}
-			recoveryMonitor.handleActiveTabChanged(to: state.activeItem?.id)
 		}
 		refresh()
 	}
@@ -419,8 +417,6 @@ extension BrowserSessionCoordinator {
 			reportStoreError(error, operation: didChangeSpace ? "switch space for item activation" : "set active item")
 			return
 		}
-		recoveryMonitor.handleActiveTabChanged(to: item.id)
-
 		if readyLiveHandle != nil {
 			refresh()
 			return
@@ -586,7 +582,6 @@ extension BrowserSessionCoordinator {
 				return false
 			}
 			scriptTracker.cancelRequests(forTabHandle: liveHandle)
-			removeDevToolsTracking(for: liveHandle)
 			state.tabHandles.removeValue(forKey: itemID)
 			state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
 			state.liveTabStates.removeValue(forKey: itemID)
@@ -722,7 +717,6 @@ extension BrowserSessionCoordinator {
 				return nil
 			}
 			scriptTracker.cancelRequests(forTabHandle: liveHandle)
-			removeDevToolsTracking(for: liveHandle)
 			state.tabHandles.removeValue(forKey: itemID)
 			state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
 			state.liveTabStates.removeValue(forKey: itemID)
@@ -1256,10 +1250,6 @@ extension BrowserSessionCoordinator {
 
 	func runTabSleepSweep() {
 		tabSleepManager.runSweep()
-	}
-
-	func runHangCheck() {
-		recoveryMonitor.runHangCheck()
 	}
 
 	func reloadItem(_ itemID: UUID, ignoreCache: Bool = false) {
@@ -1923,7 +1913,6 @@ extension BrowserSessionCoordinator {
 					continue
 				}
 				scriptTracker.cancelRequests(forTabHandle: liveHandle)
-				removeDevToolsTracking(for: liveHandle)
 				state.tabHandles.removeValue(forKey: itemID)
 				state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
 				state.liveTabStates.removeValue(forKey: itemID)
@@ -2241,7 +2230,6 @@ extension BrowserSessionCoordinator {
 		}
 		state.attachedHandles.remove(handle)
 		state.attachedHostViewsByHandle.removeValue(forKey: handle)
-		removeDevToolsTracking(for: handle)
 		state.markIntentionalClose(handle)
 		let status = api.pointee.tab_close?(handle) ?? RI_FAILED
 		if status != RI_OK {
@@ -2795,7 +2783,7 @@ extension BrowserSessionCoordinator {
 			let isMuted = state.activeItem.flatMap { state.liveTabStates[$0.id]?.isMuted } ?? false
 			menuItem.state = isMuted ? .on : .off
 		case .toggleDevTools:
-			let isOpen = state.activeAttachedHandle.map { devToolsOpenTabs.contains($0) } ?? false
+			let isOpen = state.activeAttachedHandle.map { isDevToolsOpen(for: $0) } ?? false
 			menuItem.state = isOpen ? .on : .off
 		default:
 			break
@@ -3157,6 +3145,10 @@ extension BrowserSessionCoordinator {
 
 	func sidebarCopyCleanURL() {
 		copyCleanURLForActiveTab()
+	}
+
+	func sidebarRefreshSiteControls() {
+		refreshActiveSitePermissions()
 	}
 
 	func sidebarSetSitePermission(origin: String, permissionType: Int32, decision: Int32) {

@@ -166,7 +166,7 @@ run_codesign() {
 
 rebrand_bundle() {
 	local bundle="$1"
-	python3 - "$bundle" "$bundle_id" "$display_name" "$product_dir_name" "$icon" <<'PY'
+	python3 - "$bundle" "$bundle_id" "$display_name" "$product_dir_name" "$icon" "$sign_mode" <<'PY'
 import json
 import pathlib
 import plistlib
@@ -179,6 +179,7 @@ bundle_id = sys.argv[2]
 display_name = sys.argv[3]
 product_dir_name = sys.argv[4]
 has_custom_icon = bool(sys.argv[5])
+sign_mode = sys.argv[6]
 
 url_scheme = re.sub(r"[^a-z0-9]+", "", display_name.lower()) or "riarc"
 removed_utis = {"org.chromium.extension", "org.chromium.shortcut"}
@@ -220,6 +221,10 @@ outer_plist["CFBundleDisplayName"] = display_name
 outer_plist["CFBundleIdentifier"] = bundle_id
 outer_plist["CrProductDirName"] = product_dir_name
 outer_plist["CFBundleSignature"] = "????"
+if sign_mode == "release":
+	outer_plist["RiarcReleaseBuild"] = True
+else:
+	outer_plist.pop("RiarcReleaseBuild", None)
 
 if has_custom_icon:
 	outer_plist.pop("CFBundleIconName", None)

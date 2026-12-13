@@ -10,12 +10,14 @@
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/favicon/favicon_utils.h"
 #include "chrome/browser/history/history_tab_helper.h"
+#include "chrome/browser/permissions/one_time_permissions_tracker_helper.h"
 #include "chrome/browser/printing/print_view_manager_common.h"
 #include "chrome/browser/printing/printing_init.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/omnibox/chrome_omnibox_client.h"
 #include "components/favicon/content/content_favicon_driver.h"
 #include "components/input/native_web_keyboard_event.h"
+#include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/favicon_status.h"
 #include "content/public/browser/host_zoom_map.h"
 #include "content/public/browser/keyboard_event_processing_result.h"
@@ -24,12 +26,15 @@
 #include "content/public/browser/navigation_throttle_registry.h"
 #include "content/public/browser/page_navigator.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_process_host.h"
+#include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/isolated_world_ids.h"
 #include "content/public/common/referrer.h"
 #include "content/public/common/stop_find_action.h"
 #include "printing/buildflags/buildflags.h"
+#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
 #include "riarc/sdk/chromium/ri_platform.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
@@ -59,25 +64,6 @@ int PopupDispositionCode(WindowOpenDisposition disposition) {
 }
 
 } // namespace
-
-class SdkNavigationThrottleRegistry final : public content::NavigationThrottleRegistry {
-public:
-	explicit SdkNavigationThrottleRegistry(content::NavigationHandle &handle) : handle_(&handle) {}
-	~SdkNavigationThrottleRegistry() override = default;
-
-	void DetachHandle() { handle_ = nullptr; }
-
-	content::NavigationHandle &GetNavigationHandle() override { return *handle_; }
-	void AddThrottle(std::unique_ptr<content::NavigationThrottle> throttle) override {
-		if (handle_)
-			handle_->RegisterThrottleForTesting(std::move(throttle));
-	}
-	bool HasThrottle(const std::string &) override { return false; }
-	bool EraseThrottleForTesting(const std::string &) override { return false; }
-
-private:
-	raw_ptr<content::NavigationHandle> handle_ = nullptr;
-};
 
 RiNavigationPolicyThrottle::RiNavigationPolicyThrottle(
 	content::NavigationThrottleRegistry &registry, base::WeakPtr<Tab> tab, ri_handle profile_id,
@@ -153,6 +139,7 @@ Tab::Tab(ri_handle id, ri_handle profile, std::unique_ptr<content::WebContents> 
 	  contents_(std::move(contents)) {
 	contents_->SetDelegate(this);
 	HistoryTabHelper::CreateForWebContents(contents_.get());
+	OneTimePermissionsTrackerHelper::CreateForWebContents(contents_.get());
 #if BUILDFLAG(ENABLE_PRINTING)
 	printing::InitializePrintingForWebContents(contents_.get());
 #endif
@@ -165,20 +152,20 @@ Tab::Tab(ri_handle id, ri_handle profile, std::unique_ptr<content::WebContents> 
 		zoom_subscription_ = zoom_map->AddZoomLevelChangedCallback(
 			base::BindRepeating(&Tab::OnZoomLevelChanged, weak_.GetWeakPtr()));
 	}
+	Engine::Get().EnsureDevToolsObserver();
 }
 
 Tab::~Tab() {
 	CancelActiveContextMenu();
 	CancelPendingPermissions();
 	CancelPendingNavigationPolicies();
+	ResetHangState();
 	zoom_subscription_ = {};
 	weak_.InvalidateWeakPtrs();
 	favicon::ContentFaviconDriver::FromWebContents(contents_.get())->RemoveObserver(this);
 	contents_->SetDelegate(nullptr);
 	platform::DetachWebContentsView(contents_.get());
 	Observe(nullptr);
-	for (auto &entry : navigation_registries_)
-		entry.second->DetachHandle();
 }
 
 void Tab::PublishCurrentFavicon() {
@@ -215,7 +202,15 @@ void Tab::EmitPopupCreated(ri_handle child_id, const GURL &url, WindowOpenDispos
 	Engine::Get().Emit(std::move(event));
 }
 
+void Tab::ResetHangState() {
+	hang_monitor_restarter_.Reset();
+	hung_widget_key_.reset();
+	hung_widget_is_primary_main_frame_ = false;
+	is_unresponsive_ = false;
+}
+
 void Tab::ApplyDeferredNavigationStart(const GURL &url) {
+	ResetHangState();
 	++document_epoch_;
 	last_error_ = 0;
 	has_unstopped_started_navigation_ = true;
@@ -229,24 +224,31 @@ void Tab::CommitDeferredNavigationStart(int64_t navigation_id, const GURL &url) 
 	ApplyDeferredNavigationStart(url);
 }
 
+bool Tab::ShouldCheckNavigationPolicy(content::NavigationHandle &navigation) {
+	return navigation.IsInPrimaryMainFrame() && !navigation.IsSameDocument() &&
+		   !navigation.IsPageActivation() && navigation.IsRendererInitiated() &&
+		   navigation.HasUserGesture() && navigation.GetURL().SchemeIsHTTPOrHTTPS() &&
+		   ui::PageTransitionCoreTypeIs(navigation.GetPageTransition(), ui::PAGE_TRANSITION_LINK);
+}
+
+void Tab::AddNavigationPolicyThrottle(content::NavigationThrottleRegistry &registry) {
+	content::NavigationHandle &handle = registry.GetNavigationHandle();
+	const int64_t nav_id = handle.GetNavigationId();
+	auto throttle = std::make_unique<RiNavigationPolicyThrottle>(
+		registry, weak_.GetWeakPtr(), profile_, id_, nav_id, contents_->GetVisibleURL().spec());
+	registry.AddThrottle(std::move(throttle));
+}
+
 void Tab::DidStartNavigation(content::NavigationHandle *navigation) {
 	if (!navigation->IsInPrimaryMainFrame())
 		return;
 	CancelActiveContextMenu();
-	const bool is_policy_checked =
-		!navigation->IsSameDocument() && !navigation->IsPageActivation() &&
-		navigation->IsRendererInitiated() && navigation->HasUserGesture() &&
-		ui::PageTransitionCoreTypeIs(navigation->GetPageTransition(), ui::PAGE_TRANSITION_LINK);
-	if (is_policy_checked) {
-		const int64_t nav_id = navigation->GetNavigationId();
-		deferred_start_navigation_ids_.insert(nav_id);
-		auto registry = std::make_unique<SdkNavigationThrottleRegistry>(*navigation);
-		auto throttle = std::make_unique<RiNavigationPolicyThrottle>(
-			*registry, weak_.GetWeakPtr(), profile_, id_, nav_id,
-			contents_->GetVisibleURL().spec());
-		navigation_registries_.insert_or_assign(nav_id, std::move(registry));
-		navigation->RegisterThrottleForTesting(std::move(throttle));
+	if (ShouldCheckNavigationPolicy(*navigation)) {
+		deferred_start_navigation_ids_.insert(navigation->GetNavigationId());
 		return;
+	}
+	if (!navigation->IsSameDocument()) {
+		ResetHangState();
 	}
 	++document_epoch_;
 	last_error_ = 0;
@@ -314,12 +316,6 @@ void Tab::DidFinishNavigation(content::NavigationHandle *navigation) {
 	if (!navigation->IsInPrimaryMainFrame())
 		return;
 	const int64_t nav_id = navigation->GetNavigationId();
-	if (auto it = navigation_registries_.find(nav_id); it != navigation_registries_.end()) {
-		it->second->DetachHandle();
-		base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE,
-																	  std::move(it->second));
-		navigation_registries_.erase(it);
-	}
 	if (deferred_start_navigation_ids_.erase(nav_id) > 0) {
 		if (!navigation->HasCommitted()) {
 			PublishNavigationState();
@@ -398,7 +394,67 @@ void Tab::PrimaryMainFrameRenderProcessGone(base::TerminationStatus status) {
 	CancelActiveContextMenu();
 	CancelPendingPermissions();
 	CancelPendingNavigationPolicies();
+	ResetHangState();
 	Event(RI_RENDERER_TERMINATED, reason);
+}
+
+void Tab::RendererUnresponsive(content::WebContents *source,
+							   content::RenderWidgetHost *render_widget_host,
+							   base::RepeatingClosure hang_monitor_restarter) {
+	if (source != contents_.get())
+		return;
+	std::optional<HungWidgetKey> key;
+	if (render_widget_host && render_widget_host->GetProcess()) {
+		key = HungWidgetKey{render_widget_host->GetProcess()->GetDeprecatedID(),
+							render_widget_host->GetRoutingID()};
+	}
+	auto *main_rfh = contents_->GetPrimaryMainFrame();
+	const bool is_primary_main =
+		main_rfh && render_widget_host && main_rfh->GetRenderWidgetHost() == render_widget_host;
+	if (is_unresponsive_ && hung_widget_is_primary_main_frame_ && !is_primary_main)
+		return;
+	hang_monitor_restarter_ = std::move(hang_monitor_restarter);
+	hung_widget_key_ = key;
+	hung_widget_is_primary_main_frame_ = is_primary_main;
+	if (!is_unresponsive_) {
+		is_unresponsive_ = true;
+		Event(RI_RENDERER_UNRESPONSIVE);
+	}
+}
+
+void Tab::RendererResponsive(content::WebContents *source,
+							 content::RenderWidgetHost *render_widget_host) {
+	if (source != contents_.get() || !is_unresponsive_)
+		return;
+	if (hung_widget_key_.has_value() && render_widget_host && render_widget_host->GetProcess()) {
+		const HungWidgetKey key{render_widget_host->GetProcess()->GetDeprecatedID(),
+								render_widget_host->GetRoutingID()};
+		if (key != *hung_widget_key_)
+			return;
+	}
+	ResetHangState();
+	Event(RI_RENDERER_RESPONSIVE);
+}
+
+ri_status Tab::WaitForRenderer() {
+	auto restarter = std::move(hang_monitor_restarter_);
+	ResetHangState();
+	if (restarter) {
+		restarter.Run();
+	}
+	return RI_OK;
+}
+
+void Tab::SyncDevToolsState() {
+	const bool is_open =
+		DevToolsWindow::GetInstanceForInspectedWebContents(contents_.get()) != nullptr;
+	if (is_open == last_devtools_open_)
+		return;
+	last_devtools_open_ = is_open;
+	PendingEvent event{RI_DEVTOOLS_STATE_CHANGED,		 profile_, id_, 0, 0, 0, {},
+					   contents_->GetVisibleURL().spec()};
+	event.boolean_flag = is_open ? 1 : 0;
+	Engine::Get().Emit(std::move(event));
 }
 
 void Tab::RenderFrameDeleted(content::RenderFrameHost *render_frame_host) {
@@ -406,6 +462,65 @@ void Tab::RenderFrameDeleted(content::RenderFrameHost *render_frame_host) {
 		CancelActiveContextMenu();
 	}
 	CancelPendingPermissions(render_frame_host->GetGlobalId());
+	if (is_unresponsive_ && !hung_widget_is_primary_main_frame_ && hung_widget_key_.has_value()) {
+		if (auto *rwh = render_frame_host->GetRenderWidgetHost(); rwh && rwh->GetProcess()) {
+			const HungWidgetKey key{rwh->GetProcess()->GetDeprecatedID(), rwh->GetRoutingID()};
+			if (key == *hung_widget_key_) {
+				ResetHangState();
+				Event(RI_RENDERER_RESPONSIVE);
+			}
+		}
+	}
+}
+
+SdkDevToolsObserver::SdkDevToolsObserver() {
+	content::DevToolsAgentHost::AddObserver(this);
+}
+
+SdkDevToolsObserver::~SdkDevToolsObserver() {
+	content::DevToolsAgentHost::RemoveObserver(this);
+}
+
+bool SdkDevToolsObserver::ShouldForceDevToolsAgentHostCreation() {
+	return false;
+}
+
+void SdkDevToolsObserver::DevToolsAgentHostAttached(content::DevToolsAgentHost *agent_host) {
+	if (!agent_host)
+		return;
+	if (auto *tab = Engine::Get().FindTabByContents(agent_host->GetWebContents())) {
+		tab->SyncDevToolsState();
+	}
+}
+
+void SdkDevToolsObserver::DevToolsAgentHostDetached(content::DevToolsAgentHost *agent_host) {
+	ScheduleDevToolsStateSync(agent_host);
+}
+
+void SdkDevToolsObserver::DevToolsAgentHostDestroyed(content::DevToolsAgentHost *agent_host) {
+	ScheduleDevToolsStateSync(agent_host);
+}
+
+void SdkDevToolsObserver::ScheduleDevToolsStateSync(content::DevToolsAgentHost *agent_host) {
+	if (!agent_host)
+		return;
+	auto *tab = Engine::Get().FindTabByContents(agent_host->GetWebContents());
+	if (!tab)
+		return;
+	tab->SyncDevToolsState();
+	if (tab->last_devtools_open()) {
+		// DevToolsUIBindings::~DevToolsUIBindings detaches the agent host
+		// immediately before destroying its delegate (DevToolsWindow).
+		// Re-check on the next UI turn once ~DevToolsWindow completes.
+		const ri_handle tab_id = tab->id();
+		base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+			FROM_HERE, base::BindOnce(
+						   [](ri_handle id) {
+							   if (auto *target = Engine::Get().FindTab(id))
+								   target->SyncDevToolsState();
+						   },
+						   tab_id));
+	}
 }
 
 void Tab::FindInPage(const char *query, bool forward, bool match_case, bool find_next) {
@@ -859,6 +974,27 @@ ri_status TabInspectElementAt(ri_handle id, int x, int y) {
 	return RI_OK;
 }
 
+ri_status TabIsDevToolsOpen(ri_handle id, int *is_open) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	if (!is_open)
+		return RI_INVALID_ARGUMENT;
+	auto *tab = Engine::Get().FindTab(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	*is_open = DevToolsWindow::GetInstanceForInspectedWebContents(tab->contents()) ? 1 : 0;
+	return RI_OK;
+}
+
+ri_status TabWaitForRenderer(ri_handle id) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	auto *tab = Engine::Get().FindTab(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	return tab->WaitForRenderer();
+}
+
 ri_status Evaluate(ri_handle id, uint64_t request, const char *script) {
 	if (auto status = Engine::UI(); status != RI_OK)
 		return status;
@@ -874,3 +1010,15 @@ ri_status Evaluate(ri_handle id, uint64_t request, const char *script) {
 }
 
 } // namespace riarc::sdk
+
+namespace riarc {
+
+void MaybeAddSDKNavigationThrottles(content::NavigationThrottleRegistry &registry) {
+	content::NavigationHandle &handle = registry.GetNavigationHandle();
+	auto *tab = sdk::Engine::Get().FindTabByContents(handle.GetWebContents());
+	if (!tab || !sdk::Tab::ShouldCheckNavigationPolicy(handle))
+		return;
+	tab->AddNavigationPolicyThrottle(registry);
+}
+
+} // namespace riarc

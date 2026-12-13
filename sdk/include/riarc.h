@@ -57,7 +57,10 @@ typedef enum ri_event_type {
 	RI_PERMISSION_REQUESTED,
 	RI_FIND_RESULT,
 	RI_DOWNLOAD_UPDATED,
-	RI_ZOOM_CHANGED
+	RI_ZOOM_CHANGED,
+	RI_RENDERER_UNRESPONSIVE,
+	RI_RENDERER_RESPONSIVE,
+	RI_DEVTOOLS_STATE_CHANGED
 } ri_event_type;
 
 /* Bit flags in ri_event.code for RI_NAV_STATE_CHANGED. */
@@ -97,6 +100,13 @@ typedef enum ri_permission_decision {
 	RI_PERMISSION_ALLOW_PERSISTENT = 2
 } ri_permission_decision;
 
+/* Site permission settings backed by Chromium HostContentSettingsMap */
+typedef enum ri_site_permission_setting {
+	RI_SITE_PERMISSION_ASK = 0,
+	RI_SITE_PERMISSION_ALLOW = 1,
+	RI_SITE_PERMISSION_BLOCK = 2
+} ri_site_permission_setting;
+
 /* Download states */
 typedef enum ri_download_state {
 	RI_DOWNLOAD_IN_PROGRESS = 0,
@@ -122,7 +132,11 @@ enum {
 	RI_CAP_CONTEXT_MENU = 1u << 12,
 	RI_CAP_DEVTOOLS = 1u << 13,
 	RI_CAP_ZOOM = 1u << 14,
-	RI_CAP_NAVIGATION_POLICY = 1u << 15
+	RI_CAP_NAVIGATION_POLICY = 1u << 15,
+	RI_CAP_SITE_DATA = 1u << 16,
+	RI_CAP_HISTORY = 1u << 17,
+	RI_CAP_HANG_MONITOR = 1u << 18,
+	RI_CAP_PUBLIC_SUFFIX = 1u << 19
 };
 
 typedef struct ri_sdk_info {
@@ -388,6 +402,28 @@ typedef struct ri_api_v2 {
 										  ri_context_menu_action action, int32_t dynamic_command_id,
 										  ri_handle *out_tab);
 	ri_status (*tab_context_menu_dismiss)(ri_handle tab, uint64_t request_id);
+
+	/* Renderer hang monitor */
+	ri_status (*tab_wait_for_renderer)(ri_handle tab);
+
+	/* DevTools state query */
+	ri_status (*tab_is_devtools_open)(ri_handle tab, int *is_open);
+
+	/* Profile-scoped site permissions backed by Chromium HostContentSettingsMap */
+	ri_status (*profile_get_site_permission)(ri_handle profile, const char *origin,
+											 ri_permission_type type,
+											 ri_site_permission_setting *out_setting);
+	ri_status (*profile_set_site_permission)(ri_handle profile, const char *origin,
+											 ri_permission_type type,
+											 ri_site_permission_setting setting);
+
+	/* Profile-scoped browsing data and history management */
+	ri_status (*profile_clear_site_data)(ri_handle profile, const char *origin);
+	ri_status (*profile_delete_history_url)(ri_handle profile, const char *url);
+	ri_status (*profile_clear_history)(ri_handle profile);
+
+	/* Public Suffix List domain comparison backed by Chromium net::registry_controlled_domains */
+	ri_status (*url_same_registrable_domain)(const char *url_a, const char *url_b, int *same_site);
 } ri_api_v2;
 
 /* Engine entry points */

@@ -3,15 +3,7 @@ import AppKit
 extension BrowserSessionCoordinator {
 	// MARK: - Link Peek Host Policy
 
-	private static let twoLabelPublicSuffixes: Set<String> = [
-		"co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk",
-		"com.au", "net.au", "org.au", "edu.au", "gov.au",
-		"co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
-		"com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
-		"com.tw", "org.tw", "com.hk", "com.br", "co.kr", "co.nz", "co.in"
-	]
-
-	static func normalizedHost(for rawURL: String?) -> String? {
+	static func normalizedHTTPURL(for rawURL: String?) -> String? {
 		guard let rawURL else { return nil }
 		let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !trimmed.isEmpty, trimmed.lowercased() != "about:blank" else { return nil }
@@ -22,50 +14,51 @@ extension BrowserSessionCoordinator {
 		      !host.isEmpty else {
 			return nil
 		}
+		return trimmed
+	}
+
+	static func normalizedHost(for rawURL: String?) -> String? {
+		guard let trimmed = normalizedHTTPURL(for: rawURL),
+		      let host = URLComponents(string: trimmed)?.host?.lowercased(),
+		      !host.isEmpty else {
+			return nil
+		}
 		return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
 	}
 
-	static func registrableParentDomain(for normalizedHost: String) -> String {
-		let host = normalizedHost.lowercased()
-		if !host.contains(".") {
-			return host
-		}
-		let isIPv4 = host.allSatisfy { $0.isNumber || $0 == "." }
-		if isIPv4 {
-			return host
-		}
-		let parts = host.split(separator: ".").map(String.init)
-		guard parts.count > 2 else {
-			return host
-		}
-		let lastTwo = "\(parts[parts.count - 2]).\(parts[parts.count - 1])"
-		if twoLabelPublicSuffixes.contains(lastTwo), parts.count >= 3 {
-			return parts.suffix(3).joined(separator: ".")
-		}
-		return lastTwo
-	}
-
-	static func isExternalHost(
+	func isExternalHost(
 		_ targetURL: String,
 		relativeTo item: SidebarItemRecord,
 		sourceVisibleURL: String? = nil
 	) -> Bool {
-		guard let targetHost = normalizedHost(for: targetURL) else {
+		guard let targetHTTPURL = Self.normalizedHTTPURL(for: targetURL) else {
 			return false
 		}
-		let referenceHost = normalizedHost(for: item.anchorURL)
-			?? normalizedHost(for: item.currentURL)
-			?? normalizedHost(for: sourceVisibleURL)
-		guard let referenceHost else {
+		let referenceHTTPURL = Self.normalizedHTTPURL(for: item.anchorURL)
+			?? Self.normalizedHTTPURL(for: item.currentURL)
+			?? Self.normalizedHTTPURL(for: sourceVisibleURL)
+		guard let referenceHTTPURL else {
 			return false
 		}
-		if targetHost == referenceHost {
+		if hasExtendedV2API, let sameDomainFn = api.pointee.url_same_registrable_domain {
+			var sameSite: Int32 = 0
+			let status = targetHTTPURL.withCString { cTarget in
+				referenceHTTPURL.withCString { cRef in
+					sameDomainFn(cTarget, cRef, &sameSite)
+				}
+			}
+			if status == RI_OK {
+				return sameSite == 0
+			}
+		}
+		guard let targetHost = Self.normalizedHost(for: targetHTTPURL),
+		      let referenceHost = Self.normalizedHost(for: referenceHTTPURL) else {
 			return false
 		}
-		return registrableParentDomain(for: targetHost) != registrableParentDomain(for: referenceHost)
+		return targetHost != referenceHost
 	}
 
-	static func shouldRouteToPeekOnNavigationPolicy(
+	func shouldRouteToPeekOnNavigationPolicy(
 		targetURL: String,
 		sourceItem: SidebarItemRecord,
 		sourceVisibleURL: String? = nil
@@ -76,7 +69,7 @@ extension BrowserSessionCoordinator {
 		return isExternalHost(targetURL, relativeTo: sourceItem, sourceVisibleURL: sourceVisibleURL)
 	}
 
-	static func shouldRoutePopupToPeek(
+	func shouldRoutePopupToPeek(
 		dispositionCode: Int32,
 		targetURL: String,
 		sourceItem: SidebarItemRecord?,
@@ -170,7 +163,6 @@ extension BrowserSessionCoordinator {
 			_ = state.consumeIntentionalClose(peek.handle)
 		}
 		scriptTracker.cancelRequests(forTabHandle: peek.handle)
-		removeDevToolsTracking(for: peek.handle)
 		state.pendingNavigations.removeValue(forKey: peek.handle)
 		state.activePeek = nil
 		layout.stage.setPeekPresented(false)
@@ -403,7 +395,6 @@ extension BrowserSessionCoordinator {
 
 		if isTargetSpaceActive {
 			syncStageForActiveSelection()
-			recoveryMonitor.handleActiveTabChanged(to: newItem.id)
 		}
 		refresh()
 		return state.item(for: newItem.id)
@@ -509,7 +500,6 @@ extension BrowserSessionCoordinator {
 		}
 
 		syncStageForActiveSelection()
-		recoveryMonitor.handleActiveTabChanged(to: newItem.id)
 		refresh()
 		return state.item(for: newItem.id)
 	}
@@ -666,7 +656,6 @@ extension BrowserSessionCoordinator {
 		}
 
 		syncStageForActiveSelection()
-		recoveryMonitor.handleActiveTabChanged(to: secondItem.id)
 		refresh()
 		return state.item(for: secondItem.id)
 	}

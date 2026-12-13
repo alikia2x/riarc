@@ -372,14 +372,7 @@ extension BrowserSessionCoordinator {
 		openInPeek: Bool = false
 	) {
 		var outTab: ri_handle = 0
-		let status: ri_status
-		if action == RI_CONTEXT_ACTION_INSPECT {
-			status = performDevToolsOpen(for: tabHandle) {
-				api.pointee.tab_context_menu_execute?(tabHandle, requestID, action, dynamicCommandID, &outTab) ?? RI_FAILED
-			}
-		} else {
-			status = api.pointee.tab_context_menu_execute?(tabHandle, requestID, action, dynamicCommandID, &outTab) ?? RI_FAILED
-		}
+		let status = api.pointee.tab_context_menu_execute?(tabHandle, requestID, action, dynamicCommandID, &outTab) ?? RI_FAILED
 		if status != RI_CANCELLED { report(status, operation: "execute context menu action") }
 		if status == RI_OK && outTab != 0 && outTab != tabHandle {
 			let url: String

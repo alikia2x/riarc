@@ -50,6 +50,7 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarClearCompletedDownloads()
 	func sidebarDismissStackDownload(_ id: UUID)
 	func sidebarCopyCleanURL()
+	func sidebarRefreshSiteControls()
 	func sidebarSetSitePermission(origin: String, permissionType: Int32, decision: Int32)
 	func sidebarResetSitePermission(origin: String, permissionType: Int32)
 	func sidebarClearSiteData(origin: String)
@@ -119,6 +120,7 @@ extension SidebarActionDelegate {
 	func sidebarClearCompletedDownloads() {}
 	func sidebarDismissStackDownload(_ id: UUID) {}
 	func sidebarCopyCleanURL() {}
+	func sidebarRefreshSiteControls() {}
 	func sidebarSetSitePermission(origin: String, permissionType: Int32, decision: Int32) {}
 	func sidebarResetSitePermission(origin: String, permissionType: Int32) {}
 	func sidebarClearSiteData(origin: String) {}
@@ -657,6 +659,10 @@ final class SidebarViewModel: ObservableObject {
 
 	func copyCleanURL() {
 		delegate?.sidebarCopyCleanURL()
+	}
+
+	func refreshSiteControls() {
+		delegate?.sidebarRefreshSiteControls()
 	}
 
 	func setSitePermission(origin: String, permissionType: Int32, decision: Int32) {

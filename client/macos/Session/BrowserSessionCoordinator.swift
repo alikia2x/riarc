@@ -46,13 +46,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var lastAppliedSpaceTheme: SpaceTheme?
 	var previewingTheme: SpaceTheme?
 
-	struct DevToolsWindowObservation {
-		let windowID: ObjectIdentifier
-		let observer: NSObjectProtocol
+	struct ActiveSitePermissionsCacheKey: Equatable {
+		let profileID: UUID
+		let origin: String
 	}
 
-	var devToolsOpenTabs: Set<ri_handle> = []
-	var devToolsWindowObservations: [ri_handle: [DevToolsWindowObservation]] = [:]
+	var cachedSitePermissionsKey: ActiveSitePermissionsCacheKey?
+	var cachedSitePermissions: [SitePermissionRecord] = []
 	let undoStack = WorkspaceUndoStack()
 
 	static let zoomSteps: [Double] = [
@@ -74,9 +74,19 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var stagePermissionModel: StagePermissionBannerModel { layout.stage.permissionModel }
 	var stageFindModel: StageFindBarModel { layout.stage.findModel }
 
+	var hasExtendedV2API: Bool {
+		Int(api.pointee.struct_size) >= MemoryLayout<ri_api_v2>.size
+	}
+
 	func liveHandle(for itemID: UUID) -> ri_handle? { state.tabHandles[itemID] }
 	func runtimeState(for itemID: UUID) -> LiveTabRuntimeState? { state.liveTabStates[itemID] }
-	func isDevToolsOpen(for handle: ri_handle) -> Bool { devToolsOpenTabs.contains(handle) }
+	func isDevToolsOpen(for handle: ri_handle) -> Bool {
+		guard hasExtendedV2API, let query = api.pointee.tab_is_devtools_open else {
+			return false
+		}
+		var open: Int32 = 0
+		return query(handle, &open) == RI_OK && open != 0
+	}
 	func recoveryState(for itemID: UUID) -> TabRecoveryState { recoveryMonitor.state(for: itemID) }
 	func profileHandle(for profileID: UUID) -> ri_handle? { state.profileHandles[profileID] }
 	func omnibarHandle(for profileID: UUID) -> ri_handle? { state.omnibarHandles[profileID] }
@@ -101,7 +111,6 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		showWindow: Bool = true,
 		faviconStoreFactory: ((UnsafePointer<ri_api_v2>, ri_handle) -> FaviconStore)? = nil,
 		now: @escaping () -> Date = Date.init,
-		hangTimeoutSeconds: TimeInterval = 10.0,
 		copyTextToPasteboard: @escaping (String) -> Void = { text in
 			let pasteboard = NSPasteboard.general
 			pasteboard.clearContents()
@@ -115,7 +124,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		self.now = now
 		self.copyTextToPasteboard = copyTextToPasteboard
 		self.tabSleepManager = TabSleepManager(now: now)
-		self.recoveryMonitor = TabRecoveryMonitor(now: now, hangTimeoutSeconds: hangTimeoutSeconds)
+		self.recoveryMonitor = TabRecoveryMonitor()
 		super.init()
 
 		tabSleepManager.delegate = self
@@ -240,7 +249,6 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 	deinit {
 		autoArchiveTimer?.invalidate()
-		removeAllDevToolsTracking()
 	}
 
 	func start() {
@@ -251,7 +259,6 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		timer.tolerance = 10.0
 		autoArchiveTimer = timer
 		tabSleepManager.start()
-		recoveryMonitor.start()
 	}
 
 	func stop() {
@@ -294,7 +301,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		state.attachedHostViewsByHandle.removeAll()
 		lastAppliedHasActiveTab = nil
 		lastAppliedSpaceTheme = nil
-		removeAllDevToolsTracking()
+		invalidateActiveSitePermissionsCache()
 		layout.stage.setHasAttachedWebView(false)
 		layout.stage.applyTheme(.default)
 		layout.stage.setSplitPanes([], ratios: [], theme: .default)
@@ -374,6 +381,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		let sidebarSnapshot = state.sidebarSnapshot(
 			animated: true,
 			recoveryStates: recoveryMonitor.nonHealthyStates,
+			activeSitePermissions: activeSitePermissionsForCurrentTab(),
 			canUndoWorkspace: undoStack.canUndo,
 			undoActionName: undoStack.undoActionName,
 			commandBarFocusTarget: focusTarget
@@ -483,7 +491,6 @@ extension BrowserSessionCoordinator: TabSleepDelegate {
 		}
 
 		scriptTracker.cancelRequests(forTabHandle: tabHandle)
-		removeDevToolsTracking(for: tabHandle)
 		recoveryMonitor.clearState(for: itemID)
 		state.pendingScrollRestore.removeValue(forKey: itemID)
 		state.tabHandles.removeValue(forKey: itemID)
@@ -509,33 +516,12 @@ extension BrowserSessionCoordinator: TabSleepDelegate {
 }
 
 extension BrowserSessionCoordinator: TabRecoveryMonitorDelegate {
-	func activeRecoveryTarget() -> TabRecoveryTarget? {
-		guard let activeItem = state.activeItem,
-		      let handle = state.tabHandles[activeItem.id] else {
-			return nil
+	func requestWaitForUnresponsiveTab(itemID: UUID) {
+		guard hasExtendedV2API, let handle = state.tabHandles[itemID] else { return }
+		let status = api.pointee.tab_wait_for_renderer?(handle) ?? RI_UNSUPPORTED
+		if status != RI_UNSUPPORTED && status != RI_INVALID_HANDLE {
+			report(status, operation: "wait for unresponsive renderer")
 		}
-		let isLoading = state.liveTabStates[activeItem.id]?.isLoading ?? false
-		return TabRecoveryTarget(
-			itemID: activeItem.id,
-			tabHandle: handle,
-			isLoading: isLoading,
-			isSleeping: activeItem.isSleeping
-		)
-	}
-
-	func dispatchHangHeartbeat(
-		itemID: UUID,
-		tabHandle: ri_handle,
-		script: String,
-		completion: @escaping (ScriptEvaluationOutcome) -> Void
-	) -> UInt64? {
-		let (requestID, status) = evaluateJavaScript(
-			tabHandle: tabHandle,
-			itemID: itemID,
-			script: script,
-			completion: completion
-		)
-		return status == RI_OK ? requestID : nil
 	}
 
 	func recoveryStateDidChange(for itemID: UUID) {
@@ -573,6 +559,7 @@ let receiveOmnibar: ri_omnibar_callback = { context, snapshot in
 @_cdecl("riarc_client_start_v2")
 public func riarcClientStart(_ api: UnsafePointer<ri_api_v2>?) -> Int32 {
 	guard let api, api.pointee.api_version == RI_API_VERSION_2,
+	      Int(api.pointee.struct_size) >= MemoryLayout<ri_api_v2>.size,
 	      api.pointee.omnibar_open != nil, api.pointee.omnibar_query != nil,
 	      api.pointee.omnibar_accept != nil, api.pointee.omnibar_cancel != nil,
 	      api.pointee.omnibar_close != nil else { return 1 }

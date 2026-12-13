@@ -1179,6 +1179,20 @@ private enum WorkspaceMockSDK {
 			WorkspaceMockSDK.navigatedTabs.append((handle: handle, url: url))
 			return RI_OK
 		}
+		api.url_same_registrable_domain = { urlAPtr, urlBPtr, outSame in
+			guard let urlAPtr, let urlBPtr, let outSame,
+			      let hostA = URLComponents(string: String(cString: urlAPtr))?.host?.lowercased(),
+			      let hostB = URLComponents(string: String(cString: urlBPtr))?.host?.lowercased(),
+			      !hostA.isEmpty, !hostB.isEmpty else {
+				return RI_INVALID_ARGUMENT
+			}
+			let reg: (String) -> String = { host in
+				let parts = host.split(separator: ".")
+				return parts.count >= 2 ? parts.suffix(2).joined(separator: ".") : host
+			}
+			outSame.pointee = (hostA == hostB || reg(hostA) == reg(hostB)) ? 1 : 0
+			return RI_OK
+		}
 		return api
 	}
 }

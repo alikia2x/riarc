@@ -623,7 +623,7 @@ enum WorkspaceBrowserParityTests {
 			coordinator.toggleDevToolsForActiveTab()
 			precondition(ParityMockSDK.devToolsClosed == [handle, handle])
 
-			// Context menu Inspect and manual DevTools NSWindow close synchronize devToolsOpenTabs and menu state.
+			// Context menu Inspect and SDK DevTools close lifecycle events refresh menu state via tab_is_devtools_open.
 			let previousMainMenu = NSApp.mainMenu
 			defer { NSApp.mainMenu = previousMainMenu }
 			MainMenuController.install(with: coordinator)
@@ -632,7 +632,6 @@ enum WorkspaceBrowserParityTests {
 				.flatMap(\.items)
 				.first { ($0.representedObject as? BrowserCommand) == .toggleDevTools }!
 
-			ParityMockSDK.spawnDevToolsWindow = true
 			coordinator.executeContextMenuAction(
 				tabHandle: handle,
 				requestID: 901,
@@ -641,20 +640,19 @@ enum WorkspaceBrowserParityTests {
 			precondition(ParityMockSDK.contextMenuExecutions.last.map { $0 == (handle, 901, RI_CONTEXT_ACTION_INSPECT) } == true)
 			precondition(coordinator.isDevToolsOpen(for: handle))
 			precondition(toggleDevToolsItem.state == .on, "Toggle Developer Tools menu item must reflect open DevTools state")
-			precondition(ParityMockSDK.spawnedDevToolsWindows.count == 1)
 
-			ParityMockSDK.spawnedDevToolsWindows[0].close()
-			precondition(!coordinator.isDevToolsOpen(for: handle), "closing DevTools NSWindow must remove tab handle from devToolsOpenTabs")
-			precondition(toggleDevToolsItem.state == .off, "closing DevTools NSWindow must update menu item state to .off")
+			// Simulate user closing the DevToolsWindow via its close button (SDK emits RI_DEVTOOLS_STATE_CHANGED false).
+			ParityMockSDK.simulateDevToolsClosed(profile: profileHandle, tab: handle)
+			precondition(!coordinator.isDevToolsOpen(for: handle), "isDevToolsOpen must reflect tab_is_devtools_open == 0 after close")
+			precondition(toggleDevToolsItem.state == .off, "SDK DevTools close event must update menu item state to .off")
 			precondition(coordinator.validateMenuItem(toggleDevToolsItem) && toggleDevToolsItem.state == .off)
 
-			// Re-toggling after manual window close opens DevTools again rather than calling tab_close_devtools.
+			// Re-toggling after manual DevTools close opens DevTools again rather than calling tab_close_devtools.
 			let closedCountBeforeReopen = ParityMockSDK.devToolsClosed.count
 			coordinator.toggleDevToolsForActiveTab()
 			precondition(ParityMockSDK.devToolsClosed.count == closedCountBeforeReopen)
 			precondition(coordinator.isDevToolsOpen(for: handle))
-			precondition(ParityMockSDK.spawnedDevToolsWindows.count == 2)
-			ParityMockSDK.spawnedDevToolsWindows[1].close()
+			ParityMockSDK.simulateDevToolsClosed(profile: profileHandle, tab: handle)
 			precondition(!coordinator.isDevToolsOpen(for: handle))
 		}
 	}
@@ -1034,25 +1032,17 @@ private enum ParityMockSDK {
 	static var editCommands: [(ri_handle, String)] = []
 	static var devToolsShown: [(ri_handle, Int32)] = []
 	static var devToolsClosed: [ri_handle] = []
+	static var devToolsOpenTabSet: Set<ri_handle> = []
 	static var inspectedPoints: [(ri_handle, Int32, Int32)] = []
 	static var permissionRespondStatus: ri_status = RI_OK
 	static var tabCreateStatus: ri_status = RI_OK
-	static var spawnDevToolsWindow = false
-	static var spawnedDevToolsWindows: [NSWindow] = []
 	static var contextMenuExecutions: [(ri_handle, UInt64, ri_context_menu_action)] = []
 	static var onCall: ((String) -> Void)?
 	static var onPermissionRespond: ((UInt64, ri_permission_decision) -> Void)?
 
-	static func spawnMockDevToolsWindowIfNeeded() {
-		guard spawnDevToolsWindow else { return }
-		let devWin = NSWindow(
-			contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
-			styleMask: [.titled, .closable],
-			backing: .buffered,
-			defer: false
-		)
-		devWin.isReleasedWhenClosed = false
-		spawnedDevToolsWindows.append(devWin)
+	static func simulateDevToolsClosed(profile: ri_handle, tab: ri_handle) {
+		devToolsOpenTabSet.remove(tab)
+		emit(RI_DEVTOOLS_STATE_CHANGED, profile: profile, tab: tab, booleanFlag: 0)
 	}
 
 	static func reset() {
@@ -1073,14 +1063,10 @@ private enum ParityMockSDK {
 		editCommands.removeAll()
 		devToolsShown.removeAll()
 		devToolsClosed.removeAll()
+		devToolsOpenTabSet.removeAll()
 		inspectedPoints.removeAll()
 		permissionRespondStatus = RI_OK
 		tabCreateStatus = RI_OK
-		spawnDevToolsWindow = false
-		for win in spawnedDevToolsWindows {
-			win.close()
-		}
-		spawnedDevToolsWindows.removeAll()
 		contextMenuExecutions.removeAll()
 		onCall = nil
 		onPermissionRespond = nil
@@ -1323,23 +1309,32 @@ private enum ParityMockSDK {
 		}
 		api.tab_show_devtools = { handle, detached in
 			ParityMockSDK.devToolsShown.append((handle, detached))
-			ParityMockSDK.spawnMockDevToolsWindowIfNeeded()
+			ParityMockSDK.devToolsOpenTabSet.insert(handle)
+			ParityMockSDK.emit(RI_DEVTOOLS_STATE_CHANGED, profile: 1, tab: handle, booleanFlag: 1)
 			return RI_OK
 		}
 		api.tab_close_devtools = { handle in
 			ParityMockSDK.devToolsClosed.append(handle)
+			ParityMockSDK.devToolsOpenTabSet.remove(handle)
+			ParityMockSDK.emit(RI_DEVTOOLS_STATE_CHANGED, profile: 1, tab: handle, booleanFlag: 0)
 			return RI_OK
 		}
 		api.tab_inspect_element_at = { handle, x, y in
 			ParityMockSDK.inspectedPoints.append((handle, x, y))
-			ParityMockSDK.spawnMockDevToolsWindowIfNeeded()
+			ParityMockSDK.devToolsOpenTabSet.insert(handle)
+			ParityMockSDK.emit(RI_DEVTOOLS_STATE_CHANGED, profile: 1, tab: handle, booleanFlag: 1)
+			return RI_OK
+		}
+		api.tab_is_devtools_open = { handle, outOpen in
+			outOpen?.pointee = ParityMockSDK.devToolsOpenTabSet.contains(handle) ? 1 : 0
 			return RI_OK
 		}
 		api.tab_context_menu_execute = { handle, requestID, action, _, outTab in
 			ParityMockSDK.contextMenuExecutions.append((handle, requestID, action))
 			if action == RI_CONTEXT_ACTION_INSPECT {
 				outTab?.pointee = handle
-				ParityMockSDK.spawnMockDevToolsWindowIfNeeded()
+				ParityMockSDK.devToolsOpenTabSet.insert(handle)
+				ParityMockSDK.emit(RI_DEVTOOLS_STATE_CHANGED, profile: 1, tab: handle, booleanFlag: 1)
 			}
 			return RI_OK
 		}

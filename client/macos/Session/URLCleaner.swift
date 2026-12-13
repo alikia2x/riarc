@@ -50,30 +50,23 @@ enum URLCleaner {
 		guard !trimmed.isEmpty,
 		      let components = URLComponents(string: trimmed),
 		      let scheme = components.scheme?.lowercased(),
-		      !scheme.isEmpty else {
+		      scheme == "http" || scheme == "https",
+		      let encodedHost = components.percentEncodedHost?.lowercased(),
+		      !encodedHost.isEmpty else {
 			return nil
 		}
-		if scheme == "http" || scheme == "https" {
-			guard let encodedHost = components.percentEncodedHost?.lowercased(), !encodedHost.isEmpty else {
-				return nil
-			}
-			let effectivePort: Int?
-			if (scheme == "http" && components.port == 80)
-				|| (scheme == "https" && components.port == 443) {
-				effectivePort = nil
-			} else {
-				effectivePort = components.port
-			}
-			var origin = URLComponents()
-			origin.scheme = scheme
-			origin.percentEncodedHost = encodedHost
-			origin.port = effectivePort
-			return origin.string
+		let effectivePort: Int?
+		if (scheme == "http" && components.port == 80)
+			|| (scheme == "https" && components.port == 443) {
+			effectivePort = nil
+		} else {
+			effectivePort = components.port
 		}
-		if scheme == "file" {
-			return "file://"
-		}
-		return nil
+		var origin = URLComponents()
+		origin.scheme = scheme
+		origin.percentEncodedHost = encodedHost
+		origin.port = effectivePort
+		return origin.string
 	}
 
 	private static func isTrackingParameter(_ rawName: String) -> Bool {

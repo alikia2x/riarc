@@ -429,15 +429,13 @@ enum WorkspaceRecoverySleepTests {
 		}
 	}
 
-	// MARK: - Test 4: Hang Recovery, Wait & Late Script Result
+	// MARK: - Test 4: Native Chromium Hang Recovery, Responsive & Wait
 
 	static func testHangRecoveryWaitAndLateResult() {
 		let tempDir = makeTempDir()
 		defer { try? FileManager.default.removeItem(at: tempDir) }
 
 		let baseDate = Date(timeIntervalSince1970: 1_760_000_000)
-		var virtualNow = baseDate
-
 		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
 		let space = SpaceRecord(profileID: profile.id, name: "Main", sortOrder: 0)
 		let tabA = SidebarItemRecord(
@@ -458,8 +456,7 @@ enum WorkspaceRecoverySleepTests {
 				api: pointer,
 				store: store,
 				showWindow: false,
-				now: { virtualNow },
-				hangTimeoutSeconds: 10.0
+				now: { baseDate }
 			)
 			defer { coordinator.stop() }
 
@@ -469,63 +466,39 @@ enum WorkspaceRecoverySleepTests {
 			let handleA = coordinator.liveHandle(for: tabA.id)!
 			RecoveryMockSDK.emit(RI_NAVIGATION_FINISHED, profile: profileHandle, tab: handleA, url: "https://slow.example/")
 
-			// First hang check sends heartbeat "1".
-			coordinator.runHangCheck()
-			precondition(RecoveryMockSDK.evaluatedScripts.count == 1)
-			precondition(RecoveryMockSDK.evaluatedScripts[0].script == "1")
-			let firstProbeID = RecoveryMockSDK.evaluatedScripts[0].requestID
-
-			// 9s < 10s -> still healthy.
-			virtualNow = baseDate.addingTimeInterval(9)
-			coordinator.runHangCheck()
+			// Native hang detection must never poll with JS heartbeats.
+			precondition(RecoveryMockSDK.evaluatedScripts.isEmpty,
+			             "hang detection must use Chromium RendererUnresponsive callbacks, not JS polling")
 			precondition(coordinator.stageRecoveryModel.state == .healthy)
 
-			// 11s >= 10s -> unresponsive overlay shown.
-			virtualNow = baseDate.addingTimeInterval(11)
-			coordinator.runHangCheck()
+			// Chromium RendererUnresponsive -> .unresponsive overlay shown.
+			RecoveryMockSDK.emit(RI_RENDERER_UNRESPONSIVE, profile: profileHandle, tab: handleA, url: "https://slow.example/")
 			precondition(coordinator.recoveryState(for: tabA.id) == .unresponsive)
 			precondition(coordinator.stageRecoveryModel.state == .unresponsive)
 			precondition(coordinator.stageRecoveryModel.isUnresponsive)
 
-			// Late RI_SCRIPT_RESULT for probe 1 auto-dismisses .unresponsive.
-			RecoveryMockSDK.emitScriptResult(
-				tab: handleA,
-				profile: profileHandle,
-				requestID: firstProbeID,
-				text: "1"
-			)
+			// Chromium RendererResponsive -> auto-dismisses .unresponsive.
+			RecoveryMockSDK.emit(RI_RENDERER_RESPONSIVE, profile: profileHandle, tab: handleA, url: "https://slow.example/")
 			precondition(coordinator.recoveryState(for: tabA.id) == .healthy,
-			             "late RI_SCRIPT_RESULT must auto-dismiss .unresponsive")
+			             "RI_RENDERER_RESPONSIVE must auto-dismiss .unresponsive")
 			precondition(coordinator.stageRecoveryModel.state == .healthy)
 
-			// Advance past heartbeat cooldown and trigger a second hang.
-			virtualNow = baseDate.addingTimeInterval(14)
-			coordinator.runHangCheck()
-			precondition(RecoveryMockSDK.evaluatedScripts.count == 2)
-			virtualNow = baseDate.addingTimeInterval(25)
-			coordinator.runHangCheck()
+			// Second hang followed by clicking Wait restarts Chromium's native hang monitor.
+			RecoveryMockSDK.emit(RI_RENDERER_UNRESPONSIVE, profile: profileHandle, tab: handleA, url: "https://slow.example/")
 			precondition(coordinator.stageRecoveryModel.state == .unresponsive)
 
-			// Clicking Wait clears .unresponsive and restarts probe.
 			coordinator.stageRecoveryModel.onWait?()
 			precondition(coordinator.recoveryState(for: tabA.id) == .healthy)
 			precondition(coordinator.stageRecoveryModel.state == .healthy)
-			precondition(RecoveryMockSDK.evaluatedScripts.count == 3,
-			             "clicking Wait must clear and restart the heartbeat probe")
-			let thirdProbeID = RecoveryMockSDK.evaluatedScripts[2].requestID
+			precondition(RecoveryMockSDK.waitedTabs == [handleA],
+			             "clicking Wait must invoke tab_wait_for_renderer on Chromium")
+			precondition(RecoveryMockSDK.evaluatedScripts.isEmpty,
+			             "clicking Wait must not inject JS polling scripts")
 
-			// Exceeding hangTimeout again re-shows .unresponsive.
-			virtualNow = baseDate.addingTimeInterval(36)
-			coordinator.runHangCheck()
+			// Re-triggering RendererUnresponsive re-shows overlay, and navigation clears it.
+			RecoveryMockSDK.emit(RI_RENDERER_UNRESPONSIVE, profile: profileHandle, tab: handleA, url: "https://slow.example/")
 			precondition(coordinator.stageRecoveryModel.state == .unresponsive)
-
-			// Late RI_SCRIPT_RESULT for the restarted probe auto-dismisses .unresponsive.
-			RecoveryMockSDK.emitScriptResult(
-				tab: handleA,
-				profile: profileHandle,
-				requestID: thirdProbeID,
-				text: "1"
-			)
+			RecoveryMockSDK.emit(RI_NAVIGATION_STARTED, profile: profileHandle, tab: handleA, url: "https://slow.example/next")
 			precondition(coordinator.recoveryState(for: tabA.id) == .healthy)
 			precondition(coordinator.stageRecoveryModel.state == .healthy)
 		}
@@ -913,29 +886,30 @@ enum WorkspaceRecoverySleepTests {
 		}
 	}
 
-	// MARK: - Test 9: Synchronous Heartbeat & Failed Reload
+	// MARK: - Test 9: Crash Precedence & Failed Reload
 
 	static func testSynchronousHeartbeatAndFailedReloadPreserveRecoveryState() {
-		let baseDate = Date(timeIntervalSince1970: 1_760_000_000)
-		var virtualNow = baseDate
 		let targetID = UUID()
-		let monitor = TabRecoveryMonitor(now: { virtualNow }, hangTimeoutSeconds: 10.0)
-		let syncDelegate = SyncHeartbeatDelegate(target: TabRecoveryTarget(
-			itemID: targetID,
-			tabHandle: 55,
-			isLoading: false,
-			isSleeping: false
-		))
-		monitor.delegate = syncDelegate
+		let monitor = TabRecoveryMonitor()
+		let spyDelegate = RecoveryMonitorSpyDelegate()
+		monitor.delegate = spyDelegate
 
-		// Dispatch completes synchronously before returning requestID; must not leave a dangling heartbeat.
-		monitor.runHangCheck()
+		// Crashed state takes precedence over unresponsive/responsive events.
+		monitor.markCrashed(itemID: targetID, reasonCode: Int32(RI_RENDERER_EXIT_CRASHED.rawValue))
+		monitor.markUnresponsive(itemID: targetID)
+		precondition(monitor.state(for: targetID) == .crashed(reasonCode: Int32(RI_RENDERER_EXIT_CRASHED.rawValue)))
+		monitor.markResponsive(itemID: targetID)
+		precondition(monitor.state(for: targetID) == .crashed(reasonCode: Int32(RI_RENDERER_EXIT_CRASHED.rawValue)))
+		monitor.waitForUnresponsiveTab(itemID: targetID)
+		precondition(spyDelegate.waitedItemIDs.isEmpty)
+
+		// Unresponsive -> Wait triggers delegate callback once.
+		monitor.clearState(for: targetID)
+		monitor.markUnresponsive(itemID: targetID)
+		precondition(monitor.state(for: targetID) == .unresponsive)
+		monitor.waitForUnresponsiveTab(itemID: targetID)
 		precondition(monitor.state(for: targetID) == .healthy)
-
-		virtualNow = baseDate.addingTimeInterval(15.0)
-		monitor.runHangCheck()
-		precondition(monitor.state(for: targetID) == .healthy,
-		             "synchronously completed heartbeat must not trigger hang timeout later")
+		precondition(spyDelegate.waitedItemIDs == [targetID])
 
 		// Failed reloadItem (both tab_reload and fallback tab_create fail) must preserve .crashed state.
 		let tempDir = makeTempDir()
@@ -1063,26 +1037,11 @@ private final class StaleProbeMockDelegate: TabSleepDelegate {
 	}
 }
 
-private final class SyncHeartbeatDelegate: TabRecoveryMonitorDelegate {
-	private let target: TabRecoveryTarget
-	private var nextID: UInt64 = 1
+private final class RecoveryMonitorSpyDelegate: TabRecoveryMonitorDelegate {
+	var waitedItemIDs: [UUID] = []
 
-	init(target: TabRecoveryTarget) {
-		self.target = target
-	}
-
-	func activeRecoveryTarget() -> TabRecoveryTarget? { target }
-
-	func dispatchHangHeartbeat(
-		itemID: UUID,
-		tabHandle: ri_handle,
-		script: String,
-		completion: @escaping (ScriptEvaluationOutcome) -> Void
-	) -> UInt64? {
-		let id = nextID
-		nextID += 1
-		completion(.succeeded("1"))
-		return id
+	func requestWaitForUnresponsiveTab(itemID: UUID) {
+		waitedItemIDs.append(itemID)
 	}
 
 	func recoveryStateDidChange(for itemID: UUID) {}
@@ -1102,6 +1061,7 @@ private enum RecoveryMockSDK {
 	static var createdTabs: [ri_handle] = []
 	static var closedTabs: [ri_handle] = []
 	static var reloadedTabs: [ri_handle] = []
+	static var waitedTabs: [ri_handle] = []
 	static var navigations: [(tab: ri_handle, url: String)] = []
 	static var attachedParents: [ri_handle: NSView] = [:]
 	static var evaluatedScripts: [ScriptCall] = []
@@ -1116,6 +1076,7 @@ private enum RecoveryMockSDK {
 		createdTabs.removeAll()
 		closedTabs.removeAll()
 		reloadedTabs.removeAll()
+		waitedTabs.removeAll()
 		navigations.removeAll()
 		attachedParents.removeAll()
 		evaluatedScripts.removeAll()
@@ -1228,6 +1189,10 @@ private enum RecoveryMockSDK {
 				return RI_FAILED
 			}
 			RecoveryMockSDK.reloadedTabs.append(handle)
+			return RI_OK
+		}
+		api.tab_wait_for_renderer = { handle in
+			RecoveryMockSDK.waitedTabs.append(handle)
 			return RI_OK
 		}
 		api.tab_evaluate_javascript = { handle, requestID, scriptPtr in

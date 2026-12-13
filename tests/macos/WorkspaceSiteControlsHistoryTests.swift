@@ -3,10 +3,22 @@ import Foundation
 import SQLite3
 
 private enum SiteControlsMockSDK {
+	struct PermissionKey: Hashable {
+		let profile: ri_handle
+		let origin: String
+		let type: UInt32
+	}
+
 	static var callback: ri_event_callback?
 	static var context: UnsafeMutableRawPointer?
 	static var nextHandle: ri_handle = 500
 	static var permissionResponses: [(UInt64, ri_permission_decision)] = []
+	static var pendingRequests: [UInt64: (profile: ri_handle, origin: String, type: ri_permission_type)] = [:]
+	static var contentSettings: [PermissionKey: ri_site_permission_setting] = [:]
+	static var permissionQueryCount = 0
+	static var clearedSiteDataCalls: [(ri_handle, String)] = []
+	static var deletedHistoryURLs: [(ri_handle, String)] = []
+	static var clearedHistoryProfiles: [ri_handle] = []
 	static var zoomCalls: [(ri_handle, Double)] = []
 	static var evaluatedScripts: [(ri_handle, UInt64, String)] = []
 	static var createdTabURLs: [String] = []
@@ -16,6 +28,12 @@ private enum SiteControlsMockSDK {
 		context = nil
 		nextHandle = 500
 		permissionResponses.removeAll()
+		pendingRequests.removeAll()
+		contentSettings.removeAll()
+		permissionQueryCount = 0
+		clearedSiteDataCalls.removeAll()
+		deletedHistoryURLs.removeAll()
+		clearedHistoryProfiles.removeAll()
 		zoomCalls.removeAll()
 		evaluatedScripts.removeAll()
 		createdTabURLs.removeAll()
@@ -90,6 +108,8 @@ private enum SiteControlsMockSDK {
 		type: ri_permission_type,
 		origin: String
 	) {
+		let normalized = URLCleaner.normalizedOrigin(for: origin) ?? origin.lowercased()
+		pendingRequests[requestID] = (profile: profile, origin: normalized, type: type)
 		origin.withCString { cOrigin in
 			var event = ri_event()
 			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
@@ -162,6 +182,57 @@ private enum SiteControlsMockSDK {
 		}
 		api.tab_respond_permission = { requestID, decision in
 			SiteControlsMockSDK.permissionResponses.append((requestID, decision))
+			if let pending = SiteControlsMockSDK.pendingRequests.removeValue(forKey: requestID) {
+				let key = PermissionKey(profile: pending.profile, origin: pending.origin, type: pending.type.rawValue)
+				switch decision {
+				case RI_PERMISSION_ALLOW_PERSISTENT:
+					SiteControlsMockSDK.contentSettings[key] = RI_SITE_PERMISSION_ALLOW
+				case RI_PERMISSION_DENY:
+					SiteControlsMockSDK.contentSettings[key] = RI_SITE_PERMISSION_BLOCK
+				default:
+					break
+				}
+			}
+			return RI_OK
+		}
+		api.profile_get_site_permission = { profile, originPtr, permType, outSetting in
+			guard let originPtr, let outSetting else { return RI_INVALID_ARGUMENT }
+			SiteControlsMockSDK.permissionQueryCount += 1
+			let raw = String(cString: originPtr)
+			guard let normalized = URLCleaner.normalizedOrigin(for: raw) else { return RI_INVALID_ARGUMENT }
+			let key = PermissionKey(profile: profile, origin: normalized, type: permType.rawValue)
+			outSetting.pointee = SiteControlsMockSDK.contentSettings[key] ?? RI_SITE_PERMISSION_ASK
+			return RI_OK
+		}
+		api.profile_set_site_permission = { profile, originPtr, permType, setting in
+			guard let originPtr else { return RI_INVALID_ARGUMENT }
+			let raw = String(cString: originPtr)
+			guard let normalized = URLCleaner.normalizedOrigin(for: raw) else { return RI_INVALID_ARGUMENT }
+			let key = PermissionKey(profile: profile, origin: normalized, type: permType.rawValue)
+			if setting == RI_SITE_PERMISSION_ASK {
+				SiteControlsMockSDK.contentSettings.removeValue(forKey: key)
+			} else {
+				SiteControlsMockSDK.contentSettings[key] = setting
+			}
+			return RI_OK
+		}
+		api.profile_clear_site_data = { profile, originPtr in
+			guard let originPtr else { return RI_INVALID_ARGUMENT }
+			let raw = String(cString: originPtr)
+			guard let normalized = URLCleaner.normalizedOrigin(for: raw) else { return RI_INVALID_ARGUMENT }
+			SiteControlsMockSDK.clearedSiteDataCalls.append((profile, normalized))
+			SiteControlsMockSDK.contentSettings = SiteControlsMockSDK.contentSettings.filter {
+				!($0.key.profile == profile && $0.key.origin == normalized)
+			}
+			return RI_OK
+		}
+		api.profile_delete_history_url = { profile, urlPtr in
+			guard let urlPtr else { return RI_INVALID_ARGUMENT }
+			SiteControlsMockSDK.deletedHistoryURLs.append((profile, String(cString: urlPtr)))
+			return RI_OK
+		}
+		api.profile_clear_history = { profile in
+			SiteControlsMockSDK.clearedHistoryProfiles.append(profile)
 			return RI_OK
 		}
 		return api
@@ -242,7 +313,7 @@ enum WorkspaceSiteControlsHistoryTests {
 		precondition(URLCleaner.normalizedOrigin(for: "https://Example.COM:443/path?a=1#b") == "https://example.com")
 		precondition(URLCleaner.normalizedOrigin(for: "http://Example.COM:80/path") == "http://example.com")
 		precondition(URLCleaner.normalizedOrigin(for: "https://Example.COM:8443/path") == "https://example.com:8443")
-		precondition(URLCleaner.normalizedOrigin(for: "file:///tmp/index.html") == "file://")
+		precondition(URLCleaner.normalizedOrigin(for: "file:///tmp/index.html") == nil)
 		precondition(URLCleaner.normalizedOrigin(for: "about:blank") == nil)
 	}
 
@@ -518,10 +589,18 @@ enum WorkspaceSiteControlsHistoryTests {
 			precondition(SiteControlsMockSDK.createdTabURLs.count == countBeforeOpen + 1)
 			precondition(SiteControlsMockSDK.createdTabURLs.last == dirtyURL)
 
-			// Deleting single entry & clearing history updates store and snapshot.
+			// Deleting single entry & clearing history updates Chromium HistoryService, store, and snapshot.
 			coordinator.deleteHistoryEntry(storyEntry.id)
+			precondition(
+				SiteControlsMockSDK.deletedHistoryURLs.contains { $0.0 == profileHandle && $0.1 == dirtyURL },
+				"deleteHistoryEntry must forward deleted URL to Chromium HistoryService"
+			)
 			precondition(try! store.searchHistory(profileID: profile.id, query: "").count == 1)
 			coordinator.clearHistory()
+			precondition(
+				SiteControlsMockSDK.clearedHistoryProfiles.contains(profileHandle),
+				"clearHistory must invoke Chromium HistoryService / BrowsingDataRemover clear"
+			)
 			precondition(try! store.searchHistory(profileID: profile.id, query: "").isEmpty)
 			precondition(coordinator.sidebarView.model.snapshot.historyEntries.isEmpty)
 		}
@@ -758,35 +837,82 @@ enum WorkspaceSiteControlsHistoryTests {
 			)
 			coordinator.respondToPermission(requestID: 9003, decision: RI_PERMISSION_DENY)
 
+			// Chromium HostContentSettingsMap is the source of truth for site permissions (no SQLite split-brain).
 			let storedPerms = try! store.listSitePermissions(profileID: profile.id, origin: "https://app.example")
-			precondition(storedPerms.count == 2, "only ALLOW_PERSISTENT and DENY must persist in site_permissions")
+			precondition(storedPerms.isEmpty, "runtime site permissions must live in Chromium HostContentSettingsMap, not SQLite")
 			precondition(coordinator.sidebarView.model.snapshot.activeSitePermissions.count == 2)
+
+			// Repeated refresh() ticks for the same (profile, origin) must use the cached permissions without polling Chromium.
+			let queryCountBeforeRefresh = SiteControlsMockSDK.permissionQueryCount
+			coordinator.refresh()
+			coordinator.refresh()
+			precondition(
+				SiteControlsMockSDK.permissionQueryCount == queryCountBeforeRefresh,
+				"refresh() must not re-poll profile_get_site_permission when profile and origin are unchanged"
+			)
+
+			// Opening Site Controls refreshes permissions from Chromium HostContentSettingsMap.
+			coordinator.sidebarRefreshSiteControls()
+			precondition(
+				SiteControlsMockSDK.permissionQueryCount == queryCountBeforeRefresh + 4,
+				"opening Site Controls must re-query the 4 managed permissions from Chromium"
+			)
+
+			// Site Controls edits write directly to Chromium HostContentSettingsMap.
+			coordinator.setSitePermission(
+				origin: "https://app.example",
+				permissionType: Int32(RI_PERMISSION_VIDEO_CAPTURE.rawValue),
+				decision: Int32(RI_PERMISSION_ALLOW_PERSISTENT.rawValue)
+			)
+			precondition(coordinator.sidebarView.model.snapshot.activeSitePermissions.count == 3)
+			coordinator.resetSitePermission(
+				origin: "https://app.example",
+				permissionType: Int32(RI_PERMISSION_VIDEO_CAPTURE.rawValue)
+			)
+			precondition(coordinator.sidebarView.model.snapshot.activeSitePermissions.count == 2)
+
+			// Clearing a file:// URL must be a no-op and never wipe local file history.
+			_ = try! store.recordHistoryVisit(profileID: profile.id, url: "file:///tmp/notes.html", title: "Notes")
+			SiteControlsMockSDK.clearedSiteDataCalls.removeAll()
+			coordinator.clearSiteData(origin: "file:///tmp/notes.html")
+			precondition(
+				SiteControlsMockSDK.clearedSiteDataCalls.isEmpty,
+				"clearSiteData must ignore file:// origins"
+			)
+			let historyWithFile = try! store.searchHistory(profileID: profile.id, query: "notes")
+			precondition(
+				historyWithFile.map(\.url) == ["file:///tmp/notes.html"],
+				"clearSiteData on file:// must never delete file:// history entries"
+			)
+			try! store.deleteHistoryEntry(id: historyWithFile[0].id)
 
 			// Zoom appTab to 1.5 before clearing site data.
 			coordinator.setZoomActiveTab(1.5)
 			precondition(coordinator.runtimeState(for: appTab.id)?.zoomFactor == 1.5)
 			SiteControlsMockSDK.zoomCalls.removeAll()
 			SiteControlsMockSDK.evaluatedScripts.removeAll()
+			SiteControlsMockSDK.clearedSiteDataCalls.removeAll()
 
-			// Clear site data for https://app.example.
+			// Clear site data for https://app.example via Chromium BrowsingDataRemover (no JS storage hack).
 			coordinator.clearSiteData(origin: "https://app.example")
 
+			precondition(
+				SiteControlsMockSDK.clearedSiteDataCalls.contains { $0.0 == profileHandle && $0.1 == "https://app.example" },
+				"clearSiteData must invoke Chromium profile_clear_site_data (BrowsingDataRemover)"
+			)
 			let remainingHistory = try! store.searchHistory(profileID: profile.id, query: "")
 			precondition(remainingHistory.map(\.url) == ["https://other.example/home"],
 			             "clearSiteData must clear origin history while preserving other origins")
-			precondition(try! store.listSitePermissions(profileID: profile.id, origin: "https://app.example").isEmpty,
-			             "clearSiteData must clear origin permissions")
+			precondition(coordinator.sidebarView.model.snapshot.activeSitePermissions.isEmpty,
+			             "clearSiteData must clear Chromium HostContentSettingsMap origin permissions")
 			precondition(coordinator.runtimeState(for: appTab.id)?.zoomFactor == 1.0,
 			             "clearSiteData must reset zoomFactor to 1.0 on matching live tabs")
 			precondition(SiteControlsMockSDK.zoomCalls.contains { $0.0 == appHandle && abs($0.1 - 1.0) < 0.001 })
 			precondition(!SiteControlsMockSDK.zoomCalls.contains { $0.0 == otherHandle })
 			precondition(
-				SiteControlsMockSDK.evaluatedScripts.contains {
-					$0.0 == appHandle && $0.2 == "try{localStorage.clear();sessionStorage.clear();}catch(e){}"
-				},
-				"clearSiteData must evaluate storage clear JS on matching live tabs"
+				SiteControlsMockSDK.evaluatedScripts.isEmpty,
+				"clearSiteData must use Chromium BrowsingDataRemover instead of JS localStorage.clear()"
 			)
-			precondition(!SiteControlsMockSDK.evaluatedScripts.contains { $0.0 == otherHandle })
 
 			// Toggle boost via SidebarViewModel and verify SQLite persistence across reopen.
 			coordinator.sidebarView.model.toggleBoost(matchingBoost.id)

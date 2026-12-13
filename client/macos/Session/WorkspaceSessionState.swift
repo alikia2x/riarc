@@ -461,6 +461,7 @@ final class WorkspaceSessionState {
 	func sidebarSnapshot(
 		animated: Bool = true,
 		recoveryStates: [UUID: TabRecoveryState] = [:],
+		activeSitePermissions: [SitePermissionRecord] = [],
 		canUndoWorkspace: Bool = false,
 		undoActionName: String? = nil,
 		commandBarFocusTarget: CommandBarFocusTarget = .none
@@ -477,26 +478,20 @@ final class WorkspaceSessionState {
 		let recentArchives: [ArchiveRecord]
 		let profileDownloads: [DownloadRecord]
 		let profileHistory: [HistoryEntryRecord]
-		let activeSitePermissions: [SitePermissionRecord]
+		let resolvedSitePermissions: [SitePermissionRecord]
 		let activeSiteBoosts: [ImportedBoostRecord]
 		if let profileID = profile?.id {
 			recentArchives = Array(snapshot.archives.filter { $0.profileID == profileID }.prefix(100))
 			profileDownloads = snapshot.downloads.filter { $0.profileID == profileID }
 			profileHistory = Array(snapshot.historyEntries.filter { $0.profileID == profileID }.prefix(200))
-			if let activeSiteOrigin {
-				activeSitePermissions = snapshot.sitePermissions.filter {
-					$0.profileID == profileID && $0.origin == activeSiteOrigin
-				}
-			} else {
-				activeSitePermissions = []
-			}
+			resolvedSitePermissions = activeSiteOrigin == nil ? [] : activeSitePermissions
 			let profileBoosts = snapshot.boosts.filter { $0.profileID == nil || $0.profileID == profileID }
 			activeSiteBoosts = SidebarViewModel.matchingBoosts(forHost: activeHost, in: profileBoosts)
 		} else {
 			recentArchives = []
 			profileDownloads = []
 			profileHistory = []
-			activeSitePermissions = []
+			resolvedSitePermissions = []
 			activeSiteBoosts = []
 		}
 
@@ -519,7 +514,7 @@ final class WorkspaceSessionState {
 			downloads: profileDownloads,
 			historyEntries: profileHistory,
 			activeSiteOrigin: activeSiteOrigin,
-			activeSitePermissions: activeSitePermissions,
+			activeSitePermissions: resolvedSitePermissions,
 			activeSiteBoosts: activeSiteBoosts,
 			dismissedStackDownloadIDs: dismissedStackDownloadIDs,
 			autoArchiveSchedule: snapshot.autoArchiveSchedule,

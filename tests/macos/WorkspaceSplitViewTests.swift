@@ -574,7 +574,8 @@ enum WorkspaceSplitViewTests {
 			session.activateItem(pinned.id)
 			let pinnedHandle = session.liveHandle(for: pinned.id)!
 
-			// Same registrable parent domain (gist.github.com) stays in-tab.
+			// Same registrable parent domain (gist.github.com) stays in-tab via SDK PSL comparison.
+			MockSplitSDK.sameRegistrableDomainQueries.removeAll()
 			MockSplitSDK.emitNavigationPolicy(
 				tab: pinnedHandle,
 				reqID: 101,
@@ -583,9 +584,37 @@ enum WorkspaceSplitViewTests {
 				isRendererInitiated: true,
 				disposition: 0
 			)
+			precondition(!MockSplitSDK.sameRegistrableDomainQueries.isEmpty,
+			             "Link Peek host policy must delegate PSL comparison to SDK url_same_registrable_domain")
 			precondition(MockSplitSDK.navPolicyResponses.last?.1 == RI_NAV_DECISION_ALLOW,
 			             "same registrable domain on pinned tab must stay in-tab")
 			precondition(session.state.activePeek == nil)
+
+			// Private Public Suffix List entries (e.g. a.github.io vs b.github.io) must be treated as distinct sites.
+			let pagesPinned = SidebarItemRecord(
+				profileID: profile.id,
+				spaceID: space.id,
+				section: .pinned,
+				kind: .tab,
+				title: "Pages",
+				anchorURL: "https://alice.github.io/docs",
+				currentURL: "https://alice.github.io/docs",
+				sortOrder: 2
+			)
+			precondition(
+				session.shouldRouteToPeekOnNavigationPolicy(
+					targetURL: "https://bob.github.io/site",
+					sourceItem: pagesPinned
+				),
+				"private PSL domains alice.github.io and bob.github.io must route to Peek"
+			)
+			precondition(
+				!session.shouldRouteToPeekOnNavigationPolicy(
+					targetURL: "https://sub.alice.github.io/page",
+					sourceItem: pagesPinned
+				),
+				"subdomain under same private PSL site alice.github.io must stay in-tab"
+			)
 
 			// External host on pinned tab routes to Peek and responds RI_NAV_DECISION_OPEN_IN_PEEK.
 			MockSplitSDK.emitNavigationPolicy(
@@ -1181,6 +1210,25 @@ private enum MockSplitSDK {
 	static var closedProfiles: [ri_handle] = []
 	static var profileCloseReturnedBusy = false
 	static var failNextReload = false
+	static var sameRegistrableDomainQueries: [(String, String)] = []
+
+	static func simulateChromiumSameDomainOrHost(_ urlA: String, _ urlB: String) -> Bool {
+		guard let hostA = URLComponents(string: urlA)?.host?.lowercased(), !hostA.isEmpty,
+		      let hostB = URLComponents(string: urlB)?.host?.lowercased(), !hostB.isEmpty else {
+			return false
+		}
+		if hostA == hostB { return true }
+		func registrable(_ host: String) -> String {
+			let parts = host.split(separator: ".").map(String.init)
+			guard parts.count >= 2 else { return host }
+			let lastTwo = "\(parts[parts.count - 2]).\(parts[parts.count - 1])"
+			if ["co.uk", "github.io"].contains(lastTwo), parts.count >= 3 {
+				return parts.suffix(3).joined(separator: ".")
+			}
+			return lastTwo
+		}
+		return registrable(hostA) == registrable(hostB)
+	}
 
 	static func reset() {
 		callback = nil
@@ -1197,6 +1245,7 @@ private enum MockSplitSDK {
 		closedProfiles.removeAll()
 		profileCloseReturnedBusy = false
 		failNextReload = false
+		sameRegistrableDomainQueries.removeAll()
 	}
 
 	static func emit(_ type: ri_event_type, tab: ri_handle = 0, code: Int32 = Int32(RI_OK.rawValue)) {
@@ -1392,6 +1441,15 @@ private enum MockSplitSDK {
 		}
 		api.tab_context_menu_dismiss = { tab, reqID in
 			MockSplitSDK.contextMenuDismissed = (tab, reqID)
+			return RI_OK
+		}
+		api.url_same_registrable_domain = { urlAPtr, urlBPtr, outSame in
+			guard let urlAPtr, let urlBPtr, let outSame else { return RI_INVALID_ARGUMENT }
+			let urlA = String(cString: urlAPtr)
+			let urlB = String(cString: urlBPtr)
+			MockSplitSDK.sameRegistrableDomainQueries.append((urlA, urlB))
+			let same = MockSplitSDK.simulateChromiumSameDomainOrHost(urlA, urlB)
+			outSame.pointee = same ? 1 : 0
 			return RI_OK
 		}
 		return api

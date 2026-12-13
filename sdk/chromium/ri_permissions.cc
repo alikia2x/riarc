@@ -1,24 +1,55 @@
 #include "riarc/sdk/chromium/ri_sdk_internal.h"
 
+#include "base/functional/bind.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/time/time.h"
+#include "chrome/browser/browsing_data/chrome_browsing_data_remover_constants.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+#include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
 #include "chrome/browser/profiles/profile.h"
+#include "components/content_settings/core/browser/content_settings_utils.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
+#include "components/content_settings/core/browser/permission_settings_info.h"
+#include "components/content_settings/core/browser/permission_settings_registry.h"
 #include "components/content_settings/core/common/content_settings.h"
+#include "components/content_settings/core/common/content_settings_constraints.h"
 #include "components/content_settings/core/common/content_settings_types.h"
+#include "components/content_settings/core/common/content_settings_utils.h"
+#include "components/history/core/browser/history_service.h"
+#include "components/history/core/browser/history_types.h"
+#include "components/keyed_service/core/service_access_type.h"
+#include "components/permissions/permission_context_base.h"
+#include "content/public/browser/browsing_data_filter_builder.h"
+#include "content/public/browser/browsing_data_remover.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
+#include "url/gurl.h"
 #include "url/origin.h"
+#include <array>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
 namespace riarc::sdk {
 namespace {
 
-std::optional<ContentSettingsType> MediaContentSettingType(ri_permission_type type) {
+constexpr std::array<ri_permission_type, 4> kManagedPermissionTypes = {
+	RI_PERMISSION_GEOLOCATION,
+	RI_PERMISSION_NOTIFICATIONS,
+	RI_PERMISSION_AUDIO_CAPTURE,
+	RI_PERMISSION_VIDEO_CAPTURE,
+};
+
+std::optional<ContentSettingsType> PermissionContentSettingType(ri_permission_type type) {
 	switch (type) {
+	case RI_PERMISSION_GEOLOCATION:
+		return content_settings::GeolocationContentSettingsType();
+	case RI_PERMISSION_NOTIFICATIONS:
+		return ContentSettingsType::NOTIFICATIONS;
 	case RI_PERMISSION_AUDIO_CAPTURE:
 		return ContentSettingsType::MEDIASTREAM_MIC;
 	case RI_PERMISSION_VIDEO_CAPTURE:
@@ -28,43 +59,103 @@ std::optional<ContentSettingsType> MediaContentSettingType(ri_permission_type ty
 	}
 }
 
+std::optional<GURL> NormalizeOriginURL(const char *raw_origin) {
+	if (!raw_origin)
+		return std::nullopt;
+	GURL parsed(raw_origin);
+	if (!parsed.is_valid() || !parsed.SchemeIsHTTPOrHTTPS() || !parsed.has_host())
+		return std::nullopt;
+	return parsed.DeprecatedGetOriginAsURL();
+}
+
+ri_site_permission_setting ReadPermissionSetting(HostContentSettingsMap *settings_map,
+												 const GURL &origin_url,
+												 ContentSettingsType cs_type) {
+	const auto *info = content_settings::PermissionSettingsRegistry::GetInstance()->Get(cs_type);
+	if (!info)
+		return RI_SITE_PERMISSION_ASK;
+	const PermissionSetting setting =
+		settings_map->GetPermissionSetting(origin_url, origin_url, cs_type);
+	if (info->delegate().IsAnyPermissionAllowed(setting))
+		return RI_SITE_PERMISSION_ALLOW;
+	if (info->delegate().IsBlocked(setting))
+		return RI_SITE_PERMISSION_BLOCK;
+	return RI_SITE_PERMISSION_ASK;
+}
+
+void WritePermissionSetting(HostContentSettingsMap *settings_map, const GURL &origin_url,
+							ContentSettingsType cs_type, std::optional<ContentSetting> setting,
+							bool is_one_time) {
+	const auto *info = content_settings::PermissionSettingsRegistry::GetInstance()->Get(cs_type);
+	if (!info)
+		return;
+	if (!setting.has_value() || *setting == CONTENT_SETTING_DEFAULT ||
+		*setting == CONTENT_SETTING_ASK) {
+		settings_map->SetPermissionSettingDefaultScope(origin_url, origin_url, cs_type,
+													   std::nullopt);
+		return;
+	}
+	content_settings::ContentSettingConstraints constraints;
+	if (is_one_time) {
+		constraints.set_session_model(content_settings::mojom::SessionModel::ONE_TIME);
+		if (content_settings::ShouldTypeExpireActively(cs_type)) {
+			constraints.set_lifetime(permissions::kOneTimePermissionMaximumLifetime);
+		}
+	}
+	settings_map->SetPermissionSettingDefaultScope(origin_url, origin_url, cs_type,
+												   info->delegate().ToPermissionSetting(*setting),
+												   constraints);
+}
+
+void ResetAllManagedPermissions(HostContentSettingsMap *settings_map, const GURL &origin_url) {
+	if (!settings_map || !origin_url.is_valid())
+		return;
+	for (ri_permission_type type : kManagedPermissionTypes) {
+		if (auto cs_type = PermissionContentSettingType(type)) {
+			WritePermissionSetting(settings_map, origin_url, *cs_type, std::nullopt,
+								   /*is_one_time=*/false);
+		}
+	}
+}
+
+ProfileLease *FindReadyProfileLease(ri_handle profile_id, ri_status *out_status) {
+	auto &profiles = Engine::Get().profiles;
+	auto it = profiles.find(profile_id);
+	if (it == profiles.end()) {
+		*out_status = RI_INVALID_HANDLE;
+		return nullptr;
+	}
+	if (!it->second.profile) {
+		*out_status = RI_NOT_READY;
+		return nullptr;
+	}
+	*out_status = RI_OK;
+	return &it->second;
+}
+
 void GrantMediaAccess(content::WebContents *contents, const content::MediaStreamRequest &request,
 					  content::MediaResponseCallback callback,
 					  const std::vector<ri_permission_type> &persist_types,
 					  const std::vector<ri_permission_type> &allow_once_types) {
 	HostContentSettingsMap *settings_map = nullptr;
-	std::vector<std::pair<ContentSettingsType, ContentSetting>> restore_settings;
 	if (auto *profile_ptr = Profile::FromBrowserContext(contents->GetBrowserContext()))
 		settings_map = HostContentSettingsMapFactory::GetForProfile(profile_ptr);
 	if (settings_map && request.security_origin.is_valid()) {
 		for (ri_permission_type type : persist_types) {
-			if (auto cs_type = MediaContentSettingType(type)) {
-				settings_map->SetContentSettingDefaultScope(request.security_origin,
-															request.security_origin, *cs_type,
-															CONTENT_SETTING_ALLOW);
+			if (auto cs_type = PermissionContentSettingType(type)) {
+				WritePermissionSetting(settings_map, request.security_origin, *cs_type,
+									   CONTENT_SETTING_ALLOW, /*is_one_time=*/false);
 			}
 		}
 		for (ri_permission_type type : allow_once_types) {
-			if (auto cs_type = MediaContentSettingType(type)) {
-				const ContentSetting prev = settings_map->GetContentSetting(
-					request.security_origin, request.security_origin, *cs_type);
-				restore_settings.emplace_back(*cs_type, prev);
-				settings_map->SetContentSettingDefaultScope(request.security_origin,
-															request.security_origin, *cs_type,
-															CONTENT_SETTING_ALLOW);
+			if (auto cs_type = PermissionContentSettingType(type)) {
+				WritePermissionSetting(settings_map, request.security_origin, *cs_type,
+									   CONTENT_SETTING_ALLOW, /*is_one_time=*/true);
 			}
 		}
 	}
 	MediaCaptureDevicesDispatcher::GetInstance()->ProcessMediaAccessRequest(
 		contents, request, std::move(callback), nullptr);
-	if (settings_map && request.security_origin.is_valid()) {
-		for (const auto &[cs_type, prev] : restore_settings) {
-			const ContentSetting restore =
-				(prev == CONTENT_SETTING_ASK) ? CONTENT_SETTING_DEFAULT : prev;
-			settings_map->SetContentSettingDefaultScope(request.security_origin,
-														request.security_origin, cs_type, restore);
-		}
-	}
 }
 
 } // namespace
@@ -93,28 +184,26 @@ void Tab::RequestMediaAccessPermission(content::WebContents *web_contents,
 	bool video_allowed = false;
 	if (settings_map && request.security_origin.is_valid()) {
 		if (wants_audio) {
-			const ContentSetting audio_setting =
-				settings_map->GetContentSetting(request.security_origin, request.security_origin,
-												ContentSettingsType::MEDIASTREAM_MIC);
-			if (audio_setting == CONTENT_SETTING_BLOCK) {
+			const ri_site_permission_setting audio_setting = ReadPermissionSetting(
+				settings_map, request.security_origin, ContentSettingsType::MEDIASTREAM_MIC);
+			if (audio_setting == RI_SITE_PERMISSION_BLOCK) {
 				std::move(callback).Run(blink::mojom::StreamDevicesSet(),
 										blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED,
 										nullptr);
 				return;
 			}
-			audio_allowed = (audio_setting == CONTENT_SETTING_ALLOW);
+			audio_allowed = (audio_setting == RI_SITE_PERMISSION_ALLOW);
 		}
 		if (wants_video) {
-			const ContentSetting video_setting =
-				settings_map->GetContentSetting(request.security_origin, request.security_origin,
-												ContentSettingsType::MEDIASTREAM_CAMERA);
-			if (video_setting == CONTENT_SETTING_BLOCK) {
+			const ri_site_permission_setting video_setting = ReadPermissionSetting(
+				settings_map, request.security_origin, ContentSettingsType::MEDIASTREAM_CAMERA);
+			if (video_setting == RI_SITE_PERMISSION_BLOCK) {
 				std::move(callback).Run(blink::mojom::StreamDevicesSet(),
 										blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED,
 										nullptr);
 				return;
 			}
-			video_allowed = (video_setting == CONTENT_SETTING_ALLOW);
+			video_allowed = (video_setting == RI_SITE_PERMISSION_ALLOW);
 		}
 	}
 	if ((!wants_audio || audio_allowed) && (!wants_video || video_allowed)) {
@@ -201,13 +290,24 @@ ri_status TabRespondPermission(uint64_t request_id, ri_permission_decision decis
 				 blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED, nullptr);
 		return RI_INVALID_HANDLE;
 	}
+	const ri_permission_type current_type = pending.remaining_types.front();
 	if (decision == RI_PERMISSION_DENY) {
+		if (auto *profile_ptr = Profile::FromBrowserContext(tab->contents()->GetBrowserContext())) {
+			if (auto *settings_map = HostContentSettingsMapFactory::GetForProfile(profile_ptr)) {
+				if (pending.request.security_origin.is_valid()) {
+					if (auto cs_type = PermissionContentSettingType(current_type)) {
+						WritePermissionSetting(settings_map, pending.request.security_origin,
+											   *cs_type, CONTENT_SETTING_BLOCK,
+											   /*is_one_time=*/false);
+					}
+				}
+			}
+		}
 		std::move(pending.callback)
 			.Run(blink::mojom::StreamDevicesSet(),
 				 blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED, nullptr);
 		return RI_OK;
 	}
-	const ri_permission_type current_type = pending.remaining_types.front();
 	pending.remaining_types.pop_front();
 	if (decision == RI_PERMISSION_ALLOW_PERSISTENT)
 		pending.persist_types.push_back(current_type);
@@ -228,6 +328,195 @@ ri_status TabRespondPermission(uint64_t request_id, ri_permission_decision decis
 	GrantMediaAccess(tab->contents(), pending.request, std::move(pending.callback),
 					 pending.persist_types, pending.allow_once_types);
 	return RI_OK;
+}
+
+ri_status ProfileGetSitePermission(ri_handle profile_id, const char *origin,
+								   ri_permission_type type,
+								   ri_site_permission_setting *out_setting) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	if (!out_setting)
+		return RI_INVALID_ARGUMENT;
+	auto cs_type = PermissionContentSettingType(type);
+	auto origin_url = NormalizeOriginURL(origin);
+	if (!cs_type || !origin_url)
+		return RI_INVALID_ARGUMENT;
+	ri_status lease_status = RI_OK;
+	auto *lease = FindReadyProfileLease(profile_id, &lease_status);
+	if (!lease)
+		return lease_status;
+	auto *settings_map = HostContentSettingsMapFactory::GetForProfile(lease->profile);
+	if (!settings_map)
+		return RI_NOT_READY;
+	*out_setting = ReadPermissionSetting(settings_map, *origin_url, *cs_type);
+	return RI_OK;
+}
+
+ri_status ProfileSetSitePermission(ri_handle profile_id, const char *origin,
+								   ri_permission_type type, ri_site_permission_setting setting) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	auto cs_type = PermissionContentSettingType(type);
+	auto origin_url = NormalizeOriginURL(origin);
+	if (!cs_type || !origin_url)
+		return RI_INVALID_ARGUMENT;
+	std::optional<ContentSetting> mapped;
+	switch (setting) {
+	case RI_SITE_PERMISSION_ASK:
+		mapped = std::nullopt;
+		break;
+	case RI_SITE_PERMISSION_ALLOW:
+		mapped = CONTENT_SETTING_ALLOW;
+		break;
+	case RI_SITE_PERMISSION_BLOCK:
+		mapped = CONTENT_SETTING_BLOCK;
+		break;
+	default:
+		return RI_INVALID_ARGUMENT;
+	}
+	ri_status lease_status = RI_OK;
+	auto *lease = FindReadyProfileLease(profile_id, &lease_status);
+	if (!lease)
+		return lease_status;
+	auto *settings_map = HostContentSettingsMapFactory::GetForProfile(lease->profile);
+	if (!settings_map)
+		return RI_NOT_READY;
+	WritePermissionSetting(settings_map, *origin_url, *cs_type, mapped, /*is_one_time=*/false);
+	return RI_OK;
+}
+
+ri_status ProfileClearSiteData(ri_handle profile_id, const char *origin) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	auto origin_url = NormalizeOriginURL(origin);
+	if (!origin_url)
+		return RI_INVALID_ARGUMENT;
+	ri_status lease_status = RI_OK;
+	auto *lease = FindReadyProfileLease(profile_id, &lease_status);
+	if (!lease)
+		return lease_status;
+
+	Profile *profile = lease->profile;
+	if (auto *settings_map = HostContentSettingsMapFactory::GetForProfile(profile)) {
+		ResetAllManagedPermissions(settings_map, *origin_url);
+	}
+
+	if (auto *remover = profile->GetBrowsingDataRemover()) {
+		const url::Origin parsed_origin = url::Origin::Create(*origin_url);
+		if (!parsed_origin.opaque()) {
+			auto origin_filter = content::BrowsingDataFilterBuilder::Create(
+				content::BrowsingDataFilterBuilder::Mode::kDelete,
+				content::BrowsingDataFilterBuilder::OriginMatchingMode::kOriginAndThirdParty);
+			origin_filter->AddOrigin(parsed_origin);
+			const uint64_t origin_mask =
+				content::BrowsingDataRemover::DATA_TYPE_DOM_STORAGE |
+				content::BrowsingDataRemover::DATA_TYPE_CACHE |
+				content::BrowsingDataRemover::DATA_TYPE_PREFETCH_CACHE |
+				content::BrowsingDataRemover::DATA_TYPE_PRERENDER_CACHE |
+				content::BrowsingDataRemover::DATA_TYPE_MEDIA_LICENSES |
+				chrome_browsing_data_remover::DATA_TYPE_SITE_USAGE_DATA |
+				chrome_browsing_data_remover::DATA_TYPE_PERSISTENT_PERMISSION;
+			remover->RemoveWithFilter(base::Time(), base::Time::Max(), origin_mask,
+									  chrome_browsing_data_remover::ALL_ORIGIN_TYPES,
+									  std::move(origin_filter));
+		}
+
+		if (origin_url->has_host()) {
+			std::string registrable_domain = net::registry_controlled_domains::GetDomainAndRegistry(
+				*origin_url, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
+			if (registrable_domain.empty()) {
+				registrable_domain = origin_url->HostNoBrackets();
+			}
+			if (!registrable_domain.empty()) {
+				auto cookie_filter = content::BrowsingDataFilterBuilder::Create(
+					content::BrowsingDataFilterBuilder::Mode::kDelete);
+				cookie_filter->AddRegisterableDomain(registrable_domain);
+				const uint64_t cookie_mask =
+					content::BrowsingDataRemover::DATA_TYPE_COOKIES |
+					content::BrowsingDataRemover::DATA_TYPE_DEVICE_BOUND_SESSIONS;
+				remover->RemoveWithFilter(base::Time(), base::Time::Max(), cookie_mask,
+										  chrome_browsing_data_remover::ALL_ORIGIN_TYPES,
+										  std::move(cookie_filter));
+			}
+		}
+	}
+
+	if (auto *history_service =
+			HistoryServiceFactory::GetForProfile(profile, ServiceAccessType::EXPLICIT_ACCESS)) {
+		if (lease->history_task_tracker) {
+			history::QueryOptions options;
+			options.max_count = 0;
+			options.duplicate_policy = history::QueryOptions::REMOVE_ALL_DUPLICATES;
+			options.policy_for_404_visits = history::VisitQuery404sPolicy::kInclude404s;
+			options.host_only = true;
+			const std::u16string query_text = base::UTF8ToUTF16(origin_url->host());
+			const url::Origin target_origin = url::Origin::Create(*origin_url);
+			history_service->QueryHistory(
+				query_text, options,
+				base::BindOnce(
+					[](ri_handle target_profile_id, url::Origin expected_origin,
+					   history::QueryResults results) {
+						auto &profiles = Engine::Get().profiles;
+						auto it = profiles.find(target_profile_id);
+						if (it == profiles.end() || !it->second.profile)
+							return;
+						auto *svc = HistoryServiceFactory::GetForProfile(
+							it->second.profile, ServiceAccessType::EXPLICIT_ACCESS);
+						if (!svc)
+							return;
+						std::vector<GURL> urls_to_delete;
+						for (const auto &row : results) {
+							const GURL &candidate = row.url();
+							if (candidate.is_valid() &&
+								url::Origin::Create(candidate) == expected_origin) {
+								urls_to_delete.push_back(candidate);
+							}
+						}
+						if (!urls_to_delete.empty())
+							svc->DeleteURLs(urls_to_delete);
+					},
+					profile_id, target_origin),
+				lease->history_task_tracker.get());
+		}
+	}
+
+	return RI_OK;
+}
+
+ri_status ProfileDeleteHistoryURL(ri_handle profile_id, const char *url) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	if (!url)
+		return RI_INVALID_ARGUMENT;
+	const GURL parsed(url);
+	if (!parsed.is_valid())
+		return RI_INVALID_ARGUMENT;
+	ri_status lease_status = RI_OK;
+	auto *lease = FindReadyProfileLease(profile_id, &lease_status);
+	if (!lease)
+		return lease_status;
+	auto *history_service =
+		HistoryServiceFactory::GetForProfile(lease->profile, ServiceAccessType::EXPLICIT_ACCESS);
+	if (!history_service)
+		return RI_NOT_READY;
+	history_service->DeleteURLs({parsed});
+	return RI_OK;
+}
+
+ri_status ProfileClearHistory(ri_handle profile_id) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	ri_status lease_status = RI_OK;
+	auto *lease = FindReadyProfileLease(profile_id, &lease_status);
+	if (!lease)
+		return lease_status;
+	if (auto *remover = lease->profile->GetBrowsingDataRemover()) {
+		remover->Remove(base::Time(), base::Time::Max(),
+						chrome_browsing_data_remover::DATA_TYPE_HISTORY,
+						chrome_browsing_data_remover::ALL_ORIGIN_TYPES);
+		return RI_OK;
+	}
+	return RI_NOT_READY;
 }
 
 } // namespace riarc::sdk

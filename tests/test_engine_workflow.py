@@ -395,6 +395,7 @@ class EngineWorkflowTests(unittest.TestCase):
             self.assertEqual(outer_plist["CFBundleDisplayName"], "Riarc")
             self.assertEqual(outer_plist["CrProductDirName"], "RiArc")
             self.assertEqual(outer_plist["CFBundleSignature"], "????")
+            self.assertNotIn("RiarcReleaseBuild", outer_plist)
             self.assertNotIn("CFBundleIconName", outer_plist)
             self.assertEqual((output_app / "Contents/PkgInfo").read_bytes(), b"APPL????")
             self.assertEqual((output_app / "Contents/Resources/app.icns").read_bytes(), b"icns-custom-bytes")

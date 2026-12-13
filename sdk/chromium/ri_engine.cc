@@ -11,9 +11,11 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "content/public/browser/browser_thread.h"
+#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "riarc/sdk/chromium/ri_application_events.h"
 #include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
 #include "riarc/sdk/chromium/ri_platform.h"
+#include "url/gurl.h"
 #include <string>
 #include <utility>
 #include <vector>
@@ -38,6 +40,21 @@ ri_status Engine::UI() {
 Tab *Engine::FindTab(ri_handle id) {
 	auto it = tabs.find(id);
 	return it == tabs.end() ? nullptr : it->second.get();
+}
+
+Tab *Engine::FindTabByContents(content::WebContents *contents) {
+	if (!contents)
+		return nullptr;
+	for (const auto &[_, tab] : tabs) {
+		if (tab->contents() == contents)
+			return tab.get();
+	}
+	return nullptr;
+}
+
+void Engine::EnsureDevToolsObserver() {
+	if (!devtools_observer)
+		devtools_observer = std::make_unique<SdkDevToolsObserver>();
 }
 
 void Engine::CancelAllThrottlesForTab(ri_handle tab_id) {
@@ -150,7 +167,8 @@ ri_status Info(ri_sdk_info *info) {
 				 RI_CAP_JAVASCRIPT | RI_CAP_POPUP_CONTENTS | RI_CAP_APPLICATION_EVENTS |
 				 RI_CAP_FAVICON | RI_CAP_AUDIO_MONITOR | RI_CAP_MUTING | RI_CAP_FIND_IN_PAGE |
 				 RI_CAP_DOWNLOADS | RI_CAP_PERMISSIONS | RI_CAP_CONTEXT_MENU | RI_CAP_DEVTOOLS |
-				 RI_CAP_ZOOM | RI_CAP_NAVIGATION_POLICY,
+				 RI_CAP_ZOOM | RI_CAP_NAVIGATION_POLICY | RI_CAP_SITE_DATA | RI_CAP_HISTORY |
+				 RI_CAP_HANG_MONITOR | RI_CAP_PUBLIC_SUFFIX,
 			 "chromium",
 			 version_info::GetVersionNumber().data(),
 			 version_info::GetLastChange().data()};
@@ -191,7 +209,8 @@ ri_status OpenProfile(const char *key, ri_handle *out) {
 	if (!manager)
 		return RI_NOT_READY;
 	const ri_handle id = e.Next();
-	e.profiles.emplace(id, ProfileLease{name, nullptr, nullptr});
+	e.profiles.emplace(id, ProfileLease{name, nullptr, nullptr, nullptr,
+										std::make_unique<base::CancelableTaskTracker>()});
 	*out = id;
 	manager->CreateProfileAsync(
 		manager->user_data_dir().AppendASCII("Riarc-" + name),
@@ -237,6 +256,26 @@ ri_status Quit() {
 		return status;
 	ReleaseAppKeepAlive();
 	chrome::AttemptExit();
+	return RI_OK;
+}
+
+ri_status UrlSameRegistrableDomain(const char *url_a, const char *url_b, int *same_site) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	if (!url_a || !url_b || !same_site)
+		return RI_INVALID_ARGUMENT;
+	const GURL parsed_a(url_a);
+	const GURL parsed_b(url_b);
+	if (!parsed_a.is_valid() || !parsed_b.is_valid() || !parsed_a.has_host() ||
+		!parsed_b.has_host()) {
+		*same_site = 0;
+		return RI_INVALID_ARGUMENT;
+	}
+	*same_site =
+		net::registry_controlled_domains::SameDomainOrHost(
+			parsed_a, parsed_b, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES)
+			? 1
+			: 0;
 	return RI_OK;
 }
 
@@ -288,6 +327,14 @@ const ri_api_v2 kAPIv2 = [] {
 	api.favicon_cancel = FaviconCancel;
 	api.tab_context_menu_execute = TabContextMenuExecute;
 	api.tab_context_menu_dismiss = TabContextMenuDismiss;
+	api.tab_wait_for_renderer = TabWaitForRenderer;
+	api.tab_is_devtools_open = TabIsDevToolsOpen;
+	api.profile_get_site_permission = ProfileGetSitePermission;
+	api.profile_set_site_permission = ProfileSetSitePermission;
+	api.profile_clear_site_data = ProfileClearSiteData;
+	api.profile_delete_history_url = ProfileDeleteHistoryURL;
+	api.profile_clear_history = ProfileClearHistory;
+	api.url_same_registrable_domain = UrlSameRegistrableDomain;
 	return api;
 }();
 
@@ -313,6 +360,7 @@ void ShutdownSDK() {
 	++e.callback_epoch;
 	ApplicationEventCallbackChanged(false);
 	e.CancelAllThrottlesForTab(0);
+	e.devtools_observer.reset();
 	e.favicons.clear();
 	e.omnibars.clear();
 	e.tabs.clear();

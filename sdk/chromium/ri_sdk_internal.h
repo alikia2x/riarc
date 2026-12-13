@@ -11,6 +11,7 @@
 #include "components/omnibox/browser/autocomplete_controller.h"
 #include "components/omnibox/browser/autocomplete_match.h"
 #include "content/public/browser/context_menu_params.h"
+#include "content/public/browser/devtools_agent_host_observer.h"
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/host_zoom_map.h"
@@ -64,7 +65,7 @@ class FaviconSession;
 class OmnibarSession;
 class ProfileDownloadObserver;
 class RiNavigationPolicyThrottle;
-class SdkNavigationThrottleRegistry;
+class SdkDevToolsObserver;
 class Tab;
 
 struct DynamicContextMenuItem {
@@ -114,6 +115,7 @@ struct ProfileLease {
 	// destroy the Profile allocation owned by ProfileManager.
 	raw_ptr<Profile> profile = nullptr;
 	std::unique_ptr<ProfileDownloadObserver> download_observer;
+	std::unique_ptr<base::CancelableTaskTracker> history_task_tracker;
 };
 
 struct PendingPermissionRequest {
@@ -135,8 +137,10 @@ public:
 	ri_handle Next() { return ++next_; } // No ID is ever reused in this process.
 	void Emit(PendingEvent event);
 	Tab *FindTab(ri_handle id);
+	Tab *FindTabByContents(content::WebContents *contents);
 	void CancelAllThrottlesForTab(ri_handle tab_id);
 	void CancelAllPendingPermissions();
+	void EnsureDevToolsObserver();
 
 	std::map<ri_handle, std::unique_ptr<FaviconSession>> favicons;
 	std::map<ri_handle, std::unique_ptr<OmnibarSession>> omnibars;
@@ -145,6 +149,7 @@ public:
 	std::map<uint64_t, raw_ptr<download::DownloadItem>> downloads;
 	std::map<uint64_t, PendingPermissionRequest> pending_permissions;
 	std::map<uint64_t, base::WeakPtr<RiNavigationPolicyThrottle>> pending_navigation_policies;
+	std::unique_ptr<SdkDevToolsObserver> devtools_observer;
 	ri_event_callback callback = nullptr;
 	raw_ptr<void> context = nullptr;
 	uint64_t callback_epoch = 0;
@@ -194,8 +199,10 @@ public:
 	~Tab() override;
 
 	content::WebContents *contents() { return contents_.get(); }
+	ri_handle id() const { return id_; }
 	ri_handle profile() const { return profile_; }
 	uint64_t document_epoch() const { return document_epoch_; }
+	bool last_devtools_open() const { return last_devtools_open_; }
 
 	void PublishCurrentFavicon();
 	void OnFaviconUpdated(favicon::FaviconDriver *driver, NotificationIconType type,
@@ -205,6 +212,8 @@ public:
 			   ri_handle related = 0);
 	void EmitPopupCreated(ri_handle child_id, const GURL &url, WindowOpenDisposition disposition);
 
+	static bool ShouldCheckNavigationPolicy(content::NavigationHandle &navigation);
+	void AddNavigationPolicyThrottle(content::NavigationThrottleRegistry &registry);
 	void DidStartNavigation(content::NavigationHandle *navigation) override;
 	void CommitDeferredNavigationStart(int64_t navigation_id, const GURL &url);
 	void PublishNavigationState();
@@ -220,6 +229,13 @@ public:
 	void TitleWasSet(content::NavigationEntry *) override;
 	void OnAudioStateChanged(bool audible) override;
 	void PrimaryMainFrameRenderProcessGone(base::TerminationStatus status) override;
+	void RendererUnresponsive(content::WebContents *source,
+							  content::RenderWidgetHost *render_widget_host,
+							  base::RepeatingClosure hang_monitor_restarter) override;
+	void RendererResponsive(content::WebContents *source,
+							content::RenderWidgetHost *render_widget_host) override;
+	ri_status WaitForRenderer();
+	void SyncDevToolsState();
 	void RenderFrameDeleted(content::RenderFrameHost *render_frame_host) override;
 
 	void FindInPage(const char *query, bool forward, bool match_case, bool find_next);
@@ -278,6 +294,12 @@ private:
 		std::function<bool(int32_t, ri_handle *)> dynamic_executor;
 	};
 
+	struct HungWidgetKey {
+		int process_id = 0;
+		int routing_id = 0;
+		bool operator==(const HungWidgetKey &) const = default;
+	};
+
 	static bool CanOpenContextImage(const content::ContextMenuParams &params);
 	bool CanCopyLinkToHighlight(content::RenderFrameHost &rfh,
 								const content::ContextMenuParams &params) const;
@@ -289,6 +311,7 @@ private:
 	ContextMenuNavigation(const GURL &url, const content::ContextMenuParams &params,
 						  content::RenderFrameHost &frame, WindowOpenDisposition disposition);
 	void ApplyDeferredNavigationStart(const GURL &url);
+	void ResetHangState();
 
 	std::unique_ptr<ContextMenuRequest> active_context_menu_;
 	ri_handle id_;
@@ -301,11 +324,29 @@ private:
 	int next_find_request_id_ = 0;
 	double last_zoom_factor_ = 1.0;
 	uint64_t document_epoch_ = 0;
+	bool is_unresponsive_ = false;
+	std::optional<HungWidgetKey> hung_widget_key_;
+	bool hung_widget_is_primary_main_frame_ = false;
+	base::RepeatingClosure hang_monitor_restarter_;
+	bool last_devtools_open_ = false;
 	std::set<int64_t> deferred_start_navigation_ids_;
-	std::map<int64_t, std::unique_ptr<SdkNavigationThrottleRegistry>> navigation_registries_;
 	std::unique_ptr<content::WebContents> contents_;
 	base::CallbackListSubscription zoom_subscription_;
 	base::WeakPtrFactory<Tab> weak_{this};
+};
+
+class SdkDevToolsObserver final : public content::DevToolsAgentHostObserver {
+public:
+	SdkDevToolsObserver();
+	~SdkDevToolsObserver() override;
+
+	bool ShouldForceDevToolsAgentHostCreation() override;
+	void DevToolsAgentHostAttached(content::DevToolsAgentHost *agent_host) override;
+	void DevToolsAgentHostDetached(content::DevToolsAgentHost *agent_host) override;
+	void DevToolsAgentHostDestroyed(content::DevToolsAgentHost *agent_host) override;
+
+private:
+	void ScheduleDevToolsStateSync(content::DevToolsAgentHost *agent_host);
 };
 
 class OmnibarSession final : public AutocompleteController::Observer {
@@ -415,6 +456,8 @@ ri_status TabGetZoom(ri_handle id, double *factor);
 ri_status TabShowDevTools(ri_handle id, int detached);
 ri_status TabCloseDevTools(ri_handle id);
 ri_status TabInspectElementAt(ri_handle id, int x, int y);
+ri_status TabIsDevToolsOpen(ri_handle id, int *is_open);
+ri_status TabWaitForRenderer(ri_handle id);
 ri_status Evaluate(ri_handle id, uint64_t request, const char *script);
 
 // Context menu C API handlers
@@ -423,8 +466,18 @@ ri_status TabContextMenuExecute(ri_handle tab_id, uint64_t request_id,
 								ri_handle *out_tab);
 ri_status TabContextMenuDismiss(ri_handle tab_id, uint64_t request_id);
 
-// Permissions C API handler
+// Permissions, site data, and history C API handlers
 ri_status TabRespondPermission(uint64_t request_id, ri_permission_decision decision);
+ri_status ProfileGetSitePermission(ri_handle profile, const char *origin, ri_permission_type type,
+								   ri_site_permission_setting *out_setting);
+ri_status ProfileSetSitePermission(ri_handle profile, const char *origin, ri_permission_type type,
+								   ri_site_permission_setting setting);
+ri_status ProfileClearSiteData(ri_handle profile, const char *origin);
+ri_status ProfileDeleteHistoryURL(ri_handle profile, const char *url);
+ri_status ProfileClearHistory(ri_handle profile);
+
+// Public Suffix List C API handler
+ri_status UrlSameRegistrableDomain(const char *url_a, const char *url_b, int *same_site);
 
 // Downloads C API handlers
 ri_status DownloadCancel(uint64_t download_id);

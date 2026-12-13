@@ -267,20 +267,16 @@ extension BrowserSessionCoordinator {
 
 	func respondToPermission(requestID: UInt64, decision: ri_permission_decision) {
 		var matchedItemID: UUID?
-		var matchedProfileID: UUID?
-		var matchedPrompt: PendingPermissionPrompt?
 		if var peek = state.activePeek,
 		   let index = peek.pendingPermissions.firstIndex(where: { $0.requestID == requestID }) {
-			matchedPrompt = peek.pendingPermissions.remove(at: index)
-			matchedProfileID = peek.profileID
+			peek.pendingPermissions.remove(at: index)
 			state.activePeek = peek
 		} else {
 			for (itemID, var runtime) in state.liveTabStates {
 				if let index = runtime.pendingPermissions.firstIndex(where: { $0.requestID == requestID }) {
-					matchedPrompt = runtime.pendingPermissions.remove(at: index)
+					runtime.pendingPermissions.remove(at: index)
 					state.liveTabStates[itemID] = runtime
 					matchedItemID = itemID
-					matchedProfileID = state.item(for: itemID)?.profileID ?? runtime.profileID
 					break
 				}
 			}
@@ -289,40 +285,11 @@ extension BrowserSessionCoordinator {
 		if status != RI_INVALID_HANDLE {
 			report(status, operation: "respond to permission")
 		}
-		if let prompt = matchedPrompt,
-		   let profileID = matchedProfileID,
-		   decision == RI_PERMISSION_ALLOW_PERSISTENT || decision == RI_PERMISSION_DENY {
-			let normalizedOrigin = URLCleaner.normalizedOrigin(for: prompt.origin)
-				?? prompt.origin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-			if !normalizedOrigin.isEmpty {
-				do {
-					let updatedAt = now()
-					let rawDecision = Int32(decision.rawValue)
-					try store.upsertSitePermission(
-						profileID: profileID,
-						origin: normalizedOrigin,
-						permissionType: prompt.permissionType,
-						decision: rawDecision,
-						updatedAt: updatedAt
-					)
-					applyIncrementalSitePermissionUpsert(
-						SitePermissionRecord(
-							profileID: profileID,
-							origin: normalizedOrigin,
-							permissionType: prompt.permissionType,
-							decision: rawDecision,
-							updatedAt: updatedAt
-						)
-					)
-					refresh()
-				} catch {
-					reportStoreError(error, operation: "persist site permission")
-				}
-			}
-		}
 		if matchedItemID == state.activeItem?.id || state.activePeek != nil || status == RI_INVALID_HANDLE {
 			syncStageOverlays()
 		}
+		invalidateActiveSitePermissionsCache()
+		refresh()
 	}
 
 	func printActiveTab() {
@@ -335,7 +302,7 @@ extension BrowserSessionCoordinator {
 
 	func toggleDevToolsForActiveTab() {
 		guard let handle = state.activeAttachedHandle else { return }
-		if devToolsOpenTabs.contains(handle) {
+		if isDevToolsOpen(for: handle) {
 			closeDevToolsForActiveTab()
 		} else {
 			showDevToolsForActiveTab()
@@ -344,9 +311,7 @@ extension BrowserSessionCoordinator {
 
 	func showDevToolsForActiveTab() {
 		guard let handle = state.activeAttachedHandle else { return }
-		let status = performDevToolsOpen(for: handle) {
-			api.pointee.tab_show_devtools?(handle, 1) ?? RI_UNSUPPORTED
-		}
+		let status = api.pointee.tab_show_devtools?(handle, 1) ?? RI_UNSUPPORTED
 		report(status, operation: "show devtools")
 	}
 
@@ -354,92 +319,12 @@ extension BrowserSessionCoordinator {
 		guard let handle = state.activeAttachedHandle else { return }
 		let status = api.pointee.tab_close_devtools?(handle) ?? RI_UNSUPPORTED
 		report(status, operation: "close devtools")
-		if status == RI_OK {
-			removeDevToolsTracking(for: handle)
-			updateMainMenuValidation()
-		}
 	}
 
 	func inspectElementInActiveTab(x: Int32, y: Int32) {
 		guard let handle = state.activeAttachedHandle else { return }
-		let status = performDevToolsOpen(for: handle) {
-			api.pointee.tab_inspect_element_at?(handle, x, y) ?? RI_UNSUPPORTED
-		}
+		let status = api.pointee.tab_inspect_element_at?(handle, x, y) ?? RI_UNSUPPORTED
 		report(status, operation: "inspect element")
-	}
-
-	func performDevToolsOpen(for handle: ri_handle, action: () -> ri_status) -> ri_status {
-		let windowsBefore = Set((NSApp?.windows ?? []).map(ObjectIdentifier.init))
-		let status = action()
-		guard status == RI_OK else { return status }
-		devToolsOpenTabs.insert(handle)
-		let newWindows = (NSApp?.windows ?? []).filter {
-			$0 !== window && !windowsBefore.contains(ObjectIdentifier($0))
-		}
-		if !newWindows.isEmpty {
-			observeDevToolsWindows(newWindows, for: handle)
-		}
-		updateMainMenuValidation()
-		return status
-	}
-
-	private func observeDevToolsWindows(_ devToolsWindows: [NSWindow], for handle: ri_handle) {
-		var observations = devToolsWindowObservations[handle] ?? []
-		for devToolsWindow in devToolsWindows {
-			let windowID = ObjectIdentifier(devToolsWindow)
-			guard !observations.contains(where: { $0.windowID == windowID }) else { continue }
-			let observer = NotificationCenter.default.addObserver(
-				forName: NSWindow.willCloseNotification,
-				object: devToolsWindow,
-				queue: nil
-			) { [weak self] _ in
-				guard let self else { return }
-				if Thread.isMainThread {
-					self.handleDevToolsWindowWillClose(windowID: windowID, for: handle)
-				} else {
-					DispatchQueue.main.async {
-						self.handleDevToolsWindowWillClose(windowID: windowID, for: handle)
-					}
-				}
-			}
-			observations.append(DevToolsWindowObservation(windowID: windowID, observer: observer))
-		}
-		devToolsWindowObservations[handle] = observations
-	}
-
-	private func handleDevToolsWindowWillClose(windowID: ObjectIdentifier, for handle: ri_handle) {
-		guard var observations = devToolsWindowObservations[handle] else { return }
-		observations.removeAll { observation in
-			guard observation.windowID == windowID else { return false }
-			NotificationCenter.default.removeObserver(observation.observer)
-			return true
-		}
-		if observations.isEmpty {
-			devToolsWindowObservations.removeValue(forKey: handle)
-			devToolsOpenTabs.remove(handle)
-			updateMainMenuValidation()
-		} else {
-			devToolsWindowObservations[handle] = observations
-		}
-	}
-
-	func removeDevToolsTracking(for handle: ri_handle) {
-		devToolsOpenTabs.remove(handle)
-		if let observations = devToolsWindowObservations.removeValue(forKey: handle) {
-			for observation in observations {
-				NotificationCenter.default.removeObserver(observation.observer)
-			}
-		}
-	}
-
-	func removeAllDevToolsTracking() {
-		for observations in devToolsWindowObservations.values {
-			for observation in observations {
-				NotificationCenter.default.removeObserver(observation.observer)
-			}
-		}
-		devToolsWindowObservations.removeAll()
-		devToolsOpenTabs.removeAll()
 	}
 
 	func updateMainMenuValidation() {
@@ -472,53 +357,110 @@ extension BrowserSessionCoordinator {
 		refresh()
 	}
 
-	func setSitePermission(origin: String, permissionType: Int32, decision: Int32) {
-		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else { return }
-		let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin)
-			?? origin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-		guard !normalizedOrigin.isEmpty else { return }
-		do {
-			let updatedAt = now()
-			try store.upsertSitePermission(
-				profileID: profileID,
-				origin: normalizedOrigin,
-				permissionType: permissionType,
-				decision: decision,
-				updatedAt: updatedAt
-			)
-			applyIncrementalSitePermissionUpsert(
-				SitePermissionRecord(
-					profileID: profileID,
-					origin: normalizedOrigin,
-					permissionType: permissionType,
-					decision: decision,
-					updatedAt: updatedAt
-				)
-			)
-			refresh()
-		} catch {
-			reportStoreError(error, operation: "set site permission")
+	private static let managedPermissionTypes: [ri_permission_type] = [
+		RI_PERMISSION_GEOLOCATION,
+		RI_PERMISSION_NOTIFICATIONS,
+		RI_PERMISSION_AUDIO_CAPTURE,
+		RI_PERMISSION_VIDEO_CAPTURE
+	]
+
+	func invalidateActiveSitePermissionsCache() {
+		cachedSitePermissionsKey = nil
+		cachedSitePermissions = []
+	}
+
+	func refreshActiveSitePermissions() {
+		invalidateActiveSitePermissionsCache()
+		refresh()
+	}
+
+	func activeSitePermissionsForCurrentTab() -> [SitePermissionRecord] {
+		guard hasExtendedV2API,
+		      let queryPermission = api.pointee.profile_get_site_permission,
+		      let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
+		      state.isProfileReady(profileID),
+		      let profileHandle = state.profileHandles[profileID],
+		      let locationURL = state.activeItem?.effectiveURL,
+		      let activeOrigin = URLCleaner.normalizedOrigin(for: locationURL) else {
+			invalidateActiveSitePermissionsCache()
+			return []
 		}
+		let key = ActiveSitePermissionsCacheKey(profileID: profileID, origin: activeOrigin)
+		if cachedSitePermissionsKey == key {
+			return cachedSitePermissions
+		}
+		let timestamp = now()
+		var records: [SitePermissionRecord] = []
+		activeOrigin.withCString { cOrigin in
+			for permType in Self.managedPermissionTypes {
+				var setting = RI_SITE_PERMISSION_ASK
+				let status = queryPermission(profileHandle, cOrigin, permType, &setting)
+				guard status == RI_OK else { continue }
+				let rawDecision: Int32
+				switch setting {
+				case RI_SITE_PERMISSION_ALLOW:
+					rawDecision = Int32(RI_PERMISSION_ALLOW_PERSISTENT.rawValue)
+				case RI_SITE_PERMISSION_BLOCK:
+					rawDecision = Int32(RI_PERMISSION_DENY.rawValue)
+				default:
+					continue
+				}
+				records.append(
+					SitePermissionRecord(
+						profileID: profileID,
+						origin: activeOrigin,
+						permissionType: Int32(permType.rawValue),
+						decision: rawDecision,
+						updatedAt: timestamp
+					)
+				)
+			}
+		}
+		cachedSitePermissionsKey = key
+		cachedSitePermissions = records
+		return records
+	}
+
+	func setSitePermission(origin: String, permissionType: Int32, decision: Int32) {
+		guard hasExtendedV2API,
+		      let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
+		      let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin),
+		      state.isProfileReady(profileID),
+		      let profileHandle = state.profileHandles[profileID],
+		      let permType = Self.managedPermissionTypes.first(where: { Int32($0.rawValue) == permissionType }) else {
+			return
+		}
+		let setting: ri_site_permission_setting
+		if decision == Int32(RI_PERMISSION_ALLOW_PERSISTENT.rawValue) {
+			setting = RI_SITE_PERMISSION_ALLOW
+		} else if decision == Int32(RI_PERMISSION_DENY.rawValue) {
+			setting = RI_SITE_PERMISSION_BLOCK
+		} else {
+			setting = RI_SITE_PERMISSION_ASK
+		}
+		let status = normalizedOrigin.withCString { cOrigin in
+			api.pointee.profile_set_site_permission?(profileHandle, cOrigin, permType, setting) ?? RI_UNSUPPORTED
+		}
+		report(status, operation: "set site permission")
+		invalidateActiveSitePermissionsCache()
+		refresh()
 	}
 
 	func resetSitePermission(origin: String, permissionType: Int32) {
-		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else { return }
-		let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin)
-			?? origin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-		guard !normalizedOrigin.isEmpty else { return }
-		do {
-			try store.deleteSitePermission(
-				profileID: profileID,
-				origin: normalizedOrigin,
-				permissionType: permissionType
-			)
-			state.snapshot.sitePermissions.removeAll {
-				$0.profileID == profileID && $0.origin == normalizedOrigin && $0.permissionType == permissionType
-			}
-			refresh()
-		} catch {
-			reportStoreError(error, operation: "reset site permission")
+		guard hasExtendedV2API,
+		      let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
+		      let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin),
+		      state.isProfileReady(profileID),
+		      let profileHandle = state.profileHandles[profileID],
+		      let permType = Self.managedPermissionTypes.first(where: { Int32($0.rawValue) == permissionType }) else {
+			return
 		}
+		let status = normalizedOrigin.withCString { cOrigin in
+			api.pointee.profile_set_site_permission?(profileHandle, cOrigin, permType, RI_SITE_PERMISSION_ASK) ?? RI_UNSUPPORTED
+		}
+		report(status, operation: "reset site permission")
+		invalidateActiveSitePermissionsCache()
+		refresh()
 	}
 
 	func toggleBoostEnabled(_ boostID: UUID) {
@@ -534,25 +476,26 @@ extension BrowserSessionCoordinator {
 	}
 
 	func clearSiteData(origin: String) {
-		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else { return }
-		let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin)
-			?? origin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-		guard !normalizedOrigin.isEmpty else { return }
+		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
+		      let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin) else { return }
+		if hasExtendedV2API,
+		   state.isProfileReady(profileID),
+		   let profileHandle = state.profileHandles[profileID] {
+			let clearStatus = normalizedOrigin.withCString { cOrigin in
+				api.pointee.profile_clear_site_data?(profileHandle, cOrigin) ?? RI_UNSUPPORTED
+			}
+			report(clearStatus, operation: "clear Chromium site data")
+		}
 		do {
 			try store.deleteOriginHistory(profileID: profileID, origin: normalizedOrigin)
-			try store.deleteOriginPermissions(profileID: profileID, origin: normalizedOrigin)
 			state.snapshot.historyEntries.removeAll {
-				$0.profileID == profileID && WorkspaceStore.normalizeSiteOrigin($0.url) == normalizedOrigin
-			}
-			state.snapshot.sitePermissions.removeAll {
-				$0.profileID == profileID && $0.origin == normalizedOrigin
+				$0.profileID == profileID && URLCleaner.normalizedOrigin(for: $0.url) == normalizedOrigin
 			}
 		} catch {
 			reportStoreError(error, operation: "clear site data")
 			return
 		}
 
-		let clearStorageScript = "try{localStorage.clear();sessionStorage.clear();}catch(e){}"
 		for itemID in state.tabHandles.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
 			guard let handle = state.tabHandles[itemID],
 			      let item = state.item(for: itemID),
@@ -565,8 +508,8 @@ extension BrowserSessionCoordinator {
 			if zoomStatus == RI_OK {
 				state.liveTabStates[itemID]?.zoomFactor = 1.0
 			}
-			_ = evaluateJavaScript(tabHandle: handle, itemID: itemID, script: clearStorageScript) { _ in }
 		}
+		invalidateActiveSitePermissionsCache()
 		refresh()
 	}
 
@@ -595,9 +538,22 @@ extension BrowserSessionCoordinator {
 	}
 
 	func deleteHistoryEntry(_ id: UUID) {
-		let entryProfileID = state.snapshot.historyEntries.first(where: { $0.id == id })?.profileID
+		let existingEntry = state.snapshot.historyEntries.first(where: { $0.id == id })
+		let entryProfileID = existingEntry?.profileID
 			?? state.activeProfile?.id
 			?? state.snapshot.profiles.first?.id
+		let entryURL = existingEntry?.url
+		if hasExtendedV2API,
+		   let entryProfileID,
+		   let entryURL,
+		   !entryURL.isEmpty,
+		   state.isProfileReady(entryProfileID),
+		   let profileHandle = state.profileHandles[entryProfileID] {
+			let status = entryURL.withCString { cURL in
+				api.pointee.profile_delete_history_url?(profileHandle, cURL) ?? RI_UNSUPPORTED
+			}
+			report(status, operation: "delete Chromium history URL")
+		}
 		do {
 			try store.deleteHistoryEntry(id: id)
 			state.snapshot.historyEntries.removeAll { $0.id == id }
@@ -616,6 +572,12 @@ extension BrowserSessionCoordinator {
 
 	func clearHistory() {
 		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else { return }
+		if hasExtendedV2API,
+		   state.isProfileReady(profileID),
+		   let profileHandle = state.profileHandles[profileID] {
+			let status = api.pointee.profile_clear_history?(profileHandle) ?? RI_UNSUPPORTED
+			report(status, operation: "clear Chromium history")
+		}
 		do {
 			try store.clearHistory(profileID: profileID)
 			state.snapshot.historyEntries.removeAll { $0.profileID == profileID }
@@ -659,18 +621,5 @@ extension BrowserSessionCoordinator {
 	private func replaceProfileHistoryEntries(profileID: UUID, entries: [HistoryEntryRecord]) {
 		state.snapshot.historyEntries.removeAll { $0.profileID == profileID }
 		state.snapshot.historyEntries.append(contentsOf: entries)
-	}
-
-	private func applyIncrementalSitePermissionUpsert(_ record: SitePermissionRecord) {
-		state.snapshot.sitePermissions.removeAll {
-			$0.profileID == record.profileID
-				&& $0.origin == record.origin
-				&& $0.permissionType == record.permissionType
-		}
-		state.snapshot.sitePermissions.append(record)
-		state.snapshot.sitePermissions.sort {
-			if $0.origin != $1.origin { return $0.origin < $1.origin }
-			return $0.permissionType < $1.permissionType
-		}
 	}
 }

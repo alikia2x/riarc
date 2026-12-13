@@ -52,6 +52,12 @@ static NSString *RIEventTypeName(ri_event_type eventType) {
 		return @"download_updated";
 	case RI_ZOOM_CHANGED:
 		return @"zoom_changed";
+	case RI_RENDERER_UNRESPONSIVE:
+		return @"renderer_unresponsive";
+	case RI_RENDERER_RESPONSIVE:
+		return @"renderer_responsive";
+	case RI_DEVTOOLS_STATE_CHANGED:
+		return @"devtools_state_changed";
 	default:
 		return @"unknown";
 	}

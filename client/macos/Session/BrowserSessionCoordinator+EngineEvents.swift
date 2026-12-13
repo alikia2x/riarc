@@ -18,6 +18,7 @@ extension BrowserSessionCoordinator {
 			return
 		}
 		state.readyProfileIDs.insert(profileID)
+		invalidateActiveSitePermissionsCache()
 
 		if state.faviconStores[profileID] == nil {
 			let favStore = faviconStoreFactory(api, event.profile)
@@ -91,7 +92,7 @@ extension BrowserSessionCoordinator {
 		let sourceItem = event.tab != 0 ? state.item(forHandle: event.tab) : nil
 		let rawURL = event.url.map { String(cString: $0) } ?? ""
 		let title = (rawURL.isEmpty || rawURL == "about:blank") ? "" : rawURL
-		if Self.shouldRoutePopupToPeek(
+		if shouldRoutePopupToPeek(
 			dispositionCode: event.code,
 			targetURL: rawURL,
 			sourceItem: sourceItem,
@@ -130,7 +131,7 @@ extension BrowserSessionCoordinator {
 		          let item = state.item(for: itemID) {
 			let targetURL = event.url.map { String(cString: $0) } ?? ""
 			let sourceVisibleURL = event.text.map { String(cString: $0) }
-			if Self.shouldRouteToPeekOnNavigationPolicy(
+			if shouldRouteToPeekOnNavigationPolicy(
 				targetURL: targetURL,
 				sourceItem: item,
 				sourceVisibleURL: sourceVisibleURL
@@ -230,6 +231,10 @@ extension BrowserSessionCoordinator {
 			handleDownloadUpdated(event)
 			return
 		}
+		if event.type == RI_DEVTOOLS_STATE_CHANGED {
+			updateMainMenuValidation()
+			return
+		}
 		if activeContextMenu?.tab == event.tab {
 			if event.type == RI_NAVIGATION_STARTED ||
 			   event.type == RI_RENDERER_TERMINATED ||
@@ -322,7 +327,6 @@ extension BrowserSessionCoordinator {
 				flags.isPlayingAudio = false
 				setTabExemption(flags, for: itemID)
 			}
-			removeDevToolsTracking(for: event.tab)
 			state.liveTabStates[itemID]?.isAudible = false
 			state.liveTabStates[itemID]?.pendingPermissions.removeAll()
 			state.liveTabStates[itemID]?.observedPageTitle = nil
@@ -333,6 +337,12 @@ extension BrowserSessionCoordinator {
 			   event.code != Int32(RI_RENDERER_EXIT_NORMAL.rawValue) {
 				recoveryMonitor.markCrashed(itemID: itemID, reasonCode: event.code)
 			}
+		}
+		if event.type == RI_RENDERER_UNRESPONSIVE {
+			recoveryMonitor.markUnresponsive(itemID: itemID)
+		}
+		if event.type == RI_RENDERER_RESPONSIVE {
+			recoveryMonitor.markResponsive(itemID: itemID)
 		}
 		if event.type == RI_FAVICON_CHANGED {
 			guard event.struct_size >= MemoryLayout<ri_event>.size else { return }

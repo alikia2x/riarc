@@ -241,6 +241,9 @@ struct SidebarSiteControlsView: View {
 		}
 		.padding(14)
 		.frame(width: 296)
+		.onAppear {
+			model.refreshSiteControls()
+		}
 	}
 
 	private func actionTile(
