@@ -342,8 +342,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		NSLog("Riarc: %@ failed (%@)", operation, String(describing: error))
 	}
 
-	func reloadSnapshot() throws {
-		state.snapshot = try store.loadSnapshot()
+	func reloadSnapshot(refreshing domains: WorkspaceSnapshotDomains = []) throws {
+		state.snapshot = try store.loadSnapshot(preserving: state.snapshot, refreshing: domains)
 	}
 
 	func refresh() {

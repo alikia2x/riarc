@@ -42,9 +42,9 @@ struct SidebarHeaderView: View {
 	}
 
 	var body: some View {
-		VStack(spacing: 8) {
+		VStack(spacing: SidebarViewModel.headerRowSpacing) {
 			HStack(spacing: 0) {
-				Color.clear.frame(width: 68, height: 24)
+				Color.clear.frame(width: model.trafficLightLeadingClearance, height: SidebarViewModel.headerToolbarRowHeight)
 				control("sidebar.left", command: .toggleSidebar)
 				Spacer(minLength: 4)
 				HStack(spacing: 8) {
@@ -157,9 +157,9 @@ struct SidebarHeaderView: View {
 				Spacer(minLength: 0)
 			}
 		}
-		.padding(.top, 8)
+		.padding(.top, model.trafficLightRowTopPadding)
 		.padding(.bottom, 6)
-		.frame(height: model.isCreatingSpace ? 40 : 80)
+		.frame(height: model.isCreatingSpace ? (model.trafficLightRowTopPadding + SidebarViewModel.headerToolbarRowHeight + 8) : (model.headerURLBarTopOffset + 34 + 6))
 		.onValueChange(of: model.popoverDismissToken) { _ in
 			showingSiteControls = false
 		}

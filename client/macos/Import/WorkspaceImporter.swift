@@ -7,7 +7,6 @@ struct ImportSummary: Equatable, Sendable {
 	var pinnedTabsCount: Int
 	var foldersCount: Int
 	var todayTabsCount: Int
-	var boostsCount: Int
 	var splitGroupsCount: Int
 
 	init(
@@ -17,7 +16,6 @@ struct ImportSummary: Equatable, Sendable {
 		pinnedTabsCount: Int,
 		foldersCount: Int,
 		todayTabsCount: Int,
-		boostsCount: Int,
 		splitGroupsCount: Int = 0
 	) {
 		self.profilesCount = profilesCount
@@ -26,7 +24,6 @@ struct ImportSummary: Equatable, Sendable {
 		self.pinnedTabsCount = pinnedTabsCount
 		self.foldersCount = foldersCount
 		self.todayTabsCount = todayTabsCount
-		self.boostsCount = boostsCount
 		self.splitGroupsCount = splitGroupsCount
 	}
 
@@ -34,8 +31,7 @@ struct ImportSummary: Equatable, Sendable {
 		profiles: [ProfileRecord],
 		spaces: [SpaceRecord],
 		items: [SidebarItemRecord],
-		splitGroups: [SplitGroupRecord] = [],
-		boosts: [ImportedBoostRecord]
+		splitGroups: [SplitGroupRecord] = []
 	) -> ImportSummary {
 		ImportSummary(
 			profilesCount: profiles.count,
@@ -44,7 +40,6 @@ struct ImportSummary: Equatable, Sendable {
 			pinnedTabsCount: items.filter { $0.section == .pinned && $0.kind == .tab }.count,
 			foldersCount: items.filter { $0.kind == .folder }.count,
 			todayTabsCount: items.filter { $0.section == .today && $0.kind == .tab }.count,
-			boostsCount: boosts.count,
 			splitGroupsCount: splitGroups.count
 		)
 	}
@@ -55,7 +50,6 @@ struct WorkspaceImportPlan: Equatable, Sendable {
 	var spaces: [SpaceRecord]
 	var items: [SidebarItemRecord]
 	var splitGroups: [SplitGroupRecord]
-	var boosts: [ImportedBoostRecord]
 	var activeSpaceID: UUID?
 	var summary: ImportSummary
 
@@ -64,21 +58,18 @@ struct WorkspaceImportPlan: Equatable, Sendable {
 		spaces: [SpaceRecord],
 		items: [SidebarItemRecord],
 		splitGroups: [SplitGroupRecord] = [],
-		boosts: [ImportedBoostRecord],
 		activeSpaceID: UUID?
 	) {
 		self.profiles = profiles
 		self.spaces = spaces
 		self.items = items
 		self.splitGroups = splitGroups
-		self.boosts = boosts
 		self.activeSpaceID = activeSpaceID
 		self.summary = ImportSummary.from(
 			profiles: profiles,
 			spaces: spaces,
 			items: items,
-			splitGroups: splitGroups,
-			boosts: boosts
+			splitGroups: splitGroups
 		)
 	}
 }
@@ -166,18 +157,13 @@ final class ProfileImportResolver {
 		return order
 	}
 
-	func filterCreatedProfiles(referencedBy spaces: [SpaceRecord], items: [SidebarItemRecord], boosts: [ImportedBoostRecord]) -> [ProfileRecord] {
+	func filterCreatedProfiles(referencedBy spaces: [SpaceRecord], items: [SidebarItemRecord]) -> [ProfileRecord] {
 		var referencedIDs: Set<UUID> = []
 		for space in spaces {
 			referencedIDs.insert(space.profileID)
 		}
 		for item in items {
 			referencedIDs.insert(item.profileID)
-		}
-		for boost in boosts {
-			if let profileID = boost.profileID {
-				referencedIDs.insert(profileID)
-			}
 		}
 		return createdProfiles.filter { referencedIDs.contains($0.id) }
 	}
@@ -238,7 +224,7 @@ enum WorkspaceImporter {
 			)
 		}
 
-		if plan.spaces.isEmpty && plan.items.isEmpty && plan.boosts.isEmpty {
+		if plan.spaces.isEmpty && plan.items.isEmpty {
 			throw WorkspaceImporterError.emptyImport(source)
 		}
 		return plan

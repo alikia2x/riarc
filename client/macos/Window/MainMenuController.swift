@@ -48,7 +48,6 @@ final class MainMenuController {
         add(.newTab, to: fileMenu)
         add(.newSplit, to: fileMenu)
         addAlternate(.newSplit, keyEquivalent: "+", modifierMask: .control, to: fileMenu)
-        add(.newWindow, to: fileMenu)
         add(.newFolder, to: fileMenu)
         add(.newSpace, to: fileMenu)
         add(.editLocation, to: fileMenu)

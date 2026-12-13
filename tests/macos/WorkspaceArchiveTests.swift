@@ -405,7 +405,6 @@ enum WorkspaceArchiveTests {
 					staleActive, staleAudio, staleDownload, stalePiP, staleDraft,
 					staleUnprotectedLive, staleUnprotectedDormant, freshTab
 				],
-				boosts: [],
 				setActiveSpaceID: seededSpace.id
 			)
 			seedStore.close()
@@ -499,7 +498,6 @@ enum WorkspaceArchiveTests {
 				profiles: [profile],
 				spaces: [space1, space2],
 				items: [fav, pinned, activeToday, audioToday, clearableLive, clearableDormant, space2Clearable],
-				boosts: [],
 				setActiveSpaceID: space1.id
 			)
 			seedStore.close()
@@ -584,7 +582,6 @@ enum WorkspaceArchiveTests {
 				profiles: [profile],
 				spaces: [space],
 				items: [fav, pinned, existingFolder, nestedTab, dev1, dev2, doc1, doc2, host1, host2, singleton],
-				boosts: [],
 				setActiveSpaceID: space.id
 			)
 			seedStore.close()
@@ -670,7 +667,6 @@ enum WorkspaceArchiveTests {
 				profiles: [profile],
 				spaces: [space1, space2],
 				items: [todayFolder, folderTab0, folderTab1, folderTab2, rootTabA, rootTabB],
-				boosts: [],
 				setActiveSpaceID: space1.id
 			)
 			seedStore.close()
@@ -802,7 +798,6 @@ enum WorkspaceArchiveTests {
 				profiles: [profile],
 				spaces: [space1, space2],
 				items: [tabDup, tabUnique, tabLocalOnly],
-				boosts: [],
 				setActiveSpaceID: space1.id
 			)
 			_ = try seedStore.archiveAndDeleteTodayItem(itemID: tabDup.id, reason: .closed)
@@ -972,7 +967,6 @@ enum WorkspaceArchiveTests {
 				profiles: [profileA, profileB],
 				spaces: [spaceA, spaceB],
 				items: [tabA1, tabA2, tabB1],
-				boosts: [],
 				setActiveSpaceID: spaceA.id
 			)
 			let archiveA1 = try seedStore.archiveAndDeleteTodayItem(itemID: tabA1.id, reason: .closed)
@@ -1080,7 +1074,6 @@ enum WorkspaceArchiveTests {
 				profiles: [profile],
 				spaces: [space],
 				items: [tabCookbook, tabZero],
-				boosts: [],
 				setActiveSpaceID: space.id
 			)
 			_ = try seedStore.archiveAndDeleteTodayItem(itemID: tabCookbook.id, reason: .closed)
@@ -1218,7 +1211,6 @@ enum WorkspaceArchiveTests {
 				profiles: [profile],
 				spaces: [space],
 				items: [alphaTab, betaTab],
-				boosts: [],
 				setActiveSpaceID: space.id
 			)
 			_ = try seedStore.archiveAndDeleteTodayItem(itemID: alphaTab.id, reason: .closed)

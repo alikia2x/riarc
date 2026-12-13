@@ -52,7 +52,6 @@ enum WorkspaceSessionTests {
 				profiles: [profile],
 				spaces: [space],
 				items: pinnedItems,
-				boosts: [],
 				setActiveSpaceID: space.id
 			)
 			seedStore.close()
@@ -111,7 +110,6 @@ enum WorkspaceSessionTests {
 				profiles: [profile],
 				spaces: [emptySpace],
 				items: pinnedItems,
-				boosts: [],
 				setActiveSpaceID: emptySpace.id
 			)
 			seedStore.close()
@@ -156,7 +154,6 @@ enum WorkspaceSessionTests {
 				profiles: [workProfile, personalProfile],
 				spaces: [spaceWorkA, spaceWorkB, spacePersonal],
 				items: [],
-				boosts: [],
 				setActiveSpaceID: spaceWorkA.id
 			)
 			seedStore.close()
@@ -250,7 +247,7 @@ enum WorkspaceSessionTests {
 		var api = WorkspaceMockSDK.makeAPI()
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
-			try seedStore.applyImport(profiles: [profile], spaces: [space], items: [pinned], boosts: [], setActiveSpaceID: space.id)
+			try seedStore.applyImport(profiles: [profile], spaces: [space], items: [pinned], setActiveSpaceID: space.id)
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
@@ -610,7 +607,7 @@ enum WorkspaceSessionTests {
 		var api = WorkspaceMockSDK.makeAPI()
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
-			try seedStore.applyImport(profiles: [p1, p2], spaces: [s1, s2], items: [fav1], boosts: [], setActiveSpaceID: s1.id)
+			try seedStore.applyImport(profiles: [p1, p2], spaces: [s1, s2], items: [fav1], setActiveSpaceID: s1.id)
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
@@ -663,7 +660,7 @@ enum WorkspaceSessionTests {
 		var api = WorkspaceMockSDK.makeAPI()
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
-			try seedStore.applyImport(profiles: [p1, p2], spaces: [s1], items: [fav1], boosts: [], setActiveSpaceID: s1.id)
+			try seedStore.applyImport(profiles: [p1, p2], spaces: [s1], items: [fav1], setActiveSpaceID: s1.id)
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
@@ -723,7 +720,7 @@ enum WorkspaceSessionTests {
 		var api = WorkspaceMockSDK.makeAPI()
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
-			try seedStore.applyImport(profiles: [p1], spaces: [s1, s2], items: [pin1, pin2], boosts: [], setActiveSpaceID: s2.id)
+			try seedStore.applyImport(profiles: [p1], spaces: [s1, s2], items: [pin1, pin2], setActiveSpaceID: s2.id)
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
@@ -757,7 +754,7 @@ enum WorkspaceSessionTests {
 		let dbURL2 = tempDir.appendingPathComponent("workspace-pre-ready.sqlite")
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL2)
-			try seedStore.applyImport(profiles: [p1], spaces: [s1], items: [pin1], boosts: [], setActiveSpaceID: s1.id)
+			try seedStore.applyImport(profiles: [p1], spaces: [s1], items: [pin1], setActiveSpaceID: s1.id)
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL2)
@@ -796,7 +793,7 @@ enum WorkspaceSessionTests {
 		var api = WorkspaceMockSDK.makeAPI()
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
-			try seedStore.applyImport(profiles: [p1, p2], spaces: [s1, s2], items: [pin1], boosts: [], setActiveSpaceID: s1.id)
+			try seedStore.applyImport(profiles: [p1, p2], spaces: [s1, s2], items: [pin1], setActiveSpaceID: s1.id)
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
@@ -861,7 +858,6 @@ enum WorkspaceSessionTests {
 				profiles: [p1],
 				spaces: [s1WithActive, s2],
 				items: [pinA, pinB, folder, childPin],
-				boosts: [],
 				setActiveSpaceID: s1.id
 			)
 			seedStore.close()

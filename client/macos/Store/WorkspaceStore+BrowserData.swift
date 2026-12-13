@@ -245,78 +245,70 @@ extension WorkspaceStore {
 		}
 	}
 
-	// MARK: - Site Permissions
-
-	func upsertSitePermission(
-		profileID: UUID,
-		origin: String,
-		permissionType: Int32,
-		decision: Int32,
-		updatedAt: Date = Date()
-	) throws {
-		let normalizedOrigin = Self.normalizeSiteOrigin(origin)
-		guard !normalizedOrigin.isEmpty else {
-			throw WorkspaceStoreError.invalidInput("Site permission origin must not be empty.")
-		}
-		try withTransaction {
-			let stmt = try prepare(
-				"""
-				INSERT INTO site_permissions (
-					profile_id, origin, permission_type, decision, updated_at
-				) VALUES (?, ?, ?, ?, ?)
-				ON CONFLICT(profile_id, origin, permission_type) DO UPDATE SET
-					decision = excluded.decision,
-					updated_at = excluded.updated_at;
-				"""
-			)
-			defer { sqlite3_finalize(stmt) }
-			bindUUID(stmt, index: 1, value: profileID)
-			bindString(stmt, index: 2, value: normalizedOrigin)
-			bindInt(stmt, index: 3, value: Int(permissionType))
-			bindInt(stmt, index: 4, value: Int(decision))
-			bindDate(stmt, index: 5, value: updatedAt)
-			try stepDone(stmt)
-		}
-	}
-
-	func listSitePermissions(profileID: UUID, origin: String? = nil) throws -> [SitePermissionRecord] {
-		let normalizedOrigin = origin.map(Self.normalizeSiteOrigin)
-		if let normalizedOrigin, normalizedOrigin.isEmpty {
-			return []
-		}
-		return try loadSitePermissions(profileID: profileID, origin: normalizedOrigin)
-	}
-
-	func deleteSitePermission(profileID: UUID, origin: String, permissionType: Int32) throws {
-		let normalizedOrigin = Self.normalizeSiteOrigin(origin)
-		guard !normalizedOrigin.isEmpty else { return }
-		try withTransaction {
-			let stmt = try prepare(
-				"DELETE FROM site_permissions WHERE profile_id = ? AND origin = ? AND permission_type = ?;"
-			)
-			defer { sqlite3_finalize(stmt) }
-			bindUUID(stmt, index: 1, value: profileID)
-			bindString(stmt, index: 2, value: normalizedOrigin)
-			bindInt(stmt, index: 3, value: Int(permissionType))
-			try stepDone(stmt)
-		}
-	}
-
-	func deleteOriginPermissions(profileID: UUID, origin: String) throws {
-		let normalizedOrigin = Self.normalizeSiteOrigin(origin)
-		guard !normalizedOrigin.isEmpty else { return }
-		try withTransaction {
-			let stmt = try prepare(
-				"DELETE FROM site_permissions WHERE profile_id = ? AND origin = ?;"
-			)
-			defer { sqlite3_finalize(stmt) }
-			bindUUID(stmt, index: 1, value: profileID)
-			bindString(stmt, index: 2, value: normalizedOrigin)
-			try stepDone(stmt)
-		}
-	}
-
 	// MARK: - Internal Browser Data Loaders
+
+	/// Loads bounded downloads for a profile snapshot, always retaining every
+	/// active `.inProgress` download regardless of total count or timestamp order.
+	func loadSnapshotDownloads(profileID: UUID, limit: Int) throws -> [DownloadRecord] {
+		guard limit > 0 else { return [] }
+		let activeStmt = try prepare(
+			"""
+			SELECT id, sdk_download_id, profile_id, file_name, target_path, mime_type,
+			       received_bytes, total_bytes, state, is_paused, started_at, updated_at
+			FROM downloads
+			WHERE profile_id = ? AND state = ?
+			ORDER BY updated_at DESC, rowid DESC;
+			"""
+		)
+		defer { sqlite3_finalize(activeStmt) }
+		bindUUID(activeStmt, index: 1, value: profileID)
+		bindString(activeStmt, index: 2, value: DownloadState.inProgress.rawValue)
+
+		var active: [DownloadRecord] = []
+		while true {
+			let rc = sqlite3_step(activeStmt)
+			if rc == SQLITE_ROW {
+				active.append(try readDownloadRow(activeStmt))
+			} else if rc == SQLITE_DONE {
+				break
+			} else {
+				throw lastSQLiteError()
+			}
+		}
+
+		let remainingBudget = max(0, limit - active.count)
+		guard remainingBudget > 0 else {
+			return DownloadRecord.boundedForSnapshot(active, limit: limit)
+		}
+
+		let inactiveStmt = try prepare(
+			"""
+			SELECT id, sdk_download_id, profile_id, file_name, target_path, mime_type,
+			       received_bytes, total_bytes, state, is_paused, started_at, updated_at
+			FROM downloads
+			WHERE profile_id = ? AND state != ?
+			ORDER BY updated_at DESC, rowid DESC
+			LIMIT ?;
+			"""
+		)
+		defer { sqlite3_finalize(inactiveStmt) }
+		bindUUID(inactiveStmt, index: 1, value: profileID)
+		bindString(inactiveStmt, index: 2, value: DownloadState.inProgress.rawValue)
+		bindInt(inactiveStmt, index: 3, value: remainingBudget)
+
+		var inactive: [DownloadRecord] = []
+		while true {
+			let rc = sqlite3_step(inactiveStmt)
+			if rc == SQLITE_ROW {
+				inactive.append(try readDownloadRow(inactiveStmt))
+			} else if rc == SQLITE_DONE {
+				break
+			} else {
+				throw lastSQLiteError()
+			}
+		}
+		return DownloadRecord.boundedForSnapshot(active + inactive, limit: limit)
+	}
 
 	func loadDownloads(profileID: UUID?, limit: Int?) throws -> [DownloadRecord] {
 		var sql = """
@@ -473,62 +465,5 @@ extension WorkspaceStore {
 			visitCount: visitCount,
 			lastVisitedAt: lastVisitedAt
 		)
-	}
-
-	func loadSitePermissions(profileID: UUID?, origin: String?) throws -> [SitePermissionRecord] {
-		var sql = """
-		SELECT profile_id, origin, permission_type, decision, updated_at
-		FROM site_permissions
-		"""
-		var clauses: [String] = []
-		if profileID != nil {
-			clauses.append("profile_id = ?")
-		}
-		if origin != nil {
-			clauses.append("origin = ?")
-		}
-		if !clauses.isEmpty {
-			sql += " WHERE " + clauses.joined(separator: " AND ")
-		}
-		sql += " ORDER BY origin ASC, permission_type ASC;"
-
-		let stmt = try prepare(sql)
-		defer { sqlite3_finalize(stmt) }
-		var bindIndex: Int32 = 1
-		if let profileID {
-			bindUUID(stmt, index: bindIndex, value: profileID)
-			bindIndex += 1
-		}
-		if let origin {
-			bindString(stmt, index: bindIndex, value: origin)
-		}
-
-		var result: [SitePermissionRecord] = []
-		while true {
-			let rc = sqlite3_step(stmt)
-			if rc == SQLITE_ROW {
-				guard let rowProfileID = try columnUUID(stmt, index: 0),
-				      let rowOrigin = columnString(stmt, index: 1),
-				      let permissionType = columnInt(stmt, index: 2),
-				      let decision = columnInt(stmt, index: 3),
-				      let updatedAt = columnDate(stmt, index: 4) else {
-					throw WorkspaceStoreError.corruptedData("Invalid site_permissions row.")
-				}
-				result.append(
-					SitePermissionRecord(
-						profileID: rowProfileID,
-						origin: rowOrigin,
-						permissionType: Int32(permissionType),
-						decision: Int32(decision),
-						updatedAt: updatedAt
-					)
-				)
-			} else if rc == SQLITE_DONE {
-				break
-			} else {
-				throw lastSQLiteError()
-			}
-		}
-		return result
 	}
 }

@@ -561,12 +561,8 @@ extension BrowserSessionCoordinator {
 		}
 
 		state.downloadRecordIDsBySDKID[dl.download_id] = record.id
-		if let existingIndex = state.snapshot.downloads.firstIndex(where: { $0.id == record.id }) {
-			state.snapshot.downloads[existingIndex] = record
-		} else {
-			state.snapshot.downloads.insert(record, at: 0)
-		}
-		state.snapshot.downloads.sort { $0.updatedAt > $1.updatedAt }
+		state.downloadProfileIDsByRecordID[record.id] = profileID
+		applyIncrementalDownloadUpdate(record)
 
 		let associatedTabID: UUID?
 		if mappedState == .inProgress {

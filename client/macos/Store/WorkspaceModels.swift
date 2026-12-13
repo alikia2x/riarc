@@ -509,37 +509,6 @@ struct ArchiveRecord: Identifiable, Codable, Equatable, Sendable {
 	}
 }
 
-struct ImportedBoostRecord: Identifiable, Codable, Equatable, Sendable {
-	var id: UUID
-	var profileID: UUID?
-	var hostPattern: String
-	var name: String
-	var css: String?
-	var js: String?
-	var isEnabled: Bool
-	var createdAt: Date
-
-	init(
-		id: UUID = UUID(),
-		profileID: UUID? = nil,
-		hostPattern: String,
-		name: String,
-		css: String? = nil,
-		js: String? = nil,
-		isEnabled: Bool = true,
-		createdAt: Date = Date()
-	) {
-		self.id = id
-		self.profileID = profileID
-		self.hostPattern = hostPattern
-		self.name = name
-		self.css = css
-		self.js = js
-		self.isEnabled = isEnabled
-		self.createdAt = createdAt
-	}
-}
-
 enum DownloadState: String, Codable, Equatable, Sendable {
 	case inProgress
 	case completed
@@ -602,6 +571,27 @@ struct DownloadRecord: Identifiable, Equatable, Sendable {
 		}
 		return URL(fileURLWithPath: targetPath)
 	}
+
+	/// Bounds per-profile downloads for in-memory snapshots while guaranteeing
+	/// active `.inProgress` downloads are never evicted regardless of count or age.
+	static func boundedForSnapshot(_ records: [DownloadRecord], limit: Int) -> [DownloadRecord] {
+		let sorted = records.sorted {
+			if $0.updatedAt != $1.updatedAt {
+				return $0.updatedAt > $1.updatedAt
+			}
+			return $0.id.uuidString < $1.id.uuidString
+		}
+		guard sorted.count > limit else { return sorted }
+		let active = sorted.filter { $0.state == .inProgress }
+		let remainingBudget = max(0, limit - active.count)
+		let inactive = sorted.filter { $0.state != .inProgress }.prefix(remainingBudget)
+		return (active + inactive).sorted {
+			if $0.updatedAt != $1.updatedAt {
+				return $0.updatedAt > $1.updatedAt
+			}
+			return $0.id.uuidString < $1.id.uuidString
+		}
+	}
 }
 
 struct HistoryEntryRecord: Identifiable, Equatable, Sendable {
@@ -661,10 +651,8 @@ struct WorkspaceSnapshot: Equatable, Sendable {
 	var items: [SidebarItemRecord]
 	var splitGroups: [SplitGroupRecord]
 	var archives: [ArchiveRecord]
-	var boosts: [ImportedBoostRecord]
 	var downloads: [DownloadRecord]
 	var historyEntries: [HistoryEntryRecord]
-	var sitePermissions: [SitePermissionRecord]
 	var activeSpaceID: UUID?
 	var collapsedPinnedSpaceIDs: Set<UUID>
 	var autoArchiveSchedule: AutoArchiveSchedule
@@ -676,10 +664,8 @@ struct WorkspaceSnapshot: Equatable, Sendable {
 		items: [SidebarItemRecord] = [],
 		splitGroups: [SplitGroupRecord] = [],
 		archives: [ArchiveRecord] = [],
-		boosts: [ImportedBoostRecord] = [],
 		downloads: [DownloadRecord] = [],
 		historyEntries: [HistoryEntryRecord] = [],
-		sitePermissions: [SitePermissionRecord] = [],
 		activeSpaceID: UUID? = nil,
 		collapsedPinnedSpaceIDs: Set<UUID> = [],
 		autoArchiveSchedule: AutoArchiveSchedule = .twelveHours,
@@ -690,10 +676,8 @@ struct WorkspaceSnapshot: Equatable, Sendable {
 		self.items = items
 		self.splitGroups = splitGroups
 		self.archives = archives
-		self.boosts = boosts
 		self.downloads = downloads
 		self.historyEntries = historyEntries
-		self.sitePermissions = sitePermissions
 		self.activeSpaceID = activeSpaceID
 		self.collapsedPinnedSpaceIDs = collapsedPinnedSpaceIDs
 		self.autoArchiveSchedule = autoArchiveSchedule

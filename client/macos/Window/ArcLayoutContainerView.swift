@@ -371,7 +371,7 @@ final class ArcLayoutContainerView: NSView {
         )
         if stageBorderView.frame != stageRect { stageBorderView.frame = stageRect }
         CATransaction.commit()
-        sidebar.frame = NSRect(x: inset, y: inset, width: presentation.width - inset, height: max(0, bounds.height - 2 * inset))
+        sidebar.frame = NSRect(x: inset, y: inset, width: presentation.width - inset, height: max(0, bounds.height - inset))
         sidebar.updatePresentationGeometry()
         layoutBezelProgressView()
         inlineURLBar.frame = bounds

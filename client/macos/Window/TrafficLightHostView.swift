@@ -1,184 +1,213 @@
 import AppKit
 
+/// Layout observer inside the sidebar header that tracks the window's native
+/// standard traffic-light buttons without moving them or touching AppKit SPI.
+/// Leaving AppKit in full control of button frames and tracking areas preserves
+/// native macOS spacing, group hover, Option-key zoom toggling, and green-button
+/// window-tiling hover menus on a plain `.titled, .fullSizeContentView` window.
 final class TrafficLightHostView: NSView {
-	private var buttons: [NSButton] = []
+	private static let buttonTypes: [NSWindow.ButtonType] = [
+		.closeButton,
+		.miniaturizeButton,
+		.zoomButton
+	]
+
 	private weak var browserWindow: NSWindow?
-	private var groupTrackingArea: NSTrackingArea?
-	private var windowObservers: [NSObjectProtocol] = []
-	private var flagsMonitor: Any?
-	private(set) var isGroupHovered = false
+	private var observers: [NSObjectProtocol] = []
+	private var isTransitioningFullScreen = false
+	private(set) var isSidebarPresented = true
+	private var lastReportedClusterRect: NSRect = .null
+	private var lastReportedContainerHeight: CGFloat = -1
+
+	var onMetricsChanged: ((NSRect) -> Void)?
+
+	var managedButtons: [NSButton] {
+		guard let window = browserWindow else { return [] }
+		return Self.buttonTypes.compactMap { window.standardWindowButton($0) }
+	}
 
 	func install(in window: NSWindow) {
-		guard browserWindow !== window || buttons.isEmpty else { return }
-		removeWindowObservers()
-		buttons.forEach { $0.removeFromSuperview() }
-		buttons.removeAll()
+		if browserWindow === window && !observers.isEmpty {
+			syncVisibilityAndMetrics()
+			return
+		}
+		removeObservers()
 		browserWindow = window
-		let kinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
-		for kind in kinds {
-			// The titlebar retains layout ownership of its buttons even after reparenting.
-			// Use independently created native controls so it cannot reposition this group.
-			window.standardWindowButton(kind)?.isHidden = true
-			guard let button = NSWindow.standardWindowButton(kind, for: window.styleMask) else { continue }
-			button.refusesFirstResponder = true
-			button.focusRingType = .none
-			button.target = window
-			switch kind {
-			case .closeButton: button.action = #selector(NSWindow.performClose(_:))
-			case .miniaturizeButton: button.action = #selector(NSWindow.performMiniaturize(_:))
-			default:
-				button.target = self
-				button.action = #selector(zoom(_:))
-			}
-			addSubview(button)
-			button.autoresizingMask = []
-			buttons.append(button)
-		}
-		installWindowObservers(for: window)
-		positionButtons()
-		updateTrackingAreas()
+		installObservers(for: window)
+		syncVisibilityAndMetrics()
 	}
 
-	// AppKit's native window button cells query their superview via `_mouseInGroup:`
-	// to synchronize close/minimize/zoom glyph hover across all three buttons.
-	@objc func _mouseInGroup(_ button: NSButton) -> Bool {
-		isGroupHovered
+	func setSidebarPresented(_ presented: Bool) {
+		guard isSidebarPresented != presented else { return }
+		isSidebarPresented = presented
+		syncVisibilityAndMetrics()
 	}
 
-	func setGroupHovered(_ hovered: Bool) {
-		guard isGroupHovered != hovered else { return }
-		isGroupHovered = hovered
-		refreshButtons()
-		if hovered {
-			installFlagsMonitorIfNeeded()
-		} else {
-			removeFlagsMonitor()
-		}
+	func endFullScreenTransition() {
+		isTransitioningFullScreen = false
+		syncVisibilityAndMetrics()
 	}
 
-	@objc private func zoom(_ sender: NSButton) {
-		if NSEvent.modifierFlags.contains(.option) {
-			browserWindow?.performZoom(sender)
-		} else {
-			browserWindow?.toggleFullScreen(sender)
-		}
-	}
-
-	override func layout() {
-		super.layout()
-		positionButtons()
-		updateTrackingAreas()
-	}
-
-	override func updateTrackingAreas() {
-		super.updateTrackingAreas()
-		if let groupTrackingArea {
-			removeTrackingArea(groupTrackingArea)
-		}
-		let rect = clusterBounds
-		var options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeAlways]
-		if let window {
-			let localPoint = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-			if rect.contains(localPoint) {
-				options.insert(.assumeInside)
-			}
-		}
-		let area = NSTrackingArea(rect: rect, options: options, owner: self, userInfo: nil)
-		addTrackingArea(area)
-		groupTrackingArea = area
-	}
-
-	override func mouseEntered(with event: NSEvent) {
-		setGroupHovered(true)
-	}
-
-	override func mouseExited(with event: NSEvent) {
-		setGroupHovered(false)
+	override func hitTest(_ point: NSPoint) -> NSView? {
+		nil
 	}
 
 	override func viewWillMove(toWindow newWindow: NSWindow?) {
 		super.viewWillMove(toWindow: newWindow)
 		if newWindow == nil {
-			setGroupHovered(false)
-			removeFlagsMonitor()
+			removeObservers()
 		}
 	}
 
-	private var clusterBounds: NSRect {
-		let union = buttons.reduce(NSRect.null) { $0.union($1.frame) }
-		return union.isNull ? bounds : union
-	}
-
-	private func positionButtons() {
-		for (index, button) in buttons.enumerated() {
-			button.setFrameOrigin(NSPoint(x: CGFloat(index) * 20, y: ((bounds.height - button.frame.height) / 2).rounded()))
+	override func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		if let window, window === browserWindow {
+			if observers.isEmpty {
+				installObservers(for: window)
+			}
+			syncVisibilityAndMetrics()
 		}
 	}
 
-	private static let mouseEnteredOrExitedSelector = NSSelectorFromString("mouseEnteredOrExited")
-	private static let flagsChangedSelector = NSSelectorFromString("flagsChanged")
-
-	private func refreshButtons(flagsChanged: Bool = false) {
+	func measuredClusterRect(in targetView: NSView) -> NSRect? {
+		guard let window = browserWindow, window === targetView.window else { return nil }
+		let buttons = Self.buttonTypes.compactMap { window.standardWindowButton($0) }
+		guard !buttons.isEmpty else { return nil }
+		var union = NSRect.null
 		for button in buttons {
-			if flagsChanged && button.responds(to: Self.flagsChangedSelector) {
-				button.perform(Self.flagsChangedSelector)
+			let rectInWindow = button.convert(button.bounds, to: nil)
+			let rectInTarget = targetView.convert(rectInWindow, from: nil)
+			union = union.union(rectInTarget)
+		}
+		guard !union.isNull, union.width > 0, union.height > 0 else { return nil }
+		return union
+	}
+
+	func syncVisibilityAndMetrics() {
+		guard let window = browserWindow, window === self.window else { return }
+		let buttons = Self.buttonTypes.compactMap { window.standardWindowButton($0) }
+		guard !buttons.isEmpty else { return }
+
+		let inFullScreen = window.styleMask.contains(.fullScreen) || isTransitioningFullScreen
+		let shouldHide = !inFullScreen && !isSidebarPresented
+		for button in buttons where button.isHidden != shouldHide {
+			button.isHidden = shouldHide
+		}
+
+		guard !inFullScreen, let container = superview else { return }
+		if let clusterRect = measuredClusterRect(in: container) {
+			if frame != clusterRect {
+				frame = clusterRect
 			}
-			if button.responds(to: Self.mouseEnteredOrExitedSelector) {
-				button.perform(Self.mouseEnteredOrExitedSelector)
+			let containerHeight = container.bounds.height
+			if lastReportedClusterRect != clusterRect || lastReportedContainerHeight != containerHeight {
+				lastReportedClusterRect = clusterRect
+				lastReportedContainerHeight = containerHeight
+				onMetricsChanged?(clusterRect)
 			}
-			button.needsDisplay = true
-			button.setNeedsDisplay(button.bounds)
 		}
 	}
 
-	private func installWindowObservers(for window: NSWindow) {
+	private func installObservers(for window: NSWindow) {
 		let center = NotificationCenter.default
-		let names: [Notification.Name] = [
-			NSWindow.didBecomeKeyNotification,
-			NSWindow.didResignKeyNotification,
-			NSWindow.didBecomeMainNotification,
-			NSWindow.didResignMainNotification
-		]
-		windowObservers = names.map { name in
-			center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-				guard let self else { return }
-				if let currentWindow = self.window {
-					let localPoint = self.convert(currentWindow.mouseLocationOutsideOfEventStream, from: nil)
-					if !self.clusterBounds.contains(localPoint) {
-						self.setGroupHovered(false)
-					}
+		var created: [NSObjectProtocol] = []
+
+		if let titlebarView = Self.buttonTypes.compactMap({ window.standardWindowButton($0) }).first?.superview {
+			titlebarView.postsFrameChangedNotifications = true
+			created.append(
+				center.addObserver(
+					forName: NSView.frameDidChangeNotification,
+					object: titlebarView,
+					queue: .main
+				) { [weak self] _ in
+					self?.syncVisibilityAndMetrics()
 				}
-				self.refreshButtons()
+			)
+			if let titlebarContainer = titlebarView.superview {
+				titlebarContainer.postsFrameChangedNotifications = true
+				created.append(
+					center.addObserver(
+						forName: NSView.frameDidChangeNotification,
+						object: titlebarContainer,
+						queue: .main
+					) { [weak self] _ in
+						self?.syncVisibilityAndMetrics()
+					}
+				)
 			}
 		}
-	}
 
-	private func removeWindowObservers() {
-		windowObservers.forEach { NotificationCenter.default.removeObserver($0) }
-		windowObservers.removeAll()
-	}
-
-	private func installFlagsMonitorIfNeeded() {
-		guard flagsMonitor == nil else { return }
-		flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-			guard let self, self.isGroupHovered else { return event }
-			self.refreshButtons(flagsChanged: true)
-			return event
+		let metricNames: [Notification.Name] = [
+			NSWindow.didResizeNotification,
+			NSWindow.didEndLiveResizeNotification,
+			NSWindow.didChangeBackingPropertiesNotification,
+			NSWindow.didBecomeKeyNotification
+		]
+		for name in metricNames {
+			created.append(
+				center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+					self?.syncVisibilityAndMetrics()
+				}
+			)
 		}
+
+		created.append(
+			center.addObserver(
+				forName: NSWindow.willEnterFullScreenNotification,
+				object: window,
+				queue: .main
+			) { [weak self] _ in
+				guard let self else { return }
+				self.isTransitioningFullScreen = true
+				self.syncVisibilityAndMetrics()
+			}
+		)
+
+		created.append(
+			center.addObserver(
+				forName: NSWindow.didEnterFullScreenNotification,
+				object: window,
+				queue: .main
+			) { [weak self] _ in
+				self?.endFullScreenTransition()
+			}
+		)
+
+		created.append(
+			center.addObserver(
+				forName: NSWindow.willExitFullScreenNotification,
+				object: window,
+				queue: .main
+			) { [weak self] _ in
+				guard let self else { return }
+				self.isTransitioningFullScreen = true
+				self.syncVisibilityAndMetrics()
+			}
+		)
+
+		created.append(
+			center.addObserver(
+				forName: NSWindow.didExitFullScreenNotification,
+				object: window,
+				queue: .main
+			) { [weak self] _ in
+				guard let self else { return }
+				self.endFullScreenTransition()
+				DispatchQueue.main.async { [weak self] in
+					self?.syncVisibilityAndMetrics()
+				}
+			}
+		)
+
+		observers = created
 	}
 
-	private func removeFlagsMonitor() {
-		if let flagsMonitor {
-			NSEvent.removeMonitor(flagsMonitor)
-			self.flagsMonitor = nil
-		}
+	private func removeObservers() {
+		observers.forEach { NotificationCenter.default.removeObserver($0) }
+		observers.removeAll()
 	}
 
 	deinit {
-		removeWindowObservers()
-		removeFlagsMonitor()
-		if let groupTrackingArea {
-			removeTrackingArea(groupTrackingArea)
-		}
+		removeObservers()
 	}
 }

@@ -64,10 +64,16 @@ extension BrowserSessionCoordinator {
 			}
 		}
 		let associatedTabID = state.downloadTabItemIDsByRecordID.removeValue(forKey: id)
+		state.downloadProfileIDsByRecordID.removeValue(forKey: id)
 		state.dismissedStackDownloadIDs.remove(id)
 		do {
 			try store.deleteDownload(id: id)
 			state.snapshot.downloads.removeAll { $0.id == id }
+			let refreshed = try store.loadSnapshotDownloads(
+				profileID: record.profileID,
+				limit: WorkspaceStore.snapshotDownloadLimitPerProfile
+			)
+			replaceProfileDownloads(profileID: record.profileID, downloads: refreshed)
 			if let associatedTabID {
 				syncDownloadExemption(forTabItemID: associatedTabID)
 			}
@@ -79,17 +85,29 @@ extension BrowserSessionCoordinator {
 
 	func clearCompletedDownloads() {
 		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else { return }
-		let clearedIDs = Set(
+		let survivingActiveIDs = Set(
+			state.snapshot.downloads
+				.filter { $0.profileID == profileID && $0.state == .inProgress }
+				.map(\.id)
+		)
+		var clearedIDs = Set(
 			state.snapshot.downloads
 				.filter { $0.profileID == profileID && $0.state != .inProgress }
 				.map(\.id)
 		)
+		for (recordID, trackedProfileID) in state.downloadProfileIDsByRecordID
+			where trackedProfileID == profileID && !survivingActiveIDs.contains(recordID) {
+			clearedIDs.insert(recordID)
+		}
 		do {
 			try store.clearCompletedDownloads(profileID: profileID)
-			state.snapshot.downloads.removeAll { clearedIDs.contains($0.id) }
+			state.snapshot.downloads.removeAll {
+				$0.profileID == profileID && !survivingActiveIDs.contains($0.id)
+			}
 			state.dismissedStackDownloadIDs.subtract(clearedIDs)
 			for recordID in clearedIDs {
 				state.downloadTabItemIDsByRecordID.removeValue(forKey: recordID)
+				state.downloadProfileIDsByRecordID.removeValue(forKey: recordID)
 			}
 			for (sdkID, recordID) in state.downloadRecordIDsBySDKID where clearedIDs.contains(recordID) {
 				state.downloadRecordIDsBySDKID.removeValue(forKey: sdkID)
@@ -105,6 +123,7 @@ extension BrowserSessionCoordinator {
 		      record.state != .inProgress else {
 			return
 		}
+		state.downloadProfileIDsByRecordID[id] = record.profileID
 		state.dismissedStackDownloadIDs.insert(id)
 		refresh()
 	}
@@ -343,16 +362,19 @@ extension BrowserSessionCoordinator {
 	}
 
 	func showHistoryView() {
+		try? reloadSnapshot(refreshing: [.history])
 		state.historyPresentationToken &+= 1
 		refresh()
 	}
 
 	func showDownloadsView() {
+		try? reloadSnapshot(refreshing: [.downloads])
 		state.downloadsPresentationToken &+= 1
 		refresh()
 	}
 
 	func openLibraryView() {
+		try? reloadSnapshot(refreshing: .all)
 		state.libraryPresentationToken &+= 1
 		refresh()
 	}
@@ -463,18 +485,6 @@ extension BrowserSessionCoordinator {
 		refresh()
 	}
 
-	func toggleBoostEnabled(_ boostID: UUID) {
-		guard let index = state.snapshot.boosts.firstIndex(where: { $0.id == boostID }) else { return }
-		let nextEnabled = !state.snapshot.boosts[index].isEnabled
-		do {
-			try store.setBoostEnabled(boostID: boostID, isEnabled: nextEnabled)
-			state.snapshot.boosts[index].isEnabled = nextEnabled
-			refresh()
-		} catch {
-			reportStoreError(error, operation: "toggle boost")
-		}
-	}
-
 	func clearSiteData(origin: String) {
 		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
 		      let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin) else { return }
@@ -488,9 +498,11 @@ extension BrowserSessionCoordinator {
 		}
 		do {
 			try store.deleteOriginHistory(profileID: profileID, origin: normalizedOrigin)
-			state.snapshot.historyEntries.removeAll {
-				$0.profileID == profileID && URLCleaner.normalizedOrigin(for: $0.url) == normalizedOrigin
-			}
+			let refreshed = try store.listHistoryEntries(
+				profileID: profileID,
+				limit: WorkspaceStore.snapshotHistoryLimitPerProfile
+			)
+			replaceProfileHistoryEntries(profileID: profileID, entries: refreshed)
 		} catch {
 			reportStoreError(error, operation: "clear site data")
 			return
@@ -616,6 +628,23 @@ extension BrowserSessionCoordinator {
 			profileEntries = Array(profileEntries.prefix(WorkspaceStore.snapshotHistoryLimitPerProfile))
 		}
 		replaceProfileHistoryEntries(profileID: entry.profileID, entries: profileEntries)
+	}
+
+	func applyIncrementalDownloadUpdate(_ record: DownloadRecord) {
+		var profileDownloads = state.snapshot.downloads.filter {
+			$0.profileID == record.profileID && $0.id != record.id
+		}
+		profileDownloads.append(record)
+		let bounded = DownloadRecord.boundedForSnapshot(
+			profileDownloads,
+			limit: WorkspaceStore.snapshotDownloadLimitPerProfile
+		)
+		replaceProfileDownloads(profileID: record.profileID, downloads: bounded)
+	}
+
+	private func replaceProfileDownloads(profileID: UUID, downloads: [DownloadRecord]) {
+		state.snapshot.downloads.removeAll { $0.profileID == profileID }
+		state.snapshot.downloads.append(contentsOf: downloads)
 	}
 
 	private func replaceProfileHistoryEntries(profileID: UUID, entries: [HistoryEntryRecord]) {

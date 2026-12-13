@@ -132,12 +132,11 @@ enum ChromeImporter {
 			}
 		}
 
-		let referencedProfiles = resolver.filterCreatedProfiles(referencedBy: spaces, items: items, boosts: [])
+		let referencedProfiles = resolver.filterCreatedProfiles(referencedBy: spaces, items: items)
 		return WorkspaceImportPlan(
 			profiles: referencedProfiles,
 			spaces: spaces,
 			items: items,
-			boosts: [],
 			activeSpaceID: spaces.first?.id
 		)
 	}

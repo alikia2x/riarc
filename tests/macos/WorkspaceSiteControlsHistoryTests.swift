@@ -245,7 +245,7 @@ enum WorkspaceSiteControlsHistoryTests {
 		testV3ToV4MigrationAndStoreCRUD()
 		testCoordinatorHistoryRecordingTitleUpdateAndCommands()
 		testHistoryNavigationGuardsAndURLScopedTitles()
-		testPermissionsClearSiteDataAndBoosts()
+		testPermissionsAndClearSiteData()
 		testSidebarViewModelHelpersAndForwarding()
 	}
 
@@ -386,8 +386,8 @@ enum WorkspaceSiteControlsHistoryTests {
 		do {
 			let store = try WorkspaceStore(databaseURL: dbURL)
 			let migrated = try store.loadSnapshot()
-			precondition(migrated.profiles.count == 2 && migrated.items.count == 1 && migrated.boosts.count == 1 && migrated.downloads.count == 1,
-			             "v3 -> v4 migration must preserve all v3 records")
+			precondition(migrated.profiles.count == 2 && migrated.items.count == 1 && migrated.downloads.count == 1,
+			             "v3 -> v6 migration must preserve all v3 records cleanly")
 
 			// History CRUD
 			let t1 = Date(timeIntervalSince1970: 1_760_000_100)
@@ -427,60 +427,17 @@ enum WorkspaceSiteControlsHistoryTests {
 			let otherAfterClearCount = try store.searchHistory(profileID: otherProfileID, query: "").count
 			precondition(afterClearIsEmpty)
 			precondition(otherAfterClearCount == 1)
-
-			// Site permissions CRUD
-			try store.upsertSitePermission(
-				profileID: profileID,
-				origin: "https://App.Example:443/path",
-				permissionType: Int32(RI_PERMISSION_GEOLOCATION.rawValue),
-				decision: Int32(RI_PERMISSION_ALLOW_PERSISTENT.rawValue),
-				updatedAt: t1
-			)
-			try store.upsertSitePermission(
-				profileID: profileID,
-				origin: "https://app.example",
-				permissionType: Int32(RI_PERMISSION_NOTIFICATIONS.rawValue),
-				decision: Int32(RI_PERMISSION_DENY.rawValue),
-				updatedAt: t2
-			)
-			try store.upsertSitePermission(
-				profileID: profileID,
-				origin: "https://other.example",
-				permissionType: Int32(RI_PERMISSION_AUDIO_CAPTURE.rawValue),
-				decision: Int32(RI_PERMISSION_DENY.rawValue),
-				updatedAt: t2
-			)
-			let appPerms = try store.listSitePermissions(profileID: profileID, origin: "https://app.example")
-			precondition(appPerms.count == 2 && appPerms.allSatisfy { $0.origin == "https://app.example" })
-			precondition(appPerms[0].id == "\(profileID.uuidString):https://app.example:\(appPerms[0].permissionType)")
-
-			try store.deleteSitePermission(
-				profileID: profileID,
-				origin: "https://app.example",
-				permissionType: Int32(RI_PERMISSION_GEOLOCATION.rawValue)
-			)
-			let remainingAppPerms = try store.listSitePermissions(profileID: profileID, origin: "https://app.example")
-			precondition(remainingAppPerms.count == 1)
-
-			try store.deleteOriginPermissions(profileID: profileID, origin: "https://app.example")
-			let clearedAppPerms = try store.listSitePermissions(profileID: profileID, origin: "https://app.example")
-			let remainingProfilePerms = try store.listSitePermissions(profileID: profileID)
-			precondition(clearedAppPerms.isEmpty)
-			precondition(remainingProfilePerms.count == 1)
-
-			// Boost toggle persistence
-			try store.setBoostEnabled(boostID: boostID, isEnabled: false)
 			store.close()
 
-			let reopened = try WorkspaceStore(databaseURL: dbURL)
-			let reloaded = try reopened.loadSnapshot()
-			precondition(reloaded.boosts.first(where: { $0.id == boostID })?.isEnabled == false,
-			             "imported_boosts.is_enabled must persist across store reopen")
-			reopened.close()
-
+			// Legacy imported_boosts table and rows remain intact in SQLite for backwards compatibility.
 			var verifyDB: OpaquePointer?
 			precondition(sqlite3_open_v2(dbURL.path, &verifyDB, SQLITE_OPEN_READONLY, nil) == SQLITE_OK && verifyDB != nil)
 			defer { sqlite3_close_v2(verifyDB) }
+			var boostStmt: OpaquePointer?
+			precondition(sqlite3_prepare_v2(verifyDB, "SELECT COUNT(*) FROM imported_boosts;", -1, &boostStmt, nil) == SQLITE_OK && boostStmt != nil)
+			defer { sqlite3_finalize(boostStmt) }
+			precondition(sqlite3_step(boostStmt) == SQLITE_ROW && sqlite3_column_int64(boostStmt, 0) == 1,
+			             "legacy imported_boosts rows must remain intact across schema migration")
 			var stmt: OpaquePointer?
 			precondition(sqlite3_prepare_v2(verifyDB, "SELECT MAX(version) FROM schema_migrations;", -1, &stmt, nil) == SQLITE_OK && stmt != nil)
 			defer { sqlite3_finalize(stmt) }
@@ -515,7 +472,7 @@ enum WorkspaceSiteControlsHistoryTests {
 		space.activeItemID = tab.id
 
 		let store = try! WorkspaceStore(databaseURL: dbURL)
-		try! store.applyImport(profiles: [profile], spaces: [space], items: [tab], boosts: [], setActiveSpaceID: space.id)
+		try! store.applyImport(profiles: [profile], spaces: [space], items: [tab], setActiveSpaceID: space.id)
 
 		SiteControlsMockSDK.reset()
 		var api = SiteControlsMockSDK.makeAPI()
@@ -640,7 +597,7 @@ enum WorkspaceSiteControlsHistoryTests {
 		space.activeItemID = todayTab.id
 
 		let store = try! WorkspaceStore(databaseURL: dbURL)
-		try! store.applyImport(profiles: [profile], spaces: [space], items: [todayTab, pinnedTab], boosts: [], setActiveSpaceID: space.id)
+		try! store.applyImport(profiles: [profile], spaces: [space], items: [todayTab, pinnedTab], setActiveSpaceID: space.id)
 		try! store.recordHistoryVisit(
 			profileID: profile.id,
 			url: "https://anchor.example/docs",
@@ -726,9 +683,9 @@ enum WorkspaceSiteControlsHistoryTests {
 		}
 	}
 
-	// MARK: - 4. Permissions, Clear Site Data & Boost Toggles
+	// MARK: - 4. Permissions & Clear Site Data
 
-	static func testPermissionsClearSiteDataAndBoosts() {
+	static func testPermissionsAndClearSiteData() {
 		let tempDir = makeTempDir()
 		defer { try? FileManager.default.removeItem(at: tempDir) }
 		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
@@ -760,29 +717,11 @@ enum WorkspaceSiteControlsHistoryTests {
 		)
 		space.activeItemID = appTab.id
 
-		let matchingBoost = ImportedBoostRecord(
-			profileID: profile.id,
-			hostPattern: "*.example",
-			name: "Dark Accent",
-			css: "body { color: white; }",
-			isEnabled: true,
-			createdAt: nowDate
-		)
-		let unrelatedBoost = ImportedBoostRecord(
-			profileID: profile.id,
-			hostPattern: "unrelated.org",
-			name: "Unrelated",
-			css: "body {}",
-			isEnabled: true,
-			createdAt: nowDate
-		)
-
 		let store = try! WorkspaceStore(databaseURL: dbURL)
 		try! store.applyImport(
 			profiles: [profile],
 			spaces: [space],
 			items: [appTab, otherTab],
-			boosts: [matchingBoost, unrelatedBoost],
 			setActiveSpaceID: space.id
 		)
 		try! store.recordHistoryVisit(profileID: profile.id, url: "https://app.example/dashboard", title: "App", visitedAt: nowDate)
@@ -807,7 +746,6 @@ enum WorkspaceSiteControlsHistoryTests {
 			// Verify active site snapshot state.
 			let initialSnapshot = coordinator.sidebarView.model.snapshot
 			precondition(initialSnapshot.activeSiteOrigin == "https://app.example")
-			precondition(initialSnapshot.activeSiteBoosts.map(\.id) == [matchingBoost.id])
 
 			// Persist ALLOW_PERSISTENT and DENY on respondToPermission, skip ALLOW_ONCE.
 			SiteControlsMockSDK.emitPermissionRequested(
@@ -838,8 +776,14 @@ enum WorkspaceSiteControlsHistoryTests {
 			coordinator.respondToPermission(requestID: 9003, decision: RI_PERMISSION_DENY)
 
 			// Chromium HostContentSettingsMap is the source of truth for site permissions (no SQLite split-brain).
-			let storedPerms = try! store.listSitePermissions(profileID: profile.id, origin: "https://app.example")
-			precondition(storedPerms.isEmpty, "runtime site permissions must live in Chromium HostContentSettingsMap, not SQLite")
+			var checkDB: OpaquePointer?
+			precondition(sqlite3_open_v2(dbURL.path, &checkDB, SQLITE_OPEN_READONLY, nil) == SQLITE_OK && checkDB != nil)
+			var countStmt: OpaquePointer?
+			precondition(sqlite3_prepare_v2(checkDB, "SELECT COUNT(*) FROM site_permissions;", -1, &countStmt, nil) == SQLITE_OK && countStmt != nil)
+			precondition(sqlite3_step(countStmt) == SQLITE_ROW && sqlite3_column_int64(countStmt, 0) == 0,
+			             "runtime site permissions must live in Chromium HostContentSettingsMap, not SQLite")
+			sqlite3_finalize(countStmt)
+			sqlite3_close_v2(checkDB)
 			precondition(coordinator.sidebarView.model.snapshot.activeSitePermissions.count == 2)
 
 			// Repeated refresh() ticks for the same (profile, origin) must use the cached permissions without polling Chromium.
@@ -914,34 +858,39 @@ enum WorkspaceSiteControlsHistoryTests {
 				"clearSiteData must use Chromium BrowsingDataRemover instead of JS localStorage.clear()"
 			)
 
-			// Toggle boost via SidebarViewModel and verify SQLite persistence across reopen.
-			coordinator.sidebarView.model.toggleBoost(matchingBoost.id)
-			precondition(coordinator.sidebarView.model.snapshot.activeSiteBoosts.first?.isEnabled == false)
+			// Verify clearSiteData refills bounded historyEntries from SQLite when >snapshotHistoryLimitPerProfile entries exist.
+			for i in 0..<WorkspaceStore.snapshotHistoryLimitPerProfile {
+				_ = try! store.recordHistoryVisit(
+					profileID: profile.id,
+					url: "https://keep.example/page/\(i)",
+					title: "Keep \(i)",
+					visitedAt: nowDate.addingTimeInterval(TimeInterval(i + 10))
+				)
+			}
+			_ = try! store.recordHistoryVisit(
+				profileID: profile.id,
+				url: "https://wipe.example/top",
+				title: "Wipe Top",
+				visitedAt: nowDate.addingTimeInterval(1000)
+			)
+			try! coordinator.reloadSnapshot(refreshing: [.history])
+			precondition(coordinator.snapshot.historyEntries.count == WorkspaceStore.snapshotHistoryLimitPerProfile)
+			coordinator.clearSiteData(origin: "https://wipe.example")
+			precondition(
+				coordinator.snapshot.historyEntries.count == WorkspaceStore.snapshotHistoryLimitPerProfile,
+				"clearSiteData must refill bounded historyEntries from SQLite after deleting an origin"
+			)
+			precondition(
+				!coordinator.snapshot.historyEntries.contains(where: { $0.url == "https://wipe.example/top" }),
+				"cleared origin must be absent from refilled historyEntries"
+			)
 		}
-
-		let reopened = try! WorkspaceStore(databaseURL: dbURL)
-		let reloaded = try! reopened.loadSnapshot()
-		precondition(reloaded.boosts.first(where: { $0.id == matchingBoost.id })?.isEnabled == false,
-		             "toggled boost state must persist across store reopen")
-		reopened.close()
 	}
 
 	// MARK: - 5. SidebarViewModel Helpers & Forwarding
 
 	static func testSidebarViewModelHelpersAndForwarding() {
 		let profileID = UUID()
-		let b1 = ImportedBoostRecord(profileID: profileID, hostPattern: "*.github.com", name: "GitHub Clean")
-		let b2 = ImportedBoostRecord(profileID: profileID, hostPattern: "docs.swift.org", name: "Swift Docs")
-		let b3 = ImportedBoostRecord(profileID: profileID, hostPattern: "github.com", name: "GitHub Exact")
-
-		let gistMatches = SidebarViewModel.matchingBoosts(forHost: "gist.github.com", in: [b1, b2, b3])
-		precondition(gistMatches.map(\.id) == [b1.id], "*.github.com must match subdomain gist.github.com")
-
-		let apexMatches = SidebarViewModel.matchingBoosts(forHost: "github.com", in: [b1, b2, b3])
-		precondition(apexMatches.map(\.id) == [b1.id, b3.id], "*.github.com and exact github.com must both match github.com")
-
-		precondition(SidebarViewModel.matchingBoosts(forHost: "notgithub.com", in: [b1, b2, b3]).isEmpty)
-		precondition(SidebarViewModel.matchingBoosts(forHost: nil, in: [b1, b2, b3]).isEmpty)
 
 		let h1 = HistoryEntryRecord(profileID: profileID, url: "https://swift.org/blog", title: "Swift Blog")
 		let h2 = HistoryEntryRecord(profileID: profileID, url: "https://example.org", title: "Example")
@@ -957,7 +906,6 @@ enum WorkspaceSiteControlsHistoryTests {
 		model.setSitePermission(origin: "https://example.com", permissionType: 1, decision: 2)
 		model.resetSitePermission(origin: "https://example.com", permissionType: 1)
 		model.clearSiteData(origin: "https://example.com")
-		model.toggleBoost(b1.id)
 		model.openHistoryURL(h1.url)
 		model.deleteHistoryEntry(h1.id)
 		model.clearHistory()
@@ -976,7 +924,6 @@ enum WorkspaceSiteControlsHistoryTests {
 		precondition(delegate.setPermissions.count == 1 && delegate.setPermissions[0] == ("https://example.com", 1, 2))
 		precondition(delegate.resetPermissions.count == 1 && delegate.resetPermissions[0] == ("https://example.com", 1))
 		precondition(delegate.clearedSiteDataOrigins == ["https://example.com"])
-		precondition(delegate.toggledBoostIDs == [b1.id])
 		precondition(delegate.openedHistoryURLs == [h1.url])
 		precondition(delegate.deletedHistoryIDs == [h1.id])
 		precondition(delegate.clearedHistoryCount == 1)

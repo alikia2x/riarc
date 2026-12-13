@@ -69,7 +69,6 @@ enum WorkspaceBrowserParityTests {
 			profiles: [profile],
 			spaces: [spaceA, spaceB],
 			items: [tabA1, tabA2, tabB1],
-			boosts: [],
 			setActiveSpaceID: spaceA.id
 		)
 		seed.close()
@@ -756,7 +755,6 @@ enum WorkspaceBrowserParityTests {
 			profiles: [profile],
 			spaces: [spaceA, spaceB],
 			items: [tabA1, tabA2, dormantTab, tabB1],
-			boosts: [],
 			setActiveSpaceID: spaceA.id
 		)
 		seed1.close()
@@ -824,7 +822,6 @@ enum WorkspaceBrowserParityTests {
 			profiles: [profile],
 			spaces: [spaceA, spaceB],
 			items: [tabA1, tabB1],
-			boosts: [],
 			setActiveSpaceID: spaceA.id
 		)
 		seed2.close()

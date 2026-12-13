@@ -254,7 +254,6 @@ extension WorkspaceStore {
 		spaces: [SpaceRecord],
 		items: [SidebarItemRecord],
 		splitGroups: [SplitGroupRecord] = [],
-		boosts: [ImportedBoostRecord],
 		setActiveSpaceID: UUID? = nil
 	) throws {
 		try withTransaction {
@@ -297,10 +296,6 @@ extension WorkspaceStore {
 				try insertItemRow(item)
 			}
 
-			for boost in boosts {
-				try insertBoostRow(boost)
-			}
-
 			if let setActiveSpaceID {
 				guard try spaceExists(id: setActiveSpaceID) else {
 					throw WorkspaceStoreError.notFound("space \(setActiveSpaceID.uuidString)")
@@ -310,18 +305,7 @@ extension WorkspaceStore {
 		}
 	}
 
-	func setBoostEnabled(boostID: UUID, isEnabled: Bool) throws {
-		try withTransaction {
-			let stmt = try prepare("UPDATE imported_boosts SET is_enabled = ? WHERE id = ?;")
-			defer { sqlite3_finalize(stmt) }
-			bindBool(stmt, index: 1, value: isEnabled)
-			bindUUID(stmt, index: 2, value: boostID)
-			try stepDone(stmt)
-			try requireChanges(entity: "boost", id: boostID)
-		}
-	}
-
-	// MARK: - Internal Archive & Boost Helpers
+	// MARK: - Internal Archive Helpers
 
 	func insertArchiveRow(_ record: ArchiveRecord) throws {
 		let stmt = try prepare(
@@ -345,26 +329,6 @@ extension WorkspaceStore {
 		bindString(stmt, index: 9, value: record.originalFolderTitle)
 		bindInt(stmt, index: 10, value: record.originalSortOrder)
 		bindDate(stmt, index: 11, value: record.archivedAt)
-		try stepDone(stmt)
-	}
-
-	func insertBoostRow(_ boost: ImportedBoostRecord) throws {
-		let stmt = try prepare(
-			"""
-			INSERT INTO imported_boosts (
-				id, profile_id, host_pattern, name, css, js, is_enabled, created_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
-			"""
-		)
-		defer { sqlite3_finalize(stmt) }
-		bindUUID(stmt, index: 1, value: boost.id)
-		bindUUID(stmt, index: 2, value: boost.profileID)
-		bindString(stmt, index: 3, value: boost.hostPattern)
-		bindString(stmt, index: 4, value: boost.name)
-		bindString(stmt, index: 5, value: boost.css)
-		bindString(stmt, index: 6, value: boost.js)
-		bindBool(stmt, index: 7, value: boost.isEnabled)
-		bindDate(stmt, index: 8, value: boost.createdAt)
 		try stepDone(stmt)
 	}
 
@@ -456,46 +420,5 @@ extension WorkspaceStore {
 			originalSortOrder: columnInt(stmt, index: 9),
 			archivedAt: archivedAt
 		)
-	}
-
-	func loadBoosts() throws -> [ImportedBoostRecord] {
-		let stmt = try prepare(
-			"""
-			SELECT id, profile_id, host_pattern, name, css, js, is_enabled, created_at
-			FROM imported_boosts
-			ORDER BY created_at ASC;
-			"""
-		)
-		defer { sqlite3_finalize(stmt) }
-
-		var result: [ImportedBoostRecord] = []
-		while true {
-			let rc = sqlite3_step(stmt)
-			if rc == SQLITE_ROW {
-				guard let id = try columnUUID(stmt, index: 0),
-				      let hostPattern = columnString(stmt, index: 2),
-				      let name = columnString(stmt, index: 3),
-				      let createdAt = columnDate(stmt, index: 7) else {
-					throw WorkspaceStoreError.corruptedData("Invalid imported_boosts row.")
-				}
-				result.append(
-					ImportedBoostRecord(
-						id: id,
-						profileID: try columnUUID(stmt, index: 1),
-						hostPattern: hostPattern,
-						name: name,
-						css: columnString(stmt, index: 4),
-						js: columnString(stmt, index: 5),
-						isEnabled: columnBool(stmt, index: 6),
-						createdAt: createdAt
-					)
-				)
-			} else if rc == SQLITE_DONE {
-				break
-			} else {
-				throw lastSQLiteError()
-			}
-		}
-		return result
 	}
 }

@@ -332,7 +332,6 @@ enum WorkspaceSplitViewTests {
 			spaces: plan.spaces,
 			items: plan.items,
 			splitGroups: plan.splitGroups,
-			boosts: plan.boosts,
 			setActiveSpaceID: plan.activeSpaceID
 		)
 		let snapshot = try! store.loadSnapshot()
@@ -1007,7 +1006,7 @@ enum WorkspaceSplitViewTests {
 		let s1 = SpaceRecord(profileID: p1.id, name: "Work", theme: .ocean, sortOrder: 0)
 		let t1 = SidebarItemRecord(profileID: p1.id, spaceID: s1.id, section: .today, kind: .tab, title: "T1", currentURL: "https://t1.example/", sortOrder: 0)
 		let t2 = SidebarItemRecord(profileID: p1.id, spaceID: s1.id, section: .today, kind: .tab, title: "T2", currentURL: "https://t2.example/", sortOrder: 1)
-		try! seed1.applyImport(profiles: [p1], spaces: [s1], items: [t1, t2], boosts: [], setActiveSpaceID: s1.id)
+		try! seed1.applyImport(profiles: [p1], spaces: [s1], items: [t1, t2], setActiveSpaceID: s1.id)
 		seed1.close()
 
 		MockSplitSDK.reset()
@@ -1040,7 +1039,7 @@ enum WorkspaceSplitViewTests {
 		// D2. createNewSplitPane SQLite failure rolls back split_groups + items + created handles.
 		let db2URL = tempDir.appendingPathComponent("atomic-split.sqlite")
 		let seed2 = try! WorkspaceStore(databaseURL: db2URL)
-		try! seed2.applyImport(profiles: [p1], spaces: [s1], items: [t1, t2], boosts: [], setActiveSpaceID: s1.id)
+		try! seed2.applyImport(profiles: [p1], spaces: [s1], items: [t1, t2], setActiveSpaceID: s1.id)
 		seed2.close()
 
 		MockSplitSDK.reset()
@@ -1072,7 +1071,7 @@ enum WorkspaceSplitViewTests {
 		// D3. promotePeekToTodayTab & promotePeekToSplit SQLite failures preserve activePeek with zero leaked handles.
 		let db3URL = tempDir.appendingPathComponent("atomic-peek.sqlite")
 		let seed3 = try! WorkspaceStore(databaseURL: db3URL)
-		try! seed3.applyImport(profiles: [p1], spaces: [s1], items: [t1], boosts: [], setActiveSpaceID: s1.id)
+		try! seed3.applyImport(profiles: [p1], spaces: [s1], items: [t1], setActiveSpaceID: s1.id)
 		seed3.close()
 
 		MockSplitSDK.reset()
@@ -1107,7 +1106,7 @@ enum WorkspaceSplitViewTests {
 		// D4. promotePeekToTodayTab SQLite failure preserves activePeek with zero leaked handles.
 		let db4URL = tempDir.appendingPathComponent("atomic-peek-today.sqlite")
 		let seed4 = try! WorkspaceStore(databaseURL: db4URL)
-		try! seed4.applyImport(profiles: [p1], spaces: [s1], items: [t1], boosts: [], setActiveSpaceID: s1.id)
+		try! seed4.applyImport(profiles: [p1], spaces: [s1], items: [t1], setActiveSpaceID: s1.id)
 		seed4.close()
 
 		MockSplitSDK.reset()

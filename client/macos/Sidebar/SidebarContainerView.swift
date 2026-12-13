@@ -66,6 +66,14 @@ final class SidebarContainerView: NSView {
 		addSubview(trafficLightHost)
 		addSubview(resizeHandle)
 
+		trafficLightHost.onMetricsChanged = { [weak self] clusterRect in
+			guard let self else { return }
+			self.model.updateTrafficLightMetrics(
+				clusterRectInSidebar: clusterRect,
+				sidebarHeight: self.bounds.height
+			)
+		}
+
 		resizeHandle.onBegin = { [weak self] in
 			self?.layoutDelegate?.sidebarResizeInteractionChanged(true)
 		}
@@ -110,7 +118,9 @@ final class SidebarContainerView: NSView {
 		shade.layer?.backgroundColor = backdropTint.cgColor
 		let resolved = BrowserAppearance.resolveTheme(activeTheme, effectiveAppearance: effectiveAppearance)
 		BrowserAppearance.applyTheme(resolved, gradientLayer: themeLayer, noiseLayer: noiseLayer, animated: false)
-		layer?.borderColor = colors.border.cgColor
+		shade.layer?.borderColor = colors.border.cgColor
+		shade.layer?.borderWidth = presentation.pinned ? 0 : 0.5
+		layer?.borderWidth = 0
 		layer?.shadowOpacity = presentation.pinned ? 0 : colors.floatingShadowOpacity
 	}
 
@@ -194,12 +204,24 @@ final class SidebarContainerView: NSView {
 
 	override func layout() {
 		super.layout()
-		surface.frame = bounds
-		shade.frame = bounds
+		let inset = ArcLayoutContainerView.stageInset
+		let floatingBackdropFrame = NSRect(
+			x: -inset,
+			y: -inset,
+			width: bounds.width + inset,
+			height: bounds.height + inset
+		)
+		let backdropFrame = presentation.pinned ? bounds : floatingBackdropFrame
+		surface.frame = backdropFrame
+		shade.frame = backdropFrame
 		themeLayer.frame = shade.bounds
 		noiseLayer.frame = shade.bounds
 		content.frame = bounds
-		trafficLightHost.frame = NSRect(x: 14, y: bounds.height - 32, width: 60, height: 24)
+		if window != nil {
+			trafficLightHost.syncVisibilityAndMetrics()
+		} else {
+			trafficLightHost.frame = NSRect(x: 1, y: bounds.height - 23, width: 60, height: 14)
+		}
 		resizeHandle.frame = NSRect(x: bounds.width - 4, y: 0, width: 8, height: bounds.height)
 	}
 
@@ -209,6 +231,7 @@ final class SidebarContainerView: NSView {
 			pointer.reset()
 			pointerInsideSidebar = nil
 		}
+		let pinnedChanged = presentation.pinned != state.pinned
 		presentation = state
 		if state.pinned {
 			layer?.cornerRadius = 10
@@ -216,16 +239,22 @@ final class SidebarContainerView: NSView {
 			layer?.shadowOpacity = 0
 		} else {
 			layer?.cornerRadius = 12
-			layer?.borderWidth = 0.5
+			layer?.borderWidth = 0
 			layer?.shadowColor = NSColor.black.cgColor
 			layer?.shadowRadius = 18
 			layer?.shadowOffset = CGSize(width: 4, height: -2)
+		}
+		if pinnedChanged {
+			needsLayout = true
 		}
 		updateAppearance()
 
 		if presented != state.visible {
 			presented = state.visible
+			trafficLightHost.setSidebarPresented(presented)
 			slide(animated: animated, floating: floatingTransition)
+		} else {
+			trafficLightHost.setSidebarPresented(presented)
 		}
 		if state.pinned || state.interacting || state.editingInlineURLBar || !state.hasActiveTab || !state.visible {
 			hideTimer?.invalidate()
@@ -234,7 +263,7 @@ final class SidebarContainerView: NSView {
 	}
 
 	var urlBarAnchorFrameInSuperview: NSRect {
-		let localMaxY = bounds.height - 40
+		let localMaxY = bounds.height - model.headerURLBarTopOffset
 		let localRect = NSRect(x: 8, y: localMaxY - 34, width: max(0, bounds.width - 16), height: 34)
 		return convert(localRect, to: superview)
 	}
@@ -283,7 +312,13 @@ final class SidebarContainerView: NSView {
 
 	override func hitTest(_ point: NSPoint) -> NSView? {
 		guard presented else { return nil }
-		return super.hitTest(point)
+		if let hit = super.hitTest(point) {
+			return hit
+		}
+		if !presentation.pinned, surface.frame.contains(point) {
+			return surface
+		}
+		return nil
 	}
 
 	override func mouseEntered(with event: NSEvent) { updatePointer(event) }

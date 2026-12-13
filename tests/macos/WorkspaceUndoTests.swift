@@ -99,7 +99,6 @@ enum WorkspaceUndoTests {
 				profiles: [profile],
 				spaces: [space],
 				items: [folder, tab0, tab1, tab2],
-				boosts: [],
 				setActiveSpaceID: space.id
 			)
 			seedStore.close()
@@ -198,7 +197,6 @@ enum WorkspaceUndoTests {
 				profiles: [profile],
 				spaces: [space],
 				items: [fav, pinned],
-				boosts: [],
 				setActiveSpaceID: space.id
 			)
 			seedStore.close()
@@ -272,7 +270,6 @@ enum WorkspaceUndoTests {
 				profiles: [profile],
 				spaces: [space],
 				items: [folderA, folderB, pin0, pin1, pin2],
-				boosts: [],
 				setActiveSpaceID: space.id
 			)
 			seedStore.close()
@@ -343,7 +340,6 @@ enum WorkspaceUndoTests {
 				profiles: [profile],
 				spaces: [space],
 				items: [tab],
-				boosts: [],
 				setActiveSpaceID: space.id
 			)
 			seedStore.close()
@@ -407,7 +403,6 @@ enum WorkspaceUndoTests {
 				profiles: [profile],
 				spaces: [space],
 				items: [todayTab],
-				boosts: [],
 				setActiveSpaceID: space.id
 			)
 			seedStore.close()
@@ -499,7 +494,6 @@ enum WorkspaceUndoTests {
 				profiles: [profile],
 				spaces: [space],
 				items: [existingFolder, dev1, doc1, dev2, singleton, doc2],
-				boosts: [],
 				setActiveSpaceID: space.id
 			)
 			seedStore.close()
@@ -575,7 +569,6 @@ enum WorkspaceUndoTests {
 				profiles: [profile],
 				spaces: [space],
 				items: [tab0, audioTab, tab2],
-				boosts: [],
 				setActiveSpaceID: space.id
 			)
 			seedStore.close()
@@ -645,7 +638,6 @@ enum WorkspaceUndoTests {
 				profiles: [profile],
 				spaces: [space1, space2],
 				items: [s1Pin, outerFolder, innerFolder, nestedPin, s2Today],
-				boosts: [],
 				setActiveSpaceID: space1.id
 			)
 			seedStore.close()
@@ -720,7 +712,6 @@ enum WorkspaceUndoTests {
 				profiles: [profile],
 				spaces: [space],
 				items: [tabA, tabB],
-				boosts: [],
 				setActiveSpaceID: space.id
 			)
 			seedStore.close()
@@ -854,7 +845,6 @@ enum WorkspaceUndoTests {
 				profiles: [profile],
 				spaces: [space],
 				items: [tabA, tabB],
-				boosts: [],
 				setActiveSpaceID: space.id
 			)
 			seedStore.close()
@@ -966,7 +956,6 @@ enum WorkspaceUndoTests {
 				profiles: [profile],
 				spaces: [space1, space2],
 				items: [fav, s2Pinned],
-				boosts: [],
 				setActiveSpaceID: space1.id
 			)
 			seedStore.close()
@@ -1050,7 +1039,6 @@ enum WorkspaceUndoTests {
 				profiles: [profile],
 				spaces: [space],
 				items: [pinnedExisting, pinnedFolder, dev1, dev2, singleton],
-				boosts: [],
 				setActiveSpaceID: space.id
 			)
 			seedStore.close()

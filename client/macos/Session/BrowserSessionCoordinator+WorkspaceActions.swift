@@ -50,9 +50,13 @@ extension BrowserSessionCoordinator {
 			state.faviconImagesByItemID.removeValue(forKey: item.id)
 			tabExemptions.removeValue(forKey: item.id)
 		}
-		let profileDownloadIDs = Set(state.snapshot.downloads.filter { $0.profileID == profileID }.map(\.id))
+		var profileDownloadIDs = Set(state.snapshot.downloads.filter { $0.profileID == profileID }.map(\.id))
+		for (recordID, trackedProfileID) in state.downloadProfileIDsByRecordID where trackedProfileID == profileID {
+			profileDownloadIDs.insert(recordID)
+		}
 		for recordID in profileDownloadIDs {
 			state.downloadTabItemIDsByRecordID.removeValue(forKey: recordID)
+			state.downloadProfileIDsByRecordID.removeValue(forKey: recordID)
 			state.dismissedStackDownloadIDs.remove(recordID)
 		}
 		for (sdkID, recordID) in state.downloadRecordIDsBySDKID where profileDownloadIDs.contains(recordID) {
@@ -72,7 +76,7 @@ extension BrowserSessionCoordinator {
 		state.readyProfileIDs.remove(profileID)
 
 		try store.deleteProfile(id: profileID)
-		try reloadSnapshot()
+		try reloadSnapshot(refreshing: .all)
 		if state.activeSpace?.id != previousActiveSpaceID, let nextSpace = state.activeSpace {
 			activateSpaceContext(nextSpace)
 		}
@@ -284,7 +288,7 @@ extension BrowserSessionCoordinator {
 			tabExemptions.removeValue(forKey: item.id)
 		}
 		try store.deleteSpace(id: spaceID)
-		try reloadSnapshot()
+		try reloadSnapshot(refreshing: [.archives])
 		if wasActiveSpace {
 			detachAllStageHandles()
 			if let nextSpace = state.activeSpace {
@@ -748,7 +752,7 @@ extension BrowserSessionCoordinator {
 				archiveIDsByItemID: archiveIDMap
 			)
 			guard let archiveRecord = archived.first else { return nil }
-			try reloadSnapshot()
+			try reloadSnapshot(refreshing: [.archives])
 			if (wasActiveItem || wasAttached), let space = state.space(for: spaceID) {
 				var nextItem: SidebarItemRecord? = splitPartnerIDs.compactMap { state.item(for: $0) }.first
 				if nextItem == nil, let closedIdx = closedCandidateIndex {
@@ -1439,7 +1443,7 @@ extension BrowserSessionCoordinator {
 				if let splitContext {
 					try store.restoreSplitGroup(splitContext.group, memberItemIDs: splitContext.orderedMemberIDs)
 				}
-				try reloadSnapshot()
+				try reloadSnapshot(refreshing: [.archives])
 				if wasActive {
 					activateItem(item.id)
 				} else {
@@ -1541,7 +1545,7 @@ extension BrowserSessionCoordinator {
 				for snapshot in splitSnapshots {
 					try store.restoreSplitGroup(snapshot.group, memberItemIDs: snapshot.orderedMemberIDs)
 				}
-				try reloadSnapshot()
+				try reloadSnapshot(refreshing: [.archives])
 				if state.activeSpace?.id == spaceID {
 					syncStageForActiveSelection()
 				}
@@ -1826,7 +1830,7 @@ extension BrowserSessionCoordinator {
 	func restoreArchivedTab(_ archiveID: UUID) -> SidebarItemRecord? {
 		do {
 			let restored = try store.restoreArchivedItem(archiveID: archiveID)
-			try reloadSnapshot()
+			try reloadSnapshot(refreshing: [.archives])
 			activateItem(restored.id)
 			return state.item(for: restored.id) ?? restored
 		} catch {
@@ -1866,7 +1870,7 @@ extension BrowserSessionCoordinator {
 	func deleteArchive(_ archiveID: UUID) {
 		do {
 			try store.deleteArchive(archiveID: archiveID)
-			try reloadSnapshot()
+			try reloadSnapshot(refreshing: [.archives])
 			refresh()
 		} catch {
 			reportStoreError(error, operation: "delete archive")
@@ -1877,7 +1881,7 @@ extension BrowserSessionCoordinator {
 		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else { return }
 		do {
 			try store.clearArchives(profileID: profileID)
-			try reloadSnapshot()
+			try reloadSnapshot(refreshing: [.archives])
 			refresh()
 		} catch {
 			reportStoreError(error, operation: "clear archives")
@@ -1950,7 +1954,7 @@ extension BrowserSessionCoordinator {
 				archivedAt: archivedAt,
 				archiveIDsByItemID: archiveIDsByItemID
 			)
-			try reloadSnapshot()
+			try reloadSnapshot(refreshing: [.archives])
 
 			if (activeItemWasArchived || activeStageCleared),
 			   let updatedSpace = state.space(for: spaceID) {
@@ -2277,7 +2281,7 @@ extension BrowserSessionCoordinator {
 				return state.splitMembers(for: group.id).count < SplitGroupRecord.maxPaneCount
 			}
 			return true
-		case .newWindow, .toggleSidebar, .quit, .importWorkspace:
+		case .toggleSidebar, .quit, .importWorkspace:
 			return true
 		case .closeTab(let target):
 			return (target == nil && (isAnyOmnibarOpen || state.activePeek != nil)) || targetItemID(for: target) != nil
@@ -2374,10 +2378,9 @@ extension BrowserSessionCoordinator {
 			spaces: plan.spaces,
 			items: plan.items,
 			splitGroups: plan.splitGroups,
-			boosts: plan.boosts,
 			setActiveSpaceID: plan.activeSpaceID
 		)
-		try reloadSnapshot()
+		try reloadSnapshot(refreshing: .all)
 
 		if let importedActiveSpaceID = plan.activeSpaceID,
 		   let targetSpace = state.space(for: importedActiveSpaceID) {
@@ -2446,7 +2449,7 @@ extension BrowserSessionCoordinator {
 	private func presentImportSummaryAlert(source: ImportSource, summary: ImportSummary) {
 		let alert = NSAlert()
 		alert.messageText = "Imported from \(source.displayName)"
-		alert.informativeText = "Imported \(summary.spacesCount) spaces, \(summary.favoritesCount) favorites, \(summary.pinnedTabsCount) pinned tabs, \(summary.foldersCount) folders, \(summary.todayTabsCount) today tabs, and \(summary.boostsCount) boosts."
+		alert.informativeText = "Imported \(summary.spacesCount) spaces, \(summary.favoritesCount) favorites, \(summary.pinnedTabsCount) pinned tabs, \(summary.foldersCount) folders, and \(summary.todayTabsCount) today tabs."
 		alert.addButton(withTitle: "OK")
 		alert.beginSheetModal(for: window, completionHandler: nil)
 	}
@@ -2503,11 +2506,6 @@ extension BrowserSessionCoordinator {
 		case .newSplit:
 			if createNewSplitPane() != nil {
 				perform(.editLocation)
-			}
-		case .newWindow:
-			if showWindow {
-				window.makeKeyAndOrderFront(nil)
-				NSApp.activate(ignoringOtherApps: true)
 			}
 		case .editLocation:
 			guard let activeSpace = state.activeSpace else { return }
@@ -3163,10 +3161,6 @@ extension BrowserSessionCoordinator {
 		clearSiteData(origin: origin)
 	}
 
-	func sidebarToggleBoost(_ boostID: UUID) {
-		toggleBoostEnabled(boostID)
-	}
-
 	func sidebarOpenHistoryURL(_ url: String) {
 		openHistoryURL(url)
 	}
@@ -3257,5 +3251,13 @@ extension BrowserSessionCoordinator {
 	func windowShouldClose(_ sender: NSWindow) -> Bool {
 		_ = api.pointee.request_quit?()
 		return false
+	}
+
+	func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+		layout.sidebar.trafficLightHost.endFullScreenTransition()
+	}
+
+	func windowDidFailToExitFullScreen(_ window: NSWindow) {
+		layout.sidebar.trafficLightHost.endFullScreenTransition()
 	}
 }

@@ -3,7 +3,7 @@ import Foundation
 
 enum WorkspaceImporterTests {
 	static func runAll() {
-		testArcSyntheticImportWithThemesWindowsAndBoosts()
+		testArcSyntheticImportWithThemesAndWindows()
 		testArcRealSchemaFixtureAndStoreRoundTrip()
 		testChromeMultiProfileAndNestedFoldersImport()
 		testSafariXMLAndBinaryPlistImport()
@@ -26,7 +26,7 @@ enum WorkspaceImporterTests {
 
 	// MARK: - Arc Synthetic Fixture
 
-	static func testArcSyntheticImportWithThemesWindowsAndBoosts() {
+	static func testArcSyntheticImportWithThemesAndWindows() {
 		let tempDir = makeTempDir()
 		defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -393,44 +393,9 @@ enum WorkspaceImporterTests {
 			]
 		]
 
-		let boostsDir = tempDir.appendingPathComponent("Boosts", isDirectory: true)
-		let singleBoostDir = boostsDir.appendingPathComponent("github-clean", isDirectory: true)
-
 		do {
-			try FileManager.default.createDirectory(at: singleBoostDir, withIntermediateDirectories: true)
 			try writeJSON(sidebarPayload, to: tempDir.appendingPathComponent("StorableSidebar.json"))
 			try writeJSON(windowsPayload, to: tempDir.appendingPathComponent("StorableWindows.json"))
-
-			try writeJSON(
-				[
-					"hostPattern": "github.com",
-					"name": "Clean GitHub",
-					"isEnabled": true
-				],
-				to: singleBoostDir.appendingPathComponent("manifest.json")
-			)
-			try "header { display: none; }".write(
-				to: singleBoostDir.appendingPathComponent("styles.css"),
-				atomically: true,
-				encoding: .utf8
-			)
-			try "console.log('clean');".write(
-				to: singleBoostDir.appendingPathComponent("script.js"),
-				atomically: true,
-				encoding: .utf8
-			)
-
-			try writeJSON(
-				[
-					[
-						"host": "*.example.org",
-						"title": "Disabled Boost",
-						"css": "body { color: red; }",
-						"enabled": false
-					]
-				],
-				to: tempDir.appendingPathComponent("StorableBoosts.json")
-			)
 
 			let existingDefault = ProfileRecord(engineKey: "default", name: "Existing Default", sortOrder: 0)
 			let plan = try WorkspaceImporter.buildPlan(
@@ -465,7 +430,6 @@ enum WorkspaceImporterTests {
 			precondition(plan.summary.foldersCount == 3)
 			precondition(plan.summary.pinnedTabsCount == 5, "splitView tabs must unwrap cleanly into pinned tabs")
 			precondition(plan.summary.todayTabsCount == 2)
-			precondition(plan.summary.boostsCount == 2)
 
 			let docsFolder = plan.items.first { $0.kind == .folder && $0.title == "Docs" }!
 			let specsFolder = plan.items.first { $0.kind == .folder && $0.title == "Specs" }!
@@ -491,11 +455,6 @@ enum WorkspaceImporterTests {
 			precondition(plan.items.contains(where: { $0.anchorURL == "https://split-a.example/" }))
 			precondition(plan.items.contains(where: { $0.anchorURL == "https://split-b.example/" }))
 
-			let enabledBoost = plan.boosts.first { $0.hostPattern == "github.com" }!
-			precondition(enabledBoost.isEnabled && enabledBoost.css == "header { display: none; }" && enabledBoost.js == "console.log('clean');")
-			let disabledBoost = plan.boosts.first { $0.hostPattern == "*.example.org" }!
-			precondition(!disabledBoost.isEnabled && disabledBoost.css == "body { color: red; }")
-
 			// Without StorableWindows.json, folders default to expanded (isCollapsed = false)
 			try FileManager.default.removeItem(at: tempDir.appendingPathComponent("StorableWindows.json"))
 			let noWindowsPlan = try WorkspaceImporter.buildPlan(
@@ -506,7 +465,7 @@ enum WorkspaceImporterTests {
 			precondition(noWindowsPlan.items.filter { $0.kind == .folder }.allSatisfy { !$0.isCollapsed },
 			             "missing StorableWindows.json must default all folders to expanded")
 		} catch {
-			preconditionFailure("testArcSyntheticImportWithThemesWindowsAndBoosts failed: \(error)")
+			preconditionFailure("testArcSyntheticImportWithThemesAndWindows failed: \(error)")
 		}
 	}
 
@@ -547,7 +506,6 @@ enum WorkspaceImporterTests {
 				profiles: plan.profiles,
 				spaces: plan.spaces,
 				items: plan.items,
-				boosts: plan.boosts,
 				setActiveSpaceID: plan.activeSpaceID
 			)
 			let loaded = try store.loadSnapshot()
@@ -1164,7 +1122,6 @@ enum WorkspaceImporterTests {
 				profiles: [existingProfile2],
 				spaces: [existingSpace],
 				items: [existingFav0, existingFav1],
-				boosts: [],
 				setActiveSpaceID: existingSpace.id
 			)
 
@@ -1348,7 +1305,7 @@ enum WorkspaceImporterTests {
 			preconditionFailure("Corrupt StorableWindows.json setup failed: \(error)")
 		}
 
-		// 2. Corrupt sibling StorableBoosts.json in Arc import must throw malformedData
+		// 2. Unused sibling StorableBoosts.json in Arc import must not break workspace import
 		let arcBoostDir = tempDir.appendingPathComponent("ArcCorruptBoosts", isDirectory: true)
 		do {
 			try FileManager.default.createDirectory(at: arcBoostDir, withIntermediateDirectories: true)
@@ -1374,15 +1331,10 @@ enum WorkspaceImporterTests {
 				encoding: .utf8
 			)
 
-			var threwBoosts = false
-			do {
-				_ = try WorkspaceImporter.buildPlan(from: arcBoostDir, source: .arc)
-			} catch WorkspaceImporterError.malformedData {
-				threwBoosts = true
-			}
-			precondition(threwBoosts, "corrupt StorableBoosts.json must throw malformedData")
+			let plan = try WorkspaceImporter.buildPlan(from: arcBoostDir, source: .arc)
+			precondition(plan.spaces.count == 1, "unused StorableBoosts.json must not block Arc workspace import")
 		} catch {
-			preconditionFailure("Corrupt StorableBoosts.json setup failed: \(error)")
+			preconditionFailure("Unused StorableBoosts.json check failed: \(error)")
 		}
 
 		// 3. Corrupt Chrome Local State must throw malformedData

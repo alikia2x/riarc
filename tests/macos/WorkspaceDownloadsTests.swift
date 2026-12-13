@@ -438,7 +438,6 @@ enum WorkspaceDownloadsTests {
 				profiles: [profile, otherProfile],
 				spaces: [space],
 				items: [downloadTab, otherTab],
-				boosts: [],
 				setActiveSpaceID: space.id
 			)
 			try seedStore.setAutoArchiveSchedule(.twelveHours)
@@ -723,7 +722,6 @@ enum WorkspaceDownloadsTests {
 				profiles: [profile],
 				spaces: [space],
 				items: [],
-				boosts: [],
 				setActiveSpaceID: space.id
 			)
 			try seedStore.upsertDownload(staleInProgress)
@@ -802,7 +800,6 @@ enum WorkspaceDownloadsTests {
 				profiles: [profile, otherProfile],
 				spaces: [space],
 				items: [],
-				boosts: [],
 				setActiveSpaceID: space.id
 			)
 			seedStore.close()

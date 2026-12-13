@@ -54,7 +54,6 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarSetSitePermission(origin: String, permissionType: Int32, decision: Int32)
 	func sidebarResetSitePermission(origin: String, permissionType: Int32)
 	func sidebarClearSiteData(origin: String)
-	func sidebarToggleBoost(_ boostID: UUID)
 	func sidebarOpenHistoryURL(_ url: String)
 	func sidebarDeleteHistoryEntry(_ id: UUID)
 	func sidebarClearHistory()
@@ -124,7 +123,6 @@ extension SidebarActionDelegate {
 	func sidebarSetSitePermission(origin: String, permissionType: Int32, decision: Int32) {}
 	func sidebarResetSitePermission(origin: String, permissionType: Int32) {}
 	func sidebarClearSiteData(origin: String) {}
-	func sidebarToggleBoost(_ boostID: UUID) {}
 	func sidebarOpenHistoryURL(_ url: String) {}
 	func sidebarDeleteHistoryEntry(_ id: UUID) {}
 	func sidebarClearHistory() {}
@@ -287,7 +285,6 @@ struct SidebarSnapshot {
 	var historyEntries: [HistoryEntryRecord] = []
 	var activeSiteOrigin: String? = nil
 	var activeSitePermissions: [SitePermissionRecord] = []
-	var activeSiteBoosts: [ImportedBoostRecord] = []
 	var dismissedStackDownloadIDs: Set<UUID> = []
 	var autoArchiveSchedule: AutoArchiveSchedule = .twelveHours
 	var tabSleepSchedule: TabSleepSchedule = .thirtyMinutes
@@ -362,6 +359,11 @@ enum SidebarDropTarget: Equatable {
 
 final class SidebarViewModel: ObservableObject {
 	static let dragType = UTType(exportedAs: "org.riarc.sidebar-item", conformingTo: .data)
+	static let headerToolbarRowHeight: CGFloat = 24
+	static let headerRowSpacing: CGFloat = 12
+	private static let headerHorizontalPadding: CGFloat = 10
+	private static let trafficLightTrailingGap: CGFloat = 8
+
 	weak var delegate: SidebarActionDelegate?
 	@Published private(set) var snapshot = SidebarSnapshot()
 	@Published var dropTarget: SidebarDropTarget?
@@ -370,9 +372,31 @@ final class SidebarViewModel: ObservableObject {
 	@Published var isCreatingSpace = false
 	@Published var previewedTheme: SpaceTheme?
 	@Published var popoverDismissToken: Int = 0
+	@Published private(set) var trafficLightLeadingClearance: CGFloat = 59
+	@Published private(set) var trafficLightRowTopPadding: CGFloat = 4
 	private(set) var draggedItemID: UUID?
 	private var dragToken: UUID?
 	private var pendingDropToken: UUID?
+
+	var headerURLBarTopOffset: CGFloat {
+		trafficLightRowTopPadding + Self.headerToolbarRowHeight + Self.headerRowSpacing
+	}
+
+	func updateTrafficLightMetrics(clusterRectInSidebar: NSRect, sidebarHeight: CGFloat) {
+		guard sidebarHeight > 0 else { return }
+		let leadingClearance = max(
+			0,
+			(clusterRectInSidebar.maxX + Self.trafficLightTrailingGap - Self.headerHorizontalPadding).rounded()
+		)
+		let centerFromTop = sidebarHeight - clusterRectInSidebar.midY
+		let topPadding = max(0, (centerFromTop - Self.headerToolbarRowHeight / 2).rounded())
+		if trafficLightLeadingClearance != leadingClearance {
+			trafficLightLeadingClearance = leadingClearance
+		}
+		if trafficLightRowTopPadding != topPadding {
+			trafficLightRowTopPadding = topPadding
+		}
+	}
 
 	var favorites: [SidebarFavoriteItem] { snapshot.favorites }
 	var pinnedNodes: [SidebarTreeNode] { snapshot.pinnedNodes }
@@ -677,10 +701,6 @@ final class SidebarViewModel: ObservableObject {
 		delegate?.sidebarClearSiteData(origin: origin)
 	}
 
-	func toggleBoost(_ boostID: UUID) {
-		delegate?.sidebarToggleBoost(boostID)
-	}
-
 	func openHistoryURL(_ url: String) {
 		finishDrag()
 		delegate?.sidebarOpenHistoryURL(url)
@@ -800,26 +820,6 @@ final class SidebarViewModel: ObservableObject {
 		return entries.filter { entry in
 			entry.title.localizedCaseInsensitiveContains(trimmed)
 				|| entry.url.localizedCaseInsensitiveContains(trimmed)
-		}
-	}
-
-	static func matchingBoosts(forHost host: String?, in boosts: [ImportedBoostRecord]) -> [ImportedBoostRecord] {
-		guard let rawHost = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-		      !rawHost.isEmpty else {
-			return []
-		}
-		return boosts.filter { boost in
-			let pattern = boost.hostPattern.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-			guard !pattern.isEmpty else { return false }
-			if pattern == "*" || pattern == "*.*" {
-				return true
-			}
-			if pattern.hasPrefix("*.") {
-				let suffix = String(pattern.dropFirst(2))
-				guard !suffix.isEmpty else { return false }
-				return rawHost == suffix || rawHost.hasSuffix("." + suffix)
-			}
-			return rawHost == pattern
 		}
 	}
 

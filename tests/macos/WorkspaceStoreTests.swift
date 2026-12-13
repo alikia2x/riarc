@@ -9,6 +9,7 @@ enum WorkspaceStoreTests {
 		testStoragePathResolution()
 		testProfileKeySanitization()
 		testValidationAndBoundaryGuards()
+		testBusyTimeoutBoundedSnapshotsAndColdDomainPreservation()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -152,15 +153,6 @@ enum WorkspaceStoreTests {
 				sortOrder: 1
 			)
 
-			let boost = ImportedBoostRecord(
-				profileID: workProfile.id,
-				hostPattern: "*.github.com",
-				name: "Compact PRs",
-				css: "body { font-size: 14px; }",
-				js: "console.log('boost');",
-				isEnabled: true
-			)
-
 			do {
 				let store = try WorkspaceStore(databaseURL: dbURL)
 				try store.createProfile(workProfile)
@@ -234,7 +226,7 @@ enum WorkspaceStoreTests {
 				let archived = try store.archiveAndDeleteTodayItem(itemID: today1.id, reason: .closed)
 				precondition(archived.url == "https://github.com/org/repo/pull/42" && archived.reason == .closed)
 
-				// Import boost and out-of-order parent/child items into personal profile
+				// Import out-of-order parent/child items into personal profile
 				let importedChild = SidebarItemRecord(
 					profileID: personalProfile.id,
 					spaceID: spaceC.id,
@@ -259,7 +251,6 @@ enum WorkspaceStoreTests {
 					profiles: [],
 					spaces: [],
 					items: [childWithParent, importedParent],
-					boosts: [boost],
 					setActiveSpaceID: spaceB.id
 				)
 
@@ -304,8 +295,6 @@ enum WorkspaceStoreTests {
 
 			let archives = try reopened.listArchives(profileID: workProfile.id, limit: 10)
 			precondition(archives.count == 1 && archives[0].url == "https://github.com/org/repo/pull/42")
-
-			precondition(reloaded.boosts.count == 1 && reloaded.boosts[0] == boost)
 		} catch {
 			preconditionFailure("testFullWorkspaceRoundTrip failed: \(error)")
 		}
@@ -415,7 +404,7 @@ enum WorkspaceStoreTests {
 						sortOrder: index
 					)
 				}
-				try store.applyImport(profiles: [], spaces: [], items: items, boosts: [])
+				try store.applyImport(profiles: [], spaces: [], items: items)
 				store.close()
 			}
 
@@ -537,7 +526,7 @@ enum WorkspaceStoreTests {
 			)
 			var threwDuplicate = false
 			do {
-				try store.applyImport(profiles: [], spaces: [], items: [dup1, dup2], boosts: [])
+				try store.applyImport(profiles: [], spaces: [], items: [dup1, dup2])
 			} catch WorkspaceStoreError.invalidInput {
 				threwDuplicate = true
 			}
@@ -657,6 +646,148 @@ enum WorkspaceStoreTests {
 			precondition(threwReassignSpace, "updateSpace must reject changing profileID when space still has items")
 		} catch {
 			preconditionFailure("testValidationAndBoundaryGuards failed: \(error)")
+		}
+	}
+
+	static func testBusyTimeoutBoundedSnapshotsAndColdDomainPreservation() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		do {
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			defer { store.close() }
+
+			let busyTimeout = try store.queryBusyTimeout()
+			precondition(busyTimeout == WorkspaceStore.busyTimeoutMilliseconds && busyTimeout >= 1000 && busyTimeout < 5000,
+			             "SQLite busy_timeout must safely survive relaunch checkpoints while avoiding a 5s freeze, got \(busyTimeout)ms")
+
+			let p1 = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+			let p2 = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 1)
+			let s1 = SpaceRecord(profileID: p1.id, name: "Personal", sortOrder: 0)
+			let s2 = SpaceRecord(profileID: p2.id, name: "Work", sortOrder: 1)
+			try store.createProfile(p1)
+			try store.createProfile(p2)
+			try store.createSpace(s1)
+			try store.createSpace(s2)
+
+			let baseDate = Date(timeIntervalSince1970: 1_760_100_000)
+			let totalP1Archives = WorkspaceStore.snapshotArchiveLimitPerProfile + 25
+			let totalP1CompletedDownloads = WorkspaceStore.snapshotDownloadLimitPerProfile + 25
+
+			try store.withTransaction {
+				for i in 0..<totalP1Archives {
+					let record = ArchiveRecord(
+						profileID: p1.id,
+						spaceID: s1.id,
+						url: "https://archive.example/\(i)",
+						title: "Archive \(i)",
+						reason: .closed,
+						archivedAt: baseDate.addingTimeInterval(TimeInterval(i))
+					)
+					try store.insertArchiveRow(record)
+				}
+				try store.insertArchiveRow(
+					ArchiveRecord(
+						profileID: p2.id,
+						spaceID: s2.id,
+						url: "https://work-archive.example/0",
+						title: "Work Archive",
+						reason: .closed,
+						archivedAt: baseDate
+					)
+				)
+			}
+
+			// Seed an older active .inProgress download PLUS >200 newer completed downloads.
+			let olderActiveDownload = DownloadRecord(
+				profileID: p1.id,
+				fileName: "active-stream.iso",
+				targetPath: "/tmp/active-stream.iso",
+				mimeType: "application/octet-stream",
+				receivedBytes: 50,
+				totalBytes: 1000,
+				state: .inProgress,
+				startedAt: baseDate.addingTimeInterval(-100),
+				updatedAt: baseDate.addingTimeInterval(-100)
+			)
+			try store.upsertDownload(olderActiveDownload)
+			for i in 0..<totalP1CompletedDownloads {
+				try store.upsertDownload(
+					DownloadRecord(
+						profileID: p1.id,
+						fileName: "file-\(i).zip",
+						targetPath: "/tmp/file-\(i).zip",
+						mimeType: "application/zip",
+						receivedBytes: 100,
+						totalBytes: 100,
+						state: .completed,
+						startedAt: baseDate.addingTimeInterval(TimeInterval(i)),
+						updatedAt: baseDate.addingTimeInterval(TimeInterval(i))
+					)
+				)
+			}
+			try store.upsertDownload(
+				DownloadRecord(
+					profileID: p2.id,
+					fileName: "work-file.zip",
+					targetPath: "/tmp/work-file.zip",
+					mimeType: "application/zip",
+					receivedBytes: 50,
+					totalBytes: 50,
+					state: .completed,
+					startedAt: baseDate,
+					updatedAt: baseDate
+				)
+			)
+
+			let snapshot = try store.loadSnapshot()
+			let p1SnapshotArchives = snapshot.archives.filter { $0.profileID == p1.id }
+			let p2SnapshotArchives = snapshot.archives.filter { $0.profileID == p2.id }
+			precondition(p1SnapshotArchives.count == WorkspaceStore.snapshotArchiveLimitPerProfile,
+			             "loadSnapshot must bound archives per profile to \(WorkspaceStore.snapshotArchiveLimitPerProfile)")
+			precondition(p1SnapshotArchives.first?.title == "Archive \(totalP1Archives - 1)",
+			             "bounded archive snapshot must return newest archives first")
+			precondition(p2SnapshotArchives.count == 1, "per-profile archive cap must not starve other profiles")
+
+			let p1SnapshotDownloads = snapshot.downloads.filter { $0.profileID == p1.id }
+			let p2SnapshotDownloads = snapshot.downloads.filter { $0.profileID == p2.id }
+			precondition(p1SnapshotDownloads.count == WorkspaceStore.snapshotDownloadLimitPerProfile,
+			             "loadSnapshot must bound downloads per profile to \(WorkspaceStore.snapshotDownloadLimitPerProfile)")
+			precondition(p1SnapshotDownloads.contains(where: { $0.id == olderActiveDownload.id }),
+			             "bounded download snapshot must never evict active .inProgress downloads even when older than 200 completed downloads")
+			precondition(p1SnapshotDownloads.first?.fileName == "file-\(totalP1CompletedDownloads - 1).zip",
+			             "bounded download snapshot must return newest downloads first")
+			precondition(p2SnapshotDownloads.count == 1, "per-profile download cap must not starve other profiles")
+
+			// Verify WorkspaceSessionState.sidebarSnapshot also never evicts older .inProgress downloads.
+			let sessionState = WorkspaceSessionState()
+			sessionState.snapshot = snapshot
+			sessionState.snapshot.activeSpaceID = s1.id
+			let sidebarSnap = sessionState.sidebarSnapshot(animated: false)
+			precondition(sidebarSnap.downloads.contains(where: { $0.id == olderActiveDownload.id }),
+			             "sidebarSnapshot must preserve active .inProgress downloads without truncating them")
+
+			// Verify preserving cold domains skips reloading archives, downloads, and history on hot mutations.
+			let newArchive = ArchiveRecord(
+				profileID: p1.id,
+				spaceID: s1.id,
+				url: "https://archive.example/extra",
+				title: "Extra Archive",
+				reason: .closed,
+				archivedAt: baseDate.addingTimeInterval(9999)
+			)
+			try store.withTransaction {
+				try store.insertArchiveRow(newArchive)
+			}
+			let hotReload = try store.loadSnapshot(preserving: snapshot, refreshing: [])
+			precondition(!hotReload.archives.contains(where: { $0.id == newArchive.id }),
+			             "hot core reload with refreshing: [] must preserve existing cold archives without requerying")
+			let archiveReload = try store.loadSnapshot(preserving: hotReload, refreshing: [.archives])
+			precondition(archiveReload.archives.first(where: { $0.profileID == p1.id })?.id == newArchive.id,
+			             "refreshing: [.archives] must load updated archives")
+		} catch {
+			preconditionFailure("testBusyTimeoutBoundedSnapshotsAndColdDomainPreservation failed: \(error)")
 		}
 	}
 }

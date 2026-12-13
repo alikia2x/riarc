@@ -44,6 +44,15 @@ struct TidyTabsResult: Equatable, Sendable {
 	var originalLocations: [TidyItemOriginalLocation]
 }
 
+struct WorkspaceSnapshotDomains: OptionSet, Sendable {
+	let rawValue: Int
+
+	static let archives = WorkspaceSnapshotDomains(rawValue: 1 << 0)
+	static let downloads = WorkspaceSnapshotDomains(rawValue: 1 << 1)
+	static let history = WorkspaceSnapshotDomains(rawValue: 1 << 2)
+	static let all: WorkspaceSnapshotDomains = [.archives, .downloads, .history]
+}
+
 /// Synchronous SQLite WAL persistence store for workspace state.
 /// All calls must execute on the main UI thread (`SQLITE_OPEN_NOMUTEX`).
 final class WorkspaceStore {
@@ -52,7 +61,10 @@ final class WorkspaceStore {
 	static let collapsedPinnedSpacesMetaKey = "collapsed_pinned_space_ids"
 	static let autoArchiveScheduleMetaKey = "auto_archive_schedule"
 	static let tabSleepScheduleMetaKey = "tab_sleep_schedule"
+	static let snapshotArchiveLimitPerProfile = 100
+	static let snapshotDownloadLimitPerProfile = 200
 	static let snapshotHistoryLimitPerProfile = 200
+	static let busyTimeoutMilliseconds = 2000
 
 	let databaseURL: URL
 	var onWrite: ((String) -> Void)?
@@ -125,6 +137,15 @@ final class WorkspaceStore {
 		return mode.lowercased()
 	}
 
+	func queryBusyTimeout() throws -> Int {
+		let stmt = try prepare("PRAGMA busy_timeout;")
+		defer { sqlite3_finalize(stmt) }
+		guard sqlite3_step(stmt) == SQLITE_ROW, let timeout = columnInt(stmt, index: 0) else {
+			throw lastSQLiteError()
+		}
+		return timeout
+	}
+
 	func bootstrapIfNeeded() throws {
 		try withTransaction {
 			let count = try querySingleInt("SELECT COUNT(*) FROM profiles;") ?? 0
@@ -154,23 +175,67 @@ final class WorkspaceStore {
 	}
 
 	func loadSnapshot() throws -> WorkspaceSnapshot {
+		try loadSnapshot(preserving: nil, refreshing: .all)
+	}
+
+	func loadSnapshot(
+		preserving existing: WorkspaceSnapshot?,
+		refreshing domains: WorkspaceSnapshotDomains
+	) throws -> WorkspaceSnapshot {
 		let profiles = try loadProfiles()
 		let spaces = try loadSpaces()
 		let items = try loadItems()
 		let splitGroups = try loadSplitGroups()
-		let archives = try loadArchives(profileID: nil, limit: nil)
-		let boosts = try loadBoosts()
-		let downloads = try loadDownloads(profileID: nil, limit: nil)
-		var historyEntries: [HistoryEntryRecord] = []
-		for profile in profiles {
-			historyEntries.append(
-				contentsOf: try loadHistoryEntries(
-					profileID: profile.id,
-					limit: Self.snapshotHistoryLimitPerProfile
+		let validProfileIDs = Set(profiles.map(\.id))
+
+		let archives: [ArchiveRecord]
+		if existing == nil || domains.contains(.archives) {
+			var loaded: [ArchiveRecord] = []
+			for profile in profiles {
+				loaded.append(
+					contentsOf: try loadArchives(
+						profileID: profile.id,
+						limit: Self.snapshotArchiveLimitPerProfile
+					)
 				)
-			)
+			}
+			archives = loaded
+		} else {
+			archives = existing!.archives.filter { validProfileIDs.contains($0.profileID) }
 		}
-		let sitePermissions = try loadSitePermissions(profileID: nil, origin: nil)
+
+		let downloads: [DownloadRecord]
+		if existing == nil || domains.contains(.downloads) {
+			var loaded: [DownloadRecord] = []
+			for profile in profiles {
+				loaded.append(
+					contentsOf: try loadSnapshotDownloads(
+						profileID: profile.id,
+						limit: Self.snapshotDownloadLimitPerProfile
+					)
+				)
+			}
+			downloads = loaded
+		} else {
+			downloads = existing!.downloads.filter { validProfileIDs.contains($0.profileID) }
+		}
+
+		let historyEntries: [HistoryEntryRecord]
+		if existing == nil || domains.contains(.history) {
+			var loaded: [HistoryEntryRecord] = []
+			for profile in profiles {
+				loaded.append(
+					contentsOf: try loadHistoryEntries(
+						profileID: profile.id,
+						limit: Self.snapshotHistoryLimitPerProfile
+					)
+				)
+			}
+			historyEntries = loaded
+		} else {
+			historyEntries = existing!.historyEntries.filter { validProfileIDs.contains($0.profileID) }
+		}
+
 		let activeSpaceID = try metaValue(Self.activeSpaceMetaKey).flatMap(UUID.init(uuidString:))
 		let collapsedPinnedSpaceIDs = try loadCollapsedPinnedSpaceIDs()
 		let autoArchiveSchedule = try metaValue(Self.autoArchiveScheduleMetaKey)
@@ -183,10 +248,8 @@ final class WorkspaceStore {
 			items: items,
 			splitGroups: splitGroups,
 			archives: archives,
-			boosts: boosts,
 			downloads: downloads,
 			historyEntries: historyEntries,
-			sitePermissions: sitePermissions,
 			activeSpaceID: activeSpaceID,
 			collapsedPinnedSpaceIDs: collapsedPinnedSpaceIDs,
 			autoArchiveSchedule: autoArchiveSchedule,
@@ -207,7 +270,7 @@ final class WorkspaceStore {
 	}
 
 	private func configureConnection(isInMemory: Bool) throws {
-		try execute("PRAGMA busy_timeout = 5000;")
+		try execute("PRAGMA busy_timeout = \(Self.busyTimeoutMilliseconds);")
 		try execute("PRAGMA foreign_keys = ON;")
 		try execute("PRAGMA journal_mode = WAL;")
 		try execute("PRAGMA synchronous = NORMAL;")

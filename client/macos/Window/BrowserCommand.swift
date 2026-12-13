@@ -23,7 +23,6 @@ enum BrowserCommandScope: Equatable {
 enum BrowserCommand: Equatable {
     case newTab
     case newSplit
-    case newWindow
     case editLocation
     case closeTab(ri_handle? = nil)
     case reload(ri_handle? = nil)
@@ -66,7 +65,6 @@ enum BrowserCommand: Equatable {
         switch self {
         case .newTab: return "New Tab"
         case .newSplit: return "New Split"
-        case .newWindow: return "New Window"
         case .editLocation: return "Open Location…"
         case .closeTab: return "Close Tab"
         case .reload: return "Reload Page"
@@ -111,7 +109,6 @@ enum BrowserCommand: Equatable {
         switch self {
         case .newTab: return "t"
         case .newSplit: return "="
-        case .newWindow: return "n"
         case .editLocation: return "l"
         case .closeTab: return "w"
         case .reload: return "r"
@@ -154,7 +151,7 @@ enum BrowserCommand: Equatable {
 
     var keyEquivalentModifierMask: NSEvent.ModifierFlags {
         switch self {
-        case .newTab, .newWindow, .editLocation, .closeTab, .reload, .stop, .back, .forward,
+        case .newTab, .editLocation, .closeTab, .reload, .stop, .back, .forward,
              .toggleSidebar, .selectTab, .togglePinActiveTab, .undoWorkspace, .find, .findNext,
              .zoomIn, .zoomOut, .resetZoom, .print, .showHistory, .quit:
             return .command
@@ -174,7 +171,7 @@ enum BrowserCommand: Equatable {
 
     var scope: BrowserCommandScope {
         switch self {
-        case .quit, .newWindow, .importWorkspace:
+        case .quit, .importWorkspace:
             return .application
         case .newTab, .newSplit, .editLocation, .toggleSidebar, .selectNextTab, .selectPreviousTab,
              .selectTab, .selectSpace, .selectPreviousSpace, .selectNextSpace, .clearTodayTabs,
@@ -189,7 +186,7 @@ enum BrowserCommand: Equatable {
     }
 
     private static let shortcuts: [Self] = [
-        .newTab, .newSplit, .newWindow, .editLocation, .closeTab(), .reload(), .reloadIgnoringCache(),
+        .newTab, .newSplit, .editLocation, .closeTab(), .reload(), .reloadIgnoringCache(),
         .stop(), .back(), .forward(), .toggleSidebar, .togglePinActiveTab,
         .clearTodayTabs, .reopenClosedTab, .undoWorkspace, .redoWorkspace,
         .find, .findNext, .findPrevious, .zoomIn, .zoomOut, .resetZoom,

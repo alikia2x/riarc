@@ -48,7 +48,6 @@ final class MockSidebarActionDelegate: SidebarActionDelegate {
 	var setPermissions: [(origin: String, type: Int32, decision: Int32)] = []
 	var resetPermissions: [(origin: String, type: Int32)] = []
 	var clearedSiteDataOrigins: [String] = []
-	var toggledBoostIDs: [UUID] = []
 	var openedHistoryURLs: [String] = []
 	var deletedHistoryIDs: [UUID] = []
 	var clearedHistoryCount = 0
@@ -156,10 +155,6 @@ final class MockSidebarActionDelegate: SidebarActionDelegate {
 
 	func sidebarClearSiteData(origin: String) {
 		clearedSiteDataOrigins.append(origin)
-	}
-
-	func sidebarToggleBoost(_ boostID: UUID) {
-		toggledBoostIDs.append(boostID)
 	}
 
 	func sidebarOpenHistoryURL(_ url: String) {
@@ -1060,50 +1055,88 @@ struct LayoutTests {
 
 	static func testTrafficLightAlignment() {
 		let window = ArcWindow()
+		precondition(window.toolbar == nil, "ArcWindow must not attach an empty NSToolbar that expands NSTitlebarContainerView over webpages")
 		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
 		window.contentView = container
+		window.setContentSize(NSSize(width: 1000, height: 700))
 		container.layoutSubtreeIfNeeded()
+		window.layoutIfNeeded()
+
+		let kinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+		let buttons = kinds.compactMap { window.standardWindowButton($0) }
+		precondition(buttons.count == 3, "window must expose all three real standard traffic light buttons")
+		let nativeFramesBeforeInstall = buttons.map(\.frame)
+
 		window.placeTrafficLights(in: container.sidebar)
 		let host = container.sidebar.trafficLightHost
-		host.layoutSubtreeIfNeeded()
-		let kinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
-		let buttons = host.subviews.compactMap { $0 as? NSButton }
-		precondition(buttons.count == 3, "the sidebar must own a complete native window control group")
-		for (index, kind) in kinds.enumerated() {
-			let original = window.standardWindowButton(kind)!
-			let button = buttons[index]
-			precondition(original !== button && original.isHidden, "titlebar-owned controls must remain separate and hidden")
-			// Titlebar layout must have no ownership of sidebar button geometry.
-			original.setFrameOrigin(NSPoint(x: 200, y: -20))
-			precondition(button.frame.minX == CGFloat(index) * 20, "standard buttons must retain their header spacing")
-			precondition(abs(button.frame.midY - host.bounds.midY) <= 0.5, "traffic lights must share the header controls' centerline")
-			precondition(button.frame.size == original.frame.size, "traffic lights must preserve their native size")
+		container.layoutSubtreeIfNeeded()
+		window.layoutIfNeeded()
+
+		precondition(host.subviews.isEmpty, "TrafficLightHostView must not create hidden button copies")
+		precondition(host.managedButtons.count == 3)
+		for (index, button) in buttons.enumerated() {
+			precondition(button.superview != nil && button.superview !== host,
+			             "real standard buttons must remain in AppKit's native titlebar superview")
+			precondition(!button.isHidden, "real standard buttons must be visible when sidebar is presented")
+			precondition(button.frame == nativeFramesBeforeInstall[index],
+			             "TrafficLightHostView must preserve AppKit's native standard button frames and spacing")
 		}
-		precondition(buttons[0].target === window && buttons[0].action == #selector(NSWindow.performClose(_:)))
-		precondition(buttons[1].target === window && buttons[1].action == #selector(NSWindow.performMiniaturize(_:)))
-		precondition(!host.isGroupHovered && buttons.allSatisfy { !host._mouseInGroup($0) },
-		             "traffic light group hover must start inactive")
-		host.setGroupHovered(true)
-		precondition(host.isGroupHovered && buttons.allSatisfy { host._mouseInGroup($0) },
-		             "hovering the traffic light cluster must synchronize group hover across all three buttons")
-		host.setGroupHovered(false)
-		precondition(!host.isGroupHovered && buttons.allSatisfy { !host._mouseInGroup($0) },
-		             "exiting the traffic light cluster must clear group hover across all three buttons")
+
+		let measuredUnion = host.measuredClusterRect(in: container.sidebar)!
+		precondition(host.frame == measuredUnion,
+		             "TrafficLightHostView frame must match the measured native button union rect in sidebar coordinates")
+		let model = container.sidebar.model
+		let sidebarToggleButtonMinX = 10 + model.trafficLightLeadingClearance
+		precondition(sidebarToggleButtonMinX >= measuredUnion.maxX + 6,
+		             "sidebar toolbar controls must clear the measured native traffic light union width")
+		let toolbarRowMidY = container.sidebar.bounds.height - (model.trafficLightRowTopPadding + SidebarViewModel.headerToolbarRowHeight / 2)
+		precondition(abs(toolbarRowMidY - measuredUnion.midY) <= 1.0,
+		             "sidebar toolbar controls must share the native traffic lights' vertical centerline")
+
+		// Collapsing an unpinned sidebar with an active tab hides the real traffic lights.
+		var collapsed = container.presentation
+		collapsed.hasActiveTab = true
+		collapsed.togglePinned()
+		container.apply(collapsed, animated: false)
+		container.layoutSubtreeIfNeeded()
+		precondition(!host.isSidebarPresented && buttons.allSatisfy(\.isHidden),
+		             "collapsing the sidebar must hide real traffic light buttons")
+
+		// Fullscreen enter -> fail (via NSWindowDelegate) must restore sidebar-driven visibility instead of staying stuck.
+		NotificationCenter.default.post(name: NSWindow.willEnterFullScreenNotification, object: window)
+		precondition(buttons.allSatisfy { !$0.isHidden }, "entering fullscreen must unhide real traffic light buttons")
+		host.endFullScreenTransition()
+		precondition(buttons.allSatisfy(\.isHidden), "failed fullscreen transition must restore collapsed sidebar hidden state")
+
+		// Fullscreen exit transition must also cleanly restore collapsed sidebar hidden state.
+		NotificationCenter.default.post(name: NSWindow.willExitFullScreenNotification, object: window)
+		precondition(buttons.allSatisfy { !$0.isHidden }, "willExitFullScreen must keep buttons unhidden during transition")
+		NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: window)
+		precondition(buttons.allSatisfy(\.isHidden), "didExitFullScreen must restore collapsed sidebar hidden state")
+
+		// Hovering the floating sidebar restores visibility.
+		collapsed.setHovered(true)
+		container.apply(collapsed, animated: false)
+		container.layoutSubtreeIfNeeded()
+		precondition(host.isSidebarPresented && buttons.allSatisfy { !$0.isHidden },
+		             "floating sidebar hover must show real traffic light buttons")
+
+		// Re-pin and verify alignment across window resizes.
+		collapsed.togglePinned()
+		container.apply(collapsed, animated: false)
 		for width in [CGFloat(1200), 900, 1100] {
-			container.setFrameSize(NSSize(width: width, height: 850))
-			var state = container.presentation
-			state.togglePinned()
-			container.apply(state, animated: false)
+			window.setContentSize(NSSize(width: width, height: 850))
 			container.layoutSubtreeIfNeeded()
-			host.layoutSubtreeIfNeeded()
-			for (index, button) in buttons.enumerated() {
-				precondition(button.superview === host && button.frame.minX == CGFloat(index) * 20,
-				             "sidebar toggles and resizing must preserve button ownership and spacing")
-				precondition(abs(button.frame.midY - host.bounds.midY) <= 0.5,
-				             "resizing the window must retain traffic light alignment")
+			window.layoutIfNeeded()
+			let resizedUnion = host.measuredClusterRect(in: container.sidebar)!
+			precondition(host.frame == resizedUnion, "resizing must keep measured traffic light cluster synchronized")
+			for button in buttons {
+				precondition(button.superview !== host && !button.isHidden,
+				             "resizing must preserve native titlebar ownership and visibility")
 			}
-			precondition(host.frame.maxY == container.sidebar.bounds.maxY - 8,
-			             "traffic lights and SwiftUI toolbar must share the same top inset")
+			let resizedRowMidY = container.sidebar.bounds.height - (model.trafficLightRowTopPadding + SidebarViewModel.headerToolbarRowHeight / 2)
+			precondition(abs(resizedRowMidY - resizedUnion.midY) <= 1.0,
+			             "resizing the window must retain toolbar centerline alignment with native traffic lights")
 			let anchorInContainer = container.sidebar.urlBarAnchorFrameInSuperview
 			let hostInContainer = container.sidebar.convert(host.frame, to: container)
 			precondition(anchorInContainer.maxY < hostInContainer.minY,

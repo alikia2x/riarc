@@ -169,17 +169,10 @@ enum ArcImporter {
 			}
 		}
 
-		let boosts = try loadBoosts(
-			in: baseDirectory,
-			defaultProfileID: profileBySourceKey["default"]?.id ?? resolver.createdProfiles.first?.id,
-			profileBySourceKey: profileBySourceKey
-		)
-
 		let activeSpaceID = windowMetadata.focusedSpaceID.flatMap { spaceIDMap[$0] } ?? importedSpaces.first?.id
 		let referencedProfiles = resolver.filterCreatedProfiles(
 			referencedBy: importedSpaces,
-			items: importedItems,
-			boosts: boosts
+			items: importedItems
 		)
 
 		return WorkspaceImportPlan(
@@ -187,7 +180,6 @@ enum ArcImporter {
 			spaces: importedSpaces,
 			items: importedItems,
 			splitGroups: importedSplitGroups,
-			boosts: boosts,
 			activeSpaceID: activeSpaceID
 		)
 	}
@@ -755,7 +747,7 @@ enum ArcImporter {
 		)
 	}
 
-	// MARK: - Optional Boosts & JSON Reader
+	// MARK: - JSON Reader
 
 	private static func readJSON(at url: URL, label: String) throws -> Any {
 		let data: Data
@@ -769,203 +761,5 @@ enum ArcImporter {
 		} catch {
 			throw WorkspaceImporterError.malformedData("Invalid JSON in \(label): \(error.localizedDescription)")
 		}
-	}
-
-	private static func loadBoosts(
-		in directory: URL,
-		defaultProfileID: UUID?,
-		profileBySourceKey: [String: ProfileRecord]
-	) throws -> [ImportedBoostRecord] {
-		var result: [ImportedBoostRecord] = []
-		let fm = FileManager.default
-
-		let storableBoostsURL = directory.appendingPathComponent("StorableBoosts.json", isDirectory: false)
-		if fm.fileExists(atPath: storableBoostsURL.path) {
-			let json = try readJSON(at: storableBoostsURL, label: "StorableBoosts.json")
-			try result.append(contentsOf: parseBoostJSON(
-				json,
-				baseDir: directory,
-				defaultProfileID: defaultProfileID,
-				profileBySourceKey: profileBySourceKey
-			))
-		}
-
-		for dirName in ["Boosts", "CustomStyles"] {
-			let boostsDir = directory.appendingPathComponent(dirName, isDirectory: true)
-			var isDir: ObjCBool = false
-			guard fm.fileExists(atPath: boostsDir.path, isDirectory: &isDir), isDir.boolValue else {
-				continue
-			}
-
-			let entries: [URL]
-			do {
-				entries = try fm.contentsOfDirectory(
-					at: boostsDir,
-					includingPropertiesForKeys: [.isDirectoryKey],
-					options: [.skipsHiddenFiles]
-				)
-			} catch {
-				throw WorkspaceImporterError.malformedData("Unable to read \(dirName) directory: \(error.localizedDescription)")
-			}
-
-			for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-				let values = try? entry.resourceValues(forKeys: [.isDirectoryKey])
-				if values?.isDirectory == true {
-					if let boost = try parseBoostDirectory(entry, defaultProfileID: defaultProfileID, profileBySourceKey: profileBySourceKey) {
-						result.append(boost)
-					}
-				} else if entry.pathExtension.lowercased() == "json" {
-					let json = try readJSON(at: entry, label: entry.lastPathComponent)
-					try result.append(contentsOf: parseBoostJSON(
-						json,
-						baseDir: boostsDir,
-						defaultProfileID: defaultProfileID,
-						profileBySourceKey: profileBySourceKey
-					))
-				}
-			}
-		}
-
-		return result
-	}
-
-	private static func parseBoostJSON(
-		_ json: Any,
-		baseDir: URL,
-		defaultProfileID: UUID?,
-		profileBySourceKey: [String: ProfileRecord]
-	) throws -> [ImportedBoostRecord] {
-		if let array = json as? [[String: Any]] {
-			return try array.compactMap {
-				try parseSingleBoostDict($0, baseDir: baseDir, defaultProfileID: defaultProfileID, profileBySourceKey: profileBySourceKey)
-			}
-		}
-		if let dict = json as? [String: Any] {
-			if let nested = dict["boosts"] as? [[String: Any]] {
-				return try nested.compactMap {
-					try parseSingleBoostDict($0, baseDir: baseDir, defaultProfileID: defaultProfileID, profileBySourceKey: profileBySourceKey)
-				}
-			}
-			if let nested = dict["items"] as? [[String: Any]] {
-				return try nested.compactMap {
-					try parseSingleBoostDict($0, baseDir: baseDir, defaultProfileID: defaultProfileID, profileBySourceKey: profileBySourceKey)
-				}
-			}
-			if let single = try parseSingleBoostDict(dict, baseDir: baseDir, defaultProfileID: defaultProfileID, profileBySourceKey: profileBySourceKey) {
-				return [single]
-			}
-		}
-		return []
-	}
-
-	private static func parseBoostDirectory(
-		_ dir: URL,
-		defaultProfileID: UUID?,
-		profileBySourceKey: [String: ProfileRecord]
-	) throws -> ImportedBoostRecord? {
-		let fm = FileManager.default
-		var manifestDict: [String: Any] = [:]
-		for manifestName in ["manifest.json", "boost.json", "info.json"] {
-			let candidate = dir.appendingPathComponent(manifestName, isDirectory: false)
-			if fm.fileExists(atPath: candidate.path) {
-				guard let parsed = try readJSON(at: candidate, label: manifestName) as? [String: Any] else {
-					throw WorkspaceImporterError.malformedData("\(manifestName) must be a JSON object.")
-				}
-				manifestDict = parsed
-				break
-			}
-		}
-
-		if var boost = try parseSingleBoostDict(manifestDict, baseDir: dir, defaultProfileID: defaultProfileID, profileBySourceKey: profileBySourceKey) {
-			if boost.css == nil {
-				boost.css = try readOptionalText(in: dir, names: ["styles.css", "style.css", "boost.css"])
-			}
-			if boost.js == nil {
-				boost.js = try readOptionalText(in: dir, names: ["script.js", "content.js", "boost.js"])
-			}
-			if boost.css != nil || boost.js != nil {
-				return boost
-			}
-		}
-		return nil
-	}
-
-	private static func parseSingleBoostDict(
-		_ dict: [String: Any],
-		baseDir: URL,
-		defaultProfileID: UUID?,
-		profileBySourceKey: [String: ProfileRecord]
-	) throws -> ImportedBoostRecord? {
-		let hostPattern: String? =
-			(dict["hostPattern"] as? String)
-			?? (dict["host"] as? String)
-			?? (dict["urlPattern"] as? String)
-			?? (dict["match"] as? String)
-			?? (dict["hosts"] as? [String])?.first
-			?? (dict["matches"] as? [String])?.first
-			?? (dict["domains"] as? [String])?.first
-
-		guard let resolvedHost = hostPattern?.trimmingCharacters(in: .whitespacesAndNewlines),
-		      !resolvedHost.isEmpty else {
-			return nil
-		}
-
-		let rawName = (dict["name"] as? String) ?? (dict["title"] as? String) ?? resolvedHost
-		let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? resolvedHost : rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-
-		var css = (dict["css"] as? String) ?? (dict["style"] as? String)
-		if css == nil, let cssPath = dict["cssPath"] as? String {
-			let cssURL = baseDir.appendingPathComponent(cssPath)
-			do {
-				css = try String(contentsOf: cssURL, encoding: .utf8)
-			} catch {
-				throw WorkspaceImporterError.malformedData("Unable to read boost CSS at \(cssURL.path): \(error.localizedDescription)")
-			}
-		}
-
-		var js = (dict["js"] as? String) ?? (dict["script"] as? String)
-		if js == nil, let jsPath = dict["jsPath"] as? String {
-			let jsURL = baseDir.appendingPathComponent(jsPath)
-			do {
-				js = try String(contentsOf: jsURL, encoding: .utf8)
-			} catch {
-				throw WorkspaceImporterError.malformedData("Unable to read boost JS at \(jsURL.path): \(error.localizedDescription)")
-			}
-		}
-
-		let isEnabled = (dict["isEnabled"] as? Bool) ?? (dict["enabled"] as? Bool) ?? true
-
-		let resolvedProfileID: UUID?
-		if let profileKey = dict["profileKey"] as? String {
-			resolvedProfileID = profileBySourceKey[profileKey]?.id
-				?? profileBySourceKey["custom:\(profileKey)"]?.id
-				?? defaultProfileID
-		} else {
-			resolvedProfileID = defaultProfileID
-		}
-
-		return ImportedBoostRecord(
-			profileID: resolvedProfileID,
-			hostPattern: resolvedHost,
-			name: name,
-			css: css,
-			js: js,
-			isEnabled: isEnabled
-		)
-	}
-
-	private static func readOptionalText(in dir: URL, names: [String]) throws -> String? {
-		let fm = FileManager.default
-		for name in names {
-			let fileURL = dir.appendingPathComponent(name, isDirectory: false)
-			if fm.fileExists(atPath: fileURL.path) {
-				do {
-					return try String(contentsOf: fileURL, encoding: .utf8)
-				} catch {
-					throw WorkspaceImporterError.malformedData("Unable to read boost file \(name): \(error.localizedDescription)")
-				}
-			}
-		}
-		return nil
 	}
 }

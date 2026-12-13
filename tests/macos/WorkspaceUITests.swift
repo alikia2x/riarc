@@ -122,7 +122,6 @@ enum WorkspaceUITests {
 				profiles: [workProfile, personalProfile],
 				spaces: [seededWorkSpaceA, workSpaceB, personalSpace],
 				items: [workFav, personalFav, folderA, pinE, pinD, folderB, pinC],
-				boosts: [],
 				setActiveSpaceID: seededWorkSpaceA.id
 			)
 			seedStore.close()
@@ -218,7 +217,6 @@ enum WorkspaceUITests {
 				profiles: [profile],
 				spaces: [space],
 				items: [folder, subfolder, pin1, today1, today2],
-				boosts: [],
 				setActiveSpaceID: space.id
 			)
 			seedStore.close()
@@ -313,7 +311,7 @@ enum WorkspaceUITests {
 		precondition(BrowserCommand(event: makeEvent("\t", .control, 48)) == .selectNextTab)
 		precondition(BrowserCommand(event: makeEvent("\t", [.control, .shift], 48)) == .selectPreviousTab)
 		precondition(BrowserCommand(event: makeEvent("d", .command, 2)) == .togglePinActiveTab)
-		precondition(BrowserCommand(event: makeEvent("n", .command, 45)) == .newWindow)
+		precondition(BrowserCommand(event: makeEvent("n", .command, 45)) == nil)
 		precondition(BrowserCommand(event: makeEvent("K", [.command, .shift], 40)) == .clearTodayTabs)
 		precondition(BrowserCommand(event: makeEvent("J", [.command, .shift], 38)) == .showDownloads)
 		precondition(BrowserCommand(event: makeEvent("n", [.command, .option], 45)) == nil)
@@ -362,9 +360,7 @@ enum WorkspaceUITests {
 				let muteTabItem = findMenuItem(title: BrowserCommand.toggleMuteTab.title)!
 				precondition(muteTabItem.keyEquivalent.isEmpty && muteTabItem.keyEquivalentModifierMask.isEmpty)
 				precondition(findMenuItem(title: BrowserCommand.newSpace.title) != nil)
-				let newWindowItem = findMenuItem(title: BrowserCommand.newWindow.title)!
-				precondition(coordinator.validateMenuItem(newWindowItem))
-				coordinator.perform(.newWindow)
+				precondition(findMenuItem(title: "New Window") == nil, "unsupported New Window stub must not appear in File menu")
 				let clearTodayItem = findMenuItem(title: BrowserCommand.clearTodayTabs.title)!
 				precondition(!coordinator.validateMenuItem(clearTodayItem))
 				let showDownloadsItem = findMenuItem(title: BrowserCommand.showDownloads.title)!
@@ -561,7 +557,6 @@ enum WorkspaceUITests {
 				profiles: [profile],
 				spaces: [space],
 				items: [fav, pinBefore, collapsedFolder, hiddenPin1, nestedSubfolder, hiddenNestedPin, pinAfter, todayTab],
-				boosts: [],
 				setActiveSpaceID: space.id
 			)
 			seedStore.close()
@@ -937,7 +932,6 @@ enum WorkspaceUITests {
 				profiles: [profile],
 				spaces: [workSpace, devSpace],
 				items: [favActive, favInactive, workTab1, workTab2, workTab3, devTab],
-				boosts: [],
 				setActiveSpaceID: workSpace.id
 			)
 			seedStore.close()
@@ -1041,7 +1035,7 @@ enum WorkspaceUITests {
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
-			try seedStore.applyImport(profiles: [profile], spaces: [space], items: [tab], boosts: [], setActiveSpaceID: space.id)
+			try seedStore.applyImport(profiles: [profile], spaces: [space], items: [tab], setActiveSpaceID: space.id)
 			seedStore.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
@@ -1252,7 +1246,6 @@ enum WorkspaceUITests {
 				profiles: [profile, secondProfile],
 				spaces: [spaceA, spaceB, secondarySpace],
 				items: [pinnedTab, livePin2, dormantPin],
-				boosts: [],
 				setActiveSpaceID: spaceA.id
 			)
 			seedStore.close()
@@ -1468,7 +1461,6 @@ enum WorkspaceUITests {
 				profiles: [profile],
 				spaces: [spaceA, spaceB],
 				items: [fav, pin1, today1],
-				boosts: [],
 				setActiveSpaceID: spaceA.id
 			)
 			seedStore.close()
@@ -1548,7 +1540,6 @@ enum WorkspaceUITests {
 				profiles: [profile],
 				spaces: [spaceA, spaceB],
 				items: [tabB],
-				boosts: [],
 				setActiveSpaceID: spaceA.id
 			)
 			seed.close()
@@ -1656,7 +1647,7 @@ enum WorkspaceUITests {
 
 		do {
 			let seed = try WorkspaceStore(databaseURL: dbURL)
-			try seed.applyImport(profiles: [profile], spaces: [space], items: [], boosts: [], setActiveSpaceID: space.id)
+			try seed.applyImport(profiles: [profile], spaces: [space], items: [], setActiveSpaceID: space.id)
 			seed.close()
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
@@ -1796,7 +1787,6 @@ enum WorkspaceUITests {
 				profiles: [profile],
 				spaces: [space],
 				items: [fav, activeTab, secondTab],
-				boosts: [],
 				setActiveSpaceID: space.id
 			)
 			seed.close()
