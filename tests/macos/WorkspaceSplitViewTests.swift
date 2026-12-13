@@ -16,6 +16,7 @@ enum WorkspaceSplitViewTests {
 		testLinkPeekDismissalCmdWAndProfileCloseTeardown()
 		testChallengerAndReviewerRegressions()
 		testSplitReloadPreservesSiblingsPeekShadowAndNarrowDropBand()
+		testVerticalSplitLayoutDividerDragAndPerPaneToolbarActions()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -350,19 +351,46 @@ enum WorkspaceSplitViewTests {
 		var committedRatios: [Double]?
 		var focusedPane: UUID?
 		var closedPane: UUID?
+		var backPane: UUID?
+		var forwardPane: UUID?
+		var reloadPane: UUID?
+		var editURLPane: UUID?
+		var copyLinkPane: UUID?
 		stage.onCommitSplitRatios = { committedRatios = $0 }
 		stage.onFocusPane = { focusedPane = $0 }
 		stage.onClosePane = { closedPane = $0 }
+		stage.onBackPane = { backPane = $0 }
+		stage.onForwardPane = { forwardPane = $0 }
+		stage.onReloadPane = { reloadPane = $0 }
+		stage.onEditURLPane = { editURLPane = $0 }
+		stage.onCopyLinkPane = { copyLinkPane = $0 }
 
 		let descriptors = [
-			StagePaneDescriptor(itemID: idA, title: "Alpha", urlString: "https://alpha.example/", isFocused: true),
-			StagePaneDescriptor(itemID: idB, title: "Beta", urlString: "https://beta.example/", isFocused: false),
+			StagePaneDescriptor(
+				itemID: idA,
+				title: "Alpha",
+				urlString: "https://alpha.example/docs",
+				isFocused: true,
+				canGoBack: true,
+				canGoForward: false,
+				isLoading: false
+			),
+			StagePaneDescriptor(
+				itemID: idB,
+				title: "Beta",
+				urlString: "https://beta.example/",
+				isFocused: false,
+				canGoBack: false,
+				canGoForward: true,
+				isLoading: true
+			),
 			StagePaneDescriptor(itemID: idC, title: "Gamma", urlString: "https://gamma.example/", isFocused: false),
 		]
-		stage.setSplitPanes(descriptors, ratios: [0.5, 0.25, 0.25], theme: .ocean)
+		stage.setSplitPanes(descriptors, ratios: [0.5, 0.25, 0.25], orientation: .horizontal, theme: .ocean)
 		stage.layoutSubtreeIfNeeded()
 
 		precondition(stage.paneViews.count == 3 && stage.splitDividerViews.count == 2)
+		precondition(stage.splitOrientation == .horizontal)
 		precondition(stage.webHostView.isHidden && !stage.splitContainerView.isHidden)
 
 		let pane0Frame = stage.paneViews[0].frame
@@ -372,15 +400,20 @@ enum WorkspaceSplitViewTests {
 		             "split pane frames must reflect [0.5, 0.25, 0.25] ratios")
 		precondition(stage.paneViews[0].wantsLayer && stage.paneViews[0].layer?.cornerRadius == 10.0,
 		             "split panes must use concentric 10pt corner rounding")
-		precondition(stage.paneViews.allSatisfy { !$0.isHeaderOverlayVisible },
-		             "split panes must not display permanent floating dots or header overlays at rest")
-		stage.paneViews[0].setHeaderHovered(true)
-		precondition(stage.paneViews[0].isHeaderOverlayVisible, "hovering top edge must show split pane hover toolbar")
-		stage.paneViews[0].setHeaderHovered(false)
-		precondition(!stage.paneViews[0].isHeaderOverlayVisible, "leaving top edge must hide split pane hover toolbar")
+		for pane in stage.paneViews {
+			precondition(pane.isToolbarVisible, "split panes must display persistent docked mini URL toolbar")
+			precondition(abs(pane.headerHostingView.frame.height - StagePaneView.toolbarHeight) < 0.5,
+			             "mini URL toolbar must have docked ~29pt height")
+			precondition(abs(pane.webHostView.frame.maxY - pane.headerHostingView.frame.minY) < 0.5,
+			             "webHostView must dock cleanly below the persistent mini URL toolbar without overlap")
+		}
+		precondition(stage.paneViews[0].headerModel.canGoBack && !stage.paneViews[0].headerModel.canGoForward && !stage.paneViews[0].headerModel.isLoading)
+		precondition(!stage.paneViews[1].headerModel.canGoBack && stage.paneViews[1].headerModel.canGoForward && stage.paneViews[1].headerModel.isLoading)
+		precondition(stage.paneViews[0].headerModel.displayLabel == "alpha.example/docs")
 
 		let dividerMid = NSPoint(x: stage.splitDividerViews[0].frame.midX, y: stage.splitDividerViews[0].frame.midY)
 		precondition(stage.hitTest(dividerMid) === stage.splitDividerViews[0], "divider view must hit-test for ratio dragging")
+		precondition(stage.splitDividerViews[0].orientation == .horizontal)
 
 		stage.splitDividerViews[0].onDragDelta?(90)
 		stage.splitDividerViews[0].onDragFinished?()
@@ -389,6 +422,16 @@ enum WorkspaceSplitViewTests {
 
 		stage.paneViews[1].headerModel.onFocus?()
 		precondition(focusedPane == idB)
+		stage.paneViews[0].headerModel.onBack?()
+		precondition(backPane == idA)
+		stage.paneViews[1].headerModel.onForward?()
+		precondition(forwardPane == idB)
+		stage.paneViews[1].headerModel.onReload?()
+		precondition(reloadPane == idB)
+		stage.paneViews[1].headerModel.onEditURL?()
+		precondition(editURLPane == idB)
+		stage.paneViews[0].headerModel.onCopyLink?()
+		precondition(copyLinkPane == idA)
 		stage.paneViews[2].headerModel.onClose?()
 		precondition(closedPane == idC)
 	}
@@ -1192,6 +1235,111 @@ enum WorkspaceSplitViewTests {
 			precondition(session.liveHandle(for: splitItemsList[0].id) != nil)
 		}
 	}
+
+	static func testVerticalSplitLayoutDividerDragAndPerPaneToolbarActions() {
+		// 1. Vertical layout geometry, horizontal divider pill, and Y-axis drag ratio update.
+		let stage = ContentStageView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+		stage.layoutSubtreeIfNeeded()
+		let idA = UUID()
+		let idB = UUID()
+		let idC = UUID()
+
+		var committedRatios: [Double]?
+		stage.onCommitSplitRatios = { committedRatios = $0 }
+
+		let descriptors = [
+			StagePaneDescriptor(itemID: idA, title: "Top", urlString: "https://top.example/", isFocused: true),
+			StagePaneDescriptor(itemID: idB, title: "Mid", urlString: "https://mid.example/", isFocused: false),
+			StagePaneDescriptor(itemID: idC, title: "Bot", urlString: "https://bot.example/", isFocused: false),
+		]
+		stage.setSplitPanes(descriptors, ratios: [0.5, 0.25, 0.25], orientation: .vertical, theme: .ocean)
+		stage.layoutSubtreeIfNeeded()
+
+		precondition(stage.splitOrientation == .vertical)
+		precondition(stage.paneViews.count == 3 && stage.splitDividerViews.count == 2)
+		let topFrame = stage.paneViews[0].frame
+		let midFrame = stage.paneViews[1].frame
+		let botFrame = stage.paneViews[2].frame
+		precondition(abs(topFrame.width - 900) < 0.5 && abs(midFrame.width - 900) < 0.5 && abs(botFrame.width - 900) < 0.5,
+		             "vertical split panes must span full stage width")
+		precondition(topFrame.minY > midFrame.minY && midFrame.minY > botFrame.minY,
+		             "vertical split panes must stack top-to-bottom in AppKit coordinates")
+		precondition(topFrame.height > midFrame.height && abs(midFrame.height - botFrame.height) < 2.0,
+		             "vertical split pane heights must reflect [0.5, 0.25, 0.25] ratios")
+
+		let divider0 = stage.splitDividerViews[0]
+		precondition(divider0.orientation == .vertical)
+		precondition(abs(divider0.frame.width - 900) < 0.5 && abs(divider0.frame.height - StageSplitDividerView.dividerWidth) < 0.5,
+		             "vertical split divider must be horizontal full-width bar")
+		let pillFrame = divider0.layer?.sublayers?.first?.frame ?? .zero
+		precondition(pillFrame.width > pillFrame.height, "vertical split divider pill must be horizontal")
+
+		let dividerMid = NSPoint(x: divider0.frame.midX, y: divider0.frame.midY)
+		precondition(stage.hitTest(dividerMid) === divider0, "vertical divider must hit-test for dragging")
+
+		divider0.onDragDelta?(60)
+		divider0.onDragFinished?()
+		stage.layoutSubtreeIfNeeded()
+		precondition(committedRatios != nil && committedRatios![0] > 0.5 && committedRatios![1] < 0.25,
+		             "dragging vertical divider downward must grow top pane and shrink lower pane")
+
+		// 2. Context menu share URL helper and orientation title switching.
+		let menuNodes = [
+			SidebarTreeNode(id: idA, kind: .tab, title: "Top", urlString: "https://top.example/page", section: .today),
+			SidebarTreeNode(id: idB, kind: .tab, title: "Blank", urlString: "about:blank", section: .today),
+			SidebarTreeNode(id: idC, kind: .tab, title: "Bot", urlString: "https://bot.example/run", section: .today),
+		]
+		let sharedURLs = SidebarSplitShareHelper.shareableURLs(for: menuNodes)
+		precondition(sharedURLs.map(\.absoluteString) == ["https://top.example/page", "https://bot.example/run"],
+		             "Share Split View must collect all valid http/https pane URLs in order")
+		precondition(SidebarSplitGroupContextMenuContent.orientationMenuTitle(for: .horizontal) == "Convert to Vertical Split View")
+		precondition(SidebarSplitGroupContextMenuContent.orientationMenuTitle(for: .vertical) == "Convert to Horizontal Split View")
+
+		// 3. Coordinator per-pane nav state propagation, toolbar actions, and orientation toggle.
+		MockSplitSDK.reset()
+		var api = MockSplitSDK.makeAPI()
+		withUnsafePointer(to: &api) { ptr in
+			let (store, _, _, items) = makeStoreFixture()
+			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { session.stop() }
+			MockSplitSDK.emit(RI_PROFILE_READY)
+
+			session.activateItem(items[0].id)
+			let group = session.splitItems([items[0].id, items[1].id])!
+			precondition(session.stageView.splitOrientation == .horizontal)
+			precondition(session.sidebarView.model.splitOrientation(for: group.id) == .horizontal)
+
+			let h0 = session.liveHandle(for: items[0].id)!
+			let h1 = session.liveHandle(for: items[1].id)!
+			MockSplitSDK.emitNavState(tab: h0, canBack: true, canForward: false, isLoading: false)
+			MockSplitSDK.emitNavState(tab: h1, canBack: false, canForward: true, isLoading: true)
+
+			let pane0 = session.stageView.paneView(for: items[0].id)!
+			let pane1 = session.stageView.paneView(for: items[1].id)!
+			precondition(pane0.headerModel.canGoBack && !pane0.headerModel.canGoForward && !pane0.headerModel.isLoading)
+			precondition(!pane1.headerModel.canGoBack && pane1.headerModel.canGoForward && pane1.headerModel.isLoading)
+
+			pane0.headerModel.onBack?()
+			precondition(MockSplitSDK.backHandles == [h0], "pane Back button must invoke tab_back on that pane's handle")
+			pane1.headerModel.onForward?()
+			precondition(MockSplitSDK.forwardHandles == [h1], "pane Forward button must invoke tab_forward on that pane's handle")
+			precondition(session.activeItem?.id == items[1].id, "interacting with pane 1 toolbar must focus pane 1")
+			pane1.headerModel.onReload?()
+			precondition(MockSplitSDK.stopHandles == [h1], "Reload button while loading must invoke tab_stop")
+			pane0.headerModel.onReload?()
+			precondition(MockSplitSDK.reloadedHandles == [h0], "Reload button while idle must invoke tab_reload")
+
+			pane1.headerModel.onEditURL?()
+			precondition(session.activeItem?.id == items[1].id, "clicking pane URL must focus that pane")
+			precondition(session.isAnyOmnibarOpen, "clicking pane URL must open URL editing")
+
+			// Toggle orientation via sidebar model -> updates stage, sidebar snapshot, and store.
+			session.sidebarView.model.toggleSplitOrientation(group.id)
+			precondition(session.stageView.splitOrientation == .vertical)
+			precondition(session.sidebarView.model.splitOrientation(for: group.id) == .vertical)
+			precondition(session.snapshot.splitGroups.first(where: { $0.id == group.id })?.orientation == .vertical)
+		}
+	}
 }
 
 private enum MockSplitSDK {
@@ -1210,6 +1358,10 @@ private enum MockSplitSDK {
 	static var profileCloseReturnedBusy = false
 	static var failNextReload = false
 	static var sameRegistrableDomainQueries: [(String, String)] = []
+	static var backHandles: [ri_handle] = []
+	static var forwardHandles: [ri_handle] = []
+	static var reloadedHandles: [ri_handle] = []
+	static var stopHandles: [ri_handle] = []
 
 	static func simulateChromiumSameDomainOrHost(_ urlA: String, _ urlB: String) -> Bool {
 		guard let hostA = URLComponents(string: urlA)?.host?.lowercased(), !hostA.isEmpty,
@@ -1245,6 +1397,10 @@ private enum MockSplitSDK {
 		profileCloseReturnedBusy = false
 		failNextReload = false
 		sameRegistrableDomainQueries.removeAll()
+		backHandles.removeAll()
+		forwardHandles.removeAll()
+		reloadedHandles.removeAll()
+		stopHandles.removeAll()
 	}
 
 	static func emit(_ type: ri_event_type, tab: ri_handle = 0, code: Int32 = Int32(RI_OK.rawValue)) {
@@ -1415,11 +1571,24 @@ private enum MockSplitSDK {
 			precondition(MockSplitSDK.live.contains(handle))
 			return RI_OK
 		}
-		api.tab_reload = { _, _ in
+		api.tab_back = { handle in
+			MockSplitSDK.backHandles.append(handle)
+			return RI_OK
+		}
+		api.tab_forward = { handle in
+			MockSplitSDK.forwardHandles.append(handle)
+			return RI_OK
+		}
+		api.tab_stop = { handle in
+			MockSplitSDK.stopHandles.append(handle)
+			return RI_OK
+		}
+		api.tab_reload = { handle, _ in
 			if MockSplitSDK.failNextReload {
 				MockSplitSDK.failNextReload = false
 				return RI_FAILED
 			}
+			MockSplitSDK.reloadedHandles.append(handle)
 			return RI_OK
 		}
 		api.tab_respond_navigation_policy = { reqID, decision in

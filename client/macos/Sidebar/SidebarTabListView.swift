@@ -553,6 +553,10 @@ private struct SidebarSplitGroupRowView: View {
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hoveredSegmentID: UUID?
+	@State private var activePopover: SplitSegmentPopover?
+	@State private var draftIcon = ""
+	@State private var draftTitle = ""
+	@State private var draftAnchorURL = ""
 
 	private var activeTheme: SpaceTheme {
 		model.previewedTheme ?? model.snapshot.activeTheme
@@ -609,6 +613,7 @@ private struct SidebarSplitGroupRowView: View {
 				SidebarSplitSegmentView(
 					node: node,
 					groupID: groupID,
+					groupNodes: nodes,
 					paneCount: nodes.count + (isSplitDropTarget ? 1 : 0),
 					isHovered: hoveredSegmentID == node.id,
 					colors: colors,
@@ -619,6 +624,18 @@ private struct SidebarSplitGroupRowView: View {
 						} else if hoveredSegmentID == node.id {
 							hoveredSegmentID = nil
 						}
+					},
+					onRequestIconPopover: { target in
+						draftIcon = target.iconName ?? ""
+						activePopover = .icon(target.id)
+					},
+					onRequestRenamePopover: { target in
+						draftTitle = target.title
+						activePopover = .rename(target.id)
+					},
+					onRequestEditURLPopover: { target in
+						draftAnchorURL = target.anchorURL ?? target.urlString ?? ""
+						activePopover = .editURL(target.id)
 					}
 				)
 
@@ -666,6 +683,60 @@ private struct SidebarSplitGroupRowView: View {
 			of: [SidebarViewModel.dragType],
 			delegate: SidebarSplitRowDropDelegate(model: model, nodes: nodes, rowWidth: rowWidth)
 		)
+		.popover(item: $activePopover, arrowEdge: .trailing) { popover in
+			Group {
+				switch popover {
+				case .icon(let targetID):
+					SidebarIconPickerPopover(
+						selectedIcon: $draftIcon,
+						showsReset: !draftIcon.isEmpty,
+						theme: activeTheme,
+						onSelect: { symbol in
+							activePopover = nil
+							model.updateItemIcon(targetID, iconName: symbol)
+						},
+						onReset: {
+							activePopover = nil
+							model.updateItemIcon(targetID, iconName: nil)
+						}
+					)
+				case .rename(let targetID):
+					VStack(alignment: .leading, spacing: 8) {
+						Text("Rename Tab")
+							.font(.system(size: 12, weight: .semibold))
+						TextField("Title", text: $draftTitle)
+							.textFieldStyle(.roundedBorder)
+							.frame(width: 190)
+							.onSubmit { commitRename(for: targetID) }
+							.onExitCommand { activePopover = nil }
+						HStack {
+							Spacer()
+							Button("Cancel") { activePopover = nil }
+							Button("Save") { commitRename(for: targetID) }
+								.keyboardShortcut(.defaultAction)
+						}
+					}
+					.padding(10)
+				case .editURL(let targetID):
+					SidebarEditPinnedURLPopover(
+						draftURL: $draftAnchorURL,
+						isPresented: Binding(
+							get: {
+								if case .editURL = activePopover { return true }
+								return false
+							},
+							set: { if !$0 { activePopover = nil } }
+						)
+					) { updatedURL in
+						model.setAnchorURL(targetID, anchorURL: updatedURL)
+					}
+				}
+			}
+			.sidebarPopoverAppearance(for: activeTheme)
+		}
+		.onValueChange(of: model.popoverDismissToken) { _ in
+			activePopover = nil
+		}
 		.overlay(
 			SidebarInsertionMarker(visible: nodes.first.map { model.dropTarget == .before($0.id) } ?? false, colors: colors)
 				.offset(y: -(SidebarAppearance.rowSpacing + 6) / 2),
@@ -677,33 +748,40 @@ private struct SidebarSplitGroupRowView: View {
 			alignment: .bottom
 		)
 	}
+
+	private func commitRename(for targetID: UUID) {
+		activePopover = nil
+		let trimmed = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+		model.renameItem(targetID, customTitle: trimmed.isEmpty ? nil : trimmed)
+	}
 }
 
-private enum SplitSegmentPopover: String, Identifiable {
-	case icon
-	case rename
-	case editURL
+private enum SplitSegmentPopover: Identifiable {
+	case icon(UUID)
+	case rename(UUID)
+	case editURL(UUID)
 
-	var id: String { rawValue }
+	var id: String {
+		switch self {
+		case .icon(let id): return "icon-\(id.uuidString)"
+		case .rename(let id): return "rename-\(id.uuidString)"
+		case .editURL(let id): return "editURL-\(id.uuidString)"
+		}
+	}
 }
 
 private struct SidebarSplitSegmentView: View {
 	let node: SidebarTreeNode
 	let groupID: UUID
+	let groupNodes: [SidebarTreeNode]
 	let paneCount: Int
 	let isHovered: Bool
 	let colors: BrowserColors
 	@ObservedObject var model: SidebarViewModel
 	let onHoverChanged: (Bool) -> Void
-
-	@State private var activePopover: SplitSegmentPopover?
-	@State private var draftIcon = ""
-	@State private var draftTitle = ""
-	@State private var draftAnchorURL = ""
-
-	private var activeTheme: SpaceTheme {
-		model.previewedTheme ?? model.snapshot.activeTheme
-	}
+	let onRequestIconPopover: (SidebarTreeNode) -> Void
+	let onRequestRenamePopover: (SidebarTreeNode) -> Void
+	let onRequestEditURLPopover: (SidebarTreeNode) -> Void
 
 	private var active: Bool {
 		model.snapshot.activeItemID == node.id
@@ -715,10 +793,6 @@ private struct SidebarSplitSegmentView: View {
 
 	private var isPinned: Bool {
 		node.section == .pinned
-	}
-
-	private var itemURLString: String {
-		node.urlString ?? node.anchorURL ?? ""
 	}
 
 	private var showTitle: Bool {
@@ -802,82 +876,23 @@ private struct SidebarSplitSegmentView: View {
 		}
 		.modifier(SidebarDragLifecycle(model: model))
 		.accessibilityAddTraits(active ? .isSelected : [])
-		.popover(item: $activePopover, arrowEdge: .trailing) { popover in
-			Group {
-				switch popover {
-				case .icon:
-					SidebarIconPickerPopover(
-						selectedIcon: $draftIcon,
-						showsReset: !draftIcon.isEmpty,
-						theme: activeTheme,
-						onSelect: { symbol in
-							activePopover = nil
-							model.updateItemIcon(node.id, iconName: symbol)
-						},
-						onReset: {
-							activePopover = nil
-							model.updateItemIcon(node.id, iconName: nil)
-						}
-					)
-				case .rename:
-					VStack(alignment: .leading, spacing: 8) {
-						Text("Rename Tab")
-							.font(.system(size: 12, weight: .semibold))
-						TextField("Title", text: $draftTitle)
-							.textFieldStyle(.roundedBorder)
-							.frame(width: 190)
-							.onSubmit { commitRename() }
-						HStack {
-							Spacer()
-							Button("Cancel") { activePopover = nil }
-							Button("Save") { commitRename() }
-								.keyboardShortcut(.defaultAction)
-						}
-					}
-					.padding(10)
-				case .editURL:
-					SidebarEditPinnedURLPopover(
-						draftURL: $draftAnchorURL,
-						isPresented: Binding(
-							get: { activePopover == .editURL },
-							set: { if !$0 { activePopover = nil } }
-						)
-					) { updatedURL in
-						model.setAnchorURL(node.id, anchorURL: updatedURL)
-					}
-				}
-			}
-			.sidebarPopoverAppearance(for: activeTheme)
-		}
 		.contextMenu {
-			SidebarTabContextMenuContent(
-				node: node,
+			SidebarSplitGroupContextMenuContent(
+				groupID: groupID,
+				groupNodes: groupNodes,
+				clickedNode: node,
 				model: model,
-				splitGroupID: groupID,
-				splitPaneCount: paneCount,
-				onChangeIcon: {
-					draftIcon = node.iconName ?? ""
-					activePopover = .icon
+				onChangeIcon: { target in
+					onRequestIconPopover(target)
 				},
-				onRename: {
-					draftTitle = node.title
-					activePopover = .rename
+				onRename: { target in
+					onRequestRenamePopover(target)
 				},
-				onEditPinnedURL: {
-					draftAnchorURL = node.anchorURL ?? itemURLString
-					activePopover = .editURL
+				onEditPinnedURL: { target in
+					onRequestEditURLPopover(target)
 				}
 			)
 		}
-		.onValueChange(of: model.popoverDismissToken) { _ in
-			activePopover = nil
-		}
-	}
-
-	private func commitRename() {
-		activePopover = nil
-		let trimmed = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-		model.renameItem(node.id, customTitle: trimmed.isEmpty ? nil : trimmed)
 	}
 }
 

@@ -789,9 +789,21 @@ extension BrowserSessionCoordinator {
 	}
 
 	func updateSplitOrientation(groupID: UUID, orientation: SplitOrientation) {
+		guard let existing = state.splitGroup(for: groupID),
+		      existing.orientation != orientation else {
+			return
+		}
+		let oldOrientation = existing.orientation
 		do {
 			let updated = try store.updateSplitOrientation(groupID: groupID, orientation: orientation)
 			state.updateSplitGroupInMemory(groupID) { $0.orientation = updated.orientation }
+			undoStack.record(
+				.changedSplitOrientation(
+					groupID: groupID,
+					oldOrientation: oldOrientation,
+					newOrientation: updated.orientation
+				)
+			)
 			if state.activeSplitGroup?.id == groupID {
 				syncStagePanesOnly()
 			}
@@ -801,13 +813,117 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
-	func toggleActiveSplitOrientation() {
-		guard let group = state.activeSplitGroup,
+	func toggleSplitOrientation(groupID: UUID) {
+		guard let group = state.splitGroup(for: groupID),
 		      state.splitMembers(for: group.id).count >= 2 else {
 			return
 		}
 		let nextOrientation: SplitOrientation = (group.orientation == .horizontal) ? .vertical : .horizontal
 		updateSplitOrientation(groupID: group.id, orientation: nextOrientation)
+	}
+
+	func toggleActiveSplitOrientation() {
+		guard let group = state.activeSplitGroup else {
+			return
+		}
+		toggleSplitOrientation(groupID: group.id)
+	}
+
+	// MARK: - Split Pane Toolbar Actions
+
+	func navigatePaneBack(_ itemID: UUID) {
+		if state.activeItem?.id != itemID {
+			activateItem(itemID)
+		}
+		guard let handle = state.tabHandles[itemID],
+		      state.liveTabStates[itemID]?.canGoBack == true else {
+			return
+		}
+		_ = api.pointee.tab_back?(handle)
+	}
+
+	func navigatePaneForward(_ itemID: UUID) {
+		if state.activeItem?.id != itemID {
+			activateItem(itemID)
+		}
+		guard let handle = state.tabHandles[itemID],
+		      state.liveTabStates[itemID]?.canGoForward == true else {
+			return
+		}
+		_ = api.pointee.tab_forward?(handle)
+	}
+
+	func reloadOrStopPane(_ itemID: UUID) {
+		if state.activeItem?.id != itemID {
+			activateItem(itemID)
+		}
+		guard let handle = state.tabHandles[itemID] else { return }
+		if state.liveTabStates[itemID]?.isLoading == true {
+			_ = api.pointee.tab_stop?(handle)
+		} else {
+			reloadItem(itemID, ignoreCache: false)
+		}
+	}
+
+	func editPaneURL(_ itemID: UUID) {
+		if state.activeItem?.id != itemID {
+			activateItem(itemID)
+		}
+		perform(.editLocation)
+	}
+
+	func copyPaneLink(_ itemID: UUID) {
+		copyItemLink(itemID)
+	}
+
+	func ensureStageSplitPaneCallbacksWired() {
+		if layout.stage.onBackPane == nil {
+			layout.stage.onBackPane = { [weak self] itemID in
+				self?.navigatePaneBack(itemID)
+			}
+		}
+		if layout.stage.onForwardPane == nil {
+			layout.stage.onForwardPane = { [weak self] itemID in
+				self?.navigatePaneForward(itemID)
+			}
+		}
+		if layout.stage.onReloadPane == nil {
+			layout.stage.onReloadPane = { [weak self] itemID in
+				self?.reloadOrStopPane(itemID)
+			}
+		}
+		if layout.stage.onEditURLPane == nil {
+			layout.stage.onEditURLPane = { [weak self] itemID in
+				self?.editPaneURL(itemID)
+			}
+		}
+		if layout.stage.onCopyLinkPane == nil {
+			layout.stage.onCopyLinkPane = { [weak self] itemID in
+				self?.copyPaneLink(itemID)
+			}
+		}
+	}
+
+	func makeStagePaneDescriptors(
+		for members: [SidebarItemRecord],
+		focusedItemID: UUID?
+	) -> [StagePaneDescriptor] {
+		members.map { member in
+			let handle = state.tabHandles[member.id]
+			let runtime = state.liveTabStates[member.id]
+			let pendingURL = handle.flatMap { state.pendingNavigations[$0] }
+			let effectiveURL = (pendingURL?.isEmpty == false ? pendingURL : nil) ?? member.effectiveURL ?? ""
+			return StagePaneDescriptor(
+				itemID: member.id,
+				title: member.displayTitle,
+				urlString: effectiveURL,
+				isFocused: member.id == focusedItemID,
+				hasAttachedWebView: handle != nil,
+				canGoBack: runtime?.canGoBack ?? false,
+				canGoForward: runtime?.canGoForward ?? false,
+				isLoading: runtime?.isLoading ?? false
+			)
+		}
 	}
 
 	// MARK: - Stage Multi-Pane Attachment Helpers
@@ -834,24 +950,18 @@ extension BrowserSessionCoordinator {
 	}
 
 	func syncStagePanesOnly() {
+		ensureStageSplitPaneCallbacksWired()
 		let theme = previewingTheme ?? state.activeSpace?.theme ?? .default
 		if let group = state.activeSplitGroup {
 			let members = state.splitMembers(for: group.id)
 			if members.count >= 2 {
-				let activeID = state.activeItem?.id
-				let descriptors = members.map { member -> StagePaneDescriptor in
-					let handle = state.tabHandles[member.id]
-					let pendingURL = handle.flatMap { state.pendingNavigations[$0] }
-					let effectiveURL = (pendingURL?.isEmpty == false ? pendingURL : nil) ?? member.effectiveURL ?? ""
-					return StagePaneDescriptor(
-						itemID: member.id,
-						title: member.displayTitle,
-						urlString: effectiveURL,
-						isFocused: member.id == activeID,
-						hasAttachedWebView: handle != nil
-					)
-				}
-				layout.stage.setSplitPanes(descriptors, ratios: group.ratios, theme: theme)
+				let descriptors = makeStagePaneDescriptors(for: members, focusedItemID: state.activeItem?.id)
+				layout.stage.setSplitPanes(
+					descriptors,
+					ratios: group.ratios,
+					orientation: group.orientation,
+					theme: theme
+				)
 				return
 			}
 		}

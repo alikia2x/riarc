@@ -82,6 +82,7 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarAddToSplit(_ itemID: UUID, with targetItemID: UUID, atSlotIndex slotIndex: Int?)
 	func sidebarRemoveFromSplit(_ itemID: UUID)
 	func sidebarUnsplitGroup(_ groupID: UUID)
+	func sidebarToggleSplitOrientation(_ groupID: UUID)
 	func sidebarArchiveTabsBelow(_ itemID: UUID)
 	func sidebarRestoreWebFocus()
 }
@@ -171,6 +172,7 @@ extension SidebarActionDelegate {
 	}
 	func sidebarRemoveFromSplit(_ itemID: UUID) {}
 	func sidebarUnsplitGroup(_ groupID: UUID) {}
+	func sidebarToggleSplitOrientation(_ groupID: UUID) {}
 	func sidebarArchiveTabsBelow(_ itemID: UUID) {}
 	func sidebarRestoreWebFocus() {}
 }
@@ -324,6 +326,7 @@ struct SidebarSnapshot {
 	var favorites: [SidebarFavoriteItem] = []
 	var pinnedNodes: [SidebarTreeNode] = []
 	var todayNodes: [SidebarTreeNode] = []
+	var splitOrientationsByGroupID: [UUID: SplitOrientation] = [:]
 	var isPinnedSectionCollapsed = false
 	var workspaceItems: [SidebarItemRecord] = []
 	var recentArchives: [ArchiveRecord] = []
@@ -1322,6 +1325,15 @@ final class SidebarViewModel: ObservableObject {
 	func unsplitGroup(_ groupID: UUID) {
 		finishDrag()
 		delegate?.sidebarUnsplitGroup(groupID)
+	}
+
+	func splitOrientation(for groupID: UUID) -> SplitOrientation {
+		snapshot.splitOrientationsByGroupID[groupID] ?? .horizontal
+	}
+
+	func toggleSplitOrientation(_ groupID: UUID) {
+		finishDrag()
+		delegate?.sidebarToggleSplitOrientation(groupID)
 	}
 
 	func splitMemberCount(for groupID: UUID) -> Int {

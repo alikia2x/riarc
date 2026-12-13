@@ -1,10 +1,8 @@
 import AppKit
 import SwiftUI
 
-struct SidebarShareMenu: View {
-	let urlString: String?
-
-	private var shareURL: URL? {
+enum SidebarSplitShareHelper {
+	static func shareableURL(for urlString: String?) -> URL? {
 		guard let raw = urlString?.trimmingCharacters(in: .whitespacesAndNewlines),
 		      !raw.isEmpty,
 		      raw.lowercased() != "about:blank",
@@ -14,6 +12,37 @@ struct SidebarShareMenu: View {
 			return nil
 		}
 		return url
+	}
+
+	static func shareableURLs(for nodes: [SidebarTreeNode]) -> [URL] {
+		nodes.compactMap { node in
+			shareableURL(for: node.urlString ?? node.anchorURL)
+		}
+	}
+
+	static func presentSharePicker(for urls: [URL]) {
+		guard !urls.isEmpty else { return }
+		DispatchQueue.main.async {
+			guard let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: \.isVisible),
+			      let anchorView = window.contentView else {
+				return
+			}
+			let windowPoint = window.convertPoint(fromScreen: NSEvent.mouseLocation)
+			let localPoint = anchorView.convert(windowPoint, from: nil)
+			let clampedX = min(max(anchorView.bounds.minX + 8, localPoint.x), max(anchorView.bounds.minX + 8, anchorView.bounds.maxX - 8))
+			let clampedY = min(max(anchorView.bounds.minY + 8, localPoint.y), max(anchorView.bounds.minY + 8, anchorView.bounds.maxY - 8))
+			let anchorRect = NSRect(x: clampedX, y: clampedY, width: 1, height: 1)
+			let picker = NSSharingServicePicker(items: urls)
+			picker.show(relativeTo: anchorRect, of: anchorView, preferredEdge: .minY)
+		}
+	}
+}
+
+struct SidebarShareMenu: View {
+	let urlString: String?
+
+	private var shareURL: URL? {
+		SidebarSplitShareHelper.shareableURL(for: urlString)
 	}
 
 	var body: some View {
@@ -735,6 +764,304 @@ struct SidebarMoveToSpaceMenuEntries: View {
 	}
 }
 
+enum SidebarTabMenuIconImage {
+	static func image(for node: SidebarTreeNode) -> NSImage {
+		if let iconName = node.iconName?.trimmingCharacters(in: .whitespacesAndNewlines),
+		   !iconName.isEmpty {
+			if let symbol = NSImage(systemSymbolName: iconName, accessibilityDescription: node.title) {
+				let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+				let configured = symbol.withSymbolConfiguration(config) ?? symbol
+				configured.isTemplate = true
+				return configured
+			}
+			return renderEmojiImage(iconName)
+		}
+		if let favicon = node.favicon {
+			return resizedFavicon(favicon)
+		}
+		if let globe = NSImage(systemSymbolName: "globe", accessibilityDescription: node.title) {
+			let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+			let configured = globe.withSymbolConfiguration(config) ?? globe
+			configured.isTemplate = true
+			return configured
+		}
+		return NSImage(size: NSSize(width: 16, height: 16))
+	}
+
+	private static func resizedFavicon(_ favicon: NSImage) -> NSImage {
+		let size = NSSize(width: 16, height: 16)
+		let image = NSImage(size: size, flipped: false) { rect in
+			NSGraphicsContext.current?.imageInterpolation = .high
+			favicon.draw(in: rect.insetBy(dx: 0.5, dy: 0.5))
+			return true
+		}
+		image.isTemplate = false
+		return image
+	}
+
+	private static func renderEmojiImage(_ text: String) -> NSImage {
+		let size = NSSize(width: 16, height: 16)
+		let image = NSImage(size: size, flipped: false) { rect in
+			let font = NSFont.systemFont(ofSize: 12.5)
+			let attrs: [NSAttributedString.Key: Any] = [.font: font]
+			let attributed = NSAttributedString(string: text, attributes: attrs)
+			let textSize = attributed.size()
+			let drawPoint = NSPoint(
+				x: (rect.width - textSize.width) / 2,
+				y: (rect.height - textSize.height) / 2
+			)
+			attributed.draw(at: drawPoint)
+			return true
+		}
+		image.isTemplate = false
+		return image
+	}
+}
+
+struct SidebarTabMoveToMenu: View {
+	let node: SidebarTreeNode
+	let model: SidebarViewModel
+
+	private var isPinned: Bool {
+		node.section == .pinned
+	}
+
+	var body: some View {
+		Menu("Move to") {
+			if isPinned {
+				Button("Favorites") { model.promoteToFavorite(node.id) }
+				Button("Today") { model.unpinItem(node.id) }
+				let isNested = model.isItemNestedInFolder(node.id)
+				let folders = model.availableMoveTargetFolders(excluding: node.id)
+				if isNested || !folders.isEmpty {
+					Divider()
+					if isNested {
+						Button("Top Level") {
+							if let spaceID = model.snapshot.activeSpaceID {
+								model.moveItem(node.id, toSpace: spaceID, section: .pinned, parentFolderID: nil)
+							}
+						}
+					}
+					ForEach(folders) { folder in
+						Button(folder.title.isEmpty ? "Folder" : folder.title) {
+							model.pinItem(node.id, parentFolderID: folder.id)
+						}
+					}
+				}
+				let spaces = model.sameProfileSpaces()
+				if !spaces.isEmpty {
+					Divider()
+					SidebarMoveToSpaceMenuEntries(
+						spaces: spaces,
+						currentSpaceID: model.snapshot.activeSpaceID,
+						onSelectSpace: { spaceID in
+							model.moveItem(node.id, toSpace: spaceID, section: .pinned)
+						},
+						onNewSpace: {
+							model.beginCreateSpace()
+						}
+					)
+				}
+			} else {
+				Button("Favorites") { model.promoteToFavorite(node.id) }
+				Button("Pinned") { model.pinItem(node.id) }
+				let folders = model.availableMoveTargetFolders(excluding: node.id)
+				if !folders.isEmpty {
+					Divider()
+					ForEach(folders) { folder in
+						Button(folder.title.isEmpty ? "Folder" : folder.title) {
+							model.pinItem(node.id, parentFolderID: folder.id)
+						}
+					}
+				}
+				let spaces = model.sameProfileSpaces()
+				if !spaces.isEmpty {
+					Divider()
+					SidebarMoveToSpaceMenuEntries(
+						spaces: spaces,
+						currentSpaceID: model.snapshot.activeSpaceID,
+						onSelectSpace: { spaceID in
+							model.moveItem(node.id, toSpace: spaceID, section: .today)
+						},
+						onNewSpace: {
+							model.beginCreateSpace()
+						}
+					)
+				}
+			}
+		}
+	}
+}
+
+struct SidebarSplitPaneSubmenuContent: View {
+	let pane: SidebarTreeNode
+	let model: SidebarViewModel
+	let onChangeIcon: () -> Void
+	let onRename: () -> Void
+	let onEditPinnedURL: () -> Void
+
+	private var isPinned: Bool {
+		pane.section == .pinned
+	}
+
+	private var canMute: Bool {
+		pane.isLive && (pane.isAudible || pane.isMuted)
+	}
+
+	private var paneURLString: String {
+		pane.urlString ?? pane.anchorURL ?? ""
+	}
+
+	var body: some View {
+		Button("Separate from Split View") {
+			model.removeFromSplit(pane.id)
+		}
+		Divider()
+
+		SidebarShareMenu(urlString: paneURLString)
+		Button("Copy Link") { model.copyItemLink(pane.id) }
+			.disabled(SidebarHeaderView.isBlankOrEmptyURL(paneURLString))
+		Divider()
+
+		Button("Change Icon…") { onChangeIcon() }
+		Button("Rename…") { onRename() }
+		Button(pane.isMuted ? "Unmute" : "Mute") {
+			model.toggleMute(pane.id)
+		}
+		.disabled(!canMute)
+
+		if isPinned {
+			Menu("Edit Pinned Page") {
+				Button("Edit Pinned URL…") { onEditPinnedURL() }
+				Button("Reset to Pinned URL") { model.resetToAnchor(pane.id) }
+					.disabled(!pane.isAwayFromAnchor || pane.anchorURL == nil || pane.anchorURL?.isEmpty == true)
+				Button("Replace Pinned URL") { model.replaceAnchorURL(pane.id) }
+					.disabled(!pane.isAwayFromAnchor)
+			}
+		}
+
+		Divider()
+		SidebarTabMoveToMenu(node: pane, model: model)
+		Divider()
+
+		if isPinned {
+			if pane.isLive {
+				Button("Close Tab") { model.closeItem(id: pane.id) }
+			}
+			Button("Remove Pin") { model.removePinnedItem(pane.id) }
+		} else {
+			Button("Archive Tab") { model.closeItem(id: pane.id) }
+		}
+	}
+}
+
+struct SidebarSplitGroupContextMenuContent: View {
+	let groupID: UUID
+	let groupNodes: [SidebarTreeNode]
+	let clickedNode: SidebarTreeNode
+	let model: SidebarViewModel
+	let onChangeIcon: (SidebarTreeNode) -> Void
+	let onRename: (SidebarTreeNode) -> Void
+	let onEditPinnedURL: (SidebarTreeNode) -> Void
+
+	static func orientationMenuTitle(for orientation: SplitOrientation) -> String {
+		orientation == .horizontal
+			? "Convert to Vertical Split View"
+			: "Convert to Horizontal Split View"
+	}
+
+	private var orientation: SplitOrientation {
+		model.splitOrientation(for: groupID)
+	}
+
+	private var shareURLs: [URL] {
+		SidebarSplitShareHelper.shareableURLs(for: groupNodes)
+	}
+
+	private var isPinned: Bool {
+		clickedNode.section == .pinned
+	}
+
+	private var trailingGroupNodeID: UUID {
+		groupNodes.last?.id ?? clickedNode.id
+	}
+
+	var body: some View {
+		Button("Share Split View…") {
+			SidebarSplitShareHelper.presentSharePicker(for: shareURLs)
+		}
+		.disabled(shareURLs.isEmpty)
+
+		Divider()
+
+		Button("Separate All Tabs") {
+			model.unsplitGroup(groupID)
+		}
+
+		Button("Add Tab…") {
+			model.selectItem(id: clickedNode.id)
+			model.perform(.newSplit)
+		}
+		.disabled(groupNodes.count >= SplitGroupRecord.maxPaneCount)
+
+		Button(Self.orientationMenuTitle(for: orientation)) {
+			model.toggleSplitOrientation(groupID)
+		}
+
+		Divider()
+
+		Button("Tab Options") {}
+			.disabled(true)
+
+		ForEach(groupNodes) { pane in
+			Menu {
+				SidebarSplitPaneSubmenuContent(
+					pane: pane,
+					model: model,
+					onChangeIcon: { onChangeIcon(pane) },
+					onRename: { onRename(pane) },
+					onEditPinnedURL: { onEditPinnedURL(pane) }
+				)
+			} label: {
+				Label {
+					Text(pane.title.isEmpty ? "New Tab" : pane.title)
+				} icon: {
+					Image(nsImage: SidebarTabMenuIconImage.image(for: pane))
+				}
+			}
+		}
+
+		Divider()
+
+		Button("Change Icon…") {
+			onChangeIcon(clickedNode)
+		}
+		Button("Rename…") {
+			onRename(clickedNode)
+		}
+
+		Divider()
+
+		Button("Duplicate") {
+			model.duplicateItem(clickedNode.id)
+		}
+		SidebarTabMoveToMenu(node: clickedNode, model: model)
+
+		Divider()
+
+		if isPinned {
+			if clickedNode.isLive {
+				Button("Close Tab") { model.closeItem(id: clickedNode.id) }
+			}
+			Button("Remove Pin") { model.removePinnedItem(clickedNode.id) }
+		} else {
+			Button("Archive Tab") { model.closeItem(id: clickedNode.id) }
+			Button("Archive Tabs Below") { model.archiveTabsBelow(trailingGroupNodeID) }
+				.disabled(!model.hasTodayTabsBelow(trailingGroupNodeID))
+		}
+	}
+}
+
 struct SidebarTabContextMenuContent: View {
 	let node: SidebarTreeNode
 	let model: SidebarViewModel
@@ -809,69 +1136,7 @@ struct SidebarTabContextMenuContent: View {
 		}
 		Button("Duplicate") { model.duplicateItem(node.id) }
 
-		Menu("Move to") {
-			if isPinned {
-				Button("Favorites") { model.promoteToFavorite(node.id) }
-				Button("Today") { model.unpinItem(node.id) }
-				let isNested = model.isItemNestedInFolder(node.id)
-				let folders = model.availableMoveTargetFolders(excluding: node.id)
-				if isNested || !folders.isEmpty {
-					Divider()
-					if isNested {
-						Button("Top Level") {
-							if let spaceID = model.snapshot.activeSpaceID {
-								model.moveItem(node.id, toSpace: spaceID, section: .pinned, parentFolderID: nil)
-							}
-						}
-					}
-					ForEach(folders) { folder in
-						Button(folder.title.isEmpty ? "Folder" : folder.title) {
-							model.pinItem(node.id, parentFolderID: folder.id)
-						}
-					}
-				}
-				let spaces = model.sameProfileSpaces()
-				if !spaces.isEmpty {
-					Divider()
-					SidebarMoveToSpaceMenuEntries(
-						spaces: spaces,
-						currentSpaceID: model.snapshot.activeSpaceID,
-						onSelectSpace: { spaceID in
-							model.moveItem(node.id, toSpace: spaceID, section: .pinned)
-						},
-						onNewSpace: {
-							model.beginCreateSpace()
-						}
-					)
-				}
-			} else {
-				Button("Favorites") { model.promoteToFavorite(node.id) }
-				Button("Pinned") { model.pinItem(node.id) }
-				let folders = model.availableMoveTargetFolders(excluding: node.id)
-				if !folders.isEmpty {
-					Divider()
-					ForEach(folders) { folder in
-						Button(folder.title.isEmpty ? "Folder" : folder.title) {
-							model.pinItem(node.id, parentFolderID: folder.id)
-						}
-					}
-				}
-				let spaces = model.sameProfileSpaces()
-				if !spaces.isEmpty {
-					Divider()
-					SidebarMoveToSpaceMenuEntries(
-						spaces: spaces,
-						currentSpaceID: model.snapshot.activeSpaceID,
-						onSelectSpace: { spaceID in
-							model.moveItem(node.id, toSpace: spaceID, section: .today)
-						},
-						onNewSpace: {
-							model.beginCreateSpace()
-						}
-					)
-				}
-			}
-		}
+		SidebarTabMoveToMenu(node: node, model: model)
 
 		Divider()
 

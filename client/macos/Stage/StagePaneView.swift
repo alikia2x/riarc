@@ -7,19 +7,28 @@ struct StagePaneDescriptor: Equatable {
 	let urlString: String
 	let isFocused: Bool
 	let hasAttachedWebView: Bool
+	let canGoBack: Bool
+	let canGoForward: Bool
+	let isLoading: Bool
 
 	init(
 		itemID: UUID,
 		title: String,
 		urlString: String,
 		isFocused: Bool,
-		hasAttachedWebView: Bool = true
+		hasAttachedWebView: Bool = true,
+		canGoBack: Bool = false,
+		canGoForward: Bool = false,
+		isLoading: Bool = false
 	) {
 		self.itemID = itemID
 		self.title = title
 		self.urlString = urlString
 		self.isFocused = isFocused
 		self.hasAttachedWebView = hasAttachedWebView
+		self.canGoBack = canGoBack
+		self.canGoForward = canGoForward
+		self.isLoading = isLoading
 	}
 
 	var isEmptyOrBlank: Bool {
@@ -33,17 +42,27 @@ final class StagePaneHeaderModel: ObservableObject {
 	@Published var title: String
 	@Published var urlString: String
 	@Published var isFocused: Bool
-	@Published var isHovered: Bool = false
+	@Published var canGoBack: Bool
+	@Published var canGoForward: Bool
+	@Published var isLoading: Bool
 	@Published var colors: BrowserColors
 	@Published var theme: SpaceTheme = .default
 
 	var onFocus: (() -> Void)?
+	var onBack: (() -> Void)?
+	var onForward: (() -> Void)?
+	var onReload: (() -> Void)?
+	var onEditURL: (() -> Void)?
+	var onCopyLink: (() -> Void)?
 	var onClose: (() -> Void)?
 
 	init(
 		title: String,
 		urlString: String,
 		isFocused: Bool,
+		canGoBack: Bool = false,
+		canGoForward: Bool = false,
+		isLoading: Bool = false,
 		colors: BrowserColors = BrowserAppearance.colors(
 			for: NSAppearance(named: .aqua) ?? NSAppearance.currentDrawing()
 		)
@@ -51,91 +70,254 @@ final class StagePaneHeaderModel: ObservableObject {
 		self.title = title
 		self.urlString = urlString
 		self.isFocused = isFocused
+		self.canGoBack = canGoBack
+		self.canGoForward = canGoForward
+		self.isLoading = isLoading
 		self.colors = colors
 	}
 
+	var isBlankURL: Bool {
+		let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+		return trimmed.isEmpty || trimmed == "about:blank"
+	}
+
 	var displayLabel: String {
-		if !urlString.isEmpty, urlString.lowercased() != "about:blank",
-		   let host = URL(string: urlString)?.host, !host.isEmpty {
-			return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+		let trimmedURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+		if !isBlankURL, let components = URLComponents(string: trimmedURL),
+		   let host = components.host, !host.isEmpty {
+			let cleanHost = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+			let path = components.percentEncodedPath
+			let hasMeaningfulPath = !path.isEmpty && path != "/"
+			let query = components.percentEncodedQuery.map { "?\($0)" } ?? ""
+			if hasMeaningfulPath || !query.isEmpty {
+				return cleanHost + path + query
+			}
+			return cleanHost
 		}
-		let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-		return trimmed.isEmpty ? "New Tab" : trimmed
+		if !isBlankURL {
+			return trimmedURL
+		}
+		let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+		if !trimmedTitle.isEmpty && trimmedTitle != "New Tab" {
+			return trimmedTitle
+		}
+		return "Search or Enter URL..."
+	}
+}
+
+private struct StagePaneToolbarButton: View {
+	let symbol: String
+	let help: String
+	let accessibilityLabel: String
+	let symbolSize: CGFloat
+	let symbolWeight: Font.Weight
+	let foreground: NSColor
+	let hoverFill: NSColor
+	let enabled: Bool
+	let action: () -> Void
+
+	@State private var isHovered = false
+
+	var body: some View {
+		Button(action: action) {
+			Image(systemName: symbol)
+				.font(.system(size: symbolSize, weight: symbolWeight))
+				.foregroundColor(Color(nsColor: foreground))
+				.frame(width: 22, height: 22)
+				.background(
+					RoundedRectangle(cornerRadius: 5, style: .continuous)
+						.fill(Color(nsColor: isHovered && enabled ? hoverFill : .clear))
+				)
+				.contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+		}
+		.buttonStyle(.plain)
+		.focusable(false)
+		.disabled(!enabled)
+		.opacity(enabled ? 1.0 : 0.34)
+		.onHover { isHovered = $0 }
+		.help(help)
+		.accessibilityLabel(Text(accessibilityLabel))
 	}
 }
 
 struct StagePaneHeaderView: View {
 	@ObservedObject var model: StagePaneHeaderModel
+	@State private var urlHovered = false
+	@State private var copiedRecently = false
+
+	private var barBackgroundColor: Color {
+		if model.colors.isDark {
+			return model.isFocused
+				? Color(.sRGB, red: 0.155, green: 0.155, blue: 0.168, opacity: 1.0)
+				: Color(.sRGB, red: 0.098, green: 0.098, blue: 0.106, opacity: 1.0)
+		} else {
+			return model.isFocused
+				? Color(.sRGB, red: 0.99, green: 0.99, blue: 0.995, opacity: 1.0)
+				: Color(.sRGB, red: 0.935, green: 0.935, blue: 0.945, opacity: 1.0)
+		}
+	}
+
+	private var focusedTopHighlightColor: Color {
+		if model.theme.style != .default {
+			return SidebarAppearance.focusRingColor(for: model.theme)
+				.opacity(model.colors.isDark ? 0.55 : 0.45)
+		}
+		return model.colors.isDark
+			? Color.white.opacity(0.24)
+			: Color.black.opacity(0.16)
+	}
+
+	private var iconForeground: NSColor {
+		model.isFocused ? model.colors.toolbarIcon : model.colors.mutedText
+	}
+
+	private var urlTextColor: Color {
+		if model.isBlankURL {
+			return Color(nsColor: model.colors.placeholder)
+		}
+		return Color(nsColor: model.isFocused ? model.colors.text : model.colors.secondaryText)
+	}
 
 	var body: some View {
-		Group {
-			if model.isHovered {
-				HStack(spacing: 6) {
-					Circle()
-						.fill(
-							model.isFocused
-								? SidebarAppearance.focusRingColor(for: model.theme)
-								: Color(nsColor: model.colors.mutedText).opacity(0.45)
-						)
-						.frame(width: 6, height: 6)
+		ZStack(alignment: .bottom) {
+			VStack(spacing: 0) {
+				if model.isFocused {
+					Rectangle()
+						.fill(focusedTopHighlightColor)
+						.frame(height: 1.5)
+				} else {
+					Color.clear.frame(height: 1.5)
+				}
 
-					Text(model.displayLabel)
-						.font(.system(size: 11, weight: .medium))
-						.foregroundColor(Color(nsColor: model.colors.text))
-						.lineLimit(1)
-						.truncationMode(.tail)
+				HStack(spacing: 4) {
+					HStack(spacing: 1) {
+						StagePaneToolbarButton(
+							symbol: "arrow.left",
+							help: "Back",
+							accessibilityLabel: "Pane Back",
+							symbolSize: 11,
+							symbolWeight: .medium,
+							foreground: iconForeground,
+							hoverFill: model.colors.hover,
+							enabled: model.canGoBack
+						) {
+							model.onBack?()
+						}
 
-					Spacer(minLength: 0)
+						StagePaneToolbarButton(
+							symbol: "arrow.right",
+							help: "Forward",
+							accessibilityLabel: "Pane Forward",
+							symbolSize: 11,
+							symbolWeight: .medium,
+							foreground: iconForeground,
+							hoverFill: model.colors.hover,
+							enabled: model.canGoForward
+						) {
+							model.onForward?()
+						}
+
+						StagePaneToolbarButton(
+							symbol: model.isLoading ? "xmark" : "arrow.clockwise",
+							help: model.isLoading ? "Stop Loading" : "Reload",
+							accessibilityLabel: model.isLoading ? "Stop Loading Pane" : "Reload Pane",
+							symbolSize: 10.5,
+							symbolWeight: .medium,
+							foreground: iconForeground,
+							hoverFill: model.colors.hover,
+							enabled: true
+						) {
+							model.onReload?()
+						}
+					}
 
 					Button {
-						model.onClose?()
+						model.onEditURL?()
 					} label: {
-						Image(systemName: "xmark")
-							.font(.system(size: 10, weight: .semibold))
-							.foregroundColor(Color(nsColor: model.colors.secondaryText))
-							.frame(width: 18, height: 18)
-							.background(
-								Circle()
-									.fill(Color(nsColor: model.colors.hover))
-							)
+						HStack(spacing: 5) {
+							Spacer(minLength: 0)
+							if model.isBlankURL {
+								Image(systemName: "magnifyingglass")
+									.font(.system(size: 10, weight: .medium))
+									.foregroundColor(Color(nsColor: model.colors.placeholder))
+							}
+							Text(model.displayLabel)
+								.font(.system(size: 11.5, weight: model.isFocused ? .medium : .regular))
+								.foregroundColor(urlTextColor)
+								.lineLimit(1)
+								.truncationMode(.tail)
+							Spacer(minLength: 0)
+						}
+						.padding(.horizontal, 6)
+						.frame(maxWidth: .infinity)
+						.frame(height: 22)
+						.background(
+							RoundedRectangle(cornerRadius: 5, style: .continuous)
+								.fill(
+									urlHovered
+										? Color(nsColor: model.colors.hover)
+										: (model.isFocused ? Color(nsColor: model.colors.location).opacity(0.45) : Color.clear)
+								)
+						)
+						.contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
 					}
 					.buttonStyle(.plain)
 					.focusable(false)
-					.help("Close Split Pane")
-					.accessibilityLabel(Text("Close Split Pane"))
+					.onHover { urlHovered = $0 }
+					.help(model.isBlankURL ? "Search or Enter URL" : model.urlString)
+					.accessibilityLabel(Text("Pane Address: \(model.displayLabel)"))
+
+					HStack(spacing: 1) {
+						StagePaneToolbarButton(
+							symbol: copiedRecently ? "checkmark" : "link",
+							help: "Copy Link",
+							accessibilityLabel: "Copy Pane Link",
+							symbolSize: 10.5,
+							symbolWeight: .medium,
+							foreground: iconForeground,
+							hoverFill: model.colors.hover,
+							enabled: !model.isBlankURL
+						) {
+							model.onCopyLink?()
+							copiedRecently = true
+							DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {
+								copiedRecently = false
+							}
+						}
+
+						StagePaneToolbarButton(
+							symbol: "xmark",
+							help: "Close Split Pane",
+							accessibilityLabel: "Close Split Pane",
+							symbolSize: 10,
+							symbolWeight: .semibold,
+							foreground: iconForeground,
+							hoverFill: model.colors.closeHover,
+							enabled: true
+						) {
+							model.onClose?()
+						}
+					}
 				}
-				.padding(.horizontal, 10)
-				.frame(height: 26)
-				.background(
-					RoundedRectangle(cornerRadius: 8, style: .continuous)
-						.fill(Color(nsColor: model.colors.popoverBackground).opacity(0.92))
-				)
-				.overlay(
-					RoundedRectangle(cornerRadius: 8, style: .continuous)
-						.strokeBorder(Color(nsColor: model.colors.border), lineWidth: 0.5)
-				)
-				.shadow(
-					color: Color.black.opacity(model.colors.isDark ? 0.30 : 0.10),
-					radius: 6,
-					y: 2
-				)
-				.padding(.horizontal, 8)
-				.padding(.top, 6)
-				.contentShape(Rectangle())
-				.onTapGesture {
-					model.onFocus?()
-				}
-				.transition(.opacity)
-			} else {
-				Color.clear
+				.padding(.horizontal, 6)
+				.frame(maxHeight: .infinity)
 			}
+
+			Rectangle()
+				.fill(Color(nsColor: model.colors.border).opacity(model.isFocused ? 0.85 : 0.55))
+				.frame(height: 0.5)
 		}
-		.animation(.easeInOut(duration: 0.12), value: model.isHovered)
+		.frame(height: StagePaneView.toolbarHeight)
+		.background(barBackgroundColor)
+		.contentShape(Rectangle())
+		.onTapGesture {
+			model.onFocus?()
+		}
 	}
 }
 
 final class StagePaneView: NSView {
-	static let topHoverZoneHeight: CGFloat = 36
+	static let toolbarHeight: CGFloat = 29
 
 	let itemID: UUID
 	let webHostView = StageWebHostView()
@@ -143,12 +325,11 @@ final class StagePaneView: NSView {
 	let emptyBackdropGradient = CAGradientLayer()
 	private(set) var showsEmptyBackdrop: Bool
 	private let borderOverlayView = PassThroughChromeView()
-	private let headerHostingView: NSHostingView<StagePaneHeaderView>
-	private var trackingArea: NSTrackingArea?
+	let headerHostingView: NSHostingView<StagePaneHeaderView>
 	private var mouseDownMonitor: Any?
 
-	var isHeaderOverlayVisible: Bool {
-		!headerHostingView.isHidden && headerModel.isHovered
+	var isToolbarVisible: Bool {
+		!headerHostingView.isHidden && headerHostingView.frame.height > 0
 	}
 
 	init(descriptor: StagePaneDescriptor) {
@@ -157,7 +338,10 @@ final class StagePaneView: NSView {
 		self.headerModel = StagePaneHeaderModel(
 			title: descriptor.title,
 			urlString: descriptor.urlString,
-			isFocused: descriptor.isFocused
+			isFocused: descriptor.isFocused,
+			canGoBack: descriptor.canGoBack,
+			canGoForward: descriptor.canGoForward,
+			isLoading: descriptor.isLoading
 		)
 		self.headerHostingView = NSHostingView(rootView: StagePaneHeaderView(model: headerModel))
 		super.init(frame: .zero)
@@ -184,11 +368,11 @@ final class StagePaneView: NSView {
 		if #available(macOS 13.3, *) {
 			headerHostingView.safeAreaRegions = []
 		}
-		headerHostingView.isHidden = true
+		headerHostingView.isHidden = false
 
 		addSubview(webHostView)
-		addSubview(borderOverlayView)
 		addSubview(headerHostingView)
+		addSubview(borderOverlayView)
 		updateAppearance()
 	}
 
@@ -213,6 +397,15 @@ final class StagePaneView: NSView {
 		if headerModel.isFocused != descriptor.isFocused {
 			headerModel.isFocused = descriptor.isFocused
 			borderNeedsUpdate = true
+		}
+		if headerModel.canGoBack != descriptor.canGoBack {
+			headerModel.canGoBack = descriptor.canGoBack
+		}
+		if headerModel.canGoForward != descriptor.canGoForward {
+			headerModel.canGoForward = descriptor.canGoForward
+		}
+		if headerModel.isLoading != descriptor.isLoading {
+			headerModel.isLoading = descriptor.isLoading
 		}
 		if headerModel.theme != theme {
 			headerModel.theme = theme
@@ -274,7 +467,7 @@ final class StagePaneView: NSView {
 				borderOverlayView.layer?.borderColor = colors.stageFocusedPaneBorder.cgColor
 			} else {
 				borderOverlayView.layer?.borderColor = colors.focusRingColor(for: headerModel.theme)
-					.withAlphaComponent(0.35).cgColor
+					.withAlphaComponent(0.42).cgColor
 			}
 		} else {
 			borderOverlayView.layer?.borderWidth = 0.5
@@ -284,44 +477,6 @@ final class StagePaneView: NSView {
 			).cgColor
 		}
 		CATransaction.commit()
-	}
-
-	private var topHoverZoneRect: NSRect {
-		let zoneHeight = min(Self.topHoverZoneHeight, bounds.height)
-		return NSRect(
-			x: 0,
-			y: max(0, bounds.height - zoneHeight),
-			width: bounds.width,
-			height: zoneHeight
-		)
-	}
-
-	override func updateTrackingAreas() {
-		super.updateTrackingAreas()
-		if let trackingArea {
-			removeTrackingArea(trackingArea)
-		}
-		let area = NSTrackingArea(
-			rect: topHoverZoneRect,
-			options: [.mouseEnteredAndExited, .activeInKeyWindow],
-			owner: self,
-			userInfo: nil
-		)
-		addTrackingArea(area)
-		trackingArea = area
-	}
-
-	override func mouseEntered(with event: NSEvent) {
-		setHeaderHovered(true)
-	}
-
-	override func mouseExited(with event: NSEvent) {
-		setHeaderHovered(false)
-	}
-
-	func setHeaderHovered(_ hovered: Bool) {
-		headerModel.isHovered = hovered
-		headerHostingView.isHidden = !hovered
 	}
 
 	override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -356,7 +511,7 @@ final class StagePaneView: NSView {
 			}
 			if let hitView = window.contentView?.hitTest(event.locationInWindow),
 			   hitView === self || hitView.isDescendant(of: self) {
-				if !(self.headerModel.isHovered && self.headerHostingView.frame.contains(localPoint)) {
+				if !self.headerHostingView.frame.contains(localPoint) {
 					self.headerModel.onFocus?()
 				}
 			}
@@ -374,10 +529,11 @@ final class StagePaneView: NSView {
 	override func hitTest(_ point: NSPoint) -> NSView? {
 		let localPoint = superview.map { convert(point, from: $0) } ?? point
 		guard bounds.contains(localPoint) else { return nil }
-		if headerModel.isHovered && headerHostingView.frame.contains(localPoint) {
+		if headerHostingView.frame.contains(localPoint) {
 			if let hit = headerHostingView.hitTest(localPoint) {
 				return hit
 			}
+			return headerHostingView
 		}
 		return webHostView.hitTest(localPoint) ?? webHostView
 	}
@@ -388,22 +544,24 @@ final class StagePaneView: NSView {
 		CATransaction.setDisableActions(true)
 		emptyBackdropGradient.frame = bounds
 		CATransaction.commit()
-		webHostView.frame = bounds
-		borderOverlayView.frame = bounds
-		let headerHeight: CGFloat = 34
+		let barHeight = min(Self.toolbarHeight, bounds.height)
 		headerHostingView.frame = NSRect(
 			x: 0,
-			y: max(0, bounds.height - headerHeight),
+			y: max(0, bounds.height - barHeight),
 			width: bounds.width,
-			height: min(headerHeight, bounds.height)
+			height: barHeight
 		)
+		webHostView.frame = NSRect(
+			x: 0,
+			y: 0,
+			width: bounds.width,
+			height: max(0, bounds.height - barHeight)
+		)
+		borderOverlayView.frame = bounds
 	}
 
 	deinit {
 		removeMouseDownMonitor()
-		if let trackingArea {
-			removeTrackingArea(trackingArea)
-		}
 	}
 }
 
@@ -411,18 +569,20 @@ final class StageSplitDividerView: NSView {
 	static let dividerWidth: CGFloat = 6
 
 	let leftPaneIndex: Int
+	private(set) var orientation: SplitOrientation
 	private let pillLayer = CALayer()
 	private var activeTheme: SpaceTheme = .default
 	private var isHovered = false
 	private var isDragging = false
-	private var lastWindowX: CGFloat = 0
+	private var lastWindowAxis: CGFloat = 0
 	private var trackingArea: NSTrackingArea?
 
 	var onDragDelta: ((CGFloat) -> Void)?
 	var onDragFinished: (() -> Void)?
 
-	init(leftPaneIndex: Int) {
+	init(leftPaneIndex: Int, orientation: SplitOrientation = .horizontal) {
 		self.leftPaneIndex = leftPaneIndex
+		self.orientation = orientation
 		super.init(frame: .zero)
 		wantsLayer = true
 		pillLayer.cornerRadius = 1.5
@@ -431,6 +591,13 @@ final class StageSplitDividerView: NSView {
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	func setOrientation(_ newOrientation: SplitOrientation) {
+		guard orientation != newOrientation else { return }
+		orientation = newOrientation
+		window?.invalidateCursorRects(for: self)
+		needsLayout = true
+	}
 
 	func applyTheme(_ theme: SpaceTheme) {
 		activeTheme = theme
@@ -454,7 +621,8 @@ final class StageSplitDividerView: NSView {
 	}
 
 	override func resetCursorRects() {
-		addCursorRect(bounds, cursor: .resizeLeftRight)
+		let cursor: NSCursor = (orientation == .vertical) ? .resizeUpDown : .resizeLeftRight
+		addCursorRect(bounds, cursor: cursor)
 	}
 
 	override func updateTrackingAreas() {
@@ -484,15 +652,15 @@ final class StageSplitDividerView: NSView {
 
 	override func mouseDown(with event: NSEvent) {
 		isDragging = true
-		lastWindowX = event.locationInWindow.x
+		lastWindowAxis = (orientation == .vertical) ? event.locationInWindow.y : event.locationInWindow.x
 		updateAppearance()
 	}
 
 	override func mouseDragged(with event: NSEvent) {
 		guard isDragging else { return }
-		let currentX = event.locationInWindow.x
-		let delta = currentX - lastWindowX
-		lastWindowX = currentX
+		let currentAxis = (orientation == .vertical) ? event.locationInWindow.y : event.locationInWindow.x
+		let delta = (orientation == .vertical) ? (lastWindowAxis - currentAxis) : (currentAxis - lastWindowAxis)
+		lastWindowAxis = currentAxis
 		if abs(delta) > 0.01 {
 			onDragDelta?(delta)
 		}
@@ -507,14 +675,25 @@ final class StageSplitDividerView: NSView {
 
 	override func layout() {
 		super.layout()
-		let pillWidth: CGFloat = 3
-		let pillHeight = min(32, max(16, bounds.height * 0.06))
-		pillLayer.frame = CGRect(
-			x: ((bounds.width - pillWidth) / 2).rounded(),
-			y: ((bounds.height - pillHeight) / 2).rounded(),
-			width: pillWidth,
-			height: pillHeight
-		)
+		if orientation == .vertical {
+			let pillWidth = min(32, max(16, bounds.width * 0.06))
+			let pillHeight: CGFloat = 3
+			pillLayer.frame = CGRect(
+				x: ((bounds.width - pillWidth) / 2).rounded(),
+				y: ((bounds.height - pillHeight) / 2).rounded(),
+				width: pillWidth,
+				height: pillHeight
+			)
+		} else {
+			let pillWidth: CGFloat = 3
+			let pillHeight = min(32, max(16, bounds.height * 0.06))
+			pillLayer.frame = CGRect(
+				x: ((bounds.width - pillWidth) / 2).rounded(),
+				y: ((bounds.height - pillHeight) / 2).rounded(),
+				width: pillWidth,
+				height: pillHeight
+			)
+		}
 	}
 
 	deinit {

@@ -223,6 +223,7 @@ final class ContentStageView: NSView {
 	private(set) var paneViews: [StagePaneView] = []
 	private(set) var splitDividerViews: [StageSplitDividerView] = []
 	private(set) var splitRatios: [Double] = []
+	private(set) var splitOrientation: SplitOrientation = .horizontal
 	private(set) var activeTheme: SpaceTheme = .default
 	private(set) var hasAttachedWebView = false
 	private var hasWebHostSubviews = false
@@ -238,6 +239,11 @@ final class ContentStageView: NSView {
 	}
 
 	var onFocusPane: ((UUID) -> Void)?
+	var onBackPane: ((UUID) -> Void)?
+	var onForwardPane: ((UUID) -> Void)?
+	var onReloadPane: ((UUID) -> Void)?
+	var onEditURLPane: ((UUID) -> Void)?
+	var onCopyLinkPane: ((UUID) -> Void)?
 	var onClosePane: ((UUID) -> Void)?
 	var onCommitSplitRatios: (([Double]) -> Void)?
 	var onSplitModeChanged: ((Bool) -> Void)?
@@ -414,6 +420,7 @@ final class ContentStageView: NSView {
 	func setSplitPanes(
 		_ descriptors: [StagePaneDescriptor],
 		ratios: [Double],
+		orientation: SplitOrientation = .horizontal,
 		theme: SpaceTheme
 	) {
 		let themeChanged = activeTheme != theme
@@ -427,6 +434,7 @@ final class ContentStageView: NSView {
 				paneViews.removeAll()
 				splitDividerViews.removeAll()
 				splitRatios = []
+				splitOrientation = .horizontal
 			}
 			webHostView.isHidden = isCreateSpaceBackdropVisible
 			splitContainerView.isHidden = true
@@ -450,6 +458,7 @@ final class ContentStageView: NSView {
 
 		let normalized = SplitGroupRecord.normalizedRatios(ratios, count: descriptors.count)
 		splitRatios = normalized
+		splitOrientation = orientation
 
 		let existingByID = Dictionary(uniqueKeysWithValues: paneViews.map { ($0.itemID, $0) })
 		let newIDs = Set(descriptors.map(\.itemID))
@@ -473,6 +482,21 @@ final class ContentStageView: NSView {
 			pane.headerModel.onFocus = { [weak self] in
 				self?.onFocusPane?(paneID)
 			}
+			pane.headerModel.onBack = { [weak self] in
+				self?.onBackPane?(paneID)
+			}
+			pane.headerModel.onForward = { [weak self] in
+				self?.onForwardPane?(paneID)
+			}
+			pane.headerModel.onReload = { [weak self] in
+				self?.onReloadPane?(paneID)
+			}
+			pane.headerModel.onEditURL = { [weak self] in
+				self?.onEditURLPane?(paneID)
+			}
+			pane.headerModel.onCopyLink = { [weak self] in
+				self?.onCopyLinkPane?(paneID)
+			}
 			pane.headerModel.onClose = { [weak self] in
 				self?.onClosePane?(paneID)
 			}
@@ -484,15 +508,16 @@ final class ContentStageView: NSView {
 		if splitDividerViews.count != neededDividers {
 			splitDividerViews.forEach { $0.removeFromSuperview() }
 			splitDividerViews = (0..<neededDividers).map { index in
-				let divider = StageSplitDividerView(leftPaneIndex: index)
+				let divider = StageSplitDividerView(leftPaneIndex: index, orientation: splitOrientation)
 				splitContainerView.addSubview(divider)
 				return divider
 			}
 		}
 		for (index, divider) in splitDividerViews.enumerated() {
+			divider.setOrientation(splitOrientation)
 			divider.applyTheme(theme)
-			divider.onDragDelta = { [weak self] deltaX in
-				self?.applyDividerDragDelta(leftIndex: index, deltaX: deltaX)
+			divider.onDragDelta = { [weak self] delta in
+				self?.applyDividerDragDelta(paneIndex: index, delta: delta)
 			}
 			divider.onDragFinished = { [weak self] in
 				guard let self else { return }
@@ -520,18 +545,23 @@ final class ContentStageView: NSView {
 	}
 
 	func applyDividerDragDelta(leftIndex: Int, deltaX: CGFloat) {
+		applyDividerDragDelta(paneIndex: leftIndex, delta: deltaX)
+	}
+
+	func applyDividerDragDelta(paneIndex: Int, delta: CGFloat) {
 		guard paneViews.count >= 2,
-		      splitRatios.indices.contains(leftIndex),
-		      splitRatios.indices.contains(leftIndex + 1) else { return }
-		let totalDividerWidth = CGFloat(paneViews.count - 1) * StageSplitDividerView.dividerWidth
-		let availableWidth = max(1, bounds.width - totalDividerWidth)
-		let deltaRatio = Double(deltaX / availableWidth)
-		let pairSum = splitRatios[leftIndex] + splitRatios[leftIndex + 1]
+		      splitRatios.indices.contains(paneIndex),
+		      splitRatios.indices.contains(paneIndex + 1) else { return }
+		let totalDividerThickness = CGFloat(paneViews.count - 1) * StageSplitDividerView.dividerWidth
+		let totalAxis = (splitOrientation == .vertical) ? bounds.height : bounds.width
+		let availableAxis = max(1, totalAxis - totalDividerThickness)
+		let deltaRatio = Double(delta / availableAxis)
+		let pairSum = splitRatios[paneIndex] + splitRatios[paneIndex + 1]
 		let minRatio = min(SplitGroupRecord.minPaneRatio, pairSum * 0.45)
-		let newLeft = min(pairSum - minRatio, max(minRatio, splitRatios[leftIndex] + deltaRatio))
-		let newRight = pairSum - newLeft
-		splitRatios[leftIndex] = newLeft
-		splitRatios[leftIndex + 1] = newRight
+		let newFirst = min(pairSum - minRatio, max(minRatio, splitRatios[paneIndex] + deltaRatio))
+		let newSecond = pairSum - newFirst
+		splitRatios[paneIndex] = newFirst
+		splitRatios[paneIndex + 1] = newSecond
 		layoutSplitPanes()
 	}
 
@@ -645,11 +675,38 @@ final class ContentStageView: NSView {
 		guard paneViews.count >= 2 else { return }
 		let totalWidth = bounds.width
 		let totalHeight = bounds.height
-		let dividerWidth = StageSplitDividerView.dividerWidth
-		let totalDividerWidth = CGFloat(paneViews.count - 1) * dividerWidth
-		let availableWidth = max(0, totalWidth - totalDividerWidth)
+		let dividerThickness = StageSplitDividerView.dividerWidth
+		let totalDividerThickness = CGFloat(paneViews.count - 1) * dividerThickness
 		let normalized = SplitGroupRecord.normalizedRatios(splitRatios, count: paneViews.count)
 
+		if splitOrientation == .vertical {
+			let availableHeight = max(0, totalHeight - totalDividerThickness)
+			var topY = totalHeight
+			for (index, pane) in paneViews.enumerated() {
+				let paneHeight: CGFloat
+				if index == paneViews.count - 1 {
+					paneHeight = max(0, topY)
+				} else {
+					paneHeight = max(0, (availableHeight * CGFloat(normalized[index])).rounded())
+				}
+				topY -= paneHeight
+				let paneFrame = NSRect(x: 0, y: max(0, topY), width: totalWidth, height: paneHeight)
+				if pane.frame != paneFrame {
+					pane.frame = paneFrame
+				}
+				if index < splitDividerViews.count {
+					topY -= dividerThickness
+					let divider = splitDividerViews[index]
+					let dividerFrame = NSRect(x: 0, y: max(0, topY), width: totalWidth, height: dividerThickness)
+					if divider.frame != dividerFrame {
+						divider.frame = dividerFrame
+					}
+				}
+			}
+			return
+		}
+
+		let availableWidth = max(0, totalWidth - totalDividerThickness)
 		var x: CGFloat = 0
 		for (index, pane) in paneViews.enumerated() {
 			let paneWidth: CGFloat
@@ -665,11 +722,11 @@ final class ContentStageView: NSView {
 			x += paneWidth
 			if index < splitDividerViews.count {
 				let divider = splitDividerViews[index]
-				let dividerFrame = NSRect(x: x, y: 0, width: dividerWidth, height: totalHeight)
+				let dividerFrame = NSRect(x: x, y: 0, width: dividerThickness, height: totalHeight)
 				if divider.frame != dividerFrame {
 					divider.frame = dividerFrame
 				}
-				x += dividerWidth
+				x += dividerThickness
 			}
 		}
 	}

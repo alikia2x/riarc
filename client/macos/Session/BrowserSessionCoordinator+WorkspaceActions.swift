@@ -146,15 +146,14 @@ extension BrowserSessionCoordinator {
 			if let nextGroup = state.splitGroup(forItem: liveNextItem.id),
 			   state.splitMembers(for: nextGroup.id).count >= 2 {
 				let nextMembers = state.splitMembers(for: nextGroup.id)
-				let descriptors = nextMembers.map {
-					StagePaneDescriptor(
-						itemID: $0.id,
-						title: $0.displayTitle,
-						urlString: $0.effectiveURL ?? "",
-						isFocused: $0.id == liveNextItem.id
-					)
-				}
-				layout.stage.setSplitPanes(descriptors, ratios: nextGroup.ratios, theme: nextSpace.theme)
+				ensureStageSplitPaneCallbacksWired()
+				let descriptors = makeStagePaneDescriptors(for: nextMembers, focusedItemID: liveNextItem.id)
+				layout.stage.setSplitPanes(
+					descriptors,
+					ratios: nextGroup.ratios,
+					orientation: nextGroup.orientation,
+					theme: nextSpace.theme
+				)
 				for member in nextMembers {
 					if let h = ensureLiveHandle(for: member) {
 						let host = layout.stage.webHostView(for: member.id)
@@ -349,15 +348,14 @@ extension BrowserSessionCoordinator {
 		if let readyLiveHandle {
 			if let targetSplitGroup {
 				let members = state.splitMembers(for: targetSplitGroup.id)
-				let descriptors = members.map {
-					StagePaneDescriptor(
-						itemID: $0.id,
-						title: $0.displayTitle,
-						urlString: $0.effectiveURL ?? "",
-						isFocused: $0.id == item.id
-					)
-				}
-				layout.stage.setSplitPanes(descriptors, ratios: targetSplitGroup.ratios, theme: targetSpace.theme)
+				ensureStageSplitPaneCallbacksWired()
+				let descriptors = makeStagePaneDescriptors(for: members, focusedItemID: item.id)
+				layout.stage.setSplitPanes(
+					descriptors,
+					ratios: targetSplitGroup.ratios,
+					orientation: targetSplitGroup.orientation,
+					theme: targetSpace.theme
+				)
 				for member in members {
 					if let h = ensureLiveHandle(for: member) {
 						let host = layout.stage.webHostView(for: member.id)
@@ -2108,6 +2106,21 @@ extension BrowserSessionCoordinator {
 				reportStoreError(error, operation: "undo remove item from split")
 				return false
 			}
+
+		case let .changedSplitOrientation(groupID, oldOrientation, _):
+			guard state.splitGroup(for: groupID) != nil else { return false }
+			do {
+				let updated = try store.updateSplitOrientation(groupID: groupID, orientation: oldOrientation)
+				state.updateSplitGroupInMemory(groupID) { $0.orientation = updated.orientation }
+				if state.activeSplitGroup?.id == groupID {
+					syncStagePanesOnly()
+				}
+				refresh()
+				return true
+			} catch {
+				reportStoreError(error, operation: "undo split orientation")
+				return false
+			}
 		}
 	}
 
@@ -2237,6 +2250,21 @@ extension BrowserSessionCoordinator {
 				return true
 			} catch {
 				reportStoreError(error, operation: "redo remove item from split")
+				return false
+			}
+
+		case let .changedSplitOrientation(groupID, _, newOrientation):
+			guard state.splitGroup(for: groupID) != nil else { return false }
+			do {
+				let updated = try store.updateSplitOrientation(groupID: groupID, orientation: newOrientation)
+				state.updateSplitGroupInMemory(groupID) { $0.orientation = updated.orientation }
+				if state.activeSplitGroup?.id == groupID {
+					syncStagePanesOnly()
+				}
+				refresh()
+				return true
+			} catch {
+				reportStoreError(error, operation: "redo split orientation")
 				return false
 			}
 		}
@@ -2572,15 +2600,17 @@ extension BrowserSessionCoordinator {
 
 		let theme = previewingTheme ?? state.activeSpace?.theme ?? .default
 		if let prevGroup = previousSplitGroup, previousSplitItems.count >= 2 {
-			let descriptors = previousSplitItems.map {
-				StagePaneDescriptor(
-					itemID: $0.id,
-					title: $0.displayTitle,
-					urlString: $0.effectiveURL ?? "",
-					isFocused: previousHandle != nil && state.tabHandles[$0.id] == previousHandle
-				)
+			ensureStageSplitPaneCallbacksWired()
+			let focusedID = previousHandle.flatMap { handle in
+				previousSplitItems.first { state.tabHandles[$0.id] == handle }?.id
 			}
-			layout.stage.setSplitPanes(descriptors, ratios: prevGroup.ratios, theme: theme)
+			let descriptors = makeStagePaneDescriptors(for: previousSplitItems, focusedItemID: focusedID)
+			layout.stage.setSplitPanes(
+				descriptors,
+				ratios: prevGroup.ratios,
+				orientation: prevGroup.orientation,
+				theme: theme
+			)
 			for member in previousSplitItems {
 				if let handle = state.tabHandles[member.id] {
 					let host = layout.stage.webHostView(for: member.id)
@@ -3852,6 +3882,10 @@ extension BrowserSessionCoordinator {
 
 	func sidebarUnsplitGroup(_ groupID: UUID) {
 		unsplitGroup(groupID)
+	}
+
+	func sidebarToggleSplitOrientation(_ groupID: UUID) {
+		toggleSplitOrientation(groupID: groupID)
 	}
 
 	func sidebarArchiveTabsBelow(_ itemID: UUID) {

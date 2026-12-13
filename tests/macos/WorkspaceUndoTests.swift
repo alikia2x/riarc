@@ -16,6 +16,7 @@ enum WorkspaceUndoTests {
 		testCmdZUndoRedoWhileBrowsingWebHostView()
 		testCrossSpaceMoveDetachesActiveTabAndUndoReconciles()
 		testUndoTidyTabsIgnoresItemMovedOutOfToday()
+		testUndoRedoSplitOrientationToggle()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -1082,6 +1083,77 @@ enum WorkspaceUndoTests {
 			}
 		} catch {
 			preconditionFailure("testUndoTidyTabsIgnoresItemMovedOutOfToday failed: \(error)")
+		}
+	}
+
+	// MARK: - Test 13: Split Orientation Toggle Undo & Redo
+
+	static func testUndoRedoSplitOrientationToggle() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+		let tabA = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Alpha", currentURL: "https://alpha.example/", sortOrder: 0)
+		let tabB = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Beta", currentURL: "https://beta.example/", sortOrder: 1)
+
+		UndoMockSDK.reset()
+		var api = UndoMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space],
+				items: [tabA, tabB],
+				setActiveSpaceID: space.id
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			var groupID: UUID?
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let profileHandle = coordinator.profileHandle(for: profile.id)!
+				UndoMockSDK.emitProfileReady(profile: profileHandle)
+
+				coordinator.activateItem(tabA.id)
+				let group = coordinator.splitItems([tabA.id, tabB.id])!
+				groupID = group.id
+				precondition(group.orientation == .horizontal)
+				precondition(coordinator.stageView.splitOrientation == .horizontal)
+
+				// Toggle to vertical split view -> records undoable .changedSplitOrientation.
+				coordinator.toggleActiveSplitOrientation()
+				precondition(coordinator.snapshot.splitGroups.first(where: { $0.id == group.id })?.orientation == .vertical)
+				precondition(coordinator.stageView.splitOrientation == .vertical)
+				precondition(coordinator.sidebarView.model.splitOrientation(for: group.id) == .vertical)
+				precondition(coordinator.undoStack.undoActionName == "Convert to Vertical Split View")
+
+				// Undo reverts to horizontal split view in store, stage, and sidebar model.
+				precondition(coordinator.undoWorkspaceAction())
+				precondition(coordinator.snapshot.splitGroups.first(where: { $0.id == group.id })?.orientation == .horizontal)
+				precondition(coordinator.stageView.splitOrientation == .horizontal)
+				precondition(coordinator.sidebarView.model.splitOrientation(for: group.id) == .horizontal)
+				precondition(coordinator.undoStack.redoActionName == "Convert to Vertical Split View")
+
+				// Redo restores vertical split view.
+				precondition(coordinator.redoWorkspaceAction())
+				precondition(coordinator.snapshot.splitGroups.first(where: { $0.id == group.id })?.orientation == .vertical)
+				precondition(coordinator.stageView.splitOrientation == .vertical)
+				precondition(coordinator.sidebarView.model.splitOrientation(for: group.id) == .vertical)
+			}
+
+			// Confirm SQLite persistence across reopen.
+			let verifyStore = try WorkspaceStore(databaseURL: dbURL)
+			defer { verifyStore.close() }
+			let persisted = try verifyStore.loadSnapshot().splitGroups.first(where: { $0.id == groupID })
+			precondition(persisted?.orientation == .vertical, "vertical split orientation must persist in SQLite")
+		} catch {
+			preconditionFailure("testUndoRedoSplitOrientationToggle failed: \(error)")
 		}
 	}
 }
