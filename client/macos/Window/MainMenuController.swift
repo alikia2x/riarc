@@ -42,7 +42,14 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 	private var spacesDynamicEndMarker: NSMenuItem!
 	private var archiveDynamicStartMarker: NSMenuItem!
 	private var archiveDynamicEndMarker: NSMenuItem!
+	private struct AlternateShortcutMenuItem {
+		let item: NSMenuItem
+		let defaultKeyEquivalent: String
+		let defaultModifierMask: NSEvent.ModifierFlags
+	}
+
 	private var shortcutMenuItemsByID: [String: [NSMenuItem]] = [:]
+	private var alternateShortcutMenuItemsByID: [String: [AlternateShortcutMenuItem]] = [:]
 
 	@discardableResult
 	static func install(
@@ -151,7 +158,8 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			_ command: BrowserCommand,
 			keyEquivalent: String,
 			modifierMask: NSEvent.ModifierFlags,
-			to menu: NSMenu
+			to menu: NSMenu,
+			shortcutID: String? = nil
 		) {
 			let item = menu.addItem(
 				withTitle: command.title,
@@ -162,6 +170,15 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			item.representedObject = command
 			item.keyEquivalentModifierMask = modifierMask
 			item.isAlternate = true
+			if let shortcutID {
+				alternateShortcutMenuItemsByID[shortcutID, default: []].append(
+					AlternateShortcutMenuItem(
+						item: item,
+						defaultKeyEquivalent: keyEquivalent,
+						defaultModifierMask: modifierMask
+					)
+				)
+			}
 		}
 
 		// 1. RiArc (Application Menu)
@@ -218,7 +235,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		let fileMenu = NSMenu(title: "File")
 		add(.newTab, to: fileMenu, shortcutID: "newTab")
 		add(.newSplit, to: fileMenu, shortcutID: "newSplit")
-		addAlternate(.newSplit, keyEquivalent: "+", modifierMask: .control, to: fileMenu)
+		addAlternate(.newSplit, keyEquivalent: "+", modifierMask: .control, to: fileMenu, shortcutID: "newSplit")
 		add(.newFolder, to: fileMenu, shortcutID: "newFolder")
 		add(.newSpace, to: fileMenu, shortcutID: "newSpace")
 		add(.editLocation, to: fileMenu, shortcutID: "editLocation")
@@ -376,14 +393,16 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			.selectNextTab,
 			keyEquivalent: String(UnicodeScalar(NSDownArrowFunctionKey)!),
 			modifierMask: [.command, .option],
-			to: tabsMenu
+			to: tabsMenu,
+			shortcutID: "selectNextTab"
 		)
 		add(.selectPreviousTab, to: tabsMenu, shortcutID: "selectPreviousTab")
 		addAlternate(
 			.selectPreviousTab,
 			keyEquivalent: String(UnicodeScalar(NSUpArrowFunctionKey)!),
 			modifierMask: [.command, .option],
-			to: tabsMenu
+			to: tabsMenu,
+			shortcutID: "selectPreviousTab"
 		)
 
 		let selectTabItem = NSMenuItem(title: "Select Tab", action: nil, keyEquivalent: "")
@@ -610,6 +629,18 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			for item in items {
 				item.keyEquivalent = binding.keyEquivalent
 				item.keyEquivalentModifierMask = binding.isAssigned ? binding.modifiers : []
+			}
+		}
+		for (commandID, alternates) in alternateShortcutMenuItemsByID {
+			let isCustomized = preferences.isCustomized(commandID: commandID)
+			for entry in alternates {
+				if isCustomized {
+					entry.item.keyEquivalent = ""
+					entry.item.keyEquivalentModifierMask = []
+				} else {
+					entry.item.keyEquivalent = entry.defaultKeyEquivalent
+					entry.item.keyEquivalentModifierMask = entry.defaultModifierMask
+				}
 			}
 		}
 	}

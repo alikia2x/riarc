@@ -280,6 +280,9 @@ struct SidebarSpaceHeaderView: View {
 			onExportIntoSpace: { targetSpaceID in
 				model.exportSpaceIntoFolder(space.id, targetSpaceID: targetSpaceID)
 			},
+			onManageSpaces: {
+				model.openLibrary(tab: .spaces)
+			},
 			onDeleteSpace: {
 				model.deleteSpace(space.id)
 			}

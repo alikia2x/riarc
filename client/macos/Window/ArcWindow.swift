@@ -11,7 +11,7 @@ final class ArcWindow: NSWindow {
 			backing: .buffered,
 			defer: false
 		)
-		title = "riarc"
+		title = "RiArc"
 		titlebarAppearsTransparent = true
 		titleVisibility = .hidden
 		isOpaque = false
@@ -31,6 +31,18 @@ final class ArcWindow: NSWindow {
 		sidebar.trafficLightHost.install(in: self)
 	}
 
+	override func sendEvent(_ event: NSEvent) {
+		if event.type == .keyDown,
+		   event.keyCode == 53,
+		   event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+			let hasMarkedText = (firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+			if !hasMarkedText && commandDelegate?.handleEscapeKey() == true {
+				return
+			}
+		}
+		super.sendEvent(event)
+	}
+
 	override func performKeyEquivalent(with event: NSEvent) -> Bool {
 		if let textInputClient = firstResponder as? NSTextInputClient, textInputClient.hasMarkedText() {
 			return super.performKeyEquivalent(with: event)
@@ -40,6 +52,20 @@ final class ArcWindow: NSWindow {
 		   event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
 		   commandDelegate?.handleEscapeKey() == true {
 			return true
+		}
+		if CreateProfileModalPresenter.isPresented(in: self) {
+			if let command = preferences.resolvedCommand(for: event) ?? BrowserCommand(event: event) {
+				if (command == .undoWorkspace || command == .redoWorkspace),
+				   let text = firstResponder as? NSText, text.isEditable {
+					return super.performKeyEquivalent(with: event)
+				}
+				if command == .quit, commandDelegate?.canPerform(.quit) == true {
+					commandDelegate?.perform(.quit)
+					return true
+				}
+				return true
+			}
+			return super.performKeyEquivalent(with: event)
 		}
 		if let command = preferences.resolvedCommand(for: event) {
 			if command == .undoWorkspace || command == .redoWorkspace {

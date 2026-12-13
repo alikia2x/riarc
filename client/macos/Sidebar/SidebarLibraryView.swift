@@ -106,14 +106,7 @@ struct SidebarLibraryView: View {
 				.id(model.snapshot.activeProfile?.id)
 		case .history:
 			SidebarHistoryView(model: model, isPresented: $isPresented, embedded: true)
-				.frame(maxWidth: .infinity, maxHeight: .infinity)
-				.background(
-					RoundedRectangle(cornerRadius: 10, style: .continuous)
-						.fill(Color(nsColor: colors.isDark
-							? NSColor(white: 0.12, alpha: 0.55)
-							: NSColor(white: 1.0, alpha: 0.58)))
-				)
-				.padding(10)
+				.id(model.snapshot.activeProfile?.id)
 		}
 	}
 }

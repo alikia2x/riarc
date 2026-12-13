@@ -14,7 +14,7 @@ extension BrowserSessionCoordinator {
 			state.pendingActivationItemIDs.removeValue(forKey: profileID)
 			state.pendingOpenURLs.removeValue(forKey: profileID)
 			_ = api.pointee.profile_close?(event.profile)
-			NSLog("Riarc: profile initialization failed (%d)", event.code)
+			NSLog("RiArc: profile initialization failed (%d)", event.code)
 			return
 		}
 		state.readyProfileIDs.insert(profileID)

@@ -48,12 +48,14 @@ final class StagePaneHeaderModel: ObservableObject {
 	@Published var colors: BrowserColors
 	@Published var theme: SpaceTheme = .default
 
+	weak var sidebarModel: SidebarViewModel?
 	var onFocus: (() -> Void)?
 	var onBack: (() -> Void)?
 	var onForward: (() -> Void)?
 	var onReload: (() -> Void)?
 	var onEditURL: (() -> Void)?
 	var onCopyLink: (() -> Void)?
+	var onOpenSiteControls: (() -> Void)?
 	var onClose: (() -> Void)?
 
 	init(
@@ -144,6 +146,8 @@ struct StagePaneHeaderView: View {
 	@ObservedObject var model: StagePaneHeaderModel
 	@State private var urlHovered = false
 	@State private var copiedRecently = false
+	@State private var siteControlsHovered = false
+	@State private var showingSiteControls = false
 
 	private var barBackgroundColor: Color {
 		if model.colors.isDark {
@@ -285,6 +289,43 @@ struct StagePaneHeaderView: View {
 							}
 						}
 
+						Button {
+							model.onOpenSiteControls?()
+							if model.sidebarModel != nil {
+								showingSiteControls = true
+							}
+						} label: {
+							ArcSiteControlsIconView(
+								foreground: Color(nsColor: showingSiteControls ? model.colors.text : iconForeground)
+							)
+							.scaleEffect(0.88)
+							.frame(width: 22, height: 22)
+							.background(
+								RoundedRectangle(cornerRadius: 5, style: .continuous)
+									.fill(
+										Color(
+											nsColor: showingSiteControls
+												? model.colors.selected
+												: (siteControlsHovered && !model.isBlankURL ? model.colors.hover : .clear)
+										)
+									)
+							)
+							.contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+						}
+						.buttonStyle(.plain)
+						.focusable(false)
+						.disabled(model.isBlankURL)
+						.opacity(model.isBlankURL ? 0.34 : 1.0)
+						.onHover { siteControlsHovered = $0 }
+						.help("Site Controls")
+						.accessibilityLabel(Text("Pane Site Controls"))
+						.popover(isPresented: $showingSiteControls, arrowEdge: .bottom) {
+							if let sidebarModel = model.sidebarModel {
+								SidebarSiteControlsView(model: sidebarModel, isPresented: $showingSiteControls)
+									.sidebarPopoverAppearance(for: model.theme)
+							}
+						}
+
 						StagePaneToolbarButton(
 							symbol: "xmark",
 							help: "Close Split Pane",
@@ -312,6 +353,11 @@ struct StagePaneHeaderView: View {
 		.contentShape(Rectangle())
 		.onTapGesture {
 			model.onFocus?()
+		}
+		.onValueChange(of: model.isFocused) { focused in
+			if !focused {
+				showingSiteControls = false
+			}
 		}
 	}
 }

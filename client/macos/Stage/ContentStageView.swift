@@ -238,12 +238,14 @@ final class ContentStageView: NSView {
 		return !hasAttachedWebView && !hasWebHostSubviews
 	}
 
+	weak var siteControlsSidebarModel: SidebarViewModel?
 	var onFocusPane: ((UUID) -> Void)?
 	var onBackPane: ((UUID) -> Void)?
 	var onForwardPane: ((UUID) -> Void)?
 	var onReloadPane: ((UUID) -> Void)?
 	var onEditURLPane: ((UUID) -> Void)?
 	var onCopyLinkPane: ((UUID) -> Void)?
+	var onOpenSiteControlsPane: ((UUID) -> Void)?
 	var onClosePane: ((UUID) -> Void)?
 	var onCommitSplitRatios: (([Double]) -> Void)?
 	var onSplitModeChanged: ((Bool) -> Void)?
@@ -479,6 +481,7 @@ final class ContentStageView: NSView {
 				splitContainerView.addSubview(pane)
 			}
 			let paneID = descriptor.itemID
+			pane.headerModel.sidebarModel = siteControlsSidebarModel
 			pane.headerModel.onFocus = { [weak self] in
 				self?.onFocusPane?(paneID)
 			}
@@ -496,6 +499,9 @@ final class ContentStageView: NSView {
 			}
 			pane.headerModel.onCopyLink = { [weak self] in
 				self?.onCopyLinkPane?(paneID)
+			}
+			pane.headerModel.onOpenSiteControls = { [weak self] in
+				self?.onOpenSiteControlsPane?(paneID)
 			}
 			pane.headerModel.onClose = { [weak self] in
 				self?.onClosePane?(paneID)

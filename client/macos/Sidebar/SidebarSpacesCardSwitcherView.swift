@@ -423,14 +423,32 @@ private struct SpaceCardNodeRow: View {
 		Button(action: onSelect) {
 			HStack(spacing: 6) {
 				if node.kind == .folder {
-					Image(systemName: node.iconName ?? (node.isCollapsed ? "folder" : "folder.fill"))
-						.font(.system(size: 11.5, weight: .medium))
-						.foregroundColor(Color(nsColor: folderIconTint))
+					if let customIcon = node.iconName, !customIcon.isEmpty, customIcon != "folder" {
+						SidebarSpaceIconView(
+							iconName: customIcon,
+							size: 11.5,
+							weight: .medium,
+							color: Color(nsColor: folderIconTint)
+						)
 						.frame(width: 15, height: 15)
+					} else {
+						Image(systemName: node.isCollapsed ? "folder" : "folder.fill")
+							.font(.system(size: 11.5, weight: .medium))
+							.foregroundColor(Color(nsColor: folderIconTint))
+							.frame(width: 15, height: 15)
+					}
+				} else if let customIcon = node.iconName, !customIcon.isEmpty {
+					SidebarSpaceIconView(
+						iconName: customIcon,
+						size: 11.5,
+						weight: .medium,
+						color: Color(nsColor: isActive ? colors.activeTabSecondaryText : colors.tabIcon)
+					)
+					.frame(width: 15, height: 15)
 				} else {
 					SidebarFavicon(
 						image: node.favicon,
-						fallback: node.iconName ?? "globe",
+						fallback: "globe",
 						tint: isActive ? colors.activeTabSecondaryText : colors.tabIcon
 					)
 					.scaleEffect(0.88)

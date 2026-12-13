@@ -174,23 +174,36 @@ extension BrowserSessionCoordinator {
 				}
 				let wordSearchableURL = (hostWithoutTLD.isEmpty ? schemelessURL : hostWithoutTLD + pathLower)
 
+				func normalizedURLToken(_ token: String) -> String? {
+					if let schemeRange = token.range(of: "://") {
+						let afterScheme = String(token[schemeRange.upperBound...])
+						let stripped = afterScheme.hasPrefix("www.") ? String(afterScheme.dropFirst(4)) : afterScheme
+						return stripped.isEmpty ? nil : stripped
+					}
+					let stripped = token.hasPrefix("www.") ? String(token.dropFirst(4)) : token
+					return stripped.isEmpty ? nil : stripped
+				}
+
 				let allTokensMatch = queryTokens.allSatisfy { token in
 					if titleLower.contains(token) || rawTitleLower.contains(token) {
 						return true
 					}
 					if token.contains(".") || token.contains("/") {
-						return schemelessURL.contains(token)
+						guard let normalizedToken = normalizedURLToken(token) else { return false }
+						return schemelessURL.contains(normalizedToken)
 					}
 					return wordSearchableURL.contains(token)
 				}
 				guard allTokensMatch else { continue }
 
+				let normalizedQueryForURL = normalizedURLToken(lowerQuery) ?? lowerQuery
 				let hostContainsQuery = (lowerQuery.contains(".") || lowerQuery.contains("/"))
-					? bareHost.contains(lowerQuery)
+					? (bareHost.contains(normalizedQueryForURL) || schemelessURL.contains(normalizedQueryForURL))
 					: hostWithoutTLD.contains(lowerQuery)
 				if titleLower.hasPrefix(lowerQuery)
-					|| bareHost.hasPrefix(lowerQuery)
-					|| hostLower.hasPrefix(lowerQuery) {
+					|| bareHost.hasPrefix(normalizedQueryForURL)
+					|| hostLower.hasPrefix(normalizedQueryForURL)
+					|| schemelessURL.hasPrefix(normalizedQueryForURL) {
 					matchTier = 3
 				} else if titleLower.contains(" " + lowerQuery) || hostContainsQuery {
 					matchTier = 2
@@ -705,6 +718,7 @@ extension BrowserSessionCoordinator {
 		var suggestions: [CommandBarSuggestion] = []
 		var includedItemIDs = Set<UUID>()
 		var seenURLs = Set<String>()
+		var seenTabURLs = Set<String>()
 		let normalizedActiveURL = state.activeItem?.effectiveURL.flatMap { FaviconStore.canonicalURL($0) }
 
 		func appendOmnibarCandidate(_ candidate: ri_omnibar_candidate, allowDuplicateSearch: Bool) -> Bool {
@@ -767,7 +781,8 @@ extension BrowserSessionCoordinator {
 			guard includedItemIDs.insert(item.id).inserted else { return }
 			let url = item.effectiveURL ?? ""
 			if let normalized = FaviconStore.canonicalURL(url) {
-				if seenURLs.contains(normalized) { return }
+				if seenTabURLs.contains(normalized) { return }
+				seenTabURLs.insert(normalized)
 				seenURLs.insert(normalized)
 			}
 			let title = item.displayTitle

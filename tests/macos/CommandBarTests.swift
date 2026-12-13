@@ -393,6 +393,28 @@ enum CommandBarTests {
 				precondition(gRows[1].title == "Google Gemini Dashboard",
 				             "higher matchTier (prefix) must rank ahead of a more recent substring match")
 
+				// 2d. Exact typed-URL primary candidate must not suppress an already-open tab's Switch to Tab / Space badge.
+				commandBar.model.text = "https://dev.example/vocalsynth"
+				commandBar.model.textChanged("https://dev.example/vocalsynth")
+				let exactURLQueryID = CommandBarMockSDK.omnibarQueries.last!.requestID
+				CommandBarMockSDK.emitOmnibarSnapshot(
+					session: omnibarSession,
+					requestID: exactURLQueryID,
+					generation: 1,
+					candidates: [
+						(id: 40, url: "https://dev.example/vocalsynth", contents: "https://dev.example/vocalsynth", description: "", fillIntoEdit: "https://dev.example/vocalsynth", isDefault: true, isSearch: false),
+						(id: 41, url: "https://dev.example/vocalsynth", contents: "dev.example/vocalsynth", description: "Duplicate Secondary Web", fillIntoEdit: "https://dev.example/vocalsynth", isDefault: false, isSearch: false)
+					],
+					done: true
+				)
+				let exactURLRows = commandBar.model.snapshot.suggestions
+				precondition(exactURLRows.count == 2,
+				             "exact typed URL should keep primary candidate and open tab match while deduplicating secondary web candidate")
+				precondition(exactURLRows[0].kind == .web)
+				precondition(exactURLRows[1].title == "VocalSynth Training Dashboard"
+				             && exactURLRows[1].kind == .switchToTab(spaceName: "Dev"),
+				             "Chromium exact typed-URL candidate must not suppress already-open tab Switch to Tab / Space match")
+
 				commandBar.dismiss()
 
 				// 3. Cmd+L suppresses Switch to Tab badge on Row 0 (the active tab itself) and ranks remaining tabs by global recency.

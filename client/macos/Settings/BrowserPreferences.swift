@@ -148,17 +148,55 @@ struct ShortcutBinding: Codable, Equatable, Hashable {
 			if modifiers.contains(.shift),
 			   let mapped = Self.shiftedPunctuationKeyEquivalent(forKeyCode: event.keyCode) {
 				key = mapped
+			} else if let chars = event.charactersIgnoringModifiers,
+			          !chars.isEmpty,
+			          chars.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value < 0x7F }) {
+				key = chars.lowercased()
+			} else if let ansi = Self.ansiKeyEquivalent(forKeyCode: event.keyCode) {
+				key = ansi
 			} else {
-				guard let chars = event.charactersIgnoringModifiers, !chars.isEmpty else { return nil }
-				let lower = chars.lowercased()
-				guard lower.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value < 0x7F }) else {
-					return nil
-				}
-				key = lower
+				return nil
 			}
 		}
 
 		self.init(keyEquivalent: key, modifiers: modifiers)
+	}
+
+	private static func ansiKeyEquivalent(forKeyCode keyCode: UInt16) -> String? {
+		if let punctuationOrDigit = shiftedPunctuationKeyEquivalent(forKeyCode: keyCode) {
+			return punctuationOrDigit
+		}
+		switch keyCode {
+		case 0: return "a"
+		case 1: return "s"
+		case 2: return "d"
+		case 3: return "f"
+		case 4: return "h"
+		case 5: return "g"
+		case 6: return "z"
+		case 7: return "x"
+		case 8: return "c"
+		case 9: return "v"
+		case 11: return "b"
+		case 12: return "q"
+		case 13: return "w"
+		case 14: return "e"
+		case 15: return "r"
+		case 16: return "y"
+		case 17: return "t"
+		case 31: return "o"
+		case 32: return "u"
+		case 34: return "i"
+		case 35: return "p"
+		case 37: return "l"
+		case 38: return "j"
+		case 40: return "k"
+		case 45: return "n"
+		case 46: return "m"
+		case 69: return "+"
+		case 78: return "-"
+		default: return nil
+		}
 	}
 
 	private static func shiftedPunctuationKeyEquivalent(forKeyCode keyCode: UInt16) -> String? {

@@ -876,7 +876,15 @@ extension BrowserSessionCoordinator {
 		copyItemLink(itemID)
 	}
 
+	func openPaneSiteControls(_ itemID: UUID) {
+		if state.activeItem?.id != itemID {
+			activateItem(itemID)
+		}
+		refreshActiveSitePermissions()
+	}
+
 	func ensureStageSplitPaneCallbacksWired() {
+		layout.stage.siteControlsSidebarModel = layout.sidebar.model
 		if layout.stage.onBackPane == nil {
 			layout.stage.onBackPane = { [weak self] itemID in
 				self?.navigatePaneBack(itemID)
@@ -900,6 +908,11 @@ extension BrowserSessionCoordinator {
 		if layout.stage.onCopyLinkPane == nil {
 			layout.stage.onCopyLinkPane = { [weak self] itemID in
 				self?.copyPaneLink(itemID)
+			}
+		}
+		if layout.stage.onOpenSiteControlsPane == nil {
+			layout.stage.onOpenSiteControlsPane = { [weak self] itemID in
+				self?.openPaneSiteControls(itemID)
 			}
 		}
 	}

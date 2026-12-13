@@ -110,14 +110,10 @@ struct SidebarSpaceMenuContent: View {
 				}
 			}
 		}
-		if showsManageSpaces {
+		if showsManageSpaces, let onManageSpaces = actions.onManageSpaces {
 			Divider()
 			Button("Manage Spaces…") {
-				if let onManageSpaces = actions.onManageSpaces {
-					onManageSpaces()
-				} else if let layout = (NSApp?.keyWindow?.contentView ?? NSApp?.mainWindow?.contentView) as? ArcLayoutContainerView {
-					layout.sidebar.model.openLibrary(tab: .spaces)
-				}
+				onManageSpaces()
 			}
 		}
 		Divider()
@@ -190,7 +186,6 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 		var currentProfileID: UUID = UUID()
 		var canDeleteSpace = false
 		var showsManageSpaces = true
-		private weak var lastTriggerButton: NSButton?
 
 		init(isMenuOpen: Binding<Bool>, actions: SidebarSpaceMenuActions) {
 			self.isMenuOpen = isMenuOpen
@@ -198,7 +193,6 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 		}
 
 		@objc func openMenu(_ sender: NSButton) {
-			lastTriggerButton = sender
 			let menu = NSMenu(title: "Space Options")
 			menu.autoenablesItems = false
 			menu.delegate = self
@@ -259,7 +253,7 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 				menu.addItem(exportParent)
 			}
 
-			if showsManageSpaces {
+			if showsManageSpaces && actions.onManageSpaces != nil {
 				menu.addItem(NSMenuItem.separator())
 				add("Manage Spaces…", selector: #selector(handleManageSpaces))
 			}
@@ -297,21 +291,7 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 			}
 		}
 		@objc private func handleManageSpaces() {
-			if let onManageSpaces = actions.onManageSpaces {
-				onManageSpaces()
-				return
-			}
-			var ancestor = lastTriggerButton?.superview
-			while let view = ancestor {
-				if let container = view as? SidebarContainerView {
-					container.model.openLibrary(tab: .spaces)
-					return
-				}
-				ancestor = view.superview
-			}
-			if let layout = (NSApp?.keyWindow?.contentView ?? NSApp?.mainWindow?.contentView) as? ArcLayoutContainerView {
-				layout.sidebar.model.openLibrary(tab: .spaces)
-			}
+			actions.onManageSpaces?()
 		}
 		@objc private func handleDeleteSpace() { actions.onDeleteSpace() }
 	}

@@ -329,6 +329,15 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
 		NSApp.activate(ignoringOtherApps: true)
 	}
 
+	func detachAndClose() {
+		viewModel.cancelRecordingShortcut()
+		if let window {
+			CreateProfileModalPresenter.dismiss(in: window)
+		}
+		actionDelegate = nil
+		close()
+	}
+
 	func selectTab(_ tab: SettingsTab, animated: Bool = false) {
 		viewModel.selectedTab = tab
 		applySelectedTab(tab, animated: animated)

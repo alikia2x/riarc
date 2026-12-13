@@ -245,11 +245,16 @@ extension BrowserSessionCoordinator {
 		return menu
 	}
 
+	private func dismissContextMenuRequest(_ tabHandle: ri_handle, requestID: UInt64) {
+		guard hasAPIField(\.tab_context_menu_dismiss) else { return }
+		_ = api.pointee.tab_context_menu_dismiss?(tabHandle, requestID)
+	}
+
 	func cancelContextMenu() {
 		guard let active = activeContextMenu else { return }
 		activeContextMenu = nil
 		active.menu?.cancelTracking()
-		_ = api.pointee.tab_context_menu_dismiss?(active.tab, active.requestID)
+		dismissContextMenuRequest(active.tab, requestID: active.requestID)
 	}
 
 	private func contextMenuAnchorEvent(windowPoint: NSPoint) -> NSEvent? {
@@ -291,11 +296,11 @@ extension BrowserSessionCoordinator {
 
 	func handleContextMenu(event: ri_event) {
 		guard let contextData = event.context_menu?.pointee else {
-			_ = api.pointee.tab_context_menu_dismiss?(event.tab, event.request_id)
+			dismissContextMenuRequest(event.tab, requestID: event.request_id)
 			return
 		}
 		guard isEligibleContextMenuTab(event.tab), window.isVisible, !isAnyOmnibarOpen else {
-			_ = api.pointee.tab_context_menu_dismiss?(event.tab, event.request_id)
+			dismissContextMenuRequest(event.tab, requestID: event.request_id)
 			return
 		}
 
@@ -345,7 +350,7 @@ extension BrowserSessionCoordinator {
 		}
 
 		if action == RI_CONTEXT_ACTION_NONE {
-			_ = api.pointee.tab_context_menu_dismiss?(tabHandle, reqID)
+			dismissContextMenuRequest(tabHandle, requestID: reqID)
 			return
 		}
 
@@ -372,7 +377,12 @@ extension BrowserSessionCoordinator {
 		openInPeek: Bool = false
 	) {
 		var outTab: ri_handle = 0
-		let status = api.pointee.tab_context_menu_execute?(tabHandle, requestID, action, dynamicCommandID, &outTab) ?? RI_FAILED
+		let status: ri_status
+		if hasAPIField(\.tab_context_menu_execute), let execute = api.pointee.tab_context_menu_execute {
+			status = execute(tabHandle, requestID, action, dynamicCommandID, &outTab)
+		} else {
+			status = RI_UNSUPPORTED
+		}
 		if status != RI_CANCELLED { report(status, operation: "execute context menu action") }
 		if status == RI_OK && outTab != 0 && outTab != tabHandle {
 			let url: String

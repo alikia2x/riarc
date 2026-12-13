@@ -72,7 +72,9 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarRemovePinnedItem(_ itemID: UUID)
 	func sidebarRemoveFavoriteItem(_ itemID: UUID)
 	func sidebarCopyItemLink(_ itemID: UUID)
+	func sidebarCopyItemLinkAsMarkdown(_ itemID: UUID)
 	func sidebarCopyFolderLinks(_ folderID: UUID)
+	func sidebarRefreshLibraryData()
 	func sidebarUpdateItemIcon(_ itemID: UUID, iconName: String?)
 	func sidebarSetAnchorURL(_ itemID: UUID, anchorURL: String)
 	func sidebarDuplicateItem(_ itemID: UUID)
@@ -160,7 +162,9 @@ extension SidebarActionDelegate {
 	func sidebarRemovePinnedItem(_ itemID: UUID) {}
 	func sidebarRemoveFavoriteItem(_ itemID: UUID) {}
 	func sidebarCopyItemLink(_ itemID: UUID) {}
+	func sidebarCopyItemLinkAsMarkdown(_ itemID: UUID) {}
 	func sidebarCopyFolderLinks(_ folderID: UUID) {}
+	func sidebarRefreshLibraryData() {}
 	func sidebarUpdateItemIcon(_ itemID: UUID, iconName: String?) {}
 	func sidebarSetAnchorURL(_ itemID: UUID, anchorURL: String) {}
 	func sidebarDuplicateItem(_ itemID: UUID) {}
@@ -1043,6 +1047,10 @@ final class SidebarViewModel: ObservableObject {
 		delegate?.sidebarCopyItemLink(itemID)
 	}
 
+	func copyItemLinkAsMarkdown(_ itemID: UUID) {
+		delegate?.sidebarCopyItemLinkAsMarkdown(itemID)
+	}
+
 	func copyFolderLinks(_ folderID: UUID) {
 		delegate?.sidebarCopyFolderLinks(folderID)
 	}
@@ -1418,6 +1426,7 @@ final class SidebarViewModel: ObservableObject {
 		dismissLibraryHoverStack()
 		selectedLibraryTab = tab
 		isLibraryPresented = true
+		delegate?.sidebarRefreshLibraryData()
 	}
 
 	func closeLibrary() {

@@ -634,15 +634,6 @@ private struct ShortcutsSettingsPane: View {
 								},
 								onBeginRecord: {
 									viewModel.beginRecordingShortcut(for: descriptor.id)
-								},
-								onCommitBinding: { binding in
-									viewModel.commitRecordedShortcut(binding, for: descriptor.id)
-								},
-								onClearBinding: {
-									viewModel.clearShortcut(for: descriptor.id)
-								},
-								onCancelRecord: {
-									viewModel.cancelRecordingShortcut()
 								}
 							)
 						}
@@ -749,6 +740,25 @@ private struct ShortcutsSettingsPane: View {
 		}
 		.padding(.horizontal, 24)
 		.padding(.vertical, 18)
+		.background(
+			Group {
+				if let recordingID = viewModel.recordingShortcutID {
+					ShortcutKeyCaptureView(
+						recordingID: recordingID,
+						onCapture: { binding in
+							viewModel.commitRecordedShortcut(binding, for: recordingID)
+						},
+						onClear: {
+							viewModel.clearShortcut(for: recordingID)
+						},
+						onCancel: {
+							viewModel.cancelRecordingShortcut()
+						}
+					)
+					.frame(width: 1, height: 1)
+				}
+			}
+		)
 	}
 }
 
@@ -808,9 +818,6 @@ private struct ShortcutRowView: View {
 	let isDark: Bool
 	let onSelect: () -> Void
 	let onBeginRecord: () -> Void
-	let onCommitBinding: (ShortcutBinding) -> Void
-	let onClearBinding: () -> Void
-	let onCancelRecord: () -> Void
 
 	var body: some View {
 		HStack(spacing: 10) {
@@ -828,42 +835,31 @@ private struct ShortcutRowView: View {
 
 			Spacer(minLength: 8)
 
-			ZStack {
-				Button {
-					if descriptor.isCustomizable {
-						onBeginRecord()
-					} else {
-						onSelect()
-					}
-				} label: {
-					Text(isRecording ? "Type keys…" : binding.displayString)
-						.font(.system(size: 11.5, weight: .semibold, design: .rounded))
-						.foregroundColor(isRecording ? Color.accentColor : Color(white: 0.14))
-						.frame(minWidth: 74, minHeight: 24)
-						.padding(.horizontal, 8)
-						.background(
-							RoundedRectangle(cornerRadius: 6, style: .continuous)
-								.fill(Color.white.opacity(descriptor.isCustomizable ? 0.96 : 0.78))
-						)
-						.overlay(
-							RoundedRectangle(cornerRadius: 6, style: .continuous)
-								.strokeBorder(
-									isRecording ? Color.accentColor : Color.black.opacity(0.14),
-									lineWidth: isRecording ? 1.5 : 0.6
-								)
-						)
+			Button {
+				if descriptor.isCustomizable {
+					onBeginRecord()
+				} else {
+					onSelect()
 				}
-				.buttonStyle(.plain)
-
-				if isRecording {
-					ShortcutKeyCaptureView(
-						onCapture: onCommitBinding,
-						onClear: onClearBinding,
-						onCancel: onCancelRecord
+			} label: {
+				Text(isRecording ? "Type keys…" : binding.displayString)
+					.font(.system(size: 11.5, weight: .semibold, design: .rounded))
+					.foregroundColor(isRecording ? Color.accentColor : Color(white: 0.14))
+					.frame(minWidth: 74, minHeight: 24)
+					.padding(.horizontal, 8)
+					.background(
+						RoundedRectangle(cornerRadius: 6, style: .continuous)
+							.fill(Color.white.opacity(descriptor.isCustomizable ? 0.96 : 0.78))
 					)
-					.frame(width: 74, height: 24)
-				}
+					.overlay(
+						RoundedRectangle(cornerRadius: 6, style: .continuous)
+							.strokeBorder(
+								isRecording ? Color.accentColor : Color.black.opacity(0.14),
+								lineWidth: isRecording ? 1.5 : 0.6
+							)
+					)
 			}
+			.buttonStyle(.plain)
 		}
 		.padding(.horizontal, 12)
 		.padding(.vertical, 8)
@@ -876,34 +872,60 @@ private struct ShortcutRowView: View {
 }
 
 private struct ShortcutKeyCaptureView: NSViewRepresentable {
+	let recordingID: String
 	let onCapture: (ShortcutBinding) -> Void
 	let onClear: () -> Void
 	let onCancel: () -> Void
 
 	func makeNSView(context: Context) -> ShortcutKeyCaptureNSView {
 		let view = ShortcutKeyCaptureNSView()
+		view.recordingID = recordingID
 		view.onCapture = onCapture
 		view.onClear = onClear
 		view.onCancel = onCancel
-		DispatchQueue.main.async {
-			view.window?.makeFirstResponder(view)
-		}
+		view.requestFocus()
 		return view
 	}
 
 	func updateNSView(_ nsView: ShortcutKeyCaptureNSView, context: Context) {
+		let needsRefocus = nsView.recordingID != recordingID || nsView.window?.firstResponder !== nsView
+		nsView.recordingID = recordingID
 		nsView.onCapture = onCapture
 		nsView.onClear = onClear
 		nsView.onCancel = onCancel
+		if needsRefocus {
+			nsView.requestFocus()
+		}
 	}
 }
 
 private final class ShortcutKeyCaptureNSView: NSView {
+	var recordingID: String = ""
 	var onCapture: ((ShortcutBinding) -> Void)?
 	var onClear: (() -> Void)?
 	var onCancel: (() -> Void)?
 
 	override var acceptsFirstResponder: Bool { true }
+
+	override func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		if window != nil {
+			requestFocus()
+		}
+	}
+
+	func requestFocus() {
+		DispatchQueue.main.async { [weak self] in
+			guard let self, let window = self.window else { return }
+			if window.firstResponder !== self {
+				window.makeFirstResponder(self)
+			}
+		}
+	}
+
+	override func cancelOperation(_ sender: Any?) {
+		onCancel?()
+	}
 
 	override func keyDown(with event: NSEvent) {
 		let modifiers = event.modifierFlags.intersection(ShortcutBinding.trackedModifierMask)
@@ -922,6 +944,15 @@ private final class ShortcutKeyCaptureNSView: NSView {
 
 	override func performKeyEquivalent(with event: NSEvent) -> Bool {
 		guard window?.firstResponder === self else { return false }
+		let modifiers = event.modifierFlags.intersection(ShortcutBinding.trackedModifierMask)
+		if event.keyCode == 53 && modifiers.isEmpty {
+			onCancel?()
+			return true
+		}
+		if (event.keyCode == 51 || event.keyCode == 117) && modifiers.isEmpty {
+			onClear?()
+			return true
+		}
 		if let binding = ShortcutBinding(event: event) {
 			onCapture?(binding)
 			return true

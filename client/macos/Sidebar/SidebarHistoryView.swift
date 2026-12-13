@@ -30,6 +30,7 @@ private struct SidebarHistoryStreamContentView: View {
 	@ObservedObject var historyModel: SidebarHistoryViewModel
 	@Binding var isPresented: Bool
 	let embedded: Bool
+	@Environment(\.colorScheme) private var colorScheme
 	@State private var visibilityToken: UUID?
 
 	private static let timeFormatter: DateFormatter = {
@@ -39,11 +40,28 @@ private struct SidebarHistoryStreamContentView: View {
 		return formatter
 	}()
 
+	private var activeTheme: SpaceTheme {
+		sidebarModel.previewedTheme ?? sidebarModel.snapshot.activeTheme
+	}
+
+	private var colors: BrowserColors {
+		SidebarAppearance.adaptiveColors(for: activeTheme, systemColorScheme: colorScheme)
+	}
+
+	private var primaryInk: Color {
+		embedded ? Color(nsColor: colors.text) : .primary
+	}
+
+	private var secondaryInk: Color {
+		embedded ? Color(nsColor: colors.secondaryText) : .secondary
+	}
+
 	var body: some View {
 		VStack(alignment: .leading, spacing: 10) {
 			HStack(spacing: 6) {
 				Text("History")
 					.font(.system(size: 13, weight: .semibold))
+					.foregroundColor(primaryInk)
 				if historyModel.isLoadingInitial && !historyModel.entries.isEmpty {
 					ProgressView()
 						.controlSize(.mini)
@@ -53,13 +71,22 @@ private struct SidebarHistoryStreamContentView: View {
 				Button("Clear History") {
 					historyModel.clearHistory()
 				}
-				.buttonStyle(.borderless)
-				.font(.system(size: 11.5))
+				.buttonStyle(.plain)
+				.font(.system(size: 11.5, weight: .medium))
+				.foregroundColor(historyModel.canClearHistory ? secondaryInk : secondaryInk.opacity(0.4))
+				.padding(.horizontal, 8)
+				.padding(.vertical, 4)
+				.background(
+					RoundedRectangle(cornerRadius: 7, style: .continuous)
+						.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.05))
+				)
 				.disabled(!historyModel.canClearHistory)
 			}
 
 			HistorySearchField(
 				text: $historyModel.searchQuery,
+				embedded: embedded,
+				colors: colors,
 				onClear: {
 					historyModel.updateSearchQuery("", immediate: true)
 				}
@@ -74,17 +101,17 @@ private struct SidebarHistoryStreamContentView: View {
 						.controlSize(.small)
 					Text("Loading history...")
 						.font(.system(size: 12))
-						.foregroundColor(.secondary)
+						.foregroundColor(secondaryInk)
 				}
 				.frame(maxWidth: .infinity, minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 320)
 			} else if historyModel.daySections.isEmpty {
 				VStack(spacing: 6) {
 					Image(systemName: "clock.arrow.circlepath")
 						.font(.system(size: 20))
-						.foregroundColor(.secondary)
+						.foregroundColor(secondaryInk.opacity(0.75))
 					Text(historyModel.trimmedSearchQuery.isEmpty ? "No browsing history" : "No matching history")
 						.font(.system(size: 12))
-						.foregroundColor(.secondary)
+						.foregroundColor(secondaryInk)
 				}
 				.frame(maxWidth: .infinity, minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 320)
 			} else {
@@ -93,7 +120,7 @@ private struct SidebarHistoryStreamContentView: View {
 						ForEach(Array(historyModel.daySections.enumerated()), id: \.element.id) { sectionIndex, section in
 							Text(section.title)
 								.font(.system(size: 11, weight: .semibold))
-								.foregroundColor(.secondary)
+								.foregroundColor(secondaryInk)
 								.padding(.horizontal, 8)
 								.padding(.top, sectionIndex == 0 ? 2 : 10)
 								.padding(.bottom, 3)
@@ -103,6 +130,8 @@ private struct SidebarHistoryStreamContentView: View {
 									entry: entry,
 									favicon: historyModel.cachedFavicon(for: entry.url),
 									timeDisplay: Self.timeFormatter.string(from: entry.visitedAt),
+									embedded: embedded,
+									colors: colors,
 									onOpen: {
 										historyModel.openEntry(entry)
 										isPresented = false
@@ -120,7 +149,7 @@ private struct SidebarHistoryStreamContentView: View {
 									.controlSize(.small)
 								Text("Loading older history...")
 									.font(.system(size: 11.5))
-									.foregroundColor(.secondary)
+									.foregroundColor(secondaryInk)
 							}
 							.frame(maxWidth: .infinity)
 							.padding(.vertical, 8)
@@ -130,14 +159,14 @@ private struct SidebarHistoryStreamContentView: View {
 							} label: {
 								Text("Load More")
 									.font(.system(size: 11.5, weight: .medium))
-									.foregroundColor(.secondary)
+									.foregroundColor(secondaryInk)
 									.frame(maxWidth: .infinity)
 									.padding(.vertical, 6)
 							}
 							.buttonStyle(.plain)
 							.background(
 								RoundedRectangle(cornerRadius: 6)
-									.fill(Color.primary.opacity(0.04))
+									.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.04))
 							)
 							.padding(.top, 6)
 							.onAppear {
@@ -174,6 +203,7 @@ private struct SidebarHistoryFallbackContentView: View {
 	@ObservedObject var sidebarModel: SidebarViewModel
 	@Binding var isPresented: Bool
 	let embedded: Bool
+	@Environment(\.colorScheme) private var colorScheme
 	@State private var searchQuery = ""
 
 	private static let timeFormatter: DateFormatter = {
@@ -182,6 +212,22 @@ private struct SidebarHistoryFallbackContentView: View {
 		formatter.timeStyle = .short
 		return formatter
 	}()
+
+	private var activeTheme: SpaceTheme {
+		sidebarModel.previewedTheme ?? sidebarModel.snapshot.activeTheme
+	}
+
+	private var colors: BrowserColors {
+		SidebarAppearance.adaptiveColors(for: activeTheme, systemColorScheme: colorScheme)
+	}
+
+	private var primaryInk: Color {
+		embedded ? Color(nsColor: colors.text) : .primary
+	}
+
+	private var secondaryInk: Color {
+		embedded ? Color(nsColor: colors.secondaryText) : .secondary
+	}
 
 	private var daySections: [HistoryDaySection] {
 		let filtered = SidebarViewModel.filteredHistory(
@@ -197,17 +243,27 @@ private struct SidebarHistoryFallbackContentView: View {
 			HStack {
 				Text("History")
 					.font(.system(size: 13, weight: .semibold))
+					.foregroundColor(primaryInk)
 				Spacer()
 				Button("Clear History") {
 					sidebarModel.clearHistory()
 				}
-				.buttonStyle(.borderless)
-				.font(.system(size: 11.5))
+				.buttonStyle(.plain)
+				.font(.system(size: 11.5, weight: .medium))
+				.foregroundColor(sidebarModel.snapshot.historyEntries.isEmpty ? secondaryInk.opacity(0.4) : secondaryInk)
+				.padding(.horizontal, 8)
+				.padding(.vertical, 4)
+				.background(
+					RoundedRectangle(cornerRadius: 7, style: .continuous)
+						.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.05))
+				)
 				.disabled(sidebarModel.snapshot.historyEntries.isEmpty)
 			}
 
 			HistorySearchField(
 				text: $searchQuery,
+				embedded: embedded,
+				colors: colors,
 				onClear: { searchQuery = "" }
 			)
 
@@ -215,10 +271,10 @@ private struct SidebarHistoryFallbackContentView: View {
 				VStack(spacing: 6) {
 					Image(systemName: "clock.arrow.circlepath")
 						.font(.system(size: 20))
-						.foregroundColor(.secondary)
+						.foregroundColor(secondaryInk.opacity(0.75))
 					Text(sidebarModel.snapshot.historyEntries.isEmpty ? "No browsing history" : "No matching history")
 						.font(.system(size: 12))
-						.foregroundColor(.secondary)
+						.foregroundColor(secondaryInk)
 				}
 				.frame(maxWidth: .infinity, minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 320)
 			} else {
@@ -227,7 +283,7 @@ private struct SidebarHistoryFallbackContentView: View {
 						ForEach(Array(daySections.enumerated()), id: \.element.id) { sectionIndex, section in
 							Text(section.title)
 								.font(.system(size: 11, weight: .semibold))
-								.foregroundColor(.secondary)
+								.foregroundColor(secondaryInk)
 								.padding(.horizontal, 8)
 								.padding(.top, sectionIndex == 0 ? 2 : 10)
 								.padding(.bottom, 3)
@@ -237,6 +293,8 @@ private struct SidebarHistoryFallbackContentView: View {
 									entry: entry,
 									favicon: nil,
 									timeDisplay: Self.timeFormatter.string(from: entry.visitedAt),
+									embedded: embedded,
+									colors: colors,
 									onOpen: {
 										sidebarModel.openHistoryURL(entry.url)
 										isPresented = false
@@ -266,38 +324,50 @@ private struct SidebarHistoryFallbackContentView: View {
 
 private struct HistorySearchField: View {
 	@Binding var text: String
+	let embedded: Bool
+	let colors: BrowserColors
 	let onClear: () -> Void
+
+	private var primaryInk: Color {
+		embedded ? Color(nsColor: colors.text) : .primary
+	}
+
+	private var secondaryInk: Color {
+		embedded ? Color(nsColor: colors.secondaryText) : .secondary
+	}
 
 	var body: some View {
 		HStack(spacing: 6) {
 			Image(systemName: "magnifyingglass")
 				.font(.system(size: 11.5))
-				.foregroundColor(.secondary)
+				.foregroundColor(secondaryInk)
 			TextField("Search history...", text: $text)
 				.textFieldStyle(.plain)
-				.font(.system(size: 12))
+				.font(.system(size: 12.5))
+				.foregroundColor(primaryInk)
 			if !text.isEmpty {
 				Button {
 					onClear()
 				} label: {
 					Image(systemName: "xmark.circle.fill")
 						.font(.system(size: 11.5))
-						.foregroundColor(.secondary)
+						.foregroundColor(secondaryInk)
 				}
 				.buttonStyle(.plain)
 				.accessibilityLabel(Text("Clear Search"))
 			}
 		}
-		.padding(.horizontal, 8)
-		.padding(.vertical, 5)
+		.padding(.horizontal, 9)
+		.padding(.vertical, 6)
 		.background(
-			RoundedRectangle(cornerRadius: 7)
-				.fill(Color(nsColor: .controlBackgroundColor))
+			RoundedRectangle(cornerRadius: 8, style: .continuous)
+				.fill(embedded ? Color(nsColor: colors.location) : Color(nsColor: .controlBackgroundColor))
 		)
 		.overlay(
-			RoundedRectangle(cornerRadius: 7)
-				.strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
+			RoundedRectangle(cornerRadius: 8, style: .continuous)
+				.strokeBorder(embedded ? Color(nsColor: colors.border) : Color(nsColor: .separatorColor), lineWidth: 0.5)
 		)
+		.environment(\.colorScheme, colors.isDark ? .dark : .light)
 	}
 }
 
@@ -305,10 +375,20 @@ private struct HistoryRowView: View {
 	let entry: HistoryStreamItem
 	let favicon: NSImage?
 	let timeDisplay: String
+	let embedded: Bool
+	let colors: BrowserColors
 	let onOpen: () -> Void
 	let onDelete: () -> Void
 
 	@State private var hovered = false
+
+	private var primaryInk: Color {
+		embedded ? Color(nsColor: colors.text) : .primary
+	}
+
+	private var secondaryInk: Color {
+		embedded ? Color(nsColor: colors.secondaryText) : .secondary
+	}
 
 	private var visitLabel: String {
 		entry.visitCount == 1 ? "1 visit" : "\(entry.visitCount) visits"
@@ -326,7 +406,7 @@ private struct HistoryRowView: View {
 				} else {
 					Image(systemName: "globe")
 						.font(.system(size: 11.5))
-						.foregroundColor(.secondary.opacity(0.75))
+						.foregroundColor(secondaryInk.opacity(0.75))
 						.frame(width: 14, height: 14)
 				}
 			}
@@ -334,6 +414,7 @@ private struct HistoryRowView: View {
 			VStack(alignment: .leading, spacing: 2) {
 				Text(entry.displayTitle)
 					.font(.system(size: 12.5, weight: .medium))
+					.foregroundColor(primaryInk)
 					.lineLimit(1)
 					.truncationMode(.tail)
 
@@ -350,11 +431,11 @@ private struct HistoryRowView: View {
 						.padding(.vertical, 1)
 						.background(
 							Capsule()
-								.fill(Color.secondary.opacity(0.14))
+								.fill(embedded ? Color(nsColor: colors.hover) : Color.secondary.opacity(0.14))
 						)
 				}
 				.font(.system(size: 10.5))
-				.foregroundColor(.secondary)
+				.foregroundColor(secondaryInk)
 			}
 			.frame(maxWidth: .infinity, alignment: .leading)
 			.contentShape(Rectangle())
@@ -367,7 +448,7 @@ private struct HistoryRowView: View {
 			} label: {
 				Image(systemName: "trash")
 					.font(.system(size: 12))
-					.foregroundColor(.secondary)
+					.foregroundColor(secondaryInk)
 					.opacity(hovered ? 1.0 : 0.45)
 			}
 			.buttonStyle(.borderless)
@@ -378,7 +459,7 @@ private struct HistoryRowView: View {
 		.padding(.vertical, 6)
 		.background(
 			RoundedRectangle(cornerRadius: 7)
-				.fill(hovered ? Color.primary.opacity(0.06) : Color.clear)
+				.fill(hovered ? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)) : Color.clear)
 		)
 		.onHover { hovered = $0 }
 	}

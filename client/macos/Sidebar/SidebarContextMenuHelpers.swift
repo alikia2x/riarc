@@ -921,6 +921,8 @@ struct SidebarSplitPaneSubmenuContent: View {
 		SidebarShareMenu(urlString: paneURLString)
 		Button("Copy Link") { model.copyItemLink(pane.id) }
 			.disabled(SidebarHeaderView.isBlankOrEmptyURL(paneURLString))
+		Button("Copy Link as Markdown") { model.copyItemLinkAsMarkdown(pane.id) }
+			.disabled(SidebarHeaderView.isBlankOrEmptyURL(paneURLString))
 		Divider()
 
 		Button("Change Icon…") { onChangeIcon() }
@@ -1101,6 +1103,8 @@ struct SidebarTabContextMenuContent: View {
 		}
 
 		Button("Copy Link") { model.copyItemLink(node.id) }
+			.disabled(SidebarHeaderView.isBlankOrEmptyURL(itemURLString))
+		Button("Copy Link as Markdown") { model.copyItemLinkAsMarkdown(node.id) }
 			.disabled(SidebarHeaderView.isBlankOrEmptyURL(itemURLString))
 		SidebarShareMenu(urlString: itemURLString)
 		Divider()

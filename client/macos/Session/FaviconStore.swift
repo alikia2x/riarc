@@ -39,12 +39,14 @@ final class FaviconStore {
 	var isSupported: Bool { session != 0 }
 
 	func open() {
-		guard session == 0, let open = api.pointee.favicon_open else { return }
+		guard session == 0,
+		      BrowserSessionCoordinator.apiStructHasField(api, \.favicon_open),
+		      let open = api.pointee.favicon_open else { return }
 		var handle: ri_handle = 0
 		let status = open(profile, receiveFaviconResult,
 		                  Unmanaged.passUnretained(self).toOpaque(), &handle)
 		guard status == RI_OK else {
-			NSLog("Riarc: favicon_open failed (%d)", status.rawValue)
+			NSLog("RiArc: favicon_open failed (%d)", status.rawValue)
 			return
 		}
 		session = handle
@@ -52,7 +54,9 @@ final class FaviconStore {
 
 	func close() {
 		if session != 0 {
-			_ = api.pointee.favicon_close?(session)
+			if BrowserSessionCoordinator.apiStructHasField(api, \.favicon_close) {
+				_ = api.pointee.favicon_close?(session)
+			}
 			session = 0
 		}
 		pending.removeAll()
@@ -164,7 +168,9 @@ final class FaviconStore {
 			pending[request.key]?.completions.append((allowOriginFallback, completion))
 			return
 		}
-		guard session != 0, let query = api.pointee.favicon_query else {
+		guard session != 0,
+		      BrowserSessionCoordinator.apiStructHasField(api, \.favicon_query),
+		      let query = api.pointee.favicon_query else {
 			if allowOriginFallback {
 				completion(originFallbackImage(forPageKey: pageKey))
 			} else {

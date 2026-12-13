@@ -274,7 +274,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			let status = getInfo(&info)
 			report(status, operation: "read SDK capabilities")
 			if status == RI_OK && info.capabilities & UInt64(RI_CAP_FAVICON) == 0 {
-				NSLog("Riarc: host SDK lacks RI_CAP_FAVICON; favicon events are unavailable. The host must be built with the current SDK overlay.")
+				NSLog("RiArc: host SDK lacks RI_CAP_FAVICON; favicon events are unavailable. The host must be built with the current SDK overlay.")
 			}
 		}
 
@@ -351,6 +351,16 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		tabExemptions.removeAll()
 		undoStack.clear()
 		lastQuitWarningAt = nil
+		SettingsWindowController.shared.detachAndClose()
+		mainMenuController = nil
+		window.commandDelegate = nil
+		window.delegate = nil
+		layout.sidebar.actionDelegate = nil
+		layout.commandBar.delegate = nil
+		layout.inlineURLBar.delegate = nil
+		tabSleepManager.delegate = nil
+		recoveryMonitor.delegate = nil
+		historyViewModel.dataSource = nil
 		CreateProfileModalPresenter.dismiss(in: window)
 		cancelContextMenu()
 		speechController.stop()
@@ -396,7 +406,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		historyViewModel.resetForShutdown()
 		historyRequestProfilesByID.removeAll()
 		for (_, historySession) in state.historyHandles {
-			_ = api.pointee.history_close?(historySession)
+			if hasAPIField(\.history_close) {
+				_ = api.pointee.history_close?(historySession)
+			}
 		}
 		state.historyHandles.removeAll()
 		state.isActiveTabDevToolsOpen = false
@@ -421,11 +433,11 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	// MARK: - Internal Lifecycle Helpers
 
 	func report(_ status: ri_status, operation: String) {
-		if status != RI_OK { NSLog("Riarc: %@ failed (%d)", operation, status.rawValue) }
+		if status != RI_OK { NSLog("RiArc: %@ failed (%d)", operation, status.rawValue) }
 	}
 
 	func reportStoreError(_ error: Error, operation: String) {
-		NSLog("Riarc: %@ failed (%@)", operation, String(describing: error))
+		NSLog("RiArc: %@ failed (%@)", operation, String(describing: error))
 	}
 
 	func reloadSnapshot(refreshing domains: WorkspaceSnapshotDomains = []) throws {
@@ -665,7 +677,7 @@ public func riarcClientStart(_ api: UnsafePointer<ri_api_v2>?) -> Int32 {
 		coordinator = BrowserSessionCoordinator(api: api, store: store)
 		return 0
 	} catch {
-		NSLog("Riarc: failed to open workspace store at %@: %@", databaseURL.path, String(describing: error))
+		NSLog("RiArc: failed to open workspace store at %@: %@", databaseURL.path, String(describing: error))
 		return 1
 	}
 }

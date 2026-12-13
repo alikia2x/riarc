@@ -344,6 +344,7 @@ private struct SidebarFavoriteTileView: View {
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	@State private var hovered = false
+	@State private var unloadHovered = false
 	@State private var activePopover: FavoriteTilePopover?
 	@State private var draftTitle = ""
 	@State private var draftIcon = ""
@@ -459,7 +460,37 @@ private struct SidebarFavoriteTileView: View {
 			.accessibilityAddTraits(isActive ? .isSelected : [])
 
 			if !isDraggedPlaceholder {
-				if item.recoveryState != .healthy {
+				if hovered && item.isLive && !model.hasActiveDrag {
+					Button {
+						model.closeItem(id: item.id)
+					} label: {
+						Image(systemName: "minus")
+							.font(.system(size: 8.5, weight: .bold))
+							.foregroundColor(
+								Color(nsColor: isHighlightedActive ? colors.activeTabSecondaryText : colors.closeIcon)
+							)
+							.frame(width: 16, height: 16)
+							.background(
+								Circle()
+									.fill(
+										Color(
+											nsColor: unloadHovered
+												? colors.closeHover
+												: (colors.isDark
+													? NSColor(white: 1.0, alpha: 0.14)
+													: NSColor(white: 0.0, alpha: 0.08))
+										)
+									)
+							)
+							.contentShape(Circle())
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.onHover { unloadHovered = $0 }
+					.help("Unload Tab")
+					.accessibilityLabel(Text("Unload \(item.title.isEmpty ? hostDisplay : item.title)"))
+					.padding(3)
+				} else if item.recoveryState != .healthy {
 					Image(systemName: "exclamationmark.triangle.fill")
 						.font(.system(size: 10))
 						.foregroundColor(item.recoveryState == .unresponsive ? .orange : .red)
@@ -547,7 +578,12 @@ private struct SidebarFavoriteTileView: View {
 				model.middleClickItem(id: item.id)
 			}
 		)
-		.onHover { hovered = $0 }
+		.onHover { inside in
+			hovered = inside
+			if !inside {
+				unloadHovered = false
+			}
+		}
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isActive)
 		.onDrag {
@@ -605,6 +641,8 @@ private struct SidebarFavoriteTileView: View {
 		}
 		.contextMenu {
 			Button("Copy Link") { model.copyItemLink(item.id) }
+				.disabled(SidebarHeaderView.isBlankOrEmptyURL(item.urlString))
+			Button("Copy Link as Markdown") { model.copyItemLinkAsMarkdown(item.id) }
 				.disabled(SidebarHeaderView.isBlankOrEmptyURL(item.urlString))
 			SidebarShareMenu(urlString: item.urlString)
 			Divider()

@@ -1184,8 +1184,24 @@ extension BrowserSessionCoordinator {
 		      let rawURL = item.effectiveURL else { return }
 		let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !trimmed.isEmpty, trimmed.lowercased() != "about:blank" else { return }
-		copyTextToPasteboard(URLCleaner.clean(trimmed))
+		let output = preferences.stripTrackingParametersOnCopy ? URLCleaner.clean(trimmed) : trimmed
+		copyTextToPasteboard(output)
 		layout.showToast("Copied Link")
+	}
+
+	func copyItemLinkAsMarkdown(_ itemID: UUID) {
+		guard let item = state.item(for: itemID),
+		      item.kind == .tab,
+		      let rawURL = item.effectiveURL else { return }
+		let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty, trimmed.lowercased() != "about:blank" else { return }
+		let markdown = MainMenuController.formatMarkdownLink(
+			title: item.displayTitle,
+			url: trimmed,
+			stripTrackingParameters: preferences.stripTrackingParametersOnCopy
+		)
+		copyTextToPasteboard(markdown)
+		layout.showToast("Copied Markdown Link")
 	}
 
 	func copyFolderLinks(_ folderID: UUID) {
@@ -1198,7 +1214,8 @@ extension BrowserSessionCoordinator {
 			      let rawURL = item.effectiveURL else { continue }
 			let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
 			guard !trimmed.isEmpty, trimmed.lowercased() != "about:blank" else { continue }
-			links.append(URLCleaner.clean(trimmed))
+			let output = preferences.stripTrackingParametersOnCopy ? URLCleaner.clean(trimmed) : trimmed
+			links.append(output)
 		}
 		guard !links.isEmpty else { return }
 		copyTextToPasteboard(links.joined(separator: "\n"))
@@ -3246,6 +3263,14 @@ extension BrowserSessionCoordinator {
 		if let responderView = window.firstResponder as? NSView,
 		   (window.firstResponder as? NSText)?.isEditable == true,
 		   responderView.isDescendant(of: layout.sidebar) {
+			if layout.sidebar.model.isLibraryPresented && layout.sidebar.model.selectedLibraryTab != .spaces {
+				window.makeFirstResponder(nil)
+				layout.sidebar.model.closeLibrary()
+				if let attached = state.activeAttachedHandle {
+					_ = api.pointee.tab_focus?(attached)
+				}
+				return true
+			}
 			return false
 		}
 		if let activeID = state.activeItem?.id,
@@ -3341,6 +3366,9 @@ extension BrowserSessionCoordinator {
 			menuItem.state = isOpen ? .on : .off
 		default:
 			break
+		}
+		if CreateProfileModalPresenter.isPresented(in: window) && command != .quit {
+			return false
 		}
 		return canPerform(command)
 	}
@@ -3892,8 +3920,20 @@ extension BrowserSessionCoordinator {
 		copyItemLink(itemID)
 	}
 
+	func sidebarCopyItemLinkAsMarkdown(_ itemID: UUID) {
+		copyItemLinkAsMarkdown(itemID)
+	}
+
 	func sidebarCopyFolderLinks(_ folderID: UUID) {
 		copyFolderLinks(folderID)
+	}
+
+	func sidebarRefreshLibraryData() {
+		try? reloadSnapshot(refreshing: .all)
+		refresh()
+		if layout.sidebar.model.selectedLibraryTab == .history {
+			historyViewModel.reload()
+		}
 	}
 
 	func sidebarUpdateItemIcon(_ itemID: UUID, iconName: String?) {

@@ -10,6 +10,7 @@ enum SettingsAndMenuTests {
 		testCreateProfileModalValidationAndWindowPresentation()
 		testCoordinatorSettingsPeekQuitSplitAndCreateProfileWiring()
 		testReviewRegressionFixes()
+		testFinalHardeningAndPolishFixes()
 	}
 
 	private static func makeIsolatedDefaults() -> (UserDefaults, String) {
@@ -993,6 +994,263 @@ enum SettingsAndMenuTests {
 			precondition(abiCoordinator.hasSiteDataClearingAPI, "profile_clear_site_data within struct_size must remain enabled")
 			precondition(!abiCoordinator.hasHistorySessionAPI, "fields past struct_size must be gated off")
 			precondition(!abiCoordinator.hasGranularSiteClearingAPI, "granular site clearing past struct_size must be gated off")
+		}
+	}
+
+	// MARK: - 8. Final Hardening & Polish Regression Tests
+
+	static func testFinalHardeningAndPolishFixes() {
+		let (defaults, suiteName) = makeIsolatedDefaults()
+		defer { defaults.removePersistentDomain(forName: suiteName) }
+		let prefs = BrowserPreferences(userDefaults: defaults)
+
+		let previousMainMenu = NSApp.mainMenu
+		defer { NSApp.mainMenu = previousMainMenu }
+
+		// 1. ANSI physical keyCode fallback in ShortcutBinding(event:) when charactersIgnoringModifiers is non-ASCII.
+		let nonASCIIKeyEvent = NSEvent.keyEvent(
+			with: .keyDown,
+			location: .zero,
+			modifierFlags: [.command, .option],
+			timestamp: 0,
+			windowNumber: 0,
+			context: nil,
+			characters: "å",
+			charactersIgnoringModifiers: "å",
+			isARepeat: false,
+			keyCode: 0
+		)!
+		let fallbackBinding = ShortcutBinding(event: nonASCIIKeyEvent)
+		precondition(fallbackBinding == ShortcutBinding(keyEquivalent: "a", modifiers: [.command, .option]),
+		             "ShortcutBinding(event:) must fall back to ANSI physical keyCode for non-ASCII characters")
+
+		// 2. Truncated ri_api_v2 at omnibar_accept safely gates FaviconStore and Context Menu API calls.
+		var floorAPI = makeMinimalSDKAPI()
+		let omnibarAcceptEnd = MemoryLayout<ri_api_v2>.offset(of: \.omnibar_accept)! + MemoryLayout.size(ofValue: floorAPI.omnibar_accept)
+		floorAPI.struct_size = UInt32(omnibarAcceptEnd)
+		floorAPI.favicon_open = { _, _, _, _ in
+			preconditionFailure("favicon_open must not be invoked when outside struct_size")
+		}
+		floorAPI.favicon_close = { _ in
+			preconditionFailure("favicon_close must not be invoked when outside struct_size")
+		}
+		floorAPI.favicon_query = { _, _, _ in
+			preconditionFailure("favicon_query must not be invoked when outside struct_size")
+		}
+		floorAPI.tab_context_menu_execute = { _, _, _, _, _ in
+			preconditionFailure("tab_context_menu_execute must not be invoked when outside struct_size")
+		}
+		floorAPI.tab_context_menu_dismiss = { _, _ in
+			preconditionFailure("tab_context_menu_dismiss must not be invoked when outside struct_size")
+		}
+		withUnsafePointer(to: &floorAPI) { ptr in
+			let favStore = FaviconStore(api: ptr, profile: 1)
+			favStore.open()
+			precondition(!favStore.isSupported, "FaviconStore must stay unsupported when favicon_open exceeds struct_size")
+			var queried = false
+			favStore.requestImage(forPageURL: "https://example.com/") { _ in queried = true }
+			precondition(queried)
+			favStore.close()
+
+			let store = try! WorkspaceStore.inMemory()
+			try! store.bootstrapIfNeeded()
+			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false, preferences: prefs)
+			coordinator.executeContextMenuAction(tabHandle: 1, requestID: 1, action: RI_CONTEXT_ACTION_RELOAD)
+			coordinator.cancelContextMenu()
+			coordinator.stop()
+		}
+
+		// 3. Full coordinator tests: ArcWindow title, modal shortcut blocking, Library Escape from search field,
+		// alternate menu clearing/restoring, stripTrackingParametersOnCopy, Markdown copy, Library refresh,
+		// per-pane Site Controls callback, and SettingsWindowController detachAndClose on stop().
+		RegressionMockState.reset()
+		var api = makeMinimalSDKAPI()
+		api.set_event_callback = { cb, ctx in
+			RegressionMockState.eventCallback = cb
+			RegressionMockState.eventContext = ctx
+			return RI_OK
+		}
+		api.profile_open = { _, outHandle in
+			RegressionMockState.nextProfileHandle += 1
+			outHandle?.pointee = RegressionMockState.nextProfileHandle
+			return RI_OK
+		}
+		api.tab_create = { _, _, outHandle in
+			RegressionMockState.nextTabHandle += 1
+			outHandle?.pointee = RegressionMockState.nextTabHandle
+			return RI_OK
+		}
+		api.tab_attach = { _, _ in RI_OK }
+		api.tab_detach = { _ in RI_OK }
+		api.tab_set_visible = { _, _ in RI_OK }
+		api.tab_focus = { _ in RI_OK }
+		api.tab_close = { _ in RI_OK }
+
+		let store = try! WorkspaceStore.inMemory()
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		var space = SpaceRecord(profileID: profile.id, name: "Personal", sortOrder: 0)
+		let folder = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .pinned,
+			kind: .folder,
+			title: "Docs",
+			sortOrder: 0
+		)
+		let trackedURL = "https://example.com/article?utm_source=arc&id=42"
+		let tabA = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			parentFolderID: folder.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Article [1]",
+			anchorURL: trackedURL,
+			currentURL: trackedURL,
+			sortOrder: 0
+		)
+		let tabB = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .today,
+			kind: .tab,
+			title: "Second",
+			currentURL: "https://second.example/",
+			sortOrder: 0
+		)
+		space.activeItemID = tabA.id
+		try! store.applyImport(
+			profiles: [profile],
+			spaces: [space],
+			items: [folder, tabA, tabB],
+			setActiveSpaceID: space.id
+		)
+
+		var copiedValues: [String] = []
+		withUnsafePointer(to: &api) { ptr in
+			let coordinator = BrowserSessionCoordinator(
+				api: ptr,
+				store: store,
+				showWindow: false,
+				preferences: prefs,
+				copyTextToPasteboard: { copiedValues.append($0) }
+			)
+
+			// 3a. ArcWindow title casing.
+			precondition(coordinator.window.title == "RiArc", "ArcWindow title must use RiArc casing")
+
+			// 3b. Block main-window shortcuts while CreateProfileModalOverlayHostView is visible.
+			coordinator.sidebarRequestCreateProfile(assigningToSpaceID: space.id)
+			precondition(CreateProfileModalPresenter.isPresented(in: coordinator.window))
+			let blockedKeys: [(String, UInt16)] = [("w", 13), ("t", 17), ("l", 37), ("s", 1), ("1", 18)]
+			let initialItemCount = coordinator.snapshot.items.count
+			for (char, code) in blockedKeys {
+				let event = NSEvent.keyEvent(
+					with: .keyDown,
+					location: .zero,
+					modifierFlags: .command,
+					timestamp: 0,
+					windowNumber: coordinator.window.windowNumber,
+					context: nil,
+					characters: char,
+					charactersIgnoringModifiers: char,
+					isARepeat: false,
+					keyCode: code
+				)!
+				precondition(coordinator.window.performKeyEquivalent(with: event),
+				             "Cmd+\(char) must be consumed while CreateProfileModalOverlayHostView is visible")
+			}
+			precondition(coordinator.snapshot.items.count == initialItemCount,
+			             "Cmd+W behind modal must not close tabs")
+			precondition(coordinator.layout.commandBar.isHidden,
+			             "Cmd+T / Cmd+L behind modal must not open Command Bar")
+			precondition(coordinator.layout.presentation.pinned,
+			             "Cmd+S behind modal must not hide sidebar")
+			precondition(coordinator.handleEscapeKey())
+			precondition(!CreateProfileModalPresenter.isPresented(in: coordinator.window))
+
+			// 3c. Escape closes Library even when a Library search field (editable NSText in sidebar) is first responder.
+			coordinator.sidebarView.model.openLibrary(tab: .downloads)
+			precondition(coordinator.sidebarView.model.isLibraryPresented)
+			let fakeSearchEditor = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 22))
+			fakeSearchEditor.isEditable = true
+			coordinator.layout.sidebar.addSubview(fakeSearchEditor)
+			coordinator.window.makeFirstResponder(fakeSearchEditor)
+			precondition(coordinator.handleEscapeKey(),
+			             "Escape must close Library when a Library Downloads/Archive/History search field is first responder")
+			precondition(!coordinator.sidebarView.model.isLibraryPresented)
+			fakeSearchEditor.removeFromSuperview()
+
+			// 3d. Alternate menu items (Ctrl++, Cmd+Opt+Up/Down) clear when rebound and restore on reset.
+			let menuController = coordinator.mainMenuController!
+			let fileMenu = menuController.mainMenu.items.compactMap(\.submenu).first { $0.title == "File" }!
+			let tabsMenu = menuController.mainMenu.items.compactMap(\.submenu).first { $0.title == "Tabs" }!
+			let splitAlternate = fileMenu.items.first { ($0.representedObject as? BrowserCommand) == .newSplit && $0.isAlternate }!
+			let nextTabAlternate = tabsMenu.items.first { ($0.representedObject as? BrowserCommand) == .selectNextTab && $0.isAlternate }!
+			precondition(splitAlternate.keyEquivalent == "+" && splitAlternate.keyEquivalentModifierMask == .control)
+			precondition(nextTabAlternate.keyEquivalentModifierMask == [.command, .option])
+
+			prefs.setCustomShortcut(ShortcutBinding(keyEquivalent: "\\", modifiers: [.command, .shift]), for: "newSplit")
+			prefs.setCustomShortcut(.unassigned, for: "selectNextTab")
+			precondition(splitAlternate.keyEquivalent.isEmpty && splitAlternate.keyEquivalentModifierMask.isEmpty,
+			             "rebinding newSplit must clear its Ctrl++ alternate menu item")
+			precondition(nextTabAlternate.keyEquivalent.isEmpty && nextTabAlternate.keyEquivalentModifierMask.isEmpty,
+			             "clearing selectNextTab must clear its Cmd+Opt+Down alternate menu item")
+
+			prefs.resetAllShortcuts()
+			precondition(splitAlternate.keyEquivalent == "+" && splitAlternate.keyEquivalentModifierMask == .control,
+			             "resetting shortcuts must restore Ctrl++ alternate menu item")
+			precondition(nextTabAlternate.keyEquivalentModifierMask == [.command, .option],
+			             "resetting shortcuts must restore Cmd+Opt+Down alternate menu item")
+
+			// 3e. copyItemLink, copyFolderLinks, and copyItemLinkAsMarkdown respect stripTrackingParametersOnCopy.
+			prefs.stripTrackingParametersOnCopy = true
+			coordinator.copyItemLink(tabA.id)
+			precondition(copiedValues.last == "https://example.com/article?id=42")
+			coordinator.copyFolderLinks(folder.id)
+			precondition(copiedValues.last == "https://example.com/article?id=42")
+			coordinator.copyItemLinkAsMarkdown(tabA.id)
+			precondition(copiedValues.last == "[Article \\[1\\]](https://example.com/article?id=42)")
+
+			prefs.stripTrackingParametersOnCopy = false
+			coordinator.copyItemLink(tabA.id)
+			precondition(copiedValues.last == trackedURL,
+			             "copyItemLink must preserve tracking parameters when stripTrackingParametersOnCopy is false")
+			coordinator.copyFolderLinks(folder.id)
+			precondition(copiedValues.last == trackedURL,
+			             "copyFolderLinks must preserve tracking parameters when stripTrackingParametersOnCopy is false")
+			coordinator.copyItemLinkAsMarkdown(tabA.id)
+			precondition(copiedValues.last == "[Article \\[1\\]](\(trackedURL))")
+
+			// 3f. Bottom-left Library button refreshes snapshot from SQLite before showing Library.
+			let externalArchive = ArchiveRecord(
+				profileID: profile.id,
+				spaceID: space.id,
+				url: "https://archived.example/",
+				title: "External Archive",
+				reason: .closed
+			)
+			try! store.insertArchiveRow(externalArchive)
+			precondition(!coordinator.snapshot.archives.contains { $0.id == externalArchive.id })
+			coordinator.sidebarView.model.toggleLibrary(defaultTab: .downloads)
+			precondition(coordinator.sidebarView.model.isLibraryPresented)
+			precondition(coordinator.snapshot.archives.contains { $0.id == externalArchive.id },
+			             "clicking Library button must refresh snapshot from store")
+			coordinator.sidebarView.model.closeLibrary()
+
+			// 3g. Per-pane Site Controls callback activates target pane cleanly.
+			coordinator.openPaneSiteControls(tabB.id)
+			precondition(coordinator.activeItem?.id == tabB.id,
+			             "opening Site Controls on another pane must focus that pane")
+
+			// 3h. stop() closes SettingsWindowController.shared and detaches delegates.
+			menuController.presentSettings(tab: .general, orderFront: false)
+			precondition(SettingsWindowController.shared.actionDelegate != nil)
+			coordinator.stop()
+			precondition(SettingsWindowController.shared.actionDelegate == nil,
+			             "coordinator.stop() must detach SettingsWindowController.shared.actionDelegate")
+			precondition(coordinator.window.commandDelegate == nil && coordinator.layout.sidebar.actionDelegate == nil,
+			             "coordinator.stop() must detach window and sidebar delegates")
 		}
 	}
 }
