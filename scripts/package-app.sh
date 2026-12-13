@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Repackage the built Chromium host as the Riarc application bundle.
+# Repackage the built Chromium host as the RiArc application bundle.
 #
 # The engine build produces a stock Chromium.app. This step makes the shipped
-# bundle Riarc's own: executable, bundle identifiers (outer, framework, and
+# bundle RiArc's own: executable, bundle identifiers (outer, framework, and
 # helpers), display names, privacy prompt strings, URL scheme, UTIs, data
 # directory name, icon, and consistent inside-out code signatures.
 set -euo pipefail
@@ -11,7 +11,7 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 engine="${RIARC_CHROMIUM_APP:-}"
 output="$repo/build/Riarc.app"
 bundle_id="com.riarc.browser"
-display_name="Riarc"
+display_name="RiArc"
 product_dir_name="RiArc"
 icon=""
 keychain="${RIARC_CODESIGN_KEYCHAIN:-}"
@@ -30,26 +30,70 @@ Usage: scripts/package-app.sh [--engine /path/to/Chromium.app] [--output /path/t
        [--bundle-id com.example.app] [--name "Display Name"] [--product-dir-name RiArc]
        [--icon /path/to/AppIcon.icns] [--keychain /path/to/login.keychain-db]
 
-Repackage the engine build as the Riarc application bundle. The default engine
+Repackage the engine build as the RiArc application bundle. The default engine
 is discovered from RIARC_CHROMIUM_APP, then the canonical engine workspace, then
 build/Chromium.app. Staging happens in a temporary directory beside the target
 and swaps atomically only after signing and verification succeed.
 
 Signing is always explicit (never auto-guessed from the local keychain) and
 always signs inside-out (dylibs, helpers, Chromium Framework, and outer bundle):
-  - Default dev mode (RIARC_SIGN_MODE=dev): signs with RIARC_CODESIGN_IDENTITY
-    when explicitly provided, or ad-hoc ("-") when unset, without hardened
-    runtime or secure timestamps so local debugging and smoke tests work offline.
-  - Release mode (RIARC_SIGN_MODE=release or RIARC_RELEASE=1): strictly requires
-    RIARC_CODESIGN_IDENTITY to resolve to a valid "Developer ID Application:"
-    certificate, enables hardened runtime, secure timestamps, and release
-    entitlements, and verifies with codesign --verify --deep --strict.
+  - Default dev mode (RIARC_SIGN_MODE=dev): loads RIARC_CODESIGN_IDENTITY and
+    RIARC_CODESIGN_KEYCHAIN from config/local.env (or RIARC_LOCAL_CONFIG) when
+    present and not already set in the environment or via --keychain; signs with
+    RIARC_CODESIGN_IDENTITY when provided, or ad-hoc ("-") when unset, without
+    hardened runtime or secure timestamps so local debugging and smoke tests work
+    offline. Set RIARC_LOCAL_CONFIG="" to skip loading config/local.env.
+  - Release mode (RIARC_SIGN_MODE=release or RIARC_RELEASE=1): ignores
+    config/local.env, strictly requires RIARC_CODESIGN_IDENTITY to resolve to a
+    valid "Developer ID Application:" certificate, enables hardened runtime,
+    secure timestamps, and release entitlements, and verifies with
+    codesign --verify --deep --strict.
   - Use --keychain or RIARC_CODESIGN_KEYCHAIN to scope certificate lookup and
     codesign to a specific keychain file.
 EOF
 }
 
+load_local_dev_config() {
+	if [[ "$sign_mode" != "dev" ]]; then
+		return
+	fi
+	local config_path="${RIARC_LOCAL_CONFIG-$repo/config/local.env}"
+	if [[ -z "$config_path" ]]; then
+		return
+	fi
+	if [[ ! -f "$config_path" ]]; then
+		if [[ -n "${RIARC_LOCAL_CONFIG:-}" ]]; then
+			echo "Local signing config not found: $config_path" >&2
+			exit 2
+		fi
+		return
+	fi
+	local loaded_identity=""
+	local loaded_keychain=""
+	loaded_identity="$(
+		unset RIARC_CODESIGN_IDENTITY RIARC_CODESIGN_KEYCHAIN
+		# shellcheck disable=SC1090
+		source "$config_path"
+		printf '%s' "${RIARC_CODESIGN_IDENTITY:-}"
+	)"
+	loaded_keychain="$(
+		unset RIARC_CODESIGN_IDENTITY RIARC_CODESIGN_KEYCHAIN
+		# shellcheck disable=SC1090
+		source "$config_path"
+		printf '%s' "${RIARC_CODESIGN_KEYCHAIN:-}"
+	)"
+	if [[ -z "${RIARC_CODESIGN_IDENTITY+x}" && -n "$loaded_identity" ]]; then
+		RIARC_CODESIGN_IDENTITY="$loaded_identity"
+	fi
+	if [[ -z "$keychain" && -n "$loaded_keychain" ]]; then
+		keychain="$loaded_keychain"
+	fi
+}
+
 resolve_codesign_identity() {
+	if [[ -n "$keychain" ]]; then
+		keychain="${keychain/#\~/$HOME}"
+	fi
 	if [[ -n "$keychain" && ! -f "$keychain" ]]; then
 		echo "Codesign keychain not found: $keychain" >&2
 		exit 2
@@ -401,7 +445,7 @@ sign_bundle_inside_out() {
 	framework_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$framework_current/Resources/Info.plist")"
 	run_codesign "$framework_dir" "$framework_id" "" ""
 
-	# 4. Sign the outer Riarc bundle.
+	# 4. Sign the outer RiArc bundle.
 	run_codesign "$bundle" "$bundle_id" "runtime,restrict,kill,library" "$app_entitlements"
 
 	codesign --verify --deep --strict "$bundle"
@@ -426,6 +470,7 @@ while [[ "$output" == */ && "$output" != "/" ]]; do
 done
 
 [[ "$(uname -s)" == Darwin ]] || { echo "Bundling is macOS only." >&2; exit 2; }
+load_local_dev_config
 sign_identity=""
 sign_identity_label=""
 resolve_codesign_identity

@@ -514,6 +514,8 @@ ri_status ProfileGetSitePermission(ri_handle profile, const char *origin, ri_per
 ri_status ProfileSetSitePermission(ri_handle profile, const char *origin, ri_permission_type type,
 								   ri_site_permission_setting setting);
 ri_status ProfileClearSiteData(ri_handle profile, const char *origin);
+ri_status ProfileClearSiteCache(ri_handle profile, const char *origin);
+ri_status ProfileClearSiteCookies(ri_handle profile, const char *origin);
 ri_status ProfileDeleteHistoryURL(ri_handle profile, const char *url);
 ri_status ProfileClearHistory(ri_handle profile);
 

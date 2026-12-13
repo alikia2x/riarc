@@ -274,6 +274,11 @@ struct SavedScrollPosition: Codable, Equatable, Sendable {
 	}
 }
 
+enum SplitOrientation: String, Codable, CaseIterable, Equatable, Sendable {
+	case horizontal
+	case vertical
+}
+
 struct SplitGroupRecord: Identifiable, Codable, Equatable, Sendable {
 	static let maxPaneCount = 4
 	static let minPaneRatio = 0.12
@@ -282,20 +287,50 @@ struct SplitGroupRecord: Identifiable, Codable, Equatable, Sendable {
 	var profileID: UUID
 	var spaceID: UUID?
 	var ratios: [Double]
+	var orientation: SplitOrientation
 	var createdAt: Date
+
+	private enum CodingKeys: String, CodingKey {
+		case id
+		case profileID
+		case spaceID
+		case ratios
+		case orientation
+		case createdAt
+	}
 
 	init(
 		id: UUID = UUID(),
 		profileID: UUID,
 		spaceID: UUID? = nil,
 		ratios: [Double] = [0.5, 0.5],
+		orientation: SplitOrientation = .horizontal,
 		createdAt: Date = Date()
 	) {
 		self.id = id
 		self.profileID = profileID
 		self.spaceID = spaceID
 		self.ratios = Self.normalizedRatios(ratios, count: max(2, min(Self.maxPaneCount, ratios.count)))
+		self.orientation = orientation
 		self.createdAt = createdAt
+	}
+
+	init(from decoder: Decoder) throws {
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		let id = try container.decode(UUID.self, forKey: .id)
+		let profileID = try container.decode(UUID.self, forKey: .profileID)
+		let spaceID = try container.decodeIfPresent(UUID.self, forKey: .spaceID)
+		let ratios = try container.decode([Double].self, forKey: .ratios)
+		let orientation = try container.decodeIfPresent(SplitOrientation.self, forKey: .orientation) ?? .horizontal
+		let createdAt = try container.decode(Date.self, forKey: .createdAt)
+		self.init(
+			id: id,
+			profileID: profileID,
+			spaceID: spaceID,
+			ratios: ratios,
+			orientation: orientation,
+			createdAt: createdAt
+		)
 	}
 
 	static func equalRatios(count: Int) -> [Double] {

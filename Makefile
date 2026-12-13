@@ -73,7 +73,7 @@ smoke: sample package
 	@mkdir -p build
 	@engine_version="$$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/Riarc.app/Contents/Info.plist)"; \
 	$(PYTHON) tests/run_sdk_contract.py \
-		--engine "$$engine_version=build/Riarc.app/Contents/MacOS/Riarc" \
+		--engine "$$engine_version=build/Riarc.app/Contents/MacOS/RiArc" \
 		--client "build/libRiarcSample.dylib" \
 		--source-root sdk/include \
 		--source-root sdk/macos \

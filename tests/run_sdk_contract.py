@@ -252,6 +252,27 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
             favicon_verified = True
     if capabilities & (1 << 6) and not favicon_verified:
         raise ContractFailure("RI_CAP_FAVICON was advertised without delivering the fixture favicon")
+    site_clearing_verified = False
+    if capabilities & (1 << 16):
+        site_api = sdk.get("site_clearing_api")
+        site_validation = sdk.get("site_clearing_validation")
+        if (not isinstance(site_api, dict)
+                or site_api.get("clear_site_data") is not True
+                or site_api.get("clear_site_cache") is not True
+                or site_api.get("clear_site_cookies") is not True):
+            raise ContractFailure(
+                "RI_CAP_SITE_DATA was advertised without exposing profile_clear_site_data, "
+                "profile_clear_site_cache, and profile_clear_site_cookies"
+            )
+        if (not isinstance(site_validation, dict)
+                or site_validation.get("invalid_origin_cache") != 1
+                or site_validation.get("invalid_origin_cookies") != 1
+                or site_validation.get("invalid_handle_cache") != 2
+                or site_validation.get("invalid_handle_cookies") != 2):
+            raise ContractFailure(
+                "granular site clearing endpoints failed input/handle validation probes"
+            )
+        site_clearing_verified = True
     isolation_events = [e for e, kind in zip(events, kinds) if kind == "profile_isolation"]
     if len(isolation_events) != 1 or _field(isolation_events[0], "passed") is not True:
         raise ContractFailure("same-origin Profile storage isolation did not pass exactly once")
@@ -407,6 +428,7 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
 
     return {"label": label, "engine_version": version, "chromium_revision": revision,
             "api_version": api_version, "events": len(events), "favicon_verified": favicon_verified,
+            "site_clearing_verified": site_clearing_verified,
             "navigation_state_verified": True}
 
 

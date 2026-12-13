@@ -195,8 +195,8 @@ enum WorkspaceSplitViewTests {
 
 		var versionStmt: OpaquePointer?
 		precondition(sqlite3_prepare_v2(verifyDB, "SELECT MAX(version) FROM schema_migrations;", -1, &versionStmt, nil) == SQLITE_OK)
-		precondition(sqlite3_step(versionStmt) == SQLITE_ROW && sqlite3_column_int64(versionStmt, 0) == 6,
-		             "legacy v5 database must record schema_migrations version 6")
+		precondition(sqlite3_step(versionStmt) == SQLITE_ROW && sqlite3_column_int64(versionStmt, 0) == Int64(WorkspaceStore.currentSchemaVersion),
+		             "legacy v5 database must record schema_migrations version \(WorkspaceStore.currentSchemaVersion)")
 		sqlite3_finalize(versionStmt)
 
 		var fkCheckStmt: OpaquePointer?

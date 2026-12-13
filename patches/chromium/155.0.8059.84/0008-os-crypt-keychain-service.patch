@@ -6,8 +6,8 @@
  #else
 -const char kDefaultServiceName[] = "Chromium Safe Storage";
 -const char kDefaultAccountName[] = "Chromium";
-+const char kDefaultServiceName[] = "Riarc Safe Storage";
-+const char kDefaultAccountName[] = "Riarc";
++const char kDefaultServiceName[] = "RiArc Safe Storage";
++const char kDefaultAccountName[] = "RiArc";
  #endif
  
  // These values are persisted to logs. Entries should not be renumbered and

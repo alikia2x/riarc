@@ -98,12 +98,43 @@ static void RIReceive(void *context, const ri_event *event) {
 		info.struct_size = sizeof(info);
 		if (_api->get_info(&info) != RI_OK)
 			return nil;
+		const BOOL hasClearSiteData =
+			_api->struct_size >= offsetof(ri_api_v2, profile_clear_site_data) +
+									 sizeof(_api->profile_clear_site_data) &&
+			_api->profile_clear_site_data != NULL;
+		const BOOL hasClearSiteCache =
+			_api->struct_size >= offsetof(ri_api_v2, profile_clear_site_cache) +
+									 sizeof(_api->profile_clear_site_cache) &&
+			_api->profile_clear_site_cache != NULL;
+		const BOOL hasClearSiteCookies =
+			_api->struct_size >= offsetof(ri_api_v2, profile_clear_site_cookies) +
+									 sizeof(_api->profile_clear_site_cookies) &&
+			_api->profile_clear_site_cookies != NULL;
+		NSMutableDictionary *siteClearingValidation = [NSMutableDictionary dictionary];
+		if (hasClearSiteCache) {
+			siteClearingValidation[@"invalid_origin_cache"] =
+				@(_api->profile_clear_site_cache(0, "not-a-url"));
+			siteClearingValidation[@"invalid_handle_cache"] =
+				@(_api->profile_clear_site_cache(0, "https://example.com"));
+		}
+		if (hasClearSiteCookies) {
+			siteClearingValidation[@"invalid_origin_cookies"] =
+				@(_api->profile_clear_site_cookies(0, "not-a-url"));
+			siteClearingValidation[@"invalid_handle_cookies"] =
+				@(_api->profile_clear_site_cookies(0, "https://example.com"));
+		}
 		_information = @{
 			@"api_version": @(info.api_version),
 			@"engine": RIString(info.engine),
 			@"engine_version": RIString(info.engine_version),
 			@"engine_revision": RIString(info.engine_revision),
-			@"capabilities": @(info.capabilities)
+			@"capabilities": @(info.capabilities),
+			@"site_clearing_api": @{
+				@"clear_site_data": @(hasClearSiteData),
+				@"clear_site_cache": @(hasClearSiteCache),
+				@"clear_site_cookies": @(hasClearSiteCookies)
+			},
+			@"site_clearing_validation": [siteClearingValidation copy]
 		};
 		if (_api->set_event_callback(RIReceive, (__bridge void *)self) != RI_OK)
 			return nil;
@@ -164,6 +195,33 @@ static void RIReceive(void *context, const ri_event *event) {
 }
 - (ri_status)evaluateTab:(ri_handle)t request:(uint64_t)r script:(NSString *)script {
 	return _api ? _api->tab_evaluate_javascript(t, r, script.UTF8String) : RI_NOT_READY;
+}
+- (ri_status)clearSiteDataForProfile:(ri_handle)profile origin:(NSString *)origin {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, profile_clear_site_data) + sizeof(_api->profile_clear_site_data) ||
+		!_api->profile_clear_site_data)
+		return RI_UNSUPPORTED;
+	return _api->profile_clear_site_data(profile, origin.UTF8String);
+}
+- (ri_status)clearSiteCacheForProfile:(ri_handle)profile origin:(NSString *)origin {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, profile_clear_site_cache) +
+								sizeof(_api->profile_clear_site_cache) ||
+		!_api->profile_clear_site_cache)
+		return RI_UNSUPPORTED;
+	return _api->profile_clear_site_cache(profile, origin.UTF8String);
+}
+- (ri_status)clearSiteCookiesForProfile:(ri_handle)profile origin:(NSString *)origin {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, profile_clear_site_cookies) +
+								sizeof(_api->profile_clear_site_cookies) ||
+		!_api->profile_clear_site_cookies)
+		return RI_UNSUPPORTED;
+	return _api->profile_clear_site_cookies(profile, origin.UTF8String);
 }
 - (void)quit {
 	if (_api)

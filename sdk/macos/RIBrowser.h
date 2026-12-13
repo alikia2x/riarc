@@ -22,6 +22,9 @@ typedef void (^RIEventHandler)(NSDictionary<NSString *, id> *event);
 - (ri_status)respondNavigationPolicy:(uint64_t)requestID
 							decision:(ri_navigation_policy_decision)decision;
 - (ri_status)evaluateTab:(ri_handle)tab request:(uint64_t)request script:(NSString *)script;
+- (ri_status)clearSiteDataForProfile:(ri_handle)profile origin:(NSString *)origin;
+- (ri_status)clearSiteCacheForProfile:(ri_handle)profile origin:(NSString *)origin;
+- (ri_status)clearSiteCookiesForProfile:(ri_handle)profile origin:(NSString *)origin;
 - (void)invalidate;
 - (void)stopEvents;
 - (void)quit;

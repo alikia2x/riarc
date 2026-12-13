@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SQLite3
 
 enum WorkspaceStoreTests {
 	static func runAll() {
@@ -10,6 +12,8 @@ enum WorkspaceStoreTests {
 		testProfileKeySanitization()
 		testValidationAndBoundaryGuards()
 		testBusyTimeoutBoundedSnapshotsAndColdDomainPreservation()
+		testSchemaV7MigrationAndSplitOrientationPersistence()
+		testBrowserCommandSettingsMarkdownLibraryAndSplitOrientation()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -789,5 +793,261 @@ enum WorkspaceStoreTests {
 		} catch {
 			preconditionFailure("testBusyTimeoutBoundedSnapshotsAndColdDomainPreservation failed: \(error)")
 		}
+	}
+
+	static func testSchemaV7MigrationAndSplitOrientationPersistence() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace-v6.sqlite")
+
+		let profileID = UUID()
+		let spaceID = UUID()
+		let tab1ID = UUID()
+		let tab2ID = UUID()
+		let v6GroupID = UUID()
+		let now = Date().timeIntervalSince1970
+
+		// Build a realistic v6 database without split_groups.orientation.
+		var rawDB: OpaquePointer?
+		precondition(sqlite3_open(dbURL.path, &rawDB) == SQLITE_OK, "must open raw v6 sqlite db")
+		let execRaw: (String) -> Void = { sql in
+			var errMsg: UnsafeMutablePointer<CChar>?
+			let rc = sqlite3_exec(rawDB, sql, nil, nil, &errMsg)
+			if rc != SQLITE_OK {
+				let msg = errMsg.map { String(cString: $0) } ?? "unknown sqlite error"
+				sqlite3_free(errMsg)
+				preconditionFailure("raw v6 sqlite setup failed: \(msg)")
+			}
+		}
+		execRaw(
+			"""
+			PRAGMA foreign_keys = ON;
+			CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at REAL NOT NULL);
+			CREATE TABLE workspace_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+			CREATE TABLE profiles (
+				id TEXT PRIMARY KEY,
+				engine_key TEXT NOT NULL UNIQUE,
+				name TEXT NOT NULL,
+				sort_order INTEGER NOT NULL,
+				created_at REAL NOT NULL
+			);
+			CREATE TABLE spaces (
+				id TEXT PRIMARY KEY,
+				profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+				name TEXT NOT NULL,
+				icon_name TEXT NOT NULL,
+				theme_json TEXT NOT NULL,
+				sort_order INTEGER NOT NULL,
+				active_item_id TEXT,
+				created_at REAL NOT NULL
+			);
+			CREATE TABLE split_groups (
+				id TEXT PRIMARY KEY,
+				profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+				space_id TEXT REFERENCES spaces(id) ON DELETE CASCADE,
+				ratios_json TEXT NOT NULL,
+				created_at REAL NOT NULL
+			);
+			CREATE TABLE sidebar_items (
+				id TEXT PRIMARY KEY,
+				profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+				space_id TEXT REFERENCES spaces(id) ON DELETE CASCADE,
+				parent_folder_id TEXT REFERENCES sidebar_items(id) ON DELETE CASCADE,
+				section TEXT NOT NULL,
+				kind TEXT NOT NULL,
+				title TEXT NOT NULL,
+				custom_title TEXT,
+				anchor_url TEXT,
+				current_url TEXT,
+				icon_name TEXT,
+				color_tint_hex TEXT,
+				is_collapsed INTEGER NOT NULL DEFAULT 0,
+				is_unread INTEGER NOT NULL DEFAULT 0,
+				badge_text TEXT,
+				sort_order INTEGER NOT NULL,
+				created_at REAL NOT NULL,
+				last_active_at REAL,
+				saved_scroll_x REAL,
+				saved_scroll_y REAL,
+				is_sleeping INTEGER NOT NULL DEFAULT 0,
+				split_group_id TEXT REFERENCES split_groups(id) ON DELETE SET NULL,
+				split_order INTEGER
+			);
+			CREATE TABLE archives (
+				id TEXT PRIMARY KEY,
+				profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+				space_id TEXT REFERENCES spaces(id) ON DELETE SET NULL,
+				url TEXT NOT NULL,
+				title TEXT NOT NULL,
+				reason TEXT NOT NULL,
+				original_parent_folder_id TEXT,
+				original_sort_order INTEGER,
+				archived_at REAL NOT NULL,
+				original_section TEXT NOT NULL DEFAULT 'today',
+				original_folder_title TEXT
+			);
+			CREATE TABLE downloads (
+				id TEXT PRIMARY KEY,
+				sdk_download_id INTEGER,
+				profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+				file_name TEXT NOT NULL,
+				target_path TEXT NOT NULL,
+				mime_type TEXT NOT NULL,
+				received_bytes INTEGER NOT NULL,
+				total_bytes INTEGER NOT NULL,
+				state TEXT NOT NULL,
+				is_paused INTEGER NOT NULL DEFAULT 0,
+				started_at REAL NOT NULL,
+				updated_at REAL NOT NULL
+			);
+			CREATE TABLE history_entries (
+				id TEXT PRIMARY KEY,
+				profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+				url TEXT NOT NULL,
+				title TEXT NOT NULL,
+				visit_count INTEGER NOT NULL DEFAULT 1,
+				last_visited_at REAL NOT NULL,
+				UNIQUE(profile_id, url)
+			);
+			CREATE TABLE site_permissions (
+				profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+				origin TEXT NOT NULL,
+				permission_type INTEGER NOT NULL,
+				decision INTEGER NOT NULL,
+				updated_at REAL NOT NULL,
+				PRIMARY KEY(profile_id, origin, permission_type)
+			);
+			INSERT INTO schema_migrations (version, applied_at) VALUES (1, \(now)), (2, \(now)), (3, \(now)), (4, \(now)), (5, \(now)), (6, \(now));
+			INSERT INTO profiles (id, engine_key, name, sort_order, created_at)
+			VALUES ('\(profileID.uuidString)', 'default', 'Default', 0, \(now));
+			INSERT INTO spaces (id, profile_id, name, icon_name, theme_json, sort_order, active_item_id, created_at)
+			VALUES ('\(spaceID.uuidString)', '\(profileID.uuidString)', 'Personal', 'sparkles', '{"style":"default","colors":[],"intensityFactor":0.7,"noiseFactor":0.04,"isVibrant":true}', 0, '\(tab1ID.uuidString)', \(now));
+			INSERT INTO split_groups (id, profile_id, space_id, ratios_json, created_at)
+			VALUES ('\(v6GroupID.uuidString)', '\(profileID.uuidString)', '\(spaceID.uuidString)', '[0.5,0.5]', \(now));
+			INSERT INTO sidebar_items (id, profile_id, space_id, section, kind, title, current_url, sort_order, created_at, split_group_id, split_order)
+			VALUES
+				('\(tab1ID.uuidString)', '\(profileID.uuidString)', '\(spaceID.uuidString)', 'today', 'tab', 'Left', 'https://example.com/1', 0, \(now), '\(v6GroupID.uuidString)', 0),
+				('\(tab2ID.uuidString)', '\(profileID.uuidString)', '\(spaceID.uuidString)', 'today', 'tab', 'Right', 'https://example.com/2', 1, \(now), '\(v6GroupID.uuidString)', 1);
+			"""
+		)
+		sqlite3_close(rawDB)
+
+		do {
+			let tab3ID = UUID()
+			let tab4ID = UUID()
+			let verticalGroupID = UUID()
+
+			do {
+				let store = try WorkspaceStore(databaseURL: dbURL)
+				defer { store.close() }
+
+				let schemaVersion = try store.querySingleInt("SELECT MAX(version) FROM schema_migrations;")
+				precondition(schemaVersion == 7, "v6 database must migrate to schema version 7, got \(String(describing: schemaVersion))")
+
+				let migrated = try store.fetchSplitGroup(id: v6GroupID)
+				precondition(migrated != nil, "migrated v6 split group must exist")
+				precondition(migrated?.orientation == .horizontal,
+				             "v6 split group must default to horizontal orientation after v7 migration")
+
+				let toggled = try store.updateSplitOrientation(groupID: v6GroupID, orientation: .vertical)
+				precondition(toggled.orientation == .vertical)
+
+				let tab3 = SidebarItemRecord(
+					id: tab3ID,
+					profileID: profileID,
+					spaceID: spaceID,
+					section: .today,
+					kind: .tab,
+					title: "Top",
+					currentURL: "https://example.com/3",
+					sortOrder: 2
+				)
+				let tab4 = SidebarItemRecord(
+					id: tab4ID,
+					profileID: profileID,
+					spaceID: spaceID,
+					section: .today,
+					kind: .tab,
+					title: "Bottom",
+					currentURL: "https://example.com/4",
+					sortOrder: 3
+				)
+				try store.insertItem(tab3)
+				try store.insertItem(tab4)
+
+				let createdVertical = try store.createSplitGroup(
+					itemIDs: [tab3ID, tab4ID],
+					ratios: [0.4, 0.6],
+					orientation: .vertical,
+					groupID: verticalGroupID
+				)
+				precondition(createdVertical.orientation == .vertical)
+
+				// Verify restoreSplitGroup preserves orientation across dissolve and restore.
+				try store.dissolveSplitGroup(groupID: verticalGroupID)
+				try store.restoreSplitGroup(createdVertical, memberItemIDs: [tab3ID, tab4ID])
+			}
+
+			let reopened = try WorkspaceStore(databaseURL: dbURL)
+			defer { reopened.close() }
+			let reloaded = try reopened.loadSnapshot()
+			let reloadedV6 = reloaded.splitGroups.first { $0.id == v6GroupID }
+			let reloadedVertical = reloaded.splitGroups.first { $0.id == verticalGroupID }
+			precondition(reloadedV6?.orientation == .vertical,
+			             "updated split group orientation must persist across close and reopen")
+			precondition(reloadedVertical?.orientation == .vertical,
+			             "created and restored vertical split group must persist across close and reopen")
+
+			// Verify SplitGroupRecord JSON decoding defaults legacy payloads without orientation to horizontal.
+			let legacyJSON = """
+			{"id":"\(v6GroupID.uuidString)","profileID":"\(profileID.uuidString)","spaceID":"\(spaceID.uuidString)","ratios":[0.5,0.5],"createdAt":0}
+			""".data(using: .utf8)!
+			let decodedLegacy = try JSONDecoder().decode(SplitGroupRecord.self, from: legacyJSON)
+			precondition(decodedLegacy.orientation == .horizontal,
+			             "SplitGroupRecord JSON decoding without orientation must default to horizontal")
+		} catch {
+			preconditionFailure("testSchemaV7MigrationAndSplitOrientationPersistence failed: \(error)")
+		}
+	}
+
+	static func testBrowserCommandSettingsMarkdownLibraryAndSplitOrientation() {
+		let makeEvent: (String, NSEvent.ModifierFlags, UInt16) -> NSEvent = { chars, flags, keyCode in
+			NSEvent.keyEvent(
+				with: .keyDown,
+				location: .zero,
+				modifierFlags: flags,
+				timestamp: 0,
+				windowNumber: 0,
+				context: nil,
+				characters: chars,
+				charactersIgnoringModifiers: chars,
+				isARepeat: false,
+				keyCode: keyCode
+			)!
+		}
+
+		precondition(BrowserCommand.openSettings.keyEquivalent == ",")
+		precondition(BrowserCommand.openSettings.keyEquivalentModifierMask == .command)
+		precondition(BrowserCommand.openSettings.scope == .application)
+		precondition(BrowserCommand(event: makeEvent(",", .command, 43)) == .openSettings,
+		             "Cmd+, must resolve to .openSettings")
+		precondition(BrowserCommand(event: makeEvent("\u{0431}", .command, 43)) == .openSettings,
+		             "Non-ASCII keyCode 43 with Cmd must resolve to .openSettings")
+
+		precondition(BrowserCommand.copyURLAsMarkdown.keyEquivalent == "C")
+		precondition(BrowserCommand.copyURLAsMarkdown.keyEquivalentModifierMask == [.command, .option, .shift])
+		precondition(BrowserCommand.copyURLAsMarkdown.scope == .tab)
+		precondition(BrowserCommand(event: makeEvent("C", [.command, .option, .shift], 8)) == .copyURLAsMarkdown,
+		             "Opt+Shift+Cmd+C must resolve to .copyURLAsMarkdown")
+
+		precondition(BrowserCommand.openLibrary.keyEquivalent == "L")
+		precondition(BrowserCommand.openLibrary.keyEquivalentModifierMask == [.command, .shift])
+		precondition(BrowserCommand.openLibrary.scope == .window)
+		precondition(BrowserCommand(event: makeEvent("L", [.command, .shift], 37)) == .openLibrary,
+		             "Shift+Cmd+L must resolve to .openLibrary")
+
+		precondition(BrowserCommand.toggleSplitOrientation.keyEquivalent == "")
+		precondition(BrowserCommand.toggleSplitOrientation.keyEquivalentModifierMask == [])
+		precondition(BrowserCommand.toggleSplitOrientation.scope == .window)
 	}
 }

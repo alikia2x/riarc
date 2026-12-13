@@ -460,6 +460,10 @@ typedef struct ri_api_v2 {
 	ri_status (*history_query)(ri_handle session, uint64_t request_id, const char *query,
 							   int64_t end_time_us, uint32_t max_count);
 	ri_status (*history_cancel)(ri_handle session);
+
+	/* Granular profile-scoped site clearing (appended for ABI compatibility). */
+	ri_status (*profile_clear_site_cache)(ri_handle profile, const char *origin);
+	ri_status (*profile_clear_site_cookies)(ri_handle profile, const char *origin);
 } ri_api_v2;
 
 /* Engine entry points */

@@ -2828,6 +2828,8 @@ extension BrowserSessionCoordinator {
 			return !SidebarHeaderView.isBlankOrEmptyURL(state.activeItem?.effectiveURL ?? "")
 		case .showHistory, .showDownloads, .openLibrary:
 			return state.isActiveProfileReady
+		case .openSettings, .copyURLAsMarkdown, .toggleSplitOrientation:
+			return false
 		}
 	}
 
@@ -3150,6 +3152,8 @@ extension BrowserSessionCoordinator {
 			showDownloadsView()
 		case .openLibrary:
 			openLibraryView()
+		case .openSettings, .copyURLAsMarkdown, .toggleSplitOrientation:
+			break
 		case .quit:
 			_ = api.pointee.request_quit?()
 		}

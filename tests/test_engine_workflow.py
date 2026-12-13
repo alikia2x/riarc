@@ -374,6 +374,7 @@ class EngineWorkflowTests(unittest.TestCase):
                 **os.environ,
                 "RIARC_CLIENT_EXECUTABLE": str(stub_exe),
                 "RIARC_SIGN_MODE": "dev",
+                "RIARC_LOCAL_CONFIG": "",
             }
             env.pop("RIARC_CODESIGN_IDENTITY", None)
             env.pop("RIARC_RELEASE", None)
@@ -392,8 +393,11 @@ class EngineWorkflowTests(unittest.TestCase):
 
             outer_plist = plistlib.loads((output_app / "Contents/Info.plist").read_bytes())
             self.assertEqual(outer_plist["CFBundleIdentifier"], "com.riarc.browser")
-            self.assertEqual(outer_plist["CFBundleDisplayName"], "Riarc")
+            self.assertEqual(outer_plist["CFBundleExecutable"], "RiArc")
+            self.assertEqual(outer_plist["CFBundleName"], "RiArc")
+            self.assertEqual(outer_plist["CFBundleDisplayName"], "RiArc")
             self.assertEqual(outer_plist["CrProductDirName"], "RiArc")
+            self.assertTrue((output_app / "Contents/MacOS/RiArc").is_file())
             self.assertEqual(outer_plist["CFBundleSignature"], "????")
             self.assertNotIn("RiarcReleaseBuild", outer_plist)
             self.assertNotIn("CFBundleIconName", outer_plist)
@@ -411,10 +415,11 @@ class EngineWorkflowTests(unittest.TestCase):
 
             en_strings = plistlib.loads((output_app / "Contents/Resources/en.lproj/InfoPlist.strings").read_bytes())
             self.assertNotIn("Chromium Shortcut", en_strings)
-            self.assertEqual(en_strings["CFBundleDisplayName"], "Riarc")
-            self.assertIn("Once Riarc has access", en_strings["NSCameraUsageDescription"])
+            self.assertEqual(en_strings["CFBundleDisplayName"], "RiArc")
+            self.assertEqual(en_strings["CFBundleName"], "RiArc")
+            self.assertIn("Once RiArc has access", en_strings["NSCameraUsageDescription"])
             self.assertIn("The Chromium Authors", en_strings["NSHumanReadableCopyright"])
-            self.assertTrue(en_strings["CFBundleGetInfoString"].startswith("Riarc 155.0.8059.84"))
+            self.assertTrue(en_strings["CFBundleGetInfoString"].startswith("RiArc 155.0.8059.84"))
 
             out_fw = output_app / "Contents/Frameworks/Chromium Framework.framework/Versions/Current"
             self.assertEqual(
@@ -427,7 +432,7 @@ class EngineWorkflowTests(unittest.TestCase):
             )
             renderer_plist = plistlib.loads((out_fw / "Helpers/Chromium Helper (Renderer).app/Contents/Info.plist").read_bytes())
             self.assertEqual(renderer_plist["CFBundleIdentifier"], "com.riarc.browser.helper.renderer")
-            self.assertEqual(renderer_plist["CFBundleDisplayName"], "Riarc Helper (Renderer)")
+            self.assertEqual(renderer_plist["CFBundleDisplayName"], "RiArc Helper (Renderer)")
             alerts_plist = plistlib.loads((out_fw / "Helpers/Chromium Helper (Alerts).app/Contents/Info.plist").read_bytes())
             self.assertEqual(alerts_plist["CFBundleIdentifier"], "com.riarc.browser.framework.AlertNotificationService")
             self.assertNotIn("CFBundleIconName", alerts_plist)
@@ -441,7 +446,7 @@ class EngineWorkflowTests(unittest.TestCase):
             alerts_strings = plistlib.loads(
                 (out_fw / "Helpers/Chromium Helper (Alerts).app/Contents/Resources/base.lproj/InfoPlist.strings").read_bytes()
             )
-            self.assertEqual(alerts_strings["CFBundleDisplayName"], "Riarc")
+            self.assertEqual(alerts_strings["CFBundleDisplayName"], "RiArc")
 
             verify = subprocess.run(
                 ["codesign", "--verify", "--deep", "--strict", str(output_app)],
@@ -466,6 +471,126 @@ class EngineWorkflowTests(unittest.TestCase):
             self.assertIn("simulated codesign failure", failed.stderr)
             self.assertEqual(marker.read_text(), "preserved")
             self.assertEqual(list((root / "out").glob(".riarc-package.*")), [])
+
+    def test_local_dev_signing_config_applies_only_in_dev_mode(self):
+        import os
+        import plistlib
+
+        script = str(REPO / "scripts/package-app.sh")
+        dev_sha1 = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+        rel_sha1 = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fake_keychain = root / "dev.keychain-db"
+            fake_keychain.write_text("stub-keychain")
+            local_env = root / "local.env"
+            local_env.write_text(
+                f'RIARC_CODESIGN_IDENTITY="{dev_sha1}"\n'
+                f'RIARC_CODESIGN_KEYCHAIN="{fake_keychain}"\n'
+            )
+            release_local_env = root / "release-local.env"
+            release_local_env.write_text(
+                f'RIARC_CODESIGN_IDENTITY="{rel_sha1}"\n'
+                f'RIARC_CODESIGN_KEYCHAIN="{fake_keychain}"\n'
+            )
+
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            codesign_log = root / "codesign.log"
+            (bin_dir / "security").write_text(
+                "#!/usr/bin/env bash\n"
+                f"echo '  1) {dev_sha1} \"Apple Development: dev@example.com (TEAM123456)\"'\n"
+                f"echo '  2) {rel_sha1} \"Developer ID Application: Example Corp (TEAM123456)\"'\n"
+                "echo '     2 valid identities found'\n"
+            )
+            (bin_dir / "security").chmod(0o755)
+            (bin_dir / "codesign").write_text(
+                f"#!/usr/bin/env bash\n"
+                f"printf '%s\\n' \"$*\" >> \"{codesign_log}\"\n"
+                "exit 0\n"
+            )
+            (bin_dir / "codesign").chmod(0o755)
+
+            stub_exe = root / "stub_exe"
+            stub_exe.write_text("#!/bin/sh\nexit 0\n")
+            stub_exe.chmod(0o755)
+            engine_app = root / "Chromium.app"
+            (engine_app / "Contents/MacOS").mkdir(parents=True)
+            shutil.copy2(stub_exe, engine_app / "Contents/MacOS/Chromium")
+            with (engine_app / "Contents/Info.plist").open("wb") as handle:
+                plistlib.dump({
+                    "CFBundleExecutable": "Chromium",
+                    "CFBundleIdentifier": "org.chromium.Chromium",
+                    "CFBundleName": "Chromium",
+                    "CFBundleDisplayName": "Chromium",
+                    "CFBundleShortVersionString": "155.0.8059.84",
+                }, handle)
+            fw_ver = engine_app / "Contents/Frameworks/Chromium Framework.framework/Versions/155.0.8059.84"
+            (fw_ver / "Resources").mkdir(parents=True)
+            with (fw_ver / "Resources/Info.plist").open("wb") as handle:
+                plistlib.dump({
+                    "CFBundleExecutable": "Chromium Framework",
+                    "CFBundleIdentifier": "org.chromium.Chromium.framework",
+                    "CFBundleShortVersionString": "155.0.8059.84",
+                }, handle)
+            fw_root = engine_app / "Contents/Frameworks/Chromium Framework.framework"
+            (fw_root / "Versions/Current").symlink_to("155.0.8059.84")
+
+            base_env = dict(os.environ)
+            base_env.pop("RIARC_CODESIGN_IDENTITY", None)
+            base_env.pop("RIARC_CODESIGN_KEYCHAIN", None)
+            base_env.pop("RIARC_SIGN_MODE", None)
+            base_env.pop("RIARC_RELEASE", None)
+            base_env["PATH"] = f"{bin_dir}:{base_env['PATH']}"
+            base_env["RIARC_CLIENT_EXECUTABLE"] = str(stub_exe)
+
+            # 1. Dev mode loads RIARC_CODESIGN_IDENTITY and RIARC_CODESIGN_KEYCHAIN from local.env.
+            dev_out = root / "out/DevSigned.app"
+            dev_proc = subprocess.run(
+                ["bash", script, "--engine", str(engine_app), "--output", str(dev_out)],
+                capture_output=True, text=True,
+                env={**base_env, "RIARC_SIGN_MODE": "dev", "RIARC_LOCAL_CONFIG": str(local_env)},
+            )
+            self.assertEqual(dev_proc.returncode, 0, dev_proc.stderr)
+            self.assertIn(dev_sha1, dev_proc.stdout)
+            log_text = codesign_log.read_text()
+            self.assertIn(f"--sign {dev_sha1} --keychain {fake_keychain}", log_text)
+
+            # 2. Explicit RIARC_CODESIGN_IDENTITY="-" overrides local.env in dev mode.
+            codesign_log.unlink()
+            adhoc_out = root / "out/AdhocOverride.app"
+            adhoc_proc = subprocess.run(
+                ["bash", script, "--engine", str(engine_app), "--output", str(adhoc_out)],
+                capture_output=True, text=True,
+                env={
+                    **base_env,
+                    "RIARC_SIGN_MODE": "dev",
+                    "RIARC_LOCAL_CONFIG": str(local_env),
+                    "RIARC_CODESIGN_IDENTITY": "-",
+                },
+            )
+            self.assertEqual(adhoc_proc.returncode, 0, adhoc_proc.stderr)
+            self.assertIn("ad-hoc (-)", adhoc_proc.stdout)
+            self.assertIn("--sign -", codesign_log.read_text())
+
+            # 3. Release mode must ignore local.env even when it contains a Developer ID identity.
+            release_proc = subprocess.run(
+                ["bash", script, "--engine", str(engine_app), "--output", str(root / "out/Release.app")],
+                capture_output=True, text=True,
+                env={**base_env, "RIARC_SIGN_MODE": "release", "RIARC_LOCAL_CONFIG": str(release_local_env)},
+            )
+            self.assertEqual(release_proc.returncode, 2)
+            self.assertIn("RIARC_CODESIGN_IDENTITY", release_proc.stderr)
+
+            # 4. Explicit nonexistent RIARC_LOCAL_CONFIG fails closed in dev mode.
+            missing_cfg = subprocess.run(
+                ["bash", script, "--engine", str(engine_app), "--output", str(root / "out/Missing.app")],
+                capture_output=True, text=True,
+                env={**base_env, "RIARC_SIGN_MODE": "dev", "RIARC_LOCAL_CONFIG": str(root / "nope.env")},
+            )
+            self.assertEqual(missing_cfg.returncode, 2)
+            self.assertIn("Local signing config not found", missing_cfg.stderr)
 
     @staticmethod
     def copy_pipeline(repo):

@@ -8,6 +8,7 @@ extension WorkspaceStore {
 	func createSplitGroup(
 		itemIDs: [UUID],
 		ratios: [Double]? = nil,
+		orientation: SplitOrientation = .horizontal,
 		groupID: UUID = UUID(),
 		createdAt: Date = Date()
 	) throws -> SplitGroupRecord {
@@ -65,6 +66,7 @@ extension WorkspaceStore {
 				profileID: profileID,
 				spaceID: resolvedSpaceID,
 				ratios: normalized,
+				orientation: orientation,
 				createdAt: createdAt
 			)
 			try insertSplitGroupRow(record)
@@ -196,6 +198,18 @@ extension WorkspaceStore {
 		}
 	}
 
+	@discardableResult
+	func updateSplitOrientation(groupID: UUID, orientation: SplitOrientation) throws -> SplitGroupRecord {
+		try withTransaction {
+			guard var group = try fetchSplitGroup(id: groupID) else {
+				throw WorkspaceStoreError.notFound("split group \(groupID.uuidString)")
+			}
+			group.orientation = orientation
+			try updateSplitGroupOrientationRow(groupID: groupID, orientation: orientation)
+			return group
+		}
+	}
+
 	func dissolveSplitGroup(groupID: UUID) throws {
 		try withTransaction {
 			guard try fetchSplitGroup(id: groupID) != nil else {
@@ -319,6 +333,7 @@ extension WorkspaceStore {
 				try insertSplitGroupRow(copy)
 			} else {
 				try updateSplitGroupRatiosRow(groupID: group.id, ratios: normalized)
+				try updateSplitGroupOrientationRow(groupID: group.id, orientation: group.orientation)
 			}
 
 			let orderedIDs = existingMembers.map(\.id)
@@ -461,8 +476,8 @@ extension WorkspaceStore {
 		let ratiosJSON = try encodeRatios(group.ratios)
 		let stmt = try prepare(
 			"""
-			INSERT INTO split_groups (id, profile_id, space_id, ratios_json, created_at)
-			VALUES (?, ?, ?, ?, ?);
+			INSERT INTO split_groups (id, profile_id, space_id, ratios_json, orientation, created_at)
+			VALUES (?, ?, ?, ?, ?, ?);
 			"""
 		)
 		defer { sqlite3_finalize(stmt) }
@@ -470,7 +485,8 @@ extension WorkspaceStore {
 		bindUUID(stmt, index: 2, value: group.profileID)
 		bindUUID(stmt, index: 3, value: group.spaceID)
 		bindString(stmt, index: 4, value: ratiosJSON)
-		bindDate(stmt, index: 5, value: group.createdAt)
+		bindString(stmt, index: 5, value: group.orientation.rawValue)
+		bindDate(stmt, index: 6, value: group.createdAt)
 		try stepDone(stmt)
 	}
 
@@ -484,9 +500,18 @@ extension WorkspaceStore {
 		try requireChanges(entity: "split group", id: groupID)
 	}
 
+	private func updateSplitGroupOrientationRow(groupID: UUID, orientation: SplitOrientation) throws {
+		let stmt = try prepare("UPDATE split_groups SET orientation = ? WHERE id = ?;")
+		defer { sqlite3_finalize(stmt) }
+		bindString(stmt, index: 1, value: orientation.rawValue)
+		bindUUID(stmt, index: 2, value: groupID)
+		try stepDone(stmt)
+		try requireChanges(entity: "split group", id: groupID)
+	}
+
 	func loadSplitGroups() throws -> [SplitGroupRecord] {
 		let stmt = try prepare(
-			"SELECT id, profile_id, space_id, ratios_json, created_at FROM split_groups ORDER BY created_at ASC;"
+			"SELECT id, profile_id, space_id, ratios_json, orientation, created_at FROM split_groups ORDER BY created_at ASC;"
 		)
 		defer { sqlite3_finalize(stmt) }
 		var result: [SplitGroupRecord] = []
@@ -505,7 +530,7 @@ extension WorkspaceStore {
 
 	func fetchSplitGroup(id: UUID) throws -> SplitGroupRecord? {
 		let stmt = try prepare(
-			"SELECT id, profile_id, space_id, ratios_json, created_at FROM split_groups WHERE id = ?;"
+			"SELECT id, profile_id, space_id, ratios_json, orientation, created_at FROM split_groups WHERE id = ?;"
 		)
 		defer { sqlite3_finalize(stmt) }
 		bindUUID(stmt, index: 1, value: id)
@@ -550,7 +575,9 @@ extension WorkspaceStore {
 		guard let id = try columnUUID(stmt, index: 0),
 		      let profileID = try columnUUID(stmt, index: 1),
 		      let ratiosJSON = columnString(stmt, index: 3),
-		      let createdAt = columnDate(stmt, index: 4) else {
+		      let orientationRaw = columnString(stmt, index: 4),
+		      let orientation = SplitOrientation(rawValue: orientationRaw),
+		      let createdAt = columnDate(stmt, index: 5) else {
 			throw WorkspaceStoreError.corruptedData("Invalid split_groups row.")
 		}
 		let spaceID = try columnUUID(stmt, index: 2)
@@ -560,6 +587,7 @@ extension WorkspaceStore {
 			profileID: profileID,
 			spaceID: spaceID,
 			ratios: ratios,
+			orientation: orientation,
 			createdAt: createdAt
 		)
 	}

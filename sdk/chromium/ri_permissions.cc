@@ -161,6 +161,48 @@ void GrantMediaAccess(content::WebContents *contents, const content::MediaStream
 		contents, request, std::move(callback), nullptr);
 }
 
+bool ClearOriginBrowsingData(Profile *profile, const GURL &origin_url, uint64_t remove_mask) {
+	auto *remover = profile->GetBrowsingDataRemover();
+	if (!remover)
+		return false;
+	const url::Origin parsed_origin = url::Origin::Create(origin_url);
+	if (!parsed_origin.opaque()) {
+		auto origin_filter = content::BrowsingDataFilterBuilder::Create(
+			content::BrowsingDataFilterBuilder::Mode::kDelete,
+			content::BrowsingDataFilterBuilder::OriginMatchingMode::kOriginAndThirdParty);
+		origin_filter->AddOrigin(parsed_origin);
+		remover->RemoveWithFilter(base::Time(), base::Time::Max(), remove_mask,
+								  chrome_browsing_data_remover::ALL_ORIGIN_TYPES,
+								  std::move(origin_filter));
+	}
+	return true;
+}
+
+bool ClearSiteCookiesInternal(Profile *profile, const GURL &origin_url) {
+	auto *remover = profile->GetBrowsingDataRemover();
+	if (!remover)
+		return false;
+	if (origin_url.has_host()) {
+		std::string registrable_domain = net::registry_controlled_domains::GetDomainAndRegistry(
+			origin_url, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
+		if (registrable_domain.empty()) {
+			registrable_domain = origin_url.HostNoBrackets();
+		}
+		if (!registrable_domain.empty()) {
+			auto cookie_filter = content::BrowsingDataFilterBuilder::Create(
+				content::BrowsingDataFilterBuilder::Mode::kDelete);
+			cookie_filter->AddRegisterableDomain(registrable_domain);
+			const uint64_t cookie_mask =
+				content::BrowsingDataRemover::DATA_TYPE_COOKIES |
+				content::BrowsingDataRemover::DATA_TYPE_DEVICE_BOUND_SESSIONS;
+			remover->RemoveWithFilter(base::Time(), base::Time::Max(), cookie_mask,
+									  chrome_browsing_data_remover::ALL_ORIGIN_TYPES,
+									  std::move(cookie_filter));
+		}
+	}
+	return true;
+}
+
 } // namespace
 
 void Tab::RequestMediaAccessPermission(content::WebContents *web_contents,
@@ -404,45 +446,15 @@ ri_status ProfileClearSiteData(ri_handle profile_id, const char *origin) {
 		ResetAllManagedPermissions(settings_map, *origin_url);
 	}
 
-	if (auto *remover = profile->GetBrowsingDataRemover()) {
-		const url::Origin parsed_origin = url::Origin::Create(*origin_url);
-		if (!parsed_origin.opaque()) {
-			auto origin_filter = content::BrowsingDataFilterBuilder::Create(
-				content::BrowsingDataFilterBuilder::Mode::kDelete,
-				content::BrowsingDataFilterBuilder::OriginMatchingMode::kOriginAndThirdParty);
-			origin_filter->AddOrigin(parsed_origin);
-			const uint64_t origin_mask =
-				content::BrowsingDataRemover::DATA_TYPE_DOM_STORAGE |
-				content::BrowsingDataRemover::DATA_TYPE_CACHE |
-				content::BrowsingDataRemover::DATA_TYPE_PREFETCH_CACHE |
-				content::BrowsingDataRemover::DATA_TYPE_PRERENDER_CACHE |
-				content::BrowsingDataRemover::DATA_TYPE_MEDIA_LICENSES |
-				chrome_browsing_data_remover::DATA_TYPE_SITE_USAGE_DATA |
-				chrome_browsing_data_remover::DATA_TYPE_PERSISTENT_PERMISSION;
-			remover->RemoveWithFilter(base::Time(), base::Time::Max(), origin_mask,
-									  chrome_browsing_data_remover::ALL_ORIGIN_TYPES,
-									  std::move(origin_filter));
-		}
-
-		if (origin_url->has_host()) {
-			std::string registrable_domain = net::registry_controlled_domains::GetDomainAndRegistry(
-				*origin_url, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
-			if (registrable_domain.empty()) {
-				registrable_domain = origin_url->HostNoBrackets();
-			}
-			if (!registrable_domain.empty()) {
-				auto cookie_filter = content::BrowsingDataFilterBuilder::Create(
-					content::BrowsingDataFilterBuilder::Mode::kDelete);
-				cookie_filter->AddRegisterableDomain(registrable_domain);
-				const uint64_t cookie_mask =
-					content::BrowsingDataRemover::DATA_TYPE_COOKIES |
-					content::BrowsingDataRemover::DATA_TYPE_DEVICE_BOUND_SESSIONS;
-				remover->RemoveWithFilter(base::Time(), base::Time::Max(), cookie_mask,
-										  chrome_browsing_data_remover::ALL_ORIGIN_TYPES,
-										  std::move(cookie_filter));
-			}
-		}
-	}
+	const uint64_t origin_mask = content::BrowsingDataRemover::DATA_TYPE_DOM_STORAGE |
+								 content::BrowsingDataRemover::DATA_TYPE_CACHE |
+								 content::BrowsingDataRemover::DATA_TYPE_PREFETCH_CACHE |
+								 content::BrowsingDataRemover::DATA_TYPE_PRERENDER_CACHE |
+								 content::BrowsingDataRemover::DATA_TYPE_MEDIA_LICENSES |
+								 chrome_browsing_data_remover::DATA_TYPE_SITE_USAGE_DATA |
+								 chrome_browsing_data_remover::DATA_TYPE_PERSISTENT_PERMISSION;
+	ClearOriginBrowsingData(profile, *origin_url, origin_mask);
+	ClearSiteCookiesInternal(profile, *origin_url);
 
 	if (auto *history_service =
 			HistoryServiceFactory::GetForProfile(profile, ServiceAccessType::EXPLICIT_ACCESS)) {
@@ -484,6 +496,35 @@ ri_status ProfileClearSiteData(ri_handle profile_id, const char *origin) {
 	}
 
 	return RI_OK;
+}
+
+ri_status ProfileClearSiteCache(ri_handle profile_id, const char *origin) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	auto origin_url = NormalizeOriginURL(origin);
+	if (!origin_url)
+		return RI_INVALID_ARGUMENT;
+	ri_status lease_status = RI_OK;
+	auto *lease = FindReadyProfileLease(profile_id, &lease_status);
+	if (!lease)
+		return lease_status;
+	const uint64_t cache_mask = content::BrowsingDataRemover::DATA_TYPE_CACHE |
+								content::BrowsingDataRemover::DATA_TYPE_PREFETCH_CACHE |
+								content::BrowsingDataRemover::DATA_TYPE_PRERENDER_CACHE;
+	return ClearOriginBrowsingData(lease->profile, *origin_url, cache_mask) ? RI_OK : RI_NOT_READY;
+}
+
+ri_status ProfileClearSiteCookies(ri_handle profile_id, const char *origin) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	auto origin_url = NormalizeOriginURL(origin);
+	if (!origin_url)
+		return RI_INVALID_ARGUMENT;
+	ri_status lease_status = RI_OK;
+	auto *lease = FindReadyProfileLease(profile_id, &lease_status);
+	if (!lease)
+		return lease_status;
+	return ClearSiteCookiesInternal(lease->profile, *origin_url) ? RI_OK : RI_NOT_READY;
 }
 
 ri_status ProfileDeleteHistoryURL(ri_handle profile_id, const char *url) {

@@ -56,9 +56,12 @@ enum BrowserCommand: Equatable {
     case print
     case toggleDevTools
     case copyCleanURL
+    case copyURLAsMarkdown
+    case toggleSplitOrientation
     case showHistory
     case showDownloads
     case openLibrary
+    case openSettings
     case quit
 
     var title: String {
@@ -98,9 +101,12 @@ enum BrowserCommand: Equatable {
         case .print: return "Print…"
         case .toggleDevTools: return "Toggle Developer Tools"
         case .copyCleanURL: return "Copy Clean URL"
+        case .copyURLAsMarkdown: return "Copy URL as Markdown"
+        case .toggleSplitOrientation: return "Toggle Split Orientation"
         case .showHistory: return "Show History"
         case .showDownloads: return "Show Downloads"
         case .openLibrary: return "Open Library"
+        case .openSettings: return "Settings…"
         case .quit: return "Quit RiArc"
         }
     }
@@ -142,9 +148,12 @@ enum BrowserCommand: Equatable {
         case .print: return "p"
         case .toggleDevTools: return "i"
         case .copyCleanURL: return "C"
+        case .copyURLAsMarkdown: return "C"
+        case .toggleSplitOrientation: return ""
         case .showHistory: return "y"
         case .showDownloads: return "J"
-        case .openLibrary: return ""
+        case .openLibrary: return "L"
+        case .openSettings: return ","
         case .quit: return "q"
         }
     }
@@ -153,34 +162,38 @@ enum BrowserCommand: Equatable {
         switch self {
         case .newTab, .editLocation, .closeTab, .reload, .stop, .back, .forward,
              .toggleSidebar, .selectTab, .togglePinActiveTab, .undoWorkspace, .find, .findNext,
-             .zoomIn, .zoomOut, .resetZoom, .print, .showHistory, .quit:
+             .zoomIn, .zoomOut, .resetZoom, .print, .showHistory, .openSettings, .quit:
             return .command
         case .reloadIgnoringCache, .clearTodayTabs, .reopenClosedTab, .redoWorkspace,
-             .findPrevious, .copyCleanURL, .showDownloads:
+             .findPrevious, .copyCleanURL, .showDownloads, .openLibrary:
             return [.command, .shift]
+        case .copyURLAsMarkdown:
+            return [.command, .option, .shift]
         case .selectPreviousSpace, .selectNextSpace, .toggleDevTools:
             return [.command, .option]
         case .selectNextTab, .selectSpace:
             return .control
         case .selectPreviousTab, .newSplit:
             return [.control, .shift]
-        case .resetPinnedTab, .newFolder, .newSpace, .toggleMuteTab, .importWorkspace, .openLibrary:
+        case .resetPinnedTab, .newFolder, .newSpace, .toggleMuteTab, .importWorkspace,
+             .toggleSplitOrientation:
             return []
         }
     }
 
     var scope: BrowserCommandScope {
         switch self {
-        case .quit, .importWorkspace:
+        case .quit, .importWorkspace, .openSettings:
             return .application
-        case .newTab, .newSplit, .editLocation, .toggleSidebar, .selectNextTab, .selectPreviousTab,
-             .selectTab, .selectSpace, .selectPreviousSpace, .selectNextSpace, .clearTodayTabs,
-             .newFolder, .newSpace, .reopenClosedTab, .undoWorkspace, .redoWorkspace,
-             .showHistory, .showDownloads, .openLibrary:
+        case .newTab, .newSplit, .toggleSplitOrientation, .editLocation, .toggleSidebar,
+             .selectNextTab, .selectPreviousTab, .selectTab, .selectSpace, .selectPreviousSpace,
+             .selectNextSpace, .clearTodayTabs, .newFolder, .newSpace, .reopenClosedTab,
+             .undoWorkspace, .redoWorkspace, .showHistory, .showDownloads, .openLibrary:
             return .window
         case .closeTab, .reload, .reloadIgnoringCache, .stop, .back, .forward,
              .togglePinActiveTab, .resetPinnedTab, .find, .findNext, .findPrevious,
-             .zoomIn, .zoomOut, .resetZoom, .toggleMuteTab, .print, .toggleDevTools, .copyCleanURL:
+             .zoomIn, .zoomOut, .resetZoom, .toggleMuteTab, .print, .toggleDevTools,
+             .copyCleanURL, .copyURLAsMarkdown:
             return .tab
         }
     }
@@ -190,7 +203,8 @@ enum BrowserCommand: Equatable {
         .stop(), .back(), .forward(), .toggleSidebar, .togglePinActiveTab,
         .clearTodayTabs, .reopenClosedTab, .undoWorkspace, .redoWorkspace,
         .find, .findNext, .findPrevious, .zoomIn, .zoomOut, .resetZoom,
-        .print, .toggleDevTools, .copyCleanURL, .showHistory, .showDownloads,
+        .print, .toggleDevTools, .copyCleanURL, .copyURLAsMarkdown,
+        .showHistory, .showDownloads, .openLibrary, .openSettings,
         .selectNextTab, .selectPreviousTab, .quit
     ]
 
@@ -234,6 +248,7 @@ enum BrowserCommand: Equatable {
         case 37: return "l"
         case 38: return "j"
         case 40: return "k"
+        case 43: return ","
         case 45: return "n"
         case 46: return "m"
         case 47: return "."

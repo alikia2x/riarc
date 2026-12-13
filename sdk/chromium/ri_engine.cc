@@ -341,6 +341,8 @@ const ri_api_v2 kAPIv2 = [] {
 	api.history_close = HistoryClose;
 	api.history_query = HistoryQuery;
 	api.history_cancel = HistoryCancel;
+	api.profile_clear_site_cache = ProfileClearSiteCache;
+	api.profile_clear_site_cookies = ProfileClearSiteCookies;
 	return api;
 }();
 

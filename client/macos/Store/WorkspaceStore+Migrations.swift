@@ -343,6 +343,24 @@ extension WorkspaceStore {
 				try verifyForeignKeyIntegrity(tables: ["split_groups", "sidebar_items"])
 			}
 		}
+
+		if currentVersion < 7 {
+			try withTransaction {
+				try ensureColumnExists(
+					table: "split_groups",
+					column: "orientation",
+					definition: "TEXT NOT NULL DEFAULT 'horizontal'"
+				)
+
+				let stmt = try prepare(
+					"INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?);"
+				)
+				defer { sqlite3_finalize(stmt) }
+				bindInt(stmt, index: 1, value: 7)
+				bindDate(stmt, index: 2, value: Date())
+				try stepDone(stmt)
+			}
+		}
 	}
 
 	func verifyForeignKeyIntegrity(tables: [String]) throws {

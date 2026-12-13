@@ -14,3 +14,4 @@ engine/
 .env
 .env.*
 *.local.env
+config/local.env

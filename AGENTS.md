@@ -104,6 +104,9 @@ Safety and lifetimes:
 Language requirement:
 - All code, comments, docstrings, commit messages, and documentation must be in English.
 
+Product name casing:
+- The product name casing is always `RiArc` (never `Riarc`) in user-facing UI, application display names, `Info.plist`/`InfoPlist.strings`, Keychain service/account names (`"RiArc Safe Storage"` / `"RiArc"`), comments, and documentation. Preserve lowercase technical identifiers where standard (such as `com.riarc.browser`, `riarc://`, `sdk/include/riarc.h`, and the repository path `riarc`).
+
 Formatting and indentation standards:
 - C, C++, Objective-C, and Shell files MUST use real tabs (`\t`) with 4-column tab width. Soft tabs or 2-space indentation in C code are strictly forbidden.
 - Python files use 4 spaces.
