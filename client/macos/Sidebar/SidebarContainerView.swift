@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 protocol SidebarLayoutDelegate: AnyObject {
@@ -20,6 +21,7 @@ final class SidebarContainerView: NSView {
 	let model: SidebarViewModel
 	let trafficLightHost = TrafficLightHostView()
 	private let content: NSHostingView<SidebarView>
+	private var dragOverlayView: SidebarPassthroughHostingView<SidebarMorphingDragOverlayView>?
 
 	private let surface = NSVisualEffectView()
 	private let shade = NSView()
@@ -33,6 +35,10 @@ final class SidebarContainerView: NSView {
 	private var swipeRecognizer = SpaceSwipeRecognizer()
 	private var scrollMonitor: Any?
 	private var lastMonitoredScrollTimestamp: TimeInterval?
+	private var middleClickMonitor: Any?
+	private var lastMonitoredMiddleClickTimestamp: TimeInterval?
+	private var dragStateCancellable: AnyCancellable?
+	private var dragPointerTimer: Timer?
 	private var presentation = SidebarPresentation()
 	private var hideTimer: Timer?
 	private var presented = true
@@ -71,6 +77,10 @@ final class SidebarContainerView: NSView {
 		addSubview(content)
 		addSubview(trafficLightHost)
 		addSubview(resizeHandle)
+
+		dragStateCancellable = model.$draggedItemID.sink { [weak self] draggedID in
+			self?.syncDragPointerTracking(for: draggedID)
+		}
 
 		resizeHandle.onBegin = { [weak self] in
 			self?.layoutDelegate?.sidebarResizeInteractionChanged(true)
@@ -138,6 +148,8 @@ final class SidebarContainerView: NSView {
 		super.viewWillMove(toWindow: newWindow)
 		if newWindow == nil {
 			removeScrollMonitor()
+			removeMiddleClickMonitor()
+			stopDragPointerTracking()
 		}
 	}
 
@@ -146,7 +158,145 @@ final class SidebarContainerView: NSView {
 		window?.acceptsMouseMovedEvents = true
 		if window != nil {
 			installScrollMonitor()
+			installMiddleClickMonitor()
+			if let draggedID = model.draggedItemID, model.hasActiveDrag && model.isDraggedItemTab {
+				syncDragPointerTracking(for: draggedID)
+			}
 		}
+	}
+
+	private func isTabItem(_ id: UUID) -> Bool {
+		if model.favorite(for: id) != nil { return true }
+		return model.node(for: id)?.kind == .tab
+	}
+
+	private func ensureDragOverlayView() -> SidebarPassthroughHostingView<SidebarMorphingDragOverlayView> {
+		if let dragOverlayView {
+			return dragOverlayView
+		}
+		let overlay = SidebarPassthroughHostingView(rootView: SidebarMorphingDragOverlayView(model: model))
+		if #available(macOS 13.0, *) { overlay.sizingOptions = [] }
+		if #available(macOS 13.3, *) { overlay.safeAreaRegions = [] }
+		overlay.wantsLayer = true
+		overlay.layer?.masksToBounds = false
+		overlay.layer?.backgroundColor = NSColor.clear.cgColor
+		overlay.frame = bounds
+		addSubview(overlay)
+		dragOverlayView = overlay
+		return overlay
+	}
+
+	private func syncDragPointerTracking(for draggedID: UUID?) {
+		guard let draggedID, isTabItem(draggedID), let window, window.isVisible else {
+			stopDragPointerTracking()
+			model.updateDragPointerInSidebar(nil)
+			return
+		}
+		let overlay = ensureDragOverlayView()
+		overlay.frame = bounds
+		overlay.isHidden = false
+		updateDragPointerFromWindow(expectedDraggedID: draggedID)
+		guard dragPointerTimer == nil else { return }
+		let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+			self?.updateDragPointerFromWindow(expectedDraggedID: nil)
+		}
+		RunLoop.main.add(timer, forMode: .common)
+		dragPointerTimer = timer
+	}
+
+	private func stopDragPointerTracking() {
+		dragPointerTimer?.invalidate()
+		dragPointerTimer = nil
+		dragOverlayView?.isHidden = true
+	}
+
+	private func updateDragPointerFromWindow(expectedDraggedID: UUID?) {
+		let isActiveTabDrag = expectedDraggedID != nil || (model.hasActiveDrag && model.isDraggedItemTab)
+		guard isActiveTabDrag else {
+			stopDragPointerTracking()
+			model.updateDragPointerInSidebar(nil)
+			return
+		}
+		guard let window else { return }
+		let pointInWindow = window.mouseLocationOutsideOfEventStream
+		let local = convert(pointInWindow, from: nil)
+		model.updateDragPointerInSidebar(CGPoint(x: local.x, y: bounds.height - local.y))
+	}
+
+	private func installMiddleClickMonitor() {
+		guard middleClickMonitor == nil else { return }
+		middleClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .otherMouseDown) { [weak self] event in
+			guard let self,
+			      event.buttonNumber == 2,
+			      let targetWindow = self.window,
+			      event.window === targetWindow,
+			      self.presented else {
+				return event
+			}
+			self.lastMonitoredMiddleClickTimestamp = event.timestamp
+			if self.handleMiddleClick(with: event) {
+				return nil
+			}
+			return event
+		}
+	}
+
+	private func removeMiddleClickMonitor() {
+		if let middleClickMonitor {
+			NSEvent.removeMonitor(middleClickMonitor)
+			self.middleClickMonitor = nil
+		}
+	}
+
+	override func otherMouseDown(with event: NSEvent) {
+		if event.buttonNumber == 2 && lastMonitoredMiddleClickTimestamp != event.timestamp {
+			if handleMiddleClick(with: event) {
+				return
+			}
+		}
+		super.otherMouseDown(with: event)
+	}
+
+	@discardableResult
+	func handleMiddleClick(with event: NSEvent) -> Bool {
+		handleMiddleClick(atLocationInWindow: event.locationInWindow, buttonNumber: event.buttonNumber)
+	}
+
+	@discardableResult
+	func handleMiddleClick(atLocationInWindow locationInWindow: NSPoint, buttonNumber: Int) -> Bool {
+		guard buttonNumber == 2,
+		      presented,
+		      !model.isCreatingSpace,
+		      !model.isLibraryPresented else {
+			return false
+		}
+		let localPoint = convert(locationInWindow, from: nil)
+		guard bounds.contains(localPoint) else { return false }
+		if isPointInAuxiliaryOverlay?(locationInWindow) == true {
+			return false
+		}
+		guard let target = findMiddleClickTarget(at: locationInWindow, in: content) else {
+			return false
+		}
+		target.onMiddleClick()
+		return true
+	}
+
+	private func findMiddleClickTarget(at locationInWindow: NSPoint, in view: NSView) -> SidebarMiddleClickTargetView? {
+		guard !view.isHidden else { return nil }
+		if let target = view as? SidebarMiddleClickTargetView {
+			let localPoint = target.convert(locationInWindow, from: nil)
+			let hitRect = target.bounds.intersection(target.visibleRect)
+			if !hitRect.isNull && hitRect.contains(localPoint) {
+				return target
+			}
+		}
+		for subview in view.subviews.reversed() {
+			if let found = findMiddleClickTarget(at: locationInWindow, in: subview) {
+				return found
+			}
+		}
+		return nil
 	}
 
 	private func installScrollMonitor() {
@@ -214,6 +364,7 @@ final class SidebarContainerView: NSView {
 			height: Self.trafficLightHostHeight
 		)
 		resizeHandle.frame = NSRect(x: bounds.width - 4, y: 0, width: 8, height: bounds.height)
+		dragOverlayView?.frame = bounds
 	}
 
 	func apply(_ state: SidebarPresentation, animated: Bool) {
@@ -384,8 +535,17 @@ final class SidebarContainerView: NSView {
 
 	deinit {
 		removeScrollMonitor()
+		removeMiddleClickMonitor()
+		stopDragPointerTracking()
+		dragStateCancellable?.cancel()
 		hideTimer?.invalidate()
 		if let tracking { trackingHost?.removeTrackingArea(tracking) }
+	}
+}
+
+private final class SidebarPassthroughHostingView<Content: View>: NSHostingView<Content> {
+	override func hitTest(_ point: NSPoint) -> NSView? {
+		nil
 	}
 }
 

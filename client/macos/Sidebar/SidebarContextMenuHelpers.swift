@@ -335,6 +335,312 @@ struct SidebarDragPreviewPill: View {
 	}
 }
 
+struct SidebarTransparentDragPreview: View {
+	var body: some View {
+		Color.black.opacity(0.001)
+			.frame(width: 1, height: 1)
+			.accessibilityHidden(true)
+	}
+}
+
+struct SidebarMorphingDragPreviewMetrics: Equatable {
+	let width: CGFloat
+	let height: CGFloat
+	let cornerRadius: CGFloat
+}
+
+struct SidebarMorphingDragOverlayView: View {
+	@ObservedObject var model: SidebarViewModel
+	@Environment(\.colorScheme) private var colorScheme
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+	private var activeTheme: SpaceTheme {
+		model.previewedTheme ?? model.snapshot.activeTheme
+	}
+
+	private var colors: BrowserColors {
+		SidebarAppearance.adaptiveColors(for: activeTheme, systemColorScheme: colorScheme)
+	}
+
+	static func metrics(
+		for style: SidebarDragPreviewStyle,
+		sidebarWidth: CGFloat,
+		favoriteCount: Int,
+		isDraggedFavorite: Bool
+	) -> SidebarMorphingDragPreviewMetrics {
+		let clampedSidebarWidth = max(160, sidebarWidth)
+		switch style {
+		case .tabPill:
+			return SidebarMorphingDragPreviewMetrics(
+				width: min(max(148, clampedSidebarWidth - 20), 216),
+				height: SidebarAppearance.rowHeight,
+				cornerRadius: SidebarAppearance.rowRadius
+			)
+		case .favoriteTile:
+			let gridWidth = max(120, clampedSidebarWidth - SidebarFavoritesGridView.horizontalPadding * 2)
+			let slotCount = max(1, favoriteCount + (isDraggedFavorite ? 0 : 1))
+			let columns = favoriteCount == 0
+				? SidebarFavoritesGridView.columnCount(for: gridWidth)
+				: SidebarFavoritesGridView.columnCount(for: slotCount, containerWidth: gridWidth)
+			let spacing = SidebarAppearance.favoriteGridSpacing
+			let rawTileWidth = (gridWidth - CGFloat(max(0, columns - 1)) * spacing) / CGFloat(max(1, columns))
+			return SidebarMorphingDragPreviewMetrics(
+				width: max(48, min(78, rawTileWidth)),
+				height: SidebarAppearance.favoriteTileHeight,
+				cornerRadius: SidebarAppearance.favoriteTileRadius
+			)
+		case .splitHalf:
+			return SidebarMorphingDragPreviewMetrics(
+				width: max(94, (clampedSidebarWidth - 22) / 2),
+				height: SidebarAppearance.rowHeight - 2,
+				cornerRadius: max(6, SidebarAppearance.rowRadius - 2)
+			)
+		}
+	}
+
+	var body: some View {
+		GeometryReader { geometry in
+			if model.hasActiveDrag,
+			   model.isDraggedItemTab,
+			   let metadata = model.draggedItemPreviewMetadata,
+			   let pointer = model.dragPointerInSidebar {
+				let style = model.activeDragPreviewStyle
+				let isDraggedFavorite = model.draggedItemID.flatMap { model.favorite(for: $0) } != nil
+				let box = Self.metrics(
+					for: style,
+					sidebarWidth: geometry.size.width,
+					favoriteCount: model.favorites.count,
+					isDraggedFavorite: isDraggedFavorite
+				)
+				let monogram = metadata.title.trimmingCharacters(in: .whitespacesAndNewlines)
+					.first.map { String($0).uppercased() } ?? "•"
+
+				overlayCard(
+					style: style,
+					box: box,
+					metadata: metadata,
+					monogram: monogram
+				)
+				.animation(
+					reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.82),
+					value: style
+				)
+				.position(x: pointer.x, y: pointer.y)
+				.animation(nil, value: pointer)
+			}
+		}
+		.frame(maxWidth: .infinity, maxHeight: .infinity)
+		.allowsHitTesting(false)
+		.accessibilityHidden(true)
+	}
+
+	private func fillColor(for style: SidebarDragPreviewStyle) -> Color {
+		if style == .favoriteTile {
+			return colors.isDark ? Color(white: 0.42, opacity: 0.90) : Color.white.opacity(0.95)
+		}
+		return colors.isDark ? Color(white: 0.25, opacity: 0.92) : Color.white.opacity(0.94)
+	}
+
+	private func borderColor(for style: SidebarDragPreviewStyle) -> Color {
+		switch style {
+		case .favoriteTile:
+			return colors.isDark ? Color.white.opacity(0.30) : Color.accentColor.opacity(0.36)
+		case .splitHalf:
+			return SidebarAppearance.focusRingColor(for: activeTheme).opacity(0.45)
+		case .tabPill:
+			return colors.isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.10)
+		}
+	}
+
+	@ViewBuilder
+	private func overlayCard(
+		style: SidebarDragPreviewStyle,
+		box: SidebarMorphingDragPreviewMetrics,
+		metadata: (favicon: NSImage?, iconName: String?, title: String),
+		monogram: String
+	) -> some View {
+		ZStack {
+			if style == .favoriteTile {
+				favoriteTileContent(metadata: metadata, monogram: monogram)
+					.transition(.scale(scale: 0.85).combined(with: .opacity))
+			} else {
+				pillContent(style: style, metadata: metadata)
+					.transition(.opacity)
+			}
+		}
+		.frame(width: box.width, height: box.height)
+		.background(
+			RoundedRectangle(cornerRadius: box.cornerRadius, style: .continuous)
+				.fill(fillColor(for: style))
+		)
+		.overlay(
+			RoundedRectangle(cornerRadius: box.cornerRadius, style: .continuous)
+				.strokeBorder(borderColor(for: style), lineWidth: style == .tabPill ? 0.75 : 1.15)
+		)
+		.shadow(
+			color: Color.black.opacity(colors.isDark ? 0.36 : 0.16),
+			radius: style == .favoriteTile ? 10 : 8,
+			x: 0,
+			y: 3
+		)
+	}
+
+	@ViewBuilder
+	private func favoriteTileContent(
+		metadata: (favicon: NSImage?, iconName: String?, title: String),
+		monogram: String
+	) -> some View {
+		let inkColor = Color(nsColor: colors.isDark ? colors.activeTabText : colors.text)
+		if let customIcon = metadata.iconName, !customIcon.isEmpty {
+			SidebarSpaceIconView(
+				iconName: customIcon,
+				size: 17,
+				weight: .medium,
+				color: inkColor
+			)
+		} else if let favicon = metadata.favicon {
+			Image(nsImage: favicon)
+				.renderingMode(.original)
+				.resizable()
+				.interpolation(.high)
+				.scaledToFit()
+				.frame(width: 19, height: 19)
+		} else {
+			Text(monogram)
+				.font(.system(size: 14, weight: .semibold, design: .rounded))
+				.foregroundColor(inkColor)
+		}
+	}
+
+	@ViewBuilder
+	private func pillContent(
+		style: SidebarDragPreviewStyle,
+		metadata: (favicon: NSImage?, iconName: String?, title: String)
+	) -> some View {
+		let iconTint = colors.isDark ? colors.activeTabSecondaryText : colors.tabIcon
+		let textColor = Color(nsColor: colors.isDark ? colors.activeTabText : colors.text)
+		let closeTint = Color(nsColor: colors.isDark ? colors.activeTabSecondaryText : colors.closeIcon)
+
+		HStack(spacing: style == .splitHalf ? 6 : 8) {
+			if let customIcon = metadata.iconName, !customIcon.isEmpty {
+				SidebarSpaceIconView(
+					iconName: customIcon,
+					size: style == .splitHalf ? 13 : 13.5,
+					weight: .medium,
+					color: Color(nsColor: iconTint)
+				)
+				.frame(width: 16, height: 16)
+			} else {
+				SidebarFavicon(
+					image: metadata.favicon,
+					fallback: "globe",
+					tint: iconTint
+				)
+			}
+
+			Text(metadata.title.isEmpty ? "New Tab" : metadata.title)
+				.font(.system(size: style == .splitHalf ? 12.5 : 13, weight: .medium))
+				.foregroundColor(textColor)
+				.lineLimit(1)
+				.truncationMode(.tail)
+
+			Spacer(minLength: 2)
+
+			if style == .tabPill {
+				Image(systemName: "xmark")
+					.font(.system(size: 10, weight: .medium))
+					.foregroundColor(closeTint)
+					.transition(.opacity)
+			}
+		}
+		.padding(.horizontal, style == .splitHalf ? 8 : 10)
+	}
+}
+
+struct SidebarSplitPreviewSegmentView: View {
+	let metadata: (favicon: NSImage?, iconName: String?, title: String)
+	let colors: BrowserColors
+	let activeTheme: SpaceTheme
+
+	var body: some View {
+		HStack(spacing: 5) {
+			if let customIcon = metadata.iconName, !customIcon.isEmpty {
+				SidebarSpaceIconView(
+					iconName: customIcon,
+					size: 13,
+					weight: .medium,
+					color: Color(nsColor: colors.isDark ? colors.activeTabSecondaryText : colors.tabIcon)
+				)
+				.frame(width: 15, height: 15)
+			} else {
+				SidebarFavicon(
+					image: metadata.favicon,
+					fallback: "globe",
+					tint: colors.isDark ? colors.activeTabSecondaryText : colors.tabIcon
+				)
+			}
+
+			Text(metadata.title.isEmpty ? "New Tab" : metadata.title)
+				.font(.system(size: 12.5, weight: .medium))
+				.foregroundColor(Color(nsColor: colors.isDark ? colors.activeTabText : colors.text))
+				.lineLimit(1)
+				.truncationMode(.tail)
+
+			Spacer(minLength: 0)
+		}
+		.padding(.horizontal, 7)
+		.frame(maxWidth: .infinity, maxHeight: .infinity)
+		.background(
+			RoundedRectangle(cornerRadius: max(6, SidebarAppearance.rowRadius - 2), style: .continuous)
+				.fill(
+					colors.isDark
+						? Color.white.opacity(0.18)
+						: Color.white.opacity(0.84)
+				)
+		)
+		.overlay(
+			RoundedRectangle(cornerRadius: max(6, SidebarAppearance.rowRadius - 2), style: .continuous)
+				.strokeBorder(
+					SidebarAppearance.focusRingColor(for: activeTheme).opacity(0.45),
+					lineWidth: 1
+				)
+		)
+		.allowsHitTesting(false)
+		.accessibilityHidden(true)
+	}
+}
+
+final class SidebarMiddleClickTargetView: NSView {
+	var itemID: UUID
+	var onMiddleClick: () -> Void
+
+	init(itemID: UUID, onMiddleClick: @escaping () -> Void) {
+		self.itemID = itemID
+		self.onMiddleClick = onMiddleClick
+		super.init(frame: .zero)
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	override func hitTest(_ point: NSPoint) -> NSView? {
+		nil
+	}
+}
+
+struct SidebarMiddleClickTarget: NSViewRepresentable {
+	let itemID: UUID
+	let onMiddleClick: () -> Void
+
+	func makeNSView(context: Context) -> SidebarMiddleClickTargetView {
+		SidebarMiddleClickTargetView(itemID: itemID, onMiddleClick: onMiddleClick)
+	}
+
+	func updateNSView(_ nsView: SidebarMiddleClickTargetView, context: Context) {
+		nsView.itemID = itemID
+		nsView.onMiddleClick = onMiddleClick
+	}
+}
+
 enum SidebarSpaceMenuIconImage {
 	static func image(for space: SidebarSpaceItem) -> NSImage {
 		let trimmed = space.iconName.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -315,6 +315,7 @@ struct SidebarSpaceHeaderView: View {
 }
 
 private struct SidebarSpaceHeaderDropDelegate: DropDelegate {
+	static let emptyFavoritesTopTriggerHeight: CGFloat = 9
 	let model: SidebarViewModel
 
 	func validateDrop(info: DropInfo) -> Bool {
@@ -322,11 +323,11 @@ private struct SidebarSpaceHeaderDropDelegate: DropDelegate {
 	}
 
 	func dropEntered(info: DropInfo) {
-		updateTarget()
+		updateTarget(info)
 	}
 
 	func dropUpdated(info: DropInfo) -> DropProposal? {
-		guard updateTarget() else { return DropProposal(operation: .forbidden) }
+		guard updateTarget(info) else { return DropProposal(operation: .forbidden) }
 		return DropProposal(operation: .move)
 	}
 
@@ -335,17 +336,27 @@ private struct SidebarSpaceHeaderDropDelegate: DropDelegate {
 	}
 
 	func performDrop(info: DropInfo) -> Bool {
+		if model.favorites.isEmpty,
+		   model.isDraggedItemTab,
+		   model.isTargetingFavorites,
+		   let favoriteTarget = model.targetForFavoritesHeaderDrop() {
+			return model.acceptInProcessDrop(info: info, target: favoriteTarget)
+		}
 		guard let draggedID = model.draggedItemID, model.canDrop(draggedID, at: .spaceHeader) else {
 			return false
 		}
-		return model.acceptDrop(
-			providers: info.itemProviders(for: [SidebarViewModel.dragType]),
-			target: .spaceHeader
-		)
+		return model.acceptInProcessDrop(info: info, target: .spaceHeader)
 	}
 
 	@discardableResult
-	private func updateTarget() -> Bool {
+	private func updateTarget(_ info: DropInfo) -> Bool {
+		if model.favorites.isEmpty,
+		   model.isDraggedItemTab,
+		   !model.shouldShowEmptyFavoritesDropZone,
+		   info.location.y <= Self.emptyFavoritesTopTriggerHeight {
+			model.revealEmptyFavoritesFromTopEdge()
+			return true
+		}
 		if let draggedID = model.draggedItemID, model.canDrop(draggedID, at: .spaceHeader) {
 			model.setDropTarget(.spaceHeader)
 			return true

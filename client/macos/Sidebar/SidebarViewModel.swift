@@ -78,6 +78,7 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarExportSpaceIntoFolder(_ sourceSpaceID: UUID, targetSpaceID: UUID)
 	func sidebarCreateFolderReturningID(title: String, spaceID: UUID?, parentFolderID: UUID?) -> UUID?
 	func sidebarAddToSplit(_ itemID: UUID, with targetItemID: UUID)
+	func sidebarAddToSplit(_ itemID: UUID, with targetItemID: UUID, atSlotIndex slotIndex: Int?)
 	func sidebarRemoveFromSplit(_ itemID: UUID)
 	func sidebarUnsplitGroup(_ groupID: UUID)
 	func sidebarArchiveTabsBelow(_ itemID: UUID)
@@ -163,6 +164,9 @@ extension SidebarActionDelegate {
 		return nil
 	}
 	func sidebarAddToSplit(_ itemID: UUID, with targetItemID: UUID) {}
+	func sidebarAddToSplit(_ itemID: UUID, with targetItemID: UUID, atSlotIndex slotIndex: Int?) {
+		sidebarAddToSplit(itemID, with: targetItemID)
+	}
 	func sidebarRemoveFromSplit(_ itemID: UUID) {}
 	func sidebarUnsplitGroup(_ groupID: UUID) {}
 	func sidebarArchiveTabsBelow(_ itemID: UUID) {}
@@ -388,10 +392,17 @@ enum SidebarLibraryTab: String, CaseIterable, Identifiable, Equatable, Sendable 
 	}
 }
 
+enum SidebarDragPreviewStyle: Equatable {
+	case tabPill
+	case favoriteTile
+	case splitHalf
+}
+
 enum SidebarDropTarget: Equatable {
 	case before(UUID)
 	case after(UUID)
 	case splitWith(UUID)
+	case splitAt(targetID: UUID, slotIndex: Int)
 	case intoFolder(UUID)
 	case spaceHeader
 	case endOfSection(SidebarSection, parentFolderID: UUID? = nil)
@@ -439,6 +450,7 @@ final class SidebarViewModel: ObservableObject {
 	private(set) var folderRowFramesInSidebar: [UUID: CGRect] = [:]
 	var onFolderPreviewChanged: ((FolderHoverPreviewAnchor?) -> Void)?
 	@Published private(set) var draggedItemID: UUID?
+	@Published private(set) var dragPointerInSidebar: CGPoint?
 	var favoritesZoneCollapseDelay: TimeInterval = 0.18
 	private var dragToken: UUID?
 	private var pendingDropToken: UUID?
@@ -493,6 +505,34 @@ final class SidebarViewModel: ObservableObject {
 	var isTargetingFavorites: Bool {
 		guard let dropTarget else { return false }
 		return isFavoritesDropTarget(dropTarget)
+	}
+
+	var activeDragPreviewStyle: SidebarDragPreviewStyle {
+		guard hasActiveDrag, isDraggedItemTab else { return .tabPill }
+		if let dropTarget {
+			if isFavoritesDropTarget(dropTarget) {
+				return .favoriteTile
+			}
+			switch dropTarget {
+			case .splitWith, .splitAt:
+				return .splitHalf
+			default:
+				return .tabPill
+			}
+		}
+		if isFavoritesZoneRevealed {
+			return .favoriteTile
+		}
+		if let draggedItemID, favorite(for: draggedItemID) != nil {
+			return .favoriteTile
+		}
+		return .tabPill
+	}
+
+	func updateDragPointerInSidebar(_ point: CGPoint?) {
+		if dragPointerInSidebar != point {
+			dragPointerInSidebar = point
+		}
 	}
 
 	var shouldShowEmptyFavoritesDropZone: Bool {
@@ -624,6 +664,19 @@ final class SidebarViewModel: ObservableObject {
 		finishDrag()
 		clearPinnedRenameHint(for: id)
 		delegate?.sidebarCloseItem(id)
+	}
+
+	func middleClickItem(id: UUID) {
+		if let fav = favorite(for: id) {
+			guard fav.isLive else { return }
+			closeItem(id: id)
+			return
+		}
+		guard let itemNode = node(for: id), itemNode.kind == .tab else { return }
+		if itemNode.section == .pinned && !itemNode.isLive && itemNode.splitGroupID == nil {
+			return
+		}
+		closeItem(id: id)
 	}
 
 	func reloadItem(id: UUID) {
@@ -1427,6 +1480,18 @@ final class SidebarViewModel: ObservableObject {
 		}
 	}
 
+	func revealEmptyFavoritesFromTopEdge() {
+		guard favorites.isEmpty, isDraggedItemTab else { return }
+		favoritesZoneCollapseTimer?.invalidate()
+		favoritesZoneCollapseTimer = nil
+		if !isFavoritesZoneRevealed {
+			isFavoritesZoneRevealed = true
+		}
+		if !isTargetingFavorites {
+			dropTarget = targetForFavoritesHeaderDrop()
+		}
+	}
+
 	func favoritesGridDragUpdated(target: SidebarDropTarget?) {
 		guard isDraggedItemTab else { return }
 		isDragInFavoritesGrid = true
@@ -1547,22 +1612,10 @@ final class SidebarViewModel: ObservableObject {
 			}
 			return containsItem(targetID)
 		case .splitWith(let targetID):
-			guard draggedKind == .tab,
-			      targetID != draggedID,
-			      favorite(for: draggedID) == nil,
-			      favorite(for: targetID) == nil,
-			      let draggedNode,
-			      draggedNode.section != .favorite,
-			      let targetNode = node(for: targetID),
-			      targetNode.kind == .tab,
-			      targetNode.section != .favorite else { return false }
-			if let groupID = targetNode.splitGroupID {
-				if draggedNode.splitGroupID == groupID {
-					return false
-				}
-				return splitMemberCount(for: groupID) < SplitGroupRecord.maxPaneCount
-			}
-			return true
+			return canSplit(draggedID, with: targetID, draggedKind: draggedKind, draggedNode: draggedNode)
+		case .splitAt(let targetID, let slotIndex):
+			guard slotIndex >= 0 else { return false }
+			return canSplit(draggedID, with: targetID, draggedKind: draggedKind, draggedNode: draggedNode)
 		case .intoFolder(let folderID):
 			guard folderID != draggedID,
 			      let folder = node(for: folderID),
@@ -1652,6 +1705,93 @@ final class SidebarViewModel: ObservableObject {
 		return canDrop(draggedItemID, at: candidate) ? candidate : nil
 	}
 
+	func target(for itemID: UUID, verticalFraction: CGFloat, horizontalFraction: CGFloat) -> SidebarDropTarget? {
+		guard let draggedItemID, hasActiveDrag else { return nil }
+		guard itemID != draggedItemID else { return nil }
+
+		if favorite(for: itemID) != nil {
+			return target(for: itemID, verticalFraction: verticalFraction)
+		}
+
+		if let targetNode = node(for: itemID) {
+			if targetNode.kind == .folder {
+				return target(for: itemID, verticalFraction: verticalFraction)
+			}
+			let clampedX = min(1, max(0, horizontalFraction))
+			let clampedY = min(1, max(0, verticalFraction))
+			let candidate: SidebarDropTarget
+			if clampedX >= 0.50 {
+				if clampedY < 0.18 {
+					candidate = .before(itemID)
+				} else if clampedY > 0.82 {
+					candidate = .after(itemID)
+				} else if canDrop(draggedItemID, at: .splitWith(itemID)) {
+					candidate = .splitWith(itemID)
+				} else {
+					candidate = clampedY < 0.5 ? .before(itemID) : .after(itemID)
+				}
+			} else {
+				candidate = clampedY < 0.5 ? .before(itemID) : .after(itemID)
+			}
+			return canDrop(draggedItemID, at: candidate) ? candidate : nil
+		}
+
+		let candidate: SidebarDropTarget = verticalFraction < 0.5 ? .before(itemID) : .after(itemID)
+		return canDrop(draggedItemID, at: candidate) ? candidate : nil
+	}
+
+	func targetForSplitRow(
+		nodes: [SidebarTreeNode],
+		verticalFraction: CGFloat,
+		horizontalFraction: CGFloat
+	) -> SidebarDropTarget? {
+		guard let draggedItemID, hasActiveDrag,
+		      let first = nodes.first,
+		      let last = nodes.last else { return nil }
+		let clampedY = min(1, max(0, verticalFraction))
+		let clampedX = min(1, max(0, horizontalFraction))
+		if clampedY < 0.25 {
+			let candidate = SidebarDropTarget.before(first.id)
+			return canDrop(draggedItemID, at: candidate) ? candidate : nil
+		}
+		if clampedY > 0.75 {
+			let candidate = SidebarDropTarget.after(last.id)
+			return canDrop(draggedItemID, at: candidate) ? candidate : nil
+		}
+		let slotCount = nodes.count + 1
+		let slotIndex = max(0, min(nodes.count, Int(floor(clampedX * CGFloat(slotCount)))))
+		let splitCandidate = SidebarDropTarget.splitAt(targetID: first.id, slotIndex: slotIndex)
+		if canDrop(draggedItemID, at: splitCandidate) {
+			return splitCandidate
+		}
+		let fallback: SidebarDropTarget = clampedY < 0.5 ? .before(first.id) : .after(last.id)
+		return canDrop(draggedItemID, at: fallback) ? fallback : nil
+	}
+
+	private func canSplit(
+		_ draggedID: UUID,
+		with targetID: UUID,
+		draggedKind: SidebarItemKind,
+		draggedNode: SidebarTreeNode?
+	) -> Bool {
+		guard draggedKind == .tab,
+		      targetID != draggedID,
+		      favorite(for: draggedID) == nil,
+		      favorite(for: targetID) == nil,
+		      let draggedNode,
+		      draggedNode.section != .favorite,
+		      let targetNode = node(for: targetID),
+		      targetNode.kind == .tab,
+		      targetNode.section != .favorite else { return false }
+		if let groupID = targetNode.splitGroupID {
+			if draggedNode.splitGroupID == groupID {
+				return false
+			}
+			return splitMemberCount(for: groupID) < SplitGroupRecord.maxPaneCount
+		}
+		return true
+	}
+
 	func targetForSectionEnd(_ section: SidebarSection, parentFolderID: UUID? = nil) -> SidebarDropTarget? {
 		guard let draggedItemID, hasActiveDrag else { return nil }
 		let candidate = SidebarDropTarget.endOfSection(section, parentFolderID: parentFolderID)
@@ -1668,6 +1808,20 @@ final class SidebarViewModel: ObservableObject {
 		return targetForSectionEnd(.today)
 	}
 
+	@discardableResult
+	func acceptInProcessDrop(info: DropInfo, target: SidebarDropTarget?) -> Bool {
+		if hasActiveDrag && info.hasItemsConforming(to: [Self.dragType]) {
+			return acceptDrop(providers: [], target: target)
+		}
+		return acceptDrop(providers: info.itemProviders(for: [Self.dragType]), target: target)
+	}
+
+	@discardableResult
+	func performInProcessDrop(target: SidebarDropTarget?) -> Bool {
+		guard hasActiveDrag else { return false }
+		return acceptDrop(providers: [], target: target)
+	}
+
 	func acceptDrop(providers: [NSItemProvider] = [], target: SidebarDropTarget?) -> Bool {
 		guard let itemID = draggedItemID, let token = dragToken, let target else { return false }
 		guard canDrop(itemID, at: target) else { return false }
@@ -1675,7 +1829,8 @@ final class SidebarViewModel: ObservableObject {
 		if let provider = matchingProvider {
 			pendingDropToken = token
 			provider.loadDataRepresentation(forTypeIdentifier: Self.dragType.identifier) { [weak self] data, _ in
-				DispatchQueue.main.async {
+				let mainRunLoop = CFRunLoopGetMain()
+				CFRunLoopPerformBlock(mainRunLoop, CFRunLoopMode.commonModes.rawValue) {
 					guard let self else { return }
 					defer { self.finishDrag() }
 					guard self.dragToken == token,
@@ -1683,6 +1838,7 @@ final class SidebarViewModel: ObservableObject {
 					      self.canDrop(itemID, at: target) else { return }
 					self.applyMove(itemID: itemID, target: target)
 				}
+				CFRunLoopWakeUp(mainRunLoop)
 			}
 			DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
 				if self?.dragToken == token { self?.finishDrag() }
@@ -1704,7 +1860,10 @@ final class SidebarViewModel: ObservableObject {
 			delegate?.sidebarMoveItem(itemID, after: prevID)
 		case .splitWith(let targetID):
 			guard targetID != itemID, containsItem(targetID) else { return }
-			delegate?.sidebarAddToSplit(itemID, with: targetID)
+			delegate?.sidebarAddToSplit(itemID, with: targetID, atSlotIndex: nil)
+		case .splitAt(let targetID, let slotIndex):
+			guard targetID != itemID, containsItem(targetID) else { return }
+			delegate?.sidebarAddToSplit(itemID, with: targetID, atSlotIndex: slotIndex)
 		case .intoFolder(let folderID):
 			guard folderID != itemID, node(for: folderID)?.kind == .folder else { return }
 			delegate?.sidebarMoveItem(itemID, intoFolder: folderID)
@@ -1738,6 +1897,7 @@ final class SidebarViewModel: ObservableObject {
 		teardownDragCleanupWatchers()
 		collapseFavoritesZoneImmediately()
 		draggedItemID = nil
+		dragPointerInSidebar = nil
 		dragToken = nil
 		pendingDropToken = nil
 		dropTarget = nil
@@ -1745,7 +1905,7 @@ final class SidebarViewModel: ObservableObject {
 
 	private func isTargetValidInSnapshot(_ target: SidebarDropTarget) -> Bool {
 		switch target {
-		case .before(let id), .after(let id), .splitWith(let id):
+		case .before(let id), .after(let id), .splitWith(let id), .splitAt(let id, _):
 			return containsItem(id)
 		case .intoFolder(let folderID):
 			return node(for: folderID)?.kind == .folder

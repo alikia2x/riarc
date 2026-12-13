@@ -206,7 +206,7 @@ private struct SidebarHeaderFavoritesTriggerDropDelegate: DropDelegate {
 	func performDrop(info: DropInfo) -> Bool {
 		guard model.isDraggedItemTab else { return false }
 		let target = model.targetForFavoritesHeaderDrop()
-		return model.acceptDrop(providers: info.itemProviders(for: [SidebarViewModel.dragType]), target: target)
+		return model.acceptInProcessDrop(info: info, target: target)
 	}
 }
 

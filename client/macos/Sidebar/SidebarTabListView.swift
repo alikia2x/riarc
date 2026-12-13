@@ -16,11 +16,12 @@ struct SidebarTabListView: View {
 
 	var body: some View {
 		GeometryReader { geometry in
+			let rowWidth = max(1, geometry.size.width - 12)
 			ScrollView(.vertical) {
 				VStack(spacing: SidebarAppearance.rowSpacing) {
 					if !model.snapshot.isPinnedSectionCollapsed && (!model.snapshot.pinnedNodes.isEmpty || model.hasActiveDrag) {
 						ForEach(SidebarListEntry.group(model.snapshot.pinnedNodes)) { entry in
-							SidebarListEntryView(entry: entry, model: model)
+							SidebarListEntryView(entry: entry, model: model, rowWidth: rowWidth)
 						}
 					}
 
@@ -36,7 +37,7 @@ struct SidebarTabListView: View {
 					SidebarNewTabRowView(model: model, colors: colors)
 
 					ForEach(SidebarListEntry.group(model.todayNodes)) { entry in
-						SidebarListEntryView(entry: entry, model: model)
+						SidebarListEntryView(entry: entry, model: model, rowWidth: rowWidth)
 							.transition(.opacity.combined(with: .scale(scale: 0.96)))
 					}
 
@@ -123,13 +124,14 @@ private enum SidebarListEntry: Identifiable {
 private struct SidebarListEntryView: View {
 	let entry: SidebarListEntry
 	@ObservedObject var model: SidebarViewModel
+	let rowWidth: CGFloat
 
 	var body: some View {
 		switch entry {
 		case .single(let node):
-			SidebarTreeNodeView(node: node, model: model)
+			SidebarTreeNodeView(node: node, model: model, rowWidth: rowWidth)
 		case .split(let groupID, let nodes):
-			SidebarSplitGroupRowView(groupID: groupID, nodes: nodes, model: model)
+			SidebarSplitGroupRowView(groupID: groupID, nodes: nodes, model: model, rowWidth: rowWidth)
 		}
 	}
 }
@@ -137,17 +139,18 @@ private struct SidebarListEntryView: View {
 private struct SidebarTreeNodeView: View {
 	let node: SidebarTreeNode
 	@ObservedObject var model: SidebarViewModel
+	let rowWidth: CGFloat
 
 	var body: some View {
 		if node.kind == .folder {
 			SidebarFolderRowView(node: node, model: model)
 			if !node.isCollapsed {
 				ForEach(SidebarListEntry.group(node.children)) { childEntry in
-					SidebarListEntryView(entry: childEntry, model: model)
+					SidebarListEntryView(entry: childEntry, model: model, rowWidth: rowWidth)
 				}
 			}
 		} else {
-			SidebarTabRowView(node: node, model: model)
+			SidebarTabRowView(node: node, model: model, rowWidth: rowWidth)
 		}
 	}
 }
@@ -162,6 +165,7 @@ private enum TabRowPopover: String, Identifiable {
 struct SidebarTabRowView: View {
 	let node: SidebarTreeNode
 	@ObservedObject var model: SidebarViewModel
+	let rowWidth: CGFloat
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
@@ -172,9 +176,10 @@ struct SidebarTabRowView: View {
 	@State private var draftAnchorURL = ""
 	@FocusState private var renameFocused: Bool
 
-	init(node: SidebarTreeNode, model: SidebarViewModel) {
+	init(node: SidebarTreeNode, model: SidebarViewModel, rowWidth: CGFloat = 220) {
 		self.node = node
 		self.model = model
+		self.rowWidth = rowWidth
 	}
 
 	private var activeTheme: SpaceTheme {
@@ -217,7 +222,7 @@ struct SidebarTabRowView: View {
 	}
 
 	private var showsTrailingActionButton: Bool {
-		guard !isRenaming else { return false }
+		guard !isRenaming && !isSplitDropTarget else { return false }
 		if isPinned {
 			return hovered || showsPinnedRenameHint
 		}
@@ -234,7 +239,7 @@ struct SidebarTabRowView: View {
 
 	var body: some View {
 		HStack(spacing: 0) {
-			HStack(spacing: 9) {
+			HStack(spacing: isSplitDropTarget ? 5 : 9) {
 				Group {
 					if let customIcon = node.iconName, !customIcon.isEmpty {
 						SidebarSpaceIconView(
@@ -271,7 +276,7 @@ struct SidebarTabRowView: View {
 				} else {
 					VStack(alignment: .leading, spacing: 1) {
 						Text(node.title.isEmpty ? "New Tab" : node.title)
-							.font(.system(size: 13, weight: isHighlightedActive ? .medium : .regular))
+							.font(.system(size: isSplitDropTarget ? 12.5 : 13, weight: isHighlightedActive ? .medium : .regular))
 							.foregroundColor(
 								Color(
 									nsColor: isHighlightedActive
@@ -284,7 +289,7 @@ struct SidebarTabRowView: View {
 							.lineLimit(1)
 							.truncationMode(.tail)
 
-						if showsPinnedRenameHint {
+						if showsPinnedRenameHint && !isSplitDropTarget {
 							Text("Double-click to rename")
 								.font(.system(size: 10.5, weight: .regular))
 								.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabSecondaryText : colors.mutedText))
@@ -296,7 +301,7 @@ struct SidebarTabRowView: View {
 
 				Spacer(minLength: 0)
 
-				if node.recoveryState != .healthy && !isRenaming {
+				if node.recoveryState != .healthy && !isRenaming && !isSplitDropTarget {
 					Image(systemName: "exclamationmark.triangle.fill")
 						.font(.system(size: 11))
 						.foregroundColor(node.recoveryState == .unresponsive ? .orange : .red)
@@ -304,7 +309,7 @@ struct SidebarTabRowView: View {
 						.accessibilityLabel(Text(node.recoveryState == .unresponsive ? "Unresponsive" : "Crashed"))
 				}
 
-				if (node.isAudible || node.isMuted) && !isRenaming {
+				if (node.isAudible || node.isMuted) && !isRenaming && !isSplitDropTarget {
 					SidebarIconButton(
 						symbol: node.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
 						label: node.isMuted ? "Unmute Tab" : "Mute Tab",
@@ -316,10 +321,14 @@ struct SidebarTabRowView: View {
 					}
 				}
 			}
-			.padding(.leading, 10 + CGFloat(node.depth) * SidebarAppearance.folderIndentWidth)
-			.padding(.trailing, showsTrailingActionButton ? 4 : 12)
+			.padding(.leading, isSplitDropTarget ? 7 : (10 + CGFloat(node.depth) * SidebarAppearance.folderIndentWidth))
+			.padding(.trailing, isSplitDropTarget ? 7 : (showsTrailingActionButton ? 4 : 12))
 			.frame(maxWidth: .infinity)
-			.frame(height: rowHeight)
+			.frame(height: isSplitDropTarget ? rowHeight - 4 : rowHeight)
+			.background(
+				RoundedRectangle(cornerRadius: max(6, SidebarAppearance.rowRadius - 2))
+					.fill(Color(nsColor: isSplitDropTarget && isHighlightedActive ? colors.activeTabFill : .clear))
+			)
 			.contentShape(Rectangle())
 			.onTapGesture {
 				guard !isRenaming else { return }
@@ -331,6 +340,20 @@ struct SidebarTabRowView: View {
 				}
 			}
 			.accessibilityAddTraits(active ? .isSelected : [])
+
+			if isSplitDropTarget, let preview = model.draggedItemPreviewMetadata {
+				Rectangle()
+					.fill(Color(nsColor: colors.border).opacity(0.65))
+					.frame(width: 1, height: 18)
+
+				SidebarSplitPreviewSegmentView(
+					metadata: preview,
+					colors: colors,
+					activeTheme: activeTheme
+				)
+				.frame(height: rowHeight - 4)
+				.transition(.move(edge: .trailing).combined(with: .opacity))
+			}
 
 			if showsTrailingActionButton {
 				if isPinned {
@@ -374,37 +397,41 @@ struct SidebarTabRowView: View {
 				}
 			}
 		}
+		.padding(isSplitDropTarget ? 2 : 0)
 		.frame(height: rowHeight)
 		.background(
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
-				.fill(Color(nsColor: isSplitDropTarget ? colors.selected : fill))
+				.fill(Color(nsColor: isSplitDropTarget ? colors.hover : fill))
 		)
 		.overlay(
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
 				.strokeBorder(
 					isSplitDropTarget
-						? SidebarAppearance.focusRingColor(for: model.previewedTheme ?? model.snapshot.activeTheme).opacity(0.6)
+						? SidebarAppearance.focusRingColor(for: activeTheme).opacity(0.45)
 						: Color.clear,
-					lineWidth: isSplitDropTarget ? 1.5 : 0
+					lineWidth: isSplitDropTarget ? 1.25 : 0
 				)
 		)
-		.shadow(color: isHighlightedActive ? Color.black.opacity(colors.isDark ? 0.24 : 0.08) : .clear, radius: isHighlightedActive ? 4 : 0, x: 0, y: isHighlightedActive ? 1 : 0)
+		.background(
+			SidebarMiddleClickTarget(itemID: node.id) {
+				if !isRenaming {
+					model.middleClickItem(id: node.id)
+				}
+			}
+		)
+		.shadow(color: isHighlightedActive && !isSplitDropTarget ? Color.black.opacity(colors.isDark ? 0.24 : 0.08) : .clear, radius: isHighlightedActive && !isSplitDropTarget ? 4 : 0, x: 0, y: isHighlightedActive && !isSplitDropTarget ? 1 : 0)
 		.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius))
 		.onHover { hovered = $0 }
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showsPinnedRenameHint)
+		.animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.84), value: isSplitDropTarget)
 		.onDrag {
 			model.beginDrag(node.id)
 		} preview: {
-			SidebarDragPreviewPill(
-				favicon: node.favicon,
-				customIconName: node.iconName,
-				title: node.title.isEmpty ? "New Tab" : node.title,
-				colors: colors
-			)
+			SidebarTransparentDragPreview()
 		}
 		.modifier(SidebarDragLifecycle(model: model))
-		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarTabDropDelegate(model: model, target: node.id, rowHeight: rowHeight))
+		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarTabDropDelegate(model: model, target: node.id, rowHeight: rowHeight, rowWidth: rowWidth))
 		.popover(item: $activePopover, arrowEdge: .trailing) { popover in
 			Group {
 				switch popover {
@@ -522,6 +549,7 @@ private struct SidebarSplitGroupRowView: View {
 	let groupID: UUID
 	let nodes: [SidebarTreeNode]
 	@ObservedObject var model: SidebarViewModel
+	let rowWidth: CGFloat
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hoveredSegmentID: UUID?
@@ -538,12 +566,39 @@ private struct SidebarSplitGroupRowView: View {
 		model.snapshot.commandBarFocusTarget != .newTab && nodes.contains { $0.id == model.snapshot.activeItemID }
 	}
 
+	private var splitPreviewSlotIndex: Int? {
+		guard let dropTarget = model.dropTarget else { return nil }
+		let memberIDs = Set(nodes.map(\.id))
+		switch dropTarget {
+		case .splitWith(let id) where memberIDs.contains(id):
+			return nodes.count
+		case .splitAt(let id, let slotIndex) where memberIDs.contains(id):
+			return max(0, min(nodes.count, slotIndex))
+		default:
+			return nil
+		}
+	}
+
 	private var isSplitDropTarget: Bool {
-		nodes.contains { model.dropTarget == .splitWith($0.id) }
+		splitPreviewSlotIndex != nil
 	}
 
 	var body: some View {
 		HStack(spacing: 0) {
+			if let slotIndex = splitPreviewSlotIndex,
+			   slotIndex == 0,
+			   let preview = model.draggedItemPreviewMetadata {
+				SidebarSplitPreviewSegmentView(
+					metadata: preview,
+					colors: colors,
+					activeTheme: activeTheme
+				)
+				.transition(.scale(scale: 0.92).combined(with: .opacity))
+				Rectangle()
+					.fill(Color(nsColor: colors.border).opacity(0.65))
+					.frame(width: 1, height: 18)
+			}
+
 			ForEach(Array(nodes.enumerated()), id: \.element.id) { index, node in
 				if index > 0 {
 					Rectangle()
@@ -554,7 +609,7 @@ private struct SidebarSplitGroupRowView: View {
 				SidebarSplitSegmentView(
 					node: node,
 					groupID: groupID,
-					paneCount: nodes.count,
+					paneCount: nodes.count + (isSplitDropTarget ? 1 : 0),
 					isHovered: hoveredSegmentID == node.id,
 					colors: colors,
 					model: model,
@@ -566,6 +621,20 @@ private struct SidebarSplitGroupRowView: View {
 						}
 					}
 				)
+
+				if let slotIndex = splitPreviewSlotIndex,
+				   slotIndex == index + 1,
+				   let preview = model.draggedItemPreviewMetadata {
+					Rectangle()
+						.fill(Color(nsColor: colors.border).opacity(0.65))
+						.frame(width: 1, height: 18)
+					SidebarSplitPreviewSegmentView(
+						metadata: preview,
+						colors: colors,
+						activeTheme: activeTheme
+					)
+					.transition(.scale(scale: 0.92).combined(with: .opacity))
+				}
 			}
 		}
 		.padding(2)
@@ -575,7 +644,7 @@ private struct SidebarSplitGroupRowView: View {
 				.fill(
 					Color(
 						nsColor: isSplitDropTarget
-							? colors.selected
+							? colors.hover
 							: (containsHighlightedActive ? colors.hover : (hoveredSegmentID != nil ? colors.hover : colors.location.withAlphaComponent(0.04)))
 					)
 				)
@@ -584,17 +653,18 @@ private struct SidebarSplitGroupRowView: View {
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
 				.strokeBorder(
 					isSplitDropTarget
-						? SidebarAppearance.focusRingColor(for: model.previewedTheme ?? model.snapshot.activeTheme).opacity(0.6)
+						? SidebarAppearance.focusRingColor(for: activeTheme).opacity(0.45)
 						: Color.clear,
-					lineWidth: isSplitDropTarget ? 1.5 : 0
+					lineWidth: isSplitDropTarget ? 1.25 : 0
 				)
 		)
 		.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius))
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hoveredSegmentID)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: model.snapshot.activeItemID)
+		.animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.84), value: splitPreviewSlotIndex)
 		.onDrop(
 			of: [SidebarViewModel.dragType],
-			delegate: SidebarSplitRowDropDelegate(model: model, nodes: nodes)
+			delegate: SidebarSplitRowDropDelegate(model: model, nodes: nodes, rowWidth: rowWidth)
 		)
 		.overlay(
 			SidebarInsertionMarker(visible: nodes.first.map { model.dropTarget == .before($0.id) } ?? false, colors: colors)
@@ -715,6 +785,11 @@ private struct SidebarSplitSegmentView: View {
 			x: 0,
 			y: isHighlightedActive ? 1 : 0
 		)
+		.background(
+			SidebarMiddleClickTarget(itemID: node.id) {
+				model.middleClickItem(id: node.id)
+			}
+		)
 		.contentShape(RoundedRectangle(cornerRadius: max(6, SidebarAppearance.rowRadius - 2)))
 		.onTapGesture {
 			model.selectItem(id: node.id)
@@ -723,12 +798,7 @@ private struct SidebarSplitSegmentView: View {
 		.onDrag {
 			model.beginDrag(node.id)
 		} preview: {
-			SidebarDragPreviewPill(
-				favicon: node.favicon,
-				customIconName: node.iconName,
-				title: node.title.isEmpty ? "New Tab" : node.title,
-				colors: colors
-			)
+			SidebarTransparentDragPreview()
 		}
 		.modifier(SidebarDragLifecycle(model: model))
 		.accessibilityAddTraits(active ? .isSelected : [])
@@ -814,6 +884,7 @@ private struct SidebarSplitSegmentView: View {
 private struct SidebarSplitRowDropDelegate: DropDelegate {
 	let model: SidebarViewModel
 	let nodes: [SidebarTreeNode]
+	let rowWidth: CGFloat
 
 	func validateDrop(info: DropInfo) -> Bool {
 		model.hasActiveDrag || info.hasItemsConforming(to: [SidebarViewModel.dragType])
@@ -830,7 +901,7 @@ private struct SidebarSplitRowDropDelegate: DropDelegate {
 		let memberIDs = Set(nodes.map(\.id))
 		model.clearDropTargetIfMatches { target in
 			switch target {
-			case .before(let id), .after(let id), .splitWith(let id):
+			case .before(let id), .after(let id), .splitWith(let id), .splitAt(let id, _):
 				return memberIDs.contains(id)
 			default:
 				return false
@@ -840,7 +911,7 @@ private struct SidebarSplitRowDropDelegate: DropDelegate {
 
 	func performDrop(info: DropInfo) -> Bool {
 		let target = resolvedTarget(info)
-		return model.acceptDrop(providers: info.itemProviders(for: [SidebarViewModel.dragType]), target: target)
+		return model.acceptInProcessDrop(info: info, target: target)
 	}
 
 	private func updateTarget(_ info: DropInfo) {
@@ -848,15 +919,13 @@ private struct SidebarSplitRowDropDelegate: DropDelegate {
 	}
 
 	private func resolvedTarget(_ info: DropInfo) -> SidebarDropTarget? {
-		guard let first = nodes.first, let last = nodes.last else { return nil }
-		let fraction = min(1, max(0, info.location.y / SidebarAppearance.rowHeight))
-		if fraction < 0.38 {
-			return model.target(for: first.id, verticalFraction: 0.1)
-		} else if fraction <= 0.62 {
-			return model.target(for: first.id, verticalFraction: 0.5)
-		} else {
-			return model.target(for: last.id, verticalFraction: 0.9)
-		}
+		let verticalFraction = min(1, max(0, info.location.y / SidebarAppearance.rowHeight))
+		let horizontalFraction = min(1, max(0, info.location.x / max(1, rowWidth)))
+		return model.targetForSplitRow(
+			nodes: nodes,
+			verticalFraction: verticalFraction,
+			horizontalFraction: horizontalFraction
+		)
 	}
 }
 
@@ -1056,6 +1125,7 @@ private struct SidebarTabDropDelegate: DropDelegate {
 	let model: SidebarViewModel
 	let target: UUID
 	let rowHeight: CGFloat
+	let rowWidth: CGFloat
 
 	func validateDrop(info: DropInfo) -> Bool {
 		model.hasActiveDrag || info.hasItemsConforming(to: [SidebarViewModel.dragType])
@@ -1071,7 +1141,7 @@ private struct SidebarTabDropDelegate: DropDelegate {
 	func dropExited(info: DropInfo) {
 		model.clearDropTargetIfMatches { dropTarget in
 			switch dropTarget {
-			case .before(target), .after(target), .splitWith(target):
+			case .before(target), .after(target), .splitWith(target), .splitAt(target, _):
 				return true
 			default:
 				return false
@@ -1080,14 +1150,22 @@ private struct SidebarTabDropDelegate: DropDelegate {
 	}
 
 	func performDrop(info: DropInfo) -> Bool {
-		let fraction = min(1, max(0, info.location.y / max(1, rowHeight)))
-		let insertion = model.target(for: target, verticalFraction: fraction)
-		return model.acceptDrop(providers: info.itemProviders(for: [SidebarViewModel.dragType]), target: insertion)
+		let insertion = resolvedTarget(info)
+		return model.acceptInProcessDrop(info: info, target: insertion)
 	}
 
 	private func updateTarget(_ info: DropInfo) {
-		let fraction = min(1, max(0, info.location.y / max(1, rowHeight)))
-		model.setDropTarget(model.target(for: target, verticalFraction: fraction))
+		model.setDropTarget(resolvedTarget(info))
+	}
+
+	private func resolvedTarget(_ info: DropInfo) -> SidebarDropTarget? {
+		let verticalFraction = min(1, max(0, info.location.y / max(1, rowHeight)))
+		let horizontalFraction = min(1, max(0, info.location.x / max(1, rowWidth)))
+		return model.target(
+			for: target,
+			verticalFraction: verticalFraction,
+			horizontalFraction: horizontalFraction
+		)
 	}
 }
 
@@ -1114,7 +1192,7 @@ private struct SidebarSectionEndDropDelegate: DropDelegate {
 
 	func performDrop(info: DropInfo) -> Bool {
 		guard let draggedID = model.draggedItemID, model.canDrop(draggedID, at: target) else { return false }
-		return model.acceptDrop(providers: info.itemProviders(for: [SidebarViewModel.dragType]), target: target)
+		return model.acceptInProcessDrop(info: info, target: target)
 	}
 
 	private func updateTarget() {
@@ -1154,10 +1232,7 @@ private struct SidebarNewTabRowDropDelegate: DropDelegate {
 
 	func performDrop(info: DropInfo) -> Bool {
 		guard let target = model.targetForTopOfToday() else { return false }
-		return model.acceptDrop(
-			providers: info.itemProviders(for: [SidebarViewModel.dragType]),
-			target: target
-		)
+		return model.acceptInProcessDrop(info: info, target: target)
 	}
 
 	@discardableResult

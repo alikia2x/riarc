@@ -22,6 +22,35 @@ struct SidebarFavoritesGridView: View {
 	@State private var containerWidth: CGFloat = 240
 
 	static let gridColumnCount = 3
+	static let horizontalPadding: CGFloat = 10
+	static let bottomPadding: CGFloat = 8
+
+	static func slotFrames(count: Int, containerWidth: CGFloat) -> [CGRect] {
+		guard count > 0 else { return [] }
+		let width = max(1, containerWidth)
+		let columns = columnCount(for: count, containerWidth: width)
+		let spacing = SidebarAppearance.favoriteGridSpacing
+		let tileHeight = SidebarAppearance.favoriteTileHeight
+		let tileWidth = max(1, (width - CGFloat(max(0, columns - 1)) * spacing) / CGFloat(max(1, columns)))
+		return (0..<count).map { index in
+			let row = index / columns
+			let col = index % columns
+			return CGRect(
+				x: CGFloat(col) * (tileWidth + spacing),
+				y: CGFloat(row) * (tileHeight + spacing),
+				width: tileWidth,
+				height: tileHeight
+			)
+		}
+	}
+
+	static func gridHeight(for count: Int, containerWidth: CGFloat) -> CGFloat {
+		guard count > 0 else { return 0 }
+		let columns = columnCount(for: count, containerWidth: max(1, containerWidth))
+		let rows = (count + columns - 1) / max(1, columns)
+		let spacing = SidebarAppearance.favoriteGridSpacing
+		return CGFloat(rows) * SidebarAppearance.favoriteTileHeight + CGFloat(max(0, rows - 1)) * spacing
+	}
 
 	static func columnCount(for containerWidth: CGFloat) -> Int {
 		if containerWidth < 190 {
@@ -186,48 +215,54 @@ struct SidebarFavoritesGridView: View {
 							.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous))
 							.transition(.opacity.combined(with: .move(edge: .top)))
 					} else {
-						let spacing = SidebarAppearance.favoriteGridSpacing
-						let columns = Array(
-							repeating: GridItem(.flexible(minimum: 42), spacing: spacing),
-							count: columnCount
-						)
-						LazyVGrid(columns: columns, spacing: spacing) {
-							ForEach(slots) { slot in
-								switch slot {
-								case .item(let favorite, let isDraggedPlaceholder):
-									SidebarFavoriteTileView(
-										item: favorite,
-										model: model,
-										isDraggedPlaceholder: isDraggedPlaceholder
-									)
-								case .placeholder:
-									SidebarDraggedFavoritePlaceholderTile(
-										metadata: model.draggedItemPreviewMetadata,
-										colors: colors
-									)
-									.transition(.scale(scale: 0.88).combined(with: .opacity))
+						let frames = Self.slotFrames(count: slots.count, containerWidth: containerWidth)
+						let totalHeight = Self.gridHeight(for: slots.count, containerWidth: containerWidth)
+						ZStack(alignment: .topLeading) {
+							ForEach(Array(slots.enumerated()), id: \.element.id) { index, slot in
+								let rect = index < frames.count
+									? frames[index]
+									: CGRect(x: 0, y: 0, width: 48, height: SidebarAppearance.favoriteTileHeight)
+								Group {
+									switch slot {
+									case .item(let favorite, let isDraggedPlaceholder):
+										SidebarFavoriteTileView(
+											item: favorite,
+											model: model,
+											isDraggedPlaceholder: isDraggedPlaceholder
+										)
+									case .placeholder:
+										SidebarDraggedFavoritePlaceholderTile(
+											metadata: model.draggedItemPreviewMetadata,
+											colors: colors
+										)
+										.transition(.scale(scale: 0.88).combined(with: .opacity))
+									}
 								}
+								.frame(width: rect.width, height: rect.height)
+								.offset(x: rect.minX, y: rect.minY)
 							}
 						}
+						.frame(maxWidth: .infinity, alignment: .topLeading)
+						.frame(height: totalHeight, alignment: .topLeading)
 						.animation(
-							reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.82),
+							reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84),
 							value: gridAnimationState
 						)
 					}
 				}
+				.padding(.horizontal, Self.horizontalPadding)
+				.padding(.bottom, Self.bottomPadding)
 				.contentShape(Rectangle())
 				.onDrop(
 					of: [SidebarViewModel.dragType],
 					delegate: FavoriteGridDropDelegate(model: model, containerWidth: containerWidth)
 				)
-				.padding(.horizontal, 10)
-				.padding(.bottom, 8)
 				.background(
 					GeometryReader { proxy in
 						Color.clear
-							.onAppear { containerWidth = max(1, proxy.size.width - 20) }
+							.onAppear { containerWidth = max(1, proxy.size.width - Self.horizontalPadding * 2) }
 							.onValueChange(of: proxy.size.width) { newWidth in
-								containerWidth = max(1, newWidth - 20)
+								containerWidth = max(1, newWidth - Self.horizontalPadding * 2)
 							}
 					}
 				)
@@ -507,19 +542,18 @@ private struct SidebarFavoriteTileView: View {
 				)
 		)
 		.opacity(isDraggedElsewhere ? 0.45 : 1.0)
+		.background(
+			SidebarMiddleClickTarget(itemID: item.id) {
+				model.middleClickItem(id: item.id)
+			}
+		)
 		.onHover { hovered = $0 }
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isActive)
 		.onDrag {
 			model.beginDrag(item.id)
 		} preview: {
-			SidebarDragPreviewTile(
-				favicon: item.favicon,
-				customIconName: item.iconName,
-				fallbackTitle: item.title.isEmpty ? hostDisplay : item.title,
-				isFavoriteStyle: true,
-				colors: colors
-			)
+			SidebarTransparentDragPreview()
 		}
 		.modifier(SidebarDragLifecycle(model: model))
 		.popover(item: $activePopover, arrowEdge: .bottom) { popover in
@@ -668,11 +702,9 @@ private struct FavoriteGridDropDelegate: DropDelegate {
 
 	func performDrop(info: DropInfo) -> Bool {
 		guard model.isDraggedItemTab else { return false }
-		let target = resolvedTarget(for: info)
-		return model.acceptDrop(
-			providers: info.itemProviders(for: [SidebarViewModel.dragType]),
-			target: target
-		)
+		let fallbackTarget = model.isTargetingFavorites ? model.dropTarget : nil
+		let target = resolvedTarget(for: info) ?? fallbackTarget
+		return model.acceptInProcessDrop(info: info, target: target)
 	}
 
 	private func updateTarget(_ info: DropInfo) {
@@ -681,8 +713,12 @@ private struct FavoriteGridDropDelegate: DropDelegate {
 
 	private func resolvedTarget(for info: DropInfo) -> SidebarDropTarget? {
 		guard let draggedID = model.draggedItemID, model.hasActiveDrag else { return nil }
+		let adjustedLocation = CGPoint(
+			x: max(0, info.location.x - SidebarFavoritesGridView.horizontalPadding),
+			y: max(0, info.location.y)
+		)
 		let candidate = SidebarFavoritesGridView.dropTarget(
-			at: info.location,
+			at: adjustedLocation,
 			containerWidth: max(1, containerWidth),
 			favorites: model.favorites,
 			draggedItemID: draggedID
