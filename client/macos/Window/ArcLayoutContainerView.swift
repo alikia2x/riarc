@@ -292,6 +292,9 @@ final class ArcLayoutContainerView: NSView {
         stage.applyTheme(theme)
         updateStageChromeAppearance()
         updateBezelProgressAppearance()
+        if !folderPreviewOverlay.isHidden {
+            folderPreviewOverlay.applyTheme(theme)
+        }
     }
 
     private func updateAppearance() {

@@ -213,6 +213,11 @@ final class SidebarFolderPreviewOverlayView: NSView {
 		panel.layer?.shadowOffset = CGSize(width: 0, height: -6)
 	}
 
+	func applyTheme(_ theme: SpaceTheme) {
+		activeTheme = theme
+		updateAppearance()
+	}
+
 	func present(folder: SidebarTreeNode, theme: SpaceTheme = .default, sidebarRightX: CGFloat, rowMidYFromTop: CGFloat) {
 		ensureContentHosted()
 		let switchedFolder = isHidden || previewModel.folderID != folder.id

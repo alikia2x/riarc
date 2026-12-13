@@ -69,8 +69,12 @@ struct SidebarSpaceHeaderView: View {
 		)
 	}
 
+	private var activeTheme: SpaceTheme {
+		model.previewedTheme ?? model.snapshot.activeTheme
+	}
+
 	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: model.previewedTheme ?? model.snapshot.activeTheme, systemColorScheme: colorScheme)
+		SidebarAppearance.adaptiveColors(for: activeTheme, systemColorScheme: colorScheme)
 	}
 
 	private var hasPinnedItems: Bool {
@@ -193,10 +197,20 @@ struct SidebarSpaceHeaderView: View {
 					)
 				}
 				.popover(isPresented: $showingIconPicker, arrowEdge: .trailing) {
-					SidebarSpaceIconPickerPopover(selectedIcon: $draftIcon) { symbol in
-						showingIconPicker = false
-						model.updateSpaceTheme(space.id, theme: space.theme, iconName: symbol)
-					}
+					SidebarIconPickerPopover(
+						selectedIcon: $draftIcon,
+						showsReset: !draftIcon.isEmpty,
+						theme: activeTheme,
+						onSelect: { symbol in
+							showingIconPicker = false
+							model.updateSpaceTheme(space.id, theme: space.theme, iconName: symbol)
+						},
+						onReset: {
+							showingIconPicker = false
+							model.updateSpaceTheme(space.id, theme: space.theme, iconName: "")
+						}
+					)
+					.sidebarPopoverAppearance(for: activeTheme)
 				}
 				.popover(isPresented: $showingThemePicker, arrowEdge: .trailing) {
 					SidebarThemePickerPopover(
@@ -215,6 +229,7 @@ struct SidebarSpaceHeaderView: View {
 							model.updateSpaceTheme(targetID, theme: finalTheme, iconName: nil)
 						}
 					)
+					.sidebarPopoverAppearance(for: draftTheme)
 				}
 				.popover(isPresented: $showingNewProfile, arrowEdge: .trailing) {
 					SidebarNewProfilePopover(
@@ -224,6 +239,7 @@ struct SidebarSpaceHeaderView: View {
 					) { createdName in
 						model.createProfileAndAssignSpace(space.id, profileName: createdName)
 					}
+					.sidebarPopoverAppearance(for: activeTheme)
 				}
 			}
 		}

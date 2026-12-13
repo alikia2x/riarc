@@ -489,39 +489,51 @@ private struct SidebarFavoriteTileView: View {
 		}
 		.modifier(SidebarDragLifecycle(model: model))
 		.popover(item: $activePopover, arrowEdge: .bottom) { popover in
-			switch popover {
-			case .rename:
-				VStack(alignment: .leading, spacing: 8) {
-					Text("Rename Favorite")
-						.font(.system(size: 12, weight: .semibold))
-					TextField("Title", text: $draftTitle)
-						.textFieldStyle(.roundedBorder)
-						.frame(width: 190)
-						.onSubmit { commitRename() }
-					HStack {
-						Spacer()
-						Button("Cancel") { activePopover = nil }
-						Button("Save") { commitRename() }
-							.keyboardShortcut(.defaultAction)
+			Group {
+				switch popover {
+				case .rename:
+					VStack(alignment: .leading, spacing: 8) {
+						Text("Rename Favorite")
+							.font(.system(size: 12, weight: .semibold))
+						TextField("Title", text: $draftTitle)
+							.textFieldStyle(.roundedBorder)
+							.frame(width: 190)
+							.onSubmit { commitRename() }
+						HStack {
+							Spacer()
+							Button("Cancel") { activePopover = nil }
+							Button("Save") { commitRename() }
+								.keyboardShortcut(.defaultAction)
+						}
+					}
+					.padding(10)
+				case .icon:
+					SidebarIconPickerPopover(
+						selectedIcon: $draftIcon,
+						showsReset: !draftIcon.isEmpty,
+						theme: activeTheme,
+						onSelect: { symbol in
+							activePopover = nil
+							model.updateItemIcon(item.id, iconName: symbol)
+						},
+						onReset: {
+							activePopover = nil
+							model.updateItemIcon(item.id, iconName: nil)
+						}
+					)
+				case .editURL:
+					SidebarEditPinnedURLPopover(
+						draftURL: $draftAnchorURL,
+						isPresented: Binding(
+							get: { activePopover == .editURL },
+							set: { if !$0 { activePopover = nil } }
+						)
+					) { updatedURL in
+						model.setAnchorURL(item.id, anchorURL: updatedURL)
 					}
 				}
-				.padding(10)
-			case .icon:
-				SidebarItemIconPickerPopover(selectedIcon: $draftIcon) { symbol in
-					activePopover = nil
-					model.updateItemIcon(item.id, iconName: symbol)
-				}
-			case .editURL:
-				SidebarEditPinnedURLPopover(
-					draftURL: $draftAnchorURL,
-					isPresented: Binding(
-						get: { activePopover == .editURL },
-						set: { if !$0 { activePopover = nil } }
-					)
-				) { updatedURL in
-					model.setAnchorURL(item.id, anchorURL: updatedURL)
-				}
 			}
+			.sidebarPopoverAppearance(for: activeTheme)
 		}
 		.contextMenu {
 			Button("Copy Link") { model.copyItemLink(item.id) }

@@ -233,6 +233,7 @@ extension BrowserSessionCoordinator {
 		}
 		if event.type == RI_DEVTOOLS_STATE_CHANGED {
 			updateMainMenuValidation()
+			refresh()
 			return
 		}
 		if activeContextMenu?.tab == event.tab {

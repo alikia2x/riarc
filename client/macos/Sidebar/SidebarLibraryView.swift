@@ -6,6 +6,10 @@ struct SidebarLibraryView: View {
 	@Binding var isPresented: Bool
 	@State private var showingSettings = false
 
+	private var activeTheme: SpaceTheme {
+		model.previewedTheme ?? model.snapshot.activeTheme
+	}
+
 	var body: some View {
 		VStack(spacing: 0) {
 			HStack(spacing: 6) {
@@ -58,6 +62,7 @@ struct SidebarLibraryView: View {
 				.accessibilityLabel(Text("Library Settings"))
 				.popover(isPresented: $showingSettings, arrowEdge: .trailing) {
 					SidebarLibrarySettingsView(model: model)
+						.sidebarPopoverAppearance(for: activeTheme)
 				}
 			}
 			.padding(.horizontal, 12)

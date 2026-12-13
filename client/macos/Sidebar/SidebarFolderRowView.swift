@@ -11,12 +11,16 @@ struct SidebarFolderRowView: View {
 	@State private var isRenaming = false
 	@State private var draftTitle = ""
 	@State private var showingAppearance = false
-	@State private var draftIcon = "folder"
+	@State private var draftIcon = ""
 	@State private var draftColorHex: String?
 	@FocusState private var renameFocused: Bool
 
+	private var activeTheme: SpaceTheme {
+		model.previewedTheme ?? model.snapshot.activeTheme
+	}
+
 	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: model.previewedTheme ?? model.snapshot.activeTheme, systemColorScheme: colorScheme)
+		SidebarAppearance.adaptiveColors(for: activeTheme, systemColorScheme: colorScheme)
 	}
 
 	private var customTintColor: NSColor? {
@@ -141,13 +145,27 @@ struct SidebarFolderRowView: View {
 			alignment: .bottom
 		)
 		.popover(isPresented: $showingAppearance, arrowEdge: .trailing) {
-			SidebarFolderAppearancePopover(
-				iconName: $draftIcon,
+			SidebarIconPickerPopover(
+				selectedIcon: $draftIcon,
 				colorTintHex: $draftColorHex,
-				onApply: { icon, hex in
-					model.updateFolderAppearance(node.id, title: nil, iconName: icon, colorTintHex: hex)
+				showsReset: !draftIcon.isEmpty,
+				theme: activeTheme,
+				onSelect: { symbol in
+					model.updateFolderAppearance(node.id, title: nil, iconName: symbol, colorTintHex: draftColorHex)
+				},
+				onReset: {
+					model.updateFolderAppearance(node.id, title: nil, iconName: "folder", colorTintHex: draftColorHex)
+				},
+				onTintChange: { hex in
+					model.updateFolderAppearance(
+						node.id,
+						title: nil,
+						iconName: draftIcon.isEmpty ? "folder" : draftIcon,
+						colorTintHex: hex
+					)
 				}
 			)
+			.sidebarPopoverAppearance(for: activeTheme)
 		}
 		.contextMenu {
 			if isPinnedFolder {
@@ -165,7 +183,7 @@ struct SidebarFolderRowView: View {
 			Divider()
 			Button("Change Icon…") {
 				model.dismissFolderPreview()
-				draftIcon = node.iconName ?? "folder"
+				draftIcon = (node.iconName == "folder" ? "" : (node.iconName ?? ""))
 				draftColorHex = node.colorTintHex
 				showingAppearance = true
 			}
@@ -263,60 +281,6 @@ struct SidebarFolderRowView: View {
 
 	private func cancelRename() {
 		isRenaming = false
-	}
-}
-
-private struct SidebarFolderAppearancePopover: View {
-	@Binding var iconName: String
-	@Binding var colorTintHex: String?
-	let onApply: (String?, String?) -> Void
-
-	var body: some View {
-		VStack(alignment: .leading, spacing: 10) {
-			Text("Folder Appearance")
-				.font(.system(size: 12, weight: .semibold))
-
-			LazyVGrid(columns: Array(repeating: GridItem(.fixed(28), spacing: 6), count: 6), spacing: 6) {
-				ForEach(SidebarAppearance.folderIconPresets, id: \.self) { symbol in
-					Button {
-						iconName = symbol
-						onApply(symbol, colorTintHex)
-					} label: {
-						Image(systemName: symbol)
-							.font(.system(size: 13))
-							.frame(width: 26, height: 26)
-							.background(
-								RoundedRectangle(cornerRadius: 6)
-									.fill(iconName == symbol ? Color.accentColor.opacity(0.2) : Color.clear)
-							)
-					}
-					.buttonStyle(PlainButtonStyle())
-				}
-			}
-
-			HStack(spacing: 8) {
-				ForEach(Array(SidebarAppearance.folderColorHexPresets.enumerated()), id: \.offset) { _, hex in
-					Button {
-						colorTintHex = hex
-						onApply(iconName, hex)
-					} label: {
-						ZStack {
-							Circle()
-								.fill(hex.flatMap { SidebarAppearance.color(fromHex: $0) }.map { Color(nsColor: $0) }
-									?? Color.secondary.opacity(0.4))
-								.frame(width: 18, height: 18)
-							if colorTintHex == hex {
-								Circle()
-									.strokeBorder(Color.primary, lineWidth: 2)
-									.frame(width: 22, height: 22)
-							}
-						}
-					}
-					.buttonStyle(PlainButtonStyle())
-				}
-			}
-		}
-		.padding(12)
 	}
 }
 

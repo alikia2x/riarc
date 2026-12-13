@@ -307,6 +307,7 @@ struct SidebarTreeNode: Identifiable {
 struct SidebarSnapshot {
 	var activeItemID: UUID?
 	var hasActiveLiveTab = false
+	var isActiveTabDevToolsOpen = false
 	var canCreateSplit = false
 	var activeSpace: SpaceRecord?
 	var activeProfile: ProfileRecord?

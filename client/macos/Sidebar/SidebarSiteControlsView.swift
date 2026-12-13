@@ -30,30 +30,10 @@ struct SitePermissionDefinition: Equatable, Identifiable {
 	var id: Int32 { type }
 }
 
-private enum SiteDeveloperModeTracker {
-	static var activeTabIDs = Set<UUID>()
-
-	static func isEnabled(for itemID: UUID?) -> Bool {
-		guard let itemID else { return false }
-		return activeTabIDs.contains(itemID)
-	}
-
-	static func toggle(for itemID: UUID?) -> Bool {
-		guard let itemID else { return false }
-		if activeTabIDs.contains(itemID) {
-			activeTabIDs.remove(itemID)
-			return false
-		}
-		activeTabIDs.insert(itemID)
-		return true
-	}
-}
-
 struct SidebarSiteControlsView: View {
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
 	@Environment(\.colorScheme) private var environmentColorScheme
-	@State private var developerModeEnabled = false
 
 	static let permissionDefinitions: [SitePermissionDefinition] = [
 		SitePermissionDefinition(
@@ -158,6 +138,10 @@ struct SidebarSiteControlsView: View {
 		model.snapshot.hasActiveLiveTab
 	}
 
+	private var isDeveloperModeEnabled: Bool {
+		hasLiveTab && model.snapshot.isActiveTabDevToolsOpen
+	}
+
 	private var visiblePermissions: [(definition: SitePermissionDefinition, choice: SitePermissionChoice)] {
 		Self.visibleNonDefaultPermissions(in: model.snapshot.activeSitePermissions)
 	}
@@ -221,13 +205,12 @@ struct SidebarSiteControlsView: View {
 
 				SiteControlSettingRow(
 					label: "Developer Mode",
-					subtitle: developerModeEnabled ? "On" : "Off",
+					subtitle: isDeveloperModeEnabled ? "On" : "Off",
 					symbol: "hammer.fill",
-					badgeFill: developerModeEnabled ? activeBadgeColor : mutedBadgeColor,
+					badgeFill: isDeveloperModeEnabled ? activeBadgeColor : mutedBadgeColor,
 					enabled: hasLiveTab,
 					isDarkSurface: isDarkSurface
 				) {
-					developerModeEnabled = SiteDeveloperModeTracker.toggle(for: model.snapshot.activeItemID)
 					model.toggleDevTools()
 				}
 			}
@@ -276,7 +259,6 @@ struct SidebarSiteControlsView: View {
 				SiteControlsOverflowMenuButton(
 					model: model,
 					isPresented: $isPresented,
-					developerModeEnabled: $developerModeEnabled,
 					isDarkSurface: isDarkSurface,
 					hasNonDefaultPermissions: !visiblePermissions.isEmpty,
 					currentChoice: { permType in
@@ -296,11 +278,7 @@ struct SidebarSiteControlsView: View {
 		.frame(width: 280)
 		.sidebarPopoverAppearance(for: activeTheme)
 		.onAppear {
-			developerModeEnabled = SiteDeveloperModeTracker.isEnabled(for: model.snapshot.activeItemID)
 			model.refreshSiteControls()
-		}
-		.onValueChange(of: model.snapshot.activeItemID) { activeID in
-			developerModeEnabled = SiteDeveloperModeTracker.isEnabled(for: activeID)
 		}
 	}
 
@@ -513,7 +491,6 @@ private struct SiteControlSettingRow: View {
 private struct SiteControlsOverflowMenuButton: View {
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
-	@Binding var developerModeEnabled: Bool
 	let isDarkSurface: Bool
 	let hasNonDefaultPermissions: Bool
 	let currentChoice: (Int32) -> SitePermissionChoice
@@ -596,7 +573,6 @@ private struct SiteControlsOverflowMenuButton: View {
 			.disabled(!hasOrigin)
 
 			Button("Toggle Developer Tools") {
-				developerModeEnabled = SiteDeveloperModeTracker.toggle(for: model.snapshot.activeItemID)
 				model.toggleDevTools()
 				isPresented = false
 			}

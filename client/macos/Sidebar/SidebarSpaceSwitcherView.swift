@@ -10,8 +10,12 @@ struct SidebarSpaceSwitcherView: View {
 	@State private var renamingSpace: SidebarSpaceItem?
 	@State private var renameDraft = ""
 
+	private var activeTheme: SpaceTheme {
+		model.previewedTheme ?? model.snapshot.activeTheme
+	}
+
 	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: model.previewedTheme ?? model.snapshot.activeTheme, systemColorScheme: colorScheme)
+		SidebarAppearance.adaptiveColors(for: activeTheme, systemColorScheme: colorScheme)
 	}
 
 	static func activeDownloadProgress(for downloads: [DownloadRecord]) -> Double? {
@@ -61,6 +65,7 @@ struct SidebarSpaceSwitcherView: View {
 				.popover(isPresented: $model.isLibraryPresented, arrowEdge: .top) {
 					SidebarLibraryView(model: model, isPresented: $model.isLibraryPresented)
 						.id(model.snapshot.activeProfile?.id)
+						.sidebarPopoverAppearance(for: activeTheme)
 				}
 			}
 
@@ -106,6 +111,7 @@ struct SidebarSpaceSwitcherView: View {
 				.accessibilityLabel(Text(showingPlusPopover ? "Close Create Menu" : "Create Menu"))
 				.popover(isPresented: $showingPlusPopover, arrowEdge: .top) {
 					SidebarPlusActionPopover(model: model, isPresented: $showingPlusPopover)
+						.sidebarPopoverAppearance(for: activeTheme)
 				}
 			}
 		}
@@ -131,6 +137,7 @@ struct SidebarSpaceSwitcherView: View {
 				}
 			}
 			.padding(10)
+			.sidebarPopoverAppearance(for: activeTheme)
 		}
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: model.snapshot.activeSpaceID)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: showingPlusPopover)
@@ -257,6 +264,10 @@ private struct SidebarSpaceButton: View {
 	@State private var showingNewProfile = false
 	@State private var newProfileName = ""
 
+	private var activeTheme: SpaceTheme {
+		model.previewedTheme ?? model.snapshot.activeTheme
+	}
+
 	private var hasCustomIcon: Bool {
 		!space.iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 	}
@@ -347,10 +358,20 @@ private struct SidebarSpaceButton: View {
 			)
 		}
 		.popover(isPresented: $showingIconPicker, arrowEdge: .top) {
-			SidebarSpaceIconPickerPopover(selectedIcon: $draftIcon) { symbol in
-				showingIconPicker = false
-				model.updateSpaceTheme(space.id, theme: space.theme, iconName: symbol)
-			}
+			SidebarIconPickerPopover(
+				selectedIcon: $draftIcon,
+				showsReset: !draftIcon.isEmpty,
+				theme: activeTheme,
+				onSelect: { symbol in
+					showingIconPicker = false
+					model.updateSpaceTheme(space.id, theme: space.theme, iconName: symbol)
+				},
+				onReset: {
+					showingIconPicker = false
+					model.updateSpaceTheme(space.id, theme: space.theme, iconName: "")
+				}
+			)
+			.sidebarPopoverAppearance(for: activeTheme)
 		}
 		.popover(isPresented: $showingThemePicker, arrowEdge: .top) {
 			SidebarThemePickerPopover(
@@ -369,6 +390,7 @@ private struct SidebarSpaceButton: View {
 					model.updateSpaceTheme(space.id, theme: finalTheme, iconName: nil)
 				}
 			)
+			.sidebarPopoverAppearance(for: space.isActive ? draftTheme : activeTheme)
 		}
 		.popover(isPresented: $showingNewProfile, arrowEdge: .top) {
 			SidebarNewProfilePopover(
@@ -378,6 +400,7 @@ private struct SidebarSpaceButton: View {
 			) { createdName in
 				model.createProfileAndAssignSpace(space.id, profileName: createdName)
 			}
+			.sidebarPopoverAppearance(for: activeTheme)
 		}
 		.onValueChange(of: model.snapshot.activeSpaceID) { _ in
 			if showingThemePicker {

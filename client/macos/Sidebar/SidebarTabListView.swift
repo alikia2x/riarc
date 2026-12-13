@@ -6,8 +6,12 @@ struct SidebarTabListView: View {
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+	private var activeTheme: SpaceTheme {
+		model.previewedTheme ?? model.snapshot.activeTheme
+	}
+
 	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: model.previewedTheme ?? model.snapshot.activeTheme, systemColorScheme: colorScheme)
+		SidebarAppearance.adaptiveColors(for: activeTheme, systemColorScheme: colorScheme)
 	}
 
 	var body: some View {
@@ -173,8 +177,12 @@ struct SidebarTabRowView: View {
 		self.model = model
 	}
 
+	private var activeTheme: SpaceTheme {
+		model.previewedTheme ?? model.snapshot.activeTheme
+	}
+
 	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: model.previewedTheme ?? model.snapshot.activeTheme, systemColorScheme: colorScheme)
+		SidebarAppearance.adaptiveColors(for: activeTheme, systemColorScheme: colorScheme)
 	}
 
 	private var active: Bool {
@@ -398,23 +406,35 @@ struct SidebarTabRowView: View {
 		.modifier(SidebarDragLifecycle(model: model))
 		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarTabDropDelegate(model: model, target: node.id, rowHeight: rowHeight))
 		.popover(item: $activePopover, arrowEdge: .trailing) { popover in
-			switch popover {
-			case .icon:
-				SidebarItemIconPickerPopover(selectedIcon: $draftIcon) { symbol in
-					activePopover = nil
-					model.updateItemIcon(node.id, iconName: symbol)
-				}
-			case .editURL:
-				SidebarEditPinnedURLPopover(
-					draftURL: $draftAnchorURL,
-					isPresented: Binding(
-						get: { activePopover == .editURL },
-						set: { if !$0 { activePopover = nil } }
+			Group {
+				switch popover {
+				case .icon:
+					SidebarIconPickerPopover(
+						selectedIcon: $draftIcon,
+						showsReset: !draftIcon.isEmpty,
+						theme: activeTheme,
+						onSelect: { symbol in
+							activePopover = nil
+							model.updateItemIcon(node.id, iconName: symbol)
+						},
+						onReset: {
+							activePopover = nil
+							model.updateItemIcon(node.id, iconName: nil)
+						}
 					)
-				) { updatedURL in
-					model.setAnchorURL(node.id, anchorURL: updatedURL)
+				case .editURL:
+					SidebarEditPinnedURLPopover(
+						draftURL: $draftAnchorURL,
+						isPresented: Binding(
+							get: { activePopover == .editURL },
+							set: { if !$0 { activePopover = nil } }
+						)
+					) { updatedURL in
+						model.setAnchorURL(node.id, anchorURL: updatedURL)
+					}
 				}
 			}
+			.sidebarPopoverAppearance(for: activeTheme)
 		}
 		.contextMenu {
 			SidebarTabContextMenuContent(
@@ -506,8 +526,12 @@ private struct SidebarSplitGroupRowView: View {
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hoveredSegmentID: UUID?
 
+	private var activeTheme: SpaceTheme {
+		model.previewedTheme ?? model.snapshot.activeTheme
+	}
+
 	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: model.previewedTheme ?? model.snapshot.activeTheme, systemColorScheme: colorScheme)
+		SidebarAppearance.adaptiveColors(for: activeTheme, systemColorScheme: colorScheme)
 	}
 
 	private var containsHighlightedActive: Bool {
@@ -607,6 +631,10 @@ private struct SidebarSplitSegmentView: View {
 	@State private var draftTitle = ""
 	@State private var draftAnchorURL = ""
 
+	private var activeTheme: SpaceTheme {
+		model.previewedTheme ?? model.snapshot.activeTheme
+	}
+
 	private var active: Bool {
 		model.snapshot.activeItemID == node.id
 	}
@@ -705,39 +733,51 @@ private struct SidebarSplitSegmentView: View {
 		.modifier(SidebarDragLifecycle(model: model))
 		.accessibilityAddTraits(active ? .isSelected : [])
 		.popover(item: $activePopover, arrowEdge: .trailing) { popover in
-			switch popover {
-			case .icon:
-				SidebarItemIconPickerPopover(selectedIcon: $draftIcon) { symbol in
-					activePopover = nil
-					model.updateItemIcon(node.id, iconName: symbol)
-				}
-			case .rename:
-				VStack(alignment: .leading, spacing: 8) {
-					Text("Rename Tab")
-						.font(.system(size: 12, weight: .semibold))
-					TextField("Title", text: $draftTitle)
-						.textFieldStyle(.roundedBorder)
-						.frame(width: 190)
-						.onSubmit { commitRename() }
-					HStack {
-						Spacer()
-						Button("Cancel") { activePopover = nil }
-						Button("Save") { commitRename() }
-							.keyboardShortcut(.defaultAction)
+			Group {
+				switch popover {
+				case .icon:
+					SidebarIconPickerPopover(
+						selectedIcon: $draftIcon,
+						showsReset: !draftIcon.isEmpty,
+						theme: activeTheme,
+						onSelect: { symbol in
+							activePopover = nil
+							model.updateItemIcon(node.id, iconName: symbol)
+						},
+						onReset: {
+							activePopover = nil
+							model.updateItemIcon(node.id, iconName: nil)
+						}
+					)
+				case .rename:
+					VStack(alignment: .leading, spacing: 8) {
+						Text("Rename Tab")
+							.font(.system(size: 12, weight: .semibold))
+						TextField("Title", text: $draftTitle)
+							.textFieldStyle(.roundedBorder)
+							.frame(width: 190)
+							.onSubmit { commitRename() }
+						HStack {
+							Spacer()
+							Button("Cancel") { activePopover = nil }
+							Button("Save") { commitRename() }
+								.keyboardShortcut(.defaultAction)
+						}
+					}
+					.padding(10)
+				case .editURL:
+					SidebarEditPinnedURLPopover(
+						draftURL: $draftAnchorURL,
+						isPresented: Binding(
+							get: { activePopover == .editURL },
+							set: { if !$0 { activePopover = nil } }
+						)
+					) { updatedURL in
+						model.setAnchorURL(node.id, anchorURL: updatedURL)
 					}
 				}
-				.padding(10)
-			case .editURL:
-				SidebarEditPinnedURLPopover(
-					draftURL: $draftAnchorURL,
-					isPresented: Binding(
-						get: { activePopover == .editURL },
-						set: { if !$0 { activePopover = nil } }
-					)
-				) { updatedURL in
-					model.setAnchorURL(node.id, anchorURL: updatedURL)
-				}
 			}
+			.sidebarPopoverAppearance(for: activeTheme)
 		}
 		.contextMenu {
 			SidebarTabContextMenuContent(

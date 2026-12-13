@@ -2424,6 +2424,18 @@ enum WorkspaceUITests {
 				precondition(filteredHeight < fullHeight,
 				             "filtering collapsed folder preview must dynamically shrink overlay height")
 
+				// Live theme changes while folder preview is visible must refresh overlay surface polarity.
+				let previousTheme = layout.activeTheme
+				let darkTheme = SpaceTheme(style: .solid, colors: [ThemeColorRGBA(red: 0.10, green: 0.12, blue: 0.16)], appearance: "dark")
+				layout.applyTheme(darkTheme, animated: false)
+				precondition(layout.folderPreviewOverlay.previewModel.colors.isDark,
+				             "applyTheme(dark) must refresh visible folderPreviewOverlay to dark surface")
+				let lightTheme = SpaceTheme(style: .solid, colors: [ThemeColorRGBA(red: 0.94, green: 0.95, blue: 0.97)], appearance: "light")
+				layout.applyTheme(lightTheme, animated: false)
+				precondition(!layout.folderPreviewOverlay.previewModel.colors.isDark,
+				             "applyTheme(light) must refresh visible folderPreviewOverlay to light surface")
+				layout.applyTheme(previousTheme, animated: false)
+
 				// Typing focus keeps preview open even when pointer leaves row & card.
 				model.folderPreviewSearchFocusChanged(true)
 				model.folderPreviewCardHoverChanged(false)

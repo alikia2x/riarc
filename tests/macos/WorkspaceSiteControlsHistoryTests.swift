@@ -1343,14 +1343,17 @@ enum WorkspaceSiteControlsHistoryTests {
 
 			precondition(!coordinator.isActiveTabDevToolsOpen)
 			precondition(!coordinator.state.isActiveTabDevToolsOpen)
+			precondition(!coordinator.layout.sidebar.model.snapshot.isActiveTabDevToolsOpen)
 
 			SiteControlsMockSDK.emitDevToolsStateChanged(profile: profileHandle, tab: tabHandle, isOpen: true)
 			precondition(coordinator.isActiveTabDevToolsOpen)
 			precondition(coordinator.state.isActiveTabDevToolsOpen)
+			precondition(coordinator.layout.sidebar.model.snapshot.isActiveTabDevToolsOpen)
 
 			SiteControlsMockSDK.emitDevToolsStateChanged(profile: profileHandle, tab: tabHandle, isOpen: false)
 			precondition(!coordinator.isActiveTabDevToolsOpen)
 			precondition(!coordinator.state.isActiveTabDevToolsOpen)
+			precondition(!coordinator.layout.sidebar.model.snapshot.isActiveTabDevToolsOpen)
 		}
 	}
 }

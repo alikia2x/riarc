@@ -332,12 +332,20 @@ extension BrowserSessionCoordinator {
 		guard let handle = state.activeAttachedHandle else { return }
 		let status = api.pointee.tab_show_devtools?(handle, 1) ?? RI_UNSUPPORTED
 		report(status, operation: "show devtools")
+		if status == RI_OK {
+			updateMainMenuValidation()
+			refresh()
+		}
 	}
 
 	func closeDevToolsForActiveTab() {
 		guard let handle = state.activeAttachedHandle else { return }
 		let status = api.pointee.tab_close_devtools?(handle) ?? RI_UNSUPPORTED
 		report(status, operation: "close devtools")
+		if status == RI_OK {
+			updateMainMenuValidation()
+			refresh()
+		}
 	}
 
 	func inspectElementInActiveTab(x: Int32, y: Int32) {

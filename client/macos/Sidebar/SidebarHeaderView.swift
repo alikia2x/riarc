@@ -21,8 +21,12 @@ struct SidebarHeaderView: View {
 		return rawURL
 	}
 
+	private var activeTheme: SpaceTheme {
+		model.previewedTheme ?? model.snapshot.activeTheme
+	}
+
 	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: model.previewedTheme ?? model.snapshot.activeTheme, systemColorScheme: colorScheme)
+		SidebarAppearance.adaptiveColors(for: activeTheme, systemColorScheme: colorScheme)
 	}
 
 	private var isEmptyLocation: Bool {
@@ -132,6 +136,7 @@ struct SidebarHeaderView: View {
 							}
 							.popover(isPresented: $showingSiteControls, arrowEdge: .bottom) {
 								SidebarSiteControlsView(model: model, isPresented: $showingSiteControls)
+									.sidebarPopoverAppearance(for: activeTheme)
 							}
 						}
 					}

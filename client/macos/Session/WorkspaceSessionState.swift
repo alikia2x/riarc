@@ -507,6 +507,7 @@ final class WorkspaceSessionState {
 		return SidebarSnapshot(
 			activeItemID: currentItemID,
 			hasActiveLiveTab: activeHandle != nil,
+			isActiveTabDevToolsOpen: activeHandle != nil && isActiveTabDevToolsOpen,
 			canCreateSplit: isActiveProfileReady && space != nil && activeItem?.section != .favorite && (activeSplitGroup.map { splitMembers(for: $0.id).count < SplitGroupRecord.maxPaneCount } ?? true),
 			activeSpace: space,
 			activeProfile: activeProfile,
