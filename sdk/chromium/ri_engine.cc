@@ -247,6 +247,8 @@ ri_status CloseProfile(ri_handle id) {
 	std::erase_if(e.omnibars, [id](const auto &entry) { return entry.second->profile == id; });
 	std::erase_if(e.favicons,
 				  [id](const auto &entry) { return entry.second->profile_handle() == id; });
+	std::erase_if(e.histories,
+				  [id](const auto &entry) { return entry.second->profile_handle() == id; });
 	e.profiles.erase(id);
 	return RI_OK;
 }
@@ -335,6 +337,10 @@ const ri_api_v2 kAPIv2 = [] {
 	api.profile_delete_history_url = ProfileDeleteHistoryURL;
 	api.profile_clear_history = ProfileClearHistory;
 	api.url_same_registrable_domain = UrlSameRegistrableDomain;
+	api.history_open = HistoryOpen;
+	api.history_close = HistoryClose;
+	api.history_query = HistoryQuery;
+	api.history_cancel = HistoryCancel;
 	return api;
 }();
 
@@ -362,6 +368,7 @@ void ShutdownSDK() {
 	e.CancelAllThrottlesForTab(0);
 	e.devtools_observer.reset();
 	e.favicons.clear();
+	e.histories.clear();
 	e.omnibars.clear();
 	e.tabs.clear();
 	e.pending_permissions.clear();

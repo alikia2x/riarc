@@ -118,6 +118,8 @@ final class WorkspaceSessionState {
 
 	var omnibarHandles: [UUID: ri_handle] = [:]
 	var faviconStores: [UUID: FaviconStore] = [:]
+	var historyHandles: [UUID: ri_handle] = [:]
+	var isActiveTabDevToolsOpen: Bool = false
 
 	var tabHandles: [UUID: ri_handle] = [:]
 	var itemIDsByTabHandle: [ri_handle: UUID] = [:]
@@ -201,6 +203,11 @@ final class WorkspaceSessionState {
 	var activeFaviconStore: FaviconStore? {
 		guard let activeSpace else { return nil }
 		return faviconStores[activeSpace.profileID]
+	}
+
+	var activeHistoryHandle: ri_handle? {
+		guard let activeSpace else { return nil }
+		return historyHandles[activeSpace.profileID]
 	}
 
 	var isActiveProfileReady: Bool {

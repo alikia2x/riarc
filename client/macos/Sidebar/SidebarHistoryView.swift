@@ -5,16 +5,186 @@ struct SidebarHistoryView: View {
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
 	var embedded: Bool = false
-	@State private var searchQuery = ""
+	var historyModel: SidebarHistoryViewModel? = nil
 
-	private static let relativeFormatter: RelativeDateTimeFormatter = {
-		let formatter = RelativeDateTimeFormatter()
-		formatter.unitsStyle = .abbreviated
+	var body: some View {
+		if let liveModel = historyModel ?? (model.delegate as? SidebarHistoryProvider)?.sidebarHistoryViewModel {
+			SidebarHistoryStreamContentView(
+				sidebarModel: model,
+				historyModel: liveModel,
+				isPresented: $isPresented,
+				embedded: embedded
+			)
+		} else {
+			SidebarHistoryFallbackContentView(
+				sidebarModel: model,
+				isPresented: $isPresented,
+				embedded: embedded
+			)
+		}
+	}
+}
+
+private struct SidebarHistoryStreamContentView: View {
+	@ObservedObject var sidebarModel: SidebarViewModel
+	@ObservedObject var historyModel: SidebarHistoryViewModel
+	@Binding var isPresented: Bool
+	let embedded: Bool
+
+	private static let timeFormatter: DateFormatter = {
+		let formatter = DateFormatter()
+		formatter.dateStyle = .none
+		formatter.timeStyle = .short
 		return formatter
 	}()
 
-	private var filteredHistory: [HistoryEntryRecord] {
-		SidebarViewModel.filteredHistory(model.snapshot.historyEntries, matching: searchQuery)
+	var body: some View {
+		VStack(alignment: .leading, spacing: 10) {
+			HStack(spacing: 6) {
+				Text("History")
+					.font(.system(size: 13, weight: .semibold))
+				if historyModel.isLoadingInitial && !historyModel.entries.isEmpty {
+					ProgressView()
+						.controlSize(.mini)
+						.scaleEffect(0.75)
+				}
+				Spacer()
+				Button("Clear History") {
+					historyModel.clearHistory()
+				}
+				.buttonStyle(.borderless)
+				.font(.system(size: 11.5))
+				.disabled(!historyModel.canClearHistory)
+			}
+
+			HistorySearchField(
+				text: $historyModel.searchQuery,
+				onClear: {
+					historyModel.updateSearchQuery("", immediate: true)
+				}
+			)
+			.onValueChange(of: historyModel.searchQuery) { newValue in
+				historyModel.updateSearchQuery(newValue)
+			}
+
+			if historyModel.isLoadingInitial && historyModel.entries.isEmpty {
+				VStack(spacing: 8) {
+					ProgressView()
+						.controlSize(.small)
+					Text("Loading history...")
+						.font(.system(size: 12))
+						.foregroundColor(.secondary)
+				}
+				.frame(maxWidth: .infinity, minHeight: 180, maxHeight: 320)
+			} else if historyModel.daySections.isEmpty {
+				VStack(spacing: 6) {
+					Image(systemName: "clock.arrow.circlepath")
+						.font(.system(size: 20))
+						.foregroundColor(.secondary)
+					Text(historyModel.trimmedSearchQuery.isEmpty ? "No browsing history" : "No matching history")
+						.font(.system(size: 12))
+						.foregroundColor(.secondary)
+				}
+				.frame(maxWidth: .infinity, minHeight: 180, maxHeight: 320)
+			} else {
+				ScrollView(.vertical) {
+					LazyVStack(alignment: .leading, spacing: 2) {
+						ForEach(Array(historyModel.daySections.enumerated()), id: \.element.id) { sectionIndex, section in
+							Text(section.title)
+								.font(.system(size: 11, weight: .semibold))
+								.foregroundColor(.secondary)
+								.padding(.horizontal, 8)
+								.padding(.top, sectionIndex == 0 ? 2 : 10)
+								.padding(.bottom, 3)
+
+							ForEach(section.entries) { entry in
+								HistoryRowView(
+									entry: entry,
+									favicon: historyModel.cachedFavicon(for: entry.url),
+									timeDisplay: Self.timeFormatter.string(from: entry.visitedAt),
+									onOpen: {
+										historyModel.openEntry(entry)
+										isPresented = false
+									},
+									onDelete: {
+										historyModel.deleteEntry(entry)
+									}
+								)
+							}
+						}
+
+						if historyModel.isLoadingMore {
+							HStack(spacing: 6) {
+								ProgressView()
+									.controlSize(.small)
+								Text("Loading older history...")
+									.font(.system(size: 11.5))
+									.foregroundColor(.secondary)
+							}
+							.frame(maxWidth: .infinity)
+							.padding(.vertical, 8)
+						} else if historyModel.hasMore {
+							Button {
+								historyModel.loadMore()
+							} label: {
+								Text("Load More")
+									.font(.system(size: 11.5, weight: .medium))
+									.foregroundColor(.secondary)
+									.frame(maxWidth: .infinity)
+									.padding(.vertical, 6)
+							}
+							.buttonStyle(.plain)
+							.background(
+								RoundedRectangle(cornerRadius: 6)
+									.fill(Color.primary.opacity(0.04))
+							)
+							.padding(.top, 6)
+							.onAppear {
+								historyModel.loadMore()
+							}
+						}
+					}
+					.padding(.bottom, 2)
+				}
+				.frame(minHeight: 180, maxHeight: 320)
+			}
+		}
+		.padding(12)
+		.frame(width: embedded ? nil : 340)
+		.frame(maxWidth: embedded ? .infinity : nil)
+		.id(sidebarModel.snapshot.activeProfile?.id)
+		.onAppear {
+			historyModel.setVisible(true)
+		}
+		.onDisappear {
+			historyModel.setVisible(false)
+		}
+		.onValueChange(of: sidebarModel.snapshot.historyPresentationToken) { _ in
+			historyModel.reload()
+		}
+	}
+}
+
+private struct SidebarHistoryFallbackContentView: View {
+	@ObservedObject var sidebarModel: SidebarViewModel
+	@Binding var isPresented: Bool
+	let embedded: Bool
+	@State private var searchQuery = ""
+
+	private static let timeFormatter: DateFormatter = {
+		let formatter = DateFormatter()
+		formatter.dateStyle = .none
+		formatter.timeStyle = .short
+		return formatter
+	}()
+
+	private var daySections: [HistoryDaySection] {
+		let filtered = SidebarViewModel.filteredHistory(
+			sidebarModel.snapshot.historyEntries,
+			matching: searchQuery
+		)
+		let streamItems = filtered.map(HistoryStreamItem.init(fallbackRecord:))
+		return SidebarHistoryViewModel.groupByDay(streamItems)
 	}
 
 	var body: some View {
@@ -24,101 +194,117 @@ struct SidebarHistoryView: View {
 					.font(.system(size: 13, weight: .semibold))
 				Spacer()
 				Button("Clear History") {
-					model.clearHistory()
+					sidebarModel.clearHistory()
 				}
 				.buttonStyle(.borderless)
 				.font(.system(size: 11.5))
-				.disabled(model.snapshot.historyEntries.isEmpty)
+				.disabled(sidebarModel.snapshot.historyEntries.isEmpty)
 			}
 
-			HStack(spacing: 6) {
-				Image(systemName: "magnifyingglass")
-					.font(.system(size: 11.5))
-					.foregroundColor(.secondary)
-				TextField("Search history...", text: $searchQuery)
-					.textFieldStyle(.plain)
-					.font(.system(size: 12))
-				if !searchQuery.isEmpty {
-					Button {
-						searchQuery = ""
-					} label: {
-						Image(systemName: "xmark.circle.fill")
-							.font(.system(size: 11.5))
-							.foregroundColor(.secondary)
-					}
-					.buttonStyle(.plain)
-					.accessibilityLabel(Text("Clear Search"))
-				}
-			}
-			.padding(.horizontal, 8)
-			.padding(.vertical, 5)
-			.background(
-				RoundedRectangle(cornerRadius: 7)
-					.fill(Color(nsColor: .controlBackgroundColor))
-			)
-			.overlay(
-				RoundedRectangle(cornerRadius: 7)
-					.strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
+			HistorySearchField(
+				text: $searchQuery,
+				onClear: { searchQuery = "" }
 			)
 
-			if filteredHistory.isEmpty {
+			if daySections.isEmpty {
 				VStack(spacing: 6) {
 					Image(systemName: "clock.arrow.circlepath")
 						.font(.system(size: 20))
 						.foregroundColor(.secondary)
-					Text(model.snapshot.historyEntries.isEmpty ? "No browsing history" : "No matching history")
+					Text(sidebarModel.snapshot.historyEntries.isEmpty ? "No browsing history" : "No matching history")
 						.font(.system(size: 12))
 						.foregroundColor(.secondary)
 				}
-				.frame(maxWidth: .infinity, minHeight: 160, maxHeight: 260)
+				.frame(maxWidth: .infinity, minHeight: 180, maxHeight: 320)
 			} else {
 				ScrollView(.vertical) {
-					LazyVStack(spacing: 4) {
-						ForEach(filteredHistory) { entry in
-							HistoryRowView(
-								entry: entry,
-								relativeTimestamp: Self.relativeFormatter.localizedString(
-									for: entry.lastVisitedAt,
-									relativeTo: Date()
-								),
-								onOpen: {
-									model.openHistoryURL(entry.url)
-									isPresented = false
-								},
-								onDelete: {
-									model.deleteHistoryEntry(entry.id)
-								}
-							)
+					LazyVStack(alignment: .leading, spacing: 2) {
+						ForEach(Array(daySections.enumerated()), id: \.element.id) { sectionIndex, section in
+							Text(section.title)
+								.font(.system(size: 11, weight: .semibold))
+								.foregroundColor(.secondary)
+								.padding(.horizontal, 8)
+								.padding(.top, sectionIndex == 0 ? 2 : 10)
+								.padding(.bottom, 3)
+
+							ForEach(section.entries) { entry in
+								HistoryRowView(
+									entry: entry,
+									favicon: nil,
+									timeDisplay: Self.timeFormatter.string(from: entry.visitedAt),
+									onOpen: {
+										sidebarModel.openHistoryURL(entry.url)
+										isPresented = false
+									},
+									onDelete: {
+										if let recordID = entry.fallbackRecordID {
+											sidebarModel.deleteHistoryEntry(recordID)
+										}
+									}
+								)
+							}
 						}
 					}
+					.padding(.bottom, 2)
 				}
-				.frame(minHeight: 160, maxHeight: 260)
+				.frame(minHeight: 180, maxHeight: 320)
 			}
 		}
 		.padding(12)
 		.frame(width: embedded ? nil : 340)
 		.frame(maxWidth: embedded ? .infinity : nil)
-		.id(model.snapshot.activeProfile?.id)
-		.onValueChange(of: model.snapshot.activeProfile?.id) { _ in
+		.id(sidebarModel.snapshot.activeProfile?.id)
+		.onValueChange(of: sidebarModel.snapshot.activeProfile?.id) { _ in
 			searchQuery = ""
 		}
 	}
 }
 
+private struct HistorySearchField: View {
+	@Binding var text: String
+	let onClear: () -> Void
+
+	var body: some View {
+		HStack(spacing: 6) {
+			Image(systemName: "magnifyingglass")
+				.font(.system(size: 11.5))
+				.foregroundColor(.secondary)
+			TextField("Search history...", text: $text)
+				.textFieldStyle(.plain)
+				.font(.system(size: 12))
+			if !text.isEmpty {
+				Button {
+					onClear()
+				} label: {
+					Image(systemName: "xmark.circle.fill")
+						.font(.system(size: 11.5))
+						.foregroundColor(.secondary)
+				}
+				.buttonStyle(.plain)
+				.accessibilityLabel(Text("Clear Search"))
+			}
+		}
+		.padding(.horizontal, 8)
+		.padding(.vertical, 5)
+		.background(
+			RoundedRectangle(cornerRadius: 7)
+				.fill(Color(nsColor: .controlBackgroundColor))
+		)
+		.overlay(
+			RoundedRectangle(cornerRadius: 7)
+				.strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
+		)
+	}
+}
+
 private struct HistoryRowView: View {
-	let entry: HistoryEntryRecord
-	let relativeTimestamp: String
+	let entry: HistoryStreamItem
+	let favicon: NSImage?
+	let timeDisplay: String
 	let onOpen: () -> Void
 	let onDelete: () -> Void
 
 	@State private var hovered = false
-
-	private var hostDisplay: String {
-		if let url = URL(string: entry.url), let host = url.host, !host.isEmpty {
-			return host
-		}
-		return entry.url
-	}
 
 	private var visitLabel: String {
 		entry.visitCount == 1 ? "1 visit" : "\(entry.visitCount) visits"
@@ -126,19 +312,34 @@ private struct HistoryRowView: View {
 
 	var body: some View {
 		HStack(spacing: 8) {
+			Group {
+				if let favicon {
+					Image(nsImage: favicon)
+						.resizable()
+						.interpolation(.high)
+						.frame(width: 14, height: 14)
+						.clipShape(RoundedRectangle(cornerRadius: 3))
+				} else {
+					Image(systemName: "globe")
+						.font(.system(size: 11.5))
+						.foregroundColor(.secondary.opacity(0.75))
+						.frame(width: 14, height: 14)
+				}
+			}
+
 			VStack(alignment: .leading, spacing: 2) {
-				Text(entry.title.isEmpty ? entry.url : entry.title)
+				Text(entry.displayTitle)
 					.font(.system(size: 12.5, weight: .medium))
 					.lineLimit(1)
 					.truncationMode(.tail)
 
 				HStack(spacing: 6) {
-					if !hostDisplay.isEmpty {
-						Text(hostDisplay)
+					if !entry.hostDisplay.isEmpty {
+						Text(entry.hostDisplay)
 							.lineLimit(1)
 							.truncationMode(.tail)
 					}
-					Text(relativeTimestamp)
+					Text(timeDisplay)
 						.lineLimit(1)
 					Text(visitLabel)
 						.padding(.horizontal, 5)
@@ -163,10 +364,11 @@ private struct HistoryRowView: View {
 				Image(systemName: "trash")
 					.font(.system(size: 12))
 					.foregroundColor(.secondary)
+					.opacity(hovered ? 1.0 : 0.45)
 			}
 			.buttonStyle(.borderless)
 			.help("Delete History Entry")
-			.accessibilityLabel(Text("Delete \(entry.title.isEmpty ? entry.url : entry.title)"))
+			.accessibilityLabel(Text("Delete \(entry.displayTitle)"))
 		}
 		.padding(.horizontal, 8)
 		.padding(.vertical, 6)

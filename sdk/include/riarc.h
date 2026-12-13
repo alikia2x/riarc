@@ -310,6 +310,31 @@ typedef struct ri_favicon_result {
 	int32_t found;
 } ri_favicon_result;
 typedef void (*ri_favicon_callback)(void *context, const ri_favicon_result *result);
+
+/* History entry delivered in a paginated history query page. Strings are UTF-8
+ * and borrowed for the duration of the callback. visit_time_us is Unix epoch
+ * microseconds (UTC). */
+typedef struct ri_history_entry {
+	const char *url;
+	const char *title;
+	int64_t visit_time_us;
+	int32_t visit_count;
+} ri_history_entry;
+
+/* Paginated result page from a profile history query. Arrays and strings are
+ * borrowed for the duration of the callback. When has_more is non-zero, pass
+ * next_end_time_us as end_time_us on the next history_query call to fetch older
+ * entries. */
+typedef struct ri_history_page {
+	uint32_t struct_size;
+	ri_handle session;
+	uint64_t request_id;
+	const ri_history_entry *entries;
+	size_t count;
+	int64_t next_end_time_us;
+	int32_t has_more;
+} ri_history_page;
+typedef void (*ri_history_callback)(void *context, const ri_history_page *page);
 typedef struct ri_api_v2 {
 	uint32_t struct_size;
 	uint32_t api_version;
@@ -424,6 +449,17 @@ typedef struct ri_api_v2 {
 
 	/* Public Suffix List domain comparison backed by Chromium net::registry_controlled_domains */
 	ri_status (*url_same_registrable_domain)(const char *url_a, const char *url_b, int *same_site);
+
+	/* Profile-scoped async paginated history queries backed by Chromium HistoryService.
+	 * Pass end_time_us=0 for the first page (most recent visits); pass the prior
+	 * page's next_end_time_us to load older pages. query may be NULL or "" for
+	 * unfiltered browsing history. max_count=0 defaults to 100 entries per page. */
+	ri_status (*history_open)(ri_handle profile, ri_history_callback callback, void *context,
+							  ri_handle *session);
+	ri_status (*history_close)(ri_handle session);
+	ri_status (*history_query)(ri_handle session, uint64_t request_id, const char *query,
+							   int64_t end_time_us, uint32_t max_count);
+	ri_status (*history_cancel)(ri_handle session);
 } ri_api_v2;
 
 /* Engine entry points */

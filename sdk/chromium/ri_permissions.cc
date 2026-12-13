@@ -1,7 +1,9 @@
 #include "riarc/sdk/chromium/ri_sdk_internal.h"
 
 #include "base/functional/bind.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "chrome/browser/browsing_data/chrome_browsing_data_remover_constants.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
@@ -28,6 +30,7 @@
 #include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
 #include "url/gurl.h"
 #include "url/origin.h"
+#include <algorithm>
 #include <array>
 #include <optional>
 #include <string>
@@ -517,6 +520,169 @@ ri_status ProfileClearHistory(ri_handle profile_id) {
 		return RI_OK;
 	}
 	return RI_NOT_READY;
+}
+
+HistorySession::HistorySession(ri_handle id, ri_handle profile, Profile *native_profile,
+							   ri_history_callback callback, void *context)
+	: id_(id), profile_(profile), callback_(callback), context_(context),
+	  service_(HistoryServiceFactory::GetForProfile(native_profile,
+													ServiceAccessType::EXPLICIT_ACCESS)) {}
+
+HistorySession::~HistorySession() {
+	++epoch_;
+	weak_.InvalidateWeakPtrs();
+	tracker_.TryCancelAll();
+}
+
+void HistorySession::Query(uint64_t request, const std::string &query_utf8, int64_t end_time_us,
+						   uint32_t max_count) {
+	constexpr uint32_t kDefaultPageSize = 100;
+	constexpr uint32_t kMaxPageSize = 1000;
+	const uint64_t request_epoch = epoch_;
+	if (!service_) {
+		base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+			FROM_HERE,
+			base::BindOnce(&HistorySession::Deliver, weak_.GetWeakPtr(), request_epoch, request,
+						   std::vector<OwnedEntry>(), /*next_end_time_us=*/0, /*has_more=*/false));
+		return;
+	}
+
+	const uint32_t effective_max_count =
+		max_count == 0 ? kDefaultPageSize : std::min<uint32_t>(max_count, kMaxPageSize);
+
+	history::QueryOptions options;
+	options.max_count = static_cast<int>(effective_max_count);
+	options.duplicate_policy = history::QueryOptions::REMOVE_DUPLICATES_PER_DAY;
+	options.policy_for_404_visits = history::VisitQuery404sPolicy::kExclude404s;
+	options.visit_order = history::QueryOptions::RECENT_FIRST;
+	if (end_time_us > 0) {
+		options.end_time = base::Time::UnixEpoch() + base::Microseconds(end_time_us);
+	}
+
+	const std::u16string text_query = base::UTF8ToUTF16(query_utf8);
+	service_->QueryHistory(text_query, options,
+						   base::BindOnce(&HistorySession::OnHistoryResults, weak_.GetWeakPtr(),
+										  request_epoch, request, end_time_us),
+						   &tracker_);
+}
+
+void HistorySession::Cancel() {
+	++epoch_;
+	tracker_.TryCancelAll();
+}
+
+void HistorySession::OnHistoryResults(uint64_t request_epoch, uint64_t request,
+									  int64_t requested_end_time_us,
+									  history::QueryResults results) {
+	if (request_epoch != epoch_)
+		return;
+	std::vector<OwnedEntry> entries;
+	entries.reserve(results.size());
+	int64_t oldest_visit_time_us = 0;
+	bool has_oldest = false;
+	for (const auto &row : results) {
+		if (!row.url().is_valid())
+			continue;
+		const int64_t visit_time_us = (row.visit_time() - base::Time::UnixEpoch()).InMicroseconds();
+		if (!has_oldest || visit_time_us < oldest_visit_time_us) {
+			oldest_visit_time_us = visit_time_us;
+			has_oldest = true;
+		}
+		entries.push_back(OwnedEntry{
+			row.url().spec(),
+			base::UTF16ToUTF8(row.title()),
+			visit_time_us,
+			std::max<int32_t>(1, row.visit_count()),
+		});
+	}
+	const bool can_advance =
+		has_oldest && oldest_visit_time_us > 0 &&
+		(requested_end_time_us == 0 || oldest_visit_time_us < requested_end_time_us);
+	const bool has_more = !entries.empty() && !results.reached_beginning() && can_advance;
+	const int64_t next_end_time_us = has_more ? oldest_visit_time_us : 0;
+	base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+		FROM_HERE, base::BindOnce(&HistorySession::Deliver, weak_.GetWeakPtr(), request_epoch,
+								  request, std::move(entries), next_end_time_us, has_more));
+}
+
+void HistorySession::Deliver(uint64_t request_epoch, uint64_t request,
+							 std::vector<OwnedEntry> entries, int64_t next_end_time_us,
+							 bool has_more) {
+	if (request_epoch != epoch_)
+		return;
+	std::vector<ri_history_entry> marshaled;
+	marshaled.reserve(entries.size());
+	for (const auto &entry : entries) {
+		marshaled.push_back(ri_history_entry{
+			entry.url.c_str(),
+			entry.title.c_str(),
+			entry.visit_time_us,
+			entry.visit_count,
+		});
+	}
+	ri_history_page page{};
+	page.struct_size = sizeof(page);
+	page.session = id_;
+	page.request_id = request;
+	page.entries = marshaled.empty() ? nullptr : marshaled.data();
+	page.count = marshaled.size();
+	page.next_end_time_us = next_end_time_us;
+	page.has_more = has_more ? 1 : 0;
+	// Copy these before calling out: the callback may close this session.
+	auto completion = callback_;
+	void *completion_context = context_;
+	completion(completion_context, &page);
+}
+
+ri_status HistoryOpen(ri_handle profile, ri_history_callback callback, void *context,
+					  ri_handle *out) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	if (!callback || !out)
+		return RI_INVALID_ARGUMENT;
+	ri_status lease_status = RI_OK;
+	auto *lease = FindReadyProfileLease(profile, &lease_status);
+	if (!lease)
+		return lease_status;
+	auto &e = Engine::Get();
+	const auto id = e.Next();
+	e.histories.emplace(
+		id, std::make_unique<HistorySession>(id, profile, lease->profile, callback, context));
+	*out = id;
+	return RI_OK;
+}
+
+ri_status HistoryClose(ri_handle id) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	return Engine::Get().histories.erase(id) ? RI_OK : RI_INVALID_HANDLE;
+}
+
+ri_status HistoryQuery(ri_handle id, uint64_t request, const char *query, int64_t end_time_us,
+					   uint32_t max_count) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	if (end_time_us < 0)
+		return RI_INVALID_ARGUMENT;
+	if (query && !base::IsStringUTF8(query))
+		return RI_INVALID_ARGUMENT;
+	auto &sessions = Engine::Get().histories;
+	auto it = sessions.find(id);
+	if (it == sessions.end())
+		return RI_INVALID_HANDLE;
+	it->second->Query(request, query ? std::string(query) : std::string(), end_time_us, max_count);
+	return RI_OK;
+}
+
+ri_status HistoryCancel(ri_handle id) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	auto &sessions = Engine::Get().histories;
+	auto it = sessions.find(id);
+	if (it == sessions.end())
+		return RI_INVALID_HANDLE;
+	it->second->Cancel();
+	return RI_OK;
 }
 
 } // namespace riarc::sdk

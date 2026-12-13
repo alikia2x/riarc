@@ -11,6 +11,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	let scriptTracker = JavaScriptRequestTracker()
 	let tabSleepManager: TabSleepManager
 	let recoveryMonitor: TabRecoveryMonitor
+	let historyViewModel: SidebarHistoryViewModel
+	var historyRequestProfilesByID: [UInt64: UUID] = [:]
 	var tabExemptions: [UUID: TabExemptionFlags] = [:]
 
 	enum ActiveOmnibarSurface {
@@ -87,9 +89,16 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		var open: Int32 = 0
 		return query(handle, &open) == RI_OK && open != 0
 	}
+	var isActiveTabDevToolsOpen: Bool {
+		guard let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabHandles[$0.id] }) else {
+			return false
+		}
+		return isDevToolsOpen(for: handle)
+	}
 	func recoveryState(for itemID: UUID) -> TabRecoveryState { recoveryMonitor.state(for: itemID) }
 	func profileHandle(for profileID: UUID) -> ri_handle? { state.profileHandles[profileID] }
 	func omnibarHandle(for profileID: UUID) -> ri_handle? { state.omnibarHandles[profileID] }
+	func historyHandle(for profileID: UUID) -> ri_handle? { state.historyHandles[profileID] }
 	func faviconStore(for profileID: UUID) -> FaviconStore? { state.faviconStores[profileID] }
 	func faviconImage(for itemID: UUID) -> NSImage? { state.faviconImagesByItemID[itemID] }
 	func isProfileReady(_ profileID: UUID) -> Bool { state.isProfileReady(profileID) }
@@ -125,10 +134,12 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		self.copyTextToPasteboard = copyTextToPasteboard
 		self.tabSleepManager = TabSleepManager(now: now)
 		self.recoveryMonitor = TabRecoveryMonitor()
+		self.historyViewModel = SidebarHistoryViewModel(now: now)
 		super.init()
 
 		tabSleepManager.delegate = self
 		recoveryMonitor.delegate = self
+		historyViewModel.dataSource = self
 
 		layout.stage.recoveryModel.onReload = { [weak self] in
 			guard let self, let activeID = self.state.activeItem?.id else { return }
@@ -315,6 +326,14 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		state.faviconStores.removeAll()
 
+		historyViewModel.resetForShutdown()
+		historyRequestProfilesByID.removeAll()
+		for (_, historySession) in state.historyHandles {
+			_ = api.pointee.history_close?(historySession)
+		}
+		state.historyHandles.removeAll()
+		state.isActiveTabDevToolsOpen = false
+
 		for (_, omnibar) in state.omnibarHandles {
 			_ = api.pointee.omnibar_close?(omnibar)
 		}
@@ -348,6 +367,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 	func refresh() {
 		syncActiveTabExemption()
+		state.isActiveTabDevToolsOpen = isActiveTabDevToolsOpen
+		syncHistorySessionsAndViewModel()
 		let space = state.activeSpace
 		let activeItem = state.activeItem
 		let activeItemID = activeItem?.id
@@ -554,6 +575,11 @@ public func riarcClientStop() {
 let receiveOmnibar: ri_omnibar_callback = { context, snapshot in
 	guard let context, let snapshot else { return }
 	Unmanaged<BrowserSessionCoordinator>.fromOpaque(context).takeUnretainedValue().receiveCompletion(snapshot.pointee)
+}
+
+let receiveHistoryPage: ri_history_callback = { context, page in
+	guard let context, let page else { return }
+	Unmanaged<BrowserSessionCoordinator>.fromOpaque(context).takeUnretainedValue().receiveHistory(page.pointee)
 }
 
 @_cdecl("riarc_client_start_v2")

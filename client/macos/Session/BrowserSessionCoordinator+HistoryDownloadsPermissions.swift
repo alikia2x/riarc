@@ -347,6 +347,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	func updateMainMenuValidation() {
+		state.isActiveTabDevToolsOpen = isActiveTabDevToolsOpen
 		NSApp?.mainMenu?.items.compactMap(\.submenu).forEach { $0.update() }
 	}
 
@@ -365,6 +366,7 @@ extension BrowserSessionCoordinator {
 		try? reloadSnapshot(refreshing: [.history])
 		state.historyPresentationToken &+= 1
 		refresh()
+		historyViewModel.reload()
 	}
 
 	func showDownloadsView() {
@@ -522,6 +524,7 @@ extension BrowserSessionCoordinator {
 			}
 		}
 		invalidateActiveSitePermissionsCache()
+		historyViewModel.notifyHistoryMutated(profileID: profileID)
 		refresh()
 	}
 
@@ -530,9 +533,11 @@ extension BrowserSessionCoordinator {
 		guard !trimmed.isEmpty,
 		      let profile = state.activeProfile ?? state.snapshot.profiles.first,
 		      let profileHandle = state.profileHandles[profile.id] else { return }
-		let matchingTitle = state.snapshot.historyEntries.first {
+		let streamTitle = historyViewModel.entries.first { $0.url == trimmed }?.title
+		let snapshotTitle = state.snapshot.historyEntries.first {
 			$0.profileID == profile.id && $0.url == trimmed
 		}?.title
+		let matchingTitle = (streamTitle?.isEmpty == false ? streamTitle : nil) ?? snapshotTitle
 		let title = matchingTitle.flatMap { $0.isEmpty ? nil : $0 } ?? trimmed
 		var newHandle: ri_handle = 0
 		let status = trimmed.withCString { api.pointee.tab_create?(profileHandle, $0, &newHandle) ?? RI_FAILED }
@@ -555,16 +560,9 @@ extension BrowserSessionCoordinator {
 			?? state.activeProfile?.id
 			?? state.snapshot.profiles.first?.id
 		let entryURL = existingEntry?.url
-		if hasExtendedV2API,
-		   let entryProfileID,
-		   let entryURL,
-		   !entryURL.isEmpty,
-		   state.isProfileReady(entryProfileID),
-		   let profileHandle = state.profileHandles[entryProfileID] {
-			let status = entryURL.withCString { cURL in
-				api.pointee.profile_delete_history_url?(profileHandle, cURL) ?? RI_UNSUPPORTED
-			}
-			report(status, operation: "delete Chromium history URL")
+		if let entryProfileID, let entryURL, !entryURL.isEmpty {
+			deleteHistoryURL(entryURL, fallbackRecordID: id, profileID: entryProfileID)
+			return
 		}
 		do {
 			try store.deleteHistoryEntry(id: id)
@@ -582,8 +580,55 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
+	func deleteHistoryURL(_ url: String, fallbackRecordID: UUID?, profileID: UUID) {
+		let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmedURL.isEmpty else { return }
+		if hasExtendedV2API,
+		   state.isProfileReady(profileID),
+		   let profileHandle = state.profileHandles[profileID] {
+			let status = trimmedURL.withCString { cURL in
+				api.pointee.profile_delete_history_url?(profileHandle, cURL) ?? RI_UNSUPPORTED
+			}
+			report(status, operation: "delete Chromium history URL")
+		}
+		do {
+			var idsToDelete: Set<UUID> = []
+			if let fallbackRecordID {
+				idsToDelete.insert(fallbackRecordID)
+			}
+			for entry in state.snapshot.historyEntries where entry.profileID == profileID && entry.url == trimmedURL {
+				idsToDelete.insert(entry.id)
+			}
+			if idsToDelete.isEmpty {
+				let matches = try store.searchHistory(profileID: profileID, query: trimmedURL, limit: 100)
+				for match in matches where match.url == trimmedURL {
+					idsToDelete.insert(match.id)
+				}
+			}
+			for recordID in idsToDelete {
+				try? store.deleteHistoryEntry(id: recordID)
+			}
+			state.snapshot.historyEntries.removeAll {
+				idsToDelete.contains($0.id) || ($0.profileID == profileID && $0.url == trimmedURL)
+			}
+			let refreshed = try store.listHistoryEntries(
+				profileID: profileID,
+				limit: WorkspaceStore.snapshotHistoryLimitPerProfile
+			)
+			replaceProfileHistoryEntries(profileID: profileID, entries: refreshed)
+		} catch {
+			reportStoreError(error, operation: "delete history URL")
+		}
+		historyViewModel.removeURLFromStream(trimmedURL, profileID: profileID)
+		refresh()
+	}
+
 	func clearHistory() {
 		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else { return }
+		clearHistory(for: profileID)
+	}
+
+	func clearHistory(for profileID: UUID) {
 		if hasExtendedV2API,
 		   state.isProfileReady(profileID),
 		   let profileHandle = state.profileHandles[profileID] {
@@ -593,10 +638,120 @@ extension BrowserSessionCoordinator {
 		do {
 			try store.clearHistory(profileID: profileID)
 			state.snapshot.historyEntries.removeAll { $0.profileID == profileID }
-			refresh()
 		} catch {
 			reportStoreError(error, operation: "clear history")
 		}
+		historyViewModel.handleHistoryCleared(profileID: profileID)
+		refresh()
+	}
+
+	// MARK: - Live Chromium History Sessions
+
+	var hasHistorySessionAPI: Bool {
+		hasExtendedV2API
+			&& api.pointee.history_open != nil
+			&& api.pointee.history_close != nil
+			&& api.pointee.history_query != nil
+			&& api.pointee.history_cancel != nil
+	}
+
+	@discardableResult
+	func ensureHistorySession(for profileID: UUID) -> ri_handle? {
+		if let existing = state.historyHandles[profileID], existing != 0 {
+			return existing
+		}
+		guard hasHistorySessionAPI,
+		      let openHistory = api.pointee.history_open,
+		      state.isProfileReady(profileID),
+		      let profileHandle = state.profileHandles[profileID] else {
+			return nil
+		}
+		var sessionHandle: ri_handle = 0
+		let status = openHistory(
+			profileHandle,
+			receiveHistoryPage,
+			Unmanaged.passUnretained(self).toOpaque(),
+			&sessionHandle
+		)
+		if status == RI_UNSUPPORTED {
+			return nil
+		}
+		report(status, operation: "open history session")
+		guard status == RI_OK, sessionHandle != 0 else { return nil }
+		state.historyHandles[profileID] = sessionHandle
+		return sessionHandle
+	}
+
+	func syncHistorySessionsAndViewModel() {
+		for (profileID, sessionHandle) in Array(state.historyHandles) {
+			let profileStillOpen = state.profileHandles[profileID] != nil
+			let profileReady = state.isProfileReady(profileID)
+			if !profileStillOpen || !profileReady {
+				state.historyHandles.removeValue(forKey: profileID)
+				historyRequestProfilesByID = historyRequestProfilesByID.filter { $0.value != profileID }
+				if profileStillOpen {
+					_ = api.pointee.history_close?(sessionHandle)
+				}
+			}
+		}
+
+		let activeProfileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id
+		let fallbackEntries: [HistoryEntryRecord]
+		let liveSupported: Bool
+		if let activeProfileID {
+			if state.isProfileReady(activeProfileID) {
+				_ = ensureHistorySession(for: activeProfileID)
+			}
+			liveSupported = supportsLiveHistoryQueries(for: activeProfileID)
+			fallbackEntries = Array(
+				state.snapshot.historyEntries
+					.filter { $0.profileID == activeProfileID }
+					.prefix(WorkspaceStore.snapshotHistoryLimitPerProfile)
+			)
+		} else {
+			liveSupported = false
+			fallbackEntries = []
+		}
+		historyViewModel.syncContext(
+			profileID: activeProfileID,
+			fallbackEntries: fallbackEntries,
+			liveSupported: liveSupported
+		)
+	}
+
+	func receiveHistory(_ page: ri_history_page) {
+		guard Int(page.struct_size) >= MemoryLayout<ri_history_page>.size else { return }
+		guard let profileID = historyRequestProfilesByID.removeValue(forKey: page.request_id),
+		      state.historyHandles[profileID] == page.session else {
+			return
+		}
+		var items: [HistoryStreamItem] = []
+		if let entriesPtr = page.entries, page.count > 0 {
+			items.reserveCapacity(page.count)
+			let buffer = UnsafeBufferPointer(start: entriesPtr, count: page.count)
+			for entry in buffer {
+				let url = entry.url.map { String(cString: $0) } ?? ""
+				guard !url.isEmpty else { continue }
+				let title = entry.title.map { String(cString: $0) } ?? ""
+				let visitDate = Date(timeIntervalSince1970: Double(entry.visit_time_us) / 1_000_000.0)
+				items.append(
+					HistoryStreamItem(
+						url: url,
+						title: title,
+						visitedAt: visitDate,
+						visitTimeMicroseconds: entry.visit_time_us,
+						visitCount: Int(entry.visit_count)
+					)
+				)
+			}
+		}
+		historyViewModel.receiveHistoryPage(
+			profileID: profileID,
+			requestID: page.request_id,
+			entries: items,
+			nextEndTimeMicroseconds: page.next_end_time_us,
+			hasMore: page.has_more != 0
+		)
 	}
 
 	// MARK: - Incremental History & Permission Cache Helpers
@@ -610,6 +765,7 @@ extension BrowserSessionCoordinator {
 				state.snapshot.historyEntries[index].title = title
 			}
 		}
+		historyViewModel.notifyHistoryMutated(profileID: profileID)
 	}
 
 	func applyIncrementalHistoryVisit(_ entry: HistoryEntryRecord) {
@@ -628,6 +784,7 @@ extension BrowserSessionCoordinator {
 			profileEntries = Array(profileEntries.prefix(WorkspaceStore.snapshotHistoryLimitPerProfile))
 		}
 		replaceProfileHistoryEntries(profileID: entry.profileID, entries: profileEntries)
+		historyViewModel.notifyHistoryMutated(profileID: entry.profileID)
 	}
 
 	func applyIncrementalDownloadUpdate(_ record: DownloadRecord) {
@@ -650,5 +807,57 @@ extension BrowserSessionCoordinator {
 	private func replaceProfileHistoryEntries(profileID: UUID, entries: [HistoryEntryRecord]) {
 		state.snapshot.historyEntries.removeAll { $0.profileID == profileID }
 		state.snapshot.historyEntries.append(contentsOf: entries)
+	}
+}
+
+extension BrowserSessionCoordinator: SidebarHistoryProvider {
+	var sidebarHistoryViewModel: SidebarHistoryViewModel {
+		historyViewModel
+	}
+}
+
+extension BrowserSessionCoordinator: SidebarHistoryDataSource {
+	func supportsLiveHistoryQueries(for profileID: UUID) -> Bool {
+		guard hasHistorySessionAPI, state.isProfileReady(profileID) else { return false }
+		return ensureHistorySession(for: profileID) != nil
+	}
+
+	func queryHistory(
+		requestID: UInt64,
+		profileID: UUID,
+		query: String,
+		endTimeMicroseconds: Int64,
+		maxCount: UInt32
+	) -> Bool {
+		guard hasHistorySessionAPI,
+		      let queryFn = api.pointee.history_query,
+		      let session = ensureHistorySession(for: profileID) else {
+			return false
+		}
+		historyRequestProfilesByID[requestID] = profileID
+		let status = query.withCString { cQuery in
+			queryFn(session, requestID, cQuery, endTimeMicroseconds, maxCount)
+		}
+		if status != RI_OK {
+			historyRequestProfilesByID.removeValue(forKey: requestID)
+			if status != RI_UNSUPPORTED {
+				report(status, operation: "query Chromium history")
+			}
+			return false
+		}
+		return true
+	}
+
+	func cancelHistoryQueries(for profileID: UUID) {
+		historyRequestProfilesByID = historyRequestProfilesByID.filter { $0.value != profileID }
+		guard hasHistorySessionAPI, let session = state.historyHandles[profileID] else { return }
+		let status = api.pointee.history_cancel?(session) ?? RI_UNSUPPORTED
+		if status != RI_OK && status != RI_UNSUPPORTED && status != RI_INVALID_HANDLE {
+			report(status, operation: "cancel Chromium history query")
+		}
+	}
+
+	func cachedFavicon(for url: String, profileID: UUID) -> NSImage? {
+		state.faviconStores[profileID]?.image(forPageURL: url)
 	}
 }

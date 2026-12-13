@@ -55,6 +55,11 @@ namespace gfx {
 class Image;
 } // namespace gfx
 
+namespace history {
+class HistoryService;
+class QueryResults;
+} // namespace history
+
 namespace input {
 struct NativeWebKeyboardEvent;
 } // namespace input
@@ -62,6 +67,7 @@ struct NativeWebKeyboardEvent;
 namespace riarc::sdk {
 
 class FaviconSession;
+class HistorySession;
 class OmnibarSession;
 class ProfileDownloadObserver;
 class RiNavigationPolicyThrottle;
@@ -143,6 +149,7 @@ public:
 	void EnsureDevToolsObserver();
 
 	std::map<ri_handle, std::unique_ptr<FaviconSession>> favicons;
+	std::map<ri_handle, std::unique_ptr<HistorySession>> histories;
 	std::map<ri_handle, std::unique_ptr<OmnibarSession>> omnibars;
 	std::map<ri_handle, ProfileLease> profiles;
 	std::map<ri_handle, std::unique_ptr<Tab>> tabs;
@@ -399,6 +406,40 @@ private:
 	base::WeakPtrFactory<FaviconSession> weak{this};
 };
 
+class HistorySession final {
+public:
+	HistorySession(ri_handle id, ri_handle profile, Profile *native_profile,
+				   ri_history_callback callback, void *context);
+	~HistorySession();
+
+	void Query(uint64_t request, const std::string &query_utf8, int64_t end_time_us,
+			   uint32_t max_count);
+	void Cancel();
+	ri_handle profile_handle() const { return profile_; }
+
+private:
+	struct OwnedEntry {
+		std::string url;
+		std::string title;
+		int64_t visit_time_us = 0;
+		int32_t visit_count = 0;
+	};
+
+	void OnHistoryResults(uint64_t request_epoch, uint64_t request, int64_t requested_end_time_us,
+						  history::QueryResults results);
+	void Deliver(uint64_t request_epoch, uint64_t request, std::vector<OwnedEntry> entries,
+				 int64_t next_end_time_us, bool has_more);
+
+	ri_handle id_;
+	ri_handle profile_;
+	uint64_t epoch_ = 0;
+	ri_history_callback callback_;
+	raw_ptr<void> context_;
+	raw_ptr<history::HistoryService> service_;
+	base::CancelableTaskTracker tracker_;
+	base::WeakPtrFactory<HistorySession> weak_{this};
+};
+
 class ProfileDownloadObserver final : public content::DownloadManager::Observer,
 									  public download::DownloadItem::Observer {
 public:
@@ -500,6 +541,14 @@ ri_status FaviconOpen(ri_handle profile, ri_favicon_callback callback, void *con
 ri_status FaviconClose(ri_handle id);
 ri_status FaviconCancel(ri_handle id);
 ri_status FaviconQuery(ri_handle id, uint64_t request, const char *page_url);
+
+// History session C API handlers
+ri_status HistoryOpen(ri_handle profile, ri_history_callback callback, void *context,
+					  ri_handle *out);
+ri_status HistoryClose(ri_handle id);
+ri_status HistoryQuery(ri_handle id, uint64_t request, const char *query, int64_t end_time_us,
+					   uint32_t max_count);
+ri_status HistoryCancel(ri_handle id);
 
 } // namespace riarc::sdk
 
