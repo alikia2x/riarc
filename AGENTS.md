@@ -50,6 +50,7 @@ Tests guard externally visible behavior and provide a safety net for future refa
 ### No Ad-hoc Solutions
 - Unless explicitly requested by the user, do not introduce one-off scripts, ad-hoc validation tools, temporary monkey-patches, or arbitrary regex scanners to bypass or plaster over architectural issues.
 - Solve problems at their architectural root using the repository's established tools (Make, clang-format, Python test harness, Swift compiler, Jujutsu). Do not invent custom ad-hoc conventions or temporary band-aids.
+- Always choose the proper, shipping-quality solution over shortcuts or crude substitutes, and keep code modular with focused files and clear boundaries.
 
 ## Interaction and Execution Principles
 
@@ -121,7 +122,11 @@ Read the repository documentation under `docs/` instead of guessing conventions 
 - Normative product and C ABI contracts: [docs/specs/product-model.md](docs/specs/product-model.md) and [docs/specs/sdk-abi.md](docs/specs/sdk-abi.md)
 - Decisions and active roadmap: [docs/decisions/README.md](docs/decisions/README.md) and [docs/plans/roadmap.md](docs/plans/roadmap.md)
 
-Task-scoped procedures live in `.agents/skills/<name>/SKILL.md` (`docs-authoring`, `engineering-workflow`, `code-verification`, `testing`, `benchmark-research`, `improve-instructions`, `jujutsu-vcs`).
+Task-scoped procedures live in `.agents/skills/<name>/SKILL.md` (`orchestration`, `arc-fidelity`, `docs-authoring`, `engineering-workflow`, `code-verification`, `testing`, `benchmark-research`, `improve-instructions`, `jujutsu-vcs`).
+
+- Main-thread coordinators must follow `.agents/skills/orchestration/SKILL.md` before reading repository files or delegating work.
+- Client UI and interaction work must follow `.agents/skills/arc-fidelity/SKILL.md`.
+- Implementation and verification work must follow `.agents/skills/engineering-workflow/SKILL.md` and `.agents/skills/code-verification/SKILL.md`, including live verification in `build/Riarc.app`.
 
 ## Documentation Standards
 
