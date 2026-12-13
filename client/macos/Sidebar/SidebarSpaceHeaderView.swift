@@ -55,8 +55,6 @@ struct SidebarSpaceHeaderView: View {
 	@State private var draftTheme: SpaceTheme = .default
 	@State private var editingThemeSpaceID: UUID?
 	@State private var suppressThemeCommit = false
-	@State private var showingNewProfile = false
-	@State private var newProfileName = ""
 	@FocusState private var renameFocused: Bool
 
 	static func display(for snapshot: SidebarSnapshot) -> SidebarSpaceHeaderDisplay? {
@@ -86,7 +84,7 @@ struct SidebarSpaceHeaderView: View {
 	}
 
 	private var shouldShowEllipsis: Bool {
-		!renameState.isRenaming && (hovered || isMenuOpen || showingIconPicker || showingThemePicker || showingNewProfile)
+		!renameState.isRenaming && (hovered || isMenuOpen || showingIconPicker || showingThemePicker)
 	}
 
 	private var isSpaceHeaderDropTarget: Bool {
@@ -94,7 +92,7 @@ struct SidebarSpaceHeaderView: View {
 	}
 
 	private var showsHoverPill: Bool {
-		hovered || isMenuOpen || showingIconPicker || showingThemePicker || showingNewProfile
+		hovered || isMenuOpen || showingIconPicker || showingThemePicker
 	}
 
 	var body: some View {
@@ -231,16 +229,6 @@ struct SidebarSpaceHeaderView: View {
 					)
 					.sidebarPopoverAppearance(for: draftTheme)
 				}
-				.popover(isPresented: $showingNewProfile, arrowEdge: .trailing) {
-					SidebarNewProfilePopover(
-						title: "New Profile",
-						profileName: $newProfileName,
-						isPresented: $showingNewProfile
-					) { createdName in
-						model.createProfileAndAssignSpace(space.id, profileName: createdName)
-					}
-					.sidebarPopoverAppearance(for: activeTheme)
-				}
 			}
 		}
 		.onValueChange(of: model.snapshot.activeSpace?.id) { _ in
@@ -252,7 +240,6 @@ struct SidebarSpaceHeaderView: View {
 			}
 			showingIconPicker = false
 			showingThemePicker = false
-			showingNewProfile = false
 			isMenuOpen = false
 		}
 		.onValueChange(of: model.popoverDismissToken) { _ in
@@ -262,7 +249,6 @@ struct SidebarSpaceHeaderView: View {
 			}
 			showingIconPicker = false
 			showingThemePicker = false
-			showingNewProfile = false
 			isMenuOpen = false
 		}
 	}
@@ -286,8 +272,7 @@ struct SidebarSpaceHeaderView: View {
 				model.reassignSpaceProfile(space.id, to: profileID)
 			},
 			onNewProfile: {
-				newProfileName = ""
-				showingNewProfile = true
+				model.requestCreateProfile(assigningToSpaceID: space.id)
 			},
 			onNewFolder: {
 				model.createFolder(title: "New Folder", spaceID: space.id, parentFolderID: nil)

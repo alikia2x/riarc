@@ -260,8 +260,6 @@ private struct SidebarSpaceButton: View {
 	@State private var showingThemePicker = false
 	@State private var draftTheme: SpaceTheme = .default
 	@State private var suppressThemeCommit = false
-	@State private var showingNewProfile = false
-	@State private var newProfileName = ""
 
 	private var activeTheme: SpaceTheme {
 		model.previewedTheme ?? model.snapshot.activeTheme
@@ -272,7 +270,7 @@ private struct SidebarSpaceButton: View {
 	}
 
 	private var isPopoverOpen: Bool {
-		showingIconPicker || showingThemePicker || showingNewProfile
+		showingIconPicker || showingThemePicker
 	}
 
 	private var activeHighlighted: Bool {
@@ -341,8 +339,7 @@ private struct SidebarSpaceButton: View {
 						model.reassignSpaceProfile(space.id, to: profileID)
 					},
 					onNewProfile: {
-						newProfileName = ""
-						showingNewProfile = true
+						model.requestCreateProfile(assigningToSpaceID: space.id)
 					},
 					onNewFolder: {
 						model.createFolder(title: "New Folder", spaceID: space.id, parentFolderID: nil)
@@ -391,16 +388,6 @@ private struct SidebarSpaceButton: View {
 			)
 			.sidebarPopoverAppearance(for: space.isActive ? draftTheme : activeTheme)
 		}
-		.popover(isPresented: $showingNewProfile, arrowEdge: .top) {
-			SidebarNewProfilePopover(
-				title: "New Profile",
-				profileName: $newProfileName,
-				isPresented: $showingNewProfile
-			) { createdName in
-				model.createProfileAndAssignSpace(space.id, profileName: createdName)
-			}
-			.sidebarPopoverAppearance(for: activeTheme)
-		}
 		.onValueChange(of: model.snapshot.activeSpaceID) { _ in
 			if showingThemePicker {
 				suppressThemeCommit = true
@@ -415,7 +402,6 @@ private struct SidebarSpaceButton: View {
 			}
 			showingIconPicker = false
 			showingThemePicker = false
-			showingNewProfile = false
 		}
 	}
 }

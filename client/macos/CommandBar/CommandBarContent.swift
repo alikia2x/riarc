@@ -44,7 +44,7 @@ struct CommandBarContent: View {
 				Rectangle().fill(Color(nsColor: colors.border))
 					.frame(height: 0.5).padding(.horizontal, 11)
 				ScrollViewReader { proxy in
-					ScrollView(.vertical) {
+					ScrollView(.vertical, showsIndicators: false) {
 						VStack(spacing: 0) {
 							ForEach(Array(model.snapshot.suggestions.enumerated()), id: \.offset) { index, suggestion in
 								CommandBarSuggestionRow(

@@ -363,11 +363,26 @@ extension BrowserSessionCoordinator {
 
 	func copyCleanURLForActiveTab() {
 		guard let url = state.activeItem?.effectiveURL, !url.isEmpty else { return }
-		let cleaned = URLCleaner.clean(url)
-		copyTextToPasteboard(cleaned)
+		let output = preferences.stripTrackingParametersOnCopy ? URLCleaner.clean(url) : url
+		copyTextToPasteboard(output)
 		state.copiedCleanURLToken &+= 1
 		layout.showToast("Copied Current URL")
 		refresh()
+	}
+
+	func copyURLAsMarkdownForActiveTab(stripTrackingParameters: Bool? = nil) {
+		guard let item = state.activeItem,
+		      let rawURL = item.effectiveURL,
+		      !SidebarHeaderView.isBlankOrEmptyURL(rawURL) else {
+			return
+		}
+		let markdown = MainMenuController.formatMarkdownLink(
+			title: item.displayTitle,
+			url: rawURL,
+			stripTrackingParameters: stripTrackingParameters ?? preferences.stripTrackingParametersOnCopy
+		)
+		copyTextToPasteboard(markdown)
+		layout.showToast("Copied Markdown URL")
 	}
 
 	func showHistoryView() {

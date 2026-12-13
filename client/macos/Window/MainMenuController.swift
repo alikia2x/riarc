@@ -303,6 +303,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			modifierMaskOverride: [.command, .shift],
 			shortcutID: "openLibrary"
 		)
+		add(.toggleSplitOrientation, to: viewMenu)
 		viewMenu.addItem(NSMenuItem.separator())
 		add(.back(), to: viewMenu, shortcutID: "back")
 		add(.forward(), to: viewMenu, shortcutID: "forward")
@@ -714,14 +715,9 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			actionDelegate.menuCopyURLAsMarkdown()
 			return
 		}
-		guard let coordinator, let info = resolvedActiveURLInfo() else { return }
-		let markdown = Self.formatMarkdownLink(
-			title: info.title,
-			url: info.url,
+		coordinator?.copyURLAsMarkdownForActiveTab(
 			stripTrackingParameters: preferences.stripTrackingParametersOnCopy
 		)
-		coordinator.copyTextToPasteboard(markdown)
-		coordinator.layout.showToast("Copied Markdown URL")
 	}
 
 	@objc func selectDynamicSpace(_ sender: NSMenuItem) {
@@ -742,14 +738,21 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		coordinator?.sidebarRestoreArchivedTab(archiveID)
 	}
 
-	private func presentSettings(tab: SettingsTab?) {
+	func presentSettings(tab: SettingsTab?, orderFront: Bool = true) {
 		if let actionDelegate {
 			actionDelegate.menuOpenSettings(tab: tab)
 			return
 		}
 		let controller = SettingsWindowController.shared
 		controller.actionDelegate = settingsAdapter
-		controller.show(tab: tab)
+		if orderFront {
+			controller.show(tab: tab)
+		} else {
+			controller.viewModel.reloadFromDelegate()
+			if let tab {
+				controller.selectTab(tab, animated: false)
+			}
+		}
 	}
 }
 

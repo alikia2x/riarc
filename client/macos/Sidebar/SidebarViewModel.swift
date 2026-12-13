@@ -34,6 +34,7 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarCreatingSpaceChanged(_ isCreating: Bool)
 	func sidebarReassignSpaceProfile(_ spaceID: UUID, to profileID: UUID)
 	func sidebarCreateProfileAndAssignSpace(_ spaceID: UUID, profileName: String)
+	func sidebarRequestCreateProfile(assigningToSpaceID spaceID: UUID)
 	func sidebarDeleteSpace(_ spaceID: UUID)
 	func sidebarClearTodayTabs()
 	func sidebarTidyTodayTabs()
@@ -117,6 +118,7 @@ extension SidebarActionDelegate {
 	func sidebarCreatingSpaceChanged(_ isCreating: Bool) {}
 	func sidebarReassignSpaceProfile(_ spaceID: UUID, to profileID: UUID) {}
 	func sidebarCreateProfileAndAssignSpace(_ spaceID: UUID, profileName: String) {}
+	func sidebarRequestCreateProfile(assigningToSpaceID spaceID: UUID) {}
 	func sidebarDeleteSpace(_ spaceID: UUID) {}
 	func sidebarClearTodayTabs() {}
 	func sidebarTidyTodayTabs() {}
@@ -808,6 +810,11 @@ final class SidebarViewModel: ObservableObject {
 	func createProfileAndAssignSpace(_ spaceID: UUID, profileName: String) {
 		finishDrag()
 		delegate?.sidebarCreateProfileAndAssignSpace(spaceID, profileName: profileName)
+	}
+
+	func requestCreateProfile(assigningToSpaceID spaceID: UUID) {
+		finishDrag()
+		delegate?.sidebarRequestCreateProfile(assigningToSpaceID: spaceID)
 	}
 
 	func deleteSpace(_ spaceID: UUID) {

@@ -2,6 +2,7 @@ import AppKit
 
 final class ArcWindow: NSWindow {
 	weak var commandDelegate: WindowCommandDelegate?
+	var preferences: BrowserPreferences = .shared
 
 	init() {
 		super.init(
@@ -40,7 +41,7 @@ final class ArcWindow: NSWindow {
 		   commandDelegate?.handleEscapeKey() == true {
 			return true
 		}
-		if let command = BrowserCommand(event: event) {
+		if let command = preferences.resolvedCommand(for: event) {
 			if command == .undoWorkspace || command == .redoWorkspace {
 				if let text = firstResponder as? NSText, text.isEditable {
 					return super.performKeyEquivalent(with: event)

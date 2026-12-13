@@ -117,7 +117,7 @@ extension BrowserSessionCoordinator {
 		layout.sidebar.model.previewedTheme = nil
 		layout.sidebar.model.isCreatingSpace = false
 		guard let nextSpace = state.space(for: spaceID) else { return }
-		if state.activePeek != nil {
+		if state.activePeek != nil && preferences.dismissPeekOnSpaceSwitch {
 			dismissPeek(restoreFocus: false)
 		}
 		if state.snapshot.activeSpaceID == spaceID {
@@ -2824,12 +2824,15 @@ extension BrowserSessionCoordinator {
 		case .zoomIn, .zoomOut, .resetZoom,
 		     .toggleMuteTab, .print, .toggleDevTools:
 			return state.activeAttachedHandle != nil
-		case .copyCleanURL:
+		case .copyCleanURL, .copyURLAsMarkdown:
 			return !SidebarHeaderView.isBlankOrEmptyURL(state.activeItem?.effectiveURL ?? "")
 		case .showHistory, .showDownloads, .openLibrary:
 			return state.isActiveProfileReady
-		case .openSettings, .copyURLAsMarkdown, .toggleSplitOrientation:
-			return false
+		case .openSettings:
+			return true
+		case .toggleSplitOrientation:
+			guard let group = state.activeSplitGroup else { return false }
+			return state.splitMembers(for: group.id).count >= 2
 		}
 	}
 
@@ -3152,10 +3155,14 @@ extension BrowserSessionCoordinator {
 			showDownloadsView()
 		case .openLibrary:
 			openLibraryView()
-		case .openSettings, .copyURLAsMarkdown, .toggleSplitOrientation:
-			break
+		case .openSettings:
+			openSettingsWindow(tab: nil)
+		case .copyURLAsMarkdown:
+			copyURLAsMarkdownForActiveTab()
+		case .toggleSplitOrientation:
+			toggleActiveSplitOrientation()
 		case .quit:
-			_ = api.pointee.request_quit?()
+			requestApplicationQuit()
 		}
 	}
 
@@ -3190,6 +3197,10 @@ extension BrowserSessionCoordinator {
 			if let attached = state.activeAttachedHandle {
 				_ = api.pointee.tab_focus?(attached)
 			}
+			return true
+		}
+		if CreateProfileModalPresenter.isPresented(in: window) {
+			CreateProfileModalPresenter.dismiss(in: window)
 			return true
 		}
 		if layout.sidebar.model.isCreatingSpace {
@@ -3570,6 +3581,52 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
+	func sidebarRequestCreateProfile(assigningToSpaceID spaceID: UUID) {
+		presentCreateProfileModal(assigningToSpaceID: spaceID)
+	}
+
+	func presentCreateProfileModal(assigningToSpaceID spaceID: UUID) {
+		prepareForOverlayFocus()
+		let existingNames = state.snapshot.profiles.map(\.name)
+		CreateProfileModalPresenter.present(
+			in: window,
+			existingProfileNames: existingNames,
+			onCreate: { [weak self] createdName in
+				self?.sidebarCreateProfileAndAssignSpace(spaceID, profileName: createdName)
+			}
+		)
+	}
+
+	func openSettingsWindow(tab: SettingsTab? = nil) {
+		if let mainMenuController {
+			mainMenuController.presentSettings(tab: tab, orderFront: showWindow)
+			return
+		}
+		let controller = SettingsWindowController.shared
+		if showWindow {
+			controller.show(tab: tab)
+		} else if let tab {
+			controller.selectTab(tab, animated: false)
+		}
+	}
+
+	func requestApplicationQuit() {
+		if preferences.warnBeforeQuitting {
+			let timestamp = now()
+			if let previous = lastQuitWarningAt,
+			   timestamp.timeIntervalSince(previous) <= Self.quitWarningConfirmationWindow {
+				lastQuitWarningAt = nil
+				_ = api.pointee.request_quit?()
+			} else {
+				lastQuitWarningAt = timestamp
+				layout.showToast("Press \u{2318}Q again to quit RiArc", duration: Self.quitWarningConfirmationWindow)
+			}
+			return
+		}
+		lastQuitWarningAt = nil
+		_ = api.pointee.request_quit?()
+	}
+
 	func sidebarDeleteSpace(_ spaceID: UUID) {
 		do {
 			try deleteSpace(spaceID)
@@ -3782,7 +3839,11 @@ extension BrowserSessionCoordinator {
 	}
 
 	func sidebarAddToSplit(_ itemID: UUID, with targetItemID: UUID) {
-		addItemToSplit(itemID, with: targetItemID)
+		addItemToSplit(itemID, with: targetItemID, atSlotIndex: nil)
+	}
+
+	func sidebarAddToSplit(_ itemID: UUID, with targetItemID: UUID, atSlotIndex slotIndex: Int?) {
+		addItemToSplit(itemID, with: targetItemID, atSlotIndex: slotIndex)
 	}
 
 	func sidebarRemoveFromSplit(_ itemID: UUID) {

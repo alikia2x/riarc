@@ -8,6 +8,7 @@ enum SettingsAndMenuTests {
 		testSettingsWindowControllerAndDelegateFlow()
 		testArcMainMenuStructureDynamicSpacesArchivesAndMarkdown()
 		testCreateProfileModalValidationAndWindowPresentation()
+		testCoordinatorSettingsPeekQuitSplitAndCreateProfileWiring()
 	}
 
 	private static func makeIsolatedDefaults() -> (UserDefaults, String) {
@@ -513,5 +514,207 @@ enum SettingsAndMenuTests {
 		precondition(cancelCount == 1)
 		precondition(!CreateProfileModalPresenter.isPresented(in: window))
 		precondition(createdNames.isEmpty)
+	}
+
+	// MARK: - 6. Coordinator Wiring (Settings, Markdown, Peek, Quit, Split, Create Profile)
+
+	private enum WiringMockState {
+		static var quitCount = 0
+		static var nextTabHandle: ri_handle = 100
+	}
+
+	static func testCoordinatorSettingsPeekQuitSplitAndCreateProfileWiring() {
+		let (defaults, suiteName) = makeIsolatedDefaults()
+		defer { defaults.removePersistentDomain(forName: suiteName) }
+		let prefs = BrowserPreferences(userDefaults: defaults)
+
+		let previousMainMenu = NSApp.mainMenu
+		defer { NSApp.mainMenu = previousMainMenu }
+
+		WiringMockState.quitCount = 0
+		WiringMockState.nextTabHandle = 100
+
+		var api = makeMinimalSDKAPI()
+		api.tab_create = { _, _, outHandle in
+			WiringMockState.nextTabHandle += 1
+			outHandle?.pointee = WiringMockState.nextTabHandle
+			return RI_OK
+		}
+		api.tab_attach = { _, _ in RI_OK }
+		api.tab_detach = { _ in RI_OK }
+		api.tab_set_visible = { _, _ in RI_OK }
+		api.tab_focus = { _ in RI_OK }
+		api.request_quit = {
+			WiringMockState.quitCount += 1
+			return RI_OK
+		}
+
+		let store = try! WorkspaceStore.inMemory()
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space1 = SpaceRecord(profileID: profile.id, name: "Personal", sortOrder: 0)
+		let space2 = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 1)
+		let pinnedTab = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space1.id,
+			section: .pinned,
+			kind: .tab,
+			title: "RiArc Docs",
+			anchorURL: "https://riarc.app/docs",
+			currentURL: "https://riarc.app/docs?utm_source=test&id=7",
+			sortOrder: 0
+		)
+		let tabB = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space1.id,
+			section: .today,
+			kind: .tab,
+			title: "Second",
+			currentURL: "https://example.org/second",
+			sortOrder: 0
+		)
+		let tabC = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space1.id,
+			section: .today,
+			kind: .tab,
+			title: "Third",
+			currentURL: "https://example.org/third",
+			sortOrder: 1
+		)
+		var seededSpace1 = space1
+		seededSpace1.activeItemID = pinnedTab.id
+		try! store.applyImport(
+			profiles: [profile],
+			spaces: [seededSpace1, space2],
+			items: [pinnedTab, tabB, tabC],
+			setActiveSpaceID: seededSpace1.id
+		)
+
+		var currentClock = Date(timeIntervalSince1970: 10_000)
+		var copiedTexts: [String] = []
+
+		withUnsafePointer(to: &api) { ptr in
+			let coordinator = BrowserSessionCoordinator(
+				api: ptr,
+				store: store,
+				showWindow: false,
+				preferences: prefs,
+				now: { currentClock },
+				copyTextToPasteboard: { copiedTexts.append($0) }
+			)
+			defer { coordinator.stop() }
+
+			// 1. .openSettings is enabled and populates SettingsWindowController.shared without forcing window front.
+			precondition(coordinator.canPerform(.openSettings))
+			coordinator.perform(.openSettings)
+			precondition(SettingsWindowController.shared.actionDelegate != nil)
+			precondition(SettingsWindowController.shared.viewModel.profiles.count == 1)
+
+			// 2. .copyURLAsMarkdown obeys preferences.stripTrackingParametersOnCopy.
+			precondition(coordinator.canPerform(.copyURLAsMarkdown))
+			coordinator.perform(.copyURLAsMarkdown)
+			precondition(copiedTexts.last == "[RiArc Docs](https://riarc.app/docs?id=7)")
+			prefs.stripTrackingParametersOnCopy = false
+			coordinator.perform(.copyURLAsMarkdown)
+			precondition(copiedTexts.last == "[RiArc Docs](https://riarc.app/docs?utm_source=test&id=7)")
+			prefs.stripTrackingParametersOnCopy = true
+
+			// 3. BrowserPreferences Peek policy checks.
+			precondition(coordinator.shouldRoutePopupToPeek(dispositionCode: 3, targetURL: "https://other.example/", sourceItem: tabB))
+			prefs.peekOnShiftClick = false
+			precondition(!coordinator.shouldRoutePopupToPeek(dispositionCode: 3, targetURL: "https://other.example/", sourceItem: tabB))
+			prefs.peekOnShiftClick = true
+
+			precondition(coordinator.shouldRouteToPeekOnNavigationPolicy(targetURL: "https://external.example/", sourceItem: pinnedTab))
+			precondition(coordinator.shouldRoutePopupToPeek(dispositionCode: 0, targetURL: "https://external.example/", sourceItem: pinnedTab))
+			prefs.peekFromPinnedAndFavorites = false
+			precondition(!coordinator.shouldRouteToPeekOnNavigationPolicy(targetURL: "https://external.example/", sourceItem: pinnedTab))
+			precondition(!coordinator.shouldRoutePopupToPeek(dispositionCode: 0, targetURL: "https://external.example/", sourceItem: pinnedTab))
+			prefs.peekFromPinnedAndFavorites = true
+
+			// Peek dismiss-on-space-switch preference.
+			coordinator.presentPeek(
+				handle: 500,
+				profileID: profile.id,
+				sourceItemID: pinnedTab.id,
+				url: "https://external.example/",
+				title: "External"
+			)
+			precondition(coordinator.state.activePeek != nil)
+			prefs.dismissPeekOnSpaceSwitch = false
+			coordinator.switchToSpace(space2.id)
+			precondition(coordinator.state.activePeek != nil, "Peek must stay open when dismissPeekOnSpaceSwitch is false")
+			prefs.dismissPeekOnSpaceSwitch = true
+			coordinator.switchToSpace(space1.id)
+			precondition(coordinator.state.activePeek == nil, "Peek must dismiss on space switch when dismissPeekOnSpaceSwitch is true")
+
+			// 4. Warn-before-quit confirmation window.
+			prefs.warnBeforeQuitting = true
+			coordinator.perform(.quit)
+			precondition(WiringMockState.quitCount == 0, "first Cmd+Q with warnBeforeQuitting must warn without quitting")
+			currentClock = currentClock.addingTimeInterval(3.5)
+			coordinator.perform(.quit)
+			precondition(WiringMockState.quitCount == 0, "expired confirmation window must warn again without quitting")
+			currentClock = currentClock.addingTimeInterval(1.0)
+			coordinator.perform(.quit)
+			precondition(WiringMockState.quitCount == 1, "second Cmd+Q within confirmation window must quit")
+			prefs.warnBeforeQuitting = false
+			coordinator.perform(.quit)
+			precondition(WiringMockState.quitCount == 2, "Cmd+Q without warnBeforeQuitting must quit immediately")
+
+			// 5. Slot-indexed split insertion and .toggleSplitOrientation persistence.
+			precondition(!coordinator.canPerform(.toggleSplitOrientation))
+			coordinator.sidebarAddToSplit(tabB.id, with: tabC.id, atSlotIndex: 0)
+			let group = coordinator.state.splitGroup(forItem: tabB.id)!
+			precondition(coordinator.state.splitMembers(for: group.id).map(\.id) == [tabB.id, tabC.id],
+			             "atSlotIndex 0 must place dragged tab in slot 0 before target tab")
+			coordinator.activateItem(tabB.id)
+			precondition(coordinator.canPerform(.toggleSplitOrientation))
+			precondition(coordinator.state.activeSplitGroup?.orientation == .horizontal)
+			coordinator.perform(.toggleSplitOrientation)
+			precondition(coordinator.state.activeSplitGroup?.orientation == .vertical)
+			let reloaded = try! store.loadSnapshot()
+			precondition(reloaded.splitGroups.first(where: { $0.id == group.id })?.orientation == .vertical)
+			coordinator.perform(.toggleSplitOrientation)
+			precondition(coordinator.state.activeSplitGroup?.orientation == .horizontal)
+
+			// 6. Space Set Profile > New Profile… presents CreateProfileModalPresenter and ESC dismisses it.
+			coordinator.sidebarRequestCreateProfile(assigningToSpaceID: space1.id)
+			precondition(CreateProfileModalPresenter.isPresented(in: coordinator.window))
+			precondition(coordinator.handleEscapeKey())
+			precondition(!CreateProfileModalPresenter.isPresented(in: coordinator.window))
+
+			// 7. Custom shortcut overrides resolve cleanly and suppress old default binding.
+			let defaultToggleEvent = NSEvent.keyEvent(
+				with: .keyDown,
+				location: .zero,
+				modifierFlags: .command,
+				timestamp: 0,
+				windowNumber: 0,
+				context: nil,
+				characters: "s",
+				charactersIgnoringModifiers: "s",
+				isARepeat: false,
+				keyCode: 1
+			)!
+			let customToggleEvent = NSEvent.keyEvent(
+				with: .keyDown,
+				location: .zero,
+				modifierFlags: [.command, .option],
+				timestamp: 0,
+				windowNumber: 0,
+				context: nil,
+				characters: "b",
+				charactersIgnoringModifiers: "b",
+				isARepeat: false,
+				keyCode: 11
+			)!
+			precondition(prefs.resolvedCommand(for: defaultToggleEvent) == .toggleSidebar)
+			prefs.setCustomShortcut(ShortcutBinding(keyEquivalent: "b", modifiers: [.command, .option]), for: "toggleSidebar")
+			precondition(prefs.resolvedCommand(for: defaultToggleEvent) == nil,
+			             "rebound command must not still trigger from its old default shortcut")
+			precondition(prefs.resolvedCommand(for: customToggleEvent) == .toggleSidebar,
+			             "custom shortcut must resolve to the rebound command")
+		}
 	}
 }

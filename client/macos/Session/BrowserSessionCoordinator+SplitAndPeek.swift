@@ -63,6 +63,9 @@ extension BrowserSessionCoordinator {
 		sourceItem: SidebarItemRecord,
 		sourceVisibleURL: String? = nil
 	) -> Bool {
+		guard preferences.peekFromPinnedAndFavorites else {
+			return false
+		}
 		guard sourceItem.section == .pinned || sourceItem.section == .favorite else {
 			return false
 		}
@@ -75,13 +78,14 @@ extension BrowserSessionCoordinator {
 		sourceItem: SidebarItemRecord?,
 		sourceVisibleURL: String? = nil
 	) -> Bool {
-		// WindowOpenDisposition::NEW_WINDOW (code == 3, Shift-click) always opens in Peek.
+		// WindowOpenDisposition::NEW_WINDOW (code == 3, Shift-click) opens in Peek when enabled.
 		if dispositionCode == 3 {
-			return true
+			return preferences.peekOnShiftClick
 		}
 		// target="_blank" (NEW_FOREGROUND_TAB = 0, NEW_BACKGROUND_TAB = 1) on external links
-		// from Pinned or Favorite tabs opens in Peek.
+		// from Pinned or Favorite tabs opens in Peek when enabled.
 		if dispositionCode == 0 || dispositionCode == 1,
+		   preferences.peekFromPinnedAndFavorites,
 		   let sourceItem,
 		   sourceItem.section == .pinned || sourceItem.section == .favorite {
 			return isExternalHost(targetURL, relativeTo: sourceItem, sourceVisibleURL: sourceVisibleURL)
@@ -268,7 +272,8 @@ extension BrowserSessionCoordinator {
 			return
 		}
 		let canOpenInSplit: Bool = {
-			guard let active = state.activeItem,
+			guard preferences.peekAllowPromoteToSplit,
+			      let active = state.activeItem,
 			      active.section != .favorite,
 			      active.spaceID != nil else { return false }
 			if let group = state.splitGroup(forItem: active.id) {
@@ -291,7 +296,8 @@ extension BrowserSessionCoordinator {
 
 	func copyPeekURL() {
 		guard let peek = state.activePeek, !peek.url.isEmpty else { return }
-		copyTextToPasteboard(URLCleaner.clean(peek.url))
+		let output = preferences.stripTrackingParametersOnCopy ? URLCleaner.clean(peek.url) : peek.url
+		copyTextToPasteboard(output)
 		layout.showToast("Copied Current URL")
 	}
 
@@ -403,6 +409,9 @@ extension BrowserSessionCoordinator {
 	@discardableResult
 	func promotePeekToSplit() -> SidebarItemRecord? {
 		guard let peek = state.activePeek else { return nil }
+		guard preferences.peekAllowPromoteToSplit else {
+			return promotePeekToTodayTab()
+		}
 		guard let anchorItem = state.activeItem,
 		      anchorItem.kind == .tab,
 		      anchorItem.section != .favorite,
@@ -683,7 +692,7 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
-	func addItemToSplit(_ itemID: UUID, with targetItemID: UUID) {
+	func addItemToSplit(_ itemID: UUID, with targetItemID: UUID, atSlotIndex slotIndex: Int? = nil) {
 		guard itemID != targetItemID,
 		      let dragged = state.item(for: itemID),
 		      let target = state.item(for: targetItemID),
@@ -700,7 +709,7 @@ extension BrowserSessionCoordinator {
 				guard currentMembers.count < SplitGroupRecord.maxPaneCount,
 				      !currentMembers.contains(where: { $0.id == itemID }) else { return }
 				let previousMembers = currentMembers.map(\.id)
-				let insertionIndex = previousMembers.count
+				let insertionIndex = slotIndex.map { max(0, min($0, previousMembers.count)) } ?? previousMembers.count
 				_ = try store.addItemToSplitGroup(groupID: existingGroup.id, itemID: itemID, at: insertionIndex)
 				try reloadSnapshot()
 				undoStack.record(
@@ -712,9 +721,10 @@ extension BrowserSessionCoordinator {
 					)
 				)
 			} else {
-				let group = try store.createSplitGroup(itemIDs: [targetItemID, itemID], createdAt: now())
+				let orderedIDs = (slotIndex == 0) ? [itemID, targetItemID] : [targetItemID, itemID]
+				let group = try store.createSplitGroup(itemIDs: orderedIDs, createdAt: now())
 				try reloadSnapshot()
-				undoStack.record(.createdSplitGroup(group: group, memberIDs: [targetItemID, itemID]))
+				undoStack.record(.createdSplitGroup(group: group, memberIDs: orderedIDs))
 			}
 			if let activeID = state.activeItem?.id,
 			   let activeGroup = state.splitGroup(forItem: activeID),
@@ -776,6 +786,28 @@ extension BrowserSessionCoordinator {
 		} catch {
 			reportStoreError(error, operation: "update split ratios")
 		}
+	}
+
+	func updateSplitOrientation(groupID: UUID, orientation: SplitOrientation) {
+		do {
+			let updated = try store.updateSplitOrientation(groupID: groupID, orientation: orientation)
+			state.updateSplitGroupInMemory(groupID) { $0.orientation = updated.orientation }
+			if state.activeSplitGroup?.id == groupID {
+				syncStagePanesOnly()
+			}
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "update split orientation")
+		}
+	}
+
+	func toggleActiveSplitOrientation() {
+		guard let group = state.activeSplitGroup,
+		      state.splitMembers(for: group.id).count >= 2 else {
+			return
+		}
+		let nextOrientation: SplitOrientation = (group.orientation == .horizontal) ? .vertical : .horizontal
+		updateSplitOrientation(groupID: group.id, orientation: nextOrientation)
 	}
 
 	// MARK: - Stage Multi-Pane Attachment Helpers

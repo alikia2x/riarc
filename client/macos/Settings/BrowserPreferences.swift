@@ -415,7 +415,8 @@ final class BrowserPreferences: ObservableObject {
 		ShortcutCommandDescriptor(
 			id: "copyURLAsMarkdown",
 			title: "Copy URL as Markdown",
-			defaultBinding: ShortcutBinding(keyEquivalent: "c", modifiers: [.command, .option, .shift])
+			defaultBinding: ShortcutBinding(keyEquivalent: "c", modifiers: [.command, .option, .shift]),
+			command: .copyURLAsMarkdown
 		),
 		ShortcutCommandDescriptor(
 			id: "find",
@@ -489,7 +490,8 @@ final class BrowserPreferences: ObservableObject {
 		ShortcutCommandDescriptor(
 			id: "openSettings",
 			title: "Open Settings",
-			defaultBinding: ShortcutBinding(keyEquivalent: ",", modifiers: .command)
+			defaultBinding: ShortcutBinding(keyEquivalent: ",", modifiers: .command),
+			command: .openSettings
 		),
 		ShortcutCommandDescriptor(
 			id: "togglePinActiveTab",
@@ -794,6 +796,32 @@ final class BrowserPreferences: ObservableObject {
 			let haystack = descriptor.title.lowercased() + " " + effectiveBinding(for: descriptor).searchableTokens
 			return terms.allSatisfy { haystack.contains($0) }
 		}
+	}
+
+	func resolvedCommand(for event: NSEvent) -> BrowserCommand? {
+		guard hasCustomShortcuts else {
+			return BrowserCommand(event: event)
+		}
+		if let recorded = ShortcutBinding(event: event) {
+			for descriptor in Self.defaultShortcutDescriptors {
+				guard descriptor.isCustomizable,
+				      let custom = customShortcuts[descriptor.id],
+				      custom.isAssigned,
+				      custom == recorded,
+				      let command = descriptor.command else {
+					continue
+				}
+				return command
+			}
+		}
+		guard let defaultCommand = BrowserCommand(event: event) else {
+			return nil
+		}
+		if let descriptor = Self.defaultShortcutDescriptors.first(where: { $0.command == defaultCommand }),
+		   isCustomized(commandID: descriptor.id) {
+			return nil
+		}
+		return defaultCommand
 	}
 
 	// MARK: - Reset All

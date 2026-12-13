@@ -6,7 +6,11 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	let state = WorkspaceSessionState()
 	let faviconStoreFactory: (UnsafePointer<ri_api_v2>, ri_handle) -> FaviconStore
 	let now: () -> Date
+	let preferences: BrowserPreferences
 	let copyTextToPasteboard: (String) -> Void
+	var mainMenuController: MainMenuController?
+	var lastQuitWarningAt: Date?
+	static let quitWarningConfirmationWindow: TimeInterval = 2.5
 	var autoArchiveTimer: Timer?
 	let scriptTracker = JavaScriptRequestTracker()
 	let tabSleepManager: TabSleepManager
@@ -118,6 +122,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		api: UnsafePointer<ri_api_v2>,
 		store: WorkspaceStore,
 		showWindow: Bool = true,
+		preferences: BrowserPreferences = .shared,
 		faviconStoreFactory: ((UnsafePointer<ri_api_v2>, ri_handle) -> FaviconStore)? = nil,
 		now: @escaping () -> Date = Date.init,
 		copyTextToPasteboard: @escaping (String) -> Void = { text in
@@ -129,6 +134,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		self.api = api
 		self.store = store
 		self.showWindow = showWindow
+		self.preferences = preferences
 		self.faviconStoreFactory = faviconStoreFactory ?? { FaviconStore(api: $0, profile: $1) }
 		self.now = now
 		self.copyTextToPasteboard = copyTextToPasteboard
@@ -209,6 +215,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 
 		window.contentView = layout
+		window.preferences = preferences
 		layout.layoutSubtreeIfNeeded()
 		window.placeTrafficLights(in: layout.sidebar)
 		window.commandDelegate = self
@@ -254,7 +261,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			window.makeKeyAndOrderFront(nil)
 			NSApp.activate(ignoringOtherApps: true)
 		}
-		MainMenuController.install(with: self)
+		mainMenuController = MainMenuController.install(with: self, preferences: preferences)
 		start()
 	}
 
@@ -285,6 +292,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		state.clearRemovedSDKDownloads()
 		tabExemptions.removeAll()
 		undoStack.clear()
+		lastQuitWarningAt = nil
+		CreateProfileModalPresenter.dismiss(in: window)
 		cancelContextMenu()
 		speechController.stop()
 		if isAnyOmnibarOpen {
