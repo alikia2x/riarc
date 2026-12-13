@@ -13,6 +13,8 @@ struct SidebarCreateSpaceView: View {
 	@State private var newProfileName = ""
 	@State private var showingIconPicker = false
 	@State private var showingThemePicker = false
+	@State private var iconButtonHovered = false
+	@State private var themeRowHovered = false
 
 	private var colors: BrowserColors {
 		SidebarAppearance.adaptiveColors(for: draftTheme, systemColorScheme: colorScheme)
@@ -43,7 +45,10 @@ struct SidebarCreateSpaceView: View {
 		if draftTheme.style != .default, let first = draftTheme.colors.first {
 			return (first.red, first.green, first.blue)
 		}
-		return (0.56, 0.55, 0.96)
+		if colors.isDark {
+			return (0.19, 0.24, 0.76)
+		}
+		return (0.34, 0.37, 0.89)
 	}
 
 	private var createButtonFill: Color {
@@ -54,7 +59,21 @@ struct SidebarCreateSpaceView: View {
 	private var createButtonForeground: Color {
 		let rgb = createButtonRGB
 		let luminance = BrowserAppearance.relativeLuminance(r: rgb.r, g: rgb.g, b: rgb.b)
-		return luminance > 0.34 ? Color(white: 0.08) : .white
+		return luminance > 0.38 ? Color(white: 0.08) : .white
+	}
+
+	private var inputSurfaceFill: Color {
+		if colors.isDark {
+			return Color.white.opacity(0.085)
+		}
+		return Color.white.opacity(0.72)
+	}
+
+	private var inputSurfaceBorder: Color {
+		if colors.isDark {
+			return Color.white.opacity(0.08)
+		}
+		return Color.black.opacity(0.08)
 	}
 
 	var body: some View {
@@ -85,37 +104,62 @@ struct SidebarCreateSpaceView: View {
 							if selectedIcon.isEmpty {
 								Image(systemName: "plus")
 									.font(.system(size: 11, weight: .medium))
-									.foregroundColor(Color(white: 0.25))
+									.foregroundColor(Color(nsColor: iconButtonHovered ? colors.text : colors.secondaryText))
 									.frame(width: 22, height: 22)
+									.background(
+										RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+											.fill(iconButtonHovered ? Color(nsColor: colors.hover) : Color.clear)
+									)
 									.overlay(
-										RoundedRectangle(cornerRadius: 5)
+										RoundedRectangle(cornerRadius: 5.5, style: .continuous)
 											.strokeBorder(
-												Color(white: 0.35).opacity(0.65),
+												Color(nsColor: colors.secondaryText).opacity(iconButtonHovered ? 0.85 : 0.55),
 												style: StrokeStyle(lineWidth: 1, dash: [2.5, 2])
 											)
 									)
 							} else {
-								SidebarSpaceIconView(iconName: selectedIcon, size: 13, color: Color(white: 0.12))
-									.frame(width: 22, height: 22)
-									.background(RoundedRectangle(cornerRadius: 5).fill(Color.black.opacity(0.06)))
+								SidebarSpaceIconView(
+									iconName: selectedIcon,
+									size: 13.5,
+									weight: .semibold,
+									color: Color(nsColor: colors.text)
+								)
+								.frame(width: 22, height: 22)
+								.background(
+									RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+										.fill(Color(nsColor: iconButtonHovered ? colors.selected : colors.hover))
+								)
 							}
 						}
-						.contentShape(RoundedRectangle(cornerRadius: 5))
+						.contentShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
 					}
 					.buttonStyle(.plain)
 					.focusable(false)
+					.onHover { iconButtonHovered = $0 }
 					.help("Choose Space Icon")
 					.accessibilityLabel(Text("Choose Space Icon"))
-					.popover(isPresented: $showingIconPicker, arrowEdge: .trailing) {
-						SidebarSpaceIconPickerPopover(selectedIcon: $selectedIcon) { symbol in
-							selectedIcon = symbol
-							showingIconPicker = false
-						}
+					.popover(isPresented: $showingIconPicker, arrowEdge: .bottom) {
+						SidebarIconPickerPopover(
+							selectedIcon: $selectedIcon,
+							showsReset: !selectedIcon.isEmpty,
+							theme: draftTheme,
+							onSelect: { symbol in
+								selectedIcon = symbol
+								showingIconPicker = false
+							},
+							onReset: {
+								selectedIcon = ""
+								showingIconPicker = false
+							}
+						)
 					}
 
-					CreateSpaceLightTextField(
+					CreateSpaceAdaptiveTextField(
 						text: $name,
 						placeholder: "Space name...",
+						isDark: colors.isDark,
+						textColor: colors.text,
+						placeholderColor: colors.placeholder,
 						autoFocus: true,
 						onSubmit: { submitIfValid() },
 						onCancel: { model.cancelCreateSpace() }
@@ -126,14 +170,13 @@ struct SidebarCreateSpaceView: View {
 				.padding(.horizontal, 10)
 				.frame(height: 36)
 				.background(
-					RoundedRectangle(cornerRadius: 10)
-						.fill(Color.white.opacity(0.95))
+					RoundedRectangle(cornerRadius: 10, style: .continuous)
+						.fill(inputSurfaceFill)
 				)
 				.overlay(
-					RoundedRectangle(cornerRadius: 10)
-						.strokeBorder(Color.black.opacity(0.08), lineWidth: 0.5)
+					RoundedRectangle(cornerRadius: 10, style: .continuous)
+						.strokeBorder(inputSurfaceBorder, lineWidth: 0.5)
 				)
-				.environment(\.colorScheme, .light)
 
 				HStack(spacing: 8) {
 					Image(systemName: "face.smiling")
@@ -145,12 +188,11 @@ struct SidebarCreateSpaceView: View {
 						.font(.system(size: 13, weight: .semibold))
 						.foregroundColor(Color(nsColor: colors.text))
 
-					CreateSpaceProfileMenuButton(
+					CreateSpaceProfilePill(
 						title: selectedProfileName,
 						profiles: model.snapshot.profiles,
 						selectedProfileID: resolvedSelectedProfileID,
-						foreground: colors.text,
-						pillFill: colors.isDark ? NSColor(white: 1.0, alpha: 0.13) : NSColor(white: 0.0, alpha: 0.08),
+						colors: colors,
 						onSelectProfile: { profileID in
 							creatingNewProfile = false
 							selectedProfileID = profileID
@@ -160,26 +202,30 @@ struct SidebarCreateSpaceView: View {
 							newProfileName = ""
 						}
 					)
-					.fixedSize()
 
 					Spacer(minLength: 4)
 
-					Image(systemName: "info.circle")
-						.font(.system(size: 12.5))
-						.foregroundColor(Color(nsColor: colors.secondaryText))
-						.help("Spaces sharing a Profile share cookies, logins, and browsing history.")
+					ProfileInfoTooltipTrigger(
+						foreground: colors.secondaryText,
+						hoverForeground: colors.text,
+						dismissToken: model.popoverDismissToken
+					)
+					.frame(width: 20, height: 20)
 				}
 				.padding(.horizontal, 10)
 				.frame(height: 36)
 				.background(
-					RoundedRectangle(cornerRadius: 10)
+					RoundedRectangle(cornerRadius: 10, style: .continuous)
 						.fill(Color(nsColor: colors.location))
 				)
 
 				if creatingNewProfile {
-					CreateSpaceLightTextField(
+					CreateSpaceAdaptiveTextField(
 						text: $newProfileName,
 						placeholder: "New profile name...",
+						isDark: colors.isDark,
+						textColor: colors.text,
+						placeholderColor: colors.placeholder,
 						autoFocus: true,
 						onSubmit: { submitIfValid() },
 						onCancel: { creatingNewProfile = false }
@@ -189,14 +235,13 @@ struct SidebarCreateSpaceView: View {
 					.padding(.horizontal, 10)
 					.frame(height: 34)
 					.background(
-						RoundedRectangle(cornerRadius: 9)
-							.fill(Color.white.opacity(0.95))
+						RoundedRectangle(cornerRadius: 9, style: .continuous)
+							.fill(inputSurfaceFill)
 					)
 					.overlay(
-						RoundedRectangle(cornerRadius: 9)
-							.strokeBorder(Color.black.opacity(0.08), lineWidth: 0.5)
+						RoundedRectangle(cornerRadius: 9, style: .continuous)
+							.strokeBorder(inputSurfaceBorder, lineWidth: 0.5)
 					)
-					.environment(\.colorScheme, .light)
 				}
 
 				Button {
@@ -210,18 +255,28 @@ struct SidebarCreateSpaceView: View {
 						Text("Choose a Theme")
 							.font(.system(size: 13, weight: .semibold))
 							.foregroundColor(Color(nsColor: colors.text))
-						Spacer(minLength: 0)
+						Spacer(minLength: 4)
+						if draftTheme.style != .default {
+							Circle()
+								.fill(SidebarAppearance.swatchColor(for: draftTheme))
+								.frame(width: 14, height: 14)
+								.overlay(
+									Circle()
+										.strokeBorder(Color(nsColor: colors.border), lineWidth: 0.75)
+								)
+						}
 					}
 					.padding(.horizontal, 10)
 					.frame(height: 36)
 					.background(
-						RoundedRectangle(cornerRadius: 10)
-							.fill(Color(nsColor: colors.location))
+						RoundedRectangle(cornerRadius: 10, style: .continuous)
+							.fill(Color(nsColor: themeRowHovered ? colors.locationHover : colors.location))
 					)
-					.contentShape(RoundedRectangle(cornerRadius: 10))
+					.contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 				}
 				.buttonStyle(.plain)
 				.focusable(false)
+				.onHover { themeRowHovered = $0 }
 				.popover(isPresented: $showingThemePicker, arrowEdge: .trailing) {
 					SidebarThemePickerPopover(
 						theme: $draftTheme,
@@ -229,6 +284,7 @@ struct SidebarCreateSpaceView: View {
 							model.previewTheme(updated)
 						}
 					)
+					.sidebarPopoverAppearance(for: draftTheme)
 				}
 			}
 			.padding(.top, 4)
@@ -241,19 +297,19 @@ struct SidebarCreateSpaceView: View {
 				} label: {
 					Text("Create Space")
 						.font(.system(size: 13, weight: .semibold))
-						.foregroundColor(createButtonForeground)
+						.foregroundColor(createButtonForeground.opacity(canSubmit ? 1.0 : 0.58))
 						.frame(maxWidth: .infinity)
 						.frame(height: 36)
 						.background(
-							RoundedRectangle(cornerRadius: 10)
+							RoundedRectangle(cornerRadius: 10, style: .continuous)
 								.fill(createButtonFill)
-								.opacity(canSubmit ? 1.0 : 0.70)
+								.opacity(canSubmit ? 1.0 : 0.62)
 						)
 						.overlay(
-							RoundedRectangle(cornerRadius: 10)
-								.strokeBorder(Color(nsColor: colors.border), lineWidth: 0.75)
+							RoundedRectangle(cornerRadius: 10, style: .continuous)
+								.strokeBorder(Color(nsColor: colors.border).opacity(0.65), lineWidth: 0.5)
 						)
-						.contentShape(RoundedRectangle(cornerRadius: 10))
+						.contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 				}
 				.buttonStyle(.plain)
 				.disabled(!canSubmit)
@@ -264,7 +320,7 @@ struct SidebarCreateSpaceView: View {
 				}
 				.buttonStyle(.plain)
 				.font(.system(size: 12.5, weight: .medium))
-				.foregroundColor(Color(nsColor: colors.text).opacity(0.75))
+				.foregroundColor(Color(nsColor: colors.text).opacity(0.72))
 			}
 			.padding(.bottom, 6)
 		}
@@ -295,9 +351,12 @@ struct SidebarCreateSpaceView: View {
 	}
 }
 
-private struct CreateSpaceLightTextField: NSViewRepresentable {
+private struct CreateSpaceAdaptiveTextField: NSViewRepresentable {
 	@Binding var text: String
 	let placeholder: String
+	let isDark: Bool
+	let textColor: NSColor
+	let placeholderColor: NSColor
 	let autoFocus: Bool
 	let onSubmit: () -> Void
 	let onCancel: () -> Void
@@ -307,22 +366,13 @@ private struct CreateSpaceLightTextField: NSViewRepresentable {
 	}
 
 	func makeNSView(context: Context) -> NSTextField {
-		let field = AccessibleLightTextField(frame: .zero)
-		field.appearance = NSAppearance(named: .aqua)
+		let field = AccessibleAdaptiveTextField(frame: .zero)
 		field.isBordered = false
 		field.drawsBackground = false
 		field.focusRingType = .none
 		field.isEditable = true
 		field.isSelectable = true
-		field.font = .systemFont(ofSize: 13, weight: .regular)
-		field.textColor = NSColor(white: 0.08, alpha: 1.0)
-		field.placeholderAttributedString = NSAttributedString(
-			string: placeholder,
-			attributes: [
-				.foregroundColor: NSColor(white: 0.0, alpha: 0.42),
-				.font: NSFont.systemFont(ofSize: 13, weight: .regular)
-			]
-		)
+		field.font = .systemFont(ofSize: 13.5, weight: .regular)
 		field.lineBreakMode = .byTruncatingTail
 		field.cell?.usesSingleLineMode = true
 		field.cell?.isScrollable = true
@@ -330,13 +380,14 @@ private struct CreateSpaceLightTextField: NSViewRepresentable {
 		field.onAccessibilityValueChanged = { [weak coordinator = context.coordinator] value in
 			coordinator?.syncText(value)
 		}
+		applyStyle(to: field)
 		field.stringValue = text
 		if autoFocus {
 			DispatchQueue.main.async {
 				guard let window = field.window, !field.isHiddenOrHasHiddenAncestor else { return }
 				window.makeFirstResponder(field)
 				if let editor = field.currentEditor() as? NSTextView {
-					editor.insertionPointColor = NSColor(white: 0.08, alpha: 1.0)
+					editor.insertionPointColor = .controlAccentColor
 				}
 			}
 		}
@@ -345,6 +396,7 @@ private struct CreateSpaceLightTextField: NSViewRepresentable {
 
 	func updateNSView(_ nsView: NSTextField, context: Context) {
 		context.coordinator.parent = self
+		applyStyle(to: nsView)
 		let isComposing = (nsView.currentEditor() as? NSTextView)?.hasMarkedText() == true
 		if !isComposing && nsView.stringValue != text {
 			nsView.stringValue = text
@@ -356,18 +408,37 @@ private struct CreateSpaceLightTextField: NSViewRepresentable {
 					guard let win = nsView.window, !nsView.isHiddenOrHasHiddenAncestor else { return }
 					win.makeFirstResponder(nsView)
 					if let editor = nsView.currentEditor() as? NSTextView {
-						editor.insertionPointColor = NSColor(white: 0.08, alpha: 1.0)
+						editor.insertionPointColor = .controlAccentColor
 					}
 				}
 			}
 		}
 	}
 
+	private func applyStyle(to field: NSTextField) {
+		let targetAppearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+		if field.appearance?.name != targetAppearance?.name {
+			field.appearance = targetAppearance
+		}
+		field.textColor = textColor
+		field.placeholderAttributedString = NSAttributedString(
+			string: placeholder,
+			attributes: [
+				.foregroundColor: placeholderColor,
+				.font: NSFont.systemFont(ofSize: 13.5, weight: .regular)
+			]
+		)
+		if let editor = field.currentEditor() as? NSTextView {
+			editor.textColor = textColor
+			editor.insertionPointColor = .controlAccentColor
+		}
+	}
+
 	final class Coordinator: NSObject, NSTextFieldDelegate {
-		var parent: CreateSpaceLightTextField
+		var parent: CreateSpaceAdaptiveTextField
 		var didInitialFocus = false
 
-		init(_ parent: CreateSpaceLightTextField) {
+		init(_ parent: CreateSpaceAdaptiveTextField) {
 			self.parent = parent
 		}
 
@@ -407,7 +478,7 @@ private struct CreateSpaceLightTextField: NSViewRepresentable {
 	}
 }
 
-private final class AccessibleLightTextField: NSTextField {
+private final class AccessibleAdaptiveTextField: NSTextField {
 	var onAccessibilityValueChanged: ((String) -> Void)?
 
 	override func setAccessibilityValue(_ accessibilityValue: Any?) {
@@ -416,12 +487,57 @@ private final class AccessibleLightTextField: NSTextField {
 	}
 }
 
-private struct CreateSpaceProfileMenuButton: NSViewRepresentable {
+private struct CreateSpaceProfilePill: View {
 	let title: String
 	let profiles: [ProfileRecord]
 	let selectedProfileID: UUID?
-	let foreground: NSColor
-	let pillFill: NSColor
+	let colors: BrowserColors
+	let onSelectProfile: (UUID) -> Void
+	let onNewProfile: () -> Void
+
+	@State private var hovered = false
+
+	private var pillFill: Color {
+		if colors.isDark {
+			return Color.white.opacity(hovered ? 0.16 : 0.11)
+		}
+		return Color.black.opacity(hovered ? 0.11 : 0.07)
+	}
+
+	var body: some View {
+		HStack(spacing: 4) {
+			Text(title)
+				.font(.system(size: 12, weight: .semibold))
+				.foregroundColor(Color(nsColor: colors.text))
+				.lineLimit(1)
+
+			Image(systemName: "chevron.down")
+				.font(.system(size: 9, weight: .semibold))
+				.foregroundColor(Color(nsColor: colors.secondaryText))
+		}
+		.padding(.horizontal, 9)
+		.frame(height: 24)
+		.background(
+			Capsule(style: .continuous)
+				.fill(pillFill)
+		)
+		.overlay(
+			ProfileMenuHitTarget(
+				title: title,
+				profiles: profiles,
+				selectedProfileID: selectedProfileID,
+				onSelectProfile: onSelectProfile,
+				onNewProfile: onNewProfile
+			)
+		)
+		.onHover { hovered = $0 }
+	}
+}
+
+private struct ProfileMenuHitTarget: NSViewRepresentable {
+	let title: String
+	let profiles: [ProfileRecord]
+	let selectedProfileID: UUID?
 	let onSelectProfile: (UUID) -> Void
 	let onNewProfile: () -> Void
 
@@ -432,50 +548,24 @@ private struct CreateSpaceProfileMenuButton: NSViewRepresentable {
 	func makeNSView(context: Context) -> NSButton {
 		let button = NSButton(frame: .zero)
 		button.isBordered = false
-		button.bezelStyle = .regularSquare
+		button.isTransparent = true
+		button.title = ""
 		button.focusRingType = .none
-		button.imagePosition = .imageTrailing
-		button.wantsLayer = true
-		button.layer?.cornerRadius = 6
 		button.target = context.coordinator
 		button.action = #selector(Coordinator.openMenu(_:))
-		updateButton(button)
+		button.setAccessibilityLabel("Profile: \(title)")
 		return button
 	}
 
 	func updateNSView(_ nsView: NSButton, context: Context) {
 		context.coordinator.parent = self
-		updateButton(nsView)
-	}
-
-	private func updateButton(_ button: NSButton) {
-		let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-		let attr = NSAttributedString(
-			string: "  \(title) ",
-			attributes: [
-				.font: font,
-				.foregroundColor: foreground
-			]
-		)
-		button.attributedTitle = attr
-		let chevron = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
-			.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold))
-		button.image = chevron
-		button.contentTintColor = foreground
-		button.layer?.backgroundColor = pillFill.cgColor
-		button.sizeToFit()
-		var size = button.frame.size
-		size.width += 8
-		size.height = 24
-		button.frame.size = size
-		button.invalidateIntrinsicContentSize()
-		button.setAccessibilityLabel("Profile: \(title)")
+		nsView.setAccessibilityLabel("Profile: \(title)")
 	}
 
 	final class Coordinator: NSObject {
-		var parent: CreateSpaceProfileMenuButton
+		var parent: ProfileMenuHitTarget
 
-		init(_ parent: CreateSpaceProfileMenuButton) {
+		init(_ parent: ProfileMenuHitTarget) {
 			self.parent = parent
 		}
 
@@ -493,7 +583,7 @@ private struct CreateSpaceProfileMenuButton: NSViewRepresentable {
 			let newItem = NSMenuItem(title: "New Profile…", action: #selector(selectNewProfile), keyEquivalent: "")
 			newItem.target = self
 			menu.addItem(newItem)
-			menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY - 2), in: sender)
+			menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY - 4), in: sender)
 		}
 
 		@objc private func selectProfile(_ sender: NSMenuItem) {
@@ -505,6 +595,197 @@ private struct CreateSpaceProfileMenuButton: NSViewRepresentable {
 		@objc private func selectNewProfile() {
 			parent.onNewProfile()
 		}
+	}
+}
+
+private struct ProfileInfoTooltipTrigger: NSViewRepresentable {
+	let foreground: NSColor
+	let hoverForeground: NSColor
+	let dismissToken: Int
+
+	func makeNSView(context: Context) -> ProfileInfoTooltipHostView {
+		let view = ProfileInfoTooltipHostView(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
+		view.foreground = foreground
+		view.hoverForeground = hoverForeground
+		view.lastDismissToken = dismissToken
+		return view
+	}
+
+	func updateNSView(_ nsView: ProfileInfoTooltipHostView, context: Context) {
+		nsView.foreground = foreground
+		nsView.hoverForeground = hoverForeground
+		nsView.updateIconTint()
+		if nsView.lastDismissToken != dismissToken {
+			nsView.lastDismissToken = dismissToken
+			nsView.hideTooltip()
+		}
+	}
+
+	static func dismantleNSView(_ nsView: ProfileInfoTooltipHostView, coordinator: ()) {
+		nsView.hideTooltip()
+	}
+}
+
+private final class ProfileInfoTooltipHostView: NSView {
+	static let tooltipCopy = "You can use a Profile to give this Space its own logins, history, and browsing data."
+
+	var foreground: NSColor = .secondaryLabelColor
+	var hoverForeground: NSColor = .labelColor
+	var lastDismissToken: Int = 0
+
+	private let iconView = NSImageView()
+	private var trackingArea: NSTrackingArea?
+	private var isHovered = false
+	private var tooltipPanel: NSPanel?
+
+	override init(frame frameRect: NSRect) {
+		super.init(frame: frameRect)
+		wantsLayer = true
+		let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+		iconView.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: "Profile Information")?
+			.withSymbolConfiguration(config)
+		iconView.imageAlignment = .alignCenter
+		iconView.translatesAutoresizingMaskIntoConstraints = false
+		addSubview(iconView)
+		NSLayoutConstraint.activate([
+			iconView.centerXAnchor.constraint(equalTo: centerXAnchor),
+			iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
+			iconView.widthAnchor.constraint(equalToConstant: 16),
+			iconView.heightAnchor.constraint(equalToConstant: 16)
+		])
+		setAccessibilityElement(true)
+		setAccessibilityRole(.button)
+		setAccessibilityLabel("Profile Information")
+		setAccessibilityHelp(Self.tooltipCopy)
+		updateIconTint()
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	deinit {
+		hideTooltip()
+	}
+
+	override func updateTrackingAreas() {
+		super.updateTrackingAreas()
+		if let trackingArea {
+			removeTrackingArea(trackingArea)
+		}
+		let area = NSTrackingArea(
+			rect: bounds,
+			options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+			owner: self,
+			userInfo: nil
+		)
+		addTrackingArea(area)
+		trackingArea = area
+	}
+
+	override func viewWillMove(toWindow newWindow: NSWindow?) {
+		super.viewWillMove(toWindow: newWindow)
+		if newWindow == nil {
+			hideTooltip()
+		}
+	}
+
+	override func mouseEntered(with event: NSEvent) {
+		isHovered = true
+		updateIconTint()
+		showTooltip()
+	}
+
+	override func mouseExited(with event: NSEvent) {
+		isHovered = false
+		updateIconTint()
+		hideTooltip()
+	}
+
+	override func mouseDown(with event: NSEvent) {
+		if tooltipPanel?.isVisible == true {
+			hideTooltip()
+		} else {
+			showTooltip()
+		}
+	}
+
+	func updateIconTint() {
+		iconView.contentTintColor = isHovered ? hoverForeground : foreground
+	}
+
+	func showTooltip() {
+		guard let parentWindow = window, !isHiddenOrHasHiddenAncestor else { return }
+		let panel = tooltipPanel ?? makeTooltipPanel()
+		tooltipPanel = panel
+
+		let anchorInWindow = convert(bounds, to: nil)
+		let anchorOnScreen = parentWindow.convertToScreen(anchorInWindow)
+		let panelSize = panel.frame.size
+		var origin = NSPoint(
+			x: anchorOnScreen.maxX + 4,
+			y: anchorOnScreen.maxY - panelSize.height + 6
+		)
+		if let visibleFrame = (parentWindow.screen ?? NSScreen.main)?.visibleFrame {
+			if origin.x + panelSize.width > visibleFrame.maxX - 8 {
+				origin.x = anchorOnScreen.minX - panelSize.width - 8
+			}
+			origin.y = min(max(visibleFrame.minY + 8, origin.y), visibleFrame.maxY - panelSize.height - 8)
+		}
+		panel.setFrameOrigin(origin)
+		if panel.parent !== parentWindow {
+			parentWindow.addChildWindow(panel, ordered: .above)
+		}
+		panel.orderFront(nil)
+	}
+
+	func hideTooltip() {
+		guard let panel = tooltipPanel else { return }
+		if let parent = panel.parent {
+			parent.removeChildWindow(panel)
+		}
+		panel.orderOut(nil)
+	}
+
+	private func makeTooltipPanel() -> NSPanel {
+		let hosting = NSHostingView(rootView: ProfileInfoTooltipCard())
+		let fitting = hosting.fittingSize
+		let panel = NSPanel(
+			contentRect: NSRect(origin: .zero, size: fitting),
+			styleMask: [.borderless, .nonactivatingPanel],
+			backing: .buffered,
+			defer: false
+		)
+		panel.isOpaque = false
+		panel.backgroundColor = .clear
+		panel.hasShadow = false
+		panel.ignoresMouseEvents = true
+		panel.hidesOnDeactivate = true
+		panel.level = .floating
+		panel.appearance = NSAppearance(named: .darkAqua)
+		panel.contentView = hosting
+		return panel
+	}
+}
+
+private struct ProfileInfoTooltipCard: View {
+	var body: some View {
+		Text(ProfileInfoTooltipHostView.tooltipCopy)
+			.font(.system(size: 12.5, weight: .regular))
+			.foregroundColor(Color.white.opacity(0.95))
+			.lineSpacing(2.5)
+			.fixedSize(horizontal: false, vertical: true)
+			.padding(.horizontal, 14)
+			.padding(.vertical, 12)
+			.frame(width: 214, alignment: .leading)
+			.background(
+				RoundedRectangle(cornerRadius: 11, style: .continuous)
+					.fill(Color(red: 0.08, green: 0.10, blue: 0.36))
+			)
+			.overlay(
+				RoundedRectangle(cornerRadius: 11, style: .continuous)
+					.strokeBorder(Color(red: 0.28, green: 0.34, blue: 0.72).opacity(0.42), lineWidth: 0.75)
+			)
+			.shadow(color: Color.black.opacity(0.32), radius: 12, x: 0, y: 5)
+			.padding(10)
 	}
 }
 
@@ -520,11 +801,11 @@ private struct FannedSpaceCardsIllustration: View {
 
 	var body: some View {
 		ZStack {
-			miniCard(fill: Color.white.opacity(0.92), badgeColor: Color.green.opacity(0.70))
+			miniCard(fill: Color.white.opacity(0.94), badgeColor: Color.green.opacity(0.70))
 				.rotationEffect(.degrees(-12))
 				.offset(x: -16, y: 3)
 
-			miniCard(fill: Color.white.opacity(0.92), badgeColor: Color.orange.opacity(0.75))
+			miniCard(fill: Color.white.opacity(0.94), badgeColor: Color.orange.opacity(0.75))
 				.rotationEffect(.degrees(12))
 				.offset(x: 16, y: 3)
 
@@ -534,12 +815,12 @@ private struct FannedSpaceCardsIllustration: View {
 				.overlay(
 					VStack(spacing: 3) {
 						RoundedRectangle(cornerRadius: 2.5)
-							.fill(accentColor.opacity(0.28))
+							.fill(accentColor.opacity(0.24))
 							.frame(width: 24, height: 15)
 							.overlay(
 								Image(systemName: "laptopcomputer")
 									.font(.system(size: 8.5, weight: .semibold))
-									.foregroundColor(.primary.opacity(0.78))
+									.foregroundColor(Color(white: 0.25))
 							)
 						RoundedRectangle(cornerRadius: 1)
 							.fill(Color.black.opacity(0.14))
@@ -549,7 +830,7 @@ private struct FannedSpaceCardsIllustration: View {
 							.frame(width: 16, height: 2.5)
 					}
 				)
-				.shadow(color: Color.black.opacity(0.12), radius: 4, x: 0, y: 2)
+				.shadow(color: Color.black.opacity(0.14), radius: 4, x: 0, y: 2)
 		}
 	}
 
