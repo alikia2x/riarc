@@ -962,10 +962,21 @@ struct LayoutTests {
 			precondition(hosts[0].safeAreaRegions == [], "AppKit sidebar geometry must not receive another titlebar safe-area inset")
 		}
 		sidebar.layoutSubtreeIfNeeded()
+		precondition(SidebarHeaderView.topPadding == 10 && SidebarHeaderView.bottomPadding == 10,
+		             "sidebar header must preserve the 10pt top and bottom padding")
+		precondition(SidebarHeaderView.toolbarRowHeight == 24 && SidebarHeaderView.toolbarHorizontalPadding == 10,
+		             "sidebar toolbar row must preserve 24pt height and 10pt horizontal padding")
+		precondition(SidebarHeaderView.trafficLightClearanceWidth == 68 && SidebarHeaderView.navControlsSpacing == 8,
+		             "sidebar toolbar must preserve 68pt traffic-light clearance and 8pt navigation button spacing")
+		precondition(SidebarHeaderView.toolbarToURLBarSpacing == 16 && SidebarHeaderView.urlBarHeight == 36,
+		             "sidebar header must preserve 16pt toolbar-to-URL spacing and 36pt URL capsule height")
+		precondition(SidebarHeaderView.urlBarCornerRadius == 12 && SidebarHeaderView.urlBarHorizontalPadding == 10,
+		             "URL capsule must preserve 12pt corner radius and 10pt horizontal margin")
+		precondition(SidebarHeaderView.urlBarTopOffset == 50 && SidebarHeaderView.height == 96 && SidebarHeaderView.creatingSpaceHeight == 44,
+		             "sidebar header must preserve exact total height (96pt, 44pt when creating space) and 50pt URL top offset")
 		let anchor = sidebar.urlBarAnchorFrameInSuperview
-		precondition(anchor.height == 34 && anchor.minX >= 8)
-		precondition(anchor.maxY <= sidebar.bounds.maxY - 38,
-		             "inline URL bar anchor must remain below top window controls")
+		precondition(anchor == NSRect(x: 10, y: sidebar.bounds.height - 50 - 36, width: 260, height: 36),
+		             "inline URL bar anchor must match the exact 10pt horizontal inset, 50pt top offset, and 36pt capsule height")
 	}
 
 	static func testSidebarTabList() {
@@ -1063,84 +1074,159 @@ struct LayoutTests {
 		window.layoutIfNeeded()
 
 		let kinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
-		let buttons = kinds.compactMap { window.standardWindowButton($0) }
-		precondition(buttons.count == 3, "window must expose all three real standard traffic light buttons")
-		let nativeFramesBeforeInstall = buttons.map(\.frame)
+		let titlebarButtons = kinds.compactMap { window.standardWindowButton($0) }
+		precondition(titlebarButtons.count == 3, "window must expose all three real standard traffic light buttons")
 
 		window.placeTrafficLights(in: container.sidebar)
 		let host = container.sidebar.trafficLightHost
 		container.layoutSubtreeIfNeeded()
+		host.layoutSubtreeIfNeeded()
 		window.layoutIfNeeded()
 
-		precondition(host.subviews.isEmpty, "TrafficLightHostView must not create hidden button copies")
-		precondition(host.managedButtons.count == 3)
-		for (index, button) in buttons.enumerated() {
-			precondition(button.superview != nil && button.superview !== host,
-			             "real standard buttons must remain in AppKit's native titlebar superview")
-			precondition(!button.isHidden, "real standard buttons must be visible when sidebar is presented")
-			precondition(button.frame == nativeFramesBeforeInstall[index],
-			             "TrafficLightHostView must preserve AppKit's native standard button frames and spacing")
+		let expectedSidebarFrame = NSRect(
+			x: ArcLayoutContainerView.stageInset,
+			y: ArcLayoutContainerView.stageInset,
+			width: container.presentation.width - ArcLayoutContainerView.stageInset,
+			height: container.bounds.height - 2 * ArcLayoutContainerView.stageInset
+		)
+		precondition(container.sidebar.frame == expectedSidebarFrame,
+		             "sidebar frame must preserve symmetric 8pt left, bottom, and top window insets")
+
+		let expectedHostFrame = NSRect(
+			x: 14,
+			y: container.sidebar.bounds.height - 34,
+			width: 60,
+			height: 24
+		)
+		precondition(host.frame == expectedHostFrame,
+		             "TrafficLightHostView must sit at x=14, maxY=sidebarHeight-10, size=60x24")
+		precondition(host.frame.maxY == container.sidebar.bounds.maxY - SidebarHeaderView.topPadding,
+		             "traffic lights and SwiftUI toolbar must share the exact 10pt top inset")
+
+		let buttons = host.subviews.compactMap { $0 as? NSButton }
+		precondition(buttons.count == 3 && host.managedButtons.count == 3,
+		             "the sidebar must own a complete native window control group")
+		for (index, kind) in kinds.enumerated() {
+			let original = window.standardWindowButton(kind)!
+			let button = buttons[index]
+			precondition(original !== button && original.isHidden,
+			             "titlebar-owned controls must remain separate and hidden in windowed mode")
+			// Titlebar layout must have no ownership of sidebar button geometry.
+			original.setFrameOrigin(NSPoint(x: 200, y: -20))
+			precondition(button.frame.minX == CGFloat(index) * 20,
+			             "standard buttons must retain their exact 20pt horizontal spacing")
+			precondition(abs(button.frame.midY - host.bounds.midY) <= 0.5,
+			             "traffic lights must share the header controls' 24pt row vertical centerline")
+			precondition(button.frame.size == original.frame.size,
+			             "traffic lights must preserve their native size")
 		}
+		precondition(buttons[0].target === window && buttons[0].action == #selector(NSWindow.performClose(_:)))
+		precondition(buttons[1].target === window && buttons[1].action == #selector(NSWindow.performMiniaturize(_:)))
 
-		let measuredUnion = host.measuredClusterRect(in: container.sidebar)!
-		precondition(host.frame == measuredUnion,
-		             "TrafficLightHostView frame must match the measured native button union rect in sidebar coordinates")
-		let model = container.sidebar.model
-		let sidebarToggleButtonMinX = 10 + model.trafficLightLeadingClearance
-		precondition(sidebarToggleButtonMinX >= measuredUnion.maxX + 6,
-		             "sidebar toolbar controls must clear the measured native traffic light union width")
-		let toolbarRowMidY = container.sidebar.bounds.height - (model.trafficLightRowTopPadding + SidebarViewModel.headerToolbarRowHeight / 2)
-		precondition(abs(toolbarRowMidY - measuredUnion.midY) <= 1.0,
-		             "sidebar toolbar controls must share the native traffic lights' vertical centerline")
+		let sidebarToggleButtonMinX = SidebarHeaderView.toolbarHorizontalPadding + SidebarHeaderView.trafficLightClearanceWidth
+		let greenButtonMaxXInSidebar = host.frame.minX + buttons[2].frame.maxX
+		precondition(sidebarToggleButtonMinX == 78 && sidebarToggleButtonMinX >= greenButtonMaxXInSidebar + 10,
+		             "sidebar toggle control must start at x=78 and clear the green button by at least 10pt")
 
-		// Collapsing an unpinned sidebar with an active tab hides the real traffic lights.
+		host.setGroupHovered(true)
+		precondition(host.isGroupHovered && buttons.allSatisfy { host._mouseInGroup($0) },
+		             "hovering the traffic light cluster must synchronize group hover across all three buttons")
+
+		// Collapsing an unpinned sidebar with an active tab slides the sidebar and its traffic lights off-screen
+		// while keeping native titlebar buttons hidden and clearing hover state.
 		var collapsed = container.presentation
 		collapsed.hasActiveTab = true
 		collapsed.togglePinned()
 		container.apply(collapsed, animated: false)
 		container.layoutSubtreeIfNeeded()
-		precondition(!host.isSidebarPresented && buttons.allSatisfy(\.isHidden),
-		             "collapsing the sidebar must hide real traffic light buttons")
+		host.layoutSubtreeIfNeeded()
+		precondition(!host.isSidebarPresented && !host.isGroupHovered,
+		             "collapsing the sidebar must mark host unpresented and clear stale group hover")
+		precondition(titlebarButtons.allSatisfy(\.isHidden),
+		             "collapsing the sidebar must keep titlebar-owned buttons hidden")
+		let collapsedTranslationX = container.sidebar.layer?.value(forKeyPath: "transform.translation.x") as? CGFloat
+		precondition(collapsedTranslationX == -container.sidebar.bounds.width - 16,
+		             "collapsing the sidebar must translate the sidebar and its traffic lights off-screen")
+		let hostCenterInContainer = container.sidebar.convert(NSPoint(x: host.frame.midX, y: host.frame.midY), to: container)
+		precondition(container.sidebar.hitTest(hostCenterInContainer) == nil,
+		             "collapsed sidebar must not intercept pointer hits over the webpage")
 
-		// Fullscreen enter -> fail (via NSWindowDelegate) must restore sidebar-driven visibility instead of staying stuck.
+		// Fullscreen enter -> fail (via NSWindowDelegate) must restore windowed visibility instead of leaving titlebar buttons exposed.
 		NotificationCenter.default.post(name: NSWindow.willEnterFullScreenNotification, object: window)
-		precondition(buttons.allSatisfy { !$0.isHidden }, "entering fullscreen must unhide real traffic light buttons")
+		precondition(titlebarButtons.allSatisfy { !$0.isHidden } && host.isHidden,
+		             "entering fullscreen must expose native titlebar buttons and hide sidebar traffic lights")
 		host.endFullScreenTransition()
-		precondition(buttons.allSatisfy(\.isHidden), "failed fullscreen transition must restore collapsed sidebar hidden state")
+		precondition(titlebarButtons.allSatisfy(\.isHidden) && !host.isHidden,
+		             "failed fullscreen transition must re-hide titlebar buttons and restore sidebar traffic lights")
 
-		// Fullscreen exit transition must also cleanly restore collapsed sidebar hidden state.
+		// Fullscreen exit transition must also cleanly restore windowed traffic light ownership.
 		NotificationCenter.default.post(name: NSWindow.willExitFullScreenNotification, object: window)
-		precondition(buttons.allSatisfy { !$0.isHidden }, "willExitFullScreen must keep buttons unhidden during transition")
+		precondition(titlebarButtons.allSatisfy { !$0.isHidden } && host.isHidden,
+		             "willExitFullScreen must keep native titlebar buttons visible during transition")
 		NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: window)
-		precondition(buttons.allSatisfy(\.isHidden), "didExitFullScreen must restore collapsed sidebar hidden state")
+		precondition(titlebarButtons.allSatisfy(\.isHidden) && !host.isHidden,
+		             "didExitFullScreen must re-hide titlebar buttons and restore sidebar traffic lights")
 
-		// Hovering the floating sidebar restores visibility.
+		// Hovering to reveal the floating sidebar slides traffic lights back in at the exact same inset geometry.
 		collapsed.setHovered(true)
 		container.apply(collapsed, animated: false)
 		container.layoutSubtreeIfNeeded()
-		precondition(host.isSidebarPresented && buttons.allSatisfy { !$0.isHidden },
-		             "floating sidebar hover must show real traffic light buttons")
+		host.layoutSubtreeIfNeeded()
+		precondition(host.isSidebarPresented && !host.isHidden && titlebarButtons.allSatisfy(\.isHidden),
+		             "floating sidebar reveal must show sidebar-owned traffic lights while keeping titlebar buttons hidden")
+		let floatingTranslationX = container.sidebar.layer?.value(forKeyPath: "transform.translation.x") as? CGFloat
+		precondition(floatingTranslationX == 0,
+		             "revealed floating sidebar must sit at translation x=0")
+		precondition(container.sidebar.frame == expectedSidebarFrame,
+		             "floating sidebar must retain the exact 8pt top/left/bottom card insets")
+		precondition(host.frame == expectedHostFrame,
+		             "floating sidebar traffic lights must match exact docked coordinates (x=14, maxY=sidebarHeight-10, 60x24)")
+		for (index, button) in buttons.enumerated() {
+			precondition(button.superview === host && !button.isHidden && button.frame.minX == CGFloat(index) * 20,
+			             "floating sidebar must preserve button ownership, visibility, and 20pt spacing")
+			precondition(abs(button.frame.midY - host.bounds.midY) <= 0.5,
+			             "floating sidebar traffic lights must stay centered in the 24pt toolbar row")
+		}
+		let closeCenterInSidebar = host.convert(NSPoint(x: buttons[0].frame.midX, y: buttons[0].frame.midY), to: container.sidebar)
+		let floatingCloseHit = container.sidebar.hitTest(container.sidebar.convert(closeCenterInSidebar, to: container))
+		precondition(floatingCloseHit === buttons[0],
+		             "floating sidebar traffic lights must receive direct pointer hits at their inset coordinates")
+		let outsideFloatingTopLeft = NSPoint(x: container.sidebar.frame.minX - 2, y: container.sidebar.frame.maxY + 2)
+		precondition(container.sidebar.hitTest(outsideFloatingTopLeft) == nil,
+		             "floating sidebar backdrop must stay inside its inset card bounds without bleeding to the window edge")
 
-		// Re-pin and verify alignment across window resizes.
+		// Re-pin and verify exact alignment across window resizes and docking toggles.
 		collapsed.togglePinned()
 		container.apply(collapsed, animated: false)
 		for width in [CGFloat(1200), 900, 1100] {
 			window.setContentSize(NSSize(width: width, height: 850))
+			var state = container.presentation
+			state.togglePinned()
+			container.apply(state, animated: false)
 			container.layoutSubtreeIfNeeded()
+			host.layoutSubtreeIfNeeded()
 			window.layoutIfNeeded()
-			let resizedUnion = host.measuredClusterRect(in: container.sidebar)!
-			precondition(host.frame == resizedUnion, "resizing must keep measured traffic light cluster synchronized")
-			for button in buttons {
-				precondition(button.superview !== host && !button.isHidden,
-				             "resizing must preserve native titlebar ownership and visibility")
+			precondition(container.sidebar.frame.minX == ArcLayoutContainerView.stageInset &&
+			             container.sidebar.frame.minY == ArcLayoutContainerView.stageInset &&
+			             container.sidebar.frame.maxY == container.bounds.maxY - ArcLayoutContainerView.stageInset,
+			             "resizing and toggling must preserve 8pt left/bottom/top sidebar insets")
+			precondition(host.frame == NSRect(x: 14, y: container.sidebar.bounds.height - 34, width: 60, height: 24),
+			             "resizing and toggling must preserve exact traffic light host coordinates")
+			for (index, button) in buttons.enumerated() {
+				precondition(button.superview === host && button.frame.minX == CGFloat(index) * 20,
+				             "sidebar toggles and resizing must preserve button ownership and 20pt spacing")
+				precondition(abs(button.frame.midY - host.bounds.midY) <= 0.5,
+				             "resizing the window must retain traffic light centerline alignment")
 			}
-			let resizedRowMidY = container.sidebar.bounds.height - (model.trafficLightRowTopPadding + SidebarViewModel.headerToolbarRowHeight / 2)
-			precondition(abs(resizedRowMidY - resizedUnion.midY) <= 1.0,
-			             "resizing the window must retain toolbar centerline alignment with native traffic lights")
+			precondition(titlebarButtons.allSatisfy(\.isHidden),
+			             "resizing the window must keep titlebar-owned buttons hidden")
 			let anchorInContainer = container.sidebar.urlBarAnchorFrameInSuperview
 			let hostInContainer = container.sidebar.convert(host.frame, to: container)
-			precondition(anchorInContainer.maxY < hostInContainer.minY,
-			             "inline URL bar anchor must sit strictly below traffic lights")
+			precondition(anchorInContainer.maxY == hostInContainer.minY - SidebarHeaderView.toolbarToURLBarSpacing,
+			             "inline URL bar anchor must sit exactly 16pt below the 24pt traffic light/toolbar row")
+			precondition(anchorInContainer.height == SidebarHeaderView.urlBarHeight &&
+			             anchorInContainer.minX == ArcLayoutContainerView.stageInset + SidebarHeaderView.urlBarHorizontalPadding,
+			             "inline URL bar anchor must preserve 36pt height and 10pt sidebar horizontal inset")
 		}
 	}
 

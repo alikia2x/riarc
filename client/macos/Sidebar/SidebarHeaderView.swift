@@ -2,6 +2,20 @@ import AppKit
 import SwiftUI
 
 struct SidebarHeaderView: View {
+	static let topPadding: CGFloat = 10
+	static let bottomPadding: CGFloat = 10
+	static let toolbarRowHeight: CGFloat = 24
+	static let toolbarHorizontalPadding: CGFloat = 10
+	static let trafficLightClearanceWidth: CGFloat = 68
+	static let navControlsSpacing: CGFloat = 8
+	static let toolbarToURLBarSpacing: CGFloat = 16
+	static let urlBarHeight: CGFloat = 36
+	static let urlBarCornerRadius: CGFloat = 12
+	static let urlBarHorizontalPadding: CGFloat = 10
+	static let urlBarTopOffset: CGFloat = topPadding + toolbarRowHeight + toolbarToURLBarSpacing
+	static let height: CGFloat = urlBarTopOffset + urlBarHeight + bottomPadding
+	static let creatingSpaceHeight: CGFloat = topPadding + toolbarRowHeight + bottomPadding
+
 	@ObservedObject var model: SidebarViewModel
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -46,12 +60,12 @@ struct SidebarHeaderView: View {
 	}
 
 	var body: some View {
-		VStack(spacing: SidebarViewModel.headerRowSpacing) {
+		VStack(spacing: Self.toolbarToURLBarSpacing) {
 			HStack(spacing: 0) {
-				Color.clear.frame(width: model.trafficLightLeadingClearance, height: SidebarViewModel.headerToolbarRowHeight)
+				Color.clear.frame(width: Self.trafficLightClearanceWidth, height: Self.toolbarRowHeight)
 				control("sidebar.left", command: .toggleSidebar)
 				Spacer(minLength: 4)
-				HStack(spacing: 8) {
+				HStack(spacing: Self.navControlsSpacing) {
 					control("arrow.left", command: .back(), enabled: model.snapshot.canGoBack)
 					control("arrow.right", command: .forward(), enabled: model.snapshot.canGoForward)
 					control(model.snapshot.isLoading ? "xmark" : "arrow.clockwise",
@@ -59,7 +73,7 @@ struct SidebarHeaderView: View {
 					        enabled: model.snapshot.hasActiveLiveTab)
 				}
 			}
-			.padding(.horizontal, 10)
+			.padding(.horizontal, Self.toolbarHorizontalPadding)
 
 			if !model.isCreatingSpace {
 				HStack(spacing: 4) {
@@ -142,20 +156,18 @@ struct SidebarHeaderView: View {
 					}
 				}
 				.padding(.horizontal, 10)
-				.frame(height: 34)
+				.frame(height: Self.urlBarHeight)
 				.frame(maxWidth: .infinity)
-				.background(RoundedRectangle(cornerRadius: 11).fill(Color(nsColor: locationHovered ? colors.locationHover : colors.location)))
-				.clipShape(RoundedRectangle(cornerRadius: 11))
+				.background(RoundedRectangle(cornerRadius: Self.urlBarCornerRadius).fill(Color(nsColor: locationHovered ? colors.locationHover : colors.location)))
+				.clipShape(RoundedRectangle(cornerRadius: Self.urlBarCornerRadius))
 				.onHover { locationHovered = $0 }
 				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: locationHovered)
-				.padding(.horizontal, 8)
-			} else {
-				Spacer(minLength: 0)
+				.padding(.horizontal, Self.urlBarHorizontalPadding)
 			}
 		}
-		.padding(.top, model.trafficLightRowTopPadding)
-		.padding(.bottom, 6)
-		.frame(height: model.isCreatingSpace ? (model.trafficLightRowTopPadding + SidebarViewModel.headerToolbarRowHeight + 8) : (model.headerURLBarTopOffset + 34 + 6))
+		.padding(.top, Self.topPadding)
+		.padding(.bottom, Self.bottomPadding)
+		.frame(height: model.isCreatingSpace ? Self.creatingSpaceHeight : Self.height)
 		.contentShape(Rectangle())
 		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarHeaderFavoritesTriggerDropDelegate(model: model))
 		.onValueChange(of: model.popoverDismissToken) { _ in

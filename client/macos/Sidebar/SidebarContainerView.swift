@@ -8,6 +8,11 @@ protocol SidebarLayoutDelegate: AnyObject {
 }
 
 final class SidebarContainerView: NSView {
+	static let trafficLightHostOriginX: CGFloat = 14
+	static let trafficLightHostTopInset: CGFloat = 10
+	static let trafficLightHostWidth: CGFloat = 60
+	static let trafficLightHostHeight: CGFloat = 24
+
 	weak var layoutDelegate: SidebarLayoutDelegate?
 	weak var actionDelegate: SidebarActionDelegate? {
 		didSet { model.delegate = actionDelegate }
@@ -66,14 +71,6 @@ final class SidebarContainerView: NSView {
 		addSubview(content)
 		addSubview(trafficLightHost)
 		addSubview(resizeHandle)
-
-		trafficLightHost.onMetricsChanged = { [weak self] clusterRect in
-			guard let self else { return }
-			self.model.updateTrafficLightMetrics(
-				clusterRectInSidebar: clusterRect,
-				sidebarHeight: self.bounds.height
-			)
-		}
 
 		resizeHandle.onBegin = { [weak self] in
 			self?.layoutDelegate?.sidebarResizeInteractionChanged(true)
@@ -205,24 +202,17 @@ final class SidebarContainerView: NSView {
 
 	override func layout() {
 		super.layout()
-		let inset = ArcLayoutContainerView.stageInset
-		let floatingBackdropFrame = NSRect(
-			x: -inset,
-			y: -inset,
-			width: bounds.width + inset,
-			height: bounds.height + inset
-		)
-		let backdropFrame = presentation.pinned ? bounds : floatingBackdropFrame
-		surface.frame = backdropFrame
-		shade.frame = backdropFrame
+		surface.frame = bounds
+		shade.frame = bounds
 		themeLayer.frame = shade.bounds
 		noiseLayer.frame = shade.bounds
 		content.frame = bounds
-		if window != nil {
-			trafficLightHost.syncVisibilityAndMetrics()
-		} else {
-			trafficLightHost.frame = NSRect(x: 1, y: bounds.height - 23, width: 60, height: 14)
-		}
+		trafficLightHost.frame = NSRect(
+			x: Self.trafficLightHostOriginX,
+			y: bounds.height - Self.trafficLightHostTopInset - Self.trafficLightHostHeight,
+			width: Self.trafficLightHostWidth,
+			height: Self.trafficLightHostHeight
+		)
 		resizeHandle.frame = NSRect(x: bounds.width - 4, y: 0, width: 8, height: bounds.height)
 	}
 
@@ -264,8 +254,13 @@ final class SidebarContainerView: NSView {
 	}
 
 	var urlBarAnchorFrameInSuperview: NSRect {
-		let localMaxY = bounds.height - model.headerURLBarTopOffset
-		let localRect = NSRect(x: 8, y: localMaxY - 34, width: max(0, bounds.width - 16), height: 34)
+		let localMaxY = bounds.height - SidebarHeaderView.urlBarTopOffset
+		let localRect = NSRect(
+			x: SidebarHeaderView.urlBarHorizontalPadding,
+			y: localMaxY - SidebarHeaderView.urlBarHeight,
+			width: max(0, bounds.width - SidebarHeaderView.urlBarHorizontalPadding * 2),
+			height: SidebarHeaderView.urlBarHeight
+		)
 		return convert(localRect, to: superview)
 	}
 
@@ -313,13 +308,7 @@ final class SidebarContainerView: NSView {
 
 	override func hitTest(_ point: NSPoint) -> NSView? {
 		guard presented else { return nil }
-		if let hit = super.hitTest(point) {
-			return hit
-		}
-		if !presentation.pinned, surface.frame.contains(point) {
-			return surface
-		}
-		return nil
+		return super.hitTest(point)
 	}
 
 	override func mouseEntered(with event: NSEvent) { updatePointer(event) }

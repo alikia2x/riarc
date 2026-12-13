@@ -418,10 +418,6 @@ struct SidebarMoveFolderTarget: Identifiable, Equatable {
 
 final class SidebarViewModel: ObservableObject {
 	static let dragType = UTType(exportedAs: "org.riarc.sidebar-item", conformingTo: .data)
-	static let headerToolbarRowHeight: CGFloat = 24
-	static let headerRowSpacing: CGFloat = 12
-	private static let headerHorizontalPadding: CGFloat = 10
-	private static let trafficLightTrailingGap: CGFloat = 8
 
 	weak var delegate: SidebarActionDelegate?
 	@Published private(set) var snapshot = SidebarSnapshot()
@@ -435,8 +431,6 @@ final class SidebarViewModel: ObservableObject {
 	@Published private(set) var recentlyPinnedHintItemID: UUID?
 	@Published private(set) var isFavoritesZoneRevealed = false
 	@Published private(set) var hoveredFolderPreview: FolderHoverPreviewAnchor?
-	@Published private(set) var trafficLightLeadingClearance: CGFloat = 59
-	@Published private(set) var trafficLightRowTopPadding: CGFloat = 4
 	private(set) var cachedPinnedFolders: [SidebarMoveFolderTarget] = []
 	private(set) var cachedSameProfileSpaces: [SidebarSpaceItem] = []
 	private(set) var cachedOtherSameProfileSpaces: [SidebarSpaceItem] = []
@@ -470,26 +464,6 @@ final class SidebarViewModel: ObservableObject {
 		dragCleanupTimer?.invalidate()
 		if let dragCleanupMonitor {
 			NSEvent.removeMonitor(dragCleanupMonitor)
-		}
-	}
-
-	var headerURLBarTopOffset: CGFloat {
-		trafficLightRowTopPadding + Self.headerToolbarRowHeight + Self.headerRowSpacing
-	}
-
-	func updateTrafficLightMetrics(clusterRectInSidebar: NSRect, sidebarHeight: CGFloat) {
-		guard sidebarHeight > 0 else { return }
-		let leadingClearance = max(
-			0,
-			(clusterRectInSidebar.maxX + Self.trafficLightTrailingGap - Self.headerHorizontalPadding).rounded()
-		)
-		let centerFromTop = sidebarHeight - clusterRectInSidebar.midY
-		let topPadding = max(0, (centerFromTop - Self.headerToolbarRowHeight / 2).rounded())
-		if trafficLightLeadingClearance != leadingClearance {
-			trafficLightLeadingClearance = leadingClearance
-		}
-		if trafficLightRowTopPadding != topPadding {
-			trafficLightRowTopPadding = topPadding
 		}
 	}
 
