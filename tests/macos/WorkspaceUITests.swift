@@ -1,5 +1,7 @@
 import AppKit
+import Combine
 import Foundation
+import SwiftUI
 
 enum WorkspaceUITests {
 	static func runAll() {
@@ -22,6 +24,7 @@ enum WorkspaceUITests {
 		testEmptyStageAndSplitPaneSpaceThemedBackdrop()
 		testBatch3ArcSidebarVisualsFolderPreviewAndContextMenus()
 		testSpatialDragProgressionFolderPreviewFixesAndStoreIntegrity()
+		testReviewRegressionFixesForDragHistoryPopoversAndThemeHarmony()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -2007,9 +2010,14 @@ enum WorkspaceUITests {
 			dropTarget: .after(fav2.id)
 		)
 		precondition(
-			reflowedSlots.map(\.id) == [fav2.id.uuidString, "favorite-drop-placeholder", fav3.id.uuidString],
-			"dragging a favorite over another favorite must collapse its original slot and open a live reflow gap"
+			reflowedSlots.map(\.id) == [fav2.id.uuidString, fav1.id.uuidString, fav3.id.uuidString],
+			"dragging a favorite over another favorite must reflow into the target slot while keeping its view identity alive"
 		)
+		if case .item(let movedFav, let isDraggedPlaceholder) = reflowedSlots[1] {
+			precondition(movedFav.id == fav1.id && isDraggedPlaceholder)
+		} else {
+			preconditionFailure("reordered favorite must render in placeholder state under its own identity")
+		}
 
 		let externalDropSlots = SidebarFavoritesGridView.displaySlots(
 			favorites: [fav1, fav2],
@@ -2376,9 +2384,11 @@ enum WorkspaceUITests {
 				             "dragging into upper Favorites trigger zone must expand empty Favorites drop zone")
 				precondition(model.dropTarget == .endOfSection(.favorite, parentFolderID: nil))
 
-				// Moving back down to Space header collapses empty Favorites drop zone cleanly.
+				// Moving back down to Space header keeps empty Favorites drop zone open (no 120pt whiplash)
+				// while switching active drop target to .spaceHeader; dropping collapses it cleanly.
 				model.setDropTarget(.spaceHeader)
-				precondition(!model.shouldShowEmptyFavoritesDropZone && model.dropTarget == .spaceHeader)
+				precondition(model.shouldShowEmptyFavoritesDropZone && model.dropTarget == .spaceHeader,
+				             "moving from empty Favorites to Space header must not immediately collapse 120pt out from under the cursor")
 
 				// Dropping on Space header pins tab to index 0 and shows temporary rename hint.
 				precondition(model.acceptDrop(providers: [dragProvider], target: .spaceHeader))
@@ -2508,6 +2518,219 @@ enum WorkspaceUITests {
 		} catch {
 			preconditionFailure("testSpatialDragProgressionFolderPreviewFixesAndStoreIntegrity failed: \(error)")
 		}
+	}
+
+	static func testReviewRegressionFixesForDragHistoryPopoversAndThemeHarmony() {
+		// 1. Dragged Favorite keeps its view identity in displaySlots; external tab gets .placeholder.
+		let favA = SidebarFavoriteItem(id: UUID(), title: "Mail", urlString: "https://mail.example/")
+		let favB = SidebarFavoriteItem(id: UUID(), title: "Docs", urlString: "https://docs.example/")
+		let favC = SidebarFavoriteItem(id: UUID(), title: "Chat", urlString: "https://chat.example/")
+		let reorderSlots = SidebarFavoritesGridView.displaySlots(
+			favorites: [favA, favB, favC],
+			draggedItemID: favA.id,
+			dropTarget: .before(favC.id)
+		)
+		precondition(reorderSlots.map(\.id) == [favB.id.uuidString, favA.id.uuidString, favC.id.uuidString],
+		             "reordering a Favorite must keep the dragged Favorite's view identity in place")
+		if case .item(let slotFav, let isPlaceholder) = reorderSlots[1] {
+			precondition(slotFav.id == favA.id && isPlaceholder)
+		} else {
+			preconditionFailure("dragged Favorite slot must remain .item(..., isDraggedPlaceholder: true)")
+		}
+
+		let externalID = UUID()
+		let externalSlots = SidebarFavoritesGridView.displaySlots(
+			favorites: [favA, favB],
+			draggedItemID: externalID,
+			dropTarget: .before(favB.id)
+		)
+		precondition(externalSlots.map(\.id) == [favA.id.uuidString, "favorite-drop-placeholder", favB.id.uuidString],
+		             "dragging an external tab into Favorites must insert .placeholder slot")
+
+		// 2. @Published draggedItemID, RunLoop.Mode.common collapse timer during .eventTracking,
+		// targetForTopOfToday() for SidebarNewTabRowView, and previewOpenTimer library guard.
+		let vm = SidebarViewModel()
+		vm.favoritesZoneCollapseDelay = 0.03
+		let spaceID = UUID()
+		let folderNode = SidebarTreeNode(
+			id: UUID(),
+			kind: .folder,
+			title: "Collapsed",
+			isCollapsed: true,
+			section: .pinned,
+			children: [SidebarTreeNode(id: UUID(), kind: .tab, title: "Child", urlString: "https://child.example/", section: .pinned)]
+		)
+		let pinNode = SidebarTreeNode(id: UUID(), kind: .tab, title: "Pin", urlString: "https://pin.example/", section: .pinned)
+		let today1 = SidebarTreeNode(id: UUID(), kind: .tab, title: "Today 1", urlString: "https://t1.example/", section: .today)
+		let today2 = SidebarTreeNode(id: UUID(), kind: .tab, title: "Today 2", urlString: "https://t2.example/", section: .today)
+		var snap = SidebarSnapshot()
+		snap.activeSpaceID = spaceID
+		snap.pinnedNodes = [folderNode, pinNode]
+		snap.todayNodes = [today1, today2]
+		vm.update(snap)
+
+		var publishedDragIDs: [UUID?] = []
+		let cancellable = vm.$draggedItemID.dropFirst().sink { publishedDragIDs.append($0) }
+		_ = vm.beginDrag(pinNode.id)
+		precondition(publishedDragIDs == [pinNode.id], "draggedItemID must be @Published")
+		precondition(vm.targetForTopOfToday() == .before(today1.id),
+		             "dragging a Pinned tab over New Tab row must target top of Today")
+
+		// Reveal empty Favorites, exit during .eventTracking mode, confirm RunLoop.Mode.common timer fires.
+		vm.favoritesHeaderDragChanged(active: true)
+		precondition(vm.shouldShowEmptyFavoritesDropZone)
+		vm.favoritesHeaderDragChanged(active: false)
+		let trackingDeadline = Date(timeIntervalSinceNow: 0.25)
+		while vm.shouldShowEmptyFavoritesDropZone && Date() < trackingDeadline {
+			RunLoop.main.run(mode: .eventTracking, before: Date(timeIntervalSinceNow: 0.01))
+		}
+		precondition(!vm.shouldShowEmptyFavoritesDropZone,
+		             "favoritesZoneCollapseTimer must fire in RunLoop.Mode.eventTracking")
+
+		// Leaving Space header after revealing empty Favorites also collapses on timer without whiplash.
+		vm.favoritesHeaderDragChanged(active: true)
+		vm.setDropTarget(.spaceHeader)
+		precondition(vm.shouldShowEmptyFavoritesDropZone && vm.dropTarget == .spaceHeader)
+		vm.clearDropTargetIfMatches { $0 == .spaceHeader }
+		let leaveDeadline = Date(timeIntervalSinceNow: 0.25)
+		while vm.shouldShowEmptyFavoritesDropZone && Date() < leaveDeadline {
+			RunLoop.main.run(mode: .eventTracking, before: Date(timeIntervalSinceNow: 0.01))
+		}
+		precondition(!vm.shouldShowEmptyFavoritesDropZone)
+		vm.finishDrag()
+		precondition(publishedDragIDs == [pinNode.id, nil])
+		cancellable.cancel()
+
+		// Dragging first Today tab onto New Tab row returns nil; dragging second targets before first; folder returns nil.
+		_ = vm.beginDrag(today1.id)
+		precondition(vm.targetForTopOfToday() == nil)
+		vm.finishDrag()
+		_ = vm.beginDrag(today2.id)
+		precondition(vm.targetForTopOfToday() == .before(today1.id))
+		vm.finishDrag()
+		_ = vm.beginDrag(folderNode.id)
+		precondition(vm.targetForTopOfToday() == nil, "folders must not target Today via New Tab row")
+		vm.finishDrag()
+
+		// previewOpenTimer must not open folder hover preview if Library opened before the 0.24s delay expired.
+		vm.folderRowHoverChanged(folderID: folderNode.id, isCollapsed: true, hovered: true, rowMidYFromTop: 180)
+		vm.isLibraryPresented = true
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.30))
+		precondition(vm.hoveredFolderPreview == nil,
+		             "previewOpenTimer must be suppressed when Library is presented")
+		vm.isLibraryPresented = false
+
+		// 3. Create a Space effectiveTheme matches active Space contrast until a preview theme is set.
+		let darkSpaceTheme = SpaceTheme(style: .solid, colors: [ThemeColorRGBA(red: 0.10, green: 0.12, blue: 0.16)], appearance: "dark")
+		let lightSpaceTheme = SpaceTheme(style: .solid, colors: [ThemeColorRGBA(red: 0.94, green: 0.95, blue: 0.97)], appearance: "light")
+		precondition(
+			SidebarCreateSpaceView.effectiveTheme(previewedTheme: nil, activeTheme: darkSpaceTheme) == darkSpaceTheme,
+			"Create a Space must follow active Space theme polarity when no preview theme is set"
+		)
+		precondition(
+			SidebarCreateSpaceView.effectiveTheme(previewedTheme: lightSpaceTheme, activeTheme: darkSpaceTheme) == lightSpaceTheme,
+			"Create a Space must follow previewedTheme once user selects a theme"
+		)
+
+		// 4. FolderPreviewOverlayView captures previousFirstResponder before search field takes focus and restores it.
+		let testWindow = NSWindow(
+			contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+			styleMask: [.titled],
+			backing: .buffered,
+			defer: false
+		)
+		let priorField = NSTextField(frame: NSRect(x: 16, y: 16, width: 120, height: 24))
+		let previewOverlay = SidebarFolderPreviewOverlayView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+		testWindow.contentView?.addSubview(priorField)
+		testWindow.contentView?.addSubview(previewOverlay)
+		_ = testWindow.makeFirstResponder(priorField)
+		previewOverlay.present(folder: folderNode, theme: .default, sidebarRightX: 240, rowMidYFromTop: 180)
+		previewOverlay.layoutSubtreeIfNeeded()
+		// Focus search field inside overlay via window.makeFirstResponder and verify Escape/hide restores priorField.
+		func findTextField(in view: NSView) -> NSTextField? {
+			if let tf = view as? NSTextField { return tf }
+			for sub in view.subviews {
+				if let found = findTextField(in: sub) { return found }
+			}
+			return nil
+		}
+		if let overlayField = findTextField(in: previewOverlay) {
+			_ = testWindow.makeFirstResponder(overlayField)
+			precondition(previewOverlay.isSearchFieldFocused)
+			previewOverlay.hide(restoreFocus: true)
+			let restoredDelegate = (testWindow.firstResponder as? NSTextView)?.delegate as? NSView
+			precondition(testWindow.firstResponder === priorField || restoredDelegate === priorField,
+			             "dismissing folder preview with restoreFocus must restore previousFirstResponder")
+		}
+
+		// 5. Custom emoji search injection restricted to single emoji grapheme clusters.
+		let singleEmojiResults = SidebarIconPickerCatalog.searchEmojis(query: "🫧")
+		precondition(singleEmojiResults.first?.emoji == "🫧",
+		             "single custom emoji grapheme cluster must be injected at top of search results")
+		let multiCharResults = SidebarIconPickerCatalog.searchEmojis(query: "🔥 fire")
+		precondition(!multiCharResults.contains(where: { $0.emoji == "🔥 fire" }),
+		             "multi-character query containing emoji must not be injected as a custom emoji entry")
+		let doubleEmojiResults = SidebarIconPickerCatalog.searchEmojis(query: "😀😀")
+		precondition(!doubleEmojiResults.contains(where: { $0.emoji == "😀😀" }),
+		             "two-emoji string must not be injected as a single custom emoji entry")
+
+		// 6. ThemeHarmony.addingStop preserves custom offsets when !isEven and seeds non-zero saturation on Gray presets.
+		let chromaticPrimary = ThemeColorPoint(hue: 0.20, saturation: 0.75, brightness: 0.88)
+		let customLink = ThemeHarmony.Link(hueOffset: 0.14, saturationOffset: -0.22, brightnessOffset: -0.05)
+		let customHarmony = ThemeHarmony(links: [customLink])
+		precondition(!customHarmony.isEven)
+		let expandedCustom = customHarmony.addingStop(for: chromaticPrimary)
+		precondition(expandedCustom.links.count == 2)
+		precondition(expandedCustom.links[0] == customLink,
+		             "adding a stop to a custom non-even harmony must preserve existing secondary stop offsets")
+		precondition(abs(expandedCustom.links[1].hueOffset - 0.57) < 0.001,
+		             "new stop on custom harmony must bisect the larger hue arc")
+
+		let grayPrimary = ThemeColorPoint(ThemePresetCatalog.rgba(hex: "808080"))
+		precondition(grayPrimary.saturation < 0.08)
+		let grayAdded = ThemeHarmony().addingStop(for: grayPrimary)
+		let graySecondary = grayAdded.secondaryColors(from: grayPrimary)
+		precondition(graySecondary.count == 1 && graySecondary[0].saturation >= 0.5,
+		             "adding a stop to a Gray preset must seed non-zero saturation so the handle is visible and grabbable")
+
+		let blackPrimary = ThemeColorPoint(ThemePresetCatalog.rgba(hex: "000000"))
+		let blackAdded = ThemeHarmony().addingStop(for: blackPrimary, fallbackBrightness: 0.62)
+		let blackSecondary = blackAdded.secondaryColors(from: blackPrimary)
+		precondition(blackSecondary.count == 1 && blackSecondary[0].saturation >= 0.5 && blackSecondary[0].brightness >= 0.5,
+		             "adding a stop to a pure Black preset must lift saturation and brightness so handle is visible")
+
+		// 7. BrowserAppearance.applyTheme preserves 1x contentsScale on non-Retina displays.
+		let parent1x = CALayer()
+		parent1x.contentsScale = 1.0
+		let grad1x = CAGradientLayer()
+		let noise1x = CALayer()
+		noise1x.contentsScale = 2.0
+		parent1x.addSublayer(grad1x)
+		parent1x.addSublayer(noise1x)
+		BrowserAppearance.applyTheme(
+			BrowserAppearance.resolveTheme(.slate),
+			gradientLayer: grad1x,
+			noiseLayer: noise1x,
+			animated: false
+		)
+		precondition(noise1x.contentsScale == 1.0,
+		             "1x superlayer must keep noiseLayer.contentsScale at 1.0 instead of falling back to 2x main screen")
+
+		let parent2x = CALayer()
+		parent2x.contentsScale = 2.0
+		let grad2x = CAGradientLayer()
+		let noise2x = CALayer()
+		noise2x.contentsScale = 1.0
+		parent2x.addSublayer(grad2x)
+		parent2x.addSublayer(noise2x)
+		BrowserAppearance.applyTheme(
+			BrowserAppearance.resolveTheme(.slate),
+			gradientLayer: grad2x,
+			noiseLayer: noise2x,
+			animated: false
+		)
+		precondition(noise2x.contentsScale == 2.0,
+		             "2x superlayer must set noiseLayer.contentsScale to 2.0")
 	}
 }
 

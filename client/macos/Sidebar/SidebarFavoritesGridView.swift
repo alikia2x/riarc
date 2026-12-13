@@ -2,12 +2,12 @@ import AppKit
 import SwiftUI
 
 enum FavoriteGridSlot: Identifiable {
-	case item(SidebarFavoriteItem)
+	case item(SidebarFavoriteItem, isDraggedPlaceholder: Bool = false)
 	case placeholder(SidebarDropTarget)
 
 	var id: String {
 		switch self {
-		case .item(let fav):
+		case .item(let fav, _):
 			return fav.id.uuidString
 		case .placeholder:
 			return "favorite-drop-placeholder"
@@ -82,7 +82,7 @@ struct SidebarFavoritesGridView: View {
 		dropTarget: SidebarDropTarget?
 	) -> [FavoriteGridSlot] {
 		guard let dropTarget else {
-			return favorites.map { .item($0) }
+			return favorites.map { .item($0, isDraggedPlaceholder: false) }
 		}
 		let favoriteIDs = Set(favorites.map(\.id))
 		let isTargetingFavorites: Bool
@@ -95,11 +95,14 @@ struct SidebarFavoritesGridView: View {
 			isTargetingFavorites = false
 		}
 		guard isTargetingFavorites else {
-			return favorites.map { .item($0) }
+			return favorites.map { .item($0, isDraggedPlaceholder: false) }
 		}
 
+		let draggedFavorite = draggedItemID.flatMap { id in
+			favorites.first(where: { $0.id == id })
+		}
 		let remaining = favorites.filter { $0.id != draggedItemID }
-		var slots: [FavoriteGridSlot] = remaining.map { .item($0) }
+		var slots: [FavoriteGridSlot] = remaining.map { .item($0, isDraggedPlaceholder: false) }
 		let insertIndex: Int
 		switch dropTarget {
 		case .before(let targetID):
@@ -111,7 +114,14 @@ struct SidebarFavoritesGridView: View {
 		default:
 			insertIndex = remaining.count
 		}
-		slots.insert(.placeholder(dropTarget), at: max(0, min(insertIndex, slots.count)))
+		let clampedIndex = max(0, min(insertIndex, slots.count))
+		if let draggedFavorite {
+			// Keep the dragged Favorite tile in the grid under its own view identity
+			// so SwiftUI never tears down its .onDrag source or drag lifecycle modifier.
+			slots.insert(.item(draggedFavorite, isDraggedPlaceholder: true), at: clampedIndex)
+		} else {
+			slots.insert(.placeholder(dropTarget), at: clampedIndex)
+		}
 		return slots
 	}
 
@@ -184,10 +194,11 @@ struct SidebarFavoritesGridView: View {
 						LazyVGrid(columns: columns, spacing: spacing) {
 							ForEach(slots) { slot in
 								switch slot {
-								case .item(let favorite):
+								case .item(let favorite, let isDraggedPlaceholder):
 									SidebarFavoriteTileView(
 										item: favorite,
-										model: model
+										model: model,
+										isDraggedPlaceholder: isDraggedPlaceholder
 									)
 								case .placeholder:
 									SidebarDraggedFavoritePlaceholderTile(
@@ -293,6 +304,7 @@ private enum FavoriteTilePopover: String, Identifiable {
 private struct SidebarFavoriteTileView: View {
 	let item: SidebarFavoriteItem
 	@ObservedObject var model: SidebarViewModel
+	var isDraggedPlaceholder: Bool = false
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -311,7 +323,11 @@ private struct SidebarFavoriteTileView: View {
 	}
 
 	private var isHighlightedActive: Bool {
-		isActive && model.snapshot.commandBarFocusTarget != .newTab
+		!isDraggedPlaceholder && isActive && model.snapshot.commandBarFocusTarget != .newTab
+	}
+
+	private var isDraggedElsewhere: Bool {
+		!isDraggedPlaceholder && model.hasActiveDrag && model.draggedItemID == item.id
 	}
 
 	private var activeTheme: SpaceTheme {
@@ -407,72 +423,90 @@ private struct SidebarFavoriteTileView: View {
 			.accessibilityLabel(Text(item.title.isEmpty ? hostDisplay : item.title))
 			.accessibilityAddTraits(isActive ? .isSelected : [])
 
-			if item.recoveryState != .healthy {
-				Image(systemName: "exclamationmark.triangle.fill")
-					.font(.system(size: 10))
-					.foregroundColor(item.recoveryState == .unresponsive ? .orange : .red)
-					.padding(5)
-					.allowsHitTesting(false)
-			} else if let badge = item.badgeText, !badge.isEmpty {
-				Text(badge)
-					.font(.system(size: 9.5, weight: .bold))
-					.foregroundColor(.white)
-					.padding(.horizontal, 5)
-					.padding(.vertical, 1)
-					.background(Capsule().fill(Color.accentColor))
-					.padding(4)
-					.allowsHitTesting(false)
-			} else if item.isUnread {
-				Circle()
-					.fill(Color.accentColor)
-					.frame(width: 6, height: 6)
-					.padding(6)
-					.allowsHitTesting(false)
-			}
+			if !isDraggedPlaceholder {
+				if item.recoveryState != .healthy {
+					Image(systemName: "exclamationmark.triangle.fill")
+						.font(.system(size: 10))
+						.foregroundColor(item.recoveryState == .unresponsive ? .orange : .red)
+						.padding(5)
+						.allowsHitTesting(false)
+				} else if let badge = item.badgeText, !badge.isEmpty {
+					Text(badge)
+						.font(.system(size: 9.5, weight: .bold))
+						.foregroundColor(.white)
+						.padding(.horizontal, 5)
+						.padding(.vertical, 1)
+						.background(Capsule().fill(Color.accentColor))
+						.padding(4)
+						.allowsHitTesting(false)
+				} else if item.isUnread {
+					Circle()
+						.fill(Color.accentColor)
+						.frame(width: 6, height: 6)
+						.padding(6)
+						.allowsHitTesting(false)
+				}
 
-			if item.isAudible || item.isMuted {
-				VStack {
-					Spacer(minLength: 0)
-					HStack {
+				if item.isAudible || item.isMuted {
+					VStack {
 						Spacer(minLength: 0)
-						Button {
-							model.toggleMute(item.id)
-						} label: {
-							Image(systemName: item.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-								.font(.system(size: 9.5, weight: .medium))
-								.foregroundColor(Color(nsColor: item.isMuted ? colors.mutedText : colors.secondaryText))
-								.frame(width: 18, height: 18)
-								.background(
-									Circle()
-										.fill(Color(nsColor: colors.stage).opacity(0.82))
-								)
+						HStack {
+							Spacer(minLength: 0)
+							Button {
+								model.toggleMute(item.id)
+							} label: {
+								Image(systemName: item.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+									.font(.system(size: 9.5, weight: .medium))
+									.foregroundColor(Color(nsColor: item.isMuted ? colors.mutedText : colors.secondaryText))
+									.frame(width: 18, height: 18)
+									.background(
+										Circle()
+											.fill(Color(nsColor: colors.stage).opacity(0.82))
+									)
+							}
+							.buttonStyle(.plain)
+							.focusable(false)
+							.help(item.isMuted ? "Unmute Tab" : "Mute Tab")
+							.accessibilityLabel(Text(item.isMuted ? "Unmute Tab" : "Mute Tab"))
+							.padding(3)
 						}
-						.buttonStyle(.plain)
-						.focusable(false)
-						.help(item.isMuted ? "Unmute Tab" : "Mute Tab")
-						.accessibilityLabel(Text(item.isMuted ? "Unmute Tab" : "Mute Tab"))
-						.padding(3)
 					}
 				}
 			}
 		}
 		.background(
 			RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous)
-				.fill(Color(nsColor: fillColor))
+				.fill(
+					isDraggedPlaceholder
+						? (colors.isDark ? Color.white.opacity(0.24) : Color.white.opacity(0.86))
+						: Color(nsColor: fillColor)
+				)
 		)
 		.shadow(
-			color: isHighlightedActive ? Color.black.opacity(colors.isDark ? 0.26 : 0.09) : .clear,
-			radius: isHighlightedActive ? 5 : 0,
+			color: isDraggedPlaceholder
+				? Color.black.opacity(colors.isDark ? 0.28 : 0.10)
+				: (isHighlightedActive ? Color.black.opacity(colors.isDark ? 0.26 : 0.09) : .clear),
+			radius: isDraggedPlaceholder ? 6 : (isHighlightedActive ? 5 : 0),
 			x: 0,
-			y: isHighlightedActive ? 1.5 : 0
+			y: isDraggedPlaceholder ? 2 : (isHighlightedActive ? 1.5 : 0)
 		)
 		.overlay(
 			RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous)
 				.strokeBorder(
-					activeBorderGradient,
-					lineWidth: isHighlightedActive ? 1.25 : 0
+					isDraggedPlaceholder
+						? LinearGradient(
+							colors: [
+								colors.isDark ? Color.white.opacity(0.32) : Color.accentColor.opacity(0.38),
+								colors.isDark ? Color.white.opacity(0.32) : Color.accentColor.opacity(0.38)
+							],
+							startPoint: .topLeading,
+							endPoint: .bottomTrailing
+						)
+						: activeBorderGradient,
+					lineWidth: isDraggedPlaceholder ? 1.25 : (isHighlightedActive ? 1.25 : 0)
 				)
 		)
+		.opacity(isDraggedElsewhere ? 0.45 : 1.0)
 		.onHover { hovered = $0 }
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isActive)

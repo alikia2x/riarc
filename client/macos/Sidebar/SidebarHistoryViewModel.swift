@@ -106,6 +106,9 @@ final class SidebarHistoryViewModel: ObservableObject {
 	private var seenEntryIDs: Set<String> = []
 	private var fallbackRecords: [HistoryEntryRecord] = []
 	private var isHistoryVisible: Bool = false
+	private var isManuallyVisible: Bool = false
+	private var visibilityTokens: Set<UUID> = []
+	private var loadedPageCount: Int = 0
 	private var needsReloadWhenVisible: Bool = false
 	private var lastDispatchedSearchQuery: String?
 	private var searchDebounceWorkItem: DispatchWorkItem?
@@ -133,9 +136,28 @@ final class SidebarHistoryViewModel: ObservableObject {
 	}
 
 	func setVisible(_ visible: Bool) {
-		guard isHistoryVisible != visible else { return }
-		isHistoryVisible = visible
-		if visible {
+		isManuallyVisible = visible
+		updateCombinedVisibility()
+	}
+
+	@discardableResult
+	func acquireVisibilityToken() -> UUID {
+		let token = UUID()
+		visibilityTokens.insert(token)
+		updateCombinedVisibility()
+		return token
+	}
+
+	func releaseVisibilityToken(_ token: UUID) {
+		guard visibilityTokens.remove(token) != nil else { return }
+		updateCombinedVisibility()
+	}
+
+	private func updateCombinedVisibility() {
+		let nextVisible = isManuallyVisible || !visibilityTokens.isEmpty
+		guard isHistoryVisible != nextVisible else { return }
+		isHistoryVisible = nextVisible
+		if nextVisible {
 			needsReloadWhenVisible = false
 			reload()
 		} else {
@@ -306,6 +328,9 @@ final class SidebarHistoryViewModel: ObservableObject {
 			return
 		}
 
+		mutationReloadWorkItem?.cancel()
+		mutationReloadWorkItem = nil
+
 		let requestID = allocateRequestID()
 		inFlightRequestID = requestID
 		inFlightProfileID = profileID
@@ -357,10 +382,12 @@ final class SidebarHistoryViewModel: ObservableObject {
 			}
 			self.entries = deduplicated
 			self.seenEntryIDs = seen
+			self.loadedPageCount = 1
 		} else {
 			for item in pageEntries where seenEntryIDs.insert(item.id).inserted {
 				self.entries.append(item)
 			}
+			self.loadedPageCount += 1
 		}
 
 		let canContinue = hasMore && nextEndTimeMicroseconds > 0
@@ -413,9 +440,39 @@ final class SidebarHistoryViewModel: ObservableObject {
 		clearStreamState()
 	}
 
-	func notifyHistoryMutated(profileID: UUID) {
+	func updateTitleInStream(_ title: String, forURL url: String, profileID: UUID) {
+		guard activeProfileID == profileID, !isUsingFallback else { return }
+		let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmedURL.isEmpty, !title.isEmpty else { return }
+		if !isHistoryVisible {
+			needsReloadWhenVisible = true
+			return
+		}
+		var didUpdate = false
+		for index in entries.indices where entries[index].url == trimmedURL && entries[index].title != title {
+			let current = entries[index]
+			entries[index] = HistoryStreamItem(
+				url: current.url,
+				title: title,
+				visitedAt: current.visitedAt,
+				visitTimeMicroseconds: current.visitTimeMicroseconds,
+				visitCount: current.visitCount,
+				fallbackRecordID: current.fallbackRecordID
+			)
+			didUpdate = true
+		}
+		if didUpdate {
+			rebuildSections()
+		}
+	}
+
+	func notifyHistoryMutated(profileID: UUID, allowWipingLoadedPages: Bool = false) {
 		guard activeProfileID == profileID, !isUsingFallback else { return }
 		if !isHistoryVisible {
+			needsReloadWhenVisible = true
+			return
+		}
+		if !allowWipingLoadedPages && (loadedPageCount > 1 || isLoadingMore || !trimmedSearchQuery.isEmpty) {
 			needsReloadWhenVisible = true
 			return
 		}
@@ -427,6 +484,10 @@ final class SidebarHistoryViewModel: ObservableObject {
 		let workItem = DispatchWorkItem { [weak self] in
 			guard let self, self.isHistoryVisible, self.activeProfileID == profileID else { return }
 			self.mutationReloadWorkItem = nil
+			if !allowWipingLoadedPages && (self.loadedPageCount > 1 || self.isLoadingMore || !self.trimmedSearchQuery.isEmpty) {
+				self.needsReloadWhenVisible = true
+				return
+			}
 			self.reload()
 		}
 		mutationReloadWorkItem = workItem
@@ -447,6 +508,8 @@ final class SidebarHistoryViewModel: ObservableObject {
 		inFlightProfileID = nil
 		inFlightIsAppend = false
 		isHistoryVisible = false
+		isManuallyVisible = false
+		visibilityTokens.removeAll()
 		needsReloadWhenVisible = false
 		isLoadingInitial = false
 		isLoadingMore = false
@@ -478,6 +541,7 @@ final class SidebarHistoryViewModel: ObservableObject {
 		entries = []
 		daySections = []
 		seenEntryIDs = []
+		loadedPageCount = 0
 		nextEndTimeMicroseconds = 0
 		hasMore = false
 		isLoadingInitial = false

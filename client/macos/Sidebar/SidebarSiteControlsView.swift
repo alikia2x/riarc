@@ -276,7 +276,6 @@ struct SidebarSiteControlsView: View {
 		}
 		.padding(14)
 		.frame(width: 280)
-		.sidebarPopoverAppearance(for: activeTheme)
 		.onAppear {
 			model.refreshSiteControls()
 		}

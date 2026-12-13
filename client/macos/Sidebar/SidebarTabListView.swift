@@ -1018,6 +1018,7 @@ private struct SidebarNewTabRowView: View {
 		.modifier(SidebarAtomicRowGeometryModifier())
 		.onHover { hovered = $0 }
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
+		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarNewTabRowDropDelegate(model: model))
 	}
 }
 
@@ -1122,5 +1123,50 @@ private struct SidebarSectionEndDropDelegate: DropDelegate {
 		} else {
 			model.clearDropTargetIfMatches { $0 == target }
 		}
+	}
+}
+
+private struct SidebarNewTabRowDropDelegate: DropDelegate {
+	let model: SidebarViewModel
+
+	func validateDrop(info: DropInfo) -> Bool {
+		model.hasActiveDrag || info.hasItemsConforming(to: [SidebarViewModel.dragType])
+	}
+
+	func dropEntered(info: DropInfo) {
+		updateTarget()
+	}
+
+	func dropUpdated(info: DropInfo) -> DropProposal? {
+		guard updateTarget() else { return DropProposal(operation: .forbidden) }
+		return DropProposal(operation: .move)
+	}
+
+	func dropExited(info: DropInfo) {
+		let topTarget = model.targetForTopOfToday()
+		model.clearDropTargetIfMatches { target in
+			if let topTarget, target == topTarget {
+				return true
+			}
+			return target == .endOfSection(.today, parentFolderID: nil)
+		}
+	}
+
+	func performDrop(info: DropInfo) -> Bool {
+		guard let target = model.targetForTopOfToday() else { return false }
+		return model.acceptDrop(
+			providers: info.itemProviders(for: [SidebarViewModel.dragType]),
+			target: target
+		)
+	}
+
+	@discardableResult
+	private func updateTarget() -> Bool {
+		if let target = model.targetForTopOfToday() {
+			model.setDropTarget(target)
+			return true
+		}
+		model.clearDropTargetIfMatches { $0 == .endOfSection(.today, parentFolderID: nil) }
+		return false
 	}
 }

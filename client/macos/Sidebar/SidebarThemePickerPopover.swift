@@ -17,6 +17,8 @@ struct SidebarThemePickerPopover: View {
 	@State private var overHandle = false
 	@State private var activeCursor: PadCursor = .none
 	@State private var lastEmittedColors: [ThemeColorRGBA]?
+	@State private var pendingCloseUpWorkItem: DispatchWorkItem?
+	@State private var isDismissed = false
 	@Environment(\.colorScheme) private var colorScheme
 
 	private enum PadCursor {
@@ -112,7 +114,12 @@ struct SidebarThemePickerPopover: View {
 		.onChange(of: theme.colors) { newColors in
 			syncFromExternalColors(newColors)
 		}
+		.onAppear {
+			isDismissed = false
+		}
 		.onDisappear {
+			isDismissed = true
+			cancelPendingCloseUp()
 			resetCursor()
 			if hasUserEdited {
 				onCommit?(theme)
@@ -375,6 +382,7 @@ struct SidebarThemePickerPopover: View {
 		primaryCenter: CGPoint,
 		secondaryCenters: [CGPoint]
 	) {
+		cancelPendingCloseUp()
 		bornStop = nil
 
 		if theme.colors.isEmpty {
@@ -439,6 +447,7 @@ struct SidebarThemePickerPopover: View {
 
 	private func addHarmoniousStop(in size: CGSize) {
 		guard theme.colors.count < 3 else { return }
+		cancelPendingCloseUp()
 
 		if theme.colors.isEmpty {
 			let seed = ThemeColorRGBA(red: 0.14, green: 0.84, blue: 0.56)
@@ -454,8 +463,10 @@ struct SidebarThemePickerPopover: View {
 		let origin = secondaryPoints.last?.point(in: size) ?? primaryPoint.point(in: size)
 		let newID = UUID()
 		bornStop = (id: newID, from: origin)
-		let nextExtras = min(2, harmony.links.count + 1)
-		let nextHarmony = ThemeHarmony.suggested(extras: nextExtras)
+		let nextHarmony = harmony.addingStop(
+			for: primaryPoint,
+			fallbackBrightness: Self.defaultBrightness(for: theme.appearance)
+		)
 
 		withAnimation(Self.partSpring) {
 			harmony = nextHarmony
@@ -468,6 +479,7 @@ struct SidebarThemePickerPopover: View {
 
 	private func removeSelectedOrLastStop() {
 		guard !theme.colors.isEmpty else { return }
+		cancelPendingCloseUp()
 		bornStop = nil
 
 		if harmony.links.isEmpty {
@@ -489,15 +501,30 @@ struct SidebarThemePickerPopover: View {
 		emitThemeFromHarmony()
 
 		guard closed != fewer else { return }
-		DispatchQueue.main.async {
+		let expectedIDs = secondaryIDs
+		var workItem: DispatchWorkItem?
+		workItem = DispatchWorkItem {
+			guard let current = workItem, !current.isCancelled else { return }
+			pendingCloseUpWorkItem = nil
+			guard !isDismissed, secondaryIDs == expectedIDs else { return }
 			withAnimation(Self.partSpring) {
 				harmony = closed
 			}
 			emitThemeFromHarmony()
 		}
+		pendingCloseUpWorkItem = workItem
+		if let workItem {
+			DispatchQueue.main.async(execute: workItem)
+		}
+	}
+
+	private func cancelPendingCloseUp() {
+		pendingCloseUpWorkItem?.cancel()
+		pendingCloseUpWorkItem = nil
 	}
 
 	private func applyPreset(_ preset: ThemePreset) {
+		cancelPendingCloseUp()
 		let nextPrimary = ThemeColorPoint(preset.primary)
 		let nextHarmony = ThemeHarmony(primary: nextPrimary, secondaryColors: preset.secondaries)
 		bornStop = nil
@@ -519,6 +546,7 @@ struct SidebarThemePickerPopover: View {
 	}
 
 	private func applyDefaultTheme() {
+		cancelPendingCloseUp()
 		bornStop = nil
 		chosenSecondaryIndex = nil
 		harmony = ThemeHarmony()
@@ -543,6 +571,7 @@ struct SidebarThemePickerPopover: View {
 		if let emitted = lastEmittedColors, Self.colorsApproximatelyEqual(emitted, newColors) {
 			return
 		}
+		cancelPendingCloseUp()
 		bornStop = nil
 		chosenSecondaryIndex = nil
 		if let first = newColors.first {
@@ -572,23 +601,20 @@ struct SidebarThemePickerPopover: View {
 	private func updateCursor() {
 		let next: PadCursor = activeGrab != nil ? .closed : (overHandle ? .open : .none)
 		guard next != activeCursor else { return }
-		if activeCursor != .none {
-			NSCursor.pop()
-		}
 		switch next {
 		case .none:
-			break
+			NSCursor.arrow.set()
 		case .open:
-			NSCursor.openHand.push()
+			NSCursor.openHand.set()
 		case .closed:
-			NSCursor.closedHand.push()
+			NSCursor.closedHand.set()
 		}
 		activeCursor = next
 	}
 
 	private func resetCursor() {
 		if activeCursor != .none {
-			NSCursor.pop()
+			NSCursor.arrow.set()
 			activeCursor = .none
 		}
 	}
@@ -709,7 +735,14 @@ struct SidebarThemePickerPopover: View {
 		guard updated.colors.count < 3 else { return updated }
 		if let primaryRGBA = updated.colors.first {
 			let primary = ThemeColorPoint(primaryRGBA)
-			let nextHarmony = ThemeHarmony.suggested(extras: updated.colors.count)
+			let existing = ThemeHarmony(
+				primary: primary,
+				secondaryColors: Array(updated.colors.dropFirst())
+			)
+			let nextHarmony = existing.addingStop(
+				for: primary,
+				fallbackBrightness: defaultBrightness(for: theme.appearance)
+			)
 			updated.colors = [primary.rgba] + nextHarmony.secondaryColors(from: primary).map(\.rgba)
 		} else {
 			updated.colors = [ThemeColorRGBA(red: 0.14, green: 0.84, blue: 0.56)]
@@ -902,6 +935,54 @@ struct ThemeHarmony: Equatable {
 
 	func closingUp(after removed: ThemeHarmony) -> ThemeHarmony {
 		isEven ? .suggested(extras: removed.links.count) : removed
+	}
+
+	func addingStop(for primary: ThemeColorPoint, fallbackBrightness: Double = 0.88) -> ThemeHarmony {
+		guard links.count < 2 else { return self }
+		let isNearGray = primary.saturation < 0.08
+		let seededSatOffset = isNearGray ? max(0.0, 0.58 - primary.saturation) : 0.0
+		let seededBriOffset = (isNearGray && primary.brightness < 0.12)
+			? max(0.0, fallbackBrightness - primary.brightness)
+			: 0.0
+
+		if links.isEmpty {
+			return ThemeHarmony(links: [
+				Link(
+					hueOffset: 0.5,
+					saturationOffset: seededSatOffset,
+					brightnessOffset: seededBriOffset
+				)
+			])
+		}
+
+		if isEven {
+			return ThemeHarmony(links: [
+				Link(
+					hueOffset: 1.0 / 3.0,
+					saturationOffset: seededSatOffset,
+					brightnessOffset: seededBriOffset
+				),
+				Link(
+					hueOffset: 2.0 / 3.0,
+					saturationOffset: seededSatOffset,
+					brightnessOffset: seededBriOffset
+				)
+			])
+		}
+
+		let existingHue = ThemeColorPoint.wrapHue(links[0].hueOffset)
+		let newHueOffset: Double = existingHue >= 0.5
+			? (existingHue / 2.0)
+			: ((existingHue + 1.0) / 2.0)
+		var nextLinks = links
+		nextLinks.append(
+			Link(
+				hueOffset: newHueOffset,
+				saturationOffset: seededSatOffset,
+				brightnessOffset: seededBriOffset
+			)
+		)
+		return ThemeHarmony(links: nextLinks)
 	}
 }
 

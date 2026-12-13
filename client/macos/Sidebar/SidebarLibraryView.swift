@@ -75,13 +75,14 @@ struct SidebarLibraryView: View {
 				switch model.selectedLibraryTab {
 				case .archives:
 					SidebarRecentArchivesView(model: model, isPresented: $isPresented, embedded: true)
+						.id(model.snapshot.activeProfile?.id)
 				case .downloads:
 					SidebarFullDownloadsView(model: model, isPresented: $isPresented, embedded: true)
+						.id(model.snapshot.activeProfile?.id)
 				case .history:
 					SidebarHistoryView(model: model, isPresented: $isPresented, embedded: true)
 				}
 			}
-			.id(model.snapshot.activeProfile?.id)
 		}
 		.frame(width: 356)
 		.onValueChange(of: model.popoverDismissToken) { _ in

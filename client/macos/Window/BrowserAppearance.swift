@@ -342,8 +342,9 @@ enum BrowserAppearance {
 			CATransaction.setAnimationDuration(0.24)
 		}
 
-		let targetScale = (noiseLayer.superlayer?.contentsScale ?? 0) > 1.0
-			? noiseLayer.superlayer!.contentsScale
+		let superlayerScale = noiseLayer.superlayer?.contentsScale ?? 0
+		let targetScale = superlayerScale >= 1.0
+			? superlayerScale
 			: (NSScreen.main?.backingScaleFactor ?? 2.0)
 		if targetScale >= 1.0, noiseLayer.contentsScale != targetScale {
 			noiseLayer.contentsScale = targetScale

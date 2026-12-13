@@ -16,8 +16,16 @@ struct SidebarCreateSpaceView: View {
 	@State private var iconButtonHovered = false
 	@State private var themeRowHovered = false
 
+	static func effectiveTheme(previewedTheme: SpaceTheme?, activeTheme: SpaceTheme) -> SpaceTheme {
+		previewedTheme ?? activeTheme
+	}
+
+	private var effectiveTheme: SpaceTheme {
+		Self.effectiveTheme(previewedTheme: model.previewedTheme, activeTheme: model.snapshot.activeTheme)
+	}
+
 	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: draftTheme, systemColorScheme: colorScheme)
+		SidebarAppearance.adaptiveColors(for: effectiveTheme, systemColorScheme: colorScheme)
 	}
 
 	private var canSubmit: Bool {
@@ -142,7 +150,7 @@ struct SidebarCreateSpaceView: View {
 						SidebarIconPickerPopover(
 							selectedIcon: $selectedIcon,
 							showsReset: !selectedIcon.isEmpty,
-							theme: draftTheme,
+							theme: effectiveTheme,
 							onSelect: { symbol in
 								selectedIcon = symbol
 								showingIconPicker = false
@@ -152,6 +160,7 @@ struct SidebarCreateSpaceView: View {
 								showingIconPicker = false
 							}
 						)
+						.sidebarPopoverAppearance(for: effectiveTheme)
 					}
 
 					CreateSpaceAdaptiveTextField(
@@ -284,7 +293,7 @@ struct SidebarCreateSpaceView: View {
 							model.previewTheme(updated)
 						}
 					)
-					.sidebarPopoverAppearance(for: draftTheme)
+					.sidebarPopoverAppearance(for: effectiveTheme)
 				}
 			}
 			.padding(.top, 4)

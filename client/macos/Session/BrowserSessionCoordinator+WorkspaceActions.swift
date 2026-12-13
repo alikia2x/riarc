@@ -68,6 +68,10 @@ extension BrowserSessionCoordinator {
 		if let omnibar = state.omnibarHandles.removeValue(forKey: profileID) {
 			_ = api.pointee.omnibar_close?(omnibar)
 		}
+		historyRequestProfilesByID = historyRequestProfilesByID.filter { $0.value != profileID }
+		if let historySession = state.historyHandles.removeValue(forKey: profileID) {
+			_ = api.pointee.history_close?(historySession)
+		}
 		if let profileHandle = state.profileHandles.removeValue(forKey: profileID) {
 			state.profileIDsByHandle.removeValue(forKey: profileHandle)
 			_ = api.pointee.profile_close?(profileHandle)

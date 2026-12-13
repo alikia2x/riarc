@@ -64,7 +64,6 @@ struct SidebarSpaceSwitcherView: View {
 				}
 				.popover(isPresented: $model.isLibraryPresented, arrowEdge: .top) {
 					SidebarLibraryView(model: model, isPresented: $model.isLibraryPresented)
-						.id(model.snapshot.activeProfile?.id)
 						.sidebarPopoverAppearance(for: activeTheme)
 				}
 			}

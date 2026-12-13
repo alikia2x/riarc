@@ -30,6 +30,7 @@ private struct SidebarHistoryStreamContentView: View {
 	@ObservedObject var historyModel: SidebarHistoryViewModel
 	@Binding var isPresented: Bool
 	let embedded: Bool
+	@State private var visibilityToken: UUID?
 
 	private static let timeFormatter: DateFormatter = {
 		let formatter = DateFormatter()
@@ -152,12 +153,16 @@ private struct SidebarHistoryStreamContentView: View {
 		.padding(12)
 		.frame(width: embedded ? nil : 340)
 		.frame(maxWidth: embedded ? .infinity : nil)
-		.id(sidebarModel.snapshot.activeProfile?.id)
 		.onAppear {
-			historyModel.setVisible(true)
+			if visibilityToken == nil {
+				visibilityToken = historyModel.acquireVisibilityToken()
+			}
 		}
 		.onDisappear {
-			historyModel.setVisible(false)
+			if let token = visibilityToken {
+				visibilityToken = nil
+				historyModel.releaseVisibilityToken(token)
+			}
 		}
 		.onValueChange(of: sidebarModel.snapshot.historyPresentationToken) { _ in
 			historyModel.reload()
@@ -253,7 +258,6 @@ private struct SidebarHistoryFallbackContentView: View {
 		.padding(12)
 		.frame(width: embedded ? nil : 340)
 		.frame(maxWidth: embedded ? .infinity : nil)
-		.id(sidebarModel.snapshot.activeProfile?.id)
 		.onValueChange(of: sidebarModel.snapshot.activeProfile?.id) { _ in
 			searchQuery = ""
 		}

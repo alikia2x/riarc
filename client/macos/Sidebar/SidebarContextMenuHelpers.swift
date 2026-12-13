@@ -539,16 +539,31 @@ struct SidebarTabContextMenuContent: View {
 					)
 				}
 			} else {
-				SidebarMoveToSpaceMenuEntries(
-					spaces: model.sameProfileSpaces(),
-					currentSpaceID: model.snapshot.activeSpaceID,
-					onSelectSpace: { spaceID in
-						model.moveItem(node.id, toSpace: spaceID, section: .today)
-					},
-					onNewSpace: {
-						model.beginCreateSpace()
+				Button("Favorites") { model.promoteToFavorite(node.id) }
+				Button("Pinned") { model.pinItem(node.id) }
+				let folders = model.availableMoveTargetFolders(excluding: node.id)
+				if !folders.isEmpty {
+					Divider()
+					ForEach(folders) { folder in
+						Button(folder.title.isEmpty ? "Folder" : folder.title) {
+							model.pinItem(node.id, parentFolderID: folder.id)
+						}
 					}
-				)
+				}
+				let spaces = model.sameProfileSpaces()
+				if !spaces.isEmpty {
+					Divider()
+					SidebarMoveToSpaceMenuEntries(
+						spaces: spaces,
+						currentSpaceID: model.snapshot.activeSpaceID,
+						onSelectSpace: { spaceID in
+							model.moveItem(node.id, toSpace: spaceID, section: .today)
+						},
+						onNewSpace: {
+							model.beginCreateSpace()
+						}
+					)
+				}
 			}
 		}
 

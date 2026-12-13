@@ -62,6 +62,7 @@ final class SidebarFolderPreviewModel: ObservableObject {
 	var onSelectTab: ((UUID) -> Void)?
 	var onDismiss: ((Bool) -> Void)?
 	var onFieldReady: ((NSTextField) -> Void)?
+	var onWillFocusSearch: ((NSResponder?) -> Void)?
 	var onSearchFocusChanged: ((Bool) -> Void)?
 	var onContentSizeChanged: (() -> Void)?
 
@@ -165,6 +166,9 @@ final class SidebarFolderPreviewOverlayView: NSView {
 		previewModel.onFieldReady = { [weak self] field in
 			self?.searchField = field
 		}
+		previewModel.onWillFocusSearch = { [weak self] responder in
+			self?.capturePreviousFirstResponder(responder)
+		}
 		previewModel.onSearchFocusChanged = { [weak self] focused in
 			self?.handleSearchFocusChanged(focused)
 		}
@@ -221,6 +225,9 @@ final class SidebarFolderPreviewOverlayView: NSView {
 	func present(folder: SidebarTreeNode, theme: SpaceTheme = .default, sidebarRightX: CGFloat, rowMidYFromTop: CGFloat) {
 		ensureContentHosted()
 		let switchedFolder = isHidden || previewModel.folderID != folder.id
+		if isHidden {
+			capturePreviousFirstResponder(window?.firstResponder)
+		}
 		activeTheme = theme
 		anchorX = sidebarRightX + 6
 		anchorMidYFromTop = rowMidYFromTop
@@ -276,14 +283,25 @@ final class SidebarFolderPreviewOverlayView: NSView {
 		return panelFrame.insetBy(dx: -8, dy: -8).contains(local)
 	}
 
+	private func capturePreviousFirstResponder(_ candidate: NSResponder?) {
+		guard let candidate, candidate !== window else { return }
+		let resolved: NSResponder
+		if let textView = candidate as? NSTextView,
+		   textView.isFieldEditor,
+		   let delegateView = textView.delegate as? NSView {
+			resolved = delegateView
+		} else {
+			resolved = candidate
+		}
+		if let view = resolved as? NSView, view.isDescendant(of: panelContent) {
+			return
+		}
+		previousFirstResponder = resolved
+	}
+
 	private func handleSearchFocusChanged(_ focused: Bool) {
 		if focused {
-			if let currentResponder = window?.firstResponder {
-				let isInPanel = (currentResponder as? NSView)?.isDescendant(of: panelContent) ?? false
-				if !isInPanel {
-					previousFirstResponder = currentResponder
-				}
-			}
+			capturePreviousFirstResponder(window?.firstResponder)
 		}
 		if isSearchFieldFocused != focused {
 			isSearchFieldFocused = focused
@@ -386,6 +404,7 @@ private struct SidebarFolderPreviewCardView: View {
 					onMoveSelection: { delta in model.moveSelection(by: delta) },
 					onSubmit: { model.submitSelection() },
 					onCancel: { model.onDismiss?(true) },
+					onWillFocus: { responder in model.onWillFocusSearch?(responder) },
 					onFocusChanged: { focused in model.onSearchFocusChanged?(focused) },
 					onFieldReady: { field in model.onFieldReady?(field) }
 				)
@@ -516,9 +535,17 @@ private struct FolderPreviewTabRowView: View {
 }
 
 private final class FolderPreviewNSTextField: NSTextField {
+	var onWillFocus: ((NSResponder?) -> Void)?
 	var onDidFocus: (() -> Void)?
 
+	override func mouseDown(with event: NSEvent) {
+		onWillFocus?(window?.firstResponder)
+		super.mouseDown(with: event)
+	}
+
 	override func becomeFirstResponder() -> Bool {
+		let priorResponder = window?.firstResponder
+		onWillFocus?(priorResponder)
 		let became = super.becomeFirstResponder()
 		if became {
 			onDidFocus?()
@@ -534,6 +561,7 @@ private struct FolderPreviewSearchField: NSViewRepresentable {
 	let onMoveSelection: (Int) -> Void
 	let onSubmit: () -> Void
 	let onCancel: () -> Void
+	let onWillFocus: (NSResponder?) -> Void
 	let onFocusChanged: (Bool) -> Void
 	let onFieldReady: (NSTextField) -> Void
 
@@ -553,6 +581,9 @@ private struct FolderPreviewSearchField: NSViewRepresentable {
 		field.cell?.isScrollable = true
 		field.cell?.wraps = false
 		field.delegate = context.coordinator
+		field.onWillFocus = { responder in
+			context.coordinator.parent.onWillFocus(responder)
+		}
 		field.onDidFocus = {
 			context.coordinator.parent.onFocusChanged(true)
 		}
@@ -564,6 +595,9 @@ private struct FolderPreviewSearchField: NSViewRepresentable {
 	func updateNSView(_ nsView: NSTextField, context: Context) {
 		context.coordinator.parent = self
 		if let custom = nsView as? FolderPreviewNSTextField {
+			custom.onWillFocus = { responder in
+				context.coordinator.parent.onWillFocus(responder)
+			}
 			custom.onDidFocus = {
 				context.coordinator.parent.onFocusChanged(true)
 			}

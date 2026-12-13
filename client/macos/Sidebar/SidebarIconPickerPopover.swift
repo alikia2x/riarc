@@ -130,7 +130,7 @@ enum SidebarIconPickerCatalog {
 		var results: [SidebarEmojiEntry] = []
 		var seen = Set<String>()
 
-		if containsEmojiScalar(trimmed), !seen.contains(trimmed) {
+		if trimmed.count == 1, containsEmojiScalar(trimmed), !seen.contains(trimmed) {
 			seen.insert(trimmed)
 			results.append(SidebarEmojiEntry(emoji: trimmed, keywords: trimmed, category: .smileys))
 		}
@@ -1314,7 +1314,6 @@ struct SidebarIconPickerPopover: View {
 			}
 		}
 		.frame(width: 286)
-		.sidebarPopoverAppearance(for: theme)
 	}
 
 	private var headerBar: some View {

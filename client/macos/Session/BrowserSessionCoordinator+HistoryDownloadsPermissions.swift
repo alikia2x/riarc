@@ -532,7 +532,7 @@ extension BrowserSessionCoordinator {
 			}
 		}
 		invalidateActiveSitePermissionsCache()
-		historyViewModel.notifyHistoryMutated(profileID: profileID)
+		historyViewModel.notifyHistoryMutated(profileID: profileID, allowWipingLoadedPages: true)
 		refresh()
 	}
 
@@ -773,7 +773,7 @@ extension BrowserSessionCoordinator {
 				state.snapshot.historyEntries[index].title = title
 			}
 		}
-		historyViewModel.notifyHistoryMutated(profileID: profileID)
+		historyViewModel.updateTitleInStream(title, forURL: trimmedURL, profileID: profileID)
 	}
 
 	func applyIncrementalHistoryVisit(_ entry: HistoryEntryRecord) {

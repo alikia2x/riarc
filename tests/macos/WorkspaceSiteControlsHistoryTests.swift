@@ -1188,6 +1188,38 @@ enum WorkspaceSiteControlsHistoryTests {
 			precondition(!historyVM.hasMore, "final page must report hasMore == false")
 			precondition(historyVM.daySections.count >= 4, "entries spanning 4 days must produce 4 day sections")
 
+			// Background title updates update matching streamed entries in place without wiping loaded pagination pages,
+			// and background navigation notifications while paginated (>1 page) must not reload and wipe loaded pages.
+			let queriesBeforeBackgroundEvents = SiteControlsMockSDK.historyQueries.count
+			coordinator.applyIncrementalHistoryTitleUpdate(
+				profileID: profileA.id,
+				url: "https://history.example/item/250",
+				title: "Swift Deep Archive Entry (Updated)"
+			)
+			precondition(SiteControlsMockSDK.historyQueries.count == queriesBeforeBackgroundEvents,
+			             "background title update must update streamed entries in place without reloading")
+			precondition(historyVM.entries.count == 260)
+			precondition(historyVM.entries.first(where: { $0.url == "https://history.example/item/250" })?.title == "Swift Deep Archive Entry (Updated)")
+
+			let bgEntry = HistoryEntryRecord(
+				profileID: profileA.id,
+				url: "https://background.example/ping",
+				title: "Background Ping",
+				visitCount: 1,
+				lastVisitedAt: referenceNow
+			)
+			coordinator.applyIncrementalHistoryVisit(bgEntry)
+			precondition(SiteControlsMockSDK.historyQueries.count == queriesBeforeBackgroundEvents,
+			             "background navigation while paginated must not wipe already-loaded pagination pages")
+			precondition(historyVM.entries.count == 260)
+
+			// Restore original title for the deep-entry open assertion below.
+			coordinator.applyIncrementalHistoryTitleUpdate(
+				profileID: profileA.id,
+				url: "https://history.example/item/250",
+				title: "Swift Deep Archive Entry"
+			)
+
 			// Opening entry #250 (not in SQLite) preserves its title from Chromium history stream.
 			let deepEntry = historyVM.entries.first { $0.url == "https://history.example/item/250" }!
 			historyVM.openEntry(deepEntry)
@@ -1242,7 +1274,11 @@ enum WorkspaceSiteControlsHistoryTests {
 			precondition(SiteControlsMockSDK.clearedHistoryProfiles.contains(profileAHandle))
 			precondition(historyVM.entries.isEmpty && historyVM.daySections.isEmpty && !historyVM.hasMore)
 
-			// Switch to profileB and confirm isolated history session opens and queries profileB's entries.
+			// Switch to profileB while History uses overlapping visibility tokens (simulating SwiftUI view recreation):
+			// releasing the old token after acquiring the new token must NOT cancel profileB's in-flight query.
+			historyVM.setVisible(false)
+			let oldToken = historyVM.acquireVisibilityToken()
+			SiteControlsMockSDK.autoDeliverHistoryQueries = false
 			coordinator.switchToSpace(spaceB.id)
 			let profileBHandle = coordinator.profileHandle(for: profileB.id)!
 			let workMicros = Int64((referenceNow.timeIntervalSince1970 * 1_000_000.0).rounded())
@@ -1251,10 +1287,37 @@ enum WorkspaceSiteControlsHistoryTests {
 			]
 			SiteControlsMockSDK.emitProfileReady(profile: profileBHandle)
 			precondition(coordinator.historyHandle(for: profileB.id) != nil)
+			let profileBQuery = SiteControlsMockSDK.historyQueries.last!
+			let cancelsBeforeOldRelease = SiteControlsMockSDK.historyCancelCount
+			let newToken = historyVM.acquireVisibilityToken()
+			historyVM.releaseVisibilityToken(oldToken)
+			precondition(SiteControlsMockSDK.historyCancelCount == cancelsBeforeOldRelease,
+			             "releasing prior visibility token while a new token is active must not cancel profileB's in-flight query")
+			SiteControlsMockSDK.deliverHistoryPage(
+				session: profileBQuery.session,
+				requestID: profileBQuery.requestID,
+				query: profileBQuery.query,
+				endTimeUs: profileBQuery.endTimeUs,
+				maxCount: profileBQuery.maxCount
+			)
 			precondition(historyVM.entries.map(\.url) == ["https://work.example/roadmap"],
 			             "switching to profileB must stream profileB's Chromium history")
+			historyVM.releaseVisibilityToken(newToken)
+			SiteControlsMockSDK.autoDeliverHistoryQueries = true
 
-			// Teardown must close history sessions before closing profiles.
+			// deleteProfile must explicitly close profile's history session BEFORE profile_close.
+			SiteControlsMockSDK.historyCloseOrder.removeAll()
+			let profileBHistoryHandle = coordinator.historyHandle(for: profileB.id)!
+			try! coordinator.deleteProfile(profileB.id)
+			let deletedHistoryIdx = SiteControlsMockSDK.historyCloseOrder.firstIndex(of: "history:\(profileBHistoryHandle)")
+			let deletedProfileIdx = SiteControlsMockSDK.historyCloseOrder.firstIndex(of: "profile:\(profileBHandle)")
+			precondition(
+				deletedHistoryIdx != nil && deletedProfileIdx != nil && deletedHistoryIdx! < deletedProfileIdx!,
+				"deleteProfile must call history_close before profile_close; order=\(SiteControlsMockSDK.historyCloseOrder)"
+			)
+			precondition(coordinator.historyHandle(for: profileB.id) == nil)
+
+			// Teardown must close remaining history sessions before closing profiles.
 			SiteControlsMockSDK.historyCloseOrder.removeAll()
 			coordinator.stop()
 			let lastHistoryClose = SiteControlsMockSDK.historyCloseOrder.lastIndex { $0.hasPrefix("history:") }

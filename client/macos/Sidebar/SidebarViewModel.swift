@@ -444,7 +444,8 @@ final class SidebarViewModel: ObservableObject {
 	private(set) var cachedFolderIDsWithLinks: Set<UUID> = []
 	private(set) var folderRowFramesInSidebar: [UUID: CGRect] = [:]
 	var onFolderPreviewChanged: ((FolderHoverPreviewAnchor?) -> Void)?
-	private(set) var draggedItemID: UUID?
+	@Published private(set) var draggedItemID: UUID?
+	var favoritesZoneCollapseDelay: TimeInterval = 0.18
 	private var dragToken: UUID?
 	private var pendingDropToken: UUID?
 	private var pendingPreviewFolderID: UUID?
@@ -577,12 +578,15 @@ final class SidebarViewModel: ObservableObject {
 		self.snapshot = snapshot
 		rebuildMenuCaches(for: snapshot)
 		if snapshot.historyPresentationToken > previousHistoryToken {
+			dismissFolderPreview()
 			selectedLibraryTab = .history
 			isLibraryPresented = true
 		} else if snapshot.downloadsPresentationToken > previousDownloadsToken {
+			dismissFolderPreview()
 			selectedLibraryTab = .downloads
 			isLibraryPresented = true
 		} else if snapshot.libraryPresentationToken > previousLibraryToken {
+			dismissFolderPreview()
 			selectedLibraryTab = .archives
 			isLibraryPresented = true
 		}
@@ -1189,6 +1193,7 @@ final class SidebarViewModel: ObservableObject {
 				      self.hoveredFolderRowID == folderID,
 				      !self.hasActiveDrag,
 				      !self.isCreatingSpace,
+				      !self.isLibraryPresented,
 				      let folder = self.node(for: folderID),
 				      folder.kind == .folder,
 				      folder.isCollapsed else { return }
@@ -1299,6 +1304,7 @@ final class SidebarViewModel: ObservableObject {
 	}
 
 	func openLibrary(tab: SidebarLibraryTab = .archives) {
+		dismissFolderPreview()
 		selectedLibraryTab = tab
 		isLibraryPresented = true
 	}
@@ -1395,7 +1401,15 @@ final class SidebarViewModel: ObservableObject {
 
 	func setDropTarget(_ target: SidebarDropTarget?) {
 		if let target, !isFavoritesDropTarget(target) {
-			collapseFavoritesZoneImmediately()
+			// Keep an already-revealed empty Favorites drop zone open while hovering
+			// a sidebar drop target so Space header and rows below never jump 120pt upward.
+			favoritesZoneCollapseTimer?.invalidate()
+			favoritesZoneCollapseTimer = nil
+			isDragInFavoritesHeader = false
+			isDragInFavoritesGrid = false
+			if !favorites.isEmpty {
+				collapseFavoritesZoneImmediately()
+			}
 		}
 		if dropTarget != target {
 			dropTarget = target
@@ -1405,6 +1419,9 @@ final class SidebarViewModel: ObservableObject {
 	func clearDropTargetIfMatches(_ predicate: (SidebarDropTarget) -> Bool) {
 		if let current = dropTarget, predicate(current) {
 			dropTarget = nil
+			if isFavoritesZoneRevealed {
+				scheduleFavoritesZoneCollapseIfNeeded()
+			}
 		}
 	}
 
@@ -1466,11 +1483,18 @@ final class SidebarViewModel: ObservableObject {
 
 	private func scheduleFavoritesZoneCollapseIfNeeded() {
 		guard !isDragInFavoritesHeader && !isDragInFavoritesGrid else { return }
+		if let target = dropTarget, !isFavoritesDropTarget(target) {
+			return
+		}
 		favoritesZoneCollapseTimer?.invalidate()
-		favoritesZoneCollapseTimer = Timer.scheduledTimer(withTimeInterval: 0.18, repeats: false) { [weak self] _ in
+		let timer = Timer(timeInterval: max(0.01, favoritesZoneCollapseDelay), repeats: false) { [weak self] _ in
 			guard let self,
 			      !self.isDragInFavoritesHeader,
 			      !self.isDragInFavoritesGrid else { return }
+			if let target = self.dropTarget, !self.isFavoritesDropTarget(target) {
+				self.favoritesZoneCollapseTimer = nil
+				return
+			}
 			self.favoritesZoneCollapseTimer = nil
 			if self.isFavoritesZoneRevealed {
 				self.isFavoritesZoneRevealed = false
@@ -1479,6 +1503,8 @@ final class SidebarViewModel: ObservableObject {
 				self.dropTarget = nil
 			}
 		}
+		RunLoop.main.add(timer, forMode: .common)
+		favoritesZoneCollapseTimer = timer
 	}
 
 	private func installDragCleanupWatchers(for token: UUID) {
@@ -1656,6 +1682,16 @@ final class SidebarViewModel: ObservableObject {
 		guard let draggedItemID, hasActiveDrag else { return nil }
 		let candidate = SidebarDropTarget.endOfSection(section, parentFolderID: parentFolderID)
 		return canDrop(draggedItemID, at: candidate) ? candidate : nil
+	}
+
+	func targetForTopOfToday() -> SidebarDropTarget? {
+		guard let draggedItemID, hasActiveDrag else { return nil }
+		if let firstToday = todayNodes.first {
+			guard firstToday.id != draggedItemID else { return nil }
+			let candidate = SidebarDropTarget.before(firstToday.id)
+			return canDrop(draggedItemID, at: candidate) ? candidate : nil
+		}
+		return targetForSectionEnd(.today)
 	}
 
 	func acceptDrop(providers: [NSItemProvider] = [], target: SidebarDropTarget?) -> Bool {
