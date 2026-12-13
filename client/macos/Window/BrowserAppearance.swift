@@ -342,6 +342,15 @@ enum BrowserAppearance {
 			CATransaction.setAnimationDuration(0.24)
 		}
 
+		let targetScale = (noiseLayer.superlayer?.contentsScale ?? 0) > 1.0
+			? noiseLayer.superlayer!.contentsScale
+			: (NSScreen.main?.backingScaleFactor ?? 2.0)
+		if targetScale >= 1.0, noiseLayer.contentsScale != targetScale {
+			noiseLayer.contentsScale = targetScale
+		}
+
+		let layerNoiseOpacity = Float(min(1.0, max(0.0, resolved.noiseOpacity * 1.5)))
+
 		switch resolved.style {
 		case .default:
 			gradientLayer.isHidden = true
@@ -355,62 +364,86 @@ enum BrowserAppearance {
 			gradientLayer.startPoint = CGPoint(x: 0, y: 1)
 			gradientLayer.endPoint = CGPoint(x: 1, y: 0)
 			noiseLayer.isHidden = resolved.noiseOpacity <= 0
-			noiseLayer.opacity = Float(min(1.0, resolved.noiseOpacity * 3.2))
+			noiseLayer.opacity = layerNoiseOpacity
 		case .gradient:
 			gradientLayer.isHidden = false
 			gradientLayer.colors = resolved.gradientColors.map(\.cgColor)
 			gradientLayer.startPoint = CGPoint(x: 0, y: 1)
 			gradientLayer.endPoint = CGPoint(x: 1, y: 0)
 			noiseLayer.isHidden = resolved.noiseOpacity <= 0
-			noiseLayer.opacity = Float(min(1.0, resolved.noiseOpacity * 3.2))
+			noiseLayer.opacity = layerNoiseOpacity
 		}
 
 		CATransaction.commit()
 	}
 
-	static let noisePatternCGColor: CGColor? = {
-		let size = 96
-		var pixels = [UInt8](repeating: 0, count: size * size * 4)
-		var state: UInt32 = 0x1357_9BDF
-		for i in 0..<(size * size) {
-			state = state &* 1664525 &+ 1013904223
-			let sample = state >> 24
-			state = state &* 1664525 &+ 1013904223
-			let intensity = state >> 24
-			let offset = i * 4
-			// Sparse zero-mean alpha paper grain: dark and bright micro-speckles without a flat gray veil.
-			if sample < 86 {
-				let alpha = UInt8((UInt32(intensity) * 90) / 255)
-				pixels[offset] = 0
-				pixels[offset + 1] = 0
-				pixels[offset + 2] = 0
-				pixels[offset + 3] = alpha
-			} else if sample > 178 {
-				let alpha = UInt8((UInt32(intensity) * 68) / 255)
-				pixels[offset] = alpha
-				pixels[offset + 1] = alpha
-				pixels[offset + 2] = alpha
-				pixels[offset + 3] = alpha
+	static let noiseTileImage: NSImage = {
+		let side = 128
+		let half = side / 2
+		let tileSize = NSSize(width: half, height: half)
+		let image = NSImage(size: tileSize)
+
+		guard let rep2x = NSBitmapImageRep(
+			bitmapDataPlanes: nil,
+			pixelsWide: side,
+			pixelsHigh: side,
+			bitsPerSample: 8,
+			samplesPerPixel: 2,
+			hasAlpha: true,
+			isPlanar: false,
+			colorSpaceName: .deviceWhite,
+			bytesPerRow: side * 2,
+			bitsPerPixel: 16
+		), let data2x = rep2x.bitmapData else {
+			return image
+		}
+
+		// Deterministic xorshift zero-mean premultiplied monochrome micro-grain
+		// at 2 pixels per point for crisp Retina paper texture without blotching.
+		var seed: UInt32 = 0x2545_F491
+		for i in 0..<(side * side) {
+			seed ^= seed << 13
+			seed ^= seed >> 17
+			seed ^= seed << 5
+			let alpha = UInt8((seed >> 8) & 0xFF)
+			let isLight = (seed & 1) != 0
+			data2x[i * 2] = isLight ? alpha : 0
+			data2x[i * 2 + 1] = alpha
+		}
+		rep2x.size = tileSize
+		image.addRepresentation(rep2x)
+
+		// Dedicated 1x representation subsampled from the 2x tile so 1x displays
+		// render stable 1-pixel grain without resampling shimmer on redraws.
+		if let rep1x = NSBitmapImageRep(
+			bitmapDataPlanes: nil,
+			pixelsWide: half,
+			pixelsHigh: half,
+			bitsPerSample: 8,
+			samplesPerPixel: 2,
+			hasAlpha: true,
+			isPlanar: false,
+			colorSpaceName: .deviceWhite,
+			bytesPerRow: half * 2,
+			bitsPerPixel: 16
+		), let data1x = rep1x.bitmapData {
+			for y in 0..<half {
+				for x in 0..<half {
+					let src = (y * 2 * side + x * 2) * 2
+					let dst = (y * half + x) * 2
+					data1x[dst] = data2x[src]
+					data1x[dst + 1] = data2x[src + 1]
+				}
 			}
+			rep1x.size = tileSize
+			image.addRepresentation(rep1x)
 		}
-		guard let provider = CGDataProvider(data: Data(pixels) as CFData),
-		      let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-		      let cgImage = CGImage(
-				width: size,
-				height: size,
-				bitsPerComponent: 8,
-				bitsPerPixel: 32,
-				bytesPerRow: size * 4,
-				space: colorSpace,
-				bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-				provider: provider,
-				decode: nil,
-				shouldInterpolate: false,
-				intent: .defaultIntent
-		      ) else {
-			return nil
-		}
-		let nsImage = NSImage(cgImage: cgImage, size: NSSize(width: size, height: size))
-		return NSColor(patternImage: nsImage).cgColor
+
+		return image
+	}()
+
+	static let noisePatternCGColor: CGColor? = {
+		guard !noiseTileImage.representations.isEmpty else { return nil }
+		return NSColor(patternImage: noiseTileImage).cgColor
 	}()
 }
