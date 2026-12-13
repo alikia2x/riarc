@@ -413,8 +413,8 @@ enum WorkspaceSiteControlsHistoryTests {
 			var stmt: OpaquePointer?
 			precondition(sqlite3_prepare_v2(verifyDB, "SELECT MAX(version) FROM schema_migrations;", -1, &stmt, nil) == SQLITE_OK && stmt != nil)
 			defer { sqlite3_finalize(stmt) }
-			precondition(sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int64(stmt, 0) == 5,
-			             "schema_migrations must be upgraded to version 5")
+			precondition(sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int64(stmt, 0) == Int64(WorkspaceStore.currentSchemaVersion),
+			             "schema_migrations must be upgraded to version \(WorkspaceStore.currentSchemaVersion)")
 		} catch {
 			preconditionFailure("testV3ToV4MigrationAndStoreCRUD failed: \(error)")
 		}

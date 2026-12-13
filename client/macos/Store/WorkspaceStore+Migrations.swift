@@ -249,9 +249,114 @@ extension WorkspaceStore {
 					"INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?);"
 				)
 				defer { sqlite3_finalize(stmt) }
-				bindInt(stmt, index: 1, value: Self.currentSchemaVersion)
+				bindInt(stmt, index: 1, value: 5)
 				bindDate(stmt, index: 2, value: Date())
 				try stepDone(stmt)
+			}
+		}
+
+		if currentVersion < 6 {
+			let splitGroupColumns = try tableColumns(table: "split_groups")
+			let needsSplitGroupsRebuild = !splitGroupColumns.contains("profile_id")
+			if needsSplitGroupsRebuild {
+				try execute("PRAGMA foreign_keys = OFF;")
+			}
+			do {
+				try withTransaction {
+					if needsSplitGroupsRebuild {
+						try execute(
+							"""
+							DROP TABLE IF EXISTS split_groups_new;
+							CREATE TABLE split_groups_new (
+								id TEXT PRIMARY KEY,
+								profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+								space_id TEXT REFERENCES spaces(id) ON DELETE CASCADE,
+								ratios_json TEXT NOT NULL,
+								created_at REAL NOT NULL
+							);
+							"""
+						)
+						if !splitGroupColumns.isEmpty {
+							try execute(
+								"""
+								INSERT INTO split_groups_new (id, profile_id, space_id, ratios_json, created_at)
+								SELECT sg.id, s.profile_id, sg.space_id, sg.ratios_json, sg.created_at
+								FROM split_groups sg
+								JOIN spaces s ON s.id = sg.space_id;
+								"""
+							)
+							let itemColumns = try tableColumns(table: "sidebar_items")
+							if itemColumns.contains("split_group_id") {
+								try execute(
+									"""
+									UPDATE sidebar_items
+									SET split_group_id = NULL, split_order = NULL
+									WHERE split_group_id IS NOT NULL
+										AND split_group_id NOT IN (SELECT id FROM split_groups_new);
+									"""
+								)
+							}
+							try execute("DROP TABLE split_groups;")
+						}
+						try execute("ALTER TABLE split_groups_new RENAME TO split_groups;")
+					}
+
+					try execute(
+						"""
+						CREATE INDEX IF NOT EXISTS idx_split_groups_profile_space
+							ON split_groups(profile_id, space_id);
+						"""
+					)
+					try ensureColumnExists(
+						table: "sidebar_items",
+						column: "split_group_id",
+						definition: "TEXT REFERENCES split_groups(id) ON DELETE SET NULL"
+					)
+					try ensureColumnExists(
+						table: "sidebar_items",
+						column: "split_order",
+						definition: "INTEGER"
+					)
+					try execute(
+						"""
+						CREATE INDEX IF NOT EXISTS idx_sidebar_items_split_group
+							ON sidebar_items(split_group_id, split_order);
+						"""
+					)
+
+					let stmt = try prepare(
+						"INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?);"
+					)
+					defer { sqlite3_finalize(stmt) }
+					bindInt(stmt, index: 1, value: 6)
+					bindDate(stmt, index: 2, value: Date())
+					try stepDone(stmt)
+				}
+			} catch {
+				if needsSplitGroupsRebuild {
+					try? execute("PRAGMA foreign_keys = ON;")
+				}
+				throw error
+			}
+			if needsSplitGroupsRebuild {
+				try execute("PRAGMA foreign_keys = ON;")
+				try verifyForeignKeyIntegrity(tables: ["split_groups", "sidebar_items"])
+			}
+		}
+	}
+
+	func verifyForeignKeyIntegrity(tables: [String]) throws {
+		for table in tables {
+			let stmt = try prepare("PRAGMA foreign_key_check(\(table));")
+			defer { sqlite3_finalize(stmt) }
+			let rc = sqlite3_step(stmt)
+			if rc == SQLITE_ROW {
+				let parent = columnString(stmt, index: 2) ?? "unknown"
+				throw WorkspaceStoreError.corruptedData(
+					"Foreign key violation in table '\(table)' referencing '\(parent)' after schema migration."
+				)
+			} else if rc != SQLITE_DONE {
+				throw lastSQLiteError()
 			}
 		}
 	}

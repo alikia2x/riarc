@@ -93,7 +93,7 @@ final class SidebarInlineURLBarView: NSView {
 		let colors = BrowserAppearance.colors(for: effectiveAppearance)
 		model.colors = colors
 		panelContent.layer?.backgroundColor = colors.inlineURLSurface.cgColor
-		panelContent.layer?.borderColor = colors.commandBorder.cgColor
+		panelContent.layer?.borderColor = colors.popoverBorder.cgColor
 		panel.layer?.shadowColor = NSColor.black.cgColor
 		panel.layer?.shadowOpacity = colors.commandShadowOpacity
 		panel.layer?.shadowRadius = 24

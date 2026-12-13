@@ -5,6 +5,7 @@ import SQLite3
 enum WorkspaceSplitViewTests {
 	static func runAll() {
 		testSchemaV5MigrationAndNoAirTrafficRules()
+		testLegacyV5SplitGroupsMigrationToSchemaV6()
 		testSplitGroupCRUDMaxFourPanesAndRatios()
 		testArcImporterSplitViewIntoCleanSchemaV5()
 		testStageMultiPaneLayoutDividerDragAndClose()
@@ -99,19 +100,109 @@ enum WorkspaceSplitViewTests {
 
 		var versionStmt: OpaquePointer?
 		precondition(sqlite3_prepare_v2(verifyDB, "SELECT MAX(version) FROM schema_migrations;", -1, &versionStmt, nil) == SQLITE_OK)
-		precondition(sqlite3_step(versionStmt) == SQLITE_ROW && sqlite3_column_int64(versionStmt, 0) == 5,
-		             "schema_migrations must advance cleanly from v4 to v5")
+		precondition(sqlite3_step(versionStmt) == SQLITE_ROW && sqlite3_column_int64(versionStmt, 0) == Int64(WorkspaceStore.currentSchemaVersion),
+		             "schema_migrations must advance cleanly from v4 to v\(WorkspaceStore.currentSchemaVersion)")
 		sqlite3_finalize(versionStmt)
 
 		var splitTableStmt: OpaquePointer?
 		precondition(sqlite3_prepare_v2(verifyDB, "SELECT name FROM sqlite_master WHERE type='table' AND name='split_groups';", -1, &splitTableStmt, nil) == SQLITE_OK)
-		precondition(sqlite3_step(splitTableStmt) == SQLITE_ROW, "split_groups table must exist in Schema v5")
+		precondition(sqlite3_step(splitTableStmt) == SQLITE_ROW, "split_groups table must exist in Schema v6")
 		sqlite3_finalize(splitTableStmt)
 
 		var airTrafficStmt: OpaquePointer?
 		precondition(sqlite3_prepare_v2(verifyDB, "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%air_traffic%';", -1, &airTrafficStmt, nil) == SQLITE_OK)
-		precondition(sqlite3_step(airTrafficStmt) == SQLITE_DONE, "Schema v5 must contain zero air_traffic_rules tables")
+		precondition(sqlite3_step(airTrafficStmt) == SQLITE_DONE, "Schema v6 must contain zero air_traffic_rules tables")
 		sqlite3_finalize(airTrafficStmt)
+	}
+
+	static func testLegacyV5SplitGroupsMigrationToSchemaV6() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("legacy-v5.sqlite")
+
+		let profileID = UUID()
+		let spaceID = UUID()
+		let legacyGroupID = UUID()
+		let tab1ID = UUID()
+		let tab2ID = UUID()
+		let tab3ID = UUID()
+		let themeJSON = #"{"style":"default","colors":[],"isVibrant":true,"noiseFactor":0,"intensityFactor":0.5}"#
+
+		var rawDB: OpaquePointer?
+		precondition(sqlite3_open(dbURL.path, &rawDB) == SQLITE_OK && rawDB != nil)
+		let legacyV5SQL = """
+		PRAGMA foreign_keys = ON;
+		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at REAL NOT NULL);
+		INSERT INTO schema_migrations (version, applied_at) VALUES (1, 1.0), (2, 1.0), (3, 1.0), (4, 1.0), (5, 1.0);
+		CREATE TABLE workspace_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+		CREATE TABLE profiles (id TEXT PRIMARY KEY, engine_key TEXT NOT NULL UNIQUE, name TEXT NOT NULL, sort_order INTEGER NOT NULL, created_at REAL NOT NULL);
+		CREATE TABLE spaces (id TEXT PRIMARY KEY, profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE, name TEXT NOT NULL, icon_name TEXT NOT NULL, theme_json TEXT NOT NULL, sort_order INTEGER NOT NULL, active_item_id TEXT, created_at REAL NOT NULL);
+		CREATE TABLE split_groups (id TEXT PRIMARY KEY, space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE, ratios_json TEXT NOT NULL, created_at REAL NOT NULL);
+		CREATE TABLE sidebar_items (id TEXT PRIMARY KEY, profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE, space_id TEXT REFERENCES spaces(id) ON DELETE CASCADE, parent_folder_id TEXT REFERENCES sidebar_items(id) ON DELETE CASCADE, section TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, custom_title TEXT, anchor_url TEXT, current_url TEXT, icon_name TEXT, color_tint_hex TEXT, is_collapsed INTEGER NOT NULL DEFAULT 0, is_unread INTEGER NOT NULL DEFAULT 0, badge_text TEXT, sort_order INTEGER NOT NULL, created_at REAL NOT NULL, last_active_at REAL, saved_scroll_x REAL, saved_scroll_y REAL, is_sleeping INTEGER NOT NULL DEFAULT 0, split_group_id TEXT REFERENCES split_groups(id) ON DELETE SET NULL, split_order INTEGER);
+		CREATE TABLE archives (id TEXT PRIMARY KEY, profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE, space_id TEXT REFERENCES spaces(id) ON DELETE SET NULL, url TEXT NOT NULL, title TEXT NOT NULL, reason TEXT NOT NULL, original_parent_folder_id TEXT, original_sort_order INTEGER, archived_at REAL NOT NULL, original_section TEXT NOT NULL DEFAULT 'today', original_folder_title TEXT);
+		CREATE TABLE imported_boosts (id TEXT PRIMARY KEY, profile_id TEXT REFERENCES profiles(id) ON DELETE CASCADE, host_pattern TEXT NOT NULL, name TEXT NOT NULL, css TEXT, js TEXT, is_enabled INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL);
+		CREATE TABLE downloads (id TEXT PRIMARY KEY, sdk_download_id INTEGER, profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE, file_name TEXT NOT NULL, target_path TEXT NOT NULL, mime_type TEXT NOT NULL, received_bytes INTEGER NOT NULL, total_bytes INTEGER NOT NULL, state TEXT NOT NULL, is_paused INTEGER NOT NULL DEFAULT 0, started_at REAL NOT NULL, updated_at REAL NOT NULL);
+		CREATE TABLE history_entries (id TEXT PRIMARY KEY, profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE, url TEXT NOT NULL, title TEXT NOT NULL, visit_count INTEGER NOT NULL DEFAULT 1, last_visited_at REAL NOT NULL, UNIQUE(profile_id, url));
+		CREATE TABLE site_permissions (profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE, origin TEXT NOT NULL, permission_type INTEGER NOT NULL, decision INTEGER NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY(profile_id, origin, permission_type));
+		CREATE INDEX idx_sidebar_items_split_group ON sidebar_items(split_group_id, split_order);
+		INSERT INTO profiles (id, engine_key, name, sort_order, created_at) VALUES ('\(profileID.uuidString)', 'default', 'Default', 0, 10.0);
+		INSERT INTO spaces (id, profile_id, name, icon_name, theme_json, sort_order, active_item_id, created_at) VALUES ('\(spaceID.uuidString)', '\(profileID.uuidString)', 'Personal', 'sparkles', '\(themeJSON)', 0, '\(tab1ID.uuidString)', 10.0);
+		INSERT INTO workspace_meta (key, value) VALUES ('active_space_id', '\(spaceID.uuidString)');
+		INSERT INTO split_groups (id, space_id, ratios_json, created_at) VALUES ('\(legacyGroupID.uuidString)', '\(spaceID.uuidString)', '[0.4,0.6]', 15.0);
+		INSERT INTO sidebar_items (id, profile_id, space_id, section, kind, title, current_url, sort_order, created_at, split_group_id, split_order) VALUES
+			('\(tab1ID.uuidString)', '\(profileID.uuidString)', '\(spaceID.uuidString)', 'today', 'tab', 'Left Pane', 'https://left.example/', 0, 12.0, '\(legacyGroupID.uuidString)', 0),
+			('\(tab2ID.uuidString)', '\(profileID.uuidString)', '\(spaceID.uuidString)', 'today', 'tab', 'Right Pane', 'https://right.example/', 1, 13.0, '\(legacyGroupID.uuidString)', 1),
+			('\(tab3ID.uuidString)', '\(profileID.uuidString)', '\(spaceID.uuidString)', 'today', 'tab', 'Standalone', 'https://solo.example/', 2, 14.0, NULL, NULL);
+		"""
+		precondition(sqlite3_exec(rawDB, legacyV5SQL, nil, nil, nil) == SQLITE_OK)
+		sqlite3_close(rawDB)
+
+		let store = try! WorkspaceStore(databaseURL: dbURL)
+		let snapshot = try! store.loadSnapshot()
+		precondition(snapshot.profiles.count == 1 && snapshot.profiles[0].id == profileID,
+		             "legacy v5 migration must preserve profile records")
+		precondition(snapshot.spaces.count == 1 && snapshot.spaces[0].id == spaceID,
+		             "legacy v5 migration must preserve space records")
+		precondition(snapshot.activeSpaceID == spaceID,
+		             "legacy v5 migration must preserve active_space_id")
+		precondition(snapshot.items.count == 3, "legacy v5 migration must preserve all sidebar items")
+		precondition(snapshot.splitGroups.count == 1, "legacy v5 migration must preserve legacy split group rows")
+		let migratedGroup = snapshot.splitGroups[0]
+		precondition(migratedGroup.id == legacyGroupID, "migrated split group must keep its original UUID")
+		precondition(migratedGroup.profileID == profileID, "migrated split group must backfill profile_id from spaces")
+		precondition(migratedGroup.spaceID == spaceID, "migrated split group must preserve space_id")
+		precondition(migratedGroup.ratios == [0.4, 0.6], "migrated split group must preserve ratios")
+		let migratedTab1 = snapshot.items.first { $0.id == tab1ID }!
+		let migratedTab2 = snapshot.items.first { $0.id == tab2ID }!
+		precondition(migratedTab1.splitGroupID == legacyGroupID && migratedTab1.splitOrder == 0)
+		precondition(migratedTab2.splitGroupID == legacyGroupID && migratedTab2.splitOrder == 1)
+
+		// Verify foreign_keys remains ON and new split operations work on the migrated DB.
+		let fkEnabled = try! store.querySingleInt("PRAGMA foreign_keys;")
+		precondition(fkEnabled == 1, "PRAGMA foreign_keys must remain enabled after v6 migration")
+		_ = try! store.addItemToSplitGroup(groupID: legacyGroupID, itemID: tab3ID)
+		store.close()
+
+		// Reopen to verify idempotency and final schema version 6.
+		let reopened = try! WorkspaceStore(databaseURL: dbURL)
+		let reloaded = try! reopened.loadSnapshot()
+		precondition(reloaded.splitGroups.count == 1 && reloaded.items.filter { $0.splitGroupID == legacyGroupID }.count == 3)
+		reopened.close()
+
+		var verifyDB: OpaquePointer?
+		precondition(sqlite3_open(dbURL.path, &verifyDB) == SQLITE_OK && verifyDB != nil)
+		defer { sqlite3_close(verifyDB) }
+
+		var versionStmt: OpaquePointer?
+		precondition(sqlite3_prepare_v2(verifyDB, "SELECT MAX(version) FROM schema_migrations;", -1, &versionStmt, nil) == SQLITE_OK)
+		precondition(sqlite3_step(versionStmt) == SQLITE_ROW && sqlite3_column_int64(versionStmt, 0) == 6,
+		             "legacy v5 database must record schema_migrations version 6")
+		sqlite3_finalize(versionStmt)
+
+		var fkCheckStmt: OpaquePointer?
+		precondition(sqlite3_prepare_v2(verifyDB, "PRAGMA foreign_key_check;", -1, &fkCheckStmt, nil) == SQLITE_OK)
+		precondition(sqlite3_step(fkCheckStmt) == SQLITE_DONE, "migrated v6 database must have zero foreign key violations")
+		sqlite3_finalize(fkCheckStmt)
 	}
 
 	// MARK: - 2. Split Group CRUD, Max 4 Panes & Normalized Ratios

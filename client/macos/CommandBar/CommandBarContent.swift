@@ -22,7 +22,7 @@ struct CommandBarContent: View {
 				.accessibilityHidden(true)
 				CommandBarInputField(
 					text: $model.text,
-					placeholder: "Search or Enter URL...",
+					placeholder: "Search or enter URL...",
 					font: .systemFont(ofSize: 18, weight: .medium),
 					textColor: colors.commandText,
 					selectionFillColor: model.selectionFillColor,
@@ -41,20 +41,14 @@ struct CommandBarContent: View {
 			.frame(height: 64)
 
 			if !model.snapshot.suggestions.isEmpty {
+				Rectangle().fill(Color(nsColor: colors.border))
+					.frame(height: 0.5).padding(.horizontal, 11)
 				ScrollViewReader { proxy in
 					ScrollView(.vertical) {
 						VStack(spacing: 0) {
 							ForEach(Array(model.snapshot.suggestions.enumerated()), id: \.offset) { index, suggestion in
-								CommandBarSuggestionRow(
-									model: model,
-									suggestion: suggestion,
-									index: index,
-									rowHeight: 46,
-									outerHeight: 50,
-									cornerRadius: 8,
-									showsSwitchToTabBadge: model.newTab
-								)
-								.id(index)
+								CommandBarSuggestionRow(model: model, suggestion: suggestion, index: index, rowHeight: 46, outerHeight: 50)
+									.id(index)
 							}
 						}
 					}
@@ -63,11 +57,13 @@ struct CommandBarContent: View {
 				}
 				.frame(height: model.listHeight)
 				.padding(.horizontal, 9)
-				.padding(.top, 4)
-				.padding(.bottom, 10)
+				.padding(.top, 6.5)
+				.padding(.bottom, 8)
 			}
 		}
-		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+		.background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: colors.commandGlassTint)))
+		.overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(nsColor: colors.commandBorder), lineWidth: 1))
+		.padding(48)
 		.transaction { $0.animation = nil }
 	}
 }
@@ -78,7 +74,7 @@ struct CommandBarSuggestionRow: View {
 	let index: Int
 	var rowHeight: CGFloat = 46
 	var outerHeight: CGFloat = 50
-	var cornerRadius: CGFloat = 8
+	var cornerRadius: CGFloat = 7
 	var showsWhiteIconBackingOnFavicon: Bool = true
 	var showsSwitchToTabBadge: Bool = true
 	var detailOverride: String? = nil
@@ -133,17 +129,17 @@ struct CommandBarSuggestionRow: View {
 							.interpolation(.high)
 							.scaledToFit()
 							.frame(width: 16, height: 16)
-							.frame(width: 24, height: 24)
+							.frame(width: 22, height: 22)
 							.background(
 								RoundedRectangle(cornerRadius: 6)
-									.fill((showsWhiteIconBackingOnFavicon && selected) ? Color.white : Color.clear)
+									.fill(showsWhiteIconBackingOnFavicon ? Color.white : Color.clear)
 							)
 							.clipShape(RoundedRectangle(cornerRadius: 6))
 					} else {
 						Image(systemName: fallbackSymbol(for: suggestion.kind))
 							.font(.system(size: 14.5, weight: .regular))
 							.foregroundColor(Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.88) : colors.secondaryText))
-							.frame(width: 24, height: 24)
+							.frame(width: 22, height: 22)
 					}
 				}
 				.accessibilityHidden(true)

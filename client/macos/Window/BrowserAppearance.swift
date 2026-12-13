@@ -21,26 +21,15 @@ struct BrowserColors {
 	var insertionIndicator: NSColor { gray(dark: 0.82, light: 0.30) }
 	var windowTint: NSColor { gray(dark: 0.12, light: 0.91, alpha: 0.72) }
 	var stage: NSColor { gray(dark: 0.08, light: 1) }
-	var commandSurface: NSColor {
-		isDark
-			? NSColor(srgbRed: 0.110, green: 0.110, blue: 0.118, alpha: 0.985)
-			: NSColor(srgbRed: 0.984, green: 0.984, blue: 0.984, alpha: 0.985)
-	}
-	var commandGlassTint: NSColor { commandSurface }
+	var commandGlassTint: NSColor { gray(dark: 0.08, light: 0.99, alpha: 0.38) }
 	var inlineURLSurface: NSColor {
 		isDark
 			? NSColor(srgbRed: 0.118, green: 0.118, blue: 0.125, alpha: 0.985)
 			: NSColor(srgbRed: 0.988, green: 0.988, blue: 0.988, alpha: 0.985)
 	}
-	var commandSelection: NSColor {
-		isDark
-			? NSColor(white: 1.0, alpha: 0.15)
-			: NSColor(srgbRed: 0.35, green: 0.46, blue: 0.90, alpha: 0.16)
-	}
-	var commandBorder: NSColor {
-		isDark ? NSColor(white: 1.0, alpha: 0.12) : NSColor(white: 0.0, alpha: 0.10)
-	}
-	var commandText: NSColor { gray(dark: 0.95, light: 0.10) }
+	var commandSelection: NSColor { gray(dark: 0.17, light: 0.86, alpha: 0.72) }
+	var commandBorder: NSColor { gray(dark: 0.32, light: 0.73, alpha: 0.9) }
+	var commandText: NSColor { gray(dark: 0.94, light: 0.10) }
 	var hover: NSColor { overlay(dark: 0.09, light: 0.055) }
 	var selected: NSColor { overlay(dark: 0.17, light: 0.10) }
 	var selectedHover: NSColor { overlay(dark: 0.21, light: 0.13) }
@@ -64,7 +53,7 @@ struct BrowserColors {
 	var toastFill: NSColor { isDark ? NSColor(white: 0.16, alpha: 0.94) : NSColor(white: 0.98, alpha: 0.95) }
 	var toastText: NSColor { isDark ? NSColor(white: 0.95, alpha: 1.0) : NSColor(white: 0.12, alpha: 1.0) }
 	var floatingShadowOpacity: Float { isDark ? 0.42 : 0.18 }
-	var commandShadowOpacity: Float { isDark ? 0.55 : 0.22 }
+	var commandShadowOpacity: Float { isDark ? 0.55 : 0.20 }
 
 	func bezelProgressFillColor(for theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> NSColor {
 		let usesLightInk = BrowserAppearance.usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
@@ -87,25 +76,25 @@ struct BrowserColors {
 		guard theme.style != .default, let primary = theme.colors.first else {
 			return commandSelection
 		}
-		let base: CGFloat = isDark ? 0.16 : 0.52
-		let weight: CGFloat = isDark ? 0.62 : 0.60
+		let base: CGFloat = isDark ? 0.18 : 0.88
+		let weight: CGFloat = isDark ? 0.62 : 0.42
 		let r = min(1, max(0, CGFloat(primary.red) * weight + base * (1 - weight)))
 		let g = min(1, max(0, CGFloat(primary.green) * weight + base * (1 - weight)))
 		let b = min(1, max(0, CGFloat(primary.blue) * weight + base * (1 - weight)))
-		return NSColor(srgbRed: r, green: g, blue: b, alpha: isDark ? 0.88 : 0.86)
+		return NSColor(srgbRed: r, green: g, blue: b, alpha: isDark ? 0.86 : 0.78)
 	}
 
 	func commandSelectionTextColor(for theme: SpaceTheme) -> NSColor {
 		guard theme.style != .default, let primary = theme.colors.first else {
 			return commandText
 		}
-		let base: CGFloat = isDark ? 0.16 : 0.52
-		let weight: CGFloat = isDark ? 0.62 : 0.60
-		let r = min(1, max(0, Double(primary.red) * Double(weight) + Double(base) * (1 - Double(weight))))
-		let g = min(1, max(0, Double(primary.green) * Double(weight) + Double(base) * (1 - Double(weight))))
-		let b = min(1, max(0, Double(primary.blue) * Double(weight) + Double(base) * (1 - Double(weight))))
-		let luminance = BrowserAppearance.relativeLuminance(r: r, g: g, b: b)
-		return luminance < 0.36 ? NSColor(white: 0.98, alpha: 1.0) : NSColor(white: 0.08, alpha: 1.0)
+		let base: CGFloat = isDark ? 0.18 : 0.88
+		let weight: CGFloat = isDark ? 0.62 : 0.42
+		let r = min(1, max(0, CGFloat(primary.red) * weight + base * (1 - weight)))
+		let g = min(1, max(0, CGFloat(primary.green) * weight + base * (1 - weight)))
+		let b = min(1, max(0, CGFloat(primary.blue) * weight + base * (1 - weight)))
+		let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+		return luminance < 0.56 ? NSColor(white: 0.98, alpha: 1.0) : NSColor(white: 0.10, alpha: 1.0)
 	}
 
 	private func gray(dark: CGFloat, light: CGFloat, alpha: CGFloat = 1) -> NSColor {
