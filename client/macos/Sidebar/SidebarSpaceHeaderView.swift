@@ -78,14 +78,7 @@ struct SidebarSpaceHeaderView: View {
 	}
 
 	private func iconColor(for space: SpaceRecord) -> Color {
-		let theme = model.previewedTheme ?? space.theme
-		if theme.style != .default, let primary = theme.colors.first {
-			let luminance = BrowserAppearance.relativeLuminance(r: primary.red, g: primary.green, b: primary.blue)
-			if (colors.isDark && luminance > 0.22) || (!colors.isDark && luminance < 0.45) {
-				return Color(red: primary.red, green: primary.green, blue: primary.blue)
-			}
-		}
-		return Color(nsColor: colors.secondaryText)
+		Color(nsColor: colors.secondaryText)
 	}
 
 	private var shouldShowEllipsis: Bool {
@@ -99,9 +92,15 @@ struct SidebarSpaceHeaderView: View {
 	var body: some View {
 		Group {
 			if let space = model.snapshot.activeSpace {
+				let exportTargets = model.sameProfileOtherSpaces(for: space.id)
 				HStack(spacing: 7) {
-					if hasPinnedItems {
-						Image(systemName: model.snapshot.isPinnedSectionCollapsed ? "chevron.right" : "chevron.down")
+					if hasPinnedItems && model.snapshot.isPinnedSectionCollapsed {
+						Image(systemName: "chevron.right")
+							.font(.system(size: 11, weight: .semibold))
+							.foregroundColor(Color(nsColor: colors.secondaryText))
+							.frame(width: 16, height: 16)
+					} else if hasPinnedItems && hovered && !renameState.isRenaming {
+						Image(systemName: "chevron.down")
 							.font(.system(size: 11, weight: .semibold))
 							.foregroundColor(Color(nsColor: colors.secondaryText))
 							.frame(width: 16, height: 16)
@@ -130,7 +129,7 @@ struct SidebarSpaceHeaderView: View {
 					} else {
 						Text(space.name)
 							.font(.system(size: 13, weight: .semibold))
-							.foregroundColor(Color(nsColor: colors.text))
+							.foregroundColor(Color(nsColor: colors.secondaryText))
 							.lineLimit(1)
 							.truncationMode(.tail)
 					}
@@ -140,18 +139,20 @@ struct SidebarSpaceHeaderView: View {
 					if shouldShowEllipsis {
 						SpaceMenuOptionsButton(
 							spaceID: space.id,
+							spaceName: space.name,
 							currentProfileID: space.profileID,
 							profiles: model.snapshot.profiles,
+							exportTargetSpaces: exportTargets,
 							canDeleteSpace: model.snapshot.spaces.count > 1,
 							foreground: colors.secondaryText,
 							hoverFill: isMenuOpen ? colors.selected : colors.hover,
 							isMenuOpen: $isMenuOpen,
 							actions: menuActions(for: space)
 						)
-						.frame(width: 22, height: 22)
+						.frame(width: 24, height: 22)
 					}
 				}
-				.padding(.horizontal, 8)
+				.padding(.horizontal, 10)
 				.padding(.vertical, 4)
 				.frame(height: 30)
 				.background(
@@ -170,8 +171,10 @@ struct SidebarSpaceHeaderView: View {
 				.contextMenu {
 					SidebarSpaceMenuContent(
 						spaceID: space.id,
+						spaceName: space.name,
 						currentProfileID: space.profileID,
 						profiles: model.snapshot.profiles,
+						exportTargetSpaces: exportTargets,
 						canDeleteSpace: model.snapshot.spaces.count > 1,
 						actions: menuActions(for: space)
 					)
@@ -259,6 +262,9 @@ struct SidebarSpaceHeaderView: View {
 			},
 			onNewFolder: {
 				model.createFolder(title: "New Folder", spaceID: space.id, parentFolderID: nil)
+			},
+			onExportIntoSpace: { targetSpaceID in
+				model.exportSpaceIntoFolder(space.id, targetSpaceID: targetSpaceID)
 			},
 			onDeleteSpace: {
 				model.deleteSpace(space.id)

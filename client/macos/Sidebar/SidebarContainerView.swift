@@ -31,6 +31,7 @@ final class SidebarContainerView: NSView {
 	private var presentation = SidebarPresentation()
 	private var hideTimer: Timer?
 	private var presented = true
+	var isPointInAuxiliaryOverlay: ((NSPoint) -> Bool)?
 	private var pointerInsideSidebar: Bool?
 
 	override init(frame: NSRect) {
@@ -348,6 +349,9 @@ final class SidebarContainerView: NSView {
 	private func isMouseInsideSidebar() -> Bool {
 		guard let window, window.isVisible, let host = trackingHost else { return false }
 		let pointInWindow = window.mouseLocationOutsideOfEventStream
+		if isPointInAuxiliaryOverlay?(pointInWindow) == true {
+			return true
+		}
 		let pointInHost = host.convert(pointInWindow, from: nil)
 		return frame.insetBy(dx: -12, dy: -12).contains(pointInHost)
 	}
@@ -355,7 +359,7 @@ final class SidebarContainerView: NSView {
 	private func updatePointer(_ event: NSEvent) {
 		guard let host = trackingHost else { return }
 		let point = host.convert(event.locationInWindow, from: nil)
-		let inside = point.x <= frame.maxX + 16
+		let inside = point.x <= frame.maxX + 16 || (isPointInAuxiliaryOverlay?(event.locationInWindow) == true)
 		pointerInsideSidebar = inside
 		let reveal = pointer.shouldReveal(x: point.x, timestamp: event.timestamp)
 

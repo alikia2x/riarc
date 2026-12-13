@@ -35,6 +35,7 @@ final class ArcLayoutContainerView: NSView {
     let stageShadowView: NSView = PassThroughChromeView()
     let stageBorderView: NSView = PassThroughChromeView()
     let sidebar = SidebarContainerView()
+    let folderPreviewOverlay = SidebarFolderPreviewOverlayView()
     let inlineURLBar = SidebarInlineURLBarView()
     let commandBar = CommandBarView()
     private let background = NSVisualEffectView()
@@ -77,6 +78,7 @@ final class ArcLayoutContainerView: NSView {
         addSubview(stage)
         addSubview(stageBorderView)
         addSubview(sidebar)
+        addSubview(folderPreviewOverlay)
         addSubview(bezelProgressView)
         addSubview(inlineURLBar)
         configureToastView()
@@ -90,6 +92,23 @@ final class ArcLayoutContainerView: NSView {
         }
         sidebar.layoutDelegate = self
         sidebar.installEdgeTracking(in: self)
+        sidebar.isPointInAuxiliaryOverlay = { [weak self] pointInWindow in
+            self?.folderPreviewOverlay.containsWindowPoint(pointInWindow) ?? false
+        }
+        sidebar.model.onFolderPreviewChanged = { [weak self] anchor in
+            self?.syncFolderPreviewOverlay(anchor)
+        }
+        folderPreviewOverlay.onHoverChanged = { [weak self] hovered in
+            self?.sidebar.model.folderPreviewCardHoverChanged(hovered)
+        }
+        folderPreviewOverlay.onSelectTab = { [weak self] tabID in
+            guard let self else { return }
+            self.sidebar.model.dismissFolderPreview()
+            self.sidebar.model.selectItem(id: tabID)
+        }
+        folderPreviewOverlay.onRequestDismiss = { [weak self] in
+            self?.sidebar.model.dismissFolderPreview()
+        }
         inlineURLBar.onOutsideMouseDown = { [weak self] windowPoint in
             self?.sidebar.recordPointerLocation(inWindow: windowPoint)
         }
@@ -344,6 +363,25 @@ final class ArcLayoutContainerView: NSView {
         }
     }
 
+    private func syncFolderPreviewOverlay(_ anchor: FolderHoverPreviewAnchor?) {
+        guard let anchor,
+              inlineURLBar.isHidden,
+              commandBar.isHidden,
+              presentation.visible,
+              let folder = sidebar.model.node(for: anchor.folderID),
+              folder.kind == .folder,
+              folder.isCollapsed else {
+            folderPreviewOverlay.hide()
+            return
+        }
+        folderPreviewOverlay.present(
+            folder: folder,
+            theme: activeTheme,
+            sidebarRightX: sidebar.frame.maxX,
+            rowMidYFromTop: anchor.rowMidYFromTop
+        )
+    }
+
     override func layout() {
         super.layout()
         background.frame = bounds
@@ -373,6 +411,10 @@ final class ArcLayoutContainerView: NSView {
         CATransaction.commit()
         sidebar.frame = NSRect(x: inset, y: inset, width: presentation.width - inset, height: max(0, bounds.height - inset))
         sidebar.updatePresentationGeometry()
+        folderPreviewOverlay.frame = bounds
+        if let anchor = sidebar.model.hoveredFolderPreview {
+            syncFolderPreviewOverlay(anchor)
+        }
         layoutBezelProgressView()
         inlineURLBar.frame = bounds
         commandBar.frame = bounds

@@ -65,6 +65,17 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarToggleDevTools()
 	func sidebarOpenInlineURLBar()
 	func sidebarRemovePinnedItem(_ itemID: UUID)
+	func sidebarRemoveFavoriteItem(_ itemID: UUID)
+	func sidebarCopyItemLink(_ itemID: UUID)
+	func sidebarCopyFolderLinks(_ folderID: UUID)
+	func sidebarUpdateItemIcon(_ itemID: UUID, iconName: String?)
+	func sidebarSetAnchorURL(_ itemID: UUID, anchorURL: String)
+	func sidebarDuplicateItem(_ itemID: UUID)
+	func sidebarOpenInSplitView(_ itemID: UUID)
+	func sidebarMoveItem(_ itemID: UUID, toSpace spaceID: UUID, section: SidebarSection, parentFolderID: UUID?)
+	func sidebarTurnFolderIntoSpace(_ folderID: UUID)
+	func sidebarExportSpaceIntoFolder(_ sourceSpaceID: UUID, targetSpaceID: UUID)
+	func sidebarCreateFolderReturningID(title: String, spaceID: UUID?, parentFolderID: UUID?) -> UUID?
 	func sidebarAddToSplit(_ itemID: UUID, with targetItemID: UUID)
 	func sidebarRemoveFromSplit(_ itemID: UUID)
 	func sidebarUnsplitGroup(_ groupID: UUID)
@@ -134,6 +145,20 @@ extension SidebarActionDelegate {
 	func sidebarToggleDevTools() {}
 	func sidebarOpenInlineURLBar() {}
 	func sidebarRemovePinnedItem(_ itemID: UUID) {}
+	func sidebarRemoveFavoriteItem(_ itemID: UUID) {}
+	func sidebarCopyItemLink(_ itemID: UUID) {}
+	func sidebarCopyFolderLinks(_ folderID: UUID) {}
+	func sidebarUpdateItemIcon(_ itemID: UUID, iconName: String?) {}
+	func sidebarSetAnchorURL(_ itemID: UUID, anchorURL: String) {}
+	func sidebarDuplicateItem(_ itemID: UUID) {}
+	func sidebarOpenInSplitView(_ itemID: UUID) {}
+	func sidebarMoveItem(_ itemID: UUID, toSpace spaceID: UUID, section: SidebarSection, parentFolderID: UUID?) {}
+	func sidebarTurnFolderIntoSpace(_ folderID: UUID) {}
+	func sidebarExportSpaceIntoFolder(_ sourceSpaceID: UUID, targetSpaceID: UUID) {}
+	func sidebarCreateFolderReturningID(title: String, spaceID: UUID?, parentFolderID: UUID?) -> UUID? {
+		sidebarCreateFolder(title: title, spaceID: spaceID, parentFolderID: parentFolderID)
+		return nil
+	}
 	func sidebarAddToSplit(_ itemID: UUID, with targetItemID: UUID) {}
 	func sidebarRemoveFromSplit(_ itemID: UUID) {}
 	func sidebarUnsplitGroup(_ groupID: UUID) {}
@@ -155,6 +180,7 @@ struct SidebarFavoriteItem: Identifiable {
 	var urlString: String
 	var anchorURL: String?
 	var favicon: NSImage?
+	var iconName: String?
 	var isLive: Bool
 	var isAwayFromAnchor: Bool
 	var isUnread: Bool
@@ -170,6 +196,7 @@ struct SidebarFavoriteItem: Identifiable {
 		urlString: String,
 		anchorURL: String? = nil,
 		favicon: NSImage? = nil,
+		iconName: String? = nil,
 		isLive: Bool = false,
 		isAwayFromAnchor: Bool = false,
 		isUnread: Bool = false,
@@ -184,6 +211,7 @@ struct SidebarFavoriteItem: Identifiable {
 		self.urlString = urlString
 		self.anchorURL = anchorURL
 		self.favicon = favicon
+		self.iconName = iconName
 		self.isLive = isLive
 		self.isAwayFromAnchor = isAwayFromAnchor
 		self.isUnread = isUnread
@@ -216,6 +244,8 @@ struct SidebarTreeNode: Identifiable {
 	var section: SidebarSection
 	var splitGroupID: UUID?
 	var splitOrder: Int?
+	var createdAt: Date
+	var lastActiveAt: Date?
 	var children: [SidebarTreeNode]
 
 	init(
@@ -239,6 +269,8 @@ struct SidebarTreeNode: Identifiable {
 		section: SidebarSection = .pinned,
 		splitGroupID: UUID? = nil,
 		splitOrder: Int? = nil,
+		createdAt: Date = Date(),
+		lastActiveAt: Date? = nil,
 		children: [SidebarTreeNode] = []
 	) {
 		self.id = id
@@ -261,6 +293,8 @@ struct SidebarTreeNode: Identifiable {
 		self.section = section
 		self.splitGroupID = splitGroupID
 		self.splitOrder = splitOrder
+		self.createdAt = createdAt
+		self.lastActiveAt = lastActiveAt
 		self.children = children
 	}
 }
@@ -357,6 +391,16 @@ enum SidebarDropTarget: Equatable {
 	case end
 }
 
+struct FolderHoverPreviewAnchor: Equatable {
+	let folderID: UUID
+	let rowMidYFromTop: CGFloat
+}
+
+struct SidebarMoveFolderTarget: Identifiable, Equatable {
+	let id: UUID
+	let title: String
+}
+
 final class SidebarViewModel: ObservableObject {
 	static let dragType = UTType(exportedAs: "org.riarc.sidebar-item", conformingTo: .data)
 	static let headerToolbarRowHeight: CGFloat = 24
@@ -372,11 +416,28 @@ final class SidebarViewModel: ObservableObject {
 	@Published var isCreatingSpace = false
 	@Published var previewedTheme: SpaceTheme?
 	@Published var popoverDismissToken: Int = 0
+	@Published var pendingRenameItemID: UUID?
+	@Published private(set) var hoveredFolderPreview: FolderHoverPreviewAnchor?
 	@Published private(set) var trafficLightLeadingClearance: CGFloat = 59
 	@Published private(set) var trafficLightRowTopPadding: CGFloat = 4
+	private(set) var cachedPinnedFolders: [SidebarMoveFolderTarget] = []
+	private(set) var cachedOtherSameProfileSpaces: [SidebarSpaceItem] = []
+	private(set) var cachedParentFolderIDByItemID: [UUID: UUID] = [:]
+	private(set) var cachedFolderIDsWithLinks: Set<UUID> = []
+	var onFolderPreviewChanged: ((FolderHoverPreviewAnchor?) -> Void)?
 	private(set) var draggedItemID: UUID?
 	private var dragToken: UUID?
 	private var pendingDropToken: UUID?
+	private var pendingPreviewFolderID: UUID?
+	private var previewOpenTimer: Timer?
+	private var previewDismissTimer: Timer?
+	private var isPointerInPreviewCard = false
+	private var hoveredFolderRowID: UUID?
+
+	deinit {
+		previewOpenTimer?.invalidate()
+		previewDismissTimer?.invalidate()
+	}
 
 	var headerURLBarTopOffset: CGFloat {
 		trafficLightRowTopPadding + Self.headerToolbarRowHeight + Self.headerRowSpacing
@@ -415,11 +476,19 @@ final class SidebarViewModel: ObservableObject {
 		return containsItem(draggedItemID)
 	}
 
+	var isDraggedItemTab: Bool {
+		guard let draggedItemID, hasActiveDrag else { return false }
+		if favorite(for: draggedItemID) != nil { return true }
+		return node(for: draggedItemID)?.kind == .tab
+	}
+
 	func update(_ snapshot: SidebarSnapshot) {
 		let previousHistoryToken = self.snapshot.historyPresentationToken
 		let previousDownloadsToken = self.snapshot.downloadsPresentationToken
 		let previousLibraryToken = self.snapshot.libraryPresentationToken
+		let previousSpaceID = self.snapshot.activeSpaceID
 		self.snapshot = snapshot
+		rebuildMenuCaches(for: snapshot)
 		if snapshot.historyPresentationToken > previousHistoryToken {
 			selectedLibraryTab = .history
 			isLibraryPresented = true
@@ -429,6 +498,15 @@ final class SidebarViewModel: ObservableObject {
 		} else if snapshot.libraryPresentationToken > previousLibraryToken {
 			selectedLibraryTab = .archives
 			isLibraryPresented = true
+		}
+		if previousSpaceID != snapshot.activeSpaceID {
+			dismissFolderPreview()
+		} else if let preview = hoveredFolderPreview {
+			if let folder = node(for: preview.folderID), folder.kind == .folder, folder.isCollapsed {
+				onFolderPreviewChanged?(preview)
+			} else {
+				dismissFolderPreview()
+			}
 		}
 		if let draggedItemID, !containsItem(draggedItemID) {
 			finishDrag()
@@ -747,7 +825,276 @@ final class SidebarViewModel: ObservableObject {
 
 	func removePinnedItem(_ itemID: UUID) {
 		finishDrag()
+		dismissFolderPreview()
 		delegate?.sidebarRemovePinnedItem(itemID)
+	}
+
+	func removeFavoriteItem(_ itemID: UUID) {
+		finishDrag()
+		dismissFolderPreview()
+		delegate?.sidebarRemoveFavoriteItem(itemID)
+	}
+
+	func copyItemLink(_ itemID: UUID) {
+		delegate?.sidebarCopyItemLink(itemID)
+	}
+
+	func copyFolderLinks(_ folderID: UUID) {
+		delegate?.sidebarCopyFolderLinks(folderID)
+	}
+
+	func updateItemIcon(_ itemID: UUID, iconName: String?) {
+		finishDrag()
+		delegate?.sidebarUpdateItemIcon(itemID, iconName: iconName)
+	}
+
+	func setAnchorURL(_ itemID: UUID, anchorURL: String) {
+		finishDrag()
+		delegate?.sidebarSetAnchorURL(itemID, anchorURL: anchorURL)
+	}
+
+	func duplicateItem(_ itemID: UUID) {
+		finishDrag()
+		dismissFolderPreview()
+		delegate?.sidebarDuplicateItem(itemID)
+	}
+
+	func openInSplitView(_ itemID: UUID) {
+		finishDrag()
+		dismissFolderPreview()
+		delegate?.sidebarOpenInSplitView(itemID)
+	}
+
+	func moveItem(_ itemID: UUID, toSpace spaceID: UUID, section: SidebarSection, parentFolderID: UUID? = nil) {
+		finishDrag()
+		dismissFolderPreview()
+		delegate?.sidebarMoveItem(itemID, toSpace: spaceID, section: section, parentFolderID: parentFolderID)
+	}
+
+	func turnFolderIntoSpace(_ folderID: UUID) {
+		finishDrag()
+		dismissFolderPreview()
+		delegate?.sidebarTurnFolderIntoSpace(folderID)
+	}
+
+	func exportSpaceIntoFolder(_ sourceSpaceID: UUID, targetSpaceID: UUID) {
+		finishDrag()
+		dismissFolderPreview()
+		delegate?.sidebarExportSpaceIntoFolder(sourceSpaceID, targetSpaceID: targetSpaceID)
+	}
+
+	func createNestedFolderAndRename(parentFolderID: UUID) {
+		finishDrag()
+		dismissFolderPreview()
+		if let createdID = delegate?.sidebarCreateFolderReturningID(
+			title: "New Folder",
+			spaceID: snapshot.activeSpaceID,
+			parentFolderID: parentFolderID
+		) {
+			pendingRenameItemID = createdID
+		}
+	}
+
+	func sameProfileOtherSpaces(for spaceID: UUID? = nil) -> [SidebarSpaceItem] {
+		if spaceID == nil || spaceID == snapshot.activeSpaceID {
+			return cachedOtherSameProfileSpaces
+		}
+		let referenceSpaceID = spaceID
+		let targetProfileID = snapshot.spaces.first(where: { $0.id == referenceSpaceID })?.profileID
+			?? snapshot.activeProfile?.id
+		guard let targetProfileID else { return [] }
+		return snapshot.spaces.filter { $0.profileID == targetProfileID && $0.id != referenceSpaceID }
+	}
+
+	func availableMoveTargetFolders(excluding itemID: UUID, isFolder: Bool = false) -> [SidebarMoveFolderTarget] {
+		let currentParentID = cachedParentFolderIDByItemID[itemID]
+		if !isFolder {
+			return cachedPinnedFolders.filter { $0.id != itemID && $0.id != currentParentID }
+		}
+		return cachedPinnedFolders.filter { candidate in
+			candidate.id != itemID
+				&& candidate.id != currentParentID
+				&& !isAncestor(itemID, of: candidate.id)
+		}
+	}
+
+	private func isAncestor(_ ancestorID: UUID, of candidateID: UUID) -> Bool {
+		var current = cachedParentFolderIDByItemID[candidateID]
+		var steps = 0
+		while let parentID = current, steps < 64 {
+			if parentID == ancestorID { return true }
+			current = cachedParentFolderIDByItemID[parentID]
+			steps += 1
+		}
+		return false
+	}
+
+	func isItemNestedInFolder(_ itemID: UUID) -> Bool {
+		cachedParentFolderIDByItemID[itemID] != nil
+	}
+
+	func canOpenInSplitView(_ itemID: UUID) -> Bool {
+		guard let item = snapshot.workspaceItems.first(where: { $0.id == itemID }),
+		      item.kind == .tab,
+		      item.section != .favorite else {
+			return false
+		}
+		if let activeID = snapshot.activeItemID, activeID == itemID {
+			return snapshot.canCreateSplit
+		}
+		if let activeID = snapshot.activeItemID,
+		   let activeItem = snapshot.workspaceItems.first(where: { $0.id == activeID }),
+		   activeItem.section != .favorite {
+			if let groupID = activeItem.splitGroupID {
+				if item.splitGroupID == groupID { return false }
+				let count = snapshot.workspaceItems.reduce(0) { $0 + ($1.splitGroupID == groupID ? 1 : 0) }
+				return count < SplitGroupRecord.maxPaneCount
+			}
+			return true
+		}
+		return true
+	}
+
+	func folderHasLinks(_ folderID: UUID) -> Bool {
+		cachedFolderIDsWithLinks.contains(folderID)
+	}
+
+	private func rebuildMenuCaches(for snapshot: SidebarSnapshot) {
+		var folders: [SidebarMoveFolderTarget] = []
+		var parentByID: [UUID: UUID] = [:]
+		var foldersWithLinks: Set<UUID> = []
+
+		for item in snapshot.workspaceItems {
+			if let parentID = item.parentFolderID {
+				parentByID[item.id] = parentID
+			}
+			if item.kind == .folder && item.section == .pinned {
+				folders.append(SidebarMoveFolderTarget(id: item.id, title: item.displayTitle))
+			}
+		}
+
+		for item in snapshot.workspaceItems where item.kind == .tab {
+			let raw = (item.effectiveURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+			guard !raw.isEmpty, raw.lowercased() != "about:blank" else { continue }
+			var currentParent = item.parentFolderID
+			var steps = 0
+			while let folderID = currentParent, steps < 64 {
+				foldersWithLinks.insert(folderID)
+				currentParent = parentByID[folderID]
+				steps += 1
+			}
+		}
+
+		cachedPinnedFolders = folders
+		cachedParentFolderIDByItemID = parentByID
+		cachedFolderIDsWithLinks = foldersWithLinks
+		if let activeSpaceID = snapshot.activeSpaceID,
+		   let activeProfileID = snapshot.activeProfile?.id ?? snapshot.activeSpace?.profileID {
+			cachedOtherSameProfileSpaces = snapshot.spaces.filter {
+				$0.profileID == activeProfileID && $0.id != activeSpaceID
+			}
+		} else {
+			cachedOtherSameProfileSpaces = []
+		}
+	}
+
+	// MARK: - Collapsed Folder Hover Preview
+
+	func folderRowHoverChanged(folderID: UUID, isCollapsed: Bool, hovered: Bool, rowMidYFromTop: CGFloat) {
+		if hovered {
+			guard isCollapsed,
+			      !hasActiveDrag,
+			      !isCreatingSpace,
+			      !isLibraryPresented else {
+				return
+			}
+			hoveredFolderRowID = folderID
+			previewDismissTimer?.invalidate()
+			previewDismissTimer = nil
+			let anchor = FolderHoverPreviewAnchor(folderID: folderID, rowMidYFromTop: rowMidYFromTop)
+			if hoveredFolderPreview?.folderID == folderID {
+				hoveredFolderPreview = anchor
+				onFolderPreviewChanged?(anchor)
+				return
+			}
+			if hoveredFolderPreview != nil {
+				previewOpenTimer?.invalidate()
+				previewOpenTimer = nil
+				pendingPreviewFolderID = nil
+				hoveredFolderPreview = anchor
+				onFolderPreviewChanged?(anchor)
+				return
+			}
+			pendingPreviewFolderID = folderID
+			previewOpenTimer?.invalidate()
+			previewOpenTimer = Timer.scheduledTimer(withTimeInterval: 0.24, repeats: false) { [weak self] _ in
+				guard let self,
+				      self.pendingPreviewFolderID == folderID,
+				      self.hoveredFolderRowID == folderID,
+				      !self.hasActiveDrag,
+				      !self.isCreatingSpace,
+				      let folder = self.node(for: folderID),
+				      folder.kind == .folder,
+				      folder.isCollapsed else { return }
+				self.hoveredFolderPreview = anchor
+				self.onFolderPreviewChanged?(anchor)
+			}
+		} else {
+			if hoveredFolderRowID == folderID {
+				hoveredFolderRowID = nil
+			}
+			if pendingPreviewFolderID == folderID {
+				pendingPreviewFolderID = nil
+				previewOpenTimer?.invalidate()
+				previewOpenTimer = nil
+			}
+			scheduleFolderPreviewDismissIfNeeded()
+		}
+	}
+
+	func presentFolderPreviewImmediately(folderID: UUID, rowMidYFromTop: CGFloat) {
+		guard let folder = node(for: folderID), folder.kind == .folder, folder.isCollapsed else { return }
+		previewOpenTimer?.invalidate()
+		previewOpenTimer = nil
+		previewDismissTimer?.invalidate()
+		previewDismissTimer = nil
+		let anchor = FolderHoverPreviewAnchor(folderID: folderID, rowMidYFromTop: rowMidYFromTop)
+		hoveredFolderPreview = anchor
+		onFolderPreviewChanged?(anchor)
+	}
+
+	func folderPreviewCardHoverChanged(_ hovered: Bool) {
+		isPointerInPreviewCard = hovered
+		if hovered {
+			previewDismissTimer?.invalidate()
+			previewDismissTimer = nil
+		} else {
+			scheduleFolderPreviewDismissIfNeeded()
+		}
+	}
+
+	func dismissFolderPreview() {
+		previewOpenTimer?.invalidate()
+		previewOpenTimer = nil
+		previewDismissTimer?.invalidate()
+		previewDismissTimer = nil
+		pendingPreviewFolderID = nil
+		hoveredFolderRowID = nil
+		isPointerInPreviewCard = false
+		if hoveredFolderPreview != nil {
+			hoveredFolderPreview = nil
+			onFolderPreviewChanged?(nil)
+		}
+	}
+
+	private func scheduleFolderPreviewDismissIfNeeded() {
+		guard hoveredFolderPreview != nil else { return }
+		guard hoveredFolderRowID == nil && !isPointerInPreviewCard else { return }
+		previewDismissTimer?.invalidate()
+		previewDismissTimer = Timer.scheduledTimer(withTimeInterval: 0.20, repeats: false) { [weak self] _ in
+			guard let self, self.hoveredFolderRowID == nil, !self.isPointerInPreviewCard else { return }
+			self.dismissFolderPreview()
+		}
 	}
 
 	func addToSplit(_ itemID: UUID, with targetItemID: UUID) {
@@ -784,6 +1131,7 @@ final class SidebarViewModel: ObservableObject {
 	}
 
 	func dismissAllPopovers() {
+		dismissFolderPreview()
 		if isLibraryPresented {
 			isLibraryPresented = false
 		}
@@ -847,6 +1195,7 @@ final class SidebarViewModel: ObservableObject {
 	// MARK: - Drag and Drop
 
 	func beginDrag(_ itemID: UUID) -> NSItemProvider {
+		dismissFolderPreview()
 		let provider = NSItemProvider()
 		guard containsItem(itemID) else { return provider }
 		let token = UUID()

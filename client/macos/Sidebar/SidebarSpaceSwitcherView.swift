@@ -311,8 +311,10 @@ private struct SidebarSpaceButton: View {
 		.contextMenu {
 			SidebarSpaceMenuContent(
 				spaceID: space.id,
+				spaceName: space.name,
 				currentProfileID: space.profileID,
 				profiles: model.snapshot.profiles,
+				exportTargetSpaces: model.sameProfileOtherSpaces(for: space.id),
 				canDeleteSpace: model.snapshot.spaces.count > 1,
 				actions: SidebarSpaceMenuActions(
 					onChangeIcon: {
@@ -334,6 +336,9 @@ private struct SidebarSpaceButton: View {
 					},
 					onNewFolder: {
 						model.createFolder(title: "New Folder", spaceID: space.id, parentFolderID: nil)
+					},
+					onExportIntoSpace: { targetSpaceID in
+						model.exportSpaceIntoFolder(space.id, targetSpaceID: targetSpaceID)
 					},
 					onDeleteSpace: {
 						model.deleteSpace(space.id)

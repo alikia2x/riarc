@@ -1,0 +1,542 @@
+import AppKit
+import SwiftUI
+
+enum SidebarFolderPreviewLogic {
+	private static let fullRelativeFormatter: RelativeDateTimeFormatter = {
+		let formatter = RelativeDateTimeFormatter()
+		formatter.unitsStyle = .full
+		return formatter
+	}()
+
+	static func flattenedTabs(in folder: SidebarTreeNode) -> [SidebarTreeNode] {
+		var result: [SidebarTreeNode] = []
+		func collect(_ nodes: [SidebarTreeNode]) {
+			for node in nodes {
+				if node.kind == .tab {
+					result.append(node)
+				} else if !node.children.isEmpty {
+					collect(node.children)
+				}
+			}
+		}
+		collect(folder.children)
+		return result
+	}
+
+	static func filteredTabs(in folder: SidebarTreeNode, matching query: String) -> [SidebarTreeNode] {
+		let tabs = flattenedTabs(in: folder)
+		let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return tabs }
+		return tabs.filter { tab in
+			tab.title.localizedCaseInsensitiveContains(trimmed)
+				|| (tab.urlString?.localizedCaseInsensitiveContains(trimmed) ?? false)
+				|| (tab.anchorURL?.localizedCaseInsensitiveContains(trimmed) ?? false)
+		}
+	}
+
+	static func relativeAgeText(for date: Date, relativeTo referenceDate: Date = Date()) -> String {
+		let elapsed = referenceDate.timeIntervalSince(date)
+		if elapsed < 60 {
+			return "Just now"
+		}
+		return fullRelativeFormatter.localizedString(for: date, relativeTo: referenceDate)
+	}
+}
+
+final class SidebarFolderPreviewModel: ObservableObject {
+	@Published var folderID: UUID?
+	@Published var folderTitle: String = ""
+	@Published var tabs: [SidebarTreeNode] = []
+	@Published var query: String = ""
+	@Published var selectedIndex: Int = 0
+	@Published var colors: BrowserColors = BrowserColors(isDark: false)
+	@Published var presentationToken: Int = 0
+
+	var onSelectTab: ((UUID) -> Void)?
+	var onDismiss: (() -> Void)?
+	var onFieldReady: ((NSTextField) -> Void)?
+
+	var filteredTabs: [SidebarTreeNode] {
+		let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return tabs }
+		return tabs.filter { tab in
+			tab.title.localizedCaseInsensitiveContains(trimmed)
+				|| (tab.urlString?.localizedCaseInsensitiveContains(trimmed) ?? false)
+				|| (tab.anchorURL?.localizedCaseInsensitiveContains(trimmed) ?? false)
+		}
+	}
+
+	func update(folder: SidebarTreeNode, resetQuery: Bool) {
+		folderID = folder.id
+		folderTitle = folder.title.isEmpty ? "Folder" : folder.title
+		tabs = SidebarFolderPreviewLogic.flattenedTabs(in: folder)
+		if resetQuery {
+			query = ""
+			selectedIndex = 0
+			presentationToken &+= 1
+		} else {
+			clampSelection()
+		}
+	}
+
+	func moveSelection(by delta: Int) {
+		let count = filteredTabs.count
+		guard count > 0 else {
+			selectedIndex = 0
+			return
+		}
+		selectedIndex = (selectedIndex + delta + count) % count
+	}
+
+	func clampSelection() {
+		let count = filteredTabs.count
+		if count == 0 {
+			selectedIndex = 0
+		} else {
+			selectedIndex = min(max(0, selectedIndex), count - 1)
+		}
+	}
+
+	func submitSelection() {
+		let list = filteredTabs
+		guard list.indices.contains(selectedIndex) else { return }
+		onSelectTab?(list[selectedIndex].id)
+	}
+}
+
+final class SidebarFolderPreviewOverlayView: NSView {
+	static let cardWidth: CGFloat = 278
+	static let cardRadius: CGFloat = 12
+	static let searchBarHeight: CGFloat = 42
+	static let rowHeight: CGFloat = 48
+	static let maxCardHeight: CGFloat = 356
+
+	let previewModel = SidebarFolderPreviewModel()
+	var onHoverChanged: ((Bool) -> Void)?
+	var onSelectTab: ((UUID) -> Void)?
+	var onRequestDismiss: (() -> Void)?
+
+	private let panel = NSView()
+	private let panelContent = NSView()
+	private var content: NSHostingView<SidebarFolderPreviewCardView>?
+	private weak var searchField: NSTextField?
+	private var panelTracking: NSTrackingArea?
+	private var outsideClickMonitor: Any?
+	private var anchorX: CGFloat = 0
+	private var anchorMidYFromTop: CGFloat = 0
+	private var activeTheme: SpaceTheme = .default
+	private(set) var panelFrame: NSRect = .zero
+
+	override init(frame: NSRect) {
+		super.init(frame: frame)
+		wantsLayer = true
+		isHidden = true
+
+		panel.wantsLayer = true
+		panel.layer?.masksToBounds = false
+		addSubview(panel)
+
+		panelContent.wantsLayer = true
+		panelContent.layer?.masksToBounds = true
+		panelContent.layer?.cornerRadius = Self.cardRadius
+		panelContent.layer?.cornerCurve = .continuous
+		panelContent.layer?.borderWidth = 0.5
+		panel.addSubview(panelContent)
+
+		previewModel.onSelectTab = { [weak self] tabID in
+			self?.onSelectTab?(tabID)
+		}
+		previewModel.onDismiss = { [weak self] in
+			self?.onRequestDismiss?()
+		}
+		previewModel.onFieldReady = { [weak self] field in
+			self?.searchField = field
+		}
+
+		updateAppearance()
+	}
+
+	private func ensureContentHosted() {
+		guard content == nil else { return }
+		let hosting = NSHostingView(rootView: SidebarFolderPreviewCardView(model: previewModel))
+		if #available(macOS 13.0, *) { hosting.sizingOptions = [] }
+		if #available(macOS 13.3, *) { hosting.safeAreaRegions = [] }
+		panelContent.addSubview(hosting)
+		content = hosting
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	deinit {
+		removeOutsideClickMonitor()
+	}
+
+	override func viewDidChangeEffectiveAppearance() {
+		super.viewDidChangeEffectiveAppearance()
+		updateAppearance()
+	}
+
+	private func updateAppearance() {
+		let usesDarkSurface = BrowserAppearance.usesLightBezelInk(
+			for: activeTheme,
+			effectiveAppearance: effectiveAppearance
+		)
+		let colors = BrowserColors(isDark: usesDarkSurface)
+		previewModel.colors = colors
+		panelContent.appearance = NSAppearance(named: usesDarkSurface ? .darkAqua : .aqua)
+		panelContent.layer?.backgroundColor = colors.popoverBackground.cgColor
+		panelContent.layer?.borderColor = colors.popoverBorder.cgColor
+		panel.layer?.shadowColor = NSColor.black.cgColor
+		panel.layer?.shadowOpacity = colors.isDark ? 0.45 : 0.16
+		panel.layer?.shadowRadius = 18
+		panel.layer?.shadowOffset = CGSize(width: 0, height: -6)
+	}
+
+	func present(folder: SidebarTreeNode, theme: SpaceTheme = .default, sidebarRightX: CGFloat, rowMidYFromTop: CGFloat) {
+		ensureContentHosted()
+		let switchedFolder = isHidden || previewModel.folderID != folder.id
+		activeTheme = theme
+		anchorX = sidebarRightX + 6
+		anchorMidYFromTop = rowMidYFromTop
+		previewModel.update(folder: folder, resetQuery: switchedFolder)
+		updateAppearance()
+		isHidden = false
+		needsLayout = true
+		layoutSubtreeIfNeeded()
+		installOutsideClickMonitor()
+		if switchedFolder {
+			focusSearchField()
+		}
+	}
+
+	func hide() {
+		guard !isHidden else { return }
+		if let window, let field = searchField,
+		   let firstResponder = window.firstResponder as? NSView,
+		   firstResponder === field || firstResponder.isDescendant(of: panelContent) {
+			window.makeFirstResponder(nil)
+		}
+		isHidden = true
+		previewModel.folderID = nil
+		previewModel.query = ""
+		removeOutsideClickMonitor()
+	}
+
+	func containsWindowPoint(_ pointInWindow: NSPoint) -> Bool {
+		guard !isHidden else { return false }
+		let local = convert(pointInWindow, from: nil)
+		return panelFrame.insetBy(dx: -8, dy: -8).contains(local)
+	}
+
+	private func focusSearchField() {
+		let expectedToken = previewModel.presentationToken
+		DispatchQueue.main.async { [weak self] in
+			guard let self,
+			      !self.isHidden,
+			      self.previewModel.presentationToken == expectedToken,
+			      let window = self.window,
+			      window.isKeyWindow,
+			      let field = self.searchField else { return }
+			window.makeFirstResponder(field)
+		}
+	}
+
+	override func layout() {
+		super.layout()
+		guard !isHidden else { return }
+		let itemCount = previewModel.filteredTabs.count
+		let listHeight: CGFloat = itemCount == 0
+			? 64
+			: min(Self.maxCardHeight - Self.searchBarHeight - 12, CGFloat(itemCount) * Self.rowHeight + 12)
+		let cardHeight = min(max(110, Self.searchBarHeight + 1 + listHeight), max(110, bounds.height - 24))
+		let cardWidth = min(Self.cardWidth, max(200, bounds.width - anchorX - 12))
+
+		let x = min(max(8, anchorX), max(8, bounds.width - cardWidth - 12))
+		let preferredTopFromTop = max(12, anchorMidYFromTop - 52)
+		let clampedTopFromTop = min(preferredTopFromTop, max(12, bounds.height - cardHeight - 12))
+		let y = max(12, bounds.height - clampedTopFromTop - cardHeight)
+
+		panelFrame = NSRect(x: x.rounded(), y: y.rounded(), width: cardWidth.rounded(), height: cardHeight.rounded())
+		panel.frame = panelFrame
+		panelContent.frame = panel.bounds
+		content?.frame = panelContent.bounds
+		panel.layer?.shadowPath = CGPath(
+			roundedRect: panel.bounds,
+			cornerWidth: Self.cardRadius,
+			cornerHeight: Self.cardRadius,
+			transform: nil
+		)
+		updatePanelTracking()
+	}
+
+	private func updatePanelTracking() {
+		if let panelTracking {
+			panel.removeTrackingArea(panelTracking)
+		}
+		let area = NSTrackingArea(
+			rect: panel.bounds,
+			options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+			owner: self
+		)
+		panel.addTrackingArea(area)
+		panelTracking = area
+	}
+
+	override func mouseEntered(with event: NSEvent) {
+		onHoverChanged?(true)
+	}
+
+	override func mouseExited(with event: NSEvent) {
+		onHoverChanged?(false)
+	}
+
+	override func hitTest(_ point: NSPoint) -> NSView? {
+		guard !isHidden else { return nil }
+		let local = convert(point, from: superview)
+		guard panelFrame.contains(local) else { return nil }
+		return super.hitTest(point)
+	}
+
+	private func installOutsideClickMonitor() {
+		guard outsideClickMonitor == nil else { return }
+		outsideClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+			guard let self, !self.isHidden, event.window === self.window else { return event }
+			let local = self.convert(event.locationInWindow, from: nil)
+			if !self.panelFrame.contains(local) {
+				self.onRequestDismiss?()
+			}
+			return event
+		}
+	}
+
+	private func removeOutsideClickMonitor() {
+		if let outsideClickMonitor {
+			NSEvent.removeMonitor(outsideClickMonitor)
+			self.outsideClickMonitor = nil
+		}
+	}
+}
+
+private struct SidebarFolderPreviewCardView: View {
+	@ObservedObject var model: SidebarFolderPreviewModel
+
+	private var colors: BrowserColors { model.colors }
+
+	var body: some View {
+		VStack(spacing: 0) {
+			HStack(spacing: 8) {
+				Image(systemName: "magnifyingglass")
+					.font(.system(size: 13, weight: .medium))
+					.foregroundColor(Color(nsColor: colors.secondaryText))
+
+				FolderPreviewSearchField(
+					text: $model.query,
+					placeholder: "Search \(model.folderTitle)...",
+					textColor: colors.text,
+					onMoveSelection: { delta in model.moveSelection(by: delta) },
+					onSubmit: { model.submitSelection() },
+					onCancel: { model.onDismiss?() },
+					onFieldReady: { field in model.onFieldReady?(field) }
+				)
+				.frame(height: 20)
+
+				if !model.query.isEmpty {
+					Button {
+						model.query = ""
+						model.selectedIndex = 0
+					} label: {
+						Image(systemName: "xmark.circle.fill")
+							.font(.system(size: 12))
+							.foregroundColor(Color(nsColor: colors.mutedText))
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.accessibilityLabel(Text("Clear Search"))
+				}
+			}
+			.padding(.horizontal, 12)
+			.frame(height: SidebarFolderPreviewOverlayView.searchBarHeight)
+
+			Rectangle()
+				.fill(Color(nsColor: colors.border).opacity(0.7))
+				.frame(height: 1)
+
+			let rows = model.filteredTabs
+			if rows.isEmpty {
+				VStack(spacing: 4) {
+					Text(model.tabs.isEmpty ? "Empty Folder" : "No Matching Tabs")
+						.font(.system(size: 12.5))
+						.foregroundColor(Color(nsColor: colors.mutedText))
+				}
+				.frame(maxWidth: .infinity, maxHeight: .infinity)
+				.padding(.vertical, 16)
+			} else {
+				ScrollViewReader { proxy in
+					ScrollView(.vertical) {
+						LazyVStack(spacing: 2) {
+							ForEach(Array(rows.enumerated()), id: \.element.id) { index, tab in
+								FolderPreviewTabRowView(
+									tab: tab,
+									isSelected: index == model.selectedIndex,
+									colors: colors,
+									onHover: { inside in
+										if inside {
+											model.selectedIndex = index
+										}
+									},
+									onSelect: {
+										model.onSelectTab?(tab.id)
+									}
+								)
+								.id(tab.id)
+							}
+						}
+						.padding(6)
+					}
+					.onValueChange(of: model.selectedIndex) { idx in
+						if rows.indices.contains(idx) {
+							proxy.scrollTo(rows[idx].id)
+						}
+					}
+				}
+			}
+		}
+		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+		.onValueChange(of: model.query) { _ in
+			model.selectedIndex = 0
+		}
+	}
+}
+
+private struct FolderPreviewTabRowView: View {
+	let tab: SidebarTreeNode
+	let isSelected: Bool
+	let colors: BrowserColors
+	let onHover: (Bool) -> Void
+	let onSelect: () -> Void
+
+	private var ageText: String {
+		SidebarFolderPreviewLogic.relativeAgeText(for: tab.lastActiveAt ?? tab.createdAt)
+	}
+
+	var body: some View {
+		Button(action: onSelect) {
+			HStack(spacing: 10) {
+				if let customIcon = tab.iconName, !customIcon.isEmpty {
+					SidebarSpaceIconView(
+						iconName: customIcon,
+						size: 14,
+						weight: .medium,
+						color: Color(nsColor: colors.secondaryText)
+					)
+					.frame(width: 18, height: 18)
+				} else {
+					SidebarFavicon(image: tab.favicon, fallback: "globe", tint: colors.tabIcon)
+						.frame(width: 18, height: 18)
+				}
+
+				VStack(alignment: .leading, spacing: 2) {
+					Text(tab.title.isEmpty ? (tab.urlString ?? "Tab") : tab.title)
+						.font(.system(size: 13, weight: .regular))
+						.foregroundColor(Color(nsColor: colors.text))
+						.lineLimit(1)
+						.truncationMode(.tail)
+
+					Text(ageText)
+						.font(.system(size: 11.5, weight: .regular))
+						.foregroundColor(Color(nsColor: colors.mutedText))
+						.lineLimit(1)
+				}
+
+				Spacer(minLength: 0)
+			}
+			.padding(.horizontal, 8)
+			.frame(height: SidebarFolderPreviewOverlayView.rowHeight)
+			.background(
+				RoundedRectangle(cornerRadius: 8, style: .continuous)
+					.fill(isSelected ? Color(nsColor: colors.hover) : Color.clear)
+			)
+			.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+		}
+		.buttonStyle(.plain)
+		.focusable(false)
+		.onHover { onHover($0) }
+	}
+}
+
+private struct FolderPreviewSearchField: NSViewRepresentable {
+	@Binding var text: String
+	let placeholder: String
+	let textColor: NSColor
+	let onMoveSelection: (Int) -> Void
+	let onSubmit: () -> Void
+	let onCancel: () -> Void
+	let onFieldReady: (NSTextField) -> Void
+
+	func makeCoordinator() -> Coordinator {
+		Coordinator(parent: self)
+	}
+
+	func makeNSView(context: Context) -> NSTextField {
+		let field = NSTextField()
+		field.isBordered = false
+		field.isBezeled = false
+		field.drawsBackground = false
+		field.focusRingType = .none
+		field.font = .systemFont(ofSize: 13.5, weight: .regular)
+		field.lineBreakMode = .byTruncatingTail
+		field.usesSingleLineMode = true
+		field.cell?.isScrollable = true
+		field.cell?.wraps = false
+		field.delegate = context.coordinator
+		updateField(field)
+		onFieldReady(field)
+		return field
+	}
+
+	func updateNSView(_ nsView: NSTextField, context: Context) {
+		context.coordinator.parent = self
+		if nsView.stringValue != text {
+			nsView.stringValue = text
+		}
+		updateField(nsView)
+	}
+
+	private func updateField(_ field: NSTextField) {
+		field.placeholderString = placeholder
+		field.textColor = textColor
+	}
+
+	final class Coordinator: NSObject, NSTextFieldDelegate {
+		var parent: FolderPreviewSearchField
+
+		init(parent: FolderPreviewSearchField) {
+			self.parent = parent
+		}
+
+		func controlTextDidChange(_ obj: Notification) {
+			guard let field = obj.object as? NSTextField else { return }
+			parent.text = field.stringValue
+		}
+
+		func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+			if commandSelector == #selector(NSResponder.moveDown(_:)) {
+				parent.onMoveSelection(1)
+				return true
+			}
+			if commandSelector == #selector(NSResponder.moveUp(_:)) {
+				parent.onMoveSelection(-1)
+				return true
+			}
+			if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+				parent.onSubmit()
+				return true
+			}
+			if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+				parent.onCancel()
+				return true
+			}
+			return false
+		}
+	}
+}

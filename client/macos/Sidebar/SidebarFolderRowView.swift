@@ -19,26 +19,42 @@ struct SidebarFolderRowView: View {
 		SidebarAppearance.adaptiveColors(for: model.previewedTheme ?? model.snapshot.activeTheme, systemColorScheme: colorScheme)
 	}
 
+	private var customTintColor: NSColor? {
+		SidebarAppearance.color(fromHex: node.colorTintHex)
+	}
+
 	private var tintNSColor: NSColor {
-		SidebarAppearance.color(fromHex: node.colorTintHex) ?? colors.tabIcon
+		customTintColor ?? colors.tabIcon
 	}
 
 	private var isDropIntoTarget: Bool {
 		model.dropTarget == .intoFolder(node.id)
 	}
 
+	private var isPreviewingThisFolder: Bool {
+		model.hoveredFolderPreview?.folderID == node.id
+	}
+
+	private var displayTitle: String {
+		node.title.isEmpty ? "Folder" : node.title
+	}
+
 	var body: some View {
 		HStack(spacing: 9) {
 			if let customIcon = node.iconName, !customIcon.isEmpty, customIcon != "folder" {
-				Image(systemName: customIcon)
-					.font(.system(size: 14, weight: .regular))
-					.foregroundColor(Color(nsColor: tintNSColor))
-					.frame(width: 16, height: 16)
+				SidebarSpaceIconView(
+					iconName: customIcon,
+					size: 14,
+					weight: .regular,
+					color: Color(nsColor: tintNSColor)
+				)
+				.frame(width: 17, height: 16)
 			} else {
-				Image(systemName: node.isCollapsed ? "folder" : "folder.fill")
-					.font(.system(size: 14.5, weight: .regular))
-					.foregroundColor(Color(nsColor: node.colorTintHex == nil ? colors.secondaryText : tintNSColor))
-					.frame(width: 16, height: 16)
+				ArcFolderIconView(
+					isOpen: !node.isCollapsed,
+					colors: colors,
+					tintColor: customTintColor
+				)
 			}
 
 			if isRenaming {
@@ -55,7 +71,7 @@ struct SidebarFolderRowView: View {
 						}
 					}
 			} else {
-				Text(node.title.isEmpty ? "Folder" : node.title)
+				Text(displayTitle)
 					.font(.system(size: 13, weight: .medium))
 					.foregroundColor(Color(nsColor: colors.text))
 					.lineLimit(1)
@@ -64,13 +80,19 @@ struct SidebarFolderRowView: View {
 
 			Spacer(minLength: 0)
 		}
-		.accessibilityLabel(Text("\(node.title.isEmpty ? "Folder" : node.title), \(node.isCollapsed ? "collapsed" : "expanded")"))
+		.accessibilityLabel(Text("\(displayTitle), \(node.isCollapsed ? "collapsed" : "expanded")"))
 		.padding(.leading, 10 + CGFloat(node.depth) * SidebarAppearance.folderIndentWidth)
 		.padding(.trailing, 8)
 		.frame(height: SidebarAppearance.rowHeight)
 		.background(
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
-				.fill(Color(nsColor: isDropIntoTarget ? colors.selected : (hovered ? colors.hover : .clear)))
+				.fill(
+					Color(
+						nsColor: isDropIntoTarget
+							? colors.selected
+							: ((hovered || isPreviewingThisFolder) ? colors.hover : .clear)
+					)
+				)
 		)
 		.overlay(
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
@@ -79,13 +101,28 @@ struct SidebarFolderRowView: View {
 		.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius))
 		.onTapGesture {
 			if !isRenaming {
+				model.dismissFolderPreview()
 				model.toggleFolderCollapsed(node.id)
 			}
 		}
-		.onHover { hovered = $0 }
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
+		.onHover { inside in
+			hovered = inside
+			if !isRenaming && !showingAppearance {
+				let anchorY = currentPointerYFromSidebarTop()
+				model.folderRowHoverChanged(
+					folderID: node.id,
+					isCollapsed: node.isCollapsed,
+					hovered: inside,
+					rowMidYFromTop: anchorY
+				)
+			}
+		}
+		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered || isPreviewingThisFolder)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: node.isCollapsed)
-		.onDrag { model.beginDrag(node.id) }
+		.onDrag {
+			model.dismissFolderPreview()
+			return model.beginDrag(node.id)
+		}
 		.modifier(SidebarDragLifecycle(model: model))
 		.onDrop(of: [SidebarViewModel.dragType],
 		        delegate: SidebarFolderDropDelegate(model: model, nodeID: node.id))
@@ -109,18 +146,85 @@ struct SidebarFolderRowView: View {
 			)
 		}
 		.contextMenu {
-			Button("New Subfolder") {
-				model.createFolder(title: "New Folder", parentFolderID: node.id)
+			Button("New Nested Folder…") {
+				model.createNestedFolderAndRename(parentFolderID: node.id)
 			}
-			Button("Rename…") { beginRename() }
-			Button("Customize Icon & Color…") {
+			Button("Turn “\(displayTitle)” into Space") {
+				model.turnFolderIntoSpace(node.id)
+			}
+			Button("Copy All Links") {
+				model.copyFolderLinks(node.id)
+			}
+			.disabled(!model.folderHasLinks(node.id))
+			Divider()
+			Button("Change Icon…") {
+				model.dismissFolderPreview()
 				draftIcon = node.iconName ?? "folder"
 				draftColorHex = node.colorTintHex
 				showingAppearance = true
 			}
+			Button("Rename…") {
+				model.dismissFolderPreview()
+				beginRename()
+			}
 			Divider()
-			Button("Delete Folder", role: .destructive) {
+			Button("Duplicate") {
+				model.duplicateItem(node.id)
+			}
+			Menu("Move to") {
+				let targetFolders = model.availableMoveTargetFolders(excluding: node.id, isFolder: true)
+				let otherSpaces = model.sameProfileOtherSpaces()
+				if model.isItemNestedInFolder(node.id) {
+					Button("Top Level") {
+						if let spaceID = model.snapshot.activeSpaceID {
+							model.moveItem(node.id, toSpace: spaceID, section: .pinned, parentFolderID: nil)
+						}
+					}
+				}
+				if !targetFolders.isEmpty {
+					if model.isItemNestedInFolder(node.id) {
+						Divider()
+					}
+					ForEach(targetFolders) { folder in
+						Button(folder.title.isEmpty ? "Folder" : folder.title) {
+							if let spaceID = model.snapshot.activeSpaceID {
+								model.moveItem(node.id, toSpace: spaceID, section: .pinned, parentFolderID: folder.id)
+							}
+						}
+					}
+				}
+				if !otherSpaces.isEmpty {
+					if model.isItemNestedInFolder(node.id) || !targetFolders.isEmpty {
+						Divider()
+					}
+					ForEach(otherSpaces) { space in
+						Button(space.name) {
+							model.moveItem(node.id, toSpace: space.id, section: .pinned, parentFolderID: nil)
+						}
+					}
+				}
+			}
+			.disabled(
+				!model.isItemNestedInFolder(node.id)
+					&& model.availableMoveTargetFolders(excluding: node.id, isFolder: true).isEmpty
+					&& model.sameProfileOtherSpaces().isEmpty
+			)
+			Divider()
+			Button("Delete", role: .destructive) {
+				model.dismissFolderPreview()
 				model.deleteFolder(node.id)
+			}
+		}
+		.onAppear {
+			if model.pendingRenameItemID == node.id {
+				model.pendingRenameItemID = nil
+				beginRename()
+			}
+		}
+		.onValueChange(of: model.pendingRenameItemID) { pendingID in
+			if pendingID == node.id {
+				model.pendingRenameItemID = nil
+				beginRename()
 			}
 		}
 		.onValueChange(of: model.popoverDismissToken) { _ in
@@ -145,6 +249,16 @@ struct SidebarFolderRowView: View {
 
 	private func cancelRename() {
 		isRenaming = false
+	}
+
+	private func currentPointerYFromSidebarTop() -> CGFloat {
+		guard let window = NSApp.keyWindow ?? NSApp.mainWindow,
+		      let contentView = window.contentView else {
+			return 220
+		}
+		let pointInWindow = window.mouseLocationOutsideOfEventStream
+		let localY = contentView.convert(pointInWindow, from: nil).y
+		return max(40, contentView.bounds.height - localY)
 	}
 }
 

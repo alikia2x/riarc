@@ -20,6 +20,7 @@ enum WorkspaceUITests {
 		testWave1CommandBarShortcutsLifecycleAndRuntimeFixes()
 		testWave3ArcFidelityBehaviors()
 		testEmptyStageAndSplitPaneSpaceThemedBackdrop()
+		testBatch3ArcSidebarVisualsFolderPreviewAndContextMenus()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -1980,6 +1981,246 @@ enum WorkspaceUITests {
 			}
 		} catch {
 			preconditionFailure("testEmptyStageAndSplitPaneSpaceThemedBackdrop failed: \(error)")
+		}
+	}
+
+	static func testBatch3ArcSidebarVisualsFolderPreviewAndContextMenus() {
+		// 1. Adaptive Favorites column count and live drag reflow gap slots
+		precondition(SidebarFavoritesGridView.columnCount(for: 170) == 2)
+		precondition(SidebarFavoritesGridView.columnCount(for: 240) == 3)
+		precondition(SidebarFavoritesGridView.columnCount(for: 310) == 4)
+
+		let fav1 = SidebarFavoriteItem(id: UUID(), title: "One", urlString: "https://one.example/")
+		let fav2 = SidebarFavoriteItem(id: UUID(), title: "Two", urlString: "https://two.example/")
+		let fav3 = SidebarFavoriteItem(id: UUID(), title: "Three", urlString: "https://three.example/")
+		let restingSlots = SidebarFavoritesGridView.displaySlots(
+			favorites: [fav1, fav2, fav3],
+			draggedItemID: nil,
+			dropTarget: nil
+		)
+		precondition(restingSlots.map(\.id) == [fav1.id.uuidString, fav2.id.uuidString, fav3.id.uuidString])
+
+		let reflowedSlots = SidebarFavoritesGridView.displaySlots(
+			favorites: [fav1, fav2, fav3],
+			draggedItemID: fav1.id,
+			dropTarget: .after(fav2.id)
+		)
+		precondition(
+			reflowedSlots.map(\.id) == [fav2.id.uuidString, "favorite-drop-placeholder", fav3.id.uuidString],
+			"dragging a favorite over another favorite must collapse its original slot and open a live reflow gap"
+		)
+
+		let externalDropSlots = SidebarFavoritesGridView.displaySlots(
+			favorites: [fav1, fav2],
+			draggedItemID: UUID(),
+			dropTarget: .before(fav2.id)
+		)
+		precondition(
+			externalDropSlots.map(\.id) == [fav1.id.uuidString, "favorite-drop-placeholder", fav2.id.uuidString],
+			"dragging a non-favorite tab over Favorites must insert a live reflow gap"
+		)
+
+		// 2. Folder preview filtering & full relative age text
+		let referenceNow = Date(timeIntervalSince1970: 1_760_000_000)
+		precondition(SidebarFolderPreviewLogic.relativeAgeText(for: referenceNow.addingTimeInterval(-10), relativeTo: referenceNow) == "Just now")
+		let threeWeeksAgo = SidebarFolderPreviewLogic.relativeAgeText(
+			for: referenceNow.addingTimeInterval(-21 * 86_400),
+			relativeTo: referenceNow
+		)
+		precondition(threeWeeksAgo.contains("week"), "folder preview age text must use full relative units (got \(threeWeeksAgo))")
+
+		let previewTabA = SidebarTreeNode(
+			id: UUID(),
+			kind: .tab,
+			title: "Signals, Patterns, Waves",
+			urlString: "https://video.example/signals",
+			createdAt: referenceNow.addingTimeInterval(-60 * 86_400)
+		)
+		let previewTabB = SidebarTreeNode(
+			id: UUID(),
+			kind: .tab,
+			title: "Developer Platform",
+			urlString: "https://unkey.example/docs",
+			createdAt: referenceNow.addingTimeInterval(-30 * 86_400)
+		)
+		let nestedSub = SidebarTreeNode(
+			id: UUID(),
+			kind: .folder,
+			title: "Sub",
+			isCollapsed: true,
+			children: [previewTabB]
+		)
+		let rootFolder = SidebarTreeNode(
+			id: UUID(),
+			kind: .folder,
+			title: "Research",
+			isCollapsed: true,
+			children: [previewTabA, nestedSub]
+		)
+		precondition(SidebarFolderPreviewLogic.flattenedTabs(in: rootFolder).map(\.id) == [previewTabA.id, previewTabB.id])
+		precondition(SidebarFolderPreviewLogic.filteredTabs(in: rootFolder, matching: "unkey").map(\.id) == [previewTabB.id])
+		precondition(SidebarFolderPreviewLogic.filteredTabs(in: rootFolder, matching: "SIGNALS").map(\.id) == [previewTabA.id])
+
+		// 3. End-to-end collapsed folder preview overlay & real context menu actions
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("batch3.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let spaceExplore = SpaceRecord(profileID: profile.id, name: "Explore", iconName: "globe", theme: .forest, sortOrder: 0)
+		let spaceWork = SpaceRecord(profileID: profile.id, name: "Work", iconName: "briefcase", theme: .ocean, sortOrder: 1)
+
+		let favRecord = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: nil,
+			section: .favorite,
+			kind: .tab,
+			title: "Gemini",
+			anchorURL: "https://gemini.google.com/?utm_source=test",
+			currentURL: "https://gemini.google.com/app",
+			sortOrder: 0
+		)
+		let collapsedFolder = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: spaceExplore.id,
+			section: .pinned,
+			kind: .folder,
+			title: "Resources",
+			isCollapsed: true,
+			sortOrder: 0
+		)
+		let folderChild1 = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: spaceExplore.id,
+			parentFolderID: collapsedFolder.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Design Guide",
+			anchorURL: "https://design.example/guide?utm_medium=social",
+			sortOrder: 0
+		)
+		let folderChild2 = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: spaceExplore.id,
+			parentFolderID: collapsedFolder.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Typography",
+			anchorURL: "https://type.example/handbook",
+			sortOrder: 1
+		)
+		let todayTab = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: spaceExplore.id,
+			section: .today,
+			kind: .tab,
+			title: "Today Article",
+			currentURL: "https://news.example/story?utm_campaign=feed",
+			sortOrder: 0
+		)
+
+		var seededExplore = spaceExplore
+		seededExplore.activeItemID = todayTab.id
+
+		var copiedValues: [String] = []
+		UIMockSDK.reset()
+		var api = UIMockSDK.makeAPI()
+		do {
+			let seed = try WorkspaceStore(databaseURL: dbURL)
+			try seed.applyImport(
+				profiles: [profile],
+				spaces: [seededExplore, spaceWork],
+				items: [favRecord, collapsedFolder, folderChild1, folderChild2, todayTab],
+				setActiveSpaceID: seededExplore.id
+			)
+			seed.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(
+					api: pointer,
+					store: store,
+					showWindow: false,
+					copyTextToPasteboard: { copiedValues.append($0) }
+				)
+				defer { coordinator.stop() }
+				let pHandle = coordinator.profileHandle(for: profile.id)!
+				UIMockSDK.emitProfileReady(profile: pHandle)
+
+				let layout = coordinator.layout
+				layout.frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
+				layout.layoutSubtreeIfNeeded()
+				let model = layout.sidebar.model
+
+				// Collapsed folder hover preview opens flush to the right of sidebar & filters + activates tabs
+				model.presentFolderPreviewImmediately(folderID: collapsedFolder.id, rowMidYFromTop: 260)
+				precondition(!layout.folderPreviewOverlay.isHidden)
+				precondition(
+					layout.folderPreviewOverlay.panelFrame.minX >= layout.sidebar.frame.maxX,
+					"collapsed folder hover preview must appear to the right of the sidebar"
+				)
+				precondition(layout.folderPreviewOverlay.previewModel.tabs.map(\.id) == [folderChild1.id, folderChild2.id])
+				layout.folderPreviewOverlay.previewModel.query = "type"
+				precondition(layout.folderPreviewOverlay.previewModel.filteredTabs.map(\.id) == [folderChild2.id])
+				precondition(coordinator.handleEscapeKey(), "Escape must dismiss folder hover preview")
+				precondition(layout.folderPreviewOverlay.isHidden && model.hoveredFolderPreview == nil)
+
+				// Copy Link & Copy All Links clean tracking parameters
+				model.copyItemLink(todayTab.id)
+				precondition(copiedValues.last == "https://news.example/story")
+				model.copyFolderLinks(collapsedFolder.id)
+				precondition(copiedValues.last == "https://design.example/guide\nhttps://type.example/handbook")
+
+				// Change Icon & Edit Pinned URL persist to SQLite and project to SidebarViewModel
+				model.updateItemIcon(favRecord.id, iconName: "sparkles")
+				precondition(model.favorite(for: favRecord.id)?.iconName == "sparkles")
+				model.updateItemIcon(favRecord.id, iconName: nil)
+				precondition(model.favorite(for: favRecord.id)?.iconName == nil)
+
+				model.setAnchorURL(favRecord.id, anchorURL: "gemini.google.com/custom")
+				precondition(model.favorite(for: favRecord.id)?.anchorURL == "https://gemini.google.com/custom")
+
+				// Duplicate tab & Duplicate folder subtree
+				model.duplicateItem(folderChild1.id)
+				precondition(model.node(for: collapsedFolder.id)?.children.count == 3)
+				model.duplicateItem(collapsedFolder.id)
+				precondition(model.pinnedNodes.filter { $0.kind == .folder && $0.title == "Resources" }.count == 2)
+				let duplicatedFolder = model.pinnedNodes.first { $0.kind == .folder && $0.id != collapsedFolder.id }!
+				precondition(duplicatedFolder.children.count == 3, "duplicating a folder must deep-copy its children")
+
+				// New Nested Folder auto-expands collapsed parent and sets pendingRenameItemID
+				model.createNestedFolderAndRename(parentFolderID: collapsedFolder.id)
+				precondition(model.node(for: collapsedFolder.id)?.isCollapsed == false)
+				precondition(model.pendingRenameItemID != nil)
+				model.pendingRenameItemID = nil
+
+				// Open in Split View joins active Today tab with pinned tab
+				model.openInSplitView(folderChild2.id)
+				precondition(layout.stage.isSplitMode, "Open in Split View must enter split mode with the active tab")
+
+				// Export Space into Folder copies pinned items into destination Space
+				model.exportSpaceIntoFolder(spaceExplore.id, targetSpaceID: spaceWork.id)
+				let exportedFolder = coordinator.snapshot.items.first {
+					$0.spaceID == spaceWork.id && $0.kind == .folder && $0.title == "Explore"
+				}
+				precondition(exportedFolder != nil, "Export Space into Folder must create a folder in destination Space")
+
+				// Turn Folder into Space moves duplicated folder children into a new Space and switches to it
+				model.turnFolderIntoSpace(duplicatedFolder.id)
+				precondition(coordinator.activeSpace?.name == "Resources")
+				precondition(coordinator.snapshot.items.first(where: { $0.id == duplicatedFolder.id }) == nil)
+				precondition(
+					model.pinnedNodes.count == 3,
+					"Turn Folder into Space must move folder children into the new Space's pinned section"
+				)
+
+				// Remove Favorite deletes favorite cleanly
+				model.removeFavoriteItem(favRecord.id)
+				precondition(model.favorite(for: favRecord.id) == nil)
+				precondition(coordinator.snapshot.items.first(where: { $0.id == favRecord.id }) == nil)
+			}
+		} catch {
+			preconditionFailure("testBatch3ArcSidebarVisualsFolderPreviewAndContextMenus failed: \(error)")
 		}
 	}
 }

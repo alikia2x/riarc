@@ -104,45 +104,36 @@ struct SidebarHeaderView: View {
 					}
 
 					if !isEmptyLocation {
-						let showTrailingActions = locationHovered || showingSiteControls
-						HStack(spacing: 2) {
-							Button {
-								model.copyCleanURL()
-							} label: {
+						HStack(spacing: 3) {
+							URLBarTrailingIconButton(
+								help: "Copy Clean URL",
+								accessibilityLabel: "Copy Clean URL",
+								isActive: false,
+								hoverFill: colors.hover,
+								activeFill: colors.selected,
+								action: { model.copyCleanURL() }
+							) {
 								Image(systemName: "link")
-									.font(.system(size: 11.5, weight: .medium))
+									.font(.system(size: 12, weight: .medium))
 									.foregroundColor(Color(nsColor: colors.secondaryText))
-									.frame(width: 22, height: 22)
-									.contentShape(RoundedRectangle(cornerRadius: 6))
 							}
-							.buttonStyle(PlainButtonStyle())
-							.focusable(false)
-							.help("Copy Clean URL")
-							.accessibilityLabel(Text("Copy Clean URL"))
 
-							Button {
-								showingSiteControls = true
-							} label: {
-								Image(systemName: "slider.horizontal.3")
-									.font(.system(size: 11.5, weight: .medium))
-									.foregroundColor(Color(nsColor: showingSiteControls ? colors.text : colors.secondaryText))
-									.frame(width: 22, height: 22)
-									.background(
-										RoundedRectangle(cornerRadius: 6)
-											.fill(showingSiteControls ? Color(nsColor: colors.selected) : .clear)
-									)
-									.contentShape(RoundedRectangle(cornerRadius: 6))
+							URLBarTrailingIconButton(
+								help: "Site Controls",
+								accessibilityLabel: "Site Controls",
+								isActive: showingSiteControls,
+								hoverFill: colors.hover,
+								activeFill: colors.selected,
+								action: { showingSiteControls = true }
+							) {
+								ArcSiteControlsIconView(
+									foreground: Color(nsColor: showingSiteControls ? colors.text : colors.secondaryText)
+								)
 							}
-							.buttonStyle(PlainButtonStyle())
-							.focusable(false)
-							.help("Site Controls")
-							.accessibilityLabel(Text("Site Controls"))
 							.popover(isPresented: $showingSiteControls, arrowEdge: .bottom) {
 								SidebarSiteControlsView(model: model, isPresented: $showingSiteControls)
 							}
 						}
-						.opacity(showTrailingActions ? 1 : 0.001)
-						.animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: showTrailingActions)
 					}
 				}
 				.padding(.horizontal, 10)
@@ -169,5 +160,33 @@ struct SidebarHeaderView: View {
 		SidebarIconButton(symbol: symbol, label: command.title, foreground: colors.toolbarIcon,
 		                  hoverFill: colors.hover, symbolSize: symbol == "sidebar.left" ? 16 : 14,
 		                  enabled: enabled) { model.perform(command) }
+	}
+}
+
+private struct URLBarTrailingIconButton<Icon: View>: View {
+	let help: String
+	let accessibilityLabel: String
+	let isActive: Bool
+	let hoverFill: NSColor
+	let activeFill: NSColor
+	let action: () -> Void
+	@ViewBuilder let icon: () -> Icon
+	@State private var hovered = false
+
+	var body: some View {
+		Button(action: action) {
+			icon()
+				.frame(width: 22, height: 22)
+				.background(
+					RoundedRectangle(cornerRadius: 6, style: .continuous)
+						.fill(Color(nsColor: isActive ? activeFill : (hovered ? hoverFill : .clear)))
+				)
+				.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+		}
+		.buttonStyle(PlainButtonStyle())
+		.focusable(false)
+		.onHover { hovered = $0 }
+		.help(help)
+		.accessibilityLabel(Text(accessibilityLabel))
 	}
 }

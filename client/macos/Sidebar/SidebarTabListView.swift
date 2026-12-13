@@ -147,6 +147,13 @@ private struct SidebarTreeNodeView: View {
 	}
 }
 
+private enum TabRowPopover: String, Identifiable {
+	case icon
+	case editURL
+
+	var id: String { rawValue }
+}
+
 struct SidebarTabRowView: View {
 	let node: SidebarTreeNode
 	@ObservedObject var model: SidebarViewModel
@@ -155,6 +162,9 @@ struct SidebarTabRowView: View {
 	@State private var hovered = false
 	@State private var isRenaming = false
 	@State private var draftTitle = ""
+	@State private var activePopover: TabRowPopover?
+	@State private var draftIcon = ""
+	@State private var draftAnchorURL = ""
 	@FocusState private var renameFocused: Bool
 
 	init(node: SidebarTreeNode, model: SidebarViewModel) {
@@ -189,16 +199,44 @@ struct SidebarTabRowView: View {
 		node.section == .pinned
 	}
 
+	private var showsTrailingActionButton: Bool {
+		guard !isRenaming else { return false }
+		if isPinned {
+			return hovered
+		}
+		return hovered || isHighlightedActive
+	}
+
+	private var canMute: Bool {
+		node.isLive && (node.isAudible || node.isMuted)
+	}
+
+	private var itemURLString: String {
+		node.urlString ?? node.anchorURL ?? ""
+	}
+
 	var body: some View {
 		HStack(spacing: 0) {
 			HStack(spacing: 9) {
-				SidebarFavicon(image: node.favicon, fallback: "globe", tint: isHighlightedActive ? colors.activeTabSecondaryText : colors.tabIcon)
-					.opacity(node.isSleeping && !isHighlightedActive ? 0.55 : (isPinned && !node.isLive && !isHighlightedActive ? 0.65 : 1.0))
-					.onTapGesture(count: 2) {
-						if isPinned {
-							model.resetToAnchor(node.id)
-						}
+				Group {
+					if let customIcon = node.iconName, !customIcon.isEmpty {
+						SidebarSpaceIconView(
+							iconName: customIcon,
+							size: 13.5,
+							weight: .medium,
+							color: Color(nsColor: isHighlightedActive ? colors.activeTabSecondaryText : colors.tabIcon)
+						)
+						.frame(width: 16, height: 16)
+					} else {
+						SidebarFavicon(image: node.favicon, fallback: "globe", tint: isHighlightedActive ? colors.activeTabSecondaryText : colors.tabIcon)
 					}
+				}
+				.opacity(node.isSleeping && !isHighlightedActive ? 0.55 : (isPinned && !node.isLive && !isHighlightedActive ? 0.65 : 1.0))
+				.onTapGesture(count: 2) {
+					if isPinned {
+						model.resetToAnchor(node.id)
+					}
+				}
 
 				if isRenaming {
 					TextField("Tab Title", text: $draftTitle)
@@ -252,7 +290,7 @@ struct SidebarTabRowView: View {
 				}
 			}
 			.padding(.leading, 10 + CGFloat(node.depth) * SidebarAppearance.folderIndentWidth)
-			.padding(.trailing, hovered ? 6 : 12)
+			.padding(.trailing, showsTrailingActionButton ? 4 : 12)
 			.frame(maxWidth: .infinity)
 			.frame(height: SidebarAppearance.rowHeight)
 			.contentShape(Rectangle())
@@ -263,7 +301,7 @@ struct SidebarTabRowView: View {
 			}
 			.accessibilityAddTraits(active ? .isSelected : [])
 
-			if hovered && !isRenaming {
+			if showsTrailingActionButton {
 				if isPinned {
 					if node.isLive {
 						SidebarIconButton(
@@ -280,7 +318,7 @@ struct SidebarTabRowView: View {
 					} else {
 						SidebarIconButton(
 							symbol: "xmark",
-							label: "Unpin Tab",
+							label: "Remove Pin",
 							foreground: colors.closeIcon,
 							hoverFill: colors.closeHover,
 							symbolSize: 11
@@ -291,12 +329,12 @@ struct SidebarTabRowView: View {
 						.transition(.opacity)
 					}
 				} else {
-					SidebarIconButton(
-						symbol: "xmark",
-						label: "Close Tab",
+					SidebarActiveTabCloseButton(
 						foreground: isHighlightedActive ? colors.activeTabSecondaryText : colors.closeIcon,
-						hoverFill: colors.closeHover,
-						symbolSize: 11
+						restingFill: (isHighlightedActive && !colors.isDark)
+							? NSColor(white: 0.0, alpha: 0.065)
+							: .clear,
+						hoverFill: colors.closeHover
 					) {
 						model.closeItem(id: node.id)
 					}
@@ -323,33 +361,116 @@ struct SidebarTabRowView: View {
 		.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius))
 		.onHover { hovered = $0 }
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
-		.onDrag { model.beginDrag(node.id) }
+		.onDrag {
+			model.beginDrag(node.id)
+		} preview: {
+			SidebarDragPreviewTile(
+				favicon: node.favicon,
+				customIconName: node.iconName,
+				fallbackTitle: node.title.isEmpty ? "New Tab" : node.title,
+				isFavoriteStyle: false,
+				colors: colors
+			)
+		}
 		.modifier(SidebarDragLifecycle(model: model))
 		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarTabDropDelegate(model: model, target: node.id))
-		.contextMenu {
-			if isPinned {
-				Button("Reset to Anchor") { model.resetToAnchor(node.id) }
-					.disabled(node.anchorURL == nil || node.anchorURL?.isEmpty == true)
-				Button("Replace Pinned URL") { model.replaceAnchorURL(node.id) }
-				Divider()
-				Button("Move to Favorites") { model.promoteToFavorite(node.id) }
-				Button("Unpin to Today") { model.unpinItem(node.id) }
-				Button("New Folder") { model.createFolder(title: "New Folder", parentFolderID: nil) }
-				Divider()
-				Button("Rename…") { beginRename() }
-				Button(node.isLive ? "Unload Tab" : "Close") { model.closeItem(id: node.id) }
-					.disabled(!node.isLive)
-			} else {
-				if node.isLive {
-					Button("Reload Tab") { model.reloadItem(id: node.id) }
+		.popover(item: $activePopover, arrowEdge: .trailing) { popover in
+			switch popover {
+			case .icon:
+				SidebarItemIconPickerPopover(selectedIcon: $draftIcon) { symbol in
+					activePopover = nil
+					model.updateItemIcon(node.id, iconName: symbol)
 				}
-				Button("Pin Tab") { model.pinItem(node.id) }
-				Button("Promote to Favorite") { model.promoteToFavorite(node.id) }
-				Button("New Folder") { model.createFolder(title: "New Folder", parentFolderID: nil) }
-				Divider()
-				Button("Rename…") { beginRename() }
+			case .editURL:
+				SidebarEditPinnedURLPopover(
+					draftURL: $draftAnchorURL,
+					isPresented: Binding(
+						get: { activePopover == .editURL },
+						set: { if !$0 { activePopover = nil } }
+					)
+				) { updatedURL in
+					model.setAnchorURL(node.id, anchorURL: updatedURL)
+				}
+			}
+		}
+		.contextMenu {
+			Button("Copy Link") { model.copyItemLink(node.id) }
+				.disabled(SidebarHeaderView.isBlankOrEmptyURL(itemURLString))
+			SidebarShareMenu(urlString: itemURLString)
+			Divider()
+			Button("Change Icon…") {
+				draftIcon = node.iconName ?? ""
+				activePopover = .icon
+			}
+			Button("Rename…") { beginRename() }
+			Button(node.isMuted ? "Unmute" : "Mute") {
+				model.toggleMute(node.id)
+			}
+			.disabled(!canMute)
+			if isPinned {
+				Menu("Edit Pinned Page") {
+					Button("Edit Pinned URL…") {
+						draftAnchorURL = node.anchorURL ?? itemURLString
+						activePopover = .editURL
+					}
+					Button("Reset to Pinned URL") { model.resetToAnchor(node.id) }
+						.disabled(!node.isAwayFromAnchor || node.anchorURL == nil || node.anchorURL?.isEmpty == true)
+					Button("Replace Pinned URL") { model.replaceAnchorURL(node.id) }
+						.disabled(!node.isAwayFromAnchor)
+				}
+			} else if node.isLive {
+				Button("Reload Tab") { model.reloadItem(id: node.id) }
+			}
+			Divider()
+			Button("Open in Split View") { model.openInSplitView(node.id) }
+				.disabled(!model.canOpenInSplitView(node.id))
+			Button("Duplicate") { model.duplicateItem(node.id) }
+			Menu("Move to") {
+				Button("Favorites") { model.promoteToFavorite(node.id) }
+				if isPinned {
+					Button("Today") { model.unpinItem(node.id) }
+				} else {
+					Button("Pinned") { model.pinItem(node.id) }
+				}
+				let isNested = model.isItemNestedInFolder(node.id)
+				let folders = model.availableMoveTargetFolders(excluding: node.id)
+				if isNested || !folders.isEmpty {
+					Divider()
+					if isNested {
+						Button("Top Level") {
+							if let spaceID = model.snapshot.activeSpaceID {
+								model.moveItem(node.id, toSpace: spaceID, section: .pinned, parentFolderID: nil)
+							}
+						}
+					}
+					ForEach(folders) { folder in
+						Button(folder.title.isEmpty ? "Folder" : folder.title) {
+							model.pinItem(node.id, parentFolderID: folder.id)
+						}
+					}
+				}
+				let otherSpaces = model.sameProfileOtherSpaces()
+				if !otherSpaces.isEmpty {
+					Divider()
+					ForEach(otherSpaces) { space in
+						Button(space.name) {
+							model.moveItem(node.id, toSpace: space.id, section: isPinned ? .pinned : .today)
+						}
+					}
+				}
+			}
+			Divider()
+			if isPinned {
+				if node.isLive {
+					Button("Close Tab") { model.closeItem(id: node.id) }
+				}
+				Button("Remove Pin") { model.removePinnedItem(node.id) }
+			} else {
 				Button("Close Tab") { model.closeItem(id: node.id) }
 			}
+		}
+		.onValueChange(of: model.popoverDismissToken) { _ in
+			activePopover = nil
 		}
 		.overlay(
 			SidebarInsertionMarker(visible: model.dropTarget == .before(node.id))
@@ -379,6 +500,35 @@ struct SidebarTabRowView: View {
 
 	private func cancelRename() {
 		isRenaming = false
+	}
+}
+
+private struct SidebarActiveTabCloseButton: View {
+	let foreground: NSColor
+	let restingFill: NSColor
+	let hoverFill: NSColor
+	let action: () -> Void
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+	@State private var hovered = false
+
+	var body: some View {
+		Button(action: action) {
+			Image(systemName: "xmark")
+				.font(.system(size: 11, weight: .medium))
+				.foregroundColor(Color(nsColor: foreground))
+				.frame(width: 22, height: 22)
+				.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+		}
+		.buttonStyle(PlainButtonStyle())
+		.focusable(false)
+		.background(
+			RoundedRectangle(cornerRadius: 6, style: .continuous)
+				.fill(Color(nsColor: hovered ? hoverFill : restingFill))
+		)
+		.onHover { hovered = $0 }
+		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
+		.help("Close Tab")
+		.accessibilityLabel(Text("Close Tab"))
 	}
 }
 
@@ -689,7 +839,7 @@ private struct SidebarSectionDividerRow: View {
 
 					SidebarDividerActionButton(
 						title: "Clear",
-						symbol: nil,
+						symbol: "arrow.down",
 						help: "Clear Today Tabs",
 						accessibilityLabel: "Clear Today Tabs",
 						colors: colors

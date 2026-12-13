@@ -1121,6 +1121,356 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
+	func removeFavoriteItem(_ itemID: UUID) {
+		guard let item = state.item(for: itemID),
+		      item.kind == .tab,
+		      item.section == .favorite else {
+			return
+		}
+		if state.tabHandles[itemID] != nil {
+			guard unloadPinnedOrFavoriteItem(itemID) else { return }
+		}
+		for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == itemID {
+			state.pendingActivationItemIDs.removeValue(forKey: pid)
+		}
+		tabSleepManager.cancelProbe(for: itemID)
+		recoveryMonitor.clearState(for: itemID)
+		state.pendingScrollRestore.removeValue(forKey: itemID)
+		clearDownloadTabAssociations(forItemIDs: [itemID])
+		do {
+			try store.deleteItem(itemID: itemID)
+			state.faviconImagesByItemID.removeValue(forKey: itemID)
+			tabExemptions.removeValue(forKey: itemID)
+			try reloadSnapshot()
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "remove favorite item")
+		}
+	}
+
+	func copyItemLink(_ itemID: UUID) {
+		guard let item = state.item(for: itemID),
+		      item.kind == .tab,
+		      let rawURL = item.effectiveURL else { return }
+		let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty, trimmed.lowercased() != "about:blank" else { return }
+		copyTextToPasteboard(URLCleaner.clean(trimmed))
+		layout.showToast("Copied Link")
+	}
+
+	func copyFolderLinks(_ folderID: UUID) {
+		guard let folder = state.item(for: folderID), folder.kind == .folder else { return }
+		let subtreeIDs = state.descendantIDs(of: folderID)
+		var links: [String] = []
+		for id in subtreeIDs where id != folderID {
+			guard let item = state.item(for: id),
+			      item.kind == .tab,
+			      let rawURL = item.effectiveURL else { continue }
+			let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+			guard !trimmed.isEmpty, trimmed.lowercased() != "about:blank" else { continue }
+			links.append(URLCleaner.clean(trimmed))
+		}
+		guard !links.isEmpty else { return }
+		copyTextToPasteboard(links.joined(separator: "\n"))
+		layout.showToast(links.count == 1 ? "Copied Link" : "Copied \(links.count) Links")
+	}
+
+	func updateItemIcon(_ itemID: UUID, iconName: String?) {
+		guard state.item(for: itemID) != nil else { return }
+		do {
+			try store.setItemIcon(itemID: itemID, iconName: iconName)
+			let normalized = iconName?.trimmingCharacters(in: .whitespacesAndNewlines)
+			let resolved = (normalized?.isEmpty == false) ? normalized : nil
+			state.updateItemInMemory(itemID) { $0.iconName = resolved }
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "update item icon")
+		}
+	}
+
+	func setItemAnchorURL(_ itemID: UUID, anchorURL: String) {
+		guard let item = state.item(for: itemID),
+		      item.kind == .tab,
+		      item.section == .favorite || item.section == .pinned else { return }
+		let trimmed = anchorURL.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return }
+		let resolvedURL: String
+		if let components = URLComponents(string: trimmed), components.scheme != nil {
+			resolvedURL = trimmed
+		} else if let fallback = Self.fallbackNavigationURL(for: trimmed) {
+			resolvedURL = fallback
+		} else {
+			resolvedURL = trimmed
+		}
+		do {
+			try store.setItemAnchorURL(itemID: itemID, anchorURL: resolvedURL)
+			state.updateItemInMemory(itemID) { $0.anchorURL = resolvedURL }
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "set item anchor URL")
+		}
+	}
+
+	@discardableResult
+	func duplicateItem(_ itemID: UUID) -> SidebarItemRecord? {
+		guard let original = state.item(for: itemID) else { return nil }
+		let siblings = state.containerSiblings(
+			profileID: original.profileID,
+			section: original.section,
+			spaceID: original.spaceID,
+			parentFolderID: original.parentFolderID
+		)
+		let targetIndex = siblings.firstIndex(where: { $0.id == original.id }).map { $0 + 1 } ?? siblings.count
+		let createdAt = now()
+
+		func cloneSubtree(
+			source: SidebarItemRecord,
+			targetSpaceID: UUID?,
+			targetParentFolderID: UUID?,
+			targetSection: SidebarSection,
+			sortOrder: Int
+		) throws -> SidebarItemRecord {
+			let clone = SidebarItemRecord(
+				profileID: source.profileID,
+				spaceID: targetSpaceID,
+				parentFolderID: targetParentFolderID,
+				section: targetSection,
+				kind: source.kind,
+				title: source.title,
+				customTitle: source.customTitle,
+				anchorURL: source.anchorURL,
+				currentURL: source.kind == .tab ? source.effectiveURL : nil,
+				iconName: source.iconName,
+				colorTintHex: source.colorTintHex,
+				isCollapsed: source.isCollapsed,
+				sortOrder: sortOrder,
+				createdAt: createdAt,
+				lastActiveAt: createdAt
+			)
+			try store.insertItem(clone)
+			if let cachedFavicon = state.faviconImagesByItemID[source.id] {
+				state.faviconImagesByItemID[clone.id] = cachedFavicon
+			}
+			if source.kind == .folder {
+				let children = state.containerSiblings(
+					profileID: source.profileID,
+					section: source.section,
+					spaceID: source.spaceID,
+					parentFolderID: source.id
+				)
+				for (idx, child) in children.enumerated() {
+					_ = try cloneSubtree(
+						source: child,
+						targetSpaceID: targetSpaceID,
+						targetParentFolderID: clone.id,
+						targetSection: targetSection,
+						sortOrder: idx
+					)
+				}
+			}
+			return clone
+		}
+
+		do {
+			let cloned = try cloneSubtree(
+				source: original,
+				targetSpaceID: original.spaceID,
+				targetParentFolderID: original.parentFolderID,
+				targetSection: original.section,
+				sortOrder: siblings.count
+			)
+			try store.moveItem(
+				itemID: cloned.id,
+				toSection: original.section,
+				spaceID: original.spaceID,
+				parentFolderID: original.parentFolderID,
+				index: targetIndex
+			)
+			try reloadSnapshot()
+			if original.kind == .tab && original.section == .today {
+				activateItem(cloned.id)
+			} else {
+				refresh()
+			}
+			return state.item(for: cloned.id) ?? cloned
+		} catch {
+			reportStoreError(error, operation: "duplicate item")
+			return nil
+		}
+	}
+
+	func openItemInSplitView(_ itemID: UUID) {
+		guard let item = state.item(for: itemID),
+		      item.kind == .tab,
+		      item.section != .favorite,
+		      item.spaceID != nil else { return }
+		if state.activeItem?.id == itemID {
+			if createNewSplitPane() != nil {
+				perform(.editLocation)
+			}
+			return
+		}
+		if let active = state.activeItem,
+		   active.kind == .tab,
+		   active.section != .favorite,
+		   active.spaceID == item.spaceID {
+			addItemToSplit(itemID, with: active.id)
+			activateItem(itemID)
+			return
+		}
+		activateItem(itemID)
+		if createNewSplitPane() != nil {
+			perform(.editLocation)
+		}
+	}
+
+	func moveItemToSpace(
+		_ itemID: UUID,
+		spaceID: UUID,
+		section: SidebarSection = .pinned,
+		parentFolderID: UUID? = nil
+	) {
+		guard let item = state.item(for: itemID),
+		      let destinationSpace = state.space(for: spaceID),
+		      destinationSpace.profileID == item.profileID else { return }
+		let resolvedSection: SidebarSection = item.kind == .folder ? .pinned : section
+		let resolvedSpaceID: UUID? = resolvedSection == .favorite ? nil : spaceID
+		let resolvedParentID: UUID? = (resolvedSection == .pinned || resolvedSection == .today) ? parentFolderID : nil
+		moveItemAcrossContainers(
+			item,
+			toSection: resolvedSection,
+			spaceID: resolvedSpaceID,
+			parentFolderID: resolvedParentID,
+			index: nil
+		)
+	}
+
+	@discardableResult
+	func turnFolderIntoSpace(_ folderID: UUID) -> SpaceRecord? {
+		guard let folder = state.item(for: folderID),
+		      folder.kind == .folder,
+		      let sourceSpace = folder.spaceID.flatMap({ state.space(for: $0) }) ?? state.activeSpace else {
+			return nil
+		}
+		let spaceIcon: String
+		if let custom = folder.iconName, !custom.isEmpty, custom != "folder" {
+			spaceIcon = custom
+		} else {
+			spaceIcon = "sparkles"
+		}
+		let folderTitle = folder.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+		let resolvedName = folderTitle.isEmpty ? "New Space" : folderTitle
+		let directChildren = state.containerSiblings(
+			profileID: folder.profileID,
+			section: folder.section,
+			spaceID: folder.spaceID,
+			parentFolderID: folder.id
+		)
+		do {
+			let newSpace = try createSpace(
+				profileID: folder.profileID,
+				name: resolvedName,
+				iconName: spaceIcon,
+				theme: sourceSpace.theme
+			)
+			for (idx, child) in directChildren.enumerated() {
+				try store.moveItem(
+					itemID: child.id,
+					toSection: .pinned,
+					spaceID: newSpace.id,
+					parentFolderID: nil,
+					index: idx
+				)
+			}
+			try store.deleteItem(itemID: folder.id)
+			try reloadSnapshot()
+			switchToSpace(newSpace.id)
+			return state.space(for: newSpace.id) ?? newSpace
+		} catch {
+			reportStoreError(error, operation: "turn folder into space")
+			return nil
+		}
+	}
+
+	@discardableResult
+	func exportSpaceIntoFolder(_ sourceSpaceID: UUID, targetSpaceID: UUID) -> SidebarItemRecord? {
+		guard sourceSpaceID != targetSpaceID,
+		      let sourceSpace = state.space(for: sourceSpaceID),
+		      let targetSpace = state.space(for: targetSpaceID),
+		      sourceSpace.profileID == targetSpace.profileID else {
+			return nil
+		}
+		let createdAt = now()
+		let targetSiblings = state.containerSiblings(
+			profileID: targetSpace.profileID,
+			section: .pinned,
+			spaceID: targetSpace.id,
+			parentFolderID: nil
+		)
+		let folderIcon: String?
+		let trimmedIcon = sourceSpace.iconName.trimmingCharacters(in: .whitespacesAndNewlines)
+		folderIcon = trimmedIcon.isEmpty ? "folder" : trimmedIcon
+		let rootFolder = SidebarItemRecord(
+			profileID: targetSpace.profileID,
+			spaceID: targetSpace.id,
+			parentFolderID: nil,
+			section: .pinned,
+			kind: .folder,
+			title: sourceSpace.name,
+			iconName: folderIcon,
+			isCollapsed: false,
+			sortOrder: targetSiblings.count,
+			createdAt: createdAt
+		)
+
+		func copyPinnedChildren(fromParentID: UUID?, intoFolderID: UUID) throws {
+			let children = state.containerSiblings(
+				profileID: sourceSpace.profileID,
+				section: .pinned,
+				spaceID: sourceSpace.id,
+				parentFolderID: fromParentID
+			)
+			for (idx, child) in children.enumerated() {
+				let copied = SidebarItemRecord(
+					profileID: targetSpace.profileID,
+					spaceID: targetSpace.id,
+					parentFolderID: intoFolderID,
+					section: .pinned,
+					kind: child.kind,
+					title: child.title,
+					customTitle: child.customTitle,
+					anchorURL: child.anchorURL,
+					currentURL: child.kind == .tab ? child.effectiveURL : nil,
+					iconName: child.iconName,
+					colorTintHex: child.colorTintHex,
+					isCollapsed: child.isCollapsed,
+					sortOrder: idx,
+					createdAt: createdAt,
+					lastActiveAt: createdAt
+				)
+				try store.insertItem(copied)
+				if let cachedFavicon = state.faviconImagesByItemID[child.id] {
+					state.faviconImagesByItemID[copied.id] = cachedFavicon
+				}
+				if child.kind == .folder {
+					try copyPinnedChildren(fromParentID: child.id, intoFolderID: copied.id)
+				}
+			}
+		}
+
+		do {
+			try store.insertItem(rootFolder)
+			try copyPinnedChildren(fromParentID: nil, intoFolderID: rootFolder.id)
+			try reloadSnapshot()
+			layout.showToast("Exported \"\(sourceSpace.name)\" into \(targetSpace.name)")
+			refresh()
+			return state.item(for: rootFolder.id) ?? rootFolder
+		} catch {
+			reportStoreError(error, operation: "export space into folder")
+			return nil
+		}
+	}
+
 	func insertTodayTab(
 		handle: ri_handle,
 		profileID: UUID,
@@ -2481,6 +2831,7 @@ extension BrowserSessionCoordinator {
 		guard canPerform(command) else { return }
 		switch command {
 		case .toggleSidebar:
+			layout.sidebar.model.dismissFolderPreview()
 			var p = layout.presentation
 			p.togglePinned()
 			if !p.visible && !layout.inlineURLBar.isHidden {
@@ -2695,6 +3046,13 @@ extension BrowserSessionCoordinator {
 		}
 		if !layout.inlineURLBar.isHidden {
 			layout.inlineURLBar.dismiss()
+			return true
+		}
+		if layout.sidebar.model.hoveredFolderPreview != nil {
+			layout.sidebar.model.dismissFolderPreview()
+			if let attached = state.activeAttachedHandle {
+				_ = api.pointee.tab_focus?(attached)
+			}
 			return true
 		}
 		if layout.sidebar.model.isCreatingSpace {
@@ -3225,6 +3583,63 @@ extension BrowserSessionCoordinator {
 
 	func sidebarRemovePinnedItem(_ itemID: UUID) {
 		removePinnedItem(itemID)
+	}
+
+	func sidebarRemoveFavoriteItem(_ itemID: UUID) {
+		removeFavoriteItem(itemID)
+	}
+
+	func sidebarCopyItemLink(_ itemID: UUID) {
+		copyItemLink(itemID)
+	}
+
+	func sidebarCopyFolderLinks(_ folderID: UUID) {
+		copyFolderLinks(folderID)
+	}
+
+	func sidebarUpdateItemIcon(_ itemID: UUID, iconName: String?) {
+		updateItemIcon(itemID, iconName: iconName)
+	}
+
+	func sidebarSetAnchorURL(_ itemID: UUID, anchorURL: String) {
+		setItemAnchorURL(itemID, anchorURL: anchorURL)
+	}
+
+	func sidebarDuplicateItem(_ itemID: UUID) {
+		_ = duplicateItem(itemID)
+	}
+
+	func sidebarOpenInSplitView(_ itemID: UUID) {
+		openItemInSplitView(itemID)
+	}
+
+	func sidebarMoveItem(_ itemID: UUID, toSpace spaceID: UUID, section: SidebarSection, parentFolderID: UUID?) {
+		moveItemToSpace(itemID, spaceID: spaceID, section: section, parentFolderID: parentFolderID)
+	}
+
+	func sidebarTurnFolderIntoSpace(_ folderID: UUID) {
+		_ = turnFolderIntoSpace(folderID)
+	}
+
+	func sidebarExportSpaceIntoFolder(_ sourceSpaceID: UUID, targetSpaceID: UUID) {
+		_ = exportSpaceIntoFolder(sourceSpaceID, targetSpaceID: targetSpaceID)
+	}
+
+	func sidebarCreateFolderReturningID(title: String, spaceID: UUID?, parentFolderID: UUID?) -> UUID? {
+		do {
+			if let parentFolderID,
+			   let parent = state.item(for: parentFolderID),
+			   parent.kind == .folder,
+			   parent.isCollapsed {
+				try store.setFolderCollapsed(itemID: parentFolderID, isCollapsed: false)
+				state.updateItemInMemory(parentFolderID) { $0.isCollapsed = false }
+			}
+			let created = try createFolder(title: title, spaceID: spaceID, parentFolderID: parentFolderID)
+			return created.id
+		} catch {
+			reportStoreError(error, operation: "create nested folder")
+			return nil
+		}
 	}
 
 	func sidebarAddToSplit(_ itemID: UUID, with targetItemID: UUID) {

@@ -109,13 +109,16 @@ struct SidebarSpaceMenuActions {
 	let onSelectProfile: (UUID) -> Void
 	let onNewProfile: () -> Void
 	let onNewFolder: () -> Void
+	let onExportIntoSpace: (UUID) -> Void
 	let onDeleteSpace: () -> Void
 }
 
 struct SidebarSpaceMenuContent: View {
 	let spaceID: UUID
+	let spaceName: String
 	let currentProfileID: UUID
 	let profiles: [ProfileRecord]
+	let exportTargetSpaces: [SidebarSpaceItem]
 	let canDeleteSpace: Bool
 	let actions: SidebarSpaceMenuActions
 
@@ -146,6 +149,16 @@ struct SidebarSpaceMenuContent: View {
 		Button("New Folder") {
 			actions.onNewFolder()
 		}
+		if !exportTargetSpaces.isEmpty {
+			Divider()
+			Menu("Export “\(spaceName)” into Folder") {
+				ForEach(exportTargetSpaces) { targetSpace in
+					Button(targetSpace.name) {
+						actions.onExportIntoSpace(targetSpace.id)
+					}
+				}
+			}
+		}
 		Divider()
 		Button("Delete Space", role: .destructive) {
 			actions.onDeleteSpace()
@@ -156,8 +169,10 @@ struct SidebarSpaceMenuContent: View {
 
 struct SpaceMenuOptionsButton: NSViewRepresentable {
 	let spaceID: UUID
+	let spaceName: String
 	let currentProfileID: UUID
 	let profiles: [ProfileRecord]
+	let exportTargetSpaces: [SidebarSpaceItem]
 	let canDeleteSpace: Bool
 	let foreground: NSColor
 	let hoverFill: NSColor
@@ -169,7 +184,7 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 	}
 
 	func makeNSView(context: Context) -> NSButton {
-		let button = NSButton(frame: NSRect(x: 0, y: 0, width: 22, height: 22))
+		let button = NSButton(frame: NSRect(x: 0, y: 0, width: 24, height: 22))
 		button.isBordered = false
 		button.title = ""
 		button.imagePosition = .imageOnly
@@ -185,7 +200,9 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 
 	func updateNSView(_ nsView: NSButton, context: Context) {
 		context.coordinator.actions = actions
+		context.coordinator.spaceName = spaceName
 		context.coordinator.profiles = profiles
+		context.coordinator.exportTargetSpaces = exportTargetSpaces
 		context.coordinator.currentProfileID = currentProfileID
 		context.coordinator.canDeleteSpace = canDeleteSpace
 		updateButtonAppearance(nsView)
@@ -204,7 +221,9 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 	final class Coordinator: NSObject, NSMenuDelegate {
 		let isMenuOpen: Binding<Bool>
 		var actions: SidebarSpaceMenuActions
+		var spaceName: String = ""
 		var profiles: [ProfileRecord] = []
+		var exportTargetSpaces: [SidebarSpaceItem] = []
 		var currentProfileID: UUID = UUID()
 		var canDeleteSpace = false
 
@@ -253,6 +272,26 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 
 			menu.addItem(NSMenuItem.separator())
 			add("New Folder", selector: #selector(handleNewFolder))
+
+			if !exportTargetSpaces.isEmpty {
+				menu.addItem(NSMenuItem.separator())
+				let exportParent = NSMenuItem(title: "Export “\(spaceName)” into Folder", action: nil, keyEquivalent: "")
+				let exportMenu = NSMenu(title: "Export")
+				exportMenu.autoenablesItems = false
+				for targetSpace in exportTargetSpaces {
+					let item = NSMenuItem(
+						title: targetSpace.name,
+						action: #selector(handleExportIntoSpace(_:)),
+						keyEquivalent: ""
+					)
+					item.target = self
+					item.representedObject = targetSpace.id
+					exportMenu.addItem(item)
+				}
+				exportParent.submenu = exportMenu
+				menu.addItem(exportParent)
+			}
+
 			menu.addItem(NSMenuItem.separator())
 			add("Delete Space", selector: #selector(handleDeleteSpace), enabled: canDeleteSpace)
 
@@ -280,6 +319,11 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 		}
 		@objc private func handleNewProfile() { actions.onNewProfile() }
 		@objc private func handleNewFolder() { actions.onNewFolder() }
+		@objc private func handleExportIntoSpace(_ sender: NSMenuItem) {
+			if let id = sender.representedObject as? UUID {
+				actions.onExportIntoSpace(id)
+			}
+		}
 		@objc private func handleDeleteSpace() { actions.onDeleteSpace() }
 	}
 }

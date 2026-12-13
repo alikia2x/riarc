@@ -23,6 +23,7 @@ struct SidebarView: View {
 		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 		.background(Color.clear)
 		.ignoresSafeArea(.container)
+		.coordinateSpace(name: "sidebar-root")
 		.onHover { inside in
 			if !inside { model.dropTarget = nil }
 		}

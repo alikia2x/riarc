@@ -33,8 +33,8 @@ struct BrowserColors {
 	var hover: NSColor { overlay(dark: 0.09, light: 0.055) }
 	var selected: NSColor { overlay(dark: 0.17, light: 0.10) }
 	var selectedHover: NSColor { overlay(dark: 0.21, light: 0.13) }
-	var location: NSColor { overlay(dark: 0.07, light: 0.065) }
-	var locationHover: NSColor { overlay(dark: 0.11, light: 0.095) }
+	var location: NSColor { overlay(dark: 0.10, light: 0.065) }
+	var locationHover: NSColor { overlay(dark: 0.14, light: 0.095) }
 	var closeHover: NSColor { overlay(dark: 0.12, light: 0.08) }
 	var border: NSColor { overlay(dark: 0.16, light: 0.13) }
 	var popoverBackground: NSColor {

@@ -114,6 +114,23 @@ extension WorkspaceStore {
 		}
 	}
 
+	func setItemIcon(itemID: UUID, iconName: String?) throws {
+		let normalized: String?
+		if let iconName, !iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+			normalized = iconName.trimmingCharacters(in: .whitespacesAndNewlines)
+		} else {
+			normalized = nil
+		}
+		try withTransaction {
+			let stmt = try prepare("UPDATE sidebar_items SET icon_name = ? WHERE id = ?;")
+			defer { sqlite3_finalize(stmt) }
+			bindString(stmt, index: 1, value: normalized)
+			bindUUID(stmt, index: 2, value: itemID)
+			try stepDone(stmt)
+			try requireChanges(entity: "sidebar item", id: itemID)
+		}
+	}
+
 	func renameItem(itemID: UUID, customTitle: String?) throws {
 		let normalized: String?
 		if let customTitle, !customTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

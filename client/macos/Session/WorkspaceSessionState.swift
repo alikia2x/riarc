@@ -392,6 +392,7 @@ final class WorkspaceSessionState {
 				urlString: item.effectiveURL ?? "",
 				anchorURL: item.anchorURL,
 				favicon: faviconImagesByItemID[item.id],
+				iconName: item.iconName,
 				isLive: tabHandles[item.id] != nil,
 				isAwayFromAnchor: item.isAwayFromAnchor,
 				isUnread: item.isUnread,
@@ -449,6 +450,8 @@ final class WorkspaceSessionState {
 						section: section,
 						splitGroupID: item.splitGroupID,
 						splitOrder: item.splitOrder,
+						createdAt: item.createdAt,
+						lastActiveAt: item.lastActiveAt,
 						children: childNodes
 					)
 				)
