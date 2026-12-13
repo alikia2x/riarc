@@ -3,21 +3,36 @@ import AppKit
 struct SidebarPresentation: Equatable {
 	static let minimumWidth: CGFloat = 220
 	static let maximumWidth: CGFloat = 420
+	static let libraryExpandedWidth: CGFloat = 540
 	var width: CGFloat = 280
 	var pinned = true
 	var hovered = false
 	var hasActiveTab = false
 	var interacting = false
 	var editingInlineURLBar = false
+	var libraryPresented = false
 	private(set) var explicitlyHidden = false
 
-	var visible: Bool { pinned || (!explicitlyHidden && (hovered || !hasActiveTab || interacting || editingInlineURLBar)) }
+	var visible: Bool {
+		pinned || (!explicitlyHidden && (hovered || !hasActiveTab || interacting || editingInlineURLBar || libraryPresented))
+	}
+
+	func effectiveWidth(containerWidth: CGFloat? = nil) -> CGFloat {
+		guard libraryPresented else { return width }
+		let desired = max(width, Self.libraryExpandedWidth)
+		guard let containerWidth, containerWidth > 0 else { return desired }
+		let maxAllowed = max(width, (containerWidth - 180).rounded())
+		return min(desired, maxAllowed)
+	}
 
 	mutating func togglePinned() {
 		pinned.toggle()
 		hovered = false
 		interacting = false
 		editingInlineURLBar = false
+		if !pinned {
+			libraryPresented = false
+		}
 		explicitlyHidden = !pinned
 	}
 
@@ -28,6 +43,11 @@ struct SidebarPresentation: Equatable {
 
 	mutating func setEditingInlineURLBar(_ active: Bool) {
 		editingInlineURLBar = active
+		if active { explicitlyHidden = false }
+	}
+
+	mutating func setLibraryPresented(_ active: Bool) {
+		libraryPresented = active
 		if active { explicitlyHidden = false }
 	}
 

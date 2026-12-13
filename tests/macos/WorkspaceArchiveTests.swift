@@ -13,6 +13,7 @@ enum WorkspaceArchiveTests {
 		testCoordinatorDeleteArchiveClearArchivesAndProfileIsolation()
 		testCommandBarPreOmnibarSubmitRaceAndExplicitSelection()
 		testCommandBarExplicitArchivePreservedAcrossSixOmnibarCandidatesAndResetOnEviction()
+		testArchiveDateGroupingAndFullHeightLibrarySpacesSwitcher()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -1344,6 +1345,146 @@ enum WorkspaceArchiveTests {
 			}
 		} catch {
 			preconditionFailure("testCommandBarExplicitArchivePreservedAcrossSixOmnibarCandidatesAndResetOnEviction failed: \(error)")
+		}
+	}
+
+	// MARK: - Test 10: Date-Grouped Archives, Full-Height Library Expansion & Spaces Card Switcher
+
+	static func testArchiveDateGroupingAndFullHeightLibrarySpacesSwitcher() {
+		var utcCalendar = Calendar(identifier: .gregorian)
+		utcCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
+		let referenceNow = utcCalendar.date(from: DateComponents(year: 2026, month: 12, day: 13, hour: 15, minute: 0))!
+		let yesterday = utcCalendar.date(byAdding: .day, value: -1, to: referenceNow)!
+		let earlierThisYear = utcCalendar.date(from: DateComponents(year: 2026, month: 12, day: 10, hour: 11, minute: 0))!
+		let priorYear = utcCalendar.date(from: DateComponents(year: 2025, month: 11, day: 5, hour: 9, minute: 30))!
+
+		let profileID = UUID()
+		let a1 = ArchiveRecord(profileID: profileID, url: "https://today.example", title: "Today", reason: .closed, archivedAt: referenceNow)
+		let a2 = ArchiveRecord(profileID: profileID, url: "https://yesterday.example", title: "Yesterday", reason: .autoArchived, archivedAt: yesterday)
+		let a3 = ArchiveRecord(profileID: profileID, url: "https://earlier.example", title: "Earlier", reason: .cleared, archivedAt: earlierThisYear)
+		let a4 = ArchiveRecord(profileID: profileID, url: "https://prior.example", title: "Prior", reason: .closed, archivedAt: priorYear)
+
+		let sections = SidebarRecentArchivesView.groupByDate([a1, a2, a3, a4], relativeTo: referenceNow, calendar: utcCalendar)
+		precondition(
+			sections.map(\.title) == ["Today", "Yesterday", "Thursday, Dec 10", "Nov 5, 2025"],
+			"archived tabs must group cleanly by date; got \(sections.map(\.title))"
+		)
+		precondition(sections[0].archives.map(\.id) == [a1.id])
+
+		// Library left icon rail order and titles.
+		precondition(SidebarLibraryTab.allCases == [.downloads, .spaces, .archives, .history],
+		             "Library icon rail must expose Downloads, Spaces, Archived Tabs, and History")
+		precondition(SidebarLibraryTab.allCases.map(\.title) == ["Downloads", "Spaces", "Archived Tabs", "History"])
+
+		// SidebarPresentation expands width for Library and keeps floating sidebar visible.
+		var presentation = SidebarPresentation()
+		precondition(presentation.effectiveWidth(containerWidth: 1200) == presentation.width)
+		presentation.pinned = false
+		presentation.hasActiveTab = true
+		precondition(!presentation.visible)
+		presentation.setLibraryPresented(true)
+		precondition(presentation.visible, "presenting Library must keep floating sidebar visible")
+		precondition(
+			presentation.effectiveWidth(containerWidth: 1200) == SidebarPresentation.libraryExpandedWidth,
+			"Library must expand sidebar to libraryExpandedWidth"
+		)
+		precondition(
+			presentation.effectiveWidth(containerWidth: 500) == 320,
+			"Library expanded width must leave stage visible in narrow windows"
+		)
+
+		// End-to-end coordinator check: Spaces card switcher exposes all spaces' pinned folders/tabs & Today tabs,
+		// and ArcLayoutContainerView expands/restores sidebar width without shifting trafficLightHost.
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0, createdAt: referenceNow)
+		var space1 = SpaceRecord(profileID: profile.id, name: "Explore", iconName: "sparkles", theme: .ocean, sortOrder: 0, createdAt: referenceNow)
+		var space2 = SpaceRecord(profileID: profile.id, name: "Fun", iconName: "leaf", theme: .forest, sortOrder: 1, createdAt: referenceNow)
+
+		let s1Folder = SidebarItemRecord(profileID: profile.id, spaceID: space1.id, section: .pinned, kind: .folder, title: "Docs", sortOrder: 0, createdAt: referenceNow)
+		let s1PinnedTab = SidebarItemRecord(profileID: profile.id, spaceID: space1.id, parentFolderID: s1Folder.id, section: .pinned, kind: .tab, title: "Spec", anchorURL: "https://spec.example/", sortOrder: 0, createdAt: referenceNow)
+		let s1TodayTab = SidebarItemRecord(profileID: profile.id, spaceID: space1.id, section: .today, kind: .tab, title: "Whiteboard", currentURL: "https://board.example/", sortOrder: 0, createdAt: referenceNow)
+		let s2PinnedTab = SidebarItemRecord(profileID: profile.id, spaceID: space2.id, section: .pinned, kind: .tab, title: "Music", anchorURL: "https://music.example/", sortOrder: 0, createdAt: referenceNow)
+		let s2TodayTab = SidebarItemRecord(profileID: profile.id, spaceID: space2.id, section: .today, kind: .tab, title: "Video", currentURL: "https://video.example/", sortOrder: 0, createdAt: referenceNow)
+		space1.activeItemID = s1TodayTab.id
+		space2.activeItemID = s2TodayTab.id
+
+		ArchiveMockSDK.reset()
+		var api = ArchiveMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space1, space2],
+				items: [s1Folder, s1PinnedTab, s1TodayTab, s2PinnedTab, s2TodayTab],
+				setActiveSpaceID: space1.id
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false, now: { referenceNow })
+				defer { coordinator.stop() }
+
+				let layout = coordinator.layout
+				layout.frame = NSRect(x: 0, y: 0, width: 1200, height: 760)
+				layout.layoutSubtreeIfNeeded()
+				let normalSidebarWidth = layout.sidebar.frame.width
+				let normalStageWidth = layout.stage.frame.width
+				let trafficBefore = layout.sidebar.trafficLightHost.frame
+
+				// Manage Spaces action opens Library directly to .spaces and expands sidebar full-height.
+				let menuActions = SidebarSpaceMenuActions(
+					onChangeIcon: {},
+					onRename: {},
+					onEditTheme: {},
+					onSelectProfile: { _ in },
+					onNewProfile: {},
+					onNewFolder: {},
+					onExportIntoSpace: { _ in },
+					onManageSpaces: { layout.sidebar.model.openLibrary(tab: .spaces) },
+					onDeleteSpace: {}
+				)
+				menuActions.onManageSpaces?()
+				layout.layoutSubtreeIfNeeded()
+
+				precondition(layout.sidebar.model.isLibraryPresented && layout.sidebar.model.selectedLibraryTab == .spaces,
+				             "Manage Spaces action must open Library directly to Spaces tab")
+				precondition(layout.sidebar.frame.width > normalSidebarWidth,
+				             "opening Library must expand sidebar width")
+				precondition(layout.stage.frame.width < normalStageWidth,
+				             "expanding docked Library must narrow content stage beside it")
+				precondition(layout.sidebar.trafficLightHost.frame == trafficBefore,
+				             "expanding Library must preserve trafficLightHost.frame geometry untouched")
+
+				// Verify Spaces card switcher receives live preview data for BOTH active and inactive spaces.
+				let previews = layout.sidebar.model.spaceCardPreviews()
+				precondition(previews.count == 2)
+				precondition(previews[0].space.id == space1.id && previews[0].space.theme == .ocean)
+				precondition(previews[0].pinnedNodes.map(\.id) == [s1Folder.id])
+				precondition(previews[0].pinnedNodes[0].children.map(\.id) == [s1PinnedTab.id])
+				precondition(previews[0].todayNodes.map(\.id) == [s1TodayTab.id])
+				precondition(previews[0].activeItemID == s1TodayTab.id)
+
+				precondition(previews[1].space.id == space2.id && previews[1].space.theme == .forest)
+				precondition(previews[1].pinnedNodes.map(\.id) == [s2PinnedTab.id])
+				precondition(previews[1].todayNodes.map(\.id) == [s2TodayTab.id])
+				precondition(previews[1].activeItemID == s2TodayTab.id)
+
+				// Exiting Library restores original sidebar and stage widths.
+				layout.sidebar.model.closeLibrary()
+				layout.layoutSubtreeIfNeeded()
+				precondition(!layout.sidebar.model.isLibraryPresented)
+				precondition(abs(layout.sidebar.frame.width - normalSidebarWidth) < 0.5,
+				             "closing Library must restore normal sidebar width")
+				precondition(abs(layout.stage.frame.width - normalStageWidth) < 0.5,
+				             "closing Library must restore normal stage width")
+			}
+		} catch {
+			preconditionFailure("testArchiveDateGroupingAndFullHeightLibrarySpacesSwitcher failed: \(error)")
 		}
 	}
 }

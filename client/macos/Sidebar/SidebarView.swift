@@ -3,22 +3,37 @@ import SwiftUI
 
 struct SidebarView: View {
 	@ObservedObject var model: SidebarViewModel
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	var body: some View {
-		VStack(spacing: 0) {
-			SidebarHeaderView(model: model)
-			if model.isCreatingSpace {
-				SidebarCreateSpaceView(model: model)
+		Group {
+			if model.isLibraryPresented {
+				SidebarLibraryView(model: model, isPresented: $model.isLibraryPresented)
 			} else {
-				SidebarFavoritesGridView(model: model)
-				SidebarSpaceHeaderView(model: model)
-				SidebarTabListView(model: model)
-					.padding(.top, 2)
-				if !model.snapshot.stackDownloads.isEmpty {
-					SidebarDownloadsStackView(model: model)
+				ZStack(alignment: .bottomLeading) {
+					VStack(spacing: 0) {
+						SidebarHeaderView(model: model)
+						if model.isCreatingSpace {
+							SidebarCreateSpaceView(model: model)
+						} else {
+							SidebarFavoritesGridView(model: model)
+							SidebarSpaceHeaderView(model: model)
+							SidebarTabListView(model: model)
+								.padding(.top, 2)
+						}
+						SidebarSpaceSwitcherView(model: model)
+					}
+
+					if model.isLibraryHoverStackPresented
+						&& !model.isCreatingSpace
+						&& !model.snapshot.stackDownloads.isEmpty {
+						SidebarDownloadsStackView(model: model)
+							.padding(.bottom, 34)
+							.transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .bottom)))
+					}
 				}
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: model.isLibraryHoverStackPresented)
 			}
-			SidebarSpaceSwitcherView(model: model)
 		}
 		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 		.background(Color.clear)
@@ -30,6 +45,10 @@ struct SidebarView: View {
 		.onHover { inside in
 			if !inside && !model.hasActiveDrag {
 				model.dropTarget = nil
+			}
+			if !inside {
+				model.libraryButtonHoverChanged(false)
+				model.libraryHoverStackHoverChanged(false)
 			}
 		}
 	}

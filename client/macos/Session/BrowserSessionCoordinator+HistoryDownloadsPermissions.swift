@@ -551,6 +551,73 @@ extension BrowserSessionCoordinator {
 		refresh()
 	}
 
+	func clearSiteCache(origin: String) {
+		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
+		      let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin),
+		      hasExtendedV2API,
+		      state.isProfileReady(profileID),
+		      let profileHandle = state.profileHandles[profileID] else {
+			return
+		}
+		let status = normalizedOrigin.withCString { cOrigin in
+			api.pointee.profile_clear_site_cache?(profileHandle, cOrigin) ?? RI_UNSUPPORTED
+		}
+		report(status, operation: "clear Chromium site cache")
+		if status == RI_OK {
+			layout.showToast("Cleared Site Cache")
+		}
+	}
+
+	func clearSiteCookies(origin: String) {
+		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
+		      let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin),
+		      hasExtendedV2API,
+		      state.isProfileReady(profileID),
+		      let profileHandle = state.profileHandles[profileID] else {
+			return
+		}
+		let status = normalizedOrigin.withCString { cOrigin in
+			api.pointee.profile_clear_site_cookies?(profileHandle, cOrigin) ?? RI_UNSUPPORTED
+		}
+		report(status, operation: "clear Chromium site cookies")
+		if status == RI_OK {
+			layout.showToast("Cleared Site Cookies")
+		}
+	}
+
+	func openSiteSettings(origin: String) {
+		guard let settingsURL = URLCleaner.siteDetailsSettingsURL(for: origin),
+		      let profile = state.activeProfile ?? state.snapshot.profiles.first,
+		      let profileHandle = state.profileHandles[profile.id] else {
+			return
+		}
+		var newHandle: ri_handle = 0
+		let status = settingsURL.withCString { api.pointee.tab_create?(profileHandle, $0, &newHandle) ?? RI_FAILED }
+		report(status, operation: "open site settings")
+		guard status == RI_OK, newHandle != 0 else { return }
+		insertTodayTab(
+			handle: newHandle,
+			profileID: profile.id,
+			sourceItem: nil,
+			url: settingsURL,
+			title: "Site Settings",
+			insertAtTopByDefault: true,
+			inBackground: false
+		)
+	}
+
+	func sidebarClearSiteCache(origin: String) {
+		clearSiteCache(origin: origin)
+	}
+
+	func sidebarClearSiteCookies(origin: String) {
+		clearSiteCookies(origin: origin)
+	}
+
+	func sidebarOpenSiteSettings(origin: String) {
+		openSiteSettings(origin: origin)
+	}
+
 	func openHistoryURL(_ url: String) {
 		let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !trimmed.isEmpty,
@@ -882,5 +949,22 @@ extension BrowserSessionCoordinator: SidebarHistoryDataSource {
 
 	func cachedFavicon(for url: String, profileID: UUID) -> NSImage? {
 		state.faviconStores[profileID]?.image(forPageURL: url)
+	}
+}
+
+extension BrowserSessionCoordinator: SidebarSpacesDataProvider {
+	func allSpaceCardPreviews() -> [SpaceCardPreviewData] {
+		let spaceItems = state.sidebarSpaces()
+		let recordsByID = Dictionary(uniqueKeysWithValues: state.snapshot.spaces.map { ($0.id, $0) })
+		let recoveryStates = recoveryMonitor.nonHealthyStates
+		return spaceItems.map { item in
+			let record = recordsByID[item.id]
+			return SpaceCardPreviewData(
+				space: item,
+				activeItemID: record?.activeItemID,
+				pinnedNodes: state.sidebarTreeNodes(for: record, section: .pinned, recoveryStates: recoveryStates),
+				todayNodes: state.sidebarTreeNodes(for: record, section: .today, recoveryStates: recoveryStates)
+			)
+		}
 	}
 }

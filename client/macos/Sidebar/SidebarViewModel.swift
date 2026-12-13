@@ -56,6 +56,9 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarSetSitePermission(origin: String, permissionType: Int32, decision: Int32)
 	func sidebarResetSitePermission(origin: String, permissionType: Int32)
 	func sidebarClearSiteData(origin: String)
+	func sidebarClearSiteCache(origin: String)
+	func sidebarClearSiteCookies(origin: String)
+	func sidebarOpenSiteSettings(origin: String)
 	func sidebarOpenHistoryURL(_ url: String)
 	func sidebarDeleteHistoryEntry(_ id: UUID)
 	func sidebarClearHistory()
@@ -141,6 +144,9 @@ extension SidebarActionDelegate {
 	func sidebarSetSitePermission(origin: String, permissionType: Int32, decision: Int32) {}
 	func sidebarResetSitePermission(origin: String, permissionType: Int32) {}
 	func sidebarClearSiteData(origin: String) {}
+	func sidebarClearSiteCache(origin: String) {}
+	func sidebarClearSiteCookies(origin: String) {}
+	func sidebarOpenSiteSettings(origin: String) {}
 	func sidebarOpenHistoryURL(_ url: String) {}
 	func sidebarDeleteHistoryEntry(_ id: UUID) {}
 	func sidebarClearHistory() {}
@@ -374,27 +380,43 @@ enum CommandBarFocusTarget: Equatable, Sendable {
 }
 
 enum SidebarLibraryTab: String, CaseIterable, Identifiable, Equatable, Sendable {
-	case archives
 	case downloads
+	case spaces
+	case archives
 	case history
 
 	var id: String { rawValue }
 
 	var title: String {
 		switch self {
-		case .archives: return "Archives"
 		case .downloads: return "Downloads"
+		case .spaces: return "Spaces"
+		case .archives: return "Archived Tabs"
 		case .history: return "History"
 		}
 	}
 
 	var symbol: String {
 		switch self {
-		case .archives: return "archivebox"
 		case .downloads: return "arrow.down.circle"
+		case .spaces: return "rectangle.3.group"
+		case .archives: return "archivebox"
 		case .history: return "clock.arrow.circlepath"
 		}
 	}
+}
+
+struct SpaceCardPreviewData: Identifiable {
+	let space: SidebarSpaceItem
+	let activeItemID: UUID?
+	let pinnedNodes: [SidebarTreeNode]
+	let todayNodes: [SidebarTreeNode]
+
+	var id: UUID { space.id }
+}
+
+protocol SidebarSpacesDataProvider: AnyObject {
+	func allSpaceCardPreviews() -> [SpaceCardPreviewData]
 }
 
 enum SidebarDragPreviewStyle: Equatable {
@@ -439,7 +461,18 @@ final class SidebarViewModel: ObservableObject {
 	@Published private(set) var snapshot = SidebarSnapshot()
 	@Published var dropTarget: SidebarDropTarget?
 	@Published var selectedLibraryTab: SidebarLibraryTab = .archives
-	@Published var isLibraryPresented = false
+	@Published var isLibraryPresented = false {
+		didSet {
+			if isLibraryPresented {
+				dismissFolderPreview()
+				dismissLibraryHoverStack()
+			}
+			if oldValue != isLibraryPresented {
+				onLibraryPresentationChanged?(isLibraryPresented)
+			}
+		}
+	}
+	@Published private(set) var isLibraryHoverStackPresented = false
 	@Published var isCreatingSpace = false
 	@Published var previewedTheme: SpaceTheme?
 	@Published var popoverDismissToken: Int = 0
@@ -454,9 +487,11 @@ final class SidebarViewModel: ObservableObject {
 	private(set) var cachedFolderIDsWithLinks: Set<UUID> = []
 	private(set) var folderRowFramesInSidebar: [UUID: CGRect] = [:]
 	var onFolderPreviewChanged: ((FolderHoverPreviewAnchor?) -> Void)?
+	var onLibraryPresentationChanged: ((Bool) -> Void)?
 	@Published private(set) var draggedItemID: UUID?
 	@Published private(set) var dragPointerInSidebar: CGPoint?
 	var favoritesZoneCollapseDelay: TimeInterval = 0.18
+	var libraryHoverDismissDelay: TimeInterval = 0.16
 	private var dragToken: UUID?
 	private var pendingDropToken: UUID?
 	private var pendingPreviewFolderID: UUID?
@@ -464,6 +499,7 @@ final class SidebarViewModel: ObservableObject {
 	private var previewDismissTimer: Timer?
 	private var pinnedRenameHintTimer: Timer?
 	private var favoritesZoneCollapseTimer: Timer?
+	private var libraryHoverDismissTimer: Timer?
 	private var dragCleanupTimer: Timer?
 	private var dragCleanupMonitor: Any?
 	private var dragReleasedTimestamp: TimeInterval?
@@ -472,12 +508,15 @@ final class SidebarViewModel: ObservableObject {
 	private var isPointerInPreviewCard = false
 	private var isFolderPreviewSearchFocused = false
 	private var hoveredFolderRowID: UUID?
+	private var isPointerOverLibraryButton = false
+	private var isPointerOverLibraryHoverStack = false
 
 	deinit {
 		previewOpenTimer?.invalidate()
 		previewDismissTimer?.invalidate()
 		pinnedRenameHintTimer?.invalidate()
 		favoritesZoneCollapseTimer?.invalidate()
+		libraryHoverDismissTimer?.invalidate()
 		dragCleanupTimer?.invalidate()
 		if let dragCleanupMonitor {
 			NSEvent.removeMonitor(dragCleanupMonitor)
@@ -608,6 +647,9 @@ final class SidebarViewModel: ObservableObject {
 			dismissFolderPreview()
 			selectedLibraryTab = .archives
 			isLibraryPresented = true
+		}
+		if snapshot.stackDownloads.isEmpty && isLibraryHoverStackPresented {
+			dismissLibraryHoverStack()
 		}
 		if previousSpaceID != snapshot.activeSpaceID {
 			dismissFolderPreview()
@@ -761,6 +803,7 @@ final class SidebarViewModel: ObservableObject {
 
 	func selectSpace(_ spaceID: UUID) {
 		finishDrag()
+		dismissLibraryHoverStack()
 		if isCreatingSpace {
 			cancelCreateSpace()
 		}
@@ -769,6 +812,10 @@ final class SidebarViewModel: ObservableObject {
 
 	func beginCreateSpace() {
 		finishDrag()
+		dismissLibraryHoverStack()
+		if isLibraryPresented {
+			isLibraryPresented = false
+		}
 		isCreatingSpace = true
 		delegate?.sidebarCreatingSpaceChanged(true)
 	}
@@ -916,6 +963,18 @@ final class SidebarViewModel: ObservableObject {
 
 	func clearSiteData(origin: String) {
 		delegate?.sidebarClearSiteData(origin: origin)
+	}
+
+	func clearSiteCache(origin: String) {
+		delegate?.sidebarClearSiteCache(origin: origin)
+	}
+
+	func clearSiteCookies(origin: String) {
+		delegate?.sidebarClearSiteCookies(origin: origin)
+	}
+
+	func openSiteSettings(origin: String) {
+		delegate?.sidebarOpenSiteSettings(origin: origin)
 	}
 
 	func openHistoryURL(_ url: String) {
@@ -1351,12 +1410,106 @@ final class SidebarViewModel: ObservableObject {
 
 	func openLibrary(tab: SidebarLibraryTab = .archives) {
 		dismissFolderPreview()
+		dismissLibraryHoverStack()
 		selectedLibraryTab = tab
 		isLibraryPresented = true
 	}
 
+	func closeLibrary() {
+		dismissLibraryHoverStack()
+		if isLibraryPresented {
+			isLibraryPresented = false
+		}
+	}
+
+	func toggleLibrary(defaultTab: SidebarLibraryTab = .downloads) {
+		if isLibraryPresented {
+			closeLibrary()
+		} else {
+			openLibrary(tab: defaultTab)
+		}
+	}
+
+	func spaceCardPreviews() -> [SpaceCardPreviewData] {
+		if let provider = delegate as? SidebarSpacesDataProvider {
+			return provider.allSpaceCardPreviews()
+		}
+		return snapshot.spaces.map { space in
+			let isActive = space.id == snapshot.activeSpaceID
+			return SpaceCardPreviewData(
+				space: space,
+				activeItemID: isActive ? snapshot.activeItemID : nil,
+				pinnedNodes: isActive ? snapshot.pinnedNodes : [],
+				todayNodes: isActive ? snapshot.todayNodes : []
+			)
+		}
+	}
+
+	// MARK: - Library Button Hover Downloads Stack
+
+	func libraryButtonHoverChanged(_ hovered: Bool) {
+		isPointerOverLibraryButton = hovered
+		if hovered {
+			libraryHoverDismissTimer?.invalidate()
+			libraryHoverDismissTimer = nil
+			guard !isLibraryPresented,
+			      !isCreatingSpace,
+			      !hasActiveDrag,
+			      !snapshot.stackDownloads.isEmpty else {
+				return
+			}
+			if !isLibraryHoverStackPresented {
+				isLibraryHoverStackPresented = true
+			}
+		} else {
+			scheduleLibraryHoverDismissIfNeeded()
+		}
+	}
+
+	func libraryHoverStackHoverChanged(_ hovered: Bool) {
+		isPointerOverLibraryHoverStack = hovered
+		if hovered {
+			libraryHoverDismissTimer?.invalidate()
+			libraryHoverDismissTimer = nil
+		} else {
+			scheduleLibraryHoverDismissIfNeeded()
+		}
+	}
+
+	func dismissLibraryHoverStack() {
+		libraryHoverDismissTimer?.invalidate()
+		libraryHoverDismissTimer = nil
+		isPointerOverLibraryButton = false
+		isPointerOverLibraryHoverStack = false
+		if isLibraryHoverStackPresented {
+			isLibraryHoverStackPresented = false
+		}
+	}
+
+	private func scheduleLibraryHoverDismissIfNeeded() {
+		guard isLibraryHoverStackPresented else { return }
+		guard !isPointerOverLibraryButton && !isPointerOverLibraryHoverStack else { return }
+		libraryHoverDismissTimer?.invalidate()
+		let delay = libraryHoverDismissDelay
+		guard delay > 0 else {
+			libraryHoverDismissTimer = nil
+			isLibraryHoverStackPresented = false
+			return
+		}
+		let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+			guard let self,
+			      !self.isPointerOverLibraryButton,
+			      !self.isPointerOverLibraryHoverStack else { return }
+			self.libraryHoverDismissTimer = nil
+			self.isLibraryHoverStackPresented = false
+		}
+		RunLoop.main.add(timer, forMode: .common)
+		libraryHoverDismissTimer = timer
+	}
+
 	func dismissAllPopovers() {
 		dismissFolderPreview()
+		dismissLibraryHoverStack()
 		if isLibraryPresented {
 			isLibraryPresented = false
 		}
@@ -1421,6 +1574,7 @@ final class SidebarViewModel: ObservableObject {
 
 	func beginDrag(_ itemID: UUID) -> NSItemProvider {
 		dismissFolderPreview()
+		dismissLibraryHoverStack()
 		clearPinnedRenameHint()
 		teardownDragCleanupWatchers()
 		let provider = NSItemProvider()

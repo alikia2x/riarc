@@ -186,9 +186,25 @@ struct SidebarSiteControlsView: View {
 			}
 
 			VStack(alignment: .leading, spacing: 8) {
-				Text("Settings")
-					.font(.system(size: 13, weight: .semibold))
-					.foregroundColor(.primary)
+				HStack {
+					Text("Settings")
+						.font(.system(size: 13, weight: .semibold))
+						.foregroundColor(.primary)
+
+					Spacer(minLength: 4)
+
+					if let origin = model.snapshot.activeSiteOrigin {
+						Button("More") {
+							model.openSiteSettings(origin: origin)
+							isPresented = false
+						}
+						.buttonStyle(.plain)
+						.focusable(false)
+						.font(.system(size: 11.5, weight: .medium))
+						.foregroundColor(.secondary)
+						.help("All Site Settings…")
+					}
+				}
 
 				ForEach(visiblePermissions, id: \.definition.id) { entry in
 					SiteControlSettingRow(
@@ -512,6 +528,32 @@ private struct SiteControlsOverflowMenuButton: View {
 
 	var body: some View {
 		Menu {
+			Button("Clear Cache") {
+				if let origin = model.snapshot.activeSiteOrigin {
+					model.clearSiteCache(origin: origin)
+					isPresented = false
+				}
+			}
+			.disabled(!hasOrigin)
+
+			Button("Clear Cookies") {
+				if let origin = model.snapshot.activeSiteOrigin {
+					model.clearSiteCookies(origin: origin)
+					isPresented = false
+				}
+			}
+			.disabled(!hasOrigin)
+
+			Button("Clear Site Data…") {
+				if let origin = model.snapshot.activeSiteOrigin {
+					model.clearSiteData(origin: origin)
+					isPresented = false
+				}
+			}
+			.disabled(!hasOrigin)
+
+			Divider()
+
 			Menu("Permissions") {
 				ForEach(SidebarSiteControlsView.permissionDefinitions) { perm in
 					let choice = currentChoice(perm.type)
@@ -562,20 +604,21 @@ private struct SiteControlsOverflowMenuButton: View {
 			}
 			.disabled(model.snapshot.locationURL.isEmpty)
 
-			Divider()
-
-			Button("Clear Site Data…") {
-				if let origin = model.snapshot.activeSiteOrigin {
-					model.clearSiteData(origin: origin)
-				}
-			}
-			.disabled(!hasOrigin)
-
 			Button("Toggle Developer Tools") {
 				model.toggleDevTools()
 				isPresented = false
 			}
 			.disabled(!hasLiveTab)
+
+			Divider()
+
+			Button("All Site Settings…") {
+				if let origin = model.snapshot.activeSiteOrigin {
+					model.openSiteSettings(origin: origin)
+					isPresented = false
+				}
+			}
+			.disabled(!hasOrigin)
 		} label: {
 			Image(systemName: "ellipsis")
 				.font(.system(size: 12, weight: .semibold))

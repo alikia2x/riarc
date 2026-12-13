@@ -56,6 +56,8 @@ final class ArcLayoutContainerView: NSView {
     private(set) var presentation = SidebarPresentation()
     private var dockingProgress: CGFloat = 1
     private var dockingAnimation: SidebarDockingAnimation?
+    private var libraryExpansionProgress: CGFloat = 0
+    private var libraryAnimation: SidebarDockingAnimation?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -125,6 +127,9 @@ final class ArcLayoutContainerView: NSView {
         }
         inlineURLBar.onPresentationChanged = { [weak self] visible in
             self?.handleInlineURLBarPresentationChanged(visible)
+        }
+        sidebar.model.onLibraryPresentationChanged = { [weak self] presented in
+            self?.handleLibraryPresentationChanged(presented)
         }
         updateAppearance()
     }
@@ -327,32 +332,80 @@ final class ArcLayoutContainerView: NSView {
         if !inlineURLBar.isHidden && !resolvedPresentation.explicitlyHidden {
             resolvedPresentation.setEditingInlineURLBar(true)
         }
-        let geometryChanged = self.presentation.width != resolvedPresentation.width || self.presentation.pinned != resolvedPresentation.pinned
+        if sidebar.model.isLibraryPresented && !resolvedPresentation.explicitlyHidden {
+            resolvedPresentation.setLibraryPresented(true)
+        } else if resolvedPresentation.explicitlyHidden && sidebar.model.isLibraryPresented {
+            sidebar.model.closeLibrary()
+        }
+        let geometryChanged = self.presentation.width != resolvedPresentation.width
+            || self.presentation.pinned != resolvedPresentation.pinned
+            || self.presentation.libraryPresented != resolvedPresentation.libraryPresented
         self.presentation = resolvedPresentation
-        let target: CGFloat = resolvedPresentation.pinned ? 1 : 0
-        if geometryChanged || (!animated && dockingProgress != target) {
-            dockingAnimation?.stop()
-            dockingAnimation = nil
-            if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && dockingProgress != target {
-                let start = dockingProgress
-                let animation = SidebarDockingAnimation { [weak self] progress in
-                    guard let self else { return }
-                    self.dockingProgress = start + (target - start) * progress
-                    self.needsLayout = true
-                    self.layoutSubtreeIfNeeded()
+        let targetDocking: CGFloat = resolvedPresentation.pinned ? 1 : 0
+        let targetLibrary: CGFloat = resolvedPresentation.libraryPresented ? 1 : 0
+        let allowAnimation = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        if geometryChanged || (!animated && (dockingProgress != targetDocking || libraryExpansionProgress != targetLibrary)) {
+            if dockingProgress != targetDocking {
+                dockingAnimation?.stop()
+                dockingAnimation = nil
+                if allowAnimation {
+                    let start = dockingProgress
+                    let animation = SidebarDockingAnimation { [weak self] progress in
+                        guard let self else { return }
+                        self.dockingProgress = start + (targetDocking - start) * progress
+                        self.needsLayout = true
+                        self.layoutSubtreeIfNeeded()
+                    }
+                    dockingAnimation = animation
+                    animation.start()
+                } else {
+                    dockingProgress = targetDocking
                 }
-                dockingAnimation = animation
-                animation.start()
-            } else {
-                dockingProgress = target
+            }
+            if libraryExpansionProgress != targetLibrary {
+                libraryAnimation?.stop()
+                libraryAnimation = nil
+                if allowAnimation {
+                    let start = libraryExpansionProgress
+                    let animation = SidebarDockingAnimation(duration: 0.22) { [weak self] progress in
+                        guard let self else { return }
+                        self.libraryExpansionProgress = start + (targetLibrary - start) * progress
+                        self.needsLayout = true
+                        self.layoutSubtreeIfNeeded()
+                    }
+                    libraryAnimation = animation
+                    animation.start()
+                } else {
+                    libraryExpansionProgress = targetLibrary
+                }
             }
             needsLayout = true
             layoutSubtreeIfNeeded()
         }
         if !resolvedPresentation.visible {
             sidebar.model.dismissFolderPreview()
+            sidebar.model.dismissLibraryHoverStack()
         }
         sidebar.apply(resolvedPresentation, animated: animated)
+    }
+
+    func stepLibraryTransition(progress: CGFloat) {
+        guard let animation = libraryAnimation else { return }
+        let clamped = min(max(progress, 0), 1)
+        animation.applyStep(clamped)
+        if clamped >= 1 {
+            libraryAnimation = nil
+        }
+    }
+
+    private func handleLibraryPresentationChanged(_ presented: Bool) {
+        var p = presentation
+        p.setLibraryPresented(presented)
+        if !presented && !p.pinned && p.hasActiveTab && p.hovered && !sidebar.shouldRetainHoverAfterInlineURLBar() {
+            p.setHovered(false)
+        }
+        apply(p, animated: window?.isVisible == true)
     }
 
     private func handleInlineURLBarPresentationChanged(_ visible: Bool) {
@@ -412,7 +465,12 @@ final class ArcLayoutContainerView: NSView {
         // and use whole points to match Chromium's integer viewport coordinates.
         let inset = Self.stageInset
         let topInset = Self.topStageInset
-        let leading = inset + (presentation.width * dockingProgress).rounded()
+        let baseWidth = presentation.width
+        var expandedPresentation = presentation
+        expandedPresentation.libraryPresented = true
+        let targetExpandedWidth = expandedPresentation.effectiveWidth(containerWidth: bounds.width)
+        let activeSidebarWidth = (baseWidth + (targetExpandedWidth - baseWidth) * libraryExpansionProgress).rounded()
+        let leading = inset + (activeSidebarWidth * dockingProgress).rounded()
         let stageRect = NSRect(x: leading, y: inset, width: max(0, bounds.width - leading - inset),
                                height: max(0, bounds.height - inset - topInset))
         if stage.frame != stageRect { stage.frame = stageRect }
@@ -428,7 +486,7 @@ final class ArcLayoutContainerView: NSView {
         )
         if stageBorderView.frame != stageRect { stageBorderView.frame = stageRect }
         CATransaction.commit()
-        sidebar.frame = NSRect(x: inset, y: inset, width: presentation.width - inset, height: max(0, bounds.height - 2 * inset))
+        sidebar.frame = NSRect(x: inset, y: inset, width: activeSidebarWidth - inset, height: max(0, bounds.height - 2 * inset))
         sidebar.updatePresentationGeometry()
         folderPreviewOverlay.frame = bounds
         if let anchor = sidebar.model.hoveredFolderPreview {
@@ -443,15 +501,16 @@ final class ArcLayoutContainerView: NSView {
     deinit {
         toastTimer?.invalidate()
         dockingAnimation?.stop()
+        libraryAnimation?.stop()
     }
 }
 
 private final class SidebarDockingAnimation: NSAnimation {
     private let update: (CGFloat) -> Void
 
-    init(update: @escaping (CGFloat) -> Void) {
+    init(duration: TimeInterval = 0.28, update: @escaping (CGFloat) -> Void) {
         self.update = update
-        super.init(duration: 0.28, animationCurve: .easeInOut)
+        super.init(duration: duration, animationCurve: .easeInOut)
         animationBlockingMode = .nonblocking
         frameRate = 60
     }

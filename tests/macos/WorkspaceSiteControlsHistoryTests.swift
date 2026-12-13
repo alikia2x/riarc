@@ -17,6 +17,8 @@ private enum SiteControlsMockSDK {
 	static var contentSettings: [PermissionKey: ri_site_permission_setting] = [:]
 	static var permissionQueryCount = 0
 	static var clearedSiteDataCalls: [(ri_handle, String)] = []
+	static var clearedSiteCacheCalls: [(ri_handle, String)] = []
+	static var clearedSiteCookiesCalls: [(ri_handle, String)] = []
 	static var deletedHistoryURLs: [(ri_handle, String)] = []
 	static var clearedHistoryProfiles: [ri_handle] = []
 	static var zoomCalls: [(ri_handle, Double)] = []
@@ -40,6 +42,8 @@ private enum SiteControlsMockSDK {
 		contentSettings.removeAll()
 		permissionQueryCount = 0
 		clearedSiteDataCalls.removeAll()
+		clearedSiteCacheCalls.removeAll()
+		clearedSiteCookiesCalls.removeAll()
 		deletedHistoryURLs.removeAll()
 		clearedHistoryProfiles.removeAll()
 		zoomCalls.removeAll()
@@ -378,6 +382,20 @@ private enum SiteControlsMockSDK {
 			}
 			return RI_OK
 		}
+		api.profile_clear_site_cache = { profile, originPtr in
+			guard let originPtr else { return RI_INVALID_ARGUMENT }
+			let raw = String(cString: originPtr)
+			guard let normalized = URLCleaner.normalizedOrigin(for: raw) else { return RI_INVALID_ARGUMENT }
+			SiteControlsMockSDK.clearedSiteCacheCalls.append((profile, normalized))
+			return RI_OK
+		}
+		api.profile_clear_site_cookies = { profile, originPtr in
+			guard let originPtr else { return RI_INVALID_ARGUMENT }
+			let raw = String(cString: originPtr)
+			guard let normalized = URLCleaner.normalizedOrigin(for: raw) else { return RI_INVALID_ARGUMENT }
+			SiteControlsMockSDK.clearedSiteCookiesCalls.append((profile, normalized))
+			return RI_OK
+		}
 		api.profile_delete_history_url = { profile, urlPtr in
 			guard let urlPtr else { return RI_INVALID_ARGUMENT }
 			SiteControlsMockSDK.deletedHistoryURLs.append((profile, String(cString: urlPtr)))
@@ -406,6 +424,7 @@ enum WorkspaceSiteControlsHistoryTests {
 		testPaginatedChromiumHistoryStream()
 		testHistoryFallbackWhenSessionAPIUnavailable()
 		testIsActiveTabDevToolsOpen()
+		testGranularSiteClearingAndAllSiteSettings()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -1417,6 +1436,122 @@ enum WorkspaceSiteControlsHistoryTests {
 			precondition(!coordinator.isActiveTabDevToolsOpen)
 			precondition(!coordinator.state.isActiveTabDevToolsOpen)
 			precondition(!coordinator.layout.sidebar.model.snapshot.isActiveTabDevToolsOpen)
+		}
+	}
+
+	// MARK: - 9. Granular Site Clearing (Cache / Cookies) & All Site Settings
+
+	static func testGranularSiteClearingAndAllSiteSettings() {
+		precondition(
+			URLCleaner.siteDetailsSettingsURL(for: "https://gemini.google.com/app")
+				== "chrome://settings/content/siteDetails?site=https%3A%2F%2Fgemini.google.com",
+			"siteDetailsSettingsURL must percent-encode normalized HTTPS origin"
+		)
+		precondition(
+			URLCleaner.siteDetailsSettingsURL(for: "https://News.Example:8443/story?id=42")
+				== "chrome://settings/content/siteDetails?site=https%3A%2F%2Fnews.example%3A8443",
+			"siteDetailsSettingsURL must preserve non-default port and lowercase host"
+		)
+		precondition(
+			URLCleaner.siteDetailsSettingsURL(for: "http://example.com:80/docs")
+				== "chrome://settings/content/siteDetails?site=http%3A%2F%2Fexample.com",
+			"siteDetailsSettingsURL must omit default port 80"
+		)
+		precondition(URLCleaner.siteDetailsSettingsURL(for: "file:///tmp/notes.html") == nil)
+		precondition(URLCleaner.siteDetailsSettingsURL(for: "about:blank") == nil)
+		precondition(URLCleaner.siteDetailsSettingsURL(for: "chrome://settings") == nil)
+
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let nowDate = Date(timeIntervalSince1970: 1_760_025_000)
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0, createdAt: nowDate)
+		var space = SpaceRecord(profileID: profile.id, name: "Personal", sortOrder: 0, createdAt: nowDate)
+		let siteTab = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .today,
+			kind: .tab,
+			title: "Gemini",
+			currentURL: "https://gemini.google.com/app",
+			sortOrder: 0,
+			createdAt: nowDate,
+			lastActiveAt: nowDate
+		)
+		space.activeItemID = siteTab.id
+
+		let store = try! WorkspaceStore(databaseURL: dbURL)
+		try! store.applyImport(profiles: [profile], spaces: [space], items: [siteTab], setActiveSpaceID: space.id)
+		try! store.recordHistoryVisit(
+			profileID: profile.id,
+			url: "https://gemini.google.com/app",
+			title: "Gemini",
+			visitedAt: nowDate
+		)
+
+		SiteControlsMockSDK.reset()
+		var api = SiteControlsMockSDK.makeAPI()
+
+		withUnsafePointer(to: &api) { pointer in
+			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false, now: { nowDate })
+			defer { coordinator.stop() }
+			let profileHandle = coordinator.profileHandle(for: profile.id)!
+			SiteControlsMockSDK.emitProfileReady(profile: profileHandle)
+			let viewModel = coordinator.sidebarView.model
+
+			coordinator.setSitePermission(
+				origin: "https://gemini.google.com",
+				permissionType: Int32(RI_PERMISSION_NOTIFICATIONS.rawValue),
+				decision: Int32(RI_PERMISSION_ALLOW_PERSISTENT.rawValue)
+			)
+			precondition(viewModel.snapshot.activeSitePermissions.count == 1)
+
+			// Clear Cache calls profile_clear_site_cache only and preserves cookies/history/permissions.
+			viewModel.clearSiteCache(origin: "https://Gemini.Google.com:443/app")
+			precondition(
+				SiteControlsMockSDK.clearedSiteCacheCalls.contains { $0.0 == profileHandle && $0.1 == "https://gemini.google.com" },
+				"clearSiteCache must invoke profile_clear_site_cache with normalized origin"
+			)
+			precondition(SiteControlsMockSDK.clearedSiteCookiesCalls.isEmpty)
+			precondition(SiteControlsMockSDK.clearedSiteDataCalls.isEmpty)
+			precondition(coordinator.layout.isToastVisible && coordinator.layout.activeToastMessage == "Cleared Site Cache")
+			precondition(try! store.searchHistory(profileID: profile.id, query: "").count == 1)
+			precondition(viewModel.snapshot.activeSitePermissions.count == 1)
+
+			// Clear Cookies calls profile_clear_site_cookies only and preserves history/permissions.
+			viewModel.clearSiteCookies(origin: "https://gemini.google.com")
+			precondition(
+				SiteControlsMockSDK.clearedSiteCookiesCalls.contains { $0.0 == profileHandle && $0.1 == "https://gemini.google.com" },
+				"clearSiteCookies must invoke profile_clear_site_cookies with normalized origin"
+			)
+			precondition(SiteControlsMockSDK.clearedSiteDataCalls.isEmpty)
+			precondition(coordinator.layout.isToastVisible && coordinator.layout.activeToastMessage == "Cleared Site Cookies")
+			precondition(try! store.searchHistory(profileID: profile.id, query: "").count == 1)
+			precondition(viewModel.snapshot.activeSitePermissions.count == 1)
+
+			// Non-HTTP(S) origins are ignored cleanly.
+			let cacheCountBefore = SiteControlsMockSDK.clearedSiteCacheCalls.count
+			let cookieCountBefore = SiteControlsMockSDK.clearedSiteCookiesCalls.count
+			let tabCountBefore = SiteControlsMockSDK.createdTabURLs.count
+			viewModel.clearSiteCache(origin: "file:///tmp/local.html")
+			viewModel.clearSiteCookies(origin: "about:blank")
+			viewModel.openSiteSettings(origin: "file:///tmp/local.html")
+			precondition(SiteControlsMockSDK.clearedSiteCacheCalls.count == cacheCountBefore)
+			precondition(SiteControlsMockSDK.clearedSiteCookiesCalls.count == cookieCountBefore)
+			precondition(SiteControlsMockSDK.createdTabURLs.count == tabCountBefore)
+
+			// All Site Settings opens a new tab to chrome://settings/content/siteDetails?site=<percent-encoded-origin>.
+			viewModel.openSiteSettings(origin: "https://gemini.google.com/app")
+			let expectedSettingsURL = "chrome://settings/content/siteDetails?site=https%3A%2F%2Fgemini.google.com"
+			precondition(
+				SiteControlsMockSDK.createdTabURLs.last == expectedSettingsURL,
+				"openSiteSettings must create a new tab at \(expectedSettingsURL); got \(SiteControlsMockSDK.createdTabURLs.last ?? "nil")"
+			)
+			precondition(
+				coordinator.activeItem?.effectiveURL == expectedSettingsURL,
+				"openSiteSettings must activate the new Site Settings tab"
+			)
 		}
 	}
 }

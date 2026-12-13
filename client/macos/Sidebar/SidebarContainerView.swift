@@ -37,6 +37,7 @@ final class SidebarContainerView: NSView {
 	private var lastMonitoredScrollTimestamp: TimeInterval?
 	private var middleClickMonitor: Any?
 	private var lastMonitoredMiddleClickTimestamp: TimeInterval?
+	private var libraryKeyMonitor: Any?
 	private var dragStateCancellable: AnyCancellable?
 	private var dragPointerTimer: Timer?
 	private var presentation = SidebarPresentation()
@@ -149,6 +150,7 @@ final class SidebarContainerView: NSView {
 		if newWindow == nil {
 			removeScrollMonitor()
 			removeMiddleClickMonitor()
+			removeLibraryKeyMonitor()
 			stopDragPointerTracking()
 		}
 	}
@@ -159,6 +161,7 @@ final class SidebarContainerView: NSView {
 		if window != nil {
 			installScrollMonitor()
 			installMiddleClickMonitor()
+			installLibraryKeyMonitor()
 			if let draggedID = model.draggedItemID, model.hasActiveDrag && model.isDraggedItemTab {
 				syncDragPointerTracking(for: draggedID)
 			}
@@ -245,6 +248,32 @@ final class SidebarContainerView: NSView {
 		if let middleClickMonitor {
 			NSEvent.removeMonitor(middleClickMonitor)
 			self.middleClickMonitor = nil
+		}
+	}
+
+	private func installLibraryKeyMonitor() {
+		guard libraryKeyMonitor == nil else { return }
+		libraryKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+			guard let self,
+			      event.keyCode == 53,
+			      event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+			      let targetWindow = self.window,
+			      event.window === targetWindow,
+			      self.model.isLibraryPresented else {
+				return event
+			}
+			if targetWindow.firstResponder is NSTextView {
+				return event
+			}
+			self.model.closeLibrary()
+			return nil
+		}
+	}
+
+	private func removeLibraryKeyMonitor() {
+		if let libraryKeyMonitor {
+			NSEvent.removeMonitor(libraryKeyMonitor)
+			self.libraryKeyMonitor = nil
 		}
 	}
 
@@ -336,6 +365,7 @@ final class SidebarContainerView: NSView {
 
 	@discardableResult
 	func processScrollSwipe(_ event: NSEvent) -> Bool {
+		guard !model.isLibraryPresented else { return false }
 		guard event.hasPreciseScrollingDeltas else { return false }
 		guard let direction = swipeRecognizer.process(
 			deltaX: event.scrollingDeltaX,
@@ -375,6 +405,7 @@ final class SidebarContainerView: NSView {
 		}
 		let pinnedChanged = presentation.pinned != state.pinned
 		presentation = state
+		resizeHandle.isHidden = state.libraryPresented
 		if state.pinned {
 			layer?.cornerRadius = 10
 			layer?.borderWidth = 0
@@ -398,7 +429,7 @@ final class SidebarContainerView: NSView {
 		} else {
 			trafficLightHost.setSidebarPresented(presented)
 		}
-		if state.pinned || state.interacting || state.editingInlineURLBar || !state.hasActiveTab || !state.visible {
+		if state.pinned || state.interacting || state.editingInlineURLBar || state.libraryPresented || !state.hasActiveTab || !state.visible {
 			hideTimer?.invalidate()
 			hideTimer = nil
 		}
@@ -511,7 +542,7 @@ final class SidebarContainerView: NSView {
 			if reveal && !presentation.visible {
 				layoutDelegate?.sidebarHoverChanged(true)
 			}
-		} else if presentation.hovered && !presentation.interacting && !presentation.editingInlineURLBar {
+		} else if presentation.hovered && !presentation.interacting && !presentation.editingInlineURLBar && !presentation.libraryPresented {
 			scheduleHide()
 		}
 	}
@@ -520,6 +551,7 @@ final class SidebarContainerView: NSView {
 		guard !presentation.pinned,
 		      !presentation.interacting,
 		      !presentation.editingInlineURLBar,
+		      !presentation.libraryPresented,
 		      presentation.hasActiveTab,
 		      presentation.hovered,
 		      hideTimer?.isValid != true else { return }
@@ -528,6 +560,7 @@ final class SidebarContainerView: NSView {
 			      !self.presentation.pinned,
 			      !self.presentation.interacting,
 			      !self.presentation.editingInlineURLBar,
+			      !self.presentation.libraryPresented,
 			      !self.isMouseInsideSidebar() else { return }
 			self.layoutDelegate?.sidebarHoverChanged(false)
 		}
@@ -536,6 +569,7 @@ final class SidebarContainerView: NSView {
 	deinit {
 		removeScrollMonitor()
 		removeMiddleClickMonitor()
+		removeLibraryKeyMonitor()
 		stopDragPointerTracking()
 		dragStateCancellable?.cancel()
 		hideTimer?.invalidate()

@@ -2,11 +2,14 @@ import AppKit
 import SwiftUI
 
 struct SidebarSpaceSwitcherView: View {
+	static let libraryButtonTooltip = "View Library ⇧⌘L"
+
 	@ObservedObject var model: SidebarViewModel
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	@State private var showingPlusPopover = false
+	@State private var libraryButtonHovered = false
 	@State private var renamingSpace: SidebarSpaceItem?
 	@State private var renameDraft = ""
 
@@ -35,14 +38,26 @@ struct SidebarSpaceSwitcherView: View {
 		HStack(spacing: 6) {
 			if !model.isCreatingSpace {
 				ZStack {
-					SidebarIconButton(
-						symbol: "archivebox",
-						label: "Library",
-						foreground: colors.toolbarIcon,
-						hoverFill: colors.hover,
-						symbolSize: 13
-					) {
-						model.isLibraryPresented.toggle()
+					Button {
+						model.toggleLibrary(defaultTab: .downloads)
+					} label: {
+						Image(systemName: "archivebox")
+							.font(.system(size: 13, weight: .regular))
+							.foregroundColor(Color(nsColor: libraryButtonHovered ? colors.text : colors.toolbarIcon))
+							.frame(width: 24, height: 24)
+							.background(
+								RoundedRectangle(cornerRadius: 6)
+									.fill(libraryButtonHovered ? Color(nsColor: colors.hover) : .clear)
+							)
+							.contentShape(RoundedRectangle(cornerRadius: 6))
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.help(Self.libraryButtonTooltip)
+					.accessibilityLabel(Text("View Library"))
+					.onHover { hovering in
+						libraryButtonHovered = hovering
+						model.libraryButtonHoverChanged(hovering)
 					}
 
 					if model.snapshot.hasActiveDownloads {
@@ -61,10 +76,6 @@ struct SidebarSpaceSwitcherView: View {
 								.allowsHitTesting(false)
 						}
 					}
-				}
-				.popover(isPresented: $model.isLibraryPresented, arrowEdge: .top) {
-					SidebarLibraryView(model: model, isPresented: $model.isLibraryPresented)
-						.sidebarPopoverAppearance(for: activeTheme)
 				}
 			}
 
@@ -346,6 +357,9 @@ private struct SidebarSpaceButton: View {
 					},
 					onExportIntoSpace: { targetSpaceID in
 						model.exportSpaceIntoFolder(space.id, targetSpaceID: targetSpaceID)
+					},
+					onManageSpaces: {
+						model.openLibrary(tab: .spaces)
 					},
 					onDeleteSpace: {
 						model.deleteSpace(space.id)

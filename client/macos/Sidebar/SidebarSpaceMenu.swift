@@ -31,7 +31,30 @@ struct SidebarSpaceMenuActions {
 	let onNewProfile: () -> Void
 	let onNewFolder: () -> Void
 	let onExportIntoSpace: (UUID) -> Void
+	let onManageSpaces: (() -> Void)?
 	let onDeleteSpace: () -> Void
+
+	init(
+		onChangeIcon: @escaping () -> Void,
+		onRename: @escaping () -> Void,
+		onEditTheme: @escaping () -> Void,
+		onSelectProfile: @escaping (UUID) -> Void,
+		onNewProfile: @escaping () -> Void,
+		onNewFolder: @escaping () -> Void,
+		onExportIntoSpace: @escaping (UUID) -> Void,
+		onManageSpaces: (() -> Void)? = nil,
+		onDeleteSpace: @escaping () -> Void
+	) {
+		self.onChangeIcon = onChangeIcon
+		self.onRename = onRename
+		self.onEditTheme = onEditTheme
+		self.onSelectProfile = onSelectProfile
+		self.onNewProfile = onNewProfile
+		self.onNewFolder = onNewFolder
+		self.onExportIntoSpace = onExportIntoSpace
+		self.onManageSpaces = onManageSpaces
+		self.onDeleteSpace = onDeleteSpace
+	}
 }
 
 struct SidebarSpaceMenuContent: View {
@@ -41,6 +64,7 @@ struct SidebarSpaceMenuContent: View {
 	let profiles: [ProfileRecord]
 	let exportTargetSpaces: [SidebarSpaceItem]
 	let canDeleteSpace: Bool
+	var showsManageSpaces: Bool = true
 	let actions: SidebarSpaceMenuActions
 
 	var body: some View {
@@ -86,6 +110,16 @@ struct SidebarSpaceMenuContent: View {
 				}
 			}
 		}
+		if showsManageSpaces {
+			Divider()
+			Button("Manage Spaces…") {
+				if let onManageSpaces = actions.onManageSpaces {
+					onManageSpaces()
+				} else if let layout = (NSApp?.keyWindow?.contentView ?? NSApp?.mainWindow?.contentView) as? ArcLayoutContainerView {
+					layout.sidebar.model.openLibrary(tab: .spaces)
+				}
+			}
+		}
 		Divider()
 		Button("Delete Space", role: .destructive) {
 			actions.onDeleteSpace()
@@ -101,6 +135,7 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 	let profiles: [ProfileRecord]
 	let exportTargetSpaces: [SidebarSpaceItem]
 	let canDeleteSpace: Bool
+	var showsManageSpaces: Bool = true
 	let foreground: NSColor
 	let hoverFill: NSColor
 	let isMenuOpen: Binding<Bool>
@@ -132,6 +167,7 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 		context.coordinator.exportTargetSpaces = exportTargetSpaces
 		context.coordinator.currentProfileID = currentProfileID
 		context.coordinator.canDeleteSpace = canDeleteSpace
+		context.coordinator.showsManageSpaces = showsManageSpaces
 		updateButtonAppearance(nsView)
 	}
 
@@ -153,6 +189,8 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 		var exportTargetSpaces: [SidebarSpaceItem] = []
 		var currentProfileID: UUID = UUID()
 		var canDeleteSpace = false
+		var showsManageSpaces = true
+		private weak var lastTriggerButton: NSButton?
 
 		init(isMenuOpen: Binding<Bool>, actions: SidebarSpaceMenuActions) {
 			self.isMenuOpen = isMenuOpen
@@ -160,6 +198,7 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 		}
 
 		@objc func openMenu(_ sender: NSButton) {
+			lastTriggerButton = sender
 			let menu = NSMenu(title: "Space Options")
 			menu.autoenablesItems = false
 			menu.delegate = self
@@ -220,6 +259,11 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 				menu.addItem(exportParent)
 			}
 
+			if showsManageSpaces {
+				menu.addItem(NSMenuItem.separator())
+				add("Manage Spaces…", selector: #selector(handleManageSpaces))
+			}
+
 			menu.addItem(NSMenuItem.separator())
 			add("Delete Space", selector: #selector(handleDeleteSpace), enabled: canDeleteSpace)
 
@@ -250,6 +294,23 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 		@objc private func handleExportIntoSpace(_ sender: NSMenuItem) {
 			if let id = sender.representedObject as? UUID {
 				actions.onExportIntoSpace(id)
+			}
+		}
+		@objc private func handleManageSpaces() {
+			if let onManageSpaces = actions.onManageSpaces {
+				onManageSpaces()
+				return
+			}
+			var ancestor = lastTriggerButton?.superview
+			while let view = ancestor {
+				if let container = view as? SidebarContainerView {
+					container.model.openLibrary(tab: .spaces)
+					return
+				}
+				ancestor = view.superview
+			}
+			if let layout = (NSApp?.keyWindow?.contentView ?? NSApp?.mainWindow?.contentView) as? ArcLayoutContainerView {
+				layout.sidebar.model.openLibrary(tab: .spaces)
 			}
 		}
 		@objc private func handleDeleteSpace() { actions.onDeleteSpace() }

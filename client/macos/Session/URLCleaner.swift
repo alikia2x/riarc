@@ -69,6 +69,18 @@ enum URLCleaner {
 		return origin.string
 	}
 
+	static func siteDetailsSettingsURL(for rawOriginOrURL: String) -> String? {
+		guard let origin = normalizedOrigin(for: rawOriginOrURL) else {
+			return nil
+		}
+		var allowed = CharacterSet.urlQueryAllowed
+		allowed.remove(charactersIn: ":/?#[]@!$&'()*+,;=")
+		guard let encoded = origin.addingPercentEncoding(withAllowedCharacters: allowed) else {
+			return nil
+		}
+		return "chrome://settings/content/siteDetails?site=\(encoded)"
+	}
+
 	private static func isTrackingParameter(_ rawName: String) -> Bool {
 		let lowercased = (rawName.removingPercentEncoding ?? rawName).lowercased()
 		if lowercased.hasPrefix("utm_") {

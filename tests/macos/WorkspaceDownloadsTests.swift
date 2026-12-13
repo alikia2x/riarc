@@ -136,6 +136,7 @@ enum WorkspaceDownloadsTests {
 		testStartupReconciliationMarksStaleInProgressDownloadsFailed()
 		testUnknownProfileDownloadIgnoredAndRemoveResurrectionPrevented()
 		testActiveDownloadProgressIgnoresUnknownSizeDownloads()
+		testLibraryHoverDownloadsStackFileIconsAndDateGrouping()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -934,5 +935,122 @@ enum WorkspaceDownloadsTests {
 
 		let allUnknown = SidebarSpaceSwitcherView.activeDownloadProgress(for: [unknownLarge, unknownZero, completed])
 		precondition(allUnknown == nil, "activeDownloadProgress must return nil when no active download has totalBytes > 0")
+	}
+
+	// MARK: - 7. Library Hover Downloads Stack, File Icons & Date Grouping
+
+	static func testLibraryHoverDownloadsStackFileIconsAndDateGrouping() {
+		precondition(
+			SidebarSpaceSwitcherView.libraryButtonTooltip == "View Library ⇧⌘L",
+			"bottom-left Library button tooltip must match Arc's View Library shortcut"
+		)
+
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let realFile = tempDir.appendingPathComponent("notes.md")
+		FileManager.default.createFile(atPath: realFile.path, contents: Data("# Notes".utf8))
+
+		let profileID = UUID()
+		var utcCalendar = Calendar(identifier: .gregorian)
+		utcCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
+		let referenceNow = utcCalendar.date(from: DateComponents(year: 2026, month: 12, day: 13, hour: 15, minute: 0))!
+		let yesterday = utcCalendar.date(byAdding: .day, value: -1, to: referenceNow)!
+		let earlierThisYear = utcCalendar.date(from: DateComponents(year: 2026, month: 12, day: 10, hour: 11, minute: 0))!
+		let priorYear = utcCalendar.date(from: DateComponents(year: 2025, month: 11, day: 5, hour: 9, minute: 30))!
+
+		let dToday = DownloadRecord(
+			profileID: profileID,
+			fileName: "notes.md",
+			targetPath: realFile.path,
+			mimeType: "text/markdown",
+			receivedBytes: 120,
+			totalBytes: 120,
+			state: .completed,
+			updatedAt: referenceNow
+		)
+		let dYesterday = DownloadRecord(
+			profileID: profileID,
+			fileName: "report.pdf",
+			targetPath: tempDir.appendingPathComponent("missing-report.pdf").path,
+			mimeType: "application/pdf",
+			receivedBytes: 240,
+			totalBytes: 240,
+			state: .completed,
+			updatedAt: yesterday
+		)
+		let dEarlier = DownloadRecord(
+			profileID: profileID,
+			fileName: "archive.zip",
+			targetPath: "",
+			mimeType: "application/zip",
+			receivedBytes: 512,
+			totalBytes: 512,
+			state: .completed,
+			updatedAt: earlierThisYear
+		)
+		let dPriorYear = DownloadRecord(
+			profileID: profileID,
+			fileName: "legacy.dmg",
+			targetPath: "",
+			mimeType: "application/x-apple-diskimage",
+			receivedBytes: 1024,
+			totalBytes: 1024,
+			state: .completed,
+			updatedAt: priorYear
+		)
+
+		// File icon lookup returns valid non-empty icons for real files and typed extensions.
+		let realIcon = DownloadFileIcon.icon(for: dToday)
+		let typedIcon = DownloadFileIcon.icon(for: dYesterday)
+		precondition(realIcon.size.width > 0 && realIcon.size.height > 0, "existing file must resolve NSWorkspace icon")
+		precondition(typedIcon.size.width > 0 && typedIcon.size.height > 0, "typed filename must resolve file type icon")
+
+		// Date grouping produces Today, Yesterday, same-year weekday/date, and prior-year sections.
+		let sections = SidebarFullDownloadsView.groupByDate(
+			[dToday, dYesterday, dEarlier, dPriorYear],
+			relativeTo: referenceNow,
+			calendar: utcCalendar
+		)
+		precondition(
+			sections.map(\.title) == ["Today", "Yesterday", "Thursday, Dec 10", "Nov 5, 2025"],
+			"downloads must group cleanly by date; got \(sections.map(\.title))"
+		)
+		precondition(sections[0].downloads.map(\.id) == [dToday.id])
+
+		// Hover stack lifecycle: hidden with empty downloads, opens on hover with downloads,
+		// stays open while pointer moves onto the stack, dismisses when leaving both button & stack.
+		let viewModel = SidebarViewModel()
+		viewModel.libraryHoverDismissDelay = 0
+		viewModel.update(SidebarSnapshot(downloads: []))
+		viewModel.libraryButtonHoverChanged(true)
+		precondition(!viewModel.isLibraryHoverStackPresented, "hover stack must not appear when there are no downloads")
+		viewModel.libraryButtonHoverChanged(false)
+
+		viewModel.update(SidebarSnapshot(downloads: [dToday, dYesterday]))
+		precondition(!viewModel.isLibraryHoverStackPresented, "downloads stack must not be permanently docked before hover")
+
+		viewModel.libraryButtonHoverChanged(true)
+		precondition(viewModel.isLibraryHoverStackPresented, "hovering Library button must pop up downloads stack")
+
+		viewModel.libraryHoverStackHoverChanged(true)
+		viewModel.libraryButtonHoverChanged(false)
+		precondition(viewModel.isLibraryHoverStackPresented, "moving pointer onto hover stack must keep stack open")
+
+		viewModel.libraryHoverStackHoverChanged(false)
+		precondition(!viewModel.isLibraryHoverStackPresented, "leaving both Library button and stack must dismiss stack")
+
+		// Opening Library or clearing stack downloads dismisses any visible hover stack.
+		viewModel.libraryButtonHoverChanged(true)
+		precondition(viewModel.isLibraryHoverStackPresented)
+		viewModel.openLibrary(tab: .downloads)
+		precondition(!viewModel.isLibraryHoverStackPresented && viewModel.isLibraryPresented,
+		             "opening Library must dismiss hover downloads stack")
+		viewModel.closeLibrary()
+		precondition(!viewModel.isLibraryPresented)
+
+		viewModel.libraryButtonHoverChanged(true)
+		precondition(viewModel.isLibraryHoverStackPresented)
+		viewModel.update(SidebarSnapshot(downloads: []))
+		precondition(!viewModel.isLibraryHoverStackPresented, "emptying downloads must dismiss hover stack")
 	}
 }
