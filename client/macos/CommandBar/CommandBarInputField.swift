@@ -75,6 +75,7 @@ struct CommandBarInputField: NSViewRepresentable {
 		field.cell?.isScrollable = true
 		field.delegate = context.coordinator
 		field.stringValue = text
+		context.coordinator.didNotifyFieldReady = true
 		onFieldReady?(field)
 		if isPresented {
 			context.coordinator.lastPresentationID = presentationID
@@ -85,13 +86,22 @@ struct CommandBarInputField: NSViewRepresentable {
 				selectionTextColor: selectionTextColor,
 				selectAll: !text.isEmpty
 			)
+			context.coordinator.recordAppliedStyle(
+				for: field,
+				textColor: textColor,
+				selectionFillColor: selectionFillColor,
+				selectionTextColor: selectionTextColor
+			)
 		}
 		return field
 	}
 
 	func updateNSView(_ nsView: NSTextField, context: Context) {
 		context.coordinator.parent = self
-		onFieldReady?(nsView)
+		if !context.coordinator.didNotifyFieldReady {
+			context.coordinator.didNotifyFieldReady = true
+			onFieldReady?(nsView)
+		}
 		if nsView.font != font {
 			nsView.font = font
 		}
@@ -105,7 +115,7 @@ struct CommandBarInputField: NSViewRepresentable {
 		if !isComposing && nsView.stringValue != text {
 			nsView.stringValue = text
 		}
-		Self.applySelectionStyle(
+		context.coordinator.applySelectionStyleIfNeeded(
 			to: nsView,
 			textColor: textColor,
 			selectionFillColor: selectionFillColor,
@@ -122,6 +132,12 @@ struct CommandBarInputField: NSViewRepresentable {
 					selectAll: !text.isEmpty && nsView.stringValue == text,
 					onlySelectIfFocusing: true
 				)
+				context.coordinator.recordAppliedStyle(
+					for: nsView,
+					textColor: textColor,
+					selectionFillColor: selectionFillColor,
+					selectionTextColor: selectionTextColor
+				)
 			}
 		} else {
 			context.coordinator.lastPresentationID = -1
@@ -129,20 +145,92 @@ struct CommandBarInputField: NSViewRepresentable {
 	}
 
 	final class Coordinator: NSObject, NSTextFieldDelegate {
+		private struct AppliedEditorStyle: Equatable {
+			let editorID: ObjectIdentifier
+			let textRGBA: [CGFloat]
+			let selectionFillRGBA: [CGFloat]
+			let selectionTextRGBA: [CGFloat]
+
+			init(editor: NSTextView, textColor: NSColor, selectionFillColor: NSColor, selectionTextColor: NSColor) {
+				editorID = ObjectIdentifier(editor)
+				textRGBA = Self.rgba(textColor)
+				selectionFillRGBA = Self.rgba(selectionFillColor)
+				selectionTextRGBA = Self.rgba(selectionTextColor)
+			}
+
+			private static func rgba(_ color: NSColor) -> [CGFloat] {
+				let resolved = BrowserAppearance.resolveSRGB(color)
+				var r: CGFloat = 0
+				var g: CGFloat = 0
+				var b: CGFloat = 0
+				var a: CGFloat = 0
+				resolved.getRed(&r, green: &g, blue: &b, alpha: &a)
+				return [r, g, b, a]
+			}
+		}
+
 		var parent: CommandBarInputField
 		var lastPresentationID: Int = -1
+		var didNotifyFieldReady = false
+		private var lastAppliedStyle: AppliedEditorStyle?
 
 		init(_ parent: CommandBarInputField) {
 			self.parent = parent
 		}
 
+		func recordAppliedStyle(
+			for field: NSTextField,
+			textColor: NSColor,
+			selectionFillColor: NSColor,
+			selectionTextColor: NSColor
+		) {
+			guard let editor = field.currentEditor() as? NSTextView else {
+				lastAppliedStyle = nil
+				return
+			}
+			lastAppliedStyle = AppliedEditorStyle(
+				editor: editor,
+				textColor: textColor,
+				selectionFillColor: selectionFillColor,
+				selectionTextColor: selectionTextColor
+			)
+		}
+
+		func applySelectionStyleIfNeeded(
+			to field: NSTextField,
+			textColor: NSColor,
+			selectionFillColor: NSColor,
+			selectionTextColor: NSColor,
+			force: Bool = false
+		) {
+			guard let editor = field.currentEditor() as? NSTextView else {
+				lastAppliedStyle = nil
+				return
+			}
+			let candidate = AppliedEditorStyle(
+				editor: editor,
+				textColor: textColor,
+				selectionFillColor: selectionFillColor,
+				selectionTextColor: selectionTextColor
+			)
+			guard force || candidate != lastAppliedStyle else { return }
+			CommandBarInputField.applySelectionStyle(
+				to: field,
+				textColor: textColor,
+				selectionFillColor: selectionFillColor,
+				selectionTextColor: selectionTextColor
+			)
+			lastAppliedStyle = candidate
+		}
+
 		func controlTextDidBeginEditing(_ obj: Notification) {
 			guard let field = obj.object as? NSTextField else { return }
-			CommandBarInputField.applySelectionStyle(
+			applySelectionStyleIfNeeded(
 				to: field,
 				textColor: parent.textColor,
 				selectionFillColor: parent.selectionFillColor,
-				selectionTextColor: parent.selectionTextColor
+				selectionTextColor: parent.selectionTextColor,
+				force: true
 			)
 		}
 

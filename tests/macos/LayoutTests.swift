@@ -241,6 +241,7 @@ struct LayoutTests {
 		WorkspaceDownloadsTests.runAll()
 		WorkspaceSiteControlsHistoryTests.runAll()
 		WorkspaceSplitViewTests.runAll()
+		CommandBarTests.runAll()
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
 	}

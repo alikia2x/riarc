@@ -355,13 +355,26 @@ extension BrowserSessionCoordinator {
 				let data = Data(bytes: bytes, count: event.favicon_png_size)
 				let image = favStore?.ingest(data, pageURL: pageURL, iconURL: iconURL) ?? NSImage(data: data)
 				state.faviconImagesByItemID[itemID] = image
+				if let anchorURL = currentItem.anchorURL,
+				   !anchorURL.isEmpty,
+				   anchorURL != pageURL,
+				   let anchorOrigin = FaviconStore.originKey(for: anchorURL),
+				   anchorOrigin == FaviconStore.originKey(for: pageURL) {
+					favStore?.associate(pageURL: anchorURL, withIconFrom: pageURL)
+					if let image,
+					   let anchorKey = FaviconStore.canonicalURL(anchorURL),
+					   currentItem.profileID == state.activeSpace?.profileID {
+						setActiveOmnibarFavicon(image, for: anchorKey)
+					}
+				}
 				if let image,
 				   let key = FaviconStore.canonicalURL(pageURL),
 				   currentItem.profileID == state.activeSpace?.profileID {
 					setActiveOmnibarFavicon(image, for: key)
 				}
 			} else {
-				favStore?.clear(pageURL: pageURL)
+				// Empty RI_FAVICON_CHANGED is emitted on DidStartNavigation; clear only
+				// the live tab's slot without evicting the URL from FaviconStore.
 				state.faviconImagesByItemID.removeValue(forKey: itemID)
 			}
 		}
@@ -595,17 +608,21 @@ extension BrowserSessionCoordinator {
 	func requestCachedFavicon(for itemID: UUID, profileID: UUID, url: String) {
 		guard !url.isEmpty, url != "about:blank",
 		      let favicons = state.faviconStores[profileID],
-		      let key = FaviconStore.canonicalURL(url),
-		      let revision = state.liveTabStates[itemID]?.faviconRevision else { return }
-		if let image = favicons.image(forPageURL: key) {
-			state.faviconImagesByItemID[itemID] = image
+		      let key = FaviconStore.canonicalURL(url) else { return }
+		let revision = state.liveTabStates[itemID]?.faviconRevision
+		if let exact = favicons.image(forPageURL: key) {
+			state.faviconImagesByItemID[itemID] = exact
 			return
 		}
-		favicons.requestImage(forPageURL: key) { [weak self] image in
+		if let originImage = favicons.image(forPageURL: key, allowOriginFallback: true) {
+			state.faviconImagesByItemID[itemID] = originImage
+		}
+		favicons.requestImage(forPageURL: key, allowOriginFallback: true) { [weak self] image in
 			guard let self, let image,
 			      self.state.liveTabStates[itemID]?.faviconRevision == revision,
 			      let currentURL = self.state.item(for: itemID)?.effectiveURL,
 			      FaviconStore.canonicalURL(currentURL) == key else { return }
+			guard self.state.faviconImagesByItemID[itemID] !== image else { return }
 			self.state.faviconImagesByItemID[itemID] = image
 			self.refresh()
 		}
@@ -614,7 +631,7 @@ extension BrowserSessionCoordinator {
 	func hydrateDormantFavicons(for profileID: UUID) {
 		guard let favStore = state.faviconStores[profileID] else { return }
 		let candidates = state.snapshot.items.filter {
-			$0.profileID == profileID && $0.kind == .tab && ($0.section == .favorite || $0.section == .pinned)
+			$0.profileID == profileID && $0.kind == .tab
 		}
 		var updatedSync = false
 		var isBatching = true
@@ -624,17 +641,22 @@ extension BrowserSessionCoordinator {
 			      !pageURL.isEmpty,
 			      pageURL != "about:blank",
 			      let key = FaviconStore.canonicalURL(pageURL) else { continue }
-			if let image = favStore.image(forPageURL: key) {
-				state.faviconImagesByItemID[item.id] = image
+			if let exact = favStore.image(forPageURL: key) {
+				state.faviconImagesByItemID[item.id] = exact
 				updatedSync = true
 				continue
 			}
+			if let originImage = favStore.image(forPageURL: key, allowOriginFallback: true) {
+				state.faviconImagesByItemID[item.id] = originImage
+				updatedSync = true
+			}
 			let itemID = item.id
-			favStore.requestImage(forPageURL: key) { [weak self] image in
+			favStore.requestImage(forPageURL: key, allowOriginFallback: true) { [weak self] image in
 				guard let self, let image else { return }
 				guard let current = self.state.item(for: itemID),
 				      let currentURL = current.effectiveURL,
 				      FaviconStore.canonicalURL(currentURL) == key else { return }
+				guard self.state.faviconImagesByItemID[itemID] !== image else { return }
 				self.state.faviconImagesByItemID[itemID] = image
 				if isBatching {
 					updatedSync = true

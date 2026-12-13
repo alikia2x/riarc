@@ -9,7 +9,7 @@ final class FaviconStore {
 
 	private struct PendingRequest {
 		let pageKey: String
-		var completions: [(NSImage?) -> Void]
+		var completions: [(allowOriginFallback: Bool, handler: (NSImage?) -> Void)]
 	}
 
 	private let api: UnsafePointer<ri_api_v2>
@@ -17,6 +17,7 @@ final class FaviconStore {
 	private var session: ri_handle = 0
 	private let images = NSCache<NSString, NSImage>()
 	private let pages = NSCache<NSString, NSString>()
+	private let originIcons = NSCache<NSString, NSString>()
 	private let fingerprints = NSCache<NSString, NSNumber>()
 	private let misses = NSCache<NSString, NSDate>()
 	private var nextRequest: UInt64 = 1
@@ -29,6 +30,7 @@ final class FaviconStore {
 		images.countLimit = 512
 		fingerprints.countLimit = 512
 		pages.countLimit = 2048
+		originIcons.countLimit = 1024
 		misses.countLimit = 1024
 	}
 
@@ -57,13 +59,22 @@ final class FaviconStore {
 		images.removeAllObjects()
 		fingerprints.removeAllObjects()
 		pages.removeAllObjects()
+		originIcons.removeAllObjects()
 		misses.removeAllObjects()
 	}
 
 	/// Returns a decoded image from the profile cache without starting a query.
 	func image(forPageURL pageURL: String) -> NSImage? {
+		image(forPageURL: pageURL, allowOriginFallback: false)
+	}
+
+	func image(forPageURL pageURL: String, allowOriginFallback: Bool) -> NSImage? {
 		guard let pageKey = Self.canonicalURL(pageURL) else { return nil }
-		return image(forPageKey: pageKey)
+		if let exact = image(forPageKey: pageKey) {
+			return exact
+		}
+		guard allowOriginFallback else { return nil }
+		return originFallbackImage(forPageKey: pageKey)
 	}
 
 	/// Stores bytes delivered by `RI_FAVICON_CHANGED`. An empty payload clears
@@ -80,17 +91,41 @@ final class FaviconStore {
 		if let iconKey,
 		   let cached = images.object(forKey: iconKey as NSString),
 		   fingerprints.object(forKey: iconKey as NSString)?.uint64Value == fingerprint.uint64Value {
-			if let pageKey { pages.setObject(iconKey as NSString, forKey: pageKey as NSString) }
+			if let pageKey {
+				pages.setObject(iconKey as NSString, forKey: pageKey as NSString)
+				misses.removeObject(forKey: pageKey as NSString)
+				if let origin = Self.originKey(for: pageKey) {
+					originIcons.setObject(iconKey as NSString, forKey: origin as NSString)
+				}
+			}
 			return cached
 		}
 		guard let image = Self.decode(data) else { return nil }
 		if let iconKey {
 			images.setObject(image, forKey: iconKey as NSString, cost: Self.cost(image))
 			fingerprints.setObject(fingerprint, forKey: iconKey as NSString)
-			if let pageKey { pages.setObject(iconKey as NSString, forKey: pageKey as NSString) }
+			if let pageKey {
+				pages.setObject(iconKey as NSString, forKey: pageKey as NSString)
+				if let origin = Self.originKey(for: pageKey) {
+					originIcons.setObject(iconKey as NSString, forKey: origin as NSString)
+				}
+			}
 		}
 		if let pageKey { misses.removeObject(forKey: pageKey as NSString) }
 		return image
+	}
+
+	/// Associates an alias URL (such as a Pinned/Favorite tab's anchor URL on the
+	/// same origin) with the already-cached icon of `sourcePageURL`.
+	func associate(pageURL: String, withIconFrom sourcePageURL: String) {
+		guard let targetKey = Self.canonicalURL(pageURL),
+		      let sourceKey = Self.canonicalURL(sourcePageURL),
+		      let iconKey = pages.object(forKey: sourceKey as NSString) else { return }
+		pages.setObject(iconKey, forKey: targetKey as NSString)
+		misses.removeObject(forKey: targetKey as NSString)
+		if let origin = Self.originKey(for: targetKey) {
+			originIcons.setObject(iconKey, forKey: origin as NSString)
+		}
 	}
 
 	func clear(pageURL: String?) {
@@ -101,7 +136,11 @@ final class FaviconStore {
 
 	/// Resolves the cached icon for a page, querying Chromium's on-disk database
 	/// on a miss. Concurrent callers for the same page share one request.
-	func requestImage(forPageURL pageURL: String, completion: @escaping (NSImage?) -> Void) {
+	func requestImage(
+		forPageURL pageURL: String,
+		allowOriginFallback: Bool = false,
+		completion: @escaping (NSImage?) -> Void
+	) {
 		guard let pageKey = Self.canonicalURL(pageURL) else {
 			completion(nil)
 			return
@@ -112,32 +151,66 @@ final class FaviconStore {
 		}
 		if let miss = misses.object(forKey: pageKey as NSString) {
 			if Date().timeIntervalSince(miss as Date) < Self.missLifetime {
-				completion(nil)
+				if allowOriginFallback {
+					resolveOriginFallback(forPageKey: pageKey, completion: completion)
+				} else {
+					completion(nil)
+				}
 				return
 			}
 			misses.removeObject(forKey: pageKey as NSString)
 		}
 		if let request = pending.first(where: { $0.value.pageKey == pageKey }) {
-			pending[request.key]?.completions.append(completion)
+			pending[request.key]?.completions.append((allowOriginFallback, completion))
 			return
 		}
 		guard session != 0, let query = api.pointee.favicon_query else {
-			completion(nil)
+			if allowOriginFallback {
+				completion(originFallbackImage(forPageKey: pageKey))
+			} else {
+				completion(nil)
+			}
 			return
 		}
 		let request = nextRequest
 		nextRequest += 1
-		pending[request] = PendingRequest(pageKey: pageKey, completions: [completion])
+		pending[request] = PendingRequest(pageKey: pageKey, completions: [(allowOriginFallback, completion)])
 		let status = pageKey.withCString { query(session, request, $0) }
 		if status != RI_OK {
 			let failed = pending.removeValue(forKey: request)
-			failed?.completions.forEach { $0(nil) }
+			failed?.completions.forEach { entry in
+				if entry.allowOriginFallback {
+					entry.handler(originFallbackImage(forPageKey: pageKey))
+				} else {
+					entry.handler(nil)
+				}
+			}
 		}
 	}
 
 	private func image(forPageKey pageKey: String) -> NSImage? {
 		guard let iconKey = pages.object(forKey: pageKey as NSString) else { return nil }
 		return images.object(forKey: iconKey)
+	}
+
+	private func originFallbackImage(forPageKey pageKey: String) -> NSImage? {
+		guard let origin = Self.originKey(for: pageKey),
+		      let iconKey = originIcons.object(forKey: origin as NSString) else {
+			return nil
+		}
+		return images.object(forKey: iconKey)
+	}
+
+	private func resolveOriginFallback(forPageKey pageKey: String, completion: @escaping (NSImage?) -> Void) {
+		if let cached = originFallbackImage(forPageKey: pageKey) {
+			completion(cached)
+			return
+		}
+		guard let originRoot = Self.originRootURL(for: pageKey), originRoot != pageKey else {
+			completion(nil)
+			return
+		}
+		requestImage(forPageURL: originRoot, allowOriginFallback: false, completion: completion)
 	}
 
 	fileprivate func receive(_ result: ri_favicon_result) {
@@ -150,10 +223,39 @@ final class FaviconStore {
 			image = ingest(Data(bytes: png, count: result.png_size),
 			               pageURL: request.pageKey, iconURL: iconURL)
 		}
-		if image == nil {
-			misses.setObject(NSDate(), forKey: request.pageKey as NSString)
+		if let image {
+			request.completions.forEach { $0.handler(image) }
+			return
 		}
-		request.completions.forEach { $0(image) }
+		misses.setObject(NSDate(), forKey: request.pageKey as NSString)
+		for entry in request.completions {
+			if entry.allowOriginFallback {
+				resolveOriginFallback(forPageKey: request.pageKey, completion: entry.handler)
+			} else {
+				entry.handler(nil)
+			}
+		}
+	}
+
+	static func originKey(for value: String) -> String? {
+		let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty,
+		      let components = URLComponents(string: trimmed),
+		      let scheme = components.scheme?.lowercased(),
+		      scheme == "http" || scheme == "https",
+		      let host = components.host?.lowercased(),
+		      !host.isEmpty else {
+			return nil
+		}
+		if let port = components.port,
+		   !((scheme == "http" && port == 80) || (scheme == "https" && port == 443)) {
+			return "\(scheme)://\(host):\(port)"
+		}
+		return "\(scheme)://\(host)"
+	}
+
+	static func originRootURL(for value: String) -> String? {
+		originKey(for: value).map { $0 + "/" }
 	}
 
 	static func canonicalURL(_ value: String) -> String? {

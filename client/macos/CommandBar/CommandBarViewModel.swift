@@ -49,6 +49,7 @@ struct CommandBarSnapshot {
 	var explicitSelection = false
 	var pending = false
 	var revision = 0
+	var scrollToken = 0
 }
 
 final class CommandBarViewModel: ObservableObject {
@@ -68,7 +69,10 @@ final class CommandBarViewModel: ObservableObject {
 	var onFocus: (() -> Void)?
 	var onFieldReady: ((NSTextField) -> Void)?
 	var hasMarkedText: (() -> Bool)?
+	var currentMouseLocation: () -> NSPoint = { NSEvent.mouseLocation }
 	private var reportedText = ""
+	private var isKeyboardNavigating = false
+	private var keyboardAnchorMouseLocation = NSPoint.zero
 
 	var selectionFillColor: NSColor {
 		colors.commandSelectionColor(for: activeTheme)
@@ -78,13 +82,41 @@ final class CommandBarViewModel: ObservableObject {
 		colors.commandSelectionTextColor(for: activeTheme)
 	}
 
+	var selectionArrowTintColor: NSColor {
+		guard activeTheme.style != .default, let primary = activeTheme.colors.first else {
+			return NSColor(white: colors.isDark ? 0.24 : 0.30, alpha: 1.0)
+		}
+		if colors.isDark {
+			return selectionFillColor.withAlphaComponent(1.0)
+		}
+		let r = CGFloat(min(1, max(0, primary.red)))
+		let g = CGFloat(min(1, max(0, primary.green)))
+		let b = CGFloat(min(1, max(0, primary.blue)))
+		let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+		let scale: CGFloat = luminance > 0.50 ? (0.42 / luminance) : 1.0
+		return NSColor(
+			srgbRed: min(1, max(0, r * scale)),
+			green: min(1, max(0, g * scale)),
+			blue: min(1, max(0, b * scale)),
+			alpha: 1.0
+		)
+	}
+
+	var unselectedArrowChipFillColor: NSColor {
+		colors.isDark ? NSColor(white: 1.0, alpha: 0.08) : NSColor(white: 0.0, alpha: 0.07)
+	}
+
 	func show(newTab: Bool, text: String, favicon: NSImage?, theme: SpaceTheme = .default) {
 		self.newTab = newTab
 		self.favicon = favicon
 		self.activeTheme = theme
 		reportedText = text
 		self.text = text
-		faviconImages.removeAll()
+		if !faviconImages.isEmpty {
+			faviconImages.removeAll()
+		}
+		isKeyboardNavigating = true
+		keyboardAnchorMouseLocation = currentMouseLocation()
 		snapshot = CommandBarSnapshot()
 		isPresented = true
 		presentationID += 1
@@ -93,7 +125,9 @@ final class CommandBarViewModel: ObservableObject {
 	func textChanged(_ value: String) {
 		guard value != reportedText, hasMarkedText?() != true else { return }
 		reportedText = value
-		snapshot.explicitSelection = false
+		if snapshot.explicitSelection {
+			snapshot.explicitSelection = false
+		}
 		onChange?(value)
 	}
 
@@ -115,16 +149,24 @@ final class CommandBarViewModel: ObservableObject {
 		}
 		next.pending = false
 		next.revision += 1
+		next.scrollToken &+= 1
+		isKeyboardNavigating = true
+		keyboardAnchorMouseLocation = currentMouseLocation()
 		snapshot = next
 		let keys = Set(suggestions.compactMap(\.faviconKey))
-		faviconImages = faviconImages.filter { keys.contains($0.key) }
+		if faviconImages.keys.contains(where: { !keys.contains($0) }) {
+			faviconImages = faviconImages.filter { keys.contains($0.key) }
+		}
 	}
 
 	func reset() {
 		reportedText = ""
 		text = ""
 		favicon = nil
-		faviconImages.removeAll()
+		if !faviconImages.isEmpty {
+			faviconImages.removeAll()
+		}
+		isKeyboardNavigating = false
 		snapshot = CommandBarSnapshot()
 		isPresented = false
 	}
@@ -137,16 +179,41 @@ final class CommandBarViewModel: ObservableObject {
 	func setFavicon(_ image: NSImage?, for key: String) {
 		guard snapshot.suggestions.contains(where: { $0.faviconKey == key }) else { return }
 		if let image {
+			guard faviconImages[key] !== image else { return }
 			faviconImages[key] = image
 		} else {
+			guard faviconImages[key] != nil else { return }
 			faviconImages.removeValue(forKey: key)
 		}
 	}
 
-	func markPending() { snapshot.pending = true }
+	func markPending() {
+		guard !snapshot.pending else { return }
+		snapshot.pending = true
+	}
 
 	func select(_ index: Int) {
 		guard !snapshot.pending, snapshot.suggestions.indices.contains(index) else { return }
+		if snapshot.selected == index && snapshot.explicitSelection {
+			return
+		}
+		var next = snapshot
+		next.selected = index
+		next.explicitSelection = true
+		snapshot = next
+	}
+
+	func hoverSelect(_ index: Int) {
+		guard !snapshot.pending, snapshot.suggestions.indices.contains(index) else { return }
+		if isKeyboardNavigating {
+			let current = currentMouseLocation()
+			let distance = hypot(current.x - keyboardAnchorMouseLocation.x, current.y - keyboardAnchorMouseLocation.y)
+			guard distance >= 2.0 else { return }
+			isKeyboardNavigating = false
+		}
+		if snapshot.selected == index && snapshot.explicitSelection {
+			return
+		}
 		var next = snapshot
 		next.selected = index
 		next.explicitSelection = true
@@ -154,8 +221,19 @@ final class CommandBarViewModel: ObservableObject {
 	}
 
 	func moveSelection(by delta: Int) {
-		guard hasMarkedText?() != true else { return }
-		select(min(max(0, snapshot.selected + delta), max(0, snapshot.suggestions.count - 1)))
+		guard hasMarkedText?() != true, !snapshot.suggestions.isEmpty else { return }
+		let target = min(max(0, snapshot.selected + delta), snapshot.suggestions.count - 1)
+		isKeyboardNavigating = true
+		keyboardAnchorMouseLocation = currentMouseLocation()
+		guard !snapshot.pending else { return }
+		if snapshot.selected == target && snapshot.explicitSelection {
+			return
+		}
+		var next = snapshot
+		next.selected = target
+		next.explicitSelection = true
+		next.scrollToken &+= 1
+		snapshot = next
 	}
 
 	func choose(_ index: Int) {

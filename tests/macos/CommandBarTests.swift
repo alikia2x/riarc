@@ -1,0 +1,636 @@
+import AppKit
+import Combine
+import Foundation
+import SwiftUI
+
+enum CommandBarTests {
+	static func runAll() {
+		testFixedVisibleRowCapSteadyTopAnchorAndSinglePassShow()
+		testHoverGuardAndNoRedundantPublishedMutations()
+		testSuggestionRowBadgesAndThemeArrowColors()
+		testGlobalRecencyRankingTypedTabMatchesAndEditLocationSuppression()
+		testFaviconPersistenceAcrossReopenUndoHistoryAndPinnedReactivation()
+	}
+
+	private static func makeTempDir() -> URL {
+		let dir = FileManager.default.temporaryDirectory
+			.appendingPathComponent("riarc-cmdbar-tests-\(UUID().uuidString)", isDirectory: true)
+		try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+		return dir
+	}
+
+	private static func makeTestPNG(color: NSColor = .systemBlue) -> Data {
+		let bitmap = NSBitmapImageRep(
+			bitmapDataPlanes: nil,
+			pixelsWide: 16,
+			pixelsHigh: 16,
+			bitsPerSample: 8,
+			samplesPerPixel: 4,
+			hasAlpha: true,
+			isPlanar: false,
+			colorSpaceName: .deviceRGB,
+			bytesPerRow: 0,
+			bitsPerPixel: 0
+		)!
+		let resolved = BrowserAppearance.resolveDeviceRGB(color)
+		for x in 0..<16 {
+			for y in 0..<16 {
+				bitmap.setColor(resolved, atX: x, y: y)
+			}
+		}
+		return bitmap.representation(using: .png, properties: [:])!
+	}
+
+	static func testFixedVisibleRowCapSteadyTopAnchorAndSinglePassShow() {
+		let commandBar = CommandBarView(frame: NSRect(x: 0, y: 0, width: 1000, height: 800))
+
+		final class PopulatingDelegate: CommandBarDelegate {
+			weak var commandBar: CommandBarView?
+			func commandBarSubmit(_ text: String, newTab: Bool) {}
+			func commandBarDismiss() {}
+			func commandBarChanged(_ text: String, cursorUTF8: Int) {
+				let rows = (0..<8).map {
+					CommandBarSuggestion(title: "Row \($0)", detail: "example.com", kind: .web)
+				}
+				commandBar?.updateSuggestions(rows)
+			}
+		}
+
+		let delegate = PopulatingDelegate()
+		delegate.commandBar = commandBar
+		commandBar.delegate = delegate
+
+		// Single-pass show() populates suggestions before final layout.
+		commandBar.show(newTab: true, value: "", theme: .forest)
+		let expectedListHeight = CGFloat(CommandBarView.maxVisibleRows) * CommandBarView.rowOuterHeight
+		precondition(commandBar.model.listHeight == expectedListHeight,
+		             "listHeight must cap at maxVisibleRows * rowOuterHeight (\(expectedListHeight)), got \(commandBar.model.listHeight)")
+		let expectedPanelHeight = 64 + expectedListHeight + 15
+		precondition(abs(commandBar.panelFrame.height - expectedPanelHeight) < 0.001,
+		             "single-pass show() must immediately lay out final panel height")
+
+		// Varying suggestion counts >= maxVisibleRows must keep height and top-edge anchor rock-steady.
+		let anchorMaxY = commandBar.panelFrame.maxY
+		for count in [5, 6, 8, 12] {
+			commandBar.updateSuggestions((0..<count).map {
+				CommandBarSuggestion(title: "Item \($0)", detail: "example.com", kind: .web)
+			})
+			precondition(commandBar.model.listHeight == expectedListHeight,
+			             "listHeight must remain capped at \(expectedListHeight) for \(count) rows")
+			precondition(abs(commandBar.panelFrame.height - expectedPanelHeight) < 0.001,
+			             "panel height must stay rock-steady for \(count) rows")
+			precondition(abs(commandBar.panelFrame.maxY - anchorMaxY) < 0.001,
+			             "panel top edge must never shift vertically when suggestion count changes")
+		}
+
+		// Even when shrinking below maxVisibleRows, the top edge stays anchored.
+		for count in [0, 1, 3, 5] {
+			commandBar.updateSuggestions((0..<count).map {
+				CommandBarSuggestion(title: "Small \($0)", detail: "example.com", kind: .web)
+			})
+			precondition(abs(commandBar.panelFrame.maxY - anchorMaxY) < 0.001,
+			             "panel top edge must remain locked for \(count) rows")
+		}
+	}
+
+	static func testHoverGuardAndNoRedundantPublishedMutations() {
+		let model = CommandBarViewModel()
+		var simulatedMouse = NSPoint(x: 300, y: 300)
+		model.currentMouseLocation = { simulatedMouse }
+
+		let rows = (0..<8).map {
+			CommandBarSuggestion(title: "Row \($0)", detail: "example.com", kind: .web)
+		}
+		model.show(newTab: true, text: "", favicon: nil, theme: .forest)
+		model.update(rows, selected: 0)
+
+		// Arrow-key navigation advances selection and scrollToken.
+		let scrollBefore = model.snapshot.scrollToken
+		model.moveSelection(by: 1)
+		model.moveSelection(by: 1)
+		model.moveSelection(by: 1)
+		precondition(model.snapshot.selected == 3)
+		precondition(model.snapshot.scrollToken == scrollBefore + 3,
+		             "keyboard navigation must increment scrollToken for scrollTo")
+
+		// Synthetic hover while mouse is stationary must NOT hijack keyboard selection.
+		let scrollAfterArrows = model.snapshot.scrollToken
+		model.hoverSelect(0)
+		precondition(model.snapshot.selected == 3,
+		             "stationary mouse hover must not hijack keyboard arrow-key selection")
+		precondition(model.snapshot.scrollToken == scrollAfterArrows)
+
+		// Tiny sub-threshold jitter (< 2pt) must also remain suppressed.
+		simulatedMouse = NSPoint(x: 301, y: 300.5)
+		model.hoverSelect(1)
+		precondition(model.snapshot.selected == 3)
+
+		// Genuine pointer movement (>= 2pt) unlocks hover selection without touching scrollToken.
+		simulatedMouse = NSPoint(x: 320, y: 305)
+		model.hoverSelect(1)
+		precondition(model.snapshot.selected == 1,
+		             "moving the pointer must resume hover selection")
+		precondition(model.snapshot.scrollToken == scrollAfterArrows,
+		             "hover selection must never trigger proxy.scrollTo")
+
+		// Redundant mutations must not emit objectWillChange.
+		var emissions = 0
+		let token = model.objectWillChange.sink { _ in emissions += 1 }
+		defer { token.cancel() }
+
+		model.select(1)
+		model.hoverSelect(1)
+		precondition(emissions == 0, "selecting an already-selected row must not emit objectWillChange")
+
+		model.markPending()
+		precondition(emissions == 1)
+		model.markPending()
+		precondition(emissions == 1, "redundant markPending() must not emit objectWillChange")
+	}
+
+	static func testSuggestionRowBadgesAndThemeArrowColors() {
+		let model = CommandBarViewModel()
+		model.colors = BrowserColors(isDark: true)
+		model.activeTheme = .forest
+
+		let actionRow = CommandBarSuggestionRow(
+			model: model,
+			suggestion: CommandBarSuggestion(title: "New Folder", detail: "", kind: .action(symbol: "folder.badge.plus")),
+			index: 0
+		)
+		precondition(actionRow.trailingBadgeText == nil,
+		             "action rows must not display a bogus Action badge")
+		precondition(!actionRow.showsArrowBadge,
+		             "action rows must not display a trailing arrow chip")
+
+		let crossSpaceRow = CommandBarSuggestionRow(
+			model: model,
+			suggestion: CommandBarSuggestion(title: "Video", detail: "bilibili.com", kind: .switchToTab(spaceName: "Fun")),
+			index: 0
+		)
+		precondition(crossSpaceRow.trailingBadgeText == "Fun")
+		precondition(crossSpaceRow.showsArrowBadge)
+
+		let sameSpaceRow = CommandBarSuggestionRow(
+			model: model,
+			suggestion: CommandBarSuggestion(title: "Gemini", detail: "gemini.google.com", kind: .switchToTab(spaceName: nil)),
+			index: 1
+		)
+		precondition(sameSpaceRow.trailingBadgeText == "Switch to Tab")
+		precondition(sameSpaceRow.showsArrowBadge)
+
+		let webRow = CommandBarSuggestionRow(
+			model: model,
+			suggestion: CommandBarSuggestion(title: "Active Page", detail: "", kind: .web),
+			index: 0
+		)
+		precondition(webRow.trailingBadgeText == nil && !webRow.showsArrowBadge)
+
+		// Theme-tinted selected arrow chip & subtle translucent unselected chip.
+		let themedArrow = BrowserAppearance.resolveSRGB(model.selectionArrowTintColor)
+		model.activeTheme = .default
+		let defaultArrow = BrowserAppearance.resolveSRGB(model.selectionArrowTintColor)
+		precondition(themedArrow != defaultArrow,
+		             "selected arrow chip icon must be tinted by active Space theme")
+		var alpha: CGFloat = 0
+		BrowserAppearance.resolveSRGB(model.unselectedArrowChipFillColor).getRed(nil, green: nil, blue: nil, alpha: &alpha)
+		precondition(alpha > 0.01 && alpha < 0.3,
+		             "unselected arrow chip must have a subtle translucent backing")
+	}
+
+	static func testGlobalRecencyRankingTypedTabMatchesAndEditLocationSuppression() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let baseDate = Date(timeIntervalSince1970: 1_760_100_000)
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0, createdAt: baseDate)
+		var workSpace = SpaceRecord(profileID: profile.id, name: "Work", iconName: "briefcase", theme: .forest, sortOrder: 0, createdAt: baseDate)
+		let funSpace = SpaceRecord(profileID: profile.id, name: "Fun", iconName: "music.note", theme: .sunset, sortOrder: 1, createdAt: baseDate)
+		let devSpace = SpaceRecord(profileID: profile.id, name: "Dev", iconName: "terminal", theme: .ocean, sortOrder: 2, createdAt: baseDate)
+
+		let activeWorkTab = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: workSpace.id,
+			section: .today,
+			kind: .tab,
+			title: "Current Work Doc",
+			currentURL: "https://work.example/current",
+			sortOrder: 0,
+			createdAt: baseDate,
+			lastActiveAt: baseDate.addingTimeInterval(500)
+		)
+		let funRecentTab = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: funSpace.id,
+			section: .today,
+			kind: .tab,
+			title: "Music Video Dashboard",
+			currentURL: "https://video.fun.example/watch",
+			sortOrder: 0,
+			createdAt: baseDate,
+			lastActiveAt: baseDate.addingTimeInterval(300)
+		)
+		let devPinnedTab = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: devSpace.id,
+			section: .pinned,
+			kind: .tab,
+			title: "VocalSynth Training Dashboard",
+			anchorURL: "https://dev.example/vocalsynth",
+			sortOrder: 0,
+			createdAt: baseDate,
+			lastActiveAt: baseDate.addingTimeInterval(200)
+		)
+		let workFavTab = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: nil,
+			section: .favorite,
+			kind: .tab,
+			title: "Google Gemini Dashboard",
+			anchorURL: "https://gemini.google.com/app",
+			sortOrder: 0,
+			createdAt: baseDate,
+			lastActiveAt: baseDate.addingTimeInterval(100)
+		)
+		let workOlderTab = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: workSpace.id,
+			section: .today,
+			kind: .tab,
+			title: "Older Work Dashboard",
+			currentURL: "https://work.example/older",
+			sortOrder: 1,
+			createdAt: baseDate,
+			lastActiveAt: baseDate.addingTimeInterval(50)
+		)
+		workSpace.activeItemID = activeWorkTab.id
+
+		CommandBarMockSDK.reset()
+		var api = CommandBarMockSDK.makeAPI()
+
+		do {
+			let seed = try WorkspaceStore(databaseURL: dbURL)
+			try seed.applyImport(
+				profiles: [profile],
+				spaces: [workSpace, funSpace, devSpace],
+				items: [activeWorkTab, funRecentTab, devPinnedTab, workFavTab, workOlderTab],
+				setActiveSpaceID: workSpace.id
+			)
+			seed.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+				let pHandle = coordinator.profileHandle(for: profile.id)!
+				CommandBarMockSDK.emitProfileReady(profile: pHandle)
+
+				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+				let layout = window.contentView as! ArcLayoutContainerView
+				let commandBar = layout.commandBar
+				let omnibarSession = coordinator.omnibarHandle(for: profile.id)!
+
+				// 1. Zero-query Cmd+T ranks by global lastActiveAt across all Spaces.
+				coordinator.perform(.newTab)
+				let zeroRows = commandBar.model.snapshot.suggestions
+				precondition(zeroRows.count >= 5)
+				precondition(zeroRows[0].title == "Music Video Dashboard" && zeroRows[0].kind == .switchToTab(spaceName: "Fun"),
+				             "most-recent cross-space tab must rank first ahead of older active-space tabs")
+				precondition(zeroRows[1].title == "VocalSynth Training Dashboard" && zeroRows[1].kind == .switchToTab(spaceName: "Dev"))
+				precondition(zeroRows[2].title == "Google Gemini Dashboard" && zeroRows[2].kind == .switchToTab(spaceName: nil))
+				precondition(zeroRows[3].title == "Older Work Dashboard" && zeroRows[3].kind == .switchToTab(spaceName: nil))
+				if case .action = zeroRows[4].kind {
+					// Expected built-in action row in slot 4.
+				} else {
+					preconditionFailure("expected clean action row after top 4 recent tabs")
+				}
+
+				// 2. Typed query preserves previous rows while pending, then merges live/pinned/favorite/cross-space tabs by global recency.
+				commandBar.model.text = "dashboard"
+				commandBar.model.textChanged("dashboard")
+				precondition(commandBar.model.snapshot.pending)
+				precondition(commandBar.model.snapshot.suggestions.count == zeroRows.count,
+				             "keystroke must preserve previous suggestions until Chromium responds")
+
+				let queryID = CommandBarMockSDK.omnibarQueries.last!.requestID
+				CommandBarMockSDK.emitOmnibarSnapshot(
+					session: omnibarSession,
+					requestID: queryID,
+					generation: 1,
+					candidates: [
+						(id: 1, url: "https://dev.example/vocalsynth", contents: "dev.example/vocalsynth", description: "VocalSynth Web Dup", fillIntoEdit: "https://dev.example/vocalsynth", isDefault: true, isSearch: false),
+						(id: 2, url: "https://www.google.com/search?q=dashboard", contents: "dashboard", description: "Google Search", fillIntoEdit: "dashboard", isDefault: false, isSearch: true)
+					],
+					done: true
+				)
+
+				let typedRows = commandBar.model.snapshot.suggestions
+				precondition(typedRows.count >= 4)
+				precondition(typedRows[0].title == "Music Video Dashboard" && typedRows[0].kind == .switchToTab(spaceName: "Fun"),
+				             "typed query must rank cross-space tab matches by global lastActiveAt")
+				precondition(typedRows[1].title == "VocalSynth Training Dashboard" && typedRows[1].kind == .switchToTab(spaceName: "Dev"))
+				precondition(typedRows[2].title == "Google Gemini Dashboard" && typedRows[2].kind == .switchToTab(spaceName: nil))
+				precondition(!typedRows.contains { $0.title == "VocalSynth Web Dup" },
+				             "Chromium web candidate duplicating a matched tab URL must not appear twice")
+				precondition(typedRows.contains { $0.kind == .search && $0.title == "dashboard" })
+
+				commandBar.dismiss()
+
+				// 3. Cmd+L suppresses Switch to Tab badge on Row 0 (the active tab itself) and ranks remaining tabs by global recency.
+				coordinator.perform(.editLocation)
+				let editRows = commandBar.model.snapshot.suggestions
+				precondition(!editRows.isEmpty)
+				precondition(editRows[0].title == "Current Work Doc" && editRows[0].kind == .web,
+				             "Cmd+L Row 0 must be .web so Switch to Tab badge is suppressed on the active tab")
+				precondition(editRows[1].title == "Music Video Dashboard" && editRows[1].kind == .switchToTab(spaceName: "Fun"))
+				precondition(editRows[2].title == "VocalSynth Training Dashboard" && editRows[2].kind == .switchToTab(spaceName: "Dev"))
+			}
+		} catch {
+			preconditionFailure("testGlobalRecencyRankingTypedTabMatchesAndEditLocationSuppression failed: \(error)")
+		}
+	}
+
+	static func testFaviconPersistenceAcrossReopenUndoHistoryAndPinnedReactivation() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let baseDate = Date(timeIntervalSince1970: 1_760_200_000)
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0, createdAt: baseDate)
+		var space = SpaceRecord(profileID: profile.id, name: "Work", iconName: "briefcase", theme: .ocean, sortOrder: 0, createdAt: baseDate)
+
+		let pinnedItem = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .pinned,
+			kind: .tab,
+			title: "App Anchor",
+			anchorURL: "https://app.example/",
+			currentURL: "https://app.example/dashboard",
+			sortOrder: 0,
+			createdAt: baseDate
+		)
+		let todayOne = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .today,
+			kind: .tab,
+			title: "Docs Guide",
+			currentURL: "https://docs.example/guide",
+			sortOrder: 0,
+			createdAt: baseDate.addingTimeInterval(10)
+		)
+		let todayTwo = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .today,
+			kind: .tab,
+			title: "Background Tab",
+			currentURL: "https://bg.example/page",
+			sortOrder: 1,
+			createdAt: baseDate.addingTimeInterval(20)
+		)
+		space.activeItemID = todayOne.id
+
+		CommandBarMockSDK.reset()
+		var api = CommandBarMockSDK.makeAPI()
+
+		do {
+			let seed = try WorkspaceStore(databaseURL: dbURL)
+			try seed.applyImport(
+				profiles: [profile],
+				spaces: [space],
+				items: [pinnedItem, todayOne, todayTwo],
+				setActiveSpaceID: space.id
+			)
+			seed.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+				let pHandle = coordinator.profileHandle(for: profile.id)!
+				CommandBarMockSDK.emitProfileReady(profile: pHandle)
+
+				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+				let layout = window.contentView as! ArcLayoutContainerView
+				let sidebarModel = layout.sidebar.model
+				let png = makeTestPNG()
+
+				// 1. Deliver favicon for todayOne, then close and reopen via Cmd+Shift+T (reopenLastClosedTab).
+				let todayOneHandle = coordinator.liveHandle(for: todayOne.id)!
+				CommandBarMockSDK.emitFavicon(png, profile: pHandle, tab: todayOneHandle, iconURL: "https://docs.example/favicon.ico")
+				precondition(sidebarModel.todayNodes.first(where: { $0.id == todayOne.id })?.favicon != nil)
+
+				// Simulate Chromium DidStartNavigation empty RI_FAVICON_CHANGED: must NOT evict FaviconStore!
+				CommandBarMockSDK.emitFavicon(Data(), profile: pHandle, tab: todayOneHandle, iconURL: "")
+				precondition(coordinator.faviconStore(for: profile.id)?.image(forPageURL: "https://docs.example/guide") != nil,
+				             "empty RI_FAVICON_CHANGED on DidStartNavigation must not evict FaviconStore")
+
+				// Close todayOne and reopen via Cmd+Shift+T.
+				coordinator.closeItem(todayOne.id)
+				let reopened = coordinator.reopenLastClosedTab()!
+				precondition(sidebarModel.todayNodes.first(where: { $0.id == reopened.id })?.favicon != nil,
+				             "reopened Today tab must immediately display its cached favicon")
+				precondition(sidebarModel.snapshot.locationFavicon != nil,
+				             "location capsule must immediately display the reopened tab's cached favicon")
+
+				// Even after Chromium emits empty RI_FAVICON_CHANGED + RI_NAVIGATION_STARTED, favicon persists.
+				let reopenedHandle = coordinator.liveHandle(for: reopened.id)!
+				CommandBarMockSDK.emitFavicon(Data(), profile: pHandle, tab: reopenedHandle, iconURL: "")
+				CommandBarMockSDK.emitNavigationStarted(profile: pHandle, tab: reopenedHandle, url: "https://docs.example/guide")
+				precondition(sidebarModel.todayNodes.first(where: { $0.id == reopened.id })?.favicon != nil,
+				             "reopened tab must retain cached favicon across DidStartNavigation")
+
+				// 2. Deliver favicon for background todayTwo, switch away, close todayTwo, and Undo (dormant restore).
+				coordinator.activateItem(todayTwo.id)
+				let todayTwoHandle = coordinator.liveHandle(for: todayTwo.id)!
+				CommandBarMockSDK.emitFavicon(png, profile: pHandle, tab: todayTwoHandle, iconURL: "https://bg.example/favicon.ico")
+				coordinator.activateItem(reopened.id)
+				coordinator.closeItem(todayTwo.id)
+				precondition(coordinator.undoWorkspaceAction())
+				precondition(sidebarModel.todayNodes.first(where: { $0.id == todayTwo.id })?.favicon != nil,
+				             "undone background Today tab must immediately display its cached favicon")
+
+				// 3. Open previously-seen URL from History -> immediately displays cached favicon.
+				coordinator.openHistoryURL("https://docs.example/guide")
+				let historyTab = coordinator.activeItem!
+				precondition(sidebarModel.todayNodes.first(where: { $0.id == historyTab.id })?.favicon != nil,
+				             "tab opened from History must immediately display its cached favicon")
+
+				// 4. Pinned tab with anchorURL != currentURL (same origin): receive favicon -> unload -> reactivate.
+				coordinator.activateItem(pinnedItem.id)
+				let pinnedHandle = coordinator.liveHandle(for: pinnedItem.id)!
+				CommandBarMockSDK.emitFavicon(png, profile: pHandle, tab: pinnedHandle, iconURL: "https://app.example/favicon.ico")
+				precondition(coordinator.faviconStore(for: profile.id)?.image(forPageURL: "https://app.example/") != nil,
+				             "pinned tab favicon must also index same-origin anchorURL")
+				precondition(coordinator.unloadPinnedOrFavoriteItem(pinnedItem.id))
+				precondition(sidebarModel.pinnedNodes.first(where: { $0.id == pinnedItem.id })?.favicon != nil,
+				             "unloaded pinned tab must retain cached favicon")
+
+				coordinator.activateItem(pinnedItem.id)
+				let reactivatedHandle = coordinator.liveHandle(for: pinnedItem.id)!
+				CommandBarMockSDK.emitFavicon(Data(), profile: pHandle, tab: reactivatedHandle, iconURL: "")
+				CommandBarMockSDK.emitNavigationStarted(profile: pHandle, tab: reactivatedHandle, url: "https://app.example/")
+				precondition(sidebarModel.pinnedNodes.first(where: { $0.id == pinnedItem.id })?.favicon != nil,
+				             "reactivated pinned tab must immediately display its cached favicon")
+			}
+		} catch {
+			preconditionFailure("testFaviconPersistenceAcrossReopenUndoHistoryAndPinnedReactivation failed: \(error)")
+		}
+	}
+}
+
+private enum CommandBarMockSDK {
+	static var callback: ri_event_callback?
+	static var context: UnsafeMutableRawPointer?
+	static var omnibarCallback: ri_omnibar_callback?
+	static var omnibarContext: UnsafeMutableRawPointer?
+	static var nextHandle: ri_handle = 500
+	static var omnibarQueries: [(session: ri_handle, requestID: UInt64, text: String)] = []
+
+	static func reset() {
+		callback = nil
+		context = nil
+		omnibarCallback = nil
+		omnibarContext = nil
+		nextHandle = 500
+		omnibarQueries = []
+	}
+
+	static func emitProfileReady(profile: ri_handle) {
+		var event = ri_event()
+		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+		event.type = RI_PROFILE_READY
+		event.profile = profile
+		event.code = Int32(RI_OK.rawValue)
+		withUnsafePointer(to: &event) { callback?(context, $0) }
+	}
+
+	static func emitFavicon(_ data: Data, profile: ri_handle, tab: ri_handle, iconURL: String) {
+		iconURL.withCString { cURL in
+			data.withUnsafeBytes { bytes in
+				var event = ri_event()
+				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+				event.type = RI_FAVICON_CHANGED
+				event.profile = profile
+				event.tab = tab
+				event.url = iconURL.isEmpty ? nil : cURL
+				event.favicon_png = bytes.bindMemory(to: UInt8.self).baseAddress
+				event.favicon_png_size = bytes.count
+				withUnsafePointer(to: &event) { callback?(context, $0) }
+			}
+		}
+	}
+
+	static func emitNavigationStarted(profile: ri_handle, tab: ri_handle, url: String) {
+		url.withCString { cURL in
+			var event = ri_event()
+			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+			event.type = RI_NAVIGATION_STARTED
+			event.profile = profile
+			event.tab = tab
+			event.url = cURL
+			withUnsafePointer(to: &event) { callback?(context, $0) }
+		}
+	}
+
+	static func emitOmnibarSnapshot(
+		session: ri_handle,
+		requestID: UInt64,
+		generation: UInt64,
+		candidates: [(id: UInt64, url: String, contents: String, description: String, fillIntoEdit: String, isDefault: Bool, isSearch: Bool)],
+		done: Bool
+	) {
+		let cURLs = candidates.map { strdup($0.url) }
+		let cContents = candidates.map { strdup($0.contents) }
+		let cDescriptions = candidates.map { strdup($0.description) }
+		let cFills = candidates.map { strdup($0.fillIntoEdit) }
+		defer {
+			for ptr in cURLs { free(ptr) }
+			for ptr in cContents { free(ptr) }
+			for ptr in cDescriptions { free(ptr) }
+			for ptr in cFills { free(ptr) }
+		}
+
+		var rawCandidates: [ri_omnibar_candidate] = []
+		for i in candidates.indices {
+			var item = ri_omnibar_candidate()
+			item.candidate_id = candidates[i].id
+			item.url = UnsafePointer(cURLs[i])
+			item.contents = UnsafePointer(cContents[i])
+			item.description = UnsafePointer(cDescriptions[i])
+			item.fill_into_edit = UnsafePointer(cFills[i])
+			item.is_default = candidates[i].isDefault ? 1 : 0
+			item.is_search = candidates[i].isSearch ? 1 : 0
+			rawCandidates.append(item)
+		}
+
+		rawCandidates.withUnsafeBufferPointer { buffer in
+			var snap = ri_omnibar_snapshot()
+			snap.session = session
+			snap.request_id = requestID
+			snap.generation = generation
+			snap.done = done ? 1 : 0
+			snap.candidates = buffer.baseAddress
+			snap.count = buffer.count
+			withUnsafePointer(to: &snap) { omnibarCallback?(omnibarContext, $0) }
+		}
+	}
+
+	static func makeAPI() -> ri_api_v2 {
+		var api = ri_api_v2()
+		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
+		api.api_version = RI_API_VERSION_2
+		api.set_event_callback = { callback, context in
+			CommandBarMockSDK.callback = callback
+			CommandBarMockSDK.context = context
+			return RI_OK
+		}
+		api.profile_open = { _, out in
+			let handle = CommandBarMockSDK.nextHandle
+			CommandBarMockSDK.nextHandle += 1
+			out?.pointee = handle
+			return RI_OK
+		}
+		api.profile_close = { _ in RI_OK }
+		api.omnibar_open = { _, callback, context, out in
+			CommandBarMockSDK.omnibarCallback = callback
+			CommandBarMockSDK.omnibarContext = context
+			let handle = CommandBarMockSDK.nextHandle
+			CommandBarMockSDK.nextHandle += 1
+			out?.pointee = handle
+			return RI_OK
+		}
+		api.omnibar_close = { _ in RI_OK }
+		api.omnibar_cancel = { _ in RI_OK }
+		api.omnibar_query = { session, requestID, text, _, _ in
+			let queryText = text.map { String(cString: $0) } ?? ""
+			CommandBarMockSDK.omnibarQueries.append((session, requestID, queryText))
+			return RI_OK
+		}
+		api.favicon_open = { _, _, _, out in
+			let handle = CommandBarMockSDK.nextHandle
+			CommandBarMockSDK.nextHandle += 1
+			out?.pointee = handle
+			return RI_OK
+		}
+		api.favicon_close = { _ in RI_OK }
+		api.favicon_query = { _, _, _ in RI_OK }
+		api.tab_create = { _, _, out in
+			let handle = CommandBarMockSDK.nextHandle
+			CommandBarMockSDK.nextHandle += 1
+			out?.pointee = handle
+			return RI_OK
+		}
+		api.tab_attach = { _, _ in RI_OK }
+		api.tab_detach = { _ in RI_OK }
+		api.tab_set_visible = { _, _ in RI_OK }
+		api.tab_focus = { _ in RI_OK }
+		api.tab_resign_focus = { _ in RI_OK }
+		api.tab_close = { _ in RI_OK }
+		api.tab_navigate = { _, _ in RI_OK }
+		return api
+	}
+}

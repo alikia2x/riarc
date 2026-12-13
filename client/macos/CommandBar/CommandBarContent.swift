@@ -22,7 +22,7 @@ struct CommandBarContent: View {
 				.accessibilityHidden(true)
 				CommandBarInputField(
 					text: $model.text,
-					placeholder: "Search or enter URL...",
+					placeholder: "Search or Enter URL...",
 					font: .systemFont(ofSize: 18, weight: .medium),
 					textColor: colors.commandText,
 					selectionFillColor: model.selectionFillColor,
@@ -47,13 +47,21 @@ struct CommandBarContent: View {
 					ScrollView(.vertical) {
 						VStack(spacing: 0) {
 							ForEach(Array(model.snapshot.suggestions.enumerated()), id: \.offset) { index, suggestion in
-								CommandBarSuggestionRow(model: model, suggestion: suggestion, index: index, rowHeight: 46, outerHeight: 50)
-									.id(index)
+								CommandBarSuggestionRow(
+									model: model,
+									suggestion: suggestion,
+									index: index,
+									rowHeight: 46,
+									outerHeight: CommandBarView.rowOuterHeight,
+									cornerRadius: 8
+								)
+								.id(index)
 							}
 						}
 					}
-					.onValueChange(of: model.snapshot.selected) { index in proxy.scrollTo(index) }
-					.onValueChange(of: model.snapshot.revision) { _ in proxy.scrollTo(model.snapshot.selected) }
+					.onValueChange(of: model.snapshot.scrollToken) { _ in
+						proxy.scrollTo(model.snapshot.selected)
+					}
 				}
 				.frame(height: model.listHeight)
 				.padding(.horizontal, 9)
@@ -64,6 +72,7 @@ struct CommandBarContent: View {
 		.background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: colors.commandGlassTint)))
 		.overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(nsColor: colors.commandBorder), lineWidth: 1))
 		.padding(48)
+		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 		.transaction { $0.animation = nil }
 	}
 }
@@ -74,7 +83,7 @@ struct CommandBarSuggestionRow: View {
 	let index: Int
 	var rowHeight: CGFloat = 46
 	var outerHeight: CGFloat = 50
-	var cornerRadius: CGFloat = 7
+	var cornerRadius: CGFloat = 8
 	var showsWhiteIconBackingOnFavicon: Bool = true
 	var showsSwitchToTabBadge: Bool = true
 	var detailOverride: String? = nil
@@ -93,27 +102,23 @@ struct CommandBarSuggestionRow: View {
 		return suggestion.detail
 	}
 
-	private var trailingBadgeText: String? {
+	var trailingBadgeText: String? {
 		switch suggestion.kind {
 		case .archive:
 			return "Archived"
 		case .switchToTab(let spaceName):
 			guard showsSwitchToTabBadge else { return nil }
 			return spaceName ?? "Switch to Tab"
-		case .action:
-			return "Action"
-		case .web, .search:
+		case .action, .web, .search:
 			return nil
 		}
 	}
 
-	private var showsArrowBadge: Bool {
+	var showsArrowBadge: Bool {
 		switch suggestion.kind {
 		case .switchToTab:
 			return showsSwitchToTabBadge
-		case .action:
-			return true
-		case .web, .search, .archive:
+		case .action, .web, .search, .archive:
 			return false
 		}
 	}
@@ -132,13 +137,13 @@ struct CommandBarSuggestionRow: View {
 							.frame(width: 22, height: 22)
 							.background(
 								RoundedRectangle(cornerRadius: 6)
-									.fill(showsWhiteIconBackingOnFavicon ? Color.white : Color.clear)
+									.fill(showsWhiteIconBackingOnFavicon && selected ? Color.white : Color.clear)
 							)
 							.clipShape(RoundedRectangle(cornerRadius: 6))
 					} else {
 						Image(systemName: fallbackSymbol(for: suggestion.kind))
 							.font(.system(size: 14.5, weight: .regular))
-							.foregroundColor(Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.88) : colors.secondaryText))
+							.foregroundColor(Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.92) : colors.secondaryText))
 							.frame(width: 22, height: 22)
 					}
 				}
@@ -150,19 +155,19 @@ struct CommandBarSuggestionRow: View {
 					.frame(maxWidth: .infinity, alignment: .leading)
 
 				if let badge = trailingBadgeText {
-					HStack(spacing: 6) {
+					HStack(spacing: 7) {
 						Text(badge)
-							.font(.system(size: 11.5, weight: .medium))
-							.foregroundColor(Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.92) : colors.secondaryText))
+							.font(.system(size: 12, weight: .medium))
+							.foregroundColor(Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.95) : colors.secondaryText))
 							.lineLimit(1)
 						if showsArrowBadge {
 							Image(systemName: "arrow.right")
-								.font(.system(size: 10.5, weight: .semibold))
-								.foregroundColor(Color(nsColor: selected ? BrowserColors(isDark: false).text : colors.secondaryText))
-								.frame(width: 20, height: 20)
+								.font(.system(size: 11, weight: .semibold))
+								.foregroundColor(Color(nsColor: selected ? model.selectionArrowTintColor : colors.secondaryText))
+								.frame(width: 22, height: 22)
 								.background(
-									RoundedRectangle(cornerRadius: 5)
-										.fill(selected ? Color.white : Color.clear)
+									RoundedRectangle(cornerRadius: 6)
+										.fill(selected ? Color.white : Color(nsColor: model.unselectedArrowChipFillColor))
 								)
 						}
 					}
@@ -185,7 +190,7 @@ struct CommandBarSuggestionRow: View {
 		.buttonStyle(.plain)
 		.focusable(false)
 		.frame(height: outerHeight)
-		.onHover { inside in if inside { model.select(index) } }
+		.onHover { inside in if inside { model.hoverSelect(index) } }
 		.accessibilityLabel(accessibilityText)
 		.accessibilityAddTraits(selected ? .isSelected : [])
 	}

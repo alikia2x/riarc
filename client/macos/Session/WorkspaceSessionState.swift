@@ -379,6 +379,20 @@ final class WorkspaceSessionState {
 		}
 	}
 
+	func resolvedFavicon(for item: SidebarItemRecord) -> NSImage? {
+		if let live = faviconImagesByItemID[item.id] {
+			return live
+		}
+		guard item.kind == .tab,
+		      let favStore = faviconStores[item.profileID],
+		      let pageURL = item.effectiveURL,
+		      !pageURL.isEmpty,
+		      pageURL != "about:blank" else {
+			return nil
+		}
+		return favStore.image(forPageURL: pageURL, allowOriginFallback: true)
+	}
+
 	func sidebarFavorites(
 		for space: SpaceRecord?,
 		recoveryStates: [UUID: TabRecoveryState] = [:]
@@ -398,7 +412,7 @@ final class WorkspaceSessionState {
 				title: item.displayTitle,
 				urlString: item.effectiveURL ?? "",
 				anchorURL: item.anchorURL,
-				favicon: faviconImagesByItemID[item.id],
+				favicon: resolvedFavicon(for: item),
 				iconName: item.iconName,
 				isLive: tabHandles[item.id] != nil,
 				isAwayFromAnchor: item.isAwayFromAnchor,
@@ -443,7 +457,7 @@ final class WorkspaceSessionState {
 						customTitle: item.customTitle,
 						urlString: item.effectiveURL,
 						anchorURL: item.anchorURL,
-						favicon: faviconImagesByItemID[item.id],
+						favicon: resolvedFavicon(for: item),
 						iconName: item.iconName,
 						colorTintHex: item.colorTintHex,
 						isCollapsed: item.isCollapsed,
@@ -531,7 +545,7 @@ final class WorkspaceSessionState {
 			canUndoWorkspace: canUndoWorkspace,
 			undoActionName: undoActionName,
 			locationURL: locationURL,
-			locationFavicon: currentItemID.flatMap { faviconImagesByItemID[$0] },
+			locationFavicon: currentItem.flatMap { resolvedFavicon(for: $0) },
 			canGoBack: activeRuntime?.canGoBack ?? false,
 			canGoForward: activeRuntime?.canGoForward ?? false,
 			isLoading: activeRuntime?.isLoading ?? false,

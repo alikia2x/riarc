@@ -12,11 +12,14 @@ final class CommandBarView: NSView {
 	static let topInsetRatio: CGFloat = 1.0 / 3.0
 	static let compactWidth: CGFloat = 640
 	static let panelRadius: CGFloat = 12
+	static let maxVisibleRows = 5
+	static let rowOuterHeight: CGFloat = 50
 	let model: CommandBarViewModel
 	private let content: NSHostingView<CommandBarContent>
 	private let panel = NSView()
 	private let glass = NSVisualEffectView()
 	private weak var inputField: NSTextField?
+	private var isPreparingShow = false
 	private(set) var panelFrame = NSRect.zero
 	var selectedSuggestion: Int { model.snapshot.selected }
 	var hasExplicitSelection: Bool { model.snapshot.explicitSelection }
@@ -65,8 +68,10 @@ final class CommandBarView: NSView {
 	) {
 		model.update(values, selected: selectedIndex, preserveExplicitSelection: preserveExplicitSelection)
 		syncListHeight()
-		needsLayout = true
-		layoutSubtreeIfNeeded()
+		if !isPreparingShow {
+			needsLayout = true
+			layoutSubtreeIfNeeded()
+		}
 	}
 
 	func markSuggestionsPending() { model.markPending() }
@@ -87,7 +92,9 @@ final class CommandBarView: NSView {
 
 	private func updateAppearance() {
 		let colors = BrowserAppearance.colors(for: effectiveAppearance)
-		model.colors = colors
+		if model.colors.isDark != colors.isDark {
+			model.colors = colors
+		}
 		panel.layer?.shadowColor = NSColor.black.cgColor
 		panel.layer?.shadowOpacity = colors.commandShadowOpacity
 		panel.layer?.shadowRadius = 24
@@ -96,7 +103,8 @@ final class CommandBarView: NSView {
 
 	private func computedListHeight(for size: NSSize) -> CGFloat {
 		let top = size.height * Self.topInsetRatio
-		return min(CGFloat(model.snapshot.suggestions.count) * 50, max(0, size.height - top - 94))
+		let visibleRows = min(model.snapshot.suggestions.count, Self.maxVisibleRows)
+		return min(CGFloat(visibleRows) * Self.rowOuterHeight, max(0, size.height - top - 94))
 	}
 
 	private func syncListHeight() {
@@ -113,6 +121,9 @@ final class CommandBarView: NSView {
 
 	override func layout() {
 		super.layout()
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		defer { CATransaction.commit() }
 		let width = min(Self.compactWidth, max(0, bounds.width - 64))
 		let top = bounds.height * Self.topInsetRatio
 		let listHeight = computedListHeight(for: bounds.size)
@@ -140,13 +151,18 @@ final class CommandBarView: NSView {
 	}
 
 	func show(newTab: Bool, value: String, favicon: NSImage? = nil, theme: SpaceTheme = .default) {
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		isPreparingShow = true
 		isHidden = false
 		model.show(newTab: newTab, text: value, favicon: favicon, theme: theme)
+		delegate?.commandBarChanged(value, cursorUTF8: value.utf8.count)
+		isPreparingShow = false
 		syncListHeight()
 		needsLayout = true
 		layoutSubtreeIfNeeded()
+		CATransaction.commit()
 		focusInput(initialValue: value)
-		delegate?.commandBarChanged(value, cursorUTF8: value.utf8.count)
 	}
 
 	private func focusInput(initialValue: String) {
@@ -156,13 +172,15 @@ final class CommandBarView: NSView {
 			if field.stringValue != initialValue {
 				field.stringValue = initialValue
 			}
-			_ = CommandBarInputField.focus(
+			if CommandBarInputField.focus(
 				field,
 				textColor: model.colors.commandText,
 				selectionFillColor: model.selectionFillColor,
 				selectionTextColor: model.selectionTextColor,
 				selectAll: shouldSelectAll
-			)
+			) {
+				return
+			}
 		}
 		DispatchQueue.main.async { [weak self] in
 			guard let self,

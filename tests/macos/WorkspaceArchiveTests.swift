@@ -818,17 +818,21 @@ enum WorkspaceArchiveTests {
 				let commandBar = layout.commandBar
 				let omnibarSession = coordinator.omnibarHandle(for: profile.id)!
 
-				// 1. Query with empty omnibar response (0 candidates, done=1) -> local archive match stays visible and selectable.
+				// 1. Query preserves previous suggestions while Chromium omnibar is pending (no archive-only collapse).
+				// When omnibar responds with 0 candidates (done=1), the local archive match appears and is selectable.
 				coordinator.perform(.newTab)
 				precondition(!commandBar.isHidden)
+				let zeroQueryCount = commandBar.model.snapshot.suggestions.count
+				precondition(zeroQueryCount > 1)
 				commandBar.model.text = "cookbook"
 				commandBar.model.textChanged("cookbook")
 				precondition(ArchiveMockSDK.omnibarQueries.count == 2) // initial show("") + "cookbook"
 				let cookbookQueryID = ArchiveMockSDK.omnibarQueries.last!.requestID
 
-				precondition(commandBar.model.snapshot.suggestions.count == 1)
-				precondition(commandBar.model.snapshot.suggestions[0].kind == .archive)
-				precondition(commandBar.model.snapshot.suggestions[0].title == "Offline Cookbook")
+				precondition(commandBar.model.snapshot.pending,
+				             "typed query with active omnibar must stay pending instead of collapsing to archive-only rows")
+				precondition(commandBar.model.snapshot.suggestions.count == zeroQueryCount,
+				             "previous visible suggestions must be preserved until Chromium responds")
 
 				ArchiveMockSDK.emitOmnibarSnapshot(
 					session: omnibarSession,
@@ -839,6 +843,7 @@ enum WorkspaceArchiveTests {
 				)
 				precondition(commandBar.model.snapshot.suggestions.count == 1)
 				precondition(commandBar.model.snapshot.suggestions[0].kind == .archive)
+				precondition(commandBar.model.snapshot.suggestions[0].title == "Offline Cookbook")
 				precondition(!commandBar.model.snapshot.pending)
 
 				// 2. Query matching both a normalized-duplicate URL and a unique archive URL, merged with omnibar candidates.
@@ -846,8 +851,16 @@ enum WorkspaceArchiveTests {
 				commandBar.model.textChanged("example")
 				let exampleQueryID = ArchiveMockSDK.omnibarQueries.last!.requestID
 
-				// Before omnibar responds, both archive matches appear and user explicitly selects Example Archive Notes.
-				precondition(commandBar.model.snapshot.suggestions.count == 2)
+				// Initial partial omnibar response reveals matching archives; user explicitly selects Example Archive Notes.
+				ArchiveMockSDK.emitOmnibarSnapshot(
+					session: omnibarSession,
+					requestID: exampleQueryID,
+					generation: 1,
+					candidates: [
+						(id: 1, url: "https://example.com/docs", contents: "example.com/docs", description: "Example Docs Live", fillIntoEdit: "https://example.com/docs", isDefault: true, isSearch: false)
+					],
+					done: false
+				)
 				let preMergeUniqueIdx = commandBar.model.snapshot.suggestions.firstIndex { $0.title == "Example Archive Notes" }!
 				commandBar.model.select(preMergeUniqueIdx)
 				precondition(commandBar.hasExplicitSelection)
@@ -857,7 +870,7 @@ enum WorkspaceArchiveTests {
 				ArchiveMockSDK.emitOmnibarSnapshot(
 					session: omnibarSession,
 					requestID: exampleQueryID,
-					generation: 1,
+					generation: 2,
 					candidates: [
 						(id: 1, url: "https://example.com/docs", contents: "example.com/docs", description: "Example Docs Live", fillIntoEdit: "https://example.com/docs", isDefault: true, isSearch: false),
 						(id: 2, url: "https://search.example/?q=example", contents: "example", description: "Search", fillIntoEdit: "example", isDefault: false, isSearch: true),
@@ -1098,8 +1111,7 @@ enum WorkspaceArchiveTests {
 				commandBar.model.text = "cookbook"
 				commandBar.model.textChanged("cookbook")
 				let q1 = ArchiveMockSDK.omnibarQueries.last!.requestID
-				precondition(commandBar.model.snapshot.suggestions.count == 1)
-				precondition(commandBar.model.snapshot.suggestions[0].kind == .archive)
+				precondition(commandBar.model.snapshot.pending)
 				precondition(!commandBar.hasExplicitSelection)
 
 				commandBar.model.submit()
@@ -1135,12 +1147,22 @@ enum WorkspaceArchiveTests {
 				precondition(coordinator.searchArchives(query: "cookbook", limit: 10).count == 1,
 				             "archive must remain unconsumed when pendingSubmit resolves to omnibar candidate")
 
-				// 2. Pre-omnibar Return WITH explicit selection on .archive restores immediately without waiting.
+				// 2. Explicit selection on .archive during an in-flight (done=false) omnibar update restores immediately.
 				coordinator.perform(.newTab)
 				commandBar.model.text = "cookbook"
 				commandBar.model.textChanged("cookbook")
-				precondition(commandBar.model.snapshot.suggestions[0].kind == .archive)
-				commandBar.model.select(0)
+				let q2 = ArchiveMockSDK.omnibarQueries.last!.requestID
+				ArchiveMockSDK.emitOmnibarSnapshot(
+					session: omnibarSession,
+					requestID: q2,
+					generation: 1,
+					candidates: [
+						(id: 78, url: "https://search.example/?q=cookbook", contents: "cookbook", description: "Search", fillIntoEdit: "cookbook", isDefault: true, isSearch: true)
+					],
+					done: false
+				)
+				let cookbookArchiveIdx = commandBar.model.snapshot.suggestions.firstIndex { $0.kind == .archive }!
+				commandBar.model.select(cookbookArchiveIdx)
 				precondition(commandBar.hasExplicitSelection)
 				commandBar.model.submit()
 
@@ -1235,6 +1257,15 @@ enum WorkspaceArchiveTests {
 				commandBar.model.text = "archive"
 				commandBar.model.textChanged("archive")
 				let q1 = ArchiveMockSDK.omnibarQueries.last!.requestID
+				ArchiveMockSDK.emitOmnibarSnapshot(
+					session: omnibarSession,
+					requestID: q1,
+					generation: 1,
+					candidates: [
+						(1, "https://one.example/", "one.example", "One", "https://one.example/", true, false)
+					],
+					done: false
+				)
 				let betaIdx = commandBar.model.snapshot.suggestions.firstIndex { $0.title == "Beta Archive" }!
 				commandBar.model.select(betaIdx)
 				precondition(commandBar.hasExplicitSelection)
@@ -1250,7 +1281,7 @@ enum WorkspaceArchiveTests {
 				ArchiveMockSDK.emitOmnibarSnapshot(
 					session: omnibarSession,
 					requestID: q1,
-					generation: 1,
+					generation: 2,
 					candidates: sixDistinctCandidates,
 					done: true
 				)
@@ -1272,14 +1303,23 @@ enum WorkspaceArchiveTests {
 				commandBar.model.text = "alpha"
 				commandBar.model.textChanged("alpha")
 				let q2 = ArchiveMockSDK.omnibarQueries.last!.requestID
-				precondition(commandBar.model.snapshot.suggestions.count == 1)
-				commandBar.model.select(0)
+				ArchiveMockSDK.emitOmnibarSnapshot(
+					session: omnibarSession,
+					requestID: q2,
+					generation: 1,
+					candidates: [
+						(11, "https://other.example/", "other.example", "Other", "https://other.example/", true, false)
+					],
+					done: false
+				)
+				let alphaIdx = commandBar.model.snapshot.suggestions.firstIndex { $0.title == "Alpha Archive" }!
+				commandBar.model.select(alphaIdx)
 				precondition(commandBar.hasExplicitSelection)
 
 				ArchiveMockSDK.emitOmnibarSnapshot(
 					session: omnibarSession,
 					requestID: q2,
-					generation: 1,
+					generation: 2,
 					candidates: [
 						(10, "https://alpha.archive.example/page", "alpha.archive.example/page", "Alpha Live", "https://alpha.archive.example/page", true, false),
 						(11, "https://other.example/", "other.example", "Other", "https://other.example/", false, false)
