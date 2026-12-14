@@ -39,6 +39,7 @@ struct CommandBarContent: View {
 					onTextChanged: { value in model.textChanged(value) },
 					onTextChangedWithDeletion: { value, isDeleting in model.textChanged(value, isDeleting: isDeleting) },
 					onCommitInlineCompletion: { model.commitInlineCompletionIfPresent() },
+					onClearInlineCompletion: { model.clearInlineCompletion() },
 					onMoveSelection: { delta in model.moveSelection(by: delta) },
 					onSubmit: { model.submit() },
 					onCancel: { model.onDismiss?() },

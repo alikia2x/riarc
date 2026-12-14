@@ -612,6 +612,15 @@ final class SDKBridge {
 		!pendingCaptures.isEmpty
 	}
 
+	static func eventHasField<T>(_ event: ri_event, _ keyPath: KeyPath<ri_event, T>) -> Bool {
+		guard let offset = MemoryLayout<ri_event>.offset(of: keyPath) else { return false }
+		return Int(event.struct_size) >= offset + MemoryLayout<T>.size
+	}
+
+	static func eventHasFaviconFields(_ event: ri_event) -> Bool {
+		eventHasField(event, \.favicon_png_size)
+	}
+
 	static func devToolsState(from event: ri_event) -> SDKDevToolsState? {
 		guard let offset = MemoryLayout<ri_event>.offset(of: \.devtools),
 		      Int(event.struct_size) >= offset + MemoryLayout<UnsafePointer<ri_devtools_state>?>.size,

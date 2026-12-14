@@ -74,6 +74,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	var isPointInAuxiliaryOverlay: ((NSPoint) -> Bool)?
 	var onLeftEdgePointerChanged: ((NSPoint?, Bool) -> Void)?
 	private var pointerInsideSidebar: Bool?
+	private var lastPointerLocationInHost: NSPoint?
 
 	var isSpaceHeaderDropBandVisible: Bool {
 		!spaceHeaderDropBandView.isHidden && spaceHeaderDropBandView.alphaValue > 0.01
@@ -746,12 +747,17 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 
 	func apply(_ state: SidebarPresentation, animated: Bool) {
 		let floatingTransition = !presentation.effectiveStageDocked && !state.effectiveStageDocked
+		let closedLibrary = presentation.libraryPresented && !state.libraryPresented
 		if presentation.pinned != state.pinned {
 			pointer.reset()
 			pointerInsideSidebar = nil
+			lastPointerLocationInHost = nil
 		}
 		let surfaceModeChanged = presentation.effectiveStageDocked != state.effectiveStageDocked
 		presentation = state
+		if closedLibrary, let lastPoint = lastPointerLocationInHost {
+			pointerInsideSidebar = lastPoint.x <= state.width + 16
+		}
 		if model.isSidebarPinned != state.pinned {
 			model.isSidebarPinned = state.pinned
 		}
@@ -859,16 +865,38 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	override func mouseExited(with event: NSEvent) {
 		pointer.reset()
 		pointerInsideSidebar = false
+		lastPointerLocationInHost = nil
 		onLeftEdgePointerChanged?(nil, false)
 		if !isMouseInsideSidebar() {
 			scheduleHide()
 		}
 	}
 
+	private var activeHoverMaxX: CGFloat {
+		presentation.libraryPresented ? frame.maxX : presentation.width
+	}
+
 	func recordPointerLocation(inWindow locationInWindow: NSPoint) {
 		guard let host = trackingHost else { return }
 		let point = host.convert(locationInWindow, from: nil)
-		pointerInsideSidebar = point.x <= frame.maxX + 16
+		lastPointerLocationInHost = point
+		pointerInsideSidebar = point.x <= activeHoverMaxX + 16
+	}
+
+	func shouldRetainHover(forTargetSidebarWidth targetWidth: CGFloat) -> Bool {
+		let targetMaxX = max(0, targetWidth)
+		if let window, window.isVisible, let host = trackingHost {
+			let pointInWindow = window.mouseLocationOutsideOfEventStream
+			if isPointInAuxiliaryOverlay?(pointInWindow) == true {
+				return true
+			}
+			let pointInHost = host.convert(pointInWindow, from: nil)
+			return host.bounds.contains(pointInHost) && pointInHost.x <= targetMaxX + 12
+		}
+		if let lastPoint = lastPointerLocationInHost {
+			return lastPoint.x <= targetMaxX + 12
+		}
+		return false
 	}
 
 	func shouldRetainHoverAfterInlineURLBar() -> Bool {
@@ -886,13 +914,20 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			return true
 		}
 		let pointInHost = host.convert(pointInWindow, from: nil)
-		return frame.insetBy(dx: -12, dy: -12).contains(pointInHost)
+		let effectiveRect = NSRect(
+			x: frame.minX,
+			y: frame.minY,
+			width: max(0, activeHoverMaxX - frame.minX),
+			height: frame.height
+		)
+		return effectiveRect.insetBy(dx: -12, dy: -12).contains(pointInHost)
 	}
 
 	private func updatePointer(_ event: NSEvent) {
 		guard let host = trackingHost else { return }
 		let point = host.convert(event.locationInWindow, from: nil)
-		let inside = point.x <= frame.maxX + 16 || (isPointInAuxiliaryOverlay?(event.locationInWindow) == true)
+		lastPointerLocationInHost = point
+		let inside = point.x <= activeHoverMaxX + 16 || (isPointInAuxiliaryOverlay?(event.locationInWindow) == true)
 		pointerInsideSidebar = inside
 		let reveal = pointer.shouldReveal(x: point.x, timestamp: event.timestamp)
 

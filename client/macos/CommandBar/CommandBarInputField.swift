@@ -14,6 +14,7 @@ struct CommandBarInputField: NSViewRepresentable {
 	let onTextChanged: (String) -> Void
 	var onTextChangedWithDeletion: ((String, Bool) -> Void)? = nil
 	var onCommitInlineCompletion: (() -> Bool)? = nil
+	var onClearInlineCompletion: (() -> Void)? = nil
 	let onMoveSelection: (Int) -> Void
 	let onSubmit: () -> Void
 	let onCancel: () -> Void
@@ -130,14 +131,19 @@ struct CommandBarInputField: NSViewRepresentable {
 					length: (inlineCompletionSuffix as NSString).length
 				)
 				if needsTextUpdate || context.coordinator.lastInlineSuffix != inlineCompletionSuffix {
+					context.coordinator.isApplyingProgrammaticUpdate = true
 					editor.selectedRange = desiredSelection
+					context.coordinator.isApplyingProgrammaticUpdate = false
 				}
 			} else if needsTextUpdate,
 			          inlineCompletionSuffix.isEmpty,
 			          !context.coordinator.lastInlineSuffix.isEmpty,
 			          let editor = nsView.currentEditor() as? NSTextView {
 				let endPos = (displayedText as NSString).length
-				editor.selectedRange = NSRange(location: endPos, length: 0)
+				let clampedLocation = min(editor.selectedRange.location, endPos)
+				context.coordinator.isApplyingProgrammaticUpdate = true
+				editor.selectedRange = NSRange(location: clampedLocation, length: 0)
+				context.coordinator.isApplyingProgrammaticUpdate = false
 			}
 			context.coordinator.lastInlineSuffix = inlineCompletionSuffix
 		}
@@ -202,9 +208,62 @@ struct CommandBarInputField: NSViewRepresentable {
 		var pendingDeleteCommand = false
 		var lastInlineSuffix = ""
 		private var lastAppliedStyle: AppliedEditorStyle?
+		private var selectionObserver: NSObjectProtocol?
+		private weak var observedField: NSTextField?
 
 		init(_ parent: CommandBarInputField) {
 			self.parent = parent
+		}
+
+		deinit {
+			removeSelectionObserver()
+		}
+
+		private func installSelectionObserver(for field: NSTextField) {
+			removeSelectionObserver()
+			guard let editor = field.currentEditor() as? NSTextView else { return }
+			observedField = field
+			selectionObserver = NotificationCenter.default.addObserver(
+				forName: NSTextView.didChangeSelectionNotification,
+				object: editor,
+				queue: nil
+			) { [weak self] notification in
+				guard let self, let textView = notification.object as? NSTextView else { return }
+				self.handleEditorSelectionDidChange(textView)
+			}
+		}
+
+		private func removeSelectionObserver() {
+			if let selectionObserver {
+				NotificationCenter.default.removeObserver(selectionObserver)
+				self.selectionObserver = nil
+			}
+			observedField = nil
+		}
+
+		private func handleEditorSelectionDidChange(_ editor: NSTextView) {
+			guard !isApplyingProgrammaticUpdate,
+			      !editor.hasMarkedText(),
+			      !parent.inlineCompletionSuffix.isEmpty,
+			      let field = observedField else {
+				return
+			}
+			let typedLength = (parent.text as NSString).length
+			let suffixLength = (parent.inlineCompletionSuffix as NSString).length
+			let expectedRange = NSRange(location: typedLength, length: suffixLength)
+			let currentRange = editor.selectedRange
+			guard currentRange != expectedRange else { return }
+			// If the editor string was already edited (e.g. Backspace deleting the selected suffix),
+			// controlTextDidChange will handle it; here we handle pure caret movement / mid-text clicks.
+			guard editor.string == parent.text + parent.inlineCompletionSuffix else { return }
+
+			let clampedLocation = min(currentRange.location, typedLength)
+			isApplyingProgrammaticUpdate = true
+			field.stringValue = parent.text
+			editor.selectedRange = NSRange(location: clampedLocation, length: 0)
+			lastInlineSuffix = ""
+			isApplyingProgrammaticUpdate = false
+			parent.onClearInlineCompletion?()
 		}
 
 		func recordAppliedStyle(
@@ -254,6 +313,7 @@ struct CommandBarInputField: NSViewRepresentable {
 
 		func controlTextDidBeginEditing(_ obj: Notification) {
 			guard let field = obj.object as? NSTextField else { return }
+			installSelectionObserver(for: field)
 			applySelectionStyleIfNeeded(
 				to: field,
 				textColor: parent.textColor,
@@ -261,6 +321,10 @@ struct CommandBarInputField: NSViewRepresentable {
 				selectionTextColor: parent.selectionTextColor,
 				force: true
 			)
+		}
+
+		func controlTextDidEndEditing(_ obj: Notification) {
+			removeSelectionObserver()
 		}
 
 		func controlTextDidChange(_ obj: Notification) {
@@ -298,7 +362,9 @@ struct CommandBarInputField: NSViewRepresentable {
 			   !parent.inlineCompletionSuffix.isEmpty,
 			   parent.onCommitInlineCompletion?() == true {
 				let endLoc = (textView.string as NSString).length
+				isApplyingProgrammaticUpdate = true
 				textView.selectedRange = NSRange(location: endLoc, length: 0)
+				isApplyingProgrammaticUpdate = false
 				return true
 			}
 			if commandSelector == #selector(NSResponder.moveUp(_:)) {

@@ -606,13 +606,19 @@ struct DownloadRecord: Identifiable, Equatable, Sendable {
 		return min(1.0, max(0.0, Double(receivedBytes) / Double(totalBytes)))
 	}
 
-	var finderDragURL: URL? {
-		guard state == .completed,
-		      !targetPath.isEmpty,
-		      FileManager.default.fileExists(atPath: targetPath) else {
+	var completedFileURL: URL? {
+		guard state == .completed, !targetPath.isEmpty else {
 			return nil
 		}
 		return URL(fileURLWithPath: targetPath)
+	}
+
+	var finderDragURL: URL? {
+		guard let url = completedFileURL,
+		      FileManager.default.fileExists(atPath: url.path) else {
+			return nil
+		}
+		return url
 	}
 
 	/// Bounds per-profile downloads for in-memory snapshots while guaranteeing

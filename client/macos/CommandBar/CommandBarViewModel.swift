@@ -67,6 +67,19 @@ enum CommandBarInlineAutocomplete {
 		return suffix(for: typedText, fillIntoEdit: fillIntoEdit)
 	}
 
+	static func caseInsensitiveSuffix(of fullString: String, afterPrefix prefix: String) -> String? {
+		guard !prefix.isEmpty,
+		      let matchRange = fullString.range(
+		      	of: prefix,
+		      	options: [.caseInsensitive, .anchored]
+		      ),
+		      matchRange.upperBound < fullString.endIndex else {
+			return nil
+		}
+		let suffix = String(fullString[matchRange.upperBound...])
+		return suffix.isEmpty ? nil : suffix
+	}
+
 	static func suffix(for typedText: String, fillIntoEdit: String) -> String? {
 		guard !typedText.isEmpty,
 		      !typedText.contains(where: \.isNewline),
@@ -76,7 +89,6 @@ enum CommandBarInlineAutocomplete {
 			return nil
 		}
 
-		let lowerTyped = typedText.lowercased()
 		var candidates: [String] = []
 
 		func appendCandidate(_ raw: String) {
@@ -102,32 +114,31 @@ enum CommandBarInlineAutocomplete {
 
 		appendCandidate(fillIntoEdit)
 
+		let typedHasWWW = typedText.range(of: "www.", options: [.caseInsensitive, .anchored]) != nil
 		if !typedText.contains("://") {
-			let lowerFill = fillIntoEdit.lowercased()
-			var schemeless: String?
-			if lowerFill.hasPrefix("https://") {
-				schemeless = String(fillIntoEdit.dropFirst("https://".count))
-			} else if lowerFill.hasPrefix("http://") {
-				schemeless = String(fillIntoEdit.dropFirst("http://".count))
+			let schemeless: String?
+			if let range = fillIntoEdit.range(of: "https://", options: [.caseInsensitive, .anchored]) {
+				schemeless = String(fillIntoEdit[range.upperBound...])
+			} else if let range = fillIntoEdit.range(of: "http://", options: [.caseInsensitive, .anchored]) {
+				schemeless = String(fillIntoEdit[range.upperBound...])
+			} else {
+				schemeless = nil
 			}
 			if let schemeless {
 				appendCandidate(schemeless)
-				if !lowerTyped.hasPrefix("www."), schemeless.lowercased().hasPrefix("www.") {
-					appendCandidate(String(schemeless.dropFirst("www.".count)))
+				if !typedHasWWW,
+				   let wwwRange = schemeless.range(of: "www.", options: [.caseInsensitive, .anchored]) {
+					appendCandidate(String(schemeless[wwwRange.upperBound...]))
 				}
-			} else if !lowerTyped.hasPrefix("www."), lowerFill.hasPrefix("www.") {
-				appendCandidate(String(fillIntoEdit.dropFirst("www.".count)))
+			} else if !typedHasWWW,
+			          let wwwRange = fillIntoEdit.range(of: "www.", options: [.caseInsensitive, .anchored]) {
+				appendCandidate(String(fillIntoEdit[wwwRange.upperBound...]))
 			}
 		}
 
 		for candidate in candidates {
-			guard candidate.count > typedText.count else { continue }
-			if candidate.lowercased().hasPrefix(lowerTyped) {
-				let startIdx = candidate.index(candidate.startIndex, offsetBy: typedText.count)
-				let suffix = String(candidate[startIdx...])
-				if !suffix.isEmpty {
-					return suffix
-				}
+			if let suffix = caseInsensitiveSuffix(of: candidate, afterPrefix: typedText) {
+				return suffix
 			}
 		}
 		return nil
@@ -226,6 +237,7 @@ final class CommandBarViewModel: ObservableObject {
 	private var keyboardAnchorMouseLocation = NSPoint.zero
 	private var isInitialEditLocationText = false
 	private(set) var suppressInlineAutocomplete = false
+	private(set) var didRejectInlineCompletion = false
 
 	var effectiveSubmissionText: String {
 		inlineCompletionSuffix.isEmpty ? text : (text + inlineCompletionSuffix)
@@ -261,6 +273,9 @@ final class CommandBarViewModel: ObservableObject {
 				if let category = selectedSuggestion.matchCategory {
 					switch category {
 					case .history:
+						if let image = favicon(for: selectedSuggestion.faviconKey) {
+							return .favicon(image)
+						}
 						return .symbol("clock")
 					case .search:
 						return .symbol("magnifyingglass")
@@ -348,6 +363,7 @@ final class CommandBarViewModel: ObservableObject {
 		}
 		isInitialEditLocationText = (!newTab && !text.isEmpty)
 		suppressInlineAutocomplete = false
+		didRejectInlineCompletion = false
 		if !faviconImages.isEmpty {
 			faviconImages.removeAll()
 		}
@@ -371,19 +387,18 @@ final class CommandBarViewModel: ObservableObject {
 
 		let inferredDeletion = isDeleting
 			|| deletedInlineSuffixOnly
-			|| (value.count < previousText.count && previousText.lowercased().hasPrefix(value.lowercased()))
+			|| (value.count < previousText.count
+				&& previousText.range(of: value, options: [.caseInsensitive, .anchored]) != nil)
 		isInitialEditLocationText = false
 		suppressInlineAutocomplete = inferredDeletion || value.isEmpty
+		didRejectInlineCompletion = deletedInlineSuffixOnly || (inferredDeletion && !value.isEmpty)
 
 		if !inferredDeletion && !previousSuffix.isEmpty {
 			let previousCombined = previousText + previousSuffix
-			if previousCombined.count > value.count,
-			   previousCombined.lowercased().hasPrefix(value.lowercased()) {
-				let startIdx = previousCombined.index(previousCombined.startIndex, offsetBy: value.count)
-				inlineCompletionSuffix = String(previousCombined[startIdx...])
-			} else {
-				inlineCompletionSuffix = ""
-			}
+			inlineCompletionSuffix = CommandBarInlineAutocomplete.caseInsensitiveSuffix(
+				of: previousCombined,
+				afterPrefix: value
+			) ?? ""
 		} else if !inlineCompletionSuffix.isEmpty {
 			inlineCompletionSuffix = ""
 		}
@@ -407,10 +422,20 @@ final class CommandBarViewModel: ObservableObject {
 		inlineCompletionSuffix = ""
 		isInitialEditLocationText = false
 		suppressInlineAutocomplete = true
+		didRejectInlineCompletion = false
 		reportedText = committed
 		text = committed
 		onChange?(committed)
 		return true
+	}
+
+	func clearInlineCompletion(suppressUntilNextEdit: Bool = true) {
+		guard !inlineCompletionSuffix.isEmpty else { return }
+		inlineCompletionSuffix = ""
+		if suppressUntilNextEdit {
+			suppressInlineAutocomplete = true
+			didRejectInlineCompletion = true
+		}
 	}
 
 	func update(
@@ -481,6 +506,7 @@ final class CommandBarViewModel: ObservableObject {
 		inlineCompletionSuffix = ""
 		isInitialEditLocationText = false
 		suppressInlineAutocomplete = false
+		didRejectInlineCompletion = false
 		favicon = nil
 		if !faviconImages.isEmpty {
 			faviconImages.removeAll()
@@ -522,6 +548,7 @@ final class CommandBarViewModel: ObservableObject {
 		if !inlineCompletionSuffix.isEmpty && index != 0 {
 			inlineCompletionSuffix = ""
 		}
+		didRejectInlineCompletion = false
 		if snapshot.selected == index && snapshot.explicitSelection {
 			return
 		}
@@ -542,6 +569,7 @@ final class CommandBarViewModel: ObservableObject {
 		if !inlineCompletionSuffix.isEmpty && index != 0 {
 			inlineCompletionSuffix = ""
 		}
+		didRejectInlineCompletion = false
 		if snapshot.selected == index && snapshot.explicitSelection {
 			return
 		}
@@ -560,6 +588,7 @@ final class CommandBarViewModel: ObservableObject {
 		if !inlineCompletionSuffix.isEmpty && target != 0 {
 			inlineCompletionSuffix = ""
 		}
+		didRejectInlineCompletion = false
 		if snapshot.selected == target && snapshot.explicitSelection {
 			return
 		}

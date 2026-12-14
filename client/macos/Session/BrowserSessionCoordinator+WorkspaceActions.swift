@@ -1008,15 +1008,17 @@ extension BrowserSessionCoordinator {
 		)
 	}
 
-	private func performItemMove(
+	@discardableResult
+	func performItemMove(
 		_ item: SidebarItemRecord,
 		toSection section: SidebarSection,
 		spaceID: UUID?,
 		parentFolderID: UUID?,
 		index: Int?,
 		targetProfileID: UUID? = nil,
-		assignAnchorIfMissing: Bool
-	) throws {
+		assignAnchorIfMissing: Bool,
+		recordUndo: Bool = true
+	) throws -> WorkspaceUndoEntry? {
 		let resolvedTargetProfileID: UUID
 		if section == .favorite {
 			resolvedTargetProfileID = targetProfileID ?? item.profileID
@@ -1077,27 +1079,31 @@ extension BrowserSessionCoordinator {
 			state.updateSpaceInMemory(currentSpace.id) { $0.activeItemID = item.id }
 		}
 		reconcileAttachmentAfterMove()
+		var recordedMoveEntry: WorkspaceUndoEntry?
 		if let updated = state.item(for: item.id) {
 			let toLocation = ItemLocation(item: updated)
 			let newAnchorURL = updated.anchorURL
 			let splitChanged = previousSplitContext != nil && updated.splitGroupID == nil
 			if fromLocation != toLocation || previousAnchorURL != newAnchorURL || splitChanged {
-				undoStack.record(
-					.movedItem(
-						itemID: item.id,
-						from: fromLocation,
-						to: toLocation,
-						previousAnchorURL: previousAnchorURL,
-						newAnchorURL: newAnchorURL,
-						previousSplitContext: splitChanged ? previousSplitContext : nil
-					)
+				let entry = WorkspaceUndoEntry.movedItem(
+					itemID: item.id,
+					from: fromLocation,
+					to: toLocation,
+					previousAnchorURL: previousAnchorURL,
+					newAnchorURL: newAnchorURL,
+					previousSplitContext: splitChanged ? previousSplitContext : nil
 				)
+				recordedMoveEntry = entry
+				if recordUndo {
+					undoStack.record(entry)
+				}
 			}
 			if item.kind == .tab && item.section != .pinned && section == .pinned && updated.spaceID == state.activeSpace?.id {
 				layout.sidebar.model.showPinnedRenameHint(for: item.id)
 			}
 		}
 		refresh()
+		return recordedMoveEntry
 	}
 
 	func toggleFolderCollapsed(_ folderID: UUID) {
@@ -2152,11 +2158,19 @@ extension BrowserSessionCoordinator {
 				return false
 			}
 
-		case let .createdSplitGroup(group, _):
+		case let .createdSplitGroup(group, _, priorMove):
 			guard state.splitGroup(for: group.id) != nil else { return false }
 			do {
 				try store.dissolveSplitGroup(groupID: group.id)
 				try reloadSnapshot()
+				if let priorMove {
+					_ = applyMoveUndoRedo(
+						itemID: priorMove.itemID,
+						destination: priorMove.from,
+						anchorURL: priorMove.previousAnchorURL,
+						restoreSplitContext: priorMove.previousSplitContext
+					)
+				}
 				syncStageForActiveSelection()
 				refresh()
 				return true
@@ -2165,10 +2179,18 @@ extension BrowserSessionCoordinator {
 				return false
 			}
 
-		case let .addedItemToSplit(_, previousGroup, previousMemberIDs, _):
+		case let .addedItemToSplit(_, previousGroup, previousMemberIDs, _, priorMove):
 			do {
 				try store.restoreSplitGroup(previousGroup, memberItemIDs: previousMemberIDs)
 				try reloadSnapshot()
+				if let priorMove {
+					_ = applyMoveUndoRedo(
+						itemID: priorMove.itemID,
+						destination: priorMove.from,
+						anchorURL: priorMove.previousAnchorURL,
+						restoreSplitContext: priorMove.previousSplitContext
+					)
+				}
 				syncStageForActiveSelection()
 				refresh()
 				return true
@@ -2310,8 +2332,17 @@ extension BrowserSessionCoordinator {
 				return false
 			}
 
-		case let .createdSplitGroup(group, memberIDs):
+		case let .createdSplitGroup(group, memberIDs, priorMove):
 			do {
+				if let priorMove {
+					guard applyMoveUndoRedo(
+						itemID: priorMove.itemID,
+						destination: priorMove.to,
+						anchorURL: priorMove.newAnchorURL
+					) else {
+						return false
+					}
+				}
 				try store.restoreSplitGroup(group, memberItemIDs: memberIDs)
 				try reloadSnapshot()
 				syncStageForActiveSelection()
@@ -2322,8 +2353,17 @@ extension BrowserSessionCoordinator {
 				return false
 			}
 
-		case let .addedItemToSplit(itemID, previousGroup, _, insertionIndex):
+		case let .addedItemToSplit(itemID, previousGroup, _, insertionIndex, priorMove):
 			do {
+				if let priorMove {
+					guard applyMoveUndoRedo(
+						itemID: priorMove.itemID,
+						destination: priorMove.to,
+						anchorURL: priorMove.newAnchorURL
+					) else {
+						return false
+					}
+				}
 				_ = try store.addItemToSplitGroup(groupID: previousGroup.id, itemID: itemID, at: insertionIndex)
 				try reloadSnapshot()
 				syncStageForActiveSelection()
@@ -3206,17 +3246,13 @@ extension BrowserSessionCoordinator {
 				openProfileIfNeeded(activeSpace.profileID)
 			}
 			activeOmnibarSurface = .commandBar
-			let newTabTargetPaneID: UUID? = (layout.stage.isSplitMode && layout.stage.splitOrientation == .horizontal)
-				? state.activeItem?.id
-				: nil
-			layout.commandBarTargetPaneItemID = newTabTargetPaneID
+			layout.commandBarTargetPaneItemID = nil
 			layout.stage.setEditingURLPane(nil)
-			let newTabTargetBounds = newTabTargetPaneID.flatMap { layout.stage.paneFrame(for: $0, in: layout) }
 			layout.commandBar.show(
 				newTab: true,
 				value: "",
 				theme: activeSpace.theme,
-				targetHorizontalBounds: newTabTargetBounds
+				targetHorizontalBounds: nil
 			)
 			refresh()
 		case .newSplit:

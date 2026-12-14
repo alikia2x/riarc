@@ -227,26 +227,45 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 	RIOmnibarHandler handler = _omnibarHandlers[@(snapshot->session)];
 	if (!handler)
 		return;
-	const BOOL hasMetadata = (_capabilities & RI_CAP_OMNIBAR_METADATA) != 0 &&
-							 snapshot->struct_size >= sizeof(ri_omnibar_snapshot) &&
-							 snapshot->candidate_struct_size >= sizeof(ri_omnibar_candidate);
+	const BOOL capabilitySet = (_capabilities & RI_CAP_OMNIBAR_METADATA) != 0;
+	const uint32_t snapshotSize = capabilitySet ? snapshot->struct_size : 0;
+	const BOOL hasCandidateSizeField =
+		capabilitySet && snapshotSize >= offsetof(ri_omnibar_snapshot, candidate_struct_size) +
+											 sizeof(snapshot->candidate_struct_size);
+	const uint32_t candidateSize = hasCandidateSizeField ? snapshot->candidate_struct_size : 0;
+	const size_t preExtensionStride = offsetof(ri_omnibar_candidate, inline_autocompletion);
+	const size_t candidateStride =
+		candidateSize >= preExtensionStride ? candidateSize : preExtensionStride;
+	const BOOL hasInlineField =
+		hasCandidateSizeField &&
+		candidateSize >= offsetof(ri_omnibar_candidate, inline_autocompletion) +
+							 sizeof(((const ri_omnibar_candidate *)0)->inline_autocompletion);
+	const BOOL hasCategoryField =
+		hasCandidateSizeField &&
+		candidateSize >= offsetof(ri_omnibar_candidate, category) +
+							 sizeof(((const ri_omnibar_candidate *)0)->category);
+	const BOOL hasMetadata = hasInlineField && hasCategoryField;
 	NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:snapshot->count];
-	for (size_t i = 0; i < snapshot->count; ++i) {
-		const ri_omnibar_candidate &c = snapshot->candidates[i];
-		NSMutableDictionary *entry = [@{
-			@"candidate_id": @(c.candidate_id),
-			@"url": RIString(c.url),
-			@"contents": RIString(c.contents),
-			@"description": RIString(c.description),
-			@"fill_into_edit": RIString(c.fill_into_edit),
-			@"is_default": @(c.is_default != 0),
-			@"is_search": @(c.is_search != 0)
-		} mutableCopy];
-		if (hasMetadata) {
-			entry[@"inline_autocompletion"] = RIString(c.inline_autocompletion);
-			entry[@"category"] = @(c.category);
+	if (snapshot->candidates != NULL) {
+		const uint8_t *base = (const uint8_t *)snapshot->candidates;
+		for (size_t i = 0; i < snapshot->count; ++i) {
+			const ri_omnibar_candidate *c =
+				(const ri_omnibar_candidate *)(base + i * candidateStride);
+			NSMutableDictionary *entry = [@{
+				@"candidate_id": @(c->candidate_id),
+				@"url": RIString(c->url),
+				@"contents": RIString(c->contents),
+				@"description": RIString(c->description),
+				@"fill_into_edit": RIString(c->fill_into_edit),
+				@"is_default": @(c->is_default != 0),
+				@"is_search": @(c->is_search != 0)
+			} mutableCopy];
+			if (hasInlineField)
+				entry[@"inline_autocompletion"] = RIString(c->inline_autocompletion);
+			if (hasCategoryField)
+				entry[@"category"] = @(c->category);
+			[items addObject:entry];
 		}
-		[items addObject:entry];
 	}
 	NSMutableDictionary *dict = [@{
 		@"session": @(snapshot->session),
@@ -256,9 +275,9 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 		@"has_metadata": @(hasMetadata),
 		@"candidates": items
 	} mutableCopy];
-	if ((_capabilities & RI_CAP_OMNIBAR_METADATA) != 0) {
-		dict[@"struct_size"] = @(snapshot->struct_size);
-		dict[@"candidate_struct_size"] = @(snapshot->candidate_struct_size);
+	if (hasCandidateSizeField) {
+		dict[@"struct_size"] = @(snapshotSize);
+		dict[@"candidate_struct_size"] = @(candidateSize);
 	}
 	handler(dict);
 }

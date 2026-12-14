@@ -46,39 +46,94 @@ struct StagePaneHeaderTheme: Equatable {
 		}
 	}
 
-	static func forPageThemeColor(_ pageColor: NSColor, isFocused: Bool) -> StagePaneHeaderTheme {
+	static func forPageThemeColor(
+		_ pageColor: NSColor,
+		isFocused: Bool,
+		fallbackColors: BrowserColors? = nil
+	) -> StagePaneHeaderTheme {
 		let resolved = BrowserAppearance.resolveSRGB(pageColor)
 		var r: CGFloat = 0
 		var g: CGFloat = 0
 		var b: CGFloat = 0
 		var a: CGFloat = 1
 		resolved.getRed(&r, green: &g, blue: &b, alpha: &a)
-		let luminance = BrowserAppearance.relativeLuminance(r: Double(r), g: Double(g), b: Double(b))
+
+		let clampedAlpha = min(1.0, max(0.0, a))
+		let compositedR: CGFloat
+		let compositedG: CGFloat
+		let compositedB: CGFloat
+		if clampedAlpha < 0.999 {
+			let baseColors = fallbackColors ?? BrowserColors(isDark: false)
+			let baseBg = BrowserAppearance.resolveSRGB(
+				defaultTheme(colors: baseColors, isFocused: isFocused).backgroundColor
+			)
+			var br: CGFloat = 0
+			var bg: CGFloat = 0
+			var bb: CGFloat = 0
+			var ba: CGFloat = 1
+			baseBg.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
+			compositedR = r * clampedAlpha + br * (1.0 - clampedAlpha)
+			compositedG = g * clampedAlpha + bg * (1.0 - clampedAlpha)
+			compositedB = b * clampedAlpha + bb * (1.0 - clampedAlpha)
+		} else {
+			compositedR = r
+			compositedG = g
+			compositedB = b
+		}
+
+		let luminance = BrowserAppearance.relativeLuminance(
+			r: Double(compositedR),
+			g: Double(compositedG),
+			b: Double(compositedB)
+		)
 		let isDarkSurface = luminance < 0.42
-		let opaqueBg = NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
+
+		let finalR: CGFloat
+		let finalG: CGFloat
+		let finalB: CGFloat
+		if isFocused {
+			finalR = compositedR
+			finalG = compositedG
+			finalB = compositedB
+		} else if isDarkSurface {
+			let blendWeight: CGFloat = 0.14
+			let targetR: CGFloat = luminance < 0.03 ? 0.14 : 0.04
+			let targetG: CGFloat = luminance < 0.03 ? 0.14 : 0.04
+			let targetB: CGFloat = luminance < 0.03 ? 0.15 : 0.05
+			finalR = compositedR + (targetR - compositedR) * blendWeight
+			finalG = compositedG + (targetG - compositedG) * blendWeight
+			finalB = compositedB + (targetB - compositedB) * blendWeight
+		} else {
+			let blendWeight: CGFloat = 0.06
+			finalR = compositedR * (1.0 - blendWeight)
+			finalG = compositedG * (1.0 - blendWeight)
+			finalB = compositedB * (1.0 - blendWeight)
+		}
+
+		let surfaceBg = NSColor(srgbRed: finalR, green: finalG, blue: finalB, alpha: 1.0)
 		if isDarkSurface {
 			return StagePaneHeaderTheme(
-				backgroundColor: opaqueBg,
+				backgroundColor: surfaceBg,
 				isDarkSurface: true,
-				primaryInk: NSColor(white: 1.0, alpha: isFocused ? 0.90 : 0.68),
-				secondaryInk: NSColor(white: 1.0, alpha: isFocused ? 0.58 : 0.45),
+				primaryInk: NSColor(white: 1.0, alpha: isFocused ? 0.90 : 0.66),
+				secondaryInk: NSColor(white: 1.0, alpha: isFocused ? 0.58 : 0.44),
 				placeholderInk: NSColor(white: 1.0, alpha: 0.42),
 				hoverFill: NSColor(white: 1.0, alpha: 0.14),
 				activeFill: NSColor(white: 1.0, alpha: 0.20),
 				closeHoverFill: NSColor(white: 1.0, alpha: 0.16),
-				borderColor: NSColor(white: 1.0, alpha: 0.12)
+				borderColor: NSColor(white: 1.0, alpha: isFocused ? 0.13 : 0.08)
 			)
 		} else {
 			return StagePaneHeaderTheme(
-				backgroundColor: opaqueBg,
+				backgroundColor: surfaceBg,
 				isDarkSurface: false,
-				primaryInk: NSColor(white: 0.0, alpha: isFocused ? 0.84 : 0.60),
-				secondaryInk: NSColor(white: 0.0, alpha: isFocused ? 0.52 : 0.40),
+				primaryInk: NSColor(white: 0.0, alpha: isFocused ? 0.84 : 0.58),
+				secondaryInk: NSColor(white: 0.0, alpha: isFocused ? 0.52 : 0.38),
 				placeholderInk: NSColor(white: 0.0, alpha: 0.38),
 				hoverFill: NSColor(white: 0.0, alpha: 0.08),
 				activeFill: NSColor(white: 0.0, alpha: 0.13),
 				closeHoverFill: NSColor(white: 0.0, alpha: 0.10),
-				borderColor: NSColor(white: 0.0, alpha: 0.10)
+				borderColor: NSColor(white: 0.0, alpha: isFocused ? 0.11 : 0.07)
 			)
 		}
 	}
@@ -328,7 +383,11 @@ final class StagePaneHeaderModel: ObservableObject {
 			return headerThemeOverride
 		}
 		if let pageThemeColor {
-			return StagePaneHeaderTheme.forPageThemeColor(pageThemeColor, isFocused: isFocused)
+			return StagePaneHeaderTheme.forPageThemeColor(
+				pageThemeColor,
+				isFocused: isFocused,
+				fallbackColors: colors
+			)
 		}
 		return StagePaneHeaderTheme.defaultTheme(colors: colors, isFocused: isFocused)
 	}
@@ -599,7 +658,16 @@ private final class StagePaneSplitOptionsNSView: NSView {
 			}
 		)
 		isMenuOpen = true
-		let popupOrigin = NSPoint(x: bounds.width - 190, y: -4)
+		menu.update()
+		let menuWidth = menu.size.width
+		let anchorX: CGFloat
+		if menuWidth > 0, window != nil {
+			let buttonMaxXInWindow = convert(NSPoint(x: bounds.maxX, y: 0), to: nil).x
+			anchorX = (buttonMaxXInWindow - menuWidth >= 8) ? (bounds.maxX - menuWidth) : bounds.minX
+		} else {
+			anchorX = bounds.minX
+		}
+		let popupOrigin = NSPoint(x: anchorX, y: -4)
 		menu.popUp(positioning: nil, at: popupOrigin, in: self)
 		isMenuOpen = false
 		isHovered = false
@@ -786,7 +854,7 @@ struct StagePaneHeaderView: View {
 							}
 						} label: {
 							ArcSiteControlsIconView(
-								foreground: Color(nsColor: showingSiteControls ? headerTheme.primaryInk : headerTheme.primaryInk)
+								foreground: Color(nsColor: headerTheme.primaryInk)
 							)
 							.scaleEffect(0.88)
 							.frame(width: 24, height: 22)

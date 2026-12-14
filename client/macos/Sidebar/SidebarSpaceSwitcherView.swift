@@ -75,9 +75,6 @@ struct SidebarSpaceSwitcherView: View {
 					.accessibilityLabel(Text("View Library"))
 					.onHover { hovering in
 						libraryButtonHovered = hovering
-						if hovering {
-							model.refreshLocalMedia(includeDownloadsDirectory: false)
-						}
 						model.libraryButtonHoverChanged(hovering)
 					}
 

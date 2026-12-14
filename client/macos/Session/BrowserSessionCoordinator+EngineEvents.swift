@@ -340,8 +340,6 @@ extension BrowserSessionCoordinator {
 			state.liveTabStates[itemID]?.isLoading = true
 			state.liveTabStates[itemID]?.loadProgress = 0.0
 			state.liveTabStates[itemID]?.pendingPermissions.removeAll()
-			state.liveTabStates[itemID]?.pageThemeColor = nil
-			layout.stage.setPageThemeColor(nil, for: itemID)
 			if let startedURL = event.url.map({ String(cString: $0) }),
 			   !startedURL.isEmpty,
 			   startedURL != "about:blank",
@@ -355,6 +353,14 @@ extension BrowserSessionCoordinator {
 		if event.type == RI_NAVIGATION_FINISHED || event.type == RI_RENDERER_TERMINATED {
 			state.liveTabStates[itemID]?.isLoading = false
 			state.liveTabStates[itemID]?.loadProgress = 0.0
+		}
+		if event.type == RI_NAVIGATION_FINISHED && sdkBridge.hasThemeColorAPI {
+			let (queried, status) = sdkBridge.queryThemeColor(forTab: event.tab)
+			if status == RI_OK {
+				let resolvedColor = queried?.nsColor
+				state.liveTabStates[itemID]?.pageThemeColor = resolvedColor
+				layout.stage.setPageThemeColor(resolvedColor, for: itemID)
+			}
 		}
 		if event.type == RI_RENDERER_TERMINATED {
 			var flags = tabExemptions[itemID] ?? TabExemptionFlags()
@@ -383,7 +389,7 @@ extension BrowserSessionCoordinator {
 			recoveryMonitor.markResponsive(itemID: itemID)
 		}
 		if event.type == RI_FAVICON_CHANGED {
-			guard event.struct_size >= MemoryLayout<ri_event>.size else { return }
+			guard SDKBridge.eventHasFaviconFields(event) else { return }
 			state.liveTabStates[itemID]?.faviconRevision &+= 1
 			let pageURL = currentItem.effectiveURL ?? ""
 			let iconURL = event.url.map { String(cString: $0) }

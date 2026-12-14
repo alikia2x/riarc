@@ -1577,7 +1577,8 @@ enum WorkspaceArchiveTests {
 				precondition(!layout.isLeftEdgePeekIndicatorVisible,
 				             "left-edge peek indicator must hide while Library is open")
 
-				// Verify smooth animated width transition from compact Downloads (340pt) to full-window Spaces (1152pt).
+				// Verify smooth animated width transition from compact Downloads (340pt) to full-window Spaces (1152pt),
+				// and confirm window resize dynamically tracks the 48pt peek sliver once animation completes naturally.
 				let animContainer = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1200, height: 760))
 				var animPres = SidebarPresentation()
 				animPres.setLibraryPresented(true, expandsFullWindow: false)
@@ -1591,6 +1592,80 @@ enum WorkspaceArchiveTests {
 				let finalSpacesWidth = animContainer.sidebar.frame.width
 				precondition(midTransitionWidth > compactAnimWidth && midTransitionWidth < finalSpacesWidth,
 				             "switching Library tabs must smoothly interpolate width between compact (\(compactAnimWidth)) and Spaces (\(finalSpacesWidth)), got \(midTransitionWidth)")
+
+				// Let a real animated transition finish naturally via NSAnimationDelegate, then resize window.
+				animPres.setLibraryPresented(true, expandsFullWindow: false)
+				animContainer.apply(animPres, animated: false)
+				animPres.setLibraryPresented(true, expandsFullWindow: true)
+				animContainer.apply(animPres, animated: true)
+				let animDeadline = Date(timeIntervalSinceNow: 1.5)
+				while Date() < animDeadline && abs(animContainer.sidebar.frame.width - finalSpacesWidth) > 0.5 {
+					RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+				}
+				RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
+				animContainer.frame = NSRect(x: 0, y: 0, width: 1440, height: 760)
+				animContainer.layoutSubtreeIfNeeded()
+				let expectedResizedSpacesWidth = (1440 - SidebarPresentation.libraryStagePeekSliverWidth) - ArcLayoutContainerView.stageInset
+				precondition(abs(animContainer.sidebar.frame.width - expectedResizedSpacesWidth) < 1.0,
+				             "window resize after animated Library transition must update width dynamically to preserve 48pt peek sliver; expected \(expectedResizedSpacesWidth), got \(animContainer.sidebar.frame.width)")
+
+				// Unpinned Spaces Carousel dismissal must evaluate hover retention against the post-dismiss
+				// target sidebar width (280pt), NOT the pre-dismiss full-window carousel width (1152pt).
+				let unpinnedContainer = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1200, height: 760))
+				var unpinnedPres = SidebarPresentation()
+				unpinnedPres.hasActiveTab = true
+				unpinnedPres.togglePinned()
+				unpinnedPres.setHovered(true)
+				unpinnedContainer.apply(unpinnedPres, animated: false)
+				unpinnedContainer.sidebar.model.openLibrary(tab: .spaces)
+				unpinnedContainer.layoutSubtreeIfNeeded()
+				precondition(unpinnedContainer.presentation.libraryPresented && unpinnedContainer.presentation.libraryExpandsFullWindow)
+
+				// Pointer at x = 600 (inside 1152pt carousel, outside 280pt sidebar) -> dismissing clears hover!
+				unpinnedContainer.sidebar.recordPointerLocation(inWindow: NSPoint(x: 600, y: 380))
+				unpinnedContainer.sidebar.model.closeLibrary()
+				unpinnedContainer.layoutSubtreeIfNeeded()
+				precondition(!unpinnedContainer.presentation.hovered && !unpinnedContainer.presentation.visible,
+				             "closing unpinned Spaces Carousel with pointer at x=600 must clear hover and hide sidebar")
+
+				// Pointer at x = 120 (inside 280pt sidebar) -> dismissing retains hover!
+				unpinnedPres = unpinnedContainer.presentation
+				unpinnedPres.setHovered(true)
+				unpinnedContainer.apply(unpinnedPres, animated: false)
+				unpinnedContainer.sidebar.model.openLibrary(tab: .spaces)
+				unpinnedContainer.layoutSubtreeIfNeeded()
+				unpinnedContainer.sidebar.recordPointerLocation(inWindow: NSPoint(x: 120, y: 380))
+				unpinnedContainer.sidebar.model.closeLibrary()
+				unpinnedContainer.layoutSubtreeIfNeeded()
+				precondition(unpinnedContainer.presentation.hovered && unpinnedContainer.presentation.visible,
+				             "closing unpinned Spaces Carousel with pointer at x=120 inside target sidebar width must retain hover")
+
+				// Localized macOS screenshot prefixes classify properly as .screenshot.
+				precondition(LocalMediaScanner.classifyMediaKind(fileName: "\u{622A}\u{5C4F}2026-12-15 04.00.00.png", pathExtension: "png") == .screenshot)
+				precondition(LocalMediaScanner.classifyMediaKind(fileName: "\u{30B9}\u{30AF}\u{30EA}\u{30FC}\u{30F3}\u{30B7}\u{30E7}\u{30C3}\u{30C8} 2026-12-15.png", pathExtension: "png") == .screenshot)
+				precondition(LocalMediaScanner.classifyMediaKind(fileName: "Bildschirmfoto 2026-12-15.png", pathExtension: "png") == .screenshot)
+				precondition(LocalMediaScanner.classifyMediaKind(fileName: "Capture d\u{2019}\u{00E9}cran 2026-12-15.png", pathExtension: "png") == .screenshot)
+				precondition(LocalMediaScanner.classifyMediaKind(fileName: "CustomSnap 2026.png", pathExtension: "png", customScreenshotPrefix: "CustomSnap") == .screenshot)
+
+				// Toggling a folder in an inactive Space card does not switch active space.
+				let activeSpaceBeforeFolderToggle = coordinator.activeSpace?.id
+				let inactiveSpaceID = (activeSpaceBeforeFolderToggle == space1.id) ? space2.id : space1.id
+				let inactiveFolder = SidebarItemRecord(
+					profileID: profile.id,
+					spaceID: inactiveSpaceID,
+					section: .pinned,
+					kind: .folder,
+					title: "Inactive Folder",
+					isCollapsed: true,
+					sortOrder: 5
+				)
+				try! store.insertItem(inactiveFolder)
+				try! coordinator.reloadSnapshot()
+				layout.sidebar.model.toggleFolderCollapsed(inactiveFolder.id)
+				precondition(coordinator.activeSpace?.id == activeSpaceBeforeFolderToggle,
+				             "expanding/collapsing a folder preview inside an inactive space card must not switch active space")
+				precondition(coordinator.state.item(for: inactiveFolder.id)?.isCollapsed == false,
+				             "folder collapsed state must toggle in inactive space")
 
 				layout.sidebar.model.closeLibrary()
 				layout.layoutSubtreeIfNeeded()

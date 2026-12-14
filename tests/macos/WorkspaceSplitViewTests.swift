@@ -1582,14 +1582,65 @@ enum WorkspaceSplitViewTests {
 			precondition(lightPane.headerModel.resolvedHeaderTheme.isDarkSurface,
 			             "RI_THEME_COLOR_CHANGED with dark color must flip pane header to dark surface")
 
-			// 3. Navigation start clears cached pageThemeColor in WorkspaceSessionState and StagePaneView.
-			MockSplitSDK.emitTabString(RI_NAVIGATION_STARTED, tab: lightHandle, text: "https://light.example/next")
-			precondition(coordinator.pageThemeColor(for: pinnedLight.id) == nil,
-			             "RI_NAVIGATION_STARTED must clear pageThemeColor in WorkspaceSessionState")
-			precondition(lightPane.headerModel.pageThemeColor == nil,
-			             "RI_NAVIGATION_STARTED must clear pageThemeColor on StagePaneView")
+			// 3. SPA same-document navigation preserves pageThemeColor across RI_NAVIGATION_STARTED;
+			//    RI_NAVIGATION_FINISHED queries tab_get_theme_color and updates/clears accordingly;
+			//    RI_RENDERER_TERMINATED clears pageThemeColor.
+			let retainedColorBeforeSPA = coordinator.pageThemeColor(for: pinnedLight.id)
+			precondition(retainedColorBeforeSPA != nil)
+			MockSplitSDK.emitTabString(RI_NAVIGATION_STARTED, tab: lightHandle, text: "https://light.example/spa-route")
+			precondition(coordinator.pageThemeColor(for: pinnedLight.id) == retainedColorBeforeSPA,
+			             "RI_NAVIGATION_STARTED must preserve pageThemeColor during SPA navigation")
+			precondition(lightPane.headerModel.pageThemeColor == retainedColorBeforeSPA,
+			             "RI_NAVIGATION_STARTED must preserve StagePaneView pageThemeColor")
 
-			// 4. Re-applying color then unloading the pinned tab clears pageThemeColor on close.
+			// Same-document SPA finish with unchanged tab_get_theme_color keeps themed surface.
+			MockSplitSDK.themeColorsByTab[lightHandle] = (true, 16, 18, 24, 255)
+			MockSplitSDK.emitTabString(RI_NAVIGATION_FINISHED, tab: lightHandle, text: "https://light.example/spa-route")
+			precondition(coordinator.pageThemeColor(for: pinnedLight.id) != nil && lightPane.headerModel.resolvedHeaderTheme.isDarkSurface,
+			             "SPA RI_NAVIGATION_FINISHED must retain theme color from tab_get_theme_color")
+
+			// Cross-document finish to an unthemed page clears pageThemeColor via tab_get_theme_color.
+			MockSplitSDK.themeColorsByTab[lightHandle] = (false, 0, 0, 0, 0)
+			MockSplitSDK.emitTabString(RI_NAVIGATION_FINISHED, tab: lightHandle, text: "https://plain.example/")
+			precondition(coordinator.pageThemeColor(for: pinnedLight.id) == nil,
+			             "RI_NAVIGATION_FINISHED on unthemed document must clear pageThemeColor")
+			precondition(lightPane.headerModel.pageThemeColor == nil,
+			             "RI_NAVIGATION_FINISHED on unthemed document must clear StagePaneView pageThemeColor")
+
+			// Semi-transparent <meta name="theme-color"> composites over default surface instead of forcing alpha: 1.0,
+			// and active vs. inactive themed headers maintain distinct contrast.
+			let semiTransparentBlack = NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.2)
+			let compositedOnLight = StagePaneHeaderTheme.forPageThemeColor(
+				semiTransparentBlack,
+				isFocused: true,
+				fallbackColors: BrowserColors(isDark: false)
+			)
+			precondition(!compositedOnLight.isDarkSurface,
+			             "rgba(0,0,0,0.2) composited on light surface must remain a light surface, not forced opaque black")
+
+			let themedDark = NSColor(srgbRed: 0.10, green: 0.14, blue: 0.22, alpha: 1.0)
+			let activeThemedDark = StagePaneHeaderTheme.forPageThemeColor(themedDark, isFocused: true)
+			let inactiveThemedDark = StagePaneHeaderTheme.forPageThemeColor(themedDark, isFocused: false)
+			precondition(activeThemedDark.backgroundColor != inactiveThemedDark.backgroundColor,
+			             "focused and unfocused themed dark pane headers must preserve distinct background contrast")
+			precondition(activeThemedDark.borderColor != inactiveThemedDark.borderColor,
+			             "focused and unfocused themed dark pane headers must preserve distinct border contrast")
+
+			let themedLight = NSColor(srgbRed: 0.96, green: 0.94, blue: 0.90, alpha: 1.0)
+			let activeThemedLight = StagePaneHeaderTheme.forPageThemeColor(themedLight, isFocused: true)
+			let inactiveThemedLight = StagePaneHeaderTheme.forPageThemeColor(themedLight, isFocused: false)
+			precondition(activeThemedLight.backgroundColor != inactiveThemedLight.backgroundColor,
+			             "focused and unfocused themed light pane headers must preserve distinct background contrast")
+
+			// 4. Renderer termination and tab unloading clear pageThemeColor.
+			MockSplitSDK.emitThemeColor(tab: darkHandle, hasColor: true, r: 18, g: 20, b: 24, a: 255)
+			precondition(coordinator.pageThemeColor(for: pinnedDark.id) != nil)
+			MockSplitSDK.emit(RI_RENDERER_TERMINATED, tab: darkHandle, code: Int32(RI_RENDERER_EXIT_CRASHED.rawValue))
+			precondition(coordinator.pageThemeColor(for: pinnedDark.id) == nil,
+			             "RI_RENDERER_TERMINATED must clear pageThemeColor")
+			precondition(darkPane.headerModel.pageThemeColor == nil,
+			             "RI_RENDERER_TERMINATED must clear StagePaneView pageThemeColor")
+
 			MockSplitSDK.emitThemeColor(tab: darkHandle, hasColor: true, r: 18, g: 20, b: 24, a: 255)
 			precondition(coordinator.pageThemeColor(for: pinnedDark.id) != nil)
 			coordinator.closeLiveHandleOnly(for: pinnedDark.id)
@@ -1597,6 +1648,107 @@ enum WorkspaceSplitViewTests {
 			             "closing/unloading a tab must clear pageThemeColor from WorkspaceSessionState")
 			precondition(darkPane.headerModel.pageThemeColor == nil,
 			             "closing/unloading a pinned split tab must clear StagePaneView pageThemeColor")
+
+			// 5. Split View Cmd+T centers on the window while Cmd+L centers on the active split pane.
+			coordinator.perform(.newTab)
+			precondition(coordinator.layout.commandBarTargetPaneItemID == nil,
+			             "Cmd+T in horizontal Split View must not lock to a single split pane")
+			precondition(coordinator.layout.commandBar.targetHorizontalBounds == nil,
+			             "Cmd+T in horizontal Split View must center on the window")
+			coordinator.commandBarDismiss()
+
+			coordinator.perform(.editLocation)
+			precondition(coordinator.layout.commandBarTargetPaneItemID == coordinator.activeItem?.id,
+			             "Cmd+L in horizontal Split View must target the active split pane")
+			precondition(coordinator.layout.commandBar.targetHorizontalBounds != nil,
+			             "Cmd+L in horizontal Split View must center over the active split pane")
+			coordinator.commandBarDismiss()
+		}
+
+		// 6. Cross-profile stage split drop preserves pinned anchorURL and atomically supports Undo/Redo.
+		testCrossProfileStageSplitDropPreservesAnchorAndUndo()
+	}
+
+	static func testCrossProfileStageSplitDropPreservesAnchorAndUndo() {
+		MockSplitSDK.reset()
+		let store = try! WorkspaceStore.inMemory()
+		let profile1 = ProfileRecord(engineKey: "personal", name: "Personal", sortOrder: 0)
+		let profile2 = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 1)
+		let space1 = SpaceRecord(profileID: profile1.id, name: "Home", sortOrder: 0)
+		let space2 = SpaceRecord(profileID: profile2.id, name: "Work", sortOrder: 1)
+		try! store.createProfile(profile1)
+		try! store.createProfile(profile2)
+		try! store.createSpace(space1)
+		try! store.createSpace(space2)
+		try! store.setActiveSpace(id: space2.id)
+
+		let sourceToday = SidebarItemRecord(
+			profileID: profile1.id,
+			spaceID: space1.id,
+			section: .today,
+			kind: .tab,
+			title: "Draft Doc",
+			anchorURL: nil,
+			currentURL: "https://docs.personal.example/draft",
+			sortOrder: 0
+		)
+		let targetPinned = SidebarItemRecord(
+			profileID: profile2.id,
+			spaceID: space2.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Work Board",
+			anchorURL: "https://board.work.example/",
+			currentURL: "https://board.work.example/",
+			sortOrder: 0
+		)
+		try! store.insertItem(sourceToday)
+		try! store.insertItem(targetPinned)
+		try! store.setActiveItem(spaceID: space1.id, itemID: sourceToday.id)
+		try! store.setActiveItem(spaceID: space2.id, itemID: targetPinned.id)
+
+		var api = MockSplitSDK.makeAPI()
+		withUnsafePointer(to: &api) { ptr in
+			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { coordinator.stop() }
+			if let p2Handle = coordinator.profileHandle(for: profile2.id) {
+				var readyEvent = ri_event()
+				readyEvent.struct_size = UInt32(MemoryLayout<ri_event>.size)
+				readyEvent.type = RI_PROFILE_READY
+				readyEvent.profile = p2Handle
+				readyEvent.code = Int32(RI_OK.rawValue)
+				withUnsafePointer(to: &readyEvent) { MockSplitSDK.callback?(MockSplitSDK.context, $0) }
+			}
+
+			// Drop Profile 1 Today tab onto Profile 2 Pinned tab as a split pane.
+			coordinator.addItemToSplit(sourceToday.id, with: targetPinned.id, atSlotIndex: 1)
+			let moved = coordinator.state.item(for: sourceToday.id)!
+			precondition(moved.profileID == profile2.id && moved.spaceID == space2.id && moved.section == .pinned,
+			             "cross-profile stage split drop must move dragged tab into target profile/space/pinned section")
+			precondition(moved.anchorURL == "https://docs.personal.example/draft",
+			             "cross-profile stage split drop onto Pinned target must assign pinned anchorURL via performItemMove")
+			precondition(moved.splitGroupID != nil && moved.splitGroupID == coordinator.state.item(for: targetPinned.id)?.splitGroupID,
+			             "cross-profile stage split drop must join target split group")
+
+			// Single Undo dissolves split AND returns item to Profile 1 / Space 1 / Today with anchorURL == nil.
+			precondition(coordinator.undoWorkspaceAction(), "cross-profile stage split drop must be undoable")
+			let undone = coordinator.state.item(for: sourceToday.id)!
+			precondition(undone.splitGroupID == nil && coordinator.state.item(for: targetPinned.id)?.splitGroupID == nil,
+			             "undo must dissolve the split group")
+			precondition(undone.profileID == profile1.id && undone.spaceID == space1.id && undone.section == .today,
+			             "undo must restore item to original profile, space, and Today section")
+			precondition(undone.anchorURL == nil,
+			             "undo must restore original nil anchorURL")
+
+			// Single Redo moves item back to Profile 2 / Space 2 / Pinned with anchorURL and re-joins split group.
+			precondition(coordinator.redoWorkspaceAction(), "cross-profile stage split drop must be redoable")
+			let redone = coordinator.state.item(for: sourceToday.id)!
+			precondition(redone.profileID == profile2.id && redone.spaceID == space2.id && redone.section == .pinned,
+			             "redo must move item back to target profile, space, and Pinned section")
+			precondition(redone.anchorURL == "https://docs.personal.example/draft",
+			             "redo must restore pinned anchorURL")
+			precondition(redone.splitGroupID != nil && redone.splitGroupID == coordinator.state.item(for: targetPinned.id)?.splitGroupID,
+			             "redo must restore the split group")
 		}
 	}
 }

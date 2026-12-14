@@ -40,6 +40,15 @@ struct SplitUndoSnapshot: Equatable, Sendable {
 	var orderedMemberIDs: [UUID]
 }
 
+struct CrossSpaceSplitMoveUndo: Equatable, Sendable {
+	var itemID: UUID
+	var from: ItemLocation
+	var to: ItemLocation
+	var previousAnchorURL: String?
+	var newAnchorURL: String?
+	var previousSplitContext: SplitUndoSnapshot?
+}
+
 enum WorkspaceUndoEntry: Equatable, Sendable {
 	case closedTodayTab(
 		item: SidebarItemRecord,
@@ -77,12 +86,17 @@ enum WorkspaceUndoEntry: Equatable, Sendable {
 		wasActiveSpace: Bool,
 		splitGroups: [SplitGroupRecord] = []
 	)
-	case createdSplitGroup(group: SplitGroupRecord, memberIDs: [UUID])
+	case createdSplitGroup(
+		group: SplitGroupRecord,
+		memberIDs: [UUID],
+		priorMove: CrossSpaceSplitMoveUndo? = nil
+	)
 	case addedItemToSplit(
 		itemID: UUID,
 		previousGroup: SplitGroupRecord,
 		previousMemberIDs: [UUID],
-		insertionIndex: Int
+		insertionIndex: Int,
+		priorMove: CrossSpaceSplitMoveUndo? = nil
 	)
 	case dissolvedSplitGroup(group: SplitGroupRecord, memberIDs: [UUID])
 	case removedItemFromSplit(

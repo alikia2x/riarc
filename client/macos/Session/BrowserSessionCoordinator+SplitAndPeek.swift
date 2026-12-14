@@ -205,7 +205,6 @@ extension BrowserSessionCoordinator {
 			peek.isLoading = true
 			peek.loadProgress = 0.08
 			peek.pendingPermissions.removeAll()
-			peek.pageThemeColor = nil
 			if let startedURL = event.url.map({ String(cString: $0) }),
 			   !startedURL.isEmpty,
 			   !(startedURL == "about:blank" && !peek.url.isEmpty && peek.url != "about:blank") {
@@ -224,6 +223,12 @@ extension BrowserSessionCoordinator {
 				state.pendingNavigations.removeValue(forKey: event.tab)
 				updateUndockedDevToolsTitle(forTab: event.tab, url: finishedURL)
 			}
+			if sdkBridge.hasThemeColorAPI {
+				let (queried, status) = sdkBridge.queryThemeColor(forTab: event.tab)
+				if status == RI_OK {
+					peek.pageThemeColor = queried?.nsColor
+				}
+			}
 			state.activePeek = peek
 		case RI_TITLE_CHANGED:
 			if let textPtr = event.text {
@@ -234,7 +239,7 @@ extension BrowserSessionCoordinator {
 				}
 			}
 		case RI_FAVICON_CHANGED:
-			guard event.struct_size >= MemoryLayout<ri_event>.size else { return }
+			guard SDKBridge.eventHasFaviconFields(event) else { return }
 			if let bytes = event.favicon_png, event.favicon_png_size > 0 {
 				let data = Data(bytes: bytes, count: event.favicon_png_size)
 				peek.favicon = NSImage(data: data)
@@ -738,27 +743,34 @@ extension BrowserSessionCoordinator {
 		      dragged.spaceID != nil,
 		      target.spaceID != nil else { return }
 
+		if let existingGroup = state.splitGroup(forItem: targetItemID) {
+			let currentMembers = state.splitMembers(for: existingGroup.id)
+			guard currentMembers.count < SplitGroupRecord.maxPaneCount,
+			      !currentMembers.contains(where: { $0.id == itemID }) else { return }
+		}
+
 		do {
+			var priorMove: CrossSpaceSplitMoveUndo?
 			if dragged.profileID != target.profileID || dragged.spaceID != target.spaceID {
-				if dragged.profileID != target.profileID {
-					closeLiveHandleOnly(for: itemID)
-					for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == itemID {
-						state.pendingActivationItemIDs.removeValue(forKey: pid)
-					}
-					tabSleepManager.cancelProbe(for: itemID)
-					recoveryMonitor.clearState(for: itemID)
-					state.pendingScrollRestore.removeValue(forKey: itemID)
-					tabExemptions.removeValue(forKey: itemID)
-				}
-				try store.moveItem(
-					itemID: itemID,
+				if let moveEntry = try performItemMove(
+					dragged,
 					toSection: target.section,
 					spaceID: target.spaceID,
 					parentFolderID: target.parentFolderID,
 					index: nil,
-					targetProfileID: target.profileID
-				)
-				try reloadSnapshot()
+					targetProfileID: target.profileID,
+					assignAnchorIfMissing: target.section == .pinned,
+					recordUndo: false
+				), case let .movedItem(movedItemID, from, to, prevAnchor, newAnchor, prevSplit) = moveEntry {
+					priorMove = CrossSpaceSplitMoveUndo(
+						itemID: movedItemID,
+						from: from,
+						to: to,
+						previousAnchorURL: prevAnchor,
+						newAnchorURL: newAnchor,
+						previousSplitContext: prevSplit
+					)
+				}
 			}
 			if let existingGroup = state.splitGroup(forItem: targetItemID) {
 				let currentMembers = state.splitMembers(for: existingGroup.id)
@@ -773,7 +785,8 @@ extension BrowserSessionCoordinator {
 						itemID: itemID,
 						previousGroup: existingGroup,
 						previousMemberIDs: previousMembers,
-						insertionIndex: insertionIndex
+						insertionIndex: insertionIndex,
+						priorMove: priorMove
 					)
 				)
 			} else {
@@ -784,7 +797,13 @@ extension BrowserSessionCoordinator {
 					createdAt: now()
 				)
 				try reloadSnapshot()
-				undoStack.record(.createdSplitGroup(group: group, memberIDs: orderedIDs))
+				undoStack.record(
+					.createdSplitGroup(
+						group: group,
+						memberIDs: orderedIDs,
+						priorMove: priorMove
+					)
+				)
 			}
 			if let activeID = state.activeItem?.id,
 			   let activeGroup = state.splitGroup(forItem: activeID),

@@ -3,6 +3,142 @@ import QuickLookThumbnailing
 import SwiftUI
 import UniformTypeIdentifiers
 
+// MARK: - Async Local File Metadata & Icon Cache
+
+struct CachedLocalFileMetadata {
+	let exists: Bool
+	let modificationTimestamp: TimeInterval
+	let icon: NSImage?
+	let fetchedAt: Date
+}
+
+final class LocalFileMetadataCache {
+	static let shared = LocalFileMetadataCache()
+
+	private static let freshnessTTL: TimeInterval = 5.0
+	private let queue = DispatchQueue(label: "com.riarc.local-file-metadata", qos: .userInitiated)
+	private let lock = NSLock()
+	private struct InFlightRequest {
+		var includeIcon: Bool
+		var callbacks: [(CachedLocalFileMetadata) -> Void]
+	}
+
+	private var entries: [String: CachedLocalFileMetadata] = [:]
+	private var inFlightRequests: [String: InFlightRequest] = [:]
+
+	static func normalizedPath(_ rawPath: String) -> String {
+		let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return "" }
+		return (trimmed as NSString).standardizingPath
+	}
+
+	func cachedMetadata(forPath rawPath: String) -> CachedLocalFileMetadata? {
+		let path = Self.normalizedPath(rawPath)
+		guard !path.isEmpty else { return nil }
+		lock.lock()
+		defer { lock.unlock() }
+		return entries[path]
+	}
+
+	func cachedIcon(forPath rawPath: String) -> NSImage? {
+		cachedMetadata(forPath: rawPath)?.icon
+	}
+
+	func invalidate(path rawPath: String) {
+		let path = Self.normalizedPath(rawPath)
+		guard !path.isEmpty else { return }
+		lock.lock()
+		entries.removeValue(forKey: path)
+		lock.unlock()
+	}
+
+	func resolve(
+		path rawPath: String,
+		includeIcon: Bool = true,
+		forceRefresh: Bool = false,
+		completion: @escaping (CachedLocalFileMetadata) -> Void
+	) {
+		let path = Self.normalizedPath(rawPath)
+		guard !path.isEmpty else {
+			let empty = CachedLocalFileMetadata(
+				exists: false,
+				modificationTimestamp: 0,
+				icon: nil,
+				fetchedAt: Date()
+			)
+			DispatchQueue.main.async {
+				completion(empty)
+			}
+			return
+		}
+
+		lock.lock()
+		if !forceRefresh,
+		   let cached = entries[path],
+		   Date().timeIntervalSince(cached.fetchedAt) < Self.freshnessTTL,
+		   (!includeIcon || !cached.exists || cached.icon != nil) {
+			lock.unlock()
+			DispatchQueue.main.async {
+				completion(cached)
+			}
+			return
+		}
+		if var existing = inFlightRequests[path] {
+			existing.includeIcon = existing.includeIcon || includeIcon
+			existing.callbacks.append(completion)
+			inFlightRequests[path] = existing
+			lock.unlock()
+			return
+		}
+		inFlightRequests[path] = InFlightRequest(includeIcon: includeIcon, callbacks: [completion])
+		lock.unlock()
+
+		queue.async { [weak self] in
+			guard let self else { return }
+			let fm = FileManager.default
+			let exists = fm.fileExists(atPath: path)
+			let mtime: TimeInterval
+			var icon: NSImage?
+			if exists {
+				if let attrs = try? fm.attributesOfItem(atPath: path),
+				   let date = attrs[.modificationDate] as? Date {
+					mtime = date.timeIntervalSince1970
+				} else {
+					mtime = 0
+				}
+				self.lock.lock()
+				let shouldResolveIcon = self.inFlightRequests[path]?.includeIcon ?? includeIcon
+				self.lock.unlock()
+				icon = shouldResolveIcon ? NSWorkspace.shared.icon(forFile: path) : nil
+			} else {
+				mtime = 0
+				icon = nil
+			}
+			self.lock.lock()
+			let needsLateIcon = exists && icon == nil && (self.inFlightRequests[path]?.includeIcon == true)
+			self.lock.unlock()
+			if needsLateIcon {
+				icon = NSWorkspace.shared.icon(forFile: path)
+			}
+			let metadata = CachedLocalFileMetadata(
+				exists: exists,
+				modificationTimestamp: mtime,
+				icon: icon,
+				fetchedAt: Date()
+			)
+			self.lock.lock()
+			self.entries[path] = metadata
+			let callbacks = self.inFlightRequests.removeValue(forKey: path)?.callbacks ?? []
+			self.lock.unlock()
+			DispatchQueue.main.async {
+				for callback in callbacks {
+					callback(metadata)
+				}
+			}
+		}
+	}
+}
+
 // MARK: - QuickLook Thumbnail Cache & View
 
 final class QuickLookThumbnailCache {
@@ -14,62 +150,91 @@ final class QuickLookThumbnailCache {
 		return cache
 	}()
 
+	private var latestKeyByRequestDescriptor: [String: String] = [:]
 	private var inFlightCallbacks: [String: [(NSImage?) -> Void]] = [:]
+
+	static func requestDescriptor(path: String, size: CGSize, scale: CGFloat) -> String {
+		let normalized = LocalFileMetadataCache.normalizedPath(path)
+		return "\(normalized)|\(Int(size.width.rounded()))x\(Int(size.height.rounded()))@\(Int(max(1.0, scale).rounded()))"
+	}
+
+	static func cacheKey(path: String, modificationTimestamp mtime: TimeInterval, size: CGSize, scale: CGFloat) -> String {
+		let normalized = LocalFileMetadataCache.normalizedPath(path)
+		return "\(normalized)|\(Int(mtime))|\(Int(size.width.rounded()))x\(Int(size.height.rounded()))@\(Int(max(1.0, scale).rounded()))"
+	}
 
 	func cachedThumbnail(forKey key: String) -> NSImage? {
 		cache.object(forKey: key as NSString)
 	}
 
-	static func cacheKey(path: String, size: CGSize, scale: CGFloat) -> String {
-		let mtime: TimeInterval
-		if let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-		   let date = attrs[.modificationDate] as? Date {
-			mtime = date.timeIntervalSince1970
-		} else {
-			mtime = 0
+	func cachedThumbnail(forPath path: String, size: CGSize, scale: CGFloat) -> NSImage? {
+		let descriptor = Self.requestDescriptor(path: path, size: size, scale: scale)
+		guard let key = latestKeyByRequestDescriptor[descriptor] else {
+			return nil
 		}
-		return "\(path)|\(Int(mtime))|\(Int(size.width.rounded()))x\(Int(size.height.rounded()))@\(Int(scale.rounded()))"
+		return cache.object(forKey: key as NSString)
 	}
 
 	func requestThumbnail(
 		forPath path: String,
 		size: CGSize,
-		scale: CGFloat = NSScreen.main?.backingScaleFactor ?? 2.0,
+		scale: CGFloat,
 		completion: @escaping (NSImage?) -> Void
 	) {
-		let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard !trimmed.isEmpty, FileManager.default.fileExists(atPath: trimmed) else {
+		let trimmed = LocalFileMetadataCache.normalizedPath(path)
+		guard !trimmed.isEmpty else {
 			completion(nil)
 			return
 		}
-		let key = Self.cacheKey(path: trimmed, size: size, scale: scale)
-		if let cached = cache.object(forKey: key as NSString) {
-			completion(cached)
-			return
-		}
-		if inFlightCallbacks[key] != nil {
-			inFlightCallbacks[key]?.append(completion)
-			return
-		}
-		inFlightCallbacks[key] = [completion]
+		let normalizedScale = max(1.0, scale)
+		let descriptor = Self.requestDescriptor(path: trimmed, size: size, scale: normalizedScale)
 
-		let url = URL(fileURLWithPath: trimmed)
-		let request = QLThumbnailGenerator.Request(
-			fileAt: url,
-			size: size,
-			scale: max(1.0, scale),
-			representationTypes: .thumbnail
-		)
-		QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak self] representation, _ in
-			let image = representation?.nsImage
-			DispatchQueue.main.async {
-				guard let self else { return }
-				if let image {
-					self.cache.setObject(image, forKey: key as NSString)
-				}
-				let callbacks = self.inFlightCallbacks.removeValue(forKey: key) ?? []
-				for callback in callbacks {
-					callback(image)
+		LocalFileMetadataCache.shared.resolve(path: trimmed, includeIcon: false) { [weak self] metadata in
+			guard let self else {
+				completion(nil)
+				return
+			}
+			guard metadata.exists else {
+				self.latestKeyByRequestDescriptor.removeValue(forKey: descriptor)
+				completion(nil)
+				return
+			}
+			let key = Self.cacheKey(
+				path: trimmed,
+				modificationTimestamp: metadata.modificationTimestamp,
+				size: size,
+				scale: normalizedScale
+			)
+			if let cached = self.cache.object(forKey: key as NSString) {
+				self.latestKeyByRequestDescriptor[descriptor] = key
+				completion(cached)
+				return
+			}
+			if self.inFlightCallbacks[key] != nil {
+				self.inFlightCallbacks[key]?.append(completion)
+				return
+			}
+			self.inFlightCallbacks[key] = [completion]
+
+			let url = URL(fileURLWithPath: trimmed)
+			let request = QLThumbnailGenerator.Request(
+				fileAt: url,
+				size: size,
+				scale: normalizedScale,
+				representationTypes: .thumbnail
+			)
+			QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak self] representation, _ in
+				let image = representation?.nsImage
+				DispatchQueue.main.async {
+					guard let self else { return }
+					if let image {
+						self.cache.setObject(image, forKey: key as NSString)
+						self.latestKeyByRequestDescriptor[descriptor] = key
+					}
+					let callbacks = self.inFlightCallbacks.removeValue(forKey: key) ?? []
+					for callback in callbacks {
+						callback(image)
+					}
 				}
 			}
 		}
@@ -83,8 +248,9 @@ struct QuickLookThumbnailView: View {
 	var cornerRadius: CGFloat = 6
 	var fillAspect: Bool = false
 
+	@Environment(\.displayScale) private var displayScale
 	@State private var thumbnail: NSImage?
-	@State private var loadedPath: String = ""
+	@State private var loadedKey: String = ""
 
 	var body: some View {
 		Group {
@@ -122,23 +288,41 @@ struct QuickLookThumbnailView: View {
 		.onValueChange(of: filePath) { _ in
 			loadIfNeeded()
 		}
+		.onValueChange(of: displayScale) { _ in
+			loadIfNeeded()
+		}
 	}
 
 	private func loadIfNeeded() {
-		let trimmed = filePath.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard loadedPath != trimmed else { return }
-		loadedPath = trimmed
-		thumbnail = nil
-		guard !trimmed.isEmpty else { return }
-		let scale = NSScreen.main?.backingScaleFactor ?? 2.0
+		let trimmed = LocalFileMetadataCache.normalizedPath(filePath)
+		let effectiveScale = max(1.0, displayScale)
 		let requestSize = CGSize(width: max(32, size.width), height: max(32, size.height))
-		let key = QuickLookThumbnailCache.cacheKey(path: trimmed, size: requestSize, scale: scale)
-		if let cached = QuickLookThumbnailCache.shared.cachedThumbnail(forKey: key) {
-			thumbnail = cached
+		let descriptor = QuickLookThumbnailCache.requestDescriptor(
+			path: trimmed,
+			size: requestSize,
+			scale: effectiveScale
+		)
+		guard loadedKey != descriptor else { return }
+		loadedKey = descriptor
+		guard !trimmed.isEmpty else {
+			thumbnail = nil
 			return
 		}
-		QuickLookThumbnailCache.shared.requestThumbnail(forPath: trimmed, size: requestSize, scale: scale) { image in
-			if loadedPath == trimmed {
+		if let cached = QuickLookThumbnailCache.shared.cachedThumbnail(
+			forPath: trimmed,
+			size: requestSize,
+			scale: effectiveScale
+		) {
+			thumbnail = cached
+		} else {
+			thumbnail = nil
+		}
+		QuickLookThumbnailCache.shared.requestThumbnail(
+			forPath: trimmed,
+			size: requestSize,
+			scale: effectiveScale
+		) { image in
+			if loadedKey == descriptor {
 				thumbnail = image
 			}
 		}
@@ -196,12 +380,24 @@ struct LibraryQuickStackItem: Identifiable, Equatable, Sendable {
 	let isInProgress: Bool
 	let source: Source
 
+	var candidateFileURL: URL? {
+		switch source {
+		case .download(let record):
+			return record.completedFileURL
+		case .localMedia(let media):
+			return media.filePath.isEmpty ? nil : media.fileURL
+		}
+	}
+
 	var finderDragURL: URL? {
 		switch source {
 		case .download(let record):
 			return record.finderDragURL
 		case .localMedia(let media):
-			guard FileManager.default.fileExists(atPath: media.filePath) else { return nil }
+			guard !media.filePath.isEmpty,
+			      FileManager.default.fileExists(atPath: media.filePath) else {
+				return nil
+			}
 			return media.fileURL
 		}
 	}
@@ -282,18 +478,57 @@ enum LocalMediaScanner {
 		"mov", "mp4", "m4v", "webm"
 	]
 
-	static func classifyMediaKind(fileName: String, pathExtension ext: String) -> LocalMediaKind? {
+	private static let localizedScreenshotPrefixes: [String] = [
+		"screenshot ",
+		"screen shot ",
+		"cleanshot",
+		// Simplified & Traditional Chinese
+		"\u{622A}\u{5C4F}",
+		"\u{5C4F}\u{5E55}\u{5FEB}\u{7167}",
+		"\u{622A}\u{5716}",
+		"\u{87A2}\u{5E55}\u{622A}\u{5716}",
+		"\u{87A2}\u{5E55}\u{5FEB}\u{7167}",
+		// Japanese & Korean
+		"\u{30B9}\u{30AF}\u{30EA}\u{30FC}\u{30F3}\u{30B7}\u{30E7}\u{30C3}\u{30C8}",
+		"\u{C2A4}\u{D06C}\u{B9B0}\u{C0F7}",
+		// European macOS localized defaults
+		"bildschirmfoto ",
+		"capture d\u{2019}\u{00E9}cran ",
+		"capture d'\u{00E9}cran ",
+		"captura de pantalla ",
+		"captura de tela ",
+		"captura de ecr\u{00E3} ",
+		"istantanea schermo ",
+		"schermafbeelding ",
+		"sk\u{00E4}rmavbild ",
+		"skjermbilde ",
+		"sk\u{00E6}rmbillede ",
+		// Russian
+		"\u{0441}\u{043D}\u{0438}\u{043C}\u{043E}\u{043A} \u{044D}\u{043A}\u{0440}\u{0430}\u{043D}\u{0430} "
+	]
+
+	static func classifyMediaKind(
+		fileName: String,
+		pathExtension ext: String,
+		customScreenshotPrefix: String? = nil
+	) -> LocalMediaKind? {
 		let loweredExt = ext.lowercased()
 		if videoExtensions.contains(loweredExt) {
 			return .video
 		}
 		guard imageExtensions.contains(loweredExt) else { return nil }
 		let loweredName = fileName.lowercased()
-		if loweredName.hasPrefix("screenshot ")
-			|| loweredName.hasPrefix("screen shot ")
-			|| loweredName.contains("screenshot")
-			|| loweredName.hasPrefix("cleanshot") {
+		if loweredName.contains("screenshot")
+			|| localizedScreenshotPrefixes.contains(where: { loweredName.hasPrefix($0) }) {
 			return .screenshot
+		}
+		let configuredPrefix = customScreenshotPrefix
+			?? UserDefaults(suiteName: "com.apple.screencapture")?.string(forKey: "name")
+		if let configuredPrefix {
+			let trimmedPrefix = configuredPrefix.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+			if !trimmedPrefix.isEmpty && loweredName.hasPrefix(trimmedPrefix) {
+				return .screenshot
+			}
 		}
 		return .image
 	}
@@ -591,7 +826,7 @@ struct SidebarMediaView: View {
 							Text("Filter")
 								.font(.system(size: 12.5, weight: .medium))
 						}
-						.foregroundColor(selectedKinds.isEmpty ? primaryInk : primaryInk)
+						.foregroundColor(primaryInk)
 						.padding(.horizontal, 10)
 						.padding(.vertical, 7)
 						.background(
@@ -666,13 +901,18 @@ private struct MediaGridTileView: View {
 	let onReveal: () -> Void
 
 	@State private var hovered = false
+	@State private var resolvedIcon: NSImage?
+
+	private var fallbackIcon: NSImage {
+		resolvedIcon ?? DownloadFileIcon.typeIcon(forFileName: item.fileName)
+	}
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 4) {
 			ZStack(alignment: .topTrailing) {
 				QuickLookThumbnailView(
 					filePath: item.filePath,
-					fallbackIcon: NSWorkspace.shared.icon(forFile: item.filePath),
+					fallbackIcon: fallbackIcon,
 					size: CGSize(width: 110, height: 76),
 					cornerRadius: 8,
 					fillAspect: true
@@ -721,6 +961,25 @@ private struct MediaGridTileView: View {
 		.onHover { hovered = $0 }
 		.onDrag {
 			NSItemProvider(contentsOf: item.fileURL) ?? NSItemProvider()
+		}
+		.onAppear {
+			refreshFileIcon()
+		}
+		.onValueChange(of: item.filePath) { _ in
+			refreshFileIcon()
+		}
+	}
+
+	private func refreshFileIcon() {
+		let path = item.filePath
+		if let cached = LocalFileMetadataCache.shared.cachedIcon(forPath: path) {
+			resolvedIcon = cached
+			return
+		}
+		LocalFileMetadataCache.shared.resolve(path: path, includeIcon: true) { metadata in
+			if item.filePath == path {
+				resolvedIcon = metadata.icon
+			}
 		}
 	}
 }

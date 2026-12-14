@@ -61,23 +61,43 @@ enum DownloadKindFilter: String, CaseIterable, Identifiable, Equatable, Sendable
 }
 
 enum DownloadFileIcon {
+	private static let typeIconCacheLock = NSLock()
+	private static var typeIconsByExtension: [String: NSImage] = [:]
+	private static let genericDataIcon: NSImage = NSWorkspace.shared.icon(for: .data)
+
+	static func typeIcon(forFileName fileName: String) -> NSImage {
+		let ext = (fileName as NSString).pathExtension.lowercased()
+		guard !ext.isEmpty else {
+			return genericDataIcon
+		}
+		typeIconCacheLock.lock()
+		if let cached = typeIconsByExtension[ext] {
+			typeIconCacheLock.unlock()
+			return cached
+		}
+		typeIconCacheLock.unlock()
+
+		let resolved: NSImage
+		if let utType = UTType(filenameExtension: ext) {
+			resolved = NSWorkspace.shared.icon(for: utType)
+		} else {
+			resolved = genericDataIcon
+		}
+		typeIconCacheLock.lock()
+		typeIconsByExtension[ext] = resolved
+		typeIconCacheLock.unlock()
+		return resolved
+	}
+
 	static func icon(for record: DownloadRecord) -> NSImage {
 		icon(forPath: record.targetPath, fileName: record.fileName)
 	}
 
 	static func icon(forPath rawPath: String, fileName: String) -> NSImage {
-		let path = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
-		if !path.isEmpty && FileManager.default.fileExists(atPath: path) {
-			return NSWorkspace.shared.icon(forFile: path)
+		if let cached = LocalFileMetadataCache.shared.cachedIcon(forPath: rawPath) {
+			return cached
 		}
-		let ext = (fileName as NSString).pathExtension
-		if !ext.isEmpty, let utType = UTType(filenameExtension: ext) {
-			return NSWorkspace.shared.icon(for: utType)
-		}
-		if !path.isEmpty {
-			return NSWorkspace.shared.icon(forFile: path)
-		}
-		return NSWorkspace.shared.icon(for: .data)
+		return typeIcon(forFileName: fileName)
 	}
 }
 
@@ -333,9 +353,15 @@ private struct QuickStackRowView: View {
 	let onDismiss: () -> Void
 
 	@State private var hovered = false
+	@State private var fileExists = false
+	@State private var resolvedIcon: NSImage?
+
+	private var dragURL: URL? {
+		fileExists ? item.candidateFileURL : nil
+	}
 
 	private var canOpenOrDrag: Bool {
-		item.finderDragURL != nil
+		dragURL != nil
 	}
 
 	private var subtitle: String {
@@ -346,7 +372,7 @@ private struct QuickStackRowView: View {
 	}
 
 	private var fallbackIcon: NSImage {
-		DownloadFileIcon.icon(forPath: item.filePath, fileName: item.fileName)
+		resolvedIcon ?? DownloadFileIcon.typeIcon(forFileName: item.fileName)
 	}
 
 	var body: some View {
@@ -456,7 +482,30 @@ private struct QuickStackRowView: View {
 		)
 		.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 		.onHover { hovered = $0 }
-		.modifier(FinderURLDragModifier(url: item.finderDragURL))
+		.modifier(FinderURLDragModifier(url: dragURL))
+		.onAppear {
+			refreshFileMetadata()
+		}
+		.onValueChange(of: item.filePath) { _ in
+			refreshFileMetadata()
+		}
+		.onValueChange(of: item.isInProgress) { _ in
+			refreshFileMetadata()
+		}
+	}
+
+	private func refreshFileMetadata() {
+		let path = item.filePath
+		if let cached = LocalFileMetadataCache.shared.cachedMetadata(forPath: path) {
+			fileExists = cached.exists
+			resolvedIcon = cached.icon
+		}
+		LocalFileMetadataCache.shared.resolve(path: path, includeIcon: true) { metadata in
+			if item.filePath == path {
+				fileExists = metadata.exists
+				resolvedIcon = metadata.icon
+			}
+		}
 	}
 }
 
@@ -762,13 +811,19 @@ private struct FullDownloadRowView: View {
 	let onRemove: () -> Void
 
 	@State private var hovered = false
+	@State private var fileExists = false
+	@State private var resolvedIcon: NSImage?
 
-	private var fileExists: Bool {
-		!record.targetPath.isEmpty && FileManager.default.fileExists(atPath: record.targetPath)
+	private var dragURL: URL? {
+		fileExists ? record.completedFileURL : nil
 	}
 
 	private var canOpenOrDrag: Bool {
-		record.finderDragURL != nil
+		dragURL != nil
+	}
+
+	private var fallbackIcon: NSImage {
+		resolvedIcon ?? DownloadFileIcon.typeIcon(forFileName: record.fileName)
 	}
 
 	private var primaryInk: Color {
@@ -784,7 +839,7 @@ private struct FullDownloadRowView: View {
 			HStack(spacing: 10) {
 				QuickLookThumbnailView(
 					filePath: record.targetPath,
-					fallbackIcon: DownloadFileIcon.icon(for: record),
+					fallbackIcon: fallbackIcon,
 					size: CGSize(width: 30, height: 30),
 					cornerRadius: 5,
 					fillAspect: false
@@ -885,6 +940,29 @@ private struct FullDownloadRowView: View {
 		)
 		.contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 		.onHover { hovered = $0 }
-		.modifier(FinderURLDragModifier(url: record.finderDragURL))
+		.modifier(FinderURLDragModifier(url: dragURL))
+		.onAppear {
+			refreshFileMetadata()
+		}
+		.onValueChange(of: record.targetPath) { _ in
+			refreshFileMetadata()
+		}
+		.onValueChange(of: record.state) { _ in
+			refreshFileMetadata()
+		}
+	}
+
+	private func refreshFileMetadata() {
+		let path = record.targetPath
+		if let cached = LocalFileMetadataCache.shared.cachedMetadata(forPath: path) {
+			fileExists = cached.exists
+			resolvedIcon = cached.icon
+		}
+		LocalFileMetadataCache.shared.resolve(path: path, includeIcon: true) { metadata in
+			if record.targetPath == path {
+				fileExists = metadata.exists
+				resolvedIcon = metadata.icon
+			}
+		}
 	}
 }

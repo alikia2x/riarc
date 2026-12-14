@@ -219,6 +219,9 @@ final class ArcLayoutContainerView: NSView {
             guard let self else { return }
             self.layoutBezelProgressView()
             self.syncCommandBarTargetHorizontalBounds()
+            if self.stage.permissionModel.isPresented {
+                self.syncPermissionPopover()
+            }
         }
         stage.onBackdropVisibilityChanged = { [weak self] in
             self?.syncStageChromeVisibility()
@@ -472,6 +475,28 @@ final class ArcLayoutContainerView: NSView {
     }
 
     func resolvePermissionPopoverAnchor(requestingItemID: UUID? = nil) -> (view: NSView?, rect: NSRect?) {
+        if stage.peekModel.isPresented {
+            let peekCard = stage.peekContainerView.cardClipView
+            if !peekCard.isHiddenOrHasHiddenAncestor,
+               peekCard.bounds.width > 0,
+               peekCard.bounds.height > 0 {
+                let topBarHeight = min(StagePeekContainerView.topBarHeight, peekCard.bounds.height)
+                let peekRect = NSRect(
+                    x: 16,
+                    y: max(0, peekCard.bounds.maxY - topBarHeight),
+                    width: 24,
+                    height: max(1, topBarHeight)
+                )
+                return (peekCard, peekRect)
+            }
+            let fallbackRect = NSRect(
+                x: 24,
+                y: max(0, stage.bounds.maxY - 6),
+                width: 24,
+                height: 6
+            )
+            return (stage, fallbackRect)
+        }
         let targetItemID = requestingItemID ?? stage.permissionPromptItemID
         if stage.isSplitMode {
             let pane = targetItemID.flatMap { stage.paneView(for: $0) }
@@ -494,8 +519,7 @@ final class ArcLayoutContainerView: NSView {
                 }
             }
         }
-        if !stage.peekModel.isPresented,
-           presentation.visible,
+        if presentation.visible,
            let sidebarAnchor = sidebar.model.siteControlsAnchorView,
            !sidebarAnchor.isHiddenOrHasHiddenAncestor {
             return (sidebarAnchor, nil)
@@ -526,19 +550,16 @@ final class ArcLayoutContainerView: NSView {
 
     func syncCommandBarTargetHorizontalBounds() {
         guard !commandBar.isHidden,
+              !commandBar.model.newTab,
               stage.isSplitMode,
-              stage.splitOrientation == .horizontal else {
+              stage.splitOrientation == .horizontal,
+              let targetPaneID = commandBarTargetPaneItemID,
+              let targetPane = stage.paneView(for: targetPaneID),
+              let paneFrame = stage.paneFrame(for: targetPane.itemID, in: self) else {
             commandBar.setTargetHorizontalBounds(nil)
             return
         }
-        let targetPane = commandBarTargetPaneItemID.flatMap { stage.paneView(for: $0) }
-            ?? stage.paneViews.first(where: { $0.headerModel.isFocused })
-            ?? stage.paneViews.first
-        if let targetPane, let paneFrame = stage.paneFrame(for: targetPane.itemID, in: self) {
-            commandBar.setTargetHorizontalBounds(paneFrame)
-        } else {
-            commandBar.setTargetHorizontalBounds(nil)
-        }
+        commandBar.setTargetHorizontalBounds(paneFrame)
     }
 
     private func configureToastView() {
@@ -827,12 +848,18 @@ final class ArcLayoutContainerView: NSView {
                 dockingAnimation = nil
                 if allowAnimation {
                     let start = dockingProgress
-                    let animation = SidebarDockingAnimation { [weak self] progress in
+                    let animation = SidebarDockingAnimation(update: { [weak self] progress in
                         guard let self else { return }
                         self.dockingProgress = start + (targetDocking - start) * progress
                         self.needsLayout = true
                         self.layoutSubtreeIfNeeded()
-                    }
+                    }, onEnd: { [weak self] finished in
+                        guard let self, self.dockingAnimation === finished else { return }
+                        self.dockingAnimation = nil
+                        self.dockingProgress = self.presentation.effectiveStageDocked ? 1 : 0
+                        self.needsLayout = true
+                        self.layoutSubtreeIfNeeded()
+                    })
                     dockingAnimation = animation
                     animation.start()
                 } else {
@@ -844,7 +871,7 @@ final class ArcLayoutContainerView: NSView {
                 libraryAnimation = nil
                 if allowAnimation && bounds.width > 0 {
                     let startWidth = previousWidth
-                    let animation = SidebarDockingAnimation(duration: 0.24) { [weak self] progress in
+                    let animation = SidebarDockingAnimation(duration: 0.24, update: { [weak self] progress in
                         guard let self else { return }
                         let latestTarget = self.presentation.effectiveWidth(
                             containerWidth: self.bounds.width > 0 ? self.bounds.width : nil
@@ -852,7 +879,15 @@ final class ArcLayoutContainerView: NSView {
                         self.animatedSidebarWidth = startWidth + (latestTarget - startWidth) * progress
                         self.needsLayout = true
                         self.layoutSubtreeIfNeeded()
-                    }
+                    }, onEnd: { [weak self] finished in
+                        guard let self, self.libraryAnimation === finished else { return }
+                        self.libraryAnimation = nil
+                        self.animatedSidebarWidth = self.presentation.effectiveWidth(
+                            containerWidth: self.bounds.width > 0 ? self.bounds.width : nil
+                        )
+                        self.needsLayout = true
+                        self.layoutSubtreeIfNeeded()
+                    })
                     libraryAnimation = animation
                     animation.start()
                 } else {
@@ -893,8 +928,11 @@ final class ArcLayoutContainerView: NSView {
             presented,
             expandsFullWindow: presented ? sidebar.model.selectedLibraryTab.expandsFullWindow : false
         )
-        if !presented && !p.pinned && p.hasActiveTab {
-            p.setHovered(false)
+        if !presented && !p.pinned && p.hasActiveTab && p.hovered {
+            let targetWidth = p.effectiveWidth(containerWidth: bounds.width > 0 ? bounds.width : nil)
+            if !sidebar.shouldRetainHover(forTargetSidebarWidth: targetWidth) {
+                p.setHovered(false)
+            }
         }
         apply(p, animated: window?.isVisible == true)
     }
@@ -1100,12 +1138,19 @@ final class ArcLayoutContainerView: NSView {
     }
 }
 
-private final class SidebarDockingAnimation: NSAnimation {
+private final class SidebarDockingAnimation: NSAnimation, NSAnimationDelegate {
     private let update: (CGFloat) -> Void
+    private let onEnd: ((SidebarDockingAnimation) -> Void)?
 
-    init(duration: TimeInterval = 0.28, update: @escaping (CGFloat) -> Void) {
+    init(
+        duration: TimeInterval = 0.28,
+        update: @escaping (CGFloat) -> Void,
+        onEnd: ((SidebarDockingAnimation) -> Void)? = nil
+    ) {
         self.update = update
+        self.onEnd = onEnd
         super.init(duration: duration, animationCurve: .easeInOut)
+        self.delegate = self
         animationBlockingMode = .nonblocking
         frameRate = 60
     }
@@ -1119,6 +1164,13 @@ private final class SidebarDockingAnimation: NSAnimation {
     func applyStep(_ progress: CGFloat) {
         stop()
         currentProgress = NSAnimation.Progress(progress)
+        if progress >= 1 {
+            onEnd?(self)
+        }
+    }
+
+    func animationDidEnd(_ animation: NSAnimation) {
+        onEnd?(self)
     }
 }
 

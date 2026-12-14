@@ -798,7 +798,7 @@ public func riarcClientStop() {
 
 let receiveOmnibar: ri_omnibar_callback = { context, snapshot in
 	guard let context, let snapshot else { return }
-	Unmanaged<BrowserSessionCoordinator>.fromOpaque(context).takeUnretainedValue().receiveCompletion(snapshot.pointee)
+	Unmanaged<BrowserSessionCoordinator>.fromOpaque(context).takeUnretainedValue().receiveCompletion(snapshot)
 }
 
 let receiveHistoryPage: ri_history_callback = { context, page in

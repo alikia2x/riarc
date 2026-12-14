@@ -870,14 +870,21 @@ enum CommandBarTests {
 
 			precondition(model.inlineCompletionSuffix == "ka.a2x.im",
 			             "SDK inline_autocompletion must drive inlineCompletionSuffix")
+
+			// History match falls back to clock when no site favicon is cached, and prefers cached site favicon once available.
+			precondition(model.resolvedLeadingIcon == .symbol("clock"),
+			             "RI_OMNIBAR_CATEGORY_HISTORY without cached favicon must fall back to clock leading icon")
+
 			let favImg = NSImage(data: makeTestPNG())!
 			model.setFavicon(favImg, for: "https://waka.a2x.im/")
 			model.setFavicon(favImg, for: "https://wakapi.dev/")
 			model.setFavicon(favImg, for: "https://bookmark.example/")
 
-			// History match -> clock leading icon.
-			precondition(model.resolvedLeadingIcon == .symbol("clock"),
-			             "RI_OMNIBAR_CATEGORY_HISTORY must map to clock leading icon")
+			if case .favicon(let histFav) = model.resolvedLeadingIcon {
+				precondition(histFav === favImg, "RI_OMNIBAR_CATEGORY_HISTORY must prefer cached site favicon over clock")
+			} else {
+				preconditionFailure("expected .favicon for RI_OMNIBAR_CATEGORY_HISTORY when favicon is cached")
+			}
 
 			// Search match -> magnifyingglass leading icon.
 			model.select(1)
@@ -899,6 +906,121 @@ enum CommandBarTests {
 			} else {
 				preconditionFailure("expected .favicon for RI_OMNIBAR_CATEGORY_BOOKMARK")
 			}
+
+			// Backspace rejecting inline completion suffix must submit/search typed query instead of navigating to rejected URL.
+			model.textChanged("wa", isDeleting: false)
+			model.update(
+				[
+					CommandBarSuggestion(
+						title: "Wakapi",
+						detail: "waka.a2x.im",
+						isSearch: false,
+						faviconKey: "https://waka.a2x.im/",
+						fillIntoEdit: "https://waka.a2x.im/",
+						inlineAutocompletion: "ka.a2x.im",
+						matchCategory: .history
+					),
+					CommandBarSuggestion(
+						title: "wa",
+						detail: "",
+						isSearch: true,
+						fillIntoEdit: "wa",
+						inlineAutocompletion: "",
+						matchCategory: .search
+					),
+				],
+				selected: 0,
+				preserveExplicitSelection: false
+			)
+			precondition(model.inlineCompletionSuffix == "ka.a2x.im")
+			model.textChanged("wa", isDeleting: true)
+			precondition(model.inlineCompletionSuffix.isEmpty && model.didRejectInlineCompletion,
+			             "Backspace rejecting inline completion suffix must clear suffix and mark rejection")
+			CommandBarMockSDK.acceptedCandidateIDs.removeAll()
+			model.submit()
+			precondition(CommandBarMockSDK.acceptedCandidateIDs.last == 2,
+			             "pressing Enter after Backspace-rejecting inline completion must submit search candidate (id=2), not rejected URL (id=1); got \(CommandBarMockSDK.acceptedCandidateIDs)")
+
+			// Backspace-reject without any omnibar search candidate falls back to searching typed query.
+			coordinator.perform(.newTab)
+			model.textChanged("git", isDeleting: false)
+			let reqGit = CommandBarMockSDK.omnibarQueries.last!.requestID
+			CommandBarMockSDK.emitOmnibarSnapshotWithMetadata(
+				session: omnibarSession,
+				requestID: reqGit,
+				generation: 1,
+				candidates: [
+					(
+						id: 50,
+						url: "https://github.com/",
+						contents: "github.com",
+						description: "GitHub",
+						fillIntoEdit: "https://github.com/",
+						isDefault: true,
+						isSearch: false,
+						inlineAutocompletion: "hub.com",
+						category: RI_OMNIBAR_CATEGORY_URL
+					),
+				],
+				done: true
+			)
+			precondition(model.inlineCompletionSuffix == "hub.com")
+			model.textChanged("git", isDeleting: true)
+			CommandBarMockSDK.acceptedCandidateIDs.removeAll()
+			CommandBarMockSDK.createdTabURLs.removeAll()
+			model.submit()
+			precondition(CommandBarMockSDK.acceptedCandidateIDs.isEmpty,
+			             "rejected URL candidate must not be accepted via omnibar_accept")
+			precondition(CommandBarMockSDK.createdTabURLs.last == "https://www.google.com/search?q=git",
+			             "rejected inline completion without omnibar search candidate must fall back to search URL; got \(CommandBarMockSDK.createdTabURLs)")
+
+			// Caret movement / mid-text click clearing inline completion.
+			coordinator.perform(.newTab)
+			model.textChanged("wa", isDeleting: false)
+			let reqCaret = CommandBarMockSDK.omnibarQueries.last!.requestID
+			CommandBarMockSDK.emitOmnibarSnapshotWithMetadata(
+				session: omnibarSession,
+				requestID: reqCaret,
+				generation: 1,
+				candidates: [
+					(
+						id: 60,
+						url: "https://waka.a2x.im/",
+						contents: "waka.a2x.im",
+						description: "Wakapi",
+						fillIntoEdit: "https://waka.a2x.im/",
+						isDefault: true,
+						isSearch: false,
+						inlineAutocompletion: "ka.a2x.im",
+						category: RI_OMNIBAR_CATEGORY_URL
+					),
+				],
+				done: true
+			)
+			precondition(model.inlineCompletionSuffix == "ka.a2x.im")
+			model.clearInlineCompletion()
+			precondition(model.inlineCompletionSuffix.isEmpty && model.didRejectInlineCompletion,
+			             "clearInlineCompletion must drop inline suffix and mark inline completion rejected")
+
+			// Unicode case-folding slicing must never crash or mis-slice on Turkish dotted I or German eszett.
+			let turkishSuffix = CommandBarInlineAutocomplete.suffix(
+				for: "i\u{0307}st",
+				fillIntoEdit: "https://\u{0130}stanbul.example/"
+			)
+			precondition(turkishSuffix == "anbul.example" || turkishSuffix == nil,
+			             "Unicode case-folding prefix matching must slice safely via String.Index")
+			let germanSuffix = CommandBarInlineAutocomplete.suffix(
+				for: "stra\u{00DF}",
+				fillIntoEdit: "https://STRASSE.example/"
+			)
+			precondition(germanSuffix == "E.example" || germanSuffix == nil,
+			             "German eszett case-folding must never crash or slice out of bounds")
+			let standardMixedCase = CommandBarInlineAutocomplete.suffix(
+				for: "GiT",
+				fillIntoEdit: "https://GitHub.com/"
+			)
+			precondition(standardMixedCase == "Hub.com",
+			             "case-insensitive prefix matching must preserve original candidate casing; got \(String(describing: standardMixedCase))")
 
 			// Explicit empty inline_autocompletion from Chromium prevents heuristic completion.
 			model.textChanged("wak", isDeleting: false)
@@ -969,6 +1091,87 @@ enum CommandBarTests {
 			             "when RI_CAP_OMNIBAR_METADATA is absent, candidate metadata must not be read")
 			precondition(model.inlineCompletionSuffix == "ka.a2x.im",
 			             "without RI_CAP_OMNIBAR_METADATA, client must fall back to fill_into_edit suffix")
+
+			// 2c. Exact pre-extension C ABI layout (truncated ri_omnibar_snapshot + 2 pre-extension 48-byte candidates)
+			// must parse all candidates cleanly without overreading past struct bounds.
+			model.textChanged("ex", isDeleting: false)
+			let reqLegacy = CommandBarMockSDK.omnibarQueries.last!.requestID
+			let preExtCandidateSize = MemoryLayout<ri_omnibar_candidate>.offset(of: \.inline_autocompletion)!
+			let preExtSnapshotSize = MemoryLayout<ri_omnibar_snapshot>.offset(of: \.struct_size)!
+			let candBuf = UnsafeMutableRawPointer.allocate(byteCount: preExtCandidateSize * 2, alignment: 8)
+			defer { candBuf.deallocate() }
+			candBuf.initializeMemory(as: UInt8.self, repeating: 0, count: preExtCandidateSize * 2)
+
+			let snapBuf = UnsafeMutableRawPointer.allocate(byteCount: preExtSnapshotSize, alignment: 8)
+			defer { snapBuf.deallocate() }
+			snapBuf.initializeMemory(as: UInt8.self, repeating: 0, count: preExtSnapshotSize)
+
+			"https://first.example/".withCString { cURL1 in
+				"first.example".withCString { cCont1 in
+					"First Legacy".withCString { cDesc1 in
+						"https://second.example/".withCString { cURL2 in
+							"second.example".withCString { cCont2 in
+								"Second Legacy".withCString { cDesc2 in
+									let idOff = MemoryLayout<ri_omnibar_candidate>.offset(of: \.candidate_id)!
+									let urlOff = MemoryLayout<ri_omnibar_candidate>.offset(of: \.url)!
+									let contOff = MemoryLayout<ri_omnibar_candidate>.offset(of: \.contents)!
+									let descOff = MemoryLayout<ri_omnibar_candidate>.offset(of: \.description)!
+									let fillOff = MemoryLayout<ri_omnibar_candidate>.offset(of: \.fill_into_edit)!
+									let defOff = MemoryLayout<ri_omnibar_candidate>.offset(of: \.is_default)!
+									let searchOff = MemoryLayout<ri_omnibar_candidate>.offset(of: \.is_search)!
+
+									candBuf.storeBytes(of: UInt64(101), toByteOffset: idOff, as: UInt64.self)
+									candBuf.storeBytes(of: cURL1, toByteOffset: urlOff, as: UnsafePointer<CChar>?.self)
+									candBuf.storeBytes(of: cCont1, toByteOffset: contOff, as: UnsafePointer<CChar>?.self)
+									candBuf.storeBytes(of: cDesc1, toByteOffset: descOff, as: UnsafePointer<CChar>?.self)
+									candBuf.storeBytes(of: cURL1, toByteOffset: fillOff, as: UnsafePointer<CChar>?.self)
+									candBuf.storeBytes(of: Int32(1), toByteOffset: defOff, as: Int32.self)
+									candBuf.storeBytes(of: Int32(0), toByteOffset: searchOff, as: Int32.self)
+
+									let cand2 = candBuf.advanced(by: preExtCandidateSize)
+									cand2.storeBytes(of: UInt64(102), toByteOffset: idOff, as: UInt64.self)
+									cand2.storeBytes(of: cURL2, toByteOffset: urlOff, as: UnsafePointer<CChar>?.self)
+									cand2.storeBytes(of: cCont2, toByteOffset: contOff, as: UnsafePointer<CChar>?.self)
+									cand2.storeBytes(of: cDesc2, toByteOffset: descOff, as: UnsafePointer<CChar>?.self)
+									cand2.storeBytes(of: cURL2, toByteOffset: fillOff, as: UnsafePointer<CChar>?.self)
+									cand2.storeBytes(of: Int32(0), toByteOffset: defOff, as: Int32.self)
+									cand2.storeBytes(of: Int32(0), toByteOffset: searchOff, as: Int32.self)
+
+									snapBuf.storeBytes(of: omnibarSession, toByteOffset: MemoryLayout<ri_omnibar_snapshot>.offset(of: \.session)!, as: ri_handle.self)
+									snapBuf.storeBytes(of: reqLegacy, toByteOffset: MemoryLayout<ri_omnibar_snapshot>.offset(of: \.request_id)!, as: UInt64.self)
+									snapBuf.storeBytes(of: UInt64(1), toByteOffset: MemoryLayout<ri_omnibar_snapshot>.offset(of: \.generation)!, as: UInt64.self)
+									snapBuf.storeBytes(
+										of: candBuf.assumingMemoryBound(to: ri_omnibar_candidate.self),
+										toByteOffset: MemoryLayout<ri_omnibar_snapshot>.offset(of: \.candidates)!,
+										as: UnsafePointer<ri_omnibar_candidate>?.self
+									)
+									snapBuf.storeBytes(of: 2, toByteOffset: MemoryLayout<ri_omnibar_snapshot>.offset(of: \.count)!, as: Int.self)
+									snapBuf.storeBytes(of: Int32(1), toByteOffset: MemoryLayout<ri_omnibar_snapshot>.offset(of: \.done)!, as: Int32.self)
+
+									CommandBarMockSDK.omnibarCallback?(
+										CommandBarMockSDK.omnibarContext,
+										snapBuf.assumingMemoryBound(to: ri_omnibar_snapshot.self)
+									)
+								}
+							}
+						}
+					}
+				}
+			}
+			precondition(model.snapshot.suggestions.count == 2,
+			             "pre-extension 48-byte candidate stride must parse both candidates cleanly; got \(model.snapshot.suggestions.count)")
+			precondition(model.snapshot.suggestions[0].title == "First Legacy"
+				&& model.snapshot.suggestions[1].title == "Second Legacy",
+			             "pre-extension candidate stride must read second candidate at offsetof(inline_autocompletion) without corruption")
+
+			// 2d. RI_FAVICON_CHANGED from an older engine whose struct_size ends at favicon_png_size (< sizeof(ri_event))
+			// must still be accepted via field-offset check.
+			var oldFavEvent = ri_event()
+			oldFavEvent.struct_size = UInt32(MemoryLayout<ri_event>.offset(of: \.favicon_png_size)! + MemoryLayout<Int>.size)
+			oldFavEvent.type = RI_FAVICON_CHANGED
+			precondition(Int(oldFavEvent.struct_size) < MemoryLayout<ri_event>.size)
+			precondition(SDKBridge.eventHasFaviconFields(oldFavEvent),
+			             "older engine ri_event covering favicon_png_size must pass field-offset guard")
 		}
 	}
 }
@@ -981,6 +1184,7 @@ private enum CommandBarMockSDK {
 	static var nextHandle: ri_handle = 500
 	static var omnibarQueries: [(session: ri_handle, requestID: UInt64, text: String)] = []
 	static var acceptedCandidateIDs: [UInt64] = []
+	static var createdTabURLs: [String] = []
 	static var reportedCapabilities: UInt64? = nil
 
 	static func reset() {
@@ -991,6 +1195,7 @@ private enum CommandBarMockSDK {
 		nextHandle = 500
 		omnibarQueries = []
 		acceptedCandidateIDs = []
+		createdTabURLs = []
 		reportedCapabilities = nil
 	}
 
@@ -1070,6 +1275,8 @@ private enum CommandBarMockSDK {
 			snap.done = done ? 1 : 0
 			snap.candidates = buffer.baseAddress
 			snap.count = buffer.count
+			snap.struct_size = UInt32(MemoryLayout<ri_omnibar_snapshot>.size)
+			snap.candidate_struct_size = UInt32(MemoryLayout<ri_omnibar_candidate>.size)
 			withUnsafePointer(to: &snap) { omnibarCallback?(omnibarContext, $0) }
 		}
 	}
@@ -1193,7 +1400,10 @@ private enum CommandBarMockSDK {
 		}
 		api.favicon_close = { _ in RI_OK }
 		api.favicon_query = { _, _, _ in RI_OK }
-		api.tab_create = { _, _, out in
+		api.tab_create = { _, url, out in
+			if let url {
+				CommandBarMockSDK.createdTabURLs.append(String(cString: url))
+			}
 			let handle = CommandBarMockSDK.nextHandle
 			CommandBarMockSDK.nextHandle += 1
 			out?.pointee = handle

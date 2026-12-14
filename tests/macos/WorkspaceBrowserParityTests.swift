@@ -763,6 +763,136 @@ enum WorkspaceBrowserParityTests {
 			"non-flipped AppKit anchor must open popover below on .minY"
 		)
 
+		// Peek permission prompt over Split View must anchor to the Peek sheet, NOT a background split pane.
+		container.stage.setPeekPresented(
+			true,
+			url: "https://peek.example/",
+			title: "Peek Site",
+			isLoading: false,
+			loadProgress: 1.0,
+			canGoBack: false,
+			canGoForward: false,
+			favicon: nil,
+			canOpenInSplit: true
+		)
+		container.layoutSubtreeIfNeeded()
+		let peekAnchor = container.resolvePermissionPopoverAnchor(requestingItemID: nil)
+		precondition(peekAnchor.view === container.stage.peekContainerView.cardClipView,
+		             "Peek permission prompt over Split View must anchor to Peek cardClipView, not a background split pane")
+		container.stage.setPeekPresented(false)
+
+		// Window-scoped key handling, adaptive Light/Dark appearance, and zero-thrash split repositioning.
+		let offscreenHostWindow = NSWindow(
+			contentRect: NSRect(x: -4000, y: -4000, width: 640, height: 480),
+			styleMask: [.titled, .closable],
+			backing: .buffered,
+			defer: false
+		)
+		let hostContainer = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+		let anchorButton = NSView(frame: NSRect(x: 200, y: 420, width: 24, height: 22))
+		hostContainer.addSubview(anchorButton)
+		offscreenHostWindow.contentView = hostContainer
+		offscreenHostWindow.orderBack(nil)
+		defer { offscreenHostWindow.orderOut(nil) }
+
+		let permModel = StagePermissionBannerModel()
+		permModel.prompt = notifPrompt
+		var capturedDecisions: [(UInt64, ri_permission_decision)] = []
+		permModel.onRespond = { reqID, decision in
+			capturedDecisions.append((reqID, decision))
+		}
+		let popoverController = StagePermissionPopoverController()
+		defer { popoverController.dismiss() }
+
+		popoverController.sync(
+			prompt: notifPrompt,
+			model: permModel,
+			anchorView: anchorButton,
+			anchorRect: NSRect(x: 0, y: 0, width: 24, height: 22)
+		)
+		precondition(popoverController.isPopoverShown, "permission popover must open on visible offscreen window")
+		precondition(popoverController.popoverAppearance == nil,
+		             "permission popover must adapt to system Light/Dark appearance instead of hardcoded .darkAqua")
+		precondition(popoverController.showCount == 1)
+
+		// Repositioning on the same anchor view (e.g. split divider drag / resize) must NOT close/reopen the popover.
+		popoverController.sync(
+			prompt: notifPrompt,
+			model: permModel,
+			anchorView: anchorButton,
+			anchorRect: NSRect(x: 4, y: 0, width: 24, height: 22)
+		)
+		precondition(popoverController.isPopoverShown && popoverController.showCount == 1,
+		             "repositioning permission popover on same anchor must update positioningRect without close/reopen thrash")
+
+		// Key events targeting the main browser window (e.g. Chromium web inputs) must NOT be intercepted!
+		let mainWindowReturn = NSEvent.keyEvent(
+			with: .keyDown,
+			location: .zero,
+			modifierFlags: [],
+			timestamp: 0,
+			windowNumber: offscreenHostWindow.windowNumber,
+			context: nil,
+			characters: "\r",
+			charactersIgnoringModifiers: "\r",
+			isARepeat: false,
+			keyCode: 36
+		)!
+		precondition(popoverController.handleKeyEvent(mainWindowReturn) === mainWindowReturn,
+		             "Return key in main browser window must pass through untouched to Chromium")
+		precondition(capturedDecisions.isEmpty, "main window Return must not respond to permission popover")
+
+		let mainWindowTab = NSEvent.keyEvent(
+			with: .keyDown,
+			location: .zero,
+			modifierFlags: [],
+			timestamp: 0,
+			windowNumber: offscreenHostWindow.windowNumber,
+			context: nil,
+			characters: "\t",
+			charactersIgnoringModifiers: "\t",
+			isARepeat: false,
+			keyCode: 48
+		)!
+		precondition(popoverController.handleKeyEvent(mainWindowTab) === mainWindowTab,
+		             "Tab key in main browser window must pass through untouched")
+		precondition(permModel.focusedButton == .notNow)
+
+		// Key events targeting the popover's own window ARE handled.
+		if let popWin = popoverController.popoverWindow {
+			let popTab = NSEvent.keyEvent(
+				with: .keyDown,
+				location: .zero,
+				modifierFlags: [],
+				timestamp: 0,
+				windowNumber: popWin.windowNumber,
+				context: nil,
+				characters: "\t",
+				charactersIgnoringModifiers: "\t",
+				isARepeat: false,
+				keyCode: 48
+			)!
+			precondition(popoverController.handleKeyEvent(popTab) == nil,
+			             "Tab key inside popover window must toggle focused button")
+			precondition(permModel.focusedButton == .allow)
+
+			let popReturn = NSEvent.keyEvent(
+				with: .keyDown,
+				location: .zero,
+				modifierFlags: [],
+				timestamp: 0,
+				windowNumber: popWin.windowNumber,
+				context: nil,
+				characters: "\r",
+				charactersIgnoringModifiers: "\r",
+				isARepeat: false,
+				keyCode: 36
+			)!
+			precondition(popoverController.handleKeyEvent(popReturn) == nil,
+			             "Return key inside popover window must submit focused button")
+			precondition(capturedDecisions.count == 1 && capturedDecisions[0].1 == RI_PERMISSION_ALLOW_PERSISTENT)
+		}
+
 		// Recovery overlay + Find Bar hitTest precedence inside overlayHostView.
 		stage.setRecoveryState(.crashed(reasonCode: Int32(RI_RENDERER_EXIT_CRASHED.rawValue)))
 		stage.layoutSubtreeIfNeeded()

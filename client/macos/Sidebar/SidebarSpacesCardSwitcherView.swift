@@ -91,6 +91,9 @@ struct SidebarSpacesCardSwitcherView: View {
 							},
 							onDragEnded: {
 								handleCardDragEnded()
+							},
+							onDragCancelled: {
+								handleCardDragCancelled()
 							}
 						)
 						.frame(
@@ -118,6 +121,20 @@ struct SidebarSpacesCardSwitcherView: View {
 			if draggedSpaceID == nil {
 				orderedSpaceIDs = newIDs
 			}
+		}
+		.onDisappear {
+			handleCardDragCancelled()
+		}
+		.onValueChange(of: isPresented) { presented in
+			if !presented {
+				handleCardDragCancelled()
+			}
+		}
+		.onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+			handleCardDragCancelled()
+		}
+		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+			handleCardDragCancelled()
 		}
 	}
 
@@ -178,6 +195,46 @@ struct SidebarSpacesCardSwitcherView: View {
 			model.reorderSpaces(finalOrder)
 		}
 	}
+
+	private func handleCardDragCancelled() {
+		guard draggedSpaceID != nil else { return }
+		draggedSpaceID = nil
+		dragBaseTranslationX = 0
+		dragCurrentOffsetX = 0
+		orderedSpaceIDs = previews.map(\.id)
+	}
+}
+
+private struct SpaceCardCursorRectView: NSViewRepresentable {
+	let isDragging: Bool
+
+	func makeNSView(context: Context) -> CursorRectHostView {
+		let view = CursorRectHostView()
+		view.isDragging = isDragging
+		return view
+	}
+
+	func updateNSView(_ nsView: CursorRectHostView, context: Context) {
+		nsView.isDragging = isDragging
+	}
+
+	final class CursorRectHostView: NSView {
+		var isDragging = false {
+			didSet {
+				if oldValue != isDragging {
+					window?.invalidateCursorRects(for: self)
+				}
+			}
+		}
+
+		override func hitTest(_ point: NSPoint) -> NSView? {
+			nil
+		}
+
+		override func resetCursorRects() {
+			addCursorRect(bounds, cursor: isDragging ? .closedHand : .openHand)
+		}
+	}
 }
 
 private struct SpaceCardColumnView: View {
@@ -187,8 +244,10 @@ private struct SpaceCardColumnView: View {
 	let isDraggingCard: Bool
 	let onDragChanged: (CGFloat) -> Void
 	let onDragEnded: () -> Void
+	let onDragCancelled: () -> Void
 
 	@Environment(\.colorScheme) private var colorScheme
+	@GestureState private var isDragGestureActive = false
 	@State private var hovered = false
 	@State private var isMenuOpen = false
 	@State private var isRenaming = false
@@ -202,7 +261,6 @@ private struct SpaceCardColumnView: View {
 	@State private var clearHovered = false
 	@State private var themeButtonHovered = false
 	@State private var dragHandleHovered = false
-	@State private var hasPushedHandCursor = false
 
 	private var space: SidebarSpaceItem {
 		preview.space
@@ -509,25 +567,16 @@ private struct SpaceCardColumnView: View {
 					RoundedRectangle(cornerRadius: 6, style: .continuous)
 						.fill(dragHandleHovered || isDraggingCard ? Color(nsColor: cardColors.hover) : Color.clear)
 				)
+				.background(SpaceCardCursorRectView(isDragging: isDraggingCard))
 				.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
 				.onHover { inside in
 					dragHandleHovered = inside
-					if inside && !hasPushedHandCursor {
-						NSCursor.openHand.push()
-						hasPushedHandCursor = true
-					} else if !inside && hasPushedHandCursor {
-						NSCursor.pop()
-						hasPushedHandCursor = false
-					}
-				}
-				.onDisappear {
-					if hasPushedHandCursor {
-						NSCursor.pop()
-						hasPushedHandCursor = false
-					}
 				}
 				.gesture(
 					DragGesture(minimumDistance: 3, coordinateSpace: .named("spaces-carousel"))
+						.updating($isDragGestureActive) { _, state, _ in
+							state = true
+						}
 						.onChanged { value in
 							onDragChanged(value.translation.width)
 						}
@@ -535,6 +584,16 @@ private struct SpaceCardColumnView: View {
 							onDragEnded()
 						}
 				)
+				.onValueChange(of: isDragGestureActive) { active in
+					if !active && isDraggingCard {
+						onDragCancelled()
+					}
+				}
+				.onDisappear {
+					if isDraggingCard {
+						onDragCancelled()
+					}
+				}
 				.help("Drag to Reorder Space")
 				.accessibilityLabel(Text("Drag to Reorder \(space.name)"))
 
@@ -583,7 +642,6 @@ private struct SpaceCardColumnView: View {
 
 	private func handleNodeTap(_ node: SidebarTreeNode) {
 		if node.kind == .folder {
-			model.selectSpace(space.id)
 			model.toggleFolderCollapsed(node.id)
 			return
 		}

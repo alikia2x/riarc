@@ -1137,6 +1137,8 @@ private enum WorkspaceMockSDK {
 					snapshot.candidates = candPtr
 					snapshot.count = 1
 					snapshot.done = 1
+					snapshot.struct_size = UInt32(MemoryLayout<ri_omnibar_snapshot>.size)
+					snapshot.candidate_struct_size = UInt32(MemoryLayout<ri_omnibar_candidate>.size)
 					withUnsafePointer(to: &snapshot) { cb(ctx, $0) }
 				}
 			}

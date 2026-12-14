@@ -129,11 +129,50 @@ struct StagePermissionPopoverView: View {
 	static let popoverWidth: CGFloat = 286
 
 	@ObservedObject var model: StagePermissionBannerModel
+	@Environment(\.colorScheme) private var colorScheme
 	@State private var notNowHovered = false
 	@State private var allowHovered = false
 
+	private var isDark: Bool {
+		colorScheme == .dark
+	}
+
 	private var focusRingColor: Color {
 		Color(nsColor: .controlAccentColor)
+	}
+
+	private var iconForeground: Color {
+		isDark ? Color.white.opacity(0.90) : Color.primary.opacity(0.86)
+	}
+
+	private var iconCircleFill: Color {
+		isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.06)
+	}
+
+	private var primaryText: Color {
+		isDark ? Color.white.opacity(0.92) : Color.primary
+	}
+
+	private var notNowFill: Color {
+		if isDark {
+			return Color.white.opacity(notNowHovered ? 0.16 : 0.10)
+		}
+		return Color.black.opacity(notNowHovered ? 0.10 : 0.06)
+	}
+
+	private var notNowBorder: Color {
+		isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
+	}
+
+	private var allowFill: Color {
+		if isDark {
+			return Color.white.opacity(allowHovered ? 0.36 : 0.28)
+		}
+		return Color.black.opacity(allowHovered ? 0.18 : 0.12)
+	}
+
+	private var allowBorder: Color {
+		isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.14)
 	}
 
 	var body: some View {
@@ -145,16 +184,16 @@ struct StagePermissionPopoverView: View {
 				HStack(alignment: .center, spacing: 12) {
 					Image(systemName: symbolName)
 						.font(.system(size: 16.5, weight: .medium))
-						.foregroundColor(Color.white.opacity(0.90))
+						.foregroundColor(iconForeground)
 						.frame(width: 38, height: 38)
 						.background(
 							Circle()
-								.fill(Color.white.opacity(0.11))
+								.fill(iconCircleFill)
 						)
 
 					Text(question)
 						.font(.system(size: 14.5, weight: .regular))
-						.foregroundColor(Color.white.opacity(0.92))
+						.foregroundColor(primaryText)
 						.lineSpacing(2)
 						.multilineTextAlignment(.leading)
 						.lineLimit(3)
@@ -170,19 +209,19 @@ struct StagePermissionPopoverView: View {
 					} label: {
 						Text("Not Now")
 							.font(.system(size: 13.5, weight: .semibold))
-							.foregroundColor(Color.white.opacity(0.94))
+							.foregroundColor(primaryText)
 							.frame(maxWidth: .infinity)
 							.frame(height: 34)
 							.background(
 								RoundedRectangle(cornerRadius: 8, style: .continuous)
-									.fill(Color.white.opacity(notNowHovered ? 0.16 : 0.10))
+									.fill(notNowFill)
 							)
 							.overlay(
 								RoundedRectangle(cornerRadius: 8, style: .continuous)
 									.strokeBorder(
 										model.focusedButton == .notNow
 											? focusRingColor.opacity(0.95)
-											: Color.white.opacity(0.14),
+											: notNowBorder,
 										lineWidth: model.focusedButton == .notNow ? 2.5 : 0.5
 									)
 							)
@@ -199,19 +238,19 @@ struct StagePermissionPopoverView: View {
 					} label: {
 						Text("Allow")
 							.font(.system(size: 13.5, weight: .semibold))
-							.foregroundColor(Color.white.opacity(0.96))
+							.foregroundColor(primaryText)
 							.frame(maxWidth: .infinity)
 							.frame(height: 34)
 							.background(
 								RoundedRectangle(cornerRadius: 8, style: .continuous)
-									.fill(Color.white.opacity(allowHovered ? 0.36 : 0.28))
+									.fill(allowFill)
 							)
 							.overlay(
 								RoundedRectangle(cornerRadius: 8, style: .continuous)
 									.strokeBorder(
 										model.focusedButton == .allow
 											? focusRingColor.opacity(0.95)
-											: Color.white.opacity(0.18),
+											: allowBorder,
 										lineWidth: model.focusedButton == .allow ? 2.5 : 0.5
 									)
 							)
@@ -226,7 +265,6 @@ struct StagePermissionPopoverView: View {
 			.padding(.horizontal, 15)
 			.padding(.vertical, 14)
 			.frame(width: Self.popoverWidth)
-			.preferredColorScheme(.dark)
 		}
 	}
 }
@@ -238,10 +276,19 @@ final class StagePermissionPopoverController: NSObject {
 	private(set) weak var anchoredView: NSView?
 	private(set) var anchoredRect: NSRect = .zero
 	private(set) var presentedRequestID: UInt64?
+	private(set) var showCount: Int = 0
 	private var keyEventMonitor: Any?
 
 	var isPopoverShown: Bool {
 		popover?.isShown == true
+	}
+
+	var popoverWindow: NSWindow? {
+		hostingController?.view.window
+	}
+
+	var popoverAppearance: NSAppearance? {
+		popover?.appearance
 	}
 
 	static func preferredEdgeBelow(for anchorView: NSView) -> NSRectEdge {
@@ -267,7 +314,8 @@ final class StagePermissionPopoverController: NSObject {
 
 		let previousAnchor = anchoredView
 		let resolvedRect = anchorRect ?? anchorView?.bounds ?? .zero
-		let anchorChanged = (previousAnchor !== anchorView) || (anchoredRect != resolvedRect)
+		let anchorViewChanged = (previousAnchor !== anchorView)
+		let anchorRectChanged = (anchoredRect != resolvedRect)
 		anchoredView = anchorView
 		anchoredRect = resolvedRect
 
@@ -284,15 +332,28 @@ final class StagePermissionPopoverController: NSObject {
 		let popover = ensurePopover(model: model)
 		updatePopoverContentSize(popover)
 
-		if popover.isShown && !anchorChanged {
+		let positioningRect = resolvedRect.isEmpty ? anchorView.bounds : resolvedRect
+		if popover.isShown {
+			if !anchorViewChanged {
+				if anchorRectChanged || popover.positioningRect != positioningRect {
+					popover.positioningRect = positioningRect
+				}
+				return
+			}
+			let wasAnimated = popover.animates
+			popover.animates = false
+			popover.close()
+			let edge = Self.preferredEdgeBelow(for: anchorView)
+			popover.show(relativeTo: positioningRect, of: anchorView, preferredEdge: edge)
+			popover.animates = wasAnimated
+			showCount += 1
+			installKeyMonitorIfNeeded()
 			return
 		}
-		if popover.isShown {
-			popover.close()
-		}
+
 		let edge = Self.preferredEdgeBelow(for: anchorView)
-		let positioningRect = resolvedRect.isEmpty ? anchorView.bounds : resolvedRect
 		popover.show(relativeTo: positioningRect, of: anchorView, preferredEdge: edge)
+		showCount += 1
 		installKeyMonitorIfNeeded()
 	}
 
@@ -322,7 +383,7 @@ final class StagePermissionPopoverController: NSObject {
 		let newPopover = NSPopover()
 		newPopover.behavior = .applicationDefined
 		newPopover.animates = true
-		newPopover.appearance = NSAppearance(named: .darkAqua)
+		newPopover.appearance = nil
 		newPopover.contentViewController = hosting
 		self.hostingController = hosting
 		self.popover = newPopover
@@ -340,37 +401,39 @@ final class StagePermissionPopoverController: NSObject {
 		}
 	}
 
+	func handleKeyEvent(_ event: NSEvent) -> NSEvent? {
+		guard let popover,
+		      popover.isShown,
+		      let popoverWindow,
+		      event.window === popoverWindow,
+		      event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+		      let model,
+		      let prompt = model.prompt else {
+			return event
+		}
+		switch event.keyCode {
+		case 53: // Escape -> Not Now
+			model.respondNotNow(for: prompt.requestID)
+			return nil
+		case 48, 123, 124: // Tab / Left / Right -> toggle focus between Not Now and Allow
+			model.focusedButton = (model.focusedButton == .notNow) ? .allow : .notNow
+			return nil
+		case 36, 76: // Return / Enter -> activate focused button
+			if model.focusedButton == .allow {
+				model.respondAllow(for: prompt.requestID)
+			} else {
+				model.respondNotNow(for: prompt.requestID)
+			}
+			return nil
+		default:
+			return event
+		}
+	}
+
 	private func installKeyMonitorIfNeeded() {
 		guard keyEventMonitor == nil else { return }
 		keyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-			guard let self,
-			      let popover = self.popover,
-			      popover.isShown,
-			      let model = self.model,
-			      let prompt = model.prompt else {
-				return event
-			}
-			// Do not steal keystrokes when user is typing in an NSTextView (e.g. Command Bar or page input).
-			if let responder = event.window?.firstResponder, responder is NSTextView {
-				return event
-			}
-			switch event.keyCode {
-			case 53: // Escape -> Not Now
-				model.respondNotNow(for: prompt.requestID)
-				return nil
-			case 48, 123, 124: // Tab / Left / Right -> toggle focus between Not Now and Allow
-				model.focusedButton = (model.focusedButton == .notNow) ? .allow : .notNow
-				return nil
-			case 36, 76: // Return / Enter -> activate focused button
-				if model.focusedButton == .allow {
-					model.respondAllow(for: prompt.requestID)
-				} else {
-					model.respondNotNow(for: prompt.requestID)
-				}
-				return nil
-			default:
-				return event
-			}
+			self?.handleKeyEvent(event) ?? event
 		}
 	}
 

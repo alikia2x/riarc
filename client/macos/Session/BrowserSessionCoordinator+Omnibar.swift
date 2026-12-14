@@ -7,6 +7,10 @@ extension BrowserSessionCoordinator {
 		!layout.commandBar.isHidden || !layout.inlineURLBar.isHidden
 	}
 
+	var activeOmnibarModel: CommandBarViewModel {
+		activeOmnibarSurface == .inlineURLBar ? layout.inlineURLBar.model : layout.commandBar.model
+	}
+
 	var activeOmnibarQueryText: String {
 		activeOmnibarSurface == .inlineURLBar ? layout.inlineURLBar.queryText : layout.commandBar.queryText
 	}
@@ -271,6 +275,29 @@ extension BrowserSessionCoordinator {
 		report(status, operation: "query omnibar")
 	}
 
+	static func isDirectURLInput(_ input: String) -> Bool {
+		let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return false }
+		if let components = URLComponents(string: trimmed),
+		   let scheme = components.scheme?.lowercased(),
+		   ["http", "https", "file", "about", "chrome", "data"].contains(scheme) {
+			return true
+		}
+		if !trimmed.contains(where: \.isWhitespace) {
+			let lower = trimmed.lowercased()
+			if lower == "localhost" || lower.hasPrefix("localhost:") {
+				return true
+			}
+			if trimmed.contains("."),
+			   let url = URL(string: "https://" + trimmed),
+			   let host = url.host,
+			   !host.isEmpty {
+				return true
+			}
+		}
+		return false
+	}
+
 	static func fallbackNavigationURL(for input: String) -> String? {
 		let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !trimmed.isEmpty else { return nil }
@@ -308,6 +335,10 @@ extension BrowserSessionCoordinator {
 			&& commandBarEntries.indices.contains(selected)
 			&& (omnibarResultsDone || activeOmnibarHasExplicitSelection || !hasOmnibarHandle)
 
+		let rejectedInlineCompletion = !activeOmnibarHasExplicitSelection
+			&& (activeOmnibarModel.didRejectInlineCompletion || activeOmnibarModel.suppressInlineAutocomplete)
+		var shouldBypassOmnibarWait = false
+
 		if hasReadyEntry {
 			switch commandBarEntries[selected] {
 			case .switchToTab(let itemID, _, _):
@@ -323,6 +354,61 @@ extension BrowserSessionCoordinator {
 				commandBarDismiss()
 				return
 			case .omnibar(let candidate, let candidateURL, let candidateTitle):
+				let suggestions = activeOmnibarModel.snapshot.suggestions
+				let selectedSuggestion = suggestions.indices.contains(selected) ? suggestions[selected] : nil
+				let isRejectedURLCandidate: Bool = {
+					guard rejectedInlineCompletion, !trimmed.isEmpty else { return false }
+					if selectedSuggestion?.kind == .search { return false }
+					if Self.isDirectURLInput(trimmed),
+					   let directURL = Self.fallbackNavigationURL(for: trimmed),
+					   let directCanonical = FaviconStore.canonicalURL(directURL),
+					   let candidateCanonical = FaviconStore.canonicalURL(candidateURL),
+					   directCanonical == candidateCanonical {
+						return false
+					}
+					return true
+				}()
+
+				if isRejectedURLCandidate {
+					if !Self.isDirectURLInput(trimmed),
+					   state.isActiveProfileReady,
+					   let omnibar = state.omnibarHandles[activeSpace.profileID],
+					   let searchIndex = suggestions.indices.first(where: { idx in
+					   	guard commandBarEntries.indices.contains(idx),
+					   	      case .omnibar = commandBarEntries[idx] else { return false }
+					   	let s = suggestions[idx]
+					   	return s.kind == .search
+					   		&& s.title.trimmingCharacters(in: .whitespacesAndNewlines)
+					   			.caseInsensitiveCompare(trimmed) == .orderedSame
+					   }),
+					   case let .omnibar(searchCandidateID, searchURL, searchTitle) = commandBarEntries[searchIndex] {
+						var handle: ri_handle = 0
+						let createNewTab = newTab || state.activeAttachedHandle == nil
+						let target: ri_handle = createNewTab ? 0 : (state.activeAttachedHandle ?? 0)
+						let status = api.pointee.omnibar_accept?(omnibar, snapshotGeneration, searchCandidateID, target, &handle) ?? RI_UNSUPPORTED
+						report(status, operation: "accept omnibar search candidate")
+						guard status == RI_OK else { return }
+						let resolvedHandle = handle != 0 ? handle : target
+						if createNewTab {
+							insertTodayTab(
+								handle: resolvedHandle,
+								profileID: activeSpace.profileID,
+								sourceItem: nil,
+								url: searchURL.isEmpty ? nil : searchURL,
+								title: searchTitle.isEmpty ? trimmed : searchTitle,
+								insertAtTopByDefault: true,
+								inBackground: false
+							)
+						} else if !searchURL.isEmpty {
+							state.pendingNavigations[resolvedHandle] = searchURL
+						}
+						commandBarDismiss()
+						return
+					}
+					shouldBypassOmnibarWait = true
+					break
+				}
+
 				guard state.isActiveProfileReady,
 				      let omnibar = state.omnibarHandles[activeSpace.profileID] else { break }
 				var handle: ri_handle = 0
@@ -351,7 +437,7 @@ extension BrowserSessionCoordinator {
 			}
 		}
 
-		if hasOmnibarHandle && state.isActiveProfileReady {
+		if !shouldBypassOmnibarWait && hasOmnibarHandle && state.isActiveProfileReady {
 			pendingSubmit = newTab
 			return
 		}
@@ -416,24 +502,81 @@ extension BrowserSessionCoordinator {
 		let category: CommandBarMatchCategory?
 	}
 
-	private func parseOmnibarCandidates(from snapshot: ri_omnibar_snapshot) -> [ParsedOmnibarCandidate] {
-		guard let rawBase = snapshot.candidates, snapshot.count > 0 else {
+	private struct ParsedOmnibarSnapshotHeader {
+		let session: ri_handle
+		let requestID: UInt64
+		let generation: UInt64
+		let candidates: UnsafePointer<ri_omnibar_candidate>?
+		let count: Int
+		let done: Bool
+		let structSize: Int
+		let candidateStructSize: Int
+	}
+
+	private func parseOmnibarSnapshotHeader(from snapshotPtr: UnsafePointer<ri_omnibar_snapshot>) -> ParsedOmnibarSnapshotHeader {
+		let raw = UnsafeRawPointer(snapshotPtr)
+		let sessionOffset = MemoryLayout<ri_omnibar_snapshot>.offset(of: \.session)!
+		let requestIDOffset = MemoryLayout<ri_omnibar_snapshot>.offset(of: \.request_id)!
+		let generationOffset = MemoryLayout<ri_omnibar_snapshot>.offset(of: \.generation)!
+		let candidatesOffset = MemoryLayout<ri_omnibar_snapshot>.offset(of: \.candidates)!
+		let countOffset = MemoryLayout<ri_omnibar_snapshot>.offset(of: \.count)!
+		let doneOffset = MemoryLayout<ri_omnibar_snapshot>.offset(of: \.done)!
+
+		let session = raw.load(fromByteOffset: sessionOffset, as: ri_handle.self)
+		let requestID = raw.load(fromByteOffset: requestIDOffset, as: UInt64.self)
+		let generation = raw.load(fromByteOffset: generationOffset, as: UInt64.self)
+		let candidates = raw.load(fromByteOffset: candidatesOffset, as: UnsafePointer<ri_omnibar_candidate>?.self)
+		let count = raw.load(fromByteOffset: countOffset, as: Int.self)
+		let done = raw.load(fromByteOffset: doneOffset, as: Int32.self) != 0
+
+		let structSize: Int
+		let candidateStructSize: Int
+		if sdkBridge.hasOmnibarMetadataAPI {
+			let structSizeOffset = MemoryLayout<ri_omnibar_snapshot>.offset(of: \.struct_size)!
+			let candidateSizeOffset = MemoryLayout<ri_omnibar_snapshot>.offset(of: \.candidate_struct_size)!
+			let loadedStructSize = Int(raw.load(fromByteOffset: structSizeOffset, as: UInt32.self))
+			structSize = loadedStructSize
+			if loadedStructSize >= candidateSizeOffset + MemoryLayout<UInt32>.size {
+				candidateStructSize = Int(raw.load(fromByteOffset: candidateSizeOffset, as: UInt32.self))
+			} else {
+				candidateStructSize = 0
+			}
+		} else {
+			structSize = 0
+			candidateStructSize = 0
+		}
+
+		return ParsedOmnibarSnapshotHeader(
+			session: session,
+			requestID: requestID,
+			generation: generation,
+			candidates: candidates,
+			count: count,
+			done: done,
+			structSize: structSize,
+			candidateStructSize: candidateStructSize
+		)
+	}
+
+	private func parseOmnibarCandidates(from header: ParsedOmnibarSnapshotHeader) -> [ParsedOmnibarCandidate] {
+		guard let rawBase = header.candidates, header.count > 0 else {
 			return []
 		}
+		let candidateSizeOffset = MemoryLayout<ri_omnibar_snapshot>.offset(of: \.candidate_struct_size)!
 		let snapshotHasSizes = sdkBridge.hasOmnibarMetadataAPI
-			&& Int(snapshot.struct_size) >= MemoryLayout<ri_omnibar_snapshot>.size
-		let candidateSize = snapshotHasSizes ? Int(snapshot.candidate_struct_size) : 0
-		let inlineOffset = MemoryLayout<ri_omnibar_candidate>.offset(of: \.inline_autocompletion) ?? 0
-		let categoryOffset = MemoryLayout<ri_omnibar_candidate>.offset(of: \.category) ?? 0
+			&& header.structSize >= candidateSizeOffset + MemoryLayout<UInt32>.size
+		let candidateSize = snapshotHasSizes ? header.candidateStructSize : 0
+		let inlineOffset = MemoryLayout<ri_omnibar_candidate>.offset(of: \.inline_autocompletion)!
+		let categoryOffset = MemoryLayout<ri_omnibar_candidate>.offset(of: \.category)!
 		let hasInlineField = snapshotHasSizes
 			&& candidateSize >= inlineOffset + MemoryLayout<UnsafePointer<CChar>?>.size
 		let hasCategoryField = snapshotHasSizes
 			&& candidateSize >= categoryOffset + MemoryLayout<ri_omnibar_match_category>.size
-		let stride = candidateSize > 0 ? candidateSize : MemoryLayout<ri_omnibar_candidate>.stride
+		let stride = candidateSize >= inlineOffset ? candidateSize : inlineOffset
 
 		let baseAddress = UnsafeRawPointer(rawBase)
 		var result: [ParsedOmnibarCandidate] = []
-		result.reserveCapacity(snapshot.count)
+		result.reserveCapacity(header.count)
 
 		let candidateIDOffset = MemoryLayout<ri_omnibar_candidate>.offset(of: \.candidate_id)!
 		let urlOffset = MemoryLayout<ri_omnibar_candidate>.offset(of: \.url)!
@@ -443,7 +586,7 @@ extension BrowserSessionCoordinator {
 		let isDefaultOffset = MemoryLayout<ri_omnibar_candidate>.offset(of: \.is_default)!
 		let isSearchOffset = MemoryLayout<ri_omnibar_candidate>.offset(of: \.is_search)!
 
-		for index in 0..<snapshot.count {
+		for index in 0..<header.count {
 			let ptr = baseAddress.advanced(by: index * stride)
 			let candidateID = ptr.load(fromByteOffset: candidateIDOffset, as: UInt64.self)
 			let urlPtr = ptr.load(fromByteOffset: urlOffset, as: UnsafePointer<CChar>?.self)
@@ -488,12 +631,18 @@ extension BrowserSessionCoordinator {
 	}
 
 	func receiveCompletion(_ snapshot: ri_omnibar_snapshot) {
-		guard snapshot.session == state.activeOmnibarHandle,
-		      snapshot.request_id == queryID,
-		      snapshot.generation > snapshotGeneration,
+		var copy = snapshot
+		withUnsafePointer(to: &copy) { receiveCompletion($0) }
+	}
+
+	func receiveCompletion(_ snapshotPtr: UnsafePointer<ri_omnibar_snapshot>) {
+		let header = parseOmnibarSnapshotHeader(from: snapshotPtr)
+		guard header.session == state.activeOmnibarHandle,
+		      header.requestID == queryID,
+		      header.generation > snapshotGeneration,
 		      isAnyOmnibarOpen else { return }
-		snapshotGeneration = snapshot.generation
-		let candidates = parseOmnibarCandidates(from: snapshot)
+		snapshotGeneration = header.generation
+		let candidates = parseOmnibarCandidates(from: header)
 		let trimmedQuery = lastCommandBarQueryText.trimmingCharacters(in: .whitespacesAndNewlines)
 		if trimmedQuery.isEmpty {
 			omnibarResultsDone = true
@@ -503,7 +652,7 @@ extension BrowserSessionCoordinator {
 			if let newTab = pendingSubmit, !commandBarEntries.isEmpty {
 				pendingSubmit = nil
 				commandBarSubmit(activeOmnibarQueryText, newTab: newTab)
-			} else if snapshot.done != 0 && commandBarEntries.isEmpty {
+			} else if header.done && commandBarEntries.isEmpty {
 				pendingSubmit = nil
 			}
 			return
@@ -514,21 +663,21 @@ extension BrowserSessionCoordinator {
 			if let newTab = pendingSubmit, !commandBarEntries.isEmpty {
 				pendingSubmit = nil
 				commandBarSubmit(activeOmnibarQueryText, newTab: newTab)
-			} else if snapshot.done != 0 && commandBarEntries.isEmpty {
+			} else if header.done && commandBarEntries.isEmpty {
 				pendingSubmit = nil
 			}
 			return
 		}
-		if candidates.isEmpty && snapshot.done == 0 {
+		if candidates.isEmpty && !header.done {
 			markActiveOmnibarPending()
 			return
 		}
 		omnibarResultsDone = true
-		presentCommandBarEntries(omnibarCandidates: candidates, omnibarDone: snapshot.done != 0)
+		presentCommandBarEntries(omnibarCandidates: candidates, omnibarDone: header.done)
 		if let newTab = pendingSubmit, !commandBarEntries.isEmpty {
 			pendingSubmit = nil
 			commandBarSubmit(activeOmnibarQueryText, newTab: newTab)
-		} else if snapshot.done != 0 && commandBarEntries.isEmpty {
+		} else if header.done && commandBarEntries.isEmpty {
 			pendingSubmit = nil
 		}
 	}
