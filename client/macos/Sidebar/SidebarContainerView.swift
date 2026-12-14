@@ -6,13 +6,21 @@ protocol SidebarLayoutDelegate: AnyObject {
 	func sidebarResize(to width: CGFloat)
 	func sidebarHoverChanged(_ visible: Bool)
 	func sidebarResizeInteractionChanged(_ resizing: Bool)
+	func sidebarDragInteractionChanged(_ dragging: Bool)
 }
 
-final class SidebarContainerView: NSView {
+final class SidebarContainerView: NSView, NSDraggingSource {
 	static let trafficLightHostOriginX: CGFloat = 14
 	static let trafficLightHostTopInset: CGFloat = 10
 	static let trafficLightHostWidth: CGFloat = 60
 	static let trafficLightHostHeight: CGFloat = 24
+	static let dragStartThreshold: CGFloat = 4.0
+
+	private struct PendingNativeDrag {
+		let itemID: UUID
+		let mouseDownLocationInWindow: NSPoint
+		let sourceFrameInWindow: NSRect
+	}
 
 	weak var layoutDelegate: SidebarLayoutDelegate?
 	weak var actionDelegate: SidebarActionDelegate? {
@@ -20,8 +28,9 @@ final class SidebarContainerView: NSView {
 	}
 	let model: SidebarViewModel
 	let trafficLightHost = TrafficLightHostView()
+	let dragPreviewController = DragPreviewPanelController()
+	var onDragSessionChanged: ((UUID?, UUID?) -> Void)?
 	private let content: NSHostingView<SidebarView>
-	private var dragOverlayView: SidebarPassthroughHostingView<SidebarMorphingDragOverlayView>?
 
 	private let surface = NSVisualEffectView()
 	private let shade = NSView()
@@ -37,8 +46,10 @@ final class SidebarContainerView: NSView {
 	private var lastMonitoredScrollTimestamp: TimeInterval?
 	private var middleClickMonitor: Any?
 	private var lastMonitoredMiddleClickTimestamp: TimeInterval?
-	private var dragStateCancellable: AnyCancellable?
-	private var dragPointerTimer: Timer?
+	private var dragEventMonitor: Any?
+	private var pendingDrag: PendingNativeDrag?
+	private var activeNativeDragItemID: UUID?
+	private var dragStyleCancellable: AnyCancellable?
 	private var presentation = SidebarPresentation()
 	private var hideTimer: Timer?
 	private var presented = true
@@ -77,10 +88,6 @@ final class SidebarContainerView: NSView {
 		addSubview(content)
 		addSubview(trafficLightHost)
 		addSubview(resizeHandle)
-
-		dragStateCancellable = model.$draggedItemID.sink { [weak self] draggedID in
-			self?.syncDragPointerTracking(for: draggedID)
-		}
 
 		resizeHandle.onBegin = { [weak self] in
 			self?.layoutDelegate?.sidebarResizeInteractionChanged(true)
@@ -149,7 +156,13 @@ final class SidebarContainerView: NSView {
 		if newWindow == nil {
 			removeScrollMonitor()
 			removeMiddleClickMonitor()
-			stopDragPointerTracking()
+			removeDragEventMonitor()
+			pendingDrag = nil
+			if activeNativeDragItemID != nil {
+				completeNativeDragSession(committed: false)
+			} else {
+				dragPreviewController.hideImmediately()
+			}
 		}
 	}
 
@@ -159,68 +172,236 @@ final class SidebarContainerView: NSView {
 		if window != nil {
 			installScrollMonitor()
 			installMiddleClickMonitor()
-			if let draggedID = model.draggedItemID, model.hasActiveDrag && model.isDraggedItemTab {
-				syncDragPointerTracking(for: draggedID)
+			installDragEventMonitor()
+		}
+	}
+
+	// MARK: - Native AppKit Drag Source
+
+	private func installDragEventMonitor() {
+		guard dragEventMonitor == nil else { return }
+		dragEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
+			guard let self,
+			      let targetWindow = self.window,
+			      event.window === targetWindow else {
+				return event
+			}
+			switch event.type {
+			case .leftMouseDown:
+				self.handleDragMouseDown(event)
+				return event
+			case .leftMouseDragged:
+				return self.handleDragMouseDragged(event)
+			case .leftMouseUp:
+				self.pendingDrag = nil
+				return event
+			default:
+				return event
 			}
 		}
 	}
 
-	private func isTabItem(_ id: UUID) -> Bool {
-		if model.favorite(for: id) != nil { return true }
-		return model.node(for: id)?.kind == .tab
-	}
-
-	private func ensureDragOverlayView() -> SidebarPassthroughHostingView<SidebarMorphingDragOverlayView> {
-		if let dragOverlayView {
-			return dragOverlayView
+	private func removeDragEventMonitor() {
+		if let dragEventMonitor {
+			NSEvent.removeMonitor(dragEventMonitor)
+			self.dragEventMonitor = nil
 		}
-		let overlay = SidebarPassthroughHostingView(rootView: SidebarMorphingDragOverlayView(model: model))
-		if #available(macOS 13.0, *) { overlay.sizingOptions = [] }
-		if #available(macOS 13.3, *) { overlay.safeAreaRegions = [] }
-		overlay.wantsLayer = true
-		overlay.layer?.masksToBounds = false
-		overlay.layer?.backgroundColor = NSColor.clear.cgColor
-		overlay.frame = bounds
-		addSubview(overlay)
-		dragOverlayView = overlay
-		return overlay
 	}
 
-	private func syncDragPointerTracking(for draggedID: UUID?) {
-		guard let draggedID, isTabItem(draggedID), let window, window.isVisible else {
-			stopDragPointerTracking()
-			model.updateDragPointerInSidebar(nil)
+	private func handleDragMouseDown(_ event: NSEvent) {
+		pendingDrag = nil
+		guard presented,
+		      !model.isCreatingSpace,
+		      !model.isLibraryPresented,
+		      event.clickCount == 1,
+		      !event.modifierFlags.contains(.control),
+		      activeNativeDragItemID == nil else {
 			return
 		}
-		let overlay = ensureDragOverlayView()
-		overlay.frame = bounds
-		overlay.isHidden = false
-		updateDragPointerFromWindow(expectedDraggedID: draggedID)
-		guard dragPointerTimer == nil else { return }
-		let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-			self?.updateDragPointerFromWindow(expectedDraggedID: nil)
-		}
-		RunLoop.main.add(timer, forMode: .common)
-		dragPointerTimer = timer
-	}
-
-	private func stopDragPointerTracking() {
-		dragPointerTimer?.invalidate()
-		dragPointerTimer = nil
-		dragOverlayView?.isHidden = true
-	}
-
-	private func updateDragPointerFromWindow(expectedDraggedID: UUID?) {
-		let isActiveTabDrag = expectedDraggedID != nil || (model.hasActiveDrag && model.isDraggedItemTab)
-		guard isActiveTabDrag else {
-			stopDragPointerTracking()
-			model.updateDragPointerInSidebar(nil)
+		if window?.firstResponder is NSTextView {
 			return
 		}
-		guard let window else { return }
-		let pointInWindow = window.mouseLocationOutsideOfEventStream
-		let local = convert(pointInWindow, from: nil)
-		model.updateDragPointerInSidebar(CGPoint(x: local.x, y: bounds.height - local.y))
+		let localPoint = convert(event.locationInWindow, from: nil)
+		guard bounds.contains(localPoint) else { return }
+		if isPointInAuxiliaryOverlay?(event.locationInWindow) == true {
+			return
+		}
+		if !resizeHandle.isHidden && resizeHandle.frame.contains(localPoint) {
+			return
+		}
+		if trafficLightHost.frame.contains(localPoint) {
+			return
+		}
+		if let hit = window?.contentView?.hitTest(event.locationInWindow), hit is NSScroller {
+			return
+		}
+		if findNoDragRegion(at: event.locationInWindow, in: content) != nil {
+			return
+		}
+		guard let target = findDragSourceTarget(at: event.locationInWindow, in: content) else {
+			return
+		}
+		let sourceFrameInWindow = target.convert(target.bounds, to: nil)
+		pendingDrag = PendingNativeDrag(
+			itemID: target.itemID,
+			mouseDownLocationInWindow: event.locationInWindow,
+			sourceFrameInWindow: sourceFrameInWindow
+		)
+	}
+
+	private func handleDragMouseDragged(_ event: NSEvent) -> NSEvent? {
+		guard let pending = pendingDrag else { return event }
+		let dx = event.locationInWindow.x - pending.mouseDownLocationInWindow.x
+		let dy = event.locationInWindow.y - pending.mouseDownLocationInWindow.y
+		guard hypot(dx, dy) >= Self.dragStartThreshold else {
+			return event
+		}
+		pendingDrag = nil
+		return startNativeDragSession(pending: pending, dragEvent: event) ? nil : event
+	}
+
+	private func startNativeDragSession(pending: PendingNativeDrag, dragEvent: NSEvent) -> Bool {
+		guard window != nil,
+		      model.containsItem(pending.itemID),
+		      let token = beginProgrammaticNativeDrag(
+		      	itemID: pending.itemID,
+		      	sourceFrameInWindow: pending.sourceFrameInWindow,
+		      	grabPointInWindow: pending.mouseDownLocationInWindow,
+		      	currentCursorInScreen: NSEvent.mouseLocation
+		      ) else {
+			return false
+		}
+
+		let pbItem = NSPasteboardItem()
+		pbItem.setData(
+			Data(token.uuidString.utf8),
+			forType: NSPasteboard.PasteboardType(SidebarViewModel.dragType.identifier)
+		)
+		let draggingItem = NSDraggingItem(pasteboardWriter: pbItem)
+		let localCursor = convert(dragEvent.locationInWindow, from: nil)
+		let transparentImage = NSImage(size: NSSize(width: 1, height: 1))
+		draggingItem.setDraggingFrame(
+			NSRect(origin: localCursor, size: NSSize(width: 1, height: 1)),
+			contents: transparentImage
+		)
+
+		let session = beginDraggingSession(with: [draggingItem], event: dragEvent, source: self)
+		session.animatesToStartingPositionsOnCancelOrFail = false
+		session.draggingFormation = .none
+		return true
+	}
+
+	@discardableResult
+	func beginProgrammaticNativeDrag(
+		itemID: UUID,
+		sourceFrameInWindow: NSRect,
+		grabPointInWindow: NSPoint,
+		currentCursorInScreen: NSPoint? = nil
+	) -> UUID? {
+		guard let token = model.beginNativeDrag(itemID) else { return nil }
+		let theme = model.previewedTheme ?? model.snapshot.activeTheme
+		let isDark = BrowserAppearance.usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
+		guard let descriptor = model.dragPreviewDescriptor(for: itemID, isDark: isDark) else {
+			model.finishDrag()
+			return nil
+		}
+
+		activeNativeDragItemID = itemID
+		layoutDelegate?.sidebarDragInteractionChanged(true)
+		onDragSessionChanged?(itemID, token)
+
+		if let window, window.isVisible {
+			let sourceFrameInScreen = window.convertToScreen(sourceFrameInWindow)
+			let grabPointInScreen = window.convertPoint(toScreen: grabPointInWindow)
+			let cursorInScreen = currentCursorInScreen ?? grabPointInScreen
+			dragPreviewController.beginPreview(
+				in: window,
+				descriptor: descriptor,
+				initialStyle: model.activeDragPreviewStyle,
+				sidebarWidth: bounds.width,
+				favoriteCount: model.favorites.count,
+				sourceFrameInScreen: sourceFrameInScreen,
+				grabPointInScreen: grabPointInScreen,
+				currentCursorInScreen: cursorInScreen
+			)
+		}
+
+		dragStyleCancellable?.cancel()
+		dragStyleCancellable = Publishers.Merge3(
+			model.$dropTarget.map { _ in () },
+			model.$isFavoritesZoneRevealed.map { _ in () },
+			model.$isDraggingOverStage.map { _ in () }
+		)
+		.sink { [weak self] _ in
+			guard let self, self.activeNativeDragItemID != nil else { return }
+			self.dragPreviewController.updateStyle(
+				self.model.activeDragPreviewStyle,
+				favoriteCount: self.model.favorites.count
+			)
+		}
+		return token
+	}
+
+	func completeNativeDragSession(committed: Bool) {
+		dragStyleCancellable?.cancel()
+		dragStyleCancellable = nil
+		pendingDrag = nil
+		activeNativeDragItemID = nil
+		onDragSessionChanged?(nil, nil)
+		layoutDelegate?.sidebarDragInteractionChanged(false)
+		dragPreviewController.endPreview(committed: committed)
+		model.finishDrag()
+	}
+
+	func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+		context == .withinApplication ? .move : []
+	}
+
+	func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) {
+		dragPreviewController.updateCursorPosition(NSEvent.mouseLocation)
+	}
+
+	func draggingSession(_ session: NSDraggingSession, movedTo screenPoint: NSPoint) {
+		dragPreviewController.updateCursorPosition(NSEvent.mouseLocation)
+	}
+
+	func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+		let committed = !operation.isEmpty || model.lastDragDidCommit
+		completeNativeDragSession(committed: committed)
+	}
+
+	private func findDragSourceTarget(at locationInWindow: NSPoint, in view: NSView) -> SidebarMiddleClickTargetView? {
+		guard !view.isHidden else { return nil }
+		for subview in view.subviews.reversed() {
+			if let found = findDragSourceTarget(at: locationInWindow, in: subview) {
+				return found
+			}
+		}
+		if let target = view as? SidebarMiddleClickTargetView, target.isDraggable {
+			let localPoint = target.convert(locationInWindow, from: nil)
+			let hitRect = target.bounds.intersection(target.visibleRect)
+			if !hitRect.isNull && hitRect.contains(localPoint) {
+				return target
+			}
+		}
+		return nil
+	}
+
+	private func findNoDragRegion(at locationInWindow: NSPoint, in view: NSView) -> SidebarNoDragRegionView? {
+		guard !view.isHidden else { return nil }
+		if let region = view as? SidebarNoDragRegionView {
+			let localPoint = region.convert(locationInWindow, from: nil)
+			let hitRect = region.bounds.intersection(region.visibleRect)
+			if !hitRect.isNull && hitRect.contains(localPoint) {
+				return region
+			}
+		}
+		for subview in view.subviews.reversed() {
+			if let found = findNoDragRegion(at: locationInWindow, in: subview) {
+				return found
+			}
+		}
+		return nil
 	}
 
 	private func installMiddleClickMonitor() {
@@ -284,7 +465,7 @@ final class SidebarContainerView: NSView {
 
 	private func findMiddleClickTarget(at locationInWindow: NSPoint, in view: NSView) -> SidebarMiddleClickTargetView? {
 		guard !view.isHidden else { return nil }
-		if let target = view as? SidebarMiddleClickTargetView {
+		if let target = view as? SidebarMiddleClickTargetView, target.supportsMiddleClick {
 			let localPoint = target.convert(locationInWindow, from: nil)
 			let hitRect = target.bounds.intersection(target.visibleRect)
 			if !hitRect.isNull && hitRect.contains(localPoint) {
@@ -365,7 +546,6 @@ final class SidebarContainerView: NSView {
 			height: Self.trafficLightHostHeight
 		)
 		resizeHandle.frame = NSRect(x: bounds.width - 4, y: 0, width: 8, height: bounds.height)
-		dragOverlayView?.frame = bounds
 	}
 
 	func apply(_ state: SidebarPresentation, animated: Bool) {
@@ -540,16 +720,11 @@ final class SidebarContainerView: NSView {
 	deinit {
 		removeScrollMonitor()
 		removeMiddleClickMonitor()
-		stopDragPointerTracking()
-		dragStateCancellable?.cancel()
+		removeDragEventMonitor()
+		dragStyleCancellable?.cancel()
+		dragPreviewController.hideImmediately()
 		hideTimer?.invalidate()
 		if let tracking { trackingHost?.removeTrackingArea(tracking) }
-	}
-}
-
-private final class SidebarPassthroughHostingView<Content: View>: NSHostingView<Content> {
-	override func hitTest(_ point: NSPoint) -> NSView? {
-		nil
 	}
 }
 

@@ -1,0 +1,515 @@
+import AppKit
+import SwiftUI
+
+struct SidebarDragPreviewMetrics: Equatable {
+	let width: CGFloat
+	let height: CGFloat
+	let cornerRadius: CGFloat
+}
+
+struct DragPreviewItemDescriptor {
+	let favicon: NSImage?
+	let iconName: String?
+	let title: String
+	let isFolder: Bool
+	let isFolderOpen: Bool
+	let folderTintHex: String?
+	let isFavorite: Bool
+	let activeTheme: SpaceTheme
+	let isDark: Bool
+}
+
+private final class DragPreviewPanel: NSPanel {
+	override var canBecomeKey: Bool { false }
+	override var canBecomeMain: Bool { false }
+}
+
+final class DragPreviewModel: ObservableObject {
+	@Published var descriptor: DragPreviewItemDescriptor?
+	@Published var style: SidebarDragPreviewStyle = .tabPill
+	@Published var initialStyle: SidebarDragPreviewStyle = .tabPill
+	@Published var sidebarWidth: CGFloat = 240
+	@Published var sourceWidth: CGFloat = 216
+	@Published var favoriteCount: Int = 0
+	@Published var initialCardOffset: CGSize = .zero
+	@Published var cardScale: CGFloat = 1.0
+	@Published var cardOpacity: Double = 0.0
+	@Published var isLifted: Bool = false
+
+	var activeCardOffset: CGSize {
+		switch style {
+		case .favoriteTile, .splitHalf:
+			return .zero
+		case .tabPill, .folderPill:
+			return style == initialStyle ? initialCardOffset : .zero
+		}
+	}
+}
+
+final class DragPreviewPanelController {
+	static let panelSize = NSSize(width: 380, height: 148)
+
+	private let model = DragPreviewModel()
+	private var panel: DragPreviewPanel?
+	private var hostingView: NSHostingView<DragPreviewCardView>?
+	private weak var attachedParentWindow: NSWindow?
+	private var dismissGeneration: UInt64 = 0
+	private var sourceFrameInScreen: NSRect = .zero
+	private var initialCardOffset: CGSize = .zero
+	private(set) var isVisible = false
+
+	static func metrics(
+		for style: SidebarDragPreviewStyle,
+		sidebarWidth: CGFloat,
+		sourceWidth: CGFloat? = nil,
+		favoriteCount: Int,
+		isDraggedFavorite: Bool
+	) -> SidebarDragPreviewMetrics {
+		let clampedSidebarWidth = max(160, sidebarWidth)
+		switch style {
+		case .tabPill, .folderPill:
+			let defaultWidth = min(max(148, clampedSidebarWidth - 20), 236)
+			let resolvedWidth: CGFloat
+			if let sourceWidth, sourceWidth >= 100 {
+				resolvedWidth = min(max(148, sourceWidth), 268)
+			} else {
+				resolvedWidth = defaultWidth
+			}
+			return SidebarDragPreviewMetrics(
+				width: resolvedWidth,
+				height: SidebarAppearance.rowHeight,
+				cornerRadius: SidebarAppearance.rowRadius
+			)
+		case .favoriteTile:
+			let gridWidth = max(1, clampedSidebarWidth - SidebarFavoritesGridView.horizontalPadding * 2)
+			let slotCount = max(1, favoriteCount + (isDraggedFavorite ? 0 : 1))
+			let columns = favoriteCount == 0
+				? SidebarFavoritesGridView.columnCount(for: gridWidth)
+				: SidebarFavoritesGridView.columnCount(for: slotCount, containerWidth: gridWidth)
+			let spacing = SidebarAppearance.favoriteGridSpacing
+			let rawTileWidth = (gridWidth - CGFloat(max(0, columns - 1)) * spacing) / CGFloat(max(1, columns))
+			let maxPreviewWidth: CGFloat = favoriteCount == 0 ? 78 : gridWidth
+			return SidebarDragPreviewMetrics(
+				width: max(48, min(maxPreviewWidth, rawTileWidth)),
+				height: SidebarAppearance.favoriteTileHeight,
+				cornerRadius: SidebarAppearance.favoriteTileRadius
+			)
+		case .splitHalf:
+			return SidebarDragPreviewMetrics(
+				width: max(100, min(152, (clampedSidebarWidth - 22) / 2)),
+				height: SidebarAppearance.rowHeight - 2,
+				cornerRadius: max(6, SidebarAppearance.rowRadius - 2)
+			)
+		}
+	}
+
+	func beginPreview(
+		in parentWindow: NSWindow,
+		descriptor: DragPreviewItemDescriptor,
+		initialStyle: SidebarDragPreviewStyle,
+		sidebarWidth: CGFloat,
+		favoriteCount: Int,
+		sourceFrameInScreen: NSRect,
+		grabPointInScreen: NSPoint,
+		currentCursorInScreen: NSPoint
+	) {
+		dismissGeneration &+= 1
+		self.sourceFrameInScreen = sourceFrameInScreen
+
+		let maxHorizontalOffset = (Self.panelSize.width - 60) / 2
+		let maxVerticalOffset = (Self.panelSize.height - 44) / 2
+		let rawDX = sourceFrameInScreen.midX - grabPointInScreen.x
+		// AppKit screen Y increases upward; SwiftUI view Y increases downward.
+		let rawDY = grabPointInScreen.y - sourceFrameInScreen.midY
+		let clampedOffset = CGSize(
+			width: max(-maxHorizontalOffset, min(maxHorizontalOffset, rawDX)),
+			height: max(-maxVerticalOffset, min(maxVerticalOffset, rawDY))
+		)
+		self.initialCardOffset = clampedOffset
+
+		let panel = ensurePanel()
+		if attachedParentWindow !== parentWindow {
+			if let previousParent = attachedParentWindow {
+				previousParent.removeChildWindow(panel)
+			}
+			parentWindow.addChildWindow(panel, ordered: .above)
+			attachedParentWindow = parentWindow
+		}
+
+		let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+		model.descriptor = descriptor
+		model.sidebarWidth = sidebarWidth
+		model.sourceWidth = sourceFrameInScreen.width
+		model.favoriteCount = favoriteCount
+		model.initialStyle = initialStyle
+		model.style = initialStyle
+		model.initialCardOffset = clampedOffset
+		model.isLifted = false
+		model.cardScale = reduceMotion ? 1.0 : 0.985
+		model.cardOpacity = reduceMotion ? 0.96 : 0.92
+
+		panel.alphaValue = 1.0
+		panel.setFrameOrigin(panelOrigin(forCursorInScreen: currentCursorInScreen))
+		panel.orderFront(nil)
+		isVisible = true
+
+		if reduceMotion {
+			model.isLifted = true
+		} else {
+			DispatchQueue.main.async { [weak self] in
+				guard let self, self.isVisible else { return }
+				withAnimation(.spring(response: 0.18, dampingFraction: 0.78)) {
+					self.model.isLifted = true
+					self.model.cardScale = 1.03
+					self.model.cardOpacity = 0.97
+				}
+			}
+		}
+	}
+
+	func updateCursorPosition(_ screenPoint: NSPoint) {
+		guard isVisible, let panel else { return }
+		panel.setFrameOrigin(panelOrigin(forCursorInScreen: screenPoint))
+	}
+
+	func updateStyle(_ style: SidebarDragPreviewStyle, favoriteCount: Int) {
+		guard isVisible else { return }
+		if model.favoriteCount != favoriteCount {
+			model.favoriteCount = favoriteCount
+		}
+		guard model.style != style else { return }
+		if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+			model.style = style
+		} else {
+			withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
+				model.style = style
+			}
+		}
+	}
+
+	func endPreview(committed: Bool) {
+		guard isVisible, let panel else {
+			hideImmediately()
+			return
+		}
+		isVisible = false
+		dismissGeneration &+= 1
+		let generation = dismissGeneration
+		let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+		if reduceMotion {
+			hideImmediately()
+			return
+		}
+
+		if committed {
+			withAnimation(.easeOut(duration: 0.13)) {
+				model.isLifted = false
+				model.cardScale = 0.93
+				model.cardOpacity = 0.0
+			}
+			DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+				guard let self, self.dismissGeneration == generation else { return }
+				self.detachAndOrderOut()
+			}
+			return
+		}
+
+		// Cancelled drag: glide smoothly back to source row without blocking input.
+		if model.style != model.initialStyle {
+			withAnimation(.spring(response: 0.20, dampingFraction: 0.86)) {
+				model.style = model.initialStyle
+			}
+		}
+		withAnimation(.easeOut(duration: 0.19)) {
+			model.isLifted = false
+			model.cardScale = 1.0
+		}
+
+		let targetCenterX = sourceFrameInScreen.midX - initialCardOffset.width
+		let targetCenterY = sourceFrameInScreen.midY + initialCardOffset.height
+		let targetOrigin = NSPoint(
+			x: targetCenterX - Self.panelSize.width / 2,
+			y: targetCenterY - Self.panelSize.height / 2
+		)
+		let targetFrame = NSRect(origin: targetOrigin, size: Self.panelSize)
+
+		NSAnimationContext.runAnimationGroup({ context in
+			context.duration = 0.20
+			context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+			panel.animator().setFrame(targetFrame, display: true)
+			panel.animator().alphaValue = 0.0
+		}, completionHandler: { [weak self] in
+			DispatchQueue.main.async {
+				guard let self, self.dismissGeneration == generation else { return }
+				self.detachAndOrderOut()
+			}
+		})
+	}
+
+	func hideImmediately() {
+		dismissGeneration &+= 1
+		isVisible = false
+		detachAndOrderOut()
+	}
+
+	private func detachAndOrderOut() {
+		guard let panel else { return }
+		if let parent = attachedParentWindow {
+			parent.removeChildWindow(panel)
+			attachedParentWindow = nil
+		}
+		panel.orderOut(nil)
+		panel.alphaValue = 1.0
+		model.cardOpacity = 0.0
+		model.descriptor = nil
+	}
+
+	private func panelOrigin(forCursorInScreen screenPoint: NSPoint) -> NSPoint {
+		NSPoint(
+			x: (screenPoint.x - Self.panelSize.width / 2).rounded(),
+			y: (screenPoint.y - Self.panelSize.height / 2).rounded()
+		)
+	}
+
+	private func ensurePanel() -> DragPreviewPanel {
+		if let panel {
+			return panel
+		}
+		let newPanel = DragPreviewPanel(
+			contentRect: NSRect(origin: .zero, size: Self.panelSize),
+			styleMask: [.borderless, .nonactivatingPanel],
+			backing: .buffered,
+			defer: false
+		)
+		newPanel.isOpaque = false
+		newPanel.backgroundColor = .clear
+		newPanel.hasShadow = false
+		newPanel.ignoresMouseEvents = true
+		newPanel.isReleasedWhenClosed = false
+		newPanel.hidesOnDeactivate = false
+		newPanel.animationBehavior = .none
+		newPanel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
+
+		let host = NSHostingView(rootView: DragPreviewCardView(model: model))
+		if #available(macOS 13.0, *) { host.sizingOptions = [] }
+		if #available(macOS 13.3, *) { host.safeAreaRegions = [] }
+		host.wantsLayer = true
+		host.layer?.backgroundColor = NSColor.clear.cgColor
+		host.layer?.masksToBounds = false
+		host.frame = NSRect(origin: .zero, size: Self.panelSize)
+		host.autoresizingMask = [.width, .height]
+		newPanel.contentView = host
+
+		self.panel = newPanel
+		self.hostingView = host
+		return newPanel
+	}
+
+	deinit {
+		detachAndOrderOut()
+	}
+}
+
+private struct DragPreviewCardView: View {
+	@ObservedObject var model: DragPreviewModel
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+	var body: some View {
+		ZStack {
+			if let descriptor = model.descriptor {
+				let colors = BrowserColors(isDark: descriptor.isDark)
+				let box = DragPreviewPanelController.metrics(
+					for: model.style,
+					sidebarWidth: model.sidebarWidth,
+					sourceWidth: model.sourceWidth,
+					favoriteCount: model.favoriteCount,
+					isDraggedFavorite: descriptor.isFavorite
+				)
+
+				cardBody(descriptor: descriptor, colors: colors, box: box)
+					.scaleEffect(model.cardScale)
+					.opacity(model.cardOpacity)
+					.offset(model.activeCardOffset)
+					.animation(
+						reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.82),
+						value: model.style
+					)
+			}
+		}
+		.frame(
+			width: DragPreviewPanelController.panelSize.width,
+			height: DragPreviewPanelController.panelSize.height
+		)
+		.allowsHitTesting(false)
+		.accessibilityHidden(true)
+	}
+
+	private func fillColor(for style: SidebarDragPreviewStyle, colors: BrowserColors) -> Color {
+		switch style {
+		case .favoriteTile:
+			return colors.isDark
+				? Color(white: 0.34, opacity: 0.92)
+				: Color.white.opacity(0.96)
+		case .splitHalf:
+			return colors.isDark
+				? Color(white: 0.24, opacity: 0.94)
+				: Color.white.opacity(0.96)
+		case .tabPill, .folderPill:
+			return colors.isDark
+				? Color(white: 0.22, opacity: 0.92)
+				: Color.white.opacity(0.96)
+		}
+	}
+
+	private func borderColor(for style: SidebarDragPreviewStyle, colors: BrowserColors, theme: SpaceTheme) -> Color {
+		switch style {
+		case .favoriteTile:
+			return colors.isDark ? Color.white.opacity(0.28) : Color.accentColor.opacity(0.36)
+		case .splitHalf:
+			return SidebarAppearance.focusRingColor(for: theme).opacity(0.55)
+		case .tabPill, .folderPill:
+			return colors.isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.09)
+		}
+	}
+
+	@ViewBuilder
+	private func cardBody(
+		descriptor: DragPreviewItemDescriptor,
+		colors: BrowserColors,
+		box: SidebarDragPreviewMetrics
+	) -> some View {
+		let shadowOpacity: Double = model.isLifted
+			? (colors.isDark ? 0.42 : 0.18)
+			: (colors.isDark ? 0.24 : 0.10)
+		let shadowRadius: CGFloat = model.isLifted
+			? (model.style == .favoriteTile ? 14 : 12)
+			: 6
+		let shadowY: CGFloat = model.isLifted ? 6 : 2
+
+		ZStack {
+			switch model.style {
+			case .favoriteTile:
+				favoriteTileContent(descriptor: descriptor, colors: colors)
+					.transition(.scale(scale: 0.86).combined(with: .opacity))
+			case .folderPill:
+				folderPillContent(descriptor: descriptor, colors: colors)
+					.transition(.opacity)
+			case .tabPill, .splitHalf:
+				tabPillContent(descriptor: descriptor, colors: colors, isCompact: model.style == .splitHalf)
+					.transition(.opacity)
+			}
+		}
+		.frame(width: box.width, height: box.height)
+		.background(
+			RoundedRectangle(cornerRadius: box.cornerRadius, style: .continuous)
+				.fill(fillColor(for: model.style, colors: colors))
+		)
+		.overlay(
+			RoundedRectangle(cornerRadius: box.cornerRadius, style: .continuous)
+				.strokeBorder(
+					borderColor(for: model.style, colors: colors, theme: descriptor.activeTheme),
+					lineWidth: model.style == .splitHalf ? 1.25 : 0.85
+				)
+		)
+		.shadow(color: Color.black.opacity(shadowOpacity), radius: shadowRadius, x: 0, y: shadowY)
+	}
+
+	@ViewBuilder
+	private func favoriteTileContent(descriptor: DragPreviewItemDescriptor, colors: BrowserColors) -> some View {
+		let inkColor = Color(nsColor: colors.isDark ? colors.activeTabText : colors.text)
+		let monogram = descriptor.title.trimmingCharacters(in: .whitespacesAndNewlines)
+			.first.map { String($0).uppercased() } ?? "•"
+
+		if let customIcon = descriptor.iconName, !customIcon.isEmpty {
+			SidebarSpaceIconView(
+				iconName: customIcon,
+				size: 17,
+				weight: .medium,
+				color: inkColor
+			)
+		} else if let favicon = descriptor.favicon {
+			Image(nsImage: favicon)
+				.renderingMode(.original)
+				.resizable()
+				.interpolation(.high)
+				.scaledToFit()
+				.frame(width: 19, height: 19)
+		} else {
+			Text(monogram)
+				.font(.system(size: 14, weight: .semibold, design: .rounded))
+				.foregroundColor(inkColor)
+		}
+	}
+
+	@ViewBuilder
+	private func folderPillContent(descriptor: DragPreviewItemDescriptor, colors: BrowserColors) -> some View {
+		let customTint = SidebarAppearance.color(fromHex: descriptor.folderTintHex)
+		let iconTint = customTint ?? (colors.isDark ? colors.activeTabSecondaryText : colors.tabIcon)
+		let textColor = Color(nsColor: colors.isDark ? colors.activeTabText : colors.text)
+
+		HStack(spacing: 9) {
+			if let customIcon = descriptor.iconName, !customIcon.isEmpty, customIcon != "folder" {
+				SidebarSpaceIconView(
+					iconName: customIcon,
+					size: 14,
+					weight: .regular,
+					color: Color(nsColor: iconTint)
+				)
+				.frame(width: 17, height: 16)
+			} else {
+				ArcFolderIconView(
+					isOpen: descriptor.isFolderOpen,
+					colors: colors,
+					tintColor: customTint
+				)
+			}
+
+			Text(descriptor.title.isEmpty ? "Folder" : descriptor.title)
+				.font(.system(size: 13, weight: .medium))
+				.foregroundColor(textColor)
+				.lineLimit(1)
+				.truncationMode(.tail)
+
+			Spacer(minLength: 0)
+		}
+		.padding(.horizontal, 10)
+	}
+
+	@ViewBuilder
+	private func tabPillContent(
+		descriptor: DragPreviewItemDescriptor,
+		colors: BrowserColors,
+		isCompact: Bool
+	) -> some View {
+		let iconTint = colors.isDark ? colors.activeTabSecondaryText : colors.tabIcon
+		let textColor = Color(nsColor: colors.isDark ? colors.activeTabText : colors.text)
+
+		HStack(spacing: isCompact ? 6 : 8) {
+			if let customIcon = descriptor.iconName, !customIcon.isEmpty {
+				SidebarSpaceIconView(
+					iconName: customIcon,
+					size: isCompact ? 13 : 13.5,
+					weight: .medium,
+					color: Color(nsColor: iconTint)
+				)
+				.frame(width: 16, height: 16)
+			} else {
+				SidebarFavicon(
+					image: descriptor.favicon,
+					fallback: "globe",
+					tint: iconTint
+				)
+			}
+
+			Text(descriptor.title.isEmpty ? "New Tab" : descriptor.title)
+				.font(.system(size: isCompact ? 12.5 : 13, weight: .medium))
+				.foregroundColor(textColor)
+				.lineLimit(1)
+				.truncationMode(.tail)
+
+			Spacer(minLength: 0)
+		}
+		.padding(.horizontal, isCompact ? 8 : 10)
+	}
+}

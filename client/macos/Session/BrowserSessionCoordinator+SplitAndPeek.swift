@@ -722,7 +722,11 @@ extension BrowserSessionCoordinator {
 				)
 			} else {
 				let orderedIDs = (slotIndex == 0) ? [itemID, targetItemID] : [targetItemID, itemID]
-				let group = try store.createSplitGroup(itemIDs: orderedIDs, createdAt: now())
+				let group = try store.createSplitGroup(
+					itemIDs: orderedIDs,
+					anchorItemID: targetItemID,
+					createdAt: now()
+				)
 				try reloadSnapshot()
 				undoStack.record(.createdSplitGroup(group: group, memberIDs: orderedIDs))
 			}
@@ -827,6 +831,105 @@ extension BrowserSessionCoordinator {
 			return
 		}
 		toggleSplitOrientation(groupID: group.id)
+	}
+
+	@discardableResult
+	func reorderSplitPane(groupID: UUID, itemID: UUID, toIndex: Int) -> Bool {
+		guard let previousGroup = state.splitGroup(for: groupID) else { return false }
+		let previousMembers = state.splitMembers(for: groupID).map(\.id)
+		guard let currentIndex = previousMembers.firstIndex(of: itemID) else { return false }
+		let clampedTarget = max(0, min(toIndex, previousMembers.count - 1))
+		guard currentIndex != clampedTarget else { return false }
+		do {
+			let updatedGroup = try store.reorderSplitGroup(groupID: groupID, itemID: itemID, toIndex: clampedTarget)
+			try reloadSnapshot()
+			let newMembers = state.splitMembers(for: groupID).map(\.id)
+			undoStack.record(
+				.reorderedSplitGroup(
+					previousGroup: previousGroup,
+					previousMemberIDs: previousMembers,
+					newGroup: updatedGroup,
+					newMemberIDs: newMembers
+				)
+			)
+			syncStageForActiveSelection()
+			refresh()
+			return true
+		} catch {
+			reportStoreError(error, operation: "reorder split pane")
+			return false
+		}
+	}
+
+	func stageSplitDropContext(for draggedItemID: UUID, dragToken: UUID?) -> StageSplitDropContext? {
+		guard !layout.stage.isCreateSpaceBackdropVisible,
+		      !layout.stage.peekModel.isPresented,
+		      !layout.sidebar.model.isLibraryPresented,
+		      !layout.sidebar.model.isCreatingSpace,
+		      let dragged = state.item(for: draggedItemID),
+		      dragged.kind == .tab,
+		      dragged.section != .favorite,
+		      let draggedSpaceID = dragged.spaceID,
+		      let active = state.activeItem,
+		      active.kind == .tab,
+		      active.section != .favorite,
+		      active.spaceID == draggedSpaceID else {
+			return nil
+		}
+
+		if let group = state.activeSplitGroup {
+			let members = state.splitMembers(for: group.id)
+			if members.count >= 2 {
+				let memberIDs = members.map(\.id)
+				let paneFrames = layout.stage.paneViews.map(\.frame)
+				let context = StageSplitDropContext(
+					draggedItemID: draggedItemID,
+					dragToken: dragToken,
+					activeSplitGroupID: group.id,
+					activePaneIDs: memberIDs,
+					activePaneFrames: paneFrames.count == memberIDs.count ? paneFrames : [],
+					orientation: group.orientation
+				)
+				return context.canAcceptAnyDrop ? context : nil
+			}
+		}
+
+		guard active.id != draggedItemID else { return nil }
+		return StageSplitDropContext(
+			draggedItemID: draggedItemID,
+			dragToken: dragToken,
+			activeSplitGroupID: nil,
+			activePaneIDs: [active.id],
+			activePaneFrames: [layout.stage.bounds],
+			orientation: .horizontal
+		)
+	}
+
+	@discardableResult
+	func commitStageSplitDrop(draggedItemID: UUID, target: StageSplitDropTarget) -> Bool {
+		switch target {
+		case let .createSplit(anchorItemID, slotIndex):
+			guard draggedItemID != anchorItemID else { return false }
+			addItemToSplit(draggedItemID, with: anchorItemID, atSlotIndex: slotIndex)
+			if state.splitGroup(forItem: draggedItemID) != nil {
+				activateItem(draggedItemID)
+				return true
+			}
+			return false
+
+		case let .insertIntoSplit(groupID, anchorItemID, slotIndex):
+			guard state.splitGroup(for: groupID) != nil else { return false }
+			addItemToSplit(draggedItemID, with: anchorItemID, atSlotIndex: slotIndex)
+			if state.splitGroup(forItem: draggedItemID)?.id == groupID {
+				activateItem(draggedItemID)
+				return true
+			}
+			return false
+
+		case let .reorderInSplit(groupID, memberItemID, targetSlotIndex):
+			guard memberItemID == draggedItemID else { return false }
+			return reorderSplitPane(groupID: groupID, itemID: memberItemID, toIndex: targetSlotIndex)
+		}
 	}
 
 	// MARK: - Split Pane Toolbar Actions

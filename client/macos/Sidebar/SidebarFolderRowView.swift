@@ -35,6 +35,10 @@ struct SidebarFolderRowView: View {
 		model.dropTarget == .intoFolder(node.id)
 	}
 
+	private var isDraggedSource: Bool {
+		model.isItemDragged(node.id)
+	}
+
 	private var isPreviewingThisFolder: Bool {
 		model.hoveredFolderPreview?.folderID == node.id
 	}
@@ -88,6 +92,7 @@ struct SidebarFolderRowView: View {
 
 			Spacer(minLength: 0)
 		}
+		.opacity(isDraggedSource ? 0.30 : 1.0)
 		.accessibilityLabel(Text("\(displayTitle), \(node.isCollapsed ? "collapsed" : "expanded")"))
 		.padding(.leading, 10 + CGFloat(node.depth) * SidebarAppearance.folderIndentWidth)
 		.padding(.trailing, 8)
@@ -95,10 +100,19 @@ struct SidebarFolderRowView: View {
 		.background(
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
 				.fill(
-					isDropIntoTarget
-						? (colors.isDark ? Color.white.opacity(0.26) : Color.black.opacity(0.14))
-						: Color(nsColor: (hovered || isPreviewingThisFolder) ? colors.hover : .clear)
+					isDraggedSource
+						? (colors.isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.04))
+						: (isDropIntoTarget
+							? (colors.isDark ? Color.white.opacity(0.26) : Color.black.opacity(0.14))
+							: Color(nsColor: (hovered || isPreviewingThisFolder) ? colors.hover : .clear))
 				)
+		)
+		.background(
+			SidebarMiddleClickTarget(
+				itemID: node.id,
+				supportsMiddleClick: false,
+				isDraggable: !isRenaming
+			) {}
 		)
 		.background(
 			GeometryReader { proxy in
@@ -125,25 +139,8 @@ struct SidebarFolderRowView: View {
 				)
 			}
 		}
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered || isPreviewingThisFolder || isDropIntoTarget)
+		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered || isPreviewingThisFolder || isDropIntoTarget || isDraggedSource)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: node.isCollapsed)
-		.onDrag {
-			model.dismissFolderPreview()
-			return model.beginDrag(node.id)
-		}
-		.modifier(SidebarDragLifecycle(model: model))
-		.onDrop(of: [SidebarViewModel.dragType],
-		        delegate: SidebarFolderDropDelegate(model: model, nodeID: node.id))
-		.overlay(
-			SidebarInsertionMarker(visible: model.dropTarget == .before(node.id), colors: colors)
-				.offset(y: -(SidebarAppearance.rowSpacing + 6) / 2),
-			alignment: .top
-		)
-		.overlay(
-			SidebarInsertionMarker(visible: model.dropTarget == .after(node.id), colors: colors)
-				.offset(y: (SidebarAppearance.rowSpacing + 6) / 2),
-			alignment: .bottom
-		)
 		.popover(isPresented: $showingAppearance, arrowEdge: .trailing) {
 			SidebarIconPickerPopover(
 				selectedIcon: $draftIcon,
@@ -262,6 +259,25 @@ struct SidebarFolderRowView: View {
 		.onValueChange(of: model.popoverDismissToken) { _ in
 			showingAppearance = false
 		}
+		.padding(.vertical, SidebarAppearance.rowSpacing / 2)
+		.padding(.horizontal, 6)
+		.contentShape(Rectangle())
+		.onDrop(
+			of: [SidebarViewModel.dragType],
+			delegate: SidebarFolderDropDelegate(model: model, nodeID: node.id)
+		)
+		.overlay(
+			SidebarInsertionMarker(visible: model.dropTarget == .before(node.id), colors: colors)
+				.padding(.horizontal, 6)
+				.offset(y: -3.25),
+			alignment: .top
+		)
+		.overlay(
+			SidebarInsertionMarker(visible: model.dropTarget == .after(node.id), colors: colors)
+				.padding(.horizontal, 6)
+				.offset(y: 3.25),
+			alignment: .bottom
+		)
 	}
 
 	private func beginRename() {
@@ -311,13 +327,15 @@ private struct SidebarFolderDropDelegate: DropDelegate {
 	}
 
 	func performDrop(info: DropInfo) -> Bool {
-		let fraction = min(1, max(0, info.location.y / SidebarAppearance.rowHeight))
+		let halfSpacing = SidebarAppearance.rowSpacing / 2
+		let fraction = min(1, max(0, (info.location.y - halfSpacing) / SidebarAppearance.rowHeight))
 		let target = model.target(for: nodeID, verticalFraction: fraction)
 		return model.acceptInProcessDrop(info: info, target: target)
 	}
 
 	private func updateTarget(_ info: DropInfo) {
-		let fraction = min(1, max(0, info.location.y / SidebarAppearance.rowHeight))
+		let halfSpacing = SidebarAppearance.rowSpacing / 2
+		let fraction = min(1, max(0, (info.location.y - halfSpacing) / SidebarAppearance.rowHeight))
 		model.setDropTarget(model.target(for: nodeID, verticalFraction: fraction))
 	}
 }

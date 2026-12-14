@@ -375,12 +375,12 @@ private struct SidebarFavoriteTileView: View {
 		model.snapshot.activeItemID == item.id
 	}
 
-	private var isHighlightedActive: Bool {
-		!isDraggedPlaceholder && isActive && model.snapshot.commandBarFocusTarget != .newTab
+	private var isDraggedElsewhere: Bool {
+		!isDraggedPlaceholder && model.isItemDragged(item.id)
 	}
 
-	private var isDraggedElsewhere: Bool {
-		!isDraggedPlaceholder && model.hasActiveDrag && model.draggedItemID == item.id
+	private var isHighlightedActive: Bool {
+		!isDraggedPlaceholder && !isDraggedElsewhere && isActive && model.snapshot.commandBarFocusTarget != .newTab
 	}
 
 	private var activeTheme: SpaceTheme {
@@ -388,6 +388,11 @@ private struct SidebarFavoriteTileView: View {
 	}
 
 	private var fillColor: NSColor {
+		if isDraggedElsewhere {
+			return colors.isDark
+				? NSColor(white: 1.0, alpha: 0.05)
+				: NSColor(white: 0.0, alpha: 0.04)
+		}
 		if isHighlightedActive {
 			return colors.isDark ? colors.activeTabFill : NSColor(white: 1.0, alpha: 0.96)
 		}
@@ -503,6 +508,7 @@ private struct SidebarFavoriteTileView: View {
 					}
 					.buttonStyle(.plain)
 					.focusable(false)
+					.background(SidebarNoDragRegion())
 					.onHover { unloadHovered = $0 }
 					.help("Unload Tab")
 					.accessibilityLabel(Text("Unload \(item.title.isEmpty ? hostDisplay : item.title)"))
@@ -549,6 +555,7 @@ private struct SidebarFavoriteTileView: View {
 							}
 							.buttonStyle(.plain)
 							.focusable(false)
+							.background(SidebarNoDragRegion())
 							.help(item.isMuted ? "Unmute Tab" : "Mute Tab")
 							.accessibilityLabel(Text(item.isMuted ? "Unmute Tab" : "Mute Tab"))
 							.padding(3)
@@ -589,9 +596,13 @@ private struct SidebarFavoriteTileView: View {
 					lineWidth: isDraggedPlaceholder ? 1.25 : (isHighlightedActive ? 1.25 : 0)
 				)
 		)
-		.opacity(isDraggedElsewhere ? 0.45 : 1.0)
+		.opacity(isDraggedElsewhere ? 0.30 : 1.0)
 		.background(
-			SidebarMiddleClickTarget(itemID: item.id) {
+			SidebarMiddleClickTarget(
+				itemID: item.id,
+				supportsMiddleClick: true,
+				isDraggable: activePopover == nil
+			) {
 				model.middleClickItem(id: item.id)
 			}
 		)
@@ -603,12 +614,7 @@ private struct SidebarFavoriteTileView: View {
 		}
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isActive)
-		.onDrag {
-			model.beginDrag(item.id)
-		} preview: {
-			SidebarTransparentDragPreview()
-		}
-		.modifier(SidebarDragLifecycle(model: model))
+		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isDraggedElsewhere)
 		.popover(item: $activePopover, arrowEdge: .bottom) { popover in
 			Group {
 				switch popover {

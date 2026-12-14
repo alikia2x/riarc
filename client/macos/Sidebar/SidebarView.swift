@@ -54,30 +54,6 @@ struct SidebarView: View {
 	}
 }
 
-struct SidebarDragLifecycle: ViewModifier {
-	let model: SidebarViewModel
-
-	@ViewBuilder func body(content: Content) -> some View {
-		if #available(macOS 26.0, *) {
-			content.onDragSessionUpdated { session in
-				switch session.phase {
-				case .ended(let operation):
-					switch operation {
-					case .cancel, .forbidden:
-						model.endDragSession(cancelled: true)
-					default:
-						model.endDragSession(cancelled: false)
-					}
-				default:
-					break
-				}
-			}
-		} else {
-			content
-		}
-	}
-}
-
 struct SidebarIconButton: View {
 	let symbol: String
 	let label: String

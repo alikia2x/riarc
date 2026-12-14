@@ -429,6 +429,7 @@ enum SidebarDragPreviewStyle: Equatable {
 	case tabPill
 	case favoriteTile
 	case splitHalf
+	case folderPill
 }
 
 enum SidebarDropTarget: Equatable {
@@ -498,7 +499,8 @@ final class SidebarViewModel: ObservableObject {
 		NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
 	}
 	@Published private(set) var draggedItemID: UUID?
-	@Published private(set) var dragPointerInSidebar: CGPoint?
+	@Published private(set) var isDraggingOverStage = false
+	private(set) var lastDragDidCommit = false
 	var favoritesZoneCollapseDelay: TimeInterval = 0.18
 	var libraryHoverDismissDelay: TimeInterval = 0.16
 	private var dragToken: UUID?
@@ -509,9 +511,6 @@ final class SidebarViewModel: ObservableObject {
 	private var pinnedRenameHintTimer: Timer?
 	private var favoritesZoneCollapseTimer: Timer?
 	private var libraryHoverDismissTimer: Timer?
-	private var dragCleanupTimer: Timer?
-	private var dragCleanupMonitor: Any?
-	private var dragReleasedTimestamp: TimeInterval?
 	private var isDragInFavoritesHeader = false
 	private var isDragInFavoritesGrid = false
 	private var isPointerInPreviewCard = false
@@ -526,10 +525,6 @@ final class SidebarViewModel: ObservableObject {
 		pinnedRenameHintTimer?.invalidate()
 		favoritesZoneCollapseTimer?.invalidate()
 		libraryHoverDismissTimer?.invalidate()
-		dragCleanupTimer?.invalidate()
-		if let dragCleanupMonitor {
-			NSEvent.removeMonitor(dragCleanupMonitor)
-		}
 	}
 
 	var favorites: [SidebarFavoriteItem] { snapshot.favorites }
@@ -544,9 +539,17 @@ final class SidebarViewModel: ObservableObject {
 		Self.flattenVisible(todayNodes)
 	}
 
+	var currentDragToken: UUID? {
+		dragToken
+	}
+
 	var hasActiveDrag: Bool {
 		guard let draggedItemID else { return false }
 		return containsItem(draggedItemID)
+	}
+
+	func isItemDragged(_ itemID: UUID) -> Bool {
+		hasActiveDrag && draggedItemID == itemID
 	}
 
 	var isDraggedItemTab: Bool {
@@ -555,13 +558,24 @@ final class SidebarViewModel: ObservableObject {
 		return node(for: draggedItemID)?.kind == .tab
 	}
 
+	var isDraggedItemFolder: Bool {
+		guard let draggedItemID, hasActiveDrag else { return false }
+		return node(for: draggedItemID)?.kind == .folder
+	}
+
 	var isTargetingFavorites: Bool {
 		guard let dropTarget else { return false }
 		return isFavoritesDropTarget(dropTarget)
 	}
 
 	var activeDragPreviewStyle: SidebarDragPreviewStyle {
-		guard hasActiveDrag, isDraggedItemTab else { return .tabPill }
+		guard hasActiveDrag else { return .tabPill }
+		if isDraggedItemFolder {
+			return .folderPill
+		}
+		if isDraggingOverStage {
+			return .splitHalf
+		}
 		if let dropTarget {
 			if isFavoritesDropTarget(dropTarget) {
 				return .favoriteTile
@@ -582,10 +596,47 @@ final class SidebarViewModel: ObservableObject {
 		return .tabPill
 	}
 
-	func updateDragPointerInSidebar(_ point: CGPoint?) {
-		if dragPointerInSidebar != point {
-			dragPointerInSidebar = point
+	func setDraggingOverStage(_ overStage: Bool) {
+		if isDraggingOverStage != overStage {
+			isDraggingOverStage = overStage
 		}
+		if overStage {
+			dropTarget = nil
+			collapseFavoritesZoneImmediately()
+		}
+	}
+
+	func dragPreviewDescriptor(for itemID: UUID, isDark: Bool) -> DragPreviewItemDescriptor? {
+		let theme = previewedTheme ?? snapshot.activeTheme
+		if let fav = favorite(for: itemID) {
+			return DragPreviewItemDescriptor(
+				favicon: fav.favicon,
+				iconName: fav.iconName,
+				title: fav.title.isEmpty ? fav.urlString : fav.title,
+				isFolder: false,
+				isFolderOpen: false,
+				folderTintHex: nil,
+				isFavorite: true,
+				activeTheme: theme,
+				isDark: isDark
+			)
+		}
+		if let itemNode = node(for: itemID) {
+			return DragPreviewItemDescriptor(
+				favicon: itemNode.favicon,
+				iconName: itemNode.iconName,
+				title: itemNode.title.isEmpty
+					? (itemNode.kind == .folder ? "Folder" : (itemNode.urlString ?? "New Tab"))
+					: itemNode.title,
+				isFolder: itemNode.kind == .folder,
+				isFolderOpen: !itemNode.isCollapsed,
+				folderTintHex: itemNode.colorTintHex,
+				isFavorite: false,
+				activeTheme: theme,
+				isDark: isDark
+			)
+		}
+		return nil
 	}
 
 	var shouldShowEmptyFavoritesDropZone: Bool {
@@ -1586,13 +1637,12 @@ final class SidebarViewModel: ObservableObject {
 
 	// MARK: - Drag and Drop
 
-	func beginDrag(_ itemID: UUID) -> NSItemProvider {
+	@discardableResult
+	func beginNativeDrag(_ itemID: UUID) -> UUID? {
 		dismissFolderPreview()
 		dismissLibraryHoverStack()
 		clearPinnedRenameHint()
-		teardownDragCleanupWatchers()
-		let provider = NSItemProvider()
-		guard containsItem(itemID) else { return provider }
+		guard containsItem(itemID) else { return nil }
 		let token = UUID()
 		draggedItemID = itemID
 		dragToken = token
@@ -1601,16 +1651,25 @@ final class SidebarViewModel: ObservableObject {
 		isDragInFavoritesHeader = false
 		isDragInFavoritesGrid = false
 		isFavoritesZoneRevealed = false
-		dragReleasedTimestamp = nil
-		if (NSEvent.pressedMouseButtons & 1) != 0 {
-			installDragCleanupWatchers(for: token)
-		}
+		isDraggingOverStage = false
+		lastDragDidCommit = false
+		return token
+	}
+
+	func beginDrag(_ itemID: UUID) -> NSItemProvider {
+		let provider = NSItemProvider()
+		guard let token = beginNativeDrag(itemID) else { return provider }
 		let data = Data(token.uuidString.utf8)
 		provider.registerDataRepresentation(forTypeIdentifier: Self.dragType.identifier, visibility: .ownProcess) { completion in
 			completion(data, nil)
 			return nil
 		}
 		return provider
+	}
+
+	func markDragCommittedInCurrentSession() {
+		lastDragDidCommit = true
+		finishDrag()
 	}
 
 	func setDropTarget(_ target: SidebarDropTarget?) {
@@ -1742,56 +1801,6 @@ final class SidebarViewModel: ObservableObject {
 		}
 		RunLoop.main.add(timer, forMode: .common)
 		favoritesZoneCollapseTimer = timer
-	}
-
-	private func installDragCleanupWatchers(for token: UUID) {
-		// RunLoop.Mode.default timers pause during AppKit's modal NSDraggingSession tracking loop
-		// and resume immediately once the drag completes or cancels on macOS 13 through 26.
-		let timer = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
-			self?.checkForEndedDragSession(expectedToken: token)
-		}
-		RunLoop.main.add(timer, forMode: .default)
-		dragCleanupTimer = timer
-
-		dragCleanupMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp, .keyDown]) { [weak self] event in
-			guard let self, self.dragToken == token else { return event }
-			if event.type == .keyDown && event.keyCode == 53 {
-				self.endDragSession(cancelled: true)
-			} else if event.type == .leftMouseUp {
-				self.checkForEndedDragSession(expectedToken: token)
-			}
-			return event
-		}
-	}
-
-	private func checkForEndedDragSession(expectedToken: UUID) {
-		guard dragToken == expectedToken else {
-			teardownDragCleanupWatchers()
-			return
-		}
-		guard pendingDropToken == nil else { return }
-		guard (NSEvent.pressedMouseButtons & 1) == 0 else {
-			dragReleasedTimestamp = nil
-			return
-		}
-		let uptime = ProcessInfo.processInfo.systemUptime
-		if let releasedAt = dragReleasedTimestamp {
-			if uptime - releasedAt >= 0.16 {
-				endDragSession(cancelled: true)
-			}
-		} else {
-			dragReleasedTimestamp = uptime
-		}
-	}
-
-	private func teardownDragCleanupWatchers() {
-		dragCleanupTimer?.invalidate()
-		dragCleanupTimer = nil
-		if let dragCleanupMonitor {
-			NSEvent.removeMonitor(dragCleanupMonitor)
-			self.dragCleanupMonitor = nil
-		}
-		dragReleasedTimestamp = nil
 	}
 
 	func canDrop(_ draggedID: UUID, at target: SidebarDropTarget) -> Bool {
@@ -2049,6 +2058,7 @@ final class SidebarViewModel: ObservableObject {
 	}
 
 	private func applyMove(itemID: UUID, target: SidebarDropTarget) {
+		lastDragDidCommit = true
 		triggerReorderHapticIfEnabled()
 		switch target {
 		case .before(let nextID):
@@ -2093,10 +2103,9 @@ final class SidebarViewModel: ObservableObject {
 	}
 
 	func finishDrag() {
-		teardownDragCleanupWatchers()
 		collapseFavoritesZoneImmediately()
 		draggedItemID = nil
-		dragPointerInSidebar = nil
+		isDraggingOverStage = false
 		dragToken = nil
 		pendingDropToken = nil
 		dropTarget = nil

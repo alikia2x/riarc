@@ -2138,6 +2138,18 @@ extension BrowserSessionCoordinator {
 				reportStoreError(error, operation: "undo split orientation")
 				return false
 			}
+
+		case let .reorderedSplitGroup(previousGroup, previousMemberIDs, _, _):
+			do {
+				try store.restoreSplitGroup(previousGroup, memberItemIDs: previousMemberIDs)
+				try reloadSnapshot()
+				syncStageForActiveSelection()
+				refresh()
+				return true
+			} catch {
+				reportStoreError(error, operation: "undo reorder split group")
+				return false
+			}
 		}
 	}
 
@@ -2282,6 +2294,18 @@ extension BrowserSessionCoordinator {
 				return true
 			} catch {
 				reportStoreError(error, operation: "redo split orientation")
+				return false
+			}
+
+		case let .reorderedSplitGroup(_, _, newGroup, newMemberIDs):
+			do {
+				try store.restoreSplitGroup(newGroup, memberItemIDs: newMemberIDs)
+				try reloadSnapshot()
+				syncStageForActiveSelection()
+				refresh()
+				return true
+			} catch {
+				reportStoreError(error, operation: "redo reorder split group")
 				return false
 			}
 		}

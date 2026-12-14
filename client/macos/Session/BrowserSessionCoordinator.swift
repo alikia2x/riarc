@@ -239,6 +239,17 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			guard let self, let groupID = self.state.activeSplitGroup?.id else { return }
 			self.updateSplitRatios(groupID: groupID, ratios: ratios)
 		}
+		layout.stageSplitDropContextProvider = { [weak self] draggedItemID, dragToken in
+			self?.stageSplitDropContext(for: draggedItemID, dragToken: dragToken)
+		}
+		layout.stageSplitDropOverlay.onCommitDrop = { [weak self] draggedItemID, target in
+			guard let self else { return false }
+			let committed = self.commitStageSplitDrop(draggedItemID: draggedItemID, target: target)
+			if committed {
+				self.layout.sidebar.model.markDragCommittedInCurrentSession()
+			}
+			return committed
+		}
 		layout.stage.peekModel.onBack = { [weak self] in
 			self?.navigatePeekBack()
 		}

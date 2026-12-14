@@ -95,6 +95,12 @@ enum WorkspaceUndoEntry: Equatable, Sendable {
 		oldOrientation: SplitOrientation,
 		newOrientation: SplitOrientation
 	)
+	case reorderedSplitGroup(
+		previousGroup: SplitGroupRecord,
+		previousMemberIDs: [UUID],
+		newGroup: SplitGroupRecord,
+		newMemberIDs: [UUID]
+	)
 
 	var actionName: String {
 		switch self {
@@ -132,6 +138,8 @@ enum WorkspaceUndoEntry: Equatable, Sendable {
 			return "Unsplit Tab"
 		case let .changedSplitOrientation(_, _, newOrientation):
 			return newOrientation == .vertical ? "Convert to Vertical Split View" : "Convert to Horizontal Split View"
+		case .reorderedSplitGroup:
+			return "Reorder Split View"
 		}
 	}
 }

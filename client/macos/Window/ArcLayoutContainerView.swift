@@ -34,6 +34,8 @@ final class ArcLayoutContainerView: NSView {
     let stage = ContentStageView()
     let stageShadowView: NSView = PassThroughChromeView()
     let stageBorderView: NSView = PassThroughChromeView()
+    let stageSplitDropOverlay = StageSplitDropOverlayView()
+    var stageSplitDropContextProvider: ((UUID, UUID?) -> StageSplitDropContext?)?
     let sidebar = SidebarContainerView()
     let folderPreviewOverlay = SidebarFolderPreviewOverlayView()
     let inlineURLBar = SidebarInlineURLBarView()
@@ -54,6 +56,8 @@ final class ArcLayoutContainerView: NSView {
     private(set) var activeTheme: SpaceTheme = .default
     private var backdropSwipeRecognizer = SpaceSwipeRecognizer()
     private(set) var presentation = SidebarPresentation()
+    private var isResizingSidebar = false
+    private var isDraggingSidebarItem = false
     private var dockingProgress: CGFloat = 1
     private var dockingAnimation: SidebarDockingAnimation?
     private var libraryExpansionProgress: CGFloat = 0
@@ -80,6 +84,7 @@ final class ArcLayoutContainerView: NSView {
         addSubview(stageShadowView)
         addSubview(stage)
         addSubview(stageBorderView)
+        addSubview(stageSplitDropOverlay)
         addSubview(sidebar)
         addSubview(folderPreviewOverlay)
         addSubview(bezelProgressView)
@@ -95,6 +100,12 @@ final class ArcLayoutContainerView: NSView {
         }
         sidebar.layoutDelegate = self
         sidebar.installEdgeTracking(in: self)
+        sidebar.onDragSessionChanged = { [weak self] draggedItemID, dragToken in
+            self?.handleSidebarDragSessionChanged(draggedItemID: draggedItemID, dragToken: dragToken)
+        }
+        stageSplitDropOverlay.onDragOverStageChanged = { [weak self] overStage in
+            self?.sidebar.model.setDraggingOverStage(overStage)
+        }
         sidebar.isPointInAuxiliaryOverlay = { [weak self] pointInWindow in
             guard let self else { return false }
             return self.folderPreviewOverlay.containsWindowPoint(pointInWindow)
@@ -296,6 +307,7 @@ final class ArcLayoutContainerView: NSView {
             animated: animated
         )
         stage.applyTheme(theme)
+        stageSplitDropOverlay.applyTheme(theme)
         updateStageChromeAppearance()
         updateBezelProgressAppearance()
         if !folderPreviewOverlay.isHidden {
@@ -462,6 +474,16 @@ final class ArcLayoutContainerView: NSView {
         )
     }
 
+    private func handleSidebarDragSessionChanged(draggedItemID: UUID?, dragToken: UUID?) {
+        guard let draggedItemID else {
+            stageSplitDropOverlay.deactivate()
+            return
+        }
+        stageSplitDropOverlay.hapticFeedbackEnabled = sidebar.model.snapshot.hapticFeedbackOnReorder
+        let context = stageSplitDropContextProvider?(draggedItemID, dragToken)
+        stageSplitDropOverlay.activate(context: context, theme: activeTheme)
+    }
+
     override func layout() {
         super.layout()
         background.frame = bounds
@@ -494,6 +516,7 @@ final class ArcLayoutContainerView: NSView {
         )
         if stageBorderView.frame != stageRect { stageBorderView.frame = stageRect }
         CATransaction.commit()
+        if stageSplitDropOverlay.frame != stageRect { stageSplitDropOverlay.frame = stageRect }
         sidebar.frame = NSRect(x: inset, y: inset, width: activeSidebarWidth - inset, height: max(0, bounds.height - 2 * inset))
         sidebar.updatePresentationGeometry()
         folderPreviewOverlay.frame = bounds
@@ -549,8 +572,19 @@ extension ArcLayoutContainerView: SidebarLayoutDelegate {
     }
 
     func sidebarResizeInteractionChanged(_ resizing: Bool) {
+        isResizingSidebar = resizing
         var p = presentation
-        p.interacting = resizing
+        p.interacting = isResizingSidebar || isDraggingSidebarItem
         apply(p, animated: false)
+    }
+
+    func sidebarDragInteractionChanged(_ dragging: Bool) {
+        isDraggingSidebarItem = dragging
+        var p = presentation
+        p.interacting = isResizingSidebar || isDraggingSidebarItem
+        if !dragging && !p.pinned && p.hasActiveTab && p.hovered && !sidebar.shouldRetainHoverAfterInlineURLBar() {
+            p.setHovered(false)
+        }
+        apply(p, animated: !dragging)
     }
 }

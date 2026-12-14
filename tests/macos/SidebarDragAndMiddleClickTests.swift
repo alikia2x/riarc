@@ -46,6 +46,9 @@ enum SidebarDragAndMiddleClickTests {
 		testExistingSplitRowLeftMiddleRightSlotOrdering()
 		testMiddleClickCloseAndUnloadBehavior()
 		testSidebarContainerViewMiddleClickHitTestingAndEventFiltering()
+		testStageSplitDropGeometrySingleAndMultiPaneHorizontalAndVertical()
+		testNativeDragLifecycleFloatingLockGhostStateAndStageOverlay()
+		testStageDragToSplitCommitAndReorderUndoRedo()
 	}
 
 	private static func makeSpace() -> SpaceRecord {
@@ -94,6 +97,15 @@ enum SidebarDragAndMiddleClickTests {
 		precondition(
 			!SidebarTabRowView.shouldShowTrailingActionButton(isHovered: true, isRenaming: false, isSplitDropTarget: true),
 			"tab row must hide its trailing action button while showing a split drop preview"
+		)
+		precondition(
+			!SidebarTabRowView.shouldShowTrailingActionButton(
+				isHovered: true,
+				isRenaming: false,
+				isSplitDropTarget: false,
+				isDraggedSource: true
+			),
+			"dragged source tab row must hide its trailing action button while ghosted"
 		)
 
 		let window = NSWindow(
@@ -352,17 +364,17 @@ enum SidebarDragAndMiddleClickTests {
 		)
 		precondition(reorderedSlots.map(\.id) == [fav1.id.uuidString, fav2.id.uuidString, fav0.id.uuidString, fav3.id.uuidString])
 
-		// 5. Morphing drag overlay reflects 1/2/3/4 column widths cleanly
-		let oneColDragged = SidebarMorphingDragOverlayView.metrics(
+		// 5. Morphing drag preview reflects 1/2/3/4 column widths cleanly
+		let oneColDragged = DragPreviewPanelController.metrics(
 			for: .favoriteTile, sidebarWidth: 240, favoriteCount: 1, isDraggedFavorite: true
 		)
-		let twoColTarget = SidebarMorphingDragOverlayView.metrics(
+		let twoColTarget = DragPreviewPanelController.metrics(
 			for: .favoriteTile, sidebarWidth: 240, favoriteCount: 1, isDraggedFavorite: false
 		)
-		let threeColTarget = SidebarMorphingDragOverlayView.metrics(
+		let threeColTarget = DragPreviewPanelController.metrics(
 			for: .favoriteTile, sidebarWidth: 240, favoriteCount: 2, isDraggedFavorite: false
 		)
-		let fourColTarget = SidebarMorphingDragOverlayView.metrics(
+		let fourColTarget = DragPreviewPanelController.metrics(
 			for: .favoriteTile, sidebarWidth: 240, favoriteCount: 6, isDraggedFavorite: false
 		)
 		precondition(
@@ -493,15 +505,15 @@ enum SidebarDragAndMiddleClickTests {
 	static func testMorphingDragOverlayStylesAndMetrics() {
 		let model = SidebarViewModel()
 		let fav = SidebarFavoriteItem(id: UUID(), title: "Mail", urlString: "https://mail.example/", isLive: true)
+		let folder = SidebarTreeNode(id: UUID(), kind: .folder, title: "Work", section: .pinned)
 		let tabA = SidebarTreeNode(id: UUID(), kind: .tab, title: "Alpha", urlString: "https://a.example/", isLive: true, section: .today)
 		let tabB = SidebarTreeNode(id: UUID(), kind: .tab, title: "Beta", urlString: "https://b.example/", isLive: true, section: .today)
-		model.update(makeSnapshot(favorites: [fav], today: [tabA, tabB]))
+		model.update(makeSnapshot(favorites: [fav], pinned: [folder], today: [tabA, tabB]))
 
-		// Dragging a regular tab starts as .tabPill, morphs to .favoriteTile over Favorites, and .splitHalf over split target
-		_ = model.beginDrag(tabA.id)
-		model.updateDragPointerInSidebar(CGPoint(x: 110, y: 240))
+		// Dragging a regular tab starts as .tabPill, morphs to .favoriteTile over Favorites, .splitHalf over split target or stage
+		_ = model.beginNativeDrag(tabA.id)
 		precondition(model.activeDragPreviewStyle == .tabPill)
-		precondition(model.dragPointerInSidebar == CGPoint(x: 110, y: 240))
+		precondition(model.isItemDragged(tabA.id) && !model.isItemDragged(tabB.id))
 
 		model.setDropTarget(.before(fav.id))
 		precondition(model.activeDragPreviewStyle == .favoriteTile,
@@ -515,11 +527,18 @@ enum SidebarDragAndMiddleClickTests {
 		precondition(model.activeDragPreviewStyle == .tabPill,
 		             "returning to a reorder line must morph floating preview back to tabPill")
 
+		model.setDraggingOverStage(true)
+		precondition(model.activeDragPreviewStyle == .splitHalf && model.dropTarget == nil,
+		             "entering the stage split overlay must clear sidebar dropTarget and morph preview to splitHalf")
+		model.setDraggingOverStage(false)
+		precondition(model.activeDragPreviewStyle == .tabPill)
+
 		model.finishDrag()
-		precondition(model.dragPointerInSidebar == nil, "finishDrag must clear live pointer coordinates")
+		precondition(!model.hasActiveDrag && !model.isItemDragged(tabA.id) && !model.isDraggingOverStage,
+		             "finishDrag must synchronously clear active drag and ghost state")
 
 		// Dragging an existing Favorite starts as .favoriteTile and morphs to .tabPill over Today
-		_ = model.beginDrag(fav.id)
+		_ = model.beginNativeDrag(fav.id)
 		precondition(model.activeDragPreviewStyle == .favoriteTile,
 		             "dragging a Favorite must start in favoriteTile shape")
 		model.setDropTarget(.before(tabA.id))
@@ -527,18 +546,28 @@ enum SidebarDragAndMiddleClickTests {
 		             "dragging a Favorite into Today must morph to tabPill")
 		model.finishDrag()
 
-		// Verify overlay geometry metrics across styles
-		let pillMetrics = SidebarMorphingDragOverlayView.metrics(
+		// Dragging a Folder uses .folderPill style
+		_ = model.beginNativeDrag(folder.id)
+		precondition(model.activeDragPreviewStyle == .folderPill && model.isItemDragged(folder.id),
+		             "dragging a Folder must use folderPill preview style and ghost the folder row")
+		model.finishDrag()
+
+		// Verify preview geometry metrics across styles
+		let pillMetrics = DragPreviewPanelController.metrics(
 			for: .tabPill, sidebarWidth: 240, favoriteCount: 6, isDraggedFavorite: false
 		)
-		let tileMetrics = SidebarMorphingDragOverlayView.metrics(
+		let folderMetrics = DragPreviewPanelController.metrics(
+			for: .folderPill, sidebarWidth: 240, favoriteCount: 6, isDraggedFavorite: false
+		)
+		let tileMetrics = DragPreviewPanelController.metrics(
 			for: .favoriteTile, sidebarWidth: 240, favoriteCount: 6, isDraggedFavorite: false
 		)
-		let splitMetrics = SidebarMorphingDragOverlayView.metrics(
+		let splitMetrics = DragPreviewPanelController.metrics(
 			for: .splitHalf, sidebarWidth: 240, favoriteCount: 6, isDraggedFavorite: false
 		)
 		precondition(pillMetrics.width > splitMetrics.width && splitMetrics.width > tileMetrics.width,
 		             "preview width must shrink smoothly from tabPill -> splitHalf -> favoriteTile")
+		precondition(folderMetrics == pillMetrics, "folderPill metrics must match tabPill dimensions")
 		precondition(tileMetrics.height == SidebarAppearance.favoriteTileHeight)
 		precondition(pillMetrics.height == SidebarAppearance.rowHeight)
 	}
@@ -773,5 +802,260 @@ enum SidebarDragAndMiddleClickTests {
 		sidebar.model.isCreatingSpace = false
 
 		precondition(spy.closedItemIDs.count == 3, "filtered events must not trigger additional closes")
+	}
+
+	static func testStageSplitDropGeometrySingleAndMultiPaneHorizontalAndVertical() {
+		let bounds = CGRect(x: 0, y: 0, width: 1000, height: 700)
+		let tabA = UUID()
+		let tabB = UUID()
+		let tabC = UUID()
+		let tabD = UUID()
+		let external = UUID()
+		let groupID = UUID()
+
+		// 1. Single-pane: Left (slot 0) and Right (slot 1), rejecting self-drag
+		let selfContext = StageSplitDropContext(draggedItemID: tabA, activePaneIDs: [tabA])
+		precondition(!selfContext.canAcceptAnyDrop)
+		precondition(StageSplitDropGeometry.resolve(point: CGPoint(x: 200, y: 350), stageBounds: bounds, context: selfContext) == nil)
+
+		let singleContext = StageSplitDropContext(draggedItemID: external, activePaneIDs: [tabA])
+		let leftRes = StageSplitDropGeometry.resolve(point: CGPoint(x: 240, y: 350), stageBounds: bounds, context: singleContext)!
+		let rightRes = StageSplitDropGeometry.resolve(point: CGPoint(x: 760, y: 350), stageBounds: bounds, context: singleContext)!
+		precondition(leftRes.target == .createSplit(anchorItemID: tabA, slotIndex: 0))
+		precondition(rightRes.target == .createSplit(anchorItemID: tabA, slotIndex: 1))
+		precondition(!leftRes.highlightRect.intersects(rightRes.highlightRect),
+		             "single-pane left and right highlight rects must not overlap")
+		precondition(bounds.contains(leftRes.highlightRect) && bounds.contains(rightRes.highlightRect))
+
+		// 2. Multi-pane horizontal external insertion with custom unequal pane widths (30% / 70%)
+		let customHorizontalFrames = [
+			CGRect(x: 0, y: 0, width: 296, height: 700),
+			CGRect(x: 304, y: 0, width: 696, height: 700)
+		]
+		let twoPaneHContext = StageSplitDropContext(
+			draggedItemID: external,
+			activeSplitGroupID: groupID,
+			activePaneIDs: [tabA, tabB],
+			activePaneFrames: customHorizontalFrames,
+			orientation: .horizontal
+		)
+		let hSlot0 = StageSplitDropGeometry.resolve(point: CGPoint(x: 80, y: 350), stageBounds: bounds, context: twoPaneHContext)!
+		let hSlot1 = StageSplitDropGeometry.resolve(point: CGPoint(x: 260, y: 350), stageBounds: bounds, context: twoPaneHContext)!
+		let hSlot2 = StageSplitDropGeometry.resolve(point: CGPoint(x: 850, y: 350), stageBounds: bounds, context: twoPaneHContext)!
+		precondition(hSlot0.target == .insertIntoSplit(groupID: groupID, anchorItemID: tabA, slotIndex: 0))
+		precondition(hSlot1.target == .insertIntoSplit(groupID: groupID, anchorItemID: tabA, slotIndex: 1))
+		precondition(hSlot2.target == .insertIntoSplit(groupID: groupID, anchorItemID: tabA, slotIndex: 2))
+		precondition(hSlot0.highlightRect.minX < hSlot1.highlightRect.minX && hSlot1.highlightRect.minX < hSlot2.highlightRect.minX)
+
+		// 3. Multi-pane vertical external insertion (AppKit bottom-left: index 0 is TOP, index 2 is BOTTOM)
+		let threePaneVContext = StageSplitDropContext(
+			draggedItemID: external,
+			activeSplitGroupID: groupID,
+			activePaneIDs: [tabA, tabB, tabC],
+			orientation: .vertical
+		)
+		let vSlot0 = StageSplitDropGeometry.resolve(point: CGPoint(x: 500, y: 650), stageBounds: bounds, context: threePaneVContext)!
+		let vSlot1 = StageSplitDropGeometry.resolve(point: CGPoint(x: 500, y: 470), stageBounds: bounds, context: threePaneVContext)!
+		let vSlot2 = StageSplitDropGeometry.resolve(point: CGPoint(x: 500, y: 230), stageBounds: bounds, context: threePaneVContext)!
+		let vSlot3 = StageSplitDropGeometry.resolve(point: CGPoint(x: 500, y: 50), stageBounds: bounds, context: threePaneVContext)!
+		precondition(vSlot0.target == .insertIntoSplit(groupID: groupID, anchorItemID: tabA, slotIndex: 0))
+		precondition(vSlot1.target == .insertIntoSplit(groupID: groupID, anchorItemID: tabA, slotIndex: 1))
+		precondition(vSlot2.target == .insertIntoSplit(groupID: groupID, anchorItemID: tabA, slotIndex: 2))
+		precondition(vSlot3.target == .insertIntoSplit(groupID: groupID, anchorItemID: tabA, slotIndex: 3))
+		precondition(vSlot0.highlightRect.midY > vSlot1.highlightRect.midY && vSlot1.highlightRect.midY > vSlot2.highlightRect.midY && vSlot2.highlightRect.midY > vSlot3.highlightRect.midY)
+
+		// 4. 4-pane split rejects external tab insertion, but ALLOWS member pane reordering
+		let fourPaneExternal = StageSplitDropContext(
+			draggedItemID: external,
+			activeSplitGroupID: groupID,
+			activePaneIDs: [tabA, tabB, tabC, tabD],
+			orientation: .horizontal
+		)
+		precondition(!fourPaneExternal.canAcceptAnyDrop)
+		precondition(StageSplitDropGeometry.resolve(point: CGPoint(x: 100, y: 350), stageBounds: bounds, context: fourPaneExternal) == nil)
+
+		let fourPaneReorder = StageSplitDropContext(
+			draggedItemID: tabA,
+			activeSplitGroupID: groupID,
+			activePaneIDs: [tabA, tabB, tabC, tabD],
+			orientation: .horizontal
+		)
+		precondition(fourPaneReorder.canAcceptAnyDrop)
+		precondition(
+			StageSplitDropGeometry.resolve(point: CGPoint(x: 100, y: 350), stageBounds: bounds, context: fourPaneReorder) == nil,
+			"hovering dragged pane over its own slot must be a no-op"
+		)
+		let reorderToSlot3 = StageSplitDropGeometry.resolve(point: CGPoint(x: 900, y: 350), stageBounds: bounds, context: fourPaneReorder)!
+		precondition(reorderToSlot3.target == .reorderInSplit(groupID: groupID, draggedItemID: tabA, targetSlotIndex: 3))
+		precondition(reorderToSlot3.isReorder)
+
+		// Vertical member reorder
+		let verticalReorder = StageSplitDropContext(
+			draggedItemID: tabC,
+			activeSplitGroupID: groupID,
+			activePaneIDs: [tabA, tabB, tabC],
+			orientation: .vertical
+		)
+		let moveBottomToTop = StageSplitDropGeometry.resolve(point: CGPoint(x: 500, y: 620), stageBounds: bounds, context: verticalReorder)!
+		precondition(moveBottomToTop.target == .reorderInSplit(groupID: groupID, draggedItemID: tabC, targetSlotIndex: 0))
+		precondition(
+			StageSplitDropGeometry.resolve(point: CGPoint(x: 500, y: 60), stageBounds: bounds, context: verticalReorder) == nil,
+			"hovering bottom pane over its own bottom slot must return nil"
+		)
+	}
+
+	static func testNativeDragLifecycleFloatingLockGhostStateAndStageOverlay() {
+		let layout = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1200, height: 760))
+		let fav = SidebarFavoriteItem(id: UUID(), title: "Mail", urlString: "https://mail.example/", isLive: true)
+		let folder = SidebarTreeNode(id: UUID(), kind: .folder, title: "Docs", section: .pinned)
+		let tabA = SidebarTreeNode(id: UUID(), kind: .tab, title: "Alpha", urlString: "https://a.example/", isLive: true, section: .today)
+		let tabB = SidebarTreeNode(id: UUID(), kind: .tab, title: "Beta", urlString: "https://b.example/", isLive: true, section: .today)
+		layout.sidebar.update(makeSnapshot(favorites: [fav], pinned: [folder], today: [tabA, tabB]))
+
+		// Stage overlay is hidden and click-through when idle
+		precondition(layout.stageSplitDropOverlay.isHidden && !layout.stageSplitDropOverlay.isActive)
+		precondition(layout.stageSplitDropOverlay.hitTest(NSPoint(x: 200, y: 200)) == nil,
+		             "idle stage split overlay must pass all hit tests through to WebContentsViewCocoa")
+
+		layout.stageSplitDropContextProvider = { draggedID, token in
+			guard draggedID == tabB.id else { return nil }
+			return StageSplitDropContext(
+				draggedItemID: draggedID,
+				dragToken: token,
+				activePaneIDs: [tabA.id]
+			)
+		}
+
+		// Put sidebar in floating hovered state
+		var floating = SidebarPresentation()
+		floating.pinned = false
+		floating.hasActiveTab = true
+		floating.setHovered(true)
+		layout.apply(floating, animated: false)
+		layout.layoutSubtreeIfNeeded()
+		precondition(layout.presentation.visible && !layout.presentation.interacting)
+
+		// Begin native drag of tabB: locks floating sidebar open, ghosts tabB only, activates stage overlay
+		let token = layout.sidebar.beginProgrammaticNativeDrag(
+			itemID: tabB.id,
+			sourceFrameInWindow: NSRect(x: 16, y: 400, width: 220, height: 36),
+			grabPointInWindow: NSRect(x: 16, y: 400, width: 220, height: 36).origin
+		)
+		precondition(token != nil)
+		precondition(layout.presentation.interacting && layout.presentation.visible,
+		             "native sidebar drag must lock floating sidebar open via SidebarPresentation.interacting")
+		precondition(layout.sidebar.model.isItemDragged(tabB.id) && !layout.sidebar.model.isItemDragged(tabA.id),
+		             "only the dragged source row may be ghosted")
+		precondition(layout.stageSplitDropOverlay.isActive && !layout.stageSplitDropOverlay.isHidden,
+		             "stage split overlay must activate during splittable tab drag")
+
+		// Hovering stage overlay resolves right-half split
+		let op = layout.stageSplitDropOverlay.updateHover(at: CGPoint(x: layout.stageSplitDropOverlay.bounds.width * 0.75, y: 200))
+		precondition(op == .move)
+		precondition(layout.stageSplitDropOverlay.currentResolution?.target == .createSplit(anchorItemID: tabA.id, slotIndex: 1))
+
+		// Complete drag synchronously: clears ghosting, deactivates stage overlay, unlocks interacting
+		layout.sidebar.completeNativeDragSession(committed: false)
+		precondition(!layout.presentation.interacting, "ending native drag must release SidebarPresentation.interacting")
+		precondition(!layout.sidebar.model.hasActiveDrag && !layout.sidebar.model.isItemDragged(tabB.id),
+		             "ending native drag must synchronously clear drag and ghost state")
+		precondition(layout.stageSplitDropOverlay.isHidden && !layout.stageSplitDropOverlay.isActive,
+		             "ending native drag must hide and deactivate stage split overlay")
+
+		// Dragging a folder must NOT activate the stage split overlay
+		_ = layout.sidebar.beginProgrammaticNativeDrag(
+			itemID: folder.id,
+			sourceFrameInWindow: NSRect(x: 16, y: 500, width: 220, height: 36),
+			grabPointInWindow: NSPoint(x: 60, y: 518)
+		)
+		precondition(layout.sidebar.model.isItemDragged(folder.id))
+		precondition(layout.stageSplitDropOverlay.isHidden && !layout.stageSplitDropOverlay.isActive,
+		             "dragging a folder must keep stage split overlay hidden")
+		layout.sidebar.completeNativeDragSession(committed: false)
+	}
+
+	static func testStageDragToSplitCommitAndReorderUndoRedo() {
+		let store = try! WorkspaceStore.inMemory()
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", theme: .ocean, sortOrder: 0)
+		try! store.createProfile(profile)
+		try! store.createSpace(space)
+		try! store.setActiveSpace(id: space.id)
+
+		let pinnedAnchor = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Pinned Anchor",
+			anchorURL: "https://anchor.example/",
+			currentURL: "https://anchor.example/",
+			sortOrder: 0
+		)
+		let todayLeft = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .today,
+			kind: .tab,
+			title: "Today Left",
+			currentURL: "https://left.example/",
+			sortOrder: 0
+		)
+		let todayThird = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .today,
+			kind: .tab,
+			title: "Today Third",
+			currentURL: "https://third.example/",
+			sortOrder: 1
+		)
+		try! store.insertItem(pinnedAnchor)
+		try! store.insertItem(todayLeft)
+		try! store.insertItem(todayThird)
+		try! store.setActiveItem(spaceID: space.id, itemID: pinnedAnchor.id)
+
+		var api = ri_api_v2()
+		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
+		let coordinator = withUnsafePointer(to: &api) { ptr in
+			BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+		}
+
+		// 1. Stage drop of Today tab onto LEFT half of active Pinned tab creates [todayLeft, pinnedAnchor]
+		//    and preserves target Pinned section rather than unpinning the anchor.
+		let ctx1 = coordinator.stageSplitDropContext(for: todayLeft.id, dragToken: nil)
+		precondition(ctx1 != nil && ctx1?.activePaneIDs == [pinnedAnchor.id])
+		precondition(coordinator.commitStageSplitDrop(
+			draggedItemID: todayLeft.id,
+			target: .createSplit(anchorItemID: pinnedAnchor.id, slotIndex: 0)
+		))
+		let group1 = coordinator.state.activeSplitGroup!
+		precondition(coordinator.state.splitMembers(for: group1.id).map(\.id) == [todayLeft.id, pinnedAnchor.id],
+		             "left-half stage split drop must place dragged tab at slot 0")
+		precondition(coordinator.state.item(for: pinnedAnchor.id)?.section == .pinned,
+		             "left-half stage split drop onto a Pinned tab must preserve the anchor's Pinned section")
+
+		// 2. Stage drop of a 3rd tab at slot 1 inserts between the two existing panes
+		precondition(coordinator.commitStageSplitDrop(
+			draggedItemID: todayThird.id,
+			target: .insertIntoSplit(groupID: group1.id, anchorItemID: todayLeft.id, slotIndex: 1)
+		))
+		precondition(coordinator.state.splitMembers(for: group1.id).map(\.id) == [todayLeft.id, todayThird.id, pinnedAnchor.id])
+
+		// 3. Stage drag-reorder moves pinnedAnchor (index 2) to index 0, and supports Undo & Redo cleanly
+		precondition(coordinator.commitStageSplitDrop(
+			draggedItemID: pinnedAnchor.id,
+			target: .reorderInSplit(groupID: group1.id, draggedItemID: pinnedAnchor.id, targetSlotIndex: 0)
+		))
+		precondition(coordinator.state.splitMembers(for: group1.id).map(\.id) == [pinnedAnchor.id, todayLeft.id, todayThird.id],
+		             "stage reorder drop must move pane to target slot index")
+
+		precondition(coordinator.undoWorkspaceAction(), "reordering a split group must be undoable")
+		precondition(coordinator.state.splitMembers(for: group1.id).map(\.id) == [todayLeft.id, todayThird.id, pinnedAnchor.id],
+		             "undo must restore previous split pane order")
+
+		precondition(coordinator.redoWorkspaceAction(), "reordering a split group must be redoable")
+		precondition(coordinator.state.splitMembers(for: group1.id).map(\.id) == [pinnedAnchor.id, todayLeft.id, todayThird.id],
+		             "redo must reapply reordered split pane order")
 	}
 }

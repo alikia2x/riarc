@@ -9,6 +9,7 @@ extension WorkspaceStore {
 		itemIDs: [UUID],
 		ratios: [Double]? = nil,
 		orientation: SplitOrientation = .horizontal,
+		anchorItemID: UUID? = nil,
 		groupID: UUID = UUID(),
 		createdAt: Date = Date()
 	) throws -> SplitGroupRecord {
@@ -71,8 +72,8 @@ extension WorkspaceStore {
 			)
 			try insertSplitGroupRow(record)
 
-			let anchor = items[0]
-			for member in items.dropFirst() {
+			let anchor = anchorItemID.flatMap { id in items.first(where: { $0.id == id }) } ?? items[0]
+			for member in items where member.id != anchor.id {
 				if member.section != anchor.section
 					|| member.spaceID != anchor.spaceID
 					|| member.parentFolderID != anchor.parentFolderID {
@@ -163,6 +164,49 @@ extension WorkspaceStore {
 				bindUUID(updateStmt, index: 1, value: groupID)
 				bindInt(updateStmt, index: 2, value: idx)
 				bindUUID(updateStmt, index: 3, value: memberID)
+				try stepDone(updateStmt)
+			}
+
+			return group
+		}
+	}
+
+	@discardableResult
+	func reorderSplitGroup(groupID: UUID, itemID: UUID, toIndex: Int) throws -> SplitGroupRecord {
+		try withTransaction {
+			guard var group = try fetchSplitGroup(id: groupID) else {
+				throw WorkspaceStoreError.notFound("split group \(groupID.uuidString)")
+			}
+			let existingMembers = try splitGroupMemberIDs(groupID: groupID)
+			guard existingMembers.count >= 2,
+			      let fromIndex = existingMembers.firstIndex(of: itemID) else {
+				throw WorkspaceStoreError.invalidInput("Item \(itemID.uuidString) is not a member of split group \(groupID.uuidString).")
+			}
+			let clampedTarget = max(0, min(toIndex, existingMembers.count - 1))
+			guard fromIndex != clampedTarget else { return group }
+
+			var updatedMembers = existingMembers
+			let movedID = updatedMembers.remove(at: fromIndex)
+			updatedMembers.insert(movedID, at: clampedTarget)
+
+			var updatedRatios = SplitGroupRecord.normalizedRatios(group.ratios, count: existingMembers.count)
+			let movedRatio = updatedRatios.remove(at: fromIndex)
+			updatedRatios.insert(movedRatio, at: clampedTarget)
+			group.ratios = SplitGroupRecord.normalizedRatios(updatedRatios, count: updatedMembers.count)
+			try updateSplitGroupRatiosRow(groupID: groupID, ratios: group.ratios)
+
+			if let anchorID = existingMembers.first,
+			   let anchor = try fetchItem(id: anchorID) {
+				try makeItemsContiguous(updatedMembers, anchoredAt: anchor)
+			}
+
+			let updateStmt = try prepare("UPDATE sidebar_items SET split_order = ? WHERE id = ?;")
+			defer { sqlite3_finalize(updateStmt) }
+			for (idx, memberID) in updatedMembers.enumerated() {
+				sqlite3_reset(updateStmt)
+				sqlite3_clear_bindings(updateStmt)
+				bindInt(updateStmt, index: 1, value: idx)
+				bindUUID(updateStmt, index: 2, value: memberID)
 				try stepDone(updateStmt)
 			}
 
