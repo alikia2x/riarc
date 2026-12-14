@@ -1,6 +1,8 @@
 #include "riarc/sdk/chromium/ri_platform.h"
 
 #include "base/apple/bridging.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/sys_string_conversions.h"
 #include "components/input/native_web_keyboard_event.h"
@@ -22,6 +24,34 @@ extern "C" int ChromeMain(int argc, const char **argv);
 @property(nonatomic) BOOL hasCustomAction;
 @property(nonatomic) unsigned customAction;
 @property(nonatomic) NSInteger editCommandTag;
+@end
+
+@interface RICertificateSheetDelegate : NSObject
++ (instancetype)sharedDelegate;
+- (void)certificateSheetDidEnd:(NSWindow *)sheet
+					returnCode:(NSInteger)returnCode
+				   contextInfo:(void *)contextInfo;
+@end
+
+@implementation RICertificateSheetDelegate
++ (instancetype)sharedDelegate {
+	static RICertificateSheetDelegate *delegate = nil;
+	static dispatch_once_t once_token;
+	dispatch_once(&once_token, ^{
+		delegate = [[RICertificateSheetDelegate alloc] init];
+	});
+	return delegate;
+}
+- (void)certificateSheetDidEnd:(NSWindow *)sheet
+					returnCode:(NSInteger)returnCode
+				   contextInfo:(void *)contextInfo {
+	(void)sheet;
+	(void)returnCode;
+	if (contextInfo) {
+		SFCertificatePanel *panel = (__bridge_transfer SFCertificatePanel *)contextInfo;
+		(void)panel;
+	}
+}
 @end
 
 @implementation RIDevToolsMenuTarget
@@ -185,6 +215,20 @@ bool IsWebContentsViewAttached(content::WebContents *contents) {
 	return web_view != nil && web_view.window != nil;
 }
 
+void *GetWebContentsParentView(content::WebContents *contents) {
+	if (!contents)
+		return nullptr;
+	NSView *view = contents->GetNativeView().GetNativeNSView();
+	return view && view.superview ? (__bridge void *)view.superview : nullptr;
+}
+
+bool IsWebContentsViewVisible(content::WebContents *contents) {
+	if (!contents)
+		return false;
+	NSView *view = contents->GetNativeView().GetNativeNSView();
+	return view != nil && !view.hidden;
+}
+
 void ResignFocusWebContentsView(content::WebContents *contents) {
 	NSView *web_view = contents->GetNativeView().GetNativeNSView();
 	if (!web_view || !web_view.window)
@@ -249,9 +293,9 @@ void ShowCertificateViewer(content::WebContents *contents, net::X509Certificate 
 	SFCertificatePanel *panel = [[SFCertificatePanel alloc] init];
 	if (window) {
 		[panel beginSheetForWindow:window
-					 modalDelegate:nil
-					didEndSelector:nil
-					   contextInfo:nil
+					 modalDelegate:[RICertificateSheetDelegate sharedDelegate]
+					didEndSelector:@selector(certificateSheetDidEnd:returnCode:contextInfo:)
+					   contextInfo:(__bridge_retained void *)panel
 					  certificates:cert_chain
 						 showGroup:YES];
 	} else {
@@ -263,6 +307,19 @@ void ShowDevToolsContextMenu(content::WebContents *contents,
 							 const content::ContextMenuParams &params) {
 	if (!contents)
 		return;
+	base::WeakPtr<content::WebContents> weak_contents = contents->GetWeakPtr();
+	bool showing_menu = false;
+	GURL closed_link;
+	base::ScopedClosureRunner notify_closed(base::BindOnce(
+		[](base::WeakPtr<content::WebContents> wc, bool *showing, GURL *link) {
+			if (!wc)
+				return;
+			if (*showing)
+				wc->SetShowingContextMenu(false);
+			wc->NotifyContextMenuClosed(*link);
+		},
+		weak_contents, &showing_menu, &closed_link));
+
 	NSView *view = contents->GetNativeView().GetNativeNSView();
 	if (!view || !view.window)
 		return;
@@ -303,17 +360,18 @@ void ShowDevToolsContextMenu(content::WebContents *contents,
 	if (!menu || menu.numberOfItems == 0)
 		return;
 
-	base::WeakPtr<content::WebContents> weak_contents = contents->GetWeakPtr();
 	const GURL link_followed = params.link_followed;
+	showing_menu = true;
 	contents->SetShowingContextMenu(true);
 	const NSPoint location =
 		NSMakePoint(params.x, view.isFlipped ? params.y : NSHeight(view.bounds) - params.y);
-	[menu popUpMenuPositioningItem:nil atLocation:location inView:view];
+	const BOOL selected = [menu popUpMenuPositioningItem:nil atLocation:location inView:view];
 
-	if (!weak_contents)
+	if (!weak_contents || !selected)
 		return;
 
 	if (target.hasCustomAction) {
+		closed_link = link_followed;
 		weak_contents->ExecuteCustomContextMenuCommand(target.customAction, link_followed);
 	} else {
 		switch (target.editCommandTag) {
@@ -344,11 +402,6 @@ void ShowDevToolsContextMenu(content::WebContents *contents,
 		default:
 			break;
 		}
-	}
-
-	if (weak_contents) {
-		weak_contents->SetShowingContextMenu(false);
-		weak_contents->NotifyContextMenuClosed(GURL());
 	}
 }
 

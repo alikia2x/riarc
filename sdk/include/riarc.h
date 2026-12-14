@@ -634,6 +634,9 @@ typedef struct ri_api_v2 {
 
 	/* Permanently remove a closed profile's on-disk data directory. */
 	ri_status (*profile_delete_data)(const char *profile_key);
+
+	/* Exit HTML5 tab fullscreen mode (no-op when tab is not fullscreen). */
+	ri_status (*tab_exit_fullscreen)(ri_handle tab);
 } ri_api_v2;
 
 /* Engine entry points */

@@ -790,6 +790,8 @@ static NSDictionary *ResultObject(NSString *json) {
 	dtHost[@"cancel_capture_invalid_handle"] = @([self.browser cancelCaptureForTab:0 request:0]);
 	dtHost[@"delete_profile_invalid_key"] = @([self.browser deleteProfileData:@"../escape"]);
 	dtHost[@"delete_profile_busy"] = @([self.browser deleteProfileData:@"personal"]);
+	dtHost[@"exit_fullscreen_invalid_handle"] = @([self.browser exitFullscreenForTab:0]);
+	dtHost[@"exit_fullscreen_status"] = @([self.browser exitFullscreenForTab:self.testTab]);
 
 	ri_capture_options cancelOpts = {};
 	cancelOpts.struct_size = sizeof(cancelOpts);

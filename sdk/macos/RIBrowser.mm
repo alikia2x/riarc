@@ -265,6 +265,10 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 			_api->struct_size >=
 				offsetof(ri_api_v2, profile_delete_data) + sizeof(_api->profile_delete_data) &&
 			_api->profile_delete_data != NULL;
+		const BOOL hasExitFullscreen =
+			_api->struct_size >=
+				offsetof(ri_api_v2, tab_exit_fullscreen) + sizeof(_api->tab_exit_fullscreen) &&
+			_api->tab_exit_fullscreen != NULL;
 		_information = @{
 			@"api_version": @(info.api_version),
 			@"engine": RIString(info.engine),
@@ -289,7 +293,8 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 				@"tab_devtools_set_dock_side": @(hasSetDevToolsDockSide),
 				@"tab_devtools_execute_edit_command": @(hasDevToolsEditCommand),
 				@"tab_cancel_capture": @(hasCancelCapture),
-				@"profile_delete_data": @(hasDeleteProfileData)
+				@"profile_delete_data": @(hasDeleteProfileData),
+				@"tab_exit_fullscreen": @(hasExitFullscreen)
 			}
 		};
 		if (_api->set_event_callback(RIReceive, (__bridge void *)self) != RI_OK) {
@@ -516,6 +521,15 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 		!_api->profile_delete_data)
 		return RI_UNSUPPORTED;
 	return _api->profile_delete_data(key.UTF8String);
+}
+- (ri_status)exitFullscreenForTab:(ri_handle)tab {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, tab_exit_fullscreen) + sizeof(_api->tab_exit_fullscreen) ||
+		!_api->tab_exit_fullscreen)
+		return RI_UNSUPPORTED;
+	return _api->tab_exit_fullscreen(tab);
 }
 - (ri_status)respondPermission:(uint64_t)requestID decision:(ri_permission_decision)decision {
 	if (!_api)

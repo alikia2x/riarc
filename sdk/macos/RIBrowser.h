@@ -41,6 +41,7 @@ typedef void (^RICaptureHandler)(NSDictionary<NSString *, id> *result);
 			 completion:(RICaptureHandler)completion;
 - (ri_status)cancelCaptureForTab:(ri_handle)tab request:(uint64_t)request;
 - (ri_status)deleteProfileData:(NSString *)key;
+- (ri_status)exitFullscreenForTab:(ri_handle)tab;
 - (ri_status)respondPermission:(uint64_t)requestID decision:(ri_permission_decision)decision;
 - (ri_status)securityInfoForTab:(ri_handle)tab
 						outInfo:(NSDictionary<NSString *, id> *_Nullable *_Nullable)outInfo;

@@ -1,5 +1,6 @@
 #include "riarc/sdk/chromium/ri_sdk_internal.h"
 
+#include "base/auto_reset.h"
 #include "base/base64.h"
 #include "base/command_line.h"
 #include "base/functional/bind.h"
@@ -133,20 +134,6 @@ const char *DockSidePrefValue(ri_devtools_dock_side side) {
 		return "\"undocked\"";
 	}
 	return "\"right\"";
-}
-
-const char *DockSideJSName(ri_devtools_dock_side side) {
-	switch (side) {
-	case RI_DEVTOOLS_DOCK_RIGHT:
-		return "right";
-	case RI_DEVTOOLS_DOCK_BOTTOM:
-		return "bottom";
-	case RI_DEVTOOLS_DOCK_LEFT:
-		return "left";
-	case RI_DEVTOOLS_DOCK_UNDOCKED:
-		return "undocked";
-	}
-	return "right";
 }
 
 void PersistDockSidePref(Profile *profile, ri_devtools_dock_side side) {
@@ -296,6 +283,7 @@ public:
 	void ShowPanel(const std::string &panel_id) {
 		if (!IsOpen())
 			return;
+		active_panel_ = panel_id;
 		if (life_stage_ == LifeStage::kLoadCompleted && bindings_) {
 			bindings_->CallClientMethod("DevToolsAPI", "showPanel", base::Value(panel_id));
 		} else {
@@ -316,8 +304,13 @@ public:
 	void RequestDockSide(ri_devtools_dock_side side) {
 		if (!IsOpen())
 			return;
-		PersistDockSidePref(profile_, side);
+		{
+			base::AutoReset<bool> guard(&updating_dock_pref_, true);
+			PersistDockSidePref(profile_, side);
+		}
 		if (life_stage_ == LifeStage::kLoadCompleted) {
+			if ((side != RI_DEVTOOLS_DOCK_UNDOCKED) == is_docked_ && side == dock_side_)
+				return;
 			ApplyDockSideToFrontend(side);
 		} else {
 			pending_dock_side_ = side;
@@ -545,35 +538,15 @@ private:
 					   DevToolsUIBindings *bindings, const std::string &initial_panel,
 					   std::optional<ri_devtools_dock_side> requested_dock_side)
 		: tab_(tab->GetWeakPtr()), generation_(generation), profile_(profile),
-		  main_web_contents_(std::move(main_web_contents)), bindings_(bindings) {
+		  main_web_contents_(std::move(main_web_contents)), bindings_(bindings),
+		  active_panel_(initial_panel) {
 		const devtools::DockSide persisted = DevToolsSettings::GetDockSide(profile_);
 		dock_side_ = requested_dock_side.value_or(FromChromiumDockSide(persisted));
 		is_docked_ = (dock_side_ != RI_DEVTOOLS_DOCK_UNDOCKED);
 		if (!initial_panel.empty())
 			pending_panel_ = initial_panel;
 
-		main_web_contents_->SetDelegate(this);
-		main_web_contents_->SetIgnoreZoomGestures(true);
-		bindings_->SetDelegate(new DelegateBridge(weak_.GetWeakPtr()));
-
-		zoom::ZoomController::CreateForWebContents(main_web_contents_.get());
-		zoom::ZoomController::FromWebContents(main_web_contents_.get())
-			->SetShowsNotificationBubble(false);
-		PrefsTabHelper::CreateForWebContents(main_web_contents_.get());
-#if BUILDFLAG(IS_MAC)
-		history_swiper::HistorySwipingControl::CreateForWebContents(
-			main_web_contents_.get(), base::BindRepeating([] { return false; }));
-#endif
-
-		if (tab && tab->contents()) {
-			auto *inspected_view = tab->contents()->GetRenderWidgetHostView();
-			auto *devtools_view = main_web_contents_->GetRenderWidgetHostView();
-			if (inspected_view && devtools_view) {
-				const gfx::Size size = inspected_view->GetViewBounds().size();
-				if (!size.IsEmpty())
-					devtools_view->SetSize(size);
-			}
-		}
+		ConfigureMainWebContents();
 
 		if (PrefService *prefs = profile_->GetPrefs()) {
 			pref_change_registrar_.Init(prefs);
@@ -706,7 +679,7 @@ private:
 	}
 
 	void OnDevToolsPrefsChanged() {
-		if (life_stage_ != LifeStage::kLoadCompleted)
+		if (updating_dock_pref_ || life_stage_ != LifeStage::kLoadCompleted)
 			return;
 		const ri_devtools_dock_side persisted =
 			FromChromiumDockSide(DevToolsSettings::GetDockSide(profile_));
@@ -729,18 +702,83 @@ private:
 		main_web_contents_->SyncRendererPrefs();
 	}
 
+	void ConfigureMainWebContents() {
+		main_web_contents_->SetDelegate(this);
+		main_web_contents_->SetIgnoreZoomGestures(true);
+		bindings_->SetDelegate(new DelegateBridge(weak_.GetWeakPtr()));
+
+		zoom::ZoomController::CreateForWebContents(main_web_contents_.get());
+		zoom::ZoomController::FromWebContents(main_web_contents_.get())
+			->SetShowsNotificationBubble(false);
+		PrefsTabHelper::CreateForWebContents(main_web_contents_.get());
+#if BUILDFLAG(IS_MAC)
+		history_swiper::HistorySwipingControl::CreateForWebContents(
+			main_web_contents_.get(), base::BindRepeating([] { return false; }));
+#endif
+
+		if (tab_ && tab_->contents()) {
+			auto *inspected_view = tab_->contents()->GetRenderWidgetHostView();
+			auto *devtools_view = main_web_contents_->GetRenderWidgetHostView();
+			if (inspected_view && devtools_view) {
+				const gfx::Size size = inspected_view->GetViewBounds().size();
+				if (!size.IsEmpty())
+					devtools_view->SetSize(size);
+			}
+		}
+	}
+
 	void ApplyDockSideToFrontend(ri_devtools_dock_side side) {
-		if (!main_web_contents_ || life_stage_ != LifeStage::kLoadCompleted)
+		if (!main_web_contents_ || !tab_ || !tab_->contents() ||
+			life_stage_ != LifeStage::kLoadCompleted)
 			return;
-		auto *frame = main_web_contents_->GetPrimaryMainFrame();
-		if (!frame || !frame->IsRenderFrameLive())
+		if ((side != RI_DEVTOOLS_DOCK_UNDOCKED) == is_docked_ && side == dock_side_)
 			return;
-		std::string js =
-			"import('devtools://devtools/bundled/ui/legacy/legacy.js').then(function(m) {"
-			"  m.DockController.DockController.instance().setDockSide('";
-		js += DockSideJSName(side);
-		js += "');});";
-		frame->ExecuteJavaScript(base::UTF8ToUTF16(js), base::NullCallback());
+		scoped_refptr<content::DevToolsAgentHost> agent =
+			content::DevToolsAgentHost::GetOrCreateForTab(tab_->contents());
+		if (!agent)
+			return;
+
+		void *parent_view = platform::GetWebContentsParentView(main_web_contents_.get());
+		const bool was_attached = parent_view != nullptr;
+		const bool was_visible =
+			was_attached && platform::IsWebContentsViewVisible(main_web_contents_.get());
+
+		// Recreate the DevTools frontend WebContents and DevToolsUIBindings so
+		// DockController boots with the persisted currentDockState preference
+		// and DevToolsFrontendHost binds cleanly to the new RenderFrameHost.
+		life_stage_ = LifeStage::kNotLoaded;
+		eye_dropper_.reset();
+		if (bindings_) {
+			auto *raw_bindings = bindings_.get();
+			bindings_ = nullptr;
+			raw_bindings->Detach();
+		}
+		javascript_dialogs::AppModalDialogManager::GetInstance()->CancelDialogs(
+			main_web_contents_.get(), /*reset_state=*/true);
+		platform::DetachWebContentsView(main_web_contents_.get());
+		main_web_contents_->SetDelegate(nullptr);
+		main_web_contents_.reset();
+
+		GURL url = BuildDevToolsFrontendURL(active_panel_, agent->IsAttached());
+		std::unique_ptr<content::WebContents> replacement =
+			content::WebContents::Create(content::WebContents::CreateParams(profile_));
+		replacement->GetController().LoadURL(url, content::Referrer(),
+											 ui::PAGE_TRANSITION_AUTO_TOPLEVEL, {});
+		DevToolsUIBindings *new_bindings = DevToolsUIBindings::ForWebContents(replacement.get());
+		if (!new_bindings) {
+			ScheduleDestroy();
+			return;
+		}
+
+		main_web_contents_ = std::move(replacement);
+		bindings_ = new_bindings;
+		ConfigureMainWebContents();
+		bindings_->AttachTo(agent.get());
+		if (was_attached) {
+			platform::AttachWebContentsView(main_web_contents_.get(), parent_view);
+			if (!was_visible)
+				platform::SetWebContentsViewVisible(main_web_contents_.get(), false);
+		}
 	}
 
 	void HandleLoadCompleted() {
@@ -780,10 +818,10 @@ private:
 	}
 
 	void OnCloseWindow() {
-		if (life_stage_ == LifeStage::kClosing)
+		if (life_stage_ == LifeStage::kClosing || close_requested_)
 			return;
 		if (life_stage_ == LifeStage::kLoadCompleted && main_web_contents_) {
-			life_stage_ = LifeStage::kClosing;
+			close_requested_ = true;
 			main_web_contents_->DispatchBeforeUnload(/*auto_cancel=*/false);
 		} else {
 			ScheduleDestroy();
@@ -820,6 +858,10 @@ private:
 		const bool was_docked = is_docked_;
 		is_docked_ = dock_requested;
 		SyncDockSideFromPrefs();
+		if (was_docked != is_docked_ && !is_docked_ && !toolbox_web_contents_) {
+			has_inspected_bounds_ = false;
+			contents_resizing_strategy_.CopyFrom(DevToolsContentsResizingStrategy());
+		}
 
 		if (life_stage_ != LifeStage::kLoadCompleted) {
 			life_stage_ = (life_stage_ == LifeStage::kOnLoadFired) ? LifeStage::kLoadCompleted
@@ -831,10 +873,6 @@ private:
 		}
 
 		if (was_docked != is_docked_) {
-			if (!is_docked_ && !toolbox_web_contents_) {
-				has_inspected_bounds_ = false;
-				contents_resizing_strategy_.CopyFrom(DevToolsContentsResizingStrategy());
-			}
 			SyncToolboxAttachment();
 		}
 		EmitStateIfChanged();
@@ -1088,11 +1126,14 @@ private:
 
 	void BeforeUnloadFired(content::WebContents *, bool proceed,
 						   bool *proceed_to_fire_unload) override {
+		close_requested_ = false;
 		if (proceed) {
-			if (bindings_)
-				bindings_->Detach();
-		} else if (life_stage_ == LifeStage::kClosing) {
-			life_stage_ = LifeStage::kLoadCompleted;
+			life_stage_ = LifeStage::kClosing;
+			if (bindings_) {
+				auto *raw_bindings = bindings_.get();
+				bindings_ = nullptr;
+				raw_bindings->Detach();
+			}
 		}
 		*proceed_to_fire_unload = proceed;
 	}
@@ -1145,12 +1186,15 @@ private:
 	bool has_inspected_bounds_ = false;
 	DevToolsContentsResizingStrategy contents_resizing_strategy_;
 	std::optional<ri_devtools_state> last_emitted_state_;
+	std::string active_panel_;
 	std::optional<std::string> pending_panel_;
 	std::optional<ri_devtools_dock_side> pending_dock_side_;
 	bool pending_inspect_mode_ = false;
 	bool open_new_window_for_popups_ = false;
 	bool shutdown_started_ = false;
 	bool destroy_scheduled_ = false;
+	bool close_requested_ = false;
+	bool updating_dock_pref_ = false;
 	std::set<int> whitelisted_keys_;
 	std::unique_ptr<DevToolsEyeDropper> eye_dropper_;
 	PrefChangeRegistrar pref_change_registrar_;
@@ -1288,11 +1332,10 @@ ri_status Tab::FocusDevTools() {
 ri_status Tab::SetDevToolsDockSide(ri_devtools_dock_side dock_side) {
 	if (!IsValidDockSide(dock_side))
 		return RI_INVALID_ARGUMENT;
-	if (auto *profile_ptr = Profile::FromBrowserContext(contents_->GetBrowserContext())) {
-		PersistDockSidePref(profile_ptr->GetOriginalProfile(), dock_side);
-	}
 	if (devtools_session_ && devtools_session_->IsOpen()) {
 		devtools_session_->RequestDockSide(dock_side);
+	} else if (auto *profile_ptr = Profile::FromBrowserContext(contents_->GetBrowserContext())) {
+		PersistDockSidePref(profile_ptr->GetOriginalProfile(), dock_side);
 	}
 	return RI_OK;
 }

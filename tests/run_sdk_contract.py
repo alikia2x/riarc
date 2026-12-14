@@ -395,6 +395,7 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
             "tab_devtools_execute_edit_command",
             "tab_cancel_capture",
             "profile_delete_data",
+            "tab_exit_fullscreen",
         )
         if not isinstance(v2_api, dict) or any(v2_api.get(name) is not True for name in required_dt_apis):
             raise ContractFailure("RI_CAP_DEVTOOLS_HOSTING was advertised without exposing all hosting and P0 APIs")
@@ -414,6 +415,8 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
             "cancel_capture_invalid_handle": 2,
             "delete_profile_invalid_key": 1,
             "delete_profile_busy": 5,
+            "exit_fullscreen_invalid_handle": 2,
+            "exit_fullscreen_status": 0,
             "cancel_capture_submit": 0,
             "cancel_capture_status": 0,
             "disposable_close_status": 0,
@@ -732,8 +735,13 @@ def run_one(executable: Path, client: Path, label: str, fixture: ContractFixture
         user_data_dir = Path(directory) / "profile"
         first_report, first = run_launch(executable, client, label, fixture, user_data_dir,
                               "write", expected_version, expected_revision)
+        disposable_dir = user_data_dir / "Riarc-disposable"
+        if first.get("devtools_hosting_verified") and disposable_dir.exists():
+            raise ContractFailure(f"closed disposable profile directory was not deleted on disk: {disposable_dir}")
         report, second = run_launch(executable, client, label, fixture, user_data_dir,
                                     "verify", expected_version, expected_revision)
+        if second.get("devtools_hosting_verified") and disposable_dir.exists():
+            raise ContractFailure(f"closed disposable profile directory remained on disk after verify: {disposable_dir}")
         for key in ("engine_version", "chromium_revision", "api_version"):
             if first[key] != second[key]:
                 raise ContractFailure("engine metadata changed across the Profile restart test")

@@ -71,12 +71,17 @@ namespace riarc::sdk {
 class FaviconSession;
 class HistorySession;
 class OmnibarSession;
+class ProfileDeletionObserver;
+struct ProfileDeletionObserverDeleter {
+	void operator()(ProfileDeletionObserver *ptr) const;
+};
 class ProfileDownloadObserver;
 class RiNavigationPolicyThrottle;
 class SdkDevToolsSession;
 struct SdkDevToolsSessionDeleter {
 	void operator()(SdkDevToolsSession *ptr) const;
 };
+class SdkPermissionPrompt;
 class Tab;
 class TabCaptureOperation;
 
@@ -146,7 +151,8 @@ struct PendingPermissionRequest {
 	std::vector<ri_permission_type> persist_types;
 	std::vector<ri_permission_type> allow_once_types;
 	base::WeakPtr<permissions::PermissionPrompt::Delegate> prompt_delegate;
-	ri_permission_type prompt_type = RI_PERMISSION_GEOLOCATION;
+	base::WeakPtr<SdkPermissionPrompt> prompt;
+	bool prompt_allow_once = false;
 	std::string origin_spec;
 };
 
@@ -166,6 +172,10 @@ public:
 	std::map<ri_handle, std::unique_ptr<HistorySession>> histories;
 	std::map<ri_handle, std::unique_ptr<OmnibarSession>> omnibars;
 	std::map<ri_handle, ProfileLease> profiles;
+	std::set<std::string> opening_profiles;
+	std::set<std::string> deleting_profiles;
+	std::map<std::string, std::unique_ptr<ProfileDeletionObserver, ProfileDeletionObserverDeleter>>
+		pending_profile_deletions;
 	std::map<ri_handle, std::unique_ptr<Tab>> tabs;
 	std::map<uint64_t, raw_ptr<download::DownloadItem>> downloads;
 	std::map<uint64_t, PendingPermissionRequest> pending_permissions;
@@ -340,7 +350,7 @@ public:
 	void FinishCaptureOperation(uint64_t generation, uint64_t request_id, ri_status status,
 								std::vector<uint8_t> png, int32_t pixel_width,
 								int32_t pixel_height);
-	void CancelActiveCapture();
+	void CancelActiveCapture(bool notify_cancelled = false);
 
 private:
 	struct ContextMenuRequest {
@@ -395,6 +405,7 @@ private:
 	uint64_t devtools_generation_ = 0;
 	std::unique_ptr<TabCaptureOperation> active_capture_;
 	uint64_t capture_generation_ = 0;
+	std::set<uint64_t> pending_crash_cancelled_captures_;
 	base::CallbackListSubscription zoom_subscription_;
 	base::WeakPtrFactory<Tab> weak_{this};
 };
@@ -556,6 +567,7 @@ ri_status TabDevToolsExecuteEditCommand(ri_handle id, const char *command);
 ri_status TabCapturePage(ri_handle id, uint64_t request_id, const ri_capture_options *options,
 						 ri_capture_callback callback, void *context);
 ri_status TabCancelCapture(ri_handle id, uint64_t request_id);
+ri_status TabExitFullscreen(ri_handle id);
 ri_status TabGetSecurityInfo(ri_handle id, ri_security_info_callback callback, void *context);
 ri_status TabGetNavigationStack(ri_handle id, ri_navigation_stack_callback callback, void *context);
 ri_status TabGoToNavigationIndex(ri_handle id, int32_t index);

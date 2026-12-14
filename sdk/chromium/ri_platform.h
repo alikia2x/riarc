@@ -26,6 +26,8 @@ void AttachWebContentsViewBelow(content::WebContents *contents,
 void DetachWebContentsView(content::WebContents *contents);
 void SetWebContentsViewVisible(content::WebContents *contents, bool visible);
 bool IsWebContentsViewAttached(content::WebContents *contents);
+void *GetWebContentsParentView(content::WebContents *contents);
+bool IsWebContentsViewVisible(content::WebContents *contents);
 void ResignFocusWebContentsView(content::WebContents *contents);
 void WriteClipboardText(const std::string &text);
 bool CanLookUpSelection(content::RenderFrameHost *rfh);

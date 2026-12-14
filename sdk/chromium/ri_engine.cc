@@ -2,7 +2,9 @@
 
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/json/values_util.h"
 #include "base/no_destructor.h"
+#include "base/scoped_observation.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/version_info/version_info.h"
@@ -15,8 +17,11 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/profiles/profiles_state.h"
+#include "chrome/common/pref_names.h"
 #include "components/prefs/pref_service.h"
+#include "components/prefs/scoped_user_pref_update.h"
 #include "content/public/browser/browser_thread.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "riarc/sdk/chromium/ri_application_events.h"
@@ -38,7 +43,49 @@ bool IsValidProfileKey(std::string_view name) {
 			   std::string_view::npos;
 }
 
+void PostProfileDirectoryNuke(std::string key, base::FilePath profile_dir) {
+	base::ThreadPool::PostTask(
+		FROM_HERE,
+		{base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+		 base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
+		base::BindOnce(
+			&NukeProfileFromDisk, std::move(profile_dir),
+			base::BindOnce(
+				[](std::string deleted_key) { Engine::Get().deleting_profiles.erase(deleted_key); },
+				std::move(key))));
+}
+
 } // namespace
+
+class ProfileDeletionObserver final : public ProfileObserver {
+public:
+	ProfileDeletionObserver(Profile *profile, std::string key, base::FilePath profile_dir)
+		: key_(std::move(key)), profile_dir_(std::move(profile_dir)) {
+		observation_.Observe(profile);
+	}
+
+	~ProfileDeletionObserver() override = default;
+
+	void OnProfileWillBeDestroyed(Profile *profile) override {
+		observation_.Reset();
+		std::string key = std::move(key_);
+		base::FilePath dir = std::move(profile_dir_);
+		// Wait until after ~ProfileImpl finishes closing all files on the UI
+		// thread before scheduling recursive deletion on the thread pool.
+		base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+			FROM_HERE, base::BindOnce(&PostProfileDirectoryNuke, key, std::move(dir)));
+		Engine::Get().pending_profile_deletions.erase(key);
+	}
+
+private:
+	std::string key_;
+	base::FilePath profile_dir_;
+	base::ScopedObservation<Profile, ProfileObserver> observation_{this};
+};
+
+void ProfileDeletionObserverDeleter::operator()(ProfileDeletionObserver *ptr) const {
+	delete ptr;
+}
 
 Engine::Engine() = default;
 Engine::~Engine() = default;
@@ -222,6 +269,8 @@ ri_status OpenProfile(const char *key, ri_handle *out) {
 	for (const auto &[id, lease] : e.profiles)
 		if (lease.key == name)
 			return RI_BUSY;
+	if (e.opening_profiles.contains(name) || e.deleting_profiles.contains(name))
+		return RI_BUSY;
 	auto *manager = g_browser_process->profile_manager();
 	if (!manager)
 		return RI_NOT_READY;
@@ -231,19 +280,28 @@ ri_status OpenProfile(const char *key, ri_handle *out) {
 	const ri_handle id = e.Next();
 	e.profiles.emplace(id, ProfileLease{name, nullptr, nullptr, nullptr,
 										std::make_unique<base::CancelableTaskTracker>()});
+	e.opening_profiles.insert(name);
 	*out = id;
 	manager->CreateProfileAsync(
 		profile_dir,
 		base::BindOnce(
-			[](ri_handle id, Profile *profile) {
+			[](ri_handle id, std::string key, Profile *profile) {
 				auto &e = Engine::Get();
+				e.opening_profiles.erase(key);
 				auto it = e.profiles.find(id);
-				if (it == e.profiles.end())
+				if (it == e.profiles.end()) {
+					if (profile) {
+						if (auto *pm = g_browser_process->profile_manager())
+							pm->ClearFirstBrowserWindowKeepAlive(profile);
+					}
 					return;
+				}
 				it->second.profile = profile;
 				if (profile) {
 					it->second.keep_alive = std::make_unique<ScopedProfileKeepAlive>(
 						profile, ProfileKeepAliveOrigin::kAppWindow);
+					if (auto *pm = g_browser_process->profile_manager())
+						pm->ClearFirstBrowserWindowKeepAlive(profile);
 					if (auto *dm = profile->GetDownloadManager()) {
 						it->second.download_observer =
 							std::make_unique<ProfileDownloadObserver>(id, dm);
@@ -251,7 +309,7 @@ ri_status OpenProfile(const char *key, ri_handle *out) {
 				}
 				e.Emit({RI_PROFILE_READY, id, 0, 0, 0, profile ? RI_OK : RI_NOT_READY, {}, {}});
 			},
-			id));
+			id, name));
 	return RI_OK;
 }
 
@@ -285,11 +343,13 @@ ri_status ProfileDeleteData(const char *profile_key) {
 	for (const auto &[_, lease] : e.profiles)
 		if (lease.key == name)
 			return RI_BUSY;
+	if (e.opening_profiles.contains(name))
+		return RI_BUSY;
 	auto *manager = g_browser_process->profile_manager();
 	if (!manager)
 		return RI_NOT_READY;
 	const base::FilePath profile_dir = manager->user_data_dir().AppendASCII("Riarc-" + name);
-	if (IsProfileDirectoryMarkedForDeletion(profile_dir))
+	if (e.deleting_profiles.contains(name) || IsProfileDirectoryMarkedForDeletion(profile_dir))
 		return RI_OK;
 	ProfileAttributesStorage &storage = manager->GetProfileAttributesStorage();
 	if (Profile *loaded = manager->GetProfileByPath(profile_dir)) {
@@ -298,8 +358,18 @@ ri_status ProfileDeleteData(const char *profile_key) {
 				DownloadCoreService::CancelDownloadsTrigger::kProfileDeletion);
 		}
 		const bool has_attrs = storage.GetProfileAttributesWithPath(profile_dir) != nullptr;
-		if (has_attrs)
+		if (has_attrs) {
 			MarkProfileDirectoryForDeletion(profile_dir);
+		} else {
+			e.deleting_profiles.insert(name);
+			if (PrefService *local_state = g_browser_process->local_state()) {
+				ScopedListPrefUpdate deleted_profiles(local_state, prefs::kProfilesDeleted);
+				deleted_profiles->Append(base::FilePathToValue(profile_dir.BaseName()));
+			}
+			e.pending_profile_deletions.emplace(
+				name, std::unique_ptr<ProfileDeletionObserver, ProfileDeletionObserverDeleter>(
+						  new ProfileDeletionObserver(loaded, name, profile_dir)));
+		}
 		manager->NotifyOnProfileMarkedForPermanentDeletion(loaded);
 		profiles::RemoveBrowsingDataForProfile(profile_dir);
 		if (PrefService *prefs = loaded->GetPrefs())
@@ -307,21 +377,13 @@ ri_status ProfileDeleteData(const char *profile_key) {
 		if (has_attrs)
 			storage.RemoveProfile(profile_dir);
 		manager->ClearFirstBrowserWindowKeepAlive(loaded);
-		if (!has_attrs) {
-			base::ThreadPool::PostTask(
-				FROM_HERE,
-				{base::MayBlock(), base::TaskPriority::BEST_EFFORT,
-				 base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
-				base::BindOnce(&NukeProfileFromDisk, profile_dir, base::OnceClosure()));
-		}
 	} else {
+		if (!manager->GetKeepAlivesByPath(profile_dir).empty())
+			return RI_BUSY;
 		if (storage.GetProfileAttributesWithPath(profile_dir) != nullptr)
 			storage.RemoveProfile(profile_dir);
-		base::ThreadPool::PostTask(
-			FROM_HERE,
-			{base::MayBlock(), base::TaskPriority::BEST_EFFORT,
-			 base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
-			base::BindOnce(&NukeProfileFromDisk, profile_dir, base::OnceClosure()));
+		e.deleting_profiles.insert(name);
+		PostProfileDirectoryNuke(name, profile_dir);
 	}
 	return RI_OK;
 }
@@ -429,6 +491,7 @@ const ri_api_v2 kAPIv2 = [] {
 	api.tab_devtools_execute_edit_command = TabDevToolsExecuteEditCommand;
 	api.tab_cancel_capture = TabCancelCapture;
 	api.profile_delete_data = ProfileDeleteData;
+	api.tab_exit_fullscreen = TabExitFullscreen;
 	return api;
 }();
 
@@ -459,7 +522,10 @@ void ShutdownSDK() {
 	e.omnibars.clear();
 	e.tabs.clear();
 	e.pending_permissions.clear();
+	e.pending_profile_deletions.clear();
 	e.profiles.clear();
+	e.opening_profiles.clear();
+	e.deleting_profiles.clear();
 	e.downloads.clear();
 }
 

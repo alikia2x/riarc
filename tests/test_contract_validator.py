@@ -212,6 +212,7 @@ class ContractValidatorTests(unittest.TestCase):
             "tab_devtools_execute_edit_command": True,
             "tab_cancel_capture": True,
             "profile_delete_data": True,
+            "tab_exit_fullscreen": True,
         }
         value["v2_extended_validation"] = {
             "devtools": {"invalid_action": 1, "invalid_handle": 2},
@@ -268,6 +269,8 @@ class ContractValidatorTests(unittest.TestCase):
                 "cancel_capture_invalid_handle": 2,
                 "delete_profile_invalid_key": 1,
                 "delete_profile_busy": 5,
+                "exit_fullscreen_invalid_handle": 2,
+                "exit_fullscreen_status": 0,
                 "cancel_capture_submit": 0,
                 "cancel_capture_status": 0,
                 "cancelled_capture_fired": False,

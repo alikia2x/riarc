@@ -224,6 +224,17 @@ std::optional<ri_permission_type> MapPermissionRequestType(permissions::RequestT
 	}
 }
 
+PromptOptions BuildPromptOptions(permissions::PermissionPrompt::Delegate *delegate) {
+	if (delegate && !delegate->Requests().empty() && delegate->Requests()[0] &&
+		delegate->Requests()[0]->GetContentSettingsType() ==
+			ContentSettingsType::GEOLOCATION_WITH_OPTIONS) {
+		return GeolocationPromptOptions{GeolocationAccuracy::kPrecise};
+	}
+	return std::monostate();
+}
+
+} // namespace
+
 class SdkPermissionPrompt final : public permissions::PermissionPrompt {
 public:
 	SdkPermissionPrompt(uint64_t request_id, permissions::PermissionPrompt::Delegate *delegate,
@@ -232,20 +243,26 @@ public:
 		if (auto_dismiss && delegate) {
 			base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
 				FROM_HERE, base::BindOnce(
-							   [](base::WeakPtr<permissions::PermissionPrompt::Delegate> weak) {
-								   if (weak)
+							   [](base::WeakPtr<SdkPermissionPrompt> prompt,
+								  base::WeakPtr<permissions::PermissionPrompt::Delegate> weak) {
+								   if (prompt && weak && weak->GetCurrentPrompt() == prompt.get())
 									   weak->Dismiss(std::monostate());
 							   },
-							   delegate->GetWeakPtr()));
+							   weak_.GetWeakPtr(), delegate->GetWeakPtr()));
 		}
 	}
 
 	~SdkPermissionPrompt() override {
+		weak_.InvalidateWeakPtrs();
 		if (request_id_ != 0) {
 			Engine::Get().pending_permissions.erase(request_id_);
 			request_id_ = 0;
 		}
 	}
+
+	base::WeakPtr<SdkPermissionPrompt> GetWeakPtr() { return weak_.GetWeakPtr(); }
+	void SetRequestId(uint64_t request_id) { request_id_ = request_id; }
+	void ClearRequestId() { request_id_ = 0; }
 
 	bool UpdateAnchor() override { return true; }
 
@@ -272,7 +289,10 @@ public:
 
 private:
 	uint64_t request_id_ = 0;
+	base::WeakPtrFactory<SdkPermissionPrompt> weak_{this};
 };
+
+namespace {
 
 std::unique_ptr<permissions::PermissionPrompt>
 CreateSdkPermissionPrompt(ri_handle profile_id, ri_handle tab_id, content::WebContents *,
@@ -280,37 +300,53 @@ CreateSdkPermissionPrompt(ri_handle profile_id, ri_handle tab_id, content::WebCo
 	if (!delegate || delegate->Requests().empty())
 		return nullptr;
 
-	std::optional<ri_permission_type> mapped;
+	// Require every request in the group to map to an exposed SDK permission
+	// type so accepting a prompt never silently grants an unshown permission.
+	std::deque<ri_permission_type> mapped_types;
+	bool all_supported = true;
 	for (const auto &req : delegate->Requests()) {
-		if (req) {
-			mapped = MapPermissionRequestType(req->request_type());
-			if (mapped)
-				break;
+		if (!req) {
+			all_supported = false;
+			break;
+		}
+		auto mapped = MapPermissionRequestType(req->request_type());
+		if (!mapped) {
+			all_supported = false;
+			break;
+		}
+		if (std::find(mapped_types.begin(), mapped_types.end(), *mapped) == mapped_types.end()) {
+			mapped_types.push_back(*mapped);
 		}
 	}
 
 	auto &engine = Engine::Get();
-	if (!mapped || !engine.callback || !engine.FindTab(tab_id)) {
+	if (!all_supported || mapped_types.empty() || !engine.callback || !engine.FindTab(tab_id)) {
 		return std::make_unique<SdkPermissionPrompt>(/*request_id=*/0, delegate,
 													 /*auto_dismiss=*/true);
 	}
 
 	const uint64_t request_id = engine.Next();
+	const ri_permission_type first_type = mapped_types.front();
 	const std::string origin_spec = delegate->GetRequestingOrigin().spec();
+	auto prompt =
+		std::make_unique<SdkPermissionPrompt>(request_id, delegate, /*auto_dismiss=*/false);
+
 	PendingPermissionRequest pending;
 	pending.kind = PendingPermissionRequest::Kind::kPromptDelegate;
 	pending.profile = profile_id;
 	pending.tab = tab_id;
+	pending.remaining_types = std::move(mapped_types);
 	pending.prompt_delegate = delegate->GetWeakPtr();
-	pending.prompt_type = *mapped;
+	pending.prompt = prompt->GetWeakPtr();
+	pending.prompt_allow_once = false;
 	pending.origin_spec = origin_spec;
 	engine.pending_permissions.emplace(request_id, std::move(pending));
 
 	delegate->SetPromptShown();
-	PendingEvent event{RI_PERMISSION_REQUESTED,	  profile_id, tab_id,	  0, request_id,
-					   static_cast<int>(*mapped), {},		  origin_spec};
+	PendingEvent event{RI_PERMISSION_REQUESTED,		 profile_id, tab_id,	 0, request_id,
+					   static_cast<int>(first_type), {},		 origin_spec};
 	engine.Emit(std::move(event));
-	return std::make_unique<SdkPermissionPrompt>(request_id, delegate, /*auto_dismiss=*/false);
+	return prompt;
 }
 
 } // namespace
@@ -410,14 +446,21 @@ bool Tab::CheckMediaAccessPermission(content::RenderFrameHost *render_frame_host
 }
 
 void Engine::CancelAllPendingPermissions() {
+	struct PromptToDismiss {
+		base::WeakPtr<SdkPermissionPrompt> prompt;
+		base::WeakPtr<permissions::PermissionPrompt::Delegate> delegate;
+	};
 	std::vector<content::MediaResponseCallback> to_deny_media;
-	std::vector<base::WeakPtr<permissions::PermissionPrompt::Delegate>> to_dismiss_prompts;
+	std::vector<PromptToDismiss> to_dismiss_prompts;
 	for (auto &[_, pending] : pending_permissions) {
 		if (pending.kind == PendingPermissionRequest::Kind::kMediaStream) {
 			if (pending.callback)
 				to_deny_media.push_back(std::move(pending.callback));
-		} else if (pending.prompt_delegate) {
-			to_dismiss_prompts.push_back(pending.prompt_delegate);
+		} else {
+			if (pending.prompt)
+				pending.prompt->ClearRequestId();
+			if (pending.prompt && pending.prompt_delegate)
+				to_dismiss_prompts.push_back({pending.prompt, pending.prompt_delegate});
 		}
 	}
 	pending_permissions.clear();
@@ -425,16 +468,22 @@ void Engine::CancelAllPendingPermissions() {
 		std::move(cb).Run(blink::mojom::StreamDevicesSet(),
 						  blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED, nullptr);
 	}
-	for (const auto &delegate : to_dismiss_prompts) {
-		if (delegate)
-			delegate->Dismiss(std::monostate());
+	for (const auto &entry : to_dismiss_prompts) {
+		if (entry.prompt && entry.delegate &&
+			entry.delegate->GetCurrentPrompt() == entry.prompt.get()) {
+			entry.delegate->Dismiss(std::monostate());
+		}
 	}
 }
 
 void Tab::CancelPendingPermissions(std::optional<content::GlobalRenderFrameHostId> rfh_id) {
+	struct PromptToDismiss {
+		base::WeakPtr<SdkPermissionPrompt> prompt;
+		base::WeakPtr<permissions::PermissionPrompt::Delegate> delegate;
+	};
 	auto &pending = Engine::Get().pending_permissions;
 	std::vector<content::MediaResponseCallback> to_deny_media;
-	std::vector<base::WeakPtr<permissions::PermissionPrompt::Delegate>> to_dismiss_prompts;
+	std::vector<PromptToDismiss> to_dismiss_prompts;
 	for (auto it = pending.begin(); it != pending.end();) {
 		if (it->second.tab != id_) {
 			++it;
@@ -453,8 +502,10 @@ void Tab::CancelPendingPermissions(std::optional<content::GlobalRenderFrameHostI
 				continue;
 			}
 		} else if (!rfh_id) {
-			if (it->second.prompt_delegate)
-				to_dismiss_prompts.push_back(it->second.prompt_delegate);
+			if (it->second.prompt)
+				it->second.prompt->ClearRequestId();
+			if (it->second.prompt && it->second.prompt_delegate)
+				to_dismiss_prompts.push_back({it->second.prompt, it->second.prompt_delegate});
 			it = pending.erase(it);
 			continue;
 		}
@@ -464,9 +515,11 @@ void Tab::CancelPendingPermissions(std::optional<content::GlobalRenderFrameHostI
 		std::move(cb).Run(blink::mojom::StreamDevicesSet(),
 						  blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED, nullptr);
 	}
-	for (const auto &delegate : to_dismiss_prompts) {
-		if (delegate)
-			delegate->Dismiss(std::monostate());
+	for (const auto &entry : to_dismiss_prompts) {
+		if (entry.prompt && entry.delegate &&
+			entry.delegate->GetCurrentPrompt() == entry.prompt.get()) {
+			entry.delegate->Dismiss(std::monostate());
+		}
 	}
 }
 
@@ -485,26 +538,44 @@ ri_status TabRespondPermission(uint64_t request_id, ri_permission_decision decis
 	auto *tab = e.FindTab(pending.tab);
 	if (pending.kind == PendingPermissionRequest::Kind::kPromptDelegate) {
 		base::WeakPtr<permissions::PermissionPrompt::Delegate> delegate = pending.prompt_delegate;
-		if (!tab || !delegate)
+		base::WeakPtr<SdkPermissionPrompt> prompt = pending.prompt;
+		if (!tab || !delegate || !prompt || delegate->GetCurrentPrompt() != prompt.get() ||
+			pending.remaining_types.empty()) {
+			if (prompt)
+				prompt->ClearRequestId();
 			return RI_INVALID_HANDLE;
-		PromptOptions prompt_options = std::monostate();
-		if (!delegate->Requests().empty() && delegate->Requests()[0] &&
-			delegate->Requests()[0]->GetContentSettingsType() ==
-				ContentSettingsType::GEOLOCATION_WITH_OPTIONS) {
-			prompt_options = GeolocationPromptOptions{GeolocationAccuracy::kPrecise};
 		}
-		delegate->SetDecisionTime();
-		switch (decision) {
-		case RI_PERMISSION_ALLOW_PERSISTENT:
-			delegate->Accept(prompt_options);
-			break;
-		case RI_PERMISSION_ALLOW_ONCE:
-			delegate->AcceptThisTime(prompt_options);
-			break;
-		case RI_PERMISSION_DENY:
+		if (decision == RI_PERMISSION_DENY) {
+			prompt->ClearRequestId();
+			const PromptOptions prompt_options = BuildPromptOptions(delegate.get());
+			delegate->SetDecisionTime();
 			delegate->Deny(prompt_options);
-			break;
+			return RI_OK;
 		}
+		pending.remaining_types.pop_front();
+		if (decision == RI_PERMISSION_ALLOW_ONCE)
+			pending.prompt_allow_once = true;
+		if (!pending.remaining_types.empty()) {
+			const uint64_t next_request_id = e.Next();
+			const ri_permission_type next_type = pending.remaining_types.front();
+			const ri_handle profile_id = pending.profile;
+			const ri_handle tab_id = pending.tab;
+			const std::string origin_spec = pending.origin_spec;
+			prompt->SetRequestId(next_request_id);
+			e.pending_permissions.emplace(next_request_id, std::move(pending));
+			PendingEvent event{
+				RI_PERMISSION_REQUESTED,	 profile_id, tab_id,	 0, next_request_id,
+				static_cast<int>(next_type), {},		 origin_spec};
+			e.Emit(std::move(event));
+			return RI_OK;
+		}
+		prompt->ClearRequestId();
+		const PromptOptions prompt_options = BuildPromptOptions(delegate.get());
+		delegate->SetDecisionTime();
+		if (pending.prompt_allow_once)
+			delegate->AcceptThisTime(prompt_options);
+		else
+			delegate->Accept(prompt_options);
 		return RI_OK;
 	}
 	if (!tab) {

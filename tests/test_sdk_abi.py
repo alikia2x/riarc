@@ -96,6 +96,8 @@ _Static_assert(offsetof(ri_api_v2, tab_cancel_capture) > offsetof(ri_api_v2, tab
                "tab_cancel_capture must follow tab_devtools_execute_edit_command");
 _Static_assert(offsetof(ri_api_v2, profile_delete_data) > offsetof(ri_api_v2, tab_cancel_capture),
                "profile_delete_data must follow tab_cancel_capture");
+_Static_assert(offsetof(ri_api_v2, tab_exit_fullscreen) > offsetof(ri_api_v2, profile_delete_data),
+               "tab_exit_fullscreen must follow profile_delete_data");
 
 /* Verify function pointer signatures match public typedefs */
 static ri_status stub_devtools(ri_handle t, ri_devtools_action a) { (void)t; (void)a; return RI_OK; }
@@ -118,6 +120,7 @@ static ri_status stub_dt_dock(ri_handle t, ri_devtools_dock_side s) { (void)t; (
 static ri_status stub_dt_edit(ri_handle t, const char *c) { (void)t; (void)c; return RI_OK; }
 static ri_status stub_cancel_capture(ri_handle t, uint64_t r) { (void)t; (void)r; return RI_OK; }
 static ri_status stub_profile_delete(const char *k) { (void)k; return RI_OK; }
+static ri_status stub_exit_fullscreen(ri_handle t) { (void)t; return RI_OK; }
 
 int main(void) {
 	ri_api_v2 api = {0};
@@ -136,6 +139,7 @@ int main(void) {
 	api.tab_devtools_execute_edit_command = stub_dt_edit;
 	api.tab_cancel_capture = stub_cancel_capture;
 	api.profile_delete_data = stub_profile_delete;
+	api.tab_exit_fullscreen = stub_exit_fullscreen;
 	return api.struct_size > 0 ? 0 : 1;
 }
 """
@@ -158,6 +162,7 @@ static_assert(offsetof(ri_api_v2, tab_devtools_set_dock_side) > offsetof(ri_api_
 static_assert(offsetof(ri_api_v2, tab_devtools_execute_edit_command) > offsetof(ri_api_v2, tab_devtools_set_dock_side));
 static_assert(offsetof(ri_api_v2, tab_cancel_capture) > offsetof(ri_api_v2, tab_devtools_execute_edit_command));
 static_assert(offsetof(ri_api_v2, profile_delete_data) > offsetof(ri_api_v2, tab_cancel_capture));
+static_assert(offsetof(ri_api_v2, tab_exit_fullscreen) > offsetof(ri_api_v2, profile_delete_data));
 
 int main() {
 	ri_api_v2 api{};

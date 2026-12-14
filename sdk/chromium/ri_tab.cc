@@ -60,6 +60,8 @@
 #include "riarc/sdk/chromium/ri_platform.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkRect.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/geometry/rect.h"
@@ -154,7 +156,7 @@ public:
 				return;
 			}
 			emulation_applied_ = true;
-			SendCaptureScreenshot(/*beyond_viewport=*/false, /*use_clip=*/false);
+			SendCaptureScreenshot(/*beyond_viewport=*/false);
 			return;
 		}
 		if (*id == kCdpIdCaptureScreenshot) {
@@ -166,7 +168,9 @@ public:
 				if (const auto *result = parsed->FindDict("result")) {
 					if (const auto *data_b64 = result->FindString("data")) {
 						if (auto decoded = base::Base64Decode(*data_b64)) {
-							if (ParsePNGDimensions(*decoded, &width, &height)) {
+							if (crop_cdp_viewport_) {
+								status = CropViewportPNG(*decoded, &png, &width, &height);
+							} else if (ParsePNGDimensions(*decoded, &width, &height)) {
 								png = std::move(*decoded);
 								status = RI_OK;
 							}
@@ -221,19 +225,21 @@ private:
 			return;
 		}
 		gfx::Rect src_rect;
+		const gfx::Size view_size = view->GetViewBounds().size();
+		viewport_view_size_ = view_size;
 		const bool has_clip = options_.clip_width > 0.0 && options_.clip_height > 0.0;
 		if (has_clip) {
 			src_rect = gfx::Rect(static_cast<int>(std::lround(options_.clip_x)),
 								 static_cast<int>(std::lround(options_.clip_y)),
 								 static_cast<int>(std::lround(options_.clip_width)),
 								 static_cast<int>(std::lround(options_.clip_height)));
-			const gfx::Size view_size = view->GetViewBounds().size();
 			if (!view_size.IsEmpty())
 				src_rect.Intersect(gfx::Rect(view_size));
 			if (src_rect.IsEmpty()) {
 				PostCompletion(RI_INVALID_ARGUMENT, {}, 0, 0);
 				return;
 			}
+			viewport_clip_rect_ = src_rect;
 		}
 		view->CopyFromSurface(
 			src_rect, gfx::Size(), base::Seconds(10),
@@ -272,7 +278,55 @@ private:
 			PostCompletion(RI_FAILED, {}, 0, 0);
 			return;
 		}
-		SendCaptureScreenshot(/*beyond_viewport=*/false, /*use_clip=*/has_clip);
+		if (auto *view = contents->GetRenderWidgetHostView()) {
+			const gfx::Size live_size = view->GetViewBounds().size();
+			if (!live_size.IsEmpty())
+				viewport_view_size_ = live_size;
+		}
+		// Capture the visible viewport without CDP clip (which uses document-origin
+		// CSS coordinates and mismatches scrolled/zoomed view-local DIPs) and crop
+		// the encoded viewport bitmap locally to viewport_clip_rect_.
+		crop_cdp_viewport_ = has_clip;
+		SendCaptureScreenshot(/*beyond_viewport=*/false);
+	}
+
+	ri_status CropViewportPNG(const std::vector<uint8_t> &encoded, std::vector<uint8_t> *out_png,
+							  int32_t *out_width, int32_t *out_height) const {
+		SkBitmap full = gfx::PNGCodec::Decode(encoded);
+		if (full.drawsNothing() || full.width() <= 0 || full.height() <= 0)
+			return RI_FAILED;
+		double scale_x = 1.0;
+		double scale_y = 1.0;
+		if (!viewport_view_size_.IsEmpty()) {
+			scale_x = static_cast<double>(full.width()) / viewport_view_size_.width();
+			scale_y = static_cast<double>(full.height()) / viewport_view_size_.height();
+		} else if (tab_ && tab_->contents() && tab_->contents()->GetRenderWidgetHostView()) {
+			const double dsf = tab_->contents()->GetRenderWidgetHostView()->GetDeviceScaleFactor();
+			if (dsf > 0.0) {
+				scale_x = dsf;
+				scale_y = dsf;
+			}
+		}
+		gfx::Rect pixel_rect(static_cast<int>(std::lround(viewport_clip_rect_.x() * scale_x)),
+							 static_cast<int>(std::lround(viewport_clip_rect_.y() * scale_y)),
+							 static_cast<int>(std::lround(viewport_clip_rect_.width() * scale_x)),
+							 static_cast<int>(std::lround(viewport_clip_rect_.height() * scale_y)));
+		pixel_rect.Intersect(gfx::Rect(full.width(), full.height()));
+		if (pixel_rect.IsEmpty())
+			return RI_INVALID_ARGUMENT;
+		SkBitmap cropped;
+		if (!full.extractSubset(&cropped,
+								SkIRect::MakeXYWH(pixel_rect.x(), pixel_rect.y(),
+												  pixel_rect.width(), pixel_rect.height()))) {
+			return RI_FAILED;
+		}
+		auto png = gfx::PNGCodec::EncodeBGRASkBitmap(cropped, false);
+		if (!png || png->empty())
+			return RI_FAILED;
+		*out_width = cropped.width();
+		*out_height = cropped.height();
+		*out_png = std::move(*png);
+		return RI_OK;
 	}
 
 	void StartCdpCapture(content::WebContents *contents) {
@@ -283,7 +337,7 @@ private:
 			return;
 		}
 		if (options_.mode == RI_CAPTURE_FULL_PAGE) {
-			SendCaptureScreenshot(/*beyond_viewport=*/true, /*use_clip=*/false);
+			SendCaptureScreenshot(/*beyond_viewport=*/true);
 		} else if (options_.mode == RI_CAPTURE_PORTRAIT) {
 			const int width = options_.portrait_width > 0 ? options_.portrait_width : 390;
 			const int height = options_.portrait_height > 0 ? options_.portrait_height : 844;
@@ -305,20 +359,11 @@ private:
 		}
 	}
 
-	void SendCaptureScreenshot(bool beyond_viewport, bool use_clip) {
+	void SendCaptureScreenshot(bool beyond_viewport) {
 		base::DictValue params;
 		params.Set("format", "png");
 		params.Set("fromSurface", true);
 		params.Set("captureBeyondViewport", beyond_viewport);
-		if (use_clip) {
-			base::DictValue clip;
-			clip.Set("x", options_.clip_x);
-			clip.Set("y", options_.clip_y);
-			clip.Set("width", options_.clip_width);
-			clip.Set("height", options_.clip_height);
-			clip.Set("scale", 1.0);
-			params.Set("clip", std::move(clip));
-		}
 		SendCommand(kCdpIdCaptureScreenshot, "Page.captureScreenshot", std::move(params));
 	}
 
@@ -361,7 +406,10 @@ private:
 	base::ScopedClosureRunner capturer_handle_;
 	scoped_refptr<content::DevToolsAgentHost> agent_host_;
 	bool emulation_applied_ = false;
+	bool crop_cdp_viewport_ = false;
 	bool completed_ = false;
+	gfx::Rect viewport_clip_rect_;
+	gfx::Size viewport_view_size_;
 	ri_status pending_status_ = RI_FAILED;
 	std::vector<uint8_t> pending_png_;
 	int32_t pending_width_ = 0;
@@ -463,7 +511,8 @@ Tab::Tab(ri_handle id, ri_handle profile, std::unique_ptr<content::WebContents> 
 Tab::~Tab() {
 	++devtools_generation_;
 	devtools_session_.reset();
-	CancelActiveCapture();
+	pending_crash_cancelled_captures_.clear();
+	CancelActiveCapture(/*notify_cancelled=*/false);
 	CancelActiveContextMenu();
 	CancelPendingPermissions();
 	CancelPendingNavigationPolicies();
@@ -701,7 +750,7 @@ void Tab::PrimaryMainFrameRenderProcessGone(base::TerminationStatus status) {
 	default:
 		break;
 	}
-	CancelActiveCapture();
+	CancelActiveCapture(/*notify_cancelled=*/true);
 	CancelActiveContextMenu();
 	CancelPendingPermissions();
 	CancelPendingNavigationPolicies();
@@ -1061,14 +1110,47 @@ void Tab::FinishCaptureOperation(uint64_t generation, uint64_t request_id, ri_st
 		callback(context, &result);
 }
 
-void Tab::CancelActiveCapture() {
+void Tab::CancelActiveCapture(bool notify_cancelled) {
 	++capture_generation_;
-	active_capture_.reset();
+	if (!active_capture_)
+		return;
+	auto op = std::move(active_capture_);
+	if (!notify_cancelled) {
+		op.reset();
+		return;
+	}
+	const uint64_t request_id = op->request_id();
+	const ri_capture_callback callback = op->callback();
+	void *context = op->context();
+	op.reset();
+	if (!callback)
+		return;
+	pending_crash_cancelled_captures_.insert(request_id);
+	base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+		FROM_HERE,
+		base::BindOnce(
+			[](base::WeakPtr<Tab> tab, ri_handle tab_id, uint64_t request_id,
+			   ri_capture_callback callback, void *context) {
+				if (!tab || tab->pending_crash_cancelled_captures_.erase(request_id) == 0)
+					return;
+				ri_capture_result result{};
+				result.struct_size = sizeof(result);
+				result.tab = tab_id;
+				result.request_id = request_id;
+				result.status = RI_CANCELLED;
+				callback(context, &result);
+			},
+			weak_.GetWeakPtr(), id_, request_id, callback, context));
 }
 
 ri_status Tab::CancelCapture(uint64_t request_id) {
+	if (request_id == 0) {
+		pending_crash_cancelled_captures_.clear();
+	} else {
+		pending_crash_cancelled_captures_.erase(request_id);
+	}
 	if (active_capture_ && (request_id == 0 || active_capture_->request_id() == request_id)) {
-		CancelActiveCapture();
+		CancelActiveCapture(/*notify_cancelled=*/false);
 	}
 	return RI_OK;
 }
@@ -1353,6 +1435,16 @@ ri_status TabCancelCapture(ri_handle id, uint64_t request_id) {
 	if (!tab)
 		return RI_INVALID_HANDLE;
 	return tab->CancelCapture(request_id);
+}
+
+ri_status TabExitFullscreen(ri_handle id) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	auto *tab = Engine::Get().FindTab(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	tab->contents()->ExitFullscreen(/*will_cause_resize=*/false);
+	return RI_OK;
 }
 
 ri_status TabGetSecurityInfo(ri_handle id, ri_security_info_callback callback, void *context) {
