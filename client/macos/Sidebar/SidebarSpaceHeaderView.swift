@@ -47,6 +47,7 @@ struct SidebarSpaceHeaderView: View {
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
+	@State private var ellipsisHovered = false
 	@State private var isMenuOpen = false
 	@State private var renameState = SidebarSpaceRenameState()
 	@State private var showingIconPicker = false
@@ -67,6 +68,10 @@ struct SidebarSpaceHeaderView: View {
 		)
 	}
 
+	static func showsNormalHoverBackground(isHovered: Bool, isMenuOpen: Bool) -> Bool {
+		false
+	}
+
 	private var activeTheme: SpaceTheme {
 		model.previewedTheme ?? model.snapshot.activeTheme
 	}
@@ -80,19 +85,15 @@ struct SidebarSpaceHeaderView: View {
 	}
 
 	private func iconColor(for space: SpaceRecord) -> Color {
-		Color(nsColor: colors.secondaryText)
+		Color(nsColor: isSpaceHeaderDropTarget ? colors.text : colors.secondaryText)
 	}
 
 	private var shouldShowEllipsis: Bool {
-		!renameState.isRenaming && (hovered || isMenuOpen || showingIconPicker || showingThemePicker)
+		!renameState.isRenaming && !model.hasActiveDrag && (hovered || isMenuOpen || showingIconPicker || showingThemePicker)
 	}
 
 	private var isSpaceHeaderDropTarget: Bool {
 		model.dropTarget == .spaceHeader
-	}
-
-	private var showsHoverPill: Bool {
-		hovered || isMenuOpen || showingIconPicker || showingThemePicker
 	}
 
 	var body: some View {
@@ -135,7 +136,7 @@ struct SidebarSpaceHeaderView: View {
 					} else {
 						Text(space.name)
 							.font(.system(size: 13, weight: .semibold))
-							.foregroundColor(Color(nsColor: colors.secondaryText))
+							.foregroundColor(Color(nsColor: isSpaceHeaderDropTarget ? colors.text : colors.secondaryText))
 							.lineLimit(1)
 							.truncationMode(.tail)
 					}
@@ -151,28 +152,25 @@ struct SidebarSpaceHeaderView: View {
 							exportTargetSpaces: exportTargets,
 							canDeleteSpace: model.snapshot.spaces.count > 1,
 							foreground: colors.secondaryText,
-							hoverFill: isMenuOpen ? colors.selected : colors.hover,
+							hoverFill: isMenuOpen ? colors.selected : (ellipsisHovered ? colors.hover : .clear),
 							isMenuOpen: $isMenuOpen,
 							actions: menuActions(for: space)
 						)
 						.frame(width: 24, height: 22)
+						.onHover { ellipsisHovered = $0 }
+						.transition(.opacity)
 					}
 				}
-				.padding(.horizontal, 10)
+				.padding(.horizontal, 16)
 				.padding(.vertical, 4)
 				.frame(height: 30)
 				.background(
-					RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
-						.fill(Color(nsColor: (!isSpaceHeaderDropTarget && showsHoverPill) ? colors.hover : .clear))
-				)
-				.padding(.horizontal, 6)
-				.background(
-					Rectangle()
-						.fill(
-							isSpaceHeaderDropTarget
-								? (colors.isDark ? Color.white.opacity(0.28) : Color.black.opacity(0.14))
-								: Color.clear
+					GeometryReader { proxy in
+						Color.clear.preference(
+							key: SpaceHeaderFramePreferenceKey.self,
+							value: proxy.frame(in: .named("sidebar-root"))
 						)
+					}
 				)
 				.contentShape(Rectangle())
 				.onTapGesture {
@@ -180,9 +178,15 @@ struct SidebarSpaceHeaderView: View {
 						model.togglePinnedSectionCollapsed(space.id)
 					}
 				}
-				.onHover { hovered = $0 }
+				.onHover { inside in
+					hovered = inside
+					if !inside {
+						ellipsisHovered = false
+					}
+				}
 				.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarSpaceHeaderDropDelegate(model: model))
-				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: showsHoverPill || isSpaceHeaderDropTarget)
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: shouldShowEllipsis)
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isSpaceHeaderDropTarget)
 				.contextMenu {
 					SidebarSpaceMenuContent(
 						spaceID: space.id,

@@ -51,6 +51,9 @@ enum SidebarDragAndMiddleClickTests {
 		testNativeDragLifecycleFloatingLockGhostStateAndStageOverlay()
 		testHostedWindowDragPreviewMorphingHitOwnershipAndCancelReset()
 		testStageDragToSplitCommitAndReorderUndoRedo()
+		testFavoriteTileCleanHoverAndDashedEmptyDropZoneContract()
+		testSpaceHeaderZeroHoverFillAndEdgeToEdgeDropBandGeometry()
+		testDragProxyScalingAcrossSidebarDropZones()
 	}
 
 	private static func makeSpace() -> SpaceRecord {
@@ -1312,5 +1315,185 @@ enum SidebarDragAndMiddleClickTests {
 			),
 			"commitStageSplitDrop(.createSplit) must return false when dragged tab and anchor do not share a split group"
 		)
+	}
+
+	static func testFavoriteTileCleanHoverAndDashedEmptyDropZoneContract() {
+		precondition(
+			!SidebarFavoritesGridView.showsHoverUnloadButton,
+			"Favorite tiles must not render a hover minus unload button"
+		)
+		precondition(
+			SidebarFavoritesGridView.emptyDropZoneUsesDashedBorder,
+			"empty Favorites drop zone must use a dashed border matching Arc"
+		)
+		precondition(
+			SidebarFavoritesGridView.emptyDropZoneHeight >= 84 && SidebarFavoritesGridView.emptyDropZoneHeight <= 104,
+			"empty Favorites dashed box height must stay compact"
+		)
+		precondition(
+			!SidebarFavoritesGridView.placeholderRendersDuplicateIcon,
+			"Favorite grid landing placeholder must not duplicate the floating dragged icon card"
+		)
+	}
+
+	static func testSpaceHeaderZeroHoverFillAndEdgeToEdgeDropBandGeometry() {
+		precondition(
+			!SidebarSpaceHeaderView.showsNormalHoverBackground(isHovered: true, isMenuOpen: false),
+			"Space header row must have zero background fill on normal hover"
+		)
+		precondition(
+			!SidebarSpaceHeaderView.showsNormalHoverBackground(isHovered: true, isMenuOpen: true),
+			"Space header row must have zero background fill when Space options menu is open"
+		)
+
+		let headerFromTop = CGRect(x: 0, y: 92, width: 252, height: 30)
+		let sidebarBounds = NSRect(x: 0, y: 0, width: 252, height: 684)
+		let dockedSidebarFrame = NSRect(x: 8, y: 8, width: 252, height: 684)
+		let stageMinX: CGFloat = 268
+
+		let dockedBand = SidebarContainerView.spaceHeaderDropBandFrame(
+			headerFrameFromTop: headerFromTop,
+			sidebarBounds: sidebarBounds,
+			sidebarFrameInSuperview: dockedSidebarFrame,
+			stageMinXInSuperview: stageMinX,
+			isPinned: true
+		)
+		precondition(
+			abs(dockedBand.minX - (-8)) < 0.01 && abs(dockedBand.width - 268) < 0.01,
+			"docked Space header drop band must bleed edge-to-edge from window left to stage minX (got \(dockedBand))"
+		)
+		precondition(
+			abs(dockedBand.height - 30) < 0.01 && abs(dockedBand.minY - (684 - 122)) < 0.01,
+			"docked Space header drop band must match header vertical geometry"
+		)
+
+		let floatingBand = SidebarContainerView.spaceHeaderDropBandFrame(
+			headerFrameFromTop: headerFromTop,
+			sidebarBounds: sidebarBounds,
+			sidebarFrameInSuperview: dockedSidebarFrame,
+			stageMinXInSuperview: stageMinX,
+			isPinned: false
+		)
+		precondition(
+			abs(floatingBand.minX) < 0.01 && abs(floatingBand.width - sidebarBounds.width) < 0.01,
+			"floating Space header drop band must span exact floating sidebar card width (got \(floatingBand))"
+		)
+
+		// Live hosted ArcLayoutContainerView verification (offscreen, non-activating)
+		let layout = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+		let tab = SidebarTreeNode(id: UUID(), kind: .tab, title: "Docs", urlString: "https://docs.example/", isLive: true, section: .today)
+		layout.sidebar.update(makeSnapshot(today: [tab]))
+		var docked = SidebarPresentation()
+		docked.pinned = true
+		docked.width = 260
+		layout.apply(docked, animated: false)
+		layout.layoutSubtreeIfNeeded()
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+		layout.layoutSubtreeIfNeeded()
+
+		precondition(!layout.sidebar.isSpaceHeaderDropBandVisible,
+		             "Space header drop band must stay hidden when idle")
+
+		_ = layout.sidebar.model.beginNativeDrag(tab.id)
+		layout.sidebar.model.setDropTarget(.spaceHeader)
+		layout.layoutSubtreeIfNeeded()
+		precondition(layout.sidebar.isSpaceHeaderDropBandVisible,
+		             "Space header drop band must become visible when dropTarget == .spaceHeader")
+		let bandInLayout = layout.sidebar.convert(layout.sidebar.spaceHeaderDropBandFrame, to: layout)
+		precondition(
+			abs(bandInLayout.minX) < 0.5 && abs(bandInLayout.maxX - layout.stage.frame.minX) < 0.5,
+			"docked live Space header drop band must span edge-to-edge [0, stage.minX] (got \(bandInLayout), stage.minX=\(layout.stage.frame.minX))"
+		)
+
+		// Floating mode spans exact floating sidebar width without bleeding outside floating card
+		var floating = docked
+		floating.pinned = false
+		floating.hasActiveTab = true
+		floating.setHovered(true)
+		layout.apply(floating, animated: false)
+		layout.layoutSubtreeIfNeeded()
+		precondition(
+			abs(layout.sidebar.spaceHeaderDropBandFrame.minX) < 0.5
+				&& abs(layout.sidebar.spaceHeaderDropBandFrame.width - layout.sidebar.bounds.width) < 0.5,
+			"floating live Space header drop band must align flush with floating sidebar edges"
+		)
+
+		layout.sidebar.model.finishDrag()
+		precondition(!layout.sidebar.isSpaceHeaderDropBandVisible,
+		             "finishing drag must hide Space header drop band")
+	}
+
+	static func testDragProxyScalingAcrossSidebarDropZones() {
+		let standardScale = DragPreviewPanelController.resolvedScale(for: .standard, isLifted: true)
+		let folderScale = DragPreviewPanelController.resolvedScale(for: .intoFolder, isLifted: true)
+		let compactScale = DragPreviewPanelController.resolvedScale(for: .compactDropZone, isLifted: true)
+		let morphedScale = DragPreviewPanelController.resolvedScale(for: .morphedTile, isLifted: true)
+		let splitScale = DragPreviewPanelController.resolvedScale(for: .splitTarget, isLifted: true)
+
+		precondition(standardScale < 1.0 && standardScale >= 0.90,
+		             "standard reorder drag proxy must stay sleek and never bloat above 1.0 (got \(standardScale))")
+		precondition(folderScale < standardScale && compactScale < folderScale,
+		             "drag proxy must scale down cleanly for folder and Space header drop zones (std=\(standardScale), folder=\(folderScale), compact=\(compactScale))")
+		precondition(compactScale >= 0.58 && compactScale <= 0.70,
+		             "Space header drag proxy must scale cleanly into ~0.64x range (got \(compactScale))")
+		precondition(abs(morphedScale - 1.0) < 0.001,
+		             "morphed Favorite tile preview must render at exact 1.0 tile scale")
+		precondition(splitScale < 1.0 && splitScale >= 0.85)
+
+		let window = NSWindow(
+			contentRect: NSRect(x: -4000, y: -4000, width: 420, height: 640),
+			styleMask: [.titled, .closable],
+			backing: .buffered,
+			defer: false
+		)
+		let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 260, height: 640))
+		window.contentView = sidebar
+		window.orderBack(nil)
+		defer { window.orderOut(nil) }
+
+		let fav = SidebarFavoriteItem(id: UUID(), title: "Mail", urlString: "https://mail.example/", isLive: true)
+		let folder = SidebarTreeNode(id: UUID(), kind: .folder, title: "Work", section: .pinned)
+		let tabA = SidebarTreeNode(id: UUID(), kind: .tab, title: "Alpha", urlString: "https://a.example/", isLive: true, section: .today)
+		let tabB = SidebarTreeNode(id: UUID(), kind: .tab, title: "Beta", urlString: "https://b.example/", isLive: true, section: .today)
+		sidebar.update(makeSnapshot(favorites: [fav], pinned: [folder], today: [tabA, tabB]))
+
+		let token = sidebar.beginProgrammaticNativeDrag(
+			itemID: tabA.id,
+			sourceFrameInWindow: NSRect(x: 10, y: 300, width: 220, height: 36),
+			grabPointInWindow: NSPoint(x: 120, y: 318),
+			currentCursorInScreen: NSPoint(x: -3800, y: -3700)
+		)
+		precondition(token != nil)
+		precondition(sidebar.dragPreviewController.currentStyle == .tabPill)
+		precondition(sidebar.dragPreviewController.currentScaleContext == .standard)
+
+		sidebar.model.setDropTarget(.spaceHeader)
+		precondition(sidebar.dragPreviewController.currentStyle == .tabPill)
+		precondition(sidebar.dragPreviewController.currentScaleContext == .compactDropZone,
+		             "dragging over Space header must transition drag proxy to compactDropZone scale")
+		precondition(abs(sidebar.dragPreviewController.currentCardScale - compactScale) < 0.01)
+
+		sidebar.model.setDropTarget(.intoFolder(folder.id))
+		precondition(sidebar.dragPreviewController.currentStyle == .tabPill)
+		precondition(sidebar.dragPreviewController.currentScaleContext == .intoFolder,
+		             "dragging into a folder must transition drag proxy to intoFolder scale")
+		precondition(abs(sidebar.dragPreviewController.currentCardScale - folderScale) < 0.01)
+
+		sidebar.model.setDropTarget(.before(fav.id))
+		precondition(sidebar.dragPreviewController.currentStyle == .favoriteTile)
+		precondition(sidebar.dragPreviewController.currentScaleContext == .morphedTile,
+		             "dragging into Favorites must morph preview to favoriteTile at morphedTile scale")
+		precondition(abs(sidebar.dragPreviewController.currentCardScale - morphedScale) < 0.01)
+
+		sidebar.model.setDropTarget(.splitWith(tabB.id))
+		precondition(sidebar.dragPreviewController.currentStyle == .splitHalf)
+		precondition(sidebar.dragPreviewController.currentScaleContext == .splitTarget)
+
+		sidebar.model.setDropTarget(.before(tabB.id))
+		precondition(sidebar.dragPreviewController.currentStyle == .tabPill)
+		precondition(sidebar.dragPreviewController.currentScaleContext == .standard)
+		precondition(abs(sidebar.dragPreviewController.currentCardScale - standardScale) < 0.01)
+
+		sidebar.completeNativeDragSession(committed: false, hideImmediately: true)
 	}
 }

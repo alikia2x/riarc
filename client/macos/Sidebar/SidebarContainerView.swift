@@ -50,6 +50,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 
 	let surface = NSVisualEffectView()
 	let shade = NSView()
+	private let spaceHeaderDropBandView = SpaceHeaderDropBandView()
 	let themeLayer = CAGradientLayer()
 	let noiseLayer = CALayer()
 	private var activeTheme: SpaceTheme = .default
@@ -66,11 +67,44 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	private var pendingDrag: PendingNativeDrag?
 	private var activeNativeDragItemID: UUID?
 	private var dragStyleCancellable: AnyCancellable?
+	private var spaceHeaderDropCancellable: AnyCancellable?
 	private var presentation = SidebarPresentation()
 	private var hideTimer: Timer?
 	private var presented = true
 	var isPointInAuxiliaryOverlay: ((NSPoint) -> Bool)?
 	private var pointerInsideSidebar: Bool?
+
+	var isSpaceHeaderDropBandVisible: Bool {
+		!spaceHeaderDropBandView.isHidden && spaceHeaderDropBandView.alphaValue > 0.01
+	}
+
+	var spaceHeaderDropBandFrame: NSRect {
+		spaceHeaderDropBandView.frame
+	}
+
+	static func spaceHeaderDropBandFrame(
+		headerFrameFromTop: CGRect,
+		sidebarBounds: NSRect,
+		sidebarFrameInSuperview: NSRect,
+		stageMinXInSuperview: CGFloat?,
+		isPinned: Bool
+	) -> NSRect {
+		let leftBleed: CGFloat
+		let rightBleed: CGFloat
+		if isPinned, let stageMinX = stageMinXInSuperview {
+			leftBleed = max(0, sidebarFrameInSuperview.minX)
+			rightBleed = max(0, stageMinX - sidebarFrameInSuperview.maxX)
+		} else {
+			leftBleed = 0
+			rightBleed = 0
+		}
+		return NSRect(
+			x: -leftBleed,
+			y: sidebarBounds.height - headerFrameFromTop.maxY,
+			width: sidebarBounds.width + leftBleed + rightBleed,
+			height: headerFrameFromTop.height
+		)
+	}
 
 	override init(frame: NSRect) {
 		let model = SidebarViewModel()
@@ -78,6 +112,9 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		content = NSHostingView(rootView: SidebarView(model: model))
 		super.init(frame: frame)
 		wantsLayer = true
+		if #available(macOS 14.0, *) {
+			clipsToBounds = false
+		}
 		layer?.masksToBounds = false
 
 		surface.material = .hudWindow
@@ -96,12 +133,31 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		shade.layer?.addSublayer(noiseLayer)
 		addSubview(shade)
 
+		spaceHeaderDropBandView.isHidden = true
+		spaceHeaderDropBandView.alphaValue = 0
+		addSubview(spaceHeaderDropBandView)
+
 		if #available(macOS 13.0, *) { content.sizingOptions = [] }
 		// AppKit owns the full sidebar frame; SwiftUI must not add a titlebar inset.
 		if #available(macOS 13.3, *) { content.safeAreaRegions = [] }
 		addSubview(content)
 		addSubview(trafficLightHost)
 		addSubview(resizeHandle)
+
+		model.onSpaceHeaderFrameChanged = { [weak self] _ in
+			self?.updateSpaceHeaderDropBand(animated: false)
+		}
+		spaceHeaderDropCancellable = Publishers.CombineLatest3(
+			model.$dropTarget,
+			model.$isCreatingSpace,
+			model.$isLibraryPresented
+		)
+		.sink { [weak self] dropTarget, isCreatingSpace, isLibraryPresented in
+			self?.updateSpaceHeaderDropBand(
+				isDropTarget: dropTarget == .spaceHeader && !isCreatingSpace && !isLibraryPresented,
+				animated: true
+			)
+		}
 
 		resizeHandle.onBegin = { [weak self] in
 			self?.layoutDelegate?.sidebarResizeInteractionChanged(true)
@@ -165,6 +221,72 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		shade.layer?.borderWidth = presentation.pinned ? 0 : 0.5
 		layer?.borderWidth = 0
 		layer?.shadowOpacity = presentation.pinned ? 0 : colors.floatingShadowOpacity
+		updateSpaceHeaderDropBandColor()
+	}
+
+	private func updateSpaceHeaderDropBandColor() {
+		let theme = model.previewedTheme ?? activeTheme
+		let isDark = BrowserAppearance.usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
+		let fill = isDark
+			? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.24)
+			: NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.13)
+		spaceHeaderDropBandView.layer?.backgroundColor = fill.cgColor
+	}
+
+	private func layoutSpaceHeaderDropBand() {
+		guard let headerFrame = model.spaceHeaderFrameInSidebar, headerFrame.height > 0 else {
+			return
+		}
+		let stageMinX = (superview as? ArcLayoutContainerView)?.stage.frame.minX
+		let resolved = Self.spaceHeaderDropBandFrame(
+			headerFrameFromTop: headerFrame,
+			sidebarBounds: bounds,
+			sidebarFrameInSuperview: frame,
+			stageMinXInSuperview: stageMinX,
+			isPinned: presentation.pinned
+		)
+		if spaceHeaderDropBandView.frame != resolved {
+			spaceHeaderDropBandView.frame = resolved
+		}
+	}
+
+	private func updateSpaceHeaderDropBand(isDropTarget: Bool? = nil, animated: Bool) {
+		let active = isDropTarget ?? (model.dropTarget == .spaceHeader && !model.isCreatingSpace && !model.isLibraryPresented)
+		updateSpaceHeaderDropBandColor()
+		layoutSpaceHeaderDropBand()
+		let shouldShow = active && (model.spaceHeaderFrameInSidebar?.height ?? 0) > 0
+		let allowAnimation = animated
+			&& window?.isVisible == true
+			&& !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+		if shouldShow {
+			spaceHeaderDropBandView.isHidden = false
+			if allowAnimation {
+				NSAnimationContext.runAnimationGroup { context in
+					context.duration = 0.12
+					context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+					spaceHeaderDropBandView.animator().alphaValue = 1.0
+				}
+			} else {
+				spaceHeaderDropBandView.alphaValue = 1.0
+			}
+		} else {
+			if allowAnimation {
+				NSAnimationContext.runAnimationGroup({ context in
+					context.duration = 0.12
+					context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+					spaceHeaderDropBandView.animator().alphaValue = 0.0
+				}, completionHandler: { [weak self] in
+					DispatchQueue.main.async {
+						guard let self, self.model.dropTarget != .spaceHeader else { return }
+						self.spaceHeaderDropBandView.isHidden = true
+					}
+				})
+			} else {
+				spaceHeaderDropBandView.alphaValue = 0.0
+				spaceHeaderDropBandView.isHidden = true
+			}
+		}
 	}
 
 	func installEdgeTracking(in host: NSView) {
@@ -358,6 +480,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 				in: window,
 				descriptor: descriptor,
 				initialStyle: model.activeDragPreviewStyle,
+				initialScaleContext: model.activeDragPreviewScaleContext,
 				sidebarWidth: bounds.width,
 				favoriteCount: model.favorites.count,
 				sourceFrameInScreen: sourceFrameInScreen,
@@ -380,8 +503,15 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 				isFavoritesZoneRevealed: isFavoritesZoneRevealed,
 				isDraggingOverStage: isDraggingOverStage
 			)
+			let scaleContext = self.model.dragPreviewScaleContext(
+				style: style,
+				dropTarget: dropTarget,
+				isFavoritesZoneRevealed: isFavoritesZoneRevealed,
+				isDraggingOverStage: isDraggingOverStage
+			)
 			self.dragPreviewController.updateStyle(
 				style,
+				scaleContext: scaleContext,
 				favoriteCount: self.model.favorites.count
 			)
 		}
@@ -589,6 +719,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		themeLayer.frame = shade.bounds
 		noiseLayer.frame = shade.bounds
 		content.frame = bounds
+		layoutSpaceHeaderDropBand()
 		trafficLightHost.frame = NSRect(
 			x: Self.trafficLightHostOriginX,
 			y: bounds.height - Self.trafficLightHostTopInset - Self.trafficLightHostHeight,
@@ -637,6 +768,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			needsLayout = true
 		}
 		updateAppearance()
+		layoutSpaceHeaderDropBand()
 
 		if presented != state.visible {
 			presented = state.visible
@@ -787,9 +919,24 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		removeMiddleClickMonitor()
 		removeDragEventMonitor()
 		dragStyleCancellable?.cancel()
+		spaceHeaderDropCancellable?.cancel()
 		dragPreviewController.hideImmediately()
 		hideTimer?.invalidate()
 		if let tracking { trackingHost?.removeTrackingArea(tracking) }
+	}
+}
+
+private final class SpaceHeaderDropBandView: NSView {
+	override init(frame: NSRect) {
+		super.init(frame: frame)
+		wantsLayer = true
+		layer?.masksToBounds = true
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	override func hitTest(_ point: NSPoint) -> NSView? {
+		nil
 	}
 }
 

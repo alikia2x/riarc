@@ -22,6 +22,7 @@ struct SidebarTabListView: View {
 					if !model.snapshot.isPinnedSectionCollapsed && (!model.snapshot.pinnedNodes.isEmpty || model.hasActiveDrag) {
 						ForEach(SidebarListEntry.group(model.snapshot.pinnedNodes)) { entry in
 							SidebarListEntryView(entry: entry, model: model, rowWidth: rowWidth)
+								.transition(.opacity.combined(with: .scale(scale: 0.97)))
 						}
 					}
 
@@ -150,6 +151,7 @@ private struct SidebarTreeNodeView: View {
 				ForEach(SidebarListEntry.group(node.children)) { childEntry in
 					SidebarListEntryView(entry: childEntry, model: model, rowWidth: rowWidth)
 						.opacity(isAncestorDragged ? 0.42 : 1.0)
+						.transition(.opacity.combined(with: .scale(scale: 0.97)))
 				}
 			}
 		} else {
@@ -1266,6 +1268,7 @@ struct DeveloperModeCautionBorderView: View {
 struct SidebarInsertionMarker: View {
 	let visible: Bool
 	var colors: BrowserColors? = nil
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	private var strokeColor: Color {
 		guard let colors else {
@@ -1288,6 +1291,8 @@ struct SidebarInsertionMarker: View {
 		.padding(.horizontal, 6)
 		.frame(height: 6.5)
 		.opacity(visible ? 1 : 0)
+		.scaleEffect(visible ? 1.0 : 0.96, anchor: .leading)
+		.animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: visible)
 		.allowsHitTesting(false)
 		.accessibilityHidden(true)
 	}

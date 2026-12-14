@@ -5,6 +5,14 @@ struct SidebarView: View {
 	@ObservedObject var model: SidebarViewModel
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+	private var favoritesSectionAnimationKey: String {
+		"\(model.shouldShowEmptyFavoritesDropZone)|\(model.favorites.isEmpty)|\(model.favorites.count)|\(model.isTargetingFavorites)"
+	}
+
+	private var allowsFavoritesSectionAnimation: Bool {
+		!reduceMotion && (model.snapshot.animated || model.hasActiveDrag)
+	}
+
 	var body: some View {
 		Group {
 			if model.isLibraryPresented {
@@ -23,6 +31,10 @@ struct SidebarView: View {
 						}
 						SidebarSpaceSwitcherView(model: model)
 					}
+					.animation(
+						allowsFavoritesSectionAnimation ? .spring(response: 0.28, dampingFraction: 0.86) : nil,
+						value: favoritesSectionAnimationKey
+					)
 
 					if model.isLibraryHoverStackPresented
 						&& !model.isCreatingSpace
@@ -41,6 +53,9 @@ struct SidebarView: View {
 		.coordinateSpace(name: "sidebar-root")
 		.onPreferenceChange(FolderRowFramePreferenceKey.self) { frames in
 			model.updateFolderRowFrames(frames)
+		}
+		.onPreferenceChange(SpaceHeaderFramePreferenceKey.self) { frame in
+			model.updateSpaceHeaderFrame(frame)
 		}
 		.onHover { inside in
 			if !inside && !model.hasActiveDrag {

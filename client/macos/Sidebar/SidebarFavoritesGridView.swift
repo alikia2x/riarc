@@ -24,6 +24,10 @@ struct SidebarFavoritesGridView: View {
 	static let gridColumnCount = 3
 	static let horizontalPadding: CGFloat = 10
 	static let bottomPadding: CGFloat = 8
+	static let emptyDropZoneHeight: CGFloat = 96
+	static let showsHoverUnloadButton = false
+	static let emptyDropZoneUsesDashedBorder = true
+	static let placeholderRendersDuplicateIcon = false
 	static let oneColumnMaxWidth: CGFloat = 120
 	static let twoColumnMaxWidth: CGFloat = 200
 	static let fourColumnMinWidth: CGFloat = 285
@@ -199,37 +203,46 @@ struct SidebarFavoritesGridView: View {
 						RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous)
 							.fill(
 								colors.isDark
-									? Color.black.opacity(isTargeted ? 0.42 : 0.34)
-									: Color.black.opacity(isTargeted ? 0.09 : 0.055)
+									? Color.black.opacity(isTargeted ? 0.32 : 0.24)
+									: Color.black.opacity(isTargeted ? 0.085 : 0.045)
 							)
 							.overlay(
 								RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous)
 									.strokeBorder(
-										isTargeted
-											? Color(nsColor: colors.text).opacity(0.45)
-											: Color(nsColor: colors.border),
-										lineWidth: 1
+										colors.isDark
+											? Color.white.opacity(isTargeted ? 0.44 : 0.22)
+											: Color.black.opacity(isTargeted ? 0.34 : 0.18),
+										style: StrokeStyle(lineWidth: 1.2, lineCap: .round, dash: [4.5, 4])
 									)
 							)
-							.frame(height: 112)
+							.frame(height: Self.emptyDropZoneHeight)
 							.overlay(
-								VStack(spacing: 5) {
+								VStack(spacing: 4) {
 									Image(systemName: "star.circle.fill")
-										.font(.system(size: 18, weight: .medium))
-										.foregroundColor(Color(nsColor: colors.secondaryText))
+										.font(.system(size: 16, weight: .medium))
+										.foregroundColor(
+											Color(nsColor: colors.text).opacity(isTargeted ? 0.94 : 0.80)
+										)
+										.padding(.bottom, 1)
 									Text("Drag to add Favorites")
-										.font(.system(size: 13, weight: .semibold))
-										.foregroundColor(Color(nsColor: colors.secondaryText))
+										.font(.system(size: 12.5, weight: .semibold))
+										.foregroundColor(
+											Color(nsColor: colors.text).opacity(isTargeted ? 0.96 : 0.88)
+										)
 									Text("Favorites keep your most\nused sites and apps close")
-										.font(.system(size: 11.5, weight: .regular))
-										.foregroundColor(Color(nsColor: colors.mutedText))
+										.font(.system(size: 11, weight: .regular))
+										.foregroundColor(
+											Color(nsColor: colors.secondaryText).opacity(isTargeted ? 0.90 : 0.78)
+										)
 										.multilineTextAlignment(.center)
 										.lineSpacing(1.5)
 								}
 								.padding(.horizontal, 12)
 							)
+							.scaleEffect(isTargeted ? 1.0 : 0.99)
 							.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous))
-							.transition(.opacity.combined(with: .move(edge: .top)))
+							.animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: isTargeted)
+							.transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
 					} else {
 						let frames = Self.slotFrames(count: slots.count, containerWidth: containerWidth)
 						let totalHeight = Self.gridHeight(for: slots.count, containerWidth: containerWidth)
@@ -248,10 +261,9 @@ struct SidebarFavoritesGridView: View {
 										)
 									case .placeholder:
 										SidebarDraggedFavoritePlaceholderTile(
-											metadata: model.draggedItemPreviewMetadata,
 											colors: colors
 										)
-										.transition(.scale(scale: 0.88).combined(with: .opacity))
+										.transition(.scale(scale: 0.86).combined(with: .opacity))
 									}
 								}
 								.frame(width: rect.width, height: rect.height)
@@ -268,6 +280,7 @@ struct SidebarFavoritesGridView: View {
 				}
 				.padding(.horizontal, Self.horizontalPadding)
 				.padding(.bottom, Self.bottomPadding)
+				.clipped()
 				.contentShape(Rectangle())
 				.onDrop(
 					of: [SidebarViewModel.dragType],
@@ -293,55 +306,26 @@ struct SidebarFavoritesGridView: View {
 }
 
 private struct SidebarDraggedFavoritePlaceholderTile: View {
-	let metadata: (favicon: NSImage?, iconName: String?, title: String)?
 	let colors: BrowserColors
 
-	private var monogram: String {
-		let trimmed = (metadata?.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-		return trimmed.first.map { String($0).uppercased() } ?? "•"
-	}
-
 	var body: some View {
-		ZStack {
-			if let customIcon = metadata?.iconName, !customIcon.isEmpty {
-				SidebarSpaceIconView(
-					iconName: customIcon,
-					size: 16,
-					weight: .medium,
-					color: Color(nsColor: colors.isDark ? colors.activeTabText : colors.text)
-				)
-			} else if let favicon = metadata?.favicon {
-				Image(nsImage: favicon)
-					.renderingMode(.original)
-					.resizable()
-					.interpolation(.high)
-					.scaledToFit()
-					.frame(width: 19, height: 19)
-			} else if metadata != nil {
-				Text(monogram)
-					.font(.system(size: 13, weight: .semibold, design: .rounded))
-					.foregroundColor(Color(nsColor: colors.isDark ? colors.activeTabText : colors.text))
-			}
-		}
-		.frame(maxWidth: .infinity)
-		.frame(height: SidebarAppearance.favoriteTileHeight)
-		.background(
-			RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous)
-				.fill(
-					colors.isDark
-						? Color.white.opacity(0.24)
-						: Color.white.opacity(0.86)
-				)
-		)
-		.overlay(
-			RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous)
-				.strokeBorder(
-					colors.isDark ? Color.white.opacity(0.32) : Color.accentColor.opacity(0.38),
-					lineWidth: 1.25
-				)
-		)
-		.shadow(color: Color.black.opacity(colors.isDark ? 0.28 : 0.10), radius: 6, x: 0, y: 2)
-		.allowsHitTesting(false)
+		RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous)
+			.fill(
+				colors.isDark
+					? Color.white.opacity(0.08)
+					: Color.black.opacity(0.055)
+			)
+			.overlay(
+				RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous)
+					.strokeBorder(
+						colors.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08),
+						lineWidth: 0.75
+					)
+			)
+			.frame(maxWidth: .infinity)
+			.frame(height: SidebarAppearance.favoriteTileHeight)
+			.allowsHitTesting(false)
+			.accessibilityHidden(true)
 	}
 }
 
@@ -361,7 +345,6 @@ private struct SidebarFavoriteTileView: View {
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	@State private var hovered = false
-	@State private var unloadHovered = false
 	@State private var activePopover: FavoriteTilePopover?
 	@State private var draftTitle = ""
 	@State private var draftIcon = ""
@@ -471,7 +454,7 @@ private struct SidebarFavoriteTileView: View {
 							.foregroundColor(Color(nsColor: colors.tabIcon))
 					}
 				}
-				.opacity(item.isSleeping && !isHighlightedActive ? 0.55 : 1.0)
+				.opacity(isDraggedPlaceholder ? 0.0 : (item.isSleeping && !isHighlightedActive ? 0.55 : 1.0))
 				.frame(maxWidth: .infinity)
 				.frame(height: SidebarAppearance.favoriteTileHeight)
 				.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous))
@@ -482,38 +465,7 @@ private struct SidebarFavoriteTileView: View {
 			.accessibilityAddTraits(isActive ? .isSelected : [])
 
 			if !isDraggedPlaceholder {
-				if hovered && item.isLive && !model.hasActiveDrag {
-					Button {
-						model.closeItem(id: item.id)
-					} label: {
-						Image(systemName: "minus")
-							.font(.system(size: 8.5, weight: .bold))
-							.foregroundColor(
-								Color(nsColor: isHighlightedActive ? colors.activeTabSecondaryText : colors.closeIcon)
-							)
-							.frame(width: 16, height: 16)
-							.background(
-								Circle()
-									.fill(
-										Color(
-											nsColor: unloadHovered
-												? colors.closeHover
-												: (colors.isDark
-													? NSColor(white: 1.0, alpha: 0.14)
-													: NSColor(white: 0.0, alpha: 0.08))
-										)
-									)
-							)
-							.contentShape(Circle())
-					}
-					.buttonStyle(.plain)
-					.focusable(false)
-					.background(SidebarNoDragRegion())
-					.onHover { unloadHovered = $0 }
-					.help("Unload Tab")
-					.accessibilityLabel(Text("Unload \(item.title.isEmpty ? hostDisplay : item.title)"))
-					.padding(3)
-				} else if item.recoveryState != .healthy {
+				if item.recoveryState != .healthy {
 					Image(systemName: "exclamationmark.triangle.fill")
 						.font(.system(size: 10))
 						.foregroundColor(item.recoveryState == .unresponsive ? .orange : .red)
@@ -568,17 +520,17 @@ private struct SidebarFavoriteTileView: View {
 			RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous)
 				.fill(
 					isDraggedPlaceholder
-						? (colors.isDark ? Color.white.opacity(0.24) : Color.white.opacity(0.86))
+						? (colors.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.055))
 						: Color(nsColor: fillColor)
 				)
 		)
 		.shadow(
-			color: isDraggedPlaceholder
-				? Color.black.opacity(colors.isDark ? 0.28 : 0.10)
-				: (isHighlightedActive ? Color.black.opacity(colors.isDark ? 0.26 : 0.09) : .clear),
-			radius: isDraggedPlaceholder ? 6 : (isHighlightedActive ? 5 : 0),
+			color: (!isDraggedPlaceholder && isHighlightedActive)
+				? Color.black.opacity(colors.isDark ? 0.26 : 0.09)
+				: .clear,
+			radius: (!isDraggedPlaceholder && isHighlightedActive) ? 5 : 0,
 			x: 0,
-			y: isDraggedPlaceholder ? 2 : (isHighlightedActive ? 1.5 : 0)
+			y: (!isDraggedPlaceholder && isHighlightedActive) ? 1.5 : 0
 		)
 		.overlay(
 			RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous)
@@ -586,14 +538,14 @@ private struct SidebarFavoriteTileView: View {
 					isDraggedPlaceholder
 						? LinearGradient(
 							colors: [
-								colors.isDark ? Color.white.opacity(0.32) : Color.accentColor.opacity(0.38),
-								colors.isDark ? Color.white.opacity(0.32) : Color.accentColor.opacity(0.38)
+								colors.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08),
+								colors.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08)
 							],
 							startPoint: .topLeading,
 							endPoint: .bottomTrailing
 						)
 						: activeBorderGradient,
-					lineWidth: isDraggedPlaceholder ? 1.25 : (isHighlightedActive ? 1.25 : 0)
+					lineWidth: isDraggedPlaceholder ? 0.75 : (isHighlightedActive ? 1.25 : 0)
 				)
 		)
 		.opacity(isDraggedElsewhere ? 0.30 : 1.0)
@@ -608,9 +560,6 @@ private struct SidebarFavoriteTileView: View {
 		)
 		.onHover { inside in
 			hovered = inside
-			if !inside {
-				unloadHovered = false
-			}
 		}
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isActive)

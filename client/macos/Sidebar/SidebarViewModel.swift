@@ -453,6 +453,14 @@ enum SidebarDragPreviewStyle: Equatable {
 	case folderPill
 }
 
+enum SidebarDragPreviewScaleContext: Equatable {
+	case standard
+	case compactDropZone
+	case intoFolder
+	case morphedTile
+	case splitTarget
+}
+
 enum SidebarDropTarget: Equatable {
 	case before(UUID)
 	case after(UUID)
@@ -474,6 +482,16 @@ struct FolderRowFramePreferenceKey: PreferenceKey {
 
 	static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
 		value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+	}
+}
+
+struct SpaceHeaderFramePreferenceKey: PreferenceKey {
+	static var defaultValue: CGRect? = nil
+
+	static func reduce(value: inout CGRect?, nextValue: () -> CGRect?) {
+		if let next = nextValue() {
+			value = next
+		}
 	}
 }
 
@@ -514,7 +532,9 @@ final class SidebarViewModel: ObservableObject {
 	private(set) var cachedParentFolderIDByItemID: [UUID: UUID] = [:]
 	private(set) var cachedFolderIDsWithLinks: Set<UUID> = []
 	private(set) var folderRowFramesInSidebar: [UUID: CGRect] = [:]
+	private(set) var spaceHeaderFrameInSidebar: CGRect?
 	var onFolderPreviewChanged: ((FolderHoverPreviewAnchor?) -> Void)?
+	var onSpaceHeaderFrameChanged: ((CGRect?) -> Void)?
 	var onLibraryPresentationChanged: ((Bool) -> Void)?
 	var performHapticFeedback: () -> Void = {
 		NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
@@ -595,6 +615,42 @@ final class SidebarViewModel: ObservableObject {
 			isFavoritesZoneRevealed: isFavoritesZoneRevealed,
 			isDraggingOverStage: isDraggingOverStage
 		)
+	}
+
+	var activeDragPreviewScaleContext: SidebarDragPreviewScaleContext {
+		dragPreviewScaleContext(
+			style: activeDragPreviewStyle,
+			dropTarget: dropTarget,
+			isFavoritesZoneRevealed: isFavoritesZoneRevealed,
+			isDraggingOverStage: isDraggingOverStage
+		)
+	}
+
+	func dragPreviewScaleContext(
+		style: SidebarDragPreviewStyle,
+		dropTarget: SidebarDropTarget?,
+		isFavoritesZoneRevealed: Bool,
+		isDraggingOverStage: Bool
+	) -> SidebarDragPreviewScaleContext {
+		guard hasActiveDrag else { return .standard }
+		if isDraggingOverStage {
+			return .splitTarget
+		}
+		switch style {
+		case .favoriteTile:
+			return .morphedTile
+		case .splitHalf:
+			return .splitTarget
+		case .tabPill, .folderPill:
+			switch dropTarget {
+			case .spaceHeader:
+				return .compactDropZone
+			case .intoFolder:
+				return .intoFolder
+			default:
+				return .standard
+			}
+		}
 	}
 
 	func dragPreviewStyle(
@@ -1382,6 +1438,12 @@ final class SidebarViewModel: ObservableObject {
 				onFolderPreviewChanged?(updated)
 			}
 		}
+	}
+
+	func updateSpaceHeaderFrame(_ frame: CGRect?) {
+		guard spaceHeaderFrameInSidebar != frame else { return }
+		spaceHeaderFrameInSidebar = frame
+		onSpaceHeaderFrameChanged?(frame)
 	}
 
 	func folderRowMidY(for folderID: UUID) -> CGFloat? {
