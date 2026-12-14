@@ -205,6 +205,7 @@ extension BrowserSessionCoordinator {
 			peek.isLoading = true
 			peek.loadProgress = 0.08
 			peek.pendingPermissions.removeAll()
+			peek.pageThemeColor = nil
 			if let startedURL = event.url.map({ String(cString: $0) }),
 			   !startedURL.isEmpty,
 			   !(startedURL == "about:blank" && !peek.url.isEmpty && peek.url != "about:blank") {
@@ -240,6 +241,9 @@ extension BrowserSessionCoordinator {
 			} else {
 				peek.favicon = nil
 			}
+			state.activePeek = peek
+		case RI_THEME_COLOR_CHANGED:
+			peek.pageThemeColor = SDKBridge.themeColor(from: event)?.nsColor
 			state.activePeek = peek
 		case RI_PERMISSION_REQUESTED:
 			let origin = event.url.map { String(cString: $0) }
@@ -404,6 +408,7 @@ extension BrowserSessionCoordinator {
 		runtime.loadProgress = peek.loadProgress
 		runtime.zoomFactor = peek.zoomFactor
 		runtime.pendingPermissions = peek.pendingPermissions
+		runtime.pageThemeColor = peek.pageThemeColor ?? sdkBridge.themeColor(forTab: peek.handle)
 		state.liveTabStates[newItem.id] = runtime
 		if let favicon = peek.favicon {
 			state.faviconImagesByItemID[newItem.id] = favicon
@@ -506,6 +511,7 @@ extension BrowserSessionCoordinator {
 		runtime.loadProgress = peek.loadProgress
 		runtime.zoomFactor = peek.zoomFactor
 		runtime.pendingPermissions = peek.pendingPermissions
+		runtime.pageThemeColor = peek.pageThemeColor ?? sdkBridge.themeColor(forTab: peek.handle)
 		state.liveTabStates[newItem.id] = runtime
 		if let favicon = peek.favicon {
 			state.faviconImagesByItemID[newItem.id] = favicon
@@ -1145,7 +1151,8 @@ extension BrowserSessionCoordinator {
 				hasAttachedWebView: handle != nil,
 				canGoBack: runtime?.canGoBack ?? false,
 				canGoForward: runtime?.canGoForward ?? false,
-				isLoading: runtime?.isLoading ?? false
+				isLoading: runtime?.isLoading ?? false,
+				pageThemeColor: runtime?.pageThemeColor
 			)
 		}
 	}
@@ -1209,6 +1216,14 @@ extension BrowserSessionCoordinator {
 						attachHandleIfNeeded(handle, to: hostView)
 						_ = api.pointee.tab_set_visible?(handle, 1)
 						targetHandles.insert(handle)
+						if state.liveTabStates[member.id]?.pageThemeColor == nil,
+						   sdkBridge.hasThemeColorAPI,
+						   let queriedColor = sdkBridge.themeColor(forTab: handle) {
+							state.liveTabStates[member.id]?.pageThemeColor = queriedColor
+							layout.stage.setPageThemeColor(queriedColor, for: member.id)
+						} else {
+							layout.stage.setPageThemeColor(state.liveTabStates[member.id]?.pageThemeColor, for: member.id)
+						}
 					}
 				}
 				for oldHandle in state.attachedHandles where !targetHandles.contains(oldHandle) {

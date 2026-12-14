@@ -19,6 +19,14 @@ final class StagePermissionBannerModel: ObservableObject {
 
 	var onRespond: ((UInt64, ri_permission_decision) -> Void)?
 
+	func respondNotNow(for requestID: UInt64) {
+		onRespond?(requestID, RI_PERMISSION_DISMISS)
+	}
+
+	func respondAllow(for requestID: UInt64) {
+		onRespond?(requestID, RI_PERMISSION_ALLOW_PERSISTENT)
+	}
+
 	static func symbolName(for permissionType: Int32) -> String {
 		switch permissionType {
 		case Int32(RI_PERMISSION_GEOLOCATION.rawValue):
@@ -158,7 +166,7 @@ struct StagePermissionPopoverView: View {
 				HStack(spacing: 10) {
 					Button {
 						model.focusedButton = .notNow
-						model.onRespond?(prompt.requestID, RI_PERMISSION_DENY)
+						model.respondNotNow(for: prompt.requestID)
 					} label: {
 						Text("Not Now")
 							.font(.system(size: 13.5, weight: .semibold))
@@ -187,7 +195,7 @@ struct StagePermissionPopoverView: View {
 
 					Button {
 						model.focusedButton = .allow
-						model.onRespond?(prompt.requestID, RI_PERMISSION_ALLOW_PERSISTENT)
+						model.respondAllow(for: prompt.requestID)
 					} label: {
 						Text("Allow")
 							.font(.system(size: 13.5, weight: .semibold))
@@ -348,16 +356,17 @@ final class StagePermissionPopoverController: NSObject {
 			}
 			switch event.keyCode {
 			case 53: // Escape -> Not Now
-				model.onRespond?(prompt.requestID, RI_PERMISSION_DENY)
+				model.respondNotNow(for: prompt.requestID)
 				return nil
 			case 48, 123, 124: // Tab / Left / Right -> toggle focus between Not Now and Allow
 				model.focusedButton = (model.focusedButton == .notNow) ? .allow : .notNow
 				return nil
 			case 36, 76: // Return / Enter -> activate focused button
-				let decision: ri_permission_decision = (model.focusedButton == .allow)
-					? RI_PERMISSION_ALLOW_PERSISTENT
-					: RI_PERMISSION_DENY
-				model.onRespond?(prompt.requestID, decision)
+				if model.focusedButton == .allow {
+					model.respondAllow(for: prompt.requestID)
+				} else {
+					model.respondNotNow(for: prompt.requestID)
+				}
 				return nil
 			default:
 				return event

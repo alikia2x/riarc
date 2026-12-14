@@ -402,6 +402,43 @@ struct SDKNavigationStack: Equatable, Sendable {
 	}
 }
 
+struct SDKThemeColor: Equatable, Sendable {
+	let hasColor: Bool
+	let r: UInt8
+	let g: UInt8
+	let b: UInt8
+	let a: UInt8
+
+	var nsColor: NSColor? {
+		guard hasColor, a > 0 else { return nil }
+		return NSColor(
+			srgbRed: CGFloat(r) / 255.0,
+			green: CGFloat(g) / 255.0,
+			blue: CGFloat(b) / 255.0,
+			alpha: CGFloat(a) / 255.0
+		)
+	}
+
+	init(hasColor: Bool, r: UInt8 = 0, g: UInt8 = 0, b: UInt8 = 0, a: UInt8 = 0) {
+		self.hasColor = hasColor
+		self.r = r
+		self.g = g
+		self.b = b
+		self.a = a
+	}
+
+	init?(cColor: ri_theme_color) {
+		guard Int(cColor.struct_size) >= MemoryLayout<ri_theme_color>.size else {
+			return nil
+		}
+		self.hasColor = cColor.has_color != 0
+		self.r = cColor.r
+		self.g = cColor.g
+		self.b = cColor.b
+		self.a = cColor.a
+	}
+}
+
 private final class CaptureLiveToken {
 	weak var bridge: SDKBridge?
 	let tab: ri_handle
@@ -557,6 +594,20 @@ final class SDKBridge {
 			&& api.pointee.tab_exit_fullscreen != nil
 	}
 
+	var hasPermissionDismissAPI: Bool {
+		hasCapability(UInt32(RI_CAP_PERMISSION_DISMISS))
+	}
+
+	var hasThemeColorAPI: Bool {
+		hasAPIField(\.tab_get_theme_color)
+			&& hasCapability(UInt32(RI_CAP_THEME_COLOR))
+			&& api.pointee.tab_get_theme_color != nil
+	}
+
+	var hasOmnibarMetadataAPI: Bool {
+		hasCapability(UInt32(RI_CAP_OMNIBAR_METADATA))
+	}
+
 	var hasPendingCaptures: Bool {
 		!pendingCaptures.isEmpty
 	}
@@ -568,6 +619,15 @@ final class SDKBridge {
 			return nil
 		}
 		return SDKDevToolsState(cState: rawState.pointee)
+	}
+
+	static func themeColor(from event: ri_event) -> SDKThemeColor? {
+		guard let offset = MemoryLayout<ri_event>.offset(of: \.theme_color),
+		      Int(event.struct_size) >= offset + MemoryLayout<UnsafePointer<ri_theme_color>?>.size,
+		      let rawColor = event.theme_color else {
+			return nil
+		}
+		return SDKThemeColor(cColor: rawColor.pointee)
 	}
 
 	func queryDevToolsState(forTab tab: ri_handle) -> (state: SDKDevToolsState?, status: ri_status) {
@@ -659,6 +719,24 @@ final class SDKBridge {
 			return RI_UNSUPPORTED
 		}
 		return fn(tab)
+	}
+
+	func queryThemeColor(forTab tab: ri_handle) -> (color: SDKThemeColor?, status: ri_status) {
+		guard !isInvalidated else { return (nil, RI_NOT_READY) }
+		guard hasThemeColorAPI, let fn = api.pointee.tab_get_theme_color else {
+			return (nil, RI_UNSUPPORTED)
+		}
+		var rawColor = ri_theme_color()
+		rawColor.struct_size = UInt32(MemoryLayout<ri_theme_color>.size)
+		let status = fn(tab, &rawColor)
+		guard status == RI_OK else {
+			return (nil, status)
+		}
+		return (SDKThemeColor(cColor: rawColor), status)
+	}
+
+	func themeColor(forTab tab: ri_handle) -> NSColor? {
+		queryThemeColor(forTab: tab).color?.nsColor
 	}
 
 	@discardableResult

@@ -294,6 +294,12 @@ extension BrowserSessionCoordinator {
 			}
 			return
 		}
+		if event.type == RI_THEME_COLOR_CHANGED {
+			let resolvedColor = SDKBridge.themeColor(from: event)?.nsColor
+			state.liveTabStates[itemID]?.pageThemeColor = resolvedColor
+			layout.stage.setPageThemeColor(resolvedColor, for: itemID)
+			return
+		}
 		if event.type == RI_ZOOM_CHANGED {
 			if event.progress.isFinite && event.progress > 0 {
 				state.liveTabStates[itemID]?.zoomFactor = event.progress
@@ -334,6 +340,8 @@ extension BrowserSessionCoordinator {
 			state.liveTabStates[itemID]?.isLoading = true
 			state.liveTabStates[itemID]?.loadProgress = 0.0
 			state.liveTabStates[itemID]?.pendingPermissions.removeAll()
+			state.liveTabStates[itemID]?.pageThemeColor = nil
+			layout.stage.setPageThemeColor(nil, for: itemID)
 			if let startedURL = event.url.map({ String(cString: $0) }),
 			   !startedURL.isEmpty,
 			   startedURL != "about:blank",
@@ -357,6 +365,8 @@ extension BrowserSessionCoordinator {
 			state.liveTabStates[itemID]?.isAudible = false
 			state.liveTabStates[itemID]?.pendingPermissions.removeAll()
 			state.liveTabStates[itemID]?.observedPageTitle = nil
+			state.liveTabStates[itemID]?.pageThemeColor = nil
+			layout.stage.setPageThemeColor(nil, for: itemID)
 			scriptTracker.cancelRequests(forTabHandle: event.tab)
 			sdkBridge.cancelPendingCaptures(forTab: event.tab)
 			tabSleepManager.cancelProbe(for: itemID)

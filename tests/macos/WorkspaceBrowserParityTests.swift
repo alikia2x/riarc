@@ -14,6 +14,7 @@ enum WorkspaceBrowserParityTests {
 		testSwitchRollbackAndFailedDormantActivationCleanup()
 		testFindBarRecoveryPrecedenceAndTabSwitchFocus()
 		testNavigationPolicyResponses()
+		testPermissionDismissCapabilityAndDenyFallback()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -1067,6 +1068,82 @@ enum WorkspaceBrowserParityTests {
 			)
 		}
 	}
+
+	static func testPermissionDismissCapabilityAndDenyFallback() {
+		func runScenario(capabilities: UInt64, expectedNotNowDecision: ri_permission_decision) {
+			let tempDir = makeTempDir()
+			defer { try? FileManager.default.removeItem(at: tempDir) }
+
+			let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+			let space = SpaceRecord(profileID: profile.id, name: "Main", sortOrder: 0)
+			let tab = SidebarItemRecord(
+				profileID: profile.id, spaceID: space.id, section: .today, kind: .tab,
+				title: "Permissions", currentURL: "https://perm.example/", sortOrder: 0
+			)
+			let store = try! WorkspaceStore(databaseURL: tempDir.appendingPathComponent("workspace.sqlite"))
+			try! store.createProfile(profile)
+			try! store.createSpace(space)
+			try! store.insertItem(tab)
+			try! store.setActiveSpace(id: space.id)
+
+			ParityMockSDK.reset()
+			ParityMockSDK.reportedCapabilities = capabilities
+			var api = ParityMockSDK.makeAPI()
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+				let profileHandle = coordinator.profileHandle(for: profile.id)!
+				ParityMockSDK.emitProfileReady(profile: profileHandle)
+				coordinator.activateItem(tab.id)
+				let handle = coordinator.liveHandle(for: tab.id)!
+
+				let supportsDismiss = (capabilities & UInt64(RI_CAP_PERMISSION_DISMISS)) != 0
+				precondition(coordinator.hasPermissionDismissAPI == supportsDismiss)
+
+				ParityMockSDK.emitPermissionRequested(
+					profile: profileHandle,
+					tab: handle,
+					requestID: 8101,
+					type: RI_PERMISSION_NOTIFICATIONS,
+					origin: "https://perm.example/"
+				)
+				precondition(coordinator.stagePermissionModel.prompt?.requestID == 8101)
+
+				// "Not Now" invokes RI_PERMISSION_DISMISS when capability is present,
+				// falling back to RI_PERMISSION_DENY only when the capability bit is absent.
+				coordinator.stagePermissionModel.respondNotNow(for: 8101)
+				precondition(
+					ParityMockSDK.permissionResponses.count == 1
+						&& ParityMockSDK.permissionResponses[0] == (8101, expectedNotNowDecision),
+					"Not Now must send \(expectedNotNowDecision.rawValue), got \(ParityMockSDK.permissionResponses)"
+				)
+				precondition(coordinator.stagePermissionModel.prompt == nil)
+
+				// "Allow" always invokes RI_PERMISSION_ALLOW_PERSISTENT.
+				ParityMockSDK.emitPermissionRequested(
+					profile: profileHandle,
+					tab: handle,
+					requestID: 8102,
+					type: RI_PERMISSION_GEOLOCATION,
+					origin: "https://perm.example/"
+				)
+				coordinator.stagePermissionModel.respondAllow(for: 8102)
+				precondition(
+					ParityMockSDK.permissionResponses.count == 2
+						&& ParityMockSDK.permissionResponses[1] == (8102, RI_PERMISSION_ALLOW_PERSISTENT)
+				)
+			}
+		}
+
+		runScenario(
+			capabilities: UInt64(RI_CAP_FAVICON | RI_CAP_PERMISSION_DISMISS),
+			expectedNotNowDecision: RI_PERMISSION_DISMISS
+		)
+		runScenario(
+			capabilities: UInt64(RI_CAP_FAVICON),
+			expectedNotNowDecision: RI_PERMISSION_DENY
+		)
+	}
 }
 
 private enum ParityMockSDK {
@@ -1094,6 +1171,7 @@ private enum ParityMockSDK {
 	static var contextMenuExecutions: [(ri_handle, UInt64, ri_context_menu_action)] = []
 	static var onCall: ((String) -> Void)?
 	static var onPermissionRespond: ((UInt64, ri_permission_decision) -> Void)?
+	static var reportedCapabilities: UInt64? = nil
 
 	static func simulateDevToolsClosed(profile: ri_handle, tab: ri_handle) {
 		devToolsOpenTabSet.remove(tab)
@@ -1125,6 +1203,7 @@ private enum ParityMockSDK {
 		contextMenuExecutions.removeAll()
 		onCall = nil
 		onPermissionRespond = nil
+		reportedCapabilities = nil
 	}
 
 	static func emitProfileReady(profile: ri_handle) {
@@ -1250,6 +1329,17 @@ private enum ParityMockSDK {
 		var api = ri_api_v2()
 		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
 		api.api_version = RI_API_VERSION_2
+
+		if ParityMockSDK.reportedCapabilities != nil {
+			api.get_info = { outInfo in
+				guard let outInfo, Int(outInfo.pointee.struct_size) >= MemoryLayout<ri_sdk_info>.size else {
+					return RI_INVALID_ARGUMENT
+				}
+				outInfo.pointee.api_version = RI_API_VERSION_2
+				outInfo.pointee.capabilities = ParityMockSDK.reportedCapabilities ?? 0
+				return RI_OK
+			}
+		}
 
 		api.set_event_callback = { cb, ctx in
 			ParityMockSDK.callback = cb

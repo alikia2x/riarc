@@ -19,7 +19,54 @@ enum CommandBarSuggestionKind: Equatable, Sendable {
 	case action(symbol: String)
 }
 
+enum CommandBarMatchCategory: Equatable, Sendable {
+	case other
+	case url
+	case history
+	case bookmark
+	case search
+
+	init(cCategory: ri_omnibar_match_category) {
+		switch cCategory {
+		case RI_OMNIBAR_CATEGORY_URL:
+			self = .url
+		case RI_OMNIBAR_CATEGORY_HISTORY:
+			self = .history
+		case RI_OMNIBAR_CATEGORY_BOOKMARK:
+			self = .bookmark
+		case RI_OMNIBAR_CATEGORY_SEARCH:
+			self = .search
+		default:
+			self = .other
+		}
+	}
+}
+
 enum CommandBarInlineAutocomplete {
+	static func suffix(
+		for typedText: String,
+		fillIntoEdit: String?,
+		sdkInlineAutocompletion: String?
+	) -> String? {
+		guard !typedText.isEmpty,
+		      !typedText.contains(where: \.isNewline),
+		      !typedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+		      !(typedText.first?.isWhitespace ?? false) else {
+			return nil
+		}
+		if let sdkInlineAutocompletion {
+			guard !sdkInlineAutocompletion.isEmpty,
+			      !sdkInlineAutocompletion.contains(where: \.isNewline) else {
+				return nil
+			}
+			return sdkInlineAutocompletion
+		}
+		guard let fillIntoEdit, !fillIntoEdit.isEmpty else {
+			return nil
+		}
+		return suffix(for: typedText, fillIntoEdit: fillIntoEdit)
+	}
+
 	static func suffix(for typedText: String, fillIntoEdit: String) -> String? {
 		guard !typedText.isEmpty,
 		      !typedText.contains(where: \.isNewline),
@@ -94,6 +141,8 @@ struct CommandBarSuggestion {
 	let kind: CommandBarSuggestionKind
 	var faviconKey: String? = nil
 	var fillIntoEdit: String? = nil
+	var inlineAutocompletion: String? = nil
+	var matchCategory: CommandBarMatchCategory? = nil
 	var splitPanes: [CommandBarSplitPaneSummary]? = nil
 	var usesClockFallbackIcon: Bool = false
 
@@ -103,6 +152,8 @@ struct CommandBarSuggestion {
 		isSearch: Bool,
 		faviconKey: String? = nil,
 		fillIntoEdit: String? = nil,
+		inlineAutocompletion: String? = nil,
+		matchCategory: CommandBarMatchCategory? = nil,
 		splitPanes: [CommandBarSplitPaneSummary]? = nil,
 		usesClockFallbackIcon: Bool = false
 	) {
@@ -112,6 +163,8 @@ struct CommandBarSuggestion {
 		self.kind = isSearch ? .search : .web
 		self.faviconKey = faviconKey
 		self.fillIntoEdit = fillIntoEdit
+		self.inlineAutocompletion = inlineAutocompletion
+		self.matchCategory = matchCategory
 		self.splitPanes = splitPanes
 		self.usesClockFallbackIcon = usesClockFallbackIcon
 	}
@@ -122,6 +175,8 @@ struct CommandBarSuggestion {
 		kind: CommandBarSuggestionKind,
 		faviconKey: String? = nil,
 		fillIntoEdit: String? = nil,
+		inlineAutocompletion: String? = nil,
+		matchCategory: CommandBarMatchCategory? = nil,
 		splitPanes: [CommandBarSplitPaneSummary]? = nil,
 		usesClockFallbackIcon: Bool = false
 	) {
@@ -131,6 +186,8 @@ struct CommandBarSuggestion {
 		self.kind = kind
 		self.faviconKey = faviconKey
 		self.fillIntoEdit = fillIntoEdit
+		self.inlineAutocompletion = inlineAutocompletion
+		self.matchCategory = matchCategory
 		self.splitPanes = splitPanes
 		self.usesClockFallbackIcon = usesClockFallbackIcon
 	}
@@ -191,7 +248,42 @@ final class CommandBarViewModel: ObservableObject {
 					return .favicon(image)
 				}
 				return .symbol("archivebox")
-			case .web, .switchToTab:
+			case .web:
+				if isInitialEditLocationText && snapshot.selected == 0 {
+					if let activeFavicon = favicon ?? favicon(for: selectedSuggestion.faviconKey) {
+						return .favicon(activeFavicon)
+					}
+					if trimmed.lowercased().contains("/search?") {
+						return .symbol("magnifyingglass")
+					}
+					return .symbol("globe")
+				}
+				if let category = selectedSuggestion.matchCategory {
+					switch category {
+					case .history:
+						return .symbol("clock")
+					case .search:
+						return .symbol("magnifyingglass")
+					case .url, .bookmark:
+						if let image = favicon(for: selectedSuggestion.faviconKey) {
+							return .favicon(image)
+						}
+						return .symbol("globe")
+					case .other:
+						if let image = favicon(for: selectedSuggestion.faviconKey) {
+							return .favicon(image)
+						}
+						return .symbol(selectedSuggestion.usesClockFallbackIcon ? "clock" : "globe")
+					}
+				}
+				if let image = favicon(for: selectedSuggestion.faviconKey) {
+					return .favicon(image)
+				}
+				if selectedSuggestion.usesClockFallbackIcon {
+					return .symbol("clock")
+				}
+				return .symbol("globe")
+			case .switchToTab:
 				if isInitialEditLocationText && snapshot.selected == 0 {
 					if let activeFavicon = favicon ?? favicon(for: selectedSuggestion.faviconKey) {
 						return .favicon(activeFavicon)
@@ -204,10 +296,7 @@ final class CommandBarViewModel: ObservableObject {
 				if let image = favicon(for: selectedSuggestion.faviconKey) {
 					return .favicon(image)
 				}
-				if selectedSuggestion.usesClockFallbackIcon {
-					return .symbol("clock")
-				}
-				return .symbol(selectedSuggestion.kind == .web ? "globe" : "macwindow")
+				return .symbol("macwindow")
 			}
 		}
 		if !newTab, let favicon {
@@ -369,8 +458,11 @@ final class CommandBarViewModel: ObservableObject {
 		   next.suggestions.indices.contains(next.selected) {
 			let primary = next.suggestions[next.selected]
 			if primary.kind != .search,
-			   let fillIntoEdit = primary.fillIntoEdit,
-			   let computed = CommandBarInlineAutocomplete.suffix(for: text, fillIntoEdit: fillIntoEdit) {
+			   let computed = CommandBarInlineAutocomplete.suffix(
+				for: text,
+				fillIntoEdit: primary.fillIntoEdit,
+				sdkInlineAutocompletion: primary.inlineAutocompletion
+			   ) {
 				nextSuffix = computed
 			} else {
 				nextSuffix = ""

@@ -2901,6 +2901,7 @@ extension BrowserSessionCoordinator {
 		state.tabHandles.removeValue(forKey: itemID)
 		state.itemIDsByTabHandle.removeValue(forKey: handle)
 		state.liveTabStates.removeValue(forKey: itemID)
+		layout.stage.setPageThemeColor(nil, for: itemID)
 		state.pendingNavigations.removeValue(forKey: handle)
 		state.attachedHandles.remove(handle)
 		state.attachedHostViewsByHandle.removeValue(forKey: handle)

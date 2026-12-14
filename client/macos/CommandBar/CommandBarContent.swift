@@ -295,6 +295,18 @@ struct CommandBarSuggestionRow: View {
 	private func fallbackSymbol(for suggestion: CommandBarSuggestion) -> String {
 		switch suggestion.kind {
 		case .web:
+			if let category = suggestion.matchCategory {
+				switch category {
+				case .history:
+					return "clock"
+				case .search:
+					return "magnifyingglass"
+				case .url, .bookmark:
+					return "globe"
+				case .other:
+					return suggestion.usesClockFallbackIcon ? "clock" : "globe"
+				}
+			}
 			return suggestion.usesClockFallbackIcon ? "clock" : "globe"
 		case .search:
 			return "magnifyingglass"

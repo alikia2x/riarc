@@ -18,6 +18,7 @@ enum WorkspaceSplitViewTests {
 		testSplitReloadPreservesSiblingsPeekShadowAndNarrowDropBand()
 		testVerticalSplitLayoutDividerDragAndPerPaneToolbarActions()
 		testSplitPaneToolbarVisibilityMenusThemeHookAndPerPaneBezel()
+		testPageThemeColorEventsQuerySplitSyncAndClearOnNavigationClose()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -1516,6 +1517,88 @@ enum WorkspaceSplitViewTests {
 			precondition(session.state.activeSpace?.id == space.id)
 		}
 	}
+
+	static func testPageThemeColorEventsQuerySplitSyncAndClearOnNavigationClose() {
+		let (store, _, space, _) = makeStoreFixture()
+		let pinnedDark = SidebarItemRecord(
+			profileID: space.profileID,
+			spaceID: space.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Dark Docs",
+			anchorURL: "https://dark.example/",
+			currentURL: "https://dark.example/",
+			sortOrder: 0
+		)
+		let pinnedLight = SidebarItemRecord(
+			profileID: space.profileID,
+			spaceID: space.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Light Blog",
+			anchorURL: "https://light.example/",
+			currentURL: "https://light.example/",
+			sortOrder: 1
+		)
+		try! store.insertItem(pinnedDark)
+		try! store.insertItem(pinnedLight)
+		_ = try! store.createSplitGroup(itemIDs: [pinnedDark.id, pinnedLight.id], ratios: [0.5, 0.5])
+		try! store.setActiveItem(spaceID: space.id, itemID: pinnedDark.id)
+
+		MockSplitSDK.reset()
+		MockSplitSDK.reportedCapabilities = UInt64(RI_CAP_FAVICON | RI_CAP_THEME_COLOR)
+		// First created tab handle is 10 (pinnedDark), second is 11 (pinnedLight).
+		MockSplitSDK.themeColorsByTab[10] = (true, 20, 22, 28, 255)
+		MockSplitSDK.themeColorsByTab[11] = (true, 250, 250, 252, 255)
+
+		var api = MockSplitSDK.makeAPI()
+		withUnsafePointer(to: &api) { pointer in
+			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+			defer { coordinator.stop() }
+			precondition(coordinator.hasThemeColorAPI)
+			MockSplitSDK.emit(RI_PROFILE_READY)
+
+			let darkHandle = coordinator.liveHandle(for: pinnedDark.id)!
+			let lightHandle = coordinator.liveHandle(for: pinnedLight.id)!
+			precondition(darkHandle == 10 && lightHandle == 11)
+
+			// 1. Initial split attach queries tab_get_theme_color and syncs into WorkspaceSessionState + StagePaneView.
+			precondition(coordinator.pageThemeColor(for: pinnedDark.id) != nil,
+			             "split attach must query and store dark pageThemeColor in WorkspaceSessionState")
+			precondition(coordinator.pageThemeColor(for: pinnedLight.id) != nil,
+			             "split attach must query and store light pageThemeColor in WorkspaceSessionState")
+			let darkPane = coordinator.stageView.paneView(for: pinnedDark.id)!
+			let lightPane = coordinator.stageView.paneView(for: pinnedLight.id)!
+			precondition(darkPane.headerModel.resolvedHeaderTheme.isDarkSurface,
+			             "dark page theme color must adapt left split pane top bar to dark surface")
+			precondition(!lightPane.headerModel.resolvedHeaderTheme.isDarkSurface,
+			             "light page theme color must adapt right split pane top bar to light surface")
+
+			// 2. Live RI_THEME_COLOR_CHANGED dynamically flips pane polarity independently.
+			MockSplitSDK.emitThemeColor(tab: darkHandle, hasColor: true, r: 248, g: 249, b: 250, a: 255)
+			MockSplitSDK.emitThemeColor(tab: lightHandle, hasColor: true, r: 16, g: 18, b: 24, a: 255)
+			precondition(!darkPane.headerModel.resolvedHeaderTheme.isDarkSurface,
+			             "RI_THEME_COLOR_CHANGED with light color must flip pane header to light surface")
+			precondition(lightPane.headerModel.resolvedHeaderTheme.isDarkSurface,
+			             "RI_THEME_COLOR_CHANGED with dark color must flip pane header to dark surface")
+
+			// 3. Navigation start clears cached pageThemeColor in WorkspaceSessionState and StagePaneView.
+			MockSplitSDK.emitTabString(RI_NAVIGATION_STARTED, tab: lightHandle, text: "https://light.example/next")
+			precondition(coordinator.pageThemeColor(for: pinnedLight.id) == nil,
+			             "RI_NAVIGATION_STARTED must clear pageThemeColor in WorkspaceSessionState")
+			precondition(lightPane.headerModel.pageThemeColor == nil,
+			             "RI_NAVIGATION_STARTED must clear pageThemeColor on StagePaneView")
+
+			// 4. Re-applying color then unloading the pinned tab clears pageThemeColor on close.
+			MockSplitSDK.emitThemeColor(tab: darkHandle, hasColor: true, r: 18, g: 20, b: 24, a: 255)
+			precondition(coordinator.pageThemeColor(for: pinnedDark.id) != nil)
+			coordinator.closeLiveHandleOnly(for: pinnedDark.id)
+			precondition(coordinator.pageThemeColor(for: pinnedDark.id) == nil,
+			             "closing/unloading a tab must clear pageThemeColor from WorkspaceSessionState")
+			precondition(darkPane.headerModel.pageThemeColor == nil,
+			             "closing/unloading a pinned split tab must clear StagePaneView pageThemeColor")
+		}
+	}
 }
 
 private enum MockSplitSDK {
@@ -1538,6 +1621,8 @@ private enum MockSplitSDK {
 	static var forwardHandles: [ri_handle] = []
 	static var reloadedHandles: [ri_handle] = []
 	static var stopHandles: [ri_handle] = []
+	static var reportedCapabilities: UInt64? = nil
+	static var themeColorsByTab: [ri_handle: (hasColor: Bool, r: UInt8, g: UInt8, b: UInt8, a: UInt8)] = [:]
 
 	static func simulateChromiumSameDomainOrHost(_ urlA: String, _ urlB: String) -> Bool {
 		guard let hostA = URLComponents(string: urlA)?.host?.lowercased(), !hostA.isEmpty,
@@ -1577,6 +1662,27 @@ private enum MockSplitSDK {
 		forwardHandles.removeAll()
 		reloadedHandles.removeAll()
 		stopHandles.removeAll()
+		reportedCapabilities = nil
+		themeColorsByTab.removeAll()
+	}
+
+	static func emitThemeColor(tab: ri_handle, hasColor: Bool, r: UInt8 = 0, g: UInt8 = 0, b: UInt8 = 0, a: UInt8 = 0) {
+		var color = ri_theme_color()
+		color.struct_size = UInt32(MemoryLayout<ri_theme_color>.size)
+		color.has_color = hasColor ? 1 : 0
+		color.r = r
+		color.g = g
+		color.b = b
+		color.a = a
+		withUnsafePointer(to: &color) { colorPtr in
+			var event = ri_event()
+			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+			event.type = RI_THEME_COLOR_CHANGED
+			event.profile = 1
+			event.tab = tab
+			event.theme_color = colorPtr
+			withUnsafePointer(to: &event) { callback?(context, $0) }
+		}
 	}
 
 	static func emit(_ type: ri_event_type, tab: ri_handle = 0, code: Int32 = Int32(RI_OK.rawValue)) {
@@ -1698,6 +1804,33 @@ private enum MockSplitSDK {
 		var api = ri_api_v2()
 		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
 		api.api_version = RI_API_VERSION_2
+		if MockSplitSDK.reportedCapabilities != nil {
+			api.get_info = { outInfo in
+				guard let outInfo, Int(outInfo.pointee.struct_size) >= MemoryLayout<ri_sdk_info>.size else {
+					return RI_INVALID_ARGUMENT
+				}
+				outInfo.pointee.api_version = RI_API_VERSION_2
+				outInfo.pointee.capabilities = MockSplitSDK.reportedCapabilities ?? 0
+				return RI_OK
+			}
+		}
+		api.tab_get_theme_color = { tab, outColor in
+			guard let outColor, Int(outColor.pointee.struct_size) >= MemoryLayout<ri_theme_color>.size else {
+				return RI_INVALID_ARGUMENT
+			}
+			guard MockSplitSDK.live.contains(tab) else { return RI_INVALID_HANDLE }
+			var result = ri_theme_color()
+			result.struct_size = UInt32(MemoryLayout<ri_theme_color>.size)
+			if let entry = MockSplitSDK.themeColorsByTab[tab] {
+				result.has_color = entry.hasColor ? 1 : 0
+				result.r = entry.r
+				result.g = entry.g
+				result.b = entry.b
+				result.a = entry.a
+			}
+			outColor.pointee = result
+			return RI_OK
+		}
 		api.set_event_callback = { callback, context in
 			MockSplitSDK.callback = callback
 			MockSplitSDK.context = context

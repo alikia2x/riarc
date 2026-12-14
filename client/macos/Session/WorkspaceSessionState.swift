@@ -42,6 +42,7 @@ struct PeekTabState: Equatable {
 	var canGoBack: Bool = false
 	var canGoForward: Bool = false
 	var favicon: NSImage? = nil
+	var pageThemeColor: NSColor? = nil
 	var zoomFactor: Double = 1.0
 	var pendingPermissions: [PendingPermissionPrompt] = []
 }
@@ -61,6 +62,7 @@ struct LiveTabRuntimeState {
 	var pendingPermissions: [PendingPermissionPrompt] = []
 	var faviconRevision: UInt64 = 0
 	var observedPageTitle: ObservedPageTitle?
+	var pageThemeColor: NSColor? = nil
 
 	func observedTitle(matching url: String) -> String? {
 		guard let observedPageTitle, observedPageTitle.url == url, !observedPageTitle.title.isEmpty else {
@@ -246,6 +248,10 @@ final class WorkspaceSessionState {
 	func item(forHandle handle: ri_handle) -> SidebarItemRecord? {
 		guard let itemID = itemIDsByTabHandle[handle] else { return nil }
 		return item(for: itemID)
+	}
+
+	func pageThemeColor(for itemID: UUID) -> NSColor? {
+		liveTabStates[itemID]?.pageThemeColor
 	}
 
 	func space(for id: UUID) -> SpaceRecord? {

@@ -404,13 +404,96 @@ extension BrowserSessionCoordinator {
 		refresh()
 	}
 
+	private struct ParsedOmnibarCandidate {
+		let candidateID: UInt64
+		let url: String
+		let contents: String
+		let description: String
+		let fillIntoEdit: String
+		let isDefault: Bool
+		let isSearch: Bool
+		let inlineAutocompletion: String?
+		let category: CommandBarMatchCategory?
+	}
+
+	private func parseOmnibarCandidates(from snapshot: ri_omnibar_snapshot) -> [ParsedOmnibarCandidate] {
+		guard let rawBase = snapshot.candidates, snapshot.count > 0 else {
+			return []
+		}
+		let snapshotHasSizes = sdkBridge.hasOmnibarMetadataAPI
+			&& Int(snapshot.struct_size) >= MemoryLayout<ri_omnibar_snapshot>.size
+		let candidateSize = snapshotHasSizes ? Int(snapshot.candidate_struct_size) : 0
+		let inlineOffset = MemoryLayout<ri_omnibar_candidate>.offset(of: \.inline_autocompletion) ?? 0
+		let categoryOffset = MemoryLayout<ri_omnibar_candidate>.offset(of: \.category) ?? 0
+		let hasInlineField = snapshotHasSizes
+			&& candidateSize >= inlineOffset + MemoryLayout<UnsafePointer<CChar>?>.size
+		let hasCategoryField = snapshotHasSizes
+			&& candidateSize >= categoryOffset + MemoryLayout<ri_omnibar_match_category>.size
+		let stride = candidateSize > 0 ? candidateSize : MemoryLayout<ri_omnibar_candidate>.stride
+
+		let baseAddress = UnsafeRawPointer(rawBase)
+		var result: [ParsedOmnibarCandidate] = []
+		result.reserveCapacity(snapshot.count)
+
+		let candidateIDOffset = MemoryLayout<ri_omnibar_candidate>.offset(of: \.candidate_id)!
+		let urlOffset = MemoryLayout<ri_omnibar_candidate>.offset(of: \.url)!
+		let contentsOffset = MemoryLayout<ri_omnibar_candidate>.offset(of: \.contents)!
+		let descriptionOffset = MemoryLayout<ri_omnibar_candidate>.offset(of: \.description)!
+		let fillOffset = MemoryLayout<ri_omnibar_candidate>.offset(of: \.fill_into_edit)!
+		let isDefaultOffset = MemoryLayout<ri_omnibar_candidate>.offset(of: \.is_default)!
+		let isSearchOffset = MemoryLayout<ri_omnibar_candidate>.offset(of: \.is_search)!
+
+		for index in 0..<snapshot.count {
+			let ptr = baseAddress.advanced(by: index * stride)
+			let candidateID = ptr.load(fromByteOffset: candidateIDOffset, as: UInt64.self)
+			let urlPtr = ptr.load(fromByteOffset: urlOffset, as: UnsafePointer<CChar>?.self)
+			let contentsPtr = ptr.load(fromByteOffset: contentsOffset, as: UnsafePointer<CChar>?.self)
+			let descPtr = ptr.load(fromByteOffset: descriptionOffset, as: UnsafePointer<CChar>?.self)
+			let fillPtr = ptr.load(fromByteOffset: fillOffset, as: UnsafePointer<CChar>?.self)
+			let isDefaultRaw = ptr.load(fromByteOffset: isDefaultOffset, as: Int32.self)
+			let isSearchRaw = ptr.load(fromByteOffset: isSearchOffset, as: Int32.self)
+
+			let inlineAutocompletion: String?
+			if hasInlineField {
+				let inlinePtr = ptr.load(fromByteOffset: inlineOffset, as: UnsafePointer<CChar>?.self)
+				inlineAutocompletion = inlinePtr.map { String(cString: $0) }
+			} else {
+				inlineAutocompletion = nil
+			}
+
+			let category: CommandBarMatchCategory?
+			if hasCategoryField {
+				let rawCategory = ptr.load(fromByteOffset: categoryOffset, as: ri_omnibar_match_category.self)
+				category = CommandBarMatchCategory(cCategory: rawCategory)
+			} else {
+				category = nil
+			}
+
+			let isSearch = (isSearchRaw != 0) || (category == .search)
+			result.append(
+				ParsedOmnibarCandidate(
+					candidateID: candidateID,
+					url: urlPtr.map { String(cString: $0) } ?? "",
+					contents: contentsPtr.map { String(cString: $0) } ?? "",
+					description: descPtr.map { String(cString: $0) } ?? "",
+					fillIntoEdit: fillPtr.map { String(cString: $0) } ?? "",
+					isDefault: isDefaultRaw != 0,
+					isSearch: isSearch,
+					inlineAutocompletion: inlineAutocompletion,
+					category: category
+				)
+			)
+		}
+		return result
+	}
+
 	func receiveCompletion(_ snapshot: ri_omnibar_snapshot) {
 		guard snapshot.session == state.activeOmnibarHandle,
 		      snapshot.request_id == queryID,
 		      snapshot.generation > snapshotGeneration,
 		      isAnyOmnibarOpen else { return }
 		snapshotGeneration = snapshot.generation
-		let candidates = snapshot.candidates.map { Array(UnsafeBufferPointer(start: $0, count: snapshot.count)) } ?? []
+		let candidates = parseOmnibarCandidates(from: snapshot)
 		let trimmedQuery = lastCommandBarQueryText.trimmingCharacters(in: .whitespacesAndNewlines)
 		if trimmedQuery.isEmpty {
 			omnibarResultsDone = true
@@ -450,7 +533,7 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
-	private func presentActiveURLZeroQueryEntries(omnibarCandidates: [ri_omnibar_candidate] = []) {
+	private func presentActiveURLZeroQueryEntries(omnibarCandidates: [ParsedOmnibarCandidate] = []) {
 		let previousIndex = activeOmnibarSelectedSuggestion
 		let hadExplicitSelection = presentedQueryID == queryID && activeOmnibarHasExplicitSelection
 		let selectedKey = hadExplicitSelection && commandBarEntryKeys.indices.contains(previousIndex)
@@ -494,20 +577,19 @@ extension BrowserSessionCoordinator {
 			let favKey = normalizedActiveURL ?? "tab:\(activeItem.id.uuidString)"
 			let combinedSplitTitle = splitSummaries.map { $0.map(\.title).joined(separator: " | ") }
 			if let matched = omnibarCandidates.first(where: { candidate in
-				guard candidate.is_search == 0,
-				      let raw = candidate.url.map({ String(cString: $0) }),
-				      let candidateCanonical = FaviconStore.canonicalURL(raw),
+				guard !candidate.isSearch,
+				      let candidateCanonical = FaviconStore.canonicalURL(candidate.url),
 				      let normalizedActiveURL else {
 					return false
 				}
 				return candidateCanonical == normalizedActiveURL
 			}) {
-				let address = matched.url.map { String(cString: $0) } ?? activeURL
-				let desc = matched.description.map { String(cString: $0) } ?? ""
+				let address = matched.url.isEmpty ? activeURL : matched.url
+				let desc = matched.description
 				let singleTitle = activeItem.displayTitle.isEmpty ? (desc.isEmpty ? address : desc) : activeItem.displayTitle
 				let title = combinedSplitTitle ?? singleTitle
-				let fillIntoEdit = matched.fill_into_edit.map { String(cString: $0) } ?? address
-				entries.append(.omnibar(candidateID: matched.candidate_id, url: address, title: title))
+				let fillIntoEdit = matched.fillIntoEdit.isEmpty ? address : matched.fillIntoEdit
+				entries.append(.omnibar(candidateID: matched.candidateID, url: address, title: title))
 				keys.append("omnibar\n" + address + "\n" + fillIntoEdit)
 				suggestions.append(
 					CommandBarSuggestion(
@@ -516,6 +598,8 @@ extension BrowserSessionCoordinator {
 						kind: .web,
 						faviconKey: favKey,
 						fillIntoEdit: fillIntoEdit.isEmpty ? nil : fillIntoEdit,
+						inlineAutocompletion: matched.inlineAutocompletion,
+						matchCategory: matched.category,
 						splitPanes: splitSummaries
 					)
 				)
@@ -565,10 +649,10 @@ extension BrowserSessionCoordinator {
 
 		// 3. Non-duplicate web omnibar candidates (skipping SEARCH_WHAT_YOU_TYPED duplicating the URL).
 		for candidate in omnibarCandidates where entries.count < 6 {
-			let address = candidate.url.map { String(cString: $0) } ?? ""
-			let contents = candidate.contents.map { String(cString: $0) } ?? ""
-			let description = candidate.description.map { String(cString: $0) } ?? ""
-			let isSearch = candidate.is_search != 0
+			let address = candidate.url
+			let contents = candidate.contents
+			let description = candidate.description
+			let isSearch = candidate.isSearch
 			if isSearch {
 				if shouldSkipDuplicateSearchCandidate(
 					contents: contents,
@@ -582,8 +666,8 @@ extension BrowserSessionCoordinator {
 				seenURLs.insert(normalized)
 			}
 			let title = (isSearch || description.isEmpty) ? contents : description
-			let fillIntoEdit = candidate.fill_into_edit.map { String(cString: $0) } ?? ""
-			entries.append(.omnibar(candidateID: candidate.candidate_id, url: address, title: title))
+			let fillIntoEdit = candidate.fillIntoEdit
+			entries.append(.omnibar(candidateID: candidate.candidateID, url: address, title: title))
 			keys.append("omnibar\n" + address + "\n" + fillIntoEdit)
 			suggestions.append(
 				CommandBarSuggestion(
@@ -592,7 +676,9 @@ extension BrowserSessionCoordinator {
 					kind: isSearch ? .search : .web,
 					faviconKey: isSearch ? nil : FaviconStore.canonicalURL(address),
 					fillIntoEdit: fillIntoEdit.isEmpty ? nil : fillIntoEdit,
-					usesClockFallbackIcon: !isSearch
+					inlineAutocompletion: candidate.inlineAutocompletion,
+					matchCategory: candidate.category,
+					usesClockFallbackIcon: candidate.category.map { $0 == .history } ?? !isSearch
 				)
 			)
 		}
@@ -611,7 +697,7 @@ extension BrowserSessionCoordinator {
 		resolveFavicons(for: suggestions)
 	}
 
-	private func presentZeroQueryEntries(omnibarCandidates: [ri_omnibar_candidate] = []) {
+	private func presentZeroQueryEntries(omnibarCandidates: [ParsedOmnibarCandidate] = []) {
 		let previousIndex = activeOmnibarSelectedSuggestion
 		let hadExplicitSelection = presentedQueryID == queryID && activeOmnibarHasExplicitSelection
 		let selectedKey = hadExplicitSelection && commandBarEntryKeys.indices.contains(previousIndex)
@@ -681,10 +767,10 @@ extension BrowserSessionCoordinator {
 		// 3. Optional trailing omnibar candidates up to 8 total rows.
 		for candidate in omnibarCandidates {
 			guard entries.count < 8 else { break }
-			let address = candidate.url.map { String(cString: $0) } ?? ""
-			let contents = candidate.contents.map { String(cString: $0) } ?? ""
-			let description = candidate.description.map { String(cString: $0) } ?? ""
-			let isSearch = candidate.is_search != 0
+			let address = candidate.url
+			let contents = candidate.contents
+			let description = candidate.description
+			let isSearch = candidate.isSearch
 			if !isSearch, let normalized = FaviconStore.canonicalURL(address), seenURLs.contains(normalized) {
 				continue
 			}
@@ -692,8 +778,8 @@ extension BrowserSessionCoordinator {
 				seenURLs.insert(normalized)
 			}
 			let title = (isSearch || description.isEmpty) ? contents : description
-			let fillIntoEdit = candidate.fill_into_edit.map { String(cString: $0) } ?? ""
-			entries.append(.omnibar(candidateID: candidate.candidate_id, url: address, title: title))
+			let fillIntoEdit = candidate.fillIntoEdit
+			entries.append(.omnibar(candidateID: candidate.candidateID, url: address, title: title))
 			keys.append("omnibar\n" + address + "\n" + fillIntoEdit)
 			suggestions.append(
 				CommandBarSuggestion(
@@ -702,7 +788,9 @@ extension BrowserSessionCoordinator {
 					kind: isSearch ? .search : .web,
 					faviconKey: isSearch ? nil : FaviconStore.canonicalURL(address),
 					fillIntoEdit: fillIntoEdit.isEmpty ? nil : fillIntoEdit,
-					usesClockFallbackIcon: !isSearch
+					inlineAutocompletion: candidate.inlineAutocompletion,
+					matchCategory: candidate.category,
+					usesClockFallbackIcon: candidate.category.map { $0 == .history } ?? !isSearch
 				)
 			)
 		}
@@ -721,7 +809,7 @@ extension BrowserSessionCoordinator {
 		resolveFavicons(for: suggestions)
 	}
 
-	private func presentCommandBarEntries(omnibarCandidates: [ri_omnibar_candidate], omnibarDone: Bool) {
+	private func presentCommandBarEntries(omnibarCandidates: [ParsedOmnibarCandidate], omnibarDone: Bool) {
 		let previousIndex = activeOmnibarSelectedSuggestion
 		let hadExplicitSelection = presentedQueryID == queryID && activeOmnibarHasExplicitSelection
 		let selectedKey = hadExplicitSelection && commandBarEntryKeys.indices.contains(previousIndex)
@@ -751,13 +839,13 @@ extension BrowserSessionCoordinator {
 		var seenTabURLs = Set<String>()
 		let normalizedActiveURL = state.activeItem?.effectiveURL.flatMap { FaviconStore.canonicalURL($0) }
 
-		func appendOmnibarCandidate(_ candidate: ri_omnibar_candidate, allowDuplicateSearch: Bool) -> Bool {
-			let address = candidate.url.map { String(cString: $0) } ?? ""
-			let contents = candidate.contents.map { String(cString: $0) } ?? ""
-			let description = candidate.description.map { String(cString: $0) } ?? ""
-			let isSearch = candidate.is_search != 0
+		func appendOmnibarCandidate(_ candidate: ParsedOmnibarCandidate, allowDuplicateSearch: Bool) -> Bool {
+			let address = candidate.url
+			let contents = candidate.contents
+			let description = candidate.description
+			let isSearch = candidate.isSearch
 			let title = (isSearch || description.isEmpty) ? contents : description
-			let fillIntoEdit = candidate.fill_into_edit.map { String(cString: $0) } ?? ""
+			let fillIntoEdit = candidate.fillIntoEdit
 			if !isSearch, let normalized = FaviconStore.canonicalURL(address) {
 				if seenURLs.contains(normalized) {
 					return false
@@ -772,7 +860,7 @@ extension BrowserSessionCoordinator {
 			          ) {
 				return false
 			}
-			entries.append(.omnibar(candidateID: candidate.candidate_id, url: address, title: title))
+			entries.append(.omnibar(candidateID: candidate.candidateID, url: address, title: title))
 			keys.append("omnibar\n" + address + "\n" + fillIntoEdit)
 			let url = URL(string: address)
 			suggestions.append(
@@ -782,7 +870,9 @@ extension BrowserSessionCoordinator {
 					kind: isSearch ? .search : .web,
 					faviconKey: isSearch ? nil : FaviconStore.canonicalURL(address),
 					fillIntoEdit: fillIntoEdit.isEmpty ? nil : fillIntoEdit,
-					usesClockFallbackIcon: !isSearch
+					inlineAutocompletion: candidate.inlineAutocompletion,
+					matchCategory: candidate.category,
+					usesClockFallbackIcon: candidate.category.map { $0 == .history } ?? !isSearch
 				)
 			)
 			return true
@@ -792,7 +882,7 @@ extension BrowserSessionCoordinator {
 		// always executes what the user typed rather than hijacking into a tab switch.
 		let primaryCandidateIndex: Int?
 		if !trimmedQuery.isEmpty, !omnibarCandidates.isEmpty {
-			let idx = omnibarCandidates.firstIndex(where: { $0.is_default != 0 }) ?? 0
+			let idx = omnibarCandidates.firstIndex(where: { $0.isDefault }) ?? 0
 			_ = appendOmnibarCandidate(omnibarCandidates[idx], allowDuplicateSearch: true)
 			primaryCandidateIndex = idx
 		} else {
@@ -845,8 +935,8 @@ extension BrowserSessionCoordinator {
 		if let selectedArchive, let normalized = FaviconStore.canonicalURL(selectedArchive.url) {
 			selectedArchiveDuplicatedInPreview = seenURLs.contains(normalized)
 				|| remainingOmnibarCandidates.prefix(omnibarPreviewLimit).contains { candidate in
-					candidate.is_search == 0
-						&& candidate.url.map { FaviconStore.canonicalURL(String(cString: $0)) } == normalized
+					!candidate.isSearch
+						&& FaviconStore.canonicalURL(candidate.url) == normalized
 				}
 		} else {
 			selectedArchiveDuplicatedInPreview = false

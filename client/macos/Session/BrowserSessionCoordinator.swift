@@ -161,9 +161,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var hasSecurityInfoAPI: Bool { sdkBridge.hasSecurityInfoAPI }
 	var hasNavigationStackAPI: Bool { sdkBridge.hasNavigationStackAPI }
 	var hasGoToNavigationIndexAPI: Bool { sdkBridge.hasGoToNavigationIndexAPI }
+	var hasPermissionDismissAPI: Bool { sdkBridge.hasPermissionDismissAPI }
+	var hasThemeColorAPI: Bool { sdkBridge.hasThemeColorAPI }
+	var hasOmnibarMetadataAPI: Bool { sdkBridge.hasOmnibarMetadataAPI }
 
 	func liveHandle(for itemID: UUID) -> ri_handle? { state.tabHandles[itemID] }
 	func runtimeState(for itemID: UUID) -> LiveTabRuntimeState? { state.liveTabStates[itemID] }
+	func pageThemeColor(for itemID: UUID) -> NSColor? { state.pageThemeColor(for: itemID) }
 	func isDevToolsOpen(for handle: ri_handle) -> Bool {
 		if let cached = state.devtoolsStatesByTabHandle[handle] {
 			return cached.isOpen

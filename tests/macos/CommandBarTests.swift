@@ -11,6 +11,7 @@ enum CommandBarTests {
 		testGlobalRecencyRankingTypedTabMatchesAndEditLocationSuppression()
 		testFaviconPersistenceAcrossReopenUndoHistoryAndPinnedReactivation()
 		testPerPaneCenteringSplitRowZeroInlineAutocompleteAndDynamicLeadingIcon()
+		testOmnibarMetadataInlineAutocompletionAndCategoryIcons()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -754,6 +755,222 @@ enum CommandBarTests {
 			preconditionFailure("testPerPaneCenteringSplitRowZeroInlineAutocompleteAndDynamicLeadingIcon failed: \(error)")
 		}
 	}
+
+	static func testOmnibarMetadataInlineAutocompletionAndCategoryIcons() {
+		// 1. Direct CommandBarInlineAutocomplete precedence: exact SDK suffix overrides fill_into_edit heuristic,
+		//    and explicit empty SDK suffix suppresses guessing.
+		precondition(
+			CommandBarInlineAutocomplete.suffix(
+				for: "wa",
+				fillIntoEdit: "https://waka.a2x.im/",
+				sdkInlineAutocompletion: "ka.a2x.im"
+			) == "ka.a2x.im"
+		)
+		precondition(
+			CommandBarInlineAutocomplete.suffix(
+				for: "wa",
+				fillIntoEdit: "https://waka.a2x.im/",
+				sdkInlineAutocompletion: ""
+			) == nil,
+			"explicit empty SDK inline_autocompletion must not fall back to fill_into_edit guessing"
+		)
+		precondition(
+			CommandBarInlineAutocomplete.suffix(
+				for: "wa",
+				fillIntoEdit: "https://waka.a2x.im/",
+				sdkInlineAutocompletion: nil
+			) == "ka.a2x.im",
+			"nil SDK inline_autocompletion must fall back to fill_into_edit heuristic"
+		)
+
+		// 2. End-to-end BrowserSessionCoordinator+Omnibar metadata gating (RI_CAP_OMNIBAR_METADATA + candidate_struct_size).
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("omnibar-meta.sqlite")
+		let baseDate = Date(timeIntervalSince1970: 1_760_400_000)
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0, createdAt: baseDate)
+		let space = SpaceRecord(profileID: profile.id, name: "Main", sortOrder: 0, createdAt: baseDate)
+
+		let seed = try! WorkspaceStore(databaseURL: dbURL)
+		try! seed.applyImport(profiles: [profile], spaces: [space], items: [], setActiveSpaceID: space.id)
+		seed.close()
+
+		// 2a. With RI_CAP_OMNIBAR_METADATA enabled and full candidate_struct_size.
+		CommandBarMockSDK.reset()
+		CommandBarMockSDK.reportedCapabilities = UInt64(RI_CAP_FAVICON | RI_CAP_OMNIBAR_METADATA)
+		var api = CommandBarMockSDK.makeAPI()
+		let store = try! WorkspaceStore(databaseURL: dbURL)
+		withUnsafePointer(to: &api) { pointer in
+			let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+			defer { coordinator.stop() }
+			precondition(coordinator.hasOmnibarMetadataAPI)
+			let pHandle = coordinator.profileHandle(for: profile.id)!
+			CommandBarMockSDK.emitProfileReady(profile: pHandle)
+			let omnibarSession = coordinator.omnibarHandle(for: profile.id)!
+
+			coordinator.perform(.newTab)
+			let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+			let layout = window.contentView as! ArcLayoutContainerView
+			let model = layout.commandBar.model
+
+			model.textChanged("wa", isDeleting: false)
+			let reqID = CommandBarMockSDK.omnibarQueries.last!.requestID
+			CommandBarMockSDK.emitOmnibarSnapshotWithMetadata(
+				session: omnibarSession,
+				requestID: reqID,
+				generation: 1,
+				candidates: [
+					(
+						id: 1,
+						url: "https://waka.a2x.im/",
+						contents: "waka.a2x.im",
+						description: "Wakapi",
+						fillIntoEdit: "https://waka.a2x.im/",
+						isDefault: true,
+						isSearch: false,
+						inlineAutocompletion: "ka.a2x.im",
+						category: RI_OMNIBAR_CATEGORY_HISTORY
+					),
+					(
+						id: 2,
+						url: "https://www.google.com/search?q=wa",
+						contents: "wa",
+						description: "Google Search",
+						fillIntoEdit: "wa",
+						isDefault: false,
+						isSearch: true,
+						inlineAutocompletion: "",
+						category: RI_OMNIBAR_CATEGORY_SEARCH
+					),
+					(
+						id: 3,
+						url: "https://wakapi.dev/",
+						contents: "wakapi.dev",
+						description: "Wakapi Docs",
+						fillIntoEdit: "https://wakapi.dev/",
+						isDefault: false,
+						isSearch: false,
+						inlineAutocompletion: "",
+						category: RI_OMNIBAR_CATEGORY_URL
+					),
+					(
+						id: 4,
+						url: "https://bookmark.example/",
+						contents: "bookmark.example",
+						description: "Saved Bookmark",
+						fillIntoEdit: "https://bookmark.example/",
+						isDefault: false,
+						isSearch: false,
+						inlineAutocompletion: "",
+						category: RI_OMNIBAR_CATEGORY_BOOKMARK
+					),
+				],
+				done: true
+			)
+
+			precondition(model.inlineCompletionSuffix == "ka.a2x.im",
+			             "SDK inline_autocompletion must drive inlineCompletionSuffix")
+			let favImg = NSImage(data: makeTestPNG())!
+			model.setFavicon(favImg, for: "https://waka.a2x.im/")
+			model.setFavicon(favImg, for: "https://wakapi.dev/")
+			model.setFavicon(favImg, for: "https://bookmark.example/")
+
+			// History match -> clock leading icon.
+			precondition(model.resolvedLeadingIcon == .symbol("clock"),
+			             "RI_OMNIBAR_CATEGORY_HISTORY must map to clock leading icon")
+
+			// Search match -> magnifyingglass leading icon.
+			model.select(1)
+			precondition(model.resolvedLeadingIcon == .symbol("magnifyingglass"),
+			             "RI_OMNIBAR_CATEGORY_SEARCH must map to magnifyingglass leading icon")
+
+			// URL match -> favicon leading icon.
+			model.select(2)
+			if case .favicon(let urlFav) = model.resolvedLeadingIcon {
+				precondition(urlFav === favImg, "RI_OMNIBAR_CATEGORY_URL must resolve to favicon")
+			} else {
+				preconditionFailure("expected .favicon for RI_OMNIBAR_CATEGORY_URL")
+			}
+
+			// Bookmark match -> favicon leading icon.
+			model.select(3)
+			if case .favicon(let bmFav) = model.resolvedLeadingIcon {
+				precondition(bmFav === favImg, "RI_OMNIBAR_CATEGORY_BOOKMARK must resolve to favicon")
+			} else {
+				preconditionFailure("expected .favicon for RI_OMNIBAR_CATEGORY_BOOKMARK")
+			}
+
+			// Explicit empty inline_autocompletion from Chromium prevents heuristic completion.
+			model.textChanged("wak", isDeleting: false)
+			let reqID2 = CommandBarMockSDK.omnibarQueries.last!.requestID
+			CommandBarMockSDK.emitOmnibarSnapshotWithMetadata(
+				session: omnibarSession,
+				requestID: reqID2,
+				generation: 1,
+				candidates: [
+					(
+						id: 10,
+						url: "https://waka.a2x.im/",
+						contents: "waka.a2x.im",
+						description: "Wakapi",
+						fillIntoEdit: "https://waka.a2x.im/",
+						isDefault: true,
+						isSearch: false,
+						inlineAutocompletion: "",
+						category: RI_OMNIBAR_CATEGORY_URL
+					),
+				],
+				done: true
+			)
+			precondition(model.inlineCompletionSuffix.isEmpty,
+			             "empty SDK inline_autocompletion must keep inlineCompletionSuffix empty")
+		}
+
+		// 2b. Without RI_CAP_OMNIBAR_METADATA capability bit: metadata is ignored cleanly and heuristic fallback works.
+		CommandBarMockSDK.reset()
+		CommandBarMockSDK.reportedCapabilities = UInt64(RI_CAP_FAVICON)
+		var legacyAPI = CommandBarMockSDK.makeAPI()
+		let legacyStore = try! WorkspaceStore(databaseURL: dbURL)
+		withUnsafePointer(to: &legacyAPI) { pointer in
+			let coordinator = BrowserSessionCoordinator(api: pointer, store: legacyStore, showWindow: false)
+			defer { coordinator.stop() }
+			precondition(!coordinator.hasOmnibarMetadataAPI)
+			let pHandle = coordinator.profileHandle(for: profile.id)!
+			CommandBarMockSDK.emitProfileReady(profile: pHandle)
+			let omnibarSession = coordinator.omnibarHandle(for: profile.id)!
+
+			coordinator.perform(.newTab)
+			let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+			let layout = window.contentView as! ArcLayoutContainerView
+			let model = layout.commandBar.model
+
+			model.textChanged("wa", isDeleting: false)
+			let reqID = CommandBarMockSDK.omnibarQueries.last!.requestID
+			CommandBarMockSDK.emitOmnibarSnapshotWithMetadata(
+				session: omnibarSession,
+				requestID: reqID,
+				generation: 1,
+				candidates: [
+					(
+						id: 20,
+						url: "https://waka.a2x.im/",
+						contents: "waka.a2x.im",
+						description: "Wakapi",
+						fillIntoEdit: "https://waka.a2x.im/",
+						isDefault: true,
+						isSearch: false,
+						inlineAutocompletion: "",
+						category: RI_OMNIBAR_CATEGORY_HISTORY
+					),
+				],
+				done: true
+			)
+			precondition(model.snapshot.suggestions.first?.matchCategory == nil,
+			             "when RI_CAP_OMNIBAR_METADATA is absent, candidate metadata must not be read")
+			precondition(model.inlineCompletionSuffix == "ka.a2x.im",
+			             "without RI_CAP_OMNIBAR_METADATA, client must fall back to fill_into_edit suffix")
+		}
+	}
 }
 
 private enum CommandBarMockSDK {
@@ -764,6 +981,7 @@ private enum CommandBarMockSDK {
 	static var nextHandle: ri_handle = 500
 	static var omnibarQueries: [(session: ri_handle, requestID: UInt64, text: String)] = []
 	static var acceptedCandidateIDs: [UInt64] = []
+	static var reportedCapabilities: UInt64? = nil
 
 	static func reset() {
 		callback = nil
@@ -773,6 +991,7 @@ private enum CommandBarMockSDK {
 		nextHandle = 500
 		omnibarQueries = []
 		acceptedCandidateIDs = []
+		reportedCapabilities = nil
 	}
 
 	static func emitProfileReady(profile: ri_handle) {
@@ -855,10 +1074,79 @@ private enum CommandBarMockSDK {
 		}
 	}
 
+	static func emitOmnibarSnapshotWithMetadata(
+		session: ri_handle,
+		requestID: UInt64,
+		generation: UInt64,
+		candidates: [(
+			id: UInt64,
+			url: String,
+			contents: String,
+			description: String,
+			fillIntoEdit: String,
+			isDefault: Bool,
+			isSearch: Bool,
+			inlineAutocompletion: String,
+			category: ri_omnibar_match_category
+		)],
+		done: Bool
+	) {
+		let cURLs = candidates.map { strdup($0.url) }
+		let cContents = candidates.map { strdup($0.contents) }
+		let cDescriptions = candidates.map { strdup($0.description) }
+		let cFills = candidates.map { strdup($0.fillIntoEdit) }
+		let cInlines = candidates.map { strdup($0.inlineAutocompletion) }
+		defer {
+			for ptr in cURLs { free(ptr) }
+			for ptr in cContents { free(ptr) }
+			for ptr in cDescriptions { free(ptr) }
+			for ptr in cFills { free(ptr) }
+			for ptr in cInlines { free(ptr) }
+		}
+
+		var rawCandidates: [ri_omnibar_candidate] = []
+		for i in candidates.indices {
+			var item = ri_omnibar_candidate()
+			item.candidate_id = candidates[i].id
+			item.url = UnsafePointer(cURLs[i])
+			item.contents = UnsafePointer(cContents[i])
+			item.description = UnsafePointer(cDescriptions[i])
+			item.fill_into_edit = UnsafePointer(cFills[i])
+			item.is_default = candidates[i].isDefault ? 1 : 0
+			item.is_search = candidates[i].isSearch ? 1 : 0
+			item.inline_autocompletion = UnsafePointer(cInlines[i])
+			item.category = candidates[i].category
+			rawCandidates.append(item)
+		}
+
+		rawCandidates.withUnsafeBufferPointer { buffer in
+			var snap = ri_omnibar_snapshot()
+			snap.session = session
+			snap.request_id = requestID
+			snap.generation = generation
+			snap.done = done ? 1 : 0
+			snap.candidates = buffer.baseAddress
+			snap.count = buffer.count
+			snap.struct_size = UInt32(MemoryLayout<ri_omnibar_snapshot>.size)
+			snap.candidate_struct_size = UInt32(MemoryLayout<ri_omnibar_candidate>.size)
+			withUnsafePointer(to: &snap) { omnibarCallback?(omnibarContext, $0) }
+		}
+	}
+
 	static func makeAPI() -> ri_api_v2 {
 		var api = ri_api_v2()
 		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
 		api.api_version = RI_API_VERSION_2
+		if CommandBarMockSDK.reportedCapabilities != nil {
+			api.get_info = { outInfo in
+				guard let outInfo, Int(outInfo.pointee.struct_size) >= MemoryLayout<ri_sdk_info>.size else {
+					return RI_INVALID_ARGUMENT
+				}
+				outInfo.pointee.api_version = RI_API_VERSION_2
+				outInfo.pointee.capabilities = CommandBarMockSDK.reportedCapabilities ?? 0
+				return RI_OK
+			}
+		}
 		api.set_event_callback = { callback, context in
 			CommandBarMockSDK.callback = callback
 			CommandBarMockSDK.context = context
