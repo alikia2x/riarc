@@ -351,6 +351,7 @@ extension BrowserSessionCoordinator {
 	func closeDevToolsForActiveTab() {
 		guard let handle = state.activeAttachedHandle else { return }
 		state.pendingInspectDevToolsHandles.remove(handle)
+		state.activeDevToolsPanelByTabHandle.removeValue(forKey: handle)
 		let status = api.pointee.tab_close_devtools?(handle) ?? RI_UNSUPPORTED
 		report(status, operation: "close devtools")
 		if status == RI_OK {
@@ -387,6 +388,16 @@ extension BrowserSessionCoordinator {
 			let status = sdkBridge.performDevToolsAction(action, forTab: handle)
 			report(status, operation: "perform devtools action")
 			if status == RI_OK {
+				switch action {
+				case .showConsole:
+					state.activeDevToolsPanelByTabHandle[handle] = .console
+				case .showNetwork:
+					state.activeDevToolsPanelByTabHandle[handle] = .network
+				case .inspect:
+					state.activeDevToolsPanelByTabHandle[handle] = .inspect
+				case .show, .showElements, .toggle:
+					break
+				}
 				updateMainMenuValidation()
 				refresh()
 			} else if action == .inspect {
@@ -397,7 +408,16 @@ extension BrowserSessionCoordinator {
 		switch action {
 		case .toggle:
 			toggleDevToolsForActiveTab()
-		case .show, .showConsole, .showNetwork, .showElements, .inspect:
+		case .showConsole:
+			state.activeDevToolsPanelByTabHandle[handle] = .console
+			showDevToolsForActiveTab()
+		case .showNetwork:
+			state.activeDevToolsPanelByTabHandle[handle] = .network
+			showDevToolsForActiveTab()
+		case .inspect:
+			state.activeDevToolsPanelByTabHandle[handle] = .inspect
+			showDevToolsForActiveTab()
+		case .show, .showElements:
 			showDevToolsForActiveTab()
 		}
 	}

@@ -1,5 +1,13 @@
 import AppKit
+import ImageIO
 import SwiftUI
+import UniformTypeIdentifiers
+
+enum DeveloperModeDevToolsPanel: Equatable, Sendable {
+	case console
+	case network
+	case inspect
+}
 
 enum DeveloperModeSplitDirection: String, Equatable, CaseIterable, Sendable {
 	case right
@@ -51,33 +59,100 @@ enum PortraitBackdropStyle: Equatable, Sendable {
 		}
 	}
 
-	func resolvedGradientColors() -> (topLeading: NSColor, bottomTrailing: NSColor) {
+	struct RGBAColor: Equatable, Sendable {
+		let r: CGFloat
+		let g: CGFloat
+		let b: CGFloat
+		let a: CGFloat
+
+		var cgColor: CGColor {
+			CGColor(srgbRed: r, green: g, blue: b, alpha: a)
+		}
+
+		var nsColor: NSColor {
+			NSColor(srgbRed: r, green: g, blue: b, alpha: a)
+		}
+
+		var swiftUIColor: Color {
+			Color(.sRGB, red: Double(r), green: Double(g), blue: Double(b), opacity: Double(a))
+		}
+	}
+
+	struct MiniChromePalette: Equatable, Sendable {
+		let barFill: RGBAColor
+		let dotFill: RGBAColor
+		let hairline: RGBAColor
+		let cardBackground: RGBAColor
+		let cardRim: RGBAColor
+		let shadowAlpha: CGFloat
+	}
+
+	var usesDarkMiniChrome: Bool {
+		self == .black
+	}
+
+	func miniChromePalette() -> MiniChromePalette {
+		if usesDarkMiniChrome {
+			return MiniChromePalette(
+				barFill: RGBAColor(r: 0.16, g: 0.165, b: 0.185, a: 1.0),
+				dotFill: RGBAColor(r: 1.0, g: 1.0, b: 1.0, a: 0.28),
+				hairline: RGBAColor(r: 1.0, g: 1.0, b: 1.0, a: 0.10),
+				cardBackground: RGBAColor(r: 0.11, g: 0.115, b: 0.13, a: 1.0),
+				cardRim: RGBAColor(r: 1.0, g: 1.0, b: 1.0, a: 0.14),
+				shadowAlpha: 0.55
+			)
+		}
+		return MiniChromePalette(
+			barFill: RGBAColor(r: 0.97, g: 0.97, b: 0.98, a: 1.0),
+			dotFill: RGBAColor(r: 0.78, g: 0.79, b: 0.82, a: 1.0),
+			hairline: RGBAColor(r: 0.0, g: 0.0, b: 0.0, a: 0.08),
+			cardBackground: RGBAColor(r: 1.0, g: 1.0, b: 1.0, a: 1.0),
+			cardRim: RGBAColor(r: 0.0, g: 0.0, b: 0.0, a: 0.10),
+			shadowAlpha: 0.26
+		)
+	}
+
+	private static func hsbToRGB(hue: CGFloat, saturation: CGFloat, brightness: CGFloat) -> RGBAColor {
+		let h = (hue.truncatingRemainder(dividingBy: 1.0) + 1.0).truncatingRemainder(dividingBy: 1.0) * 6.0
+		let c = brightness * saturation
+		let x = c * (1.0 - abs(h.truncatingRemainder(dividingBy: 2.0) - 1.0))
+		let m = brightness - c
+		let (r1, g1, b1): (CGFloat, CGFloat, CGFloat)
+		switch Int(floor(h)) % 6 {
+		case 0: (r1, g1, b1) = (c, x, 0)
+		case 1: (r1, g1, b1) = (x, c, 0)
+		case 2: (r1, g1, b1) = (0, c, x)
+		case 3: (r1, g1, b1) = (0, x, c)
+		case 4: (r1, g1, b1) = (x, 0, c)
+		default: (r1, g1, b1) = (c, 0, x)
+		}
+		return RGBAColor(r: r1 + m, g: g1 + m, b: b1 + m, a: 1.0)
+	}
+
+	func resolvedGradientRGBAColors() -> (topLeading: RGBAColor, bottomTrailing: RGBAColor) {
 		switch self {
 		case .black:
-			let darkA = NSColor(srgbRed: 0.08, green: 0.08, blue: 0.09, alpha: 1.0)
-			let darkB = NSColor(srgbRed: 0.14, green: 0.14, blue: 0.16, alpha: 1.0)
-			return (darkA, darkB)
+			return (
+				RGBAColor(r: 0.08, g: 0.08, b: 0.09, a: 1.0),
+				RGBAColor(r: 0.14, g: 0.14, b: 0.16, a: 1.0)
+			)
 		case .lightGray:
-			let grayA = NSColor(srgbRed: 0.89, green: 0.895, blue: 0.91, alpha: 1.0)
-			let grayB = NSColor(srgbRed: 0.82, green: 0.83, blue: 0.855, alpha: 1.0)
-			return (grayA, grayB)
+			return (
+				RGBAColor(r: 0.89, g: 0.895, b: 0.91, a: 1.0),
+				RGBAColor(r: 0.82, g: 0.83, b: 0.855, a: 1.0)
+			)
 		case .gradient(let rawHue):
 			let hue = Self.sliderHue(forNormalizedPosition: rawHue)
 			let secondaryHue = (hue + 0.055).truncatingRemainder(dividingBy: 1.0)
-			let topLeading = NSColor(
-				calibratedHue: CGFloat(hue),
-				saturation: 0.44,
-				brightness: 0.89,
-				alpha: 1.0
-			).usingColorSpace(.sRGB) ?? NSColor.systemTeal
-			let bottomTrailing = NSColor(
-				calibratedHue: CGFloat(secondaryHue),
-				saturation: 0.62,
-				brightness: 0.72,
-				alpha: 1.0
-			).usingColorSpace(.sRGB) ?? NSColor.systemBlue
+			let topLeading = Self.hsbToRGB(hue: CGFloat(hue), saturation: 0.44, brightness: 0.89)
+			let bottomTrailing = Self.hsbToRGB(hue: CGFloat(secondaryHue), saturation: 0.62, brightness: 0.72)
 			return (topLeading, bottomTrailing)
 		}
+	}
+
+	func resolvedGradientColors() -> (topLeading: NSColor, bottomTrailing: NSColor) {
+		let rgba = resolvedGradientRGBAColors()
+		return (rgba.topLeading.nsColor, rgba.bottomTrailing.nsColor)
 	}
 
 	static func sliderHue(forNormalizedPosition rawPosition: Double) -> Double {
@@ -113,30 +188,125 @@ enum PortraitBackdropStyle: Equatable, Sendable {
 }
 
 enum PortraitCaptureComposer {
+	struct Metrics: Equatable, Sendable {
+		let scale: CGFloat
+		let maxCardWidth: CGFloat
+		let maxCardHeight: CGFloat
+		let padding: CGFloat
+		let cardCornerRadius: CGFloat
+		let chromeHeight: CGFloat
+		let dotDiameter: CGFloat
+		let dotLeading: CGFloat
+		let dotSpacing: CGFloat
+		let hairlineHeight: CGFloat
+		let shadowOffsetY: CGFloat
+		let shadowBlur: CGFloat
+		let borderWidth: CGFloat
+
+		static func resolved(
+			pixelWidth: CGFloat,
+			pixelHeight: CGFloat,
+			scaleFactor: CGFloat? = nil,
+			basePadding: CGFloat = 72,
+			baseCornerRadius: CGFloat = 22
+		) -> Metrics {
+			let scale: CGFloat
+			if let scaleFactor {
+				scale = min(3.0, max(1.0, scaleFactor))
+			} else if pixelWidth >= 640 || pixelHeight >= 1100 {
+				scale = 2.0
+			} else {
+				scale = 1.0
+			}
+			return Metrics(
+				scale: scale,
+				maxCardWidth: 920 * scale,
+				maxCardHeight: 1280 * scale,
+				padding: (basePadding * scale).rounded(),
+				cardCornerRadius: (baseCornerRadius * scale).rounded(),
+				chromeHeight: (28 * scale).rounded(),
+				dotDiameter: (7 * scale).rounded(),
+				dotLeading: (14 * scale).rounded(),
+				dotSpacing: (12 * scale).rounded(),
+				hairlineHeight: max(1, scale.rounded()),
+				shadowOffsetY: -14 * scale,
+				shadowBlur: 32 * scale,
+				borderWidth: max(1, scale.rounded())
+			)
+		}
+	}
+
+	static func decodeCGImage(fromPNGData data: Data) -> CGImage? {
+		guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+			return nil
+		}
+		return CGImageSourceCreateImageAtIndex(source, 0, nil)
+	}
+
 	static func renderPNG(
 		from image: NSImage,
 		backdrop: PortraitBackdropStyle,
+		scaleFactor: CGFloat? = nil,
 		padding: CGFloat = 72,
 		cardCornerRadius: CGFloat = 22
 	) -> Data? {
 		guard let cgSource = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
 			return nil
 		}
+		return renderPNG(
+			fromCGImage: cgSource,
+			backdrop: backdrop,
+			scaleFactor: scaleFactor,
+			padding: padding,
+			cardCornerRadius: cardCornerRadius
+		)
+	}
+
+	static func renderPNG(
+		fromPNGData pngData: Data,
+		backdrop: PortraitBackdropStyle,
+		scaleFactor: CGFloat? = nil,
+		padding: CGFloat = 72,
+		cardCornerRadius: CGFloat = 22
+	) -> Data? {
+		guard let cgSource = decodeCGImage(fromPNGData: pngData) else {
+			return nil
+		}
+		return renderPNG(
+			fromCGImage: cgSource,
+			backdrop: backdrop,
+			scaleFactor: scaleFactor,
+			padding: padding,
+			cardCornerRadius: cardCornerRadius
+		)
+	}
+
+	static func renderPNG(
+		fromCGImage cgSource: CGImage,
+		backdrop: PortraitBackdropStyle,
+		scaleFactor: CGFloat? = nil,
+		padding: CGFloat = 72,
+		cardCornerRadius: CGFloat = 22
+	) -> Data? {
 		let sourceWidth = CGFloat(cgSource.width)
 		let sourceHeight = CGFloat(cgSource.height)
 		guard sourceWidth > 0 && sourceHeight > 0 else { return nil }
 
-		let maxCardWidth: CGFloat = 920
-		let maxCardHeight: CGFloat = 1280
-		let scale = min(1.0, min(maxCardWidth / sourceWidth, maxCardHeight / sourceHeight))
-		let contentWidth = max(120, (sourceWidth * scale).rounded())
-		let contentHeight = max(120, (sourceHeight * scale).rounded())
-		let chromeHeight: CGFloat = 28
+		let metrics = Metrics.resolved(
+			pixelWidth: sourceWidth,
+			pixelHeight: sourceHeight,
+			scaleFactor: scaleFactor,
+			basePadding: padding,
+			baseCornerRadius: cardCornerRadius
+		)
+		let scale = min(1.0, min(metrics.maxCardWidth / sourceWidth, metrics.maxCardHeight / sourceHeight))
+		let contentWidth = max(120 * metrics.scale, (sourceWidth * scale).rounded())
+		let contentHeight = max(120 * metrics.scale, (sourceHeight * scale).rounded())
 		let cardWidth = contentWidth
-		let cardHeight = contentHeight + chromeHeight
+		let cardHeight = contentHeight + metrics.chromeHeight
 
-		let canvasWidth = Int((cardWidth + padding * 2).rounded())
-		let canvasHeight = Int((cardHeight + padding * 2).rounded())
+		let canvasWidth = Int((cardWidth + metrics.padding * 2).rounded())
+		let canvasHeight = Int((cardHeight + metrics.padding * 2).rounded())
 		guard canvasWidth > 0 && canvasHeight > 0 else { return nil }
 
 		let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
@@ -156,7 +326,7 @@ enum PortraitCaptureComposer {
 		let fullRect = CGRect(x: 0, y: 0, width: CGFloat(canvasWidth), height: CGFloat(canvasHeight))
 
 		// Backdrop gradient
-		let palette = backdrop.resolvedGradientColors()
+		let palette = backdrop.resolvedGradientRGBAColors()
 		let gradientColors = [palette.topLeading.cgColor, palette.bottomTrailing.cgColor] as CFArray
 		if let gradient = CGGradient(colorsSpace: colorSpace, colors: gradientColors, locations: [0.0, 1.0]) {
 			ctx.drawLinearGradient(
@@ -167,6 +337,7 @@ enum PortraitCaptureComposer {
 			)
 		}
 
+		let chromePalette = backdrop.miniChromePalette()
 		let cardRect = CGRect(
 			x: ((fullRect.width - cardWidth) / 2.0).rounded(),
 			y: ((fullRect.height - cardHeight) / 2.0).rounded(),
@@ -175,19 +346,19 @@ enum PortraitCaptureComposer {
 		)
 		let cardPath = CGPath(
 			roundedRect: cardRect,
-			cornerWidth: cardCornerRadius,
-			cornerHeight: cardCornerRadius,
+			cornerWidth: metrics.cardCornerRadius,
+			cornerHeight: metrics.cardCornerRadius,
 			transform: nil
 		)
 
 		// Soft card drop shadow
 		ctx.saveGState()
 		ctx.setShadow(
-			offset: CGSize(width: 0, height: -14),
-			blur: 32,
-			color: NSColor.black.withAlphaComponent(backdrop == .black ? 0.55 : 0.26).cgColor
+			offset: CGSize(width: 0, height: metrics.shadowOffsetY),
+			blur: metrics.shadowBlur,
+			color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: chromePalette.shadowAlpha)
 		)
-		ctx.setFillColor(NSColor.white.cgColor)
+		ctx.setFillColor(chromePalette.cardBackground.cgColor)
 		ctx.addPath(cardPath)
 		ctx.fillPath()
 		ctx.restoreGState()
@@ -197,28 +368,26 @@ enum PortraitCaptureComposer {
 		ctx.addPath(cardPath)
 		ctx.clip()
 
-		// Top mini window chrome bar
+		// Top mini window chrome bar (light or dark adapted to backdrop)
 		let chromeRect = CGRect(
 			x: cardRect.minX,
-			y: cardRect.maxY - chromeHeight,
+			y: cardRect.maxY - metrics.chromeHeight,
 			width: cardRect.width,
-			height: chromeHeight
+			height: metrics.chromeHeight
 		)
-		ctx.setFillColor(NSColor(srgbRed: 0.97, green: 0.97, blue: 0.98, alpha: 1.0).cgColor)
+		ctx.setFillColor(chromePalette.barFill.cgColor)
 		ctx.fill(chromeRect)
 
-		let dotDiameter: CGFloat = 7
-		let dotY = chromeRect.midY - dotDiameter / 2.0
-		let dotColor = NSColor(srgbRed: 0.78, green: 0.79, blue: 0.82, alpha: 1.0).cgColor
-		ctx.setFillColor(dotColor)
+		let dotY = chromeRect.midY - metrics.dotDiameter / 2.0
+		ctx.setFillColor(chromePalette.dotFill.cgColor)
 		for index in 0..<3 {
-			let dotX = chromeRect.minX + 14 + CGFloat(index) * 12
-			ctx.fillEllipse(in: CGRect(x: dotX, y: dotY, width: dotDiameter, height: dotDiameter))
+			let dotX = chromeRect.minX + metrics.dotLeading + CGFloat(index) * metrics.dotSpacing
+			ctx.fillEllipse(in: CGRect(x: dotX, y: dotY, width: metrics.dotDiameter, height: metrics.dotDiameter))
 		}
 
 		// Hairline under mini chrome
-		ctx.setFillColor(NSColor.black.withAlphaComponent(0.08).cgColor)
-		ctx.fill(CGRect(x: cardRect.minX, y: chromeRect.minY, width: cardRect.width, height: 1))
+		ctx.setFillColor(chromePalette.hairline.cgColor)
+		ctx.fill(CGRect(x: cardRect.minX, y: chromeRect.minY, width: cardRect.width, height: metrics.hairlineHeight))
 
 		// Captured page content
 		let contentRect = CGRect(
@@ -233,30 +402,47 @@ enum PortraitCaptureComposer {
 		// Subtle card rim
 		ctx.saveGState()
 		ctx.addPath(cardPath)
-		ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.10).cgColor)
-		ctx.setLineWidth(1.0)
+		ctx.setStrokeColor(chromePalette.cardRim.cgColor)
+		ctx.setLineWidth(metrics.borderWidth)
 		ctx.strokePath()
 		ctx.restoreGState()
 
 		guard let outCG = ctx.makeImage() else { return nil }
-		let rep = NSBitmapImageRep(cgImage: outCG)
-		return rep.representation(using: .png, properties: [:])
+		let mutableData = NSMutableData()
+		guard let destination = CGImageDestinationCreateWithData(
+			mutableData,
+			UTType.png.identifier as CFString,
+			1,
+			nil
+		) else {
+			return nil
+		}
+		CGImageDestinationAddImage(destination, outCG, nil)
+		guard CGImageDestinationFinalize(destination) else {
+			return nil
+		}
+		return mutableData as Data
 	}
 }
 
 final class DeveloperModeTopBarModel: ObservableObject {
 	@Published var isPresented: Bool = false
 	@Published var urlString: String = ""
-	@Published var securityState: SDKSecurityState = .local
+	@Published var securityInfo: SDKSecurityInfo? = nil
 	@Published var isDevToolsOpen: Bool = false
+	@Published var activeDevToolsPanel: DeveloperModeDevToolsPanel? = nil
 	@Published var isCapturing: Bool = false
 	@Published var canCreateSplit: Bool = false
 	@Published var portraitPreviewImage: NSImage? = nil
 	@Published var isLoadingPortraitPreview: Bool = false
 	@Published var portraitBackdrop: PortraitBackdropStyle = .gradient(hue: PortraitBackdropStyle.defaultGradientHue)
 	@Published var isPortraitPopoverPresented: Bool = false
+	@Published var isSiteControlsPopoverPresented: Bool = false
 	@Published var colors: BrowserColors
 
+	weak var sidebarModel: SidebarViewModel?
+	var onEditURL: (() -> Void)?
+	var onOpenSiteControls: (() -> Void)?
 	var onCopyLink: (() -> Void)?
 	var onRequestPortraitPreview: (() -> Void)?
 	var onCopyPortraitPNG: ((PortraitBackdropStyle) -> Void)?
@@ -280,33 +466,28 @@ final class DeveloperModeTopBarModel: ObservableObject {
 		return trimmed.isEmpty ? "about:blank" : trimmed
 	}
 
+	var securityPresentation: SiteSecurityPresentation {
+		SiteSecurityPresentation.resolve(securityInfo: securityInfo, locationURL: displayURL)
+	}
+
 	var securitySymbolName: String {
-		switch securityState {
-		case .secure:
-			return "lock.fill"
-		case .mixed, .insecure:
-			return "exclamationmark.triangle.fill"
-		case .local:
-			let lower = displayURL.lowercased()
-			if lower.hasPrefix("https://") {
-				return "lock.fill"
-			}
-			if lower.hasPrefix("http://") {
-				return "exclamationmark.triangle.fill"
-			}
-			return "doc.text"
-		}
+		securityPresentation.symbol
 	}
 
 	var isSecurityWarning: Bool {
-		switch securityState {
-		case .mixed, .insecure:
-			return true
-		case .secure:
-			return false
-		case .local:
-			return displayURL.lowercased().hasPrefix("http://")
-		}
+		securityPresentation.isWarning
+	}
+
+	var isConsoleButtonActive: Bool {
+		isDevToolsOpen && (activeDevToolsPanel == .console || activeDevToolsPanel == nil)
+	}
+
+	var isNetworkButtonActive: Bool {
+		isDevToolsOpen && activeDevToolsPanel == .network
+	}
+
+	var isInspectButtonActive: Bool {
+		isDevToolsOpen && activeDevToolsPanel == .inspect
 	}
 }
 
@@ -536,6 +717,8 @@ struct DeveloperModeTopBarView: View {
 	@ObservedObject var model: DeveloperModeTopBarModel
 	@State private var copiedRecently = false
 	@State private var showingSplitOptions = false
+	@State private var securityBadgeHovered = false
+	@State private var urlHovered = false
 
 	private var isDark: Bool {
 		model.colors.isDark
@@ -554,19 +737,77 @@ struct DeveloperModeTopBarView: View {
 			DiagonalStripeBackgroundView(isDark: isDark)
 
 			HStack(spacing: 10) {
-				// Left: security badge + full monospace URL
-				HStack(spacing: 7) {
-					Image(systemName: model.securitySymbolName)
-						.font(.system(size: 11.5, weight: .semibold))
-						.foregroundColor(model.isSecurityWarning ? .orange : primaryInk)
-						.frame(width: 14, height: 14)
+				// Left: clickable security badge (Site Control Center) + clickable monospace URL (inline edit)
+				HStack(spacing: 4) {
+					Button {
+						let opening = !model.isSiteControlsPopoverPresented
+						model.isSiteControlsPopoverPresented = opening
+						if opening {
+							model.onOpenSiteControls?()
+						}
+					} label: {
+						Image(systemName: model.securitySymbolName)
+							.font(.system(size: 11.5, weight: .semibold))
+							.foregroundColor(model.isSecurityWarning ? .orange : primaryInk)
+							.frame(width: 22, height: 22)
+							.background(
+								RoundedRectangle(cornerRadius: 5, style: .continuous)
+									.fill(
+										model.isSiteControlsPopoverPresented
+											? (isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.09))
+											: (securityBadgeHovered
+												? (isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.065))
+												: .clear)
+									)
+							)
+							.contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.onHover { securityBadgeHovered = $0 }
+					.arcPillTooltip(
+						ArcTooltipContent(title: "\(model.securityPresentation.label) — Site Controls"),
+						isHovered: securityBadgeHovered,
+						enabled: !model.isSiteControlsPopoverPresented
+					)
+					.accessibilityLabel(Text("\(model.securityPresentation.label), Site Controls"))
+					.popover(isPresented: $model.isSiteControlsPopoverPresented, arrowEdge: .bottom) {
+						if let sidebarModel = model.sidebarModel {
+							let theme = sidebarModel.previewedTheme ?? sidebarModel.snapshot.activeTheme
+							SidebarSiteControlsView(
+								model: sidebarModel,
+								isPresented: $model.isSiteControlsPopoverPresented
+							)
+							.sidebarPopoverAppearance(for: theme)
+						}
+					}
 
-					Text(model.displayURL)
-						.font(.system(size: 12, weight: .regular, design: .monospaced))
-						.foregroundColor(primaryInk)
-						.lineLimit(1)
-						.truncationMode(.tail)
-						.textSelection(.enabled)
+					Button {
+						model.onEditURL?()
+					} label: {
+						Text(model.displayURL)
+							.font(.system(size: 12, weight: .regular, design: .monospaced))
+							.foregroundColor(primaryInk)
+							.lineLimit(1)
+							.truncationMode(.tail)
+							.padding(.horizontal, 6)
+							.frame(height: 24, alignment: .leading)
+							.frame(maxWidth: .infinity, alignment: .leading)
+							.background(
+								RoundedRectangle(cornerRadius: 5, style: .continuous)
+									.fill(
+										urlHovered
+											? (isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.055))
+											: .clear
+									)
+							)
+							.contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.onHover { urlHovered = $0 }
+					.help("Edit URL")
+					.accessibilityLabel(Text("Address: \(model.displayURL)"))
 				}
 				.frame(maxWidth: .infinity, alignment: .leading)
 
@@ -642,7 +883,7 @@ struct DeveloperModeTopBarView: View {
 						),
 						accessibilityLabel: "Toggle Console",
 						isDark: isDark,
-						isActive: false,
+						isActive: model.isConsoleButtonActive,
 						enabled: true,
 						tooltipEnabled: true
 					) {
@@ -657,7 +898,7 @@ struct DeveloperModeTopBarView: View {
 						tooltip: ArcTooltipContent(title: "Toggle Network Panel"),
 						accessibilityLabel: "Toggle Network Panel",
 						isDark: isDark,
-						isActive: false,
+						isActive: model.isNetworkButtonActive,
 						enabled: true,
 						tooltipEnabled: true
 					) {
@@ -676,7 +917,7 @@ struct DeveloperModeTopBarView: View {
 						),
 						accessibilityLabel: "Inspect Element",
 						isDark: isDark,
-						isActive: false,
+						isActive: model.isInspectButtonActive,
 						enabled: true,
 						tooltipEnabled: true
 					) {
@@ -826,7 +1067,7 @@ struct PortraitModeCapturePopoverView: View {
 			.onHover { headerButtonHovered = $0 }
 			.accessibilityLabel(Text("Capture in Portrait Mode"))
 
-			// Live framed preview stage
+			// Live framed preview stage matching exported Portrait PNG
 			ZStack {
 				RoundedRectangle(cornerRadius: 10, style: .continuous)
 					.fill(backdropGradient)
@@ -835,35 +1076,18 @@ struct PortraitModeCapturePopoverView: View {
 					ProgressView()
 						.controlSize(.small)
 				} else if let preview = model.portraitPreviewImage {
-					PortraitPreviewDeviceCard(image: preview)
+					PortraitPreviewDeviceCard(image: preview, backdrop: model.portraitBackdrop)
 						.padding(.horizontal, 26)
 						.padding(.vertical, 12)
 				} else {
 					VStack(spacing: 5) {
 						Image(systemName: "photo")
 							.font(.system(size: 18, weight: .regular))
-							.foregroundColor(.white.opacity(0.82))
+							.foregroundColor(model.portraitBackdrop == .lightGray ? Color.black.opacity(0.60) : Color.white.opacity(0.82))
 						Text("Preparing Portrait Preview")
 							.font(.system(size: 11, weight: .medium))
-							.foregroundColor(.white.opacity(0.84))
+							.foregroundColor(model.portraitBackdrop == .lightGray ? Color.black.opacity(0.68) : Color.white.opacity(0.84))
 					}
-				}
-
-				// Subtle corner monogram matching Arc's portrait card aesthetic
-				VStack {
-					Spacer(minLength: 0)
-					HStack {
-						Text("R")
-							.font(.system(size: 11, weight: .bold, design: .rounded))
-							.foregroundColor(model.portraitBackdrop == .lightGray ? Color.black.opacity(0.32) : Color.white.opacity(0.45))
-							.frame(width: 22, height: 22)
-							.background(
-								RoundedRectangle(cornerRadius: 6, style: .continuous)
-									.fill(model.portraitBackdrop == .lightGray ? Color.black.opacity(0.06) : Color.black.opacity(0.14))
-							)
-						Spacer(minLength: 0)
-					}
-					.padding(8)
 				}
 			}
 			.frame(height: 146)
@@ -953,21 +1177,26 @@ struct PortraitModeCapturePopoverView: View {
 
 private struct PortraitPreviewDeviceCard: View {
 	let image: NSImage
+	let backdrop: PortraitBackdropStyle
+
+	private var palette: PortraitBackdropStyle.MiniChromePalette {
+		backdrop.miniChromePalette()
+	}
 
 	var body: some View {
 		VStack(spacing: 0) {
 			HStack(spacing: 3) {
-				Circle().fill(Color.black.opacity(0.18)).frame(width: 3.5, height: 3.5)
-				Circle().fill(Color.black.opacity(0.18)).frame(width: 3.5, height: 3.5)
-				Circle().fill(Color.black.opacity(0.18)).frame(width: 3.5, height: 3.5)
+				Circle().fill(palette.dotFill.swiftUIColor).frame(width: 3.5, height: 3.5)
+				Circle().fill(palette.dotFill.swiftUIColor).frame(width: 3.5, height: 3.5)
+				Circle().fill(palette.dotFill.swiftUIColor).frame(width: 3.5, height: 3.5)
 				Spacer(minLength: 0)
 			}
 			.padding(.horizontal, 6)
 			.frame(height: 10)
-			.background(Color(white: 0.97))
+			.background(palette.barFill.swiftUIColor)
 
 			Rectangle()
-				.fill(Color.black.opacity(0.08))
+				.fill(palette.hairline.swiftUIColor)
 				.frame(height: 0.5)
 
 			Image(nsImage: image)
@@ -975,13 +1204,13 @@ private struct PortraitPreviewDeviceCard: View {
 				.aspectRatio(contentMode: .fit)
 				.frame(maxHeight: 108)
 		}
-		.background(Color.white)
+		.background(palette.cardBackground.swiftUIColor)
 		.clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 		.overlay(
 			RoundedRectangle(cornerRadius: 8, style: .continuous)
-				.strokeBorder(Color.black.opacity(0.10), lineWidth: 0.5)
+				.strokeBorder(palette.cardRim.swiftUIColor, lineWidth: 0.5)
 		)
-		.shadow(color: Color.black.opacity(0.24), radius: 8, x: 0, y: 4)
+		.shadow(color: Color.black.opacity(Double(palette.shadowAlpha)), radius: 8, x: 0, y: 4)
 	}
 }
 

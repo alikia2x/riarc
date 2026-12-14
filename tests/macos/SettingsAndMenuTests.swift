@@ -632,15 +632,30 @@ enum SettingsAndMenuTests {
 
 			// 4. Warn-before-quit Arc modal confirmation ("Quit RiArc?" with ESC, Return, and "Quit, and don't ask again").
 			prefs.warnBeforeQuitting = true
+			var broughtWindowToFrontCount = 0
+			coordinator.onBringMainWindowToFront = { broughtWindowToFrontCount += 1 }
+			// Simulate undocked DevTools / auxiliary window being key when Cmd+Q fires.
+			let fakeAuxWindow = NSWindow(
+				contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+				styleMask: [.titled],
+				backing: .buffered,
+				defer: false
+			)
+			coordinator.keyWindowProvider = { fakeAuxWindow }
 			coordinator.perform(.quit)
+			precondition(broughtWindowToFrontCount == 1,
+			             "presentQuitConfirmationModal must bring main window to front even when another window is key")
 			precondition(WiringMockState.quitCount == 0, "first Cmd+Q with warnBeforeQuitting must show modal without quitting")
 			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .quitConfirmation,
 			             "warnBeforeQuitting must present the unified Arc Quit confirmation modal")
 			coordinator.perform(.quit)
+			precondition(broughtWindowToFrontCount == 2,
+			             "repeated Cmd+Q while Quit modal is open must still bring main window to front")
 			precondition(WiringMockState.quitCount == 0, "repeated Cmd+Q while Quit modal is open must not bypass confirmation")
 			precondition(coordinator.handleEscapeKey(), "ESC must dismiss Quit confirmation modal")
 			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
 			precondition(WiringMockState.quitCount == 0, "ESC on Quit modal must cancel without quitting")
+			coordinator.keyWindowProvider = { coordinator.window }
 
 			coordinator.perform(.quit)
 			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .quitConfirmation)
@@ -1290,16 +1305,68 @@ enum SettingsAndMenuTests {
 	// MARK: - 9. Arc Modals, Context Menus, Cross-Profile Favorite Move & Pinned Favicon Reset
 
 	static func testArcModalsMenusAndFaviconReset() {
-		// 1. EditPinnedURLModalView validation.
+		// 1. EditPinnedURLModalView validation & QuitConfirmationModalView layout fit.
+		precondition(!EditPinnedURLModalView.canSave(url: ""))
 		precondition(!EditPinnedURLModalView.canSave(url: "   "))
+		precondition(!EditPinnedURLModalView.canSave(url: "hello world"))
+		precondition(!EditPinnedURLModalView.canSave(url: "not-a-url"))
+		precondition(!EditPinnedURLModalView.canSave(url: "javascript:alert(1)"))
+		precondition(!EditPinnedURLModalView.canSave(url: "data:text/html,hi"))
+		precondition(!EditPinnedURLModalView.canSave(url: "http://"))
+		precondition(!EditPinnedURLModalView.canSave(url: "https://.com"))
+		precondition(!EditPinnedURLModalView.canSave(url: "https://example..com"))
 		precondition(EditPinnedURLModalView.canSave(url: "https://www.bilibili.com/"))
+		precondition(EditPinnedURLModalView.validatedURL("  https://arc.net  ") == "https://arc.net")
+		precondition(EditPinnedURLModalView.validatedURL("arc.net") == "https://arc.net")
+		precondition(EditPinnedURLModalView.validatedURL("localhost:3000/app") == "http://localhost:3000/app")
+		precondition(EditPinnedURLModalView.validatedURL("http://localhost:8080") == "http://localhost:8080")
+		precondition(EditPinnedURLModalView.validatedURL("file:///tmp/index.html") == "file:///tmp/index.html")
+		precondition(EditPinnedURLModalView.validatedURL("chrome://settings") == "chrome://settings")
 		precondition(EditPinnedURLModalView.normalizedURL("  https://arc.net  ") == "https://arc.net")
 
-		// 2. Pinned tab favicon single-click action logic.
+		// QuitConfirmationModalView must be wide enough for all 3 buttons without overflow.
+		precondition(QuitConfirmationModalView.cardWidth >= 468)
+		let quitHost = NSHostingView(
+			rootView: QuitConfirmationModalView(
+				onQuitDontAskAgain: {},
+				onCancel: {},
+				onQuit: {}
+			)
+		)
+		quitHost.frame = NSRect(x: 0, y: 0, width: 620, height: 420)
+		quitHost.layoutSubtreeIfNeeded()
+		precondition(quitHost.fittingSize.width <= QuitConfirmationModalView.cardWidth + 4,
+		             "Quit confirmation modal buttons must fit cleanly within QuitConfirmationModalView.cardWidth")
+
+		// 2. Pinned tab favicon single-click action logic (only resets when navigated away from anchor).
 		precondition(
-			SidebarTabRowView.faviconClickAction(for: .pinned, clickCount: 1, isRenaming: false, hasAnchorURL: true)
-				== .resetToAnchor,
-			"single-clicking a pinned tab's favicon must reset to anchor URL"
+			SidebarTabRowView.faviconClickAction(
+				for: .pinned,
+				clickCount: 1,
+				isRenaming: false,
+				hasAnchorURL: true,
+				isAwayFromAnchor: true
+			) == .resetToAnchor,
+			"single-clicking a pinned tab's favicon when navigated away must reset to anchor URL"
+		)
+		precondition(
+			SidebarTabRowView.faviconClickAction(
+				for: .pinned,
+				clickCount: 1,
+				isRenaming: false,
+				hasAnchorURL: true,
+				isAwayFromAnchor: false
+			) == .selectTab,
+			"single-clicking a pinned tab's favicon when already at anchor URL must select without reloading"
+		)
+		precondition(
+			SidebarTabRowView.faviconClickAction(
+				for: .pinned,
+				clickCount: 2,
+				isRenaming: false,
+				hasAnchorURL: true,
+				isAwayFromAnchor: false
+			) == .beginInlineRename
 		)
 		precondition(
 			SidebarTabRowView.faviconClickAction(for: .pinned, clickCount: 1, isRenaming: false, hasAnchorURL: false)
@@ -1505,18 +1572,40 @@ enum SettingsAndMenuTests {
 				ModalMenuMockState.eventCallback?(ModalMenuMockState.eventContext, &ready)
 			}
 
-			// 5a. Edit Pinned URL modal presents for both Pinned tabs and Favorites and dismisses on ESC.
+			// 5a. handleEscapeKey invokes overlay.onEscape?() so onCancel runs on ArcModalPresenter modals.
+			var modalCancelCount = 0
+			_ = ArcModalPresenter.present(
+				in: coordinator.window,
+				id: .createProfile,
+				accessibilityIdentifier: "testCancelModalOverlay",
+				onCancel: { modalCancelCount += 1 }
+			) { _ in
+				EmptyView()
+			}
+			precondition(coordinator.handleEscapeKey())
+			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
+			precondition(modalCancelCount == 1, "handleEscapeKey must invoke overlay.onEscape so onCancel executes")
+
+			// 5a2. Edit Pinned URL modal presents for both Pinned tabs and Favorites, dismisses on ESC, and rejects invalid URLs.
 			coordinator.sidebarRequestEditPinnedURL(pinned.id)
 			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .editPinnedURL(pinned.id))
 			precondition(coordinator.handleEscapeKey())
 			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
+
+			let originalPinnedAnchor = coordinator.snapshot.items.first(where: { $0.id == pinned.id })?.anchorURL
+			coordinator.sidebarSetAnchorURL(pinned.id, anchorURL: "not a valid url")
+			precondition(
+				coordinator.snapshot.items.first(where: { $0.id == pinned.id })?.anchorURL == originalPinnedAnchor,
+				"setItemAnchorURL must reject invalid Pinned URL strings without turning them into search URLs"
+			)
 
 			coordinator.sidebarRequestEditPinnedURL(fav.id)
 			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .editPinnedURL(fav.id))
 			precondition(coordinator.handleEscapeKey())
 			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
 
-			// 5b. Clicking an inactive live Pinned tab's favicon resets to anchorURL AND activates it.
+			// 5b. Clicking an inactive live Pinned tab's favicon resets to anchorURL AND activates it,
+			// and calling reset again while already at anchorURL must NOT needlessly reload.
 			coordinator.activateItem(pinned.id)
 			let pinnedHandle = coordinator.liveHandle(for: pinned.id)!
 			coordinator.activateItem(today.id)
@@ -1525,11 +1614,19 @@ enum SettingsAndMenuTests {
 			precondition(
 				ModalMenuMockState.navigated.last?.0 == pinnedHandle
 					&& ModalMenuMockState.navigated.last?.1 == "https://docs.example/",
-				"resetting a live pinned tab must navigate back to anchorURL"
+				"resetting a live pinned tab navigated away must navigate back to anchorURL"
 			)
 			precondition(coordinator.activeItem?.id == pinned.id,
 			             "clicking an inactive pinned tab's favicon must also activate that tab")
 			precondition(coordinator.snapshot.items.first(where: { $0.id == pinned.id })?.isAwayFromAnchor == false)
+
+			// Already at anchor: calling sidebarResetToAnchor again must not issue a redundant tab_navigate.
+			let navCountAtAnchor = ModalMenuMockState.navigated.count
+			coordinator.sidebarResetToAnchor(pinned.id)
+			precondition(
+				ModalMenuMockState.navigated.count == navCountAtAnchor,
+				"clicking/resetting a live pinned tab already at anchorURL must not needlessly reload"
+			)
 
 			// 5c. Favorite Move to > Profile isolates WebContents and moves Favorite to target Profile in SQLite.
 			coordinator.activateItem(fav.id)

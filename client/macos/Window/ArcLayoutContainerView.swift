@@ -170,7 +170,7 @@ final class ArcLayoutContainerView: NSView {
         // avoid redundant layer corner-clipping over NSVisualEffectView.
         background.material = .sidebar
         background.blendingMode = .behindWindow
-        background.state = .active
+        background.state = .followsWindowActiveState
         tint.wantsLayer = true
         themeGradientLayer.isHidden = true
         themeNoiseLayer.isHidden = true

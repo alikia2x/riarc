@@ -467,13 +467,24 @@ enum ClientHardeningAndPerfTests {
 		let stamp = Date(timeIntervalSince1970: 1_700_000_000)
 		var stagedURLs: [URL] = []
 		for i in 0..<12 {
-			let url = controller.stagePNGForSharing(
+			var capturedURL: URL?
+			controller.stagePNGForSharing(
 				sampleData,
 				kind: .portion,
 				urlString: "https://example.com/\(i)",
 				timestamp: stamp
-			)!
-			stagedURLs.append(url)
+			) { url in
+				capturedURL = url
+			}
+			controller.waitForPendingIO()
+			var drained = false
+			DispatchQueue.main.async { drained = true }
+			let deadline = Date(timeIntervalSinceNow: 2.0)
+			while !drained && Date() < deadline {
+				RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.005))
+			}
+			precondition(drained)
+			stagedURLs.append(capturedURL!)
 		}
 		let filesOnDisk = (try? fm.contentsOfDirectory(atPath: stagingDir.path)) ?? []
 		precondition(filesOnDisk.count == 5, "Capture staging directory must enforce bounded retention (got \(filesOnDisk.count))")
@@ -481,6 +492,7 @@ enum ClientHardeningAndPerfTests {
 		precondition(!fm.fileExists(atPath: stagedURLs.first!.path), "Oldest staged capture must be pruned")
 
 		controller.cleanupStagedCaptures()
+		controller.waitForPendingIO()
 		precondition(!fm.fileExists(atPath: stagingDir.path), "cleanupStagedCaptures must remove empty capture staging directory")
 
 		// 2. Hardened BrowserSessionCoordinator.deinit teardown without explicit stop().
@@ -520,12 +532,13 @@ enum ClientHardeningAndPerfTests {
 
 				// Stage a capture file, start an in-flight capture, and queue a throttled download.
 				coordinator.developerModeCaptureController.captureStagingDirectory = deinitCapturesDir
-				_ = coordinator.developerModeCaptureController.stagePNGForSharing(
+				coordinator.developerModeCaptureController.stagePNGForSharing(
 					sampleData,
 					kind: .fullPage,
 					urlString: "https://deinit.example/",
 					timestamp: virtualNow
 				)
+				coordinator.developerModeCaptureController.waitForPendingIO()
 				precondition(fm.fileExists(atPath: deinitCapturesDir.path))
 
 				_ = coordinator.sdkBridge.capturePage(tab: tabHandle, options: .fullPage) { _ in }
@@ -554,6 +567,7 @@ enum ClientHardeningAndPerfTests {
 				// Intentionally do NOT call coordinator.stop(); rely on deinit teardown!
 			}
 			precondition(weakCoordinator == nil, "BrowserSessionCoordinator must deallocate cleanly without retain cycles")
+			DeveloperModeAndCaptureController.waitForSharedIO()
 
 			precondition(MockSDK.eventCallbackCleared, "deinit must clear set_event_callback")
 			precondition(MockSDK.closedTabs.contains(tabHandle), "deinit must close live tabs")

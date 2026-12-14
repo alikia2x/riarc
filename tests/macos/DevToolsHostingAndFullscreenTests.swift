@@ -7,6 +7,8 @@ enum DevToolsHostingAndFullscreenTests {
 		testUndockedDevToolsWindowInspectFocusAndShortcutRouting()
 		testDevToolsLifecycleAcrossTabSwitchSplitPeekAndExemptions()
 		testHTML5FullScreenPresentationAndRestoration()
+		testArchiveTodayBatchCleansUpUndockedDevToolsAndFullscreen()
+		testHTML5FullScreenMidTransitionRaceAndPeekDOMExit()
 		testCaptureCancellationAndLiveTokenUAFSafety()
 	}
 
@@ -39,6 +41,7 @@ enum DevToolsHostingAndFullscreenTests {
 		static var cancelledCaptures: [(tab: ri_handle, requestID: UInt64)] = []
 		static var pendingCaptureCallbacks: [(tab: ri_handle, requestID: UInt64, callback: ri_capture_callback, context: UnsafeMutableRawPointer?)] = []
 		static var reloadedTabs: [(tab: ri_handle, ignoreCache: Bool)] = []
+		static var evaluatedScripts: [(tab: ri_handle, script: String)] = []
 
 		static func reset() {
 			eventCallback = nil
@@ -57,6 +60,7 @@ enum DevToolsHostingAndFullscreenTests {
 			cancelledCaptures.removeAll()
 			pendingCaptureCallbacks.removeAll()
 			reloadedTabs.removeAll()
+			evaluatedScripts.removeAll()
 		}
 
 		static func makeAPI() -> ri_api_v2 {
@@ -105,6 +109,11 @@ enum DevToolsHostingAndFullscreenTests {
 			api.tab_forward = { _ in RI_OK }
 			api.tab_execute_edit_command = { tab, cmd in
 				MockSDK.pageEditCommands.append((tab, cmd.map { String(cString: $0) } ?? ""))
+				return RI_OK
+			}
+			api.tab_evaluate_javascript = { tab, _, scriptPtr in
+				let script = scriptPtr.map { String(cString: $0) } ?? ""
+				MockSDK.evaluatedScripts.append((tab: tab, script: script))
 				return RI_OK
 			}
 			api.tab_show_devtools = { _, _ in RI_OK }
@@ -755,6 +764,166 @@ enum DevToolsHostingAndFullscreenTests {
 			precondition(coordinator.layout.isHTML5FullScreen)
 			coordinator.closeItem(tabA.id)
 			precondition(!coordinator.layout.isHTML5FullScreen, "Closing fullscreen tab must exit HTML5 fullscreen")
+		}
+	}
+
+	// MARK: - 4b. archiveTodayBatch Teardown & Fullscreen Transition Races
+
+	private static func testArchiveTodayBatchCleansUpUndockedDevToolsAndFullscreen() {
+		var api = MockSDK.makeAPI()
+		let store = try! WorkspaceStore.inMemory()
+		try! store.bootstrapIfNeeded()
+		let snapshot = try! store.loadSnapshot()
+		let profile = snapshot.profiles[0]
+		let space = snapshot.spaces[0]
+
+		let tabTop = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Docs", currentURL: "https://docs.example/", sortOrder: 0)
+		let tabBelow = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Video", currentURL: "https://video.example/", sortOrder: 1)
+		let tabInactive = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Inspector", currentURL: "https://inspect.example/", sortOrder: 2)
+		try! store.insertItem(tabTop)
+		try! store.insertItem(tabBelow)
+		try! store.insertItem(tabInactive)
+		try! store.setActiveItem(spaceID: space.id, itemID: tabTop.id)
+
+		withUnsafePointer(to: &api) { ptr in
+			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { coordinator.stop() }
+			coordinator.layout.frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
+			coordinator.layout.layoutSubtreeIfNeeded()
+			let profileHandle = coordinator.profileHandle(for: profile.id)!
+			MockSDK.emitProfileReady(profile: profileHandle)
+
+			// 1. Open undocked DevTools on tabInactive, switch back to tabTop, then clearTodayTabs().
+			coordinator.activateItem(tabInactive.id)
+			let handleInactive = coordinator.liveHandle(for: tabInactive.id)!
+			MockSDK.emitDevToolsState(
+				profile: profileHandle,
+				tab: handleInactive,
+				state: MockSDK.makeCDevToolsState(isOpen: true, isDocked: false, dockSide: RI_DEVTOOLS_DOCK_UNDOCKED)
+			)
+			precondition(coordinator.undockedDevToolsWindows[handleInactive] != nil)
+
+			// 2. Activate tabBelow, open undocked DevTools AND enter HTML5 fullscreen on it, then archiveTabsBelow(tabTop.id).
+			coordinator.activateItem(tabBelow.id)
+			let handleBelow = coordinator.liveHandle(for: tabBelow.id)!
+			MockSDK.emitDevToolsState(
+				profile: profileHandle,
+				tab: handleBelow,
+				state: MockSDK.makeCDevToolsState(isOpen: true, isDocked: false, dockSide: RI_DEVTOOLS_DOCK_UNDOCKED)
+			)
+			precondition(coordinator.undockedDevToolsWindows[handleBelow] != nil)
+			MockSDK.emitFullscreen(profile: profileHandle, tab: handleBelow, entering: true)
+			precondition(coordinator.state.fullscreenTabHandle == handleBelow)
+			precondition(coordinator.layout.isHTML5FullScreen)
+
+			// archiveTabsBelow routes directly through archiveTodayBatch -> unified teardown cleans up DevTools & fullscreen!
+			let archived = coordinator.archiveTabsBelow(tabTop.id)
+			precondition(archived.count == 2)
+			precondition(
+				coordinator.undockedDevToolsWindows.isEmpty,
+				"archiveTodayBatch must dismiss undocked DevTools windows without orphaning them"
+			)
+			precondition(
+				coordinator.state.devtoolsStatesByTabHandle[handleBelow] == nil
+					&& coordinator.state.devtoolsStatesByTabHandle[handleInactive] == nil,
+				"archiveTodayBatch must clear DevTools state for archived tabs"
+			)
+			precondition(
+				coordinator.state.fullscreenTabHandle == nil && !coordinator.layout.isHTML5FullScreen,
+				"archiveTodayBatch must exit HTML5 fullscreen when archiving the fullscreen tab"
+			)
+		}
+	}
+
+	private static func testHTML5FullScreenMidTransitionRaceAndPeekDOMExit() {
+		var api = MockSDK.makeAPI()
+		let store = try! WorkspaceStore.inMemory()
+		try! store.bootstrapIfNeeded()
+		let snapshot = try! store.loadSnapshot()
+		let profile = snapshot.profiles[0]
+		let space = snapshot.spaces[0]
+
+		let tabA = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Video", currentURL: "https://video.example/", sortOrder: 0)
+		try! store.insertItem(tabA)
+		try! store.setActiveItem(spaceID: space.id, itemID: tabA.id)
+
+		withUnsafePointer(to: &api) { ptr in
+			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { coordinator.stop() }
+			coordinator.layout.frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
+			coordinator.layout.layoutSubtreeIfNeeded()
+			let profileHandle = coordinator.profileHandle(for: profile.id)!
+			MockSDK.emitProfileReady(profile: profileHandle)
+			let handleA = coordinator.liveHandle(for: tabA.id)!
+
+			var simulatedNativeFullScreen = false
+			var toggleCallCount = 0
+			coordinator.isWindowInNativeFullScreenProvider = { simulatedNativeFullScreen }
+			coordinator.onToggleWindowFullScreen = { _ in
+				toggleCallCount += 1
+			}
+
+			// 1. Mid-transition exit race: HTML5 fullscreen enters -> macOS starts entering -> HTML5 exits before didEnter.
+			MockSDK.emitFullscreen(profile: profileHandle, tab: handleA, entering: true)
+			precondition(toggleCallCount == 1)
+			precondition(coordinator.state.windowFullScreenTransition == .entering)
+			coordinator.windowWillEnterFullScreen(Notification(name: NSWindow.willEnterFullScreenNotification, object: coordinator.window))
+
+			MockSDK.emitFullscreen(profile: profileHandle, tab: handleA, entering: false)
+			precondition(!coordinator.layout.isHTML5FullScreen)
+			precondition(coordinator.state.fullscreenTabHandle == nil)
+			precondition(
+				coordinator.state.pendingExitWindowFullScreenAfterEnter,
+				"Exiting HTML5 fullscreen mid-enter must queue native fullscreen exit until didEnter completes"
+			)
+			precondition(toggleCallCount == 1, "Must not call toggleFullScreen mid-transition")
+
+			// macOS finishes entering fullscreen -> coordinator must immediately trigger exit so window is never stranded!
+			simulatedNativeFullScreen = true
+			coordinator.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: coordinator.window))
+			precondition(toggleCallCount == 2, "windowDidEnterFullScreen must immediately exit native fullscreen for deferred exit")
+			precondition(coordinator.state.windowFullScreenTransition == .exiting)
+			precondition(!coordinator.state.pendingExitWindowFullScreenAfterEnter)
+
+			coordinator.windowWillExitFullScreen(Notification(name: NSWindow.willExitFullScreenNotification, object: coordinator.window))
+			simulatedNativeFullScreen = false
+			coordinator.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: coordinator.window))
+			precondition(coordinator.state.windowFullScreenTransition == .idle)
+
+			// 2. Mid-exit re-enter race: HTML5 enters while macOS is exiting -> defers enter until didExit completes.
+			toggleCallCount = 0
+			simulatedNativeFullScreen = true
+			coordinator.windowWillExitFullScreen(Notification(name: NSWindow.willExitFullScreenNotification, object: coordinator.window))
+			MockSDK.emitFullscreen(profile: profileHandle, tab: handleA, entering: true)
+			precondition(toggleCallCount == 0, "Must not toggle fullscreen mid-exit")
+			precondition(coordinator.state.pendingEnterWindowFullScreenAfterExit)
+			simulatedNativeFullScreen = false
+			coordinator.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: coordinator.window))
+			precondition(toggleCallCount == 1, "windowDidExitFullScreen must enter native fullscreen for deferred HTML5 enter")
+			precondition(coordinator.state.fullscreenTabHandle == handleA)
+			simulatedNativeFullScreen = true
+			coordinator.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: coordinator.window))
+			MockSDK.emitFullscreen(profile: profileHandle, tab: handleA, entering: false)
+			simulatedNativeFullScreen = false
+			coordinator.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: coordinator.window))
+
+			// 3. Peek tab HTML5 fullscreen: exiting macOS window fullscreen must also exit DOM fullscreen on Peek tab!
+			precondition(coordinator.openURLInPeek(url: "https://peek-video.example/", profileID: profile.id, sourceItemID: tabA.id))
+			let peekHandle = coordinator.state.activePeekTabHandle!
+			MockSDK.evaluatedScripts.removeAll()
+			MockSDK.emitFullscreen(profile: profileHandle, tab: peekHandle, entering: true)
+			precondition(coordinator.state.fullscreenTabHandle == peekHandle && coordinator.layout.isHTML5FullScreen)
+			simulatedNativeFullScreen = true
+			coordinator.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: coordinator.window))
+
+			// User exits macOS fullscreen directly via green button / menu -> windowDidExitFullScreen fires.
+			simulatedNativeFullScreen = false
+			coordinator.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: coordinator.window))
+			precondition(!coordinator.layout.isHTML5FullScreen && coordinator.state.fullscreenTabHandle == nil)
+			precondition(
+				MockSDK.evaluatedScripts.contains { $0.tab == peekHandle && $0.script.contains("exitFullscreen") },
+				"Exiting macOS fullscreen while a Peek tab is in HTML5 fullscreen must invoke document.exitFullscreen() on the Peek tab"
+			)
 		}
 	}
 

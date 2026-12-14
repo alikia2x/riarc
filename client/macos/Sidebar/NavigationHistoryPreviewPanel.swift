@@ -49,9 +49,15 @@ enum NavigationHistoryPreviewLayout {
 	static let cardCornerRadius: CGFloat = 12
 	static let buttonGapY: CGFloat = 3
 
+	enum ArrowEdge: Equatable {
+		case top
+		case bottom
+	}
+
 	struct Geometry: Equatable {
 		let origin: NSPoint
 		let arrowCenterX: CGFloat
+		let arrowEdge: ArrowEdge
 	}
 
 	static func panelGeometry(
@@ -70,8 +76,10 @@ enum NavigationHistoryPreviewLayout {
 		)
 
 		var contentY = anchorRectInScreen.minY - buttonGapY - contentHeight
+		var arrowEdge: ArrowEdge = .top
 		if contentY < safeBounds.minY {
 			contentY = anchorRectInScreen.maxY + buttonGapY
+			arrowEdge = .bottom
 		}
 		contentY = min(
 			max(safeBounds.minY, contentY),
@@ -88,7 +96,8 @@ enum NavigationHistoryPreviewLayout {
 				x: (contentX - shadowPadding).rounded(),
 				y: (contentY - shadowPadding).rounded()
 			),
-			arrowCenterX: clampedArrowX.rounded()
+			arrowCenterX: clampedArrowX.rounded(),
+			arrowEdge: arrowEdge
 		)
 	}
 }
@@ -115,6 +124,7 @@ final class NavigationHistoryPreviewController {
 
 	private(set) var activeEntry: NavigationHistoryPreviewEntry?
 	private(set) var pendingEntry: NavigationHistoryPreviewEntry?
+	private(set) var activeArrowEdge: NavigationHistoryPreviewLayout.ArrowEdge?
 	private(set) var isVisible = false
 
 	var activePanel: NavigationHistoryPreviewPanel? {
@@ -184,6 +194,7 @@ final class NavigationHistoryPreviewController {
 		activeOwnerID = nil
 		pendingEntry = nil
 		activeEntry = nil
+		activeArrowEdge = nil
 		isVisible = false
 		removeDismissMonitors()
 		if let panel {
@@ -218,7 +229,8 @@ final class NavigationHistoryPreviewController {
 		let initialView = NavigationHistoryPreviewCardView(
 			entry: entry,
 			isDark: isDark,
-			arrowCenterX: nil
+			arrowCenterX: nil,
+			arrowEdge: .top
 		)
 		hostingView.rootView = initialView
 		let fitting = hostingView.fittingSize
@@ -239,10 +251,12 @@ final class NavigationHistoryPreviewController {
 			visibleScreenFrame: visibleScreen
 		)
 
+		activeArrowEdge = geometry.arrowEdge
 		hostingView.rootView = NavigationHistoryPreviewCardView(
 			entry: entry,
 			isDark: isDark,
-			arrowCenterX: geometry.arrowCenterX
+			arrowCenterX: geometry.arrowCenterX,
+			arrowEdge: geometry.arrowEdge
 		)
 		hostingView.frame = NSRect(origin: .zero, size: panelSize)
 		panel.setFrame(NSRect(origin: geometry.origin, size: panelSize), display: false)
@@ -270,7 +284,8 @@ final class NavigationHistoryPreviewController {
 			rootView: NavigationHistoryPreviewCardView(
 				entry: entry,
 				isDark: isDark,
-				arrowCenterX: nil
+				arrowCenterX: nil,
+				arrowEdge: .top
 			)
 		)
 		if #available(macOS 13.0, *) { host.sizingOptions = [] }
@@ -358,52 +373,62 @@ final class NavigationHistoryPreviewController {
 	}
 }
 
-private struct NavigationHistoryPreviewBubbleShape: Shape {
+struct NavigationHistoryPreviewBubbleShape: Shape {
 	let cornerRadius: CGFloat
 	let arrowWidth: CGFloat
 	let arrowHeight: CGFloat
 	let arrowCenterX: CGFloat?
+	let arrowEdge: NavigationHistoryPreviewLayout.ArrowEdge
 
 	func path(in rect: CGRect) -> Path {
-		let topY = rect.minY + arrowHeight
 		let r = min(cornerRadius, rect.width / 2, max(0, (rect.height - arrowHeight) / 2))
 		let halfArrow = arrowWidth / 2
 		let minCenter = rect.minX + r + halfArrow + 2
 		let maxCenter = max(minCenter, rect.maxX - r - halfArrow - 2)
 		let arrowX = min(max(minCenter, arrowCenterX ?? rect.midX), maxCenter)
 
+		let bodyTopY: CGFloat = (arrowEdge == .top) ? (rect.minY + arrowHeight) : rect.minY
+		let bodyBottomY: CGFloat = (arrowEdge == .bottom) ? (rect.maxY - arrowHeight) : rect.maxY
+
 		var path = Path()
-		path.move(to: CGPoint(x: rect.minX + r, y: topY))
-		path.addLine(to: CGPoint(x: arrowX - halfArrow, y: topY))
-		path.addLine(to: CGPoint(x: arrowX, y: rect.minY))
-		path.addLine(to: CGPoint(x: arrowX + halfArrow, y: topY))
-		path.addLine(to: CGPoint(x: rect.maxX - r, y: topY))
+		path.move(to: CGPoint(x: rect.minX + r, y: bodyTopY))
+		if arrowEdge == .top {
+			path.addLine(to: CGPoint(x: arrowX - halfArrow, y: bodyTopY))
+			path.addLine(to: CGPoint(x: arrowX, y: rect.minY))
+			path.addLine(to: CGPoint(x: arrowX + halfArrow, y: bodyTopY))
+		}
+		path.addLine(to: CGPoint(x: rect.maxX - r, y: bodyTopY))
 		path.addArc(
-			center: CGPoint(x: rect.maxX - r, y: topY + r),
+			center: CGPoint(x: rect.maxX - r, y: bodyTopY + r),
 			radius: r,
 			startAngle: .degrees(-90),
 			endAngle: .degrees(0),
 			clockwise: false
 		)
-		path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
+		path.addLine(to: CGPoint(x: rect.maxX, y: bodyBottomY - r))
 		path.addArc(
-			center: CGPoint(x: rect.maxX - r, y: rect.maxY - r),
+			center: CGPoint(x: rect.maxX - r, y: bodyBottomY - r),
 			radius: r,
 			startAngle: .degrees(0),
 			endAngle: .degrees(90),
 			clockwise: false
 		)
-		path.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
+		if arrowEdge == .bottom {
+			path.addLine(to: CGPoint(x: arrowX + halfArrow, y: bodyBottomY))
+			path.addLine(to: CGPoint(x: arrowX, y: rect.maxY))
+			path.addLine(to: CGPoint(x: arrowX - halfArrow, y: bodyBottomY))
+		}
+		path.addLine(to: CGPoint(x: rect.minX + r, y: bodyBottomY))
 		path.addArc(
-			center: CGPoint(x: rect.minX + r, y: rect.maxY - r),
+			center: CGPoint(x: rect.minX + r, y: bodyBottomY - r),
 			radius: r,
 			startAngle: .degrees(90),
 			endAngle: .degrees(180),
 			clockwise: false
 		)
-		path.addLine(to: CGPoint(x: rect.minX, y: topY + r))
+		path.addLine(to: CGPoint(x: rect.minX, y: bodyTopY + r))
 		path.addArc(
-			center: CGPoint(x: rect.minX + r, y: topY + r),
+			center: CGPoint(x: rect.minX + r, y: bodyTopY + r),
 			radius: r,
 			startAngle: .degrees(180),
 			endAngle: .degrees(270),
@@ -418,13 +443,15 @@ private struct NavigationHistoryPreviewCardView: View {
 	let entry: NavigationHistoryPreviewEntry
 	let isDark: Bool
 	let arrowCenterX: CGFloat?
+	let arrowEdge: NavigationHistoryPreviewLayout.ArrowEdge
 
 	private var bubbleShape: NavigationHistoryPreviewBubbleShape {
 		NavigationHistoryPreviewBubbleShape(
 			cornerRadius: NavigationHistoryPreviewLayout.cardCornerRadius,
 			arrowWidth: NavigationHistoryPreviewLayout.arrowWidth,
 			arrowHeight: NavigationHistoryPreviewLayout.arrowHeight,
-			arrowCenterX: arrowCenterX
+			arrowCenterX: arrowCenterX,
+			arrowEdge: arrowEdge
 		)
 	}
 
@@ -471,8 +498,8 @@ private struct NavigationHistoryPreviewCardView: View {
 				.frame(maxWidth: 220, alignment: .leading)
 		}
 		.padding(.horizontal, 14)
-		.padding(.top, NavigationHistoryPreviewLayout.arrowHeight + 11)
-		.padding(.bottom, 11)
+		.padding(.top, arrowEdge == .top ? NavigationHistoryPreviewLayout.arrowHeight + 11 : 11)
+		.padding(.bottom, arrowEdge == .bottom ? NavigationHistoryPreviewLayout.arrowHeight + 11 : 11)
 		.background(bubbleShape.fill(cardFill))
 		.overlay(bubbleShape.stroke(borderColor, lineWidth: 0.6))
 		.shadow(

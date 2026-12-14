@@ -687,8 +687,13 @@ final class ContentStageView: NSView {
 		if developerModeTopBarModel.isPresented != visible {
 			developerModeTopBarModel.isPresented = visible
 		}
-		if !visible && developerModeTopBarModel.isPortraitPopoverPresented {
-			developerModeTopBarModel.isPortraitPopoverPresented = false
+		if !visible {
+			if developerModeTopBarModel.isPortraitPopoverPresented {
+				developerModeTopBarModel.isPortraitPopoverPresented = false
+			}
+			if developerModeTopBarModel.isSiteControlsPopoverPresented {
+				developerModeTopBarModel.isSiteControlsPopoverPresented = false
+			}
 		}
 		let targetProgress: CGFloat = visible ? 1.0 : 0.0
 		guard developerModeBarProgress != targetProgress else {

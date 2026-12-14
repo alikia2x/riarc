@@ -130,8 +130,9 @@ struct SiteSecurityPresentation: Equatable {
 			}
 		}
 
-		let scheme = URL(string: locationURL.trimmingCharacters(in: .whitespacesAndNewlines))?
-			.scheme?.lowercased() ?? ""
+		let trimmedURL = locationURL.trimmingCharacters(in: .whitespacesAndNewlines)
+		let parsedURL = URL(string: trimmedURL)
+		let scheme = parsedURL?.scheme?.lowercased() ?? ""
 		switch scheme {
 		case "https":
 			return SiteSecurityPresentation(
@@ -141,6 +142,15 @@ struct SiteSecurityPresentation: Equatable {
 				canInspectCertificate: false
 			)
 		case "http":
+			let host = parsedURL?.host?.lowercased() ?? ""
+			if Self.isLocalLoopbackHost(host) {
+				return SiteSecurityPresentation(
+					label: "Local",
+					symbol: "doc.text",
+					isWarning: false,
+					canInspectCertificate: false
+				)
+			}
 			return SiteSecurityPresentation(
 				label: "Not Secure",
 				symbol: "exclamationmark.triangle.fill",
@@ -155,6 +165,14 @@ struct SiteSecurityPresentation: Equatable {
 				canInspectCertificate: false
 			)
 		}
+	}
+
+	private static func isLocalLoopbackHost(_ host: String) -> Bool {
+		host == "localhost"
+			|| host.hasSuffix(".localhost")
+			|| host == "127.0.0.1"
+			|| host == "::1"
+			|| host == "[::1]"
 	}
 }
 
@@ -224,13 +242,12 @@ struct SidebarSiteControlsView: View {
 		}
 	}
 
-	private var activeTheme: SpaceTheme {
-		model.previewedTheme ?? model.snapshot.activeTheme
+	static func resolvedIsDarkSurface(environmentColorScheme: ColorScheme) -> Bool {
+		environmentColorScheme == .dark
 	}
 
 	private var isDarkSurface: Bool {
-		let sys = SidebarPopoverAppearance.resolvedSystemColorScheme(fallback: environmentColorScheme)
-		return SidebarPopoverAppearance.isDark(for: activeTheme, systemColorScheme: sys)
+		Self.resolvedIsDarkSurface(environmentColorScheme: environmentColorScheme)
 	}
 
 	private var activeBadgeFill: Color {
@@ -366,9 +383,24 @@ struct SidebarSiteControlsView: View {
 						badgeFill: isAllowed ? activeBadgeFill : neutralBadgeFill,
 						iconColor: isAllowed ? activeBadgeIconColor : neutralBadgeIconColor,
 						enabled: model.snapshot.activeSiteOrigin != nil,
-						isDarkSurface: isDarkSurface
+						isDarkSurface: isDarkSurface,
+						resetAction: {
+							applyChoice(.ask, for: entry.definition.type)
+						}
 					) {
 						applyChoice(entry.choice.toggledNonDefaultChoice, for: entry.definition.type)
+					}
+					.contextMenu {
+						Button("Allow") {
+							applyChoice(.allow, for: entry.definition.type)
+						}
+						Button("Block") {
+							applyChoice(.deny, for: entry.definition.type)
+						}
+						Divider()
+						Button("Reset to Ask") {
+							applyChoice(.ask, for: entry.definition.type)
+						}
 					}
 				}
 			}
@@ -676,45 +708,71 @@ private struct SiteControlSettingRow: View {
 	let iconColor: Color
 	let enabled: Bool
 	let isDarkSurface: Bool
+	var resetAction: (() -> Void)? = nil
 	let action: () -> Void
 	@State private var hovered = false
+	@State private var resetHovered = false
 
 	var body: some View {
-		Button(action: action) {
-			HStack(spacing: 10) {
-				Image(systemName: symbol)
-					.font(.system(size: 13.5, weight: .semibold))
-					.foregroundColor(iconColor)
-					.frame(width: 32, height: 32)
-					.background(Circle().fill(badgeFill))
+		HStack(spacing: 4) {
+			Button(action: action) {
+				HStack(spacing: 10) {
+					Image(systemName: symbol)
+						.font(.system(size: 13.5, weight: .semibold))
+						.foregroundColor(iconColor)
+						.frame(width: 32, height: 32)
+						.background(Circle().fill(badgeFill))
 
-				VStack(alignment: .leading, spacing: 1) {
-					Text(label)
-						.font(.system(size: 13, weight: .semibold))
-						.foregroundColor(.primary)
-						.lineLimit(1)
-					Text(subtitle)
-						.font(.system(size: 11.5))
-						.foregroundColor(.secondary)
-						.lineLimit(1)
+					VStack(alignment: .leading, spacing: 1) {
+						Text(label)
+							.font(.system(size: 13, weight: .semibold))
+							.foregroundColor(.primary)
+							.lineLimit(1)
+						Text(subtitle)
+							.font(.system(size: 11.5))
+							.foregroundColor(.secondary)
+							.lineLimit(1)
+					}
+
+					Spacer(minLength: 0)
 				}
-
-				Spacer(minLength: 0)
+				.contentShape(Rectangle())
 			}
-			.padding(.horizontal, 6)
-			.padding(.vertical, 4)
-			.background(
-				RoundedRectangle(cornerRadius: 8, style: .continuous)
-					.fill(hovered && enabled ? Color.primary.opacity(isDarkSurface ? 0.09 : 0.05) : .clear)
-			)
-			.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+			.buttonStyle(.plain)
+			.focusable(false)
+			.disabled(!enabled)
+			.accessibilityLabel(Text("\(label), \(subtitle)"))
+
+			if let resetAction {
+				Button(action: resetAction) {
+					Image(systemName: "arrow.counterclockwise")
+						.font(.system(size: 11, weight: .semibold))
+						.foregroundColor(resetHovered ? .primary : .secondary)
+						.frame(width: 24, height: 24)
+						.background(
+							Circle()
+								.fill(resetHovered ? Color.primary.opacity(isDarkSurface ? 0.14 : 0.08) : .clear)
+						)
+						.contentShape(Circle())
+				}
+				.buttonStyle(.plain)
+				.focusable(false)
+				.disabled(!enabled)
+				.opacity(hovered || resetHovered ? 1.0 : 0.55)
+				.onHover { resetHovered = $0 }
+				.help("Reset \(label) to Ask")
+				.accessibilityLabel(Text("Reset \(label) to Ask"))
+			}
 		}
-		.buttonStyle(.plain)
-		.focusable(false)
-		.disabled(!enabled)
+		.padding(.horizontal, 6)
+		.padding(.vertical, 4)
+		.background(
+			RoundedRectangle(cornerRadius: 8, style: .continuous)
+				.fill(hovered && enabled ? Color.primary.opacity(isDarkSurface ? 0.09 : 0.05) : .clear)
+		)
+		.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 		.opacity(enabled ? 1.0 : 0.52)
 		.onHover { hovered = $0 }
-		.accessibilityLabel(Text("\(label), \(subtitle)"))
 	}
 }
 

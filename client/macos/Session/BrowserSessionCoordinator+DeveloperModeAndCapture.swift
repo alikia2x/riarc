@@ -35,7 +35,58 @@ enum PageCaptureKind: String, Equatable, Sendable {
 	}
 }
 
+final class LazyCapturePasteboardDataProvider: NSObject, NSPasteboardItemDataProvider {
+	private var pngData: Data?
+	private(set) var didSynthesizeTIFF = false
+
+	init(pngData: Data) {
+		self.pngData = pngData
+		super.init()
+	}
+
+	@discardableResult
+	static func writePNG(_ pngData: Data, to pasteboard: NSPasteboard) -> LazyCapturePasteboardDataProvider {
+		let provider = LazyCapturePasteboardDataProvider(pngData: pngData)
+		let item = NSPasteboardItem()
+		item.setData(pngData, forType: .png)
+		item.setDataProvider(provider, forTypes: [.tiff])
+		pasteboard.clearContents()
+		pasteboard.writeObjects([item])
+		return provider
+	}
+
+	func pasteboard(
+		_ pasteboard: NSPasteboard?,
+		item: NSPasteboardItem,
+		provideDataForType type: NSPasteboard.PasteboardType
+	) {
+		guard let pngData else { return }
+		if type == .png {
+			item.setData(pngData, forType: .png)
+		} else if type == .tiff {
+			didSynthesizeTIFF = true
+			if let tiff = NSImage(data: pngData)?.tiffRepresentation {
+				item.setData(tiff, forType: .tiff)
+			}
+		}
+	}
+
+	func pasteboardFinishedWithDataProvider(_ pasteboard: NSPasteboard) {
+		pngData = nil
+	}
+}
+
+private final class StagedCaptureFileStore {
+	var fileOrder: [URL] = []
+}
+
 final class DeveloperModeAndCaptureController {
+	static let sharedIOQueue = DispatchQueue(label: "com.riarc.browser.capture-io", qos: .userInitiated)
+
+	let ioQueue: DispatchQueue
+	private let stagedFileStore = StagedCaptureFileStore()
+	private var activePasteboardProvider: LazyCapturePasteboardDataProvider?
+
 	private(set) var enabledScopes: Set<DeveloperModeScopeKey> = []
 	private(set) var lastCapturedPNGData: Data?
 	private(set) var lastCaptureKind: PageCaptureKind?
@@ -46,18 +97,15 @@ final class DeveloperModeAndCaptureController {
 	var cachedPortraitSourceTab: ri_handle?
 	var cachedPortraitSourceURL: String?
 	var cachedPortraitImage: NSImage?
+	var cachedPortraitPNGData: Data?
 	var portraitPreviewRequestID: UInt64 = 0
 
-	var copyPNGToPasteboard: (Data) -> Void = { pngData in
-		let pasteboard = NSPasteboard.general
-		pasteboard.clearContents()
-		pasteboard.setData(pngData, forType: .png)
-		if let image = NSImage(data: pngData), let tiff = image.tiffRepresentation {
-			pasteboard.setData(tiff, forType: .tiff)
-		}
+	lazy var copyPNGToPasteboard: (Data) -> Void = { [weak self] pngData in
+		let provider = LazyCapturePasteboardDataProvider.writePNG(pngData, to: .general)
+		self?.activePasteboardProvider = provider
 	}
 
-	var savePNGToDisk: (Data, String, NSWindow?, @escaping (URL?) -> Void) -> Void = { pngData, suggestedName, window, completion in
+	lazy var savePNGToDisk: (Data, String, NSWindow?, @escaping (URL?) -> Void) -> Void = { [ioQueue] pngData, suggestedName, window, completion in
 		let panel = NSSavePanel()
 		panel.allowedContentTypes = [.png]
 		panel.canCreateDirectories = true
@@ -69,13 +117,7 @@ final class DeveloperModeAndCaptureController {
 				completion(nil)
 				return
 			}
-			do {
-				try pngData.write(to: destination, options: .atomic)
-				completion(destination)
-			} catch {
-				NSLog("RiArc: failed to save captured PNG to %@: %@", destination.path, String(describing: error))
-				completion(nil)
-			}
+			Self.writePNGToDiskAsync(pngData, to: destination, on: ioQueue, completion: completion)
 		}
 
 		if let window, window.isVisible {
@@ -88,7 +130,39 @@ final class DeveloperModeAndCaptureController {
 	var captureStagingDirectory: URL = FileManager.default.temporaryDirectory
 		.appendingPathComponent("RiArc-Captures", isDirectory: true)
 	var maxRetainedStagedCaptures: Int = 10
-	private var stagedCaptureFileOrder: [URL] = []
+
+	init(ioQueue: DispatchQueue = DeveloperModeAndCaptureController.sharedIOQueue) {
+		self.ioQueue = ioQueue
+	}
+
+	static func writePNGToDiskAsync(
+		_ pngData: Data,
+		to destination: URL,
+		on queue: DispatchQueue = DeveloperModeAndCaptureController.sharedIOQueue,
+		completion: @escaping (URL?) -> Void
+	) {
+		queue.async {
+			do {
+				try pngData.write(to: destination, options: .atomic)
+				DispatchQueue.main.async {
+					completion(destination)
+				}
+			} catch {
+				NSLog("RiArc: failed to save captured PNG to %@: %@", destination.path, String(describing: error))
+				DispatchQueue.main.async {
+					completion(nil)
+				}
+			}
+		}
+	}
+
+	func waitForPendingIO() {
+		ioQueue.sync {}
+	}
+
+	static func waitForSharedIO() {
+		sharedIOQueue.sync {}
+	}
 
 	func isEnabled(for scope: DeveloperModeScopeKey) -> Bool {
 		enabledScopes.contains(scope)
@@ -112,33 +186,47 @@ final class DeveloperModeAndCaptureController {
 		}
 	}
 
-	func stagePNGForSharing(_ pngData: Data, kind: PageCaptureKind, urlString: String?, timestamp: Date) -> URL? {
+	func stagePNGForSharing(
+		_ pngData: Data,
+		kind: PageCaptureKind,
+		urlString: String?,
+		timestamp: Date,
+		completion: ((URL?) -> Void)? = nil
+	) {
 		let baseFileName = Self.suggestedFilename(kind: kind, urlString: urlString, timestamp: timestamp)
-		let fm = FileManager.default
-		do {
-			try fm.createDirectory(
-				at: captureStagingDirectory,
-				withIntermediateDirectories: true
-			)
-			let fileURL = uniqueStagedFileURL(baseFileName: baseFileName, in: captureStagingDirectory)
-			try pngData.write(to: fileURL, options: .atomic)
-			stagedCaptureFileOrder.removeAll { $0.standardizedFileURL == fileURL.standardizedFileURL }
-			stagedCaptureFileOrder.append(fileURL)
-			pruneStagedCaptures(maxFiles: maxRetainedStagedCaptures)
-			lastCapturedPNGData = pngData
-			lastCaptureKind = kind
-			lastStagedCaptureURL = fileURL
-			return fileURL
-		} catch {
-			NSLog("RiArc: failed to stage capture PNG: %@", String(describing: error))
-			lastCapturedPNGData = pngData
-			lastCaptureKind = kind
-			lastStagedCaptureURL = nil
-			return nil
+		let stagingDir = captureStagingDirectory
+		let retentionLimit = maxRetainedStagedCaptures
+		let store = stagedFileStore
+		lastCapturedPNGData = pngData
+		lastCaptureKind = kind
+
+		ioQueue.async { [weak self] in
+			let fm = FileManager.default
+			var stagedURL: URL?
+			do {
+				try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+				let fileURL = Self.uniqueStagedFileURL(baseFileName: baseFileName, in: stagingDir)
+				try pngData.write(to: fileURL, options: .atomic)
+				store.fileOrder.removeAll { $0.standardizedFileURL == fileURL.standardizedFileURL }
+				store.fileOrder.append(fileURL)
+				Self.pruneStagedCapturesOnIOQueue(
+					in: stagingDir,
+					maxFiles: retentionLimit,
+					store: store
+				)
+				stagedURL = fileURL
+			} catch {
+				NSLog("RiArc: failed to stage capture PNG: %@", String(describing: error))
+				stagedURL = nil
+			}
+			DispatchQueue.main.async {
+				self?.lastStagedCaptureURL = stagedURL
+				completion?(stagedURL)
+			}
 		}
 	}
 
-	private func uniqueStagedFileURL(baseFileName: String, in directory: URL) -> URL {
+	private static func uniqueStagedFileURL(baseFileName: String, in directory: URL) -> URL {
 		let fm = FileManager.default
 		let initial = directory.appendingPathComponent(baseFileName)
 		if !fm.fileExists(atPath: initial.path) {
@@ -156,16 +244,32 @@ final class DeveloperModeAndCaptureController {
 		return directory.appendingPathComponent("\(stem)-\(UUID().uuidString).\(ext)")
 	}
 
-	func pruneStagedCaptures(maxFiles: Int? = nil) {
+	func pruneStagedCaptures(maxFiles: Int? = nil, completion: (() -> Void)? = nil) {
 		let limit = max(0, maxFiles ?? maxRetainedStagedCaptures)
+		let stagingDir = captureStagingDirectory
+		let store = stagedFileStore
+		ioQueue.async {
+			Self.pruneStagedCapturesOnIOQueue(in: stagingDir, maxFiles: limit, store: store)
+			if let completion {
+				DispatchQueue.main.async(execute: completion)
+			}
+		}
+	}
+
+	private static func pruneStagedCapturesOnIOQueue(
+		in stagingDir: URL,
+		maxFiles: Int,
+		store: StagedCaptureFileStore
+	) {
+		let limit = max(0, maxFiles)
 		let fm = FileManager.default
-		guard fm.fileExists(atPath: captureStagingDirectory.path) else {
-			stagedCaptureFileOrder.removeAll()
+		guard fm.fileExists(atPath: stagingDir.path) else {
+			store.fileOrder.removeAll()
 			return
 		}
-		stagedCaptureFileOrder.removeAll { !fm.fileExists(atPath: $0.path) }
+		store.fileOrder.removeAll { !fm.fileExists(atPath: $0.path) }
 		let entries = (try? fm.contentsOfDirectory(
-			at: captureStagingDirectory,
+			at: stagingDir,
 			includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
 			options: [.skipsHiddenFiles]
 		)) ?? []
@@ -176,7 +280,7 @@ final class DeveloperModeAndCaptureController {
 		guard managedFiles.count > limit else { return }
 
 		let trackedRank = Dictionary(
-			uniqueKeysWithValues: stagedCaptureFileOrder.enumerated().map { ($0.element.standardizedFileURL, $0.offset) }
+			uniqueKeysWithValues: store.fileOrder.enumerated().map { ($0.element.standardizedFileURL, $0.offset) }
 		)
 		let sortedNewestFirst = managedFiles.sorted { lhs, rhs in
 			let lhsRank = trackedRank[lhs.standardizedFileURL]
@@ -193,29 +297,55 @@ final class DeveloperModeAndCaptureController {
 		}
 		for obsolete in sortedNewestFirst.dropFirst(limit) {
 			try? fm.removeItem(at: obsolete)
-			stagedCaptureFileOrder.removeAll { $0.standardizedFileURL == obsolete.standardizedFileURL }
+			store.fileOrder.removeAll { $0.standardizedFileURL == obsolete.standardizedFileURL }
 		}
 	}
 
-	func cleanupStagedCaptures() {
-		let fm = FileManager.default
-		stagedCaptureFileOrder.removeAll()
+	func cleanupStagedCaptures(completion: (() -> Void)? = nil) {
 		lastStagedCaptureURL = nil
-		guard fm.fileExists(atPath: captureStagingDirectory.path) else { return }
-		let entries = (try? fm.contentsOfDirectory(
-			at: captureStagingDirectory,
-			includingPropertiesForKeys: nil,
-			options: [.skipsHiddenFiles]
-		)) ?? []
-		for url in entries {
-			let name = url.lastPathComponent
-			if name.hasPrefix("RiArc-") && name.lowercased().hasSuffix(".png") {
-				try? fm.removeItem(at: url)
+		let stagingDir = captureStagingDirectory
+		let store = stagedFileStore
+		ioQueue.async {
+			let fm = FileManager.default
+			store.fileOrder.removeAll()
+			if fm.fileExists(atPath: stagingDir.path) {
+				let entries = (try? fm.contentsOfDirectory(
+					at: stagingDir,
+					includingPropertiesForKeys: nil,
+					options: [.skipsHiddenFiles]
+				)) ?? []
+				for url in entries {
+					let name = url.lastPathComponent
+					if name.hasPrefix("RiArc-") && name.lowercased().hasSuffix(".png") {
+						try? fm.removeItem(at: url)
+					}
+				}
+				let remaining = (try? fm.contentsOfDirectory(atPath: stagingDir.path)) ?? []
+				if remaining.isEmpty {
+					try? fm.removeItem(at: stagingDir)
+				}
+			}
+			if let completion {
+				DispatchQueue.main.async(execute: completion)
 			}
 		}
-		let remaining = (try? fm.contentsOfDirectory(atPath: captureStagingDirectory.path)) ?? []
-		if remaining.isEmpty {
-			try? fm.removeItem(at: captureStagingDirectory)
+	}
+
+	func renderPortraitPNGAsync(
+		fromPNGData pngData: Data,
+		backdrop: PortraitBackdropStyle,
+		scaleFactor: CGFloat? = nil,
+		completion: @escaping (Data?) -> Void
+	) {
+		ioQueue.async {
+			let rendered = PortraitCaptureComposer.renderPNG(
+				fromPNGData: pngData,
+				backdrop: backdrop,
+				scaleFactor: scaleFactor
+			)
+			DispatchQueue.main.async {
+				completion(rendered)
+			}
 		}
 	}
 
@@ -246,6 +376,7 @@ final class DeveloperModeAndCaptureController {
 		cachedPortraitSourceTab = nil
 		cachedPortraitSourceURL = nil
 		cachedPortraitImage = nil
+		cachedPortraitPNGData = nil
 		portraitPreviewRequestID = 0
 	}
 
@@ -254,7 +385,11 @@ final class DeveloperModeAndCaptureController {
 		lastCapturedPNGData = nil
 		lastCaptureKind = nil
 		lastStagedCaptureURL = nil
-		stagedCaptureFileOrder.removeAll()
+		activePasteboardProvider = nil
+		let store = stagedFileStore
+		ioQueue.async {
+			store.fileOrder.removeAll()
+		}
 		activePortraitContextTab = nil
 		activePortraitContextURL = nil
 		clearPortraitCache()
@@ -288,6 +423,7 @@ extension BrowserSessionCoordinator {
 			self.layout.stage.developerModeTopBarModel.portraitPreviewImage = nil
 			self.layout.stage.developerModeTopBarModel.isLoadingPortraitPreview = false
 			self.layout.stage.developerModeTopBarModel.isPortraitPopoverPresented = false
+			self.layout.stage.developerModeTopBarModel.isSiteControlsPopoverPresented = false
 		}
 
 		wireDeveloperModeTopBarAndCaptureOverlay()
@@ -295,6 +431,22 @@ extension BrowserSessionCoordinator {
 
 	private func wireDeveloperModeTopBarAndCaptureOverlay() {
 		let topBar = layout.stage.developerModeTopBarModel
+		topBar.sidebarModel = layout.sidebar.model
+		topBar.onEditURL = { [weak self] in
+			guard let self else { return }
+			self.layout.stage.developerModeTopBarModel.isSiteControlsPopoverPresented = false
+			self.layout.stage.developerModeTopBarModel.isPortraitPopoverPresented = false
+			if self.layout.presentation.visible {
+				self.sidebarOpenInlineURLBar()
+			} else {
+				self.perform(.editLocation)
+			}
+		}
+		topBar.onOpenSiteControls = { [weak self] in
+			guard let self else { return }
+			self.layout.stage.developerModeTopBarModel.isPortraitPopoverPresented = false
+			self.layout.sidebar.model.refreshSiteControls()
+		}
 		topBar.onCopyLink = { [weak self] in
 			self?.copyCleanURLForActiveTab()
 		}
@@ -367,12 +519,17 @@ extension BrowserSessionCoordinator {
 		if topBar.urlString != urlString {
 			topBar.urlString = urlString
 		}
-		let resolvedSecurity = state.activeSecurityInfo?.state ?? .local
-		if topBar.securityState != resolvedSecurity {
-			topBar.securityState = resolvedSecurity
+		if topBar.securityInfo != state.activeSecurityInfo {
+			topBar.securityInfo = state.activeSecurityInfo
 		}
 		if topBar.isDevToolsOpen != state.isActiveTabDevToolsOpen {
 			topBar.isDevToolsOpen = state.isActiveTabDevToolsOpen
+		}
+		let resolvedPanel = state.isActiveTabDevToolsOpen
+			? activeHandle.flatMap { state.activeDevToolsPanelByTabHandle[$0] }
+			: nil
+		if topBar.activeDevToolsPanel != resolvedPanel {
+			topBar.activeDevToolsPanel = resolvedPanel
 		}
 		let capturing = state.isCapturingPage || layout.stage.isCaptureOverlayActive
 		if topBar.isCapturing != capturing {
@@ -410,6 +567,13 @@ extension BrowserSessionCoordinator {
 			layout.stage.captureOverlayView.cancelCapture()
 			return true
 		}
+		if layout.stage.developerModeTopBarModel.isSiteControlsPopoverPresented {
+			layout.stage.developerModeTopBarModel.isSiteControlsPopoverPresented = false
+			if let attached = state.activeAttachedHandle {
+				_ = api.pointee.tab_focus?(attached)
+			}
+			return true
+		}
 		if layout.stage.developerModeTopBarModel.isPortraitPopoverPresented {
 			layout.stage.developerModeTopBarModel.isPortraitPopoverPresented = false
 			if let attached = state.activeAttachedHandle {
@@ -432,6 +596,7 @@ extension BrowserSessionCoordinator {
 			commandBarDismiss()
 		}
 		layout.stage.developerModeTopBarModel.isPortraitPopoverPresented = false
+		layout.stage.developerModeTopBarModel.isSiteControlsPopoverPresented = false
 		layout.stage.setCaptureOverlayActive(true)
 		syncDeveloperModeTopBar()
 	}
@@ -454,7 +619,7 @@ extension BrowserSessionCoordinator {
 		}
 
 		let started = captureActiveTabPage(mode, clipRect: clipRect) { [weak self] result in
-			guard let self else { return }
+			guard let self, !self.isStopped else { return }
 			guard result.isSuccess else {
 				if result.status != RI_CANCELLED {
 					self.layout.showToast("Page Capture Failed")
@@ -463,18 +628,21 @@ extension BrowserSessionCoordinator {
 			}
 			if mode == .portrait {
 				let backdrop = self.layout.stage.developerModeTopBarModel.portraitBackdrop
-				let finalPNG: Data
-				if let image = NSImage(data: result.pngData),
-				   let composed = PortraitCaptureComposer.renderPNG(from: image, backdrop: backdrop) {
+				let rawPNG = result.pngData
+				if let image = NSImage(data: rawPNG) {
 					self.developerModeCaptureController.cachedPortraitSourceTab = result.tab
-					self.developerModeCaptureController.cachedPortraitSourceURL = urlString
+					self.developerModeCaptureController.cachedPortraitSourceURL = urlString ?? ""
 					self.developerModeCaptureController.cachedPortraitImage = image
+					self.developerModeCaptureController.cachedPortraitPNGData = rawPNG
 					self.layout.stage.developerModeTopBarModel.portraitPreviewImage = image
-					finalPNG = composed
-				} else {
-					finalPNG = result.pngData
 				}
-				self.deliverCapturedPNG(finalPNG, kind: .portrait, urlString: urlString, saveDirectly: false)
+				self.developerModeCaptureController.renderPortraitPNGAsync(
+					fromPNGData: rawPNG,
+					backdrop: backdrop
+				) { [weak self] composed in
+					guard let self, !self.isStopped else { return }
+					self.deliverCapturedPNG(composed ?? rawPNG, kind: .portrait, urlString: urlString, saveDirectly: false)
+				}
 			} else {
 				self.deliverCapturedPNG(result.pngData, kind: kind, urlString: urlString, saveDirectly: false)
 			}
@@ -506,7 +674,7 @@ extension BrowserSessionCoordinator {
 		controller.activePortraitContextURL = urlString
 		topBar.isLoadingPortraitPreview = true
 		let started = captureActiveTabPage(.portrait) { [weak self] result in
-			guard let self else { return }
+			guard let self, !self.isStopped else { return }
 			let ctrl = self.developerModeCaptureController
 			let bar = self.layout.stage.developerModeTopBarModel
 			if ctrl.portraitPreviewRequestID == result.requestID {
@@ -520,6 +688,7 @@ extension BrowserSessionCoordinator {
 			ctrl.cachedPortraitSourceTab = result.tab
 			ctrl.cachedPortraitSourceURL = self.state.activeItem?.effectiveURL ?? urlString
 			ctrl.cachedPortraitImage = image
+			ctrl.cachedPortraitPNGData = result.pngData
 			bar.portraitPreviewImage = image
 		}
 		controller.portraitPreviewRequestID = started.requestID
@@ -534,9 +703,14 @@ extension BrowserSessionCoordinator {
 		if let activeHandle = state.activeAttachedHandle,
 		   controller.cachedPortraitSourceTab == activeHandle,
 		   controller.cachedPortraitSourceURL == (urlString ?? ""),
-		   let cachedImage = controller.cachedPortraitImage,
-		   let composedPNG = PortraitCaptureComposer.renderPNG(from: cachedImage, backdrop: backdrop) {
-			deliverCapturedPNG(composedPNG, kind: .portrait, urlString: urlString, saveDirectly: saveDirectly)
+		   let cachedPNGData = controller.cachedPortraitPNGData {
+			controller.renderPortraitPNGAsync(
+				fromPNGData: cachedPNGData,
+				backdrop: backdrop
+			) { [weak self] composedPNG in
+				guard let self, !self.isStopped else { return }
+				self.deliverCapturedPNG(composedPNG ?? cachedPNGData, kind: .portrait, urlString: urlString, saveDirectly: saveDirectly)
+			}
 			return
 		}
 
@@ -545,7 +719,7 @@ extension BrowserSessionCoordinator {
 			return
 		}
 		let started = captureActiveTabPage(.portrait) { [weak self] result in
-			guard let self else { return }
+			guard let self, !self.isStopped else { return }
 			guard result.isSuccess,
 			      let image = NSImage(data: result.pngData) else {
 				if result.status != RI_CANCELLED {
@@ -553,12 +727,19 @@ extension BrowserSessionCoordinator {
 				}
 				return
 			}
+			let rawPNG = result.pngData
 			self.developerModeCaptureController.cachedPortraitSourceTab = result.tab
 			self.developerModeCaptureController.cachedPortraitSourceURL = urlString ?? ""
 			self.developerModeCaptureController.cachedPortraitImage = image
+			self.developerModeCaptureController.cachedPortraitPNGData = rawPNG
 			self.layout.stage.developerModeTopBarModel.portraitPreviewImage = image
-			let finalPNG = PortraitCaptureComposer.renderPNG(from: image, backdrop: backdrop) ?? result.pngData
-			self.deliverCapturedPNG(finalPNG, kind: .portrait, urlString: urlString, saveDirectly: saveDirectly)
+			self.developerModeCaptureController.renderPortraitPNGAsync(
+				fromPNGData: rawPNG,
+				backdrop: backdrop
+			) { [weak self] composedPNG in
+				guard let self, !self.isStopped else { return }
+				self.deliverCapturedPNG(composedPNG ?? rawPNG, kind: .portrait, urlString: urlString, saveDirectly: saveDirectly)
+			}
 		}
 		if started.status != RI_OK {
 			layout.showToast("Page Capture Failed")
@@ -582,31 +763,33 @@ extension BrowserSessionCoordinator {
 		if saveDirectly {
 			let hostWindow = showWindow ? window : nil
 			controller.savePNGToDisk(pngData, suggestedName, hostWindow) { [weak self] savedURL in
-				guard let self, let savedURL else { return }
+				guard let self, !self.isStopped, let savedURL else { return }
 				self.layout.showToast("Saved Capture", duration: 3.0, shareURL: savedURL)
 			}
 			return
 		}
 
 		controller.copyPNGToPasteboard(pngData)
-		let stagedURL = controller.stagePNGForSharing(
+		controller.stagePNGForSharing(
 			pngData,
 			kind: kind,
 			urlString: urlString,
 			timestamp: timestamp
-		)
-		layout.showToast(
-			kind.copiedToastMessage,
-			duration: 4.0,
-			shareURL: stagedURL,
-			onSave: { [weak self] in
-				guard let self else { return }
-				let hostWindow = self.showWindow ? self.window : nil
-				self.developerModeCaptureController.savePNGToDisk(pngData, suggestedName, hostWindow) { [weak self] savedURL in
-					guard let self, let savedURL else { return }
-					self.layout.showToast("Saved Capture", duration: 3.0, shareURL: savedURL)
+		) { [weak self] stagedURL in
+			guard let self, !self.isStopped else { return }
+			self.layout.showToast(
+				kind.copiedToastMessage,
+				duration: 4.0,
+				shareURL: stagedURL,
+				onSave: { [weak self] in
+					guard let self, !self.isStopped else { return }
+					let hostWindow = self.showWindow ? self.window : nil
+					self.developerModeCaptureController.savePNGToDisk(pngData, suggestedName, hostWindow) { [weak self] savedURL in
+						guard let self, !self.isStopped, let savedURL else { return }
+						self.layout.showToast("Saved Capture", duration: 3.0, shareURL: savedURL)
+					}
 				}
-			}
-		)
+			)
+		}
 	}
 }

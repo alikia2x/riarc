@@ -19,6 +19,8 @@ extension BrowserSessionCoordinator {
 			allowHiddenWindow: allowHiddenWindow,
 			dismissPopovers: { [weak self] in
 				self?.layout.sidebar.model.dismissAllPopovers()
+				self?.layout.stage.developerModeTopBarModel.isSiteControlsPopoverPresented = false
+				self?.layout.stage.developerModeTopBarModel.isPortraitPopoverPresented = false
 			},
 			onComplete: { [weak self] in
 				self?.sidebarRestoreWebFocus()

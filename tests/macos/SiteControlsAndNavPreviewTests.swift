@@ -67,6 +67,24 @@ enum SiteControlsAndNavPreviewTests {
 			],
 			"overflow menu must contain Clear Cache, Clear Cookies, and All Site Settings…"
 		)
+
+		// isDarkSurface is driven directly by the popover's actual SwiftUI @Environment(\.colorScheme).
+		precondition(!SidebarSiteControlsView.resolvedIsDarkSurface(environmentColorScheme: .light))
+		precondition(SidebarSiteControlsView.resolvedIsDarkSurface(environmentColorScheme: .dark))
+
+		// Non-default permission visibility & resetting back to Ask.
+		let origin = "https://example.com"
+		let profileID = UUID()
+		let camRecord = SitePermissionRecord(
+			profileID: profileID,
+			origin: origin,
+			permissionType: Int32(RI_PERMISSION_VIDEO_CAPTURE.rawValue),
+			decision: Int32(RI_PERMISSION_ALLOW_PERSISTENT.rawValue)
+		)
+		let visibleBefore = SidebarSiteControlsView.visibleNonDefaultPermissions(in: [camRecord])
+		precondition(visibleBefore.count == 1 && visibleBefore[0].choice == .allow)
+		let visibleAfterReset = SidebarSiteControlsView.visibleNonDefaultPermissions(in: [])
+		precondition(visibleAfterReset.isEmpty, "Resetting a permission to Ask must remove it from non-default list")
 	}
 
 	// MARK: - 2. Authoritative Security Info & URL Scheme Fallback
@@ -140,6 +158,12 @@ enum SiteControlsAndNavPreviewTests {
 		let fallbackHTTP = SiteSecurityPresentation.resolve(securityInfo: nil, locationURL: "http://example.com")
 		precondition(fallbackHTTP.label == "Not Secure" && fallbackHTTP.isWarning && !fallbackHTTP.canInspectCertificate)
 
+		let fallbackLocalhost = SiteSecurityPresentation.resolve(securityInfo: nil, locationURL: "http://localhost:3000/app")
+		precondition(fallbackLocalhost.label == "Local" && fallbackLocalhost.symbol == "doc.text" && !fallbackLocalhost.isWarning)
+
+		let fallbackLoopbackIP = SiteSecurityPresentation.resolve(securityInfo: nil, locationURL: "http://127.0.0.1:8080/")
+		precondition(fallbackLoopbackIP.label == "Local" && !fallbackLoopbackIP.isWarning)
+
 		let fallbackFile = SiteSecurityPresentation.resolve(securityInfo: nil, locationURL: "file:///tmp/index.html")
 		precondition(fallbackFile.label == "Local" && !fallbackFile.isWarning && !fallbackFile.canInspectCertificate)
 
@@ -198,31 +222,36 @@ enum SiteControlsAndNavPreviewTests {
 		)
 		precondition(presentedCertCounts.isEmpty)
 
-		// 3. Valid presentation dismisses popovers first, blocks overlapping sheets, and cleans up on sheet end.
+		// 3. Valid presentation dismisses popovers first, schedules sheet asynchronously, blocks overlapping sheets, and cleans up on sheet end.
 		var dismissedPopovers = 0
 		var completed = 0
+		var scheduledBlocks: [() -> Void] = []
 		let result = presenter.present(
 			securityInfo: validInfo,
 			in: hostWindow,
 			allowHiddenWindow: true,
 			dismissPopovers: { dismissedPopovers += 1 },
+			scheduleAfterPopoverDismiss: { scheduledBlocks.append($0) },
 			onComplete: { completed += 1 }
 		)
 		precondition(result == .presented(certificateCount: 1))
 		precondition(dismissedPopovers == 1, "presenter must dismiss popovers before beginning sheet")
-		precondition(presentedCertCounts == [1])
+		precondition(presentedCertCounts.isEmpty && scheduledBlocks.count == 1,
+		             "presenter must defer sheet presentation asynchronously after dismissPopovers without private popover window walking")
 		precondition(presenter.isPresentingSheet)
 
-		// Second overlapping presentation is rejected cleanly.
+		// Second overlapping presentation is rejected cleanly even before async sheet starts.
 		let overlap = presenter.present(
 			securityInfo: validInfo,
 			in: hostWindow,
 			allowHiddenWindow: true
 		)
 		precondition(overlap == .alreadyPresenting)
-		precondition(presentedCertCounts == [1])
+		precondition(presentedCertCounts.isEmpty)
 
-		// Ending sheet resets presenting state and triggers completion.
+		// Running scheduled block presents sheet; ending sheet resets presenting state and triggers completion.
+		scheduledBlocks.removeFirst()()
+		precondition(presentedCertCounts == [1])
 		pendingFinish?()
 		precondition(!presenter.isPresentingSheet)
 		precondition(completed == 1)
@@ -264,7 +293,17 @@ enum SiteControlsAndNavPreviewTests {
 				presenter: testPresenter
 			)
 			precondition(presentResult == .presented(certificateCount: 1))
-			precondition(presentedCount == 1)
+			var drained = false
+			DispatchQueue.main.async { drained = true }
+			let drainDeadline = Date(timeIntervalSinceNow: 2.0)
+			while !drained && Date() < drainDeadline {
+				RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.005))
+			}
+			precondition(drained, "Main queue failed to drain after presentCertificatePanel")
+			precondition(
+				presentedCount == 1,
+				"expected presentedCount == 1, got \(presentedCount), isPresenting=\(testPresenter.isPresentingSheet)"
+			)
 			precondition(
 				coordinator.sidebarView.model.popoverDismissToken == initialDismissToken + 1,
 				"presenting certificate panel must dismiss active sidebar popovers"
@@ -327,6 +366,38 @@ enum SiteControlsAndNavPreviewTests {
 			"preview card must sit directly below the Back/Forward button"
 		)
 		precondition(abs(centered.arrowCenterX - contentWidth / 2) <= 1.0)
+		precondition(centered.arrowEdge == .top, "Preview positioned below button must point arrow upward from top edge")
+
+		// Near bottom screen edge: card flips above button and arrow flips to bottom edge.
+		let anchorBottomEdge = NSRect(x: 180, y: 20, width: 24, height: 24)
+		let flippedAbove = NavigationHistoryPreviewLayout.panelGeometry(
+			anchorRectInScreen: anchorBottomEdge,
+			panelSize: panelSize,
+			visibleScreenFrame: screen
+		)
+		let aboveContentY = flippedAbove.origin.y + NavigationHistoryPreviewLayout.shadowPadding
+		precondition(aboveContentY >= anchorBottomEdge.maxY + NavigationHistoryPreviewLayout.buttonGapY - 1.0,
+		             "Preview near bottom edge must flip above the button")
+		precondition(flippedAbove.arrowEdge == .bottom,
+		             "Preview positioned above the button must flip its bubble arrow to the bottom edge")
+
+		let shapeRect = CGRect(x: 0, y: 0, width: 200, height: 50)
+		let topArrowBounds = NavigationHistoryPreviewBubbleShape(
+			cornerRadius: NavigationHistoryPreviewLayout.cardCornerRadius,
+			arrowWidth: NavigationHistoryPreviewLayout.arrowWidth,
+			arrowHeight: NavigationHistoryPreviewLayout.arrowHeight,
+			arrowCenterX: 100,
+			arrowEdge: .top
+		).path(in: shapeRect).boundingRect
+		let bottomArrowBounds = NavigationHistoryPreviewBubbleShape(
+			cornerRadius: NavigationHistoryPreviewLayout.cardCornerRadius,
+			arrowWidth: NavigationHistoryPreviewLayout.arrowWidth,
+			arrowHeight: NavigationHistoryPreviewLayout.arrowHeight,
+			arrowCenterX: 100,
+			arrowEdge: .bottom
+		).path(in: shapeRect).boundingRect
+		precondition(abs(topArrowBounds.minY - 0) <= 0.5 && abs(topArrowBounds.maxY - 50) <= 0.5)
+		precondition(abs(bottomArrowBounds.minY - 0) <= 0.5 && abs(bottomArrowBounds.maxY - 50) <= 0.5)
 
 		// Near left screen edge: card clamps inside safe bounds while arrow tracks button center.
 		let anchorLeftEdge = NSRect(x: 20, y: 820, width: 24, height: 24)

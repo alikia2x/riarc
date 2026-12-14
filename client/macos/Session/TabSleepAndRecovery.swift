@@ -9,7 +9,7 @@ enum ScriptEvaluationOutcome: Equatable {
 final class JavaScriptRequestTracker {
 	private struct PendingRequest {
 		let requestID: UInt64
-		let itemID: UUID
+		let itemID: UUID?
 		let tabHandle: ri_handle
 		let completion: (ScriptEvaluationOutcome) -> Void
 	}
@@ -28,7 +28,7 @@ final class JavaScriptRequestTracker {
 
 	func register(
 		requestID: UInt64,
-		itemID: UUID,
+		itemID: UUID?,
 		tabHandle: ri_handle,
 		completion: @escaping (ScriptEvaluationOutcome) -> Void
 	) {

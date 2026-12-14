@@ -37,20 +37,6 @@ final class CertificatePanelPresenter {
 		return securityInfo.makeSecCertificates()
 	}
 
-	static func dismissPopoverChildWindows(in window: NSWindow) -> Bool {
-		var dismissedAny = false
-		for child in window.childWindows ?? [] {
-			let className = NSStringFromClass(type(of: child))
-			guard className.localizedCaseInsensitiveContains("popover") else {
-				continue
-			}
-			dismissedAny = true
-			window.removeChildWindow(child)
-			child.orderOut(nil)
-		}
-		return dismissedAny
-	}
-
 	@discardableResult
 	func present(
 		securityInfo: SDKSecurityInfo?,
@@ -73,9 +59,6 @@ final class CertificatePanelPresenter {
 
 		ArcTooltipController.shared.hideImmediately()
 		NavigationHistoryPreviewController.shared.hideImmediately()
-		dismissPopovers?()
-		let hadAttachedPopover = Self.dismissPopoverChildWindows(in: window)
-
 		isPresentingSheet = true
 
 		let startSheet: () -> Void = { [weak self, weak window] in
@@ -110,7 +93,8 @@ final class CertificatePanelPresenter {
 			)
 		}
 
-		if hadAttachedPopover {
+		if let dismissPopovers {
+			dismissPopovers()
 			if let scheduleAfterPopoverDismiss {
 				scheduleAfterPopoverDismiss(startSheet)
 			} else {

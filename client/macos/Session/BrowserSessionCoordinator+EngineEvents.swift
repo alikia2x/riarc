@@ -773,7 +773,7 @@ extension BrowserSessionCoordinator {
 
 	func evaluateJavaScript(
 		tabHandle: ri_handle,
-		itemID: UUID,
+		itemID: UUID? = nil,
 		script: String,
 		completion: @escaping (ScriptEvaluationOutcome) -> Void
 	) -> (requestID: UInt64, status: ri_status) {

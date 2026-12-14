@@ -108,6 +108,12 @@ private struct BoundedFIFOIdentifierSet<ID: Hashable> {
 	}
 }
 
+enum WindowFullScreenTransitionState: Equatable {
+	case idle
+	case entering
+	case exiting
+}
+
 final class WorkspaceSessionState {
 	var snapshot = WorkspaceSnapshot()
 
@@ -125,11 +131,15 @@ final class WorkspaceSessionState {
 	var activeSecurityInfo: SDKSecurityInfo? = nil
 
 	var devtoolsStatesByTabHandle: [ri_handle: SDKDevToolsState] = [:]
+	var activeDevToolsPanelByTabHandle: [ri_handle: DeveloperModeDevToolsPanel] = [:]
 	var attachedDockedDevToolsHostByTabHandle: [ri_handle: ObjectIdentifier] = [:]
 	var pendingInspectDevToolsHandles: Set<ri_handle> = []
 	var fullscreenTabHandle: ri_handle? = nil
 	var savedSidebarPresentationBeforeFullScreen: SidebarPresentation? = nil
 	var wasWindowFullScreenBeforeHTML5: Bool = false
+	var windowFullScreenTransition: WindowFullScreenTransitionState = .idle
+	var pendingExitWindowFullScreenAfterEnter: Bool = false
+	var pendingEnterWindowFullScreenAfterExit: Bool = false
 
 	var tabHandles: [UUID: ri_handle] = [:]
 	var itemIDsByTabHandle: [ri_handle: UUID] = [:]

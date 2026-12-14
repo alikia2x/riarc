@@ -10,6 +10,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	let preferences: BrowserPreferences
 	let copyTextToPasteboard: (String) -> Void
 	var keyWindowProvider: () -> NSWindow? = { NSApp?.keyWindow }
+	var isWindowInNativeFullScreenProvider: (() -> Bool)?
+	var onToggleWindowFullScreen: ((NSWindow) -> Void)?
+	var onBringMainWindowToFront: (() -> Void)?
 	private var preferencesObserver: NSObjectProtocol?
 	var mainMenuController: MainMenuController?
 	var lastQuitWarningAt: Date?
@@ -464,6 +467,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			state.wasWindowFullScreenBeforeHTML5 = false
 			layout.setHTML5FullScreen(false, targetItemID: nil)
 		}
+		state.windowFullScreenTransition = .idle
+		state.pendingExitWindowFullScreenAfterEnter = false
+		state.pendingEnterWindowFullScreenAfterExit = false
 		closeAllUndockedDevToolsWindows()
 
 		if let peek = state.activePeek {
@@ -693,36 +699,19 @@ extension BrowserSessionCoordinator: TabSleepDelegate {
 			return
 		}
 
-		state.markIntentionalClose(tabHandle)
-		if activeContextMenu?.tab == tabHandle {
-			cancelContextMenu()
-		}
-		let status = api.pointee.tab_close?(tabHandle) ?? RI_FAILED
-		report(status, operation: "close sleeping tab")
-		guard status == RI_OK else {
-			_ = state.consumeIntentionalClose(tabHandle)
+		let teardown = teardownLiveTab(
+			for: itemID,
+			operation: "close sleeping tab",
+			abortOnCloseFailure: true,
+			clearRecoveryState: true,
+			clearAudioExemption: true,
+			cancelSleepProbe: false
+		)
+		guard teardown.succeeded else {
 			try? store.setTabSleeping(itemID: itemID, isSleeping: false, savedScroll: nil)
 			return
 		}
 
-		scriptTracker.cancelRequests(forTabHandle: tabHandle)
-		sdkBridge.cancelPendingCaptures(forTab: tabHandle)
-		cleanupDevToolsForClosedTab(tabHandle, itemID: itemID)
-		recoveryMonitor.clearState(for: itemID)
-		state.pendingScrollRestore.removeValue(forKey: itemID)
-		state.tabHandles.removeValue(forKey: itemID)
-		state.itemIDsByTabHandle.removeValue(forKey: tabHandle)
-		state.liveTabStates.removeValue(forKey: itemID)
-		state.pendingNavigations.removeValue(forKey: tabHandle)
-		state.attachedHandles.remove(tabHandle)
-		state.attachedHostViewsByHandle.removeValue(forKey: tabHandle)
-		if state.activeAttachedHandle == tabHandle {
-			state.activeAttachedHandle = nil
-		}
-		if var flags = tabExemptions[itemID], flags.isPlayingAudio {
-			flags.isPlayingAudio = false
-			setTabExemption(flags, for: itemID)
-		}
 		state.updateItemInMemory(itemID) {
 			$0.isSleeping = true
 			$0.savedScrollX = savedScroll?.x

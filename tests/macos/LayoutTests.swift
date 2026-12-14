@@ -1429,8 +1429,8 @@ struct LayoutTests {
 		             "docked backdrop NSVisualEffectView must use vibrant .sidebar material")
 		precondition(container.background.blendingMode == .behindWindow,
 		             "docked backdrop NSVisualEffectView must blend behind the window")
-		precondition(container.background.state == .active,
-		             "docked backdrop NSVisualEffectView must remain active")
+		precondition(container.background.state == .followsWindowActiveState,
+		             "docked backdrop NSVisualEffectView must follow window active state")
 
 		let sidebar = container.sidebar
 		precondition(sidebar.surface.material == .hudWindow,

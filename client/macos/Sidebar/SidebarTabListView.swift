@@ -311,10 +311,11 @@ struct SidebarTabRowView: View {
 		for section: SidebarSection,
 		clickCount: Int,
 		isRenaming: Bool,
-		hasAnchorURL: Bool
+		hasAnchorURL: Bool,
+		isAwayFromAnchor: Bool = true
 	) -> FaviconClickAction {
 		guard !isRenaming else { return .none }
-		if section == .pinned && hasAnchorURL {
+		if section == .pinned && hasAnchorURL && isAwayFromAnchor {
 			return .resetToAnchor
 		}
 		if shouldBeginInlineRename(for: section, clickCount: clickCount, isRenaming: isRenaming) {
@@ -367,7 +368,7 @@ struct SidebarTabRowView: View {
 				.background(
 					RoundedRectangle(cornerRadius: 5, style: .continuous)
 						.fill(
-							isPinned && hasPinnedAnchorURL && faviconHovered && !isRenaming && !model.hasActiveDrag
+							isPinned && hasPinnedAnchorURL && node.isAwayFromAnchor && faviconHovered && !isRenaming && !model.hasActiveDrag
 								? Color(nsColor: colors.closeHover)
 								: .clear
 						)
@@ -384,7 +385,8 @@ struct SidebarTabRowView: View {
 						for: node.section,
 						clickCount: clickCount,
 						isRenaming: isRenaming,
-						hasAnchorURL: hasPinnedAnchorURL
+						hasAnchorURL: hasPinnedAnchorURL,
+						isAwayFromAnchor: node.isAwayFromAnchor
 					) {
 					case .resetToAnchor:
 						model.clearPinnedRenameHint(for: node.id)
@@ -970,7 +972,7 @@ private struct SidebarSplitSegmentView: View {
 			.contentShape(Rectangle())
 			.onTapGesture {
 				let hasAnchor = !(node.anchorURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-				if isPinned && hasAnchor {
+				if isPinned && hasAnchor && node.isAwayFromAnchor {
 					model.resetToAnchor(node.id)
 				} else {
 					model.selectItem(id: node.id)

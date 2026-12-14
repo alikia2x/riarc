@@ -258,28 +258,34 @@ struct ArcModalCard<Content: View>: View {
 	}
 
 	var body: some View {
-		ZStack {
-			ArcModalPalette.backdropFill(isDark: isDark)
-				.ignoresSafeArea()
-				.contentShape(Rectangle())
-				.onTapGesture {
-					onBackdropCancel()
-				}
+		GeometryReader { geometry in
+			let clampedWidth = geometry.size.width > 0
+				? min(width, max(280, geometry.size.width - 32))
+				: width
+			ZStack {
+				ArcModalPalette.backdropFill(isDark: isDark)
+					.ignoresSafeArea()
+					.contentShape(Rectangle())
+					.onTapGesture {
+						onBackdropCancel()
+					}
 
-			VStack(alignment: .leading, spacing: 14) {
-				content()
+				VStack(alignment: .leading, spacing: 14) {
+					content()
+				}
+				.padding(24)
+				.frame(width: clampedWidth, alignment: .leading)
+				.background(
+					RoundedRectangle(cornerRadius: 16, style: .continuous)
+						.fill(ArcModalPalette.cardFill(isDark: isDark))
+				)
+				.overlay(
+					RoundedRectangle(cornerRadius: 16, style: .continuous)
+						.strokeBorder(ArcModalPalette.cardBorder(isDark: isDark), lineWidth: 0.85)
+				)
+				.shadow(color: Color.black.opacity(isDark ? 0.50 : 0.22), radius: 28, x: 0, y: 12)
 			}
-			.padding(24)
-			.frame(width: width, alignment: .leading)
-			.background(
-				RoundedRectangle(cornerRadius: 16, style: .continuous)
-					.fill(ArcModalPalette.cardFill(isDark: isDark))
-			)
-			.overlay(
-				RoundedRectangle(cornerRadius: 16, style: .continuous)
-					.strokeBorder(ArcModalPalette.cardBorder(isDark: isDark), lineWidth: 0.85)
-			)
-			.shadow(color: Color.black.opacity(isDark ? 0.50 : 0.22), radius: 28, x: 0, y: 12)
+			.frame(maxWidth: .infinity, maxHeight: .infinity)
 		}
 		.frame(maxWidth: .infinity, maxHeight: .infinity)
 	}
@@ -606,6 +612,19 @@ enum ArcModalPresenter {
 	}
 
 	@discardableResult
+	static func cancelActiveModal(in window: NSWindow) -> Bool {
+		guard let overlay = activeOverlay(in: window) else {
+			return false
+		}
+		if let onEscape = overlay.onEscape {
+			onEscape()
+		} else {
+			dismiss(in: window)
+		}
+		return true
+	}
+
+	@discardableResult
 	static func confirmActiveModal(in window: NSWindow) -> Bool {
 		guard let overlay = activeOverlay(in: window), let onConfirm = overlay.onConfirm else {
 			return false
@@ -653,16 +672,111 @@ struct EditPinnedURLModalView: View {
 		raw.trimmingCharacters(in: .whitespacesAndNewlines)
 	}
 
+	private static let allowedExplicitSchemes: Set<String> = ["http", "https", "file", "chrome", "about"]
+
+	private static func isValidHost(_ host: String) -> Bool {
+		let lower = host.lowercased()
+		guard !lower.isEmpty else { return false }
+		if lower == "localhost" {
+			return true
+		}
+		if lower.hasPrefix("[") && lower.hasSuffix("]") {
+			return lower.count > 2
+		}
+		if lower.contains(":") {
+			// IPv6 literal extracted by URLComponents
+			return !lower.contains(where: \.isWhitespace)
+		}
+		guard !lower.hasPrefix("."), !lower.hasSuffix("."), !lower.contains("..") else {
+			return false
+		}
+		if lower.contains(".") {
+			let labels = lower.split(separator: ".", omittingEmptySubsequences: false)
+			guard labels.count >= 2, labels.allSatisfy({ !$0.isEmpty }) else { return false }
+			return labels.allSatisfy { label in
+				!label.hasPrefix("-") && !label.hasSuffix("-") && label.allSatisfy { ch in
+					ch.isASCII && (ch.isLetter || ch.isNumber || ch == "-")
+				}
+			}
+		}
+		return false
+	}
+
+	static func validatedURL(_ raw: String) -> String? {
+		let trimmed = normalizedURL(raw)
+		guard !trimmed.isEmpty,
+		      !trimmed.contains(where: \.isWhitespace) else {
+			return nil
+		}
+
+		if let range = trimmed.range(of: ":") {
+			let potentialScheme = String(trimmed[..<range.lowerBound]).lowercased()
+			let afterColon = String(trimmed[range.upperBound...])
+			let isSchemeSyntax = !potentialScheme.isEmpty
+				&& potentialScheme.first?.isLetter == true
+				&& potentialScheme.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "+" || $0 == "-" || $0 == ".") }
+			let looksLikeHostPort = potentialScheme == "localhost"
+				|| (afterColon.first?.isNumber == true && !afterColon.hasPrefix("//"))
+
+			if isSchemeSyntax && !looksLikeHostPort {
+				guard allowedExplicitSchemes.contains(potentialScheme),
+				      let components = URLComponents(string: trimmed) else {
+					return nil
+				}
+				switch potentialScheme {
+				case "http", "https":
+					guard let host = components.host, isValidHost(host) else {
+						return nil
+					}
+					return trimmed
+				case "file":
+					guard !components.path.isEmpty else { return nil }
+					return trimmed
+				case "chrome":
+					guard let host = components.host, !host.isEmpty else { return nil }
+					return trimmed
+				case "about":
+					guard !components.path.isEmpty else { return nil }
+					return trimmed
+				default:
+					return nil
+				}
+			}
+		}
+
+		let lower = trimmed.lowercased()
+		let candidate: String
+		if lower == "localhost" || lower.hasPrefix("localhost:") || lower.hasPrefix("localhost/") {
+			candidate = "http://" + trimmed
+		} else {
+			candidate = "https://" + trimmed
+		}
+		guard let components = URLComponents(string: candidate),
+		      let host = components.host,
+		      isValidHost(host) else {
+			return nil
+		}
+		return candidate
+	}
+
 	static func canSave(url: String) -> Bool {
-		!normalizedURL(url).isEmpty
+		validatedURL(url) != nil
 	}
 
 	private var trimmedURL: String {
 		Self.normalizedURL(draftURL)
 	}
 
+	private var resolvedURL: String? {
+		Self.validatedURL(draftURL)
+	}
+
 	private var canSubmit: Bool {
-		Self.canSave(url: draftURL)
+		resolvedURL != nil
+	}
+
+	private var showsInvalidURLHint: Bool {
+		!trimmedURL.isEmpty && !canSubmit
 	}
 
 	private var isDark: Bool {
@@ -710,9 +824,20 @@ struct EditPinnedURLModalView: View {
 			)
 			.overlay(
 				RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-					.strokeBorder(ArcModalPalette.inputBoxBorder(isDark: isDark), lineWidth: 1)
+					.strokeBorder(
+						showsInvalidURLHint
+							? Color.red.opacity(0.75)
+							: ArcModalPalette.inputBoxBorder(isDark: isDark),
+						lineWidth: 1
+					)
 			)
 			.padding(.top, 2)
+
+			if showsInvalidURLHint {
+				Text("Enter a valid URL (for example, https://example.com).")
+					.font(.system(size: 11, weight: .medium))
+					.foregroundColor(Color.red.opacity(0.92))
+			}
 
 			HStack(spacing: 8) {
 				Spacer(minLength: 0)
@@ -768,14 +893,16 @@ struct EditPinnedURLModalView: View {
 	}
 
 	private func submitIfValid() {
-		guard canSubmit else { return }
-		onSave(trimmedURL)
+		guard let resolvedURL else { return }
+		onSave(resolvedURL)
 	}
 }
 
 // MARK: - Quit RiArc Confirmation Modal
 
 struct QuitConfirmationModalView: View {
+	static let cardWidth: CGFloat = 468
+
 	let onQuitDontAskAgain: () -> Void
 	let onCancel: () -> Void
 	let onQuit: () -> Void
@@ -794,7 +921,7 @@ struct QuitConfirmationModalView: View {
 	}
 
 	var body: some View {
-		ArcModalCard(width: 414, onBackdropCancel: onCancel) {
+		ArcModalCard(width: Self.cardWidth, onBackdropCancel: onCancel) {
 			appIconBadge
 				.padding(.bottom, 2)
 

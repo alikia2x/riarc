@@ -5,7 +5,9 @@ enum DeveloperModeAndCaptureTests {
 	static func runAll() {
 		testDeveloperModeScopeAndSidebarChrome()
 		testDeveloperModeTopBarActionsAndFourWaySplits()
+		testDeveloperModeTopBarSecurityLocalhostClickActionsAndDevToolsState()
 		testNativeCapturePortionFullPageAndPortraitSuite()
+		testCaptureBackgroundIOAndLazyPasteboardProvider()
 		testPortraitCaptureComposerBackdrops()
 	}
 
@@ -130,6 +132,23 @@ enum DeveloperModeAndCaptureTests {
 			result.pixel_height = height
 			pending.callback(pending.context, &result)
 		}
+	}
+
+	private static func drainMainQueue() {
+		var drained = false
+		DispatchQueue.main.async {
+			drained = true
+		}
+		let deadline = Date(timeIntervalSinceNow: 2.0)
+		while !drained && Date() < deadline {
+			RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.005))
+		}
+		precondition(drained, "Main queue failed to drain within timeout")
+	}
+
+	private static func flushCaptureIO(_ controller: DeveloperModeAndCaptureController) {
+		controller.waitForPendingIO()
+		drainMainQueue()
 	}
 
 	private static func testDeveloperModeScopeAndSidebarChrome() {
@@ -313,6 +332,109 @@ enum DeveloperModeAndCaptureTests {
 		}
 	}
 
+	private static func testDeveloperModeTopBarSecurityLocalhostClickActionsAndDevToolsState() {
+		var api = makeMockAPI()
+		let store = try! WorkspaceStore.inMemory()
+		try! store.bootstrapIfNeeded()
+
+		withUnsafePointer(to: &api) { ptr in
+			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { coordinator.stop() }
+			coordinator.layout.frame = NSRect(x: 0, y: 0, width: 1100, height: 740)
+			coordinator.layout.layoutSubtreeIfNeeded()
+			emitProfileReady(coordinator: coordinator)
+
+			// 1. http://localhost shows Local (doc.text, not orange warning triangle) via shared SiteSecurityPresentation.resolve.
+			DevModeMockSDK.securityState = RI_SECURITY_STATE_LOCAL
+			coordinator.openHistoryURL("http://localhost:3000/app")
+			coordinator.sidebarView.model.toggleDeveloperMode()
+			let topBar = coordinator.stageView.developerModeTopBarModel
+			precondition(topBar.isPresented)
+			precondition(topBar.securityPresentation.label == "Local")
+			precondition(topBar.securitySymbolName == "doc.text", "http://localhost must use Local doc.text icon, not warning triangle")
+			precondition(!topBar.isSecurityWarning, "http://localhost must not display a security warning")
+
+			// Nil securityInfo fallback also resolves http://localhost cleanly as Local.
+			topBar.securityInfo = nil
+			precondition(topBar.securityPresentation.label == "Local" && !topBar.isSecurityWarning)
+
+			// Non-loopback plain HTTP still shows Not Secure warning.
+			topBar.urlString = "http://plain.example/"
+			precondition(topBar.securityPresentation.label == "Not Secure" && topBar.isSecurityWarning)
+			coordinator.refresh()
+
+			// 2. Clicking URL opens inline URL bar when sidebar is visible, or Command Bar when sidebar is hidden.
+			precondition(coordinator.layout.inlineURLBar.isHidden)
+			topBar.onEditURL?()
+			precondition(!coordinator.layout.inlineURLBar.isHidden, "Clicking Developer Mode URL must open inline URL bar when sidebar is visible")
+			coordinator.layout.inlineURLBar.dismiss()
+
+			coordinator.perform(.toggleSidebar)
+			precondition(!coordinator.layout.presentation.visible)
+			topBar.onEditURL?()
+			precondition(!coordinator.layout.commandBar.isHidden, "Clicking Developer Mode URL with hidden sidebar must open Command Bar edit location")
+			coordinator.layout.commandBar.dismiss()
+			coordinator.perform(.toggleSidebar)
+
+			// 3. Clicking lock opens Site Control Center popover and Escape dismisses it.
+			precondition(topBar.sidebarModel === coordinator.sidebarView.model)
+			topBar.isSiteControlsPopoverPresented = true
+			topBar.onOpenSiteControls?()
+			precondition(topBar.isSiteControlsPopoverPresented)
+			precondition(coordinator.handleEscapeKey(), "Escape must dismiss Developer Mode Site Controls popover")
+			precondition(!topBar.isSiteControlsPopoverPresented)
+
+			// 4. Active DevTools state reflects on Console / Network / Inspect buttons.
+			let tabHandle = coordinator.state.activeAttachedHandle!
+			let profileHandle = coordinator.profileHandle(for: coordinator.activeProfile!.id)!
+			precondition(!topBar.isConsoleButtonActive && !topBar.isNetworkButtonActive && !topBar.isInspectButtonActive)
+
+			var openState = ri_devtools_state()
+			openState.struct_size = UInt32(MemoryLayout<ri_devtools_state>.size)
+			openState.is_open = 1
+			openState.is_docked = 1
+			openState.dock_side = RI_DEVTOOLS_DOCK_RIGHT
+			withUnsafePointer(to: &openState) { dtPtr in
+				var event = ri_event()
+				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+				event.type = RI_DEVTOOLS_STATE_CHANGED
+				event.profile = profileHandle
+				event.tab = tabHandle
+				event.boolean_flag = 1
+				event.devtools = dtPtr
+				DevModeMockSDK.eventCallback?(DevModeMockSDK.eventContext, &event)
+			}
+			precondition(topBar.isDevToolsOpen)
+			precondition(topBar.isConsoleButtonActive, "Open DevTools with default panel must highlight Console button")
+
+			topBar.onToggleNetwork?()
+			precondition(topBar.isNetworkButtonActive && !topBar.isConsoleButtonActive && !topBar.isInspectButtonActive)
+
+			topBar.onInspectElement?()
+			precondition(topBar.isInspectButtonActive && !topBar.isNetworkButtonActive && !topBar.isConsoleButtonActive)
+
+			topBar.onToggleConsole?()
+			precondition(topBar.isConsoleButtonActive && !topBar.isNetworkButtonActive && !topBar.isInspectButtonActive)
+
+			// Closing DevTools clears all active DevTools button states.
+			var closedState = ri_devtools_state()
+			closedState.struct_size = UInt32(MemoryLayout<ri_devtools_state>.size)
+			closedState.is_open = 0
+			withUnsafePointer(to: &closedState) { dtPtr in
+				var event = ri_event()
+				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+				event.type = RI_DEVTOOLS_STATE_CHANGED
+				event.profile = profileHandle
+				event.tab = tabHandle
+				event.boolean_flag = 0
+				event.devtools = dtPtr
+				DevModeMockSDK.eventCallback?(DevModeMockSDK.eventContext, &event)
+			}
+			precondition(!topBar.isDevToolsOpen)
+			precondition(!topBar.isConsoleButtonActive && !topBar.isNetworkButtonActive && !topBar.isInspectButtonActive)
+		}
+	}
+
 	private static func testNativeCapturePortionFullPageAndPortraitSuite() {
 		var api = makeMockAPI()
 		let store = try! WorkspaceStore.inMemory()
@@ -368,6 +490,7 @@ enum DeveloperModeAndCaptureTests {
 			precondition(abs(portionOpts.clip_y - Double((overlayHeight - 220).rounded())) <= 1.0)
 
 			completeNextCapture(pngData: samplePNG, width: 200, height: 120)
+			flushCaptureIO(controller)
 			precondition(copiedPNGs.count == 1 && copiedPNGs.last == samplePNG)
 			precondition(coordinator.layout.isToastVisible && coordinator.layout.activeToastMessage == "Captured Portion")
 			precondition(coordinator.layout.activeToastShareURL != nil && FileManager.default.fileExists(atPath: coordinator.layout.activeToastShareURL!.path))
@@ -384,6 +507,7 @@ enum DeveloperModeAndCaptureTests {
 			precondition(DevModeMockSDK.captureRequests.last!.options.mode == RI_CAPTURE_FULL_PAGE)
 			let fullPagePNG = makeSamplePNG(width: 64, height: 128, color: .systemIndigo)
 			completeNextCapture(pngData: fullPagePNG, width: 64, height: 128)
+			flushCaptureIO(controller)
 			precondition(copiedPNGs.count == 2 && copiedPNGs.last == fullPagePNG)
 			precondition(coordinator.layout.activeToastMessage == "Captured Full Page")
 
@@ -402,6 +526,8 @@ enum DeveloperModeAndCaptureTests {
 			// Copy composed portrait PNG with rainbow-hue gradient backdrop (uses cached preview without extra SDK call).
 			let requestCountBeforeCopy = DevModeMockSDK.captureRequests.count
 			topBar.onCopyPortraitPNG?(.gradient(hue: 0.72))
+			flushCaptureIO(controller)
+			flushCaptureIO(controller)
 			precondition(DevModeMockSDK.captureRequests.count == requestCountBeforeCopy)
 			precondition(copiedPNGs.count == 3)
 			let copiedPortraitImage = NSImage(data: copiedPNGs.last!)!
@@ -411,6 +537,7 @@ enum DeveloperModeAndCaptureTests {
 
 			// Save composed portrait PNG with black backdrop.
 			topBar.onSavePortraitPNG?(.black)
+			flushCaptureIO(controller)
 			precondition(savedCaptures.count == 2)
 			precondition(savedCaptures.last!.name.hasPrefix("RiArc-Portrait-google.com-"))
 			precondition(coordinator.layout.activeToastMessage == "Saved Capture")
@@ -425,6 +552,57 @@ enum DeveloperModeAndCaptureTests {
 			precondition(!coordinator.stageView.isDeveloperModeBarPresented)
 			precondition(!coordinator.stageView.isCaptureOverlayActive)
 		}
+	}
+
+	private static func testCaptureBackgroundIOAndLazyPasteboardProvider() {
+		let samplePNG = makeSamplePNG(width: 48, height: 48, color: .systemPurple)
+
+		// 1. LazyCapturePasteboardDataProvider writes PNG immediately without eager TIFF conversion.
+		let pasteboard = NSPasteboard.withUniqueName()
+		defer { pasteboard.releaseGlobally() }
+		let provider = LazyCapturePasteboardDataProvider.writePNG(samplePNG, to: pasteboard)
+		precondition(pasteboard.data(forType: .png) == samplePNG, "PNG data must be written directly to pasteboard")
+		precondition(!provider.didSynthesizeTIFF, "Copying PNG must not eagerly decode/allocate uncompressed TIFF on main thread")
+
+		let lazyTIFF = pasteboard.data(forType: .tiff)
+		precondition(provider.didSynthesizeTIFF, "Requesting TIFF must lazily synthesize TIFF via NSPasteboardItemDataProvider")
+		precondition(lazyTIFF != nil && !lazyTIFF!.isEmpty)
+
+		// 2. Capture disk I/O & Portrait composition execute off the main thread on the serial ioQueue.
+		let tempDir = FileManager.default.temporaryDirectory
+			.appendingPathComponent("riarc-bg-io-tests-\(UUID().uuidString)", isDirectory: true)
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		try! FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+		let controller = DeveloperModeAndCaptureController()
+		var ioQueueRanOffMain = false
+		let ioSem = DispatchSemaphore(value: 0)
+		controller.ioQueue.async {
+			ioQueueRanOffMain = !Thread.isMainThread
+			ioSem.signal()
+		}
+		ioSem.wait()
+		precondition(ioQueueRanOffMain, "Capture ioQueue must run off the main thread")
+
+		let destURL = tempDir.appendingPathComponent("saved.png")
+		var savedResultURL: URL?
+		var saveCompletedOnMain = false
+		DeveloperModeAndCaptureController.writePNGToDiskAsync(samplePNG, to: destURL, on: controller.ioQueue) { url in
+			savedResultURL = url
+			saveCompletedOnMain = Thread.isMainThread
+		}
+		flushCaptureIO(controller)
+		precondition(savedResultURL == destURL && saveCompletedOnMain)
+		precondition((try? Data(contentsOf: destURL)) == samplePNG)
+
+		var renderedPortrait: Data?
+		var portraitCompletedOnMain = false
+		controller.renderPortraitPNGAsync(fromPNGData: samplePNG, backdrop: .black) { data in
+			renderedPortrait = data
+			portraitCompletedOnMain = Thread.isMainThread
+		}
+		flushCaptureIO(controller)
+		precondition(renderedPortrait != nil && !renderedPortrait!.isEmpty && portraitCompletedOnMain)
 	}
 
 	private static func testPortraitCaptureComposerBackdrops() {
@@ -445,6 +623,31 @@ enum DeveloperModeAndCaptureTests {
 		let grayCorner = grayRep.colorAt(x: 4, y: 4)!.usingColorSpace(.sRGB)!
 		precondition(blackCorner.brightnessComponent < 0.22, "Black portrait backdrop must render dark corners")
 		precondition(grayCorner.brightnessComponent > 0.75, "Light gray portrait backdrop must render bright neutral corners")
+
+		// Mini chrome adapts to dark backdrop vs light backdrop.
+		precondition(PortraitBackdropStyle.black.usesDarkMiniChrome)
+		precondition(!PortraitBackdropStyle.lightGray.usesDarkMiniChrome)
+		// Sample center of top mini chrome bar (x = mid, y = padding + chromeHeight/2 from top in bitmap coords).
+		let chromeSampleX = blackRep.pixelsWide / 2
+		let chromeSampleY = 72 + 14
+		let blackChromePixel = blackRep.colorAt(x: chromeSampleX, y: chromeSampleY)!.usingColorSpace(.sRGB)!
+		let grayChromePixel = grayRep.colorAt(x: chromeSampleX, y: chromeSampleY)!.usingColorSpace(.sRGB)!
+		precondition(blackChromePixel.brightnessComponent < 0.28,
+		             "Dark portrait backdrop must render dark mini window chrome (got brightness \(blackChromePixel.brightnessComponent))")
+		precondition(grayChromePixel.brightnessComponent > 0.90,
+		             "Light portrait backdrop must render light mini window chrome (got brightness \(grayChromePixel.brightnessComponent))")
+
+		// Retina 2x scaling: 780x1688 (2x of 390x844) must scale padding & chrome proportionally to exact 2x canvas size.
+		let png1x = makeSamplePNG(width: 390, height: 844, color: .white)
+		let png2x = makeSamplePNG(width: 780, height: 1688, color: .white)
+		let out1x = PortraitCaptureComposer.renderPNG(fromPNGData: png1x, backdrop: .lightGray)!
+		let out2x = PortraitCaptureComposer.renderPNG(fromPNGData: png2x, backdrop: .lightGray)!
+		let rep1x = NSBitmapImageRep(data: out1x)!
+		let rep2x = NSBitmapImageRep(data: out2x)!
+		precondition(
+			rep2x.pixelsWide == rep1x.pixelsWide * 2 && rep2x.pixelsHigh == rep1x.pixelsHigh * 2,
+			"Retina 2x portrait capture must scale padding and mini chrome proportionally (1x: \(rep1x.pixelsWide)x\(rep1x.pixelsHigh), 2x: \(rep2x.pixelsWide)x\(rep2x.pixelsHigh))"
+		)
 	}
 }
 

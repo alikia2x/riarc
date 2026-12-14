@@ -71,6 +71,7 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 			state.devtoolsStatesByTabHandle[event.tab] = resolved
 		} else {
 			state.devtoolsStatesByTabHandle.removeValue(forKey: event.tab)
+			state.activeDevToolsPanelByTabHandle.removeValue(forKey: event.tab)
 		}
 		syncDevToolsExemption(forTab: event.tab, isOpen: resolved.isOpen)
 		reconcileDevToolsHosting(forTab: event.tab, state: resolved, activateRequested: false)
@@ -272,6 +273,7 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 
 	func cleanupDevToolsForClosedTab(_ handle: ri_handle, itemID: UUID?) {
 		state.devtoolsStatesByTabHandle.removeValue(forKey: handle)
+		state.activeDevToolsPanelByTabHandle.removeValue(forKey: handle)
 		state.pendingInspectDevToolsHandles.remove(handle)
 		let previousHostID = state.attachedDockedDevToolsHostByTabHandle.removeValue(forKey: handle)
 		if let controller = undockedDevToolsWindows.removeValue(forKey: handle) {
@@ -298,6 +300,7 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 			controller.dismissProgrammatically()
 		}
 		state.devtoolsStatesByTabHandle.removeAll()
+		state.activeDevToolsPanelByTabHandle.removeAll()
 		state.attachedDockedDevToolsHostByTabHandle.removeAll()
 		state.pendingInspectDevToolsHandles.removeAll()
 		for hostView in layout.stage.allStageWebHostViews {
@@ -374,6 +377,7 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		}
 		if !sdkBridge.hasDevToolsHostingAPI {
 			state.devtoolsStatesByTabHandle.removeValue(forKey: handle)
+			state.activeDevToolsPanelByTabHandle.removeValue(forKey: handle)
 			syncDevToolsExemption(forTab: handle, isOpen: false)
 		}
 		updateMainMenuValidation()
@@ -387,11 +391,14 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 			updateMainMenuValidation()
 			return true
 		case .toggleConsole:
+			state.activeDevToolsPanelByTabHandle[handle] = .console
 			if hasDevToolsPanelsAPI {
 				_ = sdkBridge.performDevToolsAction(.showConsole, forTab: handle)
 			}
+			refresh()
 			return true
 		case .inspectElement:
+			state.activeDevToolsPanelByTabHandle[handle] = .inspect
 			state.pendingInspectDevToolsHandles.insert(handle)
 			if hasDevToolsPanelsAPI {
 				_ = sdkBridge.performDevToolsAction(.inspect, forTab: handle)
@@ -400,6 +407,7 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 				window.makeKeyAndOrderFront(nil)
 			}
 			_ = api.pointee.tab_focus?(handle)
+			refresh()
 			return true
 		case .reload:
 			_ = api.pointee.tab_reload?(handle, 0)
@@ -417,6 +425,26 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 
 	// MARK: - HTML5 Fullscreen
 
+	private func isWindowInNativeFullScreen() -> Bool {
+		if let provider = isWindowInNativeFullScreenProvider {
+			return provider()
+		}
+		return window.styleMask.contains(.fullScreen)
+	}
+
+	@discardableResult
+	private func requestWindowFullScreenToggle(entering: Bool) -> Bool {
+		if let customToggle = onToggleWindowFullScreen {
+			state.windowFullScreenTransition = entering ? .entering : .exiting
+			customToggle(window)
+			return true
+		}
+		guard showWindow && window.isVisible else { return false }
+		state.windowFullScreenTransition = entering ? .entering : .exiting
+		window.toggleFullScreen(nil)
+		return true
+	}
+
 	func handleFullscreenChanged(_ event: ri_event) {
 		guard event.tab != 0 else { return }
 		let entering = (event.boolean_flag != 0)
@@ -433,11 +461,16 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		guard isPeek || isAttached else { return }
 
 		let alreadyInHTML5 = (state.fullscreenTabHandle != nil)
+		let isNativeFullScreen = isWindowInNativeFullScreen()
 		if !alreadyInHTML5 {
 			state.savedSidebarPresentationBeforeFullScreen = layout.presentation
-			state.wasWindowFullScreenBeforeHTML5 = window.styleMask.contains(.fullScreen)
+			state.wasWindowFullScreenBeforeHTML5 =
+				isNativeFullScreen
+				&& state.windowFullScreenTransition != .exiting
+				&& !state.pendingExitWindowFullScreenAfterEnter
 		}
 		state.fullscreenTabHandle = handle
+		state.pendingExitWindowFullScreenAfterEnter = false
 
 		if isAnyOmnibarOpen {
 			commandBarDismiss()
@@ -447,8 +480,15 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		let targetItemID = isPeek ? nil : state.itemIDsByTabHandle[handle]
 		layout.setHTML5FullScreen(true, targetItemID: targetItemID)
 
-		if showWindow && window.isVisible && !window.styleMask.contains(.fullScreen) {
-			window.toggleFullScreen(nil)
+		switch state.windowFullScreenTransition {
+		case .entering:
+			break
+		case .exiting:
+			state.pendingEnterWindowFullScreenAfterExit = true
+		case .idle:
+			if !isNativeFullScreen {
+				requestWindowFullScreenToggle(entering: true)
+			}
 		}
 	}
 
@@ -463,14 +503,23 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		state.fullscreenTabHandle = nil
 		state.savedSidebarPresentationBeforeFullScreen = nil
 		state.wasWindowFullScreenBeforeHTML5 = false
+		state.pendingEnterWindowFullScreenAfterExit = false
 
 		layout.setHTML5FullScreen(false, targetItemID: nil)
 		if let savedPresentation {
 			layout.apply(savedPresentation, animated: false)
 		}
 
-		if shouldExitWindowFullScreen && showWindow && window.isVisible && window.styleMask.contains(.fullScreen) {
-			window.toggleFullScreen(nil)
+		guard shouldExitWindowFullScreen else { return }
+		switch state.windowFullScreenTransition {
+		case .entering:
+			state.pendingExitWindowFullScreenAfterEnter = true
+		case .exiting:
+			break
+		case .idle:
+			if isWindowInNativeFullScreen() {
+				requestWindowFullScreenToggle(entering: false)
+			}
 		}
 	}
 
@@ -480,16 +529,60 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		}
 	}
 
-	func windowDidExitFullScreen(_ window: NSWindow) {
+	private func exitDOMFullscreenIfLive(forTab handle: ri_handle) {
+		let isPeek = (handle == state.activePeekTabHandle)
+		let itemID = state.itemIDsByTabHandle[handle]
+		guard isPeek || itemID != nil else { return }
+		_ = evaluateJavaScript(
+			tabHandle: handle,
+			itemID: itemID,
+			script: "if (document.fullscreenElement && document.exitFullscreen) { document.exitFullscreen().catch(function(){}); }"
+		) { _ in }
+	}
+
+	func windowWillEnterFullScreen(_ notification: Notification) {
+		state.windowFullScreenTransition = .entering
+	}
+
+	func windowDidEnterFullScreen(_ notification: Notification) {
 		layout.sidebar.trafficLightHost.endFullScreenTransition()
+		state.windowFullScreenTransition = .idle
+		if state.pendingExitWindowFullScreenAfterEnter {
+			state.pendingExitWindowFullScreenAfterEnter = false
+			if state.fullscreenTabHandle == nil && isWindowInNativeFullScreen() {
+				requestWindowFullScreenToggle(entering: false)
+			}
+		}
+	}
+
+	func windowWillExitFullScreen(_ notification: Notification) {
+		state.windowFullScreenTransition = .exiting
+	}
+
+	func windowDidExitFullScreen(_ notification: Notification) {
+		layout.sidebar.trafficLightHost.endFullScreenTransition()
+		state.windowFullScreenTransition = .idle
+		if state.pendingEnterWindowFullScreenAfterExit {
+			state.pendingEnterWindowFullScreenAfterExit = false
+			if state.fullscreenTabHandle != nil && !isWindowInNativeFullScreen() {
+				requestWindowFullScreenToggle(entering: true)
+			}
+			return
+		}
 		guard let fsHandle = state.fullscreenTabHandle else { return }
 		exitHTML5FullScreen(forTab: fsHandle)
-		if let itemID = state.itemIDsByTabHandle[fsHandle] {
-			_ = evaluateJavaScript(
-				tabHandle: fsHandle,
-				itemID: itemID,
-				script: "if (document.fullscreenElement && document.exitFullscreen) { document.exitFullscreen().catch(function(){}); }"
-			) { _ in }
-		}
+		exitDOMFullscreenIfLive(forTab: fsHandle)
+	}
+
+	func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+		layout.sidebar.trafficLightHost.endFullScreenTransition()
+		state.windowFullScreenTransition = .idle
+		state.pendingExitWindowFullScreenAfterEnter = false
+	}
+
+	func windowDidFailToExitFullScreen(_ window: NSWindow) {
+		layout.sidebar.trafficLightHost.endFullScreenTransition()
+		state.windowFullScreenTransition = .idle
+		state.pendingEnterWindowFullScreenAfterExit = false
 	}
 }

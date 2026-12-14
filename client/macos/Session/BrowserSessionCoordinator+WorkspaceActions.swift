@@ -473,6 +473,17 @@ extension BrowserSessionCoordinator {
 
 		state.pendingScrollRestore.removeValue(forKey: itemID)
 		if let handle = state.tabHandles[itemID] {
+			let normalizedAnchor = SidebarItemRecord.normalizedURLForComparison(anchorURL)
+			let pendingTarget = state.pendingNavigations[handle].flatMap {
+				SidebarItemRecord.normalizedURLForComparison($0)
+			}
+			let isPendingAway = pendingTarget != nil && pendingTarget != normalizedAnchor
+			if !item.isAwayFromAnchor && !isPendingAway {
+				if state.activeItem?.id != itemID {
+					activateItem(itemID)
+				}
+				return
+			}
 			do {
 				try store.resetToAnchor(itemID: itemID)
 				if item.isSleeping || item.savedScrollX != nil || item.savedScrollY != nil {
@@ -593,44 +604,16 @@ extension BrowserSessionCoordinator {
 		      item.section == .favorite || item.section == .pinned else {
 			return false
 		}
-		let liveHandle = state.tabHandles[itemID]
-		let wasAttached = liveHandle.map {
-			state.activeAttachedHandle == $0 || state.attachedHandles.contains($0)
-		} ?? false
 		let previousSplitGroup = state.splitGroup(forItem: itemID)
 		let previousSplitMembers = previousSplitGroup.map { state.splitMembers(for: $0.id).map(\.id) } ?? []
 		let splitPartnerIDs = previousSplitMembers.filter { $0 != itemID }
-		if let liveHandle {
-			if activeContextMenu?.tab == liveHandle {
-				cancelContextMenu()
-			}
-			state.markIntentionalClose(liveHandle)
-			let status = api.pointee.tab_close?(liveHandle) ?? RI_FAILED
-			report(status, operation: "close tab")
-			guard status == RI_OK else {
-				_ = state.consumeIntentionalClose(liveHandle)
-				return false
-			}
-			scriptTracker.cancelRequests(forTabHandle: liveHandle)
-			sdkBridge.cancelPendingCaptures(forTab: liveHandle)
-			cleanupDevToolsForClosedTab(liveHandle, itemID: itemID)
-			state.tabHandles.removeValue(forKey: itemID)
-			state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
-			state.liveTabStates.removeValue(forKey: itemID)
-			state.pendingNavigations.removeValue(forKey: liveHandle)
-			state.attachedHandles.remove(liveHandle)
-			state.attachedHostViewsByHandle.removeValue(forKey: liveHandle)
-			if state.activeAttachedHandle == liveHandle {
-				state.activeAttachedHandle = nil
-			}
-		}
-		tabSleepManager.cancelProbe(for: itemID)
-		recoveryMonitor.clearState(for: itemID)
-		state.pendingScrollRestore.removeValue(forKey: itemID)
-		if var flags = tabExemptions[itemID], flags.isPlayingAudio {
-			flags.isPlayingAudio = false
-			setTabExemption(flags, for: itemID)
-		}
+		let teardown = teardownLiveTab(
+			for: itemID,
+			operation: "close tab",
+			abortOnCloseFailure: true
+		)
+		guard teardown.succeeded else { return false }
+		let wasAttached = teardown.wasAttached
 		for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == itemID {
 			state.pendingActivationItemIDs.removeValue(forKey: pid)
 		}
@@ -721,10 +704,6 @@ extension BrowserSessionCoordinator {
 		let activeSpaceBeforeClose = state.activeSpace
 		let ownerSpaceBeforeClose = state.space(for: spaceID)
 		let wasActiveItem = (activeSpaceBeforeClose?.activeItemID == itemID) || (ownerSpaceBeforeClose?.activeItemID == itemID)
-		let liveHandle = state.tabHandles[itemID]
-		let wasAttached = liveHandle.map {
-			state.activeAttachedHandle == $0 || state.attachedHandles.contains($0)
-		} ?? false
 		let previousSplitGroupID = item.splitGroupID
 		let splitPartnerIDs = previousSplitGroupID.map { groupID in
 			state.splitMembers(for: groupID).map(\.id).filter { $0 != itemID }
@@ -739,33 +718,13 @@ extension BrowserSessionCoordinator {
 			todayCandidates.firstIndex(where: { $0.id == activeID })
 		}
 
-		if let liveHandle {
-			if activeContextMenu?.tab == liveHandle {
-				cancelContextMenu()
-			}
-			state.markIntentionalClose(liveHandle)
-			let status = api.pointee.tab_close?(liveHandle) ?? RI_FAILED
-			report(status, operation: "close tab")
-			guard status == RI_OK else {
-				_ = state.consumeIntentionalClose(liveHandle)
-				return nil
-			}
-			scriptTracker.cancelRequests(forTabHandle: liveHandle)
-			sdkBridge.cancelPendingCaptures(forTab: liveHandle)
-			cleanupDevToolsForClosedTab(liveHandle, itemID: itemID)
-			state.tabHandles.removeValue(forKey: itemID)
-			state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
-			state.liveTabStates.removeValue(forKey: itemID)
-			state.pendingNavigations.removeValue(forKey: liveHandle)
-			state.attachedHandles.remove(liveHandle)
-			state.attachedHostViewsByHandle.removeValue(forKey: liveHandle)
-			if state.activeAttachedHandle == liveHandle {
-				state.activeAttachedHandle = nil
-			}
-		}
-		tabSleepManager.cancelProbe(for: itemID)
-		recoveryMonitor.clearState(for: itemID)
-		state.pendingScrollRestore.removeValue(forKey: itemID)
+		let teardown = teardownLiveTab(
+			for: itemID,
+			operation: "close tab",
+			abortOnCloseFailure: true
+		)
+		guard teardown.succeeded else { return nil }
+		let wasAttached = teardown.wasAttached
 
 		for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == itemID {
 			state.pendingActivationItemIDs.removeValue(forKey: pid)
@@ -1271,16 +1230,7 @@ extension BrowserSessionCoordinator {
 		guard let item = state.item(for: itemID),
 		      item.kind == .tab,
 		      item.section == .favorite || item.section == .pinned else { return }
-		let trimmed = anchorURL.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard !trimmed.isEmpty else { return }
-		let resolvedURL: String
-		if let components = URLComponents(string: trimmed), components.scheme != nil {
-			resolvedURL = trimmed
-		} else if let fallback = Self.fallbackNavigationURL(for: trimmed) {
-			resolvedURL = fallback
-		} else {
-			resolvedURL = trimmed
-		}
+		guard let resolvedURL = EditPinnedURLModalView.validatedURL(anchorURL) else { return }
 		do {
 			try store.setItemAnchorURL(itemID: itemID, anchorURL: resolvedURL)
 			state.updateItemInMemory(itemID) { $0.anchorURL = resolvedURL }
@@ -2535,36 +2485,15 @@ extension BrowserSessionCoordinator {
 		var activeStageCleared = false
 
 		for itemID in itemIDs {
-			if let liveHandle = state.tabHandles[itemID] {
-				if activeContextMenu?.tab == liveHandle {
-					cancelContextMenu()
-				}
-				let wasAttached = (state.activeAttachedHandle == liveHandle || state.attachedHandles.contains(liveHandle))
-				state.markIntentionalClose(liveHandle)
-				let status = api.pointee.tab_close?(liveHandle) ?? RI_FAILED
-				report(status, operation: "close archived today tab")
-				guard status == RI_OK else {
-					_ = state.consumeIntentionalClose(liveHandle)
-					continue
-				}
-				scriptTracker.cancelRequests(forTabHandle: liveHandle)
-				sdkBridge.cancelPendingCaptures(forTab: liveHandle)
-				state.tabHandles.removeValue(forKey: itemID)
-				state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
-				state.liveTabStates.removeValue(forKey: itemID)
-				state.pendingNavigations.removeValue(forKey: liveHandle)
-				state.attachedHandles.remove(liveHandle)
-				state.attachedHostViewsByHandle.removeValue(forKey: liveHandle)
-				if state.activeAttachedHandle == liveHandle {
-					state.activeAttachedHandle = nil
-				}
-				if wasAttached {
-					activeStageCleared = true
-				}
+			let teardown = teardownLiveTab(
+				for: itemID,
+				operation: "close archived today tab",
+				abortOnCloseFailure: true
+			)
+			guard teardown.succeeded else { continue }
+			if teardown.wasAttached {
+				activeStageCleared = true
 			}
-			tabSleepManager.cancelProbe(for: itemID)
-			recoveryMonitor.clearState(for: itemID)
-			state.pendingScrollRestore.removeValue(forKey: itemID)
 			for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == itemID {
 				state.pendingActivationItemIDs.removeValue(forKey: pid)
 			}
@@ -2857,39 +2786,85 @@ extension BrowserSessionCoordinator {
 		return true
 	}
 
-	func closeLiveHandleOnly(for itemID: UUID, clearRecoveryState: Bool = true) {
-		guard let handle = state.tabHandles.removeValue(forKey: itemID) else {
-			tabSleepManager.cancelProbe(for: itemID)
+	struct LiveTabTeardownResult {
+		let closedHandle: ri_handle?
+		let wasAttached: Bool
+		let succeeded: Bool
+	}
+
+	@discardableResult
+	func teardownLiveTab(
+		for itemID: UUID,
+		operation: String = "close tab",
+		abortOnCloseFailure: Bool = true,
+		clearRecoveryState: Bool = true,
+		clearAudioExemption: Bool = true,
+		cancelSleepProbe: Bool = true
+	) -> LiveTabTeardownResult {
+		guard let handle = state.tabHandles[itemID] else {
+			if cancelSleepProbe {
+				tabSleepManager.cancelProbe(for: itemID)
+			}
 			if clearRecoveryState {
 				recoveryMonitor.clearState(for: itemID)
 			}
 			state.pendingScrollRestore.removeValue(forKey: itemID)
-			return
+			if clearAudioExemption, var flags = tabExemptions[itemID], flags.isPlayingAudio {
+				flags.isPlayingAudio = false
+				setTabExemption(flags, for: itemID)
+			}
+			return LiveTabTeardownResult(closedHandle: nil, wasAttached: false, succeeded: true)
 		}
+
+		let wasAttached = (state.activeAttachedHandle == handle || state.attachedHandles.contains(handle))
 		if activeContextMenu?.tab == handle {
 			cancelContextMenu()
 		}
-		if state.activeAttachedHandle == handle {
-			state.activeAttachedHandle = nil
-		}
-		state.attachedHandles.remove(handle)
-		state.attachedHostViewsByHandle.removeValue(forKey: handle)
 		state.markIntentionalClose(handle)
 		let status = api.pointee.tab_close?(handle) ?? RI_FAILED
-		if status != RI_OK {
+		if abortOnCloseFailure {
+			report(status, operation: operation)
+			guard status == RI_OK else {
+				_ = state.consumeIntentionalClose(handle)
+				return LiveTabTeardownResult(closedHandle: handle, wasAttached: wasAttached, succeeded: false)
+			}
+		} else if status != RI_OK {
 			_ = state.consumeIntentionalClose(handle)
 		}
+
 		scriptTracker.cancelRequests(forTabHandle: handle)
 		sdkBridge.cancelPendingCaptures(forTab: handle)
 		cleanupDevToolsForClosedTab(handle, itemID: itemID)
-		tabSleepManager.cancelProbe(for: itemID)
+		state.tabHandles.removeValue(forKey: itemID)
+		state.itemIDsByTabHandle.removeValue(forKey: handle)
+		state.liveTabStates.removeValue(forKey: itemID)
+		state.pendingNavigations.removeValue(forKey: handle)
+		state.attachedHandles.remove(handle)
+		state.attachedHostViewsByHandle.removeValue(forKey: handle)
+		if state.activeAttachedHandle == handle {
+			state.activeAttachedHandle = nil
+		}
+		if cancelSleepProbe {
+			tabSleepManager.cancelProbe(for: itemID)
+		}
 		if clearRecoveryState {
 			recoveryMonitor.clearState(for: itemID)
 		}
 		state.pendingScrollRestore.removeValue(forKey: itemID)
-		state.itemIDsByTabHandle.removeValue(forKey: handle)
-		state.liveTabStates.removeValue(forKey: itemID)
-		state.pendingNavigations.removeValue(forKey: handle)
+		if clearAudioExemption, var flags = tabExemptions[itemID], flags.isPlayingAudio {
+			flags.isPlayingAudio = false
+			setTabExemption(flags, for: itemID)
+		}
+		return LiveTabTeardownResult(closedHandle: handle, wasAttached: wasAttached, succeeded: true)
+	}
+
+	func closeLiveHandleOnly(for itemID: UUID, clearRecoveryState: Bool = true) {
+		_ = teardownLiveTab(
+			for: itemID,
+			operation: "close tab",
+			abortOnCloseFailure: false,
+			clearRecoveryState: clearRecoveryState
+		)
 	}
 
 	// MARK: - Commands, Menus & Workspace Import
@@ -3113,11 +3088,26 @@ extension BrowserSessionCoordinator {
 		alert.beginSheetModal(for: window, completionHandler: nil)
 	}
 
+	func bringMainWindowToFrontForModal() {
+		onBringMainWindowToFront?()
+		guard showWindow else { return }
+		if window.isMiniaturized {
+			window.deminiaturize(nil)
+		}
+		window.makeKeyAndOrderFront(nil)
+		NSApp.activate(ignoringOtherApps: true)
+	}
+
 	func prepareForOverlayFocus() {
 		cancelContextMenu()
 		layout.sidebar.model.dismissAllPopovers()
-		if showWindow && (!window.isVisible || !window.isKeyWindow) {
-			window.makeKeyAndOrderFront(nil)
+		if showWindow {
+			if window.isMiniaturized {
+				window.deminiaturize(nil)
+			}
+			if !window.isVisible || !window.isKeyWindow {
+				window.makeKeyAndOrderFront(nil)
+			}
 		}
 		if let attached = state.activeAttachedHandle {
 			_ = api.pointee.tab_resign_focus?(attached)
@@ -3374,8 +3364,7 @@ extension BrowserSessionCoordinator {
 			}
 			return true
 		}
-		if ArcModalPresenter.isPresented(in: window) {
-			ArcModalPresenter.dismiss(in: window)
+		if ArcModalPresenter.cancelActiveModal(in: window) {
 			return true
 		}
 		if layout.sidebar.model.isCreatingSpace {
@@ -3930,7 +3919,9 @@ extension BrowserSessionCoordinator {
 	}
 
 	func presentQuitConfirmationModal() {
-		if ArcModalPresenter.activeModalID(in: window) == .quitConfirmation {
+		bringMainWindowToFrontForModal()
+		if let existing = ArcModalPresenter.activeOverlay(in: window), existing.modalID == .quitConfirmation {
+			window.makeFirstResponder(existing)
 			return
 		}
 		prepareForOverlayFocus()
@@ -4354,13 +4345,5 @@ extension BrowserSessionCoordinator {
 	func windowShouldClose(_ sender: NSWindow) -> Bool {
 		_ = api.pointee.request_quit?()
 		return false
-	}
-
-	func windowDidFailToEnterFullScreen(_ window: NSWindow) {
-		layout.sidebar.trafficLightHost.endFullScreenTransition()
-	}
-
-	func windowDidFailToExitFullScreen(_ window: NSWindow) {
-		layout.sidebar.trafficLightHost.endFullScreenTransition()
 	}
 }
