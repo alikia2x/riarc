@@ -250,6 +250,7 @@ struct LayoutTests {
 		SDKBridgeV2Tests.runAll()
 		DeveloperModeAndCaptureTests.runAll()
 		SiteControlsAndNavPreviewTests.runAll()
+		DevToolsHostingAndFullscreenTests.runAll()
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
 	}

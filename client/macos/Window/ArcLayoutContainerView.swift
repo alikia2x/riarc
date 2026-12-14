@@ -161,6 +161,7 @@ final class ArcLayoutContainerView: NSView {
     private var libraryExpansionProgress: CGFloat = 0
     private var libraryAnimation: SidebarDockingAnimation?
     private var isClosingLibraryFromApply = false
+    private(set) var isHTML5FullScreen = false
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -266,9 +267,31 @@ final class ArcLayoutContainerView: NSView {
     }
 
     private func syncStageChromeVisibility() {
-        let hideOuterChrome = stage.isSplitMode
+        let hideOuterChrome = stage.isSplitMode || isHTML5FullScreen
         stageShadowView.isHidden = hideOuterChrome || stage.showsEmptyBackdrop
         stageBorderView.isHidden = hideOuterChrome
+    }
+
+    func setHTML5FullScreen(_ active: Bool, targetItemID: UUID? = nil) {
+        let changed = (isHTML5FullScreen != active)
+        isHTML5FullScreen = active
+        if active {
+            sidebar.model.dismissFolderPreview()
+            sidebar.model.dismissLibraryHoverStack()
+            sidebar.isHidden = true
+            bezelProgressView.isHidden = true
+        } else {
+            sidebar.isHidden = false
+            bezelProgressView.isHidden = !isBezelProgressActive
+        }
+        stage.setHTML5FullScreen(active, targetItemID: targetItemID)
+        syncStageChromeVisibility()
+        if changed || bounds.width > 0 {
+            needsLayout = true
+            if bounds.width > 0 && bounds.height > 0 {
+                layoutSubtreeIfNeeded()
+            }
+        }
     }
 
     private func updateStageChromeAppearance() {
@@ -725,9 +748,14 @@ final class ArcLayoutContainerView: NSView {
         expandedPresentation.libraryPresented = true
         let targetExpandedWidth = expandedPresentation.effectiveWidth(containerWidth: bounds.width)
         let activeSidebarWidth = (baseWidth + (targetExpandedWidth - baseWidth) * libraryExpansionProgress).rounded()
-        let leading = inset + (activeSidebarWidth * dockingProgress).rounded()
-        let stageRect = NSRect(x: leading, y: inset, width: max(0, bounds.width - leading - inset),
+        let stageRect: NSRect
+        if isHTML5FullScreen {
+            stageRect = bounds
+        } else {
+            let leading = inset + (activeSidebarWidth * dockingProgress).rounded()
+            stageRect = NSRect(x: leading, y: inset, width: max(0, bounds.width - leading - inset),
                                height: max(0, bounds.height - inset - topInset))
+        }
         if stage.frame != stageRect { stage.frame = stageRect }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -791,6 +819,9 @@ extension ArcLayoutContainerView: SidebarLayoutDelegate {
     }
 
     func sidebarHoverChanged(_ visible: Bool) {
+        if isHTML5FullScreen {
+            return
+        }
         var p = presentation
         p.setHovered(visible)
         apply(p, animated: true)

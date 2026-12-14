@@ -233,19 +233,22 @@ struct TabExemptionFlags: Equatable, Sendable {
 	var hasActiveDownload: Bool
 	var isPictureInPicture: Bool
 	var hasUnsavedDraft: Bool
+	var hasOpenDevTools: Bool
 
 	init(
 		isActiveTab: Bool = false,
 		isPlayingAudio: Bool = false,
 		hasActiveDownload: Bool = false,
 		isPictureInPicture: Bool = false,
-		hasUnsavedDraft: Bool = false
+		hasUnsavedDraft: Bool = false,
+		hasOpenDevTools: Bool = false
 	) {
 		self.isActiveTab = isActiveTab
 		self.isPlayingAudio = isPlayingAudio
 		self.hasActiveDownload = hasActiveDownload
 		self.isPictureInPicture = isPictureInPicture
 		self.hasUnsavedDraft = hasUnsavedDraft
+		self.hasOpenDevTools = hasOpenDevTools
 	}
 
 	var isProtected: Bool {
@@ -254,6 +257,7 @@ struct TabExemptionFlags: Equatable, Sendable {
 			|| hasActiveDownload
 			|| isPictureInPicture
 			|| hasUnsavedDraft
+			|| hasOpenDevTools
 	}
 
 	var isProtectedFromClear: Bool {
@@ -261,6 +265,7 @@ struct TabExemptionFlags: Equatable, Sendable {
 			|| hasActiveDownload
 			|| isPictureInPicture
 			|| hasUnsavedDraft
+			|| hasOpenDevTools
 	}
 }
 

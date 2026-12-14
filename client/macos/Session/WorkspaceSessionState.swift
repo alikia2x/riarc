@@ -124,6 +124,13 @@ final class WorkspaceSessionState {
 	var isCapturingPage: Bool = false
 	var activeSecurityInfo: SDKSecurityInfo? = nil
 
+	var devtoolsStatesByTabHandle: [ri_handle: SDKDevToolsState] = [:]
+	var attachedDockedDevToolsHostByTabHandle: [ri_handle: ObjectIdentifier] = [:]
+	var pendingInspectDevToolsHandles: Set<ri_handle> = []
+	var fullscreenTabHandle: ri_handle? = nil
+	var savedSidebarPresentationBeforeFullScreen: SidebarPresentation? = nil
+	var wasWindowFullScreenBeforeHTML5: Bool = false
+
 	var tabHandles: [UUID: ri_handle] = [:]
 	var itemIDsByTabHandle: [ri_handle: UUID] = [:]
 	var liveTabStates: [UUID: LiveTabRuntimeState] = [:]

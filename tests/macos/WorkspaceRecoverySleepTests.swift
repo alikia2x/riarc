@@ -406,8 +406,8 @@ enum WorkspaceRecoverySleepTests {
 			let newHandleA = coordinator.liveHandle(for: tabA.id)!
 			precondition(newHandleA != handleA && RecoveryMockSDK.createdTabs.contains(newHandleA),
 			             "failed reload on dead handle must recreate WebContents")
-			precondition(RecoveryMockSDK.attachedParents[newHandleA] === coordinator.stageView.webHostView,
-			             "recreated WebContents must attach to stage.webHostView")
+			precondition(RecoveryMockSDK.attachedParents[newHandleA] === coordinator.stageView.webHostView.pageHostView,
+			             "recreated WebContents must attach to stage.webHostView.pageHostView")
 			precondition(coordinator.stageRecoveryModel.state == .healthy)
 
 			// Crash active Tab A again and close via recovery card Close Tab button.

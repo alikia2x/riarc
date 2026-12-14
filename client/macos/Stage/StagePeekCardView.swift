@@ -205,6 +205,7 @@ final class StagePeekContainerView: NSView {
 	let cardView = NSView()
 	let cardClipView = NSView()
 	private let topBarHostingView: NSHostingView<StagePeekTopBarView>
+	private(set) var isHTML5FullScreen = false
 
 	override init(frame: NSRect) {
 		self.topBarHostingView = NSHostingView(rootView: StagePeekTopBarView(model: model))
@@ -287,12 +288,33 @@ final class StagePeekContainerView: NSView {
 		}
 	}
 
+	func setHTML5FullScreen(_ active: Bool) {
+		guard isHTML5FullScreen != active else { return }
+		isHTML5FullScreen = active
+		cardView.layer?.cornerRadius = active ? 0 : Self.cardCornerRadius
+		cardClipView.layer?.cornerRadius = active ? 0 : Self.cardCornerRadius
+		cardClipView.layer?.borderWidth = active ? 0 : 0.5
+		topBarHostingView.isHidden = active
+		needsLayout = true
+		if bounds.width > 0 && bounds.height > 0 {
+			layoutSubtreeIfNeeded()
+		}
+	}
+
 	override func layout() {
 		super.layout()
 		guard bounds.width > 0 && bounds.height > 0 else {
 			cardView.frame = .zero
 			cardClipView.frame = .zero
 			cardView.layer?.shadowPath = nil
+			return
+		}
+		if isHTML5FullScreen {
+			cardView.frame = bounds
+			cardClipView.frame = cardView.bounds
+			cardView.layer?.shadowPath = nil
+			topBarHostingView.frame = .zero
+			peekHostView.frame = cardClipView.bounds
 			return
 		}
 		let cardWidth = min(max(320, bounds.width - 36), (bounds.width * 0.82).rounded())

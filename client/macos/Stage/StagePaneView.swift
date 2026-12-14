@@ -370,6 +370,7 @@ final class StagePaneView: NSView {
 	let headerModel: StagePaneHeaderModel
 	let emptyBackdropGradient = CAGradientLayer()
 	private(set) var showsEmptyBackdrop: Bool
+	private(set) var isHTML5FullScreen = false
 	private let borderOverlayView = PassThroughChromeView()
 	let headerHostingView: NSHostingView<StagePaneHeaderView>
 	private var mouseDownMonitor: Any?
@@ -584,12 +585,30 @@ final class StagePaneView: NSView {
 		return webHostView.hitTest(localPoint) ?? webHostView
 	}
 
+	func setHTML5FullScreen(_ active: Bool) {
+		guard isHTML5FullScreen != active else { return }
+		isHTML5FullScreen = active
+		layer?.cornerRadius = active ? 0 : ContentStageView.cornerRadius
+		headerHostingView.isHidden = active
+		borderOverlayView.isHidden = active
+		needsLayout = true
+		if bounds.width > 0 && bounds.height > 0 {
+			layoutSubtreeIfNeeded()
+		}
+	}
+
 	override func layout() {
 		super.layout()
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
 		emptyBackdropGradient.frame = bounds
 		CATransaction.commit()
+		if isHTML5FullScreen {
+			headerHostingView.frame = .zero
+			webHostView.frame = bounds
+			borderOverlayView.frame = bounds
+			return
+		}
 		let barHeight = min(Self.toolbarHeight, bounds.height)
 		headerHostingView.frame = NSRect(
 			x: 0,

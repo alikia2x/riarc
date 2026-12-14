@@ -21,6 +21,100 @@ enum SDKDevToolsAction: Equatable, Hashable, CaseIterable, Sendable {
 	}
 }
 
+enum SDKDevToolsDockSide: Equatable, Hashable, CaseIterable, Sendable {
+	case undocked
+	case right
+	case bottom
+	case left
+
+	init(cValue: ri_devtools_dock_side) {
+		switch cValue {
+		case RI_DEVTOOLS_DOCK_RIGHT: self = .right
+		case RI_DEVTOOLS_DOCK_BOTTOM: self = .bottom
+		case RI_DEVTOOLS_DOCK_LEFT: self = .left
+		default: self = .undocked
+		}
+	}
+
+	var cValue: ri_devtools_dock_side {
+		switch self {
+		case .undocked: return RI_DEVTOOLS_DOCK_UNDOCKED
+		case .right: return RI_DEVTOOLS_DOCK_RIGHT
+		case .bottom: return RI_DEVTOOLS_DOCK_BOTTOM
+		case .left: return RI_DEVTOOLS_DOCK_LEFT
+		}
+	}
+}
+
+struct SDKDevToolsState: Equatable, Sendable {
+	let isOpen: Bool
+	let isDocked: Bool
+	let dockSide: SDKDevToolsDockSide
+	let hasToolbox: Bool
+	let hasInspectedBounds: Bool
+	let hideInspectedContents: Bool
+	let inspectedBounds: CGRect
+
+	static let closed = SDKDevToolsState(
+		isOpen: false,
+		isDocked: false,
+		dockSide: .undocked,
+		hasToolbox: false,
+		hasInspectedBounds: false,
+		hideInspectedContents: false,
+		inspectedBounds: .zero
+	)
+
+	var needsCompositeLayout: Bool {
+		isOpen && (isDocked || hasToolbox)
+	}
+
+	init(
+		isOpen: Bool,
+		isDocked: Bool,
+		dockSide: SDKDevToolsDockSide,
+		hasToolbox: Bool = false,
+		hasInspectedBounds: Bool = false,
+		hideInspectedContents: Bool = false,
+		inspectedBounds: CGRect = .zero
+	) {
+		self.isOpen = isOpen
+		self.isDocked = isOpen && isDocked
+		self.dockSide = (isOpen && isDocked) ? dockSide : .undocked
+		self.hasToolbox = isOpen && !isDocked && hasToolbox
+		self.hasInspectedBounds = isOpen && hasInspectedBounds
+		self.hideInspectedContents = isOpen && hideInspectedContents
+		self.inspectedBounds = inspectedBounds
+	}
+
+	init?(cState: ri_devtools_state) {
+		guard Int(cState.struct_size) >= MemoryLayout<ri_devtools_state>.size else {
+			return nil
+		}
+		let open = cState.is_open != 0
+		let docked = open && cState.is_docked != 0
+		let side: SDKDevToolsDockSide = docked ? SDKDevToolsDockSide(cValue: cState.dock_side) : .undocked
+		let toolbox = open && !docked && cState.has_toolbox != 0
+		let hasBounds = open && cState.has_inspected_bounds != 0
+		let hideContents = open && cState.hide_inspected_contents != 0
+		let rect = CGRect(
+			x: CGFloat(cState.inspected_x),
+			y: CGFloat(cState.inspected_y),
+			width: CGFloat(cState.inspected_width),
+			height: CGFloat(cState.inspected_height)
+		)
+		self.init(
+			isOpen: open,
+			isDocked: docked,
+			dockSide: side,
+			hasToolbox: toolbox,
+			hasInspectedBounds: hasBounds,
+			hideInspectedContents: hideContents,
+			inspectedBounds: rect
+		)
+	}
+}
+
 enum SDKCaptureMode: Equatable, Hashable, CaseIterable, Sendable {
 	case viewport
 	case fullPage
@@ -308,9 +402,58 @@ struct SDKNavigationStack: Equatable, Sendable {
 	}
 }
 
+private final class CaptureLiveToken {
+	weak var bridge: SDKBridge?
+	let tab: ri_handle
+	let requestID: UInt64
+	var isCancelled = false
+
+	init(bridge: SDKBridge, tab: ri_handle, requestID: UInt64) {
+		self.bridge = bridge
+		self.tab = tab
+		self.requestID = requestID
+	}
+}
+
+private enum CaptureTokenRegistry {
+	private static let lock = NSLock()
+	private static var nextTokenID: UInt = 1
+	private static var tokens: [UInt: CaptureLiveToken] = [:]
+
+	static func register(_ token: CaptureLiveToken) -> UInt {
+		lock.lock()
+		defer { lock.unlock() }
+		var id = nextTokenID
+		nextTokenID &+= 1
+		if nextTokenID == 0 {
+			nextTokenID = 1
+		}
+		if id == 0 {
+			id = 1
+			nextTokenID = 2
+		}
+		tokens[id] = token
+		return id
+	}
+
+	static func take(_ tokenID: UInt) -> CaptureLiveToken? {
+		lock.lock()
+		defer { lock.unlock() }
+		return tokens.removeValue(forKey: tokenID)
+	}
+
+	static func cancelAndRemove(_ tokenID: UInt) {
+		lock.lock()
+		let removed = tokens.removeValue(forKey: tokenID)
+		removed?.isCancelled = true
+		lock.unlock()
+	}
+}
+
 final class SDKBridge {
 	private struct PendingCapture {
 		let tab: ri_handle
+		let tokenID: UInt
 		let completion: (SDKCaptureResult) -> Void
 	}
 
@@ -387,8 +530,121 @@ final class SDKBridge {
 			&& api.pointee.tab_go_to_navigation_index != nil
 	}
 
+	var hasDevToolsHostingAPI: Bool {
+		hasAPIField(\.tab_devtools_execute_edit_command)
+			&& hasCapability(UInt32(RI_CAP_DEVTOOLS_HOSTING))
+			&& api.pointee.tab_get_devtools_state != nil
+			&& api.pointee.tab_attach_devtools != nil
+			&& api.pointee.tab_set_devtools_visible != nil
+			&& api.pointee.tab_focus_devtools != nil
+			&& api.pointee.tab_devtools_set_dock_side != nil
+			&& api.pointee.tab_devtools_execute_edit_command != nil
+	}
+
+	var hasCancelCaptureAPI: Bool {
+		hasAPIField(\.tab_cancel_capture)
+			&& hasCapability(UInt32(RI_CAP_PAGE_CAPTURE))
+			&& api.pointee.tab_cancel_capture != nil
+	}
+
+	var hasProfileDeleteDataAPI: Bool {
+		hasAPIField(\.profile_delete_data)
+			&& api.pointee.profile_delete_data != nil
+	}
+
 	var hasPendingCaptures: Bool {
 		!pendingCaptures.isEmpty
+	}
+
+	static func devToolsState(from event: ri_event) -> SDKDevToolsState? {
+		guard let offset = MemoryLayout<ri_event>.offset(of: \.devtools),
+		      Int(event.struct_size) >= offset + MemoryLayout<UnsafePointer<ri_devtools_state>?>.size,
+		      let rawState = event.devtools else {
+			return nil
+		}
+		return SDKDevToolsState(cState: rawState.pointee)
+	}
+
+	func queryDevToolsState(forTab tab: ri_handle) -> (state: SDKDevToolsState?, status: ri_status) {
+		guard !isInvalidated else { return (nil, RI_NOT_READY) }
+		guard hasDevToolsHostingAPI, let fn = api.pointee.tab_get_devtools_state else {
+			return (nil, RI_UNSUPPORTED)
+		}
+		var rawState = ri_devtools_state()
+		rawState.struct_size = UInt32(MemoryLayout<ri_devtools_state>.size)
+		let status = fn(tab, &rawState)
+		guard status == RI_OK else {
+			return (nil, status)
+		}
+		return (SDKDevToolsState(cState: rawState), status)
+	}
+
+	func devToolsState(forTab tab: ri_handle) -> SDKDevToolsState? {
+		queryDevToolsState(forTab: tab).state
+	}
+
+	@discardableResult
+	func attachDevTools(forTab tab: ri_handle, to parentView: NSView?) -> ri_status {
+		guard !isInvalidated else { return RI_NOT_READY }
+		guard hasDevToolsHostingAPI, let fn = api.pointee.tab_attach_devtools else {
+			return RI_UNSUPPORTED
+		}
+		let parentPtr = parentView.map { Unmanaged.passUnretained($0).toOpaque() }
+		return fn(tab, parentPtr)
+	}
+
+	@discardableResult
+	func setDevToolsVisible(_ visible: Bool, forTab tab: ri_handle) -> ri_status {
+		guard !isInvalidated else { return RI_NOT_READY }
+		guard hasDevToolsHostingAPI, let fn = api.pointee.tab_set_devtools_visible else {
+			return RI_UNSUPPORTED
+		}
+		return fn(tab, visible ? 1 : 0)
+	}
+
+	@discardableResult
+	func focusDevTools(forTab tab: ri_handle) -> ri_status {
+		guard !isInvalidated else { return RI_NOT_READY }
+		guard hasDevToolsHostingAPI, let fn = api.pointee.tab_focus_devtools else {
+			return RI_UNSUPPORTED
+		}
+		return fn(tab)
+	}
+
+	@discardableResult
+	func setDevToolsDockSide(_ dockSide: SDKDevToolsDockSide, forTab tab: ri_handle) -> ri_status {
+		guard !isInvalidated else { return RI_NOT_READY }
+		guard hasDevToolsHostingAPI, let fn = api.pointee.tab_devtools_set_dock_side else {
+			return RI_UNSUPPORTED
+		}
+		return fn(tab, dockSide.cValue)
+	}
+
+	@discardableResult
+	func executeDevToolsEditCommand(_ command: String, forTab tab: ri_handle) -> ri_status {
+		guard !isInvalidated else { return RI_NOT_READY }
+		guard hasDevToolsHostingAPI, let fn = api.pointee.tab_devtools_execute_edit_command else {
+			return RI_UNSUPPORTED
+		}
+		return command.withCString { fn(tab, $0) }
+	}
+
+	@discardableResult
+	func cancelCapture(forTab tab: ri_handle, requestID: UInt64 = 0) -> ri_status {
+		guard !isInvalidated else { return RI_NOT_READY }
+		guard hasCancelCaptureAPI, let fn = api.pointee.tab_cancel_capture else {
+			return RI_UNSUPPORTED
+		}
+		return fn(tab, requestID)
+	}
+
+	@discardableResult
+	func deleteProfileData(profileKey: String) -> ri_status {
+		guard !isInvalidated else { return RI_NOT_READY }
+		guard hasProfileDeleteDataAPI, let fn = api.pointee.profile_delete_data else {
+			return RI_UNSUPPORTED
+		}
+		return profileKey.withCString { fn($0) }
 	}
 
 	@discardableResult
@@ -415,13 +671,17 @@ final class SDKBridge {
 		if nextCaptureRequestID == 0 {
 			nextCaptureRequestID = 1
 		}
-		pendingCaptures[requestID] = PendingCapture(tab: tab, completion: completion)
+		let token = CaptureLiveToken(bridge: self, tab: tab, requestID: requestID)
+		let tokenID = CaptureTokenRegistry.register(token)
+		pendingCaptures[requestID] = PendingCapture(tab: tab, tokenID: tokenID, completion: completion)
 		var cOptions = options.makeCOptions()
+		let contextPtr = UnsafeMutableRawPointer(bitPattern: tokenID)
 		let status: ri_status = withUnsafePointer(to: &cOptions) { optsPtr in
-			fn(tab, requestID, optsPtr, receiveSDKCaptureResult, Unmanaged.passUnretained(self).toOpaque())
+			fn(tab, requestID, optsPtr, receiveSDKCaptureResult, contextPtr)
 		}
 		if status != RI_OK {
 			pendingCaptures.removeValue(forKey: requestID)
+			CaptureTokenRegistry.cancelAndRemove(tokenID)
 		}
 		return (requestID, status)
 	}
@@ -433,6 +693,10 @@ final class SDKBridge {
 			.sorted()
 		for requestID in matchingIDs {
 			guard let pending = pendingCaptures.removeValue(forKey: requestID) else { continue }
+			CaptureTokenRegistry.cancelAndRemove(pending.tokenID)
+			if hasCancelCaptureAPI, let cancelFn = api.pointee.tab_cancel_capture {
+				_ = cancelFn(pending.tab, requestID)
+			}
 			pending.completion(
 				SDKCaptureResult(tab: pending.tab, requestID: requestID, status: RI_CANCELLED)
 			)
@@ -440,8 +704,17 @@ final class SDKBridge {
 	}
 
 	func invalidate() {
+		guard !isInvalidated else { return }
 		isInvalidated = true
+		let remaining = pendingCaptures
 		pendingCaptures.removeAll()
+		let cancelFn = hasCancelCaptureAPI ? api.pointee.tab_cancel_capture : nil
+		for (requestID, pending) in remaining {
+			CaptureTokenRegistry.cancelAndRemove(pending.tokenID)
+			if let cancelFn {
+				_ = cancelFn(pending.tab, requestID)
+			}
+		}
 	}
 
 	func querySecurityInfo(forTab tab: ri_handle) -> (info: SDKSecurityInfo?, status: ri_status) {
@@ -505,7 +778,13 @@ final class SDKBridge {
 
 private let receiveSDKCaptureResult: ri_capture_callback = { context, result in
 	guard let context, let result else { return }
-	Unmanaged<SDKBridge>.fromOpaque(context).takeUnretainedValue().receiveCaptureResult(result.pointee)
+	let tokenID = UInt(bitPattern: context)
+	guard let token = CaptureTokenRegistry.take(tokenID),
+	      !token.isCancelled,
+	      let bridge = token.bridge else {
+		return
+	}
+	bridge.receiveCaptureResult(result.pointee)
 }
 
 private let receiveSDKSecurityInfo: ri_security_info_callback = { context, info in

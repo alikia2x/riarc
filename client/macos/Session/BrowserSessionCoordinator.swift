@@ -48,6 +48,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	let window = ArcWindow()
 	let layout = ArcLayoutContainerView()
 	let showWindow: Bool
+	var undockedDevToolsWindows: [ri_handle: DevToolsWindowController] = [:]
 	var activeContextMenu: ActiveContextMenu?
 	let speechController = ContextSpeechController()
 	var lastRequestedImportSource: ImportSource?
@@ -149,6 +150,12 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	func liveHandle(for itemID: UUID) -> ri_handle? { state.tabHandles[itemID] }
 	func runtimeState(for itemID: UUID) -> LiveTabRuntimeState? { state.liveTabStates[itemID] }
 	func isDevToolsOpen(for handle: ri_handle) -> Bool {
+		if let cached = state.devtoolsStatesByTabHandle[handle] {
+			return cached.isOpen
+		}
+		if sdkBridge.hasDevToolsHostingAPI, let queried = sdkBridge.devToolsState(forTab: handle) {
+			return queried.isOpen
+		}
 		guard hasDevToolsStateAPI, let query = api.pointee.tab_is_devtools_open else {
 			return false
 		}
@@ -417,6 +424,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		_ = api.pointee.set_event_callback?(nil, nil)
 
+		exitHTML5FullScreen()
+		closeAllUndockedDevToolsWindows()
 		dismissPeek(restoreFocus: false)
 
 		for (_, handle) in state.tabHandles {
@@ -649,6 +658,7 @@ extension BrowserSessionCoordinator: TabSleepDelegate {
 
 		scriptTracker.cancelRequests(forTabHandle: tabHandle)
 		sdkBridge.cancelPendingCaptures(forTab: tabHandle)
+		cleanupDevToolsForClosedTab(tabHandle, itemID: itemID)
 		recoveryMonitor.clearState(for: itemID)
 		state.pendingScrollRestore.removeValue(forKey: itemID)
 		state.tabHandles.removeValue(forKey: itemID)

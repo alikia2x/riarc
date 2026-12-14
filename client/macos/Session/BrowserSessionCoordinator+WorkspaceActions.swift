@@ -163,6 +163,7 @@ extension BrowserSessionCoordinator {
 					}
 				}
 				for oldHandle in state.attachedHandles where !switchedSplitHandles.contains(oldHandle) {
+					exitHTML5FullScreenIfNeeded(forTab: oldHandle)
 					_ = api.pointee.tab_set_visible?(oldHandle, 0)
 					_ = api.pointee.tab_detach?(oldHandle)
 					state.attachedHandles.remove(oldHandle)
@@ -170,6 +171,7 @@ extension BrowserSessionCoordinator {
 				}
 				state.activeAttachedHandle = nextHandle
 				_ = api.pointee.tab_focus?(nextHandle)
+				syncDevToolsHostingForStage()
 			} else {
 				layout.stage.setSplitPanes([], ratios: [], theme: nextSpace.theme)
 				switchEngineToLiveHandle(nextHandle)
@@ -365,6 +367,7 @@ extension BrowserSessionCoordinator {
 					}
 				}
 				for oldHandle in state.attachedHandles where !attachedTargetHandles.contains(oldHandle) {
+					exitHTML5FullScreenIfNeeded(forTab: oldHandle)
 					_ = api.pointee.tab_set_visible?(oldHandle, 0)
 					_ = api.pointee.tab_detach?(oldHandle)
 					state.attachedHandles.remove(oldHandle)
@@ -372,6 +375,7 @@ extension BrowserSessionCoordinator {
 				}
 				state.activeAttachedHandle = readyLiveHandle
 				_ = api.pointee.tab_focus?(readyLiveHandle)
+				syncDevToolsHostingForStage()
 			} else {
 				layout.stage.setSplitPanes([], ratios: [], theme: targetSpace.theme)
 				switchEngineToLiveHandle(readyLiveHandle)
@@ -593,6 +597,7 @@ extension BrowserSessionCoordinator {
 			}
 			scriptTracker.cancelRequests(forTabHandle: liveHandle)
 			sdkBridge.cancelPendingCaptures(forTab: liveHandle)
+			cleanupDevToolsForClosedTab(liveHandle, itemID: itemID)
 			state.tabHandles.removeValue(forKey: itemID)
 			state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
 			state.liveTabStates.removeValue(forKey: itemID)
@@ -731,6 +736,7 @@ extension BrowserSessionCoordinator {
 			}
 			scriptTracker.cancelRequests(forTabHandle: liveHandle)
 			sdkBridge.cancelPendingCaptures(forTab: liveHandle)
+			cleanupDevToolsForClosedTab(liveHandle, itemID: itemID)
 			state.tabHandles.removeValue(forKey: itemID)
 			state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
 			state.liveTabStates.removeValue(forKey: itemID)
@@ -2718,12 +2724,13 @@ extension BrowserSessionCoordinator {
 					_ = api.pointee.tab_set_visible?(handle, 1)
 				}
 			}
-			if let previousHandle {
+			if previousHandle != nil {
 				state.activeAttachedHandle = previousHandle
-				_ = api.pointee.tab_focus?(previousHandle)
+				_ = api.pointee.tab_focus?(previousHandle!)
 			} else {
 				state.activeAttachedHandle = previousSplitItems.compactMap { state.tabHandles[$0.id] }.first
 			}
+			syncDevToolsHostingForStage()
 			return
 		}
 
@@ -2738,7 +2745,7 @@ extension BrowserSessionCoordinator {
 			}
 			if state.activeAttachedHandle != previousHandle
 				|| state.attachedHostViewsByHandle[previousHandle] != hostID {
-				let view = Unmanaged.passUnretained(layout.stage.webHostView).toOpaque()
+				let view = Unmanaged.passUnretained(layout.stage.webHostView.pageHostView).toOpaque()
 				_ = api.pointee.tab_attach?(previousHandle, view)
 				state.activeAttachedHandle = previousHandle
 				state.attachedHandles.insert(previousHandle)
@@ -2746,6 +2753,7 @@ extension BrowserSessionCoordinator {
 			}
 			_ = api.pointee.tab_set_visible?(previousHandle, 1)
 			_ = api.pointee.tab_focus?(previousHandle)
+			syncDevToolsHostingForStage()
 		} else {
 			detachAllStageHandles()
 		}
@@ -2759,12 +2767,15 @@ extension BrowserSessionCoordinator {
 			&& state.attachedHostViewsByHandle[nextHandle] == singleHostID {
 			_ = api.pointee.tab_set_visible?(nextHandle, 1)
 			_ = api.pointee.tab_focus?(nextHandle)
+			syncDevToolsHostingForStage()
 			return
 		}
 		if let prev, prev != nextHandle {
+			exitHTML5FullScreenIfNeeded(forTab: prev)
 			_ = api.pointee.tab_set_visible?(prev, 0)
 		}
 		for existing in state.attachedHandles where existing != nextHandle {
+			exitHTML5FullScreenIfNeeded(forTab: existing)
 			_ = api.pointee.tab_set_visible?(existing, 0)
 			_ = api.pointee.tab_detach?(existing)
 			state.attachedHandles.remove(existing)
@@ -2773,13 +2784,14 @@ extension BrowserSessionCoordinator {
 		state.activeAttachedHandle = nextHandle
 		state.attachedHandles.insert(nextHandle)
 		state.attachedHostViewsByHandle[nextHandle] = singleHostID
-		let view = Unmanaged.passUnretained(layout.stage.webHostView).toOpaque()
+		let view = Unmanaged.passUnretained(layout.stage.webHostView.pageHostView).toOpaque()
 		report(api.pointee.tab_attach?(nextHandle, view) ?? RI_FAILED, operation: "attach tab")
 		_ = api.pointee.tab_set_visible?(nextHandle, 1)
 		_ = api.pointee.tab_focus?(nextHandle)
 		if let prev, prev != nextHandle {
 			_ = api.pointee.tab_detach?(prev)
 		}
+		syncDevToolsHostingForStage()
 	}
 
 	@discardableResult
@@ -2853,6 +2865,7 @@ extension BrowserSessionCoordinator {
 		}
 		scriptTracker.cancelRequests(forTabHandle: handle)
 		sdkBridge.cancelPendingCaptures(forTab: handle)
+		cleanupDevToolsForClosedTab(handle, itemID: itemID)
 		tabSleepManager.cancelProbe(for: itemID)
 		if clearRecoveryState {
 			recoveryMonitor.clearState(for: itemID)
@@ -3307,6 +3320,9 @@ extension BrowserSessionCoordinator {
 	}
 
 	func shouldRouteKeyEquivalentToWebView(_ command: BrowserCommand) -> Bool {
+		if isDockedDevToolsFirstResponderInMainWindow() && Self.isDevToolsOwnedCommand(command) {
+			return true
+		}
 		guard command == .undoWorkspace || command == .redoWorkspace else { return false }
 		guard let responderView = window.firstResponder as? NSView else { return false }
 		return responderView.isDescendant(of: layout.stage.webHostView)
@@ -3349,6 +3365,12 @@ extension BrowserSessionCoordinator {
 		if layout.sidebar.model.isCreatingSpace {
 			layout.sidebar.model.cancelCreateSpace()
 			return true
+		}
+		if isDockedDevToolsFirstResponderInMainWindow() {
+			return false
+		}
+		if state.fullscreenTabHandle != nil {
+			return false
 		}
 		if state.activePeek != nil {
 			dismissPeek(restoreFocus: true)
@@ -3394,6 +3416,34 @@ extension BrowserSessionCoordinator {
 			keyWindow.performClose(item)
 			return
 		}
+		if let dtHandle = focusedDevToolsTabHandle() {
+			if command == .undoWorkspace {
+				if sdkBridge.hasDevToolsHostingAPI {
+					_ = sdkBridge.executeDevToolsEditCommand("Undo", forTab: dtHandle)
+				}
+				return
+			}
+			if command == .redoWorkspace {
+				if sdkBridge.hasDevToolsHostingAPI {
+					_ = sdkBridge.executeDevToolsEditCommand("Redo", forTab: dtHandle)
+				}
+				return
+			}
+			if Self.isDevToolsOwnedCommand(command) {
+				return
+			}
+		}
+		if let undockedHandle = focusedUndockedDevToolsTabHandle(),
+		   let controller = undockedDevToolsWindows[undockedHandle] {
+			switch command {
+			case .toggleDevTools, .toggleConsole, .inspectElement, .reload, .reloadIgnoringCache:
+				if devToolsWindow(controller, performCommand: command) {
+					return
+				}
+			default:
+				break
+			}
+		}
 		if command == .undoWorkspace, let text = activeEditableTextResponder() {
 			let undoSelector = NSSelectorFromString("undo:")
 			if text.responds(to: undoSelector) {
@@ -3417,6 +3467,29 @@ extension BrowserSessionCoordinator {
 
 	func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
 		guard let command = menuItem.representedObject as? BrowserCommand else { return false }
+		if let dtHandle = focusedDevToolsTabHandle() {
+			switch command {
+			case .undoWorkspace:
+				menuItem.title = "Undo"
+				return sdkBridge.hasDevToolsHostingAPI
+			case .redoWorkspace:
+				menuItem.title = "Redo"
+				return sdkBridge.hasDevToolsHostingAPI
+			case .closeTab(nil):
+				if let keyWindow = keyWindowProvider(), keyWindow !== window {
+					return keyWindow.styleMask.contains(.closable)
+				}
+			case .toggleDevTools:
+				menuItem.state = isDevToolsOpen(for: dtHandle) ? .on : .off
+				return true
+			case .toggleConsole, .inspectElement, .reload, .reloadIgnoringCache:
+				return true
+			default:
+				if Self.isDevToolsOwnedCommand(command) {
+					return false
+				}
+			}
+		}
 		switch command {
 		case .closeTab(nil):
 			if let keyWindow = keyWindowProvider(), keyWindow !== window {

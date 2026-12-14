@@ -1,26 +1,40 @@
 import AppKit
 import SwiftUI
 
-final class StageWebHostView: NSView {
+final class StageWebSubviewHost: NSView {
 	private var frameObservers: [ObjectIdentifier: NSObjectProtocol] = [:]
 	private var fittingContent = false
-	var onWebSubviewsChanged: ((Bool) -> Void)?
+	var topSubviewOverrideFrame: NSRect? {
+		didSet {
+			if oldValue != topSubviewOverrideFrame {
+				fitContent()
+			}
+		}
+	}
+	var onSubviewsChanged: ((Bool) -> Void)?
 
 	override init(frame: NSRect) {
 		super.init(frame: frame)
+		wantsLayer = true
 		autoresizesSubviews = true
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+	override func hitTest(_ point: NSPoint) -> NSView? {
+		guard !isHidden, !subviews.isEmpty else { return nil }
+		return super.hitTest(point)
+	}
+
 	override func didAddSubview(_ subview: NSView) {
 		super.didAddSubview(subview)
-		onWebSubviewsChanged?(!subviews.isEmpty)
-		guard subview.autoresizingMask.contains([.width, .height]) else { return }
-		subview.postsFrameChangedNotifications = true
-		frameObservers[ObjectIdentifier(subview)] = NotificationCenter.default.addObserver(
-			forName: NSView.frameDidChangeNotification, object: subview, queue: nil
-		) { [weak self] _ in self?.fitContent() }
+		onSubviewsChanged?(!subviews.isEmpty)
+		if subview.autoresizingMask.contains([.width, .height]) {
+			subview.postsFrameChangedNotifications = true
+			frameObservers[ObjectIdentifier(subview)] = NotificationCenter.default.addObserver(
+				forName: NSView.frameDidChangeNotification, object: subview, queue: nil
+			) { [weak self] _ in self?.fitContent() }
+		}
 		fitContent()
 	}
 
@@ -29,7 +43,7 @@ final class StageWebHostView: NSView {
 			NotificationCenter.default.removeObserver(observer)
 		}
 		super.willRemoveSubview(subview)
-		onWebSubviewsChanged?(subviews.contains { $0 !== subview })
+		onSubviewsChanged?(subviews.contains { $0 !== subview })
 	}
 
 	override func resizeSubviews(withOldSize oldSize: NSSize) {
@@ -42,15 +56,236 @@ final class StageWebHostView: NSView {
 		fitContent()
 	}
 
-	private func fitContent() {
+	func fitContent() {
 		guard !fittingContent else { return }
 		fittingContent = true
 		defer { fittingContent = false }
 		let contentFrame = NSRect(origin: .zero, size: bounds.size)
-		for subview in subviews {
-			if subview.autoresizingMask.contains([.width, .height]) && subview.frame != contentFrame {
-				subview.frame = contentFrame
+		let overrideFrame = (subviews.count >= 2) ? topSubviewOverrideFrame : nil
+		let lastIndex = subviews.count - 1
+		for (index, subview) in subviews.enumerated() {
+			guard subview.autoresizingMask.contains([.width, .height]) else { continue }
+			let targetFrame = (overrideFrame != nil && index == lastIndex) ? overrideFrame! : contentFrame
+			if subview.frame != targetFrame {
+				subview.frame = targetFrame
 			}
+		}
+	}
+
+	deinit { frameObservers.values.forEach { NotificationCenter.default.removeObserver($0) } }
+}
+
+final class StageWebHostView: NSView {
+	let devtoolsHostView = StageWebSubviewHost()
+	let pageHostView = StageWebSubviewHost()
+	private(set) var devtoolsState: SDKDevToolsState = .closed
+	private(set) var inspectedPageFrame: NSRect = .zero
+	private var frameObservers: [ObjectIdentifier: NSObjectProtocol] = [:]
+	private var fittingContent = false
+	var onWebSubviewsChanged: ((Bool) -> Void)?
+	var onPageFrameChanged: ((NSRect) -> Void)?
+
+	var hasAnyWebSubviews: Bool {
+		!pageHostView.subviews.isEmpty
+			|| !devtoolsHostView.subviews.isEmpty
+			|| subviews.contains { $0 !== pageHostView && $0 !== devtoolsHostView }
+	}
+
+	var isDevToolsFirstResponder: Bool {
+		guard let responder = window?.firstResponder as? NSView else { return false }
+		return responder === devtoolsHostView || responder.isDescendant(of: devtoolsHostView)
+	}
+
+	var isPageFirstResponder: Bool {
+		guard let responder = window?.firstResponder as? NSView else { return false }
+		return responder === pageHostView || responder.isDescendant(of: pageHostView)
+	}
+
+	var activePageViewportView: NSView {
+		if !devtoolsState.isDocked && devtoolsState.hasToolbox && pageHostView.subviews.count >= 2,
+		   let topWebView = pageHostView.subviews.last {
+			return topWebView
+		}
+		return pageHostView
+	}
+
+	override init(frame: NSRect) {
+		super.init(frame: frame)
+		wantsLayer = true
+		autoresizesSubviews = false
+		devtoolsHostView.isHidden = true
+		devtoolsHostView.frame = NSRect(origin: .zero, size: frame.size)
+		pageHostView.frame = NSRect(origin: .zero, size: frame.size)
+		inspectedPageFrame = NSRect(origin: .zero, size: frame.size)
+
+		devtoolsHostView.onSubviewsChanged = { [weak self] _ in
+			guard let self else { return }
+			self.onWebSubviewsChanged?(self.hasAnyWebSubviews)
+		}
+		pageHostView.onSubviewsChanged = { [weak self] _ in
+			guard let self else { return }
+			self.onWebSubviewsChanged?(self.hasAnyWebSubviews)
+			self.fitContent()
+		}
+
+		super.addSubview(devtoolsHostView)
+		super.addSubview(pageHostView)
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	static func computeInspectedPageFrame(in containerBounds: NSRect, state: SDKDevToolsState) -> NSRect {
+		guard containerBounds.width > 0 && containerBounds.height > 0 else {
+			return .zero
+		}
+		let full = NSRect(origin: .zero, size: containerBounds.size)
+		guard state.needsCompositeLayout else {
+			return full
+		}
+		if state.hideInspectedContents {
+			return full
+		}
+		guard state.hasInspectedBounds else {
+			return full
+		}
+		let raw = state.inspectedBounds
+		guard raw.width > 0 && raw.height > 0 else {
+			return full
+		}
+		let w = containerBounds.width
+		let h = containerBounds.height
+		let clampedMinX = min(max(0, raw.minX), w)
+		let clampedMaxX = min(max(0, raw.maxX), w)
+		let clampedMinY = min(max(0, raw.minY), h)
+		let clampedMaxY = min(max(0, raw.maxY), h)
+		let clampedWidth = max(0, clampedMaxX - clampedMinX)
+		let clampedHeight = max(0, clampedMaxY - clampedMinY)
+		guard clampedWidth > 0 && clampedHeight > 0 else {
+			return full
+		}
+		// Convert Chromium top-left DIP coordinates into AppKit bottom-left coordinates.
+		let appKitY = max(0, h - clampedMaxY)
+		return NSRect(
+			x: clampedMinX.rounded(),
+			y: appKitY.rounded(),
+			width: clampedWidth.rounded(),
+			height: clampedHeight.rounded()
+		)
+	}
+
+	func applyDevToolsState(_ newState: SDKDevToolsState) {
+		guard devtoolsState != newState else { return }
+		devtoolsState = newState
+		fitContent()
+	}
+
+	override func hitTest(_ point: NSPoint) -> NSView? {
+		guard !isHidden else { return nil }
+		let localPoint = superview.map { convert(point, from: $0) } ?? point
+		guard bounds.contains(localPoint) else { return nil }
+		for subview in subviews.reversed() where !subview.isHidden {
+			if let hit = subview.hitTest(localPoint) {
+				return hit
+			}
+		}
+		return self
+	}
+
+	override func didAddSubview(_ subview: NSView) {
+		super.didAddSubview(subview)
+		guard subview !== devtoolsHostView && subview !== pageHostView else { return }
+		onWebSubviewsChanged?(hasAnyWebSubviews)
+		guard subview.autoresizingMask.contains([.width, .height]) else { return }
+		subview.postsFrameChangedNotifications = true
+		frameObservers[ObjectIdentifier(subview)] = NotificationCenter.default.addObserver(
+			forName: NSView.frameDidChangeNotification, object: subview, queue: nil
+		) { [weak self] _ in self?.fitContent() }
+		fitContent()
+	}
+
+	override func willRemoveSubview(_ subview: NSView) {
+		guard subview !== devtoolsHostView && subview !== pageHostView else {
+			super.willRemoveSubview(subview)
+			return
+		}
+		if let observer = frameObservers.removeValue(forKey: ObjectIdentifier(subview)) {
+			NotificationCenter.default.removeObserver(observer)
+		}
+		super.willRemoveSubview(subview)
+		let remaining = !pageHostView.subviews.isEmpty
+			|| !devtoolsHostView.subviews.isEmpty
+			|| subviews.contains { $0 !== subview && $0 !== pageHostView && $0 !== devtoolsHostView }
+		onWebSubviewsChanged?(remaining)
+	}
+
+	override func resizeSubviews(withOldSize oldSize: NSSize) {
+		super.resizeSubviews(withOldSize: oldSize)
+		fitContent()
+	}
+
+	override func layout() {
+		super.layout()
+		fitContent()
+	}
+
+	private func syncHostZOrder() {
+		let shouldPlaceDevToolsAbovePage = devtoolsState.isOpen && devtoolsState.isDocked && devtoolsState.hideInspectedContents
+		guard let dtIndex = subviews.firstIndex(where: { $0 === devtoolsHostView }),
+		      let pageIndex = subviews.firstIndex(where: { $0 === pageHostView }) else {
+			return
+		}
+		if shouldPlaceDevToolsAbovePage {
+			if dtIndex < pageIndex {
+				super.addSubview(devtoolsHostView, positioned: .above, relativeTo: pageHostView)
+			}
+		} else {
+			if pageIndex < dtIndex {
+				super.addSubview(pageHostView, positioned: .above, relativeTo: devtoolsHostView)
+			}
+		}
+	}
+
+	private func fitContent() {
+		guard !fittingContent else { return }
+		fittingContent = true
+		defer { fittingContent = false }
+
+		let fullFrame = NSRect(origin: .zero, size: bounds.size)
+		let showDockedDevTools = devtoolsState.isOpen && devtoolsState.isDocked
+		if devtoolsHostView.isHidden != !showDockedDevTools {
+			devtoolsHostView.isHidden = !showDockedDevTools
+		}
+		if devtoolsHostView.frame != fullFrame {
+			devtoolsHostView.frame = fullFrame
+		}
+
+		let computedPageFrame = Self.computeInspectedPageFrame(in: bounds, state: devtoolsState)
+		let hasToolboxSibling = !devtoolsState.isDocked && devtoolsState.hasToolbox && pageHostView.subviews.count >= 2
+		if hasToolboxSibling {
+			if pageHostView.frame != fullFrame {
+				pageHostView.frame = fullFrame
+			}
+			pageHostView.topSubviewOverrideFrame = computedPageFrame
+		} else {
+			pageHostView.topSubviewOverrideFrame = nil
+			if pageHostView.frame != computedPageFrame {
+				pageHostView.frame = computedPageFrame
+			}
+		}
+
+		syncHostZOrder()
+		devtoolsHostView.fitContent()
+		pageHostView.fitContent()
+
+		for subview in subviews where subview !== devtoolsHostView && subview !== pageHostView {
+			if subview.autoresizingMask.contains([.width, .height]) && subview.frame != fullFrame {
+				subview.frame = fullFrame
+			}
+		}
+
+		if inspectedPageFrame != computedPageFrame {
+			inspectedPageFrame = computedPageFrame
+			onPageFrameChanged?(computedPageFrame)
 		}
 	}
 
@@ -205,7 +440,7 @@ final class StageOverlayHostView: NSView {
 final class ContentStageView: NSView {
 	static let cornerRadius: CGFloat = 10
 
-	let webHostView: NSView
+	let webHostView: StageWebHostView
 	let splitContainerView = NSView()
 	let peekContainerView = StagePeekContainerView()
 	let developerModeTopBarModel = DeveloperModeTopBarModel()
@@ -219,6 +454,8 @@ final class ContentStageView: NSView {
 	private var createSpaceBackdropTheme: SpaceTheme = .default
 	private(set) var developerModeBarProgress: CGFloat = 0
 	private var developerModeBarAnimation: StageTopBarSlideAnimation?
+	private(set) var isHTML5FullScreen = false
+	private(set) var html5FullScreenItemID: UUID?
 	var recoveryModel: StageRecoveryOverlayModel { overlayHostView.model }
 	var permissionModel: StagePermissionBannerModel { overlayHostView.permissionModel }
 	var findModel: StageFindBarModel { overlayHostView.findModel }
@@ -227,7 +464,7 @@ final class ContentStageView: NSView {
 	var isDeveloperModeBarPresented: Bool { developerModeTopBarModel.isPresented }
 	var isCaptureOverlayActive: Bool { captureOverlayView.isActive }
 	var developerModeBarOccupiedHeight: CGFloat {
-		guard !isCreateSpaceBackdropVisible else { return 0 }
+		guard !isCreateSpaceBackdropVisible && !isHTML5FullScreen else { return 0 }
 		return (DeveloperModeTopBarView.barHeight * developerModeBarProgress).rounded()
 	}
 
@@ -284,7 +521,7 @@ final class ContentStageView: NSView {
 		}
 		developerModeTopBarHostView.isHidden = true
 		captureOverlayView.targetViewportViewProvider = { [weak self] in
-			self?.activeWebHostView
+			self?.activeStageWebHostView.activePageViewportView
 		}
 
 		emptyBackdropGradient.startPoint = CGPoint(x: 0, y: 1)
@@ -300,6 +537,12 @@ final class ContentStageView: NSView {
 			if wasShowingEmpty != self.showsEmptyBackdrop {
 				self.onBackdropVisibilityChanged?()
 			}
+		}
+		webHost.onPageFrameChanged = { [weak self] _ in
+			self?.syncOverlayAlignment()
+		}
+		peekContainerView.peekHostView.onPageFrameChanged = { [weak self] _ in
+			self?.syncOverlayAlignment()
 		}
 
 		splitContainerView.wantsLayer = true
@@ -479,7 +722,7 @@ final class ContentStageView: NSView {
 	}
 
 	private func syncDeveloperModeBarAttachment() {
-		let shouldAttach = !isCreateSpaceBackdropVisible && developerModeBarProgress > 0.001
+		let shouldAttach = !isCreateSpaceBackdropVisible && !isHTML5FullScreen && developerModeBarProgress > 0.001
 		if shouldAttach {
 			if developerModeTopBarHostView.superview !== self {
 				addSubview(developerModeTopBarHostView, positioned: .below, relativeTo: overlayHostView)
@@ -490,6 +733,29 @@ final class ContentStageView: NSView {
 			if developerModeTopBarHostView.superview === self {
 				developerModeTopBarHostView.removeFromSuperview()
 			}
+		}
+	}
+
+	func setHTML5FullScreen(_ active: Bool, targetItemID: UUID? = nil) {
+		let nextTarget = active ? targetItemID : nil
+		guard isHTML5FullScreen != active || html5FullScreenItemID != nextTarget else { return }
+		isHTML5FullScreen = active
+		html5FullScreenItemID = nextTarget
+		layer?.cornerRadius = active ? 0 : Self.cornerRadius
+		peekContainerView.setHTML5FullScreen(active && peekModel.isPresented)
+		if !active {
+			for pane in paneViews {
+				pane.isHidden = false
+				pane.setHTML5FullScreen(false)
+			}
+			for divider in splitDividerViews {
+				divider.isHidden = false
+			}
+		}
+		syncDeveloperModeBarAttachment()
+		needsLayout = true
+		if bounds.width > 0 && bounds.height > 0 {
+			layoutSubtreeIfNeeded()
 		}
 	}
 
@@ -507,12 +773,7 @@ final class ContentStageView: NSView {
 			if captureOverlayView.superview !== self {
 				addSubview(captureOverlayView, positioned: .above, relativeTo: overlayHostView)
 			}
-			captureOverlayView.frame = NSRect(
-				x: 0,
-				y: 0,
-				width: bounds.width,
-				height: max(0, bounds.height - developerModeBarOccupiedHeight)
-			)
+			captureOverlayView.frame = activeOverlayPageFrame
 			captureOverlayView.activate()
 		} else {
 			captureOverlayView.deactivate()
@@ -530,18 +791,59 @@ final class ContentStageView: NSView {
 		paneViews.first(where: { $0.itemID == itemID })
 	}
 
-	func webHostView(for itemID: UUID) -> NSView {
+	func webHostView(for itemID: UUID) -> StageWebHostView {
 		if isSplitMode, let pane = paneView(for: itemID) {
 			return pane.webHostView
 		}
 		return webHostView
 	}
 
-	var activeWebHostView: NSView {
+	var activeWebHostView: StageWebHostView {
 		if isSplitMode {
 			return (paneViews.first(where: { $0.headerModel.isFocused }) ?? paneViews.first)?.webHostView ?? webHostView
 		}
 		return webHostView
+	}
+
+	var activeStageWebHostView: StageWebHostView {
+		if peekModel.isPresented {
+			return peekHostView
+		}
+		return activeWebHostView
+	}
+
+	var allStageWebHostViews: [StageWebHostView] {
+		[webHostView, peekHostView] + paneViews.map(\.webHostView)
+	}
+
+	var activeOverlayPageFrame: NSRect {
+		let fallback = NSRect(
+			x: 0,
+			y: 0,
+			width: bounds.width,
+			height: max(0, bounds.height - min(bounds.height, developerModeBarOccupiedHeight))
+		)
+		let host = activeStageWebHostView
+		guard host.bounds.width > 0 && host.bounds.height > 0 else {
+			return fallback
+		}
+		let localPageRect = host.inspectedPageFrame.isEmpty ? host.bounds : host.inspectedPageFrame
+		guard localPageRect.width > 0 && localPageRect.height > 0 else {
+			return fallback
+		}
+		let converted = convert(localPageRect, from: host)
+		let clamped = converted.intersection(bounds)
+		return (!clamped.isNull && clamped.width > 0 && clamped.height > 0) ? clamped : fallback
+	}
+
+	func syncOverlayAlignment() {
+		let targetFrame = activeOverlayPageFrame
+		if overlayHostView.frame != targetFrame {
+			overlayHostView.frame = targetFrame
+		}
+		if captureOverlayView.superview === self && captureOverlayView.frame != targetFrame {
+			captureOverlayView.frame = targetFrame
+		}
 	}
 
 	func setSplitPanes(
@@ -603,6 +905,9 @@ final class ContentStageView: NSView {
 			} else {
 				pane = StagePaneView(descriptor: descriptor)
 				pane.update(descriptor: descriptor, theme: theme)
+				pane.webHostView.onPageFrameChanged = { [weak self] _ in
+					self?.syncOverlayAlignment()
+				}
 				splitContainerView.addSubview(pane)
 			}
 			let paneID = descriptor.itemID
@@ -817,12 +1122,6 @@ final class ContentStageView: NSView {
 		if peekContainerView.frame != contentFrame {
 			peekContainerView.frame = contentFrame
 		}
-		if overlayHostView.frame != contentBelowBar {
-			overlayHostView.frame = contentBelowBar
-		}
-		if captureOverlayView.frame != contentBelowBar {
-			captureOverlayView.frame = contentBelowBar
-		}
 		if createSpaceBackdropView.frame != contentFrame {
 			createSpaceBackdropView.frame = contentFrame
 		}
@@ -834,11 +1133,36 @@ final class ContentStageView: NSView {
 		if isSplitMode {
 			layoutSplitPanes()
 		}
+		syncOverlayAlignment()
 	}
 
 	private func layoutSplitPanes() {
 		guard paneViews.count >= 2 else { return }
 		let containerBounds = splitContainerView.bounds.width > 0 ? splitContainerView.bounds : bounds
+		if isHTML5FullScreen {
+			let targetPane = html5FullScreenItemID.flatMap { id in paneViews.first(where: { $0.itemID == id }) }
+				?? paneViews.first(where: { $0.headerModel.isFocused })
+				?? paneViews.first
+			for pane in paneViews {
+				let isTarget = (pane === targetPane)
+				pane.isHidden = !isTarget
+				pane.setHTML5FullScreen(isTarget)
+				if isTarget && pane.frame != containerBounds {
+					pane.frame = containerBounds
+				}
+			}
+			for divider in splitDividerViews {
+				divider.isHidden = true
+			}
+			return
+		}
+		for pane in paneViews {
+			if pane.isHidden { pane.isHidden = false }
+			pane.setHTML5FullScreen(false)
+		}
+		for divider in splitDividerViews where divider.isHidden {
+			divider.isHidden = false
+		}
 		let totalWidth = containerBounds.width
 		let totalHeight = containerBounds.height
 		let dividerThickness = StageSplitDividerView.dividerWidth

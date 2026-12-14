@@ -176,6 +176,7 @@ extension BrowserSessionCoordinator {
 				reportStoreError(error, operation: "update navigation URL")
 			}
 		}
+		updateUndockedDevToolsTitle(forTab: tabHandle, url: urlString)
 	}
 
 	func receive(_ event: ri_event) {
@@ -232,8 +233,15 @@ extension BrowserSessionCoordinator {
 			return
 		}
 		if event.type == RI_DEVTOOLS_STATE_CHANGED {
-			updateMainMenuValidation()
-			refresh()
+			handleDevToolsStateChanged(event)
+			return
+		}
+		if event.type == RI_DEVTOOLS_ACTIVATE_REQUESTED {
+			handleDevToolsActivateRequested(event)
+			return
+		}
+		if event.type == RI_FULLSCREEN_CHANGED {
+			handleFullscreenChanged(event)
 			return
 		}
 		if activeContextMenu?.tab == event.tab {

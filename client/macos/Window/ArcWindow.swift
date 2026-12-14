@@ -83,13 +83,12 @@ final class ArcWindow: NSWindow {
 			return super.performKeyEquivalent(with: event)
 		}
 		if let command = preferences.resolvedCommand(for: event) {
-			if command == .undoWorkspace || command == .redoWorkspace {
-				if let text = firstResponder as? NSText, text.isEditable {
-					return super.performKeyEquivalent(with: event)
-				}
-				if commandDelegate?.shouldRouteKeyEquivalentToWebView(command) == true {
-					return super.performKeyEquivalent(with: event)
-				}
+			if (command == .undoWorkspace || command == .redoWorkspace),
+			   let text = firstResponder as? NSText, text.isEditable {
+				return super.performKeyEquivalent(with: event)
+			}
+			if commandDelegate?.shouldRouteKeyEquivalentToWebView(command) == true {
+				return super.performKeyEquivalent(with: event)
 			}
 			guard commandDelegate?.canPerform(command) == true else {
 				return super.performKeyEquivalent(with: event)

@@ -321,6 +321,10 @@ extension BrowserSessionCoordinator {
 
 	func toggleDevToolsForActiveTab() {
 		guard let handle = state.activeAttachedHandle else { return }
+		if hasDevToolsPanelsAPI {
+			performDevToolsActionForActiveTab(.toggle)
+			return
+		}
 		if isDevToolsOpen(for: handle) {
 			closeDevToolsForActiveTab()
 		} else {
@@ -330,7 +334,9 @@ extension BrowserSessionCoordinator {
 
 	func showDevToolsForActiveTab() {
 		guard let handle = state.activeAttachedHandle else { return }
-		let status = api.pointee.tab_show_devtools?(handle, 1) ?? RI_UNSUPPORTED
+		state.pendingInspectDevToolsHandles.remove(handle)
+		let detached: Int32 = sdkBridge.hasDevToolsHostingAPI ? 0 : 1
+		let status = api.pointee.tab_show_devtools?(handle, detached) ?? RI_UNSUPPORTED
 		report(status, operation: "show devtools")
 		if status == RI_OK {
 			updateMainMenuValidation()
@@ -340,6 +346,7 @@ extension BrowserSessionCoordinator {
 
 	func closeDevToolsForActiveTab() {
 		guard let handle = state.activeAttachedHandle else { return }
+		state.pendingInspectDevToolsHandles.remove(handle)
 		let status = api.pointee.tab_close_devtools?(handle) ?? RI_UNSUPPORTED
 		report(status, operation: "close devtools")
 		if status == RI_OK {
@@ -350,6 +357,7 @@ extension BrowserSessionCoordinator {
 
 	func inspectElementInActiveTab(x: Int32, y: Int32) {
 		guard let handle = state.activeAttachedHandle else { return }
+		state.pendingInspectDevToolsHandles.remove(handle)
 		let status = api.pointee.tab_inspect_element_at?(handle, x, y) ?? RI_UNSUPPORTED
 		report(status, operation: "inspect element")
 	}
@@ -366,12 +374,19 @@ extension BrowserSessionCoordinator {
 
 	func performDevToolsActionForActiveTab(_ action: SDKDevToolsAction) {
 		guard let handle = state.activeAttachedHandle else { return }
+		if action == .inspect {
+			state.pendingInspectDevToolsHandles.insert(handle)
+		} else {
+			state.pendingInspectDevToolsHandles.remove(handle)
+		}
 		if hasDevToolsPanelsAPI {
 			let status = sdkBridge.performDevToolsAction(action, forTab: handle)
 			report(status, operation: "perform devtools action")
 			if status == RI_OK {
 				updateMainMenuValidation()
 				refresh()
+			} else if action == .inspect {
+				state.pendingInspectDevToolsHandles.remove(handle)
 			}
 			return
 		}

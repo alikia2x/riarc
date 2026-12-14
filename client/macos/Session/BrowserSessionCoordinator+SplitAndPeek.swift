@@ -145,10 +145,11 @@ extension BrowserSessionCoordinator {
 			state.pendingNavigations[handle] = url
 		}
 
-		let hostPtr = Unmanaged.passUnretained(layout.stage.peekHostView).toOpaque()
+		let hostPtr = Unmanaged.passUnretained(layout.stage.peekHostView.pageHostView).toOpaque()
 		report(api.pointee.tab_attach?(handle, hostPtr) ?? RI_FAILED, operation: "attach peek tab")
 		_ = api.pointee.tab_set_visible?(handle, 1)
 		_ = api.pointee.tab_focus?(handle)
+		syncDevToolsHostingForStage()
 		syncPeekUI()
 		syncStageOverlays()
 		refresh()
@@ -168,9 +169,11 @@ extension BrowserSessionCoordinator {
 		}
 		scriptTracker.cancelRequests(forTabHandle: peek.handle)
 		sdkBridge.cancelPendingCaptures(forTab: peek.handle)
+		cleanupDevToolsForClosedTab(peek.handle, itemID: nil)
 		state.pendingNavigations.removeValue(forKey: peek.handle)
 		state.activePeek = nil
 		layout.stage.setPeekPresented(false)
+		syncDevToolsHostingForStage()
 		if restoreFocus, let attached = state.activeAttachedHandle {
 			_ = api.pointee.tab_focus?(attached)
 		}
@@ -206,6 +209,7 @@ extension BrowserSessionCoordinator {
 			   !startedURL.isEmpty,
 			   !(startedURL == "about:blank" && !peek.url.isEmpty && peek.url != "about:blank") {
 				peek.url = startedURL
+				updateUndockedDevToolsTitle(forTab: event.tab, url: startedURL)
 			}
 			scriptTracker.cancelRequests(forTabHandle: event.tab)
 			state.activePeek = peek
@@ -217,6 +221,7 @@ extension BrowserSessionCoordinator {
 			   !(finishedURL == "about:blank" && !peek.url.isEmpty && peek.url != "about:blank") {
 				peek.url = finishedURL
 				state.pendingNavigations.removeValue(forKey: event.tab)
+				updateUndockedDevToolsTitle(forTab: event.tab, url: finishedURL)
 			}
 			state.activePeek = peek
 		case RI_TITLE_CHANGED:
@@ -403,9 +408,15 @@ extension BrowserSessionCoordinator {
 		if let favicon = peek.favicon {
 			state.faviconImagesByItemID[newItem.id] = favicon
 		}
+		if state.devtoolsStatesByTabHandle[peek.handle]?.isOpen == true {
+			syncDevToolsExemption(forTab: peek.handle, isOpen: true)
+		}
+		exitHTML5FullScreenIfNeeded(forTab: peek.handle)
 
 		if isTargetSpaceActive {
 			syncStageForActiveSelection()
+		} else {
+			syncDevToolsHostingForStage()
 		}
 		refresh()
 		return state.item(for: newItem.id)
@@ -499,6 +510,10 @@ extension BrowserSessionCoordinator {
 		if let favicon = peek.favicon {
 			state.faviconImagesByItemID[newItem.id] = favicon
 		}
+		if state.devtoolsStatesByTabHandle[peek.handle]?.isOpen == true {
+			syncDevToolsExemption(forTab: peek.handle, isOpen: true)
+		}
+		exitHTML5FullScreenIfNeeded(forTab: peek.handle)
 
 		if commitResult.createdNewGroup {
 			undoStack.record(.createdSplitGroup(group: commitResult.group, memberIDs: [anchorItem.id, newItem.id]))
@@ -1121,6 +1136,7 @@ extension BrowserSessionCoordinator {
 					}
 				}
 				for oldHandle in state.attachedHandles where !targetHandles.contains(oldHandle) {
+					exitHTML5FullScreenIfNeeded(forTab: oldHandle)
 					_ = api.pointee.tab_set_visible?(oldHandle, 0)
 					_ = api.pointee.tab_detach?(oldHandle)
 					state.attachedHandles.remove(oldHandle)
@@ -1132,6 +1148,7 @@ extension BrowserSessionCoordinator {
 				} else {
 					state.activeAttachedHandle = targetHandles.first
 				}
+				syncDevToolsHostingForStage()
 				return
 			}
 		}
@@ -1142,18 +1159,19 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
-	func attachHandleIfNeeded(_ handle: ri_handle, to hostView: NSView) {
+	func attachHandleIfNeeded(_ handle: ri_handle, to hostView: StageWebHostView) {
 		let hostID = ObjectIdentifier(hostView)
 		if state.attachedHandles.contains(handle) && state.attachedHostViewsByHandle[handle] == hostID {
 			return
 		}
-		let viewPtr = Unmanaged.passUnretained(hostView).toOpaque()
+		let viewPtr = Unmanaged.passUnretained(hostView.pageHostView).toOpaque()
 		report(api.pointee.tab_attach?(handle, viewPtr) ?? RI_FAILED, operation: "attach tab")
 		state.attachedHandles.insert(handle)
 		state.attachedHostViewsByHandle[handle] = hostID
 	}
 
 	func detachHandleFromStage(_ handle: ri_handle) {
+		exitHTML5FullScreenIfNeeded(forTab: handle)
 		_ = api.pointee.tab_set_visible?(handle, 0)
 		_ = api.pointee.tab_detach?(handle)
 		state.attachedHandles.remove(handle)
@@ -1161,9 +1179,13 @@ extension BrowserSessionCoordinator {
 		if state.activeAttachedHandle == handle {
 			state.activeAttachedHandle = nil
 		}
+		syncDevToolsHostingForStage()
 	}
 
 	func detachAllStageHandles() {
+		if let fsHandle = state.fullscreenTabHandle, fsHandle != state.activePeekTabHandle {
+			exitHTML5FullScreen(forTab: fsHandle)
+		}
 		for handle in state.attachedHandles {
 			_ = api.pointee.tab_set_visible?(handle, 0)
 			_ = api.pointee.tab_detach?(handle)
@@ -1175,6 +1197,7 @@ extension BrowserSessionCoordinator {
 		state.attachedHandles.removeAll()
 		state.attachedHostViewsByHandle.removeAll()
 		state.activeAttachedHandle = nil
+		syncDevToolsHostingForStage()
 	}
 
 	func ensureLiveHandle(for item: SidebarItemRecord) -> ri_handle? {
