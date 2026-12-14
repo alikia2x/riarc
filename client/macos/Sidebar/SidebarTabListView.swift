@@ -221,12 +221,20 @@ struct SidebarTabRowView: View {
 		showsPinnedRenameHint ? 42 : SidebarAppearance.rowHeight
 	}
 
+	static func shouldShowTrailingActionButton(
+		isHovered: Bool,
+		isRenaming: Bool,
+		isSplitDropTarget: Bool
+	) -> Bool {
+		isHovered && !isRenaming && !isSplitDropTarget
+	}
+
 	private var showsTrailingActionButton: Bool {
-		guard !isRenaming && !isSplitDropTarget else { return false }
-		if isPinned {
-			return hovered || showsPinnedRenameHint
-		}
-		return hovered || isHighlightedActive
+		Self.shouldShowTrailingActionButton(
+			isHovered: hovered,
+			isRenaming: isRenaming,
+			isSplitDropTarget: isSplitDropTarget
+		)
 	}
 
 	private var canMute: Bool {
@@ -322,7 +330,7 @@ struct SidebarTabRowView: View {
 				}
 			}
 			.padding(.leading, isSplitDropTarget ? 7 : (10 + CGFloat(node.depth) * SidebarAppearance.folderIndentWidth))
-			.padding(.trailing, isSplitDropTarget ? 7 : (showsTrailingActionButton ? 4 : 12))
+			.padding(.trailing, isSplitDropTarget ? 7 : (showsTrailingActionButton ? 6 : 12))
 			.frame(maxWidth: .infinity)
 			.frame(height: isSplitDropTarget ? rowHeight - 4 : rowHeight)
 			.background(
@@ -383,12 +391,12 @@ struct SidebarTabRowView: View {
 						.transition(.opacity)
 					}
 				} else {
-					SidebarActiveTabCloseButton(
+					SidebarIconButton(
+						symbol: "xmark",
+						label: "Close Tab",
 						foreground: isHighlightedActive ? colors.activeTabSecondaryText : colors.closeIcon,
-						restingFill: (isHighlightedActive && !colors.isDark)
-							? NSColor(white: 0.0, alpha: 0.065)
-							: .clear,
-						hoverFill: colors.closeHover
+						hoverFill: colors.closeHover,
+						symbolSize: 11
 					) {
 						model.closeItem(id: node.id)
 					}
@@ -513,35 +521,6 @@ struct SidebarTabRowView: View {
 
 	private func cancelRename() {
 		isRenaming = false
-	}
-}
-
-private struct SidebarActiveTabCloseButton: View {
-	let foreground: NSColor
-	let restingFill: NSColor
-	let hoverFill: NSColor
-	let action: () -> Void
-	@Environment(\.accessibilityReduceMotion) private var reduceMotion
-	@State private var hovered = false
-
-	var body: some View {
-		Button(action: action) {
-			Image(systemName: "xmark")
-				.font(.system(size: 11, weight: .medium))
-				.foregroundColor(Color(nsColor: foreground))
-				.frame(width: 22, height: 22)
-				.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-		}
-		.buttonStyle(PlainButtonStyle())
-		.focusable(false)
-		.background(
-			RoundedRectangle(cornerRadius: 6, style: .continuous)
-				.fill(Color(nsColor: hovered ? hoverFill : restingFill))
-		)
-		.onHover { hovered = $0 }
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
-		.help("Close Tab")
-		.accessibilityLabel(Text("Close Tab"))
 	}
 }
 

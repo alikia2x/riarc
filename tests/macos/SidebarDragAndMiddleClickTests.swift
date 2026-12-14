@@ -37,7 +37,9 @@ private final class DragAndMiddleClickDelegateSpy: SidebarActionDelegate {
 
 enum SidebarDragAndMiddleClickTests {
 	static func runAll() {
+		testActiveTabTrailingCloseButtonRemainsHoverOnly()
 		testFavoritesGridDeterministicSlotFramesAndReflow()
+		testFavoritesGridOneTwoThreeFourColumnLayoutAndDropTargeting()
 		testSynchronousInProcessDropAndEmptyFavoritesTopEdgeReveal()
 		testMorphingDragOverlayStylesAndMetrics()
 		testHorizontalRightHalfSplitTargetingOnSingleTabs()
@@ -74,6 +76,90 @@ enum SidebarDragAndMiddleClickTests {
 			todayNodes: today,
 			animated: false
 		)
+	}
+
+	static func testActiveTabTrailingCloseButtonRemainsHoverOnly() {
+		precondition(
+			!SidebarTabRowView.shouldShowTrailingActionButton(isHovered: false, isRenaming: false, isSplitDropTarget: false),
+			"unhovered tab row (including the active Today tab) must not show a permanent trailing close button"
+		)
+		precondition(
+			SidebarTabRowView.shouldShowTrailingActionButton(isHovered: true, isRenaming: false, isSplitDropTarget: false),
+			"hovered tab row must show its trailing action button"
+		)
+		precondition(
+			!SidebarTabRowView.shouldShowTrailingActionButton(isHovered: true, isRenaming: true, isSplitDropTarget: false),
+			"tab row must hide its trailing action button while renaming"
+		)
+		precondition(
+			!SidebarTabRowView.shouldShowTrailingActionButton(isHovered: true, isRenaming: false, isSplitDropTarget: true),
+			"tab row must hide its trailing action button while showing a split drop preview"
+		)
+
+		let window = NSWindow(
+			contentRect: NSRect(x: 0, y: 0, width: 320, height: 640),
+			styleMask: [.titled, .closable],
+			backing: .buffered,
+			defer: false
+		)
+		let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 260, height: 640))
+		window.contentView = sidebar
+
+		let pinnedTab = SidebarTreeNode(
+			id: UUID(),
+			kind: .tab,
+			title: "Pinned Live",
+			urlString: "https://pinned.example/",
+			isLive: true,
+			section: .pinned
+		)
+		let activeToday = SidebarTreeNode(
+			id: UUID(),
+			kind: .tab,
+			title: "Active Today",
+			urlString: "https://active.example/",
+			isLive: true,
+			section: .today
+		)
+		let inactiveToday = SidebarTreeNode(
+			id: UUID(),
+			kind: .tab,
+			title: "Inactive Today",
+			urlString: "https://inactive.example/",
+			isLive: true,
+			section: .today
+		)
+		let space = makeSpace()
+		sidebar.update(
+			SidebarSnapshot(
+				activeItemID: activeToday.id,
+				hasActiveLiveTab: true,
+				activeSpace: space,
+				activeSpaceID: space.id,
+				favorites: [],
+				pinnedNodes: [pinnedTab],
+				todayNodes: [activeToday, inactiveToday],
+				animated: false
+			)
+		)
+		sidebar.model.showPinnedRenameHint(for: pinnedTab.id, duration: 5.0)
+		sidebar.layoutSubtreeIfNeeded()
+		window.layoutIfNeeded()
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+		sidebar.layoutSubtreeIfNeeded()
+
+		func hasMiddleClickTarget(for itemID: UUID, in view: NSView) -> Bool {
+			if let target = view as? SidebarMiddleClickTargetView, target.itemID == itemID {
+				return true
+			}
+			return view.subviews.contains { hasMiddleClickTarget(for: itemID, in: $0) }
+		}
+		precondition(
+			hasMiddleClickTarget(for: activeToday.id, in: sidebar)
+				&& hasMiddleClickTarget(for: pinnedTab.id, in: sidebar),
+			"both active Today tab and pinned tab rows must mount cleanly"
+		)
+		sidebar.model.clearPinnedRenameHint(for: pinnedTab.id)
 	}
 
 	static func testFavoritesGridDeterministicSlotFramesAndReflow() {
@@ -119,6 +205,255 @@ enum SidebarDragAndMiddleClickTests {
 		)
 		precondition(resolved == .endOfSection(.favorite, parentFolderID: nil),
 		             "dropping into the 7th slot of a 6-item grid must append cleanly")
+	}
+
+	static func testFavoritesGridOneTwoThreeFourColumnLayoutAndDropTargeting() {
+		// 1. Width-based column capacity across all 4 column tiers (1, 2, 3, 4)
+		precondition(SidebarFavoritesGridView.columnCount(for: 100) == 1,
+		             "ultra-narrow Favorites container (<120pt) must fall back to 1 column")
+		precondition(SidebarFavoritesGridView.columnCount(for: 170) == 2,
+		             "narrow Favorites container (170pt) must use 2 columns")
+		let minSidebarInnerWidth = SidebarPresentation.minimumWidth - ArcLayoutContainerView.stageInset
+			- SidebarFavoritesGridView.horizontalPadding * 2
+		precondition(SidebarFavoritesGridView.columnCount(for: minSidebarInnerWidth) == 2,
+		             "minimum sidebar width (\(minSidebarInnerWidth)pt grid) must cleanly drop to 2 columns")
+		precondition(SidebarFavoritesGridView.columnCount(for: 220) == 3)
+		precondition(SidebarFavoritesGridView.columnCount(for: 252) == 3)
+		precondition(SidebarFavoritesGridView.columnCount(for: 285) == 4)
+		precondition(SidebarFavoritesGridView.columnCount(for: 392) == 4)
+
+		// 2. Item-count + width column matrix across 1/2/3/4 columns
+		for count in 1...8 {
+			precondition(SidebarFavoritesGridView.columnCount(for: count, containerWidth: 100) == 1,
+			             "ultra-narrow width must keep 1 column for count \(count)")
+		}
+		precondition(SidebarFavoritesGridView.columnCount(for: 1, containerWidth: minSidebarInnerWidth) == 1)
+		for count in 2...8 {
+			precondition(SidebarFavoritesGridView.columnCount(for: count, containerWidth: minSidebarInnerWidth) == 2,
+			             "narrow sidebar width must cap Favorites at 2 columns for count \(count)")
+		}
+
+		// Standard sidebar width (240pt): 1 -> 1, 2 -> 2, 3 -> 3, 4 -> 2 (2x2), 5..6 -> 3, 7..8 -> 4
+		precondition(SidebarFavoritesGridView.columnCount(for: 1, containerWidth: 240) == 1)
+		precondition(SidebarFavoritesGridView.columnCount(for: 2, containerWidth: 240) == 2)
+		precondition(SidebarFavoritesGridView.columnCount(for: 3, containerWidth: 240) == 3)
+		precondition(SidebarFavoritesGridView.columnCount(for: 4, containerWidth: 240) == 2,
+		             "4 favorites at standard width must form a balanced 2x2 grid")
+		precondition(SidebarFavoritesGridView.columnCount(for: 5, containerWidth: 240) == 3)
+		precondition(SidebarFavoritesGridView.columnCount(for: 6, containerWidth: 240) == 3)
+		precondition(SidebarFavoritesGridView.columnCount(for: 7, containerWidth: 240) == 4)
+		precondition(SidebarFavoritesGridView.columnCount(for: 8, containerWidth: 240) == 4)
+
+		// Wide sidebar width (310pt): 1 -> 1, 2 -> 2, 3 -> 3, 4..8 -> 4
+		precondition(SidebarFavoritesGridView.columnCount(for: 1, containerWidth: 310) == 1)
+		precondition(SidebarFavoritesGridView.columnCount(for: 2, containerWidth: 310) == 2)
+		precondition(SidebarFavoritesGridView.columnCount(for: 3, containerWidth: 310) == 3)
+		precondition(SidebarFavoritesGridView.columnCount(for: 4, containerWidth: 310) == 4)
+		precondition(SidebarFavoritesGridView.columnCount(for: 6, containerWidth: 310) == 4)
+
+		// 3. Geometry & zero-overlap invariants across counts 1..12 and widths spanning 1/2/3/4 columns
+		let widths: [CGFloat] = [100, minSidebarInnerWidth, 220, 252, 310]
+		for width in widths {
+			for count in 1...12 {
+				let frames = SidebarFavoritesGridView.slotFrames(count: count, containerWidth: width)
+				let totalHeight = SidebarFavoritesGridView.gridHeight(for: count, containerWidth: width)
+				precondition(frames.count == count)
+				for i in 0..<frames.count {
+					precondition(frames[i].minX >= -0.01 && frames[i].maxX <= width + 0.01)
+					precondition(frames[i].minY >= -0.01 && frames[i].maxY <= totalHeight + 0.01)
+					for j in (i + 1)..<frames.count {
+						precondition(!frames[i].intersects(frames[j]),
+						             "favorite tiles must never overlap for count=\(count), width=\(width)")
+					}
+				}
+			}
+		}
+
+		// 4. 1-col -> 2-col drag reflow (standard width) and 1-col vertical drop targeting (ultra-narrow)
+		let fav0 = SidebarFavoriteItem(id: UUID(), title: "Zero", urlString: "https://zero.example/")
+		let fav1 = SidebarFavoriteItem(id: UUID(), title: "One", urlString: "https://one.example/")
+		let fav2 = SidebarFavoriteItem(id: UUID(), title: "Two", urlString: "https://two.example/")
+		let fav3 = SidebarFavoriteItem(id: UUID(), title: "Three", urlString: "https://three.example/")
+		let externalID = UUID()
+
+		// 1 favorite -> dragging a 2nd tab onto left/right halves resolves .before(fav0) and .endOfSection
+		let twoSlotFrames = SidebarFavoritesGridView.slotFrames(count: 2, containerWidth: 240)
+		precondition(twoSlotFrames[0].minY == 0 && twoSlotFrames[1].minY == 0)
+		precondition(
+			SidebarFavoritesGridView.dropTarget(
+				at: CGPoint(x: twoSlotFrames[0].midX, y: twoSlotFrames[0].midY),
+				containerWidth: 240,
+				favorites: [fav0],
+				draggedItemID: externalID
+			) == .before(fav0.id)
+		)
+		precondition(
+			SidebarFavoritesGridView.dropTarget(
+				at: CGPoint(x: twoSlotFrames[1].midX, y: twoSlotFrames[1].midY),
+				containerWidth: 240,
+				favorites: [fav0],
+				draggedItemID: externalID
+			) == .endOfSection(.favorite, parentFolderID: nil)
+		)
+
+		// Ultra-narrow 1-column vertical stacking: top/bottom slot hit-testing (including symmetric gap midpoint)
+		let verticalFrames = SidebarFavoritesGridView.slotFrames(count: 2, containerWidth: 100)
+		precondition(abs(verticalFrames[0].width - 100) < 0.01 && abs(verticalFrames[1].width - 100) < 0.01)
+		precondition(verticalFrames[1].minY > verticalFrames[0].maxY)
+		precondition(
+			SidebarFavoritesGridView.dropTarget(
+				at: CGPoint(x: 50, y: verticalFrames[0].midY),
+				containerWidth: 100,
+				favorites: [fav0],
+				draggedItemID: externalID
+			) == .before(fav0.id)
+		)
+		precondition(
+			SidebarFavoritesGridView.dropTarget(
+				at: CGPoint(x: 50, y: verticalFrames[1].midY),
+				containerWidth: 100,
+				favorites: [fav0],
+				draggedItemID: externalID
+			) == .endOfSection(.favorite, parentFolderID: nil)
+		)
+
+		// 3 favorites -> dragging a 4th tab expands 3x1 -> 2x2 and every slot center maps deterministically
+		let fourSlotFrames = SidebarFavoritesGridView.slotFrames(count: 4, containerWidth: 240)
+		precondition(fourSlotFrames[0].minY == 0 && fourSlotFrames[1].minY == 0)
+		precondition(fourSlotFrames[2].minY > 0 && fourSlotFrames[3].minY == fourSlotFrames[2].minY)
+		let expectedTargets: [SidebarDropTarget] = [
+			.before(fav0.id),
+			.before(fav1.id),
+			.before(fav2.id),
+			.endOfSection(.favorite, parentFolderID: nil)
+		]
+		for (index, rect) in fourSlotFrames.enumerated() {
+			let resolved = SidebarFavoritesGridView.dropTarget(
+				at: CGPoint(x: rect.midX, y: rect.midY),
+				containerWidth: 240,
+				favorites: [fav0, fav1, fav2],
+				draggedItemID: externalID
+			)
+			precondition(resolved == expectedTargets[index],
+			             "2x2 slot \(index) must map to \(expectedTargets[index]), got \(resolved)")
+		}
+
+		// 4 favorites (2x2) -> dragging a 5th tab reflows to 3x2 without changing 2-row height
+		let fourHeight = SidebarFavoritesGridView.gridHeight(for: 4, containerWidth: 240)
+		let fiveHeight = SidebarFavoritesGridView.gridHeight(for: 5, containerWidth: 240)
+		precondition(abs(fourHeight - fiveHeight) < 0.01,
+		             "reflowing from 2x2 (4 items) to 3x2 (5 items) must preserve 2-row grid height")
+
+		// Reordering within a 2x2 grid keeps dragged item identity intact
+		let reorderedSlots = SidebarFavoritesGridView.displaySlots(
+			favorites: [fav0, fav1, fav2, fav3],
+			draggedItemID: fav0.id,
+			dropTarget: .before(fav3.id)
+		)
+		precondition(reorderedSlots.map(\.id) == [fav1.id.uuidString, fav2.id.uuidString, fav0.id.uuidString, fav3.id.uuidString])
+
+		// 5. Morphing drag overlay reflects 1/2/3/4 column widths cleanly
+		let oneColDragged = SidebarMorphingDragOverlayView.metrics(
+			for: .favoriteTile, sidebarWidth: 240, favoriteCount: 1, isDraggedFavorite: true
+		)
+		let twoColTarget = SidebarMorphingDragOverlayView.metrics(
+			for: .favoriteTile, sidebarWidth: 240, favoriteCount: 1, isDraggedFavorite: false
+		)
+		let threeColTarget = SidebarMorphingDragOverlayView.metrics(
+			for: .favoriteTile, sidebarWidth: 240, favoriteCount: 2, isDraggedFavorite: false
+		)
+		let fourColTarget = SidebarMorphingDragOverlayView.metrics(
+			for: .favoriteTile, sidebarWidth: 240, favoriteCount: 6, isDraggedFavorite: false
+		)
+		precondition(
+			oneColDragged.width > twoColTarget.width
+				&& twoColTarget.width > threeColTarget.width
+				&& threeColTarget.width > fourColTarget.width,
+			"favorite drag preview width must scale monotonically across 1 -> 2 -> 3 -> 4 columns"
+		)
+
+		// 6. Live hosted SidebarContainerView renders 1/2/3/4 column tile geometries accurately
+		let window = NSWindow(
+			contentRect: NSRect(x: 0, y: 0, width: 420, height: 640),
+			styleMask: [.titled, .closable],
+			backing: .buffered,
+			defer: false
+		)
+		let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 272, height: 640))
+		window.contentView = sidebar
+
+		func findFavoriteFrame(for itemID: UUID, in view: NSView) -> NSRect? {
+			if let target = view as? SidebarMiddleClickTargetView, target.itemID == itemID {
+				return target.convert(target.bounds, to: sidebar)
+			}
+			for subview in view.subviews {
+				if let found = findFavoriteFrame(for: itemID, in: subview) {
+					return found
+				}
+			}
+			return nil
+		}
+
+		func layoutFavorites(_ items: [SidebarFavoriteItem], sidebarWidth: CGFloat) -> [NSRect] {
+			sidebar.frame = NSRect(x: 0, y: 0, width: sidebarWidth, height: 640)
+			sidebar.update(makeSnapshot(favorites: items))
+			sidebar.layoutSubtreeIfNeeded()
+			window.layoutIfNeeded()
+			RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.06))
+			sidebar.layoutSubtreeIfNeeded()
+			return items.compactMap { findFavoriteFrame(for: $0.id, in: sidebar) }
+		}
+
+		let allFavs = (0..<7).map { idx in
+			SidebarFavoriteItem(id: UUID(), title: "Fav \(idx)", urlString: "https://fav\(idx).example/", isLive: true)
+		}
+
+		// Standard width (272pt sidebar -> 252pt inner grid): 1 -> 1 col, 2 -> 2 cols, 3 -> 3 cols, 4 -> 2x2, 7 -> 4x2
+		let liveOne = layoutFavorites(Array(allFavs.prefix(1)), sidebarWidth: 272)
+		precondition(liveOne.count == 1 && abs(liveOne[0].width - 252) < 2.0,
+		             "1 favorite must render full-width 1 column (got \(liveOne))")
+
+		let liveTwo = layoutFavorites(Array(allFavs.prefix(2)), sidebarWidth: 272)
+		precondition(liveTwo.count == 2 && abs(liveTwo[0].minY - liveTwo[1].minY) < 1.0 && abs(liveTwo[0].width - 122) < 2.0,
+		             "2 favorites must render side-by-side in 2 columns (got \(liveTwo))")
+
+		let liveThree = layoutFavorites(Array(allFavs.prefix(3)), sidebarWidth: 272)
+		precondition(liveThree.count == 3 && abs(liveThree[0].minY - liveThree[2].minY) < 1.0,
+		             "3 favorites must render in a single 3-column row (got \(liveThree))")
+
+		let liveFour = layoutFavorites(Array(allFavs.prefix(4)), sidebarWidth: 272)
+		precondition(
+			liveFour.count == 4
+				&& abs(liveFour[0].minY - liveFour[1].minY) < 1.0
+				&& abs(liveFour[2].minY - liveFour[3].minY) < 1.0
+				&& abs(liveFour[0].minY - liveFour[2].minY) > 40,
+			"4 favorites at standard width must render as a 2x2 grid (got \(liveFour))"
+		)
+
+		let liveSeven = layoutFavorites(allFavs, sidebarWidth: 272)
+		precondition(
+			liveSeven.count == 7
+				&& abs(liveSeven[0].minY - liveSeven[3].minY) < 1.0
+				&& abs(liveSeven[4].minY - liveSeven[6].minY) < 1.0
+				&& abs(liveSeven[0].minY - liveSeven[4].minY) > 40,
+			"7 favorites at standard width must render as a 4x2 grid (got \(liveSeven))"
+		)
+
+		// Narrow width (212pt sidebar = minimumWidth 220 - 8 inset -> 192pt grid): 6 favorites must drop to 2 columns
+		let liveNarrowSix = layoutFavorites(Array(allFavs.prefix(6)), sidebarWidth: 212)
+		precondition(
+			liveNarrowSix.count == 6
+				&& abs(liveNarrowSix[0].minY - liveNarrowSix[1].minY) < 1.0
+				&& abs(liveNarrowSix[0].minY - liveNarrowSix[2].minY) > 40,
+			"6 favorites at narrowest sidebar width must drop to 2 columns (got \(liveNarrowSix))"
+		)
+
+		// Wide width (340pt sidebar -> 320pt grid): 4 favorites must expand to 4x1
+		let liveWideFour = layoutFavorites(Array(allFavs.prefix(4)), sidebarWidth: 340)
+		precondition(
+			liveWideFour.count == 4 && abs(liveWideFour[0].minY - liveWideFour[3].minY) < 1.0,
+			"4 favorites at wide sidebar width must render in a single 4-column row (got \(liveWideFour))"
+		)
 	}
 
 	static func testSynchronousInProcessDropAndEmptyFavoritesTopEdgeReveal() {

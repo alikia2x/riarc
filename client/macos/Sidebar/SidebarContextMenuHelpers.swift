@@ -406,15 +406,16 @@ struct SidebarMorphingDragOverlayView: View {
 				cornerRadius: SidebarAppearance.rowRadius
 			)
 		case .favoriteTile:
-			let gridWidth = max(120, clampedSidebarWidth - SidebarFavoritesGridView.horizontalPadding * 2)
+			let gridWidth = max(1, clampedSidebarWidth - SidebarFavoritesGridView.horizontalPadding * 2)
 			let slotCount = max(1, favoriteCount + (isDraggedFavorite ? 0 : 1))
 			let columns = favoriteCount == 0
 				? SidebarFavoritesGridView.columnCount(for: gridWidth)
 				: SidebarFavoritesGridView.columnCount(for: slotCount, containerWidth: gridWidth)
 			let spacing = SidebarAppearance.favoriteGridSpacing
 			let rawTileWidth = (gridWidth - CGFloat(max(0, columns - 1)) * spacing) / CGFloat(max(1, columns))
+			let maxPreviewWidth: CGFloat = favoriteCount == 0 ? 78 : gridWidth
 			return SidebarMorphingDragPreviewMetrics(
-				width: max(48, min(78, rawTileWidth)),
+				width: max(48, min(maxPreviewWidth, rawTileWidth)),
 				height: SidebarAppearance.favoriteTileHeight,
 				cornerRadius: SidebarAppearance.favoriteTileRadius
 			)

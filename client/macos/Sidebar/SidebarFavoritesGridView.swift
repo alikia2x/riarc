@@ -24,6 +24,9 @@ struct SidebarFavoritesGridView: View {
 	static let gridColumnCount = 3
 	static let horizontalPadding: CGFloat = 10
 	static let bottomPadding: CGFloat = 8
+	static let oneColumnMaxWidth: CGFloat = 120
+	static let twoColumnMaxWidth: CGFloat = 200
+	static let fourColumnMinWidth: CGFloat = 285
 
 	static func slotFrames(count: Int, containerWidth: CGFloat) -> [CGRect] {
 		guard count > 0 else { return [] }
@@ -53,10 +56,13 @@ struct SidebarFavoritesGridView: View {
 	}
 
 	static func columnCount(for containerWidth: CGFloat) -> Int {
-		if containerWidth < 190 {
+		if containerWidth < oneColumnMaxWidth {
+			return 1
+		}
+		if containerWidth < twoColumnMaxWidth {
 			return 2
 		}
-		if containerWidth >= 285 {
+		if containerWidth >= fourColumnMinWidth {
 			return 4
 		}
 		return gridColumnCount
@@ -64,21 +70,23 @@ struct SidebarFavoritesGridView: View {
 
 	static func columnCount(for itemCount: Int, containerWidth: CGFloat) -> Int {
 		guard itemCount > 0 else { return 1 }
-		if itemCount == 1 {
+		let widthCapacity = columnCount(for: containerWidth)
+		if widthCapacity == 1 || itemCount == 1 {
 			return 1
 		}
-		if itemCount == 2 {
+		if widthCapacity == 2 || itemCount == 2 {
 			return 2
 		}
-		let maxColumns: Int
-		if containerWidth < 190 {
-			maxColumns = 2
-		} else if containerWidth >= 285 || itemCount >= 7 {
-			maxColumns = 4
-		} else {
-			maxColumns = gridColumnCount
+		if widthCapacity == 3 {
+			if itemCount == 4 {
+				return 2
+			}
+			if itemCount >= 7 {
+				return 4
+			}
+			return min(itemCount, gridColumnCount)
 		}
-		return min(itemCount, maxColumns)
+		return min(itemCount, widthCapacity)
 	}
 
 	static func dropTarget(
@@ -96,7 +104,7 @@ struct SidebarFavoritesGridView: View {
 		let spacing = SidebarAppearance.favoriteGridSpacing
 		let rowStride = SidebarAppearance.favoriteTileHeight + spacing
 		let colStride = max(1, (containerWidth + spacing) / CGFloat(columns))
-		let row = max(0, Int(floor(location.y / rowStride)))
+		let row = max(0, Int(floor((location.y + spacing / 2) / rowStride)))
 		let col = max(0, min(columns - 1, Int(floor((location.x + spacing / 2) / colStride))))
 		let slotIndex = max(0, min(remaining.count, row * columns + col))
 		if slotIndex < remaining.count {
@@ -170,8 +178,16 @@ struct SidebarFavoritesGridView: View {
 		)
 	}
 
+	private var allowsGridAnimation: Bool {
+		!reduceMotion && (model.snapshot.animated || model.hasActiveDrag)
+	}
+
 	private var gridAnimationState: String {
 		"\(columnCount)|" + slots.map(\.id).joined(separator: ",")
+	}
+
+	private var containerAnimationState: String {
+		"\(model.shouldShowEmptyFavoritesDropZone)|\(model.favorites.isEmpty)"
 	}
 
 	var body: some View {
@@ -245,7 +261,7 @@ struct SidebarFavoritesGridView: View {
 						.frame(maxWidth: .infinity, alignment: .topLeading)
 						.frame(height: totalHeight, alignment: .topLeading)
 						.animation(
-							reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84),
+							allowsGridAnimation ? .spring(response: 0.28, dampingFraction: 0.84) : nil,
 							value: gridAnimationState
 						)
 					}
@@ -257,20 +273,21 @@ struct SidebarFavoritesGridView: View {
 					of: [SidebarViewModel.dragType],
 					delegate: FavoriteGridDropDelegate(model: model, containerWidth: containerWidth)
 				)
-				.background(
-					GeometryReader { proxy in
-						Color.clear
-							.onAppear { containerWidth = max(1, proxy.size.width - Self.horizontalPadding * 2) }
-							.onValueChange(of: proxy.size.width) { newWidth in
-								containerWidth = max(1, newWidth - Self.horizontalPadding * 2)
-							}
-					}
-				)
 			}
 		}
+		.frame(maxWidth: .infinity)
+		.background(
+			GeometryReader { proxy in
+				Color.clear
+					.onAppear { containerWidth = max(1, proxy.size.width - Self.horizontalPadding * 2) }
+					.onValueChange(of: proxy.size.width) { newWidth in
+						containerWidth = max(1, newWidth - Self.horizontalPadding * 2)
+					}
+			}
+		)
 		.animation(
-			reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84),
-			value: model.shouldShowEmptyFavoritesDropZone
+			allowsGridAnimation ? .spring(response: 0.28, dampingFraction: 0.84) : nil,
+			value: containerAnimationState
 		)
 	}
 }
