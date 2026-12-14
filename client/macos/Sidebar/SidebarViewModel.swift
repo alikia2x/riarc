@@ -508,7 +508,8 @@ final class SidebarViewModel: ObservableObject {
 	static let dragType = UTType(exportedAs: "org.riarc.sidebar-item", conformingTo: .data)
 
 	weak var delegate: SidebarActionDelegate?
-	@Published private(set) var snapshot = SidebarSnapshot()
+	private(set) var snapshot = SidebarSnapshot()
+	private(set) var snapshotUpdateCount: Int = 0
 	@Published var dropTarget: SidebarDropTarget?
 	@Published var selectedLibraryTab: SidebarLibraryTab = .archives
 	@Published var isLibraryPresented = false {
@@ -781,11 +782,17 @@ final class SidebarViewModel: ObservableObject {
 		}
 	}
 
+	func updateLoadProgressOnly(_ progress: Double) {
+		snapshot.loadProgress = progress
+	}
+
 	func update(_ snapshot: SidebarSnapshot) {
 		let previousHistoryToken = self.snapshot.historyPresentationToken
 		let previousDownloadsToken = self.snapshot.downloadsPresentationToken
 		let previousLibraryToken = self.snapshot.libraryPresentationToken
 		let previousSpaceID = self.snapshot.activeSpaceID
+		objectWillChange.send()
+		snapshotUpdateCount &+= 1
 		self.snapshot = snapshot
 		rebuildMenuCaches(for: snapshot)
 		if snapshot.historyPresentationToken > previousHistoryToken {

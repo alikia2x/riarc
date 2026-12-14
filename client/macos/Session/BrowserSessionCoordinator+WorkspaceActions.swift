@@ -31,6 +31,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	func deleteProfile(_ profileID: UUID) throws {
+		let engineKeyToDelete = state.snapshot.profiles.first(where: { $0.id == profileID })?.engineKey
 		let previousActiveSpaceID = state.activeSpace?.id
 		if isAnyOmnibarOpen {
 			commandBarDismiss()
@@ -54,10 +55,19 @@ extension BrowserSessionCoordinator {
 		for (recordID, trackedProfileID) in state.downloadProfileIDsByRecordID where trackedProfileID == profileID {
 			profileDownloadIDs.insert(recordID)
 		}
+		for (recordID, pending) in pendingThrottledDownloads where pending.record.profileID == profileID {
+			profileDownloadIDs.insert(recordID)
+		}
 		for recordID in profileDownloadIDs {
+			pendingThrottledDownloads.removeValue(forKey: recordID)
+			lastDownloadFlushAtByRecordID.removeValue(forKey: recordID)
 			state.downloadTabItemIDsByRecordID.removeValue(forKey: recordID)
 			state.downloadProfileIDsByRecordID.removeValue(forKey: recordID)
 			state.dismissedStackDownloadIDs.remove(recordID)
+		}
+		if pendingThrottledDownloads.isEmpty {
+			downloadFlushTimer?.invalidate()
+			downloadFlushTimer = nil
 		}
 		for (sdkID, recordID) in state.downloadRecordIDsBySDKID where profileDownloadIDs.contains(recordID) {
 			state.downloadRecordIDsBySDKID.removeValue(forKey: sdkID)
@@ -80,6 +90,12 @@ extension BrowserSessionCoordinator {
 		state.readyProfileIDs.remove(profileID)
 
 		try store.deleteProfile(id: profileID)
+		if let engineKeyToDelete, !engineKeyToDelete.isEmpty, sdkBridge.hasProfileDeleteDataAPI {
+			let deleteStatus = sdkBridge.deleteProfileData(profileKey: engineKeyToDelete)
+			if deleteStatus != RI_UNSUPPORTED {
+				report(deleteStatus, operation: "delete profile data directory")
+			}
+		}
 		try reloadSnapshot(refreshing: .all)
 		if state.activeSpace?.id != previousActiveSpaceID, let nextSpace = state.activeSpace {
 			activateSpaceContext(nextSpace)

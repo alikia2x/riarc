@@ -55,7 +55,10 @@ extension BrowserSessionCoordinator {
 	}
 
 	func removeDownload(_ id: UUID) {
+		flushPendingDownloadUpdates(performRefresh: false)
 		guard let record = state.snapshot.downloads.first(where: { $0.id == id }) else { return }
+		pendingThrottledDownloads.removeValue(forKey: id)
+		lastDownloadFlushAtByRecordID.removeValue(forKey: id)
 		if record.state == .inProgress {
 			if let sdkID = record.sdkDownloadID, state.downloadRecordIDsBySDKID[sdkID] == id {
 				state.markSDKDownloadRemoved(sdkID)
@@ -84,6 +87,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	func clearCompletedDownloads() {
+		flushPendingDownloadUpdates(performRefresh: false)
 		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else { return }
 		let survivingActiveIDs = Set(
 			state.snapshot.downloads
@@ -533,6 +537,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	func showDownloadsView() {
+		flushPendingDownloadUpdates(performRefresh: false)
 		try? reloadSnapshot(refreshing: [.downloads])
 		state.downloadsPresentationToken &+= 1
 		refresh()

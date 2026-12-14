@@ -1,5 +1,4 @@
 import AppKit
-import ObjectiveC
 import UniformTypeIdentifiers
 
 enum DeveloperModeScopeKey: Hashable, Sendable {
@@ -88,6 +87,8 @@ final class DeveloperModeAndCaptureController {
 
 	var captureStagingDirectory: URL = FileManager.default.temporaryDirectory
 		.appendingPathComponent("RiArc-Captures", isDirectory: true)
+	var maxRetainedStagedCaptures: Int = 10
+	private var stagedCaptureFileOrder: [URL] = []
 
 	func isEnabled(for scope: DeveloperModeScopeKey) -> Bool {
 		enabledScopes.contains(scope)
@@ -112,14 +113,18 @@ final class DeveloperModeAndCaptureController {
 	}
 
 	func stagePNGForSharing(_ pngData: Data, kind: PageCaptureKind, urlString: String?, timestamp: Date) -> URL? {
-		let fileName = Self.suggestedFilename(kind: kind, urlString: urlString, timestamp: timestamp)
+		let baseFileName = Self.suggestedFilename(kind: kind, urlString: urlString, timestamp: timestamp)
+		let fm = FileManager.default
 		do {
-			try FileManager.default.createDirectory(
+			try fm.createDirectory(
 				at: captureStagingDirectory,
 				withIntermediateDirectories: true
 			)
-			let fileURL = captureStagingDirectory.appendingPathComponent(fileName)
+			let fileURL = uniqueStagedFileURL(baseFileName: baseFileName, in: captureStagingDirectory)
 			try pngData.write(to: fileURL, options: .atomic)
+			stagedCaptureFileOrder.removeAll { $0.standardizedFileURL == fileURL.standardizedFileURL }
+			stagedCaptureFileOrder.append(fileURL)
+			pruneStagedCaptures(maxFiles: maxRetainedStagedCaptures)
 			lastCapturedPNGData = pngData
 			lastCaptureKind = kind
 			lastStagedCaptureURL = fileURL
@@ -130,6 +135,87 @@ final class DeveloperModeAndCaptureController {
 			lastCaptureKind = kind
 			lastStagedCaptureURL = nil
 			return nil
+		}
+	}
+
+	private func uniqueStagedFileURL(baseFileName: String, in directory: URL) -> URL {
+		let fm = FileManager.default
+		let initial = directory.appendingPathComponent(baseFileName)
+		if !fm.fileExists(atPath: initial.path) {
+			return initial
+		}
+		let stem = (baseFileName as NSString).deletingPathExtension
+		let ext = (baseFileName as NSString).pathExtension
+		for suffix in 1...1000 {
+			let candidateName = ext.isEmpty ? "\(stem)-\(suffix)" : "\(stem)-\(suffix).\(ext)"
+			let candidate = directory.appendingPathComponent(candidateName)
+			if !fm.fileExists(atPath: candidate.path) {
+				return candidate
+			}
+		}
+		return directory.appendingPathComponent("\(stem)-\(UUID().uuidString).\(ext)")
+	}
+
+	func pruneStagedCaptures(maxFiles: Int? = nil) {
+		let limit = max(0, maxFiles ?? maxRetainedStagedCaptures)
+		let fm = FileManager.default
+		guard fm.fileExists(atPath: captureStagingDirectory.path) else {
+			stagedCaptureFileOrder.removeAll()
+			return
+		}
+		stagedCaptureFileOrder.removeAll { !fm.fileExists(atPath: $0.path) }
+		let entries = (try? fm.contentsOfDirectory(
+			at: captureStagingDirectory,
+			includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+			options: [.skipsHiddenFiles]
+		)) ?? []
+		let managedFiles = entries.filter { url in
+			let name = url.lastPathComponent
+			return name.hasPrefix("RiArc-") && name.lowercased().hasSuffix(".png")
+		}
+		guard managedFiles.count > limit else { return }
+
+		let trackedRank = Dictionary(
+			uniqueKeysWithValues: stagedCaptureFileOrder.enumerated().map { ($0.element.standardizedFileURL, $0.offset) }
+		)
+		let sortedNewestFirst = managedFiles.sorted { lhs, rhs in
+			let lhsRank = trackedRank[lhs.standardizedFileURL]
+			let rhsRank = trackedRank[rhs.standardizedFileURL]
+			if let lhsRank, let rhsRank, lhsRank != rhsRank {
+				return lhsRank > rhsRank
+			}
+			let lhsDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+			let rhsDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+			if lhsDate != rhsDate {
+				return lhsDate > rhsDate
+			}
+			return lhs.lastPathComponent > rhs.lastPathComponent
+		}
+		for obsolete in sortedNewestFirst.dropFirst(limit) {
+			try? fm.removeItem(at: obsolete)
+			stagedCaptureFileOrder.removeAll { $0.standardizedFileURL == obsolete.standardizedFileURL }
+		}
+	}
+
+	func cleanupStagedCaptures() {
+		let fm = FileManager.default
+		stagedCaptureFileOrder.removeAll()
+		lastStagedCaptureURL = nil
+		guard fm.fileExists(atPath: captureStagingDirectory.path) else { return }
+		let entries = (try? fm.contentsOfDirectory(
+			at: captureStagingDirectory,
+			includingPropertiesForKeys: nil,
+			options: [.skipsHiddenFiles]
+		)) ?? []
+		for url in entries {
+			let name = url.lastPathComponent
+			if name.hasPrefix("RiArc-") && name.lowercased().hasSuffix(".png") {
+				try? fm.removeItem(at: url)
+			}
+		}
+		let remaining = (try? fm.contentsOfDirectory(atPath: captureStagingDirectory.path)) ?? []
+		if remaining.isEmpty {
+			try? fm.removeItem(at: captureStagingDirectory)
 		}
 	}
 
@@ -168,33 +254,15 @@ final class DeveloperModeAndCaptureController {
 		lastCapturedPNGData = nil
 		lastCaptureKind = nil
 		lastStagedCaptureURL = nil
+		stagedCaptureFileOrder.removeAll()
 		activePortraitContextTab = nil
 		activePortraitContextURL = nil
 		clearPortraitCache()
 	}
 }
 
-private var developerModeCaptureControllerKey: UInt8 = 0
-
 extension BrowserSessionCoordinator {
-	var developerModeCaptureController: DeveloperModeAndCaptureController {
-		if let existing = objc_getAssociatedObject(self, &developerModeCaptureControllerKey) as? DeveloperModeAndCaptureController {
-			return existing
-		}
-		let created = DeveloperModeAndCaptureController()
-		objc_setAssociatedObject(
-			self,
-			&developerModeCaptureControllerKey,
-			created,
-			.OBJC_ASSOCIATION_RETAIN_NONATOMIC
-		)
-		return created
-	}
-
 	func installDeveloperModeAndCaptureHooks() {
-		let controller = developerModeCaptureController
-		_ = controller
-
 		developerModeStateProvider = { [weak self] in
 			self?.isDeveloperModeEnabledForActiveTab() ?? false
 		}
@@ -220,13 +288,6 @@ extension BrowserSessionCoordinator {
 			self.layout.stage.developerModeTopBarModel.portraitPreviewImage = nil
 			self.layout.stage.developerModeTopBarModel.isLoadingPortraitPreview = false
 			self.layout.stage.developerModeTopBarModel.isPortraitPopoverPresented = false
-			self.developerModeCaptureController.reset()
-			objc_setAssociatedObject(
-				self,
-				&developerModeCaptureControllerKey,
-				nil,
-				.OBJC_ASSOCIATION_RETAIN_NONATOMIC
-			)
 		}
 
 		wireDeveloperModeTopBarAndCaptureOverlay()

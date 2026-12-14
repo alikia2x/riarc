@@ -251,6 +251,7 @@ struct LayoutTests {
 		DeveloperModeAndCaptureTests.runAll()
 		SiteControlsAndNavPreviewTests.runAll()
 		DevToolsHostingAndFullscreenTests.runAll()
+		ClientHardeningAndPerfTests.runAll()
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
 	}

@@ -5,7 +5,7 @@ import AppKit
 // ready, and the client builds its windows from that callback.
 
 private func engineReady(_ context: UnsafeMutableRawPointer?, _ api: UnsafePointer<ri_api_v2>?) {
-	_ = riarcClientStart(api)
+	_ = RiArcStartup.handleEngineReady(api: api)
 }
 
 private func engineShutdown(_ context: UnsafeMutableRawPointer?) {

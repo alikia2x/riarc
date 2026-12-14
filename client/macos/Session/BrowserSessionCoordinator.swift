@@ -14,7 +14,19 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var mainMenuController: MainMenuController?
 	var lastQuitWarningAt: Date?
 	static let quitWarningConfirmationWindow: TimeInterval = 2.5
+	static let downloadProgressThrottleInterval: TimeInterval = 0.25
+
+	struct PendingThrottledDownload {
+		let record: DownloadRecord
+		let associatedTabID: UUID?
+	}
+
 	var autoArchiveTimer: Timer?
+	var downloadFlushTimer: Timer?
+	var pendingThrottledDownloads: [UUID: PendingThrottledDownload] = [:]
+	var lastDownloadFlushAtByRecordID: [UUID: Date] = [:]
+	private(set) var isStopped = false
+	let developerModeCaptureController = DeveloperModeAndCaptureController()
 	let scriptTracker = JavaScriptRequestTracker()
 	let tabSleepManager: TabSleepManager
 	let recoveryMonitor: TabRecoveryMonitor
@@ -355,10 +367,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	}
 
 	deinit {
-		if let preferencesObserver {
-			NotificationCenter.default.removeObserver(preferencesObserver)
+		if !isStopped {
+			teardown(isDeinit: true)
 		}
-		autoArchiveTimer?.invalidate()
 	}
 
 	func start() {
@@ -372,10 +383,35 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	}
 
 	func stop() {
+		teardown(isDeinit: false)
+	}
+
+	private func teardown(isDeinit: Bool) {
+		guard !isStopped else { return }
+		isStopped = true
+
+		_ = api.pointee.set_event_callback?(nil, nil)
+		sdkBridge.invalidate()
+
+		if let preferencesObserver {
+			NotificationCenter.default.removeObserver(preferencesObserver)
+			self.preferencesObserver = nil
+		}
+		autoArchiveTimer?.invalidate()
+		autoArchiveTimer = nil
+		downloadFlushTimer?.invalidate()
+		downloadFlushTimer = nil
+		tabSleepManager.stop()
+		recoveryMonitor.stop()
+		scriptTracker.cancelAll()
+		speechController.stop()
+
 		let stopHooks = onStopHooks
 		onStopHooks.removeAll()
-		for hook in stopHooks {
-			hook()
+		if !isDeinit {
+			for hook in stopHooks {
+				hook()
+			}
 		}
 		developerModeStateProvider = nil
 		onDeveloperModeRefresh = nil
@@ -385,20 +421,20 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		onCaptureResult = nil
 		onShowCertificatePanel = nil
 		onEscapeKey = nil
-		sdkBridge.invalidate()
 
-		if let preferencesObserver {
-			NotificationCenter.default.removeObserver(preferencesObserver)
-			self.preferencesObserver = nil
+		if !pendingThrottledDownloads.isEmpty {
+			flushPendingDownloadUpdates(performRefresh: false)
 		}
-		autoArchiveTimer?.invalidate()
-		autoArchiveTimer = nil
-		tabSleepManager.stop()
-		recoveryMonitor.stop()
-		scriptTracker.cancelAll()
+		pendingThrottledDownloads.removeAll()
+		lastDownloadFlushAtByRecordID.removeAll()
+
+		developerModeCaptureController.cleanupStagedCaptures()
+		developerModeCaptureController.reset()
+
 		state.pendingScrollRestore.removeAll()
 		state.downloadRecordIDsBySDKID.removeAll()
 		state.downloadTabItemIDsByRecordID.removeAll()
+		state.downloadProfileIDsByRecordID.removeAll()
 		state.dismissedStackDownloadIDs.removeAll()
 		state.clearRemovedSDKDownloads()
 		tabExemptions.removeAll()
@@ -416,17 +452,28 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		historyViewModel.dataSource = nil
 		ArcModalPresenter.dismiss(in: window)
 		cancelContextMenu()
-		speechController.stop()
-		if isAnyOmnibarOpen {
+		if !isDeinit && isAnyOmnibarOpen {
 			commandBarDismiss()
 		} else {
 			clearCommandBarState()
 		}
-		_ = api.pointee.set_event_callback?(nil, nil)
 
-		exitHTML5FullScreen()
+		if state.fullscreenTabHandle != nil {
+			state.fullscreenTabHandle = nil
+			state.savedSidebarPresentationBeforeFullScreen = nil
+			state.wasWindowFullScreenBeforeHTML5 = false
+			layout.setHTML5FullScreen(false, targetItemID: nil)
+		}
 		closeAllUndockedDevToolsWindows()
-		dismissPeek(restoreFocus: false)
+
+		if let peek = state.activePeek {
+			state.markIntentionalClose(peek.handle)
+			_ = api.pointee.tab_set_visible?(peek.handle, 0)
+			_ = api.pointee.tab_detach?(peek.handle)
+			_ = api.pointee.tab_close?(peek.handle)
+			state.pendingNavigations.removeValue(forKey: peek.handle)
+			state.activePeek = nil
+		}
 
 		for (_, handle) in state.tabHandles {
 			state.markIntentionalClose(handle)
@@ -445,6 +492,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		lastAppliedHasActiveTab = nil
 		lastAppliedSpaceTheme = nil
 		invalidateActiveSitePermissionsCache()
+		layout.stage.setCaptureOverlayActive(false)
+		layout.stage.setDeveloperModeBar(visible: false, animated: false)
 		layout.stage.setHasAttachedWebView(false)
 		layout.stage.applyTheme(.default)
 		layout.stage.setSplitPanes([], ratios: [], theme: .default)
@@ -729,13 +778,52 @@ let receiveHistoryPage: ri_history_callback = { context, page in
 	Unmanaged<BrowserSessionCoordinator>.fromOpaque(context).takeUnretainedValue().receiveHistory(page.pointee)
 }
 
+enum RiArcStartup {
+	static var lastFailureDetail: String?
+
+	@discardableResult
+	static func handleEngineReady(
+		api: UnsafePointer<ri_api_v2>?,
+		startClient: (UnsafePointer<ri_api_v2>?) -> Int32 = riarcClientStart,
+		presentFailureAlert: (String, String) -> Void = defaultPresentFailureAlert
+	) -> Int32 {
+		lastFailureDetail = nil
+		let result = startClient(api)
+		guard result != 0 else { return 0 }
+		let detail = lastFailureDetail
+			?? "RiArc could not initialize its workspace database or connect to the browser engine."
+		presentFailureAlert("RiArc Could Not Start", detail)
+		if let api,
+		   BrowserSessionCoordinator.apiStructHasField(api, \.request_quit),
+		   let requestQuit = api.pointee.request_quit {
+			_ = requestQuit()
+		} else {
+			NSApp?.terminate(nil)
+		}
+		return result
+	}
+
+	static func defaultPresentFailureAlert(title: String, message: String) {
+		let alert = NSAlert()
+		alert.alertStyle = .critical
+		alert.messageText = title
+		alert.informativeText = message
+		alert.addButton(withTitle: "Quit RiArc")
+		NSApp?.activate(ignoringOtherApps: true)
+		_ = alert.runModal()
+	}
+}
+
 @_cdecl("riarc_client_start_v2")
 public func riarcClientStart(_ api: UnsafePointer<ri_api_v2>?) -> Int32 {
 	guard let api, api.pointee.api_version == RI_API_VERSION_2,
 	      BrowserSessionCoordinator.apiStructHasField(api, \.omnibar_accept),
 	      api.pointee.omnibar_open != nil, api.pointee.omnibar_query != nil,
 	      api.pointee.omnibar_accept != nil, api.pointee.omnibar_cancel != nil,
-	      api.pointee.omnibar_close != nil else { return 1 }
+	      api.pointee.omnibar_close != nil else {
+		RiArcStartup.lastFailureDetail = "The browser engine API version is incompatible with this RiArc client."
+		return 1
+	}
 	let databaseURL = WorkspaceStoragePath.resolveDatabaseURL()
 	do {
 		let store = try WorkspaceStore(databaseURL: databaseURL)
@@ -743,6 +831,7 @@ public func riarcClientStart(_ api: UnsafePointer<ri_api_v2>?) -> Int32 {
 		coordinator = BrowserSessionCoordinator(api: api, store: store)
 		return 0
 	} catch {
+		RiArcStartup.lastFailureDetail = "Failed to open the RiArc workspace database at \(databaseURL.path): \(error.localizedDescription)"
 		NSLog("RiArc: failed to open workspace store at %@: %@", databaseURL.path, String(describing: error))
 		return 1
 	}

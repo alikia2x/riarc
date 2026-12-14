@@ -274,7 +274,14 @@ extension BrowserSessionCoordinator {
 		}
 		if event.type == RI_LOAD_PROGRESS_CHANGED {
 			let raw = event.progress.isFinite ? event.progress : 0.0
-			state.liveTabStates[itemID]?.loadProgress = min(1.0, max(0.0, raw))
+			let clamped = min(1.0, max(0.0, raw))
+			state.liveTabStates[itemID]?.loadProgress = clamped
+			if itemID == state.activeItem?.id {
+				let isLoading = state.liveTabStates[itemID]?.isLoading ?? false
+				layout.sidebar.model.updateLoadProgressOnly(clamped)
+				layout.updateLoadingProgress(isLoading: isLoading, progress: clamped, animated: true)
+			}
+			return
 		}
 		if event.type == RI_ZOOM_CHANGED {
 			if event.progress.isFinite && event.progress > 0 {
@@ -547,7 +554,8 @@ extension BrowserSessionCoordinator {
 		let timestamp = now()
 		let existingID = state.downloadRecordIDsBySDKID[dl.download_id]
 		let existingRecord = existingID.flatMap { id in
-			state.snapshot.downloads.first(where: { $0.id == id })
+			pendingThrottledDownloads[id]?.record
+				?? state.snapshot.downloads.first(where: { $0.id == id })
 		}
 		let fallbackName = (targetPath as NSString).lastPathComponent
 		let resolvedFileName: String
@@ -576,16 +584,8 @@ extension BrowserSessionCoordinator {
 			updatedAt: timestamp
 		)
 
-		do {
-			try store.upsertDownload(record)
-		} catch {
-			reportStoreError(error, operation: "upsert download")
-			return
-		}
-
 		state.downloadRecordIDsBySDKID[dl.download_id] = record.id
 		state.downloadProfileIDsByRecordID[record.id] = profileID
-		applyIncrementalDownloadUpdate(record)
 
 		let associatedTabID: UUID?
 		if mappedState == .inProgress {
@@ -599,10 +599,101 @@ extension BrowserSessionCoordinator {
 			associatedTabID = tabItem?.id ?? storedTabID
 		}
 
+		let isStateOrMetadataTransition: Bool = {
+			guard let existingRecord else { return true }
+			if mappedState != .inProgress { return true }
+			if existingRecord.state != mappedState || existingRecord.isPaused != isPaused {
+				return true
+			}
+			if existingRecord.targetPath != targetPath || existingRecord.fileName != resolvedFileName {
+				return true
+			}
+			if existingRecord.totalBytes <= 0 && dl.total_bytes > 0 {
+				return true
+			}
+			return false
+		}()
+
+		let lastFlush = lastDownloadFlushAtByRecordID[record.id]
+		let elapsedSinceFlush = lastFlush.map { timestamp.timeIntervalSince($0) } ?? .greatestFiniteMagnitude
+		let shouldFlushNow = isStateOrMetadataTransition
+			|| elapsedSinceFlush >= Self.downloadProgressThrottleInterval
+
+		guard shouldFlushNow else {
+			pendingThrottledDownloads[record.id] = PendingThrottledDownload(
+				record: record,
+				associatedTabID: associatedTabID
+			)
+			scheduleDownloadFlushTimerIfNeeded()
+			return
+		}
+
+		pendingThrottledDownloads.removeValue(forKey: record.id)
+		if mappedState == .inProgress {
+			lastDownloadFlushAtByRecordID[record.id] = timestamp
+		} else {
+			lastDownloadFlushAtByRecordID.removeValue(forKey: record.id)
+		}
+		if pendingThrottledDownloads.isEmpty {
+			downloadFlushTimer?.invalidate()
+			downloadFlushTimer = nil
+		}
+
+		do {
+			try store.upsertDownload(record)
+		} catch {
+			reportStoreError(error, operation: "upsert download")
+			return
+		}
+
+		applyIncrementalDownloadUpdate(record)
 		if let associatedTabID {
 			syncDownloadExemption(forTabItemID: associatedTabID)
 		}
 		refresh()
+	}
+
+	private func scheduleDownloadFlushTimerIfNeeded() {
+		guard downloadFlushTimer?.isValid != true else { return }
+		let timer = Timer.scheduledTimer(
+			withTimeInterval: Self.downloadProgressThrottleInterval,
+			repeats: false
+		) { [weak self] _ in
+			self?.flushPendingDownloadUpdates(performRefresh: true)
+		}
+		timer.tolerance = 0.05
+		downloadFlushTimer = timer
+	}
+
+	func flushPendingDownloadUpdates(performRefresh: Bool = true) {
+		downloadFlushTimer?.invalidate()
+		downloadFlushTimer = nil
+		guard !pendingThrottledDownloads.isEmpty else { return }
+		let pending = pendingThrottledDownloads
+		pendingThrottledDownloads.removeAll()
+
+		var flushedAny = false
+		let flushTimestamp = now()
+		for (recordID, entry) in pending.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
+			do {
+				try store.upsertDownload(entry.record)
+				flushedAny = true
+				if entry.record.state == .inProgress {
+					lastDownloadFlushAtByRecordID[recordID] = flushTimestamp
+				} else {
+					lastDownloadFlushAtByRecordID.removeValue(forKey: recordID)
+				}
+				applyIncrementalDownloadUpdate(entry.record)
+				if let tabID = entry.associatedTabID {
+					syncDownloadExemption(forTabItemID: tabID)
+				}
+			} catch {
+				reportStoreError(error, operation: "flush throttled download")
+			}
+		}
+		if performRefresh && flushedAny {
+			refresh()
+		}
 	}
 
 	func restoreScrollPosition(_ scroll: SavedScrollPosition, tabHandle: ri_handle, itemID: UUID) {
