@@ -1,0 +1,324 @@
+import AppKit
+import Foundation
+
+enum ArcPolishTests {
+	static func runAll() {
+		testTodayTabDoubleClickRenameContractAndPersistence()
+		testDarkCopyURLToastShareActionHitTestingAndAutoDismissPause()
+		testArcPillTooltipFormattingKeycapsLayoutAndDismissal()
+	}
+
+	static func testTodayTabDoubleClickRenameContractAndPersistence() {
+		precondition(
+			SidebarTabRowView.shouldBeginInlineRename(for: .today, clickCount: 2, isRenaming: false),
+			"double-clicking a Today tab must initiate inline rename"
+		)
+		precondition(
+			SidebarTabRowView.shouldBeginInlineRename(for: .pinned, clickCount: 2, isRenaming: false),
+			"double-clicking a Pinned tab must initiate inline rename"
+		)
+		precondition(
+			!SidebarTabRowView.shouldBeginInlineRename(for: .today, clickCount: 1, isRenaming: false),
+			"single-clicking a Today tab must not initiate inline rename"
+		)
+		precondition(
+			!SidebarTabRowView.shouldBeginInlineRename(for: .today, clickCount: 2, isRenaming: true),
+			"double-clicking while already renaming must not restart rename"
+		)
+		precondition(
+			!SidebarTabRowView.shouldBeginInlineRename(for: .favorite, clickCount: 2, isRenaming: false),
+			"Favorites must not initiate inline tab row rename"
+		)
+
+		// End-to-end Today tab rename persists custom title and supports undo/redo.
+		let store = try! WorkspaceStore.inMemory()
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Personal", theme: .default, sortOrder: 0)
+		try! store.createProfile(profile)
+		try! store.createSpace(space)
+		try! store.setActiveSpace(id: space.id)
+
+		let todayTab = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .today,
+			kind: .tab,
+			title: "Extensions",
+			currentURL: "https://example.com/extensions",
+			sortOrder: 0
+		)
+		try! store.insertItem(todayTab)
+		try! store.setActiveItem(spaceID: space.id, itemID: todayTab.id)
+
+		var api = ri_api_v2()
+		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
+		let coordinator = withUnsafePointer(to: &api) { ptr in
+			BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+		}
+
+		coordinator.sidebarRenameItem(todayTab.id, customTitle: "My Addons")
+		precondition(
+			coordinator.state.item(for: todayTab.id)?.displayTitle == "My Addons",
+			"renaming a Today tab must update its displayed title"
+		)
+		let reloaded = try! store.fetchItem(id: todayTab.id)
+		precondition(reloaded?.customTitle == "My Addons", "Today tab custom title must persist in SQLite")
+
+		precondition(coordinator.undoWorkspaceAction(), "Today tab rename must be undoable")
+		precondition(coordinator.state.item(for: todayTab.id)?.displayTitle == "Extensions")
+
+		precondition(coordinator.redoWorkspaceAction(), "Today tab rename must be redoable")
+		precondition(coordinator.state.item(for: todayTab.id)?.displayTitle == "My Addons")
+	}
+
+	static func testDarkCopyURLToastShareActionHitTestingAndAutoDismissPause() {
+		let layout = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+		layout.layoutSubtreeIfNeeded()
+
+		let shareURL = URL(string: "https://example.com/docs")!
+		layout.showToast("Copied Current URL", duration: 2.5, shareURL: shareURL)
+		precondition(layout.isToastVisible)
+		precondition(layout.activeToastMessage == "Copied Current URL")
+		precondition(layout.activeToastShareURL == shareURL)
+		precondition(!layout.toastShareButton.isHidden, "Copy URL toast must show its inline Share button")
+		precondition(layout.isToastAutoDismissTimerActive, "toast must schedule auto-dismiss when duration > 0")
+
+		// Pass-through outside the Share button (over the toast text).
+		let labelPointInLayout = NSPoint(
+			x: layout.toastContainer.frame.minX + 24,
+			y: layout.toastContainer.frame.midY
+		)
+		precondition(
+			layout.toastContainer.hitTest(labelPointInLayout) == nil,
+			"clicking the Copy URL toast text outside the Share button must pass through"
+		)
+		precondition(
+			layout.hitTest(labelPointInLayout) !== layout.toastContainer,
+			"container hitTest over toast text must not capture events"
+		)
+
+		// Interactive hit-testing directly over the inline Share button.
+		let shareCenterInContainer = NSPoint(
+			x: layout.toastShareButton.frame.midX,
+			y: layout.toastShareButton.frame.midY
+		)
+		let sharePointInLayout = layout.toastContainer.convert(shareCenterInContainer, to: layout)
+		precondition(
+			layout.toastContainer.hitTest(sharePointInLayout) === layout.toastShareButton,
+			"clicking the inline Share button must hit toastShareButton"
+		)
+		precondition(
+			layout.hitTest(sharePointInLayout) === layout.toastShareButton,
+			"container hitTest over Share button must route directly to toastShareButton"
+		)
+
+		// Clicking Share pauses auto-dismiss while sharing; canceling resumes auto-dismiss; selecting dismisses.
+		var presentedURLs: [URL] = []
+		layout.onPresentToastSharePicker = { url, anchor in
+			precondition(anchor === layout.toastShareButton)
+			presentedURLs.append(url)
+			return true
+		}
+		layout.handleToastShareButtonClicked()
+		precondition(presentedURLs == [shareURL], "Share button must pass the copied URL to the share picker")
+		precondition(layout.isSharingToastURL, "Share interaction must mark isSharingToastURL true")
+		precondition(!layout.isToastAutoDismissTimerActive, "auto-dismiss timer must pause while sharing")
+
+		layout.finishToastSharePresentation(didChooseService: false)
+		precondition(layout.isToastVisible, "canceling the share picker must keep the toast visible")
+		precondition(!layout.isSharingToastURL)
+		precondition(layout.isToastAutoDismissTimerActive, "canceling the share picker must resume auto-dismiss")
+
+		layout.handleToastShareButtonClicked()
+		precondition(!layout.isToastAutoDismissTimerActive)
+		layout.finishToastSharePresentation(didChooseService: true)
+		precondition(!layout.isToastVisible, "completing a share service must dismiss the toast")
+
+		// Non-share toast hides the Share button and passes through everywhere.
+		layout.showToast("Cleared Site Cache", duration: 0)
+		precondition(layout.isToastVisible && layout.toastShareButton.isHidden)
+		let rightPoint = NSPoint(x: layout.toastContainer.frame.maxX - 10, y: layout.toastContainer.frame.midY)
+		precondition(layout.toastContainer.hitTest(rightPoint) == nil,
+		             "non-share toast must pass through across its entire frame")
+		layout.dismissToast()
+
+		// Coordinator copyCleanURLForActiveTab populates cleaned shareURL on the toast.
+		let store = try! WorkspaceStore.inMemory()
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Personal", theme: .default, sortOrder: 0)
+		try! store.createProfile(profile)
+		try! store.createSpace(space)
+		try! store.setActiveSpace(id: space.id)
+		let tab = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .today,
+			kind: .tab,
+			title: "Article",
+			currentURL: "https://example.com/post?utm_source=test&id=7",
+			sortOrder: 0
+		)
+		try! store.insertItem(tab)
+		try! store.setActiveItem(spaceID: space.id, itemID: tab.id)
+
+		var api = ri_api_v2()
+		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
+		let coordinator = withUnsafePointer(to: &api) { ptr in
+			BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+		}
+		coordinator.copyCleanURLForActiveTab()
+		precondition(coordinator.layout.isToastVisible)
+		precondition(coordinator.layout.activeToastMessage == "Copied Current URL")
+		precondition(
+			coordinator.layout.activeToastShareURL == URL(string: "https://example.com/post?id=7"),
+			"Copy Current URL toast must carry the cleaned shareable URL"
+		)
+		coordinator.layout.dismissToast()
+	}
+
+	static func testArcPillTooltipFormattingKeycapsLayoutAndDismissal() {
+		let suiteName = "com.riarc.tests.tooltip.\(UUID().uuidString)"
+		let defaults = UserDefaults(suiteName: suiteName)!
+		defer { defaults.removePersistentDomain(forName: suiteName) }
+		let prefs = BrowserPreferences(userDefaults: defaults)
+
+		// 1. Default dynamic keycaps for Archive this tab (⌘W) and Reload this page (⌘R).
+		let archiveDefault = ArcTooltipContent.action("Archive this tab", commandID: "closeTab", preferences: prefs)
+		precondition(archiveDefault.title == "Archive this tab")
+		precondition(archiveDefault.subtitle == nil)
+		precondition(archiveDefault.shortcutKeycaps == ["\u{2318}", "W"],
+		             "default closeTab tooltip must render ⌘ W keycaps, got \(archiveDefault.shortcutKeycaps)")
+
+		let reloadDefault = ArcTooltipContent.action("Reload this page", commandID: "reload", preferences: prefs)
+		precondition(reloadDefault.shortcutKeycaps == ["\u{2318}", "R"],
+		             "default reload tooltip must render ⌘ R keycaps, got \(reloadDefault.shortcutKeycaps)")
+
+		// Custom shortcut binding updates tooltip keycaps dynamically.
+		prefs.setCustomShortcut(ShortcutBinding(keyEquivalent: "k", modifiers: [.command, .shift]), for: "closeTab")
+		let archiveCustom = ArcTooltipContent.action("Archive this tab", commandID: "closeTab", preferences: prefs)
+		precondition(archiveCustom.shortcutKeycaps == ["\u{21E7}", "\u{2318}", "K"],
+		             "customized closeTab shortcut must reflect dynamically in tooltip keycaps")
+
+		// Unassigned shortcut omits keycaps cleanly.
+		prefs.setCustomShortcut(.unassigned, for: "reload")
+		let reloadUnassigned = ArcTooltipContent.action("Reload this page", commandID: "reload", preferences: prefs)
+		precondition(reloadUnassigned.shortcutKeycaps.isEmpty,
+		             "unassigned shortcut must emit empty keycap tokens")
+
+		// Fallback command shortcut (Stop loading ⌘.).
+		let stopTooltip = ArcTooltipContent.action("Stop loading", fallbackCommand: .stop(), preferences: prefs)
+		precondition(stopTooltip.shortcutKeycaps == ["\u{2318}", "."])
+
+		// 2. Two-line tab row tooltip formatting.
+		let tabTooltip = ArcTooltipContent.tabRow(title: "Extensions")
+		precondition(tabTooltip.title == "Extensions" && tabTooltip.subtitle == "Double-click to rename" && tabTooltip.shortcutKeycaps.isEmpty)
+		let emptyTitleTooltip = ArcTooltipContent.tabRow(title: "   ")
+		precondition(emptyTitleTooltip.title == "New Tab" && emptyTitleTooltip.subtitle == "Double-click to rename")
+
+		// 3. Layout placement and screen clamping.
+		let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+		let panelSize = NSSize(width: 200, height: 64)
+		let normalOrigin = ArcTooltipLayout.panelOrigin(
+			cursorInScreen: NSPoint(x: 300, y: 500),
+			panelSize: panelSize,
+			visibleScreenFrame: screen
+		)
+		precondition(normalOrigin.x > 280 && normalOrigin.y < 500)
+
+		let clampedRightOrigin = ArcTooltipLayout.panelOrigin(
+			cursorInScreen: NSPoint(x: 1420, y: 20),
+			panelSize: panelSize,
+			visibleScreenFrame: screen
+		)
+		let contentMaxX = clampedRightOrigin.x + panelSize.width - ArcTooltipLayout.shadowPadding
+		let contentMinY = clampedRightOrigin.y + ArcTooltipLayout.shadowPadding
+		precondition(contentMaxX <= screen.maxX - 8, "tooltip must clamp inside right screen edge")
+		precondition(contentMinY >= screen.minY + 8, "tooltip must clamp above bottom screen edge")
+
+		// 4. Hosted NSWindow lifecycle: non-activating panel, owner isolation, and resign-key dismissal.
+		let window = NSWindow(
+			contentRect: NSRect(x: -4000, y: -4000, width: 420, height: 640),
+			styleMask: [.titled, .closable],
+			backing: .buffered,
+			defer: false
+		)
+		let anchor = NSView(frame: NSRect(x: 20, y: 200, width: 180, height: 32))
+		window.contentView = anchor
+		window.orderBack(nil)
+		defer { window.orderOut(nil) }
+
+		let controller = ArcTooltipController()
+		let ownerA = UUID()
+		let ownerB = UUID()
+		controller.scheduleShow(
+			ownerID: ownerA,
+			content: archiveDefault,
+			anchorView: anchor,
+			cursorInScreen: NSPoint(x: -3800, y: -3700),
+			delay: 0
+		)
+		precondition(controller.isVisible && controller.activeContent == archiveDefault)
+		guard let panel = controller.activePanel else {
+			preconditionFailure("visible tooltip must expose an active ArcPillTooltipPanel")
+		}
+		precondition(!panel.canBecomeKey && !panel.canBecomeMain && panel.ignoresMouseEvents,
+		             "Arc pill tooltip panel must be non-activating and ignore mouse events")
+
+		// Unrelated owner cancel must not dismiss ownerA's tooltip.
+		controller.cancelOrHide(ownerID: ownerB)
+		precondition(controller.isVisible, "unrelated owner cancel must not hide another owner's tooltip")
+
+		// Window resign-key notification must automatically dismiss the tooltip.
+		NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+		precondition(!controller.isVisible && controller.activeContent == nil,
+		             "window resign-key notification must automatically dismiss the tooltip")
+
+		// App resign-active notification must also dismiss the tooltip.
+		controller.scheduleShow(
+			ownerID: ownerA,
+			content: tabTooltip,
+			anchorView: anchor,
+			cursorInScreen: NSPoint(x: -3800, y: -3700),
+			delay: 0
+		)
+		precondition(controller.isVisible)
+		NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+		precondition(!controller.isVisible, "application resign-active must dismiss the tooltip")
+
+		// Starting a native drag in SidebarContainerView must dismiss any active shared tooltip.
+		let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 260, height: 640))
+		window.contentView = sidebar
+		let space = SpaceRecord(id: UUID(), profileID: UUID(), name: "Work", iconName: "sparkles", theme: .default, sortOrder: 0, activeItemID: nil)
+		let tab = SidebarTreeNode(id: UUID(), kind: .tab, title: "Docs", urlString: "https://docs.example/", isLive: true, section: .today)
+		sidebar.update(
+			SidebarSnapshot(
+				activeItemID: tab.id,
+				hasActiveLiveTab: true,
+				activeSpace: space,
+				activeSpaceID: space.id,
+				favorites: [],
+				pinnedNodes: [],
+				todayNodes: [tab],
+				animated: false
+			)
+		)
+		ArcTooltipController.shared.scheduleShow(
+			ownerID: ownerA,
+			content: tabTooltip,
+			anchorView: sidebar,
+			cursorInScreen: NSPoint(x: -3850, y: -3700),
+			delay: 0
+		)
+		precondition(ArcTooltipController.shared.isVisible)
+		_ = sidebar.beginProgrammaticNativeDrag(
+			itemID: tab.id,
+			sourceFrameInWindow: NSRect(x: 10, y: 300, width: 220, height: 36),
+			grabPointInWindow: NSPoint(x: 100, y: 318)
+		)
+		precondition(!ArcTooltipController.shared.isVisible,
+		             "initiating a sidebar drag must immediately dismiss any visible Arc pill tooltip")
+		sidebar.completeNativeDragSession(committed: false, hideImmediately: true)
+	}
+}

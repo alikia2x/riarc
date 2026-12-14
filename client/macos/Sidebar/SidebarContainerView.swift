@@ -154,6 +154,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	override func viewWillMove(toWindow newWindow: NSWindow?) {
 		super.viewWillMove(toWindow: newWindow)
 		if newWindow == nil {
+			ArcTooltipController.shared.hideImmediately()
 			removeScrollMonitor()
 			removeMiddleClickMonitor()
 			removeDragEventMonitor()
@@ -309,6 +310,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		currentCursorInScreen: NSPoint? = nil
 	) -> UUID? {
 		guard let token = model.beginNativeDrag(itemID) else { return nil }
+		ArcTooltipController.shared.hideImmediately()
 		let theme = model.previewedTheme ?? model.snapshot.activeTheme
 		let isDark = BrowserAppearance.usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
 		guard let descriptor = model.dragPreviewDescriptor(for: itemID, isDark: isDark) else {

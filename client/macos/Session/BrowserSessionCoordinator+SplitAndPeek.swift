@@ -298,7 +298,11 @@ extension BrowserSessionCoordinator {
 		guard let peek = state.activePeek, !peek.url.isEmpty else { return }
 		let output = preferences.stripTrackingParametersOnCopy ? URLCleaner.clean(peek.url) : peek.url
 		copyTextToPasteboard(output)
-		layout.showToast("Copied Current URL")
+		layout.showToast(
+			"Copied Current URL",
+			duration: 2.5,
+			shareURL: SidebarSplitShareHelper.shareableURL(for: output)
+		)
 	}
 
 	func navigatePeekBack() {

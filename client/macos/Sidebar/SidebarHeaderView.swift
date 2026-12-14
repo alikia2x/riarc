@@ -78,7 +78,10 @@ struct SidebarHeaderView: View {
 					control("arrow.right", command: .forward(), enabled: model.snapshot.canGoForward)
 					control(model.snapshot.isLoading ? "xmark" : "arrow.clockwise",
 					        command: model.snapshot.isLoading ? .stop() : .reload(),
-					        enabled: model.snapshot.hasActiveLiveTab)
+					        enabled: model.snapshot.hasActiveLiveTab,
+					        arcTooltip: model.snapshot.isLoading
+					            ? ArcTooltipContent.action("Stop loading", fallbackCommand: .stop())
+					            : ArcTooltipContent.action("Reload this page", commandID: "reload"))
 				}
 			}
 			.padding(.horizontal, Self.toolbarHorizontalPadding)
@@ -183,10 +186,15 @@ struct SidebarHeaderView: View {
 		}
 	}
 
-	private func control(_ symbol: String, command: BrowserCommand, enabled: Bool = true) -> some View {
+	private func control(
+		_ symbol: String,
+		command: BrowserCommand,
+		enabled: Bool = true,
+		arcTooltip: ArcTooltipContent? = nil
+	) -> some View {
 		SidebarIconButton(symbol: symbol, label: command.title, foreground: colors.toolbarIcon,
 		                  hoverFill: colors.hover, symbolSize: symbol == "sidebar.left" ? 16 : 14,
-		                  enabled: enabled) { model.perform(command) }
+		                  enabled: enabled, arcTooltip: arcTooltip) { model.perform(command) }
 	}
 }
 

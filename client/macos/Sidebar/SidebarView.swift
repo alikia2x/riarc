@@ -61,12 +61,14 @@ struct SidebarIconButton: View {
 	let hoverFill: NSColor
 	var symbolSize: CGFloat = 14
 	var enabled = true
+	var arcTooltip: ArcTooltipContent? = nil
+	var onHoverChanged: ((Bool) -> Void)? = nil
 	let action: () -> Void
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
 
 	var body: some View {
-		Button(action: action) {
+		let button = Button(action: action) {
 			Image(systemName: symbol)
 				.font(.system(size: symbolSize, weight: .regular))
 				.foregroundColor(Color(nsColor: foreground))
@@ -78,10 +80,20 @@ struct SidebarIconButton: View {
 		.focusable(false)
 		.disabled(!enabled)
 		.background(RoundedRectangle(cornerRadius: 6).fill(hovered && enabled ? Color(nsColor: hoverFill) : .clear))
-		.onHover { hovered = $0 }
+		.onHover { inside in
+			hovered = inside
+			onHoverChanged?(inside)
+		}
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
-		.help(label)
 		.accessibilityLabel(Text(label))
+
+		if let arcTooltip {
+			button
+				.arcPillTooltip(arcTooltip, isHovered: hovered, enabled: enabled)
+		} else {
+			button
+				.help(label)
+		}
 	}
 }
 

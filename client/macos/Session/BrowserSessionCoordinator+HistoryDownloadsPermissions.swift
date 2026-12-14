@@ -366,7 +366,11 @@ extension BrowserSessionCoordinator {
 		let output = preferences.stripTrackingParametersOnCopy ? URLCleaner.clean(url) : url
 		copyTextToPasteboard(output)
 		state.copiedCleanURLToken &+= 1
-		layout.showToast("Copied Current URL")
+		layout.showToast(
+			"Copied Current URL",
+			duration: 2.5,
+			shareURL: SidebarSplitShareHelper.shareableURL(for: output)
+		)
 		refresh()
 	}
 

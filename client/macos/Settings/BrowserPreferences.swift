@@ -236,14 +236,22 @@ struct ShortcutBinding: Codable, Equatable, Hashable {
 
 	var displayString: String {
 		guard isAssigned else { return "---" }
-		var parts = ""
+		return keycapTokens.joined()
+	}
+
+	var keycapTokens: [String] {
+		guard isAssigned else { return [] }
+		var tokens: [String] = []
 		let flags = modifiers
-		if flags.contains(.control) { parts += "\u{2303}" }
-		if flags.contains(.option) { parts += "\u{2325}" }
-		if flags.contains(.shift) { parts += "\u{21E7}" }
-		if flags.contains(.command) { parts += "\u{2318}" }
-		parts += Self.displayKeyGlyph(for: keyEquivalent)
-		return parts
+		if flags.contains(.control) { tokens.append("\u{2303}") }
+		if flags.contains(.option) { tokens.append("\u{2325}") }
+		if flags.contains(.shift) { tokens.append("\u{21E7}") }
+		if flags.contains(.command) { tokens.append("\u{2318}") }
+		let keyGlyph = Self.displayKeyGlyph(for: keyEquivalent)
+		if !keyGlyph.isEmpty {
+			tokens.append(keyGlyph)
+		}
+		return tokens
 	}
 
 	var searchableTokens: String {
@@ -259,7 +267,7 @@ struct ShortcutBinding: Codable, Equatable, Hashable {
 		return tokens.joined(separator: " ")
 	}
 
-	private static func displayKeyGlyph(for key: String) -> String {
+	static func displayKeyGlyph(for key: String) -> String {
 		if key == "\t" { return "\u{21E5}" }
 		if key == "\r" || key == "\n" { return "\u{21A9}" }
 		if key == " " { return "Space" }

@@ -1,8 +1,88 @@
 import AppKit
 
 final class PassThroughToastContainerView: NSView {
+    weak var interactiveButton: NSView?
+
     override func hitTest(_ point: NSPoint) -> NSView? {
-        nil
+        guard !isHidden,
+              let button = interactiveButton,
+              !button.isHidden else {
+            return nil
+        }
+        let localPoint = convert(point, from: superview)
+        guard button.frame.contains(localPoint) else {
+            return nil
+        }
+        return button.hitTest(localPoint) ?? button
+    }
+}
+
+final class ToastShareButton: NSButton {
+    private var trackingArea: NSTrackingArea?
+    private var isHovered = false {
+        didSet { updateFill() }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        isBordered = false
+        title = ""
+        focusRingType = .none
+        imagePosition = .imageOnly
+        imageScaling = .scaleNone
+        if let symbol = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: "Share Current URL") {
+            let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
+            image = symbol.withSymbolConfiguration(config) ?? symbol
+        }
+        contentTintColor = NSColor.white.withAlphaComponent(0.94)
+        layer?.cornerRadius = 7
+        layer?.cornerCurve = .continuous
+        toolTip = "Share"
+        setAccessibilityLabel("Share Current URL")
+        updateFill()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+    }
+
+    override func highlight(_ flag: Bool) {
+        super.highlight(flag)
+        updateFill(pressed: flag)
+    }
+
+    private func updateFill(pressed: Bool = false) {
+        let alpha: CGFloat
+        if pressed {
+            alpha = 0.30
+        } else if isHovered {
+            alpha = 0.24
+        } else {
+            alpha = 0.14
+        }
+        layer?.backgroundColor = NSColor.white.withAlphaComponent(alpha).cgColor
     }
 }
 
@@ -45,14 +125,21 @@ final class ArcLayoutContainerView: NSView {
     let themeGradientLayer = CAGradientLayer()
     let themeNoiseLayer = CALayer()
     let bezelProgressView = TopBezelLoadingIndicatorView()
-    let toastContainer: NSView = PassThroughToastContainerView()
+    let toastContainer = PassThroughToastContainerView()
+    let toastShareButton = ToastShareButton(frame: .zero)
     private let toastLabel = NSTextField(labelWithString: "")
     private let toastIcon = NSImageView()
     private var toastTimer: Timer?
+    private var activeToastDuration: TimeInterval = 2.0
+    private var activeSharePicker: NSSharingServicePicker?
+    var onPresentToastSharePicker: ((URL, NSView) -> Bool)?
     private(set) var isBezelProgressActive = false
     private(set) var bezelProgressFraction: CGFloat = 0
     private(set) var activeToastMessage: String?
+    private(set) var activeToastShareURL: URL?
+    private(set) var isSharingToastURL = false
     var isToastVisible: Bool { !toastContainer.isHidden && activeToastMessage != nil }
+    var isToastAutoDismissTimerActive: Bool { toastTimer?.isValid == true }
     private(set) var activeTheme: SpaceTheme = .default
     private var backdropSwipeRecognizer = SpaceSwipeRecognizer()
     private(set) var presentation = SidebarPresentation()
@@ -223,71 +310,150 @@ final class ArcLayoutContainerView: NSView {
     private func configureToastView() {
         toastContainer.wantsLayer = true
         toastContainer.isHidden = true
-        toastContainer.layer?.cornerRadius = 14
-        toastContainer.layer?.borderWidth = 0.5
+        toastContainer.layer?.cornerRadius = 12
+        toastContainer.layer?.cornerCurve = .continuous
+        toastContainer.layer?.borderWidth = 0.75
         toastContainer.layer?.shadowColor = NSColor.black.cgColor
-        toastContainer.layer?.shadowRadius = 12
+        toastContainer.layer?.shadowRadius = 14
         toastContainer.layer?.shadowOffset = CGSize(width: 0, height: -4)
 
         if let symbol = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil) {
             toastIcon.image = symbol
-            toastIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
-            toastIcon.contentTintColor = .controlAccentColor
+            toastIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold)
+            toastIcon.contentTintColor = NSColor.white.withAlphaComponent(0.90)
         }
-        toastLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        toastLabel.font = NSFont.systemFont(ofSize: 13.5, weight: .medium)
         toastLabel.lineBreakMode = .byTruncatingTail
+        toastShareButton.isHidden = true
+        toastShareButton.target = self
+        toastShareButton.action = #selector(handleToastShareButtonClicked)
+        toastContainer.interactiveButton = toastShareButton
         toastContainer.addSubview(toastIcon)
         toastContainer.addSubview(toastLabel)
+        toastContainer.addSubview(toastShareButton)
     }
 
-    func showToast(_ message: String, duration: TimeInterval = 2.0) {
+    func showToast(_ message: String, duration: TimeInterval = 2.0, shareURL: URL? = nil) {
         toastTimer?.invalidate()
         toastTimer = nil
+        activeSharePicker = nil
+        isSharingToastURL = false
         activeToastMessage = message
+        activeToastShareURL = shareURL
+        activeToastDuration = duration
         toastLabel.stringValue = message
+        let showsShareButton = (shareURL != nil)
+        toastIcon.isHidden = showsShareButton
+        toastShareButton.isHidden = !showsShareButton
         toastContainer.isHidden = false
         updateToastAppearance()
         layoutToastView()
         if duration > 0 {
-            toastTimer = Timer.scheduledTimer(withTimeInterval: duration, repeats: false) { [weak self] _ in
-                self?.dismissToast()
-            }
+            scheduleToastAutoDismiss(duration: duration)
         }
     }
 
     func dismissToast() {
         toastTimer?.invalidate()
         toastTimer = nil
+        activeSharePicker = nil
+        isSharingToastURL = false
         activeToastMessage = nil
+        activeToastShareURL = nil
+        toastShareButton.isHidden = true
         toastContainer.isHidden = true
     }
 
+    private func scheduleToastAutoDismiss(duration: TimeInterval) {
+        toastTimer?.invalidate()
+        toastTimer = nil
+        guard duration > 0 else { return }
+        toastTimer = Timer.scheduledTimer(withTimeInterval: duration, repeats: false) { [weak self] _ in
+            guard let self, !self.isSharingToastURL else { return }
+            self.dismissToast()
+        }
+    }
+
+    @objc func handleToastShareButtonClicked() {
+        guard let url = activeToastShareURL, !toastContainer.isHidden else { return }
+        toastTimer?.invalidate()
+        toastTimer = nil
+        isSharingToastURL = true
+        if onPresentToastSharePicker?(url, toastShareButton) == true {
+            return
+        }
+        let picker = NSSharingServicePicker(items: [url])
+        picker.delegate = self
+        activeSharePicker = picker
+        picker.show(relativeTo: toastShareButton.bounds, of: toastShareButton, preferredEdge: .minY)
+    }
+
+    func finishToastSharePresentation(didChooseService: Bool) {
+        isSharingToastURL = false
+        activeSharePicker = nil
+        if didChooseService {
+            dismissToast()
+        } else if activeToastMessage != nil && activeToastDuration > 0 {
+            scheduleToastAutoDismiss(duration: activeToastDuration)
+        }
+    }
+
     private func updateToastAppearance() {
-        let colors = BrowserAppearance.colors(for: effectiveAppearance)
-        toastContainer.layer?.backgroundColor = colors.toastFill.cgColor
-        toastContainer.layer?.borderColor = colors.border.cgColor
-        toastContainer.layer?.shadowOpacity = colors.floatingShadowOpacity
-        toastLabel.textColor = colors.toastText
+        toastContainer.layer?.backgroundColor = NSColor(srgbRed: 0.175, green: 0.18, blue: 0.20, alpha: 0.96).cgColor
+        toastContainer.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+        toastContainer.layer?.shadowOpacity = 0.34
+        toastLabel.textColor = NSColor.white.withAlphaComponent(0.95)
     }
 
     private func layoutToastView() {
         guard !toastContainer.isHidden else { return }
         toastLabel.sizeToFit()
-        let iconSize: CGFloat = 14
-        let spacing: CGFloat = 6
-        let paddingX: CGFloat = 12
-        let height: CGFloat = 28
-        let width = min(max(120, paddingX * 2 + iconSize + spacing + toastLabel.frame.width), max(120, bounds.width - 32))
-        let x = max(16, bounds.maxX - width - 20)
-        let y = max(16, bounds.maxY - height - 20)
-        toastContainer.frame = NSRect(x: x, y: y, width: width, height: height)
-        toastIcon.frame = NSRect(x: paddingX, y: (height - iconSize) / 2, width: iconSize, height: iconSize)
-        toastLabel.frame = NSRect(
-            x: paddingX + iconSize + spacing,
-            y: (height - toastLabel.frame.height) / 2,
-            width: max(0, width - paddingX * 2 - iconSize - spacing),
-            height: toastLabel.frame.height
-        )
+        let showsShareButton = !toastShareButton.isHidden
+        let rightEdge = stage.frame.width > 160 ? stage.frame.maxX : bounds.maxX
+        let topEdge = stage.frame.height > 80 ? stage.frame.maxY : bounds.maxY
+        let maxAvailableWidth = max(140, bounds.width - 32)
+
+        if showsShareButton {
+            let paddingLeft: CGFloat = 15
+            let paddingRight: CGFloat = 7
+            let spacing: CGFloat = 12
+            let shareSize: CGFloat = 28
+            let height: CGFloat = 42
+            let contentWidth = paddingLeft + toastLabel.frame.width + spacing + shareSize + paddingRight
+            let width = min(max(160, contentWidth.rounded(.up)), maxAvailableWidth)
+            let x = max(16, (rightEdge - width - 14).rounded())
+            let y = max(16, (topEdge - height - 14).rounded())
+            toastContainer.frame = NSRect(x: x, y: y, width: width, height: height)
+            let labelWidth = max(0, width - paddingLeft - spacing - shareSize - paddingRight)
+            toastLabel.frame = NSRect(
+                x: paddingLeft,
+                y: ((height - toastLabel.frame.height) / 2).rounded(),
+                width: labelWidth,
+                height: toastLabel.frame.height
+            )
+            toastShareButton.frame = NSRect(
+                x: width - paddingRight - shareSize,
+                y: ((height - shareSize) / 2).rounded(),
+                width: shareSize,
+                height: shareSize
+            )
+        } else {
+            let iconSize: CGFloat = 14
+            let spacing: CGFloat = 7
+            let paddingX: CGFloat = 12
+            let height: CGFloat = 34
+            let width = min(max(120, (paddingX * 2 + iconSize + spacing + toastLabel.frame.width).rounded(.up)), maxAvailableWidth)
+            let x = max(16, (rightEdge - width - 14).rounded())
+            let y = max(16, (topEdge - height - 14).rounded())
+            toastContainer.frame = NSRect(x: x, y: y, width: width, height: height)
+            toastIcon.frame = NSRect(x: paddingX, y: ((height - iconSize) / 2).rounded(), width: iconSize, height: iconSize)
+            toastLabel.frame = NSRect(
+                x: paddingX + iconSize + spacing,
+                y: ((height - toastLabel.frame.height) / 2).rounded(),
+                width: max(0, width - paddingX * 2 - iconSize - spacing),
+                height: toastLabel.frame.height
+            )
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -586,5 +752,14 @@ extension ArcLayoutContainerView: SidebarLayoutDelegate {
             p.setHovered(false)
         }
         apply(p, animated: !dragging)
+    }
+}
+
+extension ArcLayoutContainerView: NSSharingServicePickerDelegate {
+    func sharingServicePicker(
+        _ sharingServicePicker: NSSharingServicePicker,
+        didChoose service: NSSharingService?
+    ) {
+        finishToastSharePresentation(didChooseService: service != nil)
     }
 }

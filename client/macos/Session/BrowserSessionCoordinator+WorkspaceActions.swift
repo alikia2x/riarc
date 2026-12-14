@@ -1186,7 +1186,11 @@ extension BrowserSessionCoordinator {
 		guard !trimmed.isEmpty, trimmed.lowercased() != "about:blank" else { return }
 		let output = preferences.stripTrackingParametersOnCopy ? URLCleaner.clean(trimmed) : trimmed
 		copyTextToPasteboard(output)
-		layout.showToast("Copied Link")
+		layout.showToast(
+			"Copied Link",
+			duration: 2.5,
+			shareURL: SidebarSplitShareHelper.shareableURL(for: output)
+		)
 	}
 
 	func copyItemLinkAsMarkdown(_ itemID: UUID) {

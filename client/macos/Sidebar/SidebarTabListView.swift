@@ -172,6 +172,7 @@ struct SidebarTabRowView: View {
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
+	@State private var trailingButtonHovered = false
 	@State private var isRenaming = false
 	@State private var draftTitle = ""
 	@State private var activePopover: TabRowPopover?
@@ -242,6 +243,14 @@ struct SidebarTabRowView: View {
 		isHovered && !isRenaming && !isSplitDropTarget && !isDraggedSource
 	}
 
+	static func shouldBeginInlineRename(
+		for section: SidebarSection,
+		clickCount: Int,
+		isRenaming: Bool
+	) -> Bool {
+		!isRenaming && (section == .pinned || section == .today) && clickCount >= 2
+	}
+
 	private var showsTrailingActionButton: Bool {
 		Self.shouldShowTrailingActionButton(
 			isHovered: hovered && !model.hasActiveDrag,
@@ -277,8 +286,11 @@ struct SidebarTabRowView: View {
 				}
 				.opacity(node.isSleeping && !isHighlightedActive ? 0.55 : (isPinned && !node.isLive && !isHighlightedActive ? 0.65 : 1.0))
 				.onTapGesture(count: 2) {
+					guard !isRenaming else { return }
 					if isPinned {
 						model.resetToAnchor(node.id)
+					} else if Self.shouldBeginInlineRename(for: node.section, clickCount: 2, isRenaming: isRenaming) {
+						beginRename()
 					}
 				}
 
@@ -356,8 +368,11 @@ struct SidebarTabRowView: View {
 			.contentShape(Rectangle())
 			.onTapGesture {
 				guard !isRenaming else { return }
-				if isPinned && (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
-					model.clearPinnedRenameHint(for: node.id)
+				let clickCount = NSApp.currentEvent?.clickCount ?? 1
+				if Self.shouldBeginInlineRename(for: node.section, clickCount: clickCount, isRenaming: isRenaming) {
+					if isPinned {
+						model.clearPinnedRenameHint(for: node.id)
+					}
 					beginRename()
 				} else {
 					model.selectItem(id: node.id)
@@ -388,7 +403,9 @@ struct SidebarTabRowView: View {
 								label: "Unload Tab",
 								foreground: isHighlightedActive ? colors.activeTabSecondaryText : colors.closeIcon,
 								hoverFill: colors.closeHover,
-								symbolSize: 11
+								symbolSize: 11,
+								arcTooltip: ArcTooltipContent.action("Unload this tab", commandID: "closeTab"),
+								onHoverChanged: { trailingButtonHovered = $0 }
 							) {
 								model.closeItem(id: node.id)
 							}
@@ -400,7 +417,9 @@ struct SidebarTabRowView: View {
 								label: "Remove Pin",
 								foreground: colors.closeIcon,
 								hoverFill: colors.closeHover,
-								symbolSize: 11
+								symbolSize: 11,
+								arcTooltip: ArcTooltipContent.action("Remove pin"),
+								onHoverChanged: { trailingButtonHovered = $0 }
 							) {
 								model.removePinnedItem(node.id)
 							}
@@ -410,10 +429,12 @@ struct SidebarTabRowView: View {
 					} else {
 						SidebarIconButton(
 							symbol: "xmark",
-							label: "Close Tab",
+							label: "Archive Tab",
 							foreground: isHighlightedActive ? colors.activeTabSecondaryText : colors.closeIcon,
 							hoverFill: colors.closeHover,
-							symbolSize: 11
+							symbolSize: 11,
+							arcTooltip: ArcTooltipContent.action("Archive this tab", commandID: "closeTab"),
+							onHoverChanged: { trailingButtonHovered = $0 }
 						) {
 							model.closeItem(id: node.id)
 						}
@@ -452,7 +473,17 @@ struct SidebarTabRowView: View {
 		)
 		.shadow(color: isHighlightedActive && !isSplitDropTarget ? Color.black.opacity(colors.isDark ? 0.24 : 0.08) : .clear, radius: isHighlightedActive && !isSplitDropTarget ? 4 : 0, x: 0, y: isHighlightedActive && !isSplitDropTarget ? 1 : 0)
 		.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius))
-		.onHover { hovered = $0 }
+		.onHover { inside in
+			hovered = inside
+			if !inside {
+				trailingButtonHovered = false
+			}
+		}
+		.arcPillTooltip(
+			ArcTooltipContent.tabRow(title: node.title),
+			isHovered: hovered && !trailingButtonHovered,
+			enabled: !isRenaming && !model.hasActiveDrag && !isSplitDropTarget && !isDraggedSource
+		)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isDraggedSource)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showsPinnedRenameHint)
@@ -537,6 +568,7 @@ struct SidebarTabRowView: View {
 	}
 
 	private func beginRename() {
+		ArcTooltipController.shared.hideImmediately()
 		draftTitle = node.title
 		isRenaming = true
 		DispatchQueue.main.async {
