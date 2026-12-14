@@ -228,6 +228,7 @@ struct LayoutTests {
 		testSidebarTabList()
 		testSidebarDrops()
 		testAppearanceAdaptation()
+		testSidebarVibrancyAndVisualEffectInvariants()
 		testBrowserCommandsAndRouting()
 		testContextMenuHandling()
 		WorkspaceStoreTests.runAll()
@@ -1296,6 +1297,197 @@ struct LayoutTests {
 			             "theme changes must preserve the command text and viewport geometry")
 		}
 		container.commandBar.dismiss()
+	}
+
+	static func testSidebarVibrancyAndVisualEffectInvariants() {
+		let lightAppearance = NSAppearance(named: .aqua)!
+		let darkAppearance = NSAppearance(named: .darkAqua)!
+
+		// 1. Default window tints must stay genuinely translucent so behind-window and
+		// within-window macOS vibrancy materials show through instead of flat gray slabs.
+		let lightTintAlpha = BrowserColors(isDark: false).windowTint.alphaComponent
+		let darkTintAlpha = BrowserColors(isDark: true).windowTint.alphaComponent
+		precondition(lightTintAlpha > 0 && lightTintAlpha <= 0.25,
+		             "light windowTint must remain translucent (got \(lightTintAlpha))")
+		precondition(darkTintAlpha > 0 && darkTintAlpha <= 0.25,
+		             "dark windowTint must remain translucent (got \(darkTintAlpha))")
+
+		let defaultLight = SpaceTheme(style: .default, colors: [], appearance: "light")
+		let defaultDark = SpaceTheme(style: .default, colors: [], appearance: "dark")
+		for (label, theme, effective) in [
+			("default auto light", SpaceTheme.default, lightAppearance),
+			("default auto dark", SpaceTheme.default, darkAppearance),
+			("default explicit light", defaultLight, darkAppearance),
+			("default explicit dark", defaultDark, lightAppearance),
+		] {
+			let tintAlpha = BrowserAppearance.backdropTintColor(for: theme, effectiveAppearance: effective).alphaComponent
+			precondition(tintAlpha > 0 && tintAlpha <= 0.25,
+			             "\(label) backdropTint must stay translucent (got \(tintAlpha))")
+		}
+
+		// 2. Vibrant colored themes must stay translucent across the full intensity range
+		// and never stack an extra opaque neutral veil in explicit Light or Dark mode.
+		let intensities: [Double] = [0.0, 0.5, 0.7, 1.0]
+		var previousVibrantAlpha: CGFloat = 0
+		for intensity in intensities {
+			let vibrantTheme = SpaceTheme(
+				style: .gradient,
+				colors: [
+					ThemeColorRGBA(red: 0.22, green: 0.44, blue: 0.78),
+					ThemeColorRGBA(red: 0.48, green: 0.28, blue: 0.72)
+				],
+				intensityFactor: intensity,
+				noiseFactor: 0.04,
+				isVibrant: true,
+				appearance: nil
+			)
+			let resolved = BrowserAppearance.resolveTheme(vibrantTheme, effectiveAppearance: darkAppearance)
+			let alpha = resolved.gradientColors[0].alphaComponent
+			precondition(alpha >= 0.15 && alpha <= 0.62,
+			             "vibrant colored theme at intensity \(intensity) must stay translucent (got \(alpha))")
+			precondition(alpha > previousVibrantAlpha,
+			             "vibrant colored theme alpha must increase monotonically with intensity")
+			previousVibrantAlpha = alpha
+
+			let nonVibrantTheme = SpaceTheme(
+				style: .solid,
+				colors: [ThemeColorRGBA(red: 0.22, green: 0.44, blue: 0.78)],
+				intensityFactor: intensity,
+				noiseFactor: 0.04,
+				isVibrant: false,
+				appearance: nil
+			)
+			let nonVibrantAlpha = BrowserAppearance.resolveTheme(nonVibrantTheme, effectiveAppearance: darkAppearance)
+				.solidColor!.alphaComponent
+			precondition(nonVibrantAlpha > alpha && nonVibrantAlpha < 0.95,
+			             "non-vibrant theme must be richer than vibrant without becoming flat opaque (got \(nonVibrantAlpha))")
+		}
+
+		for preset in [SpaceTheme.ocean, SpaceTheme.sunset, SpaceTheme.forest, SpaceTheme.slate] {
+			let resolved = BrowserAppearance.resolveTheme(preset, effectiveAppearance: darkAppearance)
+			let stopAlpha = resolved.solidColor?.alphaComponent ?? resolved.gradientColors[0].alphaComponent
+			precondition(stopAlpha >= 0.15 && stopAlpha <= 0.62,
+			             "built-in vibrant preset must stay translucent (got \(stopAlpha))")
+		}
+
+		let coloredExplicitLight = SpaceTheme(
+			style: .gradient,
+			colors: SpaceTheme.ocean.colors,
+			intensityFactor: 0.75,
+			noiseFactor: 0.04,
+			isVibrant: true,
+			appearance: "light"
+		)
+		let coloredExplicitDark = SpaceTheme(
+			style: .gradient,
+			colors: SpaceTheme.ocean.colors,
+			intensityFactor: 0.75,
+			noiseFactor: 0.04,
+			isVibrant: true,
+			appearance: "dark"
+		)
+		for (label, theme) in [("explicit light", coloredExplicitLight), ("explicit dark", coloredExplicitDark)] {
+			let backdropAlpha = BrowserAppearance.backdropTintColor(for: theme, effectiveAppearance: darkAppearance).alphaComponent
+			precondition(backdropAlpha == 0,
+			             "\(label) colored Space must not stack an extra neutral veil beneath its gradient (got \(backdropAlpha))")
+		}
+
+		// 3. Bezel luminance and ink contrast calibration across light, dark, and colored themes.
+		precondition(BrowserAppearance.usesLightBezelInk(for: defaultDark, effectiveAppearance: lightAppearance),
+		             "explicit dark default Space must use light bezel ink")
+		precondition(!BrowserAppearance.usesLightBezelInk(for: defaultLight, effectiveAppearance: darkAppearance),
+		             "explicit light default Space must use dark bezel ink")
+		precondition(BrowserAppearance.usesLightBezelInk(for: .ocean, effectiveAppearance: darkAppearance),
+		             "vibrant ocean Space over dark glass must use light bezel ink")
+		precondition(!BrowserAppearance.usesLightBezelInk(for: .ocean, effectiveAppearance: lightAppearance),
+		             "translucent ocean Space over light glass must use dark bezel ink")
+		let deepMidnight = SpaceTheme(
+			style: .solid,
+			colors: [ThemeColorRGBA(red: 0.05, green: 0.08, blue: 0.18)],
+			intensityFactor: 1.0,
+			noiseFactor: 0.0,
+			isVibrant: true,
+			appearance: nil
+		)
+		precondition(BrowserAppearance.usesLightBezelInk(for: deepMidnight, effectiveAppearance: lightAppearance),
+		             "high-intensity deep midnight Space must resolve to light bezel ink even over light glass")
+
+		// 4. NSVisualEffectView material, blendingMode, maskImage, clipping, and appearance sync
+		// invariants across docked and floating states without mutating ArcWindow.appearance.
+		let window = ArcWindow()
+		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+		window.contentView = container
+		container.layoutSubtreeIfNeeded()
+
+		precondition(window.appearance == nil, "ArcWindow.appearance must stay nil")
+		precondition(container.layer?.cornerRadius == 0 && container.layer?.masksToBounds == false,
+		             "titled ArcLayoutContainerView must not apply redundant corner-clipping over NSVisualEffectView")
+
+		precondition(container.background.material == .sidebar,
+		             "docked backdrop NSVisualEffectView must use vibrant .sidebar material")
+		precondition(container.background.blendingMode == .behindWindow,
+		             "docked backdrop NSVisualEffectView must blend behind the window")
+		precondition(container.background.state == .active,
+		             "docked backdrop NSVisualEffectView must remain active")
+
+		let sidebar = container.sidebar
+		precondition(sidebar.surface.material == .hudWindow,
+		             "floating sidebar NSVisualEffectView must use vibrant .hudWindow material")
+		precondition(sidebar.surface.blendingMode == .withinWindow,
+		             "floating sidebar NSVisualEffectView must blur within-window web content")
+		precondition(sidebar.surface.state == .active,
+		             "floating sidebar NSVisualEffectView must remain active")
+		precondition(sidebar.surface.maskImage != nil,
+		             "floating sidebar NSVisualEffectView must round corners via maskImage")
+		precondition(sidebar.surface.maskImage?.resizingMode == .stretch,
+		             "floating sidebar maskImage must be stretchable")
+		precondition((sidebar.surface.layer?.cornerRadius ?? 0) == 0,
+		             "floating sidebar NSVisualEffectView must not apply direct layer.cornerRadius clipping")
+		precondition(sidebar.shade.layer?.cornerRadius == SidebarContainerView.floatingSurfaceCornerRadius
+		             && sidebar.shade.layer?.masksToBounds == true,
+		             "floating sidebar tint/gradient shade must clip cleanly to the floating corner radius")
+
+		// Docked vs floating surface visibility and shadow invariants.
+		var docked = SidebarPresentation()
+		docked.pinned = true
+		container.apply(docked, animated: false)
+		container.layoutSubtreeIfNeeded()
+		precondition(sidebar.surface.isHidden && sidebar.shade.isHidden,
+		             "docked sidebar must hide floating surface and reveal shared window backdrop")
+		precondition((sidebar.layer?.shadowOpacity ?? 0) == 0,
+		             "docked sidebar must not cast a floating drop shadow")
+
+		var floating = SidebarPresentation()
+		floating.pinned = false
+		floating.hasActiveTab = true
+		floating.hovered = true
+		container.apply(floating, animated: false)
+		container.layoutSubtreeIfNeeded()
+		precondition(!sidebar.surface.isHidden && !sidebar.shade.isHidden,
+		             "floating sidebar must reveal within-window glass surface and Space shade")
+		precondition((sidebar.layer?.shadowOpacity ?? 0) > 0 && sidebar.layer?.shadowPath != nil,
+		             "floating sidebar must cast a rounded drop shadow")
+
+		// Appearance sync across Auto, Light, Dark, and colored themes without touching ArcWindow.appearance.
+		let themeCases: [(String, SpaceTheme, NSAppearance.Name?)] = [
+			("default auto", .default, nil),
+			("default light", defaultLight, .aqua),
+			("default dark", defaultDark, .darkAqua),
+			("colored auto", .ocean, nil),
+			("colored explicit light", coloredExplicitLight, .aqua),
+			("colored explicit dark", coloredExplicitDark, .darkAqua),
+			("slate explicit dark", .slate, .darkAqua),
+			("back to default auto", .default, nil),
+		]
+		for (label, theme, expectedAppearanceName) in themeCases {
+			container.applyTheme(theme, animated: false)
+			precondition(container.background.appearance?.name == expectedAppearanceName,
+			             "\(label): docked backdrop NSVisualEffectView appearance mismatch")
+			precondition(sidebar.surface.appearance?.name == expectedAppearanceName,
+			             "\(label): floating sidebar NSVisualEffectView appearance mismatch")
+			precondition(window.appearance == nil,
+			             "\(label): applying SpaceTheme must never modify ArcWindow.appearance")
+		}
 	}
 
 	static func testBrowserCommandsAndRouting() {

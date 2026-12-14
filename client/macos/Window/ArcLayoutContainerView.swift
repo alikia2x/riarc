@@ -123,8 +123,8 @@ final class ArcLayoutContainerView: NSView {
     let folderPreviewOverlay = SidebarFolderPreviewOverlayView()
     let inlineURLBar = SidebarInlineURLBarView()
     let commandBar = CommandBarView()
-    private let background = NSVisualEffectView()
-    private let tint = NSView()
+    let background = NSVisualEffectView()
+    let tint = NSView()
     let themeGradientLayer = CAGradientLayer()
     let themeNoiseLayer = CALayer()
     let bezelProgressView = TopBezelLoadingIndicatorView()
@@ -165,9 +165,9 @@ final class ArcLayoutContainerView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.cornerRadius = 12
-        layer?.masksToBounds = true
-        background.material = .underWindowBackground
+        // Titled ArcWindow relies on NSThemeFrame for native window corner rounding;
+        // avoid redundant layer corner-clipping over NSVisualEffectView.
+        background.material = .sidebar
         background.blendingMode = .behindWindow
         background.state = .active
         tint.wantsLayer = true
@@ -517,6 +517,10 @@ final class ArcLayoutContainerView: NSView {
 
     func applyTheme(_ theme: SpaceTheme, animated: Bool = true) {
         activeTheme = theme
+        let targetEffectAppearance = BrowserAppearance.visualEffectAppearance(for: theme)
+        if background.appearance?.name != targetEffectAppearance?.name {
+            background.appearance = targetEffectAppearance
+        }
         let backdropTint = BrowserAppearance.backdropTintColor(for: theme, effectiveAppearance: effectiveAppearance)
         tint.layer?.backgroundColor = backdropTint.cgColor
         let resolved = BrowserAppearance.resolveTheme(theme, effectiveAppearance: effectiveAppearance)
@@ -526,6 +530,7 @@ final class ArcLayoutContainerView: NSView {
             noiseLayer: themeNoiseLayer,
             animated: animated
         )
+        sidebar.applyTheme(theme, animated: animated)
         stage.applyTheme(theme)
         stageSplitDropOverlay.applyTheme(theme)
         updateStageChromeAppearance()

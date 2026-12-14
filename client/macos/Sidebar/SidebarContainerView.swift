@@ -15,6 +15,22 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	static let trafficLightHostWidth: CGFloat = 60
 	static let trafficLightHostHeight: CGFloat = 24
 	static let dragStartThreshold: CGFloat = 4.0
+	static let floatingSurfaceCornerRadius: CGFloat = 12
+
+	private static let floatingSurfaceMask: NSImage = {
+		let radius = floatingSurfaceCornerRadius
+		let edge = radius * 2 + 4
+		let size = NSSize(width: edge, height: edge)
+		let image = NSImage(size: size, flipped: false) { rect in
+			NSColor.black.setFill()
+			NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+			return true
+		}
+		let cap = radius + 1
+		image.capInsets = NSEdgeInsets(top: cap, left: cap, bottom: cap, right: cap)
+		image.resizingMode = .stretch
+		return image
+	}()
 
 	private struct PendingNativeDrag {
 		let itemID: UUID
@@ -32,10 +48,10 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	var onDragSessionChanged: ((UUID?, UUID?) -> Void)?
 	private let content: NSHostingView<SidebarView>
 
-	private let surface = NSVisualEffectView()
-	private let shade = NSView()
-	private let themeLayer = CAGradientLayer()
-	private let noiseLayer = CALayer()
+	let surface = NSVisualEffectView()
+	let shade = NSView()
+	let themeLayer = CAGradientLayer()
+	let noiseLayer = CALayer()
 	private var activeTheme: SpaceTheme = .default
 	private let resizeHandle = SidebarResizeHandle()
 	private weak var trackingHost: NSView?
@@ -64,16 +80,14 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		wantsLayer = true
 		layer?.masksToBounds = false
 
-		surface.material = .underWindowBackground
-		surface.blendingMode = .behindWindow
+		surface.material = .hudWindow
+		surface.blendingMode = .withinWindow
 		surface.state = .active
-		surface.wantsLayer = true
-		surface.layer?.cornerRadius = 12
-		surface.layer?.masksToBounds = true
+		surface.maskImage = Self.floatingSurfaceMask
 		addSubview(surface)
 
 		shade.wantsLayer = true
-		shade.layer?.cornerRadius = 12
+		shade.layer?.cornerRadius = Self.floatingSurfaceCornerRadius
 		shade.layer?.masksToBounds = true
 		themeLayer.isHidden = true
 		noiseLayer.isHidden = true
@@ -112,10 +126,15 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 
 	func applyTheme(_ theme: SpaceTheme, animated: Bool) {
 		activeTheme = theme
+		let targetEffectAppearance = BrowserAppearance.visualEffectAppearance(for: theme)
+		if surface.appearance?.name != targetEffectAppearance?.name {
+			surface.appearance = targetEffectAppearance
+		}
 		let backdropTint = BrowserAppearance.backdropTintColor(for: theme, effectiveAppearance: effectiveAppearance)
 		shade.layer?.backgroundColor = backdropTint.cgColor
 		let resolved = BrowserAppearance.resolveTheme(theme, effectiveAppearance: effectiveAppearance)
 		BrowserAppearance.applyTheme(resolved, gradientLayer: themeLayer, noiseLayer: noiseLayer, animated: animated)
+		syncFloatingBorderAndShadow(for: theme)
 	}
 
 	override func viewDidChangeEffectiveAppearance() {
@@ -124,15 +143,24 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	}
 
 	private func updateAppearance() {
-		let colors = BrowserAppearance.colors(for: effectiveAppearance)
 		// Docked content reveals the window's shared backdrop; floating
-		// content uses the same material and tint as the window itself.
+		// content uses translucent within-window glass with the same Space tint.
 		surface.isHidden = presentation.pinned
 		shade.isHidden = presentation.pinned
+		let targetEffectAppearance = BrowserAppearance.visualEffectAppearance(for: activeTheme)
+		if surface.appearance?.name != targetEffectAppearance?.name {
+			surface.appearance = targetEffectAppearance
+		}
 		let backdropTint = BrowserAppearance.backdropTintColor(for: activeTheme, effectiveAppearance: effectiveAppearance)
 		shade.layer?.backgroundColor = backdropTint.cgColor
 		let resolved = BrowserAppearance.resolveTheme(activeTheme, effectiveAppearance: effectiveAppearance)
 		BrowserAppearance.applyTheme(resolved, gradientLayer: themeLayer, noiseLayer: noiseLayer, animated: false)
+		syncFloatingBorderAndShadow(for: activeTheme)
+	}
+
+	private func syncFloatingBorderAndShadow(for theme: SpaceTheme) {
+		let usesLightInk = BrowserAppearance.usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
+		let colors = BrowserColors(isDark: usesLightInk)
 		shade.layer?.borderColor = colors.border.cgColor
 		shade.layer?.borderWidth = presentation.pinned ? 0 : 0.5
 		layer?.borderWidth = 0
@@ -568,6 +596,14 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			height: Self.trafficLightHostHeight
 		)
 		resizeHandle.frame = NSRect(x: bounds.width - 4, y: 0, width: 8, height: bounds.height)
+		layer?.shadowPath = presentation.pinned
+			? nil
+			: CGPath(
+				roundedRect: bounds,
+				cornerWidth: Self.floatingSurfaceCornerRadius,
+				cornerHeight: Self.floatingSurfaceCornerRadius,
+				transform: nil
+			)
 	}
 
 	func apply(_ state: SidebarPresentation, animated: Bool) {
@@ -580,15 +616,22 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		presentation = state
 		resizeHandle.isHidden = state.libraryPresented
 		if state.pinned {
-			layer?.cornerRadius = 10
+			layer?.cornerRadius = 0
 			layer?.borderWidth = 0
 			layer?.shadowOpacity = 0
+			layer?.shadowPath = nil
 		} else {
-			layer?.cornerRadius = 12
+			layer?.cornerRadius = Self.floatingSurfaceCornerRadius
 			layer?.borderWidth = 0
 			layer?.shadowColor = NSColor.black.cgColor
 			layer?.shadowRadius = 18
 			layer?.shadowOffset = CGSize(width: 4, height: -2)
+			layer?.shadowPath = CGPath(
+				roundedRect: bounds,
+				cornerWidth: Self.floatingSurfaceCornerRadius,
+				cornerHeight: Self.floatingSurfaceCornerRadius,
+				transform: nil
+			)
 		}
 		if pinnedChanged {
 			needsLayout = true

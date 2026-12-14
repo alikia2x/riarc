@@ -19,7 +19,11 @@ struct BrowserColors {
 	var tabIcon: NSColor { ink(dark: 0.60, light: 0.55) }
 	var closeIcon: NSColor { ink(dark: 0.68, light: 0.56) }
 	var insertionIndicator: NSColor { gray(dark: 0.82, light: 0.30) }
-	var windowTint: NSColor { gray(dark: 0.12, light: 0.91, alpha: 0.72) }
+	var windowTint: NSColor {
+		isDark
+			? NSColor(white: 0.10, alpha: 0.18)
+			: NSColor(white: 0.96, alpha: 0.14)
+	}
 	var stage: NSColor { gray(dark: 0.08, light: 1) }
 	var commandGlassTint: NSColor { gray(dark: 0.08, light: 0.99, alpha: 0.38) }
 	var inlineURLSurface: NSColor {
@@ -163,6 +167,24 @@ enum BrowserAppearance {
 		return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
 	}
 
+	static func visualEffectAppearance(for theme: SpaceTheme) -> NSAppearance? {
+		switch theme.appearance?.lowercased() {
+		case "light":
+			return NSAppearance(named: .aqua)
+		case "dark":
+			return NSAppearance(named: .darkAqua)
+		default:
+			return nil
+		}
+	}
+
+	static func themeBaseAlpha(for theme: SpaceTheme) -> Double {
+		let clampedIntensity = min(1.0, max(0.0, theme.intensityFactor))
+		return theme.isVibrant
+			? (0.20 + 0.38 * clampedIntensity)
+			: (0.62 + 0.30 * clampedIntensity)
+	}
+
 	static func backdropTintColor(for theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> NSColor {
 		let resolvedAppearance = effectiveAppearance ?? NSApp?.effectiveAppearance
 		let colors = BrowserAppearance.colors(for: resolvedAppearance ?? NSAppearance(named: .aqua)!)
@@ -176,14 +198,9 @@ enum BrowserAppearance {
 				return colors.windowTint
 			}
 		}
-		switch theme.appearance?.lowercased() {
-		case "light":
-			return NSColor(white: 0.96, alpha: 0.28)
-		case "dark":
-			return NSColor(white: 0.08, alpha: 0.28)
-		default:
-			return .clear
-		}
+		// Colored themes sync NSVisualEffectView.appearance directly to SpaceTheme.appearance,
+		// so no extra opaque neutral veil should stack beneath the translucent theme gradient.
+		return .clear
 	}
 
 	static func bezelSurfaceLuminance(for theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> Double {
@@ -191,19 +208,16 @@ enum BrowserAppearance {
 		let systemIsDark = resolvedAppearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
 		let baseChannel: Double
 		switch theme.appearance?.lowercased() {
-		case "dark": baseChannel = 0.12
-		case "light": baseChannel = 0.91
-		default: baseChannel = systemIsDark ? 0.12 : 0.91
+		case "dark": baseChannel = 0.18
+		case "light": baseChannel = 0.86
+		default: baseChannel = systemIsDark ? 0.18 : 0.86
 		}
 
 		guard theme.style != .default, !theme.colors.isEmpty else {
 			return relativeLuminance(r: baseChannel, g: baseChannel, b: baseChannel)
 		}
 
-		let clampedIntensity = min(1.0, max(0.0, theme.intensityFactor))
-		let baseAlpha = theme.isVibrant
-			? (0.42 + 0.52 * clampedIntensity)
-			: (0.72 + 0.28 * clampedIntensity)
+		let baseAlpha = themeBaseAlpha(for: theme)
 
 		let totalLuminance = theme.colors.reduce(0.0) { partial, rgba in
 			let r = min(1.0, max(0.0, rgba.red))
@@ -352,7 +366,6 @@ enum BrowserAppearance {
 		default: explicitDark = nil
 		}
 
-		let clampedIntensity = CGFloat(min(1.0, max(0.0, theme.intensityFactor)))
 		let clampedNoise = CGFloat(min(0.15, max(0.0, theme.noiseFactor)))
 
 		guard theme.style != .default, !theme.colors.isEmpty else {
@@ -365,9 +378,7 @@ enum BrowserAppearance {
 			)
 		}
 
-		let baseAlpha: CGFloat = theme.isVibrant
-			? (0.42 + 0.52 * clampedIntensity)
-			: (0.72 + 0.28 * clampedIntensity)
+		let baseAlpha = CGFloat(themeBaseAlpha(for: theme))
 
 		let nsColors = theme.colors.map { rgba in
 			NSColor(
