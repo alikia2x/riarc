@@ -300,6 +300,7 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
             )
         site_clearing_verified = True
     devtools_panels_verified = False
+    devtools_hosting_verified = False
     page_capture_verified = False
     security_info_verified = False
     navigation_stack_verified = False
@@ -384,6 +385,80 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
                 f"({dims['full_page'][1]} <= {restored['height']})"
             )
         page_capture_verified = True
+    if capabilities & (1 << 24):
+        required_dt_apis = (
+            "tab_get_devtools_state",
+            "tab_attach_devtools",
+            "tab_set_devtools_visible",
+            "tab_focus_devtools",
+            "tab_devtools_set_dock_side",
+            "tab_devtools_execute_edit_command",
+            "tab_cancel_capture",
+            "profile_delete_data",
+        )
+        if not isinstance(v2_api, dict) or any(v2_api.get(name) is not True for name in required_dt_apis):
+            raise ContractFailure("RI_CAP_DEVTOOLS_HOSTING was advertised without exposing all hosting and P0 APIs")
+        dt_host = v2_val.get("devtools_hosting") if isinstance(v2_val, dict) else None
+        if not isinstance(dt_host, dict):
+            raise ContractFailure("RI_CAP_DEVTOOLS_HOSTING missing devtools_hosting validation block")
+        expected_codes = {
+            "state_closed_status": 0,
+            "state_invalid_handle": 2,
+            "attach_closed": 4,
+            "attach_invalid_handle": 2,
+            "visible_closed": 4,
+            "focus_closed": 4,
+            "edit_closed": 4,
+            "dock_invalid_side": 1,
+            "dock_invalid_handle": 2,
+            "cancel_capture_invalid_handle": 2,
+            "delete_profile_invalid_key": 1,
+            "delete_profile_busy": 5,
+            "cancel_capture_submit": 0,
+            "cancel_capture_status": 0,
+            "disposable_close_status": 0,
+            "delete_profile_status": 0,
+            "open_status": 0,
+            "attach_status": 0,
+            "state_open_status": 0,
+            "visible_status": 0,
+            "focus_status": 0,
+            "edit_status": 0,
+            "edit_invalid_status": 1,
+            "dock_bottom_status": 0,
+            "dock_undocked_status": 0,
+            "detach_status": 0,
+            "close_status": 0,
+            "state_after_close_status": 0,
+        }
+        for key, expected_code in expected_codes.items():
+            if dt_host.get(key) != expected_code:
+                raise ContractFailure(
+                    f"devtools_hosting.{key} expected {expected_code}, got {dt_host.get(key)!r}: {dt_host}"
+                )
+        state_closed = dt_host.get("state_closed")
+        state_open = dt_host.get("state_open")
+        state_bottom = dt_host.get("state_bottom")
+        state_undocked = dt_host.get("state_undocked")
+        state_after_close = dt_host.get("state_after_close")
+        if (not isinstance(state_closed, dict) or state_closed.get("is_open") is not False
+                or dt_host.get("attached_nsview") is not True
+                or not isinstance(state_open, dict) or state_open.get("is_open") is not True
+                or state_open.get("is_docked") is not True
+                or state_open.get("dock_side") != 1
+                or not isinstance(state_bottom, dict) or state_bottom.get("dock_side") != 2
+                or not isinstance(state_undocked, dict) or state_undocked.get("is_docked") is not False
+                or state_undocked.get("dock_side") != 0
+                or not isinstance(state_after_close, dict) or state_after_close.get("is_open") is not False
+                or dt_host.get("cancelled_capture_fired") is not False):
+            raise ContractFailure(f"devtools_hosting state transitions or cancel probe failed: {dt_host}")
+        if storage_phase == "write":
+            if (dt_host.get("notification_permission_type") != 2
+                    or dt_host.get("notification_permission_respond_status") != 0):
+                raise ContractFailure(
+                    f"PermissionRequestManager bridge did not emit/resolve notification permission request: {dt_host}"
+                )
+        devtools_hosting_verified = True
     isolation_events = [e for e, kind in zip(events, kinds) if kind == "profile_isolation"]
     if len(isolation_events) != 1 or _field(isolation_events[0], "passed") is not True:
         raise ContractFailure("same-origin Profile storage isolation did not pass exactly once")
@@ -541,6 +616,7 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
             "api_version": api_version, "events": len(events), "favicon_verified": favicon_verified,
             "site_clearing_verified": site_clearing_verified,
             "devtools_panels_verified": devtools_panels_verified,
+            "devtools_hosting_verified": devtools_hosting_verified,
             "page_capture_verified": page_capture_verified,
             "security_info_verified": security_info_verified,
             "navigation_stack_verified": navigation_stack_verified,
@@ -631,7 +707,7 @@ def run_launch(executable: Path, client: Path, label: str, fixture: ContractFixt
             if not success:
                 try:
                     os.killpg(process.pid, signal.SIGTERM)
-                except ProcessLookupError:
+                except (ProcessLookupError, PermissionError):
                     pass
                 cleanup_deadline = time.monotonic() + 3
                 while time.monotonic() < cleanup_deadline and _process_group_exists(process.pid):
@@ -639,7 +715,7 @@ def run_launch(executable: Path, client: Path, label: str, fixture: ContractFixt
                 if _process_group_exists(process.pid):
                     try:
                         os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
+                    except (ProcessLookupError, PermissionError):
                         pass
                 if process.poll() is None:
                     try:

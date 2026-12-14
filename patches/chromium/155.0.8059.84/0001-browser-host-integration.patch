@@ -71,9 +71,25 @@
      return NO;
  
    // Bring all browser windows to the front. Specifically, this brings them in
+@@ -2298,6 +2307,7 @@
+   if (_lastProfile == nullptr)
+     return;
+ 
++  if (bookmarkItem && bookmarkItem.submenu) {
+   auto& entry = _profileBookmarkMenuBridgeMap[profile->GetPath()];
+   if (!entry || !entry->GetProfile()) {
+     // This creates a deep copy, but only the first 3 items in the root menu
+@@ -2319,6 +2329,7 @@
+   // No need to |BuildMenu| here.  It is done lazily upon menu access.
+   bookmarkItem.submenu = _bookmarkMenuBridge->BookmarkMenu();
+   bookmarkItem.hidden = hidden;
++  }
+ 
+   _historyMenuBridge = std::make_unique<HistoryMenuBridge>(_lastProfile);
+   _historyMenuBridge->BuildMenu();
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -879,6 +879,14 @@
+@@ -879,6 +879,15 @@
    }
  
    deps = [
@@ -85,10 +101,11 @@
 +    "//components/url_formatter",
 +    "//components/search_engines",
 +    "//components/shared_highlighting/core/common",
++    "//components/zoom",
      ":active_use_util",
      ":after_startup_task_utils",
      ":bad_message",
-@@ -1261,6 +1269,20 @@
+@@ -1261,6 +1270,21 @@
      "//ui/webui:buildflags",
      "//ui/webui/tracked_element",
    ]
@@ -96,6 +113,7 @@
 +    sources += [
 +      "//riarc/sdk/chromium/ri_engine.cc",
 +      "//riarc/sdk/chromium/ri_tab.cc",
++      "//riarc/sdk/chromium/ri_devtools.cc",
 +      "//riarc/sdk/chromium/ri_context_menu.cc",
 +      "//riarc/sdk/chromium/ri_permissions.cc",
 +      "//riarc/sdk/chromium/ri_omnibar.cc",

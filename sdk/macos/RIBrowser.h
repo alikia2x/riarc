@@ -27,10 +27,21 @@ typedef void (^RICaptureHandler)(NSDictionary<NSString *, id> *result);
 - (ri_status)clearSiteCacheForProfile:(ri_handle)profile origin:(NSString *)origin;
 - (ri_status)clearSiteCookiesForProfile:(ri_handle)profile origin:(NSString *)origin;
 - (ri_status)devtoolsAction:(ri_devtools_action)action forTab:(ri_handle)tab;
+- (ri_status)closeDevToolsForTab:(ri_handle)tab;
+- (ri_status)devtoolsStateForTab:(ri_handle)tab
+						outState:(NSDictionary<NSString *, id> *_Nullable *_Nullable)outState;
+- (ri_status)attachDevToolsForTab:(ri_handle)tab toView:(nullable NSView *)view;
+- (ri_status)setDevToolsForTab:(ri_handle)tab visible:(BOOL)visible;
+- (ri_status)focusDevToolsForTab:(ri_handle)tab;
+- (ri_status)setDevToolsDockSide:(ri_devtools_dock_side)dockSide forTab:(ri_handle)tab;
+- (ri_status)executeDevToolsEditCommand:(NSString *)command forTab:(ri_handle)tab;
 - (ri_status)captureTab:(ri_handle)tab
 				request:(uint64_t)request
 				options:(const ri_capture_options *)options
 			 completion:(RICaptureHandler)completion;
+- (ri_status)cancelCaptureForTab:(ri_handle)tab request:(uint64_t)request;
+- (ri_status)deleteProfileData:(NSString *)key;
+- (ri_status)respondPermission:(uint64_t)requestID decision:(ri_permission_decision)decision;
 - (ri_status)securityInfoForTab:(ri_handle)tab
 						outInfo:(NSDictionary<NSString *, id> *_Nullable *_Nullable)outInfo;
 - (ri_status)navigationStackForTab:(ri_handle)tab

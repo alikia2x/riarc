@@ -60,7 +60,9 @@ typedef enum ri_event_type {
 	RI_ZOOM_CHANGED,
 	RI_RENDERER_UNRESPONSIVE,
 	RI_RENDERER_RESPONSIVE,
-	RI_DEVTOOLS_STATE_CHANGED
+	RI_DEVTOOLS_STATE_CHANGED,
+	RI_DEVTOOLS_ACTIVATE_REQUESTED,
+	RI_FULLSCREEN_CHANGED
 } ri_event_type;
 
 /* Bit flags in ri_event.code for RI_NAV_STATE_CHANGED. */
@@ -140,7 +142,8 @@ enum {
 	RI_CAP_DEVTOOLS_PANELS = 1u << 20,
 	RI_CAP_PAGE_CAPTURE = 1u << 21,
 	RI_CAP_SECURITY_INFO = 1u << 22,
-	RI_CAP_NAVIGATION_STACK = 1u << 23
+	RI_CAP_NAVIGATION_STACK = 1u << 23,
+	RI_CAP_DEVTOOLS_HOSTING = 1u << 24
 };
 
 typedef struct ri_sdk_info {
@@ -249,6 +252,31 @@ typedef struct ri_download_data {
 	const char *file_name;
 } ri_download_data;
 
+/* Native DevTools hosting dock side */
+typedef enum ri_devtools_dock_side {
+	RI_DEVTOOLS_DOCK_UNDOCKED = 0,
+	RI_DEVTOOLS_DOCK_RIGHT = 1,
+	RI_DEVTOOLS_DOCK_BOTTOM = 2,
+	RI_DEVTOOLS_DOCK_LEFT = 3
+} ri_devtools_dock_side;
+
+/* Native DevTools hosting state payload (for tab_get_devtools_state and
+ * RI_DEVTOOLS_STATE_CHANGED). Geometry fields are in DIPs relative to the
+ * DevTools host container's top-left origin. */
+typedef struct ri_devtools_state {
+	uint32_t struct_size;
+	int32_t is_open;
+	int32_t is_docked;
+	ri_devtools_dock_side dock_side;
+	int32_t has_toolbox;
+	int32_t has_inspected_bounds;
+	int32_t hide_inspected_contents;
+	int32_t inspected_x;
+	int32_t inspected_y;
+	int32_t inspected_width;
+	int32_t inspected_height;
+} ri_devtools_state;
+
 /* Comprehensive event structure */
 typedef struct ri_event {
 	uint32_t struct_size;
@@ -271,6 +299,10 @@ typedef struct ri_event {
 	/* Borrowed PNG bytes for RI_FAVICON_CHANGED. Empty data clears the icon. */
 	const uint8_t *favicon_png;
 	size_t favicon_png_size;
+
+	/* Borrowed DevTools hosting state for RI_DEVTOOLS_STATE_CHANGED and
+	 * RI_DEVTOOLS_ACTIVATE_REQUESTED. */
+	const ri_devtools_state *devtools;
 } ri_event;
 
 typedef void (*ri_event_callback)(void *context, const ri_event *event);
@@ -588,6 +620,20 @@ typedef struct ri_api_v2 {
 	ri_status (*tab_get_navigation_stack)(ri_handle tab, ri_navigation_stack_callback callback,
 										  void *context);
 	ri_status (*tab_go_to_navigation_index)(ri_handle tab, int32_t index);
+
+	/* Native DevTools hosting (appended for ABI compatibility). */
+	ri_status (*tab_get_devtools_state)(ri_handle tab, ri_devtools_state *out_state);
+	ri_status (*tab_attach_devtools)(ri_handle tab, void *parent_view);
+	ri_status (*tab_set_devtools_visible)(ri_handle tab, int visible);
+	ri_status (*tab_focus_devtools)(ri_handle tab);
+	ri_status (*tab_devtools_set_dock_side)(ri_handle tab, ri_devtools_dock_side dock_side);
+	ri_status (*tab_devtools_execute_edit_command)(ri_handle tab, const char *command);
+
+	/* Async page capture cancellation (request_id=0 cancels any active capture). */
+	ri_status (*tab_cancel_capture)(ri_handle tab, uint64_t request_id);
+
+	/* Permanently remove a closed profile's on-disk data directory. */
+	ri_status (*profile_delete_data)(const char *profile_key);
 } ri_api_v2;
 
 /* Engine entry points */

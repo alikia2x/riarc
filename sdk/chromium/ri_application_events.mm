@@ -42,7 +42,6 @@ public:
 				  << " peak=" << peak_windows << " created=" << created_windows;
 	}
 	void OnBrowserCreated(BrowserWindowInterface *) override {
-		platform::EnsureBookmarksMenuPlaceholder();
 		++created_windows;
 		LogWindows("added");
 	}

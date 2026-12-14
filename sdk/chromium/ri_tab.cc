@@ -14,10 +14,8 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "base/values.h"
-#include "chrome/browser/devtools/devtools_toggle_action.h"
-#include "chrome/browser/devtools/devtools_ui_bindings.h"
-#include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/favicon/favicon_utils.h"
+#include "chrome/browser/file_select_helper.h"
 #include "chrome/browser/history/history_tab_helper.h"
 #include "chrome/browser/permissions/one_time_permissions_tracker_helper.h"
 #include "chrome/browser/printing/print_view_manager_common.h"
@@ -26,6 +24,8 @@
 #include "chrome/browser/ui/omnibox/chrome_omnibox_client.h"
 #include "components/favicon/content/content_favicon_driver.h"
 #include "components/input/native_web_keyboard_event.h"
+#include "components/javascript_dialogs/app_modal_dialog_manager.h"
+#include "components/permissions/permission_request_manager.h"
 #include "components/security_state/content/content_utils.h"
 #include "components/security_state/core/security_state.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
@@ -33,8 +33,8 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_agent_host_client.h"
-#include "content/public/browser/devtools_manager_delegate.h"
 #include "content/public/browser/favicon_status.h"
+#include "content/public/browser/file_select_listener.h"
 #include "content/public/browser/host_zoom_map.h"
 #include "content/public/browser/keyboard_event_processing_result.h"
 #include "content/public/browser/navigation_entry.h"
@@ -112,16 +112,6 @@ bool ParsePNGDimensions(const std::vector<uint8_t> &png, int32_t *out_width, int
 	return true;
 }
 
-void RevealDevToolsPanelIfOpen(DevToolsWindow *window, const char *panel_id) {
-	if (!window || !panel_id)
-		return;
-	content::WebContents *devtools_contents = window->GetDevToolsWebContents();
-	if (!devtools_contents)
-		return;
-	if (auto *bindings = DevToolsUIBindings::ForWebContents(devtools_contents))
-		bindings->CallClientMethod("DevToolsAPI", "showPanel", base::Value(panel_id));
-}
-
 } // namespace
 
 class TabCaptureOperation final : public content::DevToolsAgentHostClient {
@@ -137,6 +127,7 @@ public:
 	ri_capture_callback callback() const { return callback_; }
 	void *context() const { return context_; }
 	uint64_t generation() const { return generation_; }
+	uint64_t request_id() const { return request_id_; }
 
 	void Start(content::WebContents *contents) {
 		if (options_.mode == RI_CAPTURE_VIEWPORT) {
@@ -453,6 +444,8 @@ Tab::Tab(ri_handle id, ri_handle profile, std::unique_ptr<content::WebContents> 
 	contents_->SetDelegate(this);
 	HistoryTabHelper::CreateForWebContents(contents_.get());
 	OneTimePermissionsTrackerHelper::CreateForWebContents(contents_.get());
+	permissions::PermissionRequestManager::CreateForWebContents(contents_.get());
+	InstallSdkPermissionPromptFactory(contents_.get(), profile_, id_);
 #if BUILDFLAG(ENABLE_PRINTING)
 	printing::InitializePrintingForWebContents(contents_.get());
 #endif
@@ -465,10 +458,11 @@ Tab::Tab(ri_handle id, ri_handle profile, std::unique_ptr<content::WebContents> 
 		zoom_subscription_ = zoom_map->AddZoomLevelChangedCallback(
 			base::BindRepeating(&Tab::OnZoomLevelChanged, weak_.GetWeakPtr()));
 	}
-	Engine::Get().EnsureDevToolsObserver();
 }
 
 Tab::~Tab() {
+	++devtools_generation_;
+	devtools_session_.reset();
 	CancelActiveCapture();
 	CancelActiveContextMenu();
 	CancelPendingPermissions();
@@ -476,6 +470,8 @@ Tab::~Tab() {
 	ResetHangState();
 	zoom_subscription_ = {};
 	weak_.InvalidateWeakPtrs();
+	javascript_dialogs::AppModalDialogManager::GetInstance()->CancelDialogs(contents_.get(),
+																			/*reset_state=*/true);
 	favicon::ContentFaviconDriver::FromWebContents(contents_.get())->RemoveObserver(this);
 	contents_->SetDelegate(nullptr);
 	platform::DetachWebContentsView(contents_.get());
@@ -705,10 +701,18 @@ void Tab::PrimaryMainFrameRenderProcessGone(base::TerminationStatus status) {
 	default:
 		break;
 	}
+	CancelActiveCapture();
 	CancelActiveContextMenu();
 	CancelPendingPermissions();
 	CancelPendingNavigationPolicies();
 	ResetHangState();
+	if (is_fullscreen_) {
+		is_fullscreen_ = false;
+		PendingEvent fs_event{
+			RI_FULLSCREEN_CHANGED, profile_, id_, 0, 0, 0, {}, contents_->GetVisibleURL().spec()};
+		fs_event.boolean_flag = 0;
+		Engine::Get().Emit(std::move(fs_event));
+	}
 	Event(RI_RENDERER_TERMINATED, reason);
 }
 
@@ -759,16 +763,56 @@ ri_status Tab::WaitForRenderer() {
 	return RI_OK;
 }
 
-void Tab::SyncDevToolsState() {
-	const bool is_open =
-		DevToolsWindow::GetInstanceForInspectedWebContents(contents_.get()) != nullptr;
-	if (is_open == last_devtools_open_)
+content::JavaScriptDialogManager *Tab::GetJavaScriptDialogManager(content::WebContents *source) {
+	if (source != contents_.get())
+		return nullptr;
+	return javascript_dialogs::AppModalDialogManager::GetInstance();
+}
+
+void Tab::RunFileChooser(content::RenderFrameHost *render_frame_host,
+						 scoped_refptr<content::FileSelectListener> listener,
+						 const blink::mojom::FileChooserParams &params) {
+	FileSelectHelper::RunFileChooser(render_frame_host, std::move(listener), params);
+}
+
+void Tab::EnumerateDirectory(content::WebContents *web_contents,
+							 scoped_refptr<content::FileSelectListener> listener,
+							 const base::FilePath &path) {
+	FileSelectHelper::EnumerateDirectory(web_contents, std::move(listener), path);
+}
+
+void Tab::EnterFullscreenModeForTab(content::RenderFrameHost *requesting_frame,
+									const blink::mojom::FullscreenOptions &) {
+	if (!requesting_frame ||
+		content::WebContents::FromRenderFrameHost(requesting_frame) != contents_.get())
 		return;
-	last_devtools_open_ = is_open;
-	PendingEvent event{RI_DEVTOOLS_STATE_CHANGED,		 profile_, id_, 0, 0, 0, {},
-					   contents_->GetVisibleURL().spec()};
-	event.boolean_flag = is_open ? 1 : 0;
-	Engine::Get().Emit(std::move(event));
+	if (!is_fullscreen_) {
+		is_fullscreen_ = true;
+		PendingEvent event{
+			RI_FULLSCREEN_CHANGED, profile_, id_, 0, 0, 0, {}, contents_->GetVisibleURL().spec()};
+		event.boolean_flag = 1;
+		Engine::Get().Emit(std::move(event));
+	}
+	if (auto *rwh = contents_->GetPrimaryMainFrame()->GetRenderWidgetHost())
+		rwh->SynchronizeVisualProperties();
+}
+
+void Tab::ExitFullscreenModeForTab(content::WebContents *web_contents) {
+	if (web_contents != contents_.get())
+		return;
+	if (is_fullscreen_) {
+		is_fullscreen_ = false;
+		PendingEvent event{
+			RI_FULLSCREEN_CHANGED, profile_, id_, 0, 0, 0, {}, contents_->GetVisibleURL().spec()};
+		event.boolean_flag = 0;
+		Engine::Get().Emit(std::move(event));
+	}
+	if (auto *rwh = contents_->GetPrimaryMainFrame()->GetRenderWidgetHost())
+		rwh->SynchronizeVisualProperties();
+}
+
+bool Tab::IsFullscreenForTabOrPending(const content::WebContents *web_contents) {
+	return web_contents == contents_.get() && is_fullscreen_;
 }
 
 void Tab::RenderFrameDeleted(content::RenderFrameHost *render_frame_host) {
@@ -784,56 +828,6 @@ void Tab::RenderFrameDeleted(content::RenderFrameHost *render_frame_host) {
 				Event(RI_RENDERER_RESPONSIVE);
 			}
 		}
-	}
-}
-
-SdkDevToolsObserver::SdkDevToolsObserver() {
-	content::DevToolsAgentHost::AddObserver(this);
-}
-
-SdkDevToolsObserver::~SdkDevToolsObserver() {
-	content::DevToolsAgentHost::RemoveObserver(this);
-}
-
-bool SdkDevToolsObserver::ShouldForceDevToolsAgentHostCreation() {
-	return false;
-}
-
-void SdkDevToolsObserver::DevToolsAgentHostAttached(content::DevToolsAgentHost *agent_host) {
-	if (!agent_host)
-		return;
-	if (auto *tab = Engine::Get().FindTabByContents(agent_host->GetWebContents())) {
-		tab->SyncDevToolsState();
-	}
-}
-
-void SdkDevToolsObserver::DevToolsAgentHostDetached(content::DevToolsAgentHost *agent_host) {
-	ScheduleDevToolsStateSync(agent_host);
-}
-
-void SdkDevToolsObserver::DevToolsAgentHostDestroyed(content::DevToolsAgentHost *agent_host) {
-	ScheduleDevToolsStateSync(agent_host);
-}
-
-void SdkDevToolsObserver::ScheduleDevToolsStateSync(content::DevToolsAgentHost *agent_host) {
-	if (!agent_host)
-		return;
-	auto *tab = Engine::Get().FindTabByContents(agent_host->GetWebContents());
-	if (!tab)
-		return;
-	tab->SyncDevToolsState();
-	if (tab->last_devtools_open()) {
-		// DevToolsUIBindings::~DevToolsUIBindings detaches the agent host
-		// immediately before destroying its delegate (DevToolsWindow).
-		// Re-check on the next UI turn once ~DevToolsWindow completes.
-		const ri_handle tab_id = tab->id();
-		base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-			FROM_HERE, base::BindOnce(
-						   [](ri_handle id) {
-							   if (auto *target = Engine::Get().FindTab(id))
-								   target->SyncDevToolsState();
-						   },
-						   tab_id));
 	}
 }
 
@@ -956,6 +950,8 @@ Tab::PreHandleKeyboardEvent(content::WebContents *, const input::NativeWebKeyboa
 }
 
 bool Tab::HandleKeyboardEvent(content::WebContents *, const input::NativeWebKeyboardEvent &event) {
+	if (ForwardKeyboardEventToDevTools(event))
+		return true;
 	return platform::HandleUnhandledKeyboardEvent(contents_.get(), event);
 }
 
@@ -982,34 +978,37 @@ ri_handle Tab::OpenNewTab(const content::NavigationController::LoadURLParams &na
 	return new_id;
 }
 
-ri_status Tab::ExecuteEditCommand(const char *command) {
+ri_status ExecuteEditCommandOnContents(content::WebContents *contents, const char *command,
+									   bool allow_print) {
 	if (!command)
 		return RI_INVALID_ARGUMENT;
-	auto *frame = contents_->GetPrimaryMainFrame();
+	if (!contents)
+		return RI_NOT_READY;
+	auto *frame = contents->GetPrimaryMainFrame();
 	if (!frame || !frame->IsRenderFrameLive())
 		return RI_NOT_READY;
 	std::string_view cmd(command);
 	if (cmd == "Undo") {
-		contents_->Undo();
+		contents->Undo();
 	} else if (cmd == "Redo") {
-		contents_->Redo();
+		contents->Redo();
 	} else if (cmd == "Cut") {
-		contents_->Cut();
+		contents->Cut();
 	} else if (cmd == "Copy") {
-		contents_->Copy();
+		contents->Copy();
 	} else if (cmd == "Paste") {
-		contents_->Paste();
+		contents->Paste();
 	} else if (cmd == "PasteAndMatchStyle") {
-		contents_->PasteAndMatchStyle();
+		contents->PasteAndMatchStyle();
 	} else if (cmd == "Delete") {
-		contents_->Delete();
+		contents->Delete();
 	} else if (cmd == "SelectAll") {
-		contents_->SelectAll();
+		contents->SelectAll();
 	} else if (cmd == "Unselect") {
-		contents_->CollapseSelection();
-	} else if (cmd == "Print") {
+		contents->CollapseSelection();
+	} else if (allow_print && cmd == "Print") {
 #if BUILDFLAG(ENABLE_PRINTING)
-		printing::StartPrint(contents_.get(), /*print_preview_disabled=*/true, false);
+		printing::StartPrint(contents, /*print_preview_disabled=*/true, false);
 #else
 		return RI_UNSUPPORTED;
 #endif
@@ -1017,6 +1016,10 @@ ri_status Tab::ExecuteEditCommand(const char *command) {
 		return RI_INVALID_ARGUMENT;
 	}
 	return RI_OK;
+}
+
+ri_status Tab::ExecuteEditCommand(const char *command) {
+	return ExecuteEditCommandOnContents(contents_.get(), command, /*allow_print=*/true);
 }
 
 ri_status Tab::CapturePage(uint64_t request_id, const ri_capture_options &options,
@@ -1063,6 +1066,13 @@ void Tab::CancelActiveCapture() {
 	active_capture_.reset();
 }
 
+ri_status Tab::CancelCapture(uint64_t request_id) {
+	if (active_capture_ && (request_id == 0 || active_capture_->request_id() == request_id)) {
+		CancelActiveCapture();
+	}
+	return RI_OK;
+}
+
 ri_status CreateTab(ri_handle profile, const char *url, ri_handle *out) {
 	if (auto status = Engine::UI(); status != RI_OK)
 		return status;
@@ -1102,6 +1112,7 @@ ri_status Attach(ri_handle id, void *parent) {
 	if (!parent)
 		tab->CancelActiveContextMenu();
 	platform::AttachWebContentsView(tab->contents(), parent);
+	tab->SyncDevToolsToolboxAttachment();
 	return RI_OK;
 }
 
@@ -1116,6 +1127,7 @@ ri_status Visible(ri_handle id, int visible) {
 	if (!tab)
 		return RI_INVALID_HANDLE;
 	platform::SetWebContentsViewVisible(tab->contents(), visible != 0);
+	tab->SyncDevToolsToolboxVisibility(visible != 0);
 	return RI_OK;
 }
 
@@ -1182,6 +1194,8 @@ ri_status ReloadV2(ri_handle id, int ignore_cache) {
 	auto *tab = Engine::Get().FindTab(id);
 	if (!tab)
 		return RI_INVALID_HANDLE;
+	if (tab->ReloadViaDevTools(ignore_cache != 0))
+		return RI_OK;
 	tab->contents()->GetController().Reload(
 		ignore_cache ? content::ReloadType::BYPASSING_CACHE : content::ReloadType::NORMAL, false);
 	return RI_OK;
@@ -1296,116 +1310,6 @@ ri_status TabGetZoom(ri_handle id, double *factor) {
 	return RI_OK;
 }
 
-ri_status TabShowDevTools(ri_handle id, int /*detached*/) {
-	if (auto status = Engine::UI(); status != RI_OK)
-		return status;
-	auto *tab = Engine::Get().FindTab(id);
-	if (!tab)
-		return RI_INVALID_HANDLE;
-	platform::EnsureBookmarksMenuPlaceholder();
-	DevToolsWindow::OpenDevToolsWindow(tab->contents(), DevToolsToggleAction::Show(),
-									   DevToolsOpenedByAction::kMainMenuOrMainShortcut);
-	return RI_OK;
-}
-
-ri_status TabCloseDevTools(ri_handle id) {
-	if (auto status = Engine::UI(); status != RI_OK)
-		return status;
-	auto *tab = Engine::Get().FindTab(id);
-	if (!tab)
-		return RI_INVALID_HANDLE;
-	if (auto *win = DevToolsWindow::GetInstanceForInspectedWebContents(tab->contents()))
-		static_cast<DevToolsUIBindings::Delegate *>(win)->CloseWindow();
-	return RI_OK;
-}
-
-ri_status TabInspectElementAt(ri_handle id, int x, int y) {
-	if (auto status = Engine::UI(); status != RI_OK)
-		return status;
-	auto *tab = Engine::Get().FindTab(id);
-	if (!tab)
-		return RI_INVALID_HANDLE;
-	auto *frame = tab->contents()->GetPrimaryMainFrame();
-	if (!frame || !frame->IsRenderFrameLive())
-		return RI_NOT_READY;
-	DevToolsWindow::InspectElement(frame, x, y);
-	return RI_OK;
-}
-
-ri_status TabIsDevToolsOpen(ri_handle id, int *is_open) {
-	if (auto status = Engine::UI(); status != RI_OK)
-		return status;
-	if (!is_open)
-		return RI_INVALID_ARGUMENT;
-	auto *tab = Engine::Get().FindTab(id);
-	if (!tab)
-		return RI_INVALID_HANDLE;
-	*is_open = DevToolsWindow::GetInstanceForInspectedWebContents(tab->contents()) ? 1 : 0;
-	return RI_OK;
-}
-
-ri_status TabDevToolsAction(ri_handle id, ri_devtools_action action) {
-	if (auto status = Engine::UI(); status != RI_OK)
-		return status;
-	switch (action) {
-	case RI_DEVTOOLS_ACTION_TOGGLE:
-	case RI_DEVTOOLS_ACTION_SHOW:
-	case RI_DEVTOOLS_ACTION_SHOW_CONSOLE:
-	case RI_DEVTOOLS_ACTION_SHOW_NETWORK:
-	case RI_DEVTOOLS_ACTION_SHOW_ELEMENTS:
-	case RI_DEVTOOLS_ACTION_INSPECT:
-		break;
-	default:
-		return RI_INVALID_ARGUMENT;
-	}
-	auto *tab = Engine::Get().FindTab(id);
-	if (!tab)
-		return RI_INVALID_HANDLE;
-	auto *existing = DevToolsWindow::GetInstanceForInspectedWebContents(tab->contents());
-	if (action == RI_DEVTOOLS_ACTION_TOGGLE && existing) {
-		static_cast<DevToolsUIBindings::Delegate *>(existing)->CloseWindow();
-		return RI_OK;
-	}
-	platform::EnsureBookmarksMenuPlaceholder();
-	switch (action) {
-	case RI_DEVTOOLS_ACTION_TOGGLE:
-		DevToolsWindow::OpenDevToolsWindow(tab->contents(), DevToolsToggleAction::Show(),
-										   DevToolsOpenedByAction::kToggleShortcut);
-		return RI_OK;
-	case RI_DEVTOOLS_ACTION_SHOW:
-		DevToolsWindow::OpenDevToolsWindow(tab->contents(), DevToolsToggleAction::Show(),
-										   DevToolsOpenedByAction::kMainMenuOrMainShortcut);
-		return RI_OK;
-	case RI_DEVTOOLS_ACTION_SHOW_CONSOLE:
-		DevToolsWindow::OpenDevToolsWindow(tab->contents(),
-										   DevToolsToggleAction::ShowConsolePanel(),
-										   DevToolsOpenedByAction::kConsoleShortcut);
-		RevealDevToolsPanelIfOpen(existing, "console");
-		return RI_OK;
-	case RI_DEVTOOLS_ACTION_SHOW_NETWORK:
-		DevToolsWindow::OpenDevToolsWindow(
-			tab->contents(), nullptr, DevToolsOpenedByAction::kMainMenuOrMainShortcut,
-			content::DevToolsManagerDelegate::DevToolsOptions("network"));
-		RevealDevToolsPanelIfOpen(existing, "network");
-		return RI_OK;
-	case RI_DEVTOOLS_ACTION_SHOW_ELEMENTS:
-		DevToolsWindow::OpenDevToolsWindow(tab->contents(),
-										   DevToolsToggleAction::ShowElementsPanel(),
-										   DevToolsOpenedByAction::kMainMenuOrMainShortcut);
-		RevealDevToolsPanelIfOpen(existing, "elements");
-		return RI_OK;
-	case RI_DEVTOOLS_ACTION_INSPECT: {
-		auto *frame = tab->contents()->GetPrimaryMainFrame();
-		if (!frame || !frame->IsRenderFrameLive())
-			return RI_NOT_READY;
-		DevToolsWindow::OpenDevToolsWindow(tab->contents(), DevToolsToggleAction::Inspect(),
-										   DevToolsOpenedByAction::kInspectorModeShortcut);
-		return RI_OK;
-	}
-	}
-	return RI_INVALID_ARGUMENT;
-}
-
 ri_status TabCapturePage(ri_handle id, uint64_t request_id, const ri_capture_options *options,
 						 ri_capture_callback callback, void *context) {
 	if (auto status = Engine::UI(); status != RI_OK)
@@ -1440,6 +1344,15 @@ ri_status TabCapturePage(ri_handle id, uint64_t request_id, const ri_capture_opt
 	if (!tab)
 		return RI_INVALID_HANDLE;
 	return tab->CapturePage(request_id, *options, callback, context);
+}
+
+ri_status TabCancelCapture(ri_handle id, uint64_t request_id) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	auto *tab = Engine::Get().FindTab(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	return tab->CancelCapture(request_id);
 }
 
 ri_status TabGetSecurityInfo(ri_handle id, ri_security_info_callback callback, void *context) {

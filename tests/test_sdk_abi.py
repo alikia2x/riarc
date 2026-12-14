@@ -26,13 +26,24 @@ class SdkAbiContractTests(unittest.TestCase):
 
 _Static_assert(RI_API_VERSION_2 == 2u, "API version 2 must remain 2");
 
-/* Capability bit positions for the four v2 extensions */
+/* Capability bit positions for the v2 extensions */
 _Static_assert(RI_CAP_DEVTOOLS_PANELS == (1u << 20), "RI_CAP_DEVTOOLS_PANELS bit");
 _Static_assert(RI_CAP_PAGE_CAPTURE == (1u << 21), "RI_CAP_PAGE_CAPTURE bit");
 _Static_assert(RI_CAP_SECURITY_INFO == (1u << 22), "RI_CAP_SECURITY_INFO bit");
 _Static_assert(RI_CAP_NAVIGATION_STACK == (1u << 23), "RI_CAP_NAVIGATION_STACK bit");
+_Static_assert(RI_CAP_DEVTOOLS_HOSTING == (1u << 24), "RI_CAP_DEVTOOLS_HOSTING bit");
+
+/* Event enum stability */
+_Static_assert(RI_DEVTOOLS_ACTIVATE_REQUESTED == RI_DEVTOOLS_STATE_CHANGED + 1,
+               "RI_DEVTOOLS_ACTIVATE_REQUESTED enum");
+_Static_assert(RI_FULLSCREEN_CHANGED == RI_DEVTOOLS_ACTIVATE_REQUESTED + 1,
+               "RI_FULLSCREEN_CHANGED enum");
 
 /* Enum stability */
+_Static_assert(RI_DEVTOOLS_DOCK_UNDOCKED == 0, "DOCK_UNDOCKED enum");
+_Static_assert(RI_DEVTOOLS_DOCK_RIGHT == 1, "DOCK_RIGHT enum");
+_Static_assert(RI_DEVTOOLS_DOCK_BOTTOM == 2, "DOCK_BOTTOM enum");
+_Static_assert(RI_DEVTOOLS_DOCK_LEFT == 3, "DOCK_LEFT enum");
 _Static_assert(RI_DEVTOOLS_ACTION_TOGGLE == 0, "TOGGLE enum");
 _Static_assert(RI_DEVTOOLS_ACTION_SHOW == 1, "SHOW enum");
 _Static_assert(RI_DEVTOOLS_ACTION_SHOW_CONSOLE == 2, "SHOW_CONSOLE enum");
@@ -50,10 +61,13 @@ _Static_assert(RI_SECURITY_STATE_MIXED == 2, "SECURITY_STATE_MIXED enum");
 _Static_assert(RI_SECURITY_STATE_INSECURE == 3, "SECURITY_STATE_INSECURE enum");
 
 /* Struct versioning headers */
+_Static_assert(offsetof(ri_devtools_state, struct_size) == 0, "devtools_state struct_size first");
 _Static_assert(offsetof(ri_capture_options, struct_size) == 0, "capture_options struct_size first");
 _Static_assert(offsetof(ri_capture_result, struct_size) == 0, "capture_result struct_size first");
 _Static_assert(offsetof(ri_security_info, struct_size) == 0, "security_info struct_size first");
 _Static_assert(offsetof(ri_navigation_stack, struct_size) == 0, "navigation_stack struct_size first");
+_Static_assert(offsetof(ri_event, devtools) > offsetof(ri_event, favicon_png_size),
+               "ri_event.devtools must be appended after favicon_png_size");
 
 /* Strictly append-only ordering in ri_api_v2 for struct_size backwards compatibility */
 _Static_assert(offsetof(ri_api_v2, tab_devtools_action) > offsetof(ri_api_v2, profile_clear_site_cookies),
@@ -66,6 +80,22 @@ _Static_assert(offsetof(ri_api_v2, tab_get_navigation_stack) > offsetof(ri_api_v
                "tab_get_navigation_stack must follow tab_get_security_info");
 _Static_assert(offsetof(ri_api_v2, tab_go_to_navigation_index) > offsetof(ri_api_v2, tab_get_navigation_stack),
                "tab_go_to_navigation_index must follow tab_get_navigation_stack");
+_Static_assert(offsetof(ri_api_v2, tab_get_devtools_state) > offsetof(ri_api_v2, tab_go_to_navigation_index),
+               "tab_get_devtools_state must follow tab_go_to_navigation_index");
+_Static_assert(offsetof(ri_api_v2, tab_attach_devtools) > offsetof(ri_api_v2, tab_get_devtools_state),
+               "tab_attach_devtools must follow tab_get_devtools_state");
+_Static_assert(offsetof(ri_api_v2, tab_set_devtools_visible) > offsetof(ri_api_v2, tab_attach_devtools),
+               "tab_set_devtools_visible must follow tab_attach_devtools");
+_Static_assert(offsetof(ri_api_v2, tab_focus_devtools) > offsetof(ri_api_v2, tab_set_devtools_visible),
+               "tab_focus_devtools must follow tab_set_devtools_visible");
+_Static_assert(offsetof(ri_api_v2, tab_devtools_set_dock_side) > offsetof(ri_api_v2, tab_focus_devtools),
+               "tab_devtools_set_dock_side must follow tab_focus_devtools");
+_Static_assert(offsetof(ri_api_v2, tab_devtools_execute_edit_command) > offsetof(ri_api_v2, tab_devtools_set_dock_side),
+               "tab_devtools_execute_edit_command must follow tab_devtools_set_dock_side");
+_Static_assert(offsetof(ri_api_v2, tab_cancel_capture) > offsetof(ri_api_v2, tab_devtools_execute_edit_command),
+               "tab_cancel_capture must follow tab_devtools_execute_edit_command");
+_Static_assert(offsetof(ri_api_v2, profile_delete_data) > offsetof(ri_api_v2, tab_cancel_capture),
+               "profile_delete_data must follow tab_cancel_capture");
 
 /* Verify function pointer signatures match public typedefs */
 static ri_status stub_devtools(ri_handle t, ri_devtools_action a) { (void)t; (void)a; return RI_OK; }
@@ -80,6 +110,14 @@ static ri_status stub_nav_stack(ri_handle t, ri_navigation_stack_callback cb, vo
 	(void)t; (void)cb; (void)ctx; return RI_OK;
 }
 static ri_status stub_nav_jump(ri_handle t, int32_t idx) { (void)t; (void)idx; return RI_OK; }
+static ri_status stub_dt_state(ri_handle t, ri_devtools_state *s) { (void)t; (void)s; return RI_OK; }
+static ri_status stub_dt_attach(ri_handle t, void *v) { (void)t; (void)v; return RI_OK; }
+static ri_status stub_dt_visible(ri_handle t, int v) { (void)t; (void)v; return RI_OK; }
+static ri_status stub_dt_focus(ri_handle t) { (void)t; return RI_OK; }
+static ri_status stub_dt_dock(ri_handle t, ri_devtools_dock_side s) { (void)t; (void)s; return RI_OK; }
+static ri_status stub_dt_edit(ri_handle t, const char *c) { (void)t; (void)c; return RI_OK; }
+static ri_status stub_cancel_capture(ri_handle t, uint64_t r) { (void)t; (void)r; return RI_OK; }
+static ri_status stub_profile_delete(const char *k) { (void)k; return RI_OK; }
 
 int main(void) {
 	ri_api_v2 api = {0};
@@ -90,6 +128,14 @@ int main(void) {
 	api.tab_get_security_info = stub_security;
 	api.tab_get_navigation_stack = stub_nav_stack;
 	api.tab_go_to_navigation_index = stub_nav_jump;
+	api.tab_get_devtools_state = stub_dt_state;
+	api.tab_attach_devtools = stub_dt_attach;
+	api.tab_set_devtools_visible = stub_dt_visible;
+	api.tab_focus_devtools = stub_dt_focus;
+	api.tab_devtools_set_dock_side = stub_dt_dock;
+	api.tab_devtools_execute_edit_command = stub_dt_edit;
+	api.tab_cancel_capture = stub_cancel_capture;
+	api.profile_delete_data = stub_profile_delete;
 	return api.struct_size > 0 ? 0 : 1;
 }
 """
@@ -98,11 +144,20 @@ int main(void) {
 #include <cstdint>
 #include "riarc.h"
 
+static_assert(offsetof(ri_event, devtools) > offsetof(ri_event, favicon_png_size));
 static_assert(offsetof(ri_api_v2, tab_devtools_action) > offsetof(ri_api_v2, profile_clear_site_cookies));
 static_assert(offsetof(ri_api_v2, tab_capture_page) > offsetof(ri_api_v2, tab_devtools_action));
 static_assert(offsetof(ri_api_v2, tab_get_security_info) > offsetof(ri_api_v2, tab_capture_page));
 static_assert(offsetof(ri_api_v2, tab_get_navigation_stack) > offsetof(ri_api_v2, tab_get_security_info));
 static_assert(offsetof(ri_api_v2, tab_go_to_navigation_index) > offsetof(ri_api_v2, tab_get_navigation_stack));
+static_assert(offsetof(ri_api_v2, tab_get_devtools_state) > offsetof(ri_api_v2, tab_go_to_navigation_index));
+static_assert(offsetof(ri_api_v2, tab_attach_devtools) > offsetof(ri_api_v2, tab_get_devtools_state));
+static_assert(offsetof(ri_api_v2, tab_set_devtools_visible) > offsetof(ri_api_v2, tab_attach_devtools));
+static_assert(offsetof(ri_api_v2, tab_focus_devtools) > offsetof(ri_api_v2, tab_set_devtools_visible));
+static_assert(offsetof(ri_api_v2, tab_devtools_set_dock_side) > offsetof(ri_api_v2, tab_focus_devtools));
+static_assert(offsetof(ri_api_v2, tab_devtools_execute_edit_command) > offsetof(ri_api_v2, tab_devtools_set_dock_side));
+static_assert(offsetof(ri_api_v2, tab_cancel_capture) > offsetof(ri_api_v2, tab_devtools_execute_edit_command));
+static_assert(offsetof(ri_api_v2, profile_delete_data) > offsetof(ri_api_v2, tab_cancel_capture));
 
 int main() {
 	ri_api_v2 api{};

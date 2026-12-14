@@ -10,8 +10,8 @@
 #include "components/favicon/core/favicon_driver_observer.h"
 #include "components/omnibox/browser/autocomplete_controller.h"
 #include "components/omnibox/browser/autocomplete_match.h"
+#include "components/permissions/permission_prompt.h"
 #include "content/public/browser/context_menu_params.h"
-#include "content/public/browser/devtools_agent_host_observer.h"
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/host_zoom_map.h"
@@ -36,6 +36,8 @@ class GURL;
 class Profile;
 
 namespace content {
+class FileSelectListener;
+class JavaScriptDialogManager;
 class NavigationHandle;
 class NavigationThrottleRegistry;
 class RenderFrameHost;
@@ -71,7 +73,10 @@ class HistorySession;
 class OmnibarSession;
 class ProfileDownloadObserver;
 class RiNavigationPolicyThrottle;
-class SdkDevToolsObserver;
+class SdkDevToolsSession;
+struct SdkDevToolsSessionDeleter {
+	void operator()(SdkDevToolsSession *ptr) const;
+};
 class Tab;
 class TabCaptureOperation;
 
@@ -113,6 +118,7 @@ struct PendingEvent {
 	std::string target_path;
 	std::string mime_type;
 	std::string file_name;
+	std::optional<ri_devtools_state> devtools_state;
 };
 
 struct ProfileLease {
@@ -126,13 +132,21 @@ struct ProfileLease {
 };
 
 struct PendingPermissionRequest {
+	enum class Kind {
+		kMediaStream,
+		kPromptDelegate,
+	};
+
+	Kind kind = Kind::kMediaStream;
 	ri_handle profile = 0;
 	ri_handle tab = 0;
-	content::MediaStreamRequest request;
+	std::optional<content::MediaStreamRequest> request;
 	content::MediaResponseCallback callback;
 	std::deque<ri_permission_type> remaining_types;
 	std::vector<ri_permission_type> persist_types;
 	std::vector<ri_permission_type> allow_once_types;
+	base::WeakPtr<permissions::PermissionPrompt::Delegate> prompt_delegate;
+	ri_permission_type prompt_type = RI_PERMISSION_GEOLOCATION;
 	std::string origin_spec;
 };
 
@@ -147,7 +161,6 @@ public:
 	Tab *FindTabByContents(content::WebContents *contents);
 	void CancelAllThrottlesForTab(ri_handle tab_id);
 	void CancelAllPendingPermissions();
-	void EnsureDevToolsObserver();
 
 	std::map<ri_handle, std::unique_ptr<FaviconSession>> favicons;
 	std::map<ri_handle, std::unique_ptr<HistorySession>> histories;
@@ -157,7 +170,6 @@ public:
 	std::map<uint64_t, raw_ptr<download::DownloadItem>> downloads;
 	std::map<uint64_t, PendingPermissionRequest> pending_permissions;
 	std::map<uint64_t, base::WeakPtr<RiNavigationPolicyThrottle>> pending_navigation_policies;
-	std::unique_ptr<SdkDevToolsObserver> devtools_observer;
 	ri_event_callback callback = nullptr;
 	raw_ptr<void> context = nullptr;
 	uint64_t callback_epoch = 0;
@@ -210,7 +222,9 @@ public:
 	ri_handle id() const { return id_; }
 	ri_handle profile() const { return profile_; }
 	uint64_t document_epoch() const { return document_epoch_; }
-	bool last_devtools_open() const { return last_devtools_open_; }
+	SdkDevToolsSession *devtools_session() { return devtools_session_.get(); }
+	const SdkDevToolsSession *devtools_session() const { return devtools_session_.get(); }
+	base::WeakPtr<Tab> GetWeakPtr() { return weak_.GetWeakPtr(); }
 
 	void PublishCurrentFavicon();
 	void OnFaviconUpdated(favicon::FaviconDriver *driver, NotificationIconType type,
@@ -243,8 +257,39 @@ public:
 	void RendererResponsive(content::WebContents *source,
 							content::RenderWidgetHost *render_widget_host) override;
 	ri_status WaitForRenderer();
-	void SyncDevToolsState();
 	void RenderFrameDeleted(content::RenderFrameHost *render_frame_host) override;
+
+	content::JavaScriptDialogManager *
+	GetJavaScriptDialogManager(content::WebContents *source) override;
+	void RunFileChooser(content::RenderFrameHost *render_frame_host,
+						scoped_refptr<content::FileSelectListener> listener,
+						const blink::mojom::FileChooserParams &params) override;
+	void EnumerateDirectory(content::WebContents *web_contents,
+							scoped_refptr<content::FileSelectListener> listener,
+							const base::FilePath &path) override;
+	void EnterFullscreenModeForTab(content::RenderFrameHost *requesting_frame,
+								   const blink::mojom::FullscreenOptions &options) override;
+	void ExitFullscreenModeForTab(content::WebContents *web_contents) override;
+	bool IsFullscreenForTabOrPending(const content::WebContents *web_contents) override;
+
+	ri_status ShowDevTools(bool detached);
+	ri_status CloseDevTools();
+	ri_status InspectElement(content::RenderFrameHost *frame, int x, int y);
+	ri_status DevToolsAction(ri_devtools_action action);
+	bool IsDevToolsOpen() const;
+	ri_devtools_state GetDevToolsState() const;
+	ri_status AttachDevTools(void *parent_view);
+	ri_status SetDevToolsVisible(bool visible);
+	ri_status FocusDevTools();
+	ri_status SetDevToolsDockSide(ri_devtools_dock_side dock_side);
+	ri_status ExecuteDevToolsEditCommand(const char *command);
+	bool ReloadViaDevTools(bool ignore_cache);
+	bool ForwardKeyboardEventToDevTools(const input::NativeWebKeyboardEvent &event);
+	void SyncDevToolsToolboxAttachment();
+	void SyncDevToolsToolboxVisibility(bool visible);
+	void DestroyDevToolsSession(uint64_t generation);
+	void EmitDevToolsState(const ri_devtools_state &state);
+	void EmitDevToolsActivateRequested(const ri_devtools_state &state);
 
 	void FindInPage(const char *query, bool forward, bool match_case, bool find_next);
 	void FindReply(content::WebContents *web_contents, int request_id, int number_of_matches,
@@ -291,6 +336,7 @@ public:
 	ri_status ContextMenuDismiss(uint64_t request_id);
 	ri_status CapturePage(uint64_t request_id, const ri_capture_options &options,
 						  ri_capture_callback callback, void *context);
+	ri_status CancelCapture(uint64_t request_id);
 	void FinishCaptureOperation(uint64_t generation, uint64_t request_id, ri_status status,
 								std::vector<uint8_t> png, int32_t pixel_width,
 								int32_t pixel_height);
@@ -342,27 +388,15 @@ private:
 	std::optional<HungWidgetKey> hung_widget_key_;
 	bool hung_widget_is_primary_main_frame_ = false;
 	base::RepeatingClosure hang_monitor_restarter_;
-	bool last_devtools_open_ = false;
+	bool is_fullscreen_ = false;
 	std::set<int64_t> deferred_start_navigation_ids_;
 	std::unique_ptr<content::WebContents> contents_;
+	std::unique_ptr<SdkDevToolsSession, SdkDevToolsSessionDeleter> devtools_session_;
+	uint64_t devtools_generation_ = 0;
 	std::unique_ptr<TabCaptureOperation> active_capture_;
 	uint64_t capture_generation_ = 0;
 	base::CallbackListSubscription zoom_subscription_;
 	base::WeakPtrFactory<Tab> weak_{this};
-};
-
-class SdkDevToolsObserver final : public content::DevToolsAgentHostObserver {
-public:
-	SdkDevToolsObserver();
-	~SdkDevToolsObserver() override;
-
-	bool ShouldForceDevToolsAgentHostCreation() override;
-	void DevToolsAgentHostAttached(content::DevToolsAgentHost *agent_host) override;
-	void DevToolsAgentHostDetached(content::DevToolsAgentHost *agent_host) override;
-	void DevToolsAgentHostDestroyed(content::DevToolsAgentHost *agent_host) override;
-
-private:
-	void ScheduleDevToolsStateSync(content::DevToolsAgentHost *agent_host);
 };
 
 class OmnibarSession final : public AutocompleteController::Observer {
@@ -474,12 +508,17 @@ std::vector<uint8_t> EncodeFaviconPNG(const gfx::Image &image);
 const ri_context_menu_item *
 MarshalDynamicMenuItems(const std::vector<DynamicContextMenuItem> &items,
 						std::deque<std::vector<ri_context_menu_item>> &storage);
+ri_status ExecuteEditCommandOnContents(content::WebContents *contents, const char *command,
+									   bool allow_print);
+void InstallSdkPermissionPromptFactory(content::WebContents *contents, ri_handle profile,
+									   ri_handle tab);
 
 // Engine / profile C API handlers
 ri_status Info(ri_sdk_info *info);
 ri_status SetCallback(ri_event_callback callback, void *context);
 ri_status OpenProfile(const char *key, ri_handle *out);
 ri_status CloseProfile(ri_handle id);
+ri_status ProfileDeleteData(const char *profile_key);
 ri_status Quit();
 
 // Tab C API handlers
@@ -508,8 +547,15 @@ ri_status TabCloseDevTools(ri_handle id);
 ri_status TabInspectElementAt(ri_handle id, int x, int y);
 ri_status TabIsDevToolsOpen(ri_handle id, int *is_open);
 ri_status TabDevToolsAction(ri_handle id, ri_devtools_action action);
+ri_status TabGetDevToolsState(ri_handle id, ri_devtools_state *out_state);
+ri_status TabAttachDevTools(ri_handle id, void *parent_view);
+ri_status TabSetDevToolsVisible(ri_handle id, int visible);
+ri_status TabFocusDevTools(ri_handle id);
+ri_status TabDevToolsSetDockSide(ri_handle id, ri_devtools_dock_side dock_side);
+ri_status TabDevToolsExecuteEditCommand(ri_handle id, const char *command);
 ri_status TabCapturePage(ri_handle id, uint64_t request_id, const ri_capture_options *options,
 						 ri_capture_callback callback, void *context);
+ri_status TabCancelCapture(ri_handle id, uint64_t request_id);
 ri_status TabGetSecurityInfo(ri_handle id, ri_security_info_callback callback, void *context);
 ri_status TabGetNavigationStack(ri_handle id, ri_navigation_stack_callback callback, void *context);
 ri_status TabGoToNavigationIndex(ri_handle id, int32_t index);

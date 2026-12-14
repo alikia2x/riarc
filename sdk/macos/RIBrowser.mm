@@ -1,11 +1,32 @@
 #import "RIBrowser.h"
+#include <unordered_set>
+
+static std::unordered_set<const void *> &RILiveBrowsers() {
+	static std::unordered_set<const void *> browsers;
+	return browsers;
+}
 static NSString *RIString(const char *value) {
 	return value ? ([NSString stringWithUTF8String:value] ?: @"") : @"";
+}
+static NSDictionary<NSString *, id> *RIDevToolsStateDict(const ri_devtools_state *state) {
+	return @{
+		@"is_open": @(state->is_open != 0),
+		@"is_docked": @(state->is_docked != 0),
+		@"dock_side": @(state->dock_side),
+		@"has_toolbox": @(state->has_toolbox != 0),
+		@"has_inspected_bounds": @(state->has_inspected_bounds != 0),
+		@"hide_inspected_contents": @(state->hide_inspected_contents != 0),
+		@"inspected_x": @(state->inspected_x),
+		@"inspected_y": @(state->inspected_y),
+		@"inspected_width": @(state->inspected_width),
+		@"inspected_height": @(state->inspected_height)
+	};
 }
 @implementation RIBrowser {
 	const ri_api_v2 *_api;
 	NSDictionary *_information;
 	NSMutableDictionary<NSNumber *, RICaptureHandler> *_captureHandlers;
+	NSMutableDictionary<NSNumber *, NSNumber *> *_captureTabs;
 }
 static NSString *RIEventTypeName(ri_event_type eventType) {
 	switch (eventType) {
@@ -59,14 +80,22 @@ static NSString *RIEventTypeName(ri_event_type eventType) {
 		return @"renderer_responsive";
 	case RI_DEVTOOLS_STATE_CHANGED:
 		return @"devtools_state_changed";
+	case RI_DEVTOOLS_ACTIVATE_REQUESTED:
+		return @"devtools_activate_requested";
+	case RI_FULLSCREEN_CHANGED:
+		return @"fullscreen_changed";
 	default:
 		return @"unknown";
 	}
 }
 static void RIReceive(void *context, const ri_event *event) {
+	if (!context || !RILiveBrowsers().contains(context) || !event)
+		return;
 	RIBrowser *browser = (__bridge RIBrowser *)context;
 	RIEventHandler handler = browser.eventHandler;
-	if (!handler || event->struct_size < sizeof(ri_event))
+	const size_t min_v2_event_size =
+		offsetof(ri_event, favicon_png_size) + sizeof(event->favicon_png_size);
+	if (!handler || event->struct_size < min_v2_event_size)
 		return;
 	NSString *type = RIEventTypeName(event->type);
 	NSMutableDictionary *value = [@{
@@ -76,6 +105,7 @@ static void RIReceive(void *context, const ri_event *event) {
 		@"related_tab": @(event->related_tab),
 		@"request_id": @(event->request_id),
 		@"code": @(event->code),
+		@"boolean_flag": @(event->boolean_flag),
 		@"url": RIString(event->url),
 		@"text": RIString(event->text)
 	} mutableCopy];
@@ -88,10 +118,15 @@ static void RIReceive(void *context, const ri_event *event) {
 		value[@"favicon_png_base64"] = [png base64EncodedStringWithOptions:0];
 		value[@"favicon_png_size"] = @(event->favicon_png_size);
 	}
+	if (event->struct_size >= offsetof(ri_event, devtools) + sizeof(event->devtools) &&
+		event->devtools != NULL && event->devtools->struct_size >= sizeof(ri_devtools_state)) {
+		value[@"devtools"] = RIDevToolsStateDict(event->devtools);
+	}
 	handler(value);
 }
 static void RIReceiveCapture(void *context, const ri_capture_result *result) {
-	if (!context || !result || result->struct_size < sizeof(ri_capture_result))
+	if (!context || !RILiveBrowsers().contains(context) || !result ||
+		result->struct_size < sizeof(ri_capture_result))
 		return;
 	RIBrowser *browser = (__bridge RIBrowser *)context;
 	[browser handleCaptureResult:result];
@@ -139,6 +174,7 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 	NSNumber *key = @(result->request_id);
 	RICaptureHandler handler = _captureHandlers[key];
 	[_captureHandlers removeObjectForKey:key];
+	[_captureTabs removeObjectForKey:key];
 	if (!handler)
 		return;
 	NSData *png = result->png && result->png_size > 0
@@ -160,10 +196,14 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 	if ((self = [super init])) {
 		_api = api;
 		_captureHandlers = [NSMutableDictionary dictionary];
+		_captureTabs = [NSMutableDictionary dictionary];
+		RILiveBrowsers().insert((__bridge const void *)self);
 		ri_sdk_info info = {};
 		info.struct_size = sizeof(info);
-		if (_api->get_info(&info) != RI_OK)
+		if (_api->get_info(&info) != RI_OK) {
+			RILiveBrowsers().erase((__bridge const void *)self);
 			return nil;
+		}
 		const BOOL hasClearSiteData =
 			_api->struct_size >= offsetof(ri_api_v2, profile_clear_site_data) +
 									 sizeof(_api->profile_clear_site_data) &&
@@ -195,6 +235,36 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 			_api->struct_size >= offsetof(ri_api_v2, tab_go_to_navigation_index) +
 									 sizeof(_api->tab_go_to_navigation_index) &&
 			_api->tab_go_to_navigation_index != NULL;
+		const BOOL hasGetDevToolsState =
+			_api->struct_size >= offsetof(ri_api_v2, tab_get_devtools_state) +
+									 sizeof(_api->tab_get_devtools_state) &&
+			_api->tab_get_devtools_state != NULL;
+		const BOOL hasAttachDevTools =
+			_api->struct_size >=
+				offsetof(ri_api_v2, tab_attach_devtools) + sizeof(_api->tab_attach_devtools) &&
+			_api->tab_attach_devtools != NULL;
+		const BOOL hasSetDevToolsVisible =
+			_api->struct_size >= offsetof(ri_api_v2, tab_set_devtools_visible) +
+									 sizeof(_api->tab_set_devtools_visible) &&
+			_api->tab_set_devtools_visible != NULL;
+		const BOOL hasFocusDevTools = _api->struct_size >= offsetof(ri_api_v2, tab_focus_devtools) +
+															   sizeof(_api->tab_focus_devtools) &&
+									  _api->tab_focus_devtools != NULL;
+		const BOOL hasSetDevToolsDockSide =
+			_api->struct_size >= offsetof(ri_api_v2, tab_devtools_set_dock_side) +
+									 sizeof(_api->tab_devtools_set_dock_side) &&
+			_api->tab_devtools_set_dock_side != NULL;
+		const BOOL hasDevToolsEditCommand =
+			_api->struct_size >= offsetof(ri_api_v2, tab_devtools_execute_edit_command) +
+									 sizeof(_api->tab_devtools_execute_edit_command) &&
+			_api->tab_devtools_execute_edit_command != NULL;
+		const BOOL hasCancelCapture = _api->struct_size >= offsetof(ri_api_v2, tab_cancel_capture) +
+															   sizeof(_api->tab_cancel_capture) &&
+									  _api->tab_cancel_capture != NULL;
+		const BOOL hasDeleteProfileData =
+			_api->struct_size >=
+				offsetof(ri_api_v2, profile_delete_data) + sizeof(_api->profile_delete_data) &&
+			_api->profile_delete_data != NULL;
 		_information = @{
 			@"api_version": @(info.api_version),
 			@"engine": RIString(info.engine),
@@ -211,11 +281,21 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 				@"tab_capture_page": @(hasCapturePage),
 				@"tab_get_security_info": @(hasSecurityInfo),
 				@"tab_get_navigation_stack": @(hasNavigationStack),
-				@"tab_go_to_navigation_index": @(hasGoToNavigationIndex)
+				@"tab_go_to_navigation_index": @(hasGoToNavigationIndex),
+				@"tab_get_devtools_state": @(hasGetDevToolsState),
+				@"tab_attach_devtools": @(hasAttachDevTools),
+				@"tab_set_devtools_visible": @(hasSetDevToolsVisible),
+				@"tab_focus_devtools": @(hasFocusDevTools),
+				@"tab_devtools_set_dock_side": @(hasSetDevToolsDockSide),
+				@"tab_devtools_execute_edit_command": @(hasDevToolsEditCommand),
+				@"tab_cancel_capture": @(hasCancelCapture),
+				@"profile_delete_data": @(hasDeleteProfileData)
 			}
 		};
-		if (_api->set_event_callback(RIReceive, (__bridge void *)self) != RI_OK)
+		if (_api->set_event_callback(RIReceive, (__bridge void *)self) != RI_OK) {
+			RILiveBrowsers().erase((__bridge const void *)self);
 			return nil;
+		}
 	}
 	return self;
 }
@@ -238,6 +318,12 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 	return _api ? _api->profile_close(p) : RI_NOT_READY;
 }
 - (ri_status)closeTab:(ri_handle)t {
+	for (NSNumber *reqKey in _captureTabs.allKeys) {
+		if ([_captureTabs[reqKey] unsignedLongLongValue] == t) {
+			[_captureTabs removeObjectForKey:reqKey];
+			[_captureHandlers removeObjectForKey:reqKey];
+		}
+	}
 	return _api ? _api->tab_close(t) : RI_NOT_READY;
 }
 - (ri_status)attachTab:(ri_handle)t toView:(NSView *)view {
@@ -310,6 +396,73 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 		return RI_UNSUPPORTED;
 	return _api->tab_devtools_action(tab, action);
 }
+- (ri_status)closeDevToolsForTab:(ri_handle)tab {
+	if (!_api)
+		return RI_NOT_READY;
+	if (!_api->tab_close_devtools)
+		return RI_UNSUPPORTED;
+	return _api->tab_close_devtools(tab);
+}
+- (ri_status)devtoolsStateForTab:(ri_handle)tab
+						outState:(NSDictionary<NSString *, id> *_Nullable *_Nullable)outState {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, tab_get_devtools_state) + sizeof(_api->tab_get_devtools_state) ||
+		!_api->tab_get_devtools_state)
+		return RI_UNSUPPORTED;
+	ri_devtools_state state = {};
+	state.struct_size = sizeof(state);
+	ri_status status = _api->tab_get_devtools_state(tab, &state);
+	if (status == RI_OK && outState)
+		*outState = RIDevToolsStateDict(&state);
+	return status;
+}
+- (ri_status)attachDevToolsForTab:(ri_handle)tab toView:(nullable NSView *)view {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, tab_attach_devtools) + sizeof(_api->tab_attach_devtools) ||
+		!_api->tab_attach_devtools)
+		return RI_UNSUPPORTED;
+	return _api->tab_attach_devtools(tab, view ? (__bridge void *)view : NULL);
+}
+- (ri_status)setDevToolsForTab:(ri_handle)tab visible:(BOOL)visible {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, tab_set_devtools_visible) +
+								sizeof(_api->tab_set_devtools_visible) ||
+		!_api->tab_set_devtools_visible)
+		return RI_UNSUPPORTED;
+	return _api->tab_set_devtools_visible(tab, visible ? 1 : 0);
+}
+- (ri_status)focusDevToolsForTab:(ri_handle)tab {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, tab_focus_devtools) + sizeof(_api->tab_focus_devtools) ||
+		!_api->tab_focus_devtools)
+		return RI_UNSUPPORTED;
+	return _api->tab_focus_devtools(tab);
+}
+- (ri_status)setDevToolsDockSide:(ri_devtools_dock_side)dockSide forTab:(ri_handle)tab {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, tab_devtools_set_dock_side) +
+								sizeof(_api->tab_devtools_set_dock_side) ||
+		!_api->tab_devtools_set_dock_side)
+		return RI_UNSUPPORTED;
+	return _api->tab_devtools_set_dock_side(tab, dockSide);
+}
+- (ri_status)executeDevToolsEditCommand:(NSString *)command forTab:(ri_handle)tab {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, tab_devtools_execute_edit_command) +
+								sizeof(_api->tab_devtools_execute_edit_command) ||
+		!_api->tab_devtools_execute_edit_command)
+		return RI_UNSUPPORTED;
+	return _api->tab_devtools_execute_edit_command(tab, command.UTF8String);
+}
 - (ri_status)captureTab:(ri_handle)tab
 				request:(uint64_t)request
 				options:(const ri_capture_options *)options
@@ -323,11 +476,53 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 	if (!completion)
 		return RI_INVALID_ARGUMENT;
 	_captureHandlers[@(request)] = [completion copy];
+	_captureTabs[@(request)] = @(tab);
 	ri_status status =
 		_api->tab_capture_page(tab, request, options, RIReceiveCapture, (__bridge void *)self);
-	if (status != RI_OK)
+	if (status != RI_OK) {
 		[_captureHandlers removeObjectForKey:@(request)];
+		[_captureTabs removeObjectForKey:@(request)];
+	}
 	return status;
+}
+- (ri_status)cancelCaptureForTab:(ri_handle)tab request:(uint64_t)request {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, tab_cancel_capture) + sizeof(_api->tab_cancel_capture) ||
+		!_api->tab_cancel_capture)
+		return RI_UNSUPPORTED;
+	ri_status status = _api->tab_cancel_capture(tab, request);
+	if (status == RI_OK) {
+		if (request == 0) {
+			for (NSNumber *reqKey in _captureTabs.allKeys) {
+				if ([_captureTabs[reqKey] unsignedLongLongValue] == tab) {
+					[_captureTabs removeObjectForKey:reqKey];
+					[_captureHandlers removeObjectForKey:reqKey];
+				}
+			}
+		} else {
+			[_captureTabs removeObjectForKey:@(request)];
+			[_captureHandlers removeObjectForKey:@(request)];
+		}
+	}
+	return status;
+}
+- (ri_status)deleteProfileData:(NSString *)key {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, profile_delete_data) + sizeof(_api->profile_delete_data) ||
+		!_api->profile_delete_data)
+		return RI_UNSUPPORTED;
+	return _api->profile_delete_data(key.UTF8String);
+}
+- (ri_status)respondPermission:(uint64_t)requestID decision:(ri_permission_decision)decision {
+	if (!_api)
+		return RI_NOT_READY;
+	if (!_api->tab_respond_permission)
+		return RI_UNSUPPORTED;
+	return _api->tab_respond_permission(requestID, decision);
 }
 - (ri_status)securityInfoForTab:(ri_handle)tab
 						outInfo:(NSDictionary<NSString *, id> *_Nullable *_Nullable)outInfo {
@@ -376,8 +571,19 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 	self.eventHandler = nil;
 }
 - (void)invalidate {
+	RILiveBrowsers().erase((__bridge const void *)self);
+	if (_api &&
+		_api->struct_size >=
+			offsetof(ri_api_v2, tab_cancel_capture) + sizeof(_api->tab_cancel_capture) &&
+		_api->tab_cancel_capture) {
+		for (NSNumber *reqKey in _captureTabs.allKeys) {
+			ri_handle tab = [_captureTabs[reqKey] unsignedLongLongValue];
+			_api->tab_cancel_capture(tab, reqKey.unsignedLongLongValue);
+		}
+	}
 	[self stopEvents];
 	[_captureHandlers removeAllObjects];
+	[_captureTabs removeAllObjects];
 	_api = nullptr;
 }
 - (void)dealloc {

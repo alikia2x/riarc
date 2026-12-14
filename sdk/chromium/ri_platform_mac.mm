@@ -1,13 +1,122 @@
 #include "riarc/sdk/chromium/ri_platform.h"
 
-#include "chrome/app/chrome_command_ids.h"
+#include "base/apple/bridging.h"
+#include "base/memory/weak_ptr.h"
+#include "base/strings/sys_string_conversions.h"
 #include "components/input/native_web_keyboard_event.h"
+#include "content/public/browser/context_menu_params.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
+#include "net/cert/x509_certificate.h"
+#include "net/cert/x509_util_apple.h"
+#include "third_party/blink/public/common/context_menu_data/edit_flags.h"
+#include "third_party/blink/public/mojom/context_menu/context_menu.mojom.h"
+#include "url/gurl.h"
 #import <AppKit/AppKit.h>
+#import <SecurityInterface/SFCertificatePanel.h>
 
 extern "C" int ChromeMain(int argc, const char **argv);
+
+@interface RIDevToolsMenuTarget : NSObject
+@property(nonatomic) BOOL hasCustomAction;
+@property(nonatomic) unsigned customAction;
+@property(nonatomic) NSInteger editCommandTag;
+@end
+
+@implementation RIDevToolsMenuTarget
+@synthesize hasCustomAction = _hasCustomAction;
+@synthesize customAction = _customAction;
+@synthesize editCommandTag = _editCommandTag;
+- (void)handleCustomItem:(NSMenuItem *)sender {
+	self.hasCustomAction = YES;
+	self.customAction = static_cast<unsigned>(sender.tag);
+}
+- (void)handleEditItem:(NSMenuItem *)sender {
+	self.editCommandTag = sender.tag;
+}
+@end
+
+namespace {
+
+enum DevToolsEditTag : NSInteger {
+	kEditTagUndo = 1,
+	kEditTagRedo = 2,
+	kEditTagCut = 3,
+	kEditTagCopy = 4,
+	kEditTagPaste = 5,
+	kEditTagPasteAndMatchStyle = 6,
+	kEditTagDelete = 7,
+	kEditTagSelectAll = 8,
+};
+
+NSMenu *BuildCustomDevToolsMenu(const std::vector<blink::mojom::CustomContextMenuItemPtr> &items,
+								RIDevToolsMenuTarget *target) {
+	NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
+	menu.autoenablesItems = NO;
+	for (const auto &item : items) {
+		if (!item)
+			continue;
+		switch (item->type) {
+		case blink::mojom::CustomContextMenuItemType::kSeparator:
+			[menu addItem:[NSMenuItem separatorItem]];
+			break;
+		case blink::mojom::CustomContextMenuItemType::kGroup: {
+			NSString *title = base::SysUTF16ToNSString(item->label);
+			if (title.length > 0) {
+				NSMenuItem *header = [[NSMenuItem alloc] initWithTitle:title
+																action:nil
+														 keyEquivalent:@""];
+				header.enabled = NO;
+				[menu addItem:header];
+			}
+			break;
+		}
+		case blink::mojom::CustomContextMenuItemType::kSubMenu: {
+			NSMenuItem *sub =
+				[[NSMenuItem alloc] initWithTitle:base::SysUTF16ToNSString(item->label)
+										   action:nil
+									keyEquivalent:@""];
+			sub.enabled = item->enabled;
+			sub.submenu = BuildCustomDevToolsMenu(item->submenu, target);
+			[menu addItem:sub];
+			break;
+		}
+		case blink::mojom::CustomContextMenuItemType::kOption:
+		case blink::mojom::CustomContextMenuItemType::kCheckableOption: {
+			NSMenuItem *menu_item =
+				[[NSMenuItem alloc] initWithTitle:base::SysUTF16ToNSString(item->label)
+										   action:@selector(handleCustomItem:)
+									keyEquivalent:@""];
+			menu_item.target = target;
+			menu_item.tag = item->action;
+			menu_item.enabled = item->enabled;
+			if (item->type == blink::mojom::CustomContextMenuItemType::kCheckableOption) {
+				menu_item.state = item->checked ? NSControlStateValueOn : NSControlStateValueOff;
+			}
+			if (!item->tool_tip.empty()) {
+				menu_item.toolTip = base::SysUTF16ToNSString(item->tool_tip);
+			}
+			[menu addItem:menu_item];
+			break;
+		}
+		}
+	}
+	return menu;
+}
+
+void AddEditMenuItem(NSMenu *menu, NSString *title, DevToolsEditTag tag, BOOL enabled,
+					 RIDevToolsMenuTarget *target) {
+	NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title
+												  action:@selector(handleEditItem:)
+										   keyEquivalent:@""];
+	item.target = target;
+	item.tag = tag;
+	item.enabled = enabled;
+	[menu addItem:item];
+}
+
+} // namespace
 
 namespace riarc::platform {
 
@@ -31,6 +140,32 @@ void AttachWebContentsView(content::WebContents *contents, void *parent_view) {
 		view.hidden = YES;
 		contents->WasHidden();
 	}
+}
+
+void AttachWebContentsViewBelow(content::WebContents *contents,
+								content::WebContents *above_contents) {
+	if (!contents)
+		return;
+	NSView *view = contents->GetNativeView().GetNativeNSView();
+	NSView *above_view = above_contents ? above_contents->GetNativeView().GetNativeNSView() : nil;
+	NSView *container = above_view ? above_view.superview : nil;
+	if (!container) {
+		[view removeFromSuperview];
+		view.hidden = YES;
+		contents->WasHidden();
+		return;
+	}
+	if (view.superview != container) {
+		[view removeFromSuperview];
+	}
+	view.frame = container.bounds;
+	view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+	[container addSubview:view positioned:NSWindowBelow relativeTo:above_view];
+	view.hidden = above_view.hidden;
+	if (!above_view.hidden)
+		contents->WasShown();
+	else
+		contents->WasHidden();
 }
 
 void DetachWebContentsView(content::WebContents *contents) {
@@ -103,23 +238,117 @@ bool HandleUnhandledKeyboardEvent(content::WebContents *contents,
 	return false;
 }
 
-void EnsureBookmarksMenuPlaceholder() {
-	NSMenu *main_menu = [NSApp mainMenu];
-	if (!main_menu)
+void ShowCertificateViewer(content::WebContents *contents, net::X509Certificate *cert) {
+	if (!cert)
 		return;
-	NSMenuItem *existing = [main_menu itemWithTag:IDC_BOOKMARKS_MENU];
-	if (existing && existing.submenu)
+	NSArray *cert_chain = base::apple::CFToNSOwnershipCast(
+		net::x509_util::CreateSecCertificateArrayForX509Certificate(cert).release());
+	if (!cert_chain)
 		return;
-	if (!existing) {
-		NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"Bookmarks"
-													  action:nil
-											   keyEquivalent:@""];
-		item.tag = IDC_BOOKMARKS_MENU;
-		item.submenu = [[NSMenu alloc] initWithTitle:@"Bookmarks"];
-		item.hidden = YES;
-		[main_menu addItem:item];
+	NSWindow *window = contents ? contents->GetNativeView().GetNativeNSView().window : nil;
+	SFCertificatePanel *panel = [[SFCertificatePanel alloc] init];
+	if (window) {
+		[panel beginSheetForWindow:window
+					 modalDelegate:nil
+					didEndSelector:nil
+					   contextInfo:nil
+					  certificates:cert_chain
+						 showGroup:YES];
 	} else {
-		existing.submenu = [[NSMenu alloc] initWithTitle:@"Bookmarks"];
+		[panel runModalForCertificates:cert_chain showGroup:YES];
+	}
+}
+
+void ShowDevToolsContextMenu(content::WebContents *contents,
+							 const content::ContextMenuParams &params) {
+	if (!contents)
+		return;
+	NSView *view = contents->GetNativeView().GetNativeNSView();
+	if (!view || !view.window)
+		return;
+
+	RIDevToolsMenuTarget *target = [[RIDevToolsMenuTarget alloc] init];
+	NSMenu *menu = nil;
+	if (!params.custom_items.empty()) {
+		menu = BuildCustomDevToolsMenu(params.custom_items, target);
+	} else {
+		menu = [[NSMenu alloc] initWithTitle:@""];
+		menu.autoenablesItems = NO;
+		const int flags = params.edit_flags;
+		if (params.is_editable) {
+			AddEditMenuItem(menu, @"Undo", kEditTagUndo,
+							(flags & blink::ContextMenuDataEditFlags::kCanUndo) != 0, target);
+			AddEditMenuItem(menu, @"Redo", kEditTagRedo,
+							(flags & blink::ContextMenuDataEditFlags::kCanRedo) != 0, target);
+			[menu addItem:[NSMenuItem separatorItem]];
+			AddEditMenuItem(menu, @"Cut", kEditTagCut,
+							(flags & blink::ContextMenuDataEditFlags::kCanCut) != 0, target);
+			AddEditMenuItem(menu, @"Copy", kEditTagCopy,
+							(flags & blink::ContextMenuDataEditFlags::kCanCopy) != 0, target);
+			AddEditMenuItem(menu, @"Paste", kEditTagPaste,
+							(flags & blink::ContextMenuDataEditFlags::kCanPaste) != 0, target);
+			AddEditMenuItem(menu, @"Paste and Match Style", kEditTagPasteAndMatchStyle,
+							(flags & blink::ContextMenuDataEditFlags::kCanPaste) != 0, target);
+			AddEditMenuItem(menu, @"Delete", kEditTagDelete,
+							(flags & blink::ContextMenuDataEditFlags::kCanDelete) != 0, target);
+			[menu addItem:[NSMenuItem separatorItem]];
+			AddEditMenuItem(menu, @"Select All", kEditTagSelectAll,
+							(flags & blink::ContextMenuDataEditFlags::kCanSelectAll) != 0, target);
+		} else if ((flags & blink::ContextMenuDataEditFlags::kCanCopy) != 0 ||
+				   !params.selection_text.empty()) {
+			AddEditMenuItem(menu, @"Copy", kEditTagCopy, YES, target);
+		}
+	}
+
+	if (!menu || menu.numberOfItems == 0)
+		return;
+
+	base::WeakPtr<content::WebContents> weak_contents = contents->GetWeakPtr();
+	const GURL link_followed = params.link_followed;
+	contents->SetShowingContextMenu(true);
+	const NSPoint location =
+		NSMakePoint(params.x, view.isFlipped ? params.y : NSHeight(view.bounds) - params.y);
+	[menu popUpMenuPositioningItem:nil atLocation:location inView:view];
+
+	if (!weak_contents)
+		return;
+
+	if (target.hasCustomAction) {
+		weak_contents->ExecuteCustomContextMenuCommand(target.customAction, link_followed);
+	} else {
+		switch (target.editCommandTag) {
+		case kEditTagUndo:
+			weak_contents->Undo();
+			break;
+		case kEditTagRedo:
+			weak_contents->Redo();
+			break;
+		case kEditTagCut:
+			weak_contents->Cut();
+			break;
+		case kEditTagCopy:
+			weak_contents->Copy();
+			break;
+		case kEditTagPaste:
+			weak_contents->Paste();
+			break;
+		case kEditTagPasteAndMatchStyle:
+			weak_contents->PasteAndMatchStyle();
+			break;
+		case kEditTagDelete:
+			weak_contents->Delete();
+			break;
+		case kEditTagSelectAll:
+			weak_contents->SelectAll();
+			break;
+		default:
+			break;
+		}
+	}
+
+	if (weak_contents) {
+		weak_contents->SetShowingContextMenu(false);
+		weak_contents->NotifyContextMenuClosed(GURL());
 	}
 }
 

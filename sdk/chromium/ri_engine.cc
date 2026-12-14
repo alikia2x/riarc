@@ -4,12 +4,19 @@
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/task/thread_pool.h"
 #include "base/version_info/version_info.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/download/download_core_service.h"
+#include "chrome/browser/download/download_core_service_factory.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
+#include "chrome/browser/profiles/nuke_profile_directory_utils.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/profiles/profiles_state.h"
+#include "components/prefs/pref_service.h"
 #include "content/public/browser/browser_thread.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "riarc/sdk/chromium/ri_application_events.h"
@@ -17,10 +24,21 @@
 #include "riarc/sdk/chromium/ri_platform.h"
 #include "url/gurl.h"
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace riarc::sdk {
+namespace {
+
+bool IsValidProfileKey(std::string_view name) {
+	return !name.empty() && name.size() <= 64 &&
+		   name.find_first_not_of(
+			   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") ==
+			   std::string_view::npos;
+}
+
+} // namespace
 
 Engine::Engine() = default;
 Engine::~Engine() = default;
@@ -50,11 +68,6 @@ Tab *Engine::FindTabByContents(content::WebContents *contents) {
 			return tab.get();
 	}
 	return nullptr;
-}
-
-void Engine::EnsureDevToolsObserver() {
-	if (!devtools_observer)
-		devtools_observer = std::make_unique<SdkDevToolsObserver>();
 }
 
 void Engine::CancelAllThrottlesForTab(ri_handle tab_id) {
@@ -121,6 +134,11 @@ void Engine::Emit(PendingEvent event) {
 				public_event.boolean_flag = value.boolean_flag;
 				public_event.favicon_png = value.favicon_png.data();
 				public_event.favicon_png_size = value.favicon_png.size();
+				ri_devtools_state devtools_copy{};
+				if (value.devtools_state.has_value()) {
+					devtools_copy = *value.devtools_state;
+					public_event.devtools = &devtools_copy;
+				}
 				ri_find_data find_copy{};
 				if (value.find_result.has_value()) {
 					find_copy = *value.find_result;
@@ -169,7 +187,8 @@ ri_status Info(ri_sdk_info *info) {
 				 RI_CAP_DOWNLOADS | RI_CAP_PERMISSIONS | RI_CAP_CONTEXT_MENU | RI_CAP_DEVTOOLS |
 				 RI_CAP_ZOOM | RI_CAP_NAVIGATION_POLICY | RI_CAP_SITE_DATA | RI_CAP_HISTORY |
 				 RI_CAP_HANG_MONITOR | RI_CAP_PUBLIC_SUFFIX | RI_CAP_DEVTOOLS_PANELS |
-				 RI_CAP_PAGE_CAPTURE | RI_CAP_SECURITY_INFO | RI_CAP_NAVIGATION_STACK,
+				 RI_CAP_PAGE_CAPTURE | RI_CAP_SECURITY_INFO | RI_CAP_NAVIGATION_STACK |
+				 RI_CAP_DEVTOOLS_HOSTING,
 			 "chromium",
 			 version_info::GetVersionNumber().data(),
 			 version_info::GetLastChange().data()};
@@ -197,10 +216,7 @@ ri_status OpenProfile(const char *key, ri_handle *out) {
 	if (!key || !out)
 		return RI_INVALID_ARGUMENT;
 	std::string name(key);
-	if (name.empty() || name.size() > 64 ||
-		name.find_first_not_of(
-			"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") !=
-			std::string::npos)
+	if (!IsValidProfileKey(name))
 		return RI_INVALID_ARGUMENT;
 	auto &e = Engine::Get();
 	for (const auto &[id, lease] : e.profiles)
@@ -209,12 +225,15 @@ ri_status OpenProfile(const char *key, ri_handle *out) {
 	auto *manager = g_browser_process->profile_manager();
 	if (!manager)
 		return RI_NOT_READY;
+	const base::FilePath profile_dir = manager->user_data_dir().AppendASCII("Riarc-" + name);
+	if (IsProfileDirectoryMarkedForDeletion(profile_dir))
+		return RI_BUSY;
 	const ri_handle id = e.Next();
 	e.profiles.emplace(id, ProfileLease{name, nullptr, nullptr, nullptr,
 										std::make_unique<base::CancelableTaskTracker>()});
 	*out = id;
 	manager->CreateProfileAsync(
-		manager->user_data_dir().AppendASCII("Riarc-" + name),
+		profile_dir,
 		base::BindOnce(
 			[](ri_handle id, Profile *profile) {
 				auto &e = Engine::Get();
@@ -251,6 +270,59 @@ ri_status CloseProfile(ri_handle id) {
 	std::erase_if(e.histories,
 				  [id](const auto &entry) { return entry.second->profile_handle() == id; });
 	e.profiles.erase(id);
+	return RI_OK;
+}
+
+ri_status ProfileDeleteData(const char *profile_key) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	if (!profile_key)
+		return RI_INVALID_ARGUMENT;
+	std::string name(profile_key);
+	if (!IsValidProfileKey(name))
+		return RI_INVALID_ARGUMENT;
+	auto &e = Engine::Get();
+	for (const auto &[_, lease] : e.profiles)
+		if (lease.key == name)
+			return RI_BUSY;
+	auto *manager = g_browser_process->profile_manager();
+	if (!manager)
+		return RI_NOT_READY;
+	const base::FilePath profile_dir = manager->user_data_dir().AppendASCII("Riarc-" + name);
+	if (IsProfileDirectoryMarkedForDeletion(profile_dir))
+		return RI_OK;
+	ProfileAttributesStorage &storage = manager->GetProfileAttributesStorage();
+	if (Profile *loaded = manager->GetProfileByPath(profile_dir)) {
+		if (auto *downloads = DownloadCoreServiceFactory::GetForBrowserContext(loaded)) {
+			downloads->CancelDownloads(
+				DownloadCoreService::CancelDownloadsTrigger::kProfileDeletion);
+		}
+		const bool has_attrs = storage.GetProfileAttributesWithPath(profile_dir) != nullptr;
+		if (has_attrs)
+			MarkProfileDirectoryForDeletion(profile_dir);
+		manager->NotifyOnProfileMarkedForPermanentDeletion(loaded);
+		profiles::RemoveBrowsingDataForProfile(profile_dir);
+		if (PrefService *prefs = loaded->GetPrefs())
+			prefs->OnStoreDeletionFromDisk();
+		if (has_attrs)
+			storage.RemoveProfile(profile_dir);
+		manager->ClearFirstBrowserWindowKeepAlive(loaded);
+		if (!has_attrs) {
+			base::ThreadPool::PostTask(
+				FROM_HERE,
+				{base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+				 base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
+				base::BindOnce(&NukeProfileFromDisk, profile_dir, base::OnceClosure()));
+		}
+	} else {
+		if (storage.GetProfileAttributesWithPath(profile_dir) != nullptr)
+			storage.RemoveProfile(profile_dir);
+		base::ThreadPool::PostTask(
+			FROM_HERE,
+			{base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+			 base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
+			base::BindOnce(&NukeProfileFromDisk, profile_dir, base::OnceClosure()));
+	}
 	return RI_OK;
 }
 
@@ -349,6 +421,14 @@ const ri_api_v2 kAPIv2 = [] {
 	api.tab_get_security_info = TabGetSecurityInfo;
 	api.tab_get_navigation_stack = TabGetNavigationStack;
 	api.tab_go_to_navigation_index = TabGoToNavigationIndex;
+	api.tab_get_devtools_state = TabGetDevToolsState;
+	api.tab_attach_devtools = TabAttachDevTools;
+	api.tab_set_devtools_visible = TabSetDevToolsVisible;
+	api.tab_focus_devtools = TabFocusDevTools;
+	api.tab_devtools_set_dock_side = TabDevToolsSetDockSide;
+	api.tab_devtools_execute_edit_command = TabDevToolsExecuteEditCommand;
+	api.tab_cancel_capture = TabCancelCapture;
+	api.profile_delete_data = ProfileDeleteData;
 	return api;
 }();
 
@@ -374,7 +454,6 @@ void ShutdownSDK() {
 	++e.callback_epoch;
 	ApplicationEventCallbackChanged(false);
 	e.CancelAllThrottlesForTab(0);
-	e.devtools_observer.reset();
 	e.favicons.clear();
 	e.histories.clear();
 	e.omnibars.clear();

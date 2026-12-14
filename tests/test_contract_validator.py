@@ -197,13 +197,21 @@ class ContractValidatorTests(unittest.TestCase):
         full_b64, full_sz = make_png(1000, 1800)
         portrait_b64, portrait_sz = make_png(390, 844)
         value = report()
-        value["sdk"]["capabilities"] = (1 << 20) | (1 << 21) | (1 << 22) | (1 << 23)
+        value["sdk"]["capabilities"] = (1 << 20) | (1 << 21) | (1 << 22) | (1 << 23) | (1 << 24)
         value["sdk"]["v2_extended_api"] = {
             "tab_devtools_action": True,
             "tab_capture_page": True,
             "tab_get_security_info": True,
             "tab_get_navigation_stack": True,
             "tab_go_to_navigation_index": True,
+            "tab_get_devtools_state": True,
+            "tab_attach_devtools": True,
+            "tab_set_devtools_visible": True,
+            "tab_focus_devtools": True,
+            "tab_devtools_set_dock_side": True,
+            "tab_devtools_execute_edit_command": True,
+            "tab_cancel_capture": True,
+            "profile_delete_data": True,
         }
         value["v2_extended_validation"] = {
             "devtools": {"invalid_action": 1, "invalid_handle": 2},
@@ -246,9 +254,49 @@ class ContractValidatorTests(unittest.TestCase):
                 "portrait": {"status": 0, "png_size": portrait_sz, "png_base64": portrait_b64, "pixel_width": 390, "pixel_height": 844},
                 "post_portrait_viewport": {"width": 1000, "height": 730},
             },
+            "devtools_hosting": {
+                "state_closed_status": 0,
+                "state_closed": {"is_open": False, "is_docked": False, "dock_side": 0},
+                "state_invalid_handle": 2,
+                "attach_closed": 4,
+                "attach_invalid_handle": 2,
+                "visible_closed": 4,
+                "focus_closed": 4,
+                "edit_closed": 4,
+                "dock_invalid_side": 1,
+                "dock_invalid_handle": 2,
+                "cancel_capture_invalid_handle": 2,
+                "delete_profile_invalid_key": 1,
+                "delete_profile_busy": 5,
+                "cancel_capture_submit": 0,
+                "cancel_capture_status": 0,
+                "cancelled_capture_fired": False,
+                "disposable_close_status": 0,
+                "delete_profile_status": 0,
+                "notification_permission_type": 2,
+                "notification_permission_respond_status": 0,
+                "open_status": 0,
+                "attach_status": 0,
+                "attached_nsview": True,
+                "state_open_status": 0,
+                "state_open": {"is_open": True, "is_docked": True, "dock_side": 1},
+                "visible_status": 0,
+                "focus_status": 0,
+                "edit_status": 0,
+                "edit_invalid_status": 1,
+                "dock_bottom_status": 0,
+                "state_bottom": {"is_open": True, "is_docked": True, "dock_side": 2},
+                "dock_undocked_status": 0,
+                "state_undocked": {"is_open": True, "is_docked": False, "dock_side": 0},
+                "detach_status": 0,
+                "close_status": 0,
+                "state_after_close_status": 0,
+                "state_after_close": {"is_open": False, "is_docked": False, "dock_side": 0},
+            },
         }
         summary = self.verify(value)
         self.assertTrue(summary["devtools_panels_verified"])
+        self.assertTrue(summary["devtools_hosting_verified"])
         self.assertTrue(summary["page_capture_verified"])
         self.assertTrue(summary["security_info_verified"])
         self.assertTrue(summary["navigation_stack_verified"])

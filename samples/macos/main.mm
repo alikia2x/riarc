@@ -22,6 +22,7 @@ static NSDictionary *ResultObject(NSString *json) {
 @property(nonatomic, strong) RIBrowser *browser;
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, strong) NSView *content;
+@property(nonatomic, strong) NSView *devtoolsContainer;
 @property(nonatomic, strong) NSTextField *address;
 @property(nonatomic, strong) NSMutableArray<NSDictionary *> *events;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSWindow *> *popups;
@@ -51,6 +52,11 @@ static NSDictionary *ResultObject(NSString *json) {
 @property(nonatomic) BOOL extendedV2Started;
 @property(nonatomic) BOOL extendedV2Done;
 @property(nonatomic) NSInteger navJumpStage;
+@property(nonatomic) NSInteger devtoolsStage;
+@property(nonatomic) ri_handle disposableProfile;
+@property(nonatomic) BOOL disposableProfileDone;
+@property(nonatomic) BOOL notificationPermissionDone;
+@property(nonatomic) BOOL cancelledCaptureFired;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *closedTabs;
 @property(nonatomic, copy) NSString *testURL;
 @property(nonatomic, copy) NSString *reportPath;
@@ -176,6 +182,10 @@ static NSDictionary *ResultObject(NSString *json) {
 	self.content = [[NSView alloc] initWithFrame:NSMakeRect(180, 0, 1000, 730)];
 	self.content.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 	[root addSubview:self.content];
+	self.devtoolsContainer = [[NSView alloc] initWithFrame:NSMakeRect(180, 0, 1000, 730)];
+	self.devtoolsContainer.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+	self.devtoolsContainer.hidden = YES;
+	[root addSubview:self.devtoolsContainer positioned:NSWindowBelow relativeTo:self.content];
 	[self installMainMenu];
 	__weak RiarcSample *weak = self;
 	self.browser.eventHandler = ^(NSDictionary *event) {
@@ -233,15 +243,84 @@ static NSDictionary *ResultObject(NSString *json) {
 		[self.events addObject:@{@"type": @"callback_after_close", @"tab": @(tab)}];
 	if ([type isEqualToString:@"profile_ready"] && [event[@"code"] intValue] == 0) {
 		NSNumber *profile = event[@"profile"];
-		BOOL first = [profile isEqual:self.profiles.firstObject];
-		ri_handle created = [self.browser
-			createTabInProfile:profile.unsignedLongLongValue
-						   URL:self.testURL
-								   ?: (first ? @"https://example.com" : @"https://example.org")];
-		self.profileTabs[profile] = @(created);
-		if (first) {
-			self.testTab = created;
-			[self activateTab:created];
+		if (self.disposableProfile != 0 &&
+			profile.unsignedLongLongValue == self.disposableProfile) {
+			self.disposableProfileDone = YES;
+			[self maybeFinishDevToolsHostingProbes];
+		} else {
+			BOOL first = [profile isEqual:self.profiles.firstObject];
+			ri_handle created =
+				[self.browser createTabInProfile:profile.unsignedLongLongValue
+											 URL:self.testURL
+													 ?: (first ? @"https://example.com"
+															   : @"https://example.org")];
+			self.profileTabs[profile] = @(created);
+			if (first) {
+				self.testTab = created;
+				[self activateTab:created];
+			}
+		}
+	}
+	if ([type isEqualToString:@"permission_requested"] && tab == self.testTab) {
+		uint64_t requestID = [event[@"request_id"] unsignedLongLongValue];
+		int permType = [event[@"code"] intValue];
+		ri_status respStatus = [self.browser respondPermission:requestID
+													  decision:RI_PERMISSION_DENY];
+		NSMutableDictionary *dtHost = self.v2Validation[@"devtools_hosting"];
+		if (dtHost && permType == RI_PERMISSION_NOTIFICATIONS) {
+			dtHost[@"notification_permission_type"] = @(permType);
+			dtHost[@"notification_permission_respond_status"] = @(respStatus);
+			self.notificationPermissionDone = YES;
+			[self maybeFinishDevToolsHostingProbes];
+		}
+	}
+	if ([type isEqualToString:@"devtools_state_changed"] && tab == self.testTab &&
+		self.devtoolsStage > 0) {
+		NSDictionary *dtState = event[@"devtools"];
+		NSMutableDictionary *dtHost = self.v2Validation[@"devtools_hosting"];
+		if (self.devtoolsStage == 1 && [dtState[@"is_open"] boolValue]) {
+			self.devtoolsContainer.hidden = NO;
+			dtHost[@"attach_status"] =
+				@([self.browser attachDevToolsForTab:self.testTab toView:self.devtoolsContainer]);
+			NSView *attachedView = self.devtoolsContainer.subviews.firstObject;
+			dtHost[@"attached_nsview"] =
+				@(attachedView != nil && [attachedView isKindOfClass:NSView.class]);
+			NSDictionary *queried = nil;
+			dtHost[@"state_open_status"] = @([self.browser devtoolsStateForTab:self.testTab
+																	  outState:&queried]);
+			if (queried)
+				dtHost[@"state_open"] = queried;
+			dtHost[@"visible_status"] = @([self.browser setDevToolsForTab:self.testTab
+																  visible:YES]);
+			dtHost[@"focus_status"] = @([self.browser focusDevToolsForTab:self.testTab]);
+			dtHost[@"edit_status"] = @([self.browser executeDevToolsEditCommand:@"SelectAll"
+																		 forTab:self.testTab]);
+			dtHost[@"edit_invalid_status"] =
+				@([self.browser executeDevToolsEditCommand:@"NoSuchCommand" forTab:self.testTab]);
+			self.devtoolsStage = 2;
+			dtHost[@"dock_bottom_status"] =
+				@([self.browser setDevToolsDockSide:RI_DEVTOOLS_DOCK_BOTTOM forTab:self.testTab]);
+		} else if (self.devtoolsStage == 2 && [dtState[@"is_open"] boolValue] &&
+				   [dtState[@"dock_side"] intValue] == RI_DEVTOOLS_DOCK_BOTTOM) {
+			dtHost[@"state_bottom"] = dtState;
+			self.devtoolsStage = 3;
+			dtHost[@"dock_undocked_status"] =
+				@([self.browser setDevToolsDockSide:RI_DEVTOOLS_DOCK_UNDOCKED forTab:self.testTab]);
+		} else if (self.devtoolsStage == 3 && [dtState[@"is_open"] boolValue] &&
+				   ![dtState[@"is_docked"] boolValue] &&
+				   [dtState[@"dock_side"] intValue] == RI_DEVTOOLS_DOCK_UNDOCKED) {
+			dtHost[@"state_undocked"] = dtState;
+			dtHost[@"detach_status"] = @([self.browser attachDevToolsForTab:self.testTab
+																	 toView:nil]);
+			self.devtoolsContainer.hidden = YES;
+			dtHost[@"close_status"] = @([self.browser closeDevToolsForTab:self.testTab]);
+			NSDictionary *afterClose = nil;
+			dtHost[@"state_after_close_status"] = @([self.browser devtoolsStateForTab:self.testTab
+																			 outState:&afterClose]);
+			if (afterClose)
+				dtHost[@"state_after_close"] = afterClose;
+			self.devtoolsStage = 4;
+			[self maybeFinishDevToolsHostingProbes];
 		}
 	}
 	if ([type isEqualToString:@"title_changed"]) {
@@ -417,7 +496,7 @@ static NSDictionary *ResultObject(NSString *json) {
 		} else if (request == 204) {
 			NSMutableDictionary *capDict = self.v2Validation[@"page_capture"];
 			capDict[@"post_portrait_viewport"] = ResultObject(event[@"json"]);
-			self.extendedV2Done = YES;
+			[self startDevToolsHostingProbes];
 		}
 	}
 	if ([type isEqualToString:@"navigation_policy_requested"]) {
@@ -681,6 +760,76 @@ static NSDictionary *ResultObject(NSString *json) {
 				}]);
 		}]);
 }
+- (void)startDevToolsHostingProbes {
+	uint64_t caps = [self.browser.information[@"capabilities"] unsignedLongLongValue];
+	if ((caps & RI_CAP_DEVTOOLS_HOSTING) == 0) {
+		self.extendedV2Done = YES;
+		[self writeReportIfReady];
+		return;
+	}
+	NSMutableDictionary *dtHost = [NSMutableDictionary dictionary];
+	self.v2Validation[@"devtools_hosting"] = dtHost;
+
+	NSDictionary *closedState = nil;
+	dtHost[@"state_closed_status"] = @([self.browser devtoolsStateForTab:self.testTab
+																outState:&closedState]);
+	if (closedState)
+		dtHost[@"state_closed"] = closedState;
+	dtHost[@"state_invalid_handle"] = @([self.browser devtoolsStateForTab:0 outState:nil]);
+	dtHost[@"attach_closed"] = @([self.browser attachDevToolsForTab:self.testTab
+															 toView:self.devtoolsContainer]);
+	dtHost[@"attach_invalid_handle"] = @([self.browser attachDevToolsForTab:0 toView:nil]);
+	dtHost[@"visible_closed"] = @([self.browser setDevToolsForTab:self.testTab visible:YES]);
+	dtHost[@"focus_closed"] = @([self.browser focusDevToolsForTab:self.testTab]);
+	dtHost[@"edit_closed"] = @([self.browser executeDevToolsEditCommand:@"SelectAll"
+																 forTab:self.testTab]);
+	dtHost[@"dock_invalid_side"] = @([self.browser setDevToolsDockSide:(ri_devtools_dock_side)99
+																forTab:self.testTab]);
+	dtHost[@"dock_invalid_handle"] = @([self.browser setDevToolsDockSide:RI_DEVTOOLS_DOCK_RIGHT
+																  forTab:0]);
+	dtHost[@"cancel_capture_invalid_handle"] = @([self.browser cancelCaptureForTab:0 request:0]);
+	dtHost[@"delete_profile_invalid_key"] = @([self.browser deleteProfileData:@"../escape"]);
+	dtHost[@"delete_profile_busy"] = @([self.browser deleteProfileData:@"personal"]);
+
+	ri_capture_options cancelOpts = {};
+	cancelOpts.struct_size = sizeof(cancelOpts);
+	cancelOpts.mode = RI_CAPTURE_FULL_PAGE;
+	__weak RiarcSample *weak = self;
+	dtHost[@"cancel_capture_submit"] =
+		@([self.browser captureTab:self.testTab
+						   request:250
+						   options:&cancelOpts
+						completion:^(NSDictionary<NSString *, id> *) {
+							RiarcSample *sample = weak;
+							if (sample)
+								sample.cancelledCaptureFired = YES;
+						}]);
+	dtHost[@"cancel_capture_status"] = @([self.browser cancelCaptureForTab:self.testTab
+																   request:250]);
+
+	self.disposableProfile = [self.browser openProfile:@"disposable"];
+	if ([self.storagePhase isEqualToString:@"write"]) {
+		[self.browser evaluateTab:self.testTab
+						  request:260
+						   script:@"Notification.requestPermission(); true"];
+	} else {
+		self.notificationPermissionDone = YES;
+	}
+
+	[self.browser setDevToolsDockSide:RI_DEVTOOLS_DOCK_RIGHT forTab:self.testTab];
+	self.devtoolsStage = 1;
+	dtHost[@"open_status"] = @([self.browser devtoolsAction:RI_DEVTOOLS_ACTION_SHOW_CONSOLE
+													 forTab:self.testTab]);
+}
+- (void)maybeFinishDevToolsHostingProbes {
+	if (self.devtoolsStage == 4 && self.disposableProfileDone && self.notificationPermissionDone &&
+		!self.extendedV2Done) {
+		self.v2Validation[@"devtools_hosting"][@"cancelled_capture_fired"] =
+			@(self.cancelledCaptureFired);
+		self.extendedV2Done = YES;
+		[self writeReportIfReady];
+	}
+}
 - (void)writeReport {
 	if (!self.reportPath)
 		return;
@@ -776,6 +925,22 @@ static NSDictionary *ResultObject(NSString *json) {
 			addObject:@{@"type": @"profile_closed", @"profile": profile, @"code": @(status)}];
 	}
 	[self.profiles removeAllObjects];
+	if (self.disposableProfile != 0) {
+		ri_handle disposable = self.disposableProfile;
+		self.disposableProfile = 0;
+		ri_status closeStatus = [self.browser closeProfile:disposable];
+		[self.events addObject:@{
+			@"type": @"profile_closed",
+			@"profile": @(disposable),
+			@"code": @(closeStatus)
+		}];
+		ri_status deleteStatus = [self.browser deleteProfileData:@"disposable"];
+		NSMutableDictionary *dtHost = self.v2Validation[@"devtools_hosting"];
+		if (dtHost) {
+			dtHost[@"disposable_close_status"] = @(closeStatus);
+			dtHost[@"delete_profile_status"] = @(deleteStatus);
+		}
+	}
 }
 - (void)stop {
 	self.browser.eventHandler = nil;

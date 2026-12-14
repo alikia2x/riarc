@@ -3,7 +3,6 @@
 #include "base/functional/bind.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
-#include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/printing/print_view_manager_common.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
@@ -360,7 +359,7 @@ ri_status Tab::ContextMenuExecute(uint64_t request_id, ri_context_menu_action ac
 #endif
 	}
 	case RI_CONTEXT_ACTION_INSPECT: {
-		DevToolsWindow::InspectElement(rfh, params.x, params.y);
+		InspectElement(rfh, params.x, params.y);
 		if (out_tab)
 			*out_tab = id_;
 		break;
