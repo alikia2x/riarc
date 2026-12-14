@@ -12,24 +12,36 @@ elif [[ -f "$repo/.env" ]]; then
 	source "$repo/.env"
 fi
 
-"$repo/scripts/build-client.sh"
-
 chromium_bin="${RIARC_CHROMIUM:-}"
 
-# Refresh the packaged application bundle when an engine bundle exists and the client binary is newer.
-if [[ -x "$repo/build/RiArc" ]]; then
-	has_engine_bundle=0
-	if [[ -n "${RIARC_CHROMIUM_APP:-}" && -d "$RIARC_CHROMIUM_APP" ]] || \
-		[[ -d "$repo/engine/current/src/out/Riarc/Chromium.app" ]] || \
-		[[ -d "$repo/build/Chromium.app" ]]; then
-		has_engine_bundle=1
+has_engine_bundle=0
+if [[ -n "${RIARC_CHROMIUM_APP:-}" && -d "$RIARC_CHROMIUM_APP" ]] || \
+	[[ -d "$repo/engine/current/src/out/Riarc/Chromium.app" ]] || \
+	[[ -d "$repo/build/Chromium.app" ]]; then
+	has_engine_bundle=1
+fi
+
+use_native_app=0
+if [[ -n "$chromium_bin" ]]; then
+	if [[ "$chromium_bin" == *"/Riarc.app/"* || "$chromium_bin" == *"/RiArc.app/"* || "$(basename "$chromium_bin")" == "RiArc" || "$(basename "$chromium_bin")" == "Riarc" ]]; then
+		use_native_app=1
 	fi
+elif ((has_engine_bundle)) || [[ -x "$repo/build/Riarc.app/Contents/MacOS/RiArc" ]]; then
+	use_native_app=1
+fi
+
+if ((use_native_app)); then
 	if ((has_engine_bundle)); then
-		app_bin="$repo/build/Riarc.app/Contents/MacOS/RiArc"
-		if [[ ! -x "$app_bin" || "$repo/build/RiArc" -nt "$app_bin" ]]; then
-			"$repo/scripts/package-app.sh"
+		if [[ -z "${RIARC_CLIENT_EXECUTABLE:-}" ]]; then
+			"$repo/scripts/build-client.sh" --app-only
 		fi
+		RIARC_CLIENT_EXECUTABLE="${RIARC_CLIENT_EXECUTABLE:-$repo/build/RiArc}" \
+			"$repo/scripts/package-app.sh" --if-needed
+	elif [[ -d "$repo/build/Riarc.app/Contents/Frameworks/Chromium Framework.framework" ]]; then
+		"$repo/scripts/build-client.sh" --app-only
 	fi
+else
+	"$repo/scripts/build-client.sh" --dylib-only
 fi
 
 # Check the packaged RiArc bundle first, then the raw engine workspace.
@@ -71,6 +83,13 @@ fi
 
 profile_dir="${RIARC_PROFILE_DIR:-$HOME/Library/Application Support/RiArc-Dev}"
 install -d -m 700 "$profile_dir"
+
+if [[ "${RIARC_NO_LAUNCH:-0}" == "1" ]]; then
+	echo "==> Ready to launch RiArc (RIARC_NO_LAUNCH=1)"
+	echo "    Executable : $chromium_bin"
+	echo "    Profile    : $profile_dir"
+	exit 0
+fi
 
 if [[ "$chromium_bin" == *"/Riarc.app/"* || "$chromium_bin" == *"/RiArc.app/"* || "$(basename "$chromium_bin")" == "RiArc" || "$(basename "$chromium_bin")" == "Riarc" ]]; then
 	echo "==> Launching RiArc (native embedding)..."

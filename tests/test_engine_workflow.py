@@ -248,11 +248,16 @@ class EngineWorkflowTests(unittest.TestCase):
         app_plist = plistlib.loads((REPO / "config/entitlements/app.plist").read_bytes())
         valid_app_keys = {
             "com.apple.security.device.audio-input",
+            "com.apple.security.device.bluetooth",
             "com.apple.security.device.camera",
+            "com.apple.security.device.print",
+            "com.apple.security.device.usb",
             "com.apple.security.personal-information.location",
+            "com.apple.security.personal-information.photos-library",
         }
         self.assertEqual(set(app_plist.keys()), valid_app_keys)
         self.assertTrue(all(v is True for v in app_plist.values()))
+        self.assertNotIn("com.apple.security.get-task-allow", app_plist)
 
         helper_jit_plist = plistlib.loads((REPO / "config/entitlements/helper-jit.plist").read_bytes())
         self.assertEqual(helper_jit_plist, {"com.apple.security.cs.allow-jit": True})
@@ -406,7 +411,11 @@ class EngineWorkflowTests(unittest.TestCase):
             self.assertFalse((output_app / "Contents/Resources/Assets.car").exists())
             self.assertNotIn("KSProductID", outer_plist)
             self.assertNotIn("KSChannelID", outer_plist)
-            self.assertNotIn("UTExportedTypeDeclarations", outer_plist)
+            exported_utis = outer_plist.get("UTExportedTypeDeclarations", [])
+            exported_ids = [entry.get("UTTypeIdentifier") for entry in exported_utis]
+            self.assertEqual(exported_ids, ["org.riarc.sidebar-item"])
+            self.assertEqual(exported_utis[0]["UTTypeConformsTo"], ["public.data"])
+            self.assertEqual(exported_utis[0]["UTTypeDescription"], "RiArc Sidebar Item")
             schemes = [s for entry in outer_plist["CFBundleURLTypes"] for s in entry["CFBundleURLSchemes"]]
             self.assertIn("riarc", schemes)
             self.assertNotIn("chromium", schemes)
@@ -591,6 +600,288 @@ class EngineWorkflowTests(unittest.TestCase):
             )
             self.assertEqual(missing_cfg.returncode, 2)
             self.assertIn("Local signing config not found", missing_cfg.stderr)
+
+    def test_dev_cert_hardened_runtime_fast_refresh_and_release_notarization(self):
+        import os
+        import plistlib
+
+        script = str(REPO / "scripts/package-app.sh")
+        dev_sha1 = "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+        rel_sha1 = "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            codesign_log = root / "codesign.jsonl"
+            notary_log = root / "notary.log"
+            notary_status_file = root / "notary-status.txt"
+            notary_status_file.write_text("Accepted")
+
+            (bin_dir / "security").write_text(
+                "#!/usr/bin/env bash\n"
+                f"echo '  1) {dev_sha1} \"Apple Development: dev@example.com (TEAM123456)\"'\n"
+                f"echo '  2) {rel_sha1} \"Developer ID Application: Example Corp (TEAM123456)\"'\n"
+                "echo '     2 valid identities found'\n"
+            )
+            (bin_dir / "security").chmod(0o755)
+
+            # Stub codesign that records arguments and snapshots any --entitlements plist.
+            (bin_dir / "codesign").write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, pathlib, plistlib, sys\n"
+                f"log_path = pathlib.Path({str(codesign_log)!r})\n"
+                "args = sys.argv[1:]\n"
+                "ent_keys = None\n"
+                "if '--entitlements' in args:\n"
+                "    ent_path = pathlib.Path(args[args.index('--entitlements') + 1])\n"
+                "    ent_keys = sorted(plistlib.loads(ent_path.read_bytes()).keys())\n"
+                "with log_path.open('a', encoding='utf-8') as handle:\n"
+                "    handle.write(json.dumps({'args': args, 'entitlements': ent_keys}) + '\\n')\n"
+            )
+            (bin_dir / "codesign").chmod(0o755)
+
+            (bin_dir / "xcrun").write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, pathlib, sys\n"
+                f"log_path = pathlib.Path({str(notary_log)!r})\n"
+                f"status_path = pathlib.Path({str(notary_status_file)!r})\n"
+                "args = sys.argv[1:]\n"
+                "with log_path.open('a', encoding='utf-8') as handle:\n"
+                "    handle.write('xcrun ' + ' '.join(args) + '\\n')\n"
+                "if args and args[0] == 'notarytool':\n"
+                "    status = status_path.read_text(encoding='utf-8').strip()\n"
+                "    print(json.dumps({'id': 'sub-123', 'status': status, 'message': 'stub'}))\n"
+            )
+            (bin_dir / "xcrun").chmod(0o755)
+
+            (bin_dir / "spctl").write_text(
+                "#!/usr/bin/env bash\n"
+                f"printf 'spctl %s\\n' \"$*\" >> \"{notary_log}\"\n"
+                "exit 0\n"
+            )
+            (bin_dir / "spctl").chmod(0o755)
+
+            stub_exe_v1 = root / "stub_exe_v1"
+            stub_exe_v1.write_text("#!/bin/sh\necho v1\n")
+            stub_exe_v1.chmod(0o755)
+            stub_exe_v2 = root / "stub_exe_v2"
+            stub_exe_v2.write_text("#!/bin/sh\necho v2\n")
+            stub_exe_v2.chmod(0o755)
+
+            engine_app = root / "Chromium.app"
+            (engine_app / "Contents/MacOS").mkdir(parents=True)
+            shutil.copy2(stub_exe_v1, engine_app / "Contents/MacOS/Chromium")
+            with (engine_app / "Contents/Info.plist").open("wb") as handle:
+                plistlib.dump({
+                    "CFBundleExecutable": "Chromium",
+                    "CFBundleIdentifier": "org.chromium.Chromium",
+                    "CFBundleName": "Chromium",
+                    "CFBundleDisplayName": "Chromium",
+                    "CFBundleShortVersionString": "155.0.8059.84",
+                }, handle)
+            fw_ver = engine_app / "Contents/Frameworks/Chromium Framework.framework/Versions/155.0.8059.84"
+            (fw_ver / "Resources").mkdir(parents=True)
+            (fw_ver / "Helpers/Chromium Helper (Renderer).app/Contents/MacOS").mkdir(parents=True)
+            shutil.copy2(stub_exe_v1, fw_ver / "Chromium Framework")
+            shutil.copy2(
+                stub_exe_v1,
+                fw_ver / "Helpers/Chromium Helper (Renderer).app/Contents/MacOS/Chromium Helper (Renderer)",
+            )
+            with (fw_ver / "Resources/Info.plist").open("wb") as handle:
+                plistlib.dump({
+                    "CFBundleExecutable": "Chromium Framework",
+                    "CFBundleIdentifier": "org.chromium.Chromium.framework",
+                    "CFBundleShortVersionString": "155.0.8059.84",
+                }, handle)
+            with (fw_ver / "Helpers/Chromium Helper (Renderer).app/Contents/Info.plist").open("wb") as handle:
+                plistlib.dump({
+                    "CFBundleExecutable": "Chromium Helper (Renderer)",
+                    "CFBundleIdentifier": "org.chromium.Chromium.helper.renderer",
+                    "CFBundleName": "Chromium Helper (Renderer)",
+                    "CFBundleDisplayName": "Chromium Helper (Renderer)",
+                }, handle)
+            fw_root = engine_app / "Contents/Frameworks/Chromium Framework.framework"
+            (fw_root / "Versions/Current").symlink_to("155.0.8059.84")
+
+            base_env = dict(os.environ)
+            for key in (
+                "RIARC_CODESIGN_IDENTITY",
+                "RIARC_CODESIGN_KEYCHAIN",
+                "RIARC_SIGN_MODE",
+                "RIARC_RELEASE",
+                "RIARC_NOTARIZE",
+                "RIARC_NOTARY_PROFILE",
+                "RIARC_NOTARY_KEYCHAIN",
+                "RIARC_VERIFY_SPCTL",
+                "RIARC_PROVISION_PROFILE",
+            ):
+                base_env.pop(key, None)
+            base_env["PATH"] = f"{bin_dir}:{base_env['PATH']}"
+            base_env["RIARC_LOCAL_CONFIG"] = ""
+
+            def read_cs_records():
+                if not codesign_log.is_file():
+                    return []
+                return [json.loads(line) for line in codesign_log.read_text().splitlines() if line.strip()]
+
+            # 1. Dev real cert enables Hardened Runtime + merged entitlements + get-task-allow without --timestamp.
+            out_app = root / "out/Riarc.app"
+            proc1 = subprocess.run(
+                ["bash", script, "--engine", str(engine_app), "--output", str(out_app)],
+                capture_output=True, text=True,
+                env={
+                    **base_env,
+                    "RIARC_SIGN_MODE": "dev",
+                    "RIARC_CODESIGN_IDENTITY": dev_sha1,
+                    "RIARC_CLIENT_EXECUTABLE": str(stub_exe_v1),
+                },
+            )
+            self.assertEqual(proc1.returncode, 0, proc1.stderr)
+            self.assertIn("Package path     : full", proc1.stdout)
+            records = read_cs_records()
+            outer_sign = [r for r in records if "--identifier" in r["args"] and "com.riarc.browser" in r["args"]][-1]
+            self.assertIn("--options", outer_sign["args"])
+            self.assertIn("runtime,restrict,kill,library", outer_sign["args"])
+            self.assertNotIn("--timestamp", outer_sign["args"])
+            self.assertIn("com.apple.security.get-task-allow", outer_sign["entitlements"])
+            self.assertIn("com.apple.security.device.bluetooth", outer_sign["entitlements"])
+            renderer_sign = [r for r in records if "com.riarc.browser.helper.renderer" in r["args"]][0]
+            self.assertEqual(
+                renderer_sign["entitlements"],
+                ["com.apple.security.cs.allow-jit", "com.apple.security.get-task-allow"],
+            )
+            self.assertFalse((out_app / "Contents/.riarc-stamp.json").exists())
+            self.assertTrue((root / "out/.Riarc.app.riarc-stamp.json").is_file())
+
+            # 2. --if-needed with unchanged binary skips codesign completely.
+            codesign_log.unlink()
+            proc_skip = subprocess.run(
+                ["bash", script, "--if-needed", "--engine", str(engine_app), "--output", str(out_app)],
+                capture_output=True, text=True,
+                env={
+                    **base_env,
+                    "RIARC_SIGN_MODE": "dev",
+                    "RIARC_CODESIGN_IDENTITY": dev_sha1,
+                    "RIARC_CLIENT_EXECUTABLE": str(stub_exe_v1),
+                },
+            )
+            self.assertEqual(proc_skip.returncode, 0, proc_skip.stderr)
+            self.assertIn("Up to date:", proc_skip.stdout)
+            self.assertEqual(read_cs_records(), [])
+
+            # 3. Changing only client binary uses dev fast refresh (outer re-sign + --verify --strict only).
+            proc_fast = subprocess.run(
+                ["bash", script, "--engine", str(engine_app), "--output", str(out_app)],
+                capture_output=True, text=True,
+                env={
+                    **base_env,
+                    "RIARC_SIGN_MODE": "dev",
+                    "RIARC_CODESIGN_IDENTITY": dev_sha1,
+                    "RIARC_CLIENT_EXECUTABLE": str(stub_exe_v2),
+                },
+            )
+            self.assertEqual(proc_fast.returncode, 0, proc_fast.stderr)
+            self.assertIn("Package path     : fast", proc_fast.stdout)
+            fast_records = read_cs_records()
+            self.assertEqual(len(fast_records), 2)
+            self.assertIn("com.riarc.browser", fast_records[0]["args"])
+            self.assertIn("com.apple.security.get-task-allow", fast_records[0]["entitlements"])
+            self.assertEqual(fast_records[1]["args"][:3], ["--verify", "--strict", str(fast_records[1]["args"][2])])
+            self.assertEqual((out_app / "Contents/MacOS/RiArc").read_text(), stub_exe_v2.read_text())
+
+            # 4. --clean disables fast refresh and performs full inside-out repackage.
+            codesign_log.unlink()
+            proc_clean = subprocess.run(
+                ["bash", script, "--clean", "--engine", str(engine_app), "--output", str(out_app)],
+                capture_output=True, text=True,
+                env={
+                    **base_env,
+                    "RIARC_SIGN_MODE": "dev",
+                    "RIARC_CODESIGN_IDENTITY": dev_sha1,
+                    "RIARC_CLIENT_EXECUTABLE": str(stub_exe_v2),
+                },
+            )
+            self.assertEqual(proc_clean.returncode, 0, proc_clean.stderr)
+            self.assertIn("Package path     : full", proc_clean.stdout)
+            self.assertGreater(len(read_cs_records()), 2)
+
+            # 5. Provisioning profile embedding and notarization guardrails.
+            bad_notarize = subprocess.run(
+                ["bash", script, "--notarize", "--notary-profile", "riarc-prod", "--engine", str(engine_app), "--output", str(out_app)],
+                capture_output=True, text=True,
+                env={**base_env, "RIARC_SIGN_MODE": "dev", "RIARC_CODESIGN_IDENTITY": "-", "RIARC_CLIENT_EXECUTABLE": str(stub_exe_v2)},
+            )
+            self.assertEqual(bad_notarize.returncode, 2)
+            self.assertIn("only supported in release", bad_notarize.stderr)
+
+            missing_profile = subprocess.run(
+                ["bash", script, "--notarize", "--engine", str(engine_app), "--output", str(out_app)],
+                capture_output=True, text=True,
+                env={**base_env, "RIARC_SIGN_MODE": "release", "RIARC_CODESIGN_IDENTITY": rel_sha1, "RIARC_CLIENT_EXECUTABLE": str(stub_exe_v2)},
+            )
+            self.assertEqual(missing_profile.returncode, 2)
+            self.assertIn("notary-profile", missing_profile.stderr)
+
+            prov_file = root / "dev.provisionprofile"
+            prov_file.write_bytes(b"provision-profile-bytes")
+            codesign_log.unlink()
+            rel_out = root / "out/ReleaseRiarc.app"
+            proc_rel = subprocess.run(
+                [
+                    "bash", script,
+                    "--engine", str(engine_app),
+                    "--output", str(rel_out),
+                    "--provision-profile", str(prov_file),
+                    "--notarize",
+                    "--notary-profile", "riarc-notary",
+                ],
+                capture_output=True, text=True,
+                env={
+                    **base_env,
+                    "RIARC_SIGN_MODE": "release",
+                    "RIARC_CODESIGN_IDENTITY": rel_sha1,
+                    "RIARC_CLIENT_EXECUTABLE": str(stub_exe_v2),
+                },
+            )
+            self.assertEqual(proc_rel.returncode, 0, proc_rel.stderr)
+            self.assertIn("Package path     : full", proc_rel.stdout)
+            self.assertEqual((rel_out / "Contents/embedded.provisionprofile").read_bytes(), b"provision-profile-bytes")
+            rel_records = read_cs_records()
+            rel_outer = [r for r in rel_records if "com.riarc.browser" in r["args"]][-1]
+            self.assertIn("--timestamp", rel_outer["args"])
+            self.assertNotIn("com.apple.security.get-task-allow", rel_outer["entitlements"])
+            notary_text = notary_log.read_text()
+            self.assertIn("xcrun notarytool submit", notary_text)
+            self.assertIn("--keychain-profile riarc-notary", notary_text)
+            self.assertIn("xcrun stapler staple -v", notary_text)
+            self.assertIn("xcrun stapler validate -v", notary_text)
+            self.assertIn("spctl --assess --type execute --verbose=4", notary_text)
+
+            # 6. Rejected notarization ("Invalid") fails closed and preserves existing release bundle.
+            marker = rel_out / "Contents/Resources/keep-me.txt"
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text("existing-release")
+            notary_status_file.write_text("Invalid")
+            proc_bad_notary = subprocess.run(
+                [
+                    "bash", script,
+                    "--engine", str(engine_app),
+                    "--output", str(rel_out),
+                    "--notarize",
+                    "--notary-profile", "riarc-notary",
+                ],
+                capture_output=True, text=True,
+                env={
+                    **base_env,
+                    "RIARC_SIGN_MODE": "release",
+                    "RIARC_CODESIGN_IDENTITY": rel_sha1,
+                    "RIARC_CLIENT_EXECUTABLE": str(stub_exe_v1),
+                },
+            )
+            self.assertNotEqual(proc_bad_notary.returncode, 0)
+            self.assertIn("status='Invalid'", proc_bad_notary.stderr)
+            self.assertEqual(marker.read_text(), "existing-release")
 
     @staticmethod
     def copy_pipeline(repo):

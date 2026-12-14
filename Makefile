@@ -68,12 +68,13 @@ sample:
 		-o build/libRiarcSample.dylib
 	@echo "Built build/libRiarcSample.dylib"
 
-## smoke: Run the SDK contract smoke test against the packaged Riarc.app
-smoke: sample package
+## smoke: Run the SDK contract smoke test against an ad-hoc packaged RiarcSmoke.app
+smoke: sample
 	@mkdir -p build
-	@engine_version="$$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/Riarc.app/Contents/Info.plist)"; \
+	@RIARC_CODESIGN_IDENTITY="-" ./scripts/package-app.sh --if-needed --output build/RiarcSmoke.app
+	@engine_version="$$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/RiarcSmoke.app/Contents/Info.plist)"; \
 	$(PYTHON) tests/run_sdk_contract.py \
-		--engine "$$engine_version=build/Riarc.app/Contents/MacOS/RiArc" \
+		--engine "$$engine_version=build/RiarcSmoke.app/Contents/MacOS/RiArc" \
 		--client "build/libRiarcSample.dylib" \
 		--source-root sdk/include \
 		--source-root sdk/macos \
@@ -90,8 +91,7 @@ run:
 test:
 	@echo "==> Running contract validator unit tests..."
 	@$(PYTHON) -m unittest discover -s tests -p "test_*.py"
-	@mkdir -p build
-	@xcrun swiftc -target "$$(uname -m)-apple-macos13.0" -import-objc-header sdk/include/riarc.h $$(find client/macos -name "*.swift" -not -path "*/App/*" | sort) $$(find tests/macos -name "*.swift" | sort) -lsqlite3 -o build/riarc-layout-tests
+	@./scripts/build-client.sh --tests
 	@build/riarc-layout-tests
 
 ## lint: Run all verification checks (formatting, language, boundaries, unit tests)
