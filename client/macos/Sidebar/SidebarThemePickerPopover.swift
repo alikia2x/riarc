@@ -16,6 +16,7 @@ struct SidebarThemePickerPopover: View {
 	@State private var activeCursor: PadCursor = .none
 	@State private var lastEmittedColors: [ThemeColorRGBA]?
 	@State private var pendingCloseUpWorkItem: DispatchWorkItem?
+	@State private var closeUpToken: UInt64 = 0
 	@State private var isDismissed = false
 	@State private var hoveredAppearanceMode: String?
 	@State private var isHoveringAuto = false
@@ -521,24 +522,23 @@ struct SidebarThemePickerPopover: View {
 		closed.rebalanceEvenly()
 		guard closed.stops != rig.stops else { return }
 
+		closeUpToken &+= 1
+		let expectedToken = closeUpToken
 		let expectedIDs = stopIDs
-		var workItem: DispatchWorkItem?
-		workItem = DispatchWorkItem {
-			guard let current = workItem, !current.isCancelled else { return }
+		let workItem = DispatchWorkItem {
+			guard !isDismissed, closeUpToken == expectedToken, stopIDs == expectedIDs else { return }
 			pendingCloseUpWorkItem = nil
-			guard !isDismissed, stopIDs == expectedIDs else { return }
 			withAnimation(Self.partSpring) {
 				rig = closed
 			}
 			emitThemeFromRig()
 		}
 		pendingCloseUpWorkItem = workItem
-		if let workItem {
-			DispatchQueue.main.async(execute: workItem)
-		}
+		DispatchQueue.main.async(execute: workItem)
 	}
 
 	private func cancelPendingCloseUp() {
+		closeUpToken &+= 1
 		pendingCloseUpWorkItem?.cancel()
 		pendingCloseUpWorkItem = nil
 	}
@@ -857,6 +857,22 @@ final class FloatingThemePickerPanel: NSPanel {
 	}
 }
 
+private final class FloatingThemePickerAnchorView: NSView {
+	var onWindowChanged: ((NSWindow?) -> Void)?
+
+	override func viewWillMove(toWindow newWindow: NSWindow?) {
+		super.viewWillMove(toWindow: newWindow)
+		if newWindow == nil {
+			onWindowChanged?(nil)
+		}
+	}
+
+	override func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		onWindowChanged?(window)
+	}
+}
+
 private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewRepresentable {
 	@Binding var isPresented: Bool
 	let panelContent: () -> PanelContent
@@ -865,30 +881,36 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 		Coordinator(isPresented: $isPresented)
 	}
 
-	func makeNSView(context: Context) -> NSView {
-		let anchor = NSView(frame: .zero)
-		context.coordinator.anchorView = anchor
+	func makeNSView(context: Context) -> FloatingThemePickerAnchorView {
+		let anchor = FloatingThemePickerAnchorView(frame: .zero)
+		context.coordinator.attachAnchor(anchor)
 		return anchor
 	}
 
-	func updateNSView(_ nsView: NSView, context: Context) {
-		context.coordinator.anchorView = nsView
+	func updateNSView(_ nsView: FloatingThemePickerAnchorView, context: Context) {
+		context.coordinator.attachAnchor(nsView)
 		context.coordinator.isPresentedBinding = $isPresented
 		context.coordinator.sync(isPresented: isPresented, content: panelContent)
 	}
 
-	static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+	static func dismantleNSView(_ nsView: FloatingThemePickerAnchorView, coordinator: Coordinator) {
+		nsView.onWindowChanged = nil
 		coordinator.dismissPanel(updateBinding: false)
 	}
 
 	final class Coordinator {
+		private static var minimumPanelHeight: CGFloat { 396 }
+
 		var isPresentedBinding: Binding<Bool>
-		weak var anchorView: NSView?
+		weak var anchorView: FloatingThemePickerAnchorView?
 		private var panel: FloatingThemePickerPanel?
 		private var hostingView: NSHostingView<PanelContent>?
 		private var localMouseMonitor: Any?
 		private var resignObserver: NSObjectProtocol?
 		private weak var attachedParentWindow: NSWindow?
+		private var presentationGeneration: UInt64 = 0
+		private var isAwaitingDismissalSync = false
+		private var pendingContentBuilder: (() -> PanelContent)?
 
 		init(isPresented: Binding<Bool>) {
 			self.isPresentedBinding = isPresented
@@ -898,33 +920,75 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 			dismissPanel(updateBinding: false)
 		}
 
-		func sync(isPresented: Bool, content: () -> PanelContent) {
+		static func resolvedPanelSize(for fittingSize: CGSize) -> CGSize {
+			CGSize(
+				width: max(SidebarThemePickerPopover.panelWidth, fittingSize.width),
+				height: max(minimumPanelHeight, fittingSize.height)
+			)
+		}
+
+		func attachAnchor(_ anchor: FloatingThemePickerAnchorView) {
+			if anchorView !== anchor {
+				anchorView?.onWindowChanged = nil
+				anchorView = anchor
+			}
+			anchor.onWindowChanged = { [weak self] newWindow in
+				self?.handleAnchorWindowChanged(newWindow)
+			}
+		}
+
+		private func handleAnchorWindowChanged(_ newWindow: NSWindow?) {
+			if newWindow == nil {
+				pendingContentBuilder = nil
+				if panel != nil {
+					dismissPanel(updateBinding: false)
+				}
+				return
+			}
+			if panel == nil,
+			   !isAwaitingDismissalSync,
+			   isPresentedBinding.wrappedValue,
+			   let builder = pendingContentBuilder {
+				pendingContentBuilder = nil
+				presentPanel(content: builder())
+			}
+		}
+
+		func sync(isPresented: Bool, content: @escaping () -> PanelContent) {
 			if isPresented {
+				if isAwaitingDismissalSync {
+					return
+				}
 				if let hostingView, let panel {
 					hostingView.rootView = content()
-					let fitting = hostingView.fittingSize
-					if fitting.width > 0, fitting.height > 0, panel.frame.size != fitting {
+					let targetSize = Self.resolvedPanelSize(for: hostingView.fittingSize)
+					if panel.frame.size != targetSize {
 						var frame = panel.frame
-						frame.size = fitting
+						frame.size = targetSize
 						panel.setFrame(frame, display: true)
 						panel.invalidateShadow()
 					}
 				} else {
-					presentPanel(content: content())
+					presentPanel(content: content(), deferredBuilder: content)
 				}
-			} else if panel != nil {
-				dismissPanel(updateBinding: false)
+			} else {
+				isAwaitingDismissalSync = false
+				pendingContentBuilder = nil
+				presentationGeneration &+= 1
+				if panel != nil {
+					dismissPanel(updateBinding: false)
+				}
 			}
 		}
 
-		private func presentPanel(content: PanelContent) {
+		private func presentPanel(content: PanelContent, deferredBuilder: (() -> PanelContent)? = nil) {
 			guard let anchorView, let parentWindow = anchorView.window else {
-				DispatchQueue.main.async { [weak self] in
-					guard let self, self.isPresentedBinding.wrappedValue, self.panel == nil else { return }
-					self.presentPanel(content: content)
-				}
+				pendingContentBuilder = deferredBuilder ?? { content }
 				return
 			}
+			pendingContentBuilder = nil
+			isAwaitingDismissalSync = false
+			presentationGeneration &+= 1
 
 			let hosting = NSHostingView(rootView: content)
 			if #available(macOS 13.0, *) {
@@ -932,11 +996,7 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 			}
 			hosting.wantsLayer = true
 			hosting.layer?.backgroundColor = NSColor.clear.cgColor
-			let fittingSize = hosting.fittingSize
-			let panelSize = CGSize(
-				width: max(SidebarThemePickerPopover.panelWidth, fittingSize.width),
-				height: max(396, fittingSize.height)
-			)
+			let panelSize = Self.resolvedPanelSize(for: hosting.fittingSize)
 			hosting.frame = CGRect(origin: .zero, size: panelSize)
 
 			let anchorInWindow = anchorView.convert(anchorView.bounds, to: nil)
@@ -976,14 +1036,14 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 				self?.dismissPanel(updateBinding: true)
 			}
 
-			parentWindow.addChildWindow(panel, ordered: .above)
-			panel.makeKeyAndOrderFront(nil)
-			panel.invalidateShadow()
-
 			self.panel = panel
 			self.hostingView = hosting
 			self.attachedParentWindow = parentWindow
 			installMonitors()
+
+			parentWindow.addChildWindow(panel, ordered: .above)
+			panel.makeKeyAndOrderFront(nil)
+			panel.invalidateShadow()
 		}
 
 		private func findSidebarAncestor(from view: NSView) -> NSView? {
@@ -1030,17 +1090,32 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 
 		func dismissPanel(updateBinding: Bool) {
 			removeMonitors()
-			if let panel {
-				attachedParentWindow?.removeChildWindow(panel)
-				panel.orderOut(nil)
-				panel.contentView = nil
+			pendingContentBuilder = nil
+			presentationGeneration &+= 1
+			let dismissalGeneration = presentationGeneration
+			let needsBindingUpdate = updateBinding && isPresentedBinding.wrappedValue
+			if needsBindingUpdate {
+				isAwaitingDismissalSync = true
+			} else {
+				isAwaitingDismissalSync = false
 			}
+			let closingPanel = panel
+			let closingParent = attachedParentWindow
 			attachedParentWindow = nil
 			hostingView = nil
 			panel = nil
-			if updateBinding && isPresentedBinding.wrappedValue {
+			if let closingPanel {
+				closingParent?.removeChildWindow(closingPanel)
+				closingPanel.orderOut(nil)
+				closingPanel.contentView = nil
+			}
+			if needsBindingUpdate {
 				DispatchQueue.main.async { [weak self] in
-					self?.isPresentedBinding.wrappedValue = false
+					guard let self, self.presentationGeneration == dismissalGeneration else { return }
+					self.isAwaitingDismissalSync = false
+					if self.isPresentedBinding.wrappedValue {
+						self.isPresentedBinding.wrappedValue = false
+					}
 				}
 			}
 		}

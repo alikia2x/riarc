@@ -250,7 +250,7 @@ private struct SpaceCardColumnView: View {
 			)
 			.sidebarPopoverAppearance(for: displayedTheme)
 		}
-		.popover(isPresented: $showingThemePicker, arrowEdge: .trailing) {
+		.floatingThemePickerPanel(isPresented: $showingThemePicker) {
 			SidebarThemePickerPopover(
 				theme: $draftTheme,
 				onLiveChange: { updated in
@@ -267,7 +267,6 @@ private struct SpaceCardColumnView: View {
 					model.updateSpaceTheme(space.id, theme: finalTheme, iconName: nil)
 				}
 			)
-			.sidebarPopoverAppearance(for: draftTheme)
 		}
 		.onValueChange(of: model.popoverDismissToken) { _ in
 			if showingThemePicker {

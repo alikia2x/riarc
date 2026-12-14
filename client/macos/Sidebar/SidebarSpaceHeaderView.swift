@@ -210,7 +210,7 @@ struct SidebarSpaceHeaderView: View {
 					)
 					.sidebarPopoverAppearance(for: activeTheme)
 				}
-				.popover(isPresented: $showingThemePicker, arrowEdge: .trailing) {
+				.floatingThemePickerPanel(isPresented: $showingThemePicker) {
 					SidebarThemePickerPopover(
 						theme: $draftTheme,
 						onLiveChange: { updated in
@@ -227,7 +227,6 @@ struct SidebarSpaceHeaderView: View {
 							model.updateSpaceTheme(targetID, theme: finalTheme, iconName: nil)
 						}
 					)
-					.sidebarPopoverAppearance(for: draftTheme)
 				}
 			}
 		}

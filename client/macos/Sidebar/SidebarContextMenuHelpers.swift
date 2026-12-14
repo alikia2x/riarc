@@ -251,62 +251,6 @@ struct ArcSiteControlsIconView: View {
 	}
 }
 
-struct SidebarDragPreviewTile: View {
-	let favicon: NSImage?
-	let customIconName: String?
-	let fallbackTitle: String
-	let isFavoriteStyle: Bool
-	let colors: BrowserColors
-
-	private var monogram: String {
-		let trimmed = fallbackTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-		return trimmed.first.map { String($0).uppercased() } ?? "•"
-	}
-
-	var body: some View {
-		ZStack {
-			if let customIconName, !customIconName.isEmpty {
-				SidebarSpaceIconView(
-					iconName: customIconName,
-					size: isFavoriteStyle ? 17 : 15,
-					weight: .medium,
-					color: Color(nsColor: colors.isDark ? colors.activeTabText : colors.text)
-				)
-			} else if let favicon {
-				Image(nsImage: favicon)
-					.renderingMode(.original)
-					.resizable()
-					.interpolation(.high)
-					.scaledToFit()
-					.frame(width: isFavoriteStyle ? 20 : 18, height: isFavoriteStyle ? 20 : 18)
-			} else {
-				Text(monogram)
-					.font(.system(size: 14, weight: .semibold, design: .rounded))
-					.foregroundColor(Color(nsColor: colors.isDark ? colors.activeTabText : colors.text))
-			}
-		}
-		.frame(width: isFavoriteStyle ? 68 : 48, height: 48)
-		.background(
-			RoundedRectangle(cornerRadius: 12, style: .continuous)
-				.fill(
-					colors.isDark
-						? Color(white: 0.78, opacity: 0.72)
-						: Color.white.opacity(0.92)
-				)
-		)
-		.overlay(
-			RoundedRectangle(cornerRadius: 12, style: .continuous)
-				.strokeBorder(
-					isFavoriteStyle
-						? Color.accentColor.opacity(0.45)
-						: Color.white.opacity(colors.isDark ? 0.35 : 0.65),
-					lineWidth: isFavoriteStyle ? 1.5 : 1.0
-				)
-		)
-		.shadow(color: Color.black.opacity(colors.isDark ? 0.32 : 0.16), radius: 8, x: 0, y: 3)
-	}
-}
-
 struct SidebarSplitPreviewSegmentView: View {
 	let metadata: (favicon: NSImage?, iconName: String?, title: String)
 	let colors: BrowserColors

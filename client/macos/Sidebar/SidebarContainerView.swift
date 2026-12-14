@@ -159,7 +159,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			removeDragEventMonitor()
 			pendingDrag = nil
 			if activeNativeDragItemID != nil {
-				completeNativeDragSession(committed: false)
+				completeNativeDragSession(committed: false, hideImmediately: true)
 			} else {
 				dragPreviewController.hideImmediately()
 			}
@@ -208,7 +208,11 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		}
 	}
 
-	private func handleDragMouseDown(_ event: NSEvent) {
+	var hasPendingNativeDrag: Bool {
+		pendingDrag != nil
+	}
+
+	func handleDragMouseDown(_ event: NSEvent) {
 		pendingDrag = nil
 		guard presented,
 		      !model.isCreatingSpace,
@@ -232,7 +236,13 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		if trafficLightHost.frame.contains(localPoint) {
 			return
 		}
-		if let hit = window?.contentView?.hitTest(event.locationInWindow), hit is NSScroller {
+		guard let contentView = window?.contentView else {
+			return
+		}
+		let pointInContentSuperview = contentView.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+		guard let hit = contentView.hitTest(pointInContentSuperview),
+		      hit.isDescendant(of: self),
+		      !(hit is NSScroller) else {
 			return
 		}
 		if findNoDragRegion(at: event.locationInWindow, in: content) != nil {
@@ -327,29 +337,39 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		}
 
 		dragStyleCancellable?.cancel()
-		dragStyleCancellable = Publishers.Merge3(
-			model.$dropTarget.map { _ in () },
-			model.$isFavoritesZoneRevealed.map { _ in () },
-			model.$isDraggingOverStage.map { _ in () }
+		dragStyleCancellable = Publishers.CombineLatest3(
+			model.$dropTarget,
+			model.$isFavoritesZoneRevealed,
+			model.$isDraggingOverStage
 		)
-		.sink { [weak self] _ in
+		.dropFirst()
+		.sink { [weak self] dropTarget, isFavoritesZoneRevealed, isDraggingOverStage in
 			guard let self, self.activeNativeDragItemID != nil else { return }
+			let style = self.model.dragPreviewStyle(
+				dropTarget: dropTarget,
+				isFavoritesZoneRevealed: isFavoritesZoneRevealed,
+				isDraggingOverStage: isDraggingOverStage
+			)
 			self.dragPreviewController.updateStyle(
-				self.model.activeDragPreviewStyle,
+				style,
 				favoriteCount: self.model.favorites.count
 			)
 		}
 		return token
 	}
 
-	func completeNativeDragSession(committed: Bool) {
+	func completeNativeDragSession(committed: Bool, hideImmediately: Bool = false) {
 		dragStyleCancellable?.cancel()
 		dragStyleCancellable = nil
 		pendingDrag = nil
 		activeNativeDragItemID = nil
 		onDragSessionChanged?(nil, nil)
 		layoutDelegate?.sidebarDragInteractionChanged(false)
-		dragPreviewController.endPreview(committed: committed)
+		if hideImmediately {
+			dragPreviewController.hideImmediately()
+		} else {
+			dragPreviewController.endPreview(committed: committed)
+		}
 		model.finishDrag()
 	}
 

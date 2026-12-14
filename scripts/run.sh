@@ -38,7 +38,11 @@ if ((use_native_app)); then
 		RIARC_CLIENT_EXECUTABLE="${RIARC_CLIENT_EXECUTABLE:-$repo/build/RiArc}" \
 			"$repo/scripts/package-app.sh" --if-needed
 	elif [[ -d "$repo/build/Riarc.app/Contents/Frameworks/Chromium Framework.framework" ]]; then
-		"$repo/scripts/build-client.sh" --app-only
+		if [[ -z "${RIARC_CLIENT_EXECUTABLE:-}" ]]; then
+			"$repo/scripts/build-client.sh" --app-only
+		fi
+		RIARC_CLIENT_EXECUTABLE="${RIARC_CLIENT_EXECUTABLE:-$repo/build/RiArc}" \
+			"$repo/scripts/package-app.sh" --engine "$repo/build/Riarc.app" --output "$repo/build/Riarc.app" --if-needed
 	fi
 else
 	"$repo/scripts/build-client.sh" --dylib-only

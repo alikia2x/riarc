@@ -9,6 +9,7 @@ enum ThemePickerTests {
 		testFivePresetPagesAndTrueGrayscale()
 		testDarkEmptyStageBackdropAndPanelSurfaceTinting()
 		testFloatingPanelPlacementAndClamping()
+		testFloatingThemePickerBridgeLifecycleDismissalAndReopenRace()
 	}
 
 	private static func angularDistance(_ a: Double, _ b: Double) -> Double {
@@ -364,5 +365,117 @@ enum ThemePickerTests {
 			clampedOrigin.x + panelSize.width <= screen.maxX - 10,
 			"floating panel must clamp horizontally inside visible screen bounds"
 		)
+	}
+
+	private final class FloatingPanelTestController: ObservableObject {
+		@Published var isPresented = false
+		@Published var compactContent = false
+		@Published var commitCount = 0
+		var onDisappearTriggerSync: (() -> Void)?
+	}
+
+	private struct FloatingPanelHostTestView: View {
+		@ObservedObject var controller: FloatingPanelTestController
+
+		var body: some View {
+			Color.clear
+				.frame(width: 40, height: 40)
+				.floatingThemePickerPanel(isPresented: $controller.isPresented) {
+					VStack {
+						Text(controller.compactContent ? "Compact" : "Full")
+					}
+					.frame(width: controller.compactContent ? 120 : 286, height: controller.compactContent ? 100 : 406)
+					.onDisappear {
+						controller.commitCount += 1
+						controller.onDisappearTriggerSync?()
+					}
+				}
+		}
+	}
+
+	static func testFloatingThemePickerBridgeLifecycleDismissalAndReopenRace() {
+		let controller = FloatingPanelTestController()
+		let host = NSHostingView(rootView: FloatingPanelHostTestView(controller: controller))
+		host.frame = NSRect(x: 0, y: 0, width: 200, height: 200)
+
+		// 1. Detached view (window == nil): setting isPresented = true must NOT spin an infinite async loop.
+		controller.isPresented = true
+		host.layoutSubtreeIfNeeded()
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
+
+		// Attaching the host to a real NSWindow must present the deferred floating panel automatically.
+		let window = NSWindow(
+			contentRect: NSRect(x: -4000, y: -4000, width: 640, height: 520),
+			styleMask: [.titled, .closable],
+			backing: .buffered,
+			defer: false
+		)
+		window.contentView = host
+		window.orderBack(nil)
+		defer { window.orderOut(nil) }
+		window.layoutIfNeeded()
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
+
+		func activePanels(in parent: NSWindow) -> [FloatingThemePickerPanel] {
+			(parent.childWindows ?? []).compactMap { $0 as? FloatingThemePickerPanel }
+		}
+
+		let initialPanels = activePanels(in: window)
+		precondition(initialPanels.count == 1,
+		             "attaching a deferred floating theme picker anchor to a window must present exactly 1 panel (got \(initialPanels.count))")
+		let panel1 = initialPanels[0]
+		precondition(panel1.frame.width >= SidebarThemePickerPopover.panelWidth && panel1.frame.height >= 396,
+		             "initial panel size must honor minimum dimensions (got \(panel1.frame.size))")
+
+		// 2. Sizing floor in sync(): shrinking SwiftUI content must preserve the minimum panel size floor.
+		controller.compactContent = true
+		window.layoutIfNeeded()
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
+		precondition(
+			panel1.frame.width >= SidebarThemePickerPopover.panelWidth && panel1.frame.height >= 396,
+			"sync() must preserve panel width/height floor when content fittingSize shrinks (got \(panel1.frame.size))"
+		)
+
+		// 3. Synchronous SwiftUI update triggered during dismissal (e.g. onDisappear -> onCommit -> model update)
+		//    must NOT ghost-reopen the panel while isPresented binding is still draining to false.
+		controller.onDisappearTriggerSync = {
+			controller.compactContent.toggle()
+		}
+		panel1.cancelOperation(nil)
+		host.layoutSubtreeIfNeeded()
+		precondition(activePanels(in: window).isEmpty,
+		             "Escape dismissal must detach panel immediately and ignore re-entrant sync while dismissal is pending")
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
+		precondition(!controller.isPresented && activePanels(in: window).isEmpty,
+		             "after dismissal drains, isPresented must be false and panel must stay closed")
+		controller.onDisappearTriggerSync = nil
+
+		// 4. Dismiss-then-reopen race: dismissing via Escape and immediately toggling false -> true
+		//    before the queued async binding update executes must keep the reopened panel open.
+		controller.isPresented = true
+		host.layoutSubtreeIfNeeded()
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
+		guard let panel2 = activePanels(in: window).first else {
+			preconditionFailure("reopening theme picker must present a floating panel")
+		}
+		panel2.cancelOperation(nil)
+		precondition(activePanels(in: window).isEmpty)
+
+		// Immediately transition binding false -> true before RunLoop executes the queued async dismissal block.
+		controller.isPresented = false
+		host.layoutSubtreeIfNeeded()
+		controller.isPresented = true
+		host.layoutSubtreeIfNeeded()
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
+		precondition(
+			controller.isPresented && activePanels(in: window).count == 1,
+			"dismissing and immediately reopening before RunLoop drains must keep the reopened panel alive"
+		)
+
+		// 5. Detaching the host view from the window while panel is open must cleanly dismiss the child panel.
+		host.removeFromSuperview()
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+		precondition(activePanels(in: window).isEmpty,
+		             "detaching anchor view from its window must dismiss any attached floating theme picker panel")
 	}
 }

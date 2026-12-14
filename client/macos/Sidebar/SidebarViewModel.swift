@@ -569,6 +569,18 @@ final class SidebarViewModel: ObservableObject {
 	}
 
 	var activeDragPreviewStyle: SidebarDragPreviewStyle {
+		dragPreviewStyle(
+			dropTarget: dropTarget,
+			isFavoritesZoneRevealed: isFavoritesZoneRevealed,
+			isDraggingOverStage: isDraggingOverStage
+		)
+	}
+
+	func dragPreviewStyle(
+		dropTarget: SidebarDropTarget?,
+		isFavoritesZoneRevealed: Bool,
+		isDraggingOverStage: Bool
+	) -> SidebarDragPreviewStyle {
 		guard hasActiveDrag else { return .tabPill }
 		if isDraggedItemFolder {
 			return .folderPill

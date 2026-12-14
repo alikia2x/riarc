@@ -103,10 +103,14 @@ load_local_dev_config() {
 		source "$config_path"
 		printf '%s' "${RIARC_CODESIGN_KEYCHAIN:-}"
 	)"
-	if [[ -z "${RIARC_CODESIGN_IDENTITY+x}" && -n "$loaded_identity" ]]; then
+	local identity_was_explicit=0
+	if [[ -n "${RIARC_CODESIGN_IDENTITY+x}" ]]; then
+		identity_was_explicit=1
+	fi
+	if ((identity_was_explicit == 0)) && [[ -n "$loaded_identity" ]]; then
 		RIARC_CODESIGN_IDENTITY="$loaded_identity"
 	fi
-	if [[ -z "$keychain" && -n "$loaded_keychain" ]]; then
+	if ((identity_was_explicit == 0)) && [[ -z "$keychain" && -n "$loaded_keychain" ]]; then
 		keychain="$loaded_keychain"
 	fi
 }
@@ -674,12 +678,32 @@ def engine_snapshot(app: Path) -> dict:
     current_target = os.readlink(fw_current_link) if fw_current_link.is_symlink() else ""
     fw_current = fw_current_link
     entries: list[list] = []
+
+    def add_tree_entries(prefix: str, root_dir: Path) -> None:
+        if not root_dir.is_dir():
+            return
+        for current_root, dirs, files in os.walk(root_dir):
+            dirs.sort()
+            files.sort()
+            current_path = Path(current_root)
+            for name in files:
+                p = current_path / name
+                rel_path = f"{prefix}/{p.relative_to(root_dir).as_posix()}"
+                if p.is_symlink():
+                    entries.append([rel_path, "symlink", os.readlink(p)])
+                else:
+                    sig = stat_sig(p)
+                    if sig is not None:
+                        entries.append([rel_path, *sig])
+
+    add_tree_entries("Contents/Resources", app / "Contents/Resources")
+
     if fw_current.is_dir():
-        for rel in ("Chromium Framework", "Resources/Info.plist", "Resources/app_mode-Info.plist"):
-            p = fw_current / rel
-            sig = stat_sig(p)
-            if sig is not None:
-                entries.append([rel, *sig])
+        fw_bin = fw_current / "Chromium Framework"
+        sig = stat_sig(fw_bin)
+        if sig is not None:
+            entries.append(["Chromium Framework", *sig])
+        add_tree_entries("Resources", fw_current / "Resources")
         libs_dir = fw_current / "Libraries"
         if libs_dir.is_dir():
             for p in sorted(libs_dir.glob("*.dylib")):

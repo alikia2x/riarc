@@ -566,8 +566,14 @@ class EngineWorkflowTests(unittest.TestCase):
             log_text = codesign_log.read_text()
             self.assertIn(f"--sign {dev_sha1} --keychain {fake_keychain}", log_text)
 
-            # 2. Explicit RIARC_CODESIGN_IDENTITY="-" overrides local.env in dev mode.
+            # 2. Explicit RIARC_CODESIGN_IDENTITY="-" overrides local.env in dev mode
+            #    and must NOT inherit local.env's RIARC_CODESIGN_KEYCHAIN.
             codesign_log.unlink()
+            missing_kc_env = root / "missing-kc-local.env"
+            missing_kc_env.write_text(
+                f'RIARC_CODESIGN_IDENTITY="{dev_sha1}"\n'
+                f'RIARC_CODESIGN_KEYCHAIN="{root / "nonexistent.keychain-db"}"\n'
+            )
             adhoc_out = root / "out/AdhocOverride.app"
             adhoc_proc = subprocess.run(
                 ["bash", script, "--engine", str(engine_app), "--output", str(adhoc_out)],
@@ -575,13 +581,15 @@ class EngineWorkflowTests(unittest.TestCase):
                 env={
                     **base_env,
                     "RIARC_SIGN_MODE": "dev",
-                    "RIARC_LOCAL_CONFIG": str(local_env),
+                    "RIARC_LOCAL_CONFIG": str(missing_kc_env),
                     "RIARC_CODESIGN_IDENTITY": "-",
                 },
             )
             self.assertEqual(adhoc_proc.returncode, 0, adhoc_proc.stderr)
             self.assertIn("ad-hoc (-)", adhoc_proc.stdout)
-            self.assertIn("--sign -", codesign_log.read_text())
+            adhoc_log = codesign_log.read_text()
+            self.assertIn("--sign -", adhoc_log)
+            self.assertNotIn("--keychain", adhoc_log)
 
             # 3. Release mode must ignore local.env even when it contains a Developer ID identity.
             release_proc = subprocess.run(
@@ -790,7 +798,27 @@ class EngineWorkflowTests(unittest.TestCase):
             self.assertEqual(fast_records[1]["args"][:3], ["--verify", "--strict", str(fast_records[1]["args"][2])])
             self.assertEqual((out_app / "Contents/MacOS/RiArc").read_text(), stub_exe_v2.read_text())
 
-            # 4. --clean disables fast refresh and performs full inside-out repackage.
+            # 4. Modifying a file inside Chromium Resources/ invalidates fast refresh and forces full repackage.
+            codesign_log.unlink()
+            (fw_ver / "Resources/resources.pak").write_bytes(b"updated-pak-v2")
+            proc_res_change = subprocess.run(
+                ["bash", script, "--engine", str(engine_app), "--output", str(out_app)],
+                capture_output=True, text=True,
+                env={
+                    **base_env,
+                    "RIARC_SIGN_MODE": "dev",
+                    "RIARC_CODESIGN_IDENTITY": dev_sha1,
+                    "RIARC_CLIENT_EXECUTABLE": str(stub_exe_v2),
+                },
+            )
+            self.assertEqual(proc_res_change.returncode, 0, proc_res_change.stderr)
+            self.assertIn("Package path     : full", proc_res_change.stdout)
+            self.assertEqual(
+                (out_app / "Contents/Frameworks/Chromium Framework.framework/Versions/Current/Resources/resources.pak").read_bytes(),
+                b"updated-pak-v2",
+            )
+
+            # 4b. --clean disables fast refresh and performs full inside-out repackage.
             codesign_log.unlink()
             proc_clean = subprocess.run(
                 ["bash", script, "--clean", "--engine", str(engine_app), "--output", str(out_app)],
@@ -882,6 +910,205 @@ class EngineWorkflowTests(unittest.TestCase):
             self.assertNotEqual(proc_bad_notary.returncode, 0)
             self.assertIn("status='Invalid'", proc_bad_notary.stderr)
             self.assertEqual(marker.read_text(), "existing-release")
+
+    def test_build_client_incremental_cache_clean_and_manifest(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory) / "repo"
+            (repo / "scripts").mkdir(parents=True)
+            (repo / "sdk/include").mkdir(parents=True)
+            (repo / "client/macos/Core").mkdir(parents=True)
+            shutil.copy2(REPO / "scripts/build-client.sh", repo / "scripts/build-client.sh")
+            shutil.copy2(REPO / "sdk/include/riarc.h", repo / "sdk/include/riarc.h")
+
+            alpha_swift = repo / "client/macos/Core/Alpha.swift"
+            beta_swift = repo / "client/macos/Core/Beta.swift"
+            alpha_swift.write_text("public func riarcTestAlpha() -> Int { 1 }\n", encoding="utf-8")
+            beta_swift.write_text("public func riarcTestBeta() -> Int { 2 }\n", encoding="utf-8")
+
+            env = dict(os.environ)
+            for key in ("RIARC_BUILD_CONFIG", "RIARC_RELEASE", "RIARC_SIGN_MODE", "RIARC_TARGET_ARCH"):
+                env.pop(key, None)
+
+            script = str(repo / "scripts/build-client.sh")
+            build1 = subprocess.run(
+                ["bash", script, "--dylib-only"],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(build1.returncode, 0, build1.stderr)
+            self.assertIn("Built ", build1.stdout)
+            dylib = repo / "build/libRiarc.dylib"
+            self.assertTrue(dylib.is_file())
+            cache_dirs = list((repo / "build/.swift-cache").glob("client-*-debug"))
+            self.assertEqual(len(cache_dirs), 1)
+            cache_dir = cache_dirs[0]
+            self.assertTrue((cache_dir / "client__macos__Core__Alpha.o").is_file())
+            self.assertTrue((cache_dir / "client__macos__Core__Beta.o").is_file())
+            mtime1 = dylib.stat().st_mtime_ns
+
+            # Second unchanged invocation hits manifest and skips relink.
+            build2 = subprocess.run(
+                ["bash", script, "--dylib-only"],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(build2.returncode, 0, build2.stderr)
+            self.assertIn("Up to date:", build2.stdout)
+            self.assertEqual(dylib.stat().st_mtime_ns, mtime1)
+
+            # Editing one Swift file invalidates manifest and rebuilds incrementally.
+            alpha_swift.write_text("public func riarcTestAlpha() -> Int { 42 }\n", encoding="utf-8")
+            build3 = subprocess.run(
+                ["bash", script, "--dylib-only"],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(build3.returncode, 0, build3.stderr)
+            self.assertIn("Built ", build3.stdout)
+            mtime3 = dylib.stat().st_mtime_ns
+            self.assertNotEqual(mtime3, mtime1)
+
+            # Deleting Beta.swift prunes orphaned object/dependency artifacts from cache.
+            beta_swift.unlink()
+            build4 = subprocess.run(
+                ["bash", script, "--dylib-only"],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(build4.returncode, 0, build4.stderr)
+            self.assertIn("Built ", build4.stdout)
+            self.assertFalse((cache_dir / "client__macos__Core__Beta.o").exists())
+            self.assertTrue((cache_dir / "client__macos__Core__Alpha.o").is_file())
+            mtime4 = dylib.stat().st_mtime_ns
+
+            # --clean forces a full cache wipe and rebuild even when sources are unchanged.
+            sentinel = cache_dir / "stale-sentinel.txt"
+            sentinel.write_text("stale", encoding="utf-8")
+            build5 = subprocess.run(
+                ["bash", script, "--dylib-only", "--clean"],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(build5.returncode, 0, build5.stderr)
+            self.assertIn("Built ", build5.stdout)
+            self.assertFalse(sentinel.exists())
+            self.assertNotEqual(dylib.stat().st_mtime_ns, mtime4)
+
+    def test_run_sh_refreshes_existing_bundle_without_raw_engine(self):
+        import os
+        import plistlib
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / "repo"
+            self.copy_pipeline(repo)
+
+            src_v1 = root / "v1.c"
+            src_v1.write_text("int main(void) { return 0; }\n", encoding="utf-8")
+            src_v2 = root / "v2.c"
+            src_v2.write_text("int main(void) { return 7; }\n", encoding="utf-8")
+            dylib_c = root / "libstub.c"
+            dylib_c.write_text("int riarc_stub(void) { return 1; }\n", encoding="utf-8")
+            exe_v1 = root / "exe_v1"
+            exe_v2 = root / "exe_v2"
+            stub_dylib = root / "libstub.dylib"
+            subprocess.run(["xcrun", "clang", "-o", str(exe_v1), str(src_v1)], check=True)
+            subprocess.run(["xcrun", "clang", "-o", str(exe_v2), str(src_v2)], check=True)
+            subprocess.run(["xcrun", "clang", "-dynamiclib", "-o", str(stub_dylib), str(dylib_c)], check=True)
+
+            # Build an initial packaged build/Riarc.app from a temporary raw Chromium.app,
+            # then delete the raw Chromium.app so only build/Riarc.app remains.
+            raw_engine = root / "Chromium.app"
+            (raw_engine / "Contents/MacOS").mkdir(parents=True)
+            shutil.copy2(exe_v1, raw_engine / "Contents/MacOS/Chromium")
+            with (raw_engine / "Contents/Info.plist").open("wb") as handle:
+                plistlib.dump({
+                    "CFBundleExecutable": "Chromium",
+                    "CFBundleIdentifier": "org.chromium.Chromium",
+                    "CFBundleName": "Chromium",
+                    "CFBundleDisplayName": "Chromium",
+                    "CFBundleShortVersionString": "155.0.8059.84",
+                }, handle)
+            fw_ver = raw_engine / "Contents/Frameworks/Chromium Framework.framework/Versions/155.0.8059.84"
+            (fw_ver / "Resources").mkdir(parents=True)
+            shutil.copy2(stub_dylib, fw_ver / "Chromium Framework")
+            with (fw_ver / "Resources/Info.plist").open("wb") as handle:
+                plistlib.dump({
+                    "CFBundleExecutable": "Chromium Framework",
+                    "CFBundleIdentifier": "org.chromium.Chromium.framework",
+                    "CFBundleShortVersionString": "155.0.8059.84",
+                }, handle)
+            fw_root = raw_engine / "Contents/Frameworks/Chromium Framework.framework"
+            (fw_root / "Versions/Current").symlink_to("155.0.8059.84")
+            (fw_root / "Chromium Framework").symlink_to("Versions/Current/Chromium Framework")
+            (fw_root / "Resources").symlink_to("Versions/Current/Resources")
+
+            base_env = dict(os.environ)
+            for key in (
+                "RIARC_CHROMIUM",
+                "RIARC_CHROMIUM_APP",
+                "RIARC_CODESIGN_IDENTITY",
+                "RIARC_CODESIGN_KEYCHAIN",
+                "RIARC_SIGN_MODE",
+                "RIARC_RELEASE",
+            ):
+                base_env.pop(key, None)
+            base_env["RIARC_LOCAL_CONFIG"] = ""
+            base_env["RIARC_SIGN_MODE"] = "dev"
+            base_env["RIARC_CODESIGN_IDENTITY"] = "-"
+
+            out_app = repo / "build/Riarc.app"
+            pkg = subprocess.run(
+                [
+                    "bash", str(repo / "scripts/package-app.sh"),
+                    "--engine", str(raw_engine),
+                    "--output", str(out_app),
+                ],
+                capture_output=True, text=True,
+                env={**base_env, "RIARC_CLIENT_EXECUTABLE": str(exe_v1)},
+            )
+            self.assertEqual(pkg.returncode, 0, pkg.stderr)
+            shutil.rmtree(raw_engine)
+            self.assertEqual(
+                subprocess.run([str(out_app / "Contents/MacOS/RiArc")]).returncode,
+                0,
+            )
+
+            # Launching via run.sh with only build/Riarc.app and a newer client executable
+            # must refresh build/Riarc.app and preserve a valid signature.
+            profile_dir = root / "profile"
+            run1 = subprocess.run(
+                ["bash", str(repo / "scripts/run.sh")],
+                capture_output=True, text=True,
+                env={
+                    **base_env,
+                    "RIARC_NO_LAUNCH": "1",
+                    "RIARC_PROFILE_DIR": str(profile_dir),
+                    "RIARC_CLIENT_EXECUTABLE": str(exe_v2),
+                },
+            )
+            self.assertEqual(run1.returncode, 0, run1.stderr)
+            self.assertIn("Ready to launch RiArc", run1.stdout)
+            self.assertEqual(
+                subprocess.run([str(out_app / "Contents/MacOS/RiArc")]).returncode,
+                7,
+            )
+            verify = subprocess.run(
+                ["codesign", "--verify", "--deep", "--strict", str(out_app)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(verify.returncode, 0, verify.stderr)
+
+            # Second run with the same executable skips repackage cleanly.
+            run2 = subprocess.run(
+                ["bash", str(repo / "scripts/run.sh")],
+                capture_output=True, text=True,
+                env={
+                    **base_env,
+                    "RIARC_NO_LAUNCH": "1",
+                    "RIARC_PROFILE_DIR": str(profile_dir),
+                    "RIARC_CLIENT_EXECUTABLE": str(exe_v2),
+                },
+            )
+            self.assertEqual(run2.returncode, 0, run2.stderr)
+            self.assertIn("Up to date:", run2.stdout)
 
     @staticmethod
     def copy_pipeline(repo):

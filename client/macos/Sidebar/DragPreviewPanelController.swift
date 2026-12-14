@@ -58,6 +58,18 @@ final class DragPreviewPanelController {
 	private var initialCardOffset: CGSize = .zero
 	private(set) var isVisible = false
 
+	var currentStyle: SidebarDragPreviewStyle {
+		model.style
+	}
+
+	var panelAlphaValue: CGFloat {
+		panel?.alphaValue ?? 0
+	}
+
+	var panelFrameInScreen: NSRect {
+		panel?.frame ?? .zero
+	}
+
 	static func metrics(
 		for style: SidebarDragPreviewStyle,
 		sidebarWidth: CGFloat,
@@ -128,6 +140,10 @@ final class DragPreviewPanelController {
 		self.initialCardOffset = clampedOffset
 
 		let panel = ensurePanel()
+		let targetOrigin = panelOrigin(forCursorInScreen: currentCursorInScreen)
+		let targetFrame = NSRect(origin: targetOrigin, size: Self.panelSize)
+		cancelInFlightPanelAnimations(for: panel, frame: targetFrame, alpha: 1.0)
+
 		if attachedParentWindow !== parentWindow {
 			if let previousParent = attachedParentWindow {
 				previousParent.removeChildWindow(panel)
@@ -148,16 +164,17 @@ final class DragPreviewPanelController {
 		model.cardScale = reduceMotion ? 1.0 : 0.985
 		model.cardOpacity = reduceMotion ? 0.96 : 0.92
 
+		panel.setFrame(targetFrame, display: false)
 		panel.alphaValue = 1.0
-		panel.setFrameOrigin(panelOrigin(forCursorInScreen: currentCursorInScreen))
 		panel.orderFront(nil)
 		isVisible = true
 
 		if reduceMotion {
 			model.isLifted = true
 		} else {
+			let liftGeneration = dismissGeneration
 			DispatchQueue.main.async { [weak self] in
-				guard let self, self.isVisible else { return }
+				guard let self, self.isVisible, self.dismissGeneration == liftGeneration else { return }
 				withAnimation(.spring(response: 0.18, dampingFraction: 0.78)) {
 					self.model.isLifted = true
 					self.model.cardScale = 1.03
@@ -253,8 +270,27 @@ final class DragPreviewPanelController {
 		detachAndOrderOut()
 	}
 
+	private func cancelInFlightPanelAnimations(
+		for panel: NSPanel,
+		frame: NSRect? = nil,
+		alpha: CGFloat? = nil
+	) {
+		let resolvedFrame = frame ?? panel.frame
+		let resolvedAlpha = alpha ?? panel.alphaValue
+		NSAnimationContext.runAnimationGroup { context in
+			context.duration = 0
+			context.allowsImplicitAnimation = false
+			panel.animator().setFrame(resolvedFrame, display: false)
+			panel.animator().alphaValue = resolvedAlpha
+		}
+		panel.contentView?.layer?.removeAllAnimations()
+		panel.setFrame(resolvedFrame, display: false)
+		panel.alphaValue = resolvedAlpha
+	}
+
 	private func detachAndOrderOut() {
 		guard let panel else { return }
+		cancelInFlightPanelAnimations(for: panel, alpha: 1.0)
 		if let parent = attachedParentWindow {
 			parent.removeChildWindow(panel)
 			attachedParentWindow = nil

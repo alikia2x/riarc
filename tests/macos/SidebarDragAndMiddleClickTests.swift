@@ -48,6 +48,7 @@ enum SidebarDragAndMiddleClickTests {
 		testSidebarContainerViewMiddleClickHitTestingAndEventFiltering()
 		testStageSplitDropGeometrySingleAndMultiPaneHorizontalAndVertical()
 		testNativeDragLifecycleFloatingLockGhostStateAndStageOverlay()
+		testHostedWindowDragPreviewMorphingHitOwnershipAndCancelReset()
 		testStageDragToSplitCommitAndReorderUndoRedo()
 	}
 
@@ -974,6 +975,132 @@ enum SidebarDragAndMiddleClickTests {
 		layout.sidebar.completeNativeDragSession(committed: false)
 	}
 
+	static func testHostedWindowDragPreviewMorphingHitOwnershipAndCancelReset() {
+		let window = NSWindow(
+			contentRect: NSRect(x: -4000, y: -4000, width: 420, height: 640),
+			styleMask: [.titled, .closable],
+			backing: .buffered,
+			defer: false
+		)
+		let root = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 640))
+		let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 260, height: 640))
+		let blockingOverlay = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 640))
+		root.addSubview(sidebar)
+		root.addSubview(blockingOverlay)
+		window.contentView = root
+		window.orderBack(nil)
+		defer { window.orderOut(nil) }
+
+		let fav = SidebarFavoriteItem(id: UUID(), title: "Mail", urlString: "https://mail.example/", isLive: true)
+		let tabA = SidebarTreeNode(id: UUID(), kind: .tab, title: "Alpha", urlString: "https://a.example/", isLive: true, section: .today)
+		let tabB = SidebarTreeNode(id: UUID(), kind: .tab, title: "Beta", urlString: "https://b.example/", isLive: true, section: .today)
+		sidebar.update(makeSnapshot(favorites: [fav], today: [tabA, tabB]))
+		sidebar.layoutSubtreeIfNeeded()
+		window.layoutIfNeeded()
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+		sidebar.layoutSubtreeIfNeeded()
+
+		func findTargetView(for itemID: UUID, in view: NSView) -> SidebarMiddleClickTargetView? {
+			if let target = view as? SidebarMiddleClickTargetView, target.itemID == itemID {
+				return target
+			}
+			for subview in view.subviews {
+				if let found = findTargetView(for: itemID, in: subview) {
+					return found
+				}
+			}
+			return nil
+		}
+
+		guard let tabTarget = findTargetView(for: tabA.id, in: sidebar) else {
+			preconditionFailure("Today tab must host a drag target view")
+		}
+		let tabCenterInWindow = tabTarget.convert(NSPoint(x: tabTarget.bounds.midX, y: tabTarget.bounds.midY), to: nil)
+		let mouseDownEvent = NSEvent.mouseEvent(
+			with: .leftMouseDown,
+			location: tabCenterInWindow,
+			modifierFlags: [],
+			timestamp: ProcessInfo.processInfo.systemUptime,
+			windowNumber: window.windowNumber,
+			context: nil,
+			eventNumber: 1,
+			clickCount: 1,
+			pressure: 1.0
+		)!
+
+		// 1. Hit-ownership: clicks landing on a sibling overlay above the sidebar (e.g. Command Bar)
+		//    must never initiate a pending sidebar drag.
+		blockingOverlay.isHidden = false
+		sidebar.handleDragMouseDown(mouseDownEvent)
+		precondition(!sidebar.hasPendingNativeDrag,
+		             "handleDragMouseDown must reject clicks whose window hitTest lands outside SidebarContainerView")
+
+		// Removing the overlay allows the exact same click to arm a pending drag.
+		blockingOverlay.isHidden = true
+		sidebar.handleDragMouseDown(mouseDownEvent)
+		precondition(sidebar.hasPendingNativeDrag,
+		             "handleDragMouseDown must arm pending drag when hitTest lands inside SidebarContainerView")
+
+		// 2. Hosted NSWindow drag preview style morphing: CombineLatest3 must emit updated values
+		//    synchronously without reading stale @Published properties during willSet.
+		let startOrigin = NSPoint(x: -3800, y: -3700)
+		let token = sidebar.beginProgrammaticNativeDrag(
+			itemID: tabA.id,
+			sourceFrameInWindow: NSRect(x: 10, y: 300, width: 220, height: 36),
+			grabPointInWindow: NSPoint(x: 120, y: 318),
+			currentCursorInScreen: startOrigin
+		)
+		precondition(token != nil && sidebar.dragPreviewController.isVisible)
+		precondition(sidebar.dragPreviewController.currentStyle == .tabPill)
+
+		sidebar.model.setDropTarget(.before(fav.id))
+		precondition(sidebar.dragPreviewController.currentStyle == .favoriteTile,
+		             "hovering over Favorites must synchronously morph live DragPreviewPanelController to favoriteTile")
+
+		sidebar.model.setDropTarget(.splitWith(tabB.id))
+		precondition(sidebar.dragPreviewController.currentStyle == .splitHalf,
+		             "hovering over right-half split target must synchronously morph live preview to splitHalf")
+
+		sidebar.model.setDropTarget(.before(tabB.id))
+		precondition(sidebar.dragPreviewController.currentStyle == .tabPill,
+		             "returning to a reorder line must synchronously morph live preview back to tabPill")
+
+		sidebar.model.setDraggingOverStage(true)
+		precondition(sidebar.dragPreviewController.currentStyle == .splitHalf,
+		             "entering the stage split overlay must synchronously morph live preview to splitHalf")
+
+		sidebar.model.setDraggingOverStage(false)
+		precondition(sidebar.dragPreviewController.currentStyle == .tabPill,
+		             "leaving the stage split overlay must synchronously morph live preview back to tabPill")
+
+		// 3. Starting a new drag while a cancel glide-back animation is in flight must cleanly cancel
+		//    the glide-back and preserve full opacity and new cursor origin.
+		sidebar.completeNativeDragSession(committed: false)
+		let secondCursor = NSPoint(x: -3500, y: -3600)
+		let token2 = sidebar.beginProgrammaticNativeDrag(
+			itemID: tabB.id,
+			sourceFrameInWindow: NSRect(x: 10, y: 260, width: 220, height: 36),
+			grabPointInWindow: NSPoint(x: 120, y: 278),
+			currentCursorInScreen: secondCursor
+		)
+		precondition(token2 != nil && sidebar.dragPreviewController.isVisible)
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.24))
+		precondition(sidebar.dragPreviewController.isVisible,
+		             "restarted drag preview must remain visible after prior cancel animation window elapses")
+		precondition(abs(sidebar.dragPreviewController.panelAlphaValue - 1.0) < 0.01,
+		             "restarted drag preview must not fade to 0 from prior cancel glide-back (alpha=\(sidebar.dragPreviewController.panelAlphaValue))")
+		let expectedFrameX = (secondCursor.x - DragPreviewPanelController.panelSize.width / 2).rounded()
+		precondition(abs(sidebar.dragPreviewController.panelFrameInScreen.origin.x - expectedFrameX) < 1.0,
+		             "restarted drag preview must remain at new cursor origin instead of gliding to old source")
+
+		// 4. Detaching SidebarContainerView from its window must immediately hide the drag preview panel.
+		sidebar.removeFromSuperview()
+		precondition(!sidebar.dragPreviewController.isVisible,
+		             "viewWillMove(toWindow: nil) must hide active drag preview panel immediately")
+		precondition(!sidebar.model.hasActiveDrag,
+		             "viewWillMove(toWindow: nil) must clean up active drag session state")
+	}
+
 	static func testStageDragToSplitCommitAndReorderUndoRedo() {
 		let store = try! WorkspaceStore.inMemory()
 		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
@@ -1057,5 +1184,27 @@ enum SidebarDragAndMiddleClickTests {
 		precondition(coordinator.redoWorkspaceAction(), "reordering a split group must be redoable")
 		precondition(coordinator.state.splitMembers(for: group1.id).map(\.id) == [pinnedAnchor.id, todayLeft.id, todayThird.id],
 		             "redo must reapply reordered split pane order")
+
+		// 4. commitStageSplitDrop must verify draggedItemID and anchorItemID share the same non-nil split group
+		//    (an already-split dragged tab targeting an unsplit/invalid anchor must return false).
+		let favoriteAnchor = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: nil,
+			section: .favorite,
+			kind: .tab,
+			title: "Favorite",
+			anchorURL: "https://fav.example/",
+			currentURL: "https://fav.example/",
+			sortOrder: 0
+		)
+		try! store.insertItem(favoriteAnchor)
+		try! coordinator.reloadSnapshot()
+		precondition(
+			!coordinator.commitStageSplitDrop(
+				draggedItemID: todayLeft.id,
+				target: .createSplit(anchorItemID: favoriteAnchor.id, slotIndex: 1)
+			),
+			"commitStageSplitDrop(.createSplit) must return false when dragged tab and anchor do not share a split group"
+		)
 	}
 }

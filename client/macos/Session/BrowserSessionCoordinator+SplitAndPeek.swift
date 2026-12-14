@@ -911,7 +911,8 @@ extension BrowserSessionCoordinator {
 		case let .createSplit(anchorItemID, slotIndex):
 			guard draggedItemID != anchorItemID else { return false }
 			addItemToSplit(draggedItemID, with: anchorItemID, atSlotIndex: slotIndex)
-			if state.splitGroup(forItem: draggedItemID) != nil {
+			if let draggedGroupID = state.splitGroup(forItem: draggedItemID)?.id,
+			   draggedGroupID == state.splitGroup(forItem: anchorItemID)?.id {
 				activateItem(draggedItemID)
 				return true
 			}
@@ -920,7 +921,9 @@ extension BrowserSessionCoordinator {
 		case let .insertIntoSplit(groupID, anchorItemID, slotIndex):
 			guard state.splitGroup(for: groupID) != nil else { return false }
 			addItemToSplit(draggedItemID, with: anchorItemID, atSlotIndex: slotIndex)
-			if state.splitGroup(forItem: draggedItemID)?.id == groupID {
+			if let draggedGroupID = state.splitGroup(forItem: draggedItemID)?.id,
+			   draggedGroupID == groupID,
+			   draggedGroupID == state.splitGroup(forItem: anchorItemID)?.id {
 				activateItem(draggedItemID)
 				return true
 			}
