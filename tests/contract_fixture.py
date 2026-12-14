@@ -17,7 +17,7 @@ START_HTML = b"""<!doctype html>
 
 NEXT_HTML = b"""<!doctype html>
 <html><head><meta charset=utf-8><link rel=icon href=/favicon.png><title>Riarc Contract Next</title></head>
-<body><h1 id=page>next</h1><a href=/start>start</a></body></html>"""
+<body><h1 id=page>next</h1><a href=/start>start</a><div style="height:1600px"></div></body></html>"""
 
 POPUP_HTML = b"""<!doctype html>
 <html><head><meta charset=utf-8><link rel=icon href=/favicon.png><title>Riarc Fixture Popup</title></head>

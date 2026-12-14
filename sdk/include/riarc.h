@@ -136,7 +136,11 @@ enum {
 	RI_CAP_SITE_DATA = 1u << 16,
 	RI_CAP_HISTORY = 1u << 17,
 	RI_CAP_HANG_MONITOR = 1u << 18,
-	RI_CAP_PUBLIC_SUFFIX = 1u << 19
+	RI_CAP_PUBLIC_SUFFIX = 1u << 19,
+	RI_CAP_DEVTOOLS_PANELS = 1u << 20,
+	RI_CAP_PAGE_CAPTURE = 1u << 21,
+	RI_CAP_SECURITY_INFO = 1u << 22,
+	RI_CAP_NAVIGATION_STACK = 1u << 23
 };
 
 typedef struct ri_sdk_info {
@@ -335,6 +339,107 @@ typedef struct ri_history_page {
 	int32_t has_more;
 } ri_history_page;
 typedef void (*ri_history_callback)(void *context, const ri_history_page *page);
+
+/* Targeted DevTools actions */
+typedef enum ri_devtools_action {
+	RI_DEVTOOLS_ACTION_TOGGLE = 0,
+	RI_DEVTOOLS_ACTION_SHOW = 1,
+	RI_DEVTOOLS_ACTION_SHOW_CONSOLE = 2,
+	RI_DEVTOOLS_ACTION_SHOW_NETWORK = 3,
+	RI_DEVTOOLS_ACTION_SHOW_ELEMENTS = 4,
+	RI_DEVTOOLS_ACTION_INSPECT = 5
+} ri_devtools_action;
+
+/* Permission-free page capture modes */
+typedef enum ri_capture_mode {
+	RI_CAPTURE_VIEWPORT = 0,
+	RI_CAPTURE_FULL_PAGE = 1,
+	RI_CAPTURE_PORTRAIT = 2
+} ri_capture_mode;
+
+/* Request options for tab_capture_page. Zero-initialize and set
+ * struct_size = sizeof(ri_capture_options).
+ * For RI_CAPTURE_VIEWPORT, positive clip_width and clip_height capture a
+ * sub-rectangle in view-local DIPs; zero captures the entire visible viewport.
+ * For RI_CAPTURE_PORTRAIT, portrait_width/height default to 390x844 CSS DIPs
+ * when 0, and device_scale_factor <= 0 uses the current display scale. */
+typedef struct ri_capture_options {
+	uint32_t struct_size;
+	ri_capture_mode mode;
+	double clip_x;
+	double clip_y;
+	double clip_width;
+	double clip_height;
+	int32_t portrait_width;
+	int32_t portrait_height;
+	double device_scale_factor;
+} ri_capture_options;
+
+/* Async page capture result. png bytes are borrowed for the duration of the
+ * callback. pixel_width and pixel_height report the encoded PNG dimensions. */
+typedef struct ri_capture_result {
+	uint32_t struct_size;
+	ri_handle tab;
+	uint64_t request_id;
+	ri_status status;
+	const uint8_t *png;
+	size_t png_size;
+	int32_t pixel_width;
+	int32_t pixel_height;
+} ri_capture_result;
+typedef void (*ri_capture_callback)(void *context, const ri_capture_result *result);
+
+/* Authoritative connection security state for a tab's active NavigationEntry */
+typedef enum ri_security_state {
+	RI_SECURITY_STATE_LOCAL = 0,
+	RI_SECURITY_STATE_SECURE = 1,
+	RI_SECURITY_STATE_MIXED = 2,
+	RI_SECURITY_STATE_INSECURE = 3
+} ri_security_state;
+
+/* Single DER-encoded X.509 certificate in a chain (borrowed during callback). */
+typedef struct ri_der_certificate {
+	const uint8_t *der;
+	size_t der_size;
+} ri_der_certificate;
+
+/* Authoritative TLS and certificate info for the active NavigationEntry.
+ * All pointers are borrowed for the duration of the synchronous callback.
+ * certificates[0] is the leaf certificate followed by any intermediates.
+ * valid_start_us and valid_expiry_us are Unix epoch microseconds (UTC) or 0. */
+typedef struct ri_security_info {
+	uint32_t struct_size;
+	ri_security_state state;
+	int32_t has_cert_error;
+	int32_t has_mixed_content;
+	uint32_t cert_status;
+	const char *subject_name;
+	const char *issuer_name;
+	int64_t valid_start_us;
+	int64_t valid_expiry_us;
+	const ri_der_certificate *certificates;
+	size_t cert_count;
+} ri_security_info;
+typedef void (*ri_security_info_callback)(void *context, const ri_security_info *info);
+
+/* Single entry in a tab's authoritative NavigationController history stack.
+ * Strings are UTF-8 and borrowed for the duration of the synchronous callback. */
+typedef struct ri_navigation_entry {
+	int32_t index;
+	const char *title;
+	const char *url;
+} ri_navigation_entry;
+
+/* Snapshot of a tab's NavigationController back/forward stack. Arrays and
+ * strings are borrowed for the duration of the synchronous callback. */
+typedef struct ri_navigation_stack {
+	uint32_t struct_size;
+	int32_t current_index;
+	const ri_navigation_entry *entries;
+	size_t entry_count;
+} ri_navigation_stack;
+typedef void (*ri_navigation_stack_callback)(void *context, const ri_navigation_stack *stack);
+
 typedef struct ri_api_v2 {
 	uint32_t struct_size;
 	uint32_t api_version;
@@ -464,6 +569,25 @@ typedef struct ri_api_v2 {
 	/* Granular profile-scoped site clearing (appended for ABI compatibility). */
 	ri_status (*profile_clear_site_cache)(ri_handle profile, const char *origin);
 	ri_status (*profile_clear_site_cookies)(ri_handle profile, const char *origin);
+
+	/* Targeted DevTools panel reveal/toggle and interactive inspect mode. */
+	ri_status (*tab_devtools_action)(ri_handle tab, ri_devtools_action action);
+
+	/* Permission-free async page capture (viewport/portion, full page, portrait). */
+	ri_status (*tab_capture_page)(ri_handle tab, uint64_t request_id,
+								  const ri_capture_options *options, ri_capture_callback callback,
+								  void *context);
+
+	/* Authoritative TLS security state and DER X.509 certificate chain
+	 * (invokes callback synchronously on the UI thread). */
+	ri_status (*tab_get_security_info)(ri_handle tab, ri_security_info_callback callback,
+									   void *context);
+
+	/* Authoritative NavigationController back/forward stack query (invokes
+	 * callback synchronously) and absolute history index jump. */
+	ri_status (*tab_get_navigation_stack)(ri_handle tab, ri_navigation_stack_callback callback,
+										  void *context);
+	ri_status (*tab_go_to_navigation_index)(ri_handle tab, int32_t index);
 } ri_api_v2;
 
 /* Engine entry points */

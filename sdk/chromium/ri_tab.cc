@@ -1,12 +1,21 @@
 #include "riarc/sdk/chromium/ri_sdk_internal.h"
 
+#include "base/base64.h"
+#include "base/containers/span.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/process/kill.h"
 #include "base/strings/string_util.h"
+#include "base/strings/string_view_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
 #include "base/values.h"
+#include "chrome/browser/devtools/devtools_toggle_action.h"
+#include "chrome/browser/devtools/devtools_ui_bindings.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/favicon/favicon_utils.h"
 #include "chrome/browser/history/history_tab_helper.h"
@@ -17,7 +26,14 @@
 #include "chrome/browser/ui/omnibox/chrome_omnibox_client.h"
 #include "components/favicon/content/content_favicon_driver.h"
 #include "components/input/native_web_keyboard_event.h"
+#include "components/security_state/content/content_utils.h"
+#include "components/security_state/core/security_state.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
+#include "content/public/browser/browser_task_traits.h"
+#include "content/public/browser/browser_thread.h"
 #include "content/public/browser/devtools_agent_host.h"
+#include "content/public/browser/devtools_agent_host_client.h"
+#include "content/public/browser/devtools_manager_delegate.h"
 #include "content/public/browser/favicon_status.h"
 #include "content/public/browser/host_zoom_map.h"
 #include "content/public/browser/keyboard_event_processing_result.h"
@@ -28,19 +44,29 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_widget_host.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/site_instance.h"
+#include "content/public/browser/ssl_status.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/isolated_world_ids.h"
 #include "content/public/common/referrer.h"
 #include "content/public/common/stop_find_action.h"
+#include "net/base/url_util.h"
+#include "net/cert/cert_status_flags.h"
+#include "net/cert/x509_certificate.h"
+#include "net/cert/x509_util.h"
 #include "printing/buildflags/buildflags.h"
 #include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
 #include "riarc/sdk/chromium/ri_platform.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
 #include "ui/base/page_transition_types.h"
+#include "ui/gfx/codec/png_codec.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/size.h"
 #include "ui/gfx/image/image.h"
 #include "url/gurl.h"
+#include "url/url_constants.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -63,7 +89,294 @@ int PopupDispositionCode(WindowOpenDisposition disposition) {
 	}
 }
 
+bool ParsePNGDimensions(const std::vector<uint8_t> &png, int32_t *out_width, int32_t *out_height) {
+	static constexpr uint8_t kSignature[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+	if (png.size() < 24)
+		return false;
+	if (!std::equal(std::begin(kSignature), std::end(kSignature), png.begin()))
+		return false;
+	if (png[12] != 'I' || png[13] != 'H' || png[14] != 'D' || png[15] != 'R')
+		return false;
+	const uint32_t width = (static_cast<uint32_t>(png[16]) << 24) |
+						   (static_cast<uint32_t>(png[17]) << 16) |
+						   (static_cast<uint32_t>(png[18]) << 8) | static_cast<uint32_t>(png[19]);
+	const uint32_t height = (static_cast<uint32_t>(png[20]) << 24) |
+							(static_cast<uint32_t>(png[21]) << 16) |
+							(static_cast<uint32_t>(png[22]) << 8) | static_cast<uint32_t>(png[23]);
+	if (width == 0 || height == 0 ||
+		width > static_cast<uint32_t>(std::numeric_limits<int32_t>::max()) ||
+		height > static_cast<uint32_t>(std::numeric_limits<int32_t>::max()))
+		return false;
+	*out_width = static_cast<int32_t>(width);
+	*out_height = static_cast<int32_t>(height);
+	return true;
+}
+
+void RevealDevToolsPanelIfOpen(DevToolsWindow *window, const char *panel_id) {
+	if (!window || !panel_id)
+		return;
+	content::WebContents *devtools_contents = window->GetDevToolsWebContents();
+	if (!devtools_contents)
+		return;
+	if (auto *bindings = DevToolsUIBindings::ForWebContents(devtools_contents))
+		bindings->CallClientMethod("DevToolsAPI", "showPanel", base::Value(panel_id));
+}
+
 } // namespace
+
+class TabCaptureOperation final : public content::DevToolsAgentHostClient {
+public:
+	TabCaptureOperation(base::WeakPtr<Tab> tab, uint64_t generation, uint64_t request_id,
+						const ri_capture_options &options, ri_capture_callback callback,
+						void *context, base::ScopedClosureRunner capturer_handle)
+		: tab_(std::move(tab)), generation_(generation), request_id_(request_id), options_(options),
+		  callback_(callback), context_(context), capturer_handle_(std::move(capturer_handle)) {}
+
+	~TabCaptureOperation() override { DetachAgentHost(); }
+
+	ri_capture_callback callback() const { return callback_; }
+	void *context() const { return context_; }
+	uint64_t generation() const { return generation_; }
+
+	void Start(content::WebContents *contents) {
+		if (options_.mode == RI_CAPTURE_VIEWPORT) {
+			StartViewportCapture(contents);
+		} else {
+			StartCdpCapture(contents);
+		}
+	}
+
+	void DispatchProtocolMessage(content::DevToolsAgentHost *,
+								 base::span<const uint8_t> message) override {
+		if (completed_)
+			return;
+		auto parsed = base::JSONReader::ReadDict(base::as_string_view(message),
+												 base::JSON_PARSE_CHROMIUM_EXTENSIONS);
+		if (!parsed)
+			return;
+		const std::optional<int> id = parsed->FindInt("id");
+		if (!id)
+			return;
+		if (*id == kCdpIdSetMetrics) {
+			if (parsed->FindDict("error")) {
+				PostCompletion(RI_FAILED, {}, 0, 0);
+				return;
+			}
+			emulation_applied_ = true;
+			SendCaptureScreenshot(/*beyond_viewport=*/false, /*use_clip=*/false);
+			return;
+		}
+		if (*id == kCdpIdCaptureScreenshot) {
+			ri_status status = RI_FAILED;
+			std::vector<uint8_t> png;
+			int32_t width = 0;
+			int32_t height = 0;
+			if (!parsed->FindDict("error")) {
+				if (const auto *result = parsed->FindDict("result")) {
+					if (const auto *data_b64 = result->FindString("data")) {
+						if (auto decoded = base::Base64Decode(*data_b64)) {
+							if (ParsePNGDimensions(*decoded, &width, &height)) {
+								png = std::move(*decoded);
+								status = RI_OK;
+							}
+						}
+					}
+				}
+			}
+			if (emulation_applied_) {
+				pending_status_ = status;
+				pending_png_ = std::move(png);
+				pending_width_ = width;
+				pending_height_ = height;
+				SendClearMetrics();
+				return;
+			}
+			PostCompletion(status, std::move(png), width, height);
+			return;
+		}
+		if (*id == kCdpIdClearMetrics) {
+			emulation_applied_ = false;
+			PostCompletion(pending_status_, std::move(pending_png_), pending_width_,
+						   pending_height_);
+			return;
+		}
+	}
+
+	void AgentHostClosed(content::DevToolsAgentHost *) override {
+		agent_host_ = nullptr;
+		emulation_applied_ = false;
+		if (!completed_)
+			PostCompletion(RI_CANCELLED, {}, 0, 0);
+	}
+
+	std::string GetTypeForMetrics() override { return "Other"; }
+
+private:
+	static constexpr int kCdpIdSetMetrics = 1;
+	static constexpr int kCdpIdCaptureScreenshot = 2;
+	static constexpr int kCdpIdClearMetrics = 3;
+
+	void DetachAgentHost() {
+		if (agent_host_) {
+			auto host = std::move(agent_host_);
+			host->DetachClient(this);
+		}
+	}
+
+	void StartViewportCapture(content::WebContents *contents) {
+		auto *view = contents->GetRenderWidgetHostView();
+		if (!view) {
+			PostCompletion(RI_NOT_READY, {}, 0, 0);
+			return;
+		}
+		gfx::Rect src_rect;
+		const bool has_clip = options_.clip_width > 0.0 && options_.clip_height > 0.0;
+		if (has_clip) {
+			src_rect = gfx::Rect(static_cast<int>(std::lround(options_.clip_x)),
+								 static_cast<int>(std::lround(options_.clip_y)),
+								 static_cast<int>(std::lround(options_.clip_width)),
+								 static_cast<int>(std::lround(options_.clip_height)));
+			const gfx::Size view_size = view->GetViewBounds().size();
+			if (!view_size.IsEmpty())
+				src_rect.Intersect(gfx::Rect(view_size));
+			if (src_rect.IsEmpty()) {
+				PostCompletion(RI_INVALID_ARGUMENT, {}, 0, 0);
+				return;
+			}
+		}
+		view->CopyFromSurface(
+			src_rect, gfx::Size(), base::Seconds(10),
+			base::BindPostTask(content::GetUIThreadTaskRunner({}),
+							   base::BindOnce(&TabCaptureOperation::OnCopyFromSurface,
+											  weak_.GetWeakPtr(), has_clip)));
+	}
+
+	void OnCopyFromSurface(bool has_clip, const content::CopyFromSurfaceResult &result) {
+		if (completed_)
+			return;
+		if (result.has_value() && !result->bitmap.drawsNothing()) {
+			const int32_t width = result->bitmap.width();
+			const int32_t height = result->bitmap.height();
+			if (auto png = gfx::PNGCodec::EncodeBGRASkBitmap(result->bitmap, false);
+				png && !png->empty()) {
+				PostCompletion(RI_OK, std::move(*png), width, height);
+				return;
+			}
+			PostCompletion(RI_FAILED, {}, 0, 0);
+			return;
+		}
+		// Fall back to CDP Page.captureScreenshot (which forces a redraw) when
+		// the surface is not yet presented (e.g., background/occluded windows).
+		if (tab_ && tab_->contents()) {
+			StartCdpViewportFallback(tab_->contents(), has_clip);
+			return;
+		}
+		PostCompletion(RI_FAILED, {}, 0, 0);
+	}
+
+	void StartCdpViewportFallback(content::WebContents *contents, bool has_clip) {
+		agent_host_ = content::DevToolsAgentHost::GetOrCreateFor(contents);
+		if (!agent_host_ || !agent_host_->AttachClient(this)) {
+			agent_host_ = nullptr;
+			PostCompletion(RI_FAILED, {}, 0, 0);
+			return;
+		}
+		SendCaptureScreenshot(/*beyond_viewport=*/false, /*use_clip=*/has_clip);
+	}
+
+	void StartCdpCapture(content::WebContents *contents) {
+		agent_host_ = content::DevToolsAgentHost::GetOrCreateFor(contents);
+		if (!agent_host_ || !agent_host_->AttachClient(this)) {
+			agent_host_ = nullptr;
+			PostCompletion(RI_FAILED, {}, 0, 0);
+			return;
+		}
+		if (options_.mode == RI_CAPTURE_FULL_PAGE) {
+			SendCaptureScreenshot(/*beyond_viewport=*/true, /*use_clip=*/false);
+		} else if (options_.mode == RI_CAPTURE_PORTRAIT) {
+			const int width = options_.portrait_width > 0 ? options_.portrait_width : 390;
+			const int height = options_.portrait_height > 0 ? options_.portrait_height : 844;
+			const double dsf =
+				options_.device_scale_factor > 0.0 ? options_.device_scale_factor : 0.0;
+			base::DictValue orientation;
+			orientation.Set("type", "portraitPrimary");
+			orientation.Set("angle", 0);
+			base::DictValue params;
+			params.Set("width", width);
+			params.Set("height", height);
+			params.Set("deviceScaleFactor", dsf);
+			params.Set("mobile", true);
+			params.Set("dontSetVisibleSize", true);
+			params.Set("screenOrientation", std::move(orientation));
+			SendCommand(kCdpIdSetMetrics, "Emulation.setDeviceMetricsOverride", std::move(params));
+		} else {
+			PostCompletion(RI_INVALID_ARGUMENT, {}, 0, 0);
+		}
+	}
+
+	void SendCaptureScreenshot(bool beyond_viewport, bool use_clip) {
+		base::DictValue params;
+		params.Set("format", "png");
+		params.Set("fromSurface", true);
+		params.Set("captureBeyondViewport", beyond_viewport);
+		if (use_clip) {
+			base::DictValue clip;
+			clip.Set("x", options_.clip_x);
+			clip.Set("y", options_.clip_y);
+			clip.Set("width", options_.clip_width);
+			clip.Set("height", options_.clip_height);
+			clip.Set("scale", 1.0);
+			params.Set("clip", std::move(clip));
+		}
+		SendCommand(kCdpIdCaptureScreenshot, "Page.captureScreenshot", std::move(params));
+	}
+
+	void SendClearMetrics() {
+		SendCommand(kCdpIdClearMetrics, "Emulation.clearDeviceMetricsOverride", base::DictValue());
+	}
+
+	void SendCommand(int id, const char *method, base::DictValue params) {
+		if (!agent_host_) {
+			PostCompletion(RI_FAILED, {}, 0, 0);
+			return;
+		}
+		base::DictValue message;
+		message.Set("id", id);
+		message.Set("method", method);
+		message.Set("params", std::move(params));
+		std::string json;
+		if (!base::JSONWriter::Write(message, &json)) {
+			PostCompletion(RI_FAILED, {}, 0, 0);
+			return;
+		}
+		agent_host_->DispatchProtocolMessage(this, base::as_byte_span(json));
+	}
+
+	void PostCompletion(ri_status status, std::vector<uint8_t> png, int32_t width, int32_t height) {
+		if (completed_)
+			return;
+		completed_ = true;
+		base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+			FROM_HERE, base::BindOnce(&Tab::FinishCaptureOperation, tab_, generation_, request_id_,
+									  status, std::move(png), width, height));
+	}
+
+	base::WeakPtr<Tab> tab_;
+	uint64_t generation_ = 0;
+	uint64_t request_id_ = 0;
+	ri_capture_options options_{};
+	ri_capture_callback callback_ = nullptr;
+	raw_ptr<void> context_ = nullptr;
+	base::ScopedClosureRunner capturer_handle_;
+	scoped_refptr<content::DevToolsAgentHost> agent_host_;
+	bool emulation_applied_ = false;
+	bool completed_ = false;
+	ri_status pending_status_ = RI_FAILED;
+	std::vector<uint8_t> pending_png_;
+	int32_t pending_width_ = 0;
+	int32_t pending_height_ = 0;
+	base::WeakPtrFactory<TabCaptureOperation> weak_{this};
+};
 
 RiNavigationPolicyThrottle::RiNavigationPolicyThrottle(
 	content::NavigationThrottleRegistry &registry, base::WeakPtr<Tab> tab, ri_handle profile_id,
@@ -156,6 +469,7 @@ Tab::Tab(ri_handle id, ri_handle profile, std::unique_ptr<content::WebContents> 
 }
 
 Tab::~Tab() {
+	CancelActiveCapture();
 	CancelActiveContextMenu();
 	CancelPendingPermissions();
 	CancelPendingNavigationPolicies();
@@ -705,6 +1019,50 @@ ri_status Tab::ExecuteEditCommand(const char *command) {
 	return RI_OK;
 }
 
+ri_status Tab::CapturePage(uint64_t request_id, const ri_capture_options &options,
+						   ri_capture_callback callback, void *context) {
+	if (active_capture_)
+		return RI_BUSY;
+	auto *frame = contents_->GetPrimaryMainFrame();
+	if (!frame || !frame->IsRenderFrameLive() || !contents_->GetRenderWidgetHostView())
+		return RI_NOT_READY;
+	const uint64_t generation = ++capture_generation_;
+	auto capturer = contents_->IncrementCapturerCount(gfx::Size(), /*stay_hidden=*/false,
+													  /*stay_awake=*/true, /*is_activity=*/false);
+	active_capture_ =
+		std::make_unique<TabCaptureOperation>(weak_.GetWeakPtr(), generation, request_id, options,
+											  callback, context, std::move(capturer));
+	active_capture_->Start(contents_.get());
+	return RI_OK;
+}
+
+void Tab::FinishCaptureOperation(uint64_t generation, uint64_t request_id, ri_status status,
+								 std::vector<uint8_t> png, int32_t pixel_width,
+								 int32_t pixel_height) {
+	if (!active_capture_ || active_capture_->generation() != generation)
+		return;
+	auto op = std::move(active_capture_);
+	auto callback = op->callback();
+	void *context = op->context();
+	op.reset();
+	ri_capture_result result{};
+	result.struct_size = sizeof(result);
+	result.tab = id_;
+	result.request_id = request_id;
+	result.status = status;
+	result.png = png.empty() ? nullptr : png.data();
+	result.png_size = png.size();
+	result.pixel_width = pixel_width;
+	result.pixel_height = pixel_height;
+	if (callback)
+		callback(context, &result);
+}
+
+void Tab::CancelActiveCapture() {
+	++capture_generation_;
+	active_capture_.reset();
+}
+
 ri_status CreateTab(ri_handle profile, const char *url, ri_handle *out) {
 	if (auto status = Engine::UI(); status != RI_OK)
 		return status;
@@ -983,6 +1341,255 @@ ri_status TabIsDevToolsOpen(ri_handle id, int *is_open) {
 	if (!tab)
 		return RI_INVALID_HANDLE;
 	*is_open = DevToolsWindow::GetInstanceForInspectedWebContents(tab->contents()) ? 1 : 0;
+	return RI_OK;
+}
+
+ri_status TabDevToolsAction(ri_handle id, ri_devtools_action action) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	switch (action) {
+	case RI_DEVTOOLS_ACTION_TOGGLE:
+	case RI_DEVTOOLS_ACTION_SHOW:
+	case RI_DEVTOOLS_ACTION_SHOW_CONSOLE:
+	case RI_DEVTOOLS_ACTION_SHOW_NETWORK:
+	case RI_DEVTOOLS_ACTION_SHOW_ELEMENTS:
+	case RI_DEVTOOLS_ACTION_INSPECT:
+		break;
+	default:
+		return RI_INVALID_ARGUMENT;
+	}
+	auto *tab = Engine::Get().FindTab(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	auto *existing = DevToolsWindow::GetInstanceForInspectedWebContents(tab->contents());
+	if (action == RI_DEVTOOLS_ACTION_TOGGLE && existing) {
+		static_cast<DevToolsUIBindings::Delegate *>(existing)->CloseWindow();
+		return RI_OK;
+	}
+	platform::EnsureBookmarksMenuPlaceholder();
+	switch (action) {
+	case RI_DEVTOOLS_ACTION_TOGGLE:
+		DevToolsWindow::OpenDevToolsWindow(tab->contents(), DevToolsToggleAction::Show(),
+										   DevToolsOpenedByAction::kToggleShortcut);
+		return RI_OK;
+	case RI_DEVTOOLS_ACTION_SHOW:
+		DevToolsWindow::OpenDevToolsWindow(tab->contents(), DevToolsToggleAction::Show(),
+										   DevToolsOpenedByAction::kMainMenuOrMainShortcut);
+		return RI_OK;
+	case RI_DEVTOOLS_ACTION_SHOW_CONSOLE:
+		DevToolsWindow::OpenDevToolsWindow(tab->contents(),
+										   DevToolsToggleAction::ShowConsolePanel(),
+										   DevToolsOpenedByAction::kConsoleShortcut);
+		RevealDevToolsPanelIfOpen(existing, "console");
+		return RI_OK;
+	case RI_DEVTOOLS_ACTION_SHOW_NETWORK:
+		DevToolsWindow::OpenDevToolsWindow(
+			tab->contents(), nullptr, DevToolsOpenedByAction::kMainMenuOrMainShortcut,
+			content::DevToolsManagerDelegate::DevToolsOptions("network"));
+		RevealDevToolsPanelIfOpen(existing, "network");
+		return RI_OK;
+	case RI_DEVTOOLS_ACTION_SHOW_ELEMENTS:
+		DevToolsWindow::OpenDevToolsWindow(tab->contents(),
+										   DevToolsToggleAction::ShowElementsPanel(),
+										   DevToolsOpenedByAction::kMainMenuOrMainShortcut);
+		RevealDevToolsPanelIfOpen(existing, "elements");
+		return RI_OK;
+	case RI_DEVTOOLS_ACTION_INSPECT: {
+		auto *frame = tab->contents()->GetPrimaryMainFrame();
+		if (!frame || !frame->IsRenderFrameLive())
+			return RI_NOT_READY;
+		DevToolsWindow::OpenDevToolsWindow(tab->contents(), DevToolsToggleAction::Inspect(),
+										   DevToolsOpenedByAction::kInspectorModeShortcut);
+		return RI_OK;
+	}
+	}
+	return RI_INVALID_ARGUMENT;
+}
+
+ri_status TabCapturePage(ri_handle id, uint64_t request_id, const ri_capture_options *options,
+						 ri_capture_callback callback, void *context) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	if (!options || options->struct_size < sizeof(ri_capture_options) || !callback)
+		return RI_INVALID_ARGUMENT;
+	switch (options->mode) {
+	case RI_CAPTURE_VIEWPORT: {
+		if (!std::isfinite(options->clip_x) || !std::isfinite(options->clip_y) ||
+			!std::isfinite(options->clip_width) || !std::isfinite(options->clip_height))
+			return RI_INVALID_ARGUMENT;
+		const bool any_clip_size = options->clip_width != 0.0 || options->clip_height != 0.0;
+		if (any_clip_size && (options->clip_width <= 0.0 || options->clip_height <= 0.0 ||
+							  options->clip_x < 0.0 || options->clip_y < 0.0))
+			return RI_INVALID_ARGUMENT;
+		break;
+	}
+	case RI_CAPTURE_FULL_PAGE:
+		break;
+	case RI_CAPTURE_PORTRAIT:
+		if (options->portrait_width < 0 || options->portrait_height < 0 ||
+			options->portrait_width > 8192 || options->portrait_height > 8192)
+			return RI_INVALID_ARGUMENT;
+		if (!std::isfinite(options->device_scale_factor) || options->device_scale_factor < 0.0 ||
+			options->device_scale_factor > 8.0)
+			return RI_INVALID_ARGUMENT;
+		break;
+	default:
+		return RI_INVALID_ARGUMENT;
+	}
+	auto *tab = Engine::Get().FindTab(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	return tab->CapturePage(request_id, *options, callback, context);
+}
+
+ri_status TabGetSecurityInfo(ri_handle id, ri_security_info_callback callback, void *context) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	if (!callback)
+		return RI_INVALID_ARGUMENT;
+	auto *tab = Engine::Get().FindTab(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+
+	ri_security_info info{};
+	info.struct_size = sizeof(info);
+	info.state = RI_SECURITY_STATE_LOCAL;
+	std::string subject_name;
+	std::string issuer_name;
+	std::vector<ri_der_certificate> certificates;
+
+	auto *entry = tab->contents()->GetController().GetVisibleEntry();
+	if (entry && !entry->IsInitialEntry()) {
+		const GURL &url = entry->GetURL();
+		const content::SSLStatus &ssl = entry->GetSSL();
+		auto visible_state = security_state::GetVisibleSecurityState(tab->contents());
+		const security_state::SecurityLevel level =
+			visible_state ? security_state::GetSecurityLevel(*visible_state) : security_state::NONE;
+
+		const bool has_mixed =
+			(ssl.content_status & (content::SSLStatus::DISPLAYED_INSECURE_CONTENT |
+								   content::SSLStatus::RAN_INSECURE_CONTENT |
+								   content::SSLStatus::DISPLAYED_CONTENT_WITH_CERT_ERRORS |
+								   content::SSLStatus::RAN_CONTENT_WITH_CERT_ERRORS |
+								   content::SSLStatus::DISPLAYED_FORM_WITH_INSECURE_ACTION)) != 0;
+		const bool has_cert_error = ssl.initialized && net::IsCertStatusError(ssl.cert_status);
+		info.has_cert_error = has_cert_error ? 1 : 0;
+		info.has_mixed_content = has_mixed ? 1 : 0;
+		info.cert_status = ssl.initialized ? static_cast<uint32_t>(ssl.cert_status) : 0u;
+
+		if (ssl.certificate) {
+			subject_name = ssl.certificate->subject().GetDisplayName();
+			issuer_name = ssl.certificate->issuer().GetDisplayName();
+			if (!ssl.certificate->valid_start().is_null())
+				info.valid_start_us =
+					(ssl.certificate->valid_start() - base::Time::UnixEpoch()).InMicroseconds();
+			if (!ssl.certificate->valid_expiry().is_null())
+				info.valid_expiry_us =
+					(ssl.certificate->valid_expiry() - base::Time::UnixEpoch()).InMicroseconds();
+			const auto &buffers = ssl.certificate->cert_buffers();
+			certificates.reserve(buffers.size());
+			for (const auto &buf : buffers) {
+				auto span = net::x509_util::CryptoBufferAsSpan(buf.get());
+				if (!span.empty())
+					certificates.push_back(ri_der_certificate{span.data(), span.size()});
+			}
+		}
+
+		const bool is_local_scheme = !url.is_valid() || url.SchemeIs(url::kAboutScheme) ||
+									 url.SchemeIsFile() || url.SchemeIs("chrome") ||
+									 url.SchemeIs("chrome-extension") || url.SchemeIs("devtools") ||
+									 url.SchemeIs("view-source");
+		if (is_local_scheme) {
+			info.state = RI_SECURITY_STATE_LOCAL;
+		} else if (url.SchemeIsCryptographic()) {
+			if (ssl.initialized && ssl.certificate) {
+				if (has_cert_error) {
+					info.state = RI_SECURITY_STATE_INSECURE;
+				} else if (has_mixed) {
+					info.state = RI_SECURITY_STATE_MIXED;
+				} else if (level == security_state::SECURE) {
+					info.state = RI_SECURITY_STATE_SECURE;
+				} else {
+					info.state = RI_SECURITY_STATE_INSECURE;
+				}
+			} else {
+				info.state = RI_SECURITY_STATE_INSECURE;
+			}
+		} else if (net::IsLocalhost(url)) {
+			info.state = RI_SECURITY_STATE_LOCAL;
+		} else {
+			info.state = RI_SECURITY_STATE_INSECURE;
+		}
+	}
+
+	info.subject_name = subject_name.c_str();
+	info.issuer_name = issuer_name.c_str();
+	info.certificates = certificates.empty() ? nullptr : certificates.data();
+	info.cert_count = certificates.size();
+	callback(context, &info);
+	return RI_OK;
+}
+
+ri_status TabGetNavigationStack(ri_handle id, ri_navigation_stack_callback callback,
+								void *context) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	if (!callback)
+		return RI_INVALID_ARGUMENT;
+	auto *tab = Engine::Get().FindTab(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+
+	auto &controller = tab->contents()->GetController();
+	const int count = controller.GetEntryCount();
+	const int current_index = controller.GetCurrentEntryIndex();
+
+	struct OwnedNavEntry {
+		int32_t index = 0;
+		std::string title;
+		std::string url;
+	};
+	std::vector<OwnedNavEntry> owned;
+	owned.reserve(count > 0 ? static_cast<size_t>(count) : 0u);
+	for (int i = 0; i < count; ++i) {
+		auto *entry = controller.GetEntryAtIndex(i);
+		OwnedNavEntry item;
+		item.index = i;
+		if (entry) {
+			const auto &raw_title = entry->GetTitle();
+			item.title =
+				base::UTF16ToUTF8(raw_title.empty() ? entry->GetTitleForDisplay() : raw_title);
+			item.url = entry->GetVirtualURL().spec();
+		}
+		owned.push_back(std::move(item));
+	}
+
+	std::vector<ri_navigation_entry> c_entries;
+	c_entries.reserve(owned.size());
+	for (const auto &item : owned) {
+		c_entries.push_back(ri_navigation_entry{item.index, item.title.c_str(), item.url.c_str()});
+	}
+
+	ri_navigation_stack stack{};
+	stack.struct_size = sizeof(stack);
+	stack.current_index = current_index;
+	stack.entries = c_entries.empty() ? nullptr : c_entries.data();
+	stack.entry_count = c_entries.size();
+	callback(context, &stack);
+	return RI_OK;
+}
+
+ri_status TabGoToNavigationIndex(ri_handle id, int32_t index) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	auto *tab = Engine::Get().FindTab(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	auto &controller = tab->contents()->GetController();
+	const int count = controller.GetEntryCount();
+	if (index < 0 || index >= count)
+		return RI_INVALID_ARGUMENT;
+	controller.GoToIndex(index);
 	return RI_OK;
 }
 

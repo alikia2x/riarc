@@ -168,7 +168,8 @@ ri_status Info(ri_sdk_info *info) {
 				 RI_CAP_FAVICON | RI_CAP_AUDIO_MONITOR | RI_CAP_MUTING | RI_CAP_FIND_IN_PAGE |
 				 RI_CAP_DOWNLOADS | RI_CAP_PERMISSIONS | RI_CAP_CONTEXT_MENU | RI_CAP_DEVTOOLS |
 				 RI_CAP_ZOOM | RI_CAP_NAVIGATION_POLICY | RI_CAP_SITE_DATA | RI_CAP_HISTORY |
-				 RI_CAP_HANG_MONITOR | RI_CAP_PUBLIC_SUFFIX,
+				 RI_CAP_HANG_MONITOR | RI_CAP_PUBLIC_SUFFIX | RI_CAP_DEVTOOLS_PANELS |
+				 RI_CAP_PAGE_CAPTURE | RI_CAP_SECURITY_INFO | RI_CAP_NAVIGATION_STACK,
 			 "chromium",
 			 version_info::GetVersionNumber().data(),
 			 version_info::GetLastChange().data()};
@@ -343,6 +344,11 @@ const ri_api_v2 kAPIv2 = [] {
 	api.history_cancel = HistoryCancel;
 	api.profile_clear_site_cache = ProfileClearSiteCache;
 	api.profile_clear_site_cookies = ProfileClearSiteCookies;
+	api.tab_devtools_action = TabDevToolsAction;
+	api.tab_capture_page = TabCapturePage;
+	api.tab_get_security_info = TabGetSecurityInfo;
+	api.tab_get_navigation_stack = TabGetNavigationStack;
+	api.tab_go_to_navigation_index = TabGoToNavigationIndex;
 	return api;
 }();
 

@@ -2,6 +2,7 @@
 #import <AppKit/AppKit.h>
 NS_ASSUME_NONNULL_BEGIN
 typedef void (^RIEventHandler)(NSDictionary<NSString *, id> *event);
+typedef void (^RICaptureHandler)(NSDictionary<NSString *, id> *result);
 /* An ObjC facade over the stable C table. This file has no Chromium includes.
  */
 @interface RIBrowser : NSObject
@@ -25,6 +26,16 @@ typedef void (^RIEventHandler)(NSDictionary<NSString *, id> *event);
 - (ri_status)clearSiteDataForProfile:(ri_handle)profile origin:(NSString *)origin;
 - (ri_status)clearSiteCacheForProfile:(ri_handle)profile origin:(NSString *)origin;
 - (ri_status)clearSiteCookiesForProfile:(ri_handle)profile origin:(NSString *)origin;
+- (ri_status)devtoolsAction:(ri_devtools_action)action forTab:(ri_handle)tab;
+- (ri_status)captureTab:(ri_handle)tab
+				request:(uint64_t)request
+				options:(const ri_capture_options *)options
+			 completion:(RICaptureHandler)completion;
+- (ri_status)securityInfoForTab:(ri_handle)tab
+						outInfo:(NSDictionary<NSString *, id> *_Nullable *_Nullable)outInfo;
+- (ri_status)navigationStackForTab:(ri_handle)tab
+						  outStack:(NSDictionary<NSString *, id> *_Nullable *_Nullable)outStack;
+- (ri_status)goToNavigationIndex:(int32_t)index forTab:(ri_handle)tab;
 - (void)invalidate;
 - (void)stopEvents;
 - (void)quit;

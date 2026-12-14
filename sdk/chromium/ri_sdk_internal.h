@@ -73,6 +73,7 @@ class ProfileDownloadObserver;
 class RiNavigationPolicyThrottle;
 class SdkDevToolsObserver;
 class Tab;
+class TabCaptureOperation;
 
 struct DynamicContextMenuItem {
 	int32_t command_id = 0;
@@ -288,6 +289,12 @@ public:
 	ri_status ContextMenuExecute(uint64_t request_id, ri_context_menu_action action,
 								 int32_t dynamic_command_id, ri_handle *out_tab);
 	ri_status ContextMenuDismiss(uint64_t request_id);
+	ri_status CapturePage(uint64_t request_id, const ri_capture_options &options,
+						  ri_capture_callback callback, void *context);
+	void FinishCaptureOperation(uint64_t generation, uint64_t request_id, ri_status status,
+								std::vector<uint8_t> png, int32_t pixel_width,
+								int32_t pixel_height);
+	void CancelActiveCapture();
 
 private:
 	struct ContextMenuRequest {
@@ -338,6 +345,8 @@ private:
 	bool last_devtools_open_ = false;
 	std::set<int64_t> deferred_start_navigation_ids_;
 	std::unique_ptr<content::WebContents> contents_;
+	std::unique_ptr<TabCaptureOperation> active_capture_;
+	uint64_t capture_generation_ = 0;
 	base::CallbackListSubscription zoom_subscription_;
 	base::WeakPtrFactory<Tab> weak_{this};
 };
@@ -498,6 +507,12 @@ ri_status TabShowDevTools(ri_handle id, int detached);
 ri_status TabCloseDevTools(ri_handle id);
 ri_status TabInspectElementAt(ri_handle id, int x, int y);
 ri_status TabIsDevToolsOpen(ri_handle id, int *is_open);
+ri_status TabDevToolsAction(ri_handle id, ri_devtools_action action);
+ri_status TabCapturePage(ri_handle id, uint64_t request_id, const ri_capture_options *options,
+						 ri_capture_callback callback, void *context);
+ri_status TabGetSecurityInfo(ri_handle id, ri_security_info_callback callback, void *context);
+ri_status TabGetNavigationStack(ri_handle id, ri_navigation_stack_callback callback, void *context);
+ri_status TabGoToNavigationIndex(ri_handle id, int32_t index);
 ri_status TabWaitForRenderer(ri_handle id);
 ri_status Evaluate(ri_handle id, uint64_t request, const char *script);
 

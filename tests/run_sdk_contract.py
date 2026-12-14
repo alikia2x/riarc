@@ -113,6 +113,30 @@ def _parse_label_values(parser: argparse.ArgumentParser, values: list[str], opti
     return parsed
 
 
+def _verify_png_payload(payload: dict[str, Any], label: str) -> tuple[int, int]:
+    size = payload.get("png_size")
+    if not isinstance(size, int) or size <= 0:
+        raise ContractFailure(f"{label} omitted a positive PNG byte count")
+    try:
+        png = base64.b64decode(payload.get("png_base64"), validate=True)
+    except (TypeError, ValueError, binascii.Error) as exc:
+        raise ContractFailure(f"{label} contains invalid base64 PNG data") from exc
+    if len(png) != size:
+        raise ContractFailure(f"{label} PNG byte count does not match its payload")
+    if len(png) < 33 or not png.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"):
+        raise ContractFailure(f"{label} payload is not a valid PNG")
+    width = int.from_bytes(png[16:20], "big")
+    height = int.from_bytes(png[20:24], "big")
+    if width <= 0 or height <= 0:
+        raise ContractFailure(f"{label} PNG has non-positive dimensions")
+    if payload.get("pixel_width") != width or payload.get("pixel_height") != height:
+        raise ContractFailure(
+            f"{label} reported dimensions ({payload.get('pixel_width')}x{payload.get('pixel_height')}) "
+            f"do not match PNG IHDR ({width}x{height})"
+        )
+    return width, height
+
+
 def verify_report(report: dict[str, Any], label: str, expected_url: str,
                   expected_version: str | None = None,
                   expected_revision: str | None = None,
@@ -275,6 +299,91 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
                 "granular site clearing endpoints failed input/handle validation probes"
             )
         site_clearing_verified = True
+    devtools_panels_verified = False
+    page_capture_verified = False
+    security_info_verified = False
+    navigation_stack_verified = False
+    v2_api = sdk.get("v2_extended_api")
+    v2_val = report.get("v2_extended_validation")
+    if capabilities & (1 << 20):
+        if not isinstance(v2_api, dict) or v2_api.get("tab_devtools_action") is not True:
+            raise ContractFailure("RI_CAP_DEVTOOLS_PANELS was advertised without exposing tab_devtools_action")
+        dt = v2_val.get("devtools") if isinstance(v2_val, dict) else None
+        if not isinstance(dt, dict) or dt.get("invalid_action") != 1 or dt.get("invalid_handle") != 2:
+            raise ContractFailure("tab_devtools_action failed input/handle validation probes")
+        devtools_panels_verified = True
+    if capabilities & (1 << 22):
+        if not isinstance(v2_api, dict) or v2_api.get("tab_get_security_info") is not True:
+            raise ContractFailure("RI_CAP_SECURITY_INFO was advertised without exposing tab_get_security_info")
+        sec = v2_val.get("security_info") if isinstance(v2_val, dict) else None
+        sec_info = sec.get("info") if isinstance(sec, dict) else None
+        if (not isinstance(sec, dict) or sec.get("status") != 0 or sec.get("invalid_handle") != 2
+                or not isinstance(sec_info, dict) or sec_info.get("state") != 0
+                or sec_info.get("has_cert_error") is not False
+                or sec_info.get("has_mixed_content") is not False
+                or sec_info.get("cert_count") != 0):
+            raise ContractFailure(f"tab_get_security_info failed loopback/validation checks: {sec}")
+        security_info_verified = True
+    if capabilities & (1 << 23):
+        if (not isinstance(v2_api, dict)
+                or v2_api.get("tab_get_navigation_stack") is not True
+                or v2_api.get("tab_go_to_navigation_index") is not True):
+            raise ContractFailure("RI_CAP_NAVIGATION_STACK was advertised without exposing navigation stack APIs")
+        nav = v2_val.get("navigation_stack") if isinstance(v2_val, dict) else None
+        if (not isinstance(nav, dict) or nav.get("before_status") != 0 or nav.get("invalid_handle") != 2
+                or nav.get("jump_negative") != 1 or nav.get("jump_out_of_bounds") != 1
+                or nav.get("jump_invalid_handle") != 2 or nav.get("jump_0_status") != 0
+                or nav.get("jump_1_status") != 0 or nav.get("after_jump_0_status") != 0
+                or nav.get("after_jump_1_status") != 0):
+            raise ContractFailure(f"navigation stack validation/jump status check failed: {nav}")
+        before = nav.get("before")
+        after0 = nav.get("after_jump_0")
+        after1 = nav.get("after_jump_1")
+        entries = before.get("entries") if isinstance(before, dict) else None
+        if (not isinstance(before, dict) or before.get("current_index") != 1
+                or not isinstance(entries, list) or len(entries) != 2
+                or entries[0].get("index") != 0 or "/start" not in str(entries[0].get("url", ""))
+                or entries[0].get("title") != "Riarc Contract Start"
+                or entries[1].get("index") != 1 or "/next" not in str(entries[1].get("url", ""))
+                or entries[1].get("title") != "Riarc Contract Next"
+                or not isinstance(after0, dict) or after0.get("current_index") != 0
+                or not isinstance(after1, dict) or after1.get("current_index") != 1):
+            raise ContractFailure(f"navigation stack entries or index jumps did not match history: {nav}")
+        navigation_stack_verified = True
+    if capabilities & (1 << 21):
+        if not isinstance(v2_api, dict) or v2_api.get("tab_capture_page") is not True:
+            raise ContractFailure("RI_CAP_PAGE_CAPTURE was advertised without exposing tab_capture_page")
+        cap = v2_val.get("page_capture") if isinstance(v2_val, dict) else None
+        if (not isinstance(cap, dict) or cap.get("invalid_mode") != 1 or cap.get("invalid_clip") != 1
+                or cap.get("invalid_portrait") != 1 or cap.get("invalid_handle") != 2
+                or cap.get("portion_submit") != 0 or cap.get("full_page_submit") != 0
+                or cap.get("portrait_submit") != 0 or cap.get("close_probe_status") != 0):
+            raise ContractFailure(f"tab_capture_page validation or submission failed: {cap}")
+        dims: dict[str, tuple[int, int]] = {}
+        for mode_name in ("portion", "full_page", "portrait"):
+            mode_res = cap.get(mode_name)
+            if not isinstance(mode_res, dict) or mode_res.get("status") != 0:
+                raise ContractFailure(f"tab_capture_page {mode_name} did not succeed: {mode_res}")
+            w, h = _verify_png_payload(mode_res, f"page_capture.{mode_name}")
+            dims[mode_name] = (w, h)
+            if mode_name == "portrait" and not (h > w):
+                raise ContractFailure(
+                    f"page_capture.portrait did not produce portrait dimensions ({w}x{h})"
+                )
+        restored = cap.get("post_portrait_viewport")
+        if (not isinstance(restored, dict)
+                or not isinstance(restored.get("width"), (int, float))
+                or not isinstance(restored.get("height"), (int, float))
+                or not (restored["width"] > restored["height"])):
+            raise ContractFailure(
+                f"portrait capture did not restore live landscape viewport layout: {restored}"
+            )
+        if dims["full_page"][1] <= restored["height"]:
+            raise ContractFailure(
+                f"page_capture.full_page did not capture beyond viewport height "
+                f"({dims['full_page'][1]} <= {restored['height']})"
+            )
+        page_capture_verified = True
     isolation_events = [e for e, kind in zip(events, kinds) if kind == "profile_isolation"]
     if len(isolation_events) != 1 or _field(isolation_events[0], "passed") is not True:
         raise ContractFailure("same-origin Profile storage isolation did not pass exactly once")
@@ -431,6 +540,10 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
     return {"label": label, "engine_version": version, "chromium_revision": revision,
             "api_version": api_version, "events": len(events), "favicon_verified": favicon_verified,
             "site_clearing_verified": site_clearing_verified,
+            "devtools_panels_verified": devtools_panels_verified,
+            "page_capture_verified": page_capture_verified,
+            "security_info_verified": security_info_verified,
+            "navigation_stack_verified": navigation_stack_verified,
             "navigation_state_verified": True}
 
 

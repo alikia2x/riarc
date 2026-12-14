@@ -179,6 +179,92 @@ class ContractValidatorTests(unittest.TestCase):
         with self.assertRaisesRegex(ContractFailure, "visible NSView"):
             self.verify(value)
 
+    def test_v2_extended_capabilities_validate_all_four_surfaces(self):
+        import struct
+        import zlib
+
+        def make_png(w: int, h: int) -> str:
+            def chunk(kind: bytes, data: bytes) -> bytes:
+                return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+            pixels = (b"\x00" + b"\xff\xff\xff\xff" * w) * h
+            raw = (b"\x89PNG\r\n\x1a\n"
+                   + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+                   + chunk(b"IDAT", zlib.compress(pixels))
+                   + chunk(b"IEND", b""))
+            return base64.b64encode(raw).decode(), len(raw)
+
+        portion_b64, portion_sz = make_png(200, 150)
+        full_b64, full_sz = make_png(1000, 1800)
+        portrait_b64, portrait_sz = make_png(390, 844)
+        value = report()
+        value["sdk"]["capabilities"] = (1 << 20) | (1 << 21) | (1 << 22) | (1 << 23)
+        value["sdk"]["v2_extended_api"] = {
+            "tab_devtools_action": True,
+            "tab_capture_page": True,
+            "tab_get_security_info": True,
+            "tab_get_navigation_stack": True,
+            "tab_go_to_navigation_index": True,
+        }
+        value["v2_extended_validation"] = {
+            "devtools": {"invalid_action": 1, "invalid_handle": 2},
+            "security_info": {
+                "status": 0,
+                "invalid_handle": 2,
+                "info": {"state": 0, "has_cert_error": False, "has_mixed_content": False, "cert_count": 0},
+            },
+            "navigation_stack": {
+                "before_status": 0,
+                "invalid_handle": 2,
+                "jump_negative": 1,
+                "jump_out_of_bounds": 1,
+                "jump_invalid_handle": 2,
+                "jump_0_status": 0,
+                "jump_1_status": 0,
+                "after_jump_0_status": 0,
+                "after_jump_1_status": 0,
+                "before": {
+                    "current_index": 1,
+                    "entries": [
+                        {"index": 0, "title": "Riarc Contract Start", "url": URL},
+                        {"index": 1, "title": "Riarc Contract Next", "url": URL.removesuffix("/start") + "/next"},
+                    ],
+                },
+                "after_jump_0": {"current_index": 0, "entries": []},
+                "after_jump_1": {"current_index": 1, "entries": []},
+            },
+            "page_capture": {
+                "invalid_mode": 1,
+                "invalid_clip": 1,
+                "invalid_portrait": 1,
+                "invalid_handle": 2,
+                "portion_submit": 0,
+                "full_page_submit": 0,
+                "portrait_submit": 0,
+                "close_probe_status": 0,
+                "portion": {"status": 0, "png_size": portion_sz, "png_base64": portion_b64, "pixel_width": 200, "pixel_height": 150},
+                "full_page": {"status": 0, "png_size": full_sz, "png_base64": full_b64, "pixel_width": 1000, "pixel_height": 1800},
+                "portrait": {"status": 0, "png_size": portrait_sz, "png_base64": portrait_b64, "pixel_width": 390, "pixel_height": 844},
+                "post_portrait_viewport": {"width": 1000, "height": 730},
+            },
+        }
+        summary = self.verify(value)
+        self.assertTrue(summary["devtools_panels_verified"])
+        self.assertTrue(summary["page_capture_verified"])
+        self.assertTrue(summary["security_info_verified"])
+        self.assertTrue(summary["navigation_stack_verified"])
+
+        # Portrait capture failing to restore live layout must be rejected.
+        bad = copy.deepcopy(value)
+        bad["v2_extended_validation"]["page_capture"]["post_portrait_viewport"] = {"width": 390, "height": 844}
+        with self.assertRaisesRegex(ContractFailure, "restore live landscape"):
+            self.verify(bad)
+
+        # Dimension mismatch against PNG IHDR must be rejected.
+        bad_dim = copy.deepcopy(value)
+        bad_dim["v2_extended_validation"]["page_capture"]["portion"]["pixel_width"] = 199
+        with self.assertRaisesRegex(ContractFailure, "do not match PNG IHDR"):
+            self.verify(bad_dim)
+
 
 if __name__ == "__main__":
     unittest.main()

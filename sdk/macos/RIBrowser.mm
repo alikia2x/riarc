@@ -5,6 +5,7 @@ static NSString *RIString(const char *value) {
 @implementation RIBrowser {
 	const ri_api_v2 *_api;
 	NSDictionary *_information;
+	NSMutableDictionary<NSNumber *, RICaptureHandler> *_captureHandlers;
 }
 static NSString *RIEventTypeName(ri_event_type eventType) {
 	switch (eventType) {
@@ -89,11 +90,76 @@ static void RIReceive(void *context, const ri_event *event) {
 	}
 	handler(value);
 }
+static void RIReceiveCapture(void *context, const ri_capture_result *result) {
+	if (!context || !result || result->struct_size < sizeof(ri_capture_result))
+		return;
+	RIBrowser *browser = (__bridge RIBrowser *)context;
+	[browser handleCaptureResult:result];
+}
+static void RIReceiveSecurityInfo(void *context, const ri_security_info *info) {
+	if (!context || !info || info->struct_size < sizeof(ri_security_info))
+		return;
+	NSMutableArray<NSString *> *certs = [NSMutableArray arrayWithCapacity:info->cert_count];
+	for (size_t i = 0; i < info->cert_count; ++i) {
+		NSData *der = [NSData dataWithBytes:info->certificates[i].der
+									 length:info->certificates[i].der_size];
+		[certs addObject:[der base64EncodedStringWithOptions:0]];
+	}
+	NSDictionary *dict = @{
+		@"state": @(info->state),
+		@"has_cert_error": @(info->has_cert_error != 0),
+		@"has_mixed_content": @(info->has_mixed_content != 0),
+		@"cert_status": @(info->cert_status),
+		@"subject_name": RIString(info->subject_name),
+		@"issuer_name": RIString(info->issuer_name),
+		@"valid_start_us": @(info->valid_start_us),
+		@"valid_expiry_us": @(info->valid_expiry_us),
+		@"cert_count": @(info->cert_count),
+		@"certificates_der_base64": certs
+	};
+	NSDictionary *__strong *outSlot = (NSDictionary * __strong *)context;
+	*outSlot = dict;
+}
+static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *stack) {
+	if (!context || !stack || stack->struct_size < sizeof(ri_navigation_stack))
+		return;
+	NSMutableArray<NSDictionary *> *entries = [NSMutableArray arrayWithCapacity:stack->entry_count];
+	for (size_t i = 0; i < stack->entry_count; ++i) {
+		[entries addObject:@{
+			@"index": @(stack->entries[i].index),
+			@"title": RIString(stack->entries[i].title),
+			@"url": RIString(stack->entries[i].url)
+		}];
+	}
+	NSDictionary *dict = @{@"current_index": @(stack->current_index), @"entries": entries};
+	NSDictionary *__strong *outSlot = (NSDictionary * __strong *)context;
+	*outSlot = dict;
+}
+- (void)handleCaptureResult:(const ri_capture_result *)result {
+	NSNumber *key = @(result->request_id);
+	RICaptureHandler handler = _captureHandlers[key];
+	[_captureHandlers removeObjectForKey:key];
+	if (!handler)
+		return;
+	NSData *png = result->png && result->png_size > 0
+					  ? [NSData dataWithBytes:result->png length:result->png_size]
+					  : [NSData data];
+	handler(@{
+		@"tab": @(result->tab),
+		@"request_id": @(result->request_id),
+		@"status": @(result->status),
+		@"png_size": @(result->png_size),
+		@"png_base64": [png base64EncodedStringWithOptions:0],
+		@"pixel_width": @(result->pixel_width),
+		@"pixel_height": @(result->pixel_height)
+	});
+}
 - (instancetype)initWithAPI:(const ri_api_v2 *)api {
 	if (!api || api->api_version != RI_API_VERSION_2)
 		return nil;
 	if ((self = [super init])) {
 		_api = api;
+		_captureHandlers = [NSMutableDictionary dictionary];
 		ri_sdk_info info = {};
 		info.struct_size = sizeof(info);
 		if (_api->get_info(&info) != RI_OK)
@@ -110,6 +176,25 @@ static void RIReceive(void *context, const ri_event *event) {
 			_api->struct_size >= offsetof(ri_api_v2, profile_clear_site_cookies) +
 									 sizeof(_api->profile_clear_site_cookies) &&
 			_api->profile_clear_site_cookies != NULL;
+		const BOOL hasDevToolsAction =
+			_api->struct_size >=
+				offsetof(ri_api_v2, tab_devtools_action) + sizeof(_api->tab_devtools_action) &&
+			_api->tab_devtools_action != NULL;
+		const BOOL hasCapturePage = _api->struct_size >= offsetof(ri_api_v2, tab_capture_page) +
+															 sizeof(_api->tab_capture_page) &&
+									_api->tab_capture_page != NULL;
+		const BOOL hasSecurityInfo =
+			_api->struct_size >=
+				offsetof(ri_api_v2, tab_get_security_info) + sizeof(_api->tab_get_security_info) &&
+			_api->tab_get_security_info != NULL;
+		const BOOL hasNavigationStack =
+			_api->struct_size >= offsetof(ri_api_v2, tab_get_navigation_stack) +
+									 sizeof(_api->tab_get_navigation_stack) &&
+			_api->tab_get_navigation_stack != NULL;
+		const BOOL hasGoToNavigationIndex =
+			_api->struct_size >= offsetof(ri_api_v2, tab_go_to_navigation_index) +
+									 sizeof(_api->tab_go_to_navigation_index) &&
+			_api->tab_go_to_navigation_index != NULL;
 		_information = @{
 			@"api_version": @(info.api_version),
 			@"engine": RIString(info.engine),
@@ -120,6 +205,13 @@ static void RIReceive(void *context, const ri_event *event) {
 				@"clear_site_data": @(hasClearSiteData),
 				@"clear_site_cache": @(hasClearSiteCache),
 				@"clear_site_cookies": @(hasClearSiteCookies)
+			},
+			@"v2_extended_api": @{
+				@"tab_devtools_action": @(hasDevToolsAction),
+				@"tab_capture_page": @(hasCapturePage),
+				@"tab_get_security_info": @(hasSecurityInfo),
+				@"tab_get_navigation_stack": @(hasNavigationStack),
+				@"tab_go_to_navigation_index": @(hasGoToNavigationIndex)
 			}
 		};
 		if (_api->set_event_callback(RIReceive, (__bridge void *)self) != RI_OK)
@@ -209,6 +301,71 @@ static void RIReceive(void *context, const ri_event *event) {
 		return RI_UNSUPPORTED;
 	return _api->profile_clear_site_cookies(profile, origin.UTF8String);
 }
+- (ri_status)devtoolsAction:(ri_devtools_action)action forTab:(ri_handle)tab {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, tab_devtools_action) + sizeof(_api->tab_devtools_action) ||
+		!_api->tab_devtools_action)
+		return RI_UNSUPPORTED;
+	return _api->tab_devtools_action(tab, action);
+}
+- (ri_status)captureTab:(ri_handle)tab
+				request:(uint64_t)request
+				options:(const ri_capture_options *)options
+			 completion:(RICaptureHandler)completion {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, tab_capture_page) + sizeof(_api->tab_capture_page) ||
+		!_api->tab_capture_page)
+		return RI_UNSUPPORTED;
+	if (!completion)
+		return RI_INVALID_ARGUMENT;
+	_captureHandlers[@(request)] = [completion copy];
+	ri_status status =
+		_api->tab_capture_page(tab, request, options, RIReceiveCapture, (__bridge void *)self);
+	if (status != RI_OK)
+		[_captureHandlers removeObjectForKey:@(request)];
+	return status;
+}
+- (ri_status)securityInfoForTab:(ri_handle)tab
+						outInfo:(NSDictionary<NSString *, id> *_Nullable *_Nullable)outInfo {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, tab_get_security_info) + sizeof(_api->tab_get_security_info) ||
+		!_api->tab_get_security_info)
+		return RI_UNSUPPORTED;
+	NSDictionary *captured = nil;
+	ri_status status = _api->tab_get_security_info(tab, RIReceiveSecurityInfo, &captured);
+	if (outInfo)
+		*outInfo = captured;
+	return status;
+}
+- (ri_status)navigationStackForTab:(ri_handle)tab
+						  outStack:(NSDictionary<NSString *, id> *_Nullable *_Nullable)outStack {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, tab_get_navigation_stack) +
+								sizeof(_api->tab_get_navigation_stack) ||
+		!_api->tab_get_navigation_stack)
+		return RI_UNSUPPORTED;
+	NSDictionary *captured = nil;
+	ri_status status = _api->tab_get_navigation_stack(tab, RIReceiveNavigationStack, &captured);
+	if (outStack)
+		*outStack = captured;
+	return status;
+}
+- (ri_status)goToNavigationIndex:(int32_t)index forTab:(ri_handle)tab {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, tab_go_to_navigation_index) +
+								sizeof(_api->tab_go_to_navigation_index) ||
+		!_api->tab_go_to_navigation_index)
+		return RI_UNSUPPORTED;
+	return _api->tab_go_to_navigation_index(tab, index);
+}
 - (void)quit {
 	if (_api)
 		_api->request_quit();
@@ -220,6 +377,7 @@ static void RIReceive(void *context, const ri_event *event) {
 }
 - (void)invalidate {
 	[self stopEvents];
+	[_captureHandlers removeAllObjects];
 	_api = nullptr;
 }
 - (void)dealloc {

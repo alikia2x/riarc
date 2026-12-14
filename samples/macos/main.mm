@@ -48,11 +48,15 @@ static NSDictionary *ResultObject(NSString *json) {
 @property(nonatomic) BOOL persistenceDone;
 @property(nonatomic) BOOL primaryPersisted;
 @property(nonatomic) BOOL stopComplete;
+@property(nonatomic) BOOL extendedV2Started;
+@property(nonatomic) BOOL extendedV2Done;
+@property(nonatomic) NSInteger navJumpStage;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *closedTabs;
 @property(nonatomic, copy) NSString *testURL;
 @property(nonatomic, copy) NSString *reportPath;
 @property(nonatomic, copy) NSString *storagePhase;
 @property(nonatomic, copy) NSDictionary *siteClearingValidation;
+@property(nonatomic, strong) NSMutableDictionary *v2Validation;
 @end
 @implementation RiarcSample
 - (void)addMenuItem:(NSString *)title
@@ -302,6 +306,28 @@ static NSDictionary *ResultObject(NSString *json) {
 			default:
 				break;
 			}
+			if (self.navJumpStage == 1 && [event[@"url"] containsString:@"/start"]) {
+				NSDictionary *stackAfter0 = nil;
+				ri_status st = [self.browser navigationStackForTab:self.testTab
+														  outStack:&stackAfter0];
+				NSMutableDictionary *navDict = self.v2Validation[@"navigation_stack"];
+				navDict[@"after_jump_0_status"] = @(st);
+				if (stackAfter0)
+					navDict[@"after_jump_0"] = stackAfter0;
+				self.navJumpStage = 2;
+				navDict[@"jump_1_status"] = @([self.browser goToNavigationIndex:1
+																		 forTab:self.testTab]);
+			} else if (self.navJumpStage == 2 && [event[@"url"] containsString:@"/next"]) {
+				NSDictionary *stackAfter1 = nil;
+				ri_status st = [self.browser navigationStackForTab:self.testTab
+														  outStack:&stackAfter1];
+				NSMutableDictionary *navDict = self.v2Validation[@"navigation_stack"];
+				navDict[@"after_jump_1_status"] = @(st);
+				if (stackAfter1)
+					navDict[@"after_jump_1"] = stackAfter1;
+				self.navJumpStage = 3;
+				[self startCaptureProbes];
+			}
 		}
 	}
 	if ([type isEqualToString:@"script_result"] && [event[@"request_id"] intValue] == 1)
@@ -388,6 +414,10 @@ static NSDictionary *ResultObject(NSString *json) {
 				@"secondary_tab": @(work)
 			}];
 			self.persistenceDone = YES;
+		} else if (request == 204) {
+			NSMutableDictionary *capDict = self.v2Validation[@"page_capture"];
+			capDict[@"post_portrait_viewport"] = ResultObject(event[@"json"]);
+			self.extendedV2Done = YES;
 		}
 	}
 	if ([type isEqualToString:@"navigation_policy_requested"]) {
@@ -447,6 +477,12 @@ static NSDictionary *ResultObject(NSString *json) {
 	}
 	if (!self.appReopenReceived || !self.appURLReceived)
 		return;
+	if (!self.extendedV2Started) {
+		[self startExtendedV2Probes];
+		return;
+	}
+	if (!self.extendedV2Done)
+		return;
 	self.testFinishing = YES;
 	NSMutableDictionary *siteClearingValidation = [NSMutableDictionary dictionary];
 	NSDictionary *siteAPI = self.browser.information[@"site_clearing_api"];
@@ -464,8 +500,31 @@ static NSDictionary *ResultObject(NSString *json) {
 	}
 	self.siteClearingValidation = [siteClearingValidation copy];
 	[self writeReport];
-	// Queue a JS result and close its owning tab immediately. Any callback after
-	// close is recorded as a contract failure; the SDK must invalidate it.
+	// Queue a JS result and a page capture, then close the owning tab
+	// immediately. Any callback after close is recorded as a contract failure;
+	// the SDK must invalidate both.
+	ri_capture_options closeCaptureOpts = {};
+	closeCaptureOpts.struct_size = sizeof(closeCaptureOpts);
+	closeCaptureOpts.mode = RI_CAPTURE_FULL_PAGE;
+	__weak RiarcSample *weak = self;
+	ri_status captureCloseProbe =
+		[self.browser captureTab:self.testTab
+						 request:299
+						 options:&closeCaptureOpts
+					  completion:^(NSDictionary<NSString *, id> *result) {
+						  RiarcSample *sample = weak;
+						  if (!sample)
+							  return;
+						  ri_handle resultTab = [result[@"tab"] unsignedLongLongValue];
+						  if ([sample.closedTabs containsObject:@(resultTab)]) {
+							  [sample.events addObject:@{
+								  @"type": @"callback_after_close",
+								  @"tab": @(resultTab),
+								  @"source": @"page_capture"
+							  }];
+						  }
+					  }];
+	self.v2Validation[@"page_capture"][@"close_probe_status"] = @(captureCloseProbe);
 	ri_status probe = [self.browser evaluateTab:self.testTab request:99 script:@"document.title"];
 	[self.events addObject:@{
 		@"type": @"close_probe_submitted",
@@ -485,6 +544,143 @@ static NSDictionary *ResultObject(NSString *json) {
 		@"code": @(barrier)
 	}];
 }
+- (void)startExtendedV2Probes {
+	self.extendedV2Started = YES;
+	self.v2Validation = [NSMutableDictionary dictionary];
+	uint64_t caps = [self.browser.information[@"capabilities"] unsignedLongLongValue];
+	const uint64_t extendedCaps = RI_CAP_DEVTOOLS_PANELS | RI_CAP_PAGE_CAPTURE |
+								  RI_CAP_SECURITY_INFO | RI_CAP_NAVIGATION_STACK;
+	if ((caps & extendedCaps) == 0) {
+		self.extendedV2Done = YES;
+		[self writeReportIfReady];
+		return;
+	}
+	self.v2Validation[@"devtools"] = @{
+		@"invalid_action": @([self.browser devtoolsAction:(ri_devtools_action)999
+												   forTab:self.testTab]),
+		@"invalid_handle": @([self.browser devtoolsAction:RI_DEVTOOLS_ACTION_TOGGLE forTab:0])
+	};
+	NSDictionary *secInfo = nil;
+	ri_status secStatus = [self.browser securityInfoForTab:self.testTab outInfo:&secInfo];
+	ri_status secInvalid = [self.browser securityInfoForTab:0 outInfo:nil];
+	self.v2Validation[@"security_info"] =
+		@{@"status": @(secStatus), @"invalid_handle": @(secInvalid), @"info": secInfo ?: @{}};
+	NSDictionary *stackBefore = nil;
+	ri_status stackStatus = [self.browser navigationStackForTab:self.testTab outStack:&stackBefore];
+	ri_status stackInvalid = [self.browser navigationStackForTab:0 outStack:nil];
+	ri_status jumpNeg = [self.browser goToNavigationIndex:-1 forTab:self.testTab];
+	ri_status jumpOob = [self.browser goToNavigationIndex:99 forTab:self.testTab];
+	ri_status jumpInvalidHandle = [self.browser goToNavigationIndex:0 forTab:0];
+	NSMutableDictionary *navDict = [@{
+		@"before_status": @(stackStatus),
+		@"before": stackBefore ?: @{},
+		@"invalid_handle": @(stackInvalid),
+		@"jump_negative": @(jumpNeg),
+		@"jump_out_of_bounds": @(jumpOob),
+		@"jump_invalid_handle": @(jumpInvalidHandle)
+	} mutableCopy];
+	self.v2Validation[@"navigation_stack"] = navDict;
+	self.navJumpStage = 1;
+	navDict[@"jump_0_status"] = @([self.browser goToNavigationIndex:0 forTab:self.testTab]);
+}
+- (void)startCaptureProbes {
+	NSMutableDictionary *capDict = [NSMutableDictionary dictionary];
+	self.v2Validation[@"page_capture"] = capDict;
+
+	ri_capture_options badMode = {};
+	badMode.struct_size = sizeof(badMode);
+	badMode.mode = (ri_capture_mode)99;
+	capDict[@"invalid_mode"] = @([self.browser captureTab:self.testTab
+												  request:200
+												  options:&badMode
+											   completion:^(NSDictionary *){
+											   }]);
+
+	ri_capture_options badClip = {};
+	badClip.struct_size = sizeof(badClip);
+	badClip.mode = RI_CAPTURE_VIEWPORT;
+	badClip.clip_x = -10;
+	badClip.clip_y = 0;
+	badClip.clip_width = 50;
+	badClip.clip_height = 50;
+	capDict[@"invalid_clip"] = @([self.browser captureTab:self.testTab
+												  request:200
+												  options:&badClip
+											   completion:^(NSDictionary *){
+											   }]);
+
+	ri_capture_options badPortrait = {};
+	badPortrait.struct_size = sizeof(badPortrait);
+	badPortrait.mode = RI_CAPTURE_PORTRAIT;
+	badPortrait.portrait_width = 99999;
+	badPortrait.portrait_height = 844;
+	capDict[@"invalid_portrait"] = @([self.browser captureTab:self.testTab
+													  request:200
+													  options:&badPortrait
+												   completion:^(NSDictionary *){
+												   }]);
+
+	ri_capture_options validOpts = {};
+	validOpts.struct_size = sizeof(validOpts);
+	validOpts.mode = RI_CAPTURE_VIEWPORT;
+	capDict[@"invalid_handle"] = @([self.browser captureTab:0
+													request:200
+													options:&validOpts
+												 completion:^(NSDictionary *){
+												 }]);
+
+	ri_capture_options portionOpts = {};
+	portionOpts.struct_size = sizeof(portionOpts);
+	portionOpts.mode = RI_CAPTURE_VIEWPORT;
+	portionOpts.clip_x = 10;
+	portionOpts.clip_y = 10;
+	portionOpts.clip_width = 200;
+	portionOpts.clip_height = 150;
+	__weak RiarcSample *weak = self;
+	capDict[@"portion_submit"] = @([self.browser
+		captureTab:self.testTab
+		   request:201
+		   options:&portionOpts
+		completion:^(NSDictionary<NSString *, id> *portionResult) {
+			RiarcSample *sample = weak;
+			if (!sample)
+				return;
+			sample.v2Validation[@"page_capture"][@"portion"] = portionResult;
+			ri_capture_options fullOpts = {};
+			fullOpts.struct_size = sizeof(fullOpts);
+			fullOpts.mode = RI_CAPTURE_FULL_PAGE;
+			sample.v2Validation[@"page_capture"][@"full_page_submit"] = @([sample.browser
+				captureTab:sample.testTab
+				   request:202
+				   options:&fullOpts
+				completion:^(NSDictionary<NSString *, id> *fullResult) {
+					RiarcSample *s2 = weak;
+					if (!s2)
+						return;
+					s2.v2Validation[@"page_capture"][@"full_page"] = fullResult;
+					ri_capture_options portraitOpts = {};
+					portraitOpts.struct_size = sizeof(portraitOpts);
+					portraitOpts.mode = RI_CAPTURE_PORTRAIT;
+					portraitOpts.portrait_width = 390;
+					portraitOpts.portrait_height = 844;
+					s2.v2Validation[@"page_capture"][@"portrait_submit"] = @([s2.browser
+						captureTab:s2.testTab
+						   request:203
+						   options:&portraitOpts
+						completion:^(NSDictionary<NSString *, id> *portraitResult) {
+							RiarcSample *s3 = weak;
+							if (!s3)
+								return;
+							s3.v2Validation[@"page_capture"][@"portrait"] = portraitResult;
+							[s3.browser evaluateTab:s3.testTab
+											request:204
+											 script:@"({width:window."
+													@"innerWidth,height:"
+													@"window.innerHeight})"];
+						}]);
+				}]);
+		}]);
+}
 - (void)writeReport {
 	if (!self.reportPath)
 		return;
@@ -493,6 +689,7 @@ static NSDictionary *ResultObject(NSString *json) {
 		@"storage_phase": self.storagePhase,
 		@"sdk": self.browser.information,
 		@"site_clearing_validation": self.siteClearingValidation ?: @{},
+		@"v2_extended_validation": self.v2Validation ?: @{},
 		@"events": self.events,
 		@"lifecycle": @{@"client_stop_complete": @(self.stopComplete)}
 	};
