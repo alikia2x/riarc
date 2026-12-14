@@ -244,6 +244,7 @@ struct LayoutTests {
 		CommandBarTests.runAll()
 		SidebarDragAndMiddleClickTests.runAll()
 		SettingsAndMenuTests.runAll()
+		ThemePickerTests.runAll()
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
 	}

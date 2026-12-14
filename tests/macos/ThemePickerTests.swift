@@ -1,0 +1,368 @@
+import AppKit
+import SwiftUI
+
+enum ThemePickerTests {
+	static func runAll() {
+		testArcPolarCoordinateMapping()
+		testMultiStopPromotionAndCoupledPolarRigging()
+		testWavySliderAndRotaryGrainDialMath()
+		testFivePresetPagesAndTrueGrayscale()
+		testDarkEmptyStageBackdropAndPanelSurfaceTinting()
+		testFloatingPanelPlacementAndClamping()
+	}
+
+	private static func angularDistance(_ a: Double, _ b: Double) -> Double {
+		let diff = ThemeColorPoint.wrapHue(a - b)
+		return min(diff, 1.0 - diff)
+	}
+
+	static func testArcPolarCoordinateMapping() {
+		let size = CGSize(width: 270, height: 264)
+		let center = CGPoint(x: size.width / 2, y: size.height / 2)
+		let midRadius = CGFloat(ThemePolarPoint.maxPadRadius(in: size) * 0.5)
+
+		// 12:00 = purple (hue ~ 0.75), 3:00 = red (0.00), 6:00 = lime (0.25), 9:00 = teal (0.50).
+		let compassCases: [(name: String, point: CGPoint, expectedHue: Double)] = [
+			("12:00 purple", CGPoint(x: center.x, y: center.y - midRadius), 0.75),
+			("3:00 red", CGPoint(x: center.x + midRadius, y: center.y), 0.00),
+			("6:00 lime", CGPoint(x: center.x, y: center.y + midRadius), 0.25),
+			("9:00 teal", CGPoint(x: center.x - midRadius, y: center.y), 0.50)
+		]
+
+		for testCase in compassCases {
+			let rgba = SidebarThemePickerPopover.color(at: testCase.point, in: size, appearance: nil)
+			let hsl = SidebarThemePickerPopover.rgbToHSL(rgba)
+			precondition(
+				angularDistance(hsl.hue, testCase.expectedHue) < 0.005,
+				"\(testCase.name) must map to hue \(testCase.expectedHue), got \(hsl.hue)"
+			)
+			precondition(
+				abs(hsl.lightness - 0.5) < 0.01,
+				"\(testCase.name) at mid-radius must have lightness ~0.5, got \(hsl.lightness)"
+			)
+			let roundtrip = SidebarThemePickerPopover.point(for: rgba, in: size)
+			precondition(
+				hypot(roundtrip.x - testCase.point.x, roundtrip.y - testCase.point.y) < 0.01,
+				"\(testCase.name) must roundtrip cleanly on polar pad (expected \(testCase.point), got \(roundtrip))"
+			)
+		}
+
+		// Radial axis: center = pure black, mid = vivid, outer edge = light pastel near white.
+		let centerColor = SidebarThemePickerPopover.color(at: center, in: size, appearance: nil)
+		precondition(
+			centerColor.red < 0.001 && centerColor.green < 0.001 && centerColor.blue < 0.001,
+			"center of polar pad must map to pure black"
+		)
+		let blackPoint = SidebarThemePickerPopover.point(for: ThemePresetCatalog.rgba(hex: "000000"), in: size)
+		precondition(
+			hypot(blackPoint.x - center.x, blackPoint.y - center.y) < 0.01,
+			"pure black must map to the exact center of the pad"
+		)
+
+		let outerRadius = CGFloat(ThemePolarPoint.maxPadRadius(in: size) * 0.90)
+		let outerPoint = CGPoint(x: center.x + outerRadius, y: center.y)
+		let outerColor = SidebarThemePickerPopover.color(at: outerPoint, in: size, appearance: nil)
+		let outerHSL = SidebarThemePickerPopover.rgbToHSL(outerColor)
+		precondition(
+			outerHSL.lightness > 0.88 && outerColor.red > 0.92 && outerColor.green > 0.80,
+			"outer radius of polar pad must yield light pastel near white (got \(outerColor))"
+		)
+	}
+
+	static func testMultiStopPromotionAndCoupledPolarRigging() {
+		let size = CGSize(width: 270, height: 264)
+		let center = CGPoint(x: size.width / 2, y: size.height / 2)
+		let maxR = CGFloat(ThemePolarPoint.maxPadRadius(in: size))
+
+		// Start with 2 stops: primary at 3:00 (red, L=0.45), secondary at 9:00 (teal, L=0.45).
+		let stop0 = ThemePolarPoint(hue: 0.00, saturation: 0.78, lightness: 0.45)
+		let stop1 = ThemePolarPoint(hue: 0.50, saturation: 0.78, lightness: 0.45)
+		var rig = ThemePolarRig(stops: [stop0, stop1], activeIndex: 0)
+
+		// Clicking secondary dot immediately promotes it to the active handle.
+		let secondaryPos = rig.points(in: size)[1]
+		let promoted = rig.beginDrag(at: secondaryPos, in: size)
+		precondition(promoted, "clicking a secondary handle must report promotion")
+		precondition(rig.activeIndex == 1, "clicked secondary handle must immediately become activeIndex")
+
+		// Drag promoted handle clockwise by 90 degrees (9:00 -> 12:00) and expand radius 0.45 -> 0.72.
+		let target12OClock = CGPoint(x: center.x, y: center.y - maxR * 0.72)
+		rig.updateDrag(to: target12OClock, in: size)
+
+		precondition(
+			angularDistance(rig.stops[1].clockwiseAngleFraction, 0.0) < 0.01,
+			"promoted handle dragged to 12:00 must sit at angle 0.0"
+		)
+		precondition(
+			angularDistance(rig.stops[0].clockwiseAngleFraction, 0.5) < 0.01,
+			"coupled companion stop must rotate rigidly 180 degrees opposite to 6:00"
+		)
+		precondition(
+			abs(rig.stops[1].lightness - 0.72) < 0.01 && abs(rig.stops[0].lightness - 0.72) < 0.01,
+			"proportional radial scaling must expand both stops together to L=0.72"
+		)
+
+		// Dragging through center (L=0) and back out during the same drag preserves relative offsets & ratios.
+		rig.updateDrag(to: center, in: size)
+		precondition(
+			rig.stops[0].lightness < 0.01 && rig.stops[1].lightness < 0.01,
+			"dragging active handle into center must contract all stops proportionally to center"
+		)
+		let target3OClock = CGPoint(x: center.x + maxR * 0.60, y: center.y)
+		rig.updateDrag(to: target3OClock, in: size)
+		precondition(
+			angularDistance(rig.stops[1].clockwiseAngleFraction, 0.25) < 0.01
+				&& angularDistance(rig.stops[0].clockwiseAngleFraction, 0.75) < 0.01,
+			"dragging back out from center must preserve 180-degree constellation separation"
+		)
+		precondition(
+			abs(rig.stops[0].lightness - 0.60) < 0.01 && abs(rig.stops[1].lightness - 0.60) < 0.01,
+			"dragging back out from center must restore proportional radii"
+		)
+		rig.endDrag()
+
+		// 3-stop asymmetric constellation: verify proportional radial ratios and non-even angular deltas.
+		var triRig = ThemePolarRig(
+			stops: [
+				ThemePolarPoint(hue: 0.75, saturation: 0.75, lightness: 0.60),
+				ThemePolarPoint(hue: 0.85, saturation: 0.75, lightness: 0.45),
+				ThemePolarPoint(hue: 0.95, saturation: 0.75, lightness: 0.30)
+			],
+			activeIndex: 0
+		)
+		let stop2Pos = triRig.points(in: size)[2]
+		let promotedThird = triRig.beginDrag(at: stop2Pos, in: size)
+		precondition(promotedThird && triRig.activeIndex == 2, "clicking third dot must promote index 2")
+		// Double radius of stop 2 (0.30 -> 0.45 = 1.5x) while rotating +0.25 turn clockwise.
+		let rotatedAngle = ThemeColorPoint.wrapHue(triRig.stops[2].clockwiseAngleFraction + 0.25)
+		let theta = rotatedAngle * 2.0 * .pi
+		let nextPos = CGPoint(
+			x: center.x + CGFloat(sin(theta)) * maxR * 0.45,
+			y: center.y - CGFloat(cos(theta)) * maxR * 0.45
+		)
+		triRig.updateDrag(to: nextPos, in: size)
+		precondition(abs(triRig.stops[2].lightness - 0.45) < 0.01)
+		precondition(
+			abs(triRig.stops[1].lightness - 0.675) < 0.015,
+			"stop 1 must scale proportionally by 1.5x (0.45 -> 0.675, got \(triRig.stops[1].lightness))"
+		)
+		precondition(
+			abs(triRig.stops[0].lightness - 0.90) < 0.015,
+			"stop 0 must scale proportionally by 1.5x (0.60 -> 0.90, got \(triRig.stops[0].lightness))"
+		)
+		precondition(
+			angularDistance(
+				ThemeColorPoint.wrapHue(triRig.stops[2].clockwiseAngleFraction - triRig.stops[0].clockwiseAngleFraction),
+				0.20
+			) < 0.01,
+			"asymmetric angular spacing must remain locked during coupled rotation"
+		)
+		triRig.endDrag()
+
+		// Adding and removing stops from a single stop produces complementary -> triadic -> complementary.
+		var harmonyRig = ThemePolarRig(stops: [ThemePolarPoint(hue: 0.0, saturation: 0.8, lightness: 0.5)], activeIndex: 0)
+		harmonyRig.addStop()
+		precondition(harmonyRig.stops.count == 2 && harmonyRig.isEvenlySpaced)
+		harmonyRig.addStop()
+		precondition(harmonyRig.stops.count == 3 && harmonyRig.isEvenlySpaced)
+		harmonyRig.removeStop(at: harmonyRig.removalIndex(), closeUpEven: true)
+		precondition(harmonyRig.stops.count == 2 && harmonyRig.isEvenlySpaced)
+	}
+
+	static func testWavySliderAndRotaryGrainDialMath() {
+		// Wavy intensity slider flattens cleanly to a straight horizontal line at 0%.
+		precondition(WavyIntensitySlider.waveAmplitude(for: 0.0) == 0.0, "wave amplitude at 0% must be 0")
+		precondition(WavyIntensitySlider.waveAmplitude(for: -0.5) == 0.0, "negative intensity must clamp to 0 amplitude")
+		let amp25 = WavyIntensitySlider.waveAmplitude(for: 0.25)
+		let amp50 = WavyIntensitySlider.waveAmplitude(for: 0.50)
+		let amp100 = WavyIntensitySlider.waveAmplitude(for: 1.0)
+		precondition(
+			amp25 > 0 && amp50 > amp25 && amp100 > amp50 && amp100 == WavyIntensitySlider.maxWaveAmplitude,
+			"wave amplitude must increase strictly monotonically from 0% to 100%"
+		)
+		precondition(
+			WavyIntensitySlider.waveAmplitude(for: 2.0) == WavyIntensitySlider.maxWaveAmplitude,
+			"intensity > 1.0 must clamp to maxWaveAmplitude"
+		)
+
+		// Rotary grain dial has 18 clockwise-graduated perimeter dots + live preview disc opacity + detent clamp.
+		precondition(RotaryGrainDial.dotCount == 18, "Arc rotary grain dial must have exactly 18 perimeter dots")
+		for idx in 1..<RotaryGrainDial.dotCount {
+			precondition(
+				RotaryGrainDial.dotRadius(at: idx) > RotaryGrainDial.dotRadius(at: idx - 1),
+				"grain dial dot radius must increase clockwise from index \(idx - 1) to \(idx)"
+			)
+		}
+		precondition(
+			!(0..<RotaryGrainDial.dotCount).contains { RotaryGrainDial.isDotActive(at: $0, normalizedValue: 0.0) },
+			"no perimeter dots should be active at 0% grain"
+		)
+		let halfActiveCount = (0..<RotaryGrainDial.dotCount).filter {
+			RotaryGrainDial.isDotActive(at: $0, normalizedValue: 0.5)
+		}.count
+		precondition(halfActiveCount == 10, "50% grain should activate 12:00 through 6:00 inclusive (got \(halfActiveCount))")
+		precondition(
+			(0..<RotaryGrainDial.dotCount).allSatisfy { RotaryGrainDial.isDotActive(at: $0, normalizedValue: 1.0) },
+			"100% grain must activate all 18 perimeter dots"
+		)
+		precondition(RotaryGrainDial.previewDiscOpacity(for: 0.0) == 0.0, "0% grain preview disc must be hollow/transparent")
+		precondition(
+			RotaryGrainDial.previewDiscOpacity(for: 0.8) > RotaryGrainDial.previewDiscOpacity(for: 0.3),
+			"grain preview disc opacity must increase monotonically with grain"
+		)
+		precondition(
+			RotaryGrainDial.updatedNormalizedValue(from: 0.92, angleFraction: 0.05) == 1.0,
+			"dragging past 12:00 from high grain must clamp at 100% detent instead of wrapping to 0%"
+		)
+		precondition(
+			RotaryGrainDial.updatedNormalizedValue(from: 0.06, angleFraction: 0.94) == 0.0,
+			"dragging counter-clockwise past 12:00 from low grain must clamp at 0% detent instead of wrapping to 100%"
+		)
+	}
+
+	static func testFivePresetPagesAndTrueGrayscale() {
+		let pages = ThemePresetCatalog.pages
+		precondition(pages.count == 5, "Arc theme picker must provide exactly 5 preset pages")
+		precondition(pages.map(\.name) == ["Solid", "Gradients", "Pastels", "Muted", "Grays"])
+		for page in pages {
+			precondition(page.presets.count == 9, "preset page \(page.name) must contain exactly 9 swatches")
+		}
+
+		// Gradients page contains 3-stop gradients.
+		for preset in pages[1].presets {
+			precondition(preset.secondaries.count == 2, "Gradients page swatches must define 3-stop harmonies")
+		}
+
+		// Page 4 (Grays) is a true 9-swatch White-to-Black grayscale ramp with no split default swatch.
+		let grays = pages[4].presets
+		precondition(grays.allSatisfy { !$0.isDefault && $0.secondaries.isEmpty },
+		             "Grays page must consist of 9 solid grayscale swatches without split default swatch")
+		let white = grays.first!.primary
+		let black = grays.last!.primary
+		precondition(white.red == 1.0 && white.green == 1.0 && white.blue == 1.0, "Grays swatch 0 must be pure white #FFFFFF")
+		precondition(black.red == 0.0 && black.green == 0.0 && black.blue == 0.0, "Grays swatch 8 must be pure black #000000")
+		for idx in 1..<grays.count {
+			let prev = grays[idx - 1].primary
+			let curr = grays[idx].primary
+			precondition(abs(curr.red - curr.green) < 0.001 && abs(curr.green - curr.blue) < 0.001,
+			             "every Grays swatch must be achromatic")
+			precondition(curr.red < prev.red, "Grays page must step monotonically from white to black")
+		}
+
+		// initialPage matches presets across all 5 pages including pure white and pure black on Grays.
+		let pureWhiteTheme = SpaceTheme(style: .solid, colors: [ThemePresetCatalog.rgba(hex: "FFFFFF")])
+		let pureBlackTheme = SpaceTheme(style: .solid, colors: [ThemePresetCatalog.rgba(hex: "000000")])
+		let pastelTheme = SpaceTheme(style: .solid, colors: [ThemePresetCatalog.rgba(hex: "F1D1EC")])
+		precondition(ThemePresetCatalog.initialPage(for: pureWhiteTheme) == 4)
+		precondition(ThemePresetCatalog.initialPage(for: pureBlackTheme) == 4)
+		precondition(ThemePresetCatalog.initialPage(for: pastelTheme) == 2)
+		precondition(ThemePresetCatalog.initialPage(for: .default) == 0)
+	}
+
+	static func testDarkEmptyStageBackdropAndPanelSurfaceTinting() {
+		let darkAppearance = NSAppearance(named: .darkAqua)!
+		let burgundy = ThemePresetCatalog.rgba(hex: "6D232A")
+		let darkBurgundyHigh = SpaceTheme(
+			style: .solid,
+			colors: [burgundy],
+			intensityFactor: 0.85,
+			noiseFactor: 0.08,
+			isVibrant: true,
+			appearance: "dark"
+		)
+		let darkBurgundyZero = SpaceTheme(
+			style: .solid,
+			colors: [burgundy],
+			intensityFactor: 0.0,
+			noiseFactor: 0.0,
+			isVibrant: true,
+			appearance: "dark"
+		)
+
+		let stageHigh = BrowserAppearance.emptyStageBackdropColors(for: darkBurgundyHigh, effectiveAppearance: darkAppearance)
+		let stageZero = BrowserAppearance.emptyStageBackdropColors(for: darkBurgundyZero, effectiveAppearance: darkAppearance)
+		precondition(stageHigh.count == 2 && stageZero.count == 2)
+		let highNS = NSColor(cgColor: stageHigh[0])!.usingColorSpace(.sRGB)!
+		let zeroNS = NSColor(cgColor: stageZero[0])!.usingColorSpace(.sRGB)!
+		let highChromaSpread = highNS.redComponent - highNS.greenComponent
+		let zeroChromaSpread = zeroNS.redComponent - zeroNS.greenComponent
+		precondition(
+			highChromaSpread > 0.14,
+			"dark-mode empty stage backdrop must retain strong theme hue tint instead of flat neutral charcoal (spread=\(highChromaSpread))"
+		)
+		precondition(
+			highChromaSpread > zeroChromaSpread,
+			"empty stage tint strength must increase with theme intensityFactor"
+		)
+
+		// Panel surface colors dynamically tint in both Light and Dark modes and keep white contrast safe in Dark mode.
+		let darkPanelStops = BrowserAppearance.themePickerSurfaceColors(for: darkBurgundyHigh, isDark: true)
+		precondition(
+			darkPanelStops[0].red - darkPanelStops[0].green > 0.10,
+			"dark-mode theme picker panel must tint richly with the active Space hue"
+		)
+		let lightPanelStops = BrowserAppearance.themePickerSurfaceColors(for: darkBurgundyHigh, isDark: false)
+		precondition(
+			lightPanelStops[0].red > 0.80 && lightPanelStops[0].red > lightPanelStops[0].green,
+			"light-mode theme picker panel must tint softly with the active Space hue"
+		)
+		let whiteDarkTheme = SpaceTheme(
+			style: .solid,
+			colors: [ThemePresetCatalog.rgba(hex: "FFFFFF")],
+			intensityFactor: 1.0,
+			noiseFactor: 0.0,
+			isVibrant: true,
+			appearance: "dark"
+		)
+		let whiteDarkPanel = BrowserAppearance.themePickerSurfaceColors(for: whiteDarkTheme, isDark: true)[0]
+		let whiteDarkLum = BrowserAppearance.relativeLuminance(
+			r: whiteDarkPanel.red,
+			g: whiteDarkPanel.green,
+			b: whiteDarkPanel.blue
+		)
+		precondition(
+			whiteDarkLum < 0.32,
+			"dark-mode theme picker panel must cap luminance for bright white themes so white controls stay legible (lum=\(whiteDarkLum))"
+		)
+
+		// Auto / Light / Dark panel polarity resolution.
+		precondition(SidebarThemePickerPopover.resolvedPanelIsDark(for: darkBurgundyHigh, systemColorScheme: .light))
+		let lightExplicit = SpaceTheme(style: .solid, colors: [burgundy], appearance: "light")
+		precondition(!SidebarThemePickerPopover.resolvedPanelIsDark(for: lightExplicit, systemColorScheme: .dark))
+		let autoTheme = SpaceTheme(style: .solid, colors: [burgundy], appearance: nil)
+		precondition(!SidebarThemePickerPopover.resolvedPanelIsDark(for: autoTheme, systemColorScheme: .light))
+		precondition(SidebarThemePickerPopover.resolvedPanelIsDark(for: autoTheme, systemColorScheme: .dark))
+	}
+
+	static func testFloatingPanelPlacementAndClamping() {
+		let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+		let window = CGRect(x: 100, y: 80, width: 1100, height: 760)
+		let sidebar = CGRect(x: 100, y: 80, width: 240, height: 760)
+		let anchor = CGRect(x: 180, y: 92, width: 24, height: 24)
+		let panelSize = CGSize(width: 286, height: 406)
+
+		let normalOrigin = FloatingThemePickerLayout.panelOrigin(
+			anchorFrameInScreen: anchor,
+			sidebarFrameInScreen: sidebar,
+			windowFrameInScreen: window,
+			panelSize: panelSize,
+			visibleScreenFrame: screen
+		)
+		precondition(normalOrigin.x == sidebar.maxX + 10, "floating panel must appear immediately beside the sidebar")
+		precondition(normalOrigin.y == window.minY + 14, "floating panel must float cleanly near the bottom of the window")
+
+		// Near right display edge: must clamp safely inside visible screen bounds.
+		let farRightSidebar = CGRect(x: 1180, y: 80, width: 240, height: 760)
+		let clampedOrigin = FloatingThemePickerLayout.panelOrigin(
+			anchorFrameInScreen: CGRect(x: 1260, y: 92, width: 24, height: 24),
+			sidebarFrameInScreen: farRightSidebar,
+			windowFrameInScreen: CGRect(x: 1180, y: 80, width: 260, height: 760),
+			panelSize: panelSize,
+			visibleScreenFrame: screen
+		)
+		precondition(
+			clampedOrigin.x + panelSize.width <= screen.maxX - 10,
+			"floating panel must clamp horizontally inside visible screen bounds"
+		)
+	}
+}

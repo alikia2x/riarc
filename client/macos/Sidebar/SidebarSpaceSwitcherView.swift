@@ -383,7 +383,7 @@ private struct SidebarSpaceButton: View {
 			)
 			.sidebarPopoverAppearance(for: activeTheme)
 		}
-		.popover(isPresented: $showingThemePicker, arrowEdge: .top) {
+		.floatingThemePickerPanel(isPresented: $showingThemePicker) {
 			SidebarThemePickerPopover(
 				theme: $draftTheme,
 				onLiveChange: { updated in
@@ -400,7 +400,6 @@ private struct SidebarSpaceButton: View {
 					model.updateSpaceTheme(space.id, theme: finalTheme, iconName: nil)
 				}
 			)
-			.sidebarPopoverAppearance(for: space.isActive ? draftTheme : activeTheme)
 		}
 		.onValueChange(of: model.snapshot.activeSpaceID) { _ in
 			if showingThemePicker {

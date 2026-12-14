@@ -6,19 +6,20 @@ struct SidebarThemePickerPopover: View {
 	var onLiveChange: (SpaceTheme) -> Void
 	var onCommit: ((SpaceTheme) -> Void)?
 
-	@State private var primaryPoint: ThemeColorPoint
-	@State private var harmony: ThemeHarmony
-	@State private var secondaryIDs: [UUID]
-	@State private var chosenSecondaryIndex: Int?
-	@State private var activeGrab: ThemeGrab?
+	@State private var rig: ThemePolarRig
+	@State private var stopIDs: [UUID]
 	@State private var bornStop: (id: UUID, from: CGPoint)?
 	@State private var presetPage: Int
 	@State private var hasUserEdited = false
 	@State private var overHandle = false
+	@State private var isDraggingPad = false
 	@State private var activeCursor: PadCursor = .none
 	@State private var lastEmittedColors: [ThemeColorRGBA]?
 	@State private var pendingCloseUpWorkItem: DispatchWorkItem?
 	@State private var isDismissed = false
+	@State private var hoveredAppearanceMode: String?
+	@State private var isHoveringAuto = false
+	@State private var hoveredStopControl: StopControlButton?
 	@Environment(\.colorScheme) private var colorScheme
 
 	private enum PadCursor {
@@ -27,11 +28,22 @@ struct SidebarThemePickerPopover: View {
 		case closed
 	}
 
-	static let wheelRadiusRatio: Double = 0.37
+	private enum StopControlButton {
+		case remove
+		case add
+	}
+
+	static let wheelRadiusRatio: Double = 0.45
+	static let panelWidth: CGFloat = 286
+	static let panelCornerRadius: CGFloat = 16
+	private static let padWidth: CGFloat = 270
+	private static let padHeight: CGFloat = 264
+	private static let padCornerRadius: CGFloat = 11
 	private static let primaryHandleDiameter: CGFloat = 36
-	private static let secondaryHandleDiameter: CGFloat = 24
+	private static let secondaryHandleDiameter: CGFloat = 22
 	private static let presetSettleSpring = Animation.spring(response: 0.27, dampingFraction: 0.65)
-	private static let partSpring = Animation.spring(response: 0.22, dampingFraction: 0.75)
+	private static let partSpring = Animation.spring(response: 0.22, dampingFraction: 0.74)
+	private static let promotionSpring = Animation.spring(response: 0.20, dampingFraction: 0.72)
 
 	init(
 		theme: Binding<SpaceTheme>,
@@ -42,37 +54,64 @@ struct SidebarThemePickerPopover: View {
 		self.onLiveChange = onLiveChange
 		self.onCommit = onCommit
 		let initial = theme.wrappedValue
-		if let firstColor = initial.colors.first {
-			let primary = ThemeColorPoint(firstColor)
-			let initialHarmony = ThemeHarmony(
-				primary: primary,
-				secondaryColors: Array(initial.colors.dropFirst())
-			)
-			self._primaryPoint = State(initialValue: primary)
-			self._harmony = State(initialValue: initialHarmony)
-			self._secondaryIDs = State(initialValue: initialHarmony.links.map { _ in UUID() })
-		} else {
-			let fallbackBrightness = Self.defaultBrightness(for: initial.appearance)
-			self._primaryPoint = State(
-				initialValue: ThemeColorPoint(hue: 0.42, saturation: 0.72, brightness: fallbackBrightness)
-			)
-			self._harmony = State(initialValue: ThemeHarmony())
-			self._secondaryIDs = State(initialValue: [])
-		}
+		let initialRig = ThemePolarRig(colors: initial.colors)
+		self._rig = State(initialValue: initialRig)
+		self._stopIDs = State(initialValue: initialRig.stops.map { _ in UUID() })
 		self._presetPage = State(initialValue: ThemePresetCatalog.initialPage(for: initial))
 	}
 
-	private var secondaryPoints: [ThemeColorPoint] {
-		harmony.secondaryColors(from: primaryPoint)
+	private var panelIsDark: Bool {
+		Self.resolvedPanelIsDark(
+			for: theme,
+			systemColorScheme: SidebarPopoverAppearance.resolvedSystemColorScheme(fallback: colorScheme)
+		)
+	}
+
+	static func resolvedPanelIsDark(for theme: SpaceTheme, systemColorScheme: ColorScheme) -> Bool {
+		switch theme.appearance?.lowercased() {
+		case "dark":
+			return true
+		case "light":
+			return false
+		default:
+			return systemColorScheme == .dark
+		}
+	}
+
+	private var foregroundInk: Color {
+		panelIsDark ? .white : .black
+	}
+
+	private var panelSurfaceGradient: LinearGradient {
+		let surfaceColors = BrowserAppearance.themePickerSurfaceColors(
+			for: theme,
+			isDark: panelIsDark
+		).map { rgba in
+			Color(red: rgba.red, green: rgba.green, blue: rgba.blue)
+		}
+		return LinearGradient(
+			colors: surfaceColors,
+			startPoint: .bottomLeading,
+			endPoint: .topTrailing
+		)
+	}
+
+	private var liveNoiseOverlayOpacity: Double {
+		guard theme.style != .default, !theme.colors.isEmpty else { return 0 }
+		let normalized = min(1.0, max(0.0, theme.noiseFactor / RotaryGrainDial.maxNoise))
+		return normalized * (panelIsDark ? 0.08 : 0.055)
 	}
 
 	var body: some View {
-		VStack(spacing: 12) {
+		VStack(spacing: 0) {
 			colorPad
-				.frame(width: 276, height: 256)
+				.frame(width: Self.padWidth, height: Self.padHeight)
+				.padding(.top, 8)
+				.padding(.horizontal, 8)
 
 			ThemePresetStrip(
 				page: $presetPage,
+				isDark: panelIsDark,
 				onSelectPreset: { preset in
 					applyPreset(preset)
 				},
@@ -80,9 +119,10 @@ struct SidebarThemePickerPopover: View {
 					applyDefaultTheme()
 				}
 			)
-			.frame(width: 276)
+			.padding(.horizontal, 10)
+			.padding(.top, 12)
 
-			HStack(spacing: 14) {
+			HStack(spacing: 12) {
 				WavyIntensitySlider(
 					value: Binding(
 						get: { theme.intensityFactor },
@@ -91,27 +131,63 @@ struct SidebarThemePickerPopover: View {
 							updated.intensityFactor = min(1.0, max(0.0, next))
 							applyLiveUpdate(updated)
 						}
-					)
+					),
+					isDark: panelIsDark
 				)
-				.frame(height: 40)
+				.frame(height: 44)
 
 				RotaryGrainDial(
 					value: Binding(
 						get: { theme.noiseFactor },
 						set: { next in
 							var updated = theme
-							updated.noiseFactor = min(0.15, max(0.0, next))
+							updated.noiseFactor = min(RotaryGrainDial.maxNoise, max(0.0, next))
 							applyLiveUpdate(updated)
 						}
-					)
+					),
+					isDark: panelIsDark
 				)
-				.frame(width: 54, height: 54)
+				.frame(width: 56, height: 56)
 			}
-			.padding(.horizontal, 4)
+			.padding(.horizontal, 14)
+			.padding(.top, 10)
+			.padding(.bottom, 12)
 		}
-		.padding(14)
-		.frame(width: 304)
-		.onChange(of: theme.colors) { newColors in
+		.frame(width: Self.panelWidth)
+		.background(
+			ZStack {
+				RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous)
+					.fill(panelSurfaceGradient)
+
+				if liveNoiseOverlayOpacity > 0.001 {
+					Image(nsImage: BrowserAppearance.noiseTileImage)
+						.resizable(resizingMode: .tile)
+						.opacity(liveNoiseOverlayOpacity)
+						.clipShape(RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous))
+						.allowsHitTesting(false)
+				}
+			}
+		)
+		.clipShape(RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous))
+		.overlay(
+			RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous)
+				.strokeBorder(
+					panelIsDark ? Color.white.opacity(0.10) : Color.white.opacity(0.45),
+					lineWidth: 0.5
+				)
+				.padding(0.5)
+				.allowsHitTesting(false)
+		)
+		.overlay(
+			RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous)
+				.strokeBorder(
+					panelIsDark ? Color.black.opacity(0.45) : Color.black.opacity(0.14),
+					lineWidth: 0.75
+				)
+				.allowsHitTesting(false)
+		)
+		.preferredColorScheme(panelIsDark ? .dark : .light)
+		.onValueChange(of: theme.colors) { newColors in
 			syncFromExternalColors(newColors)
 		}
 		.onAppear {
@@ -128,24 +204,25 @@ struct SidebarThemePickerPopover: View {
 	}
 
 	private var appearanceModeBar: some View {
-		HStack(spacing: 3) {
+		HStack(spacing: 8) {
 			appearanceButton(symbol: "sparkles", label: "Auto Appearance", mode: nil)
-			appearanceButton(symbol: "sun.max", label: "Light Appearance", mode: "light")
-			appearanceButton(symbol: "moon.stars", label: "Dark Appearance", mode: "dark")
+			appearanceButton(symbol: "sun.max.fill", label: "Light Appearance", mode: "light")
+			appearanceButton(symbol: "moon.stars.fill", label: "Dark Appearance", mode: "dark")
 		}
-		.padding(3)
-		.background(
-			RoundedRectangle(cornerRadius: 9, style: .continuous)
-				.fill(.thinMaterial)
-		)
-		.overlay(
-			RoundedRectangle(cornerRadius: 9, style: .continuous)
-				.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-		)
 	}
 
 	private func appearanceButton(symbol: String, label: String, mode: String?) -> some View {
 		let isSelected = (theme.appearance?.lowercased() == mode?.lowercased())
+		let isHovered = mode == nil ? isHoveringAuto : (hoveredAppearanceMode == mode)
+		let fillOpacity: Double = {
+			if isSelected {
+				return panelIsDark ? 0.20 : 0.12
+			}
+			if isHovered {
+				return panelIsDark ? 0.12 : 0.07
+			}
+			return 0.0
+		}()
 		return Button {
 			var updated = theme
 			updated.appearance = mode
@@ -153,20 +230,25 @@ struct SidebarThemePickerPopover: View {
 		} label: {
 			Image(systemName: symbol)
 				.font(.system(size: 13.5, weight: .medium))
-				.foregroundColor(isSelected ? .primary : .secondary)
-				.frame(width: 28, height: 26)
+				.foregroundColor(foregroundInk.opacity(isSelected ? 0.92 : (isHovered ? 0.80 : 0.60)))
+				.frame(width: 28, height: 28)
 				.background(
-					RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-						.fill(isSelected ? Color.primary.opacity(0.11) : .clear)
+					RoundedRectangle(cornerRadius: 6, style: .continuous)
+						.fill(foregroundInk.opacity(fillOpacity))
 				)
-				.overlay(
-					RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-						.strokeBorder(isSelected ? Color.accentColor.opacity(0.9) : Color.clear, lineWidth: 1.5)
-				)
-				.contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+				.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
 		}
 		.buttonStyle(.plain)
 		.focusable(false)
+		.onHover { hovering in
+			if mode == nil {
+				isHoveringAuto = hovering
+			} else if hovering {
+				hoveredAppearanceMode = mode
+			} else if hoveredAppearanceMode == mode {
+				hoveredAppearanceMode = nil
+			}
+		}
 		.help(label)
 		.accessibilityLabel(Text(label))
 		.accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -175,82 +257,94 @@ struct SidebarThemePickerPopover: View {
 	private var colorPad: some View {
 		GeometryReader { proxy in
 			let size = proxy.size
-			let hasColor = !theme.colors.isEmpty
-			let primaryCenter = primaryPoint.point(in: size)
-			let secondaries = secondaryPoints
-			let secondaryCenters = secondaries.map { $0.point(in: size) }
-			let lensTarget: CGPoint? = {
-				guard hasColor else { return nil }
-				if case let .secondary(idx) = activeGrab?.handle, secondaryCenters.indices.contains(idx) {
-					return secondaryCenters[idx]
-				}
-				return primaryCenter
-			}()
-			let passiveLensCenters: [CGPoint] = {
-				guard hasColor else { return [] }
-				if case let .secondary(idx) = activeGrab?.handle {
-					return [primaryCenter] + secondaryCenters.enumerated().compactMap { $0.offset == idx ? nil : $0.element }
-				}
-				return secondaryCenters
-			}()
+			let centers = rig.points(in: size)
+			let hasColor = !rig.stops.isEmpty
+			let topBarRect = CGRect(x: size.width / 2 - 56, y: 4, width: 112, height: 38)
+			let bottomBarRect = CGRect(x: size.width / 2 - 40, y: size.height - 42, width: 80, height: 38)
+			let handleCoversTopBar = centers.contains { topBarRect.insetBy(dx: -14, dy: -14).contains($0) }
+			let handleCoversBottomBar = centers.contains { bottomBarRect.insetBy(dx: -14, dy: -14).contains($0) }
 
 			ZStack {
-				RoundedRectangle(cornerRadius: 14, style: .continuous)
-					.fill(padBackdropGradient)
+				ZStack {
+					RoundedRectangle(cornerRadius: Self.padCornerRadius, style: .continuous)
+						.fill(panelIsDark ? Color.white.opacity(0.045) : Color.black.opacity(0.036))
 
-				ColoredLensDotField(
-					lensCenter: lensTarget,
-					secondaryLensCenters: passiveLensCenters,
-					activeBrightness: hasColor
-						? primaryPoint.brightness
-						: (colorScheme == .dark ? 0.72 : 0.86),
-					isEmpty: !hasColor,
-					isDarkScheme: colorScheme == .dark
-				)
-				.equatable()
-				.clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-
-				if !hasColor {
-					Text("Click + or a swatch to add color")
-						.font(.system(size: 12, weight: .medium))
-						.foregroundColor(.secondary)
-						.padding(.horizontal, 10)
-						.padding(.vertical, 5)
-						.background(
-							Capsule(style: .continuous)
-								.fill(.thinMaterial)
-						)
-						.allowsHitTesting(false)
+					MonochromePaperDotGrid(isDark: panelIsDark)
+						.equatable()
+						.clipShape(RoundedRectangle(cornerRadius: Self.padCornerRadius, style: .continuous))
 				}
+				.contentShape(RoundedRectangle(cornerRadius: Self.padCornerRadius, style: .continuous))
+				.onContinuousHover { phase in
+					switch phase {
+					case .active(let location):
+						overHandle = hasColor && rig.hitHandleIndex(at: location, in: size) != nil
+					case .ended:
+						overHandle = false
+					}
+					updateCursor()
+				}
+				.gesture(
+					DragGesture(minimumDistance: 0)
+						.onChanged { drag in
+							handlePadDrag(drag, size: size)
+						}
+						.onEnded { _ in
+							rig.endDrag()
+							isDraggingPad = false
+							updateCursor()
+						}
+				)
+				.zIndex(0)
+
+				VStack {
+					appearanceModeBar
+						.padding(.top, 10)
+						.allowsHitTesting(!handleCoversTopBar && !isDraggingPad)
+
+					Spacer(minLength: 0)
+
+					stopControlBar(padSize: size)
+						.padding(.bottom, 10)
+						.allowsHitTesting(!handleCoversBottomBar && !isDraggingPad)
+				}
+				.zIndex(1)
 
 				if hasColor {
-					ForEach(Array(zip(secondaries, secondaryIDs).enumerated()), id: \.element.1) { index, pair in
-						let secondary = pair.0
+					ForEach(Array(zip(rig.stops, stopIDs).enumerated()), id: \.element.1) { index, pair in
+						let stop = pair.0
 						let stopID = pair.1
-						let center = secondaryCenters[index]
-						let isGrabbed = activeGrab?.handle == .secondary(index)
-						let isChosen = chosenSecondaryIndex == index
+						let center = centers.indices.contains(index) ? centers[index] : CGPoint(x: size.width / 2, y: size.height / 2)
+						let isActive = index == rig.activeIndex
+						let isGrabbed = isDraggingPad && isActive
+						let diameter = isActive ? Self.primaryHandleDiameter : Self.secondaryHandleDiameter
+						let ringWidth: CGFloat = isActive ? 3.5 : 2.75
 						let emergeFrom = bornStop.flatMap { $0.id == stopID ? $0.from : nil }
-						let rgba = secondary.rgba
+						let rgba = stop.rgba
 
 						Circle()
 							.fill(Color(red: rgba.red, green: rgba.green, blue: rgba.blue))
-							.frame(width: Self.secondaryHandleDiameter, height: Self.secondaryHandleDiameter)
+							.frame(width: diameter, height: diameter)
 							.overlay(
 								Circle()
-									.strokeBorder(Color.white, lineWidth: isChosen || isGrabbed ? 3.25 : 2.75)
+									.strokeBorder(Color.white, lineWidth: ringWidth)
 							)
 							.overlay(
 								Circle()
 									.strokeBorder(Color.black.opacity(0.14), lineWidth: 0.5)
 									.padding(-0.5)
 							)
-							.shadow(color: Color.black.opacity(0.22), radius: 4, x: 0, y: 2)
-							.scaleEffect(isGrabbed ? 1.12 : 1.0)
+							.shadow(
+								color: Color.black.opacity(isActive ? 0.22 : 0.18),
+								radius: isActive ? 4.5 : 3.5,
+								x: 0,
+								y: isActive ? 2 : 1.5
+							)
+							.scaleEffect(isGrabbed ? 1.06 : 1.0)
+							.animation(Self.promotionSpring, value: isActive)
 							.animation(.spring(response: 0.16, dampingFraction: 0.72), value: isGrabbed)
 							.position(center)
 							.allowsHitTesting(false)
-							.zIndex(emergeFrom == nil ? 1 : 0)
+							.zIndex(isActive ? 3 : 2)
 							.transition(
 								.asymmetric(
 									insertion: emergeFrom.map { origin in
@@ -269,84 +363,45 @@ struct SidebarThemePickerPopover: View {
 								)
 							)
 					}
-
-					let primaryRGBA = primaryPoint.rgba
-					let isPrimaryGrabbed = activeGrab?.handle == .primary
-					Circle()
-						.fill(Color(red: primaryRGBA.red, green: primaryRGBA.green, blue: primaryRGBA.blue))
-						.frame(width: Self.primaryHandleDiameter, height: Self.primaryHandleDiameter)
-						.overlay(
-							Circle()
-								.strokeBorder(Color.white, lineWidth: 3.5)
-						)
-						.overlay(
-							Circle()
-								.strokeBorder(Color.black.opacity(0.14), lineWidth: 0.5)
-								.padding(-0.5)
-						)
-						.shadow(color: Color.black.opacity(0.24), radius: 5, x: 0, y: 2)
-						.scaleEffect(isPrimaryGrabbed ? 1.08 : 1.0)
-						.animation(.spring(response: 0.16, dampingFraction: 0.72), value: isPrimaryGrabbed)
-						.position(primaryCenter)
-						.allowsHitTesting(false)
-						.zIndex(2)
 				}
 			}
-			.contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-			.onContinuousHover { phase in
-				switch phase {
-				case .active(let location):
-					overHandle = hasColor && ThemeGrab.hit(
-						at: location,
-						primary: primaryCenter,
-						secondaries: secondaryCenters
-					) != nil
-				case .ended:
-					overHandle = false
-				}
-				updateCursor()
-			}
-			.gesture(
-				DragGesture(minimumDistance: 0)
-					.onChanged { drag in
-						handlePadDrag(drag, size: size, primaryCenter: primaryCenter, secondaryCenters: secondaryCenters)
-					}
-					.onEnded { _ in
-						activeGrab = nil
-						updateCursor()
-					}
-			)
-			.overlay(alignment: .top) {
-				appearanceModeBar
-					.padding(.top, 8)
-			}
-			.overlay(alignment: .bottom) {
-				stopControlBar(padSize: size)
-					.padding(.bottom, 8)
-			}
-			.overlay(
-				RoundedRectangle(cornerRadius: 14, style: .continuous)
-					.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-					.allowsHitTesting(false)
-			)
-			.clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+			.clipShape(RoundedRectangle(cornerRadius: Self.padCornerRadius, style: .continuous))
 		}
 	}
 
 	private func stopControlBar(padSize: CGSize) -> some View {
-		HStack(spacing: 4) {
+		let canRemove = !rig.stops.isEmpty
+		let canAdd = rig.stops.count < 3
+		return HStack(spacing: 8) {
 			Button {
 				removeSelectedOrLastStop()
 			} label: {
 				Image(systemName: "minus")
-					.font(.system(size: 12.5, weight: .semibold))
-					.foregroundColor(theme.colors.isEmpty ? .secondary.opacity(0.35) : .primary.opacity(0.82))
-					.frame(width: 28, height: 24)
+					.font(.system(size: 13.5, weight: .medium))
+					.foregroundColor(foregroundInk.opacity(canRemove ? 0.72 : 0.26))
+					.frame(width: 28, height: 28)
+					.background(
+						RoundedRectangle(cornerRadius: 6, style: .continuous)
+							.fill(
+								foregroundInk.opacity(
+									canRemove && hoveredStopControl == .remove
+										? (panelIsDark ? 0.14 : 0.09)
+										: 0.0
+								)
+							)
+					)
 					.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
 			}
 			.buttonStyle(.plain)
 			.focusable(false)
-			.disabled(theme.colors.isEmpty)
+			.disabled(!canRemove)
+			.onHover { hovering in
+				if hovering {
+					hoveredStopControl = .remove
+				} else if hoveredStopControl == .remove {
+					hoveredStopControl = nil
+				}
+			}
 			.help("Remove Color Stop")
 			.accessibilityLabel(Text("Remove Color Stop"))
 
@@ -354,163 +409,128 @@ struct SidebarThemePickerPopover: View {
 				addHarmoniousStop(in: padSize)
 			} label: {
 				Image(systemName: "plus")
-					.font(.system(size: 12.5, weight: .semibold))
-					.foregroundColor(theme.colors.count >= 3 ? .secondary.opacity(0.35) : .primary.opacity(0.82))
-					.frame(width: 28, height: 24)
+					.font(.system(size: 13.5, weight: .medium))
+					.foregroundColor(foregroundInk.opacity(canAdd ? 0.72 : 0.26))
+					.frame(width: 28, height: 28)
+					.background(
+						RoundedRectangle(cornerRadius: 6, style: .continuous)
+							.fill(
+								foregroundInk.opacity(
+									canAdd && hoveredStopControl == .add
+										? (panelIsDark ? 0.14 : 0.09)
+										: 0.0
+								)
+							)
+					)
 					.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
 			}
 			.buttonStyle(.plain)
 			.focusable(false)
-			.disabled(theme.colors.count >= 3)
+			.disabled(!canAdd)
+			.onHover { hovering in
+				if hovering {
+					hoveredStopControl = .add
+				} else if hoveredStopControl == .add {
+					hoveredStopControl = nil
+				}
+			}
 			.help("Add Color Stop")
 			.accessibilityLabel(Text("Add Color Stop"))
 		}
-		.padding(3)
-		.background(
-			RoundedRectangle(cornerRadius: 9, style: .continuous)
-				.fill(.thinMaterial)
-		)
-		.overlay(
-			RoundedRectangle(cornerRadius: 9, style: .continuous)
-				.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-		)
 	}
 
-	private func handlePadDrag(
-		_ drag: DragGesture.Value,
-		size: CGSize,
-		primaryCenter: CGPoint,
-		secondaryCenters: [CGPoint]
-	) {
+	private func handlePadDrag(_ drag: DragGesture.Value, size: CGSize) {
 		cancelPendingCloseUp()
 		bornStop = nil
 
-		if theme.colors.isEmpty {
-			let startColor = Self.color(at: drag.location, in: size, appearance: theme.appearance)
-			primaryPoint = ThemeColorPoint(startColor)
-			harmony = ThemeHarmony()
-			secondaryIDs = []
-			chosenSecondaryIndex = nil
-			activeGrab = ThemeGrab(handle: .primary, offset: .zero)
+		if !isDraggingPad {
+			let wasEmpty = rig.stops.isEmpty
+			let promoted = rig.beginDrag(at: drag.startLocation, in: size)
+			if wasEmpty {
+				syncStopIDs()
+			}
+			isDraggingPad = true
+			if promoted {
+				withAnimation(Self.promotionSpring) {
+					rig.updateDrag(to: drag.location, in: size)
+				}
+			} else {
+				rig.updateDrag(to: drag.location, in: size)
+			}
 			updateCursor()
-			emitThemeFromHarmony()
+			emitThemeFromRig()
 			return
 		}
 
-		let grab: ThemeGrab
-		if let existing = activeGrab {
-			grab = existing
-		} else {
-			let started = ThemeGrab(
-				at: drag.startLocation,
-				primary: primaryCenter,
-				secondaries: secondaryCenters
-			)
-			activeGrab = started
-			switch started.handle {
-			case .primary:
-				chosenSecondaryIndex = nil
-			case .secondary(let index):
-				chosenSecondaryIndex = index
-			}
-			grab = started
-			updateCursor()
-		}
-
-		let targetPoint = CGPoint(
-			x: drag.location.x - grab.offset.width,
-			y: drag.location.y - grab.offset.height
-		)
-
-		switch grab.handle {
-		case .primary:
-			var nextPrimary = primaryPoint
-			nextPrimary.move(to: targetPoint, in: size)
-			// Lifting pure black slightly when dragged outward onto the color wheel
-			// keeps dragging from grayscale presets responsive.
-			if nextPrimary.brightness < 0.12 && nextPrimary.saturation > 0.08 {
-				nextPrimary.brightness = Self.defaultBrightness(for: theme.appearance)
-			}
-			primaryPoint = nextPrimary
-		case .secondary(let index):
-			harmony.moveSecondary(
-				at: index,
-				to: targetPoint,
-				in: size,
-				from: primaryPoint,
-				fallbackBrightness: Self.defaultBrightness(for: theme.appearance)
-			)
-		}
-
-		emitThemeFromHarmony()
+		rig.updateDrag(to: drag.location, in: size)
+		emitThemeFromRig()
 	}
 
 	private func addHarmoniousStop(in size: CGSize) {
-		guard theme.colors.count < 3 else { return }
+		guard rig.stops.count < 3 else { return }
 		cancelPendingCloseUp()
 
-		if theme.colors.isEmpty {
+		if rig.stops.isEmpty {
 			let seed = ThemeColorRGBA(red: 0.14, green: 0.84, blue: 0.56)
-			primaryPoint = ThemeColorPoint(seed)
-			harmony = ThemeHarmony()
-			secondaryIDs = []
-			chosenSecondaryIndex = nil
+			rig = ThemePolarRig(colors: [seed])
+			stopIDs = [UUID()]
 			bornStop = nil
-			emitThemeFromHarmony()
+			emitThemeFromRig()
 			return
 		}
 
-		let origin = secondaryPoints.last?.point(in: size) ?? primaryPoint.point(in: size)
+		let origin = rig.points(in: size).last ?? CGPoint(x: size.width / 2, y: size.height / 2)
 		let newID = UUID()
 		bornStop = (id: newID, from: origin)
-		let nextHarmony = harmony.addingStop(
-			for: primaryPoint,
-			fallbackBrightness: Self.defaultBrightness(for: theme.appearance)
-		)
+
+		var nextRig = rig
+		nextRig.addStop(fallbackLightness: Self.defaultLightness(for: theme.appearance))
 
 		withAnimation(Self.partSpring) {
-			harmony = nextHarmony
-			secondaryIDs.append(newID)
-			syncSecondaryIDs()
-			chosenSecondaryIndex = nil
+			rig = nextRig
+			stopIDs.append(newID)
+			syncStopIDs()
 		}
-		emitThemeFromHarmony()
+		emitThemeFromRig()
 	}
 
 	private func removeSelectedOrLastStop() {
-		guard !theme.colors.isEmpty else { return }
+		guard !rig.stops.isEmpty else { return }
 		cancelPendingCloseUp()
 		bornStop = nil
 
-		if harmony.links.isEmpty {
+		if rig.stops.count == 1 {
 			applyDefaultTheme()
 			return
 		}
 
-		let removeIdx = chosenSecondaryIndex.flatMap { harmony.links.indices.contains($0) ? $0 : nil }
-			?? (harmony.links.count - 1)
-		let fewer = harmony.removing(removeIdx)
-		let closed = harmony.closingUp(after: fewer)
+		let wasEven = rig.isEvenlySpaced
+		let removedIndex = rig.removalIndex()
+		var fewer = rig
+		fewer.removeStop(at: removedIndex, closeUpEven: false)
 
-		harmony = fewer
-		if secondaryIDs.indices.contains(removeIdx) {
-			secondaryIDs.remove(at: removeIdx)
+		rig = fewer
+		if stopIDs.indices.contains(removedIndex) {
+			stopIDs.remove(at: removedIndex)
 		}
-		syncSecondaryIDs()
-		chosenSecondaryIndex = nil
-		emitThemeFromHarmony()
+		syncStopIDs()
+		emitThemeFromRig()
 
-		guard closed != fewer else { return }
-		let expectedIDs = secondaryIDs
+		guard wasEven, rig.stops.count == 2 else { return }
+		var closed = rig
+		closed.rebalanceEvenly()
+		guard closed.stops != rig.stops else { return }
+
+		let expectedIDs = stopIDs
 		var workItem: DispatchWorkItem?
 		workItem = DispatchWorkItem {
 			guard let current = workItem, !current.isCancelled else { return }
 			pendingCloseUpWorkItem = nil
-			guard !isDismissed, secondaryIDs == expectedIDs else { return }
+			guard !isDismissed, stopIDs == expectedIDs else { return }
 			withAnimation(Self.partSpring) {
-				harmony = closed
+				rig = closed
 			}
-			emitThemeFromHarmony()
+			emitThemeFromRig()
 		}
 		pendingCloseUpWorkItem = workItem
 		if let workItem {
@@ -525,20 +545,17 @@ struct SidebarThemePickerPopover: View {
 
 	private func applyPreset(_ preset: ThemePreset) {
 		cancelPendingCloseUp()
-		let nextPrimary = ThemeColorPoint(preset.primary)
-		let nextHarmony = ThemeHarmony(primary: nextPrimary, secondaryColors: preset.secondaries)
+		let colors = [preset.primary] + preset.secondaries
+		let nextRig = ThemePolarRig(colors: colors)
 		bornStop = nil
-		chosenSecondaryIndex = nil
-		if nextHarmony.links.count != secondaryIDs.count {
-			secondaryIDs = nextHarmony.links.map { _ in UUID() }
+		if nextRig.stops.count != stopIDs.count {
+			stopIDs = nextRig.stops.map { _ in UUID() }
 		}
 		withAnimation(Self.presetSettleSpring) {
-			primaryPoint = nextPrimary
-			harmony = nextHarmony
+			rig = nextRig
 		}
 
 		var updated = theme
-		let colors = [preset.primary] + preset.secondaries
 		updated.colors = colors
 		updated.style = colors.count > 1 ? .gradient : .solid
 		lastEmittedColors = colors
@@ -548,9 +565,8 @@ struct SidebarThemePickerPopover: View {
 	private func applyDefaultTheme() {
 		cancelPendingCloseUp()
 		bornStop = nil
-		chosenSecondaryIndex = nil
-		harmony = ThemeHarmony()
-		secondaryIDs = []
+		rig = ThemePolarRig(colors: [])
+		stopIDs = []
 		var updated = theme
 		updated.style = .default
 		updated.colors = []
@@ -558,11 +574,11 @@ struct SidebarThemePickerPopover: View {
 		applyLiveUpdate(updated)
 	}
 
-	private func emitThemeFromHarmony() {
-		let colors = [primaryPoint.rgba] + secondaryPoints.map(\.rgba)
+	private func emitThemeFromRig() {
+		let colors = rig.colors
 		var updated = theme
 		updated.colors = colors
-		updated.style = colors.count > 1 ? .gradient : .solid
+		updated.style = colors.isEmpty ? .default : (colors.count > 1 ? .gradient : .solid)
 		lastEmittedColors = colors
 		applyLiveUpdate(updated)
 	}
@@ -573,33 +589,21 @@ struct SidebarThemePickerPopover: View {
 		}
 		cancelPendingCloseUp()
 		bornStop = nil
-		chosenSecondaryIndex = nil
-		if let first = newColors.first {
-			let nextPrimary = ThemeColorPoint(first)
-			let nextHarmony = ThemeHarmony(primary: nextPrimary, secondaryColors: Array(newColors.dropFirst()))
-			primaryPoint = nextPrimary
-			harmony = nextHarmony
-			syncSecondaryIDs()
-		} else {
-			harmony = ThemeHarmony()
-			secondaryIDs = []
-		}
+		rig = ThemePolarRig(colors: newColors)
+		syncStopIDs()
 	}
 
-	private func syncSecondaryIDs() {
-		if secondaryIDs.count > harmony.links.count {
-			secondaryIDs.removeLast(secondaryIDs.count - harmony.links.count)
+	private func syncStopIDs() {
+		if stopIDs.count > rig.stops.count {
+			stopIDs.removeLast(stopIDs.count - rig.stops.count)
 		}
-		while secondaryIDs.count < harmony.links.count {
-			secondaryIDs.append(UUID())
-		}
-		if let chosen = chosenSecondaryIndex, chosen >= secondaryIDs.count {
-			chosenSecondaryIndex = nil
+		while stopIDs.count < rig.stops.count {
+			stopIDs.append(UUID())
 		}
 	}
 
 	private func updateCursor() {
-		let next: PadCursor = activeGrab != nil ? .closed : (overHandle ? .open : .none)
+		let next: PadCursor = isDraggingPad ? .closed : (overHandle ? .open : .none)
 		guard next != activeCursor else { return }
 		switch next {
 		case .none:
@@ -617,22 +621,6 @@ struct SidebarThemePickerPopover: View {
 			NSCursor.arrow.set()
 			activeCursor = .none
 		}
-	}
-
-	private var padBackdropGradient: LinearGradient {
-		let colors: [Color]
-		if theme.colors.isEmpty {
-			let base = colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.035)
-			colors = [base, base]
-		} else if theme.colors.count == 1 {
-			let c = Color(red: theme.colors[0].red, green: theme.colors[0].green, blue: theme.colors[0].blue)
-			colors = [c.opacity(0.18), c.opacity(0.07)]
-		} else {
-			colors = theme.colors.map {
-				Color(red: $0.red, green: $0.green, blue: $0.blue).opacity(0.16)
-			}
-		}
-		return LinearGradient(colors: colors, startPoint: .bottomLeading, endPoint: .topTrailing)
 	}
 
 	private func applyLiveUpdate(_ updated: SpaceTheme) {
@@ -659,7 +647,15 @@ struct SidebarThemePickerPopover: View {
 		}
 	}
 
-	// MARK: - Pure Deterministic sRGB HSB Helpers
+	static func defaultLightness(for appearance: String?) -> Double {
+		switch appearance?.lowercased() {
+		case "dark": return 0.42
+		case "light": return 0.56
+		default: return 0.52
+		}
+	}
+
+	// MARK: - Pure Deterministic sRGB HSB & HSL Helpers
 
 	static func hsbToRGB(hue: Double, saturation: Double, brightness: Double) -> ThemeColorRGBA {
 		let h = ThemeColorPoint.wrapHue(hue)
@@ -708,6 +704,55 @@ struct SidebarThemePickerPopover: View {
 		return (hue, saturation, brightness)
 	}
 
+	static func hslToRGB(hue: Double, saturation: Double, lightness: Double) -> ThemeColorRGBA {
+		let h = ThemeColorPoint.wrapHue(hue)
+		let s = min(1.0, max(0.0, saturation))
+		let l = min(1.0, max(0.0, lightness))
+		if s <= 0.0 {
+			return ThemeColorRGBA(red: l, green: l, blue: l, alpha: 1.0)
+		}
+		let c = (1.0 - abs(2.0 * l - 1.0)) * s
+		let hPrime = h * 6.0
+		let x = c * (1.0 - abs(hPrime.truncatingRemainder(dividingBy: 2.0) - 1.0))
+		let m = l - c / 2.0
+		let (r1, g1, b1): (Double, Double, Double)
+		switch Int(floor(hPrime)) % 6 {
+		case 0: (r1, g1, b1) = (c, x, 0)
+		case 1: (r1, g1, b1) = (x, c, 0)
+		case 2: (r1, g1, b1) = (0, c, x)
+		case 3: (r1, g1, b1) = (0, x, c)
+		case 4: (r1, g1, b1) = (x, 0, c)
+		default: (r1, g1, b1) = (c, 0, x)
+		}
+		return ThemeColorRGBA(red: r1 + m, green: g1 + m, blue: b1 + m, alpha: 1.0)
+	}
+
+	static func rgbToHSL(_ rgba: ThemeColorRGBA) -> (hue: Double, saturation: Double, lightness: Double) {
+		let r = min(1.0, max(0.0, rgba.red))
+		let g = min(1.0, max(0.0, rgba.green))
+		let b = min(1.0, max(0.0, rgba.blue))
+		let maxC = max(r, max(g, b))
+		let minC = min(r, min(g, b))
+		let delta = maxC - minC
+		let lightness = (maxC + minC) / 2.0
+		var saturation = 0.0
+		var hue = 0.0
+		if delta > 0.0 {
+			let denom = 1.0 - abs(2.0 * lightness - 1.0)
+			saturation = denom > 0.0 ? min(1.0, delta / denom) : 0.0
+			if maxC == r {
+				hue = ((g - b) / delta).truncatingRemainder(dividingBy: 6.0)
+			} else if maxC == g {
+				hue = ((b - r) / delta) + 2.0
+			} else {
+				hue = ((r - g) / delta) + 4.0
+			}
+			hue /= 6.0
+			if hue < 0.0 { hue += 1.0 }
+		}
+		return (hue, saturation, lightness)
+	}
+
 	static func updatedTheme(_ theme: SpaceTheme, settingStopAt index: Int, to color: ThemeColorRGBA) -> SpaceTheme {
 		var updated = theme
 		if updated.colors.isEmpty {
@@ -733,20 +778,9 @@ struct SidebarThemePickerPopover: View {
 	static func addingStop(to theme: SpaceTheme) -> SpaceTheme {
 		var updated = theme
 		guard updated.colors.count < 3 else { return updated }
-		if let primaryRGBA = updated.colors.first {
-			let primary = ThemeColorPoint(primaryRGBA)
-			let existing = ThemeHarmony(
-				primary: primary,
-				secondaryColors: Array(updated.colors.dropFirst())
-			)
-			let nextHarmony = existing.addingStop(
-				for: primary,
-				fallbackBrightness: defaultBrightness(for: theme.appearance)
-			)
-			updated.colors = [primary.rgba] + nextHarmony.secondaryColors(from: primary).map(\.rgba)
-		} else {
-			updated.colors = [ThemeColorRGBA(red: 0.14, green: 0.84, blue: 0.56)]
-		}
+		var nextRig = ThemePolarRig(colors: updated.colors)
+		nextRig.addStop(fallbackLightness: defaultLightness(for: theme.appearance))
+		updated.colors = nextRig.colors
 		updated.style = updated.colors.count > 1 ? .gradient : .solid
 		return updated
 	}
@@ -755,18 +789,9 @@ struct SidebarThemePickerPopover: View {
 		var updated = theme
 		guard !updated.colors.isEmpty else { return updated }
 		let safeIndex = min(max(0, index), updated.colors.count - 1)
-		if safeIndex > 0, let primaryRGBA = updated.colors.first {
-			let primary = ThemeColorPoint(primaryRGBA)
-			let existing = ThemeHarmony(
-				primary: primary,
-				secondaryColors: Array(updated.colors.dropFirst())
-			)
-			let fewer = existing.removing(safeIndex - 1)
-			let closed = existing.closingUp(after: fewer)
-			updated.colors = [primary.rgba] + closed.secondaryColors(from: primary).map(\.rgba)
-		} else {
-			updated.colors.remove(at: safeIndex)
-		}
+		var nextRig = ThemePolarRig(colors: updated.colors)
+		nextRig.removeStop(at: safeIndex, closeUpEven: true)
+		updated.colors = nextRig.colors
 		if updated.colors.isEmpty {
 			updated.style = .default
 		} else if updated.colors.count == 1 {
@@ -778,23 +803,623 @@ struct SidebarThemePickerPopover: View {
 	}
 
 	static func color(at point: CGPoint, in size: CGSize, appearance: String?) -> ThemeColorRGBA {
-		let center = CGPoint(x: size.width / 2, y: size.height / 2)
-		let dx = Double(point.x - center.x)
-		let dy = Double(center.y - point.y)
-		let maxRadius = max(1.0, Double(min(size.width, size.height)) * wheelRadiusRatio)
-		let radius = hypot(dx, dy)
-		let saturation = min(1.0, max(0.0, radius / maxRadius))
-		var hue = atan2(dy, dx) / (2.0 * .pi)
-		if hue < 0.0 { hue += 1.0 }
-		return hsbToRGB(hue: hue, saturation: saturation, brightness: defaultBrightness(for: appearance))
+		_ = appearance
+		return ThemePolarPoint.fromPad(point: point, in: size).rgba
 	}
 
 	static func point(for rgba: ThemeColorRGBA, in size: CGSize) -> CGPoint {
-		ThemeColorPoint(rgba).point(in: size)
+		ThemePolarPoint(rgba).point(in: size)
 	}
 }
 
-// MARK: - Linked Multi-Stop Harmony Model
+// MARK: - Arrowless Floating Theme Picker Panel Presenter
+
+enum FloatingThemePickerLayout {
+	static func panelOrigin(
+		anchorFrameInScreen: CGRect,
+		sidebarFrameInScreen: CGRect?,
+		windowFrameInScreen: CGRect,
+		panelSize: CGSize,
+		visibleScreenFrame: CGRect
+	) -> CGPoint {
+		let horizontalAnchorX: CGFloat
+		if let sidebarFrameInScreen {
+			horizontalAnchorX = sidebarFrameInScreen.maxX + 10
+		} else {
+			horizontalAnchorX = anchorFrameInScreen.maxX + 10
+		}
+		let preferredY = windowFrameInScreen.minY + 14
+		let safeBounds = visibleScreenFrame.insetBy(dx: 10, dy: 10)
+		let maxX = max(safeBounds.minX, safeBounds.maxX - panelSize.width)
+		let maxY = max(safeBounds.minY, safeBounds.maxY - panelSize.height)
+		let clampedX = min(maxX, max(safeBounds.minX, horizontalAnchorX))
+		let clampedY = min(maxY, max(safeBounds.minY, preferredY))
+		return CGPoint(x: clampedX.rounded(), y: clampedY.rounded())
+	}
+}
+
+final class FloatingThemePickerPanel: NSPanel {
+	var onDismissRequest: (() -> Void)?
+
+	override var canBecomeKey: Bool { true }
+	override var canBecomeMain: Bool { false }
+
+	override func cancelOperation(_ sender: Any?) {
+		onDismissRequest?()
+	}
+
+	override func keyDown(with event: NSEvent) {
+		if event.keyCode == 53 {
+			onDismissRequest?()
+			return
+		}
+		super.keyDown(with: event)
+	}
+}
+
+private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewRepresentable {
+	@Binding var isPresented: Bool
+	let panelContent: () -> PanelContent
+
+	func makeCoordinator() -> Coordinator {
+		Coordinator(isPresented: $isPresented)
+	}
+
+	func makeNSView(context: Context) -> NSView {
+		let anchor = NSView(frame: .zero)
+		context.coordinator.anchorView = anchor
+		return anchor
+	}
+
+	func updateNSView(_ nsView: NSView, context: Context) {
+		context.coordinator.anchorView = nsView
+		context.coordinator.isPresentedBinding = $isPresented
+		context.coordinator.sync(isPresented: isPresented, content: panelContent)
+	}
+
+	static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+		coordinator.dismissPanel(updateBinding: false)
+	}
+
+	final class Coordinator {
+		var isPresentedBinding: Binding<Bool>
+		weak var anchorView: NSView?
+		private var panel: FloatingThemePickerPanel?
+		private var hostingView: NSHostingView<PanelContent>?
+		private var localMouseMonitor: Any?
+		private var resignObserver: NSObjectProtocol?
+		private weak var attachedParentWindow: NSWindow?
+
+		init(isPresented: Binding<Bool>) {
+			self.isPresentedBinding = isPresented
+		}
+
+		deinit {
+			dismissPanel(updateBinding: false)
+		}
+
+		func sync(isPresented: Bool, content: () -> PanelContent) {
+			if isPresented {
+				if let hostingView, let panel {
+					hostingView.rootView = content()
+					let fitting = hostingView.fittingSize
+					if fitting.width > 0, fitting.height > 0, panel.frame.size != fitting {
+						var frame = panel.frame
+						frame.size = fitting
+						panel.setFrame(frame, display: true)
+						panel.invalidateShadow()
+					}
+				} else {
+					presentPanel(content: content())
+				}
+			} else if panel != nil {
+				dismissPanel(updateBinding: false)
+			}
+		}
+
+		private func presentPanel(content: PanelContent) {
+			guard let anchorView, let parentWindow = anchorView.window else {
+				DispatchQueue.main.async { [weak self] in
+					guard let self, self.isPresentedBinding.wrappedValue, self.panel == nil else { return }
+					self.presentPanel(content: content)
+				}
+				return
+			}
+
+			let hosting = NSHostingView(rootView: content)
+			if #available(macOS 13.0, *) {
+				hosting.sizingOptions = .preferredContentSize
+			}
+			hosting.wantsLayer = true
+			hosting.layer?.backgroundColor = NSColor.clear.cgColor
+			let fittingSize = hosting.fittingSize
+			let panelSize = CGSize(
+				width: max(SidebarThemePickerPopover.panelWidth, fittingSize.width),
+				height: max(396, fittingSize.height)
+			)
+			hosting.frame = CGRect(origin: .zero, size: panelSize)
+
+			let anchorInWindow = anchorView.convert(anchorView.bounds, to: nil)
+			let anchorInScreen = parentWindow.convertToScreen(anchorInWindow)
+			let sidebarView = findSidebarAncestor(from: anchorView)
+			let sidebarInScreen = sidebarView.map { view in
+				parentWindow.convertToScreen(view.convert(view.bounds, to: nil))
+			}
+			let visibleScreen = parentWindow.screen?.visibleFrame
+				?? NSScreen.main?.visibleFrame
+				?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+
+			let origin = FloatingThemePickerLayout.panelOrigin(
+				anchorFrameInScreen: anchorInScreen,
+				sidebarFrameInScreen: sidebarInScreen,
+				windowFrameInScreen: parentWindow.frame,
+				panelSize: panelSize,
+				visibleScreenFrame: visibleScreen
+			)
+
+			let panel = FloatingThemePickerPanel(
+				contentRect: CGRect(origin: origin, size: panelSize),
+				styleMask: [.borderless],
+				backing: .buffered,
+				defer: false
+			)
+			panel.isOpaque = false
+			panel.backgroundColor = .clear
+			panel.hasShadow = true
+			panel.isMovable = false
+			panel.isMovableByWindowBackground = false
+			panel.level = .popUpMenu
+			panel.collectionBehavior = [.transient, .ignoresCycle]
+			panel.acceptsMouseMovedEvents = true
+			panel.contentView = hosting
+			panel.onDismissRequest = { [weak self] in
+				self?.dismissPanel(updateBinding: true)
+			}
+
+			parentWindow.addChildWindow(panel, ordered: .above)
+			panel.makeKeyAndOrderFront(nil)
+			panel.invalidateShadow()
+
+			self.panel = panel
+			self.hostingView = hosting
+			self.attachedParentWindow = parentWindow
+			installMonitors()
+		}
+
+		private func findSidebarAncestor(from view: NSView) -> NSView? {
+			var cursor: NSView? = view
+			while let current = cursor {
+				if current is SidebarContainerView {
+					return current
+				}
+				cursor = current.superview
+			}
+			return nil
+		}
+
+		private func installMonitors() {
+			removeMonitors()
+			localMouseMonitor = NSEvent.addLocalMonitorForEvents(
+				matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+			) { [weak self] event in
+				guard let self, let panel = self.panel else { return event }
+				if event.window !== panel {
+					self.dismissPanel(updateBinding: true)
+				}
+				return event
+			}
+			resignObserver = NotificationCenter.default.addObserver(
+				forName: NSApplication.didResignActiveNotification,
+				object: nil,
+				queue: .main
+			) { [weak self] _ in
+				self?.dismissPanel(updateBinding: true)
+			}
+		}
+
+		private func removeMonitors() {
+			if let localMouseMonitor {
+				NSEvent.removeMonitor(localMouseMonitor)
+				self.localMouseMonitor = nil
+			}
+			if let resignObserver {
+				NotificationCenter.default.removeObserver(resignObserver)
+				self.resignObserver = nil
+			}
+		}
+
+		func dismissPanel(updateBinding: Bool) {
+			removeMonitors()
+			if let panel {
+				attachedParentWindow?.removeChildWindow(panel)
+				panel.orderOut(nil)
+				panel.contentView = nil
+			}
+			attachedParentWindow = nil
+			hostingView = nil
+			panel = nil
+			if updateBinding && isPresentedBinding.wrappedValue {
+				DispatchQueue.main.async { [weak self] in
+					self?.isPresentedBinding.wrappedValue = false
+				}
+			}
+		}
+	}
+}
+
+extension View {
+	func floatingThemePickerPanel<PanelContent: View>(
+		isPresented: Binding<Bool>,
+		@ViewBuilder content: @escaping () -> PanelContent
+	) -> some View {
+		background(
+			FloatingThemePickerPanelBridge(
+				isPresented: isPresented,
+				panelContent: content
+			)
+		)
+	}
+}
+
+// MARK: - Arc 2D Polar HSL Coordinate Space & Coupled Multi-Stop Rig
+
+struct ThemePolarPoint: Equatable {
+	// Arc's 2D pad sweeps hue clockwise from 12:00:
+	// 12:00 = purple (0.75), 3:00 = red (0.00), 6:00 = lime (0.25), 9:00 = teal (0.50).
+	static let topHueOffset: Double = 0.75
+	static let defaultChromaticSaturation: Double = 0.78
+	static let maxDraggedLightness: Double = 0.97
+
+	var hue: Double
+	var saturation: Double
+	var lightness: Double
+
+	init(hue: Double, saturation: Double, lightness: Double) {
+		self.hue = ThemeColorPoint.wrapHue(hue)
+		self.saturation = min(1.0, max(0.0, saturation))
+		self.lightness = min(1.0, max(0.0, lightness))
+	}
+
+	init(_ rgba: ThemeColorRGBA) {
+		let hsl = SidebarThemePickerPopover.rgbToHSL(rgba)
+		self.init(hue: hsl.hue, saturation: hsl.saturation, lightness: hsl.lightness)
+	}
+
+	var rgba: ThemeColorRGBA {
+		SidebarThemePickerPopover.hslToRGB(hue: hue, saturation: saturation, lightness: lightness)
+	}
+
+	/// Clockwise angle fraction in [0, 1) starting at 12:00 (0.0 = top, 0.25 = right, 0.5 = bottom, 0.75 = left).
+	var clockwiseAngleFraction: Double {
+		ThemeColorPoint.wrapHue(hue - Self.topHueOffset)
+	}
+
+	static func hue(forClockwiseAngleFraction fraction: Double) -> Double {
+		ThemeColorPoint.wrapHue(Self.topHueOffset + fraction)
+	}
+
+	static func maxPadRadius(in size: CGSize) -> Double {
+		max(1.0, Double(min(size.width, size.height)) * SidebarThemePickerPopover.wheelRadiusRatio)
+	}
+
+	func point(in size: CGSize) -> CGPoint {
+		let maxRadius = Self.maxPadRadius(in: size)
+		let radius = min(maxRadius, max(0.0, lightness * maxRadius))
+		let theta = clockwiseAngleFraction * 2.0 * .pi
+		let center = CGPoint(x: size.width / 2, y: size.height / 2)
+		return CGPoint(
+			x: center.x + CGFloat(sin(theta) * radius),
+			y: center.y - CGFloat(cos(theta) * radius)
+		)
+	}
+
+	static func fromPad(
+		point: CGPoint,
+		in size: CGSize,
+		saturation: Double = defaultChromaticSaturation
+	) -> ThemePolarPoint {
+		let center = CGPoint(x: size.width / 2, y: size.height / 2)
+		let dx = Double(point.x - center.x)
+		let dy = Double(point.y - center.y)
+		let maxRadius = maxPadRadius(in: size)
+		let radius = hypot(dx, dy)
+		let lightness = min(1.0, max(0.0, radius / maxRadius))
+		let angleFraction: Double
+		if radius > 0.0001 {
+			angleFraction = ThemeColorPoint.wrapHue(atan2(dx, -dy) / (2.0 * .pi))
+		} else {
+			angleFraction = 0.0
+		}
+		return ThemePolarPoint(
+			hue: hue(forClockwiseAngleFraction: angleFraction),
+			saturation: saturation,
+			lightness: lightness
+		)
+	}
+
+	mutating func move(to point: CGPoint, in size: CGSize) {
+		let center = CGPoint(x: size.width / 2, y: size.height / 2)
+		let dx = Double(point.x - center.x)
+		let dy = Double(point.y - center.y)
+		let maxRadius = Self.maxPadRadius(in: size)
+		let radius = hypot(dx, dy)
+		lightness = min(Self.maxDraggedLightness, max(0.0, radius / maxRadius))
+		if radius > 0.001 {
+			let angleFraction = ThemeColorPoint.wrapHue(atan2(dx, -dy) / (2.0 * .pi))
+			hue = Self.hue(forClockwiseAngleFraction: angleFraction)
+			if saturation < 0.12 && lightness > 0.03 {
+				saturation = Self.defaultChromaticSaturation
+			}
+		}
+	}
+}
+
+struct ThemePolarRig: Equatable {
+	struct DragSnapshot: Equatable {
+		let activeIndex: Int
+		let grabOffset: CGSize
+		let startActiveAngle: Double
+		let startActiveLightness: Double
+		let angleOffsets: [Double]
+		let radiusRatios: [Double]
+	}
+
+	var stops: [ThemePolarPoint]
+	var activeIndex: Int
+	private(set) var dragSnapshot: DragSnapshot?
+
+	init(stops: [ThemePolarPoint], activeIndex: Int = 0) {
+		self.stops = Array(stops.prefix(3))
+		if self.stops.isEmpty {
+			self.activeIndex = 0
+		} else {
+			self.activeIndex = min(max(0, activeIndex), self.stops.count - 1)
+		}
+		self.dragSnapshot = nil
+	}
+
+	init(colors: [ThemeColorRGBA], activeIndex: Int = 0) {
+		self.init(stops: colors.prefix(3).map { ThemePolarPoint($0) }, activeIndex: activeIndex)
+	}
+
+	var colors: [ThemeColorRGBA] {
+		stops.map(\.rgba)
+	}
+
+	func points(in size: CGSize) -> [CGPoint] {
+		stops.map { $0.point(in: size) }
+	}
+
+	func hitHandleIndex(at location: CGPoint, in size: CGSize) -> Int? {
+		guard !stops.isEmpty else { return nil }
+		let centers = points(in: size)
+		if centers.indices.contains(activeIndex),
+		   hypot(location.x - centers[activeIndex].x, location.y - centers[activeIndex].y) <= 21 {
+			return activeIndex
+		}
+		let hitSecondary = centers.indices
+			.filter { $0 != activeIndex && hypot(location.x - centers[$0].x, location.y - centers[$0].y) <= 16 }
+			.min {
+				hypot(location.x - centers[$0].x, location.y - centers[$0].y)
+					< hypot(location.x - centers[$1].x, location.y - centers[$1].y)
+			}
+		return hitSecondary
+	}
+
+	/// Begins a drag at `location`. Clicking/dragging any secondary dot immediately promotes it
+	/// to the active handle and snapshots the constellation for coupled polar rotation & scaling.
+	/// Returns `true` if a secondary stop was promoted to active.
+	@discardableResult
+	mutating func beginDrag(at location: CGPoint, in size: CGSize) -> Bool {
+		if stops.isEmpty {
+			let created = ThemePolarPoint.fromPad(point: location, in: size)
+			stops = [created]
+			activeIndex = 0
+			captureSnapshot(grabOffset: .zero)
+			return false
+		}
+
+		let centers = points(in: size)
+		let hitIndex = hitHandleIndex(at: location, in: size)
+		let previousActive = activeIndex
+		let targetIndex = hitIndex ?? activeIndex
+		activeIndex = targetIndex
+
+		let grabOffset: CGSize
+		if let hitIndex, centers.indices.contains(hitIndex) {
+			grabOffset = CGSize(
+				width: location.x - centers[hitIndex].x,
+				height: location.y - centers[hitIndex].y
+			)
+		} else {
+			grabOffset = .zero
+		}
+
+		captureSnapshot(grabOffset: grabOffset)
+		return hitIndex != nil && targetIndex != previousActive
+	}
+
+	mutating func updateDrag(to location: CGPoint, in size: CGSize) {
+		guard !stops.isEmpty else { return }
+		if dragSnapshot == nil {
+			captureSnapshot(grabOffset: .zero)
+		}
+		guard let snapshot = dragSnapshot, stops.indices.contains(snapshot.activeIndex) else { return }
+
+		let targetPoint = CGPoint(
+			x: location.x - snapshot.grabOffset.width,
+			y: location.y - snapshot.grabOffset.height
+		)
+
+		var activeStop = stops[snapshot.activeIndex]
+		activeStop.move(to: targetPoint, in: size)
+		stops[snapshot.activeIndex] = activeStop
+
+		let newActiveAngle = activeStop.clockwiseAngleFraction
+		let newActiveLightness = activeStop.lightness
+
+		for idx in stops.indices where idx != snapshot.activeIndex {
+			let coupledAngle = ThemeColorPoint.wrapHue(newActiveAngle + snapshot.angleOffsets[idx])
+			let coupledHue = ThemePolarPoint.hue(forClockwiseAngleFraction: coupledAngle)
+			let coupledLightness = min(
+				ThemePolarPoint.maxDraggedLightness,
+				max(0.0, newActiveLightness * snapshot.radiusRatios[idx])
+			)
+			var other = stops[idx]
+			other.hue = coupledHue
+			other.lightness = coupledLightness
+			if other.saturation < 0.12 && coupledLightness > 0.03 {
+				other.saturation = ThemePolarPoint.defaultChromaticSaturation
+			}
+			stops[idx] = other
+		}
+	}
+
+	mutating func endDrag() {
+		dragSnapshot = nil
+	}
+
+	private mutating func captureSnapshot(grabOffset: CGSize) {
+		guard stops.indices.contains(activeIndex) else {
+			dragSnapshot = nil
+			return
+		}
+		let active = stops[activeIndex]
+		let startAngle = active.clockwiseAngleFraction
+		let denomLightness = max(0.05, active.lightness)
+		let angleOffsets = stops.map { stop in
+			ThemeColorPoint.wrapHue(stop.clockwiseAngleFraction - startAngle)
+		}
+		let radiusRatios = stops.map { stop -> Double in
+			if active.lightness < 0.05 && stop.lightness < 0.05 {
+				return 1.0
+			}
+			return stop.lightness / denomLightness
+		}
+		dragSnapshot = DragSnapshot(
+			activeIndex: activeIndex,
+			grabOffset: grabOffset,
+			startActiveAngle: startAngle,
+			startActiveLightness: active.lightness,
+			angleOffsets: angleOffsets,
+			radiusRatios: radiusRatios
+		)
+	}
+
+	var isEvenlySpaced: Bool {
+		guard stops.count >= 2, stops.indices.contains(activeIndex) else { return true }
+		let anchor = stops[activeIndex]
+		let expectedStep = 1.0 / Double(stops.count)
+		let others = stops.indices.filter { $0 != activeIndex }.map { stops[$0] }
+		let sortedOffsets = others
+			.map { ThemeColorPoint.wrapHue($0.clockwiseAngleFraction - anchor.clockwiseAngleFraction) }
+			.sorted()
+		for (slot, offset) in sortedOffsets.enumerated() {
+			let expected = expectedStep * Double(slot + 1)
+			let diff = ThemeColorPoint.wrapHue(offset - expected)
+			if min(diff, 1.0 - diff) > 0.025 {
+				return false
+			}
+		}
+		return others.allSatisfy { abs($0.lightness - anchor.lightness) < 0.03 }
+	}
+
+	mutating func addStop(fallbackLightness: Double = 0.52) {
+		guard stops.count < 3 else { return }
+		if stops.isEmpty {
+			stops = [ThemePolarPoint(ThemeColorRGBA(red: 0.14, green: 0.84, blue: 0.56))]
+			activeIndex = 0
+			return
+		}
+
+		let anchor = stops[activeIndex]
+		let seedSaturation = anchor.saturation < 0.12 ? ThemePolarPoint.defaultChromaticSaturation : anchor.saturation
+		let seedLightness = (anchor.lightness < 0.12 || anchor.lightness > 0.94)
+			? fallbackLightness
+			: anchor.lightness
+
+		if stops.count == 1 {
+			let oppositeAngle = ThemeColorPoint.wrapHue(anchor.clockwiseAngleFraction + 0.5)
+			stops.append(
+				ThemePolarPoint(
+					hue: ThemePolarPoint.hue(forClockwiseAngleFraction: oppositeAngle),
+					saturation: seedSaturation,
+					lightness: seedLightness
+				)
+			)
+			return
+		}
+
+		if isEvenlySpaced {
+			let otherIdx = stops.indices.first { $0 != activeIndex }!
+			let angle1 = ThemeColorPoint.wrapHue(anchor.clockwiseAngleFraction + 1.0 / 3.0)
+			let angle2 = ThemeColorPoint.wrapHue(anchor.clockwiseAngleFraction + 2.0 / 3.0)
+			stops[otherIdx].hue = ThemePolarPoint.hue(forClockwiseAngleFraction: angle1)
+			stops[otherIdx].lightness = seedLightness
+			stops.append(
+				ThemePolarPoint(
+					hue: ThemePolarPoint.hue(forClockwiseAngleFraction: angle2),
+					saturation: seedSaturation,
+					lightness: seedLightness
+				)
+			)
+			return
+		}
+
+		let otherIdx = stops.indices.first { $0 != activeIndex }!
+		let existingOffset = ThemeColorPoint.wrapHue(
+			stops[otherIdx].clockwiseAngleFraction - anchor.clockwiseAngleFraction
+		)
+		let bisectOffset = existingOffset >= 0.5 ? (existingOffset / 2.0) : ((existingOffset + 1.0) / 2.0)
+		let newAngle = ThemeColorPoint.wrapHue(anchor.clockwiseAngleFraction + bisectOffset)
+		stops.append(
+			ThemePolarPoint(
+				hue: ThemePolarPoint.hue(forClockwiseAngleFraction: newAngle),
+				saturation: seedSaturation,
+				lightness: seedLightness
+			)
+		)
+	}
+
+	func removalIndex() -> Int {
+		guard stops.count > 1 else { return 0 }
+		if let lastNonActive = stops.indices.last(where: { $0 != activeIndex }) {
+			return lastNonActive
+		}
+		return stops.count - 1
+	}
+
+	mutating func removeStop(at index: Int, closeUpEven: Bool) {
+		guard stops.indices.contains(index) else { return }
+		let wasEven = isEvenlySpaced
+		stops.remove(at: index)
+		if stops.isEmpty {
+			activeIndex = 0
+			dragSnapshot = nil
+			return
+		}
+		if activeIndex == index {
+			activeIndex = min(index, stops.count - 1)
+		} else if index < activeIndex {
+			activeIndex -= 1
+		}
+		if closeUpEven && wasEven && stops.count == 2 {
+			rebalanceEvenly()
+		}
+		dragSnapshot = nil
+	}
+
+	mutating func rebalanceEvenly() {
+		guard stops.count == 2, stops.indices.contains(activeIndex) else { return }
+		let anchor = stops[activeIndex]
+		let otherIdx = activeIndex == 0 ? 1 : 0
+		let oppositeAngle = ThemeColorPoint.wrapHue(anchor.clockwiseAngleFraction + 0.5)
+		stops[otherIdx].hue = ThemePolarPoint.hue(forClockwiseAngleFraction: oppositeAngle)
+		stops[otherIdx].lightness = anchor.lightness
+	}
+}
+
+// MARK: - Linked Multi-Stop Harmony Model (Public Contract Compatibility)
 
 struct ThemeColorPoint: Equatable {
 	var hue: Double
@@ -822,26 +1447,16 @@ struct ThemeColorPoint: Equatable {
 	}
 
 	func point(in size: CGSize) -> CGPoint {
-		let maxRadius = max(1.0, Double(min(size.width, size.height)) * SidebarThemePickerPopover.wheelRadiusRatio)
-		let radius = min(maxRadius, max(0.0, saturation * maxRadius))
-		let radians = hue * 2.0 * .pi
-		let center = CGPoint(x: size.width / 2, y: size.height / 2)
-		return CGPoint(
-			x: center.x + CGFloat(cos(radians) * radius),
-			y: center.y - CGFloat(sin(radians) * radius)
-		)
+		ThemePolarPoint(rgba).point(in: size)
 	}
 
 	mutating func move(to point: CGPoint, in size: CGSize) {
-		let center = CGPoint(x: size.width / 2, y: size.height / 2)
-		let dx = Double(point.x - center.x)
-		let dy = Double(center.y - point.y)
-		let maxRadius = max(1.0, Double(min(size.width, size.height)) * SidebarThemePickerPopover.wheelRadiusRatio)
-		let radius = hypot(dx, dy)
-		saturation = min(1.0, max(0.0, radius / maxRadius))
-		if radius > 0.001 {
-			hue = Self.wrapHue(atan2(dy, dx) / (2.0 * .pi))
-		}
+		var polar = ThemePolarPoint(rgba)
+		polar.move(to: point, in: size)
+		let hsb = SidebarThemePickerPopover.rgbToHSB(polar.rgba)
+		hue = hsb.hue
+		saturation = hsb.saturation
+		brightness = hsb.brightness
 	}
 }
 
@@ -986,110 +1601,37 @@ struct ThemeHarmony: Equatable {
 	}
 }
 
-private struct ThemeGrab: Equatable {
-	enum Handle: Equatable {
-		case primary
-		case secondary(Int)
-	}
+// MARK: - Subtle Monochrome Neutral Micro-Dot Paper Grid
 
-	let handle: Handle
-	let offset: CGSize
-
-	init(handle: Handle, offset: CGSize) {
-		self.handle = handle
-		self.offset = offset
-	}
-
-	static func hit(at point: CGPoint, primary: CGPoint, secondaries: [CGPoint]) -> Handle? {
-		if hypot(point.x - primary.x, point.y - primary.y) <= 20 {
-			return .primary
-		}
-		let hitSecondary = secondaries.indices
-			.filter { hypot(point.x - secondaries[$0].x, point.y - secondaries[$0].y) <= 15 }
-			.min {
-				hypot(point.x - secondaries[$0].x, point.y - secondaries[$0].y)
-					< hypot(point.x - secondaries[$1].x, point.y - secondaries[$1].y)
-			}
-		return hitSecondary.map { .secondary($0) }
-	}
-
-	init(at point: CGPoint, primary: CGPoint, secondaries: [CGPoint]) {
-		let hitHandle = Self.hit(at: point, primary: primary, secondaries: secondaries)
-		self.handle = hitHandle ?? .primary
-		if let hitHandle {
-			let center: CGPoint
-			switch hitHandle {
-			case .primary:
-				center = primary
-			case .secondary(let index):
-				center = secondaries[index]
-			}
-			self.offset = CGSize(width: point.x - center.x, height: point.y - center.y)
-		} else {
-			self.offset = .zero
-		}
-	}
-}
-
-// MARK: - Colored Lens-Magnified Dot Field
-
-private struct ColoredLensDotField: View, Equatable {
-	let lensCenter: CGPoint?
-	let secondaryLensCenters: [CGPoint]
-	let activeBrightness: Double
-	let isEmpty: Bool
-	let isDarkScheme: Bool
+private struct MonochromePaperDotGrid: View, Equatable {
+	let isDark: Bool
 
 	var body: some View {
 		Canvas { context, size in
-			let pitch: CGFloat = 10.0
-			let center = CGPoint(x: size.width / 2, y: size.height / 2)
-			let maxRadius = max(1.0, Double(min(size.width, size.height)) * SidebarThemePickerPopover.wheelRadiusRatio)
-			let displayBrightness = min(0.94, max(0.56, activeBrightness))
-			let baseAlpha = isEmpty ? (isDarkScheme ? 0.42 : 0.48) : (isDarkScheme ? 0.86 : 0.90)
+			let pitch: CGFloat = 4.8
+			let dotRadius: CGFloat = 0.65
+			let dotColor = isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.12)
+			let startX = pitch / 2
+			let startY = pitch / 2
 
-			var x = pitch / 2
-			while x < size.width {
-				let dx = Double(x - center.x)
-				var y = pitch / 2
-				while y < size.height {
-					let dy = Double(center.y - y)
-					let dist = hypot(dx, dy)
-					let saturation = min(1.0, max(0.0, dist / maxRadius))
-					var hue = atan2(dy, dx) / (2.0 * .pi)
-					if hue < 0.0 { hue += 1.0 }
-
-					let rgb = SidebarThemePickerPopover.hsbToRGB(
-						hue: hue,
-						saturation: saturation,
-						brightness: displayBrightness
+			var path = Path()
+			var y = startY
+			while y < size.height {
+				var x = startX
+				while x < size.width {
+					path.addEllipse(
+						in: CGRect(
+							x: x - dotRadius,
+							y: y - dotRadius,
+							width: dotRadius * 2,
+							height: dotRadius * 2
+						)
 					)
-
-					var swell: CGFloat = 0
-					if let lensCenter {
-						let near = hypot(x - lensCenter.x, y - lensCenter.y)
-						swell = max(swell, 2.25 * exp(-(near * near) / (2 * 24 * 24)))
-					}
-					for sec in secondaryLensCenters {
-						let near = hypot(x - sec.x, y - sec.y)
-						swell = max(swell, 1.15 * exp(-(near * near) / (2 * 18 * 18)))
-					}
-
-					let radius = 1.55 + swell
-					let rect = CGRect(
-						x: x - radius,
-						y: y - radius,
-						width: radius * 2,
-						height: radius * 2
-					)
-					context.fill(
-						Path(ellipseIn: rect),
-						with: .color(Color(red: rgb.red, green: rgb.green, blue: rgb.blue).opacity(baseAlpha))
-					)
-					y += pitch
+					x += pitch
 				}
-				x += pitch
+				y += pitch
 			}
+			context.fill(path, with: .color(dotColor))
 		}
 		.allowsHitTesting(false)
 		.accessibilityHidden(true)
@@ -1162,19 +1704,9 @@ enum ThemePresetCatalog {
 			"Muted",
 			["4E3A5A", "693558", "8F4042", "B16D40", "D7B35D", "CDCCA4", "7AA982", "226149", "26456B"]
 		),
-		ThemePresetPage(
-			name: "Grays",
-			presets: [
-				.defaultTheme,
-				ThemePreset(hex: "E5E5E5"),
-				ThemePreset(hex: "CCCCCC"),
-				ThemePreset(hex: "B2B2B2"),
-				ThemePreset(hex: "808080"),
-				ThemePreset(hex: "666666"),
-				ThemePreset(hex: "333333"),
-				ThemePreset(hex: "1A1A1A"),
-				ThemePreset(hex: "000000")
-			]
+		flatPage(
+			"Grays",
+			["FFFFFF", "E5E5E5", "CCCCCC", "B2B2B2", "808080", "666666", "333333", "1A1A1A", "000000"]
 		)
 	]
 
@@ -1195,19 +1727,29 @@ enum ThemePresetCatalog {
 		if theme.style == .default || theme.colors.isEmpty {
 			return 0
 		}
+		var bestPage: Int?
+		var bestError = Double.greatestFiniteMagnitude
 		for (pageIndex, page) in pages.enumerated() {
 			for preset in page.presets where !preset.isDefault {
 				let presetColors = [preset.primary] + preset.secondaries
 				guard presetColors.count == theme.colors.count else { continue }
-				let matches = zip(presetColors, theme.colors).allSatisfy { a, b in
-					abs(a.red - b.red) < 0.02
-						&& abs(a.green - b.green) < 0.02
-						&& abs(a.blue - b.blue) < 0.02
+				var maxChannelDiff = 0.0
+				var totalDiff = 0.0
+				for (a, b) in zip(presetColors, theme.colors) {
+					let dr = abs(a.red - b.red)
+					let dg = abs(a.green - b.green)
+					let db = abs(a.blue - b.blue)
+					maxChannelDiff = max(maxChannelDiff, max(dr, max(dg, db)))
+					totalDiff += dr + dg + db
 				}
-				if matches {
-					return pageIndex
+				if maxChannelDiff < 0.02 && totalDiff < bestError {
+					bestError = totalDiff
+					bestPage = pageIndex
 				}
 			}
+		}
+		if let bestPage {
+			return bestPage
 		}
 		return theme.colors.count > 1 ? 1 : 0
 	}
@@ -1215,20 +1757,27 @@ enum ThemePresetCatalog {
 
 private struct ThemePresetStrip: View {
 	@Binding var page: Int
+	let isDark: Bool
 	var onSelectPreset: (ThemePreset) -> Void
 	var onSelectDefault: () -> Void
 
-	private static let dotSize: CGFloat = 21
-	private static let dotGap: CGFloat = 5
-	private static let chevronWidth: CGFloat = 20
-	private static let pageSlideSpring = Animation.spring(response: 0.32, dampingFraction: 1.0)
+	@State private var hoveredChevronDelta: Int?
+
+	private static let dotSize: CGFloat = 20
+	private static let dotGap: CGFloat = 4.5
+	private static let chevronWidth: CGFloat = 22
+	private static let pageSlideSpring = Animation.spring(response: 0.30, dampingFraction: 0.92)
+
+	private var ink: Color {
+		isDark ? .white : .black
+	}
 
 	var body: some View {
 		GeometryReader { proxy in
 			let totalWidth = max(1, proxy.size.width)
 			let trackWidth = max(1, totalWidth - Self.chevronWidth * 2)
 			let clampedPage = min(max(0, page), ThemePresetCatalog.pages.count - 1)
-			let fadeRatio = min(0.08, 4.0 / trackWidth)
+			let fadeRatio = min(0.06, 4.0 / trackWidth)
 
 			HStack(spacing: 0) {
 				chevronButton(delta: -1, clampedPage: clampedPage)
@@ -1278,6 +1827,7 @@ private struct ThemePresetStrip: View {
 	private func chevronButton(delta: Int, clampedPage: Int) -> some View {
 		let targetPage = clampedPage + delta
 		let canStep = ThemePresetCatalog.pages.indices.contains(targetPage)
+		let isHovered = canStep && hoveredChevronDelta == delta
 		return Button {
 			guard canStep else { return }
 			withAnimation(Self.pageSlideSpring) {
@@ -1286,13 +1836,24 @@ private struct ThemePresetStrip: View {
 		} label: {
 			Image(systemName: delta < 0 ? "chevron.left" : "chevron.right")
 				.font(.system(size: 11.5, weight: .semibold))
-				.foregroundColor(canStep ? .secondary : .secondary.opacity(0.28))
+				.foregroundColor(ink.opacity(canStep ? 0.68 : 0.24))
 				.frame(width: Self.chevronWidth, height: 24)
-				.contentShape(Rectangle())
+				.background(
+					RoundedRectangle(cornerRadius: 6, style: .continuous)
+						.fill(ink.opacity(isHovered ? (isDark ? 0.14 : 0.08) : 0.0))
+				)
+				.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
 		}
 		.buttonStyle(.plain)
 		.focusable(false)
 		.disabled(!canStep)
+		.onHover { hovering in
+			if hovering {
+				hoveredChevronDelta = delta
+			} else if hoveredChevronDelta == delta {
+				hoveredChevronDelta = nil
+			}
+		}
 		.accessibilityLabel(Text(delta < 0 ? "Previous Color Presets" : "Next Color Presets"))
 	}
 
@@ -1304,44 +1865,24 @@ private struct ThemePresetStrip: View {
 				onSelectPreset(preset)
 			}
 		} label: {
-			if preset.isDefault {
-				Circle()
-					.fill(
-						LinearGradient(
-							stops: [
-								.init(color: .white, location: 0.5),
-								.init(color: Color(white: 0.12), location: 0.5)
-							],
-							startPoint: .topLeading,
-							endPoint: .bottomTrailing
-						)
-					)
-					.frame(width: Self.dotSize, height: Self.dotSize)
-					.overlay(
-						Circle()
-							.strokeBorder(Color.primary.opacity(0.18), lineWidth: 1.0)
-					)
-					.contentShape(Circle())
-			} else {
-				let main = Color(red: preset.primary.red, green: preset.primary.green, blue: preset.primary.blue)
-				let stops = [main] + preset.secondaries.reversed().map {
-					Color(red: $0.red, green: $0.green, blue: $0.blue)
-				}
-				Circle()
-					.fill(
-						LinearGradient(
-							colors: stops.count == 1 ? [main, main] : stops,
-							startPoint: .topLeading,
-							endPoint: .bottomTrailing
-						)
-					)
-					.frame(width: Self.dotSize, height: Self.dotSize)
-					.overlay(
-						Circle()
-							.strokeBorder(Color.black.opacity(0.12), lineWidth: 1.0)
-					)
-					.contentShape(Circle())
+			let main = Color(red: preset.primary.red, green: preset.primary.green, blue: preset.primary.blue)
+			let stops = [main] + preset.secondaries.reversed().map {
+				Color(red: $0.red, green: $0.green, blue: $0.blue)
 			}
+			Circle()
+				.fill(
+					LinearGradient(
+						colors: stops.count == 1 ? [main, main] : stops,
+						startPoint: .topLeading,
+						endPoint: .bottomTrailing
+					)
+				)
+				.frame(width: Self.dotSize, height: Self.dotSize)
+				.overlay(
+					Circle()
+						.strokeBorder(Color.black.opacity(isDark ? 0.20 : 0.14), lineWidth: 1.0)
+				)
+				.contentShape(Circle())
 		}
 		.buttonStyle(.plain)
 		.focusable(false)
@@ -1352,65 +1893,117 @@ private struct ThemePresetStrip: View {
 
 // MARK: - Wavy Intensity Slider & Rotary Grain Dial
 
-private struct WavyIntensitySlider: View {
+struct WavyIntensitySlider: View {
 	@Binding var value: Double
+	var isDark: Bool = false
+
+	@State private var isHovering = false
+	@State private var isDragging = false
+
+	static let maxWaveAmplitude: CGFloat = 8.0
+	static let waveHalfCycles: CGFloat = 11.0
+
+	static func waveAmplitude(for value: Double) -> CGFloat {
+		let clamped = min(1.0, max(0.0, value))
+		return CGFloat(clamped) * maxWaveAmplitude
+	}
+
+	private var ink: Color {
+		isDark ? .white : .black
+	}
 
 	var body: some View {
 		GeometryReader { proxy in
 			let width = max(1, proxy.size.width)
 			let height = proxy.size.height
-			let thumbWidth: CGFloat = 16
+			let thumbWidth: CGFloat = 15
+			let thumbHeight: CGFloat = min(38, max(30, height - 4))
 			let trackPadding = thumbWidth / 2
 			let usableWidth = max(1, width - thumbWidth)
-			let thumbX = trackPadding + CGFloat(min(1, max(0, value))) * usableWidth
+			let clampedValue = min(1.0, max(0.0, value))
+			let thumbX = trackPadding + CGFloat(clampedValue) * usableWidth
+			let amplitude = Self.waveAmplitude(for: clampedValue)
 
 			ZStack(alignment: .leading) {
+				Capsule(style: .continuous)
+					.fill(ink.opacity(isDark ? 0.15 : 0.08))
+					.frame(width: usableWidth + 8, height: 8.5)
+					.position(x: width / 2, y: height / 2)
+
 				Canvas { context, size in
 					let midY = size.height / 2
 					var inactivePath = Path()
 					var activePath = Path()
-					let samples = Int(max(24, usableWidth))
-					for step in 0...samples {
-						let t = CGFloat(step) / CGFloat(samples)
-						let x = trackPadding + t * usableWidth
-						let wave = sin(t * .pi * 11.0) * 7.5
-						let pt = CGPoint(x: x, y: midY + wave)
-						if step == 0 {
-							inactivePath.move(to: pt)
-							activePath.move(to: pt)
-						} else {
-							inactivePath.addLine(to: pt)
-							if t <= CGFloat(value) {
-								activePath.addLine(to: pt)
+					if amplitude <= 0.001 {
+						let start = CGPoint(x: trackPadding, y: midY)
+						let end = CGPoint(x: trackPadding + usableWidth, y: midY)
+						inactivePath.move(to: start)
+						inactivePath.addLine(to: end)
+					} else {
+						let samples = Int(max(48, usableWidth * 1.5))
+						for step in 0...samples {
+							let t = CGFloat(step) / CGFloat(samples)
+							let x = trackPadding + t * usableWidth
+							let wave = sin(t * .pi * Self.waveHalfCycles) * amplitude
+							let pt = CGPoint(x: x, y: midY - wave)
+							if step == 0 {
+								inactivePath.move(to: pt)
+								activePath.move(to: pt)
+							} else {
+								inactivePath.addLine(to: pt)
+								if t <= CGFloat(clampedValue) {
+									activePath.addLine(to: pt)
+								}
 							}
 						}
 					}
 					context.stroke(
 						inactivePath,
-						with: .color(Color.primary.opacity(0.18)),
+						with: .color(ink.opacity(isDark ? 0.24 : 0.18)),
 						style: StrokeStyle(lineWidth: 2.75, lineCap: .round, lineJoin: .round)
 					)
-					context.stroke(
-						activePath,
-						with: .color(Color.primary.opacity(0.50)),
-						style: StrokeStyle(lineWidth: 2.75, lineCap: .round, lineJoin: .round)
-					)
+					if clampedValue > 0.001 {
+						context.stroke(
+							activePath,
+							with: .color(ink.opacity(isDark ? 0.68 : 0.46)),
+							style: StrokeStyle(lineWidth: 2.75, lineCap: .round, lineJoin: .round)
+						)
+					}
 				}
 
-				RoundedRectangle(cornerRadius: 8)
+				Capsule(style: .continuous)
 					.fill(Color.white)
-					.frame(width: thumbWidth, height: height)
-					.shadow(color: Color.black.opacity(0.18), radius: 3, x: 0, y: 1)
+					.frame(width: thumbWidth, height: thumbHeight)
+					.shadow(color: Color.black.opacity(0.18), radius: 3, x: 0, y: 1.5)
 					.position(x: thumbX, y: height / 2)
 			}
 			.contentShape(Rectangle())
+			.onHover { hovering in
+				isHovering = hovering
+				syncCursor()
+			}
 			.gesture(
 				DragGesture(minimumDistance: 0)
 					.onChanged { drag in
+						if !isDragging {
+							isDragging = true
+							syncCursor()
+						}
 						let normalized = (drag.location.x - trackPadding) / usableWidth
 						value = Double(min(1, max(0, normalized)))
 					}
+					.onEnded { _ in
+						isDragging = false
+						syncCursor()
+					}
 			)
+			.onDisappear {
+				if isHovering || isDragging {
+					isHovering = false
+					isDragging = false
+					NSCursor.arrow.set()
+				}
+			}
 		}
 		.accessibilityRepresentation {
 			Slider(value: $value, in: 0...1) {
@@ -1420,68 +2013,183 @@ private struct WavyIntensitySlider: View {
 		.accessibilityLabel(Text("Theme Intensity"))
 		.accessibilityValue(Text("\(Int((min(1, max(0, value)) * 100).rounded()))%"))
 	}
+
+	private func syncCursor() {
+		if isDragging {
+			NSCursor.closedHand.set()
+		} else if isHovering {
+			NSCursor.openHand.set()
+		} else {
+			NSCursor.arrow.set()
+		}
+	}
 }
 
-private struct RotaryGrainDial: View {
+struct RotaryGrainDial: View {
 	@Binding var value: Double
-	private let maxNoise: Double = 0.15
+	var isDark: Bool = false
+
+	@State private var isHovering = false
+	@State private var isDragging = false
+
+	static let maxNoise: Double = 0.15
+	static let dotCount: Int = 18
+	static let minDotRadius: CGFloat = 1.1
+	static let maxDotRadius: CGFloat = 2.15
+
+	static func dotRadius(at index: Int) -> CGFloat {
+		guard dotCount > 1 else { return minDotRadius }
+		let clampedIndex = min(max(0, index), dotCount - 1)
+		let t = CGFloat(clampedIndex) / CGFloat(dotCount - 1)
+		return minDotRadius + (maxDotRadius - minDotRadius) * t
+	}
+
+	static func isDotActive(at index: Int, normalizedValue: Double) -> Bool {
+		let clamped = min(1.0, max(0.0, normalizedValue))
+		guard clamped > 0.001, dotCount > 0 else { return false }
+		let dotFraction = Double(index) / Double(dotCount)
+		return dotFraction <= clamped
+	}
+
+	static func previewDiscOpacity(for normalizedValue: Double) -> Double {
+		let clamped = min(1.0, max(0.0, normalizedValue))
+		return clamped <= 0.001 ? 0.0 : (0.06 + 0.22 * clamped)
+	}
+
+	/// Prevents unintended full-turn wrap jumps when dragging slightly past the 12:00 detent.
+	static func updatedNormalizedValue(from current: Double, angleFraction: Double) -> Double {
+		let cur = min(1.0, max(0.0, current))
+		let next = min(1.0, max(0.0, angleFraction))
+		if cur > 0.78 && next < 0.22 {
+			return 1.0
+		}
+		if cur < 0.22 && next > 0.78 {
+			return 0.0
+		}
+		return next
+	}
+
+	private var ink: Color {
+		isDark ? .white : .black
+	}
 
 	var body: some View {
 		GeometryReader { proxy in
 			let size = proxy.size
 			let center = CGPoint(x: size.width / 2, y: size.height / 2)
-			let outerRadius = min(size.width, size.height) / 2 - 2.5
-			let normalized = min(1.0, max(0.0, value / maxNoise))
+			let outerRadius = min(size.width, size.height) / 2 - 3.0
+			let discDiameter = outerRadius * 1.18
+			let normalized = min(1.0, max(0.0, value / Self.maxNoise))
 			let angle = -CGFloat.pi / 2 + CGFloat(normalized) * 2 * .pi
-			let knobX = center.x + cos(angle) * (outerRadius - 2)
-			let knobY = center.y + sin(angle) * (outerRadius - 2)
+			let knobX = center.x + cos(angle) * (outerRadius - 1.5)
+			let knobY = center.y + sin(angle) * (outerRadius - 1.5)
+			let discOpacity = Self.previewDiscOpacity(for: normalized)
 
 			ZStack {
 				Canvas { context, _ in
-					let dots = 24
-					for i in 0..<dots {
-						let theta = -CGFloat.pi / 2 + (CGFloat(i) / CGFloat(dots)) * 2 * .pi
+					for i in 0..<Self.dotCount {
+						let theta = -CGFloat.pi / 2 + (CGFloat(i) / CGFloat(Self.dotCount)) * 2 * .pi
 						let dx = center.x + cos(theta) * outerRadius
 						let dy = center.y + sin(theta) * outerRadius
-						let active = Double(i) / Double(dots) <= normalized
-						let rect = CGRect(x: dx - 1.5, y: dy - 1.5, width: 3.0, height: 3.0)
+						let r = Self.dotRadius(at: i)
+						let active = Self.isDotActive(at: i, normalizedValue: normalized)
+						let rect = CGRect(x: dx - r, y: dy - r, width: r * 2, height: r * 2)
 						context.fill(
 							Path(ellipseIn: rect),
-							with: .color(Color.primary.opacity(active ? 0.48 : 0.16))
+							with: .color(
+								ink.opacity(
+									active
+										? (isDark ? 0.76 : 0.56)
+										: (isDark ? 0.24 : 0.18)
+								)
+							)
 						)
 					}
 				}
 
-				Circle()
-					.strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
-					.frame(width: outerRadius * 1.15, height: outerRadius * 1.15)
+				ZStack {
+					if discOpacity > 0.001 {
+						Circle()
+							.fill(
+								isDark
+									? Color.black.opacity(0.18 + 0.16 * normalized)
+									: Color.black.opacity(0.06 + 0.16 * normalized)
+							)
 
-				Capsule()
+						Image(nsImage: BrowserAppearance.noiseTileImage)
+							.resizable(resizingMode: .tile)
+							.opacity(discOpacity)
+							.clipShape(Circle())
+					}
+
+					Circle()
+						.strokeBorder(
+							ink.opacity(normalized > 0.001 ? 0.22 : 0.18),
+							lineWidth: 1.0
+						)
+				}
+				.frame(width: discDiameter, height: discDiameter)
+				.allowsHitTesting(false)
+
+				Capsule(style: .continuous)
 					.fill(Color.white)
 					.frame(width: 5.5, height: 11)
 					.rotationEffect(.radians(Double(angle + .pi / 2)))
-					.shadow(color: Color.black.opacity(0.18), radius: 2, x: 0, y: 1)
+					.shadow(color: Color.black.opacity(0.22), radius: 2, x: 0, y: 1)
 					.position(x: knobX, y: knobY)
 			}
 			.contentShape(Circle())
+			.onHover { hovering in
+				isHovering = hovering
+				syncCursor()
+			}
 			.gesture(
 				DragGesture(minimumDistance: 0)
 					.onChanged { drag in
+						let wasDragging = isDragging
+						if !isDragging {
+							isDragging = true
+							syncCursor()
+						}
 						let dx = drag.location.x - center.x
 						let dy = drag.location.y - center.y
 						var theta = atan2(dy, dx) + .pi / 2
 						if theta < 0 { theta += 2 * .pi }
-						let fraction = min(1.0, max(0.0, Double(theta / (2 * .pi))))
-						value = fraction * maxNoise
+						let angleFraction = min(1.0, max(0.0, Double(theta / (2 * .pi))))
+						let nextNormalized = wasDragging
+							? Self.updatedNormalizedValue(from: normalized, angleFraction: angleFraction)
+							: angleFraction
+						value = nextNormalized * Self.maxNoise
+					}
+					.onEnded { _ in
+						isDragging = false
+						syncCursor()
 					}
 			)
+			.onDisappear {
+				if isHovering || isDragging {
+					isHovering = false
+					isDragging = false
+					NSCursor.arrow.set()
+				}
+			}
 		}
 		.accessibilityRepresentation {
-			Slider(value: $value, in: 0...maxNoise) {
+			Slider(value: $value, in: 0...Self.maxNoise) {
 				Text("Theme Grain")
 			}
 		}
 		.accessibilityLabel(Text("Theme Grain"))
-		.accessibilityValue(Text("\(Int((min(1, max(0, value / maxNoise)) * 100).rounded()))%"))
+		.accessibilityValue(Text("\(Int((min(1, max(0, value / Self.maxNoise)) * 100).rounded()))%"))
+	}
+
+	private func syncCursor() {
+		if isDragging {
+			NSCursor.closedHand.set()
+		} else if isHovering {
+			NSCursor.openHand.set()
+		} else {
+			NSCursor.arrow.set()
+		}
 	}
 }

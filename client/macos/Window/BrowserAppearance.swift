@@ -241,19 +241,36 @@ enum BrowserAppearance {
 			for: theme,
 			effectiveAppearance: effectiveAppearance
 		)
+		let clampedIntensity = CGFloat(min(1.0, max(0.0, theme.intensityFactor)))
 		if theme.style != .default, !theme.colors.isEmpty {
-			let paperBase: (r: CGFloat, g: CGFloat, b: CGFloat) = usesLightInk
-				? (0.14, 0.14, 0.17)
-				: (0.975, 0.975, 0.985)
-			let blendWeight: CGFloat = usesLightInk ? 0.24 : 0.14
-			let alpha: CGFloat = usesLightInk
-				? (theme.isVibrant ? 0.46 : 0.72)
-				: (theme.isVibrant ? 0.84 : 0.93)
+			if usesLightInk {
+				// Cohesive dark-mode tinted stage veil: blend theme chroma richly into a soft
+				// dark-lifted base so the empty canvas glows with the Space's hue and grain
+				// rather than collapsing to flat neutral charcoal.
+				let darkBase: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.18, 0.18, 0.20)
+				let themeWeight: CGFloat = 0.38 + 0.30 * clampedIntensity
+				let lift: CGFloat = 0.055
+				let alpha: CGFloat = theme.isVibrant ? 0.38 : 0.64
+				let tinted = theme.colors.map { rgba in
+					let tr = CGFloat(min(1, max(0, rgba.red)))
+					let tg = CGFloat(min(1, max(0, rgba.green)))
+					let tb = CGFloat(min(1, max(0, rgba.blue)))
+					let r = min(1, max(0, darkBase.r * (1 - themeWeight) + tr * themeWeight + lift))
+					let g = min(1, max(0, darkBase.g * (1 - themeWeight) + tg * themeWeight + lift))
+					let b = min(1, max(0, darkBase.b * (1 - themeWeight) + tb * themeWeight + lift))
+					return NSColor(srgbRed: r, green: g, blue: b, alpha: alpha).cgColor
+				}
+				return tinted.count == 1 ? [tinted[0], tinted[0]] : tinted
+			}
+
+			let paperBase: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.975, 0.975, 0.982)
+			let themeWeight: CGFloat = 0.04 + 0.14 * clampedIntensity
+			let alpha: CGFloat = theme.isVibrant ? 0.84 : 0.93
 			let tinted = theme.colors.map { rgba in
 				NSColor(
-					srgbRed: paperBase.r * (1 - blendWeight) + CGFloat(min(1, max(0, rgba.red))) * blendWeight,
-					green: paperBase.g * (1 - blendWeight) + CGFloat(min(1, max(0, rgba.green))) * blendWeight,
-					blue: paperBase.b * (1 - blendWeight) + CGFloat(min(1, max(0, rgba.blue))) * blendWeight,
+					srgbRed: paperBase.r * (1 - themeWeight) + CGFloat(min(1, max(0, rgba.red))) * themeWeight,
+					green: paperBase.g * (1 - themeWeight) + CGFloat(min(1, max(0, rgba.green))) * themeWeight,
+					blue: paperBase.b * (1 - themeWeight) + CGFloat(min(1, max(0, rgba.blue))) * themeWeight,
 					alpha: alpha
 				).cgColor
 			}
@@ -263,6 +280,68 @@ enum BrowserAppearance {
 			? NSColor(srgbRed: 0.20, green: 0.20, blue: 0.23, alpha: 0.42).cgColor
 			: NSColor(srgbRed: 0.98, green: 0.98, blue: 0.99, alpha: 0.78).cgColor
 		return [solid, solid]
+	}
+
+	static func themePickerSurfaceColors(
+		for theme: SpaceTheme,
+		isDark: Bool
+	) -> [ThemeColorRGBA] {
+		let clampedIntensity = min(1.0, max(0.0, theme.intensityFactor))
+		if theme.style == .default || theme.colors.isEmpty {
+			let neutral = isDark
+				? ThemeColorRGBA(red: 0.20, green: 0.20, blue: 0.23, alpha: 1.0)
+				: ThemeColorRGBA(red: 0.96, green: 0.955, blue: 0.95, alpha: 1.0)
+			return [neutral, neutral]
+		}
+
+		if isDark {
+			let darkBase = (r: 0.22, g: 0.215, b: 0.23)
+			let themeWeight = 0.22 + 0.72 * clampedIntensity
+			let stops = theme.colors.map { rgba -> ThemeColorRGBA in
+				let tr = min(1.0, max(0.0, rgba.red))
+				let tg = min(1.0, max(0.0, rgba.green))
+				let tb = min(1.0, max(0.0, rgba.blue))
+				let lum = relativeLuminance(r: tr, g: tg, b: tb)
+				// Lift deep dark colors into a luminous dark-tinted surface (matching Arc's
+				// dark theme panel) while capping bright pastels so white icons remain crisp.
+				var sr = tr * 0.56 + 0.30
+				var sg = tg * 0.56 + 0.30
+				var sb = tb * 0.56 + 0.30
+				if lum > 0.35 {
+					let darken = 0.56 / max(0.56, max(sr, max(sg, sb)))
+					sr *= darken
+					sg *= darken
+					sb *= darken
+				}
+				return ThemeColorRGBA(
+					red: min(0.68, max(0.12, darkBase.r * (1.0 - themeWeight) + sr * themeWeight)),
+					green: min(0.68, max(0.12, darkBase.g * (1.0 - themeWeight) + sg * themeWeight)),
+					blue: min(0.68, max(0.12, darkBase.b * (1.0 - themeWeight) + sb * themeWeight)),
+					alpha: 1.0
+				)
+			}
+			return stops.count == 1 ? [stops[0], stops[0]] : stops
+		}
+
+		let lightBase = (r: 0.985, g: 0.976, b: 0.972)
+		let themeWeight = 0.04 + 0.16 * clampedIntensity
+		let stops = theme.colors.map { rgba in
+			let tr = min(1.0, max(0.0, rgba.red))
+			let tg = min(1.0, max(0.0, rgba.green))
+			let tb = min(1.0, max(0.0, rgba.blue))
+			// Softly brighten deep colors in Light mode so burgundy tints to warm blush-rose
+			// rather than turning muddy gray-taupe.
+			let sr = min(1.0, tr * 0.72 + 0.28)
+			let sg = min(1.0, tg * 0.72 + 0.28)
+			let sb = min(1.0, tb * 0.72 + 0.28)
+			return ThemeColorRGBA(
+				red: min(1.0, max(0.0, lightBase.r * (1.0 - themeWeight) + sr * themeWeight)),
+				green: min(1.0, max(0.0, lightBase.g * (1.0 - themeWeight) + sg * themeWeight)),
+				blue: min(1.0, max(0.0, lightBase.b * (1.0 - themeWeight) + sb * themeWeight)),
+				alpha: 1.0
+			)
+		}
+		return stops.count == 1 ? [stops[0], stops[0]] : stops
 	}
 
 	static func resolveTheme(_ theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> ResolvedSpaceTheme {
