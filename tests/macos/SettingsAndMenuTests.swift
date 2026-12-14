@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 
 enum SettingsAndMenuTests {
 	static func runAll() {
@@ -11,6 +12,7 @@ enum SettingsAndMenuTests {
 		testCoordinatorSettingsPeekQuitSplitAndCreateProfileWiring()
 		testReviewRegressionFixes()
 		testFinalHardeningAndPolishFixes()
+		testArcModalsMenusAndFaviconReset()
 	}
 
 	private static func makeIsolatedDefaults() -> (UserDefaults, String) {
@@ -570,7 +572,7 @@ enum SettingsAndMenuTests {
 			setActiveSpaceID: seededSpace1.id
 		)
 
-		var currentClock = Date(timeIntervalSince1970: 10_000)
+		let currentClock = Date(timeIntervalSince1970: 10_000)
 		var copiedTexts: [String] = []
 
 		withUnsafePointer(to: &api) { ptr in
@@ -628,19 +630,50 @@ enum SettingsAndMenuTests {
 			coordinator.switchToSpace(space1.id)
 			precondition(coordinator.state.activePeek == nil, "Peek must dismiss on space switch when dismissPeekOnSpaceSwitch is true")
 
-			// 4. Warn-before-quit confirmation window.
+			// 4. Warn-before-quit Arc modal confirmation ("Quit RiArc?" with ESC, Return, and "Quit, and don't ask again").
 			prefs.warnBeforeQuitting = true
 			coordinator.perform(.quit)
-			precondition(WiringMockState.quitCount == 0, "first Cmd+Q with warnBeforeQuitting must warn without quitting")
-			currentClock = currentClock.addingTimeInterval(3.5)
+			precondition(WiringMockState.quitCount == 0, "first Cmd+Q with warnBeforeQuitting must show modal without quitting")
+			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .quitConfirmation,
+			             "warnBeforeQuitting must present the unified Arc Quit confirmation modal")
 			coordinator.perform(.quit)
-			precondition(WiringMockState.quitCount == 0, "expired confirmation window must warn again without quitting")
-			currentClock = currentClock.addingTimeInterval(1.0)
+			precondition(WiringMockState.quitCount == 0, "repeated Cmd+Q while Quit modal is open must not bypass confirmation")
+			precondition(coordinator.handleEscapeKey(), "ESC must dismiss Quit confirmation modal")
+			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
+			precondition(WiringMockState.quitCount == 0, "ESC on Quit modal must cancel without quitting")
+
 			coordinator.perform(.quit)
-			precondition(WiringMockState.quitCount == 1, "second Cmd+Q within confirmation window must quit")
-			prefs.warnBeforeQuitting = false
+			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .quitConfirmation)
+			let returnEvent = NSEvent.keyEvent(
+				with: .keyDown,
+				location: .zero,
+				modifierFlags: [],
+				timestamp: 0,
+				windowNumber: coordinator.window.windowNumber,
+				context: nil,
+				characters: "\r",
+				charactersIgnoringModifiers: "\r",
+				isARepeat: false,
+				keyCode: 36
+			)!
+			coordinator.window.sendEvent(returnEvent)
+			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
+			precondition(WiringMockState.quitCount == 1, "Return on Quit modal must confirm quit")
+			precondition(prefs.warnBeforeQuitting == true, "standard Quit confirmation must keep warnBeforeQuitting enabled")
+
 			coordinator.perform(.quit)
-			precondition(WiringMockState.quitCount == 2, "Cmd+Q without warnBeforeQuitting must quit immediately")
+			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .quitConfirmation)
+			precondition(ArcModalPresenter.triggerSecondaryActionOnActiveModal(in: coordinator.window),
+			             "Quit modal must expose the 'Quit, and don't ask again' secondary action")
+			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
+			precondition(prefs.warnBeforeQuitting == false,
+			             "'Quit, and don't ask again' must disable warnBeforeQuitting")
+			precondition(WiringMockState.quitCount == 2,
+			             "'Quit, and don't ask again' must immediately quit")
+
+			coordinator.perform(.quit)
+			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
+			precondition(WiringMockState.quitCount == 3, "Cmd+Q without warnBeforeQuitting must quit immediately")
 
 			// 5. Slot-indexed split insertion and .toggleSplitOrientation persistence.
 			precondition(!coordinator.canPerform(.toggleSplitOrientation))
@@ -1251,6 +1284,299 @@ enum SettingsAndMenuTests {
 			             "coordinator.stop() must detach SettingsWindowController.shared.actionDelegate")
 			precondition(coordinator.window.commandDelegate == nil && coordinator.layout.sidebar.actionDelegate == nil,
 			             "coordinator.stop() must detach window and sidebar delegates")
+		}
+	}
+
+	// MARK: - 9. Arc Modals, Context Menus, Cross-Profile Favorite Move & Pinned Favicon Reset
+
+	static func testArcModalsMenusAndFaviconReset() {
+		// 1. EditPinnedURLModalView validation.
+		precondition(!EditPinnedURLModalView.canSave(url: "   "))
+		precondition(EditPinnedURLModalView.canSave(url: "https://www.bilibili.com/"))
+		precondition(EditPinnedURLModalView.normalizedURL("  https://arc.net  ") == "https://arc.net")
+
+		// 2. Pinned tab favicon single-click action logic.
+		precondition(
+			SidebarTabRowView.faviconClickAction(for: .pinned, clickCount: 1, isRenaming: false, hasAnchorURL: true)
+				== .resetToAnchor,
+			"single-clicking a pinned tab's favicon must reset to anchor URL"
+		)
+		precondition(
+			SidebarTabRowView.faviconClickAction(for: .pinned, clickCount: 1, isRenaming: false, hasAnchorURL: false)
+				== .selectTab
+		)
+		precondition(
+			SidebarTabRowView.faviconClickAction(for: .today, clickCount: 1, isRenaming: false, hasAnchorURL: false)
+				== .selectTab
+		)
+		precondition(
+			SidebarTabRowView.faviconClickAction(for: .today, clickCount: 2, isRenaming: false, hasAnchorURL: false)
+				== .beginInlineRename
+		)
+		precondition(
+			SidebarTabRowView.faviconClickAction(for: .pinned, clickCount: 1, isRenaming: true, hasAnchorURL: true)
+				== .none
+		)
+
+		// 3. Space options NSMenu fidelity (omitting unbuilt cloud Live Folders / Share Space).
+		let defaultProfile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let workProfile = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 1)
+		let targetSpaceItem = SidebarSpaceItem(
+			id: UUID(),
+			profileID: defaultProfile.id,
+			profileName: defaultProfile.name,
+			name: "Archive Space",
+			iconName: "star",
+			theme: .ocean,
+			isActive: false
+		)
+		let spaceCoordinator = SpaceMenuOptionsButton.Coordinator(
+			isMenuOpen: .constant(false),
+			actions: SidebarSpaceMenuActions(
+				onChangeIcon: {},
+				onRename: {},
+				onEditTheme: {},
+				onSelectProfile: { _ in },
+				onNewProfile: {},
+				onNewFolder: {},
+				onExportIntoSpace: { _ in },
+				onManageSpaces: {},
+				onDeleteSpace: {}
+			)
+		)
+		spaceCoordinator.spaceName = "Test"
+		spaceCoordinator.profiles = [defaultProfile, workProfile]
+		spaceCoordinator.currentProfileID = defaultProfile.id
+		spaceCoordinator.exportTargetSpaces = [targetSpaceItem]
+		spaceCoordinator.canDeleteSpace = true
+		spaceCoordinator.showsManageSpaces = true
+
+		let fullSpaceMenu = spaceCoordinator.buildMenu()
+		let fullTitles = fullSpaceMenu.items.filter { !$0.isSeparatorItem }.map(\.title)
+		precondition(
+			fullTitles == [
+				"Change Space Icon…",
+				"Rename Space…",
+				"Edit Theme Color…",
+				"Set Profile",
+				"New Folder",
+				"Export “Test” into Folder",
+				"Manage Spaces…",
+				"Delete Space"
+			],
+			"Space menu must match Arc order while omitting unbuilt cloud Live Folders and Share Space"
+		)
+		let setProfileSubmenu = fullSpaceMenu.item(withTitle: "Set Profile")?.submenu
+		precondition(setProfileSubmenu?.items.first?.title == "Default" && setProfileSubmenu?.items.first?.state == .on)
+		precondition(setProfileSubmenu?.items.last?.title == "New Profile…")
+		let exportItem = fullSpaceMenu.item(withTitle: "Export “Test” into Folder")
+		precondition(exportItem?.submenu?.items.count == 1)
+		precondition(exportItem?.submenu?.items.first?.image != nil)
+
+		spaceCoordinator.exportTargetSpaces = []
+		let singleSpaceMenu = spaceCoordinator.buildMenu()
+		let disabledExport = singleSpaceMenu.item(withTitle: "Export “Test” into Folder")
+		precondition(disabledExport != nil && disabledExport?.isEnabled == false,
+		             "Export into Folder must appear disabled when no other same-profile spaces exist")
+
+		// 4. Native Share service discovery excludes Safari Reading List and normalizes full-color 16x16 icons.
+		let shareServices = SidebarShareServiceProvider.servicesForWebURL()
+		precondition(!shareServices.contains { $0.title == "Add to Reading List" },
+		             "Share menu must exclude Safari Reading List")
+		for entry in shareServices {
+			precondition(!entry.title.isEmpty)
+			precondition(entry.icon.size == NSSize(width: 16, height: 16))
+			precondition(!entry.icon.isTemplate)
+		}
+
+		// 5. Coordinator modal flows (Edit Pinned URL, Delete Space), cross-profile Favorite move, and live favicon reset.
+		let (defaults, suiteName) = makeIsolatedDefaults()
+		defer { defaults.removePersistentDomain(forName: suiteName) }
+		let prefs = BrowserPreferences(userDefaults: defaults)
+		let store = try! WorkspaceStore.inMemory()
+		let space1 = SpaceRecord(profileID: defaultProfile.id, name: "Home", iconName: "sparkles", theme: .ocean, sortOrder: 0)
+		let space2 = SpaceRecord(profileID: defaultProfile.id, name: "Temp", iconName: "bolt", theme: .sunset, sortOrder: 1)
+		let workSpace = SpaceRecord(profileID: workProfile.id, name: "Work", iconName: "briefcase", theme: .forest, sortOrder: 0)
+		let fav = SidebarItemRecord(
+			profileID: defaultProfile.id,
+			spaceID: nil,
+			section: .favorite,
+			kind: .tab,
+			title: "Bilibili",
+			anchorURL: "https://www.bilibili.com/",
+			currentURL: "https://www.bilibili.com/video/BV1xx",
+			sortOrder: 0
+		)
+		let pinned = SidebarItemRecord(
+			profileID: defaultProfile.id,
+			spaceID: space1.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Docs",
+			anchorURL: "https://docs.example/",
+			currentURL: "https://docs.example/guides/deep",
+			sortOrder: 0
+		)
+		let today = SidebarItemRecord(
+			profileID: defaultProfile.id,
+			spaceID: space1.id,
+			section: .today,
+			kind: .tab,
+			title: "Scratch",
+			currentURL: "https://scratch.example/",
+			sortOrder: 0
+		)
+		try! store.createProfile(defaultProfile)
+		try! store.createProfile(workProfile)
+		try! store.createSpace(space1)
+		try! store.createSpace(space2)
+		try! store.createSpace(workSpace)
+		try! store.setActiveSpace(id: space1.id)
+		try! store.insertItem(fav)
+		try! store.insertItem(pinned)
+		try! store.insertItem(today)
+
+		enum ModalMenuMockState {
+			static var closedHandles: [ri_handle] = []
+			static var navigated: [(ri_handle, String)] = []
+			static var nextTabHandle: ri_handle = 100
+			static var nextProfileHandle: ri_handle = 1
+			static var eventCallback: ri_event_callback?
+			static var eventContext: UnsafeMutableRawPointer?
+
+			static func reset() {
+				closedHandles.removeAll()
+				navigated.removeAll()
+				nextTabHandle = 100
+				nextProfileHandle = 1
+				eventCallback = nil
+				eventContext = nil
+			}
+		}
+		ModalMenuMockState.reset()
+
+		var api = makeMinimalSDKAPI()
+		api.set_event_callback = { cb, ctx in
+			ModalMenuMockState.eventCallback = cb
+			ModalMenuMockState.eventContext = ctx
+			return RI_OK
+		}
+		api.profile_open = { _, outHandle in
+			let h = ModalMenuMockState.nextProfileHandle
+			ModalMenuMockState.nextProfileHandle += 1
+			outHandle?.pointee = h
+			return RI_OK
+		}
+		api.tab_create = { _, _, outHandle in
+			let h = ModalMenuMockState.nextTabHandle
+			ModalMenuMockState.nextTabHandle += 1
+			outHandle?.pointee = h
+			return RI_OK
+		}
+		api.tab_close = { handle in
+			ModalMenuMockState.closedHandles.append(handle)
+			return RI_OK
+		}
+		api.tab_navigate = { handle, rawURL in
+			if let rawURL {
+				ModalMenuMockState.navigated.append((handle, String(cString: rawURL)))
+			}
+			return RI_OK
+		}
+		api.tab_attach = { _, _ in RI_OK }
+		api.tab_detach = { _ in RI_OK }
+		api.tab_set_visible = { _, _ in RI_OK }
+		api.tab_focus = { _ in RI_OK }
+		api.tab_resign_focus = { _ in RI_OK }
+
+		withUnsafePointer(to: &api) { ptr in
+			let coordinator = BrowserSessionCoordinator(
+				api: ptr,
+				store: store,
+				showWindow: false,
+				preferences: prefs
+			)
+			defer { coordinator.stop() }
+
+			if let defaultProfileHandle = coordinator.profileHandle(for: defaultProfile.id) {
+				var ready = ri_event()
+				ready.type = RI_PROFILE_READY
+				ready.profile = defaultProfileHandle
+				ModalMenuMockState.eventCallback?(ModalMenuMockState.eventContext, &ready)
+			}
+
+			// 5a. Edit Pinned URL modal presents for both Pinned tabs and Favorites and dismisses on ESC.
+			coordinator.sidebarRequestEditPinnedURL(pinned.id)
+			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .editPinnedURL(pinned.id))
+			precondition(coordinator.handleEscapeKey())
+			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
+
+			coordinator.sidebarRequestEditPinnedURL(fav.id)
+			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .editPinnedURL(fav.id))
+			precondition(coordinator.handleEscapeKey())
+			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
+
+			// 5b. Clicking an inactive live Pinned tab's favicon resets to anchorURL AND activates it.
+			coordinator.activateItem(pinned.id)
+			let pinnedHandle = coordinator.liveHandle(for: pinned.id)!
+			coordinator.activateItem(today.id)
+			precondition(coordinator.activeItem?.id == today.id)
+			coordinator.sidebarResetToAnchor(pinned.id)
+			precondition(
+				ModalMenuMockState.navigated.last?.0 == pinnedHandle
+					&& ModalMenuMockState.navigated.last?.1 == "https://docs.example/",
+				"resetting a live pinned tab must navigate back to anchorURL"
+			)
+			precondition(coordinator.activeItem?.id == pinned.id,
+			             "clicking an inactive pinned tab's favicon must also activate that tab")
+			precondition(coordinator.snapshot.items.first(where: { $0.id == pinned.id })?.isAwayFromAnchor == false)
+
+			// 5c. Favorite Move to > Profile isolates WebContents and moves Favorite to target Profile in SQLite.
+			coordinator.activateItem(fav.id)
+			let oldFavHandle = coordinator.liveHandle(for: fav.id)!
+			coordinator.sidebarMoveFavorite(fav.id, toProfile: workProfile.id)
+			precondition(ModalMenuMockState.closedHandles.contains(oldFavHandle),
+			             "moving a Favorite across profiles must close its old profile's live WebContents")
+			precondition(coordinator.liveHandle(for: fav.id) == nil,
+			             "moved Favorite must not retain a live tab handle from the old profile")
+			let movedItem = coordinator.snapshot.items.first(where: { $0.id == fav.id })!
+			precondition(movedItem.profileID == workProfile.id)
+			precondition(movedItem.section == .favorite && movedItem.spaceID == nil)
+			precondition(movedItem.anchorURL == "https://www.bilibili.com/" && movedItem.currentURL == nil)
+			precondition(!coordinator.sidebarView.model.favorites.contains { $0.id == fav.id })
+
+			coordinator.switchToSpace(workSpace.id)
+			precondition(coordinator.sidebarView.model.favorites.contains { $0.id == fav.id },
+			             "target profile's Space must project the moved Favorite")
+
+			// 5d. Delete Space confirmation modal: ESC preserves space, Return confirms deletion.
+			coordinator.sidebarDeleteSpace(space2.id)
+			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .deleteSpace(space2.id))
+			precondition(coordinator.snapshot.spaces.contains { $0.id == space2.id },
+			             "opening Delete Space modal must not delete the Space before confirmation")
+			precondition(coordinator.handleEscapeKey())
+			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
+			precondition(coordinator.snapshot.spaces.contains { $0.id == space2.id },
+			             "ESC on Delete Space modal must cancel deletion")
+
+			coordinator.sidebarDeleteSpace(space2.id)
+			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .deleteSpace(space2.id))
+			let returnKeyEvent = NSEvent.keyEvent(
+				with: .keyDown,
+				location: .zero,
+				modifierFlags: [],
+				timestamp: 0,
+				windowNumber: coordinator.window.windowNumber,
+				context: nil,
+				characters: "\r",
+				charactersIgnoringModifiers: "\r",
+				isARepeat: false,
+				keyCode: 36
+			)!
+			coordinator.window.sendEvent(returnKeyEvent)
+			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
+			precondition(!coordinator.snapshot.spaces.contains { $0.id == space2.id },
+			             "Return on Delete Space modal must confirm and delete the Space")
 		}
 	}
 }

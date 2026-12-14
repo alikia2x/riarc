@@ -38,6 +38,75 @@ enum SidebarSplitShareHelper {
 	}
 }
 
+private protocol NativeSharingServiceLookup {
+	static func availableServices(forItems items: [Any]) -> [NSSharingService]
+}
+
+extension NSSharingService: NativeSharingServiceLookup {
+	@available(macOS, deprecated: 13.0)
+	static func availableServices(forItems items: [Any]) -> [NSSharingService] {
+		sharingServices(forItems: items)
+	}
+}
+
+struct SidebarShareServiceEntry: Identifiable {
+	let id: String
+	let title: String
+	let icon: NSImage
+	let service: NSSharingService
+}
+
+enum SidebarShareServiceProvider {
+	private static let cacheTTL: TimeInterval = 60
+	private static var cachedEntries: [SidebarShareServiceEntry] = []
+	private static var cachedAt: Date?
+
+	static func servicesForWebURL(now: Date = Date()) -> [SidebarShareServiceEntry] {
+		if let cachedAt, now.timeIntervalSince(cachedAt) < cacheTTL, !cachedEntries.isEmpty {
+			return cachedEntries
+		}
+		let probeURL = URL(string: "https://example.com")!
+		let excludedReadingListTitle = NSSharingService(named: .addToSafariReadingList)?.title
+		let rawServices = (NSSharingService.self as NativeSharingServiceLookup.Type)
+			.availableServices(forItems: [probeURL])
+
+		var seenTitles: Set<String> = []
+		var entries: [SidebarShareServiceEntry] = []
+		for (index, service) in rawServices.enumerated() {
+			let title = service.menuItemTitle.isEmpty ? service.title : service.menuItemTitle
+			guard !title.isEmpty else { continue }
+			if let excludedReadingListTitle,
+			   (service.title == excludedReadingListTitle || title == excludedReadingListTitle) {
+				continue
+			}
+			guard seenTitles.insert(title).inserted else { continue }
+			let icon = normalizedMenuIcon(from: service.image)
+			entries.append(
+				SidebarShareServiceEntry(
+					id: "\(index)-\(title)",
+					title: title,
+					icon: icon,
+					service: service
+				)
+			)
+		}
+		cachedEntries = entries
+		cachedAt = now
+		return entries
+	}
+
+	private static func normalizedMenuIcon(from source: NSImage) -> NSImage {
+		let size = NSSize(width: 16, height: 16)
+		let image = NSImage(size: size, flipped: false) { rect in
+			NSGraphicsContext.current?.imageInterpolation = .high
+			source.draw(in: rect)
+			return true
+		}
+		image.isTemplate = false
+		return image
+	}
+}
+
 struct SidebarShareMenu: View {
 	let urlString: String?
 
@@ -47,7 +116,24 @@ struct SidebarShareMenu: View {
 
 	var body: some View {
 		if let url = shareURL {
-			ShareLink("Share", item: url)
+			let services = SidebarShareServiceProvider.servicesForWebURL()
+			if !services.isEmpty {
+				Menu("Share") {
+					ForEach(services) { entry in
+						Button {
+							entry.service.perform(withItems: [url])
+						} label: {
+							Label {
+								Text(entry.title)
+							} icon: {
+								Image(nsImage: entry.icon)
+							}
+						}
+					}
+				}
+			} else {
+				ShareLink("Share", item: url)
+			}
 		} else {
 			Menu("Share") {
 				Text("No Shareable Link")
@@ -57,45 +143,85 @@ struct SidebarShareMenu: View {
 	}
 }
 
-struct SidebarEditPinnedURLPopover: View {
-	@Binding var draftURL: String
-	@Binding var isPresented: Bool
-	let onCommit: (String) -> Void
-	@FocusState private var focused: Bool
+struct SidebarEditPinnedPageMenu: View {
+	let isAwayFromAnchor: Bool
+	let onReplaceWithCurrent: () -> Void
+	let onEdit: () -> Void
 
-	private var trimmed: String {
-		draftURL.trimmingCharacters(in: .whitespacesAndNewlines)
+	var body: some View {
+		Menu("Edit Pinned Page") {
+			Button("Replace Pinned URL with Current") {
+				onReplaceWithCurrent()
+			}
+			.disabled(!isAwayFromAnchor)
+
+			Button("Edit\u{2026}") {
+				onEdit()
+			}
+		}
+	}
+}
+
+struct SidebarFavoriteContextMenuContent: View {
+	let item: SidebarFavoriteItem
+	let model: SidebarViewModel
+	let onChangeIcon: () -> Void
+	let onRename: () -> Void
+	let onEditPinnedURL: () -> Void
+
+	private var canMute: Bool {
+		item.isLive && (item.isAudible || item.isMuted)
+	}
+
+	private var currentProfileID: UUID? {
+		model.snapshot.activeProfile?.id ?? model.snapshot.activeSpace?.profileID
 	}
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: 8) {
-			Text("Edit Pinned URL")
-				.font(.system(size: 12, weight: .semibold))
-			TextField("https://example.com", text: $draftURL)
-				.textFieldStyle(.roundedBorder)
-				.frame(width: 240)
-				.focused($focused)
-				.onSubmit { commit() }
-			HStack {
-				Spacer()
-				Button("Cancel") { isPresented = false }
-				Button("Save") { commit() }
-					.disabled(trimmed.isEmpty)
-					.keyboardShortcut(.defaultAction)
-			}
-		}
-		.padding(10)
-		.onAppear {
-			DispatchQueue.main.async {
-				focused = true
-			}
-		}
-	}
+		Button("Copy Link") { model.copyItemLink(item.id) }
+			.disabled(SidebarHeaderView.isBlankOrEmptyURL(item.urlString))
+		SidebarShareMenu(urlString: item.urlString)
+		Divider()
 
-	private func commit() {
-		guard !trimmed.isEmpty else { return }
-		isPresented = false
-		onCommit(trimmed)
+		Button("Change Icon\u{2026}") { onChangeIcon() }
+		Button("Rename\u{2026}") { onRename() }
+		Button(item.isMuted ? "Unmute" : "Mute") {
+			model.toggleMute(item.id)
+		}
+		.disabled(!canMute)
+
+		SidebarEditPinnedPageMenu(
+			isAwayFromAnchor: item.isAwayFromAnchor,
+			onReplaceWithCurrent: { model.replaceAnchorURL(item.id) },
+			onEdit: onEditPinnedURL
+		)
+
+		Divider()
+		Button("Duplicate") { model.duplicateItem(item.id) }
+		Menu("Move to") {
+			Menu("Profile") {
+				ForEach(model.snapshot.profiles) { profile in
+					Toggle(
+						isOn: Binding(
+							get: { profile.id == currentProfileID },
+							set: { _ in
+								if profile.id != currentProfileID {
+									model.moveFavorite(item.id, toProfile: profile.id)
+								}
+							}
+						)
+					) {
+						Text(profile.name)
+					}
+				}
+			}
+		}
+
+		Divider()
+		if item.isLive {
+			Button("Close Tab") { model.closeItem(id: item.id) }
+		}
+		Button("Remove Favorite") { model.removeFavoriteItem(item.id) }
 	}
 }
 
@@ -583,11 +709,9 @@ struct SidebarSplitPaneSubmenuContent: View {
 		}
 		Divider()
 
-		SidebarShareMenu(urlString: paneURLString)
 		Button("Copy Link") { model.copyItemLink(pane.id) }
 			.disabled(SidebarHeaderView.isBlankOrEmptyURL(paneURLString))
-		Button("Copy Link as Markdown") { model.copyItemLinkAsMarkdown(pane.id) }
-			.disabled(SidebarHeaderView.isBlankOrEmptyURL(paneURLString))
+		SidebarShareMenu(urlString: paneURLString)
 		Divider()
 
 		Button("Change Icon…") { onChangeIcon() }
@@ -598,13 +722,11 @@ struct SidebarSplitPaneSubmenuContent: View {
 		.disabled(!canMute)
 
 		if isPinned {
-			Menu("Edit Pinned Page") {
-				Button("Edit Pinned URL…") { onEditPinnedURL() }
-				Button("Reset to Pinned URL") { model.resetToAnchor(pane.id) }
-					.disabled(!pane.isAwayFromAnchor || pane.anchorURL == nil || pane.anchorURL?.isEmpty == true)
-				Button("Replace Pinned URL") { model.replaceAnchorURL(pane.id) }
-					.disabled(!pane.isAwayFromAnchor)
-			}
+			SidebarEditPinnedPageMenu(
+				isAwayFromAnchor: pane.isAwayFromAnchor,
+				onReplaceWithCurrent: { model.replaceAnchorURL(pane.id) },
+				onEdit: onEditPinnedURL
+			)
 		}
 
 		Divider()
@@ -769,8 +891,6 @@ struct SidebarTabContextMenuContent: View {
 
 		Button("Copy Link") { model.copyItemLink(node.id) }
 			.disabled(SidebarHeaderView.isBlankOrEmptyURL(itemURLString))
-		Button("Copy Link as Markdown") { model.copyItemLinkAsMarkdown(node.id) }
-			.disabled(SidebarHeaderView.isBlankOrEmptyURL(itemURLString))
 		SidebarShareMenu(urlString: itemURLString)
 		Divider()
 
@@ -786,21 +906,17 @@ struct SidebarTabContextMenuContent: View {
 		.disabled(!canMute)
 
 		if isPinned {
-			Menu("Edit Pinned Page") {
-				Button("Edit Pinned URL…") {
-					onEditPinnedURL()
-				}
-				Button("Reset to Pinned URL") { model.resetToAnchor(node.id) }
-					.disabled(!node.isAwayFromAnchor || node.anchorURL == nil || node.anchorURL?.isEmpty == true)
-				Button("Replace Pinned URL") { model.replaceAnchorURL(node.id) }
-					.disabled(!node.isAwayFromAnchor)
-			}
+			SidebarEditPinnedPageMenu(
+				isAwayFromAnchor: node.isAwayFromAnchor,
+				onReplaceWithCurrent: { model.replaceAnchorURL(node.id) },
+				onEdit: onEditPinnedURL
+			)
 		}
 
 		Divider()
 
 		if splitGroupID == nil {
-			Button("Open in Split View") { model.openInSplitView(node.id) }
+			Button("Add Split View") { model.openInSplitView(node.id) }
 				.disabled(!model.canOpenInSplitView(node.id))
 		}
 		Button("Duplicate") { model.duplicateItem(node.id) }

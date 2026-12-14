@@ -332,7 +332,6 @@ private struct SidebarDraggedFavoritePlaceholderTile: View {
 private enum FavoriteTilePopover: String, Identifiable {
 	case rename
 	case icon
-	case editURL
 
 	var id: String { rawValue }
 }
@@ -348,7 +347,6 @@ private struct SidebarFavoriteTileView: View {
 	@State private var activePopover: FavoriteTilePopover?
 	@State private var draftTitle = ""
 	@State private var draftIcon = ""
-	@State private var draftAnchorURL = ""
 
 	private var colors: BrowserColors {
 		SidebarAppearance.adaptiveColors(for: model.previewedTheme ?? model.snapshot.activeTheme, systemColorScheme: colorScheme)
@@ -597,84 +595,26 @@ private struct SidebarFavoriteTileView: View {
 							model.updateItemIcon(item.id, iconName: nil)
 						}
 					)
-				case .editURL:
-					SidebarEditPinnedURLPopover(
-						draftURL: $draftAnchorURL,
-						isPresented: Binding(
-							get: { activePopover == .editURL },
-							set: { if !$0 { activePopover = nil } }
-						)
-					) { updatedURL in
-						model.setAnchorURL(item.id, anchorURL: updatedURL)
-					}
 				}
 			}
 			.sidebarPopoverAppearance(for: activeTheme)
 		}
 		.contextMenu {
-			Button("Copy Link") { model.copyItemLink(item.id) }
-				.disabled(SidebarHeaderView.isBlankOrEmptyURL(item.urlString))
-			Button("Copy Link as Markdown") { model.copyItemLinkAsMarkdown(item.id) }
-				.disabled(SidebarHeaderView.isBlankOrEmptyURL(item.urlString))
-			SidebarShareMenu(urlString: item.urlString)
-			Divider()
-			Button("Change Icon…") {
-				draftIcon = item.iconName ?? ""
-				activePopover = .icon
-			}
-			Button("Rename…") {
-				draftTitle = item.title
-				activePopover = .rename
-			}
-			Button(item.isMuted ? "Unmute" : "Mute") {
-				model.toggleMute(item.id)
-			}
-			.disabled(!canMute)
-			Menu("Edit Pinned Page") {
-				Button("Edit Pinned URL…") {
-					draftAnchorURL = item.anchorURL ?? item.urlString
-					activePopover = .editURL
+			SidebarFavoriteContextMenuContent(
+				item: item,
+				model: model,
+				onChangeIcon: {
+					draftIcon = item.iconName ?? ""
+					activePopover = .icon
+				},
+				onRename: {
+					draftTitle = item.title
+					activePopover = .rename
+				},
+				onEditPinnedURL: {
+					model.requestEditPinnedURL(item.id)
 				}
-				Button("Reset to Pinned URL") { model.resetToAnchor(item.id) }
-					.disabled(!item.isAwayFromAnchor || item.anchorURL == nil || item.anchorURL?.isEmpty == true)
-				Button("Replace Pinned URL") { model.replaceAnchorURL(item.id) }
-					.disabled(!item.isAwayFromAnchor)
-			}
-			Divider()
-			Button("Duplicate") { model.duplicateItem(item.id) }
-			Menu("Move to") {
-				Button("Pinned") { model.demoteFromFavorite(item.id, toSection: .pinned) }
-				Button("Today") { model.demoteFromFavorite(item.id, toSection: .today) }
-				let folders = model.availableMoveTargetFolders(excluding: item.id)
-				if !folders.isEmpty {
-					Divider()
-					ForEach(folders) { folder in
-						Button(folder.title.isEmpty ? "Folder" : folder.title) {
-							model.demoteFromFavorite(item.id, toSection: .pinned, parentFolderID: folder.id)
-						}
-					}
-				}
-				let otherSpaces = model.sameProfileOtherSpaces()
-				if !otherSpaces.isEmpty {
-					Divider()
-					ForEach(otherSpaces) { space in
-						Button {
-							model.moveItem(item.id, toSpace: space.id, section: .pinned)
-						} label: {
-							Label {
-								Text(space.name)
-							} icon: {
-								Image(nsImage: SidebarSpaceMenuIconImage.image(for: space))
-							}
-						}
-					}
-				}
-			}
-			Divider()
-			if item.isLive {
-				Button("Close Tab") { model.closeItem(id: item.id) }
-			}
-			Button("Remove Favorite") { model.removeFavoriteItem(item.id) }
+			)
 		}
 		.onValueChange(of: model.popoverDismissToken) { _ in
 			activePopover = nil

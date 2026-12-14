@@ -79,10 +79,17 @@ struct SidebarSpaceMenuContent: View {
 		}
 		Menu("Set Profile") {
 			ForEach(profiles) { profile in
-				Button {
-					actions.onSelectProfile(profile.id)
-				} label: {
-					Text(profile.id == currentProfileID ? "✓ \(profile.name)" : profile.name)
+				Toggle(
+					isOn: Binding(
+						get: { profile.id == currentProfileID },
+						set: { _ in
+							if profile.id != currentProfileID {
+								actions.onSelectProfile(profile.id)
+							}
+						}
+					)
+				) {
+					Text(profile.name)
 				}
 			}
 			Divider()
@@ -94,8 +101,8 @@ struct SidebarSpaceMenuContent: View {
 		Button("New Folder") {
 			actions.onNewFolder()
 		}
+		Divider()
 		if !exportTargetSpaces.isEmpty {
-			Divider()
 			Menu("Export “\(spaceName)” into Folder") {
 				ForEach(exportTargetSpaces) { targetSpace in
 					Button {
@@ -109,6 +116,9 @@ struct SidebarSpaceMenuContent: View {
 					}
 				}
 			}
+		} else {
+			Button("Export “\(spaceName)” into Folder") {}
+				.disabled(true)
 		}
 		if showsManageSpaces, let onManageSpaces = actions.onManageSpaces {
 			Divider()
@@ -117,7 +127,7 @@ struct SidebarSpaceMenuContent: View {
 			}
 		}
 		Divider()
-		Button("Delete Space", role: .destructive) {
+		Button("Delete Space") {
 			actions.onDeleteSpace()
 		}
 		.disabled(!canDeleteSpace)
@@ -192,7 +202,7 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 			self.actions = actions
 		}
 
-		@objc func openMenu(_ sender: NSButton) {
+		func buildMenu() -> NSMenu {
 			let menu = NSMenu(title: "Space Options")
 			menu.autoenablesItems = false
 			menu.delegate = self
@@ -233,9 +243,10 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 			menu.addItem(NSMenuItem.separator())
 			add("New Folder", selector: #selector(handleNewFolder))
 
+			menu.addItem(NSMenuItem.separator())
+			let exportTitle = "Export “\(spaceName)” into Folder"
 			if !exportTargetSpaces.isEmpty {
-				menu.addItem(NSMenuItem.separator())
-				let exportParent = NSMenuItem(title: "Export “\(spaceName)” into Folder", action: nil, keyEquivalent: "")
+				let exportParent = NSMenuItem(title: exportTitle, action: nil, keyEquivalent: "")
 				let exportMenu = NSMenu(title: "Export")
 				exportMenu.autoenablesItems = false
 				for targetSpace in exportTargetSpaces {
@@ -251,6 +262,10 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 				}
 				exportParent.submenu = exportMenu
 				menu.addItem(exportParent)
+			} else {
+				let disabledExport = NSMenuItem(title: exportTitle, action: nil, keyEquivalent: "")
+				disabledExport.isEnabled = false
+				menu.addItem(disabledExport)
 			}
 
 			if showsManageSpaces && actions.onManageSpaces != nil {
@@ -260,7 +275,11 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 
 			menu.addItem(NSMenuItem.separator())
 			add("Delete Space", selector: #selector(handleDeleteSpace), enabled: canDeleteSpace)
+			return menu
+		}
 
+		@objc func openMenu(_ sender: NSButton) {
+			let menu = buildMenu()
 			let anchor = NSPoint(x: 0, y: sender.bounds.minY - 2)
 			menu.popUp(positioning: nil, at: anchor, in: sender)
 		}

@@ -339,6 +339,78 @@ extension WorkspaceStore {
 		}
 	}
 
+	func moveFavoriteToProfile(itemID: UUID, targetProfileID: UUID) throws {
+		try withTransaction {
+			guard let item = try fetchItem(id: itemID) else {
+				throw WorkspaceStoreError.notFound("sidebar item \(itemID.uuidString)")
+			}
+			guard item.kind == .tab,
+			      item.section == .favorite,
+			      item.spaceID == nil,
+			      item.parentFolderID == nil else {
+				throw WorkspaceStoreError.invalidContainer(
+					"Only profile-wide Favorite tabs can be moved to another profile."
+				)
+			}
+			let profileCheckStmt = try prepare("SELECT 1 FROM profiles WHERE id = ?;")
+			defer { sqlite3_finalize(profileCheckStmt) }
+			bindUUID(profileCheckStmt, index: 1, value: targetProfileID)
+			let profileRC = sqlite3_step(profileCheckStmt)
+			guard profileRC == SQLITE_ROW else {
+				if profileRC == SQLITE_DONE {
+					throw WorkspaceStoreError.notFound("profile \(targetProfileID.uuidString)")
+				}
+				throw lastSQLiteError()
+			}
+			guard item.profileID != targetProfileID else { return }
+
+			if item.splitGroupID != nil {
+				try detachItemFromSplitGroupRow(itemID: itemID)
+			}
+			try clearActiveItemReferences(for: [itemID])
+
+			let sourceSiblings = try containerItemIDs(
+				profileID: item.profileID,
+				section: .favorite,
+				spaceID: nil,
+				parentFolderID: nil,
+				excluding: itemID
+			)
+			var targetSiblings = try containerItemIDs(
+				profileID: targetProfileID,
+				section: .favorite,
+				spaceID: nil,
+				parentFolderID: nil,
+				excluding: itemID
+			)
+			targetSiblings.append(itemID)
+
+			let resolvedAnchor: String?
+			if let existingAnchor = item.anchorURL, !existingAnchor.isEmpty {
+				resolvedAnchor = existingAnchor
+			} else {
+				resolvedAnchor = item.currentURL
+			}
+
+			let updateStmt = try prepare(
+				"""
+				UPDATE sidebar_items
+				SET profile_id = ?, anchor_url = ?, current_url = NULL, is_sleeping = 0,
+				    saved_scroll_x = NULL, saved_scroll_y = NULL
+				WHERE id = ?;
+				"""
+			)
+			defer { sqlite3_finalize(updateStmt) }
+			bindUUID(updateStmt, index: 1, value: targetProfileID)
+			bindString(updateStmt, index: 2, value: resolvedAnchor)
+			bindUUID(updateStmt, index: 3, value: itemID)
+			try stepDone(updateStmt)
+
+			try reindexContainer(sourceSiblings)
+			try reindexContainer(targetSiblings)
+		}
+	}
+
 	func clearCurrentURL(itemID: UUID) throws {
 		try withTransaction {
 			let stmt = try prepare("UPDATE sidebar_items SET current_url = NULL WHERE id = ?;")

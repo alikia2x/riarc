@@ -407,7 +407,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		tabSleepManager.delegate = nil
 		recoveryMonitor.delegate = nil
 		historyViewModel.dataSource = nil
-		CreateProfileModalPresenter.dismiss(in: window)
+		ArcModalPresenter.dismiss(in: window)
 		cancelContextMenu()
 		speechController.stop()
 		if isAnyOmnibarOpen {

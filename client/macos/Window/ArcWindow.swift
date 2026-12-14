@@ -33,10 +33,16 @@ final class ArcWindow: NSWindow {
 
 	override func sendEvent(_ event: NSEvent) {
 		if event.type == .keyDown,
-		   event.keyCode == 53,
 		   event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
 			let hasMarkedText = (firstResponder as? NSTextInputClient)?.hasMarkedText() == true
-			if !hasMarkedText && commandDelegate?.handleEscapeKey() == true {
+			if event.keyCode == 53, !hasMarkedText, commandDelegate?.handleEscapeKey() == true {
+				return
+			}
+			if (event.keyCode == 36 || event.keyCode == 76),
+			   !hasMarkedText,
+			   ArcModalPresenter.isPresented(in: self),
+			   (firstResponder as? NSText)?.isEditable != true,
+			   ArcModalPresenter.confirmActiveModal(in: self) {
 				return
 			}
 		}
@@ -53,13 +59,22 @@ final class ArcWindow: NSWindow {
 		   commandDelegate?.handleEscapeKey() == true {
 			return true
 		}
-		if CreateProfileModalPresenter.isPresented(in: self) {
+		if ArcModalPresenter.isPresented(in: self) {
+			if event.type == .keyDown,
+			   (event.keyCode == 36 || event.keyCode == 76),
+			   event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+			   (firstResponder as? NSText)?.isEditable != true,
+			   ArcModalPresenter.confirmActiveModal(in: self) {
+				return true
+			}
 			if let command = preferences.resolvedCommand(for: event) ?? BrowserCommand(event: event) {
 				if (command == .undoWorkspace || command == .redoWorkspace),
 				   let text = firstResponder as? NSText, text.isEditable {
 					return super.performKeyEquivalent(with: event)
 				}
-				if command == .quit, commandDelegate?.canPerform(.quit) == true {
+				if command == .quit,
+				   ArcModalPresenter.activeModalID(in: self) != .quitConfirmation,
+				   commandDelegate?.canPerform(.quit) == true {
 					commandDelegate?.perform(.quit)
 					return true
 				}

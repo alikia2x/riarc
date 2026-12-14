@@ -86,9 +86,11 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarRefreshLibraryData()
 	func sidebarUpdateItemIcon(_ itemID: UUID, iconName: String?)
 	func sidebarSetAnchorURL(_ itemID: UUID, anchorURL: String)
+	func sidebarRequestEditPinnedURL(_ itemID: UUID)
 	func sidebarDuplicateItem(_ itemID: UUID)
 	func sidebarOpenInSplitView(_ itemID: UUID)
 	func sidebarMoveItem(_ itemID: UUID, toSpace spaceID: UUID, section: SidebarSection, parentFolderID: UUID?)
+	func sidebarMoveFavorite(_ itemID: UUID, toProfile profileID: UUID)
 	func sidebarTurnFolderIntoSpace(_ folderID: UUID)
 	func sidebarExportSpaceIntoFolder(_ sourceSpaceID: UUID, targetSpaceID: UUID)
 	func sidebarCreateFolderReturningID(title: String, spaceID: UUID?, parentFolderID: UUID?) -> UUID?
@@ -185,9 +187,11 @@ extension SidebarActionDelegate {
 	func sidebarRefreshLibraryData() {}
 	func sidebarUpdateItemIcon(_ itemID: UUID, iconName: String?) {}
 	func sidebarSetAnchorURL(_ itemID: UUID, anchorURL: String) {}
+	func sidebarRequestEditPinnedURL(_ itemID: UUID) {}
 	func sidebarDuplicateItem(_ itemID: UUID) {}
 	func sidebarOpenInSplitView(_ itemID: UUID) {}
 	func sidebarMoveItem(_ itemID: UUID, toSpace spaceID: UUID, section: SidebarSection, parentFolderID: UUID?) {}
+	func sidebarMoveFavorite(_ itemID: UUID, toProfile profileID: UUID) {}
 	func sidebarTurnFolderIntoSpace(_ folderID: UUID) {}
 	func sidebarExportSpaceIntoFolder(_ sourceSpaceID: UUID, targetSpaceID: UUID) {}
 	func sidebarCreateFolderReturningID(title: String, spaceID: UUID?, parentFolderID: UUID?) -> UUID? {
@@ -1241,6 +1245,12 @@ final class SidebarViewModel: ObservableObject {
 		delegate?.sidebarSetAnchorURL(itemID, anchorURL: anchorURL)
 	}
 
+	func requestEditPinnedURL(_ itemID: UUID) {
+		finishDrag()
+		dismissFolderPreview()
+		delegate?.sidebarRequestEditPinnedURL(itemID)
+	}
+
 	func duplicateItem(_ itemID: UUID) {
 		finishDrag()
 		dismissFolderPreview()
@@ -1257,6 +1267,12 @@ final class SidebarViewModel: ObservableObject {
 		finishDrag()
 		dismissFolderPreview()
 		delegate?.sidebarMoveItem(itemID, toSpace: spaceID, section: section, parentFolderID: parentFolderID)
+	}
+
+	func moveFavorite(_ itemID: UUID, toProfile profileID: UUID) {
+		finishDrag()
+		dismissFolderPreview()
+		delegate?.sidebarMoveFavorite(itemID, toProfile: profileID)
 	}
 
 	func turnFolderIntoSpace(_ folderID: UUID) {

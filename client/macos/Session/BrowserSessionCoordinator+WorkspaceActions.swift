@@ -471,7 +471,11 @@ extension BrowserSessionCoordinator {
 			state.pendingNavigations[handle] = anchorURL
 			report(anchorURL.withCString { api.pointee.tab_navigate?(handle, $0) ?? RI_FAILED },
 			       operation: "navigate to anchor")
-			refresh()
+			if state.activeItem?.id != itemID {
+				activateItem(itemID)
+			} else {
+				refresh()
+			}
 		} else {
 			do {
 				try store.clearCurrentURL(itemID: itemID)
@@ -1412,6 +1416,54 @@ extension BrowserSessionCoordinator {
 			parentFolderID: resolvedParentID,
 			index: nil
 		)
+	}
+
+	func moveFavorite(_ itemID: UUID, toProfile targetProfileID: UUID) {
+		guard let item = state.item(for: itemID),
+		      item.kind == .tab,
+		      item.section == .favorite,
+		      item.profileID != targetProfileID,
+		      state.snapshot.profiles.contains(where: { $0.id == targetProfileID }) else {
+			return
+		}
+
+		let activeSpaceBeforeMove = state.activeSpace
+		let wasActiveInCurrentSpace = activeSpaceBeforeMove?.activeItemID == itemID
+		let wasAttached = state.tabHandles[itemID].map {
+			state.activeAttachedHandle == $0 || state.attachedHandles.contains($0)
+		} ?? false
+
+		closeLiveHandleOnly(for: itemID)
+		for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == itemID {
+			state.pendingActivationItemIDs.removeValue(forKey: pid)
+		}
+		tabExemptions.removeValue(forKey: itemID)
+
+		do {
+			try store.moveFavoriteToProfile(itemID: itemID, targetProfileID: targetProfileID)
+			try reloadSnapshot()
+			if (wasActiveInCurrentSpace || wasAttached), let currentSpace = state.activeSpace {
+				let nextLive = state.displayedTabItems(for: currentSpace).first {
+					$0.id != itemID && state.tabHandles[$0.id] != nil
+				}
+				try store.setActiveItem(spaceID: currentSpace.id, itemID: nextLive?.id)
+				state.updateSpaceInMemory(currentSpace.id) { $0.activeItemID = nextLive?.id }
+				if let nextLive {
+					if state.isProfileReady(nextLive.profileID) {
+						syncStageForActiveSelection()
+					} else {
+						state.pendingActivationItemIDs[nextLive.profileID] = nextLive.id
+					}
+				} else {
+					syncStagePanesOnly()
+					detachAllStageHandles()
+				}
+			}
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "move favorite to profile")
+			refresh()
+		}
 	}
 
 	@discardableResult
@@ -3290,8 +3342,8 @@ extension BrowserSessionCoordinator {
 			}
 			return true
 		}
-		if CreateProfileModalPresenter.isPresented(in: window) {
-			CreateProfileModalPresenter.dismiss(in: window)
+		if ArcModalPresenter.isPresented(in: window) {
+			ArcModalPresenter.dismiss(in: window)
 			return true
 		}
 		if layout.sidebar.model.isCreatingSpace {
@@ -3409,7 +3461,10 @@ extension BrowserSessionCoordinator {
 		default:
 			break
 		}
-		if CreateProfileModalPresenter.isPresented(in: window) && command != .quit {
+		if ArcModalPresenter.isPresented(in: window) {
+			if command == .quit && ArcModalPresenter.activeModalID(in: window) != .quitConfirmation {
+				return canPerform(command)
+			}
 			return false
 		}
 		return canPerform(command)
@@ -3717,6 +3772,116 @@ extension BrowserSessionCoordinator {
 		)
 	}
 
+	func presentEditPinnedURLModal(for itemID: UUID) {
+		guard let item = state.item(for: itemID),
+		      item.kind == .tab,
+		      item.section == .favorite || item.section == .pinned else {
+			return
+		}
+		prepareForOverlayFocus()
+		let initialURL = (item.anchorURL?.isEmpty == false ? item.anchorURL : item.currentURL) ?? ""
+		let resolvedFavicon = state.faviconImagesByItemID[itemID]
+			?? item.effectiveURL.flatMap { state.faviconStores[item.profileID]?.image(forPageURL: $0) }
+		let customIconName = item.iconName
+		ArcModalPresenter.present(
+			in: window,
+			id: .editPinnedURL(itemID),
+			accessibilityIdentifier: "editPinnedURLModalOverlay",
+			focusOverlayImmediately: false
+		) { dismissOverlay in
+			EditPinnedURLModalView(
+				initialURL: initialURL,
+				favicon: resolvedFavicon,
+				iconName: customIconName,
+				onSave: { [weak self] updatedURL in
+					dismissOverlay()
+					self?.setItemAnchorURL(itemID, anchorURL: updatedURL)
+				},
+				onCancel: {
+					dismissOverlay()
+				}
+			)
+		}
+	}
+
+	func presentDeleteSpaceModal(for spaceID: UUID) {
+		guard state.snapshot.spaces.count > 1,
+		      let space = state.space(for: spaceID) else {
+			return
+		}
+		prepareForOverlayFocus()
+		let confirmDelete: () -> Void = { [weak self] in
+			guard let self else { return }
+			do {
+				try self.deleteSpace(spaceID)
+			} catch {
+				self.reportStoreError(error, operation: "delete space")
+			}
+		}
+		ArcModalPresenter.present(
+			in: window,
+			id: .deleteSpace(spaceID),
+			accessibilityIdentifier: "deleteSpaceModalOverlay",
+			focusOverlayImmediately: true,
+			onConfirm: confirmDelete
+		) { dismissOverlay in
+			DeleteSpaceModalView(
+				spaceName: space.name,
+				iconName: space.iconName,
+				theme: space.theme,
+				onDelete: {
+					dismissOverlay()
+					confirmDelete()
+				},
+				onCancel: {
+					dismissOverlay()
+				}
+			)
+		}
+	}
+
+	func presentQuitConfirmationModal() {
+		if ArcModalPresenter.activeModalID(in: window) == .quitConfirmation {
+			return
+		}
+		prepareForOverlayFocus()
+		let performQuit: () -> Void = { [weak self] in
+			self?.performImmediateQuit()
+		}
+		let performQuitDontAskAgain: () -> Void = { [weak self] in
+			guard let self else { return }
+			self.preferences.warnBeforeQuitting = false
+			self.performImmediateQuit()
+		}
+		ArcModalPresenter.present(
+			in: window,
+			id: .quitConfirmation,
+			accessibilityIdentifier: "quitConfirmationModalOverlay",
+			focusOverlayImmediately: true,
+			onConfirm: performQuit,
+			onSecondaryAction: performQuitDontAskAgain
+		) { dismissOverlay in
+			QuitConfirmationModalView(
+				onQuitDontAskAgain: {
+					dismissOverlay()
+					performQuitDontAskAgain()
+				},
+				onCancel: {
+					dismissOverlay()
+				},
+				onQuit: {
+					dismissOverlay()
+					performQuit()
+				}
+			)
+		}
+	}
+
+	private func performImmediateQuit() {
+		lastQuitWarningAt = nil
+		_ = api.pointee.request_quit?()
+	}
+
 	func openSettingsWindow(tab: SettingsTab? = nil) {
 		if let mainMenuController {
 			mainMenuController.presentSettings(tab: tab, orderFront: showWindow)
@@ -3785,27 +3950,14 @@ extension BrowserSessionCoordinator {
 
 	func requestApplicationQuit() {
 		if preferences.warnBeforeQuitting {
-			let timestamp = now()
-			if let previous = lastQuitWarningAt,
-			   timestamp.timeIntervalSince(previous) <= Self.quitWarningConfirmationWindow {
-				lastQuitWarningAt = nil
-				_ = api.pointee.request_quit?()
-			} else {
-				lastQuitWarningAt = timestamp
-				layout.showToast("Press \u{2318}Q again to quit RiArc", duration: Self.quitWarningConfirmationWindow)
-			}
+			presentQuitConfirmationModal()
 			return
 		}
-		lastQuitWarningAt = nil
-		_ = api.pointee.request_quit?()
+		performImmediateQuit()
 	}
 
 	func sidebarDeleteSpace(_ spaceID: UUID) {
-		do {
-			try deleteSpace(spaceID)
-		} catch {
-			reportStoreError(error, operation: "delete space")
-		}
+		presentDeleteSpaceModal(for: spaceID)
 	}
 
 	func sidebarClearTodayTabs() {
@@ -4026,6 +4178,10 @@ extension BrowserSessionCoordinator {
 		setItemAnchorURL(itemID, anchorURL: anchorURL)
 	}
 
+	func sidebarRequestEditPinnedURL(_ itemID: UUID) {
+		presentEditPinnedURLModal(for: itemID)
+	}
+
 	func sidebarDuplicateItem(_ itemID: UUID) {
 		_ = duplicateItem(itemID)
 	}
@@ -4036,6 +4192,10 @@ extension BrowserSessionCoordinator {
 
 	func sidebarMoveItem(_ itemID: UUID, toSpace spaceID: UUID, section: SidebarSection, parentFolderID: UUID?) {
 		moveItemToSpace(itemID, spaceID: spaceID, section: section, parentFolderID: parentFolderID)
+	}
+
+	func sidebarMoveFavorite(_ itemID: UUID, toProfile profileID: UUID) {
+		moveFavorite(itemID, toProfile: profileID)
 	}
 
 	func sidebarTurnFolderIntoSpace(_ folderID: UUID) {

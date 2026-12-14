@@ -162,24 +162,30 @@ private struct SidebarTreeNodeView: View {
 
 private enum TabRowPopover: String, Identifiable {
 	case icon
-	case editURL
 
 	var id: String { rawValue }
 }
 
 struct SidebarTabRowView: View {
+	enum FaviconClickAction: Equatable {
+		case resetToAnchor
+		case selectTab
+		case beginInlineRename
+		case none
+	}
+
 	let node: SidebarTreeNode
 	@ObservedObject var model: SidebarViewModel
 	let rowWidth: CGFloat
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
+	@State private var faviconHovered = false
 	@State private var trailingButtonHovered = false
 	@State private var isRenaming = false
 	@State private var draftTitle = ""
 	@State private var activePopover: TabRowPopover?
 	@State private var draftIcon = ""
-	@State private var draftAnchorURL = ""
 	@FocusState private var renameFocused: Bool
 
 	init(node: SidebarTreeNode, model: SidebarViewModel, rowWidth: CGFloat = 220) {
@@ -301,6 +307,29 @@ struct SidebarTabRowView: View {
 		!isRenaming && (section == .pinned || section == .today) && clickCount >= 2
 	}
 
+	static func faviconClickAction(
+		for section: SidebarSection,
+		clickCount: Int,
+		isRenaming: Bool,
+		hasAnchorURL: Bool
+	) -> FaviconClickAction {
+		guard !isRenaming else { return .none }
+		if section == .pinned && hasAnchorURL {
+			return .resetToAnchor
+		}
+		if shouldBeginInlineRename(for: section, clickCount: clickCount, isRenaming: isRenaming) {
+			return .beginInlineRename
+		}
+		return .selectTab
+	}
+
+	private var hasPinnedAnchorURL: Bool {
+		guard let anchor = node.anchorURL?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+			return false
+		}
+		return !anchor.isEmpty
+	}
+
 	private var showsTrailingActionButton: Bool {
 		Self.shouldShowTrailingActionButton(
 			isHovered: hovered && !model.hasActiveDrag,
@@ -334,13 +363,38 @@ struct SidebarTabRowView: View {
 						SidebarFavicon(image: node.favicon, fallback: "globe", tint: isHighlightedActive ? colors.activeTabSecondaryText : colors.tabIcon)
 					}
 				}
+				.frame(width: 16, height: 16)
+				.background(
+					RoundedRectangle(cornerRadius: 5, style: .continuous)
+						.fill(
+							isPinned && hasPinnedAnchorURL && faviconHovered && !isRenaming && !model.hasActiveDrag
+								? Color(nsColor: colors.closeHover)
+								: .clear
+						)
+						.padding(-3)
+				)
 				.opacity(node.isSleeping && !isHighlightedActive ? 0.55 : (isPinned && !node.isLive && !isHighlightedActive ? 0.65 : 1.0))
-				.onTapGesture(count: 2) {
-					guard !isRenaming else { return }
-					if isPinned {
+				.contentShape(Rectangle())
+				.onHover { inside in
+					faviconHovered = inside
+				}
+				.onTapGesture {
+					let clickCount = NSApp.currentEvent?.clickCount ?? 1
+					switch Self.faviconClickAction(
+						for: node.section,
+						clickCount: clickCount,
+						isRenaming: isRenaming,
+						hasAnchorURL: hasPinnedAnchorURL
+					) {
+					case .resetToAnchor:
+						model.clearPinnedRenameHint(for: node.id)
 						model.resetToAnchor(node.id)
-					} else if Self.shouldBeginInlineRename(for: node.section, clickCount: 2, isRenaming: isRenaming) {
+					case .beginInlineRename:
 						beginRename()
+					case .selectTab:
+						model.selectItem(id: node.id)
+					case .none:
+						break
 					}
 				}
 
@@ -540,6 +594,7 @@ struct SidebarTabRowView: View {
 			hovered = inside
 			if !inside {
 				trailingButtonHovered = false
+				faviconHovered = false
 			}
 		}
 		.arcPillTooltip(
@@ -569,16 +624,6 @@ struct SidebarTabRowView: View {
 							model.updateItemIcon(node.id, iconName: nil)
 						}
 					)
-				case .editURL:
-					SidebarEditPinnedURLPopover(
-						draftURL: $draftAnchorURL,
-						isPresented: Binding(
-							get: { activePopover == .editURL },
-							set: { if !$0 { activePopover = nil } }
-						)
-					) { updatedURL in
-						model.setAnchorURL(node.id, anchorURL: updatedURL)
-					}
 				}
 			}
 			.sidebarPopoverAppearance(for: activeTheme)
@@ -597,8 +642,7 @@ struct SidebarTabRowView: View {
 					beginRename()
 				},
 				onEditPinnedURL: {
-					draftAnchorURL = node.anchorURL ?? itemURLString
-					activePopover = .editURL
+					model.requestEditPinnedURL(node.id)
 				}
 			)
 		}
@@ -662,7 +706,6 @@ private struct SidebarSplitGroupRowView: View {
 	@State private var activePopover: SplitSegmentPopover?
 	@State private var draftIcon = ""
 	@State private var draftTitle = ""
-	@State private var draftAnchorURL = ""
 
 	private var activeTheme: SpaceTheme {
 		model.previewedTheme ?? model.snapshot.activeTheme
@@ -737,9 +780,8 @@ private struct SidebarSplitGroupRowView: View {
 						draftTitle = target.title
 						activePopover = .rename(target.id)
 					},
-					onRequestEditURLPopover: { target in
-						draftAnchorURL = target.anchorURL ?? target.urlString ?? ""
-						activePopover = .editURL(target.id)
+					onRequestEditURLModal: { target in
+						model.requestEditPinnedURL(target.id)
 					}
 				)
 
@@ -816,19 +858,6 @@ private struct SidebarSplitGroupRowView: View {
 						}
 					}
 					.padding(10)
-				case .editURL(let targetID):
-					SidebarEditPinnedURLPopover(
-						draftURL: $draftAnchorURL,
-						isPresented: Binding(
-							get: {
-								if case .editURL = activePopover { return true }
-								return false
-							},
-							set: { if !$0 { activePopover = nil } }
-						)
-					) { updatedURL in
-						model.setAnchorURL(targetID, anchorURL: updatedURL)
-					}
 				}
 			}
 			.sidebarPopoverAppearance(for: activeTheme)
@@ -867,13 +896,11 @@ private struct SidebarSplitGroupRowView: View {
 private enum SplitSegmentPopover: Identifiable {
 	case icon(UUID)
 	case rename(UUID)
-	case editURL(UUID)
 
 	var id: String {
 		switch self {
 		case .icon(let id): return "icon-\(id.uuidString)"
 		case .rename(let id): return "rename-\(id.uuidString)"
-		case .editURL(let id): return "editURL-\(id.uuidString)"
 		}
 	}
 }
@@ -889,7 +916,7 @@ private struct SidebarSplitSegmentView: View {
 	let onHoverChanged: (Bool) -> Void
 	let onRequestIconPopover: (SidebarTreeNode) -> Void
 	let onRequestRenamePopover: (SidebarTreeNode) -> Void
-	let onRequestEditURLPopover: (SidebarTreeNode) -> Void
+	let onRequestEditURLModal: (SidebarTreeNode) -> Void
 
 	private var active: Bool {
 		model.snapshot.activeItemID == node.id
@@ -926,18 +953,28 @@ private struct SidebarSplitSegmentView: View {
 
 	var body: some View {
 		HStack(spacing: 5) {
-			if let customIcon = node.iconName, !customIcon.isEmpty {
-				SidebarSpaceIconView(
-					iconName: customIcon,
-					size: 13.5,
-					weight: .medium,
-					color: Color(nsColor: isHighlightedActive ? colors.activeTabSecondaryText : colors.tabIcon)
-				)
-				.frame(width: 16, height: 16)
-				.opacity(node.isSleeping && !isHighlightedActive ? 0.55 : (isPinned && !node.isLive && !isHighlightedActive ? 0.65 : 1.0))
-			} else {
-				SidebarFavicon(image: node.favicon, fallback: "globe", tint: isHighlightedActive ? colors.activeTabSecondaryText : colors.tabIcon)
-					.opacity(node.isSleeping && !isHighlightedActive ? 0.55 : (isPinned && !node.isLive && !isHighlightedActive ? 0.65 : 1.0))
+			Group {
+				if let customIcon = node.iconName, !customIcon.isEmpty {
+					SidebarSpaceIconView(
+						iconName: customIcon,
+						size: 13.5,
+						weight: .medium,
+						color: Color(nsColor: isHighlightedActive ? colors.activeTabSecondaryText : colors.tabIcon)
+					)
+					.frame(width: 16, height: 16)
+				} else {
+					SidebarFavicon(image: node.favicon, fallback: "globe", tint: isHighlightedActive ? colors.activeTabSecondaryText : colors.tabIcon)
+				}
+			}
+			.opacity(node.isSleeping && !isHighlightedActive ? 0.55 : (isPinned && !node.isLive && !isHighlightedActive ? 0.65 : 1.0))
+			.contentShape(Rectangle())
+			.onTapGesture {
+				let hasAnchor = !(node.anchorURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+				if isPinned && hasAnchor {
+					model.resetToAnchor(node.id)
+				} else {
+					model.selectItem(id: node.id)
+				}
 			}
 
 			if showTitle {
@@ -1021,7 +1058,7 @@ private struct SidebarSplitSegmentView: View {
 					onRequestRenamePopover(target)
 				},
 				onEditPinnedURL: { target in
-					onRequestEditURLPopover(target)
+					onRequestEditURLModal(target)
 				}
 			)
 		}
