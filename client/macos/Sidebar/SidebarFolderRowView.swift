@@ -267,13 +267,13 @@ struct SidebarFolderRowView: View {
 			delegate: SidebarFolderDropDelegate(model: model, nodeID: node.id)
 		)
 		.overlay(
-			SidebarInsertionMarker(visible: model.dropTarget == .before(node.id), colors: colors)
+			SidebarInsertionMarker(visible: model.dropTarget == .before(node.id), colors: colors, theme: activeTheme)
 				.padding(.horizontal, 6)
 				.offset(y: -3.25),
 			alignment: .top
 		)
 		.overlay(
-			SidebarInsertionMarker(visible: model.dropTarget == .after(node.id), colors: colors)
+			SidebarInsertionMarker(visible: model.dropTarget == .after(node.id), colors: colors, theme: activeTheme)
 				.padding(.horizontal, 6)
 				.offset(y: 3.25),
 			alignment: .bottom

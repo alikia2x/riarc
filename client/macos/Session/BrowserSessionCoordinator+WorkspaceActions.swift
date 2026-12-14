@@ -970,7 +970,8 @@ extension BrowserSessionCoordinator {
 		toSection section: SidebarSection,
 		spaceID: UUID?,
 		parentFolderID: UUID?,
-		index: Int? = nil
+		index: Int? = nil,
+		targetProfileID: UUID? = nil
 	) throws {
 		if state.item(for: itemID) == nil {
 			try reloadSnapshot()
@@ -984,6 +985,7 @@ extension BrowserSessionCoordinator {
 			spaceID: spaceID,
 			parentFolderID: parentFolderID,
 			index: index,
+			targetProfileID: targetProfileID,
 			assignAnchorIfMissing: false
 		)
 	}
@@ -994,13 +996,38 @@ extension BrowserSessionCoordinator {
 		spaceID: UUID?,
 		parentFolderID: UUID?,
 		index: Int?,
+		targetProfileID: UUID? = nil,
 		assignAnchorIfMissing: Bool
 	) throws {
+		let resolvedTargetProfileID: UUID
+		if section == .favorite {
+			resolvedTargetProfileID = targetProfileID ?? item.profileID
+		} else {
+			resolvedTargetProfileID = spaceID.flatMap { state.space(for: $0)?.profileID }
+				?? targetProfileID
+				?? item.profileID
+		}
+		let isCrossProfile = resolvedTargetProfileID != item.profileID
 		let fromLocation = ItemLocation(item: item)
 		let previousAnchorURL = item.anchorURL
 		let previousSplitContext = splitUndoSnapshot(for: item.id)
 		let wasActiveInCurrentSpace = state.activeSpace?.activeItemID == item.id
 			&& state.activeSpace?.profileID == item.profileID
+		let movedSubtreeIDs = item.kind == .folder ? state.descendantIDs(of: item.id) : [item.id]
+
+		if isCrossProfile {
+			for movedID in movedSubtreeIDs {
+				closeLiveHandleOnly(for: movedID)
+				for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == movedID {
+					state.pendingActivationItemIDs.removeValue(forKey: pid)
+				}
+				tabSleepManager.cancelProbe(for: movedID)
+				recoveryMonitor.clearState(for: movedID)
+				state.pendingScrollRestore.removeValue(forKey: movedID)
+				tabExemptions.removeValue(forKey: movedID)
+			}
+		}
+
 		if assignAnchorIfMissing,
 		   (section == .pinned || section == .favorite),
 		   item.kind == .tab,
@@ -1012,7 +1039,8 @@ extension BrowserSessionCoordinator {
 			toSection: section,
 			spaceID: spaceID,
 			parentFolderID: parentFolderID,
-			index: index
+			index: index,
+			targetProfileID: resolvedTargetProfileID
 		)
 		try reloadSnapshot()
 		if section == .pinned,
@@ -1024,6 +1052,7 @@ extension BrowserSessionCoordinator {
 			state.snapshot.collapsedPinnedSpaceIDs = expanded
 		}
 		if wasActiveInCurrentSpace,
+		   !isCrossProfile,
 		   let currentSpace = state.activeSpace,
 		   (section == .favorite || spaceID == currentSpace.id) {
 			try store.setActiveItem(spaceID: currentSpace.id, itemID: item.id)
@@ -1373,8 +1402,7 @@ extension BrowserSessionCoordinator {
 		parentFolderID: UUID? = nil
 	) {
 		guard let item = state.item(for: itemID),
-		      let destinationSpace = state.space(for: spaceID),
-		      destinationSpace.profileID == item.profileID else { return }
+		      let destinationSpace = state.space(for: spaceID) else { return }
 		if item.kind == .folder && item.section != .pinned {
 			return
 		}
@@ -1386,7 +1414,8 @@ extension BrowserSessionCoordinator {
 			toSection: resolvedSection,
 			spaceID: resolvedSpaceID,
 			parentFolderID: resolvedParentID,
-			index: nil
+			index: nil,
+			targetProfileID: destinationSpace.profileID
 		)
 	}
 
@@ -2347,12 +2376,26 @@ extension BrowserSessionCoordinator {
 		anchorURL: String?,
 		restoreSplitContext: SplitUndoSnapshot? = nil
 	) -> Bool {
-		guard let current = state.item(for: itemID), current.profileID == destination.profileID else {
+		guard let current = state.item(for: itemID) else {
 			return false
 		}
+		let isCrossProfile = current.profileID != destination.profileID
 		let wasActiveInCurrentSpace = (state.activeSpace?.activeItemID == itemID
 			|| (state.activeAttachedHandle != nil && state.tabHandles[itemID] == state.activeAttachedHandle))
 			&& state.activeSpace?.profileID == current.profileID
+		let movedSubtreeIDs = current.kind == .folder ? state.descendantIDs(of: itemID) : [itemID]
+		if isCrossProfile {
+			for movedID in movedSubtreeIDs {
+				closeLiveHandleOnly(for: movedID)
+				for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == movedID {
+					state.pendingActivationItemIDs.removeValue(forKey: pid)
+				}
+				tabSleepManager.cancelProbe(for: movedID)
+				recoveryMonitor.clearState(for: movedID)
+				state.pendingScrollRestore.removeValue(forKey: movedID)
+				tabExemptions.removeValue(forKey: movedID)
+			}
+		}
 		var resolvedParentID: UUID?
 		if let targetParentID = destination.parentFolderID,
 		   let parent = state.item(for: targetParentID),
@@ -2368,7 +2411,8 @@ extension BrowserSessionCoordinator {
 				toSection: destination.section,
 				spaceID: destination.spaceID,
 				parentFolderID: resolvedParentID,
-				index: destination.sortOrder
+				index: destination.sortOrder,
+				targetProfileID: destination.profileID
 			)
 			try store.setItemAnchorURL(itemID: itemID, anchorURL: anchorURL)
 			if let restoreSplitContext {
@@ -2376,6 +2420,7 @@ extension BrowserSessionCoordinator {
 			}
 			try reloadSnapshot()
 			if wasActiveInCurrentSpace,
+			   !isCrossProfile,
 			   let currentSpace = state.activeSpace,
 			   (destination.section == .favorite || destination.spaceID == currentSpace.id) {
 				try store.setActiveItem(spaceID: currentSpace.id, itemID: itemID)
@@ -3584,21 +3629,32 @@ extension BrowserSessionCoordinator {
 				toSection: nextItem.section,
 				spaceID: nextItem.spaceID,
 				parentFolderID: nextItem.parentFolderID,
-				index: destination
+				index: destination,
+				targetProfileID: nextItem.profileID
 			)
 		} else {
+			let targetSpace = state.activeSpace
+			let targetSection: SidebarSection = movedItem.kind == .folder
+				? .pinned
+				: (movedItem.section == .favorite && targetSpace != nil && targetSpace?.profileID != movedItem.profileID ? .today : movedItem.section)
+			let targetSpaceID: UUID? = targetSection == .favorite ? nil : (targetSpace?.id ?? movedItem.spaceID)
+			let targetProfileID = targetSpace?.profileID ?? movedItem.profileID
+			let targetParentFolderID: UUID? = (targetSpaceID == movedItem.spaceID && targetProfileID == movedItem.profileID)
+				? movedItem.parentFolderID
+				: nil
 			let siblings = state.containerSiblings(
-				profileID: movedItem.profileID,
-				section: movedItem.section,
-				spaceID: movedItem.spaceID,
-				parentFolderID: movedItem.parentFolderID
+				profileID: targetProfileID,
+				section: targetSection,
+				spaceID: targetSpaceID,
+				parentFolderID: targetParentFolderID
 			).filter { $0.id != itemID }
 			moveItemAcrossContainers(
 				movedItem,
-				toSection: movedItem.section,
-				spaceID: movedItem.spaceID,
-				parentFolderID: movedItem.parentFolderID,
-				index: siblings.count
+				toSection: targetSection,
+				spaceID: targetSpaceID,
+				parentFolderID: targetParentFolderID,
+				index: siblings.count,
+				targetProfileID: targetProfileID
 			)
 		}
 	}
@@ -3619,7 +3675,8 @@ extension BrowserSessionCoordinator {
 			toSection: sibling.section,
 			spaceID: sibling.spaceID,
 			parentFolderID: sibling.parentFolderID,
-			index: destination
+			index: destination,
+			targetProfileID: sibling.profileID
 		)
 	}
 
@@ -3633,22 +3690,36 @@ extension BrowserSessionCoordinator {
 			toSection: folder.section,
 			spaceID: folder.spaceID,
 			parentFolderID: folder.id,
-			index: nil
+			index: nil,
+			targetProfileID: folder.profileID
 		)
 	}
 
 	func sidebarMoveItem(_ itemID: UUID, toSection section: SidebarSection, parentFolderID: UUID?, index: Int?) {
 		guard let movedItem = state.item(for: itemID) else { return }
-		let targetSpaceID: UUID? = section == .favorite
-			? nil
-			: resolvedTargetSpaceID(forProfile: movedItem.profileID, preferredSpaceID: movedItem.spaceID)
 		let targetParentID: UUID? = (section == .pinned || section == .today) ? parentFolderID : nil
+		let targetSpaceID: UUID?
+		let targetProfileID: UUID
+		if section == .favorite {
+			targetSpaceID = nil
+			targetProfileID = state.activeSpace?.profileID ?? movedItem.profileID
+		} else if let targetParentID, let parentFolder = state.item(for: targetParentID) {
+			targetSpaceID = parentFolder.spaceID
+			targetProfileID = parentFolder.profileID
+		} else if let activeSpace = state.activeSpace {
+			targetSpaceID = activeSpace.id
+			targetProfileID = activeSpace.profileID
+		} else {
+			targetSpaceID = resolvedTargetSpaceID(forProfile: movedItem.profileID, preferredSpaceID: movedItem.spaceID)
+			targetProfileID = targetSpaceID.flatMap { state.space(for: $0)?.profileID } ?? movedItem.profileID
+		}
 		moveItemAcrossContainers(
 			movedItem,
 			toSection: section,
 			spaceID: targetSpaceID,
 			parentFolderID: targetParentID,
-			index: index
+			index: index,
+			targetProfileID: targetProfileID
 		)
 	}
 
@@ -3657,7 +3728,8 @@ extension BrowserSessionCoordinator {
 		toSection section: SidebarSection,
 		spaceID: UUID?,
 		parentFolderID: UUID?,
-		index: Int?
+		index: Int?,
+		targetProfileID: UUID? = nil
 	) {
 		do {
 			try performItemMove(
@@ -3666,6 +3738,7 @@ extension BrowserSessionCoordinator {
 				spaceID: spaceID,
 				parentFolderID: parentFolderID,
 				index: index,
+				targetProfileID: targetProfileID,
 				assignAnchorIfMissing: true
 			)
 		} catch {

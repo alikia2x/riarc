@@ -270,28 +270,66 @@ extension WorkspaceStore {
 		toSection targetSection: SidebarSection,
 		spaceID targetSpaceID: UUID?,
 		parentFolderID targetParentFolderID: UUID?,
-		index: Int? = nil
+		index: Int? = nil,
+		targetProfileID: UUID? = nil
 	) throws {
 		try withTransaction {
 			guard let item = try fetchItem(id: itemID) else {
 				throw WorkspaceStoreError.notFound("sidebar item \(itemID.uuidString)")
 			}
 
+			let resolvedTargetProfileID: UUID
+			if targetSection == .favorite {
+				resolvedTargetProfileID = targetProfileID ?? item.profileID
+				if resolvedTargetProfileID != item.profileID {
+					let profileCheckStmt = try prepare("SELECT 1 FROM profiles WHERE id = ?;")
+					defer { sqlite3_finalize(profileCheckStmt) }
+					bindUUID(profileCheckStmt, index: 1, value: resolvedTargetProfileID)
+					let profileRC = sqlite3_step(profileCheckStmt)
+					guard profileRC == SQLITE_ROW else {
+						if profileRC == SQLITE_DONE {
+							throw WorkspaceStoreError.notFound("profile \(resolvedTargetProfileID.uuidString)")
+						}
+						throw lastSQLiteError()
+					}
+				}
+			} else if let targetSpaceID {
+				guard let ownerProfileID = try spaceProfileID(id: targetSpaceID) else {
+					throw WorkspaceStoreError.notFound("space \(targetSpaceID.uuidString)")
+				}
+				if let explicitProfileID = targetProfileID, explicitProfileID != ownerProfileID {
+					throw WorkspaceStoreError.invalidContainer("Space \(targetSpaceID.uuidString) belongs to a different profile.")
+				}
+				resolvedTargetProfileID = ownerProfileID
+			} else {
+				resolvedTargetProfileID = targetProfileID ?? item.profileID
+			}
+
 			try validateItemContainer(
 				itemID: itemID,
-				profileID: item.profileID,
+				profileID: resolvedTargetProfileID,
 				section: targetSection,
 				spaceID: targetSpaceID,
 				parentFolderID: targetParentFolderID,
 				isFolder: item.kind == .folder
 			)
 
-			let sameContainer = item.section == targetSection
+			let isCrossProfile = item.profileID != resolvedTargetProfileID
+			let sameContainer = !isCrossProfile
+				&& item.section == targetSection
 				&& item.spaceID == targetSpaceID
 				&& item.parentFolderID == targetParentFolderID
 
+			let movedSubtreeIDs = item.kind == .folder ? try collectSubtreeIDs(rootID: itemID) : [itemID]
 			if item.splitGroupID != nil {
 				try detachItemFromSplitGroupRow(itemID: itemID)
+			}
+			if item.kind == .folder && (isCrossProfile || item.section != targetSection || item.spaceID != targetSpaceID) {
+				for childID in movedSubtreeIDs.dropFirst() {
+					if try fetchItem(id: childID)?.splitGroupID != nil {
+						try detachItemFromSplitGroupRow(itemID: childID)
+					}
+				}
 			}
 
 			let sourceSiblings = try containerItemIDs(
@@ -303,7 +341,7 @@ extension WorkspaceStore {
 			)
 
 			var targetSiblings = sameContainer ? sourceSiblings : try containerItemIDs(
-				profileID: item.profileID,
+				profileID: resolvedTargetProfileID,
 				section: targetSection,
 				spaceID: targetSpaceID,
 				parentFolderID: targetParentFolderID,
@@ -312,24 +350,50 @@ extension WorkspaceStore {
 
 			let insertionIndex = max(0, min(index ?? targetSiblings.count, targetSiblings.count))
 			targetSiblings.insert(itemID, at: insertionIndex)
-			let movedSubtreeIDs = item.kind == .folder ? try collectSubtreeIDs(rootID: itemID) : [itemID]
 
-			let updateStmt = try prepare(
-				"UPDATE sidebar_items SET section = ?, space_id = ?, parent_folder_id = ? WHERE id = ?;"
-			)
-			defer { sqlite3_finalize(updateStmt) }
-			bindString(updateStmt, index: 1, value: targetSection.rawValue)
-			bindUUID(updateStmt, index: 2, value: targetSpaceID)
-			bindUUID(updateStmt, index: 3, value: targetParentFolderID)
-			bindUUID(updateStmt, index: 4, value: itemID)
-			try stepDone(updateStmt)
-
-			if item.kind == .folder && (item.section != targetSection || item.spaceID != targetSpaceID) {
-				try updateDescendantLocation(folderID: itemID, section: targetSection, spaceID: targetSpaceID)
+			if isCrossProfile {
+				let updateStmt = try prepare(
+					"""
+					UPDATE sidebar_items
+					SET profile_id = ?, section = ?, space_id = ?, parent_folder_id = ?,
+					    is_sleeping = 0, saved_scroll_x = NULL, saved_scroll_y = NULL
+					WHERE id = ?;
+					"""
+				)
+				defer { sqlite3_finalize(updateStmt) }
+				bindUUID(updateStmt, index: 1, value: resolvedTargetProfileID)
+				bindString(updateStmt, index: 2, value: targetSection.rawValue)
+				bindUUID(updateStmt, index: 3, value: targetSpaceID)
+				bindUUID(updateStmt, index: 4, value: targetParentFolderID)
+				bindUUID(updateStmt, index: 5, value: itemID)
+				try stepDone(updateStmt)
+			} else {
+				let updateStmt = try prepare(
+					"UPDATE sidebar_items SET section = ?, space_id = ?, parent_folder_id = ? WHERE id = ?;"
+				)
+				defer { sqlite3_finalize(updateStmt) }
+				bindString(updateStmt, index: 1, value: targetSection.rawValue)
+				bindUUID(updateStmt, index: 2, value: targetSpaceID)
+				bindUUID(updateStmt, index: 3, value: targetParentFolderID)
+				bindUUID(updateStmt, index: 4, value: itemID)
+				try stepDone(updateStmt)
 			}
 
-			if item.spaceID != targetSpaceID {
-				try clearActiveItemReferences(for: movedSubtreeIDs, excludingSpaceID: targetSpaceID)
+			if item.kind == .folder && (isCrossProfile || item.section != targetSection || item.spaceID != targetSpaceID) {
+				try updateDescendantLocation(
+					folderID: itemID,
+					profileID: resolvedTargetProfileID,
+					section: targetSection,
+					spaceID: targetSpaceID,
+					resetRuntimeState: isCrossProfile
+				)
+			}
+
+			if isCrossProfile || item.spaceID != targetSpaceID {
+				try clearActiveItemReferences(
+					for: movedSubtreeIDs,
+					excludingSpaceID: isCrossProfile ? nil : targetSpaceID
+				)
 			}
 
 			try reindexContainer(targetSiblings)
@@ -1128,17 +1192,32 @@ extension WorkspaceStore {
 		return result
 	}
 
-	func updateDescendantLocation(folderID: UUID, section: SidebarSection, spaceID: UUID?) throws {
+	func updateDescendantLocation(
+		folderID: UUID,
+		profileID: UUID,
+		section: SidebarSection,
+		spaceID: UUID?,
+		resetRuntimeState: Bool = false
+	) throws {
 		let descendants = try collectSubtreeIDs(rootID: folderID).dropFirst()
 		guard !descendants.isEmpty else { return }
-		let stmt = try prepare("UPDATE sidebar_items SET section = ?, space_id = ? WHERE id = ?;")
+		let sql = resetRuntimeState
+			? """
+			UPDATE sidebar_items
+			SET profile_id = ?, section = ?, space_id = ?,
+			    is_sleeping = 0, saved_scroll_x = NULL, saved_scroll_y = NULL
+			WHERE id = ?;
+			"""
+			: "UPDATE sidebar_items SET profile_id = ?, section = ?, space_id = ? WHERE id = ?;"
+		let stmt = try prepare(sql)
 		defer { sqlite3_finalize(stmt) }
 		for childID in descendants {
 			sqlite3_reset(stmt)
 			sqlite3_clear_bindings(stmt)
-			bindString(stmt, index: 1, value: section.rawValue)
-			bindUUID(stmt, index: 2, value: spaceID)
-			bindUUID(stmt, index: 3, value: childID)
+			bindUUID(stmt, index: 1, value: profileID)
+			bindString(stmt, index: 2, value: section.rawValue)
+			bindUUID(stmt, index: 3, value: spaceID)
+			bindUUID(stmt, index: 4, value: childID)
 			try stepDone(stmt)
 		}
 	}

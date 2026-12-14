@@ -76,6 +76,10 @@ struct BrowserColors {
 		)
 	}
 
+	func themeAccentColor(for theme: SpaceTheme) -> NSColor? {
+		BrowserAppearance.themeAccentColor(for: theme, isDark: isDark)
+	}
+
 	func commandSelectionColor(for theme: SpaceTheme) -> NSColor {
 		guard theme.style != .default, let primary = theme.colors.first else {
 			return commandSelection
@@ -242,6 +246,50 @@ enum BrowserAppearance {
 		}
 	}
 
+	static func themeAccentColor(
+		for theme: SpaceTheme,
+		effectiveAppearance: NSAppearance? = nil
+	) -> NSColor? {
+		let usesLightInk = usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
+		return themeAccentColor(for: theme, isDark: usesLightInk)
+	}
+
+	static func themeAccentColor(for theme: SpaceTheme, isDark: Bool) -> NSColor? {
+		guard theme.style != .default, let primary = theme.colors.first else {
+			return nil
+		}
+		let raw = NSColor(
+			srgbRed: CGFloat(min(1, max(0, primary.red))),
+			green: CGFloat(min(1, max(0, primary.green))),
+			blue: CGFloat(min(1, max(0, primary.blue))),
+			alpha: 1.0
+		)
+		var hue: CGFloat = 0
+		var saturation: CGFloat = 0
+		var brightness: CGFloat = 0
+		var alpha: CGFloat = 1
+		raw.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+		guard saturation >= 0.05 else {
+			return nil
+		}
+		let adjustedSaturation: CGFloat
+		let adjustedBrightness: CGFloat
+		if isDark {
+			adjustedSaturation = min(0.90, max(saturation * 1.10, 0.45))
+			adjustedBrightness = min(0.96, max(brightness, 0.80))
+		} else {
+			adjustedSaturation = min(0.92, max(saturation * 1.35, 0.58))
+			adjustedBrightness = max(0.32, min(brightness, 0.56))
+		}
+		let tinted = NSColor(
+			hue: hue,
+			saturation: adjustedSaturation,
+			brightness: adjustedBrightness,
+			alpha: 1.0
+		)
+		return tinted.usingColorSpace(.sRGB) ?? tinted
+	}
+
 	static func stageBorderColor(for theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> NSColor {
 		let usesLightInk = usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
 		return NSColor(white: usesLightInk ? 1.0 : 0.0, alpha: usesLightInk ? 0.10 : 0.08)
@@ -277,9 +325,9 @@ enum BrowserAppearance {
 				return tinted.count == 1 ? [tinted[0], tinted[0]] : tinted
 			}
 
-			let paperBase: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.975, 0.975, 0.982)
-			let themeWeight: CGFloat = 0.04 + 0.14 * clampedIntensity
-			let alpha: CGFloat = theme.isVibrant ? 0.84 : 0.93
+			let paperBase: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.985, 0.985, 0.992)
+			let themeWeight: CGFloat = 0.06 + 0.14 * clampedIntensity
+			let alpha: CGFloat = theme.isVibrant ? 0.34 : 0.52
 			let tinted = theme.colors.map { rgba in
 				NSColor(
 					srgbRed: paperBase.r * (1 - themeWeight) + CGFloat(min(1, max(0, rgba.red))) * themeWeight,
@@ -292,7 +340,7 @@ enum BrowserAppearance {
 		}
 		let solid = usesLightInk
 			? NSColor(srgbRed: 0.20, green: 0.20, blue: 0.23, alpha: 0.42).cgColor
-			: NSColor(srgbRed: 0.98, green: 0.98, blue: 0.99, alpha: 0.78).cgColor
+			: NSColor(srgbRed: 0.98, green: 0.98, blue: 0.99, alpha: 0.36).cgColor
 		return [solid, solid]
 	}
 
@@ -429,7 +477,7 @@ enum BrowserAppearance {
 		CATransaction.begin()
 		CATransaction.setDisableActions(disableActions)
 		if !disableActions {
-			CATransaction.setAnimationDuration(0.24)
+			CATransaction.setAnimationDuration(0.20)
 		}
 
 		let superlayerScale = noiseLayer.superlayer?.contentsScale ?? 0

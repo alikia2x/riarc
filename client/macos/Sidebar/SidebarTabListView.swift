@@ -31,7 +31,7 @@ struct SidebarTabListView: View {
 						todayNodes: model.snapshot.todayNodes,
 						hasActiveDrag: model.hasActiveDrag
 					) {
-						SidebarSectionDividerRow(model: model, colors: colors)
+						SidebarSectionDividerRow(model: model, colors: colors, theme: activeTheme)
 							.transition(.opacity)
 					}
 
@@ -57,7 +57,8 @@ struct SidebarTabListView: View {
 							SidebarInsertionMarker(
 								visible: model.dropTarget == .end
 									|| model.dropTarget == .endOfSection(.today, parentFolderID: nil),
-								colors: colors
+								colors: colors,
+								theme: activeTheme
 							)
 							.padding(.horizontal, 6)
 							.offset(y: -3.25),
@@ -664,13 +665,13 @@ struct SidebarTabRowView: View {
 			)
 		)
 		.overlay(
-			SidebarInsertionMarker(visible: model.dropTarget == .before(node.id), colors: colors)
+			SidebarInsertionMarker(visible: model.dropTarget == .before(node.id), colors: colors, theme: activeTheme)
 				.padding(.horizontal, 6)
 				.offset(y: -3.25),
 			alignment: .top
 		)
 		.overlay(
-			SidebarInsertionMarker(visible: model.dropTarget == .after(node.id), colors: colors)
+			SidebarInsertionMarker(visible: model.dropTarget == .after(node.id), colors: colors, theme: activeTheme)
 				.padding(.horizontal, 6)
 				.offset(y: 3.25),
 			alignment: .bottom
@@ -875,13 +876,13 @@ private struct SidebarSplitGroupRowView: View {
 			delegate: SidebarSplitRowDropDelegate(model: model, nodes: nodes, rowWidth: rowWidth)
 		)
 		.overlay(
-			SidebarInsertionMarker(visible: nodes.first.map { model.dropTarget == .before($0.id) } ?? false, colors: colors)
+			SidebarInsertionMarker(visible: nodes.first.map { model.dropTarget == .before($0.id) } ?? false, colors: colors, theme: activeTheme)
 				.padding(.horizontal, 6)
 				.offset(y: -3.25),
 			alignment: .top
 		)
 		.overlay(
-			SidebarInsertionMarker(visible: nodes.last.map { model.dropTarget == .after($0.id) } ?? false, colors: colors)
+			SidebarInsertionMarker(visible: nodes.last.map { model.dropTarget == .after($0.id) } ?? false, colors: colors, theme: activeTheme)
 				.padding(.horizontal, 6)
 				.offset(y: 3.25),
 			alignment: .bottom
@@ -1158,6 +1159,7 @@ private struct SidebarDividerActionButton: View {
 private struct SidebarSectionDividerRow: View {
 	@ObservedObject var model: SidebarViewModel
 	let colors: BrowserColors
+	var theme: SpaceTheme = .default
 
 	private var todayCount: Int {
 		SidebarViewModel.todayTabCount(in: model.todayNodes)
@@ -1216,7 +1218,8 @@ private struct SidebarSectionDividerRow: View {
 		.overlay(
 			SidebarInsertionMarker(
 				visible: model.dropTarget == .endOfSection(.pinned, parentFolderID: nil),
-				colors: colors
+				colors: colors,
+				theme: theme
 			)
 			.padding(.horizontal, 6),
 			alignment: .center
@@ -1307,15 +1310,24 @@ struct DeveloperModeCautionBorderView: View {
 struct SidebarInsertionMarker: View {
 	let visible: Bool
 	var colors: BrowserColors? = nil
+	var theme: SpaceTheme = .default
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-	private var strokeColor: Color {
-		guard let colors else {
-			return Color.primary.opacity(0.75)
+	static func resolvedStrokeNSColor(colors: BrowserColors?, theme: SpaceTheme) -> NSColor? {
+		guard let colors else { return nil }
+		if let accent = colors.themeAccentColor(for: theme) {
+			return accent
 		}
 		return colors.isDark
-			? Color.white.opacity(0.86)
-			: Color.black.opacity(0.62)
+			? NSColor(white: 1.0, alpha: 0.86)
+			: NSColor(white: 0.0, alpha: 0.62)
+	}
+
+	private var strokeColor: Color {
+		if let nsColor = Self.resolvedStrokeNSColor(colors: colors, theme: theme) {
+			return Color(nsColor: nsColor)
+		}
+		return Color.primary.opacity(0.75)
 	}
 
 	var body: some View {

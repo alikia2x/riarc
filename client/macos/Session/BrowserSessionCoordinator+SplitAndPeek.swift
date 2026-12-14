@@ -733,6 +733,27 @@ extension BrowserSessionCoordinator {
 		      target.spaceID != nil else { return }
 
 		do {
+			if dragged.profileID != target.profileID || dragged.spaceID != target.spaceID {
+				if dragged.profileID != target.profileID {
+					closeLiveHandleOnly(for: itemID)
+					for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == itemID {
+						state.pendingActivationItemIDs.removeValue(forKey: pid)
+					}
+					tabSleepManager.cancelProbe(for: itemID)
+					recoveryMonitor.clearState(for: itemID)
+					state.pendingScrollRestore.removeValue(forKey: itemID)
+					tabExemptions.removeValue(forKey: itemID)
+				}
+				try store.moveItem(
+					itemID: itemID,
+					toSection: target.section,
+					spaceID: target.spaceID,
+					parentFolderID: target.parentFolderID,
+					index: nil,
+					targetProfileID: target.profileID
+				)
+				try reloadSnapshot()
+			}
 			if let existingGroup = state.splitGroup(forItem: targetItemID) {
 				let currentMembers = state.splitMembers(for: existingGroup.id)
 				guard currentMembers.count < SplitGroupRecord.maxPaneCount,

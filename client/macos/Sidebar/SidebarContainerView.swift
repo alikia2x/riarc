@@ -490,24 +490,27 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		}
 
 		dragStyleCancellable?.cancel()
-		dragStyleCancellable = Publishers.CombineLatest3(
+		dragStyleCancellable = Publishers.CombineLatest4(
 			model.$dropTarget,
 			model.$isFavoritesZoneRevealed,
-			model.$isDraggingOverStage
+			model.$isDraggingOverStage,
+			model.$isDraggingOverSpaceSwitcher
 		)
 		.dropFirst()
-		.sink { [weak self] dropTarget, isFavoritesZoneRevealed, isDraggingOverStage in
+		.sink { [weak self] dropTarget, isFavoritesZoneRevealed, isDraggingOverStage, isDraggingOverSpaceSwitcher in
 			guard let self, self.activeNativeDragItemID != nil else { return }
 			let style = self.model.dragPreviewStyle(
 				dropTarget: dropTarget,
 				isFavoritesZoneRevealed: isFavoritesZoneRevealed,
-				isDraggingOverStage: isDraggingOverStage
+				isDraggingOverStage: isDraggingOverStage,
+				isDraggingOverSpaceSwitcher: isDraggingOverSpaceSwitcher
 			)
 			let scaleContext = self.model.dragPreviewScaleContext(
 				style: style,
 				dropTarget: dropTarget,
 				isFavoritesZoneRevealed: isFavoritesZoneRevealed,
-				isDraggingOverStage: isDraggingOverStage
+				isDraggingOverStage: isDraggingOverStage,
+				isDraggingOverSpaceSwitcher: isDraggingOverSpaceSwitcher
 			)
 			self.dragPreviewController.updateStyle(
 				style,
@@ -519,6 +522,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	}
 
 	func completeNativeDragSession(committed: Bool, hideImmediately: Bool = false) {
+		let fadeInPlaceOnCancel = !committed && !model.isDraggedSourceVisibleInActiveSpace
 		dragStyleCancellable?.cancel()
 		dragStyleCancellable = nil
 		pendingDrag = nil
@@ -528,7 +532,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		if hideImmediately {
 			dragPreviewController.hideImmediately()
 		} else {
-			dragPreviewController.endPreview(committed: committed)
+			dragPreviewController.endPreview(committed: committed, fadeInPlaceOnCancel: fadeInPlaceOnCancel)
 		}
 		model.finishDrag()
 	}

@@ -6,6 +6,8 @@ private final class DragAndMiddleClickDelegateSpy: SidebarActionDelegate {
 	var movedBefore: [(item: UUID, next: UUID?)] = []
 	var movedAfter: [(item: UUID, sibling: UUID)] = []
 	var movedToSection: [(item: UUID, section: SidebarSection, parentFolderID: UUID?, index: Int?)] = []
+	var movedToSpace: [(item: UUID, spaceID: UUID, section: SidebarSection, parentFolderID: UUID?)] = []
+	var selectedSpaces: [UUID] = []
 	var addedToSplit: [(item: UUID, target: UUID, slotIndex: Int?)] = []
 
 	func sidebarPerform(_ command: BrowserCommand) {}
@@ -24,6 +26,14 @@ private final class DragAndMiddleClickDelegateSpy: SidebarActionDelegate {
 
 	func sidebarMoveItem(_ itemID: UUID, toSection section: SidebarSection, parentFolderID: UUID?, index: Int?) {
 		movedToSection.append((itemID, section, parentFolderID, index))
+	}
+
+	func sidebarMoveItem(_ itemID: UUID, toSpace spaceID: UUID, section: SidebarSection, parentFolderID: UUID?) {
+		movedToSpace.append((itemID, spaceID, section, parentFolderID))
+	}
+
+	func sidebarSelectSpace(_ spaceID: UUID) {
+		selectedSpaces.append(spaceID)
 	}
 
 	func sidebarAddToSplit(_ itemID: UUID, with targetItemID: UUID) {
@@ -54,6 +64,8 @@ enum SidebarDragAndMiddleClickTests {
 		testFavoriteTileCleanHoverAndDashedEmptyDropZoneContract()
 		testSpaceHeaderZeroHoverFillAndEdgeToEdgeDropBandGeometry()
 		testDragProxyScalingAcrossSidebarDropZones()
+		testSpringLoadedSpaceSwitcherDragAndCrossSpaceCancel()
+		testDirectionalSpaceSwitchSlideAndProfileFavoritesStationary()
 	}
 
 	private static func makeSpace() -> SpaceRecord {
@@ -1495,5 +1507,263 @@ enum SidebarDragAndMiddleClickTests {
 		precondition(abs(sidebar.dragPreviewController.currentCardScale - standardScale) < 0.01)
 
 		sidebar.completeNativeDragSession(committed: false, hideImmediately: true)
+	}
+
+	static func testSpringLoadedSpaceSwitcherDragAndCrossSpaceCancel() {
+		let profileA = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 0)
+		let profileB = ProfileRecord(engineKey: "personal", name: "Personal", sortOrder: 1)
+		let spaceA = SpaceRecord(profileID: profileA.id, name: "Alpha", iconName: "sparkles", theme: .default, sortOrder: 0)
+		let spaceB = SpaceRecord(profileID: profileB.id, name: "Beta", iconName: "flame", theme: .sunset, sortOrder: 1)
+
+		let tabA = SidebarTreeNode(id: UUID(), kind: .tab, title: "Alpha Tab", urlString: "https://a.example/", isLive: true, section: .today)
+		let tabB = SidebarTreeNode(id: UUID(), kind: .tab, title: "Beta Tab", urlString: "https://b.example/", isLive: true, section: .today)
+		let recordA = SidebarItemRecord(
+			id: tabA.id,
+			profileID: profileA.id,
+			spaceID: spaceA.id,
+			section: .today,
+			kind: .tab,
+			title: "Alpha Tab",
+			currentURL: "https://a.example/",
+			sortOrder: 0
+		)
+		let recordB = SidebarItemRecord(
+			id: tabB.id,
+			profileID: profileB.id,
+			spaceID: spaceB.id,
+			section: .today,
+			kind: .tab,
+			title: "Beta Tab",
+			currentURL: "https://b.example/",
+			sortOrder: 0
+		)
+
+		let spacesForA = [
+			SidebarSpaceItem(id: spaceA.id, profileID: profileA.id, profileName: profileA.name, name: spaceA.name, iconName: spaceA.iconName, theme: spaceA.theme, isActive: true),
+			SidebarSpaceItem(id: spaceB.id, profileID: profileB.id, profileName: profileB.name, name: spaceB.name, iconName: spaceB.iconName, theme: spaceB.theme, isActive: false)
+		]
+		let spacesForB = [
+			SidebarSpaceItem(id: spaceA.id, profileID: profileA.id, profileName: profileA.name, name: spaceA.name, iconName: spaceA.iconName, theme: spaceA.theme, isActive: false),
+			SidebarSpaceItem(id: spaceB.id, profileID: profileB.id, profileName: profileB.name, name: spaceB.name, iconName: spaceB.iconName, theme: spaceB.theme, isActive: true)
+		]
+
+		let snapshotA = SidebarSnapshot(
+			activeItemID: tabA.id,
+			hasActiveLiveTab: true,
+			activeSpace: spaceA,
+			activeProfile: profileA,
+			spaces: spacesForA,
+			profiles: [profileA, profileB],
+			activeSpaceID: spaceA.id,
+			activeTheme: spaceA.theme,
+			todayNodes: [tabA],
+			workspaceItems: [recordA, recordB],
+			animated: false
+		)
+		let snapshotB = SidebarSnapshot(
+			activeItemID: tabB.id,
+			hasActiveLiveTab: true,
+			activeSpace: spaceB,
+			activeProfile: profileB,
+			spaces: spacesForB,
+			profiles: [profileA, profileB],
+			activeSpaceID: spaceB.id,
+			activeTheme: spaceB.theme,
+			todayNodes: [tabB],
+			workspaceItems: [recordA, recordB],
+			animated: false
+		)
+
+		let window = NSWindow(
+			contentRect: NSRect(x: -4000, y: -4000, width: 420, height: 640),
+			styleMask: [.titled, .closable],
+			backing: .buffered,
+			defer: false
+		)
+		let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 260, height: 640))
+		let spy = DragAndMiddleClickDelegateSpy()
+		sidebar.actionDelegate = spy
+		sidebar.model.spaceSpringLoadDelay = 0.03
+		sidebar.model.spaceSwitcherExitGraceDelay = 0.0
+		window.contentView = sidebar
+		window.orderBack(nil)
+		defer { window.orderOut(nil) }
+
+		sidebar.update(snapshotA)
+
+		// Begin drag off-center so we can verify proportional grab offset scaling over Space Switcher.
+		let sourceFrame = NSRect(x: 10, y: 400, width: 220, height: 36)
+		let grabPoint = NSPoint(x: 160, y: 418) // +40pt right of midX (120) -> initial dx = -40
+		let token = sidebar.beginProgrammaticNativeDrag(
+			itemID: tabA.id,
+			sourceFrameInWindow: sourceFrame,
+			grabPointInWindow: grabPoint,
+			currentCursorInScreen: NSPoint(x: -3800, y: -3700)
+		)
+		precondition(token != nil && sidebar.model.hasActiveDrag)
+		let standardOffset = sidebar.dragPreviewController.currentCardOffset
+		precondition(abs(standardOffset.width - (-40)) < 0.5,
+		             "standard drag offset must preserve grab point (got \(standardOffset))")
+
+		// Hover over Space B button in the Space Switcher footer -> shrinks to compactDropZone with scaled offset.
+		sidebar.model.spaceSwitcherFooterDragChanged(active: true)
+		sidebar.model.spaceSwitcherButtonDragEntered(spaceID: spaceB.id)
+		precondition(sidebar.model.isDraggingOverSpaceSwitcher)
+		precondition(sidebar.model.springLoadHoveredSpaceID == spaceB.id)
+		precondition(sidebar.dragPreviewController.currentScaleContext == .compactDropZone)
+		let compactScale = DragPreviewPanelController.resolvedScale(for: .compactDropZone, isLifted: true)
+		let compactOffset = sidebar.dragPreviewController.currentCardOffset
+		precondition(abs(compactOffset.width - (standardOffset.width * compactScale)) < 0.5,
+		             "Space Switcher shrink must scale grab offset proportionally (expected \(standardOffset.width * compactScale), got \(compactOffset.width))")
+
+		// Wait for spring-load dwell timer to fire in common RunLoop mode.
+		let deadline = Date(timeIntervalSinceNow: 0.35)
+		while spy.selectedSpaces.isEmpty && Date() < deadline {
+			RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+		}
+		precondition(spy.selectedSpaces == [spaceB.id],
+		             "hovering inactive Space button during drag must spring-load switch to that Space")
+		precondition(sidebar.model.hasActiveDrag && sidebar.model.draggedItemID == tabA.id,
+		             "spring-load selectSpace must keep drag session alive")
+
+		// Simulate Space B snapshot arriving (tabA is only in workspaceItems, not Space B's todayNodes).
+		sidebar.update(snapshotB)
+		precondition(sidebar.model.hasActiveDrag && sidebar.model.draggedItemID == tabA.id,
+		             "cross-space/cross-profile snapshot update must keep drag session alive via workspaceItems")
+		precondition(!sidebar.model.isDraggedSourceVisibleInActiveSpace,
+		             "source space is no longer active after spring-loading Space B")
+
+		// Moving up into Space B's sidebar restores standard scale and validates drop targets.
+		sidebar.model.spaceSwitcherButtonDragExited(spaceID: spaceB.id)
+		sidebar.model.spaceSwitcherFooterDragChanged(active: false)
+		precondition(!sidebar.model.isDraggingOverSpaceSwitcher)
+		precondition(sidebar.model.canDrop(tabA.id, at: .before(tabB.id)),
+		             "dragged item from Space A must be eligible to drop before Space B's tab")
+		precondition(sidebar.model.canDrop(tabA.id, at: .spaceHeader))
+		precondition(sidebar.model.canDrop(tabA.id, at: .endOfSection(.today, parentFolderID: nil)))
+
+		sidebar.model.setDropTarget(.before(tabB.id))
+		precondition(sidebar.dragPreviewController.currentScaleContext == .standard,
+		             "moving back over destination sidebar must restore standard scale")
+
+		// Cancel drag while in Space B (source Space A is inactive) -> fades in place without gliding back.
+		let cursorBeforeCancel = NSPoint(x: -3860, y: -3520)
+		sidebar.dragPreviewController.updateCursorPosition(cursorBeforeCancel)
+		let frameBeforeCancel = sidebar.dragPreviewController.panelFrameInScreen
+		sidebar.completeNativeDragSession(committed: false, hideImmediately: false)
+		precondition(!sidebar.model.hasActiveDrag)
+		let frameAfterCancel = sidebar.dragPreviewController.panelFrameInScreen
+		precondition(
+			abs(frameAfterCancel.origin.x - frameBeforeCancel.origin.x) < 1.0
+				&& abs(frameAfterCancel.origin.y - frameBeforeCancel.origin.y) < 1.0,
+			"cancelling a drag when source Space is inactive must fade cleanly in place"
+		)
+
+		// Direct drop onto Space B button delegates sidebarMoveItem(..., toSpace: spaceB.id, ...).
+		sidebar.update(snapshotA)
+		_ = sidebar.beginProgrammaticNativeDrag(
+			itemID: tabA.id,
+			sourceFrameInWindow: sourceFrame,
+			grabPointInWindow: grabPoint,
+			currentCursorInScreen: NSPoint(x: -3800, y: -3700)
+		)
+		precondition(sidebar.model.performInProcessDrop(target: .spaceSwitcher(spaceB.id)))
+		precondition(spy.movedToSpace.count == 1
+			&& spy.movedToSpace[0].item == tabA.id
+			&& spy.movedToSpace[0].spaceID == spaceB.id
+			&& spy.movedToSpace[0].section == .today)
+		sidebar.completeNativeDragSession(committed: true, hideImmediately: true)
+	}
+
+	static func testDirectionalSpaceSwitchSlideAndProfileFavoritesStationary() {
+		let profileA = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 0)
+		let profileB = ProfileRecord(engineKey: "personal", name: "Personal", sortOrder: 1)
+		let space0 = SpaceRecord(profileID: profileA.id, name: "S0", iconName: "sparkles", theme: .default, sortOrder: 0)
+		let space1 = SpaceRecord(profileID: profileA.id, name: "S1", iconName: "leaf", theme: .forest, sortOrder: 1)
+		let space2 = SpaceRecord(profileID: profileB.id, name: "S2", iconName: "flame", theme: .sunset, sortOrder: 2)
+
+		func makeSpaces(activeID: UUID) -> [SidebarSpaceItem] {
+			[
+				SidebarSpaceItem(id: space0.id, profileID: profileA.id, profileName: profileA.name, name: space0.name, iconName: space0.iconName, theme: space0.theme, isActive: activeID == space0.id),
+				SidebarSpaceItem(id: space1.id, profileID: profileA.id, profileName: profileA.name, name: space1.name, iconName: space1.iconName, theme: space1.theme, isActive: activeID == space1.id),
+				SidebarSpaceItem(id: space2.id, profileID: profileB.id, profileName: profileB.name, name: space2.name, iconName: space2.iconName, theme: space2.theme, isActive: activeID == space2.id)
+			]
+		}
+
+		let model = SidebarViewModel()
+		model.spaceSlideDuration = 0.05
+
+		model.update(SidebarSnapshot(
+			activeSpace: space0,
+			activeProfile: profileA,
+			spaces: makeSpaces(activeID: space0.id),
+			profiles: [profileA, profileB],
+			activeSpaceID: space0.id,
+			activeTheme: space0.theme,
+			animated: true
+		))
+		precondition(model.spaceSlideDirection == .none && model.activeSpaceSlide == nil)
+
+		// Same-profile forward switch (space0 -> space1): forward slide, Favorites stay stationary (profileChanged == false).
+		model.update(SidebarSnapshot(
+			activeSpace: space1,
+			activeProfile: profileA,
+			spaces: makeSpaces(activeID: space1.id),
+			profiles: [profileA, profileB],
+			activeSpaceID: space1.id,
+			activeTheme: space1.theme,
+			animated: true
+		))
+		precondition(model.spaceSlideDirection == .forward)
+		if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+			precondition(model.activeSpaceSlide != nil && model.activeSpaceSlide?.direction == .forward)
+			precondition(model.activeSpaceSlide?.profileChanged == false,
+			             "same-profile Space switch must keep Favorites stationary (profileChanged == false)")
+			precondition(model.activeSpaceSlide?.outgoingModel.snapshot.activeSpaceID == space0.id)
+		}
+
+		// Same-profile backward switch (space1 -> space0): backward slide, Favorites stay stationary.
+		model.update(SidebarSnapshot(
+			activeSpace: space0,
+			activeProfile: profileA,
+			spaces: makeSpaces(activeID: space0.id),
+			profiles: [profileA, profileB],
+			activeSpaceID: space0.id,
+			activeTheme: space0.theme,
+			animated: true
+		))
+		precondition(model.spaceSlideDirection == .backward)
+		if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+			precondition(model.activeSpaceSlide?.direction == .backward)
+			precondition(model.activeSpaceSlide?.profileChanged == false)
+		}
+
+		// Cross-profile forward switch (space0 Profile A -> space2 Profile B): Favorites slide with Space body.
+		model.update(SidebarSnapshot(
+			activeSpace: space2,
+			activeProfile: profileB,
+			spaces: makeSpaces(activeID: space2.id),
+			profiles: [profileA, profileB],
+			activeSpaceID: space2.id,
+			activeTheme: space2.theme,
+			animated: true
+		))
+		precondition(model.spaceSlideDirection == .forward)
+		if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+			precondition(model.activeSpaceSlide?.direction == .forward)
+			precondition(model.activeSpaceSlide?.profileChanged == true,
+			             "cross-profile Space switch must transition Favorites grid with Space content")
+		}
+
+		// Verify directional slide offsets geometry.
+		let forwardStart = SidebarSpaceSlideViewport.slideOffsets(direction: .forward, width: 240, progress: 0)
+		let forwardEnd = SidebarSpaceSlideViewport.slideOffsets(direction: .forward, width: 240, progress: 1)
+		precondition(forwardStart.outgoing == 0 && forwardStart.incoming == 240)
+		precondition(forwardEnd.outgoing == -240 && forwardEnd.incoming == 0)
+
+		let backwardStart = SidebarSpaceSlideViewport.slideOffsets(direction: .backward, width: 240, progress: 0)
+		let backwardEnd = SidebarSpaceSlideViewport.slideOffsets(direction: .backward, width: 240, progress: 1)
+		precondition(backwardStart.outgoing == 0 && backwardStart.incoming == -240)
+		precondition(backwardEnd.outgoing == 240 && backwardEnd.incoming == 0)
 	}
 }

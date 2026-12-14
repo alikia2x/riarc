@@ -34,6 +34,17 @@ struct SidebarSpaceSwitcherView: View {
 		Self.activeDownloadProgress(for: model.snapshot.downloads)
 	}
 
+	static func activeSpaceIconNSColor(
+		colors: BrowserColors,
+		theme: SpaceTheme
+	) -> NSColor {
+		colors.themeAccentColor(for: theme) ?? colors.text
+	}
+
+	static func inactiveSpaceIconSaturation(isActive: Bool) -> Double {
+		isActive ? 1.0 : 0.0
+	}
+
 	var body: some View {
 		HStack(spacing: 6) {
 			if !model.isCreatingSpace {
@@ -129,6 +140,11 @@ struct SidebarSpaceSwitcherView: View {
 		.padding(.top, 4)
 		.padding(.bottom, 6)
 		.frame(height: 36)
+		.contentShape(Rectangle())
+		.onDrop(
+			of: [SidebarViewModel.dragType],
+			delegate: SidebarSpaceSwitcherFooterDropDelegate(model: model)
+		)
 		.popover(item: $renamingSpace, arrowEdge: .top) { space in
 			VStack(alignment: .leading, spacing: 8) {
 				Text("Rename Space")
@@ -288,6 +304,27 @@ private struct SidebarSpaceButton: View {
 		space.isActive && !model.isCreatingSpace
 	}
 
+	private var isDragDropHovered: Bool {
+		model.hasActiveDrag && model.springLoadHoveredSpaceID == space.id
+	}
+
+	private var buttonBackgroundColor: NSColor {
+		if isDragDropHovered || isPopoverOpen {
+			return colors.selected
+		}
+		return hovered ? colors.hover : .clear
+	}
+
+	private var customIconNSColor: NSColor {
+		if activeHighlighted {
+			return SidebarSpaceSwitcherView.activeSpaceIconNSColor(colors: colors, theme: activeTheme)
+		}
+		if hovered || isDragDropHovered {
+			return colors.text.withAlphaComponent(0.75)
+		}
+		return colors.text.withAlphaComponent(0.46)
+	}
+
 	var body: some View {
 		Button {
 			model.selectSpace(space.id)
@@ -298,32 +335,34 @@ private struct SidebarSpaceButton: View {
 						iconName: space.iconName,
 						size: 12,
 						weight: activeHighlighted ? .semibold : .regular,
-						color: Color(
-							nsColor: activeHighlighted
-								? colors.text
-								: (hovered ? colors.text.withAlphaComponent(0.75) : colors.text.withAlphaComponent(0.46))
-						)
+						color: Color(nsColor: customIconNSColor)
 					)
-					.opacity(activeHighlighted ? 1.0 : (hovered ? 0.78 : 0.48))
+					.saturation(SidebarSpaceSwitcherView.inactiveSpaceIconSaturation(isActive: activeHighlighted))
+					.opacity(activeHighlighted ? 1.0 : ((hovered || isDragDropHovered) ? 0.78 : 0.48))
 				} else {
 					Circle()
 						.fill(
 							Color(nsColor: colors.text)
-								.opacity(activeHighlighted ? 0.88 : (hovered ? 0.68 : 0.36))
+								.opacity(activeHighlighted ? 0.88 : ((hovered || isDragDropHovered) ? 0.68 : 0.36))
 						)
 						.frame(width: 5, height: 5)
 				}
 			}
 			.frame(width: 24, height: 24)
 			.background(
-				RoundedRectangle(cornerRadius: 7)
-					.fill(Color(nsColor: isPopoverOpen ? colors.selected : (hovered ? colors.hover : .clear)))
+				RoundedRectangle(cornerRadius: 7, style: .continuous)
+					.fill(Color(nsColor: buttonBackgroundColor))
 			)
-			.contentShape(RoundedRectangle(cornerRadius: 7))
+			.contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
 		}
 		.buttonStyle(PlainButtonStyle())
 		.focusable(false)
 		.onHover { hovered = $0 }
+		.onDrop(
+			of: [SidebarViewModel.dragType],
+			delegate: SidebarSpaceButtonDropDelegate(model: model, spaceID: space.id)
+		)
+		.animation(.easeInOut(duration: 0.12), value: isDragDropHovered)
 		.help("\(space.name) (\(space.profileName))")
 		.accessibilityLabel(Text("\(space.name), \(space.profileName)"))
 		.accessibilityAddTraits(space.isActive ? .isSelected : [])
@@ -416,5 +455,62 @@ private struct SidebarSpaceButton: View {
 			showingIconPicker = false
 			showingThemePicker = false
 		}
+	}
+}
+
+private struct SidebarSpaceSwitcherFooterDropDelegate: DropDelegate {
+	let model: SidebarViewModel
+
+	func validateDrop(info: DropInfo) -> Bool {
+		model.hasActiveDrag || info.hasItemsConforming(to: [SidebarViewModel.dragType])
+	}
+
+	func dropEntered(info: DropInfo) {
+		model.spaceSwitcherFooterDragChanged(active: true)
+	}
+
+	func dropUpdated(info: DropInfo) -> DropProposal? {
+		model.spaceSwitcherFooterDragChanged(active: true)
+		return DropProposal(operation: .move)
+	}
+
+	func dropExited(info: DropInfo) {
+		model.spaceSwitcherFooterDragChanged(active: false)
+	}
+
+	func performDrop(info: DropInfo) -> Bool {
+		model.spaceSwitcherFooterDragChanged(active: false)
+		return false
+	}
+}
+
+private struct SidebarSpaceButtonDropDelegate: DropDelegate {
+	let model: SidebarViewModel
+	let spaceID: UUID
+
+	func validateDrop(info: DropInfo) -> Bool {
+		model.hasActiveDrag || info.hasItemsConforming(to: [SidebarViewModel.dragType])
+	}
+
+	func dropEntered(info: DropInfo) {
+		model.spaceSwitcherButtonDragEntered(spaceID: spaceID)
+	}
+
+	func dropUpdated(info: DropInfo) -> DropProposal? {
+		model.spaceSwitcherButtonDragEntered(spaceID: spaceID)
+		return DropProposal(operation: .move)
+	}
+
+	func dropExited(info: DropInfo) {
+		model.spaceSwitcherButtonDragExited(spaceID: spaceID)
+	}
+
+	func performDrop(info: DropInfo) -> Bool {
+		guard let draggedID = model.draggedItemID, model.hasActiveDrag else { return false }
+		let isFavorite = model.resolvedItemSection(for: draggedID) == .favorite
+		if !isFavorite && model.draggedItemSourceSpaceID == spaceID {
+			return false
+		}
+		return model.acceptInProcessDrop(info: info, target: .spaceSwitcher(spaceID))
 	}
 }

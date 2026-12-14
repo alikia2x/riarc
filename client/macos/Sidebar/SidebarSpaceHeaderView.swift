@@ -84,8 +84,25 @@ struct SidebarSpaceHeaderView: View {
 		!model.pinnedNodes.isEmpty
 	}
 
+	static func resolvedIconNSColor(
+		colors: BrowserColors,
+		theme: SpaceTheme,
+		isDropTarget: Bool
+	) -> NSColor {
+		if let accent = colors.themeAccentColor(for: theme) {
+			return accent
+		}
+		return isDropTarget ? colors.text : colors.secondaryText
+	}
+
 	private func iconColor(for space: SpaceRecord) -> Color {
-		Color(nsColor: isSpaceHeaderDropTarget ? colors.text : colors.secondaryText)
+		Color(
+			nsColor: Self.resolvedIconNSColor(
+				colors: colors,
+				theme: activeTheme,
+				isDropTarget: isSpaceHeaderDropTarget
+			)
+		)
 	}
 
 	private var shouldShowEllipsis: Bool {

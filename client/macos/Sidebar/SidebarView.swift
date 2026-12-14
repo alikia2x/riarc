@@ -24,10 +24,7 @@ struct SidebarView: View {
 						if model.isCreatingSpace {
 							SidebarCreateSpaceView(model: model)
 						} else {
-							SidebarFavoritesGridView(model: model)
-							SidebarSpaceHeaderView(model: model)
-							SidebarTabListView(model: model)
-								.padding(.top, 2)
+							SidebarSpaceSlideViewport(model: model)
 						}
 						SidebarSpaceSwitcherView(model: model)
 					}
@@ -64,6 +61,109 @@ struct SidebarView: View {
 			if !inside {
 				model.libraryButtonHoverChanged(false)
 				model.libraryHoverStackHoverChanged(false)
+			}
+		}
+	}
+}
+
+struct SidebarSpaceSlideViewport: View {
+	@ObservedObject var model: SidebarViewModel
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+	@State private var animatedSlideToken: UInt64 = 0
+	@State private var slideProgress: CGFloat = 1.0
+
+	static func slideOffsets(
+		direction: SidebarSpaceSlideDirection,
+		width: CGFloat,
+		progress: CGFloat
+	) -> (outgoing: CGFloat, incoming: CGFloat) {
+		let clamped = min(1, max(0, progress))
+		switch direction {
+		case .forward:
+			return (outgoing: -width * clamped, incoming: width * (1 - clamped))
+		case .backward:
+			return (outgoing: width * clamped, incoming: -width * (1 - clamped))
+		case .none:
+			return (outgoing: 0, incoming: 0)
+		}
+	}
+
+	var body: some View {
+		GeometryReader { proxy in
+			let width = max(1, proxy.size.width)
+			let activeSlide = reduceMotion ? nil : model.activeSpaceSlide
+			let effectiveProgress: CGFloat = {
+				guard let activeSlide else { return 1.0 }
+				return animatedSlideToken == activeSlide.token ? slideProgress : 0.0
+			}()
+			let offsets = activeSlide.map {
+				Self.slideOffsets(direction: $0.direction, width: width, progress: effectiveProgress)
+			} ?? (outgoing: 0, incoming: 0)
+
+			ZStack(alignment: .top) {
+				if let slide = activeSlide, slide.profileChanged {
+					VStack(spacing: 0) {
+						SidebarFavoritesGridView(model: slide.outgoingModel)
+						SidebarSpaceHeaderView(model: slide.outgoingModel)
+						SidebarTabListView(model: slide.outgoingModel)
+							.padding(.top, 2)
+					}
+					.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+					.offset(x: offsets.outgoing)
+					.allowsHitTesting(false)
+					.accessibilityHidden(true)
+					.transformPreference(FolderRowFramePreferenceKey.self) { $0 = [:] }
+					.transformPreference(SpaceHeaderFramePreferenceKey.self) { $0 = nil }
+				}
+
+				VStack(spacing: 0) {
+					SidebarFavoritesGridView(model: model)
+						.offset(x: (activeSlide?.profileChanged == true) ? offsets.incoming : 0)
+
+					ZStack(alignment: .top) {
+						if let slide = activeSlide, !slide.profileChanged {
+							VStack(spacing: 0) {
+								SidebarSpaceHeaderView(model: slide.outgoingModel)
+								SidebarTabListView(model: slide.outgoingModel)
+									.padding(.top, 2)
+							}
+							.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+							.offset(x: offsets.outgoing)
+							.allowsHitTesting(false)
+							.accessibilityHidden(true)
+							.transformPreference(FolderRowFramePreferenceKey.self) { $0 = [:] }
+							.transformPreference(SpaceHeaderFramePreferenceKey.self) { $0 = nil }
+						}
+
+						VStack(spacing: 0) {
+							SidebarSpaceHeaderView(model: model)
+							SidebarTabListView(model: model)
+								.padding(.top, 2)
+						}
+						.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+						.offset(x: activeSlide != nil ? offsets.incoming : 0)
+					}
+					.clipped()
+				}
+				.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+			}
+			.clipped()
+		}
+		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+		.onValueChange(of: model.activeSpaceSlide?.token) { newToken in
+			guard let token = newToken, !reduceMotion else { return }
+			animatedSlideToken = token
+			var instant = Transaction()
+			instant.disablesAnimations = true
+			withTransaction(instant) {
+				slideProgress = 0.0
+			}
+			let duration = max(0.05, model.spaceSlideDuration)
+			DispatchQueue.main.async {
+				guard model.activeSpaceSlide?.token == token else { return }
+				withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: duration)) {
+					slideProgress = 1.0
+				}
 			}
 		}
 	}

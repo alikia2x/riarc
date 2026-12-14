@@ -465,6 +465,19 @@ enum SidebarDragPreviewScaleContext: Equatable {
 	case splitTarget
 }
 
+enum SidebarSpaceSlideDirection: Equatable {
+	case none
+	case forward
+	case backward
+}
+
+struct SidebarSpaceSlideTransition {
+	let token: UInt64
+	let direction: SidebarSpaceSlideDirection
+	let profileChanged: Bool
+	let outgoingModel: SidebarViewModel
+}
+
 enum SidebarDropTarget: Equatable {
 	case before(UUID)
 	case after(UUID)
@@ -472,6 +485,7 @@ enum SidebarDropTarget: Equatable {
 	case splitAt(targetID: UUID, slotIndex: Int)
 	case intoFolder(UUID)
 	case spaceHeader
+	case spaceSwitcher(UUID)
 	case endOfSection(SidebarSection, parentFolderID: UUID? = nil)
 	case end
 }
@@ -546,10 +560,20 @@ final class SidebarViewModel: ObservableObject {
 	}
 	@Published private(set) var draggedItemID: UUID?
 	@Published private(set) var isDraggingOverStage = false
+	@Published private(set) var isDraggingOverSpaceSwitcher = false
+	@Published private(set) var springLoadHoveredSpaceID: UUID?
+	@Published private(set) var spaceSlideDirection: SidebarSpaceSlideDirection = .none
+	@Published private(set) var activeSpaceSlide: SidebarSpaceSlideTransition?
+	private(set) var draggedItemSourceSpaceID: UUID?
 	private(set) var lastDragDidCommit = false
 	var favoritesZoneCollapseDelay: TimeInterval = 0.18
 	var libraryHoverDismissDelay: TimeInterval = 0.16
+	var spaceSpringLoadDelay: TimeInterval = 0.20
+	var spaceSwitcherExitGraceDelay: TimeInterval = 0.04
+	var spaceSlideDuration: TimeInterval = 0.20
 	private var dragToken: UUID?
+	private var draggedItemKind: SidebarItemKind?
+	private var draggedItemSection: SidebarSection?
 	private var pendingDropToken: UUID?
 	private var pendingPreviewFolderID: UUID?
 	private var previewOpenTimer: Timer?
@@ -557,13 +581,24 @@ final class SidebarViewModel: ObservableObject {
 	private var pinnedRenameHintTimer: Timer?
 	private var favoritesZoneCollapseTimer: Timer?
 	private var libraryHoverDismissTimer: Timer?
+	private var spaceSpringLoadTimer: Timer?
+	private var spaceSwitcherExitTimer: Timer?
+	private var spaceSlideClearTimer: Timer?
+	private var spaceSlideGeneration: UInt64 = 0
 	private var isDragInFavoritesHeader = false
 	private var isDragInFavoritesGrid = false
+	private var isDragInSpaceSwitcherFooter = false
 	private var isPointerInPreviewCard = false
 	private var isFolderPreviewSearchFocused = false
 	private var hoveredFolderRowID: UUID?
 	private var isPointerOverLibraryButton = false
 	private var isPointerOverLibraryHoverStack = false
+
+	init() {}
+
+	init(frozenSnapshot: SidebarSnapshot) {
+		self.snapshot = frozenSnapshot
+	}
 
 	deinit {
 		previewOpenTimer?.invalidate()
@@ -571,6 +606,9 @@ final class SidebarViewModel: ObservableObject {
 		pinnedRenameHintTimer?.invalidate()
 		favoritesZoneCollapseTimer?.invalidate()
 		libraryHoverDismissTimer?.invalidate()
+		spaceSpringLoadTimer?.invalidate()
+		spaceSwitcherExitTimer?.invalidate()
+		spaceSlideClearTimer?.invalidate()
 	}
 
 	var favorites: [SidebarFavoriteItem] { snapshot.favorites }
@@ -591,7 +629,15 @@ final class SidebarViewModel: ObservableObject {
 
 	var hasActiveDrag: Bool {
 		guard let draggedItemID else { return false }
-		return containsItem(draggedItemID)
+		return isTrackedDragItemPresent(draggedItemID)
+	}
+
+	var isDraggedSourceVisibleInActiveSpace: Bool {
+		guard let draggedItemID, hasActiveDrag else { return false }
+		if resolvedItemSection(for: draggedItemID) == .favorite {
+			return favorite(for: draggedItemID) != nil
+		}
+		return draggedItemSourceSpaceID == snapshot.activeSpaceID && containsItem(draggedItemID)
 	}
 
 	func isItemDragged(_ itemID: UUID) -> Bool {
@@ -600,13 +646,12 @@ final class SidebarViewModel: ObservableObject {
 
 	var isDraggedItemTab: Bool {
 		guard let draggedItemID, hasActiveDrag else { return false }
-		if favorite(for: draggedItemID) != nil { return true }
-		return node(for: draggedItemID)?.kind == .tab
+		return resolvedItemKind(for: draggedItemID) == .tab
 	}
 
 	var isDraggedItemFolder: Bool {
 		guard let draggedItemID, hasActiveDrag else { return false }
-		return node(for: draggedItemID)?.kind == .folder
+		return resolvedItemKind(for: draggedItemID) == .folder
 	}
 
 	var isTargetingFavorites: Bool {
@@ -618,7 +663,8 @@ final class SidebarViewModel: ObservableObject {
 		dragPreviewStyle(
 			dropTarget: dropTarget,
 			isFavoritesZoneRevealed: isFavoritesZoneRevealed,
-			isDraggingOverStage: isDraggingOverStage
+			isDraggingOverStage: isDraggingOverStage,
+			isDraggingOverSpaceSwitcher: isDraggingOverSpaceSwitcher
 		)
 	}
 
@@ -627,7 +673,8 @@ final class SidebarViewModel: ObservableObject {
 			style: activeDragPreviewStyle,
 			dropTarget: dropTarget,
 			isFavoritesZoneRevealed: isFavoritesZoneRevealed,
-			isDraggingOverStage: isDraggingOverStage
+			isDraggingOverStage: isDraggingOverStage,
+			isDraggingOverSpaceSwitcher: isDraggingOverSpaceSwitcher
 		)
 	}
 
@@ -635,11 +682,18 @@ final class SidebarViewModel: ObservableObject {
 		style: SidebarDragPreviewStyle,
 		dropTarget: SidebarDropTarget?,
 		isFavoritesZoneRevealed: Bool,
-		isDraggingOverStage: Bool
+		isDraggingOverStage: Bool,
+		isDraggingOverSpaceSwitcher: Bool = false
 	) -> SidebarDragPreviewScaleContext {
 		guard hasActiveDrag else { return .standard }
 		if isDraggingOverStage {
 			return .splitTarget
+		}
+		if isDraggingOverSpaceSwitcher {
+			return .compactDropZone
+		}
+		if case .spaceSwitcher = dropTarget {
+			return .compactDropZone
 		}
 		switch style {
 		case .favoriteTile:
@@ -661,7 +715,8 @@ final class SidebarViewModel: ObservableObject {
 	func dragPreviewStyle(
 		dropTarget: SidebarDropTarget?,
 		isFavoritesZoneRevealed: Bool,
-		isDraggingOverStage: Bool
+		isDraggingOverStage: Bool,
+		isDraggingOverSpaceSwitcher: Bool = false
 	) -> SidebarDragPreviewStyle {
 		guard hasActiveDrag else { return .tabPill }
 		if isDraggedItemFolder {
@@ -670,7 +725,19 @@ final class SidebarViewModel: ObservableObject {
 		if isDraggingOverStage {
 			return .splitHalf
 		}
+		if isDraggingOverSpaceSwitcher {
+			if let draggedItemID, resolvedItemSection(for: draggedItemID) == .favorite {
+				return .favoriteTile
+			}
+			return .tabPill
+		}
 		if let dropTarget {
+			if case .spaceSwitcher = dropTarget {
+				if let draggedItemID, resolvedItemSection(for: draggedItemID) == .favorite {
+					return .favoriteTile
+				}
+				return .tabPill
+			}
 			if isFavoritesDropTarget(dropTarget) {
 				return .favoriteTile
 			}
@@ -695,6 +762,7 @@ final class SidebarViewModel: ObservableObject {
 			isDraggingOverStage = overStage
 		}
 		if overStage {
+			clearSpaceSwitcherDragState()
 			dropTarget = nil
 			collapseFavoritesZoneImmediately()
 		}
@@ -787,14 +855,47 @@ final class SidebarViewModel: ObservableObject {
 	}
 
 	func update(_ snapshot: SidebarSnapshot) {
+		let previousSnapshot = self.snapshot
 		let previousHistoryToken = self.snapshot.historyPresentationToken
 		let previousDownloadsToken = self.snapshot.downloadsPresentationToken
 		let previousLibraryToken = self.snapshot.libraryPresentationToken
 		let previousSpaceID = self.snapshot.activeSpaceID
+		let previousProfileID = self.snapshot.activeProfile?.id ?? self.snapshot.activeSpace?.profileID
+		let nextProfileID = snapshot.activeProfile?.id ?? snapshot.activeSpace?.profileID
+
+		var resolvedSlideDirection: SidebarSpaceSlideDirection?
+		if let previousSpaceID,
+		   let nextSpaceID = snapshot.activeSpaceID,
+		   previousSpaceID != nextSpaceID {
+			let oldIndex = previousSnapshot.spaces.firstIndex(where: { $0.id == previousSpaceID })
+				?? snapshot.spaces.firstIndex(where: { $0.id == previousSpaceID })
+			let newIndex = snapshot.spaces.firstIndex(where: { $0.id == nextSpaceID })
+			if let oldIndex, let newIndex, oldIndex != newIndex {
+				resolvedSlideDirection = newIndex > oldIndex ? .forward : .backward
+			} else {
+				resolvedSlideDirection = SidebarSpaceSlideDirection.none
+			}
+		}
+
 		objectWillChange.send()
 		snapshotUpdateCount &+= 1
 		self.snapshot = snapshot
 		rebuildMenuCaches(for: snapshot)
+		if let resolvedSlideDirection {
+			spaceSlideDirection = resolvedSlideDirection
+			let profileChanged = previousProfileID != nextProfileID
+			if resolvedSlideDirection != .none
+				&& snapshot.animated
+				&& !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+				beginSpaceSlideTransition(
+					previousSnapshot: previousSnapshot,
+					direction: resolvedSlideDirection,
+					profileChanged: profileChanged
+				)
+			} else {
+				clearActiveSpaceSlide()
+			}
+		}
 		if snapshot.historyPresentationToken > previousHistoryToken {
 			dismissFolderPreview()
 			selectedLibraryTab = .history
@@ -815,6 +916,10 @@ final class SidebarViewModel: ObservableObject {
 			dismissFolderPreview()
 			clearPinnedRenameHint()
 			folderRowFramesInSidebar.removeAll()
+			if springLoadHoveredSpaceID == snapshot.activeSpaceID {
+				spaceSpringLoadTimer?.invalidate()
+				spaceSpringLoadTimer = nil
+			}
 		} else if let preview = hoveredFolderPreview {
 			if let folder = node(for: preview.folderID), folder.kind == .folder, folder.isCollapsed {
 				onFolderPreviewChanged?(preview)
@@ -829,7 +934,7 @@ final class SidebarViewModel: ObservableObject {
 		} else if let hintID = recentlyPinnedHintItemID, node(for: hintID) == nil {
 			clearPinnedRenameHint(for: hintID)
 		}
-		if let draggedItemID, !containsItem(draggedItemID) {
+		if let draggedItemID, !isTrackedDragItemPresent(draggedItemID) {
 			finishDrag()
 		}
 		if let target = dropTarget, !isTargetValidInSnapshot(target) {
@@ -837,9 +942,72 @@ final class SidebarViewModel: ObservableObject {
 		}
 	}
 
+	private func beginSpaceSlideTransition(
+		previousSnapshot: SidebarSnapshot,
+		direction: SidebarSpaceSlideDirection,
+		profileChanged: Bool
+	) {
+		spaceSlideClearTimer?.invalidate()
+		spaceSlideClearTimer = nil
+		spaceSlideGeneration &+= 1
+		let token = spaceSlideGeneration
+		let outgoingModel = SidebarViewModel(frozenSnapshot: previousSnapshot)
+		activeSpaceSlide = SidebarSpaceSlideTransition(
+			token: token,
+			direction: direction,
+			profileChanged: profileChanged,
+			outgoingModel: outgoingModel
+		)
+		let clearDelay = max(0.05, spaceSlideDuration + 0.04)
+		let timer = Timer(timeInterval: clearDelay, repeats: false) { [weak self] _ in
+			guard let self, self.spaceSlideGeneration == token else { return }
+			self.spaceSlideClearTimer = nil
+			self.activeSpaceSlide = nil
+		}
+		RunLoop.main.add(timer, forMode: .common)
+		spaceSlideClearTimer = timer
+	}
+
+	func clearActiveSpaceSlide() {
+		spaceSlideClearTimer?.invalidate()
+		spaceSlideClearTimer = nil
+		spaceSlideGeneration &+= 1
+		if activeSpaceSlide != nil {
+			activeSpaceSlide = nil
+		}
+	}
+
 	func containsItem(_ id: UUID) -> Bool {
 		if snapshot.favorites.contains(where: { $0.id == id }) { return true }
 		return node(for: id) != nil
+	}
+
+	func isTrackedDragItemPresent(_ id: UUID) -> Bool {
+		if containsItem(id) { return true }
+		if snapshot.workspaceItems.contains(where: { $0.id == id }) { return true }
+		if snapshot.workspaceItems.isEmpty
+			&& draggedItemID == id
+			&& draggedItemSourceSpaceID != nil
+			&& draggedItemSourceSpaceID != snapshot.activeSpaceID {
+			return true
+		}
+		return false
+	}
+
+	func resolvedItemKind(for id: UUID) -> SidebarItemKind? {
+		if favorite(for: id) != nil { return .tab }
+		if let itemNode = node(for: id) { return itemNode.kind }
+		if let record = snapshot.workspaceItems.first(where: { $0.id == id }) { return record.kind }
+		if id == draggedItemID { return draggedItemKind }
+		return nil
+	}
+
+	func resolvedItemSection(for id: UUID) -> SidebarSection? {
+		if favorite(for: id) != nil { return .favorite }
+		if let itemNode = node(for: id) { return itemNode.section }
+		if let record = snapshot.workspaceItems.first(where: { $0.id == id }) { return record.section }
+		if id == draggedItemID { return draggedItemSection }
+		return nil
 	}
 
 	func favorite(for id: UUID) -> SidebarFavoriteItem? {
@@ -962,7 +1130,12 @@ final class SidebarViewModel: ObservableObject {
 	}
 
 	func selectSpace(_ spaceID: UUID) {
-		finishDrag()
+		if !hasActiveDrag {
+			finishDrag()
+		} else {
+			dropTarget = nil
+			collapseFavoritesZoneImmediately()
+		}
 		dismissLibraryHoverStack()
 		if isCreatingSpace {
 			cancelCreateSpace()
@@ -1414,7 +1587,9 @@ final class SidebarViewModel: ObservableObject {
 			if let parentID = item.parentFolderID {
 				parentByID[item.id] = parentID
 			}
-			if item.kind == .folder && item.section == .pinned {
+			if item.kind == .folder
+				&& item.section == .pinned
+				&& (snapshot.activeSpaceID == nil || item.spaceID == snapshot.activeSpaceID) {
 				folders.append(SidebarMoveFolderTarget(id: item.id, title: item.displayTitle))
 			}
 		}
@@ -1799,6 +1974,9 @@ final class SidebarViewModel: ObservableObject {
 		guard containsItem(itemID) else { return nil }
 		let token = UUID()
 		draggedItemID = itemID
+		draggedItemKind = resolvedItemKind(for: itemID)
+		draggedItemSection = resolvedItemSection(for: itemID)
+		draggedItemSourceSpaceID = snapshot.activeSpaceID
 		dragToken = token
 		pendingDropToken = nil
 		dropTarget = nil
@@ -1806,6 +1984,7 @@ final class SidebarViewModel: ObservableObject {
 		isDragInFavoritesGrid = false
 		isFavoritesZoneRevealed = false
 		isDraggingOverStage = false
+		clearSpaceSwitcherDragState()
 		lastDragDidCommit = false
 		return token
 	}
@@ -1827,6 +2006,13 @@ final class SidebarViewModel: ObservableObject {
 	}
 
 	func setDropTarget(_ target: SidebarDropTarget?) {
+		if let target {
+			if case .spaceSwitcher = target {
+				// Keep space switcher hover state active.
+			} else {
+				clearSpaceSwitcherDragState()
+			}
+		}
 		if let target, !isFavoritesDropTarget(target) {
 			// Keep an already-revealed empty Favorites drop zone open while hovering
 			// a sidebar drop target so Space header and rows below never jump 120pt upward.
@@ -1843,6 +2029,127 @@ final class SidebarViewModel: ObservableObject {
 			if target != nil && hasActiveDrag {
 				triggerReorderHapticIfEnabled()
 			}
+		}
+	}
+
+	func spaceSwitcherFooterDragChanged(active: Bool) {
+		if active {
+			guard hasActiveDrag else { return }
+			spaceSwitcherExitTimer?.invalidate()
+			spaceSwitcherExitTimer = nil
+			isDragInSpaceSwitcherFooter = true
+			if !isDraggingOverSpaceSwitcher {
+				isDraggingOverSpaceSwitcher = true
+			}
+			collapseFavoritesZoneImmediately()
+			if let current = dropTarget {
+				if case .spaceSwitcher = current {
+					// Preserve current space button target.
+				} else {
+					dropTarget = nil
+				}
+			}
+		} else {
+			isDragInSpaceSwitcherFooter = false
+			if springLoadHoveredSpaceID == nil {
+				scheduleSpaceSwitcherExitIfNeeded()
+			}
+		}
+	}
+
+	func spaceSwitcherButtonDragEntered(spaceID: UUID) {
+		guard let draggedItemID, hasActiveDrag else { return }
+		spaceSwitcherExitTimer?.invalidate()
+		spaceSwitcherExitTimer = nil
+		if !isDraggingOverSpaceSwitcher {
+			isDraggingOverSpaceSwitcher = true
+		}
+		collapseFavoritesZoneImmediately()
+		let candidate = SidebarDropTarget.spaceSwitcher(spaceID)
+		if canDrop(draggedItemID, at: candidate) {
+			if dropTarget != candidate {
+				dropTarget = candidate
+			}
+		} else if let current = dropTarget {
+			if case .spaceSwitcher = current {
+				dropTarget = nil
+			}
+		}
+		guard springLoadHoveredSpaceID != spaceID else { return }
+		springLoadHoveredSpaceID = spaceID
+		spaceSpringLoadTimer?.invalidate()
+		spaceSpringLoadTimer = nil
+		guard snapshot.activeSpaceID != spaceID else { return }
+
+		let delay = spaceSpringLoadDelay
+		if delay <= 0 {
+			triggerSpringLoadSpaceSwitch(spaceID)
+			return
+		}
+		let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+			self?.triggerSpringLoadSpaceSwitch(spaceID)
+		}
+		RunLoop.main.add(timer, forMode: .common)
+		spaceSpringLoadTimer = timer
+	}
+
+	func spaceSwitcherButtonDragExited(spaceID: UUID) {
+		if springLoadHoveredSpaceID == spaceID {
+			springLoadHoveredSpaceID = nil
+			spaceSpringLoadTimer?.invalidate()
+			spaceSpringLoadTimer = nil
+		}
+		clearDropTargetIfMatches { $0 == .spaceSwitcher(spaceID) }
+		if !isDragInSpaceSwitcherFooter && springLoadHoveredSpaceID == nil {
+			scheduleSpaceSwitcherExitIfNeeded()
+		}
+	}
+
+	private func triggerSpringLoadSpaceSwitch(_ spaceID: UUID) {
+		spaceSpringLoadTimer?.invalidate()
+		spaceSpringLoadTimer = nil
+		guard hasActiveDrag,
+		      springLoadHoveredSpaceID == spaceID,
+		      snapshot.activeSpaceID != spaceID else { return }
+		triggerReorderHapticIfEnabled()
+		selectSpace(spaceID)
+	}
+
+	private func scheduleSpaceSwitcherExitIfNeeded() {
+		guard !isDragInSpaceSwitcherFooter && springLoadHoveredSpaceID == nil else { return }
+		spaceSwitcherExitTimer?.invalidate()
+		let delay = spaceSwitcherExitGraceDelay
+		guard delay > 0 else {
+			spaceSwitcherExitTimer = nil
+			if isDraggingOverSpaceSwitcher {
+				isDraggingOverSpaceSwitcher = false
+			}
+			return
+		}
+		let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+			guard let self,
+			      !self.isDragInSpaceSwitcherFooter,
+			      self.springLoadHoveredSpaceID == nil else { return }
+			self.spaceSwitcherExitTimer = nil
+			if self.isDraggingOverSpaceSwitcher {
+				self.isDraggingOverSpaceSwitcher = false
+			}
+		}
+		RunLoop.main.add(timer, forMode: .common)
+		spaceSwitcherExitTimer = timer
+	}
+
+	private func clearSpaceSwitcherDragState() {
+		spaceSpringLoadTimer?.invalidate()
+		spaceSpringLoadTimer = nil
+		spaceSwitcherExitTimer?.invalidate()
+		spaceSwitcherExitTimer = nil
+		isDragInSpaceSwitcherFooter = false
+		if springLoadHoveredSpaceID != nil {
+			springLoadHoveredSpaceID = nil
+		}
+		if isDraggingOverSpaceSwitcher {
+			isDraggingOverSpaceSwitcher = false
 		}
 	}
 
@@ -1868,6 +2175,7 @@ final class SidebarViewModel: ObservableObject {
 	func favoritesHeaderDragChanged(active: Bool) {
 		if active {
 			guard isDraggedItemTab else { return }
+			clearSpaceSwitcherDragState()
 			isDragInFavoritesHeader = true
 			favoritesZoneCollapseTimer?.invalidate()
 			favoritesZoneCollapseTimer = nil
@@ -1885,6 +2193,7 @@ final class SidebarViewModel: ObservableObject {
 
 	func revealEmptyFavoritesFromTopEdge() {
 		guard favorites.isEmpty, isDraggedItemTab else { return }
+		clearSpaceSwitcherDragState()
 		favoritesZoneCollapseTimer?.invalidate()
 		favoritesZoneCollapseTimer = nil
 		if !isFavoritesZoneRevealed {
@@ -1897,6 +2206,7 @@ final class SidebarViewModel: ObservableObject {
 
 	func favoritesGridDragUpdated(target: SidebarDropTarget?) {
 		guard isDraggedItemTab else { return }
+		clearSpaceSwitcherDragState()
 		isDragInFavoritesGrid = true
 		favoritesZoneCollapseTimer?.invalidate()
 		favoritesZoneCollapseTimer = nil
@@ -1958,44 +2268,63 @@ final class SidebarViewModel: ObservableObject {
 	}
 
 	func canDrop(_ draggedID: UUID, at target: SidebarDropTarget) -> Bool {
-		guard containsItem(draggedID) else { return false }
+		guard isTrackedDragItemPresent(draggedID) else { return false }
 		let draggedNode = node(for: draggedID)
-		let draggedKind = draggedNode?.kind ?? .tab
+		let draggedKind = resolvedItemKind(for: draggedID) ?? .tab
+		let draggedSection = resolvedItemSection(for: draggedID)
 
 		switch target {
 		case .before(let targetID), .after(let targetID):
 			guard targetID != draggedID else { return false }
 			if draggedKind == .folder {
-				guard draggedNode?.section == .pinned,
+				guard draggedSection == .pinned,
 				      let targetNode = node(for: targetID),
 				      targetNode.section == .pinned else { return false }
 				return !isDescendant(targetID, of: draggedID)
 			}
 			return containsItem(targetID)
 		case .splitWith(let targetID):
-			return canSplit(draggedID, with: targetID, draggedKind: draggedKind, draggedNode: draggedNode)
+			return canSplit(
+				draggedID,
+				with: targetID,
+				draggedKind: draggedKind,
+				draggedSection: draggedSection,
+				draggedNode: draggedNode
+			)
 		case .splitAt(let targetID, let slotIndex):
 			guard slotIndex >= 0 else { return false }
-			return canSplit(draggedID, with: targetID, draggedKind: draggedKind, draggedNode: draggedNode)
+			return canSplit(
+				draggedID,
+				with: targetID,
+				draggedKind: draggedKind,
+				draggedSection: draggedSection,
+				draggedNode: draggedNode
+			)
 		case .intoFolder(let folderID):
 			guard folderID != draggedID,
 			      let folder = node(for: folderID),
 			      folder.kind == .folder,
 			      folder.section == .pinned else { return false }
 			if draggedKind == .folder {
-				guard draggedNode?.section == .pinned else { return false }
+				guard draggedSection == .pinned else { return false }
 				return !isDescendant(folderID, of: draggedID)
 			}
 			return true
 		case .spaceHeader:
 			guard snapshot.activeSpaceID != nil else { return false }
 			if draggedKind == .folder {
-				return draggedNode?.section == .pinned
+				return draggedSection == .pinned
+			}
+			return true
+		case .spaceSwitcher(let targetSpaceID):
+			guard snapshot.spaces.contains(where: { $0.id == targetSpaceID }) else { return false }
+			if draggedKind == .folder {
+				return draggedSection == .pinned
 			}
 			return true
 		case .endOfSection(let section, let parentFolderID):
 			if draggedKind == .folder {
-				guard draggedNode?.section == .pinned, section == .pinned else { return false }
+				guard draggedSection == .pinned, section == .pinned else { return false }
 				if let parentFolderID {
 					guard let folder = node(for: parentFolderID), folder.kind == .folder else { return false }
 					return parentFolderID != draggedID && !isDescendant(parentFolderID, of: draggedID)
@@ -2006,7 +2335,7 @@ final class SidebarViewModel: ObservableObject {
 			}
 			return true
 		case .end:
-			return draggedKind == .tab || (draggedNode?.section == .pinned && snapshot.pinnedNodes.isEmpty)
+			return draggedKind == .tab || (draggedSection == .pinned && snapshot.pinnedNodes.isEmpty)
 		}
 	}
 
@@ -2133,19 +2462,19 @@ final class SidebarViewModel: ObservableObject {
 		_ draggedID: UUID,
 		with targetID: UUID,
 		draggedKind: SidebarItemKind,
+		draggedSection: SidebarSection?,
 		draggedNode: SidebarTreeNode?
 	) -> Bool {
 		guard draggedKind == .tab,
 		      targetID != draggedID,
+		      draggedSection != .favorite,
 		      favorite(for: draggedID) == nil,
 		      favorite(for: targetID) == nil,
-		      let draggedNode,
-		      draggedNode.section != .favorite,
 		      let targetNode = node(for: targetID),
 		      targetNode.kind == .tab,
 		      targetNode.section != .favorite else { return false }
 		if let groupID = targetNode.splitGroupID {
-			if draggedNode.splitGroupID == groupID {
+			if draggedNode?.splitGroupID == groupID {
 				return false
 			}
 			return splitMemberCount(for: groupID) < SplitGroupRecord.maxPaneCount
@@ -2232,6 +2561,11 @@ final class SidebarViewModel: ObservableObject {
 			delegate?.sidebarMoveItem(itemID, intoFolder: folderID)
 		case .spaceHeader:
 			delegate?.sidebarMoveItem(itemID, toSection: .pinned, parentFolderID: nil, index: 0)
+		case .spaceSwitcher(let targetSpaceID):
+			let targetSection: SidebarSection = resolvedItemKind(for: itemID) == .folder
+				? .pinned
+				: (resolvedItemSection(for: itemID) == .today ? .today : .pinned)
+			delegate?.sidebarMoveItem(itemID, toSpace: targetSpaceID, section: targetSection, parentFolderID: nil)
 		case .endOfSection(let section, let parentFolderID):
 			delegate?.sidebarMoveItem(itemID, toSection: section, parentFolderID: parentFolderID, index: nil)
 		case .end:
@@ -2258,7 +2592,11 @@ final class SidebarViewModel: ObservableObject {
 
 	func finishDrag() {
 		collapseFavoritesZoneImmediately()
+		clearSpaceSwitcherDragState()
 		draggedItemID = nil
+		draggedItemKind = nil
+		draggedItemSection = nil
+		draggedItemSourceSpaceID = nil
 		isDraggingOverStage = false
 		dragToken = nil
 		pendingDropToken = nil
@@ -2273,6 +2611,8 @@ final class SidebarViewModel: ObservableObject {
 			return node(for: folderID)?.kind == .folder
 		case .spaceHeader:
 			return snapshot.activeSpaceID != nil
+		case .spaceSwitcher(let spaceID):
+			return snapshot.spaces.contains(where: { $0.id == spaceID })
 		case .endOfSection(_, let parentFolderID):
 			if let parentFolderID {
 				return node(for: parentFolderID)?.kind == .folder

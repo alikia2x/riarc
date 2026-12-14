@@ -14,6 +14,7 @@ enum WorkspaceStoreTests {
 		testBusyTimeoutBoundedSnapshotsAndColdDomainPreservation()
 		testSchemaV7MigrationAndSplitOrientationPersistence()
 		testBrowserCommandSettingsMarkdownLibraryAndSplitOrientation()
+		testCrossProfileTabAndFolderSubtreeMovePersistence()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -1049,5 +1050,128 @@ enum WorkspaceStoreTests {
 		precondition(BrowserCommand.toggleSplitOrientation.keyEquivalent == "")
 		precondition(BrowserCommand.toggleSplitOrientation.keyEquivalentModifierMask == [])
 		precondition(BrowserCommand.toggleSplitOrientation.scope == .window)
+	}
+
+	static func testCrossProfileTabAndFolderSubtreeMovePersistence() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		do {
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			defer { store.close() }
+
+			let profileA = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 0)
+			let profileB = ProfileRecord(engineKey: "personal", name: "Personal", sortOrder: 1)
+			try store.createProfile(profileA)
+			try store.createProfile(profileB)
+
+			let spaceA = SpaceRecord(profileID: profileA.id, name: "Work Space", sortOrder: 0)
+			let spaceB = SpaceRecord(profileID: profileB.id, name: "Home Space", sortOrder: 1)
+			try store.createSpace(spaceA)
+			try store.createSpace(spaceB)
+
+			let todayA1 = SidebarItemRecord(
+				profileID: profileA.id,
+				spaceID: spaceA.id,
+				section: .today,
+				kind: .tab,
+				title: "Alpha Docs",
+				customTitle: "Custom Alpha",
+				currentURL: "https://docs.alpha.example/guide",
+				iconName: "doc.text",
+				sortOrder: 0,
+				savedScrollX: 10,
+				savedScrollY: 250,
+				isSleeping: true
+			)
+			let todayA2 = SidebarItemRecord(
+				profileID: profileA.id,
+				spaceID: spaceA.id,
+				section: .today,
+				kind: .tab,
+				title: "Split Partner",
+				currentURL: "https://partner.example/",
+				sortOrder: 1
+			)
+			let rootFolder = SidebarItemRecord(
+				profileID: profileA.id,
+				spaceID: spaceA.id,
+				section: .pinned,
+				kind: .folder,
+				title: "Projects",
+				iconName: "briefcase",
+				colorTintHex: "#3B82F6",
+				sortOrder: 0
+			)
+			let nestedFolder = SidebarItemRecord(
+				profileID: profileA.id,
+				spaceID: spaceA.id,
+				parentFolderID: rootFolder.id,
+				section: .pinned,
+				kind: .folder,
+				title: "Specs",
+				sortOrder: 0
+			)
+			let nestedPin = SidebarItemRecord(
+				profileID: profileA.id,
+				spaceID: spaceA.id,
+				parentFolderID: nestedFolder.id,
+				section: .pinned,
+				kind: .tab,
+				title: "RFC",
+				customTitle: "Core RFC",
+				anchorURL: "https://rfc.example/root",
+				currentURL: "https://rfc.example/root/section-2",
+				iconName: "book",
+				sortOrder: 0
+			)
+
+			try store.insertItem(todayA1)
+			try store.insertItem(todayA2)
+			try store.insertItem(rootFolder)
+			try store.insertItem(nestedFolder)
+			try store.insertItem(nestedPin)
+			_ = try store.createSplitGroup(itemIDs: [todayA1.id, todayA2.id], anchorItemID: todayA1.id)
+			try store.setActiveItem(spaceID: spaceA.id, itemID: todayA1.id)
+
+			// 1. Move split Today tab from Profile A / Space A into Profile B / Space B.
+			try store.moveItem(
+				itemID: todayA1.id,
+				toSection: .today,
+				spaceID: spaceB.id,
+				parentFolderID: nil,
+				index: 0
+			)
+			let afterTabMove = try store.loadSnapshot()
+			let movedTab = afterTabMove.items.first(where: { $0.id == todayA1.id })!
+			precondition(movedTab.profileID == profileB.id && movedTab.spaceID == spaceB.id)
+			precondition(movedTab.section == .today && movedTab.sortOrder == 0)
+			precondition(movedTab.currentURL == "https://docs.alpha.example/guide")
+			precondition(movedTab.customTitle == "Custom Alpha" && movedTab.iconName == "doc.text")
+			precondition(movedTab.splitGroupID == nil && !movedTab.isSleeping && movedTab.savedScrollY == nil)
+			precondition(afterTabMove.splitGroups.isEmpty, "moving one half of a 2-pane split across profiles must dissolve the split group")
+			precondition(afterTabMove.spaces.first(where: { $0.id == spaceA.id })?.activeItemID == nil)
+
+			// 2. Move pinned folder subtree from Profile A / Space A into Profile B / Space B.
+			try store.moveItem(
+				itemID: rootFolder.id,
+				toSection: .pinned,
+				spaceID: spaceB.id,
+				parentFolderID: nil,
+				index: 0
+			)
+			let afterFolderMove = try store.loadSnapshot()
+			let movedRoot = afterFolderMove.items.first(where: { $0.id == rootFolder.id })!
+			let movedNested = afterFolderMove.items.first(where: { $0.id == nestedFolder.id })!
+			let movedPin = afterFolderMove.items.first(where: { $0.id == nestedPin.id })!
+			precondition(movedRoot.profileID == profileB.id && movedRoot.spaceID == spaceB.id && movedRoot.colorTintHex == "#3B82F6")
+			precondition(movedNested.profileID == profileB.id && movedNested.spaceID == spaceB.id && movedNested.parentFolderID == rootFolder.id)
+			precondition(movedPin.profileID == profileB.id && movedPin.spaceID == spaceB.id && movedPin.parentFolderID == nestedFolder.id)
+			precondition(movedPin.anchorURL == "https://rfc.example/root" && movedPin.currentURL == "https://rfc.example/root/section-2")
+			precondition(movedPin.customTitle == "Core RFC" && movedPin.iconName == "book")
+		} catch {
+			preconditionFailure("testCrossProfileTabAndFolderSubtreeMovePersistence failed: \(error)")
+		}
 	}
 }

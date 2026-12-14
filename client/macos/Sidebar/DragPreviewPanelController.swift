@@ -39,13 +39,31 @@ final class DragPreviewModel: ObservableObject {
 
 	var activeCardOffset: CGSize {
 		switch style {
-		case .favoriteTile, .splitHalf:
-			return .zero
-		case .tabPill, .folderPill:
-			guard scaleContext == .standard, style == initialStyle else {
+		case .favoriteTile:
+			guard style == initialStyle, scaleContext == .compactDropZone else {
 				return .zero
 			}
-			return initialCardOffset
+			return CGSize(
+				width: initialCardOffset.width * cardScale,
+				height: initialCardOffset.height * cardScale
+			)
+		case .splitHalf:
+			return .zero
+		case .tabPill, .folderPill:
+			guard style == initialStyle else {
+				return .zero
+			}
+			switch scaleContext {
+			case .standard:
+				return initialCardOffset
+			case .compactDropZone:
+				return CGSize(
+					width: initialCardOffset.width * cardScale,
+					height: initialCardOffset.height * cardScale
+				)
+			case .intoFolder, .morphedTile, .splitTarget:
+				return .zero
+			}
 		}
 	}
 }
@@ -72,6 +90,10 @@ final class DragPreviewPanelController {
 
 	var currentCardScale: CGFloat {
 		model.cardScale
+	}
+
+	var currentCardOffset: CGSize {
+		model.activeCardOffset
 	}
 
 	var panelAlphaValue: CGFloat {
@@ -317,7 +339,7 @@ final class DragPreviewPanelController {
 		}
 	}
 
-	func endPreview(committed: Bool) {
+	func endPreview(committed: Bool, fadeInPlaceOnCancel: Bool = false) {
 		guard isVisible, let panel else {
 			hideImmediately()
 			return
@@ -339,6 +361,18 @@ final class DragPreviewPanelController {
 				model.cardOpacity = 0.0
 			}
 			DispatchQueue.main.asyncAfter(deadline: .now() + 0.13) { [weak self] in
+				guard let self, self.dismissGeneration == generation else { return }
+				self.detachAndOrderOut()
+			}
+			return
+		}
+
+		if fadeInPlaceOnCancel {
+			withAnimation(.easeOut(duration: 0.15)) {
+				model.isLifted = false
+				model.cardOpacity = 0.0
+			}
+			DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
 				guard let self, self.dismissGeneration == generation else { return }
 				self.detachAndOrderOut()
 			}

@@ -15,6 +15,7 @@ enum WorkspaceSessionTests {
 		testBackgroundSpaceCloseAndPreReadyPendingActivation()
 		testFailedProfileReadyAllowsRetryAndLateReadyOnSwitchedSpace()
 		testDormantDragDropAndCrossSpaceMoveClearsSourceActiveItem()
+		testCrossProfileMoveClosesSourceHandleAndOpensCleanlyInTargetProfile()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -901,6 +902,106 @@ enum WorkspaceSessionTests {
 			}
 		} catch {
 			preconditionFailure("testDormantDragDropAndCrossSpaceMoveClearsSourceActiveItem failed: \(error)")
+		}
+	}
+
+	static func testCrossProfileMoveClosesSourceHandleAndOpensCleanlyInTargetProfile() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		do {
+			let profileA = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 0)
+			let profileB = ProfileRecord(engineKey: "personal", name: "Personal", sortOrder: 1)
+			let spaceA = SpaceRecord(profileID: profileA.id, name: "Work", sortOrder: 0)
+			let spaceB = SpaceRecord(profileID: profileB.id, name: "Home", sortOrder: 1)
+			let tabA = SidebarItemRecord(
+				profileID: profileA.id,
+				spaceID: spaceA.id,
+				section: .today,
+				kind: .tab,
+				title: "Cross Move Tab",
+				currentURL: "https://cross.example/path",
+				iconName: "star",
+				sortOrder: 0
+			)
+			let folderA = SidebarItemRecord(
+				profileID: profileA.id,
+				spaceID: spaceA.id,
+				section: .pinned,
+				kind: .folder,
+				title: "Cross Folder",
+				sortOrder: 0
+			)
+			let folderChild = SidebarItemRecord(
+				profileID: profileA.id,
+				spaceID: spaceA.id,
+				parentFolderID: folderA.id,
+				section: .pinned,
+				kind: .tab,
+				title: "Folder Pin",
+				anchorURL: "https://pin.example/anchor",
+				sortOrder: 0
+			)
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profileA, profileB],
+				spaces: [spaceA, spaceB],
+				items: [tabA, folderA, folderChild],
+				setActiveSpaceID: spaceA.id
+			)
+			seedStore.close()
+
+			WorkspaceMockSDK.reset()
+			var api = WorkspaceMockSDK.makeAPI()
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let handleA = WorkspaceMockSDK.openedProfiles.first(where: { $0.key == "work" })!.handle
+				WorkspaceMockSDK.emitProfileReady(profile: handleA)
+				coordinator.activateItem(tabA.id)
+				let sourceTabHandle = WorkspaceMockSDK.createdTabs.last!.handle
+				precondition(WorkspaceMockSDK.liveTabs.contains(sourceTabHandle))
+
+				// Switch to Space B (Profile B) and drop tabA into Space B's Today list.
+				coordinator.switchToSpace(spaceB.id)
+				let handleB = WorkspaceMockSDK.openedProfiles.first(where: { $0.key == "personal" })!.handle
+				WorkspaceMockSDK.emitProfileReady(profile: handleB)
+
+				coordinator.sidebarMoveItem(tabA.id, toSection: .today, parentFolderID: nil, index: 0)
+
+				precondition(WorkspaceMockSDK.closedTabs.contains(sourceTabHandle),
+				             "cross-profile move must close the source-profile live ri_handle")
+				let migratedTab = coordinator.snapshot.items.first(where: { $0.id == tabA.id })!
+				precondition(migratedTab.profileID == profileB.id && migratedTab.spaceID == spaceB.id)
+				precondition(migratedTab.currentURL == "https://cross.example/path" && migratedTab.iconName == "star")
+
+				// Activating the moved tab opens a fresh live tab under Profile B with the preserved URL.
+				let tabsBeforeActivate = WorkspaceMockSDK.createdTabs.count
+				coordinator.activateItem(tabA.id)
+				precondition(WorkspaceMockSDK.createdTabs.count == tabsBeforeActivate + 1)
+				let reopenedTab = WorkspaceMockSDK.createdTabs.last!
+				precondition(reopenedTab.profile == handleB && reopenedTab.url == "https://cross.example/path",
+				             "activating cross-profile moved tab must open cleanly in target profile with preserved URL")
+
+				// Undoing the cross-profile move closes the Profile B live handle and returns the tab to Profile A / Space A.
+				precondition(coordinator.undoWorkspaceAction())
+				precondition(WorkspaceMockSDK.closedTabs.contains(reopenedTab.handle),
+				             "undoing cross-profile move must close target-profile live handle")
+				let undoneTab = coordinator.snapshot.items.first(where: { $0.id == tabA.id })!
+				precondition(undoneTab.profileID == profileA.id && undoneTab.spaceID == spaceA.id)
+
+				// Moving a pinned folder subtree across profiles migrates the entire subtree cleanly.
+				coordinator.moveItemToSpace(folderA.id, spaceID: spaceB.id, section: .pinned)
+				let migratedFolder = coordinator.snapshot.items.first(where: { $0.id == folderA.id })!
+				let migratedChild = coordinator.snapshot.items.first(where: { $0.id == folderChild.id })!
+				precondition(migratedFolder.profileID == profileB.id && migratedFolder.spaceID == spaceB.id)
+				precondition(migratedChild.profileID == profileB.id && migratedChild.spaceID == spaceB.id && migratedChild.anchorURL == "https://pin.example/anchor")
+			}
+		} catch {
+			preconditionFailure("testCrossProfileMoveClosesSourceHandleAndOpensCleanlyInTargetProfile failed: \(error)")
 		}
 	}
 }

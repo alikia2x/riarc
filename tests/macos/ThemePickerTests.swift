@@ -10,6 +10,7 @@ enum ThemePickerTests {
 		testDarkEmptyStageBackdropAndPanelSurfaceTinting()
 		testFloatingPanelPlacementAndClamping()
 		testFloatingThemePickerBridgeLifecycleDismissalAndReopenRace()
+		testThemeAccentTintingEmojiDesaturationAndAiryLightEmptyStage()
 	}
 
 	private static func angularDistance(_ a: Double, _ b: Double) -> Double {
@@ -477,5 +478,75 @@ enum ThemePickerTests {
 		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
 		precondition(activePanels(in: window).isEmpty,
 		             "detaching anchor view from its window must dismiss any attached floating theme picker panel")
+	}
+
+	static func testThemeAccentTintingEmojiDesaturationAndAiryLightEmptyStage() {
+		let lightAppearance = NSAppearance(named: .aqua)!
+		let darkAppearance = NSAppearance(named: .darkAqua)!
+		let lightColors = BrowserColors(isDark: false)
+		let darkColors = BrowserColors(isDark: true)
+
+		// 1. Default and achromatic themes yield nil accent (neutral monochrome fallback).
+		precondition(BrowserAppearance.themeAccentColor(for: .default, effectiveAppearance: lightAppearance) == nil)
+		precondition(BrowserAppearance.themeAccentColor(for: .default, effectiveAppearance: darkAppearance) == nil)
+		let grayTheme = SpaceTheme(
+			style: .solid,
+			colors: [ThemePresetCatalog.rgba(hex: "808080")],
+			intensityFactor: 0.7,
+			noiseFactor: 0.0,
+			isVibrant: true,
+			appearance: "light"
+		)
+		precondition(BrowserAppearance.themeAccentColor(for: grayTheme, effectiveAppearance: lightAppearance) == nil)
+
+		// 2. Colored themes produce saturated, contrast-safe accent colors for insertion marker and active Space icons.
+		let sandLightTheme = SpaceTheme(
+			style: .solid,
+			colors: [ThemePresetCatalog.rgba(hex: "C8A878")],
+			intensityFactor: 0.65,
+			noiseFactor: 0.0,
+			isVibrant: true,
+			appearance: "light"
+		)
+		let lightAccent = BrowserAppearance.themeAccentColor(for: sandLightTheme, effectiveAppearance: lightAppearance)
+		precondition(lightAccent != nil, "colored light theme must derive an accent color")
+		let lightAccentSRGB = lightAccent!.usingColorSpace(.sRGB)!
+		precondition(lightAccentSRGB.redComponent > lightAccentSRGB.blueComponent + 0.15,
+		             "warm sand light accent must retain warm hue separation")
+		precondition(lightAccentSRGB.brightnessComponent <= 0.60,
+		             "light-mode accent must stay dark enough for crisp contrast on pale light sidebars")
+
+		let markerColor = SidebarInsertionMarker.resolvedStrokeNSColor(colors: lightColors, theme: sandLightTheme)
+		precondition(markerColor == lightAccent, "SidebarInsertionMarker must tint in Space theme accent on colored themes")
+		let headerIconColor = SidebarSpaceHeaderView.resolvedIconNSColor(colors: lightColors, theme: sandLightTheme, isDropTarget: false)
+		precondition(headerIconColor == lightAccent, "active Space header custom icon must tint in Space theme accent")
+		let switcherIconColor = SidebarSpaceSwitcherView.activeSpaceIconNSColor(colors: lightColors, theme: sandLightTheme)
+		precondition(switcherIconColor == lightAccent, "active Space switcher custom icon must tint in Space theme accent")
+
+		// Default theme keeps neutral monochrome marker and icon colors.
+		let defaultMarker = SidebarInsertionMarker.resolvedStrokeNSColor(colors: darkColors, theme: .default)!
+		let defaultMarkerSRGB = defaultMarker.usingColorSpace(.sRGB)!
+		precondition(abs(defaultMarkerSRGB.redComponent - defaultMarkerSRGB.blueComponent) < 0.01)
+
+		// 3. Inactive custom emoji icons in the bottom Space Switcher are desaturated; active stays full saturation.
+		precondition(SidebarSpaceSwitcherView.inactiveSpaceIconSaturation(isActive: false) == 0.0)
+		precondition(SidebarSpaceSwitcherView.inactiveSpaceIconSaturation(isActive: true) == 1.0)
+
+		// 4. Light-mode empty Space stage backdrops use airy translucent frosted glass alpha.
+		let vibrantLightBackdrop = BrowserAppearance.emptyStageBackdropColors(
+			for: sandLightTheme,
+			effectiveAppearance: lightAppearance
+		)
+		let vibrantLightAlpha = NSColor(cgColor: vibrantLightBackdrop[0])!.usingColorSpace(.sRGB)!.alphaComponent
+		precondition(vibrantLightAlpha <= 0.45 && vibrantLightAlpha >= 0.20,
+		             "light-mode vibrant empty stage backdrop must be airy translucent frosted glass (got alpha=\(vibrantLightAlpha))")
+
+		let defaultLightBackdrop = BrowserAppearance.emptyStageBackdropColors(
+			for: .default,
+			effectiveAppearance: lightAppearance
+		)
+		let defaultLightAlpha = NSColor(cgColor: defaultLightBackdrop[0])!.usingColorSpace(.sRGB)!.alphaComponent
+		precondition(defaultLightAlpha <= 0.45 && defaultLightAlpha >= 0.20,
+		             "light-mode default empty stage backdrop must be airy translucent frosted glass (got alpha=\(defaultLightAlpha))")
 	}
 }

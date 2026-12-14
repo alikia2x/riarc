@@ -556,7 +556,7 @@ final class WorkspaceSessionState {
 			todayNodes: sidebarTreeNodes(for: space, section: .today, recoveryStates: recoveryStates),
 			splitOrientationsByGroupID: Dictionary(uniqueKeysWithValues: snapshot.splitGroups.map { ($0.id, $0.orientation) }),
 			isPinnedSectionCollapsed: isPinnedSectionCollapsed(for: space),
-			workspaceItems: workspaceItems(for: space),
+			workspaceItems: snapshot.items,
 			recentArchives: recentArchives,
 			downloads: profileDownloads,
 			historyEntries: profileHistory,
