@@ -303,6 +303,16 @@ enum StageSplitDropGeometry {
 	}
 }
 
+struct StageSplitDropStyle: Equatable {
+	let scrimColor: NSColor
+	let highlightFillColor: NSColor
+	let highlightBorderColor: NSColor
+	let highlightBorderWidth: CGFloat
+	let badgeFillColor: NSColor
+	let badgeBorderColor: NSColor
+	let badgeIconTintColor: NSColor
+}
+
 final class StageSplitDropOverlayView: NSView {
 	private static let pasteboardType = NSPasteboard.PasteboardType(SidebarViewModel.dragType.identifier)
 
@@ -336,12 +346,12 @@ final class StageSplitDropOverlayView: NSView {
 
 		highlightLayer.cornerRadius = max(8, ContentStageView.cornerRadius - 2)
 		highlightLayer.cornerCurve = .continuous
-		highlightLayer.borderWidth = 2.0
+		highlightLayer.borderWidth = 1.0
 		highlightLayer.opacity = 0
 		highlightLayer.shadowColor = NSColor.black.cgColor
 		highlightLayer.shadowRadius = 14
 		highlightLayer.shadowOffset = CGSize(width: 0, height: -2)
-		highlightLayer.shadowOpacity = 0.16
+		highlightLayer.shadowOpacity = 0.12
 		layer?.addSublayer(highlightLayer)
 
 		badgeContainer.wantsLayer = true
@@ -608,21 +618,65 @@ final class StageSplitDropOverlayView: NSView {
 		)
 	}
 
+	static func resolvedStyle(
+		for theme: SpaceTheme,
+		effectiveAppearance: NSAppearance?
+	) -> StageSplitDropStyle {
+		let isDark = BrowserAppearance.usesLightBezelInk(
+			for: theme,
+			effectiveAppearance: effectiveAppearance
+		)
+		let scrimColor = NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: isDark ? 0.16 : 0.06)
+
+		let highlightFillColor: NSColor
+		if theme.style != .default, let primary = theme.colors.first {
+			let base: CGFloat = isDark ? 0.28 : 0.48
+			let weight: CGFloat = isDark ? 0.28 : 0.22
+			let r = min(1, max(0, base * (1 - weight) + CGFloat(primary.red) * weight))
+			let g = min(1, max(0, base * (1 - weight) + CGFloat(primary.green) * weight))
+			let b = min(1, max(0, base * (1 - weight) + CGFloat(primary.blue) * weight))
+			highlightFillColor = NSColor(srgbRed: r, green: g, blue: b, alpha: isDark ? 0.30 : 0.20)
+		} else {
+			highlightFillColor = isDark
+				? NSColor(srgbRed: 0.30, green: 0.30, blue: 0.30, alpha: 0.30)
+				: NSColor(srgbRed: 0.42, green: 0.42, blue: 0.42, alpha: 0.16)
+		}
+
+		let highlightBorderColor = isDark
+			? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.24)
+			: NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.16)
+		let badgeFillColor = isDark
+			? NSColor(srgbRed: 0.16, green: 0.16, blue: 0.16, alpha: 0.88)
+			: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.92)
+		let badgeBorderColor = isDark
+			? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.16)
+			: NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.12)
+		let badgeIconTintColor = isDark
+			? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.88)
+			: NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.76)
+
+		return StageSplitDropStyle(
+			scrimColor: scrimColor,
+			highlightFillColor: highlightFillColor,
+			highlightBorderColor: highlightBorderColor,
+			highlightBorderWidth: 1.0,
+			badgeFillColor: badgeFillColor,
+			badgeBorderColor: badgeBorderColor,
+			badgeIconTintColor: badgeIconTintColor
+		)
+	}
+
 	private func updateAppearance() {
-		let colors = BrowserAppearance.colors(for: effectiveAppearance)
-		let accent = colors.focusRingColor(for: activeTheme)
+		let style = Self.resolvedStyle(for: activeTheme, effectiveAppearance: effectiveAppearance)
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
-		scrimLayer.backgroundColor = NSColor(white: colors.isDark ? 0.0 : 0.0, alpha: colors.isDark ? 0.14 : 0.06).cgColor
-		highlightLayer.backgroundColor = accent.withAlphaComponent(colors.isDark ? 0.22 : 0.14).cgColor
-		highlightLayer.borderColor = accent.withAlphaComponent(colors.isDark ? 0.86 : 0.78).cgColor
-		badgeContainer.layer?.backgroundColor = (
-			colors.isDark
-				? NSColor(white: 0.14, alpha: 0.88)
-				: NSColor(white: 1.0, alpha: 0.92)
-		).cgColor
-		badgeContainer.layer?.borderColor = accent.withAlphaComponent(0.45).cgColor
-		badgeIconView.contentTintColor = accent
+		scrimLayer.backgroundColor = style.scrimColor.cgColor
+		highlightLayer.backgroundColor = style.highlightFillColor.cgColor
+		highlightLayer.borderColor = style.highlightBorderColor.cgColor
+		highlightLayer.borderWidth = style.highlightBorderWidth
+		badgeContainer.layer?.backgroundColor = style.badgeFillColor.cgColor
+		badgeContainer.layer?.borderColor = style.badgeBorderColor.cgColor
+		badgeIconView.contentTintColor = style.badgeIconTintColor
 		CATransaction.commit()
 	}
 }

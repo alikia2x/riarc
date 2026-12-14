@@ -115,6 +115,61 @@ final class DragPreviewPanelController {
 		}
 	}
 
+	static func resolvedFillColor(
+		for style: SidebarDragPreviewStyle,
+		theme: SpaceTheme,
+		isDark: Bool
+	) -> NSColor {
+		let baseWhite: CGFloat
+		let alpha: CGFloat
+		switch style {
+		case .favoriteTile:
+			baseWhite = isDark ? 0.34 : 1.0
+			alpha = isDark ? 0.92 : 0.96
+		case .splitHalf:
+			baseWhite = isDark ? 0.23 : 1.0
+			alpha = isDark ? 0.92 : 0.96
+		case .tabPill, .folderPill:
+			baseWhite = isDark ? 0.22 : 1.0
+			alpha = isDark ? 0.92 : 0.96
+		}
+		if theme.style != .default, let primary = theme.colors.first {
+			let weight: CGFloat = isDark ? 0.24 : 0.08
+			let r = min(1, max(0, baseWhite * (1 - weight) + CGFloat(primary.red) * weight))
+			let g = min(1, max(0, baseWhite * (1 - weight) + CGFloat(primary.green) * weight))
+			let b = min(1, max(0, baseWhite * (1 - weight) + CGFloat(primary.blue) * weight))
+			return NSColor(srgbRed: r, green: g, blue: b, alpha: alpha)
+		}
+		return NSColor(srgbRed: baseWhite, green: baseWhite, blue: baseWhite, alpha: alpha)
+	}
+
+	static func resolvedBorderColor(
+		for style: SidebarDragPreviewStyle,
+		isDark: Bool
+	) -> NSColor {
+		switch style {
+		case .favoriteTile:
+			return isDark
+				? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.22)
+				: NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.10)
+		case .splitHalf:
+			return isDark
+				? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.18)
+				: NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.10)
+		case .tabPill, .folderPill:
+			return isDark
+				? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.16)
+				: NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.09)
+		}
+	}
+
+	static func borderWidth(for style: SidebarDragPreviewStyle) -> CGFloat {
+		switch style {
+		case .favoriteTile, .splitHalf, .tabPill, .folderPill:
+			return 0.85
+		}
+	}
+
 	func beginPreview(
 		in parentWindow: NSWindow,
 		descriptor: DragPreviewItemDescriptor,
@@ -381,32 +436,12 @@ private struct DragPreviewCardView: View {
 		.accessibilityHidden(true)
 	}
 
-	private func fillColor(for style: SidebarDragPreviewStyle, colors: BrowserColors) -> Color {
-		switch style {
-		case .favoriteTile:
-			return colors.isDark
-				? Color(white: 0.34, opacity: 0.92)
-				: Color.white.opacity(0.96)
-		case .splitHalf:
-			return colors.isDark
-				? Color(white: 0.24, opacity: 0.94)
-				: Color.white.opacity(0.96)
-		case .tabPill, .folderPill:
-			return colors.isDark
-				? Color(white: 0.22, opacity: 0.92)
-				: Color.white.opacity(0.96)
-		}
+	private func fillColor(for style: SidebarDragPreviewStyle, colors: BrowserColors, theme: SpaceTheme) -> Color {
+		Color(nsColor: DragPreviewPanelController.resolvedFillColor(for: style, theme: theme, isDark: colors.isDark))
 	}
 
-	private func borderColor(for style: SidebarDragPreviewStyle, colors: BrowserColors, theme: SpaceTheme) -> Color {
-		switch style {
-		case .favoriteTile:
-			return colors.isDark ? Color.white.opacity(0.28) : Color.accentColor.opacity(0.36)
-		case .splitHalf:
-			return SidebarAppearance.focusRingColor(for: theme).opacity(0.55)
-		case .tabPill, .folderPill:
-			return colors.isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.09)
-		}
+	private func borderColor(for style: SidebarDragPreviewStyle, colors: BrowserColors) -> Color {
+		Color(nsColor: DragPreviewPanelController.resolvedBorderColor(for: style, isDark: colors.isDark))
 	}
 
 	@ViewBuilder
@@ -439,13 +474,13 @@ private struct DragPreviewCardView: View {
 		.frame(width: box.width, height: box.height)
 		.background(
 			RoundedRectangle(cornerRadius: box.cornerRadius, style: .continuous)
-				.fill(fillColor(for: model.style, colors: colors))
+				.fill(fillColor(for: model.style, colors: colors, theme: descriptor.activeTheme))
 		)
 		.overlay(
 			RoundedRectangle(cornerRadius: box.cornerRadius, style: .continuous)
 				.strokeBorder(
-					borderColor(for: model.style, colors: colors, theme: descriptor.activeTheme),
-					lineWidth: model.style == .splitHalf ? 1.25 : 0.85
+					borderColor(for: model.style, colors: colors),
+					lineWidth: DragPreviewPanelController.borderWidth(for: model.style)
 				)
 		)
 		.shadow(color: Color.black.opacity(shadowOpacity), radius: shadowRadius, x: 0, y: shadowY)

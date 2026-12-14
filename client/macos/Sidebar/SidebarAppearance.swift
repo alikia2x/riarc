@@ -69,4 +69,44 @@ enum SidebarAppearance {
 	static func favoriteActiveFill(for theme: SpaceTheme, colors: BrowserColors) -> NSColor {
 		colors.activeTabFill
 	}
+
+	static func splitDropContainerFillNSColor(isDark: Bool) -> NSColor {
+		isDark
+			? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.09)
+			: NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.055)
+	}
+
+	static func splitDropContainerFill(colors: BrowserColors) -> Color {
+		Color(nsColor: splitDropContainerFillNSColor(isDark: colors.isDark))
+	}
+
+	static func splitDropContainerBorderNSColor(isDark: Bool) -> NSColor {
+		isDark
+			? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.12)
+			: NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.09)
+	}
+
+	static func splitDropContainerBorder(colors: BrowserColors) -> Color {
+		Color(nsColor: splitDropContainerBorderNSColor(isDark: colors.isDark))
+	}
+
+	static func splitDropSlotFillNSColor(isDark: Bool) -> NSColor {
+		isDark
+			? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.16)
+			: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.74)
+	}
+
+	static func splitDropSlotFill(colors: BrowserColors) -> Color {
+		Color(nsColor: splitDropSlotFillNSColor(isDark: colors.isDark))
+	}
+
+	static func splitDropSlotBorderNSColor(isDark: Bool) -> NSColor {
+		isDark
+			? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.16)
+			: NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.08)
+	}
+
+	static func splitDropSlotBorder(colors: BrowserColors) -> Color {
+		Color(nsColor: splitDropSlotBorderNSColor(isDark: colors.isDark))
+	}
 }

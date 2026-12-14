@@ -380,18 +380,15 @@ struct SidebarTabRowView: View {
 			}
 			.accessibilityAddTraits(active ? .isSelected : [])
 
-			if isSplitDropTarget, let preview = model.draggedItemPreviewMetadata {
+			if isSplitDropTarget, model.hasActiveDrag {
 				Rectangle()
-					.fill(Color(nsColor: colors.border).opacity(0.65))
+					.fill(Color(nsColor: colors.border).opacity(0.50))
 					.frame(width: 1, height: 18)
+					.padding(.horizontal, 1)
 
-				SidebarSplitPreviewSegmentView(
-					metadata: preview,
-					colors: colors,
-					activeTheme: activeTheme
-				)
-				.frame(height: rowHeight - 4)
-				.transition(.move(edge: .trailing).combined(with: .opacity))
+				SidebarSplitPreviewSegmentView(colors: colors)
+					.frame(height: rowHeight - 4)
+					.transition(.move(edge: .trailing).combined(with: .opacity))
 			}
 
 			if showsTrailingActionButton {
@@ -449,15 +446,19 @@ struct SidebarTabRowView: View {
 		.frame(height: rowHeight)
 		.background(
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
-				.fill(Color(nsColor: isSplitDropTarget ? colors.hover : fill))
+				.fill(
+					isSplitDropTarget
+						? SidebarAppearance.splitDropContainerFill(colors: colors)
+						: Color(nsColor: fill)
+				)
 		)
 		.overlay(
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
 				.strokeBorder(
 					isSplitDropTarget
-						? SidebarAppearance.focusRingColor(for: activeTheme).opacity(0.45)
+						? SidebarAppearance.splitDropContainerBorder(colors: colors)
 						: Color.clear,
-					lineWidth: isSplitDropTarget ? 1.25 : 0
+					lineWidth: isSplitDropTarget ? 0.75 : 0
 				)
 		)
 		.background(
@@ -634,16 +635,13 @@ private struct SidebarSplitGroupRowView: View {
 		HStack(spacing: 0) {
 			if let slotIndex = splitPreviewSlotIndex,
 			   slotIndex == 0,
-			   let preview = model.draggedItemPreviewMetadata {
-				SidebarSplitPreviewSegmentView(
-					metadata: preview,
-					colors: colors,
-					activeTheme: activeTheme
-				)
-				.transition(.scale(scale: 0.92).combined(with: .opacity))
+			   model.hasActiveDrag {
+				SidebarSplitPreviewSegmentView(colors: colors)
+					.transition(.scale(scale: 0.92).combined(with: .opacity))
 				Rectangle()
-					.fill(Color(nsColor: colors.border).opacity(0.65))
+					.fill(Color(nsColor: colors.border).opacity(0.50))
 					.frame(width: 1, height: 18)
+					.padding(.horizontal, 1)
 			}
 
 			ForEach(Array(nodes.enumerated()), id: \.element.id) { index, node in
@@ -684,16 +682,13 @@ private struct SidebarSplitGroupRowView: View {
 
 				if let slotIndex = splitPreviewSlotIndex,
 				   slotIndex == index + 1,
-				   let preview = model.draggedItemPreviewMetadata {
+				   model.hasActiveDrag {
 					Rectangle()
-						.fill(Color(nsColor: colors.border).opacity(0.65))
+						.fill(Color(nsColor: colors.border).opacity(0.50))
 						.frame(width: 1, height: 18)
-					SidebarSplitPreviewSegmentView(
-						metadata: preview,
-						colors: colors,
-						activeTheme: activeTheme
-					)
-					.transition(.scale(scale: 0.92).combined(with: .opacity))
+						.padding(.horizontal, 1)
+					SidebarSplitPreviewSegmentView(colors: colors)
+						.transition(.scale(scale: 0.92).combined(with: .opacity))
 				}
 			}
 		}
@@ -702,20 +697,22 @@ private struct SidebarSplitGroupRowView: View {
 		.background(
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
 				.fill(
-					Color(
-						nsColor: isSplitDropTarget
-							? colors.hover
-							: (containsHighlightedActive ? colors.hover : (hoveredSegmentID != nil ? colors.hover : colors.location.withAlphaComponent(0.04)))
-					)
+					isSplitDropTarget
+						? SidebarAppearance.splitDropContainerFill(colors: colors)
+						: Color(
+							nsColor: containsHighlightedActive
+								? colors.hover
+								: (hoveredSegmentID != nil ? colors.hover : colors.location.withAlphaComponent(0.04))
+						)
 				)
 		)
 		.overlay(
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
 				.strokeBorder(
 					isSplitDropTarget
-						? SidebarAppearance.focusRingColor(for: activeTheme).opacity(0.45)
+						? SidebarAppearance.splitDropContainerBorder(colors: colors)
 						: Color.clear,
-					lineWidth: isSplitDropTarget ? 1.25 : 0
+					lineWidth: isSplitDropTarget ? 0.75 : 0
 				)
 		)
 		.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius))

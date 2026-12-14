@@ -47,6 +47,7 @@ enum SidebarDragAndMiddleClickTests {
 		testMiddleClickCloseAndUnloadBehavior()
 		testSidebarContainerViewMiddleClickHitTestingAndEventFiltering()
 		testStageSplitDropGeometrySingleAndMultiPaneHorizontalAndVertical()
+		testSplitDragNeutralHairlineStylingAndSingleVisualPreview()
 		testNativeDragLifecycleFloatingLockGhostStateAndStageOverlay()
 		testHostedWindowDragPreviewMorphingHitOwnershipAndCancelReset()
 		testStageDragToSplitCommitAndReorderUndoRedo()
@@ -903,6 +904,111 @@ enum SidebarDragAndMiddleClickTests {
 			StageSplitDropGeometry.resolve(point: CGPoint(x: 500, y: 60), stageBounds: bounds, context: verticalReorder) == nil,
 			"hovering bottom pane over its own bottom slot must return nil"
 		)
+	}
+
+	static func testSplitDragNeutralHairlineStylingAndSingleVisualPreview() {
+		func assertNeutralSRGB(_ color: NSColor, label: String, maxAlpha: CGFloat? = nil) {
+			let srgb = BrowserAppearance.resolveSRGB(color)
+			var r: CGFloat = 0
+			var g: CGFloat = 0
+			var b: CGFloat = 0
+			var a: CGFloat = 0
+			srgb.getRed(&r, green: &g, blue: &b, alpha: &a)
+			precondition(
+				abs(r - g) < 0.01 && abs(g - b) < 0.01,
+				"\(label) must be neutral without blue accent chroma (got r=\(r), g=\(g), b=\(b), a=\(a))"
+			)
+			if let maxAlpha {
+				precondition(
+					a > 0 && a <= maxAlpha + 0.001,
+					"\(label) alpha must remain subtle (got \(a), max \(maxAlpha))"
+				)
+			}
+		}
+
+		// 1. Sidebar split target row container and inline landing slot use neutral translucent styling
+		for isDark in [true, false] {
+			assertNeutralSRGB(
+				SidebarAppearance.splitDropContainerFillNSColor(isDark: isDark),
+				label: "splitDropContainerFill(isDark:\(isDark))",
+				maxAlpha: 0.15
+			)
+			assertNeutralSRGB(
+				SidebarAppearance.splitDropContainerBorderNSColor(isDark: isDark),
+				label: "splitDropContainerBorder(isDark:\(isDark))",
+				maxAlpha: 0.20
+			)
+			assertNeutralSRGB(
+				SidebarAppearance.splitDropSlotFillNSColor(isDark: isDark),
+				label: "splitDropSlotFill(isDark:\(isDark))"
+			)
+			assertNeutralSRGB(
+				SidebarAppearance.splitDropSlotBorderNSColor(isDark: isDark),
+				label: "splitDropSlotBorder(isDark:\(isDark))",
+				maxAlpha: 0.20
+			)
+
+			// Floating .splitHalf preview card uses neutral hairline border matching .tabPill thickness
+			assertNeutralSRGB(
+				DragPreviewPanelController.resolvedBorderColor(for: .splitHalf, isDark: isDark),
+				label: "dragPreview.splitHalf border(isDark:\(isDark))",
+				maxAlpha: 0.25
+			)
+			assertNeutralSRGB(
+				DragPreviewPanelController.resolvedFillColor(for: .splitHalf, theme: .default, isDark: isDark),
+				label: "dragPreview.splitHalf default fill(isDark:\(isDark))"
+			)
+		}
+		precondition(
+			DragPreviewPanelController.borderWidth(for: .splitHalf) == DragPreviewPanelController.borderWidth(for: .tabPill)
+				&& DragPreviewPanelController.borderWidth(for: .splitHalf) <= 1.0,
+			"splitHalf drag preview border width must use the same subtle hairline as tabPill"
+		)
+
+		// Colored Space theme softly tints the floating .splitHalf card fill
+		let sunsetDarkFill = BrowserAppearance.resolveSRGB(
+			DragPreviewPanelController.resolvedFillColor(for: .splitHalf, theme: .sunset, isDark: true)
+		)
+		var sr: CGFloat = 0
+		var sg: CGFloat = 0
+		var sb: CGFloat = 0
+		var sa: CGFloat = 0
+		sunsetDarkFill.getRed(&sr, green: &sg, blue: &sb, alpha: &sa)
+		precondition(sr > sb + 0.05, "colored Space theme must gently tint the floating splitHalf card surface")
+
+		// 2. Inline split landing well does not duplicate the dragged tab's icon/title beneath the floating card
+		precondition(
+			!SidebarSplitPreviewSegmentView.rendersDuplicateTabContent,
+			"inline split drop slot must render a clean translucent landing well without duplicating the dragged tab card"
+		)
+
+		// 3. StageSplitDropOverlayView uses frosted neutral highlights on Default theme and subtle theme tint on colored Spaces
+		let darkAppearance = NSAppearance(named: .darkAqua)
+		let lightAppearance = NSAppearance(named: .aqua)
+		for (appearance, label) in [(darkAppearance, "dark"), (lightAppearance, "light")] {
+			let style = StageSplitDropOverlayView.resolvedStyle(for: .default, effectiveAppearance: appearance)
+			assertNeutralSRGB(style.highlightFillColor, label: "stage split default fill (\(label))", maxAlpha: 0.35)
+			assertNeutralSRGB(style.highlightBorderColor, label: "stage split default border (\(label))", maxAlpha: 0.30)
+			assertNeutralSRGB(style.badgeFillColor, label: "stage split default badge fill (\(label))")
+			assertNeutralSRGB(style.badgeBorderColor, label: "stage split default badge border (\(label))", maxAlpha: 0.25)
+			assertNeutralSRGB(style.badgeIconTintColor, label: "stage split default badge icon (\(label))")
+			precondition(
+				style.highlightBorderWidth <= 1.0,
+				"stage split drop highlight must use a subtle hairline border rather than a heavy 2pt outline"
+			)
+
+			let themedStyle = StageSplitDropOverlayView.resolvedStyle(for: .sunset, effectiveAppearance: appearance)
+			assertNeutralSRGB(themedStyle.highlightBorderColor, label: "stage split themed border (\(label))", maxAlpha: 0.30)
+			assertNeutralSRGB(themedStyle.badgeBorderColor, label: "stage split themed badge border (\(label))", maxAlpha: 0.25)
+			assertNeutralSRGB(themedStyle.badgeIconTintColor, label: "stage split themed badge icon (\(label))")
+			let themedFill = BrowserAppearance.resolveSRGB(themedStyle.highlightFillColor)
+			var tr: CGFloat = 0
+			var tg: CGFloat = 0
+			var tb: CGFloat = 0
+			var ta: CGFloat = 0
+			themedFill.getRed(&tr, green: &tg, blue: &tb, alpha: &ta)
+			precondition(tr > tb + 0.03, "stage split overlay must subtly adapt highlight tint to colored Space themes")
+		}
 	}
 
 	static func testNativeDragLifecycleFloatingLockGhostStateAndStageOverlay() {

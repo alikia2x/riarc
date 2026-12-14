@@ -252,55 +252,23 @@ struct ArcSiteControlsIconView: View {
 }
 
 struct SidebarSplitPreviewSegmentView: View {
-	let metadata: (favicon: NSImage?, iconName: String?, title: String)
+	static let rendersDuplicateTabContent = false
+
 	let colors: BrowserColors
-	let activeTheme: SpaceTheme
 
 	var body: some View {
-		HStack(spacing: 5) {
-			if let customIcon = metadata.iconName, !customIcon.isEmpty {
-				SidebarSpaceIconView(
-					iconName: customIcon,
-					size: 13,
-					weight: .medium,
-					color: Color(nsColor: colors.isDark ? colors.activeTabSecondaryText : colors.tabIcon)
-				)
-				.frame(width: 15, height: 15)
-			} else {
-				SidebarFavicon(
-					image: metadata.favicon,
-					fallback: "globe",
-					tint: colors.isDark ? colors.activeTabSecondaryText : colors.tabIcon
-				)
-			}
-
-			Text(metadata.title.isEmpty ? "New Tab" : metadata.title)
-				.font(.system(size: 12.5, weight: .medium))
-				.foregroundColor(Color(nsColor: colors.isDark ? colors.activeTabText : colors.text))
-				.lineLimit(1)
-				.truncationMode(.tail)
-
-			Spacer(minLength: 0)
-		}
-		.padding(.horizontal, 7)
-		.frame(maxWidth: .infinity, maxHeight: .infinity)
-		.background(
-			RoundedRectangle(cornerRadius: max(6, SidebarAppearance.rowRadius - 2), style: .continuous)
-				.fill(
-					colors.isDark
-						? Color.white.opacity(0.18)
-						: Color.white.opacity(0.84)
-				)
-		)
-		.overlay(
-			RoundedRectangle(cornerRadius: max(6, SidebarAppearance.rowRadius - 2), style: .continuous)
-				.strokeBorder(
-					SidebarAppearance.focusRingColor(for: activeTheme).opacity(0.45),
-					lineWidth: 1
-				)
-		)
-		.allowsHitTesting(false)
-		.accessibilityHidden(true)
+		RoundedRectangle(cornerRadius: max(6, SidebarAppearance.rowRadius - 2), style: .continuous)
+			.fill(SidebarAppearance.splitDropSlotFill(colors: colors))
+			.overlay(
+				RoundedRectangle(cornerRadius: max(6, SidebarAppearance.rowRadius - 2), style: .continuous)
+					.strokeBorder(
+						SidebarAppearance.splitDropSlotBorder(colors: colors),
+						lineWidth: 0.75
+					)
+			)
+			.frame(maxWidth: .infinity, maxHeight: .infinity)
+			.allowsHitTesting(false)
+			.accessibilityHidden(true)
 	}
 }
 
