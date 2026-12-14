@@ -533,6 +533,9 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		let isPeek = (handle == state.activePeekTabHandle)
 		let itemID = state.itemIDsByTabHandle[handle]
 		guard isPeek || itemID != nil else { return }
+		if sdkBridge.exitFullscreen(forTab: handle) != RI_UNSUPPORTED {
+			return
+		}
 		_ = evaluateJavaScript(
 			tabHandle: handle,
 			itemID: itemID,

@@ -552,6 +552,11 @@ final class SDKBridge {
 			&& api.pointee.profile_delete_data != nil
 	}
 
+	var hasExitFullscreenAPI: Bool {
+		hasAPIField(\.tab_exit_fullscreen)
+			&& api.pointee.tab_exit_fullscreen != nil
+	}
+
 	var hasPendingCaptures: Bool {
 		!pendingCaptures.isEmpty
 	}
@@ -645,6 +650,15 @@ final class SDKBridge {
 			return RI_UNSUPPORTED
 		}
 		return profileKey.withCString { fn($0) }
+	}
+
+	@discardableResult
+	func exitFullscreen(forTab tab: ri_handle) -> ri_status {
+		guard !isInvalidated else { return RI_NOT_READY }
+		guard hasExitFullscreenAPI, let fn = api.pointee.tab_exit_fullscreen else {
+			return RI_UNSUPPORTED
+		}
+		return fn(tab)
 	}
 
 	@discardableResult
