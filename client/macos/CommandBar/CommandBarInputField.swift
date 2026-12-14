@@ -3,6 +3,7 @@ import SwiftUI
 
 struct CommandBarInputField: NSViewRepresentable {
 	@Binding var text: String
+	var inlineCompletionSuffix: String = ""
 	let placeholder: String
 	let font: NSFont
 	let textColor: NSColor
@@ -11,6 +12,8 @@ struct CommandBarInputField: NSViewRepresentable {
 	let presentationID: Int
 	let isPresented: Bool
 	let onTextChanged: (String) -> Void
+	var onTextChangedWithDeletion: ((String, Bool) -> Void)? = nil
+	var onCommitInlineCompletion: (() -> Bool)? = nil
 	let onMoveSelection: (Int) -> Void
 	let onSubmit: () -> Void
 	let onCancel: () -> Void
@@ -112,8 +115,31 @@ struct CommandBarInputField: NSViewRepresentable {
 			nsView.placeholderString = placeholder
 		}
 		let isComposing = (nsView.currentEditor() as? NSTextView)?.hasMarkedText() == true
-		if !isComposing && nsView.stringValue != text {
-			nsView.stringValue = text
+		let displayedText = text + inlineCompletionSuffix
+		if !isComposing {
+			let needsTextUpdate = (nsView.stringValue != displayedText)
+			if needsTextUpdate {
+				context.coordinator.isApplyingProgrammaticUpdate = true
+				nsView.stringValue = displayedText
+				context.coordinator.isApplyingProgrammaticUpdate = false
+			}
+			if !inlineCompletionSuffix.isEmpty,
+			   let editor = nsView.currentEditor() as? NSTextView {
+				let desiredSelection = NSRange(
+					location: (text as NSString).length,
+					length: (inlineCompletionSuffix as NSString).length
+				)
+				if needsTextUpdate || context.coordinator.lastInlineSuffix != inlineCompletionSuffix {
+					editor.selectedRange = desiredSelection
+				}
+			} else if needsTextUpdate,
+			          inlineCompletionSuffix.isEmpty,
+			          !context.coordinator.lastInlineSuffix.isEmpty,
+			          let editor = nsView.currentEditor() as? NSTextView {
+				let endPos = (displayedText as NSString).length
+				editor.selectedRange = NSRange(location: endPos, length: 0)
+			}
+			context.coordinator.lastInlineSuffix = inlineCompletionSuffix
 		}
 		context.coordinator.applySelectionStyleIfNeeded(
 			to: nsView,
@@ -172,6 +198,9 @@ struct CommandBarInputField: NSViewRepresentable {
 		var parent: CommandBarInputField
 		var lastPresentationID: Int = -1
 		var didNotifyFieldReady = false
+		var isApplyingProgrammaticUpdate = false
+		var pendingDeleteCommand = false
+		var lastInlineSuffix = ""
 		private var lastAppliedStyle: AppliedEditorStyle?
 
 		init(_ parent: CommandBarInputField) {
@@ -235,20 +264,42 @@ struct CommandBarInputField: NSViewRepresentable {
 		}
 
 		func controlTextDidChange(_ obj: Notification) {
-			guard let field = obj.object as? NSTextField else { return }
+			guard !isApplyingProgrammaticUpdate,
+			      let field = obj.object as? NSTextField else { return }
 			if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() {
 				return
 			}
+			let wasDelete = pendingDeleteCommand
+			pendingDeleteCommand = false
 			let value = field.stringValue
 			if parent.text != value {
 				parent.text = value
 			}
-			parent.onTextChanged(value)
+			if let onTextChangedWithDeletion = parent.onTextChangedWithDeletion {
+				onTextChangedWithDeletion(value, wasDelete)
+			} else {
+				parent.onTextChanged(value)
+			}
 		}
 
 		func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
 			if textView.hasMarkedText() {
 				return false
+			}
+			if commandSelector == #selector(NSResponder.deleteBackward(_:))
+				|| commandSelector == #selector(NSResponder.deleteForward(_:))
+				|| commandSelector == #selector(NSResponder.deleteWordBackward(_:))
+				|| commandSelector == #selector(NSResponder.deleteToBeginningOfLine(_:)) {
+				pendingDeleteCommand = true
+				return false
+			}
+			if (commandSelector == #selector(NSResponder.insertTab(_:))
+				|| commandSelector == #selector(NSResponder.moveRight(_:))),
+			   !parent.inlineCompletionSuffix.isEmpty,
+			   parent.onCommitInlineCompletion?() == true {
+				let endLoc = (textView.string as NSString).length
+				textView.selectedRange = NSRange(location: endLoc, length: 0)
+				return true
 			}
 			if commandSelector == #selector(NSResponder.moveUp(_:)) {
 				parent.onMoveSelection(-1)

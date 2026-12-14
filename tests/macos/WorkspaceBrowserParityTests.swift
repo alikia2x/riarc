@@ -679,45 +679,103 @@ enum WorkspaceBrowserParityTests {
 		             "click outside visible Find Bar must pass through to webHostView")
 
 		stage.setFindState(TabFindState())
-		stage.setPermissionPrompt(
-			PendingPermissionPrompt(
-				requestID: 42,
-				tabHandle: 2,
-				permissionType: Int32(RI_PERMISSION_AUDIO_CAPTURE.rawValue),
-				origin: "https://meet.example/"
-			)
+		let notifPrompt = PendingPermissionPrompt(
+			requestID: 42,
+			tabHandle: 2,
+			permissionType: Int32(RI_PERMISSION_NOTIFICATIONS.rawValue),
+			origin: "https://davidwalsh.name/"
 		)
+		precondition(
+			StagePermissionBannerModel.promptQuestion(for: notifPrompt) == "Allow davidwalsh.name to send you notifications?",
+			"permission popover question must match Arc phrasing"
+		)
+		let audioPrompt = PendingPermissionPrompt(
+			requestID: 43,
+			tabHandle: 2,
+			permissionType: Int32(RI_PERMISSION_AUDIO_CAPTURE.rawValue),
+			origin: "https://meet.example/"
+		)
+		precondition(
+			StagePermissionBannerModel.promptQuestion(for: audioPrompt) == "Allow meet.example to use your microphone?"
+		)
+		let videoPrompt = PendingPermissionPrompt(
+			requestID: 44,
+			tabHandle: 2,
+			permissionType: Int32(RI_PERMISSION_VIDEO_CAPTURE.rawValue),
+			origin: "https://meet.example/"
+		)
+		precondition(
+			StagePermissionBannerModel.promptQuestion(for: videoPrompt) == "Allow meet.example to use your camera?"
+		)
+		let geoPrompt = PendingPermissionPrompt(
+			requestID: 45,
+			tabHandle: 2,
+			permissionType: Int32(RI_PERMISSION_GEOLOCATION.rawValue),
+			origin: "https://maps.example/"
+		)
+		precondition(
+			StagePermissionBannerModel.promptQuestion(for: geoPrompt) == "Allow maps.example to use your location?"
+		)
+
+		stage.setPermissionPrompt(audioPrompt)
 		stage.layoutSubtreeIfNeeded()
-
-		let bannerPoint = NSPoint(x: stage.bounds.midX, y: stage.bounds.maxY - 40)
-		let bannerHit = stage.hitTest(bannerPoint)
-		precondition(bannerHit != nil && bannerHit!.isDescendant(of: stage.overlayHostView),
-		             "click inside visible Permission Banner must hit overlayHostView")
+		precondition(stage.permissionModel.prompt == audioPrompt)
+		precondition(stage.overlayHostView.isHidden,
+		             "anchored permission popover must not mount a blocking floating banner inside overlayHostView")
 		precondition(stage.hitTest(webCenterPoint) === stage.webHostView,
-		             "click outside visible Permission Banner must pass through to webHostView")
+		             "click over stage when only anchored permission popover is pending must pass through to webHostView")
 
-		// When recovery and permission overlays are both visible, permission banner takes precedence.
+		// Anchored permission popover resolves Site Controls anchor in sidebar vs split pane vs collapsed fallback.
+		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+		container.layoutSubtreeIfNeeded()
+		let fakeSidebarAnchor = NSView(frame: NSRect(x: 0, y: 0, width: 22, height: 22))
+		container.sidebar.addSubview(fakeSidebarAnchor)
+		container.sidebar.model.siteControlsAnchorView = fakeSidebarAnchor
+		let singleAnchor = container.resolvePermissionPopoverAnchor()
+		precondition(singleAnchor.view === fakeSidebarAnchor,
+		             "single-tab mode with visible sidebar must anchor permission popover to sidebar Site Controls")
+
+		// Split View anchors to the requesting pane's Site Controls icon.
+		let paneA = UUID()
+		let paneB = UUID()
+		container.stage.setSplitPanes(
+			[
+				StagePaneDescriptor(itemID: paneA, title: "Left", urlString: "https://left.example/", isFocused: true),
+				StagePaneDescriptor(itemID: paneB, title: "Right", urlString: "https://right.example/", isFocused: false),
+			],
+			ratios: [0.5, 0.5],
+			orientation: .horizontal,
+			theme: .default
+		)
+		container.layoutSubtreeIfNeeded()
+		let fakePaneBAnchor = NSView(frame: NSRect(x: 0, y: 0, width: 22, height: 22))
+		container.stage.paneView(for: paneB)!.addSubview(fakePaneBAnchor)
+		container.stage.paneView(for: paneB)!.headerModel.siteControlsAnchorView = fakePaneBAnchor
+		container.stage.setPermissionPrompt(notifPrompt, requestingItemID: paneB)
+		precondition(container.stage.paneView(for: paneB)!.headerModel.showsSiteControlsButton,
+		             "requesting split pane must expose Site Controls anchor even while unfocused")
+		let splitAnchor = container.resolvePermissionPopoverAnchor(requestingItemID: paneB)
+		precondition(splitAnchor.view === fakePaneBAnchor,
+		             "Split View permission popover must anchor under the requesting pane's Site Controls icon")
+		precondition(
+			StagePermissionPopoverController.preferredEdgeBelow(for: fakeSidebarAnchor) == .minY,
+			"non-flipped AppKit anchor must open popover below on .minY"
+		)
+
+		// Recovery overlay + Find Bar hitTest precedence inside overlayHostView.
 		stage.setRecoveryState(.crashed(reasonCode: Int32(RI_RENDERER_EXIT_CRASHED.rawValue)))
 		stage.layoutSubtreeIfNeeded()
 
 		let recoveryHit = stage.hitTest(webCenterPoint)
 		precondition(recoveryHit != nil && recoveryHit!.isDescendant(of: stage.overlayHostView),
 		             "recovery overlay must capture clicks outside interactive cards")
-		let bannerOverRecoveryHit = stage.hitTest(bannerPoint)
-		precondition(bannerOverRecoveryHit != nil && bannerOverRecoveryHit!.isDescendant(of: stage.overlayHostView) && !bannerOverRecoveryHit!.isDescendant(of: recoveryHit!),
-		             "permission banner must take hitTest precedence over recovery overlay")
 
-		// When all three overlays are visible, permission banner shifts below the find bar and hitTest checks front-to-back.
 		stage.setFindState(TabFindState(isVisible: true, query: "hello", matchCase: false, numberOfMatches: 1, activeMatchOrdinal: 1))
 		stage.layoutSubtreeIfNeeded()
 
 		let frontFindHit = stage.hitTest(findPoint)
 		precondition(frontFindHit != nil && frontFindHit!.isDescendant(of: stage.overlayHostView) && !frontFindHit!.isDescendant(of: recoveryHit!),
 		             "find bar must take hitTest precedence over recovery overlay")
-		let shiftedBannerPoint = NSPoint(x: stage.bounds.midX, y: stage.bounds.maxY - 95)
-		let frontBannerHit = stage.hitTest(shiftedBannerPoint)
-		precondition(frontBannerHit != nil && frontBannerHit!.isDescendant(of: stage.overlayHostView) && !frontBannerHit!.isDescendant(of: recoveryHit!),
-		             "shifted permission banner must take hitTest precedence over recovery overlay")
 	}
 
 	// MARK: - 9. Switch Rollback & Dormant Activation Failure Cleanup

@@ -505,7 +505,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		layout.stage.setSplitPanes([], ratios: [], theme: .default)
 		layout.stage.setPeekPresented(false)
 		layout.stage.setRecoveryState(.healthy)
-		layout.stage.setPermissionPrompt(nil)
+		layout.stage.setPermissionPrompt(nil, requestingItemID: nil)
+		layout.permissionPopoverController.dismiss()
 		layout.stage.setFindState(TabFindState())
 
 		for (_, favStore) in state.faviconStores {
@@ -607,12 +608,29 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			hapticFeedbackOnReorder: preferences.hapticFeedbackOnReorder
 		)
 		layout.sidebar.update(sidebarSnapshot)
-		layout.updateLoadingProgress(
-			isLoading: sidebarSnapshot.isLoading,
-			progress: sidebarSnapshot.loadProgress,
-			animated: sidebarSnapshot.animated
-		)
 		syncStagePanesOnly()
+		if layout.usesPerPaneBezelProgress {
+			let paneLoadingStates = Dictionary(
+				uniqueKeysWithValues: state.activeSplitMembers.map { member in
+					(member.id, state.liveTabStates[member.id]?.isLoading ?? false)
+				}
+			)
+			layout.updateSplitPaneLoadingStates(paneLoadingStates, animated: sidebarSnapshot.animated)
+		} else if layout.stage.isSplitMode {
+			let anyLoading = state.activeSplitMembers.contains { state.liveTabStates[$0.id]?.isLoading == true }
+			let maxProgress = state.activeSplitMembers.compactMap { state.liveTabStates[$0.id]?.loadProgress }.max() ?? 0
+			layout.updateLoadingProgress(
+				isLoading: anyLoading,
+				progress: maxProgress,
+				animated: sidebarSnapshot.animated
+			)
+		} else {
+			layout.updateLoadingProgress(
+				isLoading: sidebarSnapshot.isLoading,
+				progress: sidebarSnapshot.loadProgress,
+				animated: sidebarSnapshot.animated
+			)
+		}
 		syncPeekUI()
 		syncStageOverlays()
 		layout.stage.setCreateSpaceBackdrop(
@@ -625,19 +643,35 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	func syncStageOverlays() {
 		syncRecoveryOverlay()
 		if let peek = state.activePeek {
-			layout.stage.setPermissionPrompt(peek.pendingPermissions.first)
+			layout.stage.setPermissionPrompt(peek.pendingPermissions.first, requestingItemID: nil)
+			layout.syncPermissionPopover(requestingItemID: nil)
 			layout.stage.setFindState(TabFindState())
 			return
 		}
+		var resolvedPrompt: PendingPermissionPrompt?
+		var requestingItemID: UUID?
 		if let activeID = state.activeItem?.id, state.tabHandles[activeID] != nil {
 			let runtime = state.liveTabStates[activeID]
 			let isHealthy = recoveryMonitor.state(for: activeID) == .healthy
-			layout.stage.setPermissionPrompt(runtime?.pendingPermissions.first)
+			if let activePrompt = runtime?.pendingPermissions.first {
+				resolvedPrompt = activePrompt
+				requestingItemID = activeID
+			}
 			layout.stage.setFindState(isHealthy ? (runtime?.findState ?? TabFindState()) : TabFindState())
 		} else {
-			layout.stage.setPermissionPrompt(nil)
 			layout.stage.setFindState(TabFindState())
 		}
+		if resolvedPrompt == nil, state.activeSplitGroup != nil {
+			for member in state.activeSplitMembers where state.tabHandles[member.id] != nil {
+				if let panePrompt = state.liveTabStates[member.id]?.pendingPermissions.first {
+					resolvedPrompt = panePrompt
+					requestingItemID = member.id
+					break
+				}
+			}
+		}
+		layout.stage.setPermissionPrompt(resolvedPrompt, requestingItemID: requestingItemID)
+		layout.syncPermissionPopover(requestingItemID: requestingItemID)
 	}
 
 	private func syncRecoveryOverlay() {

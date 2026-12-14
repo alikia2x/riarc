@@ -17,6 +17,7 @@ enum WorkspaceSplitViewTests {
 		testChallengerAndReviewerRegressions()
 		testSplitReloadPreservesSiblingsPeekShadowAndNarrowDropBand()
 		testVerticalSplitLayoutDividerDragAndPerPaneToolbarActions()
+		testSplitPaneToolbarVisibilityMenusThemeHookAndPerPaneBezel()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -1338,6 +1339,181 @@ enum WorkspaceSplitViewTests {
 			precondition(session.stageView.splitOrientation == .vertical)
 			precondition(session.sidebarView.model.splitOrientation(for: group.id) == .vertical)
 			precondition(session.snapshot.splitGroups.first(where: { $0.id == group.id })?.orientation == .vertical)
+		}
+	}
+
+	static func testSplitPaneToolbarVisibilityMenusThemeHookAndPerPaneBezel() {
+		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+		container.layoutSubtreeIfNeeded()
+
+		let leftID = UUID()
+		let rightID = UUID()
+		let descriptors = [
+			StagePaneDescriptor(
+				itemID: leftID,
+				title: "Google",
+				urlString: "https://www.google.com/search?q=notifications",
+				isFocused: true,
+				canGoBack: true,
+				canGoForward: false,
+				isLoading: false,
+				pageThemeColor: NSColor(srgbRed: 0.12, green: 0.13, blue: 0.15, alpha: 1.0)
+			),
+			StagePaneDescriptor(
+				itemID: rightID,
+				title: "David Walsh Blog",
+				urlString: "https://davidwalsh.name/demo/notifications-api.php",
+				isFocused: false,
+				canGoBack: false,
+				canGoForward: false,
+				isLoading: true,
+				pageThemeColor: NSColor(srgbRed: 0.99, green: 0.99, blue: 0.99, alpha: 1.0)
+			),
+		]
+		container.stage.setSplitPanes(descriptors, ratios: [0.5, 0.5], orientation: .horizontal, theme: .default)
+		container.layoutSubtreeIfNeeded()
+
+		let leftPane = container.stage.paneView(for: leftID)!
+		let rightPane = container.stage.paneView(for: rightID)!
+
+		// 1. Leftmost pane shows sidebar.left toggle ONLY when sidebar is collapsed.
+		var presentation = container.presentation
+		presentation.pinned = true
+		container.apply(presentation, animated: false)
+		precondition(!leftPane.headerModel.showsSidebarToggle && !rightPane.headerModel.showsSidebarToggle,
+		             "sidebar toggle must be hidden on split panes when sidebar is expanded")
+
+		presentation.pinned = false
+		container.apply(presentation, animated: false)
+		precondition(leftPane.headerModel.showsSidebarToggle && !rightPane.headerModel.showsSidebarToggle,
+		             "sidebar toggle must appear only on leftmost pane when sidebar is collapsed")
+
+		// 2. Inactive pane hides Reload, Site Controls, and Split View Options.
+		precondition(leftPane.headerModel.showsReloadButton && leftPane.headerModel.showsSiteControlsButton && leftPane.headerModel.showsSplitOptionsButton)
+		precondition(!rightPane.headerModel.showsReloadButton && !rightPane.headerModel.showsSiteControlsButton && !rightPane.headerModel.showsSplitOptionsButton,
+		             "inactive split pane must hide Reload, Site Controls, and Split View Options")
+
+		// 3. Bold host + dimmed path split preserves displayLabel.
+		let leftParts = leftPane.headerModel.displayURLParts
+		precondition(leftParts.host == "google.com" && leftParts.pathAndQuery == "/search?q=notifications")
+		precondition(leftPane.headerModel.displayLabel == "google.com/search?q=notifications")
+		let rightParts = rightPane.headerModel.displayURLParts
+		precondition(rightParts.host == "davidwalsh.name" && rightParts.pathAndQuery == "/demo/notifications-api.php")
+
+		// 4. Per-pane background/ink theme hook adapts light vs dark surfaces independently.
+		precondition(leftPane.headerModel.resolvedHeaderTheme.isDarkSurface,
+		             "dark page theme color must resolve dark header surface with light ink")
+		precondition(!rightPane.headerModel.resolvedHeaderTheme.isDarkSurface,
+		             "light page theme color must resolve light header surface with dark ink")
+
+		// 5. 4-group Split View Options menu (titles, separators, enablement, orientation flip).
+		let horizontalMenu = StagePaneSplitOptionsMenuBuilder.buildMenu(
+			configuration: leftPane.headerModel.splitOptionsConfiguration,
+			onMoveBackward: {},
+			onMoveForward: {},
+			onAddTrailingSplit: {},
+			onAddLeadingSplit: {},
+			onSeparateTab: {},
+			onToggleOrientation: {},
+			onShareSplitView: {}
+		)
+		let horizontalTitles = horizontalMenu.items.map { $0.isSeparatorItem ? "---" : $0.title }
+		precondition(horizontalTitles == [
+			"Move Left",
+			"Move Right",
+			"---",
+			"Add Right Split",
+			"Add Left Split",
+			"---",
+			"Separate Tab from Split",
+			"Convert to Vertical Split View",
+			"---",
+			"Share Split View…"
+		], "horizontal Split View Options menu must have exact 4-group Arc layout")
+		precondition(!horizontalMenu.items[0].isEnabled && horizontalMenu.items[1].isEnabled,
+		             "pane 0 must disable Move Left and enable Move Right")
+
+		let rightMenu = StagePaneSplitOptionsMenuBuilder.buildMenu(
+			configuration: StagePaneSplitOptionsConfiguration(
+				paneIndex: 1,
+				paneCount: 2,
+				orientation: .vertical,
+				canAddSplit: true,
+				canShareSplitView: true
+			),
+			onMoveBackward: {},
+			onMoveForward: {},
+			onAddTrailingSplit: {},
+			onAddLeadingSplit: {},
+			onSeparateTab: {},
+			onToggleOrientation: {},
+			onShareSplitView: {}
+		)
+		let verticalTitles = rightMenu.items.map { $0.isSeparatorItem ? "---" : $0.title }
+		precondition(verticalTitles == [
+			"Move Up",
+			"Move Down",
+			"---",
+			"Add Bottom Split",
+			"Add Top Split",
+			"---",
+			"Separate Tab from Split",
+			"Convert to Horizontal Split View",
+			"---",
+			"Share Split View…"
+		], "vertical Split View Options menu must flip labels and convert title")
+		precondition(rightMenu.items[0].isEnabled && !rightMenu.items[1].isEnabled,
+		             "last pane must enable Move Up and disable Move Down")
+
+		// 6. Per-pane top-bezel loading indicator centers independently over each loading pane's span.
+		container.updateSplitPaneLoadingStates([leftID: false, rightID: true], animated: false)
+		container.layoutSubtreeIfNeeded()
+		precondition(container.usesPerPaneBezelProgress)
+		precondition(container.bezelProgressView.isHidden, "single-pane bezel bar must stay hidden in horizontal Split View")
+		let leftBezel = container.paneBezelProgressViews[leftID]!
+		let rightBezel = container.paneBezelProgressViews[rightID]!
+		precondition(leftBezel.isHidden && !rightBezel.isHidden,
+		             "only the loading split pane must show a top-bezel loading indicator")
+		let rightPaneFrame = container.stage.paneFrame(for: rightID, in: container)!
+		precondition(abs(rightBezel.frame.midX - rightPaneFrame.midX) <= 0.5,
+		             "right pane loading bar must center over right pane horizontal span")
+
+		// Dragging split divider re-centers per-pane bezel loading indicator dynamically.
+		container.stage.applyDividerDragDelta(paneIndex: 0, delta: 120)
+		container.layoutSubtreeIfNeeded()
+		let shiftedRightPaneFrame = container.stage.paneFrame(for: rightID, in: container)!
+		precondition(abs(rightBezel.frame.midX - shiftedRightPaneFrame.midX) <= 0.5,
+		             "divider drag must re-center pane bezel indicator over updated pane span")
+
+		// Both panes loading simultaneously show two independent bezel indicators.
+		container.updateSplitPaneLoadingStates([leftID: true, rightID: true], animated: false)
+		container.layoutSubtreeIfNeeded()
+		let shiftedLeftPaneFrame = container.stage.paneFrame(for: leftID, in: container)!
+		precondition(!leftBezel.isHidden && !rightBezel.isHidden)
+		precondition(abs(leftBezel.frame.midX - shiftedLeftPaneFrame.midX) <= 0.5)
+		precondition(abs(rightBezel.frame.midX - shiftedRightPaneFrame.midX) <= 0.5)
+
+		// Exiting Split View tears down per-pane indicators and restores single-pane bezel bar.
+		container.stage.setSplitPanes([], ratios: [], orientation: .horizontal, theme: .default)
+		container.layoutSubtreeIfNeeded()
+		precondition(container.paneBezelProgressViews.isEmpty)
+		container.updateLoadingProgress(isLoading: true, progress: 0.5, animated: false)
+		precondition(!container.bezelProgressView.isHidden)
+
+		// 7. SidebarSnapshot.isActiveTabInSplitView hides sidebar nav buttons during Split View.
+		let (store, _, space, items) = makeStoreFixture()
+		MockSplitSDK.reset()
+		var api = MockSplitSDK.makeAPI()
+		withUnsafePointer(to: &api) { ptr in
+			let session = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { session.stop() }
+			MockSplitSDK.emit(RI_PROFILE_READY)
+			session.activateItem(items[0].id)
+			precondition(!session.sidebarView.model.snapshot.isActiveTabInSplitView)
+			_ = session.splitItems([items[0].id, items[1].id])
+			precondition(session.sidebarView.model.snapshot.isActiveTabInSplitView,
+			             "SidebarSnapshot must flag isActiveTabInSplitView so SidebarHeaderView hides redundant nav controls")
+			precondition(session.state.activeSpace?.id == space.id)
 		}
 	}
 }

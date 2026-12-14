@@ -1,11 +1,17 @@
 import AppKit
 import SwiftUI
 
+enum PermissionPopoverButton: Equatable {
+	case notNow
+	case allow
+}
+
 final class StagePermissionBannerModel: ObservableObject {
 	@Published var prompt: PendingPermissionPrompt?
 	@Published var colors: BrowserColors = BrowserAppearance.colors(
 		for: NSAppearance(named: .aqua) ?? NSAppearance.currentDrawing()
 	)
+	@Published var focusedButton: PermissionPopoverButton = .notNow
 
 	var isPresented: Bool {
 		prompt != nil
@@ -43,81 +49,330 @@ final class StagePermissionBannerModel: ObservableObject {
 		}
 	}
 
+	static func actionPhrase(for permissionType: Int32) -> String {
+		switch permissionType {
+		case Int32(RI_PERMISSION_GEOLOCATION.rawValue):
+			return "use your location"
+		case Int32(RI_PERMISSION_NOTIFICATIONS.rawValue):
+			return "send you notifications"
+		case Int32(RI_PERMISSION_AUDIO_CAPTURE.rawValue):
+			return "use your microphone"
+		case Int32(RI_PERMISSION_VIDEO_CAPTURE.rawValue):
+			return "use your camera"
+		default:
+			return "access this permission"
+		}
+	}
+
 	static func displayOrigin(for origin: String) -> String {
 		if let host = URL(string: origin)?.host, !host.isEmpty {
-			return host
+			return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
 		}
 		return origin.isEmpty ? "This site" : origin
 	}
+
+	static func promptQuestion(for prompt: PendingPermissionPrompt) -> String {
+		let host = displayOrigin(for: prompt.origin)
+		let action = actionPhrase(for: prompt.permissionType)
+		return "Allow \(host) to \(action)?"
+	}
 }
 
-struct StagePermissionBannerView: View {
+final class SiteControlsAnchorNSView: NSView {
+	var onDetach: (() -> Void)?
+
+	override func hitTest(_ point: NSPoint) -> NSView? {
+		nil
+	}
+
+	override func viewWillMove(toWindow newWindow: NSWindow?) {
+		super.viewWillMove(toWindow: newWindow)
+		if newWindow == nil {
+			onDetach?()
+		}
+	}
+}
+
+struct SiteControlsAnchorBridge: NSViewRepresentable {
+	let onAnchorChanged: (NSView?) -> Void
+
+	func makeNSView(context: Context) -> SiteControlsAnchorNSView {
+		let view = SiteControlsAnchorNSView(frame: .zero)
+		view.onDetach = { [onAnchorChanged] in
+			onAnchorChanged(nil)
+		}
+		onAnchorChanged(view)
+		return view
+	}
+
+	func updateNSView(_ nsView: SiteControlsAnchorNSView, context: Context) {
+		nsView.onDetach = { [onAnchorChanged] in
+			onAnchorChanged(nil)
+		}
+		onAnchorChanged(nsView)
+	}
+
+	static func dismantleNSView(_ nsView: SiteControlsAnchorNSView, coordinator: ()) {
+		nsView.onDetach = nil
+	}
+}
+
+struct StagePermissionPopoverView: View {
+	static let popoverWidth: CGFloat = 286
+
 	@ObservedObject var model: StagePermissionBannerModel
+	@State private var notNowHovered = false
+	@State private var allowHovered = false
+
+	private var focusRingColor: Color {
+		Color(nsColor: .controlAccentColor)
+	}
 
 	var body: some View {
 		if let prompt = model.prompt {
-			let originLabel = StagePermissionBannerModel.displayOrigin(for: prompt.origin)
-			let permissionLabel = StagePermissionBannerModel.permissionLabel(for: prompt.permissionType)
+			let question = StagePermissionBannerModel.promptQuestion(for: prompt)
 			let symbolName = StagePermissionBannerModel.symbolName(for: prompt.permissionType)
 
-			VStack(alignment: .leading, spacing: 10) {
-				HStack(spacing: 8) {
+			VStack(alignment: .leading, spacing: 15) {
+				HStack(alignment: .center, spacing: 12) {
 					Image(systemName: symbolName)
-						.font(.system(size: 13, weight: .semibold))
-						.foregroundColor(Color.accentColor)
-						.frame(width: 22, height: 22)
-						.background(Circle().fill(Color.accentColor.opacity(0.14)))
+						.font(.system(size: 16.5, weight: .medium))
+						.foregroundColor(Color.white.opacity(0.90))
+						.frame(width: 38, height: 38)
+						.background(
+							Circle()
+								.fill(Color.white.opacity(0.11))
+						)
 
-					VStack(alignment: .leading, spacing: 2) {
-						Text("\(originLabel) requests \(permissionLabel)")
-							.font(.system(size: 12.5, weight: .semibold))
-							.foregroundColor(Color(nsColor: model.colors.text))
-							.lineLimit(1)
-							.truncationMode(.middle)
-						if !prompt.origin.isEmpty && originLabel != prompt.origin {
-							Text(prompt.origin)
-								.font(.system(size: 11))
-								.foregroundColor(Color(nsColor: model.colors.secondaryText))
-								.lineLimit(1)
-								.truncationMode(.middle)
-						}
-					}
+					Text(question)
+						.font(.system(size: 14.5, weight: .regular))
+						.foregroundColor(Color.white.opacity(0.92))
+						.lineSpacing(2)
+						.multilineTextAlignment(.leading)
+						.lineLimit(3)
+						.fixedSize(horizontal: false, vertical: true)
+
 					Spacer(minLength: 0)
 				}
 
-				HStack(spacing: 8) {
-					Spacer(minLength: 0)
-					Button("Deny") {
+				HStack(spacing: 10) {
+					Button {
+						model.focusedButton = .notNow
 						model.onRespond?(prompt.requestID, RI_PERMISSION_DENY)
+					} label: {
+						Text("Not Now")
+							.font(.system(size: 13.5, weight: .semibold))
+							.foregroundColor(Color.white.opacity(0.94))
+							.frame(maxWidth: .infinity)
+							.frame(height: 34)
+							.background(
+								RoundedRectangle(cornerRadius: 8, style: .continuous)
+									.fill(Color.white.opacity(notNowHovered ? 0.16 : 0.10))
+							)
+							.overlay(
+								RoundedRectangle(cornerRadius: 8, style: .continuous)
+									.strokeBorder(
+										model.focusedButton == .notNow
+											? focusRingColor.opacity(0.95)
+											: Color.white.opacity(0.14),
+										lineWidth: model.focusedButton == .notNow ? 2.5 : 0.5
+									)
+							)
+							.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 					}
-					.buttonStyle(.bordered)
-					.controlSize(.small)
+					.buttonStyle(.plain)
+					.focusable(false)
+					.onHover { notNowHovered = $0 }
+					.accessibilityLabel(Text("Not Now"))
 
-					Button("Allow Once") {
-						model.onRespond?(prompt.requestID, RI_PERMISSION_ALLOW_ONCE)
-					}
-					.buttonStyle(.bordered)
-					.controlSize(.small)
-
-					Button("Always Allow") {
+					Button {
+						model.focusedButton = .allow
 						model.onRespond?(prompt.requestID, RI_PERMISSION_ALLOW_PERSISTENT)
+					} label: {
+						Text("Allow")
+							.font(.system(size: 13.5, weight: .semibold))
+							.foregroundColor(Color.white.opacity(0.96))
+							.frame(maxWidth: .infinity)
+							.frame(height: 34)
+							.background(
+								RoundedRectangle(cornerRadius: 8, style: .continuous)
+									.fill(Color.white.opacity(allowHovered ? 0.36 : 0.28))
+							)
+							.overlay(
+								RoundedRectangle(cornerRadius: 8, style: .continuous)
+									.strokeBorder(
+										model.focusedButton == .allow
+											? focusRingColor.opacity(0.95)
+											: Color.white.opacity(0.18),
+										lineWidth: model.focusedButton == .allow ? 2.5 : 0.5
+									)
+							)
+							.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 					}
-					.buttonStyle(.borderedProminent)
-					.controlSize(.small)
+					.buttonStyle(.plain)
+					.focusable(false)
+					.onHover { allowHovered = $0 }
+					.accessibilityLabel(Text("Allow"))
 				}
 			}
-			.padding(.horizontal, 14)
-			.padding(.vertical, 11)
-			.background(
-				RoundedRectangle(cornerRadius: 12, style: .continuous)
-					.fill(Color(nsColor: model.colors.stage).opacity(0.97))
-			)
-			.overlay(
-				RoundedRectangle(cornerRadius: 12, style: .continuous)
-					.strokeBorder(Color(nsColor: model.colors.border), lineWidth: 1)
-			)
-			.shadow(color: Color.black.opacity(model.colors.isDark ? 0.42 : 0.16), radius: 14, y: 6)
-			.help(prompt.origin)
+			.padding(.horizontal, 15)
+			.padding(.vertical, 14)
+			.frame(width: Self.popoverWidth)
+			.preferredColorScheme(.dark)
 		}
+	}
+}
+
+final class StagePermissionPopoverController: NSObject {
+	private var popover: NSPopover?
+	private var hostingController: NSHostingController<StagePermissionPopoverView>?
+	private weak var model: StagePermissionBannerModel?
+	private(set) weak var anchoredView: NSView?
+	private(set) var anchoredRect: NSRect = .zero
+	private(set) var presentedRequestID: UInt64?
+	private var keyEventMonitor: Any?
+
+	var isPopoverShown: Bool {
+		popover?.isShown == true
+	}
+
+	static func preferredEdgeBelow(for anchorView: NSView) -> NSRectEdge {
+		anchorView.isFlipped ? .maxY : .minY
+	}
+
+	func sync(
+		prompt: PendingPermissionPrompt?,
+		model: StagePermissionBannerModel,
+		anchorView: NSView?,
+		anchorRect: NSRect? = nil
+	) {
+		self.model = model
+		guard let prompt else {
+			dismiss()
+			return
+		}
+
+		if presentedRequestID != prompt.requestID {
+			model.focusedButton = .notNow
+			presentedRequestID = prompt.requestID
+		}
+
+		let previousAnchor = anchoredView
+		let resolvedRect = anchorRect ?? anchorView?.bounds ?? .zero
+		let anchorChanged = (previousAnchor !== anchorView) || (anchoredRect != resolvedRect)
+		anchoredView = anchorView
+		anchoredRect = resolvedRect
+
+		guard let anchorView,
+		      let window = anchorView.window,
+		      window.isVisible,
+		      !anchorView.isHiddenOrHasHiddenAncestor,
+		      anchorView.bounds.width > 0,
+		      anchorView.bounds.height > 0 else {
+			closePopoverOnly()
+			return
+		}
+
+		let popover = ensurePopover(model: model)
+		updatePopoverContentSize(popover)
+
+		if popover.isShown && !anchorChanged {
+			return
+		}
+		if popover.isShown {
+			popover.close()
+		}
+		let edge = Self.preferredEdgeBelow(for: anchorView)
+		let positioningRect = resolvedRect.isEmpty ? anchorView.bounds : resolvedRect
+		popover.show(relativeTo: positioningRect, of: anchorView, preferredEdge: edge)
+		installKeyMonitorIfNeeded()
+	}
+
+	func dismiss() {
+		presentedRequestID = nil
+		anchoredView = nil
+		anchoredRect = .zero
+		closePopoverOnly()
+	}
+
+	private func closePopoverOnly() {
+		removeKeyMonitor()
+		if let popover, popover.isShown {
+			popover.close()
+		}
+	}
+
+	private func ensurePopover(model: StagePermissionBannerModel) -> NSPopover {
+		if let popover, let hostingController {
+			hostingController.rootView = StagePermissionPopoverView(model: model)
+			return popover
+		}
+		let hosting = NSHostingController(rootView: StagePermissionPopoverView(model: model))
+		if #available(macOS 13.0, *) {
+			hosting.sizingOptions = .preferredContentSize
+		}
+		let newPopover = NSPopover()
+		newPopover.behavior = .applicationDefined
+		newPopover.animates = true
+		newPopover.appearance = NSAppearance(named: .darkAqua)
+		newPopover.contentViewController = hosting
+		self.hostingController = hosting
+		self.popover = newPopover
+		return newPopover
+	}
+
+	private func updatePopoverContentSize(_ popover: NSPopover) {
+		guard let hostingView = hostingController?.view else { return }
+		let fitting = hostingView.fittingSize
+		let width = max(StagePermissionPopoverView.popoverWidth, fitting.width.rounded(.up))
+		let height = max(112, fitting.height.rounded(.up))
+		let size = NSSize(width: width, height: height)
+		if popover.contentSize != size {
+			popover.contentSize = size
+		}
+	}
+
+	private func installKeyMonitorIfNeeded() {
+		guard keyEventMonitor == nil else { return }
+		keyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+			guard let self,
+			      let popover = self.popover,
+			      popover.isShown,
+			      let model = self.model,
+			      let prompt = model.prompt else {
+				return event
+			}
+			// Do not steal keystrokes when user is typing in an NSTextView (e.g. Command Bar or page input).
+			if let responder = event.window?.firstResponder, responder is NSTextView {
+				return event
+			}
+			switch event.keyCode {
+			case 53: // Escape -> Not Now
+				model.onRespond?(prompt.requestID, RI_PERMISSION_DENY)
+				return nil
+			case 48, 123, 124: // Tab / Left / Right -> toggle focus between Not Now and Allow
+				model.focusedButton = (model.focusedButton == .notNow) ? .allow : .notNow
+				return nil
+			case 36, 76: // Return / Enter -> activate focused button
+				let decision: ri_permission_decision = (model.focusedButton == .allow)
+					? RI_PERMISSION_ALLOW_PERSISTENT
+					: RI_PERMISSION_DENY
+				model.onRespond?(prompt.requestID, decision)
+				return nil
+			default:
+				return event
+			}
+		}
+	}
+
+	private func removeKeyMonitor() {
+		if let keyEventMonitor {
+			NSEvent.removeMonitor(keyEventMonitor)
+			self.keyEventMonitor = nil
+		}
+	}
+
+	deinit {
+		dismiss()
 	}
 }

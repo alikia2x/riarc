@@ -297,7 +297,6 @@ final class StageOverlayHostView: NSView {
 	let permissionModel: StagePermissionBannerModel
 	let findModel: StageFindBarModel
 	private let recoveryHostingView: NSHostingView<StageRecoveryOverlayView>
-	private let permissionHostingView: NSHostingView<StagePermissionBannerView>
 	private let findHostingView: NSHostingView<StageFindBarView>
 
 	init(
@@ -309,17 +308,14 @@ final class StageOverlayHostView: NSView {
 		self.permissionModel = permissionModel
 		self.findModel = findModel
 		self.recoveryHostingView = NSHostingView(rootView: StageRecoveryOverlayView(model: model))
-		self.permissionHostingView = NSHostingView(rootView: StagePermissionBannerView(model: permissionModel))
 		self.findHostingView = NSHostingView(rootView: StageFindBarView(model: findModel))
 		super.init(frame: .zero)
 		autoresizesSubviews = false
 		autoresizingMask = [.width, .height]
 
-		for hostingView in [recoveryHostingView as NSView, permissionHostingView as NSView, findHostingView as NSView] {
+		for hostingView in [recoveryHostingView as NSView, findHostingView as NSView] {
 			if #available(macOS 13.0, *) {
 				if let hosting = hostingView as? NSHostingView<StageRecoveryOverlayView> {
-					hosting.sizingOptions = []
-				} else if let hosting = hostingView as? NSHostingView<StagePermissionBannerView> {
 					hosting.sizingOptions = []
 				} else if let hosting = hostingView as? NSHostingView<StageFindBarView> {
 					hosting.sizingOptions = []
@@ -327,8 +323,6 @@ final class StageOverlayHostView: NSView {
 			}
 			if #available(macOS 13.3, *) {
 				if let hosting = hostingView as? NSHostingView<StageRecoveryOverlayView> {
-					hosting.safeAreaRegions = []
-				} else if let hosting = hostingView as? NSHostingView<StagePermissionBannerView> {
 					hosting.safeAreaRegions = []
 				} else if let hosting = hostingView as? NSHostingView<StageFindBarView> {
 					hosting.safeAreaRegions = []
@@ -343,12 +337,11 @@ final class StageOverlayHostView: NSView {
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
 	var hasAnyPresentedOverlay: Bool {
-		model.isPresented || permissionModel.isPresented || findModel.isPresented
+		model.isPresented || findModel.isPresented
 	}
 
 	func syncVisibilityAndLayout() {
 		recoveryHostingView.isHidden = !model.isPresented
-		permissionHostingView.isHidden = !permissionModel.isPresented
 		findHostingView.isHidden = !findModel.isPresented
 		isHidden = !hasAnyPresentedOverlay
 		needsLayout = true
@@ -387,9 +380,6 @@ final class StageOverlayHostView: NSView {
 		if findModel.isPresented && !findHostingView.isHidden && findHostingView.frame.contains(localPoint) {
 			return findHostingView.hitTest(localPoint) ?? findHostingView
 		}
-		if permissionModel.isPresented && !permissionHostingView.isHidden && permissionHostingView.frame.contains(localPoint) {
-			return permissionHostingView.hitTest(localPoint) ?? permissionHostingView
-		}
 		if model.isPresented && !recoveryHostingView.isHidden && recoveryHostingView.frame.contains(localPoint) {
 			return recoveryHostingView.hitTest(localPoint) ?? recoveryHostingView
 		}
@@ -418,21 +408,6 @@ final class StageOverlayHostView: NSView {
 			findHostingView.frame = NSRect(x: x, y: y, width: width, height: height)
 		} else {
 			findHostingView.frame = .zero
-		}
-
-		if permissionModel.isPresented {
-			let fitting = permissionHostingView.fittingSize
-			let width = min(460, max(280, bounds.width - 28))
-			let height = min(max(fitting.height, 64), 140)
-			let x = max(14, (bounds.width - width) / 2)
-			var y = max(14, bounds.height - height - 14)
-			let candidate = NSRect(x: x, y: y, width: width, height: height)
-			if findModel.isPresented && candidate.intersects(findHostingView.frame) {
-				y = max(14, findHostingView.frame.minY - height - 10)
-			}
-			permissionHostingView.frame = NSRect(x: x, y: y, width: width, height: height)
-		} else {
-			permissionHostingView.frame = .zero
 		}
 	}
 }
@@ -475,6 +450,9 @@ final class ContentStageView: NSView {
 	private(set) var activeTheme: SpaceTheme = .default
 	private(set) var hasAttachedWebView = false
 	private var hasWebHostSubviews = false
+	private(set) var isSidebarCollapsed = false
+	private(set) var editingURLPaneItemID: UUID?
+	private(set) var permissionPromptItemID: UUID?
 
 	var showsEmptyBackdrop: Bool {
 		if isCreateSpaceBackdropVisible {
@@ -488,6 +466,7 @@ final class ContentStageView: NSView {
 
 	weak var siteControlsSidebarModel: SidebarViewModel?
 	var onFocusPane: ((UUID) -> Void)?
+	var onToggleSidebarFromPane: (() -> Void)?
 	var onBackPane: ((UUID) -> Void)?
 	var onForwardPane: ((UUID) -> Void)?
 	var onReloadPane: ((UUID) -> Void)?
@@ -495,8 +474,16 @@ final class ContentStageView: NSView {
 	var onCopyLinkPane: ((UUID) -> Void)?
 	var onOpenSiteControlsPane: ((UUID) -> Void)?
 	var onClosePane: ((UUID) -> Void)?
+	var onNavigationStackPane: ((UUID) -> SDKNavigationStack)?
+	var onSelectNavigationHistoryPane: ((UUID, Int) -> Void)?
+	var onMovePane: ((UUID, Int) -> Void)?
+	var onAddSplitPane: ((UUID, DeveloperModeSplitDirection) -> Void)?
+	var onSeparatePaneFromSplit: ((UUID) -> Void)?
+	var onToggleSplitOrientation: (() -> Void)?
+	var onShareSplitView: (() -> Void)?
 	var onCommitSplitRatios: (([Double]) -> Void)?
 	var onSplitModeChanged: ((Bool) -> Void)?
+	var onSplitLayoutChanged: (() -> Void)?
 	var onBackdropVisibilityChanged: (() -> Void)?
 
 	override init(frame: NSRect) {
@@ -662,11 +649,51 @@ final class ContentStageView: NSView {
 		overlayHostView.syncVisibilityAndLayout()
 	}
 
-	func setPermissionPrompt(_ prompt: PendingPermissionPrompt?) {
+	func setPermissionPrompt(_ prompt: PendingPermissionPrompt?, requestingItemID: UUID? = nil) {
 		if overlayHostView.permissionModel.prompt != prompt {
 			overlayHostView.permissionModel.prompt = prompt
 		}
+		let nextItemID = (prompt != nil) ? requestingItemID : nil
+		if permissionPromptItemID != nextItemID {
+			permissionPromptItemID = nextItemID
+			for pane in paneViews {
+				let hasPrompt = (pane.itemID == nextItemID)
+				if pane.headerModel.hasPendingPermissionPrompt != hasPrompt {
+					pane.headerModel.hasPendingPermissionPrompt = hasPrompt
+				}
+			}
+		}
 		overlayHostView.syncVisibilityAndLayout()
+	}
+
+	func setSidebarCollapsed(_ collapsed: Bool) {
+		guard isSidebarCollapsed != collapsed else { return }
+		isSidebarCollapsed = collapsed
+		for pane in paneViews where pane.headerModel.isSidebarCollapsed != collapsed {
+			pane.headerModel.isSidebarCollapsed = collapsed
+		}
+	}
+
+	func setEditingURLPane(_ itemID: UUID?) {
+		guard editingURLPaneItemID != itemID else { return }
+		editingURLPaneItemID = itemID
+		for pane in paneViews {
+			let isEditing = (pane.itemID == itemID)
+			if pane.headerModel.isEditingURL != isEditing {
+				pane.headerModel.isEditingURL = isEditing
+			}
+		}
+	}
+
+	func setPageThemeColor(_ color: NSColor?, for itemID: UUID) {
+		paneView(for: itemID)?.setPageThemeColor(color)
+	}
+
+	func paneFrame(for itemID: UUID, in targetView: NSView) -> NSRect? {
+		guard isSplitMode, let pane = paneView(for: itemID), pane.superview === splitContainerView else {
+			return nil
+		}
+		return targetView.convert(pane.frame, from: splitContainerView)
 	}
 
 	func setFindState(_ findState: TabFindState) {
@@ -900,9 +927,12 @@ final class ContentStageView: NSView {
 			pane.removeFromSuperview()
 		}
 
+		let canShareSplitView = descriptors.contains {
+			SidebarSplitShareHelper.shareableURL(for: $0.urlString) != nil
+		}
 		var nextPanes: [StagePaneView] = []
 		nextPanes.reserveCapacity(descriptors.count)
-		for descriptor in descriptors {
+		for (index, descriptor) in descriptors.enumerated() {
 			let pane: StagePaneView
 			if let existing = existingByID[descriptor.itemID] {
 				pane = existing
@@ -917,8 +947,37 @@ final class ContentStageView: NSView {
 			}
 			let paneID = descriptor.itemID
 			pane.headerModel.sidebarModel = siteControlsSidebarModel
+			if pane.headerModel.isLeadingPane != (index == 0) {
+				pane.headerModel.isLeadingPane = (index == 0)
+			}
+			if pane.headerModel.isSidebarCollapsed != isSidebarCollapsed {
+				pane.headerModel.isSidebarCollapsed = isSidebarCollapsed
+			}
+			if pane.headerModel.paneIndex != index {
+				pane.headerModel.paneIndex = index
+			}
+			if pane.headerModel.paneCount != descriptors.count {
+				pane.headerModel.paneCount = descriptors.count
+			}
+			if pane.headerModel.splitOrientation != orientation {
+				pane.headerModel.splitOrientation = orientation
+			}
+			if pane.headerModel.canShareSplitView != canShareSplitView {
+				pane.headerModel.canShareSplitView = canShareSplitView
+			}
+			let isEditing = (editingURLPaneItemID == paneID)
+			if pane.headerModel.isEditingURL != isEditing {
+				pane.headerModel.isEditingURL = isEditing
+			}
+			let hasPrompt = (permissionPromptItemID == paneID)
+			if pane.headerModel.hasPendingPermissionPrompt != hasPrompt {
+				pane.headerModel.hasPendingPermissionPrompt = hasPrompt
+			}
 			pane.headerModel.onFocus = { [weak self] in
 				self?.onFocusPane?(paneID)
+			}
+			pane.headerModel.onToggleSidebar = { [weak self] in
+				self?.onToggleSidebarFromPane?()
 			}
 			pane.headerModel.onBack = { [weak self] in
 				self?.onBackPane?(paneID)
@@ -940,6 +999,27 @@ final class ContentStageView: NSView {
 			}
 			pane.headerModel.onClose = { [weak self] in
 				self?.onClosePane?(paneID)
+			}
+			pane.headerModel.navigationStackProvider = { [weak self] in
+				self?.onNavigationStackPane?(paneID) ?? .empty
+			}
+			pane.headerModel.onSelectNavigationHistoryIndex = { [weak self] historyIndex in
+				self?.onSelectNavigationHistoryPane?(paneID, historyIndex)
+			}
+			pane.headerModel.onMovePane = { [weak self] targetIndex in
+				self?.onMovePane?(paneID, targetIndex)
+			}
+			pane.headerModel.onAddSplitPane = { [weak self] direction in
+				self?.onAddSplitPane?(paneID, direction)
+			}
+			pane.headerModel.onSeparateFromSplit = { [weak self] in
+				self?.onSeparatePaneFromSplit?(paneID)
+			}
+			pane.headerModel.onToggleSplitOrientation = { [weak self] in
+				self?.onToggleSplitOrientation?()
+			}
+			pane.headerModel.onShareSplitView = { [weak self] in
+				self?.onShareSplitView?()
 			}
 			nextPanes.append(pane)
 		}
@@ -1198,6 +1278,7 @@ final class ContentStageView: NSView {
 					}
 				}
 			}
+			onSplitLayoutChanged?()
 			return
 		}
 
@@ -1224,6 +1305,7 @@ final class ContentStageView: NSView {
 				x += dividerThickness
 			}
 		}
+		onSplitLayoutChanged?()
 	}
 }
 

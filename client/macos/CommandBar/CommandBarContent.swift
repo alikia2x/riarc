@@ -10,10 +10,16 @@ struct CommandBarContent: View {
 		VStack(spacing: 0) {
 			HStack(spacing: 11) {
 				Group {
-					if let favicon = model.favicon {
-						Image(nsImage: favicon).resizable().scaledToFit()
-					} else {
-						Image(systemName: model.newTab ? "magnifyingglass" : "globe")
+					switch model.resolvedLeadingIcon {
+					case .favicon(let image):
+						Image(nsImage: image)
+							.renderingMode(.original)
+							.resizable()
+							.interpolation(.high)
+							.scaledToFit()
+							.clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+					case .symbol(let symbolName):
+						Image(systemName: symbolName)
 							.font(.system(size: 16, weight: .regular))
 							.foregroundColor(Color(nsColor: colors.secondaryText))
 					}
@@ -22,6 +28,7 @@ struct CommandBarContent: View {
 				.accessibilityHidden(true)
 				CommandBarInputField(
 					text: $model.text,
+					inlineCompletionSuffix: model.inlineCompletionSuffix,
 					placeholder: "Search or Enter URL...",
 					font: .systemFont(ofSize: 18, weight: .medium),
 					textColor: colors.commandText,
@@ -30,6 +37,8 @@ struct CommandBarContent: View {
 					presentationID: model.presentationID,
 					isPresented: model.isPresented,
 					onTextChanged: { value in model.textChanged(value) },
+					onTextChangedWithDeletion: { value, isDeleting in model.textChanged(value, isDeleting: isDeleting) },
+					onCommitInlineCompletion: { model.commitInlineCompletionIfPresent() },
 					onMoveSelection: { delta in model.moveSelection(by: delta) },
 					onSubmit: { model.submit() },
 					onCancel: { model.onDismiss?() },
@@ -127,7 +136,9 @@ struct CommandBarSuggestionRow: View {
 		Button { model.choose(index) } label: {
 			HStack(spacing: 10) {
 				Group {
-					if let image = model.favicon(for: suggestion.faviconKey) {
+					if let splitPanes = suggestion.splitPanes, splitPanes.count >= 2 {
+						splitFaviconBadge(for: splitPanes)
+					} else if let image = model.favicon(for: suggestion.faviconKey) {
 						Image(nsImage: image)
 							.renderingMode(.original)
 							.resizable()
@@ -141,7 +152,7 @@ struct CommandBarSuggestionRow: View {
 							)
 							.clipShape(RoundedRectangle(cornerRadius: 6))
 					} else {
-						Image(systemName: fallbackSymbol(for: suggestion.kind))
+						Image(systemName: fallbackSymbol(for: suggestion))
 							.font(.system(size: 14.5, weight: .regular))
 							.foregroundColor(Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.92) : colors.secondaryText))
 							.frame(width: 22, height: 22)
@@ -149,10 +160,15 @@ struct CommandBarSuggestionRow: View {
 				}
 				.accessibilityHidden(true)
 
-				label(suggestion, detail: resolvedDetail, selected: selected)
-					.font(.system(size: 14, weight: .medium))
-					.lineLimit(1).truncationMode(.tail)
-					.frame(maxWidth: .infinity, alignment: .leading)
+				if let splitPanes = suggestion.splitPanes, splitPanes.count >= 2 {
+					splitTitleLabel(for: splitPanes, selected: selected)
+						.frame(maxWidth: .infinity, alignment: .leading)
+				} else {
+					label(suggestion, detail: resolvedDetail, selected: selected)
+						.font(.system(size: 14, weight: .medium))
+						.lineLimit(1).truncationMode(.tail)
+						.frame(maxWidth: .infinity, alignment: .leading)
+				}
 
 				if let badge = trailingBadgeText {
 					HStack(spacing: 7) {
@@ -217,10 +233,69 @@ struct CommandBarSuggestionRow: View {
 		return Text(title)
 	}
 
-	private func fallbackSymbol(for kind: CommandBarSuggestionKind) -> String {
-		switch kind {
+	@ViewBuilder
+	private func splitFaviconBadge(for splitPanes: [CommandBarSplitPaneSummary]) -> some View {
+		let pair = Array(splitPanes.prefix(2))
+		HStack(spacing: 0) {
+			ForEach(Array(pair.enumerated()), id: \.offset) { offset, pane in
+				if offset > 0 {
+					Rectangle()
+						.fill(Color.black.opacity(0.20))
+						.frame(width: 0.75, height: 18)
+				}
+				Group {
+					if let image = model.favicon(for: pane.faviconKey) {
+						Image(nsImage: image)
+							.renderingMode(.original)
+							.resizable()
+							.interpolation(.high)
+							.scaledToFit()
+							.frame(width: 11, height: 11)
+					} else {
+						Image(systemName: "globe")
+							.font(.system(size: 9.5, weight: .regular))
+							.foregroundColor(Color.black.opacity(0.55))
+					}
+				}
+				.frame(width: 15, height: 22)
+			}
+		}
+		.frame(width: 31, height: 22)
+		.background(
+			RoundedRectangle(cornerRadius: 6, style: .continuous)
+				.fill(Color.white.opacity(selected ? 0.98 : 0.92))
+		)
+		.clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+	}
+
+	@ViewBuilder
+	private func splitTitleLabel(for splitPanes: [CommandBarSplitPaneSummary], selected: Bool) -> some View {
+		let textColor = Color(nsColor: selected ? model.selectionTextColor : colors.text)
+		let dividerColor = Color(
+			nsColor: selected
+				? model.selectionTextColor.withAlphaComponent(0.32)
+				: colors.mutedText.withAlphaComponent(0.45)
+		)
+		HStack(spacing: 7) {
+			ForEach(Array(splitPanes.enumerated()), id: \.offset) { offset, pane in
+				if offset > 0 {
+					Rectangle()
+						.fill(dividerColor)
+						.frame(width: 1, height: 13)
+				}
+				Text(pane.title)
+					.font(.system(size: 14, weight: .medium))
+					.foregroundColor(textColor)
+					.lineLimit(1)
+					.truncationMode(.tail)
+			}
+		}
+	}
+
+	private func fallbackSymbol(for suggestion: CommandBarSuggestion) -> String {
+		switch suggestion.kind {
 		case .web:
-			return "globe"
+			return suggestion.usesClockFallbackIcon ? "clock" : "globe"
 		case .search:
 			return "magnifyingglass"
 		case .archive:

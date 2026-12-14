@@ -20,6 +20,7 @@ final class CommandBarView: NSView {
 	private let glass = NSVisualEffectView()
 	private weak var inputField: NSTextField?
 	private var isPreparingShow = false
+	private(set) var targetHorizontalBounds: NSRect?
 	private(set) var panelFrame = NSRect.zero
 	var selectedSuggestion: Int { model.snapshot.selected }
 	var hasExplicitSelection: Bool { model.snapshot.explicitSelection }
@@ -47,7 +48,7 @@ final class CommandBarView: NSView {
 		model.onChange = { [weak self] value in self?.textChanged(value) }
 		model.onSubmit = { [weak self] in
 			guard let self else { return }
-			delegate?.commandBarSubmit(self.model.text, newTab: self.model.newTab)
+			delegate?.commandBarSubmit(self.model.effectiveSubmissionText, newTab: self.model.newTab)
 		}
 		model.onDismiss = { [weak self] in self?.dismiss() }
 		model.onFieldReady = { [weak self] field in self?.inputField = field }
@@ -119,16 +120,38 @@ final class CommandBarView: NSView {
 		syncListHeight()
 	}
 
+	func setTargetHorizontalBounds(_ rect: NSRect?) {
+		guard targetHorizontalBounds != rect else { return }
+		targetHorizontalBounds = rect
+		if !isPreparingShow && !isHidden {
+			needsLayout = true
+			layoutSubtreeIfNeeded()
+		}
+	}
+
 	override func layout() {
 		super.layout()
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
 		defer { CATransaction.commit() }
-		let width = min(Self.compactWidth, max(0, bounds.width - 64))
 		let top = bounds.height * Self.topInsetRatio
 		let listHeight = computedListHeight(for: bounds.size)
 		let height = 64 + (model.snapshot.suggestions.isEmpty ? 0 : listHeight + 15)
-		panelFrame = NSRect(x: bounds.midX - width / 2, y: bounds.maxY - top - height, width: width, height: height)
+		let width: CGFloat
+		let panelX: CGFloat
+		if let targetBounds = targetHorizontalBounds, targetBounds.width > 0 {
+			let maxWindowWidth = max(0, bounds.width - 32)
+			let minReadableWidth = min(360, maxWindowWidth)
+			let panePreferredWidth = max(minReadableWidth, targetBounds.width - 32)
+			width = min(Self.compactWidth, min(maxWindowWidth, panePreferredWidth))
+			let minX: CGFloat = 16
+			let maxX = max(minX, bounds.width - width - 16)
+			panelX = min(max(minX, (targetBounds.midX - width / 2).rounded()), maxX)
+		} else {
+			width = min(Self.compactWidth, max(0, bounds.width - 64))
+			panelX = bounds.midX - width / 2
+		}
+		panelFrame = NSRect(x: panelX, y: bounds.maxY - top - height, width: width, height: height)
 		panel.frame = panelFrame
 		glass.frame = panel.bounds
 		panel.layer?.shadowPath = CGPath(roundedRect: panel.bounds,
@@ -150,10 +173,17 @@ final class CommandBarView: NSView {
 		if !panelFrame.contains(convert(event.locationInWindow, from: nil)) { dismiss() }
 	}
 
-	func show(newTab: Bool, value: String, favicon: NSImage? = nil, theme: SpaceTheme = .default) {
+	func show(
+		newTab: Bool,
+		value: String,
+		favicon: NSImage? = nil,
+		theme: SpaceTheme = .default,
+		targetHorizontalBounds: NSRect? = nil
+	) {
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
 		isPreparingShow = true
+		self.targetHorizontalBounds = targetHorizontalBounds
 		isHidden = false
 		model.show(newTab: newTab, text: value, favicon: favicon, theme: theme)
 		delegate?.commandBarChanged(value, cursorUTF8: value.utf8.count)
@@ -201,6 +231,7 @@ final class CommandBarView: NSView {
 	}
 
 	func dismiss() {
+		targetHorizontalBounds = nil
 		isHidden = true
 		delegate?.commandBarDismiss()
 	}

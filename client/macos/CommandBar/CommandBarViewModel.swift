@@ -1,6 +1,16 @@
 import AppKit
 import Combine
 
+struct CommandBarSplitPaneSummary: Equatable, Sendable {
+	let title: String
+	let faviconKey: String?
+}
+
+enum CommandBarLeadingIcon: Equatable {
+	case favicon(NSImage)
+	case symbol(String)
+}
+
 enum CommandBarSuggestionKind: Equatable, Sendable {
 	case web
 	case search
@@ -9,37 +19,120 @@ enum CommandBarSuggestionKind: Equatable, Sendable {
 	case action(symbol: String)
 }
 
+enum CommandBarInlineAutocomplete {
+	static func suffix(for typedText: String, fillIntoEdit: String) -> String? {
+		guard !typedText.isEmpty,
+		      !typedText.contains(where: \.isNewline),
+		      !typedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+		      !(typedText.first?.isWhitespace ?? false),
+		      !fillIntoEdit.isEmpty else {
+			return nil
+		}
+
+		let lowerTyped = typedText.lowercased()
+		var candidates: [String] = []
+
+		func appendCandidate(_ raw: String) {
+			guard !raw.isEmpty else { return }
+			// Prefer stripping trailing "/" on root-only host URLs (e.g. "waka.a2x.im/" -> "waka.a2x.im")
+			// unless the user explicitly typed a trailing slash.
+			if !typedText.hasSuffix("/"), raw.hasSuffix("/") {
+				let withoutTrailing = String(raw.dropLast())
+				let afterScheme: Substring
+				if let range = withoutTrailing.range(of: "://") {
+					afterScheme = withoutTrailing[range.upperBound...]
+				} else {
+					afterScheme = withoutTrailing[...]
+				}
+				if !afterScheme.contains("/"), !withoutTrailing.isEmpty, !candidates.contains(withoutTrailing) {
+					candidates.append(withoutTrailing)
+				}
+			}
+			if !candidates.contains(raw) {
+				candidates.append(raw)
+			}
+		}
+
+		appendCandidate(fillIntoEdit)
+
+		if !typedText.contains("://") {
+			let lowerFill = fillIntoEdit.lowercased()
+			var schemeless: String?
+			if lowerFill.hasPrefix("https://") {
+				schemeless = String(fillIntoEdit.dropFirst("https://".count))
+			} else if lowerFill.hasPrefix("http://") {
+				schemeless = String(fillIntoEdit.dropFirst("http://".count))
+			}
+			if let schemeless {
+				appendCandidate(schemeless)
+				if !lowerTyped.hasPrefix("www."), schemeless.lowercased().hasPrefix("www.") {
+					appendCandidate(String(schemeless.dropFirst("www.".count)))
+				}
+			} else if !lowerTyped.hasPrefix("www."), lowerFill.hasPrefix("www.") {
+				appendCandidate(String(fillIntoEdit.dropFirst("www.".count)))
+			}
+		}
+
+		for candidate in candidates {
+			guard candidate.count > typedText.count else { continue }
+			if candidate.lowercased().hasPrefix(lowerTyped) {
+				let startIdx = candidate.index(candidate.startIndex, offsetBy: typedText.count)
+				let suffix = String(candidate[startIdx...])
+				if !suffix.isEmpty {
+					return suffix
+				}
+			}
+		}
+		return nil
+	}
+}
+
 struct CommandBarSuggestion {
 	let title: String
 	let detail: String
 	let isSearch: Bool
 	let kind: CommandBarSuggestionKind
 	var faviconKey: String? = nil
+	var fillIntoEdit: String? = nil
+	var splitPanes: [CommandBarSplitPaneSummary]? = nil
+	var usesClockFallbackIcon: Bool = false
 
 	init(
 		title: String,
 		detail: String,
 		isSearch: Bool,
-		faviconKey: String? = nil
+		faviconKey: String? = nil,
+		fillIntoEdit: String? = nil,
+		splitPanes: [CommandBarSplitPaneSummary]? = nil,
+		usesClockFallbackIcon: Bool = false
 	) {
 		self.title = title
 		self.detail = detail
 		self.isSearch = isSearch
 		self.kind = isSearch ? .search : .web
 		self.faviconKey = faviconKey
+		self.fillIntoEdit = fillIntoEdit
+		self.splitPanes = splitPanes
+		self.usesClockFallbackIcon = usesClockFallbackIcon
 	}
 
 	init(
 		title: String,
 		detail: String,
 		kind: CommandBarSuggestionKind,
-		faviconKey: String? = nil
+		faviconKey: String? = nil,
+		fillIntoEdit: String? = nil,
+		splitPanes: [CommandBarSplitPaneSummary]? = nil,
+		usesClockFallbackIcon: Bool = false
 	) {
 		self.title = title
 		self.detail = detail
 		self.isSearch = (kind == .search)
 		self.kind = kind
 		self.faviconKey = faviconKey
+		self.fillIntoEdit = fillIntoEdit
+		self.splitPanes = splitPanes
+		self.usesClockFallbackIcon = usesClockFallbackIcon
 	}
 }
 
@@ -54,6 +147,7 @@ struct CommandBarSnapshot {
 
 final class CommandBarViewModel: ObservableObject {
 	@Published var text = ""
+	@Published private(set) var inlineCompletionSuffix = ""
 	@Published private(set) var snapshot = CommandBarSnapshot()
 	@Published private(set) var presentationID = 0
 	@Published var isPresented = false
@@ -73,6 +167,54 @@ final class CommandBarViewModel: ObservableObject {
 	private var reportedText = ""
 	private var isKeyboardNavigating = false
 	private var keyboardAnchorMouseLocation = NSPoint.zero
+	private var isInitialEditLocationText = false
+	private(set) var suppressInlineAutocomplete = false
+
+	var effectiveSubmissionText: String {
+		inlineCompletionSuffix.isEmpty ? text : (text + inlineCompletionSuffix)
+	}
+
+	var resolvedLeadingIcon: CommandBarLeadingIcon {
+		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+		if trimmed.isEmpty && newTab && !snapshot.explicitSelection {
+			return .symbol("magnifyingglass")
+		}
+		if snapshot.suggestions.indices.contains(snapshot.selected) {
+			let selectedSuggestion = snapshot.suggestions[snapshot.selected]
+			switch selectedSuggestion.kind {
+			case .search:
+				return .symbol("magnifyingglass")
+			case .action(let symbol):
+				return .symbol(symbol)
+			case .archive:
+				if let image = favicon(for: selectedSuggestion.faviconKey) {
+					return .favicon(image)
+				}
+				return .symbol("archivebox")
+			case .web, .switchToTab:
+				if isInitialEditLocationText && snapshot.selected == 0 {
+					if let activeFavicon = favicon ?? favicon(for: selectedSuggestion.faviconKey) {
+						return .favicon(activeFavicon)
+					}
+					if trimmed.lowercased().contains("/search?") {
+						return .symbol("magnifyingglass")
+					}
+					return .symbol("globe")
+				}
+				if let image = favicon(for: selectedSuggestion.faviconKey) {
+					return .favicon(image)
+				}
+				if selectedSuggestion.usesClockFallbackIcon {
+					return .symbol("clock")
+				}
+				return .symbol(selectedSuggestion.kind == .web ? "globe" : "macwindow")
+			}
+		}
+		if !newTab, let favicon {
+			return .favicon(favicon)
+		}
+		return .symbol((newTab || trimmed.isEmpty) ? "magnifyingglass" : "globe")
+	}
 
 	var selectionFillColor: NSColor {
 		colors.commandSelectionColor(for: activeTheme)
@@ -112,6 +254,11 @@ final class CommandBarViewModel: ObservableObject {
 		self.activeTheme = theme
 		reportedText = text
 		self.text = text
+		if !inlineCompletionSuffix.isEmpty {
+			inlineCompletionSuffix = ""
+		}
+		isInitialEditLocationText = (!newTab && !text.isEmpty)
+		suppressInlineAutocomplete = false
 		if !faviconImages.isEmpty {
 			faviconImages.removeAll()
 		}
@@ -123,12 +270,58 @@ final class CommandBarViewModel: ObservableObject {
 	}
 
 	func textChanged(_ value: String) {
-		guard value != reportedText, hasMarkedText?() != true else { return }
+		textChanged(value, isDeleting: false)
+	}
+
+	func textChanged(_ value: String, isDeleting: Bool) {
+		guard hasMarkedText?() != true else { return }
+		let previousText = reportedText
+		let previousSuffix = inlineCompletionSuffix
+		let deletedInlineSuffixOnly = (isDeleting && value == previousText && !previousSuffix.isEmpty)
+		guard value != previousText || deletedInlineSuffixOnly else { return }
+
+		let inferredDeletion = isDeleting
+			|| deletedInlineSuffixOnly
+			|| (value.count < previousText.count && previousText.lowercased().hasPrefix(value.lowercased()))
+		isInitialEditLocationText = false
+		suppressInlineAutocomplete = inferredDeletion || value.isEmpty
+
+		if !inferredDeletion && !previousSuffix.isEmpty {
+			let previousCombined = previousText + previousSuffix
+			if previousCombined.count > value.count,
+			   previousCombined.lowercased().hasPrefix(value.lowercased()) {
+				let startIdx = previousCombined.index(previousCombined.startIndex, offsetBy: value.count)
+				inlineCompletionSuffix = String(previousCombined[startIdx...])
+			} else {
+				inlineCompletionSuffix = ""
+			}
+		} else if !inlineCompletionSuffix.isEmpty {
+			inlineCompletionSuffix = ""
+		}
+
 		reportedText = value
+		if text != value {
+			text = value
+		}
 		if snapshot.explicitSelection {
 			snapshot.explicitSelection = false
 		}
-		onChange?(value)
+		if !deletedInlineSuffixOnly {
+			onChange?(value)
+		}
+	}
+
+	@discardableResult
+	func commitInlineCompletionIfPresent() -> Bool {
+		guard !inlineCompletionSuffix.isEmpty else { return false }
+		let committed = text + inlineCompletionSuffix
+		inlineCompletionSuffix = ""
+		isInitialEditLocationText = false
+		suppressInlineAutocomplete = true
+		reportedText = committed
+		text = committed
+		onChange?(committed)
+		return true
 	}
 
 	func update(
@@ -153,15 +346,49 @@ final class CommandBarViewModel: ObservableObject {
 		isKeyboardNavigating = true
 		keyboardAnchorMouseLocation = currentMouseLocation()
 		snapshot = next
-		let keys = Set(suggestions.compactMap(\.faviconKey))
+
+		var keys = Set(suggestions.compactMap(\.faviconKey))
+		for suggestion in suggestions {
+			if let splitPanes = suggestion.splitPanes {
+				for pane in splitPanes {
+					if let paneKey = pane.faviconKey {
+						keys.insert(paneKey)
+					}
+				}
+			}
+		}
 		if faviconImages.keys.contains(where: { !keys.contains($0) }) {
 			faviconImages = faviconImages.filter { keys.contains($0.key) }
+		}
+
+		let nextSuffix: String
+		if !isInitialEditLocationText,
+		   !suppressInlineAutocomplete,
+		   !next.explicitSelection,
+		   !text.isEmpty,
+		   next.suggestions.indices.contains(next.selected) {
+			let primary = next.suggestions[next.selected]
+			if primary.kind != .search,
+			   let fillIntoEdit = primary.fillIntoEdit,
+			   let computed = CommandBarInlineAutocomplete.suffix(for: text, fillIntoEdit: fillIntoEdit) {
+				nextSuffix = computed
+			} else {
+				nextSuffix = ""
+			}
+		} else {
+			nextSuffix = ""
+		}
+		if inlineCompletionSuffix != nextSuffix {
+			inlineCompletionSuffix = nextSuffix
 		}
 	}
 
 	func reset() {
 		reportedText = ""
 		text = ""
+		inlineCompletionSuffix = ""
+		isInitialEditLocationText = false
+		suppressInlineAutocomplete = false
 		favicon = nil
 		if !faviconImages.isEmpty {
 			faviconImages.removeAll()
@@ -177,7 +404,13 @@ final class CommandBarViewModel: ObservableObject {
 	}
 
 	func setFavicon(_ image: NSImage?, for key: String) {
-		guard snapshot.suggestions.contains(where: { $0.faviconKey == key }) else { return }
+		let isReferenced = snapshot.suggestions.contains { suggestion in
+			if suggestion.faviconKey == key {
+				return true
+			}
+			return suggestion.splitPanes?.contains(where: { $0.faviconKey == key }) ?? false
+		}
+		guard isReferenced else { return }
 		if let image {
 			guard faviconImages[key] !== image else { return }
 			faviconImages[key] = image
@@ -194,6 +427,9 @@ final class CommandBarViewModel: ObservableObject {
 
 	func select(_ index: Int) {
 		guard !snapshot.pending, snapshot.suggestions.indices.contains(index) else { return }
+		if !inlineCompletionSuffix.isEmpty && index != 0 {
+			inlineCompletionSuffix = ""
+		}
 		if snapshot.selected == index && snapshot.explicitSelection {
 			return
 		}
@@ -211,6 +447,9 @@ final class CommandBarViewModel: ObservableObject {
 			guard distance >= 2.0 else { return }
 			isKeyboardNavigating = false
 		}
+		if !inlineCompletionSuffix.isEmpty && index != 0 {
+			inlineCompletionSuffix = ""
+		}
 		if snapshot.selected == index && snapshot.explicitSelection {
 			return
 		}
@@ -226,6 +465,9 @@ final class CommandBarViewModel: ObservableObject {
 		isKeyboardNavigating = true
 		keyboardAnchorMouseLocation = currentMouseLocation()
 		guard !snapshot.pending else { return }
+		if !inlineCompletionSuffix.isEmpty && target != 0 {
+			inlineCompletionSuffix = ""
+		}
 		if snapshot.selected == target && snapshot.explicitSelection {
 			return
 		}

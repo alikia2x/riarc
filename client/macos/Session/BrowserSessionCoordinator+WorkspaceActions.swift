@@ -3187,7 +3187,18 @@ extension BrowserSessionCoordinator {
 				openProfileIfNeeded(activeSpace.profileID)
 			}
 			activeOmnibarSurface = .commandBar
-			layout.commandBar.show(newTab: true, value: "", theme: activeSpace.theme)
+			let newTabTargetPaneID: UUID? = (layout.stage.isSplitMode && layout.stage.splitOrientation == .horizontal)
+				? state.activeItem?.id
+				: nil
+			layout.commandBarTargetPaneItemID = newTabTargetPaneID
+			layout.stage.setEditingURLPane(nil)
+			let newTabTargetBounds = newTabTargetPaneID.flatMap { layout.stage.paneFrame(for: $0, in: layout) }
+			layout.commandBar.show(
+				newTab: true,
+				value: "",
+				theme: activeSpace.theme,
+				targetHorizontalBounds: newTabTargetBounds
+			)
 			refresh()
 		case .newSplit:
 			if createNewSplitPane() != nil {
@@ -3207,7 +3218,19 @@ extension BrowserSessionCoordinator {
 			let url = SidebarHeaderView.isBlankOrEmptyURL(rawURL) ? "" : rawURL
 			let cached = url.isEmpty ? nil : state.activeFaviconStore?.image(forPageURL: url)
 			let itemFavicon = url.isEmpty ? nil : state.activeItem.flatMap { state.faviconImagesByItemID[$0.id] }
-			layout.commandBar.show(newTab: false, value: url, favicon: cached ?? itemFavicon, theme: activeSpace.theme)
+			let editTargetPaneID: UUID? = layout.stage.isSplitMode ? state.activeItem?.id : nil
+			layout.commandBarTargetPaneItemID = (layout.stage.isSplitMode && layout.stage.splitOrientation == .horizontal)
+				? editTargetPaneID
+				: nil
+			layout.stage.setEditingURLPane(editTargetPaneID)
+			let editTargetBounds = layout.commandBarTargetPaneItemID.flatMap { layout.stage.paneFrame(for: $0, in: layout) }
+			layout.commandBar.show(
+				newTab: false,
+				value: url,
+				favicon: cached ?? itemFavicon,
+				theme: activeSpace.theme,
+				targetHorizontalBounds: editTargetBounds
+			)
 			refresh()
 		case .closeTab(let target):
 			if target == nil && !layout.commandBar.isHidden {

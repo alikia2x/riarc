@@ -394,6 +394,8 @@ extension BrowserSessionCoordinator {
 		if let omnibar = state.activeOmnibarHandle {
 			_ = api.pointee.omnibar_cancel?(omnibar)
 		}
+		layout.commandBarTargetPaneItemID = nil
+		layout.stage.setEditingURLPane(nil)
 		layout.commandBar.isHidden = true
 		layout.inlineURLBar.isHidden = true
 		if let attached = state.activeAttachedHandle {
@@ -465,13 +467,32 @@ extension BrowserSessionCoordinator {
 		let activeURL = activeItem?.effectiveURL ?? ""
 		let normalizedActiveURL = FaviconStore.canonicalURL(activeURL)
 
-		// 1. Row 0: the active page itself (never shows a Switch to Tab badge).
+		// 1. Row 0: the active page (or active Split View group) itself, never showing Switch to Tab.
 		if let activeItem {
-			includedItemIDs.insert(activeItem.id)
-			if let normalizedActiveURL {
-				seenURLs.insert(normalizedActiveURL)
+			let splitMembers = state.activeSplitGroup != nil ? state.activeSplitMembers : []
+			let isSplitView = splitMembers.count >= 2
+			let splitSummaries: [CommandBarSplitPaneSummary]? = isSplitView ? splitMembers.map { member in
+				let memberURL = member.effectiveURL ?? ""
+				let memberFavKey = FaviconStore.canonicalURL(memberURL) ?? "tab:\(member.id.uuidString)"
+				return CommandBarSplitPaneSummary(title: member.displayTitle, faviconKey: memberFavKey)
+			} : nil
+
+			if isSplitView {
+				for member in splitMembers {
+					includedItemIDs.insert(member.id)
+					if let memberURL = member.effectiveURL, let memberCanonical = FaviconStore.canonicalURL(memberURL) {
+						seenURLs.insert(memberCanonical)
+					}
+				}
+			} else {
+				includedItemIDs.insert(activeItem.id)
+				if let normalizedActiveURL {
+					seenURLs.insert(normalizedActiveURL)
+				}
 			}
+
 			let favKey = normalizedActiveURL ?? "tab:\(activeItem.id.uuidString)"
+			let combinedSplitTitle = splitSummaries.map { $0.map(\.title).joined(separator: " | ") }
 			if let matched = omnibarCandidates.first(where: { candidate in
 				guard candidate.is_search == 0,
 				      let raw = candidate.url.map({ String(cString: $0) }),
@@ -483,7 +504,8 @@ extension BrowserSessionCoordinator {
 			}) {
 				let address = matched.url.map { String(cString: $0) } ?? activeURL
 				let desc = matched.description.map { String(cString: $0) } ?? ""
-				let title = activeItem.displayTitle.isEmpty ? (desc.isEmpty ? address : desc) : activeItem.displayTitle
+				let singleTitle = activeItem.displayTitle.isEmpty ? (desc.isEmpty ? address : desc) : activeItem.displayTitle
+				let title = combinedSplitTitle ?? singleTitle
 				let fillIntoEdit = matched.fill_into_edit.map { String(cString: $0) } ?? address
 				entries.append(.omnibar(candidateID: matched.candidate_id, url: address, title: title))
 				keys.append("omnibar\n" + address + "\n" + fillIntoEdit)
@@ -492,18 +514,22 @@ extension BrowserSessionCoordinator {
 						title: title,
 						detail: "",
 						kind: .web,
-						faviconKey: favKey
+						faviconKey: favKey,
+						fillIntoEdit: fillIntoEdit.isEmpty ? nil : fillIntoEdit,
+						splitPanes: splitSummaries
 					)
 				)
 			} else {
-				entries.append(.switchToTab(itemID: activeItem.id, title: activeItem.displayTitle, url: activeURL))
+				let title = combinedSplitTitle ?? activeItem.displayTitle
+				entries.append(.switchToTab(itemID: activeItem.id, title: title, url: activeURL))
 				keys.append("switch\n" + activeItem.id.uuidString)
 				suggestions.append(
 					CommandBarSuggestion(
-						title: activeItem.displayTitle,
+						title: title,
 						detail: "",
 						kind: .web,
-						faviconKey: favKey
+						faviconKey: favKey,
+						splitPanes: splitSummaries
 					)
 				)
 			}
@@ -564,7 +590,9 @@ extension BrowserSessionCoordinator {
 					title: title,
 					detail: isSearch ? "" : (URL(string: address)?.host ?? ""),
 					kind: isSearch ? .search : .web,
-					faviconKey: isSearch ? nil : FaviconStore.canonicalURL(address)
+					faviconKey: isSearch ? nil : FaviconStore.canonicalURL(address),
+					fillIntoEdit: fillIntoEdit.isEmpty ? nil : fillIntoEdit,
+					usesClockFallbackIcon: !isSearch
 				)
 			)
 		}
@@ -672,7 +700,9 @@ extension BrowserSessionCoordinator {
 					title: title,
 					detail: isSearch ? "" : (URL(string: address)?.host ?? ""),
 					kind: isSearch ? .search : .web,
-					faviconKey: isSearch ? nil : FaviconStore.canonicalURL(address)
+					faviconKey: isSearch ? nil : FaviconStore.canonicalURL(address),
+					fillIntoEdit: fillIntoEdit.isEmpty ? nil : fillIntoEdit,
+					usesClockFallbackIcon: !isSearch
 				)
 			)
 		}
@@ -750,7 +780,9 @@ extension BrowserSessionCoordinator {
 					title: title,
 					detail: isSearch ? "" : (url?.host ?? ""),
 					kind: isSearch ? .search : .web,
-					faviconKey: isSearch ? nil : FaviconStore.canonicalURL(address)
+					faviconKey: isSearch ? nil : FaviconStore.canonicalURL(address),
+					fillIntoEdit: fillIntoEdit.isEmpty ? nil : fillIntoEdit,
+					usesClockFallbackIcon: !isSearch
 				)
 			)
 			return true
@@ -899,28 +931,51 @@ extension BrowserSessionCoordinator {
 	}
 
 	private func resolveFavicons(for suggestions: [CommandBarSuggestion]) {
-		for (index, suggestion) in suggestions.enumerated() {
-			guard let key = suggestion.faviconKey else { continue }
+		var splitMemberByFavKey: [String: SidebarItemRecord] = [:]
+		for member in state.activeSplitMembers {
+			let key = member.effectiveURL.flatMap { FaviconStore.canonicalURL($0) } ?? "tab:\(member.id.uuidString)"
+			splitMemberByFavKey[key] = member
+		}
+
+		func resolveKey(_ key: String, itemID: UUID?) {
 			var preferredStore = state.activeFaviconStore
-			if commandBarEntries.indices.contains(index),
-			   case .switchToTab(let itemID, _, _) = commandBarEntries[index] {
+			if let itemID {
 				if let inMemory = state.faviconImagesByItemID[itemID] {
 					setActiveOmnibarFavicon(inMemory, for: key)
-					continue
+					return
 				}
 				if let item = state.item(for: itemID),
 				   let itemStore = state.faviconStores[item.profileID] {
 					preferredStore = itemStore
 				}
 			}
-			guard let favicons = preferredStore else { continue }
+			guard let favicons = preferredStore else { return }
 			if let image = favicons.image(forPageURL: key, allowOriginFallback: true) {
 				setActiveOmnibarFavicon(image, for: key)
-				continue
+				return
 			}
 			favicons.requestImage(forPageURL: key, allowOriginFallback: true) { [weak self] image in
 				guard let self, let image else { return }
 				self.setActiveOmnibarFavicon(image, for: key)
+			}
+		}
+
+		for (index, suggestion) in suggestions.enumerated() {
+			var entryItemID: UUID?
+			if commandBarEntries.indices.contains(index),
+			   case .switchToTab(let itemID, _, _) = commandBarEntries[index] {
+				entryItemID = itemID
+			} else if index == 0, let activeItem = state.activeItem {
+				entryItemID = activeItem.id
+			}
+			if let key = suggestion.faviconKey {
+				resolveKey(key, itemID: entryItemID)
+			}
+			if let splitPanes = suggestion.splitPanes {
+				for pane in splitPanes {
+					guard let paneKey = pane.faviconKey else { continue }
+					resolveKey(paneKey, itemID: splitMemberByFavKey[paneKey]?.id)
+				}
 			}
 		}
 	}

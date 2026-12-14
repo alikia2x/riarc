@@ -1,6 +1,89 @@
 import AppKit
 import SwiftUI
 
+struct StagePaneHeaderTheme: Equatable {
+	let backgroundColor: NSColor
+	let isDarkSurface: Bool
+	let primaryInk: NSColor
+	let secondaryInk: NSColor
+	let placeholderInk: NSColor
+	let hoverFill: NSColor
+	let activeFill: NSColor
+	let closeHoverFill: NSColor
+	let borderColor: NSColor
+
+	static func defaultTheme(colors: BrowserColors, isFocused: Bool) -> StagePaneHeaderTheme {
+		if colors.isDark {
+			let bg = isFocused
+				? NSColor(srgbRed: 0.145, green: 0.145, blue: 0.155, alpha: 1.0)
+				: NSColor(srgbRed: 0.112, green: 0.112, blue: 0.120, alpha: 1.0)
+			return StagePaneHeaderTheme(
+				backgroundColor: bg,
+				isDarkSurface: true,
+				primaryInk: NSColor(white: 1.0, alpha: isFocused ? 0.88 : 0.66),
+				secondaryInk: NSColor(white: 1.0, alpha: isFocused ? 0.56 : 0.44),
+				placeholderInk: NSColor(white: 1.0, alpha: 0.40),
+				hoverFill: NSColor(white: 1.0, alpha: 0.12),
+				activeFill: NSColor(white: 1.0, alpha: 0.18),
+				closeHoverFill: NSColor(white: 1.0, alpha: 0.14),
+				borderColor: NSColor(white: 1.0, alpha: isFocused ? 0.11 : 0.08)
+			)
+		} else {
+			let bg = isFocused
+				? NSColor(srgbRed: 0.992, green: 0.992, blue: 0.996, alpha: 1.0)
+				: NSColor(srgbRed: 0.948, green: 0.948, blue: 0.955, alpha: 1.0)
+			return StagePaneHeaderTheme(
+				backgroundColor: bg,
+				isDarkSurface: false,
+				primaryInk: NSColor(white: 0.0, alpha: isFocused ? 0.82 : 0.58),
+				secondaryInk: NSColor(white: 0.0, alpha: isFocused ? 0.50 : 0.38),
+				placeholderInk: NSColor(white: 0.0, alpha: 0.36),
+				hoverFill: NSColor(white: 0.0, alpha: 0.075),
+				activeFill: NSColor(white: 0.0, alpha: 0.12),
+				closeHoverFill: NSColor(white: 0.0, alpha: 0.09),
+				borderColor: NSColor(white: 0.0, alpha: isFocused ? 0.10 : 0.07)
+			)
+		}
+	}
+
+	static func forPageThemeColor(_ pageColor: NSColor, isFocused: Bool) -> StagePaneHeaderTheme {
+		let resolved = BrowserAppearance.resolveSRGB(pageColor)
+		var r: CGFloat = 0
+		var g: CGFloat = 0
+		var b: CGFloat = 0
+		var a: CGFloat = 1
+		resolved.getRed(&r, green: &g, blue: &b, alpha: &a)
+		let luminance = BrowserAppearance.relativeLuminance(r: Double(r), g: Double(g), b: Double(b))
+		let isDarkSurface = luminance < 0.42
+		let opaqueBg = NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
+		if isDarkSurface {
+			return StagePaneHeaderTheme(
+				backgroundColor: opaqueBg,
+				isDarkSurface: true,
+				primaryInk: NSColor(white: 1.0, alpha: isFocused ? 0.90 : 0.68),
+				secondaryInk: NSColor(white: 1.0, alpha: isFocused ? 0.58 : 0.45),
+				placeholderInk: NSColor(white: 1.0, alpha: 0.42),
+				hoverFill: NSColor(white: 1.0, alpha: 0.14),
+				activeFill: NSColor(white: 1.0, alpha: 0.20),
+				closeHoverFill: NSColor(white: 1.0, alpha: 0.16),
+				borderColor: NSColor(white: 1.0, alpha: 0.12)
+			)
+		} else {
+			return StagePaneHeaderTheme(
+				backgroundColor: opaqueBg,
+				isDarkSurface: false,
+				primaryInk: NSColor(white: 0.0, alpha: isFocused ? 0.84 : 0.60),
+				secondaryInk: NSColor(white: 0.0, alpha: isFocused ? 0.52 : 0.40),
+				placeholderInk: NSColor(white: 0.0, alpha: 0.38),
+				hoverFill: NSColor(white: 0.0, alpha: 0.08),
+				activeFill: NSColor(white: 0.0, alpha: 0.13),
+				closeHoverFill: NSColor(white: 0.0, alpha: 0.10),
+				borderColor: NSColor(white: 0.0, alpha: 0.10)
+			)
+		}
+	}
+}
+
 struct StagePaneDescriptor: Equatable {
 	let itemID: UUID
 	let title: String
@@ -10,6 +93,7 @@ struct StagePaneDescriptor: Equatable {
 	let canGoBack: Bool
 	let canGoForward: Bool
 	let isLoading: Bool
+	let pageThemeColor: NSColor?
 
 	init(
 		itemID: UUID,
@@ -19,7 +103,8 @@ struct StagePaneDescriptor: Equatable {
 		hasAttachedWebView: Bool = true,
 		canGoBack: Bool = false,
 		canGoForward: Bool = false,
-		isLoading: Bool = false
+		isLoading: Bool = false,
+		pageThemeColor: NSColor? = nil
 	) {
 		self.itemID = itemID
 		self.title = title
@@ -29,12 +114,151 @@ struct StagePaneDescriptor: Equatable {
 		self.canGoBack = canGoBack
 		self.canGoForward = canGoForward
 		self.isLoading = isLoading
+		self.pageThemeColor = pageThemeColor
 	}
 
 	var isEmptyOrBlank: Bool {
 		guard hasAttachedWebView else { return true }
 		let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 		return trimmed.isEmpty || trimmed == "about:blank"
+	}
+}
+
+struct StagePaneSplitOptionsConfiguration: Equatable {
+	let paneIndex: Int
+	let paneCount: Int
+	let orientation: SplitOrientation
+	let canAddSplit: Bool
+	let canShareSplitView: Bool
+
+	var canMoveBackward: Bool { paneIndex > 0 }
+	var canMoveForward: Bool { paneIndex + 1 < paneCount }
+	var moveBackwardTitle: String { orientation == .vertical ? "Move Up" : "Move Left" }
+	var moveForwardTitle: String { orientation == .vertical ? "Move Down" : "Move Right" }
+	var addTrailingTitle: String { orientation == .vertical ? "Add Bottom Split" : "Add Right Split" }
+	var addLeadingTitle: String { orientation == .vertical ? "Add Top Split" : "Add Left Split" }
+	var convertOrientationTitle: String {
+		orientation == .vertical ? "Convert to Horizontal Split View" : "Convert to Vertical Split View"
+	}
+	var addTrailingDirection: DeveloperModeSplitDirection {
+		orientation == .vertical ? .bottom : .right
+	}
+	var addLeadingDirection: DeveloperModeSplitDirection {
+		orientation == .vertical ? .top : .left
+	}
+}
+
+private final class SplitOptionsMenuActionProxy: NSObject {
+	private let action: () -> Void
+
+	init(action: @escaping () -> Void) {
+		self.action = action
+	}
+
+	@objc func performAction(_ sender: Any?) {
+		action()
+	}
+}
+
+enum StagePaneSplitOptionsMenuBuilder {
+	private static var retainedProxiesKey: UInt8 = 0
+
+	static func buildMenu(
+		configuration: StagePaneSplitOptionsConfiguration,
+		onMoveBackward: @escaping () -> Void,
+		onMoveForward: @escaping () -> Void,
+		onAddTrailingSplit: @escaping () -> Void,
+		onAddLeadingSplit: @escaping () -> Void,
+		onSeparateTab: @escaping () -> Void,
+		onToggleOrientation: @escaping () -> Void,
+		onShareSplitView: @escaping () -> Void
+	) -> NSMenu {
+		let menu = NSMenu(title: "Split View Options")
+		menu.autoenablesItems = false
+		var proxies: [SplitOptionsMenuActionProxy] = []
+
+		func addItem(
+			title: String,
+			symbol: String,
+			enabled: Bool,
+			action: @escaping () -> Void
+		) {
+			let proxy = SplitOptionsMenuActionProxy(action: action)
+			proxies.append(proxy)
+			let item = NSMenuItem(
+				title: title,
+				action: #selector(SplitOptionsMenuActionProxy.performAction(_:)),
+				keyEquivalent: ""
+			)
+			item.target = proxy
+			item.isEnabled = enabled
+			if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: title) {
+				let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+				let configured = image.withSymbolConfiguration(config) ?? image
+				configured.isTemplate = true
+				item.image = configured
+			}
+			menu.addItem(item)
+		}
+
+		// Group 1: Reorder pane in split group
+		addItem(
+			title: configuration.moveBackwardTitle,
+			symbol: configuration.orientation == .vertical ? "arrow.up.to.line" : "arrow.left.to.line",
+			enabled: configuration.canMoveBackward,
+			action: onMoveBackward
+		)
+		addItem(
+			title: configuration.moveForwardTitle,
+			symbol: configuration.orientation == .vertical ? "arrow.down.to.line" : "arrow.right.to.line",
+			enabled: configuration.canMoveForward,
+			action: onMoveForward
+		)
+
+		menu.addItem(.separator())
+
+		// Group 2: Add adjacent split pane
+		addItem(
+			title: configuration.addTrailingTitle,
+			symbol: configuration.orientation == .vertical ? "rectangle.split.1x2" : "rectangle.split.2x1",
+			enabled: configuration.canAddSplit,
+			action: onAddTrailingSplit
+		)
+		addItem(
+			title: configuration.addLeadingTitle,
+			symbol: configuration.orientation == .vertical ? "rectangle.split.1x2" : "rectangle.split.2x1",
+			enabled: configuration.canAddSplit,
+			action: onAddLeadingSplit
+		)
+
+		menu.addItem(.separator())
+
+		// Group 3: Separate tab & convert orientation
+		addItem(
+			title: "Separate Tab from Split",
+			symbol: "arrow.up.left.and.arrow.down.right",
+			enabled: true,
+			action: onSeparateTab
+		)
+		addItem(
+			title: configuration.convertOrientationTitle,
+			symbol: configuration.orientation == .vertical ? "rectangle.split.2x1" : "rectangle.split.1x2",
+			enabled: true,
+			action: onToggleOrientation
+		)
+
+		menu.addItem(.separator())
+
+		// Group 4: Share Split View
+		addItem(
+			title: "Share Split View…",
+			symbol: "square.and.arrow.up",
+			enabled: configuration.canShareSplitView,
+			action: onShareSplitView
+		)
+
+		objc_setAssociatedObject(menu, &retainedProxiesKey, proxies, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+		return menu
 	}
 }
 
@@ -47,9 +271,21 @@ final class StagePaneHeaderModel: ObservableObject {
 	@Published var isLoading: Bool
 	@Published var colors: BrowserColors
 	@Published var theme: SpaceTheme = .default
+	@Published var isLeadingPane: Bool = false
+	@Published var isSidebarCollapsed: Bool = false
+	@Published var paneIndex: Int = 0
+	@Published var paneCount: Int = 2
+	@Published var splitOrientation: SplitOrientation = .horizontal
+	@Published var canShareSplitView: Bool = false
+	@Published var isEditingURL: Bool = false
+	@Published var hasPendingPermissionPrompt: Bool = false
+	@Published var pageThemeColor: NSColor? = nil
+	@Published var headerThemeOverride: StagePaneHeaderTheme? = nil
 
 	weak var sidebarModel: SidebarViewModel?
+	weak var siteControlsAnchorView: NSView?
 	var onFocus: (() -> Void)?
+	var onToggleSidebar: (() -> Void)?
 	var onBack: (() -> Void)?
 	var onForward: (() -> Void)?
 	var onReload: (() -> Void)?
@@ -57,6 +293,13 @@ final class StagePaneHeaderModel: ObservableObject {
 	var onCopyLink: (() -> Void)?
 	var onOpenSiteControls: (() -> Void)?
 	var onClose: (() -> Void)?
+	var onMovePane: ((Int) -> Void)?
+	var onAddSplitPane: ((DeveloperModeSplitDirection) -> Void)?
+	var onSeparateFromSplit: (() -> Void)?
+	var onToggleSplitOrientation: (() -> Void)?
+	var onShareSplitView: (() -> Void)?
+	var navigationStackProvider: (() -> SDKNavigationStack)?
+	var onSelectNavigationHistoryIndex: ((Int) -> Void)?
 
 	init(
 		title: String,
@@ -67,7 +310,8 @@ final class StagePaneHeaderModel: ObservableObject {
 		isLoading: Bool = false,
 		colors: BrowserColors = BrowserAppearance.colors(
 			for: NSAppearance(named: .aqua) ?? NSAppearance.currentDrawing()
-		)
+		),
+		pageThemeColor: NSColor? = nil
 	) {
 		self.title = title
 		self.urlString = urlString
@@ -76,6 +320,43 @@ final class StagePaneHeaderModel: ObservableObject {
 		self.canGoForward = canGoForward
 		self.isLoading = isLoading
 		self.colors = colors
+		self.pageThemeColor = pageThemeColor
+	}
+
+	var resolvedHeaderTheme: StagePaneHeaderTheme {
+		if let headerThemeOverride {
+			return headerThemeOverride
+		}
+		if let pageThemeColor {
+			return StagePaneHeaderTheme.forPageThemeColor(pageThemeColor, isFocused: isFocused)
+		}
+		return StagePaneHeaderTheme.defaultTheme(colors: colors, isFocused: isFocused)
+	}
+
+	var showsSidebarToggle: Bool {
+		isLeadingPane && isSidebarCollapsed
+	}
+
+	var showsReloadButton: Bool {
+		isFocused
+	}
+
+	var showsSiteControlsButton: Bool {
+		isFocused || hasPendingPermissionPrompt
+	}
+
+	var showsSplitOptionsButton: Bool {
+		isFocused
+	}
+
+	var splitOptionsConfiguration: StagePaneSplitOptionsConfiguration {
+		StagePaneSplitOptionsConfiguration(
+			paneIndex: paneIndex,
+			paneCount: paneCount,
+			orientation: splitOrientation,
+			canAddSplit: paneCount < SplitGroupRecord.maxPaneCount,
+			canShareSplitView: canShareSplitView
+		)
 	}
 
 	var isBlankURL: Bool {
@@ -83,7 +364,7 @@ final class StagePaneHeaderModel: ObservableObject {
 		return trimmed.isEmpty || trimmed == "about:blank"
 	}
 
-	var displayLabel: String {
+	var displayURLParts: (host: String, pathAndQuery: String) {
 		let trimmedURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
 		if !isBlankURL, let components = URLComponents(string: trimmedURL),
 		   let host = components.host, !host.isEmpty {
@@ -92,24 +373,29 @@ final class StagePaneHeaderModel: ObservableObject {
 			let hasMeaningfulPath = !path.isEmpty && path != "/"
 			let query = components.percentEncodedQuery.map { "?\($0)" } ?? ""
 			if hasMeaningfulPath || !query.isEmpty {
-				return cleanHost + path + query
+				return (cleanHost, path + query)
 			}
-			return cleanHost
+			return (cleanHost, "")
 		}
 		if !isBlankURL {
-			return trimmedURL
+			return (trimmedURL, "")
 		}
 		let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
 		if !trimmedTitle.isEmpty && trimmedTitle != "New Tab" {
-			return trimmedTitle
+			return (trimmedTitle, "")
 		}
-		return "Search or Enter URL..."
+		return ("Search or Enter URL...", "")
+	}
+
+	var displayLabel: String {
+		let parts = displayURLParts
+		return parts.host + parts.pathAndQuery
 	}
 }
 
 private struct StagePaneToolbarButton: View {
 	let symbol: String
-	let help: String
+	let tooltip: ArcTooltipContent
 	let accessibilityLabel: String
 	let symbolSize: CGFloat
 	let symbolWeight: Font.Weight
@@ -121,11 +407,14 @@ private struct StagePaneToolbarButton: View {
 	@State private var isHovered = false
 
 	var body: some View {
-		Button(action: action) {
+		Button {
+			ArcTooltipController.shared.hideImmediately()
+			action()
+		} label: {
 			Image(systemName: symbol)
 				.font(.system(size: symbolSize, weight: symbolWeight))
 				.foregroundColor(Color(nsColor: foreground))
-				.frame(width: 22, height: 22)
+				.frame(width: 24, height: 22)
 				.background(
 					RoundedRectangle(cornerRadius: 5, style: .continuous)
 						.fill(Color(nsColor: isHovered && enabled ? hoverFill : .clear))
@@ -137,8 +426,194 @@ private struct StagePaneToolbarButton: View {
 		.disabled(!enabled)
 		.opacity(enabled ? 1.0 : 0.34)
 		.onHover { isHovered = $0 }
-		.help(help)
+		.arcPillTooltip(tooltip, isHovered: isHovered, enabled: enabled)
 		.accessibilityLabel(Text(accessibilityLabel))
+	}
+}
+
+private struct StagePaneSplitOptionsButton: NSViewRepresentable {
+	let model: StagePaneHeaderModel
+	let foreground: NSColor
+	let hoverFill: NSColor
+	let activeFill: NSColor
+
+	func makeNSView(context: Context) -> StagePaneSplitOptionsNSView {
+		let view = StagePaneSplitOptionsNSView()
+		applyConfiguration(to: view)
+		return view
+	}
+
+	func updateNSView(_ nsView: StagePaneSplitOptionsNSView, context: Context) {
+		applyConfiguration(to: nsView)
+	}
+
+	static func dismantleNSView(_ nsView: StagePaneSplitOptionsNSView, coordinator: ()) {
+		nsView.cleanup()
+	}
+
+	private func applyConfiguration(to view: StagePaneSplitOptionsNSView) {
+		view.model = model
+		view.foregroundColor = foreground
+		view.hoverFillColor = hoverFill
+		view.activeFillColor = activeFill
+	}
+}
+
+private final class StagePaneSplitOptionsNSView: NSView {
+	weak var model: StagePaneHeaderModel?
+	let ownerID = UUID()
+
+	var foregroundColor: NSColor = .labelColor {
+		didSet { updateVisuals() }
+	}
+	var hoverFillColor: NSColor = .clear {
+		didSet { updateVisuals() }
+	}
+	var activeFillColor: NSColor = .clear {
+		didSet { updateVisuals() }
+	}
+
+	private let iconView = NSImageView()
+	private var trackingArea: NSTrackingArea?
+	private var isHovered = false {
+		didSet { updateVisuals() }
+	}
+	private var isMenuOpen = false {
+		didSet { updateVisuals() }
+	}
+
+	override init(frame frameRect: NSRect) {
+		super.init(frame: NSRect(x: 0, y: 0, width: 24, height: 22))
+		wantsLayer = true
+		layer?.cornerRadius = 5
+		layer?.cornerCurve = .continuous
+
+		iconView.imageAlignment = .alignCenter
+		iconView.imageScaling = .scaleNone
+		iconView.setAccessibilityElement(false)
+		if let symbol = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: "Split View Options") {
+			let config = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .regular)
+			let configured = symbol.withSymbolConfiguration(config) ?? symbol
+			configured.isTemplate = true
+			iconView.image = configured
+		}
+		addSubview(iconView)
+
+		setAccessibilityElement(true)
+		setAccessibilityRole(.popUpButton)
+		setAccessibilityLabel("Split View Options")
+		updateVisuals()
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	override var intrinsicContentSize: NSSize {
+		NSSize(width: 24, height: 22)
+	}
+
+	override func layout() {
+		super.layout()
+		iconView.frame = bounds
+	}
+
+	override func updateTrackingAreas() {
+		super.updateTrackingAreas()
+		if let trackingArea {
+			removeTrackingArea(trackingArea)
+		}
+		let area = NSTrackingArea(
+			rect: bounds,
+			options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+			owner: self
+		)
+		addTrackingArea(area)
+		trackingArea = area
+	}
+
+	override func viewWillMove(toWindow newWindow: NSWindow?) {
+		super.viewWillMove(toWindow: newWindow)
+		if newWindow == nil {
+			cleanup()
+		}
+	}
+
+	func cleanup() {
+		isHovered = false
+		isMenuOpen = false
+		ArcTooltipController.shared.cancelOrHide(ownerID: ownerID)
+	}
+
+	override func mouseEntered(with event: NSEvent) {
+		isHovered = true
+		guard !isMenuOpen else { return }
+		ArcTooltipController.shared.scheduleShow(
+			ownerID: ownerID,
+			content: ArcTooltipContent(title: "Split View Options"),
+			anchorView: self
+		)
+	}
+
+	override func mouseExited(with event: NSEvent) {
+		isHovered = false
+		ArcTooltipController.shared.cancelOrHide(ownerID: ownerID)
+	}
+
+	override func mouseDown(with event: NSEvent) {
+		ArcTooltipController.shared.hideImmediately()
+		NavigationHistoryPreviewController.shared.hideImmediately()
+		presentOptionsMenu()
+	}
+
+	override func accessibilityPerformPress() -> Bool {
+		presentOptionsMenu()
+		return true
+	}
+
+	private func presentOptionsMenu() {
+		guard let model else { return }
+		let config = model.splitOptionsConfiguration
+		let menu = StagePaneSplitOptionsMenuBuilder.buildMenu(
+			configuration: config,
+			onMoveBackward: { [weak model] in
+				guard let model else { return }
+				model.onMovePane?(model.paneIndex - 1)
+			},
+			onMoveForward: { [weak model] in
+				guard let model else { return }
+				model.onMovePane?(model.paneIndex + 1)
+			},
+			onAddTrailingSplit: { [weak model] in
+				model?.onAddSplitPane?(config.addTrailingDirection)
+			},
+			onAddLeadingSplit: { [weak model] in
+				model?.onAddSplitPane?(config.addLeadingDirection)
+			},
+			onSeparateTab: { [weak model] in
+				model?.onSeparateFromSplit?()
+			},
+			onToggleOrientation: { [weak model] in
+				model?.onToggleSplitOrientation?()
+			},
+			onShareSplitView: { [weak model] in
+				model?.onShareSplitView?()
+			}
+		)
+		isMenuOpen = true
+		let popupOrigin = NSPoint(x: bounds.width - 190, y: -4)
+		menu.popUp(positioning: nil, at: popupOrigin, in: self)
+		isMenuOpen = false
+		isHovered = false
+	}
+
+	private func updateVisuals() {
+		iconView.contentTintColor = foregroundColor
+		if isMenuOpen {
+			layer?.backgroundColor = activeFillColor.cgColor
+		} else if isHovered {
+			layer?.backgroundColor = hoverFillColor.cgColor
+		} else {
+			layer?.backgroundColor = NSColor.clear.cgColor
+		}
 	}
 }
 
@@ -149,138 +624,114 @@ struct StagePaneHeaderView: View {
 	@State private var siteControlsHovered = false
 	@State private var showingSiteControls = false
 
-	private var barBackgroundColor: Color {
-		if model.colors.isDark {
-			return model.isFocused
-				? Color(.sRGB, red: 0.155, green: 0.155, blue: 0.168, opacity: 1.0)
-				: Color(.sRGB, red: 0.098, green: 0.098, blue: 0.106, opacity: 1.0)
-		} else {
-			return model.isFocused
-				? Color(.sRGB, red: 0.99, green: 0.99, blue: 0.995, opacity: 1.0)
-				: Color(.sRGB, red: 0.935, green: 0.935, blue: 0.945, opacity: 1.0)
-		}
+	private var headerTheme: StagePaneHeaderTheme {
+		model.resolvedHeaderTheme
 	}
 
-	private var focusedTopHighlightColor: Color {
-		if model.theme.style != .default {
-			return SidebarAppearance.focusRingColor(for: model.theme)
-				.opacity(model.colors.isDark ? 0.55 : 0.45)
-		}
-		return model.colors.isDark
-			? Color.white.opacity(0.24)
-			: Color.black.opacity(0.16)
-	}
-
-	private var iconForeground: NSColor {
-		model.isFocused ? model.colors.toolbarIcon : model.colors.mutedText
-	}
-
-	private var urlTextColor: Color {
+	private var attributedURLText: Text {
 		if model.isBlankURL {
-			return Color(nsColor: model.colors.placeholder)
+			return Text(model.displayLabel)
+				.font(.system(size: 12, weight: .regular))
+				.foregroundColor(Color(nsColor: headerTheme.placeholderInk))
 		}
-		return Color(nsColor: model.isFocused ? model.colors.text : model.colors.secondaryText)
+		let parts = model.displayURLParts
+		var result = AttributedString(parts.host)
+		result.font = .system(size: 12, weight: .semibold)
+		result.foregroundColor = Color(nsColor: headerTheme.primaryInk)
+		if !parts.pathAndQuery.isEmpty {
+			var pathRun = AttributedString(parts.pathAndQuery)
+			pathRun.font = .system(size: 12, weight: .regular)
+			pathRun.foregroundColor = Color(nsColor: headerTheme.secondaryInk)
+			result.append(pathRun)
+		}
+		return Text(result)
 	}
 
 	var body: some View {
 		ZStack(alignment: .bottom) {
-			VStack(spacing: 0) {
-				if model.isFocused {
-					Rectangle()
-						.fill(focusedTopHighlightColor)
-						.frame(height: 1.5)
-				} else {
-					Color.clear.frame(height: 1.5)
-				}
-
-				HStack(spacing: 4) {
-					HStack(spacing: 1) {
+			HStack(spacing: 4) {
+				HStack(spacing: 2) {
+					if model.showsSidebarToggle {
 						StagePaneToolbarButton(
-							symbol: "arrow.left",
-							help: "Back",
-							accessibilityLabel: "Pane Back",
-							symbolSize: 11,
-							symbolWeight: .medium,
-							foreground: iconForeground,
-							hoverFill: model.colors.hover,
-							enabled: model.canGoBack
+							symbol: "sidebar.left",
+							tooltip: ArcTooltipContent.action(
+								"Show Sidebar",
+								commandID: "toggleSidebar",
+								fallbackCommand: .toggleSidebar
+							),
+							accessibilityLabel: "Show Sidebar",
+							symbolSize: 13.5,
+							symbolWeight: .regular,
+							foreground: headerTheme.primaryInk,
+							hoverFill: headerTheme.hoverFill,
+							enabled: true
 						) {
-							model.onBack?()
+							model.onToggleSidebar?()
 						}
+					}
 
-						StagePaneToolbarButton(
-							symbol: "arrow.right",
-							help: "Forward",
-							accessibilityLabel: "Pane Forward",
-							symbolSize: 11,
-							symbolWeight: .medium,
-							foreground: iconForeground,
-							hoverFill: model.colors.hover,
-							enabled: model.canGoForward
-						) {
-							model.onForward?()
-						}
+					SidebarNavigationHistoryButton(
+						direction: .back,
+						enabled: model.canGoBack,
+						foreground: headerTheme.primaryInk,
+						hoverFill: headerTheme.hoverFill,
+						isDarkSurface: headerTheme.isDarkSurface,
+						navigationStackProvider: { model.navigationStackProvider?() ?? .empty },
+						faviconProvider: { url in model.sidebarModel?.cachedFavicon(forURL: url) },
+						onPrimaryClick: { model.onBack?() },
+						onSelectHistoryIndex: { index in model.onSelectNavigationHistoryIndex?(index) }
+					)
+					.frame(width: 24, height: 22)
 
+					SidebarNavigationHistoryButton(
+						direction: .forward,
+						enabled: model.canGoForward,
+						foreground: headerTheme.primaryInk,
+						hoverFill: headerTheme.hoverFill,
+						isDarkSurface: headerTheme.isDarkSurface,
+						navigationStackProvider: { model.navigationStackProvider?() ?? .empty },
+						faviconProvider: { url in model.sidebarModel?.cachedFavicon(forURL: url) },
+						onPrimaryClick: { model.onForward?() },
+						onSelectHistoryIndex: { index in model.onSelectNavigationHistoryIndex?(index) }
+					)
+					.frame(width: 24, height: 22)
+
+					if model.showsReloadButton {
 						StagePaneToolbarButton(
 							symbol: model.isLoading ? "xmark" : "arrow.clockwise",
-							help: model.isLoading ? "Stop Loading" : "Reload",
+							tooltip: model.isLoading
+								? ArcTooltipContent.action("Stop loading", fallbackCommand: .stop())
+								: ArcTooltipContent.action("Reload this page", commandID: "reload", fallbackCommand: .reload()),
 							accessibilityLabel: model.isLoading ? "Stop Loading Pane" : "Reload Pane",
-							symbolSize: 10.5,
+							symbolSize: 11.5,
 							symbolWeight: .medium,
-							foreground: iconForeground,
-							hoverFill: model.colors.hover,
+							foreground: headerTheme.primaryInk,
+							hoverFill: headerTheme.hoverFill,
 							enabled: true
 						) {
 							model.onReload?()
 						}
 					}
+				}
+				.layoutPriority(1)
 
-					Button {
-						model.onEditURL?()
-					} label: {
-						HStack(spacing: 5) {
-							Spacer(minLength: 0)
-							if model.isBlankURL {
-								Image(systemName: "magnifyingglass")
-									.font(.system(size: 10, weight: .medium))
-									.foregroundColor(Color(nsColor: model.colors.placeholder))
-							}
-							Text(model.displayLabel)
-								.font(.system(size: 11.5, weight: model.isFocused ? .medium : .regular))
-								.foregroundColor(urlTextColor)
-								.lineLimit(1)
-								.truncationMode(.tail)
-							Spacer(minLength: 0)
-						}
-						.padding(.horizontal, 6)
-						.frame(maxWidth: .infinity)
-						.frame(height: 22)
-						.background(
-							RoundedRectangle(cornerRadius: 5, style: .continuous)
-								.fill(
-									urlHovered
-										? Color(nsColor: model.colors.hover)
-										: (model.isFocused ? Color(nsColor: model.colors.location).opacity(0.45) : Color.clear)
-								)
-						)
-						.contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-					}
-					.buttonStyle(.plain)
-					.focusable(false)
-					.onHover { urlHovered = $0 }
-					.help(model.isBlankURL ? "Search or Enter URL" : model.urlString)
-					.accessibilityLabel(Text("Pane Address: \(model.displayLabel)"))
+				Spacer(minLength: 6)
 
-					HStack(spacing: 1) {
+				HStack(spacing: 2) {
+					if !model.isBlankURL {
 						StagePaneToolbarButton(
 							symbol: copiedRecently ? "checkmark" : "link",
-							help: "Copy Link",
+							tooltip: ArcTooltipContent.action(
+								"Copy URL",
+								commandID: "copyCleanURL",
+								fallbackCommand: .copyCleanURL
+							),
 							accessibilityLabel: "Copy Pane Link",
-							symbolSize: 10.5,
+							symbolSize: 11,
 							symbolWeight: .medium,
-							foreground: iconForeground,
-							hoverFill: model.colors.hover,
-							enabled: !model.isBlankURL
+							foreground: headerTheme.secondaryInk,
+							hoverFill: headerTheme.hoverFill,
+							enabled: true
 						) {
 							model.onCopyLink?()
 							copiedRecently = true
@@ -288,25 +739,64 @@ struct StagePaneHeaderView: View {
 								copiedRecently = false
 							}
 						}
+					}
 
+					Button {
+						ArcTooltipController.shared.hideImmediately()
+						model.onEditURL?()
+					} label: {
+						HStack(spacing: 5) {
+							if model.isBlankURL {
+								Image(systemName: "magnifyingglass")
+									.font(.system(size: 10.5, weight: .medium))
+									.foregroundColor(Color(nsColor: headerTheme.placeholderInk))
+							}
+							attributedURLText
+								.lineLimit(1)
+								.truncationMode(.tail)
+						}
+						.padding(.horizontal, 7)
+						.frame(height: 22)
+						.background(
+							RoundedRectangle(cornerRadius: 6, style: .continuous)
+								.fill(
+									(urlHovered || model.isEditingURL)
+										? Color(nsColor: headerTheme.hoverFill)
+										: Color.clear
+								)
+						)
+						.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.onHover { urlHovered = $0 }
+					.accessibilityLabel(Text("Pane Address: \(model.displayLabel)"))
+				}
+				.frame(minWidth: 0)
+
+				Spacer(minLength: 6)
+
+				HStack(spacing: 2) {
+					if model.showsSiteControlsButton {
 						Button {
+							ArcTooltipController.shared.hideImmediately()
 							model.onOpenSiteControls?()
 							if model.sidebarModel != nil {
 								showingSiteControls = true
 							}
 						} label: {
 							ArcSiteControlsIconView(
-								foreground: Color(nsColor: showingSiteControls ? model.colors.text : iconForeground)
+								foreground: Color(nsColor: showingSiteControls ? headerTheme.primaryInk : headerTheme.primaryInk)
 							)
 							.scaleEffect(0.88)
-							.frame(width: 22, height: 22)
+							.frame(width: 24, height: 22)
 							.background(
 								RoundedRectangle(cornerRadius: 5, style: .continuous)
 									.fill(
 										Color(
 											nsColor: showingSiteControls
-												? model.colors.selected
-												: (siteControlsHovered && !model.isBlankURL ? model.colors.hover : .clear)
+												? headerTheme.activeFill
+												: (siteControlsHovered && !model.isBlankURL ? headerTheme.hoverFill : .clear)
 										)
 									)
 							)
@@ -317,39 +807,59 @@ struct StagePaneHeaderView: View {
 						.disabled(model.isBlankURL)
 						.opacity(model.isBlankURL ? 0.34 : 1.0)
 						.onHover { siteControlsHovered = $0 }
-						.help("Site Controls")
+						.arcPillTooltip(
+							ArcTooltipContent(title: "Site Controls"),
+							isHovered: siteControlsHovered,
+							enabled: !model.isBlankURL && !showingSiteControls
+						)
 						.accessibilityLabel(Text("Pane Site Controls"))
+						.background(
+							SiteControlsAnchorBridge { anchor in
+								model.siteControlsAnchorView = anchor
+							}
+						)
 						.popover(isPresented: $showingSiteControls, arrowEdge: .bottom) {
 							if let sidebarModel = model.sidebarModel {
 								SidebarSiteControlsView(model: sidebarModel, isPresented: $showingSiteControls)
 									.sidebarPopoverAppearance(for: model.theme)
 							}
 						}
+					}
 
-						StagePaneToolbarButton(
-							symbol: "xmark",
-							help: "Close Split Pane",
-							accessibilityLabel: "Close Split Pane",
-							symbolSize: 10,
-							symbolWeight: .semibold,
-							foreground: iconForeground,
-							hoverFill: model.colors.closeHover,
-							enabled: true
-						) {
-							model.onClose?()
-						}
+					if model.showsSplitOptionsButton {
+						StagePaneSplitOptionsButton(
+							model: model,
+							foreground: headerTheme.primaryInk,
+							hoverFill: headerTheme.hoverFill,
+							activeFill: headerTheme.activeFill
+						)
+						.frame(width: 24, height: 22)
+					}
+
+					StagePaneToolbarButton(
+						symbol: "xmark",
+						tooltip: ArcTooltipContent(title: "Remove Tab from Split View"),
+						accessibilityLabel: "Remove Tab from Split View",
+						symbolSize: 10.5,
+						symbolWeight: .medium,
+						foreground: headerTheme.primaryInk,
+						hoverFill: headerTheme.closeHoverFill,
+						enabled: true
+					) {
+						model.onClose?()
 					}
 				}
-				.padding(.horizontal, 6)
-				.frame(maxHeight: .infinity)
+				.layoutPriority(1)
 			}
+			.padding(.horizontal, 8)
+			.frame(maxHeight: .infinity)
 
 			Rectangle()
-				.fill(Color(nsColor: model.colors.border).opacity(model.isFocused ? 0.85 : 0.55))
+				.fill(Color(nsColor: headerTheme.borderColor))
 				.frame(height: 0.5)
 		}
 		.frame(height: StagePaneView.toolbarHeight)
-		.background(barBackgroundColor)
+		.background(Color(nsColor: headerTheme.backgroundColor))
 		.contentShape(Rectangle())
 		.onTapGesture {
 			model.onFocus?()
@@ -388,7 +898,8 @@ final class StagePaneView: NSView {
 			isFocused: descriptor.isFocused,
 			canGoBack: descriptor.canGoBack,
 			canGoForward: descriptor.canGoForward,
-			isLoading: descriptor.isLoading
+			isLoading: descriptor.isLoading,
+			pageThemeColor: descriptor.pageThemeColor
 		)
 		self.headerHostingView = NSHostingView(rootView: StagePaneHeaderView(model: headerModel))
 		super.init(frame: .zero)
@@ -432,6 +943,12 @@ final class StagePaneView: NSView {
 		updateBorderAppearance()
 	}
 
+	func setPageThemeColor(_ color: NSColor?) {
+		if headerModel.pageThemeColor != color {
+			headerModel.pageThemeColor = color
+		}
+	}
+
 	func update(descriptor: StagePaneDescriptor, theme: SpaceTheme) {
 		var borderNeedsUpdate = false
 		var backdropNeedsUpdate = false
@@ -453,6 +970,9 @@ final class StagePaneView: NSView {
 		}
 		if headerModel.isLoading != descriptor.isLoading {
 			headerModel.isLoading = descriptor.isLoading
+		}
+		if headerModel.pageThemeColor != descriptor.pageThemeColor {
+			headerModel.pageThemeColor = descriptor.pageThemeColor
 		}
 		if headerModel.theme != theme {
 			headerModel.theme = theme

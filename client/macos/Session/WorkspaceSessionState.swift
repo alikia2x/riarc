@@ -302,6 +302,11 @@ final class WorkspaceSessionState {
 		return splitMembers(for: group.id).count >= 2 ? group : nil
 	}
 
+	var activeSplitMembers: [SidebarItemRecord] {
+		guard let activeSplitGroup else { return [] }
+		return splitMembers(for: activeSplitGroup.id)
+	}
+
 	var activeSplitItems: [SidebarItemRecord] {
 		if let activeSplitGroup {
 			return splitMembers(for: activeSplitGroup.id)
@@ -540,10 +545,12 @@ final class WorkspaceSessionState {
 			resolvedSitePermissions = []
 		}
 
+		let isInSplitView = activeSplitGroup.map { splitMembers(for: $0.id).count >= 2 } ?? false
 		return SidebarSnapshot(
 			activeItemID: currentItemID,
 			hasActiveLiveTab: activeHandle != nil,
 			isActiveTabDevToolsOpen: activeHandle != nil && isActiveTabDevToolsOpen,
+			isActiveTabInSplitView: isInSplitView,
 			canCreateSplit: isActiveProfileReady && space != nil && activeItem?.section != .favorite && (activeSplitGroup.map { splitMembers(for: $0.id).count < SplitGroupRecord.maxPaneCount } ?? true),
 			activeSpace: space,
 			activeProfile: activeProfile,

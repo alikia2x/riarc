@@ -1039,8 +1039,21 @@ extension BrowserSessionCoordinator {
 		refreshActiveSitePermissions()
 	}
 
+	func shareActiveSplitView() {
+		let urls = state.activeSplitMembers.compactMap {
+			SidebarSplitShareHelper.shareableURL(for: $0.effectiveURL)
+		}
+		guard !urls.isEmpty else { return }
+		SidebarSplitShareHelper.presentSharePicker(for: urls)
+	}
+
 	func ensureStageSplitPaneCallbacksWired() {
 		layout.stage.siteControlsSidebarModel = layout.sidebar.model
+		if layout.stage.onToggleSidebarFromPane == nil {
+			layout.stage.onToggleSidebarFromPane = { [weak self] in
+				self?.perform(.toggleSidebar)
+			}
+		}
 		if layout.stage.onBackPane == nil {
 			layout.stage.onBackPane = { [weak self] itemID in
 				self?.navigatePaneBack(itemID)
@@ -1069,6 +1082,48 @@ extension BrowserSessionCoordinator {
 		if layout.stage.onOpenSiteControlsPane == nil {
 			layout.stage.onOpenSiteControlsPane = { [weak self] itemID in
 				self?.openPaneSiteControls(itemID)
+			}
+		}
+		if layout.stage.onNavigationStackPane == nil {
+			layout.stage.onNavigationStackPane = { [weak self] itemID in
+				self?.navigationStack(forItemID: itemID) ?? .empty
+			}
+		}
+		if layout.stage.onSelectNavigationHistoryPane == nil {
+			layout.stage.onSelectNavigationHistoryPane = { [weak self] itemID, index in
+				self?.goToNavigationIndex(index, forItemID: itemID)
+			}
+		}
+		if layout.stage.onMovePane == nil {
+			layout.stage.onMovePane = { [weak self] itemID, targetIndex in
+				guard let self, let group = self.state.splitGroup(forItem: itemID) else { return }
+				_ = self.reorderSplitPane(groupID: group.id, itemID: itemID, toIndex: targetIndex)
+			}
+		}
+		if layout.stage.onAddSplitPane == nil {
+			layout.stage.onAddSplitPane = { [weak self] itemID, direction in
+				guard let self else { return }
+				if self.state.activeItem?.id != itemID {
+					self.activateItem(itemID)
+				}
+				if self.createNewSplitPane(direction: direction) != nil {
+					self.perform(.editLocation)
+				}
+			}
+		}
+		if layout.stage.onSeparatePaneFromSplit == nil {
+			layout.stage.onSeparatePaneFromSplit = { [weak self] itemID in
+				self?.removeItemFromSplit(itemID)
+			}
+		}
+		if layout.stage.onToggleSplitOrientation == nil {
+			layout.stage.onToggleSplitOrientation = { [weak self] in
+				self?.toggleActiveSplitOrientation()
+			}
+		}
+		if layout.stage.onShareSplitView == nil {
+			layout.stage.onShareSplitView = { [weak self] in
+				self?.shareActiveSplitView()
 			}
 		}
 	}

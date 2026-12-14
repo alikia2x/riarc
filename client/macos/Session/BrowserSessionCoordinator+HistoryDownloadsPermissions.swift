@@ -308,7 +308,10 @@ extension BrowserSessionCoordinator {
 		if status != RI_INVALID_HANDLE {
 			report(status, operation: "respond to permission")
 		}
-		if matchedItemID == state.activeItem?.id || state.activePeek != nil || status == RI_INVALID_HANDLE {
+		let isVisibleSplitPane = matchedItemID.map { id in
+			state.activeSplitMembers.contains(where: { $0.id == id })
+		} ?? false
+		if matchedItemID == state.activeItem?.id || isVisibleSplitPane || state.activePeek != nil || status == RI_INVALID_HANDLE {
 			syncStageOverlays()
 		}
 		invalidateActiveSitePermissionsCache()
@@ -486,10 +489,26 @@ extension BrowserSessionCoordinator {
 		return sdkBridge.navigationStack(forTab: handle)
 	}
 
+	func navigationStack(forItemID itemID: UUID) -> SDKNavigationStack {
+		guard let handle = state.tabHandles[itemID] else {
+			return .empty
+		}
+		return sdkBridge.navigationStack(forTab: handle)
+	}
+
 	func goToNavigationIndexInActiveTab(_ index: Int) {
 		guard let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabHandles[$0.id] }) else {
 			return
 		}
+		let status = sdkBridge.goToNavigationIndex(index, forTab: handle)
+		report(status, operation: "go to navigation index")
+	}
+
+	func goToNavigationIndex(_ index: Int, forItemID itemID: UUID) {
+		if state.activeItem?.id != itemID {
+			activateItem(itemID)
+		}
+		guard let handle = state.tabHandles[itemID] else { return }
 		let status = sdkBridge.goToNavigationIndex(index, forTab: handle)
 		report(status, operation: "go to navigation index")
 	}

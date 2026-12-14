@@ -10,6 +10,7 @@ enum CommandBarTests {
 		testSuggestionRowBadgesAndThemeArrowColors()
 		testGlobalRecencyRankingTypedTabMatchesAndEditLocationSuppression()
 		testFaviconPersistenceAcrossReopenUndoHistoryAndPinnedReactivation()
+		testPerPaneCenteringSplitRowZeroInlineAutocompleteAndDynamicLeadingIcon()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -580,6 +581,177 @@ enum CommandBarTests {
 			}
 		} catch {
 			preconditionFailure("testFaviconPersistenceAcrossReopenUndoHistoryAndPinnedReactivation failed: \(error)")
+		}
+	}
+
+	static func testPerPaneCenteringSplitRowZeroInlineAutocompleteAndDynamicLeadingIcon() {
+		// 1. Per-pane CommandBar centering preserves fixed top anchor and 5-row cap.
+		let commandBar = CommandBarView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+		let leftPaneBounds = NSRect(x: 10, y: 10, width: 580, height: 780)
+		let rightPaneBounds = NSRect(x: 600, y: 10, width: 590, height: 780)
+
+		commandBar.show(newTab: false, value: "https://left.example/", theme: .default, targetHorizontalBounds: leftPaneBounds)
+		let leftTopEdge = commandBar.panelFrame.maxY
+		precondition(abs(commandBar.panelFrame.midX - leftPaneBounds.midX) <= 1.0,
+		             "CommandBar must center over left split pane horizontal span")
+
+		commandBar.show(newTab: false, value: "https://right.example/", theme: .default, targetHorizontalBounds: rightPaneBounds)
+		precondition(abs(commandBar.panelFrame.midX - rightPaneBounds.midX) <= 1.0,
+		             "CommandBar must center over right split pane horizontal span")
+		precondition(abs(commandBar.panelFrame.maxY - leftTopEdge) < 0.001,
+		             "per-pane CommandBar must preserve fixed top-edge anchor")
+
+		// 2. Client-side inline autocompletion suffix extraction from fill_into_edit.
+		precondition(CommandBarInlineAutocomplete.suffix(for: "wa", fillIntoEdit: "https://waka.a2x.im/") == "ka.a2x.im")
+		precondition(CommandBarInlineAutocomplete.suffix(for: "123", fillIntoEdit: "http://123.123.123.123/") == ".123.123.123")
+		precondition(CommandBarInlineAutocomplete.suffix(for: "wiki", fillIntoEdit: "https://www.wikipedia.org/") == "pedia.org")
+		precondition(CommandBarInlineAutocomplete.suffix(for: "google.com/s", fillIntoEdit: "https://google.com/search") == "earch")
+		precondition(CommandBarInlineAutocomplete.suffix(for: "xyz", fillIntoEdit: "https://example.com/") == nil)
+
+		// 3. Inline autocomplete lifecycle + dynamic leading icon (magnifyingglass / clock / favicon).
+		let model = CommandBarViewModel()
+		model.show(newTab: true, text: "", favicon: nil, theme: .default)
+		precondition(model.resolvedLeadingIcon == .symbol("magnifyingglass"),
+		             "empty Cmd+T must show magnifyingglass leading icon")
+
+		model.textChanged("wa", isDeleting: false)
+		model.update([
+			CommandBarSuggestion(
+				title: "Wakapi",
+				detail: "waka.a2x.im",
+				kind: .web,
+				faviconKey: "https://waka.a2x.im/",
+				fillIntoEdit: "https://waka.a2x.im/",
+				usesClockFallbackIcon: true
+			),
+			CommandBarSuggestion(
+				title: "wa",
+				detail: "",
+				kind: .search,
+				fillIntoEdit: "wa"
+			),
+		], selected: 0, preserveExplicitSelection: false)
+		precondition(model.inlineCompletionSuffix == "ka.a2x.im",
+		             "forward typing must populate selected inline autocompletion suffix from fill_into_edit")
+		precondition(model.effectiveSubmissionText == "waka.a2x.im")
+		precondition(model.resolvedLeadingIcon == .symbol("clock"),
+		             "history/URL match without favicon must show clock leading icon")
+
+		// Loading favicon dynamically upgrades leading icon from clock to favicon.
+		let favImage = NSImage(data: makeTestPNG())!
+		model.setFavicon(favImage, for: "https://waka.a2x.im/")
+		if case .favicon(let resolvedImg) = model.resolvedLeadingIcon {
+			precondition(resolvedImg === favImage, "loaded favicon must replace clock leading icon")
+		} else {
+			preconditionFailure("expected .favicon leading icon after favicon resolves")
+		}
+
+		// Moving selection down to search row clears inline suffix and switches leading icon to magnifyingglass.
+		model.moveSelection(by: 1)
+		precondition(model.inlineCompletionSuffix.isEmpty)
+		precondition(model.resolvedLeadingIcon == .symbol("magnifyingglass"),
+		             "selecting a search suggestion must switch leading icon to magnifyingglass")
+
+		// Backspace suppresses inline autocompletion instead of re-inserting suffix.
+		model.textChanged("wa", isDeleting: false)
+		model.update([
+			CommandBarSuggestion(
+				title: "Wakapi",
+				detail: "waka.a2x.im",
+				kind: .web,
+				faviconKey: "https://waka.a2x.im/",
+				fillIntoEdit: "https://waka.a2x.im/",
+				usesClockFallbackIcon: true
+			),
+		], selected: 0, preserveExplicitSelection: false)
+		precondition(model.inlineCompletionSuffix == "ka.a2x.im")
+		model.textChanged("wa", isDeleting: true)
+		precondition(model.inlineCompletionSuffix.isEmpty && model.suppressInlineAutocomplete,
+		             "deleting inline completion suffix must suppress immediate re-completion")
+		model.update([
+			CommandBarSuggestion(
+				title: "Wakapi",
+				detail: "waka.a2x.im",
+				kind: .web,
+				faviconKey: "https://waka.a2x.im/",
+				fillIntoEdit: "https://waka.a2x.im/",
+				usesClockFallbackIcon: true
+			),
+		], selected: 0, preserveExplicitSelection: false)
+		precondition(model.inlineCompletionSuffix.isEmpty,
+		             "subsequent omnibar update after deletion must respect suppressInlineAutocomplete")
+
+		// 4. Dual-favicon Split View Row 0 in Cmd+L + per-pane centering via BrowserSessionCoordinator.
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("split-cmdbar.sqlite")
+		let baseDate = Date(timeIntervalSince1970: 1_760_300_000)
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0, createdAt: baseDate)
+		var space = SpaceRecord(profileID: profile.id, name: "Main", sortOrder: 0, createdAt: baseDate)
+		let leftTab = SidebarItemRecord(
+			profileID: profile.id, spaceID: space.id, section: .today, kind: .tab,
+			title: "Google Search", currentURL: "https://google.com/search?q=arc", sortOrder: 0,
+			createdAt: baseDate, lastActiveAt: baseDate.addingTimeInterval(200)
+		)
+		let rightTab = SidebarItemRecord(
+			profileID: profile.id, spaceID: space.id, section: .today, kind: .tab,
+			title: "David Walsh Blog", currentURL: "https://davidwalsh.name/", sortOrder: 1,
+			createdAt: baseDate, lastActiveAt: baseDate.addingTimeInterval(150)
+		)
+		let otherTab = SidebarItemRecord(
+			profileID: profile.id, spaceID: space.id, section: .today, kind: .tab,
+			title: "ChatGPT", currentURL: "https://chatgpt.com/", sortOrder: 2,
+			createdAt: baseDate, lastActiveAt: baseDate.addingTimeInterval(100)
+		)
+		space.activeItemID = rightTab.id
+
+		CommandBarMockSDK.reset()
+		var api = CommandBarMockSDK.makeAPI()
+		do {
+			let seed = try WorkspaceStore(databaseURL: dbURL)
+			try seed.applyImport(
+				profiles: [profile],
+				spaces: [space],
+				items: [leftTab, rightTab, otherTab],
+				setActiveSpaceID: space.id
+			)
+			_ = try seed.createSplitGroup(itemIDs: [leftTab.id, rightTab.id], createdAt: baseDate)
+			seed.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+				let pHandle = coordinator.profileHandle(for: profile.id)!
+				CommandBarMockSDK.emitProfileReady(profile: pHandle)
+
+				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
+				window.setContentSize(NSSize(width: 1200, height: 800))
+				let layout = window.contentView as! ArcLayoutContainerView
+				layout.layoutSubtreeIfNeeded()
+
+				coordinator.perform(.editLocation)
+				let rows = layout.commandBar.model.snapshot.suggestions
+				precondition(!rows.isEmpty)
+				precondition(rows[0].title == "Google Search | David Walsh Blog",
+				             "Split View Cmd+L Row 0 must combine pane titles with ' | '")
+				precondition(rows[0].splitPanes?.count == 2,
+				             "Split View Cmd+L Row 0 must carry dual-pane favicon summaries")
+				precondition(!rows.dropFirst().contains { $0.title == "Google Search" || $0.title == "David Walsh Blog" },
+				             "active split sibling panes must not duplicate below Row 0")
+				precondition(rows.count >= 2 && rows[1].title == "ChatGPT")
+
+				let rightPaneFrame = layout.stage.paneFrame(for: rightTab.id, in: layout)!
+				precondition(abs(layout.commandBar.panelFrame.midX - rightPaneFrame.midX) <= 1.0,
+				             "Cmd+L on right split pane must center CommandBar over right split pane")
+				precondition(layout.stage.paneView(for: rightTab.id)!.headerModel.isEditingURL,
+				             "target split pane URL pill must highlight while CommandBar is editing it")
+				layout.commandBar.dismiss()
+				precondition(!layout.stage.paneView(for: rightTab.id)!.headerModel.isEditingURL,
+				             "dismissing CommandBar must clear target split pane URL pill highlight")
+			}
+		} catch {
+			preconditionFailure("testPerPaneCenteringSplitRowZeroInlineAutocompleteAndDynamicLeadingIcon failed: \(error)")
 		}
 	}
 }

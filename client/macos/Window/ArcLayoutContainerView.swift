@@ -128,6 +128,10 @@ final class ArcLayoutContainerView: NSView {
     let themeGradientLayer = CAGradientLayer()
     let themeNoiseLayer = CALayer()
     let bezelProgressView = TopBezelLoadingIndicatorView()
+    private(set) var paneBezelProgressViews: [UUID: TopBezelLoadingIndicatorView] = [:]
+    private var paneLoadingStatesByID: [UUID: Bool] = [:]
+    let permissionPopoverController = StagePermissionPopoverController()
+    var commandBarTargetPaneItemID: UUID?
     let toastContainer = PassThroughToastContainerView()
     let toastShareButton = ToastShareButton(frame: .zero)
     let toastSaveButton = ToastShareButton(
@@ -192,7 +196,15 @@ final class ArcLayoutContainerView: NSView {
         addSubview(toastContainer)
         addSubview(commandBar)
         stage.onSplitModeChanged = { [weak self] _ in
-            self?.syncStageChromeVisibility()
+            guard let self else { return }
+            self.syncStageChromeVisibility()
+            self.syncSplitPaneBezelProgressViews(animated: false)
+            self.syncCommandBarTargetHorizontalBounds()
+        }
+        stage.onSplitLayoutChanged = { [weak self] in
+            guard let self else { return }
+            self.layoutBezelProgressView()
+            self.syncCommandBarTargetHorizontalBounds()
         }
         stage.onBackdropVisibilityChanged = { [weak self] in
             self?.syncStageChromeVisibility()
@@ -280,9 +292,17 @@ final class ArcLayoutContainerView: NSView {
             sidebar.model.dismissLibraryHoverStack()
             sidebar.isHidden = true
             bezelProgressView.isHidden = true
+            for indicator in paneBezelProgressViews.values {
+                indicator.isHidden = true
+            }
         } else {
             sidebar.isHidden = false
-            bezelProgressView.isHidden = !isBezelProgressActive
+            if usesPerPaneBezelProgress {
+                bezelProgressView.isHidden = true
+                syncSplitPaneBezelProgressViews(animated: false)
+            } else {
+                bezelProgressView.isHidden = !isBezelProgressActive
+            }
         }
         stage.setHTML5FullScreen(active, targetItemID: targetItemID)
         syncStageChromeVisibility()
@@ -306,7 +326,17 @@ final class ArcLayoutContainerView: NSView {
         CATransaction.commit()
     }
 
+    var usesPerPaneBezelProgress: Bool {
+        stage.isSplitMode && stage.splitOrientation == .horizontal
+    }
+
     func updateLoadingProgress(isLoading: Bool, progress: Double, animated: Bool = true) {
+        if usesPerPaneBezelProgress {
+            bezelProgressView.setLoading(false, animated: false)
+            updateBezelProgressAppearance()
+            syncSplitPaneBezelProgressViews(animated: animated)
+            return
+        }
         let clamped = CGFloat(min(1.0, max(0.0, progress.isFinite ? progress : 0.0)))
         if isLoading {
             isBezelProgressActive = true
@@ -325,12 +355,75 @@ final class ArcLayoutContainerView: NSView {
         bezelProgressView.setLoading(isLoading, animated: animated)
     }
 
+    func updateSplitPaneLoadingStates(_ states: [UUID: Bool], animated: Bool = true) {
+        paneLoadingStatesByID = states
+        syncSplitPaneBezelProgressViews(animated: animated)
+    }
+
+    private func syncSplitPaneBezelProgressViews(animated: Bool) {
+        guard usesPerPaneBezelProgress else {
+            if !paneBezelProgressViews.isEmpty {
+                for indicator in paneBezelProgressViews.values {
+                    indicator.setLoading(false, animated: false)
+                    indicator.removeFromSuperview()
+                }
+                paneBezelProgressViews.removeAll()
+            }
+            return
+        }
+
+        bezelProgressView.setLoading(false, animated: false)
+        let activePaneIDs = Set(stage.paneViews.map(\.itemID))
+        for (itemID, indicator) in paneBezelProgressViews where !activePaneIDs.contains(itemID) {
+            indicator.setLoading(false, animated: false)
+            indicator.removeFromSuperview()
+            paneBezelProgressViews.removeValue(forKey: itemID)
+        }
+
+        let usesLightInk = BrowserAppearance.usesLightBezelInk(
+            for: activeTheme,
+            effectiveAppearance: effectiveAppearance
+        )
+        var anyLoading = false
+        for pane in stage.paneViews {
+            let indicator: TopBezelLoadingIndicatorView
+            if let existing = paneBezelProgressViews[pane.itemID] {
+                indicator = existing
+            } else {
+                let created = TopBezelLoadingIndicatorView()
+                addSubview(created, positioned: .above, relativeTo: bezelProgressView)
+                paneBezelProgressViews[pane.itemID] = created
+                indicator = created
+            }
+            let paneFrameInContainer = stage.paneFrame(for: pane.itemID, in: self) ?? stage.frame
+            indicator.setInkPolarity(usesLightInk: usesLightInk)
+            indicator.updateStageGeometry(
+                stageFrame: paneFrameInContainer,
+                containerHeight: bounds.height,
+                topBezelHeight: Self.topStageInset
+            )
+            let paneLoading = paneLoadingStatesByID[pane.itemID] ?? pane.headerModel.isLoading
+            if paneLoading {
+                anyLoading = true
+            }
+            if isHTML5FullScreen {
+                indicator.isHidden = true
+            } else {
+                indicator.setLoading(paneLoading, animated: animated)
+            }
+        }
+        isBezelProgressActive = anyLoading
+    }
+
     private func updateBezelProgressAppearance() {
         let usesLightInk = BrowserAppearance.usesLightBezelInk(
             for: activeTheme,
             effectiveAppearance: effectiveAppearance
         )
         bezelProgressView.setInkPolarity(usesLightInk: usesLightInk)
+        for indicator in paneBezelProgressViews.values {
+            indicator.setInkPolarity(usesLightInk: usesLightInk)
+        }
     }
 
     private func layoutBezelProgressView() {
@@ -339,6 +432,85 @@ final class ArcLayoutContainerView: NSView {
             containerHeight: bounds.height,
             topBezelHeight: Self.topStageInset
         )
+        guard usesPerPaneBezelProgress else { return }
+        for (itemID, indicator) in paneBezelProgressViews {
+            guard let paneFrameInContainer = stage.paneFrame(for: itemID, in: self) else { continue }
+            indicator.updateStageGeometry(
+                stageFrame: paneFrameInContainer,
+                containerHeight: bounds.height,
+                topBezelHeight: Self.topStageInset
+            )
+        }
+    }
+
+    func resolvePermissionPopoverAnchor(requestingItemID: UUID? = nil) -> (view: NSView?, rect: NSRect?) {
+        let targetItemID = requestingItemID ?? stage.permissionPromptItemID
+        if stage.isSplitMode {
+            let pane = targetItemID.flatMap { stage.paneView(for: $0) }
+                ?? stage.paneViews.first(where: { $0.headerModel.isFocused })
+                ?? stage.paneViews.first
+            if let pane {
+                if let anchor = pane.headerModel.siteControlsAnchorView,
+                   !anchor.isHiddenOrHasHiddenAncestor {
+                    return (anchor, nil)
+                }
+                let header = pane.headerHostingView
+                if !header.isHiddenOrHasHiddenAncestor {
+                    let fallbackRect = NSRect(
+                        x: max(0, header.bounds.maxX - 72),
+                        y: 0,
+                        width: 24,
+                        height: max(1, header.bounds.height)
+                    )
+                    return (header, fallbackRect)
+                }
+            }
+        }
+        if !stage.peekModel.isPresented,
+           presentation.visible,
+           let sidebarAnchor = sidebar.model.siteControlsAnchorView,
+           !sidebarAnchor.isHiddenOrHasHiddenAncestor {
+            return (sidebarAnchor, nil)
+        }
+        let fallbackRect = NSRect(
+            x: 24,
+            y: max(0, stage.bounds.maxY - 6),
+            width: 24,
+            height: 6
+        )
+        return (stage, fallbackRect)
+    }
+
+    func syncPermissionPopover(requestingItemID: UUID? = nil) {
+        let prompt = stage.permissionModel.prompt
+        guard prompt != nil else {
+            permissionPopoverController.dismiss()
+            return
+        }
+        let anchor = resolvePermissionPopoverAnchor(requestingItemID: requestingItemID)
+        permissionPopoverController.sync(
+            prompt: prompt,
+            model: stage.permissionModel,
+            anchorView: anchor.view,
+            anchorRect: anchor.rect
+        )
+    }
+
+    func syncCommandBarTargetHorizontalBounds() {
+        guard !commandBar.isHidden,
+              stage.isSplitMode,
+              stage.splitOrientation == .horizontal else {
+            commandBar.setTargetHorizontalBounds(nil)
+            return
+        }
+        let targetPane = commandBarTargetPaneItemID.flatMap { stage.paneView(for: $0) }
+            ?? stage.paneViews.first(where: { $0.headerModel.isFocused })
+            ?? stage.paneViews.first
+        if let targetPane, let paneFrame = stage.paneFrame(for: targetPane.itemID, in: self) {
+            commandBar.setTargetHorizontalBounds(paneFrame)
+        } else {
+            commandBar.setTargetHorizontalBounds(nil)
+        }
     }
 
     private func configureToastView() {
@@ -654,7 +826,11 @@ final class ArcLayoutContainerView: NSView {
             sidebar.model.dismissFolderPreview()
             sidebar.model.dismissLibraryHoverStack()
         }
+        stage.setSidebarCollapsed(!resolvedPresentation.pinned)
         sidebar.apply(resolvedPresentation, animated: animated)
+        if stage.permissionModel.isPresented {
+            syncPermissionPopover()
+        }
     }
 
     func stepLibraryTransition(progress: CGFloat) {
@@ -779,10 +955,17 @@ final class ArcLayoutContainerView: NSView {
         layoutBezelProgressView()
         inlineURLBar.frame = bounds
         commandBar.frame = bounds
+        if !commandBar.isHidden {
+            syncCommandBarTargetHorizontalBounds()
+        }
+        if stage.permissionModel.isPresented {
+            syncPermissionPopover()
+        }
         layoutToastView()
     }
 
     deinit {
+        permissionPopoverController.dismiss()
         toastTimer?.invalidate()
         dockingAnimation?.stop()
         libraryAnimation?.stop()

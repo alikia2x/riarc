@@ -78,51 +78,53 @@ struct SidebarHeaderView: View {
 				Color.clear.frame(width: Self.trafficLightClearanceWidth, height: Self.toolbarRowHeight)
 				control("sidebar.left", command: .toggleSidebar)
 				Spacer(minLength: 2)
-				HStack(spacing: Self.navControlsSpacing) {
-					SidebarNavigationHistoryButton(
-						direction: .back,
-						enabled: model.snapshot.canGoBack,
-						foreground: colors.toolbarIcon,
-						hoverFill: colors.hover,
-						isDarkSurface: isPopoverDark,
-						navigationStackProvider: { model.navigationStack() },
-						faviconProvider: { url in model.cachedFavicon(forURL: url) },
-						onPrimaryClick: { model.perform(.back()) },
-						onSelectHistoryIndex: { index in model.goToNavigationIndex(index) }
-					)
-					.frame(width: 24, height: 24)
+				if !model.snapshot.isActiveTabInSplitView {
+					HStack(spacing: Self.navControlsSpacing) {
+						SidebarNavigationHistoryButton(
+							direction: .back,
+							enabled: model.snapshot.canGoBack,
+							foreground: colors.toolbarIcon,
+							hoverFill: colors.hover,
+							isDarkSurface: isPopoverDark,
+							navigationStackProvider: { model.navigationStack() },
+							faviconProvider: { url in model.cachedFavicon(forURL: url) },
+							onPrimaryClick: { model.perform(.back()) },
+							onSelectHistoryIndex: { index in model.goToNavigationIndex(index) }
+						)
+						.frame(width: 24, height: 24)
 
-					SidebarNavigationHistoryButton(
-						direction: .forward,
-						enabled: model.snapshot.canGoForward,
-						foreground: colors.toolbarIcon,
-						hoverFill: colors.hover,
-						isDarkSurface: isPopoverDark,
-						navigationStackProvider: { model.navigationStack() },
-						faviconProvider: { url in model.cachedFavicon(forURL: url) },
-						onPrimaryClick: { model.perform(.forward()) },
-						onSelectHistoryIndex: { index in model.goToNavigationIndex(index) }
-					)
-					.frame(width: 24, height: 24)
+						SidebarNavigationHistoryButton(
+							direction: .forward,
+							enabled: model.snapshot.canGoForward,
+							foreground: colors.toolbarIcon,
+							hoverFill: colors.hover,
+							isDarkSurface: isPopoverDark,
+							navigationStackProvider: { model.navigationStack() },
+							faviconProvider: { url in model.cachedFavicon(forURL: url) },
+							onPrimaryClick: { model.perform(.forward()) },
+							onSelectHistoryIndex: { index in model.goToNavigationIndex(index) }
+						)
+						.frame(width: 24, height: 24)
 
-					HStack(spacing: 0) {
-						control(model.snapshot.isLoading ? "xmark" : "arrow.clockwise",
-						        command: model.snapshot.isLoading ? .stop() : .reload(),
-						        enabled: model.snapshot.hasActiveLiveTab,
-						        arcTooltip: model.snapshot.isLoading
-						            ? ArcTooltipContent.action("Stop loading", fallbackCommand: .stop())
-						            : ArcTooltipContent.action("Reload this page", commandID: "reload"))
+						HStack(spacing: 0) {
+							control(model.snapshot.isLoading ? "xmark" : "arrow.clockwise",
+							        command: model.snapshot.isLoading ? .stop() : .reload(),
+							        enabled: model.snapshot.hasActiveLiveTab,
+							        arcTooltip: model.snapshot.isLoading
+							            ? ArcTooltipContent.action("Stop loading", fallbackCommand: .stop())
+							            : ArcTooltipContent.action("Reload this page", commandID: "reload"))
 
-						if model.snapshot.isDeveloperModeEnabled {
-							DeveloperReloadDropdownButton(
-								enabled: model.snapshot.hasActiveLiveTab,
-								foreground: colors.toolbarIcon,
-								hoverFill: colors.hover,
-								onReload: { model.perform(.reload()) },
-								onHardReload: { model.perform(.reloadIgnoringCache()) },
-								onEmptyCacheAndHardReload: { model.emptyCacheAndHardReload() }
-							)
-							.frame(width: 13, height: 24)
+							if model.snapshot.isDeveloperModeEnabled {
+								DeveloperReloadDropdownButton(
+									enabled: model.snapshot.hasActiveLiveTab,
+									foreground: colors.toolbarIcon,
+									hoverFill: colors.hover,
+									onReload: { model.perform(.reload()) },
+									onHardReload: { model.perform(.reloadIgnoringCache()) },
+									onEmptyCacheAndHardReload: { model.emptyCacheAndHardReload() }
+								)
+								.frame(width: 13, height: 24)
+							}
 						}
 					}
 				}
@@ -202,6 +204,11 @@ struct SidebarHeaderView: View {
 									foreground: Color(nsColor: showingSiteControls ? colors.text : colors.secondaryText)
 								)
 							}
+							.background(
+								SiteControlsAnchorBridge { anchor in
+									model.siteControlsAnchorView = anchor
+								}
+							)
 							.popover(isPresented: $showingSiteControls, arrowEdge: .bottom) {
 								SidebarSiteControlsView(model: model, isPresented: $showingSiteControls)
 									.sidebarPopoverAppearance(for: activeTheme)

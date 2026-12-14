@@ -348,6 +348,7 @@ struct SidebarSnapshot {
 	var activeItemID: UUID?
 	var hasActiveLiveTab = false
 	var isActiveTabDevToolsOpen = false
+	var isActiveTabInSplitView = false
 	var canCreateSplit = false
 	var activeSpace: SpaceRecord?
 	var activeProfile: ProfileRecord?
@@ -522,6 +523,7 @@ final class SidebarViewModel: ObservableObject {
 	static let dragType = UTType(exportedAs: "org.riarc.sidebar-item", conformingTo: .data)
 
 	weak var delegate: SidebarActionDelegate?
+	weak var siteControlsAnchorView: NSView?
 	private(set) var snapshot = SidebarSnapshot()
 	private(set) var snapshotUpdateCount: Int = 0
 	@Published var dropTarget: SidebarDropTarget?

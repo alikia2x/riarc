@@ -277,8 +277,19 @@ extension BrowserSessionCoordinator {
 			let clamped = min(1.0, max(0.0, raw))
 			state.liveTabStates[itemID]?.loadProgress = clamped
 			if itemID == state.activeItem?.id {
-				let isLoading = state.liveTabStates[itemID]?.isLoading ?? false
 				layout.sidebar.model.updateLoadProgressOnly(clamped)
+			}
+			if layout.usesPerPaneBezelProgress {
+				if state.activeSplitMembers.contains(where: { $0.id == itemID }) {
+					let paneLoadingStates = Dictionary(
+						uniqueKeysWithValues: state.activeSplitMembers.map { member in
+							(member.id, state.liveTabStates[member.id]?.isLoading ?? false)
+						}
+					)
+					layout.updateSplitPaneLoadingStates(paneLoadingStates, animated: true)
+				}
+			} else if itemID == state.activeItem?.id {
+				let isLoading = state.liveTabStates[itemID]?.isLoading ?? false
 				layout.updateLoadingProgress(isLoading: isLoading, progress: clamped, animated: true)
 			}
 			return
