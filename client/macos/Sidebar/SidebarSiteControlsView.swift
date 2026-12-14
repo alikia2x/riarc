@@ -30,10 +30,152 @@ struct SitePermissionDefinition: Equatable, Identifiable {
 	var id: Int32 { type }
 }
 
+enum SiteControlActionTileKind: Equatable, Hashable, CaseIterable, Identifiable {
+	case share
+	case capturePortion
+	case captureFullPage
+
+	var id: Self { self }
+
+	var symbol: String {
+		switch self {
+		case .share: return "square.and.arrow.up"
+		case .capturePortion: return "camera"
+		case .captureFullPage: return "text.viewfinder"
+		}
+	}
+
+	var accessibilityLabel: String {
+		switch self {
+		case .share: return "Share"
+		case .capturePortion: return "Capture a portion of this page"
+		case .captureFullPage: return "Capture the full page"
+		}
+	}
+
+	func tooltipContent(preferences: BrowserPreferences = .shared) -> ArcTooltipContent {
+		switch self {
+		case .share:
+			return ArcTooltipContent(title: "Share")
+		case .capturePortion:
+			return ArcTooltipContent.action(
+				"Capture a portion of this page",
+				commandID: "capturePortion",
+				fallbackCommand: .capturePortion,
+				preferences: preferences
+			)
+		case .captureFullPage:
+			return ArcTooltipContent(title: "Capture the full page")
+		}
+	}
+}
+
+enum SiteControlsOverflowAction: Equatable, Hashable, CaseIterable, Identifiable {
+	case clearCache
+	case clearCookies
+	case allSiteSettings
+
+	var id: Self { self }
+
+	var title: String {
+		switch self {
+		case .clearCache: return "Clear Cache"
+		case .clearCookies: return "Clear Cookies"
+		case .allSiteSettings: return "All Site Settings…"
+		}
+	}
+}
+
+struct SiteSecurityPresentation: Equatable {
+	let label: String
+	let symbol: String
+	let isWarning: Bool
+	let canInspectCertificate: Bool
+
+	static func resolve(
+		securityInfo: SDKSecurityInfo?,
+		locationURL: String
+	) -> SiteSecurityPresentation {
+		if let securityInfo {
+			if securityInfo.hasCertError {
+				return SiteSecurityPresentation(
+					label: "Not Secure",
+					symbol: "exclamationmark.triangle.fill",
+					isWarning: true,
+					canInspectCertificate: securityInfo.hasCertificateChain
+				)
+			}
+			switch securityInfo.state {
+			case .secure:
+				return SiteSecurityPresentation(
+					label: "Secure",
+					symbol: "lock.fill",
+					isWarning: false,
+					canInspectCertificate: securityInfo.hasCertificateChain
+				)
+			case .mixed, .insecure:
+				return SiteSecurityPresentation(
+					label: "Not Secure",
+					symbol: "exclamationmark.triangle.fill",
+					isWarning: true,
+					canInspectCertificate: securityInfo.hasCertificateChain
+				)
+			case .local:
+				return SiteSecurityPresentation(
+					label: "Local",
+					symbol: "doc.text",
+					isWarning: false,
+					canInspectCertificate: false
+				)
+			}
+		}
+
+		let scheme = URL(string: locationURL.trimmingCharacters(in: .whitespacesAndNewlines))?
+			.scheme?.lowercased() ?? ""
+		switch scheme {
+		case "https":
+			return SiteSecurityPresentation(
+				label: "Secure",
+				symbol: "lock.fill",
+				isWarning: false,
+				canInspectCertificate: false
+			)
+		case "http":
+			return SiteSecurityPresentation(
+				label: "Not Secure",
+				symbol: "exclamationmark.triangle.fill",
+				isWarning: true,
+				canInspectCertificate: false
+			)
+		default:
+			return SiteSecurityPresentation(
+				label: "Local",
+				symbol: "doc.text",
+				isWarning: false,
+				canInspectCertificate: false
+			)
+		}
+	}
+}
+
 struct SidebarSiteControlsView: View {
+	static let allContentSettingsURL = "chrome://settings/content"
+	static let workingActionTiles: [SiteControlActionTileKind] = [
+		.share,
+		.capturePortion,
+		.captureFullPage
+	]
+	static let overflowActions: [SiteControlsOverflowAction] = [
+		.clearCache,
+		.clearCookies,
+		.allSiteSettings
+	]
+
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
 	@Environment(\.colorScheme) private var environmentColorScheme
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+	@State private var settingsSectionHovered = false
 
 	static let permissionDefinitions: [SitePermissionDefinition] = [
 		SitePermissionDefinition(
@@ -91,16 +233,20 @@ struct SidebarSiteControlsView: View {
 		return SidebarPopoverAppearance.isDark(for: activeTheme, systemColorScheme: sys)
 	}
 
-	private var activeBadgeColor: Color {
-		SidebarPopoverAppearance.accentBadgeColor(for: activeTheme, isDark: isDarkSurface)
+	private var activeBadgeFill: Color {
+		isDarkSurface ? Color.white.opacity(0.94) : Color.black
 	}
 
-	private var mutedBadgeColor: Color {
-		isDarkSurface ? Color.white.opacity(0.22) : Color.black.opacity(0.26)
+	private var activeBadgeIconColor: Color {
+		isDarkSurface ? Color.black : Color.white
 	}
 
-	private var scheme: String {
-		URL(string: model.snapshot.locationURL)?.scheme?.lowercased() ?? ""
+	private var neutralBadgeFill: Color {
+		isDarkSurface ? Color.white.opacity(0.24) : Color.black.opacity(0.38)
+	}
+
+	private var neutralBadgeIconColor: Color {
+		Color.white.opacity(0.92)
 	}
 
 	private var shareURL: URL? {
@@ -115,15 +261,11 @@ struct SidebarSiteControlsView: View {
 		return url
 	}
 
-	private var connectionBadge: (label: String, symbol: String, isWarning: Bool) {
-		switch scheme {
-		case "https":
-			return ("Secure", "lock.fill", false)
-		case "http":
-			return ("Not Secure", "exclamationmark.triangle.fill", true)
-		default:
-			return ("Local", "doc.text", false)
-		}
+	private var securityPresentation: SiteSecurityPresentation {
+		SiteSecurityPresentation.resolve(
+			securityInfo: model.snapshot.activeSecurityInfo,
+			locationURL: model.snapshot.locationURL
+		)
 	}
 
 	private var zoomPercentageText: String {
@@ -139,7 +281,11 @@ struct SidebarSiteControlsView: View {
 	}
 
 	private var isDeveloperModeEnabled: Bool {
-		hasLiveTab && model.snapshot.isActiveTabDevToolsOpen
+		hasLiveTab && model.snapshot.isDeveloperModeEnabled
+	}
+
+	private var canCapturePage: Bool {
+		hasLiveTab && !model.snapshot.isCapturingPage
 	}
 
 	private var visiblePermissions: [(definition: SitePermissionDefinition, choice: SitePermissionChoice)] {
@@ -151,37 +297,28 @@ struct SidebarSiteControlsView: View {
 			HStack(spacing: 8) {
 				SiteControlShareTile(
 					url: shareURL,
+					tooltip: SiteControlActionTileKind.share.tooltipContent(),
 					isDarkSurface: isDarkSurface
 				)
 
 				SiteControlActionTile(
-					symbol: "rectangle.split.2x1",
-					label: "Split View",
-					enabled: model.snapshot.canCreateSplit,
+					kind: .capturePortion,
+					enabled: canCapturePage,
 					isDarkSurface: isDarkSurface
 				) {
+					ArcTooltipController.shared.hideImmediately()
 					isPresented = false
-					model.perform(.newSplit)
+					model.startCapturePortion()
 				}
 
 				SiteControlActionTile(
-					symbol: "magnifyingglass",
-					label: "Find in Page",
-					enabled: hasLiveTab,
+					kind: .captureFullPage,
+					enabled: canCapturePage,
 					isDarkSurface: isDarkSurface
 				) {
+					ArcTooltipController.shared.hideImmediately()
 					isPresented = false
-					model.find()
-				}
-
-				SiteControlActionTile(
-					symbol: "printer",
-					label: "Print",
-					enabled: hasLiveTab,
-					isDarkSurface: isDarkSurface
-				) {
-					isPresented = false
-					model.print()
+					model.capturePage(.fullPage)
 				}
 			}
 
@@ -193,62 +330,63 @@ struct SidebarSiteControlsView: View {
 
 					Spacer(minLength: 4)
 
-					if let origin = model.snapshot.activeSiteOrigin {
-						Button("More") {
-							model.openSiteSettings(origin: origin)
-							isPresented = false
-						}
-						.buttonStyle(.plain)
-						.focusable(false)
-						.font(.system(size: 11.5, weight: .medium))
-						.foregroundColor(.secondary)
-						.help("All Site Settings…")
+					Button("More") {
+						ArcTooltipController.shared.hideImmediately()
+						isPresented = false
+						model.openHistoryURL(Self.allContentSettingsURL)
 					}
-				}
-
-				ForEach(visiblePermissions, id: \.definition.id) { entry in
-					SiteControlSettingRow(
-						label: entry.definition.label,
-						subtitle: entry.choice.statusLabel,
-						symbol: entry.definition.symbol,
-						badgeFill: entry.choice == .allow ? activeBadgeColor : mutedBadgeColor,
-						enabled: model.snapshot.activeSiteOrigin != nil,
-						isDarkSurface: isDarkSurface
-					) {
-						applyChoice(entry.choice.toggledNonDefaultChoice, for: entry.definition.type)
-					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.font(.system(size: 12, weight: .medium))
+					.foregroundColor(.secondary)
+					.opacity(settingsSectionHovered ? 1 : 0)
+					.allowsHitTesting(settingsSectionHovered)
+					.animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: settingsSectionHovered)
+					.accessibilityLabel(Text("More Settings"))
 				}
 
 				SiteControlSettingRow(
 					label: "Developer Mode",
 					subtitle: isDeveloperModeEnabled ? "On" : "Off",
 					symbol: "hammer.fill",
-					badgeFill: isDeveloperModeEnabled ? activeBadgeColor : mutedBadgeColor,
+					badgeFill: isDeveloperModeEnabled ? activeBadgeFill : neutralBadgeFill,
+					iconColor: isDeveloperModeEnabled ? activeBadgeIconColor : neutralBadgeIconColor,
 					enabled: hasLiveTab,
 					isDarkSurface: isDarkSurface
 				) {
-					model.toggleDevTools()
+					model.toggleDeveloperMode()
+				}
+
+				ForEach(visiblePermissions, id: \.definition.id) { entry in
+					let isAllowed = entry.choice == .allow
+					SiteControlSettingRow(
+						label: entry.definition.label,
+						subtitle: entry.choice.statusLabel,
+						symbol: entry.definition.symbol,
+						badgeFill: isAllowed ? activeBadgeFill : neutralBadgeFill,
+						iconColor: isAllowed ? activeBadgeIconColor : neutralBadgeIconColor,
+						enabled: model.snapshot.activeSiteOrigin != nil,
+						isDarkSurface: isDarkSurface
+					) {
+						applyChoice(entry.choice.toggledNonDefaultChoice, for: entry.definition.type)
+					}
 				}
 			}
+			.contentShape(Rectangle())
+			.onHover { settingsSectionHovered = $0 }
 
 			Divider()
 				.opacity(0.65)
 
 			HStack(spacing: 8) {
-				HStack(spacing: 6) {
-					Image(systemName: connectionBadge.symbol)
-						.font(.system(size: 11.5, weight: .semibold))
-						.foregroundColor(connectionBadge.isWarning ? .orange : .primary)
-					Text(connectionBadge.label)
-						.font(.system(size: 12.5, weight: .semibold))
-						.foregroundColor(.primary)
+				SiteControlSecurityPill(
+					presentation: securityPresentation,
+					isDarkSurface: isDarkSurface
+				) {
+					ArcTooltipController.shared.hideImmediately()
+					isPresented = false
+					model.showCertificatePanel()
 				}
-				.padding(.horizontal, 10)
-				.frame(height: 28)
-				.background(
-					RoundedRectangle(cornerRadius: 8, style: .continuous)
-						.fill(Color.primary.opacity(isDarkSurface ? 0.11 : 0.06))
-				)
 
 				if isCustomZoom {
 					Button {
@@ -275,17 +413,7 @@ struct SidebarSiteControlsView: View {
 				SiteControlsOverflowMenuButton(
 					model: model,
 					isPresented: $isPresented,
-					isDarkSurface: isDarkSurface,
-					hasNonDefaultPermissions: !visiblePermissions.isEmpty,
-					currentChoice: { permType in
-						Self.choice(for: permType, in: model.snapshot.activeSitePermissions)
-					},
-					applyChoice: { choice, permType in
-						applyChoice(choice, for: permType)
-					},
-					resetAllPermissions: {
-						resetAllPermissions()
-					}
+					isDarkSurface: isDarkSurface
 				)
 				.frame(width: 28, height: 28)
 			}
@@ -294,6 +422,9 @@ struct SidebarSiteControlsView: View {
 		.frame(width: 280)
 		.onAppear {
 			model.refreshSiteControls()
+		}
+		.onDisappear {
+			ArcTooltipController.shared.hideImmediately()
 		}
 	}
 
@@ -316,18 +447,61 @@ struct SidebarSiteControlsView: View {
 			)
 		}
 	}
+}
 
-	private func resetAllPermissions() {
-		guard let origin = model.snapshot.activeSiteOrigin else { return }
-		for entry in visiblePermissions {
-			model.resetSitePermission(origin: origin, permissionType: entry.definition.type)
+private struct SiteControlSecurityPill: View {
+	let presentation: SiteSecurityPresentation
+	let isDarkSurface: Bool
+	let onInspectCertificate: () -> Void
+	@State private var hovered = false
+
+	private var pillBackground: Color {
+		let baseAlpha: Double = isDarkSurface ? 0.11 : 0.06
+		let hoverAlpha: Double = isDarkSurface ? 0.18 : 0.11
+		return Color.primary.opacity(presentation.canInspectCertificate && hovered ? hoverAlpha : baseAlpha)
+	}
+
+	private var pillContent: some View {
+		HStack(spacing: 6) {
+			Image(systemName: presentation.symbol)
+				.font(.system(size: 11.5, weight: .semibold))
+				.foregroundColor(presentation.isWarning ? .orange : .primary)
+			Text(presentation.label)
+				.font(.system(size: 12.5, weight: .semibold))
+				.foregroundColor(.primary)
+		}
+		.padding(.horizontal, 10)
+		.frame(height: 28)
+		.background(
+			RoundedRectangle(cornerRadius: 8, style: .continuous)
+				.fill(pillBackground)
+		)
+		.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+	}
+
+	var body: some View {
+		if presentation.canInspectCertificate {
+			Button(action: onInspectCertificate) {
+				pillContent
+			}
+			.buttonStyle(.plain)
+			.focusable(false)
+			.onHover { hovered = $0 }
+			.arcPillTooltip(
+				ArcTooltipContent(title: "View Certificate"),
+				isHovered: hovered,
+				enabled: true
+			)
+			.accessibilityLabel(Text("\(presentation.label), View Certificate"))
+		} else {
+			pillContent
+				.accessibilityLabel(Text(presentation.label))
 		}
 	}
 }
 
 private struct SiteControlActionTile: View {
-	let symbol: String
-	let label: String
+	let kind: SiteControlActionTileKind
 	let enabled: Bool
 	let isDarkSurface: Bool
 	let action: () -> Void
@@ -336,7 +510,7 @@ private struct SiteControlActionTile: View {
 	var body: some View {
 		Button(action: action) {
 			SiteControlTileLabel(
-				symbol: symbol,
+				symbol: kind.symbol,
 				enabled: enabled,
 				hovered: hovered,
 				isDarkSurface: isDarkSurface
@@ -346,13 +520,14 @@ private struct SiteControlActionTile: View {
 		.focusable(false)
 		.disabled(!enabled)
 		.onHover { hovered = $0 }
-		.help(label)
-		.accessibilityLabel(Text(label))
+		.arcPillTooltip(kind.tooltipContent(), isHovered: hovered, enabled: enabled)
+		.accessibilityLabel(Text(kind.accessibilityLabel))
 	}
 }
 
 private struct SiteControlShareTile: View {
 	let url: URL?
+	let tooltip: ArcTooltipContent
 	let isDarkSurface: Bool
 	@State private var hovered = false
 
@@ -360,17 +535,18 @@ private struct SiteControlShareTile: View {
 
 	var body: some View {
 		SiteControlTileLabel(
-			symbol: "square.and.arrow.up",
+			symbol: SiteControlActionTileKind.share.symbol,
 			enabled: enabled,
 			hovered: hovered,
 			isDarkSurface: isDarkSurface
 		)
 		.overlay(
-			SharePickerTriggerView(url: url)
+			SharePickerTriggerView(url: url) { inside in
+				hovered = inside
+			}
 		)
-		.onHover { hovered = $0 }
-		.help("Share")
-		.accessibilityLabel(Text("Share"))
+		.arcPillTooltip(tooltip, isHovered: hovered, enabled: enabled)
+		.accessibilityLabel(Text(SiteControlActionTileKind.share.accessibilityLabel))
 	}
 }
 
@@ -414,15 +590,50 @@ private struct SiteControlTileLabel: View {
 	}
 }
 
+private final class SharePickerTriggerNSButton: NSButton {
+	var onHoverChanged: ((Bool) -> Void)?
+	private var trackingArea: NSTrackingArea?
+
+	override func updateTrackingAreas() {
+		super.updateTrackingAreas()
+		if let trackingArea {
+			removeTrackingArea(trackingArea)
+		}
+		let area = NSTrackingArea(
+			rect: bounds,
+			options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+			owner: self
+		)
+		addTrackingArea(area)
+		trackingArea = area
+	}
+
+	override func mouseEntered(with event: NSEvent) {
+		onHoverChanged?(true)
+	}
+
+	override func mouseExited(with event: NSEvent) {
+		onHoverChanged?(false)
+	}
+
+	override func viewWillMove(toWindow newWindow: NSWindow?) {
+		super.viewWillMove(toWindow: newWindow)
+		if newWindow == nil {
+			onHoverChanged?(false)
+		}
+	}
+}
+
 private struct SharePickerTriggerView: NSViewRepresentable {
 	let url: URL?
+	let onHoverChanged: (Bool) -> Void
 
 	func makeCoordinator() -> Coordinator {
 		Coordinator(url: url)
 	}
 
-	func makeNSView(context: Context) -> NSButton {
-		let button = NSButton(frame: .zero)
+	func makeNSView(context: Context) -> SharePickerTriggerNSButton {
+		let button = SharePickerTriggerNSButton(frame: .zero)
 		button.isBordered = false
 		button.isTransparent = true
 		button.title = ""
@@ -430,13 +641,15 @@ private struct SharePickerTriggerView: NSViewRepresentable {
 		button.target = context.coordinator
 		button.action = #selector(Coordinator.presentSharePicker(_:))
 		button.isEnabled = (url != nil)
+		button.onHoverChanged = onHoverChanged
 		button.setAccessibilityLabel("Share")
 		return button
 	}
 
-	func updateNSView(_ nsView: NSButton, context: Context) {
+	func updateNSView(_ nsView: SharePickerTriggerNSButton, context: Context) {
 		context.coordinator.url = url
 		nsView.isEnabled = (url != nil)
+		nsView.onHoverChanged = onHoverChanged
 	}
 
 	final class Coordinator: NSObject {
@@ -447,6 +660,7 @@ private struct SharePickerTriggerView: NSViewRepresentable {
 		}
 
 		@objc func presentSharePicker(_ sender: NSButton) {
+			ArcTooltipController.shared.hideImmediately()
 			guard let url else { return }
 			let picker = NSSharingServicePicker(items: [url])
 			picker.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
@@ -459,6 +673,7 @@ private struct SiteControlSettingRow: View {
 	let subtitle: String
 	let symbol: String
 	let badgeFill: Color
+	let iconColor: Color
 	let enabled: Bool
 	let isDarkSurface: Bool
 	let action: () -> Void
@@ -469,7 +684,7 @@ private struct SiteControlSettingRow: View {
 			HStack(spacing: 10) {
 				Image(systemName: symbol)
 					.font(.system(size: 13.5, weight: .semibold))
-					.foregroundColor(.white)
+					.foregroundColor(iconColor)
 					.frame(width: 32, height: 32)
 					.background(Circle().fill(badgeFill))
 
@@ -507,10 +722,6 @@ private struct SiteControlsOverflowMenuButton: View {
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
 	let isDarkSurface: Bool
-	let hasNonDefaultPermissions: Bool
-	let currentChoice: (Int32) -> SitePermissionChoice
-	let applyChoice: (SitePermissionChoice, Int32) -> Void
-	let resetAllPermissions: () -> Void
 
 	@State private var hovered = false
 
@@ -518,17 +729,9 @@ private struct SiteControlsOverflowMenuButton: View {
 		model.snapshot.activeSiteOrigin != nil
 	}
 
-	private var hasLiveTab: Bool {
-		model.snapshot.hasActiveLiveTab
-	}
-
-	private var zoomText: String {
-		"\(Int((model.snapshot.zoomFactor * 100).rounded()))%"
-	}
-
 	var body: some View {
 		Menu {
-			Button("Clear Cache") {
+			Button(SiteControlsOverflowAction.clearCache.title) {
 				if let origin = model.snapshot.activeSiteOrigin {
 					model.clearSiteCache(origin: origin)
 					isPresented = false
@@ -536,7 +739,7 @@ private struct SiteControlsOverflowMenuButton: View {
 			}
 			.disabled(!hasOrigin)
 
-			Button("Clear Cookies") {
+			Button(SiteControlsOverflowAction.clearCookies.title) {
 				if let origin = model.snapshot.activeSiteOrigin {
 					model.clearSiteCookies(origin: origin)
 					isPresented = false
@@ -544,81 +747,16 @@ private struct SiteControlsOverflowMenuButton: View {
 			}
 			.disabled(!hasOrigin)
 
-			Button("Clear Site Data…") {
-				if let origin = model.snapshot.activeSiteOrigin {
-					model.clearSiteData(origin: origin)
-					isPresented = false
-				}
-			}
-			.disabled(!hasOrigin)
-
 			Divider()
 
-			Menu("Permissions") {
-				ForEach(SidebarSiteControlsView.permissionDefinitions) { perm in
-					let choice = currentChoice(perm.type)
-					Menu("\(perm.label) (\(choice.statusLabel))") {
-						Button {
-							applyChoice(.ask, perm.type)
-						} label: {
-							Text(choice == .ask ? "✓ Ask (Default)" : "Ask (Default)")
-						}
-						Button {
-							applyChoice(.allow, perm.type)
-						} label: {
-							Text(choice == .allow ? "✓ Allow" : "Allow")
-						}
-						Button {
-							applyChoice(.deny, perm.type)
-						} label: {
-							Text(choice == .deny ? "✓ Block" : "Block")
-						}
-					}
-				}
-
-				Divider()
-
-				Button("Reset All Permissions") {
-					resetAllPermissions()
-				}
-				.disabled(!hasNonDefaultPermissions)
-			}
-			.disabled(!hasOrigin)
-
-			Menu("Zoom (\(zoomText))") {
-				Button("Zoom In") {
-					model.zoomIn()
-				}
-				Button("Zoom Out") {
-					model.zoomOut()
-				}
-				Divider()
-				Button("Actual Size (100%)") {
-					model.resetZoom()
-				}
-			}
-			.disabled(!hasLiveTab)
-
-			Button("Copy Clean Link") {
-				model.copyCleanURL()
-			}
-			.disabled(model.snapshot.locationURL.isEmpty)
-
-			Button("Toggle Developer Tools") {
-				model.toggleDevTools()
-				isPresented = false
-			}
-			.disabled(!hasLiveTab)
-
-			Divider()
-
-			Button("All Site Settings…") {
+			Button(SiteControlsOverflowAction.allSiteSettings.title) {
 				if let origin = model.snapshot.activeSiteOrigin {
 					model.openSiteSettings(origin: origin)
-					isPresented = false
+				} else {
+					model.openHistoryURL(SidebarSiteControlsView.allContentSettingsURL)
 				}
+				isPresented = false
 			}
-			.disabled(!hasOrigin)
 		} label: {
 			Image(systemName: "ellipsis")
 				.font(.system(size: 12, weight: .semibold))

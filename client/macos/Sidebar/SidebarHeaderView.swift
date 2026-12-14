@@ -67,21 +67,64 @@ struct SidebarHeaderView: View {
 		"\(Int((model.snapshot.zoomFactor * 100).rounded()))%"
 	}
 
+	private var isPopoverDark: Bool {
+		let sys = SidebarPopoverAppearance.resolvedSystemColorScheme(fallback: colorScheme)
+		return SidebarPopoverAppearance.isDark(for: activeTheme, systemColorScheme: sys)
+	}
+
 	var body: some View {
 		VStack(spacing: Self.toolbarToURLBarSpacing) {
 			HStack(spacing: 0) {
 				Color.clear.frame(width: Self.trafficLightClearanceWidth, height: Self.toolbarRowHeight)
 				control("sidebar.left", command: .toggleSidebar)
-				Spacer(minLength: 4)
+				Spacer(minLength: 2)
 				HStack(spacing: Self.navControlsSpacing) {
-					control("arrow.left", command: .back(), enabled: model.snapshot.canGoBack)
-					control("arrow.right", command: .forward(), enabled: model.snapshot.canGoForward)
-					control(model.snapshot.isLoading ? "xmark" : "arrow.clockwise",
-					        command: model.snapshot.isLoading ? .stop() : .reload(),
-					        enabled: model.snapshot.hasActiveLiveTab,
-					        arcTooltip: model.snapshot.isLoading
-					            ? ArcTooltipContent.action("Stop loading", fallbackCommand: .stop())
-					            : ArcTooltipContent.action("Reload this page", commandID: "reload"))
+					SidebarNavigationHistoryButton(
+						direction: .back,
+						enabled: model.snapshot.canGoBack,
+						foreground: colors.toolbarIcon,
+						hoverFill: colors.hover,
+						isDarkSurface: isPopoverDark,
+						navigationStackProvider: { model.navigationStack() },
+						faviconProvider: { url in model.cachedFavicon(forURL: url) },
+						onPrimaryClick: { model.perform(.back()) },
+						onSelectHistoryIndex: { index in model.goToNavigationIndex(index) }
+					)
+					.frame(width: 24, height: 24)
+
+					SidebarNavigationHistoryButton(
+						direction: .forward,
+						enabled: model.snapshot.canGoForward,
+						foreground: colors.toolbarIcon,
+						hoverFill: colors.hover,
+						isDarkSurface: isPopoverDark,
+						navigationStackProvider: { model.navigationStack() },
+						faviconProvider: { url in model.cachedFavicon(forURL: url) },
+						onPrimaryClick: { model.perform(.forward()) },
+						onSelectHistoryIndex: { index in model.goToNavigationIndex(index) }
+					)
+					.frame(width: 24, height: 24)
+
+					HStack(spacing: 0) {
+						control(model.snapshot.isLoading ? "xmark" : "arrow.clockwise",
+						        command: model.snapshot.isLoading ? .stop() : .reload(),
+						        enabled: model.snapshot.hasActiveLiveTab,
+						        arcTooltip: model.snapshot.isLoading
+						            ? ArcTooltipContent.action("Stop loading", fallbackCommand: .stop())
+						            : ArcTooltipContent.action("Reload this page", commandID: "reload"))
+
+						if model.snapshot.isDeveloperModeEnabled {
+							DeveloperReloadDropdownButton(
+								enabled: model.snapshot.hasActiveLiveTab,
+								foreground: colors.toolbarIcon,
+								hoverFill: colors.hover,
+								onReload: { model.perform(.reload()) },
+								onHardReload: { model.perform(.reloadIgnoringCache()) },
+								onEmptyCacheAndHardReload: { model.emptyCacheAndHardReload() }
+							)
+							.frame(width: 13, height: 24)
+						}
+					}
 				}
 			}
 			.padding(.horizontal, Self.toolbarHorizontalPadding)
@@ -183,6 +226,13 @@ struct SidebarHeaderView: View {
 		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarHeaderFavoritesTriggerDropDelegate(model: model))
 		.onValueChange(of: model.popoverDismissToken) { _ in
 			showingSiteControls = false
+			NavigationHistoryPreviewController.shared.hideImmediately()
+		}
+		.onValueChange(of: model.snapshot.activeItemID) { _ in
+			NavigationHistoryPreviewController.shared.hideImmediately()
+		}
+		.onValueChange(of: model.snapshot.locationURL) { _ in
+			NavigationHistoryPreviewController.shared.hideImmediately()
 		}
 	}
 

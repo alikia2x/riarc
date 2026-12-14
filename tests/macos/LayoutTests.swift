@@ -248,6 +248,7 @@ struct LayoutTests {
 		ArcPolishTests.runAll()
 		SDKBridgeV2Tests.runAll()
 		DeveloperModeAndCaptureTests.runAll()
+		SiteControlsAndNavPreviewTests.runAll()
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
 	}

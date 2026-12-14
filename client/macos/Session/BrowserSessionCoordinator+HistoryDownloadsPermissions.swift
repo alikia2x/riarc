@@ -1,5 +1,4 @@
 import AppKit
-import SecurityInterface
 
 extension BrowserSessionCoordinator {
 	// MARK: - Downloads
@@ -432,22 +431,13 @@ extension BrowserSessionCoordinator {
 	}
 
 	func showCertificatePanelForActiveTab() {
-		guard let info = activeTabSecurityInfo() else { return }
+		let info = activeTabSecurityInfo()
 		if let onShowCertificatePanel {
+			guard let info else { return }
 			onShowCertificatePanel(info)
 			return
 		}
-		guard showWindow && window.isVisible else { return }
-		let certificates = info.makeSecCertificates()
-		guard !certificates.isEmpty else { return }
-		SFCertificatePanel.shared().beginSheet(
-			for: window,
-			modalDelegate: nil,
-			didEnd: nil,
-			contextInfo: nil,
-			certificates: certificates,
-			showGroup: true
-		)
+		_ = presentCertificatePanel(for: info)
 	}
 
 	func activeTabNavigationStack() -> SDKNavigationStack {
