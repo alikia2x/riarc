@@ -1546,26 +1546,27 @@ private enum ArchiveMockSDK {
 			cStrings.append(ptr)
 			return UnsafePointer(ptr)
 		}
-		let rawCandidates = candidates.map { item in
-			ri_omnibar_candidate(
-				candidate_id: item.id,
-				url: dup(item.url),
-				contents: dup(item.contents),
-				description: dup(item.description),
-				fill_into_edit: dup(item.fillIntoEdit),
-				is_default: item.isDefault ? 1 : 0,
-				is_search: item.isSearch ? 1 : 0
-			)
+		let rawCandidates = candidates.map { item -> ri_omnibar_candidate in
+			var c = ri_omnibar_candidate()
+			c.candidate_id = item.id
+			c.url = dup(item.url)
+			c.contents = dup(item.contents)
+			c.description = dup(item.description)
+			c.fill_into_edit = dup(item.fillIntoEdit)
+			c.is_default = item.isDefault ? 1 : 0
+			c.is_search = item.isSearch ? 1 : 0
+			return c
 		}
 		rawCandidates.withUnsafeBufferPointer { buffer in
-			var snapshot = ri_omnibar_snapshot(
-				session: session,
-				request_id: requestID,
-				generation: generation,
-				candidates: buffer.baseAddress,
-				count: buffer.count,
-				done: done ? 1 : 0
-			)
+			var snapshot = ri_omnibar_snapshot()
+			snapshot.session = session
+			snapshot.request_id = requestID
+			snapshot.generation = generation
+			snapshot.candidates = buffer.baseAddress
+			snapshot.count = buffer.count
+			snapshot.done = done ? 1 : 0
+			snapshot.struct_size = UInt32(MemoryLayout<ri_omnibar_snapshot>.size)
+			snapshot.candidate_struct_size = UInt32(MemoryLayout<ri_omnibar_candidate>.size)
 			withUnsafePointer(to: &snapshot) { ptr in
 				cb(ctx, ptr)
 			}

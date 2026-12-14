@@ -56,6 +56,8 @@ static NSDictionary *ResultObject(NSString *json) {
 @property(nonatomic) ri_handle disposableProfile;
 @property(nonatomic) BOOL disposableProfileDone;
 @property(nonatomic) BOOL notificationPermissionDone;
+@property(nonatomic) BOOL omnibarMetadataDone;
+@property(nonatomic) ri_handle omnibarSession;
 @property(nonatomic) BOOL cancelledCaptureFired;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *closedTabs;
 @property(nonatomic, copy) NSString *testURL;
@@ -264,12 +266,28 @@ static NSDictionary *ResultObject(NSString *json) {
 	if ([type isEqualToString:@"permission_requested"] && tab == self.testTab) {
 		uint64_t requestID = [event[@"request_id"] unsignedLongLongValue];
 		int permType = [event[@"code"] intValue];
-		ri_status respStatus = [self.browser respondPermission:requestID
-													  decision:RI_PERMISSION_DENY];
+		uint64_t caps = [self.browser.information[@"capabilities"] unsignedLongLongValue];
+		ri_permission_decision decision =
+			(caps & RI_CAP_PERMISSION_DISMISS) != 0 ? RI_PERMISSION_DISMISS : RI_PERMISSION_DENY;
+		ri_status respStatus = [self.browser respondPermission:requestID decision:decision];
 		NSMutableDictionary *dtHost = self.v2Validation[@"devtools_hosting"];
 		if (dtHost && permType == RI_PERMISSION_NOTIFICATIONS) {
 			dtHost[@"notification_permission_type"] = @(permType);
 			dtHost[@"notification_permission_respond_status"] = @(respStatus);
+			if ((caps & RI_CAP_PERMISSION_DISMISS) != 0 && self.profiles.count > 0) {
+				ri_site_permission_setting setting = RI_SITE_PERMISSION_BLOCK;
+				ri_status getStatus = [self.browser
+					sitePermissionForProfile:self.profiles.firstObject.unsignedLongLongValue
+									  origin:self.testURL
+										type:RI_PERMISSION_NOTIFICATIONS
+								  outSetting:&setting];
+				NSMutableDictionary *permDict = self.v2Validation[@"permission_dismiss"];
+				if (permDict) {
+					permDict[@"dismiss_status"] = @(respStatus);
+					permDict[@"setting_after_dismiss_status"] = @(getStatus);
+					permDict[@"setting_after_dismiss"] = @(setting);
+				}
+			}
 			self.notificationPermissionDone = YES;
 			[self maybeFinishDevToolsHostingProbes];
 		}
@@ -810,6 +828,80 @@ static NSDictionary *ResultObject(NSString *json) {
 																   request:250]);
 
 	self.disposableProfile = [self.browser openProfile:@"disposable"];
+	if ((caps & RI_CAP_PERMISSION_DISMISS) != 0) {
+		self.v2Validation[@"permission_dismiss"] = [@{
+			@"invalid_handle": @([self.browser respondPermission:999999
+														decision:RI_PERMISSION_DISMISS]),
+			@"invalid_decision": @([self.browser respondPermission:999999
+														  decision:(ri_permission_decision)99])
+		} mutableCopy];
+	}
+	if ((caps & RI_CAP_THEME_COLOR) != 0) {
+		NSDictionary *themeColor = nil;
+		ri_status colorStatus = [self.browser themeColorForTab:self.testTab outColor:&themeColor];
+		NSDictionary *invalidHandleColor = nil;
+		ri_status invalidHandle = [self.browser themeColorForTab:0 outColor:&invalidHandleColor];
+		ri_status invalidArg = [self.browser themeColorForTab:self.testTab outColor:nil];
+		self.v2Validation[@"theme_color"] = @{
+			@"status": @(colorStatus),
+			@"invalid_handle": @(invalidHandle),
+			@"invalid_arg": @(invalidArg),
+			@"color": themeColor ?: @{}
+		};
+	}
+	if ((caps & RI_CAP_OMNIBAR_METADATA) != 0 && self.profiles.count > 0) {
+		NSMutableDictionary *omniDict = [NSMutableDictionary dictionary];
+		self.v2Validation[@"omnibar_metadata"] = omniDict;
+		ri_handle session = 0;
+		ri_handle primaryProfile = self.profiles.firstObject.unsignedLongLongValue;
+		ri_status openStatus = [self.browser
+			openOmnibarInProfile:primaryProfile
+						 handler:^(NSDictionary<NSString *, id> *snapshot) {
+							 RiarcSample *sample = weak;
+							 if (!sample)
+								 return;
+							 uint64_t reqID = [snapshot[@"request_id"] unsignedLongLongValue];
+							 BOOL done = [snapshot[@"done"] boolValue];
+							 if (!done)
+								 return;
+							 NSMutableDictionary *dict = sample.v2Validation[@"omnibar_metadata"];
+							 if (reqID == 1 && !dict[@"search_snapshot"]) {
+								 dict[@"search_snapshot"] = snapshot;
+								 NSURL *parsed = [NSURL URLWithString:sample.testURL];
+								 NSString *hostPort =
+									 parsed.port ? [NSString stringWithFormat:@"%@:%@", parsed.host,
+																			  parsed.port]
+												 : (parsed.host ?: @"127.0.0.1");
+								 NSString *urlPrefix =
+									 [NSString stringWithFormat:@"http://%@/st", hostPort];
+								 dict[@"url_query_status"] =
+									 @([sample.browser queryOmnibar:sample.omnibarSession
+															request:2
+															   text:urlPrefix
+														  activeTab:sample.testTab]);
+							 } else if (reqID == 2 && !dict[@"url_snapshot"]) {
+								 dict[@"url_snapshot"] = snapshot;
+								 ri_handle s = sample.omnibarSession;
+								 sample.omnibarSession = 0;
+								 dict[@"close_status"] = @([sample.browser closeOmnibar:s]);
+								 sample.omnibarMetadataDone = YES;
+								 [sample maybeFinishDevToolsHostingProbes];
+							 }
+						 }
+					  outSession:&session];
+		omniDict[@"open_status"] = @(openStatus);
+		if (openStatus == RI_OK) {
+			self.omnibarSession = session;
+			omniDict[@"search_query_status"] = @([self.browser queryOmnibar:session
+																	request:1
+																	   text:@"riarc smoke query"
+																  activeTab:self.testTab]);
+		} else {
+			self.omnibarMetadataDone = YES;
+		}
+	} else {
+		self.omnibarMetadataDone = YES;
+	}
 	if ([self.storagePhase isEqualToString:@"write"]) {
 		[self.browser evaluateTab:self.testTab
 						  request:260
@@ -825,7 +917,7 @@ static NSDictionary *ResultObject(NSString *json) {
 }
 - (void)maybeFinishDevToolsHostingProbes {
 	if (self.devtoolsStage == 4 && self.disposableProfileDone && self.notificationPermissionDone &&
-		!self.extendedV2Done) {
+		self.omnibarMetadataDone && !self.extendedV2Done) {
 		self.v2Validation[@"devtools_hosting"][@"cancelled_capture_fired"] =
 			@(self.cancelledCaptureFired);
 		self.extendedV2Done = YES;
@@ -916,6 +1008,10 @@ static NSDictionary *ResultObject(NSString *json) {
 	return YES;
 }
 - (void)cleanup {
+	if (self.omnibarSession != 0) {
+		[self.browser closeOmnibar:self.omnibarSession];
+		self.omnibarSession = 0;
+	}
 	for (NSNumber *tab in self.popups.allKeys)
 		[self closeTab:tab.unsignedLongLongValue];
 	for (NSNumber *tab in self.profileTabs.allValues)

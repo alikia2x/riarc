@@ -197,7 +197,20 @@ class ContractValidatorTests(unittest.TestCase):
         full_b64, full_sz = make_png(1000, 1800)
         portrait_b64, portrait_sz = make_png(390, 844)
         value = report()
-        value["sdk"]["capabilities"] = (1 << 20) | (1 << 21) | (1 << 22) | (1 << 23) | (1 << 24)
+        value["sdk"]["capabilities"] = (
+            (1 << 20) | (1 << 21) | (1 << 22) | (1 << 23) | (1 << 24)
+            | (1 << 25) | (1 << 26) | (1 << 27)
+        )
+        value["events"].insert(4, event("theme_color_changed", 3, theme_color={
+            "has_color": True, "r": 0x12, "g": 0x34, "b": 0x56, "a": 0xFF,
+            "has_theme_color": True, "theme_r": 0x12, "theme_g": 0x34, "theme_b": 0x56, "theme_a": 0xFF,
+            "has_background_color": True, "background_r": 0xFF, "background_g": 0xFF, "background_b": 0xFF, "background_a": 0xFF,
+        }))
+        value["events"].insert(8, event("theme_color_changed", 3, theme_color={
+            "has_color": True, "r": 0x20, "g": 0x24, "b": 0x28, "a": 0xFF,
+            "has_theme_color": False, "theme_r": 0, "theme_g": 0, "theme_b": 0, "theme_a": 0,
+            "has_background_color": True, "background_r": 0x20, "background_g": 0x24, "background_b": 0x28, "background_a": 0xFF,
+        }))
         value["sdk"]["v2_extended_api"] = {
             "tab_devtools_action": True,
             "tab_capture_page": True,
@@ -213,6 +226,7 @@ class ContractValidatorTests(unittest.TestCase):
             "tab_cancel_capture": True,
             "profile_delete_data": True,
             "tab_exit_fullscreen": True,
+            "tab_get_theme_color": True,
         }
         value["v2_extended_validation"] = {
             "devtools": {"invalid_action": 1, "invalid_handle": 2},
@@ -296,13 +310,101 @@ class ContractValidatorTests(unittest.TestCase):
                 "state_after_close_status": 0,
                 "state_after_close": {"is_open": False, "is_docked": False, "dock_side": 0},
             },
+            "permission_dismiss": {
+                "invalid_handle": 2,
+                "invalid_decision": 1,
+                "dismiss_status": 0,
+                "setting_after_dismiss_status": 0,
+                "setting_after_dismiss": 0,
+            },
+            "theme_color": {
+                "status": 0,
+                "invalid_handle": 2,
+                "invalid_arg": 1,
+                "color": {
+                    "has_color": True, "r": 0x20, "g": 0x24, "b": 0x28, "a": 0xFF,
+                    "has_theme_color": False, "theme_r": 0, "theme_g": 0, "theme_b": 0, "theme_a": 0,
+                    "has_background_color": True, "background_r": 0x20, "background_g": 0x24, "background_b": 0x28, "background_a": 0xFF,
+                },
+            },
+            "omnibar_metadata": {
+                "open_status": 0,
+                "search_query_status": 0,
+                "url_query_status": 0,
+                "close_status": 0,
+                "search_snapshot": {
+                    "done": True,
+                    "has_metadata": True,
+                    "struct_size": 56,
+                    "candidate_struct_size": 64,
+                    "candidates": [
+                        {
+                            "candidate_id": 1,
+                            "url": "https://www.google.com/search?q=riarc+smoke+query",
+                            "contents": "riarc smoke query",
+                            "description": "Google Search",
+                            "fill_into_edit": "riarc smoke query",
+                            "is_default": True,
+                            "is_search": True,
+                            "inline_autocompletion": "",
+                            "category": 4,
+                        }
+                    ],
+                },
+                "url_snapshot": {
+                    "done": True,
+                    "has_metadata": True,
+                    "struct_size": 56,
+                    "candidate_struct_size": 64,
+                    "candidates": [
+                        {
+                            "candidate_id": 1,
+                            "url": URL,
+                            "contents": URL,
+                            "description": "Riarc Contract Start",
+                            "fill_into_edit": URL,
+                            "is_default": True,
+                            "is_search": False,
+                            "inline_autocompletion": "art",
+                            "category": 2,
+                        }
+                    ],
+                },
+            },
         }
         summary = self.verify(value)
         self.assertTrue(summary["devtools_panels_verified"])
         self.assertTrue(summary["devtools_hosting_verified"])
+        self.assertTrue(summary["permission_dismiss_verified"])
+        self.assertTrue(summary["theme_color_verified"])
+        self.assertTrue(summary["omnibar_metadata_verified"])
         self.assertTrue(summary["page_capture_verified"])
         self.assertTrue(summary["security_info_verified"])
         self.assertTrue(summary["navigation_stack_verified"])
+
+        # Permission dismiss leaving BLOCK instead of ASK must be rejected.
+        bad_perm = copy.deepcopy(value)
+        bad_perm["v2_extended_validation"]["permission_dismiss"]["setting_after_dismiss"] = 2
+        with self.assertRaisesRegex(ContractFailure, "ASK state"):
+            self.verify(bad_perm)
+
+        # Missing /start theme-color event must be rejected.
+        bad_theme = copy.deepcopy(value)
+        bad_theme["events"] = [e for e in bad_theme["events"] if e["type"] != "theme_color_changed"]
+        with self.assertRaisesRegex(ContractFailure, "RI_THEME_COLOR_CHANGED"):
+            self.verify(bad_theme)
+
+        # Omnibar candidate with invalid category must be rejected.
+        bad_omni = copy.deepcopy(value)
+        bad_omni["v2_extended_validation"]["omnibar_metadata"]["search_snapshot"]["candidates"][0]["category"] = 99
+        with self.assertRaisesRegex(ContractFailure, "invalid candidate metadata"):
+            self.verify(bad_omni)
+
+        # Missing history inline_autocompletion must be rejected.
+        bad_inline = copy.deepcopy(value)
+        bad_inline["v2_extended_validation"]["omnibar_metadata"]["url_snapshot"]["candidates"][0]["inline_autocompletion"] = ""
+        with self.assertRaisesRegex(ContractFailure, "inline_autocompletion"):
+            self.verify(bad_inline)
 
         # Portrait capture failing to restore live layout must be rejected.
         bad = copy.deepcopy(value)

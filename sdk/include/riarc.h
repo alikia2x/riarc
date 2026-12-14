@@ -62,7 +62,8 @@ typedef enum ri_event_type {
 	RI_RENDERER_RESPONSIVE,
 	RI_DEVTOOLS_STATE_CHANGED,
 	RI_DEVTOOLS_ACTIVATE_REQUESTED,
-	RI_FULLSCREEN_CHANGED
+	RI_FULLSCREEN_CHANGED,
+	RI_THEME_COLOR_CHANGED
 } ri_event_type;
 
 /* Bit flags in ri_event.code for RI_NAV_STATE_CHANGED. */
@@ -99,7 +100,8 @@ typedef enum ri_permission_type {
 typedef enum ri_permission_decision {
 	RI_PERMISSION_DENY = 0,
 	RI_PERMISSION_ALLOW_ONCE = 1,
-	RI_PERMISSION_ALLOW_PERSISTENT = 2
+	RI_PERMISSION_ALLOW_PERSISTENT = 2,
+	RI_PERMISSION_DISMISS = 3
 } ri_permission_decision;
 
 /* Site permission settings backed by Chromium HostContentSettingsMap */
@@ -143,7 +145,10 @@ enum {
 	RI_CAP_PAGE_CAPTURE = 1u << 21,
 	RI_CAP_SECURITY_INFO = 1u << 22,
 	RI_CAP_NAVIGATION_STACK = 1u << 23,
-	RI_CAP_DEVTOOLS_HOSTING = 1u << 24
+	RI_CAP_DEVTOOLS_HOSTING = 1u << 24,
+	RI_CAP_PERMISSION_DISMISS = 1u << 25,
+	RI_CAP_THEME_COLOR = 1u << 26,
+	RI_CAP_OMNIBAR_METADATA = 1u << 27
 };
 
 typedef struct ri_sdk_info {
@@ -277,6 +282,30 @@ typedef struct ri_devtools_state {
 	int32_t inspected_height;
 } ri_devtools_state;
 
+/* Page theme and main-frame background color payload (for tab_get_theme_color
+ * and RI_THEME_COLOR_CHANGED). Channels are sRGB 0..255.
+ * Effective resolved color fields (has_color, r, g, b, a) prefer the page's
+ * <meta name="theme-color"> when present with non-zero alpha, otherwise falling
+ * back to the main-frame background color. */
+typedef struct ri_theme_color {
+	uint32_t struct_size;
+	int32_t has_color;
+	uint8_t r;
+	uint8_t g;
+	uint8_t b;
+	uint8_t a;
+	int32_t has_theme_color;
+	uint8_t theme_r;
+	uint8_t theme_g;
+	uint8_t theme_b;
+	uint8_t theme_a;
+	int32_t has_background_color;
+	uint8_t background_r;
+	uint8_t background_g;
+	uint8_t background_b;
+	uint8_t background_a;
+} ri_theme_color;
+
 /* Comprehensive event structure */
 typedef struct ri_event {
 	uint32_t struct_size;
@@ -303,6 +332,9 @@ typedef struct ri_event {
 	/* Borrowed DevTools hosting state for RI_DEVTOOLS_STATE_CHANGED and
 	 * RI_DEVTOOLS_ACTIVATE_REQUESTED. */
 	const ri_devtools_state *devtools;
+
+	/* Borrowed page theme and background color for RI_THEME_COLOR_CHANGED. */
+	const ri_theme_color *theme_color;
 } ri_event;
 
 typedef void (*ri_event_callback)(void *context, const ri_event *event);
@@ -311,8 +343,19 @@ typedef void (*ri_event_callback)(void *context, const ri_event *event);
  * ABI v2 Function Table:
  * Unsupported optional operations are NULL. Check capabilities before use.
  */
+/* Match source/category classification for omnibar candidates. */
+typedef enum ri_omnibar_match_category {
+	RI_OMNIBAR_CATEGORY_OTHER = 0,
+	RI_OMNIBAR_CATEGORY_URL = 1,
+	RI_OMNIBAR_CATEGORY_HISTORY = 2,
+	RI_OMNIBAR_CATEGORY_BOOKMARK = 3,
+	RI_OMNIBAR_CATEGORY_SEARCH = 4
+} ri_omnibar_match_category;
+
 /* Completion strings and arrays are UTF-8 and borrowed during callbacks.
  * Candidate IDs belong to the latest delivered snapshot of the current query.
+ * inline_autocompletion and category are available when RI_CAP_OMNIBAR_METADATA
+ * is set and ri_omnibar_snapshot.candidate_struct_size >= sizeof(ri_omnibar_candidate).
  */
 typedef struct ri_omnibar_candidate {
 	uint64_t candidate_id;
@@ -322,6 +365,8 @@ typedef struct ri_omnibar_candidate {
 	const char *fill_into_edit;
 	int32_t is_default;
 	int32_t is_search;
+	const char *inline_autocompletion;
+	ri_omnibar_match_category category;
 } ri_omnibar_candidate;
 typedef struct ri_omnibar_snapshot {
 	ri_handle session;
@@ -330,6 +375,8 @@ typedef struct ri_omnibar_snapshot {
 	const ri_omnibar_candidate *candidates;
 	size_t count;
 	int32_t done;
+	uint32_t struct_size;
+	uint32_t candidate_struct_size;
 } ri_omnibar_snapshot;
 typedef void (*ri_omnibar_callback)(void *context, const ri_omnibar_snapshot *snapshot);
 
@@ -637,6 +684,10 @@ typedef struct ri_api_v2 {
 
 	/* Exit HTML5 tab fullscreen mode (no-op when tab is not fullscreen). */
 	ri_status (*tab_exit_fullscreen)(ri_handle tab);
+
+	/* Query the tab's current resolved page theme and main-frame background
+	 * color. Caller must set out_color->struct_size = sizeof(*out_color). */
+	ri_status (*tab_get_theme_color)(ri_handle tab, ri_theme_color *out_color);
 } ri_api_v2;
 
 /* Engine entry points */

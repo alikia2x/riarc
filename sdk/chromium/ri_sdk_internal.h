@@ -124,6 +124,7 @@ struct PendingEvent {
 	std::string mime_type;
 	std::string file_name;
 	std::optional<ri_devtools_state> devtools_state;
+	std::optional<ri_theme_color> theme_color;
 };
 
 struct ProfileLease {
@@ -258,6 +259,10 @@ public:
 					   const std::u16string &text, const AutocompleteMatch &match);
 	void DidFinishNavigation(content::NavigationHandle *navigation) override;
 	void DidStopLoading() override;
+	void DidChangeThemeColor() override;
+	void OnBackgroundColorChanged() override;
+	ri_theme_color GetThemeColor() const;
+	void PublishThemeColorIfChanged();
 	void TitleWasSet(content::NavigationEntry *) override;
 	void OnAudioStateChanged(bool audible) override;
 	void PrimaryMainFrameRenderProcessGone(base::TerminationStatus status) override;
@@ -393,6 +398,7 @@ private:
 	bool has_unstopped_started_navigation_ = false;
 	int next_find_request_id_ = 0;
 	double last_zoom_factor_ = 1.0;
+	std::optional<ri_theme_color> last_theme_color_;
 	uint64_t document_epoch_ = 0;
 	bool is_unresponsive_ = false;
 	std::optional<HungWidgetKey> hung_widget_key_;
@@ -568,6 +574,7 @@ ri_status TabCapturePage(ri_handle id, uint64_t request_id, const ri_capture_opt
 						 ri_capture_callback callback, void *context);
 ri_status TabCancelCapture(ri_handle id, uint64_t request_id);
 ri_status TabExitFullscreen(ri_handle id);
+ri_status TabGetThemeColor(ri_handle id, ri_theme_color *out_color);
 ri_status TabGetSecurityInfo(ri_handle id, ri_security_info_callback callback, void *context);
 ri_status TabGetNavigationStack(ri_handle id, ri_navigation_stack_callback callback, void *context);
 ri_status TabGoToNavigationIndex(ri_handle id, int32_t index);

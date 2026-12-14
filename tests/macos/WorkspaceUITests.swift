@@ -1085,24 +1085,24 @@ enum WorkspaceUITests {
 					"https://docs.swift.org/".withCString { cURL in
 						"docs.swift.org".withCString { cContents in
 							"Swift Docs".withCString { cDesc in
-								var candidate = ri_omnibar_candidate(
-									candidate_id: 9,
-									url: cURL,
-									contents: cContents,
-									description: cDesc,
-									fill_into_edit: cURL,
-									is_default: 1,
-									is_search: 0
-								)
+								var candidate = ri_omnibar_candidate()
+								candidate.candidate_id = 9
+								candidate.url = cURL
+								candidate.contents = cContents
+								candidate.description = cDesc
+								candidate.fill_into_edit = cURL
+								candidate.is_default = 1
+								candidate.is_search = 0
 								withUnsafePointer(to: &candidate) { ptr in
-									var snap = ri_omnibar_snapshot(
-										session: omnibarSession,
-										request_id: UIMockSDK.queriedRequestID,
-										generation: 1,
-										candidates: ptr,
-										count: 1,
-										done: 1
-									)
+									var snap = ri_omnibar_snapshot()
+									snap.session = omnibarSession
+									snap.request_id = UIMockSDK.queriedRequestID
+									snap.generation = 1
+									snap.candidates = ptr
+									snap.count = 1
+									snap.done = 1
+									snap.struct_size = UInt32(MemoryLayout<ri_omnibar_snapshot>.size)
+									snap.candidate_struct_size = UInt32(MemoryLayout<ri_omnibar_candidate>.size)
 									withUnsafePointer(to: &snap) { cb(ctx, $0) }
 								}
 							}
@@ -1826,35 +1826,33 @@ enum WorkspaceUITests {
 					"https://www.google.com/".withCString { cURL in
 						"https://www.google.com/search?q=https://www.google.com/".withCString { cSearchURL in
 							"Google".withCString { cDesc in
-								let candidates = [
-									ri_omnibar_candidate(
-										candidate_id: 1,
-										url: cURL,
-										contents: cURL,
-										description: cDesc,
-										fill_into_edit: cURL,
-										is_default: 1,
-										is_search: 0
-									),
-									ri_omnibar_candidate(
-										candidate_id: 2,
-										url: cSearchURL,
-										contents: cURL,
-										description: cDesc,
-										fill_into_edit: cURL,
-										is_default: 0,
-										is_search: 1
-									)
-								]
+								var c1 = ri_omnibar_candidate()
+								c1.candidate_id = 1
+								c1.url = cURL
+								c1.contents = cURL
+								c1.description = cDesc
+								c1.fill_into_edit = cURL
+								c1.is_default = 1
+								c1.is_search = 0
+								var c2 = ri_omnibar_candidate()
+								c2.candidate_id = 2
+								c2.url = cSearchURL
+								c2.contents = cURL
+								c2.description = cDesc
+								c2.fill_into_edit = cURL
+								c2.is_default = 0
+								c2.is_search = 1
+								let candidates = [c1, c2]
 								candidates.withUnsafeBufferPointer { buf in
-									var snap = ri_omnibar_snapshot(
-										session: omnibarSession,
-										request_id: UIMockSDK.queriedRequestID,
-										generation: 1,
-										candidates: buf.baseAddress,
-										count: buf.count,
-										done: 1
-									)
+									var snap = ri_omnibar_snapshot()
+									snap.session = omnibarSession
+									snap.request_id = UIMockSDK.queriedRequestID
+									snap.generation = 1
+									snap.candidates = buf.baseAddress
+									snap.count = buf.count
+									snap.done = 1
+									snap.struct_size = UInt32(MemoryLayout<ri_omnibar_snapshot>.size)
+									snap.candidate_struct_size = UInt32(MemoryLayout<ri_omnibar_candidate>.size)
 									withUnsafePointer(to: &snap) { cb(ctx, $0) }
 								}
 							}

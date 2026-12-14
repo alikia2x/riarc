@@ -171,7 +171,7 @@ void Engine::Emit(PendingEvent event) {
 				if (value.type == RI_NAVIGATION_POLICY_REQUESTED &&
 					!e.pending_navigation_policies.contains(value.request))
 					return;
-				if (value.type == RI_FAVICON_CHANGED &&
+				if ((value.type == RI_FAVICON_CHANGED || value.type == RI_THEME_COLOR_CHANGED) &&
 					e.tabs.at(value.tab)->document_epoch() != value.document_epoch)
 					return;
 				ri_event public_event{sizeof(ri_event), value.type,			value.profile,
@@ -185,6 +185,11 @@ void Engine::Emit(PendingEvent event) {
 				if (value.devtools_state.has_value()) {
 					devtools_copy = *value.devtools_state;
 					public_event.devtools = &devtools_copy;
+				}
+				ri_theme_color theme_color_copy{};
+				if (value.theme_color.has_value()) {
+					theme_color_copy = *value.theme_color;
+					public_event.theme_color = &theme_color_copy;
 				}
 				ri_find_data find_copy{};
 				if (value.find_result.has_value()) {
@@ -235,7 +240,8 @@ ri_status Info(ri_sdk_info *info) {
 				 RI_CAP_ZOOM | RI_CAP_NAVIGATION_POLICY | RI_CAP_SITE_DATA | RI_CAP_HISTORY |
 				 RI_CAP_HANG_MONITOR | RI_CAP_PUBLIC_SUFFIX | RI_CAP_DEVTOOLS_PANELS |
 				 RI_CAP_PAGE_CAPTURE | RI_CAP_SECURITY_INFO | RI_CAP_NAVIGATION_STACK |
-				 RI_CAP_DEVTOOLS_HOSTING,
+				 RI_CAP_DEVTOOLS_HOSTING | RI_CAP_PERMISSION_DISMISS | RI_CAP_THEME_COLOR |
+				 RI_CAP_OMNIBAR_METADATA,
 			 "chromium",
 			 version_info::GetVersionNumber().data(),
 			 version_info::GetLastChange().data()};
@@ -492,6 +498,7 @@ const ri_api_v2 kAPIv2 = [] {
 	api.tab_cancel_capture = TabCancelCapture;
 	api.profile_delete_data = ProfileDeleteData;
 	api.tab_exit_fullscreen = TabExitFullscreen;
+	api.tab_get_theme_color = TabGetThemeColor;
 	return api;
 }();
 

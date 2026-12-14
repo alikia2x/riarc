@@ -22,11 +22,32 @@ static NSDictionary<NSString *, id> *RIDevToolsStateDict(const ri_devtools_state
 		@"inspected_height": @(state->inspected_height)
 	};
 }
+static NSDictionary<NSString *, id> *RIThemeColorDict(const ri_theme_color *color) {
+	return @{
+		@"has_color": @(color->has_color != 0),
+		@"r": @(color->r),
+		@"g": @(color->g),
+		@"b": @(color->b),
+		@"a": @(color->a),
+		@"has_theme_color": @(color->has_theme_color != 0),
+		@"theme_r": @(color->theme_r),
+		@"theme_g": @(color->theme_g),
+		@"theme_b": @(color->theme_b),
+		@"theme_a": @(color->theme_a),
+		@"has_background_color": @(color->has_background_color != 0),
+		@"background_r": @(color->background_r),
+		@"background_g": @(color->background_g),
+		@"background_b": @(color->background_b),
+		@"background_a": @(color->background_a)
+	};
+}
 @implementation RIBrowser {
 	const ri_api_v2 *_api;
 	NSDictionary *_information;
 	NSMutableDictionary<NSNumber *, RICaptureHandler> *_captureHandlers;
 	NSMutableDictionary<NSNumber *, NSNumber *> *_captureTabs;
+	NSMutableDictionary<NSNumber *, RIOmnibarHandler> *_omnibarHandlers;
+	uint64_t _capabilities;
 }
 static NSString *RIEventTypeName(ri_event_type eventType) {
 	switch (eventType) {
@@ -84,6 +105,8 @@ static NSString *RIEventTypeName(ri_event_type eventType) {
 		return @"devtools_activate_requested";
 	case RI_FULLSCREEN_CHANGED:
 		return @"fullscreen_changed";
+	case RI_THEME_COLOR_CHANGED:
+		return @"theme_color_changed";
 	default:
 		return @"unknown";
 	}
@@ -122,7 +145,17 @@ static void RIReceive(void *context, const ri_event *event) {
 		event->devtools != NULL && event->devtools->struct_size >= sizeof(ri_devtools_state)) {
 		value[@"devtools"] = RIDevToolsStateDict(event->devtools);
 	}
+	if (event->struct_size >= offsetof(ri_event, theme_color) + sizeof(event->theme_color) &&
+		event->theme_color != NULL && event->theme_color->struct_size >= sizeof(ri_theme_color)) {
+		value[@"theme_color"] = RIThemeColorDict(event->theme_color);
+	}
 	handler(value);
+}
+static void RIReceiveOmnibar(void *context, const ri_omnibar_snapshot *snapshot) {
+	if (!context || !RILiveBrowsers().contains(context) || !snapshot)
+		return;
+	RIBrowser *browser = (__bridge RIBrowser *)context;
+	[browser handleOmnibarSnapshot:snapshot];
 }
 static void RIReceiveCapture(void *context, const ri_capture_result *result) {
 	if (!context || !RILiveBrowsers().contains(context) || !result ||
@@ -190,6 +223,45 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 		@"pixel_height": @(result->pixel_height)
 	});
 }
+- (void)handleOmnibarSnapshot:(const ri_omnibar_snapshot *)snapshot {
+	RIOmnibarHandler handler = _omnibarHandlers[@(snapshot->session)];
+	if (!handler)
+		return;
+	const BOOL hasMetadata = (_capabilities & RI_CAP_OMNIBAR_METADATA) != 0 &&
+							 snapshot->struct_size >= sizeof(ri_omnibar_snapshot) &&
+							 snapshot->candidate_struct_size >= sizeof(ri_omnibar_candidate);
+	NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:snapshot->count];
+	for (size_t i = 0; i < snapshot->count; ++i) {
+		const ri_omnibar_candidate &c = snapshot->candidates[i];
+		NSMutableDictionary *entry = [@{
+			@"candidate_id": @(c.candidate_id),
+			@"url": RIString(c.url),
+			@"contents": RIString(c.contents),
+			@"description": RIString(c.description),
+			@"fill_into_edit": RIString(c.fill_into_edit),
+			@"is_default": @(c.is_default != 0),
+			@"is_search": @(c.is_search != 0)
+		} mutableCopy];
+		if (hasMetadata) {
+			entry[@"inline_autocompletion"] = RIString(c.inline_autocompletion);
+			entry[@"category"] = @(c.category);
+		}
+		[items addObject:entry];
+	}
+	NSMutableDictionary *dict = [@{
+		@"session": @(snapshot->session),
+		@"request_id": @(snapshot->request_id),
+		@"generation": @(snapshot->generation),
+		@"done": @(snapshot->done != 0),
+		@"has_metadata": @(hasMetadata),
+		@"candidates": items
+	} mutableCopy];
+	if ((_capabilities & RI_CAP_OMNIBAR_METADATA) != 0) {
+		dict[@"struct_size"] = @(snapshot->struct_size);
+		dict[@"candidate_struct_size"] = @(snapshot->candidate_struct_size);
+	}
+	handler(dict);
+}
 - (instancetype)initWithAPI:(const ri_api_v2 *)api {
 	if (!api || api->api_version != RI_API_VERSION_2)
 		return nil;
@@ -197,6 +269,7 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 		_api = api;
 		_captureHandlers = [NSMutableDictionary dictionary];
 		_captureTabs = [NSMutableDictionary dictionary];
+		_omnibarHandlers = [NSMutableDictionary dictionary];
 		RILiveBrowsers().insert((__bridge const void *)self);
 		ri_sdk_info info = {};
 		info.struct_size = sizeof(info);
@@ -204,6 +277,7 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 			RILiveBrowsers().erase((__bridge const void *)self);
 			return nil;
 		}
+		_capabilities = info.capabilities;
 		const BOOL hasClearSiteData =
 			_api->struct_size >= offsetof(ri_api_v2, profile_clear_site_data) +
 									 sizeof(_api->profile_clear_site_data) &&
@@ -269,6 +343,10 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 			_api->struct_size >=
 				offsetof(ri_api_v2, tab_exit_fullscreen) + sizeof(_api->tab_exit_fullscreen) &&
 			_api->tab_exit_fullscreen != NULL;
+		const BOOL hasGetThemeColor =
+			_api->struct_size >=
+				offsetof(ri_api_v2, tab_get_theme_color) + sizeof(_api->tab_get_theme_color) &&
+			_api->tab_get_theme_color != NULL;
 		_information = @{
 			@"api_version": @(info.api_version),
 			@"engine": RIString(info.engine),
@@ -294,7 +372,8 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 				@"tab_devtools_execute_edit_command": @(hasDevToolsEditCommand),
 				@"tab_cancel_capture": @(hasCancelCapture),
 				@"profile_delete_data": @(hasDeleteProfileData),
-				@"tab_exit_fullscreen": @(hasExitFullscreen)
+				@"tab_exit_fullscreen": @(hasExitFullscreen),
+				@"tab_get_theme_color": @(hasGetThemeColor)
 			}
 		};
 		if (_api->set_event_callback(RIReceive, (__bridge void *)self) != RI_OK) {
@@ -531,12 +610,78 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 		return RI_UNSUPPORTED;
 	return _api->tab_exit_fullscreen(tab);
 }
+- (ri_status)themeColorForTab:(ri_handle)tab
+					 outColor:(NSDictionary<NSString *, id> *_Nullable *_Nullable)outColor {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, tab_get_theme_color) + sizeof(_api->tab_get_theme_color) ||
+		!_api->tab_get_theme_color)
+		return RI_UNSUPPORTED;
+	if (!outColor)
+		return _api->tab_get_theme_color(tab, NULL);
+	ri_theme_color color = {};
+	color.struct_size = sizeof(color);
+	ri_status status = _api->tab_get_theme_color(tab, &color);
+	if (status == RI_OK)
+		*outColor = RIThemeColorDict(&color);
+	return status;
+}
 - (ri_status)respondPermission:(uint64_t)requestID decision:(ri_permission_decision)decision {
 	if (!_api)
 		return RI_NOT_READY;
 	if (!_api->tab_respond_permission)
 		return RI_UNSUPPORTED;
 	return _api->tab_respond_permission(requestID, decision);
+}
+- (ri_status)sitePermissionForProfile:(ri_handle)profile
+							   origin:(NSString *)origin
+								 type:(ri_permission_type)type
+						   outSetting:(ri_site_permission_setting *)outSetting {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, profile_get_site_permission) +
+								sizeof(_api->profile_get_site_permission) ||
+		!_api->profile_get_site_permission)
+		return RI_UNSUPPORTED;
+	return _api->profile_get_site_permission(profile, origin.UTF8String, type, outSetting);
+}
+- (ri_status)openOmnibarInProfile:(ri_handle)profile
+						  handler:(RIOmnibarHandler)handler
+					   outSession:(ri_handle *)outSession {
+	if (!_api)
+		return RI_NOT_READY;
+	if (!_api->omnibar_open)
+		return RI_UNSUPPORTED;
+	if (!handler || !outSession)
+		return RI_INVALID_ARGUMENT;
+	ri_handle session = 0;
+	ri_status status =
+		_api->omnibar_open(profile, RIReceiveOmnibar, (__bridge void *)self, &session);
+	if (status == RI_OK) {
+		_omnibarHandlers[@(session)] = [handler copy];
+		*outSession = session;
+	}
+	return status;
+}
+- (ri_status)queryOmnibar:(ri_handle)session
+				  request:(uint64_t)request
+					 text:(NSString *)text
+				activeTab:(ri_handle)activeTab {
+	if (!_api)
+		return RI_NOT_READY;
+	if (!_api->omnibar_query)
+		return RI_UNSUPPORTED;
+	const char *utf8 = text.UTF8String;
+	return _api->omnibar_query(session, request, utf8, utf8 ? strlen(utf8) : 0, activeTab);
+}
+- (ri_status)closeOmnibar:(ri_handle)session {
+	if (!_api)
+		return RI_NOT_READY;
+	if (!_api->omnibar_close)
+		return RI_UNSUPPORTED;
+	[_omnibarHandlers removeObjectForKey:@(session)];
+	return _api->omnibar_close(session);
 }
 - (ri_status)securityInfoForTab:(ri_handle)tab
 						outInfo:(NSDictionary<NSString *, id> *_Nullable *_Nullable)outInfo {
@@ -598,6 +743,7 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 	[self stopEvents];
 	[_captureHandlers removeAllObjects];
 	[_captureTabs removeAllObjects];
+	[_omnibarHandlers removeAllObjects];
 	_api = nullptr;
 }
 - (void)dealloc {

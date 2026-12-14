@@ -3,6 +3,7 @@
 NS_ASSUME_NONNULL_BEGIN
 typedef void (^RIEventHandler)(NSDictionary<NSString *, id> *event);
 typedef void (^RICaptureHandler)(NSDictionary<NSString *, id> *result);
+typedef void (^RIOmnibarHandler)(NSDictionary<NSString *, id> *snapshot);
 /* An ObjC facade over the stable C table. This file has no Chromium includes.
  */
 @interface RIBrowser : NSObject
@@ -42,7 +43,21 @@ typedef void (^RICaptureHandler)(NSDictionary<NSString *, id> *result);
 - (ri_status)cancelCaptureForTab:(ri_handle)tab request:(uint64_t)request;
 - (ri_status)deleteProfileData:(NSString *)key;
 - (ri_status)exitFullscreenForTab:(ri_handle)tab;
+- (ri_status)themeColorForTab:(ri_handle)tab
+					 outColor:(NSDictionary<NSString *, id> *_Nullable *_Nullable)outColor;
 - (ri_status)respondPermission:(uint64_t)requestID decision:(ri_permission_decision)decision;
+- (ri_status)sitePermissionForProfile:(ri_handle)profile
+							   origin:(NSString *)origin
+								 type:(ri_permission_type)type
+						   outSetting:(ri_site_permission_setting *)outSetting;
+- (ri_status)openOmnibarInProfile:(ri_handle)profile
+						  handler:(RIOmnibarHandler)handler
+					   outSession:(ri_handle *)outSession;
+- (ri_status)queryOmnibar:(ri_handle)session
+				  request:(uint64_t)request
+					 text:(NSString *)text
+				activeTab:(ri_handle)activeTab;
+- (ri_status)closeOmnibar:(ri_handle)session;
 - (ri_status)securityInfoForTab:(ri_handle)tab
 						outInfo:(NSDictionary<NSString *, id> *_Nullable *_Nullable)outInfo;
 - (ri_status)navigationStackForTab:(ri_handle)tab

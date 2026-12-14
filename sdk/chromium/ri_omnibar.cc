@@ -8,6 +8,7 @@
 #include "chrome/browser/autocomplete/chrome_autocomplete_provider_client.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/omnibox/browser/autocomplete_input.h"
+#include "components/omnibox/browser/autocomplete_provider.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
 #include "services/network/public/cpp/resource_request_body.h"
@@ -15,6 +16,56 @@
 #include <vector>
 
 namespace riarc::sdk {
+namespace {
+
+ri_omnibar_match_category ClassifyOmnibarMatchCategory(const AutocompleteMatch &match) {
+	if (AutocompleteMatch::IsSearchType(match.type))
+		return RI_OMNIBAR_CATEGORY_SEARCH;
+	switch (match.type) {
+	case AutocompleteMatchType::BOOKMARK_TITLE:
+		return RI_OMNIBAR_CATEGORY_BOOKMARK;
+	case AutocompleteMatchType::HISTORY_URL:
+	case AutocompleteMatchType::HISTORY_TITLE:
+	case AutocompleteMatchType::HISTORY_BODY:
+	case AutocompleteMatchType::HISTORY_KEYWORD:
+	case AutocompleteMatchType::HISTORY_CLUSTER:
+	case AutocompleteMatchType::HISTORY_EMBEDDINGS:
+	case AutocompleteMatchType::HISTORY_EMBEDDINGS_ANSWER:
+		return RI_OMNIBAR_CATEGORY_HISTORY;
+	case AutocompleteMatchType::URL_WHAT_YOU_TYPED:
+	case AutocompleteMatchType::NAVSUGGEST:
+	case AutocompleteMatchType::NAVSUGGEST_PERSONALIZED:
+	case AutocompleteMatchType::TILE_NAVSUGGEST:
+	case AutocompleteMatchType::CLIPBOARD_URL:
+	case AutocompleteMatchType::OPEN_TAB:
+	case AutocompleteMatchType::TILE_MOST_VISITED_SITE:
+		return RI_OMNIBAR_CATEGORY_URL;
+	default:
+		break;
+	}
+	if (match.provider) {
+		switch (match.provider->type()) {
+		case AutocompleteProvider::TYPE_BOOKMARK:
+			return RI_OMNIBAR_CATEGORY_BOOKMARK;
+		case AutocompleteProvider::TYPE_HISTORY_URL:
+		case AutocompleteProvider::TYPE_HISTORY_QUICK:
+		case AutocompleteProvider::TYPE_HISTORY_FUZZY:
+		case AutocompleteProvider::TYPE_HISTORY_CLUSTER_PROVIDER:
+		case AutocompleteProvider::TYPE_HISTORY_EMBEDDINGS:
+		case AutocompleteProvider::TYPE_SHORTCUTS:
+			return RI_OMNIBAR_CATEGORY_HISTORY;
+		case AutocompleteProvider::TYPE_SEARCH:
+		case AutocompleteProvider::TYPE_ON_DEVICE_HEAD:
+		case AutocompleteProvider::TYPE_VOICE_SUGGEST:
+			return RI_OMNIBAR_CATEGORY_SEARCH;
+		default:
+			break;
+		}
+	}
+	return RI_OMNIBAR_CATEGORY_OTHER;
+}
+
+} // namespace
 
 OmnibarSession::OmnibarSession(ri_handle id, ri_handle profile, Profile *native_profile,
 							   ri_omnibar_callback callback, void *context)
@@ -79,22 +130,31 @@ void OmnibarSession::OnResultChanged(AutocompleteController *, bool) {
 				session->snapshots.clear();
 				session->snapshots[generation] = matches;
 				std::vector<std::string> strings;
-				strings.reserve(matches->size() * 4);
+				strings.reserve(matches->size() * 5);
 				std::vector<ri_omnibar_candidate> candidates;
+				candidates.reserve(matches->size());
 				for (size_t i = 0; i < matches->size(); ++i) {
 					const auto &m = (*matches)[i];
 					strings.push_back(m.destination_url.spec());
 					strings.push_back(base::UTF16ToUTF8(m.contents));
 					strings.push_back(base::UTF16ToUTF8(m.description));
 					strings.push_back(base::UTF16ToUTF8(m.fill_into_edit));
-					const auto n = i * 4;
+					strings.push_back(base::UTF16ToUTF8(m.inline_autocompletion));
+					const auto n = i * 5;
 					candidates.push_back({i + 1, strings[n].c_str(), strings[n + 1].c_str(),
 										  strings[n + 2].c_str(), strings[n + 3].c_str(),
 										  i == 0 && m.allowed_to_be_default_match,
-										  AutocompleteMatch::IsSearchType(m.type)});
+										  AutocompleteMatch::IsSearchType(m.type),
+										  strings[n + 4].c_str(), ClassifyOmnibarMatchCategory(m)});
 				}
-				ri_omnibar_snapshot snapshot{session->id,		request,		   generation,
-											 candidates.data(), candidates.size(), done};
+				ri_omnibar_snapshot snapshot{session->id,
+											 request,
+											 generation,
+											 candidates.data(),
+											 candidates.size(),
+											 done,
+											 sizeof(ri_omnibar_snapshot),
+											 sizeof(ri_omnibar_candidate)};
 				// Copy these before calling out: the callback may close this session.
 				auto callback = session->callback;
 				void *context = session->context;

@@ -527,7 +527,7 @@ ri_status TabRespondPermission(uint64_t request_id, ri_permission_decision decis
 	if (auto status = Engine::UI(); status != RI_OK)
 		return status;
 	if (decision != RI_PERMISSION_DENY && decision != RI_PERMISSION_ALLOW_ONCE &&
-		decision != RI_PERMISSION_ALLOW_PERSISTENT)
+		decision != RI_PERMISSION_ALLOW_PERSISTENT && decision != RI_PERMISSION_DISMISS)
 		return RI_INVALID_ARGUMENT;
 	auto &e = Engine::Get();
 	auto it = e.pending_permissions.find(request_id);
@@ -544,6 +544,12 @@ ri_status TabRespondPermission(uint64_t request_id, ri_permission_decision decis
 			if (prompt)
 				prompt->ClearRequestId();
 			return RI_INVALID_HANDLE;
+		}
+		if (decision == RI_PERMISSION_DISMISS) {
+			prompt->ClearRequestId();
+			delegate->SetDecisionTime();
+			delegate->Dismiss(std::monostate());
+			return RI_OK;
 		}
 		if (decision == RI_PERMISSION_DENY) {
 			prompt->ClearRequestId();
@@ -585,6 +591,12 @@ ri_status TabRespondPermission(uint64_t request_id, ri_permission_decision decis
 		return RI_INVALID_HANDLE;
 	}
 	const ri_permission_type current_type = pending.remaining_types.front();
+	if (decision == RI_PERMISSION_DISMISS) {
+		std::move(pending.callback)
+			.Run(blink::mojom::StreamDevicesSet(),
+				 blink::mojom::MediaStreamRequestResult::PERMISSION_DISMISSED, nullptr);
+		return RI_OK;
+	}
 	if (decision == RI_PERMISSION_DENY) {
 		if (auto *profile_ptr = Profile::FromBrowserContext(tab->contents()->GetBrowserContext())) {
 			if (auto *settings_map = HostContentSettingsMapFactory::GetForProfile(profile_ptr)) {

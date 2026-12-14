@@ -9,7 +9,7 @@ import zlib
 
 
 START_HTML = b"""<!doctype html>
-<html><head><meta charset=utf-8><link rel=icon href=/favicon.png><title>Riarc Contract Start</title></head>
+<html><head><meta charset=utf-8><meta name="theme-color" content="#123456"><link rel=icon href=/favicon.png><title>Riarc Contract Start</title></head>
 <body><h1 id=page>start</h1><a id=next href=/next>next</a>
 <button id=popup onclick=\"window.open('/popup','riarc-contract-popup','width=360,height=240')\">popup</button>
 <script>window.riarcContract = { page: 'start', callbackValue: 'js-callback-ok' };</script>
@@ -17,7 +17,7 @@ START_HTML = b"""<!doctype html>
 
 NEXT_HTML = b"""<!doctype html>
 <html><head><meta charset=utf-8><link rel=icon href=/favicon.png><title>Riarc Contract Next</title></head>
-<body><h1 id=page>next</h1><a href=/start>start</a><div style="height:1600px"></div></body></html>"""
+<body style="background-color:#202428"><h1 id=page>next</h1><a href=/start>start</a><div style="height:1600px"></div></body></html>"""
 
 POPUP_HTML = b"""<!doctype html>
 <html><head><meta charset=utf-8><link rel=icon href=/favicon.png><title>Riarc Fixture Popup</title></head>

@@ -32,14 +32,29 @@ _Static_assert(RI_CAP_PAGE_CAPTURE == (1u << 21), "RI_CAP_PAGE_CAPTURE bit");
 _Static_assert(RI_CAP_SECURITY_INFO == (1u << 22), "RI_CAP_SECURITY_INFO bit");
 _Static_assert(RI_CAP_NAVIGATION_STACK == (1u << 23), "RI_CAP_NAVIGATION_STACK bit");
 _Static_assert(RI_CAP_DEVTOOLS_HOSTING == (1u << 24), "RI_CAP_DEVTOOLS_HOSTING bit");
+_Static_assert(RI_CAP_PERMISSION_DISMISS == (1u << 25), "RI_CAP_PERMISSION_DISMISS bit");
+_Static_assert(RI_CAP_THEME_COLOR == (1u << 26), "RI_CAP_THEME_COLOR bit");
+_Static_assert(RI_CAP_OMNIBAR_METADATA == (1u << 27), "RI_CAP_OMNIBAR_METADATA bit");
 
 /* Event enum stability */
 _Static_assert(RI_DEVTOOLS_ACTIVATE_REQUESTED == RI_DEVTOOLS_STATE_CHANGED + 1,
                "RI_DEVTOOLS_ACTIVATE_REQUESTED enum");
 _Static_assert(RI_FULLSCREEN_CHANGED == RI_DEVTOOLS_ACTIVATE_REQUESTED + 1,
                "RI_FULLSCREEN_CHANGED enum");
+_Static_assert(RI_THEME_COLOR_CHANGED == RI_FULLSCREEN_CHANGED + 1,
+               "RI_THEME_COLOR_CHANGED enum");
 
 /* Enum stability */
+_Static_assert(RI_PERMISSION_DENY == 0, "PERMISSION_DENY enum");
+_Static_assert(RI_PERMISSION_ALLOW_ONCE == 1, "PERMISSION_ALLOW_ONCE enum");
+_Static_assert(RI_PERMISSION_ALLOW_PERSISTENT == 2, "PERMISSION_ALLOW_PERSISTENT enum");
+_Static_assert(RI_PERMISSION_DISMISS == 3, "PERMISSION_DISMISS enum");
+
+_Static_assert(RI_OMNIBAR_CATEGORY_OTHER == 0, "OMNIBAR_CATEGORY_OTHER enum");
+_Static_assert(RI_OMNIBAR_CATEGORY_URL == 1, "OMNIBAR_CATEGORY_URL enum");
+_Static_assert(RI_OMNIBAR_CATEGORY_HISTORY == 2, "OMNIBAR_CATEGORY_HISTORY enum");
+_Static_assert(RI_OMNIBAR_CATEGORY_BOOKMARK == 3, "OMNIBAR_CATEGORY_BOOKMARK enum");
+_Static_assert(RI_OMNIBAR_CATEGORY_SEARCH == 4, "OMNIBAR_CATEGORY_SEARCH enum");
 _Static_assert(RI_DEVTOOLS_DOCK_UNDOCKED == 0, "DOCK_UNDOCKED enum");
 _Static_assert(RI_DEVTOOLS_DOCK_RIGHT == 1, "DOCK_RIGHT enum");
 _Static_assert(RI_DEVTOOLS_DOCK_BOTTOM == 2, "DOCK_BOTTOM enum");
@@ -66,8 +81,19 @@ _Static_assert(offsetof(ri_capture_options, struct_size) == 0, "capture_options 
 _Static_assert(offsetof(ri_capture_result, struct_size) == 0, "capture_result struct_size first");
 _Static_assert(offsetof(ri_security_info, struct_size) == 0, "security_info struct_size first");
 _Static_assert(offsetof(ri_navigation_stack, struct_size) == 0, "navigation_stack struct_size first");
+_Static_assert(offsetof(ri_theme_color, struct_size) == 0, "theme_color struct_size first");
 _Static_assert(offsetof(ri_event, devtools) > offsetof(ri_event, favicon_png_size),
                "ri_event.devtools must be appended after favicon_png_size");
+_Static_assert(offsetof(ri_event, theme_color) > offsetof(ri_event, devtools),
+               "ri_event.theme_color must be appended after devtools");
+_Static_assert(offsetof(ri_omnibar_candidate, inline_autocompletion) > offsetof(ri_omnibar_candidate, is_search),
+               "ri_omnibar_candidate.inline_autocompletion must be appended after is_search");
+_Static_assert(offsetof(ri_omnibar_candidate, category) > offsetof(ri_omnibar_candidate, inline_autocompletion),
+               "ri_omnibar_candidate.category must follow inline_autocompletion");
+_Static_assert(offsetof(ri_omnibar_snapshot, struct_size) > offsetof(ri_omnibar_snapshot, done),
+               "ri_omnibar_snapshot.struct_size must be appended after done");
+_Static_assert(offsetof(ri_omnibar_snapshot, candidate_struct_size) > offsetof(ri_omnibar_snapshot, struct_size),
+               "ri_omnibar_snapshot.candidate_struct_size must follow struct_size");
 
 /* Strictly append-only ordering in ri_api_v2 for struct_size backwards compatibility */
 _Static_assert(offsetof(ri_api_v2, tab_devtools_action) > offsetof(ri_api_v2, profile_clear_site_cookies),
@@ -98,6 +124,8 @@ _Static_assert(offsetof(ri_api_v2, profile_delete_data) > offsetof(ri_api_v2, ta
                "profile_delete_data must follow tab_cancel_capture");
 _Static_assert(offsetof(ri_api_v2, tab_exit_fullscreen) > offsetof(ri_api_v2, profile_delete_data),
                "tab_exit_fullscreen must follow profile_delete_data");
+_Static_assert(offsetof(ri_api_v2, tab_get_theme_color) > offsetof(ri_api_v2, tab_exit_fullscreen),
+               "tab_get_theme_color must follow tab_exit_fullscreen");
 
 /* Verify function pointer signatures match public typedefs */
 static ri_status stub_devtools(ri_handle t, ri_devtools_action a) { (void)t; (void)a; return RI_OK; }
@@ -121,6 +149,7 @@ static ri_status stub_dt_edit(ri_handle t, const char *c) { (void)t; (void)c; re
 static ri_status stub_cancel_capture(ri_handle t, uint64_t r) { (void)t; (void)r; return RI_OK; }
 static ri_status stub_profile_delete(const char *k) { (void)k; return RI_OK; }
 static ri_status stub_exit_fullscreen(ri_handle t) { (void)t; return RI_OK; }
+static ri_status stub_get_theme_color(ri_handle t, ri_theme_color *c) { (void)t; (void)c; return RI_OK; }
 
 int main(void) {
 	ri_api_v2 api = {0};
@@ -140,6 +169,7 @@ int main(void) {
 	api.tab_cancel_capture = stub_cancel_capture;
 	api.profile_delete_data = stub_profile_delete;
 	api.tab_exit_fullscreen = stub_exit_fullscreen;
+	api.tab_get_theme_color = stub_get_theme_color;
 	return api.struct_size > 0 ? 0 : 1;
 }
 """
@@ -149,6 +179,11 @@ int main(void) {
 #include "riarc.h"
 
 static_assert(offsetof(ri_event, devtools) > offsetof(ri_event, favicon_png_size));
+static_assert(offsetof(ri_event, theme_color) > offsetof(ri_event, devtools));
+static_assert(offsetof(ri_omnibar_candidate, inline_autocompletion) > offsetof(ri_omnibar_candidate, is_search));
+static_assert(offsetof(ri_omnibar_candidate, category) > offsetof(ri_omnibar_candidate, inline_autocompletion));
+static_assert(offsetof(ri_omnibar_snapshot, struct_size) > offsetof(ri_omnibar_snapshot, done));
+static_assert(offsetof(ri_omnibar_snapshot, candidate_struct_size) > offsetof(ri_omnibar_snapshot, struct_size));
 static_assert(offsetof(ri_api_v2, tab_devtools_action) > offsetof(ri_api_v2, profile_clear_site_cookies));
 static_assert(offsetof(ri_api_v2, tab_capture_page) > offsetof(ri_api_v2, tab_devtools_action));
 static_assert(offsetof(ri_api_v2, tab_get_security_info) > offsetof(ri_api_v2, tab_capture_page));
@@ -163,6 +198,7 @@ static_assert(offsetof(ri_api_v2, tab_devtools_execute_edit_command) > offsetof(
 static_assert(offsetof(ri_api_v2, tab_cancel_capture) > offsetof(ri_api_v2, tab_devtools_execute_edit_command));
 static_assert(offsetof(ri_api_v2, profile_delete_data) > offsetof(ri_api_v2, tab_cancel_capture));
 static_assert(offsetof(ri_api_v2, tab_exit_fullscreen) > offsetof(ri_api_v2, profile_delete_data));
+static_assert(offsetof(ri_api_v2, tab_get_theme_color) > offsetof(ri_api_v2, tab_exit_fullscreen));
 
 int main() {
 	ri_api_v2 api{};

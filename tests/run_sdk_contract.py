@@ -176,7 +176,7 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
     # Inspect ordering ourselves rather than trusting the client's diagnostic.
     closed_in_order: set[str] = set()
     sdk_tab_events = {"navigation_started", "navigation_finished", "navigation_state_changed", "title_changed", "favicon_changed",
-                      "script_result", "renderer_terminated", "close_requested"}
+                      "theme_color_changed", "script_result", "renderer_terminated", "close_requested"}
     for event, kind in zip(events, kinds):
         tab = str(_field(event, "tab"))
         if kind == "tab_closed" and str(_field(event, "code")) == "0":
@@ -301,6 +301,9 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
         site_clearing_verified = True
     devtools_panels_verified = False
     devtools_hosting_verified = False
+    permission_dismiss_verified = False
+    theme_color_verified = False
+    omnibar_metadata_verified = False
     page_capture_verified = False
     security_info_verified = False
     navigation_stack_verified = False
@@ -462,6 +465,100 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
                     f"PermissionRequestManager bridge did not emit/resolve notification permission request: {dt_host}"
                 )
         devtools_hosting_verified = True
+    if capabilities & (1 << 25):
+        perm = v2_val.get("permission_dismiss") if isinstance(v2_val, dict) else None
+        if (not isinstance(perm, dict)
+                or perm.get("invalid_handle") != 2
+                or perm.get("invalid_decision") != 1):
+            raise ContractFailure(f"RI_PERMISSION_DISMISS validation failed: {perm}")
+        if storage_phase == "write":
+            if (perm.get("dismiss_status") != 0
+                    or perm.get("setting_after_dismiss_status") != 0
+                    or perm.get("setting_after_dismiss") != 0):
+                raise ContractFailure(
+                    f"RI_PERMISSION_DISMISS did not leave site permission in ASK state: {perm}"
+                )
+        permission_dismiss_verified = True
+    if capabilities & (1 << 26):
+        if not isinstance(v2_api, dict) or v2_api.get("tab_get_theme_color") is not True:
+            raise ContractFailure("RI_CAP_THEME_COLOR was advertised without exposing tab_get_theme_color")
+        tc = v2_val.get("theme_color") if isinstance(v2_val, dict) else None
+        color = tc.get("color") if isinstance(tc, dict) else None
+        if (not isinstance(tc, dict)
+                or tc.get("status") != 0
+                or tc.get("invalid_handle") != 2
+                or tc.get("invalid_arg") != 1
+                or not isinstance(color, dict)
+                or color.get("has_color") is not True
+                or color.get("has_theme_color") is not False
+                or color.get("has_background_color") is not True
+                or (color.get("r"), color.get("g"), color.get("b"), color.get("a")) != (0x20, 0x24, 0x28, 0xFF)
+                or (color.get("background_r"), color.get("background_g"),
+                    color.get("background_b"), color.get("background_a")) != (0x20, 0x24, 0x28, 0xFF)):
+            raise ContractFailure(f"tab_get_theme_color failed validation or /next background color check: {tc}")
+        tc_events = [
+            _field(e, "theme_color")
+            for e, kind in zip(events, kinds)
+            if kind == "theme_color_changed" and str(_field(e, "tab")) == primary_tab
+            and isinstance(_field(e, "theme_color"), dict)
+        ]
+        saw_start_theme = any(
+            c.get("has_color") is True
+            and c.get("has_theme_color") is True
+            and (c.get("theme_r"), c.get("theme_g"), c.get("theme_b"), c.get("theme_a")) == (0x12, 0x34, 0x56, 0xFF)
+            and (c.get("r"), c.get("g"), c.get("b"), c.get("a")) == (0x12, 0x34, 0x56, 0xFF)
+            for c in tc_events
+        )
+        saw_next_bg = any(
+            c.get("has_color") is True
+            and c.get("has_theme_color") is False
+            and c.get("has_background_color") is True
+            and (c.get("r"), c.get("g"), c.get("b"), c.get("a")) == (0x20, 0x24, 0x28, 0xFF)
+            for c in tc_events
+        )
+        if not saw_start_theme or not saw_next_bg:
+            raise ContractFailure(
+                f"RI_THEME_COLOR_CHANGED did not report both /start theme-color and /next background color: {tc_events}"
+            )
+        theme_color_verified = True
+    if capabilities & (1 << 27):
+        omni = v2_val.get("omnibar_metadata") if isinstance(v2_val, dict) else None
+        if (not isinstance(omni, dict)
+                or omni.get("open_status") != 0
+                or omni.get("search_query_status") != 0
+                or omni.get("url_query_status") != 0
+                or omni.get("close_status") != 0):
+            raise ContractFailure(f"omnibar metadata session lifecycle failed: {omni}")
+        for snap_key, expected_cats in (("search_snapshot", {4}), ("url_snapshot", {1, 2})):
+            snap = omni.get(snap_key)
+            candidates = snap.get("candidates") if isinstance(snap, dict) else None
+            if (not isinstance(snap, dict)
+                    or snap.get("done") is not True
+                    or snap.get("has_metadata") is not True
+                    or not isinstance(snap.get("struct_size"), int)
+                    or snap.get("struct_size", 0) < 56
+                    or not isinstance(snap.get("candidate_struct_size"), int)
+                    or snap.get("candidate_struct_size", 0) < 64
+                    or not isinstance(candidates, list)
+                    or not candidates):
+                raise ContractFailure(f"omnibar_metadata.{snap_key} missing metadata or candidates: {snap}")
+            for cand in candidates:
+                if (not isinstance(cand, dict)
+                        or not isinstance(cand.get("inline_autocompletion"), str)
+                        or cand.get("category") not in {0, 1, 2, 3, 4}):
+                    raise ContractFailure(f"omnibar_metadata.{snap_key} has invalid candidate metadata: {cand}")
+            if not any(cand.get("category") in expected_cats for cand in candidates):
+                raise ContractFailure(
+                    f"omnibar_metadata.{snap_key} did not contain expected category {expected_cats}: {candidates}"
+                )
+            if snap_key == "url_snapshot" and not any(
+                cand.get("category") == 2 and cand.get("inline_autocompletion") == "art"
+                for cand in candidates
+            ):
+                raise ContractFailure(
+                    f"omnibar_metadata.url_snapshot did not report history inline_autocompletion='art': {candidates}"
+                )
+        omnibar_metadata_verified = True
     isolation_events = [e for e, kind in zip(events, kinds) if kind == "profile_isolation"]
     if len(isolation_events) != 1 or _field(isolation_events[0], "passed") is not True:
         raise ContractFailure("same-origin Profile storage isolation did not pass exactly once")
@@ -620,6 +717,9 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
             "site_clearing_verified": site_clearing_verified,
             "devtools_panels_verified": devtools_panels_verified,
             "devtools_hosting_verified": devtools_hosting_verified,
+            "permission_dismiss_verified": permission_dismiss_verified,
+            "theme_color_verified": theme_color_verified,
+            "omnibar_metadata_verified": omnibar_metadata_verified,
             "page_capture_verified": page_capture_verified,
             "security_info_verified": security_info_verified,
             "navigation_stack_verified": navigation_stack_verified,

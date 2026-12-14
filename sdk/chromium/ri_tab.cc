@@ -61,6 +61,7 @@
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
 #include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkColor.h"
 #include "third_party/skia/include/core/SkRect.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/gfx/codec/png_codec.h"
@@ -112,6 +113,15 @@ bool ParsePNGDimensions(const std::vector<uint8_t> &png, int32_t *out_width, int
 	*out_width = static_cast<int32_t>(width);
 	*out_height = static_cast<int32_t>(height);
 	return true;
+}
+
+bool ThemeColorsEqual(const ri_theme_color &a, const ri_theme_color &b) {
+	return a.has_color == b.has_color && a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a &&
+		   a.has_theme_color == b.has_theme_color && a.theme_r == b.theme_r &&
+		   a.theme_g == b.theme_g && a.theme_b == b.theme_b && a.theme_a == b.theme_a &&
+		   a.has_background_color == b.has_background_color && a.background_r == b.background_r &&
+		   a.background_g == b.background_g && a.background_b == b.background_b &&
+		   a.background_a == b.background_a;
 }
 
 } // namespace
@@ -570,6 +580,7 @@ void Tab::ResetHangState() {
 
 void Tab::ApplyDeferredNavigationStart(const GURL &url) {
 	ResetHangState();
+	last_theme_color_.reset();
 	++document_epoch_;
 	last_error_ = 0;
 	has_unstopped_started_navigation_ = true;
@@ -608,6 +619,7 @@ void Tab::DidStartNavigation(content::NavigationHandle *navigation) {
 	}
 	if (!navigation->IsSameDocument()) {
 		ResetHangState();
+		last_theme_color_.reset();
 	}
 	++document_epoch_;
 	last_error_ = 0;
@@ -693,6 +705,8 @@ void Tab::DidFinishNavigation(content::NavigationHandle *navigation) {
 	last_error_ = navigation->GetNetErrorCode();
 	PublishNavigationState();
 	PublishZoomIfChanged();
+	if (navigation->HasCommitted())
+		PublishThemeColorIfChanged();
 	// Run after ContentFaviconDriver observes the navigation. Same-document
 	// navigations and restored entries can retain an icon without another update.
 	base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -705,6 +719,7 @@ void Tab::DidFinishNavigation(content::NavigationHandle *navigation) {
 }
 
 void Tab::DidStopLoading() {
+	PublishThemeColorIfChanged();
 	if (!has_unstopped_started_navigation_) {
 		PublishNavigationState();
 		return;
@@ -712,6 +727,68 @@ void Tab::DidStopLoading() {
 	has_unstopped_started_navigation_ = false;
 	Event(RI_NAVIGATION_FINISHED, last_error_);
 	PublishNavigationState();
+}
+
+void Tab::DidChangeThemeColor() {
+	PublishThemeColorIfChanged();
+}
+
+void Tab::OnBackgroundColorChanged() {
+	PublishThemeColorIfChanged();
+}
+
+ri_theme_color Tab::GetThemeColor() const {
+	ri_theme_color result{};
+	result.struct_size = sizeof(result);
+	if (const std::optional<SkColor> theme = contents_->GetThemeColor(); theme.has_value()) {
+		result.has_theme_color = 1;
+		result.theme_r = static_cast<uint8_t>(SkColorGetR(*theme));
+		result.theme_g = static_cast<uint8_t>(SkColorGetG(*theme));
+		result.theme_b = static_cast<uint8_t>(SkColorGetB(*theme));
+		result.theme_a = static_cast<uint8_t>(SkColorGetA(*theme));
+	}
+	std::optional<SkColor> bg = contents_->GetBackgroundColor();
+	if (!bg.has_value() || SkColorGetA(*bg) == 0) {
+		if (auto *view = contents_->GetRenderWidgetHostView()) {
+			if (const std::optional<SkColor> view_bg = view->GetBackgroundColor();
+				view_bg.has_value() && SkColorGetA(*view_bg) > 0) {
+				bg = view_bg;
+			}
+		}
+	}
+	if (bg.has_value() && SkColorGetA(*bg) > 0) {
+		result.has_background_color = 1;
+		result.background_r = static_cast<uint8_t>(SkColorGetR(*bg));
+		result.background_g = static_cast<uint8_t>(SkColorGetG(*bg));
+		result.background_b = static_cast<uint8_t>(SkColorGetB(*bg));
+		result.background_a = static_cast<uint8_t>(SkColorGetA(*bg));
+	}
+	if (result.has_theme_color && result.theme_a > 0) {
+		result.has_color = 1;
+		result.r = result.theme_r;
+		result.g = result.theme_g;
+		result.b = result.theme_b;
+		result.a = result.theme_a;
+	} else if (result.has_background_color && result.background_a > 0) {
+		result.has_color = 1;
+		result.r = result.background_r;
+		result.g = result.background_g;
+		result.b = result.background_b;
+		result.a = result.background_a;
+	}
+	return result;
+}
+
+void Tab::PublishThemeColorIfChanged() {
+	const ri_theme_color current = GetThemeColor();
+	if (last_theme_color_.has_value() && ThemeColorsEqual(*last_theme_color_, current))
+		return;
+	last_theme_color_ = current;
+	PendingEvent event{RI_THEME_COLOR_CHANGED,			 profile_, id_, 0, 0, RI_OK, {},
+					   contents_->GetVisibleURL().spec()};
+	event.document_epoch = document_epoch_;
+	event.theme_color = current;
+	Engine::Get().Emit(std::move(event));
 }
 
 void Tab::TitleWasSet(content::NavigationEntry *) {
@@ -1444,6 +1521,18 @@ ri_status TabExitFullscreen(ri_handle id) {
 	if (!tab)
 		return RI_INVALID_HANDLE;
 	tab->contents()->ExitFullscreen(/*will_cause_resize=*/false);
+	return RI_OK;
+}
+
+ri_status TabGetThemeColor(ri_handle id, ri_theme_color *out_color) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	if (!out_color || out_color->struct_size < sizeof(ri_theme_color))
+		return RI_INVALID_ARGUMENT;
+	auto *tab = Engine::Get().FindTab(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	*out_color = tab->GetThemeColor();
 	return RI_OK;
 }
 
