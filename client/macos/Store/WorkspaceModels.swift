@@ -563,6 +563,7 @@ struct DownloadRecord: Identifiable, Equatable, Sendable {
 	var fileName: String
 	var targetPath: String
 	var mimeType: String
+	var sourceURL: String
 	var receivedBytes: Int64
 	var totalBytes: Int64
 	var state: DownloadState
@@ -577,6 +578,7 @@ struct DownloadRecord: Identifiable, Equatable, Sendable {
 		fileName: String,
 		targetPath: String = "",
 		mimeType: String = "",
+		sourceURL: String = "",
 		receivedBytes: Int64 = 0,
 		totalBytes: Int64 = 0,
 		state: DownloadState = .inProgress,
@@ -590,6 +592,7 @@ struct DownloadRecord: Identifiable, Equatable, Sendable {
 		self.fileName = fileName
 		self.targetPath = targetPath
 		self.mimeType = mimeType
+		self.sourceURL = sourceURL
 		self.receivedBytes = receivedBytes
 		self.totalBytes = totalBytes
 		self.state = state

@@ -231,6 +231,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		tabSleepManager.delegate = self
 		recoveryMonitor.delegate = self
 		historyViewModel.dataSource = self
+		layout.sidebar.model.configurePreferences(preferences)
 
 		layout.stage.recoveryModel.onReload = { [weak self] in
 			guard let self, let activeID = self.state.activeItem?.id else { return }

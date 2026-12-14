@@ -943,7 +943,27 @@ enum WorkspaceStoreTests {
 				defer { store.close() }
 
 				let schemaVersion = try store.querySingleInt("SELECT MAX(version) FROM schema_migrations;")
-				precondition(schemaVersion == 7, "v6 database must migrate to schema version 7, got \(String(describing: schemaVersion))")
+				precondition(
+					schemaVersion == WorkspaceStore.currentSchemaVersion,
+					"v6 database must migrate to schema version \(WorkspaceStore.currentSchemaVersion), got \(String(describing: schemaVersion))"
+				)
+
+				let dlRecord = DownloadRecord(
+					profileID: profileID,
+					fileName: "installer.dmg",
+					targetPath: "/tmp/installer.dmg",
+					mimeType: "application/x-apple-diskimage",
+					sourceURL: "https://deepseek.com/downloads/installer.dmg",
+					receivedBytes: 1024,
+					totalBytes: 1024,
+					state: .completed
+				)
+				try store.upsertDownload(dlRecord)
+				let loadedDownloads = try store.listDownloads(profileID: profileID)
+				precondition(
+					loadedDownloads.first?.sourceURL == "https://deepseek.com/downloads/installer.dmg",
+					"v8 migration must persist downloads.source_url"
+				)
 
 				let migrated = try store.fetchSplitGroup(id: v6GroupID)
 				precondition(migrated != nil, "migrated v6 split group must exist")

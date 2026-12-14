@@ -3,7 +3,10 @@ import AppKit
 struct SidebarPresentation: Equatable {
 	static let minimumWidth: CGFloat = 220
 	static let maximumWidth: CGFloat = 420
-	static let libraryExpandedWidth: CGFloat = 540
+	static let libraryCompactWidth: CGFloat = 340
+	static let libraryStagePeekSliverWidth: CGFloat = 48
+	static let librarySpacesFallbackWidth: CGFloat = 860
+	static let libraryExpandedWidth: CGFloat = libraryCompactWidth
 	var width: CGFloat = 280
 	var pinned = true
 	var hovered = false
@@ -11,15 +14,29 @@ struct SidebarPresentation: Equatable {
 	var interacting = false
 	var editingInlineURLBar = false
 	var libraryPresented = false
+	var libraryExpandsFullWindow = false
 	private(set) var explicitlyHidden = false
+	private var wasExplicitlyHiddenBeforeLibrary = false
 
 	var visible: Bool {
 		pinned || (!explicitlyHidden && (hovered || !hasActiveTab || interacting || editingInlineURLBar || libraryPresented))
 	}
 
+	var effectiveStageDocked: Bool {
+		pinned || libraryPresented
+	}
+
 	func effectiveWidth(containerWidth: CGFloat? = nil) -> CGFloat {
 		guard libraryPresented else { return width }
-		let desired = max(width, Self.libraryExpandedWidth)
+		if libraryExpandsFullWindow {
+			guard let containerWidth, containerWidth > 0 else {
+				return max(Self.libraryCompactWidth, Self.librarySpacesFallbackWidth)
+			}
+			let target = (containerWidth - Self.libraryStagePeekSliverWidth).rounded()
+			let floorWidth = min(Self.libraryCompactWidth, max(Self.minimumWidth, containerWidth - 36))
+			return max(floorWidth, target)
+		}
+		let desired = max(width, Self.libraryCompactWidth)
 		guard let containerWidth, containerWidth > 0 else { return desired }
 		let maxAllowed = max(width, (containerWidth - 180).rounded())
 		return min(desired, maxAllowed)
@@ -32,13 +49,17 @@ struct SidebarPresentation: Equatable {
 		editingInlineURLBar = false
 		if !pinned {
 			libraryPresented = false
+			libraryExpandsFullWindow = false
 		}
+		wasExplicitlyHiddenBeforeLibrary = false
 		explicitlyHidden = !pinned
 	}
 
 	mutating func setHovered(_ hovered: Bool) {
 		self.hovered = hovered
-		if hovered { explicitlyHidden = false }
+		if hovered {
+			explicitlyHidden = false
+		}
 	}
 
 	mutating func setEditingInlineURLBar(_ active: Bool) {
@@ -46,9 +67,25 @@ struct SidebarPresentation: Equatable {
 		if active { explicitlyHidden = false }
 	}
 
-	mutating func setLibraryPresented(_ active: Bool) {
-		libraryPresented = active
-		if active { explicitlyHidden = false }
+	mutating func setLibraryPresented(_ active: Bool, expandsFullWindow: Bool? = nil) {
+		if active {
+			if !libraryPresented {
+				wasExplicitlyHiddenBeforeLibrary = explicitlyHidden
+			}
+			libraryPresented = true
+			explicitlyHidden = false
+		} else {
+			libraryPresented = false
+			if !pinned && wasExplicitlyHiddenBeforeLibrary {
+				explicitlyHidden = true
+			}
+			wasExplicitlyHiddenBeforeLibrary = false
+		}
+		if let expandsFullWindow {
+			libraryExpandsFullWindow = expandsFullWindow
+		} else if !active {
+			libraryExpandsFullWindow = false
+		}
 	}
 
 	mutating func resize(to requestedWidth: CGFloat) {

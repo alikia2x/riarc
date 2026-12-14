@@ -3,19 +3,74 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct DownloadDateSection: Identifiable, Equatable {
-	let id: Date
+	let id: String
 	let dayStart: Date
 	let title: String
 	let downloads: [DownloadRecord]
 }
 
+enum DownloadKindFilter: String, CaseIterable, Identifiable, Equatable, Sendable {
+	case images
+	case movies
+	case audio
+	case archives
+	case diskImages
+	case documents
+
+	var id: String { rawValue }
+
+	var title: String {
+		switch self {
+		case .images: return "Images"
+		case .movies: return "Movies"
+		case .audio: return "Audio"
+		case .archives: return "Archives"
+		case .diskImages: return "Disk Images"
+		case .documents: return "Documents"
+		}
+	}
+
+	func matches(_ record: DownloadRecord) -> Bool {
+		let ext = (record.fileName as NSString).pathExtension.lowercased()
+		let mime = record.mimeType.lowercased()
+		switch self {
+		case .images:
+			if mime.hasPrefix("image/") { return true }
+			return ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "svg", "tiff", "tif", "bmp"].contains(ext)
+		case .movies:
+			if mime.hasPrefix("video/") { return true }
+			return ["mov", "mp4", "m4v", "mkv", "webm", "avi"].contains(ext)
+		case .audio:
+			if mime.hasPrefix("audio/") { return true }
+			return ["mp3", "wav", "m4a", "flac", "aac", "ogg", "opus"].contains(ext)
+		case .archives:
+			return ["zip", "tar", "gz", "tgz", "rar", "7z", "bz2", "xz"].contains(ext)
+				|| mime.contains("zip")
+				|| mime.contains("gzip")
+				|| mime.contains("archive")
+				|| mime.contains("compressed")
+		case .diskImages:
+			return ["dmg", "iso", "sparseimage", "sparsebundle", "pkg", "mpkg"].contains(ext)
+				|| mime.contains("diskimage")
+		case .documents:
+			return ["pdf", "doc", "docx", "pages", "rtf", "txt", "md", "xls", "xlsx", "csv", "numbers", "ppt", "pptx", "key"].contains(ext)
+				|| mime == "application/pdf"
+				|| mime.hasPrefix("text/")
+		}
+	}
+}
+
 enum DownloadFileIcon {
 	static func icon(for record: DownloadRecord) -> NSImage {
-		let path = record.targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+		icon(forPath: record.targetPath, fileName: record.fileName)
+	}
+
+	static func icon(forPath rawPath: String, fileName: String) -> NSImage {
+		let path = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
 		if !path.isEmpty && FileManager.default.fileExists(atPath: path) {
 			return NSWorkspace.shared.icon(forFile: path)
 		}
-		let ext = (record.fileName as NSString).pathExtension
+		let ext = (fileName as NSString).pathExtension
 		if !ext.isEmpty, let utType = UTType(filenameExtension: ext) {
 			return NSWorkspace.shared.icon(for: utType)
 		}
@@ -26,16 +81,10 @@ enum DownloadFileIcon {
 	}
 }
 
-private enum DownloadFormatting {
+enum DownloadFormatting {
 	static let byteFormatter: ByteCountFormatter = {
 		let formatter = ByteCountFormatter()
 		formatter.countStyle = .file
-		return formatter
-	}()
-
-	static let abbreviatedRelativeFormatter: RelativeDateTimeFormatter = {
-		let formatter = RelativeDateTimeFormatter()
-		formatter.unitsStyle = .abbreviated
 		return formatter
 	}()
 
@@ -57,6 +106,14 @@ private enum DownloadFormatting {
 		return record.receivedBytes > 0 ? received : ""
 	}
 
+	static func relativeAge(for date: Date, relativeTo now: Date = Date()) -> String {
+		let elapsed = now.timeIntervalSince(date)
+		if elapsed < 45 {
+			return "Just now"
+		}
+		return fullRelativeFormatter.localizedString(for: date, relativeTo: now)
+	}
+
 	static func hoverTimestamp(for record: DownloadRecord, relativeTo now: Date = Date()) -> String {
 		switch record.state {
 		case .inProgress:
@@ -66,11 +123,7 @@ private enum DownloadFormatting {
 			}
 			return bytes.isEmpty ? "Downloading" : bytes
 		case .completed:
-			let elapsed = now.timeIntervalSince(record.updatedAt)
-			if elapsed < 45 {
-				return "Just now"
-			}
-			return fullRelativeFormatter.localizedString(for: record.updatedAt, relativeTo: now)
+			return relativeAge(for: record.updatedAt, relativeTo: now)
 		case .cancelled:
 			return "Cancelled"
 		case .failed:
@@ -78,36 +131,97 @@ private enum DownloadFormatting {
 		}
 	}
 
-	static func statusSummary(for record: DownloadRecord, relativeTo now: Date = Date()) -> String {
-		let bytes = byteSummary(for: record)
+	static func fileKindLabel(for record: DownloadRecord) -> String {
+		let ext = (record.fileName as NSString).pathExtension.lowercased()
+		let mime = record.mimeType.lowercased()
+
+		if ["dmg", "iso", "sparseimage", "sparsebundle"].contains(ext) || mime.contains("diskimage") {
+			return "Disk Image"
+		}
+		if ext == "zip" {
+			return "Zip Archive"
+		}
+		if ["tar", "gz", "tgz", "rar", "7z", "bz2", "xz"].contains(ext)
+			|| mime.contains("gzip")
+			|| mime.contains("x-tar")
+			|| mime.contains("x-rar")
+			|| mime.contains("7z") {
+			return "Archive"
+		}
+		if ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "svg", "tiff", "tif", "bmp"].contains(ext)
+			|| mime.hasPrefix("image/") {
+			return "Image"
+		}
+		if ["mov", "mp4", "m4v", "mkv", "webm", "avi"].contains(ext) || mime.hasPrefix("video/") {
+			return "Movie"
+		}
+		if ["mp3", "wav", "m4a", "flac", "aac", "ogg", "opus"].contains(ext) || mime.hasPrefix("audio/") {
+			return "Audio"
+		}
+		if ext == "pdf" || mime == "application/pdf" {
+			return "PDF"
+		}
+		if ["pkg", "mpkg"].contains(ext) {
+			return "Installer"
+		}
+		if ext == "app" {
+			return "Application"
+		}
+		if ["doc", "docx", "pages", "rtf"].contains(ext) {
+			return "Document"
+		}
+		if ["xls", "xlsx", "csv", "numbers"].contains(ext) {
+			return "Spreadsheet"
+		}
+		if ["ppt", "pptx", "key"].contains(ext) {
+			return "Presentation"
+		}
+		return "Download"
+	}
+
+	static func sourceDomain(for rawURL: String) -> String? {
+		let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty,
+		      let url = URL(string: trimmed),
+		      let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+		      !host.isEmpty else {
+			return nil
+		}
+		let lowered = host.lowercased()
+		return lowered.hasPrefix("www.") ? String(lowered.dropFirst(4)) : lowered
+	}
+
+	static func librarySubtitle(for record: DownloadRecord) -> String {
 		switch record.state {
 		case .inProgress:
+			let bytes = byteSummary(for: record)
 			if record.isPaused {
 				return bytes.isEmpty ? "Paused" : "\(bytes) · Paused"
 			}
 			return bytes.isEmpty ? "Downloading" : bytes
-		case .completed:
-			let elapsed = now.timeIntervalSince(record.updatedAt)
-			let relative = elapsed < 45
-				? "Just now"
-				: abbreviatedRelativeFormatter.localizedString(for: record.updatedAt, relativeTo: now)
-			return bytes.isEmpty ? relative : "\(bytes) · \(relative)"
 		case .cancelled:
 			return "Cancelled"
 		case .failed:
 			return "Failed"
+		case .completed:
+			let kind = fileKindLabel(for: record)
+			if let domain = sourceDomain(for: record.sourceURL) {
+				let normalizedKind = (kind == "Zip Archive") ? "Archive" : kind
+				return "\(normalizedKind) from \(domain)"
+			}
+			return kind
 		}
 	}
 }
 
-private struct FinderDragModifier: ViewModifier {
-	let record: DownloadRecord
+private struct FinderURLDragModifier: ViewModifier {
+	let url: URL?
 
 	@ViewBuilder
 	func body(content: Content) -> some View {
-		if record.finderDragURL != nil {
+		if let url {
 			content.onDrag {
-				SidebarViewModel.finderItemProvider(for: record) ?? NSItemProvider()
+				NSItemProvider(contentsOf: url) ?? NSItemProvider()
 			}
 		} else {
 			content
@@ -128,39 +242,76 @@ struct SidebarDownloadsStackView: View {
 		SidebarAppearance.adaptiveColors(for: activeTheme, systemColorScheme: colorScheme)
 	}
 
-	private var stackItems: [DownloadRecord] {
-		model.snapshot.stackDownloads
+	private var stackItems: [LibraryQuickStackItem] {
+		model.quickStackItems
+	}
+
+	private var scrimBaseColor: NSColor {
+		colors.isDark
+			? NSColor(srgbRed: 0.05, green: 0.05, blue: 0.06, alpha: 1.0)
+			: NSColor(srgbRed: 0.96, green: 0.96, blue: 0.98, alpha: 1.0)
 	}
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: 6) {
-			ForEach(stackItems) { record in
-				DownloadStackCardView(
-					record: record,
+		VStack(alignment: .leading, spacing: 2) {
+			ForEach(stackItems) { item in
+				QuickStackRowView(
+					item: item,
 					colors: colors,
-					onPause: { model.pauseDownload(record.id) },
-					onResume: { model.resumeDownload(record.id) },
-					onCancel: { model.cancelDownload(record.id) },
+					onPause: {
+						if let record = item.downloadRecord {
+							model.pauseDownload(record.id)
+						}
+					},
+					onResume: {
+						if let record = item.downloadRecord {
+							model.resumeDownload(record.id)
+						}
+					},
+					onCancel: {
+						if let record = item.downloadRecord {
+							model.cancelDownload(record.id)
+						}
+					},
 					onOpen: {
-						model.openDownload(record.id)
+						switch item.source {
+						case .download(let record):
+							model.openDownload(record.id)
+						case .localMedia(let media):
+							NSWorkspace.shared.open(media.fileURL)
+						}
 						model.dismissLibraryHoverStack()
 					},
 					onReveal: {
-						model.revealDownload(record.id)
+						switch item.source {
+						case .download(let record):
+							model.revealDownload(record.id)
+						case .localMedia(let media):
+							NSWorkspace.shared.activateFileViewerSelecting([media.fileURL])
+						}
 						model.dismissLibraryHoverStack()
 					},
-					onDismiss: { model.dismissStackDownload(record.id) }
+					onDismiss: {
+						switch item.source {
+						case .download(let record):
+							model.dismissStackDownload(record.id)
+						case .localMedia(let media):
+							model.dismissLocalMediaFromStack(filePath: media.filePath)
+						}
+					}
 				)
 			}
 		}
-		.padding(.horizontal, 10)
-		.padding(.top, 10)
+		.padding(.horizontal, 8)
+		.padding(.top, 26)
 		.padding(.bottom, 6)
+		.frame(maxWidth: .infinity, alignment: .leading)
 		.background(
 			LinearGradient(
-				colors: [
-					Color.clear,
-					Color(nsColor: colors.isDark ? NSColor.black.withAlphaComponent(0.32) : NSColor.white.withAlphaComponent(0.45))
+				stops: [
+					.init(color: Color(nsColor: scrimBaseColor).opacity(0.0), location: 0.0),
+					.init(color: Color(nsColor: scrimBaseColor).opacity(colors.isDark ? 0.82 : 0.78), location: 0.16),
+					.init(color: Color(nsColor: scrimBaseColor).opacity(colors.isDark ? 0.96 : 0.94), location: 1.0)
 				],
 				startPoint: .top,
 				endPoint: .bottom
@@ -171,8 +322,8 @@ struct SidebarDownloadsStackView: View {
 	}
 }
 
-private struct DownloadStackCardView: View {
-	let record: DownloadRecord
+private struct QuickStackRowView: View {
+	let item: LibraryQuickStackItem
 	let colors: BrowserColors
 	let onPause: () -> Void
 	let onResume: () -> Void
@@ -184,36 +335,41 @@ private struct DownloadStackCardView: View {
 	@State private var hovered = false
 
 	private var canOpenOrDrag: Bool {
-		record.finderDragURL != nil
+		item.finderDragURL != nil
 	}
 
-	private var cardFill: Color {
-		if colors.isDark {
-			return Color(nsColor: NSColor(srgbRed: 0.16, green: 0.16, blue: 0.18, alpha: hovered ? 0.96 : 0.90))
+	private var subtitle: String {
+		if let record = item.downloadRecord {
+			return DownloadFormatting.hoverTimestamp(for: record)
 		}
-		return Color(nsColor: NSColor(srgbRed: 0.98, green: 0.98, blue: 0.99, alpha: hovered ? 0.98 : 0.92))
+		return DownloadFormatting.relativeAge(for: item.timestamp)
+	}
+
+	private var fallbackIcon: NSImage {
+		DownloadFileIcon.icon(forPath: item.filePath, fileName: item.fileName)
 	}
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: 5) {
-			HStack(spacing: 9) {
-				Image(nsImage: DownloadFileIcon.icon(for: record))
-					.renderingMode(.original)
-					.resizable()
-					.interpolation(.high)
-					.scaledToFit()
-					.frame(width: 28, height: 28)
-					.accessibilityHidden(true)
+		VStack(alignment: .leading, spacing: 4) {
+			HStack(spacing: 10) {
+				QuickLookThumbnailView(
+					filePath: item.filePath,
+					fallbackIcon: fallbackIcon,
+					size: CGSize(width: 34, height: 30),
+					cornerRadius: 6,
+					fillAspect: false
+				)
+				.frame(width: 34, height: 30)
 
-				VStack(alignment: .leading, spacing: 2) {
-					Text(record.fileName)
-						.font(.system(size: 12, weight: .medium))
+				VStack(alignment: .leading, spacing: 1.5) {
+					Text(item.fileName)
+						.font(.system(size: 12.5, weight: .regular))
 						.foregroundColor(Color(nsColor: colors.text))
 						.lineLimit(1)
-						.truncationMode(.middle)
+						.truncationMode(.tail)
 
-					Text(DownloadFormatting.hoverTimestamp(for: record))
-						.font(.system(size: 10.5))
+					Text(subtitle)
+						.font(.system(size: 11))
 						.foregroundColor(Color(nsColor: colors.secondaryText))
 						.lineLimit(1)
 				}
@@ -225,9 +381,9 @@ private struct DownloadStackCardView: View {
 					}
 				}
 
-				if record.state == .inProgress || hovered {
+				if item.isInProgress || hovered {
 					HStack(spacing: 2) {
-						if record.state == .inProgress {
+						if let record = item.downloadRecord, record.state == .inProgress {
 							Button {
 								if record.isPaused {
 									onResume()
@@ -238,7 +394,7 @@ private struct DownloadStackCardView: View {
 								Image(systemName: record.isPaused ? "play.fill" : "pause.fill")
 									.font(.system(size: 10))
 									.foregroundColor(Color(nsColor: colors.toolbarIcon))
-									.frame(width: 18, height: 18)
+									.frame(width: 20, height: 20)
 							}
 							.buttonStyle(.plain)
 							.help(record.isPaused ? "Resume Download" : "Pause Download")
@@ -248,7 +404,7 @@ private struct DownloadStackCardView: View {
 								Image(systemName: "xmark")
 									.font(.system(size: 9.5, weight: .medium))
 									.foregroundColor(Color(nsColor: colors.closeIcon))
-									.frame(width: 18, height: 18)
+									.frame(width: 20, height: 20)
 							}
 							.buttonStyle(.plain)
 							.help("Cancel Download")
@@ -257,30 +413,30 @@ private struct DownloadStackCardView: View {
 							if canOpenOrDrag {
 								Button(action: onReveal) {
 									Image(systemName: "folder")
-										.font(.system(size: 10.5))
+										.font(.system(size: 11))
 										.foregroundColor(Color(nsColor: colors.toolbarIcon))
-										.frame(width: 18, height: 18)
+										.frame(width: 20, height: 20)
 								}
 								.buttonStyle(.plain)
 								.help("Reveal in Finder")
-								.accessibilityLabel(Text("Reveal \(record.fileName) in Finder"))
+								.accessibilityLabel(Text("Reveal \(item.fileName) in Finder"))
 							}
 
 							Button(action: onDismiss) {
 								Image(systemName: "xmark")
-									.font(.system(size: 9.5, weight: .medium))
+									.font(.system(size: 10, weight: .medium))
 									.foregroundColor(Color(nsColor: colors.closeIcon))
-									.frame(width: 18, height: 18)
+									.frame(width: 20, height: 20)
 							}
 							.buttonStyle(.plain)
 							.help("Dismiss")
-							.accessibilityLabel(Text("Dismiss \(record.fileName)"))
+							.accessibilityLabel(Text("Dismiss \(item.fileName)"))
 						}
 					}
 				}
 			}
 
-			if record.state == .inProgress {
+			if let record = item.downloadRecord, record.state == .inProgress {
 				if let fraction = record.progressFraction {
 					ProgressView(value: fraction, total: 1.0)
 						.progressViewStyle(.linear)
@@ -292,19 +448,15 @@ private struct DownloadStackCardView: View {
 				}
 			}
 		}
-		.padding(.horizontal, 9)
-		.padding(.vertical, 7)
+		.padding(.horizontal, 8)
+		.padding(.vertical, 6)
 		.background(
-			RoundedRectangle(cornerRadius: 10, style: .continuous)
-				.fill(cardFill)
+			RoundedRectangle(cornerRadius: 8, style: .continuous)
+				.fill(hovered ? Color(nsColor: colors.hover) : Color.clear)
 		)
-		.overlay(
-			RoundedRectangle(cornerRadius: 10, style: .continuous)
-				.strokeBorder(Color(nsColor: colors.border), lineWidth: 0.5)
-		)
-		.shadow(color: Color.black.opacity(colors.isDark ? 0.34 : 0.14), radius: 8, x: 0, y: 3)
+		.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 		.onHover { hovered = $0 }
-		.modifier(FinderDragModifier(record: record))
+		.modifier(FinderURLDragModifier(url: item.finderDragURL))
 	}
 }
 
@@ -314,6 +466,8 @@ struct SidebarFullDownloadsView: View {
 	var embedded: Bool = false
 	@Environment(\.colorScheme) private var colorScheme
 	@State private var searchQuery = ""
+	@State private var isFiltering = false
+	@State private var selectedKinds: Set<DownloadKindFilter> = []
 
 	static func groupByDate(
 		_ downloads: [DownloadRecord],
@@ -321,28 +475,16 @@ struct SidebarFullDownloadsView: View {
 		calendar: Calendar = .current
 	) -> [DownloadDateSection] {
 		guard !downloads.isEmpty else { return [] }
-		let referenceDayStart = calendar.startOfDay(for: referenceDate)
-		let yesterdayStart = calendar.date(byAdding: .day, value: -1, to: referenceDayStart)
-		let referenceYear = calendar.component(.year, from: referenceDate)
-
-		let sameYearFormatter = DateFormatter()
-		sameYearFormatter.calendar = calendar
-		sameYearFormatter.timeZone = calendar.timeZone
-		sameYearFormatter.locale = Locale(identifier: "en_US_POSIX")
-		sameYearFormatter.dateFormat = "EEEE, MMM d"
-
-		let priorYearFormatter = DateFormatter()
-		priorYearFormatter.calendar = calendar
-		priorYearFormatter.timeZone = calendar.timeZone
-		priorYearFormatter.locale = Locale(identifier: "en_US_POSIX")
-		priorYearFormatter.dateFormat = "MMM d, yyyy"
-
 		var sections: [DownloadDateSection] = []
-		var indexByDay: [Date: Int] = [:]
+		var indexByBucketID: [String: Int] = [:]
 
 		for record in downloads {
-			let dayStart = calendar.startOfDay(for: record.updatedAt)
-			if let existingIndex = indexByDay[dayStart] {
+			let bucket = LibraryDateBucket.bucket(
+				for: record.updatedAt,
+				relativeTo: referenceDate,
+				calendar: calendar
+			)
+			if let existingIndex = indexByBucketID[bucket.id] {
 				let current = sections[existingIndex]
 				var updated = current.downloads
 				updated.append(record)
@@ -353,22 +495,12 @@ struct SidebarFullDownloadsView: View {
 					downloads: updated
 				)
 			} else {
-				let title: String
-				if dayStart == referenceDayStart {
-					title = "Today"
-				} else if let yesterdayStart, dayStart == yesterdayStart {
-					title = "Yesterday"
-				} else if calendar.component(.year, from: dayStart) == referenceYear {
-					title = sameYearFormatter.string(from: dayStart)
-				} else {
-					title = priorYearFormatter.string(from: dayStart)
-				}
-				indexByDay[dayStart] = sections.count
+				indexByBucketID[bucket.id] = sections.count
 				sections.append(
 					DownloadDateSection(
-						id: dayStart,
-						dayStart: dayStart,
-						title: title,
+						id: bucket.id,
+						dayStart: bucket.sortKey,
+						title: bucket.title,
 						downloads: [record]
 					)
 				)
@@ -376,6 +508,18 @@ struct SidebarFullDownloadsView: View {
 		}
 
 		return sections
+	}
+
+	static func filteredDownloads(
+		_ downloads: [DownloadRecord],
+		matching query: String,
+		kinds: Set<DownloadKindFilter>
+	) -> [DownloadRecord] {
+		let queryFiltered = SidebarViewModel.filteredDownloads(downloads, matching: query)
+		guard !kinds.isEmpty else { return queryFiltered }
+		return queryFiltered.filter { record in
+			kinds.contains { $0.matches(record) }
+		}
 	}
 
 	private var activeTheme: SpaceTheme {
@@ -395,7 +539,7 @@ struct SidebarFullDownloadsView: View {
 	}
 
 	private var filteredDownloads: [DownloadRecord] {
-		SidebarViewModel.filteredDownloads(model.snapshot.downloads, matching: searchQuery)
+		Self.filteredDownloads(model.snapshot.downloads, matching: searchQuery, kinds: selectedKinds)
 	}
 
 	private var dateSections: [DownloadDateSection] {
@@ -406,54 +550,146 @@ struct SidebarFullDownloadsView: View {
 		model.snapshot.downloads.contains { $0.state != .inProgress }
 	}
 
+	private var hasActiveFilters: Bool {
+		!selectedKinds.isEmpty
+	}
+
 	var body: some View {
 		VStack(alignment: .leading, spacing: 10) {
-			HStack(spacing: 8) {
-				HStack(spacing: 6) {
-					Image(systemName: "magnifyingglass")
-						.font(.system(size: 11.5))
-						.foregroundColor(secondaryInk)
-					TextField("Search Downloads…", text: $searchQuery)
-						.textFieldStyle(.plain)
-						.font(.system(size: 12.5))
-						.foregroundColor(primaryInk)
-					if !searchQuery.isEmpty {
-						Button {
-							searchQuery = ""
-						} label: {
-							Image(systemName: "xmark.circle.fill")
-								.font(.system(size: 11.5))
-								.foregroundColor(secondaryInk)
+			if isFiltering {
+				VStack(alignment: .leading, spacing: 12) {
+					HStack {
+						Text("Filter Downloads")
+							.font(.system(size: 14, weight: .semibold))
+							.foregroundColor(primaryInk)
+
+						Spacer()
+
+						Button("Done") {
+							isFiltering = false
 						}
 						.buttonStyle(.plain)
-						.accessibilityLabel(Text("Clear Search"))
+						.font(.system(size: 12, weight: .medium))
+						.foregroundColor(primaryInk)
+						.padding(.horizontal, 12)
+						.padding(.vertical, 6)
+						.background(
+							RoundedRectangle(cornerRadius: 8, style: .continuous)
+								.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.08))
+						)
+					}
+
+					VStack(alignment: .leading, spacing: 6) {
+						Text("File Type")
+							.font(.system(size: 11.5, weight: .semibold))
+							.foregroundColor(secondaryInk)
+
+						ArcWrapLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+							ForEach(DownloadKindFilter.allCases) { kind in
+								let isSelected = selectedKinds.contains(kind)
+								Button {
+									if isSelected {
+										selectedKinds.remove(kind)
+									} else {
+										selectedKinds.insert(kind)
+									}
+								} label: {
+									Text(kind.title)
+										.font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+										.foregroundColor(primaryInk)
+										.padding(.horizontal, 10)
+										.padding(.vertical, 6)
+										.background(
+											RoundedRectangle(cornerRadius: 8, style: .continuous)
+												.fill(
+													isSelected
+														? (embedded ? Color(nsColor: colors.selected) : Color.accentColor.opacity(0.22))
+														: (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06))
+												)
+										)
+								}
+								.buttonStyle(.plain)
+								.focusable(false)
+							}
+						}
+					}
+
+					if hasClearableDownloads || hasActiveFilters {
+						HStack(spacing: 8) {
+							if hasActiveFilters {
+								Button("Reset Filters") {
+									selectedKinds.removeAll()
+								}
+								.buttonStyle(.plain)
+								.font(.system(size: 11.5, weight: .medium))
+								.foregroundColor(secondaryInk)
+							}
+							Spacer()
+							if hasClearableDownloads {
+								Button("Clear Completed") {
+									model.clearCompletedDownloads()
+								}
+								.buttonStyle(.plain)
+								.font(.system(size: 11.5, weight: .medium))
+								.foregroundColor(secondaryInk)
+							}
+						}
 					}
 				}
-				.padding(.horizontal, 9)
-				.padding(.vertical, 6)
-				.background(
-					RoundedRectangle(cornerRadius: 8, style: .continuous)
-						.fill(embedded ? Color(nsColor: colors.location) : Color(nsColor: .controlBackgroundColor))
-				)
-				.overlay(
-					RoundedRectangle(cornerRadius: 8, style: .continuous)
-						.strokeBorder(embedded ? Color(nsColor: colors.border) : Color(nsColor: .separatorColor), lineWidth: 0.5)
-				)
+			} else {
+				HStack(spacing: 8) {
+					HStack(spacing: 6) {
+						Image(systemName: "magnifyingglass")
+							.font(.system(size: 12))
+							.foregroundColor(secondaryInk)
+						TextField("Search Downloads…", text: $searchQuery)
+							.textFieldStyle(.plain)
+							.font(.system(size: 12.5))
+							.foregroundColor(primaryInk)
+						if !searchQuery.isEmpty {
+							Button {
+								searchQuery = ""
+							} label: {
+								Image(systemName: "xmark.circle.fill")
+									.font(.system(size: 11.5))
+									.foregroundColor(secondaryInk)
+							}
+							.buttonStyle(.plain)
+							.accessibilityLabel(Text("Clear Search"))
+						}
+					}
+					.padding(.horizontal, 9)
+					.padding(.vertical, 7)
+					.background(
+						RoundedRectangle(cornerRadius: 9, style: .continuous)
+							.fill(embedded ? Color(nsColor: colors.location) : Color(nsColor: .controlBackgroundColor))
+					)
 
-				Button("Clear") {
-					model.clearCompletedDownloads()
+					Button {
+						isFiltering = true
+					} label: {
+						HStack(spacing: 5) {
+							Image(systemName: "line.3.horizontal.decrease.circle")
+								.font(.system(size: 12.5, weight: .medium))
+							Text("Filter")
+								.font(.system(size: 12.5, weight: .medium))
+						}
+						.foregroundColor(primaryInk)
+						.padding(.horizontal, 10)
+						.padding(.vertical, 7)
+						.background(
+							RoundedRectangle(cornerRadius: 9, style: .continuous)
+								.fill(
+									hasActiveFilters
+										? (embedded ? Color(nsColor: colors.selected) : Color.accentColor.opacity(0.22))
+										: (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06))
+								)
+						)
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.help("Filter Downloads")
 				}
-				.buttonStyle(.plain)
-				.font(.system(size: 11.5, weight: .medium))
-				.foregroundColor(hasClearableDownloads ? secondaryInk : secondaryInk.opacity(0.4))
-				.padding(.horizontal, 8)
-				.padding(.vertical, 5)
-				.background(
-					RoundedRectangle(cornerRadius: 7, style: .continuous)
-						.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.05))
-				)
-				.disabled(!hasClearableDownloads)
-				.help("Clear Completed Downloads")
 			}
 
 			if dateSections.isEmpty {
@@ -472,9 +708,9 @@ struct SidebarFullDownloadsView: View {
 					LazyVStack(alignment: .leading, spacing: 2) {
 						ForEach(Array(dateSections.enumerated()), id: \.element.id) { sectionIndex, section in
 							Text(section.title)
-								.font(.system(size: 11, weight: .semibold))
+								.font(.system(size: 11.5, weight: .semibold))
 								.foregroundColor(secondaryInk)
-								.padding(.horizontal, 8)
+								.padding(.horizontal, 6)
 								.padding(.top, sectionIndex == 0 ? 2 : 12)
 								.padding(.bottom, 4)
 
@@ -502,14 +738,14 @@ struct SidebarFullDownloadsView: View {
 				.frame(minHeight: 160)
 			}
 		}
-		.padding(.horizontal, 12)
-		.padding(.top, embedded ? 12 : 12)
-		.padding(.bottom, 12)
+		.padding(12)
 		.frame(width: embedded ? nil : 340)
 		.frame(maxWidth: embedded ? .infinity : nil, maxHeight: embedded ? .infinity : nil)
 		.id(model.snapshot.activeProfile?.id)
 		.onValueChange(of: model.snapshot.activeProfile?.id) { _ in
 			searchQuery = ""
+			selectedKinds.removeAll()
+			isFiltering = false
 		}
 	}
 }
@@ -546,25 +782,27 @@ private struct FullDownloadRowView: View {
 	var body: some View {
 		VStack(alignment: .leading, spacing: 5) {
 			HStack(spacing: 10) {
-				Image(nsImage: DownloadFileIcon.icon(for: record))
-					.renderingMode(.original)
-					.resizable()
-					.interpolation(.high)
-					.scaledToFit()
-					.frame(width: 26, height: 26)
-					.accessibilityHidden(true)
+				QuickLookThumbnailView(
+					filePath: record.targetPath,
+					fallbackIcon: DownloadFileIcon.icon(for: record),
+					size: CGSize(width: 30, height: 30),
+					cornerRadius: 5,
+					fillAspect: false
+				)
+				.frame(width: 30, height: 30)
 
 				VStack(alignment: .leading, spacing: 2) {
 					Text(record.fileName)
 						.font(.system(size: 12.5, weight: .medium))
 						.foregroundColor(primaryInk)
 						.lineLimit(1)
-						.truncationMode(.middle)
+						.truncationMode(.tail)
 
-					Text(DownloadFormatting.statusSummary(for: record))
-						.font(.system(size: 10.5))
+					Text(DownloadFormatting.librarySubtitle(for: record))
+						.font(.system(size: 11))
 						.foregroundColor(secondaryInk)
 						.lineLimit(1)
+						.truncationMode(.tail)
 				}
 				.frame(maxWidth: .infinity, alignment: .leading)
 				.contentShape(Rectangle())
@@ -574,63 +812,56 @@ private struct FullDownloadRowView: View {
 					}
 				}
 
-				HStack(spacing: 4) {
-					if record.state == .inProgress {
-						Button {
-							if record.isPaused {
-								onResume()
-							} else {
-								onPause()
-							}
-						} label: {
-							Image(systemName: record.isPaused ? "play.circle" : "pause.circle")
-								.font(.system(size: 13))
-								.foregroundColor(primaryInk)
-						}
-						.buttonStyle(.borderless)
-						.help(record.isPaused ? "Resume Download" : "Pause Download")
-						.accessibilityLabel(Text(record.isPaused ? "Resume \(record.fileName)" : "Pause \(record.fileName)"))
-
-						Button(action: onCancel) {
-							Image(systemName: "xmark.circle")
-								.font(.system(size: 13))
-								.foregroundColor(secondaryInk)
-						}
-						.buttonStyle(.borderless)
-						.help("Cancel Download")
-						.accessibilityLabel(Text("Cancel \(record.fileName)"))
-					} else {
-						if canOpenOrDrag {
-							Button(action: onOpen) {
-								Image(systemName: "arrow.up.forward.app")
-									.font(.system(size: 12.5))
+				if record.state == .inProgress || hovered {
+					HStack(spacing: 4) {
+						if record.state == .inProgress {
+							Button {
+								if record.isPaused {
+									onResume()
+								} else {
+									onPause()
+								}
+							} label: {
+								Image(systemName: record.isPaused ? "play.circle" : "pause.circle")
+									.font(.system(size: 13))
 									.foregroundColor(primaryInk)
 							}
 							.buttonStyle(.borderless)
-							.help("Open File")
-							.accessibilityLabel(Text("Open \(record.fileName)"))
-						}
-						if fileExists {
-							Button(action: onReveal) {
-								Image(systemName: "folder")
-									.font(.system(size: 12))
+							.help(record.isPaused ? "Resume Download" : "Pause Download")
+							.accessibilityLabel(Text(record.isPaused ? "Resume \(record.fileName)" : "Pause \(record.fileName)"))
+
+							Button(action: onCancel) {
+								Image(systemName: "xmark.circle")
+									.font(.system(size: 13))
 									.foregroundColor(secondaryInk)
 							}
 							.buttonStyle(.borderless)
-							.help("Reveal in Finder")
-							.accessibilityLabel(Text("Reveal \(record.fileName) in Finder"))
+							.help("Cancel Download")
+							.accessibilityLabel(Text("Cancel \(record.fileName)"))
+						} else {
+							if fileExists {
+								Button(action: onReveal) {
+									Image(systemName: "folder")
+										.font(.system(size: 12.5))
+										.foregroundColor(secondaryInk)
+										.frame(width: 22, height: 22)
+								}
+								.buttonStyle(.plain)
+								.help("Reveal in Finder")
+								.accessibilityLabel(Text("Reveal \(record.fileName) in Finder"))
+							}
+
+							Button(action: onRemove) {
+								Image(systemName: "trash")
+									.font(.system(size: 12.5))
+									.foregroundColor(secondaryInk)
+									.frame(width: 22, height: 22)
+							}
+							.buttonStyle(.plain)
+							.help("Remove Download")
+							.accessibilityLabel(Text("Remove \(record.fileName)"))
 						}
 					}
-
-					Button(action: onRemove) {
-						Image(systemName: "trash")
-							.font(.system(size: 12))
-							.foregroundColor(secondaryInk)
-							.opacity(hovered ? 1.0 : 0.55)
-					}
-					.buttonStyle(.borderless)
-					.help("Remove Download")
-					.accessibilityLabel(Text("Remove \(record.fileName)"))
 				}
 			}
 
@@ -649,10 +880,11 @@ private struct FullDownloadRowView: View {
 		.padding(.horizontal, 8)
 		.padding(.vertical, 6)
 		.background(
-			RoundedRectangle(cornerRadius: 8, style: .continuous)
+			RoundedRectangle(cornerRadius: 10, style: .continuous)
 				.fill(hovered ? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)) : Color.clear)
 		)
+		.contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 		.onHover { hovered = $0 }
-		.modifier(FinderDragModifier(record: record))
+		.modifier(FinderURLDragModifier(url: record.finderDragURL))
 	}
 }

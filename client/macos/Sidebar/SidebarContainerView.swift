@@ -72,6 +72,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	private var hideTimer: Timer?
 	private var presented = true
 	var isPointInAuxiliaryOverlay: ((NSPoint) -> Bool)?
+	var onLeftEdgePointerChanged: ((NSPoint?, Bool) -> Void)?
 	private var pointerInsideSidebar: Bool?
 
 	var isSpaceHeaderDropBandVisible: Bool {
@@ -199,10 +200,11 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	}
 
 	private func updateAppearance() {
-		// Docked content reveals the window's shared backdrop; floating
-		// content uses translucent within-window glass with the same Space tint.
-		surface.isHidden = presentation.pinned
-		shade.isHidden = presentation.pinned
+		// Docked content (pinned sidebar or open Library) reveals the window's shared backdrop;
+		// floating content uses translucent within-window glass with the same Space tint.
+		let usesDockedSurface = presentation.effectiveStageDocked
+		surface.isHidden = usesDockedSurface
+		shade.isHidden = usesDockedSurface
 		let targetEffectAppearance = BrowserAppearance.visualEffectAppearance(for: activeTheme)
 		if surface.appearance?.name != targetEffectAppearance?.name {
 			surface.appearance = targetEffectAppearance
@@ -215,12 +217,13 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	}
 
 	private func syncFloatingBorderAndShadow(for theme: SpaceTheme) {
+		let usesDockedSurface = presentation.effectiveStageDocked
 		let usesLightInk = BrowserAppearance.usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
 		let colors = BrowserColors(isDark: usesLightInk)
 		shade.layer?.borderColor = colors.border.cgColor
-		shade.layer?.borderWidth = presentation.pinned ? 0 : 0.5
+		shade.layer?.borderWidth = usesDockedSurface ? 0 : 0.5
 		layer?.borderWidth = 0
-		layer?.shadowOpacity = presentation.pinned ? 0 : colors.floatingShadowOpacity
+		layer?.shadowOpacity = usesDockedSurface ? 0 : colors.floatingShadowOpacity
 		updateSpaceHeaderDropBandColor()
 	}
 
@@ -731,7 +734,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			height: Self.trafficLightHostHeight
 		)
 		resizeHandle.frame = NSRect(x: bounds.width - 4, y: 0, width: 8, height: bounds.height)
-		layer?.shadowPath = presentation.pinned
+		layer?.shadowPath = presentation.effectiveStageDocked
 			? nil
 			: CGPath(
 				roundedRect: bounds,
@@ -742,15 +745,18 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	}
 
 	func apply(_ state: SidebarPresentation, animated: Bool) {
-		let floatingTransition = !presentation.pinned && !state.pinned
+		let floatingTransition = !presentation.effectiveStageDocked && !state.effectiveStageDocked
 		if presentation.pinned != state.pinned {
 			pointer.reset()
 			pointerInsideSidebar = nil
 		}
-		let pinnedChanged = presentation.pinned != state.pinned
+		let surfaceModeChanged = presentation.effectiveStageDocked != state.effectiveStageDocked
 		presentation = state
+		if model.isSidebarPinned != state.pinned {
+			model.isSidebarPinned = state.pinned
+		}
 		resizeHandle.isHidden = state.libraryPresented
-		if state.pinned {
+		if state.effectiveStageDocked {
 			layer?.cornerRadius = 0
 			layer?.borderWidth = 0
 			layer?.shadowOpacity = 0
@@ -768,7 +774,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 				transform: nil
 			)
 		}
-		if pinnedChanged {
+		if surfaceModeChanged {
 			needsLayout = true
 		}
 		updateAppearance()
@@ -780,6 +786,9 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			slide(animated: animated, floating: floatingTransition)
 		} else {
 			trafficLightHost.setSidebarPresented(presented)
+		}
+		if state.pinned || state.libraryPresented || state.visible {
+			onLeftEdgePointerChanged?(nil, false)
 		}
 		if state.pinned || state.interacting || state.editingInlineURLBar || state.libraryPresented || !state.hasActiveTab || !state.visible {
 			hideTimer?.invalidate()
@@ -850,6 +859,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	override func mouseExited(with event: NSEvent) {
 		pointer.reset()
 		pointerInsideSidebar = false
+		onLeftEdgePointerChanged?(nil, false)
 		if !isMouseInsideSidebar() {
 			scheduleHide()
 		}
@@ -886,7 +896,13 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		pointerInsideSidebar = inside
 		let reveal = pointer.shouldReveal(x: point.x, timestamp: event.timestamp)
 
-		if presentation.pinned { return }
+		if presentation.pinned {
+			onLeftEdgePointerChanged?(nil, false)
+			return
+		}
+
+		let nearLeftEdge = !presentation.libraryPresented && !presentation.visible && point.x >= 0 && point.x <= 64
+		onLeftEdgePointerChanged?(nearLeftEdge ? point : nil, nearLeftEdge)
 
 		if inside {
 			hideTimer?.invalidate()

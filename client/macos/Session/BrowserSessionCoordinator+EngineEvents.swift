@@ -539,6 +539,7 @@ extension BrowserSessionCoordinator {
 		let targetPath = dl.target_path.map { String(cString: $0) } ?? ""
 		let mimeType = dl.mime_type.map { String(cString: $0) } ?? ""
 		let rawFileName = dl.file_name.map { String(cString: $0) } ?? ""
+		let rawSourceURL = event.url.map { String(cString: $0) } ?? ""
 		let mappedState: DownloadState
 		switch dl.state {
 		case RI_DOWNLOAD_IN_PROGRESS:
@@ -580,6 +581,8 @@ extension BrowserSessionCoordinator {
 			resolvedFileName = "Download"
 		}
 
+		let resolvedSourceURL = !rawSourceURL.isEmpty ? rawSourceURL : (existingRecord?.sourceURL ?? "")
+
 		let record = DownloadRecord(
 			id: existingID ?? UUID(),
 			sdkDownloadID: dl.download_id,
@@ -587,6 +590,7 @@ extension BrowserSessionCoordinator {
 			fileName: resolvedFileName,
 			targetPath: targetPath,
 			mimeType: mimeType,
+			sourceURL: resolvedSourceURL,
 			receivedBytes: max(0, dl.received_bytes),
 			totalBytes: dl.total_bytes,
 			state: mappedState,
@@ -616,7 +620,9 @@ extension BrowserSessionCoordinator {
 			if existingRecord.state != mappedState || existingRecord.isPaused != isPaused {
 				return true
 			}
-			if existingRecord.targetPath != targetPath || existingRecord.fileName != resolvedFileName {
+			if existingRecord.targetPath != targetPath
+				|| existingRecord.fileName != resolvedFileName
+				|| existingRecord.sourceURL != resolvedSourceURL {
 				return true
 			}
 			if existingRecord.totalBytes <= 0 && dl.total_bytes > 0 {

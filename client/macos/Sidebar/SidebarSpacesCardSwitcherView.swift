@@ -1,91 +1,182 @@
 import AppKit
 import SwiftUI
 
+enum SpaceCardDisplayRow: Identifiable {
+	case single(SidebarTreeNode)
+	case splitGroup(groupID: UUID, nodes: [SidebarTreeNode])
+
+	var id: String {
+		switch self {
+		case .single(let node):
+			return "single:\(node.id.uuidString)"
+		case .splitGroup(let groupID, _):
+			return "split:\(groupID.uuidString)"
+		}
+	}
+
+	static func buildRows(from flattenedNodes: [SidebarTreeNode]) -> [SpaceCardDisplayRow] {
+		var rows: [SpaceCardDisplayRow] = []
+		var consumedSplitGroups: Set<UUID> = []
+
+		for node in flattenedNodes {
+			if node.kind == .tab, let groupID = node.splitGroupID {
+				guard !consumedSplitGroups.contains(groupID) else { continue }
+				let groupMembers = flattenedNodes
+					.filter { $0.kind == .tab && $0.splitGroupID == groupID }
+					.sorted { ($0.splitOrder ?? 0) < ($1.splitOrder ?? 0) }
+				consumedSplitGroups.insert(groupID)
+				if groupMembers.count >= 2 {
+					rows.append(.splitGroup(groupID: groupID, nodes: groupMembers))
+				} else if let first = groupMembers.first {
+					rows.append(.single(first))
+				}
+			} else {
+				rows.append(.single(node))
+			}
+		}
+		return rows
+	}
+}
+
 struct SidebarSpacesCardSwitcherView: View {
+	static let cardWidth: CGFloat = 236
+	static let cardSpacing: CGFloat = 14
+	static var cardStride: CGFloat { cardWidth + cardSpacing }
+
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
 	@Environment(\.colorScheme) private var colorScheme
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-	private var activeTheme: SpaceTheme {
-		model.previewedTheme ?? model.snapshot.activeTheme
-	}
-
-	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: activeTheme, systemColorScheme: colorScheme)
-	}
+	@State private var orderedSpaceIDs: [UUID] = []
+	@State private var draggedSpaceID: UUID?
+	@State private var dragBaseTranslationX: CGFloat = 0
+	@State private var dragCurrentOffsetX: CGFloat = 0
 
 	private var previews: [SpaceCardPreviewData] {
 		model.spaceCardPreviews()
 	}
 
-	private var hasMultipleProfiles: Bool {
-		model.snapshot.profiles.count > 1
+	private var displayedPreviews: [SpaceCardPreviewData] {
+		let byID = Dictionary(uniqueKeysWithValues: previews.map { ($0.id, $0) })
+		guard !orderedSpaceIDs.isEmpty else { return previews }
+		var ordered: [SpaceCardPreviewData] = []
+		var seen: Set<UUID> = []
+		for id in orderedSpaceIDs {
+			if let preview = byID[id] {
+				ordered.append(preview)
+				seen.insert(id)
+			}
+		}
+		for preview in previews where !seen.contains(preview.id) {
+			ordered.append(preview)
+		}
+		return ordered
 	}
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: 10) {
-			HStack(spacing: 8) {
-				Text("Spaces")
-					.font(.system(size: 13.5, weight: .semibold))
-					.foregroundColor(Color(nsColor: colors.text))
-
-				Text("\(previews.count)")
-					.font(.system(size: 11, weight: .medium))
-					.monospacedDigit()
-					.foregroundColor(Color(nsColor: colors.secondaryText))
-					.padding(.horizontal, 6)
-					.padding(.vertical, 1.5)
-					.background(
-						Capsule()
-							.fill(Color(nsColor: colors.hover))
-					)
-
-				Spacer(minLength: 4)
-
-				Button {
-					isPresented = false
-					model.beginCreateSpace()
-				} label: {
-					HStack(spacing: 4) {
-						Image(systemName: "plus")
-							.font(.system(size: 10.5, weight: .semibold))
-						Text("New Space")
-							.font(.system(size: 11.5, weight: .medium))
+		let currentPreviews = displayedPreviews
+		GeometryReader { geometry in
+			ScrollView(.horizontal, showsIndicators: true) {
+				HStack(alignment: .top, spacing: Self.cardSpacing) {
+					ForEach(currentPreviews) { preview in
+						let isBeingDragged = draggedSpaceID == preview.id
+						SpaceCardColumnView(
+							preview: preview,
+							model: model,
+							isPresented: $isPresented,
+							isDraggingCard: isBeingDragged,
+							onDragChanged: { translationX in
+								handleCardDragChanged(spaceID: preview.id, translationX: translationX)
+							},
+							onDragEnded: {
+								handleCardDragEnded()
+							}
+						)
+						.frame(
+							width: Self.cardWidth,
+							height: max(240, geometry.size.height - 34)
+						)
+						.offset(x: isBeingDragged ? dragCurrentOffsetX : 0)
+						.scaleEffect(isBeingDragged ? 1.015 : 1.0)
+						.zIndex(isBeingDragged ? 20 : 0)
 					}
-					.foregroundColor(Color(nsColor: colors.text))
-					.padding(.horizontal, 9)
-					.padding(.vertical, 5)
-					.background(
-						RoundedRectangle(cornerRadius: 7, style: .continuous)
-							.fill(Color(nsColor: colors.hover))
-					)
 				}
-				.buttonStyle(.plain)
-				.focusable(false)
-				.help("Create New Space")
+				.padding(.horizontal, 14)
+				.padding(.top, 20)
+				.padding(.bottom, 14)
 			}
-			.padding(.horizontal, 12)
-			.padding(.top, 12)
+			.coordinateSpace(name: "spaces-carousel")
+		}
+		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+		.onAppear {
+			if draggedSpaceID == nil {
+				orderedSpaceIDs = previews.map(\.id)
+			}
+		}
+		.onValueChange(of: previews.map(\.id)) { newIDs in
+			if draggedSpaceID == nil {
+				orderedSpaceIDs = newIDs
+			}
+		}
+	}
 
-			GeometryReader { geometry in
-				ScrollView(.horizontal, showsIndicators: true) {
-					HStack(alignment: .top, spacing: 12) {
-						ForEach(previews) { preview in
-							SpaceCardColumnView(
-								preview: preview,
-								model: model,
-								isPresented: $isPresented,
-								showsProfileName: hasMultipleProfiles
-							)
-							.frame(width: 212, height: max(220, geometry.size.height - 14))
-						}
+	private func handleCardDragChanged(spaceID: UUID, translationX: CGFloat) {
+		if draggedSpaceID == nil {
+			orderedSpaceIDs = previews.map(\.id)
+			draggedSpaceID = spaceID
+			dragBaseTranslationX = 0
+		}
+		guard draggedSpaceID == spaceID,
+		      let currentIndex = orderedSpaceIDs.firstIndex(of: spaceID) else {
+			return
+		}
+		let relativeOffset = translationX - dragBaseTranslationX
+		let rawStep = Int((relativeOffset / Self.cardStride).rounded())
+		if rawStep != 0 {
+			let targetIndex = max(0, min(orderedSpaceIDs.count - 1, currentIndex + rawStep))
+			if targetIndex != currentIndex {
+				let actualStep = targetIndex - currentIndex
+				let applyReorder = {
+					var updated = orderedSpaceIDs
+					let moved = updated.remove(at: currentIndex)
+					updated.insert(moved, at: targetIndex)
+					orderedSpaceIDs = updated
+				}
+				if reduceMotion {
+					applyReorder()
+				} else {
+					withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+						applyReorder()
 					}
-					.padding(.horizontal, 12)
-					.padding(.bottom, 12)
+				}
+				dragBaseTranslationX += CGFloat(actualStep) * Self.cardStride
+				if model.snapshot.hapticFeedbackOnReorder {
+					model.performHapticFeedback()
 				}
 			}
 		}
-		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+		dragCurrentOffsetX = translationX - dragBaseTranslationX
+	}
+
+	private func handleCardDragEnded() {
+		let finalOrder = orderedSpaceIDs
+		let originalOrder = previews.map(\.id)
+		let finish = {
+			draggedSpaceID = nil
+			dragBaseTranslationX = 0
+			dragCurrentOffsetX = 0
+		}
+		if reduceMotion {
+			finish()
+		} else {
+			withAnimation(.spring(response: 0.22, dampingFraction: 0.88)) {
+				finish()
+			}
+		}
+		if !finalOrder.isEmpty && finalOrder != originalOrder {
+			model.reorderSpaces(finalOrder)
+		}
 	}
 }
 
@@ -93,7 +184,9 @@ private struct SpaceCardColumnView: View {
 	let preview: SpaceCardPreviewData
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
-	let showsProfileName: Bool
+	let isDraggingCard: Bool
+	let onDragChanged: (CGFloat) -> Void
+	let onDragEnded: () -> Void
 
 	@Environment(\.colorScheme) private var colorScheme
 	@State private var hovered = false
@@ -106,6 +199,10 @@ private struct SpaceCardColumnView: View {
 	@State private var showingThemePicker = false
 	@State private var draftTheme: SpaceTheme = .default
 	@State private var suppressThemeCommit = false
+	@State private var clearHovered = false
+	@State private var themeButtonHovered = false
+	@State private var dragHandleHovered = false
+	@State private var hasPushedHandCursor = false
 
 	private var space: SidebarSpaceItem {
 		preview.space
@@ -125,12 +222,12 @@ private struct SpaceCardColumnView: View {
 		SidebarAppearance.adaptiveColors(for: displayedTheme, systemColorScheme: colorScheme)
 	}
 
-	private var flattenedPinned: [SidebarTreeNode] {
-		Self.flattenNodes(preview.pinnedNodes)
+	private var pinnedRows: [SpaceCardDisplayRow] {
+		SpaceCardDisplayRow.buildRows(from: Self.flattenNodes(preview.pinnedNodes))
 	}
 
-	private var flattenedToday: [SidebarTreeNode] {
-		Self.flattenNodes(preview.todayNodes)
+	private var todayRows: [SpaceCardDisplayRow] {
+		SpaceCardDisplayRow.buildRows(from: Self.flattenNodes(preview.todayNodes))
 	}
 
 	private static func flattenNodes(_ nodes: [SidebarTreeNode]) -> [SidebarTreeNode] {
@@ -144,80 +241,88 @@ private struct SpaceCardColumnView: View {
 		return result
 	}
 
+	private var profilePillFill: Color {
+		cardColors.isDark
+			? Color.white.opacity(0.11)
+			: Color.black.opacity(0.08)
+	}
+
 	var body: some View {
 		let exportTargets = model.sameProfileOtherSpaces(for: space.id)
 		VStack(alignment: .leading, spacing: 0) {
-			headerView(exportTargets: exportTargets)
+			headerView
 
 			ScrollView(.vertical, showsIndicators: false) {
 				VStack(alignment: .leading, spacing: 2) {
-					if !flattenedPinned.isEmpty {
-						ForEach(flattenedPinned) { node in
-							SpaceCardNodeRow(
-								node: node,
-								isActive: node.id == preview.activeItemID,
-								colors: cardColors,
-								onSelect: {
-									handleNodeTap(node)
-								}
-							)
+					if !pinnedRows.isEmpty {
+						ForEach(pinnedRows) { row in
+							rowView(row)
 						}
 					}
 
-					if !flattenedPinned.isEmpty || !flattenedToday.isEmpty {
-						Rectangle()
-							.fill(Color(nsColor: cardColors.border).opacity(0.85))
-							.frame(height: 1)
-							.padding(.horizontal, 8)
-							.padding(.vertical, 6)
-					}
+					if !todayRows.isEmpty {
+						HStack(spacing: 8) {
+							Rectangle()
+								.fill(Color(nsColor: cardColors.border).opacity(0.85))
+								.frame(height: 1)
 
-					if !flattenedToday.isEmpty {
-						ForEach(flattenedToday) { node in
-							SpaceCardNodeRow(
-								node: node,
-								isActive: node.id == preview.activeItemID,
-								colors: cardColors,
-								onSelect: {
-									handleNodeTap(node)
+							Button {
+								model.clearTodayTabs(inSpace: space.id)
+							} label: {
+								HStack(spacing: 3) {
+									Image(systemName: "arrow.down")
+										.font(.system(size: 9.5, weight: .semibold))
+									Text("Clear")
+										.font(.system(size: 11, weight: .semibold))
 								}
-							)
+								.foregroundColor(Color(nsColor: clearHovered ? cardColors.text : cardColors.secondaryText))
+								.padding(.horizontal, 4)
+								.padding(.vertical, 2)
+								.background(
+									RoundedRectangle(cornerRadius: 5, style: .continuous)
+										.fill(clearHovered ? Color(nsColor: cardColors.hover) : Color.clear)
+								)
+							}
+							.buttonStyle(.plain)
+							.focusable(false)
+							.onHover { clearHovered = $0 }
+							.help("Clear Today Tabs in \(space.name)")
 						}
-					}
+						.padding(.horizontal, 8)
+						.padding(.vertical, 5)
 
-					if flattenedPinned.isEmpty && flattenedToday.isEmpty {
-						Text("No open tabs")
-							.font(.system(size: 11.5))
-							.foregroundColor(Color(nsColor: cardColors.secondaryText))
-							.frame(maxWidth: .infinity, alignment: .center)
-							.padding(.top, 36)
+						ForEach(todayRows) { row in
+							rowView(row)
+						}
 					}
 				}
 				.padding(.horizontal, 6)
-				.padding(.bottom, 10)
+				.padding(.bottom, 8)
 			}
 			.frame(maxWidth: .infinity, maxHeight: .infinity)
+
+			footerView(exportTargets: exportTargets)
 		}
 		.background(SpaceThemeCardBackground(theme: displayedTheme, colorScheme: colorScheme))
-		.clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+		.clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 		.overlay(
-			RoundedRectangle(cornerRadius: 12, style: .continuous)
+			RoundedRectangle(cornerRadius: 14, style: .continuous)
 				.strokeBorder(
-					space.isActive
+					isDraggingCard
 						? Color(nsColor: cardColors.text).opacity(0.45)
-						: Color(nsColor: cardColors.border).opacity(hovered ? 0.95 : 0.65),
-					lineWidth: space.isActive ? 1.5 : 0.75
+						: Color(nsColor: cardColors.border).opacity(hovered ? 0.85 : 0.45),
+					lineWidth: isDraggingCard ? 1.5 : 0.75
 				)
 		)
 		.shadow(
-			color: Color.black.opacity(cardColors.isDark ? 0.30 : 0.12),
-			radius: hovered ? 8 : 5,
+			color: Color.black.opacity(isDraggingCard ? 0.42 : (cardColors.isDark ? 0.28 : 0.12)),
+			radius: isDraggingCard ? 16 : (hovered ? 8 : 5),
 			x: 0,
-			y: 2
+			y: isDraggingCard ? 6 : 2
 		)
-		.contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+		.contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 		.onTapGesture {
-			guard !isRenaming else { return }
+			guard !isRenaming && !isDraggingCard else { return }
 			model.selectSpace(space.id)
 			isPresented = false
 		}
@@ -280,51 +385,160 @@ private struct SpaceCardColumnView: View {
 	}
 
 	@ViewBuilder
-	private func headerView(exportTargets: [SidebarSpaceItem]) -> some View {
+	private var headerView: some View {
 		HStack(spacing: 6) {
 			if !space.iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-				SidebarSpaceIconView(
-					iconName: space.iconName,
-					size: 12.5,
-					weight: .semibold,
-					color: Color(nsColor: cardColors.text)
-				)
-				.frame(width: 16, height: 16)
+				Button {
+					draftIcon = space.iconName
+					showingIconPicker = true
+				} label: {
+					SidebarSpaceIconView(
+						iconName: space.iconName,
+						size: 13.5,
+						weight: .semibold,
+						color: Color(nsColor: cardColors.text)
+					)
+					.frame(width: 18, height: 18)
+				}
+				.buttonStyle(.plain)
+				.focusable(false)
+				.help("Change Space Icon")
 			}
 
-			VStack(alignment: .leading, spacing: 1) {
-				if isRenaming {
-					TextField("Space Name", text: $renameDraft)
-						.textFieldStyle(.plain)
-						.font(.system(size: 12.5, weight: .semibold))
-						.foregroundColor(Color(nsColor: cardColors.text))
-						.focused($renameFocused)
-						.onSubmit { commitRename() }
-						.onExitCommand {
-							isRenaming = false
-							renameFocused = false
+			if isRenaming {
+				TextField("Space Name", text: $renameDraft)
+					.textFieldStyle(.plain)
+					.font(.system(size: 13, weight: .semibold))
+					.foregroundColor(Color(nsColor: cardColors.text))
+					.focused($renameFocused)
+					.onSubmit { commitRename() }
+					.onExitCommand {
+						isRenaming = false
+						renameFocused = false
+					}
+					.onValueChange(of: renameFocused) { focused in
+						if !focused && isRenaming {
+							commitRename()
 						}
-						.onValueChange(of: renameFocused) { focused in
-							if !focused && isRenaming {
-								commitRename()
+					}
+			} else {
+				Text(space.name)
+					.font(.system(size: 13, weight: .semibold))
+					.foregroundColor(Color(nsColor: cardColors.text))
+					.lineLimit(1)
+					.truncationMode(.tail)
+			}
+
+			Spacer(minLength: 4)
+
+			Menu {
+				ForEach(model.snapshot.profiles) { profile in
+					Toggle(
+						isOn: Binding(
+							get: { profile.id == space.profileID },
+							set: { _ in
+								if profile.id != space.profileID {
+									model.reassignSpaceProfile(space.id, to: profile.id)
+								}
 							}
-						}
-				} else {
-					Text(space.name)
-						.font(.system(size: 12.5, weight: .semibold))
-						.foregroundColor(Color(nsColor: cardColors.text))
+						)
+					) {
+						Text(profile.name)
+					}
+				}
+				Divider()
+				Button("New Profile…") {
+					model.requestCreateProfile(assigningToSpaceID: space.id)
+				}
+			} label: {
+				HStack(spacing: 4) {
+					Image(systemName: "face.smiling")
+						.font(.system(size: 11, weight: .medium))
+					Text(space.profileName)
+						.font(.system(size: 11, weight: .medium))
 						.lineLimit(1)
 						.truncationMode(.tail)
 				}
-
-				if showsProfileName {
-					Text(space.profileName)
-						.font(.system(size: 10))
-						.foregroundColor(Color(nsColor: cardColors.secondaryText))
-						.lineLimit(1)
-				}
+				.foregroundColor(Color(nsColor: cardColors.secondaryText))
+				.padding(.horizontal, 7)
+				.padding(.vertical, 3.5)
+				.background(
+					Capsule()
+						.fill(profilePillFill)
+				)
 			}
-			.frame(maxWidth: .infinity, alignment: .leading)
+			.menuStyle(.borderlessButton)
+			.menuIndicator(.hidden)
+			.fixedSize(horizontal: true, vertical: false)
+			.frame(maxWidth: 96)
+			.help("Profile: \(space.profileName)")
+
+			Button {
+				suppressThemeCommit = false
+				draftTheme = space.theme
+				showingThemePicker = true
+			} label: {
+				Image(systemName: "paintbrush.pointed")
+					.font(.system(size: 12.5, weight: .medium))
+					.foregroundColor(Color(nsColor: themeButtonHovered || showingThemePicker ? cardColors.text : cardColors.secondaryText))
+					.frame(width: 24, height: 24)
+					.background(
+						RoundedRectangle(cornerRadius: 6, style: .continuous)
+							.fill(themeButtonHovered || showingThemePicker ? Color(nsColor: cardColors.hover) : Color.clear)
+					)
+			}
+			.buttonStyle(.plain)
+			.focusable(false)
+			.onHover { themeButtonHovered = $0 }
+			.help("Edit Theme Color")
+			.accessibilityLabel(Text("Edit Theme Color for \(space.name)"))
+		}
+		.padding(.horizontal, 12)
+		.padding(.top, 12)
+		.padding(.bottom, 8)
+	}
+
+	@ViewBuilder
+	private func footerView(exportTargets: [SidebarSpaceItem]) -> some View {
+		HStack {
+			Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
+				.font(.system(size: 13, weight: .medium))
+				.foregroundColor(Color(nsColor: dragHandleHovered || isDraggingCard ? cardColors.text : cardColors.secondaryText))
+				.frame(width: 24, height: 24)
+				.background(
+					RoundedRectangle(cornerRadius: 6, style: .continuous)
+						.fill(dragHandleHovered || isDraggingCard ? Color(nsColor: cardColors.hover) : Color.clear)
+				)
+				.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+				.onHover { inside in
+					dragHandleHovered = inside
+					if inside && !hasPushedHandCursor {
+						NSCursor.openHand.push()
+						hasPushedHandCursor = true
+					} else if !inside && hasPushedHandCursor {
+						NSCursor.pop()
+						hasPushedHandCursor = false
+					}
+				}
+				.onDisappear {
+					if hasPushedHandCursor {
+						NSCursor.pop()
+						hasPushedHandCursor = false
+					}
+				}
+				.gesture(
+					DragGesture(minimumDistance: 3, coordinateSpace: .named("spaces-carousel"))
+						.onChanged { value in
+							onDragChanged(value.translation.width)
+						}
+						.onEnded { _ in
+							onDragEnded()
+						}
+				)
+				.help("Drag to Reorder Space")
+				.accessibilityLabel(Text("Drag to Reorder \(space.name)"))
+
+			Spacer()
 
 			SpaceMenuOptionsButton(
 				spaceID: space.id,
@@ -340,11 +554,31 @@ private struct SpaceCardColumnView: View {
 				actions: menuActions()
 			)
 			.frame(width: 24, height: 22)
-			.opacity((hovered || isMenuOpen || showingIconPicker || showingThemePicker) ? 1.0 : 0.65)
 		}
 		.padding(.horizontal, 10)
-		.padding(.top, 10)
-		.padding(.bottom, 8)
+		.padding(.vertical, 8)
+	}
+
+	@ViewBuilder
+	private func rowView(_ row: SpaceCardDisplayRow) -> some View {
+		switch row {
+		case .single(let node):
+			SpaceCardNodeRow(
+				node: node,
+				isActive: node.id == preview.activeItemID,
+				colors: cardColors,
+				onSelect: { handleNodeTap(node) },
+				onClose: node.kind == .tab ? { model.closeItem(id: node.id) } : nil
+			)
+		case .splitGroup(_, let nodes):
+			SpaceCardSplitRow(
+				nodes: nodes,
+				activeItemID: preview.activeItemID,
+				colors: cardColors,
+				onSelect: { node in handleNodeTap(node) },
+				onClose: { node in model.closeItem(id: node.id) }
+			)
+		}
 	}
 
 	private func handleNodeTap(_ node: SidebarTreeNode) {
@@ -412,6 +646,7 @@ private struct SpaceCardNodeRow: View {
 	let isActive: Bool
 	let colors: BrowserColors
 	let onSelect: () -> Void
+	let onClose: (() -> Void)?
 	@State private var hovered = false
 
 	private var folderIconTint: NSColor {
@@ -419,66 +654,171 @@ private struct SpaceCardNodeRow: View {
 	}
 
 	var body: some View {
-		Button(action: onSelect) {
-			HStack(spacing: 6) {
-				if node.kind == .folder {
-					if let customIcon = node.iconName, !customIcon.isEmpty, customIcon != "folder" {
+		HStack(spacing: 6) {
+			Button(action: onSelect) {
+				HStack(spacing: 7) {
+					if node.kind == .folder {
+						if let customIcon = node.iconName, !customIcon.isEmpty, customIcon != "folder" {
+							SidebarSpaceIconView(
+								iconName: customIcon,
+								size: 12.5,
+								weight: .medium,
+								color: Color(nsColor: folderIconTint)
+							)
+							.frame(width: 16, height: 16)
+						} else {
+							Image(systemName: node.isCollapsed ? "folder" : "folder.fill")
+								.font(.system(size: 12.5, weight: .medium))
+								.foregroundColor(Color(nsColor: folderIconTint))
+								.frame(width: 16, height: 16)
+						}
+					} else if let customIcon = node.iconName, !customIcon.isEmpty {
 						SidebarSpaceIconView(
 							iconName: customIcon,
-							size: 11.5,
+							size: 12,
 							weight: .medium,
-							color: Color(nsColor: folderIconTint)
+							color: Color(nsColor: isActive ? colors.activeTabSecondaryText : colors.tabIcon)
 						)
-						.frame(width: 15, height: 15)
+						.frame(width: 16, height: 16)
 					} else {
-						Image(systemName: node.isCollapsed ? "folder" : "folder.fill")
-							.font(.system(size: 11.5, weight: .medium))
-							.foregroundColor(Color(nsColor: folderIconTint))
-							.frame(width: 15, height: 15)
+						SidebarFavicon(
+							image: node.favicon,
+							fallback: "globe",
+							tint: isActive ? colors.activeTabSecondaryText : colors.tabIcon
+						)
+						.scaleEffect(0.92)
 					}
-				} else if let customIcon = node.iconName, !customIcon.isEmpty {
-					SidebarSpaceIconView(
-						iconName: customIcon,
-						size: 11.5,
-						weight: .medium,
-						color: Color(nsColor: isActive ? colors.activeTabSecondaryText : colors.tabIcon)
+
+					Text(node.title.isEmpty ? (node.urlString ?? "Tab") : node.title)
+						.font(.system(size: 12, weight: isActive ? .semibold : .regular))
+						.foregroundColor(Color(nsColor: isActive ? colors.activeTabText : colors.text))
+						.lineLimit(1)
+						.truncationMode(.tail)
+
+					Spacer(minLength: 2)
+				}
+				.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+				.contentShape(Rectangle())
+			}
+			.buttonStyle(.plain)
+			.focusable(false)
+
+			if hovered, let onClose {
+				Button(action: onClose) {
+					Image(systemName: "xmark")
+						.font(.system(size: 9.5, weight: .semibold))
+						.foregroundColor(Color(nsColor: isActive ? colors.activeTabSecondaryText : colors.closeIcon))
+						.frame(width: 18, height: 18)
+				}
+				.buttonStyle(.plain)
+				.focusable(false)
+				.help("Close Tab")
+				.accessibilityLabel(Text("Close \(node.title.isEmpty ? "Tab" : node.title)"))
+			}
+		}
+		.padding(.leading, CGFloat(min(node.depth, 3)) * 10 + 8)
+		.padding(.trailing, 6)
+		.frame(height: 29)
+		.background(
+			RoundedRectangle(cornerRadius: 8, style: .continuous)
+				.fill(
+					Color(
+						nsColor: isActive
+							? (hovered ? colors.activeTabHoverFill : colors.activeTabFill)
+							: (hovered ? colors.hover : .clear)
 					)
-					.frame(width: 15, height: 15)
-				} else {
-					SidebarFavicon(
-						image: node.favicon,
-						fallback: "globe",
-						tint: isActive ? colors.activeTabSecondaryText : colors.tabIcon
-					)
-					.scaleEffect(0.88)
+				)
+		)
+		.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+		.onHover { hovered = $0 }
+	}
+}
+
+private struct SpaceCardSplitRow: View {
+	let nodes: [SidebarTreeNode]
+	let activeItemID: UUID?
+	let colors: BrowserColors
+	let onSelect: (SidebarTreeNode) -> Void
+	let onClose: (SidebarTreeNode) -> Void
+
+	@State private var hoveredNodeID: UUID?
+
+	var body: some View {
+		HStack(spacing: 2) {
+			ForEach(Array(nodes.enumerated()), id: \.element.id) { index, node in
+				let isActive = node.id == activeItemID
+				let isHovered = hoveredNodeID == node.id
+
+				if index > 0 {
+					Rectangle()
+						.fill(Color(nsColor: colors.border).opacity(0.6))
+						.frame(width: 1, height: 14)
 				}
 
-				Text(node.title.isEmpty ? (node.urlString ?? "Tab") : node.title)
-					.font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
-					.foregroundColor(Color(nsColor: isActive ? colors.activeTabText : colors.text))
-					.lineLimit(1)
-					.truncationMode(.tail)
+				HStack(spacing: 4) {
+					Button {
+						onSelect(node)
+					} label: {
+						HStack(spacing: 5) {
+							SidebarFavicon(
+								image: node.favicon,
+								fallback: "globe",
+								tint: isActive ? colors.activeTabSecondaryText : colors.tabIcon
+							)
+							.scaleEffect(0.84)
 
-				Spacer(minLength: 2)
-			}
-			.padding(.leading, CGFloat(min(node.depth, 3)) * 10 + 7)
-			.padding(.trailing, 7)
-			.frame(height: 26)
-			.background(
-				RoundedRectangle(cornerRadius: 7, style: .continuous)
-					.fill(
-						Color(
-							nsColor: isActive
-								? (hovered ? colors.activeTabHoverFill : colors.activeTabFill)
-								: (hovered ? colors.hover : .clear)
+							Text(node.title.isEmpty ? (node.urlString ?? "Tab") : node.title)
+								.font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
+								.foregroundColor(Color(nsColor: isActive ? colors.activeTabText : colors.text))
+								.lineLimit(1)
+								.truncationMode(.tail)
+
+							Spacer(minLength: 0)
+						}
+						.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+						.contentShape(Rectangle())
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+
+					if isHovered {
+						Button {
+							onClose(node)
+						} label: {
+							Image(systemName: "xmark")
+								.font(.system(size: 9, weight: .semibold))
+								.foregroundColor(Color(nsColor: isActive ? colors.activeTabSecondaryText : colors.closeIcon))
+								.frame(width: 16, height: 16)
+						}
+						.buttonStyle(.plain)
+						.focusable(false)
+						.help("Close Tab")
+					}
+				}
+				.padding(.horizontal, 6)
+				.frame(maxWidth: .infinity)
+				.frame(height: 29)
+				.background(
+					RoundedRectangle(cornerRadius: 7, style: .continuous)
+						.fill(
+							Color(
+								nsColor: isActive
+									? (isHovered ? colors.activeTabHoverFill : colors.activeTabFill)
+									: (isHovered ? colors.hover : .clear)
+							)
 						)
-					)
-			)
-			.contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+				)
+				.onHover { inside in
+					if inside {
+						hoveredNodeID = node.id
+					} else if hoveredNodeID == node.id {
+						hoveredNodeID = nil
+					}
+				}
+			}
 		}
-		.buttonStyle(.plain)
-		.focusable(false)
-		.onHover { hovered = $0 }
+		.padding(.horizontal, 2)
+		.frame(height: 29)
 	}
 }
 

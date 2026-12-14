@@ -287,6 +287,24 @@ extension BrowserSessionCoordinator {
 		refresh()
 	}
 
+	func reorderSpaces(orderedSpaceIDs: [UUID]) throws {
+		let existingIDs = state.snapshot.spaces.map(\.id)
+		let existingSet = Set(existingIDs)
+		var sanitized: [UUID] = []
+		var seen: Set<UUID> = []
+		for id in orderedSpaceIDs where existingSet.contains(id) && !seen.contains(id) {
+			sanitized.append(id)
+			seen.insert(id)
+		}
+		for id in existingIDs where !seen.contains(id) {
+			sanitized.append(id)
+		}
+		guard sanitized != existingIDs else { return }
+		try store.reorderSpaces(profileID: nil, orderedSpaceIDs: sanitized)
+		try reloadSnapshot()
+		refresh()
+	}
+
 	func deleteSpace(_ spaceID: UUID) throws {
 		guard let spaceBeforeDelete = state.space(for: spaceID) else {
 			throw WorkspaceStoreError.notFound("space \(spaceID.uuidString)")
@@ -4136,8 +4154,20 @@ extension BrowserSessionCoordinator {
 		presentDeleteSpaceModal(for: spaceID)
 	}
 
+	func sidebarReorderSpaces(_ orderedSpaceIDs: [UUID]) {
+		do {
+			try reorderSpaces(orderedSpaceIDs: orderedSpaceIDs)
+		} catch {
+			reportStoreError(error, operation: "reorder spaces")
+		}
+	}
+
 	func sidebarClearTodayTabs() {
 		_ = clearTodayTabs()
+	}
+
+	func sidebarClearTodayTabs(inSpace spaceID: UUID?) {
+		_ = clearTodayTabs(in: spaceID)
 	}
 
 	func sidebarTidyTodayTabs() {

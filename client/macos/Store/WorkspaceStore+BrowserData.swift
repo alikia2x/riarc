@@ -9,15 +9,16 @@ extension WorkspaceStore {
 			let stmt = try prepare(
 				"""
 				INSERT INTO downloads (
-					id, sdk_download_id, profile_id, file_name, target_path, mime_type,
+					id, sdk_download_id, profile_id, file_name, target_path, mime_type, source_url,
 					received_bytes, total_bytes, state, is_paused, started_at, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT(id) DO UPDATE SET
 					sdk_download_id = excluded.sdk_download_id,
 					profile_id = excluded.profile_id,
 					file_name = excluded.file_name,
 					target_path = excluded.target_path,
 					mime_type = excluded.mime_type,
+					source_url = excluded.source_url,
 					received_bytes = excluded.received_bytes,
 					total_bytes = excluded.total_bytes,
 					state = excluded.state,
@@ -33,12 +34,13 @@ extension WorkspaceStore {
 			bindString(stmt, index: 4, value: record.fileName)
 			bindString(stmt, index: 5, value: record.targetPath)
 			bindString(stmt, index: 6, value: record.mimeType)
-			bindInt64(stmt, index: 7, value: record.receivedBytes)
-			bindInt64(stmt, index: 8, value: record.totalBytes)
-			bindString(stmt, index: 9, value: record.state.rawValue)
-			bindBool(stmt, index: 10, value: record.isPaused)
-			bindDate(stmt, index: 11, value: record.startedAt)
-			bindDate(stmt, index: 12, value: record.updatedAt)
+			bindString(stmt, index: 7, value: record.sourceURL)
+			bindInt64(stmt, index: 8, value: record.receivedBytes)
+			bindInt64(stmt, index: 9, value: record.totalBytes)
+			bindString(stmt, index: 10, value: record.state.rawValue)
+			bindBool(stmt, index: 11, value: record.isPaused)
+			bindDate(stmt, index: 12, value: record.startedAt)
+			bindDate(stmt, index: 13, value: record.updatedAt)
 			try stepDone(stmt)
 		}
 	}
@@ -253,7 +255,7 @@ extension WorkspaceStore {
 		guard limit > 0 else { return [] }
 		let activeStmt = try prepare(
 			"""
-			SELECT id, sdk_download_id, profile_id, file_name, target_path, mime_type,
+			SELECT id, sdk_download_id, profile_id, file_name, target_path, mime_type, source_url,
 			       received_bytes, total_bytes, state, is_paused, started_at, updated_at
 			FROM downloads
 			WHERE profile_id = ? AND state = ?
@@ -283,7 +285,7 @@ extension WorkspaceStore {
 
 		let inactiveStmt = try prepare(
 			"""
-			SELECT id, sdk_download_id, profile_id, file_name, target_path, mime_type,
+			SELECT id, sdk_download_id, profile_id, file_name, target_path, mime_type, source_url,
 			       received_bytes, total_bytes, state, is_paused, started_at, updated_at
 			FROM downloads
 			WHERE profile_id = ? AND state != ?
@@ -312,7 +314,7 @@ extension WorkspaceStore {
 
 	func loadDownloads(profileID: UUID?, limit: Int?) throws -> [DownloadRecord] {
 		var sql = """
-		SELECT id, sdk_download_id, profile_id, file_name, target_path, mime_type,
+		SELECT id, sdk_download_id, profile_id, file_name, target_path, mime_type, source_url,
 		       received_bytes, total_bytes, state, is_paused, started_at, updated_at
 		FROM downloads
 		"""
@@ -356,14 +358,15 @@ extension WorkspaceStore {
 		      let fileName = columnString(stmt, index: 3),
 		      let targetPath = columnString(stmt, index: 4),
 		      let mimeType = columnString(stmt, index: 5),
-		      let receivedBytes = columnInt64(stmt, index: 6),
-		      let totalBytes = columnInt64(stmt, index: 7),
-		      let stateRaw = columnString(stmt, index: 8),
+		      let receivedBytes = columnInt64(stmt, index: 7),
+		      let totalBytes = columnInt64(stmt, index: 8),
+		      let stateRaw = columnString(stmt, index: 9),
 		      let state = DownloadState(rawValue: stateRaw),
-		      let startedAt = columnDate(stmt, index: 10),
-		      let updatedAt = columnDate(stmt, index: 11) else {
+		      let startedAt = columnDate(stmt, index: 11),
+		      let updatedAt = columnDate(stmt, index: 12) else {
 			throw WorkspaceStoreError.corruptedData("Invalid downloads row.")
 		}
+		let sourceURL = columnString(stmt, index: 6) ?? ""
 		return DownloadRecord(
 			id: id,
 			sdkDownloadID: columnUInt64(stmt, index: 1),
@@ -371,10 +374,11 @@ extension WorkspaceStore {
 			fileName: fileName,
 			targetPath: targetPath,
 			mimeType: mimeType,
+			sourceURL: sourceURL,
 			receivedBytes: receivedBytes,
 			totalBytes: totalBytes,
 			state: state,
-			isPaused: columnBool(stmt, index: 9),
+			isPaused: columnBool(stmt, index: 10),
 			startedAt: startedAt,
 			updatedAt: updatedAt
 		)

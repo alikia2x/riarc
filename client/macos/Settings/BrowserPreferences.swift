@@ -327,6 +327,7 @@ final class BrowserPreferences: ObservableObject {
 		static let stripTrackingParametersOnCopy = "riarc.pref.advanced.stripTrackingParametersOnCopy"
 
 		static let customShortcuts = "riarc.pref.shortcuts.customBindings"
+		static let selectedLibraryTab = "riarc.pref.library.selectedTab"
 	}
 
 	private let defaults: UserDefaults
@@ -364,6 +365,11 @@ final class BrowserPreferences: ObservableObject {
 
 	// MARK: Shortcuts
 	@Published private(set) var customShortcuts: [String: ShortcutBinding]
+
+	// MARK: Library
+	@Published var selectedLibraryTabRawValue: String {
+		didSet { persistString(selectedLibraryTabRawValue, forKey: Key.selectedLibraryTab) }
+	}
 
 	static let defaultShortcutDescriptors: [ShortcutCommandDescriptor] = [
 		ShortcutCommandDescriptor(
@@ -611,6 +617,7 @@ final class BrowserPreferences: ObservableObject {
 		} else {
 			self.customShortcuts = [:]
 		}
+		self.selectedLibraryTabRawValue = userDefaults.string(forKey: Key.selectedLibraryTab) ?? "downloads"
 
 		self.isHydrating = false
 	}
@@ -621,6 +628,12 @@ final class BrowserPreferences: ObservableObject {
 	}
 
 	private func persistBool(_ value: Bool, forKey key: String) {
+		guard !isHydrating else { return }
+		defaults.set(value, forKey: key)
+		postDidChange()
+	}
+
+	private func persistString(_ value: String, forKey key: String) {
 		guard !isHydrating else { return }
 		defaults.set(value, forKey: key)
 		postDidChange()
@@ -774,6 +787,7 @@ final class BrowserPreferences: ObservableObject {
 		stripTrackingParametersOnCopy = true
 
 		customShortcuts.removeAll()
+		selectedLibraryTabRawValue = "downloads"
 		isHydrating = false
 
 		for key in [
@@ -785,7 +799,8 @@ final class BrowserPreferences: ObservableObject {
 			Key.hapticFeedbackOnReorder,
 			Key.showFullURLInToolbar,
 			Key.stripTrackingParametersOnCopy,
-			Key.customShortcuts
+			Key.customShortcuts,
+			Key.selectedLibraryTab
 		] {
 			defaults.removeObject(forKey: key)
 		}

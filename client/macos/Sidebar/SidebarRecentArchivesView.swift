@@ -8,12 +8,38 @@ struct ArchiveDateSection: Identifiable, Equatable {
 	let archives: [ArchiveRecord]
 }
 
+enum ArchiveCloseKindFilter: String, CaseIterable, Identifiable, Equatable, Sendable {
+	case autoClosed
+	case manuallyClosed
+
+	var id: String { rawValue }
+
+	var title: String {
+		switch self {
+		case .autoClosed: return "Auto-Closed"
+		case .manuallyClosed: return "Manually Closed"
+		}
+	}
+
+	func matches(_ reason: ArchiveReason) -> Bool {
+		switch self {
+		case .autoClosed:
+			return reason == .autoArchived
+		case .manuallyClosed:
+			return reason == .closed || reason == .cleared
+		}
+	}
+}
+
 struct SidebarRecentArchivesView: View {
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
 	var embedded: Bool = false
 	@Environment(\.colorScheme) private var colorScheme
 	@State private var searchQuery = ""
+	@State private var isFiltering = false
+	@State private var selectedCloseKinds: Set<ArchiveCloseKindFilter> = []
+	@State private var selectedSpaceIDs: Set<UUID> = []
 
 	private static let relativeFormatter: RelativeDateTimeFormatter = {
 		let formatter = RelativeDateTimeFormatter()
@@ -27,6 +53,49 @@ struct SidebarRecentArchivesView: View {
 			return "Just now"
 		}
 		return relativeFormatter.localizedString(for: date, relativeTo: referenceDate)
+	}
+
+	static func cleanDisplayURL(for rawURL: String) -> String {
+		let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return "" }
+		let lower = trimmed.lowercased()
+		if lower.hasPrefix("file://") {
+			return trimmed
+		}
+		var stripped = trimmed
+		if lower.hasPrefix("https://") {
+			stripped = String(stripped.dropFirst("https://".count))
+		} else if lower.hasPrefix("http://") {
+			stripped = String(stripped.dropFirst("http://".count))
+		}
+		if stripped.lowercased().hasPrefix("www.") {
+			stripped = String(stripped.dropFirst(4))
+		}
+		if stripped.hasSuffix("/") && stripped.filter({ $0 == "/" }).count == 1 {
+			stripped = String(stripped.dropLast())
+		}
+		return stripped
+	}
+
+	static func filteredArchives(
+		_ archives: [ArchiveRecord],
+		matching query: String,
+		closeKinds: Set<ArchiveCloseKindFilter>,
+		spaceIDs: Set<UUID>
+	) -> [ArchiveRecord] {
+		let queryFiltered = SidebarViewModel.filteredArchives(archives, matching: query)
+		return queryFiltered.filter { record in
+			if !closeKinds.isEmpty {
+				let matchesClose = closeKinds.contains { $0.matches(record.reason) }
+				if !matchesClose { return false }
+			}
+			if !spaceIDs.isEmpty {
+				guard let spaceID = record.spaceID, spaceIDs.contains(spaceID) else {
+					return false
+				}
+			}
+			return true
+		}
 	}
 
 	static func groupByDate(
@@ -109,11 +178,20 @@ struct SidebarRecentArchivesView: View {
 	}
 
 	private var filteredArchives: [ArchiveRecord] {
-		SidebarViewModel.filteredArchives(model.snapshot.recentArchives, matching: searchQuery)
+		Self.filteredArchives(
+			model.snapshot.recentArchives,
+			matching: searchQuery,
+			closeKinds: selectedCloseKinds,
+			spaceIDs: selectedSpaceIDs
+		)
 	}
 
 	private var dateSections: [ArchiveDateSection] {
 		Self.groupByDate(filteredArchives)
+	}
+
+	private var hasActiveFilters: Bool {
+		!selectedCloseKinds.isEmpty || !selectedSpaceIDs.isEmpty
 	}
 
 	private var historyProvider: SidebarHistoryProvider? {
@@ -122,56 +200,67 @@ struct SidebarRecentArchivesView: View {
 
 	private func cachedFavicon(for url: String) -> NSImage? {
 		historyProvider?.sidebarHistoryViewModel.cachedFavicon(for: url)
+			?? model.cachedFavicon(forURL: url)
 	}
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 10) {
-			HStack(spacing: 8) {
-				HStack(spacing: 6) {
-					Image(systemName: "magnifyingglass")
-						.font(.system(size: 11.5))
-						.foregroundColor(secondaryInk)
-					TextField("Search Archive…", text: $searchQuery)
-						.textFieldStyle(.plain)
-						.font(.system(size: 12.5))
-						.foregroundColor(primaryInk)
-					if !searchQuery.isEmpty {
-						Button {
-							searchQuery = ""
-						} label: {
-							Image(systemName: "xmark.circle.fill")
-								.font(.system(size: 11.5))
-								.foregroundColor(secondaryInk)
+			if isFiltering {
+				filterPanelView
+			} else {
+				HStack(spacing: 8) {
+					HStack(spacing: 6) {
+						Image(systemName: "magnifyingglass")
+							.font(.system(size: 12))
+							.foregroundColor(secondaryInk)
+						TextField("Search Archive…", text: $searchQuery)
+							.textFieldStyle(.plain)
+							.font(.system(size: 12.5))
+							.foregroundColor(primaryInk)
+						if !searchQuery.isEmpty {
+							Button {
+								searchQuery = ""
+							} label: {
+								Image(systemName: "xmark.circle.fill")
+									.font(.system(size: 11.5))
+									.foregroundColor(secondaryInk)
+							}
+							.buttonStyle(.plain)
+							.accessibilityLabel(Text("Clear Search"))
 						}
-						.buttonStyle(.plain)
-						.accessibilityLabel(Text("Clear Search"))
 					}
-				}
-				.padding(.horizontal, 9)
-				.padding(.vertical, 6)
-				.background(
-					RoundedRectangle(cornerRadius: 8, style: .continuous)
-						.fill(embedded ? Color(nsColor: colors.location) : Color(nsColor: .controlBackgroundColor))
-				)
-				.overlay(
-					RoundedRectangle(cornerRadius: 8, style: .continuous)
-						.strokeBorder(embedded ? Color(nsColor: colors.border) : Color(nsColor: .separatorColor), lineWidth: 0.5)
-				)
+					.padding(.horizontal, 9)
+					.padding(.vertical, 7)
+					.background(
+						RoundedRectangle(cornerRadius: 9, style: .continuous)
+							.fill(embedded ? Color(nsColor: colors.location) : Color(nsColor: .controlBackgroundColor))
+					)
 
-				Button("Clear All") {
-					model.clearArchives()
+					Button {
+						isFiltering = true
+					} label: {
+						HStack(spacing: 5) {
+							Image(systemName: "line.3.horizontal.decrease.circle")
+								.font(.system(size: 12.5, weight: .medium))
+							Text("Filter")
+								.font(.system(size: 12.5, weight: .medium))
+						}
+						.foregroundColor(primaryInk)
+						.padding(.horizontal, 10)
+						.padding(.vertical, 7)
+						.background(
+							RoundedRectangle(cornerRadius: 9, style: .continuous)
+								.fill(
+									hasActiveFilters
+										? (embedded ? Color(nsColor: colors.selected) : Color.accentColor.opacity(0.22))
+										: (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06))
+								)
+						)
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.help("Filter Archived Tabs")
 				}
-				.buttonStyle(.plain)
-				.font(.system(size: 11.5, weight: .medium))
-				.foregroundColor(model.snapshot.recentArchives.isEmpty ? secondaryInk.opacity(0.4) : secondaryInk)
-				.padding(.horizontal, 8)
-				.padding(.vertical, 5)
-				.background(
-					RoundedRectangle(cornerRadius: 7, style: .continuous)
-						.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.05))
-				)
-				.disabled(model.snapshot.recentArchives.isEmpty)
-				.help("Clear All Archived Tabs")
 			}
 
 			if dateSections.isEmpty {
@@ -190,9 +279,9 @@ struct SidebarRecentArchivesView: View {
 					LazyVStack(alignment: .leading, spacing: 2) {
 						ForEach(Array(dateSections.enumerated()), id: \.element.id) { sectionIndex, section in
 							Text(section.title)
-								.font(.system(size: 11, weight: .semibold))
+								.font(.system(size: 11.5, weight: .semibold))
 								.foregroundColor(secondaryInk)
-								.padding(.horizontal, 8)
+								.padding(.horizontal, 6)
 								.padding(.top, sectionIndex == 0 ? 2 : 12)
 								.padding(.bottom, 4)
 
@@ -200,10 +289,7 @@ struct SidebarRecentArchivesView: View {
 								ArchiveRowView(
 									record: record,
 									favicon: cachedFavicon(for: record.url),
-									relativeTimestamp: Self.relativeTimestamp(
-										for: record.archivedAt,
-										relativeTo: Date()
-									),
+									displayURL: Self.cleanDisplayURL(for: record.url),
 									embedded: embedded,
 									colors: colors,
 									onRestore: {
@@ -276,6 +362,117 @@ struct SidebarRecentArchivesView: View {
 		.frame(maxWidth: embedded ? .infinity : nil, maxHeight: embedded ? .infinity : nil)
 		.onValueChange(of: model.snapshot.activeProfile?.id) { _ in
 			searchQuery = ""
+			selectedCloseKinds.removeAll()
+			selectedSpaceIDs.removeAll()
+			isFiltering = false
+		}
+	}
+
+	private var filterPanelView: some View {
+		VStack(alignment: .leading, spacing: 12) {
+			HStack {
+				Text("Filter Archived Tabs")
+					.font(.system(size: 14, weight: .semibold))
+					.foregroundColor(primaryInk)
+
+				Spacer()
+
+				Button("Done") {
+					isFiltering = false
+				}
+				.buttonStyle(.plain)
+				.font(.system(size: 12, weight: .medium))
+				.foregroundColor(primaryInk)
+				.padding(.horizontal, 12)
+				.padding(.vertical, 6)
+				.background(
+					RoundedRectangle(cornerRadius: 8, style: .continuous)
+						.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.08))
+				)
+			}
+
+			VStack(alignment: .leading, spacing: 6) {
+				Text("How was the tab closed?")
+					.font(.system(size: 11.5, weight: .semibold))
+					.foregroundColor(secondaryInk)
+
+				ArcWrapLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+					ForEach(ArchiveCloseKindFilter.allCases) { kind in
+						let isSelected = selectedCloseKinds.contains(kind)
+						Button {
+							if isSelected {
+								selectedCloseKinds.remove(kind)
+							} else {
+								selectedCloseKinds.insert(kind)
+							}
+						} label: {
+							Text(kind.title)
+								.font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+								.foregroundColor(primaryInk)
+								.padding(.horizontal, 10)
+								.padding(.vertical, 6)
+								.background(
+									RoundedRectangle(cornerRadius: 8, style: .continuous)
+										.fill(
+											isSelected
+												? (embedded ? Color(nsColor: colors.selected) : Color.accentColor.opacity(0.22))
+												: (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06))
+										)
+								)
+						}
+						.buttonStyle(.plain)
+						.focusable(false)
+					}
+				}
+			}
+
+			if !model.snapshot.spaces.isEmpty {
+				VStack(alignment: .leading, spacing: 6) {
+					Text("Where was the tab?")
+						.font(.system(size: 11.5, weight: .semibold))
+						.foregroundColor(secondaryInk)
+
+					ArcWrapLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+						ForEach(model.snapshot.spaces) { space in
+							let isSelected = selectedSpaceIDs.contains(space.id)
+							Button {
+								if isSelected {
+									selectedSpaceIDs.remove(space.id)
+								} else {
+									selectedSpaceIDs.insert(space.id)
+								}
+							} label: {
+								HStack(spacing: 5) {
+									if !space.iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+										SidebarSpaceIconView(
+											iconName: space.iconName,
+											size: 11.5,
+											weight: .medium,
+											color: primaryInk
+										)
+									}
+									Text(space.name)
+										.font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+										.foregroundColor(primaryInk)
+										.lineLimit(1)
+								}
+								.padding(.horizontal, 10)
+								.padding(.vertical, 6)
+								.background(
+									RoundedRectangle(cornerRadius: 8, style: .continuous)
+										.fill(
+											isSelected
+												? (embedded ? Color(nsColor: colors.selected) : Color.accentColor.opacity(0.22))
+												: (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06))
+										)
+								)
+							}
+							.buttonStyle(.plain)
+							.focusable(false)
+						}
+					}
+				}
+			}
 		}
 	}
 }
@@ -283,7 +480,7 @@ struct SidebarRecentArchivesView: View {
 private struct ArchiveRowView: View {
 	let record: ArchiveRecord
 	let favicon: NSImage?
-	let relativeTimestamp: String
+	let displayURL: String
 	let embedded: Bool
 	let colors: BrowserColors
 	let onRestore: () -> Void
@@ -299,57 +496,38 @@ private struct ArchiveRowView: View {
 		embedded ? Color(nsColor: colors.secondaryText) : .secondary
 	}
 
-	private var hostDisplay: String {
-		if let url = URL(string: record.url), let host = url.host, !host.isEmpty {
-			return host
-		}
-		return record.url
-	}
-
-	private var reasonLabel: String {
-		switch record.reason {
-		case .closed:
-			return "Closed"
-		case .autoArchived:
-			return "Auto-Archived"
-		case .cleared:
-			return "Cleared"
-		}
-	}
-
 	var body: some View {
-		HStack(spacing: 8) {
-			SidebarFavicon(
-				image: favicon,
-				fallback: "globe",
-				tint: embedded ? colors.tabIcon : .secondaryLabelColor
-			)
+		HStack(spacing: 10) {
+			Group {
+				if let favicon {
+					Image(nsImage: favicon)
+						.renderingMode(.original)
+						.resizable()
+						.interpolation(.high)
+						.scaledToFit()
+						.frame(width: 17, height: 17)
+						.clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+				} else {
+					RoundedRectangle(cornerRadius: 6, style: .continuous)
+						.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.08))
+						.frame(width: 22, height: 22)
+				}
+			}
+			.frame(width: 24, height: 24)
+			.accessibilityHidden(true)
 
 			VStack(alignment: .leading, spacing: 2) {
-				Text(record.title.isEmpty ? record.url : record.title)
+				Text(record.title.isEmpty ? displayURL : record.title)
 					.font(.system(size: 12.5, weight: .medium))
 					.foregroundColor(primaryInk)
 					.lineLimit(1)
 					.truncationMode(.tail)
 
-				HStack(spacing: 6) {
-					if !hostDisplay.isEmpty {
-						Text(hostDisplay)
-							.lineLimit(1)
-							.truncationMode(.tail)
-					}
-					Text(relativeTimestamp)
-						.lineLimit(1)
-					Text(reasonLabel)
-						.padding(.horizontal, 5)
-						.padding(.vertical, 1)
-						.background(
-							Capsule()
-								.fill(embedded ? Color(nsColor: colors.hover) : Color.secondary.opacity(0.14))
-						)
-				}
-				.font(.system(size: 10.5))
-				.foregroundColor(secondaryInk)
+				Text(displayURL)
+					.font(.system(size: 11))
+					.foregroundColor(secondaryInk)
+					.lineLimit(1)
+					.truncationMode(.tail)
 			}
 			.frame(maxWidth: .infinity, alignment: .leading)
 			.contentShape(Rectangle())
@@ -357,37 +535,39 @@ private struct ArchiveRowView: View {
 				onRestore()
 			}
 
-			HStack(spacing: 4) {
-				Button {
-					onRestore()
-				} label: {
-					Image(systemName: "arrow.uturn.backward.circle")
-						.font(.system(size: 13))
-						.foregroundColor(primaryInk)
-				}
-				.buttonStyle(.borderless)
-				.help("Restore Tab")
-				.accessibilityLabel(Text("Restore \(record.title.isEmpty ? record.url : record.title)"))
+			if hovered {
+				HStack(spacing: 6) {
+					Button(action: onDelete) {
+						Image(systemName: "trash")
+							.font(.system(size: 13, weight: .regular))
+							.foregroundColor(secondaryInk)
+							.frame(width: 22, height: 22)
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.help("Delete Archive")
+					.accessibilityLabel(Text("Delete \(record.title.isEmpty ? record.url : record.title)"))
 
-				Button {
-					onDelete()
-				} label: {
-					Image(systemName: "trash")
-						.font(.system(size: 12))
-						.foregroundColor(secondaryInk)
-						.opacity(hovered ? 1.0 : 0.55)
+					Button(action: onRestore) {
+						Image(systemName: "arrow.uturn.left")
+							.font(.system(size: 13, weight: .medium))
+							.foregroundColor(primaryInk)
+							.frame(width: 22, height: 22)
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.help("Restore Tab")
+					.accessibilityLabel(Text("Restore \(record.title.isEmpty ? record.url : record.title)"))
 				}
-				.buttonStyle(.borderless)
-				.help("Delete Archive")
-				.accessibilityLabel(Text("Delete \(record.title.isEmpty ? record.url : record.title)"))
 			}
 		}
 		.padding(.horizontal, 8)
 		.padding(.vertical, 6)
 		.background(
-			RoundedRectangle(cornerRadius: 8, style: .continuous)
+			RoundedRectangle(cornerRadius: 10, style: .continuous)
 				.fill(hovered ? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)) : Color.clear)
 		)
+		.contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 		.onHover { hovered = $0 }
 	}
 }

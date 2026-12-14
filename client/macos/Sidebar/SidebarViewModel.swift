@@ -36,7 +36,9 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarCreateProfileAndAssignSpace(_ spaceID: UUID, profileName: String)
 	func sidebarRequestCreateProfile(assigningToSpaceID spaceID: UUID)
 	func sidebarDeleteSpace(_ spaceID: UUID)
+	func sidebarReorderSpaces(_ orderedSpaceIDs: [UUID])
 	func sidebarClearTodayTabs()
+	func sidebarClearTodayTabs(inSpace spaceID: UUID?)
 	func sidebarTidyTodayTabs()
 	func sidebarRestoreArchivedTab(_ archiveID: UUID)
 	func sidebarDeleteArchive(_ archiveID: UUID)
@@ -137,7 +139,11 @@ extension SidebarActionDelegate {
 	func sidebarCreateProfileAndAssignSpace(_ spaceID: UUID, profileName: String) {}
 	func sidebarRequestCreateProfile(assigningToSpaceID spaceID: UUID) {}
 	func sidebarDeleteSpace(_ spaceID: UUID) {}
+	func sidebarReorderSpaces(_ orderedSpaceIDs: [UUID]) {}
 	func sidebarClearTodayTabs() {}
+	func sidebarClearTodayTabs(inSpace spaceID: UUID?) {
+		sidebarClearTodayTabs()
+	}
 	func sidebarTidyTodayTabs() {}
 	func sidebarRestoreArchivedTab(_ archiveID: UUID) {}
 	func sidebarDeleteArchive(_ archiveID: UUID) {}
@@ -397,7 +403,7 @@ struct SidebarSnapshot {
 		}
 		let active = visible.filter { $0.state == .inProgress }
 		let finished = visible.filter { $0.state != .inProgress }
-		return Array((active + finished).prefix(3))
+		return Array((active + finished).prefix(4))
 	}
 
 	var hasActiveDownloads: Bool {
@@ -412,15 +418,19 @@ enum CommandBarFocusTarget: Equatable, Sendable {
 }
 
 enum SidebarLibraryTab: String, CaseIterable, Identifiable, Equatable, Sendable {
+	case media
 	case downloads
 	case spaces
 	case archives
 	case history
 
+	static let railTabs: [SidebarLibraryTab] = [.media, .downloads, .spaces, .archives]
+
 	var id: String { rawValue }
 
 	var title: String {
 		switch self {
+		case .media: return "Media"
 		case .downloads: return "Downloads"
 		case .spaces: return "Spaces"
 		case .archives: return "Archived Tabs"
@@ -430,11 +440,20 @@ enum SidebarLibraryTab: String, CaseIterable, Identifiable, Equatable, Sendable 
 
 	var symbol: String {
 		switch self {
+		case .media: return "photo.on.rectangle.angled"
 		case .downloads: return "arrow.down.circle"
-		case .spaces: return "rectangle.3.group"
+		case .spaces: return "rectangle.portrait.on.rectangle.portrait.angled"
 		case .archives: return "archivebox"
 		case .history: return "clock.arrow.circlepath"
 		}
+	}
+
+	var expandsFullWindow: Bool {
+		self == .spaces
+	}
+
+	var isRailTab: Bool {
+		self != .history
 	}
 }
 
@@ -527,7 +546,19 @@ final class SidebarViewModel: ObservableObject {
 	private(set) var snapshot = SidebarSnapshot()
 	private(set) var snapshotUpdateCount: Int = 0
 	@Published var dropTarget: SidebarDropTarget?
-	@Published var selectedLibraryTab: SidebarLibraryTab = .archives
+	@Published var isSidebarPinned = true
+	private var preferences: BrowserPreferences?
+	private var isHydratingLibraryTab = false
+	@Published var selectedLibraryTab: SidebarLibraryTab = .downloads {
+		didSet {
+			if !isHydratingLibraryTab && selectedLibraryTab.isRailTab {
+				preferences?.selectedLibraryTabRawValue = selectedLibraryTab.rawValue
+			}
+			if oldValue != selectedLibraryTab {
+				onLibraryTabChanged?(selectedLibraryTab)
+			}
+		}
+	}
 	@Published var isLibraryPresented = false {
 		didSet {
 			if isLibraryPresented {
@@ -540,6 +571,9 @@ final class SidebarViewModel: ObservableObject {
 		}
 	}
 	@Published private(set) var isLibraryHoverStackPresented = false
+	@Published private(set) var recentDesktopMediaItems: [LocalMediaItem] = []
+	@Published private(set) var libraryMediaItems: [LocalMediaItem] = []
+	@Published private(set) var dismissedLocalMediaPaths: Set<String> = []
 	@Published var isCreatingSpace = false
 	@Published var previewedTheme: SpaceTheme?
 	@Published var popoverDismissToken: Int = 0
@@ -557,6 +591,7 @@ final class SidebarViewModel: ObservableObject {
 	var onFolderPreviewChanged: ((FolderHoverPreviewAnchor?) -> Void)?
 	var onSpaceHeaderFrameChanged: ((CGRect?) -> Void)?
 	var onLibraryPresentationChanged: ((Bool) -> Void)?
+	var onLibraryTabChanged: ((SidebarLibraryTab) -> Void)?
 	var performHapticFeedback: () -> Void = {
 		NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
 	}
@@ -908,10 +943,12 @@ final class SidebarViewModel: ObservableObject {
 			isLibraryPresented = true
 		} else if snapshot.libraryPresentationToken > previousLibraryToken {
 			dismissFolderPreview()
-			selectedLibraryTab = .archives
+			if !selectedLibraryTab.isRailTab {
+				selectedLibraryTab = resolvedPersistedLibraryTab()
+			}
 			isLibraryPresented = true
 		}
-		if snapshot.stackDownloads.isEmpty && isLibraryHoverStackPresented {
+		if quickStackItems.isEmpty && isLibraryHoverStackPresented {
 			dismissLibraryHoverStack()
 		}
 		if previousSpaceID != snapshot.activeSpaceID {
@@ -1207,9 +1244,19 @@ final class SidebarViewModel: ObservableObject {
 		delegate?.sidebarDeleteSpace(spaceID)
 	}
 
+	func reorderSpaces(_ orderedSpaceIDs: [UUID]) {
+		finishDrag()
+		delegate?.sidebarReorderSpaces(orderedSpaceIDs)
+	}
+
 	func clearTodayTabs() {
 		finishDrag()
 		delegate?.sidebarClearTodayTabs()
+	}
+
+	func clearTodayTabs(inSpace spaceID: UUID) {
+		finishDrag()
+		delegate?.sidebarClearTodayTabs(inSpace: spaceID)
 	}
 
 	func tidyTodayTabs() {
@@ -1803,10 +1850,84 @@ final class SidebarViewModel: ObservableObject {
 		return count
 	}
 
-	func openLibrary(tab: SidebarLibraryTab = .archives) {
+	func configurePreferences(_ preferences: BrowserPreferences) {
+		self.preferences = preferences
+		isHydratingLibraryTab = true
+		selectedLibraryTab = resolvedPersistedLibraryTab()
+		isHydratingLibraryTab = false
+	}
+
+	func resolvedPersistedLibraryTab() -> SidebarLibraryTab {
+		if let raw = preferences?.selectedLibraryTabRawValue,
+		   let parsed = SidebarLibraryTab(rawValue: raw),
+		   parsed.isRailTab {
+			return parsed
+		}
+		return .downloads
+	}
+
+	var quickStackItems: [LibraryQuickStackItem] {
+		LibraryQuickStackItem.combineForQuickStack(
+			downloads: snapshot.stackDownloads,
+			desktopMedia: recentDesktopMediaItems,
+			dismissedPaths: dismissedLocalMediaPaths,
+			limit: 4
+		)
+	}
+
+	func setRecentDesktopMediaForTesting(_ items: [LocalMediaItem]) {
+		recentDesktopMediaItems = items
+		libraryMediaItems = items
+		if quickStackItems.isEmpty && isLibraryHoverStackPresented {
+			dismissLibraryHoverStack()
+		}
+	}
+
+	func dismissLocalMediaFromStack(filePath: String) {
+		let normalized = (filePath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).standardizingPath
+		guard !normalized.isEmpty else { return }
+		dismissedLocalMediaPaths.insert(normalized)
+		if quickStackItems.isEmpty && isLibraryHoverStackPresented {
+			dismissLibraryHoverStack()
+		}
+	}
+
+	func refreshLocalMedia(includeDownloadsDirectory: Bool = false) {
+		LocalMediaScanner.scanAsync(includeDownloadsDirectory: includeDownloadsDirectory) { [weak self] items in
+			guard let self else { return }
+			if includeDownloadsDirectory {
+				self.libraryMediaItems = items
+				let desktopPrefix = LocalMediaScanner.defaultDesktopDirectory().map {
+					($0.path as NSString).standardizingPath
+				}
+				if let desktopPrefix {
+					self.recentDesktopMediaItems = items.filter { $0.filePath.hasPrefix(desktopPrefix) }
+				}
+			} else {
+				self.recentDesktopMediaItems = items
+				if self.libraryMediaItems.isEmpty {
+					self.libraryMediaItems = items
+				}
+			}
+			if self.isPointerOverLibraryButton
+				&& !self.isLibraryPresented
+				&& !self.isCreatingSpace
+				&& !self.hasActiveDrag
+				&& !self.quickStackItems.isEmpty
+				&& !self.isLibraryHoverStackPresented {
+				self.isLibraryHoverStackPresented = true
+			}
+		}
+	}
+
+	func openLibrary(tab: SidebarLibraryTab? = nil) {
 		dismissFolderPreview()
 		dismissLibraryHoverStack()
-		selectedLibraryTab = tab
+		if let tab {
+			selectedLibraryTab = tab
+		} else if !selectedLibraryTab.isRailTab {
+			selectedLibraryTab = resolvedPersistedLibraryTab()
+		}
 		isLibraryPresented = true
 		delegate?.sidebarRefreshLibraryData()
 	}
@@ -1818,7 +1939,7 @@ final class SidebarViewModel: ObservableObject {
 		}
 	}
 
-	func toggleLibrary(defaultTab: SidebarLibraryTab = .downloads) {
+	func toggleLibrary(defaultTab: SidebarLibraryTab? = nil) {
 		if isLibraryPresented {
 			closeLibrary()
 		} else {
@@ -1851,7 +1972,7 @@ final class SidebarViewModel: ObservableObject {
 			guard !isLibraryPresented,
 			      !isCreatingSpace,
 			      !hasActiveDrag,
-			      !snapshot.stackDownloads.isEmpty else {
+			      !quickStackItems.isEmpty else {
 				return
 			}
 			if !isLibraryHoverStackPresented {
@@ -1924,6 +2045,7 @@ final class SidebarViewModel: ObservableObject {
 			record.fileName.localizedCaseInsensitiveContains(trimmed)
 				|| record.mimeType.localizedCaseInsensitiveContains(trimmed)
 				|| record.targetPath.localizedCaseInsensitiveContains(trimmed)
+				|| record.sourceURL.localizedCaseInsensitiveContains(trimmed)
 		}
 	}
 

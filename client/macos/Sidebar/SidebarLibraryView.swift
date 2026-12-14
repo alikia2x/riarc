@@ -40,12 +40,14 @@ struct SidebarLibraryView: View {
 	}
 
 	private var leftIconRail: some View {
-		VStack(spacing: 4) {
+		VStack(spacing: 0) {
 			Color.clear
 				.frame(height: Self.trafficLightTopClearance)
 
-			VStack(spacing: 6) {
-				ForEach(SidebarLibraryTab.allCases) { tab in
+			Spacer(minLength: 12)
+
+			VStack(spacing: 12) {
+				ForEach(SidebarLibraryTab.railTabs) { tab in
 					LibraryRailItemButton(
 						tab: tab,
 						selected: model.selectedLibraryTab == tab,
@@ -57,23 +59,29 @@ struct SidebarLibraryView: View {
 					}
 				}
 			}
-			.padding(.horizontal, 7)
+			.padding(.horizontal, 6)
 
-			Spacer(minLength: 8)
+			Spacer(minLength: 12)
 
-			VStack(spacing: 6) {
+			HStack(spacing: 4) {
+				LibraryBackButton(colors: colors, reduceMotion: reduceMotion) {
+					model.closeLibrary()
+				}
+
+				Spacer(minLength: 0)
+
 				Button {
 					showingSettings.toggle()
 				} label: {
 					Image(systemName: "gearshape")
-						.font(.system(size: 13, weight: .medium))
+						.font(.system(size: 13.5, weight: .medium))
 						.foregroundColor(showingSettings ? Color(nsColor: colors.text) : Color(nsColor: colors.toolbarIcon))
-						.frame(width: 28, height: 24)
+						.frame(width: 28, height: 28)
 						.background(
-							RoundedRectangle(cornerRadius: 6, style: .continuous)
+							RoundedRectangle(cornerRadius: 7, style: .continuous)
 								.fill(showingSettings ? Color(nsColor: colors.selected) : .clear)
 						)
-						.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+						.contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
 				}
 				.buttonStyle(.plain)
 				.focusable(false)
@@ -83,12 +91,8 @@ struct SidebarLibraryView: View {
 					SidebarLibrarySettingsView(model: model)
 						.sidebarPopoverAppearance(for: activeTheme)
 				}
-
-				LibraryExitButton(colors: colors, reduceMotion: reduceMotion) {
-					model.closeLibrary()
-				}
 			}
-			.padding(.horizontal, 7)
+			.padding(.horizontal, 8)
 			.padding(.bottom, 10)
 		}
 	}
@@ -96,6 +100,8 @@ struct SidebarLibraryView: View {
 	@ViewBuilder
 	private var contentPane: some View {
 		switch model.selectedLibraryTab {
+		case .media:
+			SidebarMediaView(model: model, isPresented: $isPresented)
 		case .downloads:
 			SidebarFullDownloadsView(model: model, isPresented: $isPresented, embedded: true)
 				.id(model.snapshot.activeProfile?.id)
@@ -123,14 +129,14 @@ private struct LibraryRailItemButton: View {
 
 	var body: some View {
 		Button(action: action) {
-			VStack(spacing: 4) {
+			VStack(spacing: 6) {
 				ZStack(alignment: .topTrailing) {
 					Image(systemName: tab.symbol)
-						.font(.system(size: 15.5, weight: selected ? .semibold : .regular))
+						.font(.system(size: 18, weight: selected ? .medium : .regular))
 						.foregroundColor(
 							Color(nsColor: selected ? colors.text : (hovered ? colors.text : colors.secondaryText))
 						)
-						.frame(width: 24, height: 22)
+						.frame(width: 26, height: 24)
 
 					if showsActivityBadge {
 						Circle()
@@ -141,7 +147,7 @@ private struct LibraryRailItemButton: View {
 				}
 
 				Text(tab.title)
-					.font(.system(size: 10, weight: selected ? .semibold : .medium))
+					.font(.system(size: 10.5, weight: selected ? .semibold : .medium))
 					.foregroundColor(
 						Color(nsColor: selected ? colors.text : (hovered ? colors.text : colors.secondaryText))
 					)
@@ -150,10 +156,10 @@ private struct LibraryRailItemButton: View {
 					.fixedSize(horizontal: false, vertical: true)
 			}
 			.frame(maxWidth: .infinity)
-			.padding(.vertical, 7)
+			.padding(.vertical, 11)
 			.padding(.horizontal, 4)
 			.background(
-				RoundedRectangle(cornerRadius: 8, style: .continuous)
+				RoundedRectangle(cornerRadius: 11, style: .continuous)
 					.fill(
 						Color(
 							nsColor: selected
@@ -162,7 +168,7 @@ private struct LibraryRailItemButton: View {
 						)
 					)
 			)
-			.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+			.contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
 		}
 		.buttonStyle(.plain)
 		.focusable(false)
@@ -173,7 +179,7 @@ private struct LibraryRailItemButton: View {
 	}
 }
 
-private struct LibraryExitButton: View {
+private struct LibraryBackButton: View {
 	let colors: BrowserColors
 	let reduceMotion: Bool
 	let action: () -> Void
@@ -182,23 +188,15 @@ private struct LibraryExitButton: View {
 
 	var body: some View {
 		Button(action: action) {
-			HStack(spacing: 4) {
-				Image(systemName: "arrow.left")
-					.font(.system(size: 10, weight: .semibold))
-				Text("Exit Library")
-					.font(.system(size: 10, weight: .medium))
-					.lineLimit(1)
-					.minimumScaleFactor(0.85)
-			}
-			.foregroundColor(Color(nsColor: hovered ? colors.text : colors.secondaryText))
-			.frame(maxWidth: .infinity)
-			.padding(.vertical, 6)
-			.padding(.horizontal, 4)
-			.background(
-				RoundedRectangle(cornerRadius: 7, style: .continuous)
-					.fill(hovered ? Color(nsColor: colors.hover) : .clear)
-			)
-			.contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+			Image(systemName: "arrow.left")
+				.font(.system(size: 14, weight: .medium))
+				.foregroundColor(Color(nsColor: hovered ? colors.text : colors.secondaryText))
+				.frame(width: 28, height: 28)
+				.background(
+					RoundedRectangle(cornerRadius: 7, style: .continuous)
+						.fill(hovered ? Color(nsColor: colors.hover) : .clear)
+				)
+				.contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
 		}
 		.buttonStyle(.plain)
 		.focusable(false)

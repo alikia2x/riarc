@@ -38,29 +38,33 @@ private enum DownloadsMockSDK {
 		targetPath: String,
 		mimeType: String,
 		fileName: String,
+		sourceURL: String = "",
 		isPaused: Bool = false
 	) {
 		targetPath.withCString { cTarget in
 			mimeType.withCString { cMime in
 				fileName.withCString { cFile in
-					var dl = ri_download_data(
-						download_id: downloadID,
-						state: state,
-						received_bytes: receivedBytes,
-						total_bytes: totalBytes,
-						target_path: cTarget,
-						mime_type: cMime,
-						file_name: cFile
-					)
-					withUnsafePointer(to: &dl) { dlPtr in
-						var event = ri_event()
-						event.struct_size = UInt32(MemoryLayout<ri_event>.size)
-						event.type = RI_DOWNLOAD_UPDATED
-						event.profile = profile
-						event.tab = tab
-						event.boolean_flag = isPaused ? 1 : 0
-						event.download = dlPtr
-						withUnsafePointer(to: &event) { callback?(context, $0) }
+					sourceURL.withCString { cURL in
+						var dl = ri_download_data(
+							download_id: downloadID,
+							state: state,
+							received_bytes: receivedBytes,
+							total_bytes: totalBytes,
+							target_path: cTarget,
+							mime_type: cMime,
+							file_name: cFile
+						)
+						withUnsafePointer(to: &dl) { dlPtr in
+							var event = ri_event()
+							event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+							event.type = RI_DOWNLOAD_UPDATED
+							event.profile = profile
+							event.tab = tab
+							event.url = sourceURL.isEmpty ? nil : cURL
+							event.boolean_flag = isPaused ? 1 : 0
+							event.download = dlPtr
+							withUnsafePointer(to: &event) { callback?(context, $0) }
+						}
 					}
 				}
 			}
@@ -478,6 +482,7 @@ enum WorkspaceDownloadsTests {
 					targetPath: targetFileURL.path,
 					mimeType: "application/octet-stream",
 					fileName: "installer.pkg",
+					sourceURL: "https://downloads.example.com/releases/installer.pkg",
 					isPaused: false
 				)
 
@@ -486,6 +491,8 @@ enum WorkspaceDownloadsTests {
 				precondition(viewModel.snapshot.hasActiveDownloads)
 				let inProgressRecord = viewModel.snapshot.downloads[0]
 				precondition(inProgressRecord.state == .inProgress)
+				precondition(inProgressRecord.sourceURL == "https://downloads.example.com/releases/installer.pkg",
+				             "RI_DOWNLOAD_UPDATED event.url must persist into DownloadRecord.sourceURL")
 				precondition(inProgressRecord.progressFraction == 0.25)
 				precondition(coordinator.tabExemptions[downloadTab.id]?.hasActiveDownload == true)
 				precondition(coordinator.associatedTabItemID(forDownloadRecordID: inProgressRecord.id) == downloadTab.id)
@@ -1005,17 +1012,108 @@ enum WorkspaceDownloadsTests {
 		precondition(realIcon.size.width > 0 && realIcon.size.height > 0, "existing file must resolve NSWorkspace icon")
 		precondition(typedIcon.size.width > 0 && typedIcon.size.height > 0, "typed filename must resolve file type icon")
 
-		// Date grouping produces Today, Yesterday, same-year weekday/date, and prior-year sections.
+		// Relative date grouping produces Today, Yesterday, N days ago, N weeks ago, N months ago, and N years ago buckets.
 		let sections = SidebarFullDownloadsView.groupByDate(
 			[dToday, dYesterday, dEarlier, dPriorYear],
 			relativeTo: referenceNow,
 			calendar: utcCalendar
 		)
 		precondition(
-			sections.map(\.title) == ["Today", "Yesterday", "Thursday, Dec 10", "Nov 5, 2025"],
-			"downloads must group cleanly by date; got \(sections.map(\.title))"
+			sections.map(\.title) == ["Today", "Yesterday", "3 days ago", "1 year ago"],
+			"downloads must group cleanly by relative date buckets; got \(sections.map(\.title))"
 		)
 		precondition(sections[0].downloads.map(\.id) == [dToday.id])
+
+		// Source URL subtitle formatting ("{File Kind} from {domain}") and kind filtering.
+		let dmgWithSource = DownloadRecord(
+			profileID: profileID,
+			fileName: "deepseek-harness-0.3.0.dmg",
+			mimeType: "application/x-apple-diskimage",
+			sourceURL: "https://www.deepseek.com/downloads/deepseek-harness-0.3.0.dmg",
+			state: .completed,
+			updatedAt: referenceNow
+		)
+		let tarWithSource = DownloadRecord(
+			profileID: profileID,
+			fileName: "ncmdump-cli-2.0.0.tar.gz",
+			mimeType: "application/gzip",
+			sourceURL: "https://release-assets.githubusercontent.com/files/ncmdump.tar.gz",
+			state: .completed,
+			updatedAt: yesterday
+		)
+		let movNoSource = DownloadRecord(
+			profileID: profileID,
+			fileName: "arc_recording.mov",
+			mimeType: "video/quicktime",
+			state: .completed,
+			updatedAt: earlierThisYear
+		)
+		let mdNoSource = DownloadRecord(
+			profileID: profileID,
+			fileName: "notes.md",
+			mimeType: "text/markdown",
+			state: .completed,
+			updatedAt: earlierThisYear
+		)
+		precondition(DownloadFormatting.librarySubtitle(for: dmgWithSource) == "Disk Image from deepseek.com")
+		precondition(DownloadFormatting.librarySubtitle(for: tarWithSource) == "Archive from release-assets.githubusercontent.com")
+		precondition(DownloadFormatting.librarySubtitle(for: movNoSource) == "Movie")
+		precondition(DownloadFormatting.librarySubtitle(for: dEarlier) == "Zip Archive")
+		precondition(DownloadFormatting.librarySubtitle(for: mdNoSource) == "Download")
+		precondition(
+			SidebarFullDownloadsView.filteredDownloads(
+				[dmgWithSource, tarWithSource, movNoSource, mdNoSource],
+				matching: "",
+				kinds: [.diskImages]
+			).map(\.id) == [dmgWithSource.id],
+			"inline file-type filter must filter downloads by kind"
+		)
+
+		// Quick stack combines recent downloads + Desktop media, capped at 4, ordered oldest-at-top / newest-at-bottom.
+		let mediaOld = LocalMediaItem(
+			id: "/Users/test/Desktop/Screenshot 1.png",
+			fileName: "Screenshot 1.png",
+			filePath: "/Users/test/Desktop/Screenshot 1.png",
+			kind: .screenshot,
+			modifiedAt: referenceNow.addingTimeInterval(-240)
+		)
+		let mediaNew = LocalMediaItem(
+			id: "/Users/test/Desktop/Screenshot 2.png",
+			fileName: "Screenshot 2.png",
+			filePath: "/Users/test/Desktop/Screenshot 2.png",
+			kind: .screenshot,
+			modifiedAt: referenceNow.addingTimeInterval(-60)
+		)
+		let dlOld = DownloadRecord(
+			profileID: profileID,
+			fileName: "older.tar.gz",
+			targetPath: "/Users/test/Downloads/older.tar.gz",
+			state: .completed,
+			updatedAt: referenceNow.addingTimeInterval(-3600)
+		)
+		let dlMid = DownloadRecord(
+			profileID: profileID,
+			fileName: "mid.dmg",
+			targetPath: "/Users/test/Downloads/mid.dmg",
+			state: .completed,
+			updatedAt: referenceNow.addingTimeInterval(-1800)
+		)
+		let dlTooOld = DownloadRecord(
+			profileID: profileID,
+			fileName: "ancient.zip",
+			targetPath: "/Users/test/Downloads/ancient.zip",
+			state: .completed,
+			updatedAt: referenceNow.addingTimeInterval(-9000)
+		)
+		let combined = LibraryQuickStackItem.combineForQuickStack(
+			downloads: [dlMid, dlOld, dlTooOld],
+			desktopMedia: [mediaNew, mediaOld],
+			limit: 4
+		)
+		precondition(
+			combined.map(\.fileName) == ["older.tar.gz", "mid.dmg", "Screenshot 1.png", "Screenshot 2.png"],
+			"quick stack must keep top 4 recent items ordered oldest-at-top / newest-at-bottom; got \(combined.map(\.fileName))"
+		)
 
 		// Hover stack lifecycle: hidden with empty downloads, opens on hover with downloads,
 		// stays open while pointer moves onto the stack, dismisses when leaving both button & stack.

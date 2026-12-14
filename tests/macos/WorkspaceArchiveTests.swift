@@ -1371,30 +1371,52 @@ enum WorkspaceArchiveTests {
 		)
 		precondition(sections[0].archives.map(\.id) == [a1.id])
 
-		// Library left icon rail order and titles.
-		precondition(SidebarLibraryTab.allCases == [.downloads, .spaces, .archives, .history],
-		             "Library icon rail must expose Downloads, Spaces, Archived Tabs, and History")
-		precondition(SidebarLibraryTab.allCases.map(\.title) == ["Downloads", "Spaces", "Archived Tabs", "History"])
+		// Library left icon rail exposes Media, Downloads, Spaces, Archived Tabs (History stays accessible via Cmd+Y).
+		precondition(SidebarLibraryTab.railTabs == [.media, .downloads, .spaces, .archives],
+		             "Library icon rail must expose Media, Downloads, Spaces, and Archived Tabs")
+		precondition(SidebarLibraryTab.railTabs.map(\.title) == ["Media", "Downloads", "Spaces", "Archived Tabs"])
+		precondition(SidebarLibraryTab.allCases.contains(.history), "History tab must remain accessible via Cmd+Y/menu")
 
-		// SidebarPresentation expands width for Library and keeps floating sidebar visible.
+		// Archived Tabs clean display URL and inline filter logic (Auto-Closed / Manually Closed + Space chips).
+		precondition(SidebarRecentArchivesView.cleanDisplayURL(for: "https://www.deepseek.com/en/harness") == "deepseek.com/en/harness")
+		precondition(SidebarRecentArchivesView.cleanDisplayURL(for: "file:///tmp/test.png") == "file:///tmp/test.png")
+		let filterSpaceA = UUID()
+		let filterSpaceB = UUID()
+		let archAutoA = ArchiveRecord(profileID: profileID, spaceID: filterSpaceA, url: "https://a.example", title: "Auto A", reason: .autoArchived, archivedAt: referenceNow)
+		let archManualA = ArchiveRecord(profileID: profileID, spaceID: filterSpaceA, url: "https://b.example", title: "Manual A", reason: .closed, archivedAt: referenceNow)
+		let archManualB = ArchiveRecord(profileID: profileID, spaceID: filterSpaceB, url: "https://c.example", title: "Manual B", reason: .cleared, archivedAt: referenceNow)
+		precondition(
+			SidebarRecentArchivesView.filteredArchives([archAutoA, archManualA, archManualB], matching: "", closeKinds: [.autoClosed], spaceIDs: []).map(\.id) == [archAutoA.id]
+		)
+		precondition(
+			SidebarRecentArchivesView.filteredArchives([archAutoA, archManualA, archManualB], matching: "", closeKinds: [.manuallyClosed], spaceIDs: [filterSpaceB]).map(\.id) == [archManualB.id]
+		)
+
+		// SidebarPresentation uses compact drawer (~340pt) for Downloads/Archives/Media and near full-window (containerWidth - 48pt) for Spaces.
 		var presentation = SidebarPresentation()
 		precondition(presentation.effectiveWidth(containerWidth: 1200) == presentation.width)
 		presentation.pinned = false
 		presentation.hasActiveTab = true
 		precondition(!presentation.visible)
-		presentation.setLibraryPresented(true)
+		presentation.setLibraryPresented(true, expandsFullWindow: false)
 		precondition(presentation.visible, "presenting Library must keep floating sidebar visible")
+		precondition(presentation.effectiveStageDocked, "presenting Library from unpinned sidebar must push stage right")
 		precondition(
-			presentation.effectiveWidth(containerWidth: 1200) == SidebarPresentation.libraryExpandedWidth,
-			"Library must expand sidebar to libraryExpandedWidth"
+			presentation.effectiveWidth(containerWidth: 1200) == SidebarPresentation.libraryCompactWidth,
+			"Compact Library tabs must expand sidebar to ~340pt"
 		)
 		precondition(
 			presentation.effectiveWidth(containerWidth: 500) == 320,
-			"Library expanded width must leave stage visible in narrow windows"
+			"Compact Library width must leave stage visible in narrow windows"
+		)
+		presentation.setLibraryPresented(true, expandsFullWindow: true)
+		precondition(
+			presentation.effectiveWidth(containerWidth: 1200) == 1200 - SidebarPresentation.libraryStagePeekSliverWidth,
+			"Spaces Library tab must expand to containerWidth - 48pt stage peek sliver"
 		)
 
 		// End-to-end coordinator check: Spaces card switcher exposes all spaces' pinned folders/tabs & Today tabs,
-		// and ArcLayoutContainerView expands/restores sidebar width without shifting trafficLightHost.
+		// dynamic width transitions, unpinned round-trip, persisted selectedLibraryTab, Space reorder, and peek indicator.
 		let tempDir = makeTempDir()
 		defer { try? FileManager.default.removeItem(at: tempDir) }
 		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
@@ -1413,6 +1435,10 @@ enum WorkspaceArchiveTests {
 
 		ArchiveMockSDK.reset()
 		var api = ArchiveMockSDK.makeAPI()
+		let prefSuite = "riarc.test.library.\(UUID().uuidString)"
+		let testDefaults = UserDefaults(suiteName: prefSuite)!
+		defer { testDefaults.removePersistentDomain(forName: prefSuite) }
+		let testPrefs = BrowserPreferences(userDefaults: testDefaults)
 
 		do {
 			let seedStore = try WorkspaceStore(databaseURL: dbURL)
@@ -1426,7 +1452,13 @@ enum WorkspaceArchiveTests {
 
 			let store = try WorkspaceStore(databaseURL: dbURL)
 			withUnsafePointer(to: &api) { pointer in
-				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false, now: { referenceNow })
+				let coordinator = BrowserSessionCoordinator(
+					api: pointer,
+					store: store,
+					showWindow: false,
+					preferences: testPrefs,
+					now: { referenceNow }
+				)
 				defer { coordinator.stop() }
 
 				let layout = coordinator.layout
@@ -1436,7 +1468,7 @@ enum WorkspaceArchiveTests {
 				let normalStageWidth = layout.stage.frame.width
 				let trafficBefore = layout.sidebar.trafficLightHost.frame
 
-				// Manage Spaces action opens Library directly to .spaces and expands sidebar full-height.
+				// Manage Spaces action opens Library directly to .spaces and expands near full-window with clickable stage peek sliver.
 				let menuActions = SidebarSpaceMenuActions(
 					onChangeIcon: {},
 					onRename: {},
@@ -1453,12 +1485,25 @@ enum WorkspaceArchiveTests {
 
 				precondition(layout.sidebar.model.isLibraryPresented && layout.sidebar.model.selectedLibraryTab == .spaces,
 				             "Manage Spaces action must open Library directly to Spaces tab")
-				precondition(layout.sidebar.frame.width > normalSidebarWidth,
-				             "opening Library must expand sidebar width")
+				precondition(testPrefs.selectedLibraryTabRawValue == "spaces",
+				             "selecting Spaces tab must persist selectedLibraryTab")
+				precondition(layout.sidebar.frame.width > 1000,
+				             "Spaces tab must expand near full-window width")
+				precondition(layout.isLibraryStageDismissOverlayVisible,
+				             "Spaces tab must expose clickable stage peek sliver overlay")
 				precondition(layout.stage.frame.width < normalStageWidth,
-				             "expanding docked Library must narrow content stage beside it")
+				             "expanding Library must narrow content stage beside it")
 				precondition(layout.sidebar.trafficLightHost.frame == trafficBefore,
 				             "expanding Library must preserve trafficLightHost.frame geometry untouched")
+
+				// Switching from Spaces to Downloads contracts Library smoothly to compact drawer (~340pt) and hides peek dismiss overlay.
+				layout.sidebar.model.selectedLibraryTab = .downloads
+				layout.layoutSubtreeIfNeeded()
+				precondition(abs(layout.sidebar.frame.width - (SidebarPresentation.libraryCompactWidth - ArcLayoutContainerView.stageInset)) < 1.0,
+				             "Downloads tab must use compact drawer width")
+				precondition(!layout.isLibraryStageDismissOverlayVisible,
+				             "compact Library tab must not show full-window stage dismiss overlay")
+				precondition(testPrefs.selectedLibraryTabRawValue == "downloads")
 
 				// Verify Spaces card switcher receives live preview data for BOTH active and inactive spaces.
 				let previews = layout.sidebar.model.spaceCardPreviews()
@@ -1474,6 +1519,29 @@ enum WorkspaceArchiveTests {
 				precondition(previews[1].todayNodes.map(\.id) == [s2TodayTab.id])
 				precondition(previews[1].activeItemID == s2TodayTab.id)
 
+				// Compound Split View row grouping helper combines split siblings into one row.
+				let splitGroupID = UUID()
+				let splitRows = SpaceCardDisplayRow.buildRows(from: [
+					SidebarTreeNode(id: UUID(), kind: .tab, title: "Left", section: .today, splitGroupID: splitGroupID, splitOrder: 0),
+					SidebarTreeNode(id: UUID(), kind: .tab, title: "Right", section: .today, splitGroupID: splitGroupID, splitOrder: 1)
+				])
+				precondition(splitRows.count == 1, "split siblings must collapse into a single compound row")
+
+				// Drag-to-reorder Spaces persists via WorkspaceStore.reorderSpaces.
+				layout.sidebar.model.reorderSpaces([space2.id, space1.id])
+				precondition(
+					layout.sidebar.model.spaceCardPreviews().map(\.id) == [space2.id, space1.id],
+					"reordering Spaces must persist new order immediately"
+				)
+
+				// Per-space Clear Today button clears the target inactive space's Today tabs without touching active space.
+				layout.sidebar.model.clearTodayTabs(inSpace: space2.id)
+				let afterClearPreviews = layout.sidebar.model.spaceCardPreviews()
+				let space2Preview = afterClearPreviews.first { $0.id == space2.id }!
+				let space1Preview = afterClearPreviews.first { $0.id == space1.id }!
+				precondition(space2Preview.todayNodes.isEmpty, "per-space Clear must archive target space's Today tabs")
+				precondition(space1Preview.todayNodes.count == 1, "per-space Clear must leave other spaces untouched")
+
 				// Exiting Library restores original sidebar and stage widths.
 				layout.sidebar.model.closeLibrary()
 				layout.layoutSubtreeIfNeeded()
@@ -1482,6 +1550,57 @@ enum WorkspaceArchiveTests {
 				             "closing Library must restore normal sidebar width")
 				precondition(abs(layout.stage.frame.width - normalStageWidth) < 0.5,
 				             "closing Library must restore normal stage width")
+
+				// Unpinned floating sidebar -> open Library pushes stage right -> close Library restores unpinned state & full stage!
+				coordinator.perform(.toggleSidebar)
+				layout.stepDockingTransition(progress: 1.0)
+				layout.layoutSubtreeIfNeeded()
+				precondition(!layout.presentation.pinned && !layout.sidebar.model.isSidebarPinned,
+				             "unpinning sidebar must sync model.isSidebarPinned = false")
+				let unpinnedStageMinX = layout.stage.frame.minX
+				let unpinnedStageWidth = layout.stage.frame.width
+				precondition(abs(unpinnedStageMinX - ArcLayoutContainerView.stageInset) < 0.5,
+				             "unpinned hidden sidebar must expand stage to full width")
+
+				// Left-edge peek indicator cue appears when unpinned, hidden, and pointer is near left edge.
+				layout.updateLeftEdgePeekPointer(point: NSPoint(x: 4, y: 380), nearLeftEdge: true)
+				precondition(layout.isLeftEdgePeekIndicatorVisible,
+				             "left-edge peek indicator cue must appear when unpinned sidebar is hidden and pointer approaches edge")
+
+				layout.sidebar.model.toggleLibrary()
+				layout.layoutSubtreeIfNeeded()
+				precondition(layout.sidebar.model.isLibraryPresented && layout.sidebar.model.selectedLibraryTab == .downloads,
+				             "reopening Library via toggleLibrary must restore persisted selectedLibraryTab")
+				precondition(!layout.presentation.pinned, "opening Library from unpinned sidebar must preserve unpinned state")
+				precondition(layout.stage.frame.minX > unpinnedStageMinX + 200,
+				             "opening Library from unpinned sidebar must push stage right")
+				precondition(!layout.isLeftEdgePeekIndicatorVisible,
+				             "left-edge peek indicator must hide while Library is open")
+
+				// Verify smooth animated width transition from compact Downloads (340pt) to full-window Spaces (1152pt).
+				let animContainer = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1200, height: 760))
+				var animPres = SidebarPresentation()
+				animPres.setLibraryPresented(true, expandsFullWindow: false)
+				animContainer.apply(animPres, animated: false)
+				let compactAnimWidth = animContainer.sidebar.frame.width
+				animPres.setLibraryPresented(true, expandsFullWindow: true)
+				animContainer.apply(animPres, animated: true)
+				animContainer.stepLibraryTransition(progress: 0.5)
+				let midTransitionWidth = animContainer.sidebar.frame.width
+				animContainer.stepLibraryTransition(progress: 1.0)
+				let finalSpacesWidth = animContainer.sidebar.frame.width
+				precondition(midTransitionWidth > compactAnimWidth && midTransitionWidth < finalSpacesWidth,
+				             "switching Library tabs must smoothly interpolate width between compact (\(compactAnimWidth)) and Spaces (\(finalSpacesWidth)), got \(midTransitionWidth)")
+
+				layout.sidebar.model.closeLibrary()
+				layout.layoutSubtreeIfNeeded()
+				precondition(!layout.sidebar.model.isLibraryPresented)
+				precondition(!layout.presentation.pinned && !layout.presentation.visible,
+				             "closing Library opened from unpinned sidebar must restore unpinned hidden state")
+				precondition(abs(layout.stage.frame.minX - unpinnedStageMinX) < 0.5,
+				             "closing Library opened from unpinned sidebar must restore stage leading edge")
+				precondition(abs(layout.stage.frame.width - unpinnedStageWidth) < 0.5,
+				             "closing Library opened from unpinned sidebar must restore full stage width")
 			}
 		} catch {
 			preconditionFailure("testArchiveDateGroupingAndFullHeightLibrarySpacesSwitcher failed: \(error)")

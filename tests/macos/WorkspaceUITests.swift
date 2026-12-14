@@ -380,8 +380,16 @@ enum WorkspaceUITests {
 				precondition(!coordinator.sidebarView.model.isLibraryPresented,
 				             "openLibrary while Library is already open must toggle Library closed")
 				coordinator.perform(.openLibrary)
-				precondition(coordinator.sidebarView.model.isLibraryPresented && coordinator.sidebarView.model.selectedLibraryTab == .archives,
-				             "openLibrary when closed must open Library to Archives tab")
+				precondition(coordinator.sidebarView.model.isLibraryPresented && coordinator.sidebarView.model.selectedLibraryTab == .downloads,
+				             "openLibrary when closed must reopen Library to the persisted selectedLibraryTab")
+				coordinator.sidebarView.model.selectedLibraryTab = .spaces
+				coordinator.perform(.openLibrary)
+				precondition(!coordinator.sidebarView.model.isLibraryPresented)
+				coordinator.perform(.openLibrary)
+				precondition(coordinator.sidebarView.model.isLibraryPresented && coordinator.sidebarView.model.selectedLibraryTab == .spaces,
+				             "openLibrary must preserve the last selected Library tab across close/reopen")
+				coordinator.perform(.openLibrary)
+				precondition(!coordinator.sidebarView.model.isLibraryPresented)
 
 				// Space switching commands
 				coordinator.perform(.selectSpace(2))

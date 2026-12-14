@@ -76,7 +76,19 @@ struct SidebarHeaderView: View {
 		VStack(spacing: Self.toolbarToURLBarSpacing) {
 			HStack(spacing: 0) {
 				Color.clear.frame(width: Self.trafficLightClearanceWidth, height: Self.toolbarRowHeight)
-				control("sidebar.left", command: .toggleSidebar)
+				control(
+					"sidebar.left",
+					command: .toggleSidebar,
+					isActive: model.isSidebarPinned,
+					activeFill: colors.isDark
+						? NSColor.white.withAlphaComponent(0.11)
+						: NSColor.black.withAlphaComponent(0.08),
+					arcTooltip: ArcTooltipContent.action(
+						model.isSidebarPinned ? "Hide Sidebar" : "Pin Sidebar",
+						commandID: "toggleSidebar",
+						fallbackCommand: .toggleSidebar
+					)
+				)
 				Spacer(minLength: 2)
 				if !model.snapshot.isActiveTabInSplitView {
 					HStack(spacing: Self.navControlsSpacing) {
@@ -247,11 +259,21 @@ struct SidebarHeaderView: View {
 		_ symbol: String,
 		command: BrowserCommand,
 		enabled: Bool = true,
+		isActive: Bool = false,
+		activeFill: NSColor? = nil,
 		arcTooltip: ArcTooltipContent? = nil
 	) -> some View {
-		SidebarIconButton(symbol: symbol, label: command.title, foreground: colors.toolbarIcon,
-		                  hoverFill: colors.hover, symbolSize: symbol == "sidebar.left" ? 16 : 14,
-		                  enabled: enabled, arcTooltip: arcTooltip) { model.perform(command) }
+		SidebarIconButton(
+			symbol: symbol,
+			label: command.title,
+			foreground: colors.toolbarIcon,
+			hoverFill: colors.hover,
+			symbolSize: symbol == "sidebar.left" ? 16 : 14,
+			enabled: enabled,
+			isActive: isActive,
+			activeFill: activeFill,
+			arcTooltip: arcTooltip
+		) { model.perform(command) }
 	}
 }
 

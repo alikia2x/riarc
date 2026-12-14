@@ -50,7 +50,7 @@ struct SidebarSpaceSwitcherView: View {
 			if !model.isCreatingSpace {
 				ZStack {
 					Button {
-						model.toggleLibrary(defaultTab: .downloads)
+						model.toggleLibrary()
 					} label: {
 						Image(systemName: "archivebox")
 							.font(.system(size: 13, weight: .regular))
@@ -64,10 +64,20 @@ struct SidebarSpaceSwitcherView: View {
 					}
 					.buttonStyle(.plain)
 					.focusable(false)
-					.help(Self.libraryButtonTooltip)
+					.arcPillTooltip(
+						ArcTooltipContent.action(
+							"View Library",
+							commandID: "openLibrary",
+							fallbackCommand: .openLibrary
+						),
+						isHovered: libraryButtonHovered
+					)
 					.accessibilityLabel(Text("View Library"))
 					.onHover { hovering in
 						libraryButtonHovered = hovering
+						if hovering {
+							model.refreshLocalMedia(includeDownloadsDirectory: false)
+						}
 						model.libraryButtonHoverChanged(hovering)
 					}
 

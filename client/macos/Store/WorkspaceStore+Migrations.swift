@@ -361,6 +361,24 @@ extension WorkspaceStore {
 				try stepDone(stmt)
 			}
 		}
+
+		if currentVersion < 8 {
+			try withTransaction {
+				try ensureColumnExists(
+					table: "downloads",
+					column: "source_url",
+					definition: "TEXT NOT NULL DEFAULT ''"
+				)
+
+				let stmt = try prepare(
+					"INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?);"
+				)
+				defer { sqlite3_finalize(stmt) }
+				bindInt(stmt, index: 1, value: 8)
+				bindDate(stmt, index: 2, value: Date())
+				try stepDone(stmt)
+			}
+		}
 	}
 
 	func verifyForeignKeyIntegrity(tables: [String]) throws {

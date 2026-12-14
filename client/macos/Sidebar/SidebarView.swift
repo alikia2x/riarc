@@ -35,7 +35,7 @@ struct SidebarView: View {
 
 					if model.isLibraryHoverStackPresented
 						&& !model.isCreatingSpace
-						&& !model.snapshot.stackDownloads.isEmpty {
+						&& !model.quickStackItems.isEmpty {
 						SidebarDownloadsStackView(model: model)
 							.padding(.bottom, 34)
 							.transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .bottom)))
@@ -176,11 +176,24 @@ struct SidebarIconButton: View {
 	let hoverFill: NSColor
 	var symbolSize: CGFloat = 14
 	var enabled = true
+	var isActive = false
+	var activeFill: NSColor? = nil
 	var arcTooltip: ArcTooltipContent? = nil
 	var onHoverChanged: ((Bool) -> Void)? = nil
 	let action: () -> Void
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
+
+	private var backgroundColor: Color {
+		guard enabled else { return .clear }
+		if hovered {
+			return Color(nsColor: hoverFill)
+		}
+		if isActive {
+			return Color(nsColor: activeFill ?? hoverFill)
+		}
+		return .clear
+	}
 
 	var body: some View {
 		let button = Button(action: action) {
@@ -194,12 +207,12 @@ struct SidebarIconButton: View {
 		.buttonStyle(PlainButtonStyle())
 		.focusable(false)
 		.disabled(!enabled)
-		.background(RoundedRectangle(cornerRadius: 6).fill(hovered && enabled ? Color(nsColor: hoverFill) : .clear))
+		.background(RoundedRectangle(cornerRadius: 6).fill(backgroundColor))
 		.onHover { inside in
 			hovered = inside
 			onHoverChanged?(inside)
 		}
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
+		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered || isActive)
 		.accessibilityLabel(Text(label))
 
 		if let arcTooltip {
