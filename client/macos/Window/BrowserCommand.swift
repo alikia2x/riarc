@@ -55,6 +55,9 @@ enum BrowserCommand: Equatable {
     case toggleMuteTab
     case print
     case toggleDevTools
+    case toggleConsole
+    case inspectElement
+    case capturePortion
     case copyCleanURL
     case copyURLAsMarkdown
     case toggleSplitOrientation
@@ -100,6 +103,9 @@ enum BrowserCommand: Equatable {
         case .toggleMuteTab: return "Mute / Unmute Tab"
         case .print: return "Print…"
         case .toggleDevTools: return "Toggle Developer Tools"
+        case .toggleConsole: return "JavaScript Console"
+        case .inspectElement: return "Inspect Element"
+        case .capturePortion: return "Capture Portion of Page"
         case .copyCleanURL: return "Copy Clean URL"
         case .copyURLAsMarkdown: return "Copy URL as Markdown"
         case .toggleSplitOrientation: return "Toggle Split Orientation"
@@ -147,6 +153,9 @@ enum BrowserCommand: Equatable {
         case .toggleMuteTab: return ""
         case .print: return "p"
         case .toggleDevTools: return "i"
+        case .toggleConsole: return "j"
+        case .inspectElement: return "c"
+        case .capturePortion: return "2"
         case .copyCleanURL: return "C"
         case .copyURLAsMarkdown: return "C"
         case .toggleSplitOrientation: return ""
@@ -165,11 +174,11 @@ enum BrowserCommand: Equatable {
              .zoomIn, .zoomOut, .resetZoom, .print, .showHistory, .openSettings, .quit:
             return .command
         case .reloadIgnoringCache, .clearTodayTabs, .reopenClosedTab, .redoWorkspace,
-             .findPrevious, .copyCleanURL, .showDownloads, .openLibrary:
+             .findPrevious, .capturePortion, .copyCleanURL, .showDownloads, .openLibrary:
             return [.command, .shift]
         case .copyURLAsMarkdown:
             return [.command, .option, .shift]
-        case .selectPreviousSpace, .selectNextSpace, .toggleDevTools:
+        case .selectPreviousSpace, .selectNextSpace, .toggleDevTools, .toggleConsole, .inspectElement:
             return [.command, .option]
         case .selectNextTab, .selectSpace:
             return .control
@@ -193,6 +202,7 @@ enum BrowserCommand: Equatable {
         case .closeTab, .reload, .reloadIgnoringCache, .stop, .back, .forward,
              .togglePinActiveTab, .resetPinnedTab, .find, .findNext, .findPrevious,
              .zoomIn, .zoomOut, .resetZoom, .toggleMuteTab, .print, .toggleDevTools,
+             .toggleConsole, .inspectElement, .capturePortion,
              .copyCleanURL, .copyURLAsMarkdown:
             return .tab
         }
@@ -203,7 +213,8 @@ enum BrowserCommand: Equatable {
         .stop(), .back(), .forward(), .toggleSidebar, .togglePinActiveTab,
         .clearTodayTabs, .reopenClosedTab, .undoWorkspace, .redoWorkspace,
         .find, .findNext, .findPrevious, .zoomIn, .zoomOut, .resetZoom,
-        .print, .toggleDevTools, .copyCleanURL, .copyURLAsMarkdown,
+        .print, .toggleDevTools, .toggleConsole, .inspectElement, .capturePortion,
+        .copyCleanURL, .copyURLAsMarkdown,
         .showHistory, .showDownloads, .openLibrary, .openSettings,
         .selectNextTab, .selectPreviousTab, .quit
     ]
@@ -339,6 +350,10 @@ enum BrowserCommand: Equatable {
         }
         if flags == .command && (key == "-" || event.keyCode == 27 || event.keyCode == 78) {
             self = .zoomOut
+            return
+        }
+        if flags == [.command, .shift] && (key == "2" || key == "@" || event.keyCode == 19) {
+            self = .capturePortion
             return
         }
         guard let key, let command = Self.shortcuts.first(where: {

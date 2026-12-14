@@ -2,6 +2,7 @@ import AppKit
 
 final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarActionDelegate, CommandBarDelegate, NSWindowDelegate, NSMenuItemValidation {
 	let api: UnsafePointer<ri_api_v2>
+	let sdkBridge: SDKBridge
 	let store: WorkspaceStore
 	let state = WorkspaceSessionState()
 	let faviconStoreFactory: (UnsafePointer<ri_api_v2>, ri_handle) -> FaviconStore
@@ -62,6 +63,17 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var cachedSitePermissionsKey: ActiveSitePermissionsCacheKey?
 	var cachedSitePermissions: [SitePermissionRecord] = []
 	let undoStack = WorkspaceUndoStack()
+
+	// Pluggable hooks for downstream Developer Mode / Capture and Site Controls tracks.
+	var developerModeStateProvider: (() -> Bool)?
+	var onDeveloperModeRefresh: (() -> Void)?
+	var onToggleDeveloperMode: (() -> Void)?
+	var onStartCapturePortion: (() -> Void)?
+	var onCapturePage: ((SDKCaptureMode, CGRect?) -> Void)?
+	var onCaptureResult: ((SDKCaptureResult) -> Void)?
+	var onShowCertificatePanel: ((SDKSecurityInfo) -> Void)?
+	var onEscapeKey: (() -> Bool)?
+	var onStopHooks: [() -> Void] = []
 
 	static let zoomSteps: [Double] = [
 		0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0,
@@ -128,6 +140,12 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			&& api.pointee.profile_clear_site_cookies != nil
 	}
 
+	var hasDevToolsPanelsAPI: Bool { sdkBridge.hasDevToolsPanelsAPI }
+	var hasPageCaptureAPI: Bool { sdkBridge.hasPageCaptureAPI }
+	var hasSecurityInfoAPI: Bool { sdkBridge.hasSecurityInfoAPI }
+	var hasNavigationStackAPI: Bool { sdkBridge.hasNavigationStackAPI }
+	var hasGoToNavigationIndexAPI: Bool { sdkBridge.hasGoToNavigationIndexAPI }
+
 	func liveHandle(for itemID: UUID) -> ri_handle? { state.tabHandles[itemID] }
 	func runtimeState(for itemID: UUID) -> LiveTabRuntimeState? { state.liveTabStates[itemID] }
 	func isDevToolsOpen(for handle: ri_handle) -> Bool {
@@ -176,6 +194,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 	) {
 		self.api = api
+		self.sdkBridge = SDKBridge(api: api)
 		self.store = store
 		self.showWindow = showWindow
 		self.preferences = preferences
@@ -345,6 +364,21 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	}
 
 	func stop() {
+		let stopHooks = onStopHooks
+		onStopHooks.removeAll()
+		for hook in stopHooks {
+			hook()
+		}
+		developerModeStateProvider = nil
+		onDeveloperModeRefresh = nil
+		onToggleDeveloperMode = nil
+		onStartCapturePortion = nil
+		onCapturePage = nil
+		onCaptureResult = nil
+		onShowCertificatePanel = nil
+		onEscapeKey = nil
+		sdkBridge.invalidate()
+
 		if let preferencesObserver {
 			NotificationCenter.default.removeObserver(preferencesObserver)
 			self.preferencesObserver = nil
@@ -423,6 +457,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		state.historyHandles.removeAll()
 		state.isActiveTabDevToolsOpen = false
+		state.isDeveloperModeEnabled = false
+		state.isCapturingPage = false
+		state.activeSecurityInfo = nil
 
 		for (_, omnibar) in state.omnibarHandles {
 			_ = api.pointee.omnibar_close?(omnibar)
@@ -458,6 +495,11 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	func refresh() {
 		syncActiveTabExemption()
 		state.isActiveTabDevToolsOpen = isActiveTabDevToolsOpen
+		if let developerModeStateProvider {
+			state.isDeveloperModeEnabled = developerModeStateProvider()
+		}
+		state.isCapturingPage = sdkBridge.hasPendingCaptures
+		state.activeSecurityInfo = activeTabSecurityInfo()
 		syncHistorySessionsAndViewModel()
 		let space = state.activeSpace
 		let activeItem = state.activeItem
@@ -512,6 +554,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			visible: layout.sidebar.model.isCreatingSpace,
 			theme: targetTheme
 		)
+		onDeveloperModeRefresh?()
 	}
 
 	func syncStageOverlays() {
@@ -604,6 +647,7 @@ extension BrowserSessionCoordinator: TabSleepDelegate {
 		}
 
 		scriptTracker.cancelRequests(forTabHandle: tabHandle)
+		sdkBridge.cancelPendingCaptures(forTab: tabHandle)
 		recoveryMonitor.clearState(for: itemID)
 		state.pendingScrollRestore.removeValue(forKey: itemID)
 		state.tabHandles.removeValue(forKey: itemID)

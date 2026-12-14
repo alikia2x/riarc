@@ -588,6 +588,7 @@ extension BrowserSessionCoordinator {
 				return false
 			}
 			scriptTracker.cancelRequests(forTabHandle: liveHandle)
+			sdkBridge.cancelPendingCaptures(forTab: liveHandle)
 			state.tabHandles.removeValue(forKey: itemID)
 			state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
 			state.liveTabStates.removeValue(forKey: itemID)
@@ -725,6 +726,7 @@ extension BrowserSessionCoordinator {
 				return nil
 			}
 			scriptTracker.cancelRequests(forTabHandle: liveHandle)
+			sdkBridge.cancelPendingCaptures(forTab: liveHandle)
 			state.tabHandles.removeValue(forKey: itemID)
 			state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
 			state.liveTabStates.removeValue(forKey: itemID)
@@ -2472,6 +2474,7 @@ extension BrowserSessionCoordinator {
 					continue
 				}
 				scriptTracker.cancelRequests(forTabHandle: liveHandle)
+				sdkBridge.cancelPendingCaptures(forTab: liveHandle)
 				state.tabHandles.removeValue(forKey: itemID)
 				state.itemIDsByTabHandle.removeValue(forKey: liveHandle)
 				state.liveTabStates.removeValue(forKey: itemID)
@@ -2797,6 +2800,7 @@ extension BrowserSessionCoordinator {
 			_ = state.consumeIntentionalClose(handle)
 		}
 		scriptTracker.cancelRequests(forTabHandle: handle)
+		sdkBridge.cancelPendingCaptures(forTab: handle)
 		tabSleepManager.cancelProbe(for: itemID)
 		if clearRecoveryState {
 			recoveryMonitor.clearState(for: itemID)
@@ -2897,7 +2901,8 @@ extension BrowserSessionCoordinator {
 			      let activeID = state.activeItem?.id else { return false }
 			return recoveryMonitor.state(for: activeID) == .healthy
 		case .zoomIn, .zoomOut, .resetZoom,
-		     .toggleMuteTab, .print, .toggleDevTools:
+		     .toggleMuteTab, .print, .toggleDevTools,
+		     .toggleConsole, .inspectElement, .capturePortion:
 			return state.activeAttachedHandle != nil
 		case .copyCleanURL, .copyURLAsMarkdown:
 			return !SidebarHeaderView.isBlankOrEmptyURL(state.activeItem?.effectiveURL ?? "")
@@ -3224,6 +3229,12 @@ extension BrowserSessionCoordinator {
 			printActiveTab()
 		case .toggleDevTools:
 			toggleDevToolsForActiveTab()
+		case .toggleConsole:
+			performDevToolsActionForActiveTab(.showConsole)
+		case .inspectElement:
+			performDevToolsActionForActiveTab(.inspect)
+		case .capturePortion:
+			startCapturePortion()
 		case .copyCleanURL:
 			copyCleanURLForActiveTab()
 		case .showHistory:
@@ -3260,6 +3271,9 @@ extension BrowserSessionCoordinator {
 	}
 
 	func handleEscapeKey() -> Bool {
+		if let onEscapeKey, onEscapeKey() {
+			return true
+		}
 		if !layout.commandBar.isHidden {
 			layout.commandBar.dismiss()
 			return true
@@ -3908,6 +3922,46 @@ extension BrowserSessionCoordinator {
 
 	func sidebarToggleDevTools() {
 		toggleDevToolsForActiveTab()
+	}
+
+	func sidebarToggleDeveloperMode() {
+		toggleDeveloperModeForActiveTab()
+	}
+
+	func sidebarPerformDevToolsAction(_ action: SDKDevToolsAction) {
+		performDevToolsActionForActiveTab(action)
+	}
+
+	func sidebarCapturePage(_ mode: SDKCaptureMode, clipRect: CGRect?) {
+		if let onCapturePage {
+			onCapturePage(mode, clipRect)
+			return
+		}
+		_ = captureActiveTabPage(mode, clipRect: clipRect)
+	}
+
+	func sidebarStartCapturePortion() {
+		startCapturePortion()
+	}
+
+	func sidebarShowCertificatePanel() {
+		showCertificatePanelForActiveTab()
+	}
+
+	func sidebarNavigationStack() -> SDKNavigationStack {
+		activeTabNavigationStack()
+	}
+
+	func sidebarGoToNavigationIndex(_ index: Int) {
+		goToNavigationIndexInActiveTab(index)
+	}
+
+	func sidebarEmptyCacheAndHardReload() {
+		emptyCacheAndHardReloadActiveTab()
+	}
+
+	func sidebarCachedFavicon(forURL url: String) -> NSImage? {
+		cachedFavicon(forURL: url)
 	}
 
 	func sidebarOpenInlineURLBar() {

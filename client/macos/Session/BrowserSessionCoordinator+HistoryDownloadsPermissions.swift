@@ -1,4 +1,5 @@
 import AppKit
+import SecurityInterface
 
 extension BrowserSessionCoordinator {
 	// MARK: - Downloads
@@ -352,6 +353,136 @@ extension BrowserSessionCoordinator {
 		guard let handle = state.activeAttachedHandle else { return }
 		let status = api.pointee.tab_inspect_element_at?(handle, x, y) ?? RI_UNSUPPORTED
 		report(status, operation: "inspect element")
+	}
+
+	func toggleDeveloperModeForActiveTab() {
+		if let onToggleDeveloperMode {
+			onToggleDeveloperMode()
+			return
+		}
+		guard state.activeAttachedHandle != nil else { return }
+		state.isDeveloperModeEnabled.toggle()
+		refresh()
+	}
+
+	func performDevToolsActionForActiveTab(_ action: SDKDevToolsAction) {
+		guard let handle = state.activeAttachedHandle else { return }
+		if hasDevToolsPanelsAPI {
+			let status = sdkBridge.performDevToolsAction(action, forTab: handle)
+			report(status, operation: "perform devtools action")
+			if status == RI_OK {
+				updateMainMenuValidation()
+				refresh()
+			}
+			return
+		}
+		switch action {
+		case .toggle:
+			toggleDevToolsForActiveTab()
+		case .show, .showConsole, .showNetwork, .showElements, .inspect:
+			showDevToolsForActiveTab()
+		}
+	}
+
+	func startCapturePortion() {
+		if let onStartCapturePortion {
+			onStartCapturePortion()
+			return
+		}
+		_ = captureActiveTabPage(.viewport)
+	}
+
+	@discardableResult
+	func captureActiveTabPage(
+		_ mode: SDKCaptureMode,
+		clipRect: CGRect? = nil,
+		portraitSize: CGSize? = nil,
+		deviceScaleFactor: Double = 0.0,
+		completion: ((SDKCaptureResult) -> Void)? = nil
+	) -> (requestID: UInt64, status: ri_status) {
+		guard let handle = state.activeAttachedHandle else {
+			return (0, RI_NOT_READY)
+		}
+		let options = SDKCaptureOptions(
+			mode: mode,
+			clipRect: clipRect,
+			portraitSize: portraitSize,
+			deviceScaleFactor: deviceScaleFactor
+		)
+		let result = sdkBridge.capturePage(tab: handle, options: options) { [weak self] captureResult in
+			guard let self else { return }
+			self.state.isCapturingPage = self.sdkBridge.hasPendingCaptures
+			self.refresh()
+			completion?(captureResult)
+			self.onCaptureResult?(captureResult)
+		}
+		state.isCapturingPage = sdkBridge.hasPendingCaptures
+		if result.status != RI_OK {
+			report(result.status, operation: "capture page")
+		}
+		refresh()
+		return result
+	}
+
+	func activeTabSecurityInfo() -> SDKSecurityInfo? {
+		guard let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabHandles[$0.id] }) else {
+			return nil
+		}
+		return sdkBridge.securityInfo(forTab: handle)
+	}
+
+	func showCertificatePanelForActiveTab() {
+		guard let info = activeTabSecurityInfo() else { return }
+		if let onShowCertificatePanel {
+			onShowCertificatePanel(info)
+			return
+		}
+		guard showWindow && window.isVisible else { return }
+		let certificates = info.makeSecCertificates()
+		guard !certificates.isEmpty else { return }
+		SFCertificatePanel.shared().beginSheet(
+			for: window,
+			modalDelegate: nil,
+			didEnd: nil,
+			contextInfo: nil,
+			certificates: certificates,
+			showGroup: true
+		)
+	}
+
+	func activeTabNavigationStack() -> SDKNavigationStack {
+		guard let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabHandles[$0.id] }) else {
+			return .empty
+		}
+		return sdkBridge.navigationStack(forTab: handle)
+	}
+
+	func goToNavigationIndexInActiveTab(_ index: Int) {
+		guard let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabHandles[$0.id] }) else {
+			return
+		}
+		let status = sdkBridge.goToNavigationIndex(index, forTab: handle)
+		report(status, operation: "go to navigation index")
+	}
+
+	func emptyCacheAndHardReloadActiveTab() {
+		guard let activeID = state.activeItem?.id else { return }
+		if let locationURL = state.activeItem?.effectiveURL,
+		   let origin = URLCleaner.normalizedOrigin(for: locationURL),
+		   let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
+		   hasGranularSiteClearingAPI,
+		   state.isProfileReady(profileID),
+		   let profileHandle = state.profileHandles[profileID] {
+			let status = origin.withCString { cOrigin in
+				api.pointee.profile_clear_site_cache?(profileHandle, cOrigin) ?? RI_UNSUPPORTED
+			}
+			report(status, operation: "clear Chromium site cache before reload")
+		}
+		reloadItem(activeID, ignoreCache: true)
+	}
+
+	func cachedFavicon(forURL url: String) -> NSImage? {
+		state.activeFaviconStore?.image(forPageURL: url, allowOriginFallback: true)
 	}
 
 	func updateMainMenuValidation() {

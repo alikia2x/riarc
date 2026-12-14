@@ -167,6 +167,7 @@ extension BrowserSessionCoordinator {
 			_ = state.consumeIntentionalClose(peek.handle)
 		}
 		scriptTracker.cancelRequests(forTabHandle: peek.handle)
+		sdkBridge.cancelPendingCaptures(forTab: peek.handle)
 		state.pendingNavigations.removeValue(forKey: peek.handle)
 		state.activePeek = nil
 		layout.stage.setPeekPresented(false)

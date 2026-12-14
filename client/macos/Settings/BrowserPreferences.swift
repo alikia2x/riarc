@@ -385,6 +385,12 @@ final class BrowserPreferences: ObservableObject {
 			command: .back()
 		),
 		ShortcutCommandDescriptor(
+			id: "capturePortion",
+			title: "Capture Portion of Page",
+			defaultBinding: ShortcutBinding(keyEquivalent: "2", modifiers: [.command, .shift]),
+			command: .capturePortion
+		),
+		ShortcutCommandDescriptor(
 			id: "clearTodayTabs",
 			title: "Clear Today Tabs",
 			defaultBinding: ShortcutBinding(keyEquivalent: "k", modifiers: [.command, .shift]),
@@ -431,6 +437,18 @@ final class BrowserPreferences: ObservableObject {
 			title: "Forward",
 			defaultBinding: ShortcutBinding(keyEquivalent: "]", modifiers: .command),
 			command: .forward()
+		),
+		ShortcutCommandDescriptor(
+			id: "inspectElement",
+			title: "Inspect Element",
+			defaultBinding: ShortcutBinding(keyEquivalent: "c", modifiers: [.command, .option]),
+			command: .inspectElement
+		),
+		ShortcutCommandDescriptor(
+			id: "toggleConsole",
+			title: "JavaScript Console",
+			defaultBinding: ShortcutBinding(keyEquivalent: "j", modifiers: [.command, .option]),
+			command: .toggleConsole
 		),
 		ShortcutCommandDescriptor(
 			id: "toggleMuteTab",

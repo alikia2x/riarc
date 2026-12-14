@@ -332,6 +332,7 @@ extension BrowserSessionCoordinator {
 			state.liveTabStates[itemID]?.pendingPermissions.removeAll()
 			state.liveTabStates[itemID]?.observedPageTitle = nil
 			scriptTracker.cancelRequests(forTabHandle: event.tab)
+			sdkBridge.cancelPendingCaptures(forTab: event.tab)
 			tabSleepManager.cancelProbe(for: itemID)
 			let wasIntentionalClose = state.consumeIntentionalClose(event.tab)
 			if !wasIntentionalClose &&

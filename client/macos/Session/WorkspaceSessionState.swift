@@ -120,6 +120,9 @@ final class WorkspaceSessionState {
 	var faviconStores: [UUID: FaviconStore] = [:]
 	var historyHandles: [UUID: ri_handle] = [:]
 	var isActiveTabDevToolsOpen: Bool = false
+	var isDeveloperModeEnabled: Bool = false
+	var isCapturingPage: Bool = false
+	var activeSecurityInfo: SDKSecurityInfo? = nil
 
 	var tabHandles: [UUID: ri_handle] = [:]
 	var itemIDsByTabHandle: [ri_handle: UUID] = [:]
@@ -561,6 +564,9 @@ final class WorkspaceSessionState {
 			commandBarFocusTarget: commandBarFocusTarget,
 			showFullURLInToolbar: showFullURLInToolbar,
 			hapticFeedbackOnReorder: hapticFeedbackOnReorder,
+			isDeveloperModeEnabled: isDeveloperModeEnabled,
+			isCapturingPage: isCapturingPage,
+			activeSecurityInfo: activeHandle != nil ? activeSecurityInfo : nil,
 			animated: animated
 		)
 	}

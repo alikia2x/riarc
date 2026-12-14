@@ -68,6 +68,15 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarFind()
 	func sidebarPrint()
 	func sidebarToggleDevTools()
+	func sidebarToggleDeveloperMode()
+	func sidebarPerformDevToolsAction(_ action: SDKDevToolsAction)
+	func sidebarCapturePage(_ mode: SDKCaptureMode, clipRect: CGRect?)
+	func sidebarStartCapturePortion()
+	func sidebarShowCertificatePanel()
+	func sidebarNavigationStack() -> SDKNavigationStack
+	func sidebarGoToNavigationIndex(_ index: Int)
+	func sidebarEmptyCacheAndHardReload()
+	func sidebarCachedFavicon(forURL url: String) -> NSImage?
 	func sidebarOpenInlineURLBar()
 	func sidebarRemovePinnedItem(_ itemID: UUID)
 	func sidebarRemoveFavoriteItem(_ itemID: UUID)
@@ -158,6 +167,15 @@ extension SidebarActionDelegate {
 	func sidebarFind() {}
 	func sidebarPrint() {}
 	func sidebarToggleDevTools() {}
+	func sidebarToggleDeveloperMode() {}
+	func sidebarPerformDevToolsAction(_ action: SDKDevToolsAction) {}
+	func sidebarCapturePage(_ mode: SDKCaptureMode, clipRect: CGRect?) {}
+	func sidebarStartCapturePortion() {}
+	func sidebarShowCertificatePanel() {}
+	func sidebarNavigationStack() -> SDKNavigationStack { .empty }
+	func sidebarGoToNavigationIndex(_ index: Int) {}
+	func sidebarEmptyCacheAndHardReload() {}
+	func sidebarCachedFavicon(forURL url: String) -> NSImage? { nil }
 	func sidebarOpenInlineURLBar() {}
 	func sidebarRemovePinnedItem(_ itemID: UUID) {}
 	func sidebarRemoveFavoriteItem(_ itemID: UUID) {}
@@ -363,6 +381,9 @@ struct SidebarSnapshot {
 	var commandBarFocusTarget: CommandBarFocusTarget = .none
 	var showFullURLInToolbar: Bool = false
 	var hapticFeedbackOnReorder: Bool = true
+	var isDeveloperModeEnabled = false
+	var isCapturingPage = false
+	var activeSecurityInfo: SDKSecurityInfo? = nil
 	var animated = true
 
 	var stackDownloads: [DownloadRecord] {
@@ -1086,6 +1107,42 @@ final class SidebarViewModel: ObservableObject {
 
 	func toggleDevTools() {
 		delegate?.sidebarToggleDevTools()
+	}
+
+	func toggleDeveloperMode() {
+		delegate?.sidebarToggleDeveloperMode()
+	}
+
+	func performDevToolsAction(_ action: SDKDevToolsAction) {
+		delegate?.sidebarPerformDevToolsAction(action)
+	}
+
+	func capturePage(_ mode: SDKCaptureMode, clipRect: CGRect? = nil) {
+		delegate?.sidebarCapturePage(mode, clipRect: clipRect)
+	}
+
+	func startCapturePortion() {
+		delegate?.sidebarStartCapturePortion()
+	}
+
+	func showCertificatePanel() {
+		delegate?.sidebarShowCertificatePanel()
+	}
+
+	func navigationStack() -> SDKNavigationStack {
+		delegate?.sidebarNavigationStack() ?? .empty
+	}
+
+	func goToNavigationIndex(_ index: Int) {
+		delegate?.sidebarGoToNavigationIndex(index)
+	}
+
+	func emptyCacheAndHardReload() {
+		delegate?.sidebarEmptyCacheAndHardReload()
+	}
+
+	func cachedFavicon(forURL url: String) -> NSImage? {
+		delegate?.sidebarCachedFavicon(forURL: url)
 	}
 
 	func openInlineURLBar() {

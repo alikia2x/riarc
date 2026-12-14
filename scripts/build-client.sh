@@ -126,6 +126,11 @@ build_dir = repo / "build"
 build_dir.mkdir(parents=True, exist_ok=True)
 bridging_header = repo / "sdk/include/riarc.h"
 script_path = repo / "scripts/build-client.sh"
+common_link_flags = [
+    "-lsqlite3",
+    "-framework", "Security",
+    "-framework", "SecurityInterface",
+]
 
 
 def sha256_file(path: Path) -> str:
@@ -310,7 +315,7 @@ if target_mode == "tests":
                 "-module-name", module_name,
                 "-import-objc-header", str(bridging_header),
                 *[str(s) for s in all_test_sources],
-                "-lsqlite3",
+                *common_link_flags,
                 "-o", str(test_bin),
             ], cwd=Path(work_dir))
     else:
@@ -335,7 +340,7 @@ if target_mode == "tests":
             "-target", swift_target,
             "-module-name", module_name,
             *[str(obj_map[s]) for s in all_test_sources],
-            "-lsqlite3",
+            *common_link_flags,
             "-o", str(test_bin),
         ], cwd=cache_dir)
         remove_stale_dsym(test_bin)
@@ -417,7 +422,7 @@ if build_config == "release":
                 "-module-name", module_name,
                 "-import-objc-header", str(bridging_header),
                 *[str(s) for s in library_sources],
-                "-lsqlite3",
+                *common_link_flags,
                 "-o", str(dylib_out),
             ], cwd=Path(work_dir))
         write_manifest(dylib_manifest, {
@@ -439,7 +444,7 @@ if build_config == "release":
                 "-F", str(framework_dir),
                 "-framework", "Chromium Framework",
                 "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
-                "-lsqlite3",
+                *common_link_flags,
                 "-o", str(app_out),
             ], cwd=Path(work_dir))
         config_stamp.write_text(desired_config_stamp + "\n", encoding="utf-8")
@@ -477,7 +482,7 @@ if want_dylib and not dylib_current:
         "-module-name", module_name,
         "-emit-library",
         *[str(obj_map[s]) for s in library_sources],
-        "-lsqlite3",
+        *common_link_flags,
         "-o", str(dylib_out),
     ], cwd=cache_dir)
     remove_stale_dsym(dylib_out)
@@ -496,7 +501,7 @@ if want_app and not app_current:
         "-F", str(framework_dir),
         "-framework", "Chromium Framework",
         "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
-        "-lsqlite3",
+        *common_link_flags,
         "-o", str(app_out),
     ], cwd=cache_dir)
     remove_stale_dsym(app_out)

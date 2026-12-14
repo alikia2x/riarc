@@ -335,6 +335,9 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		add(.showDownloads, to: viewMenu, shortcutID: "showDownloads")
 		viewMenu.addItem(NSMenuItem.separator())
 		add(.toggleDevTools, to: viewMenu, shortcutID: "toggleDevTools")
+		add(.toggleConsole, to: viewMenu, shortcutID: "toggleConsole")
+		add(.inspectElement, to: viewMenu, shortcutID: "inspectElement")
+		add(.capturePortion, to: viewMenu, shortcutID: "capturePortion")
 		let fullScreenItem = viewMenu.addItem(
 			withTitle: "Enter Full Screen",
 			action: #selector(NSWindow.toggleFullScreen(_:)),
