@@ -1,0 +1,1079 @@
+import AppKit
+import SwiftUI
+
+enum DeveloperModeSplitDirection: String, Equatable, CaseIterable, Sendable {
+	case right
+	case left
+	case top
+	case bottom
+
+	var orientation: SplitOrientation {
+		switch self {
+		case .right, .left:
+			return .horizontal
+		case .top, .bottom:
+			return .vertical
+		}
+	}
+
+	var insertsBeforeAnchor: Bool {
+		switch self {
+		case .left, .top:
+			return true
+		case .right, .bottom:
+			return false
+		}
+	}
+
+	var menuTitle: String {
+		switch self {
+		case .right: return "Add Right Split"
+		case .left: return "Add Left Split"
+		case .top: return "Add Top Split"
+		case .bottom: return "Add Bottom Split"
+		}
+	}
+}
+
+enum PortraitBackdropStyle: Equatable, Sendable {
+	case black
+	case gradient(hue: Double)
+	case lightGray
+
+	static let defaultGradientHue: Double = 0.56
+
+	var clampedHue: Double {
+		switch self {
+		case .gradient(let hue):
+			return min(1.0, max(0.0, hue))
+		case .black, .lightGray:
+			return Self.defaultGradientHue
+		}
+	}
+
+	func resolvedGradientColors() -> (topLeading: NSColor, bottomTrailing: NSColor) {
+		switch self {
+		case .black:
+			let darkA = NSColor(srgbRed: 0.08, green: 0.08, blue: 0.09, alpha: 1.0)
+			let darkB = NSColor(srgbRed: 0.14, green: 0.14, blue: 0.16, alpha: 1.0)
+			return (darkA, darkB)
+		case .lightGray:
+			let grayA = NSColor(srgbRed: 0.89, green: 0.895, blue: 0.91, alpha: 1.0)
+			let grayB = NSColor(srgbRed: 0.82, green: 0.83, blue: 0.855, alpha: 1.0)
+			return (grayA, grayB)
+		case .gradient(let rawHue):
+			let hue = Self.sliderHue(forNormalizedPosition: rawHue)
+			let secondaryHue = (hue + 0.055).truncatingRemainder(dividingBy: 1.0)
+			let topLeading = NSColor(
+				calibratedHue: CGFloat(hue),
+				saturation: 0.44,
+				brightness: 0.89,
+				alpha: 1.0
+			).usingColorSpace(.sRGB) ?? NSColor.systemTeal
+			let bottomTrailing = NSColor(
+				calibratedHue: CGFloat(secondaryHue),
+				saturation: 0.62,
+				brightness: 0.72,
+				alpha: 1.0
+			).usingColorSpace(.sRGB) ?? NSColor.systemBlue
+			return (topLeading, bottomTrailing)
+		}
+	}
+
+	static func sliderHue(forNormalizedPosition rawPosition: Double) -> Double {
+		// Maps left-to-right rainbow bar (pink -> magenta -> red -> orange -> yellow -> green -> cyan -> blue -> indigo).
+		let t = min(1.0, max(0.0, rawPosition))
+		let stops: [(pos: Double, hue: Double)] = [
+			(0.00, 0.92),
+			(0.16, 0.84),
+			(0.30, 0.99),
+			(0.45, 0.08),
+			(0.58, 0.16),
+			(0.72, 0.36),
+			(0.84, 0.53),
+			(0.94, 0.61),
+			(1.00, 0.68)
+		]
+		for index in 0..<(stops.count - 1) {
+			let a = stops[index]
+			let b = stops[index + 1]
+			if t >= a.pos && t <= b.pos {
+				let span = max(0.0001, b.pos - a.pos)
+				let frac = (t - a.pos) / span
+				var dh = b.hue - a.hue
+				if dh > 0.5 { dh -= 1.0 }
+				if dh < -0.5 { dh += 1.0 }
+				var value = (a.hue + dh * frac).truncatingRemainder(dividingBy: 1.0)
+				if value < 0 { value += 1.0 }
+				return value
+			}
+		}
+		return 0.56
+	}
+}
+
+enum PortraitCaptureComposer {
+	static func renderPNG(
+		from image: NSImage,
+		backdrop: PortraitBackdropStyle,
+		padding: CGFloat = 72,
+		cardCornerRadius: CGFloat = 22
+	) -> Data? {
+		guard let cgSource = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+			return nil
+		}
+		let sourceWidth = CGFloat(cgSource.width)
+		let sourceHeight = CGFloat(cgSource.height)
+		guard sourceWidth > 0 && sourceHeight > 0 else { return nil }
+
+		let maxCardWidth: CGFloat = 920
+		let maxCardHeight: CGFloat = 1280
+		let scale = min(1.0, min(maxCardWidth / sourceWidth, maxCardHeight / sourceHeight))
+		let contentWidth = max(120, (sourceWidth * scale).rounded())
+		let contentHeight = max(120, (sourceHeight * scale).rounded())
+		let chromeHeight: CGFloat = 28
+		let cardWidth = contentWidth
+		let cardHeight = contentHeight + chromeHeight
+
+		let canvasWidth = Int((cardWidth + padding * 2).rounded())
+		let canvasHeight = Int((cardHeight + padding * 2).rounded())
+		guard canvasWidth > 0 && canvasHeight > 0 else { return nil }
+
+		let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+		guard let ctx = CGContext(
+			data: nil,
+			width: canvasWidth,
+			height: canvasHeight,
+			bitsPerComponent: 8,
+			bytesPerRow: 0,
+			space: colorSpace,
+			bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+		) else {
+			return nil
+		}
+
+		ctx.interpolationQuality = .high
+		let fullRect = CGRect(x: 0, y: 0, width: CGFloat(canvasWidth), height: CGFloat(canvasHeight))
+
+		// Backdrop gradient
+		let palette = backdrop.resolvedGradientColors()
+		let gradientColors = [palette.topLeading.cgColor, palette.bottomTrailing.cgColor] as CFArray
+		if let gradient = CGGradient(colorsSpace: colorSpace, colors: gradientColors, locations: [0.0, 1.0]) {
+			ctx.drawLinearGradient(
+				gradient,
+				start: CGPoint(x: 0, y: fullRect.maxY),
+				end: CGPoint(x: fullRect.maxX, y: 0),
+				options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+			)
+		}
+
+		let cardRect = CGRect(
+			x: ((fullRect.width - cardWidth) / 2.0).rounded(),
+			y: ((fullRect.height - cardHeight) / 2.0).rounded(),
+			width: cardWidth,
+			height: cardHeight
+		)
+		let cardPath = CGPath(
+			roundedRect: cardRect,
+			cornerWidth: cardCornerRadius,
+			cornerHeight: cardCornerRadius,
+			transform: nil
+		)
+
+		// Soft card drop shadow
+		ctx.saveGState()
+		ctx.setShadow(
+			offset: CGSize(width: 0, height: -14),
+			blur: 32,
+			color: NSColor.black.withAlphaComponent(backdrop == .black ? 0.55 : 0.26).cgColor
+		)
+		ctx.setFillColor(NSColor.white.cgColor)
+		ctx.addPath(cardPath)
+		ctx.fillPath()
+		ctx.restoreGState()
+
+		// Clipped card interior
+		ctx.saveGState()
+		ctx.addPath(cardPath)
+		ctx.clip()
+
+		// Top mini window chrome bar
+		let chromeRect = CGRect(
+			x: cardRect.minX,
+			y: cardRect.maxY - chromeHeight,
+			width: cardRect.width,
+			height: chromeHeight
+		)
+		ctx.setFillColor(NSColor(srgbRed: 0.97, green: 0.97, blue: 0.98, alpha: 1.0).cgColor)
+		ctx.fill(chromeRect)
+
+		let dotDiameter: CGFloat = 7
+		let dotY = chromeRect.midY - dotDiameter / 2.0
+		let dotColor = NSColor(srgbRed: 0.78, green: 0.79, blue: 0.82, alpha: 1.0).cgColor
+		ctx.setFillColor(dotColor)
+		for index in 0..<3 {
+			let dotX = chromeRect.minX + 14 + CGFloat(index) * 12
+			ctx.fillEllipse(in: CGRect(x: dotX, y: dotY, width: dotDiameter, height: dotDiameter))
+		}
+
+		// Hairline under mini chrome
+		ctx.setFillColor(NSColor.black.withAlphaComponent(0.08).cgColor)
+		ctx.fill(CGRect(x: cardRect.minX, y: chromeRect.minY, width: cardRect.width, height: 1))
+
+		// Captured page content
+		let contentRect = CGRect(
+			x: cardRect.minX,
+			y: cardRect.minY,
+			width: contentWidth,
+			height: contentHeight
+		)
+		ctx.draw(cgSource, in: contentRect)
+		ctx.restoreGState()
+
+		// Subtle card rim
+		ctx.saveGState()
+		ctx.addPath(cardPath)
+		ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.10).cgColor)
+		ctx.setLineWidth(1.0)
+		ctx.strokePath()
+		ctx.restoreGState()
+
+		guard let outCG = ctx.makeImage() else { return nil }
+		let rep = NSBitmapImageRep(cgImage: outCG)
+		return rep.representation(using: .png, properties: [:])
+	}
+}
+
+final class DeveloperModeTopBarModel: ObservableObject {
+	@Published var isPresented: Bool = false
+	@Published var urlString: String = ""
+	@Published var securityState: SDKSecurityState = .local
+	@Published var isDevToolsOpen: Bool = false
+	@Published var isCapturing: Bool = false
+	@Published var canCreateSplit: Bool = false
+	@Published var portraitPreviewImage: NSImage? = nil
+	@Published var isLoadingPortraitPreview: Bool = false
+	@Published var portraitBackdrop: PortraitBackdropStyle = .gradient(hue: PortraitBackdropStyle.defaultGradientHue)
+	@Published var isPortraitPopoverPresented: Bool = false
+	@Published var colors: BrowserColors
+
+	var onCopyLink: (() -> Void)?
+	var onRequestPortraitPreview: (() -> Void)?
+	var onCopyPortraitPNG: ((PortraitBackdropStyle) -> Void)?
+	var onSavePortraitPNG: ((PortraitBackdropStyle) -> Void)?
+	var onCapturePortion: (() -> Void)?
+	var onToggleConsole: (() -> Void)?
+	var onToggleNetwork: (() -> Void)?
+	var onInspectElement: (() -> Void)?
+	var onAddSplit: ((DeveloperModeSplitDirection) -> Void)?
+
+	init(
+		colors: BrowserColors = BrowserAppearance.colors(
+			for: NSAppearance(named: .aqua) ?? NSAppearance.currentDrawing()
+		)
+	) {
+		self.colors = colors
+	}
+
+	var displayURL: String {
+		let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+		return trimmed.isEmpty ? "about:blank" : trimmed
+	}
+
+	var securitySymbolName: String {
+		switch securityState {
+		case .secure:
+			return "lock.fill"
+		case .mixed, .insecure:
+			return "exclamationmark.triangle.fill"
+		case .local:
+			let lower = displayURL.lowercased()
+			if lower.hasPrefix("https://") {
+				return "lock.fill"
+			}
+			if lower.hasPrefix("http://") {
+				return "exclamationmark.triangle.fill"
+			}
+			return "doc.text"
+		}
+	}
+
+	var isSecurityWarning: Bool {
+		switch securityState {
+		case .mixed, .insecure:
+			return true
+		case .secure:
+			return false
+		case .local:
+			return displayURL.lowercased().hasPrefix("http://")
+		}
+	}
+}
+
+private struct DiagonalStripeBackgroundView: View {
+	let isDark: Bool
+
+	var body: some View {
+		GeometryReader { geometry in
+			let baseColor = isDark
+				? Color(.sRGB, red: 0.145, green: 0.148, blue: 0.160, opacity: 1.0)
+				: Color(.sRGB, red: 0.980, green: 0.980, blue: 0.985, opacity: 1.0)
+			let stripeColor = isDark
+				? Color.white.opacity(0.032)
+				: Color.black.opacity(0.026)
+
+			Canvas { context, size in
+				context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(baseColor))
+				let bandWidth: CGFloat = 18
+				let step = bandWidth * 2
+				let span = size.width + size.height + step * 2
+				var x: CGFloat = -size.height - step
+				while x < span {
+					var path = Path()
+					path.move(to: CGPoint(x: x, y: 0))
+					path.addLine(to: CGPoint(x: x + bandWidth, y: 0))
+					path.addLine(to: CGPoint(x: x + bandWidth + size.height, y: size.height))
+					path.addLine(to: CGPoint(x: x + size.height, y: size.height))
+					path.closeSubpath()
+					context.fill(path, with: .color(stripeColor))
+					x += step
+				}
+			}
+			.frame(width: geometry.size.width, height: geometry.size.height)
+		}
+		.allowsHitTesting(false)
+	}
+}
+
+private struct PortraitFrameIconView: View {
+	let color: Color
+
+	var body: some View {
+		Canvas { context, size in
+			let rect = CGRect(x: 1.25, y: 2.25, width: size.width - 2.5, height: size.height - 4.5)
+			let framePath = Path(roundedRect: rect, cornerRadius: 2.4)
+			context.stroke(framePath, with: .color(color), lineWidth: 1.35)
+
+			// Subtle inner dots / landscape motif matching Arc's Portrait Mode glyph.
+			let centerX = rect.midX
+			let centerY = rect.midY
+			let petalRadius: CGFloat = 1.65
+			let offsets: [(CGFloat, CGFloat)] = [
+				(0, -1.6),
+				(1.6, 0),
+				(0, 1.6),
+				(-1.6, 0)
+			]
+			for (dx, dy) in offsets {
+				let circle = Path(
+					ellipseIn: CGRect(
+						x: centerX + dx - petalRadius * 0.55,
+						y: centerY + dy - petalRadius * 0.55,
+						width: petalRadius * 1.1,
+						height: petalRadius * 1.1
+					)
+				)
+				context.fill(circle, with: .color(color))
+			}
+
+			let cornerDots: [(CGFloat, CGFloat)] = [
+				(rect.minX + 3.0, rect.minY + 3.0),
+				(rect.maxX - 3.0, rect.minY + 3.0),
+				(rect.minX + 3.0, rect.maxY - 3.0),
+				(rect.maxX - 3.0, rect.maxY - 3.0)
+			]
+			for (cx, cy) in cornerDots {
+				let dot = Path(ellipseIn: CGRect(x: cx - 0.75, y: cy - 0.75, width: 1.5, height: 1.5))
+				context.fill(dot, with: .color(color.opacity(0.65)))
+			}
+		}
+		.frame(width: 17, height: 16)
+	}
+}
+
+private struct InspectCrosshairIconView: View {
+	let color: Color
+
+	var body: some View {
+		Canvas { context, size in
+			let cx = size.width / 2.0
+			let cy = size.height / 2.0
+			let r: CGFloat = 5.0
+			let circle = Path(ellipseIn: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
+			context.stroke(circle, with: .color(color), lineWidth: 1.35)
+
+			var ticks = Path()
+			ticks.move(to: CGPoint(x: cx, y: cy - r - 2.2))
+			ticks.addLine(to: CGPoint(x: cx, y: cy - r + 1.4))
+			ticks.move(to: CGPoint(x: cx, y: cy + r - 1.4))
+			ticks.addLine(to: CGPoint(x: cx, y: cy + r + 2.2))
+			ticks.move(to: CGPoint(x: cx - r - 2.2, y: cy))
+			ticks.addLine(to: CGPoint(x: cx - r + 1.4, y: cy))
+			ticks.move(to: CGPoint(x: cx + r - 1.4, y: cy))
+			ticks.addLine(to: CGPoint(x: cx + r + 2.2, y: cy))
+			context.stroke(ticks, with: .color(color), style: StrokeStyle(lineWidth: 1.35, lineCap: .round))
+
+			let centerDot = Path(ellipseIn: CGRect(x: cx - 1.0, y: cy - 1.0, width: 2.0, height: 2.0))
+			context.fill(centerDot, with: .color(color))
+		}
+		.frame(width: 16, height: 16)
+	}
+}
+
+private struct SplitDirectionMenuIconView: View {
+	let direction: DeveloperModeSplitDirection
+	let color: Color
+
+	var body: some View {
+		Canvas { context, size in
+			let strokeColor = color.opacity(0.72)
+			let plusColor = color
+			switch direction {
+			case .right:
+				let box = CGRect(x: 1.5, y: 2.5, width: 11, height: 11)
+				context.stroke(Path(roundedRect: box, cornerRadius: 2), with: .color(strokeColor), lineWidth: 1.2)
+				var split = Path()
+				split.move(to: CGPoint(x: box.midX, y: box.minY))
+				split.addLine(to: CGPoint(x: box.midX, y: box.maxY))
+				context.stroke(split, with: .color(strokeColor), lineWidth: 1.0)
+				drawPlus(in: &context, center: CGPoint(x: 15.0, y: 8.0), color: plusColor)
+			case .left:
+				let box = CGRect(x: 5.5, y: 2.5, width: 11, height: 11)
+				context.stroke(Path(roundedRect: box, cornerRadius: 2), with: .color(strokeColor), lineWidth: 1.2)
+				var split = Path()
+				split.move(to: CGPoint(x: box.midX, y: box.minY))
+				split.addLine(to: CGPoint(x: box.midX, y: box.maxY))
+				context.stroke(split, with: .color(strokeColor), lineWidth: 1.0)
+				drawPlus(in: &context, center: CGPoint(x: 3.0, y: 8.0), color: plusColor)
+			case .top:
+				let box = CGRect(x: 3.5, y: 4.5, width: 11, height: 10)
+				context.stroke(Path(roundedRect: box, cornerRadius: 2), with: .color(strokeColor), lineWidth: 1.2)
+				var split = Path()
+				split.move(to: CGPoint(x: box.minX, y: box.midY))
+				split.addLine(to: CGPoint(x: box.maxX, y: box.midY))
+				context.stroke(split, with: .color(strokeColor), lineWidth: 1.0)
+				drawPlus(in: &context, center: CGPoint(x: 9.0, y: 2.5), color: plusColor)
+			case .bottom:
+				let box = CGRect(x: 3.5, y: 1.5, width: 11, height: 10)
+				context.stroke(Path(roundedRect: box, cornerRadius: 2), with: .color(strokeColor), lineWidth: 1.2)
+				var split = Path()
+				split.move(to: CGPoint(x: box.minX, y: box.midY))
+				split.addLine(to: CGPoint(x: box.maxX, y: box.midY))
+				context.stroke(split, with: .color(strokeColor), lineWidth: 1.0)
+				drawPlus(in: &context, center: CGPoint(x: 9.0, y: 13.5), color: plusColor)
+			}
+		}
+		.frame(width: 18, height: 16)
+	}
+
+	private func drawPlus(in context: inout GraphicsContext, center: CGPoint, color: Color) {
+		var plus = Path()
+		let arm: CGFloat = 2.6
+		plus.move(to: CGPoint(x: center.x - arm, y: center.y))
+		plus.addLine(to: CGPoint(x: center.x + arm, y: center.y))
+		plus.move(to: CGPoint(x: center.x, y: center.y - arm))
+		plus.addLine(to: CGPoint(x: center.x, y: center.y + arm))
+		context.stroke(plus, with: .color(color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+	}
+}
+
+private struct DeveloperModeToolbarButton<Label: View>: View {
+	let tooltip: ArcTooltipContent
+	let accessibilityLabel: String
+	let isDark: Bool
+	let isActive: Bool
+	let enabled: Bool
+	let tooltipEnabled: Bool
+	let action: () -> Void
+	@ViewBuilder let label: () -> Label
+
+	@State private var isHovered = false
+
+	var body: some View {
+		Button(action: action) {
+			label()
+				.frame(width: 28, height: 26)
+				.background(
+					RoundedRectangle(cornerRadius: 6, style: .continuous)
+						.fill(buttonFill)
+				)
+				.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+		}
+		.buttonStyle(.plain)
+		.focusable(false)
+		.disabled(!enabled)
+		.opacity(enabled ? 1.0 : 0.36)
+		.onHover { isHovered = $0 }
+		.arcPillTooltip(tooltip, isHovered: isHovered, enabled: enabled && tooltipEnabled)
+		.accessibilityLabel(Text(accessibilityLabel))
+	}
+
+	private var buttonFill: Color {
+		if isActive {
+			return isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.09)
+		}
+		if isHovered && enabled {
+			return isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.065)
+		}
+		return .clear
+	}
+}
+
+private struct DeveloperModeHairline: View {
+	let isDark: Bool
+
+	var body: some View {
+		Rectangle()
+			.fill(isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.15))
+			.frame(width: 1, height: 16)
+			.padding(.horizontal, 4)
+	}
+}
+
+struct DeveloperModeTopBarView: View {
+	static let barHeight: CGFloat = 36
+
+	@ObservedObject var model: DeveloperModeTopBarModel
+	@State private var copiedRecently = false
+	@State private var showingSplitOptions = false
+
+	private var isDark: Bool {
+		model.colors.isDark
+	}
+
+	private var primaryInk: Color {
+		isDark ? Color.white.opacity(0.90) : Color(white: 0.11)
+	}
+
+	private var subtleInk: Color {
+		isDark ? Color.white.opacity(0.72) : Color(white: 0.22)
+	}
+
+	var body: some View {
+		ZStack(alignment: .bottom) {
+			DiagonalStripeBackgroundView(isDark: isDark)
+
+			HStack(spacing: 10) {
+				// Left: security badge + full monospace URL
+				HStack(spacing: 7) {
+					Image(systemName: model.securitySymbolName)
+						.font(.system(size: 11.5, weight: .semibold))
+						.foregroundColor(model.isSecurityWarning ? .orange : primaryInk)
+						.frame(width: 14, height: 14)
+
+					Text(model.displayURL)
+						.font(.system(size: 12, weight: .regular, design: .monospaced))
+						.foregroundColor(primaryInk)
+						.lineLimit(1)
+						.truncationMode(.tail)
+						.textSelection(.enabled)
+				}
+				.frame(maxWidth: .infinity, alignment: .leading)
+
+				// Right: grouped developer & capture tools
+				HStack(spacing: 2) {
+					DeveloperModeToolbarButton(
+						tooltip: ArcTooltipContent(title: "Copy Link"),
+						accessibilityLabel: "Copy Link",
+						isDark: isDark,
+						isActive: false,
+						enabled: !model.urlString.isEmpty,
+						tooltipEnabled: true
+					) {
+						model.onCopyLink?()
+						copiedRecently = true
+						DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {
+							copiedRecently = false
+						}
+					} label: {
+						Image(systemName: copiedRecently ? "checkmark" : "link")
+							.font(.system(size: 13.5, weight: .medium))
+							.foregroundColor(primaryInk)
+					}
+
+					DeveloperModeHairline(isDark: isDark)
+
+					DeveloperModeToolbarButton(
+						tooltip: ArcTooltipContent(title: "Capture in Portrait Mode"),
+						accessibilityLabel: "Capture in Portrait Mode",
+						isDark: isDark,
+						isActive: model.isPortraitPopoverPresented,
+						enabled: true,
+						tooltipEnabled: !model.isPortraitPopoverPresented
+					) {
+						let opening = !model.isPortraitPopoverPresented
+						model.isPortraitPopoverPresented = opening
+						if opening {
+							model.onRequestPortraitPreview?()
+						}
+					} label: {
+						PortraitFrameIconView(color: primaryInk)
+					}
+					.popover(isPresented: $model.isPortraitPopoverPresented, arrowEdge: .bottom) {
+						PortraitModeCapturePopoverView(model: model)
+					}
+
+					DeveloperModeToolbarButton(
+						tooltip: ArcTooltipContent.action(
+							"Capture a portion of this page",
+							commandID: "capturePortion",
+							fallbackCommand: .capturePortion
+						),
+						accessibilityLabel: "Capture a portion of this page",
+						isDark: isDark,
+						isActive: model.isCapturing,
+						enabled: true,
+						tooltipEnabled: true
+					) {
+						model.onCapturePortion?()
+					} label: {
+						Image(systemName: "camera")
+							.font(.system(size: 13.5, weight: .medium))
+							.foregroundColor(primaryInk)
+					}
+
+					DeveloperModeHairline(isDark: isDark)
+
+					DeveloperModeToolbarButton(
+						tooltip: ArcTooltipContent.action(
+							"Toggle Console",
+							commandID: "toggleConsole",
+							fallbackCommand: .toggleConsole
+						),
+						accessibilityLabel: "Toggle Console",
+						isDark: isDark,
+						isActive: false,
+						enabled: true,
+						tooltipEnabled: true
+					) {
+						model.onToggleConsole?()
+					} label: {
+						Image(systemName: "terminal")
+							.font(.system(size: 13, weight: .medium))
+							.foregroundColor(primaryInk)
+					}
+
+					DeveloperModeToolbarButton(
+						tooltip: ArcTooltipContent(title: "Toggle Network Panel"),
+						accessibilityLabel: "Toggle Network Panel",
+						isDark: isDark,
+						isActive: false,
+						enabled: true,
+						tooltipEnabled: true
+					) {
+						model.onToggleNetwork?()
+					} label: {
+						Image(systemName: "globe")
+							.font(.system(size: 13.5, weight: .medium))
+							.foregroundColor(primaryInk)
+					}
+
+					DeveloperModeToolbarButton(
+						tooltip: ArcTooltipContent.action(
+							"Inspect Element",
+							commandID: "inspectElement",
+							fallbackCommand: .inspectElement
+						),
+						accessibilityLabel: "Inspect Element",
+						isDark: isDark,
+						isActive: false,
+						enabled: true,
+						tooltipEnabled: true
+					) {
+						model.onInspectElement?()
+					} label: {
+						InspectCrosshairIconView(color: primaryInk)
+					}
+
+					DeveloperModeHairline(isDark: isDark)
+
+					DeveloperModeToolbarButton(
+						tooltip: ArcTooltipContent(title: "Split View Options"),
+						accessibilityLabel: "Split View Options",
+						isDark: isDark,
+						isActive: showingSplitOptions,
+						enabled: model.canCreateSplit,
+						tooltipEnabled: !showingSplitOptions
+					) {
+						showingSplitOptions.toggle()
+					} label: {
+						Image(systemName: "rectangle.split.2x1")
+							.font(.system(size: 13.5, weight: .medium))
+							.foregroundColor(primaryInk)
+					}
+					.popover(isPresented: $showingSplitOptions, arrowEdge: .bottom) {
+						DeveloperModeSplitOptionsPopoverView(
+							canCreateSplit: model.canCreateSplit,
+							isDark: isDark,
+							primaryInk: subtleInk
+						) { direction in
+							showingSplitOptions = false
+							model.onAddSplit?(direction)
+						}
+					}
+				}
+			}
+			.padding(.leading, 14)
+			.padding(.trailing, 10)
+			.frame(height: Self.barHeight)
+
+			Rectangle()
+				.fill(isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.09))
+				.frame(height: 0.75)
+		}
+		.frame(height: Self.barHeight)
+	}
+}
+
+private struct DeveloperModeSplitOptionsPopoverView: View {
+	let canCreateSplit: Bool
+	let isDark: Bool
+	let primaryInk: Color
+	let onSelect: (DeveloperModeSplitDirection) -> Void
+
+	@State private var hoveredDirection: DeveloperModeSplitDirection?
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: 2) {
+			splitRow(.right)
+			splitRow(.left)
+			Divider()
+				.padding(.vertical, 3)
+				.padding(.horizontal, 6)
+			splitRow(.top)
+			splitRow(.bottom)
+		}
+		.padding(6)
+		.frame(width: 184)
+	}
+
+	private func splitRow(_ direction: DeveloperModeSplitDirection) -> some View {
+		let isHovered = hoveredDirection == direction
+		return Button {
+			onSelect(direction)
+		} label: {
+			HStack(spacing: 9) {
+				SplitDirectionMenuIconView(
+					direction: direction,
+					color: isHovered ? .primary : primaryInk
+				)
+				Text(direction.menuTitle)
+					.font(.system(size: 13, weight: .regular))
+					.foregroundColor(.primary)
+				Spacer(minLength: 0)
+			}
+			.padding(.horizontal, 8)
+			.padding(.vertical, 6)
+			.background(
+				RoundedRectangle(cornerRadius: 6, style: .continuous)
+					.fill(isHovered ? Color.primary.opacity(isDark ? 0.13 : 0.08) : .clear)
+			)
+			.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+		}
+		.buttonStyle(.plain)
+		.focusable(false)
+		.disabled(!canCreateSplit)
+		.onHover { inside in
+			if inside {
+				hoveredDirection = direction
+			} else if hoveredDirection == direction {
+				hoveredDirection = nil
+			}
+		}
+	}
+}
+
+struct PortraitModeCapturePopoverView: View {
+	@ObservedObject var model: DeveloperModeTopBarModel
+	@State private var headerButtonHovered = false
+
+	private var backdropGradient: LinearGradient {
+		let colors = model.portraitBackdrop.resolvedGradientColors()
+		return LinearGradient(
+			colors: [Color(nsColor: colors.topLeading), Color(nsColor: colors.bottomTrailing)],
+			startPoint: .topLeading,
+			endPoint: .bottomTrailing
+		)
+	}
+
+	var body: some View {
+		VStack(spacing: 10) {
+			Button {
+				model.onCopyPortraitPNG?(model.portraitBackdrop)
+				model.isPortraitPopoverPresented = false
+			} label: {
+				Text("Capture in Portrait Mode")
+					.font(.system(size: 13.5, weight: .medium))
+					.foregroundColor(.primary)
+					.frame(maxWidth: .infinity)
+					.frame(height: 36)
+					.background(
+						RoundedRectangle(cornerRadius: 8, style: .continuous)
+							.fill(Color(nsColor: .controlBackgroundColor).opacity(headerButtonHovered ? 1.0 : 0.92))
+					)
+					.overlay(
+						RoundedRectangle(cornerRadius: 8, style: .continuous)
+							.strokeBorder(
+								headerButtonHovered
+									? Color.accentColor.opacity(0.65)
+									: Color.primary.opacity(0.12),
+								lineWidth: headerButtonHovered ? 1.5 : 0.75
+							)
+					)
+			}
+			.buttonStyle(.plain)
+			.focusable(false)
+			.onHover { headerButtonHovered = $0 }
+			.accessibilityLabel(Text("Capture in Portrait Mode"))
+
+			// Live framed preview stage
+			ZStack {
+				RoundedRectangle(cornerRadius: 10, style: .continuous)
+					.fill(backdropGradient)
+
+				if model.isLoadingPortraitPreview && model.portraitPreviewImage == nil {
+					ProgressView()
+						.controlSize(.small)
+				} else if let preview = model.portraitPreviewImage {
+					PortraitPreviewDeviceCard(image: preview)
+						.padding(.horizontal, 26)
+						.padding(.vertical, 12)
+				} else {
+					VStack(spacing: 5) {
+						Image(systemName: "photo")
+							.font(.system(size: 18, weight: .regular))
+							.foregroundColor(.white.opacity(0.82))
+						Text("Preparing Portrait Preview")
+							.font(.system(size: 11, weight: .medium))
+							.foregroundColor(.white.opacity(0.84))
+					}
+				}
+
+				// Subtle corner monogram matching Arc's portrait card aesthetic
+				VStack {
+					Spacer(minLength: 0)
+					HStack {
+						Text("R")
+							.font(.system(size: 11, weight: .bold, design: .rounded))
+							.foregroundColor(model.portraitBackdrop == .lightGray ? Color.black.opacity(0.32) : Color.white.opacity(0.45))
+							.frame(width: 22, height: 22)
+							.background(
+								RoundedRectangle(cornerRadius: 6, style: .continuous)
+									.fill(model.portraitBackdrop == .lightGray ? Color.black.opacity(0.06) : Color.black.opacity(0.14))
+							)
+						Spacer(minLength: 0)
+					}
+					.padding(8)
+				}
+			}
+			.frame(height: 146)
+			.clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+			.overlay(
+				RoundedRectangle(cornerRadius: 10, style: .continuous)
+					.strokeBorder(Color.black.opacity(0.08), lineWidth: 0.5)
+			)
+
+			// Backdrop selector row: Black swatch + rainbow hue gradient slider + Light Gray swatch
+			HStack(spacing: 10) {
+				PortraitSwatchCircleButton(
+					fill: Color(red: 0.11, green: 0.11, blue: 0.12),
+					isSelected: model.portraitBackdrop == .black,
+					label: "Black Backdrop"
+				) {
+					model.portraitBackdrop = .black
+				}
+
+				PortraitRainbowHueSlider(
+					value: Binding(
+						get: { model.portraitBackdrop.clampedHue },
+						set: { model.portraitBackdrop = .gradient(hue: $0) }
+					),
+					isActive: {
+						if case .gradient = model.portraitBackdrop { return true }
+						return false
+					}()
+				)
+
+				PortraitSwatchCircleButton(
+					fill: Color(red: 0.85, green: 0.855, blue: 0.87),
+					isSelected: model.portraitBackdrop == .lightGray,
+					label: "Light Gray Backdrop"
+				) {
+					model.portraitBackdrop = .lightGray
+				}
+			}
+			.padding(.horizontal, 2)
+
+			HStack(spacing: 8) {
+				Button {
+					model.onCopyPortraitPNG?(model.portraitBackdrop)
+					model.isPortraitPopoverPresented = false
+				} label: {
+					HStack(spacing: 5) {
+						Image(systemName: "doc.on.doc")
+							.font(.system(size: 11, weight: .medium))
+						Text("Copy PNG")
+							.font(.system(size: 12, weight: .medium))
+					}
+					.frame(maxWidth: .infinity)
+					.frame(height: 28)
+					.background(
+						RoundedRectangle(cornerRadius: 7, style: .continuous)
+							.fill(Color.primary.opacity(0.07))
+					)
+				}
+				.buttonStyle(.plain)
+				.focusable(false)
+
+				Button {
+					model.onSavePortraitPNG?(model.portraitBackdrop)
+					model.isPortraitPopoverPresented = false
+				} label: {
+					HStack(spacing: 5) {
+						Image(systemName: "square.and.arrow.down")
+							.font(.system(size: 11, weight: .medium))
+						Text("Save PNG…")
+							.font(.system(size: 12, weight: .medium))
+					}
+					.frame(maxWidth: .infinity)
+					.frame(height: 28)
+					.background(
+						RoundedRectangle(cornerRadius: 7, style: .continuous)
+							.fill(Color.primary.opacity(0.07))
+					)
+				}
+				.buttonStyle(.plain)
+				.focusable(false)
+			}
+		}
+		.padding(12)
+		.frame(width: 268)
+	}
+}
+
+private struct PortraitPreviewDeviceCard: View {
+	let image: NSImage
+
+	var body: some View {
+		VStack(spacing: 0) {
+			HStack(spacing: 3) {
+				Circle().fill(Color.black.opacity(0.18)).frame(width: 3.5, height: 3.5)
+				Circle().fill(Color.black.opacity(0.18)).frame(width: 3.5, height: 3.5)
+				Circle().fill(Color.black.opacity(0.18)).frame(width: 3.5, height: 3.5)
+				Spacer(minLength: 0)
+			}
+			.padding(.horizontal, 6)
+			.frame(height: 10)
+			.background(Color(white: 0.97))
+
+			Rectangle()
+				.fill(Color.black.opacity(0.08))
+				.frame(height: 0.5)
+
+			Image(nsImage: image)
+				.resizable()
+				.aspectRatio(contentMode: .fit)
+				.frame(maxHeight: 108)
+		}
+		.background(Color.white)
+		.clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+		.overlay(
+			RoundedRectangle(cornerRadius: 8, style: .continuous)
+				.strokeBorder(Color.black.opacity(0.10), lineWidth: 0.5)
+		)
+		.shadow(color: Color.black.opacity(0.24), radius: 8, x: 0, y: 4)
+	}
+}
+
+private struct PortraitSwatchCircleButton: View {
+	let fill: Color
+	let isSelected: Bool
+	let label: String
+	let action: () -> Void
+
+	var body: some View {
+		Button(action: action) {
+			Circle()
+				.fill(fill)
+				.frame(width: 18, height: 18)
+				.overlay(
+					Circle()
+						.strokeBorder(Color.black.opacity(0.16), lineWidth: 0.75)
+				)
+				.overlay(
+					Circle()
+						.stroke(isSelected ? Color.accentColor : Color.clear, lineWidth: 2)
+						.padding(-2.5)
+				)
+		}
+		.buttonStyle(.plain)
+		.focusable(false)
+		.accessibilityLabel(Text(label))
+	}
+}
+
+private struct PortraitRainbowHueSlider: View {
+	@Binding var value: Double
+	let isActive: Bool
+
+	private static let rainbowStops: [Color] = [
+		Color(red: 0.96, green: 0.62, blue: 0.78),
+		Color(red: 0.92, green: 0.42, blue: 0.80),
+		Color(red: 0.97, green: 0.36, blue: 0.35),
+		Color(red: 0.99, green: 0.65, blue: 0.24),
+		Color(red: 0.96, green: 0.90, blue: 0.28),
+		Color(red: 0.30, green: 0.86, blue: 0.48),
+		Color(red: 0.24, green: 0.76, blue: 0.95),
+		Color(red: 0.36, green: 0.46, blue: 0.92)
+	]
+
+	var body: some View {
+		GeometryReader { geometry in
+			let width = max(1, geometry.size.width)
+			let thumbSize: CGFloat = 22
+			let clamped = min(1.0, max(0.0, value))
+			let thumbX = clamped * max(0, width - thumbSize)
+
+			ZStack(alignment: .leading) {
+				Capsule()
+					.fill(
+						LinearGradient(
+							colors: Self.rainbowStops,
+							startPoint: .leading,
+							endPoint: .trailing
+						)
+					)
+					.frame(height: 14)
+					.overlay(
+						Capsule()
+							.strokeBorder(Color.black.opacity(0.10), lineWidth: 0.5)
+					)
+
+				Circle()
+					.fill(Color.white)
+					.frame(width: thumbSize, height: thumbSize)
+					.overlay(
+						Circle()
+							.strokeBorder(
+								isActive ? Color.black.opacity(0.14) : Color.black.opacity(0.10),
+								lineWidth: 0.75
+							)
+					)
+					.shadow(color: Color.black.opacity(0.24), radius: 3, x: 0, y: 1.5)
+					.opacity(isActive ? 1.0 : 0.72)
+					.offset(x: thumbX)
+			}
+			.frame(height: thumbSize)
+			.contentShape(Rectangle())
+			.gesture(
+				DragGesture(minimumDistance: 0)
+					.onChanged { gesture in
+						let normalized = min(1.0, max(0.0, Double(gesture.location.x / width)))
+						value = normalized
+					}
+			)
+		}
+		.frame(height: 22)
+		.accessibilityLabel(Text("Backdrop Hue Slider"))
+	}
+}

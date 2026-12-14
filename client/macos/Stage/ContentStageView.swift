@@ -208,17 +208,28 @@ final class ContentStageView: NSView {
 	let webHostView: NSView
 	let splitContainerView = NSView()
 	let peekContainerView = StagePeekContainerView()
+	let developerModeTopBarModel = DeveloperModeTopBarModel()
+	let developerModeTopBarHostView: NSHostingView<DeveloperModeTopBarView>
 	let overlayHostView: StageOverlayHostView
+	let captureOverlayView = StageCaptureOverlayView()
 	let createSpaceBackdropView = NSView()
 	let emptyBackdropGradient = CAGradientLayer()
 	private let createSpaceBackdropGradient = CAGradientLayer()
 	private(set) var isCreateSpaceBackdropVisible = false
 	private var createSpaceBackdropTheme: SpaceTheme = .default
+	private(set) var developerModeBarProgress: CGFloat = 0
+	private var developerModeBarAnimation: StageTopBarSlideAnimation?
 	var recoveryModel: StageRecoveryOverlayModel { overlayHostView.model }
 	var permissionModel: StagePermissionBannerModel { overlayHostView.permissionModel }
 	var findModel: StageFindBarModel { overlayHostView.findModel }
 	var peekModel: StagePeekCardModel { peekContainerView.model }
 	var peekHostView: StageWebHostView { peekContainerView.peekHostView }
+	var isDeveloperModeBarPresented: Bool { developerModeTopBarModel.isPresented }
+	var isCaptureOverlayActive: Bool { captureOverlayView.isActive }
+	var developerModeBarOccupiedHeight: CGFloat {
+		guard !isCreateSpaceBackdropVisible else { return 0 }
+		return (DeveloperModeTopBarView.barHeight * developerModeBarProgress).rounded()
+	}
 
 	private(set) var paneViews: [StagePaneView] = []
 	private(set) var splitDividerViews: [StageSplitDividerView] = []
@@ -257,12 +268,24 @@ final class ContentStageView: NSView {
 		let overlayHost = StageOverlayHostView()
 		self.webHostView = webHost
 		self.overlayHostView = overlayHost
+		self.developerModeTopBarHostView = NSHostingView(rootView: DeveloperModeTopBarView(model: developerModeTopBarModel))
 		super.init(frame: frame)
 		wantsLayer = true
 		autoresizesSubviews = true
 		layer?.cornerRadius = Self.cornerRadius
 		layer?.cornerCurve = .continuous
 		layer?.masksToBounds = true
+
+		if #available(macOS 13.0, *) {
+			developerModeTopBarHostView.sizingOptions = []
+		}
+		if #available(macOS 13.3, *) {
+			developerModeTopBarHostView.safeAreaRegions = []
+		}
+		developerModeTopBarHostView.isHidden = true
+		captureOverlayView.targetViewportViewProvider = { [weak self] in
+			self?.activeWebHostView
+		}
 
 		emptyBackdropGradient.startPoint = CGPoint(x: 0, y: 1)
 		emptyBackdropGradient.endPoint = CGPoint(x: 1, y: 0)
@@ -292,6 +315,10 @@ final class ContentStageView: NSView {
 		addSubview(webHostView)
 		addSubview(overlayHostView)
 		updateAppearance()
+	}
+
+	deinit {
+		developerModeBarAnimation?.stop()
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -336,8 +363,13 @@ final class ContentStageView: NSView {
 			updateCreateSpaceBackdropAppearance()
 			webHostView.isHidden = true
 			splitContainerView.isHidden = true
+			developerModeTopBarHostView.isHidden = true
+			if developerModeTopBarHostView.superview === self {
+				developerModeTopBarHostView.removeFromSuperview()
+			}
 			peekContainerView.isHidden = true
 			overlayHostView.isHidden = true
+			setCaptureOverlayActive(false)
 		} else {
 			createSpaceBackdropView.isHidden = true
 			if createSpaceBackdropView.superview === self {
@@ -345,6 +377,17 @@ final class ContentStageView: NSView {
 			}
 			webHostView.isHidden = isSplitMode
 			splitContainerView.isHidden = !isSplitMode
+			if developerModeBarProgress > 0.001 {
+				if developerModeTopBarHostView.superview !== self {
+					addSubview(developerModeTopBarHostView, positioned: .below, relativeTo: overlayHostView)
+				}
+				developerModeTopBarHostView.isHidden = false
+			} else {
+				developerModeTopBarHostView.isHidden = true
+				if developerModeTopBarHostView.superview === self {
+					developerModeTopBarHostView.removeFromSuperview()
+				}
+			}
 			peekContainerView.isHidden = !peekContainerView.model.isPresented
 			overlayHostView.syncVisibilityAndLayout()
 		}
@@ -395,6 +438,88 @@ final class ContentStageView: NSView {
 
 	func focusFindBar() {
 		overlayHostView.focusFindBar()
+	}
+
+	func setDeveloperModeBar(visible: Bool, animated: Bool = true) {
+		if developerModeTopBarModel.isPresented != visible {
+			developerModeTopBarModel.isPresented = visible
+		}
+		if !visible && developerModeTopBarModel.isPortraitPopoverPresented {
+			developerModeTopBarModel.isPortraitPopoverPresented = false
+		}
+		let targetProgress: CGFloat = visible ? 1.0 : 0.0
+		guard developerModeBarProgress != targetProgress else {
+			syncDeveloperModeBarAttachment()
+			return
+		}
+		developerModeBarAnimation?.stop()
+		developerModeBarAnimation = nil
+		let allowAnimation = animated
+			&& window?.isVisible == true
+			&& !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+		if allowAnimation {
+			let start = developerModeBarProgress
+			let animation = StageTopBarSlideAnimation(duration: 0.22) { [weak self] progress in
+				guard let self else { return }
+				self.developerModeBarProgress = start + (targetProgress - start) * progress
+				self.syncDeveloperModeBarAttachment()
+				self.needsLayout = true
+				self.layoutSubtreeIfNeeded()
+			}
+			developerModeBarAnimation = animation
+			animation.start()
+		} else {
+			developerModeBarProgress = targetProgress
+			syncDeveloperModeBarAttachment()
+			needsLayout = true
+			if bounds.width > 0 && bounds.height > 0 {
+				layoutSubtreeIfNeeded()
+			}
+		}
+	}
+
+	private func syncDeveloperModeBarAttachment() {
+		let shouldAttach = !isCreateSpaceBackdropVisible && developerModeBarProgress > 0.001
+		if shouldAttach {
+			if developerModeTopBarHostView.superview !== self {
+				addSubview(developerModeTopBarHostView, positioned: .below, relativeTo: overlayHostView)
+			}
+			developerModeTopBarHostView.isHidden = false
+		} else {
+			developerModeTopBarHostView.isHidden = true
+			if developerModeTopBarHostView.superview === self {
+				developerModeTopBarHostView.removeFromSuperview()
+			}
+		}
+	}
+
+	func stepDeveloperModeBarTransition(progress: CGFloat) {
+		guard let animation = developerModeBarAnimation else { return }
+		let clamped = min(max(progress, 0), 1)
+		animation.applyStep(clamped)
+		if clamped >= 1 {
+			developerModeBarAnimation = nil
+		}
+	}
+
+	func setCaptureOverlayActive(_ active: Bool) {
+		if active {
+			if captureOverlayView.superview !== self {
+				addSubview(captureOverlayView, positioned: .above, relativeTo: overlayHostView)
+			}
+			captureOverlayView.frame = NSRect(
+				x: 0,
+				y: 0,
+				width: bounds.width,
+				height: max(0, bounds.height - developerModeBarOccupiedHeight)
+			)
+			captureOverlayView.activate()
+		} else {
+			captureOverlayView.deactivate()
+			if captureOverlayView.superview === self {
+				captureOverlayView.removeFromSuperview()
+			}
+		}
 	}
 
 	var isSplitMode: Bool {
@@ -532,12 +657,24 @@ final class ContentStageView: NSView {
 		}
 
 		if splitContainerView.superview !== self {
-			let topAnchor: NSView = (peekContainerView.superview === self) ? peekContainerView : overlayHostView
+			let topAnchor: NSView
+			if peekContainerView.superview === self {
+				topAnchor = peekContainerView
+			} else if developerModeTopBarHostView.superview === self {
+				topAnchor = developerModeTopBarHostView
+			} else {
+				topAnchor = overlayHostView
+			}
 			addSubview(splitContainerView, positioned: .below, relativeTo: topAnchor)
 		}
 		webHostView.isHidden = true
 		splitContainerView.isHidden = isCreateSpaceBackdropVisible
-		splitContainerView.frame = bounds
+		splitContainerView.frame = NSRect(
+			x: 0,
+			y: 0,
+			width: bounds.width,
+			height: max(0, bounds.height - developerModeBarOccupiedHeight)
+		)
 		if wasSplitMode != isSplitMode {
 			updateStageBackground()
 			onSplitModeChanged?(isSplitMode)
@@ -559,7 +696,8 @@ final class ContentStageView: NSView {
 		      splitRatios.indices.contains(paneIndex),
 		      splitRatios.indices.contains(paneIndex + 1) else { return }
 		let totalDividerThickness = CGFloat(paneViews.count - 1) * StageSplitDividerView.dividerWidth
-		let totalAxis = (splitOrientation == .vertical) ? bounds.height : bounds.width
+		let containerBounds = splitContainerView.bounds.width > 0 ? splitContainerView.bounds : bounds
+		let totalAxis = (splitOrientation == .vertical) ? containerBounds.height : containerBounds.width
 		let availableAxis = max(1, totalAxis - totalDividerThickness)
 		let deltaRatio = Double(delta / availableAxis)
 		let pairSum = splitRatios[paneIndex] + splitRatios[paneIndex + 1]
@@ -634,6 +772,7 @@ final class ContentStageView: NSView {
 		let colors = BrowserAppearance.colors(for: effectiveAppearance)
 		updateStageBackground()
 		updateCreateSpaceBackdropAppearance()
+		developerModeTopBarModel.colors = colors
 		overlayHostView.model.colors = colors
 		overlayHostView.permissionModel.colors = colors
 		overlayHostView.findModel.colors = colors
@@ -652,17 +791,37 @@ final class ContentStageView: NSView {
 
 	private func fitHosts() {
 		let contentFrame = NSRect(origin: .zero, size: bounds.size)
-		if webHostView.frame != contentFrame {
-			webHostView.frame = contentFrame
+		let barOccupiedHeight = min(bounds.height, developerModeBarOccupiedHeight)
+		let contentBelowBar = NSRect(
+			x: 0,
+			y: 0,
+			width: bounds.width,
+			height: max(0, bounds.height - barOccupiedHeight)
+		)
+		syncDeveloperModeBarAttachment()
+		let barFrame = NSRect(
+			x: 0,
+			y: bounds.height - barOccupiedHeight,
+			width: bounds.width,
+			height: DeveloperModeTopBarView.barHeight
+		)
+		if developerModeTopBarHostView.superview === self && developerModeTopBarHostView.frame != barFrame {
+			developerModeTopBarHostView.frame = barFrame
 		}
-		if splitContainerView.frame != contentFrame {
-			splitContainerView.frame = contentFrame
+		if webHostView.frame != contentBelowBar {
+			webHostView.frame = contentBelowBar
+		}
+		if splitContainerView.frame != contentBelowBar {
+			splitContainerView.frame = contentBelowBar
 		}
 		if peekContainerView.frame != contentFrame {
 			peekContainerView.frame = contentFrame
 		}
-		if overlayHostView.frame != contentFrame {
-			overlayHostView.frame = contentFrame
+		if overlayHostView.frame != contentBelowBar {
+			overlayHostView.frame = contentBelowBar
+		}
+		if captureOverlayView.frame != contentBelowBar {
+			captureOverlayView.frame = contentBelowBar
 		}
 		if createSpaceBackdropView.frame != contentFrame {
 			createSpaceBackdropView.frame = contentFrame
@@ -679,8 +838,9 @@ final class ContentStageView: NSView {
 
 	private func layoutSplitPanes() {
 		guard paneViews.count >= 2 else { return }
-		let totalWidth = bounds.width
-		let totalHeight = bounds.height
+		let containerBounds = splitContainerView.bounds.width > 0 ? splitContainerView.bounds : bounds
+		let totalWidth = containerBounds.width
+		let totalHeight = containerBounds.height
 		let dividerThickness = StageSplitDividerView.dividerWidth
 		let totalDividerThickness = CGFloat(paneViews.count - 1) * dividerThickness
 		let normalized = SplitGroupRecord.normalizedRatios(splitRatios, count: paneViews.count)
@@ -735,5 +895,27 @@ final class ContentStageView: NSView {
 				x += dividerThickness
 			}
 		}
+	}
+}
+
+private final class StageTopBarSlideAnimation: NSAnimation {
+	private let update: (CGFloat) -> Void
+
+	init(duration: TimeInterval = 0.22, update: @escaping (CGFloat) -> Void) {
+		self.update = update
+		super.init(duration: duration, animationCurve: .easeInOut)
+		animationBlockingMode = .nonblocking
+		frameRate = 60
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	override var currentProgress: NSAnimation.Progress {
+		didSet { update(CGFloat(currentValue)) }
+	}
+
+	func applyStep(_ progress: CGFloat) {
+		stop()
+		currentProgress = NSAnimation.Progress(progress)
 	}
 }

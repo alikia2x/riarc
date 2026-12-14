@@ -2,18 +2,16 @@ import AppKit
 
 final class PassThroughToastContainerView: NSView {
     weak var interactiveButton: NSView?
+    var extraInteractiveButtons: [NSView] = []
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard !isHidden,
-              let button = interactiveButton,
-              !button.isHidden else {
-            return nil
-        }
+        guard !isHidden else { return nil }
         let localPoint = convert(point, from: superview)
-        guard button.frame.contains(localPoint) else {
-            return nil
+        let candidates: [NSView] = (interactiveButton.map { [$0] } ?? []) + extraInteractiveButtons
+        for button in candidates where !button.isHidden && button.frame.contains(localPoint) {
+            return button.hitTest(localPoint) ?? button
         }
-        return button.hitTest(localPoint) ?? button
+        return nil
     }
 }
 
@@ -23,7 +21,12 @@ final class ToastShareButton: NSButton {
         didSet { updateFill() }
     }
 
-    override init(frame frameRect: NSRect) {
+    init(
+        frame frameRect: NSRect = .zero,
+        symbolName: String = "square.and.arrow.up",
+        accessibilityLabelText: String = "Share Current URL",
+        tooltipText: String = "Share"
+    ) {
         super.init(frame: frameRect)
         wantsLayer = true
         isBordered = false
@@ -31,15 +34,15 @@ final class ToastShareButton: NSButton {
         focusRingType = .none
         imagePosition = .imageOnly
         imageScaling = .scaleNone
-        if let symbol = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: "Share Current URL") {
+        if let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: accessibilityLabelText) {
             let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
             image = symbol.withSymbolConfiguration(config) ?? symbol
         }
         contentTintColor = NSColor.white.withAlphaComponent(0.94)
         layer?.cornerRadius = 7
         layer?.cornerCurve = .continuous
-        toolTip = "Share"
-        setAccessibilityLabel("Share Current URL")
+        toolTip = tooltipText
+        setAccessibilityLabel(accessibilityLabelText)
         updateFill()
     }
 
@@ -127,18 +130,26 @@ final class ArcLayoutContainerView: NSView {
     let bezelProgressView = TopBezelLoadingIndicatorView()
     let toastContainer = PassThroughToastContainerView()
     let toastShareButton = ToastShareButton(frame: .zero)
+    let toastSaveButton = ToastShareButton(
+        frame: .zero,
+        symbolName: "square.and.arrow.down",
+        accessibilityLabelText: "Save PNG",
+        tooltipText: "Save PNG"
+    )
     private let toastLabel = NSTextField(labelWithString: "")
     private let toastIcon = NSImageView()
     private var toastTimer: Timer?
     private var activeToastDuration: TimeInterval = 2.0
     private var activeSharePicker: NSSharingServicePicker?
     var onPresentToastSharePicker: ((URL, NSView) -> Bool)?
+    private var activeToastSaveAction: (() -> Void)?
     private(set) var isBezelProgressActive = false
     private(set) var bezelProgressFraction: CGFloat = 0
     private(set) var activeToastMessage: String?
     private(set) var activeToastShareURL: URL?
     private(set) var isSharingToastURL = false
     var isToastVisible: Bool { !toastContainer.isHidden && activeToastMessage != nil }
+    var hasToastSaveAction: Bool { activeToastSaveAction != nil }
     var isToastAutoDismissTimerActive: Bool { toastTimer?.isValid == true }
     private(set) var activeTheme: SpaceTheme = .default
     private var backdropSwipeRecognizer = SpaceSwipeRecognizer()
@@ -327,24 +338,38 @@ final class ArcLayoutContainerView: NSView {
         toastShareButton.isHidden = true
         toastShareButton.target = self
         toastShareButton.action = #selector(handleToastShareButtonClicked)
+        toastSaveButton.isHidden = true
+        toastSaveButton.target = self
+        toastSaveButton.action = #selector(handleToastSaveButtonClicked)
         toastContainer.interactiveButton = toastShareButton
+        toastContainer.extraInteractiveButtons = [toastSaveButton]
         toastContainer.addSubview(toastIcon)
         toastContainer.addSubview(toastLabel)
+        toastContainer.addSubview(toastSaveButton)
         toastContainer.addSubview(toastShareButton)
     }
 
-    func showToast(_ message: String, duration: TimeInterval = 2.0, shareURL: URL? = nil) {
+    func showToast(
+        _ message: String,
+        duration: TimeInterval = 2.0,
+        shareURL: URL? = nil,
+        onSave: (() -> Void)? = nil
+    ) {
         toastTimer?.invalidate()
         toastTimer = nil
         activeSharePicker = nil
         isSharingToastURL = false
         activeToastMessage = message
         activeToastShareURL = shareURL
+        activeToastSaveAction = onSave
         activeToastDuration = duration
         toastLabel.stringValue = message
         let showsShareButton = (shareURL != nil)
-        toastIcon.isHidden = showsShareButton
+        let showsSaveButton = (onSave != nil)
+        let showsActionButtons = showsShareButton || showsSaveButton
+        toastIcon.isHidden = showsActionButtons
         toastShareButton.isHidden = !showsShareButton
+        toastSaveButton.isHidden = !showsSaveButton
         toastContainer.isHidden = false
         updateToastAppearance()
         layoutToastView()
@@ -360,7 +385,9 @@ final class ArcLayoutContainerView: NSView {
         isSharingToastURL = false
         activeToastMessage = nil
         activeToastShareURL = nil
+        activeToastSaveAction = nil
         toastShareButton.isHidden = true
+        toastSaveButton.isHidden = true
         toastContainer.isHidden = true
     }
 
@@ -372,6 +399,12 @@ final class ArcLayoutContainerView: NSView {
             guard let self, !self.isSharingToastURL else { return }
             self.dismissToast()
         }
+    }
+
+    @objc func handleToastSaveButtonClicked() {
+        guard let action = activeToastSaveAction, !toastContainer.isHidden else { return }
+        dismissToast()
+        action()
     }
 
     @objc func handleToastShareButtonClicked() {
@@ -409,34 +442,55 @@ final class ArcLayoutContainerView: NSView {
         guard !toastContainer.isHidden else { return }
         toastLabel.sizeToFit()
         let showsShareButton = !toastShareButton.isHidden
+        let showsSaveButton = !toastSaveButton.isHidden
+        let showsActionButtons = showsShareButton || showsSaveButton
         let rightEdge = stage.frame.width > 160 ? stage.frame.maxX : bounds.maxX
-        let topEdge = stage.frame.height > 80 ? stage.frame.maxY : bounds.maxY
+        let topEdge = stage.frame.height > 80
+            ? (stage.frame.maxY - stage.developerModeBarOccupiedHeight)
+            : bounds.maxY
         let maxAvailableWidth = max(140, bounds.width - 32)
 
-        if showsShareButton {
+        if showsActionButtons {
             let paddingLeft: CGFloat = 15
             let paddingRight: CGFloat = 7
             let spacing: CGFloat = 12
-            let shareSize: CGFloat = 28
+            let buttonSpacing: CGFloat = 6
+            let buttonSize: CGFloat = 28
             let height: CGFloat = 42
-            let contentWidth = paddingLeft + toastLabel.frame.width + spacing + shareSize + paddingRight
+            let buttonCount = (showsShareButton ? 1 : 0) + (showsSaveButton ? 1 : 0)
+            let buttonsTotalWidth = CGFloat(buttonCount) * buttonSize + CGFloat(max(0, buttonCount - 1)) * buttonSpacing
+            let contentWidth = paddingLeft + toastLabel.frame.width + spacing + buttonsTotalWidth + paddingRight
             let width = min(max(160, contentWidth.rounded(.up)), maxAvailableWidth)
             let x = max(16, (rightEdge - width - 14).rounded())
             let y = max(16, (topEdge - height - 14).rounded())
             toastContainer.frame = NSRect(x: x, y: y, width: width, height: height)
-            let labelWidth = max(0, width - paddingLeft - spacing - shareSize - paddingRight)
+            let labelWidth = max(0, width - paddingLeft - spacing - buttonsTotalWidth - paddingRight)
             toastLabel.frame = NSRect(
                 x: paddingLeft,
                 y: ((height - toastLabel.frame.height) / 2).rounded(),
                 width: labelWidth,
                 height: toastLabel.frame.height
             )
-            toastShareButton.frame = NSRect(
-                x: width - paddingRight - shareSize,
-                y: ((height - shareSize) / 2).rounded(),
-                width: shareSize,
-                height: shareSize
-            )
+            var trailingX = width - paddingRight
+            if showsShareButton {
+                trailingX -= buttonSize
+                toastShareButton.frame = NSRect(
+                    x: trailingX,
+                    y: ((height - buttonSize) / 2).rounded(),
+                    width: buttonSize,
+                    height: buttonSize
+                )
+                trailingX -= buttonSpacing
+            }
+            if showsSaveButton {
+                trailingX -= buttonSize
+                toastSaveButton.frame = NSRect(
+                    x: trailingX,
+                    y: ((height - buttonSize) / 2).rounded(),
+                    width: buttonSize,
+                    height: buttonSize
+                )
+            }
         } else {
             let iconSize: CGFloat = 14
             let spacing: CGFloat = 7

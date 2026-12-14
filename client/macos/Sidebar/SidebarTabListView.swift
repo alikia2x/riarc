@@ -226,12 +226,60 @@ struct SidebarTabRowView: View {
 		node.section == .pinned
 	}
 
+	static let developerModeRowHeight: CGFloat = 44
+
+	static func developerModeDomainSubtitle(for rawURL: String?) -> String? {
+		guard let rawURL else { return nil }
+		let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty, trimmed.lowercased() != "about:blank" else { return nil }
+		guard let components = URLComponents(string: trimmed) else { return nil }
+		if let host = components.host?.lowercased(), !host.isEmpty {
+			let cleanHost = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+			if let port = components.port, port != 80, port != 443 {
+				return "\(cleanHost):\(port)"
+			}
+			return cleanHost
+		}
+		if let scheme = components.scheme?.lowercased(), scheme == "file" {
+			let filename = (components.path as NSString).lastPathComponent
+			return filename.isEmpty ? "Local File" : filename
+		}
+		return nil
+	}
+
+	static func resolvedRowHeight(
+		showsDeveloperModeChrome: Bool,
+		developerModeSubtitle: String?,
+		showsPinnedRenameHint: Bool
+	) -> CGFloat {
+		if showsDeveloperModeChrome && developerModeSubtitle != nil {
+			return developerModeRowHeight
+		}
+		if showsPinnedRenameHint {
+			return 42
+		}
+		return SidebarAppearance.rowHeight
+	}
+
 	private var showsPinnedRenameHint: Bool {
 		isPinned && !isRenaming && model.recentlyPinnedHintItemID == node.id
 	}
 
+	private var showsDeveloperModeChrome: Bool {
+		isHighlightedActive && model.snapshot.isDeveloperModeEnabled && !isSplitDropTarget
+	}
+
+	private var developerModeSubtitle: String? {
+		guard showsDeveloperModeChrome && !isRenaming else { return nil }
+		return Self.developerModeDomainSubtitle(for: itemURLString)
+	}
+
 	private var rowHeight: CGFloat {
-		showsPinnedRenameHint ? 42 : SidebarAppearance.rowHeight
+		Self.resolvedRowHeight(
+			showsDeveloperModeChrome: showsDeveloperModeChrome,
+			developerModeSubtitle: developerModeSubtitle,
+			showsPinnedRenameHint: showsPinnedRenameHint
+		)
 	}
 
 	static func shouldShowTrailingActionButton(
@@ -328,6 +376,13 @@ struct SidebarTabRowView: View {
 								.font(.system(size: 10.5, weight: .regular))
 								.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabSecondaryText : colors.mutedText))
 								.lineLimit(1)
+								.transition(.opacity)
+						} else if let subtitle = developerModeSubtitle {
+							Text(subtitle)
+								.font(.system(size: 11, weight: .regular))
+								.foregroundColor(Color(nsColor: colors.activeTabSecondaryText).opacity(0.76))
+								.lineLimit(1)
+								.truncationMode(.tail)
 								.transition(.opacity)
 						}
 					}
@@ -453,13 +508,18 @@ struct SidebarTabRowView: View {
 				)
 		)
 		.overlay(
-			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
-				.strokeBorder(
-					isSplitDropTarget
-						? SidebarAppearance.splitDropContainerBorder(colors: colors)
-						: Color.clear,
-					lineWidth: isSplitDropTarget ? 0.75 : 0
-				)
+			Group {
+				if isSplitDropTarget {
+					RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
+						.strokeBorder(
+							SidebarAppearance.splitDropContainerBorder(colors: colors),
+							lineWidth: 0.75
+						)
+				} else if showsDeveloperModeChrome {
+					DeveloperModeCautionBorderView(cornerRadius: SidebarAppearance.rowRadius)
+						.transition(.opacity)
+				}
+			}
 		)
 		.background(
 			SidebarMiddleClickTarget(
@@ -488,6 +548,7 @@ struct SidebarTabRowView: View {
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isDraggedSource)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showsPinnedRenameHint)
+		.animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showsDeveloperModeChrome)
 		.animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.84), value: isSplitDropTarget)
 		.popover(item: $activePopover, arrowEdge: .trailing) { popover in
 			Group {
@@ -840,6 +901,10 @@ private struct SidebarSplitSegmentView: View {
 		!isDraggedSource && active && model.snapshot.commandBarFocusTarget != .newTab
 	}
 
+	private var showsDeveloperModeChrome: Bool {
+		isHighlightedActive && model.snapshot.isDeveloperModeEnabled
+	}
+
 	private var isPinned: Bool {
 		node.section == .pinned
 	}
@@ -912,6 +977,13 @@ private struct SidebarSplitSegmentView: View {
 		.background(
 			RoundedRectangle(cornerRadius: max(6, SidebarAppearance.rowRadius - 2))
 				.fill(Color(nsColor: segmentFill))
+		)
+		.overlay(
+			Group {
+				if showsDeveloperModeChrome {
+					DeveloperModeCautionBorderView(cornerRadius: max(6, SidebarAppearance.rowRadius - 2))
+				}
+			}
 		)
 		.shadow(
 			color: isHighlightedActive ? Color.black.opacity(colors.isDark ? 0.24 : 0.08) : .clear,
@@ -1168,6 +1240,26 @@ private struct SidebarNewTabRowView: View {
 		.padding(.horizontal, 6)
 		.contentShape(Rectangle())
 		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarNewTabRowDropDelegate(model: model))
+	}
+}
+
+struct DeveloperModeCautionBorderView: View {
+	let cornerRadius: CGFloat
+
+	var body: some View {
+		let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+		ZStack {
+			shape
+				.stroke(Color(red: 0.11, green: 0.11, blue: 0.12), lineWidth: 2.0)
+			shape
+				.stroke(
+					Color(red: 0.96, green: 0.82, blue: 0.18),
+					style: StrokeStyle(lineWidth: 2.0, lineCap: .butt, dash: [8, 8])
+				)
+		}
+		.padding(1.0)
+		.allowsHitTesting(false)
+		.accessibilityHidden(true)
 	}
 }
 

@@ -325,6 +325,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			reportStoreError(error, operation: "load workspace snapshot")
 		}
 
+		installDeveloperModeAndCaptureHooks()
 		refresh()
 
 		if let activeSpace = state.activeSpace {

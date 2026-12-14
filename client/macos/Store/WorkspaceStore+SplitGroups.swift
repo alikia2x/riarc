@@ -287,6 +287,8 @@ extension WorkspaceStore {
 		existingGroupID: UUID?,
 		anchorItemID: UUID,
 		insertionIndex: Int?,
+		orientation: SplitOrientation = .horizontal,
+		insertBeforeAnchor: Bool = false,
 		spaceID: UUID,
 		previousActiveItemID: UUID?,
 		timestamp: Date
@@ -301,7 +303,10 @@ extension WorkspaceStore {
 			if let existingGroupID, let prevGroup = try fetchSplitGroup(id: existingGroupID) {
 				let prevMembers = try splitGroupMemberIDs(groupID: existingGroupID)
 				let clampedIndex = max(0, min(insertionIndex ?? prevMembers.count, prevMembers.count))
-				let updated = try addItemToSplitGroup(groupID: existingGroupID, itemID: secondItem.id, at: clampedIndex)
+				var updated = try addItemToSplitGroup(groupID: existingGroupID, itemID: secondItem.id, at: clampedIndex)
+				if updated.orientation != orientation {
+					updated = try updateSplitOrientation(groupID: existingGroupID, orientation: orientation)
+				}
 				result = SplitPaneCommitResult(
 					group: updated,
 					createdNewGroup: false,
@@ -310,13 +315,19 @@ extension WorkspaceStore {
 					insertionIndex: clampedIndex
 				)
 			} else {
-				let created = try createSplitGroup(itemIDs: [anchorItemID, secondItem.id], createdAt: timestamp)
+				let orderedIDs = insertBeforeAnchor ? [secondItem.id, anchorItemID] : [anchorItemID, secondItem.id]
+				let created = try createSplitGroup(
+					itemIDs: orderedIDs,
+					orientation: orientation,
+					anchorItemID: anchorItemID,
+					createdAt: timestamp
+				)
 				result = SplitPaneCommitResult(
 					group: created,
 					createdNewGroup: true,
 					previousGroup: nil,
 					previousMemberIDs: [anchorItemID],
-					insertionIndex: 1
+					insertionIndex: insertBeforeAnchor ? 0 : 1
 				)
 			}
 

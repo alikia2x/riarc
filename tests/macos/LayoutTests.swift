@@ -247,6 +247,7 @@ struct LayoutTests {
 		ThemePickerTests.runAll()
 		ArcPolishTests.runAll()
 		SDKBridgeV2Tests.runAll()
+		DeveloperModeAndCaptureTests.runAll()
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
 	}

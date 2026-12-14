@@ -337,7 +337,20 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		add(.toggleDevTools, to: viewMenu, shortcutID: "toggleDevTools")
 		add(.toggleConsole, to: viewMenu, shortcutID: "toggleConsole")
 		add(.inspectElement, to: viewMenu, shortcutID: "inspectElement")
+		let devModeItem = viewMenu.addItem(
+			withTitle: "Developer Mode",
+			action: #selector(toggleDeveloperMode(_:)),
+			keyEquivalent: ""
+		)
+		devModeItem.target = self
+		viewMenu.addItem(NSMenuItem.separator())
 		add(.capturePortion, to: viewMenu, shortcutID: "capturePortion")
+		let captureFullPageItem = viewMenu.addItem(
+			withTitle: "Capture Full Page",
+			action: #selector(captureFullPage(_:)),
+			keyEquivalent: ""
+		)
+		captureFullPageItem.target = self
 		let fullScreenItem = viewMenu.addItem(
 			withTitle: "Enter Full Screen",
 			action: #selector(NSWindow.toggleFullScreen(_:)),
@@ -712,6 +725,12 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 				return actionDelegate.menuHasActiveURL()
 			}
 			return resolvedActiveURLInfo() != nil
+		case #selector(toggleDeveloperMode(_:)):
+			let hasLiveTab = coordinator?.state.activeAttachedHandle != nil
+			menuItem.state = (hasLiveTab && coordinator?.state.isDeveloperModeEnabled == true) ? .on : .off
+			return hasLiveTab
+		case #selector(captureFullPage(_:)):
+			return coordinator?.state.activeAttachedHandle != nil && coordinator?.hasPageCaptureAPI == true
 		case #selector(selectDynamicSpace(_:)):
 			return menuItem.representedObject is UUID
 		case #selector(restoreDynamicArchive(_:)):
@@ -754,6 +773,14 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		coordinator?.copyURLAsMarkdownForActiveTab(
 			stripTrackingParameters: preferences.stripTrackingParametersOnCopy
 		)
+	}
+
+	@objc func toggleDeveloperMode(_ sender: Any?) {
+		coordinator?.sidebarToggleDeveloperMode()
+	}
+
+	@objc func captureFullPage(_ sender: Any?) {
+		coordinator?.sidebarCapturePage(.fullPage, clipRect: nil)
 	}
 
 	@objc func selectDynamicSpace(_ sender: NSMenuItem) {

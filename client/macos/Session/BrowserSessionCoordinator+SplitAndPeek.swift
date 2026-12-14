@@ -522,6 +522,11 @@ extension BrowserSessionCoordinator {
 
 	@discardableResult
 	func createNewSplitPane() -> SidebarItemRecord? {
+		createNewSplitPane(direction: .right)
+	}
+
+	@discardableResult
+	func createNewSplitPane(direction: DeveloperModeSplitDirection) -> SidebarItemRecord? {
 		guard state.isActiveProfileReady,
 		      let activeSpace = state.activeSpace,
 		      let profileHandle = state.profileHandles[activeSpace.profileID] else {
@@ -609,7 +614,8 @@ extension BrowserSessionCoordinator {
 		let existingGroup = state.splitGroup(forItem: anchor.id)
 		let insertionIndex: Int? = existingGroup.map { group in
 			let members = state.splitMembers(for: group.id)
-			return (members.firstIndex(where: { $0.id == anchor.id }) ?? (members.count - 1)) + 1
+			let anchorIndex = members.firstIndex(where: { $0.id == anchor.id }) ?? (members.count - 1)
+			return direction.insertsBeforeAnchor ? anchorIndex : (anchorIndex + 1)
 		}
 
 		let commitResult: WorkspaceStore.SplitPaneCommitResult
@@ -620,6 +626,8 @@ extension BrowserSessionCoordinator {
 				existingGroupID: existingGroup?.id,
 				anchorItemID: anchor.id,
 				insertionIndex: insertionIndex,
+				orientation: direction.orientation,
+				insertBeforeAnchor: direction.insertsBeforeAnchor,
 				spaceID: targetSpaceID,
 				previousActiveItemID: state.activeItem?.id,
 				timestamp: createdAt
@@ -657,7 +665,8 @@ extension BrowserSessionCoordinator {
 		state.pendingNavigations[secondHandle] = "about:blank"
 
 		if commitResult.createdNewGroup {
-			undoStack.record(.createdSplitGroup(group: commitResult.group, memberIDs: [anchor.id, secondItem.id]))
+			let orderedIDs = direction.insertsBeforeAnchor ? [secondItem.id, anchor.id] : [anchor.id, secondItem.id]
+			undoStack.record(.createdSplitGroup(group: commitResult.group, memberIDs: orderedIDs))
 		} else if let prevGroup = commitResult.previousGroup {
 			undoStack.record(
 				.addedItemToSplit(
