@@ -225,6 +225,7 @@ struct LayoutTests {
 		testCommandBar()
 		testSidebarHeader()
 		testTrafficLightAlignment()
+		testTrafficLightMutedRestingAndNativeHoverReveal()
 		testSidebarTabList()
 		testSidebarDrops()
 		testAppearanceAdaptation()
@@ -1347,6 +1348,150 @@ struct LayoutTests {
 			             anchorInContainer.minX == expectedMinX + SidebarHeaderView.urlBarHorizontalPadding,
 			             "inline URL bar anchor must preserve 36pt height and 8pt sidebar horizontal inset")
 		}
+	}
+
+	static func testTrafficLightMutedRestingAndNativeHoverReveal() {
+		let window = ArcWindow()
+		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+		window.contentView = container
+		window.setContentSize(NSSize(width: 1000, height: 700))
+		window.placeTrafficLights(in: container.sidebar)
+		container.layoutSubtreeIfNeeded()
+		window.layoutIfNeeded()
+
+		let host = container.sidebar.trafficLightHost
+		let buttons = host.managedButtons
+		precondition(buttons.count == 3, "traffic light host must manage all three native window buttons")
+
+		// 1. Resting muted state across dark, light, and colored Space themes in docked sidebar.
+		let darkAppearance = NSAppearance(named: .darkAqua)!
+		let lightAppearance = NSAppearance(named: .aqua)!
+		let darkNeutral = SpaceTheme(style: .default, colors: [], appearance: "dark")
+		let lightNeutral = SpaceTheme(style: .default, colors: [], appearance: "light")
+		let darkPurple = SpaceTheme(
+			style: .solid,
+			colors: [ThemeColorRGBA(red: 0.28, green: 0.22, blue: 0.34, alpha: 1.0)],
+			intensityFactor: 0.9,
+			appearance: "dark"
+		)
+
+		window.appearance = darkAppearance
+		container.applyTheme(darkNeutral, animated: false)
+		precondition(host.isMutedAtRest && !host.shouldRevealNativeTrafficLights,
+		             "traffic lights must start muted at rest when pointer is outside the cluster")
+		precondition(host.restingStyle.usesLightInk,
+		             "dark Space theme must resolve dark-surface resting traffic light style")
+		precondition(abs(host.restingVeilAlpha - 1.0) <= 0.001,
+		             "resting veil must be fully visible at rest")
+		for button in buttons {
+			precondition(abs(button.alphaValue - host.restingStyle.nativeButtonAlpha) <= 0.001 && button.alphaValue < 0.6,
+			             "native buttons must render dimmed at rest so only a subtle tinted rim shows")
+			precondition(!host._mouseInGroup(button),
+			             "resting traffic lights must not report active group hover")
+		}
+
+		// Hit-testing at rest must still hit each native NSButton directly (zero veil interception).
+		for button in buttons {
+			let centerInContainer = host.convert(NSPoint(x: button.frame.midX, y: button.frame.midY), to: container)
+			precondition(container.sidebar.hitTest(centerInContainer) === button,
+			             "muted resting veil must never intercept pointer hit-testing for native traffic light buttons")
+		}
+
+		// Colored Space theme must adapt resting core tint to blend with the Space surface.
+		let darkNeutralCore = host.restingStyle.coreFillColor.usingColorSpace(.sRGB)!
+		container.applyTheme(darkPurple, animated: false)
+		let darkPurpleCore = host.restingStyle.coreFillColor.usingColorSpace(.sRGB)!
+		precondition(darkPurpleCore.blueComponent > darkPurpleCore.greenComponent + 0.02 &&
+		             darkPurpleCore != darkNeutralCore,
+		             "colored Space theme must subtly tint the resting traffic light core to blend with the sidebar")
+
+		// Light Space theme must switch to light resting style with softer native rim alpha.
+		window.appearance = lightAppearance
+		container.applyTheme(lightNeutral, animated: false)
+		precondition(!host.restingStyle.usesLightInk && host.restingStyle.nativeButtonAlpha < 0.35,
+		             "light Space theme must use light-surface resting style and softer rim alpha")
+		let lightCore = host.restingStyle.coreFillColor.usingColorSpace(.sRGB)!
+		precondition(lightCore.redComponent > 0.78 && lightCore.greenComponent > 0.78 && lightCore.blueComponent > 0.78,
+		             "light Space resting core must render as soft light neutral gray")
+		precondition(host.isMutedAtRest && abs(host.restingVeilAlpha - 1.0) <= 0.001,
+		             "light Space traffic lights must remain muted at rest")
+
+		// 2. Hovering the traffic-light cluster smoothly reveals full-color native controls + glyphs.
+		host.setGroupHovered(true)
+		precondition(!host.isMutedAtRest && host.shouldRevealNativeTrafficLights,
+		             "hovering the traffic light cluster must reveal full-color native traffic lights")
+		precondition(abs(host.restingVeilAlpha) <= 0.001,
+		             "resting veil must hide completely on cluster hover")
+		for button in buttons {
+			precondition(abs(button.alphaValue - 1.0) <= 0.001 && host._mouseInGroup(button),
+			             "all three native buttons must reach full alpha and synchronized glyph hover on cluster hover")
+			let centerInContainer = host.convert(NSPoint(x: button.frame.midX, y: button.frame.midY), to: container)
+			precondition(container.sidebar.hitTest(centerInContainer) === button,
+			             "hovered native traffic light buttons must keep direct hit-testing")
+		}
+
+		// Exiting hover returns to muted resting state.
+		host.setGroupHovered(false)
+		precondition(host.isMutedAtRest && !host.shouldRevealNativeTrafficLights && abs(host.restingVeilAlpha - 1.0) <= 0.001,
+		             "leaving the traffic light cluster must restore the muted resting state")
+
+		// 3. Button press/tracking retains full-color native traffic lights even if pointer leaves cluster.
+		host.setGroupHovered(true)
+		host.setButtonTracking(true)
+		host.setGroupHovered(false)
+		precondition(host.shouldRevealNativeTrafficLights && !host.isMutedAtRest && abs(host.restingVeilAlpha) <= 0.001,
+		             "active button press/tracking must keep native traffic lights revealed after pointer leaves cluster")
+		precondition(buttons.allSatisfy { abs($0.alphaValue - 1.0) <= 0.001 && host._mouseInGroup($0) },
+		             "active button tracking must preserve full-color buttons and synchronized glyphs")
+		host.setButtonTracking(false)
+		precondition(host.isMutedAtRest && !host.shouldRevealNativeTrafficLights,
+		             "releasing button tracking outside cluster must restore muted resting state")
+
+		// 4. Green-button window-tiling menu / popover notifications keep native reveal active until dismissed.
+		host.setGroupHovered(true)
+		NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: nil)
+		host.setGroupHovered(false)
+		precondition(host.isSystemInteractionActive && host.shouldRevealNativeTrafficLights && !host.isMutedAtRest,
+		             "system menu tracking started from hovered traffic lights must hold native reveal")
+		NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: nil)
+		precondition(!host.isSystemInteractionActive && host.isMutedAtRest,
+		             "ending system menu tracking outside cluster must restore muted resting state")
+
+		host.setGroupHovered(true)
+		NotificationCenter.default.post(name: NSPopover.willShowNotification, object: nil)
+		host.setGroupHovered(false)
+		precondition(host.isSystemInteractionActive && host.shouldRevealNativeTrafficLights && !host.isMutedAtRest,
+		             "system popover shown from hovered traffic lights must hold native reveal")
+		NotificationCenter.default.post(name: NSPopover.didCloseNotification, object: nil)
+		precondition(!host.isSystemInteractionActive && host.isMutedAtRest,
+		             "closing system popover outside cluster must restore muted resting state")
+
+		// 5. Floating sidebar presentation preserves muted resting appearance, hover reveal, and direct hit-testing.
+		window.appearance = darkAppearance
+		container.applyTheme(darkPurple, animated: false)
+		var floating = container.presentation
+		floating.hasActiveTab = true
+		floating.togglePinned()
+		floating.setHovered(true)
+		container.apply(floating, animated: false)
+		container.layoutSubtreeIfNeeded()
+		host.layoutSubtreeIfNeeded()
+		precondition(host.isSidebarPresented && host.isMutedAtRest && abs(host.restingVeilAlpha - 1.0) <= 0.001,
+		             "revealed floating sidebar must render muted resting traffic lights until hovered")
+		for button in buttons {
+			let centerInContainer = host.convert(NSPoint(x: button.frame.midX, y: button.frame.midY), to: container)
+			precondition(container.sidebar.hitTest(centerInContainer) === button,
+			             "floating sidebar muted traffic lights must preserve direct hit-testing")
+		}
+		host.setGroupHovered(true)
+		precondition(!host.isMutedAtRest && abs(host.restingVeilAlpha) <= 0.001 && buttons.allSatisfy { abs($0.alphaValue - 1.0) <= 0.001 },
+		             "hovering traffic lights in floating sidebar must reveal native full-color controls")
+
+		// Collapsing sidebar clears all transient reveal state cleanly.
+		floating.setHovered(false)
+		container.apply(floating, animated: false)
+		precondition(!host.isSidebarPresented && !host.shouldRevealNativeTrafficLights && !host.isGroupHovered,
+		             "collapsing sidebar must clear hover and transient traffic light reveal state")
 	}
 
 	static func testAppearanceAdaptation() {

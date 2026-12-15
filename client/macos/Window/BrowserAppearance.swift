@@ -738,6 +738,54 @@ enum BrowserAppearance {
 		)
 	}
 
+	struct TrafficLightRestingStyle: Equatable {
+		let usesLightInk: Bool
+		let nativeButtonAlpha: CGFloat
+		let coreFillColor: NSColor
+		let coreStrokeColor: NSColor
+	}
+
+	static func trafficLightRestingStyle(
+		for theme: SpaceTheme,
+		effectiveAppearance: NSAppearance? = nil
+	) -> TrafficLightRestingStyle {
+		let usesLightInk = usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
+		var baseR: CGFloat = usesLightInk ? 0.155 : 0.96
+		var baseG: CGFloat = usesLightInk ? 0.155 : 0.96
+		var baseB: CGFloat = usesLightInk ? 0.165 : 0.97
+
+		if theme.style != .default, let rep = representativeThemeRGB(for: theme) {
+			let blend = CGFloat(min(1.0, max(0.0, themeBaseAlpha(for: theme))))
+			baseR = baseR * (1.0 - blend) + CGFloat(rep.r) * blend
+			baseG = baseG * (1.0 - blend) + CGFloat(rep.g) * blend
+			baseB = baseB * (1.0 - blend) + CGFloat(rep.b) * blend
+		}
+
+		if usesLightInk {
+			let mixWhite: CGFloat = 0.30
+			let r = min(1.0, baseR * (1.0 - mixWhite) + mixWhite)
+			let g = min(1.0, baseG * (1.0 - mixWhite) + mixWhite)
+			let b = min(1.0, baseB * (1.0 - mixWhite) + mixWhite)
+			return TrafficLightRestingStyle(
+				usesLightInk: true,
+				nativeButtonAlpha: 0.44,
+				coreFillColor: NSColor(srgbRed: r, green: g, blue: b, alpha: 0.90),
+				coreStrokeColor: NSColor.white.withAlphaComponent(0.06)
+			)
+		}
+
+		let mixBlack: CGFloat = 0.11
+		let r = max(0.0, baseR * (1.0 - mixBlack))
+		let g = max(0.0, baseG * (1.0 - mixBlack))
+		let b = max(0.0, baseB * (1.0 - mixBlack))
+		return TrafficLightRestingStyle(
+			usesLightInk: false,
+			nativeButtonAlpha: 0.26,
+			coreFillColor: NSColor(srgbRed: r, green: g, blue: b, alpha: 0.92),
+			coreStrokeColor: NSColor.black.withAlphaComponent(0.04)
+		)
+	}
+
 	static func resolveTheme(_ theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> ResolvedSpaceTheme {
 		let explicitDark: Bool?
 		switch theme.appearance?.lowercased() {

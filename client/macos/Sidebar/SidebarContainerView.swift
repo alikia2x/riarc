@@ -226,6 +226,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		shade.layer?.borderWidth = usesDockedSurface ? 0 : 0.5
 		layer?.borderWidth = 0
 		layer?.shadowOpacity = usesDockedSurface ? 0 : colors.floatingShadowOpacity
+		trafficLightHost.updateTheme(theme, effectiveAppearance: effectiveAppearance)
 		updateSpaceHeaderDropBandColor()
 	}
 
