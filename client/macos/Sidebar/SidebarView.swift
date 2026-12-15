@@ -256,8 +256,6 @@ struct SidebarIconButton: View {
 	var buttonSize: CGFloat = 24
 	var cornerRadius: CGFloat = 6
 	var enabled = true
-	var isActive = false
-	var activeFill: NSColor? = nil
 	var arcTooltip: ArcTooltipContent? = nil
 	var onHoverChanged: ((Bool) -> Void)? = nil
 	let action: () -> Void
@@ -265,14 +263,8 @@ struct SidebarIconButton: View {
 	@State private var hovered = false
 
 	private var backgroundColor: Color {
-		guard enabled else { return .clear }
-		if hovered {
-			return Color(nsColor: hoverFill)
-		}
-		if isActive {
-			return Color(nsColor: activeFill ?? hoverFill)
-		}
-		return .clear
+		guard enabled, hovered else { return .clear }
+		return Color(nsColor: hoverFill)
 	}
 
 	var body: some View {
@@ -291,7 +283,7 @@ struct SidebarIconButton: View {
 		.background(
 			pillShape
 				.fill(backgroundColor)
-				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered || isActive)
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
 		)
 		.onHover { inside in
 			hovered = inside

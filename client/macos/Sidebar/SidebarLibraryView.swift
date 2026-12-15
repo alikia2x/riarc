@@ -52,7 +52,6 @@ struct SidebarLibraryView: View {
 					LibraryRailItemButton(
 						tab: tab,
 						selected: model.selectedLibraryTab == tab,
-						showsActivityBadge: tab == .downloads && model.snapshot.hasActiveDownloads,
 						colors: colors,
 						reduceMotion: reduceMotion,
 						selectionNamespace: railSelectionNamespace
@@ -133,7 +132,6 @@ struct SidebarLibraryView: View {
 private struct LibraryRailItemButton: View {
 	let tab: SidebarLibraryTab
 	let selected: Bool
-	let showsActivityBadge: Bool
 	let colors: BrowserColors
 	let reduceMotion: Bool
 	let selectionNamespace: Namespace.ID
@@ -144,21 +142,12 @@ private struct LibraryRailItemButton: View {
 	var body: some View {
 		Button(action: action) {
 			VStack(spacing: 6) {
-				ZStack(alignment: .topTrailing) {
-					Image(systemName: tab.symbol)
-						.font(.system(size: 18, weight: selected ? .medium : .regular))
-						.foregroundColor(
-							Color(nsColor: selected ? colors.text : (hovered ? colors.text : colors.secondaryText))
-						)
-						.frame(width: 26, height: 24)
-
-					if showsActivityBadge {
-						Circle()
-							.fill(Color.accentColor)
-							.frame(width: 6, height: 6)
-							.offset(x: 2, y: -1)
-					}
-				}
+				Image(systemName: tab.symbol)
+					.font(.system(size: 18, weight: selected ? .medium : .regular))
+					.foregroundColor(
+						Color(nsColor: selected ? colors.text : (hovered ? colors.text : colors.secondaryText))
+					)
+					.frame(width: 26, height: 24)
 
 				Text(tab.title)
 					.font(.system(size: 10.5, weight: selected ? .semibold : .medium))

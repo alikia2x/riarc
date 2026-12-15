@@ -68,19 +68,14 @@ private struct SidebarHistoryStreamContentView: View {
 						.scaleEffect(0.75)
 				}
 				Spacer()
-				Button("Clear History") {
+				HistoryClearButton(
+					embedded: embedded,
+					colors: colors,
+					secondaryInk: secondaryInk,
+					enabled: historyModel.canClearHistory
+				) {
 					historyModel.clearHistory()
 				}
-				.buttonStyle(.plain)
-				.font(.system(size: 11.5, weight: .medium))
-				.foregroundColor(historyModel.canClearHistory ? secondaryInk : secondaryInk.opacity(0.4))
-				.padding(.horizontal, 8)
-				.padding(.vertical, 4)
-				.background(
-					RoundedRectangle(cornerRadius: 7, style: .continuous)
-						.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.05))
-				)
-				.disabled(!historyModel.canClearHistory)
 			}
 
 			HistorySearchField(
@@ -245,19 +240,14 @@ private struct SidebarHistoryFallbackContentView: View {
 					.font(.system(size: 13, weight: .semibold))
 					.foregroundColor(primaryInk)
 				Spacer()
-				Button("Clear History") {
+				HistoryClearButton(
+					embedded: embedded,
+					colors: colors,
+					secondaryInk: secondaryInk,
+					enabled: !sidebarModel.snapshot.historyEntries.isEmpty
+				) {
 					sidebarModel.clearHistory()
 				}
-				.buttonStyle(.plain)
-				.font(.system(size: 11.5, weight: .medium))
-				.foregroundColor(sidebarModel.snapshot.historyEntries.isEmpty ? secondaryInk.opacity(0.4) : secondaryInk)
-				.padding(.horizontal, 8)
-				.padding(.vertical, 4)
-				.background(
-					RoundedRectangle(cornerRadius: 7, style: .continuous)
-						.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.05))
-				)
-				.disabled(sidebarModel.snapshot.historyEntries.isEmpty)
 			}
 
 			HistorySearchField(
@@ -319,6 +309,32 @@ private struct SidebarHistoryFallbackContentView: View {
 		.onValueChange(of: sidebarModel.snapshot.activeProfile?.id) { _ in
 			searchQuery = ""
 		}
+	}
+}
+
+private struct HistoryClearButton: View {
+	let embedded: Bool
+	let colors: BrowserColors
+	let secondaryInk: Color
+	let enabled: Bool
+	let action: () -> Void
+
+	@State private var hovered = false
+
+	var body: some View {
+		Button("Clear History", action: action)
+			.buttonStyle(.plain)
+			.font(.system(size: 11.5, weight: .medium))
+			.foregroundColor(enabled ? secondaryInk : secondaryInk.opacity(0.4))
+			.padding(.horizontal, 8)
+			.padding(.vertical, 4)
+			.background(
+				RoundedRectangle(cornerRadius: 7, style: .continuous)
+					.fill(hovered && enabled ? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)) : .clear)
+			)
+			.contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+			.onHover { hovered = $0 }
+			.disabled(!enabled)
 	}
 }
 
@@ -390,10 +406,6 @@ private struct HistoryRowView: View {
 		embedded ? Color(nsColor: colors.secondaryText) : .secondary
 	}
 
-	private var visitLabel: String {
-		entry.visitCount == 1 ? "1 visit" : "\(entry.visitCount) visits"
-	}
-
 	var body: some View {
 		HStack(spacing: 8) {
 			Group {
@@ -426,13 +438,6 @@ private struct HistoryRowView: View {
 					}
 					Text(timeDisplay)
 						.lineLimit(1)
-					Text(visitLabel)
-						.padding(.horizontal, 5)
-						.padding(.vertical, 1)
-						.background(
-							Capsule()
-								.fill(embedded ? Color(nsColor: colors.hover) : Color.secondary.opacity(0.14))
-						)
 				}
 				.font(.system(size: 10.5))
 				.foregroundColor(secondaryInk)
@@ -443,17 +448,18 @@ private struct HistoryRowView: View {
 				onOpen()
 			}
 
-			Button {
-				onDelete()
-			} label: {
-				Image(systemName: "trash")
-					.font(.system(size: 12))
-					.foregroundColor(secondaryInk)
-					.opacity(hovered ? 1.0 : 0.45)
+			if hovered {
+				Button {
+					onDelete()
+				} label: {
+					Image(systemName: "trash")
+						.font(.system(size: 12))
+						.foregroundColor(secondaryInk)
+				}
+				.buttonStyle(.borderless)
+				.help("Delete History Entry")
+				.accessibilityLabel(Text("Delete \(entry.displayTitle)"))
 			}
-			.buttonStyle(.borderless)
-			.help("Delete History Entry")
-			.accessibilityLabel(Text("Delete \(entry.displayTitle)"))
 		}
 		.padding(.horizontal, 8)
 		.padding(.vertical, 6)

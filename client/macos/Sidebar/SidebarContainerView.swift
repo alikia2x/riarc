@@ -54,7 +54,6 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	let themeLayer = CAGradientLayer()
 	let noiseLayer = CALayer()
 	private var activeTheme: SpaceTheme = .default
-	private let resizeHandle = SidebarResizeHandle()
 	private weak var trackingHost: NSView?
 	private var tracking: NSTrackingArea?
 	private var pointer = SidebarPointerTracker()
@@ -73,7 +72,6 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	private var hideTimer: Timer?
 	private var presented = true
 	var isPointInAuxiliaryOverlay: ((NSPoint) -> Bool)?
-	var onLeftEdgePointerChanged: ((NSPoint?, Bool) -> Void)?
 	private var pointerInsideSidebar: Bool?
 	private var lastPointerLocationInHost: NSPoint?
 
@@ -145,7 +143,6 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		if #available(macOS 13.3, *) { content.safeAreaRegions = [] }
 		addSubview(content)
 		addSubview(trafficLightHost)
-		addSubview(resizeHandle)
 
 		model.onSpaceHeaderFrameChanged = { [weak self] _ in
 			self?.updateSpaceHeaderDropBand(animated: false)
@@ -168,15 +165,6 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			)
 		}
 
-		resizeHandle.onBegin = { [weak self] in
-			self?.layoutDelegate?.sidebarResizeInteractionChanged(true)
-		}
-		resizeHandle.onResize = { [weak self] width in
-			self?.layoutDelegate?.sidebarResize(to: width + ArcLayoutContainerView.stageInset)
-		}
-		resizeHandle.onEnd = { [weak self] in
-			self?.layoutDelegate?.sidebarResizeInteractionChanged(false)
-		}
 		updateAppearance()
 	}
 
@@ -391,9 +379,6 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		let localPoint = convert(event.locationInWindow, from: nil)
 		guard bounds.contains(localPoint) else { return }
 		if isPointInAuxiliaryOverlay?(event.locationInWindow) == true {
-			return
-		}
-		if !resizeHandle.isHidden && resizeHandle.frame.contains(localPoint) {
 			return
 		}
 		if trafficLightHost.frame.contains(localPoint) {
@@ -626,8 +611,9 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		}
 		let spaceHeaderOriginY = favoritesOriginY + favoritesHeight
 		let spaceHeaderHeight: CGFloat = snapshot.activeSpace != nil ? 30 : 0
+		let outerPad = SidebarAppearance.outerHorizontalPadding
 		let spaceHeaderFrame: CGRect? = snapshot.activeSpace != nil
-			? CGRect(x: 6, y: spaceHeaderOriginY, width: max(1, clampedWidth - 12), height: spaceHeaderHeight)
+			? CGRect(x: outerPad, y: spaceHeaderOriginY, width: max(1, clampedWidth - outerPad * 2), height: spaceHeaderHeight)
 			: nil
 		let tabListOriginY = spaceHeaderOriginY + spaceHeaderHeight + 2
 		let tabListViewportBottomY = max(tabListOriginY, sidebarHeight - 36)
@@ -1214,7 +1200,6 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			width: Self.trafficLightHostWidth,
 			height: Self.trafficLightHostHeight
 		)
-		resizeHandle.frame = NSRect(x: bounds.width - 4, y: 0, width: 8, height: bounds.height)
 		layer?.shadowPath = presentation.effectiveStageDocked
 			? nil
 			: CGPath(
@@ -1236,12 +1221,12 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		let surfaceModeChanged = presentation.effectiveStageDocked != state.effectiveStageDocked
 		presentation = state
 		if closedLibrary, let lastPoint = lastPointerLocationInHost {
-			pointerInsideSidebar = lastPoint.x <= state.width + 16
+			let targetMaxX = state.width + (state.effectiveStageDocked ? 0 : ArcLayoutContainerView.stageInset)
+			pointerInsideSidebar = lastPoint.x <= targetMaxX + 16
 		}
 		if model.isSidebarPinned != state.pinned {
 			model.isSidebarPinned = state.pinned
 		}
-		resizeHandle.isHidden = state.libraryPresented
 		if state.effectiveStageDocked {
 			layer?.cornerRadius = 0
 			layer?.borderWidth = 0
@@ -1272,9 +1257,6 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			slide(animated: animated, floating: floatingTransition)
 		} else {
 			trafficLightHost.setSidebarPresented(presented)
-		}
-		if state.pinned || state.libraryPresented || state.visible {
-			onLeftEdgePointerChanged?(nil, false)
 		}
 		if state.pinned || state.interacting || state.editingInlineURLBar || state.libraryPresented || !state.hasActiveTab || !state.visible {
 			hideTimer?.invalidate()
@@ -1351,14 +1333,16 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		pointer.reset()
 		pointerInsideSidebar = false
 		lastPointerLocationInHost = nil
-		onLeftEdgePointerChanged?(nil, false)
 		if !isMouseInsideSidebar() {
 			scheduleHide()
 		}
 	}
 
 	private var activeHoverMaxX: CGFloat {
-		presentation.libraryPresented ? frame.maxX : presentation.width
+		if presentation.libraryPresented {
+			return frame.maxX
+		}
+		return presentation.width + (presentation.effectiveStageDocked ? 0 : ArcLayoutContainerView.stageInset)
 	}
 
 	func recordPointerLocation(inWindow locationInWindow: NSPoint) {
@@ -1369,7 +1353,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	}
 
 	func shouldRetainHover(forTargetSidebarWidth targetWidth: CGFloat) -> Bool {
-		let targetMaxX = max(0, targetWidth)
+		let targetMaxX = max(0, targetWidth) + (presentation.pinned ? 0 : ArcLayoutContainerView.stageInset)
 		if let window, window.isVisible, let host = trackingHost {
 			let pointInWindow = window.mouseLocationOutsideOfEventStream
 			if isPointInAuxiliaryOverlay?(pointInWindow) == true {
@@ -1417,12 +1401,8 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		let reveal = pointer.shouldReveal(x: point.x, timestamp: event.timestamp)
 
 		if presentation.pinned {
-			onLeftEdgePointerChanged?(nil, false)
 			return
 		}
-
-		let nearLeftEdge = !presentation.libraryPresented && !presentation.visible && point.x >= 0 && point.x <= 64
-		onLeftEdgePointerChanged?(nearLeftEdge ? point : nil, nearLeftEdge)
 
 		if inside {
 			hideTimer?.invalidate()
@@ -1477,33 +1457,5 @@ private final class SpaceHeaderDropBandView: NSView {
 
 	override func hitTest(_ point: NSPoint) -> NSView? {
 		nil
-	}
-}
-
-private final class SidebarResizeHandle: NSView {
-	var onBegin: (() -> Void)?
-	var onResize: ((CGFloat) -> Void)?
-	var onEnd: (() -> Void)?
-	private var start: (x: CGFloat, width: CGFloat)?
-
-	override func resetCursorRects() {
-		addCursorRect(bounds, cursor: .resizeLeftRight)
-	}
-
-	override func mouseDown(with event: NSEvent) {
-		guard let superview else { return }
-		start = (event.locationInWindow.x, superview.bounds.width)
-		onBegin?()
-	}
-
-	override func mouseDragged(with event: NSEvent) {
-		if let start {
-			onResize?(start.width + event.locationInWindow.x - start.x)
-		}
-	}
-
-	override func mouseUp(with event: NSEvent) {
-		start = nil
-		onEnd?()
 	}
 }

@@ -48,7 +48,6 @@ struct BrowserColors {
 	var bezelProgressTrack: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.20) : NSColor(white: 0.0, alpha: 0.20) }
 	var bezelProgressFill: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.72) : NSColor(white: 0.0, alpha: 0.72) }
 	var stageBorder: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.08) : NSColor(white: 0.0, alpha: 0.08) }
-	var stageFocusedPaneBorder: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.22) : NSColor(white: 0.0, alpha: 0.18) }
 	var stageShadowOpacity: Float { isDark ? 0.28 : 0.10 }
 	var activeTabFill: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.18) : NSColor(white: 1.0, alpha: 0.95) }
 	var activeTabHoverFill: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.22) : NSColor(white: 1.0, alpha: 0.99) }

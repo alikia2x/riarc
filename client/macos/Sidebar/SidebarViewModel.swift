@@ -607,7 +607,6 @@ final class SidebarViewModel: ObservableObject {
 	@Published var previewedTheme: SpaceTheme?
 	@Published var popoverDismissToken: Int = 0
 	@Published var pendingRenameItemID: UUID?
-	@Published private(set) var recentlyPinnedHintItemID: UUID?
 	@Published private(set) var isFavoritesZoneRevealed = false
 	@Published private(set) var hoveredFolderPreview: FolderHoverPreviewAnchor?
 	private(set) var cachedPinnedFolders: [SidebarMoveFolderTarget] = []
@@ -651,7 +650,6 @@ final class SidebarViewModel: ObservableObject {
 	private var pendingPreviewFolderID: UUID?
 	private var previewOpenTimer: Timer?
 	private var previewDismissTimer: Timer?
-	private var pinnedRenameHintTimer: Timer?
 	private var favoritesZoneCollapseTimer: Timer?
 	private var libraryHoverDismissTimer: Timer?
 	private var spaceSpringLoadTimer: Timer?
@@ -683,7 +681,6 @@ final class SidebarViewModel: ObservableObject {
 	deinit {
 		previewOpenTimer?.invalidate()
 		previewDismissTimer?.invalidate()
-		pinnedRenameHintTimer?.invalidate()
 		favoritesZoneCollapseTimer?.invalidate()
 		libraryHoverDismissTimer?.invalidate()
 		spaceSpringLoadTimer?.invalidate()
@@ -947,27 +944,6 @@ final class SidebarViewModel: ObservableObject {
 		}
 	}
 
-	func showPinnedRenameHint(for itemID: UUID, duration: TimeInterval = 2.5) {
-		pinnedRenameHintTimer?.invalidate()
-		pinnedRenameHintTimer = nil
-		recentlyPinnedHintItemID = itemID
-		guard duration > 0 else { return }
-		pinnedRenameHintTimer = Timer.scheduledTimer(withTimeInterval: duration, repeats: false) { [weak self] _ in
-			guard let self, self.recentlyPinnedHintItemID == itemID else { return }
-			self.recentlyPinnedHintItemID = nil
-			self.pinnedRenameHintTimer = nil
-		}
-	}
-
-	func clearPinnedRenameHint(for itemID: UUID? = nil) {
-		if let itemID, recentlyPinnedHintItemID != itemID { return }
-		pinnedRenameHintTimer?.invalidate()
-		pinnedRenameHintTimer = nil
-		if recentlyPinnedHintItemID != nil {
-			recentlyPinnedHintItemID = nil
-		}
-	}
-
 	func updateLoadProgressOnly(_ progress: Double) {
 		snapshot.loadProgress = progress
 	}
@@ -1036,7 +1012,6 @@ final class SidebarViewModel: ObservableObject {
 		}
 		if previousSpaceID != snapshot.activeSpaceID {
 			dismissFolderPreview()
-			clearPinnedRenameHint()
 			folderRowFramesInSidebar.removeAll()
 			tabListScrollOffsetY = 0
 			if springLoadHoveredSpaceID == snapshot.activeSpaceID {
@@ -1049,13 +1024,6 @@ final class SidebarViewModel: ObservableObject {
 			} else {
 				dismissFolderPreview()
 			}
-		}
-		if let hintID = recentlyPinnedHintItemID,
-		   let hintedNode = node(for: hintID),
-		   hintedNode.section != .pinned {
-			clearPinnedRenameHint(for: hintID)
-		} else if let hintID = recentlyPinnedHintItemID, node(for: hintID) == nil {
-			clearPinnedRenameHint(for: hintID)
 		}
 		if let draggedItemID, !isTrackedDragItemPresent(draggedItemID) {
 			finishDrag()
@@ -1174,7 +1142,6 @@ final class SidebarViewModel: ObservableObject {
 
 	func closeItem(id: UUID) {
 		finishDrag()
-		clearPinnedRenameHint(for: id)
 		delegate?.sidebarCloseItem(id)
 	}
 
@@ -1213,7 +1180,6 @@ final class SidebarViewModel: ObservableObject {
 
 	func renameItem(_ itemID: UUID, customTitle: String?) {
 		finishDrag()
-		clearPinnedRenameHint(for: itemID)
 		delegate?.sidebarRenameItem(itemID, customTitle: customTitle)
 	}
 
@@ -1540,7 +1506,6 @@ final class SidebarViewModel: ObservableObject {
 	func removePinnedItem(_ itemID: UUID) {
 		finishDrag()
 		dismissFolderPreview()
-		clearPinnedRenameHint(for: itemID)
 		delegate?.sidebarRemovePinnedItem(itemID)
 	}
 
@@ -2201,7 +2166,6 @@ final class SidebarViewModel: ObservableObject {
 	func beginNativeDrag(_ itemID: UUID) -> UUID? {
 		dismissFolderPreview()
 		dismissLibraryHoverStack()
-		clearPinnedRenameHint()
 		setLandingHiddenItemID(nil)
 		guard containsItem(itemID) else { return nil }
 		let token = UUID()

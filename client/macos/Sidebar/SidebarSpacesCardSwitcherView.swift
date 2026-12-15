@@ -249,6 +249,7 @@ private struct SpaceCardColumnView: View {
 	@Environment(\.colorScheme) private var colorScheme
 	@GestureState private var isDragGestureActive = false
 	@State private var hovered = false
+	@State private var ellipsisHovered = false
 	@State private var isMenuOpen = false
 	@State private var isRenaming = false
 	@State private var renameDraft = ""
@@ -608,11 +609,12 @@ private struct SpaceCardColumnView: View {
 				canDeleteSpace: model.snapshot.spaces.count > 1,
 				showsManageSpaces: false,
 				foreground: cardColors.secondaryText,
-				hoverFill: isMenuOpen ? cardColors.selected : cardColors.hover,
+				hoverFill: isMenuOpen ? cardColors.selected : (ellipsisHovered ? cardColors.hover : .clear),
 				isMenuOpen: $isMenuOpen,
 				actions: menuActions()
 			)
 			.frame(width: 24, height: 22)
+			.onHover { ellipsisHovered = $0 }
 		}
 		.padding(.horizontal, 10)
 		.padding(.vertical, 8)

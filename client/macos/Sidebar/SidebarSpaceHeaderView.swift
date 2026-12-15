@@ -178,7 +178,8 @@ struct SidebarSpaceHeaderView: View {
 						.onHover { ellipsisHovered = $0 }
 					}
 				}
-				.padding(.horizontal, 16)
+				.padding(.leading, SidebarAppearance.outerHorizontalPadding + 10)
+				.padding(.trailing, SidebarAppearance.outerHorizontalPadding + 6)
 				.padding(.vertical, 4)
 				.frame(height: 30)
 				.background(

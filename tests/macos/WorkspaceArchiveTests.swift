@@ -1499,7 +1499,7 @@ enum WorkspaceArchiveTests {
 				// Switching from Spaces to Downloads contracts Library smoothly to compact drawer (~340pt) and hides peek dismiss overlay.
 				layout.sidebar.model.selectedLibraryTab = .downloads
 				layout.layoutSubtreeIfNeeded()
-				precondition(abs(layout.sidebar.frame.width - (SidebarPresentation.libraryCompactWidth - ArcLayoutContainerView.stageInset)) < 1.0,
+				precondition(abs(layout.sidebar.frame.width - SidebarPresentation.libraryCompactWidth) < 1.0,
 				             "Downloads tab must use compact drawer width")
 				precondition(!layout.isLibraryStageDismissOverlayVisible,
 				             "compact Library tab must not show full-window stage dismiss overlay")
@@ -1562,11 +1562,6 @@ enum WorkspaceArchiveTests {
 				precondition(abs(unpinnedStageMinX - ArcLayoutContainerView.stageInset) < 0.5,
 				             "unpinned hidden sidebar must expand stage to full width")
 
-				// Left-edge peek indicator cue appears when unpinned, hidden, and pointer is near left edge.
-				layout.updateLeftEdgePeekPointer(point: NSPoint(x: 4, y: 380), nearLeftEdge: true)
-				precondition(layout.isLeftEdgePeekIndicatorVisible,
-				             "left-edge peek indicator cue must appear when unpinned sidebar is hidden and pointer approaches edge")
-
 				layout.sidebar.model.toggleLibrary()
 				layout.layoutSubtreeIfNeeded()
 				precondition(layout.sidebar.model.isLibraryPresented && layout.sidebar.model.selectedLibraryTab == .downloads,
@@ -1574,8 +1569,8 @@ enum WorkspaceArchiveTests {
 				precondition(!layout.presentation.pinned, "opening Library from unpinned sidebar must preserve unpinned state")
 				precondition(layout.stage.frame.minX > unpinnedStageMinX + 200,
 				             "opening Library from unpinned sidebar must push stage right")
-				precondition(!layout.isLeftEdgePeekIndicatorVisible,
-				             "left-edge peek indicator must hide while Library is open")
+				precondition(layout.sidebarResizeHandle.isHidden,
+				             "opening Library must hide sidebarResizeHandle")
 
 				// Verify smooth animated width transition from compact Downloads (340pt) to full-window Spaces (1152pt),
 				// and confirm window resize dynamically tracks the 48pt peek sliver once animation completes naturally.
@@ -1605,7 +1600,7 @@ enum WorkspaceArchiveTests {
 				RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
 				animContainer.frame = NSRect(x: 0, y: 0, width: 1440, height: 760)
 				animContainer.layoutSubtreeIfNeeded()
-				let expectedResizedSpacesWidth = (1440 - SidebarPresentation.libraryStagePeekSliverWidth) - ArcLayoutContainerView.stageInset
+				let expectedResizedSpacesWidth = 1440 - SidebarPresentation.libraryStagePeekSliverWidth
 				precondition(abs(animContainer.sidebar.frame.width - expectedResizedSpacesWidth) < 1.0,
 				             "window resize after animated Library transition must update width dynamically to preserve 48pt peek sliver; expected \(expectedResizedSpacesWidth), got \(animContainer.sidebar.frame.width)")
 

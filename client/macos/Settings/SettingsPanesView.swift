@@ -622,7 +622,6 @@ private struct ShortcutsSettingsPane: View {
 							ShortcutRowView(
 								descriptor: descriptor,
 								binding: viewModel.preferences.effectiveBinding(for: descriptor),
-								isCustomized: viewModel.preferences.isCustomized(commandID: descriptor.id),
 								isSelected: viewModel.selectedShortcutID == descriptor.id,
 								isRecording: viewModel.recordingShortcutID == descriptor.id,
 								isDark: isDark,
@@ -812,7 +811,6 @@ private struct ArcDecorativeKeycap: View {
 private struct ShortcutRowView: View {
 	let descriptor: ShortcutCommandDescriptor
 	let binding: ShortcutBinding
-	let isCustomized: Bool
 	let isSelected: Bool
 	let isRecording: Bool
 	let isDark: Bool
@@ -821,17 +819,10 @@ private struct ShortcutRowView: View {
 
 	var body: some View {
 		HStack(spacing: 10) {
-			HStack(spacing: 6) {
-				Text(descriptor.title)
-					.font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-					.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
-					.lineLimit(1)
-				if isCustomized {
-					Circle()
-						.fill(Color.accentColor)
-						.frame(width: 5, height: 5)
-				}
-			}
+			Text(descriptor.title)
+				.font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+				.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
+				.lineLimit(1)
 
 			Spacer(minLength: 8)
 

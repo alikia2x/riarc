@@ -5,8 +5,8 @@ struct SidebarHeaderView: View {
 	static let topPadding: CGFloat = 10
 	static let bottomPadding: CGFloat = 10
 	static let toolbarRowHeight: CGFloat = 24
-	static let toolbarHorizontalPadding: CGFloat = 10
-	static let trafficLightClearanceWidth: CGFloat = 68
+	static let toolbarHorizontalPadding: CGFloat = SidebarAppearance.outerHorizontalPadding
+	static let trafficLightClearanceWidth: CGFloat = 70
 	static let navControlsSpacing: CGFloat = 8
 	static let toolbarButtonSize: CGFloat = 28
 	static let toolbarButtonCornerRadius: CGFloat = 7
@@ -15,7 +15,7 @@ struct SidebarHeaderView: View {
 	static let toolbarToURLBarSpacing: CGFloat = 16
 	static let urlBarHeight: CGFloat = 36
 	static let urlBarCornerRadius: CGFloat = 12
-	static let urlBarHorizontalPadding: CGFloat = 10
+	static let urlBarHorizontalPadding: CGFloat = SidebarAppearance.outerHorizontalPadding
 	static let urlBarTopOffset: CGFloat = topPadding + toolbarRowHeight + toolbarToURLBarSpacing
 	static let height: CGFloat = urlBarTopOffset + urlBarHeight + bottomPadding
 	static let creatingSpaceHeight: CGFloat = topPadding + toolbarRowHeight + bottomPadding
@@ -63,14 +63,6 @@ struct SidebarHeaderView: View {
 		Self.displayLocation(for: model.snapshot.locationURL, showFullURL: model.snapshot.showFullURLInToolbar)
 	}
 
-	private var showZoomPill: Bool {
-		!isEmptyLocation && abs(model.snapshot.zoomFactor - 1.0) > 0.01
-	}
-
-	private var zoomLabel: String {
-		"\(Int((model.snapshot.zoomFactor * 100).rounded()))%"
-	}
-
 	private var isPopoverDark: Bool {
 		let sys = SidebarPopoverAppearance.resolvedSystemColorScheme(fallback: colorScheme)
 		return SidebarPopoverAppearance.isDark(for: activeTheme, systemColorScheme: sys)
@@ -83,10 +75,6 @@ struct SidebarHeaderView: View {
 				control(
 					"sidebar.left",
 					command: .toggleSidebar,
-					isActive: model.isSidebarPinned,
-					activeFill: colors.isDark
-						? NSColor.white.withAlphaComponent(0.11)
-						: NSColor.black.withAlphaComponent(0.08),
 					arcTooltip: ArcTooltipContent.action(
 						model.isSidebarPinned ? "Hide Sidebar" : "Pin Sidebar",
 						commandID: "toggleSidebar",
@@ -181,26 +169,6 @@ struct SidebarHeaderView: View {
 					.accessibilityLabel(Text("Address: " + location))
 					.help(isEmptyLocation ? "Search or Enter URL" : model.snapshot.locationURL)
 
-					if showZoomPill {
-						Button {
-							model.resetZoom()
-						} label: {
-							Text(zoomLabel)
-								.font(.system(size: 10.5, weight: .medium))
-								.foregroundColor(Color(nsColor: colors.secondaryText))
-								.padding(.horizontal, 5)
-								.padding(.vertical, 2)
-								.background(
-									Capsule()
-										.fill(Color(nsColor: colors.hover))
-								)
-						}
-						.buttonStyle(PlainButtonStyle())
-						.focusable(false)
-						.help("Reset Zoom to 100%")
-						.accessibilityLabel(Text("Zoom \(zoomLabel)"))
-					}
-
 					if !isEmptyLocation {
 						HStack(spacing: 3) {
 							URLBarTrailingIconButton(
@@ -271,8 +239,6 @@ struct SidebarHeaderView: View {
 		_ symbol: String,
 		command: BrowserCommand,
 		enabled: Bool = true,
-		isActive: Bool = false,
-		activeFill: NSColor? = nil,
 		arcTooltip: ArcTooltipContent? = nil
 	) -> some View {
 		SidebarIconButton(
@@ -284,8 +250,6 @@ struct SidebarHeaderView: View {
 			buttonSize: Self.toolbarButtonSize,
 			cornerRadius: Self.toolbarButtonCornerRadius,
 			enabled: enabled,
-			isActive: isActive,
-			activeFill: activeFill,
 			arcTooltip: arcTooltip
 		) { model.perform(command) }
 	}

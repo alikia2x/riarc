@@ -10,6 +10,7 @@ struct SidebarSpaceSwitcherView: View {
 
 	@State private var showingPlusPopover = false
 	@State private var libraryButtonHovered = false
+	@State private var plusButtonHovered = false
 	@State private var renamingSpace: SidebarSpaceItem?
 	@State private var renameDraft = ""
 
@@ -19,19 +20,6 @@ struct SidebarSpaceSwitcherView: View {
 
 	private var colors: BrowserColors {
 		SidebarAppearance.adaptiveColors(for: activeTheme, systemColorScheme: colorScheme)
-	}
-
-	static func activeDownloadProgress(for downloads: [DownloadRecord]) -> Double? {
-		let knownSizedActive = downloads.filter { $0.state == .inProgress && $0.totalBytes > 0 }
-		guard !knownSizedActive.isEmpty else { return nil }
-		let total = knownSizedActive.reduce(0.0) { $0 + Double($1.totalBytes) }
-		guard total > 0 else { return nil }
-		let received = knownSizedActive.reduce(0.0) { $0 + Double(max(0, $1.receivedBytes)) }
-		return min(1.0, max(0.0, received / total))
-	}
-
-	private var activeDownloadProgress: Double? {
-		Self.activeDownloadProgress(for: model.snapshot.downloads)
 	}
 
 	static func activeSpaceIconNSColor(
@@ -48,52 +36,33 @@ struct SidebarSpaceSwitcherView: View {
 	var body: some View {
 		HStack(spacing: 6) {
 			if !model.isCreatingSpace {
-				ZStack {
-					Button {
-						model.toggleLibrary()
-					} label: {
-						Image(systemName: "archivebox")
-							.font(.system(size: 13, weight: .regular))
-							.foregroundColor(Color(nsColor: libraryButtonHovered ? colors.text : colors.toolbarIcon))
-							.frame(width: 24, height: 24)
-							.background(
-								RoundedRectangle(cornerRadius: 6)
-									.fill(libraryButtonHovered ? Color(nsColor: colors.hover) : .clear)
-							)
-							.contentShape(RoundedRectangle(cornerRadius: 6))
-					}
-					.buttonStyle(.plain)
-					.focusable(false)
-					.arcPillTooltip(
-						ArcTooltipContent.action(
-							"View Library",
-							commandID: "openLibrary",
-							fallbackCommand: .openLibrary
-						),
-						isHovered: libraryButtonHovered
-					)
-					.accessibilityLabel(Text("View Library"))
-					.onHover { hovering in
-						libraryButtonHovered = hovering
-						model.libraryButtonHoverChanged(hovering)
-					}
-
-					if model.snapshot.hasActiveDownloads {
-						if let progress = activeDownloadProgress {
-							Circle()
-								.trim(from: 0, to: max(0.08, progress))
-								.stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
-								.frame(width: 18, height: 18)
-								.rotationEffect(.degrees(-90))
-								.allowsHitTesting(false)
-						} else {
-							Circle()
-								.fill(Color.accentColor)
-								.frame(width: 5, height: 5)
-								.offset(x: 6, y: -6)
-								.allowsHitTesting(false)
-						}
-					}
+				Button {
+					model.toggleLibrary()
+				} label: {
+					Image(systemName: "archivebox")
+						.font(.system(size: 13, weight: .regular))
+						.foregroundColor(Color(nsColor: libraryButtonHovered ? colors.text : colors.toolbarIcon))
+						.frame(width: 24, height: 24)
+						.background(
+							RoundedRectangle(cornerRadius: 6)
+								.fill(libraryButtonHovered ? Color(nsColor: colors.hover) : .clear)
+						)
+						.contentShape(RoundedRectangle(cornerRadius: 6))
+				}
+				.buttonStyle(.plain)
+				.focusable(false)
+				.arcPillTooltip(
+					ArcTooltipContent.action(
+						"View Library",
+						commandID: "openLibrary",
+						fallbackCommand: .openLibrary
+					),
+					isHovered: libraryButtonHovered
+				)
+				.accessibilityLabel(Text("View Library"))
+				.onHover { hovering in
+					libraryButtonHovered = hovering
+					model.libraryButtonHoverChanged(hovering)
 				}
 			}
 
@@ -125,16 +94,17 @@ struct SidebarSpaceSwitcherView: View {
 				} label: {
 					Image(systemName: showingPlusPopover ? "xmark" : "plus")
 						.font(.system(size: 13, weight: showingPlusPopover ? .semibold : .regular))
-						.foregroundColor(Color(nsColor: showingPlusPopover ? colors.text : colors.toolbarIcon))
+						.foregroundColor(Color(nsColor: (showingPlusPopover || plusButtonHovered) ? colors.text : colors.toolbarIcon))
 						.frame(width: 24, height: 24)
 						.background(
 							RoundedRectangle(cornerRadius: 7)
-								.fill(showingPlusPopover ? Color(nsColor: colors.selected) : .clear)
+								.fill(showingPlusPopover ? Color(nsColor: colors.selected) : (plusButtonHovered ? Color(nsColor: colors.hover) : .clear))
 						)
 						.contentShape(RoundedRectangle(cornerRadius: 7))
 				}
 				.buttonStyle(.plain)
 				.focusable(false)
+				.onHover { plusButtonHovered = $0 }
 				.help("New Space, Folder, or Tab")
 				.accessibilityLabel(Text(showingPlusPopover ? "Close Create Menu" : "Create Menu"))
 				.popover(isPresented: $showingPlusPopover, arrowEdge: .top) {
@@ -143,7 +113,7 @@ struct SidebarSpaceSwitcherView: View {
 				}
 			}
 		}
-		.padding(.horizontal, 10)
+		.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 		.padding(.top, 4)
 		.padding(.bottom, 6)
 		.frame(height: 36)

@@ -368,13 +368,67 @@ struct LayoutTests {
 		container.layout()
 		precondition(container.stage.frame == floatingExpected, "floating sidebar hover must not resize the stage")
 
-		// Pinned mode layout: stage is inset
+		// Pinned mode layout: sidebar owns [0, width], stage begins at width with 8pt right inset
 		presentation.pinned = true
 		presentation.resize(to: 300)
 		container.apply(presentation, animated: false)
 		container.layout()
-		precondition(container.stage.frame.width == 1000 - 300 - 16, "pinned sidebar must offset and shrink stage")
-		precondition(container.sidebar.frame.width == 300 - 8, "sidebar frame width matches presentation")
+		precondition(container.stage.frame.minX == 300 && container.stage.frame.width == 1000 - 300 - 8,
+		             "pinned sidebar must offset and shrink stage cleanly with 8pt right inset")
+		precondition(container.sidebar.frame == NSRect(x: 0, y: 8, width: 300, height: 700 - 16),
+		             "docked sidebar frame must span [0, presentation.width] so inner 8pt padding matches both window and stage edges")
+
+		// Docked sidebar resize handle aligns centered on stage.frame.minX (left edge of web content stage card)
+		precondition(!container.sidebarResizeHandle.isHidden,
+		             "docked sidebar resize handle must be visible")
+		precondition(abs(container.sidebarResizeHandle.frame.midX - container.stage.frame.minX) < 0.5,
+		             "docked sidebar resize handle must center on stage.frame.minX")
+		precondition(container.sidebarResizeHandle.frame.minY == container.stage.frame.minY &&
+		             container.sidebarResizeHandle.frame.height == container.stage.frame.height,
+		             "docked sidebar resize handle must span the vertical extent of the content stage")
+		let stageLeftEdgePoint = NSPoint(x: container.stage.frame.minX, y: container.stage.frame.midY)
+		precondition(container.hitTest(stageLeftEdgePoint) === container.sidebarResizeHandle,
+		             "hit-testing the left edge of the content stage card must target sidebarResizeHandle")
+
+		// Dragging the resize handle updates sidebar width and moves stage.frame.minX together
+		container.sidebarResizeHandle.onBegin?()
+		container.sidebarResizeHandle.onResizeDelta?(40)
+		container.layout()
+		precondition(container.presentation.width == 340 && container.stage.frame.minX == 340,
+		             "dragging sidebarResizeHandle must resize sidebar and shift stage.frame.minX")
+		precondition(abs(container.sidebarResizeHandle.frame.midX - container.stage.frame.minX) < 0.5,
+		             "sidebarResizeHandle must track the updated stage.frame.minX")
+		container.sidebarResizeHandle.onEnd?()
+		presentation.resize(to: 300)
+		container.apply(presentation, animated: false)
+		container.layout()
+
+		// Floating mode: hidden sidebar hides resize handle; hovered floating sidebar places handle on floating card right edge
+		var floatingPres = presentation
+		floatingPres.pinned = false
+		floatingPres.hasActiveTab = true
+		floatingPres.hovered = false
+		container.apply(floatingPres, animated: false)
+		container.layout()
+		precondition(container.sidebarResizeHandle.isHidden,
+		             "collapsed floating sidebar must hide sidebarResizeHandle")
+		floatingPres.hovered = true
+		container.apply(floatingPres, animated: false)
+		container.layout()
+		precondition(!container.sidebarResizeHandle.isHidden &&
+		             abs(container.sidebarResizeHandle.frame.midX - container.sidebar.frame.maxX) < 0.5,
+		             "revealed floating sidebar must align sidebarResizeHandle to the floating sidebar right edge")
+
+		// HTML5 fullscreen hides sidebarResizeHandle
+		container.apply(presentation, animated: false)
+		container.setHTML5FullScreen(true)
+		container.layout()
+		precondition(container.sidebarResizeHandle.isHidden,
+		             "HTML5 fullscreen must hide sidebarResizeHandle")
+		container.setHTML5FullScreen(false)
+		container.apply(presentation, animated: false)
+		container.layout()
+
 		precondition(container.stageShadowView.frame == container.stage.frame && container.stageShadowView.layer?.masksToBounds == false,
 		             "outer stage shadow view must match stage frame without clipping")
 		precondition(container.stageBorderView.frame == container.stage.frame && container.stageBorderView.layer?.borderWidth == 0.5,
@@ -975,12 +1029,14 @@ struct LayoutTests {
 			precondition(hosts[0].safeAreaRegions == [], "AppKit sidebar geometry must not receive another titlebar safe-area inset")
 		}
 		sidebar.layoutSubtreeIfNeeded()
+		precondition(SidebarAppearance.outerHorizontalPadding == 8,
+		             "sidebar outer horizontal padding must match Arc's 8pt inset")
 		precondition(SidebarHeaderView.topPadding == 10 && SidebarHeaderView.bottomPadding == 10,
 		             "sidebar header must preserve the 10pt top and bottom padding")
-		precondition(SidebarHeaderView.toolbarRowHeight == 24 && SidebarHeaderView.toolbarHorizontalPadding == 10,
-		             "sidebar toolbar row must preserve 24pt height and 10pt horizontal padding")
-		precondition(SidebarHeaderView.trafficLightClearanceWidth == 68 && SidebarHeaderView.navControlsSpacing == 8,
-		             "sidebar toolbar must preserve 68pt traffic-light clearance and 8pt navigation button spacing")
+		precondition(SidebarHeaderView.toolbarRowHeight == 24 && SidebarHeaderView.toolbarHorizontalPadding == 8,
+		             "sidebar toolbar row must preserve 24pt height and 8pt horizontal padding")
+		precondition(SidebarHeaderView.trafficLightClearanceWidth == 70 && SidebarHeaderView.navControlsSpacing == 8,
+		             "sidebar toolbar must preserve 70pt traffic-light clearance and 8pt navigation button spacing")
 		precondition(SidebarHeaderView.toolbarButtonSize == 28 &&
 		             SidebarHeaderView.toolbarButtonCornerRadius == 7 &&
 		             SidebarHeaderView.toolbarButtonVisualOverflow == 2 &&
@@ -988,13 +1044,13 @@ struct LayoutTests {
 		             "sidebar header toolbar buttons must preserve 28pt pill size, 7pt corner radius, 2pt centered overflow, and 14pt sidebar.left glyph")
 		precondition(SidebarHeaderView.toolbarToURLBarSpacing == 16 && SidebarHeaderView.urlBarHeight == 36,
 		             "sidebar header must preserve 16pt toolbar-to-URL spacing and 36pt URL capsule height")
-		precondition(SidebarHeaderView.urlBarCornerRadius == 12 && SidebarHeaderView.urlBarHorizontalPadding == 10,
-		             "URL capsule must preserve 12pt corner radius and 10pt horizontal margin")
+		precondition(SidebarHeaderView.urlBarCornerRadius == 12 && SidebarHeaderView.urlBarHorizontalPadding == 8,
+		             "URL capsule must preserve 12pt corner radius and 8pt horizontal margin")
 		precondition(SidebarHeaderView.urlBarTopOffset == 50 && SidebarHeaderView.height == 96 && SidebarHeaderView.creatingSpaceHeight == 44,
 		             "sidebar header must preserve exact total height (96pt, 44pt when creating space) and 50pt URL top offset")
 		let anchor = sidebar.urlBarAnchorFrameInSuperview
-		precondition(anchor == NSRect(x: 10, y: sidebar.bounds.height - 50 - 36, width: 260, height: 36),
-		             "inline URL bar anchor must match the exact 10pt horizontal inset, 50pt top offset, and 36pt capsule height")
+		precondition(anchor == NSRect(x: 8, y: sidebar.bounds.height - 50 - 36, width: 264, height: 36),
+		             "inline URL bar anchor must match the exact 8pt horizontal inset, 50pt top offset, and 36pt capsule height")
 	}
 
 	static func testSidebarTabList() {
@@ -1101,14 +1157,20 @@ struct LayoutTests {
 		host.layoutSubtreeIfNeeded()
 		window.layoutIfNeeded()
 
-		let expectedSidebarFrame = NSRect(
-			x: ArcLayoutContainerView.stageInset,
+		let expectedDockedSidebarFrame = NSRect(
+			x: 0,
 			y: ArcLayoutContainerView.stageInset,
-			width: container.presentation.width - ArcLayoutContainerView.stageInset,
+			width: container.presentation.width,
 			height: container.bounds.height - 2 * ArcLayoutContainerView.stageInset
 		)
-		precondition(container.sidebar.frame == expectedSidebarFrame,
-		             "sidebar frame must preserve symmetric 8pt left, bottom, and top window insets")
+		let expectedFloatingSidebarFrame = NSRect(
+			x: ArcLayoutContainerView.stageInset,
+			y: ArcLayoutContainerView.stageInset,
+			width: container.presentation.width,
+			height: container.bounds.height - 2 * ArcLayoutContainerView.stageInset
+		)
+		precondition(container.sidebar.frame == expectedDockedSidebarFrame,
+		             "docked sidebar frame must span [0, presentation.width] with symmetric 8pt top and bottom window insets")
 
 		let expectedHostFrame = NSRect(
 			x: 14,
@@ -1195,8 +1257,8 @@ struct LayoutTests {
 		let floatingTranslationX = container.sidebar.layer?.value(forKeyPath: "transform.translation.x") as? CGFloat
 		precondition(floatingTranslationX == 0,
 		             "revealed floating sidebar must sit at translation x=0")
-		precondition(container.sidebar.frame == expectedSidebarFrame,
-		             "floating sidebar must retain the exact 8pt top/left/bottom card insets")
+		precondition(container.sidebar.frame == expectedFloatingSidebarFrame,
+		             "floating sidebar must retain the exact 8pt top/left/bottom card insets and full presentation width")
 		precondition(host.frame == expectedHostFrame,
 		             "floating sidebar traffic lights must match exact docked coordinates (x=14, maxY=sidebarHeight-10, 60x24)")
 		for (index, button) in buttons.enumerated() {
@@ -1224,10 +1286,11 @@ struct LayoutTests {
 			container.layoutSubtreeIfNeeded()
 			host.layoutSubtreeIfNeeded()
 			window.layoutIfNeeded()
-			precondition(container.sidebar.frame.minX == ArcLayoutContainerView.stageInset &&
+			let expectedMinX: CGFloat = state.pinned ? 0 : ArcLayoutContainerView.stageInset
+			precondition(container.sidebar.frame.minX == expectedMinX &&
 			             container.sidebar.frame.minY == ArcLayoutContainerView.stageInset &&
 			             container.sidebar.frame.maxY == container.bounds.maxY - ArcLayoutContainerView.stageInset,
-			             "resizing and toggling must preserve 8pt left/bottom/top sidebar insets")
+			             "resizing and toggling must preserve docked/floating horizontal origin and 8pt bottom/top sidebar insets")
 			precondition(host.frame == NSRect(x: 14, y: container.sidebar.bounds.height - 34, width: 60, height: 24),
 			             "resizing and toggling must preserve exact traffic light host coordinates")
 			for (index, button) in buttons.enumerated() {
@@ -1243,8 +1306,8 @@ struct LayoutTests {
 			precondition(anchorInContainer.maxY == hostInContainer.minY - SidebarHeaderView.toolbarToURLBarSpacing,
 			             "inline URL bar anchor must sit exactly 16pt below the 24pt traffic light/toolbar row")
 			precondition(anchorInContainer.height == SidebarHeaderView.urlBarHeight &&
-			             anchorInContainer.minX == ArcLayoutContainerView.stageInset + SidebarHeaderView.urlBarHorizontalPadding,
-			             "inline URL bar anchor must preserve 36pt height and 10pt sidebar horizontal inset")
+			             anchorInContainer.minX == expectedMinX + SidebarHeaderView.urlBarHorizontalPadding,
+			             "inline URL bar anchor must preserve 36pt height and 8pt sidebar horizontal inset")
 		}
 	}
 

@@ -30,14 +30,14 @@ struct SidebarFavoritesGridView: View {
 	}
 
 	static let gridColumnCount = 3
-	static let horizontalPadding: CGFloat = 10
+	static let horizontalPadding: CGFloat = SidebarAppearance.outerHorizontalPadding
 	static let bottomPadding: CGFloat = 8
 	static let emptyDropZoneHeight: CGFloat = 96
 	static let showsHoverUnloadButton = false
 	static let emptyDropZoneUsesDashedBorder = true
 	static let placeholderRendersDuplicateIcon = false
 	static let oneColumnMaxWidth: CGFloat = 120
-	static let twoColumnMaxWidth: CGFloat = 200
+	static let twoColumnMaxWidth: CGFloat = 210
 	static let fourColumnMinWidth: CGFloat = 285
 
 	static func slotFrames(count: Int, containerWidth: CGFloat) -> [CGRect] {
@@ -486,7 +486,7 @@ private struct SidebarFavoriteTileView: View {
 							.foregroundColor(Color(nsColor: colors.tabIcon))
 					}
 				}
-				.opacity(isDraggedPlaceholder ? 0.0 : (item.isSleeping && !isHighlightedActive ? 0.55 : 1.0))
+				.opacity(isDraggedPlaceholder ? 0.0 : 1.0)
 				.frame(maxWidth: .infinity)
 				.frame(height: SidebarAppearance.favoriteTileHeight)
 				.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous))
@@ -496,54 +496,29 @@ private struct SidebarFavoriteTileView: View {
 			.accessibilityLabel(Text(item.title.isEmpty ? hostDisplay : item.title))
 			.accessibilityAddTraits(isActive ? .isSelected : [])
 
-			if !isDraggedPlaceholder {
-				if item.recoveryState != .healthy {
-					Image(systemName: "exclamationmark.triangle.fill")
-						.font(.system(size: 10))
-						.foregroundColor(item.recoveryState == .unresponsive ? .orange : .red)
-						.padding(5)
-						.allowsHitTesting(false)
-				} else if let badge = item.badgeText, !badge.isEmpty {
-					Text(badge)
-						.font(.system(size: 9.5, weight: .bold))
-						.foregroundColor(.white)
-						.padding(.horizontal, 5)
-						.padding(.vertical, 1)
-						.background(Capsule().fill(Color.accentColor))
-						.padding(4)
-						.allowsHitTesting(false)
-				} else if item.isUnread {
-					Circle()
-						.fill(Color.accentColor)
-						.frame(width: 6, height: 6)
-						.padding(6)
-						.allowsHitTesting(false)
-				}
-
-				if item.isAudible || item.isMuted {
-					VStack {
+			if !isDraggedPlaceholder && (item.isAudible || item.isMuted) {
+				VStack {
+					Spacer(minLength: 0)
+					HStack {
 						Spacer(minLength: 0)
-						HStack {
-							Spacer(minLength: 0)
-							Button {
-								model.toggleMute(item.id)
-							} label: {
-								Image(systemName: item.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-									.font(.system(size: 9.5, weight: .medium))
-									.foregroundColor(Color(nsColor: item.isMuted ? colors.mutedText : colors.secondaryText))
-									.frame(width: 18, height: 18)
-									.background(
-										Circle()
-											.fill(Color(nsColor: colors.stage).opacity(0.82))
-									)
-							}
-							.buttonStyle(.plain)
-							.focusable(false)
-							.background(SidebarNoDragRegion())
-							.help(item.isMuted ? "Unmute Tab" : "Mute Tab")
-							.accessibilityLabel(Text(item.isMuted ? "Unmute Tab" : "Mute Tab"))
-							.padding(3)
+						Button {
+							model.toggleMute(item.id)
+						} label: {
+							Image(systemName: item.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+								.font(.system(size: 9.5, weight: .medium))
+								.foregroundColor(Color(nsColor: item.isMuted ? colors.mutedText : colors.secondaryText))
+								.frame(width: 18, height: 18)
+								.background(
+									Circle()
+										.fill(Color(nsColor: colors.stage).opacity(0.82))
+								)
 						}
+						.buttonStyle(.plain)
+						.focusable(false)
+						.background(SidebarNoDragRegion())
+						.help(item.isMuted ? "Unmute Tab" : "Mute Tab")
+						.accessibilityLabel(Text(item.isMuted ? "Unmute Tab" : "Mute Tab"))
+						.padding(3)
 					}
 				}
 			}

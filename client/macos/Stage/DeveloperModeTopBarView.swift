@@ -477,18 +477,6 @@ final class DeveloperModeTopBarModel: ObservableObject {
 	var isSecurityWarning: Bool {
 		securityPresentation.isWarning
 	}
-
-	var isConsoleButtonActive: Bool {
-		isDevToolsOpen && (activeDevToolsPanel == .console || activeDevToolsPanel == nil)
-	}
-
-	var isNetworkButtonActive: Bool {
-		isDevToolsOpen && activeDevToolsPanel == .network
-	}
-
-	var isInspectButtonActive: Bool {
-		isDevToolsOpen && activeDevToolsPanel == .inspect
-	}
 }
 
 private struct DiagonalStripeBackgroundView: View {
@@ -896,7 +884,7 @@ struct DeveloperModeTopBarView: View {
 						),
 						accessibilityLabel: "Toggle Console",
 						isDark: isDark,
-						isActive: model.isConsoleButtonActive,
+						isActive: false,
 						enabled: true,
 						tooltipEnabled: true
 					) {
@@ -911,7 +899,7 @@ struct DeveloperModeTopBarView: View {
 						tooltip: ArcTooltipContent(title: "Toggle Network Panel"),
 						accessibilityLabel: "Toggle Network Panel",
 						isDark: isDark,
-						isActive: model.isNetworkButtonActive,
+						isActive: false,
 						enabled: true,
 						tooltipEnabled: true
 					) {
@@ -930,7 +918,7 @@ struct DeveloperModeTopBarView: View {
 						),
 						accessibilityLabel: "Inspect Element",
 						isDark: isDark,
-						isActive: model.isInspectButtonActive,
+						isActive: false,
 						enabled: true,
 						tooltipEnabled: true
 					) {

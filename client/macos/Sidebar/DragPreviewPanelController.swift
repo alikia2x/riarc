@@ -242,7 +242,7 @@ final class DragPreviewPanelController {
 		switch style {
 		case .tabPill, .folderPill:
 			let maxPillWidth = Self.panelSize.width - 32
-			let defaultWidth = min(max(148, clampedSidebarWidth - 12), maxPillWidth)
+			let defaultWidth = min(max(148, clampedSidebarWidth - SidebarAppearance.outerHorizontalPadding * 2), maxPillWidth)
 			let resolvedWidth: CGFloat
 			if let sourceWidth, sourceWidth >= 100 {
 				resolvedWidth = min(max(148, sourceWidth), maxPillWidth)
@@ -270,7 +270,7 @@ final class DragPreviewPanelController {
 			)
 		case .splitHalf:
 			return SidebarDragPreviewMetrics(
-				width: max(100, min(152, (clampedSidebarWidth - 22) / 2)),
+				width: max(100, min(152, (clampedSidebarWidth - (SidebarAppearance.outerHorizontalPadding * 2 + 10)) / 2)),
 				height: SidebarAppearance.rowHeight - 2,
 				cornerRadius: max(6, SidebarAppearance.rowRadius - 2)
 			)

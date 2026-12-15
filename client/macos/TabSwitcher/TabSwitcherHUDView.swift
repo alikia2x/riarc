@@ -718,7 +718,6 @@ private struct TabSwitcherThumbnailView: View {
 					favicon: item.favicon,
 					urlString: item.urlString,
 					pageThemeColor: item.pageThemeColor,
-					isSleeping: item.isSleeping,
 					paneSize: size
 				)
 			}
@@ -754,7 +753,6 @@ private struct TabSwitcherThumbnailView: View {
 						favicon: pane.favicon,
 						urlString: pane.urlString,
 						pageThemeColor: pane.pageThemeColor,
-						isSleeping: false,
 						paneSize: paneSize
 					)
 				}
@@ -770,7 +768,6 @@ private struct TabSwitcherThumbnailView: View {
 						favicon: pane.favicon,
 						urlString: pane.urlString,
 						pageThemeColor: pane.pageThemeColor,
-						isSleeping: false,
 						paneSize: paneSize
 					)
 				}
@@ -785,7 +782,6 @@ private struct TabSwitcherThumbnailView: View {
 		favicon: NSImage?,
 		urlString: String,
 		pageThemeColor: NSColor?,
-		isSleeping: Bool,
 		paneSize: CGSize
 	) -> some View {
 		if let thumbnail {
@@ -800,7 +796,6 @@ private struct TabSwitcherThumbnailView: View {
 				favicon: favicon,
 				urlString: urlString,
 				pageThemeColor: pageThemeColor,
-				isSleeping: isSleeping,
 				paneSize: paneSize
 			)
 		}
@@ -810,7 +805,6 @@ private struct TabSwitcherThumbnailView: View {
 		favicon: NSImage?,
 		urlString: String,
 		pageThemeColor: NSColor?,
-		isSleeping: Bool,
 		paneSize: CGSize
 	) -> some View {
 		let cardFill: Color = {
@@ -857,7 +851,6 @@ private struct TabSwitcherThumbnailView: View {
 							.aspectRatio(contentMode: .fit)
 							.frame(width: layout.iconSize, height: layout.iconSize)
 							.clipShape(RoundedRectangle(cornerRadius: max(2, layout.badgeCornerRadius * 0.5), style: .continuous))
-							.opacity(isSleeping ? 0.65 : 1.0)
 					} else {
 						Image(systemName: "globe")
 							.font(.system(size: layout.globeFontSize, weight: .regular))

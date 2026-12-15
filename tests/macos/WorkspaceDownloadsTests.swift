@@ -139,7 +139,6 @@ enum WorkspaceDownloadsTests {
 		testSidebarViewModelDownloadForwardingFilteringAndStackLimit()
 		testStartupReconciliationMarksStaleInProgressDownloadsFailed()
 		testUnknownProfileDownloadIgnoredAndRemoveResurrectionPrevented()
-		testActiveDownloadProgressIgnoresUnknownSizeDownloads()
 		testLibraryHoverDownloadsStackFileIconsAndDateGrouping()
 	}
 
@@ -899,49 +898,6 @@ enum WorkspaceDownloadsTests {
 		} catch {
 			preconditionFailure("testUnknownProfileDownloadIgnoredAndRemoveResurrectionPrevented failed: \(error)")
 		}
-	}
-
-	// MARK: - 6. Aggregate Active Download Progress with Unknown Sizes
-
-	static func testActiveDownloadProgressIgnoresUnknownSizeDownloads() {
-		let profileID = UUID()
-		let knownHalf = DownloadRecord(
-			profileID: profileID,
-			fileName: "known.iso",
-			receivedBytes: 500,
-			totalBytes: 1000,
-			state: .inProgress
-		)
-		let unknownLarge = DownloadRecord(
-			profileID: profileID,
-			fileName: "stream.bin",
-			receivedBytes: 800,
-			totalBytes: -1,
-			state: .inProgress
-		)
-		let unknownZero = DownloadRecord(
-			profileID: profileID,
-			fileName: "zero.bin",
-			receivedBytes: 200,
-			totalBytes: 0,
-			state: .inProgress
-		)
-		let completed = DownloadRecord(
-			profileID: profileID,
-			fileName: "done.pkg",
-			receivedBytes: 500,
-			totalBytes: 500,
-			state: .completed
-		)
-
-		let mixedProgress = SidebarSpaceSwitcherView.activeDownloadProgress(for: [knownHalf, unknownLarge, completed])
-		precondition(
-			mixedProgress != nil && abs(mixedProgress! - 0.5) < 1e-9,
-			"unknown-size active downloads must not inflate known-size aggregate progress"
-		)
-
-		let allUnknown = SidebarSpaceSwitcherView.activeDownloadProgress(for: [unknownLarge, unknownZero, completed])
-		precondition(allUnknown == nil, "activeDownloadProgress must return nil when no active download has totalBytes > 0")
 	}
 
 	// MARK: - 7. Library Hover Downloads Stack, File Icons & Date Grouping

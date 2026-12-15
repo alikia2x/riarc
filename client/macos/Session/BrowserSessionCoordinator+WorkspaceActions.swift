@@ -1137,9 +1137,6 @@ extension BrowserSessionCoordinator {
 					undoStack.record(entry)
 				}
 			}
-			if item.kind == .tab && item.section != .pinned && section == .pinned && updated.spaceID == state.activeSpace?.id {
-				layout.sidebar.model.showPinnedRenameHint(for: item.id)
-			}
 		}
 		refresh()
 		return recordedMoveEntry

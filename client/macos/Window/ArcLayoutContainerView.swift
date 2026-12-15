@@ -224,10 +224,10 @@ final class ArcLayoutContainerView: NSView {
     let stageShadowView: NSView = PassThroughChromeView()
     let stageBorderView: NSView = PassThroughChromeView()
     let libraryStageDismissOverlay = LibraryStageDismissOverlayView()
-    let leftEdgePeekIndicator = LeftEdgePeekIndicatorView()
     let stageSplitDropOverlay = StageSplitDropOverlayView()
     var stageSplitDropContextProvider: ((UUID, UUID?) -> StageSplitDropContext?)?
     let sidebar = SidebarContainerView()
+    let sidebarResizeHandle = SidebarResizeHandle()
     let folderPreviewOverlay = SidebarFolderPreviewOverlayView()
     let inlineURLBar = SidebarInlineURLBarView()
     let commandBar = CommandBarView()
@@ -277,6 +277,7 @@ final class ArcLayoutContainerView: NSView {
     private var backdropSwipeRecognizer = SpaceSwipeRecognizer()
     private(set) var presentation = SidebarPresentation()
     private var isResizingSidebar = false
+    private var resizeStartWidth: CGFloat?
     private var isDraggingSidebarItem = false
     private var dockingProgress: CGFloat = 1
     private var dockingAnimation: SidebarDockingAnimation?
@@ -284,12 +285,6 @@ final class ArcLayoutContainerView: NSView {
     private var libraryAnimation: SidebarDockingAnimation?
     private var isClosingLibraryFromApply = false
     private(set) var isHTML5FullScreen = false
-    private var leftEdgePointerPoint: NSPoint?
-    private var isPointerNearLeftEdge = false
-
-    var isLeftEdgePeekIndicatorVisible: Bool {
-        !leftEdgePeekIndicator.isHidden && leftEdgePeekIndicator.alphaValue > 0.01
-    }
 
     var isLibraryStageDismissOverlayVisible: Bool {
         !libraryStageDismissOverlay.isHidden
@@ -316,9 +311,9 @@ final class ArcLayoutContainerView: NSView {
         addSubview(stage)
         addSubview(stageBorderView)
         addSubview(libraryStageDismissOverlay)
-        addSubview(leftEdgePeekIndicator)
         addSubview(stageSplitDropOverlay)
         addSubview(sidebar)
+        addSubview(sidebarResizeHandle)
         addSubview(folderPreviewOverlay)
         addSubview(bezelProgressView)
         addSubview(inlineURLBar)
@@ -391,15 +386,25 @@ final class ArcLayoutContainerView: NSView {
         sidebar.model.onLibraryTabChanged = { [weak self] tab in
             self?.handleLibraryTabChanged(tab)
         }
-        sidebar.onLeftEdgePointerChanged = { [weak self] point, nearLeftEdge in
-            self?.updateLeftEdgePeekPointer(point: point, nearLeftEdge: nearLeftEdge)
+        sidebarResizeHandle.onBegin = { [weak self] in
+            guard let self else { return }
+            self.resizeStartWidth = self.presentation.width
+            self.sidebarResizeInteractionChanged(true)
+        }
+        sidebarResizeHandle.onResizeDelta = { [weak self] deltaX in
+            guard let self else { return }
+            let baseWidth = self.resizeStartWidth ?? self.presentation.width
+            self.sidebarResize(to: baseWidth + deltaX)
+        }
+        sidebarResizeHandle.onEnd = { [weak self] in
+            guard let self else { return }
+            self.resizeStartWidth = nil
+            self.sidebarResizeInteractionChanged(false)
         }
         libraryStageDismissOverlay.onClickDismiss = { [weak self] in
             self?.sidebar.model.closeLibrary()
         }
         libraryStageDismissOverlay.isHidden = true
-        leftEdgePeekIndicator.isHidden = true
-        leftEdgePeekIndicator.alphaValue = 0
         updateAppearance()
     }
 
@@ -441,7 +446,7 @@ final class ArcLayoutContainerView: NSView {
             for indicator in paneBezelProgressViews.values {
                 indicator.isHidden = true
             }
-            leftEdgePeekIndicator.isHidden = true
+            sidebarResizeHandle.isHidden = true
             libraryStageDismissOverlay.isHidden = true
         } else {
             sidebar.isHidden = false
@@ -1125,7 +1130,6 @@ final class ArcLayoutContainerView: NSView {
         updateStageChromeAppearance()
         updateBezelProgressAppearance()
         updateToastAppearance()
-        updateLeftEdgePeekIndicatorAppearance()
         if !folderPreviewOverlay.isHidden {
             folderPreviewOverlay.applyTheme(theme)
         }
@@ -1252,8 +1256,8 @@ final class ArcLayoutContainerView: NSView {
         }
         stage.setSidebarCollapsed(!resolvedPresentation.pinned)
         syncLibraryStageDismissOverlay()
-        syncLeftEdgePeekIndicator(animated: allowAnimation)
         sidebar.apply(resolvedPresentation, animated: animated)
+        updateSidebarResizeHandleLayout()
         if stage.permissionModel.isPresented {
             syncPermissionPopover()
         }
@@ -1289,70 +1293,6 @@ final class ArcLayoutContainerView: NSView {
         var p = presentation
         p.setLibraryPresented(true, expandsFullWindow: tab.expandsFullWindow)
         apply(p, animated: window?.isVisible == true)
-    }
-
-    func updateLeftEdgePeekPointer(point: NSPoint?, nearLeftEdge: Bool) {
-        leftEdgePointerPoint = point
-        isPointerNearLeftEdge = nearLeftEdge
-        syncLeftEdgePeekIndicator(animated: window?.isVisible == true)
-    }
-
-    private func updateLeftEdgePeekIndicatorAppearance() {
-        let usesLightInk = BrowserAppearance.usesLightBezelInk(
-            for: activeTheme,
-            effectiveAppearance: effectiveAppearance
-        )
-        leftEdgePeekIndicator.usesLightInk = usesLightInk
-    }
-
-    private func syncLeftEdgePeekIndicator(animated: Bool) {
-        let shouldShow = !presentation.pinned
-            && !presentation.libraryPresented
-            && !presentation.visible
-            && !isHTML5FullScreen
-            && isPointerNearLeftEdge
-        layoutLeftEdgePeekIndicator()
-        if shouldShow {
-            leftEdgePeekIndicator.isHidden = false
-            if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                NSAnimationContext.runAnimationGroup { context in
-                    context.duration = 0.14
-                    leftEdgePeekIndicator.animator().alphaValue = 1.0
-                }
-            } else {
-                leftEdgePeekIndicator.alphaValue = 1.0
-            }
-        } else {
-            if animated && !leftEdgePeekIndicator.isHidden && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                NSAnimationContext.runAnimationGroup({ context in
-                    context.duration = 0.14
-                    leftEdgePeekIndicator.animator().alphaValue = 0.0
-                }, completionHandler: { [weak self] in
-                    DispatchQueue.main.async {
-                        guard let self,
-                              self.presentation.pinned || self.presentation.libraryPresented || self.presentation.visible || !self.isPointerNearLeftEdge else {
-                            return
-                        }
-                        self.leftEdgePeekIndicator.isHidden = true
-                    }
-                })
-            } else {
-                leftEdgePeekIndicator.alphaValue = 0.0
-                leftEdgePeekIndicator.isHidden = true
-            }
-        }
-    }
-
-    private func layoutLeftEdgePeekIndicator() {
-        let indicatorSize = NSSize(width: 8, height: 14)
-        let rawY = leftEdgePointerPoint?.y ?? (bounds.height * 0.5)
-        let clampedY = min(max(44, rawY), max(44, bounds.height - 44))
-        leftEdgePeekIndicator.frame = NSRect(
-            x: 1,
-            y: (clampedY - indicatorSize.height * 0.5).rounded(),
-            width: indicatorSize.width,
-            height: indicatorSize.height
-        )
     }
 
     private func syncLibraryStageDismissOverlay() {
@@ -1438,7 +1378,7 @@ final class ArcLayoutContainerView: NSView {
         if isHTML5FullScreen {
             stageRect = bounds
         } else {
-            let leading = inset + (activeSidebarWidth * dockingProgress).rounded()
+            let leading = (inset * (1 - dockingProgress) + activeSidebarWidth * dockingProgress).rounded()
             stageRect = NSRect(x: leading, y: inset, width: max(0, bounds.width - leading - inset),
                                height: max(0, bounds.height - inset - topInset))
         }
@@ -1457,10 +1397,11 @@ final class ArcLayoutContainerView: NSView {
         CATransaction.commit()
         if libraryStageDismissOverlay.frame != stageRect { libraryStageDismissOverlay.frame = stageRect }
         syncLibraryStageDismissOverlay()
-        layoutLeftEdgePeekIndicator()
         if stageSplitDropOverlay.frame != stageRect { stageSplitDropOverlay.frame = stageRect }
-        sidebar.frame = NSRect(x: inset, y: inset, width: activeSidebarWidth - inset, height: max(0, bounds.height - 2 * inset))
+        let sidebarOriginX: CGFloat = presentation.effectiveStageDocked ? 0 : inset
+        sidebar.frame = NSRect(x: sidebarOriginX, y: inset, width: activeSidebarWidth, height: max(0, bounds.height - 2 * inset))
         sidebar.updatePresentationGeometry()
+        updateSidebarResizeHandleLayout()
         folderPreviewOverlay.frame = bounds
         if let anchor = sidebar.model.hoveredFolderPreview {
             syncFolderPreviewOverlay(anchor)
@@ -1476,6 +1417,34 @@ final class ArcLayoutContainerView: NSView {
             syncPermissionPopover()
         }
         layoutToastView()
+    }
+
+    private func updateSidebarResizeHandleLayout() {
+        let shouldShow = !isHTML5FullScreen
+            && !presentation.libraryPresented
+            && presentation.visible
+        let visibilityChanged = (sidebarResizeHandle.isHidden == shouldShow)
+        sidebarResizeHandle.isHidden = !shouldShow
+        guard shouldShow else {
+            if visibilityChanged {
+                window?.invalidateCursorRects(for: sidebarResizeHandle)
+            }
+            return
+        }
+        let handleWidth = SidebarResizeHandle.hitWidth
+        let edgeX: CGFloat = presentation.effectiveStageDocked ? stage.frame.minX : sidebar.frame.maxX
+        let handleY: CGFloat = presentation.effectiveStageDocked ? stage.frame.minY : sidebar.frame.minY
+        let handleHeight: CGFloat = presentation.effectiveStageDocked ? stage.frame.height : sidebar.frame.height
+        let nextFrame = NSRect(
+            x: (edgeX - handleWidth * 0.5).rounded(),
+            y: handleY,
+            width: handleWidth,
+            height: handleHeight
+        )
+        if sidebarResizeHandle.frame != nextFrame || visibilityChanged {
+            sidebarResizeHandle.frame = nextFrame
+            window?.invalidateCursorRects(for: sidebarResizeHandle)
+        }
     }
 
     deinit {
@@ -1585,41 +1554,30 @@ final class LibraryStageDismissOverlayView: NSView {
     }
 }
 
-final class LeftEdgePeekIndicatorView: NSView {
-    var usesLightInk: Bool = true {
-        didSet {
-            if oldValue != usesLightInk {
-                needsDisplay = true
-            }
-        }
+final class SidebarResizeHandle: NSView {
+    static let hitWidth: CGFloat = 8
+
+    var onBegin: (() -> Void)?
+    var onResizeDelta: ((CGFloat) -> Void)?
+    var onEnd: (() -> Void)?
+    private var startWindowX: CGFloat?
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .resizeLeftRight)
     }
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true
-        layer?.backgroundColor = NSColor.clear.cgColor
+    override func mouseDown(with event: NSEvent) {
+        startWindowX = event.locationInWindow.x
+        onBegin?()
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        nil
+    override func mouseDragged(with event: NSEvent) {
+        guard let startWindowX else { return }
+        onResizeDelta?(event.locationInWindow.x - startWindowX)
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        let strokeColor = usesLightInk
-            ? NSColor.white.withAlphaComponent(0.62)
-            : NSColor.black.withAlphaComponent(0.50)
-        let path = NSBezierPath()
-        let midY = bounds.midY
-        path.move(to: NSPoint(x: 1.5, y: midY - 4.0))
-        path.line(to: NSPoint(x: 6.5, y: midY))
-        path.line(to: NSPoint(x: 1.5, y: midY + 4.0))
-        path.close()
-        path.lineWidth = 1.0
-        path.lineJoinStyle = .round
-        strokeColor.setStroke()
-        path.stroke()
+    override func mouseUp(with event: NSEvent) {
+        startWindowX = nil
+        onEnd?()
     }
 }

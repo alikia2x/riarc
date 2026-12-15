@@ -272,7 +272,7 @@ struct SidebarFolderRowView: View {
 			showingAppearance = false
 		}
 		.padding(.vertical, SidebarAppearance.rowSpacing / 2)
-		.padding(.horizontal, 6)
+		.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 		.contentShape(Rectangle())
 		.onDrop(
 			of: [SidebarViewModel.dragType],
@@ -280,13 +280,13 @@ struct SidebarFolderRowView: View {
 		)
 		.overlay(
 			SidebarInsertionMarker(visible: model.dropTarget == .before(node.id), colors: colors, theme: activeTheme)
-				.padding(.horizontal, 6)
+				.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 				.offset(y: -3.25),
 			alignment: .top
 		)
 		.overlay(
 			SidebarInsertionMarker(visible: model.dropTarget == .after(node.id), colors: colors, theme: activeTheme)
-				.padding(.horizontal, 6)
+				.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 				.offset(y: 3.25),
 			alignment: .bottom
 		)

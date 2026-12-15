@@ -2399,7 +2399,7 @@ enum WorkspaceUITests {
 				precondition(model.shouldShowEmptyFavoritesDropZone && model.dropTarget == .spaceHeader,
 				             "moving from empty Favorites to Space header must not immediately collapse 120pt out from under the cursor")
 
-				// Dropping on Space header pins tab to index 0 and shows temporary rename hint.
+				// Dropping on Space header pins tab to index 0.
 				precondition(model.acceptDrop(providers: [dragProvider], target: .spaceHeader))
 				model.endDragSession(cancelled: false)
 				let pinDeadline = Date(timeIntervalSinceNow: 1)
@@ -2408,8 +2408,6 @@ enum WorkspaceUITests {
 				}
 				let pinnedA = coordinator.snapshot.items.first(where: { $0.id == todayA.id })!
 				precondition(pinnedA.section == .pinned && pinnedA.sortOrder == 0 && pinnedA.spaceID == spaceTwo.id)
-				precondition(model.recentlyPinnedHintItemID == todayA.id,
-				             "newly pinned tab must show temporary Double-click to rename hint")
 
 				// B. Non-first-Space Favorite demotion: promote to Favorite and demote while Space 2 is active.
 				model.promoteToFavorite(todayA.id)

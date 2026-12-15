@@ -162,16 +162,14 @@ enum DeveloperModeAndCaptureTests {
 		precondition(
 			SidebarTabRowView.resolvedRowHeight(
 				showsDeveloperModeChrome: true,
-				developerModeSubtitle: "google.com",
-				showsPinnedRenameHint: false
+				developerModeSubtitle: "google.com"
 			) == 44,
 			"Developer Mode active tab row with domain subtitle must expand to 44pt"
 		)
 		precondition(
 			SidebarTabRowView.resolvedRowHeight(
 				showsDeveloperModeChrome: false,
-				developerModeSubtitle: nil,
-				showsPinnedRenameHint: false
+				developerModeSubtitle: nil
 			) == SidebarAppearance.rowHeight,
 			"Disabling Developer Mode must revert row height to standard SidebarAppearance.rowHeight"
 		)
@@ -384,10 +382,10 @@ enum DeveloperModeAndCaptureTests {
 			precondition(coordinator.handleEscapeKey(), "Escape must dismiss Developer Mode Site Controls popover")
 			precondition(!topBar.isSiteControlsPopoverPresented)
 
-			// 4. Active DevTools state reflects on Console / Network / Inspect buttons.
+			// 4. DevTools open/panel state tracks SDK updates cleanly without persistent button fills.
 			let tabHandle = coordinator.state.activeAttachedHandle!
 			let profileHandle = coordinator.profileHandle(for: coordinator.activeProfile!.id)!
-			precondition(!topBar.isConsoleButtonActive && !topBar.isNetworkButtonActive && !topBar.isInspectButtonActive)
+			precondition(!topBar.isDevToolsOpen && topBar.activeDevToolsPanel == nil)
 
 			var openState = ri_devtools_state()
 			openState.struct_size = UInt32(MemoryLayout<ri_devtools_state>.size)
@@ -405,18 +403,17 @@ enum DeveloperModeAndCaptureTests {
 				DevModeMockSDK.eventCallback?(DevModeMockSDK.eventContext, &event)
 			}
 			precondition(topBar.isDevToolsOpen)
-			precondition(topBar.isConsoleButtonActive, "Open DevTools with default panel must highlight Console button")
 
 			topBar.onToggleNetwork?()
-			precondition(topBar.isNetworkButtonActive && !topBar.isConsoleButtonActive && !topBar.isInspectButtonActive)
+			precondition(topBar.isDevToolsOpen && topBar.activeDevToolsPanel == .network)
 
 			topBar.onInspectElement?()
-			precondition(topBar.isInspectButtonActive && !topBar.isNetworkButtonActive && !topBar.isConsoleButtonActive)
+			precondition(topBar.isDevToolsOpen && topBar.activeDevToolsPanel == .inspect)
 
 			topBar.onToggleConsole?()
-			precondition(topBar.isConsoleButtonActive && !topBar.isNetworkButtonActive && !topBar.isInspectButtonActive)
+			precondition(topBar.isDevToolsOpen && topBar.activeDevToolsPanel == .console)
 
-			// Closing DevTools clears all active DevTools button states.
+			// Closing DevTools clears open state and active panel.
 			var closedState = ri_devtools_state()
 			closedState.struct_size = UInt32(MemoryLayout<ri_devtools_state>.size)
 			closedState.is_open = 0
@@ -430,8 +427,7 @@ enum DeveloperModeAndCaptureTests {
 				event.devtools = dtPtr
 				DevModeMockSDK.eventCallback?(DevModeMockSDK.eventContext, &event)
 			}
-			precondition(!topBar.isDevToolsOpen)
-			precondition(!topBar.isConsoleButtonActive && !topBar.isNetworkButtonActive && !topBar.isInspectButtonActive)
+			precondition(!topBar.isDevToolsOpen && topBar.activeDevToolsPanel == nil)
 		}
 	}
 

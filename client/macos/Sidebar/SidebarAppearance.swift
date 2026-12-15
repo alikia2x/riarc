@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 enum SidebarAppearance {
+	static let outerHorizontalPadding: CGFloat = 8
 	static let rowHeight: CGFloat = 36
 	static let rowSpacing: CGFloat = 5
 	static let rowRadius: CGFloat = 10

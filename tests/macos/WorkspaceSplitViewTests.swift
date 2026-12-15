@@ -999,18 +999,26 @@ enum WorkspaceSplitViewTests {
 			_ = session.splitItems([p1.id, p2.id])
 			precondition(session.stageView.paneViews.count == 2)
 
-			// StageSplitDividerView retains theme accent tint across hover/exit.
+			// StageSplitDividerView stays hidden at rest and reveals only on hover/drag.
 			let divider = session.stageView.splitDividerViews[0]
 			let dividerPill = divider.layer?.sublayers?.first
-			let themedColor = dividerPill?.backgroundColor
+			precondition(dividerPill?.isHidden == true,
+			             "StageSplitDividerView pill must stay hidden at rest")
 			let dummyEvent = NSEvent.enterExitEvent(
 				with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
 				windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil
 			)!
 			divider.mouseEntered(with: dummyEvent)
+			precondition(dividerPill?.isHidden == false,
+			             "StageSplitDividerView pill must appear when hovered")
 			divider.mouseExited(with: dummyEvent)
-			precondition(dividerPill?.backgroundColor == themedColor,
-			             "StageSplitDividerView must retain its Space theme tint across hover/exit")
+			precondition(dividerPill?.isHidden == true,
+			             "StageSplitDividerView pill must hide again after mouse exit")
+
+			// Focused and unfocused split panes share the same subtle 0.5pt stage border without a thick colored focus ring.
+			let paneBorders = session.stageView.paneViews.compactMap { $0.subviews.last?.layer?.borderWidth }
+			precondition(paneBorders.count == 2 && paneBorders.allSatisfy { abs($0 - 0.5) < 0.01 },
+			             "all split panes must use uniform 0.5pt subtle border width regardless of focus state")
 
 			// BUG 7 client guard: aborted RI_NAVIGATION_FINISHED (-3) does not overwrite currentURL.
 			let p2Handle = session.liveHandle(for: p2.id)!

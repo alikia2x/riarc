@@ -1093,24 +1093,13 @@ final class StagePaneView: NSView {
 	}
 
 	private func updateBorderAppearance() {
-		let colors = BrowserAppearance.colors(for: effectiveAppearance)
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
-		if headerModel.isFocused {
-			borderOverlayView.layer?.borderWidth = 1.0
-			if headerModel.theme.style == .default {
-				borderOverlayView.layer?.borderColor = colors.stageFocusedPaneBorder.cgColor
-			} else {
-				borderOverlayView.layer?.borderColor = colors.focusRingColor(for: headerModel.theme)
-					.withAlphaComponent(0.42).cgColor
-			}
-		} else {
-			borderOverlayView.layer?.borderWidth = 0.5
-			borderOverlayView.layer?.borderColor = BrowserAppearance.stageBorderColor(
-				for: headerModel.theme,
-				effectiveAppearance: effectiveAppearance
-			).cgColor
-		}
+		borderOverlayView.layer?.borderWidth = 0.5
+		borderOverlayView.layer?.borderColor = BrowserAppearance.stageBorderColor(
+			for: headerModel.theme,
+			effectiveAppearance: effectiveAppearance
+		).cgColor
 		CATransaction.commit()
 	}
 
@@ -1263,14 +1252,22 @@ final class StageSplitDividerView: NSView {
 	}
 
 	private func updateAppearance() {
-		let colors = BrowserAppearance.colors(for: effectiveAppearance)
-		let alpha: CGFloat = (isDragging || isHovered) ? 0.55 : 0.24
-		if activeTheme.style == .default {
-			pillLayer.backgroundColor = colors.mutedText.withAlphaComponent(alpha).cgColor
+		let isActive = isDragging || isHovered
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		pillLayer.isHidden = !isActive
+		if isActive {
+			let colors = BrowserAppearance.colors(for: effectiveAppearance)
+			if activeTheme.style == .default {
+				pillLayer.backgroundColor = colors.mutedText.withAlphaComponent(0.55).cgColor
+			} else {
+				let accent = colors.focusRingColor(for: activeTheme)
+				pillLayer.backgroundColor = accent.withAlphaComponent(0.55).cgColor
+			}
 		} else {
-			let accent = colors.focusRingColor(for: activeTheme)
-			pillLayer.backgroundColor = accent.withAlphaComponent(alpha).cgColor
+			pillLayer.backgroundColor = NSColor.clear.cgColor
 		}
+		CATransaction.commit()
 	}
 
 	override func resetCursorRects() {

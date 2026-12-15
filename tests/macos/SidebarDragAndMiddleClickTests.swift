@@ -178,7 +178,6 @@ enum SidebarDragAndMiddleClickTests {
 				animated: false
 			)
 		)
-		sidebar.model.showPinnedRenameHint(for: pinnedTab.id, duration: 5.0)
 		sidebar.layoutSubtreeIfNeeded()
 		window.layoutIfNeeded()
 		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
@@ -195,7 +194,6 @@ enum SidebarDragAndMiddleClickTests {
 				&& hasMiddleClickTarget(for: pinnedTab.id, in: sidebar),
 			"both active Today tab and pinned tab rows must mount cleanly"
 		)
-		sidebar.model.clearPinnedRenameHint(for: pinnedTab.id)
 	}
 
 	static func testFavoritesGridDeterministicSlotFramesAndReflow() {
@@ -249,7 +247,7 @@ enum SidebarDragAndMiddleClickTests {
 		             "ultra-narrow Favorites container (<120pt) must fall back to 1 column")
 		precondition(SidebarFavoritesGridView.columnCount(for: 170) == 2,
 		             "narrow Favorites container (170pt) must use 2 columns")
-		let minSidebarInnerWidth = SidebarPresentation.minimumWidth - ArcLayoutContainerView.stageInset
+		let minSidebarInnerWidth = SidebarPresentation.minimumWidth
 			- SidebarFavoritesGridView.horizontalPadding * 2
 		precondition(SidebarFavoritesGridView.columnCount(for: minSidebarInnerWidth) == 2,
 		             "minimum sidebar width (\(minSidebarInnerWidth)pt grid) must cleanly drop to 2 columns")
@@ -444,13 +442,13 @@ enum SidebarDragAndMiddleClickTests {
 			SidebarFavoriteItem(id: UUID(), title: "Fav \(idx)", urlString: "https://fav\(idx).example/", isLive: true)
 		}
 
-		// Standard width (272pt sidebar -> 252pt inner grid): 1 -> 1 col, 2 -> 2 cols, 3 -> 3 cols, 4 -> 2x2, 7 -> 4x2
+		// Standard width (272pt sidebar -> 256pt inner grid with 8pt outer padding): 1 -> 1 col, 2 -> 2 cols, 3 -> 3 cols, 4 -> 2x2, 7 -> 4x2
 		let liveOne = layoutFavorites(Array(allFavs.prefix(1)), sidebarWidth: 272)
-		precondition(liveOne.count == 1 && abs(liveOne[0].width - 252) < 2.0,
-		             "1 favorite must render full-width 1 column (got \(liveOne))")
+		precondition(liveOne.count == 1 && abs(liveOne[0].minX - 8) < 1.0 && abs(liveOne[0].width - 256) < 2.0,
+		             "1 favorite must render full-width 1 column with 8pt outer padding (got \(liveOne))")
 
 		let liveTwo = layoutFavorites(Array(allFavs.prefix(2)), sidebarWidth: 272)
-		precondition(liveTwo.count == 2 && abs(liveTwo[0].minY - liveTwo[1].minY) < 1.0 && abs(liveTwo[0].width - 122) < 2.0,
+		precondition(liveTwo.count == 2 && abs(liveTwo[0].minY - liveTwo[1].minY) < 1.0 && abs(liveTwo[0].width - 124) < 2.0,
 		             "2 favorites must render side-by-side in 2 columns (got \(liveTwo))")
 
 		let liveThree = layoutFavorites(Array(allFavs.prefix(3)), sidebarWidth: 272)
@@ -475,8 +473,8 @@ enum SidebarDragAndMiddleClickTests {
 			"7 favorites at standard width must render as a 4x2 grid (got \(liveSeven))"
 		)
 
-		// Narrow width (212pt sidebar = minimumWidth 220 - 8 inset -> 192pt grid): 6 favorites must drop to 2 columns
-		let liveNarrowSix = layoutFavorites(Array(allFavs.prefix(6)), sidebarWidth: 212)
+		// Narrow width (220pt sidebar = minimumWidth -> 204pt grid): 6 favorites must drop to 2 columns
+		let liveNarrowSix = layoutFavorites(Array(allFavs.prefix(6)), sidebarWidth: SidebarPresentation.minimumWidth)
 		precondition(
 			liveNarrowSix.count == 6
 				&& abs(liveNarrowSix[0].minY - liveNarrowSix[1].minY) < 1.0
@@ -1365,10 +1363,10 @@ enum SidebarDragAndMiddleClickTests {
 			"Space header row must have zero background fill when Space options menu is open"
 		)
 
-		let headerFromTop = CGRect(x: 0, y: 92, width: 252, height: 30)
-		let sidebarBounds = NSRect(x: 0, y: 0, width: 252, height: 684)
-		let dockedSidebarFrame = NSRect(x: 8, y: 8, width: 252, height: 684)
-		let stageMinX: CGFloat = 268
+		let headerFromTop = CGRect(x: 0, y: 92, width: 260, height: 30)
+		let sidebarBounds = NSRect(x: 0, y: 0, width: 260, height: 684)
+		let dockedSidebarFrame = NSRect(x: 0, y: 8, width: 260, height: 684)
+		let stageMinX: CGFloat = 260
 
 		let dockedBand = SidebarContainerView.spaceHeaderDropBandFrame(
 			headerFrameFromTop: headerFromTop,
@@ -1378,7 +1376,7 @@ enum SidebarDragAndMiddleClickTests {
 			isPinned: true
 		)
 		precondition(
-			abs(dockedBand.minX - (-8)) < 0.01 && abs(dockedBand.width - 268) < 0.01,
+			abs(dockedBand.minX) < 0.01 && abs(dockedBand.width - 260) < 0.01,
 			"docked Space header drop band must bleed edge-to-edge from window left to stage minX (got \(dockedBand))"
 		)
 		precondition(

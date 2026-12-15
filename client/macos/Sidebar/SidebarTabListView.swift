@@ -18,7 +18,8 @@ struct SidebarTabListView: View {
 		in model: SidebarViewModel,
 		sidebarWidth: CGFloat
 	) -> SidebarResolvedItemLayout? {
-		let rowWidth = max(1, sidebarWidth - 12)
+		let outerPadding = SidebarAppearance.outerHorizontalPadding
+		let rowWidth = max(1, sidebarWidth - outerPadding * 2)
 		let spacing = SidebarAppearance.rowSpacing
 		let halfSpacing = spacing / 2
 		var cursorY: CGFloat = 0
@@ -29,7 +30,7 @@ struct SidebarTabListView: View {
 				case .single(let node):
 					if node.kind == .folder {
 						let pillRect = CGRect(
-							x: 6,
+							x: outerPadding,
 							y: cursorY + halfSpacing,
 							width: rowWidth,
 							height: SidebarAppearance.rowHeight
@@ -55,15 +56,12 @@ struct SidebarTabListView: View {
 						let devSubtitle = showsDeveloperModeChrome
 							? SidebarTabRowView.developerModeDomainSubtitle(for: itemURLString)
 							: nil
-						let showsPinnedRenameHint = node.section == .pinned
-							&& model.recentlyPinnedHintItemID == node.id
 						let height = SidebarTabRowView.resolvedRowHeight(
 							showsDeveloperModeChrome: showsDeveloperModeChrome,
-							developerModeSubtitle: devSubtitle,
-							showsPinnedRenameHint: showsPinnedRenameHint
+							developerModeSubtitle: devSubtitle
 						)
 						let pillRect = CGRect(
-							x: 6,
+							x: outerPadding,
 							y: cursorY + halfSpacing,
 							width: rowWidth,
 							height: height
@@ -85,7 +83,7 @@ struct SidebarTabListView: View {
 						let innerWidth = max(1, rowWidth - 4 - CGFloat(max(0, count - 1)))
 						let segmentWidth = innerWidth / CGFloat(count)
 						let segmentHeight = max(1, containerHeight - 4)
-						let segmentX = 6 + 2 + CGFloat(slotIndex) * (segmentWidth + 1)
+						let segmentX = outerPadding + 2 + CGFloat(slotIndex) * (segmentWidth + 1)
 						let segmentY = cursorY + halfSpacing + 2
 						return SidebarResolvedItemLayout(
 							rectInTabListContent: CGRect(
@@ -161,7 +159,7 @@ struct SidebarTabListView: View {
 
 	var body: some View {
 		GeometryReader { geometry in
-			let rowWidth = max(1, geometry.size.width - 12)
+			let rowWidth = max(1, geometry.size.width - SidebarAppearance.outerHorizontalPadding * 2)
 			if model.isFrozenSnapshot {
 				tabListContent(rowWidth: rowWidth, viewportHeight: geometry.size.height)
 					.offset(y: -model.tabListScrollOffsetY)
@@ -217,7 +215,7 @@ struct SidebarTabListView: View {
 
 			Color.clear
 				.frame(height: max(40, viewportHeight - estimatedRowsHeight))
-				.padding(.horizontal, 6)
+				.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 				.contentShape(Rectangle())
 				.onDrop(
 					of: [SidebarViewModel.dragType],
@@ -233,7 +231,7 @@ struct SidebarTabListView: View {
 						colors: colors,
 						theme: activeTheme
 					)
-					.padding(.horizontal, 6)
+					.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 					.offset(y: -3.25),
 					alignment: .top
 				)
@@ -432,20 +430,12 @@ struct SidebarTabRowView: View {
 
 	static func resolvedRowHeight(
 		showsDeveloperModeChrome: Bool,
-		developerModeSubtitle: String?,
-		showsPinnedRenameHint: Bool
+		developerModeSubtitle: String?
 	) -> CGFloat {
 		if showsDeveloperModeChrome && developerModeSubtitle != nil {
 			return developerModeRowHeight
 		}
-		if showsPinnedRenameHint {
-			return 42
-		}
 		return SidebarAppearance.rowHeight
-	}
-
-	private var showsPinnedRenameHint: Bool {
-		isPinned && !isRenaming && model.recentlyPinnedHintItemID == node.id
 	}
 
 	private var showsDeveloperModeChrome: Bool {
@@ -460,8 +450,7 @@ struct SidebarTabRowView: View {
 	private var rowHeight: CGFloat {
 		Self.resolvedRowHeight(
 			showsDeveloperModeChrome: showsDeveloperModeChrome,
-			developerModeSubtitle: developerModeSubtitle,
-			showsPinnedRenameHint: showsPinnedRenameHint
+			developerModeSubtitle: developerModeSubtitle
 		)
 	}
 
@@ -549,7 +538,6 @@ struct SidebarTabRowView: View {
 						)
 						.padding(-3)
 				)
-				.opacity(node.isSleeping && !isHighlightedActive ? 0.55 : (isPinned && !node.isLive && !isHighlightedActive ? 0.65 : 1.0))
 				.contentShape(Rectangle())
 				.onHover { inside in
 					faviconHovered = inside
@@ -564,7 +552,6 @@ struct SidebarTabRowView: View {
 						isAwayFromAnchor: node.isAwayFromAnchor
 					) {
 					case .resetToAnchor:
-						model.clearPinnedRenameHint(for: node.id)
 						model.resetToAnchor(node.id)
 					case .beginInlineRename:
 						beginRename()
@@ -592,25 +579,11 @@ struct SidebarTabRowView: View {
 					VStack(alignment: .leading, spacing: 1) {
 						Text(node.title.isEmpty ? "New Tab" : node.title)
 							.font(.system(size: isSplitDropTarget ? 12.5 : 13, weight: isHighlightedActive ? .medium : .regular))
-							.foregroundColor(
-								Color(
-									nsColor: isHighlightedActive
-										? colors.activeTabText
-										: (node.isSleeping
-											? colors.mutedText
-											: (isPinned && !node.isLive ? colors.secondaryText : colors.text))
-								)
-							)
+							.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabText : colors.text))
 							.lineLimit(1)
 							.truncationMode(.tail)
 
-						if showsPinnedRenameHint && !isSplitDropTarget {
-							Text("Double-click to rename")
-								.font(.system(size: 10.5, weight: .regular))
-								.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabSecondaryText : colors.mutedText))
-								.lineLimit(1)
-								.transition(.opacity)
-						} else if let subtitle = developerModeSubtitle {
+						if let subtitle = developerModeSubtitle {
 							Text(subtitle)
 								.font(.system(size: 11, weight: .regular))
 								.foregroundColor(Color(nsColor: colors.activeTabSecondaryText).opacity(0.76))
@@ -622,14 +595,6 @@ struct SidebarTabRowView: View {
 				}
 
 				Spacer(minLength: 0)
-
-				if node.recoveryState != .healthy && !isRenaming && !isSplitDropTarget {
-					Image(systemName: "exclamationmark.triangle.fill")
-						.font(.system(size: 11))
-						.foregroundColor(node.recoveryState == .unresponsive ? .orange : .red)
-						.help(node.recoveryState == .unresponsive ? "Tab Unresponsive" : "Tab Crashed")
-						.accessibilityLabel(Text(node.recoveryState == .unresponsive ? "Unresponsive" : "Crashed"))
-				}
 
 				if (node.isAudible || node.isMuted) && !isRenaming && !isSplitDropTarget {
 					SidebarIconButton(
@@ -659,9 +624,6 @@ struct SidebarTabRowView: View {
 				guard !isRenaming else { return }
 				let clickCount = NSApp.currentEvent?.clickCount ?? 1
 				if Self.shouldBeginInlineRename(for: node.section, clickCount: clickCount, isRenaming: isRenaming) {
-					if isPinned {
-						model.clearPinnedRenameHint(for: node.id)
-					}
 					beginRename()
 				} else {
 					model.selectItem(id: node.id)
@@ -781,7 +743,6 @@ struct SidebarTabRowView: View {
 			isHovered: hovered && !trailingButtonHovered,
 			enabled: !isRenaming && !model.hasActiveDrag && !isSplitDropTarget && !isDraggedSource
 		)
-		.animation(reduceMotion || model.isFrozenSnapshot || model.isSpaceSlideActive ? nil : .easeInOut(duration: 0.16), value: showsPinnedRenameHint)
 		.animation(reduceMotion || model.isFrozenSnapshot || model.isSpaceSlideActive ? nil : .easeInOut(duration: 0.16), value: showsDeveloperModeChrome)
 		.animation(allowsSplitPreviewAnimation ? SidebarTabListView.splitPreviewSpringAnimation() : nil, value: isSplitDropTarget)
 		.opacity(isHiddenForLanding ? 0 : 1)
@@ -830,7 +791,7 @@ struct SidebarTabRowView: View {
 			activePopover = nil
 		}
 		.padding(.vertical, SidebarAppearance.rowSpacing / 2)
-		.padding(.horizontal, 6)
+		.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 		.contentShape(Rectangle())
 		.onDrop(
 			of: [SidebarViewModel.dragType],
@@ -843,13 +804,13 @@ struct SidebarTabRowView: View {
 		)
 		.overlay(
 			SidebarInsertionMarker(visible: model.dropTarget == .before(node.id), colors: colors, theme: activeTheme)
-				.padding(.horizontal, 6)
+				.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 				.offset(y: -3.25),
 			alignment: .top
 		)
 		.overlay(
 			SidebarInsertionMarker(visible: model.dropTarget == .after(node.id), colors: colors, theme: activeTheme)
-				.padding(.horizontal, 6)
+				.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 				.offset(y: 3.25),
 			alignment: .bottom
 		)
@@ -991,7 +952,7 @@ private struct SidebarSplitGroupRowView: View {
 						: Color(
 							nsColor: containsHighlightedActive
 								? colors.hover
-								: (hoveredSegmentID != nil ? colors.hover : colors.location.withAlphaComponent(0.04))
+								: (hoveredSegmentID != nil ? colors.hover : .clear)
 						)
 				)
 				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hoveredSegmentID)
@@ -1051,7 +1012,7 @@ private struct SidebarSplitGroupRowView: View {
 			activePopover = nil
 		}
 		.padding(.vertical, SidebarAppearance.rowSpacing / 2)
-		.padding(.horizontal, 6)
+		.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 		.contentShape(Rectangle())
 		.onDrop(
 			of: [SidebarViewModel.dragType],
@@ -1059,13 +1020,13 @@ private struct SidebarSplitGroupRowView: View {
 		)
 		.overlay(
 			SidebarInsertionMarker(visible: nodes.first.map { model.dropTarget == .before($0.id) } ?? false, colors: colors, theme: activeTheme)
-				.padding(.horizontal, 6)
+				.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 				.offset(y: -3.25),
 			alignment: .top
 		)
 		.overlay(
 			SidebarInsertionMarker(visible: nodes.last.map { model.dropTarget == .after($0.id) } ?? false, colors: colors, theme: activeTheme)
-				.padding(.horizontal, 6)
+				.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 				.offset(y: 3.25),
 			alignment: .bottom
 		)
@@ -1156,7 +1117,6 @@ private struct SidebarSplitSegmentView: View {
 					SidebarFavicon(image: node.favicon, fallback: "globe", tint: isHighlightedActive ? colors.activeTabSecondaryText : colors.tabIcon)
 				}
 			}
-			.opacity(node.isSleeping && !isHighlightedActive ? 0.55 : (isPinned && !node.isLive && !isHighlightedActive ? 0.65 : 1.0))
 			.contentShape(Rectangle())
 			.onTapGesture {
 				let hasAnchor = !(node.anchorURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
@@ -1170,13 +1130,7 @@ private struct SidebarSplitSegmentView: View {
 			if showTitle {
 				Text(node.title.isEmpty ? "New Tab" : node.title)
 					.font(.system(size: 12.5, weight: isHighlightedActive ? .medium : .regular))
-					.foregroundColor(
-						Color(
-							nsColor: isHighlightedActive
-								? colors.activeTabText
-								: (isPinned && !node.isLive ? colors.secondaryText : colors.text)
-						)
-					)
+					.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabText : colors.text))
 					.lineLimit(1)
 					.truncationMode(.tail)
 			}
@@ -1301,7 +1255,7 @@ private struct SidebarSplitRowDropDelegate: DropDelegate {
 	private func resolvedTarget(_ info: DropInfo) -> SidebarDropTarget? {
 		let halfSpacing = SidebarAppearance.rowSpacing / 2
 		let verticalFraction = min(1, max(0, (info.location.y - halfSpacing) / SidebarAppearance.rowHeight))
-		let horizontalFraction = min(1, max(0, (info.location.x - 6) / max(1, rowWidth)))
+		let horizontalFraction = min(1, max(0, (info.location.x - SidebarAppearance.outerHorizontalPadding) / max(1, rowWidth)))
 		return model.targetForSplitRow(
 			nodes: nodes,
 			verticalFraction: verticalFraction,
@@ -1396,10 +1350,10 @@ private struct SidebarSectionDividerRow: View {
 				.fixedSize()
 			}
 		}
-		.padding(.horizontal, 10)
+		.padding(.horizontal, 8)
 		.frame(height: hasTodayTabs ? 20 : 10)
 		.padding(.vertical, SidebarAppearance.rowSpacing / 2)
-		.padding(.horizontal, 6)
+		.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 		.contentShape(Rectangle())
 		.onDrop(
 			of: [SidebarViewModel.dragType],
@@ -1414,7 +1368,7 @@ private struct SidebarSectionDividerRow: View {
 				colors: colors,
 				theme: theme
 			)
-			.padding(.horizontal, 6),
+			.padding(.horizontal, SidebarAppearance.outerHorizontalPadding),
 			alignment: .center
 		)
 		.modifier(SidebarAtomicRowGeometryModifier())
@@ -1474,7 +1428,7 @@ private struct SidebarNewTabRowView: View {
 		.modifier(SidebarAtomicRowGeometryModifier())
 		.onHover { hovered = $0 }
 		.padding(.vertical, SidebarAppearance.rowSpacing / 2)
-		.padding(.horizontal, 6)
+		.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 		.contentShape(Rectangle())
 		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarNewTabRowDropDelegate(model: model))
 	}
@@ -1581,7 +1535,7 @@ private struct SidebarTabDropDelegate: DropDelegate {
 	private func resolvedTarget(_ info: DropInfo) -> SidebarDropTarget? {
 		let halfSpacing = SidebarAppearance.rowSpacing / 2
 		let verticalFraction = min(1, max(0, (info.location.y - halfSpacing) / max(1, rowHeight)))
-		let horizontalFraction = min(1, max(0, (info.location.x - 6) / max(1, rowWidth)))
+		let horizontalFraction = min(1, max(0, (info.location.x - SidebarAppearance.outerHorizontalPadding) / max(1, rowWidth)))
 		return model.target(
 			for: target,
 			verticalFraction: verticalFraction,

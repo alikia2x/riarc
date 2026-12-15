@@ -758,7 +758,8 @@ private struct SiteControlSettingRow: View {
 				.buttonStyle(.plain)
 				.focusable(false)
 				.disabled(!enabled)
-				.opacity(hovered || resetHovered ? 1.0 : 0.55)
+				.opacity(hovered || resetHovered ? 1.0 : 0.0)
+				.allowsHitTesting(hovered || resetHovered)
 				.onHover { resetHovered = $0 }
 				.help("Reset \(label) to Ask")
 				.accessibilityLabel(Text("Reset \(label) to Ask"))
@@ -822,7 +823,7 @@ private struct SiteControlsOverflowMenuButton: View {
 				.frame(width: 28, height: 28)
 				.background(
 					Circle()
-						.fill(Color.primary.opacity(hovered ? (isDarkSurface ? 0.16 : 0.10) : (isDarkSurface ? 0.10 : 0.06)))
+						.fill(hovered ? Color.primary.opacity(isDarkSurface ? 0.16 : 0.10) : .clear)
 				)
 				.contentShape(Circle())
 		}

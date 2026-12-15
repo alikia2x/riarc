@@ -118,33 +118,27 @@ struct StagePeekTopBarView: View {
 						}
 					}
 
-					Button {
+					PeekIconButton(
+						symbol: "link",
+						symbolSize: 11.5,
+						symbolWeight: .medium,
+						help: "Copy URL",
+						accessibilityLabel: "Copy Peek URL",
+						colors: model.colors
+					) {
 						model.onCopyURL?()
-					} label: {
-						Image(systemName: "link")
-							.font(.system(size: 11.5, weight: .medium))
-							.foregroundColor(Color(nsColor: model.colors.secondaryText))
-							.frame(width: 24, height: 24)
-							.background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: model.colors.hover)))
 					}
-					.buttonStyle(.plain)
-					.focusable(false)
-					.help("Copy URL")
-					.accessibilityLabel(Text("Copy Peek URL"))
 
-					Button {
+					PeekIconButton(
+						symbol: "xmark",
+						symbolSize: 11,
+						symbolWeight: .semibold,
+						help: "Close Peek",
+						accessibilityLabel: "Close Peek",
+						colors: model.colors
+					) {
 						model.onDismiss?()
-					} label: {
-						Image(systemName: "xmark")
-							.font(.system(size: 11, weight: .semibold))
-							.foregroundColor(Color(nsColor: model.colors.secondaryText))
-							.frame(width: 24, height: 24)
-							.background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: model.colors.hover)))
 					}
-					.buttonStyle(.plain)
-					.focusable(false)
-					.help("Close Peek")
-					.accessibilityLabel(Text("Close Peek"))
 				}
 			}
 			.padding(.horizontal, 12)
@@ -188,13 +182,44 @@ private struct PeekActionButton: View {
 			.frame(height: 24)
 			.background(
 				RoundedRectangle(cornerRadius: 6, style: .continuous)
-					.fill(Color(nsColor: hovered ? colors.selected : colors.hover))
+					.fill(Color(nsColor: hovered ? colors.hover : .clear))
 			)
 		}
 		.buttonStyle(.plain)
 		.focusable(false)
 		.onHover { hovered = $0 }
 		.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: hovered)
+	}
+}
+
+private struct PeekIconButton: View {
+	let symbol: String
+	let symbolSize: CGFloat
+	let symbolWeight: Font.Weight
+	let help: String
+	let accessibilityLabel: String
+	let colors: BrowserColors
+	let action: () -> Void
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+	@State private var hovered = false
+
+	var body: some View {
+		Button(action: action) {
+			Image(systemName: symbol)
+				.font(.system(size: symbolSize, weight: symbolWeight))
+				.foregroundColor(Color(nsColor: hovered ? colors.text : colors.secondaryText))
+				.frame(width: 24, height: 24)
+				.background(
+					RoundedRectangle(cornerRadius: 6, style: .continuous)
+						.fill(Color(nsColor: hovered ? colors.hover : .clear))
+				)
+		}
+		.buttonStyle(.plain)
+		.focusable(false)
+		.onHover { hovered = $0 }
+		.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: hovered)
+		.help(help)
+		.accessibilityLabel(Text(accessibilityLabel))
 	}
 }
 
