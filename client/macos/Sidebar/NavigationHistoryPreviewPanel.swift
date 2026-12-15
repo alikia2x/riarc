@@ -697,6 +697,7 @@ struct SidebarNavigationHistoryButton: NSViewRepresentable {
 	let foreground: NSColor
 	let hoverFill: NSColor
 	let isDarkSurface: Bool
+	var cornerRadius: CGFloat = 6
 	let navigationStackProvider: () -> SDKNavigationStack
 	let faviconProvider: (String) -> NSImage?
 	let onPrimaryClick: () -> Void
@@ -721,6 +722,7 @@ struct SidebarNavigationHistoryButton: NSViewRepresentable {
 		view.foregroundColor = foreground
 		view.hoverFillColor = hoverFill
 		view.isDarkSurface = isDarkSurface
+		view.cornerRadius = cornerRadius
 		view.navigationStackProvider = navigationStackProvider
 		view.faviconProvider = faviconProvider
 		view.onPrimaryClick = onPrimaryClick
@@ -752,6 +754,12 @@ final class NavigationHistoryButtonNSView: NSView {
 
 	var hoverFillColor: NSColor = .clear {
 		didSet { updateVisuals() }
+	}
+
+	var cornerRadius: CGFloat = 6 {
+		didSet {
+			layer?.cornerRadius = cornerRadius
+		}
 	}
 
 	var isDarkSurface: Bool = false

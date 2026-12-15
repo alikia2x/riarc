@@ -8,6 +8,10 @@ struct SidebarHeaderView: View {
 	static let toolbarHorizontalPadding: CGFloat = 10
 	static let trafficLightClearanceWidth: CGFloat = 68
 	static let navControlsSpacing: CGFloat = 8
+	static let toolbarButtonSize: CGFloat = 28
+	static let toolbarButtonCornerRadius: CGFloat = 7
+	static let toolbarButtonVisualOverflow: CGFloat = (toolbarButtonSize - toolbarRowHeight) / 2
+	static let sidebarToggleSymbolSize: CGFloat = 14
 	static let toolbarToURLBarSpacing: CGFloat = 16
 	static let urlBarHeight: CGFloat = 36
 	static let urlBarCornerRadius: CGFloat = 12
@@ -89,6 +93,7 @@ struct SidebarHeaderView: View {
 						fallbackCommand: .toggleSidebar
 					)
 				)
+				.padding(.horizontal, -Self.toolbarButtonVisualOverflow)
 				Spacer(minLength: 2)
 				if !model.snapshot.isActiveTabInSplitView {
 					HStack(spacing: Self.navControlsSpacing) {
@@ -98,12 +103,14 @@ struct SidebarHeaderView: View {
 							foreground: colors.toolbarIcon,
 							hoverFill: colors.hover,
 							isDarkSurface: isPopoverDark,
+							cornerRadius: Self.toolbarButtonCornerRadius,
 							navigationStackProvider: { model.navigationStack() },
 							faviconProvider: { url in model.cachedFavicon(forURL: url) },
 							onPrimaryClick: { model.perform(.back()) },
 							onSelectHistoryIndex: { index in model.goToNavigationIndex(index) }
 						)
-						.frame(width: 24, height: 24)
+						.frame(width: Self.toolbarButtonSize, height: Self.toolbarButtonSize)
+						.padding(.horizontal, -Self.toolbarButtonVisualOverflow)
 
 						SidebarNavigationHistoryButton(
 							direction: .forward,
@@ -111,12 +118,14 @@ struct SidebarHeaderView: View {
 							foreground: colors.toolbarIcon,
 							hoverFill: colors.hover,
 							isDarkSurface: isPopoverDark,
+							cornerRadius: Self.toolbarButtonCornerRadius,
 							navigationStackProvider: { model.navigationStack() },
 							faviconProvider: { url in model.cachedFavicon(forURL: url) },
 							onPrimaryClick: { model.perform(.forward()) },
 							onSelectHistoryIndex: { index in model.goToNavigationIndex(index) }
 						)
-						.frame(width: 24, height: 24)
+						.frame(width: Self.toolbarButtonSize, height: Self.toolbarButtonSize)
+						.padding(.horizontal, -Self.toolbarButtonVisualOverflow)
 
 						HStack(spacing: 0) {
 							control(model.snapshot.isLoading ? "xmark" : "arrow.clockwise",
@@ -125,6 +134,8 @@ struct SidebarHeaderView: View {
 							        arcTooltip: model.snapshot.isLoading
 							            ? ArcTooltipContent.action("Stop loading", fallbackCommand: .stop())
 							            : ArcTooltipContent.action("Reload this page", commandID: "reload"))
+								.padding(.leading, -Self.toolbarButtonVisualOverflow)
+								.padding(.trailing, model.snapshot.isDeveloperModeEnabled ? 0 : -Self.toolbarButtonVisualOverflow)
 
 							if model.snapshot.isDeveloperModeEnabled {
 								DeveloperReloadDropdownButton(
@@ -135,12 +146,13 @@ struct SidebarHeaderView: View {
 									onHardReload: { model.perform(.reloadIgnoringCache()) },
 									onEmptyCacheAndHardReload: { model.emptyCacheAndHardReload() }
 								)
-								.frame(width: 13, height: 24)
+								.frame(width: 13, height: Self.toolbarButtonSize)
 							}
 						}
 					}
 				}
 			}
+			.frame(height: Self.toolbarRowHeight)
 			.padding(.horizontal, Self.toolbarHorizontalPadding)
 
 			if !model.isCreatingSpace {
@@ -268,7 +280,9 @@ struct SidebarHeaderView: View {
 			label: command.title,
 			foreground: colors.toolbarIcon,
 			hoverFill: colors.hover,
-			symbolSize: symbol == "sidebar.left" ? 16 : 14,
+			symbolSize: symbol == "sidebar.left" ? Self.sidebarToggleSymbolSize : 14,
+			buttonSize: Self.toolbarButtonSize,
+			cornerRadius: Self.toolbarButtonCornerRadius,
 			enabled: enabled,
 			isActive: isActive,
 			activeFill: activeFill,

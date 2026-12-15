@@ -980,6 +980,11 @@ struct LayoutTests {
 		             "sidebar toolbar row must preserve 24pt height and 10pt horizontal padding")
 		precondition(SidebarHeaderView.trafficLightClearanceWidth == 68 && SidebarHeaderView.navControlsSpacing == 8,
 		             "sidebar toolbar must preserve 68pt traffic-light clearance and 8pt navigation button spacing")
+		precondition(SidebarHeaderView.toolbarButtonSize == 28 &&
+		             SidebarHeaderView.toolbarButtonCornerRadius == 7 &&
+		             SidebarHeaderView.toolbarButtonVisualOverflow == 2 &&
+		             SidebarHeaderView.sidebarToggleSymbolSize == 14,
+		             "sidebar header toolbar buttons must preserve 28pt pill size, 7pt corner radius, 2pt centered overflow, and 14pt sidebar.left glyph")
 		precondition(SidebarHeaderView.toolbarToURLBarSpacing == 16 && SidebarHeaderView.urlBarHeight == 36,
 		             "sidebar header must preserve 16pt toolbar-to-URL spacing and 36pt URL capsule height")
 		precondition(SidebarHeaderView.urlBarCornerRadius == 12 && SidebarHeaderView.urlBarHorizontalPadding == 10,

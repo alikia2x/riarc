@@ -46,7 +46,20 @@ struct ArcTooltipContent: Equatable {
 enum ArcTooltipLayout {
 	static let shadowPadding: CGFloat = 14
 	static let cursorOffsetX: CGFloat = 6
-	static let cursorOffsetY: CGFloat = 6
+	static let cursorOffsetY: CGFloat = 14
+	static let maxTwoLineContentWidth: CGFloat = 260
+	static let twoLineHorizontalPadding: CGFloat = 12
+	static let maxTwoLinePanelWidth: CGFloat = maxTwoLineContentWidth + twoLineHorizontalPadding * 2 + shadowPadding * 2
+	static let maxSingleLinePanelWidth: CGFloat = 520
+	static let maxProposalHeight: CGFloat = 400
+
+	static func measurementProposal(for content: ArcTooltipContent) -> CGSize {
+		let hasSubtitle = content.subtitle.map { !$0.isEmpty } ?? false
+		return CGSize(
+			width: hasSubtitle ? maxTwoLinePanelWidth : maxSingleLinePanelWidth,
+			height: maxProposalHeight
+		)
+	}
 
 	static func panelOrigin(
 		cursorInScreen: NSPoint,
@@ -87,7 +100,7 @@ final class ArcTooltipController {
 	static let defaultHoverDelay: TimeInterval = 0.45
 
 	private var panel: ArcPillTooltipPanel?
-	private var hostingView: NSHostingView<ArcPillTooltipCardView>?
+	private var hostingController: NSHostingController<ArcPillTooltipCardView>?
 	private weak var attachedParentWindow: NSWindow?
 	private var activeOwnerID: UUID?
 	private var showWorkItem: DispatchWorkItem?
@@ -197,14 +210,8 @@ final class ArcTooltipController {
 		activeContent = content
 
 		let panel = ensurePanel(content: content)
-		guard let hostingView else { return }
-		hostingView.rootView = ArcPillTooltipCardView(content: content)
-		let fitting = hostingView.fittingSize
-		let panelSize = NSSize(
-			width: max(40, fitting.width.rounded(.up)),
-			height: max(32, fitting.height.rounded(.up))
-		)
-		hostingView.frame = NSRect(origin: .zero, size: panelSize)
+		guard let hostingController else { return }
+		let panelSize = Self.measurePanelSize(for: content, using: hostingController)
 
 		let anchorPointInScreen: NSPoint
 		if let cursorInScreen {
@@ -223,7 +230,10 @@ final class ArcTooltipController {
 			visibleScreenFrame: visibleScreen
 		)
 
-		panel.setFrame(NSRect(origin: origin, size: panelSize), display: false)
+		panel.level = NSWindow.Level(rawValue: max(NSWindow.Level.popUpMenu.rawValue, parentWindow.level.rawValue + 1))
+		panel.setFrame(NSRect(origin: origin, size: panelSize), display: true)
+		hostingController.view.frame = NSRect(origin: .zero, size: panelSize)
+		hostingController.view.layoutSubtreeIfNeeded()
 		if attachedParentWindow !== parentWindow {
 			if let previousParent = attachedParentWindow {
 				previousParent.removeChildWindow(panel)
@@ -236,16 +246,32 @@ final class ArcTooltipController {
 		isVisible = true
 	}
 
+	private static func measurePanelSize(
+		for content: ArcTooltipContent,
+		using hostingController: NSHostingController<ArcPillTooltipCardView>
+	) -> NSSize {
+		hostingController.rootView = ArcPillTooltipCardView(content: content)
+		let proposal = ArcTooltipLayout.measurementProposal(for: content)
+		let measured: CGSize
+		if #available(macOS 13.0, *) {
+			measured = hostingController.sizeThatFits(in: proposal)
+		} else {
+			hostingController.view.layoutSubtreeIfNeeded()
+			measured = hostingController.view.fittingSize
+		}
+		return NSSize(
+			width: max(40, measured.width.rounded(.up)),
+			height: max(32, measured.height.rounded(.up))
+		)
+	}
+
 	private func ensurePanel(content: ArcTooltipContent) -> ArcPillTooltipPanel {
 		if let panel {
 			return panel
 		}
-		let host = NSHostingView(rootView: ArcPillTooltipCardView(content: content))
-		if #available(macOS 13.0, *) { host.sizingOptions = [] }
-		if #available(macOS 13.3, *) { host.safeAreaRegions = [] }
-		host.wantsLayer = true
-		host.layer?.backgroundColor = NSColor.clear.cgColor
-		host.layer?.masksToBounds = false
+		let controller = NSHostingController(rootView: ArcPillTooltipCardView(content: content))
+		if #available(macOS 13.0, *) { controller.sizingOptions = [] }
+		if #available(macOS 13.3, *) { controller.safeAreaRegions = [] }
 
 		let newPanel = ArcPillTooltipPanel(
 			contentRect: NSRect(origin: .zero, size: NSSize(width: 120, height: 48)),
@@ -262,10 +288,13 @@ final class ArcTooltipController {
 		newPanel.animationBehavior = .none
 		newPanel.level = .popUpMenu
 		newPanel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
-		newPanel.contentView = host
+		newPanel.contentViewController = controller
+		controller.view.wantsLayer = true
+		controller.view.layer?.backgroundColor = NSColor.clear.cgColor
+		controller.view.layer?.masksToBounds = false
 
 		self.panel = newPanel
-		self.hostingView = host
+		self.hostingController = controller
 		return newPanel
 	}
 
@@ -429,13 +458,15 @@ private struct ArcPillTooltipCardView: View {
 						.foregroundColor(Color(white: 0.10))
 						.lineLimit(2)
 						.truncationMode(.tail)
+						.fixedSize(horizontal: false, vertical: true)
 					Text(subtitle)
 						.font(.system(size: 11.5, weight: .regular))
 						.foregroundColor(Color(white: 0.28))
 						.lineLimit(1)
+						.truncationMode(.tail)
+						.fixedSize(horizontal: false, vertical: true)
 				}
-				.frame(maxWidth: 260, alignment: .leading)
-				.padding(.horizontal, 12)
+				.padding(.horizontal, ArcTooltipLayout.twoLineHorizontalPadding)
 				.padding(.vertical, 8)
 			} else {
 				HStack(spacing: 8) {
@@ -443,6 +474,7 @@ private struct ArcPillTooltipCardView: View {
 						.font(.system(size: 12.5, weight: .semibold))
 						.foregroundColor(Color(white: 0.10))
 						.lineLimit(1)
+						.fixedSize(horizontal: true, vertical: true)
 
 					if !content.shortcutKeycaps.isEmpty {
 						HStack(spacing: 3.5) {
@@ -450,11 +482,13 @@ private struct ArcPillTooltipCardView: View {
 								ArcTooltipKeycapView(token: token)
 							}
 						}
+						.fixedSize()
 					}
 				}
 				.padding(.leading, 12)
 				.padding(.trailing, content.shortcutKeycaps.isEmpty ? 12 : 8)
 				.padding(.vertical, 6)
+				.fixedSize()
 			}
 		}
 		.background(
@@ -467,7 +501,6 @@ private struct ArcPillTooltipCardView: View {
 		)
 		.shadow(color: Color.black.opacity(0.22), radius: 9, x: 0, y: 4)
 		.padding(ArcTooltipLayout.shadowPadding)
-		.fixedSize()
 		.allowsHitTesting(false)
 		.accessibilityHidden(true)
 	}

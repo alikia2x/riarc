@@ -6,6 +6,7 @@ enum ArcPolishTests {
 		testTodayTabDoubleClickRenameContractAndPersistence()
 		testDarkCopyURLToastShareActionHitTestingAndAutoDismissPause()
 		testArcPillTooltipFormattingKeycapsLayoutAndDismissal()
+		testArcPillTooltipPanelSizingNonClippingAndReuse()
 	}
 
 	static func testTodayTabDoubleClickRenameContractAndPersistence() {
@@ -320,5 +321,97 @@ enum ArcPolishTests {
 		precondition(!ArcTooltipController.shared.isVisible,
 		             "initiating a sidebar drag must immediately dismiss any visible Arc pill tooltip")
 		sidebar.completeNativeDragSession(committed: false, hideImmediately: true)
+	}
+
+	static func testArcPillTooltipPanelSizingNonClippingAndReuse() {
+		let window = NSWindow(
+			contentRect: NSRect(x: -4000, y: -4000, width: 420, height: 640),
+			styleMask: [.titled, .closable],
+			backing: .buffered,
+			defer: false
+		)
+		let anchor = NSView(frame: NSRect(x: 20, y: 200, width: 28, height: 28))
+		window.contentView = anchor
+		window.orderBack(nil)
+		defer { window.orderOut(nil) }
+
+		let controller = ArcTooltipController()
+		defer { controller.hideImmediately() }
+		let owner = UUID()
+		let cursor = NSPoint(x: -3800, y: -3700)
+
+		func showAndMeasure(_ content: ArcTooltipContent) -> (panel: ArcPillTooltipPanel, size: NSSize) {
+			controller.scheduleShow(
+				ownerID: owner,
+				content: content,
+				anchorView: anchor,
+				cursorInScreen: cursor,
+				delay: 0
+			)
+			guard let panel = controller.activePanel else {
+				preconditionFailure("tooltip '\(content.title)' must expose an active panel")
+			}
+			precondition(!panel.isOpaque && panel.backgroundColor == .clear && !panel.hasShadow,
+			             "Arc pill tooltip panel must remain transparent and use SwiftUI shadow padding")
+			precondition(panel.contentView?.frame.size == panel.frame.size,
+			             "hosting content view size \(String(describing: panel.contentView?.frame.size)) must match panel frame size \(panel.frame.size)")
+			return (panel, panel.frame.size)
+		}
+
+		// 1. Hide Sidebar with ⌘S keycaps must never collapse to the 40x32 floor.
+		let hideSidebarPlain = ArcTooltipContent(title: "Hide Sidebar")
+		let hideSidebarKeycaps = ArcTooltipContent(title: "Hide Sidebar", shortcutKeycaps: ["\u{2318}", "S"])
+		let (_, plainSize) = showAndMeasure(hideSidebarPlain)
+		let (hidePanel, hideSize) = showAndMeasure(hideSidebarKeycaps)
+		precondition(plainSize.width > 110 && plainSize.height > 48,
+		             "plain single-line tooltip must fit full text plus shadow padding, got \(plainSize)")
+		precondition(hideSize.width > plainSize.width + 30 && hideSize.width >= 165 && hideSize.height >= 56,
+		             "Hide Sidebar with ⌘S keycaps must fit full text and keycaps without clipping, got \(hideSize)")
+
+		// Visible card top must sit strictly below the pointer so the pill never overlaps the hovered icon.
+		let screen = window.screen?.visibleFrame
+			?? NSScreen.main?.visibleFrame
+			?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+		let normalOrigin = ArcTooltipLayout.panelOrigin(
+			cursorInScreen: NSPoint(x: 200, y: 500),
+			panelSize: hideSize,
+			visibleScreenFrame: screen
+		)
+		let visibleTopY = normalOrigin.y + hideSize.height - ArcTooltipLayout.shadowPadding
+		precondition(visibleTopY <= 500 - ArcTooltipLayout.cursorOffsetY,
+		             "visible pill top (\(visibleTopY)) must sit strictly below cursor Y (500) by at least cursorOffsetY")
+		precondition(hidePanel.level.rawValue >= NSWindow.Level.popUpMenu.rawValue,
+		             "tooltip panel must float at or above popUpMenu level")
+
+		// 2. Single-line tooltips across callers scale accurately with text and keycap count.
+		let (_, shareSize) = showAndMeasure(ArcTooltipContent(title: "Share"))
+		let (_, siteControlsSize) = showAndMeasure(ArcTooltipContent(title: "Not Secure — Site Controls"))
+		let (_, archiveTwoKeysSize) = showAndMeasure(ArcTooltipContent(title: "Archive this tab", shortcutKeycaps: ["\u{2318}", "W"]))
+		let (_, archiveThreeKeysSize) = showAndMeasure(ArcTooltipContent(title: "Archive this tab", shortcutKeycaps: ["\u{21E7}", "\u{2318}", "K"]))
+		precondition(shareSize.width > 70 && shareSize.width < siteControlsSize.width - 80,
+		             "longer single-line tooltip must expand cleanly beyond short tooltip (\(shareSize) vs \(siteControlsSize))")
+		precondition(archiveThreeKeysSize.width > archiveTwoKeysSize.width + 18,
+		             "adding a third shortcut keycap must expand panel width (\(archiveTwoKeysSize) -> \(archiveThreeKeysSize))")
+
+		// 3. Two-line tooltips shrink-wrap short titles and wrap tall titles cleanly within maxTwoLinePanelWidth.
+		let (_, shortTabSize) = showAndMeasure(ArcTooltipContent.tabRow(title: "Extensions"))
+		let longTitle = "Very Long Web Page Title That Wraps Onto Two Lines Inside The Arc Pill Tooltip Without Vertical Clipping"
+		let (_, longTabSize) = showAndMeasure(ArcTooltipContent.tabRow(title: longTitle))
+		precondition(shortTabSize.height > hideSize.height + 8,
+		             "two-line tab tooltip (\(shortTabSize)) must be taller than single-line tooltip (\(hideSize))")
+		precondition(shortTabSize.width < ArcTooltipLayout.maxTwoLinePanelWidth - 40,
+		             "short two-line tab tooltip must shrink-wrap instead of expanding to max width, got \(shortTabSize)")
+		precondition(longTabSize.width <= ArcTooltipLayout.maxTwoLinePanelWidth && longTabSize.width >= ArcTooltipLayout.maxTwoLinePanelWidth - 20,
+		             "long two-line tab tooltip must cap at maxTwoLinePanelWidth, got \(longTabSize)")
+		precondition(longTabSize.height > shortTabSize.height + 10,
+		             "wrapped 2-line title tooltip (\(longTabSize)) must grow taller than single-line title tooltip (\(shortTabSize))")
+
+		// 4. Panel reuse must shrink and re-grow without retaining stale size from prior tooltips.
+		let (_, shrunkShareSize) = showAndMeasure(ArcTooltipContent(title: "Share"))
+		precondition(shrunkShareSize == shareSize,
+		             "reusing panel after wide two-line tooltip must shrink back to exact short tooltip size (\(shrunkShareSize) vs \(shareSize))")
+		let (_, regrownHideSize) = showAndMeasure(hideSidebarKeycaps)
+		precondition(regrownHideSize == hideSize,
+		             "reusing panel after shrinking must grow back to exact Hide Sidebar keycap size (\(regrownHideSize) vs \(hideSize))")
 	}
 }

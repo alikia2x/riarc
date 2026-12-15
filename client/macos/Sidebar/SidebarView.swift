@@ -183,6 +183,8 @@ struct SidebarIconButton: View {
 	let foreground: NSColor
 	let hoverFill: NSColor
 	var symbolSize: CGFloat = 14
+	var buttonSize: CGFloat = 24
+	var cornerRadius: CGFloat = 6
 	var enabled = true
 	var isActive = false
 	var activeFill: NSColor? = nil
@@ -204,18 +206,19 @@ struct SidebarIconButton: View {
 	}
 
 	var body: some View {
+		let pillShape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 		let button = Button(action: action) {
 			Image(systemName: symbol)
 				.font(.system(size: symbolSize, weight: .regular))
 				.foregroundColor(Color(nsColor: foreground))
 				.opacity(enabled ? 1 : 0.35)
-				.frame(width: 24, height: 24)
-				.contentShape(RoundedRectangle(cornerRadius: 6))
+				.frame(width: buttonSize, height: buttonSize)
+				.contentShape(pillShape)
 		}
 		.buttonStyle(PlainButtonStyle())
 		.focusable(false)
 		.disabled(!enabled)
-		.background(RoundedRectangle(cornerRadius: 6).fill(backgroundColor))
+		.background(pillShape.fill(backgroundColor))
 		.onHover { inside in
 			hovered = inside
 			onHoverChanged?(inside)
