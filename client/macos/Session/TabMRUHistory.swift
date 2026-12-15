@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ImageIO
 
 struct TabSwitcherSplitPane: Equatable {
 	let itemID: UUID
@@ -52,39 +53,71 @@ struct TabSwitcherItem: Identifiable, Equatable {
 }
 
 final class TabMRUHistory {
-	private(set) var orderedIDs: [UUID] = []
+	private var orderedIDsBySpaceID: [UUID: [UUID]] = [:]
 
-	func recordActivation(_ itemID: UUID) {
-		if orderedIDs.first == itemID {
-			return
-		}
-		orderedIDs.removeAll { $0 == itemID }
-		orderedIDs.insert(itemID, at: 0)
+	func orderedIDs(for spaceID: UUID) -> [UUID] {
+		orderedIDsBySpaceID[spaceID] ?? []
 	}
 
-	func recordNavigation(_ itemID: UUID, isActive: Bool) {
+	func recordActivation(_ itemID: UUID, in spaceID: UUID) {
+		var ids = orderedIDsBySpaceID[spaceID] ?? []
+		if ids.first == itemID {
+			return
+		}
+		ids.removeAll { $0 == itemID }
+		ids.insert(itemID, at: 0)
+		orderedIDsBySpaceID[spaceID] = ids
+	}
+
+	func recordNavigation(_ itemID: UUID, in spaceID: UUID, isActive: Bool) {
 		if isActive {
-			recordActivation(itemID)
-		} else if !orderedIDs.contains(itemID) {
-			orderedIDs.append(itemID)
+			recordActivation(itemID, in: spaceID)
+		} else {
+			var ids = orderedIDsBySpaceID[spaceID] ?? []
+			if !ids.contains(itemID) {
+				ids.append(itemID)
+				orderedIDsBySpaceID[spaceID] = ids
+			}
 		}
 	}
 
 	func remove(_ itemID: UUID) {
-		orderedIDs.removeAll { $0 == itemID }
+		for spaceID in Array(orderedIDsBySpaceID.keys) {
+			orderedIDsBySpaceID[spaceID]?.removeAll { $0 == itemID }
+			if orderedIDsBySpaceID[spaceID]?.isEmpty == true {
+				orderedIDsBySpaceID.removeValue(forKey: spaceID)
+			}
+		}
+	}
+
+	func remove(_ itemID: UUID, from spaceID: UUID) {
+		orderedIDsBySpaceID[spaceID]?.removeAll { $0 == itemID }
+		if orderedIDsBySpaceID[spaceID]?.isEmpty == true {
+			orderedIDsBySpaceID.removeValue(forKey: spaceID)
+		}
+	}
+
+	func removeSpace(_ spaceID: UUID) {
+		orderedIDsBySpaceID.removeValue(forKey: spaceID)
 	}
 
 	func remove<S: Sequence>(contentsOf ids: S) where S.Element == UUID {
 		let set = Set(ids)
 		guard !set.isEmpty else { return }
-		orderedIDs.removeAll { set.contains($0) }
+		for spaceID in Array(orderedIDsBySpaceID.keys) {
+			orderedIDsBySpaceID[spaceID]?.removeAll { set.contains($0) }
+			if orderedIDsBySpaceID[spaceID]?.isEmpty == true {
+				orderedIDsBySpaceID.removeValue(forKey: spaceID)
+			}
+		}
 	}
 
 	func removeAll() {
-		orderedIDs.removeAll()
+		orderedIDsBySpaceID.removeAll()
 	}
 
 	func resolveRecentTabs(
+		in spaceID: UUID,
 		availableTabs: [SidebarItemRecord],
 		activeItemID: UUID?,
 		liveTabIDs: Set<UUID>,
@@ -112,7 +145,7 @@ final class TabMRUHistory {
 			appendIfEligible(activeTab)
 		}
 
-		for id in orderedIDs {
+		for id in orderedIDs(for: spaceID) {
 			guard result.count < maxCount else { break }
 			if let tab = tabsByID[id] {
 				appendIfEligible(tab)
@@ -209,12 +242,13 @@ final class TabPreviewCache {
 		recencyOrder.removeAll()
 	}
 
-	static func makeThumbnail(
+	static func makeThumbnailCGImage(
 		fromPNGData pngData: Data,
 		targetPixelSize: CGSize = thumbnailPixelSize
-	) -> NSImage? {
-		guard let sourceImage = NSImage(data: pngData),
-		      let cgImage = sourceImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+	) -> CGImage? {
+		guard !pngData.isEmpty,
+		      let imageSource = CGImageSourceCreateWithData(pngData as CFData, nil),
+		      let cgImage = CGImageSourceCreateImageAtIndex(imageSource, 0, nil) else {
 			return nil
 		}
 		let srcWidth = CGFloat(cgImage.width)
@@ -237,9 +271,7 @@ final class TabPreviewCache {
 			cropRect = CGRect(x: 0, y: 0, width: srcWidth, height: cropHeight)
 		}
 
-		guard let cropped = cgImage.cropping(to: cropRect.integral) else {
-			return sourceImage
-		}
+		let cropped = cgImage.cropping(to: cropRect.integral) ?? cgImage
 
 		guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
 		      let context = CGContext(
@@ -251,14 +283,26 @@ final class TabPreviewCache {
 			      space: colorSpace,
 			      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
 		      ) else {
-			return NSImage(cgImage: cropped, size: NSSize(width: CGFloat(dstWidth) * 0.5, height: CGFloat(dstHeight) * 0.5))
+			return cropped
 		}
 		context.interpolationQuality = .high
 		context.draw(cropped, in: CGRect(x: 0, y: 0, width: dstWidth, height: dstHeight))
-		guard let scaled = context.makeImage() else {
-			return NSImage(cgImage: cropped, size: NSSize(width: CGFloat(dstWidth) * 0.5, height: CGFloat(dstHeight) * 0.5))
+		return context.makeImage() ?? cropped
+	}
+
+	static func makeThumbnail(
+		fromPNGData pngData: Data,
+		targetPixelSize: CGSize = thumbnailPixelSize
+	) -> NSImage? {
+		guard let cgImage = makeThumbnailCGImage(fromPNGData: pngData, targetPixelSize: targetPixelSize) else {
+			return nil
 		}
-		return NSImage(cgImage: scaled, size: NSSize(width: CGFloat(dstWidth) * 0.5, height: CGFloat(dstHeight) * 0.5))
+		let dstWidth = max(1, Int(targetPixelSize.width.rounded()))
+		let dstHeight = max(1, Int(targetPixelSize.height.rounded()))
+		return NSImage(
+			cgImage: cgImage,
+			size: NSSize(width: CGFloat(dstWidth) * 0.5, height: CGFloat(dstHeight) * 0.5)
+		)
 	}
 }
 
@@ -291,6 +335,7 @@ final class TabSwitcherController {
 
 	let revealDelay: TimeInterval
 	private let scheduleTimer: TabSwitcherTimerScheduler
+	private let isControlKeyPressed: () -> Bool
 
 	private(set) var isActive = false
 	private(set) var isHUDVisible = false
@@ -302,6 +347,7 @@ final class TabSwitcherController {
 	private var revealTimer: TabSwitcherTimer?
 
 	var onStateChanged: (() -> Void)?
+	var onKeyboardSelectionChanged: (() -> Void)?
 	var onCommit: ((UUID) -> Void)?
 	var onCancel: (() -> Void)?
 
@@ -309,10 +355,14 @@ final class TabSwitcherController {
 		revealDelay: TimeInterval = TabSwitcherController.defaultRevealDelay,
 		scheduleTimer: @escaping TabSwitcherTimerScheduler = { delay, handler in
 			MainRunLoopTabSwitcherTimer(delay: delay, handler: handler)
+		},
+		isControlKeyPressed: @escaping () -> Bool = {
+			NSEvent.modifierFlags.contains(.control)
 		}
 	) {
 		self.revealDelay = max(0, revealDelay)
 		self.scheduleTimer = scheduleTimer
+		self.isControlKeyPressed = isControlKeyPressed
 	}
 
 	deinit {
@@ -346,6 +396,7 @@ final class TabSwitcherController {
 					self?.revealHUDIfStillActive()
 				}
 			}
+			onKeyboardSelectionChanged?()
 			onStateChanged?()
 			return true
 		}
@@ -359,6 +410,7 @@ final class TabSwitcherController {
 			isHUDVisible = true
 			didRevealHUDInLastSession = true
 		}
+		onKeyboardSelectionChanged?()
 		onStateChanged?()
 		return true
 	}
@@ -373,6 +425,7 @@ final class TabSwitcherController {
 			isHUDVisible = true
 			didRevealHUDInLastSession = true
 		}
+		onKeyboardSelectionChanged?()
 		onStateChanged?()
 		return true
 	}
@@ -498,8 +551,13 @@ final class TabSwitcherController {
 	private func revealHUDIfStillActive() {
 		revealTimer = nil
 		guard isActive, !isHUDVisible else { return }
+		guard isControlKeyPressed() else {
+			_ = commitSelection()
+			return
+		}
 		isHUDVisible = true
 		didRevealHUDInLastSession = true
+		onKeyboardSelectionChanged?()
 		onStateChanged?()
 	}
 }

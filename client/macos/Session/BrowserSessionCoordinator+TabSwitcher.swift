@@ -10,6 +10,9 @@ extension BrowserSessionCoordinator {
 		tabSwitcherController.onStateChanged = { [weak self] in
 			self?.syncTabSwitcherHUD()
 		}
+		tabSwitcherController.onKeyboardSelectionChanged = { [weak self] in
+			self?.layout.tabSwitcherHUD.recordKeyboardSelectionChange()
+		}
 		tabSwitcherController.onCommit = { [weak self] targetID in
 			guard let self, !self.isStopped else { return }
 			self.removeTabSwitcherFlagsMonitor()
@@ -63,8 +66,20 @@ extension BrowserSessionCoordinator {
 			case 36, 76: // Return / Enter
 				commitTabSwitcherSelection()
 				return true
+			default:
+				break
+			}
+			guard flags.contains(.control) else {
+				// Control is no longer held (missed flagsChanged): commit immediately and pass key through.
+				commitTabSwitcherSelection()
+				return false
+			}
+			switch event.keyCode {
 			case 48: // Tab
 				_ = tabSwitcherController.handleTabPress(backward: flags.contains(.shift), makeItems: { [] })
+				return true
+			case 50: // Grave / Tilde (` / ~) backward stepping matching macOS Cmd+Tab
+				_ = tabSwitcherController.stepSelection(delta: -1)
 				return true
 			case 124, 125: // Right / Down arrow
 				_ = tabSwitcherController.stepSelection(delta: 1)
@@ -73,6 +88,9 @@ extension BrowserSessionCoordinator {
 				_ = tabSwitcherController.stepSelection(delta: -1)
 				return true
 			default:
+				if event.charactersIgnoringModifiers == "`" || event.charactersIgnoringModifiers == "~" {
+					_ = tabSwitcherController.stepSelection(delta: -1)
+				}
 				return true
 			}
 		}
@@ -137,10 +155,12 @@ extension BrowserSessionCoordinator {
 	}
 
 	func buildTabSwitcherItems() -> [TabSwitcherItem] {
+		guard let activeSpaceID = state.activeSpace?.id else { return [] }
 		let availableTabs = displayedItems
 		guard availableTabs.count > 1 else { return [] }
 		let liveTabIDs = Set(state.tabHandles.keys)
 		let recentTabs = tabMRUHistory.resolveRecentTabs(
+			in: activeSpaceID,
 			availableTabs: availableTabs,
 			activeItemID: state.activeItem?.id,
 			liveTabIDs: liveTabIDs,
@@ -221,6 +241,28 @@ extension BrowserSessionCoordinator {
 
 	// MARK: - Tab Preview Thumbnail Capture
 
+	func recordNavigationInMRU(for item: SidebarItemRecord) {
+		if item.section == .favorite {
+			if let activeSpace = state.activeSpace,
+			   activeSpace.profileID == item.profileID,
+			   state.activeItem?.id == item.id {
+				tabMRUHistory.recordNavigation(item.id, in: activeSpace.id, isActive: true)
+			}
+		} else if let spaceID = item.spaceID {
+			let isActive = state.activeSpace?.id == spaceID && state.activeItem?.id == item.id
+			tabMRUHistory.recordNavigation(item.id, in: spaceID, isActive: isActive)
+		}
+	}
+
+	func cancelBackgroundThumbnailCapture(forTab handle: ri_handle) {
+		pendingThumbnailCaptureTimer?.invalidate()
+		pendingThumbnailCaptureTimer = nil
+		guard let requestID = backgroundThumbnailCaptureRequestIDsByTab.removeValue(forKey: handle) else {
+			return
+		}
+		_ = sdkBridge.cancelCapture(forTab: handle, requestID: requestID)
+	}
+
 	func scheduleActiveTabThumbnailCapture(delay: TimeInterval = 0.35) {
 		pendingThumbnailCaptureTimer?.invalidate()
 		pendingThumbnailCaptureTimer = nil
@@ -231,14 +273,15 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
-	func captureActiveTabThumbnailIfNeeded(forceRefresh: Bool) {
-		guard showWindow,
-		      window.isVisible,
+	func captureActiveTabThumbnailIfNeeded(forceRefresh: Bool, requireVisibleWindow: Bool = true) {
+		guard (!requireVisibleWindow || (showWindow && window.isVisible)),
 		      !isStopped,
 		      hasPageCaptureAPI,
+		      activeUserCaptureRequestIDs.isEmpty,
 		      !sdkBridge.hasPendingCaptures,
 		      let activeItem = state.activeItem,
 		      let handle = state.tabHandles[activeItem.id],
+		      backgroundThumbnailCaptureRequestIDsByTab[handle] == nil,
 		      state.attachedHandles.contains(handle),
 		      recoveryMonitor.state(for: activeItem.id) == .healthy else {
 			return
@@ -253,20 +296,37 @@ extension BrowserSessionCoordinator {
 
 		let itemID = activeItem.id
 		let capturedURL = currentURL
-		let options = SDKCaptureOptions(mode: .viewport, deviceScaleFactor: 1.0)
-		_ = sdkBridge.capturePage(tab: handle, options: options) { [weak self] result in
-			guard let self, !self.isStopped, result.isSuccess, !result.pngData.isEmpty else { return }
-			let pngData = result.pngData
+		let backingScale = window.backingScaleFactor
+		let scaleFactor = Double(backingScale > 0 ? backingScale : 1.0)
+		let options = SDKCaptureOptions(mode: .viewport, deviceScaleFactor: scaleFactor)
+		var completedSynchronously = false
+		let result = sdkBridge.capturePage(tab: handle, options: options) { [weak self] captureResult in
+			completedSynchronously = true
+			guard let self else { return }
+			if self.backgroundThumbnailCaptureRequestIDsByTab[handle] == captureResult.requestID {
+				self.backgroundThumbnailCaptureRequestIDsByTab.removeValue(forKey: handle)
+			}
+			guard !self.isStopped, captureResult.isSuccess, !captureResult.pngData.isEmpty else { return }
+			let pngData = captureResult.pngData
 			let timestamp = self.now()
 			tabSwitcherThumbnailQueue.async { [weak self] in
-				guard let thumb = TabPreviewCache.makeThumbnail(fromPNGData: pngData) else { return }
+				guard let cgThumb = TabPreviewCache.makeThumbnailCGImage(fromPNGData: pngData) else { return }
+				let targetSize = TabPreviewCache.thumbnailPixelSize
+				let pointSize = NSSize(
+					width: CGFloat(max(1, Int(targetSize.width.rounded()))) * 0.5,
+					height: CGFloat(max(1, Int(targetSize.height.rounded()))) * 0.5
+				)
 				DispatchQueue.main.async { [weak self] in
 					guard let self, !self.isStopped else { return }
 					guard self.state.item(for: itemID) != nil else { return }
+					let thumb = NSImage(cgImage: cgThumb, size: pointSize)
 					self.tabPreviewCache.store(thumb, for: itemID, url: capturedURL, at: timestamp)
 					self.tabSwitcherController.updateThumbnail(thumb, for: itemID)
 				}
 			}
+		}
+		if result.status == RI_OK, result.requestID != 0, !completedSynchronously {
+			backgroundThumbnailCaptureRequestIDsByTab[handle] = result.requestID
 		}
 	}
 }

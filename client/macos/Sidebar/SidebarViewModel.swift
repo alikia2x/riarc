@@ -744,8 +744,12 @@ final class SidebarViewModel: ObservableObject {
 			}
 			return (false, nil)
 		}
-		let result = search(snapshot.pinnedNodes, collapsedAncestor: nil)
-		return result.found ? result.ancestor : nil
+		let pinnedResult = search(snapshot.pinnedNodes, collapsedAncestor: nil)
+		if pinnedResult.found {
+			return pinnedResult.ancestor
+		}
+		let todayResult = search(snapshot.todayNodes, collapsedAncestor: nil)
+		return todayResult.found ? todayResult.ancestor : nil
 	}
 
 	var isDraggedItemTab: Bool {
@@ -1022,6 +1026,7 @@ final class SidebarViewModel: ObservableObject {
 			dismissFolderPreview()
 			clearPinnedRenameHint()
 			folderRowFramesInSidebar.removeAll()
+			tabListScrollOffsetY = 0
 			if springLoadHoveredSpaceID == snapshot.activeSpaceID {
 				spaceSpringLoadTimer?.invalidate()
 				spaceSpringLoadTimer = nil

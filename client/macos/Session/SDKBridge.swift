@@ -706,6 +706,21 @@ final class SDKBridge {
 	@discardableResult
 	func cancelCapture(forTab tab: ri_handle, requestID: UInt64 = 0) -> ri_status {
 		guard !isInvalidated else { return RI_NOT_READY }
+		if requestID != 0 {
+			if let pending = pendingCaptures[requestID], pending.tab == tab {
+				pendingCaptures.removeValue(forKey: requestID)
+				CaptureTokenRegistry.cancelAndRemove(pending.tokenID)
+			}
+		} else {
+			let matchingIDs = pendingCaptures
+				.filter { $0.value.tab == tab }
+				.map(\.key)
+			for id in matchingIDs {
+				if let pending = pendingCaptures.removeValue(forKey: id) {
+					CaptureTokenRegistry.cancelAndRemove(pending.tokenID)
+				}
+			}
+		}
 		guard hasCancelCaptureAPI, let fn = api.pointee.tab_cancel_capture else {
 			return RI_UNSUPPORTED
 		}

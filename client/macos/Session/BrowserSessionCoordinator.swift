@@ -17,6 +17,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var appResignActiveObserver: NSObjectProtocol?
 	var tabSwitcherFlagsMonitor: Any?
 	var pendingThumbnailCaptureTimer: Timer?
+	var backgroundThumbnailCaptureRequestIDsByTab: [ri_handle: UInt64] = [:]
 	var activeUserCaptureRequestIDs: Set<UInt64> = []
 	let tabMRUHistory = TabMRUHistory()
 	let tabPreviewCache = TabPreviewCache()
@@ -224,6 +225,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		tabSwitcherTimerScheduler: @escaping TabSwitcherTimerScheduler = { delay, handler in
 			MainRunLoopTabSwitcherTimer(delay: delay, handler: handler)
 		},
+		tabSwitcherControlKeyPressed: @escaping () -> Bool = {
+			NSEvent.modifierFlags.contains(.control)
+		},
 		copyTextToPasteboard: @escaping (String) -> Void = { text in
 			let pasteboard = NSPasteboard.general
 			pasteboard.clearContents()
@@ -239,7 +243,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		self.now = now
 		self.tabSwitcherController = TabSwitcherController(
 			revealDelay: tabSwitcherRevealDelay,
-			scheduleTimer: tabSwitcherTimerScheduler
+			scheduleTimer: tabSwitcherTimerScheduler,
+			isControlKeyPressed: tabSwitcherControlKeyPressed
 		)
 		self.copyTextToPasteboard = copyTextToPasteboard
 		self.tabSleepManager = TabSleepManager(now: now)
@@ -376,8 +381,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 		installDeveloperModeAndCaptureHooks()
 		wireTabSwitcher()
-		if let initialActiveID = state.activeItem?.id {
-			tabMRUHistory.recordActivation(initialActiveID)
+		if let initialSpaceID = state.activeSpace?.id, let initialActiveID = state.activeItem?.id {
+			tabMRUHistory.recordActivation(initialActiveID, in: initialSpaceID)
 		}
 		refresh()
 
@@ -445,7 +450,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		removeTabSwitcherFlagsMonitor()
 		pendingThumbnailCaptureTimer?.invalidate()
 		pendingThumbnailCaptureTimer = nil
+		backgroundThumbnailCaptureRequestIDsByTab.removeAll()
 		tabSwitcherController.onStateChanged = nil
+		tabSwitcherController.onKeyboardSelectionChanged = nil
 		tabSwitcherController.onCommit = nil
 		tabSwitcherController.onCancel = nil
 		tabSwitcherController.cancel()

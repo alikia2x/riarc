@@ -797,6 +797,9 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			sidebarHeight: bounds.height
 		)
 
+		let isHighlightedActive = model.snapshot.activeItemID == itemID
+			&& model.snapshot.commandBarFocusTarget != .newTab
+
 		// Favorites grid (1–4 cols, exact slot calculation immune to spring reflow).
 		if let favIndex = model.favorites.firstIndex(where: { $0.id == itemID }) {
 			let gridWidth = max(1, bounds.width - SidebarFavoritesGridView.horizontalPadding * 2)
@@ -820,7 +823,8 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 							style: .favoriteTile,
 							cornerRadius: SidebarAppearance.favoriteTileRadius,
 							depth: 0
-						)
+						),
+						restingChrome: .favoriteTile(isActive: isHighlightedActive)
 					)
 				}
 			}
@@ -841,6 +845,16 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			let isWithinViewport = rectInRoot.midY >= resolvedMetrics.tabListOriginY - 8
 				&& rectInRoot.midY <= resolvedMetrics.tabListViewportBottomY + 8
 			if isWithinViewport, let screenRect = screenRect(fromSidebarRootRect: rectInRoot) {
+				let restingChrome: DragPreviewLandingChrome = {
+					switch layout.style {
+					case .folderPill:
+						return .transparentRow
+					case .tabPill, .splitHalf:
+						return isHighlightedActive ? .activeTabRow : .transparentRow
+					case .favoriteTile:
+						return .favoriteTile(isActive: isHighlightedActive)
+					}
+				}()
 				return DragPreviewLandingTarget(
 					frameInScreen: screenRect,
 					mode: .landOnItem(
@@ -848,7 +862,8 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 						style: layout.style,
 						cornerRadius: layout.cornerRadius,
 						depth: layout.depth
-					)
+					),
+					restingChrome: restingChrome
 				)
 			}
 		}

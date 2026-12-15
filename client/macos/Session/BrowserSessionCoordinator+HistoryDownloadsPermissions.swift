@@ -285,6 +285,8 @@ extension BrowserSessionCoordinator {
 		report(status, operation: "set tab zoom")
 		guard status == RI_OK else { return }
 		state.liveTabStates[activeID]?.zoomFactor = factor
+		tabPreviewCache.remove(activeID)
+		scheduleActiveTabThumbnailCapture()
 		refresh()
 	}
 
@@ -450,13 +452,16 @@ extension BrowserSessionCoordinator {
 		guard let handle = state.activeAttachedHandle else {
 			return (0, RI_NOT_READY)
 		}
+		cancelBackgroundThumbnailCapture(forTab: handle)
 		let options = SDKCaptureOptions(
 			mode: mode,
 			clipRect: clipRect,
 			portraitSize: portraitSize,
 			deviceScaleFactor: deviceScaleFactor
 		)
+		var completedSynchronously = false
 		let result = sdkBridge.capturePage(tab: handle, options: options) { [weak self] captureResult in
+			completedSynchronously = true
 			guard let self else { return }
 			self.activeUserCaptureRequestIDs.remove(captureResult.requestID)
 			self.state.isCapturingPage = !self.activeUserCaptureRequestIDs.isEmpty
@@ -464,7 +469,7 @@ extension BrowserSessionCoordinator {
 			completion?(captureResult)
 			self.onCaptureResult?(captureResult)
 		}
-		if result.status == RI_OK, result.requestID != 0 {
+		if result.status == RI_OK, result.requestID != 0, !completedSynchronously {
 			activeUserCaptureRequestIDs.insert(result.requestID)
 		}
 		state.isCapturingPage = !activeUserCaptureRequestIDs.isEmpty
@@ -743,6 +748,7 @@ extension BrowserSessionCoordinator {
 			let zoomStatus = api.pointee.tab_set_zoom?(handle, 1.0) ?? RI_UNSUPPORTED
 			if zoomStatus == RI_OK {
 				state.liveTabStates[itemID]?.zoomFactor = 1.0
+				tabPreviewCache.remove(itemID)
 			}
 		}
 		invalidateActiveSitePermissionsCache()

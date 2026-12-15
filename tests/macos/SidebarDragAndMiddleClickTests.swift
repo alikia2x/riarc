@@ -70,6 +70,7 @@ enum SidebarDragAndMiddleClickTests {
 		testDropTargetFrameResolutionAcrossFavoritesRowFolderSpaceHeaderAndSplit()
 		testStageSplitDropAndCrossSpaceSwitcherAndOffscreenDropLanding()
 		testCanceledDragVisibleSnapBackVsOffSpaceDissolve()
+		testLandingHandoffZeroFlashChromeFadeScrollResetAndTodayFolderAncestor()
 	}
 
 	private static func makeSpace() -> SpaceRecord {
@@ -2350,5 +2351,190 @@ enum SidebarDragAndMiddleClickTests {
 		precondition(sidebar.model.landingHiddenItemID == nil,
 		             "cancel snap-back arrival must reveal source item cleanly")
 		precondition(!sidebar.dragPreviewController.isPanelOrderedFront)
+	}
+
+	static func testLandingHandoffZeroFlashChromeFadeScrollResetAndTodayFolderAncestor() {
+		let window = NSWindow(
+			contentRect: NSRect(x: -4000, y: -4000, width: 320, height: 640),
+			styleMask: [.titled, .closable],
+			backing: .buffered,
+			defer: false
+		)
+		let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 260, height: 640))
+		sidebar.dragPreviewController.landingDuration = 0.05
+		sidebar.dragPreviewController.absorbDuration = 0.05
+		window.contentView = sidebar
+		window.orderBack(nil)
+		defer { window.orderOut(nil) }
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let spaceA = SpaceRecord(profileID: profile.id, name: "Alpha", iconName: "sparkles", theme: .default, sortOrder: 0)
+		let spaceB = SpaceRecord(profileID: profile.id, name: "Beta", iconName: "flame", theme: .forest, sortOrder: 1)
+		let tabActive = SidebarTreeNode(id: UUID(), kind: .tab, title: "Active Tab", urlString: "https://active.example/", isLive: true, section: .today)
+		let tabInactive = SidebarTreeNode(id: UUID(), kind: .tab, title: "Inactive Tab", urlString: "https://inactive.example/", isLive: true, section: .today)
+		let pinnedFolder = SidebarTreeNode(id: UUID(), kind: .folder, title: "Pinned Folder", isCollapsed: false, section: .pinned)
+		let todayChild = SidebarTreeNode(id: UUID(), kind: .tab, title: "Nested Today", urlString: "https://nested.example/", isLive: true, depth: 1, section: .today)
+		let collapsedTodayFolder = SidebarTreeNode(id: UUID(), kind: .folder, title: "Collapsed Today", isCollapsed: true, depth: 0, section: .today, children: [todayChild])
+
+		sidebar.update(
+			SidebarSnapshot(
+				activeItemID: tabActive.id,
+				hasActiveLiveTab: true,
+				activeSpace: spaceA,
+				activeProfile: profile,
+				spaces: [
+					SidebarSpaceItem(id: spaceA.id, profileID: profile.id, profileName: profile.name, name: spaceA.name, iconName: spaceA.iconName, theme: spaceA.theme, isActive: true),
+					SidebarSpaceItem(id: spaceB.id, profileID: profile.id, profileName: profile.name, name: spaceB.name, iconName: spaceB.iconName, theme: spaceB.theme, isActive: false)
+				],
+				profiles: [profile],
+				activeSpaceID: spaceA.id,
+				pinnedNodes: [pinnedFolder],
+				todayNodes: [tabActive, tabInactive, collapsedTodayFolder],
+				animated: false
+			)
+		)
+		_ = hostedScreenFrame(for: tabInactive.id, in: sidebar, window: window)
+
+		// 1. collapsedAncestorFolderID(for:) must search both pinnedNodes and todayNodes.
+		precondition(
+			sidebar.model.collapsedAncestorFolderID(for: todayChild.id) == collapsedTodayFolder.id,
+			"collapsedAncestorFolderID must find collapsed ancestor folders inside todayNodes as well as pinnedNodes"
+		)
+
+		// 2. Resting chrome selection: inactive tab & folder fade to transparentRow; active tab matches activeTabFill.
+		let activeTarget = sidebar.resolveVisibleItemLandingTarget(for: tabActive.id)
+		let inactiveTarget = sidebar.resolveVisibleItemLandingTarget(for: tabInactive.id)
+		let folderTarget = sidebar.resolveVisibleItemLandingTarget(for: pinnedFolder.id)
+		precondition(activeTarget?.restingChrome == .activeTabRow,
+		             "active tab row landing must match activeTabRow chrome")
+		precondition(inactiveTarget?.restingChrome == .transparentRow,
+		             "inactive tab row landing must fade card chrome to transparentRow")
+		precondition(folderTarget?.restingChrome == .transparentRow,
+		             "folder row landing must fade card chrome to transparentRow")
+
+		for isDark in [false, true] {
+			let transparentSurface = DragPreviewPanelController.resolvedSurfaceAppearance(
+				style: .tabPill,
+				scaleContext: .standard,
+				isLifted: false,
+				isLanding: true,
+				landingChrome: .transparentRow,
+				theme: .forest,
+				isDark: isDark
+			)
+			precondition(
+				transparentSurface.fillColor.alphaComponent == 0
+					&& transparentSurface.borderColor.alphaComponent == 0
+					&& transparentSurface.borderWidth == 0
+					&& transparentSurface.shadowOpacity == 0,
+				"landing on an inactive tab/folder row must fade fill, border, and shadow completely to transparent"
+			)
+
+			let activeSurface = DragPreviewPanelController.resolvedSurfaceAppearance(
+				style: .tabPill,
+				scaleContext: .standard,
+				isLifted: false,
+				isLanding: true,
+				landingChrome: .activeTabRow,
+				theme: .forest,
+				isDark: isDark
+			)
+			precondition(
+				activeSurface.fillColor == BrowserColors(isDark: isDark).activeTabFill,
+				"landing on an active tab row must match BrowserColors.activeTabFill"
+			)
+		}
+
+		// 3. Space switch must reset tabListScrollOffsetY to 0.
+		sidebar.model.updateTabListScrollOffset(-280)
+		precondition(abs(sidebar.model.tabListScrollOffsetY - 280) < 0.5)
+		sidebar.update(
+			SidebarSnapshot(
+				activeItemID: nil,
+				hasActiveLiveTab: false,
+				activeSpace: spaceB,
+				activeProfile: profile,
+				spaces: [
+					SidebarSpaceItem(id: spaceA.id, profileID: profile.id, profileName: profile.name, name: spaceA.name, iconName: spaceA.iconName, theme: spaceA.theme, isActive: false),
+					SidebarSpaceItem(id: spaceB.id, profileID: profile.id, profileName: profile.name, name: spaceB.name, iconName: spaceB.iconName, theme: spaceB.theme, isActive: true)
+				],
+				profiles: [profile],
+				activeSpaceID: spaceB.id,
+				activeTheme: spaceB.theme,
+				animated: false
+			)
+		)
+		precondition(sidebar.model.tabListScrollOffsetY == 0,
+		             "switching Spaces must reset tabListScrollOffsetY to 0")
+
+		// 4. Zero-flash handoff: panel stays ordered front during completion callback after landingHiddenItemID clears,
+		// then orders out on the next main-queue turn; rapid re-drag during that turn is never hidden.
+		if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let inactiveTarget {
+			let descriptor = DragPreviewItemDescriptor(
+				favicon: nil,
+				iconName: nil,
+				title: "Inactive Tab",
+				isFolder: false,
+				isFolderOpen: false,
+				folderTintHex: nil,
+				isFavorite: false,
+				activeTheme: .default,
+				isDark: false
+			)
+			let sourceFrame = inactiveTarget.frameInScreen.offsetBy(dx: 0, dy: 40)
+			sidebar.dragPreviewController.beginPreview(
+				in: window,
+				descriptor: descriptor,
+				initialStyle: .tabPill,
+				sidebarWidth: 260,
+				favoriteCount: 0,
+				sourceFrameInScreen: sourceFrame,
+				grabPointInScreen: NSPoint(x: sourceFrame.midX, y: sourceFrame.midY),
+				currentCursorInScreen: NSPoint(x: sourceFrame.midX, y: sourceFrame.midY)
+			)
+			sidebar.model.setLandingHiddenItemID(tabInactive.id)
+			var panelStillVisibleWhenUnhidden = false
+			sidebar.dragPreviewController.landPreview(to: inactiveTarget) {
+				sidebar.model.setLandingHiddenItemID(nil)
+				panelStillVisibleWhenUnhidden = sidebar.dragPreviewController.isPanelOrderedFront
+			}
+			let finished = waitUntil(timeout: 0.6) { !sidebar.dragPreviewController.isLanding }
+			precondition(finished, "deferred landing handoff must complete promptly")
+			precondition(panelStillVisibleWhenUnhidden,
+			             "preview panel must remain ordered front when landingHiddenItemID clears to prevent 1-frame blank flash")
+			precondition(!sidebar.dragPreviewController.isPanelOrderedFront,
+			             "preview panel must order out on the next main-queue turn after SwiftUI composites")
+
+			// Rapid re-drag right inside landing completion must not be hidden by old deferred order-out.
+			sidebar.dragPreviewController.beginPreview(
+				in: window,
+				descriptor: descriptor,
+				initialStyle: .tabPill,
+				sidebarWidth: 260,
+				favoriteCount: 0,
+				sourceFrameInScreen: sourceFrame,
+				grabPointInScreen: NSPoint(x: sourceFrame.midX, y: sourceFrame.midY),
+				currentCursorInScreen: NSPoint(x: sourceFrame.midX, y: sourceFrame.midY)
+			)
+			var startedRapidRedrag = false
+			sidebar.dragPreviewController.landPreview(to: inactiveTarget) {
+				startedRapidRedrag = true
+				sidebar.dragPreviewController.beginPreview(
+					in: window,
+					descriptor: descriptor,
+					initialStyle: .tabPill,
+					sidebarWidth: 260,
+					favoriteCount: 0,
+					sourceFrameInScreen: sourceFrame,
+					grabPointInScreen: NSPoint(x: sourceFrame.midX, y: sourceFrame.midY),
+					currentCursorInScreen: NSPoint(x: sourceFrame.midX, y: sourceFrame.midY)
+				)
+			}
+			precondition(waitUntil(timeout: 0.6) { startedRapidRedrag })
+			RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+			precondition(sidebar.dragPreviewController.isVisible && sidebar.dragPreviewController.isPanelOrderedFront,
+			             "deferred order-out from prior landing generation must never hide a rapid re-drag preview")
+			sidebar.dragPreviewController.hideImmediately()
+		}
 	}
 }

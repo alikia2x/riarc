@@ -21,9 +21,36 @@ enum DragPreviewLandingMode: Equatable {
 	)
 }
 
+enum DragPreviewLandingChrome: Equatable {
+	case floatingCard
+	case transparentRow
+	case activeTabRow
+	case favoriteTile(isActive: Bool)
+}
+
+struct DragPreviewSurfaceAppearance: Equatable {
+	let fillColor: NSColor
+	let borderColor: NSColor
+	let borderWidth: CGFloat
+	let shadowOpacity: Double
+	let shadowRadius: CGFloat
+	let shadowY: CGFloat
+}
+
 struct DragPreviewLandingTarget: Equatable {
 	let frameInScreen: NSRect
 	let mode: DragPreviewLandingMode
+	let restingChrome: DragPreviewLandingChrome
+
+	init(
+		frameInScreen: NSRect,
+		mode: DragPreviewLandingMode,
+		restingChrome: DragPreviewLandingChrome = .floatingCard
+	) {
+		self.frameInScreen = frameInScreen
+		self.mode = mode
+		self.restingChrome = restingChrome
+	}
 }
 
 struct DragPreviewItemDescriptor {
@@ -61,6 +88,7 @@ final class DragPreviewModel: ObservableObject {
 	@Published var landingCardOffset: CGSize = .zero
 	@Published var landingMetricsOverride: SidebarDragPreviewMetrics? = nil
 	@Published var landingDepth: Int = 0
+	@Published var landingChrome: DragPreviewLandingChrome = .floatingCard
 
 	var activeCardOffset: CGSize {
 		if isLanding {
@@ -136,6 +164,10 @@ final class DragPreviewPanelController {
 
 	var currentCardOffset: CGSize {
 		model.activeCardOffset
+	}
+
+	var currentLandingChrome: DragPreviewLandingChrome {
+		model.landingChrome
 	}
 
 	var panelAlphaValue: CGFloat {
@@ -264,6 +296,78 @@ final class DragPreviewPanelController {
 		}
 	}
 
+	static func resolvedSurfaceAppearance(
+		style: SidebarDragPreviewStyle,
+		scaleContext: SidebarDragPreviewScaleContext,
+		isLifted: Bool,
+		isLanding: Bool,
+		landingChrome: DragPreviewLandingChrome,
+		theme: SpaceTheme,
+		isDark: Bool
+	) -> DragPreviewSurfaceAppearance {
+		let colors = BrowserColors(isDark: isDark)
+		let floatingFill = resolvedFillColor(for: style, theme: theme, isDark: isDark)
+		let floatingBorder = resolvedBorderColor(for: style, isDark: isDark)
+
+		if isLanding {
+			switch landingChrome {
+			case .transparentRow:
+				return DragPreviewSurfaceAppearance(
+					fillColor: floatingFill.withAlphaComponent(0),
+					borderColor: floatingBorder.withAlphaComponent(0),
+					borderWidth: 0,
+					shadowOpacity: 0,
+					shadowRadius: 0,
+					shadowY: 0
+				)
+			case .activeTabRow:
+				let hasShadow = (style == .tabPill)
+				return DragPreviewSurfaceAppearance(
+					fillColor: colors.activeTabFill,
+					borderColor: floatingBorder.withAlphaComponent(0),
+					borderWidth: 0,
+					shadowOpacity: hasShadow ? (isDark ? 0.24 : 0.08) : 0,
+					shadowRadius: hasShadow ? 4 : 0,
+					shadowY: hasShadow ? 1 : 0
+				)
+			case .favoriteTile(let isActive):
+				let fill: NSColor = isActive
+					? (isDark ? colors.activeTabFill : NSColor(white: 1.0, alpha: 0.96))
+					: colors.location
+				let border: NSColor = isActive
+					? (isDark ? NSColor(white: 1.0, alpha: 0.20) : NSColor(white: 0.0, alpha: 0.10))
+					: floatingBorder.withAlphaComponent(0)
+				return DragPreviewSurfaceAppearance(
+					fillColor: fill,
+					borderColor: border,
+					borderWidth: isActive ? 0.75 : 0,
+					shadowOpacity: 0,
+					shadowRadius: 0,
+					shadowY: 0
+				)
+			case .floatingCard:
+				break
+			}
+		}
+
+		let isCompactScaled = scaleContext == .compactDropZone || scaleContext == .intoFolder
+		let shadowOpacity: Double = isLifted
+			? (isDark ? (isCompactScaled ? 0.34 : 0.42) : (isCompactScaled ? 0.14 : 0.18))
+			: (isLanding ? (isDark ? 0.14 : 0.06) : (isDark ? 0.24 : 0.10))
+		let shadowRadius: CGFloat = isLifted
+			? (style == .favoriteTile ? 14 : (isCompactScaled ? 9 : 12))
+			: (isLanding ? 3 : 6)
+		let shadowY: CGFloat = isLifted ? (isCompactScaled ? 4 : 6) : (isLanding ? 1 : 2)
+		return DragPreviewSurfaceAppearance(
+			fillColor: floatingFill,
+			borderColor: floatingBorder,
+			borderWidth: borderWidth(for: style),
+			shadowOpacity: shadowOpacity,
+			shadowRadius: shadowRadius,
+			shadowY: shadowY
+		)
+	}
+
 	func beginPreview(
 		in parentWindow: NSWindow,
 		descriptor: DragPreviewItemDescriptor,
@@ -325,6 +429,7 @@ final class DragPreviewPanelController {
 			model.landingCardOffset = .zero
 			model.landingMetricsOverride = nil
 			model.landingDepth = 0
+			model.landingChrome = .floatingCard
 			model.isLifted = false
 			model.cardScale = reduceMotion ? targetScale : 0.99
 			model.cardOpacity = reduceMotion ? 0.96 : 0.92
@@ -496,6 +601,7 @@ final class DragPreviewPanelController {
 		withTransaction(seedLanding) {
 			model.landingCardOffset = currentOffset
 			model.landingAnimationDuration = duration
+			model.landingChrome = .floatingCard
 			model.isLanding = true
 		}
 
@@ -506,17 +612,36 @@ final class DragPreviewPanelController {
 			model.cardScale = targetScale
 			model.landingMetricsOverride = targetMetrics
 			model.landingDepth = targetDepth
+			model.landingChrome = target.restingChrome
 			model.isLifted = false
 			model.cardOpacity = targetCardOpacity
 		}
 
+		let defersPanelOrderOut: Bool
+		switch target.mode {
+		case .landOnItem:
+			defersPanelOrderOut = true
+		case .absorbIntoAnchor:
+			defersPanelOrderOut = false
+		}
+
 		let finishLanding: () -> Void = { [weak self] in
 			guard let self, self.dismissGeneration == generation else { return }
-			self.isLanding = false
 			let finish = self.pendingLandingCompletion
 			self.pendingLandingCompletion = nil
 			finish?()
-			self.detachAndOrderOut()
+			if defersPanelOrderOut {
+				self.attachedParentWindow?.contentView?.layoutSubtreeIfNeeded()
+				self.attachedParentWindow?.layoutIfNeeded()
+				DispatchQueue.main.async { [weak self] in
+					guard let self, self.dismissGeneration == generation else { return }
+					self.isLanding = false
+					self.detachAndOrderOut()
+				}
+			} else {
+				self.isLanding = false
+				self.detachAndOrderOut()
+			}
 		}
 
 		let frameChanged = abs(panel.frame.origin.x - targetPanelFrame.origin.x) >= 0.5
@@ -711,6 +836,7 @@ final class DragPreviewPanelController {
 			model.landingMetricsOverride = nil
 			model.landingCardOffset = .zero
 			model.landingDepth = 0
+			model.landingChrome = .floatingCard
 			model.cardOpacity = 0.0
 			model.descriptor = nil
 		}
@@ -771,7 +897,7 @@ private struct DragPreviewCardView: View {
 		let metricsTag = model.landingMetricsOverride.map {
 			"\(Int($0.width.rounded()))x\(Int($0.height.rounded()))r\(Int($0.cornerRadius.rounded()))"
 		} ?? "auto"
-		return "\(model.style)|\(model.scaleContext)|\(model.favoriteCount)|\(model.isLanding)|\(metricsTag)|\(model.landingDepth)"
+		return "\(model.style)|\(model.scaleContext)|\(model.favoriteCount)|\(model.isLanding)|\(metricsTag)|\(model.landingDepth)|\(model.landingChrome)"
 	}
 
 	private var morphAnimation: Animation? {
@@ -810,28 +936,21 @@ private struct DragPreviewCardView: View {
 		.accessibilityHidden(true)
 	}
 
-	private func fillColor(for style: SidebarDragPreviewStyle, colors: BrowserColors, theme: SpaceTheme) -> Color {
-		Color(nsColor: DragPreviewPanelController.resolvedFillColor(for: style, theme: theme, isDark: colors.isDark))
-	}
-
-	private func borderColor(for style: SidebarDragPreviewStyle, colors: BrowserColors) -> Color {
-		Color(nsColor: DragPreviewPanelController.resolvedBorderColor(for: style, isDark: colors.isDark))
-	}
-
 	@ViewBuilder
 	private func cardBody(
 		descriptor: DragPreviewItemDescriptor,
 		colors: BrowserColors,
 		box: SidebarDragPreviewMetrics
 	) -> some View {
-		let isCompactScaled = model.scaleContext == .compactDropZone || model.scaleContext == .intoFolder
-		let shadowOpacity: Double = model.isLifted
-			? (colors.isDark ? (isCompactScaled ? 0.34 : 0.42) : (isCompactScaled ? 0.14 : 0.18))
-			: (model.isLanding ? (colors.isDark ? 0.14 : 0.06) : (colors.isDark ? 0.24 : 0.10))
-		let shadowRadius: CGFloat = model.isLifted
-			? (model.style == .favoriteTile ? 14 : (isCompactScaled ? 9 : 12))
-			: (model.isLanding ? 3 : 6)
-		let shadowY: CGFloat = model.isLifted ? (isCompactScaled ? 4 : 6) : (model.isLanding ? 1 : 2)
+		let surface = DragPreviewPanelController.resolvedSurfaceAppearance(
+			style: model.style,
+			scaleContext: model.scaleContext,
+			isLifted: model.isLifted,
+			isLanding: model.isLanding,
+			landingChrome: model.landingChrome,
+			theme: descriptor.activeTheme,
+			isDark: colors.isDark
+		)
 
 		ZStack {
 			if descriptor.isFolder {
@@ -848,16 +967,21 @@ private struct DragPreviewCardView: View {
 		.frame(width: box.width, height: box.height)
 		.background(
 			RoundedRectangle(cornerRadius: box.cornerRadius, style: .continuous)
-				.fill(fillColor(for: model.style, colors: colors, theme: descriptor.activeTheme))
+				.fill(Color(nsColor: surface.fillColor))
 		)
 		.overlay(
 			RoundedRectangle(cornerRadius: box.cornerRadius, style: .continuous)
 				.strokeBorder(
-					borderColor(for: model.style, colors: colors),
-					lineWidth: DragPreviewPanelController.borderWidth(for: model.style)
+					Color(nsColor: surface.borderColor),
+					lineWidth: surface.borderWidth
 				)
 		)
-		.shadow(color: Color.black.opacity(shadowOpacity), radius: shadowRadius, x: 0, y: shadowY)
+		.shadow(
+			color: Color.black.opacity(surface.shadowOpacity),
+			radius: surface.shadowRadius,
+			x: 0,
+			y: surface.shadowY
+		)
 	}
 
 	@ViewBuilder
@@ -869,8 +993,15 @@ private struct DragPreviewCardView: View {
 	) -> some View {
 		let isFavoriteTile = style == .favoriteTile
 		let isCompact = style == .splitHalf
-		let iconTint = colors.isDark ? colors.activeTabSecondaryText : colors.tabIcon
-		let inkColor = Color(nsColor: colors.isDark ? colors.activeTabText : colors.text)
+		let usesRestingInactiveInk = model.isLanding && model.landingChrome == .transparentRow
+		let iconTint = usesRestingInactiveInk
+			? colors.tabIcon
+			: (colors.isDark ? colors.activeTabSecondaryText : colors.tabIcon)
+		let inkColor = Color(
+			nsColor: usesRestingInactiveInk
+				? colors.text
+				: (colors.isDark ? colors.activeTabText : colors.text)
+		)
 		let leadingPadding: CGFloat = isCompact
 			? 7
 			: (10 + CGFloat(max(0, model.landingDepth)) * SidebarAppearance.folderIndentWidth)

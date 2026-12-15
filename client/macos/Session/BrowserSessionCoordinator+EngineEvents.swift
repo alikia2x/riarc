@@ -173,7 +173,7 @@ extension BrowserSessionCoordinator {
 				}
 				state.liveTabStates[item.id]?.faviconRevision &+= 1
 				tabPreviewCache.remove(item.id)
-				tabMRUHistory.recordNavigation(item.id, isActive: state.activeItem?.id == item.id)
+				recordNavigationInMRU(for: item)
 			} catch {
 				reportStoreError(error, operation: "update navigation URL")
 			}
@@ -305,6 +305,10 @@ extension BrowserSessionCoordinator {
 		if event.type == RI_ZOOM_CHANGED {
 			if event.progress.isFinite && event.progress > 0 {
 				state.liveTabStates[itemID]?.zoomFactor = event.progress
+				tabPreviewCache.remove(itemID)
+				if itemID == state.activeItem?.id {
+					scheduleActiveTabThumbnailCapture()
+				}
 			}
 		}
 		if event.type == RI_FIND_RESULT, let findData = event.find_result?.pointee {
@@ -376,6 +380,7 @@ extension BrowserSessionCoordinator {
 			state.liveTabStates[itemID]?.pageThemeColor = nil
 			layout.stage.setPageThemeColor(nil, for: itemID)
 			scriptTracker.cancelRequests(forTabHandle: event.tab)
+			backgroundThumbnailCaptureRequestIDsByTab.removeValue(forKey: event.tab)
 			sdkBridge.cancelPendingCaptures(forTab: event.tab)
 			tabSleepManager.cancelProbe(for: itemID)
 			let wasIntentionalClose = state.consumeIntentionalClose(event.tab)
@@ -493,7 +498,7 @@ extension BrowserSessionCoordinator {
 			let refreshedItem = state.item(for: itemID) ?? currentItem
 			if event.type == RI_NAVIGATION_FINISHED {
 				if event.code == 0 {
-					tabMRUHistory.recordNavigation(itemID, isActive: state.activeItem?.id == itemID)
+					recordNavigationInMRU(for: refreshedItem)
 					if itemID == state.activeItem?.id {
 						scheduleActiveTabThumbnailCapture()
 					}

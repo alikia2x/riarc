@@ -1,6 +1,16 @@
 import AppKit
 import SwiftUI
 
+struct TabSwitcherPlaceholderLayout: Equatable {
+	let badgeSize: CGFloat
+	let badgeCornerRadius: CGFloat
+	let iconSize: CGFloat
+	let globeFontSize: CGFloat
+	let showsHostLabel: Bool
+	let hostHorizontalPadding: CGFloat
+	let verticalSpacing: CGFloat
+}
+
 struct TabSwitcherHUDMetrics: Equatable {
 	let panelSize: NSSize
 	let tileWidth: CGFloat
@@ -11,6 +21,44 @@ struct TabSwitcherHUDMetrics: Equatable {
 	let tileSpacing: CGFloat
 	let horizontalPadding: CGFloat
 	let verticalPadding: CGFloat
+
+	func tileFrame(at index: Int, in panelFrame: NSRect) -> NSRect {
+		let x = panelFrame.minX + horizontalPadding + CGFloat(index) * (tileWidth + tileSpacing)
+		let y = panelFrame.minY + verticalPadding
+		return NSRect(x: x, y: y, width: tileWidth, height: tileHeight)
+	}
+
+	func tileIndex(at point: NSPoint, itemCount: Int, in panelFrame: NSRect) -> Int? {
+		guard itemCount > 0, panelFrame.contains(point) else { return nil }
+		for index in 0..<itemCount {
+			if tileFrame(at: index, in: panelFrame).contains(point) {
+				return index
+			}
+		}
+		return nil
+	}
+
+	static func placeholderLayout(for paneSize: CGSize) -> TabSwitcherPlaceholderLayout {
+		let minDim = max(1, min(paneSize.width, paneSize.height))
+		let maxSafeBadge = max(12, minDim - 8)
+		let scaledBadge = min(34, max(16, (minDim * 0.48).rounded()))
+		let badgeSize = min(scaledBadge, maxSafeBadge)
+		let iconSize = min(20, max(8, (badgeSize * 0.60).rounded()))
+		let globeFontSize = min(15, max(8, (badgeSize * 0.44).rounded()))
+		let badgeCornerRadius = max(3, (badgeSize * 0.24).rounded())
+		let showsHostLabel = paneSize.width >= 68 && paneSize.height >= 62
+		let hostHorizontalPadding: CGFloat = paneSize.width >= 100 ? 10 : 4
+		let verticalSpacing: CGFloat = paneSize.height >= 80 ? 6 : 3
+		return TabSwitcherPlaceholderLayout(
+			badgeSize: badgeSize,
+			badgeCornerRadius: badgeCornerRadius,
+			iconSize: iconSize,
+			globeFontSize: globeFontSize,
+			showsHostLabel: showsHostLabel,
+			hostHorizontalPadding: hostHorizontalPadding,
+			verticalSpacing: verticalSpacing
+		)
+	}
 
 	static func compute(itemCount: Int, containerWidth: CGFloat) -> TabSwitcherHUDMetrics {
 		let count = max(1, min(itemCount, TabSwitcherController.maxVisibleItems))
@@ -83,14 +131,8 @@ final class TabSwitcherHUDViewModel: ObservableObject {
 	}
 
 	var isDarkSurface: Bool {
-		switch theme.appearance?.lowercased() {
-		case "dark":
-			return true
-		case "light":
-			return false
-		default:
-			return colors.isDark
-		}
+		let appearance = NSAppearance(named: colors.isDark ? .darkAqua : .aqua)
+		return BrowserAppearance.usesLightBezelInk(for: theme, effectiveAppearance: appearance)
 	}
 
 	var surfaceTintColor: Color {
@@ -176,6 +218,7 @@ final class TabSwitcherHUDView: NSView {
 	private let panel = NSView()
 	private let glass = NSVisualEffectView()
 	private let content: NSHostingView<TabSwitcherHUDContent>
+	private var trackingArea: NSTrackingArea?
 
 	private(set) var panelFrame: NSRect = .zero
 
@@ -215,11 +258,26 @@ final class TabSwitcherHUDView: NSView {
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+	func recordKeyboardSelectionChange() {
+		model.recordKeyboardSelectionChange()
+	}
+
+	func tileFrame(at index: Int) -> NSRect? {
+		guard !isHidden, model.items.indices.contains(index), panelFrame != .zero else { return nil }
+		return model.metrics.tileFrame(at: index, in: panelFrame)
+	}
+
+	func tileIndex(at localPoint: NSPoint) -> Int? {
+		guard !isHidden, panelFrame != .zero else { return nil }
+		return model.metrics.tileIndex(at: localPoint, itemCount: model.items.count, in: panelFrame)
+	}
+
 	func update(items: [TabSwitcherItem], selectedIndex: Int, theme: SpaceTheme, visible: Bool) {
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
 		defer { CATransaction.commit() }
 
+		let wasHidden = isHidden
 		model.theme = theme
 		updateGlassAppearance()
 
@@ -232,19 +290,22 @@ final class TabSwitcherHUDView: NSView {
 			}
 			model.selectedIndex = 0
 			panelFrame = .zero
+			if !wasHidden {
+				updateTrackingAreas()
+			}
 			return
 		}
 
 		let clampedIndex = min(max(0, selectedIndex), items.count - 1)
-		let didChangeItemsOrSelection = (model.items != items || model.selectedIndex != clampedIndex || isHidden)
 		model.items = items
 		model.selectedIndex = clampedIndex
-		if didChangeItemsOrSelection {
-			model.recordKeyboardSelectionChange()
-		}
 		isHidden = false
 		needsLayout = true
 		layoutSubtreeIfNeeded()
+		if wasHidden {
+			window?.acceptsMouseMovedEvents = true
+			updateTrackingAreas()
+		}
 	}
 
 	func applyTheme(_ theme: SpaceTheme) {
@@ -266,11 +327,12 @@ final class TabSwitcherHUDView: NSView {
 	}
 
 	private func updateGlassAppearance() {
+		let isDark = model.isDarkSurface
 		let targetAppearance = BrowserAppearance.visualEffectAppearance(for: model.theme)
+			?? NSAppearance(named: isDark ? .darkAqua : .aqua)
 		if glass.appearance?.name != targetAppearance?.name {
 			glass.appearance = targetAppearance
 		}
-		let isDark = model.isDarkSurface
 		panel.layer?.shadowColor = NSColor.black.cgColor
 		panel.layer?.shadowOpacity = isDark ? 0.50 : 0.22
 		panel.layer?.shadowRadius = 28
@@ -312,20 +374,58 @@ final class TabSwitcherHUDView: NSView {
 		content.frame = panelFrame
 	}
 
+	override func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		window?.acceptsMouseMovedEvents = true
+		updateTrackingAreas()
+	}
+
+	override func updateTrackingAreas() {
+		super.updateTrackingAreas()
+		if let trackingArea {
+			removeTrackingArea(trackingArea)
+			self.trackingArea = nil
+		}
+		guard !isHidden else { return }
+		let area = NSTrackingArea(
+			rect: bounds,
+			options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+			owner: self,
+			userInfo: nil
+		)
+		addTrackingArea(area)
+		trackingArea = area
+	}
+
 	override func hitTest(_ point: NSPoint) -> NSView? {
 		guard !isHidden else { return nil }
 		let localPoint = convert(point, from: superview)
-		if !panelFrame.contains(localPoint) {
-			return self
-		}
-		return super.hitTest(point)
+		return bounds.contains(localPoint) ? self : nil
 	}
 
 	override func mouseDown(with event: NSEvent) {
+		guard !isHidden else { return }
 		let localPoint = convert(event.locationInWindow, from: nil)
-		if !panelFrame.contains(localPoint) {
+		if let index = tileIndex(at: localPoint) {
+			onSelectTile?(index)
+		} else if !panelFrame.contains(localPoint) {
 			onOutsideClick?()
 		}
+	}
+
+	override func mouseEntered(with event: NSEvent) {
+		handlePointerMoved(locationInWindow: event.locationInWindow)
+	}
+
+	override func mouseMoved(with event: NSEvent) {
+		handlePointerMoved(locationInWindow: event.locationInWindow)
+	}
+
+	func handlePointerMoved(locationInWindow: NSPoint) {
+		guard !isHidden else { return }
+		let localPoint = convert(locationInWindow, from: nil)
+		guard let index = tileIndex(at: localPoint) else { return }
+		model.handlePointerHover(at: index)
 	}
 
 	private static let panelMask: NSImage = {
@@ -356,9 +456,7 @@ private struct TabSwitcherHUDContent: View {
 					item: item,
 					isSelected: index == model.selectedIndex,
 					model: model,
-					metrics: metrics,
-					onHover: { model.handlePointerHover(at: index) },
-					onSelect: { model.onSelectTile?(index) }
+					metrics: metrics
 				)
 			}
 		}
@@ -376,8 +474,6 @@ private struct TabSwitcherTileView: View {
 	let isSelected: Bool
 	@ObservedObject var model: TabSwitcherHUDViewModel
 	let metrics: TabSwitcherHUDMetrics
-	let onHover: () -> Void
-	let onSelect: () -> Void
 
 	var body: some View {
 		let tileShape = RoundedRectangle(cornerRadius: TabSwitcherHUDView.tileCornerRadius, style: .continuous)
@@ -406,14 +502,6 @@ private struct TabSwitcherTileView: View {
 			tileShape.fill(isSelected ? model.selectionFillColor : Color.clear)
 		)
 		.contentShape(tileShape)
-		.onHover { hovering in
-			if hovering {
-				onHover()
-			}
-		}
-		.onTapGesture {
-			onSelect()
-		}
 	}
 
 	private var displayTitle: String {
@@ -480,7 +568,8 @@ private struct TabSwitcherThumbnailView: View {
 					favicon: item.favicon,
 					urlString: item.urlString,
 					pageThemeColor: item.pageThemeColor,
-					isSleeping: item.isSleeping
+					isSleeping: item.isSleeping,
+					paneSize: size
 				)
 			}
 		}
@@ -503,8 +592,11 @@ private struct TabSwitcherThumbnailView: View {
 	@ViewBuilder
 	private var splitPreviewContent: some View {
 		let panes = Array(item.splitPanes.prefix(3))
+		let count = max(1, panes.count)
 		let dividerColor = isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.12)
 		if item.splitOrientation == .vertical {
+			let paneHeight = max(1, (size.height - CGFloat(max(0, count - 1))) / CGFloat(count))
+			let paneSize = CGSize(width: size.width, height: paneHeight)
 			VStack(spacing: 1) {
 				ForEach(panes, id: \.itemID) { pane in
 					singlePaneContent(
@@ -512,12 +604,15 @@ private struct TabSwitcherThumbnailView: View {
 						favicon: pane.favicon,
 						urlString: pane.urlString,
 						pageThemeColor: pane.pageThemeColor,
-						isSleeping: false
+						isSleeping: false,
+						paneSize: paneSize
 					)
 				}
 			}
 			.background(dividerColor)
 		} else {
+			let paneWidth = max(1, (size.width - CGFloat(max(0, count - 1))) / CGFloat(count))
+			let paneSize = CGSize(width: paneWidth, height: size.height)
 			HStack(spacing: 1) {
 				ForEach(panes, id: \.itemID) { pane in
 					singlePaneContent(
@@ -525,7 +620,8 @@ private struct TabSwitcherThumbnailView: View {
 						favicon: pane.favicon,
 						urlString: pane.urlString,
 						pageThemeColor: pane.pageThemeColor,
-						isSleeping: false
+						isSleeping: false,
+						paneSize: paneSize
 					)
 				}
 			}
@@ -539,7 +635,8 @@ private struct TabSwitcherThumbnailView: View {
 		favicon: NSImage?,
 		urlString: String,
 		pageThemeColor: NSColor?,
-		isSleeping: Bool
+		isSleeping: Bool,
+		paneSize: CGSize
 	) -> some View {
 		if let thumbnail {
 			Image(nsImage: thumbnail)
@@ -553,7 +650,8 @@ private struct TabSwitcherThumbnailView: View {
 				favicon: favicon,
 				urlString: urlString,
 				pageThemeColor: pageThemeColor,
-				isSleeping: isSleeping
+				isSleeping: isSleeping,
+				paneSize: paneSize
 			)
 		}
 	}
@@ -562,7 +660,8 @@ private struct TabSwitcherThumbnailView: View {
 		favicon: NSImage?,
 		urlString: String,
 		pageThemeColor: NSColor?,
-		isSleeping: Bool
+		isSleeping: Bool,
+		paneSize: CGSize
 	) -> some View {
 		let cardFill: Color = {
 			if let pageThemeColor {
@@ -592,37 +691,40 @@ private struct TabSwitcherThumbnailView: View {
 			return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
 		}()
 
+		let layout = TabSwitcherHUDMetrics.placeholderLayout(for: paneSize)
+
 		return ZStack {
 			cardFill
-			VStack(spacing: 6) {
+			VStack(spacing: layout.verticalSpacing) {
 				ZStack {
-					RoundedRectangle(cornerRadius: 8, style: .continuous)
+					RoundedRectangle(cornerRadius: layout.badgeCornerRadius, style: .continuous)
 						.fill(isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.045))
-						.frame(width: 34, height: 34)
+						.frame(width: layout.badgeSize, height: layout.badgeSize)
 					if let favicon {
 						Image(nsImage: favicon)
 							.resizable()
 							.interpolation(.high)
 							.aspectRatio(contentMode: .fit)
-							.frame(width: 20, height: 20)
-							.clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+							.frame(width: layout.iconSize, height: layout.iconSize)
+							.clipShape(RoundedRectangle(cornerRadius: max(2, layout.badgeCornerRadius * 0.5), style: .continuous))
 							.opacity(isSleeping ? 0.65 : 1.0)
 					} else {
 						Image(systemName: "globe")
-							.font(.system(size: 15, weight: .regular))
+							.font(.system(size: layout.globeFontSize, weight: .regular))
 							.foregroundColor(isDark ? Color.white.opacity(0.45) : Color.black.opacity(0.35))
 					}
 				}
-				if let hostText {
+				if layout.showsHostLabel, let hostText {
 					Text(hostText)
 						.font(.system(size: 10, weight: .medium))
 						.foregroundColor(isDark ? Color.white.opacity(0.48) : Color.black.opacity(0.42))
 						.lineLimit(1)
 						.truncationMode(.middle)
-						.padding(.horizontal, 10)
+						.padding(.horizontal, layout.hostHorizontalPadding)
 				}
 			}
 		}
 		.frame(maxWidth: .infinity, maxHeight: .infinity)
+		.clipped()
 	}
 }

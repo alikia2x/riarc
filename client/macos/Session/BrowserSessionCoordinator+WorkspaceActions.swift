@@ -53,6 +53,9 @@ extension BrowserSessionCoordinator {
 			tabMRUHistory.remove(item.id)
 			tabPreviewCache.remove(item.id)
 		}
+		for space in state.snapshot.spaces where space.profileID == profileID {
+			tabMRUHistory.removeSpace(space.id)
+		}
 		cancelTabSwitcher()
 		var profileDownloadIDs = Set(state.snapshot.downloads.filter { $0.profileID == profileID }.map(\.id))
 		for (recordID, trackedProfileID) in state.downloadProfileIDsByRecordID where trackedProfileID == profileID {
@@ -230,7 +233,7 @@ extension BrowserSessionCoordinator {
 			activateSpaceContext(nextSpace)
 		}
 		if let activeInNextSpace = state.space(for: spaceID)?.activeItemID {
-			tabMRUHistory.recordActivation(activeInNextSpace)
+			tabMRUHistory.recordActivation(activeInNextSpace, in: spaceID)
 		}
 		refresh()
 	}
@@ -335,6 +338,7 @@ extension BrowserSessionCoordinator {
 			tabMRUHistory.remove(item.id)
 			tabPreviewCache.remove(item.id)
 		}
+		tabMRUHistory.removeSpace(spaceID)
 		cancelTabSwitcher()
 		try store.deleteSpace(id: spaceID)
 		try reloadSnapshot(refreshing: [.archives])
@@ -459,7 +463,7 @@ extension BrowserSessionCoordinator {
 			}
 			state.updateSpaceInMemory(targetSpace.id) { $0.activeItemID = item.id }
 			state.updateItemInMemory(item.id) { $0.lastActiveAt = activeTimestamp }
-			tabMRUHistory.recordActivation(item.id)
+			tabMRUHistory.recordActivation(item.id, in: targetSpace.id)
 		} catch {
 			rollbackEngineAttachment(
 				detachedHandle: readyLiveHandle,
@@ -688,7 +692,7 @@ extension BrowserSessionCoordinator {
 				try store.setActiveItem(spaceID: space.id, itemID: nextLive?.id)
 				state.updateSpaceInMemory(space.id) { $0.activeItemID = nextLive?.id }
 				if let nextLive {
-					tabMRUHistory.recordActivation(nextLive.id)
+					tabMRUHistory.recordActivation(nextLive.id, in: space.id)
 				}
 				if space.id == activeSpaceID {
 					if let nextLive {
@@ -711,7 +715,7 @@ extension BrowserSessionCoordinator {
 				try store.setActiveItem(spaceID: space.id, itemID: nextLive?.id)
 				state.updateSpaceInMemory(space.id) { $0.activeItemID = nextLive?.id }
 				if let nextLive {
-					tabMRUHistory.recordActivation(nextLive.id)
+					tabMRUHistory.recordActivation(nextLive.id, in: space.id)
 					if state.isProfileReady(nextLive.profileID) {
 						syncStageForActiveSelection()
 					} else {
@@ -800,7 +804,7 @@ extension BrowserSessionCoordinator {
 				try store.setActiveItem(spaceID: space.id, itemID: nextItem?.id)
 				state.updateSpaceInMemory(space.id) { $0.activeItemID = nextItem?.id }
 				if let nextItem {
-					tabMRUHistory.recordActivation(nextItem.id)
+					tabMRUHistory.recordActivation(nextItem.id, in: space.id)
 				}
 				if state.activeSpace?.id == spaceID {
 					if let nextItem {
@@ -1074,6 +1078,11 @@ extension BrowserSessionCoordinator {
 				recoveryMonitor.clearState(for: movedID)
 				state.pendingScrollRestore.removeValue(forKey: movedID)
 				tabExemptions.removeValue(forKey: movedID)
+				tabMRUHistory.remove(movedID)
+				tabPreviewCache.remove(movedID)
+			}
+			if tabSwitcherController.isActive {
+				cancelTabSwitcher()
 			}
 		}
 
@@ -1106,6 +1115,7 @@ extension BrowserSessionCoordinator {
 		   (section == .favorite || spaceID == currentSpace.id) {
 			try store.setActiveItem(spaceID: currentSpace.id, itemID: item.id)
 			state.updateSpaceInMemory(currentSpace.id) { $0.activeItemID = item.id }
+			tabMRUHistory.recordActivation(item.id, in: currentSpace.id)
 		}
 		reconcileAttachmentAfterMove()
 		var recordedMoveEntry: WorkspaceUndoEntry?
@@ -1175,9 +1185,14 @@ extension BrowserSessionCoordinator {
 			closeLiveHandleOnly(for: id)
 			state.faviconImagesByItemID.removeValue(forKey: id)
 			tabExemptions.removeValue(forKey: id)
+			tabMRUHistory.remove(id)
+			tabPreviewCache.remove(id)
 			if let item = state.item(for: id), item.section == .today, item.kind == .tab {
 				todayDescendants.append(item)
 			}
+		}
+		if tabSwitcherController.isActive {
+			cancelTabSwitcher()
 		}
 		clearDownloadTabAssociations(forItemIDs: subtreeSet)
 
@@ -1194,6 +1209,7 @@ extension BrowserSessionCoordinator {
 				if let nextLive {
 					try store.setActiveItem(spaceID: space.id, itemID: nextLive.id)
 					state.updateSpaceInMemory(space.id) { $0.activeItemID = nextLive.id }
+					tabMRUHistory.recordActivation(nextLive.id, in: space.id)
 					if state.isProfileReady(nextLive.profileID) {
 						instantiateAndAttach(nextLive)
 					} else {
@@ -1513,6 +1529,7 @@ extension BrowserSessionCoordinator {
 				try store.setActiveItem(spaceID: currentSpace.id, itemID: nextLive?.id)
 				state.updateSpaceInMemory(currentSpace.id) { $0.activeItemID = nextLive?.id }
 				if let nextLive {
+					tabMRUHistory.recordActivation(nextLive.id, in: currentSpace.id)
 					if state.isProfileReady(nextLive.profileID) {
 						syncStageForActiveSelection()
 					} else {
@@ -1778,6 +1795,7 @@ extension BrowserSessionCoordinator {
 				do {
 					try store.setActiveItem(spaceID: targetSpace.id, itemID: item.id)
 					state.updateSpaceInMemory(targetSpace.id) { $0.activeItemID = item.id }
+					tabMRUHistory.recordActivation(item.id, in: targetSpace.id)
 				} catch {
 					reportStoreError(error, operation: "set background space active item")
 				}
@@ -2491,6 +2509,11 @@ extension BrowserSessionCoordinator {
 				recoveryMonitor.clearState(for: movedID)
 				state.pendingScrollRestore.removeValue(forKey: movedID)
 				tabExemptions.removeValue(forKey: movedID)
+				tabMRUHistory.remove(movedID)
+				tabPreviewCache.remove(movedID)
+			}
+			if tabSwitcherController.isActive {
+				cancelTabSwitcher()
 			}
 		}
 		var resolvedParentID: UUID?
@@ -2522,6 +2545,7 @@ extension BrowserSessionCoordinator {
 			   (destination.section == .favorite || destination.spaceID == currentSpace.id) {
 				try store.setActiveItem(spaceID: currentSpace.id, itemID: itemID)
 				state.updateSpaceInMemory(currentSpace.id) { $0.activeItemID = itemID }
+				tabMRUHistory.recordActivation(itemID, in: currentSpace.id)
 			}
 			reconcileAttachmentAfterMove()
 			if restoreSplitContext != nil {
@@ -2672,7 +2696,7 @@ extension BrowserSessionCoordinator {
 				if let remainingLive {
 					try store.setActiveItem(spaceID: spaceID, itemID: remainingLive.id)
 					state.updateSpaceInMemory(spaceID) { $0.activeItemID = remainingLive.id }
-					tabMRUHistory.recordActivation(remainingLive.id)
+					tabMRUHistory.recordActivation(remainingLive.id, in: spaceID)
 					if state.activeSpace?.id == spaceID {
 						if state.isProfileReady(remainingLive.profileID) {
 							syncStageForActiveSelection()
@@ -2981,6 +3005,7 @@ extension BrowserSessionCoordinator {
 		}
 
 		scriptTracker.cancelRequests(forTabHandle: handle)
+		backgroundThumbnailCaptureRequestIDsByTab.removeValue(forKey: handle)
 		sdkBridge.cancelPendingCaptures(forTab: handle)
 		cleanupDevToolsForClosedTab(handle, itemID: itemID)
 		state.tabHandles.removeValue(forKey: itemID)
