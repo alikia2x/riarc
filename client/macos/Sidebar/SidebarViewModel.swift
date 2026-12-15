@@ -496,6 +496,7 @@ struct SidebarSpaceSlideTransition {
 	let direction: SidebarSpaceSlideDirection
 	let profileChanged: Bool
 	let outgoingModel: SidebarViewModel
+	let outgoingScrollOffsetY: CGFloat
 }
 
 enum SidebarDropTarget: Equatable {
@@ -637,11 +638,12 @@ final class SidebarViewModel: ObservableObject {
 	let isFrozenSnapshot: Bool
 	private(set) var draggedItemSourceSpaceID: UUID?
 	private(set) var lastDragDidCommit = false
+	static let defaultSpaceSlideDuration: TimeInterval = 0.30
 	var favoritesZoneCollapseDelay: TimeInterval = 0.18
 	var libraryHoverDismissDelay: TimeInterval = 0.16
 	var spaceSpringLoadDelay: TimeInterval = 0.20
 	var spaceSwitcherExitGraceDelay: TimeInterval = 0.04
-	var spaceSlideDuration: TimeInterval = 0.20
+	var spaceSlideDuration: TimeInterval = defaultSpaceSlideDuration
 	private var dragToken: UUID?
 	private var draggedItemKind: SidebarItemKind?
 	private var draggedItemSection: SidebarSection?
@@ -669,9 +671,13 @@ final class SidebarViewModel: ObservableObject {
 		self.isFrozenSnapshot = false
 	}
 
-	init(frozenSnapshot: SidebarSnapshot) {
-		self.snapshot = frozenSnapshot
+	init(frozenSnapshot: SidebarSnapshot, scrollOffsetY: CGFloat = 0) {
+		var frozen = frozenSnapshot
+		frozen.animated = false
+		self.snapshot = frozen
 		self.isFrozenSnapshot = true
+		self.tabListScrollOffsetY = max(0, scrollOffsetY)
+		rebuildMenuCaches(for: frozen)
 	}
 
 	deinit {
@@ -695,6 +701,10 @@ final class SidebarViewModel: ObservableObject {
 
 	var visibleTodayNodes: [SidebarTreeNode] {
 		Self.flattenVisible(todayNodes)
+	}
+
+	var isSpaceSlideActive: Bool {
+		activeSpaceSlide != nil
 	}
 
 	var currentDragToken: UUID? {
@@ -968,6 +978,7 @@ final class SidebarViewModel: ObservableObject {
 		let previousDownloadsToken = self.snapshot.downloadsPresentationToken
 		let previousLibraryToken = self.snapshot.libraryPresentationToken
 		let previousSpaceID = self.snapshot.activeSpaceID
+		let previousScrollOffsetY = self.tabListScrollOffsetY
 		let previousProfileID = self.snapshot.activeProfile?.id ?? self.snapshot.activeSpace?.profileID
 		let nextProfileID = snapshot.activeProfile?.id ?? snapshot.activeSpace?.profileID
 
@@ -997,6 +1008,7 @@ final class SidebarViewModel: ObservableObject {
 				&& !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
 				beginSpaceSlideTransition(
 					previousSnapshot: previousSnapshot,
+					previousScrollOffsetY: previousScrollOffsetY,
 					direction: resolvedSlideDirection,
 					profileChanged: profileChanged
 				)
@@ -1053,8 +1065,13 @@ final class SidebarViewModel: ObservableObject {
 		}
 	}
 
+	static func spaceSlideFallbackClearDelay(for duration: TimeInterval) -> TimeInterval {
+		max(0.08, max(0.05, duration) * 2.4 + 0.06)
+	}
+
 	private func beginSpaceSlideTransition(
 		previousSnapshot: SidebarSnapshot,
+		previousScrollOffsetY: CGFloat,
 		direction: SidebarSpaceSlideDirection,
 		profileChanged: Bool
 	) {
@@ -1062,21 +1079,30 @@ final class SidebarViewModel: ObservableObject {
 		spaceSlideClearTimer = nil
 		spaceSlideGeneration &+= 1
 		let token = spaceSlideGeneration
-		let outgoingModel = SidebarViewModel(frozenSnapshot: previousSnapshot)
+		let outgoingModel = SidebarViewModel(
+			frozenSnapshot: previousSnapshot,
+			scrollOffsetY: previousScrollOffsetY
+		)
 		activeSpaceSlide = SidebarSpaceSlideTransition(
 			token: token,
 			direction: direction,
 			profileChanged: profileChanged,
-			outgoingModel: outgoingModel
+			outgoingModel: outgoingModel,
+			outgoingScrollOffsetY: max(0, previousScrollOffsetY)
 		)
-		let clearDelay = max(0.05, spaceSlideDuration + 0.04)
-		let timer = Timer(timeInterval: clearDelay, repeats: false) { [weak self] _ in
-			guard let self, self.spaceSlideGeneration == token else { return }
-			self.spaceSlideClearTimer = nil
-			self.activeSpaceSlide = nil
+		let fallbackDelay = Self.spaceSlideFallbackClearDelay(for: spaceSlideDuration)
+		let timer = Timer(timeInterval: fallbackDelay, repeats: false) { [weak self] _ in
+			self?.completeSpaceSlide(token: token)
 		}
 		RunLoop.main.add(timer, forMode: .common)
 		spaceSlideClearTimer = timer
+	}
+
+	func completeSpaceSlide(token: UInt64) {
+		guard activeSpaceSlide?.token == token else { return }
+		spaceSlideClearTimer?.invalidate()
+		spaceSlideClearTimer = nil
+		activeSpaceSlide = nil
 	}
 
 	func clearActiveSpaceSlide() {

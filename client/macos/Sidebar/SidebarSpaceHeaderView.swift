@@ -156,6 +156,7 @@ struct SidebarSpaceHeaderView: View {
 							.foregroundColor(Color(nsColor: isSpaceHeaderDropTarget ? colors.text : colors.secondaryText))
 							.lineLimit(1)
 							.truncationMode(.tail)
+							.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isSpaceHeaderDropTarget)
 					}
 
 					Spacer(minLength: 4)
@@ -175,7 +176,6 @@ struct SidebarSpaceHeaderView: View {
 						)
 						.frame(width: 24, height: 22)
 						.onHover { ellipsisHovered = $0 }
-						.transition(.opacity)
 					}
 				}
 				.padding(.horizontal, 16)
@@ -202,8 +202,6 @@ struct SidebarSpaceHeaderView: View {
 					}
 				}
 				.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarSpaceHeaderDropDelegate(model: model))
-				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: shouldShowEllipsis)
-				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isSpaceHeaderDropTarget)
 				.contextMenu {
 					SidebarSpaceMenuContent(
 						spaceID: space.id,

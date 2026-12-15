@@ -138,72 +138,105 @@ struct SidebarTabListView: View {
 		SidebarAppearance.adaptiveColors(for: activeTheme, systemColorScheme: colorScheme)
 	}
 
+	private var allowsListAnimation: Bool {
+		!reduceMotion
+			&& !model.isFrozenSnapshot
+			&& !model.isSpaceSlideActive
+			&& model.snapshot.animated
+	}
+
+	static func listSpringAnimation() -> Animation {
+		if #available(macOS 14.0, *) {
+			return .spring(duration: 0.28, bounce: 0.0)
+		}
+		return .spring(response: 0.28, dampingFraction: 1.0)
+	}
+
+	static func splitPreviewSpringAnimation() -> Animation {
+		if #available(macOS 14.0, *) {
+			return .spring(duration: 0.22, bounce: 0.0)
+		}
+		return .spring(response: 0.22, dampingFraction: 1.0)
+	}
+
 	var body: some View {
 		GeometryReader { geometry in
 			let rowWidth = max(1, geometry.size.width - 12)
-			ScrollView(.vertical) {
-				VStack(spacing: 0) {
-					if !model.snapshot.isPinnedSectionCollapsed && (!model.snapshot.pinnedNodes.isEmpty || model.hasActiveDrag) {
-						ForEach(SidebarListEntry.group(model.snapshot.pinnedNodes)) { entry in
-							SidebarListEntryView(entry: entry, model: model, rowWidth: rowWidth)
-								.transition(.opacity.combined(with: .scale(scale: 0.97)))
-						}
-					}
-
-					if SidebarViewModel.shouldShowDivider(
-						pinnedNodes: model.snapshot.pinnedNodes,
-						todayNodes: model.snapshot.todayNodes,
-						hasActiveDrag: model.hasActiveDrag
-					) {
-						SidebarSectionDividerRow(model: model, colors: colors, theme: activeTheme)
-							.transition(.opacity)
-					}
-
-					SidebarNewTabRowView(model: model, colors: colors)
-
-					ForEach(SidebarListEntry.group(model.todayNodes)) { entry in
-						SidebarListEntryView(entry: entry, model: model, rowWidth: rowWidth)
-							.transition(.opacity.combined(with: .scale(scale: 0.96)))
-					}
-
-					Color.clear
-						.frame(height: max(40, geometry.size.height - estimatedRowsHeight))
-						.padding(.horizontal, 6)
-						.contentShape(Rectangle())
-						.onDrop(
-							of: [SidebarViewModel.dragType],
-							delegate: SidebarSectionEndDropDelegate(
-								model: model,
-								target: .endOfSection(.today, parentFolderID: nil)
-							)
+			if model.isFrozenSnapshot {
+				tabListContent(rowWidth: rowWidth, viewportHeight: geometry.size.height)
+					.offset(y: -model.tabListScrollOffsetY)
+					.frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
+					.clipped()
+			} else {
+				ScrollView(.vertical) {
+					tabListContent(rowWidth: rowWidth, viewportHeight: geometry.size.height)
+						.background(
+							GeometryReader { contentProxy in
+								Color.clear.preference(
+									key: SidebarTabListContentOriginPreferenceKey.self,
+									value: contentProxy.frame(in: .named("sidebar-tab-list-scroll")).minY
+								)
+							}
 						)
-						.overlay(
-							SidebarInsertionMarker(
-								visible: model.dropTarget == .end
-									|| model.dropTarget == .endOfSection(.today, parentFolderID: nil),
-								colors: colors,
-								theme: activeTheme
-							)
-							.padding(.horizontal, 6)
-							.offset(y: -3.25),
-							alignment: .top
+						.animation(
+							allowsListAnimation ? Self.listSpringAnimation() : nil,
+							value: model.visiblePinnedNodes.map(\.id) + model.visibleTodayNodes.map(\.id)
 						)
 				}
-				.background(
-					GeometryReader { contentProxy in
-						Color.clear.preference(
-							key: SidebarTabListContentOriginPreferenceKey.self,
-							value: contentProxy.frame(in: .named("sidebar-tab-list-scroll")).minY
-						)
-					}
-				)
-				.animation(
-					reduceMotion || !model.snapshot.animated ? nil : .spring(response: 0.28, dampingFraction: 0.86),
-					value: model.visiblePinnedNodes.map(\.id) + model.visibleTodayNodes.map(\.id)
-				)
+				.coordinateSpace(name: "sidebar-tab-list-scroll")
+				.focusable(false)
 			}
-			.coordinateSpace(name: "sidebar-tab-list-scroll")
-			.focusable(false)
+		}
+	}
+
+	@ViewBuilder
+	private func tabListContent(rowWidth: CGFloat, viewportHeight: CGFloat) -> some View {
+		VStack(spacing: 0) {
+			if !model.snapshot.isPinnedSectionCollapsed && (!model.snapshot.pinnedNodes.isEmpty || model.hasActiveDrag) {
+				ForEach(SidebarListEntry.group(model.snapshot.pinnedNodes)) { entry in
+					SidebarListEntryView(entry: entry, model: model, rowWidth: rowWidth)
+						.transition(.opacity)
+				}
+			}
+
+			if SidebarViewModel.shouldShowDivider(
+				pinnedNodes: model.snapshot.pinnedNodes,
+				todayNodes: model.snapshot.todayNodes,
+				hasActiveDrag: model.hasActiveDrag
+			) {
+				SidebarSectionDividerRow(model: model, colors: colors, theme: activeTheme)
+					.transition(.opacity)
+			}
+
+			SidebarNewTabRowView(model: model, colors: colors)
+
+			ForEach(SidebarListEntry.group(model.todayNodes)) { entry in
+				SidebarListEntryView(entry: entry, model: model, rowWidth: rowWidth)
+					.transition(.opacity)
+			}
+
+			Color.clear
+				.frame(height: max(40, viewportHeight - estimatedRowsHeight))
+				.padding(.horizontal, 6)
+				.contentShape(Rectangle())
+				.onDrop(
+					of: [SidebarViewModel.dragType],
+					delegate: SidebarSectionEndDropDelegate(
+						model: model,
+						target: .endOfSection(.today, parentFolderID: nil)
+					)
+				)
+				.overlay(
+					SidebarInsertionMarker(
+						visible: model.dropTarget == .end
+							|| model.dropTarget == .endOfSection(.today, parentFolderID: nil),
+						colors: colors,
+						theme: activeTheme
+					)
+					.padding(.horizontal, 6)
+					.offset(y: -3.25),
+					alignment: .top
+				)
 		}
 	}
 
@@ -285,7 +318,7 @@ private struct SidebarTreeNodeView: View {
 				ForEach(SidebarListEntry.group(node.children)) { childEntry in
 					SidebarListEntryView(entry: childEntry, model: model, rowWidth: rowWidth)
 						.opacity(isAncestorDragged ? 0.42 : 1.0)
-						.transition(.opacity.combined(with: .scale(scale: 0.97)))
+						.transition(.opacity)
 				}
 			}
 		} else {
@@ -366,6 +399,10 @@ struct SidebarTabRowView: View {
 
 	private var isSplitDropTarget: Bool {
 		model.dropTarget == .splitWith(node.id)
+	}
+
+	private var allowsSplitPreviewAnimation: Bool {
+		!reduceMotion && !model.isFrozenSnapshot && !model.isSpaceSlideActive && model.hasActiveDrag
 	}
 
 	private var isPinned: Bool {
@@ -608,6 +645,7 @@ struct SidebarTabRowView: View {
 				}
 			}
 			.opacity(isDraggedSource ? 0.30 : 1.0)
+			.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isDraggedSource)
 			.padding(.leading, isSplitDropTarget ? 7 : (10 + CGFloat(node.depth) * SidebarAppearance.folderIndentWidth))
 			.padding(.trailing, isSplitDropTarget ? 7 : (showsTrailingActionButton ? 6 : 12))
 			.frame(maxWidth: .infinity)
@@ -639,7 +677,7 @@ struct SidebarTabRowView: View {
 
 				SidebarSplitPreviewSegmentView(colors: colors)
 					.frame(height: rowHeight - 4)
-					.transition(.move(edge: .trailing).combined(with: .opacity))
+					.transition(.opacity)
 			}
 
 			if showsTrailingActionButton {
@@ -658,7 +696,6 @@ struct SidebarTabRowView: View {
 								model.closeItem(id: node.id)
 							}
 							.padding(.trailing, 6)
-							.transition(.opacity)
 						} else {
 							SidebarIconButton(
 								symbol: "xmark",
@@ -672,7 +709,6 @@ struct SidebarTabRowView: View {
 								model.removePinnedItem(node.id)
 							}
 							.padding(.trailing, 6)
-							.transition(.opacity)
 						}
 					} else {
 						SidebarIconButton(
@@ -687,7 +723,6 @@ struct SidebarTabRowView: View {
 							model.closeItem(id: node.id)
 						}
 						.padding(.trailing, 6)
-						.transition(.opacity)
 					}
 				}
 				.background(SidebarNoDragRegion())
@@ -702,6 +737,9 @@ struct SidebarTabRowView: View {
 						? SidebarAppearance.splitDropContainerFill(colors: colors)
 						: Color(nsColor: fill)
 				)
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isHighlightedActive)
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isDraggedSource)
 		)
 		.overlay(
 			Group {
@@ -743,13 +781,12 @@ struct SidebarTabRowView: View {
 			isHovered: hovered && !trailingButtonHovered,
 			enabled: !isRenaming && !model.hasActiveDrag && !isSplitDropTarget && !isDraggedSource
 		)
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isDraggedSource)
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showsPinnedRenameHint)
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showsDeveloperModeChrome)
-		.animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.84), value: isSplitDropTarget)
+		.animation(reduceMotion || model.isFrozenSnapshot || model.isSpaceSlideActive ? nil : .easeInOut(duration: 0.16), value: showsPinnedRenameHint)
+		.animation(reduceMotion || model.isFrozenSnapshot || model.isSpaceSlideActive ? nil : .easeInOut(duration: 0.16), value: showsDeveloperModeChrome)
+		.animation(allowsSplitPreviewAnimation ? SidebarTabListView.splitPreviewSpringAnimation() : nil, value: isSplitDropTarget)
 		.opacity(isHiddenForLanding ? 0 : 1)
 		.animation(nil, value: isHiddenForLanding)
+		.modifier(SidebarAtomicRowGeometryModifier())
 		.popover(item: $activePopover, arrowEdge: .trailing) { popover in
 			Group {
 				switch popover {
@@ -880,13 +917,17 @@ private struct SidebarSplitGroupRowView: View {
 		splitPreviewSlotIndex != nil
 	}
 
+	private var allowsSplitPreviewAnimation: Bool {
+		!reduceMotion && !model.isFrozenSnapshot && !model.isSpaceSlideActive && model.hasActiveDrag
+	}
+
 	var body: some View {
 		HStack(spacing: 0) {
 			if let slotIndex = splitPreviewSlotIndex,
 			   slotIndex == 0,
 			   model.hasActiveDrag {
 				SidebarSplitPreviewSegmentView(colors: colors)
-					.transition(.scale(scale: 0.92).combined(with: .opacity))
+					.transition(.opacity)
 				Rectangle()
 					.fill(Color(nsColor: colors.border).opacity(0.50))
 					.frame(width: 1, height: 18)
@@ -936,7 +977,7 @@ private struct SidebarSplitGroupRowView: View {
 						.frame(width: 1, height: 18)
 						.padding(.horizontal, 1)
 					SidebarSplitPreviewSegmentView(colors: colors)
-						.transition(.scale(scale: 0.92).combined(with: .opacity))
+						.transition(.opacity)
 				}
 			}
 		}
@@ -953,6 +994,8 @@ private struct SidebarSplitGroupRowView: View {
 								: (hoveredSegmentID != nil ? colors.hover : colors.location.withAlphaComponent(0.04))
 						)
 				)
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hoveredSegmentID)
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: model.snapshot.activeItemID)
 		)
 		.overlay(
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
@@ -964,9 +1007,8 @@ private struct SidebarSplitGroupRowView: View {
 				)
 		)
 		.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius))
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hoveredSegmentID)
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: model.snapshot.activeItemID)
-		.animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.84), value: splitPreviewSlotIndex)
+		.animation(allowsSplitPreviewAnimation ? SidebarTabListView.splitPreviewSpringAnimation() : nil, value: splitPreviewSlotIndex)
+		.modifier(SidebarAtomicRowGeometryModifier())
 		.popover(item: $activePopover, arrowEdge: .trailing) { popover in
 			Group {
 				switch popover {
@@ -1056,6 +1098,7 @@ private struct SidebarSplitSegmentView: View {
 	let isHovered: Bool
 	let colors: BrowserColors
 	@ObservedObject var model: SidebarViewModel
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	let onHoverChanged: (Bool) -> Void
 	let onRequestIconPopover: (SidebarTreeNode) -> Void
 	let onRequestRenamePopover: (SidebarTreeNode) -> Void
@@ -1158,11 +1201,14 @@ private struct SidebarSplitSegmentView: View {
 			}
 		}
 		.opacity(isDraggedSource ? 0.30 : 1.0)
+		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isDraggedSource)
 		.padding(.horizontal, 7)
 		.frame(maxWidth: .infinity, maxHeight: .infinity)
 		.background(
 			RoundedRectangle(cornerRadius: max(6, SidebarAppearance.rowRadius - 2))
 				.fill(Color(nsColor: segmentFill))
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isHovered)
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isHighlightedActive)
 		)
 		.overlay(
 			Group {
@@ -1375,7 +1421,7 @@ private struct SidebarSectionDividerRow: View {
 	}
 }
 
-private struct SidebarAtomicRowGeometryModifier: ViewModifier {
+struct SidebarAtomicRowGeometryModifier: ViewModifier {
 	func body(content: Content) -> some View {
 		if #available(macOS 14.0, *) {
 			content
@@ -1421,12 +1467,12 @@ private struct SidebarNewTabRowView: View {
 		.background(
 			RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius)
 				.fill(Color(nsColor: isCommandBarFocused ? colors.activeTabFill : (hovered ? colors.hover : .clear)))
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
 		)
 		.shadow(color: isCommandBarFocused ? Color.black.opacity(colors.isDark ? 0.24 : 0.08) : .clear,
 		        radius: isCommandBarFocused ? 4 : 0, x: 0, y: isCommandBarFocused ? 1 : 0)
 		.modifier(SidebarAtomicRowGeometryModifier())
 		.onHover { hovered = $0 }
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
 		.padding(.vertical, SidebarAppearance.rowSpacing / 2)
 		.padding(.horizontal, 6)
 		.contentShape(Rectangle())
@@ -1489,7 +1535,6 @@ struct SidebarInsertionMarker: View {
 		.padding(.horizontal, 6)
 		.frame(height: 6.5)
 		.opacity(visible ? 1 : 0)
-		.scaleEffect(visible ? 1.0 : 0.96, anchor: .leading)
 		.animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: visible)
 		.allowsHitTesting(false)
 		.accessibilityHidden(true)

@@ -71,6 +71,8 @@ enum SidebarDragAndMiddleClickTests {
 		testStageSplitDropAndCrossSpaceSwitcherAndOffscreenDropLanding()
 		testCanceledDragVisibleSnapBackVsOffSpaceDissolve()
 		testLandingHandoffZeroFlashChromeFadeScrollResetAndTodayFolderAncestor()
+		testSpaceSwitchFrozenSnapshotScrollPreservationRapidInterruptAndFallbackClear()
+		testCriticallyDampedSpringsStraightLineLandingZeroTeleportAndWideSidebarPill()
 	}
 
 	private static func makeSpace() -> SpaceRecord {
@@ -1606,20 +1608,22 @@ enum SidebarDragAndMiddleClickTests {
 			currentCursorInScreen: NSPoint(x: -3800, y: -3700)
 		)
 		precondition(token != nil && sidebar.model.hasActiveDrag)
-		let standardOffset = sidebar.dragPreviewController.currentCardOffset
+		precondition(sidebar.dragPreviewController.cardOffsetInPanel == .zero,
+		             "DragPreviewCardView must stay centered at .zero inside the NSPanel")
+		let standardOffset = sidebar.dragPreviewController.currentGrabOffsetInScreen
 		precondition(abs(standardOffset.width - (-40)) < 0.5,
-		             "standard drag offset must preserve grab point (got \(standardOffset))")
+		             "standard drag grab offset must preserve grab point with zero teleport (got \(standardOffset))")
 
-		// Hover over Space B button in the Space Switcher footer -> shrinks to compactDropZone with scaled offset.
+		// Hover over Space B button in the Space Switcher footer -> shrinks to compactDropZone with scaled grab offset.
 		sidebar.model.spaceSwitcherFooterDragChanged(active: true)
 		sidebar.model.spaceSwitcherButtonDragEntered(spaceID: spaceB.id)
 		precondition(sidebar.model.isDraggingOverSpaceSwitcher)
 		precondition(sidebar.model.springLoadHoveredSpaceID == spaceB.id)
 		precondition(sidebar.dragPreviewController.currentScaleContext == .compactDropZone)
 		let compactScale = DragPreviewPanelController.resolvedScale(for: .compactDropZone, isLifted: true)
-		let compactOffset = sidebar.dragPreviewController.currentCardOffset
+		let compactOffset = sidebar.dragPreviewController.targetGrabOffsetInScreen
 		precondition(abs(compactOffset.width - (standardOffset.width * compactScale)) < 0.5,
-		             "Space Switcher shrink must scale grab offset proportionally (expected \(standardOffset.width * compactScale), got \(compactOffset.width))")
+		             "Space Switcher shrink must scale screen-space grab offset proportionally (expected \(standardOffset.width * compactScale), got \(compactOffset.width))")
 
 		// Wait for spring-load dwell timer to fire in common RunLoop mode.
 		let deadline = Date(timeIntervalSinceNow: 0.35)
@@ -1929,13 +1933,12 @@ enum SidebarDragAndMiddleClickTests {
 			precondition(abs(sidebar.dragPreviewController.currentCardScale - 1.0) < 0.001,
 			             "landing preview must settle to exact 1.0 scale")
 			let targetPanelFrame = sidebar.dragPreviewController.landingTargetPanelFrameInScreen
-			let offset = sidebar.dragPreviewController.currentCardOffset
-			let landedCardCenterX = targetPanelFrame.midX + offset.width
-			let landedCardCenterY = targetPanelFrame.midY - offset.height
+			precondition(sidebar.dragPreviewController.cardOffsetInPanel == .zero,
+			             "landing card must remain centered at .zero inside the panel")
 			precondition(
-				abs(landedCardCenterX - landedTarget.frameInScreen.midX) <= 1.5
-					&& abs(landedCardCenterY - landedTarget.frameInScreen.midY) <= 1.5,
-				"panel target frame plus card offset must align card center directly over destination row"
+				abs(targetPanelFrame.midX - landedTarget.frameInScreen.midX) <= 1.0
+					&& abs(targetPanelFrame.midY - landedTarget.frameInScreen.midY) <= 1.0,
+				"panel target center must align directly over destination row center"
 			)
 
 			// AppKit's delayed draggingSession(_:endedAt:) must be completely idempotent.
@@ -2535,6 +2538,272 @@ enum SidebarDragAndMiddleClickTests {
 			precondition(sidebar.dragPreviewController.isVisible && sidebar.dragPreviewController.isPanelOrderedFront,
 			             "deferred order-out from prior landing generation must never hide a rapid re-drag preview")
 			sidebar.dragPreviewController.hideImmediately()
+		}
+	}
+
+	static func testSpaceSwitchFrozenSnapshotScrollPreservationRapidInterruptAndFallbackClear() {
+		let profileA = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 0)
+		let space0 = SpaceRecord(profileID: profileA.id, name: "S0", iconName: "sparkles", theme: .default, sortOrder: 0)
+		let space1 = SpaceRecord(profileID: profileA.id, name: "S1", iconName: "leaf", theme: .forest, sortOrder: 1)
+		let space2 = SpaceRecord(profileID: profileA.id, name: "S2", iconName: "flame", theme: .sunset, sortOrder: 2)
+
+		func makeSpaces(activeID: UUID) -> [SidebarSpaceItem] {
+			[
+				SidebarSpaceItem(id: space0.id, profileID: profileA.id, profileName: profileA.name, name: space0.name, iconName: space0.iconName, theme: space0.theme, isActive: activeID == space0.id),
+				SidebarSpaceItem(id: space1.id, profileID: profileA.id, profileName: profileA.name, name: space1.name, iconName: space1.iconName, theme: space1.theme, isActive: activeID == space1.id),
+				SidebarSpaceItem(id: space2.id, profileID: profileA.id, profileName: profileA.name, name: space2.name, iconName: space2.iconName, theme: space2.theme, isActive: activeID == space2.id)
+			]
+		}
+
+		let model = SidebarViewModel()
+		model.spaceSlideDuration = 0.05
+
+		model.update(SidebarSnapshot(
+			activeSpace: space0,
+			activeProfile: profileA,
+			spaces: makeSpaces(activeID: space0.id),
+			profiles: [profileA],
+			activeSpaceID: space0.id,
+			activeTheme: space0.theme,
+			animated: true
+		))
+		model.updateTabListScrollOffset(-280)
+		precondition(abs(model.tabListScrollOffsetY - 280) < 0.5)
+
+		model.update(SidebarSnapshot(
+			activeSpace: space1,
+			activeProfile: profileA,
+			spaces: makeSpaces(activeID: space1.id),
+			profiles: [profileA],
+			activeSpaceID: space1.id,
+			activeTheme: space1.theme,
+			animated: true
+		))
+		precondition(model.tabListScrollOffsetY == 0, "live Space scroll offset must reset to 0 after switch")
+
+		if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+			guard let firstSlide = model.activeSpaceSlide else {
+				preconditionFailure("animated Space switch must start activeSpaceSlide")
+			}
+			precondition(model.isSpaceSlideActive)
+			precondition(firstSlide.outgoingModel.isFrozenSnapshot)
+			precondition(!firstSlide.outgoingModel.snapshot.animated,
+			             "frozen outgoing snapshot must force animated = false so outgoing rows never re-animate")
+			precondition(abs(firstSlide.outgoingScrollOffsetY - 280) < 0.5
+				&& abs(firstSlide.outgoingModel.tabListScrollOffsetY - 280) < 0.5,
+				"outgoing frozen snapshot must preserve pre-switch tabListScrollOffsetY")
+
+			// Rapid second switch supersedes firstSlide; stale completion token must be ignored.
+			let firstToken = firstSlide.token
+			model.update(SidebarSnapshot(
+				activeSpace: space2,
+				activeProfile: profileA,
+				spaces: makeSpaces(activeID: space2.id),
+				profiles: [profileA],
+				activeSpaceID: space2.id,
+				activeTheme: space2.theme,
+				animated: true
+			))
+			guard let secondSlide = model.activeSpaceSlide else {
+				preconditionFailure("rapid second Space switch must replace activeSpaceSlide cleanly")
+			}
+			precondition(secondSlide.token != firstToken)
+			model.completeSpaceSlide(token: firstToken)
+			precondition(model.activeSpaceSlide?.token == secondSlide.token,
+			             "stale completion token from interrupted slide must never clear the newer slide")
+
+			// Headless fallback timer must settle and clear activeSpaceSlide without a mounted SwiftUI view.
+			let fallbackCleared = waitUntil(timeout: 0.5) { !model.isSpaceSlideActive }
+			precondition(fallbackCleared, "headless fallback timer must cleanly clear activeSpaceSlide")
+		}
+
+		// Verify strip continuity during rapid forward->forward and forward->backward interruption at camera=0.4.
+		let width: CGFloat = 240
+		let midFirst = SidebarSpaceSlideViewport.stripOffsets(outgoingSlot: 0, incomingSlot: 1, cameraPosition: 0.4, width: width)
+		let midSecondForward = SidebarSpaceSlideViewport.stripOffsets(outgoingSlot: 1, incomingSlot: 2, cameraPosition: 0.4, width: width)
+		let midSecondBackward = SidebarSpaceSlideViewport.stripOffsets(outgoingSlot: 1, incomingSlot: 0, cameraPosition: 0.4, width: width)
+		precondition(abs(midFirst.incoming - midSecondForward.outgoing) < 0.001,
+		             "rapid forward->forward switch must keep the previous incoming Space at the exact same pixel")
+		precondition(abs(midFirst.incoming - midSecondBackward.outgoing) < 0.001
+			&& abs(midFirst.outgoing - midSecondBackward.incoming) < 0.001,
+			"rapid forward->backward reversal must preserve exact pixel positions for both Spaces")
+	}
+
+	static func testCriticallyDampedSpringsStraightLineLandingZeroTeleportAndWideSidebarPill() {
+		// 1. Floating sidebar slide CASpringAnimation must be critically damped (damping == 2 * sqrt(m * k)) with full settling duration.
+		let floatingSpring = SidebarContainerView.floatingSidebarSlideSpringAnimation(from: -276, to: 0)
+		let expectedCriticalDamping = 2.0 * sqrt(floatingSpring.mass * floatingSpring.stiffness)
+		precondition(abs(floatingSpring.damping - expectedCriticalDamping) < 0.001,
+		             "floating sidebar slide spring must be critically damped (damping=\(floatingSpring.damping), expected=\(expectedCriticalDamping))")
+		precondition(floatingSpring.duration >= floatingSpring.settlingDuration - 0.001,
+		             "floating sidebar spring duration must cover settlingDuration without early cut-off")
+
+		// 2. Critically-damped landing progress must be strictly monotonic in [0, 1] with zero overshoot.
+		var previousProgress: CGFloat = 0
+		for step in 1...60 {
+			let elapsed = Double(step) * 0.01
+			let progress = DragPreviewPanelController.criticallyDampedProgress(elapsed: elapsed, response: 0.22)
+			precondition(progress >= previousProgress && progress <= 1.0,
+			             "critically-damped landing progress must remain monotonic with zero bounce (t=\(elapsed), p=\(progress))")
+			previousProgress = progress
+		}
+		precondition(previousProgress > 0.99, "critically-damped progress must settle cleanly within 0.6s")
+
+		// 3. Display-pixel alignment preserves 0.5pt Retina pixels instead of snapping to whole points.
+		let retinaOrigin = DragPreviewPanelController.pixelAlignedOrigin(
+			forCenter: NSPoint(x: 300.5, y: 200.5),
+			panelSize: NSSize(width: 480, height: 148),
+			backingScaleFactor: 2.0
+		)
+		precondition(abs(retinaOrigin.x - 60.5) < 0.001 && abs(retinaOrigin.y - 126.5) < 0.001,
+		             "pixelAlignedOrigin at 2x Retina must preserve 0.5pt physical pixels (got \(retinaOrigin))")
+
+		// 4. Wide sidebar pill width must NOT be artificially clamped at 268pt.
+		let wideTabMetrics = DragPreviewPanelController.metrics(
+			for: .tabPill,
+			sidebarWidth: 360,
+			sourceWidth: 348,
+			favoriteCount: 0,
+			isDraggedFavorite: false
+		)
+		precondition(abs(wideTabMetrics.width - 348) < 0.5,
+		             "wide sidebar tab pill must match actual row width without 268pt clamp (got \(wideTabMetrics.width))")
+
+		// 5. Screen-space grab offset scales and clamps smoothly across folder/split/favorite zones without ±110pt swerves.
+		let sourceSize = NSSize(width: 240, height: 36)
+		let farRightGrab = CGSize(width: -108, height: 0)
+		let tabMetrics = DragPreviewPanelController.metrics(
+			for: .tabPill, sidebarWidth: 252, sourceWidth: 240, favoriteCount: 3, isDraggedFavorite: false
+		)
+		let standardGrab = DragPreviewPanelController.resolvedGrabOffsetInScreen(
+			rawGrabOffset: farRightGrab,
+			sourceSize: sourceSize,
+			cardMetrics: tabMetrics,
+			cardScale: DragPreviewPanelController.resolvedScale(for: .standard, isLifted: true)
+		)
+		let folderGrab = DragPreviewPanelController.resolvedGrabOffsetInScreen(
+			rawGrabOffset: farRightGrab,
+			sourceSize: sourceSize,
+			cardMetrics: tabMetrics,
+			cardScale: DragPreviewPanelController.resolvedScale(for: .intoFolder, isLifted: true)
+		)
+		precondition(folderGrab.width < -50 && abs(folderGrab.width - standardGrab.width) < 30,
+		             "passing a folder must smoothly tighten grab offset instead of snapping 108pt sideways (std=\(standardGrab.width), folder=\(folderGrab.width))")
+
+		// 6. Zero teleport on drag start across tab, folder, favorite, and split segment + dead-straight landing flight.
+		let window = NSWindow(
+			contentRect: NSRect(x: -4000, y: -4000, width: 380, height: 680),
+			styleMask: [.titled, .closable],
+			backing: .buffered,
+			defer: false
+		)
+		window.orderBack(nil)
+		defer { window.orderOut(nil) }
+
+		let controller = DragPreviewPanelController()
+		controller.landingDuration = 0.08
+		let testCases: [(SidebarDragPreviewStyle, NSRect, CGSize, Bool, Bool)] = [
+			(.tabPill, NSRect(x: -3980, y: -3600, width: 240, height: 36), CGSize(width: 80, height: 6), false, false),
+			(.folderPill, NSRect(x: -3980, y: -3650, width: 240, height: 36), CGSize(width: -70, height: -4), true, false),
+			(.favoriteTile, NSRect(x: -3980, y: -3500, width: 76, height: 48), CGSize(width: 22, height: 10), false, true),
+			(.splitHalf, NSRect(x: -3980, y: -3700, width: 116, height: 32), CGSize(width: -36, height: 5), false, false)
+		]
+		for (style, sourceRect, grabDeltaFromMid, isFolder, isFavorite) in testCases {
+			let grabPoint = NSPoint(
+				x: sourceRect.midX + grabDeltaFromMid.width,
+				y: sourceRect.midY + grabDeltaFromMid.height
+			)
+			let descriptor = DragPreviewItemDescriptor(
+				favicon: nil,
+				iconName: nil,
+				title: "Item",
+				isFolder: isFolder,
+				isFolderOpen: false,
+				folderTintHex: nil,
+				isFavorite: isFavorite,
+				activeTheme: .default,
+				isDark: false
+			)
+			controller.beginPreview(
+				in: window,
+				descriptor: descriptor,
+				initialStyle: style,
+				sidebarWidth: 252,
+				favoriteCount: 3,
+				sourceFrameInScreen: sourceRect,
+				grabPointInScreen: grabPoint,
+				currentCursorInScreen: grabPoint
+			)
+			precondition(controller.cardOffsetInPanel == .zero)
+			let panelFrame = controller.panelFrameInScreen
+			precondition(
+				abs(panelFrame.midX - sourceRect.midX) <= 1.0 && abs(panelFrame.midY - sourceRect.midY) <= 1.0,
+				"drag start for \(style) must align card center directly on source frame with zero teleport (panelMid=(\(panelFrame.midX),\(panelFrame.midY)), sourceMid=(\(sourceRect.midX),\(sourceRect.midY)))"
+			)
+			controller.hideImmediately()
+		}
+
+		// Live diagonal landing flight must stay strictly on the straight line from startCenter to targetCenter.
+		if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+			let sourceRect = NSRect(x: -3960, y: -3520, width: 240, height: 36)
+			let grabPoint = NSPoint(x: sourceRect.midX + 64, y: sourceRect.midY)
+			let movedCursor = NSPoint(x: -3700, y: -3780)
+			let descriptor = DragPreviewItemDescriptor(
+				favicon: nil,
+				iconName: nil,
+				title: "Straight Flight",
+				isFolder: false,
+				isFolderOpen: false,
+				folderTintHex: nil,
+				isFavorite: false,
+				activeTheme: .default,
+				isDark: false
+			)
+			controller.beginPreview(
+				in: window,
+				descriptor: descriptor,
+				initialStyle: .tabPill,
+				sidebarWidth: 252,
+				favoriteCount: 0,
+				sourceFrameInScreen: sourceRect,
+				grabPointInScreen: grabPoint,
+				currentCursorInScreen: movedCursor
+			)
+			let startCenter = NSPoint(x: controller.panelFrameInScreen.midX, y: controller.panelFrameInScreen.midY)
+			let targetRect = NSRect(x: -3960, y: -3620, width: 240, height: 36)
+			let targetCenter = NSPoint(x: targetRect.midX, y: targetRect.midY)
+			let lineDX = targetCenter.x - startCenter.x
+			let lineDY = targetCenter.y - startCenter.y
+			let lineLength = hypot(lineDX, lineDY)
+
+			controller.landPreview(
+				to: DragPreviewLandingTarget(
+					frameInScreen: targetRect,
+					mode: .landOnItem(itemID: UUID(), style: .tabPill, cornerRadius: SidebarAppearance.rowRadius, depth: 0),
+					restingChrome: .transparentRow
+				)
+			)
+
+			var maxPerpendicularError: CGFloat = 0
+			var sawIntermediatePoint = false
+			let deadline = Date(timeIntervalSinceNow: 0.6)
+			while controller.isLanding && Date() < deadline {
+				RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.008))
+				if controller.isPanelOrderedFront {
+					let cur = NSPoint(x: controller.panelFrameInScreen.midX, y: controller.panelFrameInScreen.midY)
+					let distFromStart = hypot(cur.x - startCenter.x, cur.y - startCenter.y)
+					if distFromStart > 5 && distFromStart < lineLength - 5 {
+						sawIntermediatePoint = true
+					}
+					let cross = abs((cur.x - startCenter.x) * lineDY - (cur.y - startCenter.y) * lineDX)
+					let perp = lineLength > 0 ? (cross / lineLength) : 0
+					maxPerpendicularError = max(maxPerpendicularError, perp)
+				}
+			}
+			precondition(!controller.isLanding, "diagonal landing flight must finish promptly")
+			precondition(sawIntermediatePoint, "landing flight must animate across intermediate straight-line frames")
+			precondition(maxPerpendicularError <= 1.0,
+			             "landing trajectory must stay dead-straight with <=1pt pixel-quantization error (maxPerp=\(maxPerpendicularError))")
 		}
 	}
 }

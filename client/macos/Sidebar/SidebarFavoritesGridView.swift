@@ -17,9 +17,17 @@ enum FavoriteGridSlot: Identifiable {
 
 struct SidebarFavoritesGridView: View {
 	@ObservedObject var model: SidebarViewModel
+	var availableWidth: CGFloat? = nil
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
-	@State private var containerWidth: CGFloat = 240
+	@State private var measuredContainerWidth: CGFloat = 240
+
+	private var containerWidth: CGFloat {
+		if let availableWidth {
+			return max(1, availableWidth - Self.horizontalPadding * 2)
+		}
+		return measuredContainerWidth
+	}
 
 	static let gridColumnCount = 3
 	static let horizontalPadding: CGFloat = 10
@@ -183,7 +191,24 @@ struct SidebarFavoritesGridView: View {
 	}
 
 	private var allowsGridAnimation: Bool {
-		!reduceMotion && (model.snapshot.animated || model.hasActiveDrag)
+		!reduceMotion
+			&& !model.isFrozenSnapshot
+			&& !model.isSpaceSlideActive
+			&& (model.snapshot.animated || model.hasActiveDrag)
+	}
+
+	private var allowsEmptyZoneContainerAnimation: Bool {
+		!reduceMotion
+			&& !model.isFrozenSnapshot
+			&& !model.isSpaceSlideActive
+			&& model.hasActiveDrag
+	}
+
+	private static func gridSpringAnimation() -> Animation {
+		if #available(macOS 14.0, *) {
+			return .spring(duration: 0.28, bounce: 0.0)
+		}
+		return .spring(response: 0.28, dampingFraction: 1.0)
 	}
 
 	private var gridAnimationState: String {
@@ -239,10 +264,9 @@ struct SidebarFavoritesGridView: View {
 								}
 								.padding(.horizontal, 12)
 							)
-							.scaleEffect(isTargeted ? 1.0 : 0.99)
 							.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous))
-							.animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: isTargeted)
-							.transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+							.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isTargeted)
+							.transition(.opacity)
 					} else {
 						let frames = Self.slotFrames(count: slots.count, containerWidth: containerWidth)
 						let totalHeight = Self.gridHeight(for: slots.count, containerWidth: containerWidth)
@@ -263,7 +287,7 @@ struct SidebarFavoritesGridView: View {
 										SidebarDraggedFavoritePlaceholderTile(
 											colors: colors
 										)
-										.transition(.scale(scale: 0.86).combined(with: .opacity))
+										.transition(.opacity)
 									}
 								}
 								.frame(width: rect.width, height: rect.height)
@@ -273,7 +297,7 @@ struct SidebarFavoritesGridView: View {
 						.frame(maxWidth: .infinity, alignment: .topLeading)
 						.frame(height: totalHeight, alignment: .topLeading)
 						.animation(
-							allowsGridAnimation ? .spring(response: 0.28, dampingFraction: 0.84) : nil,
+							allowsGridAnimation ? Self.gridSpringAnimation() : nil,
 							value: gridAnimationState
 						)
 					}
@@ -292,14 +316,20 @@ struct SidebarFavoritesGridView: View {
 		.background(
 			GeometryReader { proxy in
 				Color.clear
-					.onAppear { containerWidth = max(1, proxy.size.width - Self.horizontalPadding * 2) }
+					.onAppear {
+						if availableWidth == nil {
+							measuredContainerWidth = max(1, proxy.size.width - Self.horizontalPadding * 2)
+						}
+					}
 					.onValueChange(of: proxy.size.width) { newWidth in
-						containerWidth = max(1, newWidth - Self.horizontalPadding * 2)
+						if availableWidth == nil {
+							measuredContainerWidth = max(1, newWidth - Self.horizontalPadding * 2)
+						}
 					}
 			}
 		)
 		.animation(
-			allowsGridAnimation ? .spring(response: 0.28, dampingFraction: 0.84) : nil,
+			allowsEmptyZoneContainerAnimation ? Self.gridSpringAnimation() : nil,
 			value: containerAnimationState
 		)
 	}
@@ -525,6 +555,9 @@ private struct SidebarFavoriteTileView: View {
 						? (colors.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.055))
 						: Color(nsColor: fillColor)
 				)
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isActive)
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isDraggedElsewhere)
 		)
 		.shadow(
 			color: (!isDraggedPlaceholder && isHighlightedActive)
@@ -549,8 +582,10 @@ private struct SidebarFavoriteTileView: View {
 						: activeBorderGradient,
 					lineWidth: isDraggedPlaceholder ? 0.75 : (isHighlightedActive ? 1.25 : 0)
 				)
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isActive)
 		)
 		.opacity(isDraggedElsewhere ? 0.30 : 1.0)
+		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isDraggedElsewhere)
 		.background(
 			SidebarMiddleClickTarget(
 				itemID: item.id,
@@ -564,9 +599,6 @@ private struct SidebarFavoriteTileView: View {
 		.onHover { inside in
 			hovered = inside
 		}
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isActive)
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isDraggedElsewhere)
 		.opacity(isHiddenForLanding ? 0 : 1)
 		.animation(nil, value: isHiddenForLanding)
 		.popover(item: $activePopover, arrowEdge: .bottom) { popover in

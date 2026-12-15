@@ -5,14 +5,6 @@ struct SidebarView: View {
 	@ObservedObject var model: SidebarViewModel
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-	private var favoritesSectionAnimationKey: String {
-		"\(model.shouldShowEmptyFavoritesDropZone)|\(model.favorites.isEmpty)|\(model.favorites.count)|\(model.isTargetingFavorites)"
-	}
-
-	private var allowsFavoritesSectionAnimation: Bool {
-		!reduceMotion && (model.snapshot.animated || model.hasActiveDrag)
-	}
-
 	var body: some View {
 		Group {
 			if model.isLibraryPresented {
@@ -28,10 +20,6 @@ struct SidebarView: View {
 						}
 						SidebarSpaceSwitcherView(model: model)
 					}
-					.animation(
-						allowsFavoritesSectionAnimation ? .spring(response: 0.28, dampingFraction: 0.86) : nil,
-						value: favoritesSectionAnimationKey
-					)
 
 					if model.isLibraryHoverStackPresented
 						&& !model.isCreatingSpace
@@ -76,7 +64,18 @@ struct SidebarSpaceSlideViewport: View {
 	@ObservedObject var model: SidebarViewModel
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var animatedSlideToken: UInt64 = 0
-	@State private var slideProgress: CGFloat = 1.0
+	@State private var launchedSlideToken: UInt64 = 0
+	@State private var cameraPosition: CGFloat = 0
+	@State private var outgoingSlot: CGFloat = 0
+	@State private var incomingSlot: CGFloat = 0
+
+	static func slideAnimation(duration: TimeInterval) -> Animation {
+		let clamped = max(0.05, duration)
+		if #available(macOS 14.0, *) {
+			return .spring(duration: clamped, bounce: 0.0)
+		}
+		return .spring(response: clamped, dampingFraction: 1.0)
+	}
 
 	static func slideOffsets(
 		direction: SidebarSpaceSlideDirection,
@@ -94,28 +93,63 @@ struct SidebarSpaceSlideViewport: View {
 		}
 	}
 
+	static func stripOffsets(
+		outgoingSlot: CGFloat,
+		incomingSlot: CGFloat,
+		cameraPosition: CGFloat,
+		width: CGFloat
+	) -> (outgoing: CGFloat, incoming: CGFloat) {
+		(
+			outgoing: (outgoingSlot - cameraPosition) * width,
+			incoming: (incomingSlot - cameraPosition) * width
+		)
+	}
+
+	private var activeProfileID: UUID? {
+		model.snapshot.activeProfile?.id ?? model.snapshot.activeSpace?.profileID
+	}
+
+	private var activeSpaceID: UUID? {
+		model.snapshot.activeSpaceID
+	}
+
+	private func resolvedSlots(for slide: SidebarSpaceSlideTransition) -> (outgoing: CGFloat, incoming: CGFloat) {
+		if animatedSlideToken == slide.token {
+			return (outgoingSlot, incomingSlot)
+		}
+		let baseSlot = (launchedSlideToken == animatedSlideToken) ? incomingSlot : cameraPosition
+		let delta: CGFloat = slide.direction == .forward ? 1 : (slide.direction == .backward ? -1 : 0)
+		return (outgoing: baseSlot, incoming: baseSlot + delta)
+	}
+
 	var body: some View {
 		GeometryReader { proxy in
 			let width = max(1, proxy.size.width)
 			let activeSlide = reduceMotion ? nil : model.activeSpaceSlide
-			let effectiveProgress: CGFloat = {
-				guard let activeSlide else { return 1.0 }
-				return animatedSlideToken == activeSlide.token ? slideProgress : 0.0
+			let offsets: (outgoing: CGFloat, incoming: CGFloat) = {
+				guard let activeSlide else { return (outgoing: 0, incoming: 0) }
+				let slots = resolvedSlots(for: activeSlide)
+				return Self.stripOffsets(
+					outgoingSlot: slots.outgoing,
+					incomingSlot: slots.incoming,
+					cameraPosition: cameraPosition,
+					width: width
+				)
 			}()
-			let offsets = activeSlide.map {
-				Self.slideOffsets(direction: $0.direction, width: width, progress: effectiveProgress)
-			} ?? (outgoing: 0, incoming: 0)
 
 			ZStack(alignment: .top) {
 				if let slide = activeSlide, slide.profileChanged {
 					VStack(spacing: 0) {
-						SidebarFavoritesGridView(model: slide.outgoingModel)
+						SidebarFavoritesGridView(model: slide.outgoingModel, availableWidth: width)
 						SidebarSpaceHeaderView(model: slide.outgoingModel)
 						SidebarTabListView(model: slide.outgoingModel)
 							.padding(.top, 2)
 					}
 					.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+					.compositingGroup()
 					.offset(x: offsets.outgoing)
+					.id("outgoing-profile-\(slide.token)")
+					.transition(.identity)
 					.allowsHitTesting(false)
 					.accessibilityHidden(true)
 					.transformPreference(FolderRowFramePreferenceKey.self) { $0 = [:] }
@@ -124,8 +158,11 @@ struct SidebarSpaceSlideViewport: View {
 				}
 
 				VStack(spacing: 0) {
-					SidebarFavoritesGridView(model: model)
+					SidebarFavoritesGridView(model: model, availableWidth: width)
+						.compositingGroup()
 						.offset(x: (activeSlide?.profileChanged == true) ? offsets.incoming : 0)
+						.id(activeProfileID)
+						.transition(.identity)
 
 					ZStack(alignment: .top) {
 						if let slide = activeSlide, !slide.profileChanged {
@@ -135,7 +172,10 @@ struct SidebarSpaceSlideViewport: View {
 									.padding(.top, 2)
 							}
 							.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+							.compositingGroup()
 							.offset(x: offsets.outgoing)
+							.id("outgoing-space-\(slide.token)")
+							.transition(.identity)
 							.allowsHitTesting(false)
 							.accessibilityHidden(true)
 							.transformPreference(FolderRowFramePreferenceKey.self) { $0 = [:] }
@@ -149,7 +189,10 @@ struct SidebarSpaceSlideViewport: View {
 								.padding(.top, 2)
 						}
 						.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+						.compositingGroup()
 						.offset(x: activeSlide != nil ? offsets.incoming : 0)
+						.id(activeSpaceID)
+						.transition(.identity)
 					}
 					.clipped()
 				}
@@ -159,18 +202,45 @@ struct SidebarSpaceSlideViewport: View {
 		}
 		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 		.onValueChange(of: model.activeSpaceSlide?.token) { newToken in
-			guard let token = newToken, !reduceMotion else { return }
-			animatedSlideToken = token
+			guard let token = newToken,
+			      let slide = model.activeSpaceSlide,
+			      slide.token == token,
+			      !reduceMotion else {
+				if newToken == nil {
+					var instant = Transaction()
+					instant.disablesAnimations = true
+					withTransaction(instant) {
+						cameraPosition = incomingSlot
+					}
+				}
+				return
+			}
+			let baseSlot = (launchedSlideToken == animatedSlideToken) ? incomingSlot : cameraPosition
+			let delta: CGFloat = slide.direction == .forward ? 1 : (slide.direction == .backward ? -1 : 0)
+			let nextOutgoing = baseSlot
+			let nextIncoming = baseSlot + delta
 			var instant = Transaction()
 			instant.disablesAnimations = true
 			withTransaction(instant) {
-				slideProgress = 0.0
+				animatedSlideToken = token
+				outgoingSlot = nextOutgoing
+				incomingSlot = nextIncoming
 			}
 			let duration = max(0.05, model.spaceSlideDuration)
 			DispatchQueue.main.async {
 				guard model.activeSpaceSlide?.token == token else { return }
-				withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: duration)) {
-					slideProgress = 1.0
+				launchedSlideToken = token
+				let anim = Self.slideAnimation(duration: duration)
+				if #available(macOS 14.0, *) {
+					withAnimation(anim, completionCriteria: .logicallyComplete) {
+						cameraPosition = nextIncoming
+					} completion: {
+						model.completeSpaceSlide(token: token)
+					}
+				} else {
+					withAnimation(anim) {
+						cameraPosition = nextIncoming
+					}
 				}
 			}
 		}
@@ -218,12 +288,15 @@ struct SidebarIconButton: View {
 		.buttonStyle(PlainButtonStyle())
 		.focusable(false)
 		.disabled(!enabled)
-		.background(pillShape.fill(backgroundColor))
+		.background(
+			pillShape
+				.fill(backgroundColor)
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered || isActive)
+		)
 		.onHover { inside in
 			hovered = inside
 			onHoverChanged?(inside)
 		}
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered || isActive)
 		.accessibilityLabel(Text(label))
 
 		if let arcTooltip {

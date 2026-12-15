@@ -71,6 +71,7 @@ struct SidebarFolderRowView: View {
 					colors: colors,
 					tintColor: customTintColor
 				)
+				.animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: node.isCollapsed)
 			}
 
 			if isRenaming {
@@ -97,6 +98,7 @@ struct SidebarFolderRowView: View {
 			Spacer(minLength: 0)
 		}
 		.opacity(isDraggedSource ? 0.30 : 1.0)
+		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isDraggedSource)
 		.accessibilityLabel(Text("\(displayTitle), \(node.isCollapsed ? "collapsed" : "expanded")"))
 		.padding(.leading, 10 + CGFloat(node.depth) * SidebarAppearance.folderIndentWidth)
 		.padding(.trailing, 8)
@@ -109,6 +111,10 @@ struct SidebarFolderRowView: View {
 						: (isDropIntoTarget
 							? (colors.isDark ? Color.white.opacity(0.26) : Color.black.opacity(0.14))
 							: Color(nsColor: (hovered || isPreviewingThisFolder) ? colors.hover : .clear))
+				)
+				.animation(
+					reduceMotion ? nil : .easeInOut(duration: 0.12),
+					value: hovered || isPreviewingThisFolder || isDropIntoTarget || isDraggedSource
 				)
 		)
 		.background(
@@ -144,10 +150,9 @@ struct SidebarFolderRowView: View {
 				)
 			}
 		}
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered || isPreviewingThisFolder || isDropIntoTarget || isDraggedSource)
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: node.isCollapsed)
 		.opacity(isHiddenForLanding ? 0 : 1)
 		.animation(nil, value: isHiddenForLanding)
+		.modifier(SidebarAtomicRowGeometryModifier())
 		.popover(isPresented: $showingAppearance, arrowEdge: .trailing) {
 			SidebarIconPickerPopover(
 				selectedIcon: $draftIcon,

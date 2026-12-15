@@ -66,6 +66,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	private var dragEventMonitor: Any?
 	private var pendingDrag: PendingNativeDrag?
 	private var activeNativeDragItemID: UUID?
+	private var isActiveNativeDraggingSession = false
 	private var dragStyleCancellable: AnyCancellable?
 	private var spaceHeaderDropCancellable: AnyCancellable?
 	private var presentation = SidebarPresentation()
@@ -457,6 +458,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			contents: transparentImage
 		)
 
+		isActiveNativeDraggingSession = true
 		let session = beginDraggingSession(with: [draggingItem], event: dragEvent, source: self)
 		session.animatesToStartingPositionsOnCancelOrFail = false
 		session.draggingFormation = .none
@@ -551,6 +553,8 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		let isDark = BrowserAppearance.usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
 		let updatedDescriptor = model.dragPreviewDescriptor(for: event.itemID, isDark: isDark)
 
+		let shouldSyncCursor = isActiveNativeDraggingSession
+		isActiveNativeDraggingSession = false
 		dragStyleCancellable?.cancel()
 		dragStyleCancellable = nil
 		pendingDrag = nil
@@ -561,6 +565,10 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		guard dragPreviewController.isVisible else {
 			model.setLandingHiddenItemID(nil)
 			return
+		}
+
+		if shouldSyncCursor {
+			dragPreviewController.updateCursorPosition(NSEvent.mouseLocation)
 		}
 
 		content.layoutSubtreeIfNeeded()
@@ -949,6 +957,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	}
 
 	func completeNativeDragSession(committed: Bool, hideImmediately: Bool = false) {
+		isActiveNativeDraggingSession = false
 		if hideImmediately {
 			dragStyleCancellable?.cancel()
 			dragStyleCancellable = nil
@@ -1023,6 +1032,9 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 
 	func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
 		let committed = !operation.isEmpty || model.lastDragDidCommit
+		if !committed && activeNativeDragItemID != nil && dragPreviewController.isVisible {
+			dragPreviewController.updateCursorPosition(NSEvent.mouseLocation)
+		}
 		completeNativeDragSession(committed: committed)
 	}
 
@@ -1290,6 +1302,17 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		}
 	}
 
+	static func floatingSidebarSlideSpringAnimation(from: CGFloat, to: CGFloat) -> CASpringAnimation {
+		let spring = CASpringAnimation(keyPath: "transform.translation.x")
+		spring.mass = 1.0
+		spring.stiffness = 2400.0
+		spring.damping = 2.0 * sqrt(spring.mass * spring.stiffness)
+		spring.fromValue = from
+		spring.toValue = to
+		spring.duration = spring.settlingDuration
+		return spring
+	}
+
 	private func slide(animated: Bool, floating: Bool) {
 		guard let layer else { return }
 		let target: CGFloat = presented ? 0 : -bounds.width - 16
@@ -1305,20 +1328,14 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
 			let slide: CABasicAnimation
 			if floating {
-				let spring = CASpringAnimation(keyPath: "transform.translation.x")
-				spring.mass = 1
-				spring.stiffness = 2400
-				spring.damping = 78
-				spring.duration = 0.22
-				spring.timingFunction = CAMediaTimingFunction(name: .linear)
-				slide = spring
+				slide = Self.floatingSidebarSlideSpringAnimation(from: from, to: target)
 			} else {
 				slide = CABasicAnimation(keyPath: "transform.translation.x")
 				slide.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
 				slide.duration = 0.28
+				slide.fromValue = from
+				slide.toValue = target
 			}
-			slide.fromValue = from
-			slide.toValue = target
 			layer.add(slide, forKey: "sidebarSlide")
 		}
 	}
