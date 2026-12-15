@@ -125,6 +125,7 @@ final class ArcLayoutContainerView: NSView {
     let folderPreviewOverlay = SidebarFolderPreviewOverlayView()
     let inlineURLBar = SidebarInlineURLBarView()
     let commandBar = CommandBarView()
+    let tabSwitcherHUD = TabSwitcherHUDView()
     let background = NSVisualEffectView()
     let tint = NSView()
     let themeGradientLayer = CAGradientLayer()
@@ -209,6 +210,7 @@ final class ArcLayoutContainerView: NSView {
         configureToastView()
         addSubview(toastContainer)
         addSubview(commandBar)
+        addSubview(tabSwitcherHUD)
         stage.onSplitModeChanged = { [weak self] _ in
             guard let self else { return }
             self.syncStageChromeVisibility()
@@ -783,6 +785,7 @@ final class ArcLayoutContainerView: NSView {
         if !folderPreviewOverlay.isHidden {
             folderPreviewOverlay.applyTheme(theme)
         }
+        tabSwitcherHUD.applyTheme(theme)
     }
 
     private func updateAppearance() {
@@ -1121,6 +1124,7 @@ final class ArcLayoutContainerView: NSView {
         layoutBezelProgressView()
         inlineURLBar.frame = bounds
         commandBar.frame = bounds
+        tabSwitcherHUD.frame = bounds
         if !commandBar.isHidden {
             syncCommandBarTargetHorizontalBounds()
         }

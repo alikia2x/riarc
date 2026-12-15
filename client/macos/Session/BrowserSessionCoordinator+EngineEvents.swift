@@ -172,6 +172,8 @@ extension BrowserSessionCoordinator {
 					$0.lastActiveAt = timestamp
 				}
 				state.liveTabStates[item.id]?.faviconRevision &+= 1
+				tabPreviewCache.remove(item.id)
+				tabMRUHistory.recordNavigation(item.id, isActive: state.activeItem?.id == item.id)
 			} catch {
 				reportStoreError(error, operation: "update navigation URL")
 			}
@@ -398,6 +400,7 @@ extension BrowserSessionCoordinator {
 				let data = Data(bytes: bytes, count: event.favicon_png_size)
 				let image = favStore?.ingest(data, pageURL: pageURL, iconURL: iconURL) ?? NSImage(data: data)
 				state.faviconImagesByItemID[itemID] = image
+				tabSwitcherController.updateFavicon(image, for: itemID)
 				if let anchorURL = currentItem.anchorURL,
 				   !anchorURL.isEmpty,
 				   anchorURL != pageURL,
@@ -490,6 +493,10 @@ extension BrowserSessionCoordinator {
 			let refreshedItem = state.item(for: itemID) ?? currentItem
 			if event.type == RI_NAVIGATION_FINISHED {
 				if event.code == 0 {
+					tabMRUHistory.recordNavigation(itemID, isActive: state.activeItem?.id == itemID)
+					if itemID == state.activeItem?.id {
+						scheduleActiveTabThumbnailCapture()
+					}
 					let visitedURL = event.url.map { String(cString: $0) } ?? refreshedItem.currentURL ?? ""
 					if Self.shouldRecordHistoryURL(visitedURL) {
 						let rawEventTitle = event.text.map { String(cString: $0) } ?? ""

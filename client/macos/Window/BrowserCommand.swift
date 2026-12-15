@@ -367,11 +367,13 @@ protocol WindowCommandDelegate: AnyObject {
     func canPerform(_ command: BrowserCommand) -> Bool
     func perform(_ command: BrowserCommand)
     func handleEscapeKey() -> Bool
+    func handleTabSwitcherEvent(_ event: NSEvent) -> Bool
     func shouldRouteKeyEquivalentToWebView(_ command: BrowserCommand) -> Bool
 }
 
 extension WindowCommandDelegate {
     func canPerform(_ command: BrowserCommand) -> Bool { true }
     func handleEscapeKey() -> Bool { false }
+    func handleTabSwitcherEvent(_ event: NSEvent) -> Bool { false }
     func shouldRouteKeyEquivalentToWebView(_ command: BrowserCommand) -> Bool { false }
 }

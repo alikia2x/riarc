@@ -50,7 +50,10 @@ extension BrowserSessionCoordinator {
 		for item in state.items(inProfile: profileID) {
 			state.faviconImagesByItemID.removeValue(forKey: item.id)
 			tabExemptions.removeValue(forKey: item.id)
+			tabMRUHistory.remove(item.id)
+			tabPreviewCache.remove(item.id)
 		}
+		cancelTabSwitcher()
 		var profileDownloadIDs = Set(state.snapshot.downloads.filter { $0.profileID == profileID }.map(\.id))
 		for (recordID, trackedProfileID) in state.downloadProfileIDsByRecordID where trackedProfileID == profileID {
 			profileDownloadIDs.insert(recordID)
@@ -129,6 +132,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	func switchToSpace(_ spaceID: UUID) {
+		cancelTabSwitcher()
 		previewingTheme = nil
 		layout.sidebar.model.previewedTheme = nil
 		layout.sidebar.model.isCreatingSpace = false
@@ -224,6 +228,9 @@ extension BrowserSessionCoordinator {
 			hydrateDormantFavicons(for: nextSpace.profileID)
 		} else {
 			activateSpaceContext(nextSpace)
+		}
+		if let activeInNextSpace = state.space(for: spaceID)?.activeItemID {
+			tabMRUHistory.recordActivation(activeInNextSpace)
 		}
 		refresh()
 	}
@@ -325,7 +332,10 @@ extension BrowserSessionCoordinator {
 			closeLiveHandleOnly(for: item.id)
 			state.faviconImagesByItemID.removeValue(forKey: item.id)
 			tabExemptions.removeValue(forKey: item.id)
+			tabMRUHistory.remove(item.id)
+			tabPreviewCache.remove(item.id)
 		}
+		cancelTabSwitcher()
 		try store.deleteSpace(id: spaceID)
 		try reloadSnapshot(refreshing: [.archives])
 		if wasActiveSpace {
@@ -449,6 +459,7 @@ extension BrowserSessionCoordinator {
 			}
 			state.updateSpaceInMemory(targetSpace.id) { $0.activeItemID = item.id }
 			state.updateItemInMemory(item.id) { $0.lastActiveAt = activeTimestamp }
+			tabMRUHistory.recordActivation(item.id)
 		} catch {
 			rollbackEngineAttachment(
 				detachedHandle: readyLiveHandle,
@@ -462,6 +473,7 @@ extension BrowserSessionCoordinator {
 			return
 		}
 		if readyLiveHandle != nil {
+			scheduleActiveTabThumbnailCapture()
 			refresh()
 			return
 		}
@@ -635,6 +647,11 @@ extension BrowserSessionCoordinator {
 		for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == itemID {
 			state.pendingActivationItemIDs.removeValue(forKey: pid)
 		}
+		tabMRUHistory.remove(itemID)
+		tabPreviewCache.remove(itemID)
+		if tabSwitcherController.isActive {
+			cancelTabSwitcher()
+		}
 
 		do {
 			try store.clearCurrentURL(itemID: itemID)
@@ -670,6 +687,9 @@ extension BrowserSessionCoordinator {
 				}
 				try store.setActiveItem(spaceID: space.id, itemID: nextLive?.id)
 				state.updateSpaceInMemory(space.id) { $0.activeItemID = nextLive?.id }
+				if let nextLive {
+					tabMRUHistory.recordActivation(nextLive.id)
+				}
 				if space.id == activeSpaceID {
 					if let nextLive {
 						if state.isProfileReady(nextLive.profileID) {
@@ -691,6 +711,7 @@ extension BrowserSessionCoordinator {
 				try store.setActiveItem(spaceID: space.id, itemID: nextLive?.id)
 				state.updateSpaceInMemory(space.id) { $0.activeItemID = nextLive?.id }
 				if let nextLive {
+					tabMRUHistory.recordActivation(nextLive.id)
 					if state.isProfileReady(nextLive.profileID) {
 						syncStageForActiveSelection()
 					} else {
@@ -750,6 +771,11 @@ extension BrowserSessionCoordinator {
 		state.faviconImagesByItemID.removeValue(forKey: itemID)
 		tabExemptions.removeValue(forKey: itemID)
 		clearDownloadTabAssociations(forItemIDs: [itemID])
+		tabMRUHistory.remove(itemID)
+		tabPreviewCache.remove(itemID)
+		if tabSwitcherController.isActive {
+			cancelTabSwitcher()
+		}
 
 		do {
 			let archiveIDMap = archiveID.map { [itemID: $0] } ?? [:]
@@ -773,6 +799,9 @@ extension BrowserSessionCoordinator {
 				}
 				try store.setActiveItem(spaceID: space.id, itemID: nextItem?.id)
 				state.updateSpaceInMemory(space.id) { $0.activeItemID = nextItem?.id }
+				if let nextItem {
+					tabMRUHistory.recordActivation(nextItem.id)
+				}
 				if state.activeSpace?.id == spaceID {
 					if let nextItem {
 						if state.isProfileReady(nextItem.profileID) {
@@ -1199,6 +1228,11 @@ extension BrowserSessionCoordinator {
 		for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == itemID {
 			state.pendingActivationItemIDs.removeValue(forKey: pid)
 		}
+		tabMRUHistory.remove(itemID)
+		tabPreviewCache.remove(itemID)
+		if tabSwitcherController.isActive {
+			cancelTabSwitcher()
+		}
 		tabSleepManager.cancelProbe(for: itemID)
 		recoveryMonitor.clearState(for: itemID)
 		state.pendingScrollRestore.removeValue(forKey: itemID)
@@ -1461,6 +1495,11 @@ extension BrowserSessionCoordinator {
 		closeLiveHandleOnly(for: itemID)
 		for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == itemID {
 			state.pendingActivationItemIDs.removeValue(forKey: pid)
+		}
+		tabMRUHistory.remove(itemID)
+		tabPreviewCache.remove(itemID)
+		if tabSwitcherController.isActive {
+			cancelTabSwitcher()
 		}
 		tabExemptions.removeValue(forKey: itemID)
 
@@ -2603,7 +2642,12 @@ extension BrowserSessionCoordinator {
 			state.faviconImagesByItemID.removeValue(forKey: itemID)
 			tabExemptions.removeValue(forKey: itemID)
 			clearDownloadTabAssociations(forItemIDs: [itemID])
+			tabMRUHistory.remove(itemID)
+			tabPreviewCache.remove(itemID)
 			closableIDs.append(itemID)
+		}
+		if !closableIDs.isEmpty && tabSwitcherController.isActive {
+			cancelTabSwitcher()
 		}
 
 		guard !closableIDs.isEmpty else { return [] }
@@ -2628,6 +2672,7 @@ extension BrowserSessionCoordinator {
 				if let remainingLive {
 					try store.setActiveItem(spaceID: spaceID, itemID: remainingLive.id)
 					state.updateSpaceInMemory(spaceID) { $0.activeItemID = remainingLive.id }
+					tabMRUHistory.recordActivation(remainingLive.id)
 					if state.activeSpace?.id == spaceID {
 						if state.isProfileReady(remainingLive.profileID) {
 							syncStageForActiveSelection()
@@ -3468,6 +3513,10 @@ extension BrowserSessionCoordinator {
 	}
 
 	func handleEscapeKey() -> Bool {
+		if tabSwitcherController.isActive {
+			cancelTabSwitcher()
+			return true
+		}
 		if let onEscapeKey, onEscapeKey() {
 			return true
 		}

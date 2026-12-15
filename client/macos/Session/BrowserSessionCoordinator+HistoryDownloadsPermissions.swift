@@ -458,12 +458,16 @@ extension BrowserSessionCoordinator {
 		)
 		let result = sdkBridge.capturePage(tab: handle, options: options) { [weak self] captureResult in
 			guard let self else { return }
-			self.state.isCapturingPage = self.sdkBridge.hasPendingCaptures
+			self.activeUserCaptureRequestIDs.remove(captureResult.requestID)
+			self.state.isCapturingPage = !self.activeUserCaptureRequestIDs.isEmpty
 			self.refresh()
 			completion?(captureResult)
 			self.onCaptureResult?(captureResult)
 		}
-		state.isCapturingPage = sdkBridge.hasPendingCaptures
+		if result.status == RI_OK, result.requestID != 0 {
+			activeUserCaptureRequestIDs.insert(result.requestID)
+		}
+		state.isCapturingPage = !activeUserCaptureRequestIDs.isEmpty
 		if result.status != RI_OK {
 			report(result.status, operation: "capture page")
 		}

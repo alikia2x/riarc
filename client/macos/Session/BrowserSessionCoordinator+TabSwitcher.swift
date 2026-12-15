@@ -1,0 +1,272 @@
+import AppKit
+
+private let tabSwitcherThumbnailQueue = DispatchQueue(
+	label: "com.riarc.browser.tab-switcher-thumbnail",
+	qos: .userInitiated
+)
+
+extension BrowserSessionCoordinator {
+	func wireTabSwitcher() {
+		tabSwitcherController.onStateChanged = { [weak self] in
+			self?.syncTabSwitcherHUD()
+		}
+		tabSwitcherController.onCommit = { [weak self] targetID in
+			guard let self, !self.isStopped else { return }
+			self.removeTabSwitcherFlagsMonitor()
+			if self.state.activeItem?.id != targetID {
+				self.activateItem(targetID)
+			} else if let attached = self.state.activeAttachedHandle {
+				_ = self.api.pointee.tab_focus?(attached)
+			}
+		}
+		tabSwitcherController.onCancel = { [weak self] in
+			guard let self else { return }
+			self.removeTabSwitcherFlagsMonitor()
+			if !self.isStopped, let attached = self.state.activeAttachedHandle {
+				_ = self.api.pointee.tab_focus?(attached)
+			}
+		}
+
+		layout.tabSwitcherHUD.onHoverTile = { [weak self] index in
+			self?.tabSwitcherController.hoverTile(at: index)
+		}
+		layout.tabSwitcherHUD.onSelectTile = { [weak self] index in
+			self?.commitTabSwitcherSelection(at: index)
+		}
+		layout.tabSwitcherHUD.onOutsideClick = { [weak self] in
+			self?.cancelTabSwitcher()
+		}
+	}
+
+	func handleTabSwitcherEvent(_ event: NSEvent) -> Bool {
+		if event.type == .flagsChanged {
+			guard tabSwitcherController.isActive else { return false }
+			if !event.modifierFlags.contains(.control) {
+				commitTabSwitcherSelection()
+			}
+			// Always allow flagsChanged to continue so Chromium never retains a stale modifier state.
+			return false
+		}
+
+		guard event.type == .keyDown else { return false }
+		let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+
+		if tabSwitcherController.isActive {
+			if flags.contains(.command) {
+				cancelTabSwitcher()
+				return false
+			}
+			switch event.keyCode {
+			case 53: // Escape
+				cancelTabSwitcher()
+				return true
+			case 36, 76: // Return / Enter
+				commitTabSwitcherSelection()
+				return true
+			case 48: // Tab
+				_ = tabSwitcherController.handleTabPress(backward: flags.contains(.shift), makeItems: { [] })
+				return true
+			case 124, 125: // Right / Down arrow
+				_ = tabSwitcherController.stepSelection(delta: 1)
+				return true
+			case 123, 126: // Left / Up arrow
+				_ = tabSwitcherController.stepSelection(delta: -1)
+				return true
+			default:
+				return true
+			}
+		}
+
+		guard event.keyCode == 48,
+		      (flags == .control || flags == [.control, .shift]),
+		      !ArcModalPresenter.isPresented(in: window) else {
+			return false
+		}
+
+		let resolved = preferences.resolvedCommand(for: event)
+		guard resolved == .selectNextTab || resolved == .selectPreviousTab else {
+			return false
+		}
+
+		let backward = (resolved == .selectPreviousTab)
+		return beginTabSwitcher(backward: backward)
+	}
+
+	@discardableResult
+	func beginTabSwitcher(backward: Bool) -> Bool {
+		let candidates = buildTabSwitcherItems()
+		guard candidates.count > 1 else { return false }
+
+		cancelContextMenu()
+		layout.sidebar.model.dismissAllPopovers()
+		if !layout.commandBar.isHidden {
+			layout.commandBar.dismiss()
+		}
+		if !layout.inlineURLBar.isHidden {
+			layout.inlineURLBar.dismiss()
+		}
+		if layout.sidebar.model.hoveredFolderPreview != nil {
+			layout.folderPreviewOverlay.hide(restoreFocus: false)
+			layout.sidebar.model.dismissFolderPreview()
+		}
+
+		let started = tabSwitcherController.handleTabPress(backward: backward, makeItems: { candidates })
+		if started {
+			installTabSwitcherFlagsMonitorIfNeeded()
+			captureActiveTabThumbnailIfNeeded(forceRefresh: false)
+		}
+		return started
+	}
+
+	func commitTabSwitcherSelection(at overrideIndex: Int? = nil) {
+		_ = tabSwitcherController.commitSelection(at: overrideIndex)
+	}
+
+	func cancelTabSwitcher() {
+		tabSwitcherController.cancel()
+	}
+
+	func syncTabSwitcherHUD() {
+		let theme = previewingTheme ?? state.activeSpace?.theme ?? .default
+		layout.tabSwitcherHUD.update(
+			items: tabSwitcherController.items,
+			selectedIndex: tabSwitcherController.selectedIndex,
+			theme: theme,
+			visible: tabSwitcherController.isActive && tabSwitcherController.isHUDVisible
+		)
+	}
+
+	func buildTabSwitcherItems() -> [TabSwitcherItem] {
+		let availableTabs = displayedItems
+		guard availableTabs.count > 1 else { return [] }
+		let liveTabIDs = Set(state.tabHandles.keys)
+		let recentTabs = tabMRUHistory.resolveRecentTabs(
+			availableTabs: availableTabs,
+			activeItemID: state.activeItem?.id,
+			liveTabIDs: liveTabIDs,
+			maxCount: TabSwitcherController.maxVisibleItems
+		)
+
+		return recentTabs.map { item in
+			let splitGroup = state.splitGroup(forItem: item.id).flatMap { group in
+				state.splitMembers(for: group.id).count >= 2 ? group : nil
+			}
+			let splitPanes: [TabSwitcherSplitPane]
+			let displayTitle: String
+			if let splitGroup {
+				let members = state.splitMembers(for: splitGroup.id)
+				splitPanes = members.map { member in
+					TabSwitcherSplitPane(
+						itemID: member.id,
+						title: member.displayTitle,
+						urlString: member.effectiveURL ?? "",
+						favicon: state.resolvedFavicon(for: member),
+						thumbnail: tabPreviewCache.image(for: member.id),
+						pageThemeColor: state.pageThemeColor(for: member.id)
+					)
+				}
+				displayTitle = members.map(\.displayTitle).joined(separator: " + ")
+			} else {
+				splitPanes = []
+				displayTitle = item.displayTitle
+			}
+
+			return TabSwitcherItem(
+				id: item.id,
+				title: displayTitle,
+				urlString: item.effectiveURL ?? "",
+				favicon: state.resolvedFavicon(for: item),
+				thumbnail: tabPreviewCache.image(for: item.id),
+				pageThemeColor: state.pageThemeColor(for: item.id),
+				isLive: state.tabHandles[item.id] != nil,
+				isSleeping: item.isSleeping,
+				splitGroupID: splitGroup?.id,
+				splitOrientation: splitGroup?.orientation,
+				splitPanes: splitPanes
+			)
+		}
+	}
+
+	func installTabSwitcherFlagsMonitorIfNeeded() {
+		guard showWindow, tabSwitcherFlagsMonitor == nil else { return }
+		tabSwitcherFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+			guard let self, self.tabSwitcherController.isActive else { return event }
+			if !event.modifierFlags.contains(.control) {
+				self.commitTabSwitcherSelection()
+			}
+			return event
+		}
+	}
+
+	func removeTabSwitcherFlagsMonitor() {
+		if let monitor = tabSwitcherFlagsMonitor {
+			NSEvent.removeMonitor(monitor)
+			tabSwitcherFlagsMonitor = nil
+		}
+	}
+
+	// MARK: - NSWindowDelegate Resign / Lifecycle Cleanup
+
+	func windowDidResignKey(_ notification: Notification) {
+		cancelTabSwitcher()
+	}
+
+	func windowWillMiniaturize(_ notification: Notification) {
+		cancelTabSwitcher()
+	}
+
+	func windowWillClose(_ notification: Notification) {
+		cancelTabSwitcher()
+	}
+
+	// MARK: - Tab Preview Thumbnail Capture
+
+	func scheduleActiveTabThumbnailCapture(delay: TimeInterval = 0.35) {
+		pendingThumbnailCaptureTimer?.invalidate()
+		pendingThumbnailCaptureTimer = nil
+		guard showWindow, window.isVisible, hasPageCaptureAPI else { return }
+		pendingThumbnailCaptureTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+			self?.pendingThumbnailCaptureTimer = nil
+			self?.captureActiveTabThumbnailIfNeeded(forceRefresh: true)
+		}
+	}
+
+	func captureActiveTabThumbnailIfNeeded(forceRefresh: Bool) {
+		guard showWindow,
+		      window.isVisible,
+		      !isStopped,
+		      hasPageCaptureAPI,
+		      !sdkBridge.hasPendingCaptures,
+		      let activeItem = state.activeItem,
+		      let handle = state.tabHandles[activeItem.id],
+		      state.attachedHandles.contains(handle),
+		      recoveryMonitor.state(for: activeItem.id) == .healthy else {
+			return
+		}
+		let currentURL = activeItem.effectiveURL ?? ""
+		if !forceRefresh,
+		   let cached = tabPreviewCache.entry(for: activeItem.id),
+		   cached.url == currentURL,
+		   now().timeIntervalSince(cached.capturedAt) < 10.0 {
+			return
+		}
+
+		let itemID = activeItem.id
+		let capturedURL = currentURL
+		let options = SDKCaptureOptions(mode: .viewport, deviceScaleFactor: 1.0)
+		_ = sdkBridge.capturePage(tab: handle, options: options) { [weak self] result in
+			guard let self, !self.isStopped, result.isSuccess, !result.pngData.isEmpty else { return }
+			let pngData = result.pngData
+			let timestamp = self.now()
+			tabSwitcherThumbnailQueue.async { [weak self] in
+				guard let thumb = TabPreviewCache.makeThumbnail(fromPNGData: pngData) else { return }
+				DispatchQueue.main.async { [weak self] in
+					guard let self, !self.isStopped else { return }
+					guard self.state.item(for: itemID) != nil else { return }
+					self.tabPreviewCache.store(thumb, for: itemID, url: capturedURL, at: timestamp)
+					self.tabSwitcherController.updateThumbnail(thumb, for: itemID)
+				}
+			}
+		}
+	}
+}

@@ -32,18 +32,26 @@ final class ArcWindow: NSWindow {
 	}
 
 	override func sendEvent(_ event: NSEvent) {
-		if event.type == .keyDown,
-		   event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
-			let hasMarkedText = (firstResponder as? NSTextInputClient)?.hasMarkedText() == true
-			if event.keyCode == 53, !hasMarkedText, commandDelegate?.handleEscapeKey() == true {
+		if event.type == .flagsChanged {
+			if commandDelegate?.handleTabSwitcherEvent(event) == true {
 				return
 			}
-			if (event.keyCode == 36 || event.keyCode == 76),
-			   !hasMarkedText,
-			   ArcModalPresenter.isPresented(in: self),
-			   (firstResponder as? NSText)?.isEditable != true,
-			   ArcModalPresenter.confirmActiveModal(in: self) {
+		} else if event.type == .keyDown {
+			let hasMarkedText = (firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+			if !hasMarkedText, commandDelegate?.handleTabSwitcherEvent(event) == true {
 				return
+			}
+			if event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+				if event.keyCode == 53, !hasMarkedText, commandDelegate?.handleEscapeKey() == true {
+					return
+				}
+				if (event.keyCode == 36 || event.keyCode == 76),
+				   !hasMarkedText,
+				   ArcModalPresenter.isPresented(in: self),
+				   (firstResponder as? NSText)?.isEditable != true,
+				   ArcModalPresenter.confirmActiveModal(in: self) {
+					return
+				}
 			}
 		}
 		super.sendEvent(event)
@@ -52,6 +60,9 @@ final class ArcWindow: NSWindow {
 	override func performKeyEquivalent(with event: NSEvent) -> Bool {
 		if let textInputClient = firstResponder as? NSTextInputClient, textInputClient.hasMarkedText() {
 			return super.performKeyEquivalent(with: event)
+		}
+		if event.type == .keyDown, commandDelegate?.handleTabSwitcherEvent(event) == true {
+			return true
 		}
 		if event.type == .keyDown,
 		   event.keyCode == 53,

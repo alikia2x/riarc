@@ -14,6 +14,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var onToggleWindowFullScreen: ((NSWindow) -> Void)?
 	var onBringMainWindowToFront: (() -> Void)?
 	private var preferencesObserver: NSObjectProtocol?
+	var appResignActiveObserver: NSObjectProtocol?
+	var tabSwitcherFlagsMonitor: Any?
+	var pendingThumbnailCaptureTimer: Timer?
+	var activeUserCaptureRequestIDs: Set<UInt64> = []
+	let tabMRUHistory = TabMRUHistory()
+	let tabPreviewCache = TabPreviewCache()
+	let tabSwitcherController: TabSwitcherController
 	var mainMenuController: MainMenuController?
 	var lastQuitWarningAt: Date?
 	static let quitWarningConfirmationWindow: TimeInterval = 2.5
@@ -213,6 +220,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		preferences: BrowserPreferences = .shared,
 		faviconStoreFactory: ((UnsafePointer<ri_api_v2>, ri_handle) -> FaviconStore)? = nil,
 		now: @escaping () -> Date = Date.init,
+		tabSwitcherRevealDelay: TimeInterval = TabSwitcherController.defaultRevealDelay,
+		tabSwitcherTimerScheduler: @escaping TabSwitcherTimerScheduler = { delay, handler in
+			MainRunLoopTabSwitcherTimer(delay: delay, handler: handler)
+		},
 		copyTextToPasteboard: @escaping (String) -> Void = { text in
 			let pasteboard = NSPasteboard.general
 			pasteboard.clearContents()
@@ -226,6 +237,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		self.preferences = preferences
 		self.faviconStoreFactory = faviconStoreFactory ?? { FaviconStore(api: $0, profile: $1) }
 		self.now = now
+		self.tabSwitcherController = TabSwitcherController(
+			revealDelay: tabSwitcherRevealDelay,
+			scheduleTimer: tabSwitcherTimerScheduler
+		)
 		self.copyTextToPasteboard = copyTextToPasteboard
 		self.tabSleepManager = TabSleepManager(now: now)
 		self.recoveryMonitor = TabRecoveryMonitor()
@@ -360,6 +375,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 
 		installDeveloperModeAndCaptureHooks()
+		wireTabSwitcher()
+		if let initialActiveID = state.activeItem?.id {
+			tabMRUHistory.recordActivation(initialActiveID)
+		}
 		refresh()
 
 		if let activeSpace = state.activeSpace {
@@ -377,6 +396,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			queue: .main
 		) { [weak self] _ in
 			self?.refresh()
+		}
+		appResignActiveObserver = NotificationCenter.default.addObserver(
+			forName: NSApplication.didResignActiveNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			self?.cancelTabSwitcher()
 		}
 		start()
 	}
@@ -412,6 +438,24 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			NotificationCenter.default.removeObserver(preferencesObserver)
 			self.preferencesObserver = nil
 		}
+		if let appResignActiveObserver {
+			NotificationCenter.default.removeObserver(appResignActiveObserver)
+			self.appResignActiveObserver = nil
+		}
+		removeTabSwitcherFlagsMonitor()
+		pendingThumbnailCaptureTimer?.invalidate()
+		pendingThumbnailCaptureTimer = nil
+		tabSwitcherController.onStateChanged = nil
+		tabSwitcherController.onCommit = nil
+		tabSwitcherController.onCancel = nil
+		tabSwitcherController.cancel()
+		layout.tabSwitcherHUD.onHoverTile = nil
+		layout.tabSwitcherHUD.onSelectTile = nil
+		layout.tabSwitcherHUD.onOutsideClick = nil
+		layout.tabSwitcherHUD.update(items: [], selectedIndex: 0, theme: .default, visible: false)
+		tabMRUHistory.removeAll()
+		tabPreviewCache.removeAll()
+		activeUserCaptureRequestIDs.removeAll()
 		autoArchiveTimer?.invalidate()
 		autoArchiveTimer = nil
 		downloadFlushTimer?.invalidate()
@@ -576,7 +620,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		if let developerModeStateProvider {
 			state.isDeveloperModeEnabled = developerModeStateProvider()
 		}
-		state.isCapturingPage = sdkBridge.hasPendingCaptures
+		state.isCapturingPage = !activeUserCaptureRequestIDs.isEmpty
 		state.activeSecurityInfo = activeTabSecurityInfo()
 		syncHistorySessionsAndViewModel()
 		let space = state.activeSpace
