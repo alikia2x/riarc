@@ -445,7 +445,7 @@ extension BrowserSessionCoordinator {
 		topBar.onOpenSiteControls = { [weak self] in
 			guard let self else { return }
 			self.layout.stage.developerModeTopBarModel.isPortraitPopoverPresented = false
-			self.layout.sidebar.model.refreshSiteControls()
+			self.layout.sidebar.model.prepareSiteControlsPresentation()
 		}
 		topBar.onCopyLink = { [weak self] in
 			self?.copyCleanURLForActiveTab()
@@ -764,7 +764,12 @@ extension BrowserSessionCoordinator {
 			let hostWindow = showWindow ? window : nil
 			controller.savePNGToDisk(pngData, suggestedName, hostWindow) { [weak self] savedURL in
 				guard let self, !self.isStopped, let savedURL else { return }
-				self.layout.showToast("Saved Capture", duration: 3.0, shareURL: savedURL)
+				self.layout.showToast(
+					"Saved Capture",
+					duration: 3.0,
+					shareURL: savedURL,
+					iconSymbolName: "checkmark.circle.fill"
+				)
 			}
 			return
 		}
@@ -786,7 +791,12 @@ extension BrowserSessionCoordinator {
 					let hostWindow = self.showWindow ? self.window : nil
 					self.developerModeCaptureController.savePNGToDisk(pngData, suggestedName, hostWindow) { [weak self] savedURL in
 						guard let self, !self.isStopped, let savedURL else { return }
-						self.layout.showToast("Saved Capture", duration: 3.0, shareURL: savedURL)
+						self.layout.showToast(
+							"Saved Capture",
+							duration: 3.0,
+							shareURL: savedURL,
+							iconSymbolName: "checkmark.circle.fill"
+						)
 					}
 				}
 			)

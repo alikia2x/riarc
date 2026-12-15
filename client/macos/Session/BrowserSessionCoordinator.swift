@@ -41,6 +41,24 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		var isEmpty: Bool {
 			activeSpaceID == nil && activeItemIDBySpaceID.isEmpty && lastActiveAtByItemID.isEmpty
 		}
+
+		mutating func mergeOlder(_ older: PendingActivationPersistence) {
+			if activeSpaceID == nil {
+				activeSpaceID = older.activeSpaceID
+			}
+			for (spaceID, itemID) in older.activeItemIDBySpaceID {
+				if activeItemIDBySpaceID.index(forKey: spaceID) == nil {
+					activeItemIDBySpaceID[spaceID] = itemID
+				}
+			}
+			for (itemID, date) in older.lastActiveAtByItemID {
+				if let existing = lastActiveAtByItemID[itemID] {
+					lastActiveAtByItemID[itemID] = max(existing, date)
+				} else {
+					lastActiveAtByItemID[itemID] = date
+				}
+			}
+		}
 	}
 
 	var autoArchiveTimer: Timer?
@@ -707,6 +725,24 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		activationPersistenceTimer = timer
 	}
 
+	private func armActivationPersistenceTimerIfNeeded() {
+		guard !isStopped,
+		      activationPersistenceDebounceInterval > 0,
+		      !pendingActivationPersistence.isEmpty else {
+			return
+		}
+		activationPersistenceTimer?.invalidate()
+		let timer = Timer(
+			timeInterval: activationPersistenceDebounceInterval,
+			repeats: false
+		) { [weak self] _ in
+			self?.flushPendingActivationPersistence()
+		}
+		timer.tolerance = min(0.05, activationPersistenceDebounceInterval * 0.25)
+		RunLoop.main.add(timer, forMode: .common)
+		activationPersistenceTimer = timer
+	}
+
 	func flushPendingActivationPersistence() {
 		activationPersistenceTimer?.invalidate()
 		activationPersistenceTimer = nil
@@ -714,7 +750,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		let batch = pendingActivationPersistence
 		pendingActivationPersistence = PendingActivationPersistence()
 		isFlushingActivationPersistence = true
-		defer { isFlushingActivationPersistence = false }
+		var flushFailed = false
 		do {
 			try store.flushActivationUpdates(
 				activeSpaceID: batch.activeSpaceID,
@@ -722,7 +758,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 				lastActiveAtByItemID: batch.lastActiveAtByItemID
 			)
 		} catch {
+			flushFailed = true
+			pendingActivationPersistence.mergeOlder(batch)
 			reportStoreError(error, operation: "flush activation state")
+		}
+		isFlushingActivationPersistence = false
+		if flushFailed {
+			armActivationPersistenceTimerIfNeeded()
 		}
 	}
 

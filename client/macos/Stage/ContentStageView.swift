@@ -16,7 +16,7 @@ final class StageWebSubviewHost: NSView {
 	override init(frame: NSRect) {
 		super.init(frame: frame)
 		wantsLayer = true
-		autoresizesSubviews = true
+		autoresizesSubviews = false
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -33,7 +33,10 @@ final class StageWebSubviewHost: NSView {
 			subview.postsFrameChangedNotifications = true
 			frameObservers[ObjectIdentifier(subview)] = NotificationCenter.default.addObserver(
 				forName: NSView.frameDidChangeNotification, object: subview, queue: nil
-			) { [weak self] _ in self?.fitContent() }
+			) { [weak self, weak subview] _ in
+				guard let self, let subview, !subview.isHidden else { return }
+				self.fitContent()
+			}
 		}
 		fitContent()
 	}
@@ -46,8 +49,12 @@ final class StageWebSubviewHost: NSView {
 		onSubviewsChanged?(subviews.contains { $0 !== subview })
 	}
 
+	override func setFrameSize(_ newSize: NSSize) {
+		super.setFrameSize(newSize)
+		fitContent()
+	}
+
 	override func resizeSubviews(withOldSize oldSize: NSSize) {
-		super.resizeSubviews(withOldSize: oldSize)
 		fitContent()
 	}
 
@@ -229,8 +236,12 @@ final class StageWebHostView: NSView {
 		onWebSubviewsChanged?(remaining)
 	}
 
+	override func setFrameSize(_ newSize: NSSize) {
+		super.setFrameSize(newSize)
+		fitContent()
+	}
+
 	override func resizeSubviews(withOldSize oldSize: NSSize) {
-		super.resizeSubviews(withOldSize: oldSize)
 		fitContent()
 	}
 
@@ -293,7 +304,7 @@ final class StageWebHostView: NSView {
 		pageHostView.fitContent()
 
 		for subview in subviews where subview !== devtoolsHostView && subview !== pageHostView {
-			if subview.autoresizingMask.contains([.width, .height]) && subview.frame != fullFrame {
+			if !subview.isHidden && subview.autoresizingMask.contains([.width, .height]) && subview.frame != fullFrame {
 				subview.frame = fullFrame
 			}
 		}
@@ -735,10 +746,7 @@ final class ContentStageView: NSView {
 
 	func applyTheme(_ theme: SpaceTheme) {
 		activeTheme = theme
-		let targetAppearance = BrowserAppearance.visualEffectAppearance(for: theme)
-		if developerModeTopBarHostView.appearance?.name != targetAppearance?.name {
-			developerModeTopBarHostView.appearance = targetAppearance
-		}
+		syncStageChromeAppearance()
 		updateStageBackground()
 		if isCreateSpaceBackdropVisible {
 			createSpaceBackdropTheme = theme
@@ -1158,11 +1166,11 @@ final class ContentStageView: NSView {
 				pane.update(descriptor: descriptor, theme: theme)
 			} else {
 				pane = StagePaneView(descriptor: descriptor)
-				pane.update(descriptor: descriptor, theme: theme)
 				pane.webHostView.onPageFrameChanged = { [weak self] _ in
 					self?.syncOverlayAlignment()
 				}
 				splitContainerView.addSubview(pane)
+				pane.update(descriptor: descriptor, theme: theme)
 				newlyAddedPanes.append((index: index, pane: pane))
 			}
 			let paneID = descriptor.itemID
@@ -1492,15 +1500,41 @@ final class ContentStageView: NSView {
 		CATransaction.commit()
 	}
 
+	private func syncStageChromeAppearance() {
+		let chromeDark = BrowserAppearance.chromeUsesDarkAppearance(
+			for: activeTheme,
+			effectiveAppearance: effectiveAppearance
+		)
+		let chromeColors = BrowserColors(isDark: chromeDark)
+		let targetAppearance = NSAppearance(named: chromeDark ? .darkAqua : .aqua)
+		if developerModeTopBarHostView.appearance?.name != targetAppearance?.name {
+			developerModeTopBarHostView.appearance = targetAppearance
+		}
+		if developerModeTopBarModel.colors.isDark != chromeColors.isDark {
+			developerModeTopBarModel.colors = chromeColors
+		}
+		if overlayHostView.appearance?.name != targetAppearance?.name {
+			overlayHostView.appearance = targetAppearance
+		}
+		if overlayHostView.model.colors.isDark != chromeColors.isDark {
+			overlayHostView.model.colors = chromeColors
+		}
+		if overlayHostView.permissionModel.colors.isDark != chromeColors.isDark {
+			overlayHostView.permissionModel.colors = chromeColors
+		}
+		if overlayHostView.findModel.colors.isDark != chromeColors.isDark {
+			overlayHostView.findModel.colors = chromeColors
+		}
+		if peekContainerView.appearance?.name != targetAppearance?.name {
+			peekContainerView.appearance = targetAppearance
+		}
+		peekContainerView.updateAppearance()
+	}
+
 	private func updateAppearance() {
-		let colors = BrowserAppearance.colors(for: effectiveAppearance)
 		updateStageBackground()
 		updateCreateSpaceBackdropAppearance()
-		developerModeTopBarModel.colors = colors
-		overlayHostView.model.colors = colors
-		overlayHostView.permissionModel.colors = colors
-		overlayHostView.findModel.colors = colors
-		peekContainerView.updateAppearance()
+		syncStageChromeAppearance()
 	}
 
 	override func resizeSubviews(withOldSize oldSize: NSSize) {

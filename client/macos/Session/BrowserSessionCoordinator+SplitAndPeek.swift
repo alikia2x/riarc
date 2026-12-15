@@ -148,6 +148,7 @@ extension BrowserSessionCoordinator {
 		let hostPtr = Unmanaged.passUnretained(layout.stage.peekHostView.pageHostView).toOpaque()
 		report(api.pointee.tab_attach?(handle, hostPtr) ?? RI_FAILED, operation: "attach peek tab")
 		_ = api.pointee.tab_set_visible?(handle, 1)
+		layout.stage.peekHostView.pageHostView.fitContent()
 		_ = api.pointee.tab_focus?(handle)
 		syncDevToolsHostingForStage()
 		syncPeekUI()
@@ -1061,7 +1062,7 @@ extension BrowserSessionCoordinator {
 		if state.activeItem?.id != itemID {
 			activateItem(itemID)
 		}
-		refreshActiveSitePermissions()
+		layout.sidebar.model.prepareSiteControlsPresentation()
 	}
 
 	func shareActiveSplitView() {
@@ -1236,6 +1237,7 @@ extension BrowserSessionCoordinator {
 						let hostView = layout.stage.webHostView(for: member.id)
 						attachHandleIfNeeded(handle, to: hostView)
 						_ = api.pointee.tab_set_visible?(handle, 1)
+						hostView.pageHostView.fitContent()
 						targetHandles.insert(handle)
 						if state.liveTabStates[member.id]?.pageThemeColor == nil,
 						   sdkBridge.hasThemeColorAPI,

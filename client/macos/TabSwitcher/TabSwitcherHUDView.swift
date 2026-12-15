@@ -133,7 +133,7 @@ final class TabSwitcherHUDViewModel: ObservableObject {
 
 	var isDarkSurface: Bool {
 		let appearance = NSAppearance(named: colors.isDark ? .darkAqua : .aqua)
-		return BrowserAppearance.usesLightBezelInk(for: theme, effectiveAppearance: appearance)
+		return BrowserAppearance.chromeUsesDarkAppearance(for: theme, effectiveAppearance: appearance)
 	}
 
 	var surfaceTintColor: Color {
@@ -357,7 +357,7 @@ final class TabSwitcherHUDView: NSView {
 		if isFreshReveal {
 			window?.acceptsMouseMovedEvents = true
 			updateTrackingAreas()
-			animateEntrance(token: animationToken)
+			animateEntrance()
 			let expectedToken = animationToken
 			DispatchQueue.main.async { [weak self] in
 				guard let self, self.animationToken == expectedToken, !self.isHidden, !self.isDismissing else { return }
@@ -368,7 +368,7 @@ final class TabSwitcherHUDView: NSView {
 		}
 	}
 
-	private func animateEntrance(token expectedToken: UInt64) {
+	private func animateEntrance() {
 		guard let panelLayer = panel.layer else { return }
 		guard ArcMotion.shouldAnimate(window: window) else {
 			CATransaction.begin()
@@ -389,9 +389,6 @@ final class TabSwitcherHUDView: NSView {
 			isGeometryFlipped: panelLayer.isGeometryFlipped
 		)
 		CATransaction.begin()
-		CATransaction.setCompletionBlock { [weak self] in
-			guard let self, self.animationToken == expectedToken else { return }
-		}
 		panelLayer.removeAnimation(forKey: "hudTransform")
 		panelLayer.removeAnimation(forKey: "hudOpacity")
 		panelLayer.transform = CATransform3DIdentity
@@ -458,10 +455,12 @@ final class TabSwitcherHUDView: NSView {
 
 	private func updateGlassAppearance() {
 		let isDark = model.isDarkSurface
-		let targetAppearance = BrowserAppearance.visualEffectAppearance(for: model.theme)
-			?? NSAppearance(named: isDark ? .darkAqua : .aqua)
+		let targetAppearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
 		if glass.appearance?.name != targetAppearance?.name {
 			glass.appearance = targetAppearance
+		}
+		if content.appearance?.name != targetAppearance?.name {
+			content.appearance = targetAppearance
 		}
 		panel.layer?.shadowColor = NSColor.black.cgColor
 		panel.layer?.shadowOpacity = isDark ? 0.50 : 0.22

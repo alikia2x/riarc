@@ -254,13 +254,27 @@ final class TabPreviewCache {
 		let targetAspect = CGFloat(dstWidth) / CGFloat(dstHeight)
 		let srcAspect = viewportSize.width / viewportSize.height
 		let maxDimension: CGFloat = 1024
+		let idealWidth: CGFloat
+		let idealHeight: CGFloat
 		if srcAspect > targetAspect {
-			let scaledWidth = min(maxDimension, max(CGFloat(dstWidth), (CGFloat(dstHeight) * srcAspect).rounded()))
-			return CGSize(width: scaledWidth, height: CGFloat(dstHeight))
+			idealWidth = max(CGFloat(dstWidth), CGFloat(dstHeight) * srcAspect)
+			idealHeight = CGFloat(dstHeight)
 		} else {
-			let scaledHeight = min(maxDimension, max(CGFloat(dstHeight), (CGFloat(dstWidth) / srcAspect).rounded()))
-			return CGSize(width: CGFloat(dstWidth), height: scaledHeight)
+			idealWidth = CGFloat(dstWidth)
+			idealHeight = max(CGFloat(dstHeight), CGFloat(dstWidth) / srcAspect)
 		}
+		let largest = max(idealWidth, idealHeight)
+		if largest > maxDimension {
+			let clampScale = maxDimension / largest
+			return CGSize(
+				width: max(1, (idealWidth * clampScale).rounded()),
+				height: max(1, (idealHeight * clampScale).rounded())
+			)
+		}
+		return CGSize(
+			width: max(1, idealWidth.rounded()),
+			height: max(1, idealHeight.rounded())
+		)
 	}
 
 	static func makeThumbnailCGImage(

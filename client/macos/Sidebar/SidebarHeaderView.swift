@@ -194,7 +194,10 @@ struct SidebarHeaderView: View {
 								isActive: showingSiteControls,
 								hoverFill: colors.hover,
 								activeFill: colors.selected,
-								action: { showingSiteControls = true }
+								action: {
+									model.prepareSiteControlsPresentation()
+									showingSiteControls = true
+								}
 							) {
 								ArcSiteControlsIconView(
 									foreground: Color(nsColor: showingSiteControls ? colors.text : colors.secondaryText)

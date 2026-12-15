@@ -183,6 +183,7 @@ extension BrowserSessionCoordinator {
 						let host = layout.stage.webHostView(for: member.id)
 						attachHandleIfNeeded(h, to: host)
 						_ = api.pointee.tab_set_visible?(h, 1)
+						host.pageHostView.fitContent()
 						switchedSplitHandles.insert(h)
 					}
 				}
@@ -410,6 +411,7 @@ extension BrowserSessionCoordinator {
 						let host = layout.stage.webHostView(for: member.id)
 						attachHandleIfNeeded(h, to: host)
 						_ = api.pointee.tab_set_visible?(h, 1)
+						host.pageHostView.fitContent()
 						attachedTargetHandles.insert(h)
 					}
 				}
@@ -2889,6 +2891,7 @@ extension BrowserSessionCoordinator {
 			&& state.attachedHandles == [nextHandle]
 			&& state.attachedHostViewsByHandle[nextHandle] == singleHostID {
 			_ = api.pointee.tab_set_visible?(nextHandle, 1)
+			layout.stage.webHostView.pageHostView.fitContent()
 			_ = api.pointee.tab_focus?(nextHandle)
 			syncDevToolsHostingForStageIfNeeded()
 			return
@@ -2917,6 +2920,7 @@ extension BrowserSessionCoordinator {
 		let view = Unmanaged.passUnretained(layout.stage.webHostView.pageHostView).toOpaque()
 		report(api.pointee.tab_attach?(nextHandle, view) ?? RI_FAILED, operation: "attach tab")
 		_ = api.pointee.tab_set_visible?(nextHandle, 1)
+		layout.stage.webHostView.pageHostView.fitContent()
 		_ = api.pointee.tab_focus?(nextHandle)
 
 		for outgoing in outgoingHandles {

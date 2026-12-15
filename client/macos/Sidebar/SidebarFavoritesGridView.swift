@@ -432,10 +432,6 @@ private struct SidebarFavoriteTileView: View {
 		return "?"
 	}
 
-	private var canMute: Bool {
-		item.isLive && (item.isAudible || item.isMuted)
-	}
-
 	private var activeBorderGradient: LinearGradient {
 		if colors.isDark {
 			return LinearGradient(

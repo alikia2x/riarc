@@ -996,8 +996,10 @@ enum WorkspaceBrowserParityTests {
 			             "optimistic live tab switch must remain responsive even if background SQLite store is unavailable")
 			precondition(ParityMockSDK.attachedHandle == handleA2)
 			coordinator.flushPendingActivationPersistence()
-			precondition(coordinator.pendingActivationPersistence.isEmpty,
-			             "failed debounced flush must clear pending batch cleanly without wedging")
+			precondition(!coordinator.pendingActivationPersistence.isEmpty,
+			             "failed debounced flush must retain pending coalesced activation updates instead of dropping them")
+			precondition(coordinator.pendingActivationPersistence.activeItemIDBySpaceID[spaceA.id] == tabA2.id,
+			             "retained activation batch must preserve pending active item for Space A")
 			_ = handleB1
 		}
 
@@ -1031,7 +1033,9 @@ enum WorkspaceBrowserParityTests {
 			precondition(coordinator.activeSpace?.id == spaceB.id)
 			precondition(ParityMockSDK.attachedHandle == handleB1)
 			coordinator.flushPendingActivationPersistence()
-			precondition(coordinator.pendingActivationPersistence.isEmpty)
+			precondition(!coordinator.pendingActivationPersistence.isEmpty,
+			             "failed cross-space activation flush must retain pending activeSpaceID")
+			precondition(coordinator.pendingActivationPersistence.activeSpaceID == spaceB.id)
 		}
 	}
 

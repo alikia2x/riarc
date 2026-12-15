@@ -8,10 +8,17 @@ enum InstantTabSwitchTests {
 		testLazyClosedSurfaceQueriesZeroTreeRebuildAndShortcutFastPath()
 		testTabSwitcherQuickTapZeroCaptureHUDRevealResizeAndSwitchCancel()
 		testWarmPoolWithDevToolsSplitAndPeekNoRegression()
+		testWarmPoolHiddenViewResizeIsolationThumbnailAspectClampingAndFailedFlushRetention()
 	}
 
 	private final class TrackedWebView: NSView {
 		var removeFromSuperviewCount = 0
+		var setFrameSizeCount = 0
+
+		override func setFrameSize(_ newSize: NSSize) {
+			setFrameSizeCount += 1
+			super.setFrameSize(newSize)
+		}
 
 		override func removeFromSuperview() {
 			removeFromSuperviewCount += 1
@@ -934,6 +941,116 @@ enum InstantTabSwitchTests {
 			precondition(coordinator.state.activePeek == nil && !coordinator.layout.stage.peekModel.isPresented, "Peek must dismiss cleanly")
 			precondition(MockSDK.focusedTabs.contains(handleC), "Dismissing Peek must restore focus to active tab C")
 			precondition(!coordinator.layout.stage.showsEmptyBackdrop, "Active tab C must remain visible after Peek dismissal")
+		}
+	}
+
+	// MARK: - 6. Warm-Pool Resize Isolation, Thumbnail Aspect Clamping & Failed Flush Retention
+
+	private static func testWarmPoolHiddenViewResizeIsolationThumbnailAspectClampingAndFailedFlushRetention() {
+		// 1. Extreme viewport aspect ratios clamp proportionally without squashing.
+		let ultraWide = TabPreviewCache.captureTargetPixelSize(forViewportSize: NSSize(width: 2400, height: 200))
+		precondition(max(ultraWide.width, ultraWide.height) <= 1024, "Ultra-wide capture target must respect max dimension 1024")
+		let ultraWideRatio = ultraWide.width / max(1, ultraWide.height)
+		precondition(abs(ultraWideRatio - 12.0) / 12.0 < 0.03,
+		             "Ultra-wide viewport must clamp proportionally without squashing (got \(ultraWide), ratio=\(ultraWideRatio))")
+
+		let ultraTall = TabPreviewCache.captureTargetPixelSize(forViewportSize: NSSize(width: 150, height: 1500))
+		precondition(max(ultraTall.width, ultraTall.height) <= 1024, "Ultra-tall capture target must respect max dimension 1024")
+		let ultraTallRatio = ultraTall.height / max(1, ultraTall.width)
+		precondition(abs(ultraTallRatio - 10.0) / 10.0 < 0.03,
+		             "Ultra-tall viewport must clamp proportionally without squashing (got \(ultraTall), ratio=\(ultraTallRatio))")
+
+		let normal = TabPreviewCache.captureTargetPixelSize(forViewportSize: NSSize(width: 1200, height: 800))
+		precondition(normal.width >= 312 && normal.height >= 208,
+		             "Standard 3:2 viewport must cover minimum thumbnail dimensions (got \(normal))")
+		precondition(abs((normal.width / normal.height) - 1.5) < 0.02,
+		             "Standard 3:2 viewport must preserve exact aspect ratio (got \(normal))")
+
+		// 2. PendingActivationPersistence.mergeOlder keeps newer updates while recovering untouched older ones.
+		let spaceA = UUID()
+		let spaceB = UUID()
+		let item1 = UUID()
+		let item2 = UUID()
+		let item3 = UUID()
+		var older = BrowserSessionCoordinator.PendingActivationPersistence()
+		older.activeSpaceID = spaceA
+		older.activeItemIDBySpaceID[spaceA] = item1
+		older.activeItemIDBySpaceID[spaceB] = item2
+		older.lastActiveAtByItemID[item1] = Date(timeIntervalSince1970: 100)
+		older.lastActiveAtByItemID[item2] = Date(timeIntervalSince1970: 110)
+
+		var newer = BrowserSessionCoordinator.PendingActivationPersistence()
+		newer.activeItemIDBySpaceID[spaceA] = item3
+		newer.lastActiveAtByItemID[item1] = Date(timeIntervalSince1970: 200)
+		newer.mergeOlder(older)
+
+		precondition(newer.activeSpaceID == spaceA, "mergeOlder must recover older activeSpaceID when newer has none")
+		precondition(newer.activeItemIDBySpaceID[spaceA] == item3, "mergeOlder must keep newer activeItem for the same space")
+		precondition(newer.activeItemIDBySpaceID[spaceB] == item2, "mergeOlder must preserve older activeItem for other spaces")
+		precondition(newer.lastActiveAtByItemID[item1] == Date(timeIntervalSince1970: 200), "mergeOlder must keep newer timestamp")
+		precondition(newer.lastActiveAtByItemID[item2] == Date(timeIntervalSince1970: 110), "mergeOlder must preserve older timestamp for other items")
+
+		// 3. Window & sidebar resizes must NOT synchronously resize hidden warm-pooled web views;
+		//    failed activation flushes must retain pending updates instead of dropping them.
+		let store = try! WorkspaceStore.inMemory()
+		try! store.bootstrapIfNeeded()
+		let snap = try! store.loadSnapshot()
+		let profile = snap.profiles[0]
+		let space = snap.spaces[0]
+
+		let tabA = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "A", currentURL: "https://a.example/", sortOrder: 0)
+		let tabB = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "B", currentURL: "https://b.example/", sortOrder: 1)
+		try! store.insertItem(tabA)
+		try! store.insertItem(tabB)
+		try! store.setActiveItem(spaceID: space.id, itemID: tabA.id)
+
+		var api = MockSDK.makeAPI()
+		withUnsafePointer(to: &api) { ptr in
+			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { coordinator.stop() }
+			let pHandle = coordinator.profileHandle(for: profile.id)!
+			MockSDK.emitProfileReady(profile: pHandle)
+
+			coordinator.activateItem(tabB.id)
+			coordinator.activateItem(tabA.id)
+			let handleA = coordinator.liveHandle(for: tabA.id)!
+			let handleB = coordinator.liveHandle(for: tabB.id)!
+			let viewA = MockSDK.viewsByTab[handleA]!
+			let viewB = MockSDK.viewsByTab[handleB]!
+			let pageHost = coordinator.layout.stage.webHostView.pageHostView
+
+			precondition(!viewA.isHidden && viewB.isHidden && viewB.superview === pageHost,
+			             "Tab A must be visible and Tab B must remain hidden in warm pool")
+
+			coordinator.layout.frame = NSRect(x: 0, y: 0, width: 1080, height: 720)
+			coordinator.layout.layoutSubtreeIfNeeded()
+
+			let hiddenFrameBefore = viewB.frame
+			let hiddenResizeCountBefore = viewB.setFrameSizeCount
+			let visibleResizeCountBefore = viewA.setFrameSizeCount
+
+			// Resize both the window container and the sidebar width.
+			coordinator.layout.frame = NSRect(x: 0, y: 0, width: 1360, height: 840)
+			coordinator.layout.layoutSubtreeIfNeeded()
+			coordinator.layout.sidebarResize(to: 310)
+			coordinator.layout.layoutSubtreeIfNeeded()
+
+			precondition(viewA.setFrameSizeCount > visibleResizeCountBefore && viewA.frame == pageHost.bounds,
+			             "Visible active web view must resize smoothly with stage bounds")
+			precondition(viewB.setFrameSizeCount == hiddenResizeCountBefore && viewB.frame == hiddenFrameBefore,
+			             "Hidden warm-pooled web views must not be synchronously resized during window or sidebar resizes")
+
+			// Close store to force activation flush failure and ensure pending updates are retained.
+			coordinator.flushPendingActivationPersistence()
+			coordinator.activateItem(tabB.id)
+			precondition(coordinator.pendingActivationPersistence.activeItemIDBySpaceID[space.id] == tabB.id)
+			store.close()
+			coordinator.flushPendingActivationPersistence()
+			precondition(
+				!coordinator.pendingActivationPersistence.isEmpty
+					&& coordinator.pendingActivationPersistence.activeItemIDBySpaceID[space.id] == tabB.id,
+				"Failed activation persistence flush must retain pending updates for retry"
+			)
 		}
 	}
 }

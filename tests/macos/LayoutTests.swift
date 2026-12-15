@@ -231,6 +231,7 @@ struct LayoutTests {
 		testSidebarVibrancyAndVisualEffectInvariants()
 		testBrowserCommandsAndRouting()
 		testContextMenuHandling()
+		testSidebarResizeHandleCancelsDragOnFocusLossAndHide()
 		WorkspaceStoreTests.runAll()
 		WorkspaceSessionTests.runAll()
 		WorkspaceUITests.runAll()
@@ -1727,6 +1728,61 @@ struct LayoutTests {
 			precondition(dynStatus == RI_OK && MockSessionSDK.dynamicMenuExecuted?.2 == 9001,
 			             "executing dynamic context menu action must forward command id")
 		}
+	}
+
+	static func testSidebarResizeHandleCancelsDragOnFocusLossAndHide() {
+		let window = ArcWindow()
+		window.setFrame(NSRect(x: -4000, y: -4000, width: 1000, height: 700), display: false)
+		defer { window.close() }
+		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+		window.contentView = container
+		container.layoutSubtreeIfNeeded()
+
+		let handle = container.subviews.compactMap { $0 as? SidebarResizeHandle }.first!
+		let makeMouseEvent: (NSEvent.EventType, CGFloat) -> NSEvent = { type, x in
+			NSEvent.mouseEvent(
+				with: type,
+				location: NSPoint(x: x, y: 200),
+				modifierFlags: [],
+				timestamp: ProcessInfo.processInfo.systemUptime,
+				windowNumber: window.windowNumber,
+				context: nil,
+				eventNumber: 1,
+				clickCount: 1,
+				pressure: 1
+			)!
+		}
+
+		let startWidth = container.presentation.width
+		// 1. Window resigning key mid-drag cancels drag cleanly without mouseUp.
+		handle.mouseDown(with: makeMouseEvent(.leftMouseDown, startWidth))
+		handle.mouseDragged(with: makeMouseEvent(.leftMouseDragged, startWidth + 24))
+		precondition(handle.isDragging && container.presentation.interacting,
+		             "active sidebar resize drag must set dragging and interacting states")
+		let widthAfterFirstDrag = container.presentation.width
+		precondition(widthAfterFirstDrag > startWidth)
+
+		NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+		precondition(!handle.isDragging && !container.presentation.interacting,
+		             "resigning key window mid-drag must clear sidebar resize drag state")
+
+		handle.mouseDragged(with: makeMouseEvent(.leftMouseDragged, startWidth + 80))
+		precondition(container.presentation.width == widthAfterFirstDrag,
+		             "stale mouseDragged events after focus-loss cancellation must be ignored")
+
+		// 2. App resigning active mid-drag cancels drag cleanly without mouseUp.
+		handle.mouseDown(with: makeMouseEvent(.leftMouseDown, widthAfterFirstDrag))
+		precondition(handle.isDragging && container.presentation.interacting)
+		NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+		precondition(!handle.isDragging && !container.presentation.interacting,
+		             "app resigning active mid-drag must clear sidebar resize drag state")
+
+		// 3. Hiding resize handle mid-drag cancels drag cleanly without mouseUp.
+		handle.mouseDown(with: makeMouseEvent(.leftMouseDown, widthAfterFirstDrag))
+		precondition(handle.isDragging && container.presentation.interacting)
+		handle.isHidden = true
+		precondition(!handle.isDragging && !container.presentation.interacting,
+		             "hiding sidebar resize handle mid-drag must clear drag state")
 	}
 }
 

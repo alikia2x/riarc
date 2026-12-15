@@ -277,8 +277,12 @@ private struct SpaceCardColumnView: View {
 		return space.theme
 	}
 
+	private var resolvedSystemColorScheme: ColorScheme {
+		SidebarPopoverAppearance.resolvedSystemColorScheme(fallback: colorScheme)
+	}
+
 	private var cardColors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: displayedTheme, systemColorScheme: colorScheme)
+		SidebarAppearance.adaptiveColors(for: displayedTheme, systemColorScheme: resolvedSystemColorScheme)
 	}
 
 	private var pinnedRows: [SpaceCardDisplayRow] {
@@ -362,7 +366,7 @@ private struct SpaceCardColumnView: View {
 
 			footerView(exportTargets: exportTargets)
 		}
-		.background(SpaceThemeCardBackground(theme: displayedTheme, colorScheme: colorScheme))
+		.background(SpaceThemeCardBackground(theme: displayedTheme, colorScheme: resolvedSystemColorScheme))
 		.clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 		.overlay(
 			RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -469,6 +473,7 @@ private struct SpaceCardColumnView: View {
 					.textFieldStyle(.plain)
 					.font(.system(size: 13, weight: .semibold))
 					.foregroundColor(Color(nsColor: cardColors.text))
+					.sidebarSurfaceColorScheme(isDark: cardColors.isDark)
 					.focused($renameFocused)
 					.onSubmit { commitRename() }
 					.onExitCommand {
@@ -882,7 +887,7 @@ private struct SpaceCardSplitRow: View {
 	}
 }
 
-private struct SpaceThemeCardBackground: View {
+struct SpaceThemeCardBackground: View {
 	let theme: SpaceTheme
 	let colorScheme: ColorScheme
 
@@ -890,13 +895,22 @@ private struct SpaceThemeCardBackground: View {
 		NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
 	}
 
+	static func usesDarkBaseFill(for theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> Bool {
+		BrowserAppearance.chromeUsesDarkAppearance(for: theme, effectiveAppearance: effectiveAppearance)
+	}
+
+	static func baseFillNSColor(for theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> NSColor {
+		usesDarkBaseFill(for: theme, effectiveAppearance: effectiveAppearance)
+			? NSColor(srgbRed: 0.14, green: 0.14, blue: 0.16, alpha: 0.92)
+			: NSColor(srgbRed: 0.93, green: 0.93, blue: 0.95, alpha: 0.92)
+	}
+
 	var body: some View {
 		let resolved = BrowserAppearance.resolveTheme(theme, effectiveAppearance: appearance)
 		let baseTint = BrowserAppearance.backdropTintColor(for: theme, effectiveAppearance: appearance)
+		let baseFill = Self.baseFillNSColor(for: theme, effectiveAppearance: appearance)
 		ZStack {
-			Color(nsColor: colorScheme == .dark
-				? NSColor(srgbRed: 0.14, green: 0.14, blue: 0.16, alpha: 0.92)
-				: NSColor(srgbRed: 0.93, green: 0.93, blue: 0.95, alpha: 0.92))
+			Color(nsColor: baseFill)
 
 			Color(nsColor: baseTint)
 

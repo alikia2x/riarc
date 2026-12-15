@@ -732,10 +732,10 @@ struct DeveloperModeTopBarView: View {
 				HStack(spacing: 4) {
 					Button {
 						let opening = !model.isSiteControlsPopoverPresented
-						model.isSiteControlsPopoverPresented = opening
 						if opening {
 							model.onOpenSiteControls?()
 						}
+						model.isSiteControlsPopoverPresented = opening
 					} label: {
 						Image(systemName: model.securitySymbolName)
 							.font(.system(size: 11.5, weight: .semibold))
@@ -853,6 +853,7 @@ struct DeveloperModeTopBarView: View {
 					}
 					.popover(isPresented: $model.isPortraitPopoverPresented, arrowEdge: .bottom) {
 						PortraitModeCapturePopoverView(model: model)
+							.sidebarPopoverAppearance(isDark: isDark)
 					}
 
 					DeveloperModeToolbarButton(
@@ -952,6 +953,7 @@ struct DeveloperModeTopBarView: View {
 							showingSplitOptions = false
 							model.onAddSplit?(direction)
 						}
+						.sidebarPopoverAppearance(isDark: isDark)
 					}
 				}
 			}

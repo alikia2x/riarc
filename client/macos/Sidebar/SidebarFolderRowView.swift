@@ -79,6 +79,7 @@ struct SidebarFolderRowView: View {
 					.textFieldStyle(.plain)
 					.font(.system(size: 13, weight: .medium))
 					.foregroundColor(Color(nsColor: colors.text))
+					.sidebarSurfaceColorScheme(isDark: colors.isDark)
 					.focused($renameFocused)
 					.onSubmit { commitRename() }
 					.onExitCommand { cancelRename() }

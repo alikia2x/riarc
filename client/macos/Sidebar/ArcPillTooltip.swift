@@ -105,6 +105,7 @@ final class ArcTooltipController {
 	private var activeOwnerID: UUID?
 	private var showWorkItem: DispatchWorkItem?
 	private var generation: UInt64 = 0
+	private var animationToken: UInt64 = 0
 	private var eventMonitor: Any?
 	private var appResignObserver: NSObjectProtocol?
 	private var windowResignObserver: NSObjectProtocol?
@@ -114,9 +115,14 @@ final class ArcTooltipController {
 	private(set) var activeStyle: BrowserAppearance.ArcTooltipStyle?
 	private(set) var pendingContent: ArcTooltipContent?
 	private(set) var isVisible = false
+	private(set) var isDismissing = false
 
 	var activePanel: ArcPillTooltipPanel? {
 		isVisible ? panel : nil
+	}
+
+	var contentLayer: CALayer? {
+		hostingController?.view.layer
 	}
 
 	static func resolveTooltipStyle(
@@ -214,11 +220,19 @@ final class ArcTooltipController {
 
 	func cancelOrHide(ownerID: UUID) {
 		guard activeOwnerID == ownerID else { return }
-		hideImmediately()
+		hide(animated: true)
 	}
 
 	func hideImmediately() {
+		hide(animated: false)
+	}
+
+	private func hide(animated: Bool) {
+		let wasVisible = isVisible
+		let previousParent = attachedParentWindow
 		generation &+= 1
+		animationToken &+= 1
+		let expectedToken = animationToken
 		showWorkItem?.cancel()
 		showWorkItem = nil
 		activeOwnerID = nil
@@ -227,10 +241,83 @@ final class ArcTooltipController {
 		activeStyle = nil
 		isVisible = false
 		removeDismissMonitors()
+
+		guard let panel else {
+			isDismissing = false
+			attachedParentWindow = nil
+			return
+		}
+
+		guard animated,
+		      wasVisible,
+		      ArcMotion.shouldAnimate(window: previousParent),
+		      let contentView = hostingController?.view,
+		      let layer = contentView.layer else {
+			finishDismissImmediately()
+			return
+		}
+
+		isDismissing = true
+		panel.alphaValue = 1.0
+		let endTransform = ArcMotion.anchoredTransform(
+			bounds: contentView.bounds,
+			currentAnchor: layer.anchorPoint,
+			visualAnchor: .topLeading,
+			scale: 0.97,
+			visualOffset: CGSize(width: 0, height: -2),
+			isGeometryFlipped: layer.isGeometryFlipped
+		)
+		let currentTransform = layer.presentation()?.transform ?? layer.transform
+		let currentOpacity = layer.presentation()?.opacity ?? layer.opacity
+
+		CATransaction.begin()
+		CATransaction.setCompletionBlock { [weak self] in
+			guard let self, self.animationToken == expectedToken else { return }
+			self.finishDismissImmediately()
+		}
+		layer.removeAnimation(forKey: "tooltipTransform")
+		layer.removeAnimation(forKey: "tooltipOpacity")
+		layer.transform = endTransform
+		layer.opacity = 0.0
+		layer.add(
+			ArcMotion.basicAnimation(
+				keyPath: "transform",
+				duration: 0.09,
+				fromValue: NSValue(caTransform3D: currentTransform),
+				toValue: NSValue(caTransform3D: endTransform),
+				timingFunction: ArcMotion.dismissTimingFunction
+			),
+			forKey: "tooltipTransform"
+		)
+		layer.add(
+			ArcMotion.basicAnimation(
+				keyPath: "opacity",
+				duration: 0.09,
+				fromValue: currentOpacity,
+				toValue: Float(0.0),
+				timingFunction: ArcMotion.dismissTimingFunction
+			),
+			forKey: "tooltipOpacity"
+		)
+		CATransaction.commit()
+	}
+
+	private func finishDismissImmediately() {
+		isDismissing = false
+		if let layer = hostingController?.view.layer {
+			CATransaction.begin()
+			CATransaction.setDisableActions(true)
+			layer.removeAnimation(forKey: "tooltipTransform")
+			layer.removeAnimation(forKey: "tooltipOpacity")
+			layer.transform = CATransform3DIdentity
+			layer.opacity = 1.0
+			CATransaction.commit()
+		}
 		if let panel {
 			if let parent = attachedParentWindow {
 				parent.removeChildWindow(panel)
 			}
+			panel.alphaValue = 1.0
 			panel.orderOut(nil)
 		}
 		attachedParentWindow = nil
@@ -249,6 +336,10 @@ final class ArcTooltipController {
 			hideImmediately()
 			return
 		}
+		let wasVisible = isVisible
+		let wasDismissing = isDismissing
+		animationToken &+= 1
+		isDismissing = false
 		showWorkItem = nil
 		pendingContent = nil
 		activeOwnerID = ownerID
@@ -295,8 +386,58 @@ final class ArcTooltipController {
 			attachedParentWindow = parentWindow
 		}
 		installDismissMonitors(for: parentWindow)
+		let shouldAnimate = (!wasVisible || wasDismissing) && ArcMotion.shouldAnimate(window: parentWindow)
+		panel.alphaValue = 1.0
+		if !shouldAnimate, let layer = hostingController.view.layer {
+			CATransaction.begin()
+			CATransaction.setDisableActions(true)
+			layer.removeAnimation(forKey: "tooltipTransform")
+			layer.removeAnimation(forKey: "tooltipOpacity")
+			layer.transform = CATransform3DIdentity
+			layer.opacity = 1.0
+			CATransaction.commit()
+		}
 		panel.orderFront(nil)
 		isVisible = true
+
+		if shouldAnimate, let layer = hostingController.view.layer {
+			let startTransform = ArcMotion.anchoredTransform(
+				bounds: hostingController.view.bounds,
+				currentAnchor: layer.anchorPoint,
+				visualAnchor: .topLeading,
+				scale: 0.96,
+				visualOffset: CGSize(width: 0, height: -3),
+				isGeometryFlipped: layer.isGeometryFlipped
+			)
+			let startOpacity: Float = wasDismissing
+				? (layer.presentation()?.opacity ?? layer.opacity)
+				: 0.0
+			CATransaction.begin()
+			layer.removeAnimation(forKey: "tooltipTransform")
+			layer.removeAnimation(forKey: "tooltipOpacity")
+			layer.transform = CATransform3DIdentity
+			layer.opacity = 1.0
+			layer.add(
+				ArcMotion.springAnimation(
+					keyPath: "transform",
+					spec: ArcMotion.hudPopIn,
+					fromValue: NSValue(caTransform3D: startTransform),
+					toValue: NSValue(caTransform3D: CATransform3DIdentity)
+				),
+				forKey: "tooltipTransform"
+			)
+			layer.add(
+				ArcMotion.basicAnimation(
+					keyPath: "opacity",
+					duration: 0.11,
+					fromValue: startOpacity,
+					toValue: Float(1.0),
+					timingFunction: ArcMotion.fadeInTimingFunction
+				),
+				forKey: "tooltipOpacity"
+			)
+			CATransaction.commit()
+		}
 	}
 
 	private static func measurePanelSize(

@@ -17,7 +17,7 @@ final class CommandBarView: NSView {
 	let model: CommandBarViewModel
 	private let content: NSHostingView<CommandBarContent>
 	private let panel = NSView()
-	private let glass = NSVisualEffectView()
+	let glass = NSVisualEffectView()
 	private weak var inputField: NSTextField?
 	private var isPreparingShow = false
 	private(set) var targetHorizontalBounds: NSRect?
@@ -87,15 +87,33 @@ final class CommandBarView: NSView {
 		delegate?.commandBarChanged(value, cursorUTF8: text.substring(to: cursor).utf8.count)
 	}
 
+	func applyTheme(_ theme: SpaceTheme) {
+		if model.activeTheme != theme {
+			model.activeTheme = theme
+		}
+		updateAppearance()
+	}
+
 	override func viewDidChangeEffectiveAppearance() {
 		super.viewDidChangeEffectiveAppearance()
 		updateAppearance()
 	}
 
 	private func updateAppearance() {
-		let colors = BrowserAppearance.colors(for: effectiveAppearance)
+		let isDark = BrowserAppearance.chromeUsesDarkAppearance(
+			for: model.activeTheme,
+			effectiveAppearance: effectiveAppearance
+		)
+		let colors = BrowserColors(isDark: isDark)
 		if model.colors.isDark != colors.isDark {
 			model.colors = colors
+		}
+		let targetAppearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+		if glass.appearance?.name != targetAppearance?.name {
+			glass.appearance = targetAppearance
+		}
+		if content.appearance?.name != targetAppearance?.name {
+			content.appearance = targetAppearance
 		}
 		panel.layer?.shadowColor = NSColor.black.cgColor
 		panel.layer?.shadowOpacity = colors.commandShadowOpacity
@@ -188,6 +206,7 @@ final class CommandBarView: NSView {
 		self.targetHorizontalBounds = targetHorizontalBounds
 		isHidden = false
 		model.show(newTab: newTab, text: value, favicon: favicon, theme: theme)
+		updateAppearance()
 		delegate?.commandBarChanged(value, cursorUTF8: value.utf8.count)
 		isPreparingShow = false
 		syncListHeight()

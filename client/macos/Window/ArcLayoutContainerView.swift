@@ -30,7 +30,10 @@ final class ToastShareButton: NSButton {
     private let topRimLayer = CALayer()
     private var trackingArea: NSTrackingArea?
     private(set) var usesDarkAppearance = true
-    private var activePalette: BrowserAppearance.ToastPalette?
+    private var activePalette: BrowserAppearance.ToastPalette = BrowserAppearance.toastPalette(
+        for: .default,
+        effectiveAppearance: NSAppearance(named: .darkAqua)
+    )
     private var isPressed = false
     private var isHovered = false {
         didSet { updateAppearanceLayers() }
@@ -78,16 +81,10 @@ final class ToastShareButton: NSButton {
         }
         toolTip = tooltipText
         setAccessibilityLabel(accessibilityLabelText)
-        applyAppearance(isDark: true)
+        updateAppearanceLayers()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    func applyAppearance(isDark: Bool) {
-        activePalette = nil
-        usesDarkAppearance = isDark
-        updateAppearanceLayers()
-    }
 
     func applyPalette(_ palette: BrowserAppearance.ToastPalette) {
         activePalette = palette
@@ -142,90 +139,30 @@ final class ToastShareButton: NSButton {
     private func updateAppearanceLayers() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if let palette = activePalette {
-            contentTintColor = palette.foregroundColor
-            let topColor: NSColor
-            let bottomColor: NSColor
-            if isPressed {
-                topColor = palette.buttonPressedTopColor
-                bottomColor = palette.buttonPressedBottomColor
-            } else if isHovered {
-                topColor = palette.buttonHoverTopColor
-                bottomColor = palette.buttonHoverBottomColor
-            } else {
-                topColor = palette.buttonTopColor
-                bottomColor = palette.buttonBottomColor
-            }
-            bevelFillLayer.colors = [topColor.cgColor, bottomColor.cgColor]
-            bevelFillLayer.locations = [0.0, 1.0]
-            bevelFillLayer.borderColor = (isHovered ? palette.buttonHoverBorderColor : palette.buttonBorderColor).cgColor
-            topRimLayer.borderColor = palette.buttonInnerRimColor.withAlphaComponent(isPressed ? 0.08 : palette.buttonInnerRimColor.alphaComponent).cgColor
-            if palette.isDark {
-                layer?.shadowOpacity = isPressed ? 0.14 : 0.30
-                layer?.shadowRadius = isPressed ? 1.0 : 2.2
-            } else {
-                layer?.shadowOpacity = isPressed ? 0.05 : 0.12
-                layer?.shadowRadius = isPressed ? 1.0 : 1.8
-            }
-            CATransaction.commit()
-            return
-        }
-        if usesDarkAppearance {
-            contentTintColor = NSColor.white.withAlphaComponent(0.96)
-            let colors: [CGColor]
-            if isPressed {
-                colors = [
-                    NSColor(white: 0.25, alpha: 0.92).cgColor,
-                    NSColor(white: 0.29, alpha: 0.90).cgColor,
-                    NSColor(white: 0.32, alpha: 0.90).cgColor
-                ]
-            } else if isHovered {
-                colors = [
-                    NSColor(white: 0.50, alpha: 0.92).cgColor,
-                    NSColor(white: 0.40, alpha: 0.90).cgColor,
-                    NSColor(white: 0.35, alpha: 0.88).cgColor
-                ]
-            } else {
-                colors = [
-                    NSColor(white: 0.44, alpha: 0.88).cgColor,
-                    NSColor(white: 0.35, alpha: 0.85).cgColor,
-                    NSColor(white: 0.30, alpha: 0.84).cgColor
-                ]
-            }
-            bevelFillLayer.colors = colors
-            bevelFillLayer.locations = [0.0, 0.24, 1.0]
-            bevelFillLayer.borderColor = NSColor.white.withAlphaComponent(isHovered ? 0.32 : 0.24).cgColor
-            topRimLayer.borderColor = NSColor.white.withAlphaComponent(isPressed ? 0.06 : 0.14).cgColor
-            layer?.shadowOpacity = isPressed ? 0.16 : 0.34
-            layer?.shadowRadius = isPressed ? 1.0 : 2.4
+        let palette = activePalette
+        contentTintColor = palette.foregroundColor
+        let topColor: NSColor
+        let bottomColor: NSColor
+        if isPressed {
+            topColor = palette.buttonPressedTopColor
+            bottomColor = palette.buttonPressedBottomColor
+        } else if isHovered {
+            topColor = palette.buttonHoverTopColor
+            bottomColor = palette.buttonHoverBottomColor
         } else {
-            contentTintColor = NSColor(white: 0.05, alpha: 0.92)
-            let colors: [CGColor]
-            if isPressed {
-                colors = [
-                    NSColor(white: 0.83, alpha: 0.96).cgColor,
-                    NSColor(white: 0.87, alpha: 0.95).cgColor,
-                    NSColor(white: 0.89, alpha: 0.95).cgColor
-                ]
-            } else if isHovered {
-                colors = [
-                    NSColor(white: 0.99, alpha: 0.98).cgColor,
-                    NSColor(white: 0.95, alpha: 0.97).cgColor,
-                    NSColor(white: 0.91, alpha: 0.96).cgColor
-                ]
-            } else {
-                colors = [
-                    NSColor(white: 0.965, alpha: 0.96).cgColor,
-                    NSColor(white: 0.92, alpha: 0.95).cgColor,
-                    NSColor(white: 0.875, alpha: 0.94).cgColor
-                ]
-            }
-            bevelFillLayer.colors = colors
-            bevelFillLayer.locations = [0.0, 0.35, 1.0]
-            bevelFillLayer.borderColor = NSColor.black.withAlphaComponent(isHovered ? 0.22 : 0.16).cgColor
-            topRimLayer.borderColor = NSColor.white.withAlphaComponent(isPressed ? 0.15 : 0.55).cgColor
-            layer?.shadowOpacity = isPressed ? 0.06 : 0.14
-            layer?.shadowRadius = isPressed ? 1.0 : 2.0
+            topColor = palette.buttonTopColor
+            bottomColor = palette.buttonBottomColor
+        }
+        bevelFillLayer.colors = [topColor.cgColor, bottomColor.cgColor]
+        bevelFillLayer.locations = [0.0, 1.0]
+        bevelFillLayer.borderColor = (isHovered ? palette.buttonHoverBorderColor : palette.buttonBorderColor).cgColor
+        topRimLayer.borderColor = palette.buttonInnerRimColor.withAlphaComponent(isPressed ? 0.08 : palette.buttonInnerRimColor.alphaComponent).cgColor
+        if palette.isDark {
+            layer?.shadowOpacity = isPressed ? 0.14 : 0.30
+            layer?.shadowRadius = isPressed ? 1.0 : 2.2
+        } else {
+            layer?.shadowOpacity = isPressed ? 0.05 : 0.12
+            layer?.shadowRadius = isPressed ? 1.0 : 1.8
         }
         CATransaction.commit()
     }
@@ -321,6 +258,7 @@ final class ArcLayoutContainerView: NSView {
     private var dockingAnimation: SidebarDockingAnimation?
     private var animatedSidebarWidth: CGFloat?
     private var libraryAnimation: SidebarDockingAnimation?
+    var isLibraryTransitionAnimating: Bool { libraryAnimation != nil }
     private var isClosingLibraryFromApply = false
     private(set) var isHTML5FullScreen = false
 
@@ -703,11 +641,16 @@ final class ArcLayoutContainerView: NSView {
             return
         }
         let anchor = resolvePermissionPopoverAnchor(requestingItemID: requestingItemID)
+        let isDarkChrome = BrowserAppearance.chromeUsesDarkAppearance(
+            for: activeTheme,
+            effectiveAppearance: effectiveAppearance
+        )
         permissionPopoverController.sync(
             prompt: prompt,
             model: stage.permissionModel,
             anchorView: anchor.view,
-            anchorRect: anchor.rect
+            anchorRect: anchor.rect,
+            appearance: NSAppearance(named: isDarkChrome ? .darkAqua : .aqua)
         )
     }
 
@@ -784,11 +727,8 @@ final class ArcLayoutContainerView: NSView {
         toastSurfaceOverlayView.layer?.addSublayer(toastInnerRimLayer)
 
         toastIcon.imageScaling = .scaleProportionallyDown
-        if let symbol = NSImage(systemSymbolName: "checkmark.shield.fill", accessibilityDescription: nil) {
-            toastIcon.image = symbol
-            toastIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15.0, weight: .semibold)
-            activeToastIconSymbolName = "checkmark.shield.fill"
-        }
+        toastIcon.isHidden = true
+        activeToastIconSymbolName = nil
         toastLabel.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
         toastLabel.lineBreakMode = .byTruncatingTail
         toastShareButton.isHidden = true
@@ -831,16 +771,28 @@ final class ArcLayoutContainerView: NSView {
         let showsShareButton = (shareURL != nil)
         let showsSaveButton = (onSave != nil)
         let showsActionButtons = showsShareButton || showsSaveButton
-        let resolvedSymbol = iconSymbolName ?? ((showsShareButton && !showsSaveButton) ? "checkmark.shield.fill" : "checkmark.circle.fill")
-        if let symbol = NSImage(systemSymbolName: resolvedSymbol, accessibilityDescription: nil) {
+        let resolvedSymbol: String?
+        if let explicitSymbol = iconSymbolName {
+            resolvedSymbol = explicitSymbol
+        } else if showsActionButtons {
+            resolvedSymbol = nil
+        } else {
+            resolvedSymbol = "checkmark.circle.fill"
+        }
+        if let resolvedSymbol,
+           let symbol = NSImage(systemSymbolName: resolvedSymbol, accessibilityDescription: nil) {
             toastIcon.image = symbol
             toastIcon.symbolConfiguration = NSImage.SymbolConfiguration(
                 pointSize: showsActionButtons ? 15.0 : 13.5,
                 weight: .semibold
             )
+            toastIcon.isHidden = false
             activeToastIconSymbolName = resolvedSymbol
+        } else {
+            toastIcon.image = nil
+            toastIcon.isHidden = true
+            activeToastIconSymbolName = nil
         }
-        toastIcon.isHidden = false
         toastShareButton.isHidden = !showsShareButton
         toastSaveButton.isHidden = !showsSaveButton
         toastContainer.isInteractive = true
@@ -1073,7 +1025,8 @@ final class ArcLayoutContainerView: NSView {
         toastCurrentCornerRadius = cornerRadius
 
         if showsActionButtons {
-            let paddingLeft: CGFloat = 14
+            let showsIcon = !toastIcon.isHidden
+            let paddingLeft: CGFloat = showsIcon ? 14 : 16
             let paddingRight: CGFloat = 8
             let iconSize: CGFloat = 17
             let iconToLabelSpacing: CGFloat = 9
@@ -1084,18 +1037,21 @@ final class ArcLayoutContainerView: NSView {
             let height: CGFloat = 46
             let buttonCount = (showsShareButton ? 1 : 0) + (showsSaveButton ? 1 : 0)
             let buttonsTotalWidth = CGFloat(buttonCount) * buttonWidth + CGFloat(max(0, buttonCount - 1)) * buttonSpacing
-            let leadingBlockWidth = paddingLeft + iconSize + iconToLabelSpacing
+            let leadingBlockWidth = showsIcon ? (paddingLeft + iconSize + iconToLabelSpacing) : paddingLeft
             let contentWidth = leadingBlockWidth + toastLabel.frame.width + labelToButtonSpacing + buttonsTotalWidth + paddingRight
-            let width = min(max(188, contentWidth.rounded(.up)), maxAvailableWidth)
+            let minWidth: CGFloat = showsIcon ? 188 : 168
+            let width = min(max(minWidth, contentWidth.rounded(.up)), maxAvailableWidth)
             let x = max(16, (rightEdge - width - 14).rounded())
             let y = max(16, (topEdge - height - 14).rounded())
             toastContainer.frame = NSRect(x: x, y: y, width: width, height: height)
-            toastIcon.frame = NSRect(
-                x: paddingLeft,
-                y: ((height - iconSize) / 2).rounded(),
-                width: iconSize,
-                height: iconSize
-            )
+            toastIcon.frame = showsIcon
+                ? NSRect(
+                    x: paddingLeft,
+                    y: ((height - iconSize) / 2).rounded(),
+                    width: iconSize,
+                    height: iconSize
+                )
+                : .zero
             let labelWidth = max(0, width - leadingBlockWidth - labelToButtonSpacing - buttonsTotalWidth - paddingRight)
             toastLabel.frame = NSRect(
                 x: leadingBlockWidth,
@@ -1186,10 +1142,20 @@ final class ArcLayoutContainerView: NSView {
         updateStageChromeAppearance()
         updateBezelProgressAppearance()
         updateToastAppearance()
+        if stage.permissionModel.isPresented {
+            syncPermissionPopover()
+        }
         if !folderPreviewOverlay.isHidden {
             folderPreviewOverlay.applyTheme(theme)
         }
+        inlineURLBar.applyTheme(theme)
+        commandBar.applyTheme(theme)
         tabSwitcherHUD.applyTheme(theme)
+        for subview in subviews {
+            if let modalOverlay = subview as? ArcModalOverlayHostView {
+                modalOverlay.applyTheme(theme)
+            }
+        }
     }
 
     private func updateAppearance() {
@@ -1247,7 +1213,7 @@ final class ArcLayoutContainerView: NSView {
             isClosingLibraryFromApply = false
         }
         let targetDocking: CGFloat = resolvedPresentation.effectiveStageDocked ? 1 : 0
-        let allowAnimation = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let allowAnimation = animated && !ArcMotion.shouldReduceMotion
 
         if geometryChanged || (!animated && (dockingProgress != targetDocking || animatedSidebarWidth != targetWidth)) {
             if dockingProgress != targetDocking {
@@ -1323,9 +1289,6 @@ final class ArcLayoutContainerView: NSView {
         guard let animation = libraryAnimation else { return }
         let clamped = min(max(progress, 0), 1)
         animation.applyStep(clamped)
-        if clamped >= 1 {
-            libraryAnimation = nil
-        }
     }
 
     private func handleLibraryPresentationChanged(_ presented: Bool) {
@@ -1538,7 +1501,7 @@ private final class SidebarDockingAnimation: NSAnimation, NSAnimationDelegate {
         stop()
         currentProgress = NSAnimation.Progress(progress)
         if progress >= 1 {
-            onEnd?(self)
+            animationDidEnd(self)
         }
     }
 
@@ -1617,13 +1580,39 @@ final class SidebarResizeHandle: NSView {
     var onResizeDelta: ((CGFloat) -> Void)?
     var onEnd: (() -> Void)?
     private var startWindowX: CGFloat?
+    private var windowResignObserver: NSObjectProtocol?
+    private var windowCloseObserver: NSObjectProtocol?
+    private var appResignObserver: NSObjectProtocol?
+
+    var isDragging: Bool {
+        startWindowX != nil
+    }
+
+    override var isHidden: Bool {
+        didSet {
+            if isHidden {
+                cancelDragIfNeeded()
+            }
+        }
+    }
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .resizeLeftRight)
     }
 
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            cancelDragIfNeeded()
+        }
+    }
+
     override func mouseDown(with event: NSEvent) {
+        if startWindowX != nil {
+            cancelDragIfNeeded()
+        }
         startWindowX = event.locationInWindow.x
+        installDragCancellationObservers()
         onBegin?()
     }
 
@@ -1633,7 +1622,59 @@ final class SidebarResizeHandle: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        cancelDragIfNeeded()
+    }
+
+    func cancelDragIfNeeded() {
+        guard startWindowX != nil else { return }
         startWindowX = nil
+        removeDragCancellationObservers()
         onEnd?()
+    }
+
+    private func installDragCancellationObservers() {
+        removeDragCancellationObservers()
+        appResignObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.cancelDragIfNeeded()
+        }
+        if let window {
+            windowResignObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                self?.cancelDragIfNeeded()
+            }
+            windowCloseObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                self?.cancelDragIfNeeded()
+            }
+        }
+    }
+
+    private func removeDragCancellationObservers() {
+        if let appResignObserver {
+            NotificationCenter.default.removeObserver(appResignObserver)
+            self.appResignObserver = nil
+        }
+        if let windowResignObserver {
+            NotificationCenter.default.removeObserver(windowResignObserver)
+            self.windowResignObserver = nil
+        }
+        if let windowCloseObserver {
+            NotificationCenter.default.removeObserver(windowCloseObserver)
+            self.windowCloseObserver = nil
+        }
+    }
+
+    deinit {
+        removeDragCancellationObservers()
     }
 }

@@ -816,6 +816,7 @@ struct SidebarMediaView: View {
 						RoundedRectangle(cornerRadius: 9, style: .continuous)
 							.fill(Color(nsColor: colors.location))
 					)
+					.sidebarSurfaceColorScheme(isDark: colors.isDark)
 
 					Button {
 						isFiltering = true

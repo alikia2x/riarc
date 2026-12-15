@@ -11,6 +11,7 @@ enum ThemePickerTests {
 		testFloatingPanelPlacementAndClamping()
 		testFloatingThemePickerBridgeLifecycleDismissalAndReopenRace()
 		testThemeAccentTintingEmojiDesaturationAndAiryLightEmptyStage()
+		testThreeAxisPolarityAcrossSidebarInputsInsertionMarkersCardsAndChromeOverlays()
 	}
 
 	private static func angularDistance(_ a: Double, _ b: Double) -> Double {
@@ -673,5 +674,278 @@ enum ThemePickerTests {
 		let defaultLightAlpha = NSColor(cgColor: defaultLightBackdrop[0])!.usingColorSpace(.sRGB)!.alphaComponent
 		precondition(defaultLightAlpha <= 0.45 && defaultLightAlpha >= 0.20,
 		             "light-mode default empty stage backdrop must be airy translucent frosted glass (got alpha=\(defaultLightAlpha))")
+	}
+
+	private static func findFirstTextField(in view: NSView) -> NSTextField? {
+		if let field = view as? NSTextField {
+			return field
+		}
+		for subview in view.subviews {
+			if let found = findFirstTextField(in: subview) {
+				return found
+			}
+		}
+		return nil
+	}
+
+	static func testThreeAxisPolarityAcrossSidebarInputsInsertionMarkersCardsAndChromeOverlays() {
+		let lightAppearance = NSAppearance(named: .aqua)!
+		let darkAppearance = NSAppearance(named: .darkAqua)!
+
+		// Disagreement case A: dark purple Space surface + explicit Light chrome appearance.
+		let darkPurpleInLight = SpaceTheme(
+			style: .solid,
+			colors: [ThemeColorRGBA(red: 0.306, green: 0.227, blue: 0.353, alpha: 1.0)],
+			intensityFactor: 0.90,
+			noiseFactor: 0.0,
+			isVibrant: true,
+			appearance: "light"
+		)
+		// Disagreement case B: bright warm cream Space surface + explicit Dark chrome appearance.
+		let warmCreamInDark = SpaceTheme(
+			style: .solid,
+			colors: [ThemeColorRGBA(red: 0.980, green: 0.941, blue: 0.863, alpha: 1.0)],
+			intensityFactor: 0.90,
+			noiseFactor: 0.0,
+			isVibrant: true,
+			appearance: "dark"
+		)
+
+		precondition(!BrowserAppearance.chromeUsesDarkAppearance(for: darkPurpleInLight, effectiveAppearance: darkAppearance),
+		             "Explicit Light Space appearance must keep chrome light even under dark host appearance")
+		precondition(BrowserAppearance.usesLightBezelInk(for: darkPurpleInLight, effectiveAppearance: lightAppearance),
+		             "Dark purple Space surface must still use light ink on Axis 2")
+		precondition(BrowserAppearance.chromeUsesDarkAppearance(for: warmCreamInDark, effectiveAppearance: lightAppearance),
+		             "Explicit Dark Space appearance must keep chrome dark even under light host appearance")
+		precondition(!BrowserAppearance.usesLightBezelInk(for: warmCreamInDark, effectiveAppearance: darkAppearance),
+		             "Warm cream Space surface must still use dark ink on Axis 2")
+
+		// 1. In-sidebar TextField legibility under opposing host appearance via .sidebarSurfaceColorScheme.
+		let offscreenWindow = NSWindow(
+			contentRect: NSRect(x: -4000, y: -4000, width: 320, height: 120),
+			styleMask: [.borderless],
+			backing: .buffered,
+			defer: false
+		)
+		defer { offscreenWindow.close() }
+
+		struct SidebarInputProbe: View {
+			let surfaceIsDark: Bool
+			@State private var text = "Rename Me"
+
+			var body: some View {
+				TextField("Placeholder", text: $text)
+					.textFieldStyle(.plain)
+					.sidebarSurfaceColorScheme(isDark: surfaceIsDark)
+					.frame(width: 220, height: 28)
+			}
+		}
+
+		let darkInputHost = NSHostingView(rootView: SidebarInputProbe(surfaceIsDark: true))
+		darkInputHost.frame = NSRect(x: 0, y: 0, width: 260, height: 44)
+		darkInputHost.appearance = lightAppearance
+		offscreenWindow.contentView = darkInputHost
+		offscreenWindow.layoutIfNeeded()
+		darkInputHost.layoutSubtreeIfNeeded()
+		if let darkSurfaceField = findFirstTextField(in: darkInputHost) {
+			precondition(
+				darkSurfaceField.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua,
+				"In-sidebar TextField on a dark Space surface must resolve darkAqua even inside a light chrome host"
+			)
+		}
+
+		let lightInputHost = NSHostingView(rootView: SidebarInputProbe(surfaceIsDark: false))
+		lightInputHost.frame = NSRect(x: 0, y: 0, width: 260, height: 44)
+		lightInputHost.appearance = darkAppearance
+		offscreenWindow.contentView = lightInputHost
+		offscreenWindow.layoutIfNeeded()
+		lightInputHost.layoutSubtreeIfNeeded()
+		if let lightSurfaceField = findFirstTextField(in: lightInputHost) {
+			precondition(
+				lightSurfaceField.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .aqua,
+				"In-sidebar TextField on a light Space surface must resolve aqua even inside a dark chrome host"
+			)
+		}
+
+		// 2. Insertion markers stay legible even when colors == nil, on deep indigo dark themes, and at 0% intensity.
+		let nilColorsMarker = SidebarInsertionMarker.resolvedStrokeNSColor(
+			colors: nil,
+			theme: darkPurpleInLight,
+			effectiveAppearance: lightAppearance
+		)!
+		let nilColorsSRGB = BrowserAppearance.resolveSRGB(nilColorsMarker)
+		let nilColorsLum = BrowserAppearance.relativeLuminance(
+			r: Double(nilColorsSRGB.redComponent),
+			g: Double(nilColorsSRGB.greenComponent),
+			b: Double(nilColorsSRGB.blueComponent)
+		)
+		precondition(nilColorsLum > 0.30,
+		             "Insertion marker on dark purple Space with colors==nil must lift to legible light ink (got lum=\(nilColorsLum))")
+
+		let indigoDarkTheme = SpaceTheme(
+			style: .solid,
+			colors: [ThemeColorRGBA(red: 0.322, green: 0.349, blue: 0.753, alpha: 1.0)],
+			intensityFactor: 0.90,
+			noiseFactor: 0.0,
+			isVibrant: true,
+			appearance: "dark"
+		)
+		let indigoMarker = SidebarInsertionMarker.resolvedStrokeNSColor(
+			colors: BrowserColors(isDark: true),
+			theme: indigoDarkTheme,
+			effectiveAppearance: darkAppearance
+		)!
+		let indigoSRGB = BrowserAppearance.resolveSRGB(indigoMarker)
+		let indigoLum = BrowserAppearance.relativeLuminance(
+			r: Double(indigoSRGB.redComponent),
+			g: Double(indigoSRGB.greenComponent),
+			b: Double(indigoSRGB.blueComponent)
+		)
+		precondition(indigoLum >= 0.30,
+		             "Deep indigo accent on dark surface must be lifted for insertion marker legibility (got lum=\(indigoLum))")
+
+		let zeroIntensityDark = SpaceTheme(
+			style: .solid,
+			colors: [ThemeColorRGBA(red: 0.90, green: 0.25, blue: 0.25, alpha: 1.0)],
+			intensityFactor: 0.0,
+			noiseFactor: 0.0,
+			isVibrant: true,
+			appearance: "dark"
+		)
+		let zeroMarker = SidebarInsertionMarker.resolvedStrokeNSColor(
+			colors: BrowserColors(isDark: true),
+			theme: zeroIntensityDark,
+			effectiveAppearance: darkAppearance
+		)!
+		let zeroSRGB = BrowserAppearance.resolveSRGB(zeroMarker)
+		precondition(abs(zeroSRGB.redComponent - zeroSRGB.blueComponent) < 0.02,
+		             "0% intensity Space theme must fall back to neutral monochrome insertion marker")
+
+		// 3. Library Space card previews follow Space chrome appearance instead of disagreeing with OS polarity.
+		precondition(!SpaceThemeCardBackground.usesDarkBaseFill(for: darkPurpleInLight, effectiveAppearance: darkAppearance),
+		             "Explicit Light Space card preview must use light base fill even under dark OS appearance")
+		precondition(SpaceThemeCardBackground.usesDarkBaseFill(for: warmCreamInDark, effectiveAppearance: lightAppearance),
+		             "Explicit Dark Space card preview must use dark base fill even under light OS appearance")
+		precondition(SpaceThemeCardBackground.usesDarkBaseFill(for: .default, effectiveAppearance: darkAppearance),
+		             "Auto Space card preview must follow dark OS appearance")
+		precondition(!SpaceThemeCardBackground.usesDarkBaseFill(for: .default, effectiveAppearance: lightAppearance),
+		             "Auto Space card preview must follow light OS appearance")
+
+		// 4. All chrome/overlay surfaces consistently follow Axis 1 resolved chrome appearance without split mismatches.
+		let window = ArcWindow()
+		window.setFrame(NSRect(x: -4000, y: -4000, width: 1100, height: 760), display: false)
+		defer { window.close() }
+		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1100, height: 760))
+		window.contentView = container
+		container.layoutSubtreeIfNeeded()
+
+		let pane1 = StagePaneDescriptor(
+			itemID: UUID(),
+			title: "Pane One",
+			urlString: "https://one.example/",
+			isFocused: true
+		)
+		let pane2 = StagePaneDescriptor(
+			itemID: UUID(),
+			title: "Pane Two",
+			urlString: "https://two.example/",
+			isFocused: false
+		)
+		let pane3 = StagePaneDescriptor(
+			itemID: UUID(),
+			title: "Pane Three",
+			urlString: "https://three.example/",
+			isFocused: false
+		)
+
+		// Scenario A: Dark window + darkPurpleInLight -> every chrome/overlay surface must resolve Light (.aqua).
+		window.appearance = darkAppearance
+		container.appearance = darkAppearance
+		container.applyTheme(darkPurpleInLight, animated: false)
+		container.stage.setDeveloperModeBar(visible: true, animated: false)
+		container.stage.setSplitPanes([pane1, pane2], ratios: [0.5, 0.5], orientation: .horizontal, theme: darkPurpleInLight)
+		container.tabSwitcherHUD.applyTheme(darkPurpleInLight)
+		container.commandBar.show(newTab: false, value: "arc", theme: darkPurpleInLight)
+		container.inlineURLBar.show(
+			value: "https://one.example/",
+			theme: darkPurpleInLight,
+			anchorRect: NSRect(x: 8, y: 650, width: 240, height: 36)
+		)
+		let modalHost = ArcModalPresenter.present(
+			in: window,
+			id: .quitConfirmation,
+			accessibilityIdentifier: "polarityTestModal",
+			onCancel: {}
+		) { _ in
+			QuitConfirmationModalView(onQuitDontAskAgain: {}, onCancel: {}, onQuit: {})
+		}!
+
+		precondition(!container.tabSwitcherHUD.model.isDarkSurface,
+		             "Tab Switcher HUD must follow Axis 1 light chrome on darkPurpleInLight")
+		let hudPanel = container.tabSwitcherHUD.subviews[0]
+		for sub in hudPanel.subviews {
+			precondition(sub.appearance?.name == .aqua, "Tab Switcher HUD glass/content must match .aqua")
+		}
+		precondition(!container.stage.developerModeTopBarModel.colors.isDark,
+		             "Developer Mode top bar colors must follow Axis 1 light chrome")
+		precondition(container.stage.developerModeTopBarHostView.appearance?.name == .aqua,
+		             "Developer Mode top bar host view appearance must match .aqua")
+		precondition(container.stage.paneViews.count == 2)
+		for pane in container.stage.paneViews {
+			precondition(!pane.headerModel.colors.isDark, "Newly created Split Pane header must follow Axis 1 light chrome")
+			precondition(pane.headerHostingView.appearance?.name == NSAppearance.Name.aqua, "Split Pane header hosting view must match .aqua")
+		}
+		precondition(!container.commandBar.model.colors.isDark, "Command Bar colors must follow Axis 1 light chrome")
+		precondition(container.commandBar.glass.appearance?.name == .aqua, "Command Bar glass must match .aqua")
+		for sub in container.commandBar.glass.subviews {
+			precondition(sub.appearance?.name == .aqua, "Command Bar content hosting view must match .aqua")
+		}
+		precondition(!container.inlineURLBar.model.colors.isDark, "Inline URL Bar colors must follow Axis 1 light chrome")
+		precondition(container.inlineURLBar.panelContent.appearance?.name == .aqua, "Inline URL Bar panel must match .aqua")
+		for sub in container.inlineURLBar.panelContent.subviews {
+			precondition(sub.appearance?.name == .aqua, "Inline URL Bar content hosting view must match .aqua")
+		}
+		precondition(modalHost.transitionState.resolvedColorScheme == .light
+			&& modalHost.hostingView?.appearance?.name == NSAppearance.Name.aqua,
+		             "Arc modal must follow Axis 1 light chrome")
+
+		// Scenario B: Light window + warmCreamInDark -> all surfaces (including open modal and newly added 3rd pane) flip to Dark (.darkAqua).
+		window.appearance = lightAppearance
+		container.appearance = lightAppearance
+		container.applyTheme(warmCreamInDark, animated: false)
+		container.stage.setSplitPanes([pane1, pane2, pane3], ratios: [0.34, 0.33, 0.33], orientation: .horizontal, theme: warmCreamInDark)
+		container.tabSwitcherHUD.applyTheme(warmCreamInDark)
+
+		precondition(container.tabSwitcherHUD.model.isDarkSurface,
+		             "Tab Switcher HUD must follow Axis 1 dark chrome on warmCreamInDark")
+		for sub in hudPanel.subviews {
+			precondition(sub.appearance?.name == .darkAqua, "Tab Switcher HUD glass/content must match .darkAqua")
+		}
+		precondition(container.stage.developerModeTopBarModel.colors.isDark,
+		             "Developer Mode top bar colors must follow Axis 1 dark chrome")
+		precondition(container.stage.developerModeTopBarHostView.appearance?.name == .darkAqua,
+		             "Developer Mode top bar host view appearance must match .darkAqua")
+		precondition(container.stage.paneViews.count == 3)
+		for pane in container.stage.paneViews {
+			precondition(pane.headerModel.colors.isDark, "All Split Pane headers (including newly created pane 3) must follow Axis 1 dark chrome")
+			precondition(pane.headerHostingView.appearance?.name == NSAppearance.Name.darkAqua, "Split Pane header hosting view must match .darkAqua")
+		}
+		precondition(container.commandBar.model.colors.isDark, "Command Bar colors must follow Axis 1 dark chrome")
+		precondition(container.commandBar.glass.appearance?.name == .darkAqua, "Command Bar glass must match .darkAqua")
+		for sub in container.commandBar.glass.subviews {
+			precondition(sub.appearance?.name == .darkAqua, "Command Bar content hosting view must match .darkAqua")
+		}
+		precondition(container.inlineURLBar.model.colors.isDark, "Inline URL Bar colors must follow Axis 1 dark chrome")
+		precondition(container.inlineURLBar.panelContent.appearance?.name == .darkAqua, "Inline URL Bar panel must match .darkAqua")
+		for sub in container.inlineURLBar.panelContent.subviews {
+			precondition(sub.appearance?.name == .darkAqua, "Inline URL Bar content hosting view must match .darkAqua")
+		}
+		precondition(modalHost.transitionState.resolvedColorScheme == .dark
+			&& modalHost.hostingView?.appearance?.name == NSAppearance.Name.darkAqua,
+		             "Open Arc modal must live-update to Axis 1 dark chrome on theme change")
+
+		ArcModalPresenter.dismiss(in: window, animated: false)
+		container.commandBar.dismiss()
+		container.inlineURLBar.dismiss()
 	}
 }

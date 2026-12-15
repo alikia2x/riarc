@@ -743,7 +743,7 @@ struct StagePaneHeaderView: View {
 						enabled: model.canGoBack,
 						foreground: headerTheme.primaryInk,
 						hoverFill: headerTheme.hoverFill,
-						isDarkSurface: headerTheme.isDarkSurface,
+						isDarkSurface: model.colors.isDark,
 						navigationStackProvider: { model.navigationStackProvider?() ?? .empty },
 						faviconProvider: { url in model.sidebarModel?.cachedFavicon(forURL: url) },
 						onPrimaryClick: { model.onBack?() },
@@ -756,7 +756,7 @@ struct StagePaneHeaderView: View {
 						enabled: model.canGoForward,
 						foreground: headerTheme.primaryInk,
 						hoverFill: headerTheme.hoverFill,
-						isDarkSurface: headerTheme.isDarkSurface,
+						isDarkSurface: model.colors.isDark,
 						navigationStackProvider: { model.navigationStackProvider?() ?? .empty },
 						faviconProvider: { url in model.sidebarModel?.cachedFavicon(forURL: url) },
 						onPrimaryClick: { model.onForward?() },
@@ -1005,14 +1005,13 @@ final class StagePaneView: NSView {
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
 	func applyTheme(_ theme: SpaceTheme) {
-		guard headerModel.theme != theme else { return }
+		let themeChanged = (headerModel.theme != theme)
 		headerModel.theme = theme
-		let targetAppearance = BrowserAppearance.visualEffectAppearance(for: theme)
-		if headerHostingView.appearance?.name != targetAppearance?.name {
-			headerHostingView.appearance = targetAppearance
+		syncHeaderChromeAppearance()
+		if themeChanged {
+			updateBackdropAppearance()
+			updateBorderAppearance()
 		}
-		updateBackdropAppearance()
-		updateBorderAppearance()
 	}
 
 	func setPageThemeColor(_ color: NSColor?) {
@@ -1051,6 +1050,7 @@ final class StagePaneView: NSView {
 			borderNeedsUpdate = true
 			backdropNeedsUpdate = true
 		}
+		syncHeaderChromeAppearance()
 		let nextShowsEmpty = descriptor.isEmptyOrBlank
 		if showsEmptyBackdrop != nextShowsEmpty {
 			showsEmptyBackdrop = nextShowsEmpty
@@ -1069,9 +1069,23 @@ final class StagePaneView: NSView {
 		updateAppearance()
 	}
 
+	private func syncHeaderChromeAppearance() {
+		let chromeDark = BrowserAppearance.chromeUsesDarkAppearance(
+			for: headerModel.theme,
+			effectiveAppearance: effectiveAppearance
+		)
+		let chromeColors = BrowserColors(isDark: chromeDark)
+		if headerModel.colors.isDark != chromeColors.isDark {
+			headerModel.colors = chromeColors
+		}
+		let targetAppearance = NSAppearance(named: chromeDark ? .darkAqua : .aqua)
+		if headerHostingView.appearance?.name != targetAppearance?.name {
+			headerHostingView.appearance = targetAppearance
+		}
+	}
+
 	private func updateAppearance() {
-		let colors = BrowserAppearance.colors(for: effectiveAppearance)
-		headerModel.colors = colors
+		syncHeaderChromeAppearance()
 		updateBackdropAppearance()
 		updateBorderAppearance()
 	}

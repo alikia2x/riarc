@@ -127,9 +127,14 @@ final class NavigationHistoryPreviewController {
 	private(set) var pendingEntry: NavigationHistoryPreviewEntry?
 	private(set) var activeArrowEdge: NavigationHistoryPreviewLayout.ArrowEdge?
 	private(set) var isVisible = false
+	private(set) var isDismissing = false
 
 	var activePanel: NavigationHistoryPreviewPanel? {
 		isVisible ? panel : nil
+	}
+
+	var contentLayer: CALayer? {
+		hostingController?.view.layer
 	}
 
 	func scheduleShow(
@@ -207,11 +212,11 @@ final class NavigationHistoryPreviewController {
 		activeArrowEdge = nil
 		isVisible = false
 		removeDismissMonitors()
-		attachedParentWindow = nil
 
-		guard let panel else { return }
-		if let previousParent {
-			previousParent.removeChildWindow(panel)
+		guard let panel else {
+			isDismissing = false
+			attachedParentWindow = nil
+			return
 		}
 
 		guard animated,
@@ -219,16 +224,12 @@ final class NavigationHistoryPreviewController {
 		      ArcMotion.shouldAnimate(window: previousParent),
 		      let contentView = hostingController?.view,
 		      let layer = contentView.layer else {
-			CATransaction.begin()
-			CATransaction.setDisableActions(true)
-			hostingController?.view.layer?.removeAnimation(forKey: "navPreviewTransform")
-			hostingController?.view.layer?.transform = CATransform3DIdentity
-			CATransaction.commit()
-			panel.alphaValue = 1.0
-			panel.orderOut(nil)
+			finishDismissImmediately()
 			return
 		}
 
+		isDismissing = true
+		panel.alphaValue = 1.0
 		let anchor: ArcMotionAnchor = (previousArrowEdge == .top) ? .topCenter : .bottomCenter
 		let slideY: CGFloat = (previousArrowEdge == .top) ? -4 : 4
 		let endTransform = ArcMotion.anchoredTransform(
@@ -240,8 +241,17 @@ final class NavigationHistoryPreviewController {
 			isGeometryFlipped: layer.isGeometryFlipped
 		)
 		let currentTransform = layer.presentation()?.transform ?? layer.transform
+		let currentOpacity = layer.presentation()?.opacity ?? layer.opacity
+
+		CATransaction.begin()
+		CATransaction.setCompletionBlock { [weak self] in
+			guard let self, self.animationToken == expectedToken else { return }
+			self.finishDismissImmediately()
+		}
 		layer.removeAnimation(forKey: "navPreviewTransform")
+		layer.removeAnimation(forKey: "navPreviewOpacity")
 		layer.transform = endTransform
+		layer.opacity = 0.0
 		layer.add(
 			ArcMotion.basicAnimation(
 				keyPath: "transform",
@@ -252,22 +262,38 @@ final class NavigationHistoryPreviewController {
 			),
 			forKey: "navPreviewTransform"
 		)
-		NSAnimationContext.runAnimationGroup({ context in
-			context.duration = 0.11
-			context.timingFunction = ArcMotion.dismissTimingFunction
-			panel.animator().alphaValue = 0.0
-		}, completionHandler: { [weak self, weak panel] in
-			DispatchQueue.main.async {
-				guard let self, self.animationToken == expectedToken, let panel else { return }
-				CATransaction.begin()
-				CATransaction.setDisableActions(true)
-				self.hostingController?.view.layer?.removeAnimation(forKey: "navPreviewTransform")
-				self.hostingController?.view.layer?.transform = CATransform3DIdentity
-				CATransaction.commit()
-				panel.alphaValue = 1.0
-				panel.orderOut(nil)
+		layer.add(
+			ArcMotion.basicAnimation(
+				keyPath: "opacity",
+				duration: 0.11,
+				fromValue: currentOpacity,
+				toValue: Float(0.0),
+				timingFunction: ArcMotion.dismissTimingFunction
+			),
+			forKey: "navPreviewOpacity"
+		)
+		CATransaction.commit()
+	}
+
+	private func finishDismissImmediately() {
+		isDismissing = false
+		if let layer = hostingController?.view.layer {
+			CATransaction.begin()
+			CATransaction.setDisableActions(true)
+			layer.removeAnimation(forKey: "navPreviewTransform")
+			layer.removeAnimation(forKey: "navPreviewOpacity")
+			layer.transform = CATransform3DIdentity
+			layer.opacity = 1.0
+			CATransaction.commit()
+		}
+		if let panel {
+			if let previousParent = attachedParentWindow {
+				previousParent.removeChildWindow(panel)
 			}
-		})
+			panel.alphaValue = 1.0
+			panel.orderOut(nil)
+		}
+		attachedParentWindow = nil
 	}
 
 	private static func measurePanelSize(
@@ -307,7 +333,9 @@ final class NavigationHistoryPreviewController {
 			return
 		}
 		let wasVisible = isVisible
+		let wasDismissing = isDismissing
 		animationToken &+= 1
+		isDismissing = false
 		ArcTooltipController.shared.hideImmediately()
 		showWorkItem = nil
 		pendingEntry = nil
@@ -356,16 +384,16 @@ final class NavigationHistoryPreviewController {
 		}
 		installDismissMonitors(for: parentWindow)
 
-		let shouldAnimate = !wasVisible && ArcMotion.shouldAnimate(window: parentWindow)
-		if shouldAnimate {
-			panel.alphaValue = 0.0
-		} else {
+		let shouldAnimate = (!wasVisible || wasDismissing) && ArcMotion.shouldAnimate(window: parentWindow)
+		panel.alphaValue = 1.0
+		if !shouldAnimate, let layer = hostingController.view.layer {
 			CATransaction.begin()
 			CATransaction.setDisableActions(true)
-			hostingController.view.layer?.removeAnimation(forKey: "navPreviewTransform")
-			hostingController.view.layer?.transform = CATransform3DIdentity
+			layer.removeAnimation(forKey: "navPreviewTransform")
+			layer.removeAnimation(forKey: "navPreviewOpacity")
+			layer.transform = CATransform3DIdentity
+			layer.opacity = 1.0
 			CATransaction.commit()
-			panel.alphaValue = 1.0
 		}
 		panel.orderFront(nil)
 		isVisible = true
@@ -381,8 +409,14 @@ final class NavigationHistoryPreviewController {
 				visualOffset: CGSize(width: 0, height: slideY),
 				isGeometryFlipped: layer.isGeometryFlipped
 			)
+			let startOpacity: Float = wasDismissing
+				? (layer.presentation()?.opacity ?? layer.opacity)
+				: 0.0
+			CATransaction.begin()
 			layer.removeAnimation(forKey: "navPreviewTransform")
+			layer.removeAnimation(forKey: "navPreviewOpacity")
 			layer.transform = CATransform3DIdentity
+			layer.opacity = 1.0
 			layer.add(
 				ArcMotion.springAnimation(
 					keyPath: "transform",
@@ -392,11 +426,17 @@ final class NavigationHistoryPreviewController {
 				),
 				forKey: "navPreviewTransform"
 			)
-			NSAnimationContext.runAnimationGroup { context in
-				context.duration = 0.12
-				context.timingFunction = ArcMotion.fadeInTimingFunction
-				panel.animator().alphaValue = 1.0
-			}
+			layer.add(
+				ArcMotion.basicAnimation(
+					keyPath: "opacity",
+					duration: 0.12,
+					fromValue: startOpacity,
+					toValue: Float(1.0),
+					timingFunction: ArcMotion.fadeInTimingFunction
+				),
+				forKey: "navPreviewOpacity"
+			)
+			CATransaction.commit()
 		}
 	}
 

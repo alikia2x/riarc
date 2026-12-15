@@ -242,9 +242,24 @@ final class ArcModalTransitionState: ObservableObject {
 	static let alwaysVisible = ArcModalTransitionState(isPresented: true)
 
 	@Published var isPresented: Bool
+	@Published var resolvedColorScheme: ColorScheme?
 
-	init(isPresented: Bool) {
+	init(isPresented: Bool, resolvedColorScheme: ColorScheme? = nil) {
 		self.isPresented = isPresented
+		self.resolvedColorScheme = resolvedColorScheme
+	}
+}
+
+private struct ArcModalAppearanceBridge<Content: View>: View {
+	@ObservedObject var transitionState: ArcModalTransitionState
+	let content: Content
+
+	var body: some View {
+		if let scheme = transitionState.resolvedColorScheme {
+			content.environment(\.colorScheme, scheme)
+		} else {
+			content
+		}
 	}
 }
 
@@ -485,10 +500,11 @@ final class ArcModalOverlayHostView: NSView {
 	let modalID: ArcModalID
 	let transitionState: ArcModalTransitionState
 	private(set) var isDismissing = false
+	private(set) var activeTheme: SpaceTheme = .default
 	var onEscape: (() -> Void)?
 	var onConfirm: (() -> Void)?
 	var onSecondaryAction: (() -> Void)?
-	private var hostingView: NSHostingView<AnyView>?
+	private(set) var hostingView: NSHostingView<AnyView>?
 	private var dismissCleanupWorkItem: DispatchWorkItem?
 
 	init<Content: View>(
@@ -496,11 +512,13 @@ final class ArcModalOverlayHostView: NSView {
 		accessibilityIdentifier: String,
 		rootView: Content,
 		initiallyPresented: Bool = true,
+		theme: SpaceTheme = .default,
 		onEscape: @escaping () -> Void,
 		onConfirm: (() -> Void)? = nil,
 		onSecondaryAction: (() -> Void)? = nil
 	) {
 		self.modalID = modalID
+		self.activeTheme = theme
 		self.transitionState = ArcModalTransitionState(isPresented: initiallyPresented)
 		self.onEscape = onEscape
 		self.onConfirm = onConfirm
@@ -510,7 +528,8 @@ final class ArcModalOverlayHostView: NSView {
 		wantsLayer = true
 		setAccessibilityIdentifier(accessibilityIdentifier)
 
-		let wrapped = rootView.environment(\.arcModalTransitionState, transitionState)
+		let wrapped = ArcModalAppearanceBridge(transitionState: transitionState, content: rootView)
+			.environment(\.arcModalTransitionState, transitionState)
 		let hosting = NSHostingView(rootView: AnyView(wrapped))
 		hosting.translatesAutoresizingMaskIntoConstraints = false
 		addSubview(hosting)
@@ -521,9 +540,49 @@ final class ArcModalOverlayHostView: NSView {
 			hosting.bottomAnchor.constraint(equalTo: bottomAnchor)
 		])
 		self.hostingView = hosting
+		syncChromeAppearance()
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	func applyTheme(_ theme: SpaceTheme) {
+		activeTheme = theme
+		syncChromeAppearance()
+	}
+
+	override func viewDidMoveToSuperview() {
+		super.viewDidMoveToSuperview()
+		syncChromeAppearance()
+	}
+
+	override func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		syncChromeAppearance()
+	}
+
+	override func viewDidChangeEffectiveAppearance() {
+		super.viewDidChangeEffectiveAppearance()
+		syncChromeAppearance()
+	}
+
+	private func syncChromeAppearance() {
+		let baseAppearance = superview?.effectiveAppearance
+			?? window?.contentView?.effectiveAppearance
+			?? window?.effectiveAppearance
+			?? NSApp?.effectiveAppearance
+		let isDark = BrowserAppearance.chromeUsesDarkAppearance(
+			for: activeTheme,
+			effectiveAppearance: baseAppearance
+		)
+		let targetScheme: ColorScheme = isDark ? .dark : .light
+		if transitionState.resolvedColorScheme != targetScheme {
+			transitionState.resolvedColorScheme = targetScheme
+		}
+		let targetAppearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+		if hostingView?.appearance?.name != targetAppearance?.name {
+			hostingView?.appearance = targetAppearance
+		}
+	}
 
 	override var acceptsFirstResponder: Bool { !isDismissing }
 
@@ -686,11 +745,13 @@ enum ArcModalPresenter {
 		}
 
 		let willAnimate = ArcMotion.shouldAnimate(window: window)
+		let activeTheme = (contentView as? ArcLayoutContainerView)?.activeTheme ?? .default
 		let overlay = ArcModalOverlayHostView(
 			modalID: id,
 			accessibilityIdentifier: accessibilityIdentifier,
 			rootView: content(dismissOverlay),
 			initiallyPresented: !willAnimate,
+			theme: activeTheme,
 			onEscape: handleCancel,
 			onConfirm: handleConfirm,
 			onSecondaryAction: handleSecondary

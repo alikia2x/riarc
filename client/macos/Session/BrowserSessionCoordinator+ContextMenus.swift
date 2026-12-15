@@ -294,6 +294,28 @@ extension BrowserSessionCoordinator {
 		return layout.stage.webHostView
 	}
 
+	func contextMenuAnchorViewportView(for tabHandle: ri_handle) -> NSView {
+		let anchorHostView = contextMenuAnchorHostView(for: tabHandle)
+		if let stageHost = anchorHostView as? StageWebHostView {
+			return stageHost.activePageViewportView
+		}
+		return anchorHostView.subviews.last(where: { !$0.isHidden })
+			?? anchorHostView.subviews.first
+			?? anchorHostView
+	}
+
+	func contextMenuAnchorWindowPoint(
+		for tabHandle: ri_handle,
+		x: CGFloat,
+		y: CGFloat
+	) -> (viewportView: NSView, windowPoint: NSPoint) {
+		let viewportView = contextMenuAnchorViewportView(for: tabHandle)
+		let localPoint = viewportView.isFlipped
+			? NSPoint(x: x, y: y)
+			: NSPoint(x: x, y: viewportView.bounds.height - y)
+		return (viewportView, viewportView.convert(localPoint, to: nil))
+	}
+
 	func handleContextMenu(event: ri_event) {
 		guard let contextData = event.context_menu?.pointee else {
 			dismissContextMenuRequest(event.tab, requestID: event.request_id)
@@ -312,23 +334,22 @@ extension BrowserSessionCoordinator {
 		let receiver = ContextMenuReceiver()
 		let menu = buildContextMenu(data: contextData, receiver: receiver)
 
-		let anchorHostView = contextMenuAnchorHostView(for: tabHandle)
-		let webView = anchorHostView.subviews.last(where: { !$0.isHidden })
-			?? anchorHostView.subviews.first
-			?? anchorHostView
-		let localPoint = webView.isFlipped
-			? NSPoint(x: CGFloat(contextData.x), y: CGFloat(contextData.y))
-			: NSPoint(x: CGFloat(contextData.x), y: webView.bounds.height - CGFloat(contextData.y))
-		let windowPoint = webView.convert(localPoint, to: nil)
+		let anchor = contextMenuAnchorWindowPoint(
+			for: tabHandle,
+			x: CGFloat(contextData.x),
+			y: CGFloat(contextData.y)
+		)
+		let viewportView = anchor.viewportView
+		let windowPoint = anchor.windowPoint
 
 		cancelContextMenu()
 		activeContextMenu = ActiveContextMenu(tab: tabHandle, requestID: reqID, menu: menu)
 
 		let targetView: NSView
-		if let responderView = window.firstResponder as? NSView, responderView.isDescendant(of: anchorHostView) {
+		if let responderView = window.firstResponder as? NSView, responderView.isDescendant(of: viewportView) {
 			targetView = responderView
 		} else {
-			targetView = webView
+			targetView = viewportView
 		}
 
 		if let anchorEvent = contextMenuAnchorEvent(windowPoint: windowPoint) {

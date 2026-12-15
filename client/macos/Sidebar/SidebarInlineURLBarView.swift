@@ -10,7 +10,7 @@ final class SidebarInlineURLBarView: NSView {
 	let model: CommandBarViewModel
 	private let content: NSHostingView<SidebarInlineURLBarContent>
 	private let panel = NSView()
-	private let panelContent = NSView()
+	let panelContent = NSView()
 	private weak var inputField: NSTextField?
 	private var anchorRect: NSRect?
 	private(set) var panelFrame = NSRect.zero
@@ -84,14 +84,34 @@ final class SidebarInlineURLBarView: NSView {
 		delegate?.commandBarChanged(value, cursorUTF8: text.substring(to: cursor).utf8.count)
 	}
 
+	func applyTheme(_ theme: SpaceTheme) {
+		if model.activeTheme != theme {
+			model.activeTheme = theme
+		}
+		updateAppearance()
+	}
+
 	override func viewDidChangeEffectiveAppearance() {
 		super.viewDidChangeEffectiveAppearance()
 		updateAppearance()
 	}
 
 	private func updateAppearance() {
-		let colors = BrowserAppearance.colors(for: effectiveAppearance)
-		model.colors = colors
+		let isDark = BrowserAppearance.chromeUsesDarkAppearance(
+			for: model.activeTheme,
+			effectiveAppearance: effectiveAppearance
+		)
+		let colors = BrowserColors(isDark: isDark)
+		if model.colors.isDark != colors.isDark {
+			model.colors = colors
+		}
+		let targetAppearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+		if panelContent.appearance?.name != targetAppearance?.name {
+			panelContent.appearance = targetAppearance
+		}
+		if content.appearance?.name != targetAppearance?.name {
+			content.appearance = targetAppearance
+		}
 		panelContent.layer?.backgroundColor = colors.inlineURLSurface.cgColor
 		panelContent.layer?.borderColor = colors.popoverBorder.cgColor
 		panel.layer?.shadowColor = NSColor.black.cgColor
@@ -162,6 +182,7 @@ final class SidebarInlineURLBarView: NSView {
 		self.anchorRect = anchorRect
 		isHidden = false
 		model.show(newTab: newTab, text: value, favicon: favicon, theme: theme)
+		updateAppearance()
 		syncListHeight()
 		needsLayout = true
 		layoutSubtreeIfNeeded()

@@ -979,6 +979,11 @@ final class SidebarViewModel: ObservableObject {
 		isSiteControlsPresented = presented
 	}
 
+	func prepareSiteControlsPresentation() {
+		isSiteControlsPresented = true
+		refreshSiteControls()
+	}
+
 	func updateLoadProgressOnly(_ progress: Double) {
 		snapshot.loadProgress = progress
 	}
@@ -2176,6 +2181,9 @@ final class SidebarViewModel: ObservableObject {
 		dismissLibraryHoverStack()
 		if isLibraryPresented {
 			isLibraryPresented = false
+		}
+		if isSiteControlsPresented {
+			isSiteControlsPresented = false
 		}
 		popoverDismissToken &+= 1
 	}

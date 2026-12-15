@@ -25,7 +25,8 @@ struct SidebarCreateSpaceView: View {
 	}
 
 	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: effectiveTheme, systemColorScheme: colorScheme)
+		let sys = SidebarPopoverAppearance.resolvedSystemColorScheme(fallback: colorScheme)
+		return SidebarAppearance.adaptiveColors(for: effectiveTheme, systemColorScheme: sys)
 	}
 
 	private var canSubmit: Bool {

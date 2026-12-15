@@ -555,7 +555,8 @@ enum TabSwitcherTests {
 		hud.mouseDown(with: outsideClick)
 		precondition(outsideClicks == 1, "clicking outside panelFrame must trigger outside-click cancellation")
 
-		// Dark Auto Space theme in Light Mode must resolve isDarkSurface == true matching usesLightBezelInk.
+		// Chrome overlay HUD must follow Axis 1 resolved chrome appearance (chromeUsesDarkAppearance),
+		// keeping Light Mode chrome light for Auto dark-surface Space themes and honoring explicit Space appearance.
 		let darkAutoTheme = SpaceTheme(
 			style: .solid,
 			colors: [ThemeColorRGBA(red: 0.06, green: 0.09, blue: 0.16, alpha: 1.0)],
@@ -564,24 +565,39 @@ enum TabSwitcherTests {
 			appearance: nil
 		)
 		let lightAppearance = NSAppearance(named: .aqua)!
+		let darkAppearance = NSAppearance(named: .darkAqua)!
 		hud.model.colors = BrowserColors(isDark: false)
 		hud.model.theme = darkAutoTheme
 		precondition(
-			hud.model.isDarkSurface == BrowserAppearance.usesLightBezelInk(for: darkAutoTheme, effectiveAppearance: lightAppearance)
-				&& hud.model.isDarkSurface,
-			"dark Auto Space theme in Light Mode must derive isDarkSurface consistently with usesLightBezelInk"
+			hud.model.isDarkSurface == BrowserAppearance.chromeUsesDarkAppearance(for: darkAutoTheme, effectiveAppearance: lightAppearance)
+				&& !hud.model.isDarkSurface,
+			"dark Auto Space theme in Light Mode must derive isDarkSurface from chromeUsesDarkAppearance (light)"
 		)
 
-		let lightAutoTheme = SpaceTheme(
+		let explicitDarkTheme = SpaceTheme(
 			style: .solid,
 			colors: [ThemeColorRGBA(red: 0.90, green: 0.92, blue: 0.96, alpha: 1.0)],
-			appearance: nil
+			appearance: "dark"
 		)
-		hud.model.theme = lightAutoTheme
+		hud.model.colors = BrowserColors(isDark: false)
+		hud.model.theme = explicitDarkTheme
 		precondition(
-			hud.model.isDarkSurface == BrowserAppearance.usesLightBezelInk(for: lightAutoTheme, effectiveAppearance: lightAppearance)
+			hud.model.isDarkSurface == BrowserAppearance.chromeUsesDarkAppearance(for: explicitDarkTheme, effectiveAppearance: lightAppearance)
+				&& hud.model.isDarkSurface,
+			"explicit Dark Space theme in Light Mode must resolve dark HUD surface"
+		)
+
+		let explicitLightTheme = SpaceTheme(
+			style: .solid,
+			colors: [ThemeColorRGBA(red: 0.06, green: 0.09, blue: 0.16, alpha: 1.0)],
+			appearance: "light"
+		)
+		hud.model.colors = BrowserColors(isDark: true)
+		hud.model.theme = explicitLightTheme
+		precondition(
+			hud.model.isDarkSurface == BrowserAppearance.chromeUsesDarkAppearance(for: explicitLightTheme, effectiveAppearance: darkAppearance)
 				&& !hud.model.isDarkSurface,
-			"light Auto Space theme in Light Mode must resolve light HUD surface"
+			"explicit Light Space theme in Dark Mode must resolve light HUD surface"
 		)
 
 		// Narrow split-view placeholder cards must scale badge/icon cleanly without clipping.

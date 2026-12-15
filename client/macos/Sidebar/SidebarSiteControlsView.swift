@@ -453,8 +453,9 @@ struct SidebarSiteControlsView: View {
 		.padding(14)
 		.frame(width: 280)
 		.onAppear {
-			model.setSiteControlsPresented(true)
-			model.refreshSiteControls()
+			if !model.isSiteControlsPresented {
+				model.prepareSiteControlsPresentation()
+			}
 		}
 		.onDisappear {
 			model.setSiteControlsPresented(false)

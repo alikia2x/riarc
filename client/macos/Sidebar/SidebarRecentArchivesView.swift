@@ -237,6 +237,7 @@ struct SidebarRecentArchivesView: View {
 						RoundedRectangle(cornerRadius: 9, style: .continuous)
 							.fill(embedded ? Color(nsColor: colors.location) : Color(nsColor: .controlBackgroundColor))
 					)
+					.sidebarSurfaceColorScheme(isDark: colors.isDark, when: embedded)
 
 					Button {
 						withAnimation(ArcMotion.swiftUISpring(response: 0.24, reduceMotion: reduceMotion)) {

@@ -383,7 +383,7 @@ private struct HistorySearchField: View {
 			RoundedRectangle(cornerRadius: 8, style: .continuous)
 				.strokeBorder(embedded ? Color(nsColor: colors.border) : Color(nsColor: .separatorColor), lineWidth: 0.5)
 		)
-		.environment(\.colorScheme, colors.isDark ? .dark : .light)
+		.sidebarSurfaceColorScheme(isDark: colors.isDark, when: embedded)
 	}
 }
 

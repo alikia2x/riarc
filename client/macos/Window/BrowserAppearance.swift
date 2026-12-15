@@ -18,7 +18,6 @@ struct BrowserColors {
 	var toolbarIcon: NSColor { ink(dark: 0.72, light: 0.62) }
 	var tabIcon: NSColor { ink(dark: 0.60, light: 0.55) }
 	var closeIcon: NSColor { ink(dark: 0.68, light: 0.56) }
-	var insertionIndicator: NSColor { gray(dark: 0.82, light: 0.30) }
 	var windowTint: NSColor {
 		isDark
 			? NSColor(white: 0.10, alpha: 0.18)
@@ -45,23 +44,14 @@ struct BrowserColors {
 		isDark ? NSColor(srgbRed: 0.141, green: 0.141, blue: 0.153, alpha: 1.0) : NSColor(white: 1.0, alpha: 1.0)
 	}
 	var popoverBorder: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.13) : NSColor(white: 0.0, alpha: 0.10) }
-	var bezelProgressTrack: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.20) : NSColor(white: 0.0, alpha: 0.20) }
-	var bezelProgressFill: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.72) : NSColor(white: 0.0, alpha: 0.72) }
 	var stageBorder: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.08) : NSColor(white: 0.0, alpha: 0.08) }
 	var stageShadowOpacity: Float { isDark ? 0.28 : 0.10 }
 	var activeTabFill: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.18) : NSColor(white: 1.0, alpha: 0.95) }
 	var activeTabHoverFill: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.22) : NSColor(white: 1.0, alpha: 0.99) }
 	var activeTabText: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.96) : NSColor(white: 0.0, alpha: 0.90) }
 	var activeTabSecondaryText: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.72) : NSColor(white: 0.0, alpha: 0.55) }
-	var toastFill: NSColor { isDark ? NSColor(white: 0.16, alpha: 0.94) : NSColor(white: 0.98, alpha: 0.95) }
-	var toastText: NSColor { isDark ? NSColor(white: 0.95, alpha: 1.0) : NSColor(white: 0.12, alpha: 1.0) }
 	var floatingShadowOpacity: Float { isDark ? 0.42 : 0.18 }
 	var commandShadowOpacity: Float { isDark ? 0.55 : 0.20 }
-
-	func bezelProgressFillColor(for theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> NSColor {
-		let usesLightInk = BrowserAppearance.usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
-		return NSColor(white: usesLightInk ? 1.0 : 0.0, alpha: 0.72)
-	}
 
 	func focusRingColor(for theme: SpaceTheme) -> NSColor {
 		guard theme.style != .default, let primary = theme.colors.first else {
@@ -168,6 +158,31 @@ enum BrowserAppearance {
 			return c <= 0.03928 ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4)
 		}
 		return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+	}
+
+	/// Perceptual brightness (CIE L* normalized to 0...1, derived from WCAG relative luminance).
+	static func perceptualBrightness(r: Double, g: Double, b: Double) -> Double {
+		let y = relativeLuminance(r: r, g: g, b: b)
+		if y <= 0.008856 {
+			return (903.3 * y) / 100.0
+		}
+		return (116.0 * cbrt(y) - 16.0) / 100.0
+	}
+
+	static func representativeThemeRGB(for theme: SpaceTheme) -> (r: Double, g: Double, b: Double)? {
+		guard theme.style != .default, !theme.colors.isEmpty else {
+			return nil
+		}
+		var totalR = 0.0
+		var totalG = 0.0
+		var totalB = 0.0
+		for rgba in theme.colors {
+			totalR += min(1.0, max(0.0, rgba.red))
+			totalG += min(1.0, max(0.0, rgba.green))
+			totalB += min(1.0, max(0.0, rgba.blue))
+		}
+		let count = Double(theme.colors.count)
+		return (totalR / count, totalG / count, totalB / count)
 	}
 
 	struct ToastPalette: Equatable {
@@ -350,13 +365,14 @@ enum BrowserAppearance {
 	}
 
 	static func themeAccentColor(for theme: SpaceTheme, isDark: Bool) -> NSColor? {
-		guard theme.style != .default, let primary = theme.colors.first else {
+		let clampedIntensity = min(1.0, max(0.0, theme.intensityFactor))
+		guard clampedIntensity > 0.01, let rep = representativeThemeRGB(for: theme) else {
 			return nil
 		}
 		let raw = NSColor(
-			srgbRed: CGFloat(min(1, max(0, primary.red))),
-			green: CGFloat(min(1, max(0, primary.green))),
-			blue: CGFloat(min(1, max(0, primary.blue))),
+			srgbRed: CGFloat(rep.r),
+			green: CGFloat(rep.g),
+			blue: CGFloat(rep.b),
 			alpha: 1.0
 		)
 		var hue: CGFloat = 0
@@ -382,7 +398,24 @@ enum BrowserAppearance {
 			brightness: adjustedBrightness,
 			alpha: 1.0
 		)
-		return tinted.usingColorSpace(.sRGB) ?? tinted
+		let srgb = tinted.usingColorSpace(.sRGB) ?? tinted
+		if isDark {
+			let lum = relativeLuminance(
+				r: Double(srgb.redComponent),
+				g: Double(srgb.greenComponent),
+				b: Double(srgb.blueComponent)
+			)
+			if lum < 0.32 {
+				let lift = CGFloat(min(0.62, max(0.25, (0.38 - lum) * 1.65)))
+				return NSColor(
+					srgbRed: min(1.0, srgb.redComponent + (1.0 - srgb.redComponent) * lift),
+					green: min(1.0, srgb.greenComponent + (1.0 - srgb.greenComponent) * lift),
+					blue: min(1.0, srgb.blueComponent + (1.0 - srgb.blueComponent) * lift),
+					alpha: 1.0
+				)
+			}
+		}
+		return srgb
 	}
 
 	static func stageBorderColor(for theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> NSColor {
@@ -437,23 +470,24 @@ enum BrowserAppearance {
 	}
 
 	/// Axis 3: Copy-URL toast light/dark polarity.
-	/// For colored Spaces, derived strictly from the Space color's own HSL lightness
-	/// independently of Auto/Light/Dark chrome appearance and sidebar WCAG ink.
-	/// Falls back to chrome appearance only for the uncolored default Space theme.
+	/// For colored Spaces with non-zero intensity, derived strictly from the Space stops'
+	/// perceptual brightness (CIE L*) independently of Auto/Light/Dark chrome appearance and
+	/// sidebar WCAG ink. Falls back to chrome appearance for default or 0%-intensity themes.
 	static func toastUsesDarkStyle(
 		for theme: SpaceTheme,
 		effectiveAppearance: NSAppearance? = nil
 	) -> Bool {
-		guard theme.style != .default, !theme.colors.isEmpty else {
+		let clampedIntensity = min(1.0, max(0.0, theme.intensityFactor))
+		guard theme.style != .default, !theme.colors.isEmpty, clampedIntensity > 0.001 else {
 			return chromeUsesDarkAppearance(for: theme, effectiveAppearance: effectiveAppearance)
 		}
-		let meanLightness = theme.colors.reduce(0.0) { partial, rgba in
+		let meanBrightness = theme.colors.reduce(0.0) { partial, rgba in
 			let r = min(1.0, max(0.0, rgba.red))
 			let g = min(1.0, max(0.0, rgba.green))
 			let b = min(1.0, max(0.0, rgba.blue))
-			return partial + (max(r, max(g, b)) + min(r, min(g, b))) * 0.5
+			return partial + perceptualBrightness(r: r, g: g, b: b)
 		} / Double(theme.colors.count)
-		return meanLightness < 0.44
+		return meanBrightness < 0.38
 	}
 
 	static func toastPalette(
@@ -461,7 +495,8 @@ enum BrowserAppearance {
 		effectiveAppearance: NSAppearance? = nil
 	) -> ToastPalette {
 		let isDark = toastUsesDarkStyle(for: theme, effectiveAppearance: effectiveAppearance)
-		guard theme.style != .default, let primary = theme.colors.first else {
+		let clampedIntensity = min(1.0, max(0.0, theme.intensityFactor))
+		guard clampedIntensity > 0.001, let rep = representativeThemeRGB(for: theme) else {
 			if isDark {
 				return ToastPalette(
 					isDark: true,
@@ -500,11 +535,11 @@ enum BrowserAppearance {
 			)
 		}
 
-		let hsl = rgbToHSL(r: primary.red, g: primary.green, b: primary.blue)
+		let hsl = rgbToHSL(r: rep.r, g: rep.g, b: rep.b)
 		let isChromatic = hsl.saturation >= 0.03
 
 		if isDark {
-			let sat = isChromatic ? min(0.45, max(hsl.saturation * 1.15, 0.18)) : 0.0
+			let sat = isChromatic ? min(0.45, max(hsl.saturation * 1.15, 0.18)) * clampedIntensity : 0.0
 			let btnSat = sat * 0.78
 			return ToastPalette(
 				isDark: true,
@@ -525,7 +560,7 @@ enum BrowserAppearance {
 			)
 		}
 
-		let sat = isChromatic ? min(0.78, hsl.saturation * 1.35 + 0.12) : 0.0
+		let sat = isChromatic ? min(0.78, hsl.saturation * 1.35 + 0.12) * clampedIntensity : 0.0
 		let btnSat = sat * 0.86
 		return ToastPalette(
 			isDark: false,
@@ -557,14 +592,17 @@ enum BrowserAppearance {
 		effectiveAppearance: NSAppearance? = nil
 	) -> ArcTooltipStyle {
 		let isDark = chromeUsesDarkAppearance(for: theme, effectiveAppearance: effectiveAppearance)
-		if theme.style != .default, let primary = theme.colors.first {
-			let hsl = rgbToHSL(r: primary.red, g: primary.green, b: primary.blue)
+		let clampedIntensity = min(1.0, max(0.0, theme.intensityFactor))
+		if clampedIntensity > 0.001, let rep = representativeThemeRGB(for: theme) {
+			let hsl = rgbToHSL(r: rep.r, g: rep.g, b: rep.b)
 			let isChromatic = hsl.saturation >= 0.04
 			if isDark {
+				let bgSat = isChromatic ? min(0.55, max(hsl.saturation * 0.95, 0.22)) * clampedIntensity : 0.0
 				let bg = isChromatic
-					? hslToNSColor(hue: hsl.hue, saturation: min(0.55, max(hsl.saturation * 0.95, 0.22)), lightness: 0.15, alpha: 0.97)
+					? hslToNSColor(hue: hsl.hue, saturation: bgSat, lightness: 0.15, alpha: 0.97)
 					: NSColor(srgbRed: 0.13, green: 0.13, blue: 0.15, alpha: 0.97)
-				let keySat = isChromatic ? min(0.75, hsl.saturation * 0.85) : 0.0
+				let keySat = isChromatic ? min(0.75, hsl.saturation * 0.85) * clampedIntensity : 0.0
+				let keyTextSat = isChromatic ? min(0.50, hsl.saturation * 0.60) * clampedIntensity : 0.0
 				return ArcTooltipStyle(
 					isDark: true,
 					background: bg,
@@ -575,15 +613,16 @@ enum BrowserAppearance {
 					keycapBottom: hslToNSColor(hue: hsl.hue, saturation: keySat, lightness: 0.84, alpha: 1.0),
 					keycapBorder: NSColor.black.withAlphaComponent(0.32),
 					keycapText: isChromatic
-						? hslToNSColor(hue: hsl.hue, saturation: min(0.50, hsl.saturation * 0.60), lightness: 0.14, alpha: 1.0)
+						? hslToNSColor(hue: hsl.hue, saturation: keyTextSat, lightness: 0.14, alpha: 1.0)
 						: NSColor(white: 0.10, alpha: 1.0),
 					shadowOpacity: 0.38
 				)
 			}
+			let bgSat = isChromatic ? min(0.42, hsl.saturation * 0.65) * clampedIntensity : 0.0
 			let bg = isChromatic
-				? hslToNSColor(hue: hsl.hue, saturation: min(0.42, hsl.saturation * 0.65), lightness: 0.93, alpha: 0.98)
+				? hslToNSColor(hue: hsl.hue, saturation: bgSat, lightness: 0.93, alpha: 0.98)
 				: NSColor(srgbRed: 0.94, green: 0.94, blue: 0.95, alpha: 0.98)
-			let keySat = isChromatic ? min(0.28, hsl.saturation * 0.45) : 0.0
+			let keySat = isChromatic ? min(0.28, hsl.saturation * 0.45) * clampedIntensity : 0.0
 			return ArcTooltipStyle(
 				isDark: false,
 				background: bg,

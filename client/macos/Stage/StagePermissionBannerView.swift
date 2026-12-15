@@ -299,7 +299,8 @@ final class StagePermissionPopoverController: NSObject {
 		prompt: PendingPermissionPrompt?,
 		model: StagePermissionBannerModel,
 		anchorView: NSView?,
-		anchorRect: NSRect? = nil
+		anchorRect: NSRect? = nil,
+		appearance: NSAppearance? = nil
 	) {
 		self.model = model
 		guard let prompt else {
@@ -330,6 +331,9 @@ final class StagePermissionPopoverController: NSObject {
 		}
 
 		let popover = ensurePopover(model: model)
+		if popover.appearance?.name != appearance?.name {
+			popover.appearance = appearance
+		}
 		updatePopoverContentSize(popover)
 
 		let positioningRect = resolvedRect.isEmpty ? anchorView.bounds : resolvedRect

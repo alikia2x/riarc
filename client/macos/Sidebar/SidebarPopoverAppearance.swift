@@ -7,10 +7,6 @@ enum SidebarPopoverAppearance {
 		return BrowserAppearance.chromeUsesDarkAppearance(for: theme, effectiveAppearance: appearance)
 	}
 
-	static func resolvedColorScheme(for theme: SpaceTheme, systemColorScheme: ColorScheme) -> ColorScheme {
-		isDark(for: theme, systemColorScheme: systemColorScheme) ? .dark : .light
-	}
-
 	static func resolvedSystemColorScheme(fallback: ColorScheme) -> ColorScheme {
 		guard let effective = NSApp?.effectiveAppearance else {
 			return fallback

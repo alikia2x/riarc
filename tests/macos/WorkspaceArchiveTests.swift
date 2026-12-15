@@ -1573,7 +1573,7 @@ enum WorkspaceArchiveTests {
 				             "opening Library must hide sidebarResizeHandle")
 
 				// Verify smooth animated width transition from compact Downloads (340pt) to full-window Spaces (1152pt),
-				// and confirm window resize dynamically tracks the 48pt peek sliver once animation completes naturally.
+				// and confirm window resize dynamically tracks the 48pt peek sliver once animationDidEnd clears libraryAnimation.
 				let animContainer = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1200, height: 760))
 				var animPres = SidebarPresentation()
 				animPres.setLibraryPresented(true, expandsFullWindow: false)
@@ -1587,17 +1587,9 @@ enum WorkspaceArchiveTests {
 				let finalSpacesWidth = animContainer.sidebar.frame.width
 				precondition(midTransitionWidth > compactAnimWidth && midTransitionWidth < finalSpacesWidth,
 				             "switching Library tabs must smoothly interpolate width between compact (\(compactAnimWidth)) and Spaces (\(finalSpacesWidth)), got \(midTransitionWidth)")
+				precondition(!animContainer.isLibraryTransitionAnimating,
+				             "completing Library transition via animationDidEnd must clear active libraryAnimation")
 
-				// Let a real animated transition finish naturally via NSAnimationDelegate, then resize window.
-				animPres.setLibraryPresented(true, expandsFullWindow: false)
-				animContainer.apply(animPres, animated: false)
-				animPres.setLibraryPresented(true, expandsFullWindow: true)
-				animContainer.apply(animPres, animated: true)
-				let animDeadline = Date(timeIntervalSinceNow: 1.5)
-				while Date() < animDeadline && abs(animContainer.sidebar.frame.width - finalSpacesWidth) > 0.5 {
-					RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
-				}
-				RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
 				animContainer.frame = NSRect(x: 0, y: 0, width: 1440, height: 760)
 				animContainer.layoutSubtreeIfNeeded()
 				let expectedResizedSpacesWidth = 1440 - SidebarPresentation.libraryStagePeekSliverWidth

@@ -138,6 +138,7 @@ struct SidebarSpaceHeaderView: View {
 							.textFieldStyle(.plain)
 							.font(.system(size: 13, weight: .semibold))
 							.foregroundColor(Color(nsColor: colors.text))
+							.sidebarSurfaceColorScheme(isDark: colors.isDark)
 							.focused($renameFocused)
 							.id(space.id)
 							.onSubmit { commitRename(space) }

@@ -9,6 +9,7 @@ enum DeveloperModeAndCaptureTests {
 		testNativeCapturePortionFullPageAndPortraitSuite()
 		testCaptureBackgroundIOAndLazyPasteboardProvider()
 		testPortraitCaptureComposerBackdrops()
+		testContextMenuAnchorsToInspectedViewportInUndockedDeviceMode()
 	}
 
 	private static let allCaptureCapabilities: UInt64 =
@@ -644,6 +645,73 @@ enum DeveloperModeAndCaptureTests {
 			rep2x.pixelsWide == rep1x.pixelsWide * 2 && rep2x.pixelsHigh == rep1x.pixelsHigh * 2,
 			"Retina 2x portrait capture must scale padding and mini chrome proportionally (1x: \(rep1x.pixelsWide)x\(rep1x.pixelsHigh), 2x: \(rep2x.pixelsWide)x\(rep2x.pixelsHigh))"
 		)
+	}
+
+	private static func testContextMenuAnchorsToInspectedViewportInUndockedDeviceMode() {
+		var api = makeMockAPI()
+		let store = try! WorkspaceStore.inMemory()
+		try! store.bootstrapIfNeeded()
+		withUnsafePointer(to: &api) { ptr in
+			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { coordinator.stop() }
+			emitProfileReady(coordinator: coordinator)
+			coordinator.openHistoryURL("https://www.google.com/")
+
+			let tabHandle = coordinator.state.activeAttachedHandle!
+			precondition(tabHandle != 0)
+
+			let webHost = coordinator.stageView.webHostView
+			let pageHost = webHost.pageHostView
+			coordinator.layout.frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
+			coordinator.layout.layoutSubtreeIfNeeded()
+
+			let toolboxView = NSView(frame: pageHost.bounds)
+			toolboxView.autoresizingMask = [.width, .height]
+			pageHost.addSubview(toolboxView)
+			let inspectedPageView = NSView(frame: pageHost.bounds)
+			inspectedPageView.autoresizingMask = [.width, .height]
+			pageHost.addSubview(inspectedPageView)
+
+			let deviceRect = CGRect(x: 180, y: 80, width: 390, height: 640)
+			webHost.applyDevToolsState(
+				SDKDevToolsState(
+					isOpen: true,
+					isDocked: false,
+					dockSide: .undocked,
+					hasToolbox: true,
+					hasInspectedBounds: true,
+					inspectedBounds: deviceRect
+				)
+			)
+
+			let anchorView = coordinator.contextMenuAnchorViewportView(for: tabHandle)
+			precondition(
+				anchorView === inspectedPageView,
+				"Context menu anchor viewport must resolve to the actual inspected page view rather than pageHostView or toolboxView"
+			)
+
+			let localX: CGFloat = 42
+			let localY: CGFloat = 68
+			let expectedPoint = inspectedPageView.convert(
+				NSPoint(x: localX, y: inspectedPageView.bounds.height - localY),
+				to: nil
+			)
+			let actualAnchor = coordinator.contextMenuAnchorWindowPoint(for: tabHandle, x: localX, y: localY)
+			let actualPoint = actualAnchor.windowPoint
+			precondition(actualAnchor.viewportView === inspectedPageView)
+			let unoffsetHostPoint = pageHost.convert(
+				NSPoint(x: localX, y: pageHost.bounds.height - localY),
+				to: nil
+			)
+			precondition(
+				abs(actualPoint.x - expectedPoint.x) < 0.01 && abs(actualPoint.y - expectedPoint.y) < 0.01,
+				"Context menu anchor point must map inside the Device Mode inspected viewport (expected \(expectedPoint), got \(actualPoint))"
+			)
+			precondition(
+				abs(actualPoint.x - unoffsetHostPoint.x) >= 179.0,
+				"Context menu anchor point must account for undocked Device Mode horizontal offset"
+			)
+		}
 	}
 }
 

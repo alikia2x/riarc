@@ -67,10 +67,6 @@ enum SidebarAppearance {
 		return Color(red: first.red, green: first.green, blue: first.blue)
 	}
 
-	static func favoriteActiveFill(for theme: SpaceTheme, colors: BrowserColors) -> NSColor {
-		colors.activeTabFill
-	}
-
 	static func splitDropContainerFillNSColor(isDark: Bool) -> NSColor {
 		isDark
 			? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.09)
@@ -109,5 +105,23 @@ enum SidebarAppearance {
 
 	static func splitDropSlotBorder(colors: BrowserColors) -> Color {
 		Color(nsColor: splitDropSlotBorderNSColor(isDark: colors.isDark))
+	}
+}
+
+extension View {
+	/// Locks inline sidebar controls (such as plain TextFields) to the resolved
+	/// Axis 2 surface polarity so placeholders, carets, and selection highlights
+	/// remain legible when Axis 1 chrome appearance overrides the sidebar host.
+	func sidebarSurfaceColorScheme(isDark: Bool) -> some View {
+		environment(\.colorScheme, isDark ? .dark : .light)
+	}
+
+	@ViewBuilder
+	func sidebarSurfaceColorScheme(isDark: Bool, when condition: Bool) -> some View {
+		if condition {
+			environment(\.colorScheme, isDark ? .dark : .light)
+		} else {
+			self
+		}
 	}
 }

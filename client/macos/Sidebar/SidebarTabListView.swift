@@ -504,10 +504,6 @@ struct SidebarTabRowView: View {
 		)
 	}
 
-	private var canMute: Bool {
-		node.isLive && (node.isAudible || node.isMuted)
-	}
-
 	private var itemURLString: String {
 		node.urlString ?? node.anchorURL ?? ""
 	}
@@ -567,6 +563,7 @@ struct SidebarTabRowView: View {
 						.textFieldStyle(.plain)
 						.font(.system(size: 13))
 						.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabText : colors.text))
+						.sidebarSurfaceColorScheme(isDark: colors.isDark)
 						.focused($renameFocused)
 						.onSubmit { commitRename() }
 						.onExitCommand { cancelRename() }
@@ -1458,23 +1455,39 @@ struct SidebarInsertionMarker: View {
 	let visible: Bool
 	var colors: BrowserColors? = nil
 	var theme: SpaceTheme = .default
+	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-	static func resolvedStrokeNSColor(colors: BrowserColors?, theme: SpaceTheme) -> NSColor? {
-		guard let colors else { return nil }
-		if let accent = colors.themeAccentColor(for: theme) {
+	static func resolvedStrokeNSColor(
+		colors: BrowserColors?,
+		theme: SpaceTheme,
+		effectiveAppearance: NSAppearance? = nil
+	) -> NSColor? {
+		let resolvedColors = colors ?? BrowserColors(
+			isDark: BrowserAppearance.usesLightBezelInk(
+				for: theme,
+				effectiveAppearance: effectiveAppearance
+			)
+		)
+		if let accent = resolvedColors.themeAccentColor(for: theme) {
 			return accent
 		}
-		return colors.isDark
+		return resolvedColors.isDark
 			? NSColor(white: 1.0, alpha: 0.86)
 			: NSColor(white: 0.0, alpha: 0.62)
 	}
 
 	private var strokeColor: Color {
-		if let nsColor = Self.resolvedStrokeNSColor(colors: colors, theme: theme) {
+		let systemScheme = SidebarPopoverAppearance.resolvedSystemColorScheme(fallback: colorScheme)
+		let appearance = NSAppearance(named: systemScheme == .dark ? .darkAqua : .aqua)
+		if let nsColor = Self.resolvedStrokeNSColor(
+			colors: colors,
+			theme: theme,
+			effectiveAppearance: appearance
+		) {
 			return Color(nsColor: nsColor)
 		}
-		return Color.primary.opacity(0.75)
+		return Color(nsColor: BrowserColors(isDark: systemScheme == .dark).text)
 	}
 
 	var body: some View {
