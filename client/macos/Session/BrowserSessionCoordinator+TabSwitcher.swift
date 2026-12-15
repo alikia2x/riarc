@@ -10,6 +10,9 @@ extension BrowserSessionCoordinator {
 		tabSwitcherController.onStateChanged = { [weak self] in
 			self?.syncTabSwitcherHUD()
 		}
+		tabSwitcherController.onHUDRevealed = { [weak self] in
+			self?.captureActiveTabThumbnailIfNeeded(forceRefresh: false)
+		}
 		tabSwitcherController.onKeyboardSelectionChanged = { [weak self] in
 			self?.layout.tabSwitcherHUD.recordKeyboardSelectionChange()
 		}
@@ -131,7 +134,6 @@ extension BrowserSessionCoordinator {
 		let started = tabSwitcherController.handleTabPress(backward: backward, makeItems: { candidates })
 		if started {
 			installTabSwitcherFlagsMonitorIfNeeded()
-			captureActiveTabThumbnailIfNeeded(forceRefresh: false)
 		}
 		return started
 	}
@@ -263,13 +265,15 @@ extension BrowserSessionCoordinator {
 		_ = sdkBridge.cancelCapture(forTab: handle, requestID: requestID)
 	}
 
-	func scheduleActiveTabThumbnailCapture(delay: TimeInterval = 0.35) {
+	func scheduleActiveTabThumbnailCapture(delay: TimeInterval = 0.5) {
 		pendingThumbnailCaptureTimer?.invalidate()
 		pendingThumbnailCaptureTimer = nil
 		guard showWindow, window.isVisible, hasPageCaptureAPI else { return }
 		pendingThumbnailCaptureTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
-			self?.pendingThumbnailCaptureTimer = nil
-			self?.captureActiveTabThumbnailIfNeeded(forceRefresh: true)
+			guard let self else { return }
+			self.pendingThumbnailCaptureTimer = nil
+			guard !self.tabSwitcherController.isActive || self.tabSwitcherController.isHUDVisible else { return }
+			self.captureActiveTabThumbnailIfNeeded(forceRefresh: true)
 		}
 	}
 
@@ -298,7 +302,21 @@ extension BrowserSessionCoordinator {
 		let capturedURL = currentURL
 		let backingScale = window.backingScaleFactor
 		let scaleFactor = Double(backingScale > 0 ? backingScale : 1.0)
-		let options = SDKCaptureOptions(mode: .viewport, deviceScaleFactor: scaleFactor)
+		let targetPixelSize: CGSize?
+		if sdkBridge.hasCaptureResizeAPI {
+			let viewportBounds = layout.stage.activeWebHostView.activePageViewportView.bounds.size
+			let resolvedViewport = (viewportBounds.width > 0 && viewportBounds.height > 0)
+				? viewportBounds
+				: layout.stage.bounds.size
+			targetPixelSize = TabPreviewCache.captureTargetPixelSize(forViewportSize: resolvedViewport)
+		} else {
+			targetPixelSize = nil
+		}
+		let options = SDKCaptureOptions(
+			mode: .viewport,
+			deviceScaleFactor: scaleFactor,
+			targetPixelSize: targetPixelSize
+		)
 		var completedSynchronously = false
 		let result = sdkBridge.capturePage(tab: handle, options: options) { [weak self] captureResult in
 			completedSynchronously = true

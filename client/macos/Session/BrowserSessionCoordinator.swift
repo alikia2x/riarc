@@ -26,14 +26,33 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var lastQuitWarningAt: Date?
 	static let quitWarningConfirmationWindow: TimeInterval = 2.5
 	static let downloadProgressThrottleInterval: TimeInterval = 0.25
+	static let defaultActivationPersistenceDebounceInterval: TimeInterval = 0.35
 
 	struct PendingThrottledDownload {
 		let record: DownloadRecord
 		let associatedTabID: UUID?
 	}
 
+	struct PendingActivationPersistence {
+		var activeSpaceID: UUID?
+		var activeItemIDBySpaceID: [UUID: UUID?] = [:]
+		var lastActiveAtByItemID: [UUID: Date] = [:]
+
+		var isEmpty: Bool {
+			activeSpaceID == nil && activeItemIDBySpaceID.isEmpty && lastActiveAtByItemID.isEmpty
+		}
+	}
+
 	var autoArchiveTimer: Timer?
 	var downloadFlushTimer: Timer?
+	var activationPersistenceTimer: Timer?
+	var activationPersistenceDebounceInterval: TimeInterval = BrowserSessionCoordinator.defaultActivationPersistenceDebounceInterval
+	var pendingActivationPersistence = PendingActivationPersistence()
+	private var isFlushingActivationPersistence = false
+	var historySyncGeneration: UInt64 = 0
+	var lastSyncedHistoryProfileID: UUID?
+	var lastSyncedHistoryGeneration: UInt64?
+	var lastSyncedHistoryLiveSupported: Bool?
 	var pendingThrottledDownloads: [UUID: PendingThrottledDownload] = [:]
 	var lastDownloadFlushAtByRecordID: [UUID: Date] = [:]
 	private(set) var isStopped = false
@@ -77,6 +96,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var lastRequestedImportSource: ImportSource?
 	var lastAppliedHasActiveTab: Bool?
 	var lastAppliedSpaceTheme: SpaceTheme?
+	var lastFullSidebarRefreshStructureGeneration: UInt64 = 0
 	var previewingTheme: SpaceTheme?
 
 	struct ActiveSitePermissionsCacheKey: Equatable {
@@ -176,24 +196,41 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	func liveHandle(for itemID: UUID) -> ri_handle? { state.tabHandles[itemID] }
 	func runtimeState(for itemID: UUID) -> LiveTabRuntimeState? { state.liveTabStates[itemID] }
 	func pageThemeColor(for itemID: UUID) -> NSColor? { state.pageThemeColor(for: itemID) }
+	func cachedDevToolsOpen(for handle: ri_handle) -> Bool {
+		if let cached = state.devtoolsStatesByTabHandle[handle] {
+			return cached.isOpen
+		}
+		if let legacyCached = state.legacyDevToolsOpenByTabHandle[handle] {
+			return legacyCached
+		}
+		return false
+	}
 	func isDevToolsOpen(for handle: ri_handle) -> Bool {
 		if let cached = state.devtoolsStatesByTabHandle[handle] {
 			return cached.isOpen
 		}
-		if sdkBridge.hasDevToolsHostingAPI, let queried = sdkBridge.devToolsState(forTab: handle) {
-			return queried.isOpen
-		}
-		guard hasDevToolsStateAPI, let query = api.pointee.tab_is_devtools_open else {
+		if sdkBridge.hasDevToolsHostingAPI {
 			return false
 		}
+		guard hasDevToolsStateAPI, let query = api.pointee.tab_is_devtools_open else {
+			return state.legacyDevToolsOpenByTabHandle[handle] ?? false
+		}
 		var open: Int32 = 0
-		return query(handle, &open) == RI_OK && open != 0
+		let isOpen = query(handle, &open) == RI_OK && open != 0
+		state.legacyDevToolsOpenByTabHandle[handle] = isOpen
+		return isOpen
 	}
 	var isActiveTabDevToolsOpen: Bool {
 		guard let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabHandles[$0.id] }) else {
 			return false
 		}
 		return isDevToolsOpen(for: handle)
+	}
+	var isCachedActiveTabDevToolsOpen: Bool {
+		guard let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabHandles[$0.id] }) else {
+			return false
+		}
+		return cachedDevToolsOpen(for: handle)
 	}
 	func recoveryState(for itemID: UUID) -> TabRecoveryState { recoveryMonitor.state(for: itemID) }
 	func profileHandle(for profileID: UUID) -> ri_handle? { state.profileHandles[profileID] }
@@ -255,6 +292,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		tabSleepManager.delegate = self
 		recoveryMonitor.delegate = self
 		historyViewModel.dataSource = self
+		historyViewModel.onVisibilityChanged = { [weak self] visible in
+			guard let self, visible else { return }
+			self.syncHistorySessionsAndViewModel(force: true)
+		}
+		store.onBeforeTransaction = { [weak self] in
+			self?.flushPendingActivationPersistence()
+		}
 		layout.sidebar.model.configurePreferences(preferences)
 
 		layout.stage.recoveryModel.onReload = { [weak self] in
@@ -452,6 +496,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		pendingThumbnailCaptureTimer = nil
 		backgroundThumbnailCaptureRequestIDsByTab.removeAll()
 		tabSwitcherController.onStateChanged = nil
+		tabSwitcherController.onHUDRevealed = nil
 		tabSwitcherController.onKeyboardSelectionChanged = nil
 		tabSwitcherController.onCommit = nil
 		tabSwitcherController.onCancel = nil
@@ -467,6 +512,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		autoArchiveTimer = nil
 		downloadFlushTimer?.invalidate()
 		downloadFlushTimer = nil
+		activationPersistenceTimer?.invalidate()
+		activationPersistenceTimer = nil
 		tabSleepManager.stop()
 		recoveryMonitor.stop()
 		scriptTracker.cancelAll()
@@ -493,6 +540,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		pendingThrottledDownloads.removeAll()
 		lastDownloadFlushAtByRecordID.removeAll()
+		flushPendingActivationPersistence()
+		store.onBeforeTransaction = nil
 
 		developerModeCaptureController.cleanupStagedCaptures()
 		developerModeCaptureController.reset()
@@ -515,6 +564,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		layout.inlineURLBar.delegate = nil
 		tabSleepManager.delegate = nil
 		recoveryMonitor.delegate = nil
+		historyViewModel.onVisibilityChanged = nil
 		historyViewModel.dataSource = nil
 		ArcModalPresenter.dismiss(in: window)
 		cancelContextMenu()
@@ -558,6 +608,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		state.activeAttachedHandle = nil
 		state.attachedHandles.removeAll()
 		state.attachedHostViewsByHandle.removeAll()
+		state.clearWarmPooledHandles()
+		state.cachedSecurityInfoByTabHandle.removeAll()
+		state.legacyDevToolsOpenByTabHandle.removeAll()
 		lastAppliedHasActiveTab = nil
 		lastAppliedSpaceTheme = nil
 		invalidateActiveSitePermissionsCache()
@@ -617,23 +670,83 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		NSLog("RiArc: %@ failed (%@)", operation, String(describing: error))
 	}
 
+	func scheduleActivationPersistence(
+		activeSpaceID: UUID? = nil,
+		activeItemSpaceID: UUID? = nil,
+		activeItemID: UUID? = nil,
+		lastActiveItemIDs: [UUID] = [],
+		at timestamp: Date? = nil
+	) {
+		if let activeSpaceID {
+			pendingActivationPersistence.activeSpaceID = activeSpaceID
+		}
+		if let activeItemSpaceID {
+			pendingActivationPersistence.activeItemIDBySpaceID[activeItemSpaceID] = activeItemID
+		}
+		if let timestamp {
+			for itemID in lastActiveItemIDs {
+				pendingActivationPersistence.lastActiveAtByItemID[itemID] = timestamp
+			}
+		}
+		guard !pendingActivationPersistence.isEmpty else { return }
+		activationPersistenceTimer?.invalidate()
+		activationPersistenceTimer = nil
+		guard !isStopped else { return }
+		if activationPersistenceDebounceInterval <= 0 {
+			flushPendingActivationPersistence()
+			return
+		}
+		let timer = Timer(
+			timeInterval: activationPersistenceDebounceInterval,
+			repeats: false
+		) { [weak self] _ in
+			self?.flushPendingActivationPersistence()
+		}
+		timer.tolerance = min(0.05, activationPersistenceDebounceInterval * 0.25)
+		RunLoop.main.add(timer, forMode: .common)
+		activationPersistenceTimer = timer
+	}
+
+	func flushPendingActivationPersistence() {
+		activationPersistenceTimer?.invalidate()
+		activationPersistenceTimer = nil
+		guard !isFlushingActivationPersistence, !pendingActivationPersistence.isEmpty else { return }
+		let batch = pendingActivationPersistence
+		pendingActivationPersistence = PendingActivationPersistence()
+		isFlushingActivationPersistence = true
+		defer { isFlushingActivationPersistence = false }
+		do {
+			try store.flushActivationUpdates(
+				activeSpaceID: batch.activeSpaceID,
+				activeItemIDBySpaceID: batch.activeItemIDBySpaceID,
+				lastActiveAtByItemID: batch.lastActiveAtByItemID
+			)
+		} catch {
+			reportStoreError(error, operation: "flush activation state")
+		}
+	}
+
 	func reloadSnapshot(refreshing domains: WorkspaceSnapshotDomains = []) throws {
+		flushPendingActivationPersistence()
 		state.snapshot = try store.loadSnapshot(preserving: state.snapshot, refreshing: domains)
+		if domains.contains(.history) {
+			historySyncGeneration &+= 1
+		}
 	}
 
 	func refresh() {
 		syncActiveTabExemption()
-		state.isActiveTabDevToolsOpen = isActiveTabDevToolsOpen
+		state.isActiveTabDevToolsOpen = isCachedActiveTabDevToolsOpen
 		if let developerModeStateProvider {
 			state.isDeveloperModeEnabled = developerModeStateProvider()
 		}
 		state.isCapturingPage = !activeUserCaptureRequestIDs.isEmpty
-		state.activeSecurityInfo = activeTabSecurityInfo()
-		syncHistorySessionsAndViewModel()
 		let space = state.activeSpace
 		let activeItem = state.activeItem
 		let activeItemID = activeItem?.id
 		let activeHandle = activeItemID.flatMap { state.tabHandles[$0] }
+		state.activeSecurityInfo = activeSecurityInfoForRefresh(handle: activeHandle)
+		syncHistorySessionsAndViewModel(force: false)
 
 		let hasActiveTab = (activeHandle != nil)
 		let hasAttachedWebView = activeHandle.map {
@@ -663,7 +776,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		let sidebarSnapshot = state.sidebarSnapshot(
 			animated: true,
 			recoveryStates: recoveryMonitor.nonHealthyStates,
-			activeSitePermissions: activeSitePermissionsForCurrentTab(),
+			activeSitePermissions: activeSitePermissionsForRefresh(),
 			canUndoWorkspace: undoStack.canUndo,
 			undoActionName: undoStack.undoActionName,
 			commandBarFocusTarget: focusTarget,
@@ -671,29 +784,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			hapticFeedbackOnReorder: preferences.hapticFeedbackOnReorder
 		)
 		layout.sidebar.update(sidebarSnapshot)
+		lastFullSidebarRefreshStructureGeneration = state.structureGeneration
 		syncStagePanesOnly()
-		if layout.usesPerPaneBezelProgress {
-			let paneLoadingStates = Dictionary(
-				uniqueKeysWithValues: state.activeSplitMembers.map { member in
-					(member.id, state.liveTabStates[member.id]?.isLoading ?? false)
-				}
-			)
-			layout.updateSplitPaneLoadingStates(paneLoadingStates, animated: sidebarSnapshot.animated)
-		} else if layout.stage.isSplitMode {
-			let anyLoading = state.activeSplitMembers.contains { state.liveTabStates[$0.id]?.isLoading == true }
-			let maxProgress = state.activeSplitMembers.compactMap { state.liveTabStates[$0.id]?.loadProgress }.max() ?? 0
-			layout.updateLoadingProgress(
-				isLoading: anyLoading,
-				progress: maxProgress,
-				animated: sidebarSnapshot.animated
-			)
-		} else {
-			layout.updateLoadingProgress(
-				isLoading: sidebarSnapshot.isLoading,
-				progress: sidebarSnapshot.loadProgress,
-				animated: sidebarSnapshot.animated
-			)
-		}
+		syncBezelLoadingProgress(
+			isLoading: sidebarSnapshot.isLoading,
+			loadProgress: sidebarSnapshot.loadProgress,
+			animated: sidebarSnapshot.animated
+		)
 		syncPeekUI()
 		syncStageOverlays()
 		layout.stage.setCreateSpaceBackdrop(
@@ -701,6 +798,84 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			theme: targetTheme
 		)
 		onDeveloperModeRefresh?()
+	}
+
+	func refreshForActiveTabSwitch(syncSplitPanes: Bool = false) {
+		guard lastFullSidebarRefreshStructureGeneration == state.structureGeneration else {
+			refresh()
+			return
+		}
+		syncActiveTabExemption()
+		let activeItem = state.activeItem
+		let activeItemID = activeItem?.id
+		let activeHandle = activeItemID.flatMap { state.tabHandles[$0] }
+		state.isActiveTabDevToolsOpen = activeHandle.map { cachedDevToolsOpen(for: $0) } ?? false
+		if let developerModeStateProvider {
+			state.isDeveloperModeEnabled = developerModeStateProvider()
+		}
+		state.isCapturingPage = !activeUserCaptureRequestIDs.isEmpty
+		state.activeSecurityInfo = activeSecurityInfoForRefresh(handle: activeHandle)
+
+		let hasActiveTab = (activeHandle != nil)
+		let hasAttachedWebView = activeHandle.map {
+			state.activeAttachedHandle == $0 || state.attachedHandles.contains($0)
+		} ?? false
+		if lastAppliedHasActiveTab != hasActiveTab || layout.presentation.hasActiveTab != hasActiveTab {
+			var p = layout.presentation
+			p.hasActiveTab = hasActiveTab
+			layout.apply(p)
+			lastAppliedHasActiveTab = hasActiveTab
+		}
+		layout.stage.setHasAttachedWebView(hasAttachedWebView)
+
+		let focusTarget: CommandBarFocusTarget
+		if !layout.commandBar.isHidden {
+			focusTarget = layout.commandBar.model.newTab ? .newTab : .activeTab
+		} else {
+			focusTarget = .none
+		}
+
+		let selectionUpdate = state.sidebarActiveSelectionUpdate(
+			animated: true,
+			activeSitePermissions: activeSitePermissionsForRefresh(),
+			commandBarFocusTarget: focusTarget
+		)
+		layout.sidebar.model.updateActiveSelection(selectionUpdate)
+		if syncSplitPanes || layout.stage.isSplitMode {
+			syncStagePanesOnly()
+		}
+		syncBezelLoadingProgress(
+			isLoading: selectionUpdate.isLoading,
+			loadProgress: selectionUpdate.loadProgress,
+			animated: selectionUpdate.animated
+		)
+		syncStageOverlays()
+		onDeveloperModeRefresh?()
+	}
+
+	private func syncBezelLoadingProgress(isLoading: Bool, loadProgress: Double, animated: Bool) {
+		if layout.usesPerPaneBezelProgress {
+			let paneLoadingStates = Dictionary(
+				uniqueKeysWithValues: state.activeSplitMembers.map { member in
+					(member.id, state.liveTabStates[member.id]?.isLoading ?? false)
+				}
+			)
+			layout.updateSplitPaneLoadingStates(paneLoadingStates, animated: animated)
+		} else if layout.stage.isSplitMode {
+			let anyLoading = state.activeSplitMembers.contains { state.liveTabStates[$0.id]?.isLoading == true }
+			let maxProgress = state.activeSplitMembers.compactMap { state.liveTabStates[$0.id]?.loadProgress }.max() ?? 0
+			layout.updateLoadingProgress(
+				isLoading: anyLoading,
+				progress: maxProgress,
+				animated: animated
+			)
+		} else {
+			layout.updateLoadingProgress(
+				isLoading: isLoading,
+				progress: loadProgress,
+				animated: animated
+			)
+		}
 	}
 
 	func syncStageOverlays() {

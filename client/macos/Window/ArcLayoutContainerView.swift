@@ -529,6 +529,9 @@ final class ArcLayoutContainerView: NSView {
             return
         }
         let clamped = CGFloat(min(1.0, max(0.0, progress.isFinite ? progress : 0.0)))
+        if !isLoading && !isBezelProgressActive && bezelProgressFraction == 0 && bezelProgressView.isHidden {
+            return
+        }
         if isLoading {
             isBezelProgressActive = true
             bezelProgressFraction = max(0.08, clamped)

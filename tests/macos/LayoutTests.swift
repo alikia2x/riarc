@@ -252,6 +252,7 @@ struct LayoutTests {
 		SiteControlsAndNavPreviewTests.runAll()
 		DevToolsHostingAndFullscreenTests.runAll()
 		ClientHardeningAndPerfTests.runAll()
+		InstantTabSwitchTests.runAll()
 		TabSwitcherTests.runAll()
 		AppMotionAndToastTests.runAll()
 

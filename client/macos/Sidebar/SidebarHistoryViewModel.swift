@@ -106,6 +106,8 @@ final class SidebarHistoryViewModel: ObservableObject {
 	private var seenEntryIDs: Set<String> = []
 	private var fallbackRecords: [HistoryEntryRecord] = []
 	private var isHistoryVisible: Bool = false
+	var isVisible: Bool { isHistoryVisible }
+	var onVisibilityChanged: ((Bool) -> Void)?
 	private var isManuallyVisible: Bool = false
 	private var visibilityTokens: Set<UUID> = []
 	private var loadedPageCount: Int = 0
@@ -157,6 +159,7 @@ final class SidebarHistoryViewModel: ObservableObject {
 		let nextVisible = isManuallyVisible || !visibilityTokens.isEmpty
 		guard isHistoryVisible != nextVisible else { return }
 		isHistoryVisible = nextVisible
+		onVisibilityChanged?(nextVisible)
 		if nextVisible {
 			needsReloadWhenVisible = false
 			reload()

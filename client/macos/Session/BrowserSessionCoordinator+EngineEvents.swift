@@ -38,6 +38,8 @@ extension BrowserSessionCoordinator {
 				state.omnibarHandles[profileID] = omnibarHandle
 			}
 		}
+		_ = ensureHistorySession(for: profileID)
+		historySyncGeneration &+= 1
 
 		hydrateDormantFavicons(for: profileID)
 
@@ -343,6 +345,7 @@ extension BrowserSessionCoordinator {
 			state.liveTabStates[itemID]?.isLoading = event.code & Int32(RI_NAV_IS_LOADING) != 0
 		}
 		if event.type == RI_NAVIGATION_STARTED {
+			state.cachedSecurityInfoByTabHandle.removeValue(forKey: event.tab)
 			state.liveTabStates[itemID]?.isLoading = true
 			state.liveTabStates[itemID]?.loadProgress = 0.0
 			state.liveTabStates[itemID]?.pendingPermissions.removeAll()
@@ -357,6 +360,7 @@ extension BrowserSessionCoordinator {
 			recoveryMonitor.handleNavigationStarted(itemID: itemID)
 		}
 		if event.type == RI_NAVIGATION_FINISHED || event.type == RI_RENDERER_TERMINATED {
+			state.cachedSecurityInfoByTabHandle.removeValue(forKey: event.tab)
 			state.liveTabStates[itemID]?.isLoading = false
 			state.liveTabStates[itemID]?.loadProgress = 0.0
 		}

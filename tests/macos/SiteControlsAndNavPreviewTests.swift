@@ -277,7 +277,8 @@ enum SiteControlsAndNavPreviewTests {
 			let tabHandle = coordinator.liveHandle(for: coordinator.activeItem!.id)!
 			precondition(coordinator.state.activeAttachedHandle == tabHandle)
 
-			// Authoritative security info populates snapshot.
+			// Authoritative security info populates snapshot lazily when Site Controls opens.
+			coordinator.sidebarRefreshSiteControls()
 			precondition(coordinator.sidebarView.model.snapshot.activeSecurityInfo?.state == .secure)
 			precondition(coordinator.sidebarView.model.snapshot.activeSecurityInfo?.hasCertificateChain == true)
 

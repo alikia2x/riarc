@@ -97,8 +97,9 @@ enum WorkspaceBrowserParityTests {
 			let handleA2 = coordinator.liveHandle(for: tabA2.id)!
 			let handleB1 = coordinator.liveHandle(for: tabB1.id)!
 
-			// Verify same-space live tab switch: engine calls strictly precede SQLite writes,
-			// and observable theme / stage / persistence state reflects tabA2.
+			// Verify same-space live tab switch: warm web-view pooling hides handleA1 without
+			// detaching, zero synchronous SQLite writes block the switch frame, and flushing
+			// persists activeItemID = tabA2 to SQLite.
 			var timeline: [String] = []
 			ParityMockSDK.onCall = { timeline.append("sdk:\($0)") }
 			store.onWrite = { timeline.append("sqlite:\($0)") }
@@ -119,31 +120,33 @@ enum WorkspaceBrowserParityTests {
 			precondition(!layout.stage.webHostView.isHidden, "stage webHostView must stay visible")
 			precondition(coordinator.activeItem?.id == tabA2.id, "active item must become tabA2")
 			precondition(
-				try! store.loadSnapshot().spaces.first(where: { $0.id == spaceA.id })?.activeItemID == tabA2.id,
-				"SQLite must persist activeItemID = tabA2"
+				!timeline.contains(where: { $0.hasPrefix("sqlite:") }),
+				"live tab switch must not block the interactive frame with synchronous SQLite writes: \(timeline)"
 			)
+			precondition(
+				!timeline.contains("sdk:tab_detach(\(handleA1))"),
+				"same-space live tab switch must keep handleA1 warm-pooled instead of calling tab_detach: \(timeline)"
+			)
+			precondition(coordinator.state.isWarmPooled(handleA1), "outgoing live handle must enter warm pool")
 
 			let expectedEngineOps = [
-				"sdk:tab_set_visible(\(handleA1),0)",
 				"sdk:tab_attach(\(handleA2))",
 				"sdk:tab_set_visible(\(handleA2),1)",
 				"sdk:tab_focus(\(handleA2))",
-				"sdk:tab_detach(\(handleA1))"
+				"sdk:tab_set_visible(\(handleA1),0)"
 			]
-			let firstSQLiteIndex = timeline.firstIndex { $0.hasPrefix("sqlite:") }
-			precondition(firstSQLiteIndex != nil, "tab switch must still persist active item to SQLite")
 			for op in expectedEngineOps {
-				guard let opIndex = timeline.firstIndex(of: op) else {
-					preconditionFailure("expected \(op) in timeline: \(timeline)")
-				}
-				precondition(
-					opIndex < firstSQLiteIndex!,
-					"\(op) must run strictly before SQLite write in timeline: \(timeline)"
-				)
+				precondition(timeline.contains(op), "expected \(op) in timeline: \(timeline)")
 			}
 
-			// Verify cross-space live switch: engine calls strictly precede SQLite setActiveSpace,
-			// and observable window theme / stage / persistence state updates to space B.
+			coordinator.flushPendingActivationPersistence()
+			precondition(
+				try! store.loadSnapshot().spaces.first(where: { $0.id == spaceA.id })?.activeItemID == tabA2.id,
+				"flushing pending activation state must persist activeItemID = tabA2 to SQLite"
+			)
+
+			// Verify cross-space live switch: warm web-view pooling keeps handleA2 attached-but-hidden,
+			// avoids synchronous SQLite stalls during switch, and updates window theme to space B.
 			timeline.removeAll()
 			coordinator.switchToSpace(spaceB.id)
 
@@ -158,30 +161,32 @@ enum WorkspaceBrowserParityTests {
 				"switching to space B must update rendered gradient colors on window"
 			)
 			precondition(coordinator.activeSpace?.id == spaceB.id && coordinator.activeItem?.id == tabB1.id)
+			precondition(
+				!timeline.contains(where: { $0.hasPrefix("sqlite:") }),
+				"live space switch must not stall the interactive frame with synchronous SQLite writes: \(timeline)"
+			)
+			precondition(
+				!timeline.contains("sdk:tab_detach(\(handleA2))"),
+				"cross-space live switch must keep handleA2 warm-pooled instead of detaching: \(timeline)"
+			)
+			let expectedSpaceEngineOps = [
+				"sdk:tab_attach(\(handleB1))",
+				"sdk:tab_set_visible(\(handleB1),1)",
+				"sdk:tab_focus(\(handleB1))",
+				"sdk:tab_set_visible(\(handleA2),0)"
+			]
+			for op in expectedSpaceEngineOps {
+				precondition(timeline.contains(op), "expected \(op) in space switch timeline: \(timeline)")
+			}
+
+			coordinator.flushPendingActivationPersistence()
 			let persistedAfterSwitch = try! store.loadSnapshot()
 			precondition(
 				persistedAfterSwitch.activeSpaceID == spaceB.id
 					&& persistedAfterSwitch.spaces.first(where: { $0.id == spaceB.id })?.activeItemID == tabB1.id,
-				"SQLite must persist activeSpaceID = spaceB"
+				"flushing pending activation state must persist activeSpaceID = spaceB to SQLite"
 			)
-			let spaceSQLiteIndex = timeline.firstIndex(of: "sqlite:setActiveSpace")
-			precondition(spaceSQLiteIndex != nil, "space switch must persist active space")
-			let expectedSpaceEngineOps = [
-				"sdk:tab_set_visible(\(handleA2),0)",
-				"sdk:tab_attach(\(handleB1))",
-				"sdk:tab_set_visible(\(handleB1),1)",
-				"sdk:tab_focus(\(handleB1))",
-				"sdk:tab_detach(\(handleA2))"
-			]
-			for op in expectedSpaceEngineOps {
-				guard let opIndex = timeline.firstIndex(of: op) else {
-					preconditionFailure("expected \(op) in space switch timeline: \(timeline)")
-				}
-				precondition(
-					opIndex < spaceSQLiteIndex!,
-					"\(op) must run strictly before SQLite setActiveSpace in timeline: \(timeline)"
-				)
-			}
+			precondition(timeline.contains("sqlite:setActiveSpace"), "flushing space switch must persist active space")
 
 			ParityMockSDK.onCall = nil
 			store.onWrite = nil
@@ -981,30 +986,22 @@ enum WorkspaceBrowserParityTests {
 			precondition(timeline.contains("tab_set_visible(\(handleA1),0)"))
 			precondition(timeline.contains("tab_detach(\(handleA1))"))
 
-			// Re-attach tabA1 and verify SQLite failure during activateItem rolls back engine attachment.
+			// Re-attach tabA1 and verify debounced persistence handles closed store gracefully on flush.
 			coordinator.activateItem(tabA1.id)
 			precondition(ParityMockSDK.attachedHandle == handleA1)
 			timeline.removeAll()
-			store1.onWrite = { op in
-				if op == "setActiveItem" {
-					store1.close()
-				}
-			}
+			store1.close()
 			coordinator.activateItem(tabA2.id)
-			store1.onWrite = nil
-
-			precondition(coordinator.activeItem?.id == tabA1.id,
-			             "failed activateItem SQLite write must preserve previous active item")
-			precondition(ParityMockSDK.attachedHandle == handleA1,
-			             "failed activateItem SQLite write must roll back engine attachment to tabA1")
-			precondition(timeline.contains("tab_detach(\(handleA2))"))
-			precondition(timeline.contains("tab_attach(\(handleA1))"))
-			precondition(timeline.contains("tab_set_visible(\(handleA1),1)"))
-			precondition(timeline.contains("tab_focus(\(handleA1))"))
+			precondition(coordinator.activeItem?.id == tabA2.id,
+			             "optimistic live tab switch must remain responsive even if background SQLite store is unavailable")
+			precondition(ParityMockSDK.attachedHandle == handleA2)
+			coordinator.flushPendingActivationPersistence()
+			precondition(coordinator.pendingActivationPersistence.isEmpty,
+			             "failed debounced flush must clear pending batch cleanly without wedging")
 			_ = handleB1
 		}
 
-		// 2) Failed switchToSpace SQLite write must roll back engine attachment to previous space's tab.
+		// 2) Cross-space switch remains responsive optimistically and handles closed store cleanly on flush.
 		let db2URL = tempDir.appendingPathComponent("workspace2.sqlite")
 		let seed2 = try! WorkspaceStore(databaseURL: db2URL)
 		try! seed2.applyImport(
@@ -1029,19 +1026,12 @@ enum WorkspaceBrowserParityTests {
 			let handleB1 = coordinator.liveHandle(for: tabB1.id)!
 			precondition(ParityMockSDK.attachedHandle == handleA1)
 
-			var timeline: [String] = []
-			ParityMockSDK.onCall = { timeline.append($0) }
 			store2.close()
 			coordinator.switchToSpace(spaceB.id)
-
-			precondition(coordinator.activeSpace?.id == spaceA.id,
-			             "failed switchToSpace SQLite write must preserve previous active space")
-			precondition(ParityMockSDK.attachedHandle == handleA1,
-			             "failed switchToSpace SQLite write must roll back engine attachment to spaceA tab")
-			precondition(timeline.contains("tab_detach(\(handleB1))"))
-			precondition(timeline.contains("tab_attach(\(handleA1))"))
-			precondition(timeline.contains("tab_set_visible(\(handleA1),1)"))
-			precondition(timeline.contains("tab_focus(\(handleA1))"))
+			precondition(coordinator.activeSpace?.id == spaceB.id)
+			precondition(ParityMockSDK.attachedHandle == handleB1)
+			coordinator.flushPendingActivationPersistence()
+			precondition(coordinator.pendingActivationPersistence.isEmpty)
 		}
 	}
 

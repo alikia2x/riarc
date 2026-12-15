@@ -1227,10 +1227,12 @@ extension BrowserSessionCoordinator {
 		if let group = state.activeSplitGroup {
 			let members = state.splitMembers(for: group.id)
 			if members.count >= 2 {
+				let singleHostID = ObjectIdentifier(layout.stage.webHostView)
 				var targetHandles: Set<ri_handle> = []
 				for member in members {
 					guard state.isProfileReady(member.profileID) else { continue }
 					if let handle = ensureLiveHandle(for: member) {
+						state.removeWarmPooledHandle(handle)
 						let hostView = layout.stage.webHostView(for: member.id)
 						attachHandleIfNeeded(handle, to: hostView)
 						_ = api.pointee.tab_set_visible?(handle, 1)
@@ -1245,20 +1247,28 @@ extension BrowserSessionCoordinator {
 						}
 					}
 				}
-				for oldHandle in state.attachedHandles where !targetHandles.contains(oldHandle) {
+				for oldHandle in Array(state.attachedHandles) where !targetHandles.contains(oldHandle) {
+					let wasInSingleStageHost = (state.attachedHostViewsByHandle[oldHandle] == singleHostID)
 					exitHTML5FullScreenIfNeeded(forTab: oldHandle)
 					_ = api.pointee.tab_set_visible?(oldHandle, 0)
-					_ = api.pointee.tab_detach?(oldHandle)
 					state.attachedHandles.remove(oldHandle)
 					state.attachedHostViewsByHandle.removeValue(forKey: oldHandle)
+					if wasInSingleStageHost
+						&& state.itemIDsByTabHandle[oldHandle] != nil
+						&& state.warmWebViewPoolCapacity > 0 {
+						state.recordWarmPooledHandle(oldHandle)
+					} else {
+						_ = api.pointee.tab_detach?(oldHandle)
+					}
 				}
+				evictOverflowWarmPooledHandles()
 				if let focusedHandle = state.tabHandles[active.id], targetHandles.contains(focusedHandle) {
 					state.activeAttachedHandle = focusedHandle
 					_ = api.pointee.tab_focus?(focusedHandle)
 				} else {
 					state.activeAttachedHandle = targetHandles.first
 				}
-				syncDevToolsHostingForStage()
+				syncDevToolsHostingForStageIfNeeded()
 				return
 			}
 		}
@@ -1286,10 +1296,11 @@ extension BrowserSessionCoordinator {
 		_ = api.pointee.tab_detach?(handle)
 		state.attachedHandles.remove(handle)
 		state.attachedHostViewsByHandle.removeValue(forKey: handle)
+		state.removeWarmPooledHandle(handle)
 		if state.activeAttachedHandle == handle {
 			state.activeAttachedHandle = nil
 		}
-		syncDevToolsHostingForStage()
+		syncDevToolsHostingForStageIfNeeded()
 	}
 
 	func detachAllStageHandles() {
@@ -1304,10 +1315,13 @@ extension BrowserSessionCoordinator {
 			_ = api.pointee.tab_set_visible?(single, 0)
 			_ = api.pointee.tab_detach?(single)
 		}
+		for pooled in state.takeAllWarmPooledHandles() where !state.attachedHandles.contains(pooled) && pooled != state.activeAttachedHandle {
+			_ = api.pointee.tab_detach?(pooled)
+		}
 		state.attachedHandles.removeAll()
 		state.attachedHostViewsByHandle.removeAll()
 		state.activeAttachedHandle = nil
-		syncDevToolsHostingForStage()
+		syncDevToolsHostingForStageIfNeeded()
 	}
 
 	func ensureLiveHandle(for item: SidebarItemRecord) -> ri_handle? {

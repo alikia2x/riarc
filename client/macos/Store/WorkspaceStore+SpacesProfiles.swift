@@ -171,6 +171,36 @@ extension WorkspaceStore {
 		}
 	}
 
+	func flushActivationUpdates(
+		activeSpaceID: UUID?,
+		activeItemIDBySpaceID: [UUID: UUID?],
+		lastActiveAtByItemID: [UUID: Date]
+	) throws {
+		guard activeSpaceID != nil || !activeItemIDBySpaceID.isEmpty || !lastActiveAtByItemID.isEmpty else {
+			return
+		}
+		try withTransaction {
+			if let activeSpaceID, try spaceExists(id: activeSpaceID) {
+				try setActiveSpace(id: activeSpaceID)
+			}
+			for (spaceID, itemID) in activeItemIDBySpaceID.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
+				guard try spaceExists(id: spaceID) else { continue }
+				if let itemID, try fetchItem(id: itemID) == nil {
+					continue
+				}
+				try setActiveItem(spaceID: spaceID, itemID: itemID)
+			}
+			for (itemID, date) in lastActiveAtByItemID.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
+				onWrite?("updateLastActiveAt")
+				let stmt = try prepare("UPDATE sidebar_items SET last_active_at = ? WHERE id = ?;")
+				defer { sqlite3_finalize(stmt) }
+				bindDate(stmt, index: 1, value: date)
+				bindUUID(stmt, index: 2, value: itemID)
+				try stepDone(stmt)
+			}
+		}
+	}
+
 	func insertAndActivateTodayTabTransaction(
 		item: SidebarItemRecord,
 		targetIndex: Int?,

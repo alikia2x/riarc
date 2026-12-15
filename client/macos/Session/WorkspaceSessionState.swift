@@ -117,7 +117,30 @@ enum WindowFullScreenTransitionState: Equatable {
 }
 
 final class WorkspaceSessionState {
-	var snapshot = WorkspaceSnapshot()
+	static let defaultWarmWebViewPoolCapacity = 8
+
+	private struct VisibleTabCacheKey: Hashable {
+		let spaceID: UUID
+		let includeCollapsedFolders: Bool
+	}
+
+	var snapshot = WorkspaceSnapshot() {
+		didSet {
+			if !isInPlaceSnapshotMutation {
+				invalidateStructureCaches()
+			}
+		}
+	}
+
+	private var isInPlaceSnapshotMutation = false
+	private(set) var structureGeneration: UInt64 = 1
+	private var indexesBuiltForGeneration: UInt64 = 0
+	private var itemIndexByID: [UUID: Int] = [:]
+	private var spaceIndexByID: [UUID: Int] = [:]
+	private var profileIndexByID: [UUID: Int] = [:]
+	private var splitGroupIndexByID: [UUID: Int] = [:]
+	private var splitMemberIndicesByGroupID: [UUID: [Int]] = [:]
+	private var visibleTabIDsCache: [VisibleTabCacheKey: [UUID]] = [:]
 
 	var profileHandles: [UUID: ri_handle] = [:]
 	var profileIDsByHandle: [ri_handle: UUID] = [:]
@@ -131,6 +154,8 @@ final class WorkspaceSessionState {
 	var isDeveloperModeEnabled: Bool = false
 	var isCapturingPage: Bool = false
 	var activeSecurityInfo: SDKSecurityInfo? = nil
+	var cachedSecurityInfoByTabHandle: [ri_handle: SDKSecurityInfo] = [:]
+	var legacyDevToolsOpenByTabHandle: [ri_handle: Bool] = [:]
 
 	var devtoolsStatesByTabHandle: [ri_handle: SDKDevToolsState] = [:]
 	var activeDevToolsPanelByTabHandle: [ri_handle: DeveloperModeDevToolsPanel] = [:]
@@ -166,9 +191,49 @@ final class WorkspaceSessionState {
 	var activeAttachedHandle: ri_handle?
 	var attachedHandles: Set<ri_handle> = []
 	var attachedHostViewsByHandle: [ri_handle: ObjectIdentifier] = [:]
+	var warmWebViewPoolCapacity: Int = WorkspaceSessionState.defaultWarmWebViewPoolCapacity
+	private(set) var warmPooledHandles: [ri_handle] = []
 	var activePeek: PeekTabState?
 
 	var activePeekTabHandle: ri_handle? { activePeek?.handle }
+
+	func isWarmPooled(_ handle: ri_handle) -> Bool {
+		warmPooledHandles.contains(handle)
+	}
+
+	func recordWarmPooledHandle(_ handle: ri_handle) {
+		guard handle != 0 else { return }
+		if warmPooledHandles.first == handle {
+			return
+		}
+		warmPooledHandles.removeAll { $0 == handle }
+		warmPooledHandles.insert(handle, at: 0)
+	}
+
+	@discardableResult
+	func removeWarmPooledHandle(_ handle: ri_handle) -> Bool {
+		guard let idx = warmPooledHandles.firstIndex(of: handle) else { return false }
+		warmPooledHandles.remove(at: idx)
+		return true
+	}
+
+	func takeOverflowWarmPooledHandles() -> [ri_handle] {
+		let limit = max(0, warmWebViewPoolCapacity)
+		guard warmPooledHandles.count > limit else { return [] }
+		let evicted = Array(warmPooledHandles[limit...])
+		warmPooledHandles.removeSubrange(limit...)
+		return evicted
+	}
+
+	func takeAllWarmPooledHandles() -> [ri_handle] {
+		let handles = warmPooledHandles
+		warmPooledHandles.removeAll()
+		return handles
+	}
+
+	func clearWarmPooledHandles() {
+		warmPooledHandles.removeAll()
+	}
 
 	var intentionalClosingHandles: Set<ri_handle> { intentionalClosingTracker.values }
 	var removedSDKDownloadIDs: Set<UInt64> { removedSDKDownloadTracker.values }
@@ -199,9 +264,66 @@ final class WorkspaceSessionState {
 		removedSDKDownloadTracker.removeAll()
 	}
 
+	private func invalidateStructureCaches() {
+		structureGeneration &+= 1
+		visibleTabIDsCache.removeAll(keepingCapacity: true)
+	}
+
+	private func ensureIndexes() {
+		guard indexesBuiltForGeneration != structureGeneration else { return }
+		itemIndexByID.removeAll(keepingCapacity: true)
+		spaceIndexByID.removeAll(keepingCapacity: true)
+		profileIndexByID.removeAll(keepingCapacity: true)
+		splitGroupIndexByID.removeAll(keepingCapacity: true)
+		splitMemberIndicesByGroupID.removeAll(keepingCapacity: true)
+		visibleTabIDsCache.removeAll(keepingCapacity: true)
+
+		itemIndexByID.reserveCapacity(snapshot.items.count)
+		for (idx, item) in snapshot.items.enumerated() {
+			itemIndexByID[item.id] = idx
+			if let groupID = item.splitGroupID {
+				splitMemberIndicesByGroupID[groupID, default: []].append(idx)
+			}
+		}
+		for groupID in Array(splitMemberIndicesByGroupID.keys) {
+			splitMemberIndicesByGroupID[groupID]?.sort { lhsIdx, rhsIdx in
+				let lhs = snapshot.items[lhsIdx]
+				let rhs = snapshot.items[rhsIdx]
+				let lo = lhs.splitOrder ?? Int.max
+				let ro = rhs.splitOrder ?? Int.max
+				if lo != ro { return lo < ro }
+				return Self.sortComparator(lhs, rhs)
+			}
+		}
+
+		spaceIndexByID.reserveCapacity(snapshot.spaces.count)
+		for (idx, space) in snapshot.spaces.enumerated() {
+			spaceIndexByID[space.id] = idx
+		}
+
+		profileIndexByID.reserveCapacity(snapshot.profiles.count)
+		for (idx, profile) in snapshot.profiles.enumerated() {
+			profileIndexByID[profile.id] = idx
+		}
+
+		splitGroupIndexByID.reserveCapacity(snapshot.splitGroups.count)
+		for (idx, group) in snapshot.splitGroups.enumerated() {
+			splitGroupIndexByID[group.id] = idx
+		}
+
+		indexesBuiltForGeneration = structureGeneration
+	}
+
+	func setActiveSpaceIDInMemory(_ spaceID: UUID?) {
+		guard snapshot.activeSpaceID != spaceID else { return }
+		isInPlaceSnapshotMutation = true
+		snapshot.activeSpaceID = spaceID
+		isInPlaceSnapshotMutation = false
+	}
+
 	var activeSpace: SpaceRecord? {
 		if let activeSpaceID = snapshot.activeSpaceID,
-		   let match = snapshot.spaces.first(where: { $0.id == activeSpaceID }) {
+		   let match = space(for: activeSpaceID) {
 			return match
 		}
 		return snapshot.spaces.first
@@ -209,7 +331,7 @@ final class WorkspaceSessionState {
 
 	var activeProfile: ProfileRecord? {
 		guard let activeSpace else { return nil }
-		return snapshot.profiles.first(where: { $0.id == activeSpace.profileID })
+		return profile(for: activeSpace.profileID)
 	}
 
 	var activeItem: SidebarItemRecord? {
@@ -241,8 +363,16 @@ final class WorkspaceSessionState {
 		readyProfileIDs.contains(profileID)
 	}
 
+	func profile(for id: UUID) -> ProfileRecord? {
+		ensureIndexes()
+		guard let idx = profileIndexByID[id] else { return nil }
+		return snapshot.profiles[idx]
+	}
+
 	func item(for id: UUID) -> SidebarItemRecord? {
-		snapshot.items.first(where: { $0.id == id })
+		ensureIndexes()
+		guard let idx = itemIndexByID[id] else { return nil }
+		return snapshot.items[idx]
 	}
 
 	func item(forHandle handle: ri_handle) -> SidebarItemRecord? {
@@ -255,7 +385,9 @@ final class WorkspaceSessionState {
 	}
 
 	func space(for id: UUID) -> SpaceRecord? {
-		snapshot.spaces.first(where: { $0.id == id })
+		ensureIndexes()
+		guard let idx = spaceIndexByID[id] else { return nil }
+		return snapshot.spaces[idx]
 	}
 
 	func firstSpace(forProfile profileID: UUID) -> SpaceRecord? {
@@ -266,13 +398,36 @@ final class WorkspaceSessionState {
 	}
 
 	func updateItemInMemory(_ itemID: UUID, mutate: (inout SidebarItemRecord) -> Void) {
-		guard let index = snapshot.items.firstIndex(where: { $0.id == itemID }) else { return }
+		ensureIndexes()
+		guard let index = itemIndexByID[itemID] else { return }
+		let before = snapshot.items[index]
+		isInPlaceSnapshotMutation = true
 		mutate(&snapshot.items[index])
+		isInPlaceSnapshotMutation = false
+		let after = snapshot.items[index]
+		if before.section != after.section
+			|| before.spaceID != after.spaceID
+			|| before.parentFolderID != after.parentFolderID
+			|| before.sortOrder != after.sortOrder
+			|| before.isCollapsed != after.isCollapsed
+			|| before.splitGroupID != after.splitGroupID
+			|| before.splitOrder != after.splitOrder
+			|| before.kind != after.kind
+			|| before.profileID != after.profileID {
+			invalidateStructureCaches()
+		}
 	}
 
 	func updateSpaceInMemory(_ spaceID: UUID, mutate: (inout SpaceRecord) -> Void) {
-		guard let index = snapshot.spaces.firstIndex(where: { $0.id == spaceID }) else { return }
+		ensureIndexes()
+		guard let index = spaceIndexByID[spaceID] else { return }
+		let beforeProfileID = snapshot.spaces[index].profileID
+		isInPlaceSnapshotMutation = true
 		mutate(&snapshot.spaces[index])
+		isInPlaceSnapshotMutation = false
+		if beforeProfileID != snapshot.spaces[index].profileID {
+			invalidateStructureCaches()
+		}
 	}
 
 	func items(inProfile profileID: UUID) -> [SidebarItemRecord] {
@@ -284,7 +439,9 @@ final class WorkspaceSessionState {
 	}
 
 	func splitGroup(for id: UUID) -> SplitGroupRecord? {
-		snapshot.splitGroups.first(where: { $0.id == id })
+		ensureIndexes()
+		guard let idx = splitGroupIndexByID[id] else { return nil }
+		return snapshot.splitGroups[idx]
 	}
 
 	func splitGroup(forItem itemID: UUID) -> SplitGroupRecord? {
@@ -293,19 +450,17 @@ final class WorkspaceSessionState {
 	}
 
 	func splitMembers(for groupID: UUID) -> [SidebarItemRecord] {
-		snapshot.items
-			.filter { $0.splitGroupID == groupID }
-			.sorted { lhs, rhs in
-				let lo = lhs.splitOrder ?? Int.max
-				let ro = rhs.splitOrder ?? Int.max
-				if lo != ro { return lo < ro }
-				return Self.sortComparator(lhs, rhs)
-			}
+		ensureIndexes()
+		guard let indices = splitMemberIndicesByGroupID[groupID] else { return [] }
+		return indices.map { snapshot.items[$0] }
 	}
 
 	var activeSplitGroup: SplitGroupRecord? {
-		guard let activeItem, let group = splitGroup(forItem: activeItem.id) else { return nil }
-		return splitMembers(for: group.id).count >= 2 ? group : nil
+		guard let activeItem, let groupID = activeItem.splitGroupID, let group = splitGroup(for: groupID) else {
+			return nil
+		}
+		ensureIndexes()
+		return (splitMemberIndicesByGroupID[groupID]?.count ?? 0) >= 2 ? group : nil
 	}
 
 	var activeSplitMembers: [SidebarItemRecord] {
@@ -321,8 +476,11 @@ final class WorkspaceSessionState {
 	}
 
 	func updateSplitGroupInMemory(_ groupID: UUID, mutate: (inout SplitGroupRecord) -> Void) {
-		guard let index = snapshot.splitGroups.firstIndex(where: { $0.id == groupID }) else { return }
+		ensureIndexes()
+		guard let index = splitGroupIndexByID[groupID] else { return }
+		isInPlaceSnapshotMutation = true
 		mutate(&snapshot.splitGroups[index])
+		isInPlaceSnapshotMutation = false
 	}
 
 	func descendantIDs(of rootID: UUID) -> [UUID] {
@@ -363,8 +521,13 @@ final class WorkspaceSessionState {
 		return snapshot.collapsedPinnedSpaceIDs.contains(space.id)
 	}
 
-	func displayedTabItems(for space: SpaceRecord?, includeCollapsedFolders: Bool = true) -> [SidebarItemRecord] {
+	func visibleTabIDs(for space: SpaceRecord?, includeCollapsedFolders: Bool = false) -> [UUID] {
 		guard let space else { return [] }
+		ensureIndexes()
+		let key = VisibleTabCacheKey(spaceID: space.id, includeCollapsedFolders: includeCollapsedFolders)
+		if let cached = visibleTabIDsCache[key] {
+			return cached
+		}
 		let favorites = containerSiblings(
 			profileID: space.profileID,
 			section: .favorite,
@@ -391,7 +554,17 @@ final class WorkspaceSessionState {
 			includeCollapsedFolders: includeCollapsedFolders
 		)
 
-		return favorites + pinned + today
+		var ids: [UUID] = []
+		ids.reserveCapacity(favorites.count + pinned.count + today.count)
+		for item in favorites { ids.append(item.id) }
+		for item in pinned { ids.append(item.id) }
+		for item in today { ids.append(item.id) }
+		visibleTabIDsCache[key] = ids
+		return ids
+	}
+
+	func displayedTabItems(for space: SpaceRecord?, includeCollapsedFolders: Bool = true) -> [SidebarItemRecord] {
+		visibleTabIDs(for: space, includeCollapsedFolders: includeCollapsedFolders).compactMap { item(for: $0) }
 	}
 
 	func sidebarSpaces() -> [SidebarSpaceItem] {
@@ -512,6 +685,50 @@ final class WorkspaceSessionState {
 		}
 
 		return buildNodes(parentID: nil, depth: 0)
+	}
+
+	func sidebarActiveSelectionUpdate(
+		animated: Bool = true,
+		activeSitePermissions: [SitePermissionRecord] = [],
+		commandBarFocusTarget: CommandBarFocusTarget = .none
+	) -> SidebarActiveSelectionUpdate {
+		let space = activeSpace
+		let currentItem = activeItem
+		let currentItemID = currentItem?.id
+		let activeHandle = currentItemID.flatMap { tabHandles[$0] }
+		let activeRuntime = currentItemID.flatMap { liveTabStates[$0] }
+		let locationURL = currentItem?.effectiveURL ?? ""
+		let activeSiteOrigin = URLCleaner.normalizedOrigin(for: locationURL)
+		let resolvedSitePermissions = activeSiteOrigin == nil ? [] : activeSitePermissions
+		let activeGroup = activeSplitGroup
+		let isInSplitView = activeGroup != nil
+		let canCreateSplit = isActiveProfileReady
+			&& space != nil
+			&& currentItem?.section != .favorite
+			&& (activeGroup.map { splitMembers(for: $0.id).count < SplitGroupRecord.maxPaneCount } ?? true)
+
+		return SidebarActiveSelectionUpdate(
+			activeItemID: currentItemID,
+			hasActiveLiveTab: activeHandle != nil,
+			isActiveTabDevToolsOpen: activeHandle != nil && isActiveTabDevToolsOpen,
+			isActiveTabInSplitView: isInSplitView,
+			canCreateSplit: canCreateSplit,
+			activeSpace: space,
+			activeSiteOrigin: activeSiteOrigin,
+			activeSitePermissions: resolvedSitePermissions,
+			locationURL: locationURL,
+			locationFavicon: currentItem.flatMap { resolvedFavicon(for: $0) },
+			canGoBack: activeRuntime?.canGoBack ?? false,
+			canGoForward: activeRuntime?.canGoForward ?? false,
+			isLoading: activeRuntime?.isLoading ?? false,
+			loadProgress: activeRuntime?.loadProgress ?? 0,
+			zoomFactor: activeRuntime?.zoomFactor ?? 1.0,
+			commandBarFocusTarget: commandBarFocusTarget,
+			isDeveloperModeEnabled: isDeveloperModeEnabled,
+			isCapturingPage: isCapturingPage,
+			activeSecurityInfo: activeHandle != nil ? activeSecurityInfo : nil,
+			animated: animated
+		)
 	}
 
 	func sidebarSnapshot(

@@ -242,6 +242,27 @@ final class TabPreviewCache {
 		recencyOrder.removeAll()
 	}
 
+	static func captureTargetPixelSize(
+		forViewportSize viewportSize: CGSize,
+		targetPixelSize: CGSize = thumbnailPixelSize
+	) -> CGSize {
+		let dstWidth = max(1, Int(targetPixelSize.width.rounded()))
+		let dstHeight = max(1, Int(targetPixelSize.height.rounded()))
+		guard viewportSize.width > 0, viewportSize.height > 0 else {
+			return CGSize(width: dstWidth, height: dstHeight)
+		}
+		let targetAspect = CGFloat(dstWidth) / CGFloat(dstHeight)
+		let srcAspect = viewportSize.width / viewportSize.height
+		let maxDimension: CGFloat = 1024
+		if srcAspect > targetAspect {
+			let scaledWidth = min(maxDimension, max(CGFloat(dstWidth), (CGFloat(dstHeight) * srcAspect).rounded()))
+			return CGSize(width: scaledWidth, height: CGFloat(dstHeight))
+		} else {
+			let scaledHeight = min(maxDimension, max(CGFloat(dstHeight), (CGFloat(dstWidth) / srcAspect).rounded()))
+			return CGSize(width: CGFloat(dstWidth), height: scaledHeight)
+		}
+	}
+
 	static func makeThumbnailCGImage(
 		fromPNGData pngData: Data,
 		targetPixelSize: CGSize = thumbnailPixelSize
@@ -257,6 +278,9 @@ final class TabPreviewCache {
 
 		let dstWidth = max(1, Int(targetPixelSize.width.rounded()))
 		let dstHeight = max(1, Int(targetPixelSize.height.rounded()))
+		if cgImage.width == dstWidth && cgImage.height == dstHeight {
+			return cgImage
+		}
 		let targetAspect = CGFloat(dstWidth) / CGFloat(dstHeight)
 		let srcAspect = srcWidth / srcHeight
 
@@ -347,6 +371,7 @@ final class TabSwitcherController {
 	private var revealTimer: TabSwitcherTimer?
 
 	var onStateChanged: (() -> Void)?
+	var onHUDRevealed: (() -> Void)?
 	var onKeyboardSelectionChanged: (() -> Void)?
 	var onCommit: ((UUID) -> Void)?
 	var onCancel: (() -> Void)?
@@ -398,12 +423,16 @@ final class TabSwitcherController {
 			}
 			onKeyboardSelectionChanged?()
 			onStateChanged?()
+			if isHUDVisible {
+				onHUDRevealed?()
+			}
 			return true
 		}
 
 		guard !items.isEmpty else { return false }
 		let delta = backward ? -1 : 1
 		selectedIndex = ((selectedIndex + delta) % items.count + items.count) % items.count
+		let didRevealNow = !isHUDVisible
 		if !isHUDVisible {
 			revealTimer?.invalidate()
 			revealTimer = nil
@@ -412,6 +441,9 @@ final class TabSwitcherController {
 		}
 		onKeyboardSelectionChanged?()
 		onStateChanged?()
+		if didRevealNow {
+			onHUDRevealed?()
+		}
 		return true
 	}
 
@@ -419,6 +451,7 @@ final class TabSwitcherController {
 	func stepSelection(delta: Int) -> Bool {
 		guard isActive, !items.isEmpty else { return false }
 		selectedIndex = ((selectedIndex + delta) % items.count + items.count) % items.count
+		let didRevealNow = !isHUDVisible
 		if !isHUDVisible {
 			revealTimer?.invalidate()
 			revealTimer = nil
@@ -427,6 +460,9 @@ final class TabSwitcherController {
 		}
 		onKeyboardSelectionChanged?()
 		onStateChanged?()
+		if didRevealNow {
+			onHUDRevealed?()
+		}
 		return true
 	}
 
@@ -559,5 +595,6 @@ final class TabSwitcherController {
 		didRevealHUDInLastSession = true
 		onKeyboardSelectionChanged?()
 		onStateChanged?()
+		onHUDRevealed?()
 	}
 }

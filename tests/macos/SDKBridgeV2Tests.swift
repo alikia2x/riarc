@@ -467,6 +467,7 @@ enum SDKBridgeV2Tests {
 			precondition(coordinator.state.activeAttachedHandle == tabHandle)
 
 			// 1. Default stub-free hooks route directly through SDKBridge.
+			coordinator.sidebarRefreshSiteControls()
 			precondition(coordinator.sidebarView.model.snapshot.activeSecurityInfo?.state == .secure)
 			precondition(coordinator.sidebarView.model.navigationStack().backEntries.map(\.index) == [1, 0])
 

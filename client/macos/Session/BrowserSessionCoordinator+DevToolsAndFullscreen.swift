@@ -11,6 +11,9 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		if handle == state.activePeekTabHandle {
 			return layout.stage.peekHostView
 		}
+		guard state.attachedHandles.contains(handle) else {
+			return nil
+		}
 		if let hostID = state.attachedHostViewsByHandle[handle] {
 			if ObjectIdentifier(layout.stage.webHostView) == hostID {
 				return layout.stage.webHostView
@@ -19,7 +22,7 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 				return pane.webHostView
 			}
 		}
-		if state.attachedHandles.contains(handle), let itemID = state.itemIDsByTabHandle[handle] {
+		if let itemID = state.itemIDsByTabHandle[handle] {
 			return layout.stage.webHostView(for: itemID)
 		}
 		return nil
@@ -69,9 +72,11 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 
 		if resolved.isOpen {
 			state.devtoolsStatesByTabHandle[event.tab] = resolved
+			state.legacyDevToolsOpenByTabHandle[event.tab] = true
 		} else {
 			state.devtoolsStatesByTabHandle.removeValue(forKey: event.tab)
 			state.activeDevToolsPanelByTabHandle.removeValue(forKey: event.tab)
+			state.legacyDevToolsOpenByTabHandle[event.tab] = false
 		}
 		syncDevToolsExemption(forTab: event.tab, isOpen: resolved.isOpen)
 		reconcileDevToolsHosting(forTab: event.tab, state: resolved, activateRequested: false)
@@ -227,6 +232,17 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		}
 	}
 
+	func syncDevToolsHostingForStageIfNeeded() {
+		if state.devtoolsStatesByTabHandle.isEmpty
+			&& state.attachedDockedDevToolsHostByTabHandle.isEmpty
+			&& layout.stage.webHostView.devtoolsState == .closed
+			&& layout.stage.peekHostView.devtoolsState == .closed
+			&& !layout.stage.paneViews.contains(where: { $0.webHostView.devtoolsState != .closed }) {
+			return
+		}
+		syncDevToolsHostingForStage()
+	}
+
 	func syncDevToolsHostingForStage() {
 		// 1. Detach docked DevTools whose tab is no longer attached or moved to a different host view.
 		for (tabHandle, attachedHostID) in Array(state.attachedDockedDevToolsHostByTabHandle) {
@@ -273,6 +289,7 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 
 	func cleanupDevToolsForClosedTab(_ handle: ri_handle, itemID: UUID?) {
 		state.devtoolsStatesByTabHandle.removeValue(forKey: handle)
+		state.legacyDevToolsOpenByTabHandle.removeValue(forKey: handle)
 		state.activeDevToolsPanelByTabHandle.removeValue(forKey: handle)
 		state.pendingInspectDevToolsHandles.remove(handle)
 		let previousHostID = state.attachedDockedDevToolsHostByTabHandle.removeValue(forKey: handle)
@@ -300,6 +317,7 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 			controller.dismissProgrammatically()
 		}
 		state.devtoolsStatesByTabHandle.removeAll()
+		state.legacyDevToolsOpenByTabHandle.removeAll()
 		state.activeDevToolsPanelByTabHandle.removeAll()
 		state.attachedDockedDevToolsHostByTabHandle.removeAll()
 		state.pendingInspectDevToolsHandles.removeAll()

@@ -68,6 +68,7 @@ final class WorkspaceStore {
 
 	let databaseURL: URL
 	var onWrite: ((String) -> Void)?
+	var onBeforeTransaction: (() -> Void)?
 	var db: OpaquePointer?
 	var transactionDepth = 0
 	let encoder: JSONEncoder = {

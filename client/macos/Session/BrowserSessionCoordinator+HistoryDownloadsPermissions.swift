@@ -323,6 +323,7 @@ extension BrowserSessionCoordinator {
 			syncStageOverlays()
 		}
 		invalidateActiveSitePermissionsCache()
+		_ = activeSitePermissionsForCurrentTab()
 		refresh()
 	}
 
@@ -354,6 +355,7 @@ extension BrowserSessionCoordinator {
 		let status = api.pointee.tab_show_devtools?(handle, detached) ?? RI_UNSUPPORTED
 		report(status, operation: "show devtools")
 		if status == RI_OK {
+			state.legacyDevToolsOpenByTabHandle[handle] = true
 			updateMainMenuValidation()
 			refresh()
 		}
@@ -366,6 +368,7 @@ extension BrowserSessionCoordinator {
 		let status = api.pointee.tab_close_devtools?(handle) ?? RI_UNSUPPORTED
 		report(status, operation: "close devtools")
 		if status == RI_OK {
+			state.legacyDevToolsOpenByTabHandle[handle] = false
 			updateMainMenuValidation()
 			refresh()
 		}
@@ -375,6 +378,9 @@ extension BrowserSessionCoordinator {
 		guard let handle = state.activeAttachedHandle else { return }
 		state.pendingInspectDevToolsHandles.remove(handle)
 		let status = api.pointee.tab_inspect_element_at?(handle, x, y) ?? RI_UNSUPPORTED
+		if status == RI_OK {
+			state.legacyDevToolsOpenByTabHandle[handle] = true
+		}
 		report(status, operation: "inspect element")
 	}
 
@@ -480,11 +486,37 @@ extension BrowserSessionCoordinator {
 		return result
 	}
 
+	var isAnySiteControlsSurfaceOpen: Bool {
+		layout.sidebar.model.isSiteControlsPresented
+			|| layout.stage.developerModeTopBarModel.isSiteControlsPopoverPresented
+	}
+
 	func activeTabSecurityInfo() -> SDKSecurityInfo? {
 		guard let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabHandles[$0.id] }) else {
 			return nil
 		}
-		return sdkBridge.securityInfo(forTab: handle)
+		let info = sdkBridge.securityInfo(forTab: handle)
+		if let info {
+			state.cachedSecurityInfoByTabHandle[handle] = info
+		} else {
+			state.cachedSecurityInfoByTabHandle.removeValue(forKey: handle)
+		}
+		return info
+	}
+
+	func activeSecurityInfoForRefresh(handle: ri_handle?) -> SDKSecurityInfo? {
+		guard let handle else { return nil }
+		if let cached = state.cachedSecurityInfoByTabHandle[handle] {
+			return cached
+		}
+		guard isAnySiteControlsSurfaceOpen || state.isDeveloperModeEnabled else {
+			return nil
+		}
+		let info = sdkBridge.securityInfo(forTab: handle)
+		if let info {
+			state.cachedSecurityInfoByTabHandle[handle] = info
+		}
+		return info
 	}
 
 	func showCertificatePanelForActiveTab() {
@@ -622,7 +654,33 @@ extension BrowserSessionCoordinator {
 
 	func refreshActiveSitePermissions() {
 		invalidateActiveSitePermissionsCache()
+		_ = activeSitePermissionsForCurrentTab()
+		if let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabHandles[$0.id] }) {
+			if let info = sdkBridge.securityInfo(forTab: handle) {
+				state.cachedSecurityInfoByTabHandle[handle] = info
+			} else {
+				state.cachedSecurityInfoByTabHandle.removeValue(forKey: handle)
+			}
+		}
 		refresh()
+	}
+
+	func activeSitePermissionsForRefresh() -> [SitePermissionRecord] {
+		guard hasSitePermissionsAPI,
+		      let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
+		      state.isProfileReady(profileID),
+		      let locationURL = state.activeItem?.effectiveURL,
+		      let activeOrigin = URLCleaner.normalizedOrigin(for: locationURL) else {
+			return []
+		}
+		let key = ActiveSitePermissionsCacheKey(profileID: profileID, origin: activeOrigin)
+		if cachedSitePermissionsKey == key {
+			return cachedSitePermissions
+		}
+		guard isAnySiteControlsSurfaceOpen else {
+			return []
+		}
+		return activeSitePermissionsForCurrentTab()
 	}
 
 	func activeSitePermissionsForCurrentTab() -> [SitePermissionRecord] {
@@ -694,6 +752,7 @@ extension BrowserSessionCoordinator {
 		}
 		report(status, operation: "set site permission")
 		invalidateActiveSitePermissionsCache()
+		_ = activeSitePermissionsForCurrentTab()
 		refresh()
 	}
 
@@ -711,6 +770,7 @@ extension BrowserSessionCoordinator {
 		}
 		report(status, operation: "reset site permission")
 		invalidateActiveSitePermissionsCache()
+		_ = activeSitePermissionsForCurrentTab()
 		refresh()
 	}
 
@@ -752,6 +812,8 @@ extension BrowserSessionCoordinator {
 			}
 		}
 		invalidateActiveSitePermissionsCache()
+		_ = activeSitePermissionsForCurrentTab()
+		historySyncGeneration &+= 1
 		historyViewModel.notifyHistoryMutated(profileID: profileID, allowWipingLoadedPages: true)
 		refresh()
 	}
@@ -933,6 +995,7 @@ extension BrowserSessionCoordinator {
 		do {
 			try store.clearHistory(profileID: profileID)
 			state.snapshot.historyEntries.removeAll { $0.profileID == profileID }
+			historySyncGeneration &+= 1
 		} catch {
 			reportStoreError(error, operation: "clear history")
 		}
@@ -977,36 +1040,57 @@ extension BrowserSessionCoordinator {
 		return sessionHandle
 	}
 
-	func syncHistorySessionsAndViewModel() {
-		for (profileID, sessionHandle) in Array(state.historyHandles) {
-			let profileStillOpen = state.profileHandles[profileID] != nil
-			let profileReady = state.isProfileReady(profileID)
-			if !profileStillOpen || !profileReady {
-				state.historyHandles.removeValue(forKey: profileID)
-				historyRequestProfilesByID = historyRequestProfilesByID.filter { $0.value != profileID }
-				if profileStillOpen {
-					_ = api.pointee.history_close?(sessionHandle)
+	func syncHistorySessionsAndViewModel(force: Bool = false) {
+		if !state.historyHandles.isEmpty {
+			for (profileID, sessionHandle) in Array(state.historyHandles) {
+				let profileStillOpen = state.profileHandles[profileID] != nil
+				let profileReady = state.isProfileReady(profileID)
+				if !profileStillOpen || !profileReady {
+					state.historyHandles.removeValue(forKey: profileID)
+					historyRequestProfilesByID = historyRequestProfilesByID.filter { $0.value != profileID }
+					if profileStillOpen {
+						_ = api.pointee.history_close?(sessionHandle)
+					}
 				}
 			}
 		}
 
 		let activeProfileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id
-		let fallbackEntries: [HistoryEntryRecord]
 		let liveSupported: Bool
-		if let activeProfileID {
-			if state.isProfileReady(activeProfileID) {
-				_ = ensureHistorySession(for: activeProfileID)
+		if let activeProfileID, hasHistorySessionAPI, state.isProfileReady(activeProfileID) {
+			if state.historyHandles[activeProfileID] != nil {
+				liveSupported = true
+			} else if force || historyViewModel.isVisible {
+				liveSupported = ensureHistorySession(for: activeProfileID) != nil
+			} else {
+				liveSupported = false
 			}
-			liveSupported = supportsLiveHistoryQueries(for: activeProfileID)
+		} else {
+			liveSupported = false
+		}
+
+		let historyVisible = historyViewModel.isVisible
+		if !force
+			&& !historyVisible
+			&& activeProfileID == lastSyncedHistoryProfileID
+			&& historySyncGeneration == lastSyncedHistoryGeneration
+			&& liveSupported == lastSyncedHistoryLiveSupported {
+			return
+		}
+
+		let fallbackEntries: [HistoryEntryRecord]
+		if let activeProfileID, (historyVisible || force || !liveSupported) {
 			fallbackEntries = Array(
 				state.snapshot.historyEntries
 					.filter { $0.profileID == activeProfileID }
 					.prefix(WorkspaceStore.snapshotHistoryLimitPerProfile)
 			)
 		} else {
-			liveSupported = false
 			fallbackEntries = []
 		}
+		lastSyncedHistoryProfileID = activeProfileID
+		lastSyncedHistoryGeneration = historySyncGeneration
+		lastSyncedHistoryLiveSupported = liveSupported
 		historyViewModel.syncContext(
 			profileID: activeProfileID,
 			fallbackEntries: fallbackEntries,
@@ -1054,6 +1138,7 @@ extension BrowserSessionCoordinator {
 	func applyIncrementalHistoryTitleUpdate(profileID: UUID, url: String, title: String) {
 		let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !trimmedURL.isEmpty, !title.isEmpty else { return }
+		historySyncGeneration &+= 1
 		for index in state.snapshot.historyEntries.indices {
 			if state.snapshot.historyEntries[index].profileID == profileID
 				&& state.snapshot.historyEntries[index].url == trimmedURL {
@@ -1064,6 +1149,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	func applyIncrementalHistoryVisit(_ entry: HistoryEntryRecord) {
+		historySyncGeneration &+= 1
 		state.snapshot.historyEntries.removeAll {
 			$0.id == entry.id || ($0.profileID == entry.profileID && $0.url == entry.url)
 		}
@@ -1100,6 +1186,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	private func replaceProfileHistoryEntries(profileID: UUID, entries: [HistoryEntryRecord]) {
+		historySyncGeneration &+= 1
 		state.snapshot.historyEntries.removeAll { $0.profileID == profileID }
 		state.snapshot.historyEntries.append(contentsOf: entries)
 	}

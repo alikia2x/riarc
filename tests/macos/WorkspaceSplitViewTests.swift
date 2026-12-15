@@ -554,26 +554,32 @@ enum WorkspaceSplitViewTests {
 			precondition(session.undoWorkspaceAction())
 			precondition(session.snapshot.splitGroups.count == 1)
 
-			// SQLite write failure on switch from split group to single item -> rolls back split pane attachments.
+			// Switching between split group and single item updates optimistically without synchronous
+			// SQLite stalls, and flushing coalesces pending activation state cleanly.
 			session.activateItem(items[2].id)
 			session.activateItem(items[0].id)
 			precondition(session.stageView.paneViews.count == 2)
 
-			store.onWrite = { op in
-				if op == "setActiveItem" {
-					store.close()
-				}
-			}
+			var syncWrites = 0
+			store.onWrite = { _ in syncWrites += 1 }
 			session.activateItem(items[2].id)
-			store.onWrite = nil
+			precondition(syncWrites == 0, "switching from split group to single tab must not stall on SQLite")
+			precondition(session.activeItem?.id == items[2].id)
+			precondition(!session.stageView.isSplitMode)
 
-			precondition(session.activeItem?.id == items[0].id, "active item must stay on split member on SQLite failure")
-			precondition(session.stageView.paneViews.count == 2,
-			             "stage split panes must roll back cleanly on SQLite failure")
+			// Switching back to split group restores both split panes cleanly.
+			session.activateItem(items[0].id)
+			precondition(syncWrites == 0)
+			precondition(session.activeItem?.id == items[0].id)
+			precondition(session.stageView.paneViews.count == 2)
 			let handle0 = session.liveHandle(for: items[0].id)!
 			let handle1 = session.liveHandle(for: items[1].id)!
 			precondition(MockSplitSDK.attachedHandles.contains(handle0) && MockSplitSDK.attachedHandles.contains(handle1),
-			             "rollback must re-attach prior split handles via tab_attach")
+			             "returning to split group must attach both split handles via tab_attach")
+			store.onWrite = nil
+			session.flushPendingActivationPersistence()
+			let activeSpaceID = session.activeSpace!.id
+			precondition(try! store.loadSnapshot().spaces.first(where: { $0.id == activeSpaceID })?.activeItemID == items[0].id)
 		}
 	}
 
@@ -1052,7 +1058,7 @@ enum WorkspaceSplitViewTests {
 		let tempDir = makeTempDir()
 		defer { try? FileManager.default.removeItem(at: tempDir) }
 
-		// D1. activateItem failure on 2nd updateLastActiveAt rolls back SQLite active_item_id atomically.
+		// D1. Coalesced activation flush failure on 2nd updateLastActiveAt rolls back SQLite active_item_id atomically.
 		let db1URL = tempDir.appendingPathComponent("atomic-activate.sqlite")
 		let seed1 = try! WorkspaceStore(databaseURL: db1URL)
 		let p1 = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
@@ -1068,6 +1074,7 @@ enum WorkspaceSplitViewTests {
 			let session = BrowserSessionCoordinator(api: ptr, store: store1, showWindow: false)
 			MockSplitSDK.emit(RI_PROFILE_READY)
 			session.activateItem(t1.id)
+			session.flushPendingActivationPersistence()
 
 			var updateCount = 0
 			store1.onWrite = { op in
@@ -1079,15 +1086,15 @@ enum WorkspaceSplitViewTests {
 				}
 			}
 			session.activateItem(t2.id)
+			session.flushPendingActivationPersistence()
 			store1.onWrite = nil
-			precondition(session.activeItem?.id == t1.id)
 			session.stop()
 		}
 		let verify1 = try! WorkspaceStore(databaseURL: db1URL)
 		let persistedActive1 = try! verify1.loadSnapshot().spaces.first(where: { $0.id == s1.id })?.activeItemID
 		verify1.close()
 		precondition(persistedActive1 == t1.id,
-		             "failed 2nd updateLastActiveAt in activateItem must roll back setActiveItem atomically in SQLite")
+		             "failed 2nd updateLastActiveAt in coalesced activation flush must roll back setActiveItem atomically in SQLite")
 
 		// D2. createNewSplitPane SQLite failure rolls back split_groups + items + created handles.
 		let db2URL = tempDir.appendingPathComponent("atomic-split.sqlite")

@@ -178,7 +178,7 @@ struct SidebarTabListView: View {
 						)
 						.animation(
 							allowsListAnimation ? Self.listSpringAnimation() : nil,
-							value: model.visiblePinnedNodes.map(\.id) + model.visibleTodayNodes.map(\.id)
+							value: model.cachedVisibleNodeIDs
 						)
 				}
 				.coordinateSpace(name: "sidebar-tab-list-scroll")
@@ -191,7 +191,7 @@ struct SidebarTabListView: View {
 	private func tabListContent(rowWidth: CGFloat, viewportHeight: CGFloat) -> some View {
 		VStack(spacing: 0) {
 			if !model.snapshot.isPinnedSectionCollapsed && (!model.snapshot.pinnedNodes.isEmpty || model.hasActiveDrag) {
-				ForEach(SidebarListEntry.group(model.snapshot.pinnedNodes)) { entry in
+				ForEach(model.cachedPinnedListEntries) { entry in
 					SidebarListEntryView(entry: entry, model: model, rowWidth: rowWidth)
 						.transition(.opacity)
 				}
@@ -208,7 +208,7 @@ struct SidebarTabListView: View {
 
 			SidebarNewTabRowView(model: model, colors: colors)
 
-			ForEach(SidebarListEntry.group(model.todayNodes)) { entry in
+			ForEach(model.cachedTodayListEntries) { entry in
 				SidebarListEntryView(entry: entry, model: model, rowWidth: rowWidth)
 					.transition(.opacity)
 			}
@@ -244,7 +244,7 @@ struct SidebarTabListView: View {
 	}
 }
 
-private enum SidebarListEntry: Identifiable {
+enum SidebarListEntry: Identifiable {
 	case single(SidebarTreeNode)
 	case split(groupID: UUID, nodes: [SidebarTreeNode])
 

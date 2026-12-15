@@ -453,9 +453,11 @@ struct SidebarSiteControlsView: View {
 		.padding(14)
 		.frame(width: 280)
 		.onAppear {
+			model.setSiteControlsPresented(true)
 			model.refreshSiteControls()
 		}
 		.onDisappear {
+			model.setSiteControlsPresented(false)
 			ArcTooltipController.shared.hideImmediately()
 		}
 	}

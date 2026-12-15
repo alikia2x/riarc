@@ -134,21 +134,24 @@ struct SDKCaptureOptions: Equatable, Sendable {
 	var clipRect: CGRect?
 	var portraitSize: CGSize?
 	var deviceScaleFactor: Double
+	var targetPixelSize: CGSize?
 
 	init(
 		mode: SDKCaptureMode = .viewport,
 		clipRect: CGRect? = nil,
 		portraitSize: CGSize? = nil,
-		deviceScaleFactor: Double = 0.0
+		deviceScaleFactor: Double = 0.0,
+		targetPixelSize: CGSize? = nil
 	) {
 		self.mode = mode
 		self.clipRect = clipRect
 		self.portraitSize = portraitSize
 		self.deviceScaleFactor = deviceScaleFactor
+		self.targetPixelSize = targetPixelSize
 	}
 
-	static func viewport(clipRect: CGRect? = nil) -> SDKCaptureOptions {
-		SDKCaptureOptions(mode: .viewport, clipRect: clipRect)
+	static func viewport(clipRect: CGRect? = nil, targetPixelSize: CGSize? = nil) -> SDKCaptureOptions {
+		SDKCaptureOptions(mode: .viewport, clipRect: clipRect, targetPixelSize: targetPixelSize)
 	}
 
 	static var fullPage: SDKCaptureOptions {
@@ -185,6 +188,10 @@ struct SDKCaptureOptions: Equatable, Sendable {
 			options.portrait_height = Int32(portraitSize.height.rounded())
 		}
 		options.device_scale_factor = deviceScaleFactor
+		if let targetPixelSize, targetPixelSize.width > 0, targetPixelSize.height > 0 {
+			options.target_pixel_width = Int32(targetPixelSize.width.rounded())
+			options.target_pixel_height = Int32(targetPixelSize.height.rounded())
+		}
 		return options
 	}
 }
@@ -606,6 +613,10 @@ final class SDKBridge {
 
 	var hasOmnibarMetadataAPI: Bool {
 		hasCapability(UInt32(RI_CAP_OMNIBAR_METADATA))
+	}
+
+	var hasCaptureResizeAPI: Bool {
+		hasPageCaptureAPI && hasCapability(UInt32(RI_CAP_CAPTURE_RESIZE))
 	}
 
 	var hasPendingCaptures: Bool {

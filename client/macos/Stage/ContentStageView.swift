@@ -61,11 +61,16 @@ final class StageWebSubviewHost: NSView {
 		fittingContent = true
 		defer { fittingContent = false }
 		let contentFrame = NSRect(origin: .zero, size: bounds.size)
-		let overrideFrame = (subviews.count >= 2) ? topSubviewOverrideFrame : nil
-		let lastIndex = subviews.count - 1
-		for (index, subview) in subviews.enumerated() {
-			guard subview.autoresizingMask.contains([.width, .height]) else { continue }
-			let targetFrame = (overrideFrame != nil && index == lastIndex) ? overrideFrame! : contentFrame
+		var visibleCount = 0
+		var topVisibleSubview: NSView?
+		for subview in subviews where !subview.isHidden {
+			visibleCount += 1
+			topVisibleSubview = subview
+		}
+		let overrideFrame = (visibleCount >= 2) ? topSubviewOverrideFrame : nil
+		for subview in subviews {
+			guard !subview.isHidden, subview.autoresizingMask.contains([.width, .height]) else { continue }
+			let targetFrame = (overrideFrame != nil && subview === topVisibleSubview) ? overrideFrame! : contentFrame
 			if subview.frame != targetFrame {
 				subview.frame = targetFrame
 			}
@@ -102,8 +107,14 @@ final class StageWebHostView: NSView {
 	}
 
 	var activePageViewportView: NSView {
-		if !devtoolsState.isDocked && devtoolsState.hasToolbox && pageHostView.subviews.count >= 2,
-		   let topWebView = pageHostView.subviews.last {
+		var visibleCount = 0
+		var topVisible: NSView?
+		for subview in pageHostView.subviews where !subview.isHidden {
+			visibleCount += 1
+			topVisible = subview
+		}
+		if !devtoolsState.isDocked && devtoolsState.hasToolbox && visibleCount >= 2,
+		   let topWebView = topVisible {
 			return topWebView
 		}
 		return pageHostView
@@ -260,7 +271,11 @@ final class StageWebHostView: NSView {
 		}
 
 		let computedPageFrame = Self.computeInspectedPageFrame(in: bounds, state: devtoolsState)
-		let hasToolboxSibling = !devtoolsState.isDocked && devtoolsState.hasToolbox && pageHostView.subviews.count >= 2
+		var visiblePageCount = 0
+		for subview in pageHostView.subviews where !subview.isHidden {
+			visiblePageCount += 1
+		}
+		let hasToolboxSibling = !devtoolsState.isDocked && devtoolsState.hasToolbox && visiblePageCount >= 2
 		if hasToolboxSibling {
 			if pageHostView.frame != fullFrame {
 				pageHostView.frame = fullFrame
@@ -351,6 +366,18 @@ final class StageOverlayHostView: NSView {
 		let recoveryBecamePresented = nextRecovery && !wasRecoveryPresented
 		let findBecamePresented = nextFind && !wasFindPresented
 		let findBecameHidden = !nextFind && wasFindPresented
+		let targetOverlayHidden = !hasAnyPresentedOverlay
+		if !recoveryBecamePresented
+			&& !findBecamePresented
+			&& !findBecameHidden
+			&& wasRecoveryPresented == nextRecovery
+			&& wasFindPresented == nextFind
+			&& recoveryHostingView.isHidden == !nextRecovery
+			&& findHostingView.isHidden == !nextFind
+			&& isHidden == targetOverlayHidden
+			&& !findModel.isAnimatingDismissal {
+			return
+		}
 		wasRecoveryPresented = nextRecovery
 		wasFindPresented = nextFind
 
@@ -738,6 +765,13 @@ final class ContentStageView: NSView {
 	}
 
 	func setCreateSpaceBackdrop(visible: Bool, theme: SpaceTheme) {
+		if !visible && !isCreateSpaceBackdropVisible && createSpaceBackdropView.superview == nil {
+			createSpaceBackdropTheme = theme
+			return
+		}
+		if visible && isCreateSpaceBackdropVisible && createSpaceBackdropTheme == theme {
+			return
+		}
 		let wasShowingEmpty = showsEmptyBackdrop
 		isCreateSpaceBackdropVisible = visible
 		createSpaceBackdropTheme = theme
@@ -800,19 +834,21 @@ final class ContentStageView: NSView {
 	}
 
 	func setRecoveryState(_ state: TabRecoveryState) {
-		if overlayHostView.model.state != state {
-			overlayHostView.model.state = state
-		}
+		guard overlayHostView.model.state != state else { return }
+		overlayHostView.model.state = state
 		overlayHostView.syncVisibilityAndLayout()
 	}
 
 	func setPermissionPrompt(_ prompt: PendingPermissionPrompt?, requestingItemID: UUID? = nil) {
+		var changed = false
 		if overlayHostView.permissionModel.prompt != prompt {
 			overlayHostView.permissionModel.prompt = prompt
+			changed = true
 		}
 		let nextItemID = (prompt != nil) ? requestingItemID : nil
 		if permissionPromptItemID != nextItemID {
 			permissionPromptItemID = nextItemID
+			changed = true
 			for pane in paneViews {
 				let hasPrompt = (pane.itemID == nextItemID)
 				if pane.headerModel.hasPendingPermissionPrompt != hasPrompt {
@@ -820,7 +856,9 @@ final class ContentStageView: NSView {
 				}
 			}
 		}
-		overlayHostView.syncVisibilityAndLayout()
+		if changed {
+			overlayHostView.syncVisibilityAndLayout()
+		}
 	}
 
 	func setSidebarCollapsed(_ collapsed: Bool) {
@@ -854,12 +892,11 @@ final class ContentStageView: NSView {
 	}
 
 	func setFindState(_ findState: TabFindState) {
-		if !findState.isVisible {
+		if !findState.isVisible && overlayHostView.findModel.pendingFocusRequest {
 			overlayHostView.findModel.pendingFocusRequest = false
 		}
-		if overlayHostView.findModel.findState != findState {
-			overlayHostView.findModel.findState = findState
-		}
+		guard overlayHostView.findModel.findState != findState else { return }
+		overlayHostView.findModel.findState = findState
 		overlayHostView.syncVisibilityAndLayout()
 	}
 
@@ -914,9 +951,19 @@ final class ContentStageView: NSView {
 			if developerModeTopBarHostView.superview !== self {
 				addSubview(developerModeTopBarHostView, positioned: .below, relativeTo: overlayHostView)
 			}
-			developerModeTopBarHostView.isHidden = false
-			developerModeTopBarHostView.alphaValue = min(1.0, developerModeBarProgress * 1.45)
+			if developerModeTopBarHostView.isHidden {
+				developerModeTopBarHostView.isHidden = false
+			}
+			let targetAlpha = min(1.0, developerModeBarProgress * 1.45)
+			if abs(developerModeTopBarHostView.alphaValue - targetAlpha) > 0.001 {
+				developerModeTopBarHostView.alphaValue = targetAlpha
+			}
 		} else {
+			if developerModeTopBarHostView.isHidden
+				&& developerModeTopBarHostView.superview == nil
+				&& developerModeTopBarHostView.alphaValue == 0.0 {
+				return
+			}
 			developerModeTopBarHostView.isHidden = true
 			developerModeTopBarHostView.alphaValue = 0.0
 			if developerModeTopBarHostView.superview === self {
@@ -1047,6 +1094,16 @@ final class ContentStageView: NSView {
 		let previousOrientation = splitOrientation
 		let wasShowingEmpty = showsEmptyBackdrop
 		guard descriptors.count >= 2 else {
+			if !wasSplitMode
+				&& paneViews.isEmpty
+				&& splitDividerViews.isEmpty
+				&& splitContainerView.superview == nil
+				&& webHostView.isHidden == isCreateSpaceBackdropVisible
+				&& splitContainerView.isHidden
+				&& !themeChanged
+				&& wasShowingEmpty == showsEmptyBackdrop {
+				return
+			}
 			if !paneViews.isEmpty || !splitDividerViews.isEmpty {
 				paneViews.forEach { $0.removeFromSuperview() }
 				splitDividerViews.forEach { $0.removeFromSuperview() }
@@ -1368,16 +1425,22 @@ final class ContentStageView: NSView {
 		favicon: NSImage? = nil,
 		canOpenInSplit: Bool = true
 	) {
+		if !isPresented
+			&& !peekContainerView.model.isPresented
+			&& peekContainerView.superview == nil
+			&& !peekContainerView.isDismissing {
+			return
+		}
 		let wasPresented = peekContainerView.model.isPresented && !peekContainerView.isDismissing
-		peekContainerView.model.isPresented = isPresented
-		peekContainerView.model.urlString = url
-		peekContainerView.model.title = title
-		peekContainerView.model.isLoading = isLoading
-		peekContainerView.model.loadProgress = loadProgress
-		peekContainerView.model.canGoBack = canGoBack
-		peekContainerView.model.canGoForward = canGoForward
-		peekContainerView.model.favicon = favicon
-		peekContainerView.model.canOpenInSplit = canOpenInSplit
+		if peekContainerView.model.isPresented != isPresented { peekContainerView.model.isPresented = isPresented }
+		if peekContainerView.model.urlString != url { peekContainerView.model.urlString = url }
+		if peekContainerView.model.title != title { peekContainerView.model.title = title }
+		if peekContainerView.model.isLoading != isLoading { peekContainerView.model.isLoading = isLoading }
+		if peekContainerView.model.loadProgress != loadProgress { peekContainerView.model.loadProgress = loadProgress }
+		if peekContainerView.model.canGoBack != canGoBack { peekContainerView.model.canGoBack = canGoBack }
+		if peekContainerView.model.canGoForward != canGoForward { peekContainerView.model.canGoForward = canGoForward }
+		if peekContainerView.model.favicon !== favicon { peekContainerView.model.favicon = favicon }
+		if peekContainerView.model.canOpenInSplit != canOpenInSplit { peekContainerView.model.canOpenInSplit = canOpenInSplit }
 
 		if isPresented {
 			if peekContainerView.superview !== self {

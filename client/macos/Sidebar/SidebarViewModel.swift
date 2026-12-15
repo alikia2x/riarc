@@ -411,6 +411,29 @@ struct SidebarSnapshot {
 	}
 }
 
+struct SidebarActiveSelectionUpdate {
+	let activeItemID: UUID?
+	let hasActiveLiveTab: Bool
+	let isActiveTabDevToolsOpen: Bool
+	let isActiveTabInSplitView: Bool
+	let canCreateSplit: Bool
+	let activeSpace: SpaceRecord?
+	let activeSiteOrigin: String?
+	let activeSitePermissions: [SitePermissionRecord]
+	let locationURL: String
+	let locationFavicon: NSImage?
+	let canGoBack: Bool
+	let canGoForward: Bool
+	let isLoading: Bool
+	let loadProgress: Double
+	let zoomFactor: Double
+	let commandBarFocusTarget: CommandBarFocusTarget
+	let isDeveloperModeEnabled: Bool
+	let isCapturingPage: Bool
+	let activeSecurityInfo: SDKSecurityInfo?
+	let animated: Bool
+}
+
 enum CommandBarFocusTarget: Equatable, Sendable {
 	case none
 	case newTab
@@ -574,6 +597,13 @@ final class SidebarViewModel: ObservableObject {
 	weak var siteControlsAnchorView: NSView?
 	private(set) var snapshot = SidebarSnapshot()
 	private(set) var snapshotUpdateCount: Int = 0
+	private(set) var activeSelectionUpdateCount: Int = 0
+	private(set) var isSiteControlsPresented = false
+	private(set) var cachedVisiblePinnedNodes: [SidebarTreeNode] = []
+	private(set) var cachedVisibleTodayNodes: [SidebarTreeNode] = []
+	private(set) var cachedVisibleNodeIDs: [UUID] = []
+	private(set) var cachedPinnedListEntries: [SidebarListEntry] = []
+	private(set) var cachedTodayListEntries: [SidebarListEntry] = []
 	@Published var dropTarget: SidebarDropTarget?
 	@Published var isSidebarPinned = true
 	private var preferences: BrowserPreferences?
@@ -675,6 +705,7 @@ final class SidebarViewModel: ObservableObject {
 		self.snapshot = frozen
 		self.isFrozenSnapshot = true
 		self.tabListScrollOffsetY = max(0, scrollOffsetY)
+		rebuildTreeCaches(for: frozen)
 		rebuildMenuCaches(for: frozen)
 	}
 
@@ -693,11 +724,11 @@ final class SidebarViewModel: ObservableObject {
 	var todayNodes: [SidebarTreeNode] { snapshot.todayNodes }
 
 	var visiblePinnedNodes: [SidebarTreeNode] {
-		snapshot.isPinnedSectionCollapsed ? [] : Self.flattenVisible(snapshot.pinnedNodes)
+		cachedVisiblePinnedNodes
 	}
 
 	var visibleTodayNodes: [SidebarTreeNode] {
-		Self.flattenVisible(todayNodes)
+		cachedVisibleTodayNodes
 	}
 
 	var isSpaceSlideActive: Bool {
@@ -944,8 +975,51 @@ final class SidebarViewModel: ObservableObject {
 		}
 	}
 
+	func setSiteControlsPresented(_ presented: Bool) {
+		isSiteControlsPresented = presented
+	}
+
 	func updateLoadProgressOnly(_ progress: Double) {
 		snapshot.loadProgress = progress
+	}
+
+	func updateActiveSelection(_ update: SidebarActiveSelectionUpdate) {
+		objectWillChange.send()
+		activeSelectionUpdateCount &+= 1
+		snapshot.activeItemID = update.activeItemID
+		snapshot.hasActiveLiveTab = update.hasActiveLiveTab
+		snapshot.isActiveTabDevToolsOpen = update.isActiveTabDevToolsOpen
+		snapshot.isActiveTabInSplitView = update.isActiveTabInSplitView
+		snapshot.canCreateSplit = update.canCreateSplit
+		snapshot.activeSpace = update.activeSpace
+		snapshot.activeSiteOrigin = update.activeSiteOrigin
+		snapshot.activeSitePermissions = update.activeSitePermissions
+		snapshot.locationURL = update.locationURL
+		snapshot.locationFavicon = update.locationFavicon
+		snapshot.canGoBack = update.canGoBack
+		snapshot.canGoForward = update.canGoForward
+		snapshot.isLoading = update.isLoading
+		snapshot.loadProgress = update.loadProgress
+		snapshot.zoomFactor = update.zoomFactor
+		snapshot.commandBarFocusTarget = update.commandBarFocusTarget
+		snapshot.isDeveloperModeEnabled = update.isDeveloperModeEnabled
+		snapshot.isCapturingPage = update.isCapturingPage
+		snapshot.activeSecurityInfo = update.activeSecurityInfo
+		snapshot.animated = update.animated
+	}
+
+	private func rebuildTreeCaches(for snapshot: SidebarSnapshot) {
+		let visiblePinned = snapshot.isPinnedSectionCollapsed ? [] : Self.flattenVisible(snapshot.pinnedNodes)
+		let visibleToday = Self.flattenVisible(snapshot.todayNodes)
+		cachedVisiblePinnedNodes = visiblePinned
+		cachedVisibleTodayNodes = visibleToday
+		var ids: [UUID] = []
+		ids.reserveCapacity(visiblePinned.count + visibleToday.count)
+		for node in visiblePinned { ids.append(node.id) }
+		for node in visibleToday { ids.append(node.id) }
+		cachedVisibleNodeIDs = ids
+		cachedPinnedListEntries = snapshot.isPinnedSectionCollapsed ? [] : SidebarListEntry.group(snapshot.pinnedNodes)
+		cachedTodayListEntries = SidebarListEntry.group(snapshot.todayNodes)
 	}
 
 	func update(_ snapshot: SidebarSnapshot) {
@@ -975,6 +1049,7 @@ final class SidebarViewModel: ObservableObject {
 		objectWillChange.send()
 		snapshotUpdateCount &+= 1
 		self.snapshot = snapshot
+		rebuildTreeCaches(for: snapshot)
 		rebuildMenuCaches(for: snapshot)
 		if let resolvedSlideDirection {
 			spaceSlideDirection = resolvedSlideDirection

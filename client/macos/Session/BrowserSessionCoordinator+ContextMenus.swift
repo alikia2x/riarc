@@ -313,7 +313,9 @@ extension BrowserSessionCoordinator {
 		let menu = buildContextMenu(data: contextData, receiver: receiver)
 
 		let anchorHostView = contextMenuAnchorHostView(for: tabHandle)
-		let webView = anchorHostView.subviews.first ?? anchorHostView
+		let webView = anchorHostView.subviews.last(where: { !$0.isHidden })
+			?? anchorHostView.subviews.first
+			?? anchorHostView
 		let localPoint = webView.isFlipped
 			? NSPoint(x: CGFloat(contextData.x), y: CGFloat(contextData.y))
 			: NSPoint(x: CGFloat(contextData.x), y: webView.bounds.height - CGFloat(contextData.y))
@@ -384,6 +386,9 @@ extension BrowserSessionCoordinator {
 			status = RI_UNSUPPORTED
 		}
 		if status != RI_CANCELLED { report(status, operation: "execute context menu action") }
+		if status == RI_OK && action == RI_CONTEXT_ACTION_INSPECT {
+			state.legacyDevToolsOpenByTabHandle[tabHandle] = true
+		}
 		if status == RI_OK && outTab != 0 && outTab != tabHandle {
 			let url: String
 			let title: String
