@@ -407,6 +407,16 @@ final class StageOverlayHostView: NSView {
 		}
 	}
 
+	func isFindBarDescendant(_ view: NSView) -> Bool {
+		view.isDescendant(of: findHostingView)
+	}
+
+	func isPointInsideFindBar(_ pointInWindow: NSPoint) -> Bool {
+		guard findModel.isPresented, !findHostingView.isHidden else { return false }
+		let localPoint = convert(pointInWindow, from: nil)
+		return findBarFrame.contains(localPoint)
+	}
+
 	private func firstTextField(in view: NSView) -> NSTextField? {
 		if let field = view as? NSTextField {
 			return field
@@ -767,6 +777,14 @@ final class ContentStageView: NSView {
 
 	func focusFindBar() {
 		overlayHostView.focusFindBar()
+	}
+
+	func isFindBarDescendant(_ view: NSView) -> Bool {
+		overlayHostView.isFindBarDescendant(view)
+	}
+
+	func isPointInsideFindBar(_ pointInWindow: NSPoint) -> Bool {
+		overlayHostView.isPointInsideFindBar(pointInWindow)
 	}
 
 	func setDeveloperModeBar(visible: Bool, animated: Bool = true) {

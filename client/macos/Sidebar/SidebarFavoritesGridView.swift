@@ -613,10 +613,19 @@ private struct SidebarFavoriteTileView: View {
 					VStack(alignment: .leading, spacing: 8) {
 						Text("Rename Favorite")
 							.font(.system(size: 12, weight: .semibold))
-						TextField("Title", text: $draftTitle)
-							.textFieldStyle(.roundedBorder)
-							.frame(width: 190)
-							.onSubmit { commitRename() }
+						SidebarInlineRenameTextField(
+							text: $draftTitle,
+							placeholder: "Title",
+							font: .systemFont(ofSize: 13),
+							textColor: colors.text,
+							selectionFillColor: colors.commandSelectionColor(for: activeTheme),
+							selectionTextColor: colors.commandSelectionTextColor(for: activeTheme),
+							isBordered: true,
+							commitOnFocusLoss: false,
+							onCommit: { commitRename() },
+							onCancel: { activePopover = nil }
+						)
+						.frame(width: 190, height: 22)
 						HStack {
 							Spacer()
 							Button("Cancel") { activePopover = nil }

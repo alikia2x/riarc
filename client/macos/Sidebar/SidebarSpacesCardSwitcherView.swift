@@ -256,7 +256,6 @@ private struct SpaceCardColumnView: View {
 	@State private var isMenuOpen = false
 	@State private var isRenaming = false
 	@State private var renameDraft = ""
-	@FocusState private var renameFocused: Bool
 	@State private var showingIconPicker = false
 	@State private var draftIcon = ""
 	@State private var showingThemePicker = false
@@ -472,22 +471,17 @@ private struct SpaceCardColumnView: View {
 			}
 
 			if isRenaming {
-				TextField("Space Name", text: $renameDraft)
-					.textFieldStyle(.plain)
-					.font(.system(size: 13, weight: .semibold))
-					.foregroundColor(Color(nsColor: cardColors.text))
-					.sidebarSurfaceColorScheme(isDark: cardColors.isDark)
-					.focused($renameFocused)
-					.onSubmit { commitRename() }
-					.onExitCommand {
-						isRenaming = false
-						renameFocused = false
-					}
-					.onValueChange(of: renameFocused) { focused in
-						if !focused && isRenaming {
-							commitRename()
-						}
-					}
+				SidebarInlineRenameTextField(
+					text: $renameDraft,
+					placeholder: "Space Name",
+					font: .systemFont(ofSize: 13, weight: .semibold),
+					textColor: cardColors.text,
+					selectionFillColor: cardColors.commandSelectionColor(for: space.theme),
+					selectionTextColor: cardColors.commandSelectionTextColor(for: space.theme),
+					onCommit: { commitRename() },
+					onCancel: { isRenaming = false }
+				)
+				.frame(height: 19)
 			} else {
 				Text(space.name)
 					.font(.system(size: 13, weight: .semibold))
@@ -662,15 +656,11 @@ private struct SpaceCardColumnView: View {
 	private func beginRename() {
 		renameDraft = space.name
 		isRenaming = true
-		DispatchQueue.main.async {
-			renameFocused = true
-		}
 	}
 
 	private func commitRename() {
 		let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
 		isRenaming = false
-		renameFocused = false
 		guard !trimmed.isEmpty, trimmed != space.name else { return }
 		model.renameSpace(space.id, name: trimmed)
 	}

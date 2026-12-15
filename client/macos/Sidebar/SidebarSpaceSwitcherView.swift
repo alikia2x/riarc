@@ -130,12 +130,19 @@ struct SidebarSpaceSwitcherView: View {
 			VStack(alignment: .leading, spacing: 8) {
 				Text("Rename Space")
 					.font(.system(size: 12, weight: .semibold))
-				TextField("Space Name", text: $renameDraft)
-					.textFieldStyle(.roundedBorder)
-					.frame(width: 190)
-					.onSubmit {
-						commitSpaceRename(space)
-					}
+				SidebarInlineRenameTextField(
+					text: $renameDraft,
+					placeholder: "Space Name",
+					font: .systemFont(ofSize: 13),
+					textColor: colors.text,
+					selectionFillColor: colors.commandSelectionColor(for: activeTheme),
+					selectionTextColor: colors.commandSelectionTextColor(for: activeTheme),
+					isBordered: true,
+					commitOnFocusLoss: false,
+					onCommit: { commitSpaceRename(space) },
+					onCancel: { renamingSpace = nil }
+				)
+				.frame(width: 190, height: 22)
 				HStack {
 					Spacer()
 					Button("Cancel") { renamingSpace = nil }

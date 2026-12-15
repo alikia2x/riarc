@@ -60,7 +60,6 @@ struct SidebarSpaceHeaderView: View {
 	@State private var draftTheme: SpaceTheme = .default
 	@State private var editingThemeSpaceID: UUID?
 	@State private var suppressThemeCommit = false
-	@FocusState private var renameFocused: Bool
 
 	static func display(for snapshot: SidebarSnapshot) -> SidebarSpaceHeaderDisplay? {
 		guard let space = snapshot.activeSpace else { return nil }
@@ -134,23 +133,18 @@ struct SidebarSpaceHeaderView: View {
 					}
 
 					if renameState.isRenaming {
-						TextField("Space Name", text: $renameState.draftName)
-							.textFieldStyle(.plain)
-							.font(.system(size: Self.titleFontSize, weight: .bold))
-							.foregroundColor(Color(nsColor: colors.text))
-							.sidebarSurfaceColorScheme(isDark: colors.isDark)
-							.focused($renameFocused)
-							.id(space.id)
-							.onSubmit { commitRename(space) }
-							.onExitCommand {
-								renameState.cancel()
-								renameFocused = false
-							}
-							.onValueChange(of: renameFocused) { isNowFocused in
-								if !isNowFocused && renameState.isRenaming {
-									commitRename(space)
-								}
-							}
+						SidebarInlineRenameTextField(
+							text: $renameState.draftName,
+							placeholder: "Space Name",
+							font: .systemFont(ofSize: Self.titleFontSize, weight: .bold),
+							textColor: colors.text,
+							selectionFillColor: colors.commandSelectionColor(for: activeTheme),
+							selectionTextColor: colors.commandSelectionTextColor(for: activeTheme),
+							onCommit: { commitRename(space) },
+							onCancel: { renameState.cancel() }
+						)
+						.frame(height: 20)
+						.id(space.id)
 					} else {
 						Text(space.name)
 							.font(.system(size: Self.titleFontSize, weight: .bold))
@@ -252,7 +246,6 @@ struct SidebarSpaceHeaderView: View {
 		}
 		.onValueChange(of: model.snapshot.activeSpace?.id) { _ in
 			renameState.sync(activeSpace: model.snapshot.activeSpace)
-			renameFocused = false
 			if showingThemePicker {
 				suppressThemeCommit = true
 				model.previewTheme(nil)
@@ -310,9 +303,6 @@ struct SidebarSpaceHeaderView: View {
 
 	private func beginRename(_ space: SpaceRecord) {
 		renameState.begin(space: space)
-		DispatchQueue.main.async {
-			renameFocused = true
-		}
 	}
 
 	private func commitRename(_ space: SpaceRecord) {

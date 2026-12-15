@@ -253,6 +253,18 @@ final class SettingsViewModel: ObservableObject {
 	}
 }
 
+private final class SettingsWindow: NSWindow {
+	override func sendEvent(_ event: NSEvent) {
+		switch event.type {
+		case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+			WindowEditableTextFocusCoordinator.resignEditableTextFocusIfNeeded(for: event, in: self)
+		default:
+			break
+		}
+		super.sendEvent(event)
+	}
+}
+
 final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSWindowDelegate {
 	static let shared = SettingsWindowController()
 	static let fixedContentSize = NSSize(width: 720, height: 560)
@@ -290,7 +302,7 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
 			hostingView.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor)
 		])
 
-		let window = NSWindow(
+		let window = SettingsWindow(
 			contentRect: NSRect(origin: .zero, size: initialSize),
 			styleMask: [.titled, .closable, .miniaturizable],
 			backing: .buffered,

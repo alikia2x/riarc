@@ -75,32 +75,52 @@ enum ArcTooltipLayout {
 		)
 	}
 
-	static func panelOrigin(
+	static func panelPlacement(
 		cursorInScreen: NSPoint,
 		panelSize: NSSize,
 		visibleScreenFrame: NSRect
-	) -> NSPoint {
+	) -> ResolvedPlacement {
 		let contentWidth = max(1, panelSize.width - shadowPadding * 2)
 		let contentHeight = max(1, panelSize.height - shadowPadding * 2)
 
 		var contentX = cursorInScreen.x + cursorOffsetX
 		var contentY = cursorInScreen.y - cursorOffsetY - contentHeight
+		var flippedHorizontal = false
+		var resolvedVertical: ArcTooltipPlacement = .below
 
 		let safeBounds = visibleScreenFrame.insetBy(dx: 8, dy: 8)
 		if contentX + contentWidth > safeBounds.maxX {
 			contentX = cursorInScreen.x - contentWidth - cursorOffsetX
+			flippedHorizontal = true
 		}
 		contentX = min(max(safeBounds.minX, contentX), max(safeBounds.minX, safeBounds.maxX - contentWidth))
 
 		if contentY < safeBounds.minY {
 			contentY = cursorInScreen.y + cursorOffsetY
+			resolvedVertical = .above
 		}
 		contentY = min(max(safeBounds.minY, contentY), max(safeBounds.minY, safeBounds.maxY - contentHeight))
 
-		return NSPoint(
-			x: (contentX - shadowPadding).rounded(),
-			y: (contentY - shadowPadding).rounded()
+		return ResolvedPlacement(
+			origin: NSPoint(
+				x: (contentX - shadowPadding).rounded(),
+				y: (contentY - shadowPadding).rounded()
+			),
+			placement: resolvedVertical,
+			flippedHorizontal: flippedHorizontal
 		)
+	}
+
+	static func panelOrigin(
+		cursorInScreen: NSPoint,
+		panelSize: NSSize,
+		visibleScreenFrame: NSRect
+	) -> NSPoint {
+		panelPlacement(
+			cursorInScreen: cursorInScreen,
+			panelSize: panelSize,
+			visibleScreenFrame: visibleScreenFrame
+		).origin
 	}
 
 	static func panelPlacement(
@@ -237,6 +257,7 @@ final class ArcTooltipController {
 		content: ArcTooltipContent,
 		anchorView: NSView,
 		cursorInScreen: NSPoint? = nil,
+		anchorToCursor: Bool = false,
 		placement: ArcTooltipPlacement = .below,
 		delay: TimeInterval = ArcTooltipController.defaultHoverDelay,
 		theme: SpaceTheme? = nil,
@@ -251,11 +272,12 @@ final class ArcTooltipController {
 		installDismissMonitors(for: anchorView.window)
 
 		if delay <= 0 {
+			let resolvedCursor = anchorToCursor ? (cursorInScreen ?? NSEvent.mouseLocation) : cursorInScreen
 			presentNow(
 				ownerID: ownerID,
 				content: content,
 				anchorView: anchorView,
-				cursorInScreen: cursorInScreen,
+				cursorInScreen: resolvedCursor,
 				placement: placement,
 				explicitTheme: theme,
 				explicitAppearance: effectiveAppearance
@@ -279,11 +301,12 @@ final class ArcTooltipController {
 				self.cancelOrHide(ownerID: ownerID)
 				return
 			}
+			let resolvedCursor = anchorToCursor ? pointerInScreen : cursorInScreen
 			self.presentNow(
 				ownerID: ownerID,
 				content: content,
 				anchorView: anchorView,
-				cursorInScreen: cursorInScreen,
+				cursorInScreen: resolvedCursor,
 				placement: placement,
 				explicitTheme: theme,
 				explicitAppearance: effectiveAppearance
@@ -355,13 +378,14 @@ final class ArcTooltipController {
 		let origin: NSPoint
 		let flippedHorizontal: Bool
 		if let cursorInScreen {
-			origin = ArcTooltipLayout.panelOrigin(
+			let resolved = ArcTooltipLayout.panelPlacement(
 				cursorInScreen: cursorInScreen,
 				panelSize: panelSize,
 				visibleScreenFrame: visibleScreen
 			)
-			activePlacement = placement
-			flippedHorizontal = false
+			origin = resolved.origin
+			activePlacement = resolved.placement
+			flippedHorizontal = resolved.flippedHorizontal
 		} else {
 			let anchorRectInWindow = anchorView.convert(anchorView.bounds, to: nil)
 			let anchorRectInScreen = parentWindow.convertToScreen(anchorRectInWindow)
@@ -696,6 +720,7 @@ private struct ArcTooltipBridge: NSViewRepresentable {
 	let isHovered: Bool
 	let isEnabled: Bool
 	let placement: ArcTooltipPlacement
+	let anchorToCursor: Bool
 
 	func makeCoordinator() -> Coordinator {
 		Coordinator()
@@ -714,14 +739,17 @@ private struct ArcTooltipBridge: NSViewRepresentable {
 		if shouldShow, let content {
 			if !context.coordinator.isActive
 				|| context.coordinator.lastContent != content
-				|| context.coordinator.lastPlacement != placement {
+				|| context.coordinator.lastPlacement != placement
+				|| context.coordinator.lastAnchorToCursor != anchorToCursor {
 				context.coordinator.isActive = true
 				context.coordinator.lastContent = content
 				context.coordinator.lastPlacement = placement
+				context.coordinator.lastAnchorToCursor = anchorToCursor
 				ArcTooltipController.shared.scheduleShow(
 					ownerID: nsView.ownerID,
 					content: content,
 					anchorView: nsView,
+					anchorToCursor: anchorToCursor,
 					placement: placement
 				)
 			}
@@ -729,6 +757,7 @@ private struct ArcTooltipBridge: NSViewRepresentable {
 			context.coordinator.isActive = false
 			context.coordinator.lastContent = nil
 			context.coordinator.lastPlacement = nil
+			context.coordinator.lastAnchorToCursor = nil
 			ArcTooltipController.shared.cancelOrHide(ownerID: nsView.ownerID)
 		}
 	}
@@ -737,6 +766,7 @@ private struct ArcTooltipBridge: NSViewRepresentable {
 		coordinator.isActive = false
 		coordinator.lastContent = nil
 		coordinator.lastPlacement = nil
+		coordinator.lastAnchorToCursor = nil
 		ArcTooltipController.shared.cancelOrHide(ownerID: nsView.ownerID)
 	}
 
@@ -744,6 +774,7 @@ private struct ArcTooltipBridge: NSViewRepresentable {
 		var isActive = false
 		var lastContent: ArcTooltipContent?
 		var lastPlacement: ArcTooltipPlacement?
+		var lastAnchorToCursor: Bool?
 	}
 }
 
@@ -752,14 +783,16 @@ extension View {
 		_ content: ArcTooltipContent?,
 		isHovered: Bool,
 		enabled: Bool = true,
-		placement: ArcTooltipPlacement = .below
+		placement: ArcTooltipPlacement = .below,
+		anchorToCursor: Bool = false
 	) -> some View {
 		background(
 			ArcTooltipBridge(
 				content: content,
 				isHovered: isHovered,
 				isEnabled: enabled,
-				placement: placement
+				placement: placement,
+				anchorToCursor: anchorToCursor
 			)
 		)
 	}

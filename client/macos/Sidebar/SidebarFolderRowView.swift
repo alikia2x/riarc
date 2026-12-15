@@ -13,7 +13,6 @@ struct SidebarFolderRowView: View {
 	@State private var showingAppearance = false
 	@State private var draftIcon = ""
 	@State private var draftColorHex: String?
-	@FocusState private var renameFocused: Bool
 
 	private var activeTheme: SpaceTheme {
 		model.previewedTheme ?? model.snapshot.activeTheme
@@ -75,19 +74,17 @@ struct SidebarFolderRowView: View {
 			}
 
 			if isRenaming {
-				TextField("Folder Name", text: $draftTitle)
-					.textFieldStyle(.plain)
-					.font(.system(size: SidebarAppearance.tabTitleFontSize, weight: .medium))
-					.foregroundColor(Color(nsColor: colors.tabTitleText))
-					.sidebarSurfaceColorScheme(isDark: colors.isDark)
-					.focused($renameFocused)
-					.onSubmit { commitRename() }
-					.onExitCommand { cancelRename() }
-					.onValueChange(of: renameFocused) { isNowFocused in
-						if !isNowFocused && isRenaming {
-							commitRename()
-						}
-					}
+				SidebarInlineRenameTextField(
+					text: $draftTitle,
+					placeholder: "Folder Name",
+					font: .systemFont(ofSize: SidebarAppearance.tabTitleFontSize, weight: .medium),
+					textColor: colors.tabTitleText,
+					selectionFillColor: colors.commandSelectionColor(for: activeTheme),
+					selectionTextColor: colors.commandSelectionTextColor(for: activeTheme),
+					onCommit: { commitRename() },
+					onCancel: { cancelRename() }
+				)
+				.frame(height: 20)
 			} else {
 				Text(displayTitle)
 					.font(.system(size: SidebarAppearance.tabTitleFontSize, weight: .medium))
@@ -296,9 +293,6 @@ struct SidebarFolderRowView: View {
 	private func beginRename() {
 		draftTitle = node.title
 		isRenaming = true
-		DispatchQueue.main.async {
-			renameFocused = true
-		}
 	}
 
 	private func commitRename() {

@@ -352,7 +352,6 @@ struct SidebarTabRowView: View {
 	@State private var draftTitle = ""
 	@State private var activePopover: TabRowPopover?
 	@State private var draftIcon = ""
-	@FocusState private var renameFocused: Bool
 
 	init(node: SidebarTreeNode, model: SidebarViewModel, rowWidth: CGFloat = 220) {
 		self.node = node
@@ -560,19 +559,17 @@ struct SidebarTabRowView: View {
 				}
 
 				if isRenaming {
-					TextField("Tab Title", text: $draftTitle)
-						.textFieldStyle(.plain)
-						.font(.system(size: SidebarAppearance.tabTitleFontSize, weight: .medium))
-						.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabText : colors.tabTitleText))
-						.sidebarSurfaceColorScheme(isDark: colors.isDark)
-						.focused($renameFocused)
-						.onSubmit { commitRename() }
-						.onExitCommand { cancelRename() }
-						.onValueChange(of: renameFocused) { isNowFocused in
-							if !isNowFocused && isRenaming {
-								commitRename()
-							}
-						}
+					SidebarInlineRenameTextField(
+						text: $draftTitle,
+						placeholder: "Tab Title",
+						font: .systemFont(ofSize: SidebarAppearance.tabTitleFontSize, weight: .medium),
+						textColor: isHighlightedActive ? colors.activeTabText : colors.tabTitleText,
+						selectionFillColor: colors.commandSelectionColor(for: activeTheme),
+						selectionTextColor: colors.commandSelectionTextColor(for: activeTheme),
+						onCommit: { commitRename() },
+						onCancel: { cancelRename() }
+					)
+					.frame(height: 20)
 				} else {
 					VStack(alignment: .leading, spacing: 1) {
 						Text(node.title.isEmpty ? "New Tab" : node.title)
@@ -739,7 +736,8 @@ struct SidebarTabRowView: View {
 		.arcPillTooltip(
 			ArcTooltipContent.tabRow(title: node.title),
 			isHovered: hovered && !trailingButtonHovered,
-			enabled: !isRenaming && !model.hasActiveDrag && !isSplitDropTarget && !isDraggedSource
+			enabled: !isRenaming && !model.hasActiveDrag && !isSplitDropTarget && !isDraggedSource,
+			anchorToCursor: true
 		)
 		.animation(reduceMotion || model.isFrozenSnapshot || model.isSpaceSlideActive ? nil : .easeInOut(duration: 0.16), value: showsDeveloperModeChrome)
 		.animation(allowsSplitPreviewAnimation ? SidebarTabListView.splitPreviewSpringAnimation() : nil, value: isSplitDropTarget)
@@ -818,9 +816,6 @@ struct SidebarTabRowView: View {
 		ArcTooltipController.shared.hideImmediately()
 		draftTitle = node.title
 		isRenaming = true
-		DispatchQueue.main.async {
-			renameFocused = true
-		}
 	}
 
 	private func commitRename() {
@@ -989,11 +984,19 @@ private struct SidebarSplitGroupRowView: View {
 					VStack(alignment: .leading, spacing: 8) {
 						Text("Rename Tab")
 							.font(.system(size: 12, weight: .semibold))
-						TextField("Title", text: $draftTitle)
-							.textFieldStyle(.roundedBorder)
-							.frame(width: 190)
-							.onSubmit { commitRename(for: targetID) }
-							.onExitCommand { activePopover = nil }
+						SidebarInlineRenameTextField(
+							text: $draftTitle,
+							placeholder: "Title",
+							font: .systemFont(ofSize: 13),
+							textColor: colors.text,
+							selectionFillColor: colors.commandSelectionColor(for: activeTheme),
+							selectionTextColor: colors.commandSelectionTextColor(for: activeTheme),
+							isBordered: true,
+							commitOnFocusLoss: false,
+							onCommit: { commitRename(for: targetID) },
+							onCancel: { activePopover = nil }
+						)
+						.frame(width: 190, height: 22)
 						HStack {
 							Spacer()
 							Button("Cancel") { activePopover = nil }

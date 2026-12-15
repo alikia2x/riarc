@@ -1,5 +1,65 @@
 import AppKit
 
+enum WindowEditableTextFocusCoordinator {
+	@discardableResult
+	static func resignEditableTextFocusIfNeeded(for event: NSEvent, in window: NSWindow) -> Bool {
+		switch event.type {
+		case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+			break
+		default:
+			return false
+		}
+		guard let textView = window.firstResponder as? NSTextView, textView.isEditable else {
+			return false
+		}
+		let owningControl: NSView = (textView.delegate as? NSView) ?? textView
+		guard owningControl.window === window else {
+			return false
+		}
+		let controlRectInWindow = owningControl.convert(owningControl.bounds, to: nil)
+		if controlRectInWindow.contains(event.locationInWindow) {
+			return false
+		}
+
+		if let layout = window.contentView as? ArcLayoutContainerView {
+			if !layout.commandBar.isHidden, owningControl.isDescendant(of: layout.commandBar) {
+				return false
+			}
+			if !layout.inlineURLBar.isHidden, owningControl.isDescendant(of: layout.inlineURLBar) {
+				return false
+			}
+			if !layout.folderPreviewOverlay.isHidden,
+			   owningControl.isDescendant(of: layout.folderPreviewOverlay),
+			   layout.folderPreviewOverlay.containsWindowPoint(event.locationInWindow) {
+				return false
+			}
+			if layout.stage.isFindBarDescendant(owningControl),
+			   layout.stage.isPointInsideFindBar(event.locationInWindow) {
+				return false
+			}
+		}
+
+		if ArcModalPresenter.isPresented(in: window),
+		   let hitView = window.contentView?.hitTest(event.locationInWindow),
+		   hasAncestor(of: hitView, matching: { $0 === owningControl || $0 is NSButton }) {
+			return false
+		}
+
+		return window.makeFirstResponder(nil)
+	}
+
+	private static func hasAncestor(of view: NSView, matching predicate: (NSView) -> Bool) -> Bool {
+		var cursor: NSView? = view
+		while let current = cursor {
+			if predicate(current) {
+				return true
+			}
+			cursor = current.superview
+		}
+		return false
+	}
+}
+
 final class ArcWindow: NSWindow {
 	weak var commandDelegate: WindowCommandDelegate?
 	var preferences: BrowserPreferences = .shared
@@ -32,11 +92,14 @@ final class ArcWindow: NSWindow {
 	}
 
 	override func sendEvent(_ event: NSEvent) {
-		if event.type == .flagsChanged {
+		switch event.type {
+		case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+			WindowEditableTextFocusCoordinator.resignEditableTextFocusIfNeeded(for: event, in: self)
+		case .flagsChanged:
 			if commandDelegate?.handleTabSwitcherEvent(event) == true {
 				return
 			}
-		} else if event.type == .keyDown {
+		case .keyDown:
 			let hasMarkedText = (firstResponder as? NSTextInputClient)?.hasMarkedText() == true
 			if !hasMarkedText, commandDelegate?.handleTabSwitcherEvent(event) == true {
 				return
@@ -53,6 +116,8 @@ final class ArcWindow: NSWindow {
 					return
 				}
 			}
+		default:
+			break
 		}
 		super.sendEvent(event)
 	}

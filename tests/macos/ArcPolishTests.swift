@@ -12,6 +12,7 @@ enum ArcPolishTests {
 		testArcPillTooltipAnchorPlacementAboveBelowAndEdgeFlipping()
 		testFloatingSurfaceShadowNonClippingAndAlignment()
 		testActiveFavoriteFaviconColorExtractionCachingAndFallbacks()
+		testCursorAnchoredTabTooltipsInlineRenameSelectionAndClickOutsideUnfocus()
 	}
 
 	static func testTodayTabDoubleClickRenameContractAndPersistence() {
@@ -938,5 +939,217 @@ enum ArcPolishTests {
 		let cachedAgain = FavoriteFaviconColorAnalyzer.palette(for: googleLike)
 		precondition(cachedAgain == googlePalette && FavoriteFaviconColorAnalyzer.extractionCount == extractionsBefore,
 		             "repeated palette lookups for the same NSImage must hit cache without recomputing")
+	}
+
+	static func testCursorAnchoredTabTooltipsInlineRenameSelectionAndClickOutsideUnfocus() {
+		// 1. Cursor-anchored tab-row tooltip positioning vs control-anchored button tooltip.
+		let visibleScreen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+		let panelSize = NSSize(width: 240, height: 112)
+		let cursorMid = NSPoint(x: 210, y: 640)
+		let placedMid = ArcTooltipLayout.panelPlacement(
+			cursorInScreen: cursorMid,
+			panelSize: panelSize,
+			visibleScreenFrame: visibleScreen
+		)
+		let contentMinX = placedMid.origin.x + ArcTooltipLayout.shadowPadding
+		let contentMaxY = placedMid.origin.y + panelSize.height - ArcTooltipLayout.shadowPadding
+		precondition(!placedMid.flippedHorizontal)
+		precondition(placedMid.placement == .below)
+		precondition(abs(contentMinX - (cursorMid.x + ArcTooltipLayout.cursorOffsetX)) <= 1.0,
+		             "cursor-anchored tooltip must place its leading edge at cursorX + cursorOffsetX")
+		precondition(abs(contentMaxY - (cursorMid.y - ArcTooltipLayout.cursorOffsetY)) <= 1.0,
+		             "cursor-anchored tooltip must place its top edge below the cursor")
+
+		let cursorNearRightEdge = NSPoint(x: 1390, y: 640)
+		let placedFlipped = ArcTooltipLayout.panelPlacement(
+			cursorInScreen: cursorNearRightEdge,
+			panelSize: panelSize,
+			visibleScreenFrame: visibleScreen
+		)
+		precondition(placedFlipped.flippedHorizontal,
+		             "cursor-anchored tooltip near screen right edge must flip horizontally")
+
+		let cursorNearBottom = NSPoint(x: 210, y: 20)
+		let placedAbove = ArcTooltipLayout.panelPlacement(
+			cursorInScreen: cursorNearBottom,
+			panelSize: panelSize,
+			visibleScreenFrame: visibleScreen
+		)
+		precondition(placedAbove.placement == .above,
+		             "cursor-anchored tooltip near screen bottom must flip above cursor")
+
+		// Verify controller uses cursor position when anchorToCursor is true and control rect when false.
+		let hostWindow = NSWindow(
+			contentRect: NSRect(x: 100, y: 200, width: 600, height: 500),
+			styleMask: [.titled, .closable],
+			backing: .buffered,
+			defer: false
+		)
+		let container = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 500))
+		let wideTabRowAnchor = NSView(frame: NSRect(x: 10, y: 300, width: 240, height: 36))
+		container.addSubview(wideTabRowAnchor)
+		hostWindow.contentView = container
+
+		let controller = ArcTooltipController()
+		let ownerID = UUID()
+		let tabTip = ArcTooltipContent.tabRow(title: "Figma")
+		let explicitCursor = NSPoint(x: 290, y: 520)
+		controller.scheduleShow(
+			ownerID: ownerID,
+			content: tabTip,
+			anchorView: wideTabRowAnchor,
+			cursorInScreen: explicitCursor,
+			anchorToCursor: true,
+			delay: 0
+		)
+		let cursorPanelFrame = controller.activePanel!.frame
+		let cursorTipContentX = cursorPanelFrame.minX + ArcTooltipLayout.shadowPadding
+		precondition(
+			abs(cursorTipContentX - (explicitCursor.x + ArcTooltipLayout.cursorOffsetX)) <= 2.0,
+			"tab-row tooltip must anchor to mouse cursor rather than row left edge"
+		)
+
+		controller.scheduleShow(
+			ownerID: ownerID,
+			content: ArcTooltipContent.action("Reload"),
+			anchorView: wideTabRowAnchor,
+			anchorToCursor: false,
+			delay: 0
+		)
+		let controlPanelFrame = controller.activePanel!.frame
+		let anchorScreenRect = hostWindow.convertToScreen(wideTabRowAnchor.convert(wideTabRowAnchor.bounds, to: nil))
+		let controlTipContentX = controlPanelFrame.minX + ArcTooltipLayout.shadowPadding
+		precondition(
+			abs(controlTipContentX - (anchorScreenRect.minX + 12)) <= 2.0,
+			"control-anchored tooltip must remain anchored to control frame"
+		)
+		controller.hideImmediately()
+
+		// 2. Inline rename field applies Space-background-derived selection highlight matching Command Bar.
+		let arcWindow = ArcWindow()
+		let layout = ArcLayoutContainerView()
+		layout.frame = NSRect(x: 0, y: 0, width: 1000, height: 700)
+		arcWindow.contentView = layout
+		layout.layoutSubtreeIfNeeded()
+
+		let darkColors = BrowserColors(isDark: true)
+		let sunsetFill = darkColors.commandSelectionColor(for: .sunset)
+		let sunsetText = darkColors.commandSelectionTextColor(for: .sunset)
+		var draft = "Figma"
+		var commitCount = 0
+		var cancelCount = 0
+
+		let binding = Binding<String>(get: { draft }, set: { draft = $0 })
+		let representable = SidebarInlineRenameTextField(
+			text: binding,
+			placeholder: "Tab Title",
+			font: .systemFont(ofSize: 15, weight: .medium),
+			textColor: darkColors.tabTitleText,
+			selectionFillColor: sunsetFill,
+			selectionTextColor: sunsetText,
+			onCommit: { commitCount += 1 },
+			onCancel: { cancelCount += 1 }
+		)
+		let coordinator = representable.makeCoordinator()
+		let renameField = SidebarInlineRenameTextField.InlineRenameNSTextField(
+			frame: NSRect(x: 24, y: 420, width: 180, height: 22)
+		)
+		renameField.isEditable = true
+		renameField.isSelectable = true
+		renameField.stringValue = draft
+		renameField.delegate = coordinator
+		layout.sidebar.addSubview(renameField)
+
+		precondition(
+			SidebarInlineRenameTextField.focusAndStyle(
+				renameField,
+				textColor: darkColors.tabTitleText,
+				selectionFillColor: sunsetFill,
+				selectionTextColor: sunsetText,
+				selectAll: true
+			),
+			"inline rename field must become first responder"
+		)
+		let editor = renameField.currentEditor() as! NSTextView
+		let appliedBg = editor.selectedTextAttributes[.backgroundColor] as? NSColor
+		let appliedFg = editor.selectedTextAttributes[.foregroundColor] as? NSColor
+		precondition(
+			appliedBg != nil && BrowserAppearance.resolveSRGB(appliedBg!) == BrowserAppearance.resolveSRGB(sunsetFill),
+			"inline rename selection fill must match Command Bar's Space-derived selection tint"
+		)
+		precondition(
+			appliedFg != nil && BrowserAppearance.resolveSRGB(appliedFg!) == BrowserAppearance.resolveSRGB(sunsetText),
+			"inline rename selection foreground must match Command Bar's contrast-adjusted selection text color"
+		)
+
+		// 3. Click inside inline rename field keeps focus; clicking empty chrome or web stage resigns focus & commits.
+		let fieldRectInWindow = renameField.convert(renameField.bounds, to: nil)
+		let insideEvent = NSEvent.mouseEvent(
+			with: .leftMouseDown,
+			location: NSPoint(x: fieldRectInWindow.midX, y: fieldRectInWindow.midY),
+			modifierFlags: [],
+			timestamp: 0,
+			windowNumber: arcWindow.windowNumber,
+			context: nil,
+			eventNumber: 1,
+			clickCount: 1,
+			pressure: 1
+		)!
+		arcWindow.sendEvent(insideEvent)
+		precondition(
+			arcWindow.firstResponder === renameField.currentEditor(),
+			"clicking inside the active inline rename field must preserve focus"
+		)
+		precondition(commitCount == 0)
+
+		// Click on the web stage outside the sidebar resigns focus and commits the inline rename.
+		let stageRectInWindow = layout.stage.webHostView.convert(layout.stage.webHostView.bounds, to: nil)
+		let outsideStageEvent = NSEvent.mouseEvent(
+			with: .leftMouseDown,
+			location: NSPoint(x: stageRectInWindow.midX, y: stageRectInWindow.midY),
+			modifierFlags: [],
+			timestamp: 0,
+			windowNumber: arcWindow.windowNumber,
+			context: nil,
+			eventNumber: 2,
+			clickCount: 1,
+			pressure: 1
+		)!
+		arcWindow.sendEvent(outsideStageEvent)
+		precondition(
+			(arcWindow.firstResponder as? NSText)?.isEditable != true,
+			"clicking the web stage must resign editable focus from inline rename field"
+		)
+		precondition(commitCount == 1 && cancelCount == 0,
+		             "clicking outside inline rename field must commit once without cancelling")
+
+		// Verify clicking empty chrome inside SettingsWindow also resigns focus from an editable text field.
+		let suiteName = "org.riarc.tests.settingsfocus.\(UUID().uuidString)"
+		let defaults = UserDefaults(suiteName: suiteName)!
+		defaults.removePersistentDomain(forName: suiteName)
+		defer { defaults.removePersistentDomain(forName: suiteName) }
+		let settingsController = SettingsWindowController(preferences: BrowserPreferences(userDefaults: defaults))
+		let settingsWindow = settingsController.window!
+		let settingsField = NSTextField(frame: NSRect(x: 40, y: 400, width: 200, height: 24))
+		settingsField.isEditable = true
+		settingsWindow.contentView?.addSubview(settingsField)
+		precondition(settingsWindow.makeFirstResponder(settingsField))
+		precondition((settingsWindow.firstResponder as? NSText)?.isEditable == true)
+		let outsideSettingsClick = NSEvent.mouseEvent(
+			with: .leftMouseDown,
+			location: NSPoint(x: 600, y: 100),
+			modifierFlags: [],
+			timestamp: 0,
+			windowNumber: settingsWindow.windowNumber,
+			context: nil,
+			eventNumber: 3,
+			clickCount: 1,
+			pressure: 1
+		)!
+		settingsWindow.sendEvent(outsideSettingsClick)
+		precondition(
+			(settingsWindow.firstResponder as? NSText)?.isEditable != true,
+			"clicking outside a text field in SettingsWindow must resign focus"
+		)
 	}
 }
