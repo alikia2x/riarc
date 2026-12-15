@@ -262,8 +262,12 @@ enum ThemePickerTests {
 	}
 
 	static func testDarkEmptyStageBackdropAndPanelSurfaceTinting() {
+		let lightAppearance = NSAppearance(named: .aqua)!
 		let darkAppearance = NSAppearance(named: .darkAqua)!
 		let burgundy = ThemePresetCatalog.rgba(hex: "6D232A")
+		let darkPurple = ThemePresetCatalog.rgba(hex: "4E3A5A")
+		let warmCream = ThemePresetCatalog.rgba(hex: "F2E9E3")
+
 		let darkBurgundyHigh = SpaceTheme(
 			style: .solid,
 			colors: [burgundy],
@@ -281,6 +285,12 @@ enum ThemePickerTests {
 			appearance: "dark"
 		)
 
+		// 1. Space intensity scales backdrop alpha and empty-stage alpha smoothly down to 0%.
+		precondition(BrowserAppearance.themeBaseAlpha(for: darkBurgundyZero) == 0.0,
+		             "Space theme backdrop alpha must reach 0% at intensityFactor == 0")
+		precondition(BrowserAppearance.themeBaseAlpha(for: darkBurgundyHigh) > 0.65,
+		             "High-intensity Space theme must retain rich color strength")
+
 		let stageHigh = BrowserAppearance.emptyStageBackdropColors(for: darkBurgundyHigh, effectiveAppearance: darkAppearance)
 		let stageZero = BrowserAppearance.emptyStageBackdropColors(for: darkBurgundyZero, effectiveAppearance: darkAppearance)
 		precondition(stageHigh.count == 2 && stageZero.count == 2)
@@ -288,6 +298,10 @@ enum ThemePickerTests {
 		let zeroNS = NSColor(cgColor: stageZero[0])!.usingColorSpace(.sRGB)!
 		let highChromaSpread = highNS.redComponent - highNS.greenComponent
 		let zeroChromaSpread = zeroNS.redComponent - zeroNS.greenComponent
+		precondition(
+			zeroNS.alphaComponent == 0.0,
+			"empty stage backdrop must reach 0% transparency at intensityFactor == 0 (got \(zeroNS.alphaComponent))"
+		)
 		precondition(
 			highChromaSpread > 0.14,
 			"dark-mode empty stage backdrop must retain strong theme hue tint instead of flat neutral charcoal (spread=\(highChromaSpread))"
@@ -297,43 +311,154 @@ enum ThemePickerTests {
 			"empty stage tint strength must increase with theme intensityFactor"
 		)
 
-		// Panel surface colors dynamically tint in both Light and Dark modes and keep white contrast safe in Dark mode.
-		let darkPanelStops = BrowserAppearance.themePickerSurfaceColors(for: darkBurgundyHigh, isDark: true)
-		precondition(
-			darkPanelStops[0].red - darkPanelStops[0].green > 0.10,
-			"dark-mode theme picker panel must tint richly with the active Space hue"
-		)
-		let lightPanelStops = BrowserAppearance.themePickerSurfaceColors(for: darkBurgundyHigh, isDark: false)
-		precondition(
-			lightPanelStops[0].red > 0.80 && lightPanelStops[0].red > lightPanelStops[0].green,
-			"light-mode theme picker panel must tint softly with the active Space hue"
-		)
-		let whiteDarkTheme = SpaceTheme(
+		// 2. Axis 1: Chrome, popover, and Theme Picker polarity depend strictly on Auto/Light/Dark
+		//    resolved against macOS system appearance, never on Space color luminance.
+		let darkPurpleInLightMode = SpaceTheme(
 			style: .solid,
-			colors: [ThemePresetCatalog.rgba(hex: "FFFFFF")],
-			intensityFactor: 1.0,
+			colors: [darkPurple],
+			intensityFactor: 0.90,
+			noiseFactor: 0.0,
+			isVibrant: true,
+			appearance: "light"
+		)
+		let warmCreamInDarkMode = SpaceTheme(
+			style: .solid,
+			colors: [warmCream],
+			intensityFactor: 0.75,
 			noiseFactor: 0.0,
 			isVibrant: true,
 			appearance: "dark"
 		)
-		let whiteDarkPanel = BrowserAppearance.themePickerSurfaceColors(for: whiteDarkTheme, isDark: true)[0]
-		let whiteDarkLum = BrowserAppearance.relativeLuminance(
-			r: whiteDarkPanel.red,
-			g: whiteDarkPanel.green,
-			b: whiteDarkPanel.blue
+		let darkPurpleAuto = SpaceTheme(
+			style: .solid,
+			colors: [darkPurple],
+			intensityFactor: 0.90,
+			noiseFactor: 0.0,
+			isVibrant: true,
+			appearance: nil
 		)
-		precondition(
-			whiteDarkLum < 0.32,
-			"dark-mode theme picker panel must cap luminance for bright white themes so white controls stay legible (lum=\(whiteDarkLum))"
+		let warmCreamAuto = SpaceTheme(
+			style: .solid,
+			colors: [warmCream],
+			intensityFactor: 0.75,
+			noiseFactor: 0.0,
+			isVibrant: true,
+			appearance: nil
 		)
 
-		// Auto / Light / Dark panel polarity resolution.
+		precondition(!BrowserAppearance.chromeUsesDarkAppearance(for: darkPurpleInLightMode, effectiveAppearance: darkAppearance),
+		             "explicit Light mode on dark purple Space must resolve Light chrome/popover appearance")
+		precondition(BrowserAppearance.chromeUsesDarkAppearance(for: warmCreamInDarkMode, effectiveAppearance: lightAppearance),
+		             "explicit Dark mode on warm cream Space must resolve Dark chrome/popover appearance")
+		precondition(!BrowserAppearance.chromeUsesDarkAppearance(for: darkPurpleAuto, effectiveAppearance: lightAppearance),
+		             "Auto mode on dark purple Space under macOS Light must resolve Light chrome appearance")
+		precondition(BrowserAppearance.chromeUsesDarkAppearance(for: warmCreamAuto, effectiveAppearance: darkAppearance),
+		             "Auto mode on warm cream Space under macOS Dark must resolve Dark chrome appearance")
+
+		precondition(!SidebarPopoverAppearance.isDark(for: darkPurpleInLightMode, systemColorScheme: .dark),
+		             "SidebarPopoverAppearance must stay Light under explicit Light mode regardless of dark Space color")
+		precondition(SidebarPopoverAppearance.isDark(for: warmCreamInDarkMode, systemColorScheme: .light),
+		             "SidebarPopoverAppearance must stay Dark under explicit Dark mode regardless of light Space color")
+		precondition(!SidebarPopoverAppearance.isDark(for: darkPurpleAuto, systemColorScheme: .light),
+		             "SidebarPopoverAppearance in Auto mode must follow macOS Light appearance even on dark Space")
+		precondition(SidebarPopoverAppearance.isDark(for: warmCreamAuto, systemColorScheme: .dark),
+		             "SidebarPopoverAppearance in Auto mode must follow macOS Dark appearance even on light Space")
+
+		// Empty stage glass flips via Axis 1 (Light vs Dark chrome) even when sidebar ink stays dark.
+		let creamLightStage = NSColor(cgColor: BrowserAppearance.emptyStageBackdropColors(
+			for: SpaceTheme(style: .solid, colors: [warmCream], intensityFactor: 0.55, isVibrant: true, appearance: "light"),
+			effectiveAppearance: darkAppearance
+		)[0])!.usingColorSpace(.sRGB)!
+		let creamDarkStage = NSColor(cgColor: BrowserAppearance.emptyStageBackdropColors(
+			for: SpaceTheme(style: .solid, colors: [warmCream], intensityFactor: 0.55, isVibrant: true, appearance: "dark"),
+			effectiveAppearance: lightAppearance
+		)[0])!.usingColorSpace(.sRGB)!
+		precondition(creamLightStage.redComponent > 0.85 && creamDarkStage.redComponent < 0.70,
+		             "empty stage backdrop must flip between light and dark translucent glass with Auto/Light/Dark")
+
+		// 3. Axis 2: Sidebar foreground ink and active tab card polarity derive strictly from
+		//    effective composited sidebar surface luminance (never hard-overridden by Light/Dark mode).
+		precondition(BrowserAppearance.usesLightBezelInk(for: darkPurpleInLightMode, effectiveAppearance: lightAppearance),
+		             "dark purple Space under explicit Light mode must keep white sidebar ink for legibility")
+		let darkPurpleSidebarColors = SidebarAppearance.adaptiveColors(for: darkPurpleInLightMode, systemColorScheme: .light)
+		precondition(darkPurpleSidebarColors.isDark && darkPurpleSidebarColors.activeTabFill.alphaComponent < 0.30,
+		             "dark purple Space under explicit Light mode must keep dark-surface translucent active tab card")
+
+		precondition(!BrowserAppearance.usesLightBezelInk(for: warmCreamInDarkMode, effectiveAppearance: darkAppearance),
+		             "bright warm cream Space under explicit Dark mode must keep dark sidebar ink for legibility")
+		let warmCreamSidebarColors = SidebarAppearance.adaptiveColors(for: warmCreamInDarkMode, systemColorScheme: .dark)
+		precondition(!warmCreamSidebarColors.isDark && warmCreamSidebarColors.activeTabFill.alphaComponent > 0.85,
+		             "bright warm cream Space under explicit Dark mode must keep bright white active tab card")
+
+		// At 0% intensity, composited surface falls back to underlying frosted glass polarity.
+		let zeroCreamDark = SpaceTheme(style: .solid, colors: [warmCream], intensityFactor: 0.0, isVibrant: true, appearance: "dark")
+		let zeroPurpleLight = SpaceTheme(style: .solid, colors: [darkPurple], intensityFactor: 0.0, isVibrant: true, appearance: "light")
+		precondition(BrowserAppearance.usesLightBezelInk(for: zeroCreamDark, effectiveAppearance: lightAppearance),
+		             "0% intensity under Dark mode exposes dark glass and must use light ink")
+		precondition(!BrowserAppearance.usesLightBezelInk(for: zeroPurpleLight, effectiveAppearance: darkAppearance),
+		             "0% intensity under Light mode exposes light glass and must use dark ink")
+
+		// 4. Theme Picker panel renders genuine translucent behind-window frosted glass (NSVisualEffectView)
+		//    whose appearance tracks Axis 1 rather than painting an opaque Space-colored surface.
 		precondition(SidebarThemePickerPopover.resolvedPanelIsDark(for: darkBurgundyHigh, systemColorScheme: .light))
-		let lightExplicit = SpaceTheme(style: .solid, colors: [burgundy], appearance: "light")
-		precondition(!SidebarThemePickerPopover.resolvedPanelIsDark(for: lightExplicit, systemColorScheme: .dark))
-		let autoTheme = SpaceTheme(style: .solid, colors: [burgundy], appearance: nil)
-		precondition(!SidebarThemePickerPopover.resolvedPanelIsDark(for: autoTheme, systemColorScheme: .light))
-		precondition(SidebarThemePickerPopover.resolvedPanelIsDark(for: autoTheme, systemColorScheme: .dark))
+		precondition(!SidebarThemePickerPopover.resolvedPanelIsDark(for: darkPurpleInLightMode, systemColorScheme: .dark))
+		precondition(!SidebarThemePickerPopover.resolvedPanelIsDark(for: darkPurpleAuto, systemColorScheme: .light))
+		precondition(SidebarThemePickerPopover.resolvedPanelIsDark(for: warmCreamAuto, systemColorScheme: .dark))
+
+		var pickerTheme = darkPurpleInLightMode
+		let pickerHost = NSHostingView(
+			rootView: SidebarThemePickerPopover(
+				theme: Binding(get: { pickerTheme }, set: { pickerTheme = $0 }),
+				onLiveChange: { _ in }
+			)
+		)
+		let pickerPanel = FloatingThemePickerPanel(
+			contentRect: NSRect(x: -4000, y: -4000, width: SidebarThemePickerPopover.panelWidth, height: 406),
+			styleMask: [.borderless],
+			backing: .buffered,
+			defer: false
+		)
+		pickerPanel.contentView = pickerHost
+		pickerHost.frame = NSRect(origin: .zero, size: pickerPanel.frame.size)
+		pickerHost.layoutSubtreeIfNeeded()
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+
+		func findFrostedGlass(in view: NSView) -> ThemePickerFrostedGlassView? {
+			if let glass = view as? ThemePickerFrostedGlassView {
+				return glass
+			}
+			for subview in view.subviews {
+				if let match = findFrostedGlass(in: subview) {
+					return match
+				}
+			}
+			return nil
+		}
+
+		guard let glass = findFrostedGlass(in: pickerHost) else {
+			preconditionFailure("SidebarThemePickerPopover must embed a genuine ThemePickerFrostedGlassView (NSVisualEffectView)")
+		}
+		precondition(glass.material == .hudWindow,
+		             "Theme Picker frosted glass must use vibrant .hudWindow material")
+		precondition(glass.blendingMode == .behindWindow,
+		             "Theme Picker frosted glass must blur behindWindow so live content behind the panel shows through")
+		precondition(glass.state == .active,
+		             "Theme Picker frosted glass must remain active")
+		precondition(glass.maskImage != nil && glass.maskImage?.resizingMode == .stretch,
+		             "Theme Picker frosted glass must round corners via stretchable maskImage")
+		precondition(glass.appearance?.name == .aqua && pickerPanel.appearance?.name == .aqua,
+		             "explicit Light mode on dark purple Space must set Theme Picker glass and panel to .aqua")
+
+		pickerTheme = warmCreamInDarkMode
+		pickerHost.rootView = SidebarThemePickerPopover(
+			theme: Binding(get: { pickerTheme }, set: { pickerTheme = $0 }),
+			onLiveChange: { _ in }
+		)
+		pickerHost.layoutSubtreeIfNeeded()
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+		precondition(glass.appearance?.name == .darkAqua && pickerPanel.appearance?.name == .darkAqua,
+		             "explicit Dark mode on warm cream Space must flip Theme Picker glass and panel to .darkAqua")
+		pickerPanel.contentView = nil
 	}
 
 	static func testFloatingPanelPlacementAndClamping() {

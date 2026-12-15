@@ -183,6 +183,9 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		if surface.appearance?.name != targetEffectAppearance?.name {
 			surface.appearance = targetEffectAppearance
 		}
+		if content.appearance?.name != targetEffectAppearance?.name {
+			content.appearance = targetEffectAppearance
+		}
 		let backdropTint = BrowserAppearance.backdropTintColor(for: theme, effectiveAppearance: effectiveAppearance)
 		shade.layer?.backgroundColor = backdropTint.cgColor
 		let resolved = BrowserAppearance.resolveTheme(theme, effectiveAppearance: effectiveAppearance)
@@ -204,6 +207,9 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		let targetEffectAppearance = BrowserAppearance.visualEffectAppearance(for: activeTheme)
 		if surface.appearance?.name != targetEffectAppearance?.name {
 			surface.appearance = targetEffectAppearance
+		}
+		if content.appearance?.name != targetEffectAppearance?.name {
+			content.appearance = targetEffectAppearance
 		}
 		let backdropTint = BrowserAppearance.backdropTintColor(for: activeTheme, effectiveAppearance: effectiveAppearance)
 		shade.layer?.backgroundColor = backdropTint.cgColor

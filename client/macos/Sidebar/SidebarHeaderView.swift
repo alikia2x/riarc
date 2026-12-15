@@ -172,7 +172,11 @@ struct SidebarHeaderView: View {
 					if !isEmptyLocation {
 						HStack(spacing: 3) {
 							URLBarTrailingIconButton(
-								help: "Copy Clean URL",
+								arcTooltip: ArcTooltipContent.action(
+									"Copy URL",
+									commandID: "copyCleanURL",
+									fallbackCommand: .copyCleanURL
+								),
 								accessibilityLabel: "Copy Clean URL",
 								isActive: false,
 								hoverFill: colors.hover,
@@ -185,7 +189,7 @@ struct SidebarHeaderView: View {
 							}
 
 							URLBarTrailingIconButton(
-								help: "Site Controls",
+								arcTooltip: ArcTooltipContent(title: "Site Controls"),
 								accessibilityLabel: "Site Controls",
 								isActive: showingSiteControls,
 								hoverFill: colors.hover,
@@ -284,7 +288,7 @@ private struct SidebarHeaderFavoritesTriggerDropDelegate: DropDelegate {
 }
 
 private struct URLBarTrailingIconButton<Icon: View>: View {
-	let help: String
+	let arcTooltip: ArcTooltipContent
 	let accessibilityLabel: String
 	let isActive: Bool
 	let hoverFill: NSColor
@@ -306,7 +310,7 @@ private struct URLBarTrailingIconButton<Icon: View>: View {
 		.buttonStyle(PlainButtonStyle())
 		.focusable(false)
 		.onHover { hovered = $0 }
-		.help(help)
+		.arcPillTooltip(arcTooltip, isHovered: hovered)
 		.accessibilityLabel(Text(accessibilityLabel))
 	}
 }

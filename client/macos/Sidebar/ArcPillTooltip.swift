@@ -111,6 +111,7 @@ final class ArcTooltipController {
 	private var windowCloseObserver: NSObjectProtocol?
 
 	private(set) var activeContent: ArcTooltipContent?
+	private(set) var activeStyle: BrowserAppearance.ArcTooltipStyle?
 	private(set) var pendingContent: ArcTooltipContent?
 	private(set) var isVisible = false
 
@@ -118,12 +119,49 @@ final class ArcTooltipController {
 		isVisible ? panel : nil
 	}
 
+	static func resolveTooltipStyle(
+		for anchorView: NSView,
+		explicitTheme: SpaceTheme? = nil,
+		explicitAppearance: NSAppearance? = nil
+	) -> BrowserAppearance.ArcTooltipStyle {
+		let window = anchorView.window
+		let layout: ArcLayoutContainerView? = {
+			if let direct = window?.contentView as? ArcLayoutContainerView {
+				return direct
+			}
+			if let parentLayout = window?.parent?.contentView as? ArcLayoutContainerView {
+				return parentLayout
+			}
+			var cursor: NSView? = anchorView
+			while let current = cursor {
+				if let container = current as? ArcLayoutContainerView {
+					return container
+				}
+				cursor = current.superview
+			}
+			return nil
+		}()
+		let resolvedTheme = explicitTheme ?? layout?.activeTheme ?? .default
+		let resolvedAppearance: NSAppearance? = {
+			if let explicitAppearance {
+				return explicitAppearance
+			}
+			if resolvedTheme.appearance == nil, let layout {
+				return layout.effectiveAppearance
+			}
+			return window?.effectiveAppearance ?? anchorView.effectiveAppearance
+		}()
+		return BrowserAppearance.tooltipStyle(for: resolvedTheme, effectiveAppearance: resolvedAppearance)
+	}
+
 	func scheduleShow(
 		ownerID: UUID,
 		content: ArcTooltipContent,
 		anchorView: NSView,
 		cursorInScreen: NSPoint? = nil,
-		delay: TimeInterval = ArcTooltipController.defaultHoverDelay
+		delay: TimeInterval = ArcTooltipController.defaultHoverDelay,
+		theme: SpaceTheme? = nil,
+		effectiveAppearance: NSAppearance? = nil
 	) {
 		showWorkItem?.cancel()
 		showWorkItem = nil
@@ -138,7 +176,9 @@ final class ArcTooltipController {
 				ownerID: ownerID,
 				content: content,
 				anchorView: anchorView,
-				cursorInScreen: cursorInScreen
+				cursorInScreen: cursorInScreen,
+				explicitTheme: theme,
+				explicitAppearance: effectiveAppearance
 			)
 			return
 		}
@@ -163,7 +203,9 @@ final class ArcTooltipController {
 				ownerID: ownerID,
 				content: content,
 				anchorView: anchorView,
-				cursorInScreen: pointerInScreen
+				cursorInScreen: pointerInScreen,
+				explicitTheme: theme,
+				explicitAppearance: effectiveAppearance
 			)
 		}
 		showWorkItem = work
@@ -182,6 +224,7 @@ final class ArcTooltipController {
 		activeOwnerID = nil
 		pendingContent = nil
 		activeContent = nil
+		activeStyle = nil
 		isVisible = false
 		removeDismissMonitors()
 		if let panel {
@@ -197,7 +240,9 @@ final class ArcTooltipController {
 		ownerID: UUID,
 		content: ArcTooltipContent,
 		anchorView: NSView,
-		cursorInScreen: NSPoint?
+		cursorInScreen: NSPoint?,
+		explicitTheme: SpaceTheme? = nil,
+		explicitAppearance: NSAppearance? = nil
 	) {
 		guard let parentWindow = anchorView.window,
 		      !anchorView.isHiddenOrHasHiddenAncestor else {
@@ -209,9 +254,17 @@ final class ArcTooltipController {
 		activeOwnerID = ownerID
 		activeContent = content
 
-		let panel = ensurePanel(content: content)
+		let style = Self.resolveTooltipStyle(
+			for: anchorView,
+			explicitTheme: explicitTheme,
+			explicitAppearance: explicitAppearance
+		)
+		activeStyle = style
+
+		let panel = ensurePanel(content: content, style: style)
+		panel.appearance = NSAppearance(named: style.isDark ? .darkAqua : .aqua)
 		guard let hostingController else { return }
-		let panelSize = Self.measurePanelSize(for: content, using: hostingController)
+		let panelSize = Self.measurePanelSize(for: content, style: style, using: hostingController)
 
 		let anchorPointInScreen: NSPoint
 		if let cursorInScreen {
@@ -248,9 +301,10 @@ final class ArcTooltipController {
 
 	private static func measurePanelSize(
 		for content: ArcTooltipContent,
+		style: BrowserAppearance.ArcTooltipStyle,
 		using hostingController: NSHostingController<ArcPillTooltipCardView>
 	) -> NSSize {
-		hostingController.rootView = ArcPillTooltipCardView(content: content)
+		hostingController.rootView = ArcPillTooltipCardView(content: content, style: style)
 		let proposal = ArcTooltipLayout.measurementProposal(for: content)
 		let measured: CGSize
 		if #available(macOS 13.0, *) {
@@ -265,11 +319,14 @@ final class ArcTooltipController {
 		)
 	}
 
-	private func ensurePanel(content: ArcTooltipContent) -> ArcPillTooltipPanel {
+	private func ensurePanel(
+		content: ArcTooltipContent,
+		style: BrowserAppearance.ArcTooltipStyle
+	) -> ArcPillTooltipPanel {
 		if let panel {
 			return panel
 		}
-		let controller = NSHostingController(rootView: ArcPillTooltipCardView(content: content))
+		let controller = NSHostingController(rootView: ArcPillTooltipCardView(content: content, style: style))
 		if #available(macOS 13.0, *) { controller.sizingOptions = [] }
 		if #available(macOS 13.3, *) { controller.safeAreaRegions = [] }
 
@@ -409,11 +466,12 @@ private struct AsymmetricRoundedRectShape: Shape {
 
 private struct ArcTooltipKeycapView: View {
 	let token: String
+	let style: BrowserAppearance.ArcTooltipStyle
 
 	var body: some View {
 		Text(token)
 			.font(.system(size: 11, weight: .semibold))
-			.foregroundColor(Color(white: 0.11))
+			.foregroundColor(Color(nsColor: style.keycapText))
 			.padding(.horizontal, token.count > 1 ? 5 : 0)
 			.frame(minWidth: 20, minHeight: 20)
 			.background(
@@ -421,8 +479,8 @@ private struct ArcTooltipKeycapView: View {
 					.fill(
 						LinearGradient(
 							colors: [
-								Color(red: 0.90, green: 0.90, blue: 0.92),
-								Color(red: 0.80, green: 0.80, blue: 0.83)
+								Color(nsColor: style.keycapTop),
+								Color(nsColor: style.keycapBottom)
 							],
 							startPoint: .top,
 							endPoint: .bottom
@@ -431,14 +489,15 @@ private struct ArcTooltipKeycapView: View {
 			)
 			.overlay(
 				RoundedRectangle(cornerRadius: 5, style: .continuous)
-					.strokeBorder(Color.black.opacity(0.38), lineWidth: 0.85)
+					.strokeBorder(Color(nsColor: style.keycapBorder), lineWidth: 0.85)
 			)
-			.shadow(color: Color.black.opacity(0.24), radius: 0.5, x: 0, y: 1.0)
+			.shadow(color: Color.black.opacity(style.isDark ? 0.34 : 0.24), radius: 0.5, x: 0, y: 1.0)
 	}
 }
 
 private struct ArcPillTooltipCardView: View {
 	let content: ArcTooltipContent
+	let style: BrowserAppearance.ArcTooltipStyle
 
 	private var shape: AsymmetricRoundedRectShape {
 		AsymmetricRoundedRectShape(
@@ -455,13 +514,13 @@ private struct ArcPillTooltipCardView: View {
 				VStack(alignment: .leading, spacing: 2) {
 					Text(content.title)
 						.font(.system(size: 12.5, weight: .semibold))
-						.foregroundColor(Color(white: 0.10))
+						.foregroundColor(Color(nsColor: style.titleText))
 						.lineLimit(2)
 						.truncationMode(.tail)
 						.fixedSize(horizontal: false, vertical: true)
 					Text(subtitle)
 						.font(.system(size: 11.5, weight: .regular))
-						.foregroundColor(Color(white: 0.28))
+						.foregroundColor(Color(nsColor: style.subtitleText))
 						.lineLimit(1)
 						.truncationMode(.tail)
 						.fixedSize(horizontal: false, vertical: true)
@@ -472,14 +531,14 @@ private struct ArcPillTooltipCardView: View {
 				HStack(spacing: 8) {
 					Text(content.title)
 						.font(.system(size: 12.5, weight: .semibold))
-						.foregroundColor(Color(white: 0.10))
+						.foregroundColor(Color(nsColor: style.titleText))
 						.lineLimit(1)
 						.fixedSize(horizontal: true, vertical: true)
 
 					if !content.shortcutKeycaps.isEmpty {
 						HStack(spacing: 3.5) {
 							ForEach(Array(content.shortcutKeycaps.enumerated()), id: \.offset) { _, token in
-								ArcTooltipKeycapView(token: token)
+								ArcTooltipKeycapView(token: token, style: style)
 							}
 						}
 						.fixedSize()
@@ -493,13 +552,13 @@ private struct ArcPillTooltipCardView: View {
 		}
 		.background(
 			shape
-				.fill(Color(red: 0.92, green: 0.92, blue: 0.935, opacity: 0.98))
+				.fill(Color(nsColor: style.background))
 		)
 		.overlay(
 			shape
-				.stroke(Color.black.opacity(0.11), lineWidth: 0.5)
+				.stroke(Color(nsColor: style.border), lineWidth: 0.5)
 		)
-		.shadow(color: Color.black.opacity(0.22), radius: 9, x: 0, y: 4)
+		.shadow(color: Color.black.opacity(style.shadowOpacity), radius: 9, x: 0, y: 4)
 		.padding(ArcTooltipLayout.shadowPadding)
 		.allowsHitTesting(false)
 		.accessibilityHidden(true)

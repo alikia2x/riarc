@@ -129,6 +129,12 @@ enum AppMotionAndToastTests {
 		             "action toast height must match Arc reference (46pt), got \(layout.toastContainer.frame.height)")
 		precondition(layout.toastShareButton.frame.size == NSSize(width: 34, height: 30),
 		             "Share button must match Arc rounded keycap proportions (34x30)")
+		precondition(!layout.toastIcon.isHidden,
+		             "Copy-URL toast must display leading checkmark-shield icon alongside trailing Share button")
+		precondition(layout.activeToastIconSymbolName == "checkmark.shield.fill",
+		             "Copy-URL toast leading icon must be checkmark.shield.fill")
+		precondition(layout.toastIcon.frame.maxX < layout.toastShareButton.frame.minX,
+		             "leading checkmark-shield icon must sit to the left of trailing Share button")
 
 		// 2. Switching to a Dark Space theme while the toast is visible dynamically flips polarity.
 		let darkSpaceTheme = SpaceTheme(
@@ -137,11 +143,83 @@ enum AppMotionAndToastTests {
 			appearance: "dark"
 		)
 		layout.applyTheme(darkSpaceTheme, animated: false)
-		precondition(layout.isToastDarkStyle, "dark Space theme must flip toast to dark frosted glass")
+		precondition(layout.isToastDarkStyle, "dark Space theme must flip toast to dark gradient")
 		precondition(layout.toastVisualEffectView.appearance?.name == .darkAqua,
 		             "dark Space toast visual effect must lock to .darkAqua appearance")
 		precondition(layout.toastShareButton.usesDarkAppearance,
-		             "dark Space toast Share button must switch to dark glossy beveled styling")
+		             "dark Space toast Share button must switch to dark tinted beveled styling")
+
+		// 2b. Axis 3 independence: vibrant indigo has white sidebar ink & dark chrome,
+		//     yet renders a light pastel lavender vertical gradient toast with dark ink.
+		let darkAppearance = NSAppearance(named: .darkAqua)!
+		let lightAppearance = NSAppearance(named: .aqua)!
+		let vibrantIndigo = SpaceTheme(
+			style: .solid,
+			colors: [ThemePresetCatalog.rgba(hex: "5259C0")],
+			intensityFactor: 0.90,
+			isVibrant: true,
+			appearance: nil
+		)
+		layout.appearance = darkAppearance
+		layout.applyTheme(vibrantIndigo, animated: false)
+		precondition(BrowserAppearance.usesLightBezelInk(for: vibrantIndigo, effectiveAppearance: darkAppearance),
+		             "vibrant indigo sidebar must use white ink")
+		precondition(!layout.isToastDarkStyle,
+		             "vibrant indigo Copy-URL toast must use light pastel gradient + dark ink independently of sidebar ink and dark chrome")
+		precondition(layout.toastVisualEffectView.appearance?.name == .aqua,
+		             "vibrant indigo toast must use light .aqua appearance")
+		let indigoGrad = (layout.toastSurfaceGradientLayer.colors as? [CGColor]) ?? []
+		precondition(indigoGrad.count == 2, "toast surface must render a 2-stop vertical gradient")
+		let indigoTop = NSColor(cgColor: indigoGrad[0])!.usingColorSpace(.sRGB)!
+		let indigoBot = NSColor(cgColor: indigoGrad[1])!.usingColorSpace(.sRGB)!
+		precondition(indigoTop.blueComponent > indigoTop.redComponent + 0.15,
+		             "vibrant indigo toast gradient must carry indigo/lavender tint")
+		precondition(indigoTop.redComponent > indigoBot.redComponent,
+		             "vertical toast gradient top stop must be lighter than bottom stop")
+
+		// 2c. Dark palette Space under explicit Light mode keeps deep dark purple gradient + white ink,
+		//     matching Auto/Dark mode identically.
+		let darkPurpleAuto = SpaceTheme(
+			style: .solid,
+			colors: [ThemePresetCatalog.rgba(hex: "4E3A5A")],
+			intensityFactor: 0.90,
+			isVibrant: true,
+			appearance: nil
+		)
+		let darkPurpleLight = SpaceTheme(
+			style: .solid,
+			colors: [ThemePresetCatalog.rgba(hex: "4E3A5A")],
+			intensityFactor: 0.90,
+			isVibrant: true,
+			appearance: "light"
+		)
+		let darkPurpleAutoPalette = BrowserAppearance.toastPalette(for: darkPurpleAuto, effectiveAppearance: darkAppearance)
+		let darkPurpleLightPalette = BrowserAppearance.toastPalette(for: darkPurpleLight, effectiveAppearance: lightAppearance)
+		precondition(darkPurpleAutoPalette.isDark && darkPurpleLightPalette.isDark,
+		             "dark purple palette must produce deep dark toast under both Auto and explicit Light mode")
+		precondition(darkPurpleAutoPalette == darkPurpleLightPalette,
+		             "dark purple toast palette must be identical between Auto/Dark and explicit Light mode")
+		layout.appearance = lightAppearance
+		layout.applyTheme(darkPurpleLight, animated: false)
+		precondition(layout.isToastDarkStyle && layout.toastVisualEffectView.appearance?.name == .darkAqua,
+		             "dark purple under explicit Light mode must render dark toast")
+		precondition(layout.toastShareButton.usesDarkAppearance,
+		             "dark purple under explicit Light mode must keep dark Share button")
+
+		// 2d. Vibrant orange under explicit Dark mode keeps light pastel peach gradient + dark ink.
+		let orangeDark = SpaceTheme(
+			style: .solid,
+			colors: [ThemePresetCatalog.rgba(hex: "C6713F")],
+			intensityFactor: 0.90,
+			isVibrant: true,
+			appearance: "dark"
+		)
+		layout.applyTheme(orangeDark, animated: false)
+		precondition(!layout.isToastDarkStyle,
+		             "vibrant orange under explicit Dark mode must still use light pastel peach toast + dark ink")
+		let orangeTop = NSColor(cgColor: ((layout.toastSurfaceGradientLayer.colors as? [CGColor]) ?? [])[0])!.usingColorSpace(.sRGB)!
+		precondition(orangeTop.redComponent > orangeTop.blueComponent + 0.15,
+		             "vibrant orange toast gradient must carry warm peach tint")
 
 		// 3. Auto Space theme adapts dynamically to effectiveAppearance polarity.
 		layout.applyTheme(.default, animated: false)

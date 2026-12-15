@@ -70,38 +70,16 @@ struct SidebarThemePickerPopover: View {
 	}
 
 	static func resolvedPanelIsDark(for theme: SpaceTheme, systemColorScheme: ColorScheme) -> Bool {
-		switch theme.appearance?.lowercased() {
-		case "dark":
-			return true
-		case "light":
-			return false
-		default:
-			return systemColorScheme == .dark
-		}
+		let appearance = NSAppearance(named: systemColorScheme == .dark ? .darkAqua : .aqua)
+		return BrowserAppearance.chromeUsesDarkAppearance(for: theme, effectiveAppearance: appearance)
 	}
 
 	private var foregroundInk: Color {
 		panelIsDark ? .white : .black
 	}
 
-	private var panelSurfaceGradient: LinearGradient {
-		let surfaceColors = BrowserAppearance.themePickerSurfaceColors(
-			for: theme,
-			isDark: panelIsDark
-		).map { rgba in
-			Color(red: rgba.red, green: rgba.green, blue: rgba.blue)
-		}
-		return LinearGradient(
-			colors: surfaceColors,
-			startPoint: .bottomLeading,
-			endPoint: .topTrailing
-		)
-	}
-
-	private var liveNoiseOverlayOpacity: Double {
-		guard theme.style != .default, !theme.colors.isEmpty else { return 0 }
-		let normalized = min(1.0, max(0.0, theme.noiseFactor / RotaryGrainDial.maxNoise))
-		return normalized * (panelIsDark ? 0.08 : 0.055)
+	private var frostedSheenColor: Color {
+		panelIsDark ? Color.black.opacity(0.06) : Color.white.opacity(0.14)
 	}
 
 	var body: some View {
@@ -158,23 +136,20 @@ struct SidebarThemePickerPopover: View {
 		.frame(width: Self.panelWidth)
 		.background(
 			ZStack {
-				RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous)
-					.fill(panelSurfaceGradient)
+				ThemePickerFrostedGlassBackground(
+					isDark: panelIsDark,
+					cornerRadius: Self.panelCornerRadius
+				)
 
-				if liveNoiseOverlayOpacity > 0.001 {
-					Image(nsImage: BrowserAppearance.noiseTileImage)
-						.resizable(resizingMode: .tile)
-						.opacity(liveNoiseOverlayOpacity)
-						.clipShape(RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous))
-						.allowsHitTesting(false)
-				}
+				RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous)
+					.fill(frostedSheenColor)
+					.allowsHitTesting(false)
 			}
 		)
-		.clipShape(RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous))
 		.overlay(
 			RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous)
 				.strokeBorder(
-					panelIsDark ? Color.white.opacity(0.10) : Color.white.opacity(0.45),
+					panelIsDark ? Color.white.opacity(0.14) : Color.white.opacity(0.55),
 					lineWidth: 0.5
 				)
 				.padding(0.5)
@@ -251,7 +226,7 @@ struct SidebarThemePickerPopover: View {
 				hoveredAppearanceMode = nil
 			}
 		}
-		.help(label)
+		.arcPillTooltip(ArcTooltipContent(title: label), isHovered: isHovered)
 		.accessibilityLabel(Text(label))
 		.accessibilityAddTraits(isSelected ? .isSelected : [])
 	}
@@ -810,6 +785,79 @@ struct SidebarThemePickerPopover: View {
 
 	static func point(for rgba: ThemeColorRGBA, in size: CGSize) -> CGPoint {
 		ThemePolarPoint(rgba).point(in: size)
+	}
+}
+
+// MARK: - Translucent Frosted Glass Backdrop
+
+final class ThemePickerFrostedGlassView: NSVisualEffectView {
+	var isDarkAppearance: Bool = false {
+		didSet { syncAppearance() }
+	}
+	var cornerRadius: CGFloat = SidebarThemePickerPopover.panelCornerRadius {
+		didSet {
+			if abs(oldValue - cornerRadius) > 0.01 {
+				maskImage = Self.makeMaskImage(cornerRadius: cornerRadius)
+			}
+		}
+	}
+
+	static func makeMaskImage(cornerRadius: CGFloat) -> NSImage {
+		let side = cornerRadius * 2 + 4
+		let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+			NSColor.black.setFill()
+			NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius).fill()
+			return true
+		}
+		let cap = cornerRadius + 1
+		image.capInsets = NSEdgeInsets(top: cap, left: cap, bottom: cap, right: cap)
+		image.resizingMode = .stretch
+		return image
+	}
+
+	override init(frame frameRect: NSRect) {
+		super.init(frame: frameRect)
+		material = .hudWindow
+		blendingMode = .behindWindow
+		state = .active
+		maskImage = Self.makeMaskImage(cornerRadius: cornerRadius)
+		syncAppearance()
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	override func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		syncAppearance()
+	}
+
+	func syncAppearance() {
+		let target = NSAppearance(named: isDarkAppearance ? .darkAqua : .aqua)
+		if appearance?.name != target?.name {
+			appearance = target
+		}
+		if let panel = window as? FloatingThemePickerPanel,
+		   panel.appearance?.name != target?.name {
+			panel.appearance = target
+		}
+	}
+}
+
+private struct ThemePickerFrostedGlassBackground: NSViewRepresentable {
+	let isDark: Bool
+	let cornerRadius: CGFloat
+
+	func makeNSView(context: Context) -> ThemePickerFrostedGlassView {
+		let view = ThemePickerFrostedGlassView(frame: .zero)
+		view.cornerRadius = cornerRadius
+		view.isDarkAppearance = isDark
+		return view
+	}
+
+	func updateNSView(_ nsView: ThemePickerFrostedGlassView, context: Context) {
+		nsView.cornerRadius = cornerRadius
+		nsView.isDarkAppearance = isDark
+		nsView.syncAppearance()
 	}
 }
 

@@ -1007,6 +1007,10 @@ final class StagePaneView: NSView {
 	func applyTheme(_ theme: SpaceTheme) {
 		guard headerModel.theme != theme else { return }
 		headerModel.theme = theme
+		let targetAppearance = BrowserAppearance.visualEffectAppearance(for: theme)
+		if headerHostingView.appearance?.name != targetAppearance?.name {
+			headerHostingView.appearance = targetAppearance
+		}
 		updateBackdropAppearance()
 		updateBorderAppearance()
 	}

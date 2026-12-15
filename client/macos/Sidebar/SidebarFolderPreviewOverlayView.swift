@@ -202,7 +202,7 @@ final class SidebarFolderPreviewOverlayView: NSView {
 	}
 
 	private func updateAppearance() {
-		let usesDarkSurface = BrowserAppearance.usesLightBezelInk(
+		let usesDarkSurface = BrowserAppearance.chromeUsesDarkAppearance(
 			for: activeTheme,
 			effectiveAppearance: effectiveAppearance
 		)

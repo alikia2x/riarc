@@ -7,6 +7,7 @@ enum ArcPolishTests {
 		testDarkCopyURLToastShareActionHitTestingAndAutoDismissPause()
 		testArcPillTooltipFormattingKeycapsLayoutAndDismissal()
 		testArcPillTooltipPanelSizingNonClippingAndReuse()
+		testArcPillTooltipDarkLightAndSpaceTintAdaptation()
 	}
 
 	static func testTodayTabDoubleClickRenameContractAndPersistence() {
@@ -413,5 +414,102 @@ enum ArcPolishTests {
 		let (_, regrownHideSize) = showAndMeasure(hideSidebarKeycaps)
 		precondition(regrownHideSize == hideSize,
 		             "reusing panel after shrinking must grow back to exact Hide Sidebar keycap size (\(regrownHideSize) vs \(hideSize))")
+	}
+
+	static func testArcPillTooltipDarkLightAndSpaceTintAdaptation() {
+		let darkAppearance = NSAppearance(named: .darkAqua)!
+		let lightAppearance = NSAppearance(named: .aqua)!
+
+		let indigoAuto = SpaceTheme(
+			style: .solid,
+			colors: [ThemePresetCatalog.rgba(hex: "5259C0")],
+			intensityFactor: 0.90,
+			isVibrant: true,
+			appearance: nil
+		)
+		let darkPurpleLight = SpaceTheme(
+			style: .solid,
+			colors: [ThemePresetCatalog.rgba(hex: "4E3A5A")],
+			intensityFactor: 0.90,
+			isVibrant: true,
+			appearance: "light"
+		)
+		let warmCreamDark = SpaceTheme(
+			style: .solid,
+			colors: [ThemePresetCatalog.rgba(hex: "F2E9E3")],
+			intensityFactor: 0.80,
+			isVibrant: true,
+			appearance: "dark"
+		)
+
+		// 1. Dark mode + vibrant indigo Space -> deep dark indigo-tinted pill + white text + light lavender keycaps.
+		let darkIndigoStyle = BrowserAppearance.tooltipStyle(for: indigoAuto, effectiveAppearance: darkAppearance)
+		precondition(darkIndigoStyle.isDark, "Auto indigo Space in macOS Dark must produce dark pill tooltip")
+		let darkIndigoBg = darkIndigoStyle.background.usingColorSpace(.sRGB)!
+		let darkIndigoTitle = darkIndigoStyle.titleText.usingColorSpace(.sRGB)!
+		let darkIndigoKeycap = darkIndigoStyle.keycapTop.usingColorSpace(.sRGB)!
+		precondition(darkIndigoBg.blueComponent > darkIndigoBg.redComponent + 0.08 && darkIndigoBg.brightnessComponent < 0.35,
+		             "dark indigo tooltip must have deep indigo-tinted dark background")
+		precondition(darkIndigoTitle.brightnessComponent > 0.90,
+		             "dark tooltip must render high-contrast white title ink")
+		precondition(darkIndigoKeycap.brightnessComponent > 0.85 && darkIndigoKeycap.blueComponent >= darkIndigoKeycap.redComponent,
+		             "dark indigo tooltip keycaps must be bright lavender-tinted pills")
+
+		// 2. Explicit Light mode on dark purple Space -> light lavender-tinted pill + dark text (Axis 1).
+		let lightPurpleStyle = BrowserAppearance.tooltipStyle(for: darkPurpleLight, effectiveAppearance: darkAppearance)
+		precondition(!lightPurpleStyle.isDark, "explicit Light mode must produce light pill tooltip even on dark purple Space")
+		let lightPurpleBg = lightPurpleStyle.background.usingColorSpace(.sRGB)!
+		let lightPurpleTitle = lightPurpleStyle.titleText.usingColorSpace(.sRGB)!
+		precondition(lightPurpleBg.brightnessComponent > 0.88 && lightPurpleTitle.brightnessComponent < 0.20,
+		             "light tooltip must have bright Space-tinted surface with dark title ink")
+
+		// 3. Explicit Dark mode on warm cream Space -> dark warm-tinted pill + white text (Axis 1).
+		let darkCreamStyle = BrowserAppearance.tooltipStyle(for: warmCreamDark, effectiveAppearance: lightAppearance)
+		precondition(darkCreamStyle.isDark, "explicit Dark mode must produce dark pill tooltip even on warm cream Space")
+		let darkCreamBg = darkCreamStyle.background.usingColorSpace(.sRGB)!
+		precondition(darkCreamBg.brightnessComponent < 0.30 && darkCreamBg.redComponent >= darkCreamBg.blueComponent,
+		             "dark warm cream tooltip must have deep dark warm-tinted surface")
+
+		// 4. ArcTooltipController auto-resolves active SpaceTheme and appearance from ArcLayoutContainerView.
+		let window = NSWindow(
+			contentRect: NSRect(x: -4000, y: -4000, width: 900, height: 640),
+			styleMask: [.titled, .closable],
+			backing: .buffered,
+			defer: false
+		)
+		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 900, height: 640))
+		window.contentView = container
+		container.appearance = darkAppearance
+		container.applyTheme(indigoAuto, animated: false)
+		let anchorView = NSView(frame: NSRect(x: 40, y: 400, width: 32, height: 24))
+		container.addSubview(anchorView)
+
+		let controller = ArcTooltipController()
+		let ownerID = UUID()
+		controller.scheduleShow(
+			ownerID: ownerID,
+			content: ArcTooltipContent(title: "Copy URL", shortcutKeycaps: ["\u{21E7}", "\u{2318}", "C"]),
+			anchorView: anchorView,
+			cursorInScreen: NSPoint(x: 100, y: 400),
+			delay: 0
+		)
+		defer { controller.hideImmediately() }
+		precondition(controller.isVisible && controller.activeStyle?.isDark == true,
+		             "ArcTooltipController must resolve dark indigo style from enclosing ArcLayoutContainerView")
+		precondition(controller.activePanel?.appearance?.name == .darkAqua,
+		             "dark tooltip panel must set .darkAqua appearance")
+
+		container.applyTheme(darkPurpleLight, animated: false)
+		controller.scheduleShow(
+			ownerID: ownerID,
+			content: ArcTooltipContent(title: "Dark Appearance"),
+			anchorView: anchorView,
+			cursorInScreen: NSPoint(x: 100, y: 400),
+			delay: 0
+		)
+		precondition(controller.isVisible && controller.activeStyle?.isDark == false,
+		             "switching Space to explicit Light mode must flip tooltip to light style")
+		precondition(controller.activePanel?.appearance?.name == .aqua,
+		             "light tooltip panel must set .aqua appearance")
 	}
 }

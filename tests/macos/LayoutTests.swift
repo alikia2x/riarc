@@ -1397,10 +1397,10 @@ struct LayoutTests {
 			             "\(label) backdropTint must stay translucent (got \(tintAlpha))")
 		}
 
-		// 2. Vibrant colored themes must stay translucent across the full intensity range
-		// and never stack an extra opaque neutral veil in explicit Light or Dark mode.
+		// 2. Colored themes scale smoothly from 0% transparency at intensity 0.0 up to rich
+		// translucent tint at 1.0, and never stack an extra opaque neutral veil in Light or Dark mode.
 		let intensities: [Double] = [0.0, 0.5, 0.7, 1.0]
-		var previousVibrantAlpha: CGFloat = 0
+		var previousVibrantAlpha: CGFloat = -1
 		for intensity in intensities {
 			let vibrantTheme = SpaceTheme(
 				style: .gradient,
@@ -1415,8 +1415,13 @@ struct LayoutTests {
 			)
 			let resolved = BrowserAppearance.resolveTheme(vibrantTheme, effectiveAppearance: darkAppearance)
 			let alpha = resolved.gradientColors[0].alphaComponent
-			precondition(alpha >= 0.15 && alpha <= 0.62,
-			             "vibrant colored theme at intensity \(intensity) must stay translucent (got \(alpha))")
+			if intensity == 0.0 {
+				precondition(alpha == 0.0,
+				             "vibrant colored theme at intensity 0.0 must reach 0% tint transparency (got \(alpha))")
+			} else {
+				precondition(alpha > 0.0 && alpha <= 0.88,
+				             "vibrant colored theme at intensity \(intensity) must stay translucent (got \(alpha))")
+			}
 			precondition(alpha > previousVibrantAlpha,
 			             "vibrant colored theme alpha must increase monotonically with intensity")
 			previousVibrantAlpha = alpha
@@ -1431,14 +1436,19 @@ struct LayoutTests {
 			)
 			let nonVibrantAlpha = BrowserAppearance.resolveTheme(nonVibrantTheme, effectiveAppearance: darkAppearance)
 				.solidColor!.alphaComponent
-			precondition(nonVibrantAlpha > alpha && nonVibrantAlpha < 0.95,
-			             "non-vibrant theme must be richer than vibrant without becoming flat opaque (got \(nonVibrantAlpha))")
+			if intensity == 0.0 {
+				precondition(nonVibrantAlpha == 0.0,
+				             "non-vibrant theme at intensity 0.0 must reach 0% tint transparency (got \(nonVibrantAlpha))")
+			} else {
+				precondition(nonVibrantAlpha > alpha && nonVibrantAlpha < 0.95,
+				             "non-vibrant theme must be richer than vibrant without becoming flat opaque (got \(nonVibrantAlpha))")
+			}
 		}
 
 		for preset in [SpaceTheme.ocean, SpaceTheme.sunset, SpaceTheme.forest, SpaceTheme.slate] {
 			let resolved = BrowserAppearance.resolveTheme(preset, effectiveAppearance: darkAppearance)
 			let stopAlpha = resolved.solidColor?.alphaComponent ?? resolved.gradientColors[0].alphaComponent
-			precondition(stopAlpha >= 0.15 && stopAlpha <= 0.62,
+			precondition(stopAlpha >= 0.40 && stopAlpha <= 0.75,
 			             "built-in vibrant preset must stay translucent (got \(stopAlpha))")
 		}
 

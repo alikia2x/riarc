@@ -30,6 +30,7 @@ final class ToastShareButton: NSButton {
     private let topRimLayer = CALayer()
     private var trackingArea: NSTrackingArea?
     private(set) var usesDarkAppearance = true
+    private var activePalette: BrowserAppearance.ToastPalette?
     private var isPressed = false
     private var isHovered = false {
         didSet { updateAppearanceLayers() }
@@ -83,7 +84,14 @@ final class ToastShareButton: NSButton {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func applyAppearance(isDark: Bool) {
+        activePalette = nil
         usesDarkAppearance = isDark
+        updateAppearanceLayers()
+    }
+
+    func applyPalette(_ palette: BrowserAppearance.ToastPalette) {
+        activePalette = palette
+        usesDarkAppearance = palette.isDark
         updateAppearanceLayers()
     }
 
@@ -134,6 +142,34 @@ final class ToastShareButton: NSButton {
     private func updateAppearanceLayers() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        if let palette = activePalette {
+            contentTintColor = palette.foregroundColor
+            let topColor: NSColor
+            let bottomColor: NSColor
+            if isPressed {
+                topColor = palette.buttonPressedTopColor
+                bottomColor = palette.buttonPressedBottomColor
+            } else if isHovered {
+                topColor = palette.buttonHoverTopColor
+                bottomColor = palette.buttonHoverBottomColor
+            } else {
+                topColor = palette.buttonTopColor
+                bottomColor = palette.buttonBottomColor
+            }
+            bevelFillLayer.colors = [topColor.cgColor, bottomColor.cgColor]
+            bevelFillLayer.locations = [0.0, 1.0]
+            bevelFillLayer.borderColor = (isHovered ? palette.buttonHoverBorderColor : palette.buttonBorderColor).cgColor
+            topRimLayer.borderColor = palette.buttonInnerRimColor.withAlphaComponent(isPressed ? 0.08 : palette.buttonInnerRimColor.alphaComponent).cgColor
+            if palette.isDark {
+                layer?.shadowOpacity = isPressed ? 0.14 : 0.30
+                layer?.shadowRadius = isPressed ? 1.0 : 2.2
+            } else {
+                layer?.shadowOpacity = isPressed ? 0.05 : 0.12
+                layer?.shadowRadius = isPressed ? 1.0 : 1.8
+            }
+            CATransaction.commit()
+            return
+        }
         if usesDarkAppearance {
             contentTintColor = NSColor.white.withAlphaComponent(0.96)
             let colors: [CGColor]
@@ -244,6 +280,7 @@ final class ArcLayoutContainerView: NSView {
     let toastContainer = PassThroughToastContainerView()
     let toastVisualEffectView = NSVisualEffectView()
     private let toastSurfaceOverlayView = NSView()
+    let toastSurfaceGradientLayer = CAGradientLayer()
     private let toastInnerRimLayer = CALayer()
     let toastShareButton = ToastShareButton(frame: .zero)
     let toastSaveButton = ToastShareButton(
@@ -253,7 +290,8 @@ final class ArcLayoutContainerView: NSView {
         tooltipText: "Save PNG"
     )
     private let toastLabel = NSTextField(labelWithString: "")
-    private let toastIcon = NSImageView()
+    let toastIcon = NSImageView()
+    private(set) var activeToastIconSymbolName: String?
     private var toastTimer: Timer?
     private var activeToastDuration: TimeInterval = 2.0
     private var activeSharePicker: NSSharingServicePicker?
@@ -269,7 +307,7 @@ final class ArcLayoutContainerView: NSView {
     private(set) var isSharingToastURL = false
     var isToastVisible: Bool { !toastContainer.isHidden && activeToastMessage != nil }
     var isToastDarkStyle: Bool {
-        BrowserAppearance.usesLightBezelInk(for: activeTheme, effectiveAppearance: effectiveAppearance)
+        BrowserAppearance.toastUsesDarkStyle(for: activeTheme, effectiveAppearance: effectiveAppearance)
     }
     var hasToastSaveAction: Bool { activeToastSaveAction != nil }
     var isToastAutoDismissTimerActive: Bool { toastTimer?.isValid == true }
@@ -723,10 +761,18 @@ final class ArcLayoutContainerView: NSView {
         toastVisualEffectView.maskImage = Self.toastActionMaskImage
 
         toastSurfaceOverlayView.wantsLayer = true
+        toastSurfaceOverlayView.layer?.backgroundColor = NSColor.clear.cgColor
         toastSurfaceOverlayView.layer?.cornerRadius = toastCurrentCornerRadius
         toastSurfaceOverlayView.layer?.cornerCurve = .continuous
         toastSurfaceOverlayView.layer?.masksToBounds = true
         toastSurfaceOverlayView.layer?.borderWidth = 0.75
+
+        toastSurfaceGradientLayer.cornerRadius = toastCurrentCornerRadius
+        toastSurfaceGradientLayer.cornerCurve = .continuous
+        toastSurfaceGradientLayer.masksToBounds = true
+        toastSurfaceGradientLayer.startPoint = CGPoint(x: 0.5, y: 1.0)
+        toastSurfaceGradientLayer.endPoint = CGPoint(x: 0.5, y: 0.0)
+        toastSurfaceOverlayView.layer?.insertSublayer(toastSurfaceGradientLayer, at: 0)
 
         toastInnerRimLayer.cornerRadius = toastCurrentCornerRadius - 0.75
         toastInnerRimLayer.cornerCurve = .continuous
@@ -734,9 +780,11 @@ final class ArcLayoutContainerView: NSView {
         toastInnerRimLayer.backgroundColor = NSColor.clear.cgColor
         toastSurfaceOverlayView.layer?.addSublayer(toastInnerRimLayer)
 
-        if let symbol = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil) {
+        toastIcon.imageScaling = .scaleProportionallyDown
+        if let symbol = NSImage(systemSymbolName: "checkmark.shield.fill", accessibilityDescription: nil) {
             toastIcon.image = symbol
-            toastIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)
+            toastIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15.0, weight: .semibold)
+            activeToastIconSymbolName = "checkmark.shield.fill"
         }
         toastLabel.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
         toastLabel.lineBreakMode = .byTruncatingTail
@@ -761,7 +809,8 @@ final class ArcLayoutContainerView: NSView {
         _ message: String,
         duration: TimeInterval = 2.0,
         shareURL: URL? = nil,
-        onSave: (() -> Void)? = nil
+        onSave: (() -> Void)? = nil,
+        iconSymbolName: String? = nil
     ) {
         let wasVisible = isToastVisible && toastAnimationPhase != .dismissing
         toastTimer?.invalidate()
@@ -779,7 +828,16 @@ final class ArcLayoutContainerView: NSView {
         let showsShareButton = (shareURL != nil)
         let showsSaveButton = (onSave != nil)
         let showsActionButtons = showsShareButton || showsSaveButton
-        toastIcon.isHidden = showsActionButtons
+        let resolvedSymbol = iconSymbolName ?? ((showsShareButton && !showsSaveButton) ? "checkmark.shield.fill" : "checkmark.circle.fill")
+        if let symbol = NSImage(systemSymbolName: resolvedSymbol, accessibilityDescription: nil) {
+            toastIcon.image = symbol
+            toastIcon.symbolConfiguration = NSImage.SymbolConfiguration(
+                pointSize: showsActionButtons ? 15.0 : 13.5,
+                weight: .semibold
+            )
+            activeToastIconSymbolName = resolvedSymbol
+        }
+        toastIcon.isHidden = false
         toastShareButton.isHidden = !showsShareButton
         toastSaveButton.isHidden = !showsSaveButton
         toastContainer.isInteractive = true
@@ -968,45 +1026,29 @@ final class ArcLayoutContainerView: NSView {
     }
 
     private func updateToastAppearance() {
-        let isDark = isToastDarkStyle
-        let targetAppearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        let palette = BrowserAppearance.toastPalette(
+            for: activeTheme,
+            effectiveAppearance: effectiveAppearance
+        )
+        let targetAppearance = NSAppearance(named: palette.isDark ? .darkAqua : .aqua)
         if toastVisualEffectView.appearance?.name != targetAppearance?.name {
             toastVisualEffectView.appearance = targetAppearance
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if isDark {
-            toastSurfaceOverlayView.layer?.backgroundColor = NSColor(
-                srgbRed: 0.165,
-                green: 0.165,
-                blue: 0.180,
-                alpha: 0.78
-            ).cgColor
-            toastSurfaceOverlayView.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
-            toastInnerRimLayer.borderColor = NSColor.white.withAlphaComponent(0.06).cgColor
-            toastContainer.layer?.shadowOpacity = 0.42
-            toastContainer.layer?.shadowRadius = 18
-            toastContainer.layer?.shadowOffset = CGSize(width: 0, height: -6)
-            toastLabel.textColor = NSColor.white.withAlphaComponent(0.96)
-            toastIcon.contentTintColor = NSColor.white.withAlphaComponent(0.92)
-        } else {
-            toastSurfaceOverlayView.layer?.backgroundColor = NSColor(
-                srgbRed: 0.87,
-                green: 0.87,
-                blue: 0.885,
-                alpha: 0.68
-            ).cgColor
-            toastSurfaceOverlayView.layer?.borderColor = NSColor.black.withAlphaComponent(0.15).cgColor
-            toastInnerRimLayer.borderColor = NSColor.white.withAlphaComponent(0.36).cgColor
-            toastContainer.layer?.shadowOpacity = 0.24
-            toastContainer.layer?.shadowRadius = 16
-            toastContainer.layer?.shadowOffset = CGSize(width: 0, height: -5)
-            toastLabel.textColor = NSColor(white: 0.04, alpha: 0.94)
-            toastIcon.contentTintColor = NSColor(white: 0.06, alpha: 0.86)
-        }
+        toastSurfaceOverlayView.layer?.backgroundColor = NSColor.clear.cgColor
+        toastSurfaceGradientLayer.colors = [palette.topColor.cgColor, palette.bottomColor.cgColor]
+        toastSurfaceGradientLayer.locations = [0.0, 1.0]
+        toastSurfaceOverlayView.layer?.borderColor = palette.borderColor.cgColor
+        toastInnerRimLayer.borderColor = palette.innerRimColor.cgColor
+        toastContainer.layer?.shadowOpacity = palette.isDark ? 0.42 : 0.24
+        toastContainer.layer?.shadowRadius = palette.isDark ? 18 : 16
+        toastContainer.layer?.shadowOffset = CGSize(width: 0, height: palette.isDark ? -6 : -5)
+        toastLabel.textColor = palette.foregroundColor
+        toastIcon.contentTintColor = palette.foregroundColor
         CATransaction.commit()
-        toastShareButton.applyAppearance(isDark: isDark)
-        toastSaveButton.applyAppearance(isDark: isDark)
+        toastShareButton.applyPalette(palette)
+        toastSaveButton.applyPalette(palette)
     }
 
     private func layoutToastView() {
@@ -1014,7 +1056,7 @@ final class ArcLayoutContainerView: NSView {
         let showsShareButton = !toastShareButton.isHidden
         let showsSaveButton = !toastSaveButton.isHidden
         let showsActionButtons = showsShareButton || showsSaveButton
-        toastLabel.font = NSFont.systemFont(ofSize: showsActionButtons ? 15 : 13.5, weight: .semibold)
+        toastLabel.font = NSFont.systemFont(ofSize: showsActionButtons ? 14.5 : 13.5, weight: .semibold)
         toastLabel.sizeToFit()
         let rightEdge = stage.frame.width > 160 ? stage.frame.maxX : bounds.maxX
         let topEdge = stage.frame.height > 80
@@ -1028,23 +1070,32 @@ final class ArcLayoutContainerView: NSView {
         toastCurrentCornerRadius = cornerRadius
 
         if showsActionButtons {
-            let paddingLeft: CGFloat = 16
+            let paddingLeft: CGFloat = 14
             let paddingRight: CGFloat = 8
-            let spacing: CGFloat = 14
+            let iconSize: CGFloat = 17
+            let iconToLabelSpacing: CGFloat = 9
+            let labelToButtonSpacing: CGFloat = 14
             let buttonSpacing: CGFloat = 6
             let buttonWidth: CGFloat = 34
             let buttonHeight: CGFloat = 30
             let height: CGFloat = 46
             let buttonCount = (showsShareButton ? 1 : 0) + (showsSaveButton ? 1 : 0)
             let buttonsTotalWidth = CGFloat(buttonCount) * buttonWidth + CGFloat(max(0, buttonCount - 1)) * buttonSpacing
-            let contentWidth = paddingLeft + toastLabel.frame.width + spacing + buttonsTotalWidth + paddingRight
-            let width = min(max(168, contentWidth.rounded(.up)), maxAvailableWidth)
+            let leadingBlockWidth = paddingLeft + iconSize + iconToLabelSpacing
+            let contentWidth = leadingBlockWidth + toastLabel.frame.width + labelToButtonSpacing + buttonsTotalWidth + paddingRight
+            let width = min(max(188, contentWidth.rounded(.up)), maxAvailableWidth)
             let x = max(16, (rightEdge - width - 14).rounded())
             let y = max(16, (topEdge - height - 14).rounded())
             toastContainer.frame = NSRect(x: x, y: y, width: width, height: height)
-            let labelWidth = max(0, width - paddingLeft - spacing - buttonsTotalWidth - paddingRight)
-            toastLabel.frame = NSRect(
+            toastIcon.frame = NSRect(
                 x: paddingLeft,
+                y: ((height - iconSize) / 2).rounded(),
+                width: iconSize,
+                height: iconSize
+            )
+            let labelWidth = max(0, width - leadingBlockWidth - labelToButtonSpacing - buttonsTotalWidth - paddingRight)
+            toastLabel.frame = NSRect(
+                x: leadingBlockWidth,
                 y: ((height - toastLabel.frame.height) / 2).rounded(),
                 width: labelWidth,
                 height: toastLabel.frame.height
@@ -1093,6 +1144,8 @@ final class ArcLayoutContainerView: NSView {
         toastVisualEffectView.maskImage = showsActionButtons ? Self.toastActionMaskImage : Self.toastCompactMaskImage
         toastSurfaceOverlayView.frame = pillBounds
         toastSurfaceOverlayView.layer?.cornerRadius = cornerRadius
+        toastSurfaceGradientLayer.frame = pillBounds
+        toastSurfaceGradientLayer.cornerRadius = cornerRadius
         toastInnerRimLayer.frame = pillBounds.insetBy(dx: 0.75, dy: 0.75)
         toastInnerRimLayer.cornerRadius = max(0, cornerRadius - 0.75)
         toastContainer.layer?.shadowPath = CGPath(

@@ -3,7 +3,8 @@ import SwiftUI
 
 enum SidebarPopoverAppearance {
 	static func isDark(for theme: SpaceTheme, systemColorScheme: ColorScheme) -> Bool {
-		SidebarAppearance.adaptiveColors(for: theme, systemColorScheme: systemColorScheme).isDark
+		let appearance = NSAppearance(named: systemColorScheme == .dark ? .darkAqua : .aqua)
+		return BrowserAppearance.chromeUsesDarkAppearance(for: theme, effectiveAppearance: appearance)
 	}
 
 	static func resolvedColorScheme(for theme: SpaceTheme, systemColorScheme: ColorScheme) -> ColorScheme {

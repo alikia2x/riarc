@@ -708,6 +708,10 @@ final class ContentStageView: NSView {
 
 	func applyTheme(_ theme: SpaceTheme) {
 		activeTheme = theme
+		let targetAppearance = BrowserAppearance.visualEffectAppearance(for: theme)
+		if developerModeTopBarHostView.appearance?.name != targetAppearance?.name {
+			developerModeTopBarHostView.appearance = targetAppearance
+		}
 		updateStageBackground()
 		if isCreateSpaceBackdropVisible {
 			createSpaceBackdropTheme = theme
