@@ -7,6 +7,7 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarPerform(_ command: BrowserCommand)
 	func sidebarSelectItem(_ itemID: UUID)
 	func sidebarCloseItem(_ itemID: UUID)
+	func sidebarSleepItem(_ itemID: UUID)
 	func sidebarReloadItem(_ itemID: UUID)
 	func sidebarToggleMute(_ itemID: UUID)
 	func sidebarMoveItem(_ itemID: UUID, before nextItemID: UUID?)
@@ -108,6 +109,7 @@ protocol SidebarActionDelegate: AnyObject {
 extension SidebarActionDelegate {
 	func sidebarSelectItem(_ itemID: UUID) {}
 	func sidebarCloseItem(_ itemID: UUID) {}
+	func sidebarSleepItem(_ itemID: UUID) {}
 	func sidebarReloadItem(_ itemID: UUID) {}
 	func sidebarToggleMute(_ itemID: UUID) {}
 	func sidebarMoveItem(_ itemID: UUID, before nextItemID: UUID?) {}
@@ -1224,6 +1226,11 @@ final class SidebarViewModel: ObservableObject {
 	func closeItem(id: UUID) {
 		finishDrag()
 		delegate?.sidebarCloseItem(id)
+	}
+
+	func sleepItem(_ id: UUID) {
+		finishDrag()
+		delegate?.sidebarSleepItem(id)
 	}
 
 	func middleClickItem(id: UUID) {

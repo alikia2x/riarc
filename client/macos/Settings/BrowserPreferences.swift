@@ -648,6 +648,13 @@ final class BrowserPreferences: ObservableObject {
 			command: .selectPreviousTab
 		),
 		ShortcutCommandDescriptor(
+			id: "sleepTab",
+			title: "Sleep Tab",
+			actionDescription: "Puts the current tab to sleep to free memory while keeping it in your sidebar.",
+			defaultBinding: .unassigned,
+			command: .sleepTab
+		),
+		ShortcutCommandDescriptor(
 			id: "toggleDevTools",
 			title: "Toggle Developer Tools",
 			actionDescription: "Shows or hides Developer Tools for the current page.",

@@ -218,6 +218,9 @@ struct SidebarFavoriteContextMenuContent: View {
 		}
 
 		Divider()
+		if item.isLive && !item.isSleeping {
+			Button("Sleep Tab") { model.sleepItem(item.id) }
+		}
 		if item.isLive {
 			Button("Close Tab") { model.closeItem(id: item.id) }
 		}
@@ -739,6 +742,10 @@ struct SidebarSplitPaneSubmenuContent: View {
 		SidebarTabMoveToMenu(node: pane, model: model)
 		Divider()
 
+		if pane.isLive && !pane.isSleeping {
+			Button("Sleep Tab") { model.sleepItem(pane.id) }
+		}
+
 		if isPinned {
 			if pane.isLive {
 				Button("Close Tab") { model.closeItem(id: pane.id) }
@@ -844,6 +851,10 @@ struct SidebarSplitGroupContextMenuContent: View {
 
 		Divider()
 
+		if clickedNode.isLive && !clickedNode.isSleeping {
+			Button("Sleep Tab") { model.sleepItem(clickedNode.id) }
+		}
+
 		if isPinned {
 			if clickedNode.isLive {
 				Button("Close Tab") { model.closeItem(id: clickedNode.id) }
@@ -930,6 +941,10 @@ struct SidebarTabContextMenuContent: View {
 		SidebarTabMoveToMenu(node: node, model: model)
 
 		Divider()
+
+		if node.isLive && !node.isSleeping {
+			Button("Sleep Tab") { model.sleepItem(node.id) }
+		}
 
 		if isPinned {
 			if node.isLive {

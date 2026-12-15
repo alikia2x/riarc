@@ -53,6 +53,7 @@ enum BrowserCommand: Equatable {
     case zoomOut
     case resetZoom
     case toggleMuteTab
+    case sleepTab
     case print
     case toggleDevTools
     case toggleConsole
@@ -101,6 +102,7 @@ enum BrowserCommand: Equatable {
         case .zoomOut: return "Zoom Out"
         case .resetZoom: return "Actual Size"
         case .toggleMuteTab: return "Mute / Unmute Tab"
+        case .sleepTab: return "Sleep Tab"
         case .print: return "Print…"
         case .toggleDevTools: return "Toggle Developer Tools"
         case .toggleConsole: return "JavaScript Console"
@@ -151,6 +153,7 @@ enum BrowserCommand: Equatable {
         case .zoomOut: return "-"
         case .resetZoom: return "0"
         case .toggleMuteTab: return ""
+        case .sleepTab: return ""
         case .print: return "p"
         case .toggleDevTools: return "i"
         case .toggleConsole: return "j"
@@ -184,7 +187,7 @@ enum BrowserCommand: Equatable {
             return .control
         case .selectPreviousTab, .newSplit:
             return [.control, .shift]
-        case .resetPinnedTab, .newFolder, .newSpace, .toggleMuteTab, .importWorkspace,
+        case .resetPinnedTab, .newFolder, .newSpace, .toggleMuteTab, .sleepTab, .importWorkspace,
              .toggleSplitOrientation:
             return []
         }
@@ -201,7 +204,7 @@ enum BrowserCommand: Equatable {
             return .window
         case .closeTab, .reload, .reloadIgnoringCache, .stop, .back, .forward,
              .togglePinActiveTab, .resetPinnedTab, .find, .findNext, .findPrevious,
-             .zoomIn, .zoomOut, .resetZoom, .toggleMuteTab, .print, .toggleDevTools,
+             .zoomIn, .zoomOut, .resetZoom, .toggleMuteTab, .sleepTab, .print, .toggleDevTools,
              .toggleConsole, .inspectElement, .capturePortion,
              .copyCleanURL, .copyURLAsMarkdown:
             return .tab

@@ -398,6 +398,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		add(.clearTodayTabs, to: tabsMenu, shortcutID: "clearTodayTabs")
 		tabsMenu.addItem(NSMenuItem.separator())
 		add(.toggleMuteTab, to: tabsMenu, shortcutID: "toggleMuteTab")
+		add(.sleepTab, to: tabsMenu, shortcutID: "sleepTab")
 		tabsMenu.addItem(NSMenuItem.separator())
 		add(.selectNextTab, to: tabsMenu, shortcutID: "selectNextTab")
 		addAlternate(

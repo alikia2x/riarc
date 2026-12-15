@@ -3169,6 +3169,13 @@ extension BrowserSessionCoordinator {
 		     .toggleMuteTab, .print, .toggleDevTools,
 		     .toggleConsole, .inspectElement, .capturePortion:
 			return state.activeAttachedHandle != nil
+		case .sleepTab:
+			guard let active = state.activeItem,
+			      active.kind == .tab,
+			      !active.isSleeping else {
+				return false
+			}
+			return state.tabHandles[active.id] != nil
 		case .copyCleanURL, .copyURLAsMarkdown:
 			return !SidebarHeaderView.isBlankOrEmptyURL(state.activeItem?.effectiveURL ?? "")
 		case .showHistory, .showDownloads:
@@ -3524,6 +3531,8 @@ extension BrowserSessionCoordinator {
 			if let activeID = state.activeItem?.id {
 				toggleMuteItem(activeID)
 			}
+		case .sleepTab:
+			sleepActiveTab()
 		case .print:
 			printActiveTab()
 		case .toggleDevTools:
@@ -3815,6 +3824,102 @@ extension BrowserSessionCoordinator {
 
 	func sidebarCloseItem(_ itemID: UUID) {
 		closeItem(itemID)
+	}
+
+	func sidebarSleepItem(_ itemID: UUID) {
+		_ = sleepItem(itemID)
+	}
+
+	func sleepActiveTab() {
+		guard let activeID = state.activeItem?.id else { return }
+		_ = sleepItem(activeID)
+	}
+
+	@discardableResult
+	func sleepItem(_ itemID: UUID) -> Bool {
+		guard let item = state.item(for: itemID),
+		      item.kind == .tab,
+		      !item.isSleeping,
+		      state.tabHandles[itemID] != nil else {
+			return false
+		}
+		tabSleepManager.cancelProbe(for: itemID)
+
+		do {
+			try store.setTabSleeping(itemID: itemID, isSleeping: true, savedScroll: nil)
+		} catch {
+			reportStoreError(error, operation: "persist sleeping tab state")
+			return false
+		}
+
+		let teardown = teardownLiveTab(
+			for: itemID,
+			operation: "sleep tab",
+			abortOnCloseFailure: true,
+			clearRecoveryState: true,
+			clearAudioExemption: true,
+			cancelSleepProbe: false
+		)
+		guard teardown.succeeded else {
+			try? store.setTabSleeping(itemID: itemID, isSleeping: false, savedScroll: nil)
+			return false
+		}
+
+		for (pid, pendingID) in state.pendingActivationItemIDs where pendingID == itemID {
+			state.pendingActivationItemIDs.removeValue(forKey: pid)
+		}
+		state.updateItemInMemory(itemID) {
+			$0.isSleeping = true
+			$0.savedScrollX = nil
+			$0.savedScrollY = nil
+		}
+
+		let excludedIDs: Set<UUID>
+		if let group = state.splitGroup(forItem: itemID) {
+			excludedIDs = Set(state.splitMembers(for: group.id).map(\.id))
+		} else {
+			excludedIDs = [itemID]
+		}
+
+		let activeSpaceID = state.activeSpace?.id
+		let affectedSpaces = state.snapshot.spaces.filter { space in
+			if let activeID = space.activeItemID, excludedIDs.contains(activeID) {
+				return true
+			}
+			return teardown.wasAttached && space.id == activeSpaceID
+		}
+
+		do {
+			for space in affectedSpaces {
+				let nextLive = state.displayedTabItems(for: space).first { candidate in
+					!excludedIDs.contains(candidate.id)
+						&& !candidate.isSleeping
+						&& state.tabHandles[candidate.id] != nil
+				}
+				try store.setActiveItem(spaceID: space.id, itemID: nextLive?.id)
+				state.updateSpaceInMemory(space.id) { $0.activeItemID = nextLive?.id }
+				if let nextLive {
+					tabMRUHistory.recordActivation(nextLive.id, in: space.id)
+				}
+				if space.id == activeSpaceID {
+					if let nextLive {
+						if state.isProfileReady(nextLive.profileID) {
+							syncStageForActiveSelection()
+						} else {
+							state.pendingActivationItemIDs[nextLive.profileID] = nextLive.id
+						}
+					} else {
+						syncStagePanesOnly()
+						detachAllStageHandles()
+					}
+				}
+			}
+		} catch {
+			reportStoreError(error, operation: "update active item after sleep")
+		}
+
+		refresh()
+		return true
 	}
 
 	func sidebarReloadItem(_ itemID: UUID) {

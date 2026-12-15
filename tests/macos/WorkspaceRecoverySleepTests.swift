@@ -13,6 +13,7 @@ enum WorkspaceRecoverySleepTests {
 		testNonFiniteAndNegativeScrollValuesHandledSafely()
 		testSynchronousHeartbeatAndFailedReloadPreserveRecoveryState()
 		testIntentionalClosingHandlesBoundedAndConsumed()
+		testManualTabSleepContextActionAndCustomizableShortcut()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -975,6 +976,128 @@ enum WorkspaceRecoverySleepTests {
 		             "oldest handles must be pruned once cap is exceeded")
 		precondition(sessionState.intentionalClosingHandles.contains(500),
 		             "most recent handles must be retained")
+	}
+
+	// MARK: - Test 11: Manual Tab Sleep (Context Menu Action & Customizable Shortcut)
+
+	static func testManualTabSleepContextActionAndCustomizableShortcut() {
+		let suiteName = "org.riarc.tests.manualsleep.\(UUID().uuidString)"
+		let defaults = UserDefaults(suiteName: suiteName)!
+		defaults.removePersistentDomain(forName: suiteName)
+		defer { defaults.removePersistentDomain(forName: suiteName) }
+
+		let prefs = BrowserPreferences(userDefaults: defaults)
+		let descriptor = BrowserPreferences.defaultShortcutDescriptors.first { $0.id == "sleepTab" }
+		precondition(descriptor != nil && descriptor?.command == .sleepTab && descriptor?.isCustomizable == true)
+		precondition(prefs.effectiveBinding(forCommandID: "sleepTab") == .unassigned)
+
+		let customSleepBinding = ShortcutBinding(keyEquivalent: "z", modifiers: [.control, .option])
+		prefs.setCustomShortcut(customSleepBinding, for: "sleepTab")
+		precondition(prefs.effectiveBinding(forCommandID: "sleepTab") == customSleepBinding)
+
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+		let tabA = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .today,
+			kind: .tab,
+			title: "Tab A",
+			currentURL: "https://a.example/",
+			sortOrder: 0
+		)
+		let tabB = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Tab B",
+			anchorURL: "https://b.example/",
+			currentURL: "https://b.example/docs",
+			sortOrder: 0
+		)
+		let store = try! WorkspaceStore(databaseURL: tempDir.appendingPathComponent("manual-sleep.sqlite"))
+		try! store.applyImport(profiles: [profile], spaces: [space], items: [tabA, tabB], setActiveSpaceID: space.id)
+
+		RecoveryMockSDK.reset()
+		var api = RecoveryMockSDK.makeAPI()
+		let previousMainMenu = NSApp.mainMenu
+		defer { NSApp.mainMenu = previousMainMenu }
+
+		withUnsafePointer(to: &api) { pointer in
+			let coordinator = BrowserSessionCoordinator(
+				api: pointer,
+				store: store,
+				showWindow: false,
+				preferences: prefs
+			)
+			defer { coordinator.stop() }
+
+			let menuController = MainMenuController.install(with: coordinator, preferences: prefs)
+			let tabsMenu = menuController.mainMenu.items.compactMap(\.submenu).first { $0.title == "Tabs" }!
+			let sleepMenuItem = tabsMenu.items.first { ($0.representedObject as? BrowserCommand) == .sleepTab }!
+			precondition(sleepMenuItem.title == "Sleep Tab")
+			precondition(
+				sleepMenuItem.keyEquivalent == "z" && sleepMenuItem.keyEquivalentModifierMask == [.control, .option],
+				"Tabs -> Sleep Tab menu item must reflect customized shortcut"
+			)
+
+			let profileHandle = coordinator.profileHandle(for: profile.id)!
+			RecoveryMockSDK.emit(RI_PROFILE_READY, profile: profileHandle)
+			coordinator.activateItem(tabB.id)
+			coordinator.activateItem(tabA.id)
+
+			let handleA = coordinator.liveHandle(for: tabA.id)!
+			let handleB = coordinator.liveHandle(for: tabB.id)!
+			precondition(coordinator.canPerform(.sleepTab))
+
+			// 1. Sleeping background tab via sidebar action puts only that tab to sleep without changing active tab.
+			coordinator.sidebarView.model.sleepItem(tabB.id)
+			precondition(RecoveryMockSDK.closedTabs.contains(handleB))
+			precondition(coordinator.liveHandle(for: tabB.id) == nil)
+			precondition(coordinator.snapshot.items.first(where: { $0.id == tabB.id })?.isSleeping == true)
+			precondition(coordinator.activeItem?.id == tabA.id && coordinator.liveHandle(for: tabA.id) == handleA)
+
+			// Calling sleepItem again on an already-sleeping tab is a safe no-op.
+			precondition(!coordinator.sleepItem(tabB.id))
+
+			// Waking Tab B restores live handle and clears isSleeping while preserving currentURL.
+			coordinator.activateItem(tabB.id)
+			let wokenHandleB = coordinator.liveHandle(for: tabB.id)!
+			precondition(coordinator.snapshot.items.first(where: { $0.id == tabB.id })?.isSleeping == false)
+			precondition(coordinator.activeItem?.id == tabB.id)
+
+			// 2. Triggering custom keyboard shortcut on ArcWindow sleeps the active tab and switches to the next live tab (Tab A).
+			let sleepKeyEvent = NSEvent.keyEvent(
+				with: .keyDown,
+				location: .zero,
+				modifierFlags: [.control, .option],
+				timestamp: 0,
+				windowNumber: coordinator.window.windowNumber,
+				context: nil,
+				characters: "z",
+				charactersIgnoringModifiers: "z",
+				isARepeat: false,
+				keyCode: 6
+			)!
+			precondition(coordinator.window.performKeyEquivalent(with: sleepKeyEvent))
+			precondition(RecoveryMockSDK.closedTabs.contains(wokenHandleB))
+			precondition(coordinator.liveHandle(for: tabB.id) == nil)
+			precondition(coordinator.snapshot.items.first(where: { $0.id == tabB.id })?.isSleeping == true)
+			precondition(coordinator.activeItem?.id == tabA.id,
+			             "sleeping the active tab must switch focus to the next live tab")
+
+			// 3. Sleeping the last remaining live tab detaches the stage cleanly and disables .sleepTab until woken.
+			coordinator.perform(.sleepTab)
+			precondition(RecoveryMockSDK.closedTabs.contains(handleA))
+			precondition(coordinator.liveHandle(for: tabA.id) == nil)
+			precondition(coordinator.snapshot.items.first(where: { $0.id == tabA.id })?.isSleeping == true)
+			precondition(coordinator.activeItem == nil)
+			precondition(!coordinator.canPerform(.sleepTab))
+		}
 	}
 }
 
