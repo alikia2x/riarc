@@ -18,10 +18,19 @@ static NSDictionary *ResultObject(NSString *json) {
 												 error:nil];
 	return [value isKindOfClass:NSDictionary.class] ? value : @{};
 }
+@interface RIContainerView : NSView
+@property(nonatomic) NSInteger subviewRemovalCount;
+@end
+@implementation RIContainerView
+- (void)willRemoveSubview:(NSView *)subview {
+	self.subviewRemovalCount += 1;
+	[super willRemoveSubview:subview];
+}
+@end
 @interface RiarcSample : NSObject<NSWindowDelegate>
 @property(nonatomic, strong) RIBrowser *browser;
 @property(nonatomic, strong) NSWindow *window;
-@property(nonatomic, strong) NSView *content;
+@property(nonatomic, strong) RIContainerView *content;
 @property(nonatomic, strong) NSView *devtoolsContainer;
 @property(nonatomic, strong) NSTextField *address;
 @property(nonatomic, strong) NSMutableArray<NSDictionary *> *events;
@@ -181,7 +190,7 @@ static NSDictionary *ResultObject(NSString *json) {
 	self.address.action = @selector(navigate:);
 	self.address.placeholderString = @"Enter a URL";
 	[toolbar addSubview:self.address];
-	self.content = [[NSView alloc] initWithFrame:NSMakeRect(180, 0, 1000, 730)];
+	self.content = [[RIContainerView alloc] initWithFrame:NSMakeRect(180, 0, 1000, 730)];
 	self.content.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 	[root addSubview:self.content];
 	self.devtoolsContainer = [[NSView alloc] initWithFrame:NSMakeRect(180, 0, 1000, 730)];
@@ -726,6 +735,31 @@ static NSDictionary *ResultObject(NSString *json) {
 												 completion:^(NSDictionary *){
 												 }]);
 
+	uint64_t caps = [self.browser.information[@"capabilities"] unsignedLongLongValue];
+	if ((caps & RI_CAP_CAPTURE_RESIZE) != 0) {
+		ri_capture_options badResize = {};
+		badResize.struct_size = sizeof(badResize);
+		badResize.mode = RI_CAPTURE_VIEWPORT;
+		badResize.target_pixel_width = 320;
+		badResize.target_pixel_height = 0;
+		capDict[@"invalid_resize"] = @([self.browser captureTab:self.testTab
+														request:200
+														options:&badResize
+													 completion:^(NSDictionary *){
+													 }]);
+
+		ri_capture_options badResizeNeg = {};
+		badResizeNeg.struct_size = sizeof(badResizeNeg);
+		badResizeNeg.mode = RI_CAPTURE_VIEWPORT;
+		badResizeNeg.target_pixel_width = -10;
+		badResizeNeg.target_pixel_height = 180;
+		capDict[@"invalid_resize_negative"] = @([self.browser captureTab:self.testTab
+																 request:200
+																 options:&badResizeNeg
+															  completion:^(NSDictionary *){
+															  }]);
+	}
+
 	ri_capture_options portionOpts = {};
 	portionOpts.struct_size = sizeof(portionOpts);
 	portionOpts.mode = RI_CAPTURE_VIEWPORT;
@@ -743,43 +777,134 @@ static NSDictionary *ResultObject(NSString *json) {
 			if (!sample)
 				return;
 			sample.v2Validation[@"page_capture"][@"portion"] = portionResult;
-			ri_capture_options fullOpts = {};
-			fullOpts.struct_size = sizeof(fullOpts);
-			fullOpts.mode = RI_CAPTURE_FULL_PAGE;
-			sample.v2Validation[@"page_capture"][@"full_page_submit"] = @([sample.browser
-				captureTab:sample.testTab
-				   request:202
-				   options:&fullOpts
-				completion:^(NSDictionary<NSString *, id> *fullResult) {
-					RiarcSample *s2 = weak;
-					if (!s2)
-						return;
-					s2.v2Validation[@"page_capture"][@"full_page"] = fullResult;
-					ri_capture_options portraitOpts = {};
-					portraitOpts.struct_size = sizeof(portraitOpts);
-					portraitOpts.mode = RI_CAPTURE_PORTRAIT;
-					portraitOpts.portrait_width = 390;
-					portraitOpts.portrait_height = 844;
-					s2.v2Validation[@"page_capture"][@"portrait_submit"] = @([s2.browser
-						captureTab:s2.testTab
-						   request:203
-						   options:&portraitOpts
-						completion:^(NSDictionary<NSString *, id> *portraitResult) {
-							RiarcSample *s3 = weak;
-							if (!s3)
-								return;
-							s3.v2Validation[@"page_capture"][@"portrait"] = portraitResult;
-							[s3.browser evaluateTab:s3.testTab
-											request:204
-											 script:@"({width:window."
-													@"innerWidth,height:"
-													@"window.innerHeight})"];
-						}]);
-				}]);
+			uint64_t currentCaps =
+				[sample.browser.information[@"capabilities"] unsignedLongLongValue];
+			if ((currentCaps & RI_CAP_CAPTURE_RESIZE) != 0) {
+				ri_capture_options resizedOpts = {};
+				resizedOpts.struct_size = sizeof(resizedOpts);
+				resizedOpts.mode = RI_CAPTURE_VIEWPORT;
+				resizedOpts.target_pixel_width = 320;
+				resizedOpts.target_pixel_height = 180;
+				sample.v2Validation[@"page_capture"][@"resized_submit"] = @([sample.browser
+					captureTab:sample.testTab
+					   request:205
+					   options:&resizedOpts
+					completion:^(NSDictionary<NSString *, id> *resizedResult) {
+						RiarcSample *sResize = weak;
+						if (!sResize)
+							return;
+						sResize.v2Validation[@"page_capture"][@"resized"] = resizedResult;
+						ri_capture_options legacyOpts = {};
+						legacyOpts.struct_size = offsetof(ri_capture_options, device_scale_factor) +
+												 sizeof(legacyOpts.device_scale_factor);
+						legacyOpts.mode = RI_CAPTURE_VIEWPORT;
+						legacyOpts.target_pixel_width = 99999;
+						legacyOpts.target_pixel_height = -1;
+						sResize.v2Validation[@"page_capture"][@"legacy_struct_size_submit"] =
+							@([sResize.browser
+								captureTab:sResize.testTab
+								   request:206
+								   options:&legacyOpts
+								completion:^(NSDictionary<NSString *, id> *legacyResult) {
+									RiarcSample *sLegacy = weak;
+									if (!sLegacy)
+										return;
+									sLegacy.v2Validation[@"page_capture"][@"legacy"] = legacyResult;
+									[sLegacy continueFullAndPortraitCaptureProbes];
+								}]);
+					}]);
+			} else {
+				[sample continueFullAndPortraitCaptureProbes];
+			}
 		}]);
+}
+- (void)continueFullAndPortraitCaptureProbes {
+	__weak RiarcSample *weak = self;
+	ri_capture_options fullOpts = {};
+	fullOpts.struct_size = sizeof(fullOpts);
+	fullOpts.mode = RI_CAPTURE_FULL_PAGE;
+	self.v2Validation[@"page_capture"][@"full_page_submit"] =
+		@([self.browser captureTab:self.testTab
+						   request:202
+						   options:&fullOpts
+						completion:^(NSDictionary<NSString *, id> *fullResult) {
+							RiarcSample *s2 = weak;
+							if (!s2)
+								return;
+							s2.v2Validation[@"page_capture"][@"full_page"] = fullResult;
+							ri_capture_options portraitOpts = {};
+							portraitOpts.struct_size = sizeof(portraitOpts);
+							portraitOpts.mode = RI_CAPTURE_PORTRAIT;
+							portraitOpts.portrait_width = 390;
+							portraitOpts.portrait_height = 844;
+							s2.v2Validation[@"page_capture"][@"portrait_submit"] = @([s2.browser
+								captureTab:s2.testTab
+								   request:203
+								   options:&portraitOpts
+								completion:^(NSDictionary<NSString *, id> *portraitResult) {
+									RiarcSample *s3 = weak;
+									if (!s3)
+										return;
+									s3.v2Validation[@"page_capture"][@"portrait"] = portraitResult;
+									[s3.browser evaluateTab:s3.testTab
+													request:204
+													 script:@"({width:window."
+															@"innerWidth,height:"
+															@"window.innerHeight})"];
+								}]);
+						}]);
+}
+- (void)runWarmViewPoolProbes {
+	if (self.profiles.count < 2)
+		return;
+	ri_handle workTab = [self.profileTabs[self.profiles[1]] unsignedLongLongValue];
+	if (workTab == 0)
+		return;
+	NSView *primaryView = self.content.subviews.lastObject;
+	NSInteger removalsBefore = self.content.subviewRemovalCount;
+	ri_status hideStatus = [self.browser setTab:self.testTab visible:NO];
+	BOOL stillAttachedWhenHidden = primaryView != nil && primaryView.superview == self.content;
+	BOOL hiddenAfterHide = primaryView != nil && primaryView.hidden;
+	ri_status redundantHideStatus = [self.browser setTab:self.testTab visible:NO];
+	ri_status workAttachStatus = [self.browser attachTab:workTab toView:self.content];
+	NSView *workView = self.content.subviews.lastObject;
+	ri_status workHideStatus = [self.browser setTab:workTab visible:NO];
+	BOOL workStillAttachedWhenHidden = workView != nil && workView != primaryView &&
+									   workView.superview == self.content && workView.hidden;
+	NSUInteger poolCount = self.content.subviews.count;
+	ri_status reattachStatus = [self.browser attachTab:self.testTab toView:self.content];
+	ri_status idempotentReattachStatus = [self.browser attachTab:self.testTab toView:self.content];
+	NSInteger removalsDuringWarmSwitch = self.content.subviewRemovalCount - removalsBefore;
+	BOOL reattachSameView = primaryView != nil && primaryView.superview == self.content;
+	BOOL reattachFrontmost = primaryView != nil && self.content.subviews.lastObject == primaryView;
+	BOOL reattachVisible = primaryView != nil && !primaryView.hidden;
+	ri_status workDetachStatus = [self.browser attachTab:workTab toView:nil];
+	NSInteger removalsAfterDetach = self.content.subviewRemovalCount - removalsBefore;
+	NSUInteger poolCountAfterDetach = self.content.subviews.count;
+	self.v2Validation[@"warm_view_pool"] = @{
+		@"hide_status": @(hideStatus),
+		@"redundant_hide_status": @(redundantHideStatus),
+		@"still_attached_when_hidden": @(stillAttachedWhenHidden),
+		@"hidden_after_hide": @(hiddenAfterHide),
+		@"work_attach_status": @(workAttachStatus),
+		@"work_hide_status": @(workHideStatus),
+		@"work_still_attached_when_hidden": @(workStillAttachedWhenHidden),
+		@"pool_count": @(poolCount),
+		@"reattach_status": @(reattachStatus),
+		@"idempotent_reattach_status": @(idempotentReattachStatus),
+		@"reattach_same_view": @(reattachSameView),
+		@"reattach_frontmost": @(reattachFrontmost),
+		@"reattach_visible": @(reattachVisible),
+		@"removals_during_warm_switch": @(removalsDuringWarmSwitch),
+		@"work_detach_status": @(workDetachStatus),
+		@"removals_after_detach": @(removalsAfterDetach),
+		@"pool_count_after_detach": @(poolCountAfterDetach)
+	};
 }
 - (void)startDevToolsHostingProbes {
 	uint64_t caps = [self.browser.information[@"capabilities"] unsignedLongLongValue];
+	if ((caps & RI_CAP_CAPTURE_RESIZE) != 0)
+		[self runWarmViewPoolProbes];
 	if ((caps & RI_CAP_DEVTOOLS_HOSTING) == 0) {
 		self.extendedV2Done = YES;
 		[self writeReportIfReady];

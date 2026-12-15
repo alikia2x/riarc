@@ -398,6 +398,7 @@ private:
 	bool has_unstopped_started_navigation_ = false;
 	int next_find_request_id_ = 0;
 	double last_zoom_factor_ = 1.0;
+	std::optional<int> last_nav_state_flags_;
 	std::optional<ri_theme_color> last_theme_color_;
 	uint64_t document_epoch_ = 0;
 	bool is_unresponsive_ = false;

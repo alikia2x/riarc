@@ -148,7 +148,8 @@ enum {
 	RI_CAP_DEVTOOLS_HOSTING = 1u << 24,
 	RI_CAP_PERMISSION_DISMISS = 1u << 25,
 	RI_CAP_THEME_COLOR = 1u << 26,
-	RI_CAP_OMNIBAR_METADATA = 1u << 27
+	RI_CAP_OMNIBAR_METADATA = 1u << 27,
+	RI_CAP_CAPTURE_RESIZE = 1u << 28
 };
 
 typedef struct ri_sdk_info {
@@ -440,6 +441,10 @@ typedef enum ri_capture_mode {
  * struct_size = sizeof(ri_capture_options).
  * For RI_CAPTURE_VIEWPORT, positive clip_width and clip_height capture a
  * sub-rectangle in view-local DIPs; zero captures the entire visible viewport.
+ * For RI_CAPTURE_VIEWPORT, when RI_CAP_CAPTURE_RESIZE is set and struct_size
+ * includes target_pixel_width/height, positive target_pixel_width and
+ * target_pixel_height request GPU-side downscaling to those pixel dimensions;
+ * zero captures native resolution.
  * For RI_CAPTURE_PORTRAIT, portrait_width/height default to 390x844 CSS DIPs
  * when 0, and device_scale_factor <= 0 uses the current display scale. */
 typedef struct ri_capture_options {
@@ -452,6 +457,8 @@ typedef struct ri_capture_options {
 	int32_t portrait_width;
 	int32_t portrait_height;
 	double device_scale_factor;
+	int32_t target_pixel_width;
+	int32_t target_pixel_height;
 } ri_capture_options;
 
 /* Async page capture result. png bytes are borrowed for the duration of the

@@ -9,6 +9,7 @@
 #include "content/public/browser/context_menu_params.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host_view.h"
+#include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
 #include "net/cert/x509_certificate.h"
 #include "net/cert/x509_util_apple.h"
@@ -146,6 +147,24 @@ void AddEditMenuItem(NSMenu *menu, NSString *title, DevToolsEditTag tag, BOOL en
 	[menu addItem:item];
 }
 
+NSComparisonResult MoveSubviewToFront(__kindof NSView *a, __kindof NSView *b, void *context) {
+	NSView *target = (__bridge NSView *)context;
+	if (a == target && b != target)
+		return NSOrderedDescending;
+	if (b == target && a != target)
+		return NSOrderedAscending;
+	return NSOrderedSame;
+}
+
+NSComparisonResult MoveSubviewToBack(__kindof NSView *a, __kindof NSView *b, void *context) {
+	NSView *target = (__bridge NSView *)context;
+	if (a == target && b != target)
+		return NSOrderedAscending;
+	if (b == target && a != target)
+		return NSOrderedDescending;
+	return NSOrderedSame;
+}
+
 } // namespace
 
 namespace riarc::platform {
@@ -156,19 +175,38 @@ bool IsMainUIThread() {
 
 void AttachWebContentsView(content::WebContents *contents, void *parent_view) {
 	NSView *view = contents->GetNativeView().GetNativeNSView();
-	[view removeFromSuperview];
 	if (parent_view) {
 		NSView *container = (__bridge NSView *)parent_view;
-		view.frame = container.bounds;
-		view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-		[container addSubview:view];
+		const NSAutoresizingMaskOptions mask = NSViewWidthSizable | NSViewHeightSizable;
+		if (view.superview == container) {
+			if (!NSEqualRects(view.frame, container.bounds))
+				view.frame = container.bounds;
+			if (view.autoresizingMask != mask)
+				view.autoresizingMask = mask;
+			if (container.subviews.lastObject != view) {
+				[container sortSubviewsUsingFunction:&MoveSubviewToFront
+											 context:(__bridge void *)view];
+			}
+		} else {
+			if (view.superview != nil)
+				[view removeFromSuperview];
+			view.frame = container.bounds;
+			view.autoresizingMask = mask;
+			[container addSubview:view];
+		}
 		// initially_hidden hides the outer Cocoa view as well as the renderer.
 		// WasShown() alone does not undo that NSView hidden state.
-		view.hidden = NO;
-		contents->WasShown();
+		if (view.hidden)
+			view.hidden = NO;
+		if (contents->GetVisibility() == content::Visibility::HIDDEN)
+			contents->WasShown();
 	} else {
-		view.hidden = YES;
-		contents->WasHidden();
+		if (view.superview != nil)
+			[view removeFromSuperview];
+		if (!view.hidden)
+			view.hidden = YES;
+		if (contents->GetVisibility() != content::Visibility::HIDDEN)
+			contents->WasHidden();
 	}
 }
 
@@ -180,34 +218,51 @@ void AttachWebContentsViewBelow(content::WebContents *contents,
 	NSView *above_view = above_contents ? above_contents->GetNativeView().GetNativeNSView() : nil;
 	NSView *container = above_view ? above_view.superview : nil;
 	if (!container) {
-		[view removeFromSuperview];
-		view.hidden = YES;
-		contents->WasHidden();
+		if (view.superview != nil)
+			[view removeFromSuperview];
+		SetWebContentsViewVisible(contents, false);
 		return;
 	}
+	const NSAutoresizingMaskOptions mask = NSViewWidthSizable | NSViewHeightSizable;
 	if (view.superview != container) {
-		[view removeFromSuperview];
+		if (view.superview != nil)
+			[view removeFromSuperview];
+		view.frame = container.bounds;
+		view.autoresizingMask = mask;
+		[container addSubview:view positioned:NSWindowBelow relativeTo:above_view];
+	} else {
+		if (!NSEqualRects(view.frame, container.bounds))
+			view.frame = container.bounds;
+		if (view.autoresizingMask != mask)
+			view.autoresizingMask = mask;
+		const NSUInteger view_index = [container.subviews indexOfObjectIdenticalTo:view];
+		const NSUInteger above_index = [container.subviews indexOfObjectIdenticalTo:above_view];
+		if (view_index != NSNotFound && above_index != NSNotFound && view_index > above_index) {
+			[container sortSubviewsUsingFunction:&MoveSubviewToBack context:(__bridge void *)view];
+		}
 	}
-	view.frame = container.bounds;
-	view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-	[container addSubview:view positioned:NSWindowBelow relativeTo:above_view];
-	view.hidden = above_view.hidden;
-	if (!above_view.hidden)
-		contents->WasShown();
-	else
-		contents->WasHidden();
+	SetWebContentsViewVisible(contents, !above_view.hidden);
 }
 
 void DetachWebContentsView(content::WebContents *contents) {
-	[contents->GetNativeView().GetNativeNSView() removeFromSuperview];
+	NSView *view = contents->GetNativeView().GetNativeNSView();
+	if (view.superview != nil)
+		[view removeFromSuperview];
 }
 
 void SetWebContentsViewVisible(content::WebContents *contents, bool visible) {
-	contents->GetNativeView().GetNativeNSView().hidden = !visible;
-	if (visible)
-		contents->WasShown();
-	else
-		contents->WasHidden();
+	NSView *view = contents->GetNativeView().GetNativeNSView();
+	if (visible) {
+		if (view.hidden)
+			view.hidden = NO;
+		if (contents->GetVisibility() == content::Visibility::HIDDEN)
+			contents->WasShown();
+	} else {
+		if (!view.hidden)
+			view.hidden = YES;
+		if (contents->GetVisibility() != content::Visibility::HIDDEN)
+			contents->WasHidden();
+	}
 }
 
 bool IsWebContentsViewAttached(content::WebContents *contents) {

@@ -194,12 +194,14 @@ class ContractValidatorTests(unittest.TestCase):
             return base64.b64encode(raw).decode(), len(raw)
 
         portion_b64, portion_sz = make_png(200, 150)
+        resized_b64, resized_sz = make_png(320, 180)
+        legacy_b64, legacy_sz = make_png(1000, 730)
         full_b64, full_sz = make_png(1000, 1800)
         portrait_b64, portrait_sz = make_png(390, 844)
         value = report()
         value["sdk"]["capabilities"] = (
             (1 << 20) | (1 << 21) | (1 << 22) | (1 << 23) | (1 << 24)
-            | (1 << 25) | (1 << 26) | (1 << 27)
+            | (1 << 25) | (1 << 26) | (1 << 27) | (1 << 28)
         )
         value["events"].insert(4, event("theme_color_changed", 3, theme_color={
             "has_color": True, "r": 0x12, "g": 0x34, "b": 0x56, "a": 0xFF,
@@ -260,14 +262,39 @@ class ContractValidatorTests(unittest.TestCase):
                 "invalid_clip": 1,
                 "invalid_portrait": 1,
                 "invalid_handle": 2,
+                "invalid_resize": 1,
+                "invalid_resize_negative": 1,
                 "portion_submit": 0,
+                "resized_submit": 0,
+                "legacy_struct_size_submit": 0,
                 "full_page_submit": 0,
                 "portrait_submit": 0,
                 "close_probe_status": 0,
                 "portion": {"status": 0, "png_size": portion_sz, "png_base64": portion_b64, "pixel_width": 200, "pixel_height": 150},
+                "resized": {"status": 0, "png_size": resized_sz, "png_base64": resized_b64, "pixel_width": 320, "pixel_height": 180},
+                "legacy": {"status": 0, "png_size": legacy_sz, "png_base64": legacy_b64, "pixel_width": 1000, "pixel_height": 730},
                 "full_page": {"status": 0, "png_size": full_sz, "png_base64": full_b64, "pixel_width": 1000, "pixel_height": 1800},
                 "portrait": {"status": 0, "png_size": portrait_sz, "png_base64": portrait_b64, "pixel_width": 390, "pixel_height": 844},
                 "post_portrait_viewport": {"width": 1000, "height": 730},
+            },
+            "warm_view_pool": {
+                "hide_status": 0,
+                "redundant_hide_status": 0,
+                "still_attached_when_hidden": True,
+                "hidden_after_hide": True,
+                "work_attach_status": 0,
+                "work_hide_status": 0,
+                "work_still_attached_when_hidden": True,
+                "pool_count": 2,
+                "reattach_status": 0,
+                "idempotent_reattach_status": 0,
+                "reattach_same_view": True,
+                "reattach_frontmost": True,
+                "reattach_visible": True,
+                "removals_during_warm_switch": 0,
+                "work_detach_status": 0,
+                "removals_after_detach": 1,
+                "pool_count_after_detach": 1,
             },
             "devtools_hosting": {
                 "state_closed_status": 0,
@@ -379,6 +406,9 @@ class ContractValidatorTests(unittest.TestCase):
         self.assertTrue(summary["theme_color_verified"])
         self.assertTrue(summary["omnibar_metadata_verified"])
         self.assertTrue(summary["page_capture_verified"])
+        self.assertTrue(summary["capture_resize_verified"])
+        self.assertTrue(summary["warm_view_pool_verified"])
+        self.assertTrue(summary["nav_state_dedup_verified"])
         self.assertTrue(summary["security_info_verified"])
         self.assertTrue(summary["navigation_stack_verified"])
 
@@ -417,6 +447,32 @@ class ContractValidatorTests(unittest.TestCase):
         bad_dim["v2_extended_validation"]["page_capture"]["portion"]["pixel_width"] = 199
         with self.assertRaisesRegex(ContractFailure, "do not match PNG IHDR"):
             self.verify(bad_dim)
+
+        # Resized capture returning wrong dimensions must be rejected.
+        bad_resize = copy.deepcopy(value)
+        wrong_b64, wrong_sz = make_png(640, 360)
+        bad_resize["v2_extended_validation"]["page_capture"]["resized"] = {
+            "status": 0, "png_size": wrong_sz, "png_base64": wrong_b64,
+            "pixel_width": 640, "pixel_height": 360,
+        }
+        with self.assertRaisesRegex(ContractFailure, "320x180"):
+            self.verify(bad_resize)
+
+        # Warm view pool triggering removeFromSuperview during switch must be rejected.
+        bad_pool = copy.deepcopy(value)
+        bad_pool["v2_extended_validation"]["warm_view_pool"]["removals_during_warm_switch"] = 1
+        with self.assertRaisesRegex(ContractFailure, "warm_view_pool"):
+            self.verify(bad_pool)
+
+        # Consecutive duplicate navigation_state_changed flags must be rejected.
+        bad_dup_nav = copy.deepcopy(value)
+        nav_idx = next(
+            i for i, e in enumerate(bad_dup_nav["events"])
+            if e["type"] == "navigation_state_changed" and e["code"] == 1
+        )
+        bad_dup_nav["events"].insert(nav_idx + 1, event("navigation_state_changed", 3, url=URL.removesuffix("/start") + "/next", code=1))
+        with self.assertRaisesRegex(ContractFailure, "consecutive duplicate flags"):
+            self.verify(bad_dup_nav)
 
 
 if __name__ == "__main__":

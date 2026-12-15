@@ -305,6 +305,9 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
     theme_color_verified = False
     omnibar_metadata_verified = False
     page_capture_verified = False
+    capture_resize_verified = False
+    warm_view_pool_verified = False
+    nav_state_dedup_verified = False
     security_info_verified = False
     navigation_stack_verified = False
     v2_api = sdk.get("v2_extended_api")
@@ -387,7 +390,52 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
                 f"page_capture.full_page did not capture beyond viewport height "
                 f"({dims['full_page'][1]} <= {restored['height']})"
             )
+        if capabilities & (1 << 28):
+            if (cap.get("invalid_resize") != 1
+                    or cap.get("invalid_resize_negative") != 1
+                    or cap.get("resized_submit") != 0
+                    or cap.get("legacy_struct_size_submit") != 0):
+                raise ContractFailure(
+                    f"RI_CAP_CAPTURE_RESIZE validation or submission failed: {cap}"
+                )
+            resized = cap.get("resized")
+            if not isinstance(resized, dict) or resized.get("status") != 0:
+                raise ContractFailure(f"page_capture.resized did not succeed: {resized}")
+            rw, rh = _verify_png_payload(resized, "page_capture.resized")
+            if (rw, rh) != (320, 180):
+                raise ContractFailure(
+                    f"page_capture.resized did not match requested 320x180 dimensions ({rw}x{rh})"
+                )
+            legacy = cap.get("legacy")
+            if not isinstance(legacy, dict) or legacy.get("status") != 0:
+                raise ContractFailure(f"page_capture.legacy did not succeed: {legacy}")
+            _verify_png_payload(legacy, "page_capture.legacy")
+            capture_resize_verified = True
         page_capture_verified = True
+    if capabilities & (1 << 28):
+        pool = v2_val.get("warm_view_pool") if isinstance(v2_val, dict) else None
+        expected_pool = {
+            "hide_status": 0,
+            "redundant_hide_status": 0,
+            "still_attached_when_hidden": True,
+            "hidden_after_hide": True,
+            "work_attach_status": 0,
+            "work_hide_status": 0,
+            "work_still_attached_when_hidden": True,
+            "pool_count": 2,
+            "reattach_status": 0,
+            "idempotent_reattach_status": 0,
+            "reattach_same_view": True,
+            "reattach_frontmost": True,
+            "reattach_visible": True,
+            "removals_during_warm_switch": 0,
+            "work_detach_status": 0,
+            "removals_after_detach": 1,
+            "pool_count_after_detach": 1,
+        }
+        if not isinstance(pool, dict) or any(pool.get(k) != v for k, v in expected_pool.items()):
+            raise ContractFailure(f"warm_view_pool idempotent attach/hide/show probe failed: {pool}")
+        warm_view_pool_verified = True
     if capabilities & (1 << 24):
         required_dt_apis = (
             "tab_get_devtools_state",
@@ -647,12 +695,18 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
     expected_states = [("/start", 0), ("/next", 1), ("/start", 2), ("/next", 1)]
     state_cursor = 0
     loading_seen = False
+    last_nav_flags: int | None = None
     for event, kind in zip(events, kinds):
         if kind != "navigation_state_changed" or str(_field(event, "tab")) != primary_tab:
             continue
         flags = _field(event, "code")
         if not isinstance(flags, int) or flags < 0 or flags & ~7:
             raise ContractFailure("navigation state callback reported invalid flags")
+        if (capabilities & (1 << 28)) and last_nav_flags == flags:
+            raise ContractFailure(
+                f"navigation state callbacks emitted consecutive duplicate flags: {flags}"
+            )
+        last_nav_flags = flags
         loading_seen |= bool(flags & 4)
         if state_cursor < len(expected_states):
             path, expected_flags = expected_states[state_cursor]
@@ -660,6 +714,8 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
                 state_cursor += 1
     if state_cursor != len(expected_states) or not loading_seen:
         raise ContractFailure("navigation state callbacks did not report loading and the start/next/back/forward history states")
+    if capabilities & (1 << 28):
+        nav_state_dedup_verified = True
 
     title_events = [e for e, kind in zip(events, kinds)
                     if kind in {"title_changed", "title", "document_title_changed"}]
@@ -721,6 +777,9 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
             "theme_color_verified": theme_color_verified,
             "omnibar_metadata_verified": omnibar_metadata_verified,
             "page_capture_verified": page_capture_verified,
+            "capture_resize_verified": capture_resize_verified,
+            "warm_view_pool_verified": warm_view_pool_verified,
+            "nav_state_dedup_verified": nav_state_dedup_verified,
             "security_info_verified": security_info_verified,
             "navigation_stack_verified": navigation_stack_verified,
             "navigation_state_verified": True}

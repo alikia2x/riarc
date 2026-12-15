@@ -241,7 +241,7 @@ ri_status Info(ri_sdk_info *info) {
 				 RI_CAP_HANG_MONITOR | RI_CAP_PUBLIC_SUFFIX | RI_CAP_DEVTOOLS_PANELS |
 				 RI_CAP_PAGE_CAPTURE | RI_CAP_SECURITY_INFO | RI_CAP_NAVIGATION_STACK |
 				 RI_CAP_DEVTOOLS_HOSTING | RI_CAP_PERMISSION_DISMISS | RI_CAP_THEME_COLOR |
-				 RI_CAP_OMNIBAR_METADATA,
+				 RI_CAP_OMNIBAR_METADATA | RI_CAP_CAPTURE_RESIZE,
 			 "chromium",
 			 version_info::GetVersionNumber().data(),
 			 version_info::GetLastChange().data()};

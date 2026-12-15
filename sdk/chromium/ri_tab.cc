@@ -12,6 +12,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/values.h"
 #include "chrome/browser/favicon/favicon_utils.h"
@@ -58,6 +59,7 @@
 #include "printing/buildflags/buildflags.h"
 #include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
 #include "riarc/sdk/chromium/ri_platform.h"
+#include "skia/ext/image_operations.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "third_party/blink/public/mojom/frame/find_in_page.mojom.h"
 #include "third_party/skia/include/core/SkBitmap.h"
@@ -71,8 +73,11 @@
 #include "url/gurl.h"
 #include "url/url_constants.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <limits>
+#include <memory>
 #include <string_view>
 #include <utility>
 
@@ -124,6 +129,83 @@ bool ThemeColorsEqual(const ri_theme_color &a, const ri_theme_color &b) {
 		   a.background_a == b.background_a;
 }
 
+struct EncodedCaptureResult {
+	ri_status status = RI_FAILED;
+	std::vector<uint8_t> png;
+	int32_t width = 0;
+	int32_t height = 0;
+};
+
+EncodedCaptureResult EncodeBitmapToPNGTask(std::shared_ptr<std::atomic<bool>> cancelled,
+										   SkBitmap bitmap) {
+	if (cancelled->load(std::memory_order_relaxed))
+		return {RI_CANCELLED, {}, 0, 0};
+	if (bitmap.drawsNothing() || bitmap.width() <= 0 || bitmap.height() <= 0)
+		return {RI_FAILED, {}, 0, 0};
+	const int32_t width = bitmap.width();
+	const int32_t height = bitmap.height();
+	auto png = gfx::PNGCodec::EncodeBGRASkBitmap(bitmap, false);
+	if (cancelled->load(std::memory_order_relaxed))
+		return {RI_CANCELLED, {}, 0, 0};
+	if (!png || png->empty())
+		return {RI_FAILED, {}, 0, 0};
+	return {RI_OK, std::move(*png), width, height};
+}
+
+EncodedCaptureResult TransformViewportPNGTask(std::shared_ptr<std::atomic<bool>> cancelled,
+											  std::vector<uint8_t> encoded, bool crop,
+											  gfx::Rect clip_rect, gfx::Size view_size,
+											  double fallback_dsf, int32_t target_width,
+											  int32_t target_height) {
+	if (cancelled->load(std::memory_order_relaxed))
+		return {RI_CANCELLED, {}, 0, 0};
+	SkBitmap bitmap = gfx::PNGCodec::Decode(encoded);
+	if (bitmap.drawsNothing() || bitmap.width() <= 0 || bitmap.height() <= 0)
+		return {RI_FAILED, {}, 0, 0};
+	if (crop) {
+		double scale_x = 1.0;
+		double scale_y = 1.0;
+		if (!view_size.IsEmpty()) {
+			scale_x = static_cast<double>(bitmap.width()) / view_size.width();
+			scale_y = static_cast<double>(bitmap.height()) / view_size.height();
+		} else if (fallback_dsf > 0.0) {
+			scale_x = fallback_dsf;
+			scale_y = fallback_dsf;
+		}
+		gfx::Rect pixel_rect(static_cast<int>(std::lround(clip_rect.x() * scale_x)),
+							 static_cast<int>(std::lround(clip_rect.y() * scale_y)),
+							 static_cast<int>(std::lround(clip_rect.width() * scale_x)),
+							 static_cast<int>(std::lround(clip_rect.height() * scale_y)));
+		pixel_rect.Intersect(gfx::Rect(bitmap.width(), bitmap.height()));
+		if (pixel_rect.IsEmpty())
+			return {RI_INVALID_ARGUMENT, {}, 0, 0};
+		SkBitmap cropped;
+		if (!bitmap.extractSubset(&cropped,
+								  SkIRect::MakeXYWH(pixel_rect.x(), pixel_rect.y(),
+													pixel_rect.width(), pixel_rect.height()))) {
+			return {RI_FAILED, {}, 0, 0};
+		}
+		bitmap = std::move(cropped);
+	}
+	if (target_width > 0 && target_height > 0 &&
+		(bitmap.width() != target_width || bitmap.height() != target_height)) {
+		bitmap = skia::ImageOperations::Resize(bitmap, skia::ImageOperations::RESIZE_GOOD,
+											   target_width, target_height);
+		if (bitmap.drawsNothing())
+			return {RI_FAILED, {}, 0, 0};
+	}
+	if (cancelled->load(std::memory_order_relaxed))
+		return {RI_CANCELLED, {}, 0, 0};
+	const int32_t width = bitmap.width();
+	const int32_t height = bitmap.height();
+	auto png = gfx::PNGCodec::EncodeBGRASkBitmap(bitmap, false);
+	if (cancelled->load(std::memory_order_relaxed))
+		return {RI_CANCELLED, {}, 0, 0};
+	if (!png || png->empty())
+		return {RI_FAILED, {}, 0, 0};
+	return {RI_OK, std::move(*png), width, height};
+}
+
 } // namespace
 
 class TabCaptureOperation final : public content::DevToolsAgentHostClient {
@@ -134,7 +216,10 @@ public:
 		: tab_(std::move(tab)), generation_(generation), request_id_(request_id), options_(options),
 		  callback_(callback), context_(context), capturer_handle_(std::move(capturer_handle)) {}
 
-	~TabCaptureOperation() override { DetachAgentHost(); }
+	~TabCaptureOperation() override {
+		cancelled_->store(true, std::memory_order_relaxed);
+		DetachAgentHost();
+	}
 
 	ri_capture_callback callback() const { return callback_; }
 	void *context() const { return context_; }
@@ -170,6 +255,45 @@ public:
 			return;
 		}
 		if (*id == kCdpIdCaptureScreenshot) {
+			const bool needs_viewport_transform =
+				crop_cdp_viewport_ ||
+				(options_.mode == RI_CAPTURE_VIEWPORT && options_.target_pixel_width > 0 &&
+				 options_.target_pixel_height > 0);
+			if (needs_viewport_transform && !emulation_applied_) {
+				if (!parsed->FindDict("error")) {
+					if (const auto *result = parsed->FindDict("result")) {
+						if (const auto *data_b64 = result->FindString("data")) {
+							if (auto decoded = base::Base64Decode(*data_b64)) {
+								double fallback_dsf = 1.0;
+								if (tab_ && tab_->contents() &&
+									tab_->contents()->GetRenderWidgetHostView()) {
+									const double dsf = tab_->contents()
+														   ->GetRenderWidgetHostView()
+														   ->GetDeviceScaleFactor();
+									if (dsf > 0.0)
+										fallback_dsf = dsf;
+								}
+								DetachAgentHost();
+								capturer_handle_.RunAndReset();
+								base::ThreadPool::PostTaskAndReplyWithResult(
+									FROM_HERE,
+									{base::TaskPriority::USER_VISIBLE,
+									 base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
+									base::BindOnce(&TransformViewportPNGTask, cancelled_,
+												   std::move(*decoded), crop_cdp_viewport_,
+												   viewport_clip_rect_, viewport_view_size_,
+												   fallback_dsf, options_.target_pixel_width,
+												   options_.target_pixel_height),
+									base::BindOnce(&TabCaptureOperation::OnEncodeFinished,
+												   weak_.GetWeakPtr()));
+								return;
+							}
+						}
+					}
+				}
+				PostCompletion(RI_FAILED, {}, 0, 0);
+				return;
+			}
 			ri_status status = RI_FAILED;
 			std::vector<uint8_t> png;
 			int32_t width = 0;
@@ -178,9 +302,7 @@ public:
 				if (const auto *result = parsed->FindDict("result")) {
 					if (const auto *data_b64 = result->FindString("data")) {
 						if (auto decoded = base::Base64Decode(*data_b64)) {
-							if (crop_cdp_viewport_) {
-								status = CropViewportPNG(*decoded, &png, &width, &height);
-							} else if (ParsePNGDimensions(*decoded, &width, &height)) {
+							if (ParsePNGDimensions(*decoded, &width, &height)) {
 								png = std::move(*decoded);
 								status = RI_OK;
 							}
@@ -251,8 +373,12 @@ private:
 			}
 			viewport_clip_rect_ = src_rect;
 		}
+		gfx::Size output_size;
+		if (options_.target_pixel_width > 0 && options_.target_pixel_height > 0) {
+			output_size = gfx::Size(options_.target_pixel_width, options_.target_pixel_height);
+		}
 		view->CopyFromSurface(
-			src_rect, gfx::Size(), base::Seconds(10),
+			src_rect, output_size, base::Seconds(10),
 			base::BindPostTask(content::GetUIThreadTaskRunner({}),
 							   base::BindOnce(&TabCaptureOperation::OnCopyFromSurface,
 											  weak_.GetWeakPtr(), has_clip)));
@@ -262,14 +388,14 @@ private:
 		if (completed_)
 			return;
 		if (result.has_value() && !result->bitmap.drawsNothing()) {
-			const int32_t width = result->bitmap.width();
-			const int32_t height = result->bitmap.height();
-			if (auto png = gfx::PNGCodec::EncodeBGRASkBitmap(result->bitmap, false);
-				png && !png->empty()) {
-				PostCompletion(RI_OK, std::move(*png), width, height);
-				return;
-			}
-			PostCompletion(RI_FAILED, {}, 0, 0);
+			capturer_handle_.RunAndReset();
+			SkBitmap bitmap = result->bitmap;
+			bitmap.setImmutable();
+			base::ThreadPool::PostTaskAndReplyWithResult(
+				FROM_HERE,
+				{base::TaskPriority::USER_VISIBLE, base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
+				base::BindOnce(&EncodeBitmapToPNGTask, cancelled_, std::move(bitmap)),
+				base::BindOnce(&TabCaptureOperation::OnEncodeFinished, weak_.GetWeakPtr()));
 			return;
 		}
 		// Fall back to CDP Page.captureScreenshot (which forces a redraw) when
@@ -279,6 +405,12 @@ private:
 			return;
 		}
 		PostCompletion(RI_FAILED, {}, 0, 0);
+	}
+
+	void OnEncodeFinished(EncodedCaptureResult encoded) {
+		if (completed_)
+			return;
+		PostCompletion(encoded.status, std::move(encoded.png), encoded.width, encoded.height);
 	}
 
 	void StartCdpViewportFallback(content::WebContents *contents, bool has_clip) {
@@ -295,48 +427,9 @@ private:
 		}
 		// Capture the visible viewport without CDP clip (which uses document-origin
 		// CSS coordinates and mismatches scrolled/zoomed view-local DIPs) and crop
-		// the encoded viewport bitmap locally to viewport_clip_rect_.
+		// or resize the encoded viewport bitmap off-thread.
 		crop_cdp_viewport_ = has_clip;
 		SendCaptureScreenshot(/*beyond_viewport=*/false);
-	}
-
-	ri_status CropViewportPNG(const std::vector<uint8_t> &encoded, std::vector<uint8_t> *out_png,
-							  int32_t *out_width, int32_t *out_height) const {
-		SkBitmap full = gfx::PNGCodec::Decode(encoded);
-		if (full.drawsNothing() || full.width() <= 0 || full.height() <= 0)
-			return RI_FAILED;
-		double scale_x = 1.0;
-		double scale_y = 1.0;
-		if (!viewport_view_size_.IsEmpty()) {
-			scale_x = static_cast<double>(full.width()) / viewport_view_size_.width();
-			scale_y = static_cast<double>(full.height()) / viewport_view_size_.height();
-		} else if (tab_ && tab_->contents() && tab_->contents()->GetRenderWidgetHostView()) {
-			const double dsf = tab_->contents()->GetRenderWidgetHostView()->GetDeviceScaleFactor();
-			if (dsf > 0.0) {
-				scale_x = dsf;
-				scale_y = dsf;
-			}
-		}
-		gfx::Rect pixel_rect(static_cast<int>(std::lround(viewport_clip_rect_.x() * scale_x)),
-							 static_cast<int>(std::lround(viewport_clip_rect_.y() * scale_y)),
-							 static_cast<int>(std::lround(viewport_clip_rect_.width() * scale_x)),
-							 static_cast<int>(std::lround(viewport_clip_rect_.height() * scale_y)));
-		pixel_rect.Intersect(gfx::Rect(full.width(), full.height()));
-		if (pixel_rect.IsEmpty())
-			return RI_INVALID_ARGUMENT;
-		SkBitmap cropped;
-		if (!full.extractSubset(&cropped,
-								SkIRect::MakeXYWH(pixel_rect.x(), pixel_rect.y(),
-												  pixel_rect.width(), pixel_rect.height()))) {
-			return RI_FAILED;
-		}
-		auto png = gfx::PNGCodec::EncodeBGRASkBitmap(cropped, false);
-		if (!png || png->empty())
-			return RI_FAILED;
-		*out_width = cropped.width();
-		*out_height = cropped.height();
-		*out_png = std::move(*png);
-		return RI_OK;
 	}
 
 	void StartCdpCapture(content::WebContents *contents) {
@@ -424,6 +517,7 @@ private:
 	std::vector<uint8_t> pending_png_;
 	int32_t pending_width_ = 0;
 	int32_t pending_height_ = 0;
+	std::shared_ptr<std::atomic<bool>> cancelled_ = std::make_shared<std::atomic<bool>>(false);
 	base::WeakPtrFactory<TabCaptureOperation> weak_{this};
 };
 
@@ -635,6 +729,9 @@ void Tab::PublishNavigationState() {
 	const int flags = (controller.CanGoBack() ? RI_NAV_CAN_GO_BACK : 0) |
 					  (controller.CanGoForward() ? RI_NAV_CAN_GO_FORWARD : 0) |
 					  (contents_->IsLoading() ? RI_NAV_IS_LOADING : 0);
+	if (last_nav_state_flags_.has_value() && *last_nav_state_flags_ == flags)
+		return;
+	last_nav_state_flags_ = flags;
 	Event(RI_NAV_STATE_CHANGED, flags);
 }
 
@@ -1285,6 +1382,8 @@ ri_status Visible(ri_handle id, int visible) {
 	auto *tab = Engine::Get().FindTab(id);
 	if (!tab)
 		return RI_INVALID_HANDLE;
+	if (!visible)
+		tab->CancelActiveContextMenu();
 	platform::SetWebContentsViewVisible(tab->contents(), visible != 0);
 	tab->SyncDevToolsToolboxVisibility(visible != 0);
 	return RI_OK;
@@ -1473,27 +1572,51 @@ ri_status TabCapturePage(ri_handle id, uint64_t request_id, const ri_capture_opt
 						 ri_capture_callback callback, void *context) {
 	if (auto status = Engine::UI(); status != RI_OK)
 		return status;
-	if (!options || options->struct_size < sizeof(ri_capture_options) || !callback)
+	constexpr size_t kMinCaptureOptionsSize = offsetof(ri_capture_options, device_scale_factor) +
+											  sizeof(ri_capture_options::device_scale_factor);
+	if (!options || options->struct_size < kMinCaptureOptionsSize || !callback)
 		return RI_INVALID_ARGUMENT;
-	switch (options->mode) {
+	ri_capture_options normalized{};
+	normalized.struct_size = sizeof(normalized);
+	normalized.mode = options->mode;
+	normalized.clip_x = options->clip_x;
+	normalized.clip_y = options->clip_y;
+	normalized.clip_width = options->clip_width;
+	normalized.clip_height = options->clip_height;
+	normalized.portrait_width = options->portrait_width;
+	normalized.portrait_height = options->portrait_height;
+	normalized.device_scale_factor = options->device_scale_factor;
+	constexpr size_t kResizeCaptureOptionsSize = offsetof(ri_capture_options, target_pixel_height) +
+												 sizeof(ri_capture_options::target_pixel_height);
+	if (options->struct_size >= kResizeCaptureOptionsSize) {
+		normalized.target_pixel_width = options->target_pixel_width;
+		normalized.target_pixel_height = options->target_pixel_height;
+	}
+	switch (normalized.mode) {
 	case RI_CAPTURE_VIEWPORT: {
-		if (!std::isfinite(options->clip_x) || !std::isfinite(options->clip_y) ||
-			!std::isfinite(options->clip_width) || !std::isfinite(options->clip_height))
+		if (!std::isfinite(normalized.clip_x) || !std::isfinite(normalized.clip_y) ||
+			!std::isfinite(normalized.clip_width) || !std::isfinite(normalized.clip_height))
 			return RI_INVALID_ARGUMENT;
-		const bool any_clip_size = options->clip_width != 0.0 || options->clip_height != 0.0;
-		if (any_clip_size && (options->clip_width <= 0.0 || options->clip_height <= 0.0 ||
-							  options->clip_x < 0.0 || options->clip_y < 0.0))
+		const bool any_clip_size = normalized.clip_width != 0.0 || normalized.clip_height != 0.0;
+		if (any_clip_size && (normalized.clip_width <= 0.0 || normalized.clip_height <= 0.0 ||
+							  normalized.clip_x < 0.0 || normalized.clip_y < 0.0))
+			return RI_INVALID_ARGUMENT;
+		const bool any_target_size =
+			normalized.target_pixel_width != 0 || normalized.target_pixel_height != 0;
+		if (any_target_size &&
+			(normalized.target_pixel_width <= 0 || normalized.target_pixel_height <= 0 ||
+			 normalized.target_pixel_width > 8192 || normalized.target_pixel_height > 8192))
 			return RI_INVALID_ARGUMENT;
 		break;
 	}
 	case RI_CAPTURE_FULL_PAGE:
 		break;
 	case RI_CAPTURE_PORTRAIT:
-		if (options->portrait_width < 0 || options->portrait_height < 0 ||
-			options->portrait_width > 8192 || options->portrait_height > 8192)
+		if (normalized.portrait_width < 0 || normalized.portrait_height < 0 ||
+			normalized.portrait_width > 8192 || normalized.portrait_height > 8192)
 			return RI_INVALID_ARGUMENT;
-		if (!std::isfinite(options->device_scale_factor) || options->device_scale_factor < 0.0 ||
-			options->device_scale_factor > 8.0)
+		if (!std::isfinite(normalized.device_scale_factor) ||
+			normalized.device_scale_factor < 0.0 || normalized.device_scale_factor > 8.0)
 			return RI_INVALID_ARGUMENT;
 		break;
 	default:
@@ -1502,7 +1625,7 @@ ri_status TabCapturePage(ri_handle id, uint64_t request_id, const ri_capture_opt
 	auto *tab = Engine::Get().FindTab(id);
 	if (!tab)
 		return RI_INVALID_HANDLE;
-	return tab->CapturePage(request_id, *options, callback, context);
+	return tab->CapturePage(request_id, normalized, callback, context);
 }
 
 ri_status TabCancelCapture(ri_handle id, uint64_t request_id) {

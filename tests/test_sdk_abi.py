@@ -35,6 +35,7 @@ _Static_assert(RI_CAP_DEVTOOLS_HOSTING == (1u << 24), "RI_CAP_DEVTOOLS_HOSTING b
 _Static_assert(RI_CAP_PERMISSION_DISMISS == (1u << 25), "RI_CAP_PERMISSION_DISMISS bit");
 _Static_assert(RI_CAP_THEME_COLOR == (1u << 26), "RI_CAP_THEME_COLOR bit");
 _Static_assert(RI_CAP_OMNIBAR_METADATA == (1u << 27), "RI_CAP_OMNIBAR_METADATA bit");
+_Static_assert(RI_CAP_CAPTURE_RESIZE == (1u << 28), "RI_CAP_CAPTURE_RESIZE bit");
 
 /* Event enum stability */
 _Static_assert(RI_DEVTOOLS_ACTIVATE_REQUESTED == RI_DEVTOOLS_STATE_CHANGED + 1,
@@ -94,6 +95,12 @@ _Static_assert(offsetof(ri_omnibar_snapshot, struct_size) > offsetof(ri_omnibar_
                "ri_omnibar_snapshot.struct_size must be appended after done");
 _Static_assert(offsetof(ri_omnibar_snapshot, candidate_struct_size) > offsetof(ri_omnibar_snapshot, struct_size),
                "ri_omnibar_snapshot.candidate_struct_size must follow struct_size");
+_Static_assert(offsetof(ri_capture_options, target_pixel_width) > offsetof(ri_capture_options, device_scale_factor),
+               "ri_capture_options.target_pixel_width must be appended after device_scale_factor");
+_Static_assert(offsetof(ri_capture_options, target_pixel_height) > offsetof(ri_capture_options, target_pixel_width),
+               "ri_capture_options.target_pixel_height must follow target_pixel_width");
+_Static_assert(offsetof(ri_capture_options, device_scale_factor) + sizeof(((ri_capture_options *)0)->device_scale_factor) < sizeof(ri_capture_options),
+               "ri_capture_options legacy prefix size must be smaller than extended struct");
 
 /* Strictly append-only ordering in ri_api_v2 for struct_size backwards compatibility */
 _Static_assert(offsetof(ri_api_v2, tab_devtools_action) > offsetof(ri_api_v2, profile_clear_site_cookies),
@@ -170,7 +177,12 @@ int main(void) {
 	api.profile_delete_data = stub_profile_delete;
 	api.tab_exit_fullscreen = stub_exit_fullscreen;
 	api.tab_get_theme_color = stub_get_theme_color;
-	return api.struct_size > 0 ? 0 : 1;
+	ri_capture_options cap = {0};
+	cap.struct_size = sizeof(cap);
+	cap.mode = RI_CAPTURE_VIEWPORT;
+	cap.target_pixel_width = 320;
+	cap.target_pixel_height = 180;
+	return (api.struct_size > 0 && cap.target_pixel_width == 320 && cap.target_pixel_height == 180) ? 0 : 1;
 }
 """
         cpp_probe = r"""
@@ -184,6 +196,8 @@ static_assert(offsetof(ri_omnibar_candidate, inline_autocompletion) > offsetof(r
 static_assert(offsetof(ri_omnibar_candidate, category) > offsetof(ri_omnibar_candidate, inline_autocompletion));
 static_assert(offsetof(ri_omnibar_snapshot, struct_size) > offsetof(ri_omnibar_snapshot, done));
 static_assert(offsetof(ri_omnibar_snapshot, candidate_struct_size) > offsetof(ri_omnibar_snapshot, struct_size));
+static_assert(offsetof(ri_capture_options, target_pixel_width) > offsetof(ri_capture_options, device_scale_factor));
+static_assert(offsetof(ri_capture_options, target_pixel_height) > offsetof(ri_capture_options, target_pixel_width));
 static_assert(offsetof(ri_api_v2, tab_devtools_action) > offsetof(ri_api_v2, profile_clear_site_cookies));
 static_assert(offsetof(ri_api_v2, tab_capture_page) > offsetof(ri_api_v2, tab_devtools_action));
 static_assert(offsetof(ri_api_v2, tab_get_security_info) > offsetof(ri_api_v2, tab_capture_page));
