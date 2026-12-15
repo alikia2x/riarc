@@ -557,6 +557,7 @@ enum WorkspaceUndoTests {
 
 		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
 		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+		let pinnedTab = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .pinned, kind: .tab, title: "Pinned", anchorURL: "https://pinned.example/", sortOrder: 0)
 		let tab0 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Clear 0", currentURL: "https://c0.example/", sortOrder: 0)
 		let audioTab = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Audio", currentURL: "https://audio.example/", sortOrder: 1)
 		let tab2 = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .today, kind: .tab, title: "Clear 2", currentURL: "https://c2.example/", sortOrder: 2)
@@ -569,7 +570,7 @@ enum WorkspaceUndoTests {
 			try seedStore.applyImport(
 				profiles: [profile],
 				spaces: [space],
-				items: [tab0, audioTab, tab2],
+				items: [pinnedTab, tab0, audioTab, tab2],
 				setActiveSpaceID: space.id
 			)
 			seedStore.close()
@@ -587,6 +588,19 @@ enum WorkspaceUndoTests {
 				coordinator.activateItem(tab0.id)
 				let tab0Handle = coordinator.liveHandle(for: tab0.id)!
 
+				// 1. Active Today tab (tab0) stays open; Clear archives only unselected tab2 and Undo restores it.
+				let clearedUnselected = coordinator.clearTodayTabs(in: space.id)
+				precondition(clearedUnselected.map(\.title) == ["Clear 2"])
+				precondition(!UndoMockSDK.closedTabs.contains(tab0Handle))
+				precondition(coordinator.undoStack.undoActionName == "Clear Today Tabs")
+				precondition(coordinator.undoWorkspaceAction())
+				let restoredAfterUnselected = coordinator.snapshot.items
+					.filter { $0.spaceID == space.id && $0.section == .today }
+					.sorted { $0.sortOrder < $1.sortOrder }
+				precondition(restoredAfterUnselected.map(\.id) == [tab0.id, audioTab.id, tab2.id])
+
+				// 2. Switching to Pinned tab clears all non-exempt Today tabs (tab0 & tab2) around audioTab, and Undo/Redo restores/re-archives both.
+				coordinator.activateItem(pinnedTab.id)
 				let cleared = coordinator.clearTodayTabs(in: space.id)
 				precondition(cleared.count == 2)
 				precondition(UndoMockSDK.closedTabs.contains(tab0Handle))

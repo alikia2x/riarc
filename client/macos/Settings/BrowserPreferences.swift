@@ -36,13 +36,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Equatable {
 	}
 
 	var preferredContentSize: NSSize {
-		switch self {
-		case .general: return NSSize(width: 680, height: 290)
-		case .profiles: return NSSize(width: 720, height: 500)
-		case .links: return NSSize(width: 680, height: 470)
-		case .shortcuts: return NSSize(width: 720, height: 560)
-		case .advanced: return NSSize(width: 680, height: 320)
-		}
+		SettingsWindowController.fixedContentSize
 	}
 }
 

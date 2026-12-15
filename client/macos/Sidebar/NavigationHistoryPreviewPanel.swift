@@ -822,7 +822,7 @@ final class NavigationHistoryButtonNSView: NSView {
 		iconView.imageScaling = .scaleNone
 		iconView.setAccessibilityElement(false)
 		if let symbol = NSImage(systemSymbolName: direction.symbolName, accessibilityDescription: direction.accessibilityTitle) {
-			let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
+			let config = NSImage.SymbolConfiguration(pointSize: SidebarHeaderView.toolbarNavSymbolSize, weight: .semibold)
 			let configured = symbol.withSymbolConfiguration(config) ?? symbol
 			configured.isTemplate = true
 			iconView.image = configured

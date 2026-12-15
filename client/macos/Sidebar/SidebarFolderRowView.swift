@@ -77,8 +77,8 @@ struct SidebarFolderRowView: View {
 			if isRenaming {
 				TextField("Folder Name", text: $draftTitle)
 					.textFieldStyle(.plain)
-					.font(.system(size: 13, weight: .medium))
-					.foregroundColor(Color(nsColor: colors.text))
+					.font(.system(size: SidebarAppearance.tabTitleFontSize, weight: .medium))
+					.foregroundColor(Color(nsColor: colors.tabTitleText))
 					.sidebarSurfaceColorScheme(isDark: colors.isDark)
 					.focused($renameFocused)
 					.onSubmit { commitRename() }
@@ -90,8 +90,8 @@ struct SidebarFolderRowView: View {
 					}
 			} else {
 				Text(displayTitle)
-					.font(.system(size: 13, weight: .medium))
-					.foregroundColor(Color(nsColor: colors.text))
+					.font(.system(size: SidebarAppearance.tabTitleFontSize, weight: .medium))
+					.foregroundColor(Color(nsColor: colors.tabTitleText))
 					.lineLimit(1)
 					.truncationMode(.tail)
 			}

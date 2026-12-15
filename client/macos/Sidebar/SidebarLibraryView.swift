@@ -2,7 +2,9 @@ import AppKit
 import SwiftUI
 
 struct SidebarLibraryView: View {
-	static let railWidth: CGFloat = 82
+	static let railWidth: CGFloat = 112
+	static let railItemHeight: CGFloat = 78
+	static let railHorizontalPadding: CGFloat = 8
 	static let trafficLightTopClearance: CGFloat = 44
 
 	@ObservedObject var model: SidebarViewModel
@@ -56,7 +58,7 @@ struct SidebarLibraryView: View {
 					}
 				}
 			}
-			.padding(.horizontal, 6)
+			.padding(.horizontal, Self.railHorizontalPadding)
 
 			Spacer(minLength: 12)
 
@@ -126,16 +128,16 @@ private struct LibraryRailItemButton: View {
 
 	var body: some View {
 		Button(action: action) {
-			VStack(spacing: 6) {
+			VStack(spacing: 7) {
 				Image(systemName: tab.symbol)
-					.font(.system(size: 18, weight: selected ? .medium : .regular))
+					.font(.system(size: 20, weight: selected ? .semibold : .medium))
 					.foregroundColor(
 						Color(nsColor: selected ? colors.text : (hovered ? colors.text : colors.secondaryText))
 					)
-					.frame(width: 26, height: 24)
+					.frame(width: 28, height: 26)
 
 				Text(tab.title)
-					.font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+					.font(.system(size: 11.5, weight: selected ? .semibold : .medium))
 					.foregroundColor(
 						Color(nsColor: selected ? colors.text : (hovered ? colors.text : colors.secondaryText))
 					)
@@ -144,13 +146,13 @@ private struct LibraryRailItemButton: View {
 					.fixedSize(horizontal: false, vertical: true)
 			}
 			.frame(maxWidth: .infinity)
-			.padding(.vertical, 11)
-			.padding(.horizontal, 4)
+			.frame(height: SidebarLibraryView.railItemHeight)
+			.padding(.horizontal, 6)
 			.background(
-				RoundedRectangle(cornerRadius: 11, style: .continuous)
+				RoundedRectangle(cornerRadius: 12, style: .continuous)
 					.fill(selected ? Color(nsColor: colors.selected) : (hovered ? Color(nsColor: colors.hover) : .clear))
 			)
-			.contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+			.contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 		}
 		.buttonStyle(.plain)
 		.focusable(false)

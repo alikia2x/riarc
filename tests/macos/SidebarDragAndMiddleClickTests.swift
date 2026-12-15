@@ -2114,7 +2114,7 @@ enum SidebarDragAndMiddleClickTests {
 			preconditionFailure("collapsed Space header pin drop must resolve Space header anchor")
 		}
 		if case .absorbIntoAnchor = resolvedSpaceHeaderCollapsed.mode {
-			precondition(abs(resolvedSpaceHeaderCollapsed.frameInScreen.height - 30) <= 1.5)
+			precondition(abs(resolvedSpaceHeaderCollapsed.frameInScreen.height - SidebarSpaceHeaderView.rowHeight) <= 1.5)
 		} else {
 			preconditionFailure("collapsed Space header pin drop must absorb into Space header")
 		}

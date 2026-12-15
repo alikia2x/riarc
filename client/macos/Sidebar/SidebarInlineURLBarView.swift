@@ -6,7 +6,17 @@ final class SidebarInlineURLBarView: NSView {
 	var onPresentationChanged: ((Bool) -> Void)?
 	var onOutsideMouseDown: ((NSPoint) -> Void)?
 	static let panelRadius: CGFloat = 12
+	static let panelBorderWidth: CGFloat = 1
 	static let preferredWidth: CGFloat = 510
+	static let inputRowHeight: CGFloat = 44
+	static let suggestionRowHeight: CGFloat = 42
+	static let suggestionRowOuterHeight: CGFloat = 44
+	static let listHorizontalPadding: CGFloat = 8
+	static let listTopPadding: CGFloat = 2
+	static let listBottomPadding: CGFloat = 8
+	static let inputLeadingPadding: CGFloat = 22
+	static let inputTrailingPadding: CGFloat = 16
+	static let inputIconSize: CGFloat = 16
 	let model: CommandBarViewModel
 	private let content: NSHostingView<SidebarInlineURLBarContent>
 	private let panel = NSView()
@@ -41,7 +51,7 @@ final class SidebarInlineURLBarView: NSView {
 		panelContent.layer?.masksToBounds = true
 		panelContent.layer?.cornerRadius = Self.panelRadius
 		panelContent.layer?.cornerCurve = .continuous
-		panelContent.layer?.borderWidth = 0.5
+		panelContent.layer?.borderWidth = Self.panelBorderWidth
 		panel.addSubview(panelContent)
 
 		if #available(macOS 13.0, *) { content.sizingOptions = [] }
@@ -120,7 +130,9 @@ final class SidebarInlineURLBarView: NSView {
 			content.appearance = targetAppearance
 		}
 		panelContent.layer?.backgroundColor = colors.inlineURLSurface.cgColor
-		panelContent.layer?.borderColor = colors.popoverBorder.cgColor
+		panelContent.layer?.borderColor = (isDark
+			? NSColor(white: 1.0, alpha: 0.16)
+			: NSColor(white: 0.0, alpha: 0.14)).cgColor
 		panel.layer?.shadowColor = NSColor.black.cgColor
 		panel.layer?.shadowOpacity = colors.commandShadowOpacity
 		panel.layer?.shadowRadius = 24
@@ -129,8 +141,10 @@ final class SidebarInlineURLBarView: NSView {
 
 	private func computedListHeight(for size: NSSize) -> CGFloat {
 		let anchorTopY = min(size.height - 12, anchorRect?.maxY ?? max(48, size.height - 48))
-		let inputHeight: CGFloat = 44
-		return min(CGFloat(model.snapshot.suggestions.count) * 42, max(0, anchorTopY - inputHeight - 16))
+		return min(
+			CGFloat(model.snapshot.suggestions.count) * Self.suggestionRowOuterHeight,
+			max(0, anchorTopY - Self.inputRowHeight - 16)
+		)
 	}
 
 	private func syncListHeight() {
@@ -150,12 +164,11 @@ final class SidebarInlineURLBarView: NSView {
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
 		defer { CATransaction.commit() }
-		let anchorX = max(8, (anchorRect?.minX ?? 16) - 6)
+		let anchorX = max(8, anchorRect?.minX ?? 8)
 		let anchorTopY = min(bounds.height - 12, anchorRect?.maxY ?? max(48, bounds.height - 48))
 		let width = min(Self.preferredWidth, max(240, bounds.width - anchorX - 16))
-		let inputHeight: CGFloat = 44
 		let listHeight = computedListHeight(for: bounds.size)
-		let height = inputHeight + (model.snapshot.suggestions.isEmpty ? 0 : listHeight + 10)
+		let height = Self.inputRowHeight + (model.snapshot.suggestions.isEmpty ? 0 : listHeight + Self.listTopPadding + Self.listBottomPadding)
 		panelFrame = NSRect(x: anchorX, y: max(12, anchorTopY - height), width: width, height: height)
 		panel.frame = panelFrame
 		panelContent.frame = panel.bounds
@@ -275,23 +288,28 @@ private struct SidebarInlineURLBarContent: View {
 
 	var body: some View {
 		VStack(spacing: 0) {
-			HStack(spacing: 8) {
+			HStack(spacing: 11) {
 				Group {
 					if let favicon = model.favicon {
-						Image(nsImage: favicon).resizable().scaledToFit()
+						Image(nsImage: favicon)
+							.renderingMode(.original)
+							.resizable()
+							.interpolation(.high)
+							.scaledToFit()
+							.clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
 					} else {
 						Image(systemName: model.text.isEmpty ? "magnifyingglass" : "globe")
-							.font(.system(size: 13.5, weight: .regular))
+							.font(.system(size: 14, weight: .regular))
 							.foregroundColor(Color(nsColor: colors.secondaryText))
 					}
 				}
-				.frame(width: 16, height: 16)
+				.frame(width: SidebarInlineURLBarView.inputIconSize, height: SidebarInlineURLBarView.inputIconSize)
 				.accessibilityHidden(true)
 
 				CommandBarInputField(
 					text: $model.text,
 					placeholder: "Search or Enter URL...",
-					font: .systemFont(ofSize: 13.5, weight: .medium),
+					font: .systemFont(ofSize: 14.5, weight: .medium),
 					textColor: colors.commandText,
 					selectionFillColor: model.selectionFillColor,
 					selectionTextColor: model.selectionTextColor,
@@ -303,23 +321,25 @@ private struct SidebarInlineURLBarContent: View {
 					onCancel: { model.onDismiss?() },
 					onFieldReady: { field in model.onFieldReady?(field) }
 				)
-				.frame(minHeight: 20, maxHeight: 22)
+				.frame(minHeight: 20, maxHeight: 24)
 			}
-			.padding(.horizontal, 16)
-			.frame(height: 44)
+			.padding(.leading, SidebarInlineURLBarView.inputLeadingPadding)
+			.padding(.trailing, SidebarInlineURLBarView.inputTrailingPadding)
+			.frame(height: SidebarInlineURLBarView.inputRowHeight)
 
 			if !model.snapshot.suggestions.isEmpty {
 				ScrollViewReader { proxy in
-					ScrollView(.vertical) {
+					ScrollView(.vertical, showsIndicators: false) {
 						VStack(spacing: 0) {
 							ForEach(Array(model.snapshot.suggestions.enumerated()), id: \.offset) { index, suggestion in
 								CommandBarSuggestionRow(
 									model: model,
 									suggestion: suggestion,
 									index: index,
-									rowHeight: 40,
-									outerHeight: 42,
-									cornerRadius: 8,
+									rowHeight: SidebarInlineURLBarView.suggestionRowHeight,
+									outerHeight: SidebarInlineURLBarView.suggestionRowOuterHeight,
+									cornerRadius: 9,
+									rowHorizontalPadding: 9,
 									showsWhiteIconBackingOnFavicon: true,
 									showsSwitchToTabBadge: false,
 									detailOverride: SidebarInlineURLBarView.disambiguatedDetail(
@@ -336,9 +356,9 @@ private struct SidebarInlineURLBarContent: View {
 					.onValueChange(of: model.snapshot.revision) { _ in proxy.scrollTo(model.snapshot.selected) }
 				}
 				.frame(height: model.listHeight)
-				.padding(.horizontal, 8)
-				.padding(.top, 2)
-				.padding(.bottom, 8)
+				.padding(.horizontal, SidebarInlineURLBarView.listHorizontalPadding)
+				.padding(.top, SidebarInlineURLBarView.listTopPadding)
+				.padding(.bottom, SidebarInlineURLBarView.listBottomPadding)
 			}
 		}
 		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

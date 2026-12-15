@@ -769,8 +769,13 @@ final class WorkspaceSessionState {
 		}
 
 		let isInSplitView = activeSplitGroup.map { splitMembers(for: $0.id).count >= 2 } ?? false
+		var selectedIDs = Set(activeSplitItems.map(\.id))
+		if let currentItemID {
+			selectedIDs.insert(currentItemID)
+		}
 		return SidebarSnapshot(
 			activeItemID: currentItemID,
+			activeSelectedItemIDs: selectedIDs,
 			hasActiveLiveTab: activeHandle != nil,
 			isActiveTabDevToolsOpen: activeHandle != nil && isActiveTabDevToolsOpen,
 			isActiveTabInSplitView: isInSplitView,

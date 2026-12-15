@@ -11,9 +11,9 @@ protocol SidebarLayoutDelegate: AnyObject {
 
 final class SidebarContainerView: NSView, NSDraggingSource {
 	static let trafficLightHostOriginX: CGFloat = 14
-	static let trafficLightHostTopInset: CGFloat = 10
+	static let trafficLightHostTopInset: CGFloat = SidebarHeaderView.topPadding
 	static let trafficLightHostWidth: CGFloat = 60
-	static let trafficLightHostHeight: CGFloat = 24
+	static let trafficLightHostHeight: CGFloat = SidebarHeaderView.toolbarRowHeight
 	static let dragStartThreshold: CGFloat = 4.0
 	static let floatingSurfaceCornerRadius: CGFloat = 12
 
@@ -616,7 +616,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			) + SidebarFavoritesGridView.bottomPadding
 		}
 		let spaceHeaderOriginY = favoritesOriginY + favoritesHeight
-		let spaceHeaderHeight: CGFloat = snapshot.activeSpace != nil ? 30 : 0
+		let spaceHeaderHeight: CGFloat = snapshot.activeSpace != nil ? SidebarSpaceHeaderView.rowHeight : 0
 		let outerPad = SidebarAppearance.outerHorizontalPadding
 		let spaceHeaderFrame: CGRect? = snapshot.activeSpace != nil
 			? CGRect(x: outerPad, y: spaceHeaderOriginY, width: max(1, clampedWidth - outerPad * 2), height: spaceHeaderHeight)

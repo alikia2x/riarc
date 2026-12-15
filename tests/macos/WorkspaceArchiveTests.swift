@@ -518,33 +518,55 @@ enum WorkspaceArchiveTests {
 				let clearableLiveHandle = coordinator.liveHandle(for: clearableLive.id)!
 
 				coordinator.activateItem(audioToday.id)
-				let audioHandle = coordinator.liveHandle(for: audioToday.id)!
+				precondition(coordinator.liveHandle(for: audioToday.id) != nil)
 				coordinator.setTabExemption(TabExemptionFlags(isPlayingAudio: true), for: audioToday.id)
 
 				coordinator.activateItem(activeToday.id)
 				let activeTodayHandle = coordinator.liveHandle(for: activeToday.id)!
 
+				// When a Today tab is active/selected, Clear archives only unselected clearable Today tabs
+				// while keeping the active Today tab and exempt audio Today tab open.
+				precondition(coordinator.canPerform(.clearTodayTabs))
 				let cleared = coordinator.clearTodayTabs(in: space1.id)
-				precondition(Set(cleared.map(\.title)) == ["Active Today", "Clearable Live", "Clearable Dormant"])
+				precondition(Set(cleared.map(\.title)) == ["Clearable Live", "Clearable Dormant"],
+				             "clearing while a Today tab is active must archive only unselected clearable Today tabs")
 				precondition(cleared.allSatisfy { $0.reason == .cleared })
-				precondition(ArchiveMockSDK.closedTabs.contains(activeTodayHandle))
+				precondition(!ArchiveMockSDK.closedTabs.contains(activeTodayHandle),
+				             "active Today tab must remain open during Clear unselected Today tabs")
 				precondition(ArchiveMockSDK.closedTabs.contains(clearableLiveHandle))
-				precondition(coordinator.activeItem?.id == audioToday.id, "clearing active Today tab must select next remaining live tab")
-				precondition(ArchiveMockSDK.attachedHandle == audioHandle)
+				precondition(coordinator.activeItem?.id == activeToday.id && ArchiveMockSDK.attachedHandle == activeTodayHandle)
+				precondition(!coordinator.canPerform(.clearTodayTabs),
+				             "Clear must become disabled once only active and protected Today tabs remain")
 
 				let surviving = Set(coordinator.snapshot.items.map(\.id))
 				precondition(surviving.contains(fav.id) && surviving.contains(pinned.id))
-				precondition(surviving.contains(audioToday.id))
-				precondition(!surviving.contains(activeToday.id) && !surviving.contains(clearableLive.id) && !surviving.contains(clearableDormant.id))
+				precondition(surviving.contains(activeToday.id) && surviving.contains(audioToday.id))
+				precondition(!surviving.contains(clearableLive.id) && !surviving.contains(clearableDormant.id))
 
-				// Clearing space 2 (where space2Clearable is activeItemID and currently attached, with no other live tabs) closes it, detaches stage, and clears activeItemID.
+				// Switching to a Pinned tab makes all non-exempt Today tabs clearable ("Clear Today tabs").
+				coordinator.activateItem(pinned.id)
+				precondition(coordinator.canPerform(.clearTodayTabs))
+				let clearedAfterPin = coordinator.clearTodayTabs(in: space1.id)
+				precondition(clearedAfterPin.map(\.title) == ["Active Today"])
+				precondition(ArchiveMockSDK.closedTabs.contains(activeTodayHandle))
+				precondition(coordinator.snapshot.items.contains(where: { $0.id == audioToday.id }))
+				precondition(!coordinator.snapshot.items.contains(where: { $0.id == activeToday.id }))
+
+				// In space 2 where space2Clearable is the sole active Today tab, Clear is a safe no-op.
 				coordinator.switchToSpace(space2.id)
 				precondition(ArchiveMockSDK.attachedHandle == s2Handle)
-				let clearedS2 = coordinator.clearTodayTabs(in: space2.id)
-				precondition(clearedS2.count == 1 && clearedS2[0].title == "S2 Tab")
+				precondition(!coordinator.canPerform(.clearTodayTabs),
+				             "sole active Today tab must disable Shift+Cmd+K Clear")
+				let clearedS2WhileActive = coordinator.clearTodayTabs(in: space2.id)
+				precondition(clearedS2WhileActive.isEmpty && !ArchiveMockSDK.closedTabs.contains(s2Handle))
+				precondition(ArchiveMockSDK.attachedHandle == s2Handle && coordinator.activeSpace?.activeItemID == space2Clearable.id)
+
+				// Clearing inactive space 2 from space 1 archives space 2's Today tab cleanly.
+				coordinator.switchToSpace(space1.id)
+				let clearedInactiveS2 = coordinator.clearTodayTabs(in: space2.id)
+				precondition(clearedInactiveS2.count == 1 && clearedInactiveS2[0].title == "S2 Tab")
 				precondition(ArchiveMockSDK.closedTabs.contains(s2Handle))
-				precondition(ArchiveMockSDK.attachedHandle == nil)
-				precondition(coordinator.activeSpace?.activeItemID == nil)
+				precondition(coordinator.snapshot.spaces.first(where: { $0.id == space2.id })?.activeItemID == nil)
 			}
 		} catch {
 			preconditionFailure("testClearTodayTabs failed: \(error)")

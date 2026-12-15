@@ -266,10 +266,12 @@ struct SidebarIconButton: View {
 	let foreground: NSColor
 	let hoverFill: NSColor
 	var symbolSize: CGFloat = 14
+	var symbolWeight: Font.Weight = .medium
 	var buttonSize: CGFloat = 24
 	var cornerRadius: CGFloat = 6
 	var enabled = true
 	var arcTooltip: ArcTooltipContent? = nil
+	var tooltipPlacement: ArcTooltipPlacement = .below
 	var onHoverChanged: ((Bool) -> Void)? = nil
 	let action: () -> Void
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -284,7 +286,7 @@ struct SidebarIconButton: View {
 		let pillShape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 		let button = Button(action: action) {
 			Image(systemName: symbol)
-				.font(.system(size: symbolSize, weight: .regular))
+				.font(.system(size: symbolSize, weight: symbolWeight))
 				.foregroundColor(Color(nsColor: foreground))
 				.opacity(enabled ? 1 : 0.35)
 				.frame(width: buttonSize, height: buttonSize)
@@ -306,7 +308,7 @@ struct SidebarIconButton: View {
 
 		if let arcTooltip {
 			button
-				.arcPillTooltip(arcTooltip, isHovered: hovered, enabled: enabled)
+				.arcPillTooltip(arcTooltip, isHovered: hovered, enabled: enabled, placement: tooltipPlacement)
 		} else {
 			button
 				.help(label)

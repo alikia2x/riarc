@@ -12,6 +12,10 @@ struct BrowserColors {
 	let isDark: Bool
 
 	var text: NSColor { ink(dark: 0.92, light: 0.88) }
+	var tabTitleText: NSColor { ink(dark: 0.84, light: 0.84) }
+	var urlBarText: NSColor { ink(dark: 0.64, light: 0.64) }
+	var spaceHeaderText: NSColor { ink(dark: 0.45, light: 0.52) }
+	var clearButtonText: NSColor { ink(dark: 0.30, light: 0.38) }
 	var secondaryText: NSColor { ink(dark: 0.66, light: 0.58) }
 	var mutedText: NSColor { ink(dark: 0.50, light: 0.48) }
 	var placeholder: NSColor { ink(dark: 0.52, light: 0.48) }
@@ -30,7 +34,11 @@ struct BrowserColors {
 			? NSColor(srgbRed: 0.118, green: 0.118, blue: 0.125, alpha: 0.985)
 			: NSColor(srgbRed: 0.988, green: 0.988, blue: 0.988, alpha: 0.985)
 	}
-	var commandSelection: NSColor { gray(dark: 0.17, light: 0.86, alpha: 0.72) }
+	var commandSelection: NSColor {
+		isDark
+			? NSColor(srgbRed: 0.24, green: 0.24, blue: 0.26, alpha: 0.94)
+			: NSColor(srgbRed: 0.86, green: 0.86, blue: 0.88, alpha: 0.94)
+	}
 	var commandBorder: NSColor { gray(dark: 0.32, light: 0.73, alpha: 0.9) }
 	var commandText: NSColor { gray(dark: 0.94, light: 0.10) }
 	var hover: NSColor { overlay(dark: 0.09, light: 0.055) }
@@ -45,6 +53,7 @@ struct BrowserColors {
 	}
 	var popoverBorder: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.13) : NSColor(white: 0.0, alpha: 0.10) }
 	var stageBorder: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.08) : NSColor(white: 0.0, alpha: 0.08) }
+	var windowBorder: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.14) : NSColor(white: 0.0, alpha: 0.12) }
 	var stageShadowOpacity: Float { isDark ? 0.28 : 0.10 }
 	var activeTabFill: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.18) : NSColor(white: 1.0, alpha: 0.95) }
 	var activeTabHoverFill: NSColor { isDark ? NSColor(white: 1.0, alpha: 0.22) : NSColor(white: 1.0, alpha: 0.99) }
@@ -70,28 +79,87 @@ struct BrowserColors {
 	}
 
 	func commandSelectionColor(for theme: SpaceTheme) -> NSColor {
-		guard theme.style != .default, let primary = theme.colors.first else {
+		let clampedIntensity = min(1.0, max(0.0, theme.intensityFactor))
+		guard theme.style != .default,
+		      clampedIntensity > 0.01,
+		      let rep = BrowserAppearance.representativeThemeRGB(for: theme) else {
 			return commandSelection
 		}
-		let base: CGFloat = isDark ? 0.18 : 0.88
-		let weight: CGFloat = isDark ? 0.62 : 0.42
-		let r = min(1, max(0, CGFloat(primary.red) * weight + base * (1 - weight)))
-		let g = min(1, max(0, CGFloat(primary.green) * weight + base * (1 - weight)))
-		let b = min(1, max(0, CGFloat(primary.blue) * weight + base * (1 - weight)))
-		return NSColor(srgbRed: r, green: g, blue: b, alpha: isDark ? 0.86 : 0.78)
+		let hsl = BrowserAppearance.rgbToHSL(r: rep.r, g: rep.g, b: rep.b)
+		let isChromatic = hsl.saturation >= 0.04
+		if isDark {
+			let targetSat = isChromatic
+				? min(0.36, max(0.16, hsl.saturation * 0.52)) * clampedIntensity
+				: 0.0
+			var targetLightness = 0.36 + 0.06 * min(1.0, max(0.0, hsl.lightness))
+			var candidate = BrowserAppearance.hslToNSColor(
+				hue: hsl.hue,
+				saturation: targetSat,
+				lightness: targetLightness,
+				alpha: 0.94
+			)
+			for _ in 0..<4 {
+				let srgb = candidate.usingColorSpace(.sRGB) ?? candidate
+				let lum = BrowserAppearance.relativeLuminance(
+					r: Double(srgb.redComponent),
+					g: Double(srgb.greenComponent),
+					b: Double(srgb.blueComponent)
+				)
+				guard lum > 0.165 else { break }
+				targetLightness = max(0.30, targetLightness - (lum - 0.155) * 0.70)
+				candidate = BrowserAppearance.hslToNSColor(
+					hue: hsl.hue,
+					saturation: targetSat,
+					lightness: targetLightness,
+					alpha: 0.94
+				)
+			}
+			return candidate
+		}
+		let targetSat = isChromatic
+			? min(0.48, max(0.24, hsl.saturation * 0.60)) * clampedIntensity
+			: 0.0
+		var targetLightness = 0.48 - 0.04 * min(1.0, max(0.0, hsl.lightness))
+		var candidate = BrowserAppearance.hslToNSColor(
+			hue: hsl.hue,
+			saturation: targetSat,
+			lightness: targetLightness,
+			alpha: 0.94
+		)
+		for _ in 0..<4 {
+			let srgb = candidate.usingColorSpace(.sRGB) ?? candidate
+			let lum = BrowserAppearance.relativeLuminance(
+				r: Double(srgb.redComponent),
+				g: Double(srgb.greenComponent),
+				b: Double(srgb.blueComponent)
+			)
+			guard lum > 0.165 else { break }
+			targetLightness = max(0.30, targetLightness - (lum - 0.155) * 0.70)
+			candidate = BrowserAppearance.hslToNSColor(
+				hue: hsl.hue,
+				saturation: targetSat,
+				lightness: targetLightness,
+				alpha: 0.94
+			)
+		}
+		return candidate
 	}
 
 	func commandSelectionTextColor(for theme: SpaceTheme) -> NSColor {
-		guard theme.style != .default, let primary = theme.colors.first else {
-			return commandText
+		let clampedIntensity = min(1.0, max(0.0, theme.intensityFactor))
+		guard theme.style != .default,
+		      clampedIntensity > 0.01,
+		      BrowserAppearance.representativeThemeRGB(for: theme) != nil else {
+			return isDark ? NSColor(white: 0.96, alpha: 1.0) : NSColor(white: 0.10, alpha: 1.0)
 		}
-		let base: CGFloat = isDark ? 0.18 : 0.88
-		let weight: CGFloat = isDark ? 0.62 : 0.42
-		let r = min(1, max(0, CGFloat(primary.red) * weight + base * (1 - weight)))
-		let g = min(1, max(0, CGFloat(primary.green) * weight + base * (1 - weight)))
-		let b = min(1, max(0, CGFloat(primary.blue) * weight + base * (1 - weight)))
-		let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
-		return luminance < 0.56 ? NSColor(white: 0.98, alpha: 1.0) : NSColor(white: 0.10, alpha: 1.0)
+		let fill = commandSelectionColor(for: theme)
+		let srgb = fill.usingColorSpace(.sRGB) ?? fill
+		let lum = BrowserAppearance.relativeLuminance(
+			r: Double(srgb.redComponent),
+			g: Double(srgb.greenComponent),
+			b: Double(srgb.blueComponent)
+		)
+		return lum < 0.34 ? NSColor(white: 0.98, alpha: 1.0) : NSColor(white: 0.10, alpha: 1.0)
 	}
 
 	private func gray(dark: CGFloat, light: CGFloat, alpha: CGFloat = 1) -> NSColor {
@@ -423,6 +491,11 @@ enum BrowserAppearance {
 		return NSColor(white: usesLightInk ? 1.0 : 0.0, alpha: usesLightInk ? 0.10 : 0.08)
 	}
 
+	static func windowBorderColor(for theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> NSColor {
+		let usesLightInk = usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
+		return BrowserColors(isDark: usesLightInk).windowBorder
+	}
+
 	static func emptyStageBackdropColors(
 		for theme: SpaceTheme,
 		effectiveAppearance: NSAppearance? = nil
@@ -607,13 +680,13 @@ enum BrowserAppearance {
 					isDark: true,
 					background: bg,
 					border: NSColor.white.withAlphaComponent(0.15),
-					titleText: NSColor.white.withAlphaComponent(0.95),
-					subtitleText: NSColor.white.withAlphaComponent(0.62),
-					keycapTop: hslToNSColor(hue: hsl.hue, saturation: keySat, lightness: 0.92, alpha: 1.0),
-					keycapBottom: hslToNSColor(hue: hsl.hue, saturation: keySat, lightness: 0.84, alpha: 1.0),
-					keycapBorder: NSColor.black.withAlphaComponent(0.32),
+					titleText: NSColor.white.withAlphaComponent(0.96),
+					subtitleText: NSColor.white.withAlphaComponent(0.64),
+					keycapTop: hslToNSColor(hue: hsl.hue, saturation: keySat, lightness: 0.94, alpha: 1.0),
+					keycapBottom: hslToNSColor(hue: hsl.hue, saturation: keySat, lightness: 0.87, alpha: 1.0),
+					keycapBorder: NSColor.black.withAlphaComponent(0.35),
 					keycapText: isChromatic
-						? hslToNSColor(hue: hsl.hue, saturation: keyTextSat, lightness: 0.14, alpha: 1.0)
+						? hslToNSColor(hue: hsl.hue, saturation: keyTextSat, lightness: 0.12, alpha: 1.0)
 						: NSColor(white: 0.10, alpha: 1.0),
 					shadowOpacity: 0.38
 				)
@@ -629,9 +702,9 @@ enum BrowserAppearance {
 				border: NSColor.black.withAlphaComponent(0.12),
 				titleText: NSColor(white: 0.09, alpha: 0.96),
 				subtitleText: NSColor(white: 0.28, alpha: 0.90),
-				keycapTop: hslToNSColor(hue: hsl.hue, saturation: keySat, lightness: 0.89, alpha: 1.0),
-				keycapBottom: hslToNSColor(hue: hsl.hue, saturation: keySat, lightness: 0.80, alpha: 1.0),
-				keycapBorder: NSColor.black.withAlphaComponent(0.36),
+				keycapTop: hslToNSColor(hue: hsl.hue, saturation: keySat, lightness: 0.98, alpha: 1.0),
+				keycapBottom: hslToNSColor(hue: hsl.hue, saturation: keySat, lightness: 0.90, alpha: 1.0),
+				keycapBorder: NSColor.black.withAlphaComponent(0.28),
 				keycapText: NSColor(white: 0.10, alpha: 1.0),
 				shadowOpacity: 0.22
 			)
@@ -642,10 +715,10 @@ enum BrowserAppearance {
 				isDark: true,
 				background: NSColor(srgbRed: 0.14, green: 0.14, blue: 0.16, alpha: 0.97),
 				border: NSColor.white.withAlphaComponent(0.15),
-				titleText: NSColor.white.withAlphaComponent(0.95),
-				subtitleText: NSColor.white.withAlphaComponent(0.62),
-				keycapTop: NSColor(srgbRed: 0.89, green: 0.89, blue: 0.91, alpha: 1.0),
-				keycapBottom: NSColor(srgbRed: 0.80, green: 0.80, blue: 0.83, alpha: 1.0),
+				titleText: NSColor.white.withAlphaComponent(0.96),
+				subtitleText: NSColor.white.withAlphaComponent(0.64),
+				keycapTop: NSColor(srgbRed: 0.92, green: 0.92, blue: 0.94, alpha: 1.0),
+				keycapBottom: NSColor(srgbRed: 0.84, green: 0.84, blue: 0.87, alpha: 1.0),
 				keycapBorder: NSColor.black.withAlphaComponent(0.35),
 				keycapText: NSColor(white: 0.10, alpha: 1.0),
 				shadowOpacity: 0.38
@@ -657,9 +730,9 @@ enum BrowserAppearance {
 			border: NSColor.black.withAlphaComponent(0.11),
 			titleText: NSColor(white: 0.10, alpha: 1.0),
 			subtitleText: NSColor(white: 0.28, alpha: 1.0),
-			keycapTop: NSColor(srgbRed: 0.90, green: 0.90, blue: 0.92, alpha: 1.0),
-			keycapBottom: NSColor(srgbRed: 0.80, green: 0.80, blue: 0.83, alpha: 1.0),
-			keycapBorder: NSColor.black.withAlphaComponent(0.38),
+			keycapTop: NSColor(srgbRed: 0.98, green: 0.98, blue: 0.99, alpha: 1.0),
+			keycapBottom: NSColor(srgbRed: 0.90, green: 0.90, blue: 0.92, alpha: 1.0),
+			keycapBorder: NSColor.black.withAlphaComponent(0.28),
 			keycapText: NSColor(white: 0.11, alpha: 1.0),
 			shadowOpacity: 0.22
 		)

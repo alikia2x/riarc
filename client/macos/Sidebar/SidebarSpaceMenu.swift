@@ -152,7 +152,14 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 	}
 
 	func makeNSView(context: Context) -> NSButton {
-		let button = NSButton(frame: NSRect(x: 0, y: 0, width: 24, height: 22))
+		let button = NSButton(
+			frame: NSRect(
+				x: 0,
+				y: 0,
+				width: SidebarSpaceHeaderView.ellipsisButtonSize,
+				height: SidebarSpaceHeaderView.ellipsisButtonSize
+			)
+		)
 		button.isBordered = false
 		button.title = ""
 		button.imagePosition = .imageOnly
@@ -179,7 +186,7 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 
 	private func updateButtonAppearance(_ button: NSButton) {
 		let image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "Space Options")
-		let config = NSImage.SymbolConfiguration(pointSize: 11.5, weight: .medium)
+		let config = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold)
 		button.image = image?.withSymbolConfiguration(config)
 		button.contentTintColor = foreground
 		button.layer?.backgroundColor = hoverFill.cgColor

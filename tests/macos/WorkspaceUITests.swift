@@ -405,7 +405,8 @@ enum WorkspaceUITests {
 				let tabHandle = UIMockSDK.emitPopup(profile: pHandle, sourceTab: 0, url: "https://anchor.example/")
 				let tabID = coordinator.activeItem!.id
 				precondition(coordinator.activeItem?.section == .today)
-				precondition(coordinator.validateMenuItem(clearTodayItem))
+				precondition(!coordinator.validateMenuItem(clearTodayItem),
+				             "sole active Today tab must disable Clear Today Tabs")
 				coordinator.perform(.togglePinActiveTab)
 				precondition(coordinator.activeItem?.id == tabID && coordinator.activeItem?.section == .pinned)
 				precondition(!coordinator.validateMenuItem(clearTodayItem))
@@ -443,7 +444,20 @@ enum WorkspaceUITests {
 				precondition(coordinator.validateMenuItem(selectTab8MenuItem))
 				precondition(coordinator.validateMenuItem(selectTab9MenuItem))
 
-				// Cmd+Shift+K clears Today tabs while preserving Favorites and Pinned tabs
+				// Cmd+Shift+K while a Today tab is selected clears only unselected Today tabs and keeps the active Today tab open.
+				let selectedTodayID = coordinator.activeItem!.id
+				precondition(coordinator.validateMenuItem(clearTodayItem))
+				coordinator.perform(.clearTodayTabs)
+				precondition(coordinator.displayedItems.count == 3,
+				             "Cmd+Shift+K with an active Today tab must keep Favorites, Pinned, and the selected Today tab")
+				precondition(coordinator.activeItem?.id == selectedTodayID)
+				precondition(!coordinator.validateMenuItem(clearTodayItem),
+				             "Clear must disable once only the active Today tab remains")
+
+				// Switching to Favorite (no Today tab selected) re-enables Clear to archive the remaining Today tab.
+				coordinator.perform(.selectTab(1))
+				precondition(coordinator.activeItem?.id == favID)
+				precondition(coordinator.validateMenuItem(clearTodayItem))
 				coordinator.perform(.clearTodayTabs)
 				precondition(coordinator.displayedItems.count == 2)
 				precondition(!coordinator.validateMenuItem(clearTodayItem))
@@ -743,6 +757,86 @@ enum WorkspaceUITests {
 			children: [todayNode, SidebarTreeNode(id: UUID(), kind: .tab, title: "Child 2", section: .today)]
 		)
 		precondition(SidebarViewModel.todayTabCount(in: [folderWithToday, todayNode]) == 3)
+
+		// Verify all Arc Today Clear visibility, arrow, label, and tooltip states.
+		let today2 = SidebarTreeNode(id: UUID(), kind: .tab, title: "Today 2", section: .today)
+		let emptyClear = SidebarViewModel.todayClearPresentation(
+			for: SidebarSnapshot(activeItemID: nil, pinnedNodes: [pinnedNode], todayNodes: [])
+		)
+		precondition(emptyClear.mode == .hidden && !emptyClear.showsButton && emptyClear.tooltipContent() == nil,
+		             "Clear must hide when Today is empty")
+
+		let pinnedActiveClear = SidebarViewModel.todayClearPresentation(
+			for: SidebarSnapshot(activeItemID: pinnedNode.id, pinnedNodes: [pinnedNode], todayNodes: [todayNode, today2])
+		)
+		precondition(pinnedActiveClear.mode == .clearAll &&
+		             pinnedActiveClear.showsButton &&
+		             pinnedActiveClear.showsArrow &&
+		             pinnedActiveClear.symbolName == "arrow.down" &&
+		             pinnedActiveClear.buttonTitle == "Clear" &&
+		             pinnedActiveClear.tooltipTitle == "Clear Today tabs",
+		             "when a non-Today tab is active and Today tabs exist, Clear must show down arrow and Clear Today tabs")
+		let clearAllTooltip = pinnedActiveClear.tooltipContent()
+		precondition(clearAllTooltip?.title == "Clear Today tabs" &&
+		             clearAllTooltip?.shortcutKeycaps == ["\u{21E7}", "\u{2318}", "K"],
+		             "Clear Today tabs tooltip must carry Shift+Cmd+K keycaps")
+
+		let favActiveClear = SidebarViewModel.todayClearPresentation(
+			for: SidebarSnapshot(activeItemID: UUID(), pinnedNodes: [], todayNodes: [todayNode])
+		)
+		precondition(favActiveClear.mode == .clearAll && favActiveClear.showsArrow)
+
+		let singleActiveTodayClear = SidebarViewModel.todayClearPresentation(
+			for: SidebarSnapshot(activeItemID: todayNode.id, pinnedNodes: [], todayNodes: [todayNode])
+		)
+		precondition(singleActiveTodayClear.mode == .hidden && !singleActiveTodayClear.showsButton,
+		             "Clear must hide when only the single active Today tab exists")
+
+		let activeTodayWithUnselected = SidebarViewModel.todayClearPresentation(
+			for: SidebarSnapshot(activeItemID: todayNode.id, pinnedNodes: [], todayNodes: [todayNode, today2])
+		)
+		precondition(activeTodayWithUnselected.mode == .clearUnselected &&
+		             activeTodayWithUnselected.showsButton &&
+		             !activeTodayWithUnselected.showsArrow &&
+		             activeTodayWithUnselected.symbolName == nil &&
+		             activeTodayWithUnselected.buttonTitle == "Clear" &&
+		             activeTodayWithUnselected.tooltipTitle == "Clear unselected Today tabs",
+		             "when a Today tab is active and unselected Today tabs exist, Clear must hide arrow and show Clear unselected Today tabs")
+		let clearUnselectedTooltip = activeTodayWithUnselected.tooltipContent()
+		precondition(clearUnselectedTooltip?.title == "Clear unselected Today tabs" &&
+		             clearUnselectedTooltip?.shortcutKeycaps == ["\u{21E7}", "\u{2318}", "K"],
+		             "Clear unselected Today tabs tooltip must carry Shift+Cmd+K keycaps")
+
+		// Split-pane Today tabs: both panes count as selected.
+		let splitGroupID = UUID()
+		let splitTodayA = SidebarTreeNode(id: UUID(), kind: .tab, title: "Split A", section: .today, splitGroupID: splitGroupID, splitOrder: 0)
+		let splitTodayB = SidebarTreeNode(id: UUID(), kind: .tab, title: "Split B", section: .today, splitGroupID: splitGroupID, splitOrder: 1)
+		let splitOnlyClear = SidebarViewModel.todayClearPresentation(
+			for: SidebarSnapshot(activeItemID: splitTodayA.id, pinnedNodes: [], todayNodes: [splitTodayA, splitTodayB])
+		)
+		precondition(splitOnlyClear.mode == .hidden,
+		             "Clear must hide when only the active split-pane Today tabs exist")
+
+		let splitPlusUnselectedClear = SidebarViewModel.todayClearPresentation(
+			for: SidebarSnapshot(activeItemID: splitTodayA.id, pinnedNodes: [], todayNodes: [splitTodayA, splitTodayB, today2])
+		)
+		precondition(splitPlusUnselectedClear.mode == .clearUnselected && !splitPlusUnselectedClear.showsArrow,
+		             "active Today split view with an unselected Today tab must show Clear unselected Today tabs")
+
+		// Mixed Pinned + Today split view where the Pinned pane has focus still protects the visible Today pane.
+		let mixedSplitID = UUID()
+		let mixedPinned = SidebarTreeNode(id: UUID(), kind: .tab, title: "Pinned Split", section: .pinned, splitGroupID: mixedSplitID, splitOrder: 0)
+		let mixedToday = SidebarTreeNode(id: UUID(), kind: .tab, title: "Today Split", section: .today, splitGroupID: mixedSplitID, splitOrder: 1)
+		let mixedSplitOnlyClear = SidebarViewModel.todayClearPresentation(
+			for: SidebarSnapshot(activeItemID: mixedPinned.id, pinnedNodes: [mixedPinned], todayNodes: [mixedToday])
+		)
+		precondition(mixedSplitOnlyClear.mode == .hidden,
+		             "mixed Pinned+Today split view must treat the visible Today pane as selected")
+		let mixedSplitWithExtraClear = SidebarViewModel.todayClearPresentation(
+			for: SidebarSnapshot(activeItemID: mixedPinned.id, pinnedNodes: [mixedPinned], todayNodes: [mixedToday, today2])
+		)
+		precondition(mixedSplitWithExtraClear.mode == .clearUnselected,
+		             "mixed Pinned+Today split view with extra Today tab must offer Clear unselected Today tabs")
 
 		let model = SidebarViewModel()
 		let delegate = MockSidebarActionDelegate()

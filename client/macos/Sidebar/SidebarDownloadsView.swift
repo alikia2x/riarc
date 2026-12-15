@@ -684,31 +684,31 @@ struct SidebarFullDownloadsView: View {
 					}
 				}
 			} else {
-				HStack(spacing: 8) {
-					HStack(spacing: 6) {
+				HStack(spacing: 6) {
+					HStack(spacing: 7) {
 						Image(systemName: "magnifyingglass")
-							.font(.system(size: 12))
+							.font(.system(size: 13.5, weight: .semibold))
 							.foregroundColor(secondaryInk)
 						TextField("Search Downloads…", text: $searchQuery)
 							.textFieldStyle(.plain)
-							.font(.system(size: 12.5))
+							.font(.system(size: 13.5, weight: .regular))
 							.foregroundColor(primaryInk)
 						if !searchQuery.isEmpty {
 							Button {
 								searchQuery = ""
 							} label: {
 								Image(systemName: "xmark.circle.fill")
-									.font(.system(size: 11.5))
+									.font(.system(size: 12))
 									.foregroundColor(secondaryInk)
 							}
 							.buttonStyle(.plain)
 							.accessibilityLabel(Text("Clear Search"))
 						}
 					}
-					.padding(.horizontal, 9)
-					.padding(.vertical, 7)
+					.padding(.horizontal, 10)
+					.frame(height: 36)
 					.background(
-						RoundedRectangle(cornerRadius: 9, style: .continuous)
+						RoundedRectangle(cornerRadius: 10, style: .continuous)
 							.fill(embedded ? Color(nsColor: colors.location) : Color(nsColor: .controlBackgroundColor))
 					)
 					.sidebarSurfaceColorScheme(isDark: colors.isDark, when: embedded)
@@ -718,15 +718,15 @@ struct SidebarFullDownloadsView: View {
 					} label: {
 						HStack(spacing: 5) {
 							Image(systemName: "line.3.horizontal.decrease.circle")
-								.font(.system(size: 12.5, weight: .medium))
+								.font(.system(size: 14, weight: .medium))
 							Text("Filter")
-								.font(.system(size: 12.5, weight: .medium))
+								.font(.system(size: 13.5, weight: .medium))
 						}
 						.foregroundColor(primaryInk)
 						.padding(.horizontal, 10)
-						.padding(.vertical, 7)
+						.frame(height: 36)
 						.background(
-							RoundedRectangle(cornerRadius: 9, style: .continuous)
+							RoundedRectangle(cornerRadius: 10, style: .continuous)
 								.fill(
 									hasActiveFilters
 										? (embedded ? Color(nsColor: colors.selected) : Color.accentColor.opacity(0.22))

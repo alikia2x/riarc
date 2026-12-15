@@ -854,7 +854,9 @@ struct StagePaneHeaderView: View {
 							}
 						} label: {
 							ArcSiteControlsIconView(
-								foreground: Color(nsColor: headerTheme.primaryInk)
+								foreground: Color(nsColor: headerTheme.primaryInk),
+								width: 16,
+								height: 14
 							)
 							.scaleEffect(0.88)
 							.frame(width: 24, height: 22)

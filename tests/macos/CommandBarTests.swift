@@ -12,6 +12,7 @@ enum CommandBarTests {
 		testFaviconPersistenceAcrossReopenUndoHistoryAndPinnedReactivation()
 		testPerPaneCenteringSplitRowZeroInlineAutocompleteAndDynamicLeadingIcon()
 		testOmnibarMetadataInlineAutocompletionAndCategoryIcons()
+		testSpaceSelectionHighlightContrastAndInlineURLBarMetrics()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -1173,6 +1174,138 @@ enum CommandBarTests {
 			precondition(SDKBridge.eventHasFaviconFields(oldFavEvent),
 			             "older engine ri_event covering favicon_png_size must pass field-offset guard")
 		}
+	}
+
+	static func testSpaceSelectionHighlightContrastAndInlineURLBarMetrics() {
+		func contrastRatio(_ a: NSColor, _ b: NSColor) -> Double {
+			let sa = a.usingColorSpace(.sRGB) ?? a
+			let sb = b.usingColorSpace(.sRGB) ?? b
+			let la = BrowserAppearance.relativeLuminance(
+				r: Double(sa.redComponent),
+				g: Double(sa.greenComponent),
+				b: Double(sa.blueComponent)
+			)
+			let lb = BrowserAppearance.relativeLuminance(
+				r: Double(sb.redComponent),
+				g: Double(sb.greenComponent),
+				b: Double(sb.blueComponent)
+			)
+			let hi = max(la, lb)
+			let lo = min(la, lb)
+			return (hi + 0.05) / (lo + 0.05)
+		}
+
+		let themes: [(String, SpaceTheme)] = [
+			("Dark Purple", SpaceTheme(
+				style: .solid,
+				colors: [ThemePresetCatalog.rgba(hex: "483C55")],
+				intensityFactor: 0.90,
+				isVibrant: true,
+				appearance: nil
+			)),
+			("Bright Yellow", SpaceTheme(
+				style: .solid,
+				colors: [ThemePresetCatalog.rgba(hex: "F5D547")],
+				intensityFactor: 0.90,
+				isVibrant: true,
+				appearance: nil
+			)),
+			("Pastel Pink", SpaceTheme(
+				style: .solid,
+				colors: [ThemePresetCatalog.rgba(hex: "F2D8DF")],
+				intensityFactor: 0.85,
+				isVibrant: true,
+				appearance: nil
+			)),
+			("Forest", .forest),
+			("Ocean", .ocean),
+			("Default", .default)
+		]
+
+		let darkColors = BrowserColors(isDark: true)
+		let lightColors = BrowserColors(isDark: false)
+
+		for (name, theme) in themes {
+			let darkFill = darkColors.commandSelectionColor(for: theme).usingColorSpace(.sRGB)!
+			let darkText = darkColors.commandSelectionTextColor(for: theme).usingColorSpace(.sRGB)!
+			let darkHSL = BrowserAppearance.rgbToHSL(
+				r: Double(darkFill.redComponent),
+				g: Double(darkFill.greenComponent),
+				b: Double(darkFill.blueComponent)
+			)
+			let darkContrast = contrastRatio(darkFill, darkText)
+			precondition(darkContrast >= 4.5,
+			             "dark selection text contrast for \(name) must be >= 4.5 (got \(darkContrast))")
+
+			let lightFill = lightColors.commandSelectionColor(for: theme).usingColorSpace(.sRGB)!
+			let lightText = lightColors.commandSelectionTextColor(for: theme).usingColorSpace(.sRGB)!
+			let lightHSL = BrowserAppearance.rgbToHSL(
+				r: Double(lightFill.redComponent),
+				g: Double(lightFill.greenComponent),
+				b: Double(lightFill.blueComponent)
+			)
+			let lightContrast = contrastRatio(lightFill, lightText)
+			precondition(lightContrast >= 4.5,
+			             "light selection text contrast for \(name) must be >= 4.5 (got \(lightContrast))")
+
+			if theme.style != .default {
+				let rep = BrowserAppearance.representativeThemeRGB(for: theme)!
+				let srcHSL = BrowserAppearance.rgbToHSL(r: rep.r, g: rep.g, b: rep.b)
+				let darkHueDelta = min(abs(darkHSL.hue - srcHSL.hue), 1.0 - abs(darkHSL.hue - srcHSL.hue))
+				let lightHueDelta = min(abs(lightHSL.hue - srcHSL.hue), 1.0 - abs(lightHSL.hue - srcHSL.hue))
+				precondition(darkHueDelta <= 0.03 && lightHueDelta <= 0.03,
+				             "selection highlight for \(name) must preserve Space hue")
+				precondition(darkHSL.lightness >= 0.32 && darkHSL.lightness <= 0.46,
+				             "dark selection for \(name) must lift lightness clearly above dark panel (got \(darkHSL.lightness))")
+				precondition(darkHSL.saturation <= 0.40,
+				             "dark selection saturation for \(name) must remain moderated (got \(darkHSL.saturation))")
+				precondition(lightHSL.lightness >= 0.30 && lightHSL.lightness <= 0.52,
+				             "light selection for \(name) must use a deeper crisp tone below light panel (got \(lightHSL.lightness))")
+				precondition(lightHSL.saturation <= 0.52,
+				             "light selection saturation for \(name) must remain moderated (got \(lightHSL.saturation))")
+			}
+		}
+
+		let zeroIntensity = SpaceTheme(
+			style: .solid,
+			colors: [ThemePresetCatalog.rgba(hex: "483C55")],
+			intensityFactor: 0.0,
+			isVibrant: true,
+			appearance: nil
+		)
+		precondition(darkColors.commandSelectionColor(for: zeroIntensity) == darkColors.commandSelection)
+		precondition(lightColors.commandSelectionColor(for: zeroIntensity) == lightColors.commandSelection)
+
+		precondition(SidebarInlineURLBarView.panelRadius == 12 &&
+		             SidebarInlineURLBarView.panelBorderWidth == 1 &&
+		             SidebarInlineURLBarView.inputRowHeight == 44 &&
+		             SidebarInlineURLBarView.suggestionRowHeight == 42 &&
+		             SidebarInlineURLBarView.suggestionRowOuterHeight == 44,
+		             "inline URL bar constants must match Arc popup geometry")
+		let inputIconCenterX = SidebarInlineURLBarView.inputLeadingPadding + SidebarInlineURLBarView.inputIconSize / 2
+		let candidateBadgeCenterX = SidebarInlineURLBarView.listHorizontalPadding + 9 + CommandBarSuggestionRow.faviconBadgeSize / 2
+		precondition(abs(inputIconCenterX - candidateBadgeCenterX) < 0.01,
+		             "inline URL bar input favicon and candidate favicon badge must share exact horizontal centerline")
+
+		let inlineBar = SidebarInlineURLBarView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+		let anchor = NSRect(x: 8, y: 700 - 41 - 36, width: 264, height: 36)
+		inlineBar.show(value: "https://youtube.com", theme: .ocean, anchorRect: anchor)
+		inlineBar.updateSuggestions([
+			CommandBarSuggestion(title: "YouTube", detail: "youtube.com", kind: .web),
+			CommandBarSuggestion(title: "Google", detail: "google.com", kind: .web)
+		])
+		precondition(inlineBar.panelFrame.minX == 8 && inlineBar.panelFrame.maxY == anchor.maxY,
+		             "inline URL bar popup must align flush with the URL pill left and top edges")
+		precondition(inlineBar.panelContent.layer?.borderWidth == 1.0 &&
+		             inlineBar.panelContent.layer?.cornerRadius == 12.0,
+		             "inline URL bar card must render 1pt hairline border and 12pt corner radius")
+		let expectedHeight = SidebarInlineURLBarView.inputRowHeight
+			+ 2 * SidebarInlineURLBarView.suggestionRowOuterHeight
+			+ SidebarInlineURLBarView.listTopPadding
+			+ SidebarInlineURLBarView.listBottomPadding
+		precondition(abs(inlineBar.panelFrame.height - expectedHeight) < 0.01,
+		             "inline URL bar panel height must match input row + suggestion rows + list padding")
+		inlineBar.dismiss()
 	}
 }
 

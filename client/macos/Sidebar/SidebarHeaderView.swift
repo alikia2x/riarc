@@ -2,20 +2,27 @@ import AppKit
 import SwiftUI
 
 struct SidebarHeaderView: View {
-	static let topPadding: CGFloat = 10
-	static let bottomPadding: CGFloat = 10
-	static let toolbarRowHeight: CGFloat = 24
+	static let topPadding: CGFloat = 6.5
+	static let bottomPadding: CGFloat = 6.5
+	static let toolbarRowHeight: CGFloat = 28
 	static let toolbarHorizontalPadding: CGFloat = SidebarAppearance.outerHorizontalPadding
 	static let trafficLightClearanceWidth: CGFloat = 70
 	static let navControlsSpacing: CGFloat = 8
 	static let toolbarButtonSize: CGFloat = 28
 	static let toolbarButtonCornerRadius: CGFloat = 7
 	static let toolbarButtonVisualOverflow: CGFloat = (toolbarButtonSize - toolbarRowHeight) / 2
-	static let sidebarToggleSymbolSize: CGFloat = 14
-	static let toolbarToURLBarSpacing: CGFloat = 16
+	static let sidebarToggleSymbolSize: CGFloat = 15.5
+	static let toolbarNavSymbolSize: CGFloat = 15
+	static let toolbarToURLBarSpacing: CGFloat = 6.5
 	static let urlBarHeight: CGFloat = 36
 	static let urlBarCornerRadius: CGFloat = 12
 	static let urlBarHorizontalPadding: CGFloat = SidebarAppearance.outerHorizontalPadding
+	static let urlBarLeadingPadding: CGFloat = 12
+	static let urlBarTrailingPadding: CGFloat = 4
+	static let urlBarFontSize: CGFloat = 14
+	static let urlBarLinkIconSize: CGFloat = 16
+	static let urlBarActionButtonSize: CGFloat = 28
+	static let urlBarActionButtonCornerRadius: CGFloat = 8
 	static let urlBarTopOffset: CGFloat = topPadding + toolbarRowHeight + toolbarToURLBarSpacing
 	static let height: CGFloat = urlBarTopOffset + urlBarHeight + bottomPadding
 	static let creatingSpaceHeight: CGFloat = topPadding + toolbarRowHeight + bottomPadding
@@ -151,12 +158,12 @@ struct SidebarHeaderView: View {
 						HStack(spacing: 6) {
 							if isEmptyLocation {
 								Image(systemName: "magnifyingglass")
-									.font(.system(size: 11.5, weight: .medium))
+									.font(.system(size: 13, weight: .medium))
 									.foregroundColor(Color(nsColor: colors.placeholder))
 							}
 							Text(location)
-								.font(.system(size: 12.5))
-								.foregroundColor(Color(nsColor: isEmptyLocation ? colors.placeholder : colors.text))
+								.font(.system(size: Self.urlBarFontSize, weight: .medium))
+								.foregroundColor(Color(nsColor: isEmptyLocation ? colors.placeholder : colors.urlBarText))
 								.lineLimit(1)
 								.truncationMode(.tail)
 							Spacer(minLength: 0)
@@ -170,7 +177,7 @@ struct SidebarHeaderView: View {
 					.help(isEmptyLocation ? "Search or Enter URL" : model.snapshot.locationURL)
 
 					if !isEmptyLocation {
-						HStack(spacing: 3) {
+						HStack(spacing: 0) {
 							URLBarTrailingIconButton(
 								arcTooltip: ArcTooltipContent.action(
 									"Copy URL",
@@ -184,8 +191,9 @@ struct SidebarHeaderView: View {
 								action: { model.copyCleanURL() }
 							) {
 								Image(systemName: "link")
-									.font(.system(size: 12, weight: .medium))
-									.foregroundColor(Color(nsColor: colors.secondaryText))
+									.font(.system(size: Self.urlBarLinkIconSize - 1, weight: .semibold))
+									.foregroundColor(Color(nsColor: colors.urlBarText))
+									.frame(width: Self.urlBarLinkIconSize, height: Self.urlBarLinkIconSize)
 							}
 
 							URLBarTrailingIconButton(
@@ -200,7 +208,7 @@ struct SidebarHeaderView: View {
 								}
 							) {
 								ArcSiteControlsIconView(
-									foreground: Color(nsColor: showingSiteControls ? colors.text : colors.secondaryText)
+									foreground: Color(nsColor: showingSiteControls ? colors.text : colors.urlBarText)
 								)
 							}
 							.background(
@@ -215,7 +223,8 @@ struct SidebarHeaderView: View {
 						}
 					}
 				}
-				.padding(.horizontal, 10)
+				.padding(.leading, Self.urlBarLeadingPadding)
+				.padding(.trailing, isEmptyLocation ? Self.urlBarLeadingPadding : Self.urlBarTrailingPadding)
 				.frame(height: Self.urlBarHeight)
 				.frame(maxWidth: .infinity)
 				.background(RoundedRectangle(cornerRadius: Self.urlBarCornerRadius).fill(Color(nsColor: locationHovered ? colors.locationHover : colors.location)))
@@ -253,7 +262,8 @@ struct SidebarHeaderView: View {
 			label: command.title,
 			foreground: colors.toolbarIcon,
 			hoverFill: colors.hover,
-			symbolSize: symbol == "sidebar.left" ? Self.sidebarToggleSymbolSize : 14,
+			symbolSize: symbol == "sidebar.left" ? Self.sidebarToggleSymbolSize : Self.toolbarNavSymbolSize,
+			symbolWeight: symbol == "sidebar.left" ? .medium : .semibold,
 			buttonSize: Self.toolbarButtonSize,
 			cornerRadius: Self.toolbarButtonCornerRadius,
 			enabled: enabled,
@@ -303,12 +313,17 @@ private struct URLBarTrailingIconButton<Icon: View>: View {
 	var body: some View {
 		Button(action: action) {
 			icon()
-				.frame(width: 22, height: 22)
+				.frame(
+					width: SidebarHeaderView.urlBarActionButtonSize,
+					height: SidebarHeaderView.urlBarActionButtonSize
+				)
 				.background(
-					RoundedRectangle(cornerRadius: 6, style: .continuous)
+					RoundedRectangle(cornerRadius: SidebarHeaderView.urlBarActionButtonCornerRadius, style: .continuous)
 						.fill(Color(nsColor: isActive ? activeFill : (hovered ? hoverFill : .clear)))
 				)
-				.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+				.contentShape(
+					RoundedRectangle(cornerRadius: SidebarHeaderView.urlBarActionButtonCornerRadius, style: .continuous)
+				)
 		}
 		.buttonStyle(PlainButtonStyle())
 		.focusable(false)

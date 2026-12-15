@@ -3,7 +3,7 @@ import AppKit
 struct SidebarPresentation: Equatable {
 	static let minimumWidth: CGFloat = 220
 	static let maximumWidth: CGFloat = 420
-	static let libraryCompactWidth: CGFloat = 340
+	static let libraryCompactWidth: CGFloat = 417
 	static let libraryStagePeekSliverWidth: CGFloat = 48
 	static let librarySpacesFallbackWidth: CGFloat = 860
 	static let libraryExpandedWidth: CGFloat = libraryCompactWidth

@@ -352,6 +352,7 @@ struct SidebarTreeNode: Identifiable {
 
 struct SidebarSnapshot {
 	var activeItemID: UUID?
+	var activeSelectedItemIDs: Set<UUID> = []
 	var hasActiveLiveTab = false
 	var isActiveTabDevToolsOpen = false
 	var isActiveTabInSplitView = false
@@ -2241,6 +2242,108 @@ final class SidebarViewModel: ObservableObject {
 			}
 			return partial + todayTabCount(in: node.children)
 		}
+	}
+
+	enum TodayClearMode: Equatable {
+		case hidden
+		case clearAll
+		case clearUnselected
+	}
+
+	struct TodayClearPresentation: Equatable {
+		let mode: TodayClearMode
+
+		var showsButton: Bool { mode != .hidden }
+		var showsArrow: Bool { mode == .clearAll }
+		var buttonTitle: String { "Clear" }
+		var symbolName: String? { showsArrow ? "arrow.down" : nil }
+
+		var tooltipTitle: String {
+			switch mode {
+			case .hidden:
+				return ""
+			case .clearAll:
+				return "Clear Today tabs"
+			case .clearUnselected:
+				return "Clear unselected Today tabs"
+			}
+		}
+
+		func tooltipContent(preferences: BrowserPreferences = .shared) -> ArcTooltipContent? {
+			guard showsButton else { return nil }
+			return ArcTooltipContent.action(
+				tooltipTitle,
+				commandID: "clearTodayTabs",
+				fallbackCommand: .clearTodayTabs,
+				preferences: preferences
+			)
+		}
+	}
+
+	private static func flattenTabNodes(in nodes: [SidebarTreeNode]) -> [SidebarTreeNode] {
+		var result: [SidebarTreeNode] = []
+		for node in nodes {
+			if node.kind == .tab {
+				result.append(node)
+			}
+			if !node.children.isEmpty {
+				result.append(contentsOf: flattenTabNodes(in: node.children))
+			}
+		}
+		return result
+	}
+
+	static func todayClearMode(
+		pinnedNodes: [SidebarTreeNode] = [],
+		todayNodes: [SidebarTreeNode],
+		activeItemID: UUID?,
+		activeSelectedItemIDs: Set<UUID> = []
+	) -> TodayClearMode {
+		let todayTabs = flattenTabNodes(in: todayNodes)
+		guard !todayTabs.isEmpty else { return .hidden }
+
+		var selectedIDs = activeSelectedItemIDs
+		if let activeItemID {
+			selectedIDs.insert(activeItemID)
+		}
+		if !selectedIDs.isEmpty {
+			let allTabs = flattenTabNodes(in: pinnedNodes) + todayTabs
+			let activeSplitGroupIDs = Set(
+				allTabs.compactMap { node in
+					selectedIDs.contains(node.id) ? node.splitGroupID : nil
+				}
+			)
+			if !activeSplitGroupIDs.isEmpty {
+				for node in allTabs {
+					if let gid = node.splitGroupID, activeSplitGroupIDs.contains(gid) {
+						selectedIDs.insert(node.id)
+					}
+				}
+			}
+		}
+
+		let todayTabIDs = Set(todayTabs.map(\.id))
+		let selectedTodayIDs = todayTabIDs.intersection(selectedIDs)
+		if selectedTodayIDs.isEmpty {
+			return .clearAll
+		}
+		let unselectedTodayIDs = todayTabIDs.subtracting(selectedTodayIDs)
+		return unselectedTodayIDs.isEmpty ? .hidden : .clearUnselected
+	}
+
+	static func todayClearPresentation(for snapshot: SidebarSnapshot) -> TodayClearPresentation {
+		TodayClearPresentation(
+			mode: todayClearMode(
+				pinnedNodes: snapshot.pinnedNodes,
+				todayNodes: snapshot.todayNodes,
+				activeItemID: snapshot.activeItemID,
+				activeSelectedItemIDs: snapshot.activeSelectedItemIDs
+			)
+		)
+	}
+
+	var todayClearPresentation: TodayClearPresentation {
+		Self.todayClearPresentation(for: snapshot)
 	}
 
 	// MARK: - Drag and Drop

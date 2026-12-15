@@ -548,11 +548,26 @@ enum WorkspaceSplitViewTests {
 			precondition(session.undoWorkspaceAction())
 			precondition(session.snapshot.splitGroups.count == 1)
 
-			// Clear Today Tabs -> Undo restores split group.
-			_ = session.clearTodayTabs()
+			// Active Today split group keeps both split panes open while clearing unselected Today tabs;
+			// with only the active split group left, Clear is a safe no-op; Undo restores the unselected tabs.
+			let clearedWhileSplitActive = session.clearTodayTabs()
+			precondition(clearedWhileSplitActive.count == 3 &&
+			             Set(clearedWhileSplitActive.map(\.url)) == Set([items[2], items[3], items[4]].compactMap(\.effectiveURL)))
+			precondition(session.snapshot.splitGroups.count == 1 && session.stageView.paneViews.count == 2,
+			             "Clear while a Today split group is active must preserve both active split panes")
+			precondition(!session.canPerform(.clearTodayTabs) && session.clearTodayTabs().isEmpty,
+			             "Clear must be a safe no-op when only the active split panes exist in Today")
+			precondition(session.undoWorkspaceAction())
+			precondition(session.snapshot.items.contains(where: { $0.id == items[2].id }))
+
+			// When another tab is active, Clear archives the unselected Today tabs including the split group -> Undo restores split group.
+			session.activateItem(items[2].id)
+			let clearedUnselectedSplit = session.clearTodayTabs()
+			precondition(clearedUnselectedSplit.count == 4)
 			precondition(session.snapshot.splitGroups.isEmpty)
 			precondition(session.undoWorkspaceAction())
 			precondition(session.snapshot.splitGroups.count == 1)
+			session.activateItem(items[0].id)
 
 			// Switching between split group and single item updates optimistically without synchronous
 			// SQLite stalls, and flushing coalesces pending activation state cleanly.

@@ -401,6 +401,15 @@ private struct SidebarFavoriteTileView: View {
 		model.previewedTheme ?? model.snapshot.activeTheme
 	}
 
+	private var activeAccentPalette: FavoriteTileAccentPalette {
+		guard isHighlightedActive,
+		      item.iconName?.isEmpty != false,
+		      let favicon = item.favicon else {
+			return .neutral
+		}
+		return FavoriteFaviconColorAnalyzer.palette(for: favicon)
+	}
+
 	private var fillColor: NSColor {
 		if isDraggedElsewhere {
 			return colors.isDark
@@ -408,6 +417,11 @@ private struct SidebarFavoriteTileView: View {
 				: NSColor(white: 0.0, alpha: 0.04)
 		}
 		if isHighlightedActive {
+			if activeAccentPalette.isChromatic {
+				return colors.isDark
+					? NSColor(white: 1.0, alpha: 0.28)
+					: NSColor(white: 1.0, alpha: 0.93)
+			}
 			return colors.isDark ? colors.activeTabFill : NSColor(white: 1.0, alpha: 0.96)
 		}
 		return hovered ? colors.locationHover : colors.location
@@ -431,22 +445,42 @@ private struct SidebarFavoriteTileView: View {
 		return "?"
 	}
 
-	private var activeBorderGradient: LinearGradient {
-		if colors.isDark {
-			return LinearGradient(
-				colors: [Color.white.opacity(0.28), Color.white.opacity(0.14)],
-				startPoint: .topLeading,
-				endPoint: .bottomTrailing
-			)
-		}
-		return LinearGradient(
-			colors: [
-				Color(red: 0.94, green: 0.88, blue: 0.98).opacity(0.9),
-				Color(red: 0.80, green: 0.89, blue: 0.99).opacity(0.9)
-			],
-			startPoint: .topLeading,
-			endPoint: .bottomTrailing
+	private var activeBorderRingGradient: AngularGradient {
+		AngularGradient(
+			colors: activeAccentPalette.resolvedBorderGradientColors(isDarkSurface: colors.isDark),
+			center: .center,
+			startAngle: .degrees(0),
+			endAngle: .degrees(360)
 		)
+	}
+
+	@ViewBuilder
+	private var activeInteriorTintOverlay: some View {
+		if !isDraggedPlaceholder && isHighlightedActive,
+		   let corners = activeAccentPalette.resolvedInteriorCornerColors(isDarkSurface: colors.isDark) {
+			ZStack {
+				LinearGradient(
+					colors: [corners.topLeading, corners.bottomTrailing],
+					startPoint: .topLeading,
+					endPoint: .bottomTrailing
+				)
+				LinearGradient(
+					colors: [corners.topTrailing, corners.bottomLeading],
+					startPoint: .topTrailing,
+					endPoint: .bottomLeading
+				)
+				LinearGradient(
+					colors: [
+						Color.white.opacity(colors.isDark ? 0.10 : 0.16),
+						Color.clear
+					],
+					startPoint: .top,
+					endPoint: .bottom
+				)
+			}
+			.clipShape(RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous))
+			.allowsHitTesting(false)
+		}
 	}
 
 	var body: some View {
@@ -519,15 +553,18 @@ private struct SidebarFavoriteTileView: View {
 			}
 		}
 		.background(
-			RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous)
-				.fill(
-					isDraggedPlaceholder
-						? (colors.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.055))
-						: Color(nsColor: fillColor)
-				)
-				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
-				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isActive)
-				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isDraggedElsewhere)
+			ZStack {
+				RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous)
+					.fill(
+						isDraggedPlaceholder
+							? (colors.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.055))
+							: Color(nsColor: fillColor)
+					)
+				activeInteriorTintOverlay
+			}
+			.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
+			.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isActive)
+			.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isDraggedElsewhere)
 		)
 		.shadow(
 			color: (!isDraggedPlaceholder && isHighlightedActive)
@@ -538,21 +575,22 @@ private struct SidebarFavoriteTileView: View {
 			y: (!isDraggedPlaceholder && isHighlightedActive) ? 1.5 : 0
 		)
 		.overlay(
-			RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous)
-				.strokeBorder(
-					isDraggedPlaceholder
-						? LinearGradient(
-							colors: [
-								colors.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08),
-								colors.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08)
-							],
-							startPoint: .topLeading,
-							endPoint: .bottomTrailing
+			Group {
+				if isDraggedPlaceholder {
+					RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous)
+						.strokeBorder(
+							colors.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08),
+							lineWidth: 0.75
 						)
-						: activeBorderGradient,
-					lineWidth: isDraggedPlaceholder ? 0.75 : (isHighlightedActive ? 1.25 : 0)
-				)
-				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isActive)
+				} else if isHighlightedActive {
+					RoundedRectangle(cornerRadius: SidebarAppearance.favoriteTileRadius, style: .continuous)
+						.strokeBorder(
+							activeBorderRingGradient,
+							lineWidth: activeAccentPalette.isChromatic ? 1.85 : 1.25
+						)
+				}
+			}
+			.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isActive)
 		)
 		.opacity(isDraggedElsewhere ? 0.30 : 1.0)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isDraggedElsewhere)

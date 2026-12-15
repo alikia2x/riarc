@@ -43,6 +43,10 @@ struct SidebarSpaceRenameState: Equatable {
 }
 
 struct SidebarSpaceHeaderView: View {
+	static let rowHeight: CGFloat = 36
+	static let titleFontSize: CGFloat = 14
+	static let ellipsisButtonSize: CGFloat = 24
+
 	@ObservedObject var model: SidebarViewModel
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -120,23 +124,23 @@ struct SidebarSpaceHeaderView: View {
 				HStack(spacing: 7) {
 					if hasPinnedItems && model.snapshot.isPinnedSectionCollapsed {
 						Image(systemName: "chevron.right")
-							.font(.system(size: 11, weight: .semibold))
-							.foregroundColor(Color(nsColor: colors.secondaryText))
+							.font(.system(size: 11.5, weight: .bold))
+							.foregroundColor(Color(nsColor: colors.spaceHeaderText))
 							.frame(width: 16, height: 16)
 					} else if hasPinnedItems && hovered && !renameState.isRenaming {
 						Image(systemName: "chevron.down")
-							.font(.system(size: 11, weight: .semibold))
-							.foregroundColor(Color(nsColor: colors.secondaryText))
+							.font(.system(size: 11.5, weight: .bold))
+							.foregroundColor(Color(nsColor: colors.spaceHeaderText))
 							.frame(width: 16, height: 16)
 					} else if !space.iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-						SidebarSpaceIconView(iconName: space.iconName, size: 12.5, weight: .semibold, color: iconColor(for: space))
+						SidebarSpaceIconView(iconName: space.iconName, size: 13.5, weight: .bold, color: iconColor(for: space))
 							.frame(width: 16, height: 16)
 					}
 
 					if renameState.isRenaming {
 						TextField("Space Name", text: $renameState.draftName)
 							.textFieldStyle(.plain)
-							.font(.system(size: 13, weight: .semibold))
+							.font(.system(size: Self.titleFontSize, weight: .bold))
 							.foregroundColor(Color(nsColor: colors.text))
 							.sidebarSurfaceColorScheme(isDark: colors.isDark)
 							.focused($renameFocused)
@@ -153,8 +157,8 @@ struct SidebarSpaceHeaderView: View {
 							}
 					} else {
 						Text(space.name)
-							.font(.system(size: 13, weight: .semibold))
-							.foregroundColor(Color(nsColor: isSpaceHeaderDropTarget ? colors.text : colors.secondaryText))
+							.font(.system(size: Self.titleFontSize, weight: .bold))
+							.foregroundColor(Color(nsColor: isSpaceHeaderDropTarget ? colors.text : colors.spaceHeaderText))
 							.lineLimit(1)
 							.truncationMode(.tail)
 							.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isSpaceHeaderDropTarget)
@@ -170,19 +174,18 @@ struct SidebarSpaceHeaderView: View {
 							profiles: model.snapshot.profiles,
 							exportTargetSpaces: exportTargets,
 							canDeleteSpace: model.snapshot.spaces.count > 1,
-							foreground: colors.secondaryText,
+							foreground: colors.spaceHeaderText,
 							hoverFill: isMenuOpen ? colors.selected : (ellipsisHovered ? colors.hover : .clear),
 							isMenuOpen: $isMenuOpen,
 							actions: menuActions(for: space)
 						)
-						.frame(width: 24, height: 22)
+						.frame(width: Self.ellipsisButtonSize, height: Self.ellipsisButtonSize)
 						.onHover { ellipsisHovered = $0 }
 					}
 				}
 				.padding(.leading, SidebarAppearance.outerHorizontalPadding + 10)
-				.padding(.trailing, SidebarAppearance.outerHorizontalPadding + 6)
-				.padding(.vertical, 4)
-				.frame(height: 30)
+				.padding(.trailing, SidebarAppearance.outerHorizontalPadding + 4)
+				.frame(height: Self.rowHeight)
 				.background(
 					GeometryReader { proxy in
 						Color.clear.preference(

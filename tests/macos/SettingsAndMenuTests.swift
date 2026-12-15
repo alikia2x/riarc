@@ -210,13 +210,37 @@ enum SettingsAndMenuTests {
 		controller.actionDelegate = delegate
 		controller.viewModel.reloadFromDelegate()
 
-		// 5 non-deferred Arc tabs with native preference toolbar style.
+		// 5 non-deferred Arc tabs with native preference toolbar style and strictly fixed non-resizable window.
 		precondition(SettingsTab.allCases == [.general, .profiles, .links, .shortcuts, .advanced])
-		precondition(controller.window?.toolbarStyle == .preference)
-		let toolbarIDs = controller.toolbarDefaultItemIdentifiers(controller.window!.toolbar!)
+		let settingsWindow = controller.window!
+		precondition(settingsWindow.toolbarStyle == .preference)
+		precondition(!settingsWindow.styleMask.contains(.resizable),
+		             "Settings window must be strictly non-resizable")
+		precondition(settingsWindow.contentMinSize == SettingsWindowController.fixedContentSize &&
+		             settingsWindow.contentMaxSize == SettingsWindowController.fixedContentSize,
+		             "Settings window must lock contentMinSize and contentMaxSize to fixedContentSize")
+		let expectedFrameSize = settingsWindow.frameRect(
+			forContentRect: NSRect(origin: .zero, size: SettingsWindowController.fixedContentSize)
+		).size
+		precondition(settingsWindow.frame.size == expectedFrameSize,
+		             "Settings window frame must match fixedContentSize")
+		precondition(settingsWindow.standardWindowButton(.zoomButton)?.isEnabled == false,
+		             "Settings window zoom button must be disabled")
+		precondition(settingsWindow.collectionBehavior.contains(.fullScreenNone),
+		             "Settings window must disallow fullscreen resizing")
+		let fixedFrameSize = settingsWindow.frame.size
+		precondition(controller.windowWillResize(settingsWindow, to: NSSize(width: 950, height: 800)) == fixedFrameSize,
+		             "windowWillResize must reject any resize attempt and return fixed frame size")
+		let toolbarIDs = controller.toolbarDefaultItemIdentifiers(settingsWindow.toolbar!)
 		precondition(toolbarIDs.count == 5)
 
-		// Switching tabs updates title and selected tab.
+		// Switching across all tabs updates title while keeping fixed window size unchanged.
+		for tab in SettingsTab.allCases {
+			controller.selectTab(tab, animated: false)
+			precondition(controller.viewModel.selectedTab == tab && settingsWindow.title == tab.title)
+			precondition(settingsWindow.frame.size == fixedFrameSize,
+			             "switching Settings tabs must preserve fixed window dimensions")
+		}
 		controller.selectTab(.profiles, animated: false)
 		precondition(controller.viewModel.selectedTab == .profiles)
 		precondition(controller.window?.title == "Profiles")

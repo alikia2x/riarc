@@ -40,14 +40,14 @@ struct SidebarSpaceSwitcherView: View {
 					model.toggleLibrary()
 				} label: {
 					Image(systemName: "archivebox")
-						.font(.system(size: 13, weight: .regular))
+						.font(.system(size: 14.5, weight: .semibold))
 						.foregroundColor(Color(nsColor: libraryButtonHovered ? colors.text : colors.toolbarIcon))
-						.frame(width: 24, height: 24)
+						.frame(width: 28, height: 28)
 						.background(
-							RoundedRectangle(cornerRadius: 6)
+							RoundedRectangle(cornerRadius: 8, style: .continuous)
 								.fill(libraryButtonHovered ? Color(nsColor: colors.hover) : .clear)
 						)
-						.contentShape(RoundedRectangle(cornerRadius: 6))
+						.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 				}
 				.buttonStyle(.plain)
 				.focusable(false)
@@ -57,7 +57,8 @@ struct SidebarSpaceSwitcherView: View {
 						commandID: "openLibrary",
 						fallbackCommand: .openLibrary
 					),
-					isHovered: libraryButtonHovered
+					isHovered: libraryButtonHovered,
+					placement: .above
 				)
 				.accessibilityLabel(Text("View Library"))
 				.onHover { hovering in
@@ -93,19 +94,24 @@ struct SidebarSpaceSwitcherView: View {
 					showingPlusPopover.toggle()
 				} label: {
 					Image(systemName: showingPlusPopover ? "xmark" : "plus")
-						.font(.system(size: 13, weight: showingPlusPopover ? .semibold : .regular))
+						.font(.system(size: 14.5, weight: .semibold))
 						.foregroundColor(Color(nsColor: (showingPlusPopover || plusButtonHovered) ? colors.text : colors.toolbarIcon))
-						.frame(width: 24, height: 24)
+						.frame(width: 28, height: 28)
 						.background(
-							RoundedRectangle(cornerRadius: 7)
+							RoundedRectangle(cornerRadius: 8, style: .continuous)
 								.fill(showingPlusPopover ? Color(nsColor: colors.selected) : (plusButtonHovered ? Color(nsColor: colors.hover) : .clear))
 						)
-						.contentShape(RoundedRectangle(cornerRadius: 7))
+						.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 				}
 				.buttonStyle(.plain)
 				.focusable(false)
 				.onHover { plusButtonHovered = $0 }
-				.help("New Space, Folder, or Tab")
+				.arcPillTooltip(
+					ArcTooltipContent(title: "New Space, Folder, or Tab"),
+					isHovered: plusButtonHovered,
+					enabled: !showingPlusPopover,
+					placement: .above
+				)
 				.accessibilityLabel(Text(showingPlusPopover ? "Close Create Menu" : "Create Menu"))
 				.popover(isPresented: $showingPlusPopover, arrowEdge: .top) {
 					SidebarPlusActionPopover(model: model, isPresented: $showingPlusPopover)
@@ -348,7 +354,12 @@ private struct SidebarSpaceButton: View {
 			delegate: SidebarSpaceButtonDropDelegate(model: model, spaceID: space.id)
 		)
 		.animation(.easeInOut(duration: 0.12), value: isDragDropHovered)
-		.help("\(space.name) (\(space.profileName))")
+		.arcPillTooltip(
+			ArcTooltipContent(title: space.name, subtitle: space.profileName),
+			isHovered: hovered,
+			enabled: !model.hasActiveDrag && !isPopoverOpen,
+			placement: .above
+		)
 		.accessibilityLabel(Text("\(space.name), \(space.profileName)"))
 		.accessibilityAddTraits(space.isActive ? .isSelected : [])
 		.contextMenu {

@@ -192,10 +192,13 @@ final class PassThroughChromeView: NSView {
 
 final class ArcLayoutContainerView: NSView {
     static let stageInset: CGFloat = 8
-    static let topStageInset: CGFloat = 10
+    static let topStageInset: CGFloat = 9
+    static let windowBorderWidth: CGFloat = 1
+    static let windowCornerRadius: CGFloat = 12
     let stage = ContentStageView()
     let stageShadowView: NSView = PassThroughChromeView()
     let stageBorderView: NSView = PassThroughChromeView()
+    let windowBorderView: NSView = PassThroughChromeView()
     let libraryStageDismissOverlay = LibraryStageDismissOverlayView()
     let stageSplitDropOverlay = StageSplitDropOverlayView()
     var stageSplitDropContextProvider: ((UUID, UUID?) -> StageSplitDropContext?)?
@@ -297,6 +300,7 @@ final class ArcLayoutContainerView: NSView {
         addSubview(toastContainer)
         addSubview(commandBar)
         addSubview(tabSwitcherHUD)
+        addSubview(windowBorderView)
         stage.onSplitModeChanged = { [weak self] _ in
             guard let self else { return }
             self.syncStageChromeVisibility()
@@ -402,6 +406,13 @@ final class ArcLayoutContainerView: NSView {
         stageBorderView.layer?.cornerRadius = ContentStageView.cornerRadius
         stageBorderView.layer?.cornerCurve = .continuous
         stageBorderView.layer?.borderWidth = 0.5
+
+        windowBorderView.wantsLayer = true
+        windowBorderView.layer?.masksToBounds = false
+        windowBorderView.layer?.backgroundColor = NSColor.clear.cgColor
+        windowBorderView.layer?.cornerRadius = Self.windowCornerRadius
+        windowBorderView.layer?.cornerCurve = .continuous
+        windowBorderView.layer?.borderWidth = Self.windowBorderWidth
         syncStageChromeVisibility()
     }
 
@@ -409,6 +420,8 @@ final class ArcLayoutContainerView: NSView {
         let hideOuterChrome = stage.isSplitMode || isHTML5FullScreen
         stageShadowView.isHidden = hideOuterChrome || stage.showsEmptyBackdrop
         stageBorderView.isHidden = hideOuterChrome
+        let inNativeFullScreen = window?.styleMask.contains(.fullScreen) == true
+        windowBorderView.isHidden = isHTML5FullScreen || inNativeFullScreen
     }
 
     func setHTML5FullScreen(_ active: Bool, targetItemID: UUID? = nil) {
@@ -449,6 +462,10 @@ final class ArcLayoutContainerView: NSView {
         CATransaction.setDisableActions(true)
         stageShadowView.layer?.shadowOpacity = colors.stageShadowOpacity
         stageBorderView.layer?.borderColor = BrowserAppearance.stageBorderColor(
+            for: activeTheme,
+            effectiveAppearance: effectiveAppearance
+        ).cgColor
+        windowBorderView.layer?.borderColor = BrowserAppearance.windowBorderColor(
             for: activeTheme,
             effectiveAppearance: effectiveAppearance
         ).cgColor
@@ -1413,12 +1430,29 @@ final class ArcLayoutContainerView: NSView {
             transform: nil
         )
         if stageBorderView.frame != stageRect { stageBorderView.frame = stageRect }
+        if windowBorderView.frame != bounds { windowBorderView.frame = bounds }
+        let resolvedWindowRadius: CGFloat = {
+            if let hostRadius = superview?.layer?.cornerRadius, hostRadius > 0 {
+                return hostRadius
+            }
+            return Self.windowCornerRadius
+        }()
+        if windowBorderView.layer?.cornerRadius != resolvedWindowRadius {
+            windowBorderView.layer?.cornerRadius = resolvedWindowRadius
+        }
         CATransaction.commit()
+        syncStageChromeVisibility()
         if libraryStageDismissOverlay.frame != stageRect { libraryStageDismissOverlay.frame = stageRect }
         syncLibraryStageDismissOverlay()
         if stageSplitDropOverlay.frame != stageRect { stageSplitDropOverlay.frame = stageRect }
         let sidebarOriginX: CGFloat = presentation.effectiveStageDocked ? 0 : inset
-        sidebar.frame = NSRect(x: sidebarOriginX, y: inset, width: activeSidebarWidth, height: max(0, bounds.height - 2 * inset))
+        let sidebarTopInset: CGFloat = presentation.effectiveStageDocked ? 0 : inset
+        sidebar.frame = NSRect(
+            x: sidebarOriginX,
+            y: inset,
+            width: activeSidebarWidth,
+            height: max(0, bounds.height - inset - sidebarTopInset)
+        )
         sidebar.updatePresentationGeometry()
         updateSidebarResizeHandleLayout()
         folderPreviewOverlay.frame = bounds

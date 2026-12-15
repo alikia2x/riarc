@@ -1914,22 +1914,29 @@ extension BrowserSessionCoordinator {
 		return archived
 	}
 
-	@discardableResult
-	func clearTodayTabs(in spaceID: UUID? = nil) -> [ArchiveRecord] {
+	func clearableTodayItems(in spaceID: UUID? = nil) -> [SidebarItemRecord] {
 		guard let targetSpaceID = spaceID ?? state.activeSpace?.id,
 		      let space = state.space(for: targetSpaceID) else {
 			return []
 		}
 		let exemptions = effectiveExemptions()
-		let clearableItems = state.snapshot.items
+		return state.snapshot.items
 			.filter {
 				$0.profileID == space.profileID
 					&& $0.spaceID == targetSpaceID
 					&& $0.section == .today
 					&& $0.kind == .tab
-					&& exemptions[$0.id]?.isProtectedFromClear != true
+					&& exemptions[$0.id]?.isProtected != true
 			}
 			.sorted(by: WorkspaceSessionState.sortComparator)
+	}
+
+	@discardableResult
+	func clearTodayTabs(in spaceID: UUID? = nil) -> [ArchiveRecord] {
+		guard let targetSpaceID = spaceID ?? state.activeSpace?.id else {
+			return []
+		}
+		let clearableItems = clearableTodayItems(in: targetSpaceID)
 		let clearableIDs = clearableItems.map(\.id)
 		guard !clearableIDs.isEmpty else { return [] }
 		let splitSnapshots = splitUndoSnapshots(for: clearableIDs)
@@ -3140,15 +3147,7 @@ extension BrowserSessionCoordinator {
 			guard let item = state.activeItem else { return false }
 			return (item.section == .favorite || item.section == .pinned) && !(item.anchorURL ?? "").isEmpty
 		case .clearTodayTabs:
-			guard let space = state.activeSpace else { return false }
-			let exemptions = effectiveExemptions()
-			return state.snapshot.items.contains {
-				$0.profileID == space.profileID
-					&& $0.spaceID == space.id
-					&& $0.section == .today
-					&& $0.kind == .tab
-					&& exemptions[$0.id]?.isProtectedFromClear != true
-			}
+			return !clearableTodayItems().isEmpty
 		case .newFolder:
 			return state.activeSpace != nil
 		case .newSpace:

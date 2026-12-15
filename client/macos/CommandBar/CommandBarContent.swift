@@ -8,7 +8,7 @@ struct CommandBarContent: View {
 
 	var body: some View {
 		VStack(spacing: 0) {
-			HStack(spacing: 11) {
+			HStack(spacing: 12) {
 				Group {
 					switch model.resolvedLeadingIcon {
 					case .favicon(let image):
@@ -47,12 +47,12 @@ struct CommandBarContent: View {
 				)
 				.frame(minHeight: 24, maxHeight: 26)
 			}
-			.padding(.horizontal, 22)
+			.padding(.horizontal, 24)
 			.frame(height: 64)
 
 			if !model.snapshot.suggestions.isEmpty {
-				Rectangle().fill(Color(nsColor: colors.border))
-					.frame(height: 0.5).padding(.horizontal, 11)
+				Rectangle().fill(Color(nsColor: colors.border).opacity(0.75))
+					.frame(height: 0.5).padding(.horizontal, 12)
 				ScrollViewReader { proxy in
 					ScrollView(.vertical, showsIndicators: false) {
 						VStack(spacing: 0) {
@@ -63,7 +63,8 @@ struct CommandBarContent: View {
 									index: index,
 									rowHeight: 46,
 									outerHeight: CommandBarView.rowOuterHeight,
-									cornerRadius: 8
+									cornerRadius: 9,
+									rowHorizontalPadding: 10
 								)
 								.id(index)
 							}
@@ -74,7 +75,7 @@ struct CommandBarContent: View {
 					}
 				}
 				.frame(height: model.listHeight)
-				.padding(.horizontal, 9)
+				.padding(.horizontal, 10)
 				.padding(.top, 6.5)
 				.padding(.bottom, 8)
 			}
@@ -88,19 +89,36 @@ struct CommandBarContent: View {
 }
 
 struct CommandBarSuggestionRow: View {
+	static let faviconBadgeSize: CGFloat = 26
+	static let faviconBadgeCornerRadius: CGFloat = 7
+	static let arrowChipSize: CGFloat = 26
+	static let arrowChipCornerRadius: CGFloat = 7
+
 	@ObservedObject var model: CommandBarViewModel
 	let suggestion: CommandBarSuggestion
 	let index: Int
 	var rowHeight: CGFloat = 46
 	var outerHeight: CGFloat = 50
-	var cornerRadius: CGFloat = 8
+	var cornerRadius: CGFloat = 9
+	var rowHorizontalPadding: CGFloat = 10
 	var showsWhiteIconBackingOnFavicon: Bool = true
 	var showsSwitchToTabBadge: Bool = true
 	var detailOverride: String? = nil
 	var useExplicitDetailOverride: Bool = false
+	@State private var isHovered = false
 
 	private var colors: BrowserColors { model.colors }
 	private var selected: Bool { index == model.snapshot.selected }
+
+	private var rowBackgroundFill: Color {
+		if selected {
+			return Color(nsColor: model.selectionFillColor)
+		}
+		if isHovered {
+			return colors.isDark ? Color.white.opacity(0.055) : Color.black.opacity(0.045)
+		}
+		return .clear
+	}
 
 	private var resolvedDetail: String {
 		if useExplicitDetailOverride {
@@ -146,17 +164,17 @@ struct CommandBarSuggestionRow: View {
 							.interpolation(.high)
 							.scaledToFit()
 							.frame(width: 16, height: 16)
-							.frame(width: 22, height: 22)
+							.frame(width: Self.faviconBadgeSize, height: Self.faviconBadgeSize)
 							.background(
-								RoundedRectangle(cornerRadius: 6)
+								RoundedRectangle(cornerRadius: Self.faviconBadgeCornerRadius, style: .continuous)
 									.fill(showsWhiteIconBackingOnFavicon && selected ? Color.white : Color.clear)
 							)
-							.clipShape(RoundedRectangle(cornerRadius: 6))
+							.clipShape(RoundedRectangle(cornerRadius: Self.faviconBadgeCornerRadius, style: .continuous))
 					} else {
 						Image(systemName: fallbackSymbol(for: suggestion))
 							.font(.system(size: 14.5, weight: .regular))
 							.foregroundColor(Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.92) : colors.secondaryText))
-							.frame(width: 22, height: 22)
+							.frame(width: Self.faviconBadgeSize, height: Self.faviconBadgeSize)
 					}
 				}
 				.accessibilityHidden(true)
@@ -166,24 +184,24 @@ struct CommandBarSuggestionRow: View {
 						.frame(maxWidth: .infinity, alignment: .leading)
 				} else {
 					label(suggestion, detail: resolvedDetail, selected: selected)
-						.font(.system(size: 14, weight: .medium))
+						.font(.system(size: 14.5, weight: .medium))
 						.lineLimit(1).truncationMode(.tail)
 						.frame(maxWidth: .infinity, alignment: .leading)
 				}
 
 				if let badge = trailingBadgeText {
-					HStack(spacing: 7) {
+					HStack(spacing: 8) {
 						Text(badge)
-							.font(.system(size: 12, weight: .medium))
-							.foregroundColor(Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.95) : colors.secondaryText))
+							.font(.system(size: 13, weight: selected ? .semibold : .medium))
+							.foregroundColor(Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.96) : colors.secondaryText))
 							.lineLimit(1)
 						if showsArrowBadge {
 							Image(systemName: "arrow.right")
-								.font(.system(size: 11, weight: .semibold))
+								.font(.system(size: 12, weight: .semibold))
 								.foregroundColor(Color(nsColor: selected ? model.selectionArrowTintColor : colors.secondaryText))
-								.frame(width: 22, height: 22)
+								.frame(width: Self.arrowChipSize, height: Self.arrowChipSize)
 								.background(
-									RoundedRectangle(cornerRadius: 6)
+									RoundedRectangle(cornerRadius: Self.arrowChipCornerRadius, style: .continuous)
 										.fill(selected ? Color.white : Color(nsColor: model.unselectedArrowChipFillColor))
 								)
 						}
@@ -199,15 +217,28 @@ struct CommandBarSuggestionRow: View {
 					)
 				}
 			}
-			.padding(.horizontal, 12)
+			.padding(.horizontal, rowHorizontalPadding)
 			.frame(height: rowHeight)
-			.background(RoundedRectangle(cornerRadius: cornerRadius).fill(selected ? Color(nsColor: model.selectionFillColor) : .clear))
+			.background(
+				RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+					.fill(rowBackgroundFill)
+			)
+			.overlay(
+				RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+					.strokeBorder(
+						selected ? Color.white.opacity(colors.isDark ? 0.08 : 0.14) : Color.clear,
+						lineWidth: 0.5
+					)
+			)
 			.contentShape(Rectangle())
 		}
 		.buttonStyle(.plain)
 		.focusable(false)
 		.frame(height: outerHeight)
-		.onHover { inside in if inside { model.hoverSelect(index) } }
+		.onHover { inside in
+			isHovered = inside
+			if inside { model.hoverSelect(index) }
+		}
 		.accessibilityLabel(accessibilityText)
 		.accessibilityAddTraits(selected ? .isSelected : [])
 	}

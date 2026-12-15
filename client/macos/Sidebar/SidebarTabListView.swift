@@ -114,9 +114,10 @@ struct SidebarTabListView: View {
 			todayNodes: model.snapshot.todayNodes,
 			hasActiveDrag: false
 		) {
-			let hasTodayTabs = SidebarViewModel.todayTabCount(in: model.todayNodes) > 0
-				|| !model.snapshot.todayNodes.isEmpty
-			cursorY += (hasTodayTabs ? 20 : 10) + spacing
+			let todayCount = SidebarViewModel.todayTabCount(in: model.todayNodes)
+			let showsDividerActions = model.todayClearPresentation.showsButton
+				|| SidebarViewModel.shouldShowTidyButton(todayCount: todayCount)
+			cursorY += (showsDividerActions ? 20 : 10) + spacing
 		}
 
 		cursorY += SidebarAppearance.rowHeight + spacing
@@ -561,8 +562,8 @@ struct SidebarTabRowView: View {
 				if isRenaming {
 					TextField("Tab Title", text: $draftTitle)
 						.textFieldStyle(.plain)
-						.font(.system(size: 13))
-						.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabText : colors.text))
+						.font(.system(size: SidebarAppearance.tabTitleFontSize, weight: .medium))
+						.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabText : colors.tabTitleText))
 						.sidebarSurfaceColorScheme(isDark: colors.isDark)
 						.focused($renameFocused)
 						.onSubmit { commitRename() }
@@ -575,8 +576,8 @@ struct SidebarTabRowView: View {
 				} else {
 					VStack(alignment: .leading, spacing: 1) {
 						Text(node.title.isEmpty ? "New Tab" : node.title)
-							.font(.system(size: isSplitDropTarget ? 12.5 : 13, weight: isHighlightedActive ? .medium : .regular))
-							.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabText : colors.text))
+							.font(.system(size: isSplitDropTarget ? 13.5 : SidebarAppearance.tabTitleFontSize, weight: .medium))
+							.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabText : colors.tabTitleText))
 							.lineLimit(1)
 							.truncationMode(.tail)
 
@@ -608,7 +609,7 @@ struct SidebarTabRowView: View {
 			}
 			.opacity(isDraggedSource ? 0.30 : 1.0)
 			.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isDraggedSource)
-			.padding(.leading, isSplitDropTarget ? 7 : (10 + CGFloat(node.depth) * SidebarAppearance.folderIndentWidth))
+			.padding(.leading, isSplitDropTarget ? 7 : (SidebarAppearance.tabRowLeadingInset + CGFloat(node.depth) * SidebarAppearance.folderIndentWidth))
 			.padding(.trailing, isSplitDropTarget ? 7 : (showsTrailingActionButton ? 6 : 12))
 			.frame(maxWidth: .infinity)
 			.frame(height: isSplitDropTarget ? rowHeight - 4 : rowHeight)
@@ -1126,8 +1127,8 @@ private struct SidebarSplitSegmentView: View {
 
 			if showTitle {
 				Text(node.title.isEmpty ? "New Tab" : node.title)
-					.font(.system(size: 12.5, weight: isHighlightedActive ? .medium : .regular))
-					.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabText : colors.text))
+					.font(.system(size: 13.5, weight: .medium))
+					.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabText : colors.tabTitleText))
 					.lineLimit(1)
 					.truncationMode(.tail)
 			}
@@ -1264,38 +1265,42 @@ private struct SidebarSplitRowDropDelegate: DropDelegate {
 private struct SidebarDividerActionButton: View {
 	let title: String?
 	let symbol: String?
-	let help: String
+	let arcTooltip: ArcTooltipContent?
 	let accessibilityLabel: String
 	let colors: BrowserColors
+	var showsHoverPill: Bool = false
 	let action: () -> Void
 
 	@State private var isHovered = false
 
 	var body: some View {
-		Button(action: action) {
+		Button {
+			ArcTooltipController.shared.hideImmediately()
+			action()
+		} label: {
 			HStack(spacing: 3) {
 				if let symbol {
 					Image(systemName: symbol)
-						.font(.system(size: 11, weight: .medium))
+						.font(.system(size: SidebarAppearance.dividerActionFontSize - 1, weight: .bold))
 				}
 				if let title {
 					Text(title)
-						.font(.system(size: 11, weight: .medium))
+						.font(.system(size: SidebarAppearance.dividerActionFontSize, weight: .bold))
 				}
 			}
-			.foregroundColor(Color(nsColor: isHovered ? colors.text : colors.mutedText))
-			.padding(.horizontal, title == nil ? 5 : 6)
+			.foregroundColor(Color(nsColor: isHovered ? colors.text : colors.clearButtonText))
+			.padding(.horizontal, title == nil ? 5 : 4)
 			.padding(.vertical, 2)
 			.background(
-				RoundedRectangle(cornerRadius: 5)
-					.fill(isHovered ? Color(nsColor: colors.hover) : .clear)
+				RoundedRectangle(cornerRadius: 5, style: .continuous)
+					.fill(showsHoverPill && isHovered ? Color(nsColor: colors.hover) : .clear)
 			)
-			.contentShape(RoundedRectangle(cornerRadius: 5))
+			.contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
 		}
 		.buttonStyle(PlainButtonStyle())
 		.focusable(false)
 		.onHover { isHovered = $0 }
-		.help(help)
+		.arcPillTooltip(arcTooltip, isHovered: isHovered, enabled: arcTooltip != nil)
 		.accessibilityLabel(Text(accessibilityLabel))
 	}
 }
@@ -1309,8 +1314,16 @@ private struct SidebarSectionDividerRow: View {
 		SidebarViewModel.todayTabCount(in: model.todayNodes)
 	}
 
-	private var hasTodayTabs: Bool {
-		todayCount > 0 || !model.snapshot.todayNodes.isEmpty
+	private var clearPresentation: SidebarViewModel.TodayClearPresentation {
+		model.todayClearPresentation
+	}
+
+	private var showsTidy: Bool {
+		SidebarViewModel.shouldShowTidyButton(todayCount: todayCount)
+	}
+
+	private var showsActions: Bool {
+		clearPresentation.showsButton || showsTidy
 	}
 
 	var body: some View {
@@ -1320,35 +1333,39 @@ private struct SidebarSectionDividerRow: View {
 				.frame(height: 1)
 				.frame(maxWidth: .infinity)
 
-			if hasTodayTabs {
+			if showsActions {
 				HStack(spacing: 4) {
-					if SidebarViewModel.shouldShowTidyButton(todayCount: todayCount) {
+					if showsTidy {
 						SidebarDividerActionButton(
 							title: nil,
 							symbol: "paintbrush",
-							help: "Organize Today Tabs",
+							arcTooltip: ArcTooltipContent(title: "Tidy Today tabs"),
 							accessibilityLabel: "Tidy Today Tabs",
-							colors: colors
+							colors: colors,
+							showsHoverPill: true
 						) {
 							model.tidyTodayTabs()
 						}
 					}
 
-					SidebarDividerActionButton(
-						title: "Clear",
-						symbol: "arrow.down",
-						help: "Clear Today Tabs",
-						accessibilityLabel: "Clear Today Tabs",
-						colors: colors
-					) {
-						model.clearTodayTabs()
+					if clearPresentation.showsButton {
+						SidebarDividerActionButton(
+							title: clearPresentation.buttonTitle,
+							symbol: clearPresentation.symbolName,
+							arcTooltip: clearPresentation.tooltipContent(),
+							accessibilityLabel: clearPresentation.tooltipTitle,
+							colors: colors,
+							showsHoverPill: false
+						) {
+							model.clearTodayTabs()
+						}
 					}
 				}
 				.fixedSize()
 			}
 		}
 		.padding(.horizontal, 8)
-		.frame(height: hasTodayTabs ? 20 : 10)
+		.frame(height: showsActions ? 20 : 10)
 		.padding(.vertical, SidebarAppearance.rowSpacing / 2)
 		.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 		.contentShape(Rectangle())
@@ -1399,16 +1416,16 @@ private struct SidebarNewTabRowView: View {
 		Button { model.perform(.newTab) } label: {
 			HStack(alignment: .center, spacing: 9) {
 				Image(systemName: "plus")
-					.font(.system(size: 13, weight: .medium))
+					.font(.system(size: 14.5, weight: .medium))
 					.frame(width: 16, height: 16)
 				Text("New Tab")
-					.font(.system(size: 13, weight: isCommandBarFocused ? .medium : .regular))
+					.font(.system(size: SidebarAppearance.tabTitleFontSize, weight: .medium))
 					.lineLimit(1)
 					.animation(nil, value: isCommandBarFocused)
 				Spacer(minLength: 0)
 			}
 			.foregroundColor(Color(nsColor: isCommandBarFocused ? colors.activeTabText : colors.mutedText))
-			.padding(.horizontal, 10)
+			.padding(.horizontal, SidebarAppearance.tabRowLeadingInset)
 			.frame(height: SidebarAppearance.rowHeight)
 			.frame(maxWidth: .infinity)
 			.contentShape(RoundedRectangle(cornerRadius: SidebarAppearance.rowRadius))

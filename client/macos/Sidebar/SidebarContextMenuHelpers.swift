@@ -342,19 +342,21 @@ struct ArcFolderIconView: View {
 
 struct ArcSiteControlsIconView: View {
 	let foreground: Color
+	var width: CGFloat = 17
+	var height: CGFloat = 16
 
 	var body: some View {
 		ZStack {
-			RoundedRectangle(cornerRadius: 4, style: .continuous)
-				.strokeBorder(foreground, lineWidth: 1.2)
-				.frame(width: 16, height: 14)
+			RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+				.strokeBorder(foreground, lineWidth: 1.55)
+				.frame(width: width, height: height)
 
 			Canvas { context, size in
 				let topY = size.height * 0.36
 				let botY = size.height * 0.64
-				let leftX: CGFloat = 3.5
-				let rightX = size.width - 3.5
-				let stroke = StrokeStyle(lineWidth: 1.1, lineCap: .round)
+				let leftX: CGFloat = 4.0
+				let rightX = size.width - 4.0
+				let stroke = StrokeStyle(lineWidth: 1.4, lineCap: .round)
 
 				var line1 = Path()
 				line1.move(to: CGPoint(x: leftX, y: topY))
@@ -366,12 +368,12 @@ struct ArcSiteControlsIconView: View {
 				line2.addLine(to: CGPoint(x: rightX, y: botY))
 				context.stroke(line2, with: .color(foreground), style: stroke)
 
-				let knob1 = CGRect(x: size.width * 0.54 - 1.35, y: topY - 1.35, width: 2.7, height: 2.7)
-				let knob2 = CGRect(x: size.width * 0.36 - 1.35, y: botY - 1.35, width: 2.7, height: 2.7)
+				let knob1 = CGRect(x: size.width * 0.56 - 1.55, y: topY - 1.55, width: 3.1, height: 3.1)
+				let knob2 = CGRect(x: size.width * 0.36 - 1.55, y: botY - 1.55, width: 3.1, height: 3.1)
 				context.fill(Path(ellipseIn: knob1), with: .color(foreground))
 				context.fill(Path(ellipseIn: knob2), with: .color(foreground))
 			}
-			.frame(width: 16, height: 14)
+			.frame(width: width, height: height)
 		}
 		.accessibilityHidden(true)
 	}

@@ -246,6 +246,7 @@ final class SettingsViewModel: ObservableObject {
 
 final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSWindowDelegate {
 	static let shared = SettingsWindowController()
+	static let fixedContentSize = NSSize(width: 720, height: 560)
 	private static let toolbarIdentifier = NSToolbar.Identifier("org.riarc.settings.toolbar")
 
 	let preferences: BrowserPreferences
@@ -266,7 +267,7 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
 		self.hostingView = NSHostingView(rootView: SettingsRootView(viewModel: viewModel))
 		self.toolbar = NSToolbar(identifier: Self.toolbarIdentifier)
 
-		let initialSize = SettingsTab.general.preferredContentSize
+		let initialSize = Self.fixedContentSize
 		let contentContainer = NSView(frame: NSRect(origin: .zero, size: initialSize))
 		if #available(macOS 13.0, *) {
 			hostingView.sizingOptions = []
@@ -289,6 +290,8 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
 		window.title = SettingsTab.general.title
 		window.isReleasedWhenClosed = false
 		window.toolbarStyle = .preference
+		window.collectionBehavior = [.fullScreenNone]
+		window.standardWindowButton(.zoomButton)?.isEnabled = false
 		window.contentView = contentContainer
 		window.setFrameAutosaveName("RiArcSettingsWindow")
 
@@ -301,6 +304,7 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
 		toolbar.autosavesConfiguration = false
 		toolbar.selectedItemIdentifier = SettingsTab.general.toolbarItemIdentifier
 		window.toolbar = toolbar
+		enforceFixedWindowSize(window)
 
 		viewModel.onSelectTab = { [weak self] tab in
 			self?.applySelectedTab(tab, animated: true)
@@ -355,21 +359,26 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
 		)
 	}
 
+	private func enforceFixedWindowSize(_ window: NSWindow) {
+		let contentSize = Self.fixedContentSize
+		let frameSize = window.frameRect(forContentRect: NSRect(origin: .zero, size: contentSize)).size
+		if window.frame.size != frameSize {
+			let currentFrame = window.frame
+			let fixedOrigin = NSPoint(
+				x: currentFrame.origin.x,
+				y: currentFrame.maxY - frameSize.height
+			)
+			window.setFrame(NSRect(origin: fixedOrigin, size: frameSize), display: true, animate: false)
+		}
+		window.contentMinSize = contentSize
+		window.contentMaxSize = contentSize
+	}
+
 	private func applySelectedTab(_ tab: SettingsTab, animated: Bool) {
 		toolbar.selectedItemIdentifier = tab.toolbarItemIdentifier
 		guard let window else { return }
 		window.title = tab.title
-		let targetContentSize = tab.preferredContentSize
-		let currentFrame = window.frame
-		let targetFrameSize = window.frameRect(forContentRect: NSRect(origin: .zero, size: targetContentSize)).size
-		let newOrigin = NSPoint(
-			x: currentFrame.origin.x,
-			y: currentFrame.maxY - targetFrameSize.height
-		)
-		let targetFrame = NSRect(origin: newOrigin, size: targetFrameSize)
-		if currentFrame.size != targetFrameSize {
-			window.setFrame(targetFrame, display: true, animate: animated && window.isVisible)
-		}
+		enforceFixedWindowSize(window)
 	}
 
 	@objc private func toolbarItemClicked(_ sender: NSToolbarItem) {
@@ -412,6 +421,10 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
 	}
 
 	// MARK: - NSWindowDelegate
+
+	func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+		sender.frameRect(forContentRect: NSRect(origin: .zero, size: Self.fixedContentSize)).size
+	}
 
 	func windowWillClose(_ notification: Notification) {
 		viewModel.cancelRecordingShortcut()

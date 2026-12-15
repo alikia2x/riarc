@@ -329,21 +329,25 @@ final class CommandBarViewModel: ObservableObject {
 	}
 
 	var selectionArrowTintColor: NSColor {
-		guard activeTheme.style != .default, let primary = activeTheme.colors.first else {
-			return NSColor(white: colors.isDark ? 0.24 : 0.30, alpha: 1.0)
+		let clampedIntensity = min(1.0, max(0.0, activeTheme.intensityFactor))
+		guard activeTheme.style != .default,
+		      clampedIntensity > 0.01,
+		      BrowserAppearance.representativeThemeRGB(for: activeTheme) != nil else {
+			return NSColor(white: colors.isDark ? 0.22 : 0.26, alpha: 1.0)
 		}
-		if colors.isDark {
-			return selectionFillColor.withAlphaComponent(1.0)
+		let base = selectionFillColor.usingColorSpace(.sRGB) ?? selectionFillColor
+		let r = Double(base.redComponent)
+		let g = Double(base.greenComponent)
+		let b = Double(base.blueComponent)
+		let lum = BrowserAppearance.relativeLuminance(r: r, g: g, b: b)
+		if lum <= 0.25 {
+			return NSColor(srgbRed: CGFloat(r), green: CGFloat(g), blue: CGFloat(b), alpha: 1.0)
 		}
-		let r = CGFloat(min(1, max(0, primary.red)))
-		let g = CGFloat(min(1, max(0, primary.green)))
-		let b = CGFloat(min(1, max(0, primary.blue)))
-		let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
-		let scale: CGFloat = luminance > 0.50 ? (0.42 / luminance) : 1.0
-		return NSColor(
-			srgbRed: min(1, max(0, r * scale)),
-			green: min(1, max(0, g * scale)),
-			blue: min(1, max(0, b * scale)),
+		let hsl = BrowserAppearance.rgbToHSL(r: r, g: g, b: b)
+		return BrowserAppearance.hslToNSColor(
+			hue: hsl.hue,
+			saturation: min(0.65, max(hsl.saturation, 0.28)),
+			lightness: 0.34,
 			alpha: 1.0
 		)
 	}

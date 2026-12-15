@@ -9,7 +9,9 @@ enum ArcPolishTests {
 		testArcPillTooltipFormattingKeycapsLayoutAndDismissal()
 		testArcPillTooltipPanelSizingNonClippingAndReuse()
 		testArcPillTooltipDarkLightAndSpaceTintAdaptation()
+		testArcPillTooltipAnchorPlacementAboveBelowAndEdgeFlipping()
 		testFloatingSurfaceShadowNonClippingAndAlignment()
+		testActiveFavoriteFaviconColorExtractionCachingAndFallbacks()
 	}
 
 	static func testTodayTabDoubleClickRenameContractAndPersistence() {
@@ -733,5 +735,208 @@ enum ArcPolishTests {
 		precondition(SidebarSpacesCardSwitcherView.horizontalShadowPadding >= 32)
 		precondition(SidebarSpacesCardSwitcherView.topShadowPadding >= 28)
 		precondition(SidebarSpacesCardSwitcherView.bottomShadowPadding >= 42)
+	}
+
+	static func testArcPillTooltipAnchorPlacementAboveBelowAndEdgeFlipping() {
+		let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+		let pad = ArcTooltipLayout.shadowPadding
+		let panelSize = NSSize(width: 180 + pad * 2, height: 36 + pad * 2)
+		let contentWidth = panelSize.width - pad * 2
+		let contentHeight = panelSize.height - pad * 2
+
+		// 1. Bottom-bar control (e.g. Library button) prefers .above and pops cleanly above-right without overlapping trigger.
+		let libraryButtonRect = NSRect(x: 16, y: 120, width: 28, height: 28)
+		let aboveResult = ArcTooltipLayout.panelPlacement(
+			anchorRectInScreen: libraryButtonRect,
+			panelSize: panelSize,
+			visibleScreenFrame: screen,
+			preferredPlacement: .above
+		)
+		let aboveContentRect = NSRect(
+			x: aboveResult.origin.x + pad,
+			y: aboveResult.origin.y + pad,
+			width: contentWidth,
+			height: contentHeight
+		)
+		precondition(aboveResult.placement == .above && !aboveResult.flippedHorizontal,
+		             "bottom-bar control must place tooltip above and to the right")
+		precondition(aboveContentRect.minY >= libraryButtonRect.maxY + ArcTooltipLayout.anchorGapY - 0.5,
+		             "above tooltip must sit cleanly above the bottom-bar trigger without overlapping it")
+		precondition(aboveContentRect.minX >= libraryButtonRect.maxX + ArcTooltipLayout.anchorGapX - 0.5,
+		             "above-right tooltip must clear the trigger's right edge")
+
+		// 2. Top/mid control (e.g. Clear button) prefers .below and pops cleanly below without overlapping trigger.
+		let clearButtonRect = NSRect(x: 210, y: 680, width: 42, height: 20)
+		let belowResult = ArcTooltipLayout.panelPlacement(
+			anchorRectInScreen: clearButtonRect,
+			panelSize: panelSize,
+			visibleScreenFrame: screen,
+			preferredPlacement: .below
+		)
+		let belowContentRect = NSRect(
+			x: belowResult.origin.x + pad,
+			y: belowResult.origin.y + pad,
+			width: contentWidth,
+			height: contentHeight
+		)
+		precondition(belowResult.placement == .below && !belowResult.flippedHorizontal,
+		             "mid-sidebar Clear button must place tooltip cleanly below")
+		precondition(belowContentRect.maxY <= clearButtonRect.minY - ArcTooltipLayout.anchorGapY + 0.5,
+		             "below tooltip must not obscure the hovered Clear button")
+
+		// 3. Control near the right screen edge flips horizontally to the left.
+		let rightEdgeRect = NSRect(x: 1390, y: 500, width: 28, height: 28)
+		let flippedH = ArcTooltipLayout.panelPlacement(
+			anchorRectInScreen: rightEdgeRect,
+			panelSize: panelSize,
+			visibleScreenFrame: screen,
+			preferredPlacement: .below
+		)
+		let flippedHContentMaxX = flippedH.origin.x + pad + contentWidth
+		precondition(flippedH.flippedHorizontal && flippedHContentMaxX <= screen.maxX - 8 + 0.5,
+		             "tooltip near right screen edge must flip horizontally and stay within visible screen bounds")
+
+		// 4. Control near bottom screen edge with .below flips vertically to .above; near top edge with .above flips to .below.
+		let bottomEdgeRect = NSRect(x: 100, y: 14, width: 40, height: 20)
+		let flippedUp = ArcTooltipLayout.panelPlacement(
+			anchorRectInScreen: bottomEdgeRect,
+			panelSize: panelSize,
+			visibleScreenFrame: screen,
+			preferredPlacement: .below
+		)
+		precondition(flippedUp.placement == .above && (flippedUp.origin.y + pad) >= bottomEdgeRect.maxY,
+		             "below tooltip near bottom screen edge must flip above")
+
+		let topEdgeRect = NSRect(x: 100, y: 870, width: 28, height: 24)
+		let flippedDown = ArcTooltipLayout.panelPlacement(
+			anchorRectInScreen: topEdgeRect,
+			panelSize: panelSize,
+			visibleScreenFrame: screen,
+			preferredPlacement: .above
+		)
+		precondition(flippedDown.placement == .below && (flippedDown.origin.y + pad + contentHeight) <= topEdgeRect.minY,
+		             "above tooltip near top screen edge must flip below")
+	}
+
+	private static func makeSyntheticIcon(
+		size: Int = 32,
+		pixelColor: (_ x: Int, _ y: Int) -> NSColor
+	) -> NSImage {
+		var bytes = [UInt8](repeating: 0, count: size * size * 4)
+		for y in 0..<size {
+			for x in 0..<size {
+				let srgb = BrowserAppearance.resolveSRGB(pixelColor(x, y))
+				let a = min(1.0, max(0.0, Double(srgb.alphaComponent)))
+				let r = min(1.0, max(0.0, Double(srgb.redComponent))) * a
+				let g = min(1.0, max(0.0, Double(srgb.greenComponent))) * a
+				let b = min(1.0, max(0.0, Double(srgb.blueComponent))) * a
+				let idx = (y * size + x) * 4
+				bytes[idx] = UInt8((r * 255.0).rounded())
+				bytes[idx + 1] = UInt8((g * 255.0).rounded())
+				bytes[idx + 2] = UInt8((b * 255.0).rounded())
+				bytes[idx + 3] = UInt8((a * 255.0).rounded())
+			}
+		}
+		let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+		let cgImage = bytes.withUnsafeMutableBytes { raw -> CGImage in
+			let ctx = CGContext(
+				data: raw.baseAddress,
+				width: size,
+				height: size,
+				bitsPerComponent: 8,
+				bytesPerRow: size * 4,
+				space: colorSpace,
+				bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+			)!
+			return ctx.makeImage()!
+		}
+		return NSImage(cgImage: cgImage, size: NSSize(width: size, height: size))
+	}
+
+	static func testActiveFavoriteFaviconColorExtractionCachingAndFallbacks() {
+		FavoriteFaviconColorAnalyzer.clearCache()
+
+		// 1. Missing, blank transparent, and grayscale favicons fall back cleanly to .neutral.
+		precondition(FavoriteFaviconColorAnalyzer.palette(for: nil) == .neutral)
+
+		let transparentIcon = makeSyntheticIcon { _, _ in .clear }
+		precondition(FavoriteFaviconColorAnalyzer.palette(for: transparentIcon) == .neutral,
+		             "fully transparent favicon must fall back to neutral palette")
+
+		let grayscaleIcon = makeSyntheticIcon { x, y in
+			let v: CGFloat = ((x + y) % 2 == 0) ? 0.15 : 0.85
+			return NSColor(srgbRed: v, green: v, blue: v, alpha: 1.0)
+		}
+		let grayPalette = FavoriteFaviconColorAnalyzer.palette(for: grayscaleIcon)
+		precondition(grayPalette == .neutral &&
+		             !grayPalette.isChromatic &&
+		             grayPalette.resolvedInteriorCornerColors(isDarkSurface: true) == nil &&
+		             grayPalette.resolvedBorderGradientColors(isDarkSurface: true).count >= 4,
+		             "grayscale favicon must fall back to neutral border ring without chromatic interior tint")
+
+		// 2. Solid red (YouTube-like) and predominantly orange (DuckDuckGo-like) favicons produce .singleHue.
+		let youtubeLike = makeSyntheticIcon { x, y in
+			let inTriangle = x >= 13 && x <= 19 && y >= 12 && y <= 20
+			return inTriangle ? .white : NSColor(srgbRed: 0.96, green: 0.06, blue: 0.08, alpha: 1.0)
+		}
+		let ytPalette = FavoriteFaviconColorAnalyzer.palette(for: youtubeLike)
+		precondition(ytPalette.kind == .singleHue && ytPalette.isChromatic,
+		             "monochrome-hue YouTube favicon must classify as singleHue")
+		precondition(ytPalette.dominantColor!.r > 0.75 && ytPalette.dominantColor!.g < 0.25 && ytPalette.dominantColor!.b < 0.25,
+		             "YouTube dominant color must remain vivid red")
+		precondition(ytPalette.resolvedBorderGradientColors(isDarkSurface: true).count == FavoriteTileAccentPalette.sectorCount + 1,
+		             "chromatic border ring must emit closing wrap stop for seamless AngularGradient")
+		precondition(ytPalette.resolvedInteriorCornerColors(isDarkSurface: true) != nil &&
+		             ytPalette.resolvedInteriorCornerColors(isDarkSurface: false) != nil,
+		             "chromatic active Favorite must provide diffused interior tint for dark and light modes")
+
+		let ddgLike = makeSyntheticIcon { x, y in
+			if x >= 15 && x <= 17 && y >= 24 && y <= 26 {
+				return NSColor(srgbRed: 0.15, green: 0.78, blue: 0.25, alpha: 1.0)
+			}
+			return NSColor(srgbRed: 0.87, green: 0.35, blue: 0.20, alpha: 1.0)
+		}
+		let ddgPalette = FavoriteFaviconColorAnalyzer.palette(for: ddgLike)
+		precondition(ddgPalette.kind == .singleHue && ddgPalette.dominantColor!.r > ddgPalette.dominantColor!.b,
+		             "DuckDuckGo orange favicon with tiny green accent must remain singleHue orange")
+
+		// 3. Multicolored 4-quadrant favicon (Google-like: top red, right blue, bottom green, left yellow)
+		// preserves exact directional orientation in SwiftUI AngularGradient sector order.
+		let googleLike = makeSyntheticIcon { x, y in
+			let dx = Double(x) - 15.5
+			let dy = Double(y) - 15.5
+			if abs(dx) < 3 && abs(dy) < 3 {
+				return .white
+			}
+			if abs(dy) >= abs(dx) {
+				return dy < 0
+					? NSColor(srgbRed: 0.92, green: 0.26, blue: 0.21, alpha: 1.0)
+					: NSColor(srgbRed: 0.20, green: 0.66, blue: 0.33, alpha: 1.0)
+			}
+			return dx > 0
+				? NSColor(srgbRed: 0.26, green: 0.52, blue: 0.96, alpha: 1.0)
+				: NSColor(srgbRed: 0.98, green: 0.74, blue: 0.02, alpha: 1.0)
+		}
+		let googlePalette = FavoriteFaviconColorAnalyzer.palette(for: googleLike)
+		precondition(googlePalette.kind == .multiHue && googlePalette.ringColors.count == 8,
+		             "4-color Google favicon must classify as multiHue with 8 directional stops")
+		let rightStop = googlePalette.ringColors[0]
+		let bottomStop = googlePalette.ringColors[2]
+		let leftStop = googlePalette.ringColors[4]
+		let topStop = googlePalette.ringColors[6]
+		precondition(topStop.r > topStop.g && topStop.r > topStop.b,
+		             "top border stop (270deg) must preserve red from top of favicon")
+		precondition(rightStop.b > rightStop.r && rightStop.b > rightStop.g,
+		             "right border stop (0deg) must preserve blue from right of favicon")
+		precondition(bottomStop.g > bottomStop.r && bottomStop.g > bottomStop.b,
+		             "bottom border stop (90deg) must preserve green from bottom of favicon")
+		precondition(leftStop.r > leftStop.b && leftStop.g > leftStop.b,
+		             "left border stop (180deg) must preserve yellow from left of favicon")
+
+		// 4. Caching avoids per-frame recomputation for repeated NSImage lookups.
+		let extractionsBefore = FavoriteFaviconColorAnalyzer.extractionCount
+		let cachedAgain = FavoriteFaviconColorAnalyzer.palette(for: googleLike)
+		precondition(cachedAgain == googlePalette && FavoriteFaviconColorAnalyzer.extractionCount == extractionsBefore,
+		             "repeated palette lookups for the same NSImage must hit cache without recomputing")
 	}
 }

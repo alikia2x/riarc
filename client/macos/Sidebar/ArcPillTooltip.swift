@@ -43,16 +43,29 @@ struct ArcTooltipContent: Equatable {
 	}
 }
 
+enum ArcTooltipPlacement: Equatable {
+	case below
+	case above
+}
+
 enum ArcTooltipLayout {
 	static let shadowPadding: CGFloat = 30
 	static let cursorOffsetX: CGFloat = 6
 	static let cursorOffsetY: CGFloat = 14
+	static let anchorGapX: CGFloat = 4
+	static let anchorGapY: CGFloat = 6
 	static let maxTwoLineContentWidth: CGFloat = 260
 	static let twoLineHorizontalPadding: CGFloat = 12
 	static let maxTwoLinePanelWidth: CGFloat = maxTwoLineContentWidth + twoLineHorizontalPadding * 2 + shadowPadding * 2
 	static let maxSingleLineContentWidth: CGFloat = 492
 	static let maxSingleLinePanelWidth: CGFloat = maxSingleLineContentWidth + shadowPadding * 2
 	static let maxProposalHeight: CGFloat = 400
+
+	struct ResolvedPlacement: Equatable {
+		let origin: NSPoint
+		let placement: ArcTooltipPlacement
+		let flippedHorizontal: Bool
+	}
 
 	static func measurementProposal(for content: ArcTooltipContent) -> CGSize {
 		let hasSubtitle = content.subtitle.map { !$0.isEmpty } ?? false
@@ -89,6 +102,61 @@ enum ArcTooltipLayout {
 			y: (contentY - shadowPadding).rounded()
 		)
 	}
+
+	static func panelPlacement(
+		anchorRectInScreen: NSRect,
+		panelSize: NSSize,
+		visibleScreenFrame: NSRect,
+		preferredPlacement: ArcTooltipPlacement
+	) -> ResolvedPlacement {
+		let contentWidth = max(1, panelSize.width - shadowPadding * 2)
+		let contentHeight = max(1, panelSize.height - shadowPadding * 2)
+		let safeBounds = visibleScreenFrame.insetBy(dx: 8, dy: 8)
+
+		var resolvedVertical = preferredPlacement
+		var contentY: CGFloat
+		switch preferredPlacement {
+		case .above:
+			contentY = anchorRectInScreen.maxY + anchorGapY
+			if contentY + contentHeight > safeBounds.maxY {
+				contentY = anchorRectInScreen.minY - anchorGapY - contentHeight
+				resolvedVertical = .below
+			}
+		case .below:
+			contentY = anchorRectInScreen.minY - anchorGapY - contentHeight
+			if contentY < safeBounds.minY {
+				contentY = anchorRectInScreen.maxY + anchorGapY
+				resolvedVertical = .above
+			}
+		}
+		contentY = min(max(safeBounds.minY, contentY), max(safeBounds.minY, safeBounds.maxY - contentHeight))
+
+		var flippedHorizontal = false
+		var contentX: CGFloat
+		if resolvedVertical == .above {
+			contentX = anchorRectInScreen.maxX + anchorGapX
+		} else {
+			// Anchor cleanly under the trailing edge of compact buttons (e.g. Clear, toolbar icons)
+			// or beside wide rows without obscuring the hovered trigger.
+			contentX = anchorRectInScreen.width <= 84
+				? max(anchorRectInScreen.midX + 4, anchorRectInScreen.maxX - 8)
+				: (anchorRectInScreen.minX + 12)
+		}
+		if contentX + contentWidth > safeBounds.maxX {
+			contentX = anchorRectInScreen.minX - anchorGapX - contentWidth
+			flippedHorizontal = true
+		}
+		contentX = min(max(safeBounds.minX, contentX), max(safeBounds.minX, safeBounds.maxX - contentWidth))
+
+		return ResolvedPlacement(
+			origin: NSPoint(
+				x: (contentX - shadowPadding).rounded(),
+				y: (contentY - shadowPadding).rounded()
+			),
+			placement: resolvedVertical,
+			flippedHorizontal: flippedHorizontal
+		)
+	}
 }
 
 final class ArcPillTooltipPanel: NSPanel {
@@ -117,6 +185,7 @@ final class ArcTooltipController {
 
 	private(set) var activeContent: ArcTooltipContent?
 	private(set) var activeStyle: BrowserAppearance.ArcTooltipStyle?
+	private(set) var activePlacement: ArcTooltipPlacement?
 	private(set) var pendingContent: ArcTooltipContent?
 	private(set) var isVisible = false
 
@@ -168,6 +237,7 @@ final class ArcTooltipController {
 		content: ArcTooltipContent,
 		anchorView: NSView,
 		cursorInScreen: NSPoint? = nil,
+		placement: ArcTooltipPlacement = .below,
 		delay: TimeInterval = ArcTooltipController.defaultHoverDelay,
 		theme: SpaceTheme? = nil,
 		effectiveAppearance: NSAppearance? = nil
@@ -186,6 +256,7 @@ final class ArcTooltipController {
 				content: content,
 				anchorView: anchorView,
 				cursorInScreen: cursorInScreen,
+				placement: placement,
 				explicitTheme: theme,
 				explicitAppearance: effectiveAppearance
 			)
@@ -212,7 +283,8 @@ final class ArcTooltipController {
 				ownerID: ownerID,
 				content: content,
 				anchorView: anchorView,
-				cursorInScreen: pointerInScreen,
+				cursorInScreen: cursorInScreen,
+				placement: placement,
 				explicitTheme: theme,
 				explicitAppearance: effectiveAppearance
 			)
@@ -234,6 +306,7 @@ final class ArcTooltipController {
 		pendingContent = nil
 		activeContent = nil
 		activeStyle = nil
+		activePlacement = nil
 		isVisible = false
 		removeDismissMonitors()
 		if let panel {
@@ -250,6 +323,7 @@ final class ArcTooltipController {
 		content: ArcTooltipContent,
 		anchorView: NSView,
 		cursorInScreen: NSPoint?,
+		placement: ArcTooltipPlacement = .below,
 		explicitTheme: SpaceTheme? = nil,
 		explicitAppearance: NSAppearance? = nil
 	) {
@@ -273,24 +347,41 @@ final class ArcTooltipController {
 		let panel = ensurePanel(content: content, style: style)
 		panel.appearance = NSAppearance(named: style.isDark ? .darkAqua : .aqua)
 		guard let hostingController else { return }
-		let panelSize = Self.measurePanelSize(for: content, style: style, using: hostingController)
+		let panelSize = Self.measurePanelSize(for: content, style: style, flippedHorizontal: false, using: hostingController)
 
-		let anchorPointInScreen: NSPoint
-		if let cursorInScreen {
-			anchorPointInScreen = cursorInScreen
-		} else {
-			let anchorRectInWindow = anchorView.convert(anchorView.bounds, to: nil)
-			let anchorRectInScreen = parentWindow.convertToScreen(anchorRectInWindow)
-			anchorPointInScreen = NSPoint(x: anchorRectInScreen.midX, y: anchorRectInScreen.minY)
-		}
 		let visibleScreen = parentWindow.screen?.visibleFrame
 			?? NSScreen.main?.visibleFrame
 			?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-		let origin = ArcTooltipLayout.panelOrigin(
-			cursorInScreen: anchorPointInScreen,
-			panelSize: panelSize,
-			visibleScreenFrame: visibleScreen
-		)
+		let origin: NSPoint
+		let flippedHorizontal: Bool
+		if let cursorInScreen {
+			origin = ArcTooltipLayout.panelOrigin(
+				cursorInScreen: cursorInScreen,
+				panelSize: panelSize,
+				visibleScreenFrame: visibleScreen
+			)
+			activePlacement = placement
+			flippedHorizontal = false
+		} else {
+			let anchorRectInWindow = anchorView.convert(anchorView.bounds, to: nil)
+			let anchorRectInScreen = parentWindow.convertToScreen(anchorRectInWindow)
+			let resolved = ArcTooltipLayout.panelPlacement(
+				anchorRectInScreen: anchorRectInScreen,
+				panelSize: panelSize,
+				visibleScreenFrame: visibleScreen,
+				preferredPlacement: placement
+			)
+			origin = resolved.origin
+			activePlacement = resolved.placement
+			flippedHorizontal = resolved.flippedHorizontal
+		}
+		if flippedHorizontal {
+			hostingController.rootView = ArcPillTooltipCardView(
+				content: content,
+				style: style,
+				flippedHorizontal: true
+			)
+		}
 
 		panel.level = NSWindow.Level(rawValue: max(NSWindow.Level.popUpMenu.rawValue, parentWindow.level.rawValue + 1))
 		panel.setFrame(NSRect(origin: origin, size: panelSize), display: true)
@@ -312,9 +403,14 @@ final class ArcTooltipController {
 	private static func measurePanelSize(
 		for content: ArcTooltipContent,
 		style: BrowserAppearance.ArcTooltipStyle,
+		flippedHorizontal: Bool = false,
 		using hostingController: NSHostingController<ArcPillTooltipCardView>
 	) -> NSSize {
-		hostingController.rootView = ArcPillTooltipCardView(content: content, style: style)
+		hostingController.rootView = ArcPillTooltipCardView(
+			content: content,
+			style: style,
+			flippedHorizontal: flippedHorizontal
+		)
 		let proposal = ArcTooltipLayout.measurementProposal(for: content)
 		let measured: CGSize
 		if #available(macOS 13.0, *) {
@@ -483,12 +579,12 @@ private struct ArcTooltipKeycapView: View {
 
 	var body: some View {
 		Text(token)
-			.font(.system(size: 11, weight: .semibold))
+			.font(.system(size: 11.5, weight: .bold))
 			.foregroundColor(Color(nsColor: style.keycapText))
 			.padding(.horizontal, token.count > 1 ? 5 : 0)
-			.frame(minWidth: 20, minHeight: 20)
+			.frame(minWidth: 21, minHeight: 21)
 			.background(
-				RoundedRectangle(cornerRadius: 5, style: .continuous)
+				RoundedRectangle(cornerRadius: 5.5, style: .continuous)
 					.fill(
 						LinearGradient(
 							colors: [
@@ -501,23 +597,24 @@ private struct ArcTooltipKeycapView: View {
 					)
 			)
 			.overlay(
-				RoundedRectangle(cornerRadius: 5, style: .continuous)
+				RoundedRectangle(cornerRadius: 5.5, style: .continuous)
 					.strokeBorder(Color(nsColor: style.keycapBorder), lineWidth: 0.85)
 			)
-			.shadow(color: Color.black.opacity(style.isDark ? 0.34 : 0.24), radius: 0.5, x: 0, y: 1.0)
+			.shadow(color: Color.black.opacity(style.isDark ? 0.36 : 0.24), radius: 0.6, x: 0, y: 1.1)
 	}
 }
 
 private struct ArcPillTooltipCardView: View {
 	let content: ArcTooltipContent
 	let style: BrowserAppearance.ArcTooltipStyle
+	var flippedHorizontal: Bool = false
 
 	private var shape: AsymmetricRoundedRectShape {
 		AsymmetricRoundedRectShape(
-			topLeading: 4,
-			topTrailing: 14,
-			bottomTrailing: 14,
-			bottomLeading: 14
+			topLeading: flippedHorizontal ? 16 : 5,
+			topTrailing: flippedHorizontal ? 5 : 16,
+			bottomTrailing: 16,
+			bottomLeading: 16
 		)
 	}
 
@@ -526,7 +623,7 @@ private struct ArcPillTooltipCardView: View {
 			if let subtitle = content.subtitle, !subtitle.isEmpty {
 				VStack(alignment: .leading, spacing: 2) {
 					Text(content.title)
-						.font(.system(size: 12.5, weight: .semibold))
+						.font(.system(size: 13, weight: .semibold))
 						.foregroundColor(Color(nsColor: style.titleText))
 						.lineLimit(2)
 						.truncationMode(.tail)
@@ -541,15 +638,15 @@ private struct ArcPillTooltipCardView: View {
 				.padding(.horizontal, ArcTooltipLayout.twoLineHorizontalPadding)
 				.padding(.vertical, 8)
 			} else {
-				HStack(spacing: 8) {
+				HStack(spacing: 9) {
 					Text(content.title)
-						.font(.system(size: 12.5, weight: .semibold))
+						.font(.system(size: 13, weight: .semibold))
 						.foregroundColor(Color(nsColor: style.titleText))
 						.lineLimit(1)
 						.fixedSize(horizontal: true, vertical: true)
 
 					if !content.shortcutKeycaps.isEmpty {
-						HStack(spacing: 3.5) {
+						HStack(spacing: 4) {
 							ForEach(Array(content.shortcutKeycaps.enumerated()), id: \.offset) { _, token in
 								ArcTooltipKeycapView(token: token, style: style)
 							}
@@ -557,9 +654,9 @@ private struct ArcPillTooltipCardView: View {
 						.fixedSize()
 					}
 				}
-				.padding(.leading, 12)
-				.padding(.trailing, content.shortcutKeycaps.isEmpty ? 12 : 8)
-				.padding(.vertical, 6)
+				.padding(.leading, 13)
+				.padding(.trailing, content.shortcutKeycaps.isEmpty ? 13 : 8)
+				.padding(.vertical, 6.5)
 				.fixedSize()
 			}
 		}
@@ -598,6 +695,7 @@ private struct ArcTooltipBridge: NSViewRepresentable {
 	let content: ArcTooltipContent?
 	let isHovered: Bool
 	let isEnabled: Bool
+	let placement: ArcTooltipPlacement
 
 	func makeCoordinator() -> Coordinator {
 		Coordinator()
@@ -614,18 +712,23 @@ private struct ArcTooltipBridge: NSViewRepresentable {
 	func updateNSView(_ nsView: ArcTooltipAnchorNSView, context: Context) {
 		let shouldShow = isHovered && isEnabled && content != nil
 		if shouldShow, let content {
-			if !context.coordinator.isActive || context.coordinator.lastContent != content {
+			if !context.coordinator.isActive
+				|| context.coordinator.lastContent != content
+				|| context.coordinator.lastPlacement != placement {
 				context.coordinator.isActive = true
 				context.coordinator.lastContent = content
+				context.coordinator.lastPlacement = placement
 				ArcTooltipController.shared.scheduleShow(
 					ownerID: nsView.ownerID,
 					content: content,
-					anchorView: nsView
+					anchorView: nsView,
+					placement: placement
 				)
 			}
 		} else if context.coordinator.isActive {
 			context.coordinator.isActive = false
 			context.coordinator.lastContent = nil
+			context.coordinator.lastPlacement = nil
 			ArcTooltipController.shared.cancelOrHide(ownerID: nsView.ownerID)
 		}
 	}
@@ -633,12 +736,14 @@ private struct ArcTooltipBridge: NSViewRepresentable {
 	static func dismantleNSView(_ nsView: ArcTooltipAnchorNSView, coordinator: Coordinator) {
 		coordinator.isActive = false
 		coordinator.lastContent = nil
+		coordinator.lastPlacement = nil
 		ArcTooltipController.shared.cancelOrHide(ownerID: nsView.ownerID)
 	}
 
 	final class Coordinator {
 		var isActive = false
 		var lastContent: ArcTooltipContent?
+		var lastPlacement: ArcTooltipPlacement?
 	}
 }
 
@@ -646,13 +751,15 @@ extension View {
 	func arcPillTooltip(
 		_ content: ArcTooltipContent?,
 		isHovered: Bool,
-		enabled: Bool = true
+		enabled: Bool = true,
+		placement: ArcTooltipPlacement = .below
 	) -> some View {
 		background(
 			ArcTooltipBridge(
 				content: content,
 				isHovered: isHovered,
-				isEnabled: enabled
+				isEnabled: enabled,
+				placement: placement
 			)
 		)
 	}
