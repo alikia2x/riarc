@@ -279,9 +279,37 @@ struct ShortcutBinding: Codable, Equatable, Hashable {
 	}
 }
 
+enum ShortcutConflictPriority: String, Codable, CaseIterable, Identifiable, Equatable {
+	case preferRiArc
+	case useBoth
+	case preferWebsite
+
+	var id: String { rawValue }
+
+	var displayName: String {
+		switch self {
+		case .preferRiArc: return "Prefer RiArc"
+		case .useBoth: return "Use Both"
+		case .preferWebsite: return "Prefer Website"
+		}
+	}
+
+	var explanation: String {
+		switch self {
+		case .preferRiArc:
+			return "Always use RiArc's shortcut instead of the website's shortcut."
+		case .useBoth:
+			return "Press this shortcut once to use the website's shortcut. Press it twice to use RiArc's shortcut."
+		case .preferWebsite:
+			return "Always use the website's shortcut while a web page is focused."
+		}
+	}
+}
+
 struct ShortcutCommandDescriptor: Identifiable, Equatable {
 	let id: String
 	let title: String
+	let actionDescription: String
 	let defaultBinding: ShortcutBinding
 	let isCustomizable: Bool
 	let spaceID: UUID?
@@ -290,6 +318,7 @@ struct ShortcutCommandDescriptor: Identifiable, Equatable {
 	init(
 		id: String,
 		title: String,
+		actionDescription: String = "",
 		defaultBinding: ShortcutBinding,
 		isCustomizable: Bool = true,
 		spaceID: UUID? = nil,
@@ -297,6 +326,7 @@ struct ShortcutCommandDescriptor: Identifiable, Equatable {
 	) {
 		self.id = id
 		self.title = title
+		self.actionDescription = actionDescription
 		self.defaultBinding = defaultBinding
 		self.isCustomizable = isCustomizable
 		self.spaceID = spaceID
@@ -321,6 +351,7 @@ final class BrowserPreferences: ObservableObject {
 		static let stripTrackingParametersOnCopy = "riarc.pref.advanced.stripTrackingParametersOnCopy"
 
 		static let customShortcuts = "riarc.pref.shortcuts.customBindings"
+		static let shortcutConflictPriorities = "riarc.pref.shortcuts.conflictPriorities"
 		static let selectedLibraryTab = "riarc.pref.library.selectedTab"
 	}
 
@@ -359,6 +390,7 @@ final class BrowserPreferences: ObservableObject {
 
 	// MARK: Shortcuts
 	@Published private(set) var customShortcuts: [String: ShortcutBinding]
+	@Published private(set) var shortcutConflictPriorities: [String: ShortcutConflictPriority]
 
 	// MARK: Library
 	@Published var selectedLibraryTabRawValue: String {
@@ -369,114 +401,133 @@ final class BrowserPreferences: ObservableObject {
 		ShortcutCommandDescriptor(
 			id: "newSplit",
 			title: "Add Split View",
+			actionDescription: "Adds a new page to your current Split View.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "=", modifiers: [.control, .shift]),
 			command: .newSplit
 		),
 		ShortcutCommandDescriptor(
 			id: "closeTab",
 			title: "Archive Tab",
+			actionDescription: "Closes the current Today tab to your Archive or unloads a Pinned tab.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "w", modifiers: .command),
 			command: .closeTab()
 		),
 		ShortcutCommandDescriptor(
 			id: "back",
 			title: "Back",
+			actionDescription: "Navigates back to the previous page in the current tab.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "[", modifiers: .command),
 			command: .back()
 		),
 		ShortcutCommandDescriptor(
 			id: "capturePortion",
 			title: "Capture Portion of Page",
+			actionDescription: "Selects a region of the current page to capture as an image.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "2", modifiers: [.command, .shift]),
 			command: .capturePortion
 		),
 		ShortcutCommandDescriptor(
 			id: "clearTodayTabs",
 			title: "Clear Today Tabs",
+			actionDescription: "Archives all Today tabs in the current Space.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "k", modifiers: [.command, .shift]),
 			command: .clearTodayTabs
 		),
 		ShortcutCommandDescriptor(
 			id: "copyURL",
 			title: "Copy URL",
+			actionDescription: "Copies the current tab's URL to the clipboard.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "c", modifiers: [.command, .shift]),
 			command: .copyCleanURL
 		),
 		ShortcutCommandDescriptor(
 			id: "copyURLAsMarkdown",
 			title: "Copy URL as Markdown",
+			actionDescription: "Copies the current tab's title and URL formatted as a Markdown link.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "c", modifiers: [.command, .option, .shift]),
 			command: .copyURLAsMarkdown
 		),
 		ShortcutCommandDescriptor(
 			id: "find",
 			title: "Find in Page",
+			actionDescription: "Opens the find bar to search text on the current page.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "f", modifiers: .command),
 			command: .find
 		),
 		ShortcutCommandDescriptor(
 			id: "findNext",
 			title: "Find Next",
+			actionDescription: "Jumps to the next matching result on the current page.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "g", modifiers: .command),
 			command: .findNext
 		),
 		ShortcutCommandDescriptor(
 			id: "findPrevious",
 			title: "Find Previous",
+			actionDescription: "Jumps to the previous matching result on the current page.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "g", modifiers: [.command, .shift]),
 			command: .findPrevious
 		),
 		ShortcutCommandDescriptor(
 			id: "reloadIgnoringCache",
 			title: "Force Reload Page",
+			actionDescription: "Reloads the current page while bypassing the browser cache.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "r", modifiers: [.command, .shift]),
 			command: .reloadIgnoringCache()
 		),
 		ShortcutCommandDescriptor(
 			id: "forward",
 			title: "Forward",
+			actionDescription: "Navigates forward to the next page in the current tab.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "]", modifiers: .command),
 			command: .forward()
 		),
 		ShortcutCommandDescriptor(
 			id: "inspectElement",
 			title: "Inspect Element",
+			actionDescription: "Activates element inspection in Developer Tools for the current page.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "c", modifiers: [.command, .option]),
 			command: .inspectElement
 		),
 		ShortcutCommandDescriptor(
 			id: "toggleConsole",
 			title: "JavaScript Console",
+			actionDescription: "Opens the JavaScript Console in Developer Tools.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "j", modifiers: [.command, .option]),
 			command: .toggleConsole
 		),
 		ShortcutCommandDescriptor(
 			id: "toggleMuteTab",
 			title: "Mute / Unmute Tab",
+			actionDescription: "Mutes or unmutes audio playback in the current tab.",
 			defaultBinding: .unassigned,
 			command: .toggleMuteTab
 		),
 		ShortcutCommandDescriptor(
 			id: "newFolder",
 			title: "New Folder",
+			actionDescription: "Creates a new Pinned folder in the current Space.",
 			defaultBinding: .unassigned,
 			command: .newFolder
 		),
 		ShortcutCommandDescriptor(
 			id: "newSpace",
 			title: "New Space",
+			actionDescription: "Creates a new Space in your sidebar.",
 			defaultBinding: .unassigned,
 			command: .newSpace
 		),
 		ShortcutCommandDescriptor(
 			id: "newTab",
 			title: "New Tab",
+			actionDescription: "Opens the Command Bar to search or open a new tab.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "t", modifiers: .command),
 			command: .newTab
 		),
 		ShortcutCommandDescriptor(
 			id: "selectNextSpace",
 			title: "Next Space",
+			actionDescription: "Switches to the next Space in your sidebar.",
 			defaultBinding: ShortcutBinding(
 				keyEquivalent: String(UnicodeScalar(NSRightArrowFunctionKey)!),
 				modifiers: [.command, .option]
@@ -486,24 +537,28 @@ final class BrowserPreferences: ObservableObject {
 		ShortcutCommandDescriptor(
 			id: "editLocation",
 			title: "Open Location",
+			actionDescription: "Focuses the address bar to edit or replace the current URL.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "l", modifiers: .command),
 			command: .editLocation
 		),
 		ShortcutCommandDescriptor(
 			id: "openSettings",
 			title: "Open Settings",
+			actionDescription: "Opens the RiArc Settings window.",
 			defaultBinding: ShortcutBinding(keyEquivalent: ",", modifiers: .command),
 			command: .openSettings
 		),
 		ShortcutCommandDescriptor(
 			id: "togglePinActiveTab",
 			title: "Pin / Unpin Tab",
+			actionDescription: "Pins the current tab to the Space or moves it back to Today.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "d", modifiers: .command),
 			command: .togglePinActiveTab
 		),
 		ShortcutCommandDescriptor(
 			id: "selectPreviousSpace",
 			title: "Previous Space",
+			actionDescription: "Switches to the previous Space in your sidebar.",
 			defaultBinding: ShortcutBinding(
 				keyEquivalent: String(UnicodeScalar(NSLeftArrowFunctionKey)!),
 				modifiers: [.command, .option]
@@ -513,78 +568,91 @@ final class BrowserPreferences: ObservableObject {
 		ShortcutCommandDescriptor(
 			id: "print",
 			title: "Print Page",
+			actionDescription: "Opens the print dialog for the current page.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "p", modifiers: .command),
 			command: .print
 		),
 		ShortcutCommandDescriptor(
 			id: "reload",
 			title: "Reload Page",
+			actionDescription: "Reloads the current page.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "r", modifiers: .command),
 			command: .reload()
 		),
 		ShortcutCommandDescriptor(
 			id: "reopenClosedTab",
 			title: "Reopen Closed Tab",
+			actionDescription: "Reopens the most recently archived or unloaded tab.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "t", modifiers: [.command, .shift]),
 			command: .reopenClosedTab
 		),
 		ShortcutCommandDescriptor(
 			id: "selectNextTab",
 			title: "Select Next Tab",
+			actionDescription: "Cycles forward through recently visited tabs.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "\t", modifiers: .control),
 			command: .selectNextTab
 		),
 		ShortcutCommandDescriptor(
 			id: "selectPreviousTab",
 			title: "Select Previous Tab",
+			actionDescription: "Cycles backward through recently visited tabs.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "\t", modifiers: [.control, .shift]),
 			command: .selectPreviousTab
 		),
 		ShortcutCommandDescriptor(
 			id: "toggleDevTools",
 			title: "Toggle Developer Tools",
+			actionDescription: "Shows or hides Developer Tools for the current page.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "i", modifiers: [.command, .option]),
 			command: .toggleDevTools
 		),
 		ShortcutCommandDescriptor(
 			id: "toggleSidebar",
 			title: "Toggle Sidebar",
+			actionDescription: "Shows or hides the RiArc sidebar.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "s", modifiers: .command),
 			command: .toggleSidebar
 		),
 		ShortcutCommandDescriptor(
 			id: "showDownloads",
 			title: "View Downloads",
+			actionDescription: "Opens the Downloads panel in the Library.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "j", modifiers: [.command, .shift]),
 			command: .showDownloads
 		),
 		ShortcutCommandDescriptor(
 			id: "showHistory",
 			title: "View History",
+			actionDescription: "Opens your browsing History panel in the Library.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "y", modifiers: .command),
 			command: .showHistory
 		),
 		ShortcutCommandDescriptor(
 			id: "openLibrary",
 			title: "View Library",
+			actionDescription: "Opens the Library panel for Downloads, History, Media, and Archive.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "l", modifiers: [.command, .shift]),
 			command: .openLibrary
 		),
 		ShortcutCommandDescriptor(
 			id: "zoomIn",
 			title: "Zoom In",
+			actionDescription: "Increases the zoom level of the current page.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "=", modifiers: .command),
 			command: .zoomIn
 		),
 		ShortcutCommandDescriptor(
 			id: "zoomOut",
 			title: "Zoom Out",
+			actionDescription: "Decreases the zoom level of the current page.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "-", modifiers: .command),
 			command: .zoomOut
 		),
 		ShortcutCommandDescriptor(
 			id: "resetZoom",
 			title: "Zoom to Actual Size",
+			actionDescription: "Resets the current page's zoom level back to 100%.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "0", modifiers: .command),
 			command: .resetZoom
 		)
@@ -610,6 +678,12 @@ final class BrowserPreferences: ObservableObject {
 			self.customShortcuts = decoded
 		} else {
 			self.customShortcuts = [:]
+		}
+		if let data = userDefaults.data(forKey: Key.shortcutConflictPriorities),
+		   let decoded = try? JSONDecoder().decode([String: ShortcutConflictPriority].self, from: data) {
+			self.shortcutConflictPriorities = decoded
+		} else {
+			self.shortcutConflictPriorities = [:]
 		}
 		self.selectedLibraryTabRawValue = userDefaults.string(forKey: Key.selectedLibraryTab) ?? "downloads"
 
@@ -641,6 +715,14 @@ final class BrowserPreferences: ObservableObject {
 		postDidChange()
 	}
 
+	private func persistShortcutConflictPriorities() {
+		guard !isHydrating else { return }
+		if let data = try? JSONEncoder().encode(shortcutConflictPriorities) {
+			defaults.set(data, forKey: Key.shortcutConflictPriorities)
+		}
+		postDidChange()
+	}
+
 	private func postDidChange() {
 		NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
 	}
@@ -648,7 +730,7 @@ final class BrowserPreferences: ObservableObject {
 	// MARK: - Shortcuts
 
 	var hasCustomShortcuts: Bool {
-		!customShortcuts.isEmpty
+		!customShortcuts.isEmpty || !shortcutConflictPriorities.isEmpty
 	}
 
 	func shortcutDescriptors(spaces: [SpaceRecord]) -> [ShortcutCommandDescriptor] {
@@ -662,6 +744,7 @@ final class BrowserPreferences: ObservableObject {
 				ShortcutCommandDescriptor(
 					id: "space.\(space.id.uuidString)",
 					title: "Go to \"\(space.name)\"",
+					actionDescription: "Switches directly to the \"\(space.name)\" Space.",
 					defaultBinding: ShortcutBinding(keyEquivalent: String(index + 1), modifiers: .control),
 					isCustomizable: false,
 					spaceID: space.id,
@@ -688,6 +771,35 @@ final class BrowserPreferences: ObservableObject {
 
 	func isCustomized(commandID: String) -> Bool {
 		customShortcuts[commandID] != nil
+	}
+
+	func conflictPriority(for commandID: String) -> ShortcutConflictPriority {
+		shortcutConflictPriorities[commandID] ?? .preferRiArc
+	}
+
+	func conflictPriority(for command: BrowserCommand) -> ShortcutConflictPriority {
+		guard let descriptor = Self.defaultShortcutDescriptors.first(where: { $0.command == command }) else {
+			return .preferRiArc
+		}
+		return conflictPriority(for: descriptor.id)
+	}
+
+	func setConflictPriority(_ priority: ShortcutConflictPriority, for commandID: String) {
+		guard let descriptor = Self.defaultShortcutDescriptors.first(where: { $0.id == commandID }),
+		      descriptor.isCustomizable else {
+			return
+		}
+		if priority == .preferRiArc {
+			guard shortcutConflictPriorities.removeValue(forKey: commandID) != nil else { return }
+		} else {
+			guard shortcutConflictPriorities[commandID] != priority else { return }
+			shortcutConflictPriorities[commandID] = priority
+		}
+		persistShortcutConflictPriorities()
+	}
+
+	func isShortcutModified(commandID: String) -> Bool {
+		isCustomized(commandID: commandID) || conflictPriority(for: commandID) != .preferRiArc
 	}
 
 	func conflictingDescriptor(
@@ -718,14 +830,31 @@ final class BrowserPreferences: ObservableObject {
 	}
 
 	func resetShortcut(for commandID: String) {
-		guard customShortcuts.removeValue(forKey: commandID) != nil else { return }
-		persistCustomShortcuts()
+		let removedBinding = customShortcuts.removeValue(forKey: commandID) != nil
+		let removedPriority = shortcutConflictPriorities.removeValue(forKey: commandID) != nil
+		guard removedBinding || removedPriority else { return }
+		if removedBinding, let data = try? JSONEncoder().encode(customShortcuts) {
+			defaults.set(data, forKey: Key.customShortcuts)
+		}
+		if removedPriority, let data = try? JSONEncoder().encode(shortcutConflictPriorities) {
+			defaults.set(data, forKey: Key.shortcutConflictPriorities)
+		}
+		postDidChange()
 	}
 
 	func resetAllShortcuts() {
-		guard !customShortcuts.isEmpty else { return }
+		let hadBindings = !customShortcuts.isEmpty
+		let hadPriorities = !shortcutConflictPriorities.isEmpty
+		guard hadBindings || hadPriorities else { return }
 		customShortcuts.removeAll()
-		persistCustomShortcuts()
+		shortcutConflictPriorities.removeAll()
+		if hadBindings, let data = try? JSONEncoder().encode(customShortcuts) {
+			defaults.set(data, forKey: Key.customShortcuts)
+		}
+		if hadPriorities, let data = try? JSONEncoder().encode(shortcutConflictPriorities) {
+			defaults.set(data, forKey: Key.shortcutConflictPriorities)
+		}
+		postDidChange()
 	}
 
 	func filteredShortcuts(query: String, spaces: [SpaceRecord]) -> [ShortcutCommandDescriptor] {
@@ -781,6 +910,7 @@ final class BrowserPreferences: ObservableObject {
 		stripTrackingParametersOnCopy = true
 
 		customShortcuts.removeAll()
+		shortcutConflictPriorities.removeAll()
 		selectedLibraryTabRawValue = "downloads"
 		isHydrating = false
 
@@ -794,6 +924,7 @@ final class BrowserPreferences: ObservableObject {
 			Key.showFullURLInToolbar,
 			Key.stripTrackingParametersOnCopy,
 			Key.customShortcuts,
+			Key.shortcutConflictPriorities,
 			Key.selectedLibraryTab
 		] {
 			defaults.removeObject(forKey: key)

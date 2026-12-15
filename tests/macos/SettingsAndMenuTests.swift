@@ -13,6 +13,7 @@ enum SettingsAndMenuTests {
 		testReviewRegressionFixes()
 		testFinalHardeningAndPolishFixes()
 		testArcModalsMenusAndFaviconReset()
+		testShortcutsDetailKeycapsPriorityAndGeneralSettingsRouting()
 	}
 
 	private static func makeIsolatedDefaults() -> (UserDefaults, String) {
@@ -1698,6 +1699,100 @@ enum SettingsAndMenuTests {
 			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
 			precondition(!coordinator.snapshot.spaces.contains { $0.id == space2.id },
 			             "Return on Delete Space modal must confirm and delete the Space")
+		}
+	}
+
+	// MARK: - 10. Dynamic Shortcut Keycaps, Conflict Priority & General Tab Lifecycle Settings
+
+	static func testShortcutsDetailKeycapsPriorityAndGeneralSettingsRouting() {
+		let (defaults, suiteName) = makeIsolatedDefaults()
+		defer { defaults.removePersistentDomain(forName: suiteName) }
+		let prefs = BrowserPreferences(userDefaults: defaults)
+
+		// 1. Every shortcut descriptor carries a non-empty description and dynamic keycap tokens.
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+		let descriptors = prefs.shortcutDescriptors(spaces: [space])
+		for descriptor in descriptors {
+			precondition(!descriptor.actionDescription.isEmpty, "shortcut \(descriptor.id) must have an actionDescription")
+		}
+		let splitDescriptor = descriptors.first { $0.id == "newSplit" }!
+		precondition(prefs.effectiveBinding(for: splitDescriptor).keycapTokens == ["\u{2303}", "\u{21E7}", "="])
+
+		// 2. Conflict priority persists, marks the shortcut modified, and resets individually or all at once.
+		precondition(prefs.conflictPriority(for: "newSplit") == .preferRiArc)
+		precondition(!prefs.isShortcutModified(commandID: "newSplit"))
+		prefs.setConflictPriority(.useBoth, for: "newSplit")
+		precondition(prefs.conflictPriority(for: "newSplit") == .useBoth)
+		precondition(prefs.isShortcutModified(commandID: "newSplit"))
+		precondition(prefs.hasCustomShortcuts)
+
+		let reloaded = BrowserPreferences(userDefaults: defaults)
+		precondition(reloaded.conflictPriority(for: "newSplit") == .useBoth)
+		precondition(reloaded.conflictPriority(for: .newSplit) == .useBoth)
+
+		reloaded.resetShortcut(for: "newSplit")
+		precondition(reloaded.conflictPriority(for: "newSplit") == .preferRiArc)
+		precondition(!reloaded.isShortcutModified(commandID: "newSplit"))
+
+		// 3. Conflict priority routes web-focused key equivalents deterministically (preferRiArc, preferWebsite, useBoth).
+		var api = makeMinimalSDKAPI()
+		let store = try! WorkspaceStore.inMemory()
+		try! store.applyImport(profiles: [profile], spaces: [space], items: [], setActiveSpaceID: space.id)
+		var virtualNow = Date(timeIntervalSince1970: 10_000)
+
+		withUnsafePointer(to: &api) { ptr in
+			let coordinator = BrowserSessionCoordinator(
+				api: ptr,
+				store: store,
+				preferences: reloaded,
+				showWindow: false,
+				now: { virtualNow }
+			)
+			defer { coordinator.stop() }
+
+			final class FakeWebView: NSView {
+				override var acceptsFirstResponder: Bool { true }
+			}
+			let fakeWebView = FakeWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+			coordinator.stageView.webHostView.addSubview(fakeWebView)
+			precondition(coordinator.window.makeFirstResponder(fakeWebView))
+
+			// Default (.preferRiArc): RiArc owns the shortcut.
+			precondition(!coordinator.shouldRouteKeyEquivalentToWebView(.newSplit))
+
+			// .preferWebsite: always route to focused web view.
+			reloaded.setConflictPriority(.preferWebsite, for: "newSplit")
+			precondition(coordinator.shouldRouteKeyEquivalentToWebView(.newSplit))
+			precondition(coordinator.shouldRouteKeyEquivalentToWebView(.newSplit))
+
+			// .useBoth: first press routes to website, second press within double-press window routes to RiArc.
+			reloaded.setConflictPriority(.useBoth, for: "newSplit")
+			precondition(coordinator.shouldRouteKeyEquivalentToWebView(.newSplit),
+			             "first press in Use Both mode must route to website")
+			virtualNow = virtualNow.addingTimeInterval(0.25)
+			precondition(!coordinator.shouldRouteKeyEquivalentToWebView(.newSplit),
+			             "second press within window in Use Both mode must execute RiArc shortcut")
+			virtualNow = virtualNow.addingTimeInterval(0.25)
+			precondition(coordinator.shouldRouteKeyEquivalentToWebView(.newSplit),
+			             "next press after consuming double-press must route to website again")
+			virtualNow = virtualNow.addingTimeInterval(BrowserSessionCoordinator.useBothShortcutDoublePressWindow + 0.1)
+			precondition(coordinator.shouldRouteKeyEquivalentToWebView(.newSplit),
+			             "press after double-press window expiry must route to website")
+
+			// 4. Archive -> Auto-Archive Settings… opens General tab (where Archive & Sleep schedules live).
+			let mockMenuDelegate = MockMenuActionDelegate(spaces: [space], activeSpaceID: space.id, archives: [])
+			let previousMainMenu = NSApp.mainMenu
+			defer { NSApp.mainMenu = previousMainMenu }
+			let menuController = MainMenuController.install(
+				with: coordinator,
+				actionDelegate: mockMenuDelegate,
+				preferences: reloaded
+			)
+			let autoArchiveItem = menuController.archiveMenu.items.first { $0.title == "Auto-Archive Settings…" }!
+			precondition(autoArchiveItem.action == #selector(MainMenuController.openGeneralSettings(_:)))
+			menuController.openGeneralSettings(autoArchiveItem)
+			precondition(mockMenuDelegate.openedSettingsTabs.last == .general)
 		}
 	}
 }

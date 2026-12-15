@@ -439,7 +439,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		archive.addItem(archiveDynamicEndMarker)
 		let autoArchiveSettingsItem = archive.addItem(
 			withTitle: "Auto-Archive Settings…",
-			action: #selector(openProfilesSettings(_:)),
+			action: #selector(openGeneralSettings(_:)),
 			keyEquivalent: ""
 		)
 		autoArchiveSettingsItem.target = self
@@ -731,6 +731,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		case #selector(restoreDynamicArchive(_:)):
 			return menuItem.representedObject is UUID
 		case #selector(openSettings(_:)),
+		     #selector(openGeneralSettings(_:)),
 		     #selector(openProfilesSettings(_:)),
 		     #selector(openShortcutsSettings(_:)),
 		     #selector(openHelp(_:)):
@@ -742,6 +743,10 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 
 	@objc func openSettings(_ sender: Any?) {
 		presentSettings(tab: nil)
+	}
+
+	@objc func openGeneralSettings(_ sender: Any?) {
+		presentSettings(tab: .general)
 	}
 
 	@objc func openProfilesSettings(_ sender: Any?) {

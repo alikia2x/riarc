@@ -3553,15 +3553,42 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
-	func shouldRouteKeyEquivalentToWebView(_ command: BrowserCommand) -> Bool {
-		if Self.isDevToolsOwnedCommand(command) && isDockedDevToolsFirstResponderInMainWindow() {
-			return true
-		}
-		guard command == .undoWorkspace || command == .redoWorkspace else { return false }
+	private func isWebContentFirstResponder() -> Bool {
 		guard let responderView = window.firstResponder as? NSView else { return false }
 		return responderView.isDescendant(of: layout.stage.webHostView)
 			|| responderView.isDescendant(of: layout.stage.splitContainerView)
 			|| responderView.isDescendant(of: layout.stage.peekContainerView.peekHostView)
+	}
+
+	func shouldRouteKeyEquivalentToWebView(_ command: BrowserCommand) -> Bool {
+		if Self.isDevToolsOwnedCommand(command) && isDockedDevToolsFirstResponderInMainWindow() {
+			return true
+		}
+		guard isWebContentFirstResponder() else {
+			lastUseBothShortcutPress = nil
+			return false
+		}
+		if command == .undoWorkspace || command == .redoWorkspace {
+			return true
+		}
+		switch preferences.conflictPriority(for: command) {
+		case .preferRiArc:
+			lastUseBothShortcutPress = nil
+			return false
+		case .preferWebsite:
+			lastUseBothShortcutPress = nil
+			return true
+		case .useBoth:
+			let timestamp = now()
+			if let previous = lastUseBothShortcutPress,
+			   previous.command == command,
+			   timestamp.timeIntervalSince(previous.timestamp) <= Self.useBothShortcutDoublePressWindow {
+				lastUseBothShortcutPress = nil
+				return false
+			}
+			lastUseBothShortcutPress = (command: command, timestamp: timestamp)
+			return true
+		}
 	}
 
 	private func activeEditableTextResponder(in targetWindow: NSWindow? = nil) -> NSText? {

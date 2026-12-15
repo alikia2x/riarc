@@ -91,6 +91,62 @@ private struct GeneralSettingsPane: View {
 				}
 
 				SettingsCard(isDark: isDark) {
+					HStack {
+						HStack(spacing: 5) {
+							Text("Archive tabs after")
+								.font(.system(size: 13))
+								.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
+							Image(systemName: "info.circle")
+								.font(.system(size: 11.5))
+								.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
+								.help("Inactive Today tabs older than this interval are moved to the Archive.")
+						}
+						Spacer(minLength: 12)
+						Picker(
+							"",
+							selection: Binding(
+								get: { viewModel.autoArchiveSchedule },
+								set: { viewModel.setAutoArchiveSchedule($0) }
+							)
+						) {
+							ForEach(AutoArchiveSchedule.allCases, id: \.self) { schedule in
+								Text(schedule.displayName).tag(schedule)
+							}
+						}
+						.labelsHidden()
+						.pickerStyle(.menu)
+						.fixedSize()
+					}
+					.padding(.horizontal, 14)
+					.padding(.vertical, 9)
+
+					SettingsRowDivider(isDark: isDark)
+
+					HStack {
+						Text("Sleep inactive tabs after")
+							.font(.system(size: 13))
+							.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
+						Spacer(minLength: 12)
+						Picker(
+							"",
+							selection: Binding(
+								get: { viewModel.tabSleepSchedule },
+								set: { viewModel.setTabSleepSchedule($0) }
+							)
+						) {
+							ForEach(TabSleepSchedule.allCases, id: \.self) { schedule in
+								Text(schedule.displayName).tag(schedule)
+							}
+						}
+						.labelsHidden()
+						.pickerStyle(.menu)
+						.fixedSize()
+					}
+					.padding(.horizontal, 14)
+					.padding(.vertical, 9)
+				}
+
+				SettingsCard(isDark: isDark) {
 					HStack(spacing: 12) {
 						VStack(alignment: .leading, spacing: 2) {
 							Text("Default browser")
@@ -117,7 +173,7 @@ private struct GeneralSettingsPane: View {
 					SettingsRowDivider(isDark: isDark)
 
 					HStack(spacing: 12) {
-						Text("Manage Auto-Archive, Tab Sleep, and Profile browsing data in Profile Settings.")
+						Text("Manage Profiles and Profile browsing data in Profile Settings.")
 							.font(.system(size: 12.5))
 							.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark).opacity(0.88))
 							.fixedSize(horizontal: false, vertical: true)
@@ -321,62 +377,6 @@ private struct ProfilesSettingsPane: View {
 		let canOpenSettings = viewModel.canOpenInternalURL(for: profile.id)
 		return ScrollView {
 			VStack(alignment: .leading, spacing: 12) {
-				SettingsCard(isDark: isDark) {
-					HStack {
-						HStack(spacing: 5) {
-							Text("Archive tabs after")
-								.font(.system(size: 13))
-								.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
-							Image(systemName: "info.circle")
-								.font(.system(size: 11.5))
-								.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
-								.help("Inactive Today tabs older than this interval are moved to the Archive.")
-						}
-						Spacer()
-						Picker(
-							"",
-							selection: Binding(
-								get: { viewModel.autoArchiveSchedule },
-								set: { viewModel.setAutoArchiveSchedule($0) }
-							)
-						) {
-							ForEach(AutoArchiveSchedule.allCases, id: \.self) { schedule in
-								Text(schedule.displayName).tag(schedule)
-							}
-						}
-						.labelsHidden()
-						.pickerStyle(.menu)
-						.frame(width: 148)
-					}
-					.padding(.horizontal, 14)
-					.padding(.vertical, 9)
-
-					SettingsRowDivider(isDark: isDark)
-
-					HStack {
-						Text("Sleep inactive tabs after")
-							.font(.system(size: 13))
-							.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
-						Spacer()
-						Picker(
-							"",
-							selection: Binding(
-								get: { viewModel.tabSleepSchedule },
-								set: { viewModel.setTabSleepSchedule($0) }
-							)
-						) {
-							ForEach(TabSleepSchedule.allCases, id: \.self) { schedule in
-								Text(schedule.displayName).tag(schedule)
-							}
-						}
-						.labelsHidden()
-						.pickerStyle(.menu)
-						.frame(width: 148)
-					}
-					.padding(.horizontal, 14)
-					.padding(.vertical, 9)
-				}
-
 				Text("Your Data and Settings")
 					.font(.system(size: 11.5, weight: .semibold))
 					.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
@@ -415,152 +415,61 @@ private struct LinksSettingsPane: View {
 	private var isDark: Bool { colorScheme == .dark }
 
 	var body: some View {
-		VStack(spacing: 0) {
-			LinksPeekHeaderIllustration(isDark: isDark)
-				.frame(height: 118)
+		ScrollView {
+			VStack(alignment: .leading, spacing: 14) {
+				Text("Peek is a way to preview a link without opening a new tab. It's perfect for quickly glancing at a link from a pinned tab, favorite, or article.")
+					.font(.system(size: 12.5))
+					.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark).opacity(0.84))
+					.lineSpacing(2.5)
+					.fixedSize(horizontal: false, vertical: true)
 
-			ScrollView {
-				VStack(alignment: .leading, spacing: 14) {
-					Text("Peek is a way to preview a link without opening a new tab. It's perfect for quickly glancing at a link from a pinned tab, favorite, or article.")
-						.font(.system(size: 12.5))
-						.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark).opacity(0.84))
-						.lineSpacing(2.5)
-						.fixedSize(horizontal: false, vertical: true)
+				SettingsCard(isDark: isDark) {
+					SettingsToggleRow(
+						title: "Open a Peek window when clicking on links with Shift held",
+						isOn: Binding(
+							get: { viewModel.preferences.peekOnShiftClick },
+							set: { viewModel.preferences.peekOnShiftClick = $0 }
+						),
+						isDark: isDark
+					)
 
-					SettingsCard(isDark: isDark) {
-						SettingsToggleRow(
-							title: "Open a Peek window when clicking on links with Shift held",
-							isOn: Binding(
-								get: { viewModel.preferences.peekOnShiftClick },
-								set: { viewModel.preferences.peekOnShiftClick = $0 }
-							),
-							isDark: isDark
-						)
+					SettingsRowDivider(isDark: isDark)
 
-						SettingsRowDivider(isDark: isDark)
+					SettingsToggleRow(
+						title: "Open external links from Pinned and Favorite tabs in Peek",
+						isOn: Binding(
+							get: { viewModel.preferences.peekFromPinnedAndFavorites },
+							set: { viewModel.preferences.peekFromPinnedAndFavorites = $0 }
+						),
+						isDark: isDark
+					)
 
-						SettingsToggleRow(
-							title: "Open external links from Pinned and Favorite tabs in Peek",
-							isOn: Binding(
-								get: { viewModel.preferences.peekFromPinnedAndFavorites },
-								set: { viewModel.preferences.peekFromPinnedAndFavorites = $0 }
-							),
-							isDark: isDark
-						)
+					SettingsRowDivider(isDark: isDark)
 
-						SettingsRowDivider(isDark: isDark)
+					SettingsToggleRow(
+						title: "Allow expanding Peek directly into Split View",
+						isOn: Binding(
+							get: { viewModel.preferences.peekAllowPromoteToSplit },
+							set: { viewModel.preferences.peekAllowPromoteToSplit = $0 }
+						),
+						isDark: isDark
+					)
 
-						SettingsToggleRow(
-							title: "Allow expanding Peek directly into Split View",
-							isOn: Binding(
-								get: { viewModel.preferences.peekAllowPromoteToSplit },
-								set: { viewModel.preferences.peekAllowPromoteToSplit = $0 }
-							),
-							isDark: isDark
-						)
+					SettingsRowDivider(isDark: isDark)
 
-						SettingsRowDivider(isDark: isDark)
-
-						SettingsToggleRow(
-							title: "Dismiss open Peek window when switching Spaces",
-							isOn: Binding(
-								get: { viewModel.preferences.dismissPeekOnSpaceSwitch },
-								set: { viewModel.preferences.dismissPeekOnSpaceSwitch = $0 }
-							),
-							isDark: isDark
-						)
-					}
+					SettingsToggleRow(
+						title: "Dismiss open Peek window when switching Spaces",
+						isOn: Binding(
+							get: { viewModel.preferences.dismissPeekOnSpaceSwitch },
+							set: { viewModel.preferences.dismissPeekOnSpaceSwitch = $0 }
+						),
+						isDark: isDark
+					)
 				}
-				.padding(.horizontal, 28)
-				.padding(.vertical, 18)
 			}
+			.padding(.horizontal, 28)
+			.padding(.vertical, 20)
 		}
-	}
-}
-
-private struct LinksPeekHeaderIllustration: View {
-	let isDark: Bool
-
-	var body: some View {
-		ZStack(alignment: .bottom) {
-			LinearGradient(
-				colors: [
-					Color(red: 0.90, green: 0.43, blue: 0.50),
-					Color(red: 0.85, green: 0.36, blue: 0.45)
-				],
-				startPoint: .topLeading,
-				endPoint: .bottomTrailing
-			)
-
-			VStack(spacing: 0) {
-				HStack(spacing: 8) {
-					HStack(spacing: 5) {
-						Circle().fill(Color.black.opacity(0.18)).frame(width: 7, height: 7)
-						Circle().fill(Color.black.opacity(0.18)).frame(width: 7, height: 7)
-						Circle().fill(Color.black.opacity(0.18)).frame(width: 7, height: 7)
-					}
-					Spacer()
-					HStack(spacing: 4) {
-						Image(systemName: "lock.fill")
-							.font(.system(size: 8.5))
-							.foregroundColor(Color(white: 0.35))
-						Text("riarc.app")
-							.font(.system(size: 10.5, weight: .medium))
-							.foregroundColor(Color(white: 0.20))
-					}
-					.padding(.horizontal, 12)
-					.padding(.vertical, 3)
-					.background(Capsule().fill(Color.black.opacity(0.06)))
-					Spacer()
-					Text("Expand to Tab")
-						.font(.system(size: 9.5, weight: .semibold))
-						.foregroundColor(Color(white: 0.28))
-						.padding(.horizontal, 8)
-						.padding(.vertical, 3)
-						.background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.white.opacity(0.75)))
-				}
-				.padding(.horizontal, 12)
-				.frame(height: 28)
-				.background(Color(white: 0.93))
-
-				Rectangle()
-					.fill(Color(red: 0.92, green: 0.72, blue: 0.74).opacity(0.72))
-			}
-			.frame(width: 440, height: 84)
-			.clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-			.shadow(color: Color.black.opacity(0.22), radius: 14, x: 0, y: 6)
-			.offset(y: 12)
-
-			ScallopedEdgeDivider()
-				.fill(SettingsSurfacePalette.windowBackground(isDark: isDark))
-				.frame(height: 10)
-		}
-		.clipped()
-		.accessibilityHidden(true)
-	}
-}
-
-private struct ScallopedEdgeDivider: Shape {
-	func path(in rect: CGRect) -> Path {
-		var path = Path()
-		let waveWidth: CGFloat = 18
-		path.move(to: CGPoint(x: 0, y: rect.maxY))
-		path.addLine(to: CGPoint(x: 0, y: rect.midY))
-		var x: CGFloat = 0
-		while x < rect.maxX {
-			path.addQuadCurve(
-				to: CGPoint(x: x + waveWidth / 2, y: rect.midY),
-				control: CGPoint(x: x + waveWidth / 4, y: 0)
-			)
-			path.addQuadCurve(
-				to: CGPoint(x: x + waveWidth, y: rect.midY),
-				control: CGPoint(x: x + waveWidth * 3 / 4, y: rect.maxY)
-			)
-			x += waveWidth
-		}
-		path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-		path.closeSubpath()
-		return path
 	}
 }
 
@@ -649,93 +558,162 @@ private struct ShortcutsSettingsPane: View {
 			)
 
 			VStack(alignment: .leading, spacing: 14) {
-				HStack(spacing: 10) {
-					ArcDecorativeKeycap(symbol: "\u{2318}", isSmiley: false)
-					ArcDecorativeKeycap(symbol: "", isSmiley: true)
-				}
-				.padding(.top, 4)
-
 				if let selected = viewModel.selectedShortcutDescriptor {
 					let effective = viewModel.preferences.effectiveBinding(for: selected)
-					VStack(alignment: .leading, spacing: 8) {
+					let tokens = effective.keycapTokens
+					let keycapSize: CGFloat = tokens.count >= 4 ? 42 : 48
+					let keycapSpacing: CGFloat = tokens.count >= 4 ? 7 : 10
+					let priority = viewModel.preferences.conflictPriority(for: selected.id)
+
+					HStack(spacing: keycapSpacing) {
+						if tokens.isEmpty {
+							ArcDecorativeKeycap(
+								symbol: "\u{2014}",
+								isSmiley: false,
+								size: keycapSize,
+								isMuted: true
+							)
+						} else {
+							ForEach(Array(tokens.enumerated()), id: \.offset) { _, token in
+								ArcDecorativeKeycap(
+									symbol: token,
+									isSmiley: false,
+									size: keycapSize,
+									isMuted: false
+								)
+							}
+						}
+					}
+					.padding(.top, 4)
+
+					VStack(alignment: .leading, spacing: 6) {
 						Text(selected.title)
 							.font(.system(size: 14, weight: .semibold))
 							.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
 
-						Text("Default: \(selected.defaultBinding.displayString)")
-							.font(.system(size: 12))
-							.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
-
-						Text("Current: \(effective.displayString)")
-							.font(.system(size: 12, weight: .medium))
-							.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
-
-						if let conflict = viewModel.shortcutConflictMessage {
-							Text(conflict)
-								.font(.system(size: 11.5, weight: .medium))
-								.foregroundColor(.orange)
+						if !selected.actionDescription.isEmpty {
+							Text(selected.actionDescription)
+								.font(.system(size: 12))
+								.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
+								.lineSpacing(2)
 								.fixedSize(horizontal: false, vertical: true)
 						}
+					}
 
-						if selected.isCustomizable {
-							VStack(alignment: .leading, spacing: 8) {
-								SettingsActionPillButton(
-									title: viewModel.recordingShortcutID == selected.id ? "Press Shortcut…" : "Record Shortcut",
-									isDark: isDark
-								) {
+					if let conflict = viewModel.shortcutConflictMessage {
+						Text(conflict)
+							.font(.system(size: 11.5, weight: .medium))
+							.foregroundColor(.orange)
+							.fixedSize(horizontal: false, vertical: true)
+					}
+
+					SettingsRowDivider(isDark: isDark)
+						.padding(.vertical, 2)
+
+					if selected.isCustomizable {
+						VStack(alignment: .leading, spacing: 8) {
+							Picker(
+								"",
+								selection: Binding(
+									get: { priority },
+									set: { viewModel.setShortcutConflictPriority($0, for: selected.id) }
+								)
+							) {
+								ForEach(ShortcutConflictPriority.allCases) { option in
+									Text(option.displayName).tag(option)
+								}
+							}
+							.labelsHidden()
+							.pickerStyle(.menu)
+							.frame(maxWidth: .infinity, alignment: .leading)
+
+							Text(priority.explanation)
+								.font(.system(size: 12))
+								.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
+								.lineSpacing(2)
+								.fixedSize(horizontal: false, vertical: true)
+						}
+					} else {
+						Text("Space position shortcuts follow your Space order automatically.")
+							.font(.system(size: 12))
+							.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
+							.lineSpacing(2)
+							.fixedSize(horizontal: false, vertical: true)
+					}
+
+					Spacer()
+
+					HStack(spacing: 8) {
+						SettingsActionPillButton(
+							title: "Reset Shortcut to Default",
+							isDark: isDark,
+							disabled: !selected.isCustomizable || !viewModel.preferences.isShortcutModified(commandID: selected.id)
+						) {
+							viewModel.resetShortcut(for: selected.id)
+						}
+
+						SettingsShortcutOverflowMenuButton(isDark: isDark) {
+							if selected.isCustomizable {
+								Button(viewModel.recordingShortcutID == selected.id ? "Cancel Recording" : "Record Shortcut") {
 									if viewModel.recordingShortcutID == selected.id {
 										viewModel.cancelRecordingShortcut()
 									} else {
 										viewModel.beginRecordingShortcut(for: selected.id)
 									}
 								}
-
-								HStack(spacing: 8) {
-									if viewModel.preferences.isCustomized(commandID: selected.id) {
-										SettingsActionPillButton(title: "Reset", isDark: isDark) {
-											viewModel.resetShortcut(for: selected.id)
-										}
-									}
-									if effective.isAssigned {
-										SettingsActionPillButton(title: "Clear", isDark: isDark) {
-											viewModel.clearShortcut(for: selected.id)
-										}
+								if effective.isAssigned {
+									Button("Clear Shortcut") {
+										viewModel.clearShortcut(for: selected.id)
 									}
 								}
+								Divider()
 							}
-							.padding(.top, 4)
-						} else {
-							Text("Space position shortcuts follow your Space order automatically.")
-								.font(.system(size: 11.5))
-								.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
-								.fixedSize(horizontal: false, vertical: true)
+							Button("Reset All Shortcuts") {
+								viewModel.resetAllShortcuts()
+							}
+							.disabled(!viewModel.preferences.hasCustomShortcuts)
 						}
 					}
 				} else {
+					HStack(spacing: 10) {
+						ArcDecorativeKeycap(symbol: "\u{2318}", isSmiley: false)
+						ArcDecorativeKeycap(symbol: "", isSmiley: true)
+					}
+					.padding(.top, 4)
+
 					VStack(alignment: .leading, spacing: 6) {
 						Text("Custom Shortcuts")
 							.font(.system(size: 14, weight: .semibold))
 							.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
 
-						Text("Change shortcuts for your favorite actions. Click any shortcut pill on the left to record a new key combination.")
+						Text("Change shortcuts for your favorite actions, and even choose whether RiArc or a website takes priority.")
 							.font(.system(size: 12))
 							.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
 							.lineSpacing(2)
 							.fixedSize(horizontal: false, vertical: true)
 					}
-				}
 
-				Spacer()
+					Spacer()
 
-				SettingsActionPillButton(
-					title: "Reset All Shortcuts",
-					isDark: isDark,
-					disabled: !viewModel.preferences.hasCustomShortcuts
-				) {
-					viewModel.resetAllShortcuts()
+					HStack(spacing: 8) {
+						SettingsActionPillButton(
+							title: "Reset All Shortcuts",
+							isDark: isDark,
+							disabled: !viewModel.preferences.hasCustomShortcuts
+						) {
+							viewModel.resetAllShortcuts()
+						}
+
+						SettingsShortcutOverflowMenuButton(isDark: isDark) {
+							Button("Reset All Shortcuts") {
+								viewModel.resetAllShortcuts()
+							}
+							.disabled(!viewModel.preferences.hasCustomShortcuts)
+						}
+					}
 				}
 			}
-			.frame(width: 214, alignment: .leading)
+			.frame(width: 224, alignment: .leading)
 		}
 		.padding(.horizontal, 24)
 		.padding(.vertical, 18)
@@ -764,26 +742,45 @@ private struct ShortcutsSettingsPane: View {
 private struct ArcDecorativeKeycap: View {
 	let symbol: String
 	let isSmiley: Bool
+	var size: CGFloat = 48
+	var isMuted: Bool = false
+
+	private var capWidth: CGFloat {
+		symbol.count > 1 ? max(size + 18, 66) : size
+	}
+
+	private var borderColor: Color {
+		isMuted ? Color.secondary.opacity(0.45) : Color(red: 0.16, green: 0.44, blue: 0.96)
+	}
+
+	private var fillColor: Color {
+		isMuted ? Color.secondary.opacity(0.14) : Color(red: 0.85, green: 0.90, blue: 1.0)
+	}
+
+	private var glyphColor: Color {
+		isMuted ? Color.secondary.opacity(0.75) : Color(red: 0.12, green: 0.36, blue: 0.88)
+	}
 
 	var body: some View {
+		let radius = size * 0.25
 		ZStack {
-			RoundedRectangle(cornerRadius: 12, style: .continuous)
-				.fill(Color(red: 0.85, green: 0.90, blue: 1.0))
-				.frame(width: 48, height: 48)
+			RoundedRectangle(cornerRadius: radius, style: .continuous)
+				.fill(fillColor)
+				.frame(width: capWidth, height: size)
 				.overlay(
-					RoundedRectangle(cornerRadius: 12, style: .continuous)
-						.strokeBorder(Color(red: 0.16, green: 0.44, blue: 0.96), lineWidth: 3)
+					RoundedRectangle(cornerRadius: radius, style: .continuous)
+						.strokeBorder(borderColor, lineWidth: size >= 46 ? 3 : 2.5)
 				)
-				.shadow(color: Color(red: 0.16, green: 0.44, blue: 0.96).opacity(0.28), radius: 6, x: 0, y: 2)
+				.shadow(color: borderColor.opacity(isMuted ? 0.10 : 0.28), radius: 6, x: 0, y: 2)
 
 			if isSmiley {
 				VStack(spacing: 4) {
 					HStack(spacing: 7) {
 						Capsule()
-							.fill(Color(red: 0.12, green: 0.36, blue: 0.88))
+							.fill(glyphColor)
 							.frame(width: 3, height: 8)
 						Capsule()
-							.fill(Color(red: 0.12, green: 0.36, blue: 0.88))
+							.fill(glyphColor)
 							.frame(width: 3, height: 8)
 					}
 					Path { path in
@@ -795,16 +792,52 @@ private struct ArcDecorativeKeycap: View {
 							clockwise: false
 						)
 					}
-					.stroke(Color(red: 0.12, green: 0.36, blue: 0.88), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+					.stroke(glyphColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
 					.frame(width: 18, height: 8)
 				}
 			} else {
 				Text(symbol)
-					.font(.system(size: 20, weight: .semibold))
-					.foregroundColor(Color(red: 0.12, green: 0.36, blue: 0.88))
+					.font(.system(size: symbol.count > 1 ? 14 : (size >= 46 ? 20 : 17), weight: .semibold))
+					.foregroundColor(glyphColor)
 			}
 		}
 		.accessibilityHidden(true)
+	}
+}
+
+private struct SettingsShortcutOverflowMenuButton<MenuContent: View>: View {
+	let isDark: Bool
+	let menuContent: MenuContent
+
+	@State private var hovered = false
+
+	init(isDark: Bool, @ViewBuilder content: () -> MenuContent) {
+		self.isDark = isDark
+		self.menuContent = content()
+	}
+
+	var body: some View {
+		Menu {
+			menuContent
+		} label: {
+			Image(systemName: "ellipsis")
+				.font(.system(size: 12, weight: .semibold))
+				.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark).opacity(0.90))
+				.frame(width: 26, height: 26)
+				.background(
+					RoundedRectangle(cornerRadius: 6, style: .continuous)
+						.fill(SettingsSurfacePalette.secondaryButtonFill(isDark: isDark, hovered: hovered))
+				)
+				.overlay(
+					RoundedRectangle(cornerRadius: 6, style: .continuous)
+						.strokeBorder(SettingsSurfacePalette.cardBorder(isDark: isDark), lineWidth: 0.75)
+				)
+		}
+		.menuStyle(.borderlessButton)
+		.menuIndicator(.hidden)
+		.fixedSize()
+		.onHover { hovered = $0 }
+		.help("More Shortcut Actions")
 	}
 }
 

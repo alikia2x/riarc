@@ -227,6 +227,11 @@ final class SettingsViewModel: ObservableObject {
 		actionDelegate?.settingsShortcutsDidChange(preferences)
 	}
 
+	func setShortcutConflictPriority(_ priority: ShortcutConflictPriority, for commandID: String) {
+		preferences.setConflictPriority(priority, for: commandID)
+		actionDelegate?.settingsShortcutsDidChange(preferences)
+	}
+
 	var isDefaultBrowser: Bool {
 		guard let bundleURL = Bundle.main.bundleURL.standardizedFileURL as URL?,
 		      let httpURL = URL(string: "https://example.com"),

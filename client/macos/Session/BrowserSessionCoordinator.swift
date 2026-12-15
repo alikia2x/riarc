@@ -23,6 +23,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	let tabPreviewCache = TabPreviewCache()
 	let tabSwitcherController: TabSwitcherController
 	var mainMenuController: MainMenuController?
+	var lastUseBothShortcutPress: (command: BrowserCommand, timestamp: Date)?
+	static let useBothShortcutDoublePressWindow: TimeInterval = 0.65
 	static let downloadProgressThrottleInterval: TimeInterval = 0.25
 	static let defaultActivationPersistenceDebounceInterval: TimeInterval = 0.35
 
