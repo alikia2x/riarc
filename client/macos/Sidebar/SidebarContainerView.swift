@@ -149,6 +149,12 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		model.onSpaceHeaderFrameChanged = { [weak self] _ in
 			self?.updateSpaceHeaderDropBand(animated: false)
 		}
+		model.onWillCommitDrop = { [weak self] itemID in
+			self?.prepareForCommittedDrop(itemID: itemID)
+		}
+		model.onDragCommitted = { [weak self] event in
+			self?.handleCommittedDrop(event)
+		}
 		spaceHeaderDropCancellable = Publishers.CombineLatest3(
 			model.$dropTarget,
 			model.$isCreatingSpace,
@@ -313,6 +319,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			removeMiddleClickMonitor()
 			removeDragEventMonitor()
 			pendingDrag = nil
+			model.setLandingHiddenItemID(nil)
 			if activeNativeDragItemID != nil {
 				completeNativeDragSession(committed: false, hideImmediately: true)
 			} else {
@@ -525,20 +532,464 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		return token
 	}
 
-	func completeNativeDragSession(committed: Bool, hideImmediately: Bool = false) {
-		let fadeInPlaceOnCancel = !committed && !model.isDraggedSourceVisibleInActiveSpace
+	func prepareForCommittedDrop(itemID: UUID) {
+		guard activeNativeDragItemID == itemID,
+		      dragPreviewController.isVisible,
+		      !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+			return
+		}
+		model.setLandingHiddenItemID(itemID)
+	}
+
+	func handleCommittedDrop(_ event: SidebarCommittedDropEvent) {
+		guard activeNativeDragItemID != nil || dragPreviewController.isVisible else {
+			model.setLandingHiddenItemID(nil)
+			return
+		}
+
+		let theme = model.previewedTheme ?? model.snapshot.activeTheme
+		let isDark = BrowserAppearance.usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
+		let updatedDescriptor = model.dragPreviewDescriptor(for: event.itemID, isDark: isDark)
+
 		dragStyleCancellable?.cancel()
 		dragStyleCancellable = nil
 		pendingDrag = nil
 		activeNativeDragItemID = nil
 		onDragSessionChanged?(nil, nil)
 		layoutDelegate?.sidebarDragInteractionChanged(false)
-		if hideImmediately {
-			dragPreviewController.hideImmediately()
-		} else {
-			dragPreviewController.endPreview(committed: committed, fadeInPlaceOnCancel: fadeInPlaceOnCancel)
+
+		guard dragPreviewController.isVisible else {
+			model.setLandingHiddenItemID(nil)
+			return
 		}
+
+		content.layoutSubtreeIfNeeded()
+		window?.layoutIfNeeded()
+
+		guard let landingTarget = resolveLandingTarget(for: event) else {
+			model.setLandingHiddenItemID(nil)
+			dragPreviewController.endPreview(committed: true)
+			return
+		}
+
+		switch landingTarget.mode {
+		case .landOnItem(let targetItemID, _, _, _):
+			if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+				model.setLandingHiddenItemID(nil)
+				dragPreviewController.landPreview(to: landingTarget, updatedDescriptor: updatedDescriptor)
+			} else {
+				model.setLandingHiddenItemID(targetItemID)
+				dragPreviewController.landPreview(
+					to: landingTarget,
+					updatedDescriptor: updatedDescriptor
+				) { [weak self] in
+					self?.model.setLandingHiddenItemID(nil)
+				}
+			}
+		case .absorbIntoAnchor:
+			model.setLandingHiddenItemID(nil)
+			dragPreviewController.landPreview(to: landingTarget, updatedDescriptor: updatedDescriptor)
+		}
+	}
+
+	struct PostDropSectionMetrics: Equatable {
+		let favoritesOriginY: CGFloat
+		let spaceHeaderFrame: CGRect?
+		let tabListOriginY: CGFloat
+		let tabListViewportBottomY: CGFloat
+	}
+
+	static func postDropSectionMetrics(
+		snapshot: SidebarSnapshot,
+		sidebarWidth: CGFloat,
+		sidebarHeight: CGFloat
+	) -> PostDropSectionMetrics {
+		let clampedWidth = max(1, sidebarWidth)
+		let favoritesOriginY = SidebarHeaderView.height
+		let favoritesHeight: CGFloat
+		if snapshot.favorites.isEmpty {
+			favoritesHeight = 0
+		} else {
+			let gridWidth = max(1, clampedWidth - SidebarFavoritesGridView.horizontalPadding * 2)
+			favoritesHeight = SidebarFavoritesGridView.gridHeight(
+				for: snapshot.favorites.count,
+				containerWidth: gridWidth
+			) + SidebarFavoritesGridView.bottomPadding
+		}
+		let spaceHeaderOriginY = favoritesOriginY + favoritesHeight
+		let spaceHeaderHeight: CGFloat = snapshot.activeSpace != nil ? 30 : 0
+		let spaceHeaderFrame: CGRect? = snapshot.activeSpace != nil
+			? CGRect(x: 6, y: spaceHeaderOriginY, width: max(1, clampedWidth - 12), height: spaceHeaderHeight)
+			: nil
+		let tabListOriginY = spaceHeaderOriginY + spaceHeaderHeight + 2
+		let tabListViewportBottomY = max(tabListOriginY, sidebarHeight - 36)
+		return PostDropSectionMetrics(
+			favoritesOriginY: favoritesOriginY,
+			spaceHeaderFrame: spaceHeaderFrame,
+			tabListOriginY: tabListOriginY,
+			tabListViewportBottomY: tabListViewportBottomY
+		)
+	}
+
+	func resolveLandingTarget(for event: SidebarCommittedDropEvent) -> DragPreviewLandingTarget? {
+		guard let window, window.isVisible else { return nil }
+		let metrics = Self.postDropSectionMetrics(
+			snapshot: model.snapshot,
+			sidebarWidth: bounds.width,
+			sidebarHeight: bounds.height
+		)
+		let currentStyle = dragPreviewController.currentStyle
+
+		// 1. Cross-space drop onto an inactive Space switcher icon absorbs into that icon.
+		if case .sidebar(.spaceSwitcher(let targetSpaceID)) = event.kind,
+		   targetSpaceID != model.snapshot.activeSpaceID {
+			if let target = resolveSpaceSwitcherAnchorTarget(
+				spaceID: targetSpaceID,
+				style: currentStyle
+			) {
+				return target
+			}
+		}
+
+		// 2. Drop directly into a collapsed folder absorbs into that folder row.
+		if case .sidebar(.intoFolder(let folderID)) = event.kind,
+		   let folder = model.node(for: folderID),
+		   folder.kind == .folder,
+		   folder.isCollapsed {
+			if let target = resolveFolderAnchorTarget(
+				folderID: folderID,
+				metrics: metrics,
+				style: dragPreviewController.currentStyle == .folderPill ? .folderPill : .tabPill
+			) {
+				return target
+			}
+		}
+
+		// 3. Visible landed item inside the presented sidebar (Favorite, Tab, Folder, or Split segment).
+		if presented, let visibleTarget = resolveVisibleItemLandingTarget(for: event.itemID, metrics: metrics) {
+			return visibleTarget
+		}
+
+		// 4. Item landed in a collapsed ancestor folder (e.g. moved into collapsed subfolder).
+		if presented,
+		   let collapsedFolderID = model.collapsedAncestorFolderID(for: event.itemID),
+		   let target = resolveFolderAnchorTarget(
+		   	folderID: collapsedFolderID,
+		   	metrics: metrics,
+		   	style: currentStyle == .folderPill ? .folderPill : .tabPill
+		   ) {
+			return target
+		}
+
+		// 5. Stage split drop while sidebar is hidden or split row is off-screen.
+		if case .stageSplit(let fallbackScreenRect) = event.kind,
+		   let stageRect = fallbackScreenRect,
+		   stageRect.width > 0,
+		   stageRect.height > 0 {
+			let pillMetrics = DragPreviewPanelController.metrics(
+				for: .splitHalf,
+				sidebarWidth: bounds.width,
+				favoriteCount: model.favorites.count,
+				isDraggedFavorite: false
+			)
+			let centeredRect = NSRect(
+				x: stageRect.midX - pillMetrics.width / 2,
+				y: stageRect.midY - pillMetrics.height / 2,
+				width: pillMetrics.width,
+				height: pillMetrics.height
+			)
+			return DragPreviewLandingTarget(
+				frameInScreen: centeredRect,
+				mode: .absorbIntoAnchor(
+					style: .splitHalf,
+					cornerRadius: pillMetrics.cornerRadius,
+					targetScale: 0.86
+				)
+			)
+		}
+
+		// 6. Pinning via Space header when pinned section is collapsed or index 0 is off-screen.
+		if presented,
+		   case .sidebar(.spaceHeader) = event.kind,
+		   let headerRect = metrics.spaceHeaderFrame ?? model.spaceHeaderFrameInSidebar,
+		   let screenRect = screenRect(fromSidebarRootRect: headerRect) {
+			let style: SidebarDragPreviewStyle = currentStyle == .folderPill ? .folderPill : .tabPill
+			return DragPreviewLandingTarget(
+				frameInScreen: screenRect,
+				mode: .absorbIntoAnchor(
+					style: style,
+					cornerRadius: SidebarAppearance.rowRadius,
+					targetScale: 0.58
+				)
+			)
+		}
+
+		// 7. Item moved into another Space (not visible in active Space).
+		if presented,
+		   let targetSpaceID = model.snapshot.workspaceItems.first(where: { $0.id == event.itemID })?.spaceID,
+		   targetSpaceID != model.snapshot.activeSpaceID,
+		   let target = resolveSpaceSwitcherAnchorTarget(spaceID: targetSpaceID, style: currentStyle) {
+			return target
+		}
+
+		// 8. Item landed in the active Space's tab list, but scrolled off-screen: glide cleanly to the nearest scroll edge.
+		if presented,
+		   let layout = SidebarTabListView.resolvedItemLayout(
+		   	for: event.itemID,
+		   	in: model,
+		   	sidebarWidth: bounds.width
+		   ) {
+			let rawTop = metrics.tabListOriginY + layout.rectInTabListContent.minY - model.tabListScrollOffsetY
+			let clampedTop: CGFloat
+			if rawTop < metrics.tabListOriginY {
+				clampedTop = metrics.tabListOriginY + 2
+			} else {
+				clampedTop = max(
+					metrics.tabListOriginY + 2,
+					metrics.tabListViewportBottomY - layout.rectInTabListContent.height - 2
+				)
+			}
+			let edgeRect = CGRect(
+				x: layout.rectInTabListContent.minX,
+				y: clampedTop,
+				width: layout.rectInTabListContent.width,
+				height: layout.rectInTabListContent.height
+			)
+			if let screenRect = screenRect(fromSidebarRootRect: edgeRect) {
+				return DragPreviewLandingTarget(
+					frameInScreen: screenRect,
+					mode: .absorbIntoAnchor(
+						style: layout.style,
+						cornerRadius: layout.cornerRadius,
+						targetScale: 0.74
+					)
+				)
+			}
+		}
+
+		// 9. Pinned section collapsed fallback for pinned items.
+		if presented,
+		   model.snapshot.isPinnedSectionCollapsed,
+		   let headerRect = metrics.spaceHeaderFrame ?? model.spaceHeaderFrameInSidebar,
+		   let screenRect = screenRect(fromSidebarRootRect: headerRect) {
+			let style: SidebarDragPreviewStyle = currentStyle == .folderPill ? .folderPill : .tabPill
+			return DragPreviewLandingTarget(
+				frameInScreen: screenRect,
+				mode: .absorbIntoAnchor(
+					style: style,
+					cornerRadius: SidebarAppearance.rowRadius,
+					targetScale: 0.58
+				)
+			)
+		}
+
+		return nil
+	}
+
+	func resolveVisibleItemLandingTarget(
+		for itemID: UUID,
+		metrics: PostDropSectionMetrics? = nil
+	) -> DragPreviewLandingTarget? {
+		guard presented, let window, window.isVisible else { return nil }
+		let resolvedMetrics = metrics ?? Self.postDropSectionMetrics(
+			snapshot: model.snapshot,
+			sidebarWidth: bounds.width,
+			sidebarHeight: bounds.height
+		)
+
+		// Favorites grid (1–4 cols, exact slot calculation immune to spring reflow).
+		if let favIndex = model.favorites.firstIndex(where: { $0.id == itemID }) {
+			let gridWidth = max(1, bounds.width - SidebarFavoritesGridView.horizontalPadding * 2)
+			let slots = SidebarFavoritesGridView.slotFrames(
+				count: model.favorites.count,
+				containerWidth: gridWidth
+			)
+			if favIndex < slots.count {
+				let slot = slots[favIndex]
+				let rectInRoot = CGRect(
+					x: SidebarFavoritesGridView.horizontalPadding + slot.minX,
+					y: resolvedMetrics.favoritesOriginY + slot.minY,
+					width: slot.width,
+					height: slot.height
+				)
+				if let screenRect = screenRect(fromSidebarRootRect: rectInRoot) {
+					return DragPreviewLandingTarget(
+						frameInScreen: screenRect,
+						mode: .landOnItem(
+							itemID: itemID,
+							style: .favoriteTile,
+							cornerRadius: SidebarAppearance.favoriteTileRadius,
+							depth: 0
+						)
+					)
+				}
+			}
+		}
+
+		// Pinned & Today list (tab rows, folder rows, split segments).
+		if let layout = SidebarTabListView.resolvedItemLayout(
+			for: itemID,
+			in: model,
+			sidebarWidth: bounds.width
+		) {
+			let rectInRoot = CGRect(
+				x: layout.rectInTabListContent.minX,
+				y: resolvedMetrics.tabListOriginY + layout.rectInTabListContent.minY - model.tabListScrollOffsetY,
+				width: layout.rectInTabListContent.width,
+				height: layout.rectInTabListContent.height
+			)
+			let isWithinViewport = rectInRoot.midY >= resolvedMetrics.tabListOriginY - 8
+				&& rectInRoot.midY <= resolvedMetrics.tabListViewportBottomY + 8
+			if isWithinViewport, let screenRect = screenRect(fromSidebarRootRect: rectInRoot) {
+				return DragPreviewLandingTarget(
+					frameInScreen: screenRect,
+					mode: .landOnItem(
+						itemID: itemID,
+						style: layout.style,
+						cornerRadius: layout.cornerRadius,
+						depth: layout.depth
+					)
+				)
+			}
+		}
+
+		return nil
+	}
+
+	private func resolveFolderAnchorTarget(
+		folderID: UUID,
+		metrics: PostDropSectionMetrics,
+		style: SidebarDragPreviewStyle
+	) -> DragPreviewLandingTarget? {
+		guard presented else { return nil }
+		let rectInRoot: CGRect?
+		if let layout = SidebarTabListView.resolvedItemLayout(
+			for: folderID,
+			in: model,
+			sidebarWidth: bounds.width
+		) {
+			let candidate = CGRect(
+				x: layout.rectInTabListContent.minX,
+				y: metrics.tabListOriginY + layout.rectInTabListContent.minY - model.tabListScrollOffsetY,
+				width: layout.rectInTabListContent.width,
+				height: layout.rectInTabListContent.height
+			)
+			if candidate.midY >= metrics.tabListOriginY - 8 && candidate.midY <= metrics.tabListViewportBottomY + 8 {
+				rectInRoot = candidate
+			} else {
+				rectInRoot = nil
+			}
+		} else {
+			rectInRoot = model.folderRowFramesInSidebar[folderID]
+		}
+		guard let rectInRoot, let screenRect = screenRect(fromSidebarRootRect: rectInRoot) else {
+			return nil
+		}
+		return DragPreviewLandingTarget(
+			frameInScreen: screenRect,
+			mode: .absorbIntoAnchor(
+				style: style,
+				cornerRadius: SidebarAppearance.rowRadius,
+				targetScale: 0.58
+			)
+		)
+	}
+
+	private func resolveSpaceSwitcherAnchorTarget(
+		spaceID: UUID,
+		style: SidebarDragPreviewStyle
+	) -> DragPreviewLandingTarget? {
+		guard presented else { return nil }
+		let rawRect = model.spaceSwitcherButtonFramesInSidebar[spaceID]
+			?? CGRect(x: max(12, bounds.midX - 12), y: max(0, bounds.height - 30), width: 24, height: 24)
+		let minVisibleX: CGFloat = 38
+		let maxVisibleX: CGFloat = max(minVisibleX, bounds.width - 38 - rawRect.width)
+		let clampedRect = CGRect(
+			x: min(maxVisibleX, max(minVisibleX, rawRect.minX)),
+			y: rawRect.minY,
+			width: rawRect.width,
+			height: rawRect.height
+		)
+		guard let screenRect = screenRect(fromSidebarRootRect: clampedRect) else { return nil }
+		return DragPreviewLandingTarget(
+			frameInScreen: screenRect,
+			mode: .absorbIntoAnchor(
+				style: style,
+				cornerRadius: 7,
+				targetScale: style == .favoriteTile ? 0.36 : 0.28
+			)
+		)
+	}
+
+	func screenRect(fromSidebarRootRect rect: CGRect) -> NSRect? {
+		guard let window, rect.width > 0, rect.height > 0 else { return nil }
+		let localRect = NSRect(
+			x: rect.minX,
+			y: bounds.height - rect.maxY,
+			width: rect.width,
+			height: rect.height
+		)
+		let inWindow = convert(localRect, to: nil)
+		return window.convertToScreen(inWindow)
+	}
+
+	func completeNativeDragSession(committed: Bool, hideImmediately: Bool = false) {
+		if hideImmediately {
+			dragStyleCancellable?.cancel()
+			dragStyleCancellable = nil
+			pendingDrag = nil
+			activeNativeDragItemID = nil
+			onDragSessionChanged?(nil, nil)
+			layoutDelegate?.sidebarDragInteractionChanged(false)
+			model.setLandingHiddenItemID(nil)
+			dragPreviewController.hideImmediately()
+			model.finishDrag()
+			return
+		}
+
+		// Idempotent guard: if landing already started on drop commit, AppKit's late
+		// draggingSession(_:endedAt:) teardown must not disturb or restart the flight.
+		guard let draggedItemID = activeNativeDragItemID else {
+			if model.hasActiveDrag {
+				model.finishDrag()
+			}
+			return
+		}
+
+		let sourceVisibleInActiveSpace = !committed && model.isDraggedSourceVisibleInActiveSpace
+		dragStyleCancellable?.cancel()
+		dragStyleCancellable = nil
+		pendingDrag = nil
+		activeNativeDragItemID = nil
+		onDragSessionChanged?(nil, nil)
+		layoutDelegate?.sidebarDragInteractionChanged(false)
 		model.finishDrag()
+
+		if committed {
+			model.setLandingHiddenItemID(nil)
+			dragPreviewController.endPreview(committed: true)
+			return
+		}
+
+		if sourceVisibleInActiveSpace,
+		   let snapBackTarget = resolveVisibleItemLandingTarget(for: draggedItemID) {
+			if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+				model.setLandingHiddenItemID(nil)
+				dragPreviewController.landPreview(to: snapBackTarget)
+			} else {
+				model.setLandingHiddenItemID(draggedItemID)
+				dragPreviewController.landPreview(to: snapBackTarget) { [weak self] in
+					self?.model.setLandingHiddenItemID(nil)
+				}
+			}
+			return
+		}
+
+		model.setLandingHiddenItemID(nil)
+		dragPreviewController.endPreview(
+			committed: false,
+			fadeInPlaceOnCancel: !sourceVisibleInActiveSpace
+		)
 	}
 
 	func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
@@ -546,10 +997,12 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	}
 
 	func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) {
+		guard activeNativeDragItemID != nil else { return }
 		dragPreviewController.updateCursorPosition(NSEvent.mouseLocation)
 	}
 
 	func draggingSession(_ session: NSDraggingSession, movedTo screenPoint: NSPoint) {
+		guard activeNativeDragItemID != nil else { return }
 		dragPreviewController.updateCursorPosition(NSEvent.mouseLocation)
 	}
 
@@ -565,7 +1018,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 				return found
 			}
 		}
-		if let target = view as? SidebarMiddleClickTargetView, target.isDraggable {
+		if let target = view as? SidebarMiddleClickTargetView, target.isDraggable, target.isLiveSidebarItem {
 			let localPoint = target.convert(locationInWindow, from: nil)
 			let hitRect = target.bounds.intersection(target.visibleRect)
 			if !hitRect.isNull && hitRect.contains(localPoint) {

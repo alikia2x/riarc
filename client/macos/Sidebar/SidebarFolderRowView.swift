@@ -39,6 +39,10 @@ struct SidebarFolderRowView: View {
 		model.isItemDragged(node.id)
 	}
 
+	private var isHiddenForLanding: Bool {
+		model.isItemHiddenForDragLanding(node.id)
+	}
+
 	private var isPreviewingThisFolder: Bool {
 		model.hoveredFolderPreview?.folderID == node.id
 	}
@@ -111,7 +115,8 @@ struct SidebarFolderRowView: View {
 			SidebarMiddleClickTarget(
 				itemID: node.id,
 				supportsMiddleClick: false,
-				isDraggable: !isRenaming
+				isDraggable: !isRenaming,
+				isLiveSidebarItem: !model.isFrozenSnapshot
 			) {}
 		)
 		.background(
@@ -141,6 +146,8 @@ struct SidebarFolderRowView: View {
 		}
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered || isPreviewingThisFolder || isDropIntoTarget || isDraggedSource)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: node.isCollapsed)
+		.opacity(isHiddenForLanding ? 0 : 1)
+		.animation(nil, value: isHiddenForLanding)
 		.popover(isPresented: $showingAppearance, arrowEdge: .trailing) {
 			SidebarIconPickerPopover(
 				selectedIcon: $draftIcon,

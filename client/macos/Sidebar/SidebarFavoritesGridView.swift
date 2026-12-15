@@ -360,6 +360,10 @@ private struct SidebarFavoriteTileView: View {
 		!isDraggedPlaceholder && model.isItemDragged(item.id)
 	}
 
+	private var isHiddenForLanding: Bool {
+		model.isItemHiddenForDragLanding(item.id)
+	}
+
 	private var isHighlightedActive: Bool {
 		!isDraggedPlaceholder && !isDraggedElsewhere && isActive && model.snapshot.commandBarFocusTarget != .newTab
 	}
@@ -551,7 +555,8 @@ private struct SidebarFavoriteTileView: View {
 			SidebarMiddleClickTarget(
 				itemID: item.id,
 				supportsMiddleClick: true,
-				isDraggable: activePopover == nil
+				isDraggable: activePopover == nil,
+				isLiveSidebarItem: !model.isFrozenSnapshot
 			) {
 				model.middleClickItem(id: item.id)
 			}
@@ -562,6 +567,8 @@ private struct SidebarFavoriteTileView: View {
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isActive)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isDraggedElsewhere)
+		.opacity(isHiddenForLanding ? 0 : 1)
+		.animation(nil, value: isHiddenForLanding)
 		.popover(item: $activePopover, arrowEdge: .bottom) { popover in
 			Group {
 				switch popover {

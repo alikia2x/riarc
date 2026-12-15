@@ -290,9 +290,16 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		layout.stageSplitDropOverlay.onCommitDrop = { [weak self] draggedItemID, target in
 			guard let self else { return false }
+			let fallbackRect = self.layout.stageSplitDropOverlay.currentHighlightScreenRect
+			self.layout.sidebar.prepareForCommittedDrop(itemID: draggedItemID)
 			let committed = self.commitStageSplitDrop(draggedItemID: draggedItemID, target: target)
 			if committed {
-				self.layout.sidebar.model.markDragCommittedInCurrentSession()
+				self.layout.sidebar.model.markDragCommittedInCurrentSession(
+					itemID: draggedItemID,
+					stageFallbackScreenRect: fallbackRect
+				)
+			} else {
+				self.layout.sidebar.model.setLandingHiddenItemID(nil)
 			}
 			return committed
 		}

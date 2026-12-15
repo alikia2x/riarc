@@ -66,6 +66,10 @@ enum SidebarDragAndMiddleClickTests {
 		testDragProxyScalingAcrossSidebarDropZones()
 		testSpringLoadedSpaceSwitcherDragAndCrossSpaceCancel()
 		testDirectionalSpaceSwitchSlideAndProfileFavoritesStationary()
+		testImmediateDropCommitLandingIdempotentEndedAtAndSeamlessHandoff()
+		testDropTargetFrameResolutionAcrossFavoritesRowFolderSpaceHeaderAndSplit()
+		testStageSplitDropAndCrossSpaceSwitcherAndOffscreenDropLanding()
+		testCanceledDragVisibleSnapBackVsOffSpaceDissolve()
 	}
 
 	private static func makeSpace() -> SpaceRecord {
@@ -1765,5 +1769,586 @@ enum SidebarDragAndMiddleClickTests {
 		let backwardEnd = SidebarSpaceSlideViewport.slideOffsets(direction: .backward, width: 240, progress: 1)
 		precondition(backwardStart.outgoing == 0 && backwardStart.incoming == -240)
 		precondition(backwardEnd.outgoing == 240 && backwardEnd.incoming == 0)
+	}
+
+	private static func findLiveTargetView(for itemID: UUID, in view: NSView) -> SidebarMiddleClickTargetView? {
+		if let target = view as? SidebarMiddleClickTargetView,
+		   target.itemID == itemID,
+		   target.isLiveSidebarItem {
+			return target
+		}
+		for subview in view.subviews {
+			if let found = findLiveTargetView(for: itemID, in: subview) {
+				return found
+			}
+		}
+		return nil
+	}
+
+	private static func hostedScreenFrame(for itemID: UUID, in sidebar: SidebarContainerView, window: NSWindow) -> NSRect? {
+		sidebar.layoutSubtreeIfNeeded()
+		window.layoutIfNeeded()
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
+		sidebar.layoutSubtreeIfNeeded()
+		window.layoutIfNeeded()
+		guard let target = findLiveTargetView(for: itemID, in: sidebar) else { return nil }
+		let inWindow = target.convert(target.bounds, to: nil)
+		return window.convertToScreen(inWindow)
+	}
+
+	private static func waitUntil(timeout: TimeInterval = 0.8, condition: () -> Bool) -> Bool {
+		let deadline = Date(timeIntervalSinceNow: timeout)
+		while !condition() && Date() < deadline {
+			RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+		}
+		return condition()
+	}
+
+	private static func assertRectsClose(
+		_ lhs: NSRect,
+		_ rhs: NSRect,
+		tolerance: CGFloat = 1.5,
+		_ message: String
+	) {
+		precondition(
+			abs(lhs.minX - rhs.minX) <= tolerance
+				&& abs(lhs.minY - rhs.minY) <= tolerance
+				&& abs(lhs.width - rhs.width) <= tolerance
+				&& abs(lhs.height - rhs.height) <= tolerance,
+			"\(message) (resolved=\(lhs), actual=\(rhs))"
+		)
+	}
+
+	private final class LiveDropMutationDelegate: SidebarActionDelegate {
+		var onMoveAfter: ((UUID, UUID) -> Void)?
+		var onMoveBefore: ((UUID, UUID?) -> Void)?
+		var onMoveIntoFolder: ((UUID, UUID) -> Void)?
+		var onMoveToSection: ((UUID, SidebarSection, UUID?, Int?) -> Void)?
+		var onAddToSplit: ((UUID, UUID, Int?) -> Void)?
+		var onMoveToSpace: ((UUID, UUID, SidebarSection, UUID?) -> Void)?
+
+		func sidebarPerform(_ command: BrowserCommand) {}
+		func sidebarMoveItem(_ itemID: UUID, after siblingID: UUID) {
+			onMoveAfter?(itemID, siblingID)
+		}
+		func sidebarMoveItem(_ itemID: UUID, before nextItemID: UUID?) {
+			onMoveBefore?(itemID, nextItemID)
+		}
+		func sidebarMoveItem(_ itemID: UUID, intoFolder folderID: UUID) {
+			onMoveIntoFolder?(itemID, folderID)
+		}
+		func sidebarMoveItem(_ itemID: UUID, toSection section: SidebarSection, parentFolderID: UUID?, index: Int?) {
+			onMoveToSection?(itemID, section, parentFolderID, index)
+		}
+		func sidebarAddToSplit(_ itemID: UUID, with targetItemID: UUID, atSlotIndex slotIndex: Int?) {
+			onAddToSplit?(itemID, targetItemID, slotIndex)
+		}
+		func sidebarMoveItem(_ itemID: UUID, toSpace spaceID: UUID, section: SidebarSection, parentFolderID: UUID?) {
+			onMoveToSpace?(itemID, spaceID, section, parentFolderID)
+		}
+	}
+
+	static func testImmediateDropCommitLandingIdempotentEndedAtAndSeamlessHandoff() {
+		let window = NSWindow(
+			contentRect: NSRect(x: -4000, y: -4000, width: 320, height: 640),
+			styleMask: [.titled, .closable],
+			backing: .buffered,
+			defer: false
+		)
+		let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 260, height: 640))
+		sidebar.dragPreviewController.landingDuration = 0.08
+		sidebar.dragPreviewController.absorbDuration = 0.06
+		window.contentView = sidebar
+		window.orderBack(nil)
+		defer { window.orderOut(nil) }
+
+		let tabA = SidebarTreeNode(id: UUID(), kind: .tab, title: "Alpha", urlString: "https://a.example/", isLive: true, section: .today)
+		let tabB = SidebarTreeNode(id: UUID(), kind: .tab, title: "Beta", urlString: "https://b.example/", isLive: true, section: .today)
+		let tabC = SidebarTreeNode(id: UUID(), kind: .tab, title: "Gamma", urlString: "https://c.example/", isLive: true, section: .today)
+
+		let delegate = LiveDropMutationDelegate()
+		delegate.onMoveAfter = { movedID, siblingID in
+			precondition(movedID == tabA.id && siblingID == tabC.id)
+			sidebar.update(makeSnapshot(today: [tabB, tabC, tabA]))
+		}
+		sidebar.actionDelegate = delegate
+		sidebar.update(makeSnapshot(today: [tabA, tabB, tabC]))
+
+		guard let initialFrameA = hostedScreenFrame(for: tabA.id, in: sidebar, window: window) else {
+			preconditionFailure("tabA must host a live SidebarMiddleClickTargetView")
+		}
+		let sourceInWindow = window.convertFromScreen(initialFrameA)
+		let grabInWindow = NSPoint(x: sourceInWindow.midX + 24, y: sourceInWindow.midY)
+		let releaseCursor = NSPoint(x: initialFrameA.midX + 40, y: initialFrameA.midY - 90)
+
+		let token = sidebar.beginProgrammaticNativeDrag(
+			itemID: tabA.id,
+			sourceFrameInWindow: sourceInWindow,
+			grabPointInWindow: grabInWindow,
+			currentCursorInScreen: releaseCursor
+		)
+		precondition(token != nil && sidebar.dragPreviewController.isVisible)
+
+		// Commit drop directly (before AppKit ever delivers draggingSession(_:endedAt:)).
+		precondition(sidebar.model.performInProcessDrop(target: .after(tabC.id)))
+
+		let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+		precondition(!sidebar.dragPreviewController.isVisible,
+		             "active drag tracking must stop immediately on drop commit")
+		guard let landedTarget = sidebar.dragPreviewController.activeLandingTarget else {
+			preconditionFailure("drop commit must immediately resolve and start landing target")
+		}
+		precondition(
+			landedTarget.mode == .landOnItem(
+				itemID: tabA.id,
+				style: .tabPill,
+				cornerRadius: SidebarAppearance.rowRadius,
+				depth: 0
+			),
+			"Today reorder drop must land directly onto the moved tab row pill (got \(landedTarget.mode))"
+		)
+
+		guard let actualMovedFrameA = hostedScreenFrame(for: tabA.id, in: sidebar, window: window) else {
+			preconditionFailure("moved tabA must remain hosted at its new index")
+		}
+		assertRectsClose(
+			landedTarget.frameInScreen,
+			actualMovedFrameA,
+			tolerance: 1.5,
+			"resolved Today reorder landing frame must match the real moved row frame"
+		)
+
+		if !reduceMotion {
+			precondition(sidebar.dragPreviewController.isLanding,
+			             "landing flight must begin immediately on drop commit without waiting for endedAt")
+			precondition(sidebar.dragPreviewController.isPanelOrderedFront,
+			             "floating preview panel must stay visible while flying to the destination")
+			precondition(sidebar.model.landingHiddenItemID == tabA.id,
+			             "real landed item must be hidden during flight to prevent double-render")
+			precondition(abs(sidebar.dragPreviewController.currentCardScale - 1.0) < 0.001,
+			             "landing preview must settle to exact 1.0 scale")
+			let targetPanelFrame = sidebar.dragPreviewController.landingTargetPanelFrameInScreen
+			let offset = sidebar.dragPreviewController.currentCardOffset
+			let landedCardCenterX = targetPanelFrame.midX + offset.width
+			let landedCardCenterY = targetPanelFrame.midY - offset.height
+			precondition(
+				abs(landedCardCenterX - landedTarget.frameInScreen.midX) <= 1.5
+					&& abs(landedCardCenterY - landedTarget.frameInScreen.midY) <= 1.5,
+				"panel target frame plus card offset must align card center directly over destination row"
+			)
+
+			// AppKit's delayed draggingSession(_:endedAt:) must be completely idempotent.
+			sidebar.completeNativeDragSession(committed: true)
+			precondition(sidebar.dragPreviewController.isLanding,
+			             "late endedAt callback must not cancel or reset an already-started landing flight")
+			precondition(sidebar.model.landingHiddenItemID == tabA.id,
+			             "late endedAt callback must preserve landed-item hiding until arrival")
+
+			let finished = waitUntil(timeout: 0.6) { !sidebar.dragPreviewController.isLanding }
+			precondition(finished, "landing flight must complete promptly")
+		}
+
+		precondition(sidebar.model.landingHiddenItemID == nil,
+		             "real landed item must be revealed immediately upon arrival")
+		precondition(!sidebar.dragPreviewController.isPanelOrderedFront,
+		             "floating preview panel must order out cleanly upon arrival")
+
+		// Rapid interruption safety: starting a new drag mid-landing must immediately clear previous hidden item.
+		sidebar.dragPreviewController.landingDuration = 0.25
+		delegate.onMoveAfter = { _, _ in
+			sidebar.update(makeSnapshot(today: [tabB, tabA, tabC]))
+		}
+		_ = sidebar.beginProgrammaticNativeDrag(
+			itemID: tabA.id,
+			sourceFrameInWindow: sourceInWindow,
+			grabPointInWindow: grabInWindow,
+			currentCursorInScreen: releaseCursor
+		)
+		precondition(sidebar.model.performInProcessDrop(target: .after(tabB.id)))
+		if !reduceMotion {
+			precondition(sidebar.model.landingHiddenItemID == tabA.id)
+		}
+		let nextToken = sidebar.beginProgrammaticNativeDrag(
+			itemID: tabB.id,
+			sourceFrameInWindow: sourceInWindow,
+			grabPointInWindow: grabInWindow,
+			currentCursorInScreen: releaseCursor
+		)
+		precondition(nextToken != nil)
+		precondition(sidebar.model.landingHiddenItemID == nil,
+		             "starting a new drag while a prior landing is in flight must immediately reveal the previous landed item")
+		sidebar.completeNativeDragSession(committed: false, hideImmediately: true)
+	}
+
+	static func testDropTargetFrameResolutionAcrossFavoritesRowFolderSpaceHeaderAndSplit() {
+		let window = NSWindow(
+			contentRect: NSRect(x: -4000, y: -4000, width: 360, height: 680),
+			styleMask: [.titled, .closable],
+			backing: .buffered,
+			defer: false
+		)
+		let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 260, height: 680))
+		sidebar.dragPreviewController.landingDuration = 0.04
+		sidebar.dragPreviewController.absorbDuration = 0.04
+		window.contentView = sidebar
+		window.orderBack(nil)
+		defer { window.orderOut(nil) }
+
+		let space = makeSpace()
+		func snapshot(
+			favorites: [SidebarFavoriteItem] = [],
+			pinned: [SidebarTreeNode] = [],
+			today: [SidebarTreeNode] = [],
+			isPinnedCollapsed: Bool = false
+		) -> SidebarSnapshot {
+			SidebarSnapshot(
+				activeItemID: today.first?.id ?? pinned.first?.id ?? favorites.first?.id,
+				hasActiveLiveTab: true,
+				activeSpace: space,
+				activeSpaceID: space.id,
+				favorites: favorites,
+				pinnedNodes: pinned,
+				todayNodes: today,
+				isPinnedSectionCollapsed: isPinnedCollapsed,
+				animated: false
+			)
+		}
+
+		let tab1 = SidebarTreeNode(id: UUID(), kind: .tab, title: "Docs", urlString: "https://docs.example/", isLive: true, section: .today)
+		let tab2 = SidebarTreeNode(id: UUID(), kind: .tab, title: "Code", urlString: "https://code.example/", isLive: true, section: .today)
+
+		// 1. Empty Favorites -> 1-column Favorite tile landing matches exact full-width hosted tile.
+		let fav1 = SidebarFavoriteItem(id: tab1.id, title: tab1.title, urlString: "https://docs.example/", isLive: true)
+		sidebar.update(snapshot(favorites: [fav1], today: [tab2]))
+		guard let hostedFav1 = hostedScreenFrame(for: fav1.id, in: sidebar, window: window) else {
+			preconditionFailure("1-col favorite tile must host a live target view")
+		}
+		guard let resolvedFav1 = sidebar.resolveLandingTarget(
+			for: SidebarCommittedDropEvent(itemID: fav1.id, kind: .sidebar(.endOfSection(.favorite, parentFolderID: nil)))
+		) else {
+			preconditionFailure("1-col favorite drop must resolve a landing target")
+		}
+		precondition(resolvedFav1.mode == .landOnItem(itemID: fav1.id, style: .favoriteTile, cornerRadius: SidebarAppearance.favoriteTileRadius, depth: 0))
+		assertRectsClose(resolvedFav1.frameInScreen, hostedFav1, tolerance: 1.5, "1-col Favorite landing rect must match hosted tile")
+
+		// 2. Multi-column Favorites (2, 3, and 4 columns) all resolve exact tile rects.
+		let fav2 = SidebarFavoriteItem(id: UUID(), title: "Mail", urlString: "https://mail.example/", isLive: true)
+		let fav3 = SidebarFavoriteItem(id: UUID(), title: "Chat", urlString: "https://chat.example/", isLive: true)
+		let fav4 = SidebarFavoriteItem(id: UUID(), title: "Cal", urlString: "https://cal.example/", isLive: true)
+		let fav5 = SidebarFavoriteItem(id: UUID(), title: "Git", urlString: "https://git.example/", isLive: true)
+		let fav6 = SidebarFavoriteItem(id: UUID(), title: "Notes", urlString: "https://notes.example/", isLive: true)
+		let fav7 = SidebarFavoriteItem(id: UUID(), title: "Drive", urlString: "https://drive.example/", isLive: true)
+		let sevenFavs = [fav1, fav2, fav3, fav4, fav5, fav6, fav7]
+
+		for favList in [[fav1, fav2], [fav1, fav2, fav3], sevenFavs] {
+			sidebar.update(snapshot(favorites: favList, today: [tab2]))
+			let checkItem = favList.last!
+			guard let hostedRect = hostedScreenFrame(for: checkItem.id, in: sidebar, window: window) else {
+				preconditionFailure("favorite tile must be hosted for count=\(favList.count)")
+			}
+			guard let resolved = sidebar.resolveLandingTarget(
+				for: SidebarCommittedDropEvent(itemID: checkItem.id, kind: .sidebar(.endOfSection(.favorite, parentFolderID: nil)))
+			) else {
+				preconditionFailure("favorite drop must resolve for count=\(favList.count)")
+			}
+			precondition(resolved.mode == .landOnItem(itemID: checkItem.id, style: .favoriteTile, cornerRadius: SidebarAppearance.favoriteTileRadius, depth: 0))
+			assertRectsClose(resolved.frameInScreen, hostedRect, tolerance: 1.5, "Favorite count=\(favList.count) landing rect must match hosted tile")
+		}
+
+		// 3. Expanded Folder child landing vs Collapsed Folder absorb-into-anchor landing.
+		let childTab = SidebarTreeNode(id: tab1.id, kind: .tab, title: "Docs", urlString: "https://docs.example/", isLive: true, depth: 1, section: .pinned)
+		let expandedFolder = SidebarTreeNode(id: UUID(), kind: .folder, title: "Work", isCollapsed: false, depth: 0, section: .pinned, children: [childTab])
+		sidebar.update(snapshot(favorites: [fav2, fav3], pinned: [expandedFolder], today: [tab2]))
+		guard let hostedChild = hostedScreenFrame(for: childTab.id, in: sidebar, window: window) else {
+			preconditionFailure("expanded folder child row must be hosted")
+		}
+		guard let resolvedExpanded = sidebar.resolveLandingTarget(
+			for: SidebarCommittedDropEvent(itemID: childTab.id, kind: .sidebar(.intoFolder(expandedFolder.id)))
+		) else {
+			preconditionFailure("drop into expanded folder must resolve landed child row")
+		}
+		precondition(
+			resolvedExpanded.mode == .landOnItem(itemID: childTab.id, style: .tabPill, cornerRadius: SidebarAppearance.rowRadius, depth: 1),
+			"expanded folder drop must land on nested child row with depth=1 (got \(resolvedExpanded.mode))"
+		)
+		assertRectsClose(resolvedExpanded.frameInScreen, hostedChild, tolerance: 1.5, "expanded folder child landing rect must match hosted row")
+
+		let collapsedFolder = SidebarTreeNode(id: expandedFolder.id, kind: .folder, title: "Work", isCollapsed: true, depth: 0, section: .pinned, children: [childTab])
+		sidebar.update(snapshot(favorites: [fav2, fav3], pinned: [collapsedFolder], today: [tab2]))
+		guard let hostedCollapsedFolder = hostedScreenFrame(for: collapsedFolder.id, in: sidebar, window: window) else {
+			preconditionFailure("collapsed folder row must be hosted")
+		}
+		guard let resolvedCollapsed = sidebar.resolveLandingTarget(
+			for: SidebarCommittedDropEvent(itemID: childTab.id, kind: .sidebar(.intoFolder(collapsedFolder.id)))
+		) else {
+			preconditionFailure("drop into collapsed folder must resolve folder row anchor")
+		}
+		if case .absorbIntoAnchor(let style, _, let scale) = resolvedCollapsed.mode {
+			precondition(style == .tabPill && scale < 0.75)
+		} else {
+			preconditionFailure("drop into collapsed folder must absorb into folder anchor instead of hiding folder row")
+		}
+		assertRectsClose(resolvedCollapsed.frameInScreen, hostedCollapsedFolder, tolerance: 1.5, "collapsed folder anchor rect must match hosted folder row")
+
+		// 4. Pinning via Space Header: lands on first pinned row when expanded, absorbs into Space header when collapsed.
+		let pinnedTab = SidebarTreeNode(id: tab1.id, kind: .tab, title: "Docs", urlString: "https://docs.example/", isLive: true, depth: 0, section: .pinned)
+		sidebar.update(snapshot(favorites: [fav2], pinned: [pinnedTab], today: [tab2], isPinnedCollapsed: false))
+		guard let hostedPinned = hostedScreenFrame(for: pinnedTab.id, in: sidebar, window: window) else {
+			preconditionFailure("pinned tab must be hosted when pinned section is expanded")
+		}
+		guard let resolvedSpaceHeaderExpanded = sidebar.resolveLandingTarget(
+			for: SidebarCommittedDropEvent(itemID: pinnedTab.id, kind: .sidebar(.spaceHeader))
+		) else {
+			preconditionFailure("Space header pin drop must resolve first pinned row")
+		}
+		precondition(resolvedSpaceHeaderExpanded.mode == .landOnItem(itemID: pinnedTab.id, style: .tabPill, cornerRadius: SidebarAppearance.rowRadius, depth: 0))
+		assertRectsClose(resolvedSpaceHeaderExpanded.frameInScreen, hostedPinned, tolerance: 1.5, "Space header drop must land on exact first pinned row")
+
+		sidebar.update(snapshot(favorites: [fav2], pinned: [pinnedTab], today: [tab2], isPinnedCollapsed: true))
+		_ = hostedScreenFrame(for: tab2.id, in: sidebar, window: window)
+		guard let resolvedSpaceHeaderCollapsed = sidebar.resolveLandingTarget(
+			for: SidebarCommittedDropEvent(itemID: pinnedTab.id, kind: .sidebar(.spaceHeader))
+		) else {
+			preconditionFailure("collapsed Space header pin drop must resolve Space header anchor")
+		}
+		if case .absorbIntoAnchor = resolvedSpaceHeaderCollapsed.mode {
+			precondition(abs(resolvedSpaceHeaderCollapsed.frameInScreen.height - 30) <= 1.5)
+		} else {
+			preconditionFailure("collapsed Space header pin drop must absorb into Space header")
+		}
+
+		// 5. Split segment landing in Sidebar matches exact split segment pill rect.
+		let splitGroupID = UUID()
+		let splitLeft = SidebarTreeNode(id: tab2.id, kind: .tab, title: "Code", urlString: "https://code.example/", isLive: true, section: .today, splitGroupID: splitGroupID, splitOrder: 0)
+		let splitRight = SidebarTreeNode(id: tab1.id, kind: .tab, title: "Docs", urlString: "https://docs.example/", isLive: true, section: .today, splitGroupID: splitGroupID, splitOrder: 1)
+		sidebar.update(snapshot(favorites: [fav2], today: [splitLeft, splitRight]))
+		guard let hostedSplitRight = hostedScreenFrame(for: splitRight.id, in: sidebar, window: window) else {
+			preconditionFailure("split segment must host a live target view")
+		}
+		guard let resolvedSplit = sidebar.resolveLandingTarget(
+			for: SidebarCommittedDropEvent(itemID: splitRight.id, kind: .sidebar(.splitWith(splitLeft.id)))
+		) else {
+			preconditionFailure("split drop must resolve exact split segment landing target")
+		}
+		precondition(
+			resolvedSplit.mode == .landOnItem(
+				itemID: splitRight.id,
+				style: .splitHalf,
+				cornerRadius: max(6, SidebarAppearance.rowRadius - 2),
+				depth: 0
+			),
+			"split drop must morph to .splitHalf with split segment radius (got \(resolvedSplit.mode))"
+		)
+		assertRectsClose(resolvedSplit.frameInScreen, hostedSplitRight, tolerance: 1.5, "split segment landing rect must match hosted split pill")
+	}
+
+	static func testStageSplitDropAndCrossSpaceSwitcherAndOffscreenDropLanding() {
+		let window = NSWindow(
+			contentRect: NSRect(x: -4000, y: -4000, width: 320, height: 640),
+			styleMask: [.titled, .closable],
+			backing: .buffered,
+			defer: false
+		)
+		let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 260, height: 640))
+		sidebar.dragPreviewController.landingDuration = 0.06
+		sidebar.dragPreviewController.absorbDuration = 0.06
+		window.contentView = sidebar
+		window.orderBack(nil)
+		defer { window.orderOut(nil) }
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let spaceA = SpaceRecord(profileID: profile.id, name: "Work", iconName: "sparkles", theme: .default, sortOrder: 0)
+		let spaceB = SpaceRecord(profileID: profile.id, name: "Play", iconName: "flame", theme: .sunset, sortOrder: 1)
+		let spaceItems = [
+			SidebarSpaceItem(id: spaceA.id, profileID: profile.id, profileName: profile.name, name: spaceA.name, iconName: spaceA.iconName, theme: spaceA.theme, isActive: true),
+			SidebarSpaceItem(id: spaceB.id, profileID: profile.id, profileName: profile.name, name: spaceB.name, iconName: spaceB.iconName, theme: spaceB.theme, isActive: false)
+		]
+
+		let tabA = SidebarTreeNode(id: UUID(), kind: .tab, title: "Alpha", urlString: "https://a.example/", isLive: true, section: .today)
+		let tabB = SidebarTreeNode(id: UUID(), kind: .tab, title: "Beta", urlString: "https://b.example/", isLive: true, section: .today)
+		let splitGroupID = UUID()
+		let splitA = SidebarTreeNode(id: tabA.id, kind: .tab, title: "Alpha", urlString: "https://a.example/", isLive: true, section: .today, splitGroupID: splitGroupID, splitOrder: 0)
+		let splitB = SidebarTreeNode(id: tabB.id, kind: .tab, title: "Beta", urlString: "https://b.example/", isLive: true, section: .today, splitGroupID: splitGroupID, splitOrder: 1)
+
+		func makeSpaceSnapshot(pinned: [SidebarTreeNode] = [], today: [SidebarTreeNode]) -> SidebarSnapshot {
+			SidebarSnapshot(
+				activeItemID: today.first?.id ?? pinned.first?.id,
+				hasActiveLiveTab: true,
+				activeSpace: spaceA,
+				activeProfile: profile,
+				spaces: spaceItems,
+				profiles: [profile],
+				activeSpaceID: spaceA.id,
+				pinnedNodes: pinned,
+				todayNodes: today,
+				animated: false
+			)
+		}
+
+		// 1. Stage split drop with visible sidebar -> lands directly onto sidebar split segment pill.
+		sidebar.update(makeSpaceSnapshot(today: [tabA, tabB]))
+		guard let frameA = hostedScreenFrame(for: tabA.id, in: sidebar, window: window) else {
+			preconditionFailure("tabA must be hosted")
+		}
+		_ = sidebar.beginProgrammaticNativeDrag(
+			itemID: tabA.id,
+			sourceFrameInWindow: window.convertFromScreen(frameA),
+			grabPointInWindow: NSPoint(x: 100, y: 400),
+			currentCursorInScreen: NSPoint(x: -3600, y: -3700)
+		)
+		let stageFallback = NSRect(x: -3700, y: -3950, width: 320, height: 560)
+		sidebar.prepareForCommittedDrop(itemID: tabA.id)
+		sidebar.update(makeSpaceSnapshot(today: [splitA, splitB]))
+		sidebar.model.markDragCommittedInCurrentSession(
+			itemID: tabA.id,
+			stageFallbackScreenRect: stageFallback
+		)
+		guard let hostedSplitA = hostedScreenFrame(for: splitA.id, in: sidebar, window: window) else {
+			preconditionFailure("splitA must be hosted")
+		}
+		guard let stageResolved = sidebar.dragPreviewController.activeLandingTarget else {
+			preconditionFailure("stage split drop must immediately start landing")
+		}
+		precondition(
+			stageResolved.mode == .landOnItem(
+				itemID: splitA.id,
+				style: .splitHalf,
+				cornerRadius: max(6, SidebarAppearance.rowRadius - 2),
+				depth: 0
+			)
+		)
+		assertRectsClose(stageResolved.frameInScreen, hostedSplitA, tolerance: 1.5, "visible-sidebar stage split drop must land onto exact sidebar split segment")
+		sidebar.completeNativeDragSession(committed: true, hideImmediately: true)
+
+		// 2. Stage split drop while sidebar is hidden -> absorbs cleanly at stage highlight center (not stretched).
+		var hiddenState = SidebarPresentation()
+		hiddenState.togglePinned() // explicitlyHidden = true, visible = false
+		sidebar.apply(hiddenState, animated: false)
+		guard let hiddenStageResolved = sidebar.resolveLandingTarget(
+			for: SidebarCommittedDropEvent(itemID: splitA.id, kind: .stageSplit(fallbackScreenRect: stageFallback))
+		) else {
+			preconditionFailure("hidden-sidebar stage split drop must resolve stage fallback target")
+		}
+		if case .absorbIntoAnchor(let style, _, _) = hiddenStageResolved.mode {
+			precondition(style == .splitHalf)
+			precondition(abs(hiddenStageResolved.frameInScreen.midX - stageFallback.midX) <= 1.5)
+			precondition(abs(hiddenStageResolved.frameInScreen.midY - stageFallback.midY) <= 1.5)
+			precondition(hiddenStageResolved.frameInScreen.width <= 160,
+			             "stage split fallback must stay compact pill-sized rather than stretching across stage")
+		} else {
+			preconditionFailure("hidden-sidebar stage split drop must absorb into stage pane center")
+		}
+		var pinnedState = SidebarPresentation()
+		pinnedState.pinned = true
+		sidebar.apply(pinnedState, animated: false)
+
+		// 3. Cross-space drop onto Space Switcher icon -> absorbs cleanly into Space B button frame.
+		sidebar.update(makeSpaceSnapshot(today: [tabA, tabB]))
+		_ = hostedScreenFrame(for: tabA.id, in: sidebar, window: window)
+		precondition(sidebar.model.spaceSwitcherButtonFramesInSidebar[spaceB.id] != nil,
+		             "Space Switcher buttons must report their sidebar-root frames for drop landing")
+		guard let expectedSpaceBScreenRect = sidebar.screenRect(
+			fromSidebarRootRect: sidebar.model.spaceSwitcherButtonFramesInSidebar[spaceB.id]!
+		) else {
+			preconditionFailure("Space B button rect must convert cleanly to screen coordinates")
+		}
+		_ = sidebar.beginProgrammaticNativeDrag(
+			itemID: tabA.id,
+			sourceFrameInWindow: window.convertFromScreen(frameA),
+			grabPointInWindow: NSPoint(x: 100, y: 400),
+			currentCursorInScreen: NSPoint(x: expectedSpaceBScreenRect.midX, y: expectedSpaceBScreenRect.midY + 24)
+		)
+		precondition(sidebar.model.performInProcessDrop(target: .spaceSwitcher(spaceB.id)))
+		guard let switcherLanding = sidebar.dragPreviewController.activeLandingTarget else {
+			preconditionFailure("Space Switcher drop must immediately trigger landing into Space button")
+		}
+		if case .absorbIntoAnchor(_, _, let scale) = switcherLanding.mode {
+			precondition(scale <= 0.40, "Space Switcher absorb scale must shrink cleanly into 24x24 icon (got \(scale))")
+		} else {
+			preconditionFailure("cross-space Space Switcher drop must absorb into the Space icon")
+		}
+		assertRectsClose(switcherLanding.frameInScreen, expectedSpaceBScreenRect, tolerance: 1.5, "Space Switcher landing must target exact Space B button frame")
+		precondition(sidebar.model.landingHiddenItemID == nil,
+		             "Space Switcher absorb landing must not hide any sidebar item")
+		sidebar.completeNativeDragSession(committed: true, hideImmediately: true)
+
+		// 4. Scrolled off-screen drop clamps cleanly inside sidebar viewport instead of flying off-window.
+		let manyPinned = (0..<18).map { idx in
+			SidebarTreeNode(id: UUID(), kind: .tab, title: "Pin \(idx)", urlString: "https://p\(idx).example/", isLive: false, section: .pinned)
+		}
+		sidebar.update(makeSpaceSnapshot(pinned: manyPinned, today: [tabA]))
+		sidebar.model.updateTabListScrollOffset(-600) // scrolled down 600pt so Pin 0 is above viewport
+		guard let offscreenResolved = sidebar.resolveLandingTarget(
+			for: SidebarCommittedDropEvent(itemID: manyPinned[0].id, kind: .sidebar(.before(manyPinned[1].id)))
+		) else {
+			preconditionFailure("off-screen landed item must still resolve a clean viewport-clamped landing target")
+		}
+		if case .absorbIntoAnchor = offscreenResolved.mode {
+			let sidebarScreen = window.convertToScreen(sidebar.convert(sidebar.bounds, to: nil))
+			precondition(sidebarScreen.contains(NSPoint(x: offscreenResolved.frameInScreen.midX, y: offscreenResolved.frameInScreen.midY)),
+			             "off-screen landing target must remain inside visible sidebar bounds")
+		} else {
+			preconditionFailure("scrolled off-screen item must absorb at nearest viewport edge")
+		}
+	}
+
+	static func testCanceledDragVisibleSnapBackVsOffSpaceDissolve() {
+		let window = NSWindow(
+			contentRect: NSRect(x: -4000, y: -4000, width: 320, height: 640),
+			styleMask: [.titled, .closable],
+			backing: .buffered,
+			defer: false
+		)
+		let sidebar = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 260, height: 640))
+		sidebar.dragPreviewController.landingDuration = 0.06
+		sidebar.dragPreviewController.absorbDuration = 0.06
+		window.contentView = sidebar
+		window.orderBack(nil)
+		defer { window.orderOut(nil) }
+
+		let tabA = SidebarTreeNode(id: UUID(), kind: .tab, title: "Alpha", urlString: "https://a.example/", isLive: true, section: .today)
+		let tabB = SidebarTreeNode(id: UUID(), kind: .tab, title: "Beta", urlString: "https://b.example/", isLive: true, section: .today)
+		sidebar.update(makeSnapshot(today: [tabA, tabB]))
+
+		guard let actualFrameA = hostedScreenFrame(for: tabA.id, in: sidebar, window: window) else {
+			preconditionFailure("tabA must be hosted")
+		}
+		let sourceInWindow = window.convertFromScreen(actualFrameA)
+		let movedCursor = NSPoint(x: actualFrameA.midX + 120, y: actualFrameA.midY - 80)
+
+		_ = sidebar.beginProgrammaticNativeDrag(
+			itemID: tabA.id,
+			sourceFrameInWindow: sourceInWindow,
+			grabPointInWindow: NSPoint(x: sourceInWindow.midX, y: sourceInWindow.midY),
+			currentCursorInScreen: movedCursor
+		)
+		precondition(sidebar.dragPreviewController.isVisible)
+
+		// Cancel while source is visible in active Space -> immediate snap-back onto exact source frame.
+		sidebar.completeNativeDragSession(committed: false)
+		let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+		guard let snapBack = sidebar.dragPreviewController.activeLandingTarget else {
+			preconditionFailure("canceling a drag with visible source must snap back directly onto the source item")
+		}
+		precondition(
+			snapBack.mode == .landOnItem(
+				itemID: tabA.id,
+				style: .tabPill,
+				cornerRadius: SidebarAppearance.rowRadius,
+				depth: 0
+			)
+		)
+		assertRectsClose(snapBack.frameInScreen, actualFrameA, tolerance: 1.5, "cancel snap-back must target exact source row frame")
+
+		if !reduceMotion {
+			precondition(sidebar.dragPreviewController.isLanding)
+			precondition(sidebar.model.landingHiddenItemID == tabA.id,
+			             "cancel snap-back must hide source ghost during flight for zero double-render")
+			let done = waitUntil(timeout: 0.6) { !sidebar.dragPreviewController.isLanding }
+			precondition(done, "cancel snap-back must complete promptly")
+		}
+		precondition(sidebar.model.landingHiddenItemID == nil,
+		             "cancel snap-back arrival must reveal source item cleanly")
+		precondition(!sidebar.dragPreviewController.isPanelOrderedFront)
 	}
 }

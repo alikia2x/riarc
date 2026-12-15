@@ -510,6 +510,16 @@ enum SidebarDropTarget: Equatable {
 	case end
 }
 
+enum SidebarCommittedDropKind: Equatable {
+	case sidebar(SidebarDropTarget)
+	case stageSplit(fallbackScreenRect: NSRect?)
+}
+
+struct SidebarCommittedDropEvent: Equatable {
+	let itemID: UUID
+	let kind: SidebarCommittedDropKind
+}
+
 struct FolderHoverPreviewAnchor: Equatable {
 	let folderID: UUID
 	let rowMidYFromTop: CGFloat
@@ -527,6 +537,24 @@ struct SpaceHeaderFramePreferenceKey: PreferenceKey {
 	static var defaultValue: CGRect? = nil
 
 	static func reduce(value: inout CGRect?, nextValue: () -> CGRect?) {
+		if let next = nextValue() {
+			value = next
+		}
+	}
+}
+
+struct SpaceSwitcherButtonFramePreferenceKey: PreferenceKey {
+	static var defaultValue: [UUID: CGRect] = [:]
+
+	static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
+		value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+	}
+}
+
+struct SidebarTabListContentOriginPreferenceKey: PreferenceKey {
+	static var defaultValue: CGFloat? = nil
+
+	static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
 		if let next = nextValue() {
 			value = next
 		}
@@ -588,19 +616,25 @@ final class SidebarViewModel: ObservableObject {
 	private(set) var cachedFolderIDsWithLinks: Set<UUID> = []
 	private(set) var folderRowFramesInSidebar: [UUID: CGRect] = [:]
 	private(set) var spaceHeaderFrameInSidebar: CGRect?
+	private(set) var spaceSwitcherButtonFramesInSidebar: [UUID: CGRect] = [:]
+	private(set) var tabListScrollOffsetY: CGFloat = 0
 	var onFolderPreviewChanged: ((FolderHoverPreviewAnchor?) -> Void)?
 	var onSpaceHeaderFrameChanged: ((CGRect?) -> Void)?
 	var onLibraryPresentationChanged: ((Bool) -> Void)?
 	var onLibraryTabChanged: ((SidebarLibraryTab) -> Void)?
+	var onWillCommitDrop: ((UUID) -> Void)?
+	var onDragCommitted: ((SidebarCommittedDropEvent) -> Void)?
 	var performHapticFeedback: () -> Void = {
 		NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
 	}
 	@Published private(set) var draggedItemID: UUID?
+	@Published private(set) var landingHiddenItemID: UUID?
 	@Published private(set) var isDraggingOverStage = false
 	@Published private(set) var isDraggingOverSpaceSwitcher = false
 	@Published private(set) var springLoadHoveredSpaceID: UUID?
 	@Published private(set) var spaceSlideDirection: SidebarSpaceSlideDirection = .none
 	@Published private(set) var activeSpaceSlide: SidebarSpaceSlideTransition?
+	let isFrozenSnapshot: Bool
 	private(set) var draggedItemSourceSpaceID: UUID?
 	private(set) var lastDragDidCommit = false
 	var favoritesZoneCollapseDelay: TimeInterval = 0.18
@@ -631,10 +665,13 @@ final class SidebarViewModel: ObservableObject {
 	private var isPointerOverLibraryButton = false
 	private var isPointerOverLibraryHoverStack = false
 
-	init() {}
+	init() {
+		self.isFrozenSnapshot = false
+	}
 
 	init(frozenSnapshot: SidebarSnapshot) {
 		self.snapshot = frozenSnapshot
+		self.isFrozenSnapshot = true
 	}
 
 	deinit {
@@ -679,6 +716,36 @@ final class SidebarViewModel: ObservableObject {
 
 	func isItemDragged(_ itemID: UUID) -> Bool {
 		hasActiveDrag && draggedItemID == itemID
+	}
+
+	func isItemHiddenForDragLanding(_ itemID: UUID) -> Bool {
+		!isFrozenSnapshot && landingHiddenItemID == itemID
+	}
+
+	func setLandingHiddenItemID(_ itemID: UUID?) {
+		if landingHiddenItemID != itemID {
+			landingHiddenItemID = itemID
+		}
+	}
+
+	func collapsedAncestorFolderID(for itemID: UUID) -> UUID? {
+		func search(_ nodes: [SidebarTreeNode], collapsedAncestor: UUID?) -> (found: Bool, ancestor: UUID?) {
+			for node in nodes {
+				if node.id == itemID {
+					return (true, collapsedAncestor)
+				}
+				if node.kind == .folder {
+					let nextCollapsed = collapsedAncestor ?? (node.isCollapsed ? node.id : nil)
+					let result = search(node.children, collapsedAncestor: nextCollapsed)
+					if result.found {
+						return result
+					}
+				}
+			}
+			return (false, nil)
+		}
+		let result = search(snapshot.pinnedNodes, collapsedAncestor: nil)
+		return result.found ? result.ancestor : nil
 	}
 
 	var isDraggedItemTab: Bool {
@@ -1693,6 +1760,15 @@ final class SidebarViewModel: ObservableObject {
 		onSpaceHeaderFrameChanged?(frame)
 	}
 
+	func updateSpaceSwitcherButtonFrames(_ frames: [UUID: CGRect]) {
+		spaceSwitcherButtonFramesInSidebar = frames
+	}
+
+	func updateTabListScrollOffset(_ minY: CGFloat?) {
+		guard let minY else { return }
+		tabListScrollOffsetY = max(0, -minY)
+	}
+
 	func folderRowMidY(for folderID: UUID) -> CGFloat? {
 		folderRowFramesInSidebar[folderID]?.midY
 	}
@@ -2095,6 +2171,7 @@ final class SidebarViewModel: ObservableObject {
 		dismissFolderPreview()
 		dismissLibraryHoverStack()
 		clearPinnedRenameHint()
+		setLandingHiddenItemID(nil)
 		guard containsItem(itemID) else { return nil }
 		let token = UUID()
 		draggedItemID = itemID
@@ -2124,9 +2201,21 @@ final class SidebarViewModel: ObservableObject {
 		return provider
 	}
 
-	func markDragCommittedInCurrentSession() {
+	func markDragCommittedInCurrentSession(
+		itemID: UUID? = nil,
+		stageFallbackScreenRect: NSRect? = nil
+	) {
+		let committedItemID = itemID ?? draggedItemID
 		lastDragDidCommit = true
 		finishDrag()
+		if let committedItemID {
+			onDragCommitted?(
+				SidebarCommittedDropEvent(
+					itemID: committedItemID,
+					kind: .stageSplit(fallbackScreenRect: stageFallbackScreenRect)
+				)
+			)
+		}
 	}
 
 	func setDropTarget(_ target: SidebarDropTarget?) {
@@ -2646,11 +2735,18 @@ final class SidebarViewModel: ObservableObject {
 				let mainRunLoop = CFRunLoopGetMain()
 				CFRunLoopPerformBlock(mainRunLoop, CFRunLoopMode.commonModes.rawValue) {
 					guard let self else { return }
-					defer { self.finishDrag() }
 					guard self.dragToken == token,
 					      data == Data(token.uuidString.utf8),
-					      self.canDrop(itemID, at: target) else { return }
+					      self.canDrop(itemID, at: target) else {
+						self.finishDrag()
+						return
+					}
+					self.onWillCommitDrop?(itemID)
 					self.applyMove(itemID: itemID, target: target)
+					self.finishDrag()
+					self.onDragCommitted?(
+						SidebarCommittedDropEvent(itemID: itemID, kind: .sidebar(target))
+					)
 				}
 				CFRunLoopWakeUp(mainRunLoop)
 			}
@@ -2658,8 +2754,12 @@ final class SidebarViewModel: ObservableObject {
 				if self?.dragToken == token { self?.finishDrag() }
 			}
 		} else {
-			defer { finishDrag() }
+			onWillCommitDrop?(itemID)
 			applyMove(itemID: itemID, target: target)
+			finishDrag()
+			onDragCommitted?(
+				SidebarCommittedDropEvent(itemID: itemID, kind: .sidebar(target))
+			)
 		}
 		return true
 	}

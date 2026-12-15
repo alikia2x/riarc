@@ -326,6 +326,16 @@ final class StageSplitDropOverlayView: NSView {
 	private var isHighlightVisible = false
 
 	var isActive: Bool { activeContext != nil }
+	var currentHighlightScreenRect: NSRect? {
+		guard let window,
+		      let rect = currentResolution?.highlightRect,
+		      rect.width > 0,
+		      rect.height > 0 else {
+			return nil
+		}
+		let inWindow = convert(rect, to: nil)
+		return window.convertToScreen(inWindow)
+	}
 	var hapticFeedbackEnabled = true
 	var performHapticFeedback: () -> Void = {
 		NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
@@ -462,6 +472,7 @@ final class StageSplitDropOverlayView: NSView {
 			context: context
 		) ?? currentResolution
 		guard let resolution else { return false }
+		currentResolution = resolution
 		let committed = onCommitDrop?(context.draggedItemID, resolution.target) ?? false
 		if committed && hapticFeedbackEnabled {
 			performHapticFeedback()

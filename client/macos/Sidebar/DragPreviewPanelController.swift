@@ -7,6 +7,25 @@ struct SidebarDragPreviewMetrics: Equatable {
 	let cornerRadius: CGFloat
 }
 
+enum DragPreviewLandingMode: Equatable {
+	case landOnItem(
+		itemID: UUID,
+		style: SidebarDragPreviewStyle,
+		cornerRadius: CGFloat,
+		depth: Int = 0
+	)
+	case absorbIntoAnchor(
+		style: SidebarDragPreviewStyle,
+		cornerRadius: CGFloat,
+		targetScale: CGFloat
+	)
+}
+
+struct DragPreviewLandingTarget: Equatable {
+	let frameInScreen: NSRect
+	let mode: DragPreviewLandingMode
+}
+
 struct DragPreviewItemDescriptor {
 	let favicon: NSImage?
 	let iconName: String?
@@ -25,6 +44,7 @@ private final class DragPreviewPanel: NSPanel {
 }
 
 final class DragPreviewModel: ObservableObject {
+	@Published var previewSessionToken: UInt64 = 0
 	@Published var descriptor: DragPreviewItemDescriptor?
 	@Published var style: SidebarDragPreviewStyle = .tabPill
 	@Published var initialStyle: SidebarDragPreviewStyle = .tabPill
@@ -36,8 +56,16 @@ final class DragPreviewModel: ObservableObject {
 	@Published var cardScale: CGFloat = 1.0
 	@Published var cardOpacity: Double = 0.0
 	@Published var isLifted: Bool = false
+	@Published var isLanding: Bool = false
+	@Published var landingAnimationDuration: TimeInterval = 0.24
+	@Published var landingCardOffset: CGSize = .zero
+	@Published var landingMetricsOverride: SidebarDragPreviewMetrics? = nil
+	@Published var landingDepth: Int = 0
 
 	var activeCardOffset: CGSize {
+		if isLanding {
+			return landingCardOffset
+		}
 		switch style {
 		case .favoriteTile:
 			guard style == initialStyle, scaleContext == .compactDropZone else {
@@ -69,7 +97,7 @@ final class DragPreviewModel: ObservableObject {
 }
 
 final class DragPreviewPanelController {
-	static let panelSize = NSSize(width: 380, height: 148)
+	static let panelSize = NSSize(width: 480, height: 148)
 
 	private let model = DragPreviewModel()
 	private var panel: DragPreviewPanel?
@@ -78,7 +106,21 @@ final class DragPreviewPanelController {
 	private var dismissGeneration: UInt64 = 0
 	private var sourceFrameInScreen: NSRect = .zero
 	private var initialCardOffset: CGSize = .zero
+	private var pendingLandingCompletion: (() -> Void)?
+	var landingDuration: TimeInterval = 0.24
+	var absorbDuration: TimeInterval = 0.20
 	private(set) var isVisible = false
+	private(set) var isLanding = false
+	private(set) var activeLandingTarget: DragPreviewLandingTarget?
+	private(set) var landingTargetPanelFrameInScreen: NSRect = .zero
+
+	var isPanelOrderedFront: Bool {
+		panel?.isVisible ?? false
+	}
+
+	var currentMetricsOverride: SidebarDragPreviewMetrics? {
+		model.landingMetricsOverride
+	}
 
 	var currentStyle: SidebarDragPreviewStyle {
 		model.style
@@ -234,6 +276,10 @@ final class DragPreviewPanelController {
 		currentCursorInScreen: NSPoint
 	) {
 		dismissGeneration &+= 1
+		isLanding = false
+		activeLandingTarget = nil
+		landingTargetPanelFrameInScreen = .zero
+		flushPendingLandingCompletion()
 		self.sourceFrameInScreen = sourceFrameInScreen
 
 		let maxHorizontalOffset = (Self.panelSize.width - 60) / 2
@@ -262,17 +308,27 @@ final class DragPreviewPanelController {
 
 		let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 		let targetScale = Self.resolvedScale(for: initialScaleContext, isLifted: true)
-		model.descriptor = descriptor
-		model.sidebarWidth = sidebarWidth
-		model.sourceWidth = sourceFrameInScreen.width
-		model.favoriteCount = favoriteCount
-		model.initialStyle = initialStyle
-		model.style = initialStyle
-		model.scaleContext = initialScaleContext
-		model.initialCardOffset = clampedOffset
-		model.isLifted = false
-		model.cardScale = reduceMotion ? targetScale : 0.99
-		model.cardOpacity = reduceMotion ? 0.96 : 0.92
+		var instant = Transaction()
+		instant.disablesAnimations = true
+		withTransaction(instant) {
+			model.previewSessionToken &+= 1
+			model.descriptor = descriptor
+			model.sidebarWidth = sidebarWidth
+			model.sourceWidth = sourceFrameInScreen.width
+			model.favoriteCount = favoriteCount
+			model.initialStyle = initialStyle
+			model.style = initialStyle
+			model.scaleContext = initialScaleContext
+			model.initialCardOffset = clampedOffset
+			model.isLanding = false
+			model.landingAnimationDuration = landingDuration
+			model.landingCardOffset = .zero
+			model.landingMetricsOverride = nil
+			model.landingDepth = 0
+			model.isLifted = false
+			model.cardScale = reduceMotion ? targetScale : 0.99
+			model.cardOpacity = reduceMotion ? 0.96 : 0.92
+		}
 
 		panel.setFrame(targetFrame, display: false)
 		panel.alphaValue = 1.0
@@ -339,74 +395,267 @@ final class DragPreviewPanelController {
 		}
 	}
 
-	func endPreview(committed: Bool, fadeInPlaceOnCancel: Bool = false) {
+	func landPreview(
+		to target: DragPreviewLandingTarget,
+		updatedDescriptor: DragPreviewItemDescriptor? = nil,
+		completion: (() -> Void)? = nil
+	) {
+		flushPendingLandingCompletion()
 		guard isVisible, let panel else {
+			isVisible = false
+			isLanding = false
+			activeLandingTarget = nil
+			landingTargetPanelFrameInScreen = .zero
+			completion?()
+			detachAndOrderOut()
+			return
+		}
+		isVisible = false
+		dismissGeneration &+= 1
+		let generation = dismissGeneration
+		activeLandingTarget = target
+
+		let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+		if reduceMotion {
+			isLanding = false
+			landingTargetPanelFrameInScreen = .zero
+			completion?()
+			detachAndOrderOut()
+			return
+		}
+
+		let currentOffset = model.activeCardOffset
+		let duration: TimeInterval
+		let targetStyle: SidebarDragPreviewStyle
+		let targetScaleContext: SidebarDragPreviewScaleContext
+		let targetScale: CGFloat
+		let targetMetrics: SidebarDragPreviewMetrics?
+		let targetDepth: Int
+		let targetPanelAlpha: CGFloat
+		let targetCardOpacity: Double
+
+		switch target.mode {
+		case let .landOnItem(_, style, cornerRadius, depth):
+			duration = max(0.02, landingDuration)
+			targetStyle = style
+			targetScaleContext = Self.defaultScaleContext(for: style)
+			targetScale = 1.0
+			targetMetrics = SidebarDragPreviewMetrics(
+				width: max(24, min(Self.panelSize.width - 24, target.frameInScreen.width)),
+				height: max(24, min(Self.panelSize.height - 16, target.frameInScreen.height)),
+				cornerRadius: cornerRadius
+			)
+			targetDepth = max(0, depth)
+			targetPanelAlpha = 1.0
+			targetCardOpacity = 1.0
+
+		case let .absorbIntoAnchor(style, _, absorbScale):
+			duration = max(0.02, absorbDuration)
+			targetStyle = style
+			targetScaleContext = .compactDropZone
+			targetScale = max(0.15, min(1.0, absorbScale))
+			targetMetrics = nil
+			targetDepth = 0
+			targetPanelAlpha = 0.0
+			targetCardOpacity = 0.0
+		}
+
+		// Keep offset unchanged during landing when the card fits cleanly inside the panel
+		// so AppKit's frame animation drives pure 1:1 translation with zero cross-framework skew.
+		let cardFitsWithCurrentOffset: Bool = {
+			guard case .landOnItem = target.mode,
+			      targetStyle == model.style,
+			      let targetMetrics else {
+				return false
+			}
+			let marginX: CGFloat = 20
+			let marginY: CGFloat = 16
+			return abs(currentOffset.width) + targetMetrics.width / 2 + marginX <= Self.panelSize.width / 2
+				&& abs(currentOffset.height) + targetMetrics.height / 2 + marginY <= Self.panelSize.height / 2
+		}()
+		let targetOffset: CGSize = cardFitsWithCurrentOffset ? currentOffset : .zero
+
+		let targetPanelCenterX = target.frameInScreen.midX - targetOffset.width
+		let targetPanelCenterY = target.frameInScreen.midY + targetOffset.height
+		let targetPanelFrame = NSRect(
+			x: (targetPanelCenterX - Self.panelSize.width / 2).rounded(),
+			y: (targetPanelCenterY - Self.panelSize.height / 2).rounded(),
+			width: Self.panelSize.width,
+			height: Self.panelSize.height
+		)
+
+		isLanding = true
+		pendingLandingCompletion = completion
+		landingTargetPanelFrameInScreen = targetPanelFrame
+
+		if let updatedDescriptor {
+			model.descriptor = updatedDescriptor
+		}
+		var seedLanding = Transaction()
+		seedLanding.disablesAnimations = true
+		withTransaction(seedLanding) {
+			model.landingCardOffset = currentOffset
+			model.landingAnimationDuration = duration
+			model.isLanding = true
+		}
+
+		withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: duration)) {
+			model.landingCardOffset = targetOffset
+			model.style = targetStyle
+			model.scaleContext = targetScaleContext
+			model.cardScale = targetScale
+			model.landingMetricsOverride = targetMetrics
+			model.landingDepth = targetDepth
+			model.isLifted = false
+			model.cardOpacity = targetCardOpacity
+		}
+
+		let finishLanding: () -> Void = { [weak self] in
+			guard let self, self.dismissGeneration == generation else { return }
+			self.isLanding = false
+			let finish = self.pendingLandingCompletion
+			self.pendingLandingCompletion = nil
+			finish?()
+			self.detachAndOrderOut()
+		}
+
+		let frameChanged = abs(panel.frame.origin.x - targetPanelFrame.origin.x) >= 0.5
+			|| abs(panel.frame.origin.y - targetPanelFrame.origin.y) >= 0.5
+			|| abs(panel.frame.width - targetPanelFrame.width) >= 0.5
+			|| abs(panel.frame.height - targetPanelFrame.height) >= 0.5
+		let alphaChanged = targetPanelAlpha < 0.999
+
+		if frameChanged || alphaChanged {
+			NSAnimationContext.runAnimationGroup({ context in
+				context.duration = duration
+				context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+				if frameChanged {
+					panel.animator().setFrame(targetPanelFrame, display: true)
+				}
+				if alphaChanged {
+					panel.animator().alphaValue = targetPanelAlpha
+				}
+			}, completionHandler: {
+				DispatchQueue.main.async(execute: finishLanding)
+			})
+		} else {
+			DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: finishLanding)
+		}
+	}
+
+	func endPreview(committed: Bool, fadeInPlaceOnCancel: Bool = false, completion: (() -> Void)? = nil) {
+		flushPendingLandingCompletion()
+		guard isVisible, let panel else {
+			isLanding = false
+			activeLandingTarget = nil
+			landingTargetPanelFrameInScreen = .zero
+			completion?()
 			hideImmediately()
 			return
 		}
 		isVisible = false
 		dismissGeneration &+= 1
 		let generation = dismissGeneration
+		activeLandingTarget = nil
+		landingTargetPanelFrameInScreen = .zero
 		let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 
 		if reduceMotion {
+			isLanding = false
+			completion?()
 			hideImmediately()
 			return
 		}
 
 		if committed {
-			withAnimation(.easeOut(duration: 0.12)) {
+			let duration = min(0.12, max(0.02, absorbDuration * 0.6))
+			isLanding = true
+			pendingLandingCompletion = completion
+			withAnimation(.easeOut(duration: duration)) {
+				model.isLanding = true
+				model.landingAnimationDuration = duration
 				model.isLifted = false
 				model.cardScale = model.cardScale * 0.90
 				model.cardOpacity = 0.0
 			}
-			DispatchQueue.main.asyncAfter(deadline: .now() + 0.13) { [weak self] in
+			DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.01) { [weak self] in
 				guard let self, self.dismissGeneration == generation else { return }
+				self.isLanding = false
+				let finish = self.pendingLandingCompletion
+				self.pendingLandingCompletion = nil
+				finish?()
 				self.detachAndOrderOut()
 			}
 			return
 		}
 
 		if fadeInPlaceOnCancel {
-			withAnimation(.easeOut(duration: 0.15)) {
+			let duration = min(0.14, max(0.02, absorbDuration * 0.7))
+			isLanding = true
+			pendingLandingCompletion = completion
+			withAnimation(.easeOut(duration: duration)) {
+				model.isLanding = true
+				model.landingAnimationDuration = duration
 				model.isLifted = false
 				model.cardOpacity = 0.0
 			}
-			DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
+			DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.01) { [weak self] in
 				guard let self, self.dismissGeneration == generation else { return }
+				self.isLanding = false
+				let finish = self.pendingLandingCompletion
+				self.pendingLandingCompletion = nil
+				finish?()
 				self.detachAndOrderOut()
 			}
 			return
 		}
 
-		// Cancelled drag: glide smoothly back to source row without blocking input.
-		if model.style != model.initialStyle || model.scaleContext != .standard {
-			withAnimation(.spring(response: 0.20, dampingFraction: 0.86)) {
-				model.style = model.initialStyle
-				model.scaleContext = .standard
-			}
+		// Cancelled drag fallback when live source target wasn't resolved: glide smoothly back to source frame.
+		let duration = max(0.02, landingDuration)
+		let currentOffset = model.activeCardOffset
+		let targetStyle = model.initialStyle
+		let targetScaleContext = Self.defaultScaleContext(for: targetStyle)
+		let targetOffset: CGSize = (targetStyle == .tabPill || targetStyle == .folderPill) ? initialCardOffset : .zero
+		let targetCenterX = sourceFrameInScreen.midX - targetOffset.width
+		let targetCenterY = sourceFrameInScreen.midY + targetOffset.height
+		let targetOrigin = NSPoint(
+			x: (targetCenterX - Self.panelSize.width / 2).rounded(),
+			y: (targetCenterY - Self.panelSize.height / 2).rounded()
+		)
+		let targetFrame = NSRect(origin: targetOrigin, size: Self.panelSize)
+
+		isLanding = true
+		pendingLandingCompletion = completion
+		landingTargetPanelFrameInScreen = targetFrame
+
+		var seedLanding = Transaction()
+		seedLanding.disablesAnimations = true
+		withTransaction(seedLanding) {
+			model.landingCardOffset = currentOffset
+			model.landingAnimationDuration = duration
+			model.isLanding = true
 		}
-		withAnimation(.easeOut(duration: 0.19)) {
+
+		withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: duration)) {
+			model.landingCardOffset = targetOffset
+			model.style = targetStyle
+			model.scaleContext = targetScaleContext
 			model.isLifted = false
 			model.cardScale = 1.0
 		}
 
-		let targetCenterX = sourceFrameInScreen.midX - initialCardOffset.width
-		let targetCenterY = sourceFrameInScreen.midY + initialCardOffset.height
-		let targetOrigin = NSPoint(
-			x: targetCenterX - Self.panelSize.width / 2,
-			y: targetCenterY - Self.panelSize.height / 2
-		)
-		let targetFrame = NSRect(origin: targetOrigin, size: Self.panelSize)
-
 		NSAnimationContext.runAnimationGroup({ context in
-			context.duration = 0.20
+			context.duration = duration
 			context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
 			panel.animator().setFrame(targetFrame, display: true)
 			panel.animator().alphaValue = 0.0
 		}, completionHandler: { [weak self] in
 			DispatchQueue.main.async {
 				guard let self, self.dismissGeneration == generation else { return }
+				self.isLanding = false
+				let finish = self.pendingLandingCompletion
+				self.pendingLandingCompletion = nil
+				finish?()
 				self.detachAndOrderOut()
 			}
 		})
@@ -415,7 +664,17 @@ final class DragPreviewPanelController {
 	func hideImmediately() {
 		dismissGeneration &+= 1
 		isVisible = false
+		isLanding = false
+		activeLandingTarget = nil
+		landingTargetPanelFrameInScreen = .zero
+		flushPendingLandingCompletion()
 		detachAndOrderOut()
+	}
+
+	private func flushPendingLandingCompletion() {
+		guard let finish = pendingLandingCompletion else { return }
+		pendingLandingCompletion = nil
+		finish()
 	}
 
 	private func cancelInFlightPanelAnimations(
@@ -445,8 +704,16 @@ final class DragPreviewPanelController {
 		}
 		panel.orderOut(nil)
 		panel.alphaValue = 1.0
-		model.cardOpacity = 0.0
-		model.descriptor = nil
+		var instant = Transaction()
+		instant.disablesAnimations = true
+		withTransaction(instant) {
+			model.isLanding = false
+			model.landingMetricsOverride = nil
+			model.landingCardOffset = .zero
+			model.landingDepth = 0
+			model.cardOpacity = 0.0
+			model.descriptor = nil
+		}
 	}
 
 	private func panelOrigin(forCursorInScreen screenPoint: NSPoint) -> NSPoint {
@@ -491,6 +758,7 @@ final class DragPreviewPanelController {
 	}
 
 	deinit {
+		pendingLandingCompletion = nil
 		detachAndOrderOut()
 	}
 }
@@ -500,14 +768,25 @@ private struct DragPreviewCardView: View {
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	private var morphAnimationKey: String {
-		"\(model.style)|\(model.scaleContext)|\(model.favoriteCount)"
+		let metricsTag = model.landingMetricsOverride.map {
+			"\(Int($0.width.rounded()))x\(Int($0.height.rounded()))r\(Int($0.cornerRadius.rounded()))"
+		} ?? "auto"
+		return "\(model.style)|\(model.scaleContext)|\(model.favoriteCount)|\(model.isLanding)|\(metricsTag)|\(model.landingDepth)"
+	}
+
+	private var morphAnimation: Animation? {
+		guard !reduceMotion else { return nil }
+		if model.isLanding {
+			return .timingCurve(0.22, 1.0, 0.36, 1.0, duration: max(0.02, model.landingAnimationDuration))
+		}
+		return .spring(response: 0.24, dampingFraction: 0.82)
 	}
 
 	var body: some View {
 		ZStack {
 			if let descriptor = model.descriptor {
 				let colors = BrowserColors(isDark: descriptor.isDark)
-				let box = DragPreviewPanelController.metrics(
+				let box = model.landingMetricsOverride ?? DragPreviewPanelController.metrics(
 					for: model.style,
 					sidebarWidth: model.sidebarWidth,
 					sourceWidth: model.sourceWidth,
@@ -519,10 +798,8 @@ private struct DragPreviewCardView: View {
 					.scaleEffect(model.cardScale)
 					.opacity(model.cardOpacity)
 					.offset(model.activeCardOffset)
-					.animation(
-						reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.82),
-						value: morphAnimationKey
-					)
+					.animation(morphAnimation, value: morphAnimationKey)
+					.id(model.previewSessionToken)
 			}
 		}
 		.frame(
@@ -550,11 +827,11 @@ private struct DragPreviewCardView: View {
 		let isCompactScaled = model.scaleContext == .compactDropZone || model.scaleContext == .intoFolder
 		let shadowOpacity: Double = model.isLifted
 			? (colors.isDark ? (isCompactScaled ? 0.34 : 0.42) : (isCompactScaled ? 0.14 : 0.18))
-			: (colors.isDark ? 0.24 : 0.10)
+			: (model.isLanding ? (colors.isDark ? 0.14 : 0.06) : (colors.isDark ? 0.24 : 0.10))
 		let shadowRadius: CGFloat = model.isLifted
 			? (model.style == .favoriteTile ? 14 : (isCompactScaled ? 9 : 12))
-			: 6
-		let shadowY: CGFloat = model.isLifted ? (isCompactScaled ? 4 : 6) : 2
+			: (model.isLanding ? 3 : 6)
+		let shadowY: CGFloat = model.isLifted ? (isCompactScaled ? 4 : 6) : (model.isLanding ? 1 : 2)
 
 		ZStack {
 			if descriptor.isFolder {
@@ -594,10 +871,13 @@ private struct DragPreviewCardView: View {
 		let isCompact = style == .splitHalf
 		let iconTint = colors.isDark ? colors.activeTabSecondaryText : colors.tabIcon
 		let inkColor = Color(nsColor: colors.isDark ? colors.activeTabText : colors.text)
-		let leadingPadding: CGFloat = isCompact ? 8 : 10
+		let leadingPadding: CGFloat = isCompact
+			? 7
+			: (10 + CGFloat(max(0, model.landingDepth)) * SidebarAppearance.folderIndentWidth)
+		let trailingPadding: CGFloat = isCompact ? 7 : 10
 		let iconSize: CGFloat = isFavoriteTile ? 19 : 16
 		let iconCenterX: CGFloat = isFavoriteTile ? (box.width / 2) : (leadingPadding + 8)
-		let titleLeading: CGFloat = leadingPadding + 16 + (isCompact ? 6 : 8)
+		let titleLeading: CGFloat = leadingPadding + 16 + (isCompact ? 5 : 9)
 
 		ZStack(alignment: .leading) {
 			morphingTabIconView(
@@ -616,7 +896,7 @@ private struct DragPreviewCardView: View {
 				.lineLimit(1)
 				.truncationMode(.tail)
 				.frame(
-					width: max(0, box.width - titleLeading - leadingPadding),
+					width: max(0, box.width - titleLeading - trailingPadding),
 					alignment: .leading
 				)
 				.offset(x: titleLeading)
@@ -696,6 +976,7 @@ private struct DragPreviewCardView: View {
 
 			Spacer(minLength: 0)
 		}
-		.padding(.horizontal, 10)
+		.padding(.leading, 10 + CGFloat(max(0, model.landingDepth)) * SidebarAppearance.folderIndentWidth)
+		.padding(.trailing, 8)
 	}
 }

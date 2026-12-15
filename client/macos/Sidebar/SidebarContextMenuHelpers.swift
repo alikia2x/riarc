@@ -402,17 +402,20 @@ final class SidebarMiddleClickTargetView: NSView {
 	var itemID: UUID
 	var supportsMiddleClick: Bool
 	var isDraggable: Bool
+	var isLiveSidebarItem: Bool
 	var onMiddleClick: () -> Void
 
 	init(
 		itemID: UUID,
 		supportsMiddleClick: Bool = true,
 		isDraggable: Bool = true,
+		isLiveSidebarItem: Bool = true,
 		onMiddleClick: @escaping () -> Void
 	) {
 		self.itemID = itemID
 		self.supportsMiddleClick = supportsMiddleClick
 		self.isDraggable = isDraggable
+		self.isLiveSidebarItem = isLiveSidebarItem
 		self.onMiddleClick = onMiddleClick
 		super.init(frame: .zero)
 	}
@@ -428,6 +431,7 @@ struct SidebarMiddleClickTarget: NSViewRepresentable {
 	let itemID: UUID
 	var supportsMiddleClick: Bool = true
 	var isDraggable: Bool = true
+	var isLiveSidebarItem: Bool = true
 	let onMiddleClick: () -> Void
 
 	func makeNSView(context: Context) -> SidebarMiddleClickTargetView {
@@ -435,6 +439,7 @@ struct SidebarMiddleClickTarget: NSViewRepresentable {
 			itemID: itemID,
 			supportsMiddleClick: supportsMiddleClick,
 			isDraggable: isDraggable,
+			isLiveSidebarItem: isLiveSidebarItem,
 			onMiddleClick: onMiddleClick
 		)
 	}
@@ -443,6 +448,7 @@ struct SidebarMiddleClickTarget: NSViewRepresentable {
 		nsView.itemID = itemID
 		nsView.supportsMiddleClick = supportsMiddleClick
 		nsView.isDraggable = isDraggable
+		nsView.isLiveSidebarItem = isLiveSidebarItem
 		nsView.onMiddleClick = onMiddleClick
 	}
 }

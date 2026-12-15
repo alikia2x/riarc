@@ -54,6 +54,12 @@ struct SidebarView: View {
 		.onPreferenceChange(SpaceHeaderFramePreferenceKey.self) { frame in
 			model.updateSpaceHeaderFrame(frame)
 		}
+		.onPreferenceChange(SpaceSwitcherButtonFramePreferenceKey.self) { frames in
+			model.updateSpaceSwitcherButtonFrames(frames)
+		}
+		.onPreferenceChange(SidebarTabListContentOriginPreferenceKey.self) { minY in
+			model.updateTabListScrollOffset(minY)
+		}
 		.onHover { inside in
 			if !inside && !model.hasActiveDrag {
 				model.dropTarget = nil
@@ -114,6 +120,7 @@ struct SidebarSpaceSlideViewport: View {
 					.accessibilityHidden(true)
 					.transformPreference(FolderRowFramePreferenceKey.self) { $0 = [:] }
 					.transformPreference(SpaceHeaderFramePreferenceKey.self) { $0 = nil }
+					.transformPreference(SidebarTabListContentOriginPreferenceKey.self) { $0 = nil }
 				}
 
 				VStack(spacing: 0) {
@@ -133,6 +140,7 @@ struct SidebarSpaceSlideViewport: View {
 							.accessibilityHidden(true)
 							.transformPreference(FolderRowFramePreferenceKey.self) { $0 = [:] }
 							.transformPreference(SpaceHeaderFramePreferenceKey.self) { $0 = nil }
+							.transformPreference(SidebarTabListContentOriginPreferenceKey.self) { $0 = nil }
 						}
 
 						VStack(spacing: 0) {

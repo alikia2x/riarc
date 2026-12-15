@@ -1,10 +1,134 @@
 import AppKit
 import SwiftUI
 
+struct SidebarResolvedItemLayout: Equatable {
+	let rectInTabListContent: CGRect
+	let style: SidebarDragPreviewStyle
+	let cornerRadius: CGFloat
+	let depth: Int
+}
+
 struct SidebarTabListView: View {
 	@ObservedObject var model: SidebarViewModel
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+	static func resolvedItemLayout(
+		for itemID: UUID,
+		in model: SidebarViewModel,
+		sidebarWidth: CGFloat
+	) -> SidebarResolvedItemLayout? {
+		let rowWidth = max(1, sidebarWidth - 12)
+		let spacing = SidebarAppearance.rowSpacing
+		let halfSpacing = spacing / 2
+		var cursorY: CGFloat = 0
+
+		func traverse(_ entries: [SidebarListEntry]) -> SidebarResolvedItemLayout? {
+			for entry in entries {
+				switch entry {
+				case .single(let node):
+					if node.kind == .folder {
+						let pillRect = CGRect(
+							x: 6,
+							y: cursorY + halfSpacing,
+							width: rowWidth,
+							height: SidebarAppearance.rowHeight
+						)
+						if node.id == itemID {
+							return SidebarResolvedItemLayout(
+								rectInTabListContent: pillRect,
+								style: .folderPill,
+								cornerRadius: SidebarAppearance.rowRadius,
+								depth: node.depth
+							)
+						}
+						cursorY += SidebarAppearance.rowHeight + spacing
+						if !node.isCollapsed,
+						   let found = traverse(SidebarListEntry.group(node.children)) {
+							return found
+						}
+					} else {
+						let isHighlightedActive = model.snapshot.activeItemID == node.id
+							&& model.snapshot.commandBarFocusTarget != .newTab
+						let showsDeveloperModeChrome = isHighlightedActive && model.snapshot.isDeveloperModeEnabled
+						let itemURLString = node.urlString ?? node.anchorURL ?? ""
+						let devSubtitle = showsDeveloperModeChrome
+							? SidebarTabRowView.developerModeDomainSubtitle(for: itemURLString)
+							: nil
+						let showsPinnedRenameHint = node.section == .pinned
+							&& model.recentlyPinnedHintItemID == node.id
+						let height = SidebarTabRowView.resolvedRowHeight(
+							showsDeveloperModeChrome: showsDeveloperModeChrome,
+							developerModeSubtitle: devSubtitle,
+							showsPinnedRenameHint: showsPinnedRenameHint
+						)
+						let pillRect = CGRect(
+							x: 6,
+							y: cursorY + halfSpacing,
+							width: rowWidth,
+							height: height
+						)
+						if node.id == itemID {
+							return SidebarResolvedItemLayout(
+								rectInTabListContent: pillRect,
+								style: .tabPill,
+								cornerRadius: SidebarAppearance.rowRadius,
+								depth: node.depth
+							)
+						}
+						cursorY += height + spacing
+					}
+				case .split(_, let nodes):
+					let count = max(1, nodes.count)
+					let containerHeight = SidebarAppearance.rowHeight
+					if let slotIndex = nodes.firstIndex(where: { $0.id == itemID }) {
+						let innerWidth = max(1, rowWidth - 4 - CGFloat(max(0, count - 1)))
+						let segmentWidth = innerWidth / CGFloat(count)
+						let segmentHeight = max(1, containerHeight - 4)
+						let segmentX = 6 + 2 + CGFloat(slotIndex) * (segmentWidth + 1)
+						let segmentY = cursorY + halfSpacing + 2
+						return SidebarResolvedItemLayout(
+							rectInTabListContent: CGRect(
+								x: segmentX,
+								y: segmentY,
+								width: segmentWidth,
+								height: segmentHeight
+							),
+							style: .splitHalf,
+							cornerRadius: max(6, SidebarAppearance.rowRadius - 2),
+							depth: 0
+						)
+					}
+					cursorY += containerHeight + spacing
+				}
+			}
+			return nil
+		}
+
+		if !model.snapshot.isPinnedSectionCollapsed && !model.snapshot.pinnedNodes.isEmpty {
+			if let found = traverse(SidebarListEntry.group(model.snapshot.pinnedNodes)) {
+				return found
+			}
+		}
+
+		if SidebarViewModel.shouldShowDivider(
+			pinnedNodes: model.snapshot.pinnedNodes,
+			todayNodes: model.snapshot.todayNodes,
+			hasActiveDrag: false
+		) {
+			let hasTodayTabs = SidebarViewModel.todayTabCount(in: model.todayNodes) > 0
+				|| !model.snapshot.todayNodes.isEmpty
+			cursorY += (hasTodayTabs ? 20 : 10) + spacing
+		}
+
+		cursorY += SidebarAppearance.rowHeight + spacing
+
+		if let found = traverse(SidebarListEntry.group(model.todayNodes)) {
+			return found
+		}
+
+		return nil
+	}
 
 	private var activeTheme: SpaceTheme {
 		model.previewedTheme ?? model.snapshot.activeTheme
@@ -65,11 +189,20 @@ struct SidebarTabListView: View {
 							alignment: .top
 						)
 				}
+				.background(
+					GeometryReader { contentProxy in
+						Color.clear.preference(
+							key: SidebarTabListContentOriginPreferenceKey.self,
+							value: contentProxy.frame(in: .named("sidebar-tab-list-scroll")).minY
+						)
+					}
+				)
 				.animation(
 					reduceMotion || !model.snapshot.animated ? nil : .spring(response: 0.28, dampingFraction: 0.86),
 					value: model.visiblePinnedNodes.map(\.id) + model.visibleTodayNodes.map(\.id)
 				)
 			}
+			.coordinateSpace(name: "sidebar-tab-list-scroll")
 			.focusable(false)
 		}
 	}
@@ -209,6 +342,10 @@ struct SidebarTabRowView: View {
 
 	private var isDraggedSource: Bool {
 		model.isItemDragged(node.id)
+	}
+
+	private var isHiddenForLanding: Bool {
+		model.isItemHiddenForDragLanding(node.id)
 	}
 
 	private var isHighlightedActive: Bool {
@@ -584,7 +721,8 @@ struct SidebarTabRowView: View {
 			SidebarMiddleClickTarget(
 				itemID: node.id,
 				supportsMiddleClick: true,
-				isDraggable: !isRenaming
+				isDraggable: !isRenaming,
+				isLiveSidebarItem: !model.isFrozenSnapshot
 			) {
 				if !isRenaming {
 					model.middleClickItem(id: node.id)
@@ -610,6 +748,8 @@ struct SidebarTabRowView: View {
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showsPinnedRenameHint)
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showsDeveloperModeChrome)
 		.animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.84), value: isSplitDropTarget)
+		.opacity(isHiddenForLanding ? 0 : 1)
+		.animation(nil, value: isHiddenForLanding)
 		.popover(item: $activePopover, arrowEdge: .trailing) { popover in
 			Group {
 				switch popover {
@@ -929,6 +1069,10 @@ private struct SidebarSplitSegmentView: View {
 		model.isItemDragged(node.id)
 	}
 
+	private var isHiddenForLanding: Bool {
+		model.isItemHiddenForDragLanding(node.id)
+	}
+
 	private var isHighlightedActive: Bool {
 		!isDraggedSource && active && model.snapshot.commandBarFocusTarget != .newTab
 	}
@@ -1037,11 +1181,14 @@ private struct SidebarSplitSegmentView: View {
 			SidebarMiddleClickTarget(
 				itemID: node.id,
 				supportsMiddleClick: true,
-				isDraggable: true
+				isDraggable: true,
+				isLiveSidebarItem: !model.isFrozenSnapshot
 			) {
 				model.middleClickItem(id: node.id)
 			}
 		)
+		.opacity(isHiddenForLanding ? 0 : 1)
+		.animation(nil, value: isHiddenForLanding)
 		.contentShape(RoundedRectangle(cornerRadius: max(6, SidebarAppearance.rowRadius - 2)))
 		.onTapGesture {
 			model.selectItem(id: node.id)

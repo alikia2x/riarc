@@ -360,6 +360,14 @@ private struct SidebarSpaceButton: View {
 				RoundedRectangle(cornerRadius: 7, style: .continuous)
 					.fill(Color(nsColor: buttonBackgroundColor))
 			)
+			.background(
+				GeometryReader { proxy in
+					Color.clear.preference(
+						key: SpaceSwitcherButtonFramePreferenceKey.self,
+						value: [space.id: proxy.frame(in: .named("sidebar-root"))]
+					)
+				}
+			)
 			.contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
 		}
 		.buttonStyle(PlainButtonStyle())
