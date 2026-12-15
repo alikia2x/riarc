@@ -166,7 +166,6 @@ private struct PeekActionButton: View {
 	let symbol: String
 	let colors: BrowserColors
 	let action: () -> Void
-	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
 
 	var body: some View {
@@ -188,7 +187,6 @@ private struct PeekActionButton: View {
 		.buttonStyle(.plain)
 		.focusable(false)
 		.onHover { hovered = $0 }
-		.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: hovered)
 	}
 }
 
@@ -200,7 +198,6 @@ private struct PeekIconButton: View {
 	let accessibilityLabel: String
 	let colors: BrowserColors
 	let action: () -> Void
-	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
 
 	var body: some View {
@@ -217,7 +214,6 @@ private struct PeekIconButton: View {
 		.buttonStyle(.plain)
 		.focusable(false)
 		.onHover { hovered = $0 }
-		.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: hovered)
 		.help(help)
 		.accessibilityLabel(Text(accessibilityLabel))
 	}

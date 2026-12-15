@@ -3,7 +3,6 @@ import SwiftUI
 
 final class StageFindBarModel: ObservableObject {
 	@Published var findState = TabFindState()
-	@Published var isAnimatingDismissal = false
 	@Published var colors: BrowserColors = BrowserAppearance.colors(
 		for: NSAppearance(named: .aqua) ?? NSAppearance.currentDrawing()
 	)
@@ -14,7 +13,7 @@ final class StageFindBarModel: ObservableObject {
 	}
 
 	var shouldRenderContent: Bool {
-		findState.isVisible || isAnimatingDismissal
+		findState.isVisible
 	}
 
 	var onQueryChanged: ((String, Bool) -> Void)?
@@ -113,7 +112,6 @@ struct StageFindBarView: View {
 	static let shadowPadding: CGFloat = 32
 
 	@ObservedObject var model: StageFindBarModel
-	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	private var matchSummary: String {
 		if model.findState.query.isEmpty {
@@ -172,7 +170,6 @@ struct StageFindBarView: View {
 							RoundedRectangle(cornerRadius: 5, style: .continuous)
 								.fill(model.findState.matchCase ? Color.accentColor : Color.clear)
 						)
-						.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: model.findState.matchCase)
 				}
 				.buttonStyle(.plain)
 				.focusable(false)
@@ -234,7 +231,7 @@ struct StageFindBarView: View {
 			)
 			.shadow(color: Color.black.opacity(model.colors.isDark ? 0.40 : 0.14), radius: 12, y: 4)
 			.padding(Self.shadowPadding)
-			.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: matchSummary.isEmpty)
+			.transaction { $0.animation = nil }
 		}
 	}
 }

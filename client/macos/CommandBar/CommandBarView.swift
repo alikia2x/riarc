@@ -206,7 +206,6 @@ final class CommandBarView: NSView {
 		theme: SpaceTheme = .default,
 		targetHorizontalBounds: NSRect? = nil
 	) {
-		let wasHidden = isHidden
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
 		isPreparingShow = true
@@ -220,81 +219,7 @@ final class CommandBarView: NSView {
 		needsLayout = true
 		layoutSubtreeIfNeeded()
 		CATransaction.commit()
-		if wasHidden {
-			animateEntrance()
-		}
 		focusInput(initialValue: value)
-	}
-
-	private func animateEntrance() {
-		guard let panelLayer = panel.layer, let contentLayer = content.layer else { return }
-		guard ArcMotion.shouldAnimate(window: window) else {
-			resetPresentationLayers()
-			return
-		}
-		let panelTopCenter = CGPoint(
-			x: panel.bounds.midX,
-			y: panelLayer.isGeometryFlipped ? 0 : panel.bounds.maxY
-		)
-		let contentTopCenter = CGPoint(
-			x: content.bounds.midX,
-			y: contentLayer.isGeometryFlipped ? 48 : max(0, content.bounds.maxY - 48)
-		)
-		let panelStart = ArcMotion.anchoredTransform(
-			bounds: panel.bounds,
-			currentAnchor: panelLayer.anchorPoint,
-			anchorPointInLayer: panelTopCenter,
-			scale: 0.985,
-			visualOffset: CGSize(width: 0, height: -6),
-			isGeometryFlipped: panelLayer.isGeometryFlipped
-		)
-		let contentStart = ArcMotion.anchoredTransform(
-			bounds: content.bounds,
-			currentAnchor: contentLayer.anchorPoint,
-			anchorPointInLayer: contentTopCenter,
-			scale: 0.985,
-			visualOffset: CGSize(width: 0, height: -6),
-			isGeometryFlipped: contentLayer.isGeometryFlipped
-		)
-		CATransaction.begin()
-		for (layer, startTransform) in [(panelLayer, panelStart), (contentLayer, contentStart)] {
-			layer.removeAnimation(forKey: "commandBarTransform")
-			layer.removeAnimation(forKey: "commandBarOpacity")
-			layer.transform = CATransform3DIdentity
-			layer.opacity = 1.0
-			layer.add(
-				ArcMotion.springAnimation(
-					keyPath: "transform",
-					spec: ArcMotion.commandBarPopIn,
-					fromValue: NSValue(caTransform3D: startTransform),
-					toValue: NSValue(caTransform3D: CATransform3DIdentity)
-				),
-				forKey: "commandBarTransform"
-			)
-			layer.add(
-				ArcMotion.basicAnimation(
-					keyPath: "opacity",
-					duration: 0.10,
-					fromValue: Float(0.0),
-					toValue: Float(1.0),
-					timingFunction: ArcMotion.fadeInTimingFunction
-				),
-				forKey: "commandBarOpacity"
-			)
-		}
-		CATransaction.commit()
-	}
-
-	private func resetPresentationLayers() {
-		CATransaction.begin()
-		CATransaction.setDisableActions(true)
-		for layer in [panel.layer, content.layer] {
-			layer?.removeAnimation(forKey: "commandBarTransform")
-			layer?.removeAnimation(forKey: "commandBarOpacity")
-			layer?.transform = CATransform3DIdentity
-			layer?.opacity = 1.0
-		}
-		CATransaction.commit()
 	}
 
 	private func focusInput(initialValue: String) {
@@ -333,7 +258,6 @@ final class CommandBarView: NSView {
 	}
 
 	func dismiss() {
-		resetPresentationLayers()
 		targetHorizontalBounds = nil
 		isHidden = true
 		delegate?.commandBarDismiss()

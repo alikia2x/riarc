@@ -9,8 +9,7 @@ enum AppMotionAndToastTests {
 		testOverlayMotionAndReduceMotionContracts()
 		testNavigationHistoryPreviewNonClippingPanelSizing()
 		testToastAndTooltipIntensityMultiStopPerceptualBrightnessAndIcons()
-		testNavigationHistoryPreviewRapidSwitchCancelsFadeAnimations()
-		testNavigationHistoryPreviewRapidReopenAndPillTooltipMotion()
+		testInstantResponseSurfacesAttachZeroAnimationsWhenMotionEnabled()
 	}
 
 	private final class AnimatedTestWindow: NSWindow {
@@ -24,9 +23,7 @@ enum AppMotionAndToastTests {
 		let presets: [(String, ArcSpringSpec)] = [
 			("toastPopIn", ArcMotion.toastPopIn),
 			("toastPulse", ArcMotion.toastPulse),
-			("overlayPopIn", ArcMotion.overlayPopIn),
-			("hudPopIn", ArcMotion.hudPopIn),
-			("commandBarPopIn", ArcMotion.commandBarPopIn)
+			("overlayPopIn", ArcMotion.overlayPopIn)
 		]
 		for (name, spec) in presets {
 			precondition(
@@ -85,21 +82,25 @@ enum AppMotionAndToastTests {
 		precondition(abs(mappedFlipped.x - 110) < 0.01 && abs(mappedFlipped.y - (-10)) < 0.01,
 		             "flipped top-center transform must shift up by -10pt, got \(mappedFlipped)")
 
-		// 4. Reduce Motion disables AppKit and SwiftUI animations deterministically.
+		// 4. Reduce Motion disables AppKit animations deterministically.
 		ArcMotion.reduceMotionOverride = true
 		precondition(ArcMotion.shouldReduceMotion)
-		precondition(ArcMotion.swiftUISpring(reduceMotion: false) == nil)
-		precondition(ArcMotion.swiftUIQuickSpring(reduceMotion: false) == nil)
-		precondition(ArcMotion.swiftUIGlideSpring(reduceMotion: false) == nil)
-		precondition(ArcMotion.swiftUIDismiss(reduceMotion: false) == nil)
+
+		let animatedWindow = AnimatedTestWindow(
+			contentRect: NSRect(x: -4000, y: -4000, width: 400, height: 300),
+			styleMask: [.titled],
+			backing: .buffered,
+			defer: false
+		)
+		precondition(!ArcMotion.shouldAnimate(window: animatedWindow),
+		             "Reduce Motion must disable animations even for visible windows")
 
 		ArcMotion.reduceMotionOverride = false
 		precondition(!ArcMotion.shouldReduceMotion)
-		precondition(ArcMotion.swiftUISpring(reduceMotion: false) != nil)
-		precondition(ArcMotion.swiftUISpring(reduceMotion: true) == nil)
-		precondition(ArcMotion.swiftUIQuickSpring(reduceMotion: true) == nil)
-		precondition(ArcMotion.swiftUIGlideSpring(reduceMotion: true) == nil)
-		precondition(ArcMotion.swiftUIDismiss(reduceMotion: true) == nil)
+		precondition(ArcMotion.shouldAnimate(window: animatedWindow),
+		             "visible window without Reduce Motion should permit spatial transitions")
+		precondition(!ArcMotion.shouldAnimate(window: animatedWindow, animated: false),
+		             "explicit animated=false must suppress animations")
 		precondition(!ArcMotion.shouldAnimate(window: nil), "offscreen view without window must not animate")
 	}
 
@@ -315,12 +316,12 @@ enum AppMotionAndToastTests {
 			makeItem("Three", "https://three.example/")
 		]
 		container.tabSwitcherHUD.update(items: items, selectedIndex: 1, theme: .default, visible: true)
-		precondition(!container.tabSwitcherHUD.isHidden && !container.tabSwitcherHUD.isDismissing)
+		precondition(!container.tabSwitcherHUD.isHidden)
 		precondition(container.tabSwitcherHUD.model.selectedIndex == 1)
 		container.tabSwitcherHUD.update(items: items, selectedIndex: 2, theme: .default, visible: true)
 		precondition(container.tabSwitcherHUD.model.selectedIndex == 2)
 		container.tabSwitcherHUD.update(items: [], selectedIndex: 0, theme: .default, visible: false)
-		precondition(container.tabSwitcherHUD.isHidden && !container.tabSwitcherHUD.isDismissing)
+		precondition(container.tabSwitcherHUD.isHidden)
 		precondition(container.tabSwitcherHUD.panelFrame == .zero)
 
 		// 3. StageFindBarView & StageOverlayHostView presentation and clean dismiss.
@@ -332,7 +333,7 @@ enum AppMotionAndToastTests {
 		precondition(!container.stage.overlayHostView.isHidden)
 		findState.isVisible = false
 		container.stage.setFindState(findState)
-		precondition(!container.stage.findModel.isPresented && !container.stage.findModel.isAnimatingDismissal)
+		precondition(!container.stage.findModel.isPresented && !container.stage.findModel.shouldRenderContent)
 		precondition(container.stage.overlayHostView.isHidden)
 
 		// 4. StagePeekContainerView open & dismiss detach cleanly under Reduce Motion.
@@ -545,151 +546,196 @@ enum AppMotionAndToastTests {
 		layout.dismissToast()
 	}
 
-	private static func testNavigationHistoryPreviewRapidSwitchCancelsFadeAnimations() {
+	private static func assertNoAnimations(in view: NSView, context: String) {
+		if let keys = view.layer?.animationKeys(), !keys.isEmpty {
+			preconditionFailure("\(context): expected zero Core Animation keys, found \(keys)")
+		}
+		for subview in view.subviews {
+			assertNoAnimations(in: subview, context: context)
+		}
+	}
+
+	private static func testInstantResponseSurfacesAttachZeroAnimationsWhenMotionEnabled() {
 		defer { ArcMotion.reduceMotionOverride = nil }
 		ArcMotion.reduceMotionOverride = false
 
+		// Offscreen test window reporting isVisible == true exercises real motion paths
+		// without opening any foreground desktop window.
 		let window = AnimatedTestWindow(
-			contentRect: NSRect(x: -4000, y: -4000, width: 900, height: 640),
-			styleMask: [.titled, .closable],
+			contentRect: NSRect(x: -4000, y: -4000, width: 1200, height: 800),
+			styleMask: [.titled, .closable, .resizable],
 			backing: .buffered,
 			defer: false
 		)
+		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+		window.contentView = container
+		container.layoutSubtreeIfNeeded()
+
+		// 1. Command Bar opens, updates candidates, and dismisses instantaneously with zero layer animations.
+		container.commandBar.show(newTab: true, value: "")
+		precondition(!container.commandBar.isHidden)
+		assertNoAnimations(in: container.commandBar, context: "CommandBarView show")
+		container.commandBar.updateSuggestions([
+			CommandBarSuggestion(title: "Example", detail: "example.com", isSearch: false)
+		])
+		assertNoAnimations(in: container.commandBar, context: "CommandBarView updateSuggestions")
+		container.commandBar.dismiss()
+		precondition(container.commandBar.isHidden)
+		assertNoAnimations(in: container.commandBar, context: "CommandBarView dismiss")
+
+		// 2. Inline URL Bar opens, updates candidates, and dismisses instantaneously.
+		container.inlineURLBar.show(value: "https://example.com")
+		precondition(!container.inlineURLBar.isHidden)
+		assertNoAnimations(in: container.inlineURLBar, context: "SidebarInlineURLBarView show")
+		container.inlineURLBar.dismiss()
+		precondition(container.inlineURLBar.isHidden)
+
+		// 3. Ctrl+Tab switcher HUD opens, cycles selection, and dismisses instantaneously.
+		let makeItem: (String, String) -> TabSwitcherItem = { title, url in
+			TabSwitcherItem(
+				id: UUID(),
+				title: title,
+				urlString: url,
+				favicon: nil,
+				thumbnail: nil,
+				pageThemeColor: nil,
+				isLive: true,
+				isSleeping: false,
+				splitGroupID: nil,
+				splitOrientation: .horizontal,
+				splitPanes: []
+			)
+		}
+		let switcherItems = [
+			makeItem("Alpha", "https://alpha.example/"),
+			makeItem("Beta", "https://beta.example/"),
+			makeItem("Gamma", "https://gamma.example/")
+		]
+		container.tabSwitcherHUD.update(items: switcherItems, selectedIndex: 1, theme: .default, visible: true)
+		precondition(!container.tabSwitcherHUD.isHidden && container.tabSwitcherHUD.panelFrame != .zero)
+		assertNoAnimations(in: container.tabSwitcherHUD, context: "TabSwitcherHUDView show")
+		container.tabSwitcherHUD.update(items: switcherItems, selectedIndex: 2, theme: .default, visible: true)
+		precondition(container.tabSwitcherHUD.model.selectedIndex == 2)
+		assertNoAnimations(in: container.tabSwitcherHUD, context: "TabSwitcherHUDView cycle")
+		container.tabSwitcherHUD.update(items: [], selectedIndex: 0, theme: .default, visible: false)
+		precondition(container.tabSwitcherHUD.isHidden && container.tabSwitcherHUD.panelFrame == .zero,
+		             "Ctrl+Tab switcher must dismiss synchronously with zero lingering fade")
+		assertNoAnimations(in: container.tabSwitcherHUD, context: "TabSwitcherHUDView dismiss")
+
+		// 4. Find Bar and Split Panes respond instantaneously without scale/fade overlays.
+		var findState = TabFindState()
+		findState.isVisible = true
+		findState.query = "RiArc"
+		container.stage.setFindState(findState)
+		precondition(!container.stage.overlayHostView.isHidden)
+		assertNoAnimations(in: container.stage.overlayHostView, context: "StageOverlayHostView find show")
+		findState.isVisible = false
+		container.stage.setFindState(findState)
+		precondition(container.stage.overlayHostView.isHidden,
+		             "Find bar must dismiss synchronously without lingering fade")
+		assertNoAnimations(in: container.stage.overlayHostView, context: "StageOverlayHostView find dismiss")
+
+		let paneA = StagePaneDescriptor(itemID: UUID(), title: "A", urlString: "https://a.example/", isFocused: true)
+		let paneB = StagePaneDescriptor(itemID: UUID(), title: "B", urlString: "https://b.example/", isFocused: false)
+		container.stage.setSplitPanes([paneA, paneB], ratios: [0.5, 0.5], orientation: .horizontal, theme: .ocean)
+		for pane in container.stage.paneViews {
+			assertNoAnimations(in: pane, context: "StagePaneView split create")
+		}
+		container.stage.setSplitPanes([paneA, paneB], ratios: [0.5, 0.5], orientation: .vertical, theme: .ocean)
+		assertNoAnimations(in: container.stage.splitContainerView, context: "ContentStageView split orientation swap")
+		container.stage.setSplitPanes([], ratios: [], orientation: .horizontal, theme: .ocean)
+		assertNoAnimations(in: container.stage.webHostView, context: "ContentStageView split exit")
+
+		// 5. Modals present immediately and detach synchronously on dismiss.
+		guard let modalOverlay = CreateProfileModalPresenter.present(
+			in: window,
+			existingProfileNames: ["Default"],
+			onCreate: { _ in },
+			onCancel: {}
+		) else {
+			preconditionFailure("expected CreateProfileModalPresenter overlay")
+		}
+		precondition(modalOverlay.transitionState.isPresented && modalOverlay.superview === container)
+		CreateProfileModalPresenter.dismiss(in: window, animated: true)
+		precondition(modalOverlay.superview == nil && !CreateProfileModalPresenter.isPresented(in: window),
+		             "modal must detach synchronously without 150ms dismissal delay")
+
+		// 6. Folder hover preview opens and hides instantaneously.
+		let folder = SidebarTreeNode(
+			id: UUID(),
+			kind: .folder,
+			title: "Work",
+			isCollapsed: true,
+			section: .pinned
+		)
+		container.folderPreviewOverlay.present(folder: folder, sidebarRightX: 240, rowMidYFromTop: 180)
+		precondition(!container.folderPreviewOverlay.isHidden)
+		assertNoAnimations(in: container.folderPreviewOverlay, context: "SidebarFolderPreviewOverlayView present")
+		container.folderPreviewOverlay.hide()
+		precondition(container.folderPreviewOverlay.isHidden)
+
+		// 7. Navigation History Preview and Pill Tooltips snap in and dismiss synchronously with zero animations.
 		let anchorA = NSView(frame: NSRect(x: 120, y: 580, width: 24, height: 24))
 		let anchorB = NSView(frame: NSRect(x: 152, y: 580, width: 24, height: 24))
-		window.contentView?.addSubview(anchorA)
-		window.contentView?.addSubview(anchorB)
+		container.addSubview(anchorA)
+		container.addSubview(anchorB)
 
-		let controller = NavigationHistoryPreviewController()
-		defer { controller.hideImmediately() }
+		let navController = NavigationHistoryPreviewController()
+		defer { navController.hideImmediately() }
 		let ownerA = UUID()
 		let ownerB = UUID()
 		let entryA = NavigationHistoryPreviewEntry(index: 0, title: "Back Page", url: "https://a.example/", favicon: nil)
 		let entryB = NavigationHistoryPreviewEntry(index: 2, title: "Forward Page", url: "https://b.example/", favicon: nil)
 
-		// 1. Show A (starts animated fade-in), immediately switch to B while A is still fading in.
-		controller.scheduleShow(ownerID: ownerA, entry: entryA, anchorView: anchorA, isDark: true, delay: 0)
-		guard let panel = controller.activePanel, let contentLayer = controller.contentLayer else {
-			preconditionFailure("expected visible NavigationHistoryPreviewPanel with backing layer")
-		}
-		precondition(contentLayer.animation(forKey: "navPreviewOpacity") != nil,
-		             "initial animated preview reveal should attach navPreviewOpacity animation")
-
-		controller.scheduleShow(ownerID: ownerB, entry: entryB, anchorView: anchorB, isDark: true, delay: 0)
-		precondition(controller.isVisible && controller.activeEntry == entryB)
-		precondition(contentLayer.animation(forKey: "navPreviewOpacity") == nil,
-		             "rapidly switching previews must cancel any in-flight opacity fade animation")
-		precondition(abs(contentLayer.opacity - 1.0) < 0.001 && abs(panel.alphaValue - 1.0) < 0.001,
-		             "switched preview must remain fully opaque")
-
-		// 2. Begin animated hide on B, then immediately re-present A before hide completes.
-		controller.cancelOrHide(ownerID: ownerB)
-		precondition(contentLayer.animation(forKey: "navPreviewOpacity") != nil,
-		             "animated hide must attach fade-out opacity animation")
-		controller.scheduleShow(ownerID: ownerA, entry: entryA, anchorView: anchorA, isDark: false, delay: 0)
-		precondition(controller.isVisible && controller.activeEntry == entryA)
-		precondition(abs(contentLayer.opacity - 1.0) < 0.001 && abs(panel.alphaValue - 1.0) < 0.001,
-		             "re-presenting preview mid-dismiss must cancel fade-out and stay visible")
-	}
-
-	private static func testNavigationHistoryPreviewRapidReopenAndPillTooltipMotion() {
-		defer { ArcMotion.reduceMotionOverride = nil }
-		ArcMotion.reduceMotionOverride = false
-
-		// Offscreen test window reporting isVisible == true exercises real CoreAnimation motion paths
-		// without spawning any foreground desktop window.
-		let window = AnimatedTestWindow(
-			contentRect: NSRect(x: -4000, y: -4000, width: 900, height: 640),
-			styleMask: [.titled, .closable],
-			backing: .buffered,
-			defer: false
-		)
-		let anchorView = NSView(frame: NSRect(x: 180, y: 580, width: 24, height: 24))
-		window.contentView?.addSubview(anchorView)
-
-		// 1. NavigationHistoryPreviewController: rapid hover off -> immediate re-open must not suffer alpha race.
-		let navController = NavigationHistoryPreviewController()
-		defer { navController.hideImmediately() }
-		let navOwner = UUID()
-		let entryA = NavigationHistoryPreviewEntry(index: 0, title: "Alpha", url: "https://alpha.example/", favicon: nil)
-		let entryB = NavigationHistoryPreviewEntry(index: 1, title: "Beta", url: "https://beta.example/", favicon: nil)
-
-		navController.scheduleShow(ownerID: navOwner, entry: entryA, anchorView: anchorView, isDark: false, delay: 0)
+		navController.scheduleShow(ownerID: ownerA, entry: entryA, anchorView: anchorA, isDark: true, delay: 0)
 		guard let navPanel = navController.activePanel, let navLayer = navController.contentLayer else {
-			preconditionFailure("expected animated NavigationHistoryPreviewPanel and contentLayer")
+			preconditionFailure("expected NavigationHistoryPreviewPanel with backing layer")
 		}
-		precondition(navController.isVisible && !navController.isDismissing)
-		precondition(abs(navPanel.alphaValue - 1.0) < 0.001, "panel.alphaValue must remain 1.0 (layer.opacity drives fade)")
-		precondition(abs(navLayer.opacity - 1.0) < 0.001)
-		precondition(navLayer.animation(forKey: "navPreviewOpacity") != nil && navLayer.animation(forKey: "navPreviewTransform") != nil,
-		             "animated nav preview entrance must attach synchronized CoreAnimation opacity & transform")
+		precondition(navController.isVisible && abs(navPanel.alphaValue - 1.0) < 0.001 && abs(navLayer.opacity - 1.0) < 0.001)
+		precondition((navLayer.animationKeys() ?? []).isEmpty,
+		             "NavigationHistoryPreviewPanel must present instantaneously without Core Animation")
 
-		// Begin animated dismiss, then immediately re-open before the 110ms dismiss finishes.
-		navController.cancelOrHide(ownerID: navOwner)
-		precondition(!navController.isVisible && navController.isDismissing,
-		             "animated nav preview dismiss must enter dismissing state")
-		precondition(navLayer.animation(forKey: "navPreviewOpacity") != nil,
-		             "animated nav preview dismiss must drive layer opacity instead of NSWindow.animator()")
-		precondition(abs(navPanel.alphaValue - 1.0) < 0.001)
+		navController.scheduleShow(ownerID: ownerB, entry: entryB, anchorView: anchorB, isDark: false, delay: 0)
+		precondition(navController.isVisible && navController.activeEntry == entryB)
+		precondition((navLayer.animationKeys() ?? []).isEmpty)
 
-		navController.scheduleShow(ownerID: navOwner, entry: entryB, anchorView: anchorView, isDark: false, delay: 0)
-		precondition(navController.isVisible && !navController.isDismissing,
-		             "rapid re-open during nav preview dismiss must cancel dismiss cleanly")
-		precondition(abs(navPanel.alphaValue - 1.0) < 0.001 && abs(navLayer.opacity - 1.0) < 0.001,
-		             "rapid re-open must restore full target opacity immediately")
+		navController.cancelOrHide(ownerID: ownerB)
+		precondition(!navController.isVisible && navController.activePanel == nil,
+		             "NavigationHistoryPreviewPanel must dismiss synchronously")
 
-		// Pump runloop past the 110ms cancelled dismiss duration and verify stale completion did not hide or zero opacity.
-		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.16))
-		precondition(navController.isVisible && !navController.isDismissing && navController.activeEntry == entryB,
-		             "stale cancelled nav preview dismiss completion must never clobber re-opened preview")
-		precondition(abs(navPanel.alphaValue - 1.0) < 0.001 && abs(navLayer.opacity - 1.0) < 0.001)
-
-		navController.hideImmediately()
-		precondition(!navController.isVisible && !navController.isDismissing)
-
-		// 2. ArcTooltipController: subtle entrance/exit dismissal sync + safe rapid re-open.
 		let tooltipController = ArcTooltipController()
 		defer { tooltipController.hideImmediately() }
 		let tipOwner = UUID()
-		let contentA = ArcTooltipContent(title: "Back", shortcutKeycaps: ["⌘", "["])
-		let contentB = ArcTooltipContent(title: "Forward", shortcutKeycaps: ["⌘", "]"])
-
+		let tipContent = ArcTooltipContent(title: "Back", shortcutKeycaps: ["⌘", "["])
 		tooltipController.scheduleShow(
 			ownerID: tipOwner,
-			content: contentA,
-			anchorView: anchorView,
+			content: tipContent,
+			anchorView: anchorA,
 			cursorInScreen: NSPoint(x: -3800, y: -3500),
 			delay: 0
 		)
 		guard let tipPanel = tooltipController.activePanel, let tipLayer = tooltipController.contentLayer else {
-			preconditionFailure("expected animated ArcPillTooltipPanel and contentLayer")
+			preconditionFailure("expected ArcPillTooltipPanel with backing layer")
 		}
-		precondition(tooltipController.isVisible && !tooltipController.isDismissing)
-		precondition(abs(tipPanel.alphaValue - 1.0) < 0.001 && abs(tipLayer.opacity - 1.0) < 0.001)
-		precondition(tipLayer.animation(forKey: "tooltipOpacity") != nil && tipLayer.animation(forKey: "tooltipTransform") != nil,
-		             "pill tooltip entrance must attach subtle CoreAnimation opacity & transform")
+		precondition(tooltipController.isVisible && abs(tipPanel.alphaValue - 1.0) < 0.001 && abs(tipLayer.opacity - 1.0) < 0.001)
+		precondition((tipLayer.animationKeys() ?? []).isEmpty,
+		             "ArcPillTooltip must present instantaneously without Core Animation")
 
 		tooltipController.cancelOrHide(ownerID: tipOwner)
-		precondition(!tooltipController.isVisible && tooltipController.isDismissing,
-		             "hover-off pill tooltip dismissal must animate out cleanly")
-		precondition(tipLayer.animation(forKey: "tooltipOpacity") != nil && tipLayer.animation(forKey: "tooltipTransform") != nil,
-		             "pill tooltip exit must synchronize CoreAnimation opacity & transform")
+		precondition(!tooltipController.isVisible && tooltipController.activePanel == nil,
+		             "ArcPillTooltip must dismiss synchronously on hover-off")
 
-		// Rapid re-open cancels exit cleanly and stays visible past the 90ms exit window.
-		tooltipController.scheduleShow(
-			ownerID: tipOwner,
-			content: contentB,
-			anchorView: anchorView,
-			cursorInScreen: NSPoint(x: -3780, y: -3500),
-			delay: 0
-		)
-		precondition(tooltipController.isVisible && !tooltipController.isDismissing && tooltipController.activeContent == contentB)
-		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.14))
-		precondition(tooltipController.isVisible && !tooltipController.isDismissing && tooltipController.activeContent == contentB,
-		             "cancelled pill tooltip exit completion must not dismiss re-opened tooltip")
-		precondition(abs(tipLayer.opacity - 1.0) < 0.001)
+		// 8. Genuine Arc spatial transitions (Toast pill & Peek card) still animate when motion is enabled.
+		let shareURL = URL(string: "https://example.com/")!
+		container.showToast("Copied Current URL", duration: 0, shareURL: shareURL)
+		precondition(container.toastAnimationPhase == .presenting || container.toastAnimationPhase == .visible)
+		precondition(container.toastContainer.layer?.animation(forKey: "toastTransform") != nil,
+		             "Arc Toast pill must preserve its genuine spring entrance transition")
+		container.dismissToast(animated: false)
 
-		tooltipController.hideImmediately()
-		precondition(!tooltipController.isVisible && !tooltipController.isDismissing && tooltipController.activePanel == nil)
+		container.stage.setPeekPresented(true, url: "https://example.com", title: "Example")
+		precondition(container.stage.peekContainerView.cardView.layer?.animation(forKey: "peekCardTransform") != nil,
+		             "Arc Peek card must preserve its genuine spatial entrance transition")
+		container.stage.setPeekPresented(false)
 	}
 }

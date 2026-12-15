@@ -121,7 +121,6 @@ final class NavigationHistoryPreviewController {
 	private var activeOwnerID: UUID?
 	private var showWorkItem: DispatchWorkItem?
 	private var generation: UInt64 = 0
-	private var animationToken: UInt64 = 0
 	private var eventMonitor: Any?
 	private var appResignObserver: NSObjectProtocol?
 	private var windowResignObserver: NSObjectProtocol?
@@ -131,7 +130,6 @@ final class NavigationHistoryPreviewController {
 	private(set) var pendingEntry: NavigationHistoryPreviewEntry?
 	private(set) var activeArrowEdge: NavigationHistoryPreviewLayout.ArrowEdge?
 	private(set) var isVisible = false
-	private(set) var isDismissing = false
 
 	var activePanel: NavigationHistoryPreviewPanel? {
 		isVisible ? panel : nil
@@ -194,20 +192,11 @@ final class NavigationHistoryPreviewController {
 
 	func cancelOrHide(ownerID: UUID) {
 		guard activeOwnerID == ownerID else { return }
-		hide(animated: true)
+		hideImmediately()
 	}
 
 	func hideImmediately() {
-		hide(animated: false)
-	}
-
-	private func hide(animated: Bool) {
-		let wasVisible = isVisible
-		let previousArrowEdge = activeArrowEdge ?? .top
-		let previousParent = attachedParentWindow
 		generation &+= 1
-		animationToken &+= 1
-		let expectedToken = animationToken
 		showWorkItem?.cancel()
 		showWorkItem = nil
 		activeOwnerID = nil
@@ -216,89 +205,10 @@ final class NavigationHistoryPreviewController {
 		activeArrowEdge = nil
 		isVisible = false
 		removeDismissMonitors()
-
-		guard let panel else {
-			isDismissing = false
-			attachedParentWindow = nil
-			return
-		}
-
-		guard animated,
-		      wasVisible,
-		      ArcMotion.shouldAnimate(window: previousParent),
-		      let contentView = hostingController?.view,
-		      let layer = contentView.layer else {
-			finishDismissImmediately()
-			return
-		}
-
-		isDismissing = true
-		panel.alphaValue = 1.0
-		let slideY: CGFloat = (previousArrowEdge == .top) ? -4 : 4
-		let anchorPointInLayer = Self.cardAnchorPoint(
-			in: contentView.bounds,
-			arrowEdge: previousArrowEdge,
-			isGeometryFlipped: layer.isGeometryFlipped
-		)
-		let endTransform = ArcMotion.anchoredTransform(
-			bounds: contentView.bounds,
-			currentAnchor: layer.anchorPoint,
-			anchorPointInLayer: anchorPointInLayer,
-			scale: 0.96,
-			visualOffset: CGSize(width: 0, height: slideY),
-			isGeometryFlipped: layer.isGeometryFlipped
-		)
-		let currentTransform = layer.presentation()?.transform ?? layer.transform
-		let currentOpacity = layer.presentation()?.opacity ?? layer.opacity
-
-		CATransaction.begin()
-		CATransaction.setCompletionBlock { [weak self] in
-			guard let self, self.animationToken == expectedToken else { return }
-			self.finishDismissImmediately()
-		}
-		layer.removeAnimation(forKey: "navPreviewTransform")
-		layer.removeAnimation(forKey: "navPreviewOpacity")
-		layer.transform = endTransform
-		layer.opacity = 0.0
-		layer.add(
-			ArcMotion.basicAnimation(
-				keyPath: "transform",
-				duration: 0.11,
-				fromValue: NSValue(caTransform3D: currentTransform),
-				toValue: NSValue(caTransform3D: endTransform),
-				timingFunction: ArcMotion.dismissTimingFunction
-			),
-			forKey: "navPreviewTransform"
-		)
-		layer.add(
-			ArcMotion.basicAnimation(
-				keyPath: "opacity",
-				duration: 0.11,
-				fromValue: currentOpacity,
-				toValue: Float(0.0),
-				timingFunction: ArcMotion.dismissTimingFunction
-			),
-			forKey: "navPreviewOpacity"
-		)
-		CATransaction.commit()
-	}
-
-	private func finishDismissImmediately() {
-		isDismissing = false
-		if let layer = hostingController?.view.layer {
-			CATransaction.begin()
-			CATransaction.setDisableActions(true)
-			layer.removeAnimation(forKey: "navPreviewTransform")
-			layer.removeAnimation(forKey: "navPreviewOpacity")
-			layer.transform = CATransform3DIdentity
-			layer.opacity = 1.0
-			CATransaction.commit()
-		}
 		if let panel {
 			if let previousParent = attachedParentWindow {
 				previousParent.removeChildWindow(panel)
 			}
-			panel.alphaValue = 1.0
 			panel.orderOut(nil)
 		}
 		attachedParentWindow = nil
@@ -340,10 +250,6 @@ final class NavigationHistoryPreviewController {
 			hideImmediately()
 			return
 		}
-		let wasVisible = isVisible
-		let wasDismissing = isDismissing
-		animationToken &+= 1
-		isDismissing = false
 		ArcTooltipController.shared.hideImmediately()
 		showWorkItem = nil
 		pendingEntry = nil
@@ -391,79 +297,9 @@ final class NavigationHistoryPreviewController {
 			attachedParentWindow = parentWindow
 		}
 		installDismissMonitors(for: parentWindow)
-
-		let shouldAnimate = (!wasVisible || wasDismissing) && ArcMotion.shouldAnimate(window: parentWindow)
 		panel.alphaValue = 1.0
-		if !shouldAnimate, let layer = hostingController.view.layer {
-			CATransaction.begin()
-			CATransaction.setDisableActions(true)
-			layer.removeAnimation(forKey: "navPreviewTransform")
-			layer.removeAnimation(forKey: "navPreviewOpacity")
-			layer.transform = CATransform3DIdentity
-			layer.opacity = 1.0
-			CATransaction.commit()
-		}
 		panel.orderFront(nil)
 		isVisible = true
-
-		if shouldAnimate, let layer = hostingController.view.layer {
-			let slideY: CGFloat = (geometry.arrowEdge == .top) ? -4 : 4
-			let anchorPointInLayer = Self.cardAnchorPoint(
-				in: hostingController.view.bounds,
-				arrowEdge: geometry.arrowEdge,
-				isGeometryFlipped: layer.isGeometryFlipped
-			)
-			let startTransform = ArcMotion.anchoredTransform(
-				bounds: hostingController.view.bounds,
-				currentAnchor: layer.anchorPoint,
-				anchorPointInLayer: anchorPointInLayer,
-				scale: 0.96,
-				visualOffset: CGSize(width: 0, height: slideY),
-				isGeometryFlipped: layer.isGeometryFlipped
-			)
-			let startOpacity: Float = wasDismissing
-				? (layer.presentation()?.opacity ?? layer.opacity)
-				: 0.0
-			CATransaction.begin()
-			layer.removeAnimation(forKey: "navPreviewTransform")
-			layer.removeAnimation(forKey: "navPreviewOpacity")
-			layer.transform = CATransform3DIdentity
-			layer.opacity = 1.0
-			layer.add(
-				ArcMotion.springAnimation(
-					keyPath: "transform",
-					spec: ArcMotion.hudPopIn,
-					fromValue: NSValue(caTransform3D: startTransform),
-					toValue: NSValue(caTransform3D: CATransform3DIdentity)
-				),
-				forKey: "navPreviewTransform"
-			)
-			layer.add(
-				ArcMotion.basicAnimation(
-					keyPath: "opacity",
-					duration: 0.12,
-					fromValue: startOpacity,
-					toValue: Float(1.0),
-					timingFunction: ArcMotion.fadeInTimingFunction
-				),
-				forKey: "navPreviewOpacity"
-			)
-			CATransaction.commit()
-		}
-	}
-
-	private static func cardAnchorPoint(
-		in bounds: CGRect,
-		arrowEdge: NavigationHistoryPreviewLayout.ArrowEdge,
-		isGeometryFlipped: Bool
-	) -> CGPoint {
-		let pad = NavigationHistoryPreviewLayout.shadowPadding
-		let topY = isGeometryFlipped ? pad : max(0, bounds.height - pad)
-		let bottomY = isGeometryFlipped ? max(0, bounds.height - pad) : pad
-		return CGPoint(
-			x: bounds.midX,
-			y: arrowEdge == .top ? topY : bottomY
-		)
 	}
 
 	private func ensurePanel(

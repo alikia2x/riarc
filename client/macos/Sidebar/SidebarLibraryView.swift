@@ -8,8 +8,6 @@ struct SidebarLibraryView: View {
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
 	@Environment(\.colorScheme) private var colorScheme
-	@Environment(\.accessibilityReduceMotion) private var reduceMotion
-	@Namespace private var railSelectionNamespace
 	@State private var showingSettings = false
 
 	private var activeTheme: SpaceTheme {
@@ -52,23 +50,18 @@ struct SidebarLibraryView: View {
 					LibraryRailItemButton(
 						tab: tab,
 						selected: model.selectedLibraryTab == tab,
-						colors: colors,
-						reduceMotion: reduceMotion,
-						selectionNamespace: railSelectionNamespace
+						colors: colors
 					) {
-						withAnimation(ArcMotion.swiftUISpring(response: 0.22, reduceMotion: reduceMotion)) {
-							model.selectedLibraryTab = tab
-						}
+						model.selectedLibraryTab = tab
 					}
 				}
 			}
-			.animation(ArcMotion.swiftUIGlideSpring(reduceMotion: reduceMotion), value: model.selectedLibraryTab)
 			.padding(.horizontal, 6)
 
 			Spacer(minLength: 12)
 
 			HStack(spacing: 4) {
-				LibraryBackButton(colors: colors, reduceMotion: reduceMotion) {
+				LibraryBackButton(colors: colors) {
 					model.closeLibrary()
 				}
 
@@ -120,12 +113,6 @@ struct SidebarLibraryView: View {
 			}
 		}
 		.id(model.selectedLibraryTab)
-		.transition(
-			(reduceMotion || ArcMotion.shouldReduceMotion)
-				? .identity
-				: .opacity.combined(with: .scale(scale: 0.992, anchor: .center))
-		)
-		.animation(ArcMotion.swiftUISpring(response: 0.22, reduceMotion: reduceMotion), value: model.selectedLibraryTab)
 	}
 }
 
@@ -133,8 +120,6 @@ private struct LibraryRailItemButton: View {
 	let tab: SidebarLibraryTab
 	let selected: Bool
 	let colors: BrowserColors
-	let reduceMotion: Bool
-	let selectionNamespace: Namespace.ID
 	let action: () -> Void
 
 	@State private var hovered = false
@@ -162,23 +147,14 @@ private struct LibraryRailItemButton: View {
 			.padding(.vertical, 11)
 			.padding(.horizontal, 4)
 			.background(
-				ZStack {
-					if selected {
-						RoundedRectangle(cornerRadius: 11, style: .continuous)
-							.fill(Color(nsColor: colors.selected))
-							.matchedGeometryEffect(id: "libraryRailSelection", in: selectionNamespace)
-					} else if hovered {
-						RoundedRectangle(cornerRadius: 11, style: .continuous)
-							.fill(Color(nsColor: colors.hover))
-					}
-				}
+				RoundedRectangle(cornerRadius: 11, style: .continuous)
+					.fill(selected ? Color(nsColor: colors.selected) : (hovered ? Color(nsColor: colors.hover) : .clear))
 			)
 			.contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
 		}
 		.buttonStyle(.plain)
 		.focusable(false)
 		.onHover { hovered = $0 }
-		.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: hovered || selected)
 		.accessibilityLabel(Text(tab.title))
 		.accessibilityAddTraits(selected ? .isSelected : [])
 	}
@@ -186,7 +162,6 @@ private struct LibraryRailItemButton: View {
 
 private struct LibraryBackButton: View {
 	let colors: BrowserColors
-	let reduceMotion: Bool
 	let action: () -> Void
 
 	@State private var hovered = false
@@ -206,7 +181,6 @@ private struct LibraryBackButton: View {
 		.buttonStyle(.plain)
 		.focusable(false)
 		.onHover { hovered = $0 }
-		.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: hovered)
 		.help("Exit Library ⇧⌘L")
 		.accessibilityLabel(Text("Exit Library"))
 	}

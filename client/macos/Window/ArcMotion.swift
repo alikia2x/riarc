@@ -58,8 +58,6 @@ enum ArcMotion {
 	static let toastPopIn = ArcSpringSpec.criticallyDamped(stiffness: 380)
 	static let toastPulse = ArcSpringSpec.criticallyDamped(stiffness: 440)
 	static let overlayPopIn = ArcSpringSpec.criticallyDamped(stiffness: 440)
-	static let hudPopIn = ArcSpringSpec.criticallyDamped(stiffness: 480)
-	static let commandBarPopIn = ArcSpringSpec.criticallyDamped(stiffness: 560)
 
 	static let dismissTimingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.0, 0.67, 1.0)
 	static let fadeInTimingFunction = CAMediaTimingFunction(controlPoints: 0.20, 0.0, 0.30, 1.0)
@@ -165,25 +163,5 @@ enum ArcMotion {
 		let end = 1.0 - (1.0 + safeOmega) * exp(-safeOmega)
 		guard end > 0.0001 else { return t }
 		return min(1.0, max(0.0, raw / end))
-	}
-
-	static func swiftUISpring(response: Double = 0.24, reduceMotion: Bool) -> Animation? {
-		guard !reduceMotion && !shouldReduceMotion else { return nil }
-		return .spring(response: response, dampingFraction: 1.0, blendDuration: 0)
-	}
-
-	static func swiftUIQuickSpring(reduceMotion: Bool) -> Animation? {
-		guard !reduceMotion && !shouldReduceMotion else { return nil }
-		return .spring(response: 0.18, dampingFraction: 1.0, blendDuration: 0)
-	}
-
-	static func swiftUIGlideSpring(reduceMotion: Bool) -> Animation? {
-		guard !reduceMotion && !shouldReduceMotion else { return nil }
-		return .spring(response: 0.22, dampingFraction: 1.0, blendDuration: 0)
-	}
-
-	static func swiftUIDismiss(duration: Double = 0.14, reduceMotion: Bool) -> Animation? {
-		guard !reduceMotion && !shouldReduceMotion else { return nil }
-		return .easeOut(duration: duration)
 	}
 }
