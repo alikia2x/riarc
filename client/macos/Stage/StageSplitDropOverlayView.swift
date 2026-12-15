@@ -365,6 +365,10 @@ final class StageSplitDropOverlayView: NSView {
 		layer?.addSublayer(highlightLayer)
 
 		badgeContainer.wantsLayer = true
+		if #available(macOS 14.0, *) {
+			badgeContainer.clipsToBounds = false
+		}
+		badgeContainer.layer?.masksToBounds = false
 		badgeContainer.layer?.cornerRadius = 12
 		badgeContainer.layer?.cornerCurve = .continuous
 		badgeContainer.layer?.borderWidth = 0.75

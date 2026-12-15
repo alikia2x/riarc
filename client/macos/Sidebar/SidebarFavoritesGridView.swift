@@ -304,7 +304,6 @@ struct SidebarFavoritesGridView: View {
 				}
 				.padding(.horizontal, Self.horizontalPadding)
 				.padding(.bottom, Self.bottomPadding)
-				.clipped()
 				.contentShape(Rectangle())
 				.onDrop(
 					of: [SidebarViewModel.dragType],

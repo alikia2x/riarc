@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 
 enum ArcPolishTests {
 	static func runAll() {
@@ -8,6 +9,7 @@ enum ArcPolishTests {
 		testArcPillTooltipFormattingKeycapsLayoutAndDismissal()
 		testArcPillTooltipPanelSizingNonClippingAndReuse()
 		testArcPillTooltipDarkLightAndSpaceTintAdaptation()
+		testFloatingSurfaceShadowNonClippingAndAlignment()
 	}
 
 	static func testTodayTabDoubleClickRenameContractAndPersistence() {
@@ -219,13 +221,18 @@ enum ArcPolishTests {
 
 		// 3. Layout placement and screen clamping.
 		let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
-		let panelSize = NSSize(width: 200, height: 64)
+		let panelSize = NSSize(
+			width: 172 + ArcTooltipLayout.shadowPadding * 2,
+			height: 36 + ArcTooltipLayout.shadowPadding * 2
+		)
 		let normalOrigin = ArcTooltipLayout.panelOrigin(
 			cursorInScreen: NSPoint(x: 300, y: 500),
 			panelSize: panelSize,
 			visibleScreenFrame: screen
 		)
-		precondition(normalOrigin.x > 280 && normalOrigin.y < 500)
+		let normalContentX = normalOrigin.x + ArcTooltipLayout.shadowPadding
+		let normalContentMaxY = normalOrigin.y + panelSize.height - ArcTooltipLayout.shadowPadding
+		precondition(abs(normalContentX - (300 + ArcTooltipLayout.cursorOffsetX)) <= 1.0 && normalContentMaxY <= 500 - ArcTooltipLayout.cursorOffsetY)
 
 		let clampedRightOrigin = ArcTooltipLayout.panelOrigin(
 			cursorInScreen: NSPoint(x: 1420, y: 20),
@@ -511,5 +518,220 @@ enum ArcPolishTests {
 		             "switching Space to explicit Light mode must flip tooltip to light style")
 		precondition(controller.activePanel?.appearance?.name == .aqua,
 		             "light tooltip panel must set .aqua appearance")
+	}
+
+	private static func maxPerimeterAlpha(of view: NSView) -> CGFloat {
+		view.layoutSubtreeIfNeeded()
+		guard view.bounds.width >= 2,
+		      view.bounds.height >= 2,
+		      let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+			return 1.0
+		}
+		view.cacheDisplay(in: view.bounds, to: rep)
+		let width = rep.pixelsWide
+		let height = rep.pixelsHigh
+		guard width > 0, height > 0 else { return 1.0 }
+		var maxAlpha: CGFloat = 0
+		for x in 0..<width {
+			maxAlpha = max(maxAlpha, rep.colorAt(x: x, y: 0)?.alphaComponent ?? 0)
+			maxAlpha = max(maxAlpha, rep.colorAt(x: x, y: height - 1)?.alphaComponent ?? 0)
+		}
+		for y in 0..<height {
+			maxAlpha = max(maxAlpha, rep.colorAt(x: 0, y: y)?.alphaComponent ?? 0)
+			maxAlpha = max(maxAlpha, rep.colorAt(x: width - 1, y: y)?.alphaComponent ?? 0)
+		}
+		return maxAlpha
+	}
+
+	static func testFloatingSurfaceShadowNonClippingAndAlignment() {
+		defer { ArcMotion.reduceMotionOverride = nil }
+		ArcMotion.reduceMotionOverride = true
+
+		// 1. ArcPillTooltip: dark 2-line tab tooltip and single-line shortcut tooltip must have zero
+		//    alpha along all four panel edges (no clipped rectangular shadow box) while preserving cursor anchor.
+		let window = NSWindow(
+			contentRect: NSRect(x: -4000, y: -4000, width: 960, height: 640),
+			styleMask: [.titled, .closable],
+			backing: .buffered,
+			defer: false
+		)
+		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 960, height: 640))
+		container.appearance = NSAppearance(named: .darkAqua)
+		window.contentView = container
+		let anchorView = NSView(frame: NSRect(x: 40, y: 400, width: 180, height: 32))
+		container.addSubview(anchorView)
+
+		let tooltipController = ArcTooltipController()
+		defer { tooltipController.hideImmediately() }
+		let tooltipOwner = UUID()
+		tooltipController.scheduleShow(
+			ownerID: tooltipOwner,
+			content: ArcTooltipContent.tabRow(title: "GitHub - wavwonder/skypilot: Compute Platform for frontier workloads"),
+			anchorView: anchorView,
+			cursorInScreen: NSPoint(x: -3800, y: -3700),
+			delay: 0
+		)
+		guard let tooltipPanel = tooltipController.activePanel,
+		      let tooltipContentView = tooltipPanel.contentView else {
+			preconditionFailure("expected active ArcPillTooltipPanel with contentView")
+		}
+		let twoLinePerimeterAlpha = maxPerimeterAlpha(of: tooltipContentView)
+		precondition(
+			twoLinePerimeterAlpha == 0,
+			"2-line dark ArcPillTooltip shadow must fade to 0 alpha before panel bounds (got edge alpha \(twoLinePerimeterAlpha))"
+		)
+		let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+		let unconstrainedRect = NSRect(x: -12, y: 860, width: tooltipPanel.frame.width, height: tooltipPanel.frame.height)
+		precondition(
+			tooltipPanel.constrainFrameRect(unconstrainedRect, to: nil) == unconstrainedRect,
+			"ArcPillTooltipPanel must not shift inward when transparent shadow padding overhangs screen edge"
+		)
+
+		tooltipController.scheduleShow(
+			ownerID: tooltipOwner,
+			content: ArcTooltipContent(title: "Hide Sidebar", shortcutKeycaps: ["\u{2318}", "S"]),
+			anchorView: anchorView,
+			cursorInScreen: NSPoint(x: -3800, y: -3700),
+			delay: 0
+		)
+		let singleLinePerimeterAlpha = maxPerimeterAlpha(of: tooltipContentView)
+		precondition(
+			singleLinePerimeterAlpha == 0,
+			"single-line dark ArcPillTooltip shadow must fade to 0 alpha before panel bounds (got edge alpha \(singleLinePerimeterAlpha))"
+		)
+
+		// 2. NavigationHistoryPreviewPanel: dark preview card must have zero alpha on all four edges.
+		let navController = NavigationHistoryPreviewController()
+		defer { navController.hideImmediately() }
+		navController.scheduleShow(
+			ownerID: UUID(),
+			entry: NavigationHistoryPreviewEntry(
+				index: 0,
+				title: "GitHub - wavwonder/skypilot",
+				url: "https://github.com/wavwonder/skypilot",
+				favicon: nil
+			),
+			anchorView: anchorView,
+			isDark: true,
+			delay: 0
+		)
+		guard let navPanel = navController.activePanel,
+		      let navContentView = navPanel.contentView else {
+			preconditionFailure("expected active NavigationHistoryPreviewPanel with contentView")
+		}
+		let navPerimeterAlpha = maxPerimeterAlpha(of: navContentView)
+		precondition(
+			navPerimeterAlpha == 0,
+			"NavigationHistoryPreviewPanel shadow must fade to 0 alpha before panel bounds (got edge alpha \(navPerimeterAlpha))"
+		)
+		precondition(
+			navPanel.constrainFrameRect(unconstrainedRect, to: nil) == unconstrainedRect,
+			"NavigationHistoryPreviewPanel must not shift inward when shadow padding overhangs screen edge"
+		)
+
+		// 3. ProfileInfoTooltipCard & ProfileInfoTooltipLayout: zero edge alpha and exact anchor alignment.
+		let profileCardHost = NSHostingView(rootView: ProfileInfoTooltipCard())
+		let profileCardSize = profileCardHost.fittingSize
+		profileCardHost.frame = NSRect(origin: .zero, size: profileCardSize)
+		let profilePerimeterAlpha = maxPerimeterAlpha(of: profileCardHost)
+		precondition(
+			profilePerimeterAlpha == 0,
+			"ProfileInfoTooltipCard shadow must fade to 0 alpha before panel bounds (got edge alpha \(profilePerimeterAlpha))"
+		)
+		let infoAnchor = NSRect(x: 200, y: 500, width: 18, height: 18)
+		let profileOriginRight = ProfileInfoTooltipLayout.panelOrigin(
+			anchorOnScreen: infoAnchor,
+			panelSize: profileCardSize,
+			visibleScreenFrame: screen
+		)
+		let profileCardMinX = profileOriginRight.x + ProfileInfoTooltipLayout.shadowPadding
+		let profileCardMaxY = profileOriginRight.y + profileCardSize.height - ProfileInfoTooltipLayout.shadowPadding
+		precondition(
+			abs(profileCardMinX - (infoAnchor.maxX + ProfileInfoTooltipLayout.leadingGapFromAnchor)) <= 1.0,
+			"ProfileInfoTooltip visual card leading edge must stay anchored at anchor.maxX + 14"
+		)
+		precondition(
+			abs(profileCardMaxY - (infoAnchor.maxY + ProfileInfoTooltipLayout.topOffsetFromAnchorMaxY)) <= 1.0,
+			"ProfileInfoTooltip visual card top edge must stay anchored at anchor.maxY - 4"
+		)
+		let nearRightAnchor = NSRect(x: 1380, y: 500, width: 18, height: 18)
+		let profileOriginLeft = ProfileInfoTooltipLayout.panelOrigin(
+			anchorOnScreen: nearRightAnchor,
+			panelSize: profileCardSize,
+			visibleScreenFrame: screen
+		)
+		let flippedCardMaxX = profileOriginLeft.x + profileCardSize.width - ProfileInfoTooltipLayout.shadowPadding
+		precondition(
+			flippedCardMaxX <= nearRightAnchor.minX - ProfileInfoTooltipLayout.trailingGapWhenFlipped + 1.0,
+			"ProfileInfoTooltip near right screen edge must flip to left of anchor without clipping"
+		)
+
+		// 4. DragPreviewPanelController: wide pills and favorite tiles preserve >= 40pt shadow margin on all sides.
+		let maxWidePill = DragPreviewPanelController.metrics(
+			for: .tabPill,
+			sidebarWidth: 520,
+			sourceWidth: 520,
+			favoriteCount: 0,
+			isDraggedFavorite: false
+		)
+		let maxWideFav = DragPreviewPanelController.metrics(
+			for: .favoriteTile,
+			sidebarWidth: 520,
+			sourceWidth: 520,
+			favoriteCount: 1,
+			isDraggedFavorite: true
+		)
+		precondition(
+			(DragPreviewPanelController.panelSize.width - maxWidePill.width) / 2 >= DragPreviewPanelController.shadowPadding,
+			"DragPreviewPanelController must leave >= shadowPadding horizontal margin for wide pills"
+		)
+		precondition(
+			(DragPreviewPanelController.panelSize.width - maxWideFav.width) / 2 >= DragPreviewPanelController.shadowPadding,
+			"DragPreviewPanelController must leave >= shadowPadding horizontal margin for wide single favorites"
+		)
+		precondition(
+			(DragPreviewPanelController.panelSize.height - maxWideFav.height) / 2 >= DragPreviewPanelController.shadowPadding,
+			"DragPreviewPanelController must leave >= shadowPadding vertical margin for favorite tiles"
+		)
+
+		// 5. StageFindBarView & StageOverlayHostView: shadow padding keeps visual anchor at 14pt top-right
+		//    and passes clicks through the transparent shadow band outside findBarFrame.
+		container.layoutSubtreeIfNeeded()
+		var findState = TabFindState()
+		findState.isVisible = true
+		findState.query = "skypilot"
+		container.stage.setFindState(findState)
+		container.stage.overlayHostView.layoutSubtreeIfNeeded()
+		let overlay = container.stage.overlayHostView
+		let barFrame = overlay.findBarFrame
+		precondition(barFrame.width >= 260 && barFrame.height >= 40, "expected valid findBarFrame, got \(barFrame)")
+		precondition(
+			abs((overlay.bounds.width - barFrame.maxX) - 14) <= 1.0
+				&& abs((overlay.bounds.height - barFrame.maxY) - 14) <= 1.0,
+			"find bar visual frame must remain anchored 14pt from stage top-right corner"
+		)
+		let insideBarPoint = NSPoint(x: barFrame.midX, y: barFrame.midY)
+		let inShadowMarginPoint = NSPoint(x: barFrame.minX - 12, y: barFrame.minY - 12)
+		precondition(
+			overlay.hitTest(insideBarPoint) != nil,
+			"clicks inside findBarFrame must hit the find bar"
+		)
+		precondition(
+			overlay.hitTest(inShadowMarginPoint) == nil,
+			"clicks in the transparent shadow margin outside findBarFrame must pass through to the web stage"
+		)
+		findState.isVisible = false
+		container.stage.setFindState(findState)
+
+		// 6. AppKit overlay views and SidebarSpacesCardSwitcherView preserve non-clipping shadow bounds.
+		precondition(container.toastContainer.layer?.masksToBounds == false)
+		precondition(container.commandBar.layer?.masksToBounds == false)
+		precondition(container.inlineURLBar.layer?.masksToBounds == false)
+		precondition(container.folderPreviewOverlay.layer?.masksToBounds == false)
+		precondition(container.tabSwitcherHUD.layer?.masksToBounds == false)
+		precondition(container.stage.peekContainerView.cardView.layer?.masksToBounds == false)
+		precondition(SidebarSpacesCardSwitcherView.horizontalShadowPadding >= 32)
+		precondition(SidebarSpacesCardSwitcherView.topShadowPadding >= 28)
+		precondition(SidebarSpacesCardSwitcherView.bottomShadowPadding >= 42)
 	}
 }

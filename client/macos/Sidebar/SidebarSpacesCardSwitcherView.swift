@@ -42,6 +42,9 @@ struct SidebarSpacesCardSwitcherView: View {
 	static let cardWidth: CGFloat = 236
 	static let cardSpacing: CGFloat = 14
 	static var cardStride: CGFloat { cardWidth + cardSpacing }
+	static let horizontalShadowPadding: CGFloat = 36
+	static let topShadowPadding: CGFloat = 32
+	static let bottomShadowPadding: CGFloat = 46
 
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
@@ -98,16 +101,16 @@ struct SidebarSpacesCardSwitcherView: View {
 						)
 						.frame(
 							width: Self.cardWidth,
-							height: max(240, geometry.size.height - 34)
+							height: max(240, geometry.size.height - (Self.topShadowPadding + Self.bottomShadowPadding))
 						)
 						.offset(x: isBeingDragged ? dragCurrentOffsetX : 0)
 						.scaleEffect(isBeingDragged ? 1.015 : 1.0)
 						.zIndex(isBeingDragged ? 20 : 0)
 					}
 				}
-				.padding(.horizontal, 14)
-				.padding(.top, 20)
-				.padding(.bottom, 14)
+				.padding(.horizontal, Self.horizontalShadowPadding)
+				.padding(.top, Self.topShadowPadding)
+				.padding(.bottom, Self.bottomShadowPadding)
 			}
 			.coordinateSpace(name: "spaces-carousel")
 		}

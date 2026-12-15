@@ -244,6 +244,9 @@ final class StagePeekContainerView: NSView {
 		isHidden = true
 
 		cardView.wantsLayer = true
+		if #available(macOS 14.0, *) {
+			cardView.clipsToBounds = false
+		}
 		cardView.autoresizesSubviews = false
 		cardView.layer?.cornerRadius = Self.cardCornerRadius
 		cardView.layer?.masksToBounds = false

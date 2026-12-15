@@ -345,7 +345,10 @@ enum SiteControlsAndNavPreviewTests {
 
 	private static func testNavigationHistoryPreviewLayoutAndPanelLifecycle() {
 		let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
-		let panelSize = NSSize(width: 248, height: 74)
+		let panelSize = NSSize(
+			width: 220 + NavigationHistoryPreviewLayout.shadowPadding * 2,
+			height: 46 + NavigationHistoryPreviewLayout.shadowPadding * 2
+		)
 
 		// Centered directly below Back button.
 		let anchorMid = NSRect(x: 180, y: 820, width: 24, height: 24)

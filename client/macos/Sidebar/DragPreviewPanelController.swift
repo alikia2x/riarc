@@ -68,6 +68,10 @@ struct DragPreviewItemDescriptor {
 private final class DragPreviewPanel: NSPanel {
 	override var canBecomeKey: Bool { false }
 	override var canBecomeMain: Bool { false }
+
+	override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+		frameRect
+	}
 }
 
 final class DragPreviewModel: ObservableObject {
@@ -89,7 +93,8 @@ final class DragPreviewModel: ObservableObject {
 }
 
 final class DragPreviewPanelController {
-	static let panelSize = NSSize(width: 480, height: 148)
+	static let shadowPadding: CGFloat = 40
+	static let panelSize = NSSize(width: 528, height: 148)
 	private static let frameTickInterval: TimeInterval = 1.0 / 120.0
 
 	private let model = DragPreviewModel()
@@ -241,7 +246,7 @@ final class DragPreviewPanelController {
 		let clampedSidebarWidth = max(160, sidebarWidth)
 		switch style {
 		case .tabPill, .folderPill:
-			let maxPillWidth = Self.panelSize.width - 32
+			let maxPillWidth = Self.panelSize.width - Self.shadowPadding * 2
 			let defaultWidth = min(max(148, clampedSidebarWidth - SidebarAppearance.outerHorizontalPadding * 2), maxPillWidth)
 			let resolvedWidth: CGFloat
 			if let sourceWidth, sourceWidth >= 100 {
@@ -262,7 +267,8 @@ final class DragPreviewPanelController {
 				: SidebarFavoritesGridView.columnCount(for: slotCount, containerWidth: gridWidth)
 			let spacing = SidebarAppearance.favoriteGridSpacing
 			let rawTileWidth = (gridWidth - CGFloat(max(0, columns - 1)) * spacing) / CGFloat(max(1, columns))
-			let maxPreviewWidth: CGFloat = favoriteCount == 0 ? 72 : gridWidth
+			let maxShadowSafeWidth = Self.panelSize.width - Self.shadowPadding * 2
+			let maxPreviewWidth: CGFloat = favoriteCount == 0 ? 72 : min(gridWidth, maxShadowSafeWidth)
 			return SidebarDragPreviewMetrics(
 				width: max(48, min(maxPreviewWidth, rawTileWidth)),
 				height: SidebarAppearance.favoriteTileHeight,
@@ -1013,6 +1019,9 @@ final class DragPreviewPanelController {
 		if #available(macOS 13.0, *) { host.sizingOptions = [] }
 		if #available(macOS 13.3, *) { host.safeAreaRegions = [] }
 		host.wantsLayer = true
+		if #available(macOS 14.0, *) {
+			host.clipsToBounds = false
+		}
 		host.layer?.backgroundColor = NSColor.clear.cgColor
 		host.layer?.masksToBounds = false
 		host.frame = NSRect(origin: .zero, size: Self.panelSize)

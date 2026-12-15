@@ -44,13 +44,14 @@ struct ArcTooltipContent: Equatable {
 }
 
 enum ArcTooltipLayout {
-	static let shadowPadding: CGFloat = 14
+	static let shadowPadding: CGFloat = 30
 	static let cursorOffsetX: CGFloat = 6
 	static let cursorOffsetY: CGFloat = 14
 	static let maxTwoLineContentWidth: CGFloat = 260
 	static let twoLineHorizontalPadding: CGFloat = 12
 	static let maxTwoLinePanelWidth: CGFloat = maxTwoLineContentWidth + twoLineHorizontalPadding * 2 + shadowPadding * 2
-	static let maxSingleLinePanelWidth: CGFloat = 520
+	static let maxSingleLineContentWidth: CGFloat = 492
+	static let maxSingleLinePanelWidth: CGFloat = maxSingleLineContentWidth + shadowPadding * 2
 	static let maxProposalHeight: CGFloat = 400
 
 	static func measurementProposal(for content: ArcTooltipContent) -> CGSize {
@@ -93,6 +94,10 @@ enum ArcTooltipLayout {
 final class ArcPillTooltipPanel: NSPanel {
 	override var canBecomeKey: Bool { false }
 	override var canBecomeMain: Bool { false }
+
+	override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+		frameRect
+	}
 }
 
 final class ArcTooltipController {
@@ -259,10 +264,16 @@ final class ArcTooltipController {
 
 		isDismissing = true
 		panel.alphaValue = 1.0
+		let cardTopLeading = CGPoint(
+			x: ArcTooltipLayout.shadowPadding,
+			y: layer.isGeometryFlipped
+				? ArcTooltipLayout.shadowPadding
+				: max(0, contentView.bounds.height - ArcTooltipLayout.shadowPadding)
+		)
 		let endTransform = ArcMotion.anchoredTransform(
 			bounds: contentView.bounds,
 			currentAnchor: layer.anchorPoint,
-			visualAnchor: .topLeading,
+			anchorPointInLayer: cardTopLeading,
 			scale: 0.97,
 			visualOffset: CGSize(width: 0, height: -2),
 			isGeometryFlipped: layer.isGeometryFlipped
@@ -401,10 +412,16 @@ final class ArcTooltipController {
 		isVisible = true
 
 		if shouldAnimate, let layer = hostingController.view.layer {
+			let cardTopLeading = CGPoint(
+				x: ArcTooltipLayout.shadowPadding,
+				y: layer.isGeometryFlipped
+					? ArcTooltipLayout.shadowPadding
+					: max(0, hostingController.view.bounds.height - ArcTooltipLayout.shadowPadding)
+			)
 			let startTransform = ArcMotion.anchoredTransform(
 				bounds: hostingController.view.bounds,
 				currentAnchor: layer.anchorPoint,
-				visualAnchor: .topLeading,
+				anchorPointInLayer: cardTopLeading,
 				scale: 0.96,
 				visualOffset: CGSize(width: 0, height: -3),
 				isGeometryFlipped: layer.isGeometryFlipped
@@ -488,6 +505,9 @@ final class ArcTooltipController {
 		newPanel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
 		newPanel.contentViewController = controller
 		controller.view.wantsLayer = true
+		if #available(macOS 14.0, *) {
+			controller.view.clipsToBounds = false
+		}
 		controller.view.layer?.backgroundColor = NSColor.clear.cgColor
 		controller.view.layer?.masksToBounds = false
 

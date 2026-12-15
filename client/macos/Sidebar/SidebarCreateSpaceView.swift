@@ -652,6 +652,54 @@ private struct ProfileInfoTooltipTrigger: NSViewRepresentable {
 	}
 }
 
+enum ProfileInfoTooltipLayout {
+	static let shadowPadding: CGFloat = 34
+	static let leadingGapFromAnchor: CGFloat = 14
+	static let trailingGapWhenFlipped: CGFloat = 18
+	static let topOffsetFromAnchorMaxY: CGFloat = -4
+
+	static func panelOrigin(
+		anchorOnScreen: NSRect,
+		panelSize: NSSize,
+		visibleScreenFrame: NSRect?
+	) -> NSPoint {
+		let contentWidth = max(1, panelSize.width - shadowPadding * 2)
+		let contentHeight = max(1, panelSize.height - shadowPadding * 2)
+
+		var contentX = anchorOnScreen.maxX + leadingGapFromAnchor
+		var contentY = anchorOnScreen.maxY + topOffsetFromAnchorMaxY - contentHeight
+
+		if let visibleFrame = visibleScreenFrame {
+			let safeBounds = visibleFrame.insetBy(dx: 8, dy: 8)
+			if contentX + contentWidth > safeBounds.maxX {
+				contentX = anchorOnScreen.minX - trailingGapWhenFlipped - contentWidth
+			}
+			contentX = min(
+				max(safeBounds.minX, contentX),
+				max(safeBounds.minX, safeBounds.maxX - contentWidth)
+			)
+			contentY = min(
+				max(safeBounds.minY, contentY),
+				max(safeBounds.minY, safeBounds.maxY - contentHeight)
+			)
+		}
+
+		return NSPoint(
+			x: (contentX - shadowPadding).rounded(),
+			y: (contentY - shadowPadding).rounded()
+		)
+	}
+}
+
+private final class ProfileInfoTooltipPanel: NSPanel {
+	override var canBecomeKey: Bool { false }
+	override var canBecomeMain: Bool { false }
+
+	override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+		frameRect
+	}
+}
+
 private final class ProfileInfoTooltipHostView: NSView {
 	static let tooltipCopy = "You can use a Profile to give this Space its own logins, history, and browsing data."
 
@@ -746,16 +794,12 @@ private final class ProfileInfoTooltipHostView: NSView {
 		let anchorInWindow = convert(bounds, to: nil)
 		let anchorOnScreen = parentWindow.convertToScreen(anchorInWindow)
 		let panelSize = panel.frame.size
-		var origin = NSPoint(
-			x: anchorOnScreen.maxX + 4,
-			y: anchorOnScreen.maxY - panelSize.height + 6
+		let visibleFrame = (parentWindow.screen ?? NSScreen.main)?.visibleFrame
+		let origin = ProfileInfoTooltipLayout.panelOrigin(
+			anchorOnScreen: anchorOnScreen,
+			panelSize: panelSize,
+			visibleScreenFrame: visibleFrame
 		)
-		if let visibleFrame = (parentWindow.screen ?? NSScreen.main)?.visibleFrame {
-			if origin.x + panelSize.width > visibleFrame.maxX - 8 {
-				origin.x = anchorOnScreen.minX - panelSize.width - 8
-			}
-			origin.y = min(max(visibleFrame.minY + 8, origin.y), visibleFrame.maxY - panelSize.height - 8)
-		}
 		panel.setFrameOrigin(origin)
 		if panel.parent !== parentWindow {
 			parentWindow.addChildWindow(panel, ordered: .above)
@@ -773,8 +817,16 @@ private final class ProfileInfoTooltipHostView: NSView {
 
 	private func makeTooltipPanel() -> NSPanel {
 		let hosting = NSHostingView(rootView: ProfileInfoTooltipCard())
+		if #available(macOS 13.0, *) { hosting.sizingOptions = [] }
+		if #available(macOS 13.3, *) { hosting.safeAreaRegions = [] }
+		hosting.wantsLayer = true
+		if #available(macOS 14.0, *) {
+			hosting.clipsToBounds = false
+		}
+		hosting.layer?.backgroundColor = NSColor.clear.cgColor
+		hosting.layer?.masksToBounds = false
 		let fitting = hosting.fittingSize
-		let panel = NSPanel(
+		let panel = ProfileInfoTooltipPanel(
 			contentRect: NSRect(origin: .zero, size: fitting),
 			styleMask: [.borderless, .nonactivatingPanel],
 			backing: .buffered,
@@ -792,7 +844,7 @@ private final class ProfileInfoTooltipHostView: NSView {
 	}
 }
 
-private struct ProfileInfoTooltipCard: View {
+struct ProfileInfoTooltipCard: View {
 	var body: some View {
 		Text(ProfileInfoTooltipHostView.tooltipCopy)
 			.font(.system(size: 12.5, weight: .regular))
@@ -811,7 +863,7 @@ private struct ProfileInfoTooltipCard: View {
 					.strokeBorder(Color(red: 0.28, green: 0.34, blue: 0.72).opacity(0.42), lineWidth: 0.75)
 			)
 			.shadow(color: Color.black.opacity(0.32), radius: 12, x: 0, y: 5)
-			.padding(10)
+			.padding(ProfileInfoTooltipLayout.shadowPadding)
 	}
 }
 

@@ -60,6 +60,19 @@ struct SidebarView: View {
 	}
 }
 
+private struct HorizontalSlideClipShape: Shape {
+	let verticalBleed: CGFloat = 24
+
+	func path(in rect: CGRect) -> Path {
+		Path(CGRect(
+			x: rect.minX,
+			y: rect.minY - verticalBleed,
+			width: rect.width,
+			height: rect.height + verticalBleed * 2
+		))
+	}
+}
+
 struct SidebarSpaceSlideViewport: View {
 	@ObservedObject var model: SidebarViewModel
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -194,11 +207,11 @@ struct SidebarSpaceSlideViewport: View {
 						.id(activeSpaceID)
 						.transition(.identity)
 					}
-					.clipped()
+					.clipShape(HorizontalSlideClipShape())
 				}
 				.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 			}
-			.clipped()
+			.clipShape(HorizontalSlideClipShape())
 		}
 		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 		.onValueChange(of: model.activeSpaceSlide?.token) { newToken in

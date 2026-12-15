@@ -43,7 +43,7 @@ struct NavigationHistoryPreviewEntry: Equatable {
 }
 
 enum NavigationHistoryPreviewLayout {
-	static let shadowPadding: CGFloat = 14
+	static let shadowPadding: CGFloat = 32
 	static let arrowWidth: CGFloat = 12
 	static let arrowHeight: CGFloat = 6
 	static let cardCornerRadius: CGFloat = 12
@@ -105,6 +105,10 @@ enum NavigationHistoryPreviewLayout {
 final class NavigationHistoryPreviewPanel: NSPanel {
 	override var canBecomeKey: Bool { false }
 	override var canBecomeMain: Bool { false }
+
+	override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+		frameRect
+	}
 }
 
 final class NavigationHistoryPreviewController {
@@ -230,12 +234,16 @@ final class NavigationHistoryPreviewController {
 
 		isDismissing = true
 		panel.alphaValue = 1.0
-		let anchor: ArcMotionAnchor = (previousArrowEdge == .top) ? .topCenter : .bottomCenter
 		let slideY: CGFloat = (previousArrowEdge == .top) ? -4 : 4
+		let anchorPointInLayer = Self.cardAnchorPoint(
+			in: contentView.bounds,
+			arrowEdge: previousArrowEdge,
+			isGeometryFlipped: layer.isGeometryFlipped
+		)
 		let endTransform = ArcMotion.anchoredTransform(
 			bounds: contentView.bounds,
 			currentAnchor: layer.anchorPoint,
-			visualAnchor: anchor,
+			anchorPointInLayer: anchorPointInLayer,
 			scale: 0.96,
 			visualOffset: CGSize(width: 0, height: slideY),
 			isGeometryFlipped: layer.isGeometryFlipped
@@ -310,7 +318,7 @@ final class NavigationHistoryPreviewController {
 		)
 		let measured: CGSize
 		if #available(macOS 13.0, *) {
-			measured = hostingController.sizeThatFits(in: CGSize(width: 480, height: 180))
+			measured = hostingController.sizeThatFits(in: CGSize(width: 520, height: 220))
 		} else {
 			hostingController.view.layoutSubtreeIfNeeded()
 			measured = hostingController.view.fittingSize
@@ -399,12 +407,16 @@ final class NavigationHistoryPreviewController {
 		isVisible = true
 
 		if shouldAnimate, let layer = hostingController.view.layer {
-			let anchor: ArcMotionAnchor = (geometry.arrowEdge == .top) ? .topCenter : .bottomCenter
 			let slideY: CGFloat = (geometry.arrowEdge == .top) ? -4 : 4
+			let anchorPointInLayer = Self.cardAnchorPoint(
+				in: hostingController.view.bounds,
+				arrowEdge: geometry.arrowEdge,
+				isGeometryFlipped: layer.isGeometryFlipped
+			)
 			let startTransform = ArcMotion.anchoredTransform(
 				bounds: hostingController.view.bounds,
 				currentAnchor: layer.anchorPoint,
-				visualAnchor: anchor,
+				anchorPointInLayer: anchorPointInLayer,
 				scale: 0.96,
 				visualOffset: CGSize(width: 0, height: slideY),
 				isGeometryFlipped: layer.isGeometryFlipped
@@ -438,6 +450,20 @@ final class NavigationHistoryPreviewController {
 			)
 			CATransaction.commit()
 		}
+	}
+
+	private static func cardAnchorPoint(
+		in bounds: CGRect,
+		arrowEdge: NavigationHistoryPreviewLayout.ArrowEdge,
+		isGeometryFlipped: Bool
+	) -> CGPoint {
+		let pad = NavigationHistoryPreviewLayout.shadowPadding
+		let topY = isGeometryFlipped ? pad : max(0, bounds.height - pad)
+		let bottomY = isGeometryFlipped ? max(0, bounds.height - pad) : pad
+		return CGPoint(
+			x: bounds.midX,
+			y: arrowEdge == .top ? topY : bottomY
+		)
 	}
 
 	private func ensurePanel(
@@ -475,6 +501,9 @@ final class NavigationHistoryPreviewController {
 		newPanel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
 		newPanel.contentViewController = controller
 		controller.view.wantsLayer = true
+		if #available(macOS 14.0, *) {
+			controller.view.clipsToBounds = false
+		}
 		controller.view.layer?.backgroundColor = NSColor.clear.cgColor
 		controller.view.layer?.masksToBounds = false
 

@@ -324,6 +324,7 @@ final class StageOverlayHostView: NSView {
 	let findModel: StageFindBarModel
 	private let recoveryHostingView: NSHostingView<StageRecoveryOverlayView>
 	private let findHostingView: NSHostingView<StageFindBarView>
+	private(set) var findBarFrame: NSRect = .zero
 	private var wasFindPresented = false
 	private var wasRecoveryPresented = false
 	private var findAnimationToken: UInt64 = 0
@@ -340,11 +341,19 @@ final class StageOverlayHostView: NSView {
 		self.findHostingView = NSHostingView(rootView: StageFindBarView(model: findModel))
 		super.init(frame: .zero)
 		wantsLayer = true
+		if #available(macOS 14.0, *) {
+			clipsToBounds = false
+		}
+		layer?.masksToBounds = false
 		autoresizesSubviews = false
 		autoresizingMask = [.width, .height]
 
 		for hostingView in [recoveryHostingView as NSView, findHostingView as NSView] {
 			hostingView.wantsLayer = true
+			if #available(macOS 14.0, *) {
+				hostingView.clipsToBounds = false
+			}
+			hostingView.layer?.masksToBounds = false
 			if #available(macOS 13.0, *) {
 				if let hosting = hostingView as? NSHostingView<StageRecoveryOverlayView> {
 					hosting.sizingOptions = []
@@ -433,10 +442,15 @@ final class StageOverlayHostView: NSView {
 			resetFindBarLayer()
 			return
 		}
+		let pad = StageFindBarView.shadowPadding
+		let cardTopCenter = CGPoint(
+			x: findHostingView.bounds.midX,
+			y: layer.isGeometryFlipped ? pad : max(0, findHostingView.bounds.maxY - pad)
+		)
 		let startTransform = ArcMotion.anchoredTransform(
 			bounds: findHostingView.bounds,
 			currentAnchor: layer.anchorPoint,
-			visualAnchor: .topCenter,
+			anchorPointInLayer: cardTopCenter,
 			scale: 0.98,
 			visualOffset: CGSize(width: 0, height: -14),
 			isGeometryFlipped: layer.isGeometryFlipped
@@ -477,10 +491,15 @@ final class StageOverlayHostView: NSView {
 		}
 		findModel.isAnimatingDismissal = true
 		isHidden = false
+		let pad = StageFindBarView.shadowPadding
+		let cardTopCenter = CGPoint(
+			x: findHostingView.bounds.midX,
+			y: layer.isGeometryFlipped ? pad : max(0, findHostingView.bounds.maxY - pad)
+		)
 		let endTransform = ArcMotion.anchoredTransform(
 			bounds: findHostingView.bounds,
 			currentAnchor: layer.anchorPoint,
-			visualAnchor: .topCenter,
+			anchorPointInLayer: cardTopCenter,
 			scale: 0.98,
 			visualOffset: CGSize(width: 0, height: -12),
 			isGeometryFlipped: layer.isGeometryFlipped
@@ -568,7 +587,7 @@ final class StageOverlayHostView: NSView {
 	override func hitTest(_ point: NSPoint) -> NSView? {
 		let localPoint = superview.map { convert(point, from: $0) } ?? point
 		guard bounds.contains(localPoint) else { return nil }
-		if findModel.isPresented && !findHostingView.isHidden && findHostingView.frame.contains(localPoint) {
+		if findModel.isPresented && !findHostingView.isHidden && findBarFrame.contains(localPoint) {
 			return findHostingView.hitTest(localPoint) ?? findHostingView
 		}
 		if model.isPresented && !recoveryHostingView.isHidden && recoveryHostingView.frame.contains(localPoint) {
@@ -591,13 +610,16 @@ final class StageOverlayHostView: NSView {
 		recoveryHostingView.frame = bounds
 
 		if findModel.shouldRenderContent {
+			let pad = StageFindBarView.shadowPadding
 			let fitting = findHostingView.fittingSize
 			let width = min(380, max(260, bounds.width - 28))
-			let height = min(max(fitting.height, 40), 56)
+			let height = min(max(fitting.height - pad * 2, 40), 56)
 			let x = max(14, bounds.width - width - 14)
 			let y = max(14, bounds.height - height - 14)
-			findHostingView.frame = NSRect(x: x, y: y, width: width, height: height)
+			findBarFrame = NSRect(x: x, y: y, width: width, height: height)
+			findHostingView.frame = findBarFrame.insetBy(dx: -pad, dy: -pad)
 		} else {
+			findBarFrame = .zero
 			findHostingView.frame = .zero
 		}
 	}

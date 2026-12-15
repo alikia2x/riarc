@@ -110,6 +110,8 @@ private struct FindInputTextField: NSViewRepresentable {
 }
 
 struct StageFindBarView: View {
+	static let shadowPadding: CGFloat = 32
+
 	@ObservedObject var model: StageFindBarModel
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -231,6 +233,7 @@ struct StageFindBarView: View {
 					.strokeBorder(Color(nsColor: model.colors.border), lineWidth: 1)
 			)
 			.shadow(color: Color.black.opacity(model.colors.isDark ? 0.40 : 0.14), radius: 12, y: 4)
+			.padding(Self.shadowPadding)
 			.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: matchSummary.isEmpty)
 		}
 	}

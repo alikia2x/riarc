@@ -1085,7 +1085,8 @@ struct PortraitModeCapturePopoverView: View {
 				} else if let preview = model.portraitPreviewImage {
 					PortraitPreviewDeviceCard(image: preview, backdrop: model.portraitBackdrop)
 						.padding(.horizontal, 26)
-						.padding(.vertical, 12)
+						.padding(.top, 14)
+						.padding(.bottom, 22)
 				} else {
 					VStack(spacing: 5) {
 						Image(systemName: "photo")
@@ -1209,7 +1210,7 @@ private struct PortraitPreviewDeviceCard: View {
 			Image(nsImage: image)
 				.resizable()
 				.aspectRatio(contentMode: .fit)
-				.frame(maxHeight: 108)
+				.frame(maxHeight: 96)
 		}
 		.background(palette.cardBackground.swiftUIColor)
 		.clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))

@@ -32,8 +32,15 @@ final class CommandBarView: NSView {
 		content = NSHostingView(rootView: CommandBarContent(model: model))
 		super.init(frame: frame)
 		wantsLayer = true
+		if #available(macOS 14.0, *) {
+			clipsToBounds = false
+		}
+		layer?.masksToBounds = false
 		isHidden = true
 		panel.wantsLayer = true
+		if #available(macOS 14.0, *) {
+			panel.clipsToBounds = false
+		}
 		panel.layer?.masksToBounds = false
 		glass.material = .popover
 		glass.blendingMode = .withinWindow

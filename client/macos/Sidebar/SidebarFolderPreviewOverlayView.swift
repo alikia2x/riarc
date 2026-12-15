@@ -144,9 +144,16 @@ final class SidebarFolderPreviewOverlayView: NSView {
 	override init(frame: NSRect) {
 		super.init(frame: frame)
 		wantsLayer = true
+		if #available(macOS 14.0, *) {
+			clipsToBounds = false
+		}
+		layer?.masksToBounds = false
 		isHidden = true
 
 		panel.wantsLayer = true
+		if #available(macOS 14.0, *) {
+			panel.clipsToBounds = false
+		}
 		panel.layer?.masksToBounds = false
 		addSubview(panel)
 
