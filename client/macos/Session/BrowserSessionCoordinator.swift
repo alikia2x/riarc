@@ -88,7 +88,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	}
 
 	enum CommandBarEntry {
-		case omnibar(candidateID: UInt64, url: String, title: String)
+		case omnibar(candidateID: UInt64, url: String, title: String, isSearch: Bool = false)
 		case archive(archiveID: UUID, url: String, title: String)
 		case switchToTab(itemID: UUID, title: String, url: String)
 		case action(command: BrowserCommand, title: String)

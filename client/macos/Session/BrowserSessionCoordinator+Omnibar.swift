@@ -298,7 +298,10 @@ extension BrowserSessionCoordinator {
 		return false
 	}
 
-	static func fallbackNavigationURL(for input: String) -> String? {
+	static func fallbackNavigationURL(
+		for input: String,
+		preferences: BrowserPreferences = .shared
+	) -> String? {
 		let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !trimmed.isEmpty else { return nil }
 		if let components = URLComponents(string: trimmed),
@@ -318,9 +321,44 @@ extension BrowserSessionCoordinator {
 				return url.absoluteString
 			}
 		}
-		var search = URLComponents(string: "https://www.google.com/search")
-		search?.queryItems = [URLQueryItem(name: "q", value: trimmed)]
-		return search?.url?.absoluteString
+		return preferences.searchURL(for: trimmed)
+	}
+
+	private func navigateToConfiguredURL(
+		_ targetURL: String,
+		title: String,
+		newTab: Bool,
+		in activeSpace: SpaceRecord
+	) {
+		if state.isProfileReady(activeSpace.profileID),
+		   let profileHandle = state.profileHandles[activeSpace.profileID] {
+			let createNewTab = newTab || state.activeAttachedHandle == nil
+			if createNewTab {
+				var handle: ri_handle = 0
+				let status = targetURL.withCString { api.pointee.tab_create?(profileHandle, $0, &handle) ?? RI_FAILED }
+				report(status, operation: "create fallback navigation tab")
+				guard status == RI_OK, handle != 0 else { return }
+				insertTodayTab(
+					handle: handle,
+					profileID: activeSpace.profileID,
+					sourceItem: nil,
+					url: targetURL,
+					title: title,
+					insertAtTopByDefault: true,
+					inBackground: false
+				)
+			} else if let attached = state.activeAttachedHandle {
+				let status = targetURL.withCString { api.pointee.tab_navigate?(attached, $0) ?? RI_FAILED }
+				report(status, operation: "navigate fallback URL")
+				guard status == RI_OK else { return }
+				state.pendingNavigations[attached] = targetURL
+			}
+			commandBarDismiss()
+		} else {
+			state.pendingOpenURLs[activeSpace.profileID, default: []].append(targetURL)
+			openProfileIfNeeded(activeSpace.profileID)
+			commandBarDismiss()
+		}
 	}
 
 	func commandBarSubmit(_ text: String, newTab: Bool) {
@@ -353,14 +391,15 @@ extension BrowserSessionCoordinator {
 				_ = restoreArchivedTab(archiveID)
 				commandBarDismiss()
 				return
-			case .omnibar(let candidate, let candidateURL, let candidateTitle):
+			case .omnibar(let candidate, let candidateURL, let candidateTitle, let entryIsSearch):
 				let suggestions = activeOmnibarModel.snapshot.suggestions
 				let selectedSuggestion = suggestions.indices.contains(selected) ? suggestions[selected] : nil
+				let isSearchCandidate = entryIsSearch || selectedSuggestion?.kind == .search
 				let isRejectedURLCandidate: Bool = {
 					guard rejectedInlineCompletion, !trimmed.isEmpty else { return false }
-					if selectedSuggestion?.kind == .search { return false }
+					if isSearchCandidate { return false }
 					if Self.isDirectURLInput(trimmed),
-					   let directURL = Self.fallbackNavigationURL(for: trimmed),
+					   let directURL = Self.fallbackNavigationURL(for: trimmed, preferences: preferences),
 					   let directCanonical = FaviconStore.canonicalURL(directURL),
 					   let candidateCanonical = FaviconStore.canonicalURL(candidateURL),
 					   directCanonical == candidateCanonical {
@@ -370,6 +409,12 @@ extension BrowserSessionCoordinator {
 				}()
 
 				if isRejectedURLCandidate {
+					if !Self.isDirectURLInput(trimmed),
+					   preferences.usesCustomSearchURLRouting,
+					   let configuredSearchURL = preferences.searchURL(for: trimmed) {
+						navigateToConfiguredURL(configuredSearchURL, title: trimmed, newTab: newTab, in: activeSpace)
+						return
+					}
 					if !Self.isDirectURLInput(trimmed),
 					   state.isActiveProfileReady,
 					   let omnibar = state.omnibarHandles[activeSpace.profileID],
@@ -381,7 +426,7 @@ extension BrowserSessionCoordinator {
 					   		&& s.title.trimmingCharacters(in: .whitespacesAndNewlines)
 					   			.caseInsensitiveCompare(trimmed) == .orderedSame
 					   }),
-					   case let .omnibar(searchCandidateID, searchURL, searchTitle) = commandBarEntries[searchIndex] {
+					   case let .omnibar(searchCandidateID, searchURL, searchTitle, _) = commandBarEntries[searchIndex] {
 						var handle: ri_handle = 0
 						let createNewTab = newTab || state.activeAttachedHandle == nil
 						let target: ri_handle = createNewTab ? 0 : (state.activeAttachedHandle ?? 0)
@@ -407,6 +452,16 @@ extension BrowserSessionCoordinator {
 					}
 					shouldBypassOmnibarWait = true
 					break
+				}
+
+				if isSearchCandidate, preferences.usesCustomSearchURLRouting {
+					let queryText = candidateTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+						? trimmed
+						: candidateTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+					if let configuredSearchURL = preferences.searchURL(for: queryText) {
+						navigateToConfiguredURL(configuredSearchURL, title: queryText, newTab: newTab, in: activeSpace)
+						return
+					}
 				}
 
 				guard state.isActiveProfileReady,
@@ -442,36 +497,8 @@ extension BrowserSessionCoordinator {
 			return
 		}
 
-		guard let fallbackURL = Self.fallbackNavigationURL(for: trimmed) else { return }
-		if state.isProfileReady(activeSpace.profileID),
-		   let profileHandle = state.profileHandles[activeSpace.profileID] {
-			let createNewTab = newTab || state.activeAttachedHandle == nil
-			if createNewTab {
-				var handle: ri_handle = 0
-				let status = fallbackURL.withCString { api.pointee.tab_create?(profileHandle, $0, &handle) ?? RI_FAILED }
-				report(status, operation: "create fallback navigation tab")
-				guard status == RI_OK, handle != 0 else { return }
-				insertTodayTab(
-					handle: handle,
-					profileID: activeSpace.profileID,
-					sourceItem: nil,
-					url: fallbackURL,
-					title: trimmed,
-					insertAtTopByDefault: true,
-					inBackground: false
-				)
-			} else if let attached = state.activeAttachedHandle {
-				let status = fallbackURL.withCString { api.pointee.tab_navigate?(attached, $0) ?? RI_FAILED }
-				report(status, operation: "navigate fallback URL")
-				guard status == RI_OK else { return }
-				state.pendingNavigations[attached] = fallbackURL
-			}
-			commandBarDismiss()
-		} else {
-			state.pendingOpenURLs[activeSpace.profileID, default: []].append(fallbackURL)
-			openProfileIfNeeded(activeSpace.profileID)
-			commandBarDismiss()
-		}
+		guard let fallbackURL = Self.fallbackNavigationURL(for: trimmed, preferences: preferences) else { return }
+		navigateToConfiguredURL(fallbackURL, title: trimmed, newTab: newTab, in: activeSpace)
 	}
 
 	func commandBarDismiss() {
@@ -738,7 +765,7 @@ extension BrowserSessionCoordinator {
 				let singleTitle = activeItem.displayTitle.isEmpty ? (desc.isEmpty ? address : desc) : activeItem.displayTitle
 				let title = combinedSplitTitle ?? singleTitle
 				let fillIntoEdit = matched.fillIntoEdit.isEmpty ? address : matched.fillIntoEdit
-				entries.append(.omnibar(candidateID: matched.candidateID, url: address, title: title))
+				entries.append(.omnibar(candidateID: matched.candidateID, url: address, title: title, isSearch: false))
 				keys.append("omnibar\n" + address + "\n" + fillIntoEdit)
 				suggestions.append(
 					CommandBarSuggestion(
@@ -816,7 +843,7 @@ extension BrowserSessionCoordinator {
 			}
 			let title = (isSearch || description.isEmpty) ? contents : description
 			let fillIntoEdit = candidate.fillIntoEdit
-			entries.append(.omnibar(candidateID: candidate.candidateID, url: address, title: title))
+			entries.append(.omnibar(candidateID: candidate.candidateID, url: address, title: title, isSearch: isSearch))
 			keys.append("omnibar\n" + address + "\n" + fillIntoEdit)
 			suggestions.append(
 				CommandBarSuggestion(
@@ -928,7 +955,7 @@ extension BrowserSessionCoordinator {
 			}
 			let title = (isSearch || description.isEmpty) ? contents : description
 			let fillIntoEdit = candidate.fillIntoEdit
-			entries.append(.omnibar(candidateID: candidate.candidateID, url: address, title: title))
+			entries.append(.omnibar(candidateID: candidate.candidateID, url: address, title: title, isSearch: isSearch))
 			keys.append("omnibar\n" + address + "\n" + fillIntoEdit)
 			suggestions.append(
 				CommandBarSuggestion(
@@ -1009,7 +1036,7 @@ extension BrowserSessionCoordinator {
 			          ) {
 				return false
 			}
-			entries.append(.omnibar(candidateID: candidate.candidateID, url: address, title: title))
+			entries.append(.omnibar(candidateID: candidate.candidateID, url: address, title: title, isSearch: isSearch))
 			keys.append("omnibar\n" + address + "\n" + fillIntoEdit)
 			let url = URL(string: address)
 			suggestions.append(

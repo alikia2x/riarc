@@ -279,6 +279,45 @@ struct ShortcutBinding: Codable, Equatable, Hashable {
 	}
 }
 
+enum SearchEnginePreset: String, Codable, CaseIterable, Identifiable, Equatable {
+	case google
+	case duckDuckGo
+	case bing
+	case brave
+	case kagi
+	case ecosia
+	case perplexity
+	case custom
+
+	var id: String { rawValue }
+
+	var displayName: String {
+		switch self {
+		case .google: return "Google"
+		case .duckDuckGo: return "DuckDuckGo"
+		case .bing: return "Bing"
+		case .brave: return "Brave Search"
+		case .kagi: return "Kagi"
+		case .ecosia: return "Ecosia"
+		case .perplexity: return "Perplexity"
+		case .custom: return "Custom"
+		}
+	}
+
+	var urlTemplate: String {
+		switch self {
+		case .google: return "https://www.google.com/search?q=%s"
+		case .duckDuckGo: return "https://duckduckgo.com/?q=%s"
+		case .bing: return "https://www.bing.com/search?q=%s"
+		case .brave: return "https://search.brave.com/search?q=%s"
+		case .kagi: return "https://kagi.com/search?q=%s"
+		case .ecosia: return "https://www.ecosia.org/search?q=%s"
+		case .perplexity: return "https://www.perplexity.ai/search?q=%s"
+		case .custom: return ""
+		}
+	}
+}
+
 enum ShortcutConflictPriority: String, Codable, CaseIterable, Identifiable, Equatable {
 	case preferRiArc
 	case useBoth
@@ -340,6 +379,8 @@ final class BrowserPreferences: ObservableObject {
 
 	private enum Key {
 		static let warnBeforeQuitting = "riarc.pref.general.warnBeforeQuitting"
+		static let searchEnginePreset = "riarc.pref.general.searchEnginePreset"
+		static let customSearchEngineURL = "riarc.pref.general.customSearchEngineURL"
 
 		static let peekOnShiftClick = "riarc.pref.links.peekOnShiftClick"
 		static let peekFromPinnedAndFavorites = "riarc.pref.links.peekFromPinnedAndFavorites"
@@ -361,6 +402,12 @@ final class BrowserPreferences: ObservableObject {
 	// MARK: General
 	@Published var warnBeforeQuitting: Bool {
 		didSet { persistBool(warnBeforeQuitting, forKey: Key.warnBeforeQuitting) }
+	}
+	@Published var searchEnginePreset: SearchEnginePreset {
+		didSet { persistString(searchEnginePreset.rawValue, forKey: Key.searchEnginePreset) }
+	}
+	@Published var customSearchEngineURL: String {
+		didSet { persistString(customSearchEngineURL, forKey: Key.customSearchEngineURL) }
 	}
 
 	// MARK: Links / Peek
@@ -663,6 +710,13 @@ final class BrowserPreferences: ObservableObject {
 		self.isHydrating = true
 
 		self.warnBeforeQuitting = Self.readBool(userDefaults, key: Key.warnBeforeQuitting, defaultValue: false)
+		if let rawPreset = userDefaults.string(forKey: Key.searchEnginePreset),
+		   let preset = SearchEnginePreset(rawValue: rawPreset) {
+			self.searchEnginePreset = preset
+		} else {
+			self.searchEnginePreset = .google
+		}
+		self.customSearchEngineURL = userDefaults.string(forKey: Key.customSearchEngineURL) ?? ""
 
 		self.peekOnShiftClick = Self.readBool(userDefaults, key: Key.peekOnShiftClick, defaultValue: true)
 		self.peekFromPinnedAndFavorites = Self.readBool(userDefaults, key: Key.peekFromPinnedAndFavorites, defaultValue: true)
@@ -725,6 +779,82 @@ final class BrowserPreferences: ObservableObject {
 
 	private func postDidChange() {
 		NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+	}
+
+	// MARK: - Search Engine
+
+	private static let searchQueryAllowedCharacters: CharacterSet = {
+		var allowed = CharacterSet.urlQueryAllowed
+		allowed.remove(charactersIn: "&=+#?/;%")
+		return allowed
+	}()
+
+	static func isValidCustomSearchEngineURL(_ template: String) -> Bool {
+		let trimmed = template.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty, trimmed.contains("%s") else { return false }
+		let probe = trimmed.replacingOccurrences(of: "%s", with: "query")
+		guard let components = URLComponents(string: probe),
+		      let scheme = components.scheme?.lowercased(),
+		      scheme == "http" || scheme == "https",
+		      let host = components.host,
+		      !host.isEmpty else {
+			return false
+		}
+		return true
+	}
+
+	static func buildSearchURL(template: String, query: String) -> String? {
+		let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmedQuery.isEmpty else { return nil }
+		let trimmedTemplate = template.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard isValidCustomSearchEngineURL(trimmedTemplate) else { return nil }
+		guard let encoded = trimmedQuery.addingPercentEncoding(withAllowedCharacters: searchQueryAllowedCharacters) else {
+			return nil
+		}
+		return trimmedTemplate.replacingOccurrences(of: "%s", with: encoded)
+	}
+
+	var isCustomSearchEngineURLValid: Bool {
+		Self.isValidCustomSearchEngineURL(customSearchEngineURL)
+	}
+
+	var activeSearchEngineTemplate: String {
+		if searchEnginePreset == .custom {
+			let trimmed = customSearchEngineURL.trimmingCharacters(in: .whitespacesAndNewlines)
+			if Self.isValidCustomSearchEngineURL(trimmed) {
+				return trimmed
+			}
+			return SearchEnginePreset.google.urlTemplate
+		}
+		return searchEnginePreset.urlTemplate
+	}
+
+	var activeSearchEngineDisplayName: String {
+		if searchEnginePreset == .custom {
+			let trimmed = customSearchEngineURL.trimmingCharacters(in: .whitespacesAndNewlines)
+			if Self.isValidCustomSearchEngineURL(trimmed),
+			   let host = URLComponents(string: trimmed.replacingOccurrences(of: "%s", with: "query"))?.host,
+			   !host.isEmpty {
+				return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+			}
+			return SearchEnginePreset.google.displayName
+		}
+		return searchEnginePreset.displayName
+	}
+
+	var usesCustomSearchURLRouting: Bool {
+		switch searchEnginePreset {
+		case .google:
+			return false
+		case .custom:
+			return isCustomSearchEngineURLValid
+		default:
+			return true
+		}
+	}
+
+	func searchURL(for query: String) -> String? {
+		Self.buildSearchURL(template: activeSearchEngineTemplate, query: query)
 	}
 
 	// MARK: - Shortcuts
@@ -899,6 +1029,8 @@ final class BrowserPreferences: ObservableObject {
 	func resetAllPreferences() {
 		isHydrating = true
 		warnBeforeQuitting = false
+		searchEnginePreset = .google
+		customSearchEngineURL = ""
 
 		peekOnShiftClick = true
 		peekFromPinnedAndFavorites = true
@@ -916,6 +1048,8 @@ final class BrowserPreferences: ObservableObject {
 
 		for key in [
 			Key.warnBeforeQuitting,
+			Key.searchEnginePreset,
+			Key.customSearchEngineURL,
 			Key.peekOnShiftClick,
 			Key.peekFromPinnedAndFavorites,
 			Key.peekAllowPromoteToSplit,

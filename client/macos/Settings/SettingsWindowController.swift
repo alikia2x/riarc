@@ -180,6 +180,10 @@ final class SettingsViewModel: ObservableObject {
 		actionDelegate?.settingsOpenInternalURL(destination.urlString, inProfileID: nil)
 	}
 
+	func openSearchSettings() {
+		selectTab(.general)
+	}
+
 	func beginRecordingShortcut(for commandID: String) {
 		guard let descriptor = preferences.shortcutDescriptors(spaces: spaces).first(where: { $0.id == commandID }),
 		      descriptor.isCustomizable else {

@@ -147,6 +147,71 @@ private struct GeneralSettingsPane: View {
 				}
 
 				SettingsCard(isDark: isDark) {
+					HStack {
+						Text("Search engine")
+							.font(.system(size: 13))
+							.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
+						Spacer(minLength: 12)
+						Picker(
+							"",
+							selection: Binding(
+								get: { viewModel.preferences.searchEnginePreset },
+								set: { viewModel.preferences.searchEnginePreset = $0 }
+							)
+						) {
+							ForEach(SearchEnginePreset.allCases) { preset in
+								Text(preset.displayName).tag(preset)
+							}
+						}
+						.labelsHidden()
+						.pickerStyle(.menu)
+						.fixedSize()
+					}
+					.padding(.horizontal, 14)
+					.padding(.vertical, 9)
+
+					if viewModel.preferences.searchEnginePreset == .custom {
+						let trimmedCustomURL = viewModel.preferences.customSearchEngineURL
+							.trimmingCharacters(in: .whitespacesAndNewlines)
+						let showValidationWarning = !trimmedCustomURL.isEmpty
+							&& !viewModel.preferences.isCustomSearchEngineURLValid
+
+						SettingsRowDivider(isDark: isDark)
+
+						VStack(alignment: .leading, spacing: 6) {
+							HStack(spacing: 10) {
+								Text("Custom URL")
+									.font(.system(size: 12.5))
+									.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
+								TextField(
+									"https://example.com/search?q=%s",
+									text: Binding(
+										get: { viewModel.preferences.customSearchEngineURL },
+										set: { viewModel.preferences.customSearchEngineURL = $0 }
+									)
+								)
+								.textFieldStyle(.roundedBorder)
+								.font(.system(size: 12))
+							}
+
+							Text(
+								showValidationWarning
+									? "Enter an http:// or https:// URL containing %s for the search query."
+									: "Use %s where the search query should appear."
+							)
+							.font(.system(size: 11))
+							.foregroundColor(
+								showValidationWarning
+									? Color.orange
+									: SettingsSurfacePalette.secondaryText(isDark: isDark)
+							)
+						}
+						.padding(.horizontal, 14)
+						.padding(.vertical, 10)
+					}
+				}
+
+				SettingsCard(isDark: isDark) {
 					HStack(spacing: 12) {
 						VStack(alignment: .leading, spacing: 2) {
 							Text("Default browser")
@@ -388,8 +453,13 @@ private struct ProfilesSettingsPane: View {
 						if index > 0 {
 							SettingsRowDivider(isDark: isDark)
 						}
-						SettingsLinkRow(destination: destination, isDark: isDark, disabled: !canOpenSettings) {
-							viewModel.openInternalURL(destination, profileID: profile.id)
+						let isBuiltInSearch = destination == .searchEngines
+						SettingsLinkRow(destination: destination, isDark: isDark, disabled: !isBuiltInSearch && !canOpenSettings) {
+							if isBuiltInSearch {
+								viewModel.openSearchSettings()
+							} else {
+								viewModel.openInternalURL(destination, profileID: profile.id)
+							}
 						}
 					}
 				}

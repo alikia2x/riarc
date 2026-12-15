@@ -14,6 +14,7 @@ enum SettingsAndMenuTests {
 		testFinalHardeningAndPolishFixes()
 		testArcModalsMenusAndFaviconReset()
 		testShortcutsDetailKeycapsPriorityAndGeneralSettingsRouting()
+		testSearchEngineSettingsAndEndToEndOmnibarRouting()
 	}
 
 	private static func makeIsolatedDefaults() -> (UserDefaults, String) {
@@ -1745,8 +1746,8 @@ enum SettingsAndMenuTests {
 			let coordinator = BrowserSessionCoordinator(
 				api: ptr,
 				store: store,
-				preferences: reloaded,
 				showWindow: false,
+				preferences: reloaded,
 				now: { virtualNow }
 			)
 			defer { coordinator.stop() }
@@ -1794,5 +1795,203 @@ enum SettingsAndMenuTests {
 			menuController.openGeneralSettings(autoArchiveItem)
 			precondition(mockMenuDelegate.openedSettingsTabs.last == .general)
 		}
+	}
+
+	// MARK: - 11. Search Engine Settings & End-to-End Omnibar Routing
+
+	private enum SearchRoutingMockSDK {
+		static var createdURLs: [String] = []
+		static var navigatedURLs: [String] = []
+		static var omnibarAcceptedCount = 0
+		static var nextHandle: ri_handle = 500
+	}
+
+	static func testSearchEngineSettingsAndEndToEndOmnibarRouting() {
+		let (defaults, suiteName) = makeIsolatedDefaults()
+		defer { defaults.removePersistentDomain(forName: suiteName) }
+
+		let prefs = BrowserPreferences(userDefaults: defaults)
+		precondition(prefs.searchEnginePreset == .google)
+		precondition(!prefs.usesCustomSearchURLRouting)
+		precondition(prefs.searchURL(for: "swift appkit") == "https://www.google.com/search?q=swift%20appkit")
+
+		// Preset selection & persistence.
+		prefs.searchEnginePreset = .duckDuckGo
+		precondition(prefs.usesCustomSearchURLRouting)
+		precondition(prefs.searchURL(for: "a&b=c +d") == "https://duckduckgo.com/?q=a%26b%3Dc%20%2Bd")
+		precondition(
+			BrowserSessionCoordinator.fallbackNavigationURL(for: "riarc browser", preferences: prefs)
+				== "https://duckduckgo.com/?q=riarc%20browser"
+		)
+		// Direct URLs still navigate directly rather than searching.
+		precondition(
+			BrowserSessionCoordinator.fallbackNavigationURL(for: "example.com/docs", preferences: prefs)
+				== "https://example.com/docs"
+		)
+
+		// Custom URL validation & fallback safety.
+		precondition(BrowserPreferences.isValidCustomSearchEngineURL("https://search.example.org/find?q=%s"))
+		precondition(!BrowserPreferences.isValidCustomSearchEngineURL("https://search.example.org/find?q=missing"))
+		precondition(!BrowserPreferences.isValidCustomSearchEngineURL("javascript:alert(%s)"))
+		precondition(!BrowserPreferences.isValidCustomSearchEngineURL("https:///%s"))
+
+		prefs.searchEnginePreset = .custom
+		prefs.customSearchEngineURL = "not-a-valid-template"
+		precondition(!prefs.isCustomSearchEngineURLValid)
+		precondition(!prefs.usesCustomSearchURLRouting)
+		precondition(prefs.activeSearchEngineTemplate == SearchEnginePreset.google.urlTemplate)
+
+		prefs.customSearchEngineURL = "https://kagi.example/search?q=%s&lang=en"
+		precondition(prefs.isCustomSearchEngineURLValid)
+		precondition(prefs.usesCustomSearchURLRouting)
+		precondition(prefs.activeSearchEngineDisplayName == "kagi.example")
+		precondition(prefs.searchURL(for: "arc tabs") == "https://kagi.example/search?q=arc%20tabs&lang=en")
+
+		let reloaded = BrowserPreferences(userDefaults: defaults)
+		precondition(reloaded.searchEnginePreset == .custom)
+		precondition(reloaded.customSearchEngineURL == "https://kagi.example/search?q=%s&lang=en")
+
+		// SettingsViewModel.openSearchSettings routes to General tab.
+		let settingsVM = SettingsViewModel(preferences: reloaded)
+		settingsVM.selectTab(.profiles)
+		settingsVM.openSearchSettings()
+		precondition(settingsVM.selectedTab == .general)
+
+		// End-to-end Command Bar live omnibar search candidate + fallback search routing.
+		SearchRoutingMockSDK.createdURLs = []
+		SearchRoutingMockSDK.navigatedURLs = []
+		SearchRoutingMockSDK.omnibarAcceptedCount = 0
+		SearchRoutingMockSDK.nextHandle = 500
+
+		var api = makeMinimalSDKAPI()
+		api.tab_create = { _, urlPtr, outHandle in
+			SearchRoutingMockSDK.createdURLs.append(urlPtr.map { String(cString: $0) } ?? "")
+			SearchRoutingMockSDK.nextHandle += 1
+			outHandle?.pointee = SearchRoutingMockSDK.nextHandle
+			return RI_OK
+		}
+		api.tab_navigate = { _, urlPtr in
+			SearchRoutingMockSDK.navigatedURLs.append(urlPtr.map { String(cString: $0) } ?? "")
+			return RI_OK
+		}
+		api.omnibar_open = { _, _, _, outHandle in
+			outHandle?.pointee = 900
+			return RI_OK
+		}
+		api.omnibar_query = { _, _, _, _, _ in RI_OK }
+		api.omnibar_accept = { _, _, _, _, outHandle in
+			SearchRoutingMockSDK.omnibarAcceptedCount += 1
+			outHandle?.pointee = 999
+			return RI_OK
+		}
+		api.omnibar_cancel = { _ in RI_OK }
+		api.omnibar_close = { _ in RI_OK }
+
+		let store = try! WorkspaceStore.inMemory()
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Home", sortOrder: 0)
+		try! store.applyImport(profiles: [profile], spaces: [space], items: [], setActiveSpaceID: space.id)
+
+		withUnsafePointer(to: &api) { ptr in
+			let coordinator = BrowserSessionCoordinator(
+				api: ptr,
+				store: store,
+				showWindow: false,
+				preferences: reloaded
+			)
+			defer { coordinator.stop() }
+			var readyEvent = ri_event()
+			readyEvent.struct_size = UInt32(MemoryLayout<ri_event>.size)
+			readyEvent.type = RI_PROFILE_READY
+			readyEvent.profile = 1
+			coordinator.handleProfileReady(readyEvent)
+
+			// 1. Live omnibar search candidate routes to configured custom search engine instead of Chromium Google default.
+			coordinator.perform(.newTab)
+			coordinator.commandBarChanged("riarc shortcuts", cursorUTF8: 15)
+			"https://www.google.com/search?q=riarc+shortcuts".withCString { cURL in
+				"riarc shortcuts".withCString { cContents in
+					"Google Search".withCString { cDesc in
+						"riarc shortcuts".withCString { cFill in
+							var candidate = ri_omnibar_candidate()
+							candidate.candidate_id = 42
+							candidate.url = cURL
+							candidate.contents = cContents
+							candidate.description = cDesc
+							candidate.fill_into_edit = cFill
+							candidate.is_default = 1
+							candidate.is_search = 1
+							candidate.category = RI_OMNIBAR_CATEGORY_SEARCH
+							withUnsafePointer(to: &candidate) { candPtr in
+								var snap = ri_omnibar_snapshot()
+								snap.session = 900
+								snap.request_id = coordinator.queryID
+								snap.generation = 1
+								snap.candidates = candPtr
+								snap.count = 1
+								snap.done = 1
+								snap.struct_size = UInt32(MemoryLayout<ri_omnibar_snapshot>.size)
+								snap.candidate_struct_size = UInt32(MemoryLayout<ri_omnibar_candidate>.size)
+								coordinator.receiveCompletion(snap)
+							}
+						}
+					}
+				}
+			}
+
+			coordinator.commandBarSubmit("riarc shortcuts", newTab: true)
+			precondition(
+				SearchRoutingMockSDK.omnibarAcceptedCount == 0,
+				"non-Google search engine must bypass Chromium's hardcoded Google omnibar_accept"
+			)
+			precondition(
+				SearchRoutingMockSDK.createdURLs.last == "https://kagi.example/search?q=riarc%20shortcuts&lang=en",
+				"Command Bar search must open configured custom search URL; got \(SearchRoutingMockSDK.createdURLs)"
+			)
+
+			// 2. Switching to Brave Search routes subsequent current-tab searches through Brave.
+			reloaded.searchEnginePreset = .brave
+			coordinator.perform(.editLocation)
+			coordinator.commandBarChanged("macos swiftui", cursorUTF8: 13)
+			"https://www.google.com/search?q=macos+swiftui".withCString { cURL in
+				"macos swiftui".withCString { cContents in
+					"Google Search".withCString { cDesc in
+						"macos swiftui".withCString { cFill in
+							var candidate = ri_omnibar_candidate()
+							candidate.candidate_id = 43
+							candidate.url = cURL
+							candidate.contents = cContents
+							candidate.description = cDesc
+							candidate.fill_into_edit = cFill
+							candidate.is_default = 1
+							candidate.is_search = 1
+							candidate.category = RI_OMNIBAR_CATEGORY_SEARCH
+							withUnsafePointer(to: &candidate) { candPtr in
+								var snap = ri_omnibar_snapshot()
+								snap.session = 900
+								snap.request_id = coordinator.queryID
+								snap.generation = 2
+								snap.candidates = candPtr
+								snap.count = 1
+								snap.done = 1
+								snap.struct_size = UInt32(MemoryLayout<ri_omnibar_snapshot>.size)
+								snap.candidate_struct_size = UInt32(MemoryLayout<ri_omnibar_candidate>.size)
+								coordinator.receiveCompletion(snap)
+							}
+						}
+					}
+				}
+			}
+			coordinator.commandBarSubmit("macos swiftui", newTab: false)
+			precondition(
+				SearchRoutingMockSDK.navigatedURLs.last == "https://search.brave.com/search?q=macos%20swiftui",
+				"current-tab search must navigate active tab to configured Brave Search URL"
+			)
+		}
+
+		// Reset restores Google default.
+		reloaded.resetAllPreferences()
+		precondition(reloaded.searchEnginePreset == .google)
+		precondition(reloaded.customSearchEngineURL.isEmpty)
 	}
 }

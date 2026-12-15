@@ -175,7 +175,9 @@ extension BrowserSessionCoordinator {
 		} else if !selectionText.isEmpty {
 			if menu.numberOfItems > 0 { menu.addItem(NSMenuItem.separator()) }
 			if canSearchWeb && !shortSelection.isEmpty {
-				let engine = providerName.isEmpty ? "Web" : providerName
+				let engine = preferences.usesCustomSearchURLRouting
+					? preferences.activeSearchEngineDisplayName
+					: (providerName.isEmpty ? "Web" : providerName)
 				addItem(title: "Search \(engine) for “\(shortSelection)”", action: RI_CONTEXT_ACTION_SEARCH_WEB)
 			}
 			addItem(title: "Copy", action: RI_CONTEXT_ACTION_COPY, enabled: true)
@@ -399,6 +401,35 @@ extension BrowserSessionCoordinator {
 		selectionText: String = "",
 		openInPeek: Bool = false
 	) {
+		if action == RI_CONTEXT_ACTION_SEARCH_WEB,
+		   preferences.usesCustomSearchURLRouting,
+		   let searchURL = preferences.searchURL(for: selectionText) {
+			dismissContextMenuRequest(tabHandle, requestID: requestID)
+			let sourceItem = state.item(forHandle: tabHandle)
+			let profileID = sourceItem?.profileID
+				?? (tabHandle == state.activePeekTabHandle ? state.activePeek?.profileID : nil)
+				?? state.activeSpace?.profileID
+			if let profileID,
+			   state.isProfileReady(profileID),
+			   let profileHandle = state.profileHandles[profileID] {
+				var outTab: ri_handle = 0
+				let status = searchURL.withCString { api.pointee.tab_create?(profileHandle, $0, &outTab) ?? RI_FAILED }
+				report(status, operation: "search selected text in new tab")
+				if status == RI_OK, outTab != 0 {
+					insertTodayTab(
+						handle: outTab,
+						profileID: profileID,
+						sourceItem: sourceItem,
+						url: searchURL,
+						title: Self.truncatedSelectionTitle(selectionText),
+						insertAtTopByDefault: false,
+						inBackground: false
+					)
+				}
+			}
+			return
+		}
+
 		var outTab: ri_handle = 0
 		let status: ri_status
 		if hasAPIField(\.tab_context_menu_execute), let execute = api.pointee.tab_context_menu_execute {
