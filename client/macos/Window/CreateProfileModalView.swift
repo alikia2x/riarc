@@ -9,6 +9,7 @@ struct CreateProfileModalView: View {
 	let onCancel: () -> Void
 
 	@Environment(\.colorScheme) private var colorScheme
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var profileName: String
 
 	init(
@@ -101,6 +102,7 @@ struct CreateProfileModalView: View {
 					Text("A Profile with this name already exists.")
 						.font(.system(size: 11, weight: .medium))
 						.foregroundColor(Color.red.opacity(0.92))
+						.transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .top)))
 				}
 
 				HStack(spacing: 5) {
@@ -113,6 +115,7 @@ struct CreateProfileModalView: View {
 				}
 				.padding(.top, 2)
 			}
+			.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: isDuplicate)
 
 			HStack(spacing: 8) {
 				Spacer(minLength: 0)
@@ -240,9 +243,9 @@ enum CreateProfileModalPresenter {
 		}
 	}
 
-	static func dismiss(in window: NSWindow) {
+	static func dismiss(in window: NSWindow, animated: Bool = true) {
 		if ArcModalPresenter.activeModalID(in: window) == .createProfile {
-			ArcModalPresenter.dismiss(in: window)
+			ArcModalPresenter.dismiss(in: window, animated: animated)
 		}
 	}
 

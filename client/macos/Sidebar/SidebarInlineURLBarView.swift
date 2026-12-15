@@ -158,14 +158,69 @@ final class SidebarInlineURLBarView: NSView {
 		anchorRect: NSRect? = nil,
 		newTab: Bool = false
 	) {
+		let wasHidden = isHidden
 		self.anchorRect = anchorRect
 		isHidden = false
 		model.show(newTab: newTab, text: value, favicon: favicon, theme: theme)
 		syncListHeight()
 		needsLayout = true
 		layoutSubtreeIfNeeded()
+		if wasHidden {
+			animateEntrance()
+		}
 		focusInput(initialValue: value)
 		delegate?.commandBarChanged(value, cursorUTF8: value.utf8.count)
+	}
+
+	private func animateEntrance() {
+		guard let panelLayer = panel.layer else { return }
+		guard ArcMotion.shouldAnimate(window: window) else {
+			resetPanelLayer()
+			return
+		}
+		let startTransform = ArcMotion.anchoredTransform(
+			bounds: panel.bounds,
+			currentAnchor: panelLayer.anchorPoint,
+			visualAnchor: .topLeading,
+			scale: 0.985,
+			visualOffset: CGSize(width: 0, height: -4),
+			isGeometryFlipped: panelLayer.isGeometryFlipped
+		)
+		CATransaction.begin()
+		panelLayer.removeAnimation(forKey: "inlineURLTransform")
+		panelLayer.removeAnimation(forKey: "inlineURLOpacity")
+		panelLayer.transform = CATransform3DIdentity
+		panelLayer.opacity = 1.0
+		panelLayer.add(
+			ArcMotion.springAnimation(
+				keyPath: "transform",
+				spec: ArcMotion.commandBarPopIn,
+				fromValue: NSValue(caTransform3D: startTransform),
+				toValue: NSValue(caTransform3D: CATransform3DIdentity)
+			),
+			forKey: "inlineURLTransform"
+		)
+		panelLayer.add(
+			ArcMotion.basicAnimation(
+				keyPath: "opacity",
+				duration: 0.10,
+				fromValue: Float(0.0),
+				toValue: Float(1.0),
+				timingFunction: ArcMotion.fadeInTimingFunction
+			),
+			forKey: "inlineURLOpacity"
+		)
+		CATransaction.commit()
+	}
+
+	private func resetPanelLayer() {
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		panel.layer?.removeAnimation(forKey: "inlineURLTransform")
+		panel.layer?.removeAnimation(forKey: "inlineURLOpacity")
+		panel.layer?.transform = CATransform3DIdentity
+		panel.layer?.opacity = 1.0
+		CATransaction.commit()
 	}
 
 	private func focusInput(initialValue: String) {
@@ -202,11 +257,13 @@ final class SidebarInlineURLBarView: NSView {
 	}
 
 	func dismiss() {
+		resetPanelLayer()
 		isHidden = true
 		delegate?.commandBarDismiss()
 	}
 
 	func hideSilently() {
+		resetPanelLayer()
 		isHidden = true
 		model.reset()
 	}

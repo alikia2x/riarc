@@ -1,11 +1,19 @@
 import AppKit
 
+enum ToastAnimationPhase: Equatable {
+    case hidden
+    case presenting
+    case visible
+    case dismissing
+}
+
 final class PassThroughToastContainerView: NSView {
     weak var interactiveButton: NSView?
     var extraInteractiveButtons: [NSView] = []
+    var isInteractive = true
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard !isHidden else { return nil }
+        guard !isHidden, isInteractive else { return nil }
         let localPoint = convert(point, from: superview)
         let candidates: [NSView] = (interactiveButton.map { [$0] } ?? []) + extraInteractiveButtons
         for button in candidates where !button.isHidden && button.frame.contains(localPoint) {
@@ -16,9 +24,15 @@ final class PassThroughToastContainerView: NSView {
 }
 
 final class ToastShareButton: NSButton {
+    static let cornerRadius: CGFloat = 8.5
+
+    private let bevelFillLayer = CAGradientLayer()
+    private let topRimLayer = CALayer()
     private var trackingArea: NSTrackingArea?
+    private(set) var usesDarkAppearance = true
+    private var isPressed = false
     private var isHovered = false {
-        didSet { updateFill() }
+        didSet { updateAppearanceLayers() }
     }
 
     init(
@@ -29,24 +43,64 @@ final class ToastShareButton: NSButton {
     ) {
         super.init(frame: frameRect)
         wantsLayer = true
+        if #available(macOS 14.0, *) {
+            clipsToBounds = false
+        }
+        layer?.masksToBounds = false
+        layer?.cornerRadius = Self.cornerRadius
+        layer?.cornerCurve = .continuous
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOffset = CGSize(width: 0, height: -1.0)
+
+        bevelFillLayer.cornerRadius = Self.cornerRadius
+        bevelFillLayer.cornerCurve = .continuous
+        bevelFillLayer.masksToBounds = true
+        bevelFillLayer.borderWidth = 0.75
+        bevelFillLayer.startPoint = CGPoint(x: 0.5, y: 1.0)
+        bevelFillLayer.endPoint = CGPoint(x: 0.5, y: 0.0)
+        layer?.insertSublayer(bevelFillLayer, at: 0)
+
+        topRimLayer.cornerRadius = Self.cornerRadius - 0.75
+        topRimLayer.cornerCurve = .continuous
+        topRimLayer.borderWidth = 0.75
+        topRimLayer.backgroundColor = NSColor.clear.cgColor
+        bevelFillLayer.addSublayer(topRimLayer)
+
         isBordered = false
         title = ""
         focusRingType = .none
         imagePosition = .imageOnly
         imageScaling = .scaleNone
         if let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: accessibilityLabelText) {
-            let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
+            let config = NSImage.SymbolConfiguration(pointSize: 14.5, weight: .semibold)
             image = symbol.withSymbolConfiguration(config) ?? symbol
         }
-        contentTintColor = NSColor.white.withAlphaComponent(0.94)
-        layer?.cornerRadius = 7
-        layer?.cornerCurve = .continuous
         toolTip = tooltipText
         setAccessibilityLabel(accessibilityLabelText)
-        updateFill()
+        applyAppearance(isDark: true)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func applyAppearance(isDark: Bool) {
+        usesDarkAppearance = isDark
+        updateAppearanceLayers()
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bevelFillLayer.frame = bounds
+        topRimLayer.frame = bounds.insetBy(dx: 0.75, dy: 0.75)
+        layer?.shadowPath = CGPath(
+            roundedRect: bounds,
+            cornerWidth: Self.cornerRadius,
+            cornerHeight: Self.cornerRadius,
+            transform: nil
+        )
+        CATransaction.commit()
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -73,19 +127,71 @@ final class ToastShareButton: NSButton {
 
     override func highlight(_ flag: Bool) {
         super.highlight(flag)
-        updateFill(pressed: flag)
+        isPressed = flag
+        updateAppearanceLayers()
     }
 
-    private func updateFill(pressed: Bool = false) {
-        let alpha: CGFloat
-        if pressed {
-            alpha = 0.30
-        } else if isHovered {
-            alpha = 0.24
+    private func updateAppearanceLayers() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if usesDarkAppearance {
+            contentTintColor = NSColor.white.withAlphaComponent(0.96)
+            let colors: [CGColor]
+            if isPressed {
+                colors = [
+                    NSColor(white: 0.25, alpha: 0.92).cgColor,
+                    NSColor(white: 0.29, alpha: 0.90).cgColor,
+                    NSColor(white: 0.32, alpha: 0.90).cgColor
+                ]
+            } else if isHovered {
+                colors = [
+                    NSColor(white: 0.50, alpha: 0.92).cgColor,
+                    NSColor(white: 0.40, alpha: 0.90).cgColor,
+                    NSColor(white: 0.35, alpha: 0.88).cgColor
+                ]
+            } else {
+                colors = [
+                    NSColor(white: 0.44, alpha: 0.88).cgColor,
+                    NSColor(white: 0.35, alpha: 0.85).cgColor,
+                    NSColor(white: 0.30, alpha: 0.84).cgColor
+                ]
+            }
+            bevelFillLayer.colors = colors
+            bevelFillLayer.locations = [0.0, 0.24, 1.0]
+            bevelFillLayer.borderColor = NSColor.white.withAlphaComponent(isHovered ? 0.32 : 0.24).cgColor
+            topRimLayer.borderColor = NSColor.white.withAlphaComponent(isPressed ? 0.06 : 0.14).cgColor
+            layer?.shadowOpacity = isPressed ? 0.16 : 0.34
+            layer?.shadowRadius = isPressed ? 1.0 : 2.4
         } else {
-            alpha = 0.14
+            contentTintColor = NSColor(white: 0.05, alpha: 0.92)
+            let colors: [CGColor]
+            if isPressed {
+                colors = [
+                    NSColor(white: 0.83, alpha: 0.96).cgColor,
+                    NSColor(white: 0.87, alpha: 0.95).cgColor,
+                    NSColor(white: 0.89, alpha: 0.95).cgColor
+                ]
+            } else if isHovered {
+                colors = [
+                    NSColor(white: 0.99, alpha: 0.98).cgColor,
+                    NSColor(white: 0.95, alpha: 0.97).cgColor,
+                    NSColor(white: 0.91, alpha: 0.96).cgColor
+                ]
+            } else {
+                colors = [
+                    NSColor(white: 0.965, alpha: 0.96).cgColor,
+                    NSColor(white: 0.92, alpha: 0.95).cgColor,
+                    NSColor(white: 0.875, alpha: 0.94).cgColor
+                ]
+            }
+            bevelFillLayer.colors = colors
+            bevelFillLayer.locations = [0.0, 0.35, 1.0]
+            bevelFillLayer.borderColor = NSColor.black.withAlphaComponent(isHovered ? 0.22 : 0.16).cgColor
+            topRimLayer.borderColor = NSColor.white.withAlphaComponent(isPressed ? 0.15 : 0.55).cgColor
+            layer?.shadowOpacity = isPressed ? 0.06 : 0.14
+            layer?.shadowRadius = isPressed ? 1.0 : 2.0
         }
-        layer?.backgroundColor = NSColor.white.withAlphaComponent(alpha).cgColor
+        CATransaction.commit()
     }
 }
 
@@ -136,6 +242,9 @@ final class ArcLayoutContainerView: NSView {
     let permissionPopoverController = StagePermissionPopoverController()
     var commandBarTargetPaneItemID: UUID?
     let toastContainer = PassThroughToastContainerView()
+    let toastVisualEffectView = NSVisualEffectView()
+    private let toastSurfaceOverlayView = NSView()
+    private let toastInnerRimLayer = CALayer()
     let toastShareButton = ToastShareButton(frame: .zero)
     let toastSaveButton = ToastShareButton(
         frame: .zero,
@@ -150,12 +259,18 @@ final class ArcLayoutContainerView: NSView {
     private var activeSharePicker: NSSharingServicePicker?
     var onPresentToastSharePicker: ((URL, NSView) -> Bool)?
     private var activeToastSaveAction: (() -> Void)?
+    private(set) var toastAnimationPhase: ToastAnimationPhase = .hidden
+    private var toastAnimationToken: UInt64 = 0
+    private var toastCurrentCornerRadius: CGFloat = 14
     private(set) var isBezelProgressActive = false
     private(set) var bezelProgressFraction: CGFloat = 0
     private(set) var activeToastMessage: String?
     private(set) var activeToastShareURL: URL?
     private(set) var isSharingToastURL = false
     var isToastVisible: Bool { !toastContainer.isHidden && activeToastMessage != nil }
+    var isToastDarkStyle: Bool {
+        BrowserAppearance.usesLightBezelInk(for: activeTheme, effectiveAppearance: effectiveAppearance)
+    }
     var hasToastSaveAction: Bool { activeToastSaveAction != nil }
     var isToastAutoDismissTimerActive: Bool { toastTimer?.isValid == true }
     private(set) var activeTheme: SpaceTheme = .default
@@ -564,22 +679,61 @@ final class ArcLayoutContainerView: NSView {
         commandBar.setTargetHorizontalBounds(paneFrame)
     }
 
+    private static let toastActionMaskImage = makeToastMaskImage(cornerRadius: 14)
+    private static let toastCompactMaskImage = makeToastMaskImage(cornerRadius: 12)
+
+    private static func makeToastMaskImage(cornerRadius: CGFloat) -> NSImage {
+        let side = cornerRadius * 2 + 4
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius).fill()
+            return true
+        }
+        let cap = cornerRadius + 1
+        image.capInsets = NSEdgeInsets(top: cap, left: cap, bottom: cap, right: cap)
+        image.resizingMode = .stretch
+        return image
+    }
+
     private func configureToastView() {
         toastContainer.wantsLayer = true
+        if #available(macOS 14.0, *) {
+            toastContainer.clipsToBounds = false
+        }
         toastContainer.isHidden = true
-        toastContainer.layer?.cornerRadius = 12
-        toastContainer.layer?.cornerCurve = .continuous
-        toastContainer.layer?.borderWidth = 0.75
+        toastContainer.isInteractive = false
+        toastContainer.layer?.masksToBounds = false
+        toastContainer.layer?.backgroundColor = NSColor.clear.cgColor
         toastContainer.layer?.shadowColor = NSColor.black.cgColor
-        toastContainer.layer?.shadowRadius = 14
-        toastContainer.layer?.shadowOffset = CGSize(width: 0, height: -4)
+        toastContainer.layer?.shadowRadius = 18
+        toastContainer.layer?.shadowOffset = CGSize(width: 0, height: -5)
+
+        toastVisualEffectView.material = .hudWindow
+        toastVisualEffectView.blendingMode = .withinWindow
+        toastVisualEffectView.state = .active
+        toastVisualEffectView.wantsLayer = true
+        toastVisualEffectView.layer?.cornerRadius = toastCurrentCornerRadius
+        toastVisualEffectView.layer?.cornerCurve = .continuous
+        toastVisualEffectView.layer?.masksToBounds = true
+        toastVisualEffectView.maskImage = Self.toastActionMaskImage
+
+        toastSurfaceOverlayView.wantsLayer = true
+        toastSurfaceOverlayView.layer?.cornerRadius = toastCurrentCornerRadius
+        toastSurfaceOverlayView.layer?.cornerCurve = .continuous
+        toastSurfaceOverlayView.layer?.masksToBounds = true
+        toastSurfaceOverlayView.layer?.borderWidth = 0.75
+
+        toastInnerRimLayer.cornerRadius = toastCurrentCornerRadius - 0.75
+        toastInnerRimLayer.cornerCurve = .continuous
+        toastInnerRimLayer.borderWidth = 0.75
+        toastInnerRimLayer.backgroundColor = NSColor.clear.cgColor
+        toastSurfaceOverlayView.layer?.addSublayer(toastInnerRimLayer)
 
         if let symbol = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil) {
             toastIcon.image = symbol
-            toastIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold)
-            toastIcon.contentTintColor = NSColor.white.withAlphaComponent(0.90)
+            toastIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)
         }
-        toastLabel.font = NSFont.systemFont(ofSize: 13.5, weight: .medium)
+        toastLabel.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
         toastLabel.lineBreakMode = .byTruncatingTail
         toastShareButton.isHidden = true
         toastShareButton.target = self
@@ -589,10 +743,13 @@ final class ArcLayoutContainerView: NSView {
         toastSaveButton.action = #selector(handleToastSaveButtonClicked)
         toastContainer.interactiveButton = toastShareButton
         toastContainer.extraInteractiveButtons = [toastSaveButton]
+        toastContainer.addSubview(toastVisualEffectView)
+        toastContainer.addSubview(toastSurfaceOverlayView)
         toastContainer.addSubview(toastIcon)
         toastContainer.addSubview(toastLabel)
         toastContainer.addSubview(toastSaveButton)
         toastContainer.addSubview(toastShareButton)
+        updateToastAppearance()
     }
 
     func showToast(
@@ -601,10 +758,14 @@ final class ArcLayoutContainerView: NSView {
         shareURL: URL? = nil,
         onSave: (() -> Void)? = nil
     ) {
+        let wasVisible = isToastVisible && toastAnimationPhase != .dismissing
         toastTimer?.invalidate()
         toastTimer = nil
         activeSharePicker = nil
         isSharingToastURL = false
+        toastAnimationToken &+= 1
+        let expectedToken = toastAnimationToken
+
         activeToastMessage = message
         activeToastShareURL = shareURL
         activeToastSaveAction = onSave
@@ -616,15 +777,18 @@ final class ArcLayoutContainerView: NSView {
         toastIcon.isHidden = showsActionButtons
         toastShareButton.isHidden = !showsShareButton
         toastSaveButton.isHidden = !showsSaveButton
+        toastContainer.isInteractive = true
         toastContainer.isHidden = false
+        toastAnimationPhase = .visible
         updateToastAppearance()
         layoutToastView()
+        animateToastEntrance(isReplacement: wasVisible, token: expectedToken)
         if duration > 0 {
             scheduleToastAutoDismiss(duration: duration)
         }
     }
 
-    func dismissToast() {
+    func dismissToast(animated: Bool = true) {
         toastTimer?.invalidate()
         toastTimer = nil
         activeSharePicker = nil
@@ -632,9 +796,130 @@ final class ArcLayoutContainerView: NSView {
         activeToastMessage = nil
         activeToastShareURL = nil
         activeToastSaveAction = nil
+        toastContainer.isInteractive = false
+        toastAnimationToken &+= 1
+        let expectedToken = toastAnimationToken
+
+        guard animated,
+              !toastContainer.isHidden,
+              ArcMotion.shouldAnimate(window: window),
+              let layer = toastContainer.layer else {
+            finishToastDismissImmediately()
+            return
+        }
+
+        toastAnimationPhase = .dismissing
+        let endTransform = ArcMotion.anchoredTransform(
+            bounds: toastContainer.bounds,
+            currentAnchor: layer.anchorPoint,
+            visualAnchor: .topCenter,
+            scale: 0.88,
+            visualOffset: CGSize(width: 0, height: -8),
+            isGeometryFlipped: layer.isGeometryFlipped
+        )
+        let currentTransform = layer.presentation()?.transform ?? layer.transform
+        let currentOpacity = layer.presentation()?.opacity ?? layer.opacity
+
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            guard let self, self.toastAnimationToken == expectedToken else { return }
+            self.finishToastDismissImmediately()
+        }
+        let transformAnim = ArcMotion.basicAnimation(
+            keyPath: "transform",
+            duration: 0.16,
+            fromValue: NSValue(caTransform3D: currentTransform),
+            toValue: NSValue(caTransform3D: endTransform),
+            timingFunction: ArcMotion.dismissTimingFunction
+        )
+        let opacityAnim = ArcMotion.basicAnimation(
+            keyPath: "opacity",
+            duration: 0.14,
+            fromValue: currentOpacity,
+            toValue: Float(0.0),
+            timingFunction: ArcMotion.dismissTimingFunction
+        )
+        layer.removeAnimation(forKey: "toastTransform")
+        layer.removeAnimation(forKey: "toastOpacity")
+        layer.transform = endTransform
+        layer.opacity = 0.0
+        layer.add(transformAnim, forKey: "toastTransform")
+        layer.add(opacityAnim, forKey: "toastOpacity")
+        CATransaction.commit()
+    }
+
+    private func animateToastEntrance(isReplacement: Bool, token expectedToken: UInt64) {
+        guard let layer = toastContainer.layer else {
+            toastAnimationPhase = .visible
+            return
+        }
+        guard ArcMotion.shouldAnimate(window: window) else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.removeAnimation(forKey: "toastTransform")
+            layer.removeAnimation(forKey: "toastOpacity")
+            layer.transform = CATransform3DIdentity
+            layer.opacity = 1.0
+            CATransaction.commit()
+            toastAnimationPhase = .visible
+            return
+        }
+
+        toastAnimationPhase = .presenting
+        let startTransform = ArcMotion.anchoredTransform(
+            bounds: toastContainer.bounds,
+            currentAnchor: layer.anchorPoint,
+            visualAnchor: .topCenter,
+            scale: isReplacement ? 0.94 : 0.86,
+            visualOffset: CGSize(width: 0, height: isReplacement ? -4 : -10),
+            isGeometryFlipped: layer.isGeometryFlipped
+        )
+        let spec = isReplacement ? ArcMotion.toastPulse : ArcMotion.toastPopIn
+
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            guard let self, self.toastAnimationToken == expectedToken else { return }
+            self.toastAnimationPhase = .visible
+        }
+        layer.removeAnimation(forKey: "toastTransform")
+        layer.removeAnimation(forKey: "toastOpacity")
+        layer.transform = CATransform3DIdentity
+        layer.opacity = 1.0
+
+        let spring = ArcMotion.springAnimation(
+            keyPath: "transform",
+            spec: spec,
+            fromValue: NSValue(caTransform3D: startTransform),
+            toValue: NSValue(caTransform3D: CATransform3DIdentity)
+        )
+        layer.add(spring, forKey: "toastTransform")
+
+        if !isReplacement {
+            let fade = ArcMotion.basicAnimation(
+                keyPath: "opacity",
+                duration: 0.14,
+                fromValue: Float(0.0),
+                toValue: Float(1.0),
+                timingFunction: ArcMotion.fadeInTimingFunction
+            )
+            layer.add(fade, forKey: "toastOpacity")
+        }
+        CATransaction.commit()
+    }
+
+    private func finishToastDismissImmediately() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        toastContainer.layer?.removeAnimation(forKey: "toastTransform")
+        toastContainer.layer?.removeAnimation(forKey: "toastOpacity")
+        toastContainer.layer?.transform = CATransform3DIdentity
+        toastContainer.layer?.opacity = 1.0
+        CATransaction.commit()
         toastShareButton.isHidden = true
         toastSaveButton.isHidden = true
+        toastContainer.isInteractive = false
         toastContainer.isHidden = true
+        toastAnimationPhase = .hidden
     }
 
     private func scheduleToastAutoDismiss(duration: TimeInterval) {
@@ -648,13 +933,13 @@ final class ArcLayoutContainerView: NSView {
     }
 
     @objc func handleToastSaveButtonClicked() {
-        guard let action = activeToastSaveAction, !toastContainer.isHidden else { return }
+        guard let action = activeToastSaveAction, isToastVisible else { return }
         dismissToast()
         action()
     }
 
     @objc func handleToastShareButtonClicked() {
-        guard let url = activeToastShareURL, !toastContainer.isHidden else { return }
+        guard let url = activeToastShareURL, isToastVisible else { return }
         toastTimer?.invalidate()
         toastTimer = nil
         isSharingToastURL = true
@@ -678,35 +963,77 @@ final class ArcLayoutContainerView: NSView {
     }
 
     private func updateToastAppearance() {
-        toastContainer.layer?.backgroundColor = NSColor(srgbRed: 0.175, green: 0.18, blue: 0.20, alpha: 0.96).cgColor
-        toastContainer.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
-        toastContainer.layer?.shadowOpacity = 0.34
-        toastLabel.textColor = NSColor.white.withAlphaComponent(0.95)
+        let isDark = isToastDarkStyle
+        let targetAppearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        if toastVisualEffectView.appearance?.name != targetAppearance?.name {
+            toastVisualEffectView.appearance = targetAppearance
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if isDark {
+            toastSurfaceOverlayView.layer?.backgroundColor = NSColor(
+                srgbRed: 0.165,
+                green: 0.165,
+                blue: 0.180,
+                alpha: 0.78
+            ).cgColor
+            toastSurfaceOverlayView.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+            toastInnerRimLayer.borderColor = NSColor.white.withAlphaComponent(0.06).cgColor
+            toastContainer.layer?.shadowOpacity = 0.42
+            toastContainer.layer?.shadowRadius = 18
+            toastContainer.layer?.shadowOffset = CGSize(width: 0, height: -6)
+            toastLabel.textColor = NSColor.white.withAlphaComponent(0.96)
+            toastIcon.contentTintColor = NSColor.white.withAlphaComponent(0.92)
+        } else {
+            toastSurfaceOverlayView.layer?.backgroundColor = NSColor(
+                srgbRed: 0.87,
+                green: 0.87,
+                blue: 0.885,
+                alpha: 0.68
+            ).cgColor
+            toastSurfaceOverlayView.layer?.borderColor = NSColor.black.withAlphaComponent(0.15).cgColor
+            toastInnerRimLayer.borderColor = NSColor.white.withAlphaComponent(0.36).cgColor
+            toastContainer.layer?.shadowOpacity = 0.24
+            toastContainer.layer?.shadowRadius = 16
+            toastContainer.layer?.shadowOffset = CGSize(width: 0, height: -5)
+            toastLabel.textColor = NSColor(white: 0.04, alpha: 0.94)
+            toastIcon.contentTintColor = NSColor(white: 0.06, alpha: 0.86)
+        }
+        CATransaction.commit()
+        toastShareButton.applyAppearance(isDark: isDark)
+        toastSaveButton.applyAppearance(isDark: isDark)
     }
 
     private func layoutToastView() {
-        guard !toastContainer.isHidden else { return }
-        toastLabel.sizeToFit()
+        guard !toastContainer.isHidden, toastAnimationPhase != .dismissing else { return }
         let showsShareButton = !toastShareButton.isHidden
         let showsSaveButton = !toastSaveButton.isHidden
         let showsActionButtons = showsShareButton || showsSaveButton
+        toastLabel.font = NSFont.systemFont(ofSize: showsActionButtons ? 15 : 13.5, weight: .semibold)
+        toastLabel.sizeToFit()
         let rightEdge = stage.frame.width > 160 ? stage.frame.maxX : bounds.maxX
         let topEdge = stage.frame.height > 80
             ? (stage.frame.maxY - stage.developerModeBarOccupiedHeight)
             : bounds.maxY
         let maxAvailableWidth = max(140, bounds.width - 32)
 
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let cornerRadius: CGFloat = showsActionButtons ? 14 : 12
+        toastCurrentCornerRadius = cornerRadius
+
         if showsActionButtons {
-            let paddingLeft: CGFloat = 15
-            let paddingRight: CGFloat = 7
-            let spacing: CGFloat = 12
+            let paddingLeft: CGFloat = 16
+            let paddingRight: CGFloat = 8
+            let spacing: CGFloat = 14
             let buttonSpacing: CGFloat = 6
-            let buttonSize: CGFloat = 28
-            let height: CGFloat = 42
+            let buttonWidth: CGFloat = 34
+            let buttonHeight: CGFloat = 30
+            let height: CGFloat = 46
             let buttonCount = (showsShareButton ? 1 : 0) + (showsSaveButton ? 1 : 0)
-            let buttonsTotalWidth = CGFloat(buttonCount) * buttonSize + CGFloat(max(0, buttonCount - 1)) * buttonSpacing
+            let buttonsTotalWidth = CGFloat(buttonCount) * buttonWidth + CGFloat(max(0, buttonCount - 1)) * buttonSpacing
             let contentWidth = paddingLeft + toastLabel.frame.width + spacing + buttonsTotalWidth + paddingRight
-            let width = min(max(160, contentWidth.rounded(.up)), maxAvailableWidth)
+            let width = min(max(168, contentWidth.rounded(.up)), maxAvailableWidth)
             let x = max(16, (rightEdge - width - 14).rounded())
             let y = max(16, (topEdge - height - 14).rounded())
             toastContainer.frame = NSRect(x: x, y: y, width: width, height: height)
@@ -719,30 +1046,30 @@ final class ArcLayoutContainerView: NSView {
             )
             var trailingX = width - paddingRight
             if showsShareButton {
-                trailingX -= buttonSize
+                trailingX -= buttonWidth
                 toastShareButton.frame = NSRect(
                     x: trailingX,
-                    y: ((height - buttonSize) / 2).rounded(),
-                    width: buttonSize,
-                    height: buttonSize
+                    y: ((height - buttonHeight) / 2).rounded(),
+                    width: buttonWidth,
+                    height: buttonHeight
                 )
                 trailingX -= buttonSpacing
             }
             if showsSaveButton {
-                trailingX -= buttonSize
+                trailingX -= buttonWidth
                 toastSaveButton.frame = NSRect(
                     x: trailingX,
-                    y: ((height - buttonSize) / 2).rounded(),
-                    width: buttonSize,
-                    height: buttonSize
+                    y: ((height - buttonHeight) / 2).rounded(),
+                    width: buttonWidth,
+                    height: buttonHeight
                 )
             }
         } else {
-            let iconSize: CGFloat = 14
-            let spacing: CGFloat = 7
-            let paddingX: CGFloat = 12
-            let height: CGFloat = 34
-            let width = min(max(120, (paddingX * 2 + iconSize + spacing + toastLabel.frame.width).rounded(.up)), maxAvailableWidth)
+            let iconSize: CGFloat = 15
+            let spacing: CGFloat = 8
+            let paddingX: CGFloat = 14
+            let height: CGFloat = 38
+            let width = min(max(128, (paddingX * 2 + iconSize + spacing + toastLabel.frame.width).rounded(.up)), maxAvailableWidth)
             let x = max(16, (rightEdge - width - 14).rounded())
             let y = max(16, (topEdge - height - 14).rounded())
             toastContainer.frame = NSRect(x: x, y: y, width: width, height: height)
@@ -754,6 +1081,22 @@ final class ArcLayoutContainerView: NSView {
                 height: toastLabel.frame.height
             )
         }
+
+        let pillBounds = toastContainer.bounds
+        toastVisualEffectView.frame = pillBounds
+        toastVisualEffectView.layer?.cornerRadius = cornerRadius
+        toastVisualEffectView.maskImage = showsActionButtons ? Self.toastActionMaskImage : Self.toastCompactMaskImage
+        toastSurfaceOverlayView.frame = pillBounds
+        toastSurfaceOverlayView.layer?.cornerRadius = cornerRadius
+        toastInnerRimLayer.frame = pillBounds.insetBy(dx: 0.75, dy: 0.75)
+        toastInnerRimLayer.cornerRadius = max(0, cornerRadius - 0.75)
+        toastContainer.layer?.shadowPath = CGPath(
+            roundedRect: pillBounds,
+            cornerWidth: cornerRadius,
+            cornerHeight: cornerRadius,
+            transform: nil
+        )
+        CATransaction.commit()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -781,6 +1124,7 @@ final class ArcLayoutContainerView: NSView {
         stageSplitDropOverlay.applyTheme(theme)
         updateStageChromeAppearance()
         updateBezelProgressAppearance()
+        updateToastAppearance()
         updateLeftEdgePeekIndicatorAppearance()
         if !folderPreviewOverlay.isHidden {
             folderPreviewOverlay.applyTheme(theme)

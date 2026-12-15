@@ -104,6 +104,7 @@ struct TabSwitcherHUDMetrics: Equatable {
 final class TabSwitcherHUDViewModel: ObservableObject {
 	@Published var items: [TabSwitcherItem] = []
 	@Published var selectedIndex: Int = 0
+	@Published var selectionGlideEnabled: Bool = false
 	@Published var theme: SpaceTheme = .default
 	@Published var colors: BrowserColors = BrowserColors(isDark: false)
 	@Published var metrics: TabSwitcherHUDMetrics = .compute(itemCount: 2, containerWidth: 1280)
@@ -219,6 +220,8 @@ final class TabSwitcherHUDView: NSView {
 	private let glass = NSVisualEffectView()
 	private let content: NSHostingView<TabSwitcherHUDContent>
 	private var trackingArea: NSTrackingArea?
+	private var animationToken: UInt64 = 0
+	private(set) var isDismissing = false
 
 	private(set) var panelFrame: NSRect = .zero
 
@@ -247,11 +250,11 @@ final class TabSwitcherHUDView: NSView {
 		glass.maskImage = Self.panelMask
 		glass.autoresizingMask = [.width, .height]
 		panel.addSubview(glass)
-		addSubview(panel)
 
 		if #available(macOS 13.0, *) { content.sizingOptions = [] }
 		if #available(macOS 13.3, *) { content.safeAreaRegions = [] }
-		addSubview(content)
+		panel.addSubview(content)
+		addSubview(panel)
 
 		updateAppearance()
 	}
@@ -273,39 +276,166 @@ final class TabSwitcherHUDView: NSView {
 	}
 
 	func update(items: [TabSwitcherItem], selectedIndex: Int, theme: SpaceTheme, visible: Bool) {
-		CATransaction.begin()
-		CATransaction.setDisableActions(true)
-		defer { CATransaction.commit() }
-
 		let wasHidden = isHidden
+		let wasDismissing = isDismissing
 		model.theme = theme
 		updateGlassAppearance()
 
 		guard visible, !items.isEmpty else {
-			if !isHidden {
-				isHidden = true
-			}
-			if !model.items.isEmpty {
-				model.items = []
-			}
-			model.selectedIndex = 0
+			animationToken &+= 1
+			let expectedToken = animationToken
+			let shouldAnimateOut = !wasHidden && !wasDismissing && ArcMotion.shouldAnimate(window: window)
 			panelFrame = .zero
-			if !wasHidden {
+			if shouldAnimateOut, let panelLayer = panel.layer {
+				isDismissing = true
 				updateTrackingAreas()
+				let endTransform = ArcMotion.anchoredTransform(
+					bounds: panel.bounds,
+					currentAnchor: panelLayer.anchorPoint,
+					visualAnchor: .center,
+					scale: 0.97,
+					isGeometryFlipped: panelLayer.isGeometryFlipped
+				)
+				let currentTransform = panelLayer.presentation()?.transform ?? panelLayer.transform
+				let currentOpacity = panelLayer.presentation()?.opacity ?? panelLayer.opacity
+				CATransaction.begin()
+				CATransaction.setCompletionBlock { [weak self] in
+					guard let self, self.animationToken == expectedToken else { return }
+					self.finishDismissImmediately()
+				}
+				panelLayer.removeAnimation(forKey: "hudTransform")
+				panelLayer.removeAnimation(forKey: "hudOpacity")
+				panelLayer.transform = endTransform
+				panelLayer.opacity = 0.0
+				panelLayer.add(
+					ArcMotion.basicAnimation(
+						keyPath: "transform",
+						duration: 0.12,
+						fromValue: NSValue(caTransform3D: currentTransform),
+						toValue: NSValue(caTransform3D: endTransform),
+						timingFunction: ArcMotion.dismissTimingFunction
+					),
+					forKey: "hudTransform"
+				)
+				panelLayer.add(
+					ArcMotion.basicAnimation(
+						keyPath: "opacity",
+						duration: 0.11,
+						fromValue: currentOpacity,
+						toValue: Float(0.0),
+						timingFunction: ArcMotion.dismissTimingFunction
+					),
+					forKey: "hudOpacity"
+				)
+				CATransaction.commit()
+			} else {
+				finishDismissImmediately()
+				if !wasHidden {
+					updateTrackingAreas()
+				}
 			}
 			return
 		}
 
+		let isFreshReveal = wasHidden || wasDismissing
 		let clampedIndex = min(max(0, selectedIndex), items.count - 1)
+		if isFreshReveal {
+			animationToken &+= 1
+			isDismissing = false
+			model.selectionGlideEnabled = false
+		}
+
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
 		model.items = items
 		model.selectedIndex = clampedIndex
 		isHidden = false
 		needsLayout = true
 		layoutSubtreeIfNeeded()
-		if wasHidden {
+		CATransaction.commit()
+
+		if isFreshReveal {
 			window?.acceptsMouseMovedEvents = true
 			updateTrackingAreas()
+			animateEntrance(token: animationToken)
+			let expectedToken = animationToken
+			DispatchQueue.main.async { [weak self] in
+				guard let self, self.animationToken == expectedToken, !self.isHidden, !self.isDismissing else { return }
+				self.model.selectionGlideEnabled = true
+			}
+		} else if !model.selectionGlideEnabled {
+			model.selectionGlideEnabled = true
 		}
+	}
+
+	private func animateEntrance(token expectedToken: UInt64) {
+		guard let panelLayer = panel.layer else { return }
+		guard ArcMotion.shouldAnimate(window: window) else {
+			CATransaction.begin()
+			CATransaction.setDisableActions(true)
+			panelLayer.removeAnimation(forKey: "hudTransform")
+			panelLayer.removeAnimation(forKey: "hudOpacity")
+			panelLayer.transform = CATransform3DIdentity
+			panelLayer.opacity = 1.0
+			CATransaction.commit()
+			return
+		}
+
+		let startTransform = ArcMotion.anchoredTransform(
+			bounds: panel.bounds,
+			currentAnchor: panelLayer.anchorPoint,
+			visualAnchor: .center,
+			scale: 0.96,
+			isGeometryFlipped: panelLayer.isGeometryFlipped
+		)
+		CATransaction.begin()
+		CATransaction.setCompletionBlock { [weak self] in
+			guard let self, self.animationToken == expectedToken else { return }
+		}
+		panelLayer.removeAnimation(forKey: "hudTransform")
+		panelLayer.removeAnimation(forKey: "hudOpacity")
+		panelLayer.transform = CATransform3DIdentity
+		panelLayer.opacity = 1.0
+		panelLayer.add(
+			ArcMotion.springAnimation(
+				keyPath: "transform",
+				spec: ArcMotion.hudPopIn,
+				fromValue: NSValue(caTransform3D: startTransform),
+				toValue: NSValue(caTransform3D: CATransform3DIdentity)
+			),
+			forKey: "hudTransform"
+		)
+		panelLayer.add(
+			ArcMotion.basicAnimation(
+				keyPath: "opacity",
+				duration: 0.12,
+				fromValue: Float(0.0),
+				toValue: Float(1.0),
+				timingFunction: ArcMotion.fadeInTimingFunction
+			),
+			forKey: "hudOpacity"
+		)
+		CATransaction.commit()
+	}
+
+	private func finishDismissImmediately() {
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		panel.layer?.removeAnimation(forKey: "hudTransform")
+		panel.layer?.removeAnimation(forKey: "hudOpacity")
+		panel.layer?.transform = CATransform3DIdentity
+		panel.layer?.opacity = 1.0
+		isDismissing = false
+		if !isHidden {
+			isHidden = true
+		}
+		if !model.items.isEmpty {
+			model.items = []
+		}
+		model.selectedIndex = 0
+		model.selectionGlideEnabled = false
+		panelFrame = .zero
+		CATransaction.commit()
 	}
 
 	func applyTheme(_ theme: SpaceTheme) {
@@ -341,8 +471,10 @@ final class TabSwitcherHUDView: NSView {
 
 	override func layout() {
 		super.layout()
-		guard !isHidden, !model.items.isEmpty else {
-			panelFrame = .zero
+		guard !isHidden, !isDismissing, !model.items.isEmpty else {
+			if !isDismissing {
+				panelFrame = .zero
+			}
 			return
 		}
 		CATransaction.begin()
@@ -371,7 +503,7 @@ final class TabSwitcherHUDView: NSView {
 			cornerHeight: Self.hudCornerRadius,
 			transform: nil
 		)
-		content.frame = panelFrame
+		content.frame = panel.bounds
 	}
 
 	override func viewDidMoveToWindow() {
@@ -398,13 +530,13 @@ final class TabSwitcherHUDView: NSView {
 	}
 
 	override func hitTest(_ point: NSPoint) -> NSView? {
-		guard !isHidden else { return nil }
+		guard !isHidden, !isDismissing else { return nil }
 		let localPoint = convert(point, from: superview)
 		return bounds.contains(localPoint) ? self : nil
 	}
 
 	override func mouseDown(with event: NSEvent) {
-		guard !isHidden else { return }
+		guard !isHidden, !isDismissing else { return }
 		let localPoint = convert(event.locationInWindow, from: nil)
 		if let index = tileIndex(at: localPoint) {
 			onSelectTile?(index)
@@ -445,19 +577,38 @@ final class TabSwitcherHUDView: NSView {
 
 private struct TabSwitcherHUDContent: View {
 	@ObservedObject var model: TabSwitcherHUDViewModel
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	var body: some View {
 		let metrics = model.metrics
 		let outerShape = RoundedRectangle(cornerRadius: TabSwitcherHUDView.hudCornerRadius, style: .continuous)
+		let tileShape = RoundedRectangle(cornerRadius: TabSwitcherHUDView.tileCornerRadius, style: .continuous)
+		let clampedSelection = model.items.isEmpty ? 0 : min(max(0, model.selectedIndex), model.items.count - 1)
+		let selectionOffsetX = CGFloat(clampedSelection) * (metrics.tileWidth + metrics.tileSpacing)
+		let glideAnimation = model.selectionGlideEnabled
+			? ArcMotion.swiftUIGlideSpring(reduceMotion: reduceMotion)
+			: nil
 
-		HStack(spacing: metrics.tileSpacing) {
-			ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
-				TabSwitcherTileView(
-					item: item,
-					isSelected: index == model.selectedIndex,
-					model: model,
-					metrics: metrics
-				)
+		ZStack(alignment: .leading) {
+			if !model.items.isEmpty {
+				tileShape
+					.fill(model.selectionFillColor)
+					.frame(width: metrics.tileWidth, height: metrics.tileHeight)
+					.offset(x: selectionOffsetX)
+					.animation(glideAnimation, value: clampedSelection)
+					.allowsHitTesting(false)
+			}
+
+			HStack(spacing: metrics.tileSpacing) {
+				ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
+					TabSwitcherTileView(
+						item: item,
+						isSelected: index == clampedSelection,
+						model: model,
+						metrics: metrics,
+						reduceMotion: reduceMotion
+					)
+				}
 			}
 		}
 		.padding(.horizontal, metrics.horizontalPadding)
@@ -474,6 +625,7 @@ private struct TabSwitcherTileView: View {
 	let isSelected: Bool
 	@ObservedObject var model: TabSwitcherHUDViewModel
 	let metrics: TabSwitcherHUDMetrics
+	let reduceMotion: Bool
 
 	var body: some View {
 		let tileShape = RoundedRectangle(cornerRadius: TabSwitcherHUDView.tileCornerRadius, style: .continuous)
@@ -495,12 +647,10 @@ private struct TabSwitcherTileView: View {
 					.frame(maxWidth: .infinity, alignment: .leading)
 			}
 			.frame(width: metrics.thumbnailWidth, height: TabSwitcherHUDView.footerHeight, alignment: .leading)
+			.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: isSelected)
 		}
 		.padding(metrics.tilePadding)
 		.frame(width: metrics.tileWidth, height: metrics.tileHeight, alignment: .topLeading)
-		.background(
-			tileShape.fill(isSelected ? model.selectionFillColor : Color.clear)
-		)
 		.contentShape(tileShape)
 	}
 

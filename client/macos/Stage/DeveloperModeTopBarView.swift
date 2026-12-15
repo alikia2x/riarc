@@ -668,6 +668,7 @@ private struct DeveloperModeToolbarButton<Label: View>: View {
 	let action: () -> Void
 	@ViewBuilder let label: () -> Label
 
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var isHovered = false
 
 	var body: some View {
@@ -685,6 +686,7 @@ private struct DeveloperModeToolbarButton<Label: View>: View {
 		.disabled(!enabled)
 		.opacity(enabled ? 1.0 : 0.36)
 		.onHover { isHovered = $0 }
+		.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: isHovered || isActive)
 		.arcPillTooltip(tooltip, isHovered: isHovered, enabled: enabled && tooltipEnabled)
 		.accessibilityLabel(Text(accessibilityLabel))
 	}
@@ -715,6 +717,7 @@ struct DeveloperModeTopBarView: View {
 	static let barHeight: CGFloat = 36
 
 	@ObservedObject var model: DeveloperModeTopBarModel
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var copiedRecently = false
 	@State private var showingSplitOptions = false
 	@State private var securityBadgeHovered = false
@@ -765,6 +768,10 @@ struct DeveloperModeTopBarView: View {
 					.buttonStyle(.plain)
 					.focusable(false)
 					.onHover { securityBadgeHovered = $0 }
+					.animation(
+						ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion),
+						value: securityBadgeHovered || model.isSiteControlsPopoverPresented
+					)
 					.arcPillTooltip(
 						ArcTooltipContent(title: "\(model.securityPresentation.label) — Site Controls"),
 						isHovered: securityBadgeHovered,
@@ -806,6 +813,7 @@ struct DeveloperModeTopBarView: View {
 					.buttonStyle(.plain)
 					.focusable(false)
 					.onHover { urlHovered = $0 }
+					.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: urlHovered)
 					.help("Edit URL")
 					.accessibilityLabel(Text("Address: \(model.displayURL)"))
 				}
@@ -822,14 +830,19 @@ struct DeveloperModeTopBarView: View {
 						tooltipEnabled: true
 					) {
 						model.onCopyLink?()
-						copiedRecently = true
+						withAnimation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion)) {
+							copiedRecently = true
+						}
 						DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {
-							copiedRecently = false
+							withAnimation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion)) {
+								copiedRecently = false
+							}
 						}
 					} label: {
 						Image(systemName: copiedRecently ? "checkmark" : "link")
 							.font(.system(size: 13.5, weight: .medium))
 							.foregroundColor(primaryInk)
+							.scaleEffect(copiedRecently ? 1.05 : 1.0)
 					}
 
 					DeveloperModeHairline(isDark: isDark)
@@ -972,6 +985,7 @@ private struct DeveloperModeSplitOptionsPopoverView: View {
 	let primaryInk: Color
 	let onSelect: (DeveloperModeSplitDirection) -> Void
 
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hoveredDirection: DeveloperModeSplitDirection?
 
 	var body: some View {
@@ -1021,11 +1035,13 @@ private struct DeveloperModeSplitOptionsPopoverView: View {
 				hoveredDirection = nil
 			}
 		}
+		.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: isHovered)
 	}
 }
 
 struct PortraitModeCapturePopoverView: View {
 	@ObservedObject var model: DeveloperModeTopBarModel
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var headerButtonHovered = false
 
 	private var backdropGradient: LinearGradient {
@@ -1065,6 +1081,7 @@ struct PortraitModeCapturePopoverView: View {
 			.buttonStyle(.plain)
 			.focusable(false)
 			.onHover { headerButtonHovered = $0 }
+			.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: headerButtonHovered)
 			.accessibilityLabel(Text("Capture in Portrait Mode"))
 
 			// Live framed preview stage matching exported Portrait PNG
@@ -1219,6 +1236,7 @@ private struct PortraitSwatchCircleButton: View {
 	let isSelected: Bool
 	let label: String
 	let action: () -> Void
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	var body: some View {
 		Button(action: action) {
@@ -1237,6 +1255,7 @@ private struct PortraitSwatchCircleButton: View {
 		}
 		.buttonStyle(.plain)
 		.focusable(false)
+		.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: isSelected)
 		.accessibilityLabel(Text(label))
 	}
 }

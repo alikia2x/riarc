@@ -298,6 +298,9 @@ final class StageOverlayHostView: NSView {
 	let findModel: StageFindBarModel
 	private let recoveryHostingView: NSHostingView<StageRecoveryOverlayView>
 	private let findHostingView: NSHostingView<StageFindBarView>
+	private var wasFindPresented = false
+	private var wasRecoveryPresented = false
+	private var findAnimationToken: UInt64 = 0
 
 	init(
 		model: StageRecoveryOverlayModel = StageRecoveryOverlayModel(),
@@ -310,10 +313,12 @@ final class StageOverlayHostView: NSView {
 		self.recoveryHostingView = NSHostingView(rootView: StageRecoveryOverlayView(model: model))
 		self.findHostingView = NSHostingView(rootView: StageFindBarView(model: findModel))
 		super.init(frame: .zero)
+		wantsLayer = true
 		autoresizesSubviews = false
 		autoresizingMask = [.width, .height]
 
 		for hostingView in [recoveryHostingView as NSView, findHostingView as NSView] {
+			hostingView.wantsLayer = true
 			if #available(macOS 13.0, *) {
 				if let hosting = hostingView as? NSHostingView<StageRecoveryOverlayView> {
 					hosting.sizingOptions = []
@@ -337,12 +342,160 @@ final class StageOverlayHostView: NSView {
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
 	var hasAnyPresentedOverlay: Bool {
-		model.isPresented || findModel.isPresented
+		model.isPresented || findModel.isPresented || findModel.isAnimatingDismissal
 	}
 
 	func syncVisibilityAndLayout() {
-		recoveryHostingView.isHidden = !model.isPresented
-		findHostingView.isHidden = !findModel.isPresented
+		let nextRecovery = model.isPresented
+		let nextFind = findModel.isPresented
+		let recoveryBecamePresented = nextRecovery && !wasRecoveryPresented
+		let findBecamePresented = nextFind && !wasFindPresented
+		let findBecameHidden = !nextFind && wasFindPresented
+		wasRecoveryPresented = nextRecovery
+		wasFindPresented = nextFind
+
+		recoveryHostingView.isHidden = !nextRecovery
+		if recoveryBecamePresented, ArcMotion.shouldAnimate(window: window), let recoveryLayer = recoveryHostingView.layer {
+			recoveryLayer.removeAnimation(forKey: "recoveryOpacity")
+			recoveryLayer.opacity = 1.0
+			recoveryLayer.add(
+				ArcMotion.basicAnimation(
+					keyPath: "opacity",
+					duration: 0.16,
+					fromValue: Float(0.0),
+					toValue: Float(1.0),
+					timingFunction: ArcMotion.fadeInTimingFunction
+				),
+				forKey: "recoveryOpacity"
+			)
+		}
+
+		if nextFind {
+			findAnimationToken &+= 1
+			findModel.isAnimatingDismissal = false
+			findHostingView.isHidden = false
+			isHidden = false
+			needsLayout = true
+			if bounds.width > 0 && bounds.height > 0 {
+				layoutSubtreeIfNeeded()
+			}
+			if findBecamePresented {
+				animateFindBarEntrance()
+			}
+		} else if findBecameHidden && !findHostingView.isHidden && ArcMotion.shouldAnimate(window: window) {
+			animateFindBarDismissal()
+		} else if !findModel.isAnimatingDismissal {
+			finishFindBarHideImmediately()
+		}
+	}
+
+	private func animateFindBarEntrance() {
+		guard let layer = findHostingView.layer else { return }
+		guard ArcMotion.shouldAnimate(window: window) else {
+			resetFindBarLayer()
+			return
+		}
+		let startTransform = ArcMotion.anchoredTransform(
+			bounds: findHostingView.bounds,
+			currentAnchor: layer.anchorPoint,
+			visualAnchor: .topCenter,
+			scale: 0.98,
+			visualOffset: CGSize(width: 0, height: -14),
+			isGeometryFlipped: layer.isGeometryFlipped
+		)
+		CATransaction.begin()
+		layer.removeAnimation(forKey: "findBarTransform")
+		layer.removeAnimation(forKey: "findBarOpacity")
+		layer.transform = CATransform3DIdentity
+		layer.opacity = 1.0
+		layer.add(
+			ArcMotion.springAnimation(
+				keyPath: "transform",
+				spec: ArcMotion.overlayPopIn,
+				fromValue: NSValue(caTransform3D: startTransform),
+				toValue: NSValue(caTransform3D: CATransform3DIdentity)
+			),
+			forKey: "findBarTransform"
+		)
+		layer.add(
+			ArcMotion.basicAnimation(
+				keyPath: "opacity",
+				duration: 0.13,
+				fromValue: Float(0.0),
+				toValue: Float(1.0),
+				timingFunction: ArcMotion.fadeInTimingFunction
+			),
+			forKey: "findBarOpacity"
+		)
+		CATransaction.commit()
+	}
+
+	private func animateFindBarDismissal() {
+		findAnimationToken &+= 1
+		let expectedToken = findAnimationToken
+		guard let layer = findHostingView.layer else {
+			finishFindBarHideImmediately()
+			return
+		}
+		findModel.isAnimatingDismissal = true
+		isHidden = false
+		let endTransform = ArcMotion.anchoredTransform(
+			bounds: findHostingView.bounds,
+			currentAnchor: layer.anchorPoint,
+			visualAnchor: .topCenter,
+			scale: 0.98,
+			visualOffset: CGSize(width: 0, height: -12),
+			isGeometryFlipped: layer.isGeometryFlipped
+		)
+		let currentTransform = layer.presentation()?.transform ?? layer.transform
+		let currentOpacity = layer.presentation()?.opacity ?? layer.opacity
+
+		CATransaction.begin()
+		CATransaction.setCompletionBlock { [weak self] in
+			guard let self, self.findAnimationToken == expectedToken else { return }
+			self.finishFindBarHideImmediately()
+		}
+		layer.removeAnimation(forKey: "findBarTransform")
+		layer.removeAnimation(forKey: "findBarOpacity")
+		layer.transform = endTransform
+		layer.opacity = 0.0
+		layer.add(
+			ArcMotion.basicAnimation(
+				keyPath: "transform",
+				duration: 0.13,
+				fromValue: NSValue(caTransform3D: currentTransform),
+				toValue: NSValue(caTransform3D: endTransform),
+				timingFunction: ArcMotion.dismissTimingFunction
+			),
+			forKey: "findBarTransform"
+		)
+		layer.add(
+			ArcMotion.basicAnimation(
+				keyPath: "opacity",
+				duration: 0.12,
+				fromValue: currentOpacity,
+				toValue: Float(0.0),
+				timingFunction: ArcMotion.dismissTimingFunction
+			),
+			forKey: "findBarOpacity"
+		)
+		CATransaction.commit()
+	}
+
+	private func resetFindBarLayer() {
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		findHostingView.layer?.removeAnimation(forKey: "findBarTransform")
+		findHostingView.layer?.removeAnimation(forKey: "findBarOpacity")
+		findHostingView.layer?.transform = CATransform3DIdentity
+		findHostingView.layer?.opacity = 1.0
+		CATransaction.commit()
+	}
+
+	private func finishFindBarHideImmediately() {
+		findModel.isAnimatingDismissal = false
+		resetFindBarLayer()
+		findHostingView.isHidden = true
 		isHidden = !hasAnyPresentedOverlay
 		needsLayout = true
 		if bounds.width > 0 && bounds.height > 0 {
@@ -399,7 +552,7 @@ final class StageOverlayHostView: NSView {
 	private func layoutCards() {
 		recoveryHostingView.frame = bounds
 
-		if findModel.isPresented {
+		if findModel.shouldRenderContent {
 			let fitting = findHostingView.fittingSize
 			let width = min(380, max(260, bounds.width - 28))
 			let height = min(max(fitting.height, 40), 56)
@@ -729,12 +882,10 @@ final class ContentStageView: NSView {
 		}
 		developerModeBarAnimation?.stop()
 		developerModeBarAnimation = nil
-		let allowAnimation = animated
-			&& window?.isVisible == true
-			&& !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+		let allowAnimation = ArcMotion.shouldAnimate(window: window, animated: animated)
 		if allowAnimation {
 			let start = developerModeBarProgress
-			let animation = StageTopBarSlideAnimation(duration: 0.22) { [weak self] progress in
+			let animation = StageTopBarSlideAnimation(duration: 0.24) { [weak self] progress in
 				guard let self else { return }
 				self.developerModeBarProgress = start + (targetProgress - start) * progress
 				self.syncDeveloperModeBarAttachment()
@@ -760,8 +911,10 @@ final class ContentStageView: NSView {
 				addSubview(developerModeTopBarHostView, positioned: .below, relativeTo: overlayHostView)
 			}
 			developerModeTopBarHostView.isHidden = false
+			developerModeTopBarHostView.alphaValue = min(1.0, developerModeBarProgress * 1.45)
 		} else {
 			developerModeTopBarHostView.isHidden = true
+			developerModeTopBarHostView.alphaValue = 0.0
 			if developerModeTopBarHostView.superview === self {
 				developerModeTopBarHostView.removeFromSuperview()
 			}
@@ -887,6 +1040,7 @@ final class ContentStageView: NSView {
 		let themeChanged = activeTheme != theme
 		activeTheme = theme
 		let wasSplitMode = isSplitMode
+		let previousOrientation = splitOrientation
 		let wasShowingEmpty = showsEmptyBackdrop
 		guard descriptors.count >= 2 else {
 			if !paneViews.isEmpty || !splitDividerViews.isEmpty {
@@ -914,6 +1068,9 @@ final class ContentStageView: NSView {
 			if bounds.width > 0 && bounds.height > 0 {
 				layoutSubtreeIfNeeded()
 			}
+			if wasSplitMode && !isCreateSpaceBackdropVisible {
+				animateSplitSettle(on: webHostView, scale: 0.988, startOpacity: 0.92)
+			}
 			return
 		}
 
@@ -931,6 +1088,7 @@ final class ContentStageView: NSView {
 			SidebarSplitShareHelper.shareableURL(for: $0.urlString) != nil
 		}
 		var nextPanes: [StagePaneView] = []
+		var newlyAddedPanes: [(index: Int, pane: StagePaneView)] = []
 		nextPanes.reserveCapacity(descriptors.count)
 		for (index, descriptor) in descriptors.enumerated() {
 			let pane: StagePaneView
@@ -944,6 +1102,7 @@ final class ContentStageView: NSView {
 					self?.syncOverlayAlignment()
 				}
 				splitContainerView.addSubview(pane)
+				newlyAddedPanes.append((index: index, pane: pane))
 			}
 			let paneID = descriptor.itemID
 			pane.headerModel.sidebarModel = siteControlsSidebarModel
@@ -1075,6 +1234,101 @@ final class ContentStageView: NSView {
 		if bounds.width > 0 && bounds.height > 0 {
 			layoutSubtreeIfNeeded()
 		}
+		if !isCreateSpaceBackdropVisible && !isHTML5FullScreen {
+			if wasSplitMode && previousOrientation != orientation {
+				animateSplitSettle(on: splitContainerView, scale: 0.985, startOpacity: 0.88)
+			} else if !newlyAddedPanes.isEmpty {
+				animateNewSplitPanes(newlyAddedPanes, totalCount: nextPanes.count, orientation: orientation)
+			}
+		}
+	}
+
+	private func animateNewSplitPanes(
+		_ additions: [(index: Int, pane: StagePaneView)],
+		totalCount: Int,
+		orientation: SplitOrientation
+	) {
+		guard ArcMotion.shouldAnimate(window: window) else { return }
+		for entry in additions {
+			guard let paneLayer = entry.pane.layer else { continue }
+			let isLeading = entry.index == 0 && totalCount > 1
+			let offset: CGSize
+			switch orientation {
+			case .horizontal:
+				offset = CGSize(width: isLeading ? -12 : 12, height: 0)
+			case .vertical:
+				offset = CGSize(width: 0, height: isLeading ? -12 : 12)
+			}
+			let startTransform = ArcMotion.anchoredTransform(
+				bounds: entry.pane.bounds,
+				currentAnchor: paneLayer.anchorPoint,
+				visualAnchor: .center,
+				scale: 0.975,
+				visualOffset: offset,
+				isGeometryFlipped: paneLayer.isGeometryFlipped
+			)
+			CATransaction.begin()
+			paneLayer.removeAnimation(forKey: "splitPaneTransform")
+			paneLayer.removeAnimation(forKey: "splitPaneOpacity")
+			paneLayer.transform = CATransform3DIdentity
+			paneLayer.opacity = 1.0
+			paneLayer.add(
+				ArcMotion.springAnimation(
+					keyPath: "transform",
+					spec: ArcMotion.overlayPopIn,
+					fromValue: NSValue(caTransform3D: startTransform),
+					toValue: NSValue(caTransform3D: CATransform3DIdentity)
+				),
+				forKey: "splitPaneTransform"
+			)
+			paneLayer.add(
+				ArcMotion.basicAnimation(
+					keyPath: "opacity",
+					duration: 0.15,
+					fromValue: Float(0.0),
+					toValue: Float(1.0),
+					timingFunction: ArcMotion.fadeInTimingFunction
+				),
+				forKey: "splitPaneOpacity"
+			)
+			CATransaction.commit()
+		}
+	}
+
+	private func animateSplitSettle(on view: NSView, scale: CGFloat, startOpacity: Float) {
+		guard ArcMotion.shouldAnimate(window: window), let targetLayer = view.layer else { return }
+		let startTransform = ArcMotion.anchoredTransform(
+			bounds: view.bounds,
+			currentAnchor: targetLayer.anchorPoint,
+			visualAnchor: .center,
+			scale: scale,
+			isGeometryFlipped: targetLayer.isGeometryFlipped
+		)
+		CATransaction.begin()
+		targetLayer.removeAnimation(forKey: "splitSettleTransform")
+		targetLayer.removeAnimation(forKey: "splitSettleOpacity")
+		targetLayer.transform = CATransform3DIdentity
+		targetLayer.opacity = 1.0
+		targetLayer.add(
+			ArcMotion.springAnimation(
+				keyPath: "transform",
+				spec: ArcMotion.overlayPopIn,
+				fromValue: NSValue(caTransform3D: startTransform),
+				toValue: NSValue(caTransform3D: CATransform3DIdentity)
+			),
+			forKey: "splitSettleTransform"
+		)
+		targetLayer.add(
+			ArcMotion.basicAnimation(
+				keyPath: "opacity",
+				duration: 0.14,
+				fromValue: startOpacity,
+				toValue: Float(1.0),
+				timingFunction: ArcMotion.fadeInTimingFunction
+			),
+			forKey: "splitSettleOpacity"
+		)
+		CATransaction.commit()
 	}
 
 	func applyDividerDragDelta(leftIndex: Int, deltaX: CGFloat) {
@@ -1110,14 +1364,7 @@ final class ContentStageView: NSView {
 		favicon: NSImage? = nil,
 		canOpenInSplit: Bool = true
 	) {
-		if isPresented {
-			if peekContainerView.superview !== self {
-				addSubview(peekContainerView, positioned: .below, relativeTo: overlayHostView)
-			}
-			peekContainerView.frame = bounds
-		} else if peekContainerView.superview === self {
-			peekContainerView.removeFromSuperview()
-		}
+		let wasPresented = peekContainerView.model.isPresented && !peekContainerView.isDismissing
 		peekContainerView.model.isPresented = isPresented
 		peekContainerView.model.urlString = url
 		peekContainerView.model.title = title
@@ -1127,7 +1374,27 @@ final class ContentStageView: NSView {
 		peekContainerView.model.canGoForward = canGoForward
 		peekContainerView.model.favicon = favicon
 		peekContainerView.model.canOpenInSplit = canOpenInSplit
-		peekContainerView.syncVisibilityAndLayout()
+
+		if isPresented {
+			if peekContainerView.superview !== self {
+				addSubview(peekContainerView, positioned: .below, relativeTo: overlayHostView)
+			}
+			peekContainerView.frame = bounds
+			if !wasPresented {
+				peekContainerView.presentAnimated()
+			} else {
+				peekContainerView.syncVisibilityAndLayout()
+			}
+		} else if peekContainerView.superview === self {
+			peekContainerView.dismissAnimated { [weak self] in
+				guard let self, !self.peekContainerView.model.isPresented else { return }
+				if self.peekContainerView.superview === self {
+					self.peekContainerView.removeFromSuperview()
+				}
+			}
+		} else {
+			peekContainerView.syncVisibilityAndLayout()
+		}
 	}
 
 	override func viewDidChangeEffectiveAppearance() {
@@ -1312,17 +1579,20 @@ final class ContentStageView: NSView {
 private final class StageTopBarSlideAnimation: NSAnimation {
 	private let update: (CGFloat) -> Void
 
-	init(duration: TimeInterval = 0.22, update: @escaping (CGFloat) -> Void) {
+	init(duration: TimeInterval = 0.24, update: @escaping (CGFloat) -> Void) {
 		self.update = update
-		super.init(duration: duration, animationCurve: .easeInOut)
+		super.init(duration: duration, animationCurve: .linear)
 		animationBlockingMode = .nonblocking
-		frameRate = 60
+		frameRate = 120
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
 	override var currentProgress: NSAnimation.Progress {
-		didSet { update(CGFloat(currentValue)) }
+		didSet {
+			let curved = ArcMotion.criticallyDampedProgress(at: CGFloat(currentProgress))
+			update(curved)
+		}
 	}
 
 	func applyStep(_ progress: CGFloat) {

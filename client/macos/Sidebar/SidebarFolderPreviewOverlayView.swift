@@ -224,8 +224,9 @@ final class SidebarFolderPreviewOverlayView: NSView {
 
 	func present(folder: SidebarTreeNode, theme: SpaceTheme = .default, sidebarRightX: CGFloat, rowMidYFromTop: CGFloat) {
 		ensureContentHosted()
-		let switchedFolder = isHidden || previewModel.folderID != folder.id
-		if isHidden {
+		let wasHidden = isHidden
+		let switchedFolder = wasHidden || previewModel.folderID != folder.id
+		if wasHidden {
 			capturePreviousFirstResponder(window?.firstResponder)
 		}
 		activeTheme = theme
@@ -236,7 +237,61 @@ final class SidebarFolderPreviewOverlayView: NSView {
 		isHidden = false
 		needsLayout = true
 		layoutSubtreeIfNeeded()
+		if wasHidden {
+			animateEntrance()
+		}
 		installOutsideClickMonitor()
+	}
+
+	private func animateEntrance() {
+		guard let panelLayer = panel.layer else { return }
+		guard ArcMotion.shouldAnimate(window: window) else {
+			resetPanelLayer()
+			return
+		}
+		let startTransform = ArcMotion.anchoredTransform(
+			bounds: panel.bounds,
+			currentAnchor: panelLayer.anchorPoint,
+			visualAnchor: .leadingCenter,
+			scale: 0.96,
+			visualOffset: CGSize(width: -6, height: 0),
+			isGeometryFlipped: panelLayer.isGeometryFlipped
+		)
+		CATransaction.begin()
+		panelLayer.removeAnimation(forKey: "folderPreviewTransform")
+		panelLayer.removeAnimation(forKey: "folderPreviewOpacity")
+		panelLayer.transform = CATransform3DIdentity
+		panelLayer.opacity = 1.0
+		panelLayer.add(
+			ArcMotion.springAnimation(
+				keyPath: "transform",
+				spec: ArcMotion.hudPopIn,
+				fromValue: NSValue(caTransform3D: startTransform),
+				toValue: NSValue(caTransform3D: CATransform3DIdentity)
+			),
+			forKey: "folderPreviewTransform"
+		)
+		panelLayer.add(
+			ArcMotion.basicAnimation(
+				keyPath: "opacity",
+				duration: 0.12,
+				fromValue: Float(0.0),
+				toValue: Float(1.0),
+				timingFunction: ArcMotion.fadeInTimingFunction
+			),
+			forKey: "folderPreviewOpacity"
+		)
+		CATransaction.commit()
+	}
+
+	private func resetPanelLayer() {
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		panel.layer?.removeAnimation(forKey: "folderPreviewTransform")
+		panel.layer?.removeAnimation(forKey: "folderPreviewOpacity")
+		panel.layer?.transform = CATransform3DIdentity
+		panel.layer?.opacity = 1.0
+		CATransaction.commit()
 	}
 
 	func hide(restoreFocus: Bool = false) {
@@ -271,6 +326,7 @@ final class SidebarFolderPreviewOverlayView: NSView {
 				window?.makeFirstResponder(nil)
 			}
 		}
+		resetPanelLayer()
 		isHidden = true
 		previewModel.folderID = nil
 		previewModel.query = ""

@@ -158,6 +158,7 @@ struct ArcModalButton: View {
 	let action: () -> Void
 
 	@Environment(\.colorScheme) private var colorScheme
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
 
 	private var isDark: Bool {
@@ -232,29 +233,50 @@ struct ArcModalButton: View {
 		.buttonStyle(.plain)
 		.disabled(!isEnabled)
 		.onHover { hovered = $0 }
+		.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: hovered)
 		.accessibilityIdentifier(accessibilityID ?? title)
 	}
 }
 
-struct ArcModalCard<Content: View>: View {
+final class ArcModalTransitionState: ObservableObject {
+	static let alwaysVisible = ArcModalTransitionState(isPresented: true)
+
+	@Published var isPresented: Bool
+
+	init(isPresented: Bool) {
+		self.isPresented = isPresented
+	}
+}
+
+private struct ArcModalTransitionStateKey: EnvironmentKey {
+	static let defaultValue = ArcModalTransitionState.alwaysVisible
+}
+
+extension EnvironmentValues {
+	var arcModalTransitionState: ArcModalTransitionState {
+		get { self[ArcModalTransitionStateKey.self] }
+		set { self[ArcModalTransitionStateKey.self] = newValue }
+	}
+}
+
+private struct ArcModalCardAnimatedShell<Content: View>: View {
+	@ObservedObject var transitionState: ArcModalTransitionState
 	let width: CGFloat
+	let isDark: Bool
 	let onBackdropCancel: () -> Void
 	@ViewBuilder let content: () -> Content
 
-	@Environment(\.colorScheme) private var colorScheme
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-	private var isDark: Bool {
-		colorScheme == .dark
+	private var backdropAnimation: Animation? {
+		guard !reduceMotion && !ArcMotion.shouldReduceMotion else { return nil }
+		return transitionState.isPresented ? .easeOut(duration: 0.18) : .easeOut(duration: 0.13)
 	}
 
-	init(
-		width: CGFloat = 384,
-		onBackdropCancel: @escaping () -> Void,
-		@ViewBuilder content: @escaping () -> Content
-	) {
-		self.width = width
-		self.onBackdropCancel = onBackdropCancel
-		self.content = content
+	private var cardAnimation: Animation? {
+		transitionState.isPresented
+			? ArcMotion.swiftUISpring(response: 0.24, reduceMotion: reduceMotion)
+			: ArcMotion.swiftUIDismiss(duration: 0.13, reduceMotion: reduceMotion)
 	}
 
 	var body: some View {
@@ -265,6 +287,8 @@ struct ArcModalCard<Content: View>: View {
 			ZStack {
 				ArcModalPalette.backdropFill(isDark: isDark)
 					.ignoresSafeArea()
+					.opacity(transitionState.isPresented ? 1.0 : 0.0)
+					.animation(backdropAnimation, value: transitionState.isPresented)
 					.contentShape(Rectangle())
 					.onTapGesture {
 						onBackdropCancel()
@@ -284,10 +308,47 @@ struct ArcModalCard<Content: View>: View {
 						.strokeBorder(ArcModalPalette.cardBorder(isDark: isDark), lineWidth: 0.85)
 				)
 				.shadow(color: Color.black.opacity(isDark ? 0.50 : 0.22), radius: 28, x: 0, y: 12)
+				.scaleEffect(transitionState.isPresented ? 1.0 : 0.95)
+				.offset(y: transitionState.isPresented ? 0 : 8)
+				.opacity(transitionState.isPresented ? 1.0 : 0.0)
+				.animation(cardAnimation, value: transitionState.isPresented)
 			}
 			.frame(maxWidth: .infinity, maxHeight: .infinity)
 		}
 		.frame(maxWidth: .infinity, maxHeight: .infinity)
+	}
+}
+
+struct ArcModalCard<Content: View>: View {
+	let width: CGFloat
+	let onBackdropCancel: () -> Void
+	@ViewBuilder let content: () -> Content
+
+	@Environment(\.colorScheme) private var colorScheme
+	@Environment(\.arcModalTransitionState) private var transitionState
+
+	private var isDark: Bool {
+		colorScheme == .dark
+	}
+
+	init(
+		width: CGFloat = 384,
+		onBackdropCancel: @escaping () -> Void,
+		@ViewBuilder content: @escaping () -> Content
+	) {
+		self.width = width
+		self.onBackdropCancel = onBackdropCancel
+		self.content = content
+	}
+
+	var body: some View {
+		ArcModalCardAnimatedShell(
+			transitionState: transitionState,
+			width: width,
+			isDark: isDark,
+			onBackdropCancel: onBackdropCancel,
+			content: content
+		)
 	}
 }
 
@@ -422,20 +483,25 @@ private final class ArcModalAccessibleField: NSTextField {
 
 final class ArcModalOverlayHostView: NSView {
 	let modalID: ArcModalID
+	let transitionState: ArcModalTransitionState
+	private(set) var isDismissing = false
 	var onEscape: (() -> Void)?
 	var onConfirm: (() -> Void)?
 	var onSecondaryAction: (() -> Void)?
 	private var hostingView: NSHostingView<AnyView>?
+	private var dismissCleanupWorkItem: DispatchWorkItem?
 
 	init<Content: View>(
 		modalID: ArcModalID,
 		accessibilityIdentifier: String,
 		rootView: Content,
+		initiallyPresented: Bool = true,
 		onEscape: @escaping () -> Void,
 		onConfirm: (() -> Void)? = nil,
 		onSecondaryAction: (() -> Void)? = nil
 	) {
 		self.modalID = modalID
+		self.transitionState = ArcModalTransitionState(isPresented: initiallyPresented)
 		self.onEscape = onEscape
 		self.onConfirm = onConfirm
 		self.onSecondaryAction = onSecondaryAction
@@ -444,7 +510,8 @@ final class ArcModalOverlayHostView: NSView {
 		wantsLayer = true
 		setAccessibilityIdentifier(accessibilityIdentifier)
 
-		let hosting = NSHostingView(rootView: AnyView(rootView))
+		let wrapped = rootView.environment(\.arcModalTransitionState, transitionState)
+		let hosting = NSHostingView(rootView: AnyView(wrapped))
 		hosting.translatesAutoresizingMaskIntoConstraints = false
 		addSubview(hosting)
 		NSLayoutConstraint.activate([
@@ -458,7 +525,64 @@ final class ArcModalOverlayHostView: NSView {
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-	override var acceptsFirstResponder: Bool { true }
+	override var acceptsFirstResponder: Bool { !isDismissing }
+
+	override func hitTest(_ point: NSPoint) -> NSView? {
+		guard !isDismissing else { return nil }
+		return super.hitTest(point)
+	}
+
+	func beginPresentation(animated: Bool) {
+		guard animated && ArcMotion.shouldAnimate(window: window) else {
+			transitionState.isPresented = true
+			return
+		}
+		transitionState.isPresented = false
+		DispatchQueue.main.async { [weak self] in
+			guard let self, !self.isDismissing else { return }
+			self.transitionState.isPresented = true
+		}
+	}
+
+	func dismiss(animated: Bool) {
+		if isDismissing {
+			if !animated {
+				dismissCleanupWorkItem?.cancel()
+				dismissCleanupWorkItem = nil
+				if superview != nil {
+					removeFromSuperview()
+				}
+			}
+			return
+		}
+		isDismissing = true
+		detachHandlers()
+		dismissCleanupWorkItem?.cancel()
+		dismissCleanupWorkItem = nil
+
+		guard animated && ArcMotion.shouldAnimate(window: window) else {
+			transitionState.isPresented = false
+			if superview != nil {
+				removeFromSuperview()
+			}
+			return
+		}
+
+		transitionState.isPresented = false
+		let cleanup = DispatchWorkItem { [weak self] in
+			guard let self else { return }
+			self.dismissCleanupWorkItem = nil
+			if self.superview != nil {
+				self.removeFromSuperview()
+			}
+		}
+		dismissCleanupWorkItem = cleanup
+		DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: cleanup)
+	}
+
+	deinit {
+		dismissCleanupWorkItem?.cancel()
+	}
 
 	private var isEditableTextFirstResponder: Bool {
 		guard let responder = window?.firstResponder as? NSText else { return false }
@@ -531,17 +655,14 @@ enum ArcModalPresenter {
 		content: (@escaping () -> Void) -> Content
 	) -> ArcModalOverlayHostView? {
 		guard let contentView = window.contentView else { return nil }
-		dismiss(in: window)
+		dismiss(in: window, animated: false)
 
 		weak var overlayRef: ArcModalOverlayHostView?
 		let dismissOverlay: () -> Void = { [weak window] in
 			if let overlay = overlayRef {
-				overlay.detachHandlers()
-				if overlay.superview != nil {
-					overlay.removeFromSuperview()
-				}
+				overlay.dismiss(animated: true)
 			} else if let window {
-				dismiss(in: window)
+				dismiss(in: window, animated: true)
 			}
 		}
 
@@ -564,10 +685,12 @@ enum ArcModalPresenter {
 			}
 		}
 
+		let willAnimate = ArcMotion.shouldAnimate(window: window)
 		let overlay = ArcModalOverlayHostView(
 			modalID: id,
 			accessibilityIdentifier: accessibilityIdentifier,
 			rootView: content(dismissOverlay),
+			initiallyPresented: !willAnimate,
 			onEscape: handleCancel,
 			onConfirm: handleConfirm,
 			onSecondaryAction: handleSecondary
@@ -582,25 +705,28 @@ enum ArcModalPresenter {
 			overlay.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
 		])
 		contentView.layoutSubtreeIfNeeded()
+		overlay.beginPresentation(animated: willAnimate)
 		if focusOverlayImmediately {
 			window.makeFirstResponder(overlay)
 		}
 		return overlay
 	}
 
-	static func dismiss(in window: NSWindow) {
+	static func dismiss(in window: NSWindow, animated: Bool = true) {
 		guard let contentView = window.contentView else { return }
 		for subview in contentView.subviews {
 			if let overlay = subview as? ArcModalOverlayHostView {
-				overlay.detachHandlers()
-				overlay.removeFromSuperview()
+				overlay.dismiss(animated: animated)
 			}
 		}
 	}
 
 	static func activeOverlay(in window: NSWindow) -> ArcModalOverlayHostView? {
 		guard let contentView = window.contentView else { return nil }
-		return contentView.subviews.reversed().first(where: { $0 is ArcModalOverlayHostView }) as? ArcModalOverlayHostView
+		return contentView.subviews.reversed().first(where: {
+			guard let overlay = $0 as? ArcModalOverlayHostView else { return false }
+			return !overlay.isDismissing
+		}) as? ArcModalOverlayHostView
 	}
 
 	static func isPresented(in window: NSWindow) -> Bool {
@@ -652,6 +778,7 @@ struct EditPinnedURLModalView: View {
 	let onCancel: () -> Void
 
 	@Environment(\.colorScheme) private var colorScheme
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var draftURL: String
 
 	init(
@@ -837,6 +964,7 @@ struct EditPinnedURLModalView: View {
 				Text("Enter a valid URL (for example, https://example.com).")
 					.font(.system(size: 11, weight: .medium))
 					.foregroundColor(Color.red.opacity(0.92))
+					.transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .top)))
 			}
 
 			HStack(spacing: 8) {
@@ -861,6 +989,7 @@ struct EditPinnedURLModalView: View {
 			}
 			.padding(.top, 4)
 		}
+		.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: showsInvalidURLHint)
 	}
 
 	@ViewBuilder

@@ -36,6 +36,7 @@ struct SidebarRecentArchivesView: View {
 	@Binding var isPresented: Bool
 	var embedded: Bool = false
 	@Environment(\.colorScheme) private var colorScheme
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var searchQuery = ""
 	@State private var isFiltering = false
 	@State private var selectedCloseKinds: Set<ArchiveCloseKindFilter> = []
@@ -207,6 +208,7 @@ struct SidebarRecentArchivesView: View {
 		VStack(alignment: .leading, spacing: 10) {
 			if isFiltering {
 				filterPanelView
+					.transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .top)))
 			} else {
 				HStack(spacing: 8) {
 					HStack(spacing: 6) {
@@ -237,7 +239,9 @@ struct SidebarRecentArchivesView: View {
 					)
 
 					Button {
-						isFiltering = true
+						withAnimation(ArcMotion.swiftUISpring(response: 0.24, reduceMotion: reduceMotion)) {
+							isFiltering = true
+						}
 					} label: {
 						HStack(spacing: 5) {
 							Image(systemName: "line.3.horizontal.decrease.circle")
@@ -261,6 +265,7 @@ struct SidebarRecentArchivesView: View {
 					.focusable(false)
 					.help("Filter Archived Tabs")
 				}
+				.transition(reduceMotion ? .identity : .opacity)
 			}
 
 			if dateSections.isEmpty {
@@ -378,7 +383,9 @@ struct SidebarRecentArchivesView: View {
 				Spacer()
 
 				Button("Done") {
-					isFiltering = false
+					withAnimation(ArcMotion.swiftUISpring(response: 0.24, reduceMotion: reduceMotion)) {
+						isFiltering = false
+					}
 				}
 				.buttonStyle(.plain)
 				.font(.system(size: 12, weight: .medium))
@@ -400,10 +407,12 @@ struct SidebarRecentArchivesView: View {
 					ForEach(ArchiveCloseKindFilter.allCases) { kind in
 						let isSelected = selectedCloseKinds.contains(kind)
 						Button {
-							if isSelected {
-								selectedCloseKinds.remove(kind)
-							} else {
-								selectedCloseKinds.insert(kind)
+							withAnimation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion)) {
+								if isSelected {
+									selectedCloseKinds.remove(kind)
+								} else {
+									selectedCloseKinds.insert(kind)
+								}
 							}
 						} label: {
 							Text(kind.title)
@@ -436,10 +445,12 @@ struct SidebarRecentArchivesView: View {
 						ForEach(model.snapshot.spaces) { space in
 							let isSelected = selectedSpaceIDs.contains(space.id)
 							Button {
-								if isSelected {
-									selectedSpaceIDs.remove(space.id)
-								} else {
-									selectedSpaceIDs.insert(space.id)
+								withAnimation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion)) {
+									if isSelected {
+										selectedSpaceIDs.remove(space.id)
+									} else {
+										selectedSpaceIDs.insert(space.id)
+									}
 								}
 							} label: {
 								HStack(spacing: 5) {
@@ -486,6 +497,7 @@ private struct ArchiveRowView: View {
 	let onRestore: () -> Void
 	let onDelete: () -> Void
 
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
 
 	private var primaryInk: Color {
@@ -569,5 +581,6 @@ private struct ArchiveRowView: View {
 		)
 		.contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 		.onHover { hovered = $0 }
+		.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: hovered)
 	}
 }

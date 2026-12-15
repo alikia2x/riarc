@@ -253,6 +253,7 @@ struct SidebarDownloadsStackView: View {
 	@ObservedObject var model: SidebarViewModel
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+	@State private var hasAppeared = false
 
 	private var activeTheme: SpaceTheme {
 		model.previewedTheme ?? model.snapshot.activeTheme
@@ -312,14 +313,17 @@ struct SidebarDownloadsStackView: View {
 						model.dismissLibraryHoverStack()
 					},
 					onDismiss: {
-						switch item.source {
-						case .download(let record):
-							model.dismissStackDownload(record.id)
-						case .localMedia(let media):
-							model.dismissLocalMediaFromStack(filePath: media.filePath)
+						withAnimation(ArcMotion.swiftUISpring(response: 0.22, reduceMotion: reduceMotion)) {
+							switch item.source {
+							case .download(let record):
+								model.dismissStackDownload(record.id)
+							case .localMedia(let media):
+								model.dismissLocalMediaFromStack(filePath: media.filePath)
+							}
 						}
 					}
 				)
+				.transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .bottom)))
 			}
 		}
 		.padding(.horizontal, 8)
@@ -337,8 +341,23 @@ struct SidebarDownloadsStackView: View {
 				endPoint: .bottom
 			)
 		)
+		.scaleEffect(hasAppeared || reduceMotion || ArcMotion.shouldReduceMotion ? 1.0 : 0.98, anchor: .bottom)
+		.offset(y: hasAppeared || reduceMotion || ArcMotion.shouldReduceMotion ? 0 : 10)
+		.opacity(hasAppeared || reduceMotion || ArcMotion.shouldReduceMotion ? 1.0 : 0.0)
+		.onAppear {
+			if reduceMotion || ArcMotion.shouldReduceMotion {
+				hasAppeared = true
+			} else {
+				withAnimation(ArcMotion.swiftUISpring(response: 0.22, reduceMotion: reduceMotion)) {
+					hasAppeared = true
+				}
+			}
+		}
+		.onDisappear {
+			hasAppeared = false
+		}
 		.onHover { model.libraryHoverStackHoverChanged($0) }
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: stackItems.map(\.id))
+		.animation(ArcMotion.swiftUISpring(response: 0.22, reduceMotion: reduceMotion), value: stackItems.map(\.id))
 	}
 }
 
@@ -352,6 +371,7 @@ private struct QuickStackRowView: View {
 	let onReveal: () -> Void
 	let onDismiss: () -> Void
 
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
 	@State private var fileExists = false
 	@State private var resolvedIcon: NSImage?
@@ -482,6 +502,7 @@ private struct QuickStackRowView: View {
 		)
 		.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 		.onHover { hovered = $0 }
+		.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: hovered)
 		.modifier(FinderURLDragModifier(url: dragURL))
 		.onAppear {
 			refreshFileMetadata()
@@ -514,6 +535,7 @@ struct SidebarFullDownloadsView: View {
 	@Binding var isPresented: Bool
 	var embedded: Bool = false
 	@Environment(\.colorScheme) private var colorScheme
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var searchQuery = ""
 	@State private var isFiltering = false
 	@State private var selectedKinds: Set<DownloadKindFilter> = []
@@ -615,7 +637,9 @@ struct SidebarFullDownloadsView: View {
 						Spacer()
 
 						Button("Done") {
-							isFiltering = false
+							withAnimation(ArcMotion.swiftUISpring(response: 0.22, reduceMotion: reduceMotion)) {
+								isFiltering = false
+							}
 						}
 						.buttonStyle(.plain)
 						.font(.system(size: 12, weight: .medium))
@@ -637,10 +661,12 @@ struct SidebarFullDownloadsView: View {
 							ForEach(DownloadKindFilter.allCases) { kind in
 								let isSelected = selectedKinds.contains(kind)
 								Button {
-									if isSelected {
-										selectedKinds.remove(kind)
-									} else {
-										selectedKinds.insert(kind)
+									withAnimation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion)) {
+										if isSelected {
+											selectedKinds.remove(kind)
+										} else {
+											selectedKinds.insert(kind)
+										}
 									}
 								} label: {
 									Text(kind.title)
@@ -685,6 +711,7 @@ struct SidebarFullDownloadsView: View {
 						}
 					}
 				}
+				.transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .top)))
 			} else {
 				HStack(spacing: 8) {
 					HStack(spacing: 6) {
@@ -715,7 +742,9 @@ struct SidebarFullDownloadsView: View {
 					)
 
 					Button {
-						isFiltering = true
+						withAnimation(ArcMotion.swiftUISpring(response: 0.22, reduceMotion: reduceMotion)) {
+							isFiltering = true
+						}
 					} label: {
 						HStack(spacing: 5) {
 							Image(systemName: "line.3.horizontal.decrease.circle")
@@ -739,6 +768,7 @@ struct SidebarFullDownloadsView: View {
 					.focusable(false)
 					.help("Filter Downloads")
 				}
+				.transition(reduceMotion ? .identity : .opacity)
 			}
 
 			if dateSections.isEmpty {
@@ -810,6 +840,7 @@ private struct FullDownloadRowView: View {
 	let onReveal: () -> Void
 	let onRemove: () -> Void
 
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
 	@State private var fileExists = false
 	@State private var resolvedIcon: NSImage?
@@ -940,6 +971,7 @@ private struct FullDownloadRowView: View {
 		)
 		.contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 		.onHover { hovered = $0 }
+		.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: hovered)
 		.modifier(FinderURLDragModifier(url: dragURL))
 		.onAppear {
 			refreshFileMetadata()

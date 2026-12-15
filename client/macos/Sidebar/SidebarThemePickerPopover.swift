@@ -22,6 +22,7 @@ struct SidebarThemePickerPopover: View {
 	@State private var isHoveringAuto = false
 	@State private var hoveredStopControl: StopControlButton?
 	@Environment(\.colorScheme) private var colorScheme
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	private enum PadCursor {
 		case none
@@ -341,8 +342,8 @@ struct SidebarThemePickerPopover: View {
 								y: isActive ? 2 : 1.5
 							)
 							.scaleEffect(isGrabbed ? 1.06 : 1.0)
-							.animation(Self.promotionSpring, value: isActive)
-							.animation(.spring(response: 0.16, dampingFraction: 0.72), value: isGrabbed)
+							.animation((reduceMotion || ArcMotion.shouldReduceMotion) ? nil : Self.promotionSpring, value: isActive)
+							.animation((reduceMotion || ArcMotion.shouldReduceMotion) ? nil : .spring(response: 0.16, dampingFraction: 0.72), value: isGrabbed)
 							.position(center)
 							.allowsHitTesting(false)
 							.zIndex(isActive ? 3 : 2)
@@ -452,7 +453,7 @@ struct SidebarThemePickerPopover: View {
 			}
 			isDraggingPad = true
 			if promoted {
-				withAnimation(Self.promotionSpring) {
+				withAnimation((reduceMotion || ArcMotion.shouldReduceMotion) ? nil : Self.promotionSpring) {
 					rig.updateDrag(to: drag.location, in: size)
 				}
 			} else {
@@ -487,7 +488,7 @@ struct SidebarThemePickerPopover: View {
 		var nextRig = rig
 		nextRig.addStop(fallbackLightness: Self.defaultLightness(for: theme.appearance))
 
-		withAnimation(Self.partSpring) {
+		withAnimation((reduceMotion || ArcMotion.shouldReduceMotion) ? nil : Self.partSpring) {
 			rig = nextRig
 			stopIDs.append(newID)
 			syncStopIDs()
@@ -528,7 +529,7 @@ struct SidebarThemePickerPopover: View {
 		let workItem = DispatchWorkItem {
 			guard !isDismissed, closeUpToken == expectedToken, stopIDs == expectedIDs else { return }
 			pendingCloseUpWorkItem = nil
-			withAnimation(Self.partSpring) {
+			withAnimation((reduceMotion || ArcMotion.shouldReduceMotion) ? nil : Self.partSpring) {
 				rig = closed
 			}
 			emitThemeFromRig()
@@ -551,7 +552,7 @@ struct SidebarThemePickerPopover: View {
 		if nextRig.stops.count != stopIDs.count {
 			stopIDs = nextRig.stops.map { _ in UUID() }
 		}
-		withAnimation(Self.presetSettleSpring) {
+		withAnimation((reduceMotion || ArcMotion.shouldReduceMotion) ? nil : Self.presetSettleSpring) {
 			rig = nextRig
 		}
 
@@ -895,7 +896,7 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 
 	static func dismantleNSView(_ nsView: FloatingThemePickerAnchorView, coordinator: Coordinator) {
 		nsView.onWindowChanged = nil
-		coordinator.dismissPanel(updateBinding: false)
+		coordinator.dismissPanel(updateBinding: false, animated: false)
 	}
 
 	final class Coordinator {
@@ -904,6 +905,8 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 		var isPresentedBinding: Binding<Bool>
 		weak var anchorView: FloatingThemePickerAnchorView?
 		private var panel: FloatingThemePickerPanel?
+		private var dismissingPanel: FloatingThemePickerPanel?
+		private var dismissingGeneration: UInt64 = 0
 		private var hostingView: NSHostingView<PanelContent>?
 		private var localMouseMonitor: Any?
 		private var resignObserver: NSObjectProtocol?
@@ -917,7 +920,17 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 		}
 
 		deinit {
-			dismissPanel(updateBinding: false)
+			dismissPanel(updateBinding: false, animated: false)
+			finishAnyDismissingPanel()
+		}
+
+		private func finishAnyDismissingPanel() {
+			dismissingGeneration &+= 1
+			if let existing = dismissingPanel {
+				dismissingPanel = nil
+				existing.orderOut(nil)
+				existing.contentView = nil
+			}
 		}
 
 		static func resolvedPanelSize(for fittingSize: CGSize) -> CGSize {
@@ -941,8 +954,9 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 			if newWindow == nil {
 				pendingContentBuilder = nil
 				if panel != nil {
-					dismissPanel(updateBinding: false)
+					dismissPanel(updateBinding: false, animated: false)
 				}
+				finishAnyDismissingPanel()
 				return
 			}
 			if panel == nil,
@@ -989,6 +1003,7 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 			pendingContentBuilder = nil
 			isAwaitingDismissalSync = false
 			presentationGeneration &+= 1
+			finishAnyDismissingPanel()
 
 			let hosting = NSHostingView(rootView: content)
 			if #available(macOS 13.0, *) {
@@ -1028,6 +1043,7 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 			panel.hasShadow = true
 			panel.isMovable = false
 			panel.isMovableByWindowBackground = false
+			panel.animationBehavior = .none
 			panel.level = .popUpMenu
 			panel.collectionBehavior = [.transient, .ignoresCycle]
 			panel.acceptsMouseMovedEvents = true
@@ -1041,9 +1057,44 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 			self.attachedParentWindow = parentWindow
 			installMonitors()
 
+			let shouldAnimate = ArcMotion.shouldAnimate(window: parentWindow)
+			if shouldAnimate {
+				panel.alphaValue = 0.0
+			} else {
+				panel.alphaValue = 1.0
+			}
 			parentWindow.addChildWindow(panel, ordered: .above)
 			panel.makeKeyAndOrderFront(nil)
 			panel.invalidateShadow()
+
+			if shouldAnimate, let layer = hosting.layer {
+				let startTransform = ArcMotion.anchoredTransform(
+					bounds: hosting.bounds,
+					currentAnchor: layer.anchorPoint,
+					visualAnchor: .leadingCenter,
+					scale: 0.94,
+					visualOffset: CGSize(width: -6, height: 0),
+					isGeometryFlipped: layer.isGeometryFlipped
+				)
+				layer.removeAnimation(forKey: "themePickerTransform")
+				layer.transform = CATransform3DIdentity
+				layer.add(
+					ArcMotion.springAnimation(
+						keyPath: "transform",
+						spec: ArcMotion.overlayPopIn,
+						fromValue: NSValue(caTransform3D: startTransform),
+						toValue: NSValue(caTransform3D: CATransform3DIdentity)
+					),
+					forKey: "themePickerTransform"
+				)
+				NSAnimationContext.runAnimationGroup({ context in
+					context.duration = 0.16
+					context.timingFunction = ArcMotion.fadeInTimingFunction
+					panel.animator().alphaValue = 1.0
+				}, completionHandler: { [weak panel] in
+					panel?.invalidateShadow()
+				})
+			}
 		}
 
 		private func findSidebarAncestor(from view: NSView) -> NSView? {
@@ -1088,7 +1139,7 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 			}
 		}
 
-		func dismissPanel(updateBinding: Bool) {
+		func dismissPanel(updateBinding: Bool, animated: Bool = true) {
 			removeMonitors()
 			pendingContentBuilder = nil
 			presentationGeneration &+= 1
@@ -1100,14 +1151,60 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 				isAwaitingDismissalSync = false
 			}
 			let closingPanel = panel
+			let closingHosting = hostingView
 			let closingParent = attachedParentWindow
 			attachedParentWindow = nil
 			hostingView = nil
 			panel = nil
 			if let closingPanel {
 				closingParent?.removeChildWindow(closingPanel)
-				closingPanel.orderOut(nil)
-				closingPanel.contentView = nil
+				closingPanel.ignoresMouseEvents = true
+				let shouldAnimateExit = animated
+					&& ArcMotion.shouldAnimate(window: closingParent)
+					&& NSApp?.isActive == true
+				if shouldAnimateExit, let layer = closingHosting?.layer {
+					finishAnyDismissingPanel()
+					dismissingPanel = closingPanel
+					let expectedDismissGen = dismissingGeneration
+					let endTransform = ArcMotion.anchoredTransform(
+						bounds: closingHosting?.bounds ?? .zero,
+						currentAnchor: layer.anchorPoint,
+						visualAnchor: .leadingCenter,
+						scale: 0.95,
+						visualOffset: CGSize(width: -5, height: 0),
+						isGeometryFlipped: layer.isGeometryFlipped
+					)
+					let currentTransform = layer.presentation()?.transform ?? layer.transform
+					layer.removeAnimation(forKey: "themePickerTransform")
+					layer.transform = endTransform
+					layer.add(
+						ArcMotion.basicAnimation(
+							keyPath: "transform",
+							duration: 0.13,
+							fromValue: NSValue(caTransform3D: currentTransform),
+							toValue: NSValue(caTransform3D: endTransform),
+							timingFunction: ArcMotion.dismissTimingFunction
+						),
+						forKey: "themePickerTransform"
+					)
+					NSAnimationContext.runAnimationGroup({ context in
+						context.duration = 0.13
+						context.timingFunction = ArcMotion.dismissTimingFunction
+						closingPanel.animator().alphaValue = 0.0
+					}, completionHandler: { [weak self, weak closingPanel] in
+						DispatchQueue.main.async {
+							guard let closingPanel else { return }
+							closingPanel.orderOut(nil)
+							closingPanel.contentView = nil
+							if let self, self.dismissingGeneration == expectedDismissGen, self.dismissingPanel === closingPanel {
+								self.dismissingPanel = nil
+							}
+						}
+					})
+				} else {
+					closingPanel.orderOut(nil)
+					closingPanel.contentView = nil
+				}
 			}
 			if needsBindingUpdate {
 				DispatchQueue.main.async { [weak self] in

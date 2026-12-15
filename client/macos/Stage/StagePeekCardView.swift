@@ -172,6 +172,7 @@ private struct PeekActionButton: View {
 	let symbol: String
 	let colors: BrowserColors
 	let action: () -> Void
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
 
 	var body: some View {
@@ -193,6 +194,7 @@ private struct PeekActionButton: View {
 		.buttonStyle(.plain)
 		.focusable(false)
 		.onHover { hovered = $0 }
+		.animation(ArcMotion.swiftUIQuickSpring(reduceMotion: reduceMotion), value: hovered)
 	}
 }
 
@@ -206,6 +208,8 @@ final class StagePeekContainerView: NSView {
 	let cardClipView = NSView()
 	private let topBarHostingView: NSHostingView<StagePeekTopBarView>
 	private(set) var isHTML5FullScreen = false
+	private(set) var isDismissing = false
+	private var animationToken: UInt64 = 0
 
 	override init(frame: NSRect) {
 		self.topBarHostingView = NSHostingView(rootView: StagePeekTopBarView(model: model))
@@ -245,11 +249,178 @@ final class StagePeekContainerView: NSView {
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
 	func syncVisibilityAndLayout() {
-		isHidden = !model.isPresented
+		if model.isPresented {
+			cancelAnimationsAndResetLayers()
+			isDismissing = false
+			isHidden = false
+		} else if !isDismissing {
+			cancelAnimationsAndResetLayers()
+			isHidden = true
+		}
 		needsLayout = true
 		if bounds.width > 0 && bounds.height > 0 {
 			layoutSubtreeIfNeeded()
 		}
+	}
+
+	func presentAnimated() {
+		animationToken &+= 1
+		let expectedToken = animationToken
+		isDismissing = false
+		isHidden = false
+		needsLayout = true
+		if bounds.width > 0 && bounds.height > 0 {
+			layoutSubtreeIfNeeded()
+		}
+
+		guard !isHTML5FullScreen,
+		      ArcMotion.shouldAnimate(window: window),
+		      let backdropLayer = layer,
+		      let cardLayer = cardView.layer else {
+			cancelAnimationsAndResetLayers()
+			return
+		}
+
+		let startTransform = ArcMotion.anchoredTransform(
+			bounds: cardView.bounds,
+			currentAnchor: cardLayer.anchorPoint,
+			visualAnchor: .center,
+			scale: 0.94,
+			visualOffset: CGSize(width: 0, height: 10),
+			isGeometryFlipped: cardLayer.isGeometryFlipped
+		)
+
+		CATransaction.begin()
+		CATransaction.setCompletionBlock { [weak self] in
+			guard let self, self.animationToken == expectedToken else { return }
+		}
+		backdropLayer.removeAnimation(forKey: "peekBackdropOpacity")
+		cardLayer.removeAnimation(forKey: "peekCardTransform")
+		cardLayer.removeAnimation(forKey: "peekCardOpacity")
+
+		backdropLayer.opacity = 1.0
+		cardLayer.transform = CATransform3DIdentity
+		cardLayer.opacity = 1.0
+
+		backdropLayer.add(
+			ArcMotion.basicAnimation(
+				keyPath: "opacity",
+				duration: 0.18,
+				fromValue: Float(0.0),
+				toValue: Float(1.0),
+				timingFunction: ArcMotion.fadeInTimingFunction
+			),
+			forKey: "peekBackdropOpacity"
+		)
+		cardLayer.add(
+			ArcMotion.springAnimation(
+				keyPath: "transform",
+				spec: ArcMotion.overlayPopIn,
+				fromValue: NSValue(caTransform3D: startTransform),
+				toValue: NSValue(caTransform3D: CATransform3DIdentity)
+			),
+			forKey: "peekCardTransform"
+		)
+		cardLayer.add(
+			ArcMotion.basicAnimation(
+				keyPath: "opacity",
+				duration: 0.14,
+				fromValue: Float(0.0),
+				toValue: Float(1.0),
+				timingFunction: ArcMotion.fadeInTimingFunction
+			),
+			forKey: "peekCardOpacity"
+		)
+		CATransaction.commit()
+	}
+
+	func dismissAnimated(completion: @escaping () -> Void) {
+		animationToken &+= 1
+		let expectedToken = animationToken
+		guard !isHidden,
+		      !isHTML5FullScreen,
+		      ArcMotion.shouldAnimate(window: window),
+		      let backdropLayer = layer,
+		      let cardLayer = cardView.layer else {
+			cancelAnimationsAndResetLayers()
+			isDismissing = false
+			isHidden = true
+			completion()
+			return
+		}
+
+		isDismissing = true
+		let endTransform = ArcMotion.anchoredTransform(
+			bounds: cardView.bounds,
+			currentAnchor: cardLayer.anchorPoint,
+			visualAnchor: .center,
+			scale: 0.95,
+			visualOffset: CGSize(width: 0, height: 6),
+			isGeometryFlipped: cardLayer.isGeometryFlipped
+		)
+		let currentBackdropOpacity = backdropLayer.presentation()?.opacity ?? backdropLayer.opacity
+		let currentCardTransform = cardLayer.presentation()?.transform ?? cardLayer.transform
+		let currentCardOpacity = cardLayer.presentation()?.opacity ?? cardLayer.opacity
+
+		CATransaction.begin()
+		CATransaction.setCompletionBlock { [weak self] in
+			guard let self, self.animationToken == expectedToken else { return }
+			self.cancelAnimationsAndResetLayers()
+			self.isDismissing = false
+			self.isHidden = true
+			completion()
+		}
+		backdropLayer.removeAnimation(forKey: "peekBackdropOpacity")
+		cardLayer.removeAnimation(forKey: "peekCardTransform")
+		cardLayer.removeAnimation(forKey: "peekCardOpacity")
+
+		backdropLayer.opacity = 0.0
+		cardLayer.transform = endTransform
+		cardLayer.opacity = 0.0
+
+		backdropLayer.add(
+			ArcMotion.basicAnimation(
+				keyPath: "opacity",
+				duration: 0.14,
+				fromValue: currentBackdropOpacity,
+				toValue: Float(0.0),
+				timingFunction: ArcMotion.dismissTimingFunction
+			),
+			forKey: "peekBackdropOpacity"
+		)
+		cardLayer.add(
+			ArcMotion.basicAnimation(
+				keyPath: "transform",
+				duration: 0.14,
+				fromValue: NSValue(caTransform3D: currentCardTransform),
+				toValue: NSValue(caTransform3D: endTransform),
+				timingFunction: ArcMotion.dismissTimingFunction
+			),
+			forKey: "peekCardTransform"
+		)
+		cardLayer.add(
+			ArcMotion.basicAnimation(
+				keyPath: "opacity",
+				duration: 0.13,
+				fromValue: currentCardOpacity,
+				toValue: Float(0.0),
+				timingFunction: ArcMotion.dismissTimingFunction
+			),
+			forKey: "peekCardOpacity"
+		)
+		CATransaction.commit()
+	}
+
+	func cancelAnimationsAndResetLayers() {
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		layer?.removeAnimation(forKey: "peekBackdropOpacity")
+		layer?.opacity = 1.0
+		cardView.layer?.removeAnimation(forKey: "peekCardTransform")
+		cardView.layer?.removeAnimation(forKey: "peekCardOpacity")
+		cardView.layer?.transform = CATransform3DIdentity
+		cardView.layer?.opacity = 1.0
+		CATransaction.commit()
 	}
 
 	override func viewDidChangeEffectiveAppearance() {
@@ -267,7 +438,7 @@ final class StagePeekContainerView: NSView {
 	}
 
 	override func hitTest(_ point: NSPoint) -> NSView? {
-		guard model.isPresented, !isHidden else { return nil }
+		guard model.isPresented, !isHidden, !isDismissing else { return nil }
 		let localPoint = superview.map { convert(point, from: $0) } ?? point
 		guard bounds.contains(localPoint) else { return nil }
 		if cardView.frame.contains(localPoint) {

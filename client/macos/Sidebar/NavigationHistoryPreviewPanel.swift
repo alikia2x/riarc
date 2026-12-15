@@ -112,11 +112,12 @@ final class NavigationHistoryPreviewController {
 	static let defaultHoverDelay: TimeInterval = 0.28
 
 	private var panel: NavigationHistoryPreviewPanel?
-	private var hostingView: NSHostingView<NavigationHistoryPreviewCardView>?
+	private var hostingController: NSHostingController<NavigationHistoryPreviewCardView>?
 	private weak var attachedParentWindow: NSWindow?
 	private var activeOwnerID: UUID?
 	private var showWorkItem: DispatchWorkItem?
 	private var generation: UInt64 = 0
+	private var animationToken: UInt64 = 0
 	private var eventMonitor: Any?
 	private var appResignObserver: NSObjectProtocol?
 	private var windowResignObserver: NSObjectProtocol?
@@ -184,11 +185,20 @@ final class NavigationHistoryPreviewController {
 
 	func cancelOrHide(ownerID: UUID) {
 		guard activeOwnerID == ownerID else { return }
-		hideImmediately()
+		hide(animated: true)
 	}
 
 	func hideImmediately() {
+		hide(animated: false)
+	}
+
+	private func hide(animated: Bool) {
+		let wasVisible = isVisible
+		let previousArrowEdge = activeArrowEdge ?? .top
+		let previousParent = attachedParentWindow
 		generation &+= 1
+		animationToken &+= 1
+		let expectedToken = animationToken
 		showWorkItem?.cancel()
 		showWorkItem = nil
 		activeOwnerID = nil
@@ -197,13 +207,92 @@ final class NavigationHistoryPreviewController {
 		activeArrowEdge = nil
 		isVisible = false
 		removeDismissMonitors()
-		if let panel {
-			if let parent = attachedParentWindow {
-				parent.removeChildWindow(panel)
-			}
-			panel.orderOut(nil)
-		}
 		attachedParentWindow = nil
+
+		guard let panel else { return }
+		if let previousParent {
+			previousParent.removeChildWindow(panel)
+		}
+
+		guard animated,
+		      wasVisible,
+		      ArcMotion.shouldAnimate(window: previousParent),
+		      let contentView = hostingController?.view,
+		      let layer = contentView.layer else {
+			CATransaction.begin()
+			CATransaction.setDisableActions(true)
+			hostingController?.view.layer?.removeAnimation(forKey: "navPreviewTransform")
+			hostingController?.view.layer?.transform = CATransform3DIdentity
+			CATransaction.commit()
+			panel.alphaValue = 1.0
+			panel.orderOut(nil)
+			return
+		}
+
+		let anchor: ArcMotionAnchor = (previousArrowEdge == .top) ? .topCenter : .bottomCenter
+		let slideY: CGFloat = (previousArrowEdge == .top) ? -4 : 4
+		let endTransform = ArcMotion.anchoredTransform(
+			bounds: contentView.bounds,
+			currentAnchor: layer.anchorPoint,
+			visualAnchor: anchor,
+			scale: 0.96,
+			visualOffset: CGSize(width: 0, height: slideY),
+			isGeometryFlipped: layer.isGeometryFlipped
+		)
+		let currentTransform = layer.presentation()?.transform ?? layer.transform
+		layer.removeAnimation(forKey: "navPreviewTransform")
+		layer.transform = endTransform
+		layer.add(
+			ArcMotion.basicAnimation(
+				keyPath: "transform",
+				duration: 0.11,
+				fromValue: NSValue(caTransform3D: currentTransform),
+				toValue: NSValue(caTransform3D: endTransform),
+				timingFunction: ArcMotion.dismissTimingFunction
+			),
+			forKey: "navPreviewTransform"
+		)
+		NSAnimationContext.runAnimationGroup({ context in
+			context.duration = 0.11
+			context.timingFunction = ArcMotion.dismissTimingFunction
+			panel.animator().alphaValue = 0.0
+		}, completionHandler: { [weak self, weak panel] in
+			DispatchQueue.main.async {
+				guard let self, self.animationToken == expectedToken, let panel else { return }
+				CATransaction.begin()
+				CATransaction.setDisableActions(true)
+				self.hostingController?.view.layer?.removeAnimation(forKey: "navPreviewTransform")
+				self.hostingController?.view.layer?.transform = CATransform3DIdentity
+				CATransaction.commit()
+				panel.alphaValue = 1.0
+				panel.orderOut(nil)
+			}
+		})
+	}
+
+	private static func measurePanelSize(
+		for entry: NavigationHistoryPreviewEntry,
+		isDark: Bool,
+		arrowEdge: NavigationHistoryPreviewLayout.ArrowEdge,
+		using hostingController: NSHostingController<NavigationHistoryPreviewCardView>
+	) -> NSSize {
+		hostingController.rootView = NavigationHistoryPreviewCardView(
+			entry: entry,
+			isDark: isDark,
+			arrowCenterX: nil,
+			arrowEdge: arrowEdge
+		)
+		let measured: CGSize
+		if #available(macOS 13.0, *) {
+			measured = hostingController.sizeThatFits(in: CGSize(width: 480, height: 180))
+		} else {
+			hostingController.view.layoutSubtreeIfNeeded()
+			measured = hostingController.view.fittingSize
+		}
+		return NSSize(
+			width: max(84, measured.width.rounded(.up)),
+			height: max(48, measured.height.rounded(.up))
+		)
 	}
 
 	private func presentNow(
@@ -217,6 +306,8 @@ final class NavigationHistoryPreviewController {
 			hideImmediately()
 			return
 		}
+		let wasVisible = isVisible
+		animationToken &+= 1
 		ArcTooltipController.shared.hideImmediately()
 		showWorkItem = nil
 		pendingEntry = nil
@@ -224,19 +315,13 @@ final class NavigationHistoryPreviewController {
 		activeEntry = entry
 
 		let panel = ensurePanel(entry: entry, isDark: isDark)
-		guard let hostingView else { return }
+		guard let hostingController else { return }
 
-		let initialView = NavigationHistoryPreviewCardView(
-			entry: entry,
+		let panelSize = Self.measurePanelSize(
+			for: entry,
 			isDark: isDark,
-			arrowCenterX: nil,
-			arrowEdge: .top
-		)
-		hostingView.rootView = initialView
-		let fitting = hostingView.fittingSize
-		let panelSize = NSSize(
-			width: max(84, fitting.width.rounded(.up)),
-			height: max(48, fitting.height.rounded(.up))
+			arrowEdge: .top,
+			using: hostingController
 		)
 
 		let anchorRectInWindow = anchorView.convert(anchorView.bounds, to: nil)
@@ -252,14 +337,15 @@ final class NavigationHistoryPreviewController {
 		)
 
 		activeArrowEdge = geometry.arrowEdge
-		hostingView.rootView = NavigationHistoryPreviewCardView(
+		hostingController.rootView = NavigationHistoryPreviewCardView(
 			entry: entry,
 			isDark: isDark,
 			arrowCenterX: geometry.arrowCenterX,
 			arrowEdge: geometry.arrowEdge
 		)
-		hostingView.frame = NSRect(origin: .zero, size: panelSize)
-		panel.setFrame(NSRect(origin: geometry.origin, size: panelSize), display: false)
+		panel.setFrame(NSRect(origin: geometry.origin, size: panelSize), display: true)
+		hostingController.view.frame = NSRect(origin: .zero, size: panelSize)
+		hostingController.view.layoutSubtreeIfNeeded()
 
 		if attachedParentWindow !== parentWindow {
 			if let previousParent = attachedParentWindow {
@@ -269,8 +355,49 @@ final class NavigationHistoryPreviewController {
 			attachedParentWindow = parentWindow
 		}
 		installDismissMonitors(for: parentWindow)
+
+		let shouldAnimate = !wasVisible && ArcMotion.shouldAnimate(window: parentWindow)
+		if shouldAnimate {
+			panel.alphaValue = 0.0
+		} else {
+			CATransaction.begin()
+			CATransaction.setDisableActions(true)
+			hostingController.view.layer?.removeAnimation(forKey: "navPreviewTransform")
+			hostingController.view.layer?.transform = CATransform3DIdentity
+			CATransaction.commit()
+			panel.alphaValue = 1.0
+		}
 		panel.orderFront(nil)
 		isVisible = true
+
+		if shouldAnimate, let layer = hostingController.view.layer {
+			let anchor: ArcMotionAnchor = (geometry.arrowEdge == .top) ? .topCenter : .bottomCenter
+			let slideY: CGFloat = (geometry.arrowEdge == .top) ? -4 : 4
+			let startTransform = ArcMotion.anchoredTransform(
+				bounds: hostingController.view.bounds,
+				currentAnchor: layer.anchorPoint,
+				visualAnchor: anchor,
+				scale: 0.96,
+				visualOffset: CGSize(width: 0, height: slideY),
+				isGeometryFlipped: layer.isGeometryFlipped
+			)
+			layer.removeAnimation(forKey: "navPreviewTransform")
+			layer.transform = CATransform3DIdentity
+			layer.add(
+				ArcMotion.springAnimation(
+					keyPath: "transform",
+					spec: ArcMotion.hudPopIn,
+					fromValue: NSValue(caTransform3D: startTransform),
+					toValue: NSValue(caTransform3D: CATransform3DIdentity)
+				),
+				forKey: "navPreviewTransform"
+			)
+			NSAnimationContext.runAnimationGroup { context in
+				context.duration = 0.12
+				context.timingFunction = ArcMotion.fadeInTimingFunction
+				panel.animator().alphaValue = 1.0
+			}
+		}
 	}
 
 	private func ensurePanel(
@@ -280,7 +407,7 @@ final class NavigationHistoryPreviewController {
 		if let panel {
 			return panel
 		}
-		let host = NSHostingView(
+		let controller = NSHostingController(
 			rootView: NavigationHistoryPreviewCardView(
 				entry: entry,
 				isDark: isDark,
@@ -288,11 +415,8 @@ final class NavigationHistoryPreviewController {
 				arrowEdge: .top
 			)
 		)
-		if #available(macOS 13.0, *) { host.sizingOptions = [] }
-		if #available(macOS 13.3, *) { host.safeAreaRegions = [] }
-		host.wantsLayer = true
-		host.layer?.backgroundColor = NSColor.clear.cgColor
-		host.layer?.masksToBounds = false
+		if #available(macOS 13.0, *) { controller.sizingOptions = [] }
+		if #available(macOS 13.3, *) { controller.safeAreaRegions = [] }
 
 		let newPanel = NavigationHistoryPreviewPanel(
 			contentRect: NSRect(origin: .zero, size: NSSize(width: 220, height: 64)),
@@ -309,10 +433,13 @@ final class NavigationHistoryPreviewController {
 		newPanel.animationBehavior = .none
 		newPanel.level = .popUpMenu
 		newPanel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
-		newPanel.contentView = host
+		newPanel.contentViewController = controller
+		controller.view.wantsLayer = true
+		controller.view.layer?.backgroundColor = NSColor.clear.cgColor
+		controller.view.layer?.masksToBounds = false
 
 		self.panel = newPanel
-		self.hostingView = host
+		self.hostingController = controller
 		return newPanel
 	}
 
