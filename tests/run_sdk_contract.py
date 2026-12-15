@@ -393,6 +393,8 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
         if capabilities & (1 << 28):
             if (cap.get("invalid_resize") != 1
                     or cap.get("invalid_resize_negative") != 1
+                    or cap.get("invalid_resize_full_page") != 1
+                    or cap.get("invalid_resize_portrait") != 1
                     or cap.get("resized_submit") != 0
                     or cap.get("legacy_struct_size_submit") != 0):
                 raise ContractFailure(

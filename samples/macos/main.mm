@@ -758,6 +758,28 @@ static NSDictionary *ResultObject(NSString *json) {
 																 options:&badResizeNeg
 															  completion:^(NSDictionary *){
 															  }]);
+
+		ri_capture_options badResizeFullPage = {};
+		badResizeFullPage.struct_size = sizeof(badResizeFullPage);
+		badResizeFullPage.mode = RI_CAPTURE_FULL_PAGE;
+		badResizeFullPage.target_pixel_width = 320;
+		badResizeFullPage.target_pixel_height = 180;
+		capDict[@"invalid_resize_full_page"] = @([self.browser captureTab:self.testTab
+																  request:200
+																  options:&badResizeFullPage
+															   completion:^(NSDictionary *){
+															   }]);
+
+		ri_capture_options badResizePortrait = {};
+		badResizePortrait.struct_size = sizeof(badResizePortrait);
+		badResizePortrait.mode = RI_CAPTURE_PORTRAIT;
+		badResizePortrait.target_pixel_width = 320;
+		badResizePortrait.target_pixel_height = 180;
+		capDict[@"invalid_resize_portrait"] = @([self.browser captureTab:self.testTab
+																 request:200
+																 options:&badResizePortrait
+															  completion:^(NSDictionary *){
+															  }]);
 	}
 
 	ri_capture_options portionOpts = {};

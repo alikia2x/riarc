@@ -264,6 +264,8 @@ class ContractValidatorTests(unittest.TestCase):
                 "invalid_handle": 2,
                 "invalid_resize": 1,
                 "invalid_resize_negative": 1,
+                "invalid_resize_full_page": 1,
+                "invalid_resize_portrait": 1,
                 "portion_submit": 0,
                 "resized_submit": 0,
                 "legacy_struct_size_submit": 0,
@@ -457,6 +459,13 @@ class ContractValidatorTests(unittest.TestCase):
         }
         with self.assertRaisesRegex(ContractFailure, "320x180"):
             self.verify(bad_resize)
+
+        # Non-viewport capture accepting target resize dimensions must be rejected.
+        for key in ("invalid_resize_full_page", "invalid_resize_portrait"):
+            bad_non_vp_resize = copy.deepcopy(value)
+            bad_non_vp_resize["v2_extended_validation"]["page_capture"][key] = 0
+            with self.assertRaisesRegex(ContractFailure, "RI_CAP_CAPTURE_RESIZE"):
+                self.verify(bad_non_vp_resize)
 
         # Warm view pool triggering removeFromSuperview during switch must be rejected.
         bad_pool = copy.deepcopy(value)

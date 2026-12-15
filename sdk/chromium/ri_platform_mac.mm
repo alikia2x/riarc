@@ -18,6 +18,7 @@
 #include "url/gurl.h"
 #import <AppKit/AppKit.h>
 #import <SecurityInterface/SFCertificatePanel.h>
+#include <utility>
 
 extern "C" int ChromeMain(int argc, const char **argv);
 
@@ -156,11 +157,28 @@ NSComparisonResult MoveSubviewToFront(__kindof NSView *a, __kindof NSView *b, vo
 	return NSOrderedSame;
 }
 
-NSComparisonResult MoveSubviewToBack(__kindof NSView *a, __kindof NSView *b, void *context) {
-	NSView *target = (__bridge NSView *)context;
-	if (a == target && b != target)
+struct PlaceSubviewBelowContext {
+	NSView *__unsafe_unretained target;
+	NSView *__unsafe_unretained above;
+	NSUInteger above_index;
+	NSArray<NSView *> *__unsafe_unretained original_subviews;
+};
+
+NSComparisonResult PlaceSubviewDirectlyBelow(__kindof NSView *a, __kindof NSView *b,
+											 void *context) {
+	const auto *ctx = static_cast<const PlaceSubviewBelowContext *>(context);
+	const auto rank_of = [ctx](NSView *subview) -> std::pair<NSUInteger, int> {
+		if (subview == ctx->target)
+			return {ctx->above_index, 0};
+		if (subview == ctx->above)
+			return {ctx->above_index, 1};
+		return {[ctx->original_subviews indexOfObjectIdenticalTo:subview], 0};
+	};
+	const auto rank_a = rank_of(a);
+	const auto rank_b = rank_of(b);
+	if (rank_a < rank_b)
 		return NSOrderedAscending;
-	if (b == target && a != target)
+	if (rank_a > rank_b)
 		return NSOrderedDescending;
 	return NSOrderedSame;
 }
@@ -198,7 +216,7 @@ void AttachWebContentsView(content::WebContents *contents, void *parent_view) {
 		// WasShown() alone does not undo that NSView hidden state.
 		if (view.hidden)
 			view.hidden = NO;
-		if (contents->GetVisibility() == content::Visibility::HIDDEN)
+		if (contents->GetVisibility() != content::Visibility::VISIBLE)
 			contents->WasShown();
 	} else {
 		if (view.superview != nil)
@@ -235,10 +253,14 @@ void AttachWebContentsViewBelow(content::WebContents *contents,
 			view.frame = container.bounds;
 		if (view.autoresizingMask != mask)
 			view.autoresizingMask = mask;
-		const NSUInteger view_index = [container.subviews indexOfObjectIdenticalTo:view];
-		const NSUInteger above_index = [container.subviews indexOfObjectIdenticalTo:above_view];
-		if (view_index != NSNotFound && above_index != NSNotFound && view_index > above_index) {
-			[container sortSubviewsUsingFunction:&MoveSubviewToBack context:(__bridge void *)view];
+		NSArray<NSView *> *subviews = container.subviews;
+		const NSUInteger view_index = [subviews indexOfObjectIdenticalTo:view];
+		const NSUInteger above_index = [subviews indexOfObjectIdenticalTo:above_view];
+		if (view_index != NSNotFound && above_index != NSNotFound && view != above_view &&
+			view_index + 1 != above_index) {
+			NSArray<NSView *> *snapshot = [subviews copy];
+			PlaceSubviewBelowContext sort_context{view, above_view, above_index, snapshot};
+			[container sortSubviewsUsingFunction:&PlaceSubviewDirectlyBelow context:&sort_context];
 		}
 	}
 	SetWebContentsViewVisible(contents, !above_view.hidden);
@@ -255,7 +277,7 @@ void SetWebContentsViewVisible(content::WebContents *contents, bool visible) {
 	if (visible) {
 		if (view.hidden)
 			view.hidden = NO;
-		if (contents->GetVisibility() == content::Visibility::HIDDEN)
+		if (contents->GetVisibility() != content::Visibility::VISIBLE)
 			contents->WasShown();
 	} else {
 		if (!view.hidden)

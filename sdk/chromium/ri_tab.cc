@@ -1592,6 +1592,8 @@ ri_status TabCapturePage(ri_handle id, uint64_t request_id, const ri_capture_opt
 		normalized.target_pixel_width = options->target_pixel_width;
 		normalized.target_pixel_height = options->target_pixel_height;
 	}
+	const bool any_target_size =
+		normalized.target_pixel_width != 0 || normalized.target_pixel_height != 0;
 	switch (normalized.mode) {
 	case RI_CAPTURE_VIEWPORT: {
 		if (!std::isfinite(normalized.clip_x) || !std::isfinite(normalized.clip_y) ||
@@ -1601,8 +1603,6 @@ ri_status TabCapturePage(ri_handle id, uint64_t request_id, const ri_capture_opt
 		if (any_clip_size && (normalized.clip_width <= 0.0 || normalized.clip_height <= 0.0 ||
 							  normalized.clip_x < 0.0 || normalized.clip_y < 0.0))
 			return RI_INVALID_ARGUMENT;
-		const bool any_target_size =
-			normalized.target_pixel_width != 0 || normalized.target_pixel_height != 0;
 		if (any_target_size &&
 			(normalized.target_pixel_width <= 0 || normalized.target_pixel_height <= 0 ||
 			 normalized.target_pixel_width > 8192 || normalized.target_pixel_height > 8192))
@@ -1610,8 +1610,12 @@ ri_status TabCapturePage(ri_handle id, uint64_t request_id, const ri_capture_opt
 		break;
 	}
 	case RI_CAPTURE_FULL_PAGE:
+		if (any_target_size)
+			return RI_INVALID_ARGUMENT;
 		break;
 	case RI_CAPTURE_PORTRAIT:
+		if (any_target_size)
+			return RI_INVALID_ARGUMENT;
 		if (normalized.portrait_width < 0 || normalized.portrait_height < 0 ||
 			normalized.portrait_width > 8192 || normalized.portrait_height > 8192)
 			return RI_INVALID_ARGUMENT;
