@@ -17,31 +17,6 @@ enum SidebarPopoverAppearance {
 	static func nsAppearance(isDark: Bool) -> NSAppearance? {
 		NSAppearance(named: isDark ? .darkAqua : .aqua)
 	}
-
-	static func accentBadgeColor(for theme: SpaceTheme, isDark: Bool) -> Color {
-		if theme.style != .default, let primary = theme.colors.first {
-			let r = min(1.0, max(0.0, primary.red))
-			let g = min(1.0, max(0.0, primary.green))
-			let b = min(1.0, max(0.0, primary.blue))
-			let luminance = BrowserAppearance.relativeLuminance(r: r, g: g, b: b)
-			if luminance > 0.24 {
-				// Deepen light/pastel space colors so white badge icons stay high-contrast like Arc.
-				let scale = isDark ? 0.62 : 0.48
-				return Color(red: r * scale, green: g * scale, blue: b * scale)
-			}
-			if isDark && luminance < 0.06 {
-				return Color(
-					red: min(1.0, r * 0.65 + 0.22),
-					green: min(1.0, g * 0.65 + 0.22),
-					blue: min(1.0, b * 0.65 + 0.26)
-				)
-			}
-			return Color(red: r, green: g, blue: b)
-		}
-		return isDark
-			? Color(red: 0.28, green: 0.49, blue: 0.36)
-			: Color(red: 0.25, green: 0.44, blue: 0.31)
-	}
 }
 
 private struct SidebarPopoverAppearanceModifier: ViewModifier {

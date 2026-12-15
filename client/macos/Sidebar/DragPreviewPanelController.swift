@@ -169,19 +169,6 @@ final class DragPreviewPanelController {
 		return .spring(response: clamped, dampingFraction: 1.0)
 	}
 
-	static func straightLineCenter(
-		from start: NSPoint,
-		to end: NSPoint,
-		elapsed: TimeInterval,
-		response: TimeInterval
-	) -> NSPoint {
-		let progress = criticallyDampedProgress(elapsed: elapsed, response: response)
-		return NSPoint(
-			x: start.x + (end.x - start.x) * progress,
-			y: start.y + (end.y - start.y) * progress
-		)
-	}
-
 	static func pixelAlignedOrigin(
 		forCenter center: NSPoint,
 		panelSize: NSSize = panelSize,

@@ -178,16 +178,6 @@ struct SiteSecurityPresentation: Equatable {
 
 struct SidebarSiteControlsView: View {
 	static let allContentSettingsURL = "chrome://settings/content"
-	static let workingActionTiles: [SiteControlActionTileKind] = [
-		.share,
-		.capturePortion,
-		.captureFullPage
-	]
-	static let overflowActions: [SiteControlsOverflowAction] = [
-		.clearCache,
-		.clearCookies,
-		.allSiteSettings
-	]
 
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool

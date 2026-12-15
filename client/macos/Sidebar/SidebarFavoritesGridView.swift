@@ -33,9 +33,6 @@ struct SidebarFavoritesGridView: View {
 	static let horizontalPadding: CGFloat = SidebarAppearance.outerHorizontalPadding
 	static let bottomPadding: CGFloat = 8
 	static let emptyDropZoneHeight: CGFloat = 96
-	static let showsHoverUnloadButton = false
-	static let emptyDropZoneUsesDashedBorder = true
-	static let placeholderRendersDuplicateIcon = false
 	static let oneColumnMaxWidth: CGFloat = 120
 	static let twoColumnMaxWidth: CGFloat = 210
 	static let fourColumnMinWidth: CGFloat = 285

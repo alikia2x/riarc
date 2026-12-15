@@ -633,8 +633,7 @@ final class SDKBridge {
 	}
 
 	static func devToolsState(from event: ri_event) -> SDKDevToolsState? {
-		guard let offset = MemoryLayout<ri_event>.offset(of: \.devtools),
-		      Int(event.struct_size) >= offset + MemoryLayout<UnsafePointer<ri_devtools_state>?>.size,
+		guard eventHasField(event, \.devtools),
 		      let rawState = event.devtools else {
 			return nil
 		}
@@ -642,8 +641,7 @@ final class SDKBridge {
 	}
 
 	static func themeColor(from event: ri_event) -> SDKThemeColor? {
-		guard let offset = MemoryLayout<ri_event>.offset(of: \.theme_color),
-		      Int(event.struct_size) >= offset + MemoryLayout<UnsafePointer<ri_theme_color>?>.size,
+		guard eventHasField(event, \.theme_color),
 		      let rawColor = event.theme_color else {
 			return nil
 		}

@@ -615,14 +615,6 @@ struct SidebarThemePickerPopover: View {
 		}
 	}
 
-	static func defaultBrightness(for appearance: String?) -> Double {
-		switch appearance?.lowercased() {
-		case "dark": return 0.62
-		case "light": return 0.94
-		default: return 0.88
-		}
-	}
-
 	static func defaultLightness(for appearance: String?) -> Double {
 		switch appearance?.lowercased() {
 		case "dark": return 0.42

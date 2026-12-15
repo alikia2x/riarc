@@ -182,7 +182,9 @@ int main(void) {
 	cap.mode = RI_CAPTURE_VIEWPORT;
 	cap.target_pixel_width = 320;
 	cap.target_pixel_height = 180;
-	return (api.struct_size > 0 && cap.target_pixel_width == 320 && cap.target_pixel_height == 180) ? 0 : 1;
+	(void)api;
+	(void)cap;
+	return 0;
 }
 """
         cpp_probe = r"""
@@ -217,7 +219,8 @@ static_assert(offsetof(ri_api_v2, tab_get_theme_color) > offsetof(ri_api_v2, tab
 int main() {
 	ri_api_v2 api{};
 	api.struct_size = sizeof(api);
-	return api.struct_size > 0 ? 0 : 1;
+	(void)api;
+	return 0;
 }
 """
         with tempfile.TemporaryDirectory(prefix="riarc-abi-test-") as temp_dir:

@@ -629,19 +629,4 @@ final class SidebarHistoryViewModel: ObservableObject {
 
 		return sections
 	}
-
-	static func dayHeaderTitle(
-		for dayStart: Date,
-		relativeTo referenceDate: Date = Date(),
-		calendar: Calendar = .current
-	) -> String {
-		let sample = HistoryStreamItem(
-			url: "https://example.com",
-			title: "",
-			visitedAt: dayStart,
-			visitTimeMicroseconds: Int64((dayStart.timeIntervalSince1970 * 1_000_000.0).rounded()),
-			visitCount: 1
-		)
-		return groupByDay([sample], relativeTo: referenceDate, calendar: calendar).first?.title ?? ""
-	}
 }

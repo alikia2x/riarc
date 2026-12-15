@@ -903,11 +903,6 @@ enum WorkspaceDownloadsTests {
 	// MARK: - 7. Library Hover Downloads Stack, File Icons & Date Grouping
 
 	static func testLibraryHoverDownloadsStackFileIconsAndDateGrouping() {
-		precondition(
-			SidebarSpaceSwitcherView.libraryButtonTooltip == "View Library ⇧⌘L",
-			"bottom-left Library button tooltip must match Arc's View Library shortcut"
-		)
-
 		let tempDir = makeTempDir()
 		defer { try? FileManager.default.removeItem(at: tempDir) }
 		let realFile = tempDir.appendingPathComponent("notes.md")

@@ -77,11 +77,6 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		return controller
 	}
 
-	static func refreshDynamicMenus() {
-		shared?.rebuildDynamicSpacesSection()
-		shared?.rebuildDynamicArchiveSection()
-	}
-
 	static func formatMarkdownLink(
 		title: String,
 		url: String,

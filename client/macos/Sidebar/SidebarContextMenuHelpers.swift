@@ -380,8 +380,6 @@ struct ArcSiteControlsIconView: View {
 }
 
 struct SidebarSplitPreviewSegmentView: View {
-	static let rendersDuplicateTabContent = false
-
 	let colors: BrowserColors
 
 	var body: some View {

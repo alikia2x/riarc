@@ -23,8 +23,6 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	let tabPreviewCache = TabPreviewCache()
 	let tabSwitcherController: TabSwitcherController
 	var mainMenuController: MainMenuController?
-	var lastQuitWarningAt: Date?
-	static let quitWarningConfirmationWindow: TimeInterval = 2.5
 	static let downloadProgressThrottleInterval: TimeInterval = 0.25
 	static let defaultActivationPersistenceDebounceInterval: TimeInterval = 0.35
 
@@ -156,13 +154,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var stagePermissionModel: StagePermissionBannerModel { layout.stage.permissionModel }
 	var stageFindModel: StageFindBarModel { layout.stage.findModel }
 
-	static func apiStructHasField<T>(_ api: UnsafePointer<ri_api_v2>, _ keyPath: KeyPath<ri_api_v2, T>) -> Bool {
-		guard let offset = MemoryLayout<ri_api_v2>.offset(of: keyPath) else { return false }
-		return Int(api.pointee.struct_size) >= offset + MemoryLayout<T>.size
-	}
-
 	func hasAPIField<T>(_ keyPath: KeyPath<ri_api_v2, T>) -> Bool {
-		Self.apiStructHasField(api, keyPath)
+		sdkBridge.hasAPIField(keyPath)
 	}
 
 	var hasHangMonitorAPI: Bool {
@@ -414,14 +407,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		layout.commandBar.delegate = self
 		layout.inlineURLBar.delegate = self
 
-		if let getInfo = api.pointee.get_info {
-			var info = ri_sdk_info()
-			info.struct_size = UInt32(MemoryLayout<ri_sdk_info>.size)
-			let status = getInfo(&info)
-			report(status, operation: "read SDK capabilities")
-			if status == RI_OK && info.capabilities & UInt64(RI_CAP_FAVICON) == 0 {
-				NSLog("RiArc: host SDK lacks RI_CAP_FAVICON; favicon events are unavailable. The host must be built with the current SDK overlay.")
-			}
+		if !sdkBridge.hasCapability(UInt32(RI_CAP_FAVICON)) {
+			NSLog("RiArc: host SDK lacks RI_CAP_FAVICON; favicon events are unavailable. The host must be built with the current SDK overlay.")
 		}
 
 		_ = api.pointee.set_event_callback?(receiveEvent, Unmanaged.passUnretained(self).toOpaque())
@@ -572,7 +559,6 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		state.clearRemovedSDKDownloads()
 		tabExemptions.removeAll()
 		undoStack.clear()
-		lastQuitWarningAt = nil
 		SettingsWindowController.shared.detachAndClose()
 		mainMenuController = nil
 		window.commandDelegate = nil
@@ -1097,7 +1083,7 @@ enum RiArcStartup {
 			?? "RiArc could not initialize its workspace database or connect to the browser engine."
 		presentFailureAlert("RiArc Could Not Start", detail)
 		if let api,
-		   BrowserSessionCoordinator.apiStructHasField(api, \.request_quit),
+		   SDKBridge.apiStructHasField(api, \.request_quit),
 		   let requestQuit = api.pointee.request_quit {
 			_ = requestQuit()
 		} else {
@@ -1120,7 +1106,7 @@ enum RiArcStartup {
 @_cdecl("riarc_client_start_v2")
 public func riarcClientStart(_ api: UnsafePointer<ri_api_v2>?) -> Int32 {
 	guard let api, api.pointee.api_version == RI_API_VERSION_2,
-	      BrowserSessionCoordinator.apiStructHasField(api, \.omnibar_accept),
+	      SDKBridge.apiStructHasField(api, \.omnibar_accept),
 	      api.pointee.omnibar_open != nil, api.pointee.omnibar_query != nil,
 	      api.pointee.omnibar_accept != nil, api.pointee.omnibar_cancel != nil,
 	      api.pointee.omnibar_close != nil else {

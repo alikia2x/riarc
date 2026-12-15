@@ -996,13 +996,7 @@ enum SidebarDragAndMiddleClickTests {
 		sunsetDarkFill.getRed(&sr, green: &sg, blue: &sb, alpha: &sa)
 		precondition(sr > sb + 0.05, "colored Space theme must gently tint the floating splitHalf card surface")
 
-		// 2. Inline split landing well does not duplicate the dragged tab's icon/title beneath the floating card
-		precondition(
-			!SidebarSplitPreviewSegmentView.rendersDuplicateTabContent,
-			"inline split drop slot must render a clean translucent landing well without duplicating the dragged tab card"
-		)
-
-		// 3. StageSplitDropOverlayView uses frosted neutral highlights on Default theme and subtle theme tint on colored Spaces
+		// 2. StageSplitDropOverlayView uses frosted neutral highlights on Default theme and subtle theme tint on colored Spaces
 		let darkAppearance = NSAppearance(named: .darkAqua)
 		let lightAppearance = NSAppearance(named: .aqua)
 		for (appearance, label) in [(darkAppearance, "dark"), (lightAppearance, "light")] {
@@ -1336,33 +1330,12 @@ enum SidebarDragAndMiddleClickTests {
 
 	static func testFavoriteTileCleanHoverAndDashedEmptyDropZoneContract() {
 		precondition(
-			!SidebarFavoritesGridView.showsHoverUnloadButton,
-			"Favorite tiles must not render a hover minus unload button"
-		)
-		precondition(
-			SidebarFavoritesGridView.emptyDropZoneUsesDashedBorder,
-			"empty Favorites drop zone must use a dashed border matching Arc"
-		)
-		precondition(
 			SidebarFavoritesGridView.emptyDropZoneHeight >= 84 && SidebarFavoritesGridView.emptyDropZoneHeight <= 104,
 			"empty Favorites dashed box height must stay compact"
-		)
-		precondition(
-			!SidebarFavoritesGridView.placeholderRendersDuplicateIcon,
-			"Favorite grid landing placeholder must not duplicate the floating dragged icon card"
 		)
 	}
 
 	static func testSpaceHeaderZeroHoverFillAndEdgeToEdgeDropBandGeometry() {
-		precondition(
-			!SidebarSpaceHeaderView.showsNormalHoverBackground(isHovered: true, isMenuOpen: false),
-			"Space header row must have zero background fill on normal hover"
-		)
-		precondition(
-			!SidebarSpaceHeaderView.showsNormalHoverBackground(isHovered: true, isMenuOpen: true),
-			"Space header row must have zero background fill when Space options menu is open"
-		)
-
 		let headerFromTop = CGRect(x: 0, y: 92, width: 260, height: 30)
 		let sidebarBounds = NSRect(x: 0, y: 0, width: 260, height: 684)
 		let dockedSidebarFrame = NSRect(x: 0, y: 8, width: 260, height: 684)

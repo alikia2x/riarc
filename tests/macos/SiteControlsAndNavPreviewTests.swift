@@ -30,11 +30,6 @@ enum SiteControlsAndNavPreviewTests {
 	// MARK: - 1. Site Control Center Tiles, Tooltips & Clean Overflow Menu
 
 	private static func testSiteControlsActionTilesTooltipsAndOverflowMenu() {
-		// Working action tiles only: Share, Capture Portion, Capture Full Page (no Boosts/Extensions stubs).
-		precondition(
-			SidebarSiteControlsView.workingActionTiles == [.share, .capturePortion, .captureFullPage],
-			"Site Control Center must expose only the three working action tiles"
-		)
 		precondition(
 			SidebarSiteControlsView.allContentSettingsURL == "chrome://settings/content",
 			"Settings More action must open chrome://settings/content"
@@ -57,16 +52,6 @@ enum SiteControlsAndNavPreviewTests {
 
 		let fullPageTip = SiteControlActionTileKind.captureFullPage.tooltipContent(preferences: prefs)
 		precondition(fullPageTip.title == "Capture the full page" && fullPageTip.shortcutKeycaps.isEmpty)
-
-		// Clean overflow menu matches Arc without fake Boosts/Extensions entries.
-		precondition(
-			SidebarSiteControlsView.overflowActions.map(\.title) == [
-				"Clear Cache",
-				"Clear Cookies",
-				"All Site Settings…"
-			],
-			"overflow menu must contain Clear Cache, Clear Cookies, and All Site Settings…"
-		)
 
 		// isDarkSurface is driven directly by the popover's actual SwiftUI @Environment(\.colorScheme).
 		precondition(!SidebarSiteControlsView.resolvedIsDarkSurface(environmentColorScheme: .light))

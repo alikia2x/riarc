@@ -4218,7 +4218,6 @@ extension BrowserSessionCoordinator {
 	}
 
 	private func performImmediateQuit() {
-		lastQuitWarningAt = nil
 		_ = api.pointee.request_quit?()
 	}
 

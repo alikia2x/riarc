@@ -14,29 +14,9 @@ enum SidebarAppearance {
 	static let favoriteGridSpacing: CGFloat = 8
 	static let folderIndentWidth: CGFloat = 14
 
-	static let spaceIconPresets: [String] = [
-		"sparkles", "briefcase", "flame", "leaf",
-		"globe", "terminal", "book", "star",
-		"bolt", "music.note", "gamecontroller", "graduationcap"
-	]
-
-	static let folderIconPresets: [String] = [
-		"folder", "tray", "star", "sparkles",
-		"terminal", "hammer", "book", "briefcase",
-		"flame", "globe", "lock", "music.note"
-	]
-
 	static let folderColorHexPresets: [String?] = [
 		nil, "#EF4444", "#F59E0B", "#10B981",
 		"#3B82F6", "#8B5CF6", "#EC4899"
-	]
-
-	static let spaceThemePresets: [(name: String, theme: SpaceTheme)] = [
-		("Default", .default),
-		("Ocean", .ocean),
-		("Sunset", .sunset),
-		("Forest", .forest),
-		("Slate", .slate)
 	]
 
 	static func color(fromHex hex: String?) -> NSColor? {

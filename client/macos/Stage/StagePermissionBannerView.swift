@@ -42,21 +42,6 @@ final class StagePermissionBannerModel: ObservableObject {
 		}
 	}
 
-	static func permissionLabel(for permissionType: Int32) -> String {
-		switch permissionType {
-		case Int32(RI_PERMISSION_GEOLOCATION.rawValue):
-			return "Location"
-		case Int32(RI_PERMISSION_NOTIFICATIONS.rawValue):
-			return "Notifications"
-		case Int32(RI_PERMISSION_AUDIO_CAPTURE.rawValue):
-			return "Microphone"
-		case Int32(RI_PERMISSION_VIDEO_CAPTURE.rawValue):
-			return "Camera"
-		default:
-			return "Permission"
-		}
-	}
-
 	static func actionPhrase(for permissionType: Int32) -> String {
 		switch permissionType {
 		case Int32(RI_PERMISSION_GEOLOCATION.rawValue):

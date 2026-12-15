@@ -40,7 +40,7 @@ final class FaviconStore {
 
 	func open() {
 		guard session == 0,
-		      BrowserSessionCoordinator.apiStructHasField(api, \.favicon_open),
+		      SDKBridge.apiStructHasField(api, \.favicon_open),
 		      let open = api.pointee.favicon_open else { return }
 		var handle: ri_handle = 0
 		let status = open(profile, receiveFaviconResult,
@@ -54,7 +54,7 @@ final class FaviconStore {
 
 	func close() {
 		if session != 0 {
-			if BrowserSessionCoordinator.apiStructHasField(api, \.favicon_close) {
+			if SDKBridge.apiStructHasField(api, \.favicon_close) {
 				_ = api.pointee.favicon_close?(session)
 			}
 			session = 0
@@ -169,7 +169,7 @@ final class FaviconStore {
 			return
 		}
 		guard session != 0,
-		      BrowserSessionCoordinator.apiStructHasField(api, \.favicon_query),
+		      SDKBridge.apiStructHasField(api, \.favicon_query),
 		      let query = api.pointee.favicon_query else {
 			if allowOriginFallback {
 				completion(originFallbackImage(forPageKey: pageKey))

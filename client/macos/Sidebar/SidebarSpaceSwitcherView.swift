@@ -2,8 +2,6 @@ import AppKit
 import SwiftUI
 
 struct SidebarSpaceSwitcherView: View {
-	static let libraryButtonTooltip = "View Library ⇧⌘L"
-
 	@ObservedObject var model: SidebarViewModel
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion

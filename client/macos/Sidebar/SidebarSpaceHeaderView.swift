@@ -72,10 +72,6 @@ struct SidebarSpaceHeaderView: View {
 		)
 	}
 
-	static func showsNormalHoverBackground(isHovered: Bool, isMenuOpen: Bool) -> Bool {
-		false
-	}
-
 	private var activeTheme: SpaceTheme {
 		model.previewedTheme ?? model.snapshot.activeTheme
 	}
