@@ -481,6 +481,13 @@ final class BrowserPreferences: ObservableObject {
 			command: .clearTodayTabs
 		),
 		ShortcutCommandDescriptor(
+			id: "closeSplitPane",
+			title: "Close this Split Pane",
+			actionDescription: "Closes the currently focused pane in your Split View.",
+			defaultBinding: ShortcutBinding(keyEquivalent: "-", modifiers: [.control, .shift]),
+			command: .closeSplitPane
+		),
+		ShortcutCommandDescriptor(
 			id: "copyURL",
 			title: "Copy URL",
 			actionDescription: "Copies the current tab's URL to the clipboard.",
@@ -655,6 +662,13 @@ final class BrowserPreferences: ObservableObject {
 			command: .sleepTab
 		),
 		ShortcutCommandDescriptor(
+			id: "toggleDeveloperMode",
+			title: "Toggle Developer Mode",
+			actionDescription: "Shows or hides the Developer Mode toolbar for the current site.",
+			defaultBinding: ShortcutBinding(keyEquivalent: "d", modifiers: .control),
+			command: .toggleDeveloperMode
+		),
+		ShortcutCommandDescriptor(
 			id: "toggleDevTools",
 			title: "Toggle Developer Tools",
 			actionDescription: "Shows or hides Developer Tools for the current page.",
@@ -688,6 +702,13 @@ final class BrowserPreferences: ObservableObject {
 			actionDescription: "Opens the Library panel for Downloads, History, Media, and Archive.",
 			defaultBinding: ShortcutBinding(keyEquivalent: "l", modifiers: [.command, .shift]),
 			command: .openLibrary
+		),
+		ShortcutCommandDescriptor(
+			id: "viewSource",
+			title: "View Source",
+			actionDescription: "Opens the HTML source of the current page in a new tab.",
+			defaultBinding: ShortcutBinding(keyEquivalent: "u", modifiers: [.command, .option]),
+			command: .viewSource
 		),
 		ShortcutCommandDescriptor(
 			id: "zoomIn",

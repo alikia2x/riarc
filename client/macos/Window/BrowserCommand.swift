@@ -23,22 +23,30 @@ enum BrowserCommandScope: Equatable {
 enum BrowserCommand: Equatable {
     case newTab
     case newSplit
+    case closeSplitPane
+    case separateFromSplit
+    case expandCurrentSplit
     case editLocation
     case closeTab(ri_handle? = nil)
     case reload(ri_handle? = nil)
     case reloadIgnoringCache(ri_handle? = nil)
+    case clearCookiesAndRefresh
+    case clearCacheAndRefresh
     case stop(ri_handle? = nil)
     case back(ri_handle? = nil)
     case forward(ri_handle? = nil)
     case toggleSidebar
+    case togglePinnedTabsCollapsed
     case selectNextTab
     case selectPreviousTab
     case selectTab(Int)
+    case revealTabInSidebar
     case selectSpace(Int)
     case selectPreviousSpace
     case selectNextSpace
     case togglePinActiveTab
     case resetPinnedTab
+    case resetAllTabsInSpace
     case clearTodayTabs
     case newFolder
     case newSpace
@@ -55,10 +63,14 @@ enum BrowserCommand: Equatable {
     case toggleMuteTab
     case sleepTab
     case print
+    case viewSource
     case toggleDevTools
     case toggleConsole
+    case showNetworkInspector
     case inspectElement
+    case toggleDeveloperMode
     case capturePortion
+    case capturePortrait
     case copyCleanURL
     case copyURLAsMarkdown
     case toggleSplitOrientation
@@ -72,28 +84,36 @@ enum BrowserCommand: Equatable {
         switch self {
         case .newTab: return "New Tab"
         case .newSplit: return "New Split"
+        case .closeSplitPane: return "Close this Split Pane"
+        case .separateFromSplit: return "Separate Page from Split View"
+        case .expandCurrentSplit: return "Expand Current Split"
         case .editLocation: return "Open Location…"
         case .closeTab: return "Close Tab"
         case .reload: return "Reload Page"
         case .reloadIgnoringCache: return "Force Reload Page"
+        case .clearCookiesAndRefresh: return "Clear Cookies and Refresh"
+        case .clearCacheAndRefresh: return "Clear Cache and Refresh"
         case .stop: return "Stop Loading"
         case .back: return "Back"
         case .forward: return "Forward"
         case .toggleSidebar: return "Toggle Sidebar"
+        case .togglePinnedTabsCollapsed: return "Collapse Pinned Tabs"
         case .selectNextTab: return "Select Next Tab"
         case .selectPreviousTab: return "Select Previous Tab"
         case .selectTab(let index): return "Select Tab \(index)"
+        case .revealTabInSidebar: return "Reveal Tab in Sidebar"
         case .selectSpace(let index): return "Select Space \(index)"
         case .selectPreviousSpace: return "Previous Space"
         case .selectNextSpace: return "Next Space"
         case .togglePinActiveTab: return "Pin / Unpin Tab"
         case .resetPinnedTab: return "Reset Pinned Tab"
+        case .resetAllTabsInSpace: return "Reset all tabs in this Space"
         case .clearTodayTabs: return "Clear Today Tabs"
         case .newFolder: return "New Folder"
         case .newSpace: return "New Space"
         case .reopenClosedTab: return "Reopen Closed Tab"
-        case .undoWorkspace: return "Undo Workspace Action"
-        case .redoWorkspace: return "Redo Workspace Action"
+        case .undoWorkspace: return "Undo"
+        case .redoWorkspace: return "Redo"
         case .importWorkspace(let source): return source.displayName
         case .find: return "Find…"
         case .findNext: return "Find Next"
@@ -104,10 +124,14 @@ enum BrowserCommand: Equatable {
         case .toggleMuteTab: return "Mute / Unmute Tab"
         case .sleepTab: return "Sleep Tab"
         case .print: return "Print…"
+        case .viewSource: return "View Source"
         case .toggleDevTools: return "Toggle Developer Tools"
         case .toggleConsole: return "JavaScript Console"
+        case .showNetworkInspector: return "Network Inspector"
         case .inspectElement: return "Inspect Element"
+        case .toggleDeveloperMode: return "Turn on Developer Mode for this site"
         case .capturePortion: return "Capture Portion of Page"
+        case .capturePortrait: return "Capture in Portrait Mode"
         case .copyCleanURL: return "Copy Clean URL"
         case .copyURLAsMarkdown: return "Copy URL as Markdown"
         case .toggleSplitOrientation: return "Toggle Split Orientation"
@@ -123,22 +147,27 @@ enum BrowserCommand: Equatable {
         switch self {
         case .newTab: return "t"
         case .newSplit: return "="
+        case .closeSplitPane: return "-"
+        case .separateFromSplit, .expandCurrentSplit: return ""
         case .editLocation: return "l"
         case .closeTab: return "w"
         case .reload: return "r"
         case .reloadIgnoringCache: return "R"
+        case .clearCookiesAndRefresh, .clearCacheAndRefresh: return ""
         case .stop: return "."
         case .back: return "["
         case .forward: return "]"
         case .toggleSidebar: return "s"
+        case .togglePinnedTabsCollapsed: return ""
         case .selectNextTab: return "\t"
         case .selectPreviousTab: return "\t"
         case .selectTab(let index): return (1...9).contains(index) ? String(index) : ""
+        case .revealTabInSidebar: return ""
         case .selectSpace(let index): return (1...9).contains(index) ? String(index) : ""
         case .selectPreviousSpace: return String(UnicodeScalar(NSLeftArrowFunctionKey)!)
         case .selectNextSpace: return String(UnicodeScalar(NSRightArrowFunctionKey)!)
         case .togglePinActiveTab: return "d"
-        case .resetPinnedTab: return ""
+        case .resetPinnedTab, .resetAllTabsInSpace: return ""
         case .clearTodayTabs: return "K"
         case .newFolder: return ""
         case .newSpace: return ""
@@ -155,10 +184,14 @@ enum BrowserCommand: Equatable {
         case .toggleMuteTab: return ""
         case .sleepTab: return ""
         case .print: return "p"
+        case .viewSource: return "u"
         case .toggleDevTools: return "i"
         case .toggleConsole: return "j"
+        case .showNetworkInspector: return ""
         case .inspectElement: return "c"
+        case .toggleDeveloperMode: return "d"
         case .capturePortion: return "2"
+        case .capturePortrait: return ""
         case .copyCleanURL: return "C"
         case .copyURLAsMarkdown: return "C"
         case .toggleSplitOrientation: return ""
@@ -181,14 +214,16 @@ enum BrowserCommand: Equatable {
             return [.command, .shift]
         case .copyURLAsMarkdown:
             return [.command, .option, .shift]
-        case .selectPreviousSpace, .selectNextSpace, .toggleDevTools, .toggleConsole, .inspectElement:
+        case .selectPreviousSpace, .selectNextSpace, .viewSource, .toggleDevTools, .toggleConsole, .inspectElement:
             return [.command, .option]
-        case .selectNextTab, .selectSpace:
+        case .selectNextTab, .selectSpace, .toggleDeveloperMode:
             return .control
-        case .selectPreviousTab, .newSplit:
+        case .selectPreviousTab, .newSplit, .closeSplitPane:
             return [.control, .shift]
-        case .resetPinnedTab, .newFolder, .newSpace, .toggleMuteTab, .sleepTab, .importWorkspace,
-             .toggleSplitOrientation:
+        case .separateFromSplit, .expandCurrentSplit, .clearCookiesAndRefresh, .clearCacheAndRefresh,
+             .togglePinnedTabsCollapsed, .revealTabInSidebar, .resetPinnedTab, .resetAllTabsInSpace,
+             .newFolder, .newSpace, .toggleMuteTab, .sleepTab, .importWorkspace,
+             .showNetworkInspector, .capturePortrait, .toggleSplitOrientation:
             return []
         }
     }
@@ -198,26 +233,29 @@ enum BrowserCommand: Equatable {
         case .quit, .importWorkspace, .openSettings:
             return .application
         case .newTab, .newSplit, .toggleSplitOrientation, .editLocation, .toggleSidebar,
-             .selectNextTab, .selectPreviousTab, .selectTab, .selectSpace, .selectPreviousSpace,
-             .selectNextSpace, .clearTodayTabs, .newFolder, .newSpace, .reopenClosedTab,
+             .togglePinnedTabsCollapsed, .selectNextTab, .selectPreviousTab, .selectTab,
+             .revealTabInSidebar, .selectSpace, .selectPreviousSpace, .selectNextSpace,
+             .resetAllTabsInSpace, .clearTodayTabs, .newFolder, .newSpace, .reopenClosedTab,
              .undoWorkspace, .redoWorkspace, .showHistory, .showDownloads, .openLibrary:
             return .window
-        case .closeTab, .reload, .reloadIgnoringCache, .stop, .back, .forward,
-             .togglePinActiveTab, .resetPinnedTab, .find, .findNext, .findPrevious,
-             .zoomIn, .zoomOut, .resetZoom, .toggleMuteTab, .sleepTab, .print, .toggleDevTools,
-             .toggleConsole, .inspectElement, .capturePortion,
-             .copyCleanURL, .copyURLAsMarkdown:
+        case .closeTab, .closeSplitPane, .separateFromSplit, .expandCurrentSplit,
+             .reload, .reloadIgnoringCache, .clearCookiesAndRefresh, .clearCacheAndRefresh,
+             .stop, .back, .forward, .togglePinActiveTab, .resetPinnedTab,
+             .find, .findNext, .findPrevious, .zoomIn, .zoomOut, .resetZoom,
+             .toggleMuteTab, .sleepTab, .print, .viewSource, .toggleDevTools,
+             .toggleConsole, .showNetworkInspector, .inspectElement, .toggleDeveloperMode,
+             .capturePortion, .capturePortrait, .copyCleanURL, .copyURLAsMarkdown:
             return .tab
         }
     }
 
     private static let shortcuts: [Self] = [
-        .newTab, .newSplit, .editLocation, .closeTab(), .reload(), .reloadIgnoringCache(),
+        .newTab, .newSplit, .closeSplitPane, .editLocation, .closeTab(), .reload(), .reloadIgnoringCache(),
         .stop(), .back(), .forward(), .toggleSidebar, .togglePinActiveTab,
         .clearTodayTabs, .reopenClosedTab, .undoWorkspace, .redoWorkspace,
         .find, .findNext, .findPrevious, .zoomIn, .zoomOut, .resetZoom,
-        .print, .toggleDevTools, .toggleConsole, .inspectElement, .capturePortion,
-        .copyCleanURL, .copyURLAsMarkdown,
+        .print, .viewSource, .toggleDevTools, .toggleConsole, .inspectElement, .toggleDeveloperMode,
+        .capturePortion, .copyCleanURL, .copyURLAsMarkdown,
         .showHistory, .showDownloads, .openLibrary, .openSettings,
         .selectNextTab, .selectPreviousTab, .quit
     ]
@@ -345,6 +383,10 @@ enum BrowserCommand: Equatable {
         }
         if flags == [.control, .shift] && (key == "=" || key == "+" || event.keyCode == 24) {
             self = .newSplit
+            return
+        }
+        if flags == [.control, .shift] && (key == "-" || key == "_" || event.keyCode == 27 || event.keyCode == 78) {
+            self = .closeSplitPane
             return
         }
         if (flags == .command || flags == [.command, .shift]) && (key == "=" || key == "+" || event.keyCode == 24 || event.keyCode == 69) {

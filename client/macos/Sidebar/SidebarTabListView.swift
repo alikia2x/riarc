@@ -234,23 +234,35 @@ struct SidebarTabListView: View {
 					.frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
 					.clipped()
 			} else {
-				ScrollView(.vertical) {
-					tabListContent(rowWidth: rowWidth, viewportHeight: geometry.size.height)
-						.background(
-							GeometryReader { contentProxy in
-								Color.clear.preference(
-									key: SidebarTabListContentOriginPreferenceKey.self,
-									value: contentProxy.frame(in: .named("sidebar-tab-list-scroll")).minY
-								)
+				ScrollViewReader { scrollProxy in
+					ScrollView(.vertical) {
+						tabListContent(rowWidth: rowWidth, viewportHeight: geometry.size.height)
+							.background(
+								GeometryReader { contentProxy in
+									Color.clear.preference(
+										key: SidebarTabListContentOriginPreferenceKey.self,
+										value: contentProxy.frame(in: .named("sidebar-tab-list-scroll")).minY
+									)
+								}
+							)
+							.animation(
+								allowsListAnimation ? Self.listSpringAnimation() : nil,
+								value: model.cachedStructuralNodeIDs
+							)
+					}
+					.coordinateSpace(name: "sidebar-tab-list-scroll")
+					.focusable(false)
+					.onValueChange(of: model.revealActiveTabRequestToken) { _ in
+						guard let activeID = model.snapshot.activeItemID else { return }
+						if allowsListAnimation {
+							withAnimation(Self.listSpringAnimation()) {
+								scrollProxy.scrollTo(activeID, anchor: .center)
 							}
-						)
-						.animation(
-							allowsListAnimation ? Self.listSpringAnimation() : nil,
-							value: model.cachedStructuralNodeIDs
-						)
+						} else {
+							scrollProxy.scrollTo(activeID, anchor: .center)
+						}
+					}
 				}
-				.coordinateSpace(name: "sidebar-tab-list-scroll")
-				.focusable(false)
 			}
 		}
 	}
@@ -384,6 +396,7 @@ private struct SidebarListEntryView: View {
 				rowWidth: rowWidth,
 				allowsDrawerAnimation: allowsDrawerAnimation
 			)
+			.id(node.id)
 		case .split(let groupID, let nodes):
 			SidebarSplitGroupRowView(groupID: groupID, nodes: nodes, model: model, rowWidth: rowWidth)
 		}

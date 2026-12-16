@@ -263,6 +263,27 @@ struct SidebarSpaceHeaderView: View {
 			showingThemePicker = false
 			isMenuOpen = false
 		}
+		.onValueChange(of: model.editThemeRequestToken) { _ in
+			guard let space = model.snapshot.activeSpace else { return }
+			renameState.cancel()
+			showingIconPicker = false
+			isMenuOpen = false
+			suppressThemeCommit = false
+			editingThemeSpaceID = space.id
+			draftTheme = space.theme
+			showingThemePicker = true
+		}
+		.onValueChange(of: model.renameSpaceRequestToken) { _ in
+			guard let space = model.snapshot.activeSpace else { return }
+			if showingThemePicker {
+				suppressThemeCommit = true
+				model.previewTheme(nil)
+			}
+			showingIconPicker = false
+			showingThemePicker = false
+			isMenuOpen = false
+			beginRename(space)
+		}
 	}
 
 	private func menuActions(for space: SpaceRecord) -> SidebarSpaceMenuActions {

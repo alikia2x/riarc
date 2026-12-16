@@ -506,9 +506,9 @@ enum WorkspaceSplitViewTests {
 			defer { session.stop() }
 			MockSplitSDK.emit(RI_PROFILE_READY)
 
-			let fileItems = NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items) ?? []
-			precondition(fileItems.contains(where: { $0.title == "New Split" }),
-			             "main menu must include New Split command")
+			let viewMenu = NSApp.mainMenu?.items.compactMap(\.submenu).first { $0.title == "View" }
+			precondition(viewMenu?.items.contains(where: { ($0.representedObject as? BrowserCommand) == .newSplit && $0.title == "Add Split View" }) == true,
+			             "View menu must include Add Split View command")
 			precondition(session.sidebarView.model.snapshot.canCreateSplit)
 			session.sidebarView.model.perform(.newSplit)
 			precondition(session.snapshot.splitGroups.count == 1,

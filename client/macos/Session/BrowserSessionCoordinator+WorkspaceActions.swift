@@ -3185,8 +3185,16 @@ extension BrowserSessionCoordinator {
 				return state.splitMembers(for: group.id).count < SplitGroupRecord.maxPaneCount
 			}
 			return true
+		case .closeSplitPane, .separateFromSplit:
+			return state.activeSplitGroup != nil && state.activeItem != nil
+		case .expandCurrentSplit:
+			guard let group = state.activeSplitGroup, state.activeItem != nil else { return false }
+			return state.splitMembers(for: group.id).count >= 2
 		case .toggleSidebar, .quit, .importWorkspace:
 			return true
+		case .togglePinnedTabsCollapsed:
+			guard let spaceID = state.activeSpace?.id else { return false }
+			return state.snapshot.items.contains { $0.spaceID == spaceID && $0.section == .pinned }
 		case .closeTab(let target):
 			return (target == nil && (isAnyOmnibarOpen || state.activePeek != nil)) || targetItemID(for: target) != nil
 		case .reload(let target), .reloadIgnoringCache(let target):
@@ -3195,6 +3203,10 @@ extension BrowserSessionCoordinator {
 			}
 			guard target == nil, let activeID = state.activeItem?.id else { return false }
 			return recoveryMonitor.state(for: activeID) != .healthy
+		case .clearCookiesAndRefresh:
+			return canClearCookiesAndRefreshActiveTab()
+		case .clearCacheAndRefresh:
+			return canPerform(.reloadIgnoringCache())
 		case .back(let target):
 			return targetItemID(for: target).flatMap { state.liveTabStates[$0]?.canGoBack } ?? false
 		case .forward(let target):
@@ -3207,6 +3219,8 @@ extension BrowserSessionCoordinator {
 			let itemIDs = state.visibleTabIDs(for: state.activeSpace, includeCollapsedFolders: false)
 			guard (1...9).contains(index), !itemIDs.isEmpty else { return false }
 			return index == 9 || index <= itemIDs.count
+		case .revealTabInSidebar:
+			return state.activeItem != nil
 		case .selectSpace(let index):
 			return index >= 1 && index <= state.snapshot.spaces.count
 		case .selectPreviousSpace, .selectNextSpace:
@@ -3216,6 +3230,8 @@ extension BrowserSessionCoordinator {
 		case .resetPinnedTab:
 			guard let item = state.activeItem else { return false }
 			return (item.section == .favorite || item.section == .pinned) && !(item.anchorURL ?? "").isEmpty
+		case .resetAllTabsInSpace:
+			return hasResettableTabsInActiveSpace()
 		case .clearTodayTabs:
 			return !clearableTodayItems().isEmpty
 		case .newFolder:
@@ -3235,10 +3251,15 @@ extension BrowserSessionCoordinator {
 			guard state.activeAttachedHandle != nil,
 			      let activeID = state.activeItem?.id else { return false }
 			return recoveryMonitor.state(for: activeID) == .healthy
+		case .viewSource:
+			return state.activeSpace != nil && state.isActiveProfileReady && viewableSourceURLForActiveTab() != nil
 		case .zoomIn, .zoomOut, .resetZoom,
 		     .toggleMuteTab, .print, .toggleDevTools,
-		     .toggleConsole, .inspectElement, .capturePortion:
+		     .toggleConsole, .showNetworkInspector, .inspectElement,
+		     .toggleDeveloperMode, .capturePortion:
 			return state.activeAttachedHandle != nil
+		case .capturePortrait:
+			return state.activeAttachedHandle != nil && hasPageCaptureAPI
 		case .sleepTab:
 			guard let active = state.activeItem,
 			      active.kind == .tab,
@@ -3414,6 +3435,10 @@ extension BrowserSessionCoordinator {
 				layout.inlineURLBar.dismiss()
 			}
 			layout.apply(p)
+		case .togglePinnedTabsCollapsed:
+			if let spaceID = state.activeSpace?.id {
+				togglePinnedSectionCollapsed(spaceID)
+			}
 		case .newTab:
 			if !layout.commandBar.isHidden && layout.commandBar.model.newTab {
 				layout.commandBar.dismiss()
@@ -3441,6 +3466,14 @@ extension BrowserSessionCoordinator {
 			if createNewSplitPane() != nil {
 				perform(.editLocation)
 			}
+		case .closeSplitPane:
+			closeActiveSplitPane()
+		case .separateFromSplit:
+			if let activeID = state.activeItem?.id {
+				removeItemFromSplit(activeID)
+			}
+		case .expandCurrentSplit:
+			expandOrRestoreCurrentSplit()
 		case .editLocation:
 			guard let activeSpace = state.activeSpace else { return }
 			prepareForOverlayFocus()
@@ -3487,6 +3520,10 @@ extension BrowserSessionCoordinator {
 			if let itemID = targetItemID(for: target) ?? (target == nil ? state.activeItem?.id : nil) {
 				reloadItem(itemID, ignoreCache: true)
 			}
+		case .clearCookiesAndRefresh:
+			clearCookiesAndRefreshActiveTab()
+		case .clearCacheAndRefresh:
+			emptyCacheAndHardReloadActiveTab()
 		case .back(let target):
 			if let handle = targetLiveHandle(for: target) {
 				_ = api.pointee.tab_back?(handle)
@@ -3517,6 +3554,8 @@ extension BrowserSessionCoordinator {
 			let targetIndex = index == 9 ? itemIDs.count - 1 : index - 1
 			guard itemIDs.indices.contains(targetIndex) else { return }
 			activateItem(itemIDs[targetIndex])
+		case .revealTabInSidebar:
+			revealActiveTabInSidebar()
 		case .selectSpace(let index):
 			let spaces = state.snapshot.spaces
 			guard index >= 1 && index <= spaces.count else { return }
@@ -3543,6 +3582,8 @@ extension BrowserSessionCoordinator {
 		case .resetPinnedTab:
 			guard let activeItem = state.activeItem else { return }
 			resetItemToAnchor(activeItem.id)
+		case .resetAllTabsInSpace:
+			resetAllTabsInActiveSpace()
 		case .clearTodayTabs:
 			_ = clearTodayTabs()
 		case .newFolder:
@@ -3605,14 +3646,22 @@ extension BrowserSessionCoordinator {
 			sleepActiveTab()
 		case .print:
 			printActiveTab()
+		case .viewSource:
+			openViewSourceForActiveTab()
 		case .toggleDevTools:
 			toggleDevToolsForActiveTab()
 		case .toggleConsole:
 			performDevToolsActionForActiveTab(.showConsole)
+		case .showNetworkInspector:
+			performDevToolsActionForActiveTab(.showNetwork)
 		case .inspectElement:
 			performDevToolsActionForActiveTab(.inspect)
+		case .toggleDeveloperMode:
+			sidebarToggleDeveloperMode()
 		case .capturePortion:
 			startCapturePortion()
+		case .capturePortrait:
+			sidebarCapturePage(.portrait, clipRect: nil)
 		case .copyCleanURL:
 			copyCleanURLForActiveTab()
 		case .showHistory:
@@ -3836,7 +3885,14 @@ extension BrowserSessionCoordinator {
 		switch command {
 		case .closeTab(nil):
 			if let keyWindow = keyWindowProvider(), keyWindow !== window {
+				menuItem.title = "Close Window"
 				return keyWindow.styleMask.contains(.closable)
+			}
+			if let activeItem = state.activeItem,
+			   activeItem.section == .pinned || activeItem.section == .favorite {
+				menuItem.title = "Close Tab"
+			} else {
+				menuItem.title = "Archive Tab"
 			}
 		case .undoWorkspace:
 			if let text = activeEditableTextResponder() {
@@ -3851,7 +3907,7 @@ extension BrowserSessionCoordinator {
 			if let actionName = undoStack.undoActionName {
 				menuItem.title = "Undo \(actionName)"
 			} else {
-				menuItem.title = command.title
+				menuItem.title = "Undo"
 			}
 		case .redoWorkspace:
 			if let text = activeEditableTextResponder() {
@@ -3866,14 +3922,31 @@ extension BrowserSessionCoordinator {
 			if let actionName = undoStack.redoActionName {
 				menuItem.title = "Redo \(actionName)"
 			} else {
-				menuItem.title = command.title
+				menuItem.title = "Redo"
 			}
+		case .toggleSidebar:
+			menuItem.title = layout.presentation.pinned ? "Hide Sidebar" : "Show Sidebar"
+		case .togglePinnedTabsCollapsed:
+			let collapsed = state.activeSpace.map { state.snapshot.collapsedPinnedSpaceIDs.contains($0.id) } ?? false
+			menuItem.title = collapsed ? "Expand Pinned Tabs" : "Collapse Pinned Tabs"
+		case .expandCurrentSplit:
+			menuItem.title = isCurrentSplitExpanded() ? "Restore Split Sizes" : "Expand Current Split"
+		case .togglePinActiveTab:
+			let isPinnedOrFavorite = state.activeItem.map { $0.section == .pinned || $0.section == .favorite } ?? false
+			menuItem.title = isPinnedOrFavorite ? "Unpin Tab" : "Pin Tab"
 		case .toggleMuteTab:
 			let isMuted = state.activeItem.flatMap { state.liveTabStates[$0.id]?.isMuted } ?? false
+			menuItem.title = isMuted ? "Unmute Tab" : "Mute Tab"
 			menuItem.state = isMuted ? .on : .off
 		case .toggleDevTools:
 			let isOpen = state.activeAttachedHandle.map { isDevToolsOpen(for: $0) } ?? false
 			menuItem.state = isOpen ? .on : .off
+		case .toggleDeveloperMode:
+			let isEnabled = state.activeAttachedHandle != nil && state.isDeveloperModeEnabled
+			menuItem.title = isEnabled
+				? "Turn off Developer Mode for this site"
+				: "Turn on Developer Mode for this site"
+			menuItem.state = isEnabled ? .on : .off
 		default:
 			break
 		}
@@ -4333,16 +4406,156 @@ extension BrowserSessionCoordinator {
 		presentCreateProfileModal(assigningToSpaceID: spaceID)
 	}
 
-	func presentCreateProfileModal(assigningToSpaceID spaceID: UUID) {
+	func presentCreateProfileModal(assigningToSpaceID spaceID: UUID? = nil) {
 		prepareForOverlayFocus()
 		let existingNames = state.snapshot.profiles.map(\.name)
 		CreateProfileModalPresenter.present(
 			in: window,
 			existingProfileNames: existingNames,
 			onCreate: { [weak self] createdName in
-				self?.sidebarCreateProfileAndAssignSpace(spaceID, profileName: createdName)
+				guard let self else { return }
+				if let spaceID {
+					self.sidebarCreateProfileAndAssignSpace(spaceID, profileName: createdName)
+				} else {
+					do {
+						let created = try self.createProfile(name: createdName)
+						self.layout.showToast("Created Profile \"\(created.name)\"")
+					} catch {
+						self.reportStoreError(error, operation: "create profile")
+					}
+				}
 			}
 		)
+	}
+
+	func setActiveSpaceAppearance(_ mode: String?) {
+		guard let space = state.activeSpace else { return }
+		let normalized = mode?.lowercased()
+		guard space.theme.appearance?.lowercased() != normalized else { return }
+		var updatedTheme = space.theme
+		updatedTheme.appearance = normalized
+		sidebarUpdateSpaceTheme(space.id, theme: updatedTheme, iconName: nil)
+	}
+
+	func beginEditActiveSpaceTheme() {
+		guard state.activeSpace != nil else { return }
+		prepareForOverlayFocus()
+		if isAnyOmnibarOpen {
+			commandBarDismiss()
+		}
+		if !layout.presentation.visible {
+			var p = layout.presentation
+			p.pinned = true
+			layout.apply(p)
+		}
+		layout.sidebar.model.requestEditActiveSpaceTheme()
+	}
+
+	func beginRenameActiveSpace() {
+		guard state.activeSpace != nil else { return }
+		prepareForOverlayFocus()
+		if isAnyOmnibarOpen {
+			commandBarDismiss()
+		}
+		if !layout.presentation.visible {
+			var p = layout.presentation
+			p.pinned = true
+			layout.apply(p)
+		}
+		layout.sidebar.model.requestRenameActiveSpace()
+	}
+
+	func revealActiveTabInSidebar() {
+		guard let activeItem = state.activeItem else { return }
+		if isAnyOmnibarOpen {
+			commandBarDismiss()
+		}
+		if !layout.presentation.visible {
+			var p = layout.presentation
+			p.pinned = true
+			layout.apply(p)
+		}
+		var didMutate = false
+		if activeItem.section == .pinned,
+		   let spaceID = activeItem.spaceID,
+		   state.snapshot.collapsedPinnedSpaceIDs.contains(spaceID) {
+			var nextSet = state.snapshot.collapsedPinnedSpaceIDs
+			nextSet.remove(spaceID)
+			do {
+				try store.setCollapsedPinnedSpaceIDs(nextSet)
+				state.snapshot.collapsedPinnedSpaceIDs = nextSet
+				didMutate = true
+			} catch {
+				reportStoreError(error, operation: "expand pinned section for reveal")
+			}
+		}
+		var cursorParentID = activeItem.parentFolderID
+		while let folderID = cursorParentID, let folder = state.item(for: folderID) {
+			if folder.isCollapsed {
+				do {
+					try store.setFolderCollapsed(itemID: folderID, isCollapsed: false)
+					state.updateItemInMemory(folderID) { $0.isCollapsed = false }
+					didMutate = true
+				} catch {
+					reportStoreError(error, operation: "expand folder for reveal")
+				}
+			}
+			cursorParentID = folder.parentFolderID
+		}
+		if didMutate {
+			refresh()
+		}
+		layout.sidebar.model.requestRevealActiveTab()
+	}
+
+	func hasResettableTabsInActiveSpace() -> Bool {
+		guard let spaceID = state.activeSpace?.id else { return false }
+		return state.snapshot.items.contains { item in
+			item.spaceID == spaceID
+				&& item.kind == .tab
+				&& item.section == .pinned
+				&& item.isAwayFromAnchor
+		}
+	}
+
+	func resetAllTabsInActiveSpace() {
+		guard let spaceID = state.activeSpace?.id else { return }
+		let resettable = state.snapshot.items.filter { item in
+			item.spaceID == spaceID
+				&& item.kind == .tab
+				&& item.section == .pinned
+				&& item.isAwayFromAnchor
+		}
+		guard !resettable.isEmpty else { return }
+		for item in resettable {
+			resetItemToAnchor(item.id)
+		}
+	}
+
+	func shareActiveTab() {
+		guard let url = SidebarSplitShareHelper.shareableURL(for: state.activeItem?.effectiveURL) else {
+			return
+		}
+		if showWindow {
+			SidebarSplitShareHelper.presentSharePicker(for: [url])
+		}
+	}
+
+	func openAddExtensionPage() {
+		openInternalSettingsURL("https://chromewebstore.google.com/", inProfileID: state.activeProfile?.id)
+	}
+
+	func openManageExtensionsPage() {
+		openInternalSettingsURL("chrome://extensions", inProfileID: state.activeProfile?.id)
+	}
+
+	func openExtensionDetailsPage(extensionID: String) {
+		let trimmed = extensionID.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else {
+			openManageExtensionsPage()
+			return
+		}
+		openInternalSettingsURL("chrome://extensions/?id=\(trimmed)", inProfileID: state.activeProfile?.id)
 	}
 
 	func presentEditPinnedURLModal(for itemID: UUID) {

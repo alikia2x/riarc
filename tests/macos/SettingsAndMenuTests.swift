@@ -15,6 +15,7 @@ enum SettingsAndMenuTests {
 		testArcModalsMenusAndFaviconReset()
 		testShortcutsDetailKeycapsPriorityAndGeneralSettingsRouting()
 		testSearchEngineSettingsAndEndToEndOmnibarRouting()
+		testOriginalArcMenuBarFidelityDynamicUpdatesAndRouting()
 	}
 
 	private static func makeIsolatedDefaults() -> (UserDefaults, String) {
@@ -404,7 +405,7 @@ enum SettingsAndMenuTests {
 			let defaultController = MainMenuController.install(with: coordinator, preferences: prefs)
 			let topTitles = defaultController.mainMenu.items.compactMap { $0.submenu?.title }
 			precondition(
-				topTitles == ["RiArc", "File", "Edit", "View", "Spaces", "Tabs", "Archive", "Window", "Help"],
+				topTitles == ["RiArc", "File", "Edit", "View", "Spaces", "Tabs", "Archive", "Extensions", "Window", "Help"],
 				"top-level menus must match Arc structure: got \(topTitles)"
 			)
 
@@ -1021,17 +1022,21 @@ enum SettingsAndMenuTests {
 			coordinator.perform(.toggleSidebar)
 			precondition(coordinator.layout.presentation.pinned && coordinator.layout.presentation.visible)
 
-			// 5d. MainMenuController updates BOTH File -> New Space and Spaces -> New Space on shortcut override.
+			// 5d. MainMenuController updates BOTH File -> New Tab… and Tabs -> New Tab… and Spaces -> New Space… on shortcut override.
 			let menuController = coordinator.mainMenuController!
 			let newSpaceBinding = ShortcutBinding(keyEquivalent: "n", modifiers: [.command, .option])
 			prefs.setCustomShortcut(newSpaceBinding, for: "newSpace")
-			let fileMenu = menuController.mainMenu.items.compactMap(\.submenu).first { $0.title == "File" }!
 			let spacesMenu = menuController.spacesMenu!
-			let fileNewSpace = fileMenu.items.first { ($0.representedObject as? BrowserCommand) == .newSpace }!
 			let spacesNewSpace = spacesMenu.items.first { ($0.representedObject as? BrowserCommand) == .newSpace }!
-			precondition(fileNewSpace.keyEquivalent == "n" && fileNewSpace.keyEquivalentModifierMask == [.command, .option])
 			precondition(spacesNewSpace.keyEquivalent == "n" && spacesNewSpace.keyEquivalentModifierMask == [.command, .option],
-			             "Spaces -> New Space must also receive custom shortcut overrides")
+			             "Spaces -> New Space… must receive custom shortcut overrides")
+			let newTabBinding = ShortcutBinding(keyEquivalent: "t", modifiers: [.command, .option])
+			prefs.setCustomShortcut(newTabBinding, for: "newTab")
+			let fileNewTab = menuController.fileMenu.items.first { ($0.representedObject as? BrowserCommand) == .newTab }!
+			let tabsNewTab = menuController.tabsMenu.items.first { ($0.representedObject as? BrowserCommand) == .newTab }!
+			precondition(fileNewTab.keyEquivalent == "t" && fileNewTab.keyEquivalentModifierMask == [.command, .option])
+			precondition(tabsNewTab.keyEquivalent == "t" && tabsNewTab.keyEquivalentModifierMask == [.command, .option],
+			             "both File -> New Tab… and Tabs -> New Tab… must stay in sync on custom shortcut overrides")
 
 			// 5e. openInternalSettingsURL refuses 0-space profile and queues non-ready profile until RI_PROFILE_READY.
 			let beforeCount = RegressionMockState.createdURLsByProfile.count
@@ -1255,27 +1260,35 @@ enum SettingsAndMenuTests {
 			precondition(!coordinator.sidebarView.model.isLibraryPresented)
 			fakeSearchEditor.removeFromSuperview()
 
-			// 3d. Alternate menu items (Ctrl++, Cmd+Opt+Up/Down) clear when rebound and restore on reset.
+			// 3d. Alternate menu items (Ctrl++, Ctrl+Tab, Shift+Cmd+R) clear when rebound and restore on reset.
 			let menuController = coordinator.mainMenuController!
-			let fileMenu = menuController.mainMenu.items.compactMap(\.submenu).first { $0.title == "File" }!
-			let tabsMenu = menuController.mainMenu.items.compactMap(\.submenu).first { $0.title == "Tabs" }!
-			let splitAlternate = fileMenu.items.first { ($0.representedObject as? BrowserCommand) == .newSplit && $0.isAlternate }!
+			let viewMenu = menuController.viewMenu!
+			let tabsMenu = menuController.tabsMenu!
+			let splitAlternate = viewMenu.items.first { ($0.representedObject as? BrowserCommand) == .newSplit && $0.isAlternate }!
+			let nextTabPrimary = tabsMenu.items.first { ($0.representedObject as? BrowserCommand) == .selectNextTab && !$0.isAlternate }!
 			let nextTabAlternate = tabsMenu.items.first { ($0.representedObject as? BrowserCommand) == .selectNextTab && $0.isAlternate }!
 			precondition(splitAlternate.keyEquivalent == "+" && splitAlternate.keyEquivalentModifierMask == .control)
-			precondition(nextTabAlternate.keyEquivalentModifierMask == [.command, .option])
+			precondition(nextTabPrimary.keyEquivalent == String(UnicodeScalar(NSDownArrowFunctionKey)!) &&
+			             nextTabPrimary.keyEquivalentModifierMask == [.command, .option])
+			precondition(nextTabAlternate.keyEquivalent == "\t" && nextTabAlternate.keyEquivalentModifierMask == .control)
 
 			prefs.setCustomShortcut(ShortcutBinding(keyEquivalent: "\\", modifiers: [.command, .shift]), for: "newSplit")
 			prefs.setCustomShortcut(.unassigned, for: "selectNextTab")
 			precondition(splitAlternate.keyEquivalent.isEmpty && splitAlternate.keyEquivalentModifierMask.isEmpty,
 			             "rebinding newSplit must clear its Ctrl++ alternate menu item")
+			precondition(nextTabPrimary.keyEquivalent.isEmpty && nextTabPrimary.keyEquivalentModifierMask.isEmpty,
+			             "clearing selectNextTab must clear its primary menu shortcut")
 			precondition(nextTabAlternate.keyEquivalent.isEmpty && nextTabAlternate.keyEquivalentModifierMask.isEmpty,
-			             "clearing selectNextTab must clear its Cmd+Opt+Down alternate menu item")
+			             "clearing selectNextTab must clear its Ctrl+Tab alternate menu item")
 
 			prefs.resetAllShortcuts()
 			precondition(splitAlternate.keyEquivalent == "+" && splitAlternate.keyEquivalentModifierMask == .control,
 			             "resetting shortcuts must restore Ctrl++ alternate menu item")
-			precondition(nextTabAlternate.keyEquivalentModifierMask == [.command, .option],
-			             "resetting shortcuts must restore Cmd+Opt+Down alternate menu item")
+			precondition(nextTabPrimary.keyEquivalent == String(UnicodeScalar(NSDownArrowFunctionKey)!) &&
+			             nextTabPrimary.keyEquivalentModifierMask == [.command, .option],
+			             "resetting shortcuts must restore Cmd+Opt+Down display default")
+			precondition(nextTabAlternate.keyEquivalent == "\t" && nextTabAlternate.keyEquivalentModifierMask == .control,
+			             "resetting shortcuts must restore Ctrl+Tab alternate menu item")
 
 			// 3e. copyItemLink, copyFolderLinks, and copyItemLinkAsMarkdown respect stripTrackingParametersOnCopy.
 			prefs.stripTrackingParametersOnCopy = true
@@ -1993,5 +2006,560 @@ enum SettingsAndMenuTests {
 		reloaded.resetAllPreferences()
 		precondition(reloaded.searchEnginePreset == .google)
 		precondition(reloaded.customSearchEngineURL.isEmpty)
+	}
+
+	// MARK: - 12. Original Arc Menu Bar Fidelity, Dynamic Updates & Command Routing
+
+	private enum MenuFidelityMockSDK {
+		static var nextProfileHandle: ri_handle = 400
+		static var nextTabHandle: ri_handle = 800
+		static var createdURLs: [String] = []
+		static var clearedCookiesOrigins: [String] = []
+		static var clearedCacheOrigins: [String] = []
+		static var reloads: [(tab: ri_handle, ignoreCache: Bool)] = []
+		static var devToolsActions: [(tab: ri_handle, action: ri_devtools_action)] = []
+		static var captureModes: [ri_capture_mode] = []
+		static var eventCallback: ri_event_callback?
+		static var eventContext: UnsafeMutableRawPointer?
+
+		static func reset() {
+			nextProfileHandle = 400
+			nextTabHandle = 800
+			createdURLs = []
+			clearedCookiesOrigins = []
+			clearedCacheOrigins = []
+			reloads = []
+			devToolsActions = []
+			captureModes = []
+			eventCallback = nil
+			eventContext = nil
+		}
+
+		static func makeAPI() -> ri_api_v2 {
+			var api = ri_api_v2()
+			api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
+			api.set_event_callback = { cb, ctx in
+				MenuFidelityMockSDK.eventCallback = cb
+				MenuFidelityMockSDK.eventContext = ctx
+				return RI_OK
+			}
+			api.profile_open = { _, outHandle in
+				MenuFidelityMockSDK.nextProfileHandle += 1
+				outHandle?.pointee = MenuFidelityMockSDK.nextProfileHandle
+				return RI_OK
+			}
+			api.profile_close = { _ in RI_OK }
+			api.tab_create = { _, rawURL, outHandle in
+				MenuFidelityMockSDK.nextTabHandle += 1
+				outHandle?.pointee = MenuFidelityMockSDK.nextTabHandle
+				if let rawURL {
+					MenuFidelityMockSDK.createdURLs.append(String(cString: rawURL))
+				}
+				return RI_OK
+			}
+			api.tab_close = { _ in RI_OK }
+			api.tab_attach = { _, _ in RI_OK }
+			api.tab_detach = { _ in RI_OK }
+			api.tab_set_visible = { _, _ in RI_OK }
+			api.tab_focus = { _ in RI_OK }
+			api.tab_resign_focus = { _ in RI_OK }
+			api.tab_navigate = { _, _ in RI_OK }
+			api.tab_reload = { tab, ignoreCache in
+				MenuFidelityMockSDK.reloads.append((tab, ignoreCache != 0))
+				return RI_OK
+			}
+			api.profile_clear_site_cookies = { _, rawOrigin in
+				if let rawOrigin {
+					MenuFidelityMockSDK.clearedCookiesOrigins.append(String(cString: rawOrigin))
+				}
+				return RI_OK
+			}
+			api.profile_clear_site_cache = { _, rawOrigin in
+				if let rawOrigin {
+					MenuFidelityMockSDK.clearedCacheOrigins.append(String(cString: rawOrigin))
+				}
+				return RI_OK
+			}
+			api.tab_devtools_action = { tab, action in
+				MenuFidelityMockSDK.devToolsActions.append((tab, action))
+				return RI_OK
+			}
+			api.tab_capture_page = { _, _, options, _, _ in
+				if let mode = options?.pointee.mode {
+					MenuFidelityMockSDK.captureModes.append(mode)
+				}
+				return RI_OK
+			}
+			return api
+		}
+
+		static func emitProfileReady(_ profileHandle: ri_handle) {
+			var event = ri_event()
+			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+			event.type = RI_PROFILE_READY
+			event.profile = profileHandle
+			event.code = Int32(RI_OK.rawValue)
+			withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
+		}
+	}
+
+	private final class ExtensionsMockMenuDelegate: MainMenuActionDelegate {
+		var extensions: [InstalledExtensionItem] = []
+		var openedExtensionIDs: [String] = []
+		var addExtensionCount = 0
+		var manageExtensionsCount = 0
+		var shareCount = 0
+		var hasShareableURL = true
+
+		func menuHasShareableURL() -> Bool { hasShareableURL }
+		func menuShareActivePage() { shareCount += 1 }
+		func menuInstalledExtensions() -> [InstalledExtensionItem]? { extensions }
+		func menuOpenExtension(_ extensionID: String) { openedExtensionIDs.append(extensionID) }
+		func menuOpenAddExtension() { addExtensionCount += 1 }
+		func menuOpenManageExtensions() { manageExtensionsCount += 1 }
+	}
+
+	static func testOriginalArcMenuBarFidelityDynamicUpdatesAndRouting() {
+		let (defaults, suiteName) = makeIsolatedDefaults()
+		defer { defaults.removePersistentDomain(forName: suiteName) }
+		let prefs = BrowserPreferences(userDefaults: defaults)
+
+		let previousMainMenu = NSApp.mainMenu
+		defer { NSApp.mainMenu = previousMainMenu }
+
+		// 1. InstalledExtensionsLoader parses Chromium Preferences + _locales + icons and skips component extensions.
+		let tempProfileDir = FileManager.default.temporaryDirectory
+			.appendingPathComponent("riarc-ext-menu-test-\(UUID().uuidString)", isDirectory: true)
+		defer { try? FileManager.default.removeItem(at: tempProfileDir) }
+		let extADir = tempProfileDir.appendingPathComponent("Extensions/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/1.0", isDirectory: true)
+		let extALocales = extADir.appendingPathComponent("_locales/en", isDirectory: true)
+		try! FileManager.default.createDirectory(at: extALocales, withIntermediateDirectories: true)
+		let messagesJSON = #"{"ext_name":{"message":"Dark Reader"}}"#
+		try! messagesJSON.data(using: .utf8)!.write(to: extALocales.appendingPathComponent("messages.json"))
+		// Minimal valid 1x1 PNG bytes for icon loading verification.
+		let tinyPNG = Data([
+			0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+			0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+			0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+			0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+			0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+			0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82
+		])
+		try! tinyPNG.write(to: extADir.appendingPathComponent("icon16.png"))
+		let prefsJSON = """
+		{
+			"extensions": {
+				"settings": {
+					"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+						"location": 1,
+						"state": 1,
+						"path": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/1.0",
+						"manifest": {
+							"name": "__MSG_ext_name__",
+							"default_locale": "en",
+							"icons": { "16": "icon16.png" }
+						}
+					},
+					"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+						"location": 4,
+						"state": 1,
+						"path": "/tmp/unpacked",
+						"manifest": {
+							"name": "AdGuard AdBlocker"
+						}
+					},
+					"cccccccccccccccccccccccccccccccc": {
+						"location": 5,
+						"state": 1,
+						"manifest": {
+							"name": "Chrome PDF Viewer"
+						}
+					}
+				}
+			}
+		}
+		"""
+		try! prefsJSON.data(using: .utf8)!.write(to: tempProfileDir.appendingPathComponent("Preferences"))
+		let parsedExtensions = InstalledExtensionsLoader.parseExtensions(fromProfileDirectory: tempProfileDir)
+		precondition(parsedExtensions.map(\.name) == ["AdGuard AdBlocker", "Dark Reader"],
+		             "extension parser must resolve localized names, sort alphabetically, and exclude component extensions")
+		precondition(parsedExtensions.last?.iconPNGData == tinyPNG)
+
+		// 2. Full menu structure, hierarchy, absence of unbuilt stubs, dynamic updates, validation, and routing.
+		MenuFidelityMockSDK.reset()
+		var api = MenuFidelityMockSDK.makeAPI()
+
+		let store = try! WorkspaceStore.inMemory()
+		let profile1 = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let profile2 = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 1)
+		var space1 = SpaceRecord(
+			profileID: profile1.id,
+			name: "Explore",
+			iconName: ArcCustomSpaceIcon.planet.rawValue,
+			sortOrder: 0
+		)
+		let space2 = SpaceRecord(
+			profileID: profile2.id,
+			name: "English",
+			iconName: "\u{1F1EC}\u{1F1E7}",
+			sortOrder: 1
+		)
+		let space3 = SpaceRecord(
+			profileID: profile1.id,
+			name: "Plain",
+			iconName: "",
+			sortOrder: 2
+		)
+		let folder = SidebarItemRecord(
+			profileID: profile1.id,
+			spaceID: space1.id,
+			section: .pinned,
+			kind: .folder,
+			title: "Reading",
+			isCollapsed: true,
+			sortOrder: 0
+		)
+		let pinnedTab = SidebarItemRecord(
+			profileID: profile1.id,
+			spaceID: space1.id,
+			parentFolderID: folder.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Docs",
+			anchorURL: "https://docs.example.com/start",
+			currentURL: "https://docs.example.com/deep/page",
+			sortOrder: 0
+		)
+		let todayTabA = SidebarItemRecord(
+			profileID: profile1.id,
+			spaceID: space1.id,
+			section: .today,
+			kind: .tab,
+			title: "Video",
+			currentURL: "https://video.example.com/watch?v=1",
+			sortOrder: 0
+		)
+		let todayTabB = SidebarItemRecord(
+			profileID: profile1.id,
+			spaceID: space1.id,
+			section: .today,
+			kind: .tab,
+			title: "Notes",
+			currentURL: "https://notes.example.com/item",
+			sortOrder: 1
+		)
+		space1.activeItemID = todayTabA.id
+		try! store.applyImport(
+			profiles: [profile1, profile2],
+			spaces: [space1, space2, space3],
+			items: [folder, pinnedTab, todayTabA, todayTabB],
+			setActiveSpaceID: space1.id
+		)
+		try! store.insertArchiveRow(
+			ArchiveRecord(
+				profileID: profile1.id,
+				spaceID: space1.id,
+				url: "https://archived.example.com/old",
+				title: "Archived Entry",
+				reason: .closed
+			)
+		)
+
+		withUnsafePointer(to: &api) { ptr in
+			let coordinator = BrowserSessionCoordinator(
+				api: ptr,
+				store: store,
+				showWindow: false,
+				preferences: prefs
+			)
+			defer { coordinator.stop() }
+			let p1Handle = coordinator.profileHandle(for: profile1.id)!
+			MenuFidelityMockSDK.emitProfileReady(p1Handle)
+
+			let menu = coordinator.mainMenuController!
+			let topTitles = menu.mainMenu.items.compactMap { $0.submenu?.title }
+			precondition(
+				topTitles == ["RiArc", "File", "Edit", "View", "Spaces", "Tabs", "Archive", "Extensions", "Window", "Help"],
+				"top menu bar must match original Arc order with Extensions included: got \(topTitles)"
+			)
+
+			// Verify unbuilt cloud/Easel/Boost/multi-window/Cast stubs are absent.
+			func allMenuTitles(in root: NSMenu) -> [String] {
+				root.items.flatMap { item -> [String] in
+					[item.title] + (item.submenu.map(allMenuTitles) ?? [])
+				}
+			}
+			let flatTitles = Set(allMenuTitles(in: menu.mainMenu))
+			for forbiddenStub in [
+				"New Window", "Blank Window", "New Incognito Window", "New Little Arc Window",
+				"New Note", "New Easel", "Cast", "View Easels & Notes…", "View Boosts…",
+				"Allow JavaScript from Apple Events"
+			] {
+				precondition(!flatTitles.contains(forbiddenStub), "unbuilt stub '\(forbiddenStub)' must not appear in menu bar")
+			}
+
+			// File menu hierarchy, labels, shortcuts, and actions.
+			let fileVisibleTitles = menu.fileMenu.items.filter { !$0.isSeparatorItem && !$0.isAlternate }.map(\.title)
+			precondition(fileVisibleTitles == [
+				"New Tab…",
+				"Restore Last Closed Tab",
+				"Open Command Bar",
+				"New Profile",
+				"Close Window",
+				"Archive Tab",
+				"Share…",
+				"Capture…",
+				"Capture Full Page",
+				"Capture in Portrait Mode",
+				"Print"
+			], "File menu titles mismatch: \(fileVisibleTitles)")
+
+			let shareItem = menu.fileMenu.items.first { $0.title == "Share…" }!
+			precondition(menu.validateMenuItem(shareItem), "Share… must enable for https active tab")
+			let archiveTabItem = menu.fileMenu.items.first { ($0.representedObject as? BrowserCommand) == .closeTab() }!
+			precondition(coordinator.validateMenuItem(archiveTabItem) && archiveTabItem.title == "Archive Tab")
+			let capturePortraitItem = menu.fileMenu.items.first { ($0.representedObject as? BrowserCommand) == .capturePortrait }!
+			precondition(coordinator.validateMenuItem(capturePortraitItem))
+			coordinator.performMenuCommand(capturePortraitItem)
+			precondition(MenuFidelityMockSDK.captureModes.last == RI_CAPTURE_PORTRAIT)
+
+			// New Profile opens centered Create Profile modal cleanly and creates a standalone profile.
+			let newProfileItem = menu.fileMenu.items.first { $0.title == "New Profile" }!
+			precondition(menu.validateMenuItem(newProfileItem))
+			menu.newProfile(newProfileItem)
+			precondition(CreateProfileModalPresenter.isPresented(in: coordinator.window))
+			precondition(!menu.validateMenuItem(shareItem), "modal presentation must disable workspace menu items")
+			precondition(coordinator.handleEscapeKey())
+			precondition(!CreateProfileModalPresenter.isPresented(in: coordinator.window))
+
+			// Edit menu has Find submenu and Paste and Match Style (Shift+Cmd+V).
+			let findSubmenu = menu.editMenu.items.first { $0.title == "Find" }!.submenu!
+			precondition(findSubmenu.items.map(\.title) == ["Find…", "Find Next", "Find Previous"])
+			let pasteMatchItem = menu.editMenu.items.first { $0.title == "Paste and Match Style" }!
+			precondition(pasteMatchItem.keyEquivalentModifierMask == [.command, .shift])
+
+			// View -> Appearance mutates active Space theme.appearance with live checkmarks.
+			let autoItem = menu.appearanceMenu.items.first { $0.title == "Automatic" }!
+			let lightItem = menu.appearanceMenu.items.first { $0.title == "Light" }!
+			let darkItem = menu.appearanceMenu.items.first { $0.title == "Dark" }!
+			precondition(menu.validateMenuItem(autoItem) && autoItem.state == .on)
+			menu.setSpaceAppearanceDark(darkItem)
+			precondition(coordinator.activeSpace?.theme.appearance == "dark")
+			precondition(menu.validateMenuItem(darkItem) && darkItem.state == .on)
+			precondition(menu.validateMenuItem(autoItem) && autoItem.state == .off)
+			menu.setSpaceAppearanceLight(lightItem)
+			precondition(coordinator.activeSpace?.theme.appearance == "light")
+			menu.setSpaceAppearanceAutomatic(autoItem)
+			precondition(coordinator.activeSpace?.theme.appearance == nil)
+
+			// View -> Hide/Show Sidebar & Collapse/Expand Pinned Tabs toggle dynamically.
+			let toggleSidebarItem = menu.viewMenu.items.first { ($0.representedObject as? BrowserCommand) == .toggleSidebar }!
+			precondition(coordinator.validateMenuItem(toggleSidebarItem) && toggleSidebarItem.title == "Hide Sidebar")
+			coordinator.perform(.toggleSidebar)
+			precondition(coordinator.validateMenuItem(toggleSidebarItem) && toggleSidebarItem.title == "Show Sidebar")
+			coordinator.perform(.toggleSidebar)
+			precondition(coordinator.validateMenuItem(toggleSidebarItem) && toggleSidebarItem.title == "Hide Sidebar")
+
+			let collapsePinnedItem = menu.viewMenu.items.first { ($0.representedObject as? BrowserCommand) == .togglePinnedTabsCollapsed }!
+			precondition(coordinator.validateMenuItem(collapsePinnedItem) && collapsePinnedItem.title == "Collapse Pinned Tabs")
+			coordinator.performMenuCommand(collapsePinnedItem)
+			precondition(coordinator.validateMenuItem(collapsePinnedItem) && collapsePinnedItem.title == "Expand Pinned Tabs")
+
+			// View -> Clear Cookies and Refresh & Clear Cache and Refresh invoke SDK clearing + reload.
+			let clearCookiesItem = menu.viewMenu.items.first { ($0.representedObject as? BrowserCommand) == .clearCookiesAndRefresh }!
+			let clearCacheItem = menu.viewMenu.items.first { ($0.representedObject as? BrowserCommand) == .clearCacheAndRefresh }!
+			precondition(coordinator.validateMenuItem(clearCookiesItem))
+			precondition(coordinator.validateMenuItem(clearCacheItem))
+			coordinator.performMenuCommand(clearCookiesItem)
+			precondition(MenuFidelityMockSDK.clearedCookiesOrigins.last == "https://video.example.com")
+			precondition(MenuFidelityMockSDK.reloads.last?.ignoreCache == false)
+			coordinator.performMenuCommand(clearCacheItem)
+			precondition(MenuFidelityMockSDK.clearedCacheOrigins.last == "https://video.example.com")
+			precondition(MenuFidelityMockSDK.reloads.last?.ignoreCache == true)
+
+			// View -> Split View items validate disabled outside split, then enable and route inside split.
+			let closeSplitItem = menu.viewMenu.items.first { ($0.representedObject as? BrowserCommand) == .closeSplitPane }!
+			let separateSplitItem = menu.viewMenu.items.first { ($0.representedObject as? BrowserCommand) == .separateFromSplit }!
+			let expandSplitItem = menu.viewMenu.items.first { ($0.representedObject as? BrowserCommand) == .expandCurrentSplit }!
+			precondition(!coordinator.validateMenuItem(closeSplitItem))
+			precondition(!coordinator.validateMenuItem(separateSplitItem))
+			precondition(!coordinator.validateMenuItem(expandSplitItem))
+
+			_ = coordinator.splitItems([todayTabA.id, todayTabB.id])
+			coordinator.activateItem(todayTabA.id)
+			precondition(coordinator.validateMenuItem(closeSplitItem))
+			precondition(coordinator.validateMenuItem(separateSplitItem))
+			precondition(coordinator.validateMenuItem(expandSplitItem) && expandSplitItem.title == "Expand Current Split")
+			coordinator.performMenuCommand(expandSplitItem)
+			precondition(coordinator.state.activeSplitGroup!.ratios[0] > 0.70)
+			precondition(coordinator.validateMenuItem(expandSplitItem) && expandSplitItem.title == "Restore Split Sizes")
+			coordinator.performMenuCommand(expandSplitItem)
+			precondition(abs(coordinator.state.activeSplitGroup!.ratios[0] - 0.5) < 0.02)
+			coordinator.performMenuCommand(separateSplitItem)
+			precondition(coordinator.state.activeSplitGroup == nil, "Separate Page from Split View must dissolve 2-pane split")
+
+			_ = coordinator.splitItems([todayTabA.id, todayTabB.id])
+			coordinator.activateItem(todayTabB.id)
+			coordinator.performMenuCommand(closeSplitItem)
+			precondition(coordinator.state.activeSplitGroup == nil && !coordinator.snapshot.items.contains { $0.id == todayTabB.id },
+			             "Close this Split Pane must close the focused split pane")
+
+			// View -> Developer submenu: View Source, Network Inspector, and Turn on/off Developer Mode (Ctrl+D).
+			let devTitles = menu.developerMenu.items.map(\.title)
+			precondition(devTitles == [
+				"View Source",
+				"Developer Tools",
+				"Inspect Elements",
+				"JavaScript Console",
+				"Network Inspector",
+				"Turn on Developer Mode for this site"
+			], "Developer submenu titles mismatch: \(devTitles)")
+			let viewSourceItem = menu.developerMenu.items.first { ($0.representedObject as? BrowserCommand) == .viewSource }!
+			precondition(viewSourceItem.keyEquivalent == "u" && viewSourceItem.keyEquivalentModifierMask == [.command, .option])
+			precondition(coordinator.validateMenuItem(viewSourceItem))
+			coordinator.performMenuCommand(viewSourceItem)
+			precondition(MenuFidelityMockSDK.createdURLs.last == "view-source:https://video.example.com/watch?v=1")
+			coordinator.activateItem(todayTabA.id)
+
+			let networkItem = menu.developerMenu.items.first { ($0.representedObject as? BrowserCommand) == .showNetworkInspector }!
+			precondition(coordinator.validateMenuItem(networkItem))
+			coordinator.performMenuCommand(networkItem)
+			precondition(MenuFidelityMockSDK.devToolsActions.last?.action == RI_DEVTOOLS_ACTION_SHOW_NETWORK)
+
+			let devModeItem = menu.developerMenu.items.first { ($0.representedObject as? BrowserCommand) == .toggleDeveloperMode }!
+			precondition(devModeItem.keyEquivalent == "d" && devModeItem.keyEquivalentModifierMask == .control)
+			precondition(coordinator.validateMenuItem(devModeItem) && devModeItem.title == "Turn on Developer Mode for this site")
+			coordinator.performMenuCommand(devModeItem)
+			precondition(coordinator.validateMenuItem(devModeItem) && devModeItem.title == "Turn off Developer Mode for this site" && devModeItem.state == .on)
+			coordinator.performMenuCommand(devModeItem)
+
+			// Spaces menu: dynamic Space icons, Ctrl+1..3, Change Profile submenu, Edit Theme, Rename, Manage Spaces.
+			menu.menuNeedsUpdate(menu.spacesMenu)
+			let exploreItem = menu.spacesMenu.items.first { $0.title == "Explore" }!
+			let englishItem = menu.spacesMenu.items.first { $0.title == "English" }!
+			let plainItem = menu.spacesMenu.items.first { $0.title == "Plain" }!
+			precondition(exploreItem.image != nil && exploreItem.state == .on && exploreItem.keyEquivalent == "1")
+			precondition(englishItem.image != nil && englishItem.state == .off && englishItem.keyEquivalent == "2")
+			precondition(plainItem.image == nil && plainItem.keyEquivalent == "3")
+
+			menu.menuNeedsUpdate(menu.changeProfileMenu)
+			let defaultProfileItem = menu.changeProfileMenu.items.first { $0.title == "Default" }!
+			let workProfileItem = menu.changeProfileMenu.items.first { $0.title == "Work" }!
+			precondition(menu.validateMenuItem(defaultProfileItem) && defaultProfileItem.state == .on)
+			precondition(menu.validateMenuItem(workProfileItem) && workProfileItem.state == .off)
+
+			let beforeEditThemeToken = coordinator.sidebarView.model.editThemeRequestToken
+			menu.editActiveSpaceTheme(nil)
+			precondition(coordinator.sidebarView.model.editThemeRequestToken == beforeEditThemeToken + 1)
+
+			let beforeRenameToken = coordinator.sidebarView.model.renameSpaceRequestToken
+			menu.renameActiveSpace(nil)
+			precondition(coordinator.sidebarView.model.renameSpaceRequestToken == beforeRenameToken + 1)
+
+			menu.manageSpaces(nil)
+			precondition(coordinator.sidebarView.model.isLibraryPresented && coordinator.sidebarView.model.selectedLibraryTab == .spaces)
+			coordinator.sidebarView.model.closeLibrary()
+
+			// Tabs menu: dynamic Pin/Unpin, Reset Pinned Tab visibility, Reveal Tab in Sidebar, Reset all tabs in Space.
+			coordinator.activateItem(pinnedTab.id)
+			menu.menuNeedsUpdate(menu.tabsMenu)
+			let pinItem = menu.tabsMenu.items.first { ($0.representedObject as? BrowserCommand) == .togglePinActiveTab }!
+			let resetPinnedItem = menu.tabsMenu.items.first { ($0.representedObject as? BrowserCommand) == .resetPinnedTab }!
+			let resetAllItem = menu.tabsMenu.items.first { ($0.representedObject as? BrowserCommand) == .resetAllTabsInSpace }!
+			let revealItem = menu.tabsMenu.items.first { ($0.representedObject as? BrowserCommand) == .revealTabInSidebar }!
+			precondition(coordinator.validateMenuItem(archiveTabItem) && archiveTabItem.title == "Close Tab",
+			             "File -> Archive Tab must switch to Close Tab when a Pinned tab is active")
+			precondition(coordinator.validateMenuItem(pinItem) && pinItem.title == "Unpin Tab")
+			precondition(!resetPinnedItem.isHidden, "Reset Pinned Tab must be visible when a Pinned tab is active")
+			precondition(coordinator.validateMenuItem(resetAllItem), "Reset all tabs in this Space must enable when a pinned tab is away from anchor")
+
+			// Reveal Tab in Sidebar uncollapses pinned section, uncollapses parent folder, shows sidebar, and scrolls.
+			coordinator.perform(.toggleSidebar) // hide sidebar
+			let beforeRevealToken = coordinator.sidebarView.model.revealActiveTabRequestToken
+			coordinator.performMenuCommand(revealItem)
+			precondition(coordinator.layout.presentation.pinned, "Reveal Tab in Sidebar must reveal hidden sidebar")
+			precondition(!coordinator.snapshot.collapsedPinnedSpaceIDs.contains(space1.id),
+			             "Reveal Tab in Sidebar must expand collapsed pinned section")
+			precondition(coordinator.snapshot.items.first { $0.id == folder.id }?.isCollapsed == false,
+			             "Reveal Tab in Sidebar must expand collapsed ancestor folder")
+			precondition(coordinator.sidebarView.model.revealActiveTabRequestToken == beforeRevealToken + 1)
+
+			// Reset all tabs in this Space resets away-from-anchor pinned tabs and disables afterward.
+			coordinator.performMenuCommand(resetAllItem)
+			precondition(coordinator.snapshot.items.first { $0.id == pinnedTab.id }?.isAwayFromAnchor == false)
+			precondition(!coordinator.validateMenuItem(resetAllItem))
+
+			// Archive menu: Go Back, Go Forward, View History, View Archive…, Clear Archive, dynamic recent items.
+			menu.menuNeedsUpdate(menu.archiveMenu)
+			let archiveTopTitles = menu.archiveMenu.items.prefix(6).filter { !$0.isSeparatorItem }.map(\.title)
+			precondition(archiveTopTitles == ["Go Back", "Go Forward", "View History", "View Archive…", "Clear Archive"],
+			             "Archive menu top items mismatch: \(archiveTopTitles)")
+			let clearArchiveItem = menu.archiveMenu.items.first { $0.title == "Clear Archive" }!
+			precondition(menu.validateMenuItem(clearArchiveItem))
+			menu.openArchiveView(nil)
+			precondition(coordinator.sidebarView.model.isLibraryPresented && coordinator.sidebarView.model.selectedLibraryTab == .archives)
+			coordinator.sidebarView.model.closeLibrary()
+			menu.clearArchive(clearArchiveItem)
+			precondition(!menu.validateMenuItem(clearArchiveItem))
+			precondition(menu.archiveMenu.items.contains { $0.title == "No Recently Archived Tabs" && !$0.isEnabled })
+
+			// Window menu: Stay On Top toggles floating level with checkmark; Open Library, View Downloads, View Media.
+			let stayOnTopItem = menu.windowMenu.items.first { $0.title == "Stay On Top" }!
+			precondition(menu.validateMenuItem(stayOnTopItem) && stayOnTopItem.state == .off)
+			menu.toggleStayOnTop(stayOnTopItem)
+			precondition(coordinator.window.level == .floating)
+			precondition(menu.validateMenuItem(stayOnTopItem) && stayOnTopItem.state == .on)
+			menu.toggleStayOnTop(stayOnTopItem)
+			precondition(coordinator.window.level == .normal)
+
+			menu.openMediaView(nil)
+			precondition(coordinator.sidebarView.model.isLibraryPresented && coordinator.sidebarView.model.selectedLibraryTab == .media)
+			coordinator.sidebarView.model.closeLibrary()
+
+			// Extensions menu: Add Extension… and Manage Extensions… route to Chrome Web Store and chrome://extensions.
+			menu.addExtension(nil)
+			precondition(MenuFidelityMockSDK.createdURLs.last == "https://chromewebstore.google.com/")
+			menu.manageExtensions(nil)
+			precondition(MenuFidelityMockSDK.createdURLs.last == "chrome://extensions")
+
+			// Dynamic Extensions menu via delegate verifies extension rows + click routing + Share routing.
+			let extDelegate = ExtensionsMockMenuDelegate()
+			extDelegate.extensions = [
+				InstalledExtensionItem(id: "ext-1", name: "AdGuard AdBlocker", isEnabled: true, iconPNGData: tinyPNG),
+				InstalledExtensionItem(id: "ext-2", name: "Dark Reader", isEnabled: true, iconPNGData: nil)
+			]
+			let extMenuController = MainMenuController(
+				coordinator: coordinator,
+				actionDelegate: extDelegate,
+				preferences: prefs
+			)
+			extMenuController.menuNeedsUpdate(extMenuController.extensionsMenu)
+			let adguardItem = extMenuController.extensionsMenu.items.first { $0.title == "AdGuard AdBlocker" }!
+			let darkReaderItem = extMenuController.extensionsMenu.items.first { $0.title == "Dark Reader" }!
+			precondition(adguardItem.image != nil && darkReaderItem.image != nil)
+			extMenuController.openDynamicExtension(adguardItem)
+			extMenuController.addExtension(nil)
+			extMenuController.manageExtensions(nil)
+			extMenuController.shareActivePage(nil)
+			precondition(extDelegate.openedExtensionIDs == ["ext-1"])
+			precondition(extDelegate.addExtensionCount == 1)
+			precondition(extDelegate.manageExtensionsCount == 1)
+			precondition(extDelegate.shareCount == 1)
+
+			// Customizing reloadIgnoringCache turns it from alternate into a visible customized item, and reset restores alternate.
+			let forceRefreshItem = menu.viewMenu.items.first { ($0.representedObject as? BrowserCommand) == .reloadIgnoringCache() }!
+			precondition(forceRefreshItem.isAlternate)
+			prefs.setCustomShortcut(ShortcutBinding(keyEquivalent: "r", modifiers: [.command, .option]), for: "reloadIgnoringCache")
+			precondition(!forceRefreshItem.isAlternate &&
+			             forceRefreshItem.keyEquivalent == "r" &&
+			             forceRefreshItem.keyEquivalentModifierMask == [.command, .option])
+			prefs.resetShortcut(for: "reloadIgnoringCache")
+			precondition(forceRefreshItem.isAlternate &&
+			             forceRefreshItem.keyEquivalent == "r" &&
+			             forceRefreshItem.keyEquivalentModifierMask == [.command, .shift])
+
+			// Help menu has Essential Keyboard Shortcuts.
+			precondition(menu.helpMenu.items.contains { $0.title == "Essential Keyboard Shortcuts" })
+		}
 	}
 }

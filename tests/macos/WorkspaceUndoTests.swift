@@ -742,6 +742,7 @@ enum WorkspaceUndoTests {
 
 				let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
 				let mainMenu = NSApp.mainMenu!
+				let fileMenu = mainMenu.items.compactMap(\.submenu).first { $0.title == "File" }!
 				let editMenu = mainMenu.items.compactMap(\.submenu).first { $0.title == "Edit" }!
 
 				let cmdZItems = editMenu.items.filter {
@@ -755,10 +756,10 @@ enum WorkspaceUndoTests {
 
 				let undoWorkspaceItem = editMenu.items.first { ($0.representedObject as? BrowserCommand) == .undoWorkspace }!
 				let redoWorkspaceItem = editMenu.items.first { ($0.representedObject as? BrowserCommand) == .redoWorkspace }!
-				let reopenClosedItem = editMenu.items.first { ($0.representedObject as? BrowserCommand) == .reopenClosedTab }!
+				let reopenClosedItem = fileMenu.items.first { ($0.representedObject as? BrowserCommand) == .reopenClosedTab }!
 
-				precondition(!coordinator.validateMenuItem(undoWorkspaceItem) && undoWorkspaceItem.title == "Undo Workspace Action")
-				precondition(!coordinator.validateMenuItem(redoWorkspaceItem) && redoWorkspaceItem.title == "Redo Workspace Action")
+				precondition(!coordinator.validateMenuItem(undoWorkspaceItem) && undoWorkspaceItem.title == "Undo")
+				precondition(!coordinator.validateMenuItem(redoWorkspaceItem) && redoWorkspaceItem.title == "Redo")
 				precondition(!coordinator.validateMenuItem(reopenClosedItem))
 
 				coordinator.closeItem(tabA.id)

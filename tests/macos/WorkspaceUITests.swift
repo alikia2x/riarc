@@ -353,22 +353,33 @@ enum WorkspaceUITests {
 					}
 					return nil
 				}
+				func findMenuItem(command: BrowserCommand, in menu: NSMenu = mainMenu) -> NSMenuItem? {
+					for item in menu.items {
+						if (item.representedObject as? BrowserCommand) == command, !item.isAlternate {
+							return item
+						}
+						if let sub = item.submenu, let found = findMenuItem(command: command, in: sub) {
+							return found
+						}
+					}
+					return nil
+				}
 
 				for source in ImportSource.allCases {
 					let item = findMenuItem(title: source.displayName)!
 					precondition(coordinator.validateMenuItem(item))
 				}
-				precondition(findMenuItem(title: BrowserCommand.resetPinnedTab.title) != nil)
-				precondition(findMenuItem(title: BrowserCommand.togglePinActiveTab.title) != nil)
-				let newFolderItem = findMenuItem(title: BrowserCommand.newFolder.title)!
+				precondition(findMenuItem(command: .resetPinnedTab) != nil)
+				precondition(findMenuItem(command: .togglePinActiveTab) != nil)
+				let newFolderItem = findMenuItem(command: .newFolder)!
 				precondition(newFolderItem.keyEquivalent.isEmpty && newFolderItem.keyEquivalentModifierMask.isEmpty)
-				let muteTabItem = findMenuItem(title: BrowserCommand.toggleMuteTab.title)!
+				let muteTabItem = findMenuItem(command: .toggleMuteTab)!
 				precondition(muteTabItem.keyEquivalent.isEmpty && muteTabItem.keyEquivalentModifierMask.isEmpty)
-				precondition(findMenuItem(title: BrowserCommand.newSpace.title) != nil)
+				precondition(findMenuItem(command: .newSpace) != nil)
 				precondition(findMenuItem(title: "New Window") == nil, "unsupported New Window stub must not appear in File menu")
-				let clearTodayItem = findMenuItem(title: BrowserCommand.clearTodayTabs.title)!
+				let clearTodayItem = findMenuItem(command: .clearTodayTabs)!
 				precondition(!coordinator.validateMenuItem(clearTodayItem))
-				let showDownloadsItem = findMenuItem(title: BrowserCommand.showDownloads.title)!
+				let showDownloadsItem = findMenuItem(command: .showDownloads)!
 				precondition(coordinator.validateMenuItem(showDownloadsItem))
 
 				let initialDownloadsToken = coordinator.sidebarView.model.snapshot.downloadsPresentationToken
@@ -413,7 +424,7 @@ enum WorkspaceUITests {
 
 				UIMockSDK.emitNavigation(RI_NAVIGATION_FINISHED, profile: pHandle, tab: tabHandle, url: "https://anchor.example/other")
 				precondition(coordinator.activeItem?.isAwayFromAnchor == true)
-				precondition(coordinator.validateMenuItem(findMenuItem(title: BrowserCommand.resetPinnedTab.title)!))
+				precondition(coordinator.validateMenuItem(findMenuItem(command: .resetPinnedTab)!))
 				coordinator.perform(.resetPinnedTab)
 				precondition(coordinator.activeItem?.isAwayFromAnchor == false)
 
@@ -439,8 +450,10 @@ enum WorkspaceUITests {
 				precondition(coordinator.activeItem?.id == orderedTabs[7].id, "Cmd+8 must select 8th displayed tab")
 				coordinator.perform(.selectTab(9))
 				precondition(coordinator.activeItem?.id == orderedTabs.last?.id, "Cmd+9 must select the last tab when count > 9")
-				let selectTab8MenuItem = findMenuItem(title: BrowserCommand.selectTab(8).title)!
-				let selectTab9MenuItem = findMenuItem(title: BrowserCommand.selectTab(9).title)!
+				let selectTab8MenuItem = NSMenuItem(title: BrowserCommand.selectTab(8).title, action: nil, keyEquivalent: "")
+				selectTab8MenuItem.representedObject = BrowserCommand.selectTab(8)
+				let selectTab9MenuItem = NSMenuItem(title: BrowserCommand.selectTab(9).title, action: nil, keyEquivalent: "")
+				selectTab9MenuItem.representedObject = BrowserCommand.selectTab(9)
 				precondition(coordinator.validateMenuItem(selectTab8MenuItem))
 				precondition(coordinator.validateMenuItem(selectTab9MenuItem))
 
@@ -477,7 +490,8 @@ enum WorkspaceUITests {
 					try coordinator.deleteSpace(spaceID)
 				}
 				precondition(coordinator.snapshot.spaces.isEmpty)
-				let space1MenuItem = findMenuItem(title: BrowserCommand.selectSpace(1).title)!
+				let space1MenuItem = NSMenuItem(title: BrowserCommand.selectSpace(1).title, action: nil, keyEquivalent: "")
+				space1MenuItem.representedObject = BrowserCommand.selectSpace(1)
 				precondition(!coordinator.validateMenuItem(space1MenuItem),
 				             "selectSpace(1) must be disabled when workspace has no spaces")
 				coordinator.perform(.selectSpace(1))
@@ -628,7 +642,8 @@ enum WorkspaceUITests {
 					}
 					return nil
 				}
-				let selectTab5MenuItem = findMenuItem(title: BrowserCommand.selectTab(5).title)!
+				let selectTab5MenuItem = NSMenuItem(title: BrowserCommand.selectTab(5).title, action: nil, keyEquivalent: "")
+				selectTab5MenuItem.representedObject = BrowserCommand.selectTab(5)
 				precondition(!coordinator.validateMenuItem(selectTab5MenuItem),
 				             "Cmd+5 must be disabled when only 4 visible tabs exist")
 				precondition(!window.performKeyEquivalent(with: makeEvent("5", .command, 23)),

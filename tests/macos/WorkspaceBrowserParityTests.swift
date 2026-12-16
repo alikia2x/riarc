@@ -634,7 +634,9 @@ enum WorkspaceBrowserParityTests {
 			MainMenuController.install(with: coordinator)
 			let toggleDevToolsItem = NSApp.mainMenu!.items
 				.compactMap(\.submenu)
-				.flatMap(\.items)
+				.flatMap { menu -> [NSMenuItem] in
+					menu.items + menu.items.compactMap(\.submenu).flatMap(\.items)
+				}
 				.first { ($0.representedObject as? BrowserCommand) == .toggleDevTools }!
 
 			coordinator.executeContextMenuAction(
@@ -1077,7 +1079,9 @@ enum WorkspaceBrowserParityTests {
 			MainMenuController.install(with: coordinator)
 			let findMenuItem = NSApp.mainMenu!.items
 				.compactMap(\.submenu)
-				.flatMap(\.items)
+				.flatMap { menu -> [NSMenuItem] in
+					menu.items + menu.items.compactMap(\.submenu).flatMap(\.items)
+				}
 				.first { ($0.representedObject as? BrowserCommand) == .find }!
 
 			coordinator.activateItem(tabA.id)

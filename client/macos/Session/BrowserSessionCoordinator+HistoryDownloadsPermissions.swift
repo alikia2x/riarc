@@ -576,13 +576,73 @@ extension BrowserSessionCoordinator {
 		reloadItem(activeID, ignoreCache: true)
 	}
 
+	func canClearCookiesAndRefreshActiveTab() -> Bool {
+		guard state.activeAttachedHandle != nil,
+		      hasGranularSiteClearingAPI,
+		      let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
+		      state.isProfileReady(profileID),
+		      let locationURL = state.activeItem?.effectiveURL,
+		      URLCleaner.normalizedOrigin(for: locationURL) != nil else {
+			return false
+		}
+		return true
+	}
+
+	func clearCookiesAndRefreshActiveTab() {
+		guard let activeID = state.activeItem?.id,
+		      let locationURL = state.activeItem?.effectiveURL,
+		      let origin = URLCleaner.normalizedOrigin(for: locationURL),
+		      let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
+		      hasGranularSiteClearingAPI,
+		      state.isProfileReady(profileID),
+		      let profileHandle = state.profileHandles[profileID] else {
+			return
+		}
+		let status = origin.withCString { cOrigin in
+			api.pointee.profile_clear_site_cookies?(profileHandle, cOrigin) ?? RI_UNSUPPORTED
+		}
+		report(status, operation: "clear Chromium site cookies before reload")
+		if status == RI_OK {
+			layout.showToast("Cleared Site Cookies")
+		}
+		reloadItem(activeID, ignoreCache: false)
+	}
+
+	func viewableSourceURLForActiveTab() -> String? {
+		guard let raw = state.activeItem?.effectiveURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+		      !raw.isEmpty,
+		      !raw.lowercased().hasPrefix("view-source:"),
+		      let url = URL(string: raw),
+		      let scheme = url.scheme?.lowercased(),
+		      scheme == "http" || scheme == "https" || scheme == "file" else {
+			return nil
+		}
+		return "view-source:\(raw)"
+	}
+
+	func openViewSourceForActiveTab() {
+		guard let sourceURL = viewableSourceURLForActiveTab(),
+		      let activeSpace = state.activeSpace else {
+			return
+		}
+		openInternalSettingsURL(sourceURL, inProfileID: activeSpace.profileID)
+	}
+
 	func cachedFavicon(forURL url: String) -> NSImage? {
 		state.activeFaviconStore?.image(forPageURL: url, allowOriginFallback: true)
 	}
 
 	func updateMainMenuValidation() {
 		state.isActiveTabDevToolsOpen = isActiveTabDevToolsOpen
-		NSApp?.mainMenu?.items.compactMap(\.submenu).forEach { $0.update() }
+		func updateRecursively(_ menu: NSMenu) {
+			menu.update()
+			for item in menu.items {
+				if let sub = item.submenu {
+					updateRecursively(sub)
+				}
+			}
+		}
+		NSApp?.mainMenu?.items.compactMap(\.submenu).forEach(updateRecursively)
 	}
 
 	// MARK: - Site Controls, Permissions & History
@@ -638,6 +698,33 @@ extension BrowserSessionCoordinator {
 		try? reloadSnapshot(refreshing: .all)
 		state.libraryPresentationToken &+= 1
 		refresh()
+	}
+
+	func openLibraryTab(_ tab: SidebarLibraryTab) {
+		if !layout.presentation.visible {
+			var p = layout.presentation
+			p.pinned = true
+			layout.apply(p)
+		}
+		if isAnyOmnibarOpen {
+			commandBarDismiss()
+		}
+		switch tab {
+		case .downloads:
+			flushPendingDownloadUpdates(performRefresh: false)
+			try? reloadSnapshot(refreshing: [.downloads])
+		case .history:
+			try? reloadSnapshot(refreshing: [.history])
+		case .archives:
+			try? reloadSnapshot(refreshing: [.archives])
+		case .spaces, .media:
+			try? reloadSnapshot(refreshing: .all)
+		}
+		layout.sidebar.model.openLibrary(tab: tab)
+		refresh()
+		if tab == .history {
+			historyViewModel.reload()
+		}
 	}
 
 	private static let managedPermissionTypes: [ri_permission_type] = [

@@ -487,12 +487,19 @@ enum SDKBridgeV2Tests {
 			coordinator.sidebarView.model.toggleDeveloperMode()
 			precondition(coordinator.sidebarView.model.snapshot.isDeveloperModeEnabled)
 
-			// 2. View menu includes the three new commands.
-			let viewMenu = coordinator.mainMenuController!.mainMenu.items.compactMap(\.submenu).first { $0.title == "View" }!
-			let viewCommands = viewMenu.items.compactMap { $0.representedObject as? BrowserCommand }
-			precondition(viewCommands.contains(.toggleConsole))
-			precondition(viewCommands.contains(.inspectElement))
-			precondition(viewCommands.contains(.capturePortion))
+			// 2. File and View > Developer menus include the capture and DevTools commands.
+			let mainMenu = coordinator.mainMenuController!.mainMenu
+			let fileMenu = mainMenu.items.compactMap(\.submenu).first { $0.title == "File" }!
+			let viewMenu = mainMenu.items.compactMap(\.submenu).first { $0.title == "View" }!
+			let developerMenu = viewMenu.items.first { $0.title == "Developer" }!.submenu!
+			let developerCommands = developerMenu.items.compactMap { $0.representedObject as? BrowserCommand }
+			let fileCommands = fileMenu.items.compactMap { $0.representedObject as? BrowserCommand }
+			precondition(developerCommands.contains(.toggleConsole))
+			precondition(developerCommands.contains(.inspectElement))
+			precondition(developerCommands.contains(.showNetworkInspector))
+			precondition(developerCommands.contains(.viewSource))
+			precondition(fileCommands.contains(.capturePortion))
+			precondition(fileCommands.contains(.capturePortrait))
 
 			// 3. Pluggable downstream hooks intercept cleanly without redeclaring coordinator methods.
 			var toggleHookCalled = false

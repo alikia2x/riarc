@@ -159,7 +159,7 @@ final class ArcWindow: NSWindow {
 			return super.performKeyEquivalent(with: event)
 		}
 		if let command = preferences.resolvedCommand(for: event) {
-			if (command == .undoWorkspace || command == .redoWorkspace),
+			if (command == .undoWorkspace || command == .redoWorkspace || command == .toggleDeveloperMode),
 			   let text = firstResponder as? NSText, text.isEditable {
 				return super.performKeyEquivalent(with: event)
 			}

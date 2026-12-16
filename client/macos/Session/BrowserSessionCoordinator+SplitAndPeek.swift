@@ -909,6 +909,56 @@ extension BrowserSessionCoordinator {
 		toggleSplitOrientation(groupID: group.id)
 	}
 
+	func closeActiveSplitPane() {
+		guard state.activeSplitGroup != nil, let activeID = state.activeItem?.id else {
+			return
+		}
+		closeItem(activeID)
+	}
+
+	func isCurrentSplitExpanded() -> Bool {
+		guard let group = state.activeSplitGroup,
+		      let activeID = state.activeItem?.id else {
+			return false
+		}
+		let members = state.splitMembers(for: group.id)
+		guard members.count >= 2,
+		      let activeIndex = members.firstIndex(where: { $0.id == activeID }) else {
+			return false
+		}
+		let normalized = SplitGroupRecord.normalizedRatios(group.ratios, count: members.count)
+		let expandedShare = Self.expandedSplitRatio(paneCount: members.count)
+		return normalized[activeIndex] >= expandedShare - 0.02
+	}
+
+	func expandOrRestoreCurrentSplit() {
+		guard let group = state.activeSplitGroup,
+		      let activeID = state.activeItem?.id else {
+			return
+		}
+		let members = state.splitMembers(for: group.id)
+		let count = members.count
+		guard count >= 2,
+		      let activeIndex = members.firstIndex(where: { $0.id == activeID }) else {
+			return
+		}
+		if isCurrentSplitExpanded() {
+			updateSplitRatios(groupID: group.id, ratios: SplitGroupRecord.equalRatios(count: count))
+			return
+		}
+		let expandedShare = Self.expandedSplitRatio(paneCount: count)
+		let otherShare = (1.0 - expandedShare) / Double(count - 1)
+		let targetRatios = (0..<count).map { index in
+			index == activeIndex ? expandedShare : otherShare
+		}
+		updateSplitRatios(groupID: group.id, ratios: targetRatios)
+	}
+
+	private static func expandedSplitRatio(paneCount: Int) -> Double {
+		let maxAllowed = 1.0 - Double(max(1, paneCount - 1)) * SplitGroupRecord.minPaneRatio
+		return min(0.75, maxAllowed)
+	}
+
 	@discardableResult
 	func reorderSplitPane(groupID: UUID, itemID: UUID, toIndex: Int) -> Bool {
 		guard let previousGroup = state.splitGroup(for: groupID) else { return false }

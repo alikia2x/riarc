@@ -1813,19 +1813,37 @@ struct LayoutTests {
 			let mainMenu = NSApp.mainMenu!
 			let menuTitles = mainMenu.items.compactMap { $0.submenu?.title }
 			precondition(
-				menuTitles.contains("RiArc")
-					&& menuTitles.contains("File")
-					&& menuTitles.contains("Edit")
-					&& menuTitles.contains("View")
-					&& menuTitles.contains("Spaces")
-					&& menuTitles.contains("Tabs")
-					&& menuTitles.contains("Archive")
-					&& menuTitles.contains("Window")
-					&& menuTitles.contains("Help")
+				menuTitles == ["RiArc", "File", "Edit", "View", "Spaces", "Tabs", "Archive", "Extensions", "Window", "Help"]
 			)
 
+			func findCommandItem(_ command: BrowserCommand, in menu: NSMenu) -> NSMenuItem? {
+				for item in menu.items {
+					if (item.representedObject as? BrowserCommand) == command, !item.isAlternate {
+						return item
+					}
+					if let sub = item.submenu, let found = findCommandItem(command, in: sub) {
+						return found
+					}
+				}
+				return nil
+			}
 			let menuItem: (BrowserCommand) -> NSMenuItem = { command in
-				mainMenu.items.compactMap(\.submenu).flatMap(\.items).first { $0.title == command.title }!
+				if let found = findCommandItem(command, in: mainMenu) {
+					return found
+				}
+				// Include alternate items (e.g., View -> Force Refresh the Page).
+				func findIncludingAlternates(_ target: BrowserCommand, in menu: NSMenu) -> NSMenuItem? {
+					for item in menu.items {
+						if (item.representedObject as? BrowserCommand) == target {
+							return item
+						}
+						if let sub = item.submenu, let found = findIncludingAlternates(target, in: sub) {
+							return found
+						}
+					}
+					return nil
+				}
+				return findIncludingAlternates(command, in: mainMenu)!
 			}
 			let validate: (BrowserCommand) -> Bool = { session.validateMenuItem(menuItem($0)) }
 

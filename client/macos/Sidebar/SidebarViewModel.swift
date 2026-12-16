@@ -644,6 +644,9 @@ final class SidebarViewModel: ObservableObject {
 	@Published var isCreatingSpace = false
 	@Published var previewedTheme: SpaceTheme?
 	@Published var popoverDismissToken: Int = 0
+	@Published private(set) var editThemeRequestToken: Int = 0
+	@Published private(set) var renameSpaceRequestToken: Int = 0
+	@Published private(set) var revealActiveTabRequestToken: Int = 0
 	@Published var pendingRenameItemID: UUID?
 	@Published private(set) var isFavoritesZoneRevealed = false
 	@Published private(set) var hoveredFolderPreview: FolderHoverPreviewAnchor?
@@ -2219,6 +2222,36 @@ final class SidebarViewModel: ObservableObject {
 			isSiteControlsPresented = false
 		}
 		popoverDismissToken &+= 1
+	}
+
+	func requestEditActiveSpaceTheme() {
+		guard snapshot.activeSpace != nil else { return }
+		dismissFolderPreview()
+		dismissLibraryHoverStack()
+		if isLibraryPresented {
+			isLibraryPresented = false
+		}
+		editThemeRequestToken &+= 1
+	}
+
+	func requestRenameActiveSpace() {
+		guard snapshot.activeSpace != nil else { return }
+		dismissFolderPreview()
+		dismissLibraryHoverStack()
+		if isLibraryPresented {
+			isLibraryPresented = false
+		}
+		renameSpaceRequestToken &+= 1
+	}
+
+	func requestRevealActiveTab() {
+		guard snapshot.activeItemID != nil else { return }
+		dismissFolderPreview()
+		dismissLibraryHoverStack()
+		if isLibraryPresented {
+			isLibraryPresented = false
+		}
+		revealActiveTabRequestToken &+= 1
 	}
 
 	static func finderItemProvider(for record: DownloadRecord) -> NSItemProvider? {
