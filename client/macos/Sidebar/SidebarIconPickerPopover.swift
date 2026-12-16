@@ -110,6 +110,9 @@ struct SidebarSymbolEntry: Identifiable, Hashable {
 enum SidebarIconPickerCatalog {
 	static func isValidSystemSymbol(_ name: String) -> Bool {
 		guard !name.isEmpty else { return false }
+		if ArcCustomSpaceIcon(rawValue: name) != nil {
+			return true
+		}
 		return NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil
 	}
 
@@ -892,7 +895,7 @@ enum SidebarIconPickerCatalog {
 			pairs.map { SidebarSymbolEntry(name: $0.0, keywords: $0.1, category: category) }
 		}
 		return make(.featured, [
-			// Row 1 - Arc signature icon set
+			// Row 1 - Exact 8x7 original macOS Arc solid Space icon set
 			("star.fill", "star favorite featured"),
 			("bookmark.fill", "bookmark save read later"),
 			("heart.fill", "heart love favorite personal"),
@@ -903,13 +906,13 @@ enum SidebarIconPickerCatalog {
 			("bell.fill", "bell notify alert"),
 			// Row 2
 			("lightbulb.fill", "idea lightbulb insight creative"),
-			("chart.pie.fill", "pie chart analytics stats"),
+			("arc.shapes", "shapes geometry design creative triangle circle"),
 			("square.grid.2x2.fill", "grid apps dashboard workspace"),
 			("circle.grid.3x3.fill", "dots grid keypad apps"),
-			("square.3.layers.3d.down.right", "layers stack design"),
-			("cylinder.split.1x2.fill", "database storage sql server"),
-			("tray.full.fill", "inbox tray mail"),
-			("square.on.square", "copy tabs stack duplicate"),
+			("square.stack.3d.up.fill", "layers stack design"),
+			("arc.database", "database storage sql server coins"),
+			("square.stack.fill", "stack inbox cards collection"),
+			("square.filled.on.square", "copy tabs stack overlap duplicate"),
 			// Row 3
 			("folder.fill", "folder directory files"),
 			("tray.fill", "tray inbox box"),
@@ -918,7 +921,7 @@ enum SidebarIconPickerCatalog {
 			("checkmark.square.fill", "checkbox todo task done"),
 			("doc.fill", "document file page note"),
 			("book.fill", "book read library study"),
-			("message.fill", "message chat bubble sms"),
+			("ellipsis.bubble.fill", "message chat bubble sms"),
 			// Row 4
 			("person.2.fill", "people team group social"),
 			("terminal.fill", "terminal code shell cli dev"),
@@ -929,33 +932,40 @@ enum SidebarIconPickerCatalog {
 			("moon.fill", "moon night dark sleep"),
 			("sun.max.fill", "sun day light bright"),
 			// Row 5
-			("globe", "globe web internet world"),
+			("arc.planet", "planet saturn space explore universe"),
 			("leaf.fill", "leaf nature eco plant"),
 			("cloud.fill", "cloud sync weather sky"),
 			("pawprint.fill", "paw pet animal dog cat"),
-			("bag.fill", "bag shop store shopping"),
+			("basket.fill", "basket bag shop store shopping"),
 			("gift.fill", "gift present reward"),
 			("bed.double.fill", "bed sleep home rest"),
 			("fork.knife", "food dining restaurant eat"),
 			// Row 6
 			("dumbbell.fill", "gym fitness workout health"),
 			("airplane", "airplane travel flight trip"),
-			("music.note", "music song audio melody"),
+			("arc.music", "music song audio melody notes fun"),
 			("paintpalette.fill", "art design paint color creative"),
 			("video.fill", "video camera movie call"),
 			("bandage.fill", "health medical bandage"),
-			("chevron.left.forwardslash.chevron.right", "code html programming dev"),
+			("arc.code", "code html programming brackets dev"),
 			("baseball.fill", "baseball sports ball"),
 			// Row 7
 			("cloud", "cloud outline sky"),
 			("map.fill", "map location travel guide"),
-			("flame.fill", "flame fire hot trending"),
-			("car.fill", "car drive auto vehicle"),
+			("arc.campfire", "campfire fire outdoor camp flame"),
+			("arc.pizza", "pizza food slice lunch"),
+			("arc.skull", "skull pirate spooky game"),
+			("scroll.fill", "scroll receipt notes document"),
 			("hand.thumbsup.fill", "thumbs up like approve"),
-			("tram.fill", "train transit subway commute"),
-			("sparkles", "sparkles magic ai default"),
-			("briefcase.fill", "briefcase work job business")
+			("tram.fill", "train transit subway commute")
 		]) + make(.productivity, [
+			("sparkles", "sparkles magic ai default"),
+			("briefcase.fill", "briefcase work job business"),
+			("globe", "globe web internet world"),
+			("bag.fill", "bag shop store shopping"),
+			("flame.fill", "flame fire hot trending"),
+			("music.note", "music single note audio"),
+			("chevron.left.forwardslash.chevron.right", "code slash html programming"),
 			("archivebox.fill", "archive storage box"),
 			("tray.2.fill", "trays inbox organize"),
 			("folder.badge.plus", "new folder"),
@@ -1259,7 +1269,7 @@ struct SidebarIconPickerPopover: View {
 			resolvedInitial = initialTab
 		} else {
 			let current = selectedIcon.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
-			if !current.isEmpty && SidebarIconPickerCatalog.isValidSystemSymbol(current) {
+			if current.isEmpty || SidebarIconPickerCatalog.isValidSystemSymbol(current) {
 				resolvedInitial = .icon
 			} else {
 				resolvedInitial = .emoji
@@ -1313,7 +1323,7 @@ struct SidebarIconPickerPopover: View {
 					.padding(.vertical, 8)
 			}
 		}
-		.frame(width: 286)
+		.frame(width: 294)
 	}
 
 	private var headerBar: some View {
@@ -1532,7 +1542,7 @@ struct SidebarIconPickerPopover: View {
 												.padding(.horizontal, 4)
 												.padding(.top, 4)
 										}
-										LazyVGrid(columns: symbolColumns, spacing: 3) {
+										LazyVGrid(columns: symbolColumns, spacing: 2) {
 											ForEach(entries) { entry in
 												SymbolGridCell(
 													symbolName: entry.name,
@@ -1554,7 +1564,7 @@ struct SidebarIconPickerPopover: View {
 					} else if filteredSymbols.isEmpty {
 						emptySearchState(message: "No matching icons")
 					} else {
-						LazyVGrid(columns: symbolColumns, spacing: 3) {
+						LazyVGrid(columns: symbolColumns, spacing: 2) {
 							ForEach(filteredSymbols) { entry in
 								SymbolGridCell(
 									symbolName: entry.name,
@@ -1570,7 +1580,7 @@ struct SidebarIconPickerPopover: View {
 						.padding(.vertical, 4)
 					}
 				}
-				.frame(height: 220)
+				.frame(height: 242)
 
 				if trimmedQuery.isEmpty {
 					Divider()
@@ -1717,31 +1727,43 @@ private struct SymbolGridCell: View {
 	let action: () -> Void
 	@State private var hovered = false
 
+	private var accessibilityTitle: String {
+		if let custom = ArcCustomSpaceIcon(rawValue: symbolName) {
+			return custom.accessibilityTitle
+		}
+		return symbolName.replacingOccurrences(of: ".", with: " ")
+	}
+
 	var body: some View {
 		Button(action: action) {
-			Image(systemName: symbolName)
-				.font(.system(size: 15, weight: .medium))
-				.foregroundColor(isSelected ? Color.accentColor : Color.primary.opacity(0.90))
-				.frame(width: 30, height: 30)
-				.background(
-					RoundedRectangle(cornerRadius: 7, style: .continuous)
-						.fill(cellFill)
-				)
-				.contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+			SidebarSpaceIconView(
+				iconName: symbolName,
+				size: 16,
+				weight: .semibold,
+				color: isDarkSurface
+					? Color.white.opacity(isSelected || hovered ? 0.98 : 0.92)
+					: Color.black.opacity(isSelected || hovered ? 0.90 : 0.78)
+			)
+			.frame(width: 32, height: 32)
+			.background(
+				RoundedRectangle(cornerRadius: 7, style: .continuous)
+					.fill(cellFill)
+			)
+			.contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
 		}
 		.buttonStyle(.plain)
 		.focusable(false)
 		.onHover { hovered = $0 }
-		.help(symbolName)
-		.accessibilityLabel(Text(symbolName.replacingOccurrences(of: ".", with: " ")))
+		.help(accessibilityTitle)
+		.accessibilityLabel(Text(accessibilityTitle))
 	}
 
 	private var cellFill: Color {
 		if isSelected {
-			return Color.accentColor.opacity(0.22)
+			return isDarkSurface ? Color.white.opacity(0.24) : Color.black.opacity(0.14)
 		}
 		if hovered {
-			return Color.primary.opacity(isDarkSurface ? 0.14 : 0.08)
+			return isDarkSurface ? Color.white.opacity(0.14) : Color.black.opacity(0.08)
 		}
 		return .clear
 	}

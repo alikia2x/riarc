@@ -321,12 +321,12 @@ private struct SidebarSpaceButton: View {
 				if hasCustomIcon {
 					SidebarSpaceIconView(
 						iconName: space.iconName,
-						size: 12,
-						weight: activeHighlighted ? .semibold : .regular,
+						size: 13,
+						weight: activeHighlighted ? .bold : .semibold,
 						color: Color(nsColor: customIconNSColor)
 					)
 					.saturation(SidebarSpaceSwitcherView.inactiveSpaceIconSaturation(isActive: activeHighlighted))
-					.opacity(activeHighlighted ? 1.0 : ((hovered || isDragDropHovered) ? 0.78 : 0.48))
+					.opacity(activeHighlighted ? 1.0 : ((hovered || isDragDropHovered) ? 0.80 : 0.50))
 				} else {
 					Circle()
 						.fill(

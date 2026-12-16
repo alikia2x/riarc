@@ -474,8 +474,11 @@ enum SidebarSpaceMenuIconImage {
 	static func image(for space: SidebarSpaceItem) -> NSImage {
 		let trimmed = space.iconName.trimmingCharacters(in: .whitespacesAndNewlines)
 		if !trimmed.isEmpty {
+			if let custom = ArcCustomSpaceIcon(rawValue: trimmed) {
+				return custom.renderTemplateNSImage(pointSize: 14)
+			}
 			if let symbol = NSImage(systemSymbolName: trimmed, accessibilityDescription: space.name) {
-				let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+				let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
 				let configured = symbol.withSymbolConfiguration(config) ?? symbol
 				configured.isTemplate = true
 				return configured

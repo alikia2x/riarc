@@ -1,19 +1,224 @@
 import AppKit
 import SwiftUI
 
+enum ArcCustomSpaceIcon: String, CaseIterable, Equatable, Sendable {
+	case planet = "arc.planet"
+	case shapes = "arc.shapes"
+	case database = "arc.database"
+	case music = "arc.music"
+	case code = "arc.code"
+	case campfire = "arc.campfire"
+	case pizza = "arc.pizza"
+	case skull = "arc.skull"
+
+	var accessibilityTitle: String {
+		switch self {
+		case .planet: return "Planet"
+		case .shapes: return "Shapes"
+		case .database: return "Database"
+		case .music: return "Music"
+		case .code: return "Code"
+		case .campfire: return "Campfire"
+		case .pizza: return "Pizza"
+		case .skull: return "Skull"
+		}
+	}
+
+	func draw(in ctx: CGContext, rect: CGRect, fillColor: CGColor) {
+		let s = min(rect.width, rect.height)
+		let ox = rect.midX - s * 0.5
+		let oy = rect.midY - s * 0.5
+		let p = { (x: CGFloat, y: CGFloat) -> CGPoint in
+			CGPoint(x: ox + x * s, y: oy + y * s)
+		}
+
+		ctx.saveGState()
+		ctx.setFillColor(fillColor)
+		ctx.setStrokeColor(fillColor)
+		ctx.setLineCap(.round)
+		ctx.setLineJoin(.round)
+
+		switch self {
+		case .planet:
+			// Solid central sphere
+			let sphere = CGRect(x: ox + s * 0.23, y: oy + s * 0.23, width: s * 0.54, height: s * 0.54)
+			ctx.fillEllipse(in: sphere)
+			// Tilted Saturn orbit ring
+			ctx.saveGState()
+			ctx.translateBy(x: rect.midX, y: rect.midY)
+			ctx.rotate(by: -0.52)
+			let ringRect = CGRect(x: -s * 0.46, y: -s * 0.145, width: s * 0.92, height: s * 0.29)
+			ctx.setLineWidth(max(1.2, s * 0.105))
+			ctx.strokeEllipse(in: ringRect)
+			ctx.restoreGState()
+
+		case .shapes:
+			// Back circle (bottom-right)
+			let circle = CGRect(x: ox + s * 0.42, y: oy + s * 0.40, width: s * 0.48, height: s * 0.48)
+			ctx.fillEllipse(in: circle)
+			// Front rounded triangle (top-left)
+			let tri = CGMutablePath()
+			tri.move(to: p(0.36, 0.12))
+			tri.addLine(to: p(0.64, 0.66))
+			tri.addLine(to: p(0.08, 0.66))
+			tri.closeSubpath()
+			ctx.addPath(tri)
+			ctx.fillPath()
+			ctx.addPath(tri)
+			ctx.setLineWidth(max(1.0, s * 0.08))
+			ctx.strokePath()
+
+		case .database:
+			// Three solid stacked cylinder discs
+			let topOval = CGRect(x: ox + s * 0.14, y: oy + s * 0.11, width: s * 0.72, height: s * 0.24)
+			ctx.fillEllipse(in: topOval)
+			for bandY in [CGFloat(0.39), CGFloat(0.64)] {
+				let band = CGMutablePath()
+				band.move(to: p(0.14, bandY))
+				band.addCurve(to: p(0.86, bandY), control1: p(0.32, bandY + 0.13), control2: p(0.68, bandY + 0.13))
+				band.addLine(to: p(0.86, bandY + 0.14))
+				band.addCurve(to: p(0.14, bandY + 0.14), control1: p(0.68, bandY + 0.27), control2: p(0.32, bandY + 0.27))
+				band.closeSubpath()
+				ctx.addPath(band)
+				ctx.fillPath()
+			}
+
+		case .music:
+			// Beamed double eighth notes
+			let beam = CGMutablePath()
+			beam.move(to: p(0.34, 0.18))
+			beam.addLine(to: p(0.84, 0.10))
+			beam.addLine(to: p(0.84, 0.26))
+			beam.addLine(to: p(0.34, 0.34))
+			beam.closeSubpath()
+			ctx.addPath(beam)
+			ctx.fillPath()
+
+			let stemWidth = max(1.3, s * 0.105)
+			ctx.fill(CGRect(x: ox + s * 0.34, y: oy + s * 0.24, width: stemWidth, height: s * 0.54))
+			ctx.fill(CGRect(x: ox + s * 0.84 - stemWidth, y: oy + s * 0.16, width: stemWidth, height: s * 0.52))
+
+			ctx.fillEllipse(in: CGRect(x: ox + s * 0.13, y: oy + s * 0.66, width: s * 0.31, height: s * 0.24))
+			ctx.fillEllipse(in: CGRect(x: ox + s * 0.54, y: oy + s * 0.58, width: s * 0.31, height: s * 0.24))
+
+		case .code:
+			// Bold clean angle brackets < >
+			ctx.setLineWidth(max(1.5, s * 0.125))
+			let left = CGMutablePath()
+			left.move(to: p(0.38, 0.24))
+			left.addLine(to: p(0.12, 0.50))
+			left.addLine(to: p(0.38, 0.76))
+			ctx.addPath(left)
+			ctx.strokePath()
+
+			let right = CGMutablePath()
+			right.move(to: p(0.62, 0.24))
+			right.addLine(to: p(0.88, 0.50))
+			right.addLine(to: p(0.62, 0.76))
+			ctx.addPath(right)
+			ctx.strokePath()
+
+		case .campfire:
+			// Solid flame body
+			let flame = CGMutablePath()
+			flame.move(to: p(0.50, 0.08))
+			flame.addCurve(to: p(0.76, 0.54), control1: p(0.67, 0.24), control2: p(0.80, 0.38))
+			flame.addCurve(to: p(0.50, 0.74), control1: p(0.73, 0.68), control2: p(0.62, 0.74))
+			flame.addCurve(to: p(0.24, 0.54), control1: p(0.38, 0.74), control2: p(0.27, 0.68))
+			flame.addCurve(to: p(0.50, 0.08), control1: p(0.20, 0.38), control2: p(0.33, 0.24))
+			flame.closeSubpath()
+			ctx.addPath(flame)
+			ctx.fillPath()
+			// Crossed firewood logs below
+			ctx.setLineWidth(max(1.4, s * 0.11))
+			ctx.move(to: p(0.18, 0.88))
+			ctx.addLine(to: p(0.82, 0.74))
+			ctx.strokePath()
+			ctx.move(to: p(0.18, 0.74))
+			ctx.addLine(to: p(0.82, 0.88))
+			ctx.strokePath()
+
+		case .pizza:
+			// Solid pizza slice with crust arc and pepperoni cutouts (even-odd fill)
+			let path = CGMutablePath()
+			path.move(to: p(0.50, 0.90))
+			path.addLine(to: p(0.14, 0.22))
+			path.addQuadCurve(to: p(0.86, 0.22), control: p(0.50, 0.08))
+			path.closeSubpath()
+			// Toppings punched out cleanly with even-odd rule
+			path.addEllipse(in: CGRect(x: ox + s * 0.34, y: oy + s * 0.34, width: s * 0.13, height: s * 0.13))
+			path.addEllipse(in: CGRect(x: ox + s * 0.54, y: oy + s * 0.38, width: s * 0.12, height: s * 0.12))
+			path.addEllipse(in: CGRect(x: ox + s * 0.44, y: oy + s * 0.56, width: s * 0.12, height: s * 0.12))
+			ctx.addPath(path)
+			ctx.fillPath(using: .evenOdd)
+
+		case .skull:
+			// Friendly solid rounded skull with eye sockets & jaw teeth (even-odd fill)
+			let path = CGMutablePath()
+			path.addRoundedRect(in: CGRect(x: ox + s * 0.14, y: oy + s * 0.12, width: s * 0.72, height: s * 0.58), cornerWidth: s * 0.30, cornerHeight: s * 0.28)
+			path.addRoundedRect(in: CGRect(x: ox + s * 0.27, y: oy + s * 0.62, width: s * 0.46, height: s * 0.24), cornerWidth: s * 0.08, cornerHeight: s * 0.08)
+			// Eye cutouts
+			path.addEllipse(in: CGRect(x: ox + s * 0.26, y: oy + s * 0.35, width: s * 0.18, height: s * 0.18))
+			path.addEllipse(in: CGRect(x: ox + s * 0.56, y: oy + s * 0.35, width: s * 0.18, height: s * 0.18))
+			// Teeth notches
+			path.addRect(CGRect(x: ox + s * 0.41, y: oy + s * 0.74, width: s * 0.055, height: s * 0.13))
+			path.addRect(CGRect(x: ox + s * 0.535, y: oy + s * 0.74, width: s * 0.055, height: s * 0.13))
+			ctx.addPath(path)
+			ctx.fillPath(using: .evenOdd)
+		}
+
+		ctx.restoreGState()
+	}
+
+	func renderTemplateNSImage(pointSize: CGFloat = 14) -> NSImage {
+		let size = NSSize(width: pointSize, height: pointSize)
+		let image = NSImage(size: size, flipped: true) { rect in
+			guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+			self.draw(in: ctx, rect: rect, fillColor: NSColor.black.cgColor)
+			return true
+		}
+		image.isTemplate = true
+		return image
+	}
+}
+
+struct ArcCustomSpaceIconView: View {
+	let icon: ArcCustomSpaceIcon
+	let size: CGFloat
+	let color: Color
+
+	var body: some View {
+		Canvas { context, canvasSize in
+			let nsColor = NSColor(color)
+			let resolved = BrowserAppearance.resolveSRGB(nsColor)
+			context.withCGContext { cgContext in
+				icon.draw(in: cgContext, rect: CGRect(origin: .zero, size: canvasSize), fillColor: resolved.cgColor)
+			}
+		}
+		.frame(width: size, height: size)
+	}
+}
+
 struct SidebarSpaceIconView: View {
 	let iconName: String
-	var size: CGFloat = 12.5
+	var size: CGFloat = 13
 	var weight: Font.Weight = .semibold
 	var color: Color = .primary
+
+	private var customIcon: ArcCustomSpaceIcon? {
+		ArcCustomSpaceIcon(rawValue: iconName)
+	}
 
 	private var isSystemSymbol: Bool {
 		NSImage(systemSymbolName: iconName, accessibilityDescription: nil) != nil
 	}
 
 	var body: some View {
-		if isSystemSymbol {
+		if let customIcon {
+			ArcCustomSpaceIconView(icon: customIcon, size: size + 1.5, color: color)
+		} else if isSystemSymbol {
 			Image(systemName: iconName)
+				.symbolRenderingMode(.monochrome)
 				.font(.system(size: size, weight: weight))
 				.foregroundColor(color)
 		} else {

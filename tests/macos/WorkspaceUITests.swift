@@ -2775,6 +2775,37 @@ enum WorkspaceUITests {
 		precondition(!doubleEmojiResults.contains(where: { $0.emoji == "😀😀" }),
 		             "two-emoji string must not be injected as a single custom emoji entry")
 
+		// 5b. Featured Arc Space icon grid (8x7 = 56 solid icons) & custom Arc vector icons.
+		let featuredIcons = SidebarIconPickerCatalog.symbols(in: .featured)
+		precondition(featuredIcons.count == 56,
+		             "featured Space icon grid must contain the full 8x7 (56) Arc solid icon set")
+		precondition(featuredIcons.first?.name == "star.fill" && featuredIcons.last?.name == "tram.fill",
+		             "featured Space icon grid must match original Arc ordering from star.fill to tram.fill")
+		for customIcon in ArcCustomSpaceIcon.allCases {
+			precondition(SidebarIconPickerCatalog.isValidSystemSymbol(customIcon.rawValue),
+			             "custom Arc Space icon \(customIcon.rawValue) must validate as a selectable icon symbol")
+			precondition(featuredIcons.contains(where: { $0.name == customIcon.rawValue }),
+			             "custom Arc Space icon \(customIcon.rawValue) must appear in the featured grid")
+			let rendered = customIcon.renderTemplateNSImage(pointSize: 14)
+			precondition(rendered.isTemplate && rendered.size == NSSize(width: 14, height: 14),
+			             "custom Arc Space icon must render a 14pt template NSImage for menus")
+		}
+		let planetResults = SidebarIconPickerCatalog.searchSymbols(query: "saturn")
+		precondition(planetResults.contains(where: { $0.name == ArcCustomSpaceIcon.planet.rawValue }),
+		             "searching 'saturn' must surface the custom Arc ringed planet icon")
+		let planetSpace = SidebarSpaceItem(
+			id: UUID(),
+			profileID: UUID(),
+			profileName: "Default",
+			name: "Explore",
+			iconName: ArcCustomSpaceIcon.planet.rawValue,
+			theme: .default,
+			isActive: true
+		)
+		let planetMenuImage = SidebarSpaceMenuIconImage.image(for: planetSpace)
+		precondition(planetMenuImage.isTemplate && planetMenuImage.size.width > 0,
+		             "SidebarSpaceMenuIconImage must render custom Arc icons as template images")
+
 		// 6. ThemeHarmony.addingStop preserves custom offsets when !isEven and seeds non-zero saturation on Gray presets.
 		let chromaticPrimary = ThemeColorPoint(hue: 0.20, saturation: 0.75, brightness: 0.88)
 		let customLink = ThemeHarmony.Link(hueOffset: 0.14, saturationOffset: -0.22, brightnessOffset: -0.05)

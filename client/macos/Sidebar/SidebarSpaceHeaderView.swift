@@ -128,7 +128,7 @@ struct SidebarSpaceHeaderView: View {
 							.foregroundColor(Color(nsColor: colors.spaceHeaderText))
 							.frame(width: 16, height: 16)
 					} else if !space.iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-						SidebarSpaceIconView(iconName: space.iconName, size: 13.5, weight: .bold, color: iconColor(for: space))
+						SidebarSpaceIconView(iconName: space.iconName, size: 13, weight: .semibold, color: iconColor(for: space))
 							.frame(width: 16, height: 16)
 					}
 
