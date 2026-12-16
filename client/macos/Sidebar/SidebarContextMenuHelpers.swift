@@ -228,10 +228,45 @@ struct SidebarFavoriteContextMenuContent: View {
 	}
 }
 
-struct ArcFolderIconView: View {
-	let isOpen: Bool
+struct ArcFolderIconView: View, Animatable {
+	var openProgress: CGFloat
 	let colors: BrowserColors
 	let tintColor: NSColor?
+
+	init(isOpen: Bool, colors: BrowserColors, tintColor: NSColor?) {
+		self.openProgress = isOpen ? 1.0 : 0.0
+		self.colors = colors
+		self.tintColor = tintColor
+	}
+
+	init(openProgress: CGFloat, colors: BrowserColors, tintColor: NSColor?) {
+		self.openProgress = min(1.0, max(0.0, openProgress))
+		self.colors = colors
+		self.tintColor = tintColor
+	}
+
+	var animatableData: CGFloat {
+		get { openProgress }
+		set { openProgress = newValue }
+	}
+
+	struct GeometryMetrics: Equatable {
+		let flapTopYFraction: CGFloat
+		let flapTopLeftXFraction: CGFloat
+		let flapTopRightXFraction: CGFloat
+		let backRightXFraction: CGFloat
+	}
+
+	static func geometryMetrics(for progress: CGFloat) -> GeometryMetrics {
+		let t = min(1.0, max(0.0, progress))
+		func lerp(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * t }
+		return GeometryMetrics(
+			flapTopYFraction: lerp(0.29, 0.40),
+			flapTopLeftXFraction: lerp(0.08, 0.19),
+			flapTopRightXFraction: lerp(0.92, 0.95),
+			backRightXFraction: lerp(0.92, 0.86)
+		)
+	}
 
 	private var strokeColor: Color {
 		if let tintColor {
@@ -261,82 +296,59 @@ struct ArcFolderIconView: View {
 	}
 
 	var body: some View {
+		let t = min(1.0, max(0.0, openProgress))
+		let metrics = Self.geometryMetrics(for: t)
 		Canvas { context, size in
 			let w = size.width
 			let h = size.height
-			if isOpen {
-				var backPath = Path()
-				let topY = h * 0.14
-				let tabRightX = w * 0.42
-				let shoulderY = h * 0.27
-				let bottomY = h * 0.86
-				backPath.move(to: CGPoint(x: w * 0.08, y: bottomY))
-				backPath.addLine(to: CGPoint(x: w * 0.08, y: topY + 1.5))
-				backPath.addQuadCurve(to: CGPoint(x: w * 0.08 + 1.5, y: topY), control: CGPoint(x: w * 0.08, y: topY))
-				backPath.addLine(to: CGPoint(x: tabRightX - 1.5, y: topY))
-				backPath.addQuadCurve(to: CGPoint(x: tabRightX + 0.5, y: topY + 1.0), control: CGPoint(x: tabRightX, y: topY))
-				backPath.addLine(to: CGPoint(x: w * 0.50, y: shoulderY))
-				backPath.addLine(to: CGPoint(x: w * 0.80, y: shoulderY))
-				backPath.addQuadCurve(to: CGPoint(x: w * 0.86, y: shoulderY + 1.8), control: CGPoint(x: w * 0.86, y: shoulderY))
-				backPath.addLine(to: CGPoint(x: w * 0.86, y: bottomY))
-				backPath.closeSubpath()
+			func lerp(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * t }
 
-				context.fill(backPath, with: .color(backTabFillColor))
-				context.stroke(backPath, with: .color(strokeColor), style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
+			let topY = h * 0.14
+			let shoulderY = h * lerp(0.29, 0.27)
+			let bottomY = h * 0.86
+			let backLeftX = w * 0.08
+			let backRightX = w * metrics.backRightXFraction
+			let tabRightX = w * lerp(0.41, 0.42)
+			let tabShoulderX = w * lerp(0.54, 0.50)
 
-				var flapPath = Path()
-				let flapTopY = h * 0.40
-				flapPath.move(to: CGPoint(x: w * 0.20, y: flapTopY))
-				flapPath.addLine(to: CGPoint(x: w * 0.92, y: flapTopY))
-				flapPath.addQuadCurve(to: CGPoint(x: w * 0.95, y: flapTopY + 2.0), control: CGPoint(x: w * 0.96, y: flapTopY))
-				flapPath.addLine(to: CGPoint(x: w * 0.86, y: bottomY - 1.5))
-				flapPath.addQuadCurve(to: CGPoint(x: w * 0.82, y: bottomY), control: CGPoint(x: w * 0.85, y: bottomY))
-				flapPath.addLine(to: CGPoint(x: w * 0.13, y: bottomY))
-				flapPath.addQuadCurve(to: CGPoint(x: w * 0.09, y: bottomY - 1.8), control: CGPoint(x: w * 0.08, y: bottomY))
-				flapPath.addLine(to: CGPoint(x: w * 0.17, y: flapTopY + 1.8))
-				flapPath.addQuadCurve(to: CGPoint(x: w * 0.20, y: flapTopY), control: CGPoint(x: w * 0.175, y: flapTopY))
-				flapPath.closeSubpath()
+			var backPath = Path()
+			backPath.move(to: CGPoint(x: backLeftX, y: bottomY - 1.6))
+			backPath.addLine(to: CGPoint(x: backLeftX, y: topY + 1.6))
+			backPath.addQuadCurve(to: CGPoint(x: backLeftX + 1.6, y: topY), control: CGPoint(x: backLeftX, y: topY))
+			backPath.addLine(to: CGPoint(x: tabRightX, y: topY))
+			backPath.addQuadCurve(to: CGPoint(x: tabRightX + 0.8, y: topY + 1.1), control: CGPoint(x: tabRightX + 0.5, y: topY))
+			backPath.addLine(to: CGPoint(x: tabShoulderX, y: shoulderY))
+			backPath.addLine(to: CGPoint(x: backRightX - 1.6, y: shoulderY))
+			backPath.addQuadCurve(to: CGPoint(x: backRightX, y: shoulderY + 1.6), control: CGPoint(x: backRightX, y: shoulderY))
+			backPath.addLine(to: CGPoint(x: backRightX, y: bottomY - 1.6))
+			backPath.addQuadCurve(to: CGPoint(x: backRightX - 1.6, y: bottomY), control: CGPoint(x: backRightX, y: bottomY))
+			backPath.addLine(to: CGPoint(x: backLeftX + 1.6, y: bottomY))
+			backPath.addQuadCurve(to: CGPoint(x: backLeftX, y: bottomY - 1.6), control: CGPoint(x: backLeftX, y: bottomY))
+			backPath.closeSubpath()
 
-				context.fill(flapPath, with: .color(paperFillColor))
-				context.stroke(flapPath, with: .color(strokeColor), style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
-			} else {
-				var tabPath = Path()
-				let topY = h * 0.14
-				let bodyTopY = h * 0.29
-				let bottomY = h * 0.86
-				let leftX = w * 0.08
-				let rightX = w * 0.92
-				tabPath.move(to: CGPoint(x: leftX, y: bodyTopY + 1))
-				tabPath.addLine(to: CGPoint(x: leftX, y: topY + 1.6))
-				tabPath.addQuadCurve(to: CGPoint(x: leftX + 1.6, y: topY), control: CGPoint(x: leftX, y: topY))
-				tabPath.addLine(to: CGPoint(x: w * 0.41, y: topY))
-				tabPath.addQuadCurve(to: CGPoint(x: w * 0.46, y: topY + 1.2), control: CGPoint(x: w * 0.44, y: topY))
-				tabPath.addLine(to: CGPoint(x: w * 0.54, y: bodyTopY))
-				tabPath.addLine(to: CGPoint(x: rightX - 1.8, y: bodyTopY))
-				tabPath.addQuadCurve(to: CGPoint(x: rightX, y: bodyTopY + 1.8), control: CGPoint(x: rightX, y: bodyTopY))
-				tabPath.addLine(to: CGPoint(x: rightX, y: bottomY - 1.8))
-				tabPath.addQuadCurve(to: CGPoint(x: rightX - 1.8, y: bottomY), control: CGPoint(x: rightX, y: bottomY))
-				tabPath.addLine(to: CGPoint(x: leftX + 1.8, y: bottomY))
-				tabPath.addQuadCurve(to: CGPoint(x: leftX, y: bottomY - 1.8), control: CGPoint(x: leftX, y: bottomY))
-				tabPath.closeSubpath()
+			context.fill(backPath, with: .color(backTabFillColor))
+			context.stroke(backPath, with: .color(strokeColor), style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
 
-				context.fill(tabPath, with: .color(backTabFillColor))
+			let flapTopY = h * metrics.flapTopYFraction
+			let flapTopLeftX = w * metrics.flapTopLeftXFraction
+			let flapTopRightX = w * metrics.flapTopRightXFraction
+			let flapBottomLeftX = w * lerp(0.08, 0.11)
+			let flapBottomRightX = w * lerp(0.92, 0.85)
 
-				let bodyRect = CGRect(
-					x: leftX,
-					y: bodyTopY + 0.5,
-					width: rightX - leftX,
-					height: bottomY - (bodyTopY + 0.5)
-				)
-				let bodyPath = Path(roundedRect: bodyRect, cornerRadius: 2.0)
-				context.fill(bodyPath, with: .color(paperFillColor))
-				context.stroke(tabPath, with: .color(strokeColor), style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
+			var flapPath = Path()
+			flapPath.move(to: CGPoint(x: flapTopLeftX + 1.6, y: flapTopY))
+			flapPath.addLine(to: CGPoint(x: flapTopRightX - 1.6, y: flapTopY))
+			flapPath.addQuadCurve(to: CGPoint(x: flapTopRightX, y: flapTopY + 1.8), control: CGPoint(x: flapTopRightX + 0.2 * t, y: flapTopY))
+			flapPath.addLine(to: CGPoint(x: flapBottomRightX, y: bottomY - 1.6))
+			flapPath.addQuadCurve(to: CGPoint(x: flapBottomRightX - 1.6, y: bottomY), control: CGPoint(x: flapBottomRightX, y: bottomY))
+			flapPath.addLine(to: CGPoint(x: flapBottomLeftX + 1.6, y: bottomY))
+			flapPath.addQuadCurve(to: CGPoint(x: flapBottomLeftX, y: bottomY - 1.6), control: CGPoint(x: flapBottomLeftX, y: bottomY))
+			flapPath.addLine(to: CGPoint(x: flapTopLeftX, y: flapTopY + 1.8))
+			flapPath.addQuadCurve(to: CGPoint(x: flapTopLeftX + 1.6, y: flapTopY), control: CGPoint(x: flapTopLeftX, y: flapTopY))
+			flapPath.closeSubpath()
 
-				var crease = Path()
-				crease.move(to: CGPoint(x: leftX + 0.5, y: bodyTopY + 0.5))
-				crease.addLine(to: CGPoint(x: rightX - 0.5, y: bodyTopY + 0.5))
-				context.stroke(crease, with: .color(strokeColor.opacity(0.65)), lineWidth: 0.9)
-			}
+			context.fill(flapPath, with: .color(paperFillColor))
+			context.stroke(flapPath, with: .color(strokeColor), style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
 		}
 		.frame(width: 17, height: 15)
 		.accessibilityHidden(true)

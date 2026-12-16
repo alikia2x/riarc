@@ -8,6 +8,73 @@ struct SidebarResolvedItemLayout: Equatable {
 	let depth: Int
 }
 
+struct ArcCollapsibleDrawerLayout: Layout, Animatable {
+	var progress: CGFloat
+
+	var animatableData: CGFloat {
+		get { progress }
+		set { progress = newValue }
+	}
+
+	static let springDuration: TimeInterval = 0.22
+
+	static func springAnimation() -> Animation {
+		if #available(macOS 14.0, *) {
+			return .spring(duration: springDuration, bounce: 0.0)
+		}
+		return .spring(response: springDuration, dampingFraction: 1.0)
+	}
+
+	static func resolvedHeight(naturalHeight: CGFloat, progress: CGFloat) -> CGFloat {
+		max(0, naturalHeight * min(1, max(0, progress)))
+	}
+
+	static func resolvedChildOriginY(boundsMaxY: CGFloat, naturalHeight: CGFloat) -> CGFloat {
+		boundsMaxY - naturalHeight
+	}
+
+	func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+		let clamped = min(1, max(0, progress))
+		guard let subview = subviews.first else {
+			return CGSize(width: proposal.width ?? 0, height: 0)
+		}
+		let measured = subview.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+		return CGSize(
+			width: proposal.width ?? measured.width,
+			height: Self.resolvedHeight(naturalHeight: measured.height, progress: clamped)
+		)
+	}
+
+	func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+		guard let subview = subviews.first else { return }
+		let measured = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+		let originY = Self.resolvedChildOriginY(boundsMaxY: bounds.maxY, naturalHeight: measured.height)
+		subview.place(
+			at: CGPoint(x: bounds.minX, y: originY),
+			anchor: .topLeading,
+			proposal: ProposedViewSize(width: bounds.width, height: measured.height)
+		)
+	}
+}
+
+struct ArcCollapsibleDrawer<Content: View>: View {
+	let isExpanded: Bool
+	let animated: Bool
+	@ViewBuilder let content: () -> Content
+
+	var body: some View {
+		ArcCollapsibleDrawerLayout(progress: isExpanded ? 1.0 : 0.0) {
+			VStack(spacing: 0) {
+				content()
+			}
+		}
+		.clipped()
+		.allowsHitTesting(isExpanded)
+		.accessibilityHidden(!isExpanded)
+		.animation(animated ? ArcCollapsibleDrawerLayout.springAnimation() : nil, value: isExpanded)
+	}
+}
+
 struct SidebarTabListView: View {
 	@ObservedObject var model: SidebarViewModel
 	@Environment(\.colorScheme) private var colorScheme
@@ -179,7 +246,7 @@ struct SidebarTabListView: View {
 						)
 						.animation(
 							allowsListAnimation ? Self.listSpringAnimation() : nil,
-							value: model.cachedVisibleNodeIDs
+							value: model.cachedStructuralNodeIDs
 						)
 				}
 				.coordinateSpace(name: "sidebar-tab-list-scroll")
@@ -191,10 +258,19 @@ struct SidebarTabListView: View {
 	@ViewBuilder
 	private func tabListContent(rowWidth: CGFloat, viewportHeight: CGFloat) -> some View {
 		VStack(spacing: 0) {
-			if !model.snapshot.isPinnedSectionCollapsed && (!model.snapshot.pinnedNodes.isEmpty || model.hasActiveDrag) {
-				ForEach(model.cachedPinnedListEntries) { entry in
-					SidebarListEntryView(entry: entry, model: model, rowWidth: rowWidth)
-						.transition(.opacity)
+			if !model.cachedPinnedListEntries.isEmpty || model.hasActiveDrag {
+				ArcCollapsibleDrawer(
+					isExpanded: !model.snapshot.isPinnedSectionCollapsed,
+					animated: allowsListAnimation
+				) {
+					ForEach(model.cachedPinnedListEntries) { entry in
+						SidebarListEntryView(
+							entry: entry,
+							model: model,
+							rowWidth: rowWidth,
+							allowsDrawerAnimation: allowsListAnimation
+						)
+					}
 				}
 			}
 
@@ -210,8 +286,12 @@ struct SidebarTabListView: View {
 			SidebarNewTabRowView(model: model, colors: colors)
 
 			ForEach(model.cachedTodayListEntries) { entry in
-				SidebarListEntryView(entry: entry, model: model, rowWidth: rowWidth)
-					.transition(.opacity)
+				SidebarListEntryView(
+					entry: entry,
+					model: model,
+					rowWidth: rowWidth,
+					allowsDrawerAnimation: allowsListAnimation
+				)
 			}
 
 			Color.clear
@@ -293,11 +373,17 @@ private struct SidebarListEntryView: View {
 	let entry: SidebarListEntry
 	@ObservedObject var model: SidebarViewModel
 	let rowWidth: CGFloat
+	let allowsDrawerAnimation: Bool
 
 	var body: some View {
 		switch entry {
 		case .single(let node):
-			SidebarTreeNodeView(node: node, model: model, rowWidth: rowWidth)
+			SidebarTreeNodeView(
+				node: node,
+				model: model,
+				rowWidth: rowWidth,
+				allowsDrawerAnimation: allowsDrawerAnimation
+			)
 		case .split(let groupID, let nodes):
 			SidebarSplitGroupRowView(groupID: groupID, nodes: nodes, model: model, rowWidth: rowWidth)
 		}
@@ -308,16 +394,26 @@ private struct SidebarTreeNodeView: View {
 	let node: SidebarTreeNode
 	@ObservedObject var model: SidebarViewModel
 	let rowWidth: CGFloat
+	let allowsDrawerAnimation: Bool
 
 	var body: some View {
 		if node.kind == .folder {
 			SidebarFolderRowView(node: node, model: model)
-			if !node.isCollapsed {
+			if !node.children.isEmpty {
 				let isAncestorDragged = model.isItemDragged(node.id)
-				ForEach(SidebarListEntry.group(node.children)) { childEntry in
-					SidebarListEntryView(entry: childEntry, model: model, rowWidth: rowWidth)
+				ArcCollapsibleDrawer(
+					isExpanded: !node.isCollapsed,
+					animated: allowsDrawerAnimation
+				) {
+					ForEach(SidebarListEntry.group(node.children)) { childEntry in
+						SidebarListEntryView(
+							entry: childEntry,
+							model: model,
+							rowWidth: rowWidth,
+							allowsDrawerAnimation: allowsDrawerAnimation
+						)
 						.opacity(isAncestorDragged ? 0.42 : 1.0)
-						.transition(.opacity)
+					}
 				}
 			}
 		} else {

@@ -65,12 +65,19 @@ struct SidebarFolderRowView: View {
 				)
 				.frame(width: 17, height: 16)
 			} else {
+				let allowsFolderAnimation = !reduceMotion
+					&& !model.isFrozenSnapshot
+					&& !model.isSpaceSlideActive
+					&& model.snapshot.animated
 				ArcFolderIconView(
 					isOpen: !node.isCollapsed,
 					colors: colors,
 					tintColor: customTintColor
 				)
-				.animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: node.isCollapsed)
+				.animation(
+					allowsFolderAnimation ? ArcCollapsibleDrawerLayout.springAnimation() : nil,
+					value: node.isCollapsed
+				)
 			}
 
 			if isRenaming {

@@ -2733,7 +2733,7 @@ enum WorkspaceUITests {
 			"Create a Space must follow previewedTheme once user selects a theme"
 		)
 
-		// 4. FolderPreviewOverlayView captures previousFirstResponder before search field takes focus and restores it.
+		// 4. FolderPreviewOverlayView automatically focuses search input on hover-open and cleans up/restores focus on dismiss.
 		let testWindow = NSWindow(
 			contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
 			styleMask: [.titled],
@@ -2747,22 +2747,74 @@ enum WorkspaceUITests {
 		_ = testWindow.makeFirstResponder(priorField)
 		previewOverlay.present(folder: folderNode, theme: .default, sidebarRightX: 240, rowMidYFromTop: 180)
 		previewOverlay.layoutSubtreeIfNeeded()
-		// Focus search field inside overlay via window.makeFirstResponder and verify Escape/hide restores priorField.
-		func findTextField(in view: NSView) -> NSTextField? {
-			if let tf = view as? NSTextField { return tf }
-			for sub in view.subviews {
-				if let found = findTextField(in: sub) { return found }
-			}
-			return nil
-		}
-		if let overlayField = findTextField(in: previewOverlay) {
-			_ = testWindow.makeFirstResponder(overlayField)
-			precondition(previewOverlay.isSearchFieldFocused)
-			previewOverlay.hide(restoreFocus: true)
-			let restoredDelegate = (testWindow.firstResponder as? NSTextView)?.delegate as? NSView
-			precondition(testWindow.firstResponder === priorField || restoredDelegate === priorField,
-			             "dismissing folder preview with restoreFocus must restore previousFirstResponder")
-		}
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+		precondition(previewOverlay.isSearchFieldFocused,
+		             "presenting collapsed folder hover preview must automatically focus its search input field")
+		// Escape / hover-out dismiss with restoreFocus restores priorField cleanly.
+		previewOverlay.hide(restoreFocus: true)
+		precondition(!previewOverlay.isSearchFieldFocused && previewOverlay.isHidden)
+		let restoredDelegate = (testWindow.firstResponder as? NSTextView)?.delegate as? NSView
+		precondition(testWindow.firstResponder === priorField || restoredDelegate === priorField,
+		             "dismissing folder preview with restoreFocus must restore previousFirstResponder")
+		// Re-open with non-text responder (simulating web view) -> auto-focuses search -> hover-out fires web focus restoration.
+		let webPlaceholder = NSView(frame: NSRect(x: 240, y: 0, width: 400, height: 480))
+		testWindow.contentView?.addSubview(webPlaceholder)
+		_ = testWindow.makeFirstResponder(webPlaceholder)
+		var didRestoreWebFocus = false
+		previewOverlay.onDidDismissWithFocus = { didRestoreWebFocus = true }
+		previewOverlay.present(folder: folderNode, theme: .default, sidebarRightX: 240, rowMidYFromTop: 180)
+		previewOverlay.layoutSubtreeIfNeeded()
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+		precondition(previewOverlay.isSearchFieldFocused,
+		             "re-presenting folder preview must auto-focus search input again")
+		previewOverlay.hide(restoreFocus: true)
+		precondition(didRestoreWebFocus,
+		             "hover-out or Escape dismissal from non-text responder must trigger web focus restoration")
+		// Click-outside dismiss resigns focus without forcing focus back to previousFirstResponder.
+		didRestoreWebFocus = false
+		_ = testWindow.makeFirstResponder(priorField)
+		previewOverlay.present(folder: folderNode, theme: .default, sidebarRightX: 240, rowMidYFromTop: 180)
+		previewOverlay.layoutSubtreeIfNeeded()
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+		precondition(previewOverlay.isSearchFieldFocused)
+		previewOverlay.hide(restoreFocus: false)
+		precondition(!previewOverlay.isSearchFieldFocused && !didRestoreWebFocus,
+		             "click-outside dismiss must cleanly resign search focus without snapping focus back")
+		let afterOutsideDelegate = (testWindow.firstResponder as? NSTextView)?.delegate as? NSView
+		precondition(testWindow.firstResponder !== priorField && afterOutsideDelegate !== priorField)
+
+		// 4b. Folder & pinned-section physical drawer layout + continuous ArcFolderIconView flap geometry.
+		precondition(ArcCollapsibleDrawerLayout.resolvedHeight(naturalHeight: 120, progress: 0.0) == 0 &&
+		             abs(ArcCollapsibleDrawerLayout.resolvedHeight(naturalHeight: 120, progress: 0.25) - 30) < 0.01 &&
+		             abs(ArcCollapsibleDrawerLayout.resolvedHeight(naturalHeight: 120, progress: 0.5) - 60) < 0.01 &&
+		             abs(ArcCollapsibleDrawerLayout.resolvedHeight(naturalHeight: 120, progress: 1.0) - 120) < 0.01,
+		             "ArcCollapsibleDrawerLayout must linearly scale clipped drawer height from 0 to natural height")
+		precondition(ArcCollapsibleDrawerLayout.resolvedChildOriginY(boundsMaxY: 30, naturalHeight: 120) == -90 &&
+		             ArcCollapsibleDrawerLayout.resolvedChildOriginY(boundsMaxY: 120, naturalHeight: 120) == 0,
+		             "ArcCollapsibleDrawerLayout must anchor child stack to bottom edge so rows slide out from behind header")
+		let iconClosed = ArcFolderIconView.geometryMetrics(for: 0.0)
+		let iconMid = ArcFolderIconView.geometryMetrics(for: 0.5)
+		let iconOpen = ArcFolderIconView.geometryMetrics(for: 1.0)
+		precondition(iconClosed.flapTopYFraction < iconMid.flapTopYFraction && iconMid.flapTopYFraction < iconOpen.flapTopYFraction &&
+		             iconClosed.flapTopLeftXFraction < iconMid.flapTopLeftXFraction && iconMid.flapTopLeftXFraction < iconOpen.flapTopLeftXFraction &&
+		             iconClosed.backRightXFraction > iconMid.backRightXFraction && iconMid.backRightXFraction > iconOpen.backRightXFraction,
+		             "ArcFolderIconView must continuously interpolate front flap and back tab geometry between closed and open")
+		// Collapsing pinned section or folder preserves cachedPinnedListEntries and cachedStructuralNodeIDs for smooth drawer animation.
+		let drawerModel = SidebarViewModel()
+		let pinnedChild = SidebarTreeNode(id: UUID(), kind: .tab, title: "Child", isLive: false, section: .pinned, depth: 1)
+		let expandedFolder = SidebarTreeNode(id: UUID(), kind: .folder, title: "Docs", isLive: false, isCollapsed: false, section: .pinned, depth: 0, children: [pinnedChild])
+		let collapsedFolder = SidebarTreeNode(id: expandedFolder.id, kind: .folder, title: "Docs", isLive: false, isCollapsed: true, section: .pinned, depth: 0, children: [pinnedChild])
+		drawerModel.update(SidebarSnapshot(pinnedNodes: [expandedFolder], isPinnedSectionCollapsed: false, animated: true))
+		let structuralBefore = drawerModel.cachedStructuralNodeIDs
+		drawerModel.update(SidebarSnapshot(pinnedNodes: [collapsedFolder], isPinnedSectionCollapsed: false, animated: true))
+		precondition(drawerModel.cachedStructuralNodeIDs == structuralBefore &&
+		             drawerModel.cachedPinnedListEntries.count == 1,
+		             "collapsing a folder must preserve structural node IDs so ArcCollapsibleDrawer drives the animation cleanly")
+		drawerModel.update(SidebarSnapshot(pinnedNodes: [expandedFolder], isPinnedSectionCollapsed: true, animated: true))
+		precondition(drawerModel.cachedStructuralNodeIDs == structuralBefore &&
+		             drawerModel.cachedPinnedListEntries.count == 1 &&
+		             drawerModel.visiblePinnedNodes.isEmpty,
+		             "collapsing the Space pinned section must keep pinned list entries mounted for smooth drawer collapse while reporting 0 visible pinned nodes")
 
 		// 5. Custom emoji search injection restricted to single emoji grapheme clusters.
 		let singleEmojiResults = SidebarIconPickerCatalog.searchEmojis(query: "🫧")

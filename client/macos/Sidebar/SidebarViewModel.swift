@@ -605,6 +605,7 @@ final class SidebarViewModel: ObservableObject {
 	private(set) var cachedVisiblePinnedNodes: [SidebarTreeNode] = []
 	private(set) var cachedVisibleTodayNodes: [SidebarTreeNode] = []
 	private(set) var cachedVisibleNodeIDs: [UUID] = []
+	private(set) var cachedStructuralNodeIDs: [UUID] = []
 	private(set) var cachedPinnedListEntries: [SidebarListEntry] = []
 	private(set) var cachedTodayListEntries: [SidebarListEntry] = []
 	@Published var dropTarget: SidebarDropTarget?
@@ -652,6 +653,7 @@ final class SidebarViewModel: ObservableObject {
 	private(set) var spaceSwitcherButtonFramesInSidebar: [UUID: CGRect] = [:]
 	private(set) var tabListScrollOffsetY: CGFloat = 0
 	var onFolderPreviewChanged: ((FolderHoverPreviewAnchor?) -> Void)?
+	private(set) var lastFolderPreviewDismissShouldRestoreFocus = false
 	var onSpaceHeaderFrameChanged: ((CGRect?) -> Void)?
 	var onLibraryPresentationChanged: ((Bool) -> Void)?
 	var onLibraryTabChanged: ((SidebarLibraryTab) -> Void)?
@@ -1016,6 +1018,20 @@ final class SidebarViewModel: ObservableObject {
 		snapshot.animated = update.animated
 	}
 
+	private static func flattenAllIDs(_ nodes: [SidebarTreeNode]) -> [UUID] {
+		var result: [UUID] = []
+		func collect(_ list: [SidebarTreeNode]) {
+			for node in list {
+				result.append(node.id)
+				if !node.children.isEmpty {
+					collect(node.children)
+				}
+			}
+		}
+		collect(nodes)
+		return result
+	}
+
 	private func rebuildTreeCaches(for snapshot: SidebarSnapshot) {
 		let visiblePinned = snapshot.isPinnedSectionCollapsed ? [] : Self.flattenVisible(snapshot.pinnedNodes)
 		let visibleToday = Self.flattenVisible(snapshot.todayNodes)
@@ -1026,7 +1042,8 @@ final class SidebarViewModel: ObservableObject {
 		for node in visiblePinned { ids.append(node.id) }
 		for node in visibleToday { ids.append(node.id) }
 		cachedVisibleNodeIDs = ids
-		cachedPinnedListEntries = snapshot.isPinnedSectionCollapsed ? [] : SidebarListEntry.group(snapshot.pinnedNodes)
+		cachedStructuralNodeIDs = Self.flattenAllIDs(snapshot.pinnedNodes) + Self.flattenAllIDs(snapshot.todayNodes)
+		cachedPinnedListEntries = SidebarListEntry.group(snapshot.pinnedNodes)
 		cachedTodayListEntries = SidebarListEntry.group(snapshot.todayNodes)
 	}
 
@@ -1937,15 +1954,12 @@ final class SidebarViewModel: ObservableObject {
 
 	func folderPreviewSearchFocusChanged(_ focused: Bool) {
 		isFolderPreviewSearchFocused = focused
-		if focused {
-			previewDismissTimer?.invalidate()
-			previewDismissTimer = nil
-		} else {
+		if !focused {
 			scheduleFolderPreviewDismissIfNeeded()
 		}
 	}
 
-	func dismissFolderPreview() {
+	func dismissFolderPreview(restoreFocus: Bool = false) {
 		previewOpenTimer?.invalidate()
 		previewOpenTimer = nil
 		previewDismissTimer?.invalidate()
@@ -1954,6 +1968,7 @@ final class SidebarViewModel: ObservableObject {
 		hoveredFolderRowID = nil
 		isPointerInPreviewCard = false
 		isFolderPreviewSearchFocused = false
+		lastFolderPreviewDismissShouldRestoreFocus = restoreFocus
 		if hoveredFolderPreview != nil {
 			hoveredFolderPreview = nil
 			onFolderPreviewChanged?(nil)
@@ -1962,14 +1977,13 @@ final class SidebarViewModel: ObservableObject {
 
 	private func scheduleFolderPreviewDismissIfNeeded() {
 		guard hoveredFolderPreview != nil else { return }
-		guard hoveredFolderRowID == nil && !isPointerInPreviewCard && !isFolderPreviewSearchFocused else { return }
+		guard hoveredFolderRowID == nil && !isPointerInPreviewCard else { return }
 		previewDismissTimer?.invalidate()
 		previewDismissTimer = Timer.scheduledTimer(withTimeInterval: 0.20, repeats: false) { [weak self] _ in
 			guard let self,
 			      self.hoveredFolderRowID == nil,
-			      !self.isPointerInPreviewCard,
-			      !self.isFolderPreviewSearchFocused else { return }
-			self.dismissFolderPreview()
+			      !self.isPointerInPreviewCard else { return }
+			self.dismissFolderPreview(restoreFocus: true)
 		}
 	}
 

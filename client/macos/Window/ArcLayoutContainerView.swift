@@ -340,7 +340,6 @@ final class ArcLayoutContainerView: NSView {
         sidebar.isPointInAuxiliaryOverlay = { [weak self] pointInWindow in
             guard let self else { return false }
             return self.folderPreviewOverlay.containsWindowPoint(pointInWindow)
-                || self.folderPreviewOverlay.isSearchFieldFocused
         }
         sidebar.model.onFolderPreviewChanged = { [weak self] anchor in
             self?.syncFolderPreviewOverlay(anchor)
@@ -1384,7 +1383,10 @@ final class ArcLayoutContainerView: NSView {
               let folder = sidebar.model.node(for: anchor.folderID),
               folder.kind == .folder,
               folder.isCollapsed else {
-            folderPreviewOverlay.hide(restoreFocus: false)
+            let shouldRestoreFocus = inlineURLBar.isHidden
+                && commandBar.isHidden
+                && sidebar.model.lastFolderPreviewDismissShouldRestoreFocus
+            folderPreviewOverlay.hide(restoreFocus: shouldRestoreFocus)
             return
         }
         folderPreviewOverlay.present(

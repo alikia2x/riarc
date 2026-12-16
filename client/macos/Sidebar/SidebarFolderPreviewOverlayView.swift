@@ -171,7 +171,11 @@ final class SidebarFolderPreviewOverlayView: NSView {
 			self?.onRequestDismiss?(restoreFocus)
 		}
 		previewModel.onFieldReady = { [weak self] field in
-			self?.searchField = field
+			guard let self else { return }
+			self.searchField = field
+			if !self.isHidden && !self.isSearchFieldFocused {
+				self.focusSearchFieldIfPossible()
+			}
 		}
 		previewModel.onWillFocusSearch = { [weak self] responder in
 			self?.capturePreviousFirstResponder(responder)
@@ -245,6 +249,40 @@ final class SidebarFolderPreviewOverlayView: NSView {
 		needsLayout = true
 		layoutSubtreeIfNeeded()
 		installOutsideClickMonitor()
+		scheduleAutoFocusSearchField()
+	}
+
+	@discardableResult
+	func focusSearchFieldIfPossible() -> Bool {
+		guard !isHidden, let window, let field = searchField, !field.isHiddenOrHasHiddenAncestor else {
+			return false
+		}
+		let alreadyFocused = (window.firstResponder === field) || (window.firstResponder === field.currentEditor())
+		if !alreadyFocused {
+			capturePreviousFirstResponder(window.firstResponder)
+			_ = window.makeFirstResponder(field)
+		}
+		if let editor = field.currentEditor() as? NSTextView {
+			editor.insertionPointColor = previewModel.colors.text
+		}
+		let focusedNow = (window.firstResponder === field) || (window.firstResponder === field.currentEditor())
+		if focusedNow {
+			handleSearchFocusChanged(true)
+		}
+		return focusedNow
+	}
+
+	private func scheduleAutoFocusSearchField() {
+		let expectedToken = previewModel.presentationToken
+		if focusSearchFieldIfPossible() {
+			return
+		}
+		DispatchQueue.main.async { [weak self] in
+			guard let self,
+			      !self.isHidden,
+			      self.previewModel.presentationToken == expectedToken else { return }
+			_ = self.focusSearchFieldIfPossible()
+		}
 	}
 
 	func hide(restoreFocus: Bool = false) {
@@ -265,16 +303,20 @@ final class SidebarFolderPreviewOverlayView: NSView {
 		previousFirstResponder = nil
 		if hadFocus {
 			if restoreFocus {
+				var restoredTextControl = false
 				if let window {
 					if let responderView = responderToRestore as? NSView,
 					   responderView.window === window,
 					   !responderView.isDescendant(of: panelContent) {
 						window.makeFirstResponder(responderView)
+						restoredTextControl = (responderView is NSTextField) || (responderView is NSTextView)
 					} else {
 						window.makeFirstResponder(nil)
 					}
 				}
-				onDidDismissWithFocus?()
+				if !restoredTextControl {
+					onDidDismissWithFocus?()
+				}
 			} else {
 				window?.makeFirstResponder(nil)
 			}
