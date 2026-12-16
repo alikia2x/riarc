@@ -56,27 +56,27 @@ struct CreateProfileModalView: View {
 	}
 
 	var body: some View {
-		ArcModalCard(width: 376, onBackdropCancel: onCancel) {
+		ArcModalCard(width: 420, onBackdropCancel: onCancel) {
 			ProfileSmileyPlusBadge(isDark: isDark)
 
-			VStack(alignment: .leading, spacing: 7) {
+			VStack(alignment: .leading, spacing: 8) {
 				Text("Create a new Profile")
-					.font(.system(size: 16, weight: .bold))
+					.font(.system(size: 15.5, weight: .semibold))
 					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
 
 				Text("Profiles make your Spaces truly separate \u{2014} with their own history, saved passwords, extensions, and other browsing data. No more flipping between work and personal accounts!")
 					.font(.system(size: 12.5, weight: .regular))
 					.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
-					.lineSpacing(2.5)
+					.lineSpacing(3)
 					.fixedSize(horizontal: false, vertical: true)
 			}
 
-			VStack(alignment: .leading, spacing: 8) {
+			VStack(alignment: .leading, spacing: 10) {
 				Text("What do you want to call this Profile?")
-					.font(.system(size: 12, weight: .medium))
-					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark).opacity(0.90))
+					.font(.system(size: 12.5, weight: .regular))
+					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark).opacity(0.86))
 
-				VStack(spacing: 6) {
+				HStack(spacing: 0) {
 					ArcModalTextField(
 						text: $profileName,
 						placeholder: "Personal",
@@ -91,11 +91,22 @@ struct CreateProfileModalView: View {
 						onCancel: { onCancel() }
 					)
 					.frame(height: 22)
-
-					Rectangle()
-						.fill(isDuplicate ? Color.red.opacity(0.75) : (isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.16)))
-						.frame(height: 1)
 				}
+				.padding(.horizontal, 12)
+				.frame(height: 40)
+				.background(
+					RoundedRectangle(cornerRadius: 8, style: .continuous)
+						.fill(ArcModalPalette.inputBoxFill(isDark: isDark))
+				)
+				.overlay(
+					RoundedRectangle(cornerRadius: 8, style: .continuous)
+						.strokeBorder(
+							isDuplicate
+								? Color.red.opacity(0.75)
+								: ArcModalPalette.inputBoxBorder(isDark: isDark),
+							lineWidth: 1
+						)
+				)
 
 				if isDuplicate {
 					Text("A Profile with this name already exists.")
@@ -107,11 +118,12 @@ struct CreateProfileModalView: View {
 					Image(systemName: "info.circle")
 						.font(.system(size: 11))
 						.foregroundColor(ArcModalPalette.mutedText(isDark: isDark))
-					Text("Profiles are not synced between computers.")
+					(Text("Profiles are ")
+						+ Text("not synced").fontWeight(.semibold)
+						+ Text(" between computers."))
 						.font(.system(size: 11, weight: .regular))
 						.foregroundColor(ArcModalPalette.mutedText(isDark: isDark))
 				}
-				.padding(.top, 2)
 			}
 
 			HStack(spacing: 8) {
@@ -134,7 +146,7 @@ struct CreateProfileModalView: View {
 					action: { submitIfValid() }
 				)
 			}
-			.padding(.top, 6)
+			.padding(.top, 8)
 		}
 	}
 
@@ -150,6 +162,13 @@ private struct ProfileSmileyPlusBadge: View {
 	var body: some View {
 		ZStack(alignment: .bottomTrailing) {
 			ZStack {
+				Circle()
+					.strokeBorder(
+						Color.white.opacity(isDark ? 0.20 : 0.30),
+						style: StrokeStyle(lineWidth: 1.25, dash: [3, 3])
+					)
+					.frame(width: 44, height: 44)
+
 				Circle()
 					.fill(
 						LinearGradient(

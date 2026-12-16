@@ -2521,14 +2521,14 @@ enum WorkspaceUITests {
 				precondition(coordinator.undoStack.undoCount == undoCountBeforeRemove,
 				             "removeFavoriteItem must not push phantom undo entries")
 
-				// D. Collapsed folder hover preview fixes: real PreferenceKey geometry, no focus hijack,
-				// keep open while typing, dynamic height on filter, clean dismiss on unpinned sidebar hide.
+				// D. Collapsed folder hover preview: real PreferenceKey geometry, auto-focus search field
+				// on open, dynamic height on filter, hover-out dismiss with focus cleanup, and unpinned hide dismiss.
 				model.updateFolderRowFrames([folderInSpaceTwo.id: CGRect(x: 6, y: 240, width: 220, height: 36)])
 				precondition(model.folderRowMidY(for: folderInSpaceTwo.id) == 258)
 				model.presentFolderPreviewImmediately(folderID: folderInSpaceTwo.id)
 				precondition(!layout.folderPreviewOverlay.isHidden)
-				precondition(!layout.folderPreviewOverlay.isSearchFieldFocused,
-				             "bare hover preview must not steal focus from Chromium")
+				precondition(layout.folderPreviewOverlay.isSearchFieldFocused,
+				             "hovering open a collapsed folder preview must automatically focus its search field")
 				let fullHeight = layout.folderPreviewOverlay.panelFrame.height
 				layout.folderPreviewOverlay.previewModel.query = "Spec"
 				let filteredHeight = layout.folderPreviewOverlay.panelFrame.height
@@ -2547,15 +2547,15 @@ enum WorkspaceUITests {
 				             "applyTheme(light) must refresh visible folderPreviewOverlay to light surface")
 				layout.applyTheme(previousTheme, animated: false)
 
-				// Typing focus keeps preview open even when pointer leaves row & card.
-				model.folderPreviewSearchFocusChanged(true)
+				// Leaving both folder row and preview card dismisses cleanly even while search field was auto-focused.
 				model.folderPreviewCardHoverChanged(false)
 				RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
-				precondition(model.hoveredFolderPreview != nil && !layout.folderPreviewOverlay.isHidden,
-				             "folder preview must stay open while search field is focused")
-				model.folderPreviewSearchFocusChanged(false)
+				precondition(model.hoveredFolderPreview == nil && layout.folderPreviewOverlay.isHidden && !layout.folderPreviewOverlay.isSearchFieldFocused,
+				             "leaving collapsed folder preview must dismiss and release search field focus cleanly")
 
-				// Hiding an unpinned sidebar must dismiss collapsed folder hover preview cleanly.
+				// Re-open and confirm hiding an unpinned sidebar also dismisses collapsed folder hover preview cleanly.
+				model.presentFolderPreviewImmediately(folderID: folderInSpaceTwo.id)
+				precondition(!layout.folderPreviewOverlay.isHidden)
 				var hiddenPresentation = layout.presentation
 				hiddenPresentation.pinned = false
 				hiddenPresentation.hasActiveTab = true
@@ -2801,9 +2801,9 @@ enum WorkspaceUITests {
 		             "ArcFolderIconView must continuously interpolate front flap and back tab geometry between closed and open")
 		// Collapsing pinned section or folder preserves cachedPinnedListEntries and cachedStructuralNodeIDs for smooth drawer animation.
 		let drawerModel = SidebarViewModel()
-		let pinnedChild = SidebarTreeNode(id: UUID(), kind: .tab, title: "Child", isLive: false, section: .pinned, depth: 1)
-		let expandedFolder = SidebarTreeNode(id: UUID(), kind: .folder, title: "Docs", isLive: false, isCollapsed: false, section: .pinned, depth: 0, children: [pinnedChild])
-		let collapsedFolder = SidebarTreeNode(id: expandedFolder.id, kind: .folder, title: "Docs", isLive: false, isCollapsed: true, section: .pinned, depth: 0, children: [pinnedChild])
+		let pinnedChild = SidebarTreeNode(id: UUID(), kind: .tab, title: "Child", isLive: false, depth: 1, section: .pinned)
+		let expandedFolder = SidebarTreeNode(id: UUID(), kind: .folder, title: "Docs", isCollapsed: false, isLive: false, depth: 0, section: .pinned, children: [pinnedChild])
+		let collapsedFolder = SidebarTreeNode(id: expandedFolder.id, kind: .folder, title: "Docs", isCollapsed: true, isLive: false, depth: 0, section: .pinned, children: [pinnedChild])
 		drawerModel.update(SidebarSnapshot(pinnedNodes: [expandedFolder], isPinnedSectionCollapsed: false, animated: true))
 		let structuralBefore = drawerModel.cachedStructuralNodeIDs
 		drawerModel.update(SidebarSnapshot(pinnedNodes: [collapsedFolder], isPinnedSectionCollapsed: false, animated: true))

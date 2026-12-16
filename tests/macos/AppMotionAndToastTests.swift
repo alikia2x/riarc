@@ -646,8 +646,17 @@ enum AppMotionAndToastTests {
 		container.stage.setSplitPanes([], ratios: [], orientation: .horizontal, theme: .ocean)
 		assertNoAnimations(in: container.stage.webHostView, context: "ContentStageView split exit")
 
-		// 5. Modals present immediately and detach synchronously on dismiss.
-		guard let modalOverlay = CreateProfileModalPresenter.present(
+		// 5. Modals animate smoothly in visible windows and snap synchronously under Reduce Motion.
+		precondition(ArcModalPalette.cardHorizontalPadding == 30 &&
+		             ArcModalPalette.cardVerticalPadding == 28 &&
+		             ArcModalPalette.cardCornerRadius == 14 &&
+		             ArcModalPalette.defaultCardWidth == 420 &&
+		             ArcModalPalette.presentDuration == 0.20 &&
+		             ArcModalPalette.dismissDuration == 0.16 &&
+		             ArcModalPalette.hiddenCardScale == 0.95 &&
+		             ArcModalPalette.hiddenCardOffsetY == 6,
+		             "Arc modal layout padding, width, radius, and animation timing must match Arc reference")
+		guard let animatedModal = CreateProfileModalPresenter.present(
 			in: window,
 			existingProfileNames: ["Default"],
 			onCreate: { _ in },
@@ -655,10 +664,34 @@ enum AppMotionAndToastTests {
 		) else {
 			preconditionFailure("expected CreateProfileModalPresenter overlay")
 		}
-		precondition(modalOverlay.transitionState.isPresented && modalOverlay.superview === container)
+		precondition(animatedModal.superview === container && !animatedModal.transitionState.isPresented,
+		             "animated modal must start from hidden entrance pose before transitioning in")
+		RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.03))
+		precondition(animatedModal.transitionState.isPresented && animatedModal.transitionState.animatesTransitions,
+		             "animated modal must transition to presented state on next main tick")
 		CreateProfileModalPresenter.dismiss(in: window, animated: true)
-		precondition(modalOverlay.superview == nil && !CreateProfileModalPresenter.isPresented(in: window),
-		             "modal must detach synchronously without 150ms dismissal delay")
+		precondition(animatedModal.isDismissing && !animatedModal.transitionState.isPresented &&
+		             !CreateProfileModalPresenter.isPresented(in: window),
+		             "dismissing modal must immediately stop reporting as active while animating out")
+		RunLoop.current.run(until: Date(timeIntervalSinceNow: ArcModalPalette.dismissDuration + 0.06))
+		precondition(animatedModal.superview == nil,
+		             "animated modal must detach from superview after dismiss transition completes")
+
+		ArcMotion.reduceMotionOverride = true
+		guard let reducedMotionModal = CreateProfileModalPresenter.present(
+			in: window,
+			existingProfileNames: ["Default"],
+			onCreate: { _ in },
+			onCancel: {}
+		) else {
+			preconditionFailure("expected CreateProfileModalPresenter overlay under Reduce Motion")
+		}
+		precondition(reducedMotionModal.transitionState.isPresented && !reducedMotionModal.transitionState.animatesTransitions,
+		             "modal under Reduce Motion must present synchronously without animations")
+		CreateProfileModalPresenter.dismiss(in: window, animated: true)
+		precondition(reducedMotionModal.superview == nil && !CreateProfileModalPresenter.isPresented(in: window),
+		             "modal under Reduce Motion must detach synchronously")
+		ArcMotion.reduceMotionOverride = false
 
 		// 6. Folder hover preview opens and hides instantaneously.
 		let folder = SidebarTreeNode(

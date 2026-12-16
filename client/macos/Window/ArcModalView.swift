@@ -20,44 +20,53 @@ enum ArcModalButtonRole: Equatable {
 }
 
 enum ArcModalPalette {
+	static let cardHorizontalPadding: CGFloat = 30
+	static let cardVerticalPadding: CGFloat = 28
+	static let cardCornerRadius: CGFloat = 14
+	static let defaultCardWidth: CGFloat = 420
+	static let presentDuration: TimeInterval = 0.20
+	static let dismissDuration: TimeInterval = 0.16
+	static let hiddenCardScale: CGFloat = 0.95
+	static let hiddenCardOffsetY: CGFloat = 6
+
 	static func backdropFill(isDark: Bool) -> Color {
-		Color.black.opacity(isDark ? 0.56 : 0.34)
+		Color.black.opacity(isDark ? 0.42 : 0.24)
 	}
 
 	static func cardFill(isDark: Bool) -> Color {
 		isDark
-			? Color(red: 0.086, green: 0.094, blue: 0.168)
+			? Color(red: 0.094, green: 0.110, blue: 0.192)
 			: Color(red: 0.985, green: 0.988, blue: 1.0)
 	}
 
 	static func cardBorder(isDark: Bool) -> Color {
 		isDark
-			? Color.white.opacity(0.12)
-			: Color.black.opacity(0.10)
+			? Color.white.opacity(0.11)
+			: Color.black.opacity(0.09)
 	}
 
 	static func primaryText(isDark: Bool) -> Color {
-		isDark ? Color.white.opacity(0.96) : Color(white: 0.10)
+		isDark ? Color.white.opacity(0.95) : Color(white: 0.10)
 	}
 
 	static func secondaryText(isDark: Bool) -> Color {
-		isDark ? Color.white.opacity(0.70) : Color(white: 0.36)
+		isDark ? Color.white.opacity(0.72) : Color(white: 0.36)
 	}
 
 	static func mutedText(isDark: Bool) -> Color {
-		isDark ? Color.white.opacity(0.48) : Color(white: 0.48)
+		isDark ? Color.white.opacity(0.50) : Color(white: 0.48)
 	}
 
 	static func inputBoxFill(isDark: Bool) -> Color {
 		isDark
-			? Color(red: 0.22, green: 0.24, blue: 0.33).opacity(0.88)
-			: Color.black.opacity(0.05)
+			? Color.white.opacity(0.03)
+			: Color.black.opacity(0.035)
 	}
 
 	static func inputBoxBorder(isDark: Bool) -> Color {
 		isDark
-			? Color.white.opacity(0.28)
-			: Color.black.opacity(0.16)
+			? Color.white.opacity(0.14)
+			: Color.black.opacity(0.14)
 	}
 
 	static func secondaryButtonFill(isDark: Bool, hovered: Bool) -> Color {
@@ -240,10 +249,12 @@ final class ArcModalTransitionState: ObservableObject {
 	static let alwaysVisible = ArcModalTransitionState(isPresented: true)
 
 	@Published var isPresented: Bool
+	@Published var animatesTransitions: Bool
 	@Published var resolvedColorScheme: ColorScheme?
 
-	init(isPresented: Bool, resolvedColorScheme: ColorScheme? = nil) {
+	init(isPresented: Bool, animatesTransitions: Bool = false, resolvedColorScheme: ColorScheme? = nil) {
 		self.isPresented = isPresented
+		self.animatesTransitions = animatesTransitions
 		self.resolvedColorScheme = resolvedColorScheme
 	}
 }
@@ -278,6 +289,29 @@ private struct ArcModalCardAnimatedShell<Content: View>: View {
 	let isDark: Bool
 	let onBackdropCancel: () -> Void
 	@ViewBuilder let content: () -> Content
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+	private var shouldAnimate: Bool {
+		transitionState.animatesTransitions && !reduceMotion && !ArcMotion.shouldReduceMotion
+	}
+
+	private var cardAnimation: Animation? {
+		guard shouldAnimate else { return nil }
+		if transitionState.isPresented {
+			if #available(macOS 14.0, *) {
+				return .spring(duration: ArcModalPalette.presentDuration, bounce: 0.0)
+			}
+			return .spring(response: ArcModalPalette.presentDuration, dampingFraction: 1.0)
+		}
+		return .easeInOut(duration: ArcModalPalette.dismissDuration)
+	}
+
+	private var backdropAnimation: Animation? {
+		guard shouldAnimate else { return nil }
+		return transitionState.isPresented
+			? .easeOut(duration: ArcModalPalette.presentDuration)
+			: .easeInOut(duration: ArcModalPalette.dismissDuration)
+	}
 
 	var body: some View {
 		GeometryReader { geometry in
@@ -287,30 +321,36 @@ private struct ArcModalCardAnimatedShell<Content: View>: View {
 			ZStack {
 				ArcModalPalette.backdropFill(isDark: isDark)
 					.ignoresSafeArea()
+					.opacity(transitionState.isPresented ? 1.0 : 0.0)
+					.animation(backdropAnimation, value: transitionState.isPresented)
 					.contentShape(Rectangle())
 					.onTapGesture {
 						onBackdropCancel()
 					}
 
-				VStack(alignment: .leading, spacing: 14) {
+				VStack(alignment: .leading, spacing: 16) {
 					content()
 				}
-				.padding(24)
+				.padding(.horizontal, ArcModalPalette.cardHorizontalPadding)
+				.padding(.vertical, ArcModalPalette.cardVerticalPadding)
 				.frame(width: clampedWidth, alignment: .leading)
 				.background(
-					RoundedRectangle(cornerRadius: 16, style: .continuous)
+					RoundedRectangle(cornerRadius: ArcModalPalette.cardCornerRadius, style: .continuous)
 						.fill(ArcModalPalette.cardFill(isDark: isDark))
 				)
 				.overlay(
-					RoundedRectangle(cornerRadius: 16, style: .continuous)
+					RoundedRectangle(cornerRadius: ArcModalPalette.cardCornerRadius, style: .continuous)
 						.strokeBorder(ArcModalPalette.cardBorder(isDark: isDark), lineWidth: 0.85)
 				)
-				.shadow(color: Color.black.opacity(isDark ? 0.50 : 0.22), radius: 28, x: 0, y: 12)
+				.shadow(color: Color.black.opacity(isDark ? 0.46 : 0.20), radius: 28, x: 0, y: 12)
+				.scaleEffect(transitionState.isPresented ? 1.0 : ArcModalPalette.hiddenCardScale)
+				.offset(y: transitionState.isPresented ? 0 : ArcModalPalette.hiddenCardOffsetY)
+				.opacity(transitionState.isPresented ? 1.0 : 0.0)
+				.animation(cardAnimation, value: transitionState.isPresented)
 			}
 			.frame(maxWidth: .infinity, maxHeight: .infinity)
 		}
 		.frame(maxWidth: .infinity, maxHeight: .infinity)
-		.transaction { $0.animation = nil }
 	}
 }
 
@@ -327,7 +367,7 @@ struct ArcModalCard<Content: View>: View {
 	}
 
 	init(
-		width: CGFloat = 384,
+		width: CGFloat = ArcModalPalette.defaultCardWidth,
 		onBackdropCancel: @escaping () -> Void,
 		@ViewBuilder content: @escaping () -> Content
 	) {
@@ -481,6 +521,8 @@ final class ArcModalOverlayHostView: NSView {
 	let transitionState: ArcModalTransitionState
 	private(set) var isDismissing = false
 	private(set) var activeTheme: SpaceTheme = .default
+	private var presentTimer: Timer?
+	private var dismissTimer: Timer?
 	var onEscape: (() -> Void)?
 	var onConfirm: (() -> Void)?
 	var onSecondaryAction: (() -> Void)?
@@ -570,22 +612,65 @@ final class ArcModalOverlayHostView: NSView {
 		return super.hitTest(point)
 	}
 
-	func beginPresentation(animated: Bool = false) {
-		transitionState.isPresented = true
+	func beginPresentation(animated: Bool = true) {
+		presentTimer?.invalidate()
+		presentTimer = nil
+		dismissTimer?.invalidate()
+		dismissTimer = nil
+		let animate = ArcMotion.shouldAnimate(window: window, animated: animated)
+		if animate {
+			transitionState.animatesTransitions = false
+			transitionState.isPresented = false
+			let timer = Timer(timeInterval: 0.001, repeats: false) { [weak self] _ in
+				guard let self, !self.isDismissing else { return }
+				self.presentTimer = nil
+				self.transitionState.animatesTransitions = true
+				self.transitionState.isPresented = true
+			}
+			presentTimer = timer
+			RunLoop.main.add(timer, forMode: .common)
+		} else {
+			transitionState.animatesTransitions = false
+			transitionState.isPresented = true
+		}
 	}
 
-	func dismiss(animated: Bool = false) {
+	func dismiss(animated: Bool = true) {
+		presentTimer?.invalidate()
+		presentTimer = nil
 		if isDismissing {
-			if superview != nil {
-				removeFromSuperview()
+			if !animated {
+				dismissTimer?.invalidate()
+				dismissTimer = nil
+				if superview != nil {
+					removeFromSuperview()
+				}
 			}
 			return
 		}
 		isDismissing = true
 		detachHandlers()
-		transitionState.isPresented = false
-		if superview != nil {
-			removeFromSuperview()
+		let animate = ArcMotion.shouldAnimate(window: window, animated: animated)
+		if animate {
+			transitionState.animatesTransitions = true
+			transitionState.isPresented = false
+			let timer = Timer(timeInterval: ArcModalPalette.dismissDuration + 0.02, repeats: false) { [weak self] _ in
+				guard let self else { return }
+				self.dismissTimer = nil
+				if self.superview != nil {
+					self.removeFromSuperview()
+				}
+			}
+			dismissTimer = timer
+			RunLoop.main.add(timer, forMode: .common)
+		} else {
+			dismissTimer?.invalidate()
+			dismissTimer = nil
+			transitionState.animatesTransitions = false
+			transitionState.isPresented = false
+			if superview != nil {
+				removeFromSuperview()
+			}
 		}
 	}
 
@@ -691,11 +776,12 @@ enum ArcModalPresenter {
 		}
 
 		let activeTheme = (contentView as? ArcLayoutContainerView)?.activeTheme ?? .default
+		let willAnimate = ArcMotion.shouldAnimate(window: window, animated: true)
 		let overlay = ArcModalOverlayHostView(
 			modalID: id,
 			accessibilityIdentifier: accessibilityIdentifier,
 			rootView: content(dismissOverlay),
-			initiallyPresented: true,
+			initiallyPresented: !willAnimate,
 			theme: activeTheme,
 			onEscape: handleCancel,
 			onConfirm: handleConfirm,
@@ -711,7 +797,7 @@ enum ArcModalPresenter {
 			overlay.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
 		])
 		contentView.layoutSubtreeIfNeeded()
-		overlay.beginPresentation(animated: false)
+		overlay.beginPresentation(animated: willAnimate)
 		if focusOverlayImmediately {
 			window.makeFirstResponder(overlay)
 		}
@@ -916,19 +1002,19 @@ struct EditPinnedURLModalView: View {
 	}
 
 	var body: some View {
-		ArcModalCard(width: 392, onBackdropCancel: onCancel) {
+		ArcModalCard(width: 420, onBackdropCancel: onCancel) {
 			pinnedIconBadge
 				.padding(.bottom, 2)
 
 			VStack(alignment: .leading, spacing: 8) {
 				Text("Edit Pinned URL")
-					.font(.system(size: 16.5, weight: .bold))
+					.font(.system(size: 15.5, weight: .semibold))
 					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
 
 				Text("This is what opens first when you click this tab or its favicon.")
-					.font(.system(size: 13, weight: .regular))
+					.font(.system(size: 12.5, weight: .regular))
 					.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
-					.lineSpacing(2.5)
+					.lineSpacing(3)
 					.fixedSize(horizontal: false, vertical: true)
 			}
 
@@ -949,13 +1035,13 @@ struct EditPinnedURLModalView: View {
 				.frame(height: 22)
 			}
 			.padding(.horizontal, 12)
-			.frame(height: 38)
+			.frame(height: 40)
 			.background(
-				RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+				RoundedRectangle(cornerRadius: 8, style: .continuous)
 					.fill(ArcModalPalette.inputBoxFill(isDark: isDark))
 			)
 			.overlay(
-				RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+				RoundedRectangle(cornerRadius: 8, style: .continuous)
 					.strokeBorder(
 						showsInvalidURLHint
 							? Color.red.opacity(0.75)
@@ -963,7 +1049,6 @@ struct EditPinnedURLModalView: View {
 						lineWidth: 1
 					)
 			)
-			.padding(.top, 2)
 
 			if showsInvalidURLHint {
 				Text("Enter a valid URL (for example, https://example.com).")
