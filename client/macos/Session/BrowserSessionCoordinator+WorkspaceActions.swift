@@ -337,7 +337,7 @@ extension BrowserSessionCoordinator {
 		}
 		tabMRUHistory.removeSpace(spaceID)
 		cancelTabSwitcher()
-		try store.deleteSpace(id: spaceID)
+		let archivedRecords = try store.deleteSpace(id: spaceID, archivedAt: now())
 		try reloadSnapshot(refreshing: [.archives])
 		if wasActiveSpace {
 			detachAllStageHandles()
@@ -350,9 +350,11 @@ extension BrowserSessionCoordinator {
 				space: spaceBeforeDelete,
 				items: itemsBeforeDelete,
 				wasActiveSpace: wasActiveSpace,
-				splitGroups: splitGroupsBeforeDelete
+				splitGroups: splitGroupsBeforeDelete,
+				archiveIDs: archivedRecords.map(\.id)
 			)
 		)
+		layout.showToast("Space deleted! Use \u{2318}Z to undo.")
 		refresh()
 	}
 
@@ -2229,7 +2231,7 @@ extension BrowserSessionCoordinator {
 				return false
 			}
 
-		case let .deletedSpace(space, items, wasActiveSpace, splitGroups):
+		case let .deletedSpace(space, items, wasActiveSpace, splitGroups, archiveIDs):
 			guard state.space(for: space.id) == nil else { return false }
 			do {
 				if wasActiveSpace {
@@ -2239,8 +2241,14 @@ extension BrowserSessionCoordinator {
 					}
 					detachAllStageHandles()
 				}
-				try store.restoreDeletedSpace(space, items: items, splitGroups: splitGroups, setActive: wasActiveSpace)
-				try reloadSnapshot()
+				try store.restoreDeletedSpace(
+					space,
+					items: items,
+					splitGroups: splitGroups,
+					deletingArchiveIDs: archiveIDs,
+					setActive: wasActiveSpace
+				)
+				try reloadSnapshot(refreshing: [.archives])
 				if wasActiveSpace, let restoredSpace = state.space(for: space.id) {
 					activateSpaceContext(restoredSpace)
 				}
@@ -2442,7 +2450,7 @@ extension BrowserSessionCoordinator {
 			)
 			return !archived.isEmpty
 
-		case let .deletedSpace(space, _, _, _):
+		case let .deletedSpace(space, _, _, _, _):
 			guard state.space(for: space.id) != nil else { return false }
 			do {
 				try deleteSpace(space.id)

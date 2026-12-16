@@ -177,6 +177,21 @@ struct SidebarRecentArchivesView: View {
 		embedded ? Color(nsColor: colors.secondaryText) : .secondary
 	}
 
+	static func filterableSpaces(
+		from spaces: [SidebarSpaceItem],
+		activeProfileID: UUID?
+	) -> [SidebarSpaceItem] {
+		guard let activeProfileID else { return spaces }
+		return spaces.filter { $0.profileID == activeProfileID }
+	}
+
+	private var filterableSpaces: [SidebarSpaceItem] {
+		Self.filterableSpaces(
+			from: model.snapshot.spaces,
+			activeProfileID: model.snapshot.activeProfile?.id ?? model.snapshot.activeSpace?.profileID
+		)
+	}
+
 	private var filteredArchives: [ArchiveRecord] {
 		Self.filteredArchives(
 			model.snapshot.recentArchives,
@@ -204,64 +219,18 @@ struct SidebarRecentArchivesView: View {
 	}
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: 10) {
-			if isFiltering {
-				filterPanelView
-			} else {
-				HStack(spacing: 8) {
-					HStack(spacing: 6) {
-						Image(systemName: "magnifyingglass")
-							.font(.system(size: 12))
-							.foregroundColor(secondaryInk)
-						TextField("Search Archive…", text: $searchQuery)
-							.textFieldStyle(.plain)
-							.font(.system(size: 12.5))
-							.foregroundColor(primaryInk)
-						if !searchQuery.isEmpty {
-							Button {
-								searchQuery = ""
-							} label: {
-								Image(systemName: "xmark.circle.fill")
-									.font(.system(size: 11.5))
-									.foregroundColor(secondaryInk)
-							}
-							.buttonStyle(.plain)
-							.accessibilityLabel(Text("Clear Search"))
-						}
-					}
-					.padding(.horizontal, 9)
-					.padding(.vertical, 7)
-					.background(
-						RoundedRectangle(cornerRadius: 9, style: .continuous)
-							.fill(embedded ? Color(nsColor: colors.location) : Color(nsColor: .controlBackgroundColor))
-					)
-					.sidebarSurfaceColorScheme(isDark: colors.isDark, when: embedded)
-
-					Button {
-						isFiltering = true
-					} label: {
-						HStack(spacing: 5) {
-							Image(systemName: "line.3.horizontal.decrease.circle")
-								.font(.system(size: 12.5, weight: .medium))
-							Text("Filter")
-								.font(.system(size: 12.5, weight: .medium))
-						}
-						.foregroundColor(primaryInk)
-						.padding(.horizontal, 10)
-						.padding(.vertical, 7)
-						.background(
-							RoundedRectangle(cornerRadius: 9, style: .continuous)
-								.fill(
-									hasActiveFilters
-										? (embedded ? Color(nsColor: colors.selected) : Color.accentColor.opacity(0.22))
-										: (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06))
-								)
-						)
-					}
-					.buttonStyle(.plain)
-					.focusable(false)
-					.help("Filter Archived Tabs")
-				}
+		VStack(alignment: .leading, spacing: LibrarySearchFilterBarMetrics.sectionSpacing) {
+			LibrarySearchFilterHeader(
+				searchPlaceholder: "Search Archive…",
+				filterTitle: "Filter Archived Tabs",
+				filterHelp: "Filter Archived Tabs",
+				searchQuery: $searchQuery,
+				isFiltering: $isFiltering,
+				hasActiveFilters: hasActiveFilters,
+				embedded: embedded,
+				colors: colors
+			) {
+				filterDrawerBody
 			}
 
 			if dateSections.isEmpty {
@@ -369,110 +338,85 @@ struct SidebarRecentArchivesView: View {
 		}
 	}
 
-	private var filterPanelView: some View {
-		VStack(alignment: .leading, spacing: 12) {
-			HStack {
-				Text("Filter Archived Tabs")
-					.font(.system(size: 14, weight: .semibold))
-					.foregroundColor(primaryInk)
+	@ViewBuilder
+	private var filterDrawerBody: some View {
+		VStack(alignment: .leading, spacing: 6) {
+			Text("How was the tab closed?")
+				.font(.system(size: LibrarySearchFilterBarMetrics.filterSectionLabelFontSize, weight: .semibold))
+				.foregroundColor(secondaryInk)
 
-				Spacer()
-
-				Button("Done") {
-					isFiltering = false
+			ArcWrapLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+				ForEach(ArchiveCloseKindFilter.allCases) { kind in
+					let isSelected = selectedCloseKinds.contains(kind)
+					LibraryFilterChipButton(
+						isSelected: isSelected,
+						embedded: embedded,
+						colors: colors
+					) {
+						if isSelected {
+							selectedCloseKinds.remove(kind)
+						} else {
+							selectedCloseKinds.insert(kind)
+						}
+					} label: {
+						Text(kind.title)
+							.font(.system(size: LibrarySearchFilterBarMetrics.filterChipFontSize, weight: isSelected ? .semibold : .medium))
+							.foregroundColor(primaryInk)
+					}
 				}
-				.buttonStyle(.plain)
-				.font(.system(size: 12, weight: .medium))
-				.foregroundColor(primaryInk)
-				.padding(.horizontal, 12)
-				.padding(.vertical, 6)
-				.background(
-					RoundedRectangle(cornerRadius: 8, style: .continuous)
-						.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.08))
-				)
 			}
+		}
 
+		if !filterableSpaces.isEmpty {
 			VStack(alignment: .leading, spacing: 6) {
-				Text("How was the tab closed?")
-					.font(.system(size: 11.5, weight: .semibold))
+				Text("Where was the tab?")
+					.font(.system(size: LibrarySearchFilterBarMetrics.filterSectionLabelFontSize, weight: .semibold))
 					.foregroundColor(secondaryInk)
 
 				ArcWrapLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-					ForEach(ArchiveCloseKindFilter.allCases) { kind in
-						let isSelected = selectedCloseKinds.contains(kind)
-						Button {
+					ForEach(filterableSpaces) { space in
+						let isSelected = selectedSpaceIDs.contains(space.id)
+						LibraryFilterChipButton(
+							isSelected: isSelected,
+							embedded: embedded,
+							colors: colors
+						) {
 							if isSelected {
-								selectedCloseKinds.remove(kind)
+								selectedSpaceIDs.remove(space.id)
 							} else {
-								selectedCloseKinds.insert(kind)
+								selectedSpaceIDs.insert(space.id)
 							}
 						} label: {
-							Text(kind.title)
-								.font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-								.foregroundColor(primaryInk)
-								.padding(.horizontal, 10)
-								.padding(.vertical, 6)
-								.background(
-									RoundedRectangle(cornerRadius: 8, style: .continuous)
-										.fill(
-											isSelected
-												? (embedded ? Color(nsColor: colors.selected) : Color.accentColor.opacity(0.22))
-												: (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06))
-										)
-								)
+							HStack(spacing: 5) {
+								if !space.iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+									SidebarSpaceIconView(
+										iconName: space.iconName,
+										size: 11.5,
+										weight: .medium,
+										color: primaryInk
+									)
+								}
+								Text(space.name)
+									.font(.system(size: LibrarySearchFilterBarMetrics.filterChipFontSize, weight: isSelected ? .semibold : .medium))
+									.foregroundColor(primaryInk)
+									.lineLimit(1)
+							}
 						}
-						.buttonStyle(.plain)
-						.focusable(false)
 					}
 				}
 			}
+		}
 
-			if !model.snapshot.spaces.isEmpty {
-				VStack(alignment: .leading, spacing: 6) {
-					Text("Where was the tab?")
-						.font(.system(size: 11.5, weight: .semibold))
-						.foregroundColor(secondaryInk)
-
-					ArcWrapLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-						ForEach(model.snapshot.spaces) { space in
-							let isSelected = selectedSpaceIDs.contains(space.id)
-							Button {
-								if isSelected {
-									selectedSpaceIDs.remove(space.id)
-								} else {
-									selectedSpaceIDs.insert(space.id)
-								}
-							} label: {
-								HStack(spacing: 5) {
-									if !space.iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-										SidebarSpaceIconView(
-											iconName: space.iconName,
-											size: 11.5,
-											weight: .medium,
-											color: primaryInk
-										)
-									}
-									Text(space.name)
-										.font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-										.foregroundColor(primaryInk)
-										.lineLimit(1)
-								}
-								.padding(.horizontal, 10)
-								.padding(.vertical, 6)
-								.background(
-									RoundedRectangle(cornerRadius: 8, style: .continuous)
-										.fill(
-											isSelected
-												? (embedded ? Color(nsColor: colors.selected) : Color.accentColor.opacity(0.22))
-												: (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06))
-										)
-								)
-							}
-							.buttonStyle(.plain)
-							.focusable(false)
-						}
-					}
+		if hasActiveFilters {
+			HStack(spacing: 8) {
+				Button("Reset Filters") {
+					selectedCloseKinds.removeAll()
+					selectedSpaceIDs.removeAll()
 				}
+				.buttonStyle(.plain)
+				.font(.system(size: 11.5, weight: .medium))
+				.foregroundColor(secondaryInk)
+				Spacer()
 			}
 		}
 	}

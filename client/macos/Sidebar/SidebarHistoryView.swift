@@ -1,11 +1,73 @@
 import AppKit
 import SwiftUI
 
+enum HistoryTimeRangeFilter: String, CaseIterable, Identifiable, Equatable, Sendable {
+	case today
+	case yesterday
+	case pastWeek
+	case older
+
+	var id: String { rawValue }
+
+	var title: String {
+		switch self {
+		case .today: return "Today"
+		case .yesterday: return "Yesterday"
+		case .pastWeek: return "Past 7 Days"
+		case .older: return "Older"
+		}
+	}
+
+	func matches(
+		_ date: Date,
+		relativeTo referenceDate: Date = Date(),
+		calendar: Calendar = .current
+	) -> Bool {
+		let todayStart = calendar.startOfDay(for: referenceDate)
+		let entryDay = calendar.startOfDay(for: date)
+		let yesterdayStart = calendar.date(byAdding: .day, value: -1, to: todayStart) ?? todayStart
+		let weekStart = calendar.date(byAdding: .day, value: -7, to: todayStart) ?? todayStart
+		switch self {
+		case .today:
+			return entryDay >= todayStart
+		case .yesterday:
+			return entryDay >= yesterdayStart && entryDay < todayStart
+		case .pastWeek:
+			return entryDay >= weekStart && entryDay < yesterdayStart
+		case .older:
+			return entryDay < weekStart
+		}
+	}
+}
+
 struct SidebarHistoryView: View {
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
 	var embedded: Bool = false
 	var historyModel: SidebarHistoryViewModel? = nil
+
+	static func filteredSections(
+		_ sections: [HistoryDaySection],
+		timeRanges: Set<HistoryTimeRangeFilter>,
+		relativeTo referenceDate: Date = Date(),
+		calendar: Calendar = .current
+	) -> [HistoryDaySection] {
+		guard !timeRanges.isEmpty else { return sections }
+		return sections.compactMap { section in
+			let matching = section.entries.filter { entry in
+				timeRanges.contains {
+					$0.matches(entry.visitedAt, relativeTo: referenceDate, calendar: calendar)
+				}
+			}
+			guard !matching.isEmpty else { return nil }
+			return HistoryDaySection(
+				id: section.id,
+				dayStart: section.dayStart,
+				title: section.title,
+				entries: matching
+			)
+		}
+	}
 
 	var body: some View {
 		if let liveModel = historyModel ?? (model.delegate as? SidebarHistoryProvider)?.sidebarHistoryViewModel {
@@ -32,6 +94,8 @@ private struct SidebarHistoryStreamContentView: View {
 	let embedded: Bool
 	@Environment(\.colorScheme) private var colorScheme
 	@State private var visibilityToken: UUID?
+	@State private var isFiltering = false
+	@State private var selectedTimeRanges: Set<HistoryTimeRangeFilter> = []
 
 	private static let timeFormatter: DateFormatter = {
 		let formatter = DateFormatter()
@@ -56,36 +120,81 @@ private struct SidebarHistoryStreamContentView: View {
 		embedded ? Color(nsColor: colors.secondaryText) : .secondary
 	}
 
-	var body: some View {
-		VStack(alignment: .leading, spacing: 10) {
-			HStack(spacing: 6) {
-				Text("History")
-					.font(.system(size: 13, weight: .semibold))
-					.foregroundColor(primaryInk)
-				if historyModel.isLoadingInitial && !historyModel.entries.isEmpty {
-					ProgressView()
-						.controlSize(.mini)
-						.scaleEffect(0.75)
-				}
-				Spacer()
-				HistoryClearButton(
-					embedded: embedded,
-					colors: colors,
-					secondaryInk: secondaryInk,
-					enabled: historyModel.canClearHistory
-				) {
-					historyModel.clearHistory()
-				}
-			}
+	private var filteredDaySections: [HistoryDaySection] {
+		SidebarHistoryView.filteredSections(
+			historyModel.daySections,
+			timeRanges: selectedTimeRanges
+		)
+	}
 
-			HistorySearchField(
-				text: $historyModel.searchQuery,
+	private var hasActiveFilters: Bool {
+		!selectedTimeRanges.isEmpty
+	}
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: LibrarySearchFilterBarMetrics.sectionSpacing) {
+			LibrarySearchFilterHeader(
+				searchPlaceholder: "Search History…",
+				filterTitle: "Filter History",
+				filterHelp: "Filter History",
+				searchQuery: $historyModel.searchQuery,
+				isFiltering: $isFiltering,
+				hasActiveFilters: hasActiveFilters,
 				embedded: embedded,
 				colors: colors,
-				onClear: {
+				onClearSearch: {
 					historyModel.updateSearchQuery("", immediate: true)
 				}
-			)
+			) {
+				VStack(alignment: .leading, spacing: 6) {
+					Text("Time Range")
+						.font(.system(size: LibrarySearchFilterBarMetrics.filterSectionLabelFontSize, weight: .semibold))
+						.foregroundColor(secondaryInk)
+
+					ArcWrapLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+						ForEach(HistoryTimeRangeFilter.allCases) { range in
+							let isSelected = selectedTimeRanges.contains(range)
+							LibraryFilterChipButton(
+								isSelected: isSelected,
+								embedded: embedded,
+								colors: colors
+							) {
+								if isSelected {
+									selectedTimeRanges.remove(range)
+								} else {
+									selectedTimeRanges.insert(range)
+								}
+							} label: {
+								Text(range.title)
+									.font(.system(size: LibrarySearchFilterBarMetrics.filterChipFontSize, weight: isSelected ? .semibold : .medium))
+									.foregroundColor(primaryInk)
+							}
+						}
+					}
+				}
+
+				if hasActiveFilters || historyModel.canClearHistory {
+					HStack(spacing: 8) {
+						if hasActiveFilters {
+							Button("Reset Filters") {
+								selectedTimeRanges.removeAll()
+							}
+							.buttonStyle(.plain)
+							.font(.system(size: 11.5, weight: .medium))
+							.foregroundColor(secondaryInk)
+						}
+						Spacer()
+						if historyModel.canClearHistory {
+							Button("Clear History") {
+								historyModel.clearHistory()
+							}
+							.buttonStyle(.plain)
+							.font(.system(size: 11.5, weight: .medium))
+							.foregroundColor(secondaryInk)
+						}
+					}
+				}
+			}
 			.onValueChange(of: historyModel.searchQuery) { newValue in
 				historyModel.updateSearchQuery(newValue)
 			}
@@ -99,12 +208,12 @@ private struct SidebarHistoryStreamContentView: View {
 						.foregroundColor(secondaryInk)
 				}
 				.frame(maxWidth: .infinity, minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 320)
-			} else if historyModel.daySections.isEmpty {
+			} else if filteredDaySections.isEmpty {
 				VStack(spacing: 6) {
 					Image(systemName: "clock.arrow.circlepath")
 						.font(.system(size: 20))
 						.foregroundColor(secondaryInk.opacity(0.75))
-					Text(historyModel.trimmedSearchQuery.isEmpty ? "No browsing history" : "No matching history")
+					Text(historyModel.trimmedSearchQuery.isEmpty && !hasActiveFilters ? "No browsing history" : "No matching history")
 						.font(.system(size: 12))
 						.foregroundColor(secondaryInk)
 				}
@@ -112,7 +221,7 @@ private struct SidebarHistoryStreamContentView: View {
 			} else {
 				ScrollView(.vertical) {
 					LazyVStack(alignment: .leading, spacing: 2) {
-						ForEach(Array(historyModel.daySections.enumerated()), id: \.element.id) { sectionIndex, section in
+						ForEach(Array(filteredDaySections.enumerated()), id: \.element.id) { sectionIndex, section in
 							Text(section.title)
 								.font(.system(size: 11, weight: .semibold))
 								.foregroundColor(secondaryInk)
@@ -191,6 +300,10 @@ private struct SidebarHistoryStreamContentView: View {
 		.onValueChange(of: sidebarModel.snapshot.historyPresentationToken) { _ in
 			historyModel.reload()
 		}
+		.onValueChange(of: sidebarModel.snapshot.activeProfile?.id) { _ in
+			selectedTimeRanges.removeAll()
+			isFiltering = false
+		}
 	}
 }
 
@@ -200,6 +313,8 @@ private struct SidebarHistoryFallbackContentView: View {
 	let embedded: Bool
 	@Environment(\.colorScheme) private var colorScheme
 	@State private var searchQuery = ""
+	@State private var isFiltering = false
+	@State private var selectedTimeRanges: Set<HistoryTimeRangeFilter> = []
 
 	private static let timeFormatter: DateFormatter = {
 		let formatter = DateFormatter()
@@ -230,39 +345,84 @@ private struct SidebarHistoryFallbackContentView: View {
 			matching: searchQuery
 		)
 		let streamItems = filtered.map(HistoryStreamItem.init(fallbackRecord:))
-		return SidebarHistoryViewModel.groupByDay(streamItems)
+		return SidebarHistoryView.filteredSections(
+			SidebarHistoryViewModel.groupByDay(streamItems),
+			timeRanges: selectedTimeRanges
+		)
+	}
+
+	private var hasActiveFilters: Bool {
+		!selectedTimeRanges.isEmpty
 	}
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: 10) {
-			HStack {
-				Text("History")
-					.font(.system(size: 13, weight: .semibold))
-					.foregroundColor(primaryInk)
-				Spacer()
-				HistoryClearButton(
-					embedded: embedded,
-					colors: colors,
-					secondaryInk: secondaryInk,
-					enabled: !sidebarModel.snapshot.historyEntries.isEmpty
-				) {
-					sidebarModel.clearHistory()
+		VStack(alignment: .leading, spacing: LibrarySearchFilterBarMetrics.sectionSpacing) {
+			LibrarySearchFilterHeader(
+				searchPlaceholder: "Search History…",
+				filterTitle: "Filter History",
+				filterHelp: "Filter History",
+				searchQuery: $searchQuery,
+				isFiltering: $isFiltering,
+				hasActiveFilters: hasActiveFilters,
+				embedded: embedded,
+				colors: colors
+			) {
+				VStack(alignment: .leading, spacing: 6) {
+					Text("Time Range")
+						.font(.system(size: LibrarySearchFilterBarMetrics.filterSectionLabelFontSize, weight: .semibold))
+						.foregroundColor(secondaryInk)
+
+					ArcWrapLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+						ForEach(HistoryTimeRangeFilter.allCases) { range in
+							let isSelected = selectedTimeRanges.contains(range)
+							LibraryFilterChipButton(
+								isSelected: isSelected,
+								embedded: embedded,
+								colors: colors
+							) {
+								if isSelected {
+									selectedTimeRanges.remove(range)
+								} else {
+									selectedTimeRanges.insert(range)
+								}
+							} label: {
+								Text(range.title)
+									.font(.system(size: LibrarySearchFilterBarMetrics.filterChipFontSize, weight: isSelected ? .semibold : .medium))
+									.foregroundColor(primaryInk)
+							}
+						}
+					}
+				}
+
+				if hasActiveFilters || !sidebarModel.snapshot.historyEntries.isEmpty {
+					HStack(spacing: 8) {
+						if hasActiveFilters {
+							Button("Reset Filters") {
+								selectedTimeRanges.removeAll()
+							}
+							.buttonStyle(.plain)
+							.font(.system(size: 11.5, weight: .medium))
+							.foregroundColor(secondaryInk)
+						}
+						Spacer()
+						if !sidebarModel.snapshot.historyEntries.isEmpty {
+							Button("Clear History") {
+								sidebarModel.clearHistory()
+							}
+							.buttonStyle(.plain)
+							.font(.system(size: 11.5, weight: .medium))
+							.foregroundColor(secondaryInk)
+						}
+					}
 				}
 			}
-
-			HistorySearchField(
-				text: $searchQuery,
-				embedded: embedded,
-				colors: colors,
-				onClear: { searchQuery = "" }
-			)
 
 			if daySections.isEmpty {
 				VStack(spacing: 6) {
 					Image(systemName: "clock.arrow.circlepath")
 						.font(.system(size: 20))
 						.foregroundColor(secondaryInk.opacity(0.75))
-					Text(sidebarModel.snapshot.historyEntries.isEmpty ? "No browsing history" : "No matching history")
+					Text(sidebarModel.snapshot.historyEntries.isEmpty && !hasActiveFilters ? "No browsing history" : "No matching history")
 						.font(.system(size: 12))
 						.foregroundColor(secondaryInk)
 				}
@@ -308,82 +468,9 @@ private struct SidebarHistoryFallbackContentView: View {
 		.frame(maxWidth: embedded ? .infinity : nil, maxHeight: embedded ? .infinity : nil, alignment: .topLeading)
 		.onValueChange(of: sidebarModel.snapshot.activeProfile?.id) { _ in
 			searchQuery = ""
+			selectedTimeRanges.removeAll()
+			isFiltering = false
 		}
-	}
-}
-
-private struct HistoryClearButton: View {
-	let embedded: Bool
-	let colors: BrowserColors
-	let secondaryInk: Color
-	let enabled: Bool
-	let action: () -> Void
-
-	@State private var hovered = false
-
-	var body: some View {
-		Button("Clear History", action: action)
-			.buttonStyle(.plain)
-			.font(.system(size: 11.5, weight: .medium))
-			.foregroundColor(enabled ? secondaryInk : secondaryInk.opacity(0.4))
-			.padding(.horizontal, 8)
-			.padding(.vertical, 4)
-			.background(
-				RoundedRectangle(cornerRadius: 7, style: .continuous)
-					.fill(hovered && enabled ? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)) : .clear)
-			)
-			.contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-			.onHover { hovered = $0 }
-			.disabled(!enabled)
-	}
-}
-
-private struct HistorySearchField: View {
-	@Binding var text: String
-	let embedded: Bool
-	let colors: BrowserColors
-	let onClear: () -> Void
-
-	private var primaryInk: Color {
-		embedded ? Color(nsColor: colors.text) : .primary
-	}
-
-	private var secondaryInk: Color {
-		embedded ? Color(nsColor: colors.secondaryText) : .secondary
-	}
-
-	var body: some View {
-		HStack(spacing: 6) {
-			Image(systemName: "magnifyingglass")
-				.font(.system(size: 11.5))
-				.foregroundColor(secondaryInk)
-			TextField("Search history...", text: $text)
-				.textFieldStyle(.plain)
-				.font(.system(size: 12.5))
-				.foregroundColor(primaryInk)
-			if !text.isEmpty {
-				Button {
-					onClear()
-				} label: {
-					Image(systemName: "xmark.circle.fill")
-						.font(.system(size: 11.5))
-						.foregroundColor(secondaryInk)
-				}
-				.buttonStyle(.plain)
-				.accessibilityLabel(Text("Clear Search"))
-			}
-		}
-		.padding(.horizontal, 9)
-		.padding(.vertical, 6)
-		.background(
-			RoundedRectangle(cornerRadius: 8, style: .continuous)
-				.fill(embedded ? Color(nsColor: colors.location) : Color(nsColor: .controlBackgroundColor))
-		)
-		.overlay(
-			RoundedRectangle(cornerRadius: 8, style: .continuous)
-				.strokeBorder(embedded ? Color(nsColor: colors.border) : Color(nsColor: .separatorColor), lineWidth: 0.5)
-		)
-		.sidebarSurfaceColorScheme(isDark: colors.isDark, when: embedded)
 	}
 }
 

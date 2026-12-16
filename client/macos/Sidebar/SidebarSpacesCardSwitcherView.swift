@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum SpaceCardDisplayRow: Identifiable {
 	case single(SidebarTreeNode)
@@ -38,13 +39,187 @@ enum SpaceCardDisplayRow: Identifiable {
 	}
 }
 
+struct SpaceBoardLayoutMetrics: Equatable {
+	let cardCount: Int
+	let cardWidth: CGFloat
+	let cardSpacing: CGFloat
+	let cardHeight: CGFloat
+	let newSpaceButtonDiameter: CGFloat
+	let newSpaceButtonLeadingGap: CGFloat
+	let horizontalPadding: CGFloat
+	let topPadding: CGFloat
+	let bottomPadding: CGFloat
+	let groupWidth: CGFloat
+	let contentWidth: CGFloat
+	let isCentered: Bool
+
+	static func solve(
+		cardCount: Int,
+		viewportSize: CGSize,
+		cardWidth: CGFloat = SidebarSpacesCardSwitcherView.cardWidth,
+		cardSpacing: CGFloat = SidebarSpacesCardSwitcherView.cardSpacing,
+		horizontalShadowPadding: CGFloat = SidebarSpacesCardSwitcherView.horizontalShadowPadding,
+		topShadowPadding: CGFloat = SidebarSpacesCardSwitcherView.topShadowPadding,
+		bottomShadowPadding: CGFloat = SidebarSpacesCardSwitcherView.bottomShadowPadding,
+		newSpaceButtonDiameter: CGFloat = SidebarSpacesCardSwitcherView.newSpaceButtonDiameter,
+		newSpaceButtonLeadingGap: CGFloat = SidebarSpacesCardSwitcherView.newSpaceButtonLeadingGap
+	) -> SpaceBoardLayoutMetrics {
+		let clampedCount = max(0, cardCount)
+		let cardsWidth: CGFloat
+		if clampedCount > 0 {
+			cardsWidth = CGFloat(clampedCount) * cardWidth + CGFloat(clampedCount - 1) * cardSpacing
+		} else {
+			cardsWidth = 0
+		}
+		let groupWidth = clampedCount > 0
+			? cardsWidth + newSpaceButtonLeadingGap + newSpaceButtonDiameter
+			: newSpaceButtonDiameter
+		let minContentWidth = groupWidth + horizontalShadowPadding * 2
+		let isCentered = minContentWidth <= viewportSize.width
+		let horizontalPadding = isCentered
+			? max(horizontalShadowPadding, (viewportSize.width - groupWidth) * 0.5)
+			: horizontalShadowPadding
+		let contentWidth = max(viewportSize.width, minContentWidth)
+		let cardHeight = max(240, viewportSize.height - (topShadowPadding + bottomShadowPadding))
+		return SpaceBoardLayoutMetrics(
+			cardCount: clampedCount,
+			cardWidth: cardWidth,
+			cardSpacing: cardSpacing,
+			cardHeight: cardHeight,
+			newSpaceButtonDiameter: newSpaceButtonDiameter,
+			newSpaceButtonLeadingGap: newSpaceButtonLeadingGap,
+			horizontalPadding: horizontalPadding,
+			topPadding: topShadowPadding,
+			bottomPadding: bottomShadowPadding,
+			groupWidth: groupWidth,
+			contentWidth: contentWidth,
+			isCentered: isCentered
+		)
+	}
+}
+
+enum SpaceCardDropPlanner {
+	static let dragPayloadPrefix = "riarc-space-card-item:"
+
+	struct DragPayload: Equatable {
+		let itemID: UUID
+		let sourceSpaceID: UUID
+		let sourceSection: SidebarSection
+		let sourceParentFolderID: UUID?
+		let kind: SidebarItemKind
+	}
+
+	enum DropDestination: Equatable {
+		case pinned(spaceID: UUID)
+		case folder(spaceID: UUID, folderID: UUID)
+		case today(spaceID: UUID)
+
+		var spaceID: UUID {
+			switch self {
+			case .pinned(let id), .folder(let id, _), .today(let id):
+				return id
+			}
+		}
+	}
+
+	struct ResolvedMove: Equatable {
+		let itemID: UUID
+		let targetSpaceID: UUID
+		let section: SidebarSection
+		let parentFolderID: UUID?
+	}
+
+	static func encodePayload(itemID: UUID) -> String {
+		"\(dragPayloadPrefix)\(itemID.uuidString)"
+	}
+
+	static func decodeItemID(from raw: String) -> UUID? {
+		guard raw.hasPrefix(dragPayloadPrefix) else { return nil }
+		return UUID(uuidString: String(raw.dropFirst(dragPayloadPrefix.count)))
+	}
+
+	static func resolveMove(
+		payload: DragPayload,
+		destination: DropDestination
+	) -> ResolvedMove? {
+		if payload.kind == .folder {
+			guard payload.sourceSection == .pinned else { return nil }
+			switch destination {
+			case .pinned(let spaceID), .today(let spaceID):
+				if payload.sourceSpaceID == spaceID && payload.sourceParentFolderID == nil {
+					return nil
+				}
+				return ResolvedMove(
+					itemID: payload.itemID,
+					targetSpaceID: spaceID,
+					section: .pinned,
+					parentFolderID: nil
+				)
+			case .folder(let spaceID, let folderID):
+				guard payload.itemID != folderID else { return nil }
+				if payload.sourceSpaceID == spaceID && payload.sourceParentFolderID == folderID {
+					return nil
+				}
+				return ResolvedMove(
+					itemID: payload.itemID,
+					targetSpaceID: spaceID,
+					section: .pinned,
+					parentFolderID: folderID
+				)
+			}
+		}
+
+		switch destination {
+		case .pinned(let spaceID):
+			if payload.sourceSpaceID == spaceID
+				&& payload.sourceSection == .pinned
+				&& payload.sourceParentFolderID == nil {
+				return nil
+			}
+			return ResolvedMove(
+				itemID: payload.itemID,
+				targetSpaceID: spaceID,
+				section: .pinned,
+				parentFolderID: nil
+			)
+		case .folder(let spaceID, let folderID):
+			if payload.sourceSpaceID == spaceID
+				&& payload.sourceSection == .pinned
+				&& payload.sourceParentFolderID == folderID {
+				return nil
+			}
+			return ResolvedMove(
+				itemID: payload.itemID,
+				targetSpaceID: spaceID,
+				section: .pinned,
+				parentFolderID: folderID
+			)
+		case .today(let spaceID):
+			if payload.sourceSpaceID == spaceID
+				&& payload.sourceSection == .today
+				&& payload.sourceParentFolderID == nil {
+				return nil
+			}
+			return ResolvedMove(
+				itemID: payload.itemID,
+				targetSpaceID: spaceID,
+				section: .today,
+				parentFolderID: nil
+			)
+		}
+	}
+}
+
 struct SidebarSpacesCardSwitcherView: View {
-	static let cardWidth: CGFloat = 236
-	static let cardSpacing: CGFloat = 14
+	static let cardWidth: CGFloat = 224
+	static let cardSpacing: CGFloat = 22
 	static var cardStride: CGFloat { cardWidth + cardSpacing }
-	static let horizontalShadowPadding: CGFloat = 36
-	static let topShadowPadding: CGFloat = 32
-	static let bottomShadowPadding: CGFloat = 46
+	static let cardCornerRadius: CGFloat = 12
+	static let horizontalShadowPadding: CGFloat = 32
+	static let topShadowPadding: CGFloat = 40
+	static let bottomShadowPadding: CGFloat = 48
+	static let newSpaceButtonDiameter: CGFloat = 28
+	static let newSpaceButtonLeadingGap: CGFloat = 30
 
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
@@ -55,6 +230,8 @@ struct SidebarSpacesCardSwitcherView: View {
 	@State private var draggedSpaceID: UUID?
 	@State private var dragBaseTranslationX: CGFloat = 0
 	@State private var dragCurrentOffsetX: CGFloat = 0
+	@State private var activeTabDrag: SpaceCardDropPlanner.DragPayload?
+	@State private var activeTabDropDestination: SpaceCardDropPlanner.DropDestination?
 
 	private var previews: [SpaceCardPreviewData] {
 		model.spaceCardPreviews()
@@ -80,37 +257,70 @@ struct SidebarSpacesCardSwitcherView: View {
 	var body: some View {
 		let currentPreviews = displayedPreviews
 		GeometryReader { geometry in
-			ScrollView(.horizontal, showsIndicators: true) {
-				HStack(alignment: .top, spacing: Self.cardSpacing) {
-					ForEach(currentPreviews) { preview in
-						let isBeingDragged = draggedSpaceID == preview.id
-						SpaceCardColumnView(
-							preview: preview,
-							model: model,
-							isPresented: $isPresented,
-							isDraggingCard: isBeingDragged,
-							onDragChanged: { translationX in
-								handleCardDragChanged(spaceID: preview.id, translationX: translationX)
-							},
-							onDragEnded: {
-								handleCardDragEnded()
-							},
-							onDragCancelled: {
-								handleCardDragCancelled()
-							}
-						)
-						.frame(
-							width: Self.cardWidth,
-							height: max(240, geometry.size.height - (Self.topShadowPadding + Self.bottomShadowPadding))
-						)
-						.offset(x: isBeingDragged ? dragCurrentOffsetX : 0)
-						.scaleEffect(isBeingDragged ? 1.015 : 1.0)
-						.zIndex(isBeingDragged ? 20 : 0)
+			let boardLayout = SpaceBoardLayoutMetrics.solve(
+				cardCount: currentPreviews.count,
+				viewportSize: geometry.size
+			)
+			ScrollView(.horizontal, showsIndicators: !boardLayout.isCentered) {
+				HStack(alignment: .center, spacing: 0) {
+					HStack(alignment: .top, spacing: Self.cardSpacing) {
+						ForEach(currentPreviews) { preview in
+							let isBeingDragged = draggedSpaceID == preview.id
+							SpaceCardColumnView(
+								preview: preview,
+								model: model,
+								isPresented: $isPresented,
+								isDraggingCard: isBeingDragged,
+								activeTabDrag: $activeTabDrag,
+								activeTabDropDestination: $activeTabDropDestination,
+								onPerformTabDrop: { destination in
+									performTabDrop(to: destination)
+								},
+								onDragChanged: { translationX in
+									handleCardDragChanged(spaceID: preview.id, translationX: translationX)
+								},
+								onDragEnded: {
+									handleCardDragEnded()
+								},
+								onDragCancelled: {
+									handleCardDragCancelled()
+								}
+							)
+							.frame(
+								width: boardLayout.cardWidth,
+								height: boardLayout.cardHeight
+							)
+							.offset(x: isBeingDragged ? dragCurrentOffsetX : 0)
+							.scaleEffect(isBeingDragged ? 1.015 : 1.0)
+							.zIndex(isBeingDragged ? 20 : 0)
+							.transition(
+								reduceMotion
+									? .identity
+									: .opacity.combined(with: .scale(scale: 0.96))
+							)
+						}
 					}
+					.animation(
+						reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86),
+						value: currentPreviews.map(\.id)
+					)
+
+					SpaceBoardNewSpaceButton(
+						diameter: Self.newSpaceButtonDiameter,
+						reduceMotion: reduceMotion
+					) {
+						model.beginCreateSpace()
+					}
+					.padding(.leading, currentPreviews.isEmpty ? 0 : Self.newSpaceButtonLeadingGap)
 				}
-				.padding(.horizontal, Self.horizontalShadowPadding)
-				.padding(.top, Self.topShadowPadding)
-				.padding(.bottom, Self.bottomShadowPadding)
+				.padding(.horizontal, boardLayout.horizontalPadding)
+				.padding(.top, boardLayout.topPadding)
+				.padding(.bottom, boardLayout.bottomPadding)
+				.frame(
+					minWidth: geometry.size.width,
+					minHeight: geometry.size.height,
+					alignment: boardLayout.isCentered ? .center : .leading
+				)
 			}
 			.coordinateSpace(name: "spaces-carousel")
 		}
@@ -127,18 +337,45 @@ struct SidebarSpacesCardSwitcherView: View {
 		}
 		.onDisappear {
 			handleCardDragCancelled()
+			clearTabDragState()
 		}
 		.onValueChange(of: isPresented) { presented in
 			if !presented {
 				handleCardDragCancelled()
+				clearTabDragState()
 			}
 		}
 		.onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
 			handleCardDragCancelled()
+			clearTabDragState()
 		}
 		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
 			handleCardDragCancelled()
+			clearTabDragState()
 		}
+	}
+
+	private func performTabDrop(to destination: SpaceCardDropPlanner.DropDestination) -> Bool {
+		defer { clearTabDragState() }
+		guard let payload = activeTabDrag,
+		      let move = SpaceCardDropPlanner.resolveMove(payload: payload, destination: destination) else {
+			return false
+		}
+		model.moveItem(
+			move.itemID,
+			toSpace: move.targetSpaceID,
+			section: move.section,
+			parentFolderID: move.parentFolderID
+		)
+		if model.snapshot.hapticFeedbackOnReorder {
+			model.performHapticFeedback()
+		}
+		return true
+	}
+
+	private func clearTabDragState() {
+		activeTabDrag = nil
+		activeTabDropDestination = nil
 	}
 
 	private func handleCardDragChanged(spaceID: UUID, translationX: CGFloat) {
@@ -208,6 +445,88 @@ struct SidebarSpacesCardSwitcherView: View {
 	}
 }
 
+private struct SpaceBoardNewSpaceButton: View {
+	let diameter: CGFloat
+	let reduceMotion: Bool
+	let action: () -> Void
+
+	@State private var hovered = false
+
+	var body: some View {
+		Button(action: action) {
+			ZStack {
+				Circle()
+					.fill(Color.white.opacity(hovered ? 1.0 : 0.94))
+					.overlay(
+						Circle()
+							.strokeBorder(Color.black.opacity(0.08), lineWidth: 0.75)
+					)
+					.shadow(
+						color: Color.black.opacity(hovered ? 0.22 : 0.14),
+						radius: hovered ? 6 : 3,
+						x: 0,
+						y: 1.5
+					)
+
+				Image(systemName: "plus")
+					.font(.system(size: 12.5, weight: .bold))
+					.foregroundColor(Color(nsColor: NSColor(srgbRed: 0.20, green: 0.20, blue: 0.23, alpha: 0.90)))
+			}
+			.frame(width: diameter, height: diameter)
+			.scaleEffect(hovered && !reduceMotion ? 1.06 : 1.0)
+			.animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovered)
+			.contentShape(Circle())
+		}
+		.buttonStyle(.plain)
+		.focusable(false)
+		.onHover { hovered = $0 }
+		.arcPillTooltip(
+			ArcTooltipContent(title: "New Space"),
+			isHovered: hovered,
+			placement: .below
+		)
+		.accessibilityLabel(Text("New Space"))
+	}
+}
+
+private struct SpaceCardDropDelegate: DropDelegate {
+	let destination: SpaceCardDropPlanner.DropDestination
+	@Binding var activeTabDrag: SpaceCardDropPlanner.DragPayload?
+	@Binding var activeTabDropDestination: SpaceCardDropPlanner.DropDestination?
+	let onPerformDrop: (SpaceCardDropPlanner.DropDestination) -> Bool
+
+	func validateDrop(info: DropInfo) -> Bool {
+		guard let payload = activeTabDrag else { return false }
+		return SpaceCardDropPlanner.resolveMove(payload: payload, destination: destination) != nil
+	}
+
+	func dropEntered(info: DropInfo) {
+		guard validateDrop(info: info) else { return }
+		activeTabDropDestination = destination
+	}
+
+	func dropUpdated(info: DropInfo) -> DropProposal? {
+		guard validateDrop(info: info) else {
+			if activeTabDropDestination == destination {
+				activeTabDropDestination = nil
+			}
+			return DropProposal(operation: .forbidden)
+		}
+		activeTabDropDestination = destination
+		return DropProposal(operation: .move)
+	}
+
+	func dropExited(info: DropInfo) {
+		if activeTabDropDestination == destination {
+			activeTabDropDestination = nil
+		}
+	}
+
+	func performDrop(info: DropInfo) -> Bool {
+		onPerformDrop(destination)
+	}
+}
+
 private struct SpaceCardCursorRectView: NSViewRepresentable {
 	let isDragging: Bool
 
@@ -245,6 +564,9 @@ private struct SpaceCardColumnView: View {
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
 	let isDraggingCard: Bool
+	@Binding var activeTabDrag: SpaceCardDropPlanner.DragPayload?
+	@Binding var activeTabDropDestination: SpaceCardDropPlanner.DropDestination?
+	let onPerformTabDrop: (SpaceCardDropPlanner.DropDestination) -> Bool
 	let onDragChanged: (CGFloat) -> Void
 	let onDragEnded: () -> Void
 	let onDragCancelled: () -> Void
@@ -263,6 +585,7 @@ private struct SpaceCardColumnView: View {
 	@State private var suppressThemeCommit = false
 	@State private var clearHovered = false
 	@State private var themeButtonHovered = false
+	@State private var profilePillHovered = false
 	@State private var dragHandleHovered = false
 
 	private var space: SidebarSpaceItem {
@@ -295,6 +618,18 @@ private struct SpaceCardColumnView: View {
 		SpaceCardDisplayRow.buildRows(from: Self.flattenNodes(preview.todayNodes))
 	}
 
+	private var isCardDropTarget: Bool {
+		activeTabDropDestination?.spaceID == space.id
+	}
+
+	private var isPinnedDropTarget: Bool {
+		activeTabDropDestination == .pinned(spaceID: space.id)
+	}
+
+	private var isTodayDropTarget: Bool {
+		activeTabDropDestination == .today(spaceID: space.id)
+	}
+
 	private static func flattenNodes(_ nodes: [SidebarTreeNode]) -> [SidebarTreeNode] {
 		var result: [SidebarTreeNode] = []
 		for node in nodes {
@@ -307,22 +642,67 @@ private struct SpaceCardColumnView: View {
 	}
 
 	private var profilePillFill: Color {
-		cardColors.isDark
+		if profilePillHovered {
+			return cardColors.isDark
+				? Color.white.opacity(0.18)
+				: Color.black.opacity(0.13)
+		}
+		return cardColors.isDark
 			? Color.white.opacity(0.11)
+			: Color.black.opacity(0.08)
+	}
+
+	private var dropHighlightFill: Color {
+		cardColors.isDark
+			? Color.white.opacity(0.14)
 			: Color.black.opacity(0.08)
 	}
 
 	var body: some View {
 		let exportTargets = model.sameProfileOtherSpaces(for: space.id)
+		let cornerRadius = SidebarSpacesCardSwitcherView.cardCornerRadius
 		VStack(alignment: .leading, spacing: 0) {
 			headerView
+				.onDrop(
+					of: [.utf8PlainText],
+					delegate: SpaceCardDropDelegate(
+						destination: .pinned(spaceID: space.id),
+						activeTabDrag: $activeTabDrag,
+						activeTabDropDestination: $activeTabDropDestination,
+						onPerformDrop: onPerformTabDrop
+					)
+				)
 
 			ScrollView(.vertical, showsIndicators: false) {
 				VStack(alignment: .leading, spacing: 2) {
-					if !pinnedRows.isEmpty {
-						ForEach(pinnedRows) { row in
-							rowView(row)
+					if !pinnedRows.isEmpty || isPinnedDropTarget {
+						VStack(alignment: .leading, spacing: 2) {
+							ForEach(pinnedRows) { row in
+								rowView(row, section: .pinned)
+							}
+							if isPinnedDropTarget && pinnedRows.isEmpty {
+								Text("Drop to Pin")
+									.font(.system(size: 11, weight: .medium))
+									.foregroundColor(Color(nsColor: cardColors.secondaryText))
+									.frame(maxWidth: .infinity, alignment: .leading)
+									.padding(.horizontal, 8)
+									.frame(height: 26)
+							}
 						}
+						.padding(.vertical, isPinnedDropTarget ? 2 : 0)
+						.background(
+							RoundedRectangle(cornerRadius: 8, style: .continuous)
+								.fill(isPinnedDropTarget ? dropHighlightFill : Color.clear)
+						)
+						.onDrop(
+							of: [.utf8PlainText],
+							delegate: SpaceCardDropDelegate(
+								destination: .pinned(spaceID: space.id),
+								activeTabDrag: $activeTabDrag,
+								activeTabDropDestination: $activeTabDropDestination,
+								onPerformDrop: onPerformTabDrop
+							)
+						)
 					}
 
 					if !todayRows.isEmpty {
@@ -357,35 +737,61 @@ private struct SpaceCardColumnView: View {
 						.padding(.vertical, 5)
 
 						ForEach(todayRows) { row in
-							rowView(row)
+							rowView(row, section: .today)
 						}
+					}
+
+					if isTodayDropTarget {
+						RoundedRectangle(cornerRadius: 8, style: .continuous)
+							.fill(dropHighlightFill)
+							.frame(height: 28)
+							.overlay(
+								Text("Move to \(space.name)")
+									.font(.system(size: 11, weight: .medium))
+									.foregroundColor(Color(nsColor: cardColors.secondaryText))
+									.padding(.horizontal, 8),
+								alignment: .leading
+							)
+							.padding(.top, 2)
 					}
 				}
 				.padding(.horizontal, 6)
 				.padding(.bottom, 8)
+				.frame(maxWidth: .infinity, minHeight: 40, alignment: .topLeading)
 			}
 			.frame(maxWidth: .infinity, maxHeight: .infinity)
+			.onDrop(
+				of: [.utf8PlainText],
+				delegate: SpaceCardDropDelegate(
+					destination: .today(spaceID: space.id),
+					activeTabDrag: $activeTabDrag,
+					activeTabDropDestination: $activeTabDropDestination,
+					onPerformDrop: onPerformTabDrop
+				)
+			)
 
 			footerView(exportTargets: exportTargets)
 		}
 		.background(SpaceThemeCardBackground(theme: displayedTheme, colorScheme: resolvedSystemColorScheme))
-		.clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+		.clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
 		.overlay(
-			RoundedRectangle(cornerRadius: 14, style: .continuous)
+			RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 				.strokeBorder(
-					isDraggingCard
-						? Color(nsColor: cardColors.text).opacity(0.45)
-						: Color(nsColor: cardColors.border).opacity(hovered ? 0.85 : 0.45),
-					lineWidth: isDraggingCard ? 1.5 : 0.75
+					isCardDropTarget
+						? Color(nsColor: cardColors.text).opacity(0.65)
+						: (isDraggingCard
+							? Color(nsColor: cardColors.text).opacity(0.45)
+							: Color(nsColor: cardColors.border).opacity(hovered ? 0.85 : 0.45)),
+					lineWidth: isCardDropTarget ? 2.0 : (isDraggingCard ? 1.5 : 0.75)
 				)
 		)
 		.shadow(
-			color: Color.black.opacity(isDraggingCard ? 0.42 : (cardColors.isDark ? 0.28 : 0.12)),
+			color: Color.black.opacity(isDraggingCard ? 0.42 : (cardColors.isDark ? 0.28 : 0.14)),
 			radius: isDraggingCard ? 16 : (hovered ? 8 : 5),
 			x: 0,
 			y: isDraggingCard ? 6 : 2
 		)
-		.contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+		.contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
 		.onTapGesture {
 			guard !isRenaming && !isDraggingCard else { return }
 			model.selectSpace(space.id)
@@ -451,7 +857,7 @@ private struct SpaceCardColumnView: View {
 
 	@ViewBuilder
 	private var headerView: some View {
-		HStack(spacing: 6) {
+		HStack(spacing: 5) {
 			if !space.iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
 				Button {
 					draftIcon = space.iconName
@@ -488,6 +894,9 @@ private struct SpaceCardColumnView: View {
 					.foregroundColor(Color(nsColor: cardColors.text))
 					.lineLimit(1)
 					.truncationMode(.tail)
+					.onTapGesture(count: 2) {
+						beginRename()
+					}
 			}
 
 			Spacer(minLength: 4)
@@ -522,7 +931,7 @@ private struct SpaceCardColumnView: View {
 				}
 				.foregroundColor(Color(nsColor: cardColors.secondaryText))
 				.padding(.horizontal, 7)
-				.padding(.vertical, 3.5)
+				.padding(.vertical, 3)
 				.background(
 					Capsule()
 						.fill(profilePillFill)
@@ -531,7 +940,8 @@ private struct SpaceCardColumnView: View {
 			.menuStyle(.borderlessButton)
 			.menuIndicator(.hidden)
 			.fixedSize(horizontal: true, vertical: false)
-			.frame(maxWidth: 96)
+			.frame(maxWidth: 92)
+			.onHover { profilePillHovered = $0 }
 			.help("Profile: \(space.profileName)")
 
 			Button {
@@ -542,7 +952,7 @@ private struct SpaceCardColumnView: View {
 				Image(systemName: "paintbrush.pointed")
 					.font(.system(size: 12.5, weight: .medium))
 					.foregroundColor(Color(nsColor: themeButtonHovered || showingThemePicker ? cardColors.text : cardColors.secondaryText))
-					.frame(width: 24, height: 24)
+					.frame(width: 22, height: 22)
 					.background(
 						RoundedRectangle(cornerRadius: 6, style: .continuous)
 							.fill(themeButtonHovered || showingThemePicker ? Color(nsColor: cardColors.hover) : Color.clear)
@@ -551,7 +961,11 @@ private struct SpaceCardColumnView: View {
 			.buttonStyle(.plain)
 			.focusable(false)
 			.onHover { themeButtonHovered = $0 }
-			.help("Edit Theme Color")
+			.arcPillTooltip(
+				ArcTooltipContent(title: "Edit Theme Color"),
+				isHovered: themeButtonHovered && !showingThemePicker,
+				placement: .below
+			)
 			.accessibilityLabel(Text("Edit Theme Color for \(space.name)"))
 		}
 		.padding(.horizontal, 12)
@@ -575,6 +989,11 @@ private struct SpaceCardColumnView: View {
 				.onHover { inside in
 					dragHandleHovered = inside
 				}
+				.arcPillTooltip(
+					ArcTooltipContent(title: "Drag to Reorder Space"),
+					isHovered: dragHandleHovered && !isDraggingCard,
+					placement: .below
+				)
 				.gesture(
 					DragGesture(minimumDistance: 3, coordinateSpace: .named("spaces-carousel"))
 						.updating($isDragGestureActive) { _, state, _ in
@@ -597,7 +1016,6 @@ private struct SpaceCardColumnView: View {
 						onDragCancelled()
 					}
 				}
-				.help("Drag to Reorder Space")
 				.accessibilityLabel(Text("Drag to Reorder \(space.name)"))
 
 			Spacer()
@@ -617,27 +1035,76 @@ private struct SpaceCardColumnView: View {
 			)
 			.frame(width: 24, height: 22)
 			.onHover { ellipsisHovered = $0 }
+			.arcPillTooltip(
+				ArcTooltipContent(title: "More options"),
+				isHovered: ellipsisHovered && !isMenuOpen,
+				placement: .below
+			)
 		}
 		.padding(.horizontal, 10)
 		.padding(.vertical, 8)
 	}
 
+	private func parentFolderID(for itemID: UUID) -> UUID? {
+		model.snapshot.workspaceItems.first(where: { $0.id == itemID })?.parentFolderID
+	}
+
 	@ViewBuilder
-	private func rowView(_ row: SpaceCardDisplayRow) -> some View {
+	private func rowView(_ row: SpaceCardDisplayRow, section: SidebarSection) -> some View {
 		switch row {
 		case .single(let node):
-			SpaceCardNodeRow(
+			let isFolderDropTarget = node.kind == .folder
+				&& activeTabDropDestination == .folder(spaceID: space.id, folderID: node.id)
+			let canDragNode = (node.kind == .tab) || (node.kind == .folder && section == .pinned)
+			let baseRow = SpaceCardNodeRow(
 				node: node,
 				isActive: node.id == preview.activeItemID,
+				isDropTarget: isFolderDropTarget,
 				colors: cardColors,
 				onSelect: { handleNodeTap(node) },
 				onClose: node.kind == .tab ? { model.closeItem(id: node.id) } : nil
 			)
+			let draggableRow = Group {
+				if canDragNode {
+					baseRow.onDrag {
+						let payload = SpaceCardDropPlanner.DragPayload(
+							itemID: node.id,
+							sourceSpaceID: space.id,
+							sourceSection: section,
+							sourceParentFolderID: parentFolderID(for: node.id),
+							kind: node.kind
+						)
+						activeTabDrag = payload
+						return NSItemProvider(object: SpaceCardDropPlanner.encodePayload(itemID: node.id) as NSString)
+					}
+				} else {
+					baseRow
+				}
+			}
+			if node.kind == .folder && section == .pinned {
+				draggableRow.onDrop(
+					of: [.utf8PlainText],
+					delegate: SpaceCardDropDelegate(
+						destination: .folder(spaceID: space.id, folderID: node.id),
+						activeTabDrag: $activeTabDrag,
+						activeTabDropDestination: $activeTabDropDestination,
+						onPerformDrop: onPerformTabDrop
+					)
+				)
+			} else {
+				draggableRow
+			}
 		case .splitGroup(_, let nodes):
 			SpaceCardSplitRow(
 				nodes: nodes,
+				spaceID: space.id,
+				section: section,
 				activeItemID: preview.activeItemID,
 				colors: cardColors,
+				parentFolderIDProvider: { parentFolderID(for: $0) },
+				onBeginDrag: { payload in
+					activeTabDrag = payload
+				},
 				onSelect: { node in handleNodeTap(node) },
 				onClose: { node in model.closeItem(id: node.id) }
 			)
@@ -702,6 +1169,7 @@ private struct SpaceCardColumnView: View {
 private struct SpaceCardNodeRow: View {
 	let node: SidebarTreeNode
 	let isActive: Bool
+	let isDropTarget: Bool
 	let colors: BrowserColors
 	let onSelect: () -> Void
 	let onClose: (() -> Void)?
@@ -781,10 +1249,19 @@ private struct SpaceCardNodeRow: View {
 			RoundedRectangle(cornerRadius: 8, style: .continuous)
 				.fill(
 					Color(
-						nsColor: isActive
-							? (hovered ? colors.activeTabHoverFill : colors.activeTabFill)
-							: (hovered ? colors.hover : .clear)
+						nsColor: isDropTarget
+							? colors.selected
+							: (isActive
+								? (hovered ? colors.activeTabHoverFill : colors.activeTabFill)
+								: (hovered ? colors.hover : .clear))
 					)
+				)
+		)
+		.overlay(
+			RoundedRectangle(cornerRadius: 8, style: .continuous)
+				.strokeBorder(
+					isDropTarget ? Color(nsColor: colors.text).opacity(0.45) : Color.clear,
+					lineWidth: 1
 				)
 		)
 		.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -794,8 +1271,12 @@ private struct SpaceCardNodeRow: View {
 
 private struct SpaceCardSplitRow: View {
 	let nodes: [SidebarTreeNode]
+	let spaceID: UUID
+	let section: SidebarSection
 	let activeItemID: UUID?
 	let colors: BrowserColors
+	let parentFolderIDProvider: (UUID) -> UUID?
+	let onBeginDrag: (SpaceCardDropPlanner.DragPayload) -> Void
 	let onSelect: (SidebarTreeNode) -> Void
 	let onClose: (SidebarTreeNode) -> Void
 
@@ -866,6 +1347,18 @@ private struct SpaceCardSplitRow: View {
 							)
 						)
 				)
+				.onDrag {
+					onBeginDrag(
+						SpaceCardDropPlanner.DragPayload(
+							itemID: node.id,
+							sourceSpaceID: spaceID,
+							sourceSection: section,
+							sourceParentFolderID: parentFolderIDProvider(node.id),
+							kind: .tab
+						)
+					)
+					return NSItemProvider(object: SpaceCardDropPlanner.encodePayload(itemID: node.id) as NSString)
+				}
 				.onHover { inside in
 					if inside {
 						hoveredNodeID = node.id

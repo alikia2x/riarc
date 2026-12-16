@@ -612,6 +612,7 @@ final class SidebarViewModel: ObservableObject {
 	@Published var isSidebarPinned = true
 	private var preferences: BrowserPreferences?
 	private var isHydratingLibraryTab = false
+	private var isRefreshingLibraryData = false
 	@Published var selectedLibraryTab: SidebarLibraryTab = .downloads {
 		didSet {
 			if !isHydratingLibraryTab && selectedLibraryTab.isRailTab {
@@ -619,6 +620,9 @@ final class SidebarViewModel: ObservableObject {
 			}
 			if oldValue != selectedLibraryTab {
 				onLibraryTabChanged?(selectedLibraryTab)
+				if !isHydratingLibraryTab && isLibraryPresented {
+					refreshLibraryDataIfNeeded()
+				}
 			}
 		}
 	}
@@ -2103,6 +2107,13 @@ final class SidebarViewModel: ObservableObject {
 			selectedLibraryTab = resolvedPersistedLibraryTab()
 		}
 		isLibraryPresented = true
+		refreshLibraryDataIfNeeded()
+	}
+
+	func refreshLibraryDataIfNeeded() {
+		guard !isRefreshingLibraryData else { return }
+		isRefreshingLibraryData = true
+		defer { isRefreshingLibraryData = false }
 		delegate?.sidebarRefreshLibraryData()
 	}
 

@@ -84,7 +84,8 @@ enum WorkspaceUndoEntry: Equatable, Sendable {
 		space: SpaceRecord,
 		items: [SidebarItemRecord],
 		wasActiveSpace: Bool,
-		splitGroups: [SplitGroupRecord] = []
+		splitGroups: [SplitGroupRecord] = [],
+		archiveIDs: [UUID] = []
 	)
 	case deletedFolder(
 		spaceID: UUID,

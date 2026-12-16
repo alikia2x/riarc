@@ -735,109 +735,54 @@ struct SidebarMediaView: View {
 	}
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: 10) {
-			if isFiltering {
-				VStack(alignment: .leading, spacing: 12) {
-					HStack {
-						Text("Filter Media")
-							.font(.system(size: 14, weight: .semibold))
-							.foregroundColor(primaryInk)
-						Spacer()
-						Button("Done") {
-							isFiltering = false
-						}
-						.buttonStyle(.plain)
-						.font(.system(size: 12, weight: .medium))
-						.foregroundColor(primaryInk)
-						.padding(.horizontal, 12)
-						.padding(.vertical, 6)
-						.background(
-							RoundedRectangle(cornerRadius: 8, style: .continuous)
-								.fill(Color(nsColor: colors.hover))
-						)
-					}
+		VStack(alignment: .leading, spacing: LibrarySearchFilterBarMetrics.sectionSpacing) {
+			LibrarySearchFilterHeader(
+				searchPlaceholder: "Search Media…",
+				filterTitle: "Filter Media",
+				filterHelp: "Filter Media",
+				searchQuery: $searchQuery,
+				isFiltering: $isFiltering,
+				hasActiveFilters: !selectedKinds.isEmpty,
+				embedded: true,
+				colors: colors
+			) {
+				VStack(alignment: .leading, spacing: 6) {
+					Text("Media Type")
+						.font(.system(size: LibrarySearchFilterBarMetrics.filterSectionLabelFontSize, weight: .semibold))
+						.foregroundColor(secondaryInk)
 
-					VStack(alignment: .leading, spacing: 6) {
-						Text("Media Type")
-							.font(.system(size: 11.5, weight: .semibold))
-							.foregroundColor(secondaryInk)
-
-						ArcWrapLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-							ForEach(LocalMediaKind.allCases) { kind in
-								let isSelected = selectedKinds.contains(kind)
-								Button {
-									if isSelected {
-										selectedKinds.remove(kind)
-									} else {
-										selectedKinds.insert(kind)
-									}
-								} label: {
-									Text(kind.title)
-										.font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-										.foregroundColor(primaryInk)
-										.padding(.horizontal, 10)
-										.padding(.vertical, 6)
-										.background(
-											RoundedRectangle(cornerRadius: 8, style: .continuous)
-												.fill(Color(nsColor: isSelected ? colors.selected : colors.hover))
-										)
+					ArcWrapLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+						ForEach(LocalMediaKind.allCases) { kind in
+							let isSelected = selectedKinds.contains(kind)
+							LibraryFilterChipButton(
+								isSelected: isSelected,
+								embedded: true,
+								colors: colors
+							) {
+								if isSelected {
+									selectedKinds.remove(kind)
+								} else {
+									selectedKinds.insert(kind)
 								}
-								.buttonStyle(.plain)
-								.focusable(false)
+							} label: {
+								Text(kind.title)
+									.font(.system(size: LibrarySearchFilterBarMetrics.filterChipFontSize, weight: isSelected ? .semibold : .medium))
+									.foregroundColor(primaryInk)
 							}
 						}
 					}
 				}
-			} else {
-				HStack(spacing: 8) {
-					HStack(spacing: 6) {
-						Image(systemName: "magnifyingglass")
-							.font(.system(size: 12))
-							.foregroundColor(secondaryInk)
-						TextField("Search Media…", text: $searchQuery)
-							.textFieldStyle(.plain)
-							.font(.system(size: 12.5))
-							.foregroundColor(primaryInk)
-						if !searchQuery.isEmpty {
-							Button {
-								searchQuery = ""
-							} label: {
-								Image(systemName: "xmark.circle.fill")
-									.font(.system(size: 11.5))
-									.foregroundColor(secondaryInk)
-							}
-							.buttonStyle(.plain)
-							.accessibilityLabel(Text("Clear Search"))
-						}
-					}
-					.padding(.horizontal, 9)
-					.padding(.vertical, 7)
-					.background(
-						RoundedRectangle(cornerRadius: 9, style: .continuous)
-							.fill(Color(nsColor: colors.location))
-					)
-					.sidebarSurfaceColorScheme(isDark: colors.isDark)
 
-					Button {
-						isFiltering = true
-					} label: {
-						HStack(spacing: 5) {
-							Image(systemName: "line.3.horizontal.decrease.circle")
-								.font(.system(size: 12.5, weight: .medium))
-							Text("Filter")
-								.font(.system(size: 12.5, weight: .medium))
+				if !selectedKinds.isEmpty {
+					HStack(spacing: 8) {
+						Button("Reset Filters") {
+							selectedKinds.removeAll()
 						}
-						.foregroundColor(primaryInk)
-						.padding(.horizontal, 10)
-						.padding(.vertical, 7)
-						.background(
-							RoundedRectangle(cornerRadius: 9, style: .continuous)
-								.fill(Color(nsColor: selectedKinds.isEmpty ? colors.hover : colors.selected))
-						)
+						.buttonStyle(.plain)
+						.font(.system(size: 11.5, weight: .medium))
+						.foregroundColor(secondaryInk)
+						Spacer()
 					}
-					.buttonStyle(.plain)
-					.focusable(false)
-					.help("Filter Media")
 				}
 			}
 

@@ -602,141 +602,64 @@ struct SidebarFullDownloadsView: View {
 	}
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: 10) {
-			if isFiltering {
-				VStack(alignment: .leading, spacing: 12) {
-					HStack {
-						Text("Filter Downloads")
-							.font(.system(size: 14, weight: .semibold))
-							.foregroundColor(primaryInk)
+		VStack(alignment: .leading, spacing: LibrarySearchFilterBarMetrics.sectionSpacing) {
+			LibrarySearchFilterHeader(
+				searchPlaceholder: "Search Downloads…",
+				filterTitle: "Filter Downloads",
+				filterHelp: "Filter Downloads",
+				searchQuery: $searchQuery,
+				isFiltering: $isFiltering,
+				hasActiveFilters: hasActiveFilters,
+				embedded: embedded,
+				colors: colors
+			) {
+				VStack(alignment: .leading, spacing: 6) {
+					Text("File Type")
+						.font(.system(size: LibrarySearchFilterBarMetrics.filterSectionLabelFontSize, weight: .semibold))
+						.foregroundColor(secondaryInk)
 
-						Spacer()
-
-						Button("Done") {
-							isFiltering = false
-						}
-						.buttonStyle(.plain)
-						.font(.system(size: 12, weight: .medium))
-						.foregroundColor(primaryInk)
-						.padding(.horizontal, 12)
-						.padding(.vertical, 6)
-						.background(
-							RoundedRectangle(cornerRadius: 8, style: .continuous)
-								.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.08))
-						)
-					}
-
-					VStack(alignment: .leading, spacing: 6) {
-						Text("File Type")
-							.font(.system(size: 11.5, weight: .semibold))
-							.foregroundColor(secondaryInk)
-
-						ArcWrapLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-							ForEach(DownloadKindFilter.allCases) { kind in
-								let isSelected = selectedKinds.contains(kind)
-								Button {
-									if isSelected {
-										selectedKinds.remove(kind)
-									} else {
-										selectedKinds.insert(kind)
-									}
-								} label: {
-									Text(kind.title)
-										.font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-										.foregroundColor(primaryInk)
-										.padding(.horizontal, 10)
-										.padding(.vertical, 6)
-										.background(
-											RoundedRectangle(cornerRadius: 8, style: .continuous)
-												.fill(
-													isSelected
-														? (embedded ? Color(nsColor: colors.selected) : Color.accentColor.opacity(0.22))
-														: (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06))
-												)
-										)
+					ArcWrapLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+						ForEach(DownloadKindFilter.allCases) { kind in
+							let isSelected = selectedKinds.contains(kind)
+							LibraryFilterChipButton(
+								isSelected: isSelected,
+								embedded: embedded,
+								colors: colors
+							) {
+								if isSelected {
+									selectedKinds.remove(kind)
+								} else {
+									selectedKinds.insert(kind)
 								}
-								.buttonStyle(.plain)
-								.focusable(false)
-							}
-						}
-					}
-
-					if hasClearableDownloads || hasActiveFilters {
-						HStack(spacing: 8) {
-							if hasActiveFilters {
-								Button("Reset Filters") {
-									selectedKinds.removeAll()
-								}
-								.buttonStyle(.plain)
-								.font(.system(size: 11.5, weight: .medium))
-								.foregroundColor(secondaryInk)
-							}
-							Spacer()
-							if hasClearableDownloads {
-								Button("Clear Completed") {
-									model.clearCompletedDownloads()
-								}
-								.buttonStyle(.plain)
-								.font(.system(size: 11.5, weight: .medium))
-								.foregroundColor(secondaryInk)
+							} label: {
+								Text(kind.title)
+									.font(.system(size: LibrarySearchFilterBarMetrics.filterChipFontSize, weight: isSelected ? .semibold : .medium))
+									.foregroundColor(primaryInk)
 							}
 						}
 					}
 				}
-			} else {
-				HStack(spacing: 6) {
-					HStack(spacing: 7) {
-						Image(systemName: "magnifyingglass")
-							.font(.system(size: 13.5, weight: .semibold))
-							.foregroundColor(secondaryInk)
-						TextField("Search Downloads…", text: $searchQuery)
-							.textFieldStyle(.plain)
-							.font(.system(size: 13.5, weight: .regular))
-							.foregroundColor(primaryInk)
-						if !searchQuery.isEmpty {
-							Button {
-								searchQuery = ""
-							} label: {
-								Image(systemName: "xmark.circle.fill")
-									.font(.system(size: 12))
-									.foregroundColor(secondaryInk)
+
+				if hasClearableDownloads || hasActiveFilters {
+					HStack(spacing: 8) {
+						if hasActiveFilters {
+							Button("Reset Filters") {
+								selectedKinds.removeAll()
 							}
 							.buttonStyle(.plain)
-							.accessibilityLabel(Text("Clear Search"))
+							.font(.system(size: 11.5, weight: .medium))
+							.foregroundColor(secondaryInk)
+						}
+						Spacer()
+						if hasClearableDownloads {
+							Button("Clear Completed") {
+								model.clearCompletedDownloads()
+							}
+							.buttonStyle(.plain)
+							.font(.system(size: 11.5, weight: .medium))
+							.foregroundColor(secondaryInk)
 						}
 					}
-					.padding(.horizontal, 10)
-					.frame(height: 36)
-					.background(
-						RoundedRectangle(cornerRadius: 10, style: .continuous)
-							.fill(embedded ? Color(nsColor: colors.location) : Color(nsColor: .controlBackgroundColor))
-					)
-					.sidebarSurfaceColorScheme(isDark: colors.isDark, when: embedded)
-
-					Button {
-						isFiltering = true
-					} label: {
-						HStack(spacing: 5) {
-							Image(systemName: "line.3.horizontal.decrease.circle")
-								.font(.system(size: 14, weight: .medium))
-							Text("Filter")
-								.font(.system(size: 13.5, weight: .medium))
-						}
-						.foregroundColor(primaryInk)
-						.padding(.horizontal, 10)
-						.frame(height: 36)
-						.background(
-							RoundedRectangle(cornerRadius: 10, style: .continuous)
-								.fill(
-									hasActiveFilters
-										? (embedded ? Color(nsColor: colors.selected) : Color.accentColor.opacity(0.22))
-										: (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06))
-								)
-						)
-					}
-					.buttonStyle(.plain)
-					.focusable(false)
-					.help("Filter Downloads")
 				}
 			}
 

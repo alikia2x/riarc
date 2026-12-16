@@ -14,6 +14,7 @@ enum WorkspaceArchiveTests {
 		testCommandBarPreOmnibarSubmitRaceAndExplicitSelection()
 		testCommandBarExplicitArchivePreservedAcrossSixOmnibarCandidatesAndResetOnEviction()
 		testArchiveDateGroupingAndFullHeightLibrarySpacesSwitcher()
+		testLibrarySpacesBoardGeometryCrossSpaceMoveArchiveVisibilityAndFilterParity()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -1688,6 +1689,228 @@ enum WorkspaceArchiveTests {
 			}
 		} catch {
 			preconditionFailure("testArchiveDateGroupingAndFullHeightLibrarySpacesSwitcher failed: \(error)")
+		}
+	}
+	// MARK: - Test 11: Library Spaces Board Geometry, Cross-Space Move, Archive Visibility & Filter Parity
+
+	static func testLibrarySpacesBoardGeometryCrossSpaceMoveArchiveVisibilityAndFilterParity() {
+		// 1. SpaceBoardLayoutMetrics: centering when cards + trailing '+' button fit vs horizontal scroll on overflow.
+		let wideViewport = CGSize(width: 1400, height: 820)
+		let centered = SpaceBoardLayoutMetrics.solve(cardCount: 3, viewportSize: wideViewport)
+		let expectedThreeCardsWidth = 3 * SidebarSpacesCardSwitcherView.cardWidth + 2 * SidebarSpacesCardSwitcherView.cardSpacing
+		let expectedThreeGroupWidth = expectedThreeCardsWidth
+			+ SidebarSpacesCardSwitcherView.newSpaceButtonLeadingGap
+			+ SidebarSpacesCardSwitcherView.newSpaceButtonDiameter
+		precondition(centered.isCentered,
+		             "board with 3 cards and trailing New Space button must center inside wide viewport")
+		precondition(abs(centered.groupWidth - expectedThreeGroupWidth) < 0.01,
+		             "groupWidth must include all Space cards, gaps, and trailing circular New Space button")
+		precondition(abs((centered.horizontalPadding * 2 + centered.groupWidth) - wideViewport.width) < 0.01,
+		             "centered board must distribute equal leading and trailing margins around cards + New Space button")
+		precondition(abs(centered.cardHeight - (wideViewport.height - (SidebarSpacesCardSwitcherView.topShadowPadding + SidebarSpacesCardSwitcherView.bottomShadowPadding))) < 0.01,
+		             "cardHeight must fill viewport height minus top and bottom board margins")
+
+		let overflowViewport = CGSize(width: 1100, height: 820)
+		let overflowing = SpaceBoardLayoutMetrics.solve(cardCount: 7, viewportSize: overflowViewport)
+		precondition(!overflowing.isCentered,
+		             "board with 7 cards must switch to left-aligned horizontal scrolling when overflowing viewport")
+		precondition(overflowing.horizontalPadding == SidebarSpacesCardSwitcherView.horizontalShadowPadding,
+		             "overflowing board must preserve exact leading/trailing horizontal padding")
+		precondition(overflowing.contentWidth > overflowViewport.width,
+		             "overflowing board contentWidth must exceed viewport width for horizontal scrolling")
+
+		let emptyBoard = SpaceBoardLayoutMetrics.solve(cardCount: 0, viewportSize: wideViewport)
+		precondition(emptyBoard.isCentered && emptyBoard.groupWidth == SidebarSpacesCardSwitcherView.newSpaceButtonDiameter,
+		             "empty board must center the trailing circular New Space button")
+
+		// 2. SpaceCardDropPlanner: cross-space tab/folder drops, folder nesting, and no-op rejection.
+		let spaceA = UUID()
+		let spaceB = UUID()
+		let folderA = UUID()
+		let folderB = UUID()
+		let tab1 = UUID()
+
+		let encoded = SpaceCardDropPlanner.encodePayload(itemID: tab1)
+		precondition(SpaceCardDropPlanner.decodeItemID(from: encoded) == tab1,
+		             "SpaceCardDropPlanner payload encode/decode must round-trip item UUID")
+		precondition(SpaceCardDropPlanner.decodeItemID(from: "unrelated-text") == nil)
+
+		let todayDrag = SpaceCardDropPlanner.DragPayload(
+			itemID: tab1,
+			sourceSpaceID: spaceA,
+			sourceSection: .today,
+			sourceParentFolderID: nil,
+			kind: .tab
+		)
+		precondition(SpaceCardDropPlanner.resolveMove(payload: todayDrag, destination: .today(spaceID: spaceA)) == nil,
+		             "dropping a Today tab back into its own Space Today zone must be a no-op")
+		precondition(
+			SpaceCardDropPlanner.resolveMove(payload: todayDrag, destination: .today(spaceID: spaceB))
+				== SpaceCardDropPlanner.ResolvedMove(itemID: tab1, targetSpaceID: spaceB, section: .today, parentFolderID: nil),
+			"dragging a Today tab onto another Space card must move it into that Space's Today section"
+		)
+		precondition(
+			SpaceCardDropPlanner.resolveMove(payload: todayDrag, destination: .pinned(spaceID: spaceB))
+				== SpaceCardDropPlanner.ResolvedMove(itemID: tab1, targetSpaceID: spaceB, section: .pinned, parentFolderID: nil),
+			"dragging a Today tab onto another Space's Pinned zone must pin it in that Space"
+		)
+		precondition(
+			SpaceCardDropPlanner.resolveMove(payload: todayDrag, destination: .folder(spaceID: spaceB, folderID: folderB))
+				== SpaceCardDropPlanner.ResolvedMove(itemID: tab1, targetSpaceID: spaceB, section: .pinned, parentFolderID: folderB),
+			"dragging a tab onto a Folder row inside another Space must move it into that folder"
+		)
+
+		let pinnedFolderDrag = SpaceCardDropPlanner.DragPayload(
+			itemID: folderA,
+			sourceSpaceID: spaceA,
+			sourceSection: .pinned,
+			sourceParentFolderID: nil,
+			kind: .folder
+		)
+		precondition(SpaceCardDropPlanner.resolveMove(payload: pinnedFolderDrag, destination: .folder(spaceID: spaceA, folderID: folderA)) == nil,
+		             "dropping a folder onto itself must be rejected")
+		precondition(
+			SpaceCardDropPlanner.resolveMove(payload: pinnedFolderDrag, destination: .today(spaceID: spaceB))
+				== SpaceCardDropPlanner.ResolvedMove(itemID: folderA, targetSpaceID: spaceB, section: .pinned, parentFolderID: nil),
+			"dragging a pinned folder onto another Space card must land in the destination Space's Pinned section"
+		)
+
+		// 3. Unified Library header metrics & filter parity across Downloads, Archived Tabs, Media, and History.
+		precondition(LibrarySearchFilterBarMetrics.headerControlHeight == 36,
+		             "Library search and Filter controls must match Downloads' 36pt height")
+		precondition(LibrarySearchFilterBarMetrics.headerCornerRadius == 10,
+		             "Library search and Filter controls must share 10pt corner radius")
+		precondition(LibrarySearchFilterBarMetrics.outerPadding == 12,
+		             "Library panels must share 12pt outer padding")
+		precondition(LibrarySearchFilterBarMetrics.drawerAnimation(reduceMotion: true) == nil,
+		             "Library filter drawer must suppress animation under Reduce Motion")
+		precondition(LibrarySearchFilterBarMetrics.drawerAnimation(reduceMotion: false) != nil,
+		             "Library filter drawer must animate expand/collapse when Reduce Motion is off")
+
+		// HistoryTimeRangeFilter bucketing parity.
+		var utcCalendar = Calendar(identifier: .gregorian)
+		utcCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
+		let refDate = utcCalendar.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 14))!
+		let todayEntry = HistoryStreamItem(url: "https://today.example", title: "Today", visitedAt: refDate, visitTimeMicroseconds: 1, visitCount: 1, fallbackRecordID: nil)
+		let yesterdayEntry = HistoryStreamItem(url: "https://yesterday.example", title: "Yesterday", visitedAt: utcCalendar.date(byAdding: .day, value: -1, to: refDate)!, visitTimeMicroseconds: 2, visitCount: 1, fallbackRecordID: nil)
+		let weekEntry = HistoryStreamItem(url: "https://week.example", title: "Week", visitedAt: utcCalendar.date(byAdding: .day, value: -4, to: refDate)!, visitTimeMicroseconds: 3, visitCount: 1, fallbackRecordID: nil)
+		let olderEntry = HistoryStreamItem(url: "https://older.example", title: "Older", visitedAt: utcCalendar.date(byAdding: .day, value: -14, to: refDate)!, visitTimeMicroseconds: 4, visitCount: 1, fallbackRecordID: nil)
+		let historySections = SidebarHistoryViewModel.groupByDay([todayEntry, yesterdayEntry, weekEntry, olderEntry], relativeTo: refDate, calendar: utcCalendar)
+		let todayOnly = SidebarHistoryView.filteredSections(historySections, timeRanges: [.today], relativeTo: refDate, calendar: utcCalendar)
+		precondition(todayOnly.flatMap(\.entries).map(\.url) == ["https://today.example"])
+		let yesterdayAndOlder = SidebarHistoryView.filteredSections(historySections, timeRanges: [.yesterday, .older], relativeTo: refDate, calendar: utcCalendar)
+		precondition(yesterdayAndOlder.flatMap(\.entries).map(\.url) == ["https://yesterday.example", "https://older.example"])
+
+		// Active-profile Space filter parity for Archived Tabs.
+		let profile1ID = UUID()
+		let profile2ID = UUID()
+		let sP1 = SidebarSpaceItem(id: UUID(), profileID: profile1ID, profileName: "Default", name: "Explore", iconName: "", theme: .default, isActive: true)
+		let sP2 = SidebarSpaceItem(id: UUID(), profileID: profile2ID, profileName: "Work", name: "English", iconName: "", theme: .default, isActive: false)
+		precondition(SidebarRecentArchivesView.filterableSpaces(from: [sP1, sP2], activeProfileID: profile1ID).map(\.id) == [sP1.id],
+		             "Archived Tabs Space filter must only expose Spaces belonging to the active profile")
+
+		// 4. End-to-end coordinator regression:
+		//    - Cross-space tab move updates Space card previews
+		//    - deleteFolder immediately refreshes recentArchives
+		//    - deleteSpace archives all tabs inside the deleted Space & undo removes those archives
+		//    - Switching selectedLibraryTab to .archives refreshes external SQLite archives
+		//    - Trailing New Space button flow (beginCreateSpace) closes Library and enters Space creation
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let sp1 = SpaceRecord(profileID: profile.id, name: "Explore", sortOrder: 0)
+		let sp2 = SpaceRecord(profileID: profile.id, name: "Fun", sortOrder: 1)
+		let sp3 = SpaceRecord(profileID: profile.id, name: "Temporary", sortOrder: 2)
+		let todayFolder = SidebarItemRecord(profileID: profile.id, spaceID: sp1.id, section: .today, kind: .folder, title: "Cluster", sortOrder: 0)
+		let folderChildTab = SidebarItemRecord(profileID: profile.id, spaceID: sp1.id, parentFolderID: todayFolder.id, section: .today, kind: .tab, title: "Folder Child", currentURL: "https://folder-child.example/", sortOrder: 0)
+		let movableTab = SidebarItemRecord(profileID: profile.id, spaceID: sp1.id, section: .today, kind: .tab, title: "Move Me", currentURL: "https://move-me.example/", sortOrder: 1)
+		let sp3Pinned = SidebarItemRecord(profileID: profile.id, spaceID: sp3.id, section: .pinned, kind: .tab, title: "Space3 Pin", anchorURL: "https://sp3-pin.example/", sortOrder: 0)
+		let sp3Today = SidebarItemRecord(profileID: profile.id, spaceID: sp3.id, section: .today, kind: .tab, title: "Space3 Today", currentURL: "https://sp3-today.example/", sortOrder: 0)
+
+		ArchiveMockSDK.reset()
+		var api = ArchiveMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [sp1, sp2, sp3],
+				items: [todayFolder, folderChildTab, movableTab, sp3Pinned, sp3Today],
+				setActiveSpaceID: sp1.id
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			try withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				let pHandle = coordinator.profileHandle(for: profile.id)!
+				ArchiveMockSDK.emitProfileReady(profile: pHandle)
+
+				// 4a. Cross-space move from Space 1 -> Space 2 updates allSpaceCardPreviews.
+				coordinator.sidebarView.model.moveItem(movableTab.id, toSpace: sp2.id, section: .today, parentFolderID: nil)
+				let previewsAfterMove = coordinator.allSpaceCardPreviews()
+				let sp1Preview = previewsAfterMove.first(where: { $0.id == sp1.id })!
+				let sp2Preview = previewsAfterMove.first(where: { $0.id == sp2.id })!
+				precondition(!sp1Preview.todayNodes.contains(where: { $0.id == movableTab.id }),
+				             "moved tab must leave source Space card")
+				precondition(sp2Preview.todayNodes.contains(where: { $0.id == movableTab.id }),
+				             "moved tab must appear inside destination Space card")
+
+				// 4b. deleteFolder must immediately surface archived Today descendants in recentArchives.
+				coordinator.deleteFolder(todayFolder.id)
+				precondition(
+					coordinator.sidebarView.model.snapshot.recentArchives.contains(where: { $0.url == "https://folder-child.example/" }),
+					"deleteFolder must refresh SidebarSnapshot.recentArchives immediately"
+				)
+
+				// 4c. deleteSpace must archive all tabs inside the deleted Space (both Pinned and Today),
+				//     and Undo Delete Space must restore the Space and remove those archive entries.
+				try coordinator.deleteSpace(sp3.id)
+				let archivesAfterDeleteSpace = coordinator.sidebarView.model.snapshot.recentArchives
+				precondition(
+					archivesAfterDeleteSpace.contains(where: { $0.url == "https://sp3-pin.example/" })
+						&& archivesAfterDeleteSpace.contains(where: { $0.url == "https://sp3-today.example/" }),
+					"deleteSpace must archive both pinned and today tabs from the deleted Space into recentArchives"
+				)
+				precondition(coordinator.undoWorkspaceAction(), "undoing deleteSpace must succeed")
+				let archivesAfterUndoDeleteSpace = coordinator.sidebarView.model.snapshot.recentArchives
+				precondition(
+					!archivesAfterUndoDeleteSpace.contains(where: { $0.url == "https://sp3-pin.example/" })
+						&& !archivesAfterUndoDeleteSpace.contains(where: { $0.url == "https://sp3-today.example/" }),
+					"undoing deleteSpace must remove the archive entries created by deleting that Space"
+				)
+				precondition(coordinator.snapshot.spaces.contains(where: { $0.id == sp3.id }),
+				             "undoing deleteSpace must restore the deleted Space")
+
+				// 4d. Switching selectedLibraryTab to .archives while Library is open refreshes external SQLite archives.
+				coordinator.sidebarView.model.openLibrary(tab: .spaces)
+				precondition(coordinator.sidebarView.model.isLibraryPresented && coordinator.sidebarView.model.selectedLibraryTab == .spaces)
+				let externalRecord = ArchiveRecord(
+					profileID: profile.id,
+					spaceID: sp1.id,
+					url: "https://external-archive.example/",
+					title: "External Archive",
+					reason: .closed
+				)
+				try store.insertArchiveRow(externalRecord)
+				coordinator.sidebarView.model.selectedLibraryTab = .archives
+				precondition(
+					coordinator.sidebarView.model.snapshot.recentArchives.contains(where: { $0.id == externalRecord.id }),
+					"switching Library rail tab to .archives must refresh archives from SQLite"
+				)
+
+				// 4e. Trailing New Space '+' button flow (beginCreateSpace) dismisses Library and opens Create Space.
+				coordinator.sidebarView.model.selectedLibraryTab = .spaces
+				coordinator.sidebarView.model.beginCreateSpace()
+				precondition(!coordinator.sidebarView.model.isLibraryPresented && coordinator.sidebarView.model.isCreatingSpace,
+				             "clicking New Space from Library Spaces board must close Library and open Space creation")
+
+				_ = coordinator
+			}
+		} catch {
+			preconditionFailure("testLibrarySpacesBoardGeometryCrossSpaceMoveArchiveVisibilityAndFilterParity failed: \(error)")
 		}
 	}
 }

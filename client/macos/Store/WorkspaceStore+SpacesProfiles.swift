@@ -234,8 +234,34 @@ extension WorkspaceStore {
 		}
 	}
 
-	func deleteSpace(id: UUID) throws {
+	@discardableResult
+	func deleteSpace(id: UUID, archivedAt: Date = Date()) throws -> [ArchiveRecord] {
 		try withTransaction {
+			let spaceItems = try loadItems().filter { $0.spaceID == id }
+			var folderTitlesByID: [UUID: String] = [:]
+			for item in spaceItems where item.kind == .folder {
+				folderTitlesByID[item.id] = item.displayTitle
+			}
+
+			var archivedRecords: [ArchiveRecord] = []
+			for item in spaceItems where item.kind == .tab {
+				let record = ArchiveRecord(
+					id: UUID(),
+					profileID: item.profileID,
+					spaceID: nil,
+					url: item.effectiveURL ?? "",
+					title: item.displayTitle,
+					reason: .closed,
+					originalSection: item.section,
+					originalParentFolderID: item.parentFolderID,
+					originalFolderTitle: item.parentFolderID.flatMap { folderTitlesByID[$0] },
+					originalSortOrder: item.sortOrder,
+					archivedAt: archivedAt
+				)
+				try insertArchiveRow(record)
+				archivedRecords.append(record)
+			}
+
 			let stmt = try prepare("DELETE FROM spaces WHERE id = ?;")
 			defer { sqlite3_finalize(stmt) }
 			bindUUID(stmt, index: 1, value: id)
@@ -246,6 +272,7 @@ extension WorkspaceStore {
 				try persistCollapsedPinnedSpaceIDs(collapsed)
 			}
 			try reconcileActiveSpaceMeta()
+			return archivedRecords
 		}
 	}
 
@@ -281,9 +308,20 @@ extension WorkspaceStore {
 		_ space: SpaceRecord,
 		items: [SidebarItemRecord],
 		splitGroups: [SplitGroupRecord] = [],
+		deletingArchiveIDs: [UUID] = [],
 		setActive: Bool
 	) throws {
 		try withTransaction {
+			if !deletingArchiveIDs.isEmpty {
+				let deleteArchiveStmt = try prepare("DELETE FROM archives WHERE id = ?;")
+				defer { sqlite3_finalize(deleteArchiveStmt) }
+				for archiveID in deletingArchiveIDs {
+					sqlite3_reset(deleteArchiveStmt)
+					sqlite3_clear_bindings(deleteArchiveStmt)
+					bindUUID(deleteArchiveStmt, index: 1, value: archiveID)
+					try stepDone(deleteArchiveStmt)
+				}
+			}
 			try insertSpaceRow(space)
 			for group in splitGroups {
 				if try fetchSplitGroup(id: group.id) == nil {
