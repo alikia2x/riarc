@@ -368,8 +368,13 @@ struct LayoutTests {
 		precondition(container.stage.frame == floatingExpected, "floating mode must preserve the 8pt side/bottom and 9pt top insets")
 		precondition(container.windowBorderView.frame == container.bounds &&
 		             container.windowBorderView.layer?.borderWidth == 1.0 &&
+		             container.windowBorderView.layer?.cornerCurve == .continuous &&
 		             !container.windowBorderView.isHidden,
-		             "1pt window border overlay must match container bounds when not fullscreen")
+		             "1pt continuous window border overlay must match container bounds when not fullscreen")
+		precondition(ArcLayoutContainerView.resolvedWindowCornerRadius(hostCornerRadius: 18, osMajorVersion: 26) == 18 &&
+		             ArcLayoutContainerView.resolvedWindowCornerRadius(hostCornerRadius: 0, osMajorVersion: 26) == ArcLayoutContainerView.modernWindowCornerRadius &&
+		             ArcLayoutContainerView.resolvedWindowCornerRadius(hostCornerRadius: 0, osMajorVersion: 15) == ArcLayoutContainerView.windowCornerRadius,
+		             "window border corner radius must match host radius or OS-appropriate continuous window radius")
 
 		// Floating mode hovered does not alter stage geometry
 		presentation.hovered = true

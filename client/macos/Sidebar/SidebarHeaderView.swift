@@ -227,8 +227,8 @@ struct SidebarHeaderView: View {
 				.padding(.trailing, isEmptyLocation ? Self.urlBarLeadingPadding : Self.urlBarTrailingPadding)
 				.frame(height: Self.urlBarHeight)
 				.frame(maxWidth: .infinity)
-				.background(RoundedRectangle(cornerRadius: Self.urlBarCornerRadius).fill(Color(nsColor: locationHovered ? colors.locationHover : colors.location)))
-				.clipShape(RoundedRectangle(cornerRadius: Self.urlBarCornerRadius))
+				.background(RoundedRectangle(cornerRadius: Self.urlBarCornerRadius, style: .continuous).fill(Color(nsColor: locationHovered ? colors.locationHover : colors.location)))
+				.clipShape(RoundedRectangle(cornerRadius: Self.urlBarCornerRadius, style: .continuous))
 				.onHover { locationHovered = $0 }
 				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: locationHovered)
 				.padding(.horizontal, Self.urlBarHorizontalPadding)

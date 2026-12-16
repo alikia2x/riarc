@@ -80,22 +80,12 @@ struct SidebarFavoritesGridView: View {
 	static func columnCount(for itemCount: Int, containerWidth: CGFloat) -> Int {
 		guard itemCount > 0 else { return 1 }
 		let widthCapacity = columnCount(for: containerWidth)
-		if widthCapacity == 1 || itemCount == 1 {
+		if widthCapacity <= 1 || itemCount == 1 {
 			return 1
 		}
-		if widthCapacity == 2 || itemCount == 2 {
-			return 2
-		}
-		if widthCapacity == 3 {
-			if itemCount == 4 {
-				return 2
-			}
-			if itemCount >= 7 {
-				return 4
-			}
-			return min(itemCount, gridColumnCount)
-		}
-		return min(itemCount, widthCapacity)
+		let effectiveMaxColumns = (widthCapacity == 3 && itemCount >= 7) ? 4 : widthCapacity
+		let minRows = (itemCount + effectiveMaxColumns - 1) / effectiveMaxColumns
+		return max(1, (itemCount + minRows - 1) / minRows)
 	}
 
 	static func dropTarget(

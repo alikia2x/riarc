@@ -195,6 +195,17 @@ final class ArcLayoutContainerView: NSView {
     static let topStageInset: CGFloat = 9
     static let windowBorderWidth: CGFloat = 1
     static let windowCornerRadius: CGFloat = 12
+    static let modernWindowCornerRadius: CGFloat = 16
+
+    static func resolvedWindowCornerRadius(
+        hostCornerRadius: CGFloat?,
+        osMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+    ) -> CGFloat {
+        if let hostCornerRadius, hostCornerRadius > 0 {
+            return hostCornerRadius
+        }
+        return osMajorVersion >= 26 ? modernWindowCornerRadius : windowCornerRadius
+    }
     let stage = ContentStageView()
     let stageShadowView: NSView = PassThroughChromeView()
     let stageBorderView: NSView = PassThroughChromeView()
@@ -410,7 +421,7 @@ final class ArcLayoutContainerView: NSView {
         windowBorderView.wantsLayer = true
         windowBorderView.layer?.masksToBounds = false
         windowBorderView.layer?.backgroundColor = NSColor.clear.cgColor
-        windowBorderView.layer?.cornerRadius = Self.windowCornerRadius
+        windowBorderView.layer?.cornerRadius = Self.resolvedWindowCornerRadius(hostCornerRadius: nil)
         windowBorderView.layer?.cornerCurve = .continuous
         windowBorderView.layer?.borderWidth = Self.windowBorderWidth
         syncStageChromeVisibility()
@@ -1431,12 +1442,7 @@ final class ArcLayoutContainerView: NSView {
         )
         if stageBorderView.frame != stageRect { stageBorderView.frame = stageRect }
         if windowBorderView.frame != bounds { windowBorderView.frame = bounds }
-        let resolvedWindowRadius: CGFloat = {
-            if let hostRadius = superview?.layer?.cornerRadius, hostRadius > 0 {
-                return hostRadius
-            }
-            return Self.windowCornerRadius
-        }()
+        let resolvedWindowRadius = Self.resolvedWindowCornerRadius(hostCornerRadius: superview?.layer?.cornerRadius)
         if windowBorderView.layer?.cornerRadius != resolvedWindowRadius {
             windowBorderView.layer?.cornerRadius = resolvedWindowRadius
         }

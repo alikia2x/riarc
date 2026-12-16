@@ -267,23 +267,40 @@ enum SidebarDragAndMiddleClickTests {
 			             "narrow sidebar width must cap Favorites at 2 columns for count \(count)")
 		}
 
-		// Standard sidebar width (240pt): 1 -> 1, 2 -> 2, 3 -> 3, 4 -> 2 (2x2), 5..6 -> 3, 7..8 -> 4
-		precondition(SidebarFavoritesGridView.columnCount(for: 1, containerWidth: 240) == 1)
-		precondition(SidebarFavoritesGridView.columnCount(for: 2, containerWidth: 240) == 2)
-		precondition(SidebarFavoritesGridView.columnCount(for: 3, containerWidth: 240) == 3)
-		precondition(SidebarFavoritesGridView.columnCount(for: 4, containerWidth: 240) == 2,
-		             "4 favorites at standard width must form a balanced 2x2 grid")
-		precondition(SidebarFavoritesGridView.columnCount(for: 5, containerWidth: 240) == 3)
-		precondition(SidebarFavoritesGridView.columnCount(for: 6, containerWidth: 240) == 3)
-		precondition(SidebarFavoritesGridView.columnCount(for: 7, containerWidth: 240) == 4)
-		precondition(SidebarFavoritesGridView.columnCount(for: 8, containerWidth: 240) == 4)
+		// Standard sidebar width (240pt): balanced row distribution across counts 1..12
+		// 1->1, 2->2, 3->3, 4->2 (2+2), 5->3 (3+2), 6->3 (3+3), 7->4 (4+3), 8->4 (4+4),
+		// 9->3 (3+3+3), 10->4 (4+4+2), 11->4 (4+4+3), 12->4 (4+4+4)
+		let expectedStandard: [Int: Int] = [
+			1: 1, 2: 2, 3: 3, 4: 2, 5: 3, 6: 3,
+			7: 4, 8: 4, 9: 3, 10: 4, 11: 4, 12: 4
+		]
+		for (count, expectedCols) in expectedStandard {
+			precondition(SidebarFavoritesGridView.columnCount(for: count, containerWidth: 240) == expectedCols,
+			             "standard width (240pt) with \(count) favorites must balance to \(expectedCols) columns")
+		}
 
-		// Wide sidebar width (310pt): 1 -> 1, 2 -> 2, 3 -> 3, 4..8 -> 4
-		precondition(SidebarFavoritesGridView.columnCount(for: 1, containerWidth: 310) == 1)
-		precondition(SidebarFavoritesGridView.columnCount(for: 2, containerWidth: 310) == 2)
-		precondition(SidebarFavoritesGridView.columnCount(for: 3, containerWidth: 310) == 3)
-		precondition(SidebarFavoritesGridView.columnCount(for: 4, containerWidth: 310) == 4)
-		precondition(SidebarFavoritesGridView.columnCount(for: 6, containerWidth: 310) == 4)
+		// Wide sidebar width (310pt): 4 fits in 1 row (4 cols), 5 transitions to 3+2 (3 cols),
+		// 6 stays 3+3 (3 cols), 7..8 use 4 cols, 9 balances to 3+3+3 (3 cols), 10..12 use 4 cols
+		let expectedWide: [Int: Int] = [
+			1: 1, 2: 2, 3: 3, 4: 4, 5: 3, 6: 3,
+			7: 4, 8: 4, 9: 3, 10: 4, 11: 4, 12: 4, 13: 4
+		]
+		for (count, expectedCols) in expectedWide {
+			precondition(SidebarFavoritesGridView.columnCount(for: count, containerWidth: 310) == expectedCols,
+			             "wide width (310pt) with \(count) favorites must balance to \(expectedCols) columns")
+		}
+		// Verify 4->5 transition in wide sidebar drops from 4 columns to 3 columns with aligned 2nd row
+		let wideFourFrames = SidebarFavoritesGridView.slotFrames(count: 4, containerWidth: 310)
+		let wideFiveFrames = SidebarFavoritesGridView.slotFrames(count: 5, containerWidth: 310)
+		precondition(wideFourFrames.allSatisfy { $0.minY == 0 },
+		             "4 favorites in wide sidebar must sit on a single row")
+		precondition(wideFiveFrames[0].minY == 0 && wideFiveFrames[1].minY == 0 && wideFiveFrames[2].minY == 0,
+		             "5 favorites in wide sidebar must place 3 tiles in row 1")
+		precondition(wideFiveFrames[3].minY > 0 && wideFiveFrames[4].minY == wideFiveFrames[3].minY &&
+		             abs(wideFiveFrames[3].minX - wideFiveFrames[0].minX) < 0.01 &&
+		             abs(wideFiveFrames[4].minX - wideFiveFrames[1].minX) < 0.01 &&
+		             abs(wideFiveFrames[3].width - wideFiveFrames[0].width) < 0.01,
+		             "5 favorites row 2 must left-align 2 tiles matching row 1 column width")
 
 		// 3. Geometry & zero-overlap invariants across counts 1..12 and widths spanning 1/2/3/4 columns
 		let widths: [CGFloat] = [100, minSidebarInnerWidth, 220, 252, 310]

@@ -15,7 +15,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	static let trafficLightHostWidth: CGFloat = 60
 	static let trafficLightHostHeight: CGFloat = SidebarHeaderView.toolbarRowHeight
 	static let dragStartThreshold: CGFloat = 4.0
-	static let floatingSurfaceCornerRadius: CGFloat = 12
+	static let floatingSurfaceCornerRadius: CGFloat = 10
 
 	private static let floatingSurfaceMask: NSImage = {
 		let radius = floatingSurfaceCornerRadius
@@ -126,6 +126,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 
 		shade.wantsLayer = true
 		shade.layer?.cornerRadius = Self.floatingSurfaceCornerRadius
+		shade.layer?.cornerCurve = .continuous
 		shade.layer?.masksToBounds = true
 		themeLayer.isHidden = true
 		noiseLayer.isHidden = true
@@ -222,7 +223,9 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		let usesDockedSurface = presentation.effectiveStageDocked
 		let usesLightInk = BrowserAppearance.usesLightBezelInk(for: theme, effectiveAppearance: effectiveAppearance)
 		let colors = BrowserColors(isDark: usesLightInk)
-		shade.layer?.borderColor = colors.border.cgColor
+		shade.layer?.borderColor = (usesLightInk
+			? NSColor(white: 1.0, alpha: 0.14)
+			: NSColor(white: 0.0, alpha: 0.08)).cgColor
 		shade.layer?.borderWidth = usesDockedSurface ? 0 : 0.5
 		layer?.borderWidth = 0
 		layer?.shadowOpacity = usesDockedSurface ? 0 : colors.floatingShadowOpacity
@@ -1241,6 +1244,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			layer?.shadowPath = nil
 		} else {
 			layer?.cornerRadius = Self.floatingSurfaceCornerRadius
+			layer?.cornerCurve = .continuous
 			layer?.borderWidth = 0
 			layer?.shadowColor = NSColor.black.cgColor
 			layer?.shadowRadius = 18
