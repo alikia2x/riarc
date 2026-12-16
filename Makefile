@@ -62,7 +62,7 @@ client:
 ## sample: Build the sample client library (Objective-C++)
 sample:
 	@mkdir -p build
-	@xcrun clang++ -std=c++20 -fobjc-arc -fmodules -dynamiclib -framework AppKit \
+	@$(PYTHON) scripts/macos_sdk.py --exec -- xcrun clang++ -std=c++20 -fobjc-arc -fmodules -dynamiclib -framework AppKit \
 		-I"sdk/include" -I"sdk/macos" \
 		sdk/macos/RIBrowser.mm samples/macos/main.mm \
 		-o build/libRiarcSample.dylib

@@ -575,7 +575,7 @@ notarize_and_assess_release_bundle() {
 	if ((notarize)); then
 		local archive="$work_dir/notarize.zip"
 		ditto -c -k --keepParent "$bundle" "$archive"
-		local submit_cmd=(xcrun notarytool submit "$archive" --keychain-profile "$notary_profile" --wait --output-format json)
+		local submit_cmd=(env -u SDKROOT xcrun notarytool submit "$archive" --keychain-profile "$notary_profile" --wait --output-format json)
 		if [[ -n "$notary_keychain" ]]; then
 			submit_cmd+=(--keychain "$notary_keychain")
 		fi
@@ -601,8 +601,8 @@ if status != "Accepted":
     )
     sys.exit(1)
 PY
-		xcrun stapler staple -v "$bundle"
-		xcrun stapler validate -v "$bundle"
+		env -u SDKROOT xcrun stapler staple -v "$bundle"
+		env -u SDKROOT xcrun stapler validate -v "$bundle"
 		spctl --assess --type execute --verbose=4 "$bundle"
 	elif ((verify_spctl)); then
 		spctl --assess --type execute --verbose=4 "$bundle"

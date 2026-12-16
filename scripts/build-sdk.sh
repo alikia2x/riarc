@@ -132,7 +132,7 @@ fi
 
 if ((skip_client == 0)); then
 	mkdir -p "$repo/build"
-	xcrun clang++ -std=c++20 -fobjc-arc -fmodules -dynamiclib -framework AppKit \
+	python3 "$repo/scripts/macos_sdk.py" --exec -- xcrun clang++ -std=c++20 -fobjc-arc -fmodules -dynamiclib -framework AppKit \
 		-I"$repo/sdk/include" \
 		-I"$repo/sdk/macos" \
 		"$repo/sdk/macos/RIBrowser.mm" "$repo/samples/macos/main.mm" \

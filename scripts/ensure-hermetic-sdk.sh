@@ -37,18 +37,9 @@ if ((force == 0)) && [[ ! -L "$target_dir" ]] && \
 	exit 0
 fi
 
-system_sdk="$(xcrun -sdk macosx --show-sdk-path 2>/dev/null || true)"
-if [[ -z "$system_sdk" || ! -d "$system_sdk" ]]; then
-	dev_dir="$(xcode-select -print-path 2>/dev/null || true)"
-	if [[ -n "$dev_dir" && -d "$dev_dir/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" ]]; then
-		system_sdk="$dev_dir/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
-	fi
-fi
-
-[[ -n "$system_sdk" && -d "$system_sdk" ]] || {
-	echo "Failed to locate a valid system macOS SDK to snapshot." >&2
-	exit 1
-}
+sdk_exports="$(python3 "$repo/scripts/macos_sdk.py" --shell-exports)"
+eval "$sdk_exports"
+system_sdk="$SDKROOT"
 
 mkdir -p "$(dirname "$target_dir")"
 if [[ -L "$target_dir" ]]; then

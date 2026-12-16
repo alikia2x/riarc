@@ -126,6 +126,17 @@ build_dir = repo / "build"
 build_dir.mkdir(parents=True, exist_ok=True)
 bridging_header = repo / "sdk/include/riarc.h"
 script_path = repo / "scripts/build-client.sh"
+sdk_helper_path = repo / "scripts/macos_sdk.py"
+sys.path.insert(0, str(repo / "scripts"))
+import macos_sdk
+
+try:
+    resolved_sdk = macos_sdk.resolve_macos_sdk()
+except macos_sdk.MacOSSDKNotFoundError as exc:
+    print(f"Error: {exc}", file=sys.stderr)
+    sys.exit(1)
+
+tool_env = macos_sdk.build_sdk_env(resolved_sdk)
 common_link_flags = [
     "-lsqlite3",
     "-framework", "Security",
@@ -154,7 +165,7 @@ def files_sig(paths: list[Path]) -> list:
 
 
 def run_cmd(cmd: list[str], cwd: Path | None = None) -> None:
-    proc = subprocess.run(cmd, cwd=str(cwd) if cwd is not None else None)
+    proc = subprocess.run(cmd, cwd=str(cwd) if cwd is not None else None, env=tool_env)
     if proc.returncode != 0:
         sys.exit(proc.returncode)
 
@@ -164,19 +175,19 @@ def compute_toolchain_fingerprint(module_name: str, compile_flags: list[str]) ->
         ["xcrun", "swiftc", "--version"],
         text=True,
         stderr=subprocess.STDOUT,
+        env=tool_env,
     ).strip()
-    sdk_path = subprocess.check_output(["xcrun", "--show-sdk-path"], text=True).strip()
-    sdk_ver = subprocess.check_output(["xcrun", "--show-sdk-version"], text=True).strip()
     payload = {
         "swift_version": swift_ver,
-        "sdk_path": sdk_path,
-        "sdk_version": sdk_ver,
+        "sdk_path": str(resolved_sdk.path),
+        "sdk_version": resolved_sdk.version,
         "swift_target": swift_target,
         "build_config": build_config,
         "module_name": module_name,
         "compile_flags": compile_flags,
         "bridging_header_sha256": sha256_file(bridging_header),
         "script_sha256": sha256_file(script_path),
+        "sdk_helper_sha256": sha256_file(sdk_helper_path),
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
 

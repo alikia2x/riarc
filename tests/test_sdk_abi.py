@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -12,6 +13,8 @@ from source_boundary import chromium_include_violations
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HEADER_PATH = REPO_ROOT / "sdk/include/riarc.h"
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import macos_sdk
 
 
 class SdkAbiContractTests(unittest.TestCase):
@@ -232,10 +235,12 @@ int main() {
             c_src.write_text(c_probe, encoding="utf-8")
             cpp_src.write_text(cpp_probe, encoding="utf-8")
 
+            tool_env = macos_sdk.build_sdk_env(macos_sdk.resolve_macos_sdk())
+
             c_res = subprocess.run(
                 ["xcrun", "clang", "-std=c11", "-Wall", "-Wextra", "-Werror",
                  f"-I{HEADER_PATH.parent}", str(c_src), "-o", str(c_bin)],
-                capture_output=True, text=True,
+                capture_output=True, text=True, env=tool_env,
             )
             self.assertEqual(c_res.returncode, 0, msg=c_res.stderr)
             self.assertEqual(subprocess.run([str(c_bin)]).returncode, 0)
@@ -243,7 +248,7 @@ int main() {
             cpp_res = subprocess.run(
                 ["xcrun", "clang++", "-std=c++20", "-Wall", "-Wextra", "-Werror",
                  f"-I{HEADER_PATH.parent}", str(cpp_src), "-o", str(cpp_bin)],
-                capture_output=True, text=True,
+                capture_output=True, text=True, env=tool_env,
             )
             self.assertEqual(cpp_res.returncode, 0, msg=cpp_res.stderr)
             self.assertEqual(subprocess.run([str(cpp_bin)]).returncode, 0)

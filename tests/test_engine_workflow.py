@@ -7,12 +7,15 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "scripts"))
+import macos_sdk
 
 
 def load_script(name):
@@ -275,8 +278,9 @@ class EngineWorkflowTests(unittest.TestCase):
             dylib_c.write_text("int riarc_stub(void) { return 1; }\n")
             stub_exe = root / "stub_exe"
             stub_dylib = root / "libstub.dylib"
-            subprocess.run(["xcrun", "clang", "-o", str(stub_exe), str(src_c)], check=True)
-            subprocess.run(["xcrun", "clang", "-dynamiclib", "-o", str(stub_dylib), str(dylib_c)], check=True)
+            tool_env = macos_sdk.build_sdk_env(macos_sdk.resolve_macos_sdk())
+            subprocess.run(["xcrun", "clang", "-o", str(stub_exe), str(src_c)], check=True, env=tool_env)
+            subprocess.run(["xcrun", "clang", "-dynamiclib", "-o", str(stub_dylib), str(dylib_c)], check=True, env=tool_env)
 
             engine_app = root / "Chromium.app"
             (engine_app / "Contents/MacOS").mkdir(parents=True)
@@ -920,6 +924,7 @@ class EngineWorkflowTests(unittest.TestCase):
             (repo / "sdk/include").mkdir(parents=True)
             (repo / "client/macos/Core").mkdir(parents=True)
             shutil.copy2(REPO / "scripts/build-client.sh", repo / "scripts/build-client.sh")
+            shutil.copy2(REPO / "scripts/macos_sdk.py", repo / "scripts/macos_sdk.py")
             shutil.copy2(REPO / "sdk/include/riarc.h", repo / "sdk/include/riarc.h")
 
             alpha_swift = repo / "client/macos/Core/Alpha.swift"
@@ -1009,9 +1014,10 @@ class EngineWorkflowTests(unittest.TestCase):
             exe_v1 = root / "exe_v1"
             exe_v2 = root / "exe_v2"
             stub_dylib = root / "libstub.dylib"
-            subprocess.run(["xcrun", "clang", "-o", str(exe_v1), str(src_v1)], check=True)
-            subprocess.run(["xcrun", "clang", "-o", str(exe_v2), str(src_v2)], check=True)
-            subprocess.run(["xcrun", "clang", "-dynamiclib", "-o", str(stub_dylib), str(dylib_c)], check=True)
+            tool_env = macos_sdk.build_sdk_env(macos_sdk.resolve_macos_sdk())
+            subprocess.run(["xcrun", "clang", "-o", str(exe_v1), str(src_v1)], check=True, env=tool_env)
+            subprocess.run(["xcrun", "clang", "-o", str(exe_v2), str(src_v2)], check=True, env=tool_env)
+            subprocess.run(["xcrun", "clang", "-dynamiclib", "-o", str(stub_dylib), str(dylib_c)], check=True, env=tool_env)
 
             # Build an initial packaged build/Riarc.app from a temporary raw Chromium.app,
             # then delete the raw Chromium.app so only build/Riarc.app remains.
