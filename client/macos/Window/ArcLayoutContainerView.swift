@@ -254,6 +254,7 @@ final class ArcLayoutContainerView: NSView {
     private(set) var isBezelProgressActive = false
     private(set) var bezelProgressFraction: CGFloat = 0
     private(set) var activeToastMessage: String?
+    private(set) var activeToastKeycapToken: String?
     private(set) var activeToastShareURL: URL?
     private(set) var isSharingToastURL = false
     var isToastVisible: Bool { !toastContainer.isHidden && activeToastMessage != nil }
@@ -780,7 +781,9 @@ final class ArcLayoutContainerView: NSView {
         duration: TimeInterval = 2.0,
         shareURL: URL? = nil,
         onSave: (() -> Void)? = nil,
-        iconSymbolName: String? = nil
+        iconSymbolName: String? = nil,
+        showsDefaultIcon: Bool = true,
+        keycapToken: String? = nil
     ) {
         let wasVisible = isToastVisible && toastAnimationPhase != .dismissing
         toastTimer?.invalidate()
@@ -791,17 +794,17 @@ final class ArcLayoutContainerView: NSView {
         let expectedToken = toastAnimationToken
 
         activeToastMessage = message
+        activeToastKeycapToken = keycapToken
         activeToastShareURL = shareURL
         activeToastSaveAction = onSave
         activeToastDuration = duration
-        toastLabel.stringValue = message
         let showsShareButton = (shareURL != nil)
         let showsSaveButton = (onSave != nil)
         let showsActionButtons = showsShareButton || showsSaveButton
         let resolvedSymbol: String?
         if let explicitSymbol = iconSymbolName {
             resolvedSymbol = explicitSymbol
-        } else if showsActionButtons {
+        } else if showsActionButtons || !showsDefaultIcon {
             resolvedSymbol = nil
         } else {
             resolvedSymbol = "checkmark.circle.fill"
@@ -839,6 +842,7 @@ final class ArcLayoutContainerView: NSView {
         activeSharePicker = nil
         isSharingToastURL = false
         activeToastMessage = nil
+        activeToastKeycapToken = nil
         activeToastShareURL = nil
         activeToastSaveAction = nil
         toastContainer.isInteractive = false
@@ -1029,8 +1033,92 @@ final class ArcLayoutContainerView: NSView {
         toastLabel.textColor = palette.foregroundColor
         toastIcon.contentTintColor = palette.foregroundColor
         CATransaction.commit()
+        applyToastLabelContent(palette: palette)
         toastShareButton.applyPalette(palette)
         toastSaveButton.applyPalette(palette)
+    }
+
+    private func applyToastLabelContent(palette: BrowserAppearance.ToastPalette? = nil) {
+        let resolvedPalette = palette ?? BrowserAppearance.toastPalette(
+            for: activeTheme,
+            effectiveAppearance: effectiveAppearance
+        )
+        let showsActionButtons = !toastShareButton.isHidden || !toastSaveButton.isHidden
+        let font = NSFont.systemFont(ofSize: showsActionButtons ? 14.5 : 13.5, weight: .semibold)
+        let message = activeToastMessage ?? ""
+        if let keycap = activeToastKeycapToken,
+           !keycap.isEmpty,
+           let range = message.range(of: keycap) {
+            let attributed = NSMutableAttributedString()
+            let textAttrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: resolvedPalette.foregroundColor
+            ]
+            let prefix = String(message[..<range.lowerBound])
+            let suffix = String(message[range.upperBound...])
+            if !prefix.isEmpty {
+                attributed.append(NSAttributedString(string: prefix, attributes: textAttrs))
+            }
+            let attachment = makeToastKeycapAttachment(token: keycap, baseFont: font, palette: resolvedPalette)
+            attributed.append(NSAttributedString(attachment: attachment))
+            if !suffix.isEmpty {
+                attributed.append(NSAttributedString(string: suffix, attributes: textAttrs))
+            }
+            toastLabel.attributedStringValue = attributed
+        } else {
+            toastLabel.font = font
+            toastLabel.textColor = resolvedPalette.foregroundColor
+            toastLabel.stringValue = message
+        }
+    }
+
+    private func makeToastKeycapAttachment(
+        token: String,
+        baseFont: NSFont,
+        palette: BrowserAppearance.ToastPalette
+    ) -> NSTextAttachment {
+        let keycapFont = NSFont.systemFont(ofSize: 13.0, weight: .semibold)
+        let textAttrs: [NSAttributedString.Key: Any] = [
+            .font: keycapFont,
+            .foregroundColor: palette.foregroundColor
+        ]
+        let textSize = (token as NSString).size(withAttributes: textAttrs)
+        let horizontalInset: CGFloat = 7
+        let pillWidth = max(28, (textSize.width + horizontalInset * 2).rounded(.up))
+        let pillHeight: CGFloat = 24
+        let size = NSSize(width: pillWidth, height: pillHeight)
+        let image = NSImage(size: size, flipped: false) { rect in
+            let pillRect = rect.insetBy(dx: 0.5, dy: 0.5)
+            let path = NSBezierPath(roundedRect: pillRect, xRadius: 6, yRadius: 6)
+            let fill = palette.isDark
+                ? NSColor.white.withAlphaComponent(0.14)
+                : NSColor.black.withAlphaComponent(0.08)
+            let stroke = palette.isDark
+                ? NSColor.white.withAlphaComponent(0.16)
+                : NSColor.black.withAlphaComponent(0.08)
+            fill.setFill()
+            path.fill()
+            stroke.setStroke()
+            path.lineWidth = 0.75
+            path.stroke()
+            let drawRect = NSRect(
+                x: ((rect.width - textSize.width) / 2).rounded(),
+                y: ((rect.height - textSize.height) / 2).rounded(),
+                width: textSize.width,
+                height: textSize.height
+            )
+            (token as NSString).draw(in: drawRect, withAttributes: textAttrs)
+            return true
+        }
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = NSRect(
+            x: 0,
+            y: ((baseFont.capHeight - pillHeight) / 2).rounded(),
+            width: pillWidth,
+            height: pillHeight
+        )
+        return attachment
     }
 
     private func layoutToastView() {
@@ -1038,7 +1126,7 @@ final class ArcLayoutContainerView: NSView {
         let showsShareButton = !toastShareButton.isHidden
         let showsSaveButton = !toastSaveButton.isHidden
         let showsActionButtons = showsShareButton || showsSaveButton
-        toastLabel.font = NSFont.systemFont(ofSize: showsActionButtons ? 14.5 : 13.5, weight: .semibold)
+        applyToastLabelContent()
         toastLabel.sizeToFit()
         let rightEdge = stage.frame.width > 160 ? stage.frame.maxX : bounds.maxX
         let topEdge = stage.frame.height > 80
@@ -1107,19 +1195,23 @@ final class ArcLayoutContainerView: NSView {
                 )
             }
         } else {
+            let showsIcon = !toastIcon.isHidden
             let iconSize: CGFloat = 15
             let spacing: CGFloat = 8
-            let paddingX: CGFloat = 14
-            let height: CGFloat = 38
-            let width = min(max(128, (paddingX * 2 + iconSize + spacing + toastLabel.frame.width).rounded(.up)), maxAvailableWidth)
+            let paddingX: CGFloat = showsIcon ? 14 : 16
+            let height: CGFloat = showsIcon ? 38 : (activeToastKeycapToken != nil ? 44 : 38)
+            let leadingBlockWidth = showsIcon ? (paddingX + iconSize + spacing) : paddingX
+            let width = min(max(128, (leadingBlockWidth + toastLabel.frame.width + paddingX).rounded(.up)), maxAvailableWidth)
             let x = max(16, (rightEdge - width - 14).rounded())
             let y = max(16, (topEdge - height - 14).rounded())
             toastContainer.frame = NSRect(x: x, y: y, width: width, height: height)
-            toastIcon.frame = NSRect(x: paddingX, y: ((height - iconSize) / 2).rounded(), width: iconSize, height: iconSize)
+            toastIcon.frame = showsIcon
+                ? NSRect(x: paddingX, y: ((height - iconSize) / 2).rounded(), width: iconSize, height: iconSize)
+                : .zero
             toastLabel.frame = NSRect(
-                x: paddingX + iconSize + spacing,
+                x: leadingBlockWidth,
                 y: ((height - toastLabel.frame.height) / 2).rounded(),
-                width: max(0, width - paddingX * 2 - iconSize - spacing),
+                width: max(0, width - leadingBlockWidth - paddingX),
                 height: toastLabel.frame.height
             )
         }

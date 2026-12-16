@@ -86,6 +86,14 @@ enum WorkspaceUndoEntry: Equatable, Sendable {
 		wasActiveSpace: Bool,
 		splitGroups: [SplitGroupRecord] = []
 	)
+	case deletedFolder(
+		spaceID: UUID,
+		folderID: UUID,
+		items: [SidebarItemRecord],
+		archiveIDsByItemID: [UUID: UUID],
+		wasActiveItemID: UUID?,
+		splitSnapshots: [SplitUndoSnapshot] = []
+	)
 	case createdSplitGroup(
 		group: SplitGroupRecord,
 		memberIDs: [UUID],
@@ -144,6 +152,8 @@ enum WorkspaceUndoEntry: Equatable, Sendable {
 			return "Clear Today Tabs"
 		case .deletedSpace:
 			return "Delete Space"
+		case .deletedFolder:
+			return "Delete Folder"
 		case .createdSplitGroup, .addedItemToSplit:
 			return "New Split"
 		case .dissolvedSplitGroup:

@@ -1176,22 +1176,27 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
-	func deleteFolder(_ folderID: UUID) {
-		guard let folder = state.item(for: folderID), folder.kind == .folder else { return }
+	func deleteFolder(
+		_ folderID: UUID,
+		archiveIDsByItemID: [UUID: UUID] = [:],
+		showUndoToast: Bool = true
+	) {
+		guard let folder = state.item(for: folderID),
+		      folder.kind == .folder,
+		      let spaceID = folder.spaceID else {
+			return
+		}
 		let subtreeIDs = state.descendantIDs(of: folderID)
 		let subtreeSet = Set(subtreeIDs)
-		let activeWasDeleted = state.activeSpace?.activeItemID.map { subtreeSet.contains($0) } ?? false
+		let wasActiveItemID = state.activeSpace?.activeItemID.flatMap { subtreeSet.contains($0) ? $0 : nil }
+		let splitSnapshots = splitUndoSnapshots(for: subtreeIDs)
 
-		var todayDescendants: [SidebarItemRecord] = []
 		for id in subtreeIDs {
 			closeLiveHandleOnly(for: id)
 			state.faviconImagesByItemID.removeValue(forKey: id)
 			tabExemptions.removeValue(forKey: id)
 			tabMRUHistory.remove(id)
 			tabPreviewCache.remove(id)
-			if let item = state.item(for: id), item.section == .today, item.kind == .tab {
-				todayDescendants.append(item)
-			}
 		}
 		if tabSwitcherController.isActive {
 			cancelTabSwitcher()
@@ -1199,14 +1204,18 @@ extension BrowserSessionCoordinator {
 		clearDownloadTabAssociations(forItemIDs: subtreeSet)
 
 		do {
-			for todayItem in todayDescendants {
-				try store.archiveAndDeleteTodayItem(itemID: todayItem.id, reason: .closed)
-			}
-			if state.item(for: folderID) != nil {
-				try store.deleteItem(itemID: folderID)
-			}
-			try reloadSnapshot()
-			if activeWasDeleted, let space = state.activeSpace {
+			let result = try store.archiveAndDeleteFolderSubtree(
+				folderID: folderID,
+				reason: .closed,
+				archivedAt: now(),
+				archiveIDsByItemID: archiveIDsByItemID
+			)
+			let archivedTabIDs = result.deletedItems.filter { $0.kind == .tab }.map(\.id)
+			let recordedArchiveIDsByItemID = Dictionary(
+				uniqueKeysWithValues: zip(archivedTabIDs, result.archives.map(\.id))
+			)
+			try reloadSnapshot(refreshing: [.archives])
+			if wasActiveItemID != nil, let space = state.activeSpace {
 				let nextLive = state.displayedTabItems(for: space).first { state.tabHandles[$0.id] != nil }
 				if let nextLive {
 					try store.setActiveItem(spaceID: space.id, itemID: nextLive.id)
@@ -1218,6 +1227,24 @@ extension BrowserSessionCoordinator {
 						state.pendingActivationItemIDs[nextLive.profileID] = nextLive.id
 					}
 				}
+			}
+			undoStack.record(
+				.deletedFolder(
+					spaceID: spaceID,
+					folderID: folderID,
+					items: result.deletedItems,
+					archiveIDsByItemID: recordedArchiveIDsByItemID,
+					wasActiveItemID: wasActiveItemID,
+					splitSnapshots: splitSnapshots
+				)
+			)
+			if showUndoToast {
+				layout.showToast(
+					"Folders deleted! Use \u{2318}Z to undo.",
+					duration: 4.0,
+					showsDefaultIcon: false,
+					keycapToken: "\u{2318}Z"
+				)
 			}
 		} catch {
 			reportStoreError(error, operation: "delete folder")
@@ -2224,6 +2251,33 @@ extension BrowserSessionCoordinator {
 				return false
 			}
 
+		case let .deletedFolder(spaceID, _, items, archiveIDsByItemID, wasActiveItemID, splitSnapshots):
+			guard state.space(for: spaceID) != nil else { return false }
+			do {
+				try store.restoreSnapshotItems(
+					items,
+					deletingArchiveIDs: Array(archiveIDsByItemID.values),
+					setActiveItemID: wasActiveItemID,
+					inSpaceID: wasActiveItemID != nil ? spaceID : nil
+				)
+				for snapshot in splitSnapshots {
+					try store.restoreSplitGroup(snapshot.group, memberItemIDs: snapshot.orderedMemberIDs)
+				}
+				try reloadSnapshot(refreshing: [.archives])
+				if let wasActiveItemID, state.activeSpace?.id == spaceID {
+					activateItem(wasActiveItemID)
+				} else {
+					if state.activeSpace?.id == spaceID && !splitSnapshots.isEmpty {
+						syncStageForActiveSelection()
+					}
+					refresh()
+				}
+				return true
+			} catch {
+				reportStoreError(error, operation: "undo delete folder")
+				return false
+			}
+
 		case let .createdSplitGroup(group, _, priorMove):
 			guard state.splitGroup(for: group.id) != nil else { return false }
 			do {
@@ -2397,6 +2451,14 @@ extension BrowserSessionCoordinator {
 				reportStoreError(error, operation: "redo delete space")
 				return false
 			}
+
+		case let .deletedFolder(spaceID, folderID, _, archiveIDsByItemID, _, _):
+			guard state.space(for: spaceID) != nil,
+			      state.item(for: folderID)?.kind == .folder else {
+				return false
+			}
+			deleteFolder(folderID, archiveIDsByItemID: archiveIDsByItemID, showUndoToast: true)
+			return state.item(for: folderID) == nil
 
 		case let .createdSplitGroup(group, memberIDs, priorMove):
 			do {
@@ -4112,7 +4174,40 @@ extension BrowserSessionCoordinator {
 	}
 
 	func sidebarDeleteFolder(_ folderID: UUID) {
-		deleteFolder(folderID)
+		guard let folder = state.item(for: folderID), folder.kind == .folder else { return }
+		let hasDescendantTabs = state.descendantIDs(of: folderID).contains {
+			state.item(for: $0)?.kind == .tab
+		}
+		if hasDescendantTabs {
+			presentDeleteFolderModal(for: folderID)
+		} else {
+			deleteFolder(folderID)
+		}
+	}
+
+	func presentDeleteFolderModal(for folderID: UUID) {
+		guard let folder = state.item(for: folderID), folder.kind == .folder else { return }
+		prepareForOverlayFocus()
+		let confirmDelete: () -> Void = { [weak self] in
+			self?.deleteFolder(folderID)
+		}
+		ArcModalPresenter.present(
+			in: window,
+			id: .deleteFolder(folderID),
+			accessibilityIdentifier: "deleteFolderModalOverlay",
+			focusOverlayImmediately: true,
+			onConfirm: confirmDelete
+		) { dismissOverlay in
+			DeleteFolderModalView(
+				onDelete: {
+					dismissOverlay()
+					confirmDelete()
+				},
+				onCancel: {
+					dismissOverlay()
+				}
+			)
+		}
 	}
 
 	func sidebarUpdateFolderAppearance(_ folderID: UUID, title: String?, iconName: String?, colorTintHex: String?) {

@@ -5,6 +5,7 @@ enum ArcModalID: Equatable {
 	case createProfile
 	case editPinnedURL(UUID)
 	case deleteSpace(UUID)
+	case deleteFolder(UUID)
 	case quitConfirmation
 }
 
@@ -1115,6 +1116,46 @@ struct EditPinnedURLModalView: View {
 	}
 }
 
+// MARK: - Shared App Icon Badge
+
+private struct ArcModalAppIconBadge: View {
+	private var appIconImage: NSImage? {
+		guard let icon = NSApp?.applicationIconImage, icon.size.width > 0 else {
+			return nil
+		}
+		return icon
+	}
+
+	var body: some View {
+		if let appIconImage {
+			Image(nsImage: appIconImage)
+				.resizable()
+				.interpolation(.high)
+				.scaledToFit()
+				.frame(width: 40, height: 40)
+				.clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+		} else {
+			ZStack {
+				RoundedRectangle(cornerRadius: 10, style: .continuous)
+					.fill(
+						LinearGradient(
+							colors: [
+								Color(red: 0.34, green: 0.40, blue: 0.98),
+								Color(red: 0.86, green: 0.38, blue: 0.68)
+							],
+							startPoint: .topLeading,
+							endPoint: .bottomTrailing
+						)
+					)
+					.frame(width: 40, height: 40)
+				Image(systemName: "safari.fill")
+					.font(.system(size: 20, weight: .semibold))
+					.foregroundColor(.white)
+			}
+		}
+	}
+}
+
 // MARK: - Quit RiArc Confirmation Modal
 
 struct QuitConfirmationModalView: View {
@@ -1130,16 +1171,9 @@ struct QuitConfirmationModalView: View {
 		colorScheme == .dark
 	}
 
-	private var appIconImage: NSImage? {
-		guard let icon = NSApp?.applicationIconImage, icon.size.width > 0 else {
-			return nil
-		}
-		return icon
-	}
-
 	var body: some View {
 		ArcModalCard(width: Self.cardWidth, onBackdropCancel: onCancel) {
-			appIconBadge
+			ArcModalAppIconBadge()
 				.padding(.bottom, 2)
 
 			Text("Quit RiArc?")
@@ -1175,34 +1209,57 @@ struct QuitConfirmationModalView: View {
 			.padding(.top, 8)
 		}
 	}
+}
 
-	@ViewBuilder
-	private var appIconBadge: some View {
-		if let appIconImage {
-			Image(nsImage: appIconImage)
-				.resizable()
-				.interpolation(.high)
-				.scaledToFit()
-				.frame(width: 40, height: 40)
-				.clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-		} else {
-			ZStack {
-				RoundedRectangle(cornerRadius: 10, style: .continuous)
-					.fill(
-						LinearGradient(
-							colors: [
-								Color(red: 0.34, green: 0.40, blue: 0.98),
-								Color(red: 0.86, green: 0.38, blue: 0.68)
-							],
-							startPoint: .topLeading,
-							endPoint: .bottomTrailing
-						)
-					)
-					.frame(width: 40, height: 40)
-				Image(systemName: "safari.fill")
-					.font(.system(size: 20, weight: .semibold))
-					.foregroundColor(.white)
+// MARK: - Delete Folder Confirmation Modal
+
+struct DeleteFolderModalView: View {
+	let onDelete: () -> Void
+	let onCancel: () -> Void
+
+	@Environment(\.colorScheme) private var colorScheme
+
+	private var isDark: Bool {
+		colorScheme == .dark
+	}
+
+	var body: some View {
+		ArcModalCard(width: ArcModalPalette.defaultCardWidth, onBackdropCancel: onCancel) {
+			ArcModalAppIconBadge()
+				.padding(.bottom, 2)
+
+			VStack(alignment: .leading, spacing: 8) {
+				Text("Are you sure?")
+					.font(.system(size: 16, weight: .bold))
+					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
+
+				Text("Deleting this folder will archive the tabs inside it.")
+					.font(.system(size: 13, weight: .regular))
+					.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
+					.lineSpacing(2.5)
+					.fixedSize(horizontal: false, vertical: true)
 			}
+
+			HStack(spacing: 8) {
+				Spacer(minLength: 0)
+
+				ArcModalButton(
+					title: "Cancel",
+					role: .secondary,
+					keycap: .escape,
+					accessibilityID: "deleteFolderModalCancelButton",
+					action: onCancel
+				)
+
+				ArcModalButton(
+					title: "Delete Folder",
+					role: .destructive,
+					keycap: .returnKey,
+					accessibilityID: "deleteFolderModalConfirmButton",
+					action: onDelete
+				)
+			}
+			.padding(.top, 6)
 		}
 	}
 }
@@ -1234,7 +1291,7 @@ struct DeleteSpaceModalView: View {
 	}
 
 	var body: some View {
-		ArcModalCard(width: 384, onBackdropCancel: onCancel) {
+		ArcModalCard(width: ArcModalPalette.defaultCardWidth, onBackdropCancel: onCancel) {
 			ZStack {
 				RoundedRectangle(cornerRadius: 11, style: .continuous)
 					.fill(badgeFillColor.opacity(isDark ? 0.28 : 0.16))

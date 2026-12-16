@@ -122,6 +122,84 @@ extension WorkspaceStore {
 		}
 	}
 
+	@discardableResult
+	func archiveAndDeleteFolderSubtree(
+		folderID: UUID,
+		reason: ArchiveReason = .closed,
+		archivedAt: Date = Date(),
+		archiveIDsByItemID: [UUID: UUID] = [:]
+	) throws -> (deletedItems: [SidebarItemRecord], archives: [ArchiveRecord]) {
+		try withTransaction {
+			guard let folder = try fetchItem(id: folderID) else {
+				throw WorkspaceStoreError.notFound("folder \(folderID.uuidString)")
+			}
+			guard folder.kind == .folder else {
+				throw WorkspaceStoreError.invalidInput("Item \(folderID.uuidString) is not a folder.")
+			}
+
+			let subtreeIDs = try collectSubtreeIDs(rootID: folderID)
+			var deletedItems: [SidebarItemRecord] = []
+			deletedItems.reserveCapacity(subtreeIDs.count)
+			var folderTitleCache: [UUID: String] = [:]
+			for id in subtreeIDs {
+				guard let item = try fetchItem(id: id) else { continue }
+				deletedItems.append(item)
+				if item.kind == .folder {
+					folderTitleCache[item.id] = item.displayTitle
+				}
+			}
+
+			var archives: [ArchiveRecord] = []
+			for item in deletedItems where item.kind == .tab {
+				var folderTitle: String?
+				if let parentID = item.parentFolderID {
+					if let cached = folderTitleCache[parentID] {
+						folderTitle = cached
+					} else if let parent = try fetchItem(id: parentID) {
+						folderTitle = parent.displayTitle
+						folderTitleCache[parentID] = parent.displayTitle
+					}
+				}
+				let record = ArchiveRecord(
+					id: archiveIDsByItemID[item.id] ?? UUID(),
+					profileID: item.profileID,
+					spaceID: item.spaceID,
+					url: item.effectiveURL ?? "",
+					title: item.displayTitle,
+					reason: reason,
+					originalSection: item.section,
+					originalParentFolderID: item.parentFolderID,
+					originalFolderTitle: folderTitle,
+					originalSortOrder: item.sortOrder,
+					archivedAt: archivedAt
+				)
+				try insertArchiveRow(record)
+				archives.append(record)
+			}
+
+			let affectedSplitGroupIDs = Set(deletedItems.compactMap(\.splitGroupID))
+			try clearActiveItemReferences(for: subtreeIDs)
+
+			let deleteStmt = try prepare("DELETE FROM sidebar_items WHERE id = ?;")
+			defer { sqlite3_finalize(deleteStmt) }
+			bindUUID(deleteStmt, index: 1, value: folderID)
+			try stepDone(deleteStmt)
+
+			try reconcileSplitGroups(groupIDs: affectedSplitGroupIDs)
+
+			let remaining = try containerItemIDs(
+				profileID: folder.profileID,
+				section: folder.section,
+				spaceID: folder.spaceID,
+				parentFolderID: folder.parentFolderID,
+				excluding: nil
+			)
+			try reindexContainer(remaining)
+
+			return (deletedItems: deletedItems, archives: archives)
+		}
+	}
+
 	func listArchives(profileID: UUID, limit: Int = 100) throws -> [ArchiveRecord] {
 		guard limit > 0 else { return [] }
 		return try loadArchives(profileID: profileID, limit: limit)

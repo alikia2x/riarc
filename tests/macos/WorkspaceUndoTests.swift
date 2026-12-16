@@ -17,6 +17,7 @@ enum WorkspaceUndoTests {
 		testCrossSpaceMoveDetachesActiveTabAndUndoReconciles()
 		testUndoTidyTabsIgnoresItemMovedOutOfToday()
 		testUndoRedoSplitOrientationToggle()
+		testDeleteFolderConfirmationModalArchivingUndoRedoAndToast()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -1168,6 +1169,162 @@ enum WorkspaceUndoTests {
 			precondition(persisted?.orientation == .vertical, "vertical split orientation must persist in SQLite")
 		} catch {
 			preconditionFailure("testUndoRedoSplitOrientationToggle failed: \(error)")
+		}
+	}
+
+	// MARK: - 15. Delete Folder Confirmation Modal, Full Tab Archiving, Undo/Redo, and Undo Toast
+
+	static func testDeleteFolderConfirmationModalArchivingUndoRedoAndToast() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		UndoMockSDK.reset()
+		var api = UndoMockSDK.makeAPI()
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+			let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+			let rootFolder = SidebarItemRecord(
+				profileID: profile.id,
+				spaceID: space.id,
+				section: .pinned,
+				kind: .folder,
+				title: "Projects",
+				sortOrder: 0
+			)
+			let nestedFolder = SidebarItemRecord(
+				profileID: profile.id,
+				spaceID: space.id,
+				parentFolderID: rootFolder.id,
+				section: .pinned,
+				kind: .folder,
+				title: "Specs",
+				sortOrder: 0
+			)
+			let directTab = SidebarItemRecord(
+				profileID: profile.id,
+				spaceID: space.id,
+				parentFolderID: rootFolder.id,
+				section: .pinned,
+				kind: .tab,
+				title: "Roadmap",
+				anchorURL: "https://roadmap.example/",
+				currentURL: "https://roadmap.example/",
+				sortOrder: 1
+			)
+			let nestedTab = SidebarItemRecord(
+				profileID: profile.id,
+				spaceID: space.id,
+				parentFolderID: nestedFolder.id,
+				section: .pinned,
+				kind: .tab,
+				title: "Design Doc",
+				anchorURL: "https://design.example/spec",
+				currentURL: "https://design.example/spec",
+				sortOrder: 0
+			)
+			let emptyFolder = SidebarItemRecord(
+				profileID: profile.id,
+				spaceID: space.id,
+				section: .pinned,
+				kind: .folder,
+				title: "Empty",
+				sortOrder: 1
+			)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space],
+				items: [rootFolder, nestedFolder, directTab, nestedTab, emptyFolder],
+				setActiveSpaceID: space.id
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			try withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+
+				let profileHandle = coordinator.profileHandle(for: profile.id)!
+				UndoMockSDK.emitProfileReady(profile: profileHandle)
+				coordinator.activateItem(nestedTab.id)
+
+				// 1. Deleting a non-empty folder from the sidebar presents the Arc confirmation modal.
+				coordinator.sidebarDeleteFolder(rootFolder.id)
+				precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .deleteFolder(rootFolder.id),
+				             "deleting a non-empty folder must present DeleteFolderModalView")
+				precondition(coordinator.snapshot.items.contains(where: { $0.id == rootFolder.id }),
+				             "folder must remain intact until confirmation")
+
+				// 2. Cancelling the confirmation modal leaves folder and children intact with zero archives.
+				precondition(ArcModalPresenter.cancelActiveModal(in: coordinator.window))
+				precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
+				precondition(coordinator.snapshot.items.contains(where: { $0.id == rootFolder.id }) &&
+				             coordinator.snapshot.items.contains(where: { $0.id == nestedTab.id }),
+				             "cancelling Delete Folder modal must keep folder and descendants intact")
+				let archivesAfterCancel = try store.listArchives(profileID: profile.id, limit: 20)
+				precondition(archivesAfterCancel.isEmpty)
+
+				// 3. Confirming deletes the nested subtree, archives all descendant tabs, records Undo, and shows Undo toast.
+				coordinator.sidebarDeleteFolder(rootFolder.id)
+				precondition(ArcModalPresenter.confirmActiveModal(in: coordinator.window))
+				precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
+				precondition(!coordinator.snapshot.items.contains(where: { $0.id == rootFolder.id }) &&
+				             !coordinator.snapshot.items.contains(where: { $0.id == nestedFolder.id }) &&
+				             !coordinator.snapshot.items.contains(where: { $0.id == directTab.id }) &&
+				             !coordinator.snapshot.items.contains(where: { $0.id == nestedTab.id }),
+				             "confirming Delete Folder must remove the entire folder subtree")
+				let archivesAfterDelete = try store.listArchives(profileID: profile.id, limit: 20)
+				precondition(archivesAfterDelete.count == 2,
+				             "deleting a folder must archive all descendant tabs including pinned and nested tabs, got \(archivesAfterDelete.count)")
+				let archivedURLs = Set(archivesAfterDelete.map(\.url))
+				precondition(archivedURLs == Set(["https://roadmap.example/", "https://design.example/spec"]),
+				             "archived URLs must match all descendant tabs")
+				precondition(coordinator.undoStack.undoActionName == "Delete Folder",
+				             "deleting a folder must push a Delete Folder undo entry")
+				precondition(coordinator.layout.isToastVisible &&
+				             coordinator.layout.activeToastMessage == "Folders deleted! Use \u{2318}Z to undo." &&
+				             coordinator.layout.activeToastKeycapToken == "\u{2318}Z" &&
+				             coordinator.layout.toastIcon.isHidden &&
+				             coordinator.layout.activeToastIconSymbolName == nil,
+				             "deleting a folder must show top-right Undo toast with Cmd+Z keycap and no leading checkmark")
+
+				// 4. Undo (Cmd+Z) restores the full nested folder subtree, clears created archives, and reactivates tab.
+				precondition(coordinator.undoWorkspaceAction(), "Delete Folder must support Undo")
+				let restoredRoot = coordinator.snapshot.items.first(where: { $0.id == rootFolder.id })
+				let restoredNested = coordinator.snapshot.items.first(where: { $0.id == nestedFolder.id })
+				let restoredDirect = coordinator.snapshot.items.first(where: { $0.id == directTab.id })
+				let restoredNestedTab = coordinator.snapshot.items.first(where: { $0.id == nestedTab.id })
+				precondition(restoredRoot != nil &&
+				             restoredNested?.parentFolderID == rootFolder.id &&
+				             restoredDirect?.parentFolderID == rootFolder.id &&
+				             restoredNestedTab?.parentFolderID == nestedFolder.id &&
+				             restoredDirect?.section == .pinned &&
+				             restoredNestedTab?.section == .pinned,
+				             "Undo must restore the complete nested folder hierarchy and tab metadata")
+				let archivesAfterUndo = try store.listArchives(profileID: profile.id, limit: 20)
+				precondition(archivesAfterUndo.isEmpty,
+				             "Undo must remove the ArchiveRecords created by folder deletion")
+				precondition(coordinator.activeItem?.id == nestedTab.id,
+				             "Undo must restore active tab selection when active tab was inside deleted folder")
+
+				// 5. Redo (Shift+Cmd+Z) re-deletes the folder subtree and re-archives its tabs cleanly.
+				precondition(coordinator.redoWorkspaceAction(), "Delete Folder must support Redo")
+				precondition(!coordinator.snapshot.items.contains(where: { $0.id == rootFolder.id }))
+				let archivesAfterRedo = try store.listArchives(profileID: profile.id, limit: 20)
+				precondition(archivesAfterRedo.count == 2)
+				precondition(coordinator.layout.activeToastMessage == "Folders deleted! Use \u{2318}Z to undo.")
+
+				// 6. Deleting an empty folder skips confirmation modal immediately while remaining undoable.
+				coordinator.sidebarDeleteFolder(emptyFolder.id)
+				precondition(!ArcModalPresenter.isPresented(in: coordinator.window),
+				             "deleting an empty folder must not show confirmation modal")
+				precondition(!coordinator.snapshot.items.contains(where: { $0.id == emptyFolder.id }))
+				precondition(coordinator.undoWorkspaceAction(), "deleting an empty folder must still support Undo")
+				precondition(coordinator.snapshot.items.contains(where: { $0.id == emptyFolder.id }))
+			}
+		} catch {
+			preconditionFailure("testDeleteFolderConfirmationModalArchivingUndoRedoAndToast failed: \(error)")
 		}
 	}
 }
