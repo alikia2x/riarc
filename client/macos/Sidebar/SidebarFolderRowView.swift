@@ -77,7 +77,7 @@ struct SidebarFolderRowView: View {
 				SidebarInlineRenameTextField(
 					text: $draftTitle,
 					placeholder: "Folder Name",
-					font: .systemFont(ofSize: SidebarAppearance.tabTitleFontSize, weight: .medium),
+					font: .systemFont(ofSize: SidebarAppearance.tabTitleFontSize, weight: .regular),
 					textColor: colors.tabTitleText,
 					selectionFillColor: colors.commandSelectionColor(for: activeTheme),
 					selectionTextColor: colors.commandSelectionTextColor(for: activeTheme),
@@ -87,7 +87,7 @@ struct SidebarFolderRowView: View {
 				.frame(height: 20)
 			} else {
 				Text(displayTitle)
-					.font(.system(size: SidebarAppearance.tabTitleFontSize, weight: .medium))
+					.font(.system(size: SidebarAppearance.tabTitleFontSize, weight: .regular))
 					.foregroundColor(Color(nsColor: colors.tabTitleText))
 					.lineLimit(1)
 					.truncationMode(.tail)

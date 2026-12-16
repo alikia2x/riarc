@@ -44,7 +44,7 @@ struct SidebarSpaceRenameState: Equatable {
 
 struct SidebarSpaceHeaderView: View {
 	static let rowHeight: CGFloat = 36
-	static let titleFontSize: CGFloat = 14
+	static let titleFontSize: CGFloat = 12.5
 	static let ellipsisButtonSize: CGFloat = 24
 
 	@ObservedObject var model: SidebarViewModel
@@ -136,7 +136,7 @@ struct SidebarSpaceHeaderView: View {
 						SidebarInlineRenameTextField(
 							text: $renameState.draftName,
 							placeholder: "Space Name",
-							font: .systemFont(ofSize: Self.titleFontSize, weight: .bold),
+							font: .systemFont(ofSize: Self.titleFontSize, weight: .semibold),
 							textColor: colors.text,
 							selectionFillColor: colors.commandSelectionColor(for: activeTheme),
 							selectionTextColor: colors.commandSelectionTextColor(for: activeTheme),
@@ -147,7 +147,7 @@ struct SidebarSpaceHeaderView: View {
 						.id(space.id)
 					} else {
 						Text(space.name)
-							.font(.system(size: Self.titleFontSize, weight: .bold))
+							.font(.system(size: Self.titleFontSize, weight: .semibold))
 							.foregroundColor(Color(nsColor: isSpaceHeaderDropTarget ? colors.text : colors.spaceHeaderText))
 							.lineLimit(1)
 							.truncationMode(.tail)

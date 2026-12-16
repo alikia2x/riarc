@@ -10,7 +10,7 @@ protocol CommandBarDelegate: AnyObject {
 final class CommandBarView: NSView {
 	weak var delegate: CommandBarDelegate?
 	static let topInsetRatio: CGFloat = 1.0 / 3.0
-	static let compactWidth: CGFloat = 640
+	static let compactWidth: CGFloat = 760
 	static let panelRadius: CGFloat = 12
 	static let maxVisibleRows = 5
 	static let rowOuterHeight: CGFloat = 50

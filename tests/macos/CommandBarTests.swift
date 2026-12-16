@@ -1278,14 +1278,23 @@ enum CommandBarTests {
 
 		precondition(SidebarInlineURLBarView.panelRadius == 12 &&
 		             SidebarInlineURLBarView.panelBorderWidth == 1 &&
-		             SidebarInlineURLBarView.inputRowHeight == 44 &&
-		             SidebarInlineURLBarView.suggestionRowHeight == 42 &&
-		             SidebarInlineURLBarView.suggestionRowOuterHeight == 44,
-		             "inline URL bar constants must match Arc popup geometry")
-		let inputIconCenterX = SidebarInlineURLBarView.inputLeadingPadding + SidebarInlineURLBarView.inputIconSize / 2
-		let candidateBadgeCenterX = SidebarInlineURLBarView.listHorizontalPadding + 9 + CommandBarSuggestionRow.faviconBadgeSize / 2
+		             SidebarInlineURLBarView.preferredWidth == 500 &&
+		             SidebarInlineURLBarView.inputRowHeight == 40 &&
+		             SidebarInlineURLBarView.suggestionRowHeight == 38 &&
+		             SidebarInlineURLBarView.suggestionRowOuterHeight == 40 &&
+		             SidebarInlineURLBarView.faviconBadgeSize == 22 &&
+		             SidebarInlineURLBarView.faviconBadgeCornerRadius == 6 &&
+		             SidebarInlineURLBarView.inputFontSize == 13.5 &&
+		             SidebarInlineURLBarView.suggestionFontSize == 13.5,
+		             "inline URL bar constants must match compact original Arc popup geometry")
+		let inputIconCenterX = SidebarInlineURLBarView.inputLeadingPadding + SidebarInlineURLBarView.faviconBadgeSize / 2
+		let candidateBadgeCenterX = SidebarInlineURLBarView.listHorizontalPadding + SidebarInlineURLBarView.rowHorizontalPadding + SidebarInlineURLBarView.faviconBadgeSize / 2
 		precondition(abs(inputIconCenterX - candidateBadgeCenterX) < 0.01,
 		             "inline URL bar input favicon and candidate favicon badge must share exact horizontal centerline")
+		let inputTextStartX = SidebarInlineURLBarView.inputLeadingPadding + SidebarInlineURLBarView.faviconBadgeSize + 8 + 2
+		let candidateTextStartX = SidebarInlineURLBarView.listHorizontalPadding + SidebarInlineURLBarView.rowHorizontalPadding + SidebarInlineURLBarView.faviconBadgeSize + 10
+		precondition(abs(inputTextStartX - candidateTextStartX) < 0.01,
+		             "inline URL bar input text and candidate row text must align on the same leading vertical edge")
 
 		let inlineBar = SidebarInlineURLBarView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
 		let anchor = NSRect(x: 8, y: 700 - 41 - 36, width: 264, height: 36)

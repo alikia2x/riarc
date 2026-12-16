@@ -31,12 +31,12 @@ struct BrowserColors {
 	var commandGlassTint: NSColor { gray(dark: 0.08, light: 0.99, alpha: 0.38) }
 	var inlineURLSurface: NSColor {
 		isDark
-			? NSColor(srgbRed: 0.118, green: 0.118, blue: 0.125, alpha: 0.985)
+			? NSColor(srgbRed: 0.115, green: 0.115, blue: 0.122, alpha: 0.985)
 			: NSColor(srgbRed: 0.988, green: 0.988, blue: 0.988, alpha: 0.985)
 	}
 	var commandSelection: NSColor {
 		isDark
-			? NSColor(srgbRed: 0.24, green: 0.24, blue: 0.26, alpha: 0.94)
+			? NSColor(srgbRed: 0.21, green: 0.21, blue: 0.225, alpha: 0.96)
 			: NSColor(srgbRed: 0.86, green: 0.86, blue: 0.88, alpha: 0.94)
 	}
 	var commandBorder: NSColor { gray(dark: 0.32, light: 0.73, alpha: 0.9) }

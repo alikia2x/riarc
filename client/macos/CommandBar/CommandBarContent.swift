@@ -101,6 +101,13 @@ struct CommandBarSuggestionRow: View {
 	var outerHeight: CGFloat = 50
 	var cornerRadius: CGFloat = 9
 	var rowHorizontalPadding: CGFloat = 10
+	var faviconBadgeSize: CGFloat = CommandBarSuggestionRow.faviconBadgeSize
+	var faviconBadgeCornerRadius: CGFloat = CommandBarSuggestionRow.faviconBadgeCornerRadius
+	var faviconImageSize: CGFloat = 16
+	var titleFontSize: CGFloat = 14.5
+	var titleWeightWhenSelected: Font.Weight = .medium
+	var titleWeightWhenUnselected: Font.Weight = .medium
+	var showsSelectedRowBorder: Bool = true
 	var showsWhiteIconBackingOnFavicon: Bool = true
 	var showsSwitchToTabBadge: Bool = true
 	var detailOverride: String? = nil
@@ -163,18 +170,18 @@ struct CommandBarSuggestionRow: View {
 							.resizable()
 							.interpolation(.high)
 							.scaledToFit()
-							.frame(width: 16, height: 16)
-							.frame(width: Self.faviconBadgeSize, height: Self.faviconBadgeSize)
+							.frame(width: faviconImageSize, height: faviconImageSize)
+							.frame(width: faviconBadgeSize, height: faviconBadgeSize)
 							.background(
-								RoundedRectangle(cornerRadius: Self.faviconBadgeCornerRadius, style: .continuous)
+								RoundedRectangle(cornerRadius: faviconBadgeCornerRadius, style: .continuous)
 									.fill(showsWhiteIconBackingOnFavicon && selected ? Color.white : Color.clear)
 							)
-							.clipShape(RoundedRectangle(cornerRadius: Self.faviconBadgeCornerRadius, style: .continuous))
+							.clipShape(RoundedRectangle(cornerRadius: faviconBadgeCornerRadius, style: .continuous))
 					} else {
 						Image(systemName: fallbackSymbol(for: suggestion))
-							.font(.system(size: 14.5, weight: .regular))
+							.font(.system(size: min(14.5, titleFontSize), weight: .regular))
 							.foregroundColor(Color(nsColor: selected ? model.selectionTextColor.withAlphaComponent(0.92) : colors.secondaryText))
-							.frame(width: Self.faviconBadgeSize, height: Self.faviconBadgeSize)
+							.frame(width: faviconBadgeSize, height: faviconBadgeSize)
 					}
 				}
 				.accessibilityHidden(true)
@@ -184,7 +191,7 @@ struct CommandBarSuggestionRow: View {
 						.frame(maxWidth: .infinity, alignment: .leading)
 				} else {
 					label(suggestion, detail: resolvedDetail, selected: selected)
-						.font(.system(size: 14.5, weight: .medium))
+						.font(.system(size: titleFontSize, weight: selected ? titleWeightWhenSelected : titleWeightWhenUnselected))
 						.lineLimit(1).truncationMode(.tail)
 						.frame(maxWidth: .infinity, alignment: .leading)
 				}
@@ -226,7 +233,7 @@ struct CommandBarSuggestionRow: View {
 			.overlay(
 				RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 					.strokeBorder(
-						selected ? Color.white.opacity(colors.isDark ? 0.08 : 0.14) : Color.clear,
+						showsSelectedRowBorder && selected ? Color.white.opacity(colors.isDark ? 0.08 : 0.14) : Color.clear,
 						lineWidth: 0.5
 					)
 			)

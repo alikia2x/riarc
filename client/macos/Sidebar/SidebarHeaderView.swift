@@ -19,7 +19,7 @@ struct SidebarHeaderView: View {
 	static let urlBarHorizontalPadding: CGFloat = SidebarAppearance.outerHorizontalPadding
 	static let urlBarLeadingPadding: CGFloat = 12
 	static let urlBarTrailingPadding: CGFloat = 4
-	static let urlBarFontSize: CGFloat = 14
+	static let urlBarFontSize: CGFloat = 13
 	static let urlBarLinkIconSize: CGFloat = 16
 	static let urlBarActionButtonSize: CGFloat = 28
 	static let urlBarActionButtonCornerRadius: CGFloat = 8
@@ -158,11 +158,11 @@ struct SidebarHeaderView: View {
 						HStack(spacing: 6) {
 							if isEmptyLocation {
 								Image(systemName: "magnifyingglass")
-									.font(.system(size: 13, weight: .medium))
+									.font(.system(size: 12, weight: .regular))
 									.foregroundColor(Color(nsColor: colors.placeholder))
 							}
 							Text(location)
-								.font(.system(size: Self.urlBarFontSize, weight: .medium))
+								.font(.system(size: Self.urlBarFontSize, weight: .regular))
 								.foregroundColor(Color(nsColor: isEmptyLocation ? colors.placeholder : colors.urlBarText))
 								.lineLimit(1)
 								.truncationMode(.tail)
@@ -191,7 +191,7 @@ struct SidebarHeaderView: View {
 								action: { model.copyCleanURL() }
 							) {
 								Image(systemName: "link")
-									.font(.system(size: Self.urlBarLinkIconSize - 1, weight: .semibold))
+									.font(.system(size: Self.urlBarLinkIconSize - 1.5, weight: .medium))
 									.foregroundColor(Color(nsColor: colors.urlBarText))
 									.frame(width: Self.urlBarLinkIconSize, height: Self.urlBarLinkIconSize)
 							}

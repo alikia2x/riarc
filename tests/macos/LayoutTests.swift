@@ -723,7 +723,16 @@ struct LayoutTests {
 		commandBar.show(newTab: true, value: "")
 		precondition(!commandBar.isHidden)
 		commandBar.layout()
-		precondition(commandBar.panelFrame.width == CommandBarView.compactWidth, "command bar must use compact Arc width")
+		precondition(CommandBarView.compactWidth == 760, "command bar target width must match Arc (~760pt)")
+		precondition(commandBar.panelFrame.width == CommandBarView.compactWidth, "command bar must use 760pt Arc width in wide windows")
+
+		// Narrow windows must clamp Command Bar width with comfortable 32pt horizontal margins.
+		commandBar.frame = NSRect(x: 0, y: 0, width: 680, height: 700)
+		commandBar.layout()
+		precondition(commandBar.panelFrame.width == 616 && commandBar.panelFrame.minX == 32,
+		             "narrow window must clamp Command Bar width cleanly with 32pt side margins")
+		commandBar.frame = NSRect(x: 0, y: 0, width: 1000, height: 700)
+		commandBar.layout()
 
 		commandBar.show(newTab: false, value: "https://example.com", theme: .ocean)
 		precondition(commandBar.model.selectionFillColor != BrowserColors(isDark: false).commandSelection,
@@ -1045,13 +1054,14 @@ struct LayoutTests {
 		             SidebarAppearance.rowHeight == 36 &&
 		             SidebarAppearance.rowSpacing == 5 &&
 		             SidebarAppearance.tabRowLeadingInset == 10 &&
-		             SidebarAppearance.tabTitleFontSize == 15 &&
+		             SidebarAppearance.tabTitleFontSize == 13 &&
+		             SidebarAppearance.splitTabTitleFontSize == 12.5 &&
 		             SidebarAppearance.dividerActionFontSize == 11,
-		             "sidebar geometry and typography must match Arc redline specs")
+		             "sidebar geometry and typography must match real macOS Arc proportions")
 		precondition(SidebarSpaceHeaderView.rowHeight == 36 &&
-		             SidebarSpaceHeaderView.titleFontSize == 14 &&
+		             SidebarSpaceHeaderView.titleFontSize == 12.5 &&
 		             SidebarSpaceHeaderView.ellipsisButtonSize == 24,
-		             "Space header must match 36pt height, 14pt bold title, and 24pt ellipsis button")
+		             "Space header must match 36pt height, 12.5pt semibold title, and 24pt ellipsis button")
 		precondition(SidebarHeaderView.topPadding == 6.5 && SidebarHeaderView.bottomPadding == 6.5,
 		             "sidebar header must preserve the 6.5pt top and bottom padding")
 		precondition(SidebarHeaderView.toolbarRowHeight == 28 && SidebarHeaderView.toolbarHorizontalPadding == 8,
@@ -1074,10 +1084,10 @@ struct LayoutTests {
 		             SidebarHeaderView.urlBarHorizontalPadding == 8 &&
 		             SidebarHeaderView.urlBarLeadingPadding == 12 &&
 		             SidebarHeaderView.urlBarTrailingPadding == 4 &&
-		             SidebarHeaderView.urlBarFontSize == 14 &&
+		             SidebarHeaderView.urlBarFontSize == 13 &&
 		             SidebarHeaderView.urlBarLinkIconSize == 16 &&
 		             SidebarHeaderView.urlBarActionButtonSize == 28,
-		             "URL capsule must match Arc 12pt radius, 8pt margin, 12pt leading inset, 14pt text, 16pt link icon, and 28pt action button")
+		             "URL capsule must match Arc 12pt radius, 8pt margin, 12pt leading inset, 13pt text, 16pt link icon, and 28pt action button")
 		precondition(SidebarHeaderView.urlBarTopOffset == 41 && SidebarHeaderView.height == 83.5 && SidebarHeaderView.creatingSpaceHeight == 41,
 		             "sidebar header must preserve exact total height (83.5pt, 41pt when creating space) and 41pt URL top offset")
 		let anchor = sidebar.urlBarAnchorFrameInSuperview

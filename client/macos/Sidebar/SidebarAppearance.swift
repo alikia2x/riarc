@@ -7,7 +7,8 @@ enum SidebarAppearance {
 	static let rowSpacing: CGFloat = 5
 	static let rowRadius: CGFloat = 10
 	static let tabRowLeadingInset: CGFloat = 10
-	static let tabTitleFontSize: CGFloat = 15
+	static let tabTitleFontSize: CGFloat = 13
+	static let splitTabTitleFontSize: CGFloat = 12.5
 	static let dividerActionFontSize: CGFloat = 11
 	static let favoriteTileHeight: CGFloat = 48
 	static let favoriteTileRadius: CGFloat = 12

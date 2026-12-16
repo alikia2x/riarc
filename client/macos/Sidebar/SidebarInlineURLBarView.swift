@@ -7,16 +7,23 @@ final class SidebarInlineURLBarView: NSView {
 	var onOutsideMouseDown: ((NSPoint) -> Void)?
 	static let panelRadius: CGFloat = 12
 	static let panelBorderWidth: CGFloat = 1
-	static let preferredWidth: CGFloat = 510
-	static let inputRowHeight: CGFloat = 44
-	static let suggestionRowHeight: CGFloat = 42
-	static let suggestionRowOuterHeight: CGFloat = 44
+	static let preferredWidth: CGFloat = 500
+	static let inputRowHeight: CGFloat = 40
+	static let suggestionRowHeight: CGFloat = 38
+	static let suggestionRowOuterHeight: CGFloat = 40
 	static let listHorizontalPadding: CGFloat = 8
 	static let listTopPadding: CGFloat = 2
 	static let listBottomPadding: CGFloat = 8
-	static let inputLeadingPadding: CGFloat = 22
-	static let inputTrailingPadding: CGFloat = 16
+	static let rowHorizontalPadding: CGFloat = 10
+	static let rowCornerRadius: CGFloat = 8
+	static let faviconBadgeSize: CGFloat = 22
+	static let faviconBadgeCornerRadius: CGFloat = 6
+	static let faviconImageSize: CGFloat = 15
+	static let inputLeadingPadding: CGFloat = 18
+	static let inputTrailingPadding: CGFloat = 14
 	static let inputIconSize: CGFloat = 16
+	static let inputFontSize: CGFloat = 13.5
+	static let suggestionFontSize: CGFloat = 13.5
 	let model: CommandBarViewModel
 	private let content: NSHostingView<SidebarInlineURLBarContent>
 	private let panel = NSView()
@@ -131,12 +138,12 @@ final class SidebarInlineURLBarView: NSView {
 		}
 		panelContent.layer?.backgroundColor = colors.inlineURLSurface.cgColor
 		panelContent.layer?.borderColor = (isDark
-			? NSColor(white: 1.0, alpha: 0.16)
-			: NSColor(white: 0.0, alpha: 0.14)).cgColor
+			? NSColor(white: 1.0, alpha: 0.13)
+			: NSColor(white: 0.0, alpha: 0.12)).cgColor
 		panel.layer?.shadowColor = NSColor.black.cgColor
 		panel.layer?.shadowOpacity = colors.commandShadowOpacity
-		panel.layer?.shadowRadius = 24
-		panel.layer?.shadowOffset = CGSize(width: 0, height: -10)
+		panel.layer?.shadowRadius = 22
+		panel.layer?.shadowOffset = CGSize(width: 0, height: -8)
 	}
 
 	private func computedListHeight(for size: NSSize) -> CGFloat {
@@ -288,28 +295,30 @@ private struct SidebarInlineURLBarContent: View {
 
 	var body: some View {
 		VStack(spacing: 0) {
-			HStack(spacing: 11) {
+			HStack(spacing: 8) {
 				Group {
-					if let favicon = model.favicon {
+					switch model.resolvedLeadingIcon {
+					case .favicon(let favicon):
 						Image(nsImage: favicon)
 							.renderingMode(.original)
 							.resizable()
 							.interpolation(.high)
 							.scaledToFit()
+							.frame(width: SidebarInlineURLBarView.inputIconSize, height: SidebarInlineURLBarView.inputIconSize)
 							.clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-					} else {
-						Image(systemName: model.text.isEmpty ? "magnifyingglass" : "globe")
-							.font(.system(size: 14, weight: .regular))
+					case .symbol(let symbolName):
+						Image(systemName: symbolName)
+							.font(.system(size: 13.5, weight: .regular))
 							.foregroundColor(Color(nsColor: colors.secondaryText))
 					}
 				}
-				.frame(width: SidebarInlineURLBarView.inputIconSize, height: SidebarInlineURLBarView.inputIconSize)
+				.frame(width: SidebarInlineURLBarView.faviconBadgeSize, height: SidebarInlineURLBarView.faviconBadgeSize)
 				.accessibilityHidden(true)
 
 				CommandBarInputField(
 					text: $model.text,
 					placeholder: "Search or Enter URL...",
-					font: .systemFont(ofSize: 14.5, weight: .medium),
+					font: .systemFont(ofSize: SidebarInlineURLBarView.inputFontSize, weight: .medium),
 					textColor: colors.commandText,
 					selectionFillColor: model.selectionFillColor,
 					selectionTextColor: model.selectionTextColor,
@@ -321,7 +330,7 @@ private struct SidebarInlineURLBarContent: View {
 					onCancel: { model.onDismiss?() },
 					onFieldReady: { field in model.onFieldReady?(field) }
 				)
-				.frame(minHeight: 20, maxHeight: 24)
+				.frame(minHeight: 19, maxHeight: 22)
 			}
 			.padding(.leading, SidebarInlineURLBarView.inputLeadingPadding)
 			.padding(.trailing, SidebarInlineURLBarView.inputTrailingPadding)
@@ -338,8 +347,15 @@ private struct SidebarInlineURLBarContent: View {
 									index: index,
 									rowHeight: SidebarInlineURLBarView.suggestionRowHeight,
 									outerHeight: SidebarInlineURLBarView.suggestionRowOuterHeight,
-									cornerRadius: 9,
-									rowHorizontalPadding: 9,
+									cornerRadius: SidebarInlineURLBarView.rowCornerRadius,
+									rowHorizontalPadding: SidebarInlineURLBarView.rowHorizontalPadding,
+									faviconBadgeSize: SidebarInlineURLBarView.faviconBadgeSize,
+									faviconBadgeCornerRadius: SidebarInlineURLBarView.faviconBadgeCornerRadius,
+									faviconImageSize: SidebarInlineURLBarView.faviconImageSize,
+									titleFontSize: SidebarInlineURLBarView.suggestionFontSize,
+									titleWeightWhenSelected: .medium,
+									titleWeightWhenUnselected: .regular,
+									showsSelectedRowBorder: false,
 									showsWhiteIconBackingOnFavicon: true,
 									showsSwitchToTabBadge: false,
 									detailOverride: SidebarInlineURLBarView.disambiguatedDetail(

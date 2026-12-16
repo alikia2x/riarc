@@ -562,7 +562,7 @@ struct SidebarTabRowView: View {
 					SidebarInlineRenameTextField(
 						text: $draftTitle,
 						placeholder: "Tab Title",
-						font: .systemFont(ofSize: SidebarAppearance.tabTitleFontSize, weight: .medium),
+						font: .systemFont(ofSize: SidebarAppearance.tabTitleFontSize, weight: isHighlightedActive ? .medium : .regular),
 						textColor: isHighlightedActive ? colors.activeTabText : colors.tabTitleText,
 						selectionFillColor: colors.commandSelectionColor(for: activeTheme),
 						selectionTextColor: colors.commandSelectionTextColor(for: activeTheme),
@@ -573,7 +573,10 @@ struct SidebarTabRowView: View {
 				} else {
 					VStack(alignment: .leading, spacing: 1) {
 						Text(node.title.isEmpty ? "New Tab" : node.title)
-							.font(.system(size: isSplitDropTarget ? 13.5 : SidebarAppearance.tabTitleFontSize, weight: .medium))
+							.font(.system(
+								size: isSplitDropTarget ? SidebarAppearance.splitTabTitleFontSize : SidebarAppearance.tabTitleFontSize,
+								weight: isHighlightedActive ? .medium : .regular
+							))
 							.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabText : colors.tabTitleText))
 							.lineLimit(1)
 							.truncationMode(.tail)
@@ -1130,7 +1133,7 @@ private struct SidebarSplitSegmentView: View {
 
 			if showTitle {
 				Text(node.title.isEmpty ? "New Tab" : node.title)
-					.font(.system(size: 13.5, weight: .medium))
+					.font(.system(size: SidebarAppearance.splitTabTitleFontSize, weight: isHighlightedActive ? .medium : .regular))
 					.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabText : colors.tabTitleText))
 					.lineLimit(1)
 					.truncationMode(.tail)
@@ -1284,11 +1287,11 @@ private struct SidebarDividerActionButton: View {
 			HStack(spacing: 3) {
 				if let symbol {
 					Image(systemName: symbol)
-						.font(.system(size: SidebarAppearance.dividerActionFontSize - 1, weight: .bold))
+						.font(.system(size: SidebarAppearance.dividerActionFontSize - 1, weight: .medium))
 				}
 				if let title {
 					Text(title)
-						.font(.system(size: SidebarAppearance.dividerActionFontSize, weight: .bold))
+						.font(.system(size: SidebarAppearance.dividerActionFontSize, weight: .medium))
 				}
 			}
 			.foregroundColor(Color(nsColor: isHovered ? colors.text : colors.clearButtonText))
@@ -1419,10 +1422,10 @@ private struct SidebarNewTabRowView: View {
 		Button { model.perform(.newTab) } label: {
 			HStack(alignment: .center, spacing: 9) {
 				Image(systemName: "plus")
-					.font(.system(size: 14.5, weight: .medium))
+					.font(.system(size: 13, weight: .regular))
 					.frame(width: 16, height: 16)
 				Text("New Tab")
-					.font(.system(size: SidebarAppearance.tabTitleFontSize, weight: .medium))
+					.font(.system(size: SidebarAppearance.tabTitleFontSize, weight: .regular))
 					.lineLimit(1)
 					.animation(nil, value: isCommandBarFocused)
 				Spacer(minLength: 0)
