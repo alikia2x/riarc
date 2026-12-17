@@ -132,7 +132,7 @@ enum SidebarDragAndMiddleClickTests {
 			"dragged source tab row must hide its trailing action button while ghosted"
 		)
 
-		let window = NSWindow(
+		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: 0, y: 0, width: 320, height: 640),
 			styleMask: [.titled, .closable],
 			backing: .buffered,
@@ -424,7 +424,7 @@ enum SidebarDragAndMiddleClickTests {
 		)
 
 		// 6. Live hosted SidebarContainerView renders 1/2/3/4 column tile geometries accurately
-		let window = NSWindow(
+		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: 0, y: 0, width: 420, height: 640),
 			styleMask: [.titled, .closable],
 			backing: .buffered,
@@ -749,7 +749,7 @@ enum SidebarDragAndMiddleClickTests {
 	}
 
 	static func testSidebarContainerViewMiddleClickHitTestingAndEventFiltering() {
-		let window = NSWindow(
+		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: 0, y: 0, width: 320, height: 640),
 			styleMask: [.titled, .closable],
 			backing: .buffered,
@@ -1113,7 +1113,7 @@ enum SidebarDragAndMiddleClickTests {
 	}
 
 	static func testHostedWindowDragPreviewMorphingHitOwnershipAndCancelReset() {
-		let window = NSWindow(
+		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: -4000, y: -4000, width: 420, height: 640),
 			styleMask: [.titled, .closable],
 			backing: .buffered,
@@ -1447,7 +1447,7 @@ enum SidebarDragAndMiddleClickTests {
 		             "morphed Favorite tile preview must render at exact 1.0 tile scale")
 		precondition(splitScale < 1.0 && splitScale >= 0.85)
 
-		let window = NSWindow(
+		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: -4000, y: -4000, width: 420, height: 640),
 			styleMask: [.titled, .closable],
 			backing: .buffered,
@@ -1569,7 +1569,7 @@ enum SidebarDragAndMiddleClickTests {
 			animated: false
 		)
 
-		let window = NSWindow(
+		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: -4000, y: -4000, width: 420, height: 640),
 			styleMask: [.titled, .closable],
 			backing: .buffered,
@@ -1842,7 +1842,7 @@ enum SidebarDragAndMiddleClickTests {
 	}
 
 	static func testImmediateDropCommitLandingIdempotentEndedAtAndSeamlessHandoff() {
-		let window = NSWindow(
+		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: -4000, y: -4000, width: 320, height: 640),
 			styleMask: [.titled, .closable],
 			backing: .buffered,
@@ -1973,7 +1973,7 @@ enum SidebarDragAndMiddleClickTests {
 	}
 
 	static func testDropTargetFrameResolutionAcrossFavoritesRowFolderSpaceHeaderAndSplit() {
-		let window = NSWindow(
+		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: -4000, y: -4000, width: 360, height: 680),
 			styleMask: [.titled, .closable],
 			backing: .buffered,
@@ -2135,7 +2135,7 @@ enum SidebarDragAndMiddleClickTests {
 	}
 
 	static func testStageSplitDropAndCrossSpaceSwitcherAndOffscreenDropLanding() {
-		let window = NSWindow(
+		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: -4000, y: -4000, width: 320, height: 640),
 			styleMask: [.titled, .closable],
 			backing: .buffered,
@@ -2285,7 +2285,7 @@ enum SidebarDragAndMiddleClickTests {
 	}
 
 	static func testCanceledDragVisibleSnapBackVsOffSpaceDissolve() {
-		let window = NSWindow(
+		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: -4000, y: -4000, width: 320, height: 640),
 			styleMask: [.titled, .closable],
 			backing: .buffered,
@@ -2345,7 +2345,7 @@ enum SidebarDragAndMiddleClickTests {
 	}
 
 	static func testLandingHandoffZeroFlashChromeFadeScrollResetAndTodayFolderAncestor() {
-		let window = NSWindow(
+		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: -4000, y: -4000, width: 320, height: 640),
 			styleMask: [.titled, .closable],
 			backing: .buffered,
@@ -2679,7 +2679,7 @@ enum SidebarDragAndMiddleClickTests {
 		             "passing a folder must smoothly tighten grab offset instead of snapping 108pt sideways (std=\(standardGrab.width), folder=\(folderGrab.width))")
 
 		// 6. Zero teleport on drag start across tab, folder, favorite, and split segment + dead-straight landing flight.
-		let window = NSWindow(
+		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: -4000, y: -4000, width: 380, height: 680),
 			styleMask: [.titled, .closable],
 			backing: .buffered,

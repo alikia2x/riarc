@@ -192,10 +192,60 @@ final class MockSidebarActionDelegate: SidebarActionDelegate {
 	}
 }
 
+class HeadlessTestWindow: NSWindow {
+	private var headlessVisible = false
+	private var headlessChildren: [NSWindow] = []
+
+	override var isVisible: Bool { headlessVisible }
+	override var childWindows: [NSWindow]? { headlessChildren }
+
+	override func addChildWindow(_ childWin: NSWindow, ordered place: NSWindow.OrderingMode) {
+		if !headlessChildren.contains(where: { $0 === childWin }) {
+			headlessChildren.append(childWin)
+		}
+	}
+
+	override func removeChildWindow(_ childWin: NSWindow) {
+		headlessChildren.removeAll { $0 === childWin }
+	}
+
+	override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+		frameRect
+	}
+
+	override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
+		headlessVisible = (place != .out)
+	}
+
+	override func orderFront(_ sender: Any?) {
+		headlessVisible = true
+	}
+
+	override func orderBack(_ sender: Any?) {
+		headlessVisible = true
+	}
+
+	override func orderFrontRegardless() {
+		headlessVisible = true
+	}
+
+	override func makeKeyAndOrderFront(_ sender: Any?) {
+		headlessVisible = true
+	}
+
+	override func makeKey() {}
+	override func makeMain() {}
+
+	override func orderOut(_ sender: Any?) {
+		headlessVisible = false
+	}
+}
+
 @main
 struct LayoutTests {
 	static func main() {
-		_ = NSApplication.shared
+		let app = NSApplication.shared
+		app.setActivationPolicy(.prohibited)
 
 		testSidebarPresentation()
 		testExplicitSidebarCollapse()

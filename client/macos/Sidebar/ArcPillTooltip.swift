@@ -186,6 +186,11 @@ final class ArcPillTooltipPanel: NSPanel {
 	override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
 		frameRect
 	}
+
+	override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
+		if place != .out && NSApp.activationPolicy() == .prohibited { return }
+		super.order(place, relativeTo: otherWin)
+	}
 }
 
 final class ArcTooltipController {
@@ -420,7 +425,9 @@ final class ArcTooltipController {
 		}
 		installDismissMonitors(for: parentWindow)
 		panel.alphaValue = 1.0
-		panel.orderFront(nil)
+		if NSApp.activationPolicy() != .prohibited {
+			panel.orderFront(nil)
+		}
 		isVisible = true
 	}
 

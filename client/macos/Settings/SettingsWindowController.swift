@@ -349,9 +349,11 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
 			window.center()
 			hasCenteredWindow = true
 		}
-		showWindow(nil)
-		window?.makeKeyAndOrderFront(nil)
-		NSApp.activate(ignoringOtherApps: true)
+		if NSApp.activationPolicy() != .prohibited {
+			showWindow(nil)
+			window?.makeKeyAndOrderFront(nil)
+			NSApp.activate(ignoringOtherApps: true)
+		}
 	}
 
 	func detachAndClose() {

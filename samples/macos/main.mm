@@ -18,6 +18,14 @@ static NSDictionary *ResultObject(NSString *json) {
 												 error:nil];
 	return [value isKindOfClass:NSDictionary.class] ? value : @{};
 }
+@interface RIBackgroundWindow : NSWindow
+@end
+@implementation RIBackgroundWindow
+- (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen *)screen {
+	(void)screen;
+	return frameRect;
+}
+@end
 @interface RIContainerView : NSView
 @property(nonatomic) NSInteger subviewRemovalCount;
 @end
@@ -137,12 +145,22 @@ static NSDictionary *ResultObject(NSString *json) {
 	self.storagePhase = Argument(@"--riarc-test-storage-phase") ?: @"write";
 	self.background = self.testURL.length > 0 ||
 					  [NSProcessInfo.processInfo.arguments containsObject:@"--riarc-background"];
-	self.window = [[NSWindow alloc]
-		initWithContentRect:NSMakeRect(100, 100, 1180, 780)
+	if (self.background) {
+		[NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+	}
+	Class windowClass = self.background ? RIBackgroundWindow.class : NSWindow.class;
+	NSRect initialWindowRect =
+		self.background ? NSMakeRect(-10000, -10000, 1180, 780) : NSMakeRect(100, 100, 1180, 780);
+	self.window = [[windowClass alloc]
+		initWithContentRect:initialWindowRect
 				  styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
 							NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
 					backing:NSBackingStoreBuffered
 					  defer:NO];
+	if (self.background) {
+		self.window.alphaValue = 0.0;
+		self.window.ignoresMouseEvents = YES;
+	}
 	self.window.title = @"Riarc · native Chromium SDK";
 	self.window.delegate = self;
 	self.window.releasedWhenClosed = NO;
@@ -360,13 +378,20 @@ static NSDictionary *ResultObject(NSString *json) {
 	}
 	if ([type isEqualToString:@"popup_created"]) {
 		ri_handle child = [event[@"related_tab"] unsignedLongLongValue];
-		NSWindow *popup = [[NSWindow alloc]
-			initWithContentRect:NSMakeRect(220, 200, 640, 480)
+		Class popupClass = self.background ? RIBackgroundWindow.class : NSWindow.class;
+		NSRect popupRect =
+			self.background ? NSMakeRect(-10000, -10000, 640, 480) : NSMakeRect(220, 200, 640, 480);
+		NSWindow *popup = [[popupClass alloc]
+			initWithContentRect:popupRect
 					  styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
 								NSWindowStyleMaskResizable
 						backing:NSBackingStoreBuffered
 						  defer:NO];
 		popup.releasedWhenClosed = NO;
+		if (self.background) {
+			popup.alphaValue = 0.0;
+			popup.ignoresMouseEvents = YES;
+		}
 		popup.delegate = self;
 		self.popups[@(child)] = popup;
 		[self.browser attachTab:child toView:popup.contentView];

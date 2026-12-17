@@ -530,8 +530,8 @@ enum ThemePickerTests {
 		host.layoutSubtreeIfNeeded()
 		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
 
-		// Attaching the host to a real NSWindow must present the deferred floating panel automatically.
-		let window = NSWindow(
+		// Attaching the host to a headless test window must present the deferred floating panel automatically.
+		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: -4000, y: -4000, width: 640, height: 520),
 			styleMask: [.titled, .closable],
 			backing: .buffered,
@@ -721,7 +721,7 @@ enum ThemePickerTests {
 		             "Warm cream Space surface must still use dark ink on Axis 2")
 
 		// 1. In-sidebar TextField legibility under opposing host appearance via .sidebarSurfaceColorScheme.
-		let offscreenWindow = NSWindow(
+		let offscreenWindow = HeadlessTestWindow(
 			contentRect: NSRect(x: -4000, y: -4000, width: 320, height: 120),
 			styleMask: [.borderless],
 			backing: .buffered,

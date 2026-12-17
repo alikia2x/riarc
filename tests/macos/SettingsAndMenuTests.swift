@@ -484,7 +484,7 @@ enum SettingsAndMenuTests {
 		precondition(!CreateProfileModalView.canCreate(name: "DEFAULT", existingNames: ["Default"]))
 		precondition(CreateProfileModalView.canCreate(name: "Personal", existingNames: ["Default", "Work"]))
 
-		let window = NSWindow(
+		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: 0, y: 0, width: 960, height: 640),
 			styleMask: [.titled, .closable],
 			backing: .buffered,
@@ -662,7 +662,7 @@ enum SettingsAndMenuTests {
 			var broughtWindowToFrontCount = 0
 			coordinator.onBringMainWindowToFront = { broughtWindowToFrontCount += 1 }
 			// Simulate undocked DevTools / auxiliary window being key when Cmd+Q fires.
-			let fakeAuxWindow = NSWindow(
+			let fakeAuxWindow = HeadlessTestWindow(
 				contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
 				styleMask: [.titled],
 				backing: .buffered,
@@ -775,7 +775,7 @@ enum SettingsAndMenuTests {
 
 	// MARK: - 7. Review Regression Tests
 
-	private final class TrackingClosableWindow: NSWindow {
+	private final class TrackingClosableWindow: HeadlessTestWindow {
 		var performCloseCount = 0
 
 		override func performClose(_ sender: Any?) {
@@ -836,7 +836,7 @@ enum SettingsAndMenuTests {
 		// 3. CreateProfileModalPresenter breaks retain cycle and deallocates overlay upon dismiss.
 		weak var weakOverlay: CreateProfileModalOverlayHostView?
 		autoreleasepool {
-			let hostWindow = NSWindow(
+			let hostWindow = HeadlessTestWindow(
 				contentRect: NSRect(x: 0, y: 0, width: 600, height: 420),
 				styleMask: [.titled, .closable],
 				backing: .buffered,

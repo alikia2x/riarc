@@ -72,6 +72,11 @@ private final class DragPreviewPanel: NSPanel {
 	override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
 		frameRect
 	}
+
+	override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
+		if place != .out && NSApp.activationPolicy() == .prohibited { return }
+		super.order(place, relativeTo: otherWin)
+	}
 }
 
 final class DragPreviewModel: ObservableObject {
@@ -110,6 +115,7 @@ final class DragPreviewPanelController {
 	var landingDuration: TimeInterval = 0.22
 	var absorbDuration: TimeInterval = 0.18
 	private(set) var isVisible = false
+	private var panelOrderedFront = false
 	private(set) var isLanding = false
 	private(set) var activeLandingTarget: DragPreviewLandingTarget?
 	private(set) var landingTargetPanelFrameInScreen: NSRect = .zero
@@ -117,7 +123,7 @@ final class DragPreviewPanelController {
 	private(set) var targetGrabOffsetInScreen: CGSize = .zero
 
 	var isPanelOrderedFront: Bool {
-		panel?.isVisible ?? false
+		panelOrderedFront && (NSApp.activationPolicy() == .prohibited || (panel?.isVisible ?? false))
 	}
 
 	var currentMetricsOverride: SidebarDragPreviewMetrics? {
@@ -486,7 +492,10 @@ final class DragPreviewPanelController {
 
 		panel.setFrame(targetFrame, display: false)
 		panel.alphaValue = 1.0
-		panel.orderFront(nil)
+		panelOrderedFront = true
+		if NSApp.activationPolicy() != .prohibited {
+			panel.orderFront(nil)
+		}
 		isVisible = true
 
 		if !reduceMotion {
@@ -955,6 +964,7 @@ final class DragPreviewPanelController {
 			parent.removeChildWindow(panel)
 			attachedParentWindow = nil
 		}
+		panelOrderedFront = false
 		panel.orderOut(nil)
 		panel.alphaValue = 1.0
 		currentGrabOffsetInScreen = .zero

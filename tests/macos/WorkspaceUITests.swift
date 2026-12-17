@@ -2822,7 +2822,7 @@ enum WorkspaceUITests {
 		)
 
 		// 4. FolderPreviewOverlayView automatically focuses search input on hover-open and cleans up/restores focus on dismiss.
-		let testWindow = NSWindow(
+		let testWindow = HeadlessTestWindow(
 			contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
 			styleMask: [.titled],
 			backing: .buffered,

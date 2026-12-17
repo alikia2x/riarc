@@ -12,7 +12,7 @@ enum AppMotionAndToastTests {
 		testInstantResponseSurfacesAttachZeroAnimationsWhenMotionEnabled()
 	}
 
-	private final class AnimatedTestWindow: NSWindow {
+	private final class AnimatedTestWindow: HeadlessTestWindow {
 		override var isVisible: Bool { true }
 	}
 
@@ -266,7 +266,7 @@ enum AppMotionAndToastTests {
 		defer { ArcMotion.reduceMotionOverride = nil }
 		ArcMotion.reduceMotionOverride = true
 
-		let window = NSWindow(
+		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
 			styleMask: [.titled, .closable, .resizable],
 			backing: .buffered,
@@ -379,7 +379,7 @@ enum AppMotionAndToastTests {
 		defer { ArcMotion.reduceMotionOverride = nil }
 		ArcMotion.reduceMotionOverride = true
 
-		let window = NSWindow(
+		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: 100, y: 100, width: 900, height: 640),
 			styleMask: [.titled, .closable],
 			backing: .buffered,
@@ -666,7 +666,10 @@ enum AppMotionAndToastTests {
 		}
 		precondition(animatedModal.superview === container && !animatedModal.transitionState.isPresented,
 		             "animated modal must start from hidden entrance pose before transitioning in")
-		RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.03))
+		let presentDeadline = Date(timeIntervalSinceNow: 0.25)
+		while !animatedModal.transitionState.isPresented && Date() < presentDeadline {
+			RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+		}
 		precondition(animatedModal.transitionState.isPresented && animatedModal.transitionState.animatesTransitions,
 		             "animated modal must transition to presented state on next main tick")
 		CreateProfileModalPresenter.dismiss(in: window, animated: true)

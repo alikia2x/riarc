@@ -159,7 +159,7 @@ enum SiteControlsAndNavPreviewTests {
 	// MARK: - 3. CertificatePanelPresenter Lifecycle
 
 	private static func testCertificatePanelPresenterLifecycleAndNoCertHandling() {
-		let hostWindow = NSWindow(
+		let hostWindow = HeadlessTestWindow(
 			contentRect: NSRect(x: 100, y: 100, width: 800, height: 600),
 			styleMask: [.titled, .closable],
 			backing: .buffered,
@@ -403,7 +403,7 @@ enum SiteControlsAndNavPreviewTests {
 		)
 
 		// Live non-activating NSPanel presentation and dismissal.
-		let window = NSWindow(
+		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: 100, y: 100, width: 600, height: 400),
 			styleMask: [.titled, .closable],
 			backing: .buffered,
@@ -435,7 +435,10 @@ enum SiteControlsAndNavPreviewTests {
 		}
 		precondition(!panel.canBecomeKey && !panel.canBecomeMain, "history preview panel must be non-activating")
 		precondition(panel.ignoresMouseEvents, "history preview panel must not steal pointer events")
-		precondition(panel.parent === window, "history preview panel must attach above its parent window")
+		precondition(
+			(window.childWindows ?? []).contains(where: { $0 === panel }),
+			"history preview panel must attach above its parent window"
+		)
 		precondition(panel.styleMask.contains(.nonactivatingPanel))
 
 		// Different ownerID cancel must not dismiss active preview.

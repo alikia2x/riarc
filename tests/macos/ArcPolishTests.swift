@@ -248,7 +248,7 @@ enum ArcPolishTests {
 		precondition(contentMinY >= screen.minY + 8, "tooltip must clamp above bottom screen edge")
 
 		// 4. Hosted NSWindow lifecycle: non-activating panel, owner isolation, and resign-key dismissal.
-		let window = NSWindow(
+		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: -4000, y: -4000, width: 420, height: 640),
 			styleMask: [.titled, .closable],
 			backing: .buffered,
@@ -335,7 +335,7 @@ enum ArcPolishTests {
 	}
 
 	static func testArcPillTooltipPanelSizingNonClippingAndReuse() {
-		let window = NSWindow(
+		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: -4000, y: -4000, width: 420, height: 640),
 			styleMask: [.titled, .closable],
 			backing: .buffered,
@@ -481,7 +481,7 @@ enum ArcPolishTests {
 		             "dark warm cream tooltip must have deep dark warm-tinted surface")
 
 		// 4. ArcTooltipController auto-resolves active SpaceTheme and appearance from ArcLayoutContainerView.
-		let window = NSWindow(
+		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: -4000, y: -4000, width: 900, height: 640),
 			styleMask: [.titled, .closable],
 			backing: .buffered,
@@ -552,7 +552,7 @@ enum ArcPolishTests {
 
 		// 1. ArcPillTooltip: dark 2-line tab tooltip and single-line shortcut tooltip must have zero
 		//    alpha along all four panel edges (no clipped rectangular shadow box) while preserving cursor anchor.
-		let window = NSWindow(
+		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: -4000, y: -4000, width: 960, height: 640),
 			styleMask: [.titled, .closable],
 			backing: .buffered,
@@ -979,7 +979,7 @@ enum ArcPolishTests {
 		             "cursor-anchored tooltip near screen bottom must flip above cursor")
 
 		// Verify controller uses cursor position when anchorToCursor is true and control rect when false.
-		let hostWindow = NSWindow(
+		let hostWindow = HeadlessTestWindow(
 			contentRect: NSRect(x: 100, y: 200, width: 600, height: 500),
 			styleMask: [.titled, .closable],
 			backing: .buffered,

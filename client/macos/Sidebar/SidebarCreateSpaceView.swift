@@ -698,6 +698,11 @@ private final class ProfileInfoTooltipPanel: NSPanel {
 	override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
 		frameRect
 	}
+
+	override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
+		if place != .out && NSApp.activationPolicy() == .prohibited { return }
+		super.order(place, relativeTo: otherWin)
+	}
 }
 
 private final class ProfileInfoTooltipHostView: NSView {
@@ -804,7 +809,9 @@ private final class ProfileInfoTooltipHostView: NSView {
 		if panel.parent !== parentWindow {
 			parentWindow.addChildWindow(panel, ordered: .above)
 		}
-		panel.orderFront(nil)
+		if NSApp.activationPolicy() != .prohibited {
+			panel.orderFront(nil)
+		}
 	}
 
 	func hideTooltip() {

@@ -263,9 +263,10 @@ final class StagePermissionPopoverController: NSObject {
 	private(set) var presentedRequestID: UInt64?
 	private(set) var showCount: Int = 0
 	private var keyEventMonitor: Any?
+	private var headlessShown = false
 
 	var isPopoverShown: Bool {
-		popover?.isShown == true
+		headlessShown || popover?.isShown == true
 	}
 
 	var popoverWindow: NSWindow? {
@@ -322,9 +323,10 @@ final class StagePermissionPopoverController: NSObject {
 		updatePopoverContentSize(popover)
 
 		let positioningRect = resolvedRect.isEmpty ? anchorView.bounds : resolvedRect
-		if popover.isShown {
+		if isPopoverShown {
 			if !anchorViewChanged {
-				if anchorRectChanged || popover.positioningRect != positioningRect {
+				if NSApp.activationPolicy() != .prohibited,
+				   anchorRectChanged || popover.positioningRect != positioningRect {
 					popover.positioningRect = positioningRect
 				}
 				return
@@ -333,7 +335,11 @@ final class StagePermissionPopoverController: NSObject {
 			popover.animates = false
 			popover.close()
 			let edge = Self.preferredEdgeBelow(for: anchorView)
-			popover.show(relativeTo: positioningRect, of: anchorView, preferredEdge: edge)
+			if NSApp.activationPolicy() == .prohibited {
+				headlessShown = true
+			} else {
+				popover.show(relativeTo: positioningRect, of: anchorView, preferredEdge: edge)
+			}
 			popover.animates = wasAnimated
 			showCount += 1
 			installKeyMonitorIfNeeded()
@@ -341,7 +347,11 @@ final class StagePermissionPopoverController: NSObject {
 		}
 
 		let edge = Self.preferredEdgeBelow(for: anchorView)
-		popover.show(relativeTo: positioningRect, of: anchorView, preferredEdge: edge)
+		if NSApp.activationPolicy() == .prohibited {
+			headlessShown = true
+		} else {
+			popover.show(relativeTo: positioningRect, of: anchorView, preferredEdge: edge)
+		}
 		showCount += 1
 		installKeyMonitorIfNeeded()
 	}
@@ -355,6 +365,7 @@ final class StagePermissionPopoverController: NSObject {
 
 	private func closePopoverOnly() {
 		removeKeyMonitor()
+		headlessShown = false
 		if let popover, popover.isShown {
 			popover.close()
 		}

@@ -789,7 +789,7 @@ enum WorkspaceBrowserParityTests {
 		container.stage.setPeekPresented(false)
 
 		// Window-scoped key handling, adaptive Light/Dark appearance, and zero-thrash split repositioning.
-		let offscreenHostWindow = NSWindow(
+		let offscreenHostWindow = HeadlessTestWindow(
 			contentRect: NSRect(x: -4000, y: -4000, width: 640, height: 480),
 			styleMask: [.titled, .closable],
 			backing: .buffered,

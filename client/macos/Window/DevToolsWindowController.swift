@@ -104,7 +104,7 @@ final class DevToolsWindowController: NSWindowController, NSWindowDelegate {
 		didRequestClose = false
 		isClosingProgrammatically = false
 		lastPresentedKeyWindow = activate && !keepBrowserWindowKey
-		guard showWindow, let window else { return }
+		guard showWindow, let window, NSApp.activationPolicy() != .prohibited else { return }
 		if keepBrowserWindowKey || !activate {
 			window.orderFront(nil)
 		} else {

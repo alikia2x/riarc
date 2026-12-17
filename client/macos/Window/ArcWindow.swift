@@ -87,6 +87,36 @@ final class ArcWindow: NSWindow {
 	override var canBecomeKey: Bool { true }
 	override var canBecomeMain: Bool { true }
 
+	override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
+		if place != .out && NSApp.activationPolicy() == .prohibited { return }
+		super.order(place, relativeTo: otherWin)
+	}
+
+	override func orderFront(_ sender: Any?) {
+		if NSApp.activationPolicy() == .prohibited { return }
+		super.orderFront(sender)
+	}
+
+	override func orderBack(_ sender: Any?) {
+		if NSApp.activationPolicy() == .prohibited { return }
+		super.orderBack(sender)
+	}
+
+	override func orderFrontRegardless() {
+		if NSApp.activationPolicy() == .prohibited { return }
+		super.orderFrontRegardless()
+	}
+
+	override func makeKeyAndOrderFront(_ sender: Any?) {
+		if NSApp.activationPolicy() == .prohibited { return }
+		super.makeKeyAndOrderFront(sender)
+	}
+
+	override func addChildWindow(_ childWin: NSWindow, ordered place: NSWindow.OrderingMode) {
+		if NSApp.activationPolicy() == .prohibited { return }
+		super.addChildWindow(childWin, ordered: place)
+	}
+
 	func placeTrafficLights(in sidebar: SidebarContainerView) {
 		sidebar.trafficLightHost.install(in: self)
 	}

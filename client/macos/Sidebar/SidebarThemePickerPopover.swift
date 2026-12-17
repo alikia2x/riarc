@@ -896,6 +896,11 @@ final class FloatingThemePickerPanel: NSPanel {
 		}
 		super.keyDown(with: event)
 	}
+
+	override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
+		if place != .out && NSApp.activationPolicy() == .prohibited { return }
+		super.order(place, relativeTo: otherWin)
+	}
 }
 
 private final class FloatingThemePickerAnchorView: NSView {
@@ -1085,7 +1090,9 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 
 			panel.alphaValue = 1.0
 			parentWindow.addChildWindow(panel, ordered: .above)
-			panel.makeKeyAndOrderFront(nil)
+			if NSApp.activationPolicy() != .prohibited {
+				panel.makeKeyAndOrderFront(nil)
+			}
 			panel.invalidateShadow()
 		}
 
