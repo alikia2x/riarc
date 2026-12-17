@@ -746,6 +746,13 @@ struct StagePaneHeaderView: View {
 						isDarkSurface: model.colors.isDark,
 						navigationStackProvider: { model.navigationStackProvider?() ?? .empty },
 						faviconProvider: { url in model.sidebarModel?.cachedFavicon(forURL: url) },
+						faviconAsyncProvider: { url, completion in
+							if let sidebarModel = model.sidebarModel {
+								sidebarModel.requestFavicon(forURL: url, completion: completion)
+							} else {
+								completion(nil)
+							}
+						},
 						onPrimaryClick: { model.onBack?() },
 						onSelectHistoryIndex: { index in model.onSelectNavigationHistoryIndex?(index) }
 					)
@@ -759,6 +766,13 @@ struct StagePaneHeaderView: View {
 						isDarkSurface: model.colors.isDark,
 						navigationStackProvider: { model.navigationStackProvider?() ?? .empty },
 						faviconProvider: { url in model.sidebarModel?.cachedFavicon(forURL: url) },
+						faviconAsyncProvider: { url, completion in
+							if let sidebarModel = model.sidebarModel {
+								sidebarModel.requestFavicon(forURL: url, completion: completion)
+							} else {
+								completion(nil)
+							}
+						},
 						onPrimaryClick: { model.onForward?() },
 						onSelectHistoryIndex: { index in model.onSelectNavigationHistoryIndex?(index) }
 					)

@@ -1631,6 +1631,18 @@ final class SidebarViewModel: ObservableObject {
 		return delegate?.sidebarCachedFavicon(forURL: url)
 	}
 
+	func requestFavicon(forURL url: String, completion: @escaping (NSImage?) -> Void) {
+		if let cached = cachedFavicon(forURL: url) {
+			completion(cached)
+			return
+		}
+		guard let delegate else {
+			completion(nil)
+			return
+		}
+		delegate.sidebarRequestFavicon(forURL: url, completion: completion)
+	}
+
 	func requestFaviconIfNeeded(forURL url: String) {
 		guard let key = FaviconStore.canonicalURL(url) else { return }
 		if asyncFaviconsByCanonicalURL[key] != nil || requestedAsyncFaviconKeys.contains(key) {

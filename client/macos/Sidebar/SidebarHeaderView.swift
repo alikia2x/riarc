@@ -113,6 +113,7 @@ struct SidebarHeaderView: View {
 							cornerRadius: Self.toolbarButtonCornerRadius,
 							navigationStackProvider: { model.navigationStack() },
 							faviconProvider: { url in model.cachedFavicon(forURL: url) },
+							faviconAsyncProvider: { url, completion in model.requestFavicon(forURL: url, completion: completion) },
 							onPrimaryClick: { model.perform(.back()) },
 							onSelectHistoryIndex: { index in model.goToNavigationIndex(index) }
 						)
@@ -128,6 +129,7 @@ struct SidebarHeaderView: View {
 							cornerRadius: Self.toolbarButtonCornerRadius,
 							navigationStackProvider: { model.navigationStack() },
 							faviconProvider: { url in model.cachedFavicon(forURL: url) },
+							faviconAsyncProvider: { url, completion in model.requestFavicon(forURL: url, completion: completion) },
 							onPrimaryClick: { model.perform(.forward()) },
 							onSelectHistoryIndex: { index in model.goToNavigationIndex(index) }
 						)

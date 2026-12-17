@@ -48,6 +48,54 @@ enum NavigationHistoryPreviewLayout {
 	static let arrowHeight: CGFloat = 6
 	static let cardCornerRadius: CGFloat = 12
 	static let buttonGapY: CGFloat = 3
+	static let rowHeight: CGFloat = 32
+	static let rowSpacing: CGFloat = 1
+	static let cardHorizontalPadding: CGFloat = 6
+	static let cardVerticalPadding: CGFloat = 7
+	static let rowHorizontalPadding: CGFloat = 10
+	static let faviconSize: CGFloat = 16
+	static let faviconTextSpacing: CGFloat = 10
+	static let minCardWidth: CGFloat = 104
+	static let maxCardWidth: CGFloat = 276
+	static let maxVisibleRows: Int = 10
+
+	static var maxListViewportHeight: CGFloat {
+		CGFloat(maxVisibleRows) * rowHeight + CGFloat(max(0, maxVisibleRows - 1)) * rowSpacing
+	}
+
+	static func opaqueCardSurfaceColor(isDark: Bool) -> NSColor {
+		isDark
+			? NSColor(srgbRed: 0.06, green: 0.06, blue: 0.07, alpha: 1.0)
+			: NSColor(srgbRed: 0.99, green: 0.99, blue: 0.995, alpha: 1.0)
+	}
+
+	static func cardMetrics(for entries: [NavigationHistoryPreviewEntry]) -> (cardSize: NSSize, listViewportHeight: CGFloat, isScrollable: Bool) {
+		let count = max(1, entries.count)
+		let font = NSFont.systemFont(ofSize: 13, weight: .medium)
+		let attributes: [NSAttributedString.Key: Any] = [.font: font]
+		var widestText: CGFloat = 0
+		for entry in entries {
+			let label = entry.title.isEmpty ? entry.url : entry.title
+			let measured = ceil((label as NSString).size(withAttributes: attributes).width)
+			if measured > widestText {
+				widestText = measured
+			}
+		}
+		let chromeHorizontal = (cardHorizontalPadding + rowHorizontalPadding) * 2
+			+ faviconSize
+			+ faviconTextSpacing
+			+ 8
+		let cardWidth = min(maxCardWidth, max(minCardWidth, (widestText + chromeHorizontal).rounded(.up)))
+		let totalListHeight = CGFloat(count) * rowHeight + CGFloat(max(0, count - 1)) * rowSpacing
+		let isScrollable = count > maxVisibleRows
+		let viewportHeight = min(totalListHeight, maxListViewportHeight)
+		let cardHeight = arrowHeight + cardVerticalPadding * 2 + viewportHeight
+		return (
+			cardSize: NSSize(width: cardWidth, height: cardHeight.rounded(.up)),
+			listViewportHeight: viewportHeight.rounded(.up),
+			isScrollable: isScrollable
+		)
+	}
 
 	enum ArrowEdge: Equatable {
 		case top
@@ -116,25 +164,66 @@ final class NavigationHistoryPreviewPanel: NSPanel {
 	}
 }
 
+final class NavigationHistoryPopoverModel: ObservableObject {
+	@Published var entries: [NavigationHistoryPreviewEntry] = []
+	@Published var faviconsByURLKey: [String: NSImage] = [:]
+	@Published var isDark: Bool = true
+	@Published var arrowCenterX: CGFloat? = nil
+	@Published var arrowEdge: NavigationHistoryPreviewLayout.ArrowEdge = .top
+	@Published var cardWidth: CGFloat = 220
+	@Published var listViewportHeight: CGFloat = NavigationHistoryPreviewLayout.rowHeight
+	@Published var isScrollable: Bool = false
+	@Published var hoveredEntryIndex: Int? = nil
+
+	var onSelectEntry: ((Int) -> Void)?
+	var onHoverChanged: ((Bool) -> Void)?
+
+	func resolvedFavicon(for entry: NavigationHistoryPreviewEntry) -> NSImage? {
+		if let inline = entry.favicon {
+			return inline
+		}
+		guard let key = FaviconStore.canonicalURL(entry.url) else { return nil }
+		return faviconsByURLKey[key]
+	}
+}
+
 final class NavigationHistoryPreviewController {
 	static let shared = NavigationHistoryPreviewController()
 	static let defaultHoverDelay: TimeInterval = 0.28
+	static let pointerHandoffGraceDelay: TimeInterval = 0.22
+	static let popoverExitGraceDelay: TimeInterval = 0.14
 
 	private var panel: NavigationHistoryPreviewPanel?
 	private var hostingController: NSHostingController<NavigationHistoryPreviewCardView>?
+	private let model = NavigationHistoryPopoverModel()
 	private weak var attachedParentWindow: NSWindow?
 	private var activeOwnerID: UUID?
 	private var showWorkItem: DispatchWorkItem?
+	private var hoverDismissWorkItem: DispatchWorkItem?
 	private var generation: UInt64 = 0
+	private var requestedFaviconKeys: Set<String> = []
+	private var activeSelectHandler: ((Int) -> Void)?
+	private var activeCardFrameInPanel: NSRect = .zero
 	private var eventMonitor: Any?
 	private var appResignObserver: NSObjectProtocol?
 	private var windowResignObserver: NSObjectProtocol?
 	private var windowCloseObserver: NSObjectProtocol?
 
-	private(set) var activeEntry: NavigationHistoryPreviewEntry?
-	private(set) var pendingEntry: NavigationHistoryPreviewEntry?
+	private(set) var activeEntries: [NavigationHistoryPreviewEntry] = []
+	private(set) var pendingEntries: [NavigationHistoryPreviewEntry] = []
 	private(set) var activeArrowEdge: NavigationHistoryPreviewLayout.ArrowEdge?
 	private(set) var isVisible = false
+	private(set) var isAnchorHovered = false
+	private(set) var isPopoverHovered = false
+	private(set) var isPinnedUntilExplicitDismiss = false
+
+	var activeEntry: NavigationHistoryPreviewEntry? {
+		activeEntries.first
+	}
+
+	var pendingEntry: NavigationHistoryPreviewEntry? {
+		pendingEntries.first
+	}
 
 	var activePanel: NavigationHistoryPreviewPanel? {
 		isVisible ? panel : nil
@@ -144,6 +233,10 @@ final class NavigationHistoryPreviewController {
 		hostingController?.view.layer
 	}
 
+	func resolvedFavicon(for entry: NavigationHistoryPreviewEntry) -> NSImage? {
+		model.resolvedFavicon(for: entry)
+	}
+
 	func scheduleShow(
 		ownerID: UUID,
 		entry: NavigationHistoryPreviewEntry,
@@ -151,20 +244,52 @@ final class NavigationHistoryPreviewController {
 		isDark: Bool,
 		delay: TimeInterval = NavigationHistoryPreviewController.defaultHoverDelay
 	) {
+		scheduleShow(
+			ownerID: ownerID,
+			entries: [entry],
+			anchorView: anchorView,
+			isDark: isDark,
+			delay: delay,
+			pinnedUntilExplicitDismiss: false,
+			faviconAsyncProvider: nil,
+			onSelectIndex: nil
+		)
+	}
+
+	func scheduleShow(
+		ownerID: UUID,
+		entries: [NavigationHistoryPreviewEntry],
+		anchorView: NSView,
+		isDark: Bool,
+		delay: TimeInterval = NavigationHistoryPreviewController.defaultHoverDelay,
+		pinnedUntilExplicitDismiss: Bool = false,
+		faviconAsyncProvider: ((String, @escaping (NSImage?) -> Void) -> Void)? = nil,
+		onSelectIndex: ((Int) -> Void)? = nil
+	) {
+		guard !entries.isEmpty else {
+			cancelOrHide(ownerID: ownerID)
+			return
+		}
 		showWorkItem?.cancel()
 		showWorkItem = nil
+		hoverDismissWorkItem?.cancel()
+		hoverDismissWorkItem = nil
 		generation &+= 1
 		let expectedGeneration = generation
 		activeOwnerID = ownerID
-		pendingEntry = entry
+		isAnchorHovered = true
+		pendingEntries = entries
 		installDismissMonitors(for: anchorView.window)
 
 		if delay <= 0 {
 			presentNow(
 				ownerID: ownerID,
-				entry: entry,
+				entries: entries,
 				anchorView: anchorView,
-				isDark: isDark
+				isDark: isDark,
+				pinnedUntilExplicitDismiss: pinnedUntilExplicitDismiss,
+				faviconAsyncProvider: faviconAsyncProvider,
+				onSelectIndex: onSelectIndex
 			)
 			return
 		}
@@ -186,13 +311,51 @@ final class NavigationHistoryPreviewController {
 			}
 			self.presentNow(
 				ownerID: ownerID,
-				entry: entry,
+				entries: entries,
 				anchorView: anchorView,
-				isDark: isDark
+				isDark: isDark,
+				pinnedUntilExplicitDismiss: pinnedUntilExplicitDismiss,
+				faviconAsyncProvider: faviconAsyncProvider,
+				onSelectIndex: onSelectIndex
 			)
 		}
 		showWorkItem = work
 		DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+	}
+
+	func anchorDidExit(
+		ownerID: UUID,
+		graceDelay: TimeInterval = NavigationHistoryPreviewController.pointerHandoffGraceDelay
+	) {
+		guard activeOwnerID == ownerID else { return }
+		isAnchorHovered = false
+		if !isVisible {
+			hideImmediately()
+			return
+		}
+		if isPinnedUntilExplicitDismiss || isPopoverHovered {
+			return
+		}
+		scheduleHoverDismiss(after: graceDelay)
+	}
+
+	func popoverDidEnter() {
+		guard isVisible else { return }
+		isPopoverHovered = true
+		hoverDismissWorkItem?.cancel()
+		hoverDismissWorkItem = nil
+	}
+
+	func popoverDidExit(graceDelay: TimeInterval = NavigationHistoryPreviewController.popoverExitGraceDelay) {
+		isPopoverHovered = false
+		guard isVisible, !isAnchorHovered, !isPinnedUntilExplicitDismiss else { return }
+		scheduleHoverDismiss(after: graceDelay)
+	}
+
+	func selectEntry(atHistoryIndex index: Int) {
+		let handler = activeSelectHandler
+		hideImmediately()
+		handler?(index)
 	}
 
 	func cancelOrHide(ownerID: UUID) {
@@ -204,11 +367,24 @@ final class NavigationHistoryPreviewController {
 		generation &+= 1
 		showWorkItem?.cancel()
 		showWorkItem = nil
+		hoverDismissWorkItem?.cancel()
+		hoverDismissWorkItem = nil
 		activeOwnerID = nil
-		pendingEntry = nil
-		activeEntry = nil
+		pendingEntries = []
+		activeEntries = []
 		activeArrowEdge = nil
+		activeSelectHandler = nil
+		activeCardFrameInPanel = .zero
 		isVisible = false
+		isAnchorHovered = false
+		isPopoverHovered = false
+		isPinnedUntilExplicitDismiss = false
+		requestedFaviconKeys.removeAll()
+		model.entries = []
+		model.faviconsByURLKey = [:]
+		model.hoveredEntryIndex = nil
+		model.onSelectEntry = nil
+		model.onHoverChanged = nil
 		removeDismissMonitors()
 		if let panel {
 			if let previousParent = attachedParentWindow {
@@ -219,56 +395,65 @@ final class NavigationHistoryPreviewController {
 		attachedParentWindow = nil
 	}
 
-	private static func measurePanelSize(
-		for entry: NavigationHistoryPreviewEntry,
-		isDark: Bool,
-		arrowEdge: NavigationHistoryPreviewLayout.ArrowEdge,
-		using hostingController: NSHostingController<NavigationHistoryPreviewCardView>
-	) -> NSSize {
-		hostingController.rootView = NavigationHistoryPreviewCardView(
-			entry: entry,
-			isDark: isDark,
-			arrowCenterX: nil,
-			arrowEdge: arrowEdge
-		)
-		let measured: CGSize
-		if #available(macOS 13.0, *) {
-			measured = hostingController.sizeThatFits(in: CGSize(width: 520, height: 220))
-		} else {
-			hostingController.view.layoutSubtreeIfNeeded()
-			measured = hostingController.view.fittingSize
+	private func scheduleHoverDismiss(after delay: TimeInterval) {
+		hoverDismissWorkItem?.cancel()
+		hoverDismissWorkItem = nil
+		let expectedGeneration = generation
+		if delay <= 0 {
+			if !isAnchorHovered && !isPopoverHovered && !isPinnedUntilExplicitDismiss {
+				hideImmediately()
+			}
+			return
 		}
-		return NSSize(
-			width: max(84, measured.width.rounded(.up)),
-			height: max(48, measured.height.rounded(.up))
-		)
+		let work = DispatchWorkItem { [weak self] in
+			guard let self,
+			      self.generation == expectedGeneration,
+			      self.isVisible,
+			      !self.isAnchorHovered,
+			      !self.isPopoverHovered,
+			      !self.isPinnedUntilExplicitDismiss else {
+				return
+			}
+			self.hideImmediately()
+		}
+		hoverDismissWorkItem = work
+		DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
 	}
 
 	private func presentNow(
 		ownerID: UUID,
-		entry: NavigationHistoryPreviewEntry,
+		entries: [NavigationHistoryPreviewEntry],
 		anchorView: NSView,
-		isDark: Bool
+		isDark: Bool,
+		pinnedUntilExplicitDismiss: Bool,
+		faviconAsyncProvider: ((String, @escaping (NSImage?) -> Void) -> Void)?,
+		onSelectIndex: ((Int) -> Void)?
 	) {
 		guard let parentWindow = anchorView.window,
-		      !anchorView.isHiddenOrHasHiddenAncestor else {
+		      !anchorView.isHiddenOrHasHiddenAncestor,
+		      !entries.isEmpty else {
 			hideImmediately()
 			return
 		}
 		ArcTooltipController.shared.hideImmediately()
 		showWorkItem = nil
-		pendingEntry = nil
+		hoverDismissWorkItem?.cancel()
+		hoverDismissWorkItem = nil
+		pendingEntries = []
 		activeOwnerID = ownerID
-		activeEntry = entry
+		activeEntries = entries
+		activeSelectHandler = onSelectIndex
+		isPinnedUntilExplicitDismiss = pinnedUntilExplicitDismiss
+		isPopoverHovered = false
 
-		let panel = ensurePanel(entry: entry, isDark: isDark)
+		let panel = ensurePanel()
 		guard let hostingController else { return }
 
-		let panelSize = Self.measurePanelSize(
-			for: entry,
-			isDark: isDark,
-			arrowEdge: .top,
-			using: hostingController
+		let metrics = NavigationHistoryPreviewLayout.cardMetrics(for: entries)
+		let pad = NavigationHistoryPreviewLayout.shadowPadding
+		let panelSize = NSSize(
+			width: metrics.cardSize.width + pad * 2,
+			height: metrics.cardSize.height + pad * 2
 		)
 
 		let anchorRectInWindow = anchorView.convert(anchorView.bounds, to: nil)
@@ -284,12 +469,42 @@ final class NavigationHistoryPreviewController {
 		)
 
 		activeArrowEdge = geometry.arrowEdge
-		hostingController.rootView = NavigationHistoryPreviewCardView(
-			entry: entry,
-			isDark: isDark,
-			arrowCenterX: geometry.arrowCenterX,
-			arrowEdge: geometry.arrowEdge
+		activeCardFrameInPanel = NSRect(
+			x: pad,
+			y: pad,
+			width: metrics.cardSize.width,
+			height: metrics.cardSize.height
 		)
+
+		requestedFaviconKeys.removeAll()
+		var initialFavicons: [String: NSImage] = [:]
+		for entry in entries {
+			if let image = entry.favicon, let key = FaviconStore.canonicalURL(entry.url) {
+				initialFavicons[key] = image
+			}
+		}
+
+		model.entries = entries
+		model.faviconsByURLKey = initialFavicons
+		model.isDark = isDark
+		model.arrowCenterX = geometry.arrowCenterX
+		model.arrowEdge = geometry.arrowEdge
+		model.cardWidth = metrics.cardSize.width
+		model.listViewportHeight = metrics.listViewportHeight
+		model.isScrollable = metrics.isScrollable
+		model.hoveredEntryIndex = nil
+		model.onSelectEntry = { [weak self] index in
+			self?.selectEntry(atHistoryIndex: index)
+		}
+		model.onHoverChanged = { [weak self] inside in
+			if inside {
+				self?.popoverDidEnter()
+			} else {
+				self?.popoverDidExit()
+			}
+		}
+
+		panel.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
 		panel.setFrame(NSRect(origin: geometry.origin, size: panelSize), display: true)
 		hostingController.view.frame = NSRect(origin: .zero, size: panelSize)
 		hostingController.view.layoutSubtreeIfNeeded()
@@ -307,22 +522,32 @@ final class NavigationHistoryPreviewController {
 			panel.orderFront(nil)
 		}
 		isVisible = true
+
+		if let faviconAsyncProvider {
+			let expectedGeneration = generation
+			for entry in entries where entry.favicon == nil {
+				guard let key = FaviconStore.canonicalURL(entry.url),
+				      initialFavicons[key] == nil,
+				      requestedFaviconKeys.insert(key).inserted else { continue }
+				faviconAsyncProvider(entry.url) { [weak self] image in
+					guard let self,
+					      let image,
+					      self.generation == expectedGeneration,
+					      self.isVisible else { return }
+					if self.model.faviconsByURLKey[key] !== image {
+						self.model.faviconsByURLKey[key] = image
+					}
+				}
+			}
+		}
 	}
 
-	private func ensurePanel(
-		entry: NavigationHistoryPreviewEntry,
-		isDark: Bool
-	) -> NavigationHistoryPreviewPanel {
+	private func ensurePanel() -> NavigationHistoryPreviewPanel {
 		if let panel {
 			return panel
 		}
 		let controller = NSHostingController(
-			rootView: NavigationHistoryPreviewCardView(
-				entry: entry,
-				isDark: isDark,
-				arrowCenterX: nil,
-				arrowEdge: .top
-			)
+			rootView: NavigationHistoryPreviewCardView(model: model)
 		)
 		if #available(macOS 13.0, *) { controller.sizingOptions = [] }
 		if #available(macOS 13.3, *) { controller.safeAreaRegions = [] }
@@ -336,7 +561,8 @@ final class NavigationHistoryPreviewController {
 		newPanel.isOpaque = false
 		newPanel.backgroundColor = .clear
 		newPanel.hasShadow = false
-		newPanel.ignoresMouseEvents = true
+		newPanel.ignoresMouseEvents = false
+		newPanel.acceptsMouseMovedEvents = true
 		newPanel.isReleasedWhenClosed = false
 		newPanel.hidesOnDeactivate = true
 		newPanel.animationBehavior = .none
@@ -355,13 +581,43 @@ final class NavigationHistoryPreviewController {
 		return newPanel
 	}
 
+	private func isEventInsideActiveCard(_ event: NSEvent) -> Bool {
+		guard let panel, event.window === panel else { return false }
+		return activeCardFrameInPanel.contains(event.locationInWindow)
+	}
+
 	private func installDismissMonitors(for window: NSWindow?) {
 		removeDismissMonitors()
 		eventMonitor = NSEvent.addLocalMonitorForEvents(
 			matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .scrollWheel, .keyDown]
 		) { [weak self] event in
-			self?.hideImmediately()
-			return event
+			guard let self else { return event }
+			switch event.type {
+			case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+				if self.isEventInsideActiveCard(event) {
+					return event
+				}
+				self.hideImmediately()
+				return event
+			case .scrollWheel:
+				if self.isEventInsideActiveCard(event) {
+					return event
+				}
+				self.hideImmediately()
+				return event
+			case .leftMouseDragged:
+				if self.isEventInsideActiveCard(event) {
+					return event
+				}
+				self.hideImmediately()
+				return event
+			case .keyDown:
+				let isEscape = (event.keyCode == 53)
+				self.hideImmediately()
+				return isEscape ? nil : event
+			default:
+				return event
+			}
 		}
 		appResignObserver = NotificationCenter.default.addObserver(
 			forName: NSApplication.didResignActiveNotification,
@@ -479,78 +735,137 @@ struct NavigationHistoryPreviewBubbleShape: Shape {
 }
 
 private struct NavigationHistoryPreviewCardView: View {
-	let entry: NavigationHistoryPreviewEntry
-	let isDark: Bool
-	let arrowCenterX: CGFloat?
-	let arrowEdge: NavigationHistoryPreviewLayout.ArrowEdge
+	@ObservedObject var model: NavigationHistoryPopoverModel
 
 	private var bubbleShape: NavigationHistoryPreviewBubbleShape {
 		NavigationHistoryPreviewBubbleShape(
 			cornerRadius: NavigationHistoryPreviewLayout.cardCornerRadius,
 			arrowWidth: NavigationHistoryPreviewLayout.arrowWidth,
 			arrowHeight: NavigationHistoryPreviewLayout.arrowHeight,
-			arrowCenterX: arrowCenterX,
-			arrowEdge: arrowEdge
+			arrowCenterX: model.arrowCenterX,
+			arrowEdge: model.arrowEdge
 		)
 	}
 
 	private var cardFill: Color {
-		isDark
-			? Color(red: 0.16, green: 0.16, blue: 0.18, opacity: 0.96)
-			: Color(red: 0.96, green: 0.96, blue: 0.97, opacity: 0.96)
+		Color(nsColor: NavigationHistoryPreviewLayout.opaqueCardSurfaceColor(isDark: model.isDark))
 	}
 
 	private var borderColor: Color {
-		isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
+		model.isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.10)
 	}
 
 	private var titleColor: Color {
-		isDark ? Color.white.opacity(0.94) : Color(white: 0.10)
+		model.isDark ? Color.white.opacity(0.94) : Color(white: 0.10)
 	}
 
 	private var fallbackIconColor: Color {
-		isDark ? Color.white.opacity(0.68) : Color(white: 0.36)
+		model.isDark ? Color.white.opacity(0.72) : Color(white: 0.36)
+	}
+
+	private var rowHoverFill: Color {
+		model.isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.065)
+	}
+
+	@ViewBuilder
+	private var entriesListView: some View {
+		VStack(alignment: .leading, spacing: NavigationHistoryPreviewLayout.rowSpacing) {
+			ForEach(Array(model.entries.enumerated()), id: \.offset) { offset, entry in
+				let isHovered = model.hoveredEntryIndex == offset
+				let favicon = model.resolvedFavicon(for: entry)
+				HStack(spacing: NavigationHistoryPreviewLayout.faviconTextSpacing) {
+					if let favicon {
+						Image(nsImage: favicon)
+							.renderingMode(.original)
+							.resizable()
+							.interpolation(.high)
+							.scaledToFit()
+							.frame(
+								width: NavigationHistoryPreviewLayout.faviconSize,
+								height: NavigationHistoryPreviewLayout.faviconSize
+							)
+							.clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+					} else {
+						Image(systemName: "globe")
+							.font(.system(size: 13.5, weight: .medium))
+							.foregroundColor(fallbackIconColor)
+							.frame(
+								width: NavigationHistoryPreviewLayout.faviconSize,
+								height: NavigationHistoryPreviewLayout.faviconSize
+							)
+					}
+
+					Text(entry.title.isEmpty ? entry.url : entry.title)
+						.font(.system(size: 13, weight: .medium))
+						.foregroundColor(titleColor)
+						.lineLimit(1)
+						.truncationMode(.tail)
+						.frame(maxWidth: .infinity, alignment: .leading)
+				}
+				.padding(.horizontal, NavigationHistoryPreviewLayout.rowHorizontalPadding)
+				.frame(
+					maxWidth: .infinity,
+					minHeight: NavigationHistoryPreviewLayout.rowHeight,
+					maxHeight: NavigationHistoryPreviewLayout.rowHeight,
+					alignment: .leading
+				)
+				.background(
+					RoundedRectangle(cornerRadius: 7, style: .continuous)
+						.fill(isHovered ? rowHoverFill : Color.clear)
+				)
+				.contentShape(Rectangle())
+				.onHover { hovering in
+					if hovering {
+						model.hoveredEntryIndex = offset
+					} else if model.hoveredEntryIndex == offset {
+						model.hoveredEntryIndex = nil
+					}
+				}
+				.onTapGesture {
+					model.onSelectEntry?(entry.index)
+				}
+			}
+		}
 	}
 
 	var body: some View {
-		HStack(spacing: 8) {
-			if let favicon = entry.favicon {
-				Image(nsImage: favicon)
-					.renderingMode(.original)
-					.resizable()
-					.interpolation(.high)
-					.scaledToFit()
-					.frame(width: 16, height: 16)
-					.clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+		Group {
+			if model.isScrollable {
+				ScrollView(.vertical, showsIndicators: true) {
+					entriesListView
+				}
+				.frame(height: model.listViewportHeight)
 			} else {
-				Image(systemName: "globe")
-					.font(.system(size: 13.5, weight: .medium))
-					.foregroundColor(fallbackIconColor)
-					.frame(width: 16, height: 16)
+				entriesListView
 			}
-
-			Text(entry.title.isEmpty ? entry.url : entry.title)
-				.font(.system(size: 13, weight: .semibold))
-				.foregroundColor(titleColor)
-				.lineLimit(1)
-				.truncationMode(.tail)
-				.frame(maxWidth: 220, alignment: .leading)
 		}
-		.padding(.horizontal, 14)
-		.padding(.top, arrowEdge == .top ? NavigationHistoryPreviewLayout.arrowHeight + 11 : 11)
-		.padding(.bottom, arrowEdge == .bottom ? NavigationHistoryPreviewLayout.arrowHeight + 11 : 11)
+		.padding(.horizontal, NavigationHistoryPreviewLayout.cardHorizontalPadding)
+		.padding(
+			.top,
+			model.arrowEdge == .top
+				? NavigationHistoryPreviewLayout.arrowHeight + NavigationHistoryPreviewLayout.cardVerticalPadding
+				: NavigationHistoryPreviewLayout.cardVerticalPadding
+		)
+		.padding(
+			.bottom,
+			model.arrowEdge == .bottom
+				? NavigationHistoryPreviewLayout.arrowHeight + NavigationHistoryPreviewLayout.cardVerticalPadding
+				: NavigationHistoryPreviewLayout.cardVerticalPadding
+		)
+		.frame(width: model.cardWidth, alignment: .leading)
 		.background(bubbleShape.fill(cardFill))
-		.overlay(bubbleShape.stroke(borderColor, lineWidth: 0.6))
+		.overlay(bubbleShape.stroke(borderColor, lineWidth: 0.7))
+		.contentShape(bubbleShape)
+		.onHover { inside in
+			model.onHoverChanged?(inside)
+		}
 		.shadow(
-			color: Color.black.opacity(isDark ? 0.42 : 0.18),
+			color: Color.black.opacity(model.isDark ? 0.42 : 0.18),
 			radius: 10,
 			x: 0,
 			y: 4
 		)
 		.padding(NavigationHistoryPreviewLayout.shadowPadding)
-		.fixedSize()
-		.allowsHitTesting(false)
-		.accessibilityHidden(true)
 	}
 }
 
@@ -739,6 +1054,7 @@ struct SidebarNavigationHistoryButton: NSViewRepresentable {
 	var cornerRadius: CGFloat = 6
 	let navigationStackProvider: () -> SDKNavigationStack
 	let faviconProvider: (String) -> NSImage?
+	var faviconAsyncProvider: ((String, @escaping (NSImage?) -> Void) -> Void)? = nil
 	let onPrimaryClick: () -> Void
 	let onSelectHistoryIndex: (Int) -> Void
 
@@ -764,6 +1080,7 @@ struct SidebarNavigationHistoryButton: NSViewRepresentable {
 		view.cornerRadius = cornerRadius
 		view.navigationStackProvider = navigationStackProvider
 		view.faviconProvider = faviconProvider
+		view.faviconAsyncProvider = faviconAsyncProvider
 		view.onPrimaryClick = onPrimaryClick
 		view.onSelectHistoryIndex = onSelectHistoryIndex
 	}
@@ -804,6 +1121,7 @@ final class NavigationHistoryButtonNSView: NSView {
 	var isDarkSurface: Bool = false
 	var navigationStackProvider: (() -> SDKNavigationStack)?
 	var faviconProvider: ((String) -> NSImage?)?
+	var faviconAsyncProvider: ((String, @escaping (NSImage?) -> Void) -> Void)?
 	var onPrimaryClick: (() -> Void)?
 	var onSelectHistoryIndex: ((Int) -> Void)?
 
@@ -893,7 +1211,7 @@ final class NavigationHistoryButtonNSView: NSView {
 
 	override func mouseExited(with event: NSEvent) {
 		isHovered = false
-		NavigationHistoryPreviewController.shared.cancelOrHide(ownerID: ownerID)
+		NavigationHistoryPreviewController.shared.anchorDidExit(ownerID: ownerID)
 	}
 
 	override func mouseDown(with event: NSEvent) {
@@ -957,42 +1275,60 @@ final class NavigationHistoryButtonNSView: NSView {
 		return presentHistoryMenu()
 	}
 
-	private func scheduleHoverPreview() {
+	private func resolvedHistoryEntries() -> [NavigationHistoryPreviewEntry] {
 		guard isEnabled,
-		      let stack = navigationStackProvider?(),
-		      let immediate = NavigationHistoryMenuBuilder.immediateEntry(for: direction, in: stack) else {
+		      let stack = navigationStackProvider?() else {
+			return []
+		}
+		return NavigationHistoryMenuBuilder.entries(for: direction, in: stack).map { entry in
+			NavigationHistoryPreviewEntry(
+				index: entry.index,
+				title: entry.displayTitle,
+				url: entry.url,
+				favicon: faviconProvider?(entry.url)
+			)
+		}
+	}
+
+	private func scheduleHoverPreview() {
+		let entries = resolvedHistoryEntries()
+		guard !entries.isEmpty else {
 			NavigationHistoryPreviewController.shared.cancelOrHide(ownerID: ownerID)
 			return
 		}
-		let entry = NavigationHistoryPreviewEntry(
-			index: immediate.index,
-			title: immediate.displayTitle,
-			url: immediate.url,
-			favicon: faviconProvider?(immediate.url)
-		)
 		NavigationHistoryPreviewController.shared.scheduleShow(
 			ownerID: ownerID,
-			entry: entry,
+			entries: entries,
 			anchorView: self,
-			isDark: isDarkSurface
+			isDark: isDarkSurface,
+			delay: NavigationHistoryPreviewController.defaultHoverDelay,
+			pinnedUntilExplicitDismiss: false,
+			faviconAsyncProvider: faviconAsyncProvider,
+			onSelectIndex: { [weak self] index in
+				self?.onSelectHistoryIndex?(index)
+			}
 		)
 	}
 
 	@discardableResult
 	func presentHistoryMenu() -> Bool {
-		NavigationHistoryPreviewController.shared.hideImmediately()
-		guard isEnabled,
-		      let stack = navigationStackProvider?(),
-		      let menu = NavigationHistoryMenuBuilder.buildMenu(
-		      	direction: direction,
-		      	stack: stack,
-		      	faviconProvider: { [weak self] url in self?.faviconProvider?(url) },
-		      	onSelectIndex: { [weak self] index in self?.onSelectHistoryIndex?(index) }
-		      ) else {
+		let entries = resolvedHistoryEntries()
+		guard !entries.isEmpty else {
+			NavigationHistoryPreviewController.shared.hideImmediately()
 			return false
 		}
-		let popupOrigin = NSPoint(x: 0, y: -4)
-		menu.popUp(positioning: nil, at: popupOrigin, in: self)
+		NavigationHistoryPreviewController.shared.scheduleShow(
+			ownerID: ownerID,
+			entries: entries,
+			anchorView: self,
+			isDark: isDarkSurface,
+			delay: 0,
+			pinnedUntilExplicitDismiss: true,
+			faviconAsyncProvider: faviconAsyncProvider,
+			onSelectIndex: { [weak self] index in
+				self?.onSelectHistoryIndex?(index)
+			}
+		)
 		isHovered = false
 		isPressed = false
 		return true

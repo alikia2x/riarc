@@ -434,7 +434,7 @@ enum SiteControlsAndNavPreviewTests {
 			preconditionFailure("expected active NavigationHistoryPreviewPanel")
 		}
 		precondition(!panel.canBecomeKey && !panel.canBecomeMain, "history preview panel must be non-activating")
-		precondition(panel.ignoresMouseEvents, "history preview panel must not steal pointer events")
+		precondition(!panel.ignoresMouseEvents, "history list popover panel must accept pointer hover, scrolling, and row clicks")
 		precondition(
 			(window.childWindows ?? []).contains(where: { $0 === panel }),
 			"history preview panel must attach above its parent window"
@@ -461,6 +461,138 @@ enum SiteControlsAndNavPreviewTests {
 		NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
 		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
 		precondition(!controller.isVisible, "window resign key must dismiss navigation history preview")
+
+		// Multi-entry Arc history list popover: opaque card surface, async favicon resolution, pointer handoff, click-to-jump, and scroll cap.
+		precondition(
+			NavigationHistoryPreviewLayout.opaqueCardSurfaceColor(isDark: true).alphaComponent == 1.0
+				&& NavigationHistoryPreviewLayout.opaqueCardSurfaceColor(isDark: false).alphaComponent == 1.0,
+			"Back/Forward history popover card must be strictly opaque with zero see-through bleed"
+		)
+
+		let syncFavicon = NSImage(size: NSSize(width: 16, height: 16))
+		let asyncFavicon = NSImage(size: NSSize(width: 16, height: 16))
+		let multiEntries = [
+			NavigationHistoryPreviewEntry(index: 3, title: "Docs Overview", url: "https://docs.example/overview", favicon: syncFavicon),
+			NavigationHistoryPreviewEntry(index: 2, title: "API Reference", url: "https://api.example/reference", favicon: nil),
+			NavigationHistoryPreviewEntry(index: 1, title: "API Changelog", url: "https://api.example/reference", favicon: nil),
+			NavigationHistoryPreviewEntry(index: 0, title: "Fallback Globe Page", url: "https://nofav.example/", favicon: nil),
+		]
+		var asyncRequestedURLs: [String] = []
+		var pendingAsyncCompletions: [String: (NSImage?) -> Void] = [:]
+		var jumpedIndices: [Int] = []
+
+		controller.scheduleShow(
+			ownerID: ownerID,
+			entries: multiEntries,
+			anchorView: anchorView,
+			isDark: true,
+			delay: 0,
+			pinnedUntilExplicitDismiss: false,
+			faviconAsyncProvider: { url, completion in
+				asyncRequestedURLs.append(url)
+				pendingAsyncCompletions[url] = completion
+			},
+			onSelectIndex: { index in
+				jumpedIndices.append(index)
+			}
+		)
+		precondition(controller.isVisible && controller.activeEntries.count == 4,
+		             "multi-entry popover must present all 4 back/forward entries")
+		precondition(controller.resolvedFavicon(for: multiEntries[0]) === syncFavicon,
+		             "sync cached favicon must be immediately available")
+		precondition(controller.resolvedFavicon(for: multiEntries[1]) == nil,
+		             "uncached entry must start with nil (globe fallback) before async lookup finishes")
+		precondition(
+			asyncRequestedURLs.filter { $0 == "https://api.example/reference" }.count == 1,
+			"async favicon lookup must deduplicate duplicate canonical URLs across history entries"
+		)
+		pendingAsyncCompletions["https://api.example/reference"]?(asyncFavicon)
+		precondition(
+			controller.resolvedFavicon(for: multiEntries[1]) === asyncFavicon
+				&& controller.resolvedFavicon(for: multiEntries[2]) === asyncFavicon,
+			"async Chromium favicon resolution must populate matching history rows"
+		)
+		precondition(controller.resolvedFavicon(for: multiEntries[3]) == nil,
+		             "entries with no favicon must retain globe fallback")
+
+		// Scrollable cap when entries exceed maxVisibleRows.
+		let singleMetrics = NavigationHistoryPreviewLayout.cardMetrics(for: [multiEntries[0]])
+		let fourMetrics = NavigationHistoryPreviewLayout.cardMetrics(for: multiEntries)
+		let fifteenEntries = (0..<15).map { idx in
+			NavigationHistoryPreviewEntry(index: idx, title: "Page \(idx)", url: "https://p\(idx).example/", favicon: nil)
+		}
+		let fifteenMetrics = NavigationHistoryPreviewLayout.cardMetrics(for: fifteenEntries)
+		precondition(fourMetrics.cardSize.height > singleMetrics.cardSize.height && !fourMetrics.isScrollable)
+		precondition(fifteenMetrics.isScrollable && fifteenMetrics.listViewportHeight == NavigationHistoryPreviewLayout.maxListViewportHeight,
+		             "long history stacks must cap viewport height and enable scrolling")
+
+		// Pointer handoff: leaving the Back/Forward button starts grace period; entering the popover keeps it open.
+		controller.anchorDidExit(ownerID: ownerID, graceDelay: 0.05)
+		precondition(controller.isVisible && !controller.isAnchorHovered,
+		             "exiting anchor must keep popover open during pointer handoff grace window")
+		controller.popoverDidEnter()
+		precondition(controller.isPopoverHovered)
+		RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.08))
+		precondition(controller.isVisible,
+		             "entering the popover during grace window must cancel dismissal and keep list open")
+
+		// Leaving the popover dismisses cleanly after grace period.
+		controller.popoverDidExit(graceDelay: 0)
+		precondition(!controller.isVisible && controller.activeEntries.isEmpty,
+		             "exiting popover while anchor is not hovered must dismiss cleanly")
+
+		// Stale async favicon callback after dismissal is ignored safely.
+		pendingAsyncCompletions["https://nofav.example/"]?(asyncFavicon)
+		precondition(!controller.isVisible)
+
+		// Click-to-jump navigation invokes onSelectIndex and dismisses popover immediately.
+		controller.scheduleShow(
+			ownerID: ownerID,
+			entries: multiEntries,
+			anchorView: anchorView,
+			isDark: true,
+			delay: 0,
+			pinnedUntilExplicitDismiss: true,
+			faviconAsyncProvider: nil,
+			onSelectIndex: { index in
+				jumpedIndices.append(index)
+			}
+		)
+		controller.anchorDidExit(ownerID: ownerID, graceDelay: 0)
+		precondition(controller.isVisible,
+		             "right-click / long-press pinned popover must stay open even after anchor exit")
+		controller.selectEntry(atHistoryIndex: 1)
+		precondition(jumpedIndices == [1] && !controller.isVisible,
+		             "clicking a history entry must jump to that history index and dismiss popover")
+
+		// NavigationHistoryButtonNSView right-click / long-press opens shared multi-entry popover.
+		let backButton = NavigationHistoryButtonNSView(direction: .back)
+		backButton.frame = NSRect(x: 100, y: 340, width: 24, height: 24)
+		window.contentView?.addSubview(backButton)
+		backButton.isEnabled = true
+		backButton.isDarkSurface = true
+		backButton.navigationStackProvider = {
+			SDKNavigationStack(
+				currentIndex: 2,
+				entries: [
+					SDKNavigationEntry(index: 0, title: "First", url: "https://first.example/"),
+					SDKNavigationEntry(index: 1, title: "Second", url: "https://second.example/"),
+					SDKNavigationEntry(index: 2, title: "Current", url: "https://current.example/"),
+				]
+			)
+		}
+		var buttonJumped: [Int] = []
+		backButton.onSelectHistoryIndex = { buttonJumped.append($0) }
+		defer { NavigationHistoryPreviewController.shared.hideImmediately() }
+		precondition(backButton.presentHistoryMenu(),
+		             "presentHistoryMenu must open Arc multi-entry history list popover")
+		precondition(
+			NavigationHistoryPreviewController.shared.isVisible
+				&& NavigationHistoryPreviewController.shared.activeEntries.map(\.index) == [1, 0],
+			"Back button popover must list all back entries in reverse chronological order"
+		)
+		NavigationHistoryPreviewController.shared.selectEntry(atHistoryIndex: 0)
+		precondition(buttonJumped == [0] && !NavigationHistoryPreviewController.shared.isVisible)
 	}
 
 	// MARK: - 6. Full Back/Forward History Stack Menu & Index Jump
