@@ -483,6 +483,112 @@ class ContractValidatorTests(unittest.TestCase):
         with self.assertRaisesRegex(ContractFailure, "consecutive duplicate flags"):
             self.verify(bad_dup_nav)
 
+    def test_wave1a_capabilities_validate_dock_host_webui_and_lifecycle(self):
+        value = report("write")
+        value["sdk"]["capabilities"] = (
+            (1 << 29) | (1 << 30) | (1 << 31) | (1 << 32)
+        )
+        value["sdk"]["v2_extended_api"] = {
+            "set_dock_menu_callback": True,
+            "window_register": True,
+            "window_unregister": True,
+            "window_set_active": True,
+            "window_sync_tabs": True,
+            "tab_is_focused_element_editable": True,
+        }
+        value["events"].insert(4, event("navigation_committed", 3, url=URL, navigation={
+            "document_epoch": 1,
+            "is_same_document": False,
+            "is_error_page": False,
+            "net_error_code": 0,
+        }))
+        value["events"].insert(5, event(
+            "favicon_changed", 3, url=URL.removesuffix("/start") + "/favicon.ico",
+            page_url=URL,
+            favicon_png_size=len(FAVICON_PNG),
+            favicon_png_base64=base64.b64encode(FAVICON_PNG).decode(),
+        ))
+        value["v2_extended_validation"] = {
+            "dock_menu": {
+                "set_status": 0,
+                "clear_status": 0,
+                "has_client_item": True,
+                "has_chrome_profile_menu": False,
+                "cleared_returns_nil": True,
+            },
+            "window_host": {
+                "invalid_profile": 2,
+                "invalid_active": 2,
+                "invalid_sync": 2,
+                "invalid_unregister": 2,
+                "register_status": 0,
+                "set_active_status": 0,
+                "sync_status": 0,
+                "unregister_status": 0,
+            },
+            "wave1a_lifecycle": {
+                "clear_cache_status": 0,
+                "site_data_cleared_code": 0,
+                "site_data_cleared_scope": 1,
+                "delete_history_status": 0,
+                "history_cleared_code": 0,
+                "history_cleared_all": 0,
+                "settings_committed": True,
+                "settings_error_page": False,
+                "settings_finished_code": 0,
+                "settings_url": "chrome://settings/",
+                "extensions_committed": True,
+                "extensions_error_page": False,
+                "extensions_finished_code": 0,
+                "extensions_url": "chrome://extensions/",
+                "unexpected_nswindow_count": 0,
+                "unexpected_nswindow_classes": [],
+                "same_document_committed": True,
+                "same_document_epoch_unchanged": True,
+                "aborted_url": URL.removesuffix("/start") + "/abort-probe",
+                "aborted_net_error": -3,
+                "aborted_is_error_page": False,
+                "permission_cancelled_matched": True,
+                "permission_cancelled_code": 7,
+            },
+            "editable_state": {
+                "invalid_handle": 2,
+                "invalid_arg": 1,
+                "before_status": 0,
+                "before_editable": False,
+                "after_status": 0,
+                "after_editable": True,
+            },
+        }
+
+        summary = self.verify(value)
+        self.assertTrue(summary["dock_menu_verified"])
+        self.assertTrue(summary["window_host_verified"])
+        self.assertTrue(summary["navigation_lifecycle_verified"])
+        self.assertTrue(summary["editable_state_verified"])
+
+        bad_dock = copy.deepcopy(value)
+        bad_dock["v2_extended_validation"]["dock_menu"]["has_chrome_profile_menu"] = True
+        with self.assertRaisesRegex(ContractFailure, "RI_CAP_DOCK_MENU"):
+            self.verify(bad_dock)
+
+        bad_win = copy.deepcopy(value)
+        bad_win["v2_extended_validation"]["wave1a_lifecycle"]["unexpected_nswindow_count"] = 1
+        with self.assertRaisesRegex(ContractFailure, "Wave 1A"):
+            self.verify(bad_win)
+
+        bad_fav = copy.deepcopy(value)
+        for ev in bad_fav["events"]:
+            if ev["type"] == "favicon_changed":
+                ev["page_url"] = ""
+        with self.assertRaisesRegex(ContractFailure, "committed page_url"):
+            self.verify(bad_fav)
+
+        bad_edit = copy.deepcopy(value)
+        bad_edit["v2_extended_validation"]["editable_state"]["after_editable"] = False
+        with self.assertRaisesRegex(ContractFailure, "RI_CAP_EDITABLE_STATE"):
+            self.verify(bad_edit)
+
 
 if __name__ == "__main__":
     unittest.main()

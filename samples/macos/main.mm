@@ -76,6 +76,16 @@ static NSDictionary *ResultObject(NSString *json) {
 @property(nonatomic) BOOL omnibarMetadataDone;
 @property(nonatomic) ri_handle omnibarSession;
 @property(nonatomic) BOOL cancelledCaptureFired;
+@property(nonatomic) BOOL wave1AStarted;
+@property(nonatomic) BOOL wave1ADone;
+@property(nonatomic) ri_handle registeredWindow;
+@property(nonatomic) ri_handle webuiTab;
+@property(nonatomic) NSInteger webuiStage;
+@property(nonatomic) uint64_t webuiBaseEpoch;
+@property(nonatomic) uint64_t pendingCancelPermissionID;
+@property(nonatomic) BOOL siteDataClearedDone;
+@property(nonatomic) BOOL historyClearedDone;
+@property(nonatomic) BOOL editableProbeDone;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *closedTabs;
 @property(nonatomic, copy) NSString *testURL;
 @property(nonatomic, copy) NSString *reportPath;
@@ -290,6 +300,89 @@ static NSDictionary *ResultObject(NSString *json) {
 			}
 		}
 	}
+	if ([type isEqualToString:@"permission_requested"] && tab == self.webuiTab &&
+		self.webuiStage == 7) {
+		self.pendingCancelPermissionID = [event[@"request_id"] unsignedLongLongValue];
+		NSURL *next = [NSURL URLWithString:@"/next"
+							 relativeToURL:[NSURL URLWithString:self.testURL]];
+		[self.browser navigateTab:self.webuiTab URL:next.absoluteURL.absoluteString];
+	}
+	if ([type isEqualToString:@"permission_cancelled"] && tab == self.webuiTab &&
+		self.webuiStage == 7) {
+		uint64_t reqID = [event[@"request_id"] unsignedLongLongValue];
+		if (self.pendingCancelPermissionID != 0 && reqID == self.pendingCancelPermissionID) {
+			NSMutableDictionary *life = self.v2Validation[@"wave1a_lifecycle"];
+			if (life) {
+				life[@"permission_cancelled_code"] = event[@"code"];
+				life[@"permission_cancelled_matched"] = @YES;
+			}
+			self.webuiStage = 8;
+			[self finishWebUIProbe];
+		}
+	}
+	if ([type isEqualToString:@"site_data_cleared"] && self.wave1AStarted &&
+		self.profiles.count > 0 &&
+		[event[@"profile"] unsignedLongLongValue] ==
+			self.profiles.firstObject.unsignedLongLongValue) {
+		NSMutableDictionary *life = self.v2Validation[@"wave1a_lifecycle"];
+		if (life && [event[@"boolean_flag"] intValue] == RI_SITE_DATA_SCOPE_CACHE) {
+			life[@"site_data_cleared_code"] = event[@"code"];
+			life[@"site_data_cleared_scope"] = event[@"boolean_flag"];
+			self.siteDataClearedDone = YES;
+			[self maybeFinishWave1AProbes];
+		}
+	}
+	if ([type isEqualToString:@"history_cleared"] && self.wave1AStarted &&
+		self.profiles.count > 0 &&
+		[event[@"profile"] unsignedLongLongValue] ==
+			self.profiles.firstObject.unsignedLongLongValue) {
+		NSMutableDictionary *life = self.v2Validation[@"wave1a_lifecycle"];
+		if (life && [event[@"boolean_flag"] intValue] == 0) {
+			life[@"history_cleared_code"] = event[@"code"];
+			life[@"history_cleared_all"] = event[@"boolean_flag"];
+			self.historyClearedDone = YES;
+			[self maybeFinishWave1AProbes];
+		}
+	}
+	if ([type isEqualToString:@"navigation_committed"] && tab == self.webuiTab &&
+		self.webuiTab != 0) {
+		NSDictionary *nav = event[@"navigation"];
+		NSString *url = event[@"url"] ?: @"";
+		NSMutableDictionary *life = self.v2Validation[@"wave1a_lifecycle"];
+		if (self.webuiStage == 1 && [url hasPrefix:@"chrome://settings"]) {
+			life[@"settings_committed"] = @YES;
+			life[@"settings_error_page"] = nav[@"is_error_page"] ?: @YES;
+			life[@"settings_url"] = url;
+		} else if (self.webuiStage == 2 && [url hasPrefix:@"chrome://extensions"]) {
+			life[@"extensions_committed"] = @YES;
+			life[@"extensions_error_page"] = nav[@"is_error_page"] ?: @YES;
+			life[@"extensions_url"] = url;
+		} else if (self.webuiStage == 3 && [url isEqualToString:self.testURL]) {
+			self.webuiBaseEpoch = [nav[@"document_epoch"] unsignedLongLongValue];
+		} else if (self.webuiStage == 4 && [nav[@"is_same_document"] boolValue] &&
+				   [url containsString:@"#wave1a"]) {
+			uint64_t epoch = [nav[@"document_epoch"] unsignedLongLongValue];
+			life[@"same_document_committed"] = @YES;
+			life[@"same_document_epoch_unchanged"] = @(epoch != 0 && epoch == self.webuiBaseEpoch);
+			self.webuiStage = 5;
+			NSURL *abortURL = [NSURL URLWithString:@"/abort-probe"
+									 relativeToURL:[NSURL URLWithString:self.testURL]];
+			[self.browser navigateTab:self.webuiTab URL:abortURL.absoluteURL.absoluteString];
+			[self.browser navigateTab:self.webuiTab URL:self.testURL];
+		}
+	}
+	if ([type isEqualToString:@"navigation_aborted"] && tab == self.webuiTab &&
+		self.webuiStage == 5) {
+		NSString *url = event[@"url"] ?: @"";
+		if ([url containsString:@"/abort-probe"]) {
+			NSDictionary *nav = event[@"navigation"];
+			NSMutableDictionary *life = self.v2Validation[@"wave1a_lifecycle"];
+			life[@"aborted_url"] = url;
+			life[@"aborted_net_error"] = nav[@"net_error_code"] ?: @0;
+			life[@"aborted_is_error_page"] = nav[@"is_error_page"] ?: @NO;
+			self.webuiStage = 6;
+		}
+	}
 	if ([type isEqualToString:@"permission_requested"] && tab == self.testTab) {
 		uint64_t requestID = [event[@"request_id"] unsignedLongLongValue];
 		int permType = [event[@"code"] intValue];
@@ -409,6 +502,46 @@ static NSDictionary *ResultObject(NSString *json) {
 			tab == [self.profileTabs[self.profiles[1]] unsignedLongLongValue] &&
 			[event[@"url"] isEqual:self.testURL] && [event[@"code"] intValue] == 0)
 			self.secondaryLoaded = YES;
+		if (self.webuiTab != 0 && tab == self.webuiTab && [event[@"code"] intValue] == 0) {
+			NSString *url = event[@"url"] ?: @"";
+			NSMutableDictionary *life = self.v2Validation[@"wave1a_lifecycle"];
+			if (self.webuiStage == 1 && [url hasPrefix:@"chrome://settings"]) {
+				life[@"settings_finished_code"] = event[@"code"];
+				self.webuiStage = 2;
+				[self.browser navigateTab:self.webuiTab URL:@"chrome://extensions"];
+			} else if (self.webuiStage == 2 && [url hasPrefix:@"chrome://extensions"]) {
+				life[@"extensions_finished_code"] = event[@"code"];
+				NSMutableArray<NSString *> *unexpectedClasses = [NSMutableArray array];
+				NSSet<NSWindow *> *knownWindows =
+					[NSSet setWithArray:[@[self.window]
+											arrayByAddingObjectsFromArray:self.popups.allValues]];
+				for (NSWindow *win in [NSApp windows]) {
+					if (![knownWindows containsObject:win]) {
+						[unexpectedClasses addObject:NSStringFromClass(win.class)];
+					}
+				}
+				life[@"unexpected_nswindow_count"] = @(unexpectedClasses.count);
+				life[@"unexpected_nswindow_classes"] = unexpectedClasses;
+				self.webuiStage = 3;
+				[self.browser navigateTab:self.webuiTab URL:self.testURL];
+			} else if (self.webuiStage == 3 && [url isEqualToString:self.testURL]) {
+				self.webuiStage = 4;
+				[self.browser
+					evaluateTab:self.webuiTab
+						request:272
+						 script:@"history.pushState({w:1}, '', '#wave1a'); location.hash"];
+			} else if (self.webuiStage == 6 && [url isEqualToString:self.testURL]) {
+				if ([self.storagePhase isEqualToString:@"write"]) {
+					self.webuiStage = 7;
+					[self.browser evaluateTab:self.webuiTab
+									  request:273
+									   script:@"Notification.requestPermission(); true"];
+				} else {
+					self.webuiStage = 8;
+					[self finishWebUIProbe];
+				}
+			}
+		}
 		if (self.testURL && tab == self.testTab && [event[@"code"] intValue] == 0) {
 			switch (self.testStage++) {
 			case 0: {
@@ -549,16 +682,39 @@ static NSDictionary *ResultObject(NSString *json) {
 			NSMutableDictionary *capDict = self.v2Validation[@"page_capture"];
 			capDict[@"post_portrait_viewport"] = ResultObject(event[@"json"]);
 			[self startDevToolsHostingProbes];
+		} else if (request == 270) {
+			NSMutableDictionary *editDict = self.v2Validation[@"editable_state"];
+			BOOL afterEditable = NO;
+			ri_status afterStatus = [self.browser isFocusedElementEditableForTab:self.testTab
+																	 outEditable:&afterEditable];
+			if (editDict) {
+				editDict[@"after_status"] = @(afterStatus);
+				editDict[@"after_editable"] = @(afterEditable);
+			}
+			[self.browser
+				evaluateTab:self.testTab
+					request:271
+					 script:@"document.getElementById('riarc-edit-probe')?.remove(); true"];
+		} else if (request == 271) {
+			self.editableProbeDone = YES;
+			[self maybeFinishWave1AProbes];
 		}
 	}
 	if ([type isEqualToString:@"navigation_policy_requested"]) {
 		uint64_t requestID = [event[@"request_id"] unsignedLongLongValue];
-		BOOL knownTab = tab != 0 && ![self.closedTabs containsObject:@(tab)] &&
-						(tab == self.activeTab || self.popups[@(tab)] != nil ||
-						 [self.profileTabs.allValues containsObject:@(tab)]);
-		[self.browser
-			respondNavigationPolicy:requestID
-						   decision:knownTab ? RI_NAV_DECISION_ALLOW : RI_NAV_DECISION_CANCEL];
+		NSString *policyURL = event[@"url"] ?: @"";
+		if (self.webuiTab != 0 && tab == self.webuiTab &&
+			[policyURL containsString:@"/abort-probe"]) {
+			[self.browser respondNavigationPolicy:requestID decision:RI_NAV_DECISION_CANCEL];
+		} else {
+			BOOL knownTab =
+				tab != 0 && ![self.closedTabs containsObject:@(tab)] &&
+				(tab == self.activeTab || tab == self.webuiTab || self.popups[@(tab)] != nil ||
+				 [self.profileTabs.allValues containsObject:@(tab)]);
+			[self.browser
+				respondNavigationPolicy:requestID
+							   decision:knownTab ? RI_NAV_DECISION_ALLOW : RI_NAV_DECISION_CANCEL];
+		}
 	}
 	if ([type isEqualToString:@"close_requested"])
 		[self closeTab:tab];
@@ -1092,6 +1248,149 @@ static NSDictionary *ResultObject(NSString *json) {
 		self.omnibarMetadataDone && !self.extendedV2Done) {
 		self.v2Validation[@"devtools_hosting"][@"cancelled_capture_fired"] =
 			@(self.cancelledCaptureFired);
+		if (!self.wave1AStarted) {
+			[self startWave1AProbes];
+		}
+	}
+}
+- (void)startWave1AProbes {
+	self.wave1AStarted = YES;
+	uint64_t caps = [self.browser.information[@"capabilities"] unsignedLongLongValue];
+	const uint64_t wave1ACaps =
+		RI_CAP_DOCK_MENU | RI_CAP_WINDOW_HOST | RI_CAP_NAVIGATION_LIFECYCLE | RI_CAP_EDITABLE_STATE;
+	if ((caps & wave1ACaps) == 0 || self.profiles.count == 0) {
+		self.wave1ADone = YES;
+		self.extendedV2Done = YES;
+		[self writeReportIfReady];
+		return;
+	}
+	ri_handle primaryProfile = self.profiles.firstObject.unsignedLongLongValue;
+
+	if ((caps & RI_CAP_DOCK_MENU) != 0) {
+		NSMutableDictionary *dockDict = [NSMutableDictionary dictionary];
+		self.v2Validation[@"dock_menu"] = dockDict;
+		ri_status setStatus = [self.browser setDockMenuProvider:^NSMenu *_Nullable {
+			NSMenu *menu = [[NSMenu alloc] initWithTitle:@"RiArcDock"];
+			[menu addItemWithTitle:@"RiArc Test Dock Item" action:nil keyEquivalent:@""];
+			return menu;
+		}];
+		dockDict[@"set_status"] = @(setStatus);
+		id<NSApplicationDelegate> delegate = NSApp.delegate;
+		NSMenu *dockMenu = [delegate respondsToSelector:@selector(applicationDockMenu:)]
+							   ? [delegate applicationDockMenu:NSApp]
+							   : nil;
+		BOOL hasClientItem = NO;
+		BOOL hasChromeProfileMenu = NO;
+		for (NSMenuItem *item in dockMenu.itemArray) {
+			if ([item.title isEqualToString:@"RiArc Test Dock Item"])
+				hasClientItem = YES;
+			if ([item.title containsString:@"Chromium"] || [item.title containsString:@"Person "])
+				hasChromeProfileMenu = YES;
+		}
+		dockDict[@"has_client_item"] = @(hasClientItem);
+		dockDict[@"has_chrome_profile_menu"] = @(hasChromeProfileMenu);
+		ri_status clearStatus = [self.browser setDockMenuProvider:nil];
+		dockDict[@"clear_status"] = @(clearStatus);
+		NSMenu *clearedMenu = [delegate respondsToSelector:@selector(applicationDockMenu:)]
+								  ? [delegate applicationDockMenu:NSApp]
+								  : nil;
+		dockDict[@"cleared_returns_nil"] = @(clearedMenu == nil);
+	}
+
+	if ((caps & RI_CAP_WINDOW_HOST) != 0) {
+		NSMutableDictionary *winDict = [NSMutableDictionary dictionary];
+		self.v2Validation[@"window_host"] = winDict;
+		ri_handle dummyWin = 0;
+		winDict[@"invalid_profile"] = @([self.browser registerWindowInProfile:0
+																 nativeWindow:self.window
+																	outWindow:&dummyWin]);
+		winDict[@"invalid_active"] = @([self.browser setWindow:0 active:YES]);
+		winDict[@"invalid_sync"] = @([self.browser syncTabs:@[] activeTab:0 forWindow:0]);
+		winDict[@"invalid_unregister"] = @([self.browser unregisterWindow:0]);
+
+		ri_handle regWin = 0;
+		ri_status regStatus = [self.browser registerWindowInProfile:primaryProfile
+													   nativeWindow:self.window
+														  outWindow:&regWin];
+		winDict[@"register_status"] = @(regStatus);
+		self.registeredWindow = regWin;
+		winDict[@"set_active_status"] = @([self.browser setWindow:regWin active:YES]);
+		winDict[@"sync_status"] = @([self.browser syncTabs:@[@(self.testTab)]
+												 activeTab:self.testTab
+												 forWindow:regWin]);
+	}
+
+	if ((caps & RI_CAP_EDITABLE_STATE) != 0) {
+		NSMutableDictionary *editDict = [NSMutableDictionary dictionary];
+		self.v2Validation[@"editable_state"] = editDict;
+		BOOL dummyEditable = NO;
+		editDict[@"invalid_handle"] =
+			@([self.browser isFocusedElementEditableForTab:0 outEditable:&dummyEditable]);
+		editDict[@"invalid_arg"] = @([self.browser isFocusedElementEditableForTab:self.testTab
+																	  outEditable:NULL]);
+		BOOL beforeEditable = YES;
+		ri_status beforeStatus = [self.browser isFocusedElementEditableForTab:self.testTab
+																  outEditable:&beforeEditable];
+		editDict[@"before_status"] = @(beforeStatus);
+		editDict[@"before_editable"] = @(beforeEditable);
+		[self.browser focusTab:self.testTab];
+		[self.browser evaluateTab:self.testTab
+						  request:270
+						   script:@"(() => { const el = document.createElement('input'); "
+								  @"el.id = 'riarc-edit-probe'; document.body.appendChild(el); "
+								  @"el.focus(); return document.activeElement === el; })()"];
+	} else {
+		self.editableProbeDone = YES;
+	}
+
+	if ((caps & RI_CAP_NAVIGATION_LIFECYCLE) != 0) {
+		NSMutableDictionary *life = [NSMutableDictionary dictionary];
+		self.v2Validation[@"wave1a_lifecycle"] = life;
+		life[@"clear_cache_status"] = @([self.browser clearSiteCacheForProfile:primaryProfile
+																		origin:self.testURL]);
+		NSURL *nextURL = [NSURL URLWithString:@"/next"
+								relativeToURL:[NSURL URLWithString:self.testURL]];
+		life[@"delete_history_status"] =
+			@([self.browser deleteHistoryURL:nextURL.absoluteURL.absoluteString
+								  forProfile:primaryProfile]);
+
+		self.webuiStage = 1;
+		self.webuiTab = [self.browser createTabInProfile:primaryProfile URL:@"chrome://settings"];
+		if (self.registeredWindow != 0 && self.webuiTab != 0) {
+			[self.browser syncTabs:@[@(self.testTab), @(self.webuiTab)]
+						 activeTab:self.webuiTab
+						 forWindow:self.registeredWindow];
+		}
+	} else {
+		self.siteDataClearedDone = YES;
+		self.historyClearedDone = YES;
+		self.webuiStage = 8;
+		[self maybeFinishWave1AProbes];
+	}
+}
+- (void)finishWebUIProbe {
+	if (self.webuiTab != 0) {
+		ri_handle tab = self.webuiTab;
+		self.webuiTab = 0;
+		[self closeTab:tab];
+	}
+	if (self.registeredWindow != 0) {
+		ri_handle win = self.registeredWindow;
+		self.registeredWindow = 0;
+		[self.browser syncTabs:@[@(self.testTab)] activeTab:self.testTab forWindow:win];
+		NSMutableDictionary *winDict = self.v2Validation[@"window_host"];
+		if (winDict) {
+			winDict[@"unregister_status"] = @([self.browser unregisterWindow:win]);
+		} else {
+			[self.browser unregisterWindow:win];
+		}
+	}
+	[self maybeFinishWave1AProbes];
+}
+- (void)maybeFinishWave1AProbes {
+	if (self.wave1AStarted && !self.wave1ADone && self.webuiStage == 8 &&
+		self.siteDataClearedDone && self.historyClearedDone && self.editableProbeDone) {
+		self.wave1ADone = YES;
 		self.extendedV2Done = YES;
 		[self writeReportIfReady];
 	}
@@ -1180,6 +1479,17 @@ static NSDictionary *ResultObject(NSString *json) {
 	return YES;
 }
 - (void)cleanup {
+	[self.browser setDockMenuProvider:nil];
+	if (self.webuiTab != 0) {
+		ri_handle tab = self.webuiTab;
+		self.webuiTab = 0;
+		[self closeTab:tab];
+	}
+	if (self.registeredWindow != 0) {
+		ri_handle win = self.registeredWindow;
+		self.registeredWindow = 0;
+		[self.browser unregisterWindow:win];
+	}
 	if (self.omnibarSession != 0) {
 		[self.browser closeOmnibar:self.omnibarSession];
 		self.omnibarSession = 0;

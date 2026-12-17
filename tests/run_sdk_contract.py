@@ -175,8 +175,10 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
         raise ContractFailure("the SDK delivered a browser callback after its tab was closed")
     # Inspect ordering ourselves rather than trusting the client's diagnostic.
     closed_in_order: set[str] = set()
-    sdk_tab_events = {"navigation_started", "navigation_finished", "navigation_state_changed", "title_changed", "favicon_changed",
-                      "theme_color_changed", "script_result", "renderer_terminated", "close_requested"}
+    sdk_tab_events = {"navigation_started", "navigation_finished", "navigation_committed",
+                      "navigation_aborted", "navigation_state_changed", "title_changed",
+                      "favicon_changed", "theme_color_changed", "script_result",
+                      "permission_cancelled", "renderer_terminated", "close_requested"}
     for event, kind in zip(events, kinds):
         tab = str(_field(event, "tab"))
         if kind == "tab_closed" and str(_field(event, "code")) == "0":
@@ -310,6 +312,10 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
     nav_state_dedup_verified = False
     security_info_verified = False
     navigation_stack_verified = False
+    dock_menu_verified = False
+    window_host_verified = False
+    navigation_lifecycle_verified = False
+    editable_state_verified = False
     v2_api = sdk.get("v2_extended_api")
     v2_val = report.get("v2_extended_validation")
     if capabilities & (1 << 20):
@@ -609,6 +615,106 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
                     f"omnibar_metadata.url_snapshot did not report history inline_autocompletion='art': {candidates}"
                 )
         omnibar_metadata_verified = True
+    if capabilities & (1 << 29):
+        if not isinstance(v2_api, dict) or v2_api.get("set_dock_menu_callback") is not True:
+            raise ContractFailure("RI_CAP_DOCK_MENU was advertised without exposing set_dock_menu_callback")
+        dock = v2_val.get("dock_menu") if isinstance(v2_val, dict) else None
+        if (not isinstance(dock, dict)
+                or dock.get("set_status") != 0
+                or dock.get("clear_status") != 0
+                or dock.get("has_client_item") is not True
+                or dock.get("has_chrome_profile_menu") is not False
+                or dock.get("cleared_returns_nil") is not True):
+            raise ContractFailure(f"RI_CAP_DOCK_MENU provider or Chrome menu suppression check failed: {dock}")
+        dock_menu_verified = True
+    if capabilities & (1 << 30):
+        required_win_apis = ("window_register", "window_unregister", "window_set_active", "window_sync_tabs")
+        if not isinstance(v2_api, dict) or any(v2_api.get(name) is not True for name in required_win_apis):
+            raise ContractFailure("RI_CAP_WINDOW_HOST was advertised without exposing window host APIs")
+        win = v2_val.get("window_host") if isinstance(v2_val, dict) else None
+        expected_win = {
+            "invalid_profile": 2,
+            "invalid_active": 2,
+            "invalid_sync": 2,
+            "invalid_unregister": 2,
+            "register_status": 0,
+            "set_active_status": 0,
+            "sync_status": 0,
+            "unregister_status": 0,
+        }
+        if not isinstance(win, dict) or any(win.get(k) != v for k, v in expected_win.items()):
+            raise ContractFailure(f"RI_CAP_WINDOW_HOST lifecycle or validation probe failed: {win}")
+        window_host_verified = True
+    if capabilities & (1 << 31):
+        committed_primary = [
+            e for e, kind in zip(events, kinds)
+            if kind == "navigation_committed" and str(_field(e, "tab")) == primary_tab
+        ]
+        if not any(
+            isinstance(_field(e, "navigation"), dict)
+            and _field(e, "navigation").get("document_epoch", 0) > 0
+            and _field(e, "navigation").get("is_same_document") is False
+            and _field(e, "navigation").get("is_error_page") is False
+            and _field(e, "navigation").get("net_error_code") == 0
+            and "/start" in str(_field(e, "url") or "")
+            for e in committed_primary
+        ):
+            raise ContractFailure("RI_CAP_NAVIGATION_LIFECYCLE did not deliver primary navigation_committed payload")
+        favicon_page_urls = [
+            str(_field(e, "page_url") or "")
+            for e, kind in zip(events, kinds)
+            if kind == "favicon_changed" and str(_field(e, "tab")) == primary_tab
+            and int(_field(e, "favicon_png_size") or 0) > 0
+        ]
+        if not any(expected_url.removesuffix("/start") in page_url for page_url in favicon_page_urls):
+            raise ContractFailure(
+                f"RI_FAVICON_CHANGED did not include committed page_url matching fixture: {favicon_page_urls}"
+            )
+        life = v2_val.get("wave1a_lifecycle") if isinstance(v2_val, dict) else None
+        if (not isinstance(life, dict)
+                or life.get("clear_cache_status") != 0
+                or life.get("site_data_cleared_code") != 0
+                or life.get("site_data_cleared_scope") != 1
+                or life.get("delete_history_status") != 0
+                or life.get("history_cleared_code") != 0
+                or life.get("history_cleared_all") != 0
+                or life.get("settings_committed") is not True
+                or life.get("settings_error_page") is not False
+                or life.get("settings_finished_code") != 0
+                or not str(life.get("settings_url") or "").startswith("chrome://settings")
+                or life.get("extensions_committed") is not True
+                or life.get("extensions_error_page") is not False
+                or life.get("extensions_finished_code") != 0
+                or not str(life.get("extensions_url") or "").startswith("chrome://extensions")
+                or life.get("unexpected_nswindow_count") != 0
+                or life.get("unexpected_nswindow_classes") != []
+                or life.get("same_document_committed") is not True
+                or life.get("same_document_epoch_unchanged") is not True
+                or "/abort-probe" not in str(life.get("aborted_url") or "")
+                or not isinstance(life.get("aborted_net_error"), int)
+                or life.get("aborted_net_error") == 0
+                or life.get("aborted_is_error_page") is not False):
+            raise ContractFailure(f"Wave 1A WebUI/navigation/async-clear probe failed: {life}")
+        if storage_phase == "write":
+            if (life.get("permission_cancelled_matched") is not True
+                    or life.get("permission_cancelled_code") != 7):
+                raise ContractFailure(
+                    f"RI_PERMISSION_CANCELLED did not fire on navigation away from pending prompt: {life}"
+                )
+        navigation_lifecycle_verified = True
+    if capabilities & (1 << 32):
+        if not isinstance(v2_api, dict) or v2_api.get("tab_is_focused_element_editable") is not True:
+            raise ContractFailure("RI_CAP_EDITABLE_STATE was advertised without exposing tab_is_focused_element_editable")
+        edit = v2_val.get("editable_state") if isinstance(v2_val, dict) else None
+        if (not isinstance(edit, dict)
+                or edit.get("invalid_handle") != 2
+                or edit.get("invalid_arg") != 1
+                or edit.get("before_status") != 0
+                or edit.get("before_editable") is not False
+                or edit.get("after_status") != 0
+                or edit.get("after_editable") is not True):
+            raise ContractFailure(f"RI_CAP_EDITABLE_STATE probe failed: {edit}")
+        editable_state_verified = True
     isolation_events = [e for e, kind in zip(events, kinds) if kind == "profile_isolation"]
     if len(isolation_events) != 1 or _field(isolation_events[0], "passed") is not True:
         raise ContractFailure("same-origin Profile storage isolation did not pass exactly once")
@@ -784,6 +890,10 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
             "nav_state_dedup_verified": nav_state_dedup_verified,
             "security_info_verified": security_info_verified,
             "navigation_stack_verified": navigation_stack_verified,
+            "dock_menu_verified": dock_menu_verified,
+            "window_host_verified": window_host_verified,
+            "navigation_lifecycle_verified": navigation_lifecycle_verified,
+            "editable_state_verified": editable_state_verified,
             "navigation_state_verified": True}
 
 
