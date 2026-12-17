@@ -273,10 +273,16 @@ extension BrowserSessionCoordinator {
 		let oldProfileID = space.profileID
 		if oldProfileID != profileID {
 			space.activeItemID = nil
+			for item in state.items(inSpace: spaceID) {
+				state.faviconImagesByItemID.removeValue(forKey: item.id)
+			}
 		}
 		space.profileID = profileID
 		try store.updateSpace(space)
 		try reloadSnapshot()
+		if oldProfileID != profileID, state.isProfileReady(profileID) {
+			hydrateDormantFavicons(for: profileID)
+		}
 		if state.activeSpace?.id == spaceID && oldProfileID != profileID {
 			if state.activePeek != nil {
 				dismissPeek(restoreFocus: false)
@@ -541,6 +547,8 @@ extension BrowserSessionCoordinator {
 				return
 			}
 			state.pendingNavigations[handle] = anchorURL
+			state.faviconImagesByItemID.removeValue(forKey: itemID)
+			requestCachedFavicon(for: itemID, profileID: item.profileID, url: anchorURL)
 			report(anchorURL.withCString { api.pointee.tab_navigate?(handle, $0) ?? RI_FAILED },
 			       operation: "navigate to anchor")
 			if state.activeItem?.id != itemID {
@@ -564,6 +572,8 @@ extension BrowserSessionCoordinator {
 				reportStoreError(error, operation: "clear current URL on reset")
 				return
 			}
+			state.faviconImagesByItemID.removeValue(forKey: itemID)
+			requestCachedFavicon(for: itemID, profileID: item.profileID, url: anchorURL)
 			activateItem(itemID)
 		}
 	}
@@ -576,6 +586,10 @@ extension BrowserSessionCoordinator {
 			try store.replaceAnchorURL(itemID: itemID)
 			if let current = item.currentURL, !current.isEmpty {
 				state.updateItemInMemory(itemID) { $0.anchorURL = current }
+				if state.tabHandles[itemID] == nil {
+					state.faviconImagesByItemID.removeValue(forKey: itemID)
+					requestCachedFavicon(for: itemID, profileID: item.profileID, url: current)
+				}
 			}
 			refresh()
 		} catch {
@@ -660,6 +674,7 @@ extension BrowserSessionCoordinator {
 		}
 		tabMRUHistory.remove(itemID)
 		tabPreviewCache.remove(itemID)
+		state.faviconImagesByItemID.removeValue(forKey: itemID)
 		if tabSwitcherController.isActive {
 			cancelTabSwitcher()
 		}
@@ -688,6 +703,9 @@ extension BrowserSessionCoordinator {
 					$0.savedScrollX = nil
 					$0.savedScrollY = nil
 				}
+			}
+			if let anchorURL = state.item(for: itemID)?.anchorURL, !anchorURL.isEmpty {
+				requestCachedFavicon(for: itemID, profileID: item.profileID, url: anchorURL)
 			}
 			let activeSpaceID = state.activeSpace?.id
 			let referencingSpaces = state.snapshot.spaces.filter { $0.activeItemID == itemID }
@@ -1087,6 +1105,7 @@ extension BrowserSessionCoordinator {
 				tabExemptions.removeValue(forKey: movedID)
 				tabMRUHistory.remove(movedID)
 				tabPreviewCache.remove(movedID)
+				state.faviconImagesByItemID.removeValue(forKey: movedID)
 			}
 			if tabSwitcherController.isActive {
 				cancelTabSwitcher()
@@ -1108,6 +1127,9 @@ extension BrowserSessionCoordinator {
 			targetProfileID: resolvedTargetProfileID
 		)
 		try reloadSnapshot()
+		if isCrossProfile, state.isProfileReady(resolvedTargetProfileID) {
+			hydrateDormantFavicons(for: resolvedTargetProfileID)
+		}
 		if section == .pinned,
 		   let targetSpaceID = spaceID,
 		   state.snapshot.collapsedPinnedSpaceIDs.contains(targetSpaceID) {
@@ -1368,6 +1390,10 @@ extension BrowserSessionCoordinator {
 		do {
 			try store.setItemAnchorURL(itemID: itemID, anchorURL: resolvedURL)
 			state.updateItemInMemory(itemID) { $0.anchorURL = resolvedURL }
+			if state.tabHandles[itemID] == nil || state.item(for: itemID)?.currentURL == nil {
+				state.faviconImagesByItemID.removeValue(forKey: itemID)
+				requestCachedFavicon(for: itemID, profileID: item.profileID, url: resolvedURL)
+			}
 			refresh()
 		} catch {
 			reportStoreError(error, operation: "set item anchor URL")
@@ -1545,6 +1571,7 @@ extension BrowserSessionCoordinator {
 		}
 		tabMRUHistory.remove(itemID)
 		tabPreviewCache.remove(itemID)
+		state.faviconImagesByItemID.removeValue(forKey: itemID)
 		if tabSwitcherController.isActive {
 			cancelTabSwitcher()
 		}
@@ -1553,6 +1580,9 @@ extension BrowserSessionCoordinator {
 		do {
 			try store.moveFavoriteToProfile(itemID: itemID, targetProfileID: targetProfileID)
 			try reloadSnapshot()
+			if state.isProfileReady(targetProfileID) {
+				hydrateDormantFavicons(for: targetProfileID)
+			}
 			if (wasActiveInCurrentSpace || wasAttached), let currentSpace = state.activeSpace {
 				let nextLive = state.displayedTabItems(for: currentSpace).first {
 					$0.id != itemID && state.tabHandles[$0.id] != nil
@@ -4924,6 +4954,14 @@ extension BrowserSessionCoordinator {
 
 	func sidebarCachedFavicon(forURL url: String) -> NSImage? {
 		cachedFavicon(forURL: url)
+	}
+
+	func sidebarRequestFavicon(forURL url: String, completion: @escaping (NSImage?) -> Void) {
+		guard let favStore = state.activeFaviconStore else {
+			completion(nil)
+			return
+		}
+		favStore.requestImage(forPageURL: url, allowOriginFallback: true, completion: completion)
 	}
 
 	func sidebarOpenInlineURLBar() {

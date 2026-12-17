@@ -77,6 +77,14 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
+	static func commandBarFaviconKey(for url: String, itemProfileID: UUID, activeProfileID: UUID?) -> String? {
+		guard let canonical = FaviconStore.canonicalURL(url) else { return nil }
+		if let activeProfileID, itemProfileID != activeProfileID {
+			return "profile:\(itemProfileID.uuidString):\(canonical)"
+		}
+		return canonical
+	}
+
 	private func isInitialActiveURLQuery(_ trimmed: String) -> Bool {
 		guard !trimmed.isEmpty,
 		      let activeURL = state.activeItem?.effectiveURL,
@@ -805,7 +813,11 @@ extension BrowserSessionCoordinator {
 			}
 			let title = item.displayTitle
 			let host = URL(string: url)?.host.flatMap { $0.isEmpty ? nil : $0 } ?? ""
-			let favKey = FaviconStore.canonicalURL(url) ?? "tab:\(item.id.uuidString)"
+			let favKey = Self.commandBarFaviconKey(
+				for: url,
+				itemProfileID: item.profileID,
+				activeProfileID: state.activeProfile?.id
+			) ?? "tab:\(item.id.uuidString)"
 			entries.append(.switchToTab(itemID: item.id, title: title, url: url))
 			keys.append("switch\n" + item.id.uuidString)
 			suggestions.append(
@@ -895,7 +907,11 @@ extension BrowserSessionCoordinator {
 			}
 			let title = item.displayTitle
 			let host = URL(string: url)?.host.flatMap { $0.isEmpty ? nil : $0 } ?? ""
-			let favKey = FaviconStore.canonicalURL(url) ?? "tab:\(item.id.uuidString)"
+			let favKey = Self.commandBarFaviconKey(
+				for: url,
+				itemProfileID: item.profileID,
+				activeProfileID: state.activeProfile?.id
+			) ?? "tab:\(item.id.uuidString)"
 			entries.append(.switchToTab(itemID: item.id, title: title, url: url))
 			keys.append("switch\n" + item.id.uuidString)
 			suggestions.append(
@@ -1085,7 +1101,11 @@ extension BrowserSessionCoordinator {
 			}
 			let title = item.displayTitle
 			let host = URL(string: url)?.host.flatMap { $0.isEmpty ? nil : $0 } ?? ""
-			let favKey = FaviconStore.canonicalURL(url) ?? "tab:\(item.id.uuidString)"
+			let favKey = Self.commandBarFaviconKey(
+				for: url,
+				itemProfileID: item.profileID,
+				activeProfileID: state.activeProfile?.id
+			) ?? "tab:\(item.id.uuidString)"
 			entries.append(.switchToTab(itemID: item.id, title: title, url: url))
 			keys.append("switch\n" + item.id.uuidString)
 			suggestions.append(
@@ -1197,50 +1217,90 @@ extension BrowserSessionCoordinator {
 	}
 
 	private func resolveFavicons(for suggestions: [CommandBarSuggestion]) {
+		let expectedQueryID = queryID
+		let expectedProfileID = state.activeProfile?.id
+		let expectedSurface = activeOmnibarSurface
+		let expectedPresentationID = activeOmnibarModel.presentationID
+		let trimmedQuery = lastCommandBarQueryText.trimmingCharacters(in: .whitespacesAndNewlines)
+		let initialActiveURLQuery = isInitialActiveURLQuery(trimmedQuery)
+		let normalizedActiveURL = state.activeItem?.effectiveURL.flatMap { FaviconStore.canonicalURL($0) }
+
 		var splitMemberByFavKey: [String: SidebarItemRecord] = [:]
 		for member in state.activeSplitMembers {
 			let key = member.effectiveURL.flatMap { FaviconStore.canonicalURL($0) } ?? "tab:\(member.id.uuidString)"
 			splitMemberByFavKey[key] = member
 		}
 
-		func resolveKey(_ key: String, itemID: UUID?) {
-			var preferredStore = state.activeFaviconStore
+		func deliverFavicon(_ image: NSImage, for key: String) {
+			switch expectedSurface {
+			case .commandBar:
+				if !layout.commandBar.isHidden {
+					layout.commandBar.setFavicon(image, for: key)
+				}
+			case .inlineURLBar:
+				if !layout.inlineURLBar.isHidden {
+					layout.inlineURLBar.setFavicon(image, for: key)
+				}
+			}
+		}
+
+		func resolveKey(_ key: String, lookupURL: String?, itemID: UUID?) {
+			let preferredStore: FaviconStore?
 			if let itemID {
 				if let inMemory = state.faviconImagesByItemID[itemID] {
-					setActiveOmnibarFavicon(inMemory, for: key)
+					deliverFavicon(inMemory, for: key)
 					return
 				}
-				if let item = state.item(for: itemID),
-				   let itemStore = state.faviconStores[item.profileID] {
-					preferredStore = itemStore
+				if let item = state.item(for: itemID) {
+					preferredStore = state.faviconStores[item.profileID]
+				} else {
+					preferredStore = nil
 				}
+			} else {
+				preferredStore = state.activeFaviconStore
 			}
-			guard let favicons = preferredStore else { return }
-			if let image = favicons.image(forPageURL: key, allowOriginFallback: true) {
-				setActiveOmnibarFavicon(image, for: key)
+			guard let favicons = preferredStore,
+			      let targetURL = lookupURL,
+			      !targetURL.isEmpty else { return }
+			if let image = favicons.image(forPageURL: targetURL, allowOriginFallback: true) {
+				deliverFavicon(image, for: key)
 				return
 			}
-			favicons.requestImage(forPageURL: key, allowOriginFallback: true) { [weak self] image in
-				guard let self, let image else { return }
-				self.setActiveOmnibarFavicon(image, for: key)
+			favicons.requestImage(forPageURL: targetURL, allowOriginFallback: true) { [weak self] image in
+				guard let self, let image,
+				      self.isAnyOmnibarOpen,
+				      self.activeOmnibarSurface == expectedSurface,
+				      self.activeOmnibarModel.presentationID == expectedPresentationID,
+				      self.queryID == expectedQueryID,
+				      self.state.activeProfile?.id == expectedProfileID else { return }
+				deliverFavicon(image, for: key)
 			}
 		}
 
 		for (index, suggestion) in suggestions.enumerated() {
 			var entryItemID: UUID?
+			var lookupURL = suggestion.faviconKey
 			if commandBarEntries.indices.contains(index),
-			   case .switchToTab(let itemID, _, _) = commandBarEntries[index] {
+			   case .switchToTab(let itemID, _, let itemURL) = commandBarEntries[index] {
 				entryItemID = itemID
-			} else if index == 0, let activeItem = state.activeItem {
+				lookupURL = FaviconStore.canonicalURL(itemURL)
+			} else if index == 0,
+			          initialActiveURLQuery,
+			          let activeItem = state.activeItem,
+			          let normalizedActiveURL,
+			          suggestion.faviconKey == normalizedActiveURL {
 				entryItemID = activeItem.id
+				lookupURL = normalizedActiveURL
 			}
 			if let key = suggestion.faviconKey {
-				resolveKey(key, itemID: entryItemID)
+				resolveKey(key, lookupURL: lookupURL, itemID: entryItemID)
 			}
 			if let splitPanes = suggestion.splitPanes {
 				for pane in splitPanes {
 					guard let paneKey = pane.faviconKey else { continue }
-					resolveKey(paneKey, itemID: splitMemberByFavKey[paneKey]?.id)
+					let member = splitMemberByFavKey[paneKey]
+					let paneLookupURL = member?.effectiveURL.flatMap { FaviconStore.canonicalURL($0) } ?? paneKey
+					resolveKey(paneKey, lookupURL: paneLookupURL, itemID: member?.id)
 				}
 			}
 		}

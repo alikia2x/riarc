@@ -898,6 +898,19 @@ extension BrowserSessionCoordinator {
 				tabPreviewCache.remove(itemID)
 			}
 		}
+		state.faviconStores[profileID]?.clearOrigin(normalizedOrigin)
+		for item in state.snapshot.items where item.profileID == profileID {
+			let matchesEffective = item.effectiveURL.flatMap { URLCleaner.normalizedOrigin(for: $0) } == normalizedOrigin
+			let matchesAnchor = item.anchorURL.flatMap { URLCleaner.normalizedOrigin(for: $0) } == normalizedOrigin
+			let matchesCurrent = item.currentURL.flatMap { URLCleaner.normalizedOrigin(for: $0) } == normalizedOrigin
+			if matchesEffective || matchesAnchor || matchesCurrent {
+				state.faviconImagesByItemID.removeValue(forKey: item.id)
+			}
+		}
+		historyViewModel.invalidateFavicons(forOrigin: normalizedOrigin, profileID: profileID)
+		if profileID == state.activeProfile?.id {
+			layout.sidebar.model.invalidateAsyncFavicons(forOrigin: normalizedOrigin)
+		}
 		invalidateActiveSitePermissionsCache()
 		_ = activeSitePermissionsForCurrentTab()
 		historySyncGeneration &+= 1
@@ -1085,6 +1098,14 @@ extension BrowserSessionCoordinator {
 			historySyncGeneration &+= 1
 		} catch {
 			reportStoreError(error, operation: "clear history")
+		}
+		state.faviconStores[profileID]?.clearAllCachedAssociations()
+		for item in state.snapshot.items where item.profileID == profileID && state.tabHandles[item.id] == nil {
+			state.faviconImagesByItemID.removeValue(forKey: item.id)
+		}
+		historyViewModel.invalidateAllFavicons(profileID: profileID)
+		if profileID == state.activeProfile?.id {
+			layout.sidebar.model.invalidateAllAsyncFavicons()
 		}
 		historyViewModel.handleHistoryCleared(profileID: profileID)
 		refresh()
@@ -1327,7 +1348,15 @@ extension BrowserSessionCoordinator: SidebarHistoryDataSource {
 	}
 
 	func cachedFavicon(for url: String, profileID: UUID) -> NSImage? {
-		state.faviconStores[profileID]?.image(forPageURL: url)
+		state.faviconStores[profileID]?.image(forPageURL: url, allowOriginFallback: true)
+	}
+
+	func requestFavicon(for url: String, profileID: UUID, completion: @escaping (NSImage?) -> Void) {
+		guard let favStore = state.faviconStores[profileID] else {
+			completion(nil)
+			return
+		}
+		favStore.requestImage(forPageURL: url, allowOriginFallback: true, completion: completion)
 	}
 }
 

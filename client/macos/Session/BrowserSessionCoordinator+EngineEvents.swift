@@ -769,7 +769,9 @@ extension BrowserSessionCoordinator {
 		favicons.requestImage(forPageURL: key, allowOriginFallback: true) { [weak self] image in
 			guard let self, let image,
 			      self.state.liveTabStates[itemID]?.faviconRevision == revision,
-			      let currentURL = self.state.item(for: itemID)?.effectiveURL,
+			      let current = self.state.item(for: itemID),
+			      current.profileID == profileID,
+			      let currentURL = current.effectiveURL,
 			      FaviconStore.canonicalURL(currentURL) == key else { return }
 			guard self.state.faviconImagesByItemID[itemID] !== image else { return }
 			self.state.faviconImagesByItemID[itemID] = image
@@ -803,6 +805,7 @@ extension BrowserSessionCoordinator {
 			favStore.requestImage(forPageURL: key, allowOriginFallback: true) { [weak self] image in
 				guard let self, let image else { return }
 				guard let current = self.state.item(for: itemID),
+				      current.profileID == profileID,
 				      let currentURL = current.effectiveURL,
 				      FaviconStore.canonicalURL(currentURL) == key else { return }
 				guard self.state.faviconImagesByItemID[itemID] !== image else { return }

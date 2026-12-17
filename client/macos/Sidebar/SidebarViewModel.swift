@@ -78,6 +78,7 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarGoToNavigationIndex(_ index: Int)
 	func sidebarEmptyCacheAndHardReload()
 	func sidebarCachedFavicon(forURL url: String) -> NSImage?
+	func sidebarRequestFavicon(forURL url: String, completion: @escaping (NSImage?) -> Void)
 	func sidebarOpenInlineURLBar()
 	func sidebarRemovePinnedItem(_ itemID: UUID)
 	func sidebarRemoveFavoriteItem(_ itemID: UUID)
@@ -182,6 +183,9 @@ extension SidebarActionDelegate {
 	func sidebarGoToNavigationIndex(_ index: Int) {}
 	func sidebarEmptyCacheAndHardReload() {}
 	func sidebarCachedFavicon(forURL url: String) -> NSImage? { nil }
+	func sidebarRequestFavicon(forURL url: String, completion: @escaping (NSImage?) -> Void) {
+		completion(sidebarCachedFavicon(forURL: url))
+	}
 	func sidebarOpenInlineURLBar() {}
 	func sidebarRemovePinnedItem(_ itemID: UUID) {}
 	func sidebarRemoveFavoriteItem(_ itemID: UUID) {}
@@ -1093,6 +1097,9 @@ final class SidebarViewModel: ObservableObject {
 		}
 
 		objectWillChange.send()
+		if previousProfileID != nextProfileID {
+			invalidateAllAsyncFavicons()
+		}
 		snapshotUpdateCount &+= 1
 		self.snapshot = snapshot
 		rebuildTreeCaches(for: snapshot)
@@ -1613,8 +1620,58 @@ final class SidebarViewModel: ObservableObject {
 		delegate?.sidebarEmptyCacheAndHardReload()
 	}
 
+	@Published private(set) var asyncFaviconsByCanonicalURL: [String: NSImage] = [:]
+	private var requestedAsyncFaviconKeys: Set<String> = []
+	private var asyncFaviconGeneration: UInt64 = 0
+
 	func cachedFavicon(forURL url: String) -> NSImage? {
-		delegate?.sidebarCachedFavicon(forURL: url)
+		if let key = FaviconStore.canonicalURL(url), let loaded = asyncFaviconsByCanonicalURL[key] {
+			return loaded
+		}
+		return delegate?.sidebarCachedFavicon(forURL: url)
+	}
+
+	func requestFaviconIfNeeded(forURL url: String) {
+		guard let key = FaviconStore.canonicalURL(url) else { return }
+		if asyncFaviconsByCanonicalURL[key] != nil || requestedAsyncFaviconKeys.contains(key) {
+			return
+		}
+		if let cached = delegate?.sidebarCachedFavicon(forURL: url) {
+			asyncFaviconsByCanonicalURL[key] = cached
+			return
+		}
+		requestedAsyncFaviconKeys.insert(key)
+		let expectedProfileID = snapshot.activeProfile?.id ?? snapshot.activeSpace?.profileID
+		let expectedGeneration = asyncFaviconGeneration
+		delegate?.sidebarRequestFavicon(forURL: url) { [weak self] image in
+			guard let self,
+			      let image,
+			      self.asyncFaviconGeneration == expectedGeneration,
+			      (self.snapshot.activeProfile?.id ?? self.snapshot.activeSpace?.profileID) == expectedProfileID else {
+				return
+			}
+			guard self.asyncFaviconsByCanonicalURL[key] !== image else { return }
+			self.asyncFaviconsByCanonicalURL[key] = image
+		}
+	}
+
+	func invalidateAsyncFavicons(forOrigin origin: String) {
+		guard let normalizedOrigin = FaviconStore.originKey(for: origin) else { return }
+		asyncFaviconGeneration &+= 1
+		asyncFaviconsByCanonicalURL = asyncFaviconsByCanonicalURL.filter {
+			FaviconStore.originKey(for: $0.key) != normalizedOrigin
+		}
+		requestedAsyncFaviconKeys = requestedAsyncFaviconKeys.filter {
+			FaviconStore.originKey(for: $0) != normalizedOrigin
+		}
+	}
+
+	func invalidateAllAsyncFavicons() {
+		asyncFaviconGeneration &+= 1
+		if !asyncFaviconsByCanonicalURL.isEmpty {
+			asyncFaviconsByCanonicalURL.removeAll()
+		}
+		requestedAsyncFaviconKeys.removeAll()
 	}
 
 	func openInlineURLBar() {

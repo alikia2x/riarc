@@ -236,6 +236,7 @@ final class CommandBarViewModel: ObservableObject {
 	private var isKeyboardNavigating = false
 	private var keyboardAnchorMouseLocation = NSPoint.zero
 	private var isInitialEditLocationText = false
+	private var suggestionsStaleForCurrentText = false
 	private(set) var suppressInlineAutocomplete = false
 	private(set) var didRejectInlineCompletion = false
 
@@ -248,7 +249,9 @@ final class CommandBarViewModel: ObservableObject {
 		if trimmed.isEmpty && newTab && !snapshot.explicitSelection {
 			return .symbol("magnifyingglass")
 		}
-		if snapshot.suggestions.indices.contains(snapshot.selected) {
+		if !snapshot.pending,
+		   !suggestionsStaleForCurrentText,
+		   snapshot.suggestions.indices.contains(snapshot.selected) {
 			let selectedSuggestion = snapshot.suggestions[snapshot.selected]
 			switch selectedSuggestion.kind {
 			case .search:
@@ -314,7 +317,7 @@ final class CommandBarViewModel: ObservableObject {
 				return .symbol("macwindow")
 			}
 		}
-		if !newTab, let favicon {
+		if !newTab, isInitialEditLocationText, let favicon {
 			return .favicon(favicon)
 		}
 		return .symbol((newTab || trimmed.isEmpty) ? "magnifyingglass" : "globe")
@@ -366,6 +369,7 @@ final class CommandBarViewModel: ObservableObject {
 			inlineCompletionSuffix = ""
 		}
 		isInitialEditLocationText = (!newTab && !text.isEmpty)
+		suggestionsStaleForCurrentText = false
 		suppressInlineAutocomplete = false
 		didRejectInlineCompletion = false
 		if !faviconImages.isEmpty {
@@ -394,6 +398,9 @@ final class CommandBarViewModel: ObservableObject {
 			|| (value.count < previousText.count
 				&& previousText.range(of: value, options: [.caseInsensitive, .anchored]) != nil)
 		isInitialEditLocationText = false
+		if self.favicon != nil {
+			self.favicon = nil
+		}
 		suppressInlineAutocomplete = inferredDeletion || value.isEmpty
 		didRejectInlineCompletion = deletedInlineSuffixOnly || (inferredDeletion && !value.isEmpty)
 
@@ -415,6 +422,7 @@ final class CommandBarViewModel: ObservableObject {
 			snapshot.explicitSelection = false
 		}
 		if !deletedInlineSuffixOnly {
+			suggestionsStaleForCurrentText = true
 			onChange?(value)
 		}
 	}
@@ -425,10 +433,14 @@ final class CommandBarViewModel: ObservableObject {
 		let committed = text + inlineCompletionSuffix
 		inlineCompletionSuffix = ""
 		isInitialEditLocationText = false
+		if self.favicon != nil {
+			self.favicon = nil
+		}
 		suppressInlineAutocomplete = true
 		didRejectInlineCompletion = false
 		reportedText = committed
 		text = committed
+		suggestionsStaleForCurrentText = true
 		onChange?(committed)
 		return true
 	}
@@ -459,6 +471,7 @@ final class CommandBarViewModel: ObservableObject {
 			next.explicitSelection = false
 		}
 		next.pending = false
+		suggestionsStaleForCurrentText = false
 		next.revision += 1
 		next.scrollToken &+= 1
 		isKeyboardNavigating = true
@@ -509,6 +522,10 @@ final class CommandBarViewModel: ObservableObject {
 		text = ""
 		inlineCompletionSuffix = ""
 		isInitialEditLocationText = false
+		suggestionsStaleForCurrentText = false
+		if self.favicon != nil {
+			self.favicon = nil
+		}
 		suppressInlineAutocomplete = false
 		didRejectInlineCompletion = false
 		favicon = nil

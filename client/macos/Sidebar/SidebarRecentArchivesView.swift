@@ -214,8 +214,8 @@ struct SidebarRecentArchivesView: View {
 	}
 
 	private func cachedFavicon(for url: String) -> NSImage? {
-		historyProvider?.sidebarHistoryViewModel.cachedFavicon(for: url)
-			?? model.cachedFavicon(forURL: url)
+		model.cachedFavicon(forURL: url)
+			?? historyProvider?.sidebarHistoryViewModel.cachedFavicon(for: url)
 	}
 
 	var body: some View {
@@ -270,6 +270,9 @@ struct SidebarRecentArchivesView: View {
 										model.deleteArchive(record.id)
 									}
 								)
+								.onAppear {
+									model.requestFaviconIfNeeded(forURL: record.url)
+								}
 							}
 						}
 					}

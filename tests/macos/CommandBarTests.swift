@@ -13,6 +13,7 @@ enum CommandBarTests {
 		testPerPaneCenteringSplitRowZeroInlineAutocompleteAndDynamicLeadingIcon()
 		testOmnibarMetadataInlineAutocompletionAndCategoryIcons()
 		testSpaceSelectionHighlightContrastAndInlineURLBarMetrics()
+		testCommandBarAndProfileFaviconIsolationLifecycleAndAsyncHistoryArchives()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -1316,6 +1317,334 @@ enum CommandBarTests {
 		             "inline URL bar panel height must match input row + suggestion rows + list padding")
 		inlineBar.dismiss()
 	}
+
+	static func testCommandBarAndProfileFaviconIsolationLifecycleAndAsyncHistoryArchives() {
+		CommandBarMockSDK.reset()
+		let chatgptPNG = makeTestPNG(color: .systemGreen)
+		let wavwonderPNG = makeTestPNG(color: .systemOrange)
+		let workPNG = makeTestPNG(color: .systemPurple)
+		let historyPNG = makeTestPNG(color: .systemRed)
+		let archivePNG = makeTestPNG(color: .systemTeal)
+
+		var api = CommandBarMockSDK.makeAPI()
+		let store = try! WorkspaceStore.inMemory()
+
+		let defaultProfile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let workProfile = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 1)
+		let defaultSpace = SpaceRecord(profileID: defaultProfile.id, name: "Personal", sortOrder: 0)
+		let workSpace = SpaceRecord(profileID: workProfile.id, name: "Work", sortOrder: 1)
+
+		let chatgptTab = SidebarItemRecord(
+			profileID: defaultProfile.id,
+			spaceID: defaultSpace.id,
+			section: .today,
+			kind: .tab,
+			title: "ChatGPT",
+			currentURL: "https://chatgpt.com/",
+			sortOrder: 0
+		)
+		let pinnedTab = SidebarItemRecord(
+			profileID: defaultProfile.id,
+			spaceID: defaultSpace.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Docs",
+			anchorURL: "https://docs.example/home",
+			currentURL: "https://other.example/away",
+			sortOrder: 0
+		)
+		let favTab = SidebarItemRecord(
+			profileID: defaultProfile.id,
+			spaceID: nil,
+			section: .favorite,
+			kind: .tab,
+			title: "Mail",
+			anchorURL: "https://mail.example/",
+			currentURL: nil,
+			sortOrder: 0
+		)
+		let workSharedTab = SidebarItemRecord(
+			profileID: workProfile.id,
+			spaceID: workSpace.id,
+			section: .today,
+			kind: .tab,
+			title: "Shared Work Portal",
+			currentURL: "https://shared.example/app",
+			sortOrder: 0
+		)
+		var seededDefaultSpace = defaultSpace
+		seededDefaultSpace.activeItemID = chatgptTab.id
+		try! store.applyImport(
+			profiles: [defaultProfile, workProfile],
+			spaces: [seededDefaultSpace, workSpace],
+			items: [chatgptTab, pinnedTab, favTab, workSharedTab],
+			setActiveSpaceID: seededDefaultSpace.id
+		)
+
+		withUnsafePointer(to: &api) { ptr in
+			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { coordinator.stop() }
+
+			let defaultProfileHandle = coordinator.profileHandle(for: defaultProfile.id)!
+			CommandBarMockSDK.emitProfileReady(profile: defaultProfileHandle)
+			coordinator.openProfileIfNeeded(workProfile.id)
+			let workProfileHandle = coordinator.profileHandle(for: workProfile.id)!
+			CommandBarMockSDK.emitProfileReady(profile: workProfileHandle)
+
+			// Seed ChatGPT's live favicon on the active tab.
+			coordinator.activateItem(chatgptTab.id)
+			let chatgptHandle = coordinator.liveHandle(for: chatgptTab.id)!
+			CommandBarMockSDK.emitFavicon(
+				chatgptPNG,
+				profile: defaultProfileHandle,
+				tab: chatgptHandle,
+				iconURL: "https://chatgpt.com/favicon.ico"
+			)
+			let chatgptIcon = coordinator.faviconImage(for: chatgptTab.id)
+			precondition(chatgptIcon != nil, "ChatGPT active tab must have a decoded favicon")
+
+			// 1. Cmd+L initially shows ChatGPT favicon, but typing "wavwonder.com" MUST clear leading active favicon
+			//    and row 0 non-switch candidate MUST NEVER inherit ChatGPT's favicon.
+			coordinator.perform(.editLocation)
+			let cmdModel = coordinator.layout.commandBar.model
+			if case .favicon(let initialImg) = cmdModel.resolvedLeadingIcon {
+				precondition(initialImg === chatgptIcon, "initial edit-location leading icon must show active tab favicon")
+			} else {
+				preconditionFailure("expected initial edit-location leading icon to be ChatGPT's favicon")
+			}
+
+			cmdModel.textChanged("wavwonder.com")
+			precondition(cmdModel.favicon == nil, "typing a new query must clear the active tab's carried favicon")
+			if case .favicon = cmdModel.resolvedLeadingIcon {
+				preconditionFailure("leading icon must not keep active tab's favicon after user types a new query")
+			}
+
+			let wavQuery = CommandBarMockSDK.omnibarQueries.last!
+			CommandBarMockSDK.emitOmnibarSnapshot(
+				session: wavQuery.session,
+				requestID: wavQuery.requestID,
+				generation: 1,
+				candidates: [
+					(id: 1, url: "https://wavwonder.com/", contents: "wavwonder.com", description: "WavWonder", fillIntoEdit: "https://wavwonder.com/", isDefault: true, isSearch: false)
+				],
+				done: true
+			)
+			let wavKey = FaviconStore.canonicalURL("https://wavwonder.com/")!
+			precondition(
+				cmdModel.favicon(for: wavKey) == nil,
+				"row 0 non-switch candidate wavwonder.com must never borrow active ChatGPT tab's favicon"
+			)
+			if case .favicon = cmdModel.resolvedLeadingIcon {
+				preconditionFailure("leading icon for uncached wavwonder.com must fall back to globe, not ChatGPT's icon")
+			}
+
+			// 2. Async favicon lookup validation: stale query result is ignored; current query result is accepted.
+			let wavFavQuery = CommandBarMockSDK.faviconQueries.last(where: { $0.pageURL == wavKey })
+			precondition(wavFavQuery != nil, "Command Bar must issue async Chromium favicon lookup for wavwonder.com")
+
+			// Advance query before stale wavwonder callback arrives.
+			cmdModel.textChanged("shared.example")
+			let sharedQuery = CommandBarMockSDK.omnibarQueries.last!
+			CommandBarMockSDK.emitOmnibarSnapshot(
+				session: sharedQuery.session,
+				requestID: sharedQuery.requestID,
+				generation: 1,
+				candidates: [
+					(id: 2, url: "https://shared.example/app", contents: "shared.example/app", description: "Shared Default", fillIntoEdit: "https://shared.example/app", isDefault: true, isSearch: false)
+				],
+				done: true
+			)
+			if let stale = wavFavQuery {
+				CommandBarMockSDK.emitFaviconQueryResult(
+					session: stale.session,
+					requestID: stale.requestID,
+					png: wavwonderPNG,
+					iconURL: "https://wavwonder.com/favicon.ico"
+				)
+			}
+			precondition(
+				cmdModel.favicon(for: wavKey) == nil,
+				"stale async favicon callback from an earlier query must be ignored"
+			)
+
+			// Verify cross-profile switchToTab candidate uses profile-scoped faviconKey and queries Work profile store only.
+			let expectedWorkKey = BrowserSessionCoordinator.commandBarFaviconKey(
+				for: "https://shared.example/app",
+				itemProfileID: workProfile.id,
+				activeProfileID: defaultProfile.id
+			)!
+			precondition(
+				expectedWorkKey.hasPrefix("profile:\(workProfile.id.uuidString):"),
+				"cross-profile switchToTab candidate must scope its faviconKey by profileID"
+			)
+			let workSession = CommandBarMockSDK.faviconSessionByProfile[workProfileHandle]!
+			let defaultSession = CommandBarMockSDK.faviconSessionByProfile[defaultProfileHandle]!
+			if let workFavReq = CommandBarMockSDK.faviconQueries.last(where: { $0.session == workSession && $0.pageURL == "https://shared.example/app" }) {
+				CommandBarMockSDK.emitFaviconQueryResult(
+					session: workFavReq.session,
+					requestID: workFavReq.requestID,
+					png: workPNG,
+					iconURL: "https://shared.example/work.ico"
+				)
+			}
+			precondition(
+				cmdModel.favicon(for: expectedWorkKey) != nil,
+				"Work profile async favicon must populate the cross-profile switchToTab row"
+			)
+			precondition(
+				cmdModel.favicon(for: "https://shared.example/app") == nil,
+				"Work profile favicon must never bleed into Default profile's candidate for the same URL"
+			)
+			coordinator.commandBarDismiss()
+
+			// 3. Stale per-item favicon cleanup on unload, reset, re-anchor, cross-profile move, clearSiteData, clearHistory, stop.
+			coordinator.state.faviconStores[defaultProfile.id]?.ingest(
+				wavwonderPNG,
+				pageURL: "https://docs.example/home",
+				iconURL: "https://docs.example/favicon.ico"
+			)
+			coordinator.state.faviconStores[defaultProfile.id]?.ingest(
+				chatgptPNG,
+				pageURL: "https://other.example/away",
+				iconURL: "https://other.example/favicon.ico"
+			)
+			coordinator.state.faviconStores[defaultProfile.id]?.ingest(
+				archivePNG,
+				pageURL: "https://mail.example/",
+				iconURL: "https://mail.example/favicon.ico"
+			)
+			let docsAnchorIcon = coordinator.state.faviconStores[defaultProfile.id]!.image(forPageURL: "https://docs.example/home")!
+			let awayIcon = coordinator.state.faviconStores[defaultProfile.id]!.image(forPageURL: "https://other.example/away")!
+			let mailIcon = coordinator.state.faviconStores[defaultProfile.id]!.image(forPageURL: "https://mail.example/")!
+
+			// Unload pinned tab navigated away -> clears awayIcon and re-hydrates docsAnchorIcon.
+			coordinator.state.faviconImagesByItemID[pinnedTab.id] = awayIcon
+			_ = coordinator.unloadPinnedOrFavoriteItem(pinnedTab.id)
+			precondition(
+				coordinator.faviconImage(for: pinnedTab.id) === docsAnchorIcon,
+				"unloading a pinned tab must clear its navigated-away icon and re-hydrate its anchor icon"
+			)
+
+			// Re-anchor dormant pinned tab to uncached URL -> clears old docsAnchorIcon.
+			coordinator.setItemAnchorURL(pinnedTab.id, anchorURL: "https://brandnew.example/")
+			precondition(
+				coordinator.faviconImage(for: pinnedTab.id) == nil,
+				"re-anchoring a dormant pinned tab to a new URL must clear its stale anchor favicon"
+			)
+
+			// Reset to anchor clears stale navigated-away icon.
+			coordinator.state.faviconImagesByItemID[pinnedTab.id] = awayIcon
+			coordinator.state.updateItemInMemory(pinnedTab.id) { $0.currentURL = "https://other.example/away" }
+			coordinator.resetItemToAnchor(pinnedTab.id)
+			precondition(
+				coordinator.faviconImage(for: pinnedTab.id) !== awayIcon,
+				"resetItemToAnchor must clear the stale navigated-away favicon"
+			)
+
+			// Cross-profile favorite move clears old profile's per-item icon immediately.
+			coordinator.state.faviconImagesByItemID[favTab.id] = mailIcon
+			coordinator.moveFavorite(favTab.id, toProfile: workProfile.id)
+			precondition(
+				coordinator.faviconImage(for: favTab.id) == nil,
+				"moving a favorite cross-profile must clear the previous profile's per-item favicon"
+			)
+
+			// Cross-profile item move clears old profile's per-item icon immediately.
+			coordinator.state.faviconImagesByItemID[pinnedTab.id] = docsAnchorIcon
+			try! coordinator.moveItem(
+				pinnedTab.id,
+				toSection: .pinned,
+				spaceID: workSpace.id,
+				parentFolderID: nil,
+				index: nil
+			)
+			precondition(
+				coordinator.faviconImage(for: pinnedTab.id) == nil,
+				"moving a tab cross-profile must clear the previous profile's per-item favicon"
+			)
+
+			// clearSiteData(origin:) clears origin from FaviconStore and matching per-item icons while preserving other origins.
+			coordinator.state.faviconStores[defaultProfile.id]?.ingest(
+				wavwonderPNG,
+				pageURL: "https://keep.example/page",
+				iconURL: "https://keep.example/favicon.ico"
+			)
+			coordinator.clearSiteData(origin: "https://chatgpt.com/some/path")
+			precondition(
+				coordinator.state.faviconStores[defaultProfile.id]?.image(forPageURL: "https://chatgpt.com/", allowOriginFallback: true) == nil,
+				"clearSiteData must evict matching origin from FaviconStore"
+			)
+			precondition(
+				coordinator.faviconImage(for: chatgptTab.id) == nil,
+				"clearSiteData must clear per-item favicon for tabs on the cleared origin"
+			)
+			precondition(
+				coordinator.state.faviconStores[defaultProfile.id]?.image(forPageURL: "https://keep.example/page") != nil,
+				"clearSiteData must not evict unrelated origins"
+			)
+
+			// 4. Async Chromium favicon lookup for History and Archives views.
+			let historyModel = coordinator.historyViewModel
+			historyModel.syncContext(profileID: defaultProfile.id, fallbackEntries: [], liveSupported: false)
+			let histURL = "https://history-async.example/article"
+			precondition(historyModel.cachedFavicon(for: histURL) == nil)
+			historyModel.requestFaviconIfNeeded(for: histURL)
+			let histReqCountBefore = CommandBarMockSDK.faviconQueries.filter { $0.session == defaultSession && $0.pageURL == histURL }.count
+			precondition(histReqCountBefore == 1, "History view must trigger async Chromium favicon lookup on cache miss")
+			historyModel.requestFaviconIfNeeded(for: histURL)
+			precondition(
+				CommandBarMockSDK.faviconQueries.filter { $0.session == defaultSession && $0.pageURL == histURL }.count == 1,
+				"History view must deduplicate repeated async favicon requests"
+			)
+			let histReq = CommandBarMockSDK.faviconQueries.last(where: { $0.session == defaultSession && $0.pageURL == histURL })!
+			CommandBarMockSDK.emitFaviconQueryResult(
+				session: histReq.session,
+				requestID: histReq.requestID,
+				png: historyPNG,
+				iconURL: "https://history-async.example/favicon.ico"
+			)
+			precondition(
+				historyModel.cachedFavicon(for: histURL) != nil,
+				"History view must display favicon once async Chromium lookup returns"
+			)
+
+			let sidebarModel = coordinator.sidebarView.model
+			let archURL = "https://archive-async.example/page"
+			precondition(sidebarModel.cachedFavicon(forURL: archURL) == nil)
+			sidebarModel.requestFaviconIfNeeded(forURL: archURL)
+			let archReq = CommandBarMockSDK.faviconQueries.last(where: { $0.session == defaultSession && $0.pageURL == archURL })
+			precondition(archReq != nil, "Archives view must trigger async Chromium favicon lookup via SidebarViewModel")
+			CommandBarMockSDK.emitFaviconQueryResult(
+				session: archReq!.session,
+				requestID: archReq!.requestID,
+				png: archivePNG,
+				iconURL: "https://archive-async.example/favicon.ico"
+			)
+			precondition(
+				sidebarModel.cachedFavicon(forURL: archURL) != nil,
+				"Archives view must resolve favicon once async Chromium lookup completes"
+			)
+
+			// clearHistory(for:) clears FaviconStore associations and invalidates History/Archives cached icons.
+			coordinator.clearHistory(for: defaultProfile.id)
+			precondition(
+				coordinator.state.faviconStores[defaultProfile.id]?.image(forPageURL: "https://keep.example/page") == nil,
+				"clearHistory must clear FaviconStore cached associations for that profile"
+			)
+			precondition(
+				historyModel.cachedFavicon(for: histURL) == nil && sidebarModel.cachedFavicon(forURL: archURL) == nil,
+				"clearHistory must invalidate History and Archives view cached favicons"
+			)
+
+			// Teardown (stop) clears all per-item favicons.
+			coordinator.state.faviconImagesByItemID[chatgptTab.id] = chatgptIcon
+			coordinator.stop()
+			precondition(
+				coordinator.state.faviconImagesByItemID.isEmpty,
+				"stop() must clear all per-item favicon images on teardown"
+			)
+		}
+	}
 }
 
 private enum CommandBarMockSDK {
@@ -1323,6 +1652,9 @@ private enum CommandBarMockSDK {
 	static var context: UnsafeMutableRawPointer?
 	static var omnibarCallback: ri_omnibar_callback?
 	static var omnibarContext: UnsafeMutableRawPointer?
+	static var faviconCallbacksBySession: [ri_handle: (callback: ri_favicon_callback?, context: UnsafeMutableRawPointer?)] = [:]
+	static var faviconSessionByProfile: [ri_handle: ri_handle] = [:]
+	static var faviconQueries: [(session: ri_handle, requestID: UInt64, pageURL: String)] = []
 	static var nextHandle: ri_handle = 500
 	static var omnibarQueries: [(session: ri_handle, requestID: UInt64, text: String)] = []
 	static var acceptedCandidateIDs: [UInt64] = []
@@ -1334,11 +1666,46 @@ private enum CommandBarMockSDK {
 		context = nil
 		omnibarCallback = nil
 		omnibarContext = nil
+		faviconCallbacksBySession = [:]
+		faviconSessionByProfile = [:]
+		faviconQueries = []
 		nextHandle = 500
 		omnibarQueries = []
 		acceptedCandidateIDs = []
 		createdTabURLs = []
 		reportedCapabilities = nil
+	}
+
+	static func emitFaviconQueryResult(
+		session: ri_handle,
+		requestID: UInt64,
+		png: Data?,
+		iconURL: String = ""
+	) {
+		guard let entry = faviconCallbacksBySession[session],
+		      let cb = entry.callback else { return }
+		iconURL.withCString { cIconURL in
+			if let png, !png.isEmpty {
+				png.withUnsafeBytes { bytes in
+					var result = ri_favicon_result()
+					result.struct_size = UInt32(MemoryLayout<ri_favicon_result>.size)
+					result.session = session
+					result.request_id = requestID
+					result.found = 1
+					result.icon_url = iconURL.isEmpty ? nil : cIconURL
+					result.png = bytes.bindMemory(to: UInt8.self).baseAddress
+					result.png_size = bytes.count
+					withUnsafePointer(to: &result) { cb(entry.context, $0) }
+				}
+			} else {
+				var result = ri_favicon_result()
+				result.struct_size = UInt32(MemoryLayout<ri_favicon_result>.size)
+				result.session = session
+				result.request_id = requestID
+				result.found = 0
+				withUnsafePointer(to: &result) { cb(entry.context, $0) }
+			}
+		}
 	}
 
 	static func emitProfileReady(profile: ri_handle) {
@@ -1534,14 +1901,23 @@ private enum CommandBarMockSDK {
 			}
 			return RI_OK
 		}
-		api.favicon_open = { _, _, _, out in
+		api.favicon_open = { profile, callback, context, out in
 			let handle = CommandBarMockSDK.nextHandle
 			CommandBarMockSDK.nextHandle += 1
+			CommandBarMockSDK.faviconSessionByProfile[profile] = handle
+			CommandBarMockSDK.faviconCallbacksBySession[handle] = (callback, context)
 			out?.pointee = handle
 			return RI_OK
 		}
-		api.favicon_close = { _ in RI_OK }
-		api.favicon_query = { _, _, _ in RI_OK }
+		api.favicon_close = { session in
+			CommandBarMockSDK.faviconCallbacksBySession.removeValue(forKey: session)
+			return RI_OK
+		}
+		api.favicon_query = { session, requestID, pageURL in
+			let url = pageURL.map { String(cString: $0) } ?? ""
+			CommandBarMockSDK.faviconQueries.append((session, requestID, url))
+			return RI_OK
+		}
 		api.tab_create = { _, url, out in
 			if let url {
 				CommandBarMockSDK.createdTabURLs.append(String(cString: url))

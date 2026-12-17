@@ -72,6 +72,13 @@ protocol SidebarHistoryDataSource: AnyObject {
 	func deleteHistoryURL(_ url: String, fallbackRecordID: UUID?, profileID: UUID)
 	func clearHistory(for profileID: UUID)
 	func cachedFavicon(for url: String, profileID: UUID) -> NSImage?
+	func requestFavicon(for url: String, profileID: UUID, completion: @escaping (NSImage?) -> Void)
+}
+
+extension SidebarHistoryDataSource {
+	func requestFavicon(for url: String, profileID: UUID, completion: @escaping (NSImage?) -> Void) {
+		completion(cachedFavicon(for: url, profileID: profileID))
+	}
 }
 
 protocol SidebarHistoryProvider: AnyObject {
@@ -91,6 +98,7 @@ final class SidebarHistoryViewModel: ObservableObject {
 	@Published private(set) var hasMore: Bool = false
 	@Published private(set) var isUsingFallback: Bool = false
 	@Published private(set) var activeProfileID: UUID?
+	@Published private(set) var faviconsByCanonicalURL: [String: NSImage] = [:]
 
 	var pageSize: UInt32 = SidebarHistoryViewModel.defaultPageSize
 	var searchDebounceInterval: TimeInterval = 0.12
@@ -98,6 +106,8 @@ final class SidebarHistoryViewModel: ObservableObject {
 
 	private let now: () -> Date
 	private let calendar: Calendar
+	private var requestedFaviconKeys: Set<String> = []
+	private var faviconGeneration: UInt64 = 0
 	private var nextRequestID: UInt64 = 1
 	private var inFlightRequestID: UInt64?
 	private var inFlightProfileID: UUID?
@@ -227,6 +237,7 @@ final class SidebarHistoryViewModel: ObservableObject {
 			mutationReloadWorkItem = nil
 			cancelInFlightQuery()
 			activeProfileID = profileID
+			clearFaviconCache()
 			searchQuery = ""
 			lastDispatchedSearchQuery = ""
 			fallbackRecords = fallbackEntries
@@ -439,6 +450,7 @@ final class SidebarHistoryViewModel: ObservableObject {
 		mutationReloadWorkItem?.cancel()
 		mutationReloadWorkItem = nil
 		cancelInFlightQuery()
+		clearFaviconCache()
 		fallbackRecords.removeAll()
 		clearStreamState()
 	}
@@ -499,7 +511,57 @@ final class SidebarHistoryViewModel: ObservableObject {
 
 	func cachedFavicon(for url: String) -> NSImage? {
 		guard let profileID = activeProfileID else { return nil }
+		if let key = FaviconStore.canonicalURL(url), let loaded = faviconsByCanonicalURL[key] {
+			return loaded
+		}
 		return dataSource?.cachedFavicon(for: url, profileID: profileID)
+	}
+
+	func requestFaviconIfNeeded(for url: String) {
+		guard let profileID = activeProfileID,
+		      let key = FaviconStore.canonicalURL(url) else { return }
+		if faviconsByCanonicalURL[key] != nil || requestedFaviconKeys.contains(key) {
+			return
+		}
+		if let cached = dataSource?.cachedFavicon(for: url, profileID: profileID) {
+			faviconsByCanonicalURL[key] = cached
+			return
+		}
+		requestedFaviconKeys.insert(key)
+		let expectedGeneration = faviconGeneration
+		dataSource?.requestFavicon(for: url, profileID: profileID) { [weak self] image in
+			guard let self,
+			      self.activeProfileID == profileID,
+			      self.faviconGeneration == expectedGeneration,
+			      let image else { return }
+			guard self.faviconsByCanonicalURL[key] !== image else { return }
+			self.faviconsByCanonicalURL[key] = image
+		}
+	}
+
+	func invalidateFavicons(forOrigin origin: String, profileID: UUID) {
+		guard activeProfileID == profileID,
+		      let normalizedOrigin = FaviconStore.originKey(for: origin) else { return }
+		faviconGeneration &+= 1
+		faviconsByCanonicalURL = faviconsByCanonicalURL.filter {
+			FaviconStore.originKey(for: $0.key) != normalizedOrigin
+		}
+		requestedFaviconKeys = requestedFaviconKeys.filter {
+			FaviconStore.originKey(for: $0) != normalizedOrigin
+		}
+	}
+
+	func invalidateAllFavicons(profileID: UUID) {
+		guard activeProfileID == profileID else { return }
+		clearFaviconCache()
+	}
+
+	private func clearFaviconCache() {
+		faviconGeneration &+= 1
+		if !faviconsByCanonicalURL.isEmpty {
+			faviconsByCanonicalURL.removeAll()
+		}
+		requestedFaviconKeys.removeAll()
 	}
 
 	func resetForShutdown() {
@@ -516,6 +578,7 @@ final class SidebarHistoryViewModel: ObservableObject {
 		needsReloadWhenVisible = false
 		isLoadingInitial = false
 		isLoadingMore = false
+		clearFaviconCache()
 		fallbackRecords.removeAll()
 		clearStreamState()
 	}

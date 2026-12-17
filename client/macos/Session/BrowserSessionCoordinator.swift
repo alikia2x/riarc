@@ -635,6 +635,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			favStore.close()
 		}
 		state.faviconStores.removeAll()
+		state.faviconImagesByItemID.removeAll()
+		layout.sidebar.model.invalidateAllAsyncFavicons()
 
 		historyViewModel.resetForShutdown()
 		historyRequestProfilesByID.removeAll()

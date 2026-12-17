@@ -244,6 +244,9 @@ private struct SidebarHistoryStreamContentView: View {
 										historyModel.deleteEntry(entry)
 									}
 								)
+								.onAppear {
+									historyModel.requestFaviconIfNeeded(for: entry.url)
+								}
 							}
 						}
 
@@ -441,7 +444,7 @@ private struct SidebarHistoryFallbackContentView: View {
 							ForEach(section.entries) { entry in
 								HistoryRowView(
 									entry: entry,
-									favicon: nil,
+									favicon: sidebarModel.cachedFavicon(forURL: entry.url),
 									timeDisplay: Self.timeFormatter.string(from: entry.visitedAt),
 									embedded: embedded,
 									colors: colors,
@@ -455,6 +458,9 @@ private struct SidebarHistoryFallbackContentView: View {
 										}
 									}
 								)
+								.onAppear {
+									sidebarModel.requestFaviconIfNeeded(forURL: entry.url)
+								}
 							}
 						}
 					}

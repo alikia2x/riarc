@@ -20,6 +20,7 @@ final class FaviconStore {
 	private let originIcons = NSCache<NSString, NSString>()
 	private let fingerprints = NSCache<NSString, NSNumber>()
 	private let misses = NSCache<NSString, NSDate>()
+	private var pageKeysByOrigin: [String: Set<String>] = [:]
 	private var nextRequest: UInt64 = 1
 	private var pending: [UInt64: PendingRequest] = [:]
 
@@ -65,6 +66,47 @@ final class FaviconStore {
 		pages.removeAllObjects()
 		originIcons.removeAllObjects()
 		misses.removeAllObjects()
+		pageKeysByOrigin.removeAll()
+	}
+
+	/// Clears all in-memory decoded images, page/origin associations, and in-flight
+	/// lookups while keeping the underlying Chromium favicon session open.
+	func clearAllCachedAssociations() {
+		let cancelled = Array(pending.values)
+		pending.removeAll()
+		images.removeAllObjects()
+		fingerprints.removeAllObjects()
+		pages.removeAllObjects()
+		originIcons.removeAllObjects()
+		misses.removeAllObjects()
+		pageKeysByOrigin.removeAll()
+		for request in cancelled {
+			request.completions.forEach { $0.handler(nil) }
+		}
+	}
+
+	/// Clears all cached page and origin icon associations for a single origin.
+	func clearOrigin(_ origin: String) {
+		guard let normalizedOrigin = Self.originKey(for: origin) else { return }
+		originIcons.removeObject(forKey: normalizedOrigin as NSString)
+		if let trackedKeys = pageKeysByOrigin.removeValue(forKey: normalizedOrigin) {
+			for pageKey in trackedKeys {
+				pages.removeObject(forKey: pageKey as NSString)
+				misses.removeObject(forKey: pageKey as NSString)
+			}
+		}
+		if let rootURL = Self.originRootURL(for: normalizedOrigin) {
+			pages.removeObject(forKey: rootURL as NSString)
+			misses.removeObject(forKey: rootURL as NSString)
+		}
+		let matchingRequestIDs = pending.compactMap { entry -> UInt64? in
+			Self.originKey(for: entry.value.pageKey) == normalizedOrigin ? entry.key : nil
+		}
+		for requestID in matchingRequestIDs {
+			if let cancelled = pending.removeValue(forKey: requestID) {
+				cancelled.completions.forEach { $0.handler(nil) }
+			}
+		}
 	}
 
 	/// Returns a decoded image from the profile cache without starting a query.
@@ -87,7 +129,10 @@ final class FaviconStore {
 	func ingest(_ data: Data, pageURL: String?, iconURL: String?) -> NSImage? {
 		let pageKey = pageURL.flatMap { Self.canonicalURL($0) }
 		guard !data.isEmpty else {
-			if let pageKey { pages.removeObject(forKey: pageKey as NSString) }
+			if let pageKey {
+				pages.removeObject(forKey: pageKey as NSString)
+				untrackPageKey(pageKey)
+			}
 			return nil
 		}
 		let iconKey = iconURL.flatMap(Self.canonicalURL) ?? pageKey
@@ -97,6 +142,7 @@ final class FaviconStore {
 		   fingerprints.object(forKey: iconKey as NSString)?.uint64Value == fingerprint.uint64Value {
 			if let pageKey {
 				pages.setObject(iconKey as NSString, forKey: pageKey as NSString)
+				trackPageKey(pageKey)
 				misses.removeObject(forKey: pageKey as NSString)
 				if let origin = Self.originKey(for: pageKey) {
 					originIcons.setObject(iconKey as NSString, forKey: origin as NSString)
@@ -110,6 +156,7 @@ final class FaviconStore {
 			fingerprints.setObject(fingerprint, forKey: iconKey as NSString)
 			if let pageKey {
 				pages.setObject(iconKey as NSString, forKey: pageKey as NSString)
+				trackPageKey(pageKey)
 				if let origin = Self.originKey(for: pageKey) {
 					originIcons.setObject(iconKey as NSString, forKey: origin as NSString)
 				}
@@ -126,6 +173,7 @@ final class FaviconStore {
 		      let sourceKey = Self.canonicalURL(sourcePageURL),
 		      let iconKey = pages.object(forKey: sourceKey as NSString) else { return }
 		pages.setObject(iconKey, forKey: targetKey as NSString)
+		trackPageKey(targetKey)
 		misses.removeObject(forKey: targetKey as NSString)
 		if let origin = Self.originKey(for: targetKey) {
 			originIcons.setObject(iconKey, forKey: origin as NSString)
@@ -135,7 +183,21 @@ final class FaviconStore {
 	func clear(pageURL: String?) {
 		guard let pageKey = pageURL.flatMap({ Self.canonicalURL($0) }) else { return }
 		pages.removeObject(forKey: pageKey as NSString)
+		untrackPageKey(pageKey)
 		misses.removeObject(forKey: pageKey as NSString)
+	}
+
+	private func trackPageKey(_ pageKey: String) {
+		guard let origin = Self.originKey(for: pageKey) else { return }
+		pageKeysByOrigin[origin, default: []].insert(pageKey)
+	}
+
+	private func untrackPageKey(_ pageKey: String) {
+		guard let origin = Self.originKey(for: pageKey) else { return }
+		pageKeysByOrigin[origin]?.remove(pageKey)
+		if pageKeysByOrigin[origin]?.isEmpty == true {
+			pageKeysByOrigin.removeValue(forKey: origin)
+		}
 	}
 
 	/// Resolves the cached icon for a page, querying Chromium's on-disk database
