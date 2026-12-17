@@ -105,13 +105,16 @@
      ":active_use_util",
      ":after_startup_task_utils",
      ":bad_message",
-@@ -1261,6 +1270,22 @@
+@@ -1261,6 +1270,25 @@
      "//ui/webui:buildflags",
      "//ui/webui/tracked_element",
    ]
 +  if (is_mac) {
 +    sources += [
 +      "//riarc/sdk/chromium/ri_browser_host.cc",
++      "//riarc/sdk/chromium/ri_extensions.cc",
++      "//riarc/sdk/chromium/ri_extension_popup.cc",
++      "//riarc/sdk/chromium/ri_extension_interception.cc",
 +      "//riarc/sdk/chromium/ri_engine.cc",
 +      "//riarc/sdk/chromium/ri_tab.cc",
 +      "//riarc/sdk/chromium/ri_devtools.cc",
