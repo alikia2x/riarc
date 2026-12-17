@@ -1816,6 +1816,68 @@ enum WorkspaceArchiveTests {
 		precondition(SidebarRecentArchivesView.filterableSpaces(from: [sP1, sP2], activeProfileID: profile1ID).map(\.id) == [sP1.id],
 		             "Archived Tabs Space filter must only expose Spaces belonging to the active profile")
 
+		// Space card appearance: Profile pill ink contrast across light/dark/colored cards,
+		// solid paintbrush icon, dashed icon hover frame, and flat non-white resting tab rows.
+		let lightAppearance = NSAppearance(named: .aqua)!
+		let darkAppearance = NSAppearance(named: .darkAqua)!
+		let pastelLavender = SpaceTheme(
+			style: .solid,
+			colors: [ThemeColorRGBA(red: 0.92, green: 0.84, blue: 0.96, alpha: 1.0)],
+			intensityFactor: 0.75,
+			noiseFactor: 0.0,
+			isVibrant: false,
+			appearance: "light"
+		)
+		let darkBurgundy = SpaceTheme(
+			style: .solid,
+			colors: [ThemeColorRGBA(red: 0.24, green: 0.10, blue: 0.14, alpha: 1.0)],
+			intensityFactor: 0.85,
+			noiseFactor: 0.0,
+			isVibrant: false,
+			appearance: "dark"
+		)
+
+		let lightDefaultPill = SpaceCardAppearance.profilePillStyle(
+			for: .default,
+			effectiveAppearance: lightAppearance,
+			isHovered: false
+		)
+		let pastelPill = SpaceCardAppearance.profilePillStyle(
+			for: pastelLavender,
+			effectiveAppearance: darkAppearance,
+			isHovered: false
+		)
+		let darkPill = SpaceCardAppearance.profilePillStyle(
+			for: darkBurgundy,
+			effectiveAppearance: lightAppearance,
+			isHovered: false
+		)
+		precondition(!lightDefaultPill.isDarkCard && !pastelPill.isDarkCard && darkPill.isDarkCard,
+		             "Space card Profile pill polarity must track each card's own resolved surface luminance")
+		let lightTextLum = (lightDefaultPill.text.usingColorSpace(.sRGB) ?? lightDefaultPill.text).brightnessComponent
+		let pastelTextLum = (pastelPill.text.usingColorSpace(.sRGB) ?? pastelPill.text).brightnessComponent
+		let darkTextLum = (darkPill.text.usingColorSpace(.sRGB) ?? darkPill.text).brightnessComponent
+		precondition(lightTextLum < 0.2 && pastelTextLum < 0.2,
+		             "light and pastel Space card Profile pills must use dark readable ink (never white-on-light)")
+		precondition(darkTextLum > 0.8,
+		             "dark Space card Profile pill must use light readable ink")
+		precondition(SpaceCardAppearance.themeButtonSymbolName == "paintbrush.pointed.fill",
+		             "Space card theme trigger must use solid Arc paintbrush symbol")
+		precondition(!SpaceCardAppearance.showsDashedIconFrame(isHeaderHovered: false, isIconHovered: false, isIconPickerPresented: false))
+		precondition(SpaceCardAppearance.showsDashedIconFrame(isHeaderHovered: true, isIconHovered: false, isIconPickerPresented: false))
+		precondition(SpaceCardAppearance.showsDashedIconFrame(isHeaderHovered: false, isIconHovered: true, isIconPickerPresented: false))
+		precondition(SpaceCardAppearance.showsDashedIconFrame(isHeaderHovered: false, isIconHovered: false, isIconPickerPresented: true))
+
+		for isDark in [false, true] {
+			let cardColors = BrowserColors(isDark: isDark)
+			let restingFill = SpaceCardAppearance.rowFillNSColor(isHovered: false, isDropTarget: false, colors: cardColors)
+			let hoverFill = SpaceCardAppearance.rowFillNSColor(isHovered: true, isDropTarget: false, colors: cardColors)
+			let dropFill = SpaceCardAppearance.rowFillNSColor(isHovered: false, isDropTarget: true, colors: cardColors)
+			precondition(restingFill == .clear && restingFill != cardColors.activeTabFill,
+			             "Library Space card rows must stay flat at rest without a white active-tab card")
+			precondition(hoverFill == cardColors.hover && dropFill == cardColors.selected)
+		}
+
 		// 4. End-to-end coordinator regression:
 		//    - Cross-space tab move updates Space card previews
 		//    - deleteFolder immediately refreshes recentArchives

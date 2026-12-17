@@ -1598,11 +1598,11 @@ private final class CoordinatorSettingsAdapter: SettingsActionDelegate {
 	}
 
 	func settingsSetAutoArchiveSchedule(_ schedule: AutoArchiveSchedule) {
-		coordinator?.sidebarSetAutoArchiveSchedule(schedule)
+		coordinator?.setAutoArchiveSchedule(schedule)
 	}
 
 	func settingsSetTabSleepSchedule(_ schedule: TabSleepSchedule) {
-		coordinator?.sidebarSetTabSleepSchedule(schedule)
+		coordinator?.setTabSleepSchedule(schedule)
 	}
 
 	func settingsCreateProfile(name: String) -> ProfileRecord? {

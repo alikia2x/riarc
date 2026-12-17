@@ -942,16 +942,12 @@ enum WorkspaceUITests {
 		model.restoreArchivedTab(archiveID)
 		model.deleteArchive(archiveID)
 		model.clearArchives()
-		model.setAutoArchiveSchedule(.sevenDays)
-		model.setTabSleepSchedule(.oneHour)
 
 		precondition(delegate.clearedTodayTabsCount == 1)
 		precondition(delegate.tidiedTodayTabsCount == 1)
 		precondition(delegate.restoredArchiveIDs == [archiveID])
 		precondition(delegate.deletedArchiveIDs == [archiveID])
 		precondition(delegate.clearedArchivesCount == 1)
-		precondition(delegate.autoArchiveSchedules == [.sevenDays])
-		precondition(delegate.tabSleepSchedules == [.oneHour])
 
 		let profileID = UUID()
 		let archives = [
@@ -1039,8 +1035,6 @@ enum WorkspaceUITests {
 
 		precondition(projected.recentArchives == [archiveActive],
 		             "recentArchives must only include archives belonging to the active profile")
-		precondition(projected.autoArchiveSchedule == .twentyFourHours)
-		precondition(projected.tabSleepSchedule == .fifteenMinutes)
 		precondition(projected.canUndoWorkspace && projected.undoActionName == "Clear Today Tabs")
 
 		precondition(projected.favorites.count == 1)

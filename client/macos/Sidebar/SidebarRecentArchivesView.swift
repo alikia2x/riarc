@@ -278,54 +278,6 @@ struct SidebarRecentArchivesView: View {
 				.frame(maxWidth: .infinity, maxHeight: embedded ? .infinity : 220)
 				.frame(minHeight: 160)
 			}
-
-			if !embedded {
-				Divider()
-
-				VStack(spacing: 6) {
-					HStack {
-						Text("Auto-Archive")
-							.font(.system(size: 11.5))
-							.foregroundColor(.secondary)
-						Spacer()
-						Picker(
-							"Auto-Archive",
-							selection: Binding(
-								get: { model.snapshot.autoArchiveSchedule },
-								set: { model.setAutoArchiveSchedule($0) }
-							)
-						) {
-							ForEach(AutoArchiveSchedule.allCases, id: \.self) { schedule in
-								Text(schedule.displayName).tag(schedule)
-							}
-						}
-						.labelsHidden()
-						.controlSize(.small)
-						.frame(width: 128)
-					}
-
-					HStack {
-						Text("Tab Sleep")
-							.font(.system(size: 11.5))
-							.foregroundColor(.secondary)
-						Spacer()
-						Picker(
-							"Tab Sleep",
-							selection: Binding(
-								get: { model.snapshot.tabSleepSchedule },
-								set: { model.setTabSleepSchedule($0) }
-							)
-						) {
-							ForEach(TabSleepSchedule.allCases, id: \.self) { schedule in
-								Text(schedule.displayName).tag(schedule)
-							}
-						}
-						.labelsHidden()
-						.controlSize(.small)
-						.frame(width: 128)
-					}
-				}
-			}
 		}
 		.padding(12)
 		.frame(width: embedded ? nil : 340)

@@ -4798,14 +4798,6 @@ extension BrowserSessionCoordinator {
 		clearArchives()
 	}
 
-	func sidebarSetAutoArchiveSchedule(_ schedule: AutoArchiveSchedule) {
-		setAutoArchiveSchedule(schedule)
-	}
-
-	func sidebarSetTabSleepSchedule(_ schedule: TabSleepSchedule) {
-		setTabSleepSchedule(schedule)
-	}
-
 	func sidebarCancelDownload(_ id: UUID) {
 		cancelDownload(id)
 	}

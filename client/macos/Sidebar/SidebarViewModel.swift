@@ -44,8 +44,6 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarRestoreArchivedTab(_ archiveID: UUID)
 	func sidebarDeleteArchive(_ archiveID: UUID)
 	func sidebarClearArchives()
-	func sidebarSetAutoArchiveSchedule(_ schedule: AutoArchiveSchedule)
-	func sidebarSetTabSleepSchedule(_ schedule: TabSleepSchedule)
 	func sidebarCancelDownload(_ id: UUID)
 	func sidebarPauseDownload(_ id: UUID)
 	func sidebarResumeDownload(_ id: UUID)
@@ -150,8 +148,6 @@ extension SidebarActionDelegate {
 	func sidebarRestoreArchivedTab(_ archiveID: UUID) {}
 	func sidebarDeleteArchive(_ archiveID: UUID) {}
 	func sidebarClearArchives() {}
-	func sidebarSetAutoArchiveSchedule(_ schedule: AutoArchiveSchedule) {}
-	func sidebarSetTabSleepSchedule(_ schedule: TabSleepSchedule) {}
 	func sidebarCancelDownload(_ id: UUID) {}
 	func sidebarPauseDownload(_ id: UUID) {}
 	func sidebarResumeDownload(_ id: UUID) {}
@@ -377,8 +373,6 @@ struct SidebarSnapshot {
 	var activeSiteOrigin: String? = nil
 	var activeSitePermissions: [SitePermissionRecord] = []
 	var dismissedStackDownloadIDs: Set<UUID> = []
-	var autoArchiveSchedule: AutoArchiveSchedule = .twelveHours
-	var tabSleepSchedule: TabSleepSchedule = .thirtyMinutes
 	var canUndoWorkspace = false
 	var undoActionName: String? = nil
 	var locationURL = ""
@@ -1474,14 +1468,6 @@ final class SidebarViewModel: ObservableObject {
 	func clearArchives() {
 		finishDrag()
 		delegate?.sidebarClearArchives()
-	}
-
-	func setAutoArchiveSchedule(_ schedule: AutoArchiveSchedule) {
-		delegate?.sidebarSetAutoArchiveSchedule(schedule)
-	}
-
-	func setTabSleepSchedule(_ schedule: TabSleepSchedule) {
-		delegate?.sidebarSetTabSleepSchedule(schedule)
 	}
 
 	func cancelDownload(_ id: UUID) {

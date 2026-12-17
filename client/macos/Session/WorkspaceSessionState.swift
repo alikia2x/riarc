@@ -803,8 +803,6 @@ final class WorkspaceSessionState {
 			activeSiteOrigin: activeSiteOrigin,
 			activeSitePermissions: resolvedSitePermissions,
 			dismissedStackDownloadIDs: dismissedStackDownloadIDs,
-			autoArchiveSchedule: snapshot.autoArchiveSchedule,
-			tabSleepSchedule: snapshot.tabSleepSchedule,
 			canUndoWorkspace: canUndoWorkspace,
 			undoActionName: undoActionName,
 			locationURL: locationURL,

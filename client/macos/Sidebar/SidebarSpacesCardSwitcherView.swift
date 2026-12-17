@@ -1,6 +1,90 @@
 import AppKit
+import ObjectiveC
 import SwiftUI
 import UniformTypeIdentifiers
+
+struct SpaceCardProfilePillStyle {
+	let isDarkCard: Bool
+	let fill: NSColor
+	let border: NSColor
+	let text: NSColor
+	let icon: NSColor
+}
+
+enum SpaceCardAppearance {
+	static let headerHeight: CGFloat = 32
+	static let headerCornerRadius: CGFloat = 8
+	static let iconButtonSize: CGFloat = 22
+	static let iconDashedFrameCornerRadius: CGFloat = 6
+	static let spaceTitleFontSize: CGFloat = 12
+	static let profilePillFontSize: CGFloat = 10.5
+	static let clearActionFontSize: CGFloat = 10.5
+	static let themeButtonSymbolName = "paintbrush.pointed.fill"
+	static let rowHeight: CGFloat = 28
+	static let rowCornerRadius: CGFloat = 7
+	static let rowTitleFontSize: CGFloat = 12
+
+	static func showsDashedIconFrame(
+		isHeaderHovered: Bool,
+		isIconHovered: Bool,
+		isIconPickerPresented: Bool
+	) -> Bool {
+		isHeaderHovered || isIconHovered || isIconPickerPresented
+	}
+
+	static func profilePillStyle(
+		for theme: SpaceTheme,
+		effectiveAppearance: NSAppearance?,
+		isHovered: Bool
+	) -> SpaceCardProfilePillStyle {
+		let isDarkCard = BrowserAppearance.usesLightBezelInk(
+			for: theme,
+			effectiveAppearance: effectiveAppearance
+		)
+		if isDarkCard {
+			return SpaceCardProfilePillStyle(
+				isDarkCard: true,
+				fill: NSColor(white: 0.0, alpha: isHovered ? 0.36 : 0.25),
+				border: NSColor(white: 1.0, alpha: isHovered ? 0.14 : 0.07),
+				text: NSColor(white: 1.0, alpha: isHovered ? 0.88 : 0.64),
+				icon: NSColor(white: 1.0, alpha: isHovered ? 0.92 : 0.78)
+			)
+		}
+		let lightFill = theme.style == .default
+			? NSColor(white: 0.0, alpha: isHovered ? 0.10 : 0.065)
+			: NSColor(white: 1.0, alpha: isHovered ? 0.50 : 0.36)
+		return SpaceCardProfilePillStyle(
+			isDarkCard: false,
+			fill: lightFill,
+			border: NSColor(white: 0.0, alpha: isHovered ? 0.10 : 0.05),
+			text: NSColor(white: 0.0, alpha: isHovered ? 0.78 : 0.56),
+			icon: NSColor(white: 0.0, alpha: isHovered ? 0.86 : 0.74)
+		)
+	}
+
+	static func headerHoverFillNSColor(isDarkCard: Bool) -> NSColor {
+		isDarkCard
+			? NSColor(white: 1.0, alpha: 0.08)
+			: NSColor(white: 0.0, alpha: 0.05)
+	}
+
+	static func spaceTitleNSColor(isDarkCard: Bool) -> NSColor {
+		isDarkCard
+			? NSColor(white: 1.0, alpha: 0.72)
+			: NSColor(white: 0.0, alpha: 0.62)
+	}
+
+	static func rowFillNSColor(
+		isHovered: Bool,
+		isDropTarget: Bool,
+		colors: BrowserColors
+	) -> NSColor {
+		if isDropTarget {
+			return colors.selected
+		}
+		return isHovered ? colors.hover : .clear
+	}
+}
 
 enum SpaceCardDisplayRow: Identifiable {
 	case single(SidebarTreeNode)
@@ -574,6 +658,8 @@ private struct SpaceCardColumnView: View {
 	@Environment(\.colorScheme) private var colorScheme
 	@GestureState private var isDragGestureActive = false
 	@State private var hovered = false
+	@State private var headerHovered = false
+	@State private var iconHovered = false
 	@State private var ellipsisHovered = false
 	@State private var isMenuOpen = false
 	@State private var isRenaming = false
@@ -641,15 +727,16 @@ private struct SpaceCardColumnView: View {
 		return result
 	}
 
-	private var profilePillFill: Color {
-		if profilePillHovered {
-			return cardColors.isDark
-				? Color.white.opacity(0.18)
-				: Color.black.opacity(0.13)
-		}
-		return cardColors.isDark
-			? Color.white.opacity(0.11)
-			: Color.black.opacity(0.08)
+	private var resolvedSystemAppearance: NSAppearance? {
+		NSAppearance(named: resolvedSystemColorScheme == .dark ? .darkAqua : .aqua)
+	}
+
+	private var profilePillStyle: SpaceCardProfilePillStyle {
+		SpaceCardAppearance.profilePillStyle(
+			for: displayedTheme,
+			effectiveAppearance: resolvedSystemAppearance,
+			isHovered: profilePillHovered
+		)
 	}
 
 	private var dropHighlightFill: Color {
@@ -706,23 +793,23 @@ private struct SpaceCardColumnView: View {
 					}
 
 					if !todayRows.isEmpty {
-						HStack(spacing: 8) {
+						HStack(spacing: 6) {
 							Rectangle()
-								.fill(Color(nsColor: cardColors.border).opacity(0.85))
+								.fill(Color(nsColor: cardColors.border).opacity(0.60))
 								.frame(height: 1)
 
 							Button {
 								model.clearTodayTabs(inSpace: space.id)
 							} label: {
-								HStack(spacing: 3) {
+								HStack(spacing: 2.5) {
 									Image(systemName: "arrow.down")
-										.font(.system(size: 9.5, weight: .semibold))
+										.font(.system(size: 8.5, weight: .semibold))
 									Text("Clear")
-										.font(.system(size: 11, weight: .semibold))
+										.font(.system(size: SpaceCardAppearance.clearActionFontSize, weight: .medium))
 								}
 								.foregroundColor(Color(nsColor: clearHovered ? cardColors.text : cardColors.secondaryText))
 								.padding(.horizontal, 4)
-								.padding(.vertical, 2)
+								.padding(.vertical, 1.5)
 								.background(
 									RoundedRectangle(cornerRadius: 5, style: .continuous)
 										.fill(clearHovered ? Color(nsColor: cardColors.hover) : Color.clear)
@@ -734,7 +821,7 @@ private struct SpaceCardColumnView: View {
 							.help("Clear Today Tabs in \(space.name)")
 						}
 						.padding(.horizontal, 8)
-						.padding(.vertical, 5)
+						.padding(.vertical, 3)
 
 						ForEach(todayRows) { row in
 							rowView(row, section: .today)
@@ -772,6 +859,7 @@ private struct SpaceCardColumnView: View {
 
 			footerView(exportTargets: exportTargets)
 		}
+		.sidebarSurfaceColorScheme(isDark: cardColors.isDark)
 		.background(SpaceThemeCardBackground(theme: displayedTheme, colorScheme: resolvedSystemColorScheme))
 		.clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
 		.overlay(
@@ -857,41 +945,69 @@ private struct SpaceCardColumnView: View {
 
 	@ViewBuilder
 	private var headerView: some View {
+		let trimmedIcon = space.iconName.trimmingCharacters(in: .whitespacesAndNewlines)
+		let showsDashedIconBox = SpaceCardAppearance.showsDashedIconFrame(
+			isHeaderHovered: headerHovered,
+			isIconHovered: iconHovered,
+			isIconPickerPresented: showingIconPicker
+		)
 		HStack(spacing: 5) {
-			if !space.iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-				Button {
-					draftIcon = space.iconName
-					showingIconPicker = true
-				} label: {
-					SidebarSpaceIconView(
-						iconName: space.iconName,
-						size: 13.5,
-						weight: .semibold,
-						color: Color(nsColor: cardColors.text)
-					)
-					.frame(width: 18, height: 18)
+			Button {
+				draftIcon = space.iconName
+				showingIconPicker = true
+			} label: {
+				Group {
+					if !trimmedIcon.isEmpty {
+						SidebarSpaceIconView(
+							iconName: trimmedIcon,
+							size: 12.5,
+							weight: .semibold,
+							color: Color(nsColor: cardColors.text)
+						)
+					} else {
+						Image(systemName: "sparkles")
+							.font(.system(size: 11, weight: .medium))
+							.foregroundColor(Color(nsColor: cardColors.secondaryText))
+							.opacity(showsDashedIconBox ? 0.85 : 0.0)
+					}
 				}
-				.buttonStyle(.plain)
-				.focusable(false)
-				.help("Change Space Icon")
+				.frame(
+					width: SpaceCardAppearance.iconButtonSize,
+					height: SpaceCardAppearance.iconButtonSize
+				)
+				.overlay(
+					RoundedRectangle(cornerRadius: SpaceCardAppearance.iconDashedFrameCornerRadius, style: .continuous)
+						.strokeBorder(
+							Color(nsColor: cardColors.secondaryText).opacity(
+								showsDashedIconBox ? (iconHovered || showingIconPicker ? 0.88 : 0.56) : 0.0
+							),
+							style: StrokeStyle(lineWidth: 1, dash: [3, 2])
+						)
+				)
+				.contentShape(RoundedRectangle(cornerRadius: SpaceCardAppearance.iconDashedFrameCornerRadius, style: .continuous))
 			}
+			.buttonStyle(.plain)
+			.focusable(false)
+			.onHover { iconHovered = $0 }
+			.help("Change Space Icon")
+			.accessibilityLabel(Text("Change Space Icon for \(space.name)"))
 
 			if isRenaming {
 				SidebarInlineRenameTextField(
 					text: $renameDraft,
 					placeholder: "Space Name",
-					font: .systemFont(ofSize: 13, weight: .semibold),
+					font: .systemFont(ofSize: SpaceCardAppearance.spaceTitleFontSize, weight: .semibold),
 					textColor: cardColors.text,
 					selectionFillColor: cardColors.commandSelectionColor(for: space.theme),
 					selectionTextColor: cardColors.commandSelectionTextColor(for: space.theme),
 					onCommit: { commitRename() },
 					onCancel: { isRenaming = false }
 				)
-				.frame(height: 19)
+				.frame(height: 18)
 			} else {
 				Text(space.name)
-					.font(.system(size: 13, weight: .semibold))
-					.foregroundColor(Color(nsColor: cardColors.text))
+					.font(.system(size: SpaceCardAppearance.spaceTitleFontSize, weight: .semibold))
+					.foregroundColor(Color(nsColor: SpaceCardAppearance.spaceTitleNSColor(isDarkCard: cardColors.isDark)))
 					.lineLimit(1)
 					.truncationMode(.tail)
 					.onTapGesture(count: 2) {
@@ -901,56 +1017,29 @@ private struct SpaceCardColumnView: View {
 
 			Spacer(minLength: 4)
 
-			Menu {
-				ForEach(model.snapshot.profiles) { profile in
-					Toggle(
-						isOn: Binding(
-							get: { profile.id == space.profileID },
-							set: { _ in
-								if profile.id != space.profileID {
-									model.reassignSpaceProfile(space.id, to: profile.id)
-								}
-							}
-						)
-					) {
-						Text(profile.name)
+			SpaceCardProfilePillMenuButton(
+				profileName: space.profileName,
+				currentProfileID: space.profileID,
+				profiles: model.snapshot.profiles,
+				style: profilePillStyle,
+				onHoverChanged: { profilePillHovered = $0 },
+				onSelectProfile: { profileID in
+					if profileID != space.profileID {
+						model.reassignSpaceProfile(space.id, to: profileID)
 					}
-				}
-				Divider()
-				Button("New Profile…") {
+				},
+				onNewProfile: {
 					model.requestCreateProfile(assigningToSpaceID: space.id)
 				}
-			} label: {
-				HStack(spacing: 4) {
-					Image(systemName: "face.smiling")
-						.font(.system(size: 11, weight: .medium))
-					Text(space.profileName)
-						.font(.system(size: 11, weight: .medium))
-						.lineLimit(1)
-						.truncationMode(.tail)
-				}
-				.foregroundColor(Color(nsColor: cardColors.secondaryText))
-				.padding(.horizontal, 7)
-				.padding(.vertical, 3)
-				.background(
-					Capsule()
-						.fill(profilePillFill)
-				)
-			}
-			.menuStyle(.borderlessButton)
-			.menuIndicator(.hidden)
-			.fixedSize(horizontal: true, vertical: false)
-			.frame(maxWidth: 92)
-			.onHover { profilePillHovered = $0 }
-			.help("Profile: \(space.profileName)")
+			)
 
 			Button {
 				suppressThemeCommit = false
 				draftTheme = space.theme
 				showingThemePicker = true
 			} label: {
-				Image(systemName: "paintbrush.pointed")
-					.font(.system(size: 12.5, weight: .medium))
+				Image(systemName: SpaceCardAppearance.themeButtonSymbolName)
+					.font(.system(size: 11.5, weight: .medium))
 					.foregroundColor(Color(nsColor: themeButtonHovered || showingThemePicker ? cardColors.text : cardColors.secondaryText))
 					.frame(width: 22, height: 22)
 					.background(
@@ -968,9 +1057,21 @@ private struct SpaceCardColumnView: View {
 			)
 			.accessibilityLabel(Text("Edit Theme Color for \(space.name)"))
 		}
-		.padding(.horizontal, 12)
-		.padding(.top, 12)
-		.padding(.bottom, 8)
+		.padding(.horizontal, 6)
+		.frame(height: SpaceCardAppearance.headerHeight)
+		.background(
+			RoundedRectangle(cornerRadius: SpaceCardAppearance.headerCornerRadius, style: .continuous)
+				.fill(
+					headerHovered
+						? Color(nsColor: SpaceCardAppearance.headerHoverFillNSColor(isDarkCard: cardColors.isDark))
+						: Color.clear
+				)
+		)
+		.contentShape(RoundedRectangle(cornerRadius: SpaceCardAppearance.headerCornerRadius, style: .continuous))
+		.onHover { headerHovered = $0 }
+		.padding(.horizontal, 6)
+		.padding(.top, 6)
+		.padding(.bottom, 2)
 	}
 
 	@ViewBuilder
@@ -1166,6 +1267,152 @@ private struct SpaceCardColumnView: View {
 	}
 }
 
+private struct SpaceCardProfilePillMenuButton: View {
+	let profileName: String
+	let currentProfileID: UUID
+	let profiles: [ProfileRecord]
+	let style: SpaceCardProfilePillStyle
+	let onHoverChanged: (Bool) -> Void
+	let onSelectProfile: (UUID) -> Void
+	let onNewProfile: () -> Void
+
+	@State private var anchorView: NSView?
+
+	var body: some View {
+		Button {
+			presentProfileMenu()
+		} label: {
+			HStack(spacing: 3.5) {
+				Image(systemName: "face.smiling.inverse")
+					.font(.system(size: 10.5, weight: .medium))
+					.foregroundColor(Color(nsColor: style.icon))
+				Text(profileName)
+					.font(.system(size: SpaceCardAppearance.profilePillFontSize, weight: .medium))
+					.foregroundColor(Color(nsColor: style.text))
+					.lineLimit(1)
+					.truncationMode(.tail)
+			}
+			.padding(.horizontal, 6.5)
+			.padding(.vertical, 2.5)
+			.background(
+				Capsule()
+					.fill(Color(nsColor: style.fill))
+			)
+			.overlay(
+				Capsule()
+					.strokeBorder(Color(nsColor: style.border), lineWidth: 0.5)
+			)
+			.contentShape(Capsule())
+		}
+		.buttonStyle(.plain)
+		.focusable(false)
+		.fixedSize(horizontal: true, vertical: false)
+		.frame(maxWidth: 88)
+		.background(SpaceCardMenuAnchorBridge { anchorView = $0 })
+		.onHover { onHoverChanged($0) }
+		.help("Profile: \(profileName)")
+		.accessibilityLabel(Text("Profile: \(profileName)"))
+	}
+
+	private func presentProfileMenu() {
+		guard let anchorView else { return }
+		let menu = SpaceCardProfileMenuBuilder.buildMenu(
+			profiles: profiles,
+			currentProfileID: currentProfileID,
+			onSelectProfile: onSelectProfile,
+			onNewProfile: onNewProfile
+		)
+		menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: anchorView)
+	}
+}
+
+private enum SpaceCardProfileMenuBuilder {
+	private static var targetKey: UInt8 = 0
+
+	static func buildMenu(
+		profiles: [ProfileRecord],
+		currentProfileID: UUID,
+		onSelectProfile: @escaping (UUID) -> Void,
+		onNewProfile: @escaping () -> Void
+	) -> NSMenu {
+		let menu = NSMenu(title: "Profile")
+		menu.autoenablesItems = false
+		let target = SpaceCardProfileMenuTarget(
+			onSelectProfile: onSelectProfile,
+			onNewProfile: onNewProfile
+		)
+		objc_setAssociatedObject(menu, &targetKey, target, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+
+		for profile in profiles {
+			let item = NSMenuItem(
+				title: profile.name,
+				action: #selector(SpaceCardProfileMenuTarget.selectProfile(_:)),
+				keyEquivalent: ""
+			)
+			item.target = target
+			item.representedObject = profile.id
+			item.state = profile.id == currentProfileID ? .on : .off
+			item.isEnabled = true
+			menu.addItem(item)
+		}
+
+		menu.addItem(.separator())
+
+		let newProfileItem = NSMenuItem(
+			title: "New Profile…",
+			action: #selector(SpaceCardProfileMenuTarget.createNewProfile(_:)),
+			keyEquivalent: ""
+		)
+		newProfileItem.target = target
+		newProfileItem.isEnabled = true
+		menu.addItem(newProfileItem)
+
+		return menu
+	}
+}
+
+private final class SpaceCardProfileMenuTarget: NSObject {
+	private let onSelectProfile: (UUID) -> Void
+	private let onNewProfile: () -> Void
+
+	init(
+		onSelectProfile: @escaping (UUID) -> Void,
+		onNewProfile: @escaping () -> Void
+	) {
+		self.onSelectProfile = onSelectProfile
+		self.onNewProfile = onNewProfile
+	}
+
+	@objc func selectProfile(_ sender: NSMenuItem) {
+		guard let profileID = sender.representedObject as? UUID else { return }
+		onSelectProfile(profileID)
+	}
+
+	@objc func createNewProfile(_ sender: NSMenuItem) {
+		onNewProfile()
+	}
+}
+
+private final class SpaceCardMenuAnchorNSView: NSView {
+	override func hitTest(_ point: NSPoint) -> NSView? {
+		nil
+	}
+}
+
+private struct SpaceCardMenuAnchorBridge: NSViewRepresentable {
+	let onResolve: (NSView) -> Void
+
+	func makeNSView(context: Context) -> SpaceCardMenuAnchorNSView {
+		let view = SpaceCardMenuAnchorNSView(frame: .zero)
+		DispatchQueue.main.async { onResolve(view) }
+		return view
+	}
+
+	func updateNSView(_ nsView: SpaceCardMenuAnchorNSView, context: Context) {
+		DispatchQueue.main.async { onResolve(nsView) }
+	}
+}
+
 private struct SpaceCardNodeRow: View {
 	let node: SidebarTreeNode
 	let isActive: Bool
@@ -1191,33 +1438,33 @@ private struct SpaceCardNodeRow: View {
 								weight: .medium,
 								color: Color(nsColor: folderIconTint)
 							)
-							.frame(width: 16, height: 16)
+							.frame(width: 15, height: 15)
 						} else {
 							Image(systemName: node.isCollapsed ? "folder" : "folder.fill")
 								.font(.system(size: 12.5, weight: .medium))
 								.foregroundColor(Color(nsColor: folderIconTint))
-								.frame(width: 16, height: 16)
+								.frame(width: 15, height: 15)
 						}
 					} else if let customIcon = node.iconName, !customIcon.isEmpty {
 						SidebarSpaceIconView(
 							iconName: customIcon,
 							size: 12,
 							weight: .medium,
-							color: Color(nsColor: isActive ? colors.activeTabSecondaryText : colors.tabIcon)
+							color: Color(nsColor: colors.tabIcon)
 						)
-						.frame(width: 16, height: 16)
+						.frame(width: 15, height: 15)
 					} else {
 						SidebarFavicon(
 							image: node.favicon,
 							fallback: "globe",
-							tint: isActive ? colors.activeTabSecondaryText : colors.tabIcon
+							tint: colors.tabIcon
 						)
-						.scaleEffect(0.92)
+						.scaleEffect(0.90)
 					}
 
 					Text(node.title.isEmpty ? (node.urlString ?? "Tab") : node.title)
-						.font(.system(size: 12, weight: isActive ? .semibold : .regular))
-						.foregroundColor(Color(nsColor: isActive ? colors.activeTabText : colors.text))
+						.font(.system(size: SpaceCardAppearance.rowTitleFontSize, weight: node.kind == .folder ? .semibold : .regular))
+						.foregroundColor(Color(nsColor: colors.text))
 						.lineLimit(1)
 						.truncationMode(.tail)
 
@@ -1233,7 +1480,7 @@ private struct SpaceCardNodeRow: View {
 				Button(action: onClose) {
 					Image(systemName: "xmark")
 						.font(.system(size: 9.5, weight: .semibold))
-						.foregroundColor(Color(nsColor: isActive ? colors.activeTabSecondaryText : colors.closeIcon))
+						.foregroundColor(Color(nsColor: colors.closeIcon))
 						.frame(width: 18, height: 18)
 				}
 				.buttonStyle(.plain)
@@ -1244,27 +1491,27 @@ private struct SpaceCardNodeRow: View {
 		}
 		.padding(.leading, CGFloat(min(node.depth, 3)) * 10 + 8)
 		.padding(.trailing, 6)
-		.frame(height: 29)
+		.frame(height: SpaceCardAppearance.rowHeight)
 		.background(
-			RoundedRectangle(cornerRadius: 8, style: .continuous)
+			RoundedRectangle(cornerRadius: SpaceCardAppearance.rowCornerRadius, style: .continuous)
 				.fill(
 					Color(
-						nsColor: isDropTarget
-							? colors.selected
-							: (isActive
-								? (hovered ? colors.activeTabHoverFill : colors.activeTabFill)
-								: (hovered ? colors.hover : .clear))
+						nsColor: SpaceCardAppearance.rowFillNSColor(
+							isHovered: hovered,
+							isDropTarget: isDropTarget,
+							colors: colors
+						)
 					)
 				)
 		)
 		.overlay(
-			RoundedRectangle(cornerRadius: 8, style: .continuous)
+			RoundedRectangle(cornerRadius: SpaceCardAppearance.rowCornerRadius, style: .continuous)
 				.strokeBorder(
 					isDropTarget ? Color(nsColor: colors.text).opacity(0.45) : Color.clear,
 					lineWidth: 1
 				)
 		)
-		.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+		.contentShape(RoundedRectangle(cornerRadius: SpaceCardAppearance.rowCornerRadius, style: .continuous))
 		.onHover { hovered = $0 }
 	}
 }
@@ -1285,7 +1532,6 @@ private struct SpaceCardSplitRow: View {
 	var body: some View {
 		HStack(spacing: 2) {
 			ForEach(Array(nodes.enumerated()), id: \.element.id) { index, node in
-				let isActive = node.id == activeItemID
 				let isHovered = hoveredNodeID == node.id
 
 				if index > 0 {
@@ -1302,13 +1548,13 @@ private struct SpaceCardSplitRow: View {
 							SidebarFavicon(
 								image: node.favicon,
 								fallback: "globe",
-								tint: isActive ? colors.activeTabSecondaryText : colors.tabIcon
+								tint: colors.tabIcon
 							)
 							.scaleEffect(0.84)
 
 							Text(node.title.isEmpty ? (node.urlString ?? "Tab") : node.title)
-								.font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
-								.foregroundColor(Color(nsColor: isActive ? colors.activeTabText : colors.text))
+								.font(.system(size: 11.5, weight: .regular))
+								.foregroundColor(Color(nsColor: colors.text))
 								.lineLimit(1)
 								.truncationMode(.tail)
 
@@ -1326,7 +1572,7 @@ private struct SpaceCardSplitRow: View {
 						} label: {
 							Image(systemName: "xmark")
 								.font(.system(size: 9, weight: .semibold))
-								.foregroundColor(Color(nsColor: isActive ? colors.activeTabSecondaryText : colors.closeIcon))
+								.foregroundColor(Color(nsColor: colors.closeIcon))
 								.frame(width: 16, height: 16)
 						}
 						.buttonStyle(.plain)
@@ -1336,14 +1582,16 @@ private struct SpaceCardSplitRow: View {
 				}
 				.padding(.horizontal, 6)
 				.frame(maxWidth: .infinity)
-				.frame(height: 29)
+				.frame(height: SpaceCardAppearance.rowHeight)
 				.background(
-					RoundedRectangle(cornerRadius: 7, style: .continuous)
+					RoundedRectangle(cornerRadius: SpaceCardAppearance.rowCornerRadius, style: .continuous)
 						.fill(
 							Color(
-								nsColor: isActive
-									? (isHovered ? colors.activeTabHoverFill : colors.activeTabFill)
-									: (isHovered ? colors.hover : .clear)
+								nsColor: SpaceCardAppearance.rowFillNSColor(
+									isHovered: isHovered,
+									isDropTarget: false,
+									colors: colors
+								)
 							)
 						)
 				)
@@ -1369,7 +1617,7 @@ private struct SpaceCardSplitRow: View {
 			}
 		}
 		.padding(.horizontal, 2)
-		.frame(height: 29)
+		.frame(height: SpaceCardAppearance.rowHeight)
 	}
 }
 

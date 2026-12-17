@@ -10,7 +10,6 @@ struct SidebarLibraryView: View {
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
 	@Environment(\.colorScheme) private var colorScheme
-	@State private var showingSettings = false
 
 	private var activeTheme: SpaceTheme {
 		model.previewedTheme ?? model.snapshot.activeTheme
@@ -35,9 +34,6 @@ struct SidebarLibraryView: View {
 				.frame(maxWidth: .infinity, maxHeight: .infinity)
 		}
 		.frame(maxWidth: .infinity, maxHeight: .infinity)
-		.onValueChange(of: model.popoverDismissToken) { _ in
-			showingSettings = false
-		}
 	}
 
 	private var leftIconRail: some View {
@@ -68,28 +64,6 @@ struct SidebarLibraryView: View {
 				}
 
 				Spacer(minLength: 0)
-
-				Button {
-					showingSettings.toggle()
-				} label: {
-					Image(systemName: "gearshape")
-						.font(.system(size: 13.5, weight: .medium))
-						.foregroundColor(showingSettings ? Color(nsColor: colors.text) : Color(nsColor: colors.toolbarIcon))
-						.frame(width: 28, height: 28)
-						.background(
-							RoundedRectangle(cornerRadius: 7, style: .continuous)
-								.fill(showingSettings ? Color(nsColor: colors.selected) : .clear)
-						)
-						.contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-				}
-				.buttonStyle(.plain)
-				.focusable(false)
-				.help("Library Settings")
-				.accessibilityLabel(Text("Library Settings"))
-				.popover(isPresented: $showingSettings, arrowEdge: .trailing) {
-					SidebarLibrarySettingsView(model: model)
-						.sidebarPopoverAppearance(for: activeTheme)
-				}
 			}
 			.padding(.horizontal, 8)
 			.padding(.bottom, 10)
@@ -185,60 +159,5 @@ private struct LibraryBackButton: View {
 		.onHover { hovered = $0 }
 		.help("Exit Library ⇧⌘L")
 		.accessibilityLabel(Text("Exit Library"))
-	}
-}
-
-private struct SidebarLibrarySettingsView: View {
-	@ObservedObject var model: SidebarViewModel
-
-	var body: some View {
-		VStack(alignment: .leading, spacing: 10) {
-			Text("Tab Lifecycle Schedules")
-				.font(.system(size: 12.5, weight: .semibold))
-
-			HStack {
-				Text("Auto-Archive")
-					.font(.system(size: 12))
-					.foregroundColor(.secondary)
-				Spacer()
-				Picker(
-					"Auto-Archive",
-					selection: Binding(
-						get: { model.snapshot.autoArchiveSchedule },
-						set: { model.setAutoArchiveSchedule($0) }
-					)
-				) {
-					ForEach(AutoArchiveSchedule.allCases, id: \.self) { schedule in
-						Text(schedule.displayName).tag(schedule)
-					}
-				}
-				.labelsHidden()
-				.controlSize(.small)
-				.frame(width: 132)
-			}
-
-			HStack {
-				Text("Tab Sleep")
-					.font(.system(size: 12))
-					.foregroundColor(.secondary)
-				Spacer()
-				Picker(
-					"Tab Sleep",
-					selection: Binding(
-						get: { model.snapshot.tabSleepSchedule },
-						set: { model.setTabSleepSchedule($0) }
-					)
-				) {
-					ForEach(TabSleepSchedule.allCases, id: \.self) { schedule in
-						Text(schedule.displayName).tag(schedule)
-					}
-				}
-				.labelsHidden()
-				.controlSize(.small)
-				.frame(width: 132)
-			}
-		}
-		.padding(12)
-		.frame(width: 260)
 	}
 }

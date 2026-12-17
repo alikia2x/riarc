@@ -34,8 +34,6 @@ final class MockSidebarActionDelegate: SidebarActionDelegate {
 	var restoredArchiveIDs: [UUID] = []
 	var deletedArchiveIDs: [UUID] = []
 	var clearedArchivesCount = 0
-	var autoArchiveSchedules: [AutoArchiveSchedule] = []
-	var tabSleepSchedules: [TabSleepSchedule] = []
 	var cancelledDownloadIDs: [UUID] = []
 	var pausedDownloadIDs: [UUID] = []
 	var resumedDownloadIDs: [UUID] = []
@@ -99,14 +97,6 @@ final class MockSidebarActionDelegate: SidebarActionDelegate {
 
 	func sidebarClearArchives() {
 		clearedArchivesCount += 1
-	}
-
-	func sidebarSetAutoArchiveSchedule(_ schedule: AutoArchiveSchedule) {
-		autoArchiveSchedules.append(schedule)
-	}
-
-	func sidebarSetTabSleepSchedule(_ schedule: TabSleepSchedule) {
-		tabSleepSchedules.append(schedule)
 	}
 
 	func sidebarCancelDownload(_ id: UUID) {
