@@ -6,12 +6,19 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "chrome/browser/autocomplete/chrome_autocomplete_provider_client.h"
+#include "chrome/browser/extensions/api/omnibox/omnibox_api.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "components/omnibox/browser/autocomplete_input.h"
 #include "components/omnibox/browser/autocomplete_provider.h"
+#include "components/search_engines/template_url.h"
+#include "components/search_engines/template_url_service.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
+#include "extensions/browser/extension_registry.h"
+#include "extensions/buildflags/buildflags.h"
 #include "services/network/public/cpp/resource_request_body.h"
+#include "ui/base/window_open_disposition.h"
 #include <utility>
 #include <vector>
 
@@ -250,6 +257,43 @@ ri_status OmnibarAccept(ri_handle id, uint64_t generation, uint64_t candidate, r
 		return RI_INVALID_HANDLE;
 	if (match.search_terms_args)
 		session.controller->SetMatchDestinationURL(&match);
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+	{
+		auto prof_it = e.profiles.find(session.profile);
+		Profile *native_profile =
+			(prof_it != e.profiles.end()) ? prof_it->second.profile.get() : nullptr;
+		TemplateURLService *turl_service =
+			native_profile ? TemplateURLServiceFactory::GetForProfile(native_profile) : nullptr;
+		const TemplateURL *template_url =
+			turl_service ? match.GetTemplateURL(turl_service) : nullptr;
+		if (template_url && template_url->type() == TemplateURL::OMNIBOX_API_EXTENSION) {
+			const std::string ext_id = template_url->GetExtensionId();
+			auto *registry = extensions::ExtensionRegistry::Get(native_profile);
+			if (!registry || !registry->enabled_extensions().GetByID(ext_id))
+				return RI_CANCELLED;
+			if (!target) {
+				auto status = CreateTab(session.profile, "about:blank", &target);
+				if (status != RI_OK)
+					return status;
+				tab = e.FindTab(target);
+			}
+			if (!tab || !tab->contents())
+				return RI_NOT_READY;
+			std::u16string remaining_input;
+			AutocompleteInput::SplitKeywordFromInput(match.fill_into_edit, true, &remaining_input);
+			const std::string extension_input =
+				(match.provider &&
+				 match.provider->type() == AutocompleteProvider::TYPE_UNSCOPED_EXTENSION)
+					? base::UTF16ToUTF8(match.fill_into_edit)
+					: base::UTF16ToUTF8(remaining_input);
+			extensions::ExtensionOmniboxEventRouter::OnInputEntered(
+				tab->contents(), ext_id, extension_input, WindowOpenDisposition::CURRENT_TAB);
+			session.Cancel();
+			*out = target;
+			return RI_OK;
+		}
+	}
+#endif // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 	if (!match.destination_url.is_valid())
 		return RI_NOT_READY;
 	if (!target) {

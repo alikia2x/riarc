@@ -967,6 +967,7 @@ SdkBrowserHost::SdkBrowserHost(ri_handle window_handle, ri_handle profile_handle
 		std::make_unique<extensions::BrowserExtensionWindowController>(this);
 	extension_window_helper_ =
 		std::make_unique<extensions::ExtensionBrowserWindowHelper>(this, profile_);
+	keybinding_registry_ = CreateSdkExtensionKeybindingRegistry(profile_, tab_list_.get());
 #endif // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 	if (auto *manager = BrowserManagerServiceFactory::GetForProfile(profile_)) {
 		manager->AddExternalBrowser(this);
@@ -981,6 +982,9 @@ void SdkBrowserHost::ShutdownHost() {
 	if (is_delete_scheduled_)
 		return;
 	is_delete_scheduled_ = true;
+	CloseExtensionPopupsForHost(this);
+	popup_active_holds_ = 0;
+	client_active_ = false;
 	if (is_active_) {
 		is_active_ = false;
 		window_->set_is_active(false);
@@ -994,6 +998,7 @@ void SdkBrowserHost::ShutdownHost() {
 	}
 	LiveSdkBrowserHosts().erase(this);
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+	keybinding_registry_.reset();
 	extension_window_helper_.reset();
 	extension_window_controller_.reset();
 #endif // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
@@ -1012,18 +1017,40 @@ bool SdkBrowserHost::IsInstance(const BrowserWindowInterface *browser) {
 }
 
 void SdkBrowserHost::SetActive(bool active) {
-	if (is_active_ == active || is_delete_scheduled_)
+	if (is_delete_scheduled_)
 		return;
-	is_active_ = active;
-	window_->set_is_active(active);
-	if (active) {
+	client_active_ = active;
+	UpdateEffectiveActiveState();
+}
+
+void SdkBrowserHost::IncrementPopupActiveHold() {
+	if (is_delete_scheduled_)
+		return;
+	++popup_active_holds_;
+	UpdateEffectiveActiveState();
+}
+
+void SdkBrowserHost::DecrementPopupActiveHold() {
+	if (popup_active_holds_ > 0)
+		--popup_active_holds_;
+	if (!is_delete_scheduled_)
+		UpdateEffectiveActiveState();
+}
+
+void SdkBrowserHost::UpdateEffectiveActiveState() {
+	const bool effective = client_active_ || popup_active_holds_ > 0;
+	if (is_active_ == effective || is_delete_scheduled_)
+		return;
+	is_active_ = effective;
+	window_->set_is_active(effective);
+	if (effective) {
 		did_become_active_callbacks_.Notify(this);
 	} else {
 		did_become_inactive_callbacks_.Notify(this);
 	}
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 	if (extension_window_controller_)
-		extension_window_controller_->NotifyWindowFocusChanged(active);
+		extension_window_controller_->NotifyWindowFocusChanged(effective);
 #endif // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 }
 

@@ -634,6 +634,7 @@ Tab::Tab(ri_handle id, ri_handle profile, std::unique_ptr<content::WebContents> 
 }
 
 Tab::~Tab() {
+	CloseExtensionPopupsForTab(id_);
 	++devtools_generation_;
 	devtools_session_.reset();
 	pending_crash_cancelled_captures_.clear();
@@ -1275,6 +1276,37 @@ ri_handle Tab::OpenNewTab(const content::NavigationController::LoadURLParams &na
 	if (handle && callback)
 		std::move(callback).Run(*handle);
 	return new_id;
+}
+
+Tab *AdoptExternalTab(ri_handle profile_id, std::unique_ptr<content::WebContents> contents,
+					  const GURL &url, WindowOpenDisposition disposition, ri_handle opener_tab,
+					  SdkBrowserHost *target_host) {
+	auto &e = Engine::Get();
+	auto prof_it = e.profiles.find(profile_id);
+	if (prof_it == e.profiles.end() || !prof_it->second.profile)
+		return nullptr;
+	if (!contents) {
+		contents = content::WebContents::Create(
+			content::WebContents::CreateParams(prof_it->second.profile));
+	}
+	const ri_handle new_id = e.Next();
+	auto tab = std::make_unique<Tab>(new_id, profile_id, std::move(contents));
+	Tab *raw = tab.get();
+	e.tabs.emplace(new_id, std::move(tab));
+	SdkBrowserHost *host = target_host ? target_host : e.FindActiveOrDefaultBrowserHost(profile_id);
+	if (host && raw->tab_interface()->browser_host() != host) {
+		const bool foreground = disposition != WindowOpenDisposition::NEW_BACKGROUND_TAB;
+		host->tab_list()->AddTab(raw->tab_interface(), foreground);
+	}
+	e.Emit({RI_POPUP_CREATED,
+			profile_id,
+			opener_tab,
+			new_id,
+			0,
+			PopupDispositionCode(disposition),
+			{},
+			url.is_valid() ? url.spec() : ""});
+	return raw;
 }
 
 ri_status ExecuteEditCommandOnContents(content::WebContents *contents, const char *command,

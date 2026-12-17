@@ -69,6 +69,24 @@ bool Tab::HandleContextMenu(content::RenderFrameHost &render_frame_host,
 	active_context_menu_->showing = true;
 	contents_->SetShowingContextMenu(true);
 
+	auto ext_menu = PopulatePageExtensionContextMenu(contents_.get(), &render_frame_host, params);
+	if (!ext_menu.items.empty()) {
+		std::function<void(const std::vector<DynamicContextMenuItem> &)> collect_ids =
+			[&](const std::vector<DynamicContextMenuItem> &items) {
+				for (const auto &item : items) {
+					if (item.type != RI_CONTEXT_ITEM_SEPARATOR &&
+						item.type != RI_CONTEXT_ITEM_SUBMENU) {
+						active_context_menu_->dynamic_command_ids.insert(item.command_id);
+					}
+					if (!item.children.empty())
+						collect_ids(item.children);
+				}
+			};
+		collect_ids(ext_menu.items);
+		active_context_menu_->dynamic_items = std::move(ext_menu.items);
+		active_context_menu_->dynamic_executor = std::move(ext_menu.executor);
+	}
+
 	std::string provider_name;
 	const bool can_search =
 		!params.is_editable &&

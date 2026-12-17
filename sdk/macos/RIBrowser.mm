@@ -119,9 +119,45 @@ static NSString *RIEventTypeName(ri_event_type eventType) {
 		return @"site_data_cleared";
 	case RI_HISTORY_CLEARED:
 		return @"history_cleared";
+	case RI_EXTENSIONS_CHANGED:
+		return @"extensions_changed";
+	case RI_EXTENSION_POPUP_OPENED:
+		return @"extension_popup_opened";
+	case RI_EXTENSION_POPUP_RESIZED:
+		return @"extension_popup_resized";
+	case RI_EXTENSION_POPUP_CLOSED:
+		return @"extension_popup_closed";
+	case RI_EXTENSION_PROMPT_REQUESTED:
+		return @"extension_prompt_requested";
+	case RI_EXTENSION_PROMPT_CANCELLED:
+		return @"extension_prompt_cancelled";
+	case RI_EXTENSION_INSTALL_COMPLETED:
+		return @"extension_install_completed";
+	case RI_EXTENSION_INSTALL_FAILED:
+		return @"extension_install_failed";
 	default:
 		return @"unknown";
 	}
+}
+static NSArray<NSDictionary<NSString *, id> *> *RIMenuItemsArray(const ri_context_menu_item *items,
+																 size_t count) {
+	NSMutableArray<NSDictionary<NSString *, id> *> *out = [NSMutableArray arrayWithCapacity:count];
+	for (size_t i = 0; i < count; ++i) {
+		const ri_context_menu_item &it = items[i];
+		NSMutableDictionary<NSString *, id> *d = [@{
+			@"command_id": @(it.command_id),
+			@"type": @(it.type),
+			@"label": RIString(it.label),
+			@"enabled": @(it.enabled != 0),
+			@"checked": @(it.checked != 0),
+			@"icon_png_size": @(it.icon_png_size)
+		} mutableCopy];
+		if (it.child_count > 0 && it.children != NULL) {
+			d[@"children"] = RIMenuItemsArray(it.children, it.child_count);
+		}
+		[out addObject:d];
+	}
+	return out;
 }
 static void RIReceive(void *context, const ri_event *event) {
 	if (!context || !RILiveBrowsers().contains(context) || !event)
@@ -148,10 +184,26 @@ static void RIReceive(void *context, const ri_event *event) {
 		value[@"title"] = RIString(event->text);
 	if (event->type == RI_SCRIPT_RESULT)
 		value[@"json"] = RIString(event->text);
-	if (event->type == RI_FAVICON_CHANGED) {
-		NSData *png = [NSData dataWithBytes:event->favicon_png length:event->favicon_png_size];
-		value[@"favicon_png_base64"] = [png base64EncodedStringWithOptions:0];
+	if (event->type == RI_FAVICON_CHANGED || event->type == RI_EXTENSION_INSTALL_COMPLETED) {
+		if (event->favicon_png != NULL && event->favicon_png_size > 0) {
+			NSData *png = [NSData dataWithBytes:event->favicon_png length:event->favicon_png_size];
+			value[@"favicon_png_base64"] = [png base64EncodedStringWithOptions:0];
+		} else {
+			value[@"favicon_png_base64"] = @"";
+		}
 		value[@"favicon_png_size"] = @(event->favicon_png_size);
+	}
+	if (event->context_menu != NULL) {
+		value[@"context_menu"] = @{
+			@"x": @(event->context_menu->x),
+			@"y": @(event->context_menu->y),
+			@"flags": @(event->context_menu->flags),
+			@"link_url": RIString(event->context_menu->link_url),
+			@"src_url": RIString(event->context_menu->src_url),
+			@"selection_text": RIString(event->context_menu->selection_text),
+			@"dynamic_items": RIMenuItemsArray(event->context_menu->dynamic_items,
+											   event->context_menu->dynamic_item_count)
+		};
 	}
 	if (event->struct_size >= offsetof(ri_event, devtools) + sizeof(event->devtools) &&
 		event->devtools != NULL && event->devtools->struct_size >= sizeof(ri_devtools_state)) {
@@ -173,6 +225,43 @@ static void RIReceive(void *context, const ri_event *event) {
 	if (event->struct_size >= offsetof(ri_event, page_url) + sizeof(event->page_url) &&
 		event->page_url != NULL) {
 		value[@"page_url"] = RIString(event->page_url);
+	}
+	if (event->struct_size >=
+			offsetof(ri_event, extension_popup) + sizeof(event->extension_popup) &&
+		event->extension_popup != NULL &&
+		event->extension_popup->struct_size >= sizeof(ri_extension_popup_data)) {
+		value[@"extension_popup"] = @{
+			@"popup": @(event->extension_popup->popup),
+			@"extension_id": RIString(event->extension_popup->extension_id),
+			@"width": @(event->extension_popup->width),
+			@"height": @(event->extension_popup->height)
+		};
+	}
+	if (event->struct_size >=
+			offsetof(ri_event, extension_prompt) + sizeof(event->extension_prompt) &&
+		event->extension_prompt != NULL &&
+		event->extension_prompt->struct_size >= sizeof(ri_extension_prompt_data)) {
+		const ri_extension_prompt_data *p = event->extension_prompt;
+		NSMutableArray<NSString *> *warnings =
+			[NSMutableArray arrayWithCapacity:p->permission_warning_count];
+		for (size_t i = 0; i < p->permission_warning_count; ++i) {
+			[warnings addObject:RIString(p->permission_warnings[i])];
+		}
+		value[@"extension_prompt"] = @{
+			@"kind": @(p->kind),
+			@"extension_id": RIString(p->extension_id),
+			@"extension_name": RIString(p->extension_name),
+			@"extension_version": RIString(p->extension_version),
+			@"title": RIString(p->title),
+			@"message": RIString(p->message),
+			@"accept_label": RIString(p->accept_label),
+			@"cancel_label": RIString(p->cancel_label),
+			@"permissions_heading": RIString(p->permissions_heading),
+			@"permission_warnings": warnings,
+			@"icon_png_size": @(p->icon_png_size),
+			@"show_checkbox": @(p->show_checkbox != 0),
+			@"checkbox_label": RIString(p->checkbox_label)
+		};
 	}
 	handler(value);
 }
@@ -423,6 +512,24 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 			_api->struct_size >= offsetof(ri_api_v2, tab_is_focused_element_editable) +
 									 sizeof(_api->tab_is_focused_element_editable) &&
 			_api->tab_is_focused_element_editable != NULL;
+		const BOOL hasExtensionsAPI =
+			_api->struct_size >= offsetof(ri_api_v2, profile_dispatch_extension_accelerator) +
+									 sizeof(_api->profile_dispatch_extension_accelerator) &&
+			_api->profile_list_extensions != NULL && _api->profile_set_extension_pinned != NULL &&
+			_api->profile_move_pinned_extension != NULL &&
+			_api->profile_set_extension_enabled != NULL &&
+			_api->profile_uninstall_extension != NULL &&
+			_api->profile_install_unpacked_extension != NULL &&
+			_api->profile_install_crx_extension != NULL &&
+			_api->tab_invoke_extension_action != NULL && _api->extension_popup_attach != NULL &&
+			_api->extension_popup_detach != NULL && _api->extension_popup_focus != NULL &&
+			_api->extension_popup_close != NULL && _api->extension_popup_inspect != NULL &&
+			_api->tab_query_extension_action_menu != NULL &&
+			_api->extension_action_menu_execute != NULL &&
+			_api->extension_action_menu_dismiss != NULL && _api->extension_respond_prompt != NULL &&
+			_api->profile_list_extension_commands != NULL &&
+			_api->profile_dispatch_extension_command != NULL &&
+			_api->profile_dispatch_extension_accelerator != NULL;
 		_information = @{
 			@"api_version": @(info.api_version),
 			@"engine": RIString(info.engine),
@@ -455,7 +562,8 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 				@"window_unregister": @(hasWindowUnregister),
 				@"window_set_active": @(hasWindowSetActive),
 				@"window_sync_tabs": @(hasWindowSyncTabs),
-				@"tab_is_focused_element_editable": @(hasFocusedEditable)
+				@"tab_is_focused_element_editable": @(hasFocusedEditable),
+				@"extensions_api": @(hasExtensionsAPI)
 			}
 		};
 		if (_api->set_event_callback(RIReceive, (__bridge void *)self) != RI_OK) {
@@ -766,6 +874,17 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 	const char *utf8 = text.UTF8String;
 	return _api->omnibar_query(session, request, utf8, utf8 ? strlen(utf8) : 0, activeTab);
 }
+- (ri_status)acceptOmnibar:(ri_handle)session
+				generation:(uint64_t)generation
+				 candidate:(uint64_t)candidate
+				 targetTab:(ri_handle)targetTab
+					outTab:(ri_handle *)outTab {
+	if (!_api)
+		return RI_NOT_READY;
+	if (!_api->omnibar_accept)
+		return RI_UNSUPPORTED;
+	return _api->omnibar_accept(session, generation, candidate, targetTab, outTab);
+}
 - (ri_status)closeOmnibar:(ri_handle)session {
 	if (!_api)
 		return RI_NOT_READY;
@@ -773,6 +892,24 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 		return RI_UNSUPPORTED;
 	[_omnibarHandlers removeObjectForKey:@(session)];
 	return _api->omnibar_close(session);
+}
+- (ri_status)executeContextMenuForTab:(ri_handle)tab
+							requestID:(uint64_t)requestID
+							   action:(ri_context_menu_action)action
+					 dynamicCommandID:(int32_t)dynamicCommandID
+							   outTab:(nullable ri_handle *)outTab {
+	if (!_api)
+		return RI_NOT_READY;
+	if (!_api->tab_context_menu_execute)
+		return RI_UNSUPPORTED;
+	return _api->tab_context_menu_execute(tab, requestID, action, dynamicCommandID, outTab);
+}
+- (ri_status)dismissContextMenuForTab:(ri_handle)tab requestID:(uint64_t)requestID {
+	if (!_api)
+		return RI_NOT_READY;
+	if (!_api->tab_context_menu_dismiss)
+		return RI_UNSUPPORTED;
+	return _api->tab_context_menu_dismiss(tab, requestID);
 }
 - (ri_status)securityInfoForTab:(ri_handle)tab
 						outInfo:(NSDictionary<NSString *, id> *_Nullable *_Nullable)outInfo {
@@ -881,6 +1018,312 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 	ri_status status = _api->tab_is_focused_element_editable(tab, &editable);
 	if (status == RI_OK)
 		*outEditable = (editable != 0);
+	return status;
+}
+static void RIReceiveExtensionList(void *context, const ri_extension_list *list) {
+	if (!context || !list || list->struct_size < sizeof(ri_extension_list))
+		return;
+	auto *out = static_cast<__strong NSArray<NSDictionary<NSString *, id> *> **>(context);
+	NSMutableArray<NSDictionary<NSString *, id> *> *arr =
+		[NSMutableArray arrayWithCapacity:list->count];
+	for (size_t i = 0; i < list->count; ++i) {
+		const ri_extension_info &item = list->items[i];
+		NSString *iconB64 = @"";
+		if (item.icon_png && item.icon_png_size > 0) {
+			NSData *png = [NSData dataWithBytes:item.icon_png length:item.icon_png_size];
+			iconB64 = [png base64EncodedStringWithOptions:0];
+		}
+		[arr addObject:@{
+			@"extension_id": RIString(item.extension_id),
+			@"name": RIString(item.name),
+			@"short_name": RIString(item.short_name),
+			@"version": RIString(item.version),
+			@"description": RIString(item.description),
+			@"homepage_url": RIString(item.homepage_url),
+			@"action_title": RIString(item.action_title),
+			@"badge_text": RIString(item.badge_text),
+			@"badge_text_color": @(item.badge_text_color),
+			@"badge_background_color": @(item.badge_background_color),
+			@"flags": @(item.flags),
+			@"enabled": @((item.flags & RI_EXTENSION_FLAG_ENABLED) != 0),
+			@"pinned": @((item.flags & RI_EXTENSION_FLAG_PINNED) != 0),
+			@"can_pin": @((item.flags & RI_EXTENSION_FLAG_CAN_PIN) != 0),
+			@"from_webstore": @((item.flags & RI_EXTENSION_FLAG_FROM_WEBSTORE) != 0),
+			@"unpacked": @((item.flags & RI_EXTENSION_FLAG_UNPACKED) != 0),
+			@"has_options_page": @((item.flags & RI_EXTENSION_FLAG_HAS_OPTIONS_PAGE) != 0),
+			@"has_popup": @((item.flags & RI_EXTENSION_FLAG_HAS_POPUP) != 0),
+			@"action_enabled": @((item.flags & RI_EXTENSION_FLAG_ACTION_ENABLED) != 0),
+			@"wants_to_run": @((item.flags & RI_EXTENSION_FLAG_WANTS_TO_RUN) != 0),
+			@"pinned_index": @(item.pinned_index),
+			@"site_access": @(item.site_access),
+			@"icon_png_size": @(item.icon_png_size),
+			@"icon_png_base64": iconB64
+		}];
+	}
+	*out = arr;
+}
+static void RIReceiveExtensionActionMenu(void *context, const ri_extension_action_menu *menu) {
+	if (!context || !menu || menu->struct_size < sizeof(ri_extension_action_menu))
+		return;
+	auto *out = static_cast<__strong NSDictionary<NSString *, id> **>(context);
+	*out = @{
+		@"request_id": @(menu->request_id),
+		@"extension_id": RIString(menu->extension_id),
+		@"items": RIMenuItemsArray(menu->items, menu->item_count)
+	};
+}
+static void RIReceiveExtensionCommands(void *context, const ri_extension_command_list *list) {
+	if (!context || !list || list->struct_size < sizeof(ri_extension_command_list))
+		return;
+	auto *out = static_cast<__strong NSArray<NSDictionary<NSString *, id> *> **>(context);
+	NSMutableArray<NSDictionary<NSString *, id> *> *arr =
+		[NSMutableArray arrayWithCapacity:list->count];
+	for (size_t i = 0; i < list->count; ++i) {
+		const ri_extension_command &c = list->items[i];
+		[arr addObject:@{
+			@"extension_id": RIString(c.extension_id),
+			@"command_name": RIString(c.command_name),
+			@"description": RIString(c.description),
+			@"shortcut": RIString(c.shortcut),
+			@"is_active": @(c.is_active != 0),
+			@"is_global": @(c.is_global != 0),
+			@"is_action_command": @(c.is_action_command != 0),
+			@"key_code": @(c.key_code),
+			@"modifiers": @(c.modifiers)
+		}];
+	}
+	*out = arr;
+}
+- (ri_status)listExtensionsForProfile:(ri_handle)profile
+								  tab:(ri_handle)tab
+							  outList:
+								  (NSArray<NSDictionary<NSString *, id> *> *_Nullable *_Nullable)
+									  outList {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, profile_list_extensions) + sizeof(_api->profile_list_extensions) ||
+		!_api->profile_list_extensions)
+		return RI_UNSUPPORTED;
+	NSArray<NSDictionary<NSString *, id> *> *captured = nil;
+	ri_status status =
+		_api->profile_list_extensions(profile, tab, RIReceiveExtensionList, &captured);
+	if (outList)
+		*outList = captured;
+	return status;
+}
+- (ri_status)setExtension:(NSString *)extensionID
+				   pinned:(BOOL)pinned
+			   forProfile:(ri_handle)profile {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, profile_set_extension_pinned) +
+								sizeof(_api->profile_set_extension_pinned) ||
+		!_api->profile_set_extension_pinned)
+		return RI_UNSUPPORTED;
+	return _api->profile_set_extension_pinned(profile, extensionID.UTF8String, pinned ? 1 : 0);
+}
+- (ri_status)movePinnedExtension:(NSString *)extensionID
+						 toIndex:(size_t)targetIndex
+					  forProfile:(ri_handle)profile {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, profile_move_pinned_extension) +
+								sizeof(_api->profile_move_pinned_extension) ||
+		!_api->profile_move_pinned_extension)
+		return RI_UNSUPPORTED;
+	return _api->profile_move_pinned_extension(profile, extensionID.UTF8String, targetIndex);
+}
+- (ri_status)setExtension:(NSString *)extensionID
+				  enabled:(BOOL)enabled
+			   forProfile:(ri_handle)profile {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, profile_set_extension_enabled) +
+								sizeof(_api->profile_set_extension_enabled) ||
+		!_api->profile_set_extension_enabled)
+		return RI_UNSUPPORTED;
+	return _api->profile_set_extension_enabled(profile, extensionID.UTF8String, enabled ? 1 : 0);
+}
+- (ri_status)uninstallExtension:(NSString *)extensionID
+					 showPrompt:(BOOL)showPrompt
+					 forProfile:(ri_handle)profile {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, profile_uninstall_extension) +
+								sizeof(_api->profile_uninstall_extension) ||
+		!_api->profile_uninstall_extension)
+		return RI_UNSUPPORTED;
+	return _api->profile_uninstall_extension(profile, extensionID.UTF8String, showPrompt ? 1 : 0);
+}
+- (ri_status)installUnpackedExtensionAtPath:(NSString *)directoryPath
+								 forProfile:(ri_handle)profile {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, profile_install_unpacked_extension) +
+								sizeof(_api->profile_install_unpacked_extension) ||
+		!_api->profile_install_unpacked_extension)
+		return RI_UNSUPPORTED;
+	return _api->profile_install_unpacked_extension(profile, directoryPath.UTF8String);
+}
+- (ri_status)installCrxExtensionAtPath:(NSString *)crxPath forProfile:(ri_handle)profile {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, profile_install_crx_extension) +
+								sizeof(_api->profile_install_crx_extension) ||
+		!_api->profile_install_crx_extension)
+		return RI_UNSUPPORTED;
+	return _api->profile_install_crx_extension(profile, crxPath.UTF8String);
+}
+- (ri_status)invokeExtensionAction:(NSString *)extensionID
+							forTab:(ri_handle)tab
+						  outPopup:(ri_handle *)outPopup {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, tab_invoke_extension_action) +
+								sizeof(_api->tab_invoke_extension_action) ||
+		!_api->tab_invoke_extension_action)
+		return RI_UNSUPPORTED;
+	return _api->tab_invoke_extension_action(tab, extensionID.UTF8String, outPopup);
+}
+- (ri_status)attachExtensionPopup:(ri_handle)popup toView:(nullable NSView *)view {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, extension_popup_attach) + sizeof(_api->extension_popup_attach) ||
+		!_api->extension_popup_attach)
+		return RI_UNSUPPORTED;
+	return _api->extension_popup_attach(popup, view ? (__bridge void *)view : NULL);
+}
+- (ri_status)detachExtensionPopup:(ri_handle)popup {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, extension_popup_detach) + sizeof(_api->extension_popup_detach) ||
+		!_api->extension_popup_detach)
+		return RI_UNSUPPORTED;
+	return _api->extension_popup_detach(popup);
+}
+- (ri_status)focusExtensionPopup:(ri_handle)popup {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, extension_popup_focus) + sizeof(_api->extension_popup_focus) ||
+		!_api->extension_popup_focus)
+		return RI_UNSUPPORTED;
+	return _api->extension_popup_focus(popup);
+}
+- (ri_status)closeExtensionPopup:(ri_handle)popup {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, extension_popup_close) + sizeof(_api->extension_popup_close) ||
+		!_api->extension_popup_close)
+		return RI_UNSUPPORTED;
+	return _api->extension_popup_close(popup);
+}
+- (ri_status)inspectExtensionPopup:(ri_handle)popup {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, extension_popup_inspect) + sizeof(_api->extension_popup_inspect) ||
+		!_api->extension_popup_inspect)
+		return RI_UNSUPPORTED;
+	return _api->extension_popup_inspect(popup);
+}
+- (ri_status)queryExtensionActionMenu:(NSString *)extensionID
+							   forTab:(ri_handle)tab
+							  outMenu:(NSDictionary<NSString *, id> *_Nullable *_Nullable)outMenu {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, tab_query_extension_action_menu) +
+								sizeof(_api->tab_query_extension_action_menu) ||
+		!_api->tab_query_extension_action_menu)
+		return RI_UNSUPPORTED;
+	NSDictionary<NSString *, id> *captured = nil;
+	ri_status status = _api->tab_query_extension_action_menu(
+		tab, extensionID.UTF8String, RIReceiveExtensionActionMenu, &captured);
+	if (outMenu)
+		*outMenu = captured;
+	return status;
+}
+- (ri_status)executeExtensionActionMenu:(uint64_t)requestID commandID:(int32_t)commandID {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, extension_action_menu_execute) +
+								sizeof(_api->extension_action_menu_execute) ||
+		!_api->extension_action_menu_execute)
+		return RI_UNSUPPORTED;
+	return _api->extension_action_menu_execute(requestID, commandID);
+}
+- (ri_status)dismissExtensionActionMenu:(uint64_t)requestID {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, extension_action_menu_dismiss) +
+								sizeof(_api->extension_action_menu_dismiss) ||
+		!_api->extension_action_menu_dismiss)
+		return RI_UNSUPPORTED;
+	return _api->extension_action_menu_dismiss(requestID);
+}
+- (ri_status)respondExtensionPrompt:(uint64_t)requestID
+						   decision:(ri_extension_prompt_decision)decision {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, extension_respond_prompt) +
+								sizeof(_api->extension_respond_prompt) ||
+		!_api->extension_respond_prompt)
+		return RI_UNSUPPORTED;
+	return _api->extension_respond_prompt(requestID, decision);
+}
+- (ri_status)
+	listExtensionCommandsForProfile:(ri_handle)profile
+							outList:(NSArray<NSDictionary<NSString *, id> *> *_Nullable *_Nullable)
+										outList {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, profile_list_extension_commands) +
+								sizeof(_api->profile_list_extension_commands) ||
+		!_api->profile_list_extension_commands)
+		return RI_UNSUPPORTED;
+	NSArray<NSDictionary<NSString *, id> *> *captured = nil;
+	ri_status status =
+		_api->profile_list_extension_commands(profile, RIReceiveExtensionCommands, &captured);
+	if (outList)
+		*outList = captured;
+	return status;
+}
+- (ri_status)dispatchExtensionCommand:(NSString *)commandName
+						  extensionID:(NSString *)extensionID
+						   forProfile:(ri_handle)profile
+							   window:(ri_handle)window {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, profile_dispatch_extension_command) +
+								sizeof(_api->profile_dispatch_extension_command) ||
+		!_api->profile_dispatch_extension_command)
+		return RI_UNSUPPORTED;
+	return _api->profile_dispatch_extension_command(profile, window, extensionID.UTF8String,
+													commandName.UTF8String);
+}
+- (ri_status)dispatchExtensionAcceleratorKeyCode:(int32_t)keyCode
+									   modifiers:(uint32_t)modifiers
+									  forProfile:(ri_handle)profile
+										  window:(ri_handle)window
+									  outHandled:(nullable BOOL *)outHandled {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, profile_dispatch_extension_accelerator) +
+								sizeof(_api->profile_dispatch_extension_accelerator) ||
+		!_api->profile_dispatch_extension_accelerator)
+		return RI_UNSUPPORTED;
+	if (!outHandled)
+		return _api->profile_dispatch_extension_accelerator(profile, window, keyCode, modifiers,
+															NULL);
+	int handled = 0;
+	ri_status status =
+		_api->profile_dispatch_extension_accelerator(profile, window, keyCode, modifiers, &handled);
+	if (status == RI_OK)
+		*outHandled = (handled != 0);
 	return status;
 }
 - (void)quit {

@@ -44,6 +44,10 @@ class ExtensionBrowserWindowHelper;
 namespace riarc::sdk {
 
 class SdkBrowserHost;
+class SdkExtensionKeybindingRegistry;
+struct SdkExtensionKeybindingRegistryDeleter {
+	void operator()(SdkExtensionKeybindingRegistry *ptr) const;
+};
 class SdkHeadlessBrowserWindow;
 class SdkTabList;
 class Tab;
@@ -232,8 +236,11 @@ public:
 	ri_handle profile_handle() const { return profile_handle_; }
 	bool is_default_host() const { return is_default_host_; }
 	SdkTabList *tab_list() { return tab_list_.get(); }
+	SdkExtensionKeybindingRegistry *keybinding_registry() { return keybinding_registry_.get(); }
 
 	void SetActive(bool active);
+	void IncrementPopupActiveHold();
+	void DecrementPopupActiveHold();
 	void NotifyActiveTabChanged();
 
 	// BrowserWindowInterface:
@@ -280,12 +287,15 @@ public:
 	const DesktopBrowserWindowCapabilities *capabilities() const override;
 
 private:
+	void UpdateEffectiveActiveState();
 	void ShutdownHost();
 
 	ri_handle window_handle_ = 0;
 	ri_handle profile_handle_ = 0;
 	raw_ptr<Profile> profile_ = nullptr;
 	bool is_default_host_ = false;
+	bool client_active_ = false;
+	int popup_active_holds_ = 0;
 	bool is_active_ = false;
 	bool is_delete_scheduled_ = false;
 	bool is_tab_modal_popup_ = false;
@@ -301,6 +311,8 @@ private:
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 	std::unique_ptr<extensions::BrowserExtensionWindowController> extension_window_controller_;
 	std::unique_ptr<extensions::ExtensionBrowserWindowHelper> extension_window_helper_;
+	std::unique_ptr<SdkExtensionKeybindingRegistry, SdkExtensionKeybindingRegistryDeleter>
+		keybinding_registry_;
 #endif // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 	base::RepeatingCallbackList<void(BrowserWindowInterface *)> browser_did_close_callbacks_;
 	base::RepeatingCallbackList<void(BrowserWindowInterface *, ClosingStatus)>

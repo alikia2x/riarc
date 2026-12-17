@@ -79,6 +79,7 @@ namespace riarc::sdk {
 namespace {
 
 constexpr char kDefaultFrontendURL[] = "devtools://devtools/bundled/devtools_app.html";
+constexpr char kWorkerFrontendURL[] = "devtools://devtools/bundled/worker_app.html";
 constexpr char kKeyUpEventName[] = "keyup";
 constexpr char kKeyDownEventName[] = "keydown";
 
@@ -1506,6 +1507,129 @@ ri_status TabDevToolsExecuteEditCommand(ri_handle id, const char *command) {
 	if (!tab)
 		return RI_INVALID_HANDLE;
 	return tab->ExecuteDevToolsEditCommand(command);
+}
+
+namespace {
+
+GURL BuildStandaloneDevToolsFrontendURL(bool is_worker, bool has_other_clients) {
+	std::string url = std::string(is_worker ? kWorkerFrontendURL : kDefaultFrontendURL) +
+					  "?remoteBase=" + DevToolsUI::GetRemoteBaseURL().spec() + "&can_dock=false";
+	if (!is_worker)
+		url += "&targetType=tab";
+	if (has_other_clients)
+		url += "&hasOtherClients=true";
+	return DevToolsUIBindings::SanitizeFrontendURL(GURL(url));
+}
+
+class StandaloneDevToolsDelegate final : public DevToolsUIBindings::Delegate {
+public:
+	StandaloneDevToolsDelegate(ri_handle profile_id, ri_handle inspector_tab_id,
+							   DevToolsUIBindings *bindings, content::WebContents *inspected)
+		: profile_id_(profile_id), inspector_tab_id_(inspector_tab_id), bindings_(bindings),
+		  inspected_(inspected ? inspected->GetWeakPtr() : nullptr) {}
+	~StandaloneDevToolsDelegate() override = default;
+
+	content::WebContents *GetInspectedWebContents() override { return inspected_.get(); }
+	void ActivateWindow() override {}
+	void CloseWindow() override {
+		if (Tab *tab = Engine::Get().FindTab(inspector_tab_id_))
+			tab->Event(RI_CLOSE_REQUESTED);
+	}
+	void Inspect(scoped_refptr<content::DevToolsAgentHost> host) override {
+		if (!host)
+			return;
+		auto it = Engine::Get().profiles.find(profile_id_);
+		if (it == Engine::Get().profiles.end() || !it->second.profile)
+			return;
+		const bool worker = host->GetType() == content::DevToolsAgentHost::kTypeServiceWorker ||
+							host->GetType() == content::DevToolsAgentHost::kTypeSharedWorker;
+		OpenDevToolsTabForAgentHost(it->second.profile, std::move(host), worker);
+	}
+	void SetInspectedPageBounds(const gfx::Rect &) override {}
+	void InspectElementCompleted() override {}
+	void SetIsDocked(bool) override {
+		if (bindings_)
+			bindings_->CallClientMethod("DevToolsAPI", "setDockSide", base::Value("undocked"));
+	}
+	void OpenInNewTab(const std::string &url_str) override {
+		GURL url(url_str);
+		if (!url.is_valid())
+			return;
+		Tab *tab = AdoptExternalTab(profile_id_, nullptr, url,
+									WindowOpenDisposition::NEW_FOREGROUND_TAB, inspector_tab_id_);
+		if (tab && tab->contents()) {
+			tab->contents()->GetController().LoadURL(url, content::Referrer(),
+													 ui::PAGE_TRANSITION_LINK, {});
+		}
+	}
+	void OpenSearchResultsInNewTab(const std::string &) override {}
+	void SetWhitelistedShortcuts(const std::string &) override {}
+	void SetEyeDropperActive(bool) override {}
+	void OpenNodeFrontend() override {}
+	void InspectedContentsClosing() override { CloseWindow(); }
+	void OnLoadCompleted() override {
+		if (bindings_)
+			bindings_->CallClientMethod("DevToolsAPI", "setDockSide", base::Value("undocked"));
+	}
+	void ReadyForTest() override {}
+	void ConnectionReady() override {}
+	void SetOpenNewWindowForPopups(bool) override {}
+	infobars::ContentInfoBarManager *GetInfoBarManager() override { return nullptr; }
+	void RenderProcessGone(bool) override {}
+	void ShowCertificateViewer(const std::string &) override {}
+	int GetDockStateForLogging() override { return 0; }
+	int GetOpenedByForLogging() override { return 1; }
+	int GetClosedByForLogging() override { return 3; }
+
+private:
+	ri_handle profile_id_ = 0;
+	ri_handle inspector_tab_id_ = 0;
+	raw_ptr<DevToolsUIBindings> bindings_ = nullptr;
+	base::WeakPtr<content::WebContents> inspected_;
+};
+
+} // namespace
+
+ri_handle OpenDevToolsTabForAgentHost(Profile *profile,
+									  scoped_refptr<content::DevToolsAgentHost> agent_host,
+									  bool is_worker) {
+	if (!profile || !agent_host)
+		return 0;
+	if (!is_worker) {
+		if (content::WebContents *wc = agent_host->GetWebContents()) {
+			if (Tab *existing_tab = Engine::Get().FindTabByContents(wc)) {
+				existing_tab->ShowDevTools(/*detached=*/false);
+				return existing_tab->id();
+			}
+		}
+	}
+	Profile *target_profile = (profile->IsPrimaryOTRProfile() || profile->IsDevToolsOTRProfile())
+								  ? profile
+								  : profile->GetOriginalProfile();
+	const ri_handle profile_id = Engine::Get().FindProfileHandle(target_profile);
+	if (!profile_id)
+		return 0;
+	const GURL url = BuildStandaloneDevToolsFrontendURL(is_worker, agent_host->IsAttached());
+	std::unique_ptr<content::WebContents> inspector_wc =
+		content::WebContents::Create(content::WebContents::CreateParams(target_profile));
+	inspector_wc->GetController().LoadURL(url, content::Referrer(),
+										  ui::PAGE_TRANSITION_AUTO_TOPLEVEL, {});
+	DevToolsUIBindings *bindings = DevToolsUIBindings::ForWebContents(inspector_wc.get());
+	if (!bindings)
+		return 0;
+	content::WebContents *inspected_wc = is_worker ? nullptr : agent_host->GetWebContents();
+	Tab *inspector_tab = AdoptExternalTab(profile_id, std::move(inspector_wc), url,
+										  WindowOpenDisposition::NEW_POPUP);
+	if (!inspector_tab)
+		return 0;
+	bindings->SetDelegate(
+		new StandaloneDevToolsDelegate(profile_id, inspector_tab->id(), bindings, inspected_wc));
+	if (is_worker) {
+		bindings->AttachViaBrowserTarget(agent_host);
+	} else {
+		bindings->AttachTo(agent_host.get());
+	}
+	return inspector_tab->id();
 }
 
 } // namespace riarc::sdk

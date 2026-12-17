@@ -115,6 +115,32 @@ Tab *Engine::FindTabByContents(content::WebContents *contents) {
 	return it == contents_to_tab.end() ? nullptr : it->second;
 }
 
+ri_handle Engine::FindProfileHandle(const Profile *profile) const {
+	if (!profile)
+		return 0;
+	const Profile *original = profile->GetOriginalProfile();
+	for (const auto &[id, lease] : profiles) {
+		if (lease.profile && (lease.profile == profile || lease.profile == original))
+			return id;
+	}
+	return 0;
+}
+
+SdkBrowserHost *Engine::FindActiveOrDefaultBrowserHost(ri_handle profile_id) {
+	SdkBrowserHost *fallback_window = nullptr;
+	for (auto &[_, host] : windows) {
+		if (host->profile_handle() != profile_id)
+			continue;
+		if (host->IsActive())
+			return host.get();
+		if (!fallback_window)
+			fallback_window = host.get();
+	}
+	if (fallback_window)
+		return fallback_window;
+	return EnsureDefaultBrowserHost(profile_id);
+}
+
 SdkBrowserHost *Engine::EnsureDefaultBrowserHost(ri_handle profile_id) {
 	auto it = profiles.find(profile_id);
 	if (it == profiles.end() || !it->second.profile)
@@ -181,6 +207,9 @@ void Engine::Emit(PendingEvent event) {
 				if (value.type == RI_NAVIGATION_POLICY_REQUESTED &&
 					!e.pending_navigation_policies.contains(value.request))
 					return;
+				if (value.type == RI_EXTENSION_PROMPT_REQUESTED &&
+					!HasPendingExtensionPrompt(value.request))
+					return;
 				if ((value.type == RI_FAVICON_CHANGED || value.type == RI_THEME_COLOR_CHANGED) &&
 					e.tabs.at(value.tab)->document_epoch() != value.document_epoch)
 					return;
@@ -207,6 +236,41 @@ void Engine::Emit(PendingEvent event) {
 					public_event.navigation = &navigation_copy;
 				}
 				public_event.page_url = value.page_url.c_str();
+				ri_extension_popup_data ext_popup_copy{};
+				if (value.extension_popup.has_value()) {
+					ext_popup_copy.struct_size = sizeof(ext_popup_copy);
+					ext_popup_copy.popup = value.extension_popup->popup;
+					ext_popup_copy.extension_id = value.extension_popup->extension_id.c_str();
+					ext_popup_copy.width = value.extension_popup->width;
+					ext_popup_copy.height = value.extension_popup->height;
+					public_event.extension_popup = &ext_popup_copy;
+				}
+				ri_extension_prompt_data ext_prompt_copy{};
+				std::vector<const char *> ext_prompt_warnings;
+				if (value.extension_prompt.has_value()) {
+					const auto &src = *value.extension_prompt;
+					ext_prompt_copy.struct_size = sizeof(ext_prompt_copy);
+					ext_prompt_copy.kind = src.kind;
+					ext_prompt_copy.extension_id = src.extension_id.c_str();
+					ext_prompt_copy.extension_name = src.extension_name.c_str();
+					ext_prompt_copy.extension_version = src.extension_version.c_str();
+					ext_prompt_copy.title = src.title.c_str();
+					ext_prompt_copy.message = src.message.c_str();
+					ext_prompt_copy.accept_label = src.accept_label.c_str();
+					ext_prompt_copy.cancel_label = src.cancel_label.c_str();
+					ext_prompt_copy.permissions_heading = src.permissions_heading.c_str();
+					ext_prompt_warnings.reserve(src.permission_warnings.size());
+					for (const auto &w : src.permission_warnings)
+						ext_prompt_warnings.push_back(w.c_str());
+					ext_prompt_copy.permission_warnings =
+						ext_prompt_warnings.empty() ? nullptr : ext_prompt_warnings.data();
+					ext_prompt_copy.permission_warning_count = ext_prompt_warnings.size();
+					ext_prompt_copy.icon_png = src.icon_png.empty() ? nullptr : src.icon_png.data();
+					ext_prompt_copy.icon_png_size = src.icon_png.size();
+					ext_prompt_copy.show_checkbox = src.show_checkbox ? 1 : 0;
+					ext_prompt_copy.checkbox_label = src.checkbox_label.c_str();
+					public_event.extension_prompt = &ext_prompt_copy;
+				}
 				ri_find_data find_copy{};
 				if (value.find_result.has_value()) {
 					find_copy = *value.find_result;
@@ -258,7 +322,8 @@ ri_status Info(ri_sdk_info *info) {
 				 RI_CAP_PAGE_CAPTURE | RI_CAP_SECURITY_INFO | RI_CAP_NAVIGATION_STACK |
 				 RI_CAP_DEVTOOLS_HOSTING | RI_CAP_PERMISSION_DISMISS | RI_CAP_THEME_COLOR |
 				 RI_CAP_OMNIBAR_METADATA | RI_CAP_CAPTURE_RESIZE | RI_CAP_DOCK_MENU |
-				 RI_CAP_WINDOW_HOST | RI_CAP_NAVIGATION_LIFECYCLE | RI_CAP_EDITABLE_STATE,
+				 RI_CAP_WINDOW_HOST | RI_CAP_NAVIGATION_LIFECYCLE | RI_CAP_EDITABLE_STATE |
+				 RI_CAP_EXTENSIONS | RI_CAP_EXTENSION_COMMANDS | RI_CAP_EXTENSION_OMNIBOX,
 			 "chromium",
 			 version_info::GetVersionNumber().data(),
 			 version_info::GetLastChange().data()};
@@ -272,6 +337,7 @@ ri_status SetCallback(ri_event_callback callback, void *context) {
 	for (auto &[_, tab] : e.tabs)
 		tab->CancelActiveContextMenu();
 	e.CancelAllPendingPermissions();
+	CancelAllPendingExtensionPrompts();
 	e.CancelAllThrottlesForTab(0);
 	++e.callback_epoch;
 	e.callback = callback;
@@ -310,7 +376,7 @@ ri_status OpenProfile(const char *key, ri_handle *out) {
 	const ri_handle id = e.Next();
 	e.profiles.emplace(id, ProfileLease{name, nullptr, nullptr, nullptr,
 										std::make_unique<base::CancelableTaskTracker>(), nullptr,
-										nullptr});
+										nullptr, nullptr});
 	e.opening_profiles.insert(name);
 	*out = id;
 	manager->CreateProfileAsync(
@@ -337,6 +403,7 @@ ri_status OpenProfile(const char *key, ri_handle *out) {
 						it->second.download_observer =
 							std::make_unique<ProfileDownloadObserver>(id, dm);
 					}
+					it->second.extension_observer = CreateProfileExtensionObserver(id, profile);
 				}
 				e.Emit({RI_PROFILE_READY, id, 0, 0, 0, profile ? RI_OK : RI_NOT_READY, {}, {}});
 			},
@@ -361,6 +428,7 @@ ri_status CloseProfile(ri_handle id) {
 				  [id](const auto &entry) { return entry.second->profile_handle() == id; });
 	std::erase_if(e.histories,
 				  [id](const auto &entry) { return entry.second->profile_handle() == id; });
+	ShutdownExtensionsForProfile(id);
 	e.profiles.erase(id);
 	return RI_OK;
 }
@@ -533,6 +601,26 @@ const ri_api_v2 kAPIv2 = [] {
 	api.window_set_active = WindowSetActive;
 	api.window_sync_tabs = WindowSyncTabs;
 	api.tab_is_focused_element_editable = TabIsFocusedElementEditable;
+	api.profile_list_extensions = ProfileListExtensions;
+	api.profile_set_extension_pinned = ProfileSetExtensionPinned;
+	api.profile_move_pinned_extension = ProfileMovePinnedExtension;
+	api.profile_set_extension_enabled = ProfileSetExtensionEnabled;
+	api.profile_uninstall_extension = ProfileUninstallExtension;
+	api.profile_install_unpacked_extension = ProfileInstallUnpackedExtension;
+	api.profile_install_crx_extension = ProfileInstallCrxExtension;
+	api.tab_invoke_extension_action = TabInvokeExtensionAction;
+	api.extension_popup_attach = ExtensionPopupAttach;
+	api.extension_popup_detach = ExtensionPopupDetach;
+	api.extension_popup_focus = ExtensionPopupFocus;
+	api.extension_popup_close = ExtensionPopupClose;
+	api.extension_popup_inspect = ExtensionPopupInspect;
+	api.tab_query_extension_action_menu = TabQueryExtensionActionMenu;
+	api.extension_action_menu_execute = ExtensionActionMenuExecute;
+	api.extension_action_menu_dismiss = ExtensionActionMenuDismiss;
+	api.extension_respond_prompt = ExtensionRespondPrompt;
+	api.profile_list_extension_commands = ProfileListExtensionCommands;
+	api.profile_dispatch_extension_command = ProfileDispatchExtensionCommand;
+	api.profile_dispatch_extension_accelerator = ProfileDispatchExtensionAccelerator;
 	return api;
 }();
 
@@ -560,6 +648,7 @@ void ShutdownSDK() {
 	ApplicationEventCallbackChanged(false);
 	SetApplicationDockMenuCallback(nullptr, nullptr);
 	e.CancelAllThrottlesForTab(0);
+	sdk::ShutdownAllExtensions();
 	e.favicons.clear();
 	e.histories.clear();
 	e.omnibars.clear();

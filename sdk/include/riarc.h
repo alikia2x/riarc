@@ -68,7 +68,15 @@ typedef enum ri_event_type {
 	RI_NAVIGATION_ABORTED,
 	RI_PERMISSION_CANCELLED,
 	RI_SITE_DATA_CLEARED,
-	RI_HISTORY_CLEARED
+	RI_HISTORY_CLEARED,
+	RI_EXTENSIONS_CHANGED,
+	RI_EXTENSION_POPUP_OPENED,
+	RI_EXTENSION_POPUP_RESIZED,
+	RI_EXTENSION_POPUP_CLOSED,
+	RI_EXTENSION_PROMPT_REQUESTED,
+	RI_EXTENSION_PROMPT_CANCELLED,
+	RI_EXTENSION_INSTALL_COMPLETED,
+	RI_EXTENSION_INSTALL_FAILED
 } ri_event_type;
 
 /* Bit flags in ri_event.code for RI_NAV_STATE_CHANGED. */
@@ -170,6 +178,9 @@ enum {
 /* Extended 64-bit capability flags (bits 31+). */
 #define RI_CAP_NAVIGATION_LIFECYCLE (UINT64_C(1) << 31)
 #define RI_CAP_EDITABLE_STATE (UINT64_C(1) << 32)
+#define RI_CAP_EXTENSIONS (UINT64_C(1) << 33)
+#define RI_CAP_EXTENSION_COMMANDS (UINT64_C(1) << 34)
+#define RI_CAP_EXTENSION_OMNIBOX (UINT64_C(1) << 35)
 
 typedef struct ri_sdk_info {
 	uint32_t struct_size;
@@ -336,6 +347,54 @@ typedef struct ri_navigation_data {
 	int32_t net_error_code;
 } ri_navigation_data;
 
+/* Headless extension popup state payload (for RI_EXTENSION_POPUP_OPENED,
+ * RI_EXTENSION_POPUP_RESIZED, and RI_EXTENSION_POPUP_CLOSED). */
+typedef struct ri_extension_popup_data {
+	uint32_t struct_size;
+	ri_handle popup;
+	const char *extension_id;
+	int32_t width;
+	int32_t height;
+} ri_extension_popup_data;
+
+/* Extension prompt dialog kinds routed through RI_EXTENSION_PROMPT_REQUESTED. */
+typedef enum ri_extension_prompt_kind {
+	RI_EXTENSION_PROMPT_INSTALL = 1,
+	RI_EXTENSION_PROMPT_UNINSTALL = 2,
+	RI_EXTENSION_PROMPT_BLOCKED = 3,
+	RI_EXTENSION_PROMPT_FRICTION = 4,
+	RI_EXTENSION_PROMPT_REENABLE = 5,
+	RI_EXTENSION_PROMPT_PERMISSIONS = 6
+} ri_extension_prompt_kind;
+
+/* Decisions passed to extension_respond_prompt. */
+typedef enum ri_extension_prompt_decision {
+	RI_EXTENSION_PROMPT_CANCEL = 0,
+	RI_EXTENSION_PROMPT_ACCEPT = 1,
+	RI_EXTENSION_PROMPT_ACCEPT_WITH_OPTION = 2
+} ri_extension_prompt_decision;
+
+/* Structured extension install/uninstall/blocked/friction prompt payload.
+ * All strings and arrays are borrowed for the duration of the event callback. */
+typedef struct ri_extension_prompt_data {
+	uint32_t struct_size;
+	ri_extension_prompt_kind kind;
+	const char *extension_id;
+	const char *extension_name;
+	const char *extension_version;
+	const char *title;
+	const char *message;
+	const char *accept_label;
+	const char *cancel_label;
+	const char *permissions_heading;
+	const char *const *permission_warnings;
+	size_t permission_warning_count;
+	const uint8_t *icon_png;
+	size_t icon_png_size;
+	int32_t show_checkbox;
+	const char *checkbox_label;
+} ri_extension_prompt_data;
+
 /* Comprehensive event structure */
 typedef struct ri_event {
 	uint32_t struct_size;
@@ -373,6 +432,14 @@ typedef struct ri_event {
 	/* Borrowed committed page URL for RI_FAVICON_CHANGED (while url carries the
 	 * icon URL). */
 	const char *page_url;
+
+	/* Borrowed headless extension popup state for RI_EXTENSION_POPUP_OPENED,
+	 * RI_EXTENSION_POPUP_RESIZED, and RI_EXTENSION_POPUP_CLOSED. */
+	const ri_extension_popup_data *extension_popup;
+
+	/* Borrowed structured extension prompt data for
+	 * RI_EXTENSION_PROMPT_REQUESTED. */
+	const ri_extension_prompt_data *extension_prompt;
 } ri_event;
 
 typedef void (*ri_event_callback)(void *context, const ri_event *event);
@@ -569,6 +636,103 @@ typedef struct ri_navigation_stack {
 } ri_navigation_stack;
 typedef void (*ri_navigation_stack_callback)(void *context, const ri_navigation_stack *stack);
 
+/* Extension per-site access level on the active tab. */
+typedef enum ri_extension_site_access {
+	RI_EXTENSION_SITE_ACCESS_NONE = 0,
+	RI_EXTENSION_SITE_ACCESS_ON_CLICK = 1,
+	RI_EXTENSION_SITE_ACCESS_ON_SITE = 2,
+	RI_EXTENSION_SITE_ACCESS_ON_ALL_SITES = 3
+} ri_extension_site_access;
+
+/* Bit flags in ri_extension_info.flags. */
+enum {
+	RI_EXTENSION_FLAG_ENABLED = 1u << 0,
+	RI_EXTENSION_FLAG_PINNED = 1u << 1,
+	RI_EXTENSION_FLAG_CAN_PIN = 1u << 2,
+	RI_EXTENSION_FLAG_FROM_WEBSTORE = 1u << 3,
+	RI_EXTENSION_FLAG_UNPACKED = 1u << 4,
+	RI_EXTENSION_FLAG_HAS_OPTIONS_PAGE = 1u << 5,
+	RI_EXTENSION_FLAG_HAS_POPUP = 1u << 6,
+	RI_EXTENSION_FLAG_ACTION_ENABLED = 1u << 7,
+	RI_EXTENSION_FLAG_WANTS_TO_RUN = 1u << 8,
+	RI_EXTENSION_FLAG_CAN_UNINSTALL = 1u << 9,
+	RI_EXTENSION_FLAG_FORCE_PINNED = 1u << 10
+};
+
+/* Extension snapshot entry for profile_list_extensions.
+ * Colors are 32-bit ARGB (0xAARRGGBB); 0 indicates unset/default.
+ * pinned_index is 0-based within the profile's pinned order, or -1 if unpinned.
+ * All pointers are borrowed for the duration of the synchronous callback. */
+typedef struct ri_extension_info {
+	uint32_t struct_size;
+	const char *extension_id;
+	const char *name;
+	const char *short_name;
+	const char *version;
+	const char *description;
+	const char *homepage_url;
+	const char *action_title;
+	const char *badge_text;
+	uint32_t badge_text_color;
+	uint32_t badge_background_color;
+	uint32_t flags;
+	int32_t pinned_index;
+	ri_extension_site_access site_access;
+	const uint8_t *icon_png;
+	size_t icon_png_size;
+} ri_extension_info;
+
+typedef struct ri_extension_list {
+	uint32_t struct_size;
+	uint32_t item_struct_size;
+	const ri_extension_info *items;
+	size_t count;
+} ri_extension_list;
+typedef void (*ri_extension_list_callback)(void *context, const ri_extension_list *list);
+
+/* Native extension action right-click menu snapshot. Reuses ri_context_menu_item
+ * trees; execute or dismiss using request_id. */
+typedef struct ri_extension_action_menu {
+	uint32_t struct_size;
+	uint64_t request_id;
+	const char *extension_id;
+	const ri_context_menu_item *items;
+	size_t item_count;
+} ri_extension_action_menu;
+typedef void (*ri_extension_action_menu_callback)(void *context,
+												  const ri_extension_action_menu *menu);
+
+/* Modifier bitmask for extension keyboard commands and accelerator dispatch. */
+enum {
+	RI_KEY_MOD_SHIFT = 1u << 0,
+	RI_KEY_MOD_CONTROL = 1u << 1,
+	RI_KEY_MOD_ALT = 1u << 2,
+	RI_KEY_MOD_COMMAND = 1u << 3
+};
+
+/* Per-profile extension keyboard command entry (chrome.commands). */
+typedef struct ri_extension_command {
+	uint32_t struct_size;
+	const char *extension_id;
+	const char *command_name;
+	const char *description;
+	const char *shortcut;
+	int32_t is_active;
+	int32_t is_global;
+	int32_t is_action_command;
+	int32_t key_code;
+	uint32_t modifiers;
+} ri_extension_command;
+
+typedef struct ri_extension_command_list {
+	uint32_t struct_size;
+	uint32_t item_struct_size;
+	const ri_extension_command *items;
+	size_t count;
+} ri_extension_command_list;
+typedef void (*ri_extension_command_list_callback)(void *context,
+												   const ri_extension_command_list *list);
+
 typedef struct ri_api_v2 {
 	uint32_t struct_size;
 	uint32_t api_version;
@@ -757,6 +921,55 @@ typedef struct ri_api_v2 {
 
 	/* Query whether the tab's currently focused DOM element is editable. */
 	ri_status (*tab_is_focused_element_editable)(ri_handle tab, int *is_editable);
+
+	/* Chrome MV3 Extensions runtime (appended for ABI compatibility). */
+	ri_status (*profile_list_extensions)(ri_handle profile, ri_handle tab,
+										 ri_extension_list_callback callback, void *context);
+	ri_status (*profile_set_extension_pinned)(ri_handle profile, const char *extension_id,
+											  int pinned);
+	ri_status (*profile_move_pinned_extension)(ri_handle profile, const char *extension_id,
+											   size_t target_index);
+	ri_status (*profile_set_extension_enabled)(ri_handle profile, const char *extension_id,
+											   int enabled);
+	ri_status (*profile_uninstall_extension)(ri_handle profile, const char *extension_id,
+											 int show_prompt);
+	ri_status (*profile_install_unpacked_extension)(ri_handle profile, const char *directory_path);
+	ri_status (*profile_install_crx_extension)(ri_handle profile, const char *crx_path);
+
+	/* Invoke an extension action on tab. Sets *out_popup to the opaque popup
+	 * handle when a popup opens, or 0 when onClicked/blocked actions ran
+	 * directly without opening a popup. */
+	ri_status (*tab_invoke_extension_action)(ri_handle tab, const char *extension_id,
+											 ri_handle *out_popup);
+
+	/* Headless extension popup view hosting and lifecycle controls. */
+	ri_status (*extension_popup_attach)(ri_handle popup, void *parent_view);
+	ri_status (*extension_popup_detach)(ri_handle popup);
+	ri_status (*extension_popup_focus)(ri_handle popup);
+	ri_status (*extension_popup_close)(ri_handle popup);
+	ri_status (*extension_popup_inspect)(ri_handle popup);
+
+	/* Extension action right-click context menu (query/execute/dismiss). */
+	ri_status (*tab_query_extension_action_menu)(ri_handle tab, const char *extension_id,
+												 ri_extension_action_menu_callback callback,
+												 void *context);
+	ri_status (*extension_action_menu_execute)(uint64_t request_id, int32_t command_id);
+	ri_status (*extension_action_menu_dismiss)(uint64_t request_id);
+
+	/* Respond to a pending RI_EXTENSION_PROMPT_REQUESTED prompt. */
+	ri_status (*extension_respond_prompt)(uint64_t request_id,
+										  ri_extension_prompt_decision decision);
+
+	/* Per-profile chrome.commands enumeration and keybinding dispatch. */
+	ri_status (*profile_list_extension_commands)(ri_handle profile,
+												 ri_extension_command_list_callback callback,
+												 void *context);
+	ri_status (*profile_dispatch_extension_command)(ri_handle profile, ri_handle window,
+													const char *extension_id,
+													const char *command_name);
+	ri_status (*profile_dispatch_extension_accelerator)(ri_handle profile, ri_handle window,
+														int32_t key_code, uint32_t modifiers,
+														int *out_handled);
 } ri_api_v2;
 
 /* Engine entry points */

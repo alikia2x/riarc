@@ -59,7 +59,18 @@ typedef NSMenu *_Nullable (^RIDockMenuProvider)(void);
 				  request:(uint64_t)request
 					 text:(NSString *)text
 				activeTab:(ri_handle)activeTab;
+- (ri_status)acceptOmnibar:(ri_handle)session
+				generation:(uint64_t)generation
+				 candidate:(uint64_t)candidate
+				 targetTab:(ri_handle)targetTab
+					outTab:(ri_handle *)outTab;
 - (ri_status)closeOmnibar:(ri_handle)session;
+- (ri_status)executeContextMenuForTab:(ri_handle)tab
+							requestID:(uint64_t)requestID
+							   action:(ri_context_menu_action)action
+					 dynamicCommandID:(int32_t)dynamicCommandID
+							   outTab:(nullable ri_handle *)outTab;
+- (ri_status)dismissContextMenuForTab:(ri_handle)tab requestID:(uint64_t)requestID;
 - (ri_status)securityInfoForTab:(ri_handle)tab
 						outInfo:(NSDictionary<NSString *, id> *_Nullable *_Nullable)outInfo;
 - (ri_status)navigationStackForTab:(ri_handle)tab
@@ -75,6 +86,52 @@ typedef NSMenu *_Nullable (^RIDockMenuProvider)(void);
 			activeTab:(ri_handle)activeTab
 			forWindow:(ri_handle)window;
 - (ri_status)isFocusedElementEditableForTab:(ri_handle)tab outEditable:(nullable BOOL *)outEditable;
+
+/* Extensions runtime */
+- (ri_status)
+	listExtensionsForProfile:(ri_handle)profile
+						 tab:(ri_handle)tab
+					 outList:(NSArray<NSDictionary<NSString *, id> *> *_Nullable *_Nullable)outList;
+- (ri_status)setExtension:(NSString *)extensionID pinned:(BOOL)pinned forProfile:(ri_handle)profile;
+- (ri_status)movePinnedExtension:(NSString *)extensionID
+						 toIndex:(size_t)targetIndex
+					  forProfile:(ri_handle)profile;
+- (ri_status)setExtension:(NSString *)extensionID
+				  enabled:(BOOL)enabled
+			   forProfile:(ri_handle)profile;
+- (ri_status)uninstallExtension:(NSString *)extensionID
+					 showPrompt:(BOOL)showPrompt
+					 forProfile:(ri_handle)profile;
+- (ri_status)installUnpackedExtensionAtPath:(NSString *)directoryPath forProfile:(ri_handle)profile;
+- (ri_status)installCrxExtensionAtPath:(NSString *)crxPath forProfile:(ri_handle)profile;
+- (ri_status)invokeExtensionAction:(NSString *)extensionID
+							forTab:(ri_handle)tab
+						  outPopup:(ri_handle *)outPopup;
+- (ri_status)attachExtensionPopup:(ri_handle)popup toView:(nullable NSView *)view;
+- (ri_status)detachExtensionPopup:(ri_handle)popup;
+- (ri_status)focusExtensionPopup:(ri_handle)popup;
+- (ri_status)closeExtensionPopup:(ri_handle)popup;
+- (ri_status)inspectExtensionPopup:(ri_handle)popup;
+- (ri_status)queryExtensionActionMenu:(NSString *)extensionID
+							   forTab:(ri_handle)tab
+							  outMenu:(NSDictionary<NSString *, id> *_Nullable *_Nullable)outMenu;
+- (ri_status)executeExtensionActionMenu:(uint64_t)requestID commandID:(int32_t)commandID;
+- (ri_status)dismissExtensionActionMenu:(uint64_t)requestID;
+- (ri_status)respondExtensionPrompt:(uint64_t)requestID
+						   decision:(ri_extension_prompt_decision)decision;
+- (ri_status)
+	listExtensionCommandsForProfile:(ri_handle)profile
+							outList:(NSArray<NSDictionary<NSString *, id> *> *_Nullable *_Nullable)
+										outList;
+- (ri_status)dispatchExtensionCommand:(NSString *)commandName
+						  extensionID:(NSString *)extensionID
+						   forProfile:(ri_handle)profile
+							   window:(ri_handle)window;
+- (ri_status)dispatchExtensionAcceleratorKeyCode:(int32_t)keyCode
+									   modifiers:(uint32_t)modifiers
+									  forProfile:(ri_handle)profile
+										  window:(ri_handle)window
+									  outHandled:(nullable BOOL *)outHandled;
 - (void)invalidate;
 - (void)stopEvents;
 - (void)quit;

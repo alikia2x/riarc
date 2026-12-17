@@ -35,8 +35,10 @@
 
 class GURL;
 class Profile;
+class TabListInterface;
 
 namespace content {
+class DevToolsAgentHost;
 class FileSelectListener;
 class JavaScriptDialogManager;
 class NavigationHandle;
@@ -81,6 +83,10 @@ struct ProfileDeletionObserverDeleter {
 	void operator()(ProfileDeletionObserver *ptr) const;
 };
 class ProfileDownloadObserver;
+class ProfileExtensionObserver;
+struct ProfileExtensionObserverDeleter {
+	void operator()(ProfileExtensionObserver *ptr) const;
+};
 class RiNavigationPolicyThrottle;
 class SdkBrowserHost;
 class SdkDevToolsSession;
@@ -91,6 +97,29 @@ class SdkPermissionPrompt;
 class SdkTabInterface;
 class Tab;
 class TabCaptureOperation;
+
+struct OwnedExtensionPopupData {
+	ri_handle popup = 0;
+	std::string extension_id;
+	int32_t width = 0;
+	int32_t height = 0;
+};
+
+struct OwnedExtensionPromptData {
+	ri_extension_prompt_kind kind = RI_EXTENSION_PROMPT_INSTALL;
+	std::string extension_id;
+	std::string extension_name;
+	std::string extension_version;
+	std::string title;
+	std::string message;
+	std::string accept_label;
+	std::string cancel_label;
+	std::string permissions_heading;
+	std::vector<std::string> permission_warnings;
+	std::vector<uint8_t> icon_png;
+	bool show_checkbox = false;
+	std::string checkbox_label;
+};
 
 struct DynamicContextMenuItem {
 	int32_t command_id = 0;
@@ -134,6 +163,8 @@ struct PendingEvent {
 	std::optional<ri_theme_color> theme_color;
 	std::optional<ri_navigation_data> navigation;
 	std::string page_url;
+	std::optional<OwnedExtensionPopupData> extension_popup;
+	std::optional<OwnedExtensionPromptData> extension_prompt;
 };
 
 struct ProfileLease {
@@ -147,6 +178,7 @@ struct ProfileLease {
 	std::unique_ptr<BrowsingDataClearTracker, BrowsingDataClearTrackerDeleter>
 		browsing_data_tracker;
 	std::unique_ptr<SdkBrowserHost> default_browser_host;
+	std::unique_ptr<ProfileExtensionObserver, ProfileExtensionObserverDeleter> extension_observer;
 };
 
 struct PendingPermissionRequest {
@@ -178,6 +210,8 @@ public:
 	void Emit(PendingEvent event);
 	Tab *FindTab(ri_handle id);
 	Tab *FindTabByContents(content::WebContents *contents);
+	ri_handle FindProfileHandle(const Profile *profile) const;
+	SdkBrowserHost *FindActiveOrDefaultBrowserHost(ri_handle profile_id);
 	SdkBrowserHost *EnsureDefaultBrowserHost(ri_handle profile_id);
 	void CancelAllThrottlesForTab(ri_handle tab_id);
 	void CancelAllPendingPermissions();
@@ -552,6 +586,9 @@ ri_status ExecuteEditCommandOnContents(content::WebContents *contents, const cha
 									   bool allow_print);
 void InstallSdkPermissionPromptFactory(content::WebContents *contents, ri_handle profile,
 									   ri_handle tab);
+Tab *AdoptExternalTab(ri_handle profile_id, std::unique_ptr<content::WebContents> contents,
+					  const GURL &url, WindowOpenDisposition disposition, ri_handle opener_tab = 0,
+					  SdkBrowserHost *target_host = nullptr);
 
 // Engine / profile C API handlers
 ri_status Info(ri_sdk_info *info);
@@ -663,6 +700,69 @@ ri_status HistoryClose(ri_handle id);
 ri_status HistoryQuery(ri_handle id, uint64_t request, const char *query, int64_t end_time_us,
 					   uint32_t max_count);
 ri_status HistoryCancel(ri_handle id);
+
+// Extension runtime internal lifecycle & integration helpers
+class SdkExtensionKeybindingRegistry;
+struct SdkExtensionKeybindingRegistryDeleter;
+
+std::unique_ptr<ProfileExtensionObserver, ProfileExtensionObserverDeleter>
+CreateProfileExtensionObserver(ri_handle profile_handle, Profile *profile);
+std::unique_ptr<SdkExtensionKeybindingRegistry, SdkExtensionKeybindingRegistryDeleter>
+CreateSdkExtensionKeybindingRegistry(Profile *profile, TabListInterface *tab_list);
+
+void CloseExtensionPopupsForTab(ri_handle tab_id);
+void CloseExtensionPopupsForHost(SdkBrowserHost *host);
+void ShutdownExtensionsForProfile(ri_handle profile_id);
+void ShutdownAllExtensions();
+void CancelAllPendingExtensionPrompts();
+bool HasPendingExtensionPrompt(uint64_t request_id);
+
+bool DispatchSdkExtensionAccelerator(SdkExtensionKeybindingRegistry *registry, int32_t key_code,
+									 uint32_t modifiers);
+bool DispatchSdkExtensionNamedCommand(SdkExtensionKeybindingRegistry *registry,
+									  const std::string &extension_id,
+									  const std::string &command_name);
+
+struct PageExtensionContextMenuResult {
+	std::vector<DynamicContextMenuItem> items;
+	std::function<bool(int32_t, ri_handle *)> executor;
+};
+
+PageExtensionContextMenuResult
+PopulatePageExtensionContextMenu(content::WebContents *contents, content::RenderFrameHost *rfh,
+								 const content::ContextMenuParams &params);
+
+ri_handle OpenDevToolsTabForAgentHost(Profile *profile,
+									  scoped_refptr<content::DevToolsAgentHost> agent_host,
+									  bool is_worker);
+
+// Extension C API handlers
+ri_status ProfileListExtensions(ri_handle profile, ri_handle tab,
+								ri_extension_list_callback callback, void *context);
+ri_status ProfileSetExtensionPinned(ri_handle profile, const char *extension_id, int pinned);
+ri_status ProfileMovePinnedExtension(ri_handle profile, const char *extension_id,
+									 size_t target_index);
+ri_status ProfileSetExtensionEnabled(ri_handle profile, const char *extension_id, int enabled);
+ri_status ProfileUninstallExtension(ri_handle profile, const char *extension_id, int show_prompt);
+ri_status ProfileInstallUnpackedExtension(ri_handle profile, const char *directory_path);
+ri_status ProfileInstallCrxExtension(ri_handle profile, const char *crx_path);
+ri_status TabInvokeExtensionAction(ri_handle tab, const char *extension_id, ri_handle *out_popup);
+ri_status ExtensionPopupAttach(ri_handle popup, void *parent_view);
+ri_status ExtensionPopupDetach(ri_handle popup);
+ri_status ExtensionPopupFocus(ri_handle popup);
+ri_status ExtensionPopupClose(ri_handle popup);
+ri_status ExtensionPopupInspect(ri_handle popup);
+ri_status TabQueryExtensionActionMenu(ri_handle tab, const char *extension_id,
+									  ri_extension_action_menu_callback callback, void *context);
+ri_status ExtensionActionMenuExecute(uint64_t request_id, int32_t command_id);
+ri_status ExtensionActionMenuDismiss(uint64_t request_id);
+ri_status ExtensionRespondPrompt(uint64_t request_id, ri_extension_prompt_decision decision);
+ri_status ProfileListExtensionCommands(ri_handle profile,
+									   ri_extension_command_list_callback callback, void *context);
+ri_status ProfileDispatchExtensionCommand(ri_handle profile, ri_handle window,
+										  const char *extension_id, const char *command_name);
+ri_status ProfileDispatchExtensionAccelerator(ri_handle profile, ri_handle window, int32_t key_code,
+											  uint32_t modifiers, int *out_handled);
 
 } // namespace riarc::sdk
 
