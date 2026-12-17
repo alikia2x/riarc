@@ -1107,6 +1107,15 @@ struct LayoutTests {
 		             SidebarSpaceHeaderView.titleFontSize == 12.5 &&
 		             SidebarSpaceHeaderView.ellipsisButtonSize == 24,
 		             "Space header must match 36pt height, 12.5pt semibold title, and 24pt ellipsis button")
+		let spaceEllipsisButton = SpaceMenuOptionsButton.configuredButton(
+			foreground: .labelColor,
+			hoverFill: NSColor.white.withAlphaComponent(0.1)
+		)
+		precondition(spaceEllipsisButton.intrinsicContentSize == NSSize(width: 24, height: 24) &&
+		             spaceEllipsisButton.frame.size == NSSize(width: 24, height: 24),
+		             "Space header ellipsis button must have a square 24x24pt hover background")
+		precondition(spaceEllipsisButton.toolTip == nil,
+		             "Space header ellipsis button must not attach an unsolicited native tooltip")
 		precondition(SidebarHeaderView.topPadding == 6.5 && SidebarHeaderView.bottomPadding == 6.5,
 		             "sidebar header must preserve the 6.5pt top and bottom padding")
 		precondition(SidebarHeaderView.toolbarRowHeight == 28 && SidebarHeaderView.toolbarHorizontalPadding == 8,

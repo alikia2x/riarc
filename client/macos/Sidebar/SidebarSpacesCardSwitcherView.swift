@@ -1090,11 +1090,6 @@ private struct SpaceCardColumnView: View {
 				.onHover { inside in
 					dragHandleHovered = inside
 				}
-				.arcPillTooltip(
-					ArcTooltipContent(title: "Drag to Reorder Space"),
-					isHovered: dragHandleHovered && !isDraggingCard,
-					placement: .below
-				)
 				.gesture(
 					DragGesture(minimumDistance: 3, coordinateSpace: .named("spaces-carousel"))
 						.updating($isDragGestureActive) { _, state, _ in
@@ -1134,13 +1129,8 @@ private struct SpaceCardColumnView: View {
 				isMenuOpen: $isMenuOpen,
 				actions: menuActions()
 			)
-			.frame(width: 24, height: 22)
+			.frame(width: SidebarSpaceHeaderView.ellipsisButtonSize, height: SidebarSpaceHeaderView.ellipsisButtonSize)
 			.onHover { ellipsisHovered = $0 }
-			.arcPillTooltip(
-				ArcTooltipContent(title: "More options"),
-				isHovered: ellipsisHovered && !isMenuOpen,
-				placement: .below
-			)
 		}
 		.padding(.horizontal, 10)
 		.padding(.vertical, 8)

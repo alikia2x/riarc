@@ -339,6 +339,14 @@ struct SidebarSpaceMenuContent: View {
 	}
 }
 
+final class SquareSpaceMenuButton: NSButton {
+	var squareSize: CGFloat = SidebarSpaceHeaderView.ellipsisButtonSize
+
+	override var intrinsicContentSize: NSSize {
+		NSSize(width: squareSize, height: squareSize)
+	}
+}
+
 struct SpaceMenuOptionsButton: NSViewRepresentable {
 	let spaceID: UUID
 	let spaceName: String
@@ -352,19 +360,15 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 	let isMenuOpen: Binding<Bool>
 	let actions: SidebarSpaceMenuActions
 
-	func makeCoordinator() -> Coordinator {
-		Coordinator(isMenuOpen: isMenuOpen, actions: actions)
-	}
-
-	func makeNSView(context: Context) -> NSButton {
-		let button = NSButton(
-			frame: NSRect(
-				x: 0,
-				y: 0,
-				width: SidebarSpaceHeaderView.ellipsisButtonSize,
-				height: SidebarSpaceHeaderView.ellipsisButtonSize
-			)
+	static func configuredButton(
+		size: CGFloat = SidebarSpaceHeaderView.ellipsisButtonSize,
+		foreground: NSColor,
+		hoverFill: NSColor
+	) -> SquareSpaceMenuButton {
+		let button = SquareSpaceMenuButton(
+			frame: NSRect(x: 0, y: 0, width: size, height: size)
 		)
+		button.squareSize = size
 		button.isBordered = false
 		button.title = ""
 		button.imagePosition = .imageOnly
@@ -372,13 +376,45 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 		button.focusRingType = .none
 		button.wantsLayer = true
 		button.layer?.cornerRadius = 6
-		button.target = context.coordinator
-		button.action = #selector(Coordinator.openMenu(_:))
-		updateButtonAppearance(button)
+		button.layer?.cornerCurve = .continuous
+		button.setContentHuggingPriority(.required, for: .horizontal)
+		button.setContentHuggingPriority(.required, for: .vertical)
+		button.setContentCompressionResistancePriority(.required, for: .horizontal)
+		button.setContentCompressionResistancePriority(.required, for: .vertical)
+		applyButtonAppearance(button, foreground: foreground, hoverFill: hoverFill)
 		return button
 	}
 
-	func updateNSView(_ nsView: NSButton, context: Context) {
+	private static func applyButtonAppearance(
+		_ button: NSButton,
+		foreground: NSColor,
+		hoverFill: NSColor
+	) {
+		let image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "Space Options")
+		let config = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold)
+		button.image = image?.withSymbolConfiguration(config)
+		button.contentTintColor = foreground
+		button.layer?.backgroundColor = hoverFill.cgColor
+		button.toolTip = nil
+		button.setAccessibilityLabel("Space Options")
+	}
+
+	func makeCoordinator() -> Coordinator {
+		Coordinator(isMenuOpen: isMenuOpen, actions: actions)
+	}
+
+	func makeNSView(context: Context) -> SquareSpaceMenuButton {
+		let button = Self.configuredButton(
+			size: SidebarSpaceHeaderView.ellipsisButtonSize,
+			foreground: foreground,
+			hoverFill: hoverFill
+		)
+		button.target = context.coordinator
+		button.action = #selector(Coordinator.openMenu(_:))
+		return button
+	}
+
+	func updateNSView(_ nsView: SquareSpaceMenuButton, context: Context) {
 		context.coordinator.actions = actions
 		context.coordinator.spaceName = spaceName
 		context.coordinator.profiles = profiles
@@ -386,17 +422,12 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 		context.coordinator.currentProfileID = currentProfileID
 		context.coordinator.canDeleteSpace = canDeleteSpace
 		context.coordinator.showsManageSpaces = showsManageSpaces
-		updateButtonAppearance(nsView)
+		Self.applyButtonAppearance(nsView, foreground: foreground, hoverFill: hoverFill)
 	}
 
-	private func updateButtonAppearance(_ button: NSButton) {
-		let image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "Space Options")
-		let config = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold)
-		button.image = image?.withSymbolConfiguration(config)
-		button.contentTintColor = foreground
-		button.layer?.backgroundColor = hoverFill.cgColor
-		button.toolTip = "Space Options"
-		button.setAccessibilityLabel("Space Options")
+	@available(macOS 13.0, *)
+	func sizeThatFits(_ proposal: ProposedViewSize, nsView: SquareSpaceMenuButton, context: Context) -> CGSize? {
+		CGSize(width: nsView.squareSize, height: nsView.squareSize)
 	}
 
 	final class Coordinator: NSObject, NSMenuDelegate {
