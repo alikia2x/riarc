@@ -65,6 +65,14 @@ typedef NSMenu *_Nullable (^RIDockMenuProvider)(void);
 						  outStack:(NSDictionary<NSString *, id> *_Nullable *_Nullable)outStack;
 - (ri_status)goToNavigationIndex:(int32_t)index forTab:(ri_handle)tab;
 - (ri_status)setDockMenuProvider:(nullable RIDockMenuProvider)provider;
+- (ri_status)registerWindowInProfile:(ri_handle)profile
+						nativeWindow:(nullable NSWindow *)window
+						   outWindow:(ri_handle *)outWindow;
+- (ri_status)unregisterWindow:(ri_handle)window;
+- (ri_status)setWindow:(ri_handle)window active:(BOOL)active;
+- (ri_status)syncTabs:(NSArray<NSNumber *> *)tabs
+			activeTab:(ri_handle)activeTab
+			forWindow:(ri_handle)window;
 - (void)invalidate;
 - (void)stopEvents;
 - (void)quit;

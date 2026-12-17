@@ -150,7 +150,8 @@ enum {
 	RI_CAP_THEME_COLOR = 1u << 26,
 	RI_CAP_OMNIBAR_METADATA = 1u << 27,
 	RI_CAP_CAPTURE_RESIZE = 1u << 28,
-	RI_CAP_DOCK_MENU = 1u << 29
+	RI_CAP_DOCK_MENU = 1u << 29,
+	RI_CAP_WINDOW_HOST = 1u << 30
 };
 
 typedef struct ri_sdk_info {
@@ -707,6 +708,17 @@ typedef struct ri_api_v2 {
 	 * compatibility). Passing NULL clears the custom provider so AppKit supplies
 	 * its default Dock menu. */
 	ri_status (*set_dock_menu_callback)(ri_dock_menu_callback callback, void *context);
+
+	/* Headless browser window host registration and tab synchronization. The
+	 * native client remains the authoritative owner of windows and tabs; these
+	 * hooks mirror client window/tab state into Chromium's BrowserWindowInterface,
+	 * TabListInterface, and extension WindowController registries with zero
+	 * Chromium NSWindow or Views instances. */
+	ri_status (*window_register)(ri_handle profile, void *native_window, ri_handle *out_window);
+	ri_status (*window_unregister)(ri_handle window);
+	ri_status (*window_set_active)(ri_handle window, int active);
+	ri_status (*window_sync_tabs)(ri_handle window, const ri_handle *tabs, size_t tab_count,
+								  ri_handle active_tab);
 } ri_api_v2;
 
 /* Engine entry points */

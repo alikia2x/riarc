@@ -25,6 +25,7 @@
 #include "content/public/browser/browser_thread.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "riarc/sdk/chromium/ri_application_events.h"
+#include "riarc/sdk/chromium/ri_browser_host.h"
 #include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
 #include "riarc/sdk/chromium/ri_platform.h"
 #include "url/gurl.h"
@@ -115,6 +116,18 @@ Tab *Engine::FindTabByContents(content::WebContents *contents) {
 			return tab.get();
 	}
 	return nullptr;
+}
+
+SdkBrowserHost *Engine::EnsureDefaultBrowserHost(ri_handle profile_id) {
+	auto it = profiles.find(profile_id);
+	if (it == profiles.end() || !it->second.profile)
+		return nullptr;
+	if (!it->second.default_browser_host) {
+		it->second.default_browser_host = std::make_unique<SdkBrowserHost>(
+			/*window_handle=*/0, profile_id, it->second.profile, /*native_window=*/nullptr,
+			/*is_default_host=*/true);
+	}
+	return it->second.default_browser_host.get();
 }
 
 void Engine::CancelAllThrottlesForTab(ri_handle tab_id) {
@@ -241,7 +254,8 @@ ri_status Info(ri_sdk_info *info) {
 				 RI_CAP_HANG_MONITOR | RI_CAP_PUBLIC_SUFFIX | RI_CAP_DEVTOOLS_PANELS |
 				 RI_CAP_PAGE_CAPTURE | RI_CAP_SECURITY_INFO | RI_CAP_NAVIGATION_STACK |
 				 RI_CAP_DEVTOOLS_HOSTING | RI_CAP_PERMISSION_DISMISS | RI_CAP_THEME_COLOR |
-				 RI_CAP_OMNIBAR_METADATA | RI_CAP_CAPTURE_RESIZE | RI_CAP_DOCK_MENU,
+				 RI_CAP_OMNIBAR_METADATA | RI_CAP_CAPTURE_RESIZE | RI_CAP_DOCK_MENU |
+				 RI_CAP_WINDOW_HOST,
 			 "chromium",
 			 version_info::GetVersionNumber().data(),
 			 version_info::GetLastChange().data()};
@@ -292,7 +306,7 @@ ri_status OpenProfile(const char *key, ri_handle *out) {
 		return RI_BUSY;
 	const ri_handle id = e.Next();
 	e.profiles.emplace(id, ProfileLease{name, nullptr, nullptr, nullptr,
-										std::make_unique<base::CancelableTaskTracker>()});
+										std::make_unique<base::CancelableTaskTracker>(), nullptr});
 	e.opening_profiles.insert(name);
 	*out = id;
 	manager->CreateProfileAsync(
@@ -334,6 +348,9 @@ ri_status CloseProfile(ri_handle id) {
 		return RI_INVALID_HANDLE;
 	for (auto &[tab_id, tab] : e.tabs)
 		if (tab->profile() == id)
+			return RI_BUSY;
+	for (auto &[window_id, window] : e.windows)
+		if (window->profile_handle() == id)
 			return RI_BUSY;
 	std::erase_if(e.omnibars, [id](const auto &entry) { return entry.second->profile == id; });
 	std::erase_if(e.favicons,
@@ -507,6 +524,10 @@ const ri_api_v2 kAPIv2 = [] {
 	api.tab_exit_fullscreen = TabExitFullscreen;
 	api.tab_get_theme_color = TabGetThemeColor;
 	api.set_dock_menu_callback = SetDockMenuCallback;
+	api.window_register = WindowRegister;
+	api.window_unregister = WindowUnregister;
+	api.window_set_active = WindowSetActive;
+	api.window_sync_tabs = WindowSyncTabs;
 	return api;
 }();
 
@@ -521,8 +542,8 @@ bool IsSDKWebContents(content::WebContents *contents) {
 	return false;
 }
 
-bool IsSDKBrowserWindow(const BrowserWindowInterface *) {
-	return false;
+bool IsSDKBrowserWindow(const BrowserWindowInterface *browser) {
+	return sdk::SdkBrowserHost::IsInstance(browser);
 }
 
 void EmitApplicationEvent(ri_event_type type, std::string url) {
@@ -541,6 +562,7 @@ void ShutdownSDK() {
 	e.histories.clear();
 	e.omnibars.clear();
 	e.tabs.clear();
+	e.windows.clear();
 	e.pending_permissions.clear();
 	e.pending_profile_deletions.clear();
 	e.profiles.clear();

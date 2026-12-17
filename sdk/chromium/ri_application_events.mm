@@ -37,18 +37,33 @@ public:
 			pending.push_back({type, std::move(url)});
 		}
 	}
+	size_t CountStockChromeWindows() const {
+		size_t count = 0;
+		GlobalBrowserCollection::GetInstance()->ForEach([&count](BrowserWindowInterface *browser) {
+			if (!IsSDKBrowserWindow(browser))
+				++count;
+			return true;
+		});
+		return count;
+	}
 	void LogWindows(const char *phase) {
-		const size_t current = GlobalBrowserCollection::GetInstance()->GetSize();
+		const size_t current = CountStockChromeWindows();
 		if (current > peak_windows)
 			peak_windows = current;
 		LOG(INFO) << "RIARC_HOST_BROWSER_COUNT phase=" << phase << " count=" << current
 				  << " peak=" << peak_windows << " created=" << created_windows;
 	}
-	void OnBrowserCreated(BrowserWindowInterface *) override {
+	void OnBrowserCreated(BrowserWindowInterface *browser) override {
+		if (IsSDKBrowserWindow(browser))
+			return;
 		++created_windows;
 		LogWindows("added");
 	}
-	void OnBrowserClosed(BrowserWindowInterface *) override { LogWindows("closed"); }
+	void OnBrowserClosed(BrowserWindowInterface *browser) override {
+		if (IsSDKBrowserWindow(browser))
+			return;
+		LogWindows("closed");
+	}
 	bool active = false;
 	bool callback_ready = false;
 	bool buffer_initial_launch = false;

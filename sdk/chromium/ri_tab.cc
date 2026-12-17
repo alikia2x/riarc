@@ -23,6 +23,7 @@
 #include "chrome/browser/printing/printing_init.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/omnibox/chrome_omnibox_client.h"
+#include "chrome/browser/ui/tab_helpers.h"
 #include "components/favicon/content/content_favicon_driver.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "components/javascript_dialogs/app_modal_dialog_manager.h"
@@ -30,6 +31,7 @@
 #include "components/security_state/content/content_utils.h"
 #include "components/security_state/core/security_state.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
+#include "components/zoom/zoom_controller.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/devtools_agent_host.h"
@@ -57,6 +59,7 @@
 #include "net/cert/x509_certificate.h"
 #include "net/cert/x509_util.h"
 #include "printing/buildflags/buildflags.h"
+#include "riarc/sdk/chromium/ri_browser_host.h"
 #include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
 #include "riarc/sdk/chromium/ri_platform.h"
 #include "skia/ext/image_operations.h"
@@ -593,17 +596,30 @@ void RiNavigationPolicyThrottle::CancelRegistration() {
 Tab::Tab(ri_handle id, ri_handle profile, std::unique_ptr<content::WebContents> contents)
 	: content::WebContentsObserver(contents.get()), id_(id), profile_(profile),
 	  contents_(std::move(contents)) {
+	tab_interface_ = std::make_unique<SdkTabInterface>(this, contents_.get());
+	if (auto *default_host = Engine::Get().EnsureDefaultBrowserHost(profile_)) {
+		default_host->tab_list()->AddTab(tab_interface_.get(), /*make_active=*/true);
+	}
 	contents_->SetDelegate(this);
-	HistoryTabHelper::CreateForWebContents(contents_.get());
-	OneTimePermissionsTrackerHelper::CreateForWebContents(contents_.get());
-	permissions::PermissionRequestManager::CreateForWebContents(contents_.get());
+	TabHelpers::AttachTabHelpers(contents_.get());
+	// Re-apply SDK delegate and prompt overrides after standard tab helpers.
+	contents_->SetDelegate(this);
+	if (!HistoryTabHelper::FromWebContents(contents_.get()))
+		HistoryTabHelper::CreateForWebContents(contents_.get());
+	if (!OneTimePermissionsTrackerHelper::FromWebContents(contents_.get()))
+		OneTimePermissionsTrackerHelper::CreateForWebContents(contents_.get());
+	if (!permissions::PermissionRequestManager::FromWebContents(contents_.get()))
+		permissions::PermissionRequestManager::CreateForWebContents(contents_.get());
 	InstallSdkPermissionPromptFactory(contents_.get(), profile_, id_);
+	if (auto *zoom_controller = zoom::ZoomController::FromWebContents(contents_.get()))
+		zoom_controller->SetShowsNotificationBubble(false);
 #if BUILDFLAG(ENABLE_PRINTING)
 	printing::InitializePrintingForWebContents(contents_.get());
 #endif
-	favicon::CreateContentFaviconDriverForWebContents(contents_.get());
-	auto *driver = favicon::ContentFaviconDriver::FromWebContents(contents_.get());
-	driver->AddObserver(this);
+	if (!favicon::ContentFaviconDriver::FromWebContents(contents_.get()))
+		favicon::CreateContentFaviconDriverForWebContents(contents_.get());
+	if (auto *driver = favicon::ContentFaviconDriver::FromWebContents(contents_.get()))
+		driver->AddObserver(this);
 	last_zoom_factor_ =
 		blink::ZoomLevelToZoomFactor(content::HostZoomMap::GetZoomLevel(contents_.get()));
 	if (auto *zoom_map = content::HostZoomMap::GetForWebContents(contents_.get())) {
@@ -625,7 +641,9 @@ Tab::~Tab() {
 	weak_.InvalidateWeakPtrs();
 	javascript_dialogs::AppModalDialogManager::GetInstance()->CancelDialogs(contents_.get(),
 																			/*reset_state=*/true);
-	favicon::ContentFaviconDriver::FromWebContents(contents_.get())->RemoveObserver(this);
+	if (auto *driver = favicon::ContentFaviconDriver::FromWebContents(contents_.get()))
+		driver->RemoveObserver(this);
+	tab_interface_.reset();
 	contents_->SetDelegate(nullptr);
 	platform::DetachWebContentsView(contents_.get());
 	Observe(nullptr);
@@ -634,7 +652,7 @@ Tab::~Tab() {
 void Tab::PublishCurrentFavicon() {
 	auto *driver = favicon::ContentFaviconDriver::FromWebContents(contents_.get());
 	auto *entry = contents_->GetController().GetLastCommittedEntry();
-	if (driver->FaviconIsValid() && entry)
+	if (driver && driver->FaviconIsValid() && entry)
 		PublishFavicon(entry->GetFavicon().url, driver->GetFavicon());
 }
 
@@ -1385,6 +1403,8 @@ ri_status Visible(ri_handle id, int visible) {
 	if (!visible)
 		tab->CancelActiveContextMenu();
 	platform::SetWebContentsViewVisible(tab->contents(), visible != 0);
+	if (auto *iface = tab->tab_interface())
+		iface->SetVisible(visible != 0);
 	tab->SyncDevToolsToolboxVisibility(visible != 0);
 	return RI_OK;
 }

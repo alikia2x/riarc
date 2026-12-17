@@ -1,6 +1,7 @@
 #ifndef RIARC_SDK_CHROMIUM_RI_PLATFORM_H_
 #define RIARC_SDK_CHROMIUM_RI_PLATFORM_H_
 
+#include <memory>
 #include <string>
 
 namespace content {
@@ -18,6 +19,32 @@ class X509Certificate;
 } // namespace net
 
 namespace riarc::platform {
+
+struct NativeWindowMetrics {
+	int x = 0;
+	int y = 0;
+	int width = 1280;
+	int height = 800;
+	bool is_visible = false;
+	bool is_active = false;
+	bool is_minimized = false;
+	bool is_maximized = false;
+	bool is_fullscreen = false;
+};
+
+class WeakNativeWindow {
+public:
+	explicit WeakNativeWindow(void *native_window);
+	~WeakNativeWindow();
+	WeakNativeWindow(const WeakNativeWindow &) = delete;
+	WeakNativeWindow &operator=(const WeakNativeWindow &) = delete;
+
+	bool QueryMetrics(NativeWindowMetrics *out) const;
+
+private:
+	struct Impl;
+	std::unique_ptr<Impl> impl_;
+};
 
 bool IsMainUIThread();
 void AttachWebContentsView(content::WebContents *contents, void *parent_view);

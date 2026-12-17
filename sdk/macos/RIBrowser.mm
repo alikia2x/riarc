@@ -1,5 +1,6 @@
 #import "RIBrowser.h"
 #include <unordered_set>
+#include <vector>
 
 static std::unordered_set<const void *> &RILiveBrowsers() {
 	static std::unordered_set<const void *> browsers;
@@ -381,6 +382,20 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 			_api->struct_size >= offsetof(ri_api_v2, set_dock_menu_callback) +
 									 sizeof(_api->set_dock_menu_callback) &&
 			_api->set_dock_menu_callback != NULL;
+		const BOOL hasWindowRegister = _api->struct_size >= offsetof(ri_api_v2, window_register) +
+																sizeof(_api->window_register) &&
+									   _api->window_register != NULL;
+		const BOOL hasWindowUnregister =
+			_api->struct_size >=
+				offsetof(ri_api_v2, window_unregister) + sizeof(_api->window_unregister) &&
+			_api->window_unregister != NULL;
+		const BOOL hasWindowSetActive =
+			_api->struct_size >=
+				offsetof(ri_api_v2, window_set_active) + sizeof(_api->window_set_active) &&
+			_api->window_set_active != NULL;
+		const BOOL hasWindowSyncTabs = _api->struct_size >= offsetof(ri_api_v2, window_sync_tabs) +
+																sizeof(_api->window_sync_tabs) &&
+									   _api->window_sync_tabs != NULL;
 		_information = @{
 			@"api_version": @(info.api_version),
 			@"engine": RIString(info.engine),
@@ -408,7 +423,11 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 				@"profile_delete_data": @(hasDeleteProfileData),
 				@"tab_exit_fullscreen": @(hasExitFullscreen),
 				@"tab_get_theme_color": @(hasGetThemeColor),
-				@"set_dock_menu_callback": @(hasSetDockMenuCallback)
+				@"set_dock_menu_callback": @(hasSetDockMenuCallback),
+				@"window_register": @(hasWindowRegister),
+				@"window_unregister": @(hasWindowUnregister),
+				@"window_set_active": @(hasWindowSetActive),
+				@"window_sync_tabs": @(hasWindowSyncTabs)
 			}
 		};
 		if (_api->set_event_callback(RIReceive, (__bridge void *)self) != RI_OK) {
@@ -766,6 +785,50 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 	if (_dockMenuProvider)
 		return _api->set_dock_menu_callback(RIProvideDockMenu, (__bridge void *)self);
 	return _api->set_dock_menu_callback(NULL, NULL);
+}
+- (ri_status)registerWindowInProfile:(ri_handle)profile
+						nativeWindow:(nullable NSWindow *)window
+						   outWindow:(ri_handle *)outWindow {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, window_register) + sizeof(_api->window_register) ||
+		!_api->window_register)
+		return RI_UNSUPPORTED;
+	return _api->window_register(profile, window ? (__bridge void *)window : NULL, outWindow);
+}
+- (ri_status)unregisterWindow:(ri_handle)window {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, window_unregister) + sizeof(_api->window_unregister) ||
+		!_api->window_unregister)
+		return RI_UNSUPPORTED;
+	return _api->window_unregister(window);
+}
+- (ri_status)setWindow:(ri_handle)window active:(BOOL)active {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, window_set_active) + sizeof(_api->window_set_active) ||
+		!_api->window_set_active)
+		return RI_UNSUPPORTED;
+	return _api->window_set_active(window, active ? 1 : 0);
+}
+- (ri_status)syncTabs:(NSArray<NSNumber *> *)tabs
+			activeTab:(ri_handle)activeTab
+			forWindow:(ri_handle)window {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, window_sync_tabs) + sizeof(_api->window_sync_tabs) ||
+		!_api->window_sync_tabs)
+		return RI_UNSUPPORTED;
+	std::vector<ri_handle> handles;
+	handles.reserve(tabs.count);
+	for (NSNumber *n in tabs)
+		handles.push_back(n.unsignedLongLongValue);
+	return _api->window_sync_tabs(window, handles.empty() ? NULL : handles.data(), handles.size(),
+								  activeTab);
 }
 - (void)quit {
 	if (_api)

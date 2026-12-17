@@ -77,11 +77,13 @@ struct ProfileDeletionObserverDeleter {
 };
 class ProfileDownloadObserver;
 class RiNavigationPolicyThrottle;
+class SdkBrowserHost;
 class SdkDevToolsSession;
 struct SdkDevToolsSessionDeleter {
 	void operator()(SdkDevToolsSession *ptr) const;
 };
 class SdkPermissionPrompt;
+class SdkTabInterface;
 class Tab;
 class TabCaptureOperation;
 
@@ -135,6 +137,7 @@ struct ProfileLease {
 	raw_ptr<Profile> profile = nullptr;
 	std::unique_ptr<ProfileDownloadObserver> download_observer;
 	std::unique_ptr<base::CancelableTaskTracker> history_task_tracker;
+	std::unique_ptr<SdkBrowserHost> default_browser_host;
 };
 
 struct PendingPermissionRequest {
@@ -166,6 +169,7 @@ public:
 	void Emit(PendingEvent event);
 	Tab *FindTab(ri_handle id);
 	Tab *FindTabByContents(content::WebContents *contents);
+	SdkBrowserHost *EnsureDefaultBrowserHost(ri_handle profile_id);
 	void CancelAllThrottlesForTab(ri_handle tab_id);
 	void CancelAllPendingPermissions();
 
@@ -173,6 +177,7 @@ public:
 	std::map<ri_handle, std::unique_ptr<HistorySession>> histories;
 	std::map<ri_handle, std::unique_ptr<OmnibarSession>> omnibars;
 	std::map<ri_handle, ProfileLease> profiles;
+	std::map<ri_handle, std::unique_ptr<SdkBrowserHost>> windows;
 	std::set<std::string> opening_profiles;
 	std::set<std::string> deleting_profiles;
 	std::map<std::string, std::unique_ptr<ProfileDeletionObserver, ProfileDeletionObserverDeleter>>
@@ -233,6 +238,7 @@ public:
 	ri_handle id() const { return id_; }
 	ri_handle profile() const { return profile_; }
 	uint64_t document_epoch() const { return document_epoch_; }
+	SdkTabInterface *tab_interface() { return tab_interface_.get(); }
 	SdkDevToolsSession *devtools_session() { return devtools_session_.get(); }
 	const SdkDevToolsSession *devtools_session() const { return devtools_session_.get(); }
 	base::WeakPtr<Tab> GetWeakPtr() { return weak_.GetWeakPtr(); }
@@ -408,6 +414,7 @@ private:
 	bool is_fullscreen_ = false;
 	std::set<int64_t> deferred_start_navigation_ids_;
 	std::unique_ptr<content::WebContents> contents_;
+	std::unique_ptr<SdkTabInterface> tab_interface_;
 	std::unique_ptr<SdkDevToolsSession, SdkDevToolsSessionDeleter> devtools_session_;
 	uint64_t devtools_generation_ = 0;
 	std::unique_ptr<TabCaptureOperation> active_capture_;
@@ -539,6 +546,13 @@ ri_status OpenProfile(const char *key, ri_handle *out);
 ri_status CloseProfile(ri_handle id);
 ri_status ProfileDeleteData(const char *profile_key);
 ri_status Quit();
+
+// Headless browser window host C API handlers
+ri_status WindowRegister(ri_handle profile, void *native_window, ri_handle *out_window);
+ri_status WindowUnregister(ri_handle window);
+ri_status WindowSetActive(ri_handle window, int active);
+ri_status WindowSyncTabs(ri_handle window, const ri_handle *tabs, size_t tab_count,
+						 ri_handle active_tab);
 
 // Tab C API handlers
 ri_status CreateTab(ri_handle profile, const char *url, ri_handle *out);

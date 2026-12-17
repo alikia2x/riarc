@@ -187,6 +187,40 @@ NSComparisonResult PlaceSubviewDirectlyBelow(__kindof NSView *a, __kindof NSView
 
 namespace riarc::platform {
 
+struct WeakNativeWindow::Impl {
+	__weak NSWindow *window = nil;
+};
+
+WeakNativeWindow::WeakNativeWindow(void *native_window) : impl_(std::make_unique<Impl>()) {
+	if (native_window) {
+		id obj = (__bridge id)native_window;
+		if ([obj isKindOfClass:[NSWindow class]]) {
+			impl_->window = (NSWindow *)obj;
+		}
+	}
+}
+
+WeakNativeWindow::~WeakNativeWindow() = default;
+
+bool WeakNativeWindow::QueryMetrics(NativeWindowMetrics *out) const {
+	if (!out || !impl_)
+		return false;
+	NSWindow *window = impl_->window;
+	if (!window)
+		return false;
+	const NSRect frame = window.frame;
+	out->x = static_cast<int>(frame.origin.x);
+	out->y = static_cast<int>(frame.origin.y);
+	out->width = static_cast<int>(frame.size.width);
+	out->height = static_cast<int>(frame.size.height);
+	out->is_visible = window.visible;
+	out->is_active = window.keyWindow || window.mainWindow;
+	out->is_minimized = window.miniaturized;
+	out->is_maximized = window.zoomed;
+	out->is_fullscreen = (window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+	return true;
+}
+
 bool IsMainUIThread() {
 	return [NSThread isMainThread];
 }

@@ -1,0 +1,407 @@
+--- a/chrome/browser/ui/browser_manager_service.h
++++ b/chrome/browser/ui/browser_manager_service.h
+@@ -55,6 +55,11 @@ class BrowserManagerService : public KeyedService,
+   // tests has been eliminated.
+   void AddBrowserForTesting(BrowserWindowInterface* browser);
+ 
++  // Registers or unregisters an externally owned headless BrowserWindowInterface
++  // (such as an embedder SDK host) without transferring ownership.
++  void AddExternalBrowser(BrowserWindowInterface* browser);
++  void RemoveExternalBrowser(BrowserWindowInterface* browser);
++
+  protected:
+   // ProfileBrowserCollection:
+   BrowserVector GetBrowsers(Order order) override;
+@@ -85,6 +90,7 @@ class BrowserManagerService : public KeyedService,
+   // Called when browsers in `browsers_and_subscriptions_for_testing_` have
+   // closed. Removes `browser` from `browsers_and_subscriptions_for_testing_`.
+   void OnBrowserClosedForTesting(BrowserWindowInterface* browser);
++  void OnExternalBrowserClosed(BrowserWindowInterface* browser);
+ 
+   // ---------------------------------------------------------------------------
+ 
+@@ -143,6 +149,7 @@ class BrowserManagerService : public KeyedService,
+   };
+   std::vector<UnownedBrowserAndSubscriptions>
+       browsers_and_subscriptions_for_testing_;
++  std::vector<UnownedBrowserAndSubscriptions> external_browsers_;
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_BROWSER_MANAGER_SERVICE_H_
+--- a/chrome/browser/ui/browser_manager_service.cc
++++ b/chrome/browser/ui/browser_manager_service.cc
+@@ -52,6 +52,7 @@ void BrowserManagerService::Shutdown() {
+     // is released before subscriptions are destroyed.
+   }
+ 
++  external_browsers_.clear();
+   browsers_activation_order_.clear();
+ }
+ 
+@@ -75,6 +76,11 @@ size_t BrowserManagerService::GetSize() const {
+       size++;
+     }
+   }
++  for (const auto& entry : external_browsers_) {
++    if (!entry.browser->IsDeleteScheduled()) {
++      size++;
++    }
++  }
+   return size;
+ }
+ 
+@@ -206,6 +212,44 @@ void BrowserManagerService::AddBrowserForTesting(
+   observers().Notify(&BrowserCollectionObserver::OnBrowserCreated, browser);
+ }
+ 
++void BrowserManagerService::AddExternalBrowser(
++    BrowserWindowInterface* browser) {
++  CHECK(browser);
++  external_browsers_.push_back(UnownedBrowserAndSubscriptions(
++      browser,
++      browser->RegisterDidBecomeActive(base::BindRepeating(
++          &BrowserManagerService::OnBrowserActivated, base::Unretained(this))),
++      browser->RegisterDidBecomeInactive(
++          base::BindRepeating(&BrowserManagerService::OnBrowserDeactivated,
++                              base::Unretained(this))),
++      browser->RegisterBrowserDidClose(
++          base::BindRepeating(&BrowserManagerService::OnExternalBrowserClosed,
++                              base::Unretained(this)))));
++  browsers_activation_order_.push_back(browser);
++  observers().Notify(&BrowserCollectionObserver::OnBrowserCreated, browser);
++}
++
++void BrowserManagerService::RemoveExternalBrowser(
++    BrowserWindowInterface* browser) {
++  auto it = std::ranges::find_if(
++      external_browsers_,
++      [browser](
++          const UnownedBrowserAndSubscriptions& browser_and_subscriptions) {
++        return browser_and_subscriptions.browser == browser;
++      });
++  if (it == external_browsers_.end()) {
++    return;
++  }
++  std::erase(browsers_activation_order_, browser);
++  external_browsers_.erase(it);
++  observers().Notify(&BrowserCollectionObserver::OnBrowserClosed, browser);
++}
++
++void BrowserManagerService::OnExternalBrowserClosed(
++    BrowserWindowInterface* browser) {
++  RemoveExternalBrowser(browser);
++}
++
+ BrowserCollection::BrowserVector BrowserManagerService::GetBrowsers(
+     Order order) {
+   CHECK(order == Order::kCreation || order == Order::kActivation);
+@@ -242,6 +286,11 @@ BrowserCollection::BrowserVector BrowserManagerService::GetBrowsers(
+       }
+     }
+   }
++  for (auto& browser_and_subscription : external_browsers_) {
++    if (!browser_and_subscription.browser->IsDeleteScheduled()) {
++      browsers.push_back(browser_and_subscription.browser.get());
++    }
++  }
+ 
+   return browsers;
+ }
+--- a/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc
++++ b/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc
+@@ -296,15 +296,17 @@ void ClearBrowsingDataHandler::OnClearingTaskFinished(
+   }
+ 
+   if (tab && data_types.find(BrowsingDataType::HISTORY) != data_types.end()) {
+-    ui::ElementContext context =
+-        BrowserElements::From(tab->GetBrowserWindowInterface())->GetContext();
+-    ui::TrackedElement* const browser_element =
+-        ui::ElementTracker::GetElementTracker()->GetUniqueElement(
+-            kBrowserViewElementId, context);
+-    CHECK(browser_element);
+-    ui::ElementTracker::GetFrameworkDelegate()->NotifyCustomEvent(
+-        browser_element,
+-        browsing_data_important_sites_util::kClearBrowsingDataHistoryEventId);
++    if (auto* browser_elements =
++            BrowserElements::From(tab->GetBrowserWindowInterface())) {
++      ui::ElementContext context = browser_elements->GetContext();
++      if (ui::TrackedElement* const browser_element =
++              ui::ElementTracker::GetElementTracker()->GetUniqueElement(
++                  kBrowserViewElementId, context)) {
++        ui::ElementTracker::GetFrameworkDelegate()->NotifyCustomEvent(
++            browser_element, browsing_data_important_sites_util::
++                                 kClearBrowsingDataHistoryEventId);
++      }
++    }
+   }
+ 
+   ResolveJavascriptCallback(base::Value(webui_callback_id), result);
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -835,65 +835,79 @@ std::vector<int> GetIndicesForCommand(TabStripModel* tab_strip_model) {
+ }  // namespace
+ 
+ bool IsCommandEnabled(BrowserWindowInterface* browser, int command) {
+-  return BrowserCommandController::From(browser)->IsCommandEnabled(command);
++  auto* controller = BrowserCommandController::From(browser);
++  return controller ? controller->IsCommandEnabled(command) : false;
+ }
+ 
+ bool SupportsCommand(BrowserWindowInterface* browser, int command) {
+-  return BrowserCommandController::From(browser)->SupportsCommand(command);
++  auto* controller = BrowserCommandController::From(browser);
++  return controller ? controller->SupportsCommand(command) : false;
+ }
+ 
+ bool ExecuteCommand(BrowserWindowInterface* browser,
+                     int command,
+                     base::TimeTicks time_stamp) {
+-  return BrowserCommandController::From(browser)->ExecuteCommand(
+-      command, std::nullopt, time_stamp);
++  auto* controller = BrowserCommandController::From(browser);
++  return controller
++             ? controller->ExecuteCommand(command, std::nullopt, time_stamp)
++             : false;
+ }
+ 
+ bool ExecuteCommandWithContext(BrowserWindowInterface* browser,
+                                int command,
+                                actions::ActionInvocationContext context,
+                                base::TimeTicks time_stamp) {
+-  return BrowserCommandController::From(browser)->ExecuteCommand(
+-      command, std::move(context), time_stamp);
++  auto* controller = BrowserCommandController::From(browser);
++  return controller
++             ? controller->ExecuteCommand(command, std::move(context),
++                                          time_stamp)
++             : false;
+ }
+ 
+ bool ExecuteCommandWithDisposition(BrowserWindowInterface* browser,
+                                    int command,
+                                    WindowOpenDisposition disposition,
+                                    base::TimeTicks time_stamp) {
+-  return BrowserCommandController::From(browser)->ExecuteCommandWithDisposition(
+-      command, disposition, std::nullopt, time_stamp);
++  auto* controller = BrowserCommandController::From(browser);
++  return controller ? controller->ExecuteCommandWithDisposition(
++                          command, disposition, std::nullopt, time_stamp)
++                    : false;
+ }
+ 
+ bool ExecuteCommandWithDispositionAndContext(
+     BrowserWindowInterface* browser,
+     int command,
+     WindowOpenDisposition disposition,
+     actions::ActionInvocationContext context,
+     base::TimeTicks time_stamp) {
+-  return BrowserCommandController::From(browser)->ExecuteCommandWithDisposition(
+-      command, disposition, std::move(context), time_stamp);
++  auto* controller = BrowserCommandController::From(browser);
++  return controller ? controller->ExecuteCommandWithDisposition(
++                          command, disposition, std::move(context), time_stamp)
++                    : false;
+ }
+ 
+ void UpdateCommandEnabled(BrowserWindowInterface* browser,
+                           int command,
+                           bool enabled) {
+-  BrowserCommandController::From(browser)->UpdateCommandEnabled(command,
+-                                                                enabled);
++  if (auto* controller = BrowserCommandController::From(browser)) {
++    controller->UpdateCommandEnabled(command, enabled);
++  }
+ }
+ 
+ void AddCommandObserver(BrowserWindowInterface* browser,
+                         int command,
+                         CommandObserver* observer) {
+-  BrowserCommandController::From(browser)->AddCommandObserver(command,
+-                                                              observer);
++  if (auto* controller = BrowserCommandController::From(browser)) {
++    controller->AddCommandObserver(command, observer);
++  }
+ }
+ 
+ void RemoveCommandObserver(BrowserWindowInterface* browser,
+                            int command,
+                            CommandObserver* observer) {
+-  BrowserCommandController::From(browser)->RemoveCommandObserver(command,
+-                                                                 observer);
++  if (auto* controller = BrowserCommandController::From(browser)) {
++    controller->RemoveCommandObserver(command, observer);
++  }
+ }
+ 
+ int GetContentRestrictions(const BrowserWindowInterface* browser) {
+--- a/chrome/browser/ui/tab_contents/core_tab_helper.cc
++++ b/chrome/browser/ui/tab_contents/core_tab_helper.cc
+@@ -110,8 +110,10 @@ void CoreTabHelper::UpdateContentRestrictions(int content_restrictions) {
+           web_contents());
+   if (!browser) {
+     return;
+   }
+ 
+-  chrome::BrowserCommandController::From(browser)->ContentRestrictionsChanged();
++  if (auto* controller = chrome::BrowserCommandController::From(browser)) {
++    controller->ContentRestrictionsChanged();
++  }
+ #endif
+ }
+@@ -441,37 +443,44 @@ void CoreTabHelper::NavigationEntriesDeleted() {
+ #if !BUILDFLAG(IS_ANDROID)
+   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+       [this](BrowserWindowInterface* browser) {
+         if (web_contents() ==
+             browser->GetTabStripModel()->GetActiveWebContents()) {
+-          chrome::BrowserCommandController::From(browser)->TabStateChanged();
++          if (auto* controller =
++                  chrome::BrowserCommandController::From(browser)) {
++            controller->TabStateChanged();
++          }
+         }
+         return true;
+       });
+ #endif
+ }
+ 
+ // Notify browser commands that depend on whether focus is in the
+ // web contents or not.
+ void CoreTabHelper::OnWebContentsFocused(
+     content::RenderWidgetHost* render_widget_host) {
+ #if !BUILDFLAG(IS_ANDROID)
+   BrowserWindowInterface* browser =
+       GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+           web_contents());
+   if (browser) {
+-    chrome::BrowserCommandController::From(browser)->WebContentsFocusChanged();
++    if (auto* controller = chrome::BrowserCommandController::From(browser)) {
++      controller->WebContentsFocusChanged();
++    }
+   }
+ #endif  // BUILDFLAG(IS_ANDROID)
+ }
+ 
+ void CoreTabHelper::OnWebContentsLostFocus(
+     content::RenderWidgetHost* render_widget_host) {
+ #if !BUILDFLAG(IS_ANDROID)
+   BrowserWindowInterface* browser =
+       GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+           web_contents());
+   if (browser) {
+-    chrome::BrowserCommandController::From(browser)->WebContentsFocusChanged();
++    if (auto* controller = chrome::BrowserCommandController::From(browser)) {
++      controller->WebContentsFocusChanged();
++    }
+   }
+ #endif  // BUILDFLAG(IS_ANDROID)
+ }
+--- a/chrome/browser/ui/tab_helpers.h
++++ b/chrome/browser/ui/tab_helpers.h
+@@ -40,5 +40,9 @@ namespace prerender {
+ namespace tabs {
+ class TabModel;
+ }  // namespace tabs
++
++namespace riarc::sdk {
++class Tab;
++}  // namespace riarc::sdk
+ 
+ // A "tab contents" is a WebContents that is used as a tab in a browser window
+@@ -64,5 +68,6 @@ class TabHelpers {
+ #else
+   friend class chrome::BrowserTabStripModelDelegate;
+   friend class tabs::TabModel;
++  friend class riarc::sdk::Tab;
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+--- a/chrome/browser/ui/toolbar/cast/cast_toolbar_button_controller.cc
++++ b/chrome/browser/ui/toolbar/cast/cast_toolbar_button_controller.cc
+@@ -182,44 +182,54 @@ void CastToolbarButtonController::MaybeToggleIconVisibility() {
+         if (browser->GetProfile() != profile_) {
+           return true;
+         }
+-        auto* action_item = actions::ActionManager::Get().FindAction(
+-            kActionRouteMedia,
+-            BrowserActions::From(browser)->root_action_item());
++        auto* browser_actions = BrowserActions::From(browser);
++        auto* action_item =
++            browser_actions
++                ? actions::ActionManager::Get().FindAction(
++                      kActionRouteMedia, browser_actions->root_action_item())
++                : nullptr;
+         // Update the action item's pinnable state based on the enterprise
+         // policy.
+-        if (shown_by_policy) {
+-          action_item->SetProperty(
+-              actions::kActionItemPinnableKey,
+-              static_cast<std::underlying_type_t<actions::ActionPinnableState>>(
+-                  actions::ActionPinnableState::kEnterpriseControlled));
+-        } else {
+-          action_item->SetProperty(
+-              actions::kActionItemPinnableKey,
+-              static_cast<std::underlying_type_t<actions::ActionPinnableState>>(
+-                  actions::ActionPinnableState::kPinnable));
++        if (action_item) {
++          if (shown_by_policy) {
++            action_item->SetProperty(
++                actions::kActionItemPinnableKey,
++                static_cast<
++                    std::underlying_type_t<actions::ActionPinnableState>>(
++                    actions::ActionPinnableState::kEnterpriseControlled));
++          } else {
++            action_item->SetProperty(
++                actions::kActionItemPinnableKey,
++                static_cast<
++                    std::underlying_type_t<actions::ActionPinnableState>>(
++                    actions::ActionPinnableState::kPinnable));
++          }
+         }
+         // Update the toolbar button's visibility.
+         // WebUIBrowser does not have a BrowserView.
+         // TODO(webium): make an pinned toolbar actions container for
+         // WebUIBrowser.
+         if (auto* controller =
+                 browser->GetFeatures().pinned_toolbar_actions()) {
+           controller->ShowActionEphemerallyInToolbar(kActionRouteMedia,
+                                                      ShouldEnableAction());
+         }
+         return true;
+       });
+ }
+ 
+ void CastToolbarButtonController::UpdateToggleMediaRouterRemotingAction() {
+   bool checked = profile_->GetPrefs()->GetBoolean(
+       media_router::prefs::kMediaRouterMediaRemotingEnabled);
+   ProfileBrowserCollection::GetForProfile(profile_)->ForEach(
+       [checked](BrowserWindowInterface* browser) {
+-        actions::ActionManager::Get()
+-            .FindAction(kActionMediaRouterToggleMediaRemoting,
+-                        BrowserActions::From(browser)->root_action_item())
+-            ->SetChecked(checked);
++        if (auto* browser_actions = BrowserActions::From(browser)) {
++          if (auto* action_item = actions::ActionManager::Get().FindAction(
++                  kActionMediaRouterToggleMediaRemoting,
++                  browser_actions->root_action_item())) {
++            action_item->SetChecked(checked);
++          }
++        }
+         return true;
+       });
+ }
+--- a/chrome/browser/ui/toolbar/pinned_toolbar/pinned_translate_action_listener.cc
++++ b/chrome/browser/ui/toolbar/pinned_toolbar/pinned_translate_action_listener.cc
+@@ -73,7 +73,11 @@ void PinnedTranslateActionListener::TabForegrounded(tabs::TabInterface* tab) {
+ actions::ActionItem* PinnedTranslateActionListener::GetTranslateActionItem(
+     BrowserWindowInterface* browser) {
+-  return actions::ActionManager::Get().FindAction(
+-      kActionShowTranslate, BrowserActions::From(browser)->root_action_item());
++  auto* browser_actions = BrowserActions::From(browser);
++  if (!browser_actions) {
++    return nullptr;
++  }
++  return actions::ActionManager::Get().FindAction(
++      kActionShowTranslate, browser_actions->root_action_item());
+ }
+ 
+
