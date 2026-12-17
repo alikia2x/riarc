@@ -1135,7 +1135,7 @@ private struct DragPreviewCardView: View {
 			? 7
 			: (10 + CGFloat(max(0, model.landingDepth)) * SidebarAppearance.folderIndentWidth)
 		let trailingPadding: CGFloat = isCompact ? 7 : 10
-		let iconSize: CGFloat = isFavoriteTile ? 19 : 16
+		let iconSize: CGFloat = isFavoriteTile ? SidebarAppearance.favoriteIconSize : 16
 		let iconCenterX: CGFloat = isFavoriteTile ? (box.width / 2) : (leadingPadding + 8)
 		let titleLeading: CGFloat = leadingPadding + 16 + (isCompact ? 5 : 9)
 

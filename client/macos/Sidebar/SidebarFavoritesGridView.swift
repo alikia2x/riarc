@@ -484,12 +484,19 @@ private struct SidebarFavoriteTileView: View {
 							color: Color(nsColor: isHighlightedActive ? colors.activeTabText : colors.text)
 						)
 					} else if let favicon = item.favicon {
+						let adaptMonochrome = FavoriteFaviconColorAnalyzer
+							.monochromeTone(for: favicon)
+							.needsTemplateAdaptation(isDarkSurface: colors.isDark)
 						Image(nsImage: favicon)
-							.renderingMode(.original)
+							.renderingMode(adaptMonochrome ? .template : .original)
 							.resizable()
 							.interpolation(.high)
 							.scaledToFit()
-							.frame(width: 19, height: 19)
+							.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabText : colors.text))
+							.frame(
+								width: SidebarAppearance.favoriteIconSize,
+								height: SidebarAppearance.favoriteIconSize
+							)
 					} else if !item.title.isEmpty || !hostDisplay.isEmpty {
 						Text(monogram)
 							.font(.system(size: 13, weight: .semibold, design: .rounded))

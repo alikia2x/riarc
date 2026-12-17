@@ -345,12 +345,23 @@ final class FaviconStore {
 		return components.url?.absoluteString ?? trimmed
 	}
 
-	private static func decode(_ data: Data) -> NSImage? {
+	static let logicalIconSize: CGFloat = 16
+
+	static func decode(_ data: Data) -> NSImage? {
 		guard let representation = NSBitmapImageRep(data: data) else { return nil }
-		let size = NSSize(width: representation.pixelsWide, height: representation.pixelsHigh)
-		guard size.width > 0, size.height > 0 else { return nil }
-		representation.size = size
-		let image = NSImage(size: size)
+		let pixelsWide = representation.pixelsWide
+		let pixelsHigh = representation.pixelsHigh
+		guard pixelsWide > 0, pixelsHigh > 0 else { return nil }
+		let maxPixelDimension = CGFloat(max(pixelsWide, pixelsHigh))
+		let backingScale: CGFloat = maxPixelDimension > logicalIconSize
+			? maxPixelDimension / logicalIconSize
+			: 1.0
+		let pointSize = NSSize(
+			width: CGFloat(pixelsWide) / backingScale,
+			height: CGFloat(pixelsHigh) / backingScale
+		)
+		representation.size = pointSize
+		let image = NSImage(size: pointSize)
 		image.addRepresentation(representation)
 		return image
 	}

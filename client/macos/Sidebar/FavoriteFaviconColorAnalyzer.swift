@@ -126,19 +126,41 @@ struct FavoriteTileAccentPalette: Equatable, Sendable {
 	}
 }
 
+enum FaviconMonochromeTone: Equatable, Sendable {
+	case none
+	case dark
+	case light
+
+	func needsTemplateAdaptation(isDarkSurface: Bool) -> Bool {
+		switch self {
+		case .dark:
+			return isDarkSurface
+		case .light:
+			return !isDarkSurface
+		case .none:
+			return false
+		}
+	}
+}
+
 final class FavoriteFaviconColorAnalyzer {
-	private final class PaletteBox: NSObject {
+	private struct CachedAnalysis {
 		let palette: FavoriteTileAccentPalette
-		init(_ palette: FavoriteTileAccentPalette) {
-			self.palette = palette
+		let monochromeTone: FaviconMonochromeTone
+	}
+
+	private final class AnalysisBox: NSObject {
+		let analysis: CachedAnalysis
+		init(_ analysis: CachedAnalysis) {
+			self.analysis = analysis
 		}
 	}
 
 	private static let sampleDimension = 16
 	private static let hueBinCount = 12
 	private static let cacheLock = NSLock()
-	private static let cache: NSCache<NSImage, PaletteBox> = {
-		let store = NSCache<NSImage, PaletteBox>()
+	private static let cache: NSCache<NSImage, AnalysisBox> = {
+		let store = NSCache<NSImage, AnalysisBox>()
 		store.countLimit = 128
 		return store
 	}()
@@ -153,23 +175,36 @@ final class FavoriteFaviconColorAnalyzer {
 
 	static func palette(for image: NSImage?) -> FavoriteTileAccentPalette {
 		guard let image else { return .neutral }
+		return cachedAnalysis(for: image).palette
+	}
+
+	static func monochromeTone(for image: NSImage?) -> FaviconMonochromeTone {
+		guard let image else { return .none }
+		return cachedAnalysis(for: image).monochromeTone
+	}
+
+	private static func cachedAnalysis(for image: NSImage) -> CachedAnalysis {
 		cacheLock.lock()
 		if let cached = cache.object(forKey: image) {
 			cacheLock.unlock()
-			return cached.palette
+			return cached.analysis
 		}
 		cacheLock.unlock()
 
-		let extracted = extractPalette(from: image)
+		let extracted = extractAnalysis(from: image)
 
 		cacheLock.lock()
-		cache.setObject(PaletteBox(extracted), forKey: image)
+		cache.setObject(AnalysisBox(extracted), forKey: image)
 		extractionCount += 1
 		cacheLock.unlock()
 		return extracted
 	}
 
 	static func extractPalette(from image: NSImage) -> FavoriteTileAccentPalette {
+		extractAnalysis(from: image).palette
+	}
+
+	private static func extractAnalysis(from image: NSImage) -> CachedAnalysis {
 		let dim = sampleDimension
 		var pixels = [UInt8](repeating: 0, count: dim * dim * 4)
 		guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
@@ -182,7 +217,7 @@ final class FavoriteFaviconColorAnalyzer {
 		      	space: colorSpace,
 		      	bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
 		      ) else {
-			return .neutral
+			return CachedAnalysis(palette: .neutral, monochromeTone: .none)
 		}
 
 		// Flip coordinate system so byte row 0 corresponds to visual top of the favicon.
@@ -217,17 +252,37 @@ final class FavoriteFaviconColorAnalyzer {
 		samples.reserveCapacity(dim * dim)
 		var hueHistogram = [Double](repeating: 0, count: hueBinCount)
 		var totalWeight = 0.0
+		var opaqueWeight = 0.0
+		var achromaticWeight = 0.0
+		var weightedLuminance = 0.0
+		var darkWeight = 0.0
+		var lightWeight = 0.0
 		let center = Double(dim) * 0.5
 
 		for row in 0..<dim {
 			for col in 0..<dim {
 				let offset = (row * dim + col) * 4
 				let a = Double(pixels[offset + 3]) / 255.0
-				guard a >= 0.25 else { continue }
+				guard a >= 0.20 else { continue }
 				let r = min(1.0, (Double(pixels[offset]) / 255.0) / a)
 				let g = min(1.0, (Double(pixels[offset + 1]) / 255.0) / a)
 				let b = min(1.0, (Double(pixels[offset + 2]) / 255.0) / a)
 
+				opaqueWeight += a
+				let chroma = max(r, max(g, b)) - min(r, min(g, b))
+				if chroma <= 0.14 {
+					achromaticWeight += a
+				}
+				let luminance = BrowserAppearance.relativeLuminance(r: r, g: g, b: b)
+				weightedLuminance += luminance * a
+				if luminance <= 0.22 {
+					darkWeight += a
+				}
+				if luminance >= 0.72 {
+					lightWeight += a
+				}
+
+				guard a >= 0.25 else { continue }
 				let hsl = BrowserAppearance.rgbToHSL(r: r, g: g, b: b)
 				guard hsl.saturation >= 0.16, hsl.lightness >= 0.08, hsl.lightness <= 0.94 else {
 					continue
@@ -255,8 +310,25 @@ final class FavoriteFaviconColorAnalyzer {
 			}
 		}
 
+		let monochromeTone: FaviconMonochromeTone = {
+			let pixelCapacity = Double(dim * dim)
+			guard opaqueWeight >= 4.0,
+			      opaqueWeight / pixelCapacity <= 0.82,
+			      achromaticWeight / opaqueWeight >= 0.94 else {
+				return .none
+			}
+			let avgLuminance = weightedLuminance / opaqueWeight
+			if avgLuminance <= 0.16 && darkWeight / opaqueWeight >= 0.88 {
+				return .dark
+			}
+			if avgLuminance >= 0.80 && lightWeight / opaqueWeight >= 0.88 {
+				return .light
+			}
+			return .none
+		}()
+
 		guard totalWeight >= 2.2, !samples.isEmpty else {
-			return .neutral
+			return CachedAnalysis(palette: .neutral, monochromeTone: monochromeTone)
 		}
 
 		var peakBin = 0
@@ -278,10 +350,13 @@ final class FavoriteFaviconColorAnalyzer {
 
 		if dominantCoverage >= 0.80 {
 			let stops = Array(repeating: dominantColor, count: FavoriteTileAccentPalette.sectorCount)
-			return FavoriteTileAccentPalette(
-				kind: .singleHue,
-				ringColors: stops,
-				dominantColor: dominantColor
+			return CachedAnalysis(
+				palette: FavoriteTileAccentPalette(
+					kind: .singleHue,
+					ringColors: stops,
+					dominantColor: dominantColor
+				),
+				monochromeTone: monochromeTone
 			)
 		}
 
@@ -382,10 +457,13 @@ final class FavoriteFaviconColorAnalyzer {
 			)
 		}
 
-		return FavoriteTileAccentPalette(
-			kind: .multiHue,
-			ringColors: smoothed,
-			dominantColor: dominantColor
+		return CachedAnalysis(
+			palette: FavoriteTileAccentPalette(
+				kind: .multiHue,
+				ringColors: smoothed,
+				dominantColor: dominantColor
+			),
+			monochromeTone: monochromeTone
 		)
 	}
 

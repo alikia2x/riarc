@@ -12,6 +12,7 @@ enum ArcPolishTests {
 		testArcPillTooltipAnchorPlacementAboveBelowAndEdgeFlipping()
 		testFloatingSurfaceShadowNonClippingAndAlignment()
 		testActiveFavoriteFaviconColorExtractionCachingAndFallbacks()
+		testFavoriteIconSizingRetinaDecodingAndMonochromeAdaptation()
 		testCursorAnchoredTabTooltipsInlineRenameSelectionAndClickOutsideUnfocus()
 	}
 
@@ -939,6 +940,115 @@ enum ArcPolishTests {
 		let cachedAgain = FavoriteFaviconColorAnalyzer.palette(for: googleLike)
 		precondition(cachedAgain == googlePalette && FavoriteFaviconColorAnalyzer.extractionCount == extractionsBefore,
 		             "repeated palette lookups for the same NSImage must hit cache without recomputing")
+	}
+
+	static func testFavoriteIconSizingRetinaDecodingAndMonochromeAdaptation() {
+		// 1. Favorite icon logical size matches original macOS Arc (16x16 pt = 32x32 px at 2x Retina).
+		precondition(SidebarAppearance.favoriteIconSize == 16,
+		             "Favorite tile icon size must match original macOS Arc 16pt (32px at 2x Retina)")
+		precondition(FaviconStore.logicalIconSize == 16,
+		             "FaviconStore logical icon size must be 16pt for 1:1 Retina mapping")
+
+		// 2. Decoding 32x32, 64x64, 16x16, and non-square 32x24 PNGs preserves full Retina pixel backing.
+		func makePNG(width: Int, height: Int, color: NSColor) -> Data {
+			let rep = NSBitmapImageRep(
+				bitmapDataPlanes: nil,
+				pixelsWide: width,
+				pixelsHigh: height,
+				bitsPerSample: 8,
+				samplesPerPixel: 4,
+				hasAlpha: true,
+				isPlanar: false,
+				colorSpaceName: .deviceRGB,
+				bytesPerRow: 0,
+				bitsPerPixel: 0
+			)!
+			for y in 0..<height {
+				for x in 0..<width {
+					rep.setColor(color, atX: x, y: y)
+				}
+			}
+			return rep.representation(using: .png, properties: [:])!
+		}
+
+		let retina32 = FaviconStore.decode(makePNG(width: 32, height: 32, color: .systemBlue))!
+		let rep32 = retina32.representations.first as! NSBitmapImageRep
+		precondition(retina32.size == NSSize(width: 16, height: 16) && rep32.size == NSSize(width: 16, height: 16),
+		             "32x32 PNG favicon must decode to 16x16 pt logical size for 2x Retina rendering")
+		precondition(rep32.pixelsWide == 32 && rep32.pixelsHigh == 32,
+		             "32x32 PNG favicon must retain 32x32 physical backing pixels")
+
+		let hiRes64 = FaviconStore.decode(makePNG(width: 64, height: 64, color: .systemGreen))!
+		let rep64 = hiRes64.representations.first as! NSBitmapImageRep
+		precondition(hiRes64.size == NSSize(width: 16, height: 16) && rep64.pixelsWide == 64 && rep64.pixelsHigh == 64,
+		             "64x64 PNG favicon must decode to 16x16 pt while preserving 64x64 backing pixels")
+
+		let nonSquare32x24 = FaviconStore.decode(makePNG(width: 32, height: 24, color: .systemOrange))!
+		let rep32x24 = nonSquare32x24.representations.first as! NSBitmapImageRep
+		precondition(nonSquare32x24.size == NSSize(width: 16, height: 12) &&
+		             rep32x24.pixelsWide == 32 && rep32x24.pixelsHigh == 24,
+		             "non-square 32x24 Retina favicon must preserve aspect ratio at 2x scale")
+
+		let lowRes16 = FaviconStore.decode(makePNG(width: 16, height: 16, color: .systemRed))!
+		let rep16 = lowRes16.representations.first as! NSBitmapImageRep
+		precondition(lowRes16.size == NSSize(width: 16, height: 16) && rep16.pixelsWide == 16 && rep16.pixelsHigh == 16,
+		             "16x16 1x PNG favicon must stay 16x16 pt with 16x16 pixels")
+
+		// 3. Monochrome dark/light silhouette detection adapts low-contrast glyphs without touching colored or bicolored icons.
+		FavoriteFaviconColorAnalyzer.clearCache()
+
+		let darkOutlineGlyph = makeSyntheticIcon { x, y in
+			let dx = Double(x) - 15.5
+			let dy = Double(y) - 15.5
+			let dist = sqrt(dx * dx + dy * dy)
+			return (dist >= 7.0 && dist <= 11.5) ? NSColor(srgbRed: 0.04, green: 0.04, blue: 0.04, alpha: 1.0) : .clear
+		}
+		let darkTone = FavoriteFaviconColorAnalyzer.monochromeTone(for: darkOutlineGlyph)
+		precondition(darkTone == .dark &&
+		             darkTone.needsTemplateAdaptation(isDarkSurface: true) &&
+		             !darkTone.needsTemplateAdaptation(isDarkSurface: false),
+		             "dark monochrome silhouette favicon must adapt on dark surfaces and stay original on light surfaces")
+
+		let lightOutlineGlyph = makeSyntheticIcon { x, y in
+			let dx = Double(x) - 15.5
+			let dy = Double(y) - 15.5
+			let dist = sqrt(dx * dx + dy * dy)
+			return (dist >= 7.0 && dist <= 11.5) ? NSColor(srgbRed: 0.98, green: 0.98, blue: 0.98, alpha: 1.0) : .clear
+		}
+		let lightTone = FavoriteFaviconColorAnalyzer.monochromeTone(for: lightOutlineGlyph)
+		precondition(lightTone == .light &&
+		             !lightTone.needsTemplateAdaptation(isDarkSurface: true) &&
+		             lightTone.needsTemplateAdaptation(isDarkSurface: false),
+		             "light monochrome silhouette favicon must adapt on light surfaces and stay original on dark surfaces")
+
+		let chromaticIcon = makeSyntheticIcon { x, y in
+			let dx = Double(x) - 15.5
+			let dy = Double(y) - 15.5
+			let dist = sqrt(dx * dx + dy * dy)
+			return (dist >= 7.0 && dist <= 11.5) ? NSColor(srgbRed: 0.0, green: 0.68, blue: 0.93, alpha: 1.0) : .clear
+		}
+		let chromaticTone = FavoriteFaviconColorAnalyzer.monochromeTone(for: chromaticIcon)
+		precondition(chromaticTone == .none &&
+		             !chromaticTone.needsTemplateAdaptation(isDarkSurface: true) &&
+		             !chromaticTone.needsTemplateAdaptation(isDarkSurface: false),
+		             "colored silhouette favicon (e.g. Bilibili cyan) must never be template-adapted")
+
+		let bicoloredBadge = makeSyntheticIcon { x, y in
+			let dx = Double(x) - 15.5
+			let dy = Double(y) - 15.5
+			let dist = sqrt(dx * dx + dy * dy)
+			if dist <= 5.5 { return .white }
+			if dist <= 12.5 { return NSColor(srgbRed: 0.05, green: 0.05, blue: 0.05, alpha: 1.0) }
+			return .clear
+		}
+		precondition(FavoriteFaviconColorAnalyzer.monochromeTone(for: bicoloredBadge) == .none,
+		             "bicolored black-and-white badge favicon must not be flattened into a single template color")
+
+		let solidBlackSquare = makeSyntheticIcon { _, _ in
+			NSColor(srgbRed: 0.02, green: 0.02, blue: 0.02, alpha: 1.0)
+		}
+		precondition(FavoriteFaviconColorAnalyzer.monochromeTone(for: solidBlackSquare) == .none,
+		             "solid opaque black square must not be classified as a transparent monochrome silhouette")
 	}
 
 	static func testCursorAnchoredTabTooltipsInlineRenameSelectionAndClickOutsideUnfocus() {

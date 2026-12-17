@@ -13,6 +13,7 @@ enum SidebarAppearance {
 	static let dividerRowHeight: CGFloat = 20
 	static let hoverRevealDuration: TimeInterval = 0.18
 	static let favoriteTileHeight: CGFloat = 48
+	static let favoriteIconSize: CGFloat = 16
 	static let favoriteTileRadius: CGFloat = 12
 	static let favoriteGridSpacing: CGFloat = 8
 	static let folderIndentWidth: CGFloat = 14
