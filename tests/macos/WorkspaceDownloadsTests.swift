@@ -1101,5 +1101,39 @@ enum WorkspaceDownloadsTests {
 		precondition(viewModel.isLibraryHoverStackPresented)
 		viewModel.update(SidebarSnapshot(downloads: []))
 		precondition(!viewModel.isLibraryHoverStackPresented, "emptying downloads must dismiss hover stack")
+
+		// Library tooltip must NEVER collide with the Library hover preview stack.
+		precondition(
+			SidebarViewModel.shouldShowLibraryButtonTooltip(
+				isHovered: true,
+				isHoverStackPresented: false,
+				hasQuickStackItems: false,
+				isCreatingSpace: false
+			),
+			"Library tooltip may appear when hovering with no hover preview items"
+		)
+		precondition(
+			!SidebarViewModel.shouldShowLibraryButtonTooltip(
+				isHovered: true,
+				isHoverStackPresented: true,
+				hasQuickStackItems: true,
+				isCreatingSpace: false
+			),
+			"Library tooltip must be suppressed whenever the Library hover preview stack is presented"
+		)
+		precondition(
+			!SidebarViewModel.shouldShowLibraryButtonTooltip(
+				isHovered: true,
+				isHoverStackPresented: false,
+				hasQuickStackItems: true,
+				isCreatingSpace: false
+			),
+			"Library tooltip must remain suppressed when quick stack items exist to prevent tooltip/preview collision"
+		)
+		precondition(
+			SidebarDownloadsStackView.thumbnailSize == CGSize(width: 40, height: 40) &&
+			SidebarDownloadsStackView.bottomBarOverlapHeight == SidebarSpaceSwitcherView.height,
+			"Library hover preview must use Arc-matched 40pt thumbnails and seamless bottom-bar backdrop overlap"
+		)
 	}
 }

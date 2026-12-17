@@ -250,6 +250,12 @@ private struct FinderURLDragModifier: ViewModifier {
 }
 
 struct SidebarDownloadsStackView: View {
+	static let thumbnailSize = CGSize(width: 40, height: 40)
+	static let thumbnailCornerRadius: CGFloat = 8
+	static let rowSpacing: CGFloat = 6
+	static let topGradientPadding: CGFloat = 44
+	static let bottomBarOverlapHeight: CGFloat = SidebarSpaceSwitcherView.height
+
 	@ObservedObject var model: SidebarViewModel
 	@Environment(\.colorScheme) private var colorScheme
 
@@ -266,13 +272,20 @@ struct SidebarDownloadsStackView: View {
 	}
 
 	private var scrimBaseColor: NSColor {
-		colors.isDark
-			? NSColor(srgbRed: 0.05, green: 0.05, blue: 0.06, alpha: 1.0)
-			: NSColor(srgbRed: 0.96, green: 0.96, blue: 0.98, alpha: 1.0)
+		let appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
+		if activeTheme.style != .default {
+			let resolved = BrowserAppearance.resolveTheme(activeTheme, effectiveAppearance: appearance)
+			if let first = resolved.stops.first {
+				return first.usingColorSpace(.sRGB) ?? first
+			}
+		}
+		return colors.isDark
+			? NSColor(srgbRed: 0.11, green: 0.11, blue: 0.115, alpha: 1.0)
+			: NSColor(srgbRed: 0.94, green: 0.94, blue: 0.955, alpha: 1.0)
 	}
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: 2) {
+		VStack(alignment: .leading, spacing: Self.rowSpacing) {
 			ForEach(stackItems) { item in
 				QuickStackRowView(
 					item: item,
@@ -321,16 +334,17 @@ struct SidebarDownloadsStackView: View {
 				)
 			}
 		}
-		.padding(.horizontal, 8)
-		.padding(.top, 26)
-		.padding(.bottom, 6)
+		.padding(.horizontal, 10)
+		.padding(.top, Self.topGradientPadding)
+		.padding(.bottom, Self.bottomBarOverlapHeight + 8)
 		.frame(maxWidth: .infinity, alignment: .leading)
 		.background(
 			LinearGradient(
 				stops: [
 					.init(color: Color(nsColor: scrimBaseColor).opacity(0.0), location: 0.0),
-					.init(color: Color(nsColor: scrimBaseColor).opacity(colors.isDark ? 0.82 : 0.78), location: 0.16),
-					.init(color: Color(nsColor: scrimBaseColor).opacity(colors.isDark ? 0.96 : 0.94), location: 1.0)
+					.init(color: Color(nsColor: scrimBaseColor).opacity(colors.isDark ? 0.78 : 0.74), location: 0.22),
+					.init(color: Color(nsColor: scrimBaseColor).opacity(colors.isDark ? 0.96 : 0.94), location: 0.52),
+					.init(color: Color(nsColor: scrimBaseColor).opacity(colors.isDark ? 0.98 : 0.97), location: 1.0)
 				],
 				startPoint: .top,
 				endPoint: .bottom
@@ -373,27 +387,49 @@ private struct QuickStackRowView: View {
 		resolvedIcon ?? DownloadFileIcon.typeIcon(forFileName: item.fileName)
 	}
 
+	private static let visualMediaExtensions: Set<String> = [
+		"png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tiff", "tif", "bmp", "svg",
+		"mp4", "mov", "m4v", "webm", "avi", "mkv"
+	]
+
+	private var usesFilledThumbnail: Bool {
+		let ext = URL(fileURLWithPath: item.filePath).pathExtension.lowercased()
+		return Self.visualMediaExtensions.contains(ext)
+	}
+
 	var body: some View {
 		VStack(alignment: .leading, spacing: 4) {
-			HStack(spacing: 10) {
+			HStack(spacing: 11) {
 				QuickLookThumbnailView(
 					filePath: item.filePath,
 					fallbackIcon: fallbackIcon,
-					size: CGSize(width: 34, height: 30),
-					cornerRadius: 6,
-					fillAspect: false
+					size: SidebarDownloadsStackView.thumbnailSize,
+					cornerRadius: SidebarDownloadsStackView.thumbnailCornerRadius,
+					fillAspect: usesFilledThumbnail
 				)
-				.frame(width: 34, height: 30)
+				.frame(
+					width: SidebarDownloadsStackView.thumbnailSize.width,
+					height: SidebarDownloadsStackView.thumbnailSize.height
+				)
+				.overlay(
+					RoundedRectangle(cornerRadius: SidebarDownloadsStackView.thumbnailCornerRadius, style: .continuous)
+						.strokeBorder(
+							usesFilledThumbnail
+								? (colors.isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.08))
+								: Color.clear,
+							lineWidth: 0.5
+						)
+				)
 
-				VStack(alignment: .leading, spacing: 1.5) {
+				VStack(alignment: .leading, spacing: 2) {
 					Text(item.fileName)
-						.font(.system(size: 12.5, weight: .regular))
+						.font(.system(size: 13, weight: .medium))
 						.foregroundColor(Color(nsColor: colors.text))
 						.lineLimit(1)
 						.truncationMode(.tail)
 
 					Text(subtitle)
-						.font(.system(size: 11))
+						.font(.system(size: 11.5))
 						.foregroundColor(Color(nsColor: colors.secondaryText))
 						.lineLimit(1)
 				}

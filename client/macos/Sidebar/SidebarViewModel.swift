@@ -2228,6 +2228,16 @@ final class SidebarViewModel: ObservableObject {
 
 	// MARK: - Library Button Hover Downloads Stack
 
+	static func shouldShowLibraryButtonTooltip(
+		isHovered: Bool,
+		isHoverStackPresented: Bool,
+		hasQuickStackItems: Bool,
+		isCreatingSpace: Bool
+	) -> Bool {
+		guard isHovered, !isCreatingSpace else { return false }
+		return !isHoverStackPresented && !hasQuickStackItems
+	}
+
 	func libraryButtonHoverChanged(_ hovered: Bool) {
 		isPointerOverLibraryButton = hovered
 		if hovered {

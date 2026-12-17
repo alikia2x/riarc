@@ -59,7 +59,13 @@ struct SidebarSpaceSwitcherView: View {
 						commandID: "openLibrary",
 						fallbackCommand: .openLibrary
 					),
-					isHovered: libraryButtonHovered,
+					isHovered: SidebarViewModel.shouldShowLibraryButtonTooltip(
+						isHovered: libraryButtonHovered,
+						isHoverStackPresented: model.isLibraryHoverStackPresented,
+						hasQuickStackItems: !model.quickStackItems.isEmpty,
+						isCreatingSpace: model.isCreatingSpace
+					),
+					enabled: !model.isLibraryHoverStackPresented && model.quickStackItems.isEmpty,
 					placement: .above
 				)
 				.accessibilityLabel(Text("View Library"))

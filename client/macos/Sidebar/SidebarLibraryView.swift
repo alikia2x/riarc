@@ -108,7 +108,7 @@ private struct LibraryRailItemButton: View {
 					.foregroundColor(
 						Color(nsColor: selected ? colors.text : (hovered ? colors.text : colors.secondaryText))
 					)
-					.frame(width: 28, height: 26)
+					.frame(width: 28, height: 28)
 
 				Text(tab.title)
 					.font(.system(size: 11.5, weight: selected ? .semibold : .medium))

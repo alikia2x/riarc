@@ -2,13 +2,27 @@ import AppKit
 import SwiftUI
 
 struct SidebarView: View {
+	static let libraryTransitionDuration: TimeInterval = 0.24
+
+	static func libraryTransitionAnimation() -> Animation {
+		if #available(macOS 14.0, *) {
+			return .spring(duration: libraryTransitionDuration, bounce: 0.0)
+		}
+		return .spring(response: libraryTransitionDuration, dampingFraction: 1.0)
+	}
+
 	@ObservedObject var model: SidebarViewModel
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	var body: some View {
-		Group {
+		ZStack {
 			if model.isLibraryPresented {
 				SidebarLibraryView(model: model, isPresented: $model.isLibraryPresented)
+					.transition(
+						reduceMotion
+							? .identity
+							: .move(edge: .leading).combined(with: .opacity)
+					)
 			} else {
 				ZStack(alignment: .bottomLeading) {
 					VStack(spacing: 0) {
@@ -18,20 +32,29 @@ struct SidebarView: View {
 						} else {
 							SidebarSpaceSlideViewport(model: model)
 						}
-						SidebarSpaceSwitcherView(model: model)
+						Color.clear
+							.frame(height: SidebarSpaceSwitcherView.height)
 					}
 
 					if model.isLibraryHoverStackPresented
 						&& !model.isCreatingSpace
 						&& !model.quickStackItems.isEmpty {
 						SidebarDownloadsStackView(model: model)
-							.padding(.bottom, 34)
-							.transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .bottom)))
+							.transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 10)))
 					}
+
+					SidebarSpaceSwitcherView(model: model)
 				}
-				.animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: model.isLibraryHoverStackPresented)
+				.animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: model.isLibraryHoverStackPresented)
+				.transition(
+					reduceMotion
+						? .identity
+						: .move(edge: .trailing).combined(with: .opacity)
+				)
 			}
 		}
+		.clipped()
+		.animation(reduceMotion ? nil : Self.libraryTransitionAnimation(), value: model.isLibraryPresented)
 		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 		.background(Color.clear)
 		.ignoresSafeArea(.container)
