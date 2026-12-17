@@ -55,7 +55,8 @@ enum ArcMotion {
 		reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 	}
 
-	static let toastPopIn = ArcSpringSpec.criticallyDamped(stiffness: 380)
+	/// Arc top-right toast drops down from the top stage bezel with a subtle, lively spring settle (~0.73 damping ratio).
+	static let toastPopIn = ArcSpringSpec(stiffness: 320, damping: 26, mass: 1.0)
 	static let toastPulse = ArcSpringSpec.criticallyDamped(stiffness: 440)
 	static let overlayPopIn = ArcSpringSpec.criticallyDamped(stiffness: 440)
 

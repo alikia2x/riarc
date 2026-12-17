@@ -19,13 +19,34 @@ enum AppMotionAndToastTests {
 	private static func testArcMotionCriticallyDampedSpringAndAnchorMath() {
 		defer { ArcMotion.reduceMotionOverride = nil }
 
-		// 1. Every predefined spring preset must be critically damped (zeta >= 1.0, zero bounce).
-		let presets: [(String, ArcSpringSpec)] = [
-			("toastPopIn", ArcMotion.toastPopIn),
+		// 1. Toast entrance uses Arc's subtle spring (dampingRatio ~0.70-0.80) dropping from top stage bezel,
+		//    while replacement pulse and overlay pop-in remain critically damped (zeta == 1.0).
+		precondition(
+			ArcMotion.toastPopIn.dampingRatio >= 0.68 && ArcMotion.toastPopIn.dampingRatio <= 0.80,
+			"toastPopIn must match Arc subtle spring settle (zeta ~0.73), got \(ArcMotion.toastPopIn.dampingRatio)"
+		)
+		let toastAnim = ArcMotion.springAnimation(
+			keyPath: "transform",
+			spec: ArcMotion.toastPopIn,
+			fromValue: NSValue(caTransform3D: CATransform3DIdentity),
+			toValue: NSValue(caTransform3D: CATransform3DIdentity)
+		)
+		precondition(toastAnim.settlingDuration > 0.18 && toastAnim.settlingDuration < 0.70,
+		             "toastPopIn settlingDuration must be crisp and bounded, got \(toastAnim.settlingDuration)")
+		precondition(
+			ArcLayoutContainerView.toastAnchorEdgeInset == 14 &&
+			ArcLayoutContainerView.toastEntranceScale == 0.55 &&
+			ArcLayoutContainerView.toastEntranceVerticalOffset == -34 &&
+			ArcLayoutContainerView.toastExitScale == 0.55 &&
+			ArcLayoutContainerView.toastExitVerticalOffset == -34,
+			"toast geometry and entrance/exit trajectory must match original Arc top-right bezel drop/retract"
+		)
+
+		let criticalPresets: [(String, ArcSpringSpec)] = [
 			("toastPulse", ArcMotion.toastPulse),
 			("overlayPopIn", ArcMotion.overlayPopIn)
 		]
-		for (name, spec) in presets {
+		for (name, spec) in criticalPresets {
 			precondition(
 				abs(spec.dampingRatio - 1.0) < 0.001,
 				"\(name) must be critically damped (zeta == 1.0), got \(spec.dampingRatio)"

@@ -193,6 +193,14 @@ final class PassThroughChromeView: NSView {
 final class ArcLayoutContainerView: NSView {
     static let stageInset: CGFloat = 8
     static let topStageInset: CGFloat = 9
+    static let toastAnchorEdgeInset: CGFloat = 14
+    static let toastEntranceScale: CGFloat = 0.55
+    static let toastEntranceVerticalOffset: CGFloat = -34
+    static let toastExitScale: CGFloat = 0.55
+    static let toastExitVerticalOffset: CGFloat = -34
+    static let toastEntranceFadeDuration: CFTimeInterval = 0.12
+    static let toastExitTransformDuration: CFTimeInterval = 0.18
+    static let toastExitFadeDuration: CFTimeInterval = 0.16
     static let windowBorderWidth: CGFloat = 1
     static let windowCornerRadius: CGFloat = 12
     static let modernWindowCornerRadius: CGFloat = 16
@@ -862,8 +870,8 @@ final class ArcLayoutContainerView: NSView {
             bounds: toastContainer.bounds,
             currentAnchor: layer.anchorPoint,
             visualAnchor: .topCenter,
-            scale: 0.88,
-            visualOffset: CGSize(width: 0, height: -8),
+            scale: Self.toastExitScale,
+            visualOffset: CGSize(width: 0, height: Self.toastExitVerticalOffset),
             isGeometryFlipped: layer.isGeometryFlipped
         )
         let currentTransform = layer.presentation()?.transform ?? layer.transform
@@ -876,14 +884,14 @@ final class ArcLayoutContainerView: NSView {
         }
         let transformAnim = ArcMotion.basicAnimation(
             keyPath: "transform",
-            duration: 0.16,
+            duration: Self.toastExitTransformDuration,
             fromValue: NSValue(caTransform3D: currentTransform),
             toValue: NSValue(caTransform3D: endTransform),
             timingFunction: ArcMotion.dismissTimingFunction
         )
         let opacityAnim = ArcMotion.basicAnimation(
             keyPath: "opacity",
-            duration: 0.14,
+            duration: Self.toastExitFadeDuration,
             fromValue: currentOpacity,
             toValue: Float(0.0),
             timingFunction: ArcMotion.dismissTimingFunction
@@ -919,8 +927,8 @@ final class ArcLayoutContainerView: NSView {
             bounds: toastContainer.bounds,
             currentAnchor: layer.anchorPoint,
             visualAnchor: .topCenter,
-            scale: isReplacement ? 0.94 : 0.86,
-            visualOffset: CGSize(width: 0, height: isReplacement ? -4 : -10),
+            scale: isReplacement ? 0.92 : Self.toastEntranceScale,
+            visualOffset: CGSize(width: 0, height: isReplacement ? -6 : Self.toastEntranceVerticalOffset),
             isGeometryFlipped: layer.isGeometryFlipped
         )
         let spec = isReplacement ? ArcMotion.toastPulse : ArcMotion.toastPopIn
@@ -946,7 +954,7 @@ final class ArcLayoutContainerView: NSView {
         if !isReplacement {
             let fade = ArcMotion.basicAnimation(
                 keyPath: "opacity",
-                duration: 0.14,
+                duration: Self.toastEntranceFadeDuration,
                 fromValue: Float(0.0),
                 toValue: Float(1.0),
                 timingFunction: ArcMotion.fadeInTimingFunction
@@ -1156,8 +1164,8 @@ final class ArcLayoutContainerView: NSView {
             let contentWidth = leadingBlockWidth + toastLabel.frame.width + labelToButtonSpacing + buttonsTotalWidth + paddingRight
             let minWidth: CGFloat = showsIcon ? 188 : 168
             let width = min(max(minWidth, contentWidth.rounded(.up)), maxAvailableWidth)
-            let x = max(16, (rightEdge - width - 14).rounded())
-            let y = max(16, (topEdge - height - 14).rounded())
+            let x = max(16, (rightEdge - width - Self.toastAnchorEdgeInset).rounded())
+            let y = max(16, (topEdge - height - Self.toastAnchorEdgeInset).rounded())
             toastContainer.frame = NSRect(x: x, y: y, width: width, height: height)
             toastIcon.frame = showsIcon
                 ? NSRect(
@@ -1202,8 +1210,8 @@ final class ArcLayoutContainerView: NSView {
             let height: CGFloat = showsIcon ? 38 : (activeToastKeycapToken != nil ? 44 : 38)
             let leadingBlockWidth = showsIcon ? (paddingX + iconSize + spacing) : paddingX
             let width = min(max(128, (leadingBlockWidth + toastLabel.frame.width + paddingX).rounded(.up)), maxAvailableWidth)
-            let x = max(16, (rightEdge - width - 14).rounded())
-            let y = max(16, (topEdge - height - 14).rounded())
+            let x = max(16, (rightEdge - width - Self.toastAnchorEdgeInset).rounded())
+            let y = max(16, (topEdge - height - Self.toastAnchorEdgeInset).rounded())
             toastContainer.frame = NSRect(x: x, y: y, width: width, height: height)
             toastIcon.frame = showsIcon
                 ? NSRect(x: paddingX, y: ((height - iconSize) / 2).rounded(), width: iconSize, height: iconSize)
