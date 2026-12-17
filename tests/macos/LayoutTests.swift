@@ -429,8 +429,8 @@ struct LayoutTests {
 		container.layout()
 		precondition(container.stage.frame.minX == 300 && container.stage.frame.width == 1000 - 300 - 8,
 		             "pinned sidebar must offset and shrink stage cleanly with 8pt right inset")
-		precondition(container.sidebar.frame == NSRect(x: 0, y: 8, width: 300, height: 700 - 8),
-		             "docked sidebar frame must span [0, presentation.width] flush to window top with 8pt bottom inset")
+		precondition(container.sidebar.frame == NSRect(x: 0, y: 0, width: 300, height: 700),
+		             "docked sidebar frame must span [0, presentation.width] across the full window height so internal top and bottom padding match floating mode")
 
 		// Docked sidebar resize handle aligns centered on stage.frame.minX (left edge of web content stage card)
 		precondition(!container.sidebarResizeHandle.isHidden,
@@ -1255,9 +1255,9 @@ struct LayoutTests {
 
 		let expectedDockedSidebarFrame = NSRect(
 			x: 0,
-			y: ArcLayoutContainerView.stageInset,
+			y: 0,
 			width: container.presentation.width,
-			height: container.bounds.height - ArcLayoutContainerView.stageInset
+			height: container.bounds.height
 		)
 		let expectedFloatingSidebarFrame = NSRect(
 			x: ArcLayoutContainerView.stageInset,
@@ -1266,7 +1266,7 @@ struct LayoutTests {
 			height: container.bounds.height - 2 * ArcLayoutContainerView.stageInset
 		)
 		precondition(container.sidebar.frame == expectedDockedSidebarFrame,
-		             "docked sidebar frame must span [0, presentation.width] flush to window top with 8pt bottom inset")
+		             "docked sidebar frame must span [0, presentation.width] across full window height so internal spacing matches floating mode")
 
 		let expectedHostFrame = NSRect(
 			x: 14,
@@ -1389,11 +1389,20 @@ struct LayoutTests {
 			host.layoutSubtreeIfNeeded()
 			window.layoutIfNeeded()
 			let expectedMinX: CGFloat = state.pinned ? 0 : ArcLayoutContainerView.stageInset
+			let expectedMinY: CGFloat = state.pinned ? 0 : ArcLayoutContainerView.stageInset
 			let expectedTopInset: CGFloat = state.pinned ? 0 : ArcLayoutContainerView.stageInset
 			precondition(container.sidebar.frame.minX == expectedMinX &&
-			             container.sidebar.frame.minY == ArcLayoutContainerView.stageInset &&
+			             container.sidebar.frame.minY == expectedMinY &&
 			             container.sidebar.frame.maxY == container.bounds.maxY - expectedTopInset,
-			             "resizing and toggling must preserve docked/floating origin and top/bottom sidebar insets")
+			             "resizing and toggling must preserve docked/floating origin and symmetric floating insets")
+			precondition(container.sidebar.bounds.width == state.width,
+			             "sidebar internal width must remain strictly identical between docked and floating modes")
+			let hostingViews = container.sidebar.subviews.compactMap { $0 as? NSHostingView<SidebarView> }
+			precondition(hostingViews.count == 1 && hostingViews[0].frame == container.sidebar.bounds,
+			             "SwiftUI sidebar content must fill sidebar bounds identically in docked and floating modes")
+			precondition(SidebarSpaceSwitcherView.height == 40 &&
+			             SidebarSpaceSwitcherView.bottomPadding == ArcLayoutContainerView.stageInset,
+			             "bottom bar must own symmetric 8pt internal bottom padding identically across docked and floating modes")
 			precondition(host.frame == NSRect(x: 14, y: container.sidebar.bounds.height - 34.5, width: 60, height: 28),
 			             "resizing and toggling must preserve exact traffic light host coordinates")
 			for (index, button) in buttons.enumerated() {

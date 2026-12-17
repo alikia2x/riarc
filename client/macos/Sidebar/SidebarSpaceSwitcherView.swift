@@ -2,6 +2,10 @@ import AppKit
 import SwiftUI
 
 struct SidebarSpaceSwitcherView: View {
+	static let topPadding: CGFloat = 4
+	static let bottomPadding: CGFloat = 8
+	static let height: CGFloat = 40
+
 	@ObservedObject var model: SidebarViewModel
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -118,9 +122,9 @@ struct SidebarSpaceSwitcherView: View {
 			}
 		}
 		.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
-		.padding(.top, 4)
-		.padding(.bottom, 6)
-		.frame(height: 36)
+		.padding(.top, Self.topPadding)
+		.padding(.bottom, Self.bottomPadding)
+		.frame(height: Self.height)
 		.contentShape(Rectangle())
 		.onDrop(
 			of: [SidebarViewModel.dragType],

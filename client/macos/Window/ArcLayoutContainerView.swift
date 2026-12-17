@@ -1546,12 +1546,13 @@ final class ArcLayoutContainerView: NSView {
         syncLibraryStageDismissOverlay()
         if stageSplitDropOverlay.frame != stageRect { stageSplitDropOverlay.frame = stageRect }
         let sidebarOriginX: CGFloat = presentation.effectiveStageDocked ? 0 : inset
+        let sidebarOriginY: CGFloat = presentation.effectiveStageDocked ? 0 : inset
         let sidebarTopInset: CGFloat = presentation.effectiveStageDocked ? 0 : inset
         sidebar.frame = NSRect(
             x: sidebarOriginX,
-            y: inset,
+            y: sidebarOriginY,
             width: activeSidebarWidth,
-            height: max(0, bounds.height - inset - sidebarTopInset)
+            height: max(0, bounds.height - sidebarOriginY - sidebarTopInset)
         )
         sidebar.updatePresentationGeometry()
         updateSidebarResizeHandleLayout()
