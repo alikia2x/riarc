@@ -47,6 +47,7 @@ static NSDictionary<NSString *, id> *RIThemeColorDict(const ri_theme_color *colo
 	NSMutableDictionary<NSNumber *, RICaptureHandler> *_captureHandlers;
 	NSMutableDictionary<NSNumber *, NSNumber *> *_captureTabs;
 	NSMutableDictionary<NSNumber *, RIOmnibarHandler> *_omnibarHandlers;
+	RIDockMenuProvider _dockMenuProvider;
 	uint64_t _capabilities;
 }
 static NSString *RIEventTypeName(ri_event_type eventType) {
@@ -151,6 +152,13 @@ static void RIReceive(void *context, const ri_event *event) {
 	}
 	handler(value);
 }
+static void *RIProvideDockMenu(void *context) {
+	if (!context || !RILiveBrowsers().contains(context))
+		return NULL;
+	RIBrowser *browser = (__bridge RIBrowser *)context;
+	NSMenu *menu = [browser buildDockMenu];
+	return menu ? (__bridge_retained void *)menu : NULL;
+}
 static void RIReceiveOmnibar(void *context, const ri_omnibar_snapshot *snapshot) {
 	if (!context || !RILiveBrowsers().contains(context) || !snapshot)
 		return;
@@ -202,6 +210,9 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 	NSDictionary *dict = @{@"current_index": @(stack->current_index), @"entries": entries};
 	NSDictionary *__strong *outSlot = (NSDictionary * __strong *)context;
 	*outSlot = dict;
+}
+- (nullable NSMenu *)buildDockMenu {
+	return _dockMenuProvider ? _dockMenuProvider() : nil;
 }
 - (void)handleCaptureResult:(const ri_capture_result *)result {
 	NSNumber *key = @(result->request_id);
@@ -366,6 +377,10 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 			_api->struct_size >=
 				offsetof(ri_api_v2, tab_get_theme_color) + sizeof(_api->tab_get_theme_color) &&
 			_api->tab_get_theme_color != NULL;
+		const BOOL hasSetDockMenuCallback =
+			_api->struct_size >= offsetof(ri_api_v2, set_dock_menu_callback) +
+									 sizeof(_api->set_dock_menu_callback) &&
+			_api->set_dock_menu_callback != NULL;
 		_information = @{
 			@"api_version": @(info.api_version),
 			@"engine": RIString(info.engine),
@@ -392,7 +407,8 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 				@"tab_cancel_capture": @(hasCancelCapture),
 				@"profile_delete_data": @(hasDeleteProfileData),
 				@"tab_exit_fullscreen": @(hasExitFullscreen),
-				@"tab_get_theme_color": @(hasGetThemeColor)
+				@"tab_get_theme_color": @(hasGetThemeColor),
+				@"set_dock_menu_callback": @(hasSetDockMenuCallback)
 			}
 		};
 		if (_api->set_event_callback(RIReceive, (__bridge void *)self) != RI_OK) {
@@ -739,6 +755,18 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 		return RI_UNSUPPORTED;
 	return _api->tab_go_to_navigation_index(tab, index);
 }
+- (ri_status)setDockMenuProvider:(nullable RIDockMenuProvider)provider {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, set_dock_menu_callback) + sizeof(_api->set_dock_menu_callback) ||
+		!_api->set_dock_menu_callback)
+		return RI_UNSUPPORTED;
+	_dockMenuProvider = [provider copy];
+	if (_dockMenuProvider)
+		return _api->set_dock_menu_callback(RIProvideDockMenu, (__bridge void *)self);
+	return _api->set_dock_menu_callback(NULL, NULL);
+}
 - (void)quit {
 	if (_api)
 		_api->request_quit();
@@ -759,6 +787,13 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 			_api->tab_cancel_capture(tab, reqKey.unsignedLongLongValue);
 		}
 	}
+	if (_api &&
+		_api->struct_size >=
+			offsetof(ri_api_v2, set_dock_menu_callback) + sizeof(_api->set_dock_menu_callback) &&
+		_api->set_dock_menu_callback) {
+		_api->set_dock_menu_callback(NULL, NULL);
+	}
+	_dockMenuProvider = nil;
 	[self stopEvents];
 	[_captureHandlers removeAllObjects];
 	[_captureTabs removeAllObjects];

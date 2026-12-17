@@ -534,6 +534,7 @@ void InstallSdkPermissionPromptFactory(content::WebContents *contents, ri_handle
 // Engine / profile C API handlers
 ri_status Info(ri_sdk_info *info);
 ri_status SetCallback(ri_event_callback callback, void *context);
+ri_status SetDockMenuCallback(ri_dock_menu_callback callback, void *context);
 ri_status OpenProfile(const char *key, ri_handle *out);
 ri_status CloseProfile(ri_handle id);
 ri_status ProfileDeleteData(const char *profile_key);

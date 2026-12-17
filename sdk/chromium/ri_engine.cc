@@ -241,7 +241,7 @@ ri_status Info(ri_sdk_info *info) {
 				 RI_CAP_HANG_MONITOR | RI_CAP_PUBLIC_SUFFIX | RI_CAP_DEVTOOLS_PANELS |
 				 RI_CAP_PAGE_CAPTURE | RI_CAP_SECURITY_INFO | RI_CAP_NAVIGATION_STACK |
 				 RI_CAP_DEVTOOLS_HOSTING | RI_CAP_PERMISSION_DISMISS | RI_CAP_THEME_COLOR |
-				 RI_CAP_OMNIBAR_METADATA | RI_CAP_CAPTURE_RESIZE,
+				 RI_CAP_OMNIBAR_METADATA | RI_CAP_CAPTURE_RESIZE | RI_CAP_DOCK_MENU,
 			 "chromium",
 			 version_info::GetVersionNumber().data(),
 			 version_info::GetLastChange().data()};
@@ -260,6 +260,13 @@ ri_status SetCallback(ri_event_callback callback, void *context) {
 	e.callback = callback;
 	e.context = context;
 	ApplicationEventCallbackChanged(callback != nullptr);
+	return RI_OK;
+}
+
+ri_status SetDockMenuCallback(ri_dock_menu_callback callback, void *context) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	SetApplicationDockMenuCallback(callback, context);
 	return RI_OK;
 }
 
@@ -499,6 +506,7 @@ const ri_api_v2 kAPIv2 = [] {
 	api.profile_delete_data = ProfileDeleteData;
 	api.tab_exit_fullscreen = TabExitFullscreen;
 	api.tab_get_theme_color = TabGetThemeColor;
+	api.set_dock_menu_callback = SetDockMenuCallback;
 	return api;
 }();
 
@@ -513,6 +521,10 @@ bool IsSDKWebContents(content::WebContents *contents) {
 	return false;
 }
 
+bool IsSDKBrowserWindow(const BrowserWindowInterface *) {
+	return false;
+}
+
 void EmitApplicationEvent(ri_event_type type, std::string url) {
 	sdk::Engine::Get().Emit({type, 0, 0, 0, 0, RI_OK, {}, std::move(url)});
 }
@@ -523,6 +535,7 @@ void ShutdownSDK() {
 	e.context = nullptr;
 	++e.callback_epoch;
 	ApplicationEventCallbackChanged(false);
+	SetApplicationDockMenuCallback(nullptr, nullptr);
 	e.CancelAllThrottlesForTab(0);
 	e.favicons.clear();
 	e.histories.clear();

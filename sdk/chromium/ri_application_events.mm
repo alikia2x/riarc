@@ -1,5 +1,8 @@
 #include "riarc/sdk/chromium/ri_application_events.h"
+#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
 #include "riarc/sdk/chromium/ri_platform.h"
+
+#import <AppKit/AppKit.h>
 
 #include "base/command_line.h"
 #include "base/files/file_path.h"
@@ -51,6 +54,8 @@ public:
 	bool buffer_initial_launch = false;
 	uint64_t intent_generation = 0;
 	std::deque<ApplicationIntent> pending;
+	ri_dock_menu_callback dock_menu_callback = nullptr;
+	raw_ptr<void> dock_menu_context = nullptr;
 	size_t peak_windows = 0;
 	size_t created_windows = 0;
 	base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver> observation{this};
@@ -81,6 +86,9 @@ std::vector<std::string> ParseSingletonURLs(base::CommandLine::StringVector argu
 }
 } // namespace
 
+bool IsSDKMode() {
+	return Events().active;
+}
 void SetApplicationEventsActive(bool active) {
 	auto &events = Events();
 	events.active = active;
@@ -88,6 +96,24 @@ void SetApplicationEventsActive(bool active) {
 	events.callback_ready = false;
 	events.buffer_initial_launch = active;
 	events.pending.clear();
+	if (!active) {
+		events.dock_menu_callback = nullptr;
+		events.dock_menu_context = nullptr;
+	}
+}
+void SetApplicationDockMenuCallback(ri_dock_menu_callback callback, void *context) {
+	auto &events = Events();
+	events.dock_menu_callback = callback;
+	events.dock_menu_context = callback ? context : nullptr;
+}
+NSMenu *BuildApplicationDockMenu() {
+	auto &events = Events();
+	if (!events.active || !events.dock_menu_callback)
+		return nil;
+	void *raw_menu = events.dock_menu_callback(events.dock_menu_context.get());
+	if (!raw_menu)
+		return nil;
+	return (__bridge_transfer NSMenu *)raw_menu;
 }
 bool HandleApplicationCommand(int command_id) {
 	auto &events = Events();

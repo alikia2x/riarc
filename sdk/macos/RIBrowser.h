@@ -4,6 +4,7 @@ NS_ASSUME_NONNULL_BEGIN
 typedef void (^RIEventHandler)(NSDictionary<NSString *, id> *event);
 typedef void (^RICaptureHandler)(NSDictionary<NSString *, id> *result);
 typedef void (^RIOmnibarHandler)(NSDictionary<NSString *, id> *snapshot);
+typedef NSMenu *_Nullable (^RIDockMenuProvider)(void);
 /* An ObjC facade over the stable C table. This file has no Chromium includes.
  */
 @interface RIBrowser : NSObject
@@ -63,6 +64,7 @@ typedef void (^RIOmnibarHandler)(NSDictionary<NSString *, id> *snapshot);
 - (ri_status)navigationStackForTab:(ri_handle)tab
 						  outStack:(NSDictionary<NSString *, id> *_Nullable *_Nullable)outStack;
 - (ri_status)goToNavigationIndex:(int32_t)index forTab:(ri_handle)tab;
+- (ri_status)setDockMenuProvider:(nullable RIDockMenuProvider)provider;
 - (void)invalidate;
 - (void)stopEvents;
 - (void)quit;

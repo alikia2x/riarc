@@ -5,6 +5,10 @@
 #include "riarc/sdk/include/riarc.h"
 #include <string>
 
+#ifdef __OBJC__
+@class NSMenu;
+#endif
+
 namespace base {
 class CommandLine;
 class FilePath;
@@ -12,7 +16,12 @@ class FilePath;
 
 namespace riarc {
 // Internal browser/UI-thread seams. False leaves stock Chrome unchanged.
+bool IsSDKMode();
 void SetApplicationEventsActive(bool active);
+void SetApplicationDockMenuCallback(ri_dock_menu_callback callback, void *context);
+#ifdef __OBJC__
+NSMenu *BuildApplicationDockMenu();
+#endif
 bool HandleApplicationCommand(int command_id);
 bool HandleApplicationReopen();
 bool HandleApplicationOpenTabs(const StartupTabs &tabs);

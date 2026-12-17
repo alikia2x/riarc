@@ -149,7 +149,8 @@ enum {
 	RI_CAP_PERMISSION_DISMISS = 1u << 25,
 	RI_CAP_THEME_COLOR = 1u << 26,
 	RI_CAP_OMNIBAR_METADATA = 1u << 27,
-	RI_CAP_CAPTURE_RESIZE = 1u << 28
+	RI_CAP_CAPTURE_RESIZE = 1u << 28,
+	RI_CAP_DOCK_MENU = 1u << 29
 };
 
 typedef struct ri_sdk_info {
@@ -339,6 +340,12 @@ typedef struct ri_event {
 } ri_event;
 
 typedef void (*ri_event_callback)(void *context, const ri_event *event);
+
+/* macOS Dock menu provider callback. Returns a +1 retained NSMenu* cast to
+ * void* (for example via CFBridgingRetain or Unmanaged.passRetained) whose
+ * ownership transfers to the SDK, or NULL to let AppKit supply the standard
+ * macOS Dock menu. */
+typedef void *(*ri_dock_menu_callback)(void *context);
 
 /*
  * ABI v2 Function Table:
@@ -695,6 +702,11 @@ typedef struct ri_api_v2 {
 	/* Query the tab's current resolved page theme and main-frame background
 	 * color. Caller must set out_color->struct_size = sizeof(*out_color). */
 	ri_status (*tab_get_theme_color)(ri_handle tab, ri_theme_color *out_color);
+
+	/* Register or clear the macOS Dock menu provider callback (appended for ABI
+	 * compatibility). Passing NULL clears the custom provider so AppKit supplies
+	 * its default Dock menu. */
+	ri_status (*set_dock_menu_callback)(ri_dock_menu_callback callback, void *context);
 } ri_api_v2;
 
 /* Engine entry points */
