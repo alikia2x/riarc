@@ -8,41 +8,6 @@ struct SidebarResolvedItemLayout: Equatable {
 	let depth: Int
 }
 
-struct ArcHorizontalRevealLayout: Layout, Animatable {
-	var progress: CGFloat
-
-	var animatableData: CGFloat {
-		get { progress }
-		set { progress = newValue }
-	}
-
-	static func resolvedWidth(naturalWidth: CGFloat, progress: CGFloat) -> CGFloat {
-		max(0, naturalWidth * min(1, max(0, progress)))
-	}
-
-	func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-		let clamped = min(1, max(0, progress))
-		guard let subview = subviews.first else {
-			return CGSize(width: 0, height: proposal.height ?? 0)
-		}
-		let measured = subview.sizeThatFits(ProposedViewSize(width: nil, height: proposal.height))
-		return CGSize(
-			width: Self.resolvedWidth(naturalWidth: measured.width, progress: clamped),
-			height: proposal.height ?? measured.height
-		)
-	}
-
-	func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-		guard let subview = subviews.first else { return }
-		let measured = subview.sizeThatFits(ProposedViewSize(width: nil, height: bounds.height))
-		subview.place(
-			at: CGPoint(x: bounds.maxX, y: bounds.midY),
-			anchor: .trailing,
-			proposal: ProposedViewSize(width: measured.width, height: bounds.height)
-		)
-	}
-}
-
 struct ArcCollapsibleDrawerLayout: Layout, Animatable {
 	var progress: CGFloat
 
@@ -1502,20 +1467,6 @@ struct SidebarSectionDividerRow: View {
 		!reduceMotion && !model.isFrozenSnapshot && !model.isSpaceSlideActive
 	}
 
-	private struct RevealAnimationState: Equatable {
-		let showsTidy: Bool
-		let showsClear: Bool
-		let clearMode: SidebarViewModel.TodayClearMode
-	}
-
-	private var revealAnimationState: RevealAnimationState {
-		RevealAnimationState(
-			showsTidy: showsTidy,
-			showsClear: showsClear,
-			clearMode: clearPresentation.mode
-		)
-	}
-
 	var body: some View {
 		HStack(alignment: .center, spacing: 0) {
 			Rectangle()
@@ -1523,7 +1474,7 @@ struct SidebarSectionDividerRow: View {
 				.frame(height: 1)
 				.frame(maxWidth: .infinity)
 
-			ArcHorizontalRevealLayout(progress: showsTidy ? 1.0 : 0.0) {
+			if showsTidy {
 				SidebarDividerActionButton(
 					title: nil,
 					symbol: "paintbrush",
@@ -1538,33 +1489,40 @@ struct SidebarSectionDividerRow: View {
 				.fixedSize()
 				.padding(.leading, 6)
 			}
-			.opacity(showsTidy ? 1.0 : 0.0)
-			.clipped()
-			.allowsHitTesting(showsTidy)
-			.accessibilityHidden(!showsTidy)
 
-			ArcHorizontalRevealLayout(progress: showsClear ? 1.0 : 0.0) {
-				SidebarDividerActionButton(
-					title: clearPresentation.buttonTitle,
-					symbol: clearPresentation.symbolName,
-					arcTooltip: clearPresentation.tooltipContent(),
-					accessibilityLabel: clearPresentation.tooltipTitle,
-					colors: colors,
-					showsHoverPill: false,
-					isEnabled: showsClear,
-					onHoverChanged: { isClearButtonHovered = $0 }
-				) {
-					model.clearTodayTabs()
+			if clearPresentation.showsButton {
+				ZStack(alignment: .trailing) {
+					Rectangle()
+						.fill(Color(nsColor: colors.border))
+						.frame(height: 1)
+						.opacity(SidebarAppearance.hoverRevealOpacity(isVisible: !showsClear))
+						.allowsHitTesting(false)
+
+					SidebarDividerActionButton(
+						title: clearPresentation.buttonTitle,
+						symbol: clearPresentation.symbolName,
+						arcTooltip: clearPresentation.tooltipContent(),
+						accessibilityLabel: clearPresentation.tooltipTitle,
+						colors: colors,
+						showsHoverPill: false,
+						isEnabled: showsClear,
+						onHoverChanged: { isClearButtonHovered = $0 }
+					) {
+						model.clearTodayTabs()
+					}
+					.fixedSize()
+					.padding(.leading, showsTidy ? 4 : 6)
+					.opacity(SidebarAppearance.hoverRevealOpacity(isVisible: showsClear))
+					.allowsHitTesting(showsClear)
+					.accessibilityHidden(!showsClear)
 				}
-				.fixedSize()
-				.padding(.leading, showsTidy ? 4 : 6)
+				.fixedSize(horizontal: true, vertical: false)
+				.animation(
+					allowsHoverRevealAnimation ? SidebarAppearance.hoverRevealAnimation() : nil,
+					value: showsClear
+				)
 			}
-			.opacity(showsClear ? 1.0 : 0.0)
-			.clipped()
-			.allowsHitTesting(showsClear)
-			.accessibilityHidden(!showsClear)
 		}
-		.animation(allowsHoverRevealAnimation ? SidebarAppearance.hoverRevealAnimation() : nil, value: revealAnimationState)
 		.onValueChange(of: model.isSidebarHovered) { hovered in
 			if !hovered && isClearButtonHovered {
 				isClearButtonHovered = false

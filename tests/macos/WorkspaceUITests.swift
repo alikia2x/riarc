@@ -898,9 +898,9 @@ enum WorkspaceUITests {
 		             ySingleHovered == yTwoTabsHovered &&
 		             yTwoTabsHovered == yManyTabsTidy,
 		             "Today tab Y position must never shift across Clear hidden/visible/arrow/Tidy states")
-		precondition(ArcHorizontalRevealLayout.resolvedWidth(naturalWidth: 56, progress: 0.0) == 0)
-		precondition(ArcHorizontalRevealLayout.resolvedWidth(naturalWidth: 56, progress: 0.5) == 28)
-		precondition(ArcHorizontalRevealLayout.resolvedWidth(naturalWidth: 56, progress: 1.0) == 56)
+		precondition(SidebarAppearance.hoverRevealOpacity(isVisible: false) == 0.0 &&
+		             SidebarAppearance.hoverRevealOpacity(isVisible: true) == 1.0,
+		             "sidebar-hover reveal must use pure opacity fade without width/height layout animation")
 
 		// Verify sidebar-hover reveal predicates for URL bar trailing buttons and divider Clear button.
 		precondition(!SidebarViewModel.shouldShowURLBarTrailingButtons(isEmptyLocation: true, isSidebarHovered: true, isSiteControlsPresented: false))

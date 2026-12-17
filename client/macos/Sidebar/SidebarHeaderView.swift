@@ -190,7 +190,7 @@ struct SidebarHeaderView: View {
 					.accessibilityLabel(Text("Address: " + location))
 					.help(isEmptyLocation ? "Search or Enter URL" : model.snapshot.locationURL)
 
-					ArcHorizontalRevealLayout(progress: showsURLBarTrailingButtons ? 1.0 : 0.0) {
+					if !isEmptyLocation {
 						HStack(spacing: 0) {
 							URLBarTrailingIconButton(
 								arcTooltip: ArcTooltipContent.action(
@@ -239,15 +239,17 @@ struct SidebarHeaderView: View {
 						}
 						.fixedSize()
 						.padding(.leading, 4)
+						.opacity(SidebarAppearance.hoverRevealOpacity(isVisible: showsURLBarTrailingButtons))
+						.animation(
+							allowsHoverRevealAnimation ? SidebarAppearance.hoverRevealAnimation() : nil,
+							value: showsURLBarTrailingButtons
+						)
+						.allowsHitTesting(showsURLBarTrailingButtons)
+						.accessibilityHidden(!showsURLBarTrailingButtons)
 					}
-					.opacity(showsURLBarTrailingButtons ? 1.0 : 0.0)
-					.clipped()
-					.allowsHitTesting(showsURLBarTrailingButtons)
-					.accessibilityHidden(!showsURLBarTrailingButtons)
 				}
 				.padding(.leading, Self.urlBarLeadingPadding)
-				.padding(.trailing, showsURLBarTrailingButtons ? Self.urlBarTrailingPadding : Self.urlBarLeadingPadding)
-				.animation(allowsHoverRevealAnimation ? SidebarAppearance.hoverRevealAnimation() : nil, value: showsURLBarTrailingButtons)
+				.padding(.trailing, isEmptyLocation ? Self.urlBarLeadingPadding : Self.urlBarTrailingPadding)
 				.frame(height: Self.urlBarHeight)
 				.frame(maxWidth: .infinity)
 				.background(RoundedRectangle(cornerRadius: Self.urlBarCornerRadius, style: .continuous).fill(Color(nsColor: locationHovered ? colors.locationHover : colors.location)))
