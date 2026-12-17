@@ -416,8 +416,8 @@ enum WorkspaceUITests {
 				let tabHandle = UIMockSDK.emitPopup(profile: pHandle, sourceTab: 0, url: "https://anchor.example/")
 				let tabID = coordinator.activeItem!.id
 				precondition(coordinator.activeItem?.section == .today)
-				precondition(!coordinator.validateMenuItem(clearTodayItem),
-				             "sole active Today tab must disable Clear Today Tabs")
+				precondition(coordinator.validateMenuItem(clearTodayItem),
+				             "sole active Today tab must keep Clear Today Tabs enabled")
 				coordinator.perform(.togglePinActiveTab)
 				precondition(coordinator.activeItem?.id == tabID && coordinator.activeItem?.section == .pinned)
 				precondition(!coordinator.validateMenuItem(clearTodayItem))
@@ -460,17 +460,31 @@ enum WorkspaceUITests {
 				// Cmd+Shift+K while a Today tab is selected clears only unselected Today tabs and keeps the active Today tab open.
 				let selectedTodayID = coordinator.activeItem!.id
 				precondition(coordinator.validateMenuItem(clearTodayItem))
+				precondition(coordinator.sidebarView.model.todayClearPresentation.mode == .clearUnselected)
 				coordinator.perform(.clearTodayTabs)
 				precondition(coordinator.displayedItems.count == 3,
 				             "Cmd+Shift+K with an active Today tab must keep Favorites, Pinned, and the selected Today tab")
 				precondition(coordinator.activeItem?.id == selectedTodayID)
-				precondition(!coordinator.validateMenuItem(clearTodayItem),
-				             "Clear must disable once only the active Today tab remains")
+				precondition(coordinator.validateMenuItem(clearTodayItem),
+				             "Clear must remain enabled when the sole active Today tab remains")
+				precondition(coordinator.sidebarView.model.todayClearPresentation.mode == .clearAll &&
+				             coordinator.sidebarView.model.todayClearPresentation.showsArrow,
+				             "sole remaining active Today tab must switch Clear to down-arrow Clear Today tabs")
 
-				// Switching to Favorite (no Today tab selected) re-enables Clear to archive the remaining Today tab.
+				// Running Clear again archives the sole remaining active Today tab, then Undo restores it.
+				coordinator.perform(.clearTodayTabs)
+				precondition(coordinator.displayedItems.count == 2)
+				precondition(!coordinator.validateMenuItem(clearTodayItem))
+				precondition(coordinator.sidebarView.model.todayClearPresentation.mode == .hidden)
+				precondition(coordinator.undoWorkspaceAction())
+				precondition(coordinator.displayedItems.count == 3)
+				precondition(coordinator.activeItem?.id == selectedTodayID)
+
+				// Switching to Favorite (no Today tab selected) also keeps Clear enabled to archive the remaining Today tab.
 				coordinator.perform(.selectTab(1))
 				precondition(coordinator.activeItem?.id == favID)
 				precondition(coordinator.validateMenuItem(clearTodayItem))
+				precondition(coordinator.sidebarView.model.todayClearPresentation.mode == .clearAll)
 				coordinator.perform(.clearTodayTabs)
 				precondition(coordinator.displayedItems.count == 2)
 				precondition(!coordinator.validateMenuItem(clearTodayItem))
@@ -804,8 +818,17 @@ enum WorkspaceUITests {
 		let singleActiveTodayClear = SidebarViewModel.todayClearPresentation(
 			for: SidebarSnapshot(activeItemID: todayNode.id, pinnedNodes: [], todayNodes: [todayNode])
 		)
-		precondition(singleActiveTodayClear.mode == .hidden && !singleActiveTodayClear.showsButton,
-		             "Clear must hide when only the single active Today tab exists")
+		precondition(singleActiveTodayClear.mode == .clearAll &&
+		             singleActiveTodayClear.showsButton &&
+		             singleActiveTodayClear.showsArrow &&
+		             singleActiveTodayClear.symbolName == "arrow.down" &&
+		             singleActiveTodayClear.buttonTitle == "Clear" &&
+		             singleActiveTodayClear.tooltipTitle == "Clear Today tabs",
+		             "Clear must show down-arrow Clear Today tabs when only a single active Today tab exists")
+		let singleActiveTooltip = singleActiveTodayClear.tooltipContent()
+		precondition(singleActiveTooltip?.title == "Clear Today tabs" &&
+		             singleActiveTooltip?.shortcutKeycaps == ["\u{21E7}", "\u{2318}", "K"],
+		             "single active Today tab Clear tooltip must carry Shift+Cmd+K keycaps")
 
 		let activeTodayWithUnselected = SidebarViewModel.todayClearPresentation(
 			for: SidebarSnapshot(activeItemID: todayNode.id, pinnedNodes: [], todayNodes: [todayNode, today2])
@@ -822,15 +845,15 @@ enum WorkspaceUITests {
 		             clearUnselectedTooltip?.shortcutKeycaps == ["\u{21E7}", "\u{2318}", "K"],
 		             "Clear unselected Today tabs tooltip must carry Shift+Cmd+K keycaps")
 
-		// Split-pane Today tabs: both panes count as selected.
+		// Split-pane Today tabs: both panes count as selected; when only the active split exists, show down-arrow Clear Today tabs.
 		let splitGroupID = UUID()
 		let splitTodayA = SidebarTreeNode(id: UUID(), kind: .tab, title: "Split A", section: .today, splitGroupID: splitGroupID, splitOrder: 0)
 		let splitTodayB = SidebarTreeNode(id: UUID(), kind: .tab, title: "Split B", section: .today, splitGroupID: splitGroupID, splitOrder: 1)
 		let splitOnlyClear = SidebarViewModel.todayClearPresentation(
 			for: SidebarSnapshot(activeItemID: splitTodayA.id, pinnedNodes: [], todayNodes: [splitTodayA, splitTodayB])
 		)
-		precondition(splitOnlyClear.mode == .hidden,
-		             "Clear must hide when only the active split-pane Today tabs exist")
+		precondition(splitOnlyClear.mode == .clearAll && splitOnlyClear.showsArrow,
+		             "Clear must show down-arrow Clear Today tabs when only the active split-pane Today tabs exist")
 
 		let splitPlusUnselectedClear = SidebarViewModel.todayClearPresentation(
 			for: SidebarSnapshot(activeItemID: splitTodayA.id, pinnedNodes: [], todayNodes: [splitTodayA, splitTodayB, today2])
@@ -838,20 +861,76 @@ enum WorkspaceUITests {
 		precondition(splitPlusUnselectedClear.mode == .clearUnselected && !splitPlusUnselectedClear.showsArrow,
 		             "active Today split view with an unselected Today tab must show Clear unselected Today tabs")
 
-		// Mixed Pinned + Today split view where the Pinned pane has focus still protects the visible Today pane.
+		// Mixed Pinned + Today split view where the Pinned pane has focus still treats the visible Today pane as selected.
 		let mixedSplitID = UUID()
 		let mixedPinned = SidebarTreeNode(id: UUID(), kind: .tab, title: "Pinned Split", section: .pinned, splitGroupID: mixedSplitID, splitOrder: 0)
 		let mixedToday = SidebarTreeNode(id: UUID(), kind: .tab, title: "Today Split", section: .today, splitGroupID: mixedSplitID, splitOrder: 1)
 		let mixedSplitOnlyClear = SidebarViewModel.todayClearPresentation(
 			for: SidebarSnapshot(activeItemID: mixedPinned.id, pinnedNodes: [mixedPinned], todayNodes: [mixedToday])
 		)
-		precondition(mixedSplitOnlyClear.mode == .hidden,
-		             "mixed Pinned+Today split view must treat the visible Today pane as selected")
+		precondition(mixedSplitOnlyClear.mode == .clearAll && mixedSplitOnlyClear.showsArrow,
+		             "mixed Pinned+Today split view with no other Today tabs must show down-arrow Clear Today tabs")
 		let mixedSplitWithExtraClear = SidebarViewModel.todayClearPresentation(
 			for: SidebarSnapshot(activeItemID: mixedPinned.id, pinnedNodes: [mixedPinned], todayNodes: [mixedToday, today2])
 		)
 		precondition(mixedSplitWithExtraClear.mode == .clearUnselected,
 		             "mixed Pinned+Today split view with extra Today tab must offer Clear unselected Today tabs")
+
+		// Verify strictly constant divider row height and zero vertical layout shift across all Clear and Tidy states.
+		let constantDividerHeight = SidebarSectionDividerRow.rowHeight
+		precondition(constantDividerHeight == SidebarAppearance.dividerRowHeight)
+		precondition(SidebarSectionDividerRow.resolvedRowHeight(showsClear: false, showsTidy: false) == constantDividerHeight)
+		precondition(SidebarSectionDividerRow.resolvedRowHeight(showsClear: true, showsTidy: false) == constantDividerHeight)
+		precondition(SidebarSectionDividerRow.resolvedRowHeight(showsClear: false, showsTidy: true) == constantDividerHeight)
+		precondition(SidebarSectionDividerRow.resolvedRowHeight(showsClear: true, showsTidy: true) == constantDividerHeight)
+
+		let layoutModel = SidebarViewModel()
+		layoutModel.update(SidebarSnapshot(activeItemID: todayNode.id, pinnedNodes: [pinnedNode], todayNodes: [todayNode]))
+		let ySingleUnhovered = SidebarTabListView.resolvedItemLayout(for: todayNode.id, in: layoutModel, sidebarWidth: 260)!.rectInTabListContent.minY
+		layoutModel.setSidebarHovered(true)
+		let ySingleHovered = SidebarTabListView.resolvedItemLayout(for: todayNode.id, in: layoutModel, sidebarWidth: 260)!.rectInTabListContent.minY
+		layoutModel.update(SidebarSnapshot(activeItemID: todayNode.id, pinnedNodes: [pinnedNode], todayNodes: [todayNode, today2]))
+		let yTwoTabsHovered = SidebarTabListView.resolvedItemLayout(for: todayNode.id, in: layoutModel, sidebarWidth: 260)!.rectInTabListContent.minY
+		let extraTabs = (0..<6).map { SidebarTreeNode(id: UUID(), kind: .tab, title: "T\($0)", section: .today) }
+		layoutModel.update(SidebarSnapshot(activeItemID: pinnedNode.id, pinnedNodes: [pinnedNode], todayNodes: [todayNode] + extraTabs))
+		let yManyTabsTidy = SidebarTabListView.resolvedItemLayout(for: todayNode.id, in: layoutModel, sidebarWidth: 260)!.rectInTabListContent.minY
+		precondition(ySingleUnhovered == ySingleHovered &&
+		             ySingleHovered == yTwoTabsHovered &&
+		             yTwoTabsHovered == yManyTabsTidy,
+		             "Today tab Y position must never shift across Clear hidden/visible/arrow/Tidy states")
+		precondition(ArcHorizontalRevealLayout.resolvedWidth(naturalWidth: 56, progress: 0.0) == 0)
+		precondition(ArcHorizontalRevealLayout.resolvedWidth(naturalWidth: 56, progress: 0.5) == 28)
+		precondition(ArcHorizontalRevealLayout.resolvedWidth(naturalWidth: 56, progress: 1.0) == 56)
+
+		// Verify sidebar-hover reveal predicates for URL bar trailing buttons and divider Clear button.
+		precondition(!SidebarViewModel.shouldShowURLBarTrailingButtons(isEmptyLocation: true, isSidebarHovered: true, isSiteControlsPresented: false))
+		precondition(!SidebarViewModel.shouldShowURLBarTrailingButtons(isEmptyLocation: false, isSidebarHovered: false, isSiteControlsPresented: false))
+		precondition(SidebarViewModel.shouldShowURLBarTrailingButtons(isEmptyLocation: false, isSidebarHovered: true, isSiteControlsPresented: false))
+		precondition(SidebarViewModel.shouldShowURLBarTrailingButtons(isEmptyLocation: false, isSidebarHovered: false, isSiteControlsPresented: true),
+		             "URL bar trailing buttons must stay visible while Site Controls popover is open even after pointer leaves sidebar")
+		precondition(SidebarViewModel.shouldShowURLBarTrailingButtons(isEmptyLocation: false, isSidebarHovered: false, isSiteControlsPresented: false, isInteractionActive: true))
+
+		precondition(!SidebarViewModel.shouldShowDividerClearButton(presentation: emptyClear, isSidebarHovered: true))
+		precondition(!SidebarViewModel.shouldShowDividerClearButton(presentation: singleActiveTodayClear, isSidebarHovered: false))
+		precondition(SidebarViewModel.shouldShowDividerClearButton(presentation: singleActiveTodayClear, isSidebarHovered: true))
+		precondition(SidebarViewModel.shouldShowDividerClearButton(presentation: activeTodayWithUnselected, isSidebarHovered: true))
+		precondition(SidebarViewModel.shouldShowDividerClearButton(presentation: singleActiveTodayClear, isSidebarHovered: false, isInteractionActive: true))
+
+		// Verify SidebarContainerView pointer enter/exit/stage-exit/hidden tracking cleans up isSidebarHovered reliably.
+		let container = SidebarContainerView(frame: NSRect(x: 0, y: 0, width: 240, height: 600))
+		precondition(!container.model.isSidebarHovered)
+		container.updateSidebarHover(locationInWindow: NSPoint(x: 120, y: 300))
+		precondition(container.model.isSidebarHovered, "pointer inside sidebar bounds must set isSidebarHovered")
+		container.updateSidebarHover(locationInWindow: NSPoint(x: 245, y: 300))
+		precondition(!container.model.isSidebarHovered, "pointer entering web stage must clear isSidebarHovered")
+		container.updateSidebarHover(locationInWindow: NSPoint(x: 10, y: 20))
+		precondition(container.model.isSidebarHovered, "pointer over empty lower sidebar area must set isSidebarHovered")
+		container.updateSidebarHover(locationInWindow: nil)
+		precondition(!container.model.isSidebarHovered, "pointer exiting window must clear isSidebarHovered")
+		container.updateSidebarHover(locationInWindow: NSPoint(x: 100, y: 100))
+		precondition(container.model.isSidebarHovered)
+		container.apply(SidebarPresentation(width: 240, pinned: false, hovered: false, hasActiveTab: true), animated: false)
+		precondition(!container.model.isSidebarHovered, "hiding unpinned sidebar must clear isSidebarHovered")
 
 		let model = SidebarViewModel()
 		let delegate = MockSidebarActionDelegate()

@@ -10,10 +10,19 @@ enum SidebarAppearance {
 	static let tabTitleFontSize: CGFloat = 13
 	static let splitTabTitleFontSize: CGFloat = 12.5
 	static let dividerActionFontSize: CGFloat = 11
+	static let dividerRowHeight: CGFloat = 20
+	static let hoverRevealDuration: TimeInterval = 0.18
 	static let favoriteTileHeight: CGFloat = 48
 	static let favoriteTileRadius: CGFloat = 12
 	static let favoriteGridSpacing: CGFloat = 8
 	static let folderIndentWidth: CGFloat = 14
+
+	static func hoverRevealAnimation() -> Animation {
+		if #available(macOS 14.0, *) {
+			return .spring(duration: hoverRevealDuration, bounce: 0.0)
+		}
+		return .spring(response: hoverRevealDuration, dampingFraction: 1.0)
+	}
 
 	static let folderColorHexPresets: [String?] = [
 		nil, "#EF4444", "#F59E0B", "#10B981",

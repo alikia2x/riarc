@@ -78,7 +78,8 @@ enum WorkspaceUndoEntry: Equatable, Sendable {
 		spaceID: UUID,
 		items: [SidebarItemRecord],
 		archiveIDs: [UUID],
-		splitSnapshots: [SplitUndoSnapshot] = []
+		splitSnapshots: [SplitUndoSnapshot] = [],
+		wasActiveItemID: UUID? = nil
 	)
 	case deletedSpace(
 		space: SpaceRecord,

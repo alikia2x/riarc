@@ -1948,16 +1948,27 @@ extension BrowserSessionCoordinator {
 		      let space = state.space(for: targetSpaceID) else {
 			return []
 		}
-		let exemptions = effectiveExemptions()
-		return state.snapshot.items
+		let todayTabs = state.snapshot.items
 			.filter {
 				$0.profileID == space.profileID
 					&& $0.spaceID == targetSpaceID
 					&& $0.section == .today
 					&& $0.kind == .tab
-					&& exemptions[$0.id]?.isProtected != true
 			}
 			.sorted(by: WorkspaceSessionState.sortComparator)
+		guard !todayTabs.isEmpty else { return [] }
+
+		let exemptions = effectiveExemptions()
+		let selectedTodayTabs = todayTabs.filter { exemptions[$0.id]?.isActiveTab == true }
+		let unselectedTodayTabs = todayTabs.filter { exemptions[$0.id]?.isActiveTab != true }
+
+		// When an active Today tab (or split group) is selected alongside other unselected Today tabs,
+		// Clear archives only the unselected non-exempt Today tabs. Otherwise (no Today tab is active
+		// OR every Today tab is active, e.g. a single active Today tab), Clear archives all non-exempt Today tabs.
+		let candidates = (!selectedTodayTabs.isEmpty && !unselectedTodayTabs.isEmpty)
+			? unselectedTodayTabs
+			: todayTabs
+		return candidates.filter { exemptions[$0.id]?.isProtectedFromClear != true }
 	}
 
 	@discardableResult
@@ -1968,6 +1979,7 @@ extension BrowserSessionCoordinator {
 		let clearableItems = clearableTodayItems(in: targetSpaceID)
 		let clearableIDs = clearableItems.map(\.id)
 		guard !clearableIDs.isEmpty else { return [] }
+		let activeBeforeID = state.space(for: targetSpaceID)?.activeItemID
 		let splitSnapshots = splitUndoSnapshots(for: clearableIDs)
 		let archived = archiveTodayBatch(
 			in: targetSpaceID,
@@ -1978,12 +1990,15 @@ extension BrowserSessionCoordinator {
 		if !archived.isEmpty {
 			let archivedItems = clearableItems.filter { state.item(for: $0.id) == nil }
 			if archivedItems.count == archived.count {
+				let archivedIDSet = Set(archivedItems.map(\.id))
+				let wasActiveItemID = activeBeforeID.flatMap { archivedIDSet.contains($0) ? $0 : nil }
 				undoStack.record(
 					.clearedTodayTabs(
 						spaceID: targetSpaceID,
 						items: archivedItems,
 						archiveIDs: archived.map(\.id),
-						splitSnapshots: splitSnapshots
+						splitSnapshots: splitSnapshots,
+						wasActiveItemID: wasActiveItemID
 					)
 				)
 			}
@@ -2208,23 +2223,27 @@ extension BrowserSessionCoordinator {
 				return false
 			}
 
-		case let .clearedTodayTabs(spaceID, items, archiveIDs, splitSnapshots):
+		case let .clearedTodayTabs(spaceID, items, archiveIDs, splitSnapshots, wasActiveItemID):
 			guard state.space(for: spaceID) != nil else { return false }
 			do {
 				try store.restoreSnapshotItems(
 					items,
 					deletingArchiveIDs: archiveIDs,
-					setActiveItemID: nil,
-					inSpaceID: nil
+					setActiveItemID: wasActiveItemID,
+					inSpaceID: wasActiveItemID != nil ? spaceID : nil
 				)
 				for snapshot in splitSnapshots {
 					try store.restoreSplitGroup(snapshot.group, memberItemIDs: snapshot.orderedMemberIDs)
 				}
 				try reloadSnapshot(refreshing: [.archives])
-				if state.activeSpace?.id == spaceID {
-					syncStageForActiveSelection()
+				if let wasActiveItemID, state.activeSpace?.id == spaceID {
+					activateItem(wasActiveItemID)
+				} else {
+					if state.activeSpace?.id == spaceID {
+						syncStageForActiveSelection()
+					}
+					refresh()
 				}
-				refresh()
 				return true
 			} catch {
 				reportStoreError(error, operation: "undo clear today tabs")
@@ -2435,7 +2454,7 @@ extension BrowserSessionCoordinator {
 				return false
 			}
 
-		case let .clearedTodayTabs(spaceID, items, archiveIDs, _):
+		case let .clearedTodayTabs(spaceID, items, archiveIDs, _, _):
 			guard state.space(for: spaceID) != nil else { return false }
 			let pairs = zip(items, archiveIDs).filter { item, _ in state.item(for: item.id) != nil }
 			let itemIDs = pairs.map { $0.0.id }

@@ -416,6 +416,7 @@ struct SidebarSnapshot {
 
 struct SidebarActiveSelectionUpdate {
 	let activeItemID: UUID?
+	var activeSelectedItemIDs: Set<UUID> = []
 	let hasActiveLiveTab: Bool
 	let isActiveTabDevToolsOpen: Bool
 	let isActiveTabInSplitView: Bool
@@ -601,7 +602,8 @@ final class SidebarViewModel: ObservableObject {
 	private(set) var snapshot = SidebarSnapshot()
 	private(set) var snapshotUpdateCount: Int = 0
 	private(set) var activeSelectionUpdateCount: Int = 0
-	private(set) var isSiteControlsPresented = false
+	@Published private(set) var isSiteControlsPresented = false
+	@Published private(set) var isSidebarHovered = false
 	private(set) var cachedVisiblePinnedNodes: [SidebarTreeNode] = []
 	private(set) var cachedVisibleTodayNodes: [SidebarTreeNode] = []
 	private(set) var cachedVisibleNodeIDs: [UUID] = []
@@ -711,11 +713,12 @@ final class SidebarViewModel: ObservableObject {
 		self.isFrozenSnapshot = false
 	}
 
-	init(frozenSnapshot: SidebarSnapshot, scrollOffsetY: CGFloat = 0) {
+	init(frozenSnapshot: SidebarSnapshot, scrollOffsetY: CGFloat = 0, isSidebarHovered: Bool = false) {
 		var frozen = frozenSnapshot
 		frozen.animated = false
 		self.snapshot = frozen
 		self.isFrozenSnapshot = true
+		self.isSidebarHovered = isSidebarHovered
 		self.tabListScrollOffsetY = max(0, scrollOffsetY)
 		rebuildTreeCaches(for: frozen)
 		rebuildMenuCaches(for: frozen)
@@ -988,11 +991,27 @@ final class SidebarViewModel: ObservableObject {
 	}
 
 	func setSiteControlsPresented(_ presented: Bool) {
-		isSiteControlsPresented = presented
+		if isSiteControlsPresented != presented {
+			isSiteControlsPresented = presented
+		}
+	}
+
+	func setSidebarHovered(_ hovered: Bool) {
+		guard isSidebarHovered != hovered else { return }
+		isSidebarHovered = hovered
+		if !hovered {
+			if !hasActiveDrag {
+				dropTarget = nil
+			}
+			libraryButtonHoverChanged(false)
+			libraryHoverStackHoverChanged(false)
+		}
 	}
 
 	func prepareSiteControlsPresentation() {
-		isSiteControlsPresented = true
+		if !isSiteControlsPresented {
+			isSiteControlsPresented = true
+		}
 		refreshSiteControls()
 	}
 
@@ -1004,6 +1023,7 @@ final class SidebarViewModel: ObservableObject {
 		objectWillChange.send()
 		activeSelectionUpdateCount &+= 1
 		snapshot.activeItemID = update.activeItemID
+		snapshot.activeSelectedItemIDs = update.activeSelectedItemIDs
 		snapshot.hasActiveLiveTab = update.hasActiveLiveTab
 		snapshot.isActiveTabDevToolsOpen = update.isActiveTabDevToolsOpen
 		snapshot.isActiveTabInSplitView = update.isActiveTabInSplitView
@@ -1156,7 +1176,8 @@ final class SidebarViewModel: ObservableObject {
 		let token = spaceSlideGeneration
 		let outgoingModel = SidebarViewModel(
 			frozenSnapshot: previousSnapshot,
-			scrollOffsetY: previousScrollOffsetY
+			scrollOffsetY: previousScrollOffsetY,
+			isSidebarHovered: isSidebarHovered
 		)
 		activeSpaceSlide = SidebarSpaceSlideTransition(
 			token: token,
@@ -2393,7 +2414,24 @@ final class SidebarViewModel: ObservableObject {
 			return .clearAll
 		}
 		let unselectedTodayIDs = todayTabIDs.subtracting(selectedTodayIDs)
-		return unselectedTodayIDs.isEmpty ? .hidden : .clearUnselected
+		return unselectedTodayIDs.isEmpty ? .clearAll : .clearUnselected
+	}
+
+	static func shouldShowURLBarTrailingButtons(
+		isEmptyLocation: Bool,
+		isSidebarHovered: Bool,
+		isSiteControlsPresented: Bool,
+		isInteractionActive: Bool = false
+	) -> Bool {
+		!isEmptyLocation && (isSidebarHovered || isSiteControlsPresented || isInteractionActive)
+	}
+
+	static func shouldShowDividerClearButton(
+		presentation: TodayClearPresentation,
+		isSidebarHovered: Bool,
+		isInteractionActive: Bool = false
+	) -> Bool {
+		presentation.showsButton && (isSidebarHovered || isInteractionActive)
 	}
 
 	static func todayClearPresentation(for snapshot: SidebarSnapshot) -> TodayClearPresentation {

@@ -33,6 +33,18 @@ struct SidebarHeaderView: View {
 	@State private var locationHovered = false
 	@State private var showingSiteControls = false
 
+	private var showsURLBarTrailingButtons: Bool {
+		SidebarViewModel.shouldShowURLBarTrailingButtons(
+			isEmptyLocation: isEmptyLocation,
+			isSidebarHovered: model.isSidebarHovered,
+			isSiteControlsPresented: showingSiteControls || model.isSiteControlsPresented
+		)
+	}
+
+	private var allowsHoverRevealAnimation: Bool {
+		!reduceMotion && !model.isFrozenSnapshot
+	}
+
 	static func isBlankOrEmptyURL(_ rawURL: String) -> Bool {
 		let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 		return trimmed.isEmpty || trimmed == "about:blank"
@@ -151,7 +163,7 @@ struct SidebarHeaderView: View {
 			.padding(.horizontal, Self.toolbarHorizontalPadding)
 
 			if !model.isCreatingSpace {
-				HStack(spacing: 4) {
+				HStack(spacing: 0) {
 					Button {
 						model.openInlineURLBar()
 					} label: {
@@ -176,7 +188,7 @@ struct SidebarHeaderView: View {
 					.accessibilityLabel(Text("Address: " + location))
 					.help(isEmptyLocation ? "Search or Enter URL" : model.snapshot.locationURL)
 
-					if !isEmptyLocation {
+					ArcHorizontalRevealLayout(progress: showsURLBarTrailingButtons ? 1.0 : 0.0) {
 						HStack(spacing: 0) {
 							URLBarTrailingIconButton(
 								arcTooltip: ArcTooltipContent.action(
@@ -186,6 +198,7 @@ struct SidebarHeaderView: View {
 								),
 								accessibilityLabel: "Copy Clean URL",
 								isActive: false,
+								isEnabled: showsURLBarTrailingButtons,
 								hoverFill: colors.hover,
 								activeFill: colors.selected,
 								action: { model.copyCleanURL() }
@@ -200,6 +213,7 @@ struct SidebarHeaderView: View {
 								arcTooltip: ArcTooltipContent(title: "Site Controls"),
 								accessibilityLabel: "Site Controls",
 								isActive: showingSiteControls,
+								isEnabled: showsURLBarTrailingButtons,
 								hoverFill: colors.hover,
 								activeFill: colors.selected,
 								action: {
@@ -221,10 +235,17 @@ struct SidebarHeaderView: View {
 									.sidebarPopoverAppearance(for: activeTheme)
 							}
 						}
+						.fixedSize()
+						.padding(.leading, 4)
 					}
+					.opacity(showsURLBarTrailingButtons ? 1.0 : 0.0)
+					.clipped()
+					.allowsHitTesting(showsURLBarTrailingButtons)
+					.accessibilityHidden(!showsURLBarTrailingButtons)
 				}
 				.padding(.leading, Self.urlBarLeadingPadding)
-				.padding(.trailing, isEmptyLocation ? Self.urlBarLeadingPadding : Self.urlBarTrailingPadding)
+				.padding(.trailing, showsURLBarTrailingButtons ? Self.urlBarTrailingPadding : Self.urlBarLeadingPadding)
+				.animation(allowsHoverRevealAnimation ? SidebarAppearance.hoverRevealAnimation() : nil, value: showsURLBarTrailingButtons)
 				.frame(height: Self.urlBarHeight)
 				.frame(maxWidth: .infinity)
 				.background(RoundedRectangle(cornerRadius: Self.urlBarCornerRadius, style: .continuous).fill(Color(nsColor: locationHovered ? colors.locationHover : colors.location)))
@@ -232,6 +253,9 @@ struct SidebarHeaderView: View {
 				.onHover { locationHovered = $0 }
 				.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: locationHovered)
 				.padding(.horizontal, Self.urlBarHorizontalPadding)
+				.onValueChange(of: showingSiteControls) { presented in
+					model.setSiteControlsPresented(presented)
+				}
 			}
 		}
 		.padding(.top, Self.topPadding)
@@ -304,6 +328,7 @@ private struct URLBarTrailingIconButton<Icon: View>: View {
 	let arcTooltip: ArcTooltipContent
 	let accessibilityLabel: String
 	let isActive: Bool
+	var isEnabled: Bool = true
 	let hoverFill: NSColor
 	let activeFill: NSColor
 	let action: () -> Void
@@ -319,7 +344,7 @@ private struct URLBarTrailingIconButton<Icon: View>: View {
 				)
 				.background(
 					RoundedRectangle(cornerRadius: SidebarHeaderView.urlBarActionButtonCornerRadius, style: .continuous)
-						.fill(Color(nsColor: isActive ? activeFill : (hovered ? hoverFill : .clear)))
+						.fill(Color(nsColor: isActive ? activeFill : (hovered && isEnabled ? hoverFill : .clear)))
 				)
 				.contentShape(
 					RoundedRectangle(cornerRadius: SidebarHeaderView.urlBarActionButtonCornerRadius, style: .continuous)
@@ -327,8 +352,13 @@ private struct URLBarTrailingIconButton<Icon: View>: View {
 		}
 		.buttonStyle(PlainButtonStyle())
 		.focusable(false)
-		.onHover { hovered = $0 }
-		.arcPillTooltip(arcTooltip, isHovered: hovered)
+		.onHover { hovered = isEnabled && $0 }
+		.onValueChange(of: isEnabled) { enabled in
+			if !enabled && hovered {
+				hovered = false
+			}
+		}
+		.arcPillTooltip(arcTooltip, isHovered: hovered && isEnabled, enabled: isEnabled)
 		.accessibilityLabel(Text(accessibilityLabel))
 	}
 }

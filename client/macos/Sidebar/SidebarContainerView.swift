@@ -56,6 +56,10 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	private var activeTheme: SpaceTheme = .default
 	private weak var trackingHost: NSView?
 	private var tracking: NSTrackingArea?
+	private var sidebarHoverTrackingArea: NSTrackingArea?
+	private var appResignActiveObserver: NSObjectProtocol?
+	private var windowResignKeyObserver: NSObjectProtocol?
+	private var windowBecomeKeyObserver: NSObjectProtocol?
 	private var pointer = SidebarPointerTracker()
 	private var swipeRecognizer = SpaceSwipeRecognizer()
 	private var scrollMonitor: Any?
@@ -298,6 +302,21 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		}
 	}
 
+	override func updateTrackingAreas() {
+		super.updateTrackingAreas()
+		if let sidebarHoverTrackingArea {
+			removeTrackingArea(sidebarHoverTrackingArea)
+		}
+		let area = NSTrackingArea(
+			rect: .zero,
+			options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect],
+			owner: self,
+			userInfo: nil
+		)
+		addTrackingArea(area)
+		sidebarHoverTrackingArea = area
+	}
+
 	func installEdgeTracking(in host: NSView) {
 		if let tracking { trackingHost?.removeTrackingArea(tracking) }
 		trackingHost = host
@@ -310,13 +329,63 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		tracking = area
 	}
 
+	private func installHoverLifecycleObservers(for window: NSWindow) {
+		removeHoverLifecycleObservers()
+		appResignActiveObserver = NotificationCenter.default.addObserver(
+			forName: NSApplication.didResignActiveNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			self?.model.setSidebarHovered(false)
+		}
+		windowResignKeyObserver = NotificationCenter.default.addObserver(
+			forName: NSWindow.didResignKeyNotification,
+			object: window,
+			queue: .main
+		) { [weak self] _ in
+			guard let self else { return }
+			if let win = self.window, win.isVisible {
+				let pt = win.mouseLocationOutsideOfEventStream
+				if !self.isPointInsideSidebarChrome(inWindow: pt) {
+					self.model.setSidebarHovered(false)
+				}
+			} else {
+				self.model.setSidebarHovered(false)
+			}
+		}
+		windowBecomeKeyObserver = NotificationCenter.default.addObserver(
+			forName: NSWindow.didBecomeKeyNotification,
+			object: window,
+			queue: .main
+		) { [weak self] _ in
+			self?.syncSidebarHoverFromCurrentMouseLocation()
+		}
+	}
+
+	private func removeHoverLifecycleObservers() {
+		if let appResignActiveObserver {
+			NotificationCenter.default.removeObserver(appResignActiveObserver)
+			self.appResignActiveObserver = nil
+		}
+		if let windowResignKeyObserver {
+			NotificationCenter.default.removeObserver(windowResignKeyObserver)
+			self.windowResignKeyObserver = nil
+		}
+		if let windowBecomeKeyObserver {
+			NotificationCenter.default.removeObserver(windowBecomeKeyObserver)
+			self.windowBecomeKeyObserver = nil
+		}
+	}
+
 	override func viewWillMove(toWindow newWindow: NSWindow?) {
 		super.viewWillMove(toWindow: newWindow)
 		if newWindow == nil {
 			ArcTooltipController.shared.hideImmediately()
+			removeHoverLifecycleObservers()
 			removeScrollMonitor()
 			removeMiddleClickMonitor()
 			removeDragEventMonitor()
+			model.setSidebarHovered(false)
 			pendingDrag = nil
 			model.setLandingHiddenItemID(nil)
 			if activeNativeDragItemID != nil {
@@ -330,10 +399,12 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	override func viewDidMoveToWindow() {
 		super.viewDidMoveToWindow()
 		window?.acceptsMouseMovedEvents = true
-		if window != nil {
+		if let window {
+			installHoverLifecycleObservers(for: window)
 			installScrollMonitor()
 			installMiddleClickMonitor()
 			installDragEventMonitor()
+			syncSidebarHoverFromCurrentMouseLocation()
 		}
 	}
 
@@ -1266,6 +1337,11 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			presented = state.visible
 			trafficLightHost.setSidebarPresented(presented)
 			slide(animated: animated, floating: floatingTransition)
+			if presented {
+				syncSidebarHoverFromCurrentMouseLocation()
+			} else {
+				model.setSidebarHovered(false)
+			}
 		} else {
 			trafficLightHost.setSidebarPresented(presented)
 		}
@@ -1338,12 +1414,53 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		return super.hitTest(point)
 	}
 
-	override func mouseEntered(with event: NSEvent) { updatePointer(event) }
-	override func mouseMoved(with event: NSEvent) { updatePointer(event) }
+	func isPointInsideSidebarChrome(inWindow locationInWindow: NSPoint) -> Bool {
+		guard presented, !isHidden else { return false }
+		if isPointInAuxiliaryOverlay?(locationInWindow) == true {
+			return true
+		}
+		let localPoint = convert(locationInWindow, from: nil)
+		return bounds.contains(localPoint)
+	}
+
+	func updateSidebarHover(locationInWindow: NSPoint?) {
+		guard let locationInWindow else {
+			model.setSidebarHovered(false)
+			return
+		}
+		model.setSidebarHovered(isPointInsideSidebarChrome(inWindow: locationInWindow))
+	}
+
+	func syncSidebarHoverFromCurrentMouseLocation() {
+		guard presented, !isHidden, let window, window.isVisible else {
+			model.setSidebarHovered(false)
+			return
+		}
+		updateSidebarHover(locationInWindow: window.mouseLocationOutsideOfEventStream)
+	}
+
+	override func mouseEntered(with event: NSEvent) {
+		if event.type == .mouseEntered, event.trackingArea === sidebarHoverTrackingArea {
+			updateSidebarHover(locationInWindow: event.locationInWindow)
+			return
+		}
+		updatePointer(event)
+	}
+
+	override func mouseMoved(with event: NSEvent) {
+		updatePointer(event)
+	}
+
 	override func mouseExited(with event: NSEvent) {
+		if event.type == .mouseExited, event.trackingArea === sidebarHoverTrackingArea {
+			let inAux = presented && (isPointInAuxiliaryOverlay?(event.locationInWindow) == true)
+			model.setSidebarHovered(inAux)
+			return
+		}
 		pointer.reset()
 		pointerInsideSidebar = false
 		lastPointerLocationInHost = nil
+		model.setSidebarHovered(false)
 		if !isMouseInsideSidebar() {
 			scheduleHide()
 		}
@@ -1404,6 +1521,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	}
 
 	private func updatePointer(_ event: NSEvent) {
+		updateSidebarHover(locationInWindow: event.locationInWindow)
 		guard let host = trackingHost else { return }
 		let point = host.convert(event.locationInWindow, from: nil)
 		lastPointerLocationInHost = point
@@ -1446,6 +1564,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	}
 
 	deinit {
+		removeHoverLifecycleObservers()
 		removeScrollMonitor()
 		removeMiddleClickMonitor()
 		removeDragEventMonitor()
@@ -1453,6 +1572,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		spaceHeaderDropCancellable?.cancel()
 		dragPreviewController.hideImmediately()
 		hideTimer?.invalidate()
+		if let sidebarHoverTrackingArea { removeTrackingArea(sidebarHoverTrackingArea) }
 		if let tracking { trackingHost?.removeTrackingArea(tracking) }
 	}
 }

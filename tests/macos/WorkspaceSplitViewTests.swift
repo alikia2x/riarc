@@ -549,14 +549,21 @@ enum WorkspaceSplitViewTests {
 			precondition(session.snapshot.splitGroups.count == 1)
 
 			// Active Today split group keeps both split panes open while clearing unselected Today tabs;
-			// with only the active split group left, Clear is a safe no-op; Undo restores the unselected tabs.
+			// once only the active split group remains, Clear archives both split panes and Undo restores them.
 			let clearedWhileSplitActive = session.clearTodayTabs()
 			precondition(clearedWhileSplitActive.count == 3 &&
 			             Set(clearedWhileSplitActive.map(\.url)) == Set([items[2], items[3], items[4]].compactMap(\.effectiveURL)))
 			precondition(session.snapshot.splitGroups.count == 1 && session.stageView.paneViews.count == 2,
 			             "Clear while a Today split group is active must preserve both active split panes")
-			precondition(!session.canPerform(.clearTodayTabs) && session.clearTodayTabs().isEmpty,
-			             "Clear must be a safe no-op when only the active split panes exist in Today")
+			precondition(session.canPerform(.clearTodayTabs),
+			             "Clear must remain available when only the active split panes exist in Today")
+			let clearedRemainingSplit = session.clearTodayTabs()
+			precondition(clearedRemainingSplit.count == 2 && session.snapshot.splitGroups.isEmpty,
+			             "Clear when only the active Today split panes remain must archive both panes")
+			precondition(!session.canPerform(.clearTodayTabs))
+			precondition(session.undoWorkspaceAction(),
+			             "Undo after clearing the sole active Today split group must restore both panes and split group")
+			precondition(session.snapshot.splitGroups.count == 1 && session.stageView.paneViews.count == 2)
 			precondition(session.undoWorkspaceAction())
 			precondition(session.snapshot.items.contains(where: { $0.id == items[2].id }))
 

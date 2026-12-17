@@ -8,6 +8,41 @@ struct SidebarResolvedItemLayout: Equatable {
 	let depth: Int
 }
 
+struct ArcHorizontalRevealLayout: Layout, Animatable {
+	var progress: CGFloat
+
+	var animatableData: CGFloat {
+		get { progress }
+		set { progress = newValue }
+	}
+
+	static func resolvedWidth(naturalWidth: CGFloat, progress: CGFloat) -> CGFloat {
+		max(0, naturalWidth * min(1, max(0, progress)))
+	}
+
+	func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+		let clamped = min(1, max(0, progress))
+		guard let subview = subviews.first else {
+			return CGSize(width: 0, height: proposal.height ?? 0)
+		}
+		let measured = subview.sizeThatFits(ProposedViewSize(width: nil, height: proposal.height))
+		return CGSize(
+			width: Self.resolvedWidth(naturalWidth: measured.width, progress: clamped),
+			height: proposal.height ?? measured.height
+		)
+	}
+
+	func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+		guard let subview = subviews.first else { return }
+		let measured = subview.sizeThatFits(ProposedViewSize(width: nil, height: bounds.height))
+		subview.place(
+			at: CGPoint(x: bounds.maxX, y: bounds.midY),
+			anchor: .trailing,
+			proposal: ProposedViewSize(width: measured.width, height: bounds.height)
+		)
+	}
+}
+
 struct ArcCollapsibleDrawerLayout: Layout, Animatable {
 	var progress: CGFloat
 
@@ -181,10 +216,7 @@ struct SidebarTabListView: View {
 			todayNodes: model.snapshot.todayNodes,
 			hasActiveDrag: false
 		) {
-			let todayCount = SidebarViewModel.todayTabCount(in: model.todayNodes)
-			let showsDividerActions = model.todayClearPresentation.showsButton
-				|| SidebarViewModel.shouldShowTidyButton(todayCount: todayCount)
-			cursorY += (showsDividerActions ? 20 : 10) + spacing
+			cursorY += SidebarSectionDividerRow.rowHeight + spacing
 		}
 
 		cursorY += SidebarAppearance.rowHeight + spacing
@@ -1384,6 +1416,8 @@ private struct SidebarDividerActionButton: View {
 	let accessibilityLabel: String
 	let colors: BrowserColors
 	var showsHoverPill: Bool = false
+	var isEnabled: Bool = true
+	var onHoverChanged: ((Bool) -> Void)? = nil
 	let action: () -> Void
 
 	@State private var isHovered = false
@@ -1401,11 +1435,12 @@ private struct SidebarDividerActionButton: View {
 				if let title {
 					Text(title)
 						.font(.system(size: SidebarAppearance.dividerActionFontSize, weight: .medium))
+						.lineLimit(1)
 				}
 			}
 			.foregroundColor(Color(nsColor: isHovered ? colors.text : colors.clearButtonText))
 			.padding(.horizontal, title == nil ? 5 : 4)
-			.padding(.vertical, 2)
+			.frame(height: SidebarSectionDividerRow.rowHeight)
 			.background(
 				RoundedRectangle(cornerRadius: 5, style: .continuous)
 					.fill(showsHoverPill && isHovered ? Color(nsColor: colors.hover) : .clear)
@@ -1414,16 +1449,34 @@ private struct SidebarDividerActionButton: View {
 		}
 		.buttonStyle(PlainButtonStyle())
 		.focusable(false)
-		.onHover { isHovered = $0 }
-		.arcPillTooltip(arcTooltip, isHovered: isHovered, enabled: arcTooltip != nil)
+		.onHover { inside in
+			let effective = isEnabled && inside
+			isHovered = effective
+			onHoverChanged?(effective)
+		}
+		.onValueChange(of: isEnabled) { enabled in
+			if !enabled && isHovered {
+				isHovered = false
+				onHoverChanged?(false)
+			}
+		}
+		.arcPillTooltip(arcTooltip, isHovered: isHovered && isEnabled, enabled: isEnabled && arcTooltip != nil)
 		.accessibilityLabel(Text(accessibilityLabel))
 	}
 }
 
-private struct SidebarSectionDividerRow: View {
+struct SidebarSectionDividerRow: View {
+	static let rowHeight: CGFloat = SidebarAppearance.dividerRowHeight
+
+	static func resolvedRowHeight(showsClear: Bool, showsTidy: Bool) -> CGFloat {
+		rowHeight
+	}
+
 	@ObservedObject var model: SidebarViewModel
 	let colors: BrowserColors
 	var theme: SpaceTheme = .default
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+	@State private var isClearButtonHovered = false
 
 	private var todayCount: Int {
 		SidebarViewModel.todayTabCount(in: model.todayNodes)
@@ -1437,50 +1490,88 @@ private struct SidebarSectionDividerRow: View {
 		SidebarViewModel.shouldShowTidyButton(todayCount: todayCount)
 	}
 
-	private var showsActions: Bool {
-		clearPresentation.showsButton || showsTidy
+	private var showsClear: Bool {
+		SidebarViewModel.shouldShowDividerClearButton(
+			presentation: clearPresentation,
+			isSidebarHovered: model.isSidebarHovered,
+			isInteractionActive: isClearButtonHovered && model.isSidebarHovered
+		)
+	}
+
+	private var allowsHoverRevealAnimation: Bool {
+		!reduceMotion && !model.isFrozenSnapshot && !model.isSpaceSlideActive
+	}
+
+	private struct RevealAnimationState: Equatable {
+		let showsTidy: Bool
+		let showsClear: Bool
+		let clearMode: SidebarViewModel.TodayClearMode
+	}
+
+	private var revealAnimationState: RevealAnimationState {
+		RevealAnimationState(
+			showsTidy: showsTidy,
+			showsClear: showsClear,
+			clearMode: clearPresentation.mode
+		)
 	}
 
 	var body: some View {
-		HStack(alignment: .center, spacing: 6) {
+		HStack(alignment: .center, spacing: 0) {
 			Rectangle()
 				.fill(Color(nsColor: colors.border))
 				.frame(height: 1)
 				.frame(maxWidth: .infinity)
 
-			if showsActions {
-				HStack(spacing: 4) {
-					if showsTidy {
-						SidebarDividerActionButton(
-							title: nil,
-							symbol: "paintbrush",
-							arcTooltip: ArcTooltipContent(title: "Tidy Today tabs"),
-							accessibilityLabel: "Tidy Today Tabs",
-							colors: colors,
-							showsHoverPill: true
-						) {
-							model.tidyTodayTabs()
-						}
-					}
-
-					if clearPresentation.showsButton {
-						SidebarDividerActionButton(
-							title: clearPresentation.buttonTitle,
-							symbol: clearPresentation.symbolName,
-							arcTooltip: clearPresentation.tooltipContent(),
-							accessibilityLabel: clearPresentation.tooltipTitle,
-							colors: colors,
-							showsHoverPill: false
-						) {
-							model.clearTodayTabs()
-						}
-					}
+			ArcHorizontalRevealLayout(progress: showsTidy ? 1.0 : 0.0) {
+				SidebarDividerActionButton(
+					title: nil,
+					symbol: "paintbrush",
+					arcTooltip: ArcTooltipContent(title: "Tidy Today tabs"),
+					accessibilityLabel: "Tidy Today Tabs",
+					colors: colors,
+					showsHoverPill: true,
+					isEnabled: showsTidy
+				) {
+					model.tidyTodayTabs()
 				}
 				.fixedSize()
+				.padding(.leading, 6)
+			}
+			.opacity(showsTidy ? 1.0 : 0.0)
+			.clipped()
+			.allowsHitTesting(showsTidy)
+			.accessibilityHidden(!showsTidy)
+
+			ArcHorizontalRevealLayout(progress: showsClear ? 1.0 : 0.0) {
+				SidebarDividerActionButton(
+					title: clearPresentation.buttonTitle,
+					symbol: clearPresentation.symbolName,
+					arcTooltip: clearPresentation.tooltipContent(),
+					accessibilityLabel: clearPresentation.tooltipTitle,
+					colors: colors,
+					showsHoverPill: false,
+					isEnabled: showsClear,
+					onHoverChanged: { isClearButtonHovered = $0 }
+				) {
+					model.clearTodayTabs()
+				}
+				.fixedSize()
+				.padding(.leading, showsTidy ? 4 : 6)
+			}
+			.opacity(showsClear ? 1.0 : 0.0)
+			.clipped()
+			.allowsHitTesting(showsClear)
+			.accessibilityHidden(!showsClear)
+		}
+		.animation(allowsHoverRevealAnimation ? SidebarAppearance.hoverRevealAnimation() : nil, value: revealAnimationState)
+		.onValueChange(of: model.isSidebarHovered) { hovered in
+			if !hovered && isClearButtonHovered {
+				isClearButtonHovered = false
 			}
 		}
 		.padding(.horizontal, 8)
-		.frame(height: showsActions ? 20 : 10)
+		.frame(height: Self.rowHeight)
 		.padding(.vertical, SidebarAppearance.rowSpacing / 2)
 		.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 		.contentShape(Rectangle())

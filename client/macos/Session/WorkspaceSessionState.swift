@@ -702,6 +702,10 @@ final class WorkspaceSessionState {
 		let resolvedSitePermissions = activeSiteOrigin == nil ? [] : activeSitePermissions
 		let activeGroup = activeSplitGroup
 		let isInSplitView = activeGroup != nil
+		var selectedIDs = Set(activeSplitItems.map(\.id))
+		if let currentItemID {
+			selectedIDs.insert(currentItemID)
+		}
 		let canCreateSplit = isActiveProfileReady
 			&& space != nil
 			&& currentItem?.section != .favorite
@@ -709,6 +713,7 @@ final class WorkspaceSessionState {
 
 		return SidebarActiveSelectionUpdate(
 			activeItemID: currentItemID,
+			activeSelectedItemIDs: selectedIDs,
 			hasActiveLiveTab: activeHandle != nil,
 			isActiveTabDevToolsOpen: activeHandle != nil && isActiveTabDevToolsOpen,
 			isActiveTabInSplitView: isInSplitView,

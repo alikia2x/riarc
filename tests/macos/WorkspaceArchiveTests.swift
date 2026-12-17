@@ -553,20 +553,27 @@ enum WorkspaceArchiveTests {
 				precondition(coordinator.snapshot.items.contains(where: { $0.id == audioToday.id }))
 				precondition(!coordinator.snapshot.items.contains(where: { $0.id == activeToday.id }))
 
-				// In space 2 where space2Clearable is the sole active Today tab, Clear is a safe no-op.
+				// In space 2 where space2Clearable is the sole active Today tab, Clear archives it and Undo restores it.
 				coordinator.switchToSpace(space2.id)
 				precondition(ArchiveMockSDK.attachedHandle == s2Handle)
-				precondition(!coordinator.canPerform(.clearTodayTabs),
-				             "sole active Today tab must disable Shift+Cmd+K Clear")
+				precondition(coordinator.canPerform(.clearTodayTabs),
+				             "sole active Today tab must keep Clear Today tabs enabled")
 				let clearedS2WhileActive = coordinator.clearTodayTabs(in: space2.id)
-				precondition(clearedS2WhileActive.isEmpty && !ArchiveMockSDK.closedTabs.contains(s2Handle))
-				precondition(ArchiveMockSDK.attachedHandle == s2Handle && coordinator.activeSpace?.activeItemID == space2Clearable.id)
+				precondition(clearedS2WhileActive.count == 1 && clearedS2WhileActive[0].title == "S2 Tab")
+				precondition(ArchiveMockSDK.closedTabs.contains(s2Handle))
+				precondition(coordinator.activeSpace?.activeItemID == nil)
+				precondition(!coordinator.canPerform(.clearTodayTabs),
+				             "Clear must disable once 0 Today tabs remain")
+				precondition(coordinator.undoWorkspaceAction(),
+				             "Undo must restore the cleared sole active Today tab")
+				precondition(coordinator.activeSpace?.activeItemID == space2Clearable.id)
+				let s2RestoredHandle = coordinator.liveHandle(for: space2Clearable.id)!
 
 				// Clearing inactive space 2 from space 1 archives space 2's Today tab cleanly.
 				coordinator.switchToSpace(space1.id)
 				let clearedInactiveS2 = coordinator.clearTodayTabs(in: space2.id)
 				precondition(clearedInactiveS2.count == 1 && clearedInactiveS2[0].title == "S2 Tab")
-				precondition(ArchiveMockSDK.closedTabs.contains(s2Handle))
+				precondition(ArchiveMockSDK.closedTabs.contains(s2RestoredHandle))
 				precondition(coordinator.snapshot.spaces.first(where: { $0.id == space2.id })?.activeItemID == nil)
 			}
 		} catch {
