@@ -109,6 +109,16 @@ static NSString *RIEventTypeName(ri_event_type eventType) {
 		return @"fullscreen_changed";
 	case RI_THEME_COLOR_CHANGED:
 		return @"theme_color_changed";
+	case RI_NAVIGATION_COMMITTED:
+		return @"navigation_committed";
+	case RI_NAVIGATION_ABORTED:
+		return @"navigation_aborted";
+	case RI_PERMISSION_CANCELLED:
+		return @"permission_cancelled";
+	case RI_SITE_DATA_CLEARED:
+		return @"site_data_cleared";
+	case RI_HISTORY_CLEARED:
+		return @"history_cleared";
 	default:
 		return @"unknown";
 	}
@@ -150,6 +160,19 @@ static void RIReceive(void *context, const ri_event *event) {
 	if (event->struct_size >= offsetof(ri_event, theme_color) + sizeof(event->theme_color) &&
 		event->theme_color != NULL && event->theme_color->struct_size >= sizeof(ri_theme_color)) {
 		value[@"theme_color"] = RIThemeColorDict(event->theme_color);
+	}
+	if (event->struct_size >= offsetof(ri_event, navigation) + sizeof(event->navigation) &&
+		event->navigation != NULL && event->navigation->struct_size >= sizeof(ri_navigation_data)) {
+		value[@"navigation"] = @{
+			@"document_epoch": @(event->navigation->document_epoch),
+			@"is_same_document": @(event->navigation->is_same_document != 0),
+			@"is_error_page": @(event->navigation->is_error_page != 0),
+			@"net_error_code": @(event->navigation->net_error_code)
+		};
+	}
+	if (event->struct_size >= offsetof(ri_event, page_url) + sizeof(event->page_url) &&
+		event->page_url != NULL) {
+		value[@"page_url"] = RIString(event->page_url);
 	}
 	handler(value);
 }
@@ -396,6 +419,10 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 		const BOOL hasWindowSyncTabs = _api->struct_size >= offsetof(ri_api_v2, window_sync_tabs) +
 																sizeof(_api->window_sync_tabs) &&
 									   _api->window_sync_tabs != NULL;
+		const BOOL hasFocusedEditable =
+			_api->struct_size >= offsetof(ri_api_v2, tab_is_focused_element_editable) +
+									 sizeof(_api->tab_is_focused_element_editable) &&
+			_api->tab_is_focused_element_editable != NULL;
 		_information = @{
 			@"api_version": @(info.api_version),
 			@"engine": RIString(info.engine),
@@ -427,7 +454,8 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 				@"window_register": @(hasWindowRegister),
 				@"window_unregister": @(hasWindowUnregister),
 				@"window_set_active": @(hasWindowSetActive),
-				@"window_sync_tabs": @(hasWindowSyncTabs)
+				@"window_sync_tabs": @(hasWindowSyncTabs),
+				@"tab_is_focused_element_editable": @(hasFocusedEditable)
 			}
 		};
 		if (_api->set_event_callback(RIReceive, (__bridge void *)self) != RI_OK) {
@@ -524,6 +552,15 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 		!_api->profile_clear_site_cookies)
 		return RI_UNSUPPORTED;
 	return _api->profile_clear_site_cookies(profile, origin.UTF8String);
+}
+- (ri_status)deleteHistoryURL:(NSString *)url forProfile:(ri_handle)profile {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, profile_delete_history_url) +
+								sizeof(_api->profile_delete_history_url) ||
+		!_api->profile_delete_history_url)
+		return RI_UNSUPPORTED;
+	return _api->profile_delete_history_url(profile, url.UTF8String);
 }
 - (ri_status)devtoolsAction:(ri_devtools_action)action forTab:(ri_handle)tab {
 	if (!_api)
@@ -829,6 +866,22 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 		handles.push_back(n.unsignedLongLongValue);
 	return _api->window_sync_tabs(window, handles.empty() ? NULL : handles.data(), handles.size(),
 								  activeTab);
+}
+- (ri_status)isFocusedElementEditableForTab:(ri_handle)tab
+								outEditable:(nullable BOOL *)outEditable {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, tab_is_focused_element_editable) +
+								sizeof(_api->tab_is_focused_element_editable) ||
+		!_api->tab_is_focused_element_editable)
+		return RI_UNSUPPORTED;
+	if (!outEditable)
+		return _api->tab_is_focused_element_editable(tab, NULL);
+	int editable = 0;
+	ri_status status = _api->tab_is_focused_element_editable(tab, &editable);
+	if (status == RI_OK)
+		*outEditable = (editable != 0);
+	return status;
 }
 - (void)quit {
 	if (_api)

@@ -28,6 +28,7 @@ typedef NSMenu *_Nullable (^RIDockMenuProvider)(void);
 - (ri_status)clearSiteDataForProfile:(ri_handle)profile origin:(NSString *)origin;
 - (ri_status)clearSiteCacheForProfile:(ri_handle)profile origin:(NSString *)origin;
 - (ri_status)clearSiteCookiesForProfile:(ri_handle)profile origin:(NSString *)origin;
+- (ri_status)deleteHistoryURL:(NSString *)url forProfile:(ri_handle)profile;
 - (ri_status)devtoolsAction:(ri_devtools_action)action forTab:(ri_handle)tab;
 - (ri_status)closeDevToolsForTab:(ri_handle)tab;
 - (ri_status)devtoolsStateForTab:(ri_handle)tab
@@ -73,6 +74,7 @@ typedef NSMenu *_Nullable (^RIDockMenuProvider)(void);
 - (ri_status)syncTabs:(NSArray<NSNumber *> *)tabs
 			activeTab:(ri_handle)activeTab
 			forWindow:(ri_handle)window;
+- (ri_status)isFocusedElementEditableForTab:(ri_handle)tab outEditable:(nullable BOOL *)outEditable;
 - (void)invalidate;
 - (void)stopEvents;
 - (void)quit;

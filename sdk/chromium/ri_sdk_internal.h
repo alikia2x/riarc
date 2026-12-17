@@ -30,6 +30,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 class GURL;
@@ -69,6 +70,10 @@ struct NativeWebKeyboardEvent;
 namespace riarc::sdk {
 
 class FaviconSession;
+class BrowsingDataClearTracker;
+struct BrowsingDataClearTrackerDeleter {
+	void operator()(BrowsingDataClearTracker *ptr) const;
+};
 class HistorySession;
 class OmnibarSession;
 class ProfileDeletionObserver;
@@ -127,6 +132,8 @@ struct PendingEvent {
 	std::string file_name;
 	std::optional<ri_devtools_state> devtools_state;
 	std::optional<ri_theme_color> theme_color;
+	std::optional<ri_navigation_data> navigation;
+	std::string page_url;
 };
 
 struct ProfileLease {
@@ -137,6 +144,8 @@ struct ProfileLease {
 	raw_ptr<Profile> profile = nullptr;
 	std::unique_ptr<ProfileDownloadObserver> download_observer;
 	std::unique_ptr<base::CancelableTaskTracker> history_task_tracker;
+	std::unique_ptr<BrowsingDataClearTracker, BrowsingDataClearTrackerDeleter>
+		browsing_data_tracker;
 	std::unique_ptr<SdkBrowserHost> default_browser_host;
 };
 
@@ -183,6 +192,7 @@ public:
 	std::map<std::string, std::unique_ptr<ProfileDeletionObserver, ProfileDeletionObserverDeleter>>
 		pending_profile_deletions;
 	std::map<ri_handle, std::unique_ptr<Tab>> tabs;
+	std::unordered_map<const content::WebContents *, Tab *> contents_to_tab;
 	std::map<uint64_t, raw_ptr<download::DownloadItem>> downloads;
 	std::map<uint64_t, PendingPermissionRequest> pending_permissions;
 	std::map<uint64_t, base::WeakPtr<RiNavigationPolicyThrottle>> pending_navigation_policies;
@@ -246,7 +256,7 @@ public:
 	void PublishCurrentFavicon();
 	void OnFaviconUpdated(favicon::FaviconDriver *driver, NotificationIconType type,
 						  const GURL &url, bool, const gfx::Image &image) override;
-	void PublishFavicon(const GURL &url, const gfx::Image &image);
+	void PublishFavicon(const GURL &page_url, const GURL &icon_url, const gfx::Image &image);
 	void Event(ri_event_type type, int code = 0, std::string text = {}, uint64_t request = 0,
 			   ri_handle related = 0);
 	void EmitPopupCreated(ri_handle child_id, const GURL &url, WindowOpenDisposition disposition);
@@ -324,7 +334,8 @@ public:
 									blink::mojom::MediaStreamType type) override;
 	void CancelPendingNavigationPolicies();
 	void
-	CancelPendingPermissions(std::optional<content::GlobalRenderFrameHostId> rfh_id = std::nullopt);
+	CancelPendingPermissions(std::optional<content::GlobalRenderFrameHostId> rfh_id = std::nullopt,
+							 bool emit_cancelled = false);
 
 	void CloseContents(content::WebContents *) override;
 	content::WebContents *
@@ -493,8 +504,12 @@ private:
 		int32_t visit_count = 0;
 	};
 
-	void OnHistoryResults(uint64_t request_epoch, uint64_t request, int64_t requested_end_time_us,
+	void OnHistoryResults(uint64_t request_epoch, uint64_t request, std::string query_utf8,
+						  int64_t requested_end_time_us, uint32_t effective_max_count,
 						  history::QueryResults results);
+	void OnBoundaryHistoryResults(uint64_t request_epoch, uint64_t request,
+								  std::vector<OwnedEntry> base_entries, int64_t boundary_time_us,
+								  history::QueryResults boundary_results);
 	void Deliver(uint64_t request_epoch, uint64_t request, std::vector<OwnedEntry> entries,
 				 int64_t next_end_time_us, bool has_more);
 
@@ -595,6 +610,7 @@ ri_status TabGetSecurityInfo(ri_handle id, ri_security_info_callback callback, v
 ri_status TabGetNavigationStack(ri_handle id, ri_navigation_stack_callback callback, void *context);
 ri_status TabGoToNavigationIndex(ri_handle id, int32_t index);
 ri_status TabWaitForRenderer(ri_handle id);
+ri_status TabIsFocusedElementEditable(ri_handle id, int *is_editable);
 ri_status Evaluate(ri_handle id, uint64_t request, const char *script);
 
 // Context menu C API handlers

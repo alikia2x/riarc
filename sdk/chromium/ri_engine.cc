@@ -111,11 +111,8 @@ Tab *Engine::FindTab(ri_handle id) {
 Tab *Engine::FindTabByContents(content::WebContents *contents) {
 	if (!contents)
 		return nullptr;
-	for (const auto &[_, tab] : tabs) {
-		if (tab->contents() == contents)
-			return tab.get();
-	}
-	return nullptr;
+	auto it = contents_to_tab.find(contents);
+	return it == contents_to_tab.end() ? nullptr : it->second;
 }
 
 SdkBrowserHost *Engine::EnsureDefaultBrowserHost(ri_handle profile_id) {
@@ -204,6 +201,12 @@ void Engine::Emit(PendingEvent event) {
 					theme_color_copy = *value.theme_color;
 					public_event.theme_color = &theme_color_copy;
 				}
+				ri_navigation_data navigation_copy{};
+				if (value.navigation.has_value()) {
+					navigation_copy = *value.navigation;
+					public_event.navigation = &navigation_copy;
+				}
+				public_event.page_url = value.page_url.c_str();
 				ri_find_data find_copy{};
 				if (value.find_result.has_value()) {
 					find_copy = *value.find_result;
@@ -255,7 +258,7 @@ ri_status Info(ri_sdk_info *info) {
 				 RI_CAP_PAGE_CAPTURE | RI_CAP_SECURITY_INFO | RI_CAP_NAVIGATION_STACK |
 				 RI_CAP_DEVTOOLS_HOSTING | RI_CAP_PERMISSION_DISMISS | RI_CAP_THEME_COLOR |
 				 RI_CAP_OMNIBAR_METADATA | RI_CAP_CAPTURE_RESIZE | RI_CAP_DOCK_MENU |
-				 RI_CAP_WINDOW_HOST,
+				 RI_CAP_WINDOW_HOST | RI_CAP_NAVIGATION_LIFECYCLE | RI_CAP_EDITABLE_STATE,
 			 "chromium",
 			 version_info::GetVersionNumber().data(),
 			 version_info::GetLastChange().data()};
@@ -306,7 +309,8 @@ ri_status OpenProfile(const char *key, ri_handle *out) {
 		return RI_BUSY;
 	const ri_handle id = e.Next();
 	e.profiles.emplace(id, ProfileLease{name, nullptr, nullptr, nullptr,
-										std::make_unique<base::CancelableTaskTracker>(), nullptr});
+										std::make_unique<base::CancelableTaskTracker>(), nullptr,
+										nullptr});
 	e.opening_profiles.insert(name);
 	*out = id;
 	manager->CreateProfileAsync(
@@ -528,6 +532,7 @@ const ri_api_v2 kAPIv2 = [] {
 	api.window_unregister = WindowUnregister;
 	api.window_set_active = WindowSetActive;
 	api.window_sync_tabs = WindowSyncTabs;
+	api.tab_is_focused_element_editable = TabIsFocusedElementEditable;
 	return api;
 }();
 
@@ -536,10 +541,7 @@ const ri_api_v2 kAPIv2 = [] {
 namespace riarc {
 
 bool IsSDKWebContents(content::WebContents *contents) {
-	for (const auto &[id, tab] : sdk::Engine::Get().tabs)
-		if (tab->contents() == contents)
-			return true;
-	return false;
+	return sdk::Engine::Get().FindTabByContents(contents) != nullptr;
 }
 
 bool IsSDKBrowserWindow(const BrowserWindowInterface *browser) {
@@ -562,6 +564,7 @@ void ShutdownSDK() {
 	e.histories.clear();
 	e.omnibars.clear();
 	e.tabs.clear();
+	e.contents_to_tab.clear();
 	e.windows.clear();
 	e.pending_permissions.clear();
 	e.pending_profile_deletions.clear();

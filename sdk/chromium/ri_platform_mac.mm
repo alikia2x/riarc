@@ -297,7 +297,9 @@ void AttachWebContentsViewBelow(content::WebContents *contents,
 			[container sortSubviewsUsingFunction:&PlaceSubviewDirectlyBelow context:&sort_context];
 		}
 	}
-	SetWebContentsViewVisible(contents, !above_view.hidden);
+	const bool above_visible = !above_view.hiddenOrHasHiddenAncestor &&
+							   above_contents->GetVisibility() == content::Visibility::VISIBLE;
+	SetWebContentsViewVisible(contents, above_visible);
 }
 
 void DetachWebContentsView(content::WebContents *contents) {
@@ -322,8 +324,16 @@ void SetWebContentsViewVisible(content::WebContents *contents, bool visible) {
 }
 
 bool IsWebContentsViewAttached(content::WebContents *contents) {
+	if (!contents)
+		return false;
 	NSView *web_view = contents->GetNativeView().GetNativeNSView();
-	return web_view != nil && web_view.window != nil;
+	if (web_view == nil || web_view.window == nil)
+		return false;
+	if (web_view.hiddenOrHasHiddenAncestor)
+		return false;
+	if (contents->GetVisibility() == content::Visibility::HIDDEN)
+		return false;
+	return true;
 }
 
 void *GetWebContentsParentView(content::WebContents *contents) {
@@ -337,7 +347,8 @@ bool IsWebContentsViewVisible(content::WebContents *contents) {
 	if (!contents)
 		return false;
 	NSView *view = contents->GetNativeView().GetNativeNSView();
-	return view != nil && !view.hidden;
+	return view != nil && !view.hiddenOrHasHiddenAncestor &&
+		   contents->GetVisibility() != content::Visibility::HIDDEN;
 }
 
 void ResignFocusWebContentsView(content::WebContents *contents) {
@@ -431,9 +442,9 @@ void ShowDevToolsContextMenu(content::WebContents *contents,
 		},
 		weak_contents, &showing_menu, &closed_link));
 
-	NSView *view = contents->GetNativeView().GetNativeNSView();
-	if (!view || !view.window)
+	if (!IsWebContentsViewAttached(contents))
 		return;
+	NSView *view = contents->GetNativeView().GetNativeNSView();
 
 	RIDevToolsMenuTarget *target = [[RIDevToolsMenuTarget alloc] init];
 	NSMenu *menu = nil;

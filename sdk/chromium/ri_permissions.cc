@@ -1,6 +1,10 @@
 #include "riarc/sdk/chromium/ri_sdk_internal.h"
 
+#include "base/barrier_closure.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
@@ -38,7 +42,9 @@
 #include "url/origin.h"
 #include <algorithm>
 #include <array>
+#include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -167,7 +173,8 @@ void GrantMediaAccess(content::WebContents *contents, const content::MediaStream
 		contents, request, std::move(callback), nullptr);
 }
 
-bool ClearOriginBrowsingData(Profile *profile, const GURL &origin_url, uint64_t remove_mask) {
+bool ClearOriginBrowsingData(Profile *profile, const GURL &origin_url, uint64_t remove_mask,
+							 content::BrowsingDataRemover::Observer *observer) {
 	auto *remover = profile->GetBrowsingDataRemover();
 	if (!remover)
 		return false;
@@ -177,14 +184,22 @@ bool ClearOriginBrowsingData(Profile *profile, const GURL &origin_url, uint64_t 
 			content::BrowsingDataFilterBuilder::Mode::kDelete,
 			content::BrowsingDataFilterBuilder::OriginMatchingMode::kOriginAndThirdParty);
 		origin_filter->AddOrigin(parsed_origin);
-		remover->RemoveWithFilter(base::Time(), base::Time::Max(), remove_mask,
-								  chrome_browsing_data_remover::ALL_ORIGIN_TYPES,
-								  std::move(origin_filter));
+		if (observer) {
+			remover->RemoveWithFilterAndReply(base::Time(), base::Time::Max(), remove_mask,
+											  chrome_browsing_data_remover::ALL_ORIGIN_TYPES,
+											  std::move(origin_filter), observer);
+		} else {
+			remover->RemoveWithFilter(base::Time(), base::Time::Max(), remove_mask,
+									  chrome_browsing_data_remover::ALL_ORIGIN_TYPES,
+									  std::move(origin_filter));
+		}
+		return true;
 	}
-	return true;
+	return false;
 }
 
-bool ClearSiteCookiesInternal(Profile *profile, const GURL &origin_url) {
+bool ClearSiteCookiesInternal(Profile *profile, const GURL &origin_url,
+							  content::BrowsingDataRemover::Observer *observer) {
 	auto *remover = profile->GetBrowsingDataRemover();
 	if (!remover)
 		return false;
@@ -201,12 +216,19 @@ bool ClearSiteCookiesInternal(Profile *profile, const GURL &origin_url) {
 			const uint64_t cookie_mask =
 				content::BrowsingDataRemover::DATA_TYPE_COOKIES |
 				content::BrowsingDataRemover::DATA_TYPE_DEVICE_BOUND_SESSIONS;
-			remover->RemoveWithFilter(base::Time(), base::Time::Max(), cookie_mask,
-									  chrome_browsing_data_remover::ALL_ORIGIN_TYPES,
-									  std::move(cookie_filter));
+			if (observer) {
+				remover->RemoveWithFilterAndReply(base::Time(), base::Time::Max(), cookie_mask,
+												  chrome_browsing_data_remover::ALL_ORIGIN_TYPES,
+												  std::move(cookie_filter), observer);
+			} else {
+				remover->RemoveWithFilter(base::Time(), base::Time::Max(), cookie_mask,
+										  chrome_browsing_data_remover::ALL_ORIGIN_TYPES,
+										  std::move(cookie_filter));
+			}
+			return true;
 		}
 	}
-	return true;
+	return false;
 }
 
 std::optional<ri_permission_type> MapPermissionRequestType(permissions::RequestType type) {
@@ -235,6 +257,90 @@ PromptOptions BuildPromptOptions(permissions::PermissionPrompt::Delegate *delega
 
 } // namespace
 
+class BrowsingDataClearTracker final {
+public:
+	BrowsingDataClearTracker() = default;
+	~BrowsingDataClearTracker() = default;
+
+	content::BrowsingDataRemover::Observer *Track(content::BrowsingDataRemover *remover,
+												  base::OnceCallback<void(uint64_t)> on_done) {
+		auto entry = std::make_unique<Entry>(this, remover, std::move(on_done));
+		auto *raw = entry.get();
+		entries_.push_back(std::move(entry));
+		return raw;
+	}
+
+private:
+	class Entry final : public content::BrowsingDataRemover::Observer {
+	public:
+		Entry(BrowsingDataClearTracker *owner, content::BrowsingDataRemover *remover,
+			  base::OnceCallback<void(uint64_t)> on_done)
+			: owner_(owner), remover_(remover), on_done_(std::move(on_done)) {
+			if (remover_)
+				remover_->AddObserver(this);
+		}
+		~Entry() override {
+			if (remover_)
+				remover_->RemoveObserver(this);
+		}
+
+		void OnBrowsingDataRemoverDone(uint64_t failed_data_types) override {
+			if (remover_) {
+				remover_->RemoveObserver(this);
+				remover_ = nullptr;
+			}
+			auto callback = std::move(on_done_);
+			auto *owner = owner_.get();
+			owner_ = nullptr;
+			if (owner)
+				owner->Erase(this);
+			if (callback)
+				std::move(callback).Run(failed_data_types);
+		}
+
+	private:
+		raw_ptr<BrowsingDataClearTracker> owner_ = nullptr;
+		raw_ptr<content::BrowsingDataRemover> remover_ = nullptr;
+		base::OnceCallback<void(uint64_t)> on_done_;
+	};
+
+	void Erase(Entry *target) {
+		std::erase_if(entries_, [target](const auto &entry) { return entry.get() == target; });
+	}
+
+	std::vector<std::unique_ptr<Entry>> entries_;
+};
+
+void BrowsingDataClearTrackerDeleter::operator()(BrowsingDataClearTracker *ptr) const {
+	delete ptr;
+}
+
+namespace {
+
+BrowsingDataClearTracker *EnsureBrowsingDataTracker(ProfileLease *lease) {
+	if (!lease->browsing_data_tracker) {
+		lease->browsing_data_tracker.reset(new BrowsingDataClearTracker());
+	}
+	return lease->browsing_data_tracker.get();
+}
+
+void EmitSiteDataCleared(ri_handle profile_id, ri_site_data_scope scope, std::string origin,
+						 bool succeeded) {
+	PendingEvent event{RI_SITE_DATA_CLEARED, profile_id, 0, 0, 0, succeeded ? RI_OK : RI_FAILED, {},
+					   std::move(origin)};
+	event.boolean_flag = static_cast<int32_t>(scope);
+	Engine::Get().Emit(std::move(event));
+}
+
+void EmitHistoryCleared(ri_handle profile_id, bool clear_all, std::string url, bool succeeded) {
+	PendingEvent event{RI_HISTORY_CLEARED, profile_id, 0, 0, 0, succeeded ? RI_OK : RI_FAILED, {},
+					   std::move(url)};
+	event.boolean_flag = clear_all ? 1 : 0;
+	Engine::Get().Emit(std::move(event));
+}
+
+} // namespace
+
 class SdkPermissionPrompt final : public permissions::PermissionPrompt {
 public:
 	SdkPermissionPrompt(uint64_t request_id, permissions::PermissionPrompt::Delegate *delegate,
@@ -255,7 +361,20 @@ public:
 	~SdkPermissionPrompt() override {
 		weak_.InvalidateWeakPtrs();
 		if (request_id_ != 0) {
-			Engine::Get().pending_permissions.erase(request_id_);
+			auto &engine = Engine::Get();
+			auto it = engine.pending_permissions.find(request_id_);
+			if (it != engine.pending_permissions.end()) {
+				PendingEvent cancelled{RI_PERMISSION_CANCELLED,
+									   it->second.profile,
+									   it->second.tab,
+									   0,
+									   request_id_,
+									   RI_CANCELLED,
+									   {},
+									   it->second.origin_spec};
+				engine.pending_permissions.erase(it);
+				engine.Emit(std::move(cancelled));
+			}
 			request_id_ = 0;
 		}
 	}
@@ -476,14 +595,23 @@ void Engine::CancelAllPendingPermissions() {
 	}
 }
 
-void Tab::CancelPendingPermissions(std::optional<content::GlobalRenderFrameHostId> rfh_id) {
+void Tab::CancelPendingPermissions(std::optional<content::GlobalRenderFrameHostId> rfh_id,
+								   bool emit_cancelled) {
 	struct PromptToDismiss {
 		base::WeakPtr<SdkPermissionPrompt> prompt;
 		base::WeakPtr<permissions::PermissionPrompt::Delegate> delegate;
 	};
-	auto &pending = Engine::Get().pending_permissions;
+	struct CancelledNotice {
+		ri_handle profile = 0;
+		ri_handle tab = 0;
+		uint64_t request_id = 0;
+		std::string origin_spec;
+	};
+	auto &engine = Engine::Get();
+	auto &pending = engine.pending_permissions;
 	std::vector<content::MediaResponseCallback> to_deny_media;
 	std::vector<PromptToDismiss> to_dismiss_prompts;
+	std::vector<CancelledNotice> cancelled_notices;
 	for (auto it = pending.begin(); it != pending.end();) {
 		if (it->second.tab != id_) {
 			++it;
@@ -496,12 +624,20 @@ void Tab::CancelPendingPermissions(std::optional<content::GlobalRenderFrameHostI
 				 content::GlobalRenderFrameHostId(it->second.request->render_process_id,
 												  it->second.request->render_frame_id) == *rfh_id);
 			if (matches_rfh) {
+				if (emit_cancelled) {
+					cancelled_notices.push_back(
+						{it->second.profile, it->second.tab, it->first, it->second.origin_spec});
+				}
 				if (it->second.callback)
 					to_deny_media.push_back(std::move(it->second.callback));
 				it = pending.erase(it);
 				continue;
 			}
 		} else if (!rfh_id) {
+			if (emit_cancelled) {
+				cancelled_notices.push_back(
+					{it->second.profile, it->second.tab, it->first, it->second.origin_spec});
+			}
 			if (it->second.prompt)
 				it->second.prompt->ClearRequestId();
 			if (it->second.prompt && it->second.prompt_delegate)
@@ -520,6 +656,12 @@ void Tab::CancelPendingPermissions(std::optional<content::GlobalRenderFrameHostI
 			entry.delegate->GetCurrentPrompt() == entry.prompt.get()) {
 			entry.delegate->Dismiss(std::monostate());
 		}
+	}
+	for (auto &notice : cancelled_notices) {
+		PendingEvent event{
+			RI_PERMISSION_CANCELLED, notice.profile, notice.tab, 0,
+			notice.request_id,		 RI_CANCELLED,	 {},		 std::move(notice.origin_spec)};
+		engine.Emit(std::move(event));
 	}
 }
 
@@ -713,53 +855,118 @@ ri_status ProfileClearSiteData(ri_handle profile_id, const char *origin) {
 		ResetAllManagedPermissions(settings_map, *origin_url);
 	}
 
-	const uint64_t origin_mask = content::BrowsingDataRemover::DATA_TYPE_DOM_STORAGE |
-								 content::BrowsingDataRemover::DATA_TYPE_CACHE |
-								 content::BrowsingDataRemover::DATA_TYPE_PREFETCH_CACHE |
-								 content::BrowsingDataRemover::DATA_TYPE_PRERENDER_CACHE |
-								 content::BrowsingDataRemover::DATA_TYPE_MEDIA_LICENSES |
-								 chrome_browsing_data_remover::DATA_TYPE_SITE_USAGE_DATA |
-								 chrome_browsing_data_remover::DATA_TYPE_PERSISTENT_PERMISSION;
-	ClearOriginBrowsingData(profile, *origin_url, origin_mask);
-	ClearSiteCookiesInternal(profile, *origin_url);
+	auto *remover = profile->GetBrowsingDataRemover();
+	auto *tracker = EnsureBrowsingDataTracker(lease);
+	auto *history_service =
+		HistoryServiceFactory::GetForProfile(profile, ServiceAccessType::EXPLICIT_ACCESS);
 
-	if (auto *history_service =
-			HistoryServiceFactory::GetForProfile(profile, ServiceAccessType::EXPLICIT_ACCESS)) {
-		if (lease->history_task_tracker) {
-			history::QueryOptions options;
-			options.max_count = 0;
-			options.duplicate_policy = history::QueryOptions::REMOVE_ALL_DUPLICATES;
-			options.policy_for_404_visits = history::VisitQuery404sPolicy::kInclude404s;
-			options.host_only = true;
-			const std::u16string query_text = base::UTF8ToUTF16(origin_url->host());
-			const url::Origin target_origin = url::Origin::Create(*origin_url);
-			history_service->QueryHistory(
-				query_text, options,
-				base::BindOnce(
-					[](ri_handle target_profile_id, url::Origin expected_origin,
-					   history::QueryResults results) {
-						auto &profiles = Engine::Get().profiles;
-						auto it = profiles.find(target_profile_id);
-						if (it == profiles.end() || !it->second.profile)
-							return;
-						auto *svc = HistoryServiceFactory::GetForProfile(
-							it->second.profile, ServiceAccessType::EXPLICIT_ACCESS);
-						if (!svc)
-							return;
-						std::vector<GURL> urls_to_delete;
-						for (const auto &row : results) {
-							const GURL &candidate = row.url();
-							if (candidate.is_valid() &&
-								url::Origin::Create(candidate) == expected_origin) {
-								urls_to_delete.push_back(candidate);
-							}
+	struct SiteClearAggregate {
+		uint64_t failed_mask = 0;
+	};
+	auto aggregate = std::make_shared<SiteClearAggregate>();
+
+	int pending_steps = 0;
+	const bool will_clear_origin = remover != nullptr && !url::Origin::Create(*origin_url).opaque();
+	const bool will_clear_cookies = remover != nullptr && origin_url->has_host();
+	const bool will_clear_history = history_service != nullptr && lease->history_task_tracker;
+	if (will_clear_origin)
+		++pending_steps;
+	if (will_clear_cookies)
+		++pending_steps;
+	if (will_clear_history)
+		++pending_steps;
+
+	const std::string origin_spec = origin_url->spec();
+	if (pending_steps == 0) {
+		EmitSiteDataCleared(profile_id, RI_SITE_DATA_SCOPE_ALL, origin_spec, true);
+		return RI_OK;
+	}
+
+	base::RepeatingClosure barrier = base::BarrierClosure(
+		pending_steps, base::BindOnce(
+						   [](ri_handle target_profile_id, std::string target_origin,
+							  std::shared_ptr<SiteClearAggregate> agg) {
+							   EmitSiteDataCleared(target_profile_id, RI_SITE_DATA_SCOPE_ALL,
+												   std::move(target_origin), agg->failed_mask == 0);
+						   },
+						   profile_id, origin_spec, aggregate));
+
+	if (will_clear_origin) {
+		const uint64_t origin_mask = content::BrowsingDataRemover::DATA_TYPE_DOM_STORAGE |
+									 content::BrowsingDataRemover::DATA_TYPE_CACHE |
+									 content::BrowsingDataRemover::DATA_TYPE_PREFETCH_CACHE |
+									 content::BrowsingDataRemover::DATA_TYPE_PRERENDER_CACHE |
+									 content::BrowsingDataRemover::DATA_TYPE_MEDIA_LICENSES |
+									 chrome_browsing_data_remover::DATA_TYPE_SITE_USAGE_DATA |
+									 chrome_browsing_data_remover::DATA_TYPE_PERSISTENT_PERMISSION;
+		auto *obs = tracker->Track(remover, base::BindOnce(
+												[](std::shared_ptr<SiteClearAggregate> agg,
+												   base::RepeatingClosure done, uint64_t failed) {
+													agg->failed_mask |= failed;
+													done.Run();
+												},
+												aggregate, barrier));
+		if (!ClearOriginBrowsingData(profile, *origin_url, origin_mask, obs))
+			obs->OnBrowsingDataRemoverDone(0);
+	}
+
+	if (will_clear_cookies) {
+		auto *obs = tracker->Track(remover, base::BindOnce(
+												[](std::shared_ptr<SiteClearAggregate> agg,
+												   base::RepeatingClosure done, uint64_t failed) {
+													agg->failed_mask |= failed;
+													done.Run();
+												},
+												aggregate, barrier));
+		if (!ClearSiteCookiesInternal(profile, *origin_url, obs))
+			obs->OnBrowsingDataRemoverDone(0);
+	}
+
+	if (will_clear_history) {
+		history::QueryOptions options;
+		options.max_count = 0;
+		options.duplicate_policy = history::QueryOptions::REMOVE_ALL_DUPLICATES;
+		options.policy_for_404_visits = history::VisitQuery404sPolicy::kInclude404s;
+		options.host_only = true;
+		const std::u16string query_text = base::UTF8ToUTF16(origin_url->host());
+		const url::Origin target_origin = url::Origin::Create(*origin_url);
+		history_service->QueryHistory(
+			query_text, options,
+			base::BindOnce(
+				[](ri_handle target_profile_id, url::Origin expected_origin,
+				   base::RepeatingClosure done, history::QueryResults results) {
+					auto &profiles = Engine::Get().profiles;
+					auto it = profiles.find(target_profile_id);
+					if (it == profiles.end() || !it->second.profile) {
+						done.Run();
+						return;
+					}
+					auto *svc = HistoryServiceFactory::GetForProfile(
+						it->second.profile, ServiceAccessType::EXPLICIT_ACCESS);
+					if (!svc || !it->second.history_task_tracker) {
+						done.Run();
+						return;
+					}
+					std::set<GURL> urls_to_delete;
+					for (const auto &row : results) {
+						const GURL &candidate = row.url();
+						if (candidate.is_valid() &&
+							url::Origin::Create(candidate) == expected_origin) {
+							urls_to_delete.insert(candidate);
 						}
-						if (!urls_to_delete.empty())
-							svc->DeleteURLs(urls_to_delete);
-					},
-					profile_id, target_origin),
-				lease->history_task_tracker.get());
-		}
+					}
+					if (urls_to_delete.empty()) {
+						done.Run();
+						return;
+					}
+					svc->ExpireHistoryBetween(
+						urls_to_delete, std::nullopt, base::Time(), base::Time(),
+						/*user_initiated=*/true,
+						base::BindOnce([](base::RepeatingClosure cb) { cb.Run(); }, done),
+						it->second.history_task_tracker.get());
+				},
+				profile_id, target_origin, barrier),
+			lease->history_task_tracker.get());
 	}
 
 	return RI_OK;
@@ -775,10 +982,24 @@ ri_status ProfileClearSiteCache(ri_handle profile_id, const char *origin) {
 	auto *lease = FindReadyProfileLease(profile_id, &lease_status);
 	if (!lease)
 		return lease_status;
+	auto *remover = lease->profile->GetBrowsingDataRemover();
+	if (!remover)
+		return RI_NOT_READY;
 	const uint64_t cache_mask = content::BrowsingDataRemover::DATA_TYPE_CACHE |
 								content::BrowsingDataRemover::DATA_TYPE_PREFETCH_CACHE |
 								content::BrowsingDataRemover::DATA_TYPE_PRERENDER_CACHE;
-	return ClearOriginBrowsingData(lease->profile, *origin_url, cache_mask) ? RI_OK : RI_NOT_READY;
+	const std::string origin_spec = origin_url->spec();
+	auto *obs = EnsureBrowsingDataTracker(lease)->Track(
+		remover, base::BindOnce(
+					 [](ri_handle target_profile_id, std::string target_origin, uint64_t failed) {
+						 EmitSiteDataCleared(target_profile_id, RI_SITE_DATA_SCOPE_CACHE,
+											 std::move(target_origin), failed == 0);
+					 },
+					 profile_id, origin_spec));
+	if (!ClearOriginBrowsingData(lease->profile, *origin_url, cache_mask, obs)) {
+		obs->OnBrowsingDataRemoverDone(0);
+	}
+	return RI_OK;
 }
 
 ri_status ProfileClearSiteCookies(ri_handle profile_id, const char *origin) {
@@ -791,7 +1012,21 @@ ri_status ProfileClearSiteCookies(ri_handle profile_id, const char *origin) {
 	auto *lease = FindReadyProfileLease(profile_id, &lease_status);
 	if (!lease)
 		return lease_status;
-	return ClearSiteCookiesInternal(lease->profile, *origin_url) ? RI_OK : RI_NOT_READY;
+	auto *remover = lease->profile->GetBrowsingDataRemover();
+	if (!remover)
+		return RI_NOT_READY;
+	const std::string origin_spec = origin_url->spec();
+	auto *obs = EnsureBrowsingDataTracker(lease)->Track(
+		remover, base::BindOnce(
+					 [](ri_handle target_profile_id, std::string target_origin, uint64_t failed) {
+						 EmitSiteDataCleared(target_profile_id, RI_SITE_DATA_SCOPE_COOKIES,
+											 std::move(target_origin), failed == 0);
+					 },
+					 profile_id, origin_spec));
+	if (!ClearSiteCookiesInternal(lease->profile, *origin_url, obs)) {
+		obs->OnBrowsingDataRemoverDone(0);
+	}
+	return RI_OK;
 }
 
 ri_status ProfileDeleteHistoryURL(ri_handle profile_id, const char *url) {
@@ -808,9 +1043,18 @@ ri_status ProfileDeleteHistoryURL(ri_handle profile_id, const char *url) {
 		return lease_status;
 	auto *history_service =
 		HistoryServiceFactory::GetForProfile(lease->profile, ServiceAccessType::EXPLICIT_ACCESS);
-	if (!history_service)
+	if (!history_service || !lease->history_task_tracker)
 		return RI_NOT_READY;
-	history_service->DeleteURLs({parsed});
+	const std::string url_spec = parsed.spec();
+	history_service->ExpireHistoryBetween(
+		{parsed}, std::nullopt, base::Time(), base::Time(), /*user_initiated=*/true,
+		base::BindOnce(
+			[](ri_handle target_profile_id, std::string deleted_url) {
+				EmitHistoryCleared(target_profile_id, /*clear_all=*/false, std::move(deleted_url),
+								   /*succeeded=*/true);
+			},
+			profile_id, url_spec),
+		lease->history_task_tracker.get());
 	return RI_OK;
 }
 
@@ -822,9 +1066,16 @@ ri_status ProfileClearHistory(ri_handle profile_id) {
 	if (!lease)
 		return lease_status;
 	if (auto *remover = lease->profile->GetBrowsingDataRemover()) {
-		remover->Remove(base::Time(), base::Time::Max(),
-						chrome_browsing_data_remover::DATA_TYPE_HISTORY,
-						chrome_browsing_data_remover::ALL_ORIGIN_TYPES);
+		auto *obs = EnsureBrowsingDataTracker(lease)->Track(
+			remover, base::BindOnce(
+						 [](ri_handle target_profile_id, uint64_t failed) {
+							 EmitHistoryCleared(target_profile_id, /*clear_all=*/true, {},
+												failed == 0);
+						 },
+						 profile_id));
+		remover->RemoveAndReply(base::Time(), base::Time::Max(),
+								chrome_browsing_data_remover::DATA_TYPE_HISTORY,
+								chrome_browsing_data_remover::ALL_ORIGIN_TYPES, obs);
 		return RI_OK;
 	}
 	return RI_NOT_READY;
@@ -859,7 +1110,9 @@ void HistorySession::Query(uint64_t request, const std::string &query_utf8, int6
 		max_count == 0 ? kDefaultPageSize : std::min<uint32_t>(max_count, kMaxPageSize);
 
 	history::QueryOptions options;
-	options.max_count = static_cast<int>(effective_max_count);
+	// Fetch one extra lookahead row so we can distinguish a clean boundary from
+	// entries sharing the exact microsecond timestamp of the page tail.
+	options.max_count = static_cast<int>(effective_max_count) + 1;
 	options.duplicate_policy = history::QueryOptions::REMOVE_DUPLICATES_PER_DAY;
 	options.policy_for_404_visits = history::VisitQuery404sPolicy::kExclude404s;
 	options.visit_order = history::QueryOptions::RECENT_FIRST;
@@ -870,7 +1123,8 @@ void HistorySession::Query(uint64_t request, const std::string &query_utf8, int6
 	const std::u16string text_query = base::UTF8ToUTF16(query_utf8);
 	service_->QueryHistory(text_query, options,
 						   base::BindOnce(&HistorySession::OnHistoryResults, weak_.GetWeakPtr(),
-										  request_epoch, request, end_time_us),
+										  request_epoch, request, query_utf8, end_time_us,
+										  effective_max_count),
 						   &tracker_);
 }
 
@@ -880,37 +1134,105 @@ void HistorySession::Cancel() {
 }
 
 void HistorySession::OnHistoryResults(uint64_t request_epoch, uint64_t request,
-									  int64_t requested_end_time_us,
-									  history::QueryResults results) {
+									  std::string query_utf8, int64_t requested_end_time_us,
+									  uint32_t effective_max_count, history::QueryResults results) {
 	if (request_epoch != epoch_)
 		return;
-	std::vector<OwnedEntry> entries;
-	entries.reserve(results.size());
-	int64_t oldest_visit_time_us = 0;
-	bool has_oldest = false;
+	std::vector<OwnedEntry> all_valid;
+	all_valid.reserve(results.size());
 	for (const auto &row : results) {
 		if (!row.url().is_valid())
 			continue;
 		const int64_t visit_time_us = (row.visit_time() - base::Time::UnixEpoch()).InMicroseconds();
-		if (!has_oldest || visit_time_us < oldest_visit_time_us) {
-			oldest_visit_time_us = visit_time_us;
-			has_oldest = true;
-		}
-		entries.push_back(OwnedEntry{
+		all_valid.push_back(OwnedEntry{
 			row.url().spec(),
 			base::UTF16ToUTF8(row.title()),
 			visit_time_us,
 			std::max<int32_t>(1, row.visit_count()),
 		});
 	}
+
+	if (all_valid.size() <= effective_max_count) {
+		base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+			FROM_HERE,
+			base::BindOnce(&HistorySession::Deliver, weak_.GetWeakPtr(), request_epoch, request,
+						   std::move(all_valid), /*next_end_time_us=*/0, /*has_more=*/false));
+		return;
+	}
+
+	const int64_t peek_time_us = all_valid[effective_max_count].visit_time_us;
+	std::vector<OwnedEntry> page_entries(
+		std::make_move_iterator(all_valid.begin()),
+		std::make_move_iterator(all_valid.begin() + effective_max_count));
+	int64_t oldest_visit_time_us = page_entries.front().visit_time_us;
+	for (const auto &entry : page_entries) {
+		if (entry.visit_time_us < oldest_visit_time_us)
+			oldest_visit_time_us = entry.visit_time_us;
+	}
+
+	// If the lookahead entry shares the exact microsecond boundary timestamp,
+	// expand that single microsecond completely so exclusive end_time paging
+	// never skips sibling entries at the same timestamp.
+	if (peek_time_us == oldest_visit_time_us && service_) {
+		history::QueryOptions boundary_options;
+		boundary_options.max_count = 0;
+		boundary_options.duplicate_policy = history::QueryOptions::REMOVE_DUPLICATES_PER_DAY;
+		boundary_options.policy_for_404_visits = history::VisitQuery404sPolicy::kExclude404s;
+		boundary_options.visit_order = history::QueryOptions::RECENT_FIRST;
+		boundary_options.begin_time =
+			base::Time::UnixEpoch() + base::Microseconds(oldest_visit_time_us);
+		boundary_options.end_time =
+			base::Time::UnixEpoch() + base::Microseconds(oldest_visit_time_us + 1);
+		service_->QueryHistory(base::UTF8ToUTF16(query_utf8), boundary_options,
+							   base::BindOnce(&HistorySession::OnBoundaryHistoryResults,
+											  weak_.GetWeakPtr(), request_epoch, request,
+											  std::move(page_entries), oldest_visit_time_us),
+							   &tracker_);
+		return;
+	}
+
 	const bool can_advance =
-		has_oldest && oldest_visit_time_us > 0 &&
+		oldest_visit_time_us > 0 &&
 		(requested_end_time_us == 0 || oldest_visit_time_us < requested_end_time_us);
-	const bool has_more = !entries.empty() && !results.reached_beginning() && can_advance;
+	const bool has_more = !page_entries.empty() && can_advance;
 	const int64_t next_end_time_us = has_more ? oldest_visit_time_us : 0;
 	base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
 		FROM_HERE, base::BindOnce(&HistorySession::Deliver, weak_.GetWeakPtr(), request_epoch,
-								  request, std::move(entries), next_end_time_us, has_more));
+								  request, std::move(page_entries), next_end_time_us, has_more));
+}
+
+void HistorySession::OnBoundaryHistoryResults(uint64_t request_epoch, uint64_t request,
+											  std::vector<OwnedEntry> base_entries,
+											  int64_t boundary_time_us,
+											  history::QueryResults boundary_results) {
+	if (request_epoch != epoch_)
+		return;
+	std::set<std::string> seen_at_boundary;
+	for (const auto &entry : base_entries) {
+		if (entry.visit_time_us == boundary_time_us)
+			seen_at_boundary.insert(entry.url);
+	}
+	for (const auto &row : boundary_results) {
+		if (!row.url().is_valid())
+			continue;
+		const int64_t visit_time_us = (row.visit_time() - base::Time::UnixEpoch()).InMicroseconds();
+		if (visit_time_us != boundary_time_us)
+			continue;
+		const std::string spec = row.url().spec();
+		if (!seen_at_boundary.insert(spec).second)
+			continue;
+		base_entries.push_back(OwnedEntry{
+			spec,
+			base::UTF16ToUTF8(row.title()),
+			visit_time_us,
+			std::max<int32_t>(1, row.visit_count()),
+		});
+	}
+	const bool has_more = boundary_time_us > 0;
+	const int64_t next_end_time_us = has_more ? boundary_time_us : 0;
+	base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+		FROM_HERE, base::BindOnce(&HistorySession::Deliver, weak_.GetWeakPtr(), request_epoch,
+								  request, std::move(base_entries), next_end_time_us, has_more));
 }
 
 void HistorySession::Deliver(uint64_t request_epoch, uint64_t request,

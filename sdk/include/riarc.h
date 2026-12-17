@@ -63,7 +63,12 @@ typedef enum ri_event_type {
 	RI_DEVTOOLS_STATE_CHANGED,
 	RI_DEVTOOLS_ACTIVATE_REQUESTED,
 	RI_FULLSCREEN_CHANGED,
-	RI_THEME_COLOR_CHANGED
+	RI_THEME_COLOR_CHANGED,
+	RI_NAVIGATION_COMMITTED,
+	RI_NAVIGATION_ABORTED,
+	RI_PERMISSION_CANCELLED,
+	RI_SITE_DATA_CLEARED,
+	RI_HISTORY_CLEARED
 } ri_event_type;
 
 /* Bit flags in ri_event.code for RI_NAV_STATE_CHANGED. */
@@ -119,6 +124,14 @@ typedef enum ri_download_state {
 	RI_DOWNLOAD_FAILED = 3
 } ri_download_state;
 
+/* Site data clearing scopes reported in ri_event.boolean_flag for
+ * RI_SITE_DATA_CLEARED. */
+typedef enum ri_site_data_scope {
+	RI_SITE_DATA_SCOPE_ALL = 0,
+	RI_SITE_DATA_SCOPE_CACHE = 1,
+	RI_SITE_DATA_SCOPE_COOKIES = 2
+} ri_site_data_scope;
+
 /* Capabilities flags */
 enum {
 	RI_CAP_NATIVE_VIEW = 1u << 0,
@@ -153,6 +166,10 @@ enum {
 	RI_CAP_DOCK_MENU = 1u << 29,
 	RI_CAP_WINDOW_HOST = 1u << 30
 };
+
+/* Extended 64-bit capability flags (bits 31+). */
+#define RI_CAP_NAVIGATION_LIFECYCLE (UINT64_C(1) << 31)
+#define RI_CAP_EDITABLE_STATE (UINT64_C(1) << 32)
 
 typedef struct ri_sdk_info {
 	uint32_t struct_size;
@@ -309,6 +326,16 @@ typedef struct ri_theme_color {
 	uint8_t background_a;
 } ri_theme_color;
 
+/* Navigation commit/abort detail payload (for RI_NAVIGATION_COMMITTED and
+ * RI_NAVIGATION_ABORTED). */
+typedef struct ri_navigation_data {
+	uint32_t struct_size;
+	uint64_t document_epoch;
+	int32_t is_same_document;
+	int32_t is_error_page;
+	int32_t net_error_code;
+} ri_navigation_data;
+
 /* Comprehensive event structure */
 typedef struct ri_event {
 	uint32_t struct_size;
@@ -338,6 +365,14 @@ typedef struct ri_event {
 
 	/* Borrowed page theme and background color for RI_THEME_COLOR_CHANGED. */
 	const ri_theme_color *theme_color;
+
+	/* Borrowed navigation commit/abort detail for RI_NAVIGATION_COMMITTED and
+	 * RI_NAVIGATION_ABORTED. */
+	const ri_navigation_data *navigation;
+
+	/* Borrowed committed page URL for RI_FAVICON_CHANGED (while url carries the
+	 * icon URL). */
+	const char *page_url;
 } ri_event;
 
 typedef void (*ri_event_callback)(void *context, const ri_event *event);
@@ -719,6 +754,9 @@ typedef struct ri_api_v2 {
 	ri_status (*window_set_active)(ri_handle window, int active);
 	ri_status (*window_sync_tabs)(ri_handle window, const ri_handle *tabs, size_t tab_count,
 								  ri_handle active_tab);
+
+	/* Query whether the tab's currently focused DOM element is editable. */
+	ri_status (*tab_is_focused_element_editable)(ri_handle tab, int *is_editable);
 } ri_api_v2;
 
 /* Engine entry points */

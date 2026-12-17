@@ -24,6 +24,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/omnibox/chrome_omnibox_client.h"
 #include "chrome/browser/ui/tab_helpers.h"
+#include "components/blocked_content/popup_blocker_tab_helper.h"
 #include "components/favicon/content/content_favicon_driver.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "components/javascript_dialogs/app_modal_dialog_manager.h"
@@ -596,13 +597,17 @@ void RiNavigationPolicyThrottle::CancelRegistration() {
 Tab::Tab(ri_handle id, ri_handle profile, std::unique_ptr<content::WebContents> contents)
 	: content::WebContentsObserver(contents.get()), id_(id), profile_(profile),
 	  contents_(std::move(contents)) {
+	Engine::Get().contents_to_tab[contents_.get()] = this;
 	tab_interface_ = std::make_unique<SdkTabInterface>(this, contents_.get());
 	if (auto *default_host = Engine::Get().EnsureDefaultBrowserHost(profile_)) {
-		default_host->tab_list()->AddTab(tab_interface_.get(), /*make_active=*/true);
+		default_host->tab_list()->AddTab(tab_interface_.get(), /*make_active=*/false);
 	}
 	contents_->SetDelegate(this);
 	TabHelpers::AttachTabHelpers(contents_.get());
-	// Re-apply SDK delegate and prompt overrides after standard tab helpers.
+	// Re-apply SDK delegate and prompt overrides after standard tab helpers, and
+	// remove Chrome's Views-coupled popup blocker so the native client remains
+	// the authoritative handler for RI_POPUP_CREATED.
+	contents_->RemoveUserData(blocked_content::PopupBlockerTabHelper::UserDataKey());
 	contents_->SetDelegate(this);
 	if (!HistoryTabHelper::FromWebContents(contents_.get()))
 		HistoryTabHelper::CreateForWebContents(contents_.get());
@@ -644,6 +649,7 @@ Tab::~Tab() {
 	if (auto *driver = favicon::ContentFaviconDriver::FromWebContents(contents_.get()))
 		driver->RemoveObserver(this);
 	tab_interface_.reset();
+	Engine::Get().contents_to_tab.erase(contents_.get());
 	contents_->SetDelegate(nullptr);
 	platform::DetachWebContentsView(contents_.get());
 	Observe(nullptr);
@@ -653,18 +659,22 @@ void Tab::PublishCurrentFavicon() {
 	auto *driver = favicon::ContentFaviconDriver::FromWebContents(contents_.get());
 	auto *entry = contents_->GetController().GetLastCommittedEntry();
 	if (driver && driver->FaviconIsValid() && entry)
-		PublishFavicon(entry->GetFavicon().url, driver->GetFavicon());
+		PublishFavicon(entry->GetURL(), entry->GetFavicon().url, driver->GetFavicon());
 }
 
 void Tab::OnFaviconUpdated(favicon::FaviconDriver *driver, NotificationIconType type,
 						   const GURL &url, bool, const gfx::Image &image) {
-	if (type == NON_TOUCH_16_DIP && driver->GetActiveURL() == contents_->GetVisibleURL())
-		PublishFavicon(url, image);
+	if (type != NON_TOUCH_16_DIP || !driver)
+		return;
+	const GURL active_url = driver->GetActiveURL();
+	if (active_url == contents_->GetLastCommittedURL() || active_url == contents_->GetVisibleURL())
+		PublishFavicon(active_url, url, image);
 }
 
-void Tab::PublishFavicon(const GURL &url, const gfx::Image &image) {
-	PendingEvent event{RI_FAVICON_CHANGED, profile_, id_, 0, 0, RI_OK, {}, url.spec()};
+void Tab::PublishFavicon(const GURL &page_url, const GURL &icon_url, const gfx::Image &image) {
+	PendingEvent event{RI_FAVICON_CHANGED, profile_, id_, 0, 0, RI_OK, {}, icon_url.spec()};
 	event.document_epoch = document_epoch_;
+	event.page_url = page_url.spec();
 	event.favicon_png = EncodeFaviconPNG(image);
 	Engine::Get().Emit(std::move(event));
 }
@@ -696,7 +706,7 @@ void Tab::ApplyDeferredNavigationStart(const GURL &url) {
 	++document_epoch_;
 	last_error_ = 0;
 	has_unstopped_started_navigation_ = true;
-	PublishFavicon({}, {});
+	PublishFavicon({}, {}, {});
 	Engine::Get().Emit({RI_NAVIGATION_STARTED, profile_, id_, 0, 0, 0, {}, url.spec()});
 }
 
@@ -732,12 +742,12 @@ void Tab::DidStartNavigation(content::NavigationHandle *navigation) {
 	if (!navigation->IsSameDocument()) {
 		ResetHangState();
 		last_theme_color_.reset();
+		++document_epoch_;
 	}
-	++document_epoch_;
 	last_error_ = 0;
 	has_unstopped_started_navigation_ = true;
 	if (!navigation->IsSameDocument())
-		PublishFavicon({}, {});
+		PublishFavicon({}, {}, {});
 	Engine::Get().Emit(
 		{RI_NAVIGATION_STARTED, profile_, id_, 0, 0, 0, {}, navigation->GetURL().spec()});
 }
@@ -804,6 +814,14 @@ void Tab::DidFinishNavigation(content::NavigationHandle *navigation) {
 	const int64_t nav_id = navigation->GetNavigationId();
 	if (deferred_start_navigation_ids_.erase(nav_id) > 0) {
 		if (!navigation->HasCommitted()) {
+			PendingEvent abort_event{
+				RI_NAVIGATION_ABORTED,		profile_, id_, 0, 0, navigation->GetNetErrorCode(), {},
+				navigation->GetURL().spec()};
+			abort_event.boolean_flag = navigation->IsSameDocument() ? 1 : 0;
+			abort_event.navigation = ri_navigation_data{
+				sizeof(ri_navigation_data), document_epoch_, navigation->IsSameDocument() ? 1 : 0,
+				navigation->IsErrorPage() ? 1 : 0, navigation->GetNetErrorCode()};
+			Engine::Get().Emit(std::move(abort_event));
 			PublishNavigationState();
 			return;
 		}
@@ -818,10 +836,30 @@ void Tab::DidFinishNavigation(content::NavigationHandle *navigation) {
 		accepted_match_.reset();
 	}
 	last_error_ = navigation->GetNetErrorCode();
+	if (navigation->HasCommitted()) {
+		if (!navigation->IsSameDocument())
+			CancelPendingPermissions(/*rfh_id=*/std::nullopt, /*emit_cancelled=*/true);
+		PendingEvent commit_event{
+			RI_NAVIGATION_COMMITTED,	profile_, id_, 0, 0, navigation->GetNetErrorCode(), {},
+			navigation->GetURL().spec()};
+		commit_event.boolean_flag = navigation->IsSameDocument() ? 1 : 0;
+		commit_event.navigation = ri_navigation_data{
+			sizeof(ri_navigation_data), document_epoch_, navigation->IsSameDocument() ? 1 : 0,
+			navigation->IsErrorPage() ? 1 : 0, navigation->GetNetErrorCode()};
+		Engine::Get().Emit(std::move(commit_event));
+		PublishThemeColorIfChanged();
+	} else {
+		PendingEvent abort_event{
+			RI_NAVIGATION_ABORTED,		profile_, id_, 0, 0, navigation->GetNetErrorCode(), {},
+			navigation->GetURL().spec()};
+		abort_event.boolean_flag = navigation->IsSameDocument() ? 1 : 0;
+		abort_event.navigation = ri_navigation_data{
+			sizeof(ri_navigation_data), document_epoch_, navigation->IsSameDocument() ? 1 : 0,
+			navigation->IsErrorPage() ? 1 : 0, navigation->GetNetErrorCode()};
+		Engine::Get().Emit(std::move(abort_event));
+	}
 	PublishNavigationState();
 	PublishZoomIfChanged();
-	if (navigation->HasCommitted())
-		PublishThemeColorIfChanged();
 	// Run after ContentFaviconDriver observes the navigation. Same-document
 	// navigations and restored entries can retain an icon without another update.
 	base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -944,7 +982,7 @@ void Tab::PrimaryMainFrameRenderProcessGone(base::TerminationStatus status) {
 	}
 	CancelActiveCapture(/*notify_cancelled=*/true);
 	CancelActiveContextMenu();
-	CancelPendingPermissions();
+	CancelPendingPermissions(/*rfh_id=*/std::nullopt, /*emit_cancelled=*/true);
 	CancelPendingNavigationPolicies();
 	ResetHangState();
 	if (is_fullscreen_) {
@@ -1060,7 +1098,7 @@ void Tab::RenderFrameDeleted(content::RenderFrameHost *render_frame_host) {
 	if (active_context_menu_ && active_context_menu_->rfh_id == render_frame_host->GetGlobalId()) {
 		CancelActiveContextMenu();
 	}
-	CancelPendingPermissions(render_frame_host->GetGlobalId());
+	CancelPendingPermissions(render_frame_host->GetGlobalId(), /*emit_cancelled=*/true);
 	if (is_unresponsive_ && !hung_widget_is_primary_main_frame_ && hung_widget_key_.has_value()) {
 		if (auto *rwh = render_frame_host->GetRenderWidgetHost(); rwh && rwh->GetProcess()) {
 			const HungWidgetKey key{rwh->GetProcess()->GetDeprecatedID(), rwh->GetRoutingID()};
@@ -1169,19 +1207,39 @@ content::WebContents *Tab::AddNewContents(content::WebContents *,
 }
 
 void Tab::Evaluate(uint64_t request, const char *script) {
+	struct ScriptEvalState {
+		base::WeakPtr<Tab> tab;
+		uint64_t epoch = 0;
+		uint64_t request = 0;
+		bool completed = false;
+		ScriptEvalState(base::WeakPtr<Tab> t, uint64_t e, uint64_t r)
+			: tab(std::move(t)), epoch(e), request(r) {}
+		ScriptEvalState(const ScriptEvalState &) = delete;
+		ScriptEvalState &operator=(const ScriptEvalState &) = delete;
+		~ScriptEvalState() {
+			if (!completed && tab)
+				tab->Event(RI_SCRIPT_RESULT, RI_CANCELLED, {}, request);
+		}
+	};
+	auto state = std::make_unique<ScriptEvalState>(weak_.GetWeakPtr(), document_epoch_, request);
 	// An embedder-owned isolated world, not the page's main world. This uses
 	// Chromium's production API; no ExecuteJavaScriptForTests escape hatch.
 	contents_->GetPrimaryMainFrame()->ExecuteJavaScriptInIsolatedWorld(
 		base::UTF8ToUTF16(script),
 		base::BindOnce(
-			[](base::WeakPtr<Tab> tab, uint64_t epoch, uint64_t request, base::Value result) {
-				if (!tab || tab->document_epoch_ != epoch)
+			[](std::unique_ptr<ScriptEvalState> state, base::Value result) {
+				state->completed = true;
+				if (!state->tab)
 					return;
+				if (state->tab->document_epoch_ != state->epoch) {
+					state->tab->Event(RI_SCRIPT_RESULT, RI_CANCELLED, {}, state->request);
+					return;
+				}
 				std::string json;
 				base::JSONWriter::Write(result, &json);
-				tab->Event(RI_SCRIPT_RESULT, 0, std::move(json), request);
+				state->tab->Event(RI_SCRIPT_RESULT, RI_OK, std::move(json), state->request);
 			},
-			weak_.GetWeakPtr(), document_epoch_, request),
+			std::move(state)),
 		content::ISOLATED_WORLD_ID_CONTENT_END);
 }
 
@@ -1377,6 +1435,24 @@ ri_status CloseTab(ri_handle id) {
 	return Engine::Get().tabs.erase(id) ? RI_OK : RI_INVALID_HANDLE;
 }
 
+namespace {
+
+void SyncDefaultHostActivation(Tab *tab, bool visible) {
+	auto *iface = tab ? tab->tab_interface() : nullptr;
+	if (!iface)
+		return;
+	iface->SetVisible(visible);
+	auto *host = iface->browser_host();
+	if (!visible || !host || host->window_handle() != 0)
+		return;
+	auto *active = static_cast<SdkTabInterface *>(host->tab_list()->GetActiveTab());
+	if (!active || active == iface || !active->IsVisible()) {
+		host->tab_list()->AddTab(iface, /*make_active=*/true);
+	}
+}
+
+} // namespace
+
 ri_status Attach(ri_handle id, void *parent) {
 	if (auto status = Engine::UI(); status != RI_OK)
 		return status;
@@ -1386,6 +1462,7 @@ ri_status Attach(ri_handle id, void *parent) {
 	if (!parent)
 		tab->CancelActiveContextMenu();
 	platform::AttachWebContentsView(tab->contents(), parent);
+	SyncDefaultHostActivation(tab, parent != nullptr);
 	tab->SyncDevToolsToolboxAttachment();
 	return RI_OK;
 }
@@ -1403,8 +1480,8 @@ ri_status Visible(ri_handle id, int visible) {
 	if (!visible)
 		tab->CancelActiveContextMenu();
 	platform::SetWebContentsViewVisible(tab->contents(), visible != 0);
-	if (auto *iface = tab->tab_interface())
-		iface->SetVisible(visible != 0);
+	SyncDefaultHostActivation(tab, visible != 0);
+	tab->SyncDevToolsToolboxAttachment();
 	tab->SyncDevToolsToolboxVisibility(visible != 0);
 	return RI_OK;
 }
@@ -1415,6 +1492,10 @@ ri_status Focus(ri_handle id) {
 	auto *tab = Engine::Get().FindTab(id);
 	if (!tab)
 		return RI_INVALID_HANDLE;
+	if (auto *iface = tab->tab_interface()) {
+		if (auto *host = iface->browser_host(); host && host->window_handle() == 0)
+			host->tab_list()->AddTab(iface, /*make_active=*/true);
+	}
 	tab->contents()->Focus();
 	return RI_OK;
 }
@@ -1841,6 +1922,18 @@ ri_status TabWaitForRenderer(ri_handle id) {
 	if (!tab)
 		return RI_INVALID_HANDLE;
 	return tab->WaitForRenderer();
+}
+
+ri_status TabIsFocusedElementEditable(ri_handle id, int *is_editable) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	if (!is_editable)
+		return RI_INVALID_ARGUMENT;
+	auto *tab = Engine::Get().FindTab(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	*is_editable = tab->contents()->IsFocusedElementEditable() ? 1 : 0;
+	return RI_OK;
 }
 
 ri_status Evaluate(ri_handle id, uint64_t request, const char *script) {
