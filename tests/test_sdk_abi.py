@@ -45,6 +45,12 @@ _Static_assert(RI_CAP_NAVIGATION_LIFECYCLE == (UINT64_C(1) << 31),
                "RI_CAP_NAVIGATION_LIFECYCLE bit");
 _Static_assert(RI_CAP_EDITABLE_STATE == (UINT64_C(1) << 32),
                "RI_CAP_EDITABLE_STATE bit");
+_Static_assert(RI_CAP_EXTENSIONS == (UINT64_C(1) << 33),
+               "RI_CAP_EXTENSIONS bit");
+_Static_assert(RI_CAP_EXTENSION_COMMANDS == (UINT64_C(1) << 34),
+               "RI_CAP_EXTENSION_COMMANDS bit");
+_Static_assert(RI_CAP_EXTENSION_OMNIBOX == (UINT64_C(1) << 35),
+               "RI_CAP_EXTENSION_OMNIBOX bit");
 
 /* Event enum stability */
 _Static_assert(RI_DEVTOOLS_ACTIVATE_REQUESTED == RI_DEVTOOLS_STATE_CHANGED + 1,
@@ -63,6 +69,36 @@ _Static_assert(RI_SITE_DATA_CLEARED == RI_PERMISSION_CANCELLED + 1,
                "RI_SITE_DATA_CLEARED enum");
 _Static_assert(RI_HISTORY_CLEARED == RI_SITE_DATA_CLEARED + 1,
                "RI_HISTORY_CLEARED enum");
+_Static_assert(RI_EXTENSIONS_CHANGED == RI_HISTORY_CLEARED + 1,
+               "RI_EXTENSIONS_CHANGED enum");
+_Static_assert(RI_EXTENSION_POPUP_OPENED == RI_EXTENSIONS_CHANGED + 1,
+               "RI_EXTENSION_POPUP_OPENED enum");
+_Static_assert(RI_EXTENSION_POPUP_RESIZED == RI_EXTENSION_POPUP_OPENED + 1,
+               "RI_EXTENSION_POPUP_RESIZED enum");
+_Static_assert(RI_EXTENSION_POPUP_CLOSED == RI_EXTENSION_POPUP_RESIZED + 1,
+               "RI_EXTENSION_POPUP_CLOSED enum");
+_Static_assert(RI_EXTENSION_PROMPT_REQUESTED == RI_EXTENSION_POPUP_CLOSED + 1,
+               "RI_EXTENSION_PROMPT_REQUESTED enum");
+_Static_assert(RI_EXTENSION_PROMPT_CANCELLED == RI_EXTENSION_PROMPT_REQUESTED + 1,
+               "RI_EXTENSION_PROMPT_CANCELLED enum");
+_Static_assert(RI_EXTENSION_INSTALL_COMPLETED == RI_EXTENSION_PROMPT_CANCELLED + 1,
+               "RI_EXTENSION_INSTALL_COMPLETED enum");
+_Static_assert(RI_EXTENSION_INSTALL_FAILED == RI_EXTENSION_INSTALL_COMPLETED + 1,
+               "RI_EXTENSION_INSTALL_FAILED enum");
+
+_Static_assert(RI_EXTENSION_SITE_ACCESS_NONE == 0, "SITE_ACCESS_NONE enum");
+_Static_assert(RI_EXTENSION_SITE_ACCESS_ON_CLICK == 1, "SITE_ACCESS_ON_CLICK enum");
+_Static_assert(RI_EXTENSION_SITE_ACCESS_ON_SITE == 2, "SITE_ACCESS_ON_SITE enum");
+_Static_assert(RI_EXTENSION_SITE_ACCESS_ON_ALL_SITES == 3, "SITE_ACCESS_ON_ALL_SITES enum");
+_Static_assert(RI_EXTENSION_PROMPT_INSTALL == 1, "PROMPT_INSTALL enum");
+_Static_assert(RI_EXTENSION_PROMPT_UNINSTALL == 2, "PROMPT_UNINSTALL enum");
+_Static_assert(RI_EXTENSION_PROMPT_BLOCKED == 3, "PROMPT_BLOCKED enum");
+_Static_assert(RI_EXTENSION_PROMPT_FRICTION == 4, "PROMPT_FRICTION enum");
+_Static_assert(RI_EXTENSION_PROMPT_REENABLE == 5, "PROMPT_REENABLE enum");
+_Static_assert(RI_EXTENSION_PROMPT_PERMISSIONS == 6, "PROMPT_PERMISSIONS enum");
+_Static_assert(RI_EXTENSION_PROMPT_CANCEL == 0, "PROMPT_CANCEL enum");
+_Static_assert(RI_EXTENSION_PROMPT_ACCEPT == 1, "PROMPT_ACCEPT enum");
+_Static_assert(RI_EXTENSION_PROMPT_ACCEPT_WITH_OPTION == 2, "PROMPT_ACCEPT_WITH_OPTION enum");
 
 _Static_assert(RI_SITE_DATA_SCOPE_ALL == 0, "SITE_DATA_SCOPE_ALL enum");
 _Static_assert(RI_SITE_DATA_SCOPE_CACHE == 1, "SITE_DATA_SCOPE_CACHE enum");
@@ -107,6 +143,13 @@ _Static_assert(offsetof(ri_security_info, struct_size) == 0, "security_info stru
 _Static_assert(offsetof(ri_navigation_stack, struct_size) == 0, "navigation_stack struct_size first");
 _Static_assert(offsetof(ri_theme_color, struct_size) == 0, "theme_color struct_size first");
 _Static_assert(offsetof(ri_navigation_data, struct_size) == 0, "navigation_data struct_size first");
+_Static_assert(offsetof(ri_extension_popup_data, struct_size) == 0, "extension_popup_data struct_size first");
+_Static_assert(offsetof(ri_extension_prompt_data, struct_size) == 0, "extension_prompt_data struct_size first");
+_Static_assert(offsetof(ri_extension_info, struct_size) == 0, "extension_info struct_size first");
+_Static_assert(offsetof(ri_extension_list, struct_size) == 0, "extension_list struct_size first");
+_Static_assert(offsetof(ri_extension_action_menu, struct_size) == 0, "extension_action_menu struct_size first");
+_Static_assert(offsetof(ri_extension_command, struct_size) == 0, "extension_command struct_size first");
+_Static_assert(offsetof(ri_extension_command_list, struct_size) == 0, "extension_command_list struct_size first");
 _Static_assert(offsetof(ri_event, devtools) > offsetof(ri_event, favicon_png_size),
                "ri_event.devtools must be appended after favicon_png_size");
 _Static_assert(offsetof(ri_event, theme_color) > offsetof(ri_event, devtools),
@@ -115,6 +158,10 @@ _Static_assert(offsetof(ri_event, navigation) > offsetof(ri_event, theme_color),
                "ri_event.navigation must be appended after theme_color");
 _Static_assert(offsetof(ri_event, page_url) > offsetof(ri_event, navigation),
                "ri_event.page_url must be appended after navigation");
+_Static_assert(offsetof(ri_event, extension_popup) > offsetof(ri_event, page_url),
+               "ri_event.extension_popup must be appended after page_url");
+_Static_assert(offsetof(ri_event, extension_prompt) > offsetof(ri_event, extension_popup),
+               "ri_event.extension_prompt must be appended after extension_popup");
 _Static_assert(offsetof(ri_omnibar_candidate, inline_autocompletion) > offsetof(ri_omnibar_candidate, is_search),
                "ri_omnibar_candidate.inline_autocompletion must be appended after is_search");
 _Static_assert(offsetof(ri_omnibar_candidate, category) > offsetof(ri_omnibar_candidate, inline_autocompletion),
@@ -173,6 +220,46 @@ _Static_assert(offsetof(ri_api_v2, window_sync_tabs) > offsetof(ri_api_v2, windo
                "window_sync_tabs must follow window_set_active");
 _Static_assert(offsetof(ri_api_v2, tab_is_focused_element_editable) > offsetof(ri_api_v2, window_sync_tabs),
                "tab_is_focused_element_editable must follow window_sync_tabs");
+_Static_assert(offsetof(ri_api_v2, profile_list_extensions) > offsetof(ri_api_v2, tab_is_focused_element_editable),
+               "profile_list_extensions must follow tab_is_focused_element_editable");
+_Static_assert(offsetof(ri_api_v2, profile_set_extension_pinned) > offsetof(ri_api_v2, profile_list_extensions),
+               "profile_set_extension_pinned ordering");
+_Static_assert(offsetof(ri_api_v2, profile_move_pinned_extension) > offsetof(ri_api_v2, profile_set_extension_pinned),
+               "profile_move_pinned_extension ordering");
+_Static_assert(offsetof(ri_api_v2, profile_set_extension_enabled) > offsetof(ri_api_v2, profile_move_pinned_extension),
+               "profile_set_extension_enabled ordering");
+_Static_assert(offsetof(ri_api_v2, profile_uninstall_extension) > offsetof(ri_api_v2, profile_set_extension_enabled),
+               "profile_uninstall_extension ordering");
+_Static_assert(offsetof(ri_api_v2, profile_install_unpacked_extension) > offsetof(ri_api_v2, profile_uninstall_extension),
+               "profile_install_unpacked_extension ordering");
+_Static_assert(offsetof(ri_api_v2, profile_install_crx_extension) > offsetof(ri_api_v2, profile_install_unpacked_extension),
+               "profile_install_crx_extension ordering");
+_Static_assert(offsetof(ri_api_v2, tab_invoke_extension_action) > offsetof(ri_api_v2, profile_install_crx_extension),
+               "tab_invoke_extension_action ordering");
+_Static_assert(offsetof(ri_api_v2, extension_popup_attach) > offsetof(ri_api_v2, tab_invoke_extension_action),
+               "extension_popup_attach ordering");
+_Static_assert(offsetof(ri_api_v2, extension_popup_detach) > offsetof(ri_api_v2, extension_popup_attach),
+               "extension_popup_detach ordering");
+_Static_assert(offsetof(ri_api_v2, extension_popup_focus) > offsetof(ri_api_v2, extension_popup_detach),
+               "extension_popup_focus ordering");
+_Static_assert(offsetof(ri_api_v2, extension_popup_close) > offsetof(ri_api_v2, extension_popup_focus),
+               "extension_popup_close ordering");
+_Static_assert(offsetof(ri_api_v2, extension_popup_inspect) > offsetof(ri_api_v2, extension_popup_close),
+               "extension_popup_inspect ordering");
+_Static_assert(offsetof(ri_api_v2, tab_query_extension_action_menu) > offsetof(ri_api_v2, extension_popup_inspect),
+               "tab_query_extension_action_menu ordering");
+_Static_assert(offsetof(ri_api_v2, extension_action_menu_execute) > offsetof(ri_api_v2, tab_query_extension_action_menu),
+               "extension_action_menu_execute ordering");
+_Static_assert(offsetof(ri_api_v2, extension_action_menu_dismiss) > offsetof(ri_api_v2, extension_action_menu_execute),
+               "extension_action_menu_dismiss ordering");
+_Static_assert(offsetof(ri_api_v2, extension_respond_prompt) > offsetof(ri_api_v2, extension_action_menu_dismiss),
+               "extension_respond_prompt ordering");
+_Static_assert(offsetof(ri_api_v2, profile_list_extension_commands) > offsetof(ri_api_v2, extension_respond_prompt),
+               "profile_list_extension_commands ordering");
+_Static_assert(offsetof(ri_api_v2, profile_dispatch_extension_command) > offsetof(ri_api_v2, profile_list_extension_commands),
+               "profile_dispatch_extension_command ordering");
+_Static_assert(offsetof(ri_api_v2, profile_dispatch_extension_accelerator) > offsetof(ri_api_v2, profile_dispatch_extension_command),
+               "profile_dispatch_extension_accelerator ordering");
 
 /* Verify function pointer signatures match public typedefs */
 static ri_status stub_devtools(ri_handle t, ri_devtools_action a) { (void)t; (void)a; return RI_OK; }
@@ -209,6 +296,47 @@ static ri_status stub_win_sync_tabs(ri_handle w, const ri_handle *tabs, size_t n
 	(void)w; (void)tabs; (void)n; (void)act; return RI_OK;
 }
 static ri_status stub_editable(ri_handle t, int *out) { (void)t; (void)out; return RI_OK; }
+static ri_status stub_ext_list(ri_handle p, ri_handle t, ri_extension_list_callback cb, void *ctx) {
+	(void)p; (void)t; (void)cb; (void)ctx; return RI_OK;
+}
+static ri_status stub_ext_pin(ri_handle p, const char *id, int pinned) {
+	(void)p; (void)id; (void)pinned; return RI_OK;
+}
+static ri_status stub_ext_move_pin(ri_handle p, const char *id, size_t idx) {
+	(void)p; (void)id; (void)idx; return RI_OK;
+}
+static ri_status stub_ext_enable(ri_handle p, const char *id, int en) {
+	(void)p; (void)id; (void)en; return RI_OK;
+}
+static ri_status stub_ext_uninstall(ri_handle p, const char *id, int prompt) {
+	(void)p; (void)id; (void)prompt; return RI_OK;
+}
+static ri_status stub_ext_install(ri_handle p, const char *path) {
+	(void)p; (void)path; return RI_OK;
+}
+static ri_status stub_ext_invoke(ri_handle t, const char *id, ri_handle *out) {
+	(void)t; (void)id; (void)out; return RI_OK;
+}
+static ri_status stub_popup_attach(ri_handle pop, void *v) { (void)pop; (void)v; return RI_OK; }
+static ri_status stub_popup_op(ri_handle pop) { (void)pop; return RI_OK; }
+static ri_status stub_ext_menu_query(ri_handle t, const char *id,
+                                     ri_extension_action_menu_callback cb, void *ctx) {
+	(void)t; (void)id; (void)cb; (void)ctx; return RI_OK;
+}
+static ri_status stub_ext_menu_exec(uint64_t r, int32_t cmd) { (void)r; (void)cmd; return RI_OK; }
+static ri_status stub_ext_menu_dismiss(uint64_t r) { (void)r; return RI_OK; }
+static ri_status stub_ext_prompt(uint64_t r, ri_extension_prompt_decision d) {
+	(void)r; (void)d; return RI_OK;
+}
+static ri_status stub_ext_cmds(ri_handle p, ri_extension_command_list_callback cb, void *ctx) {
+	(void)p; (void)cb; (void)ctx; return RI_OK;
+}
+static ri_status stub_ext_dispatch_cmd(ri_handle p, ri_handle w, const char *id, const char *cmd) {
+	(void)p; (void)w; (void)id; (void)cmd; return RI_OK;
+}
+static ri_status stub_ext_dispatch_accel(ri_handle p, ri_handle w, int32_t k, uint32_t m, int *h) {
+	(void)p; (void)w; (void)k; (void)m; (void)h; return RI_OK;
+}
 
 int main(void) {
 	ri_api_v2 api = {0};
@@ -235,6 +363,26 @@ int main(void) {
 	api.window_set_active = stub_win_set_active;
 	api.window_sync_tabs = stub_win_sync_tabs;
 	api.tab_is_focused_element_editable = stub_editable;
+	api.profile_list_extensions = stub_ext_list;
+	api.profile_set_extension_pinned = stub_ext_pin;
+	api.profile_move_pinned_extension = stub_ext_move_pin;
+	api.profile_set_extension_enabled = stub_ext_enable;
+	api.profile_uninstall_extension = stub_ext_uninstall;
+	api.profile_install_unpacked_extension = stub_ext_install;
+	api.profile_install_crx_extension = stub_ext_install;
+	api.tab_invoke_extension_action = stub_ext_invoke;
+	api.extension_popup_attach = stub_popup_attach;
+	api.extension_popup_detach = stub_popup_op;
+	api.extension_popup_focus = stub_popup_op;
+	api.extension_popup_close = stub_popup_op;
+	api.extension_popup_inspect = stub_popup_op;
+	api.tab_query_extension_action_menu = stub_ext_menu_query;
+	api.extension_action_menu_execute = stub_ext_menu_exec;
+	api.extension_action_menu_dismiss = stub_ext_menu_dismiss;
+	api.extension_respond_prompt = stub_ext_prompt;
+	api.profile_list_extension_commands = stub_ext_cmds;
+	api.profile_dispatch_extension_command = stub_ext_dispatch_cmd;
+	api.profile_dispatch_extension_accelerator = stub_ext_dispatch_accel;
 	ri_capture_options cap = {0};
 	cap.struct_size = sizeof(cap);
 	cap.mode = RI_CAPTURE_VIEWPORT;
@@ -281,10 +429,17 @@ static_assert(offsetof(ri_api_v2, window_unregister) > offsetof(ri_api_v2, windo
 static_assert(offsetof(ri_api_v2, window_set_active) > offsetof(ri_api_v2, window_unregister));
 static_assert(offsetof(ri_api_v2, window_sync_tabs) > offsetof(ri_api_v2, window_set_active));
 static_assert(offsetof(ri_api_v2, tab_is_focused_element_editable) > offsetof(ri_api_v2, window_sync_tabs));
+static_assert(offsetof(ri_api_v2, profile_list_extensions) > offsetof(ri_api_v2, tab_is_focused_element_editable));
+static_assert(offsetof(ri_api_v2, profile_dispatch_extension_accelerator) > offsetof(ri_api_v2, profile_list_extensions));
+static_assert(offsetof(ri_event, extension_popup) > offsetof(ri_event, page_url));
+static_assert(offsetof(ri_event, extension_prompt) > offsetof(ri_event, extension_popup));
 static_assert(RI_CAP_DOCK_MENU == (1u << 29));
 static_assert(RI_CAP_WINDOW_HOST == (1u << 30));
 static_assert(RI_CAP_NAVIGATION_LIFECYCLE == (UINT64_C(1) << 31));
 static_assert(RI_CAP_EDITABLE_STATE == (UINT64_C(1) << 32));
+static_assert(RI_CAP_EXTENSIONS == (UINT64_C(1) << 33));
+static_assert(RI_CAP_EXTENSION_COMMANDS == (UINT64_C(1) << 34));
+static_assert(RI_CAP_EXTENSION_OMNIBOX == (UINT64_C(1) << 35));
 
 int main() {
 	ri_api_v2 api{};

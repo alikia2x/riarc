@@ -18,6 +18,23 @@ static NSDictionary *ResultObject(NSString *json) {
 												 error:nil];
 	return [value isKindOfClass:NSDictionary.class] ? value : @{};
 }
+static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needle) {
+	for (NSDictionary *item in items) {
+		NSString *label = item[@"label"] ?: @"";
+		int itemType = [item[@"type"] intValue];
+		if (itemType != RI_CONTEXT_ITEM_SEPARATOR && itemType != RI_CONTEXT_ITEM_SUBMENU &&
+			[label containsString:needle]) {
+			return [item[@"command_id"] intValue];
+		}
+		NSArray<NSDictionary *> *children = item[@"children"];
+		if (children.count > 0) {
+			int32_t found = FindMenuCommandID(children, needle);
+			if (found != 0)
+				return found;
+		}
+	}
+	return 0;
+}
 @interface RIBackgroundWindow : NSWindow
 @end
 @implementation RIBackgroundWindow
@@ -86,6 +103,17 @@ static NSDictionary *ResultObject(NSString *json) {
 @property(nonatomic) BOOL siteDataClearedDone;
 @property(nonatomic) BOOL historyClearedDone;
 @property(nonatomic) BOOL editableProbeDone;
+@property(nonatomic, copy) NSString *mv3ExtensionPath;
+@property(nonatomic) BOOL wave1BStarted;
+@property(nonatomic) BOOL wave1BDone;
+@property(nonatomic) NSInteger wave1BStage;
+@property(nonatomic, copy) NSString *smokeExtensionID;
+@property(nonatomic) ri_handle extTab;
+@property(nonatomic) ri_handle extensionPopupHandle;
+@property(nonatomic, strong) NSView *extensionPopupContainer;
+@property(nonatomic) BOOL extPopupResizedTarget;
+@property(nonatomic) BOOL extPopupBadgeUpdated;
+@property(nonatomic) ri_handle extOmnibarSession;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *closedTabs;
 @property(nonatomic, copy) NSString *testURL;
 @property(nonatomic, copy) NSString *reportPath;
@@ -153,6 +181,7 @@ static NSDictionary *ResultObject(NSString *json) {
 	self.testURL = Argument(@"--riarc-test-url");
 	self.reportPath = Argument(@"--riarc-test-report");
 	self.storagePhase = Argument(@"--riarc-test-storage-phase") ?: @"write";
+	self.mv3ExtensionPath = Argument(@"--riarc-test-mv3-extension");
 	self.background = self.testURL.length > 0 ||
 					  [NSProcessInfo.processInfo.arguments containsObject:@"--riarc-background"];
 	if (self.background) {
@@ -493,7 +522,122 @@ static NSDictionary *ResultObject(NSString *json) {
 		else
 			[popup makeKeyAndOrderFront:nil];
 	}
+	if ([type isEqualToString:@"extension_install_completed"] && self.wave1BStage == 1 &&
+		self.profiles.count > 0 &&
+		[event[@"profile"] unsignedLongLongValue] ==
+			self.profiles.firstObject.unsignedLongLongValue) {
+		self.smokeExtensionID = event[@"text"] ?: @"";
+		NSMutableDictionary *extDict = self.v2Validation[@"wave1b_extensions"];
+		if (extDict) {
+			extDict[@"install_completed"] = @YES;
+			extDict[@"extension_id"] = self.smokeExtensionID;
+		}
+		self.wave1BStage = 2;
+		[self handleWave1BExtensionsChanged];
+	}
+	if ([type isEqualToString:@"extensions_changed"] && self.wave1BStarted && !self.wave1BDone &&
+		self.profiles.count > 0 &&
+		[event[@"profile"] unsignedLongLongValue] ==
+			self.profiles.firstObject.unsignedLongLongValue) {
+		[self handleWave1BExtensionsChanged];
+	}
+	if ([type isEqualToString:@"extension_popup_opened"] && self.wave1BStage == 5) {
+		NSDictionary *popupData = event[@"extension_popup"];
+		ri_handle popup = [popupData[@"popup"] unsignedLongLongValue];
+		if (popup != 0 && popup == self.extensionPopupHandle) {
+			NSMutableDictionary *extDict = self.v2Validation[@"wave1b_extensions"];
+			extDict[@"popup_opened"] = @YES;
+			extDict[@"popup_attach_status"] =
+				@([self.browser attachExtensionPopup:popup toView:self.extensionPopupContainer]);
+			extDict[@"popup_attached_nsview"] = @(self.extensionPopupContainer.subviews.count > 0);
+			extDict[@"popup_focus_status"] = @([self.browser focusExtensionPopup:popup]);
+		}
+	}
+	if ([type isEqualToString:@"extension_popup_resized"] && self.wave1BStage == 5) {
+		NSDictionary *popupData = event[@"extension_popup"];
+		ri_handle popup = [popupData[@"popup"] unsignedLongLongValue];
+		if (popup != 0 && popup == self.extensionPopupHandle) {
+			int w = [popupData[@"width"] intValue];
+			int h = [popupData[@"height"] intValue];
+			NSMutableDictionary *extDict = self.v2Validation[@"wave1b_extensions"];
+			extDict[@"popup_resized"] = @YES;
+			extDict[@"popup_width"] = @(w);
+			extDict[@"popup_height"] = @(h);
+			if (w >= 400 && h >= 240) {
+				self.extPopupResizedTarget = YES;
+				[self maybeCloseExtensionPopup];
+			}
+		}
+	}
+	if ([type isEqualToString:@"extension_popup_closed"] && self.wave1BStage == 6) {
+		NSDictionary *popupData = event[@"extension_popup"];
+		ri_handle popup = [popupData[@"popup"] unsignedLongLongValue];
+		if (popup != 0 && popup == self.extensionPopupHandle) {
+			NSMutableDictionary *extDict = self.v2Validation[@"wave1b_extensions"];
+			extDict[@"popup_closed"] = @YES;
+			self.extensionPopupHandle = 0;
+			[self.extensionPopupContainer removeFromSuperview];
+			self.extensionPopupContainer = nil;
+			[self startWave1BActionContextMenuProbe];
+		}
+	}
+	if ([type isEqualToString:@"context_menu_requested"] && self.wave1BStage == 8 &&
+		self.extTab != 0 && tab == self.extTab) {
+		NSDictionary *cm = event[@"context_menu"];
+		uint64_t reqID = [event[@"request_id"] unsignedLongLongValue];
+		NSArray<NSDictionary *> *dynamicItems = cm[@"dynamic_items"] ?: @[];
+		int32_t cmdID = FindMenuCommandID(dynamicItems, @"RiArc Page Item");
+		NSMutableDictionary *extDict = self.v2Validation[@"wave1b_extensions"];
+		extDict[@"page_menu_received"] = @YES;
+		extDict[@"page_menu_found_custom_item"] = @(cmdID != 0);
+		if (cmdID != 0) {
+			extDict[@"page_menu_execute_status"] =
+				@([self.browser executeContextMenuForTab:self.extTab
+											   requestID:reqID
+												  action:RI_CONTEXT_ACTION_DYNAMIC
+										dynamicCommandID:cmdID
+												  outTab:NULL]);
+			self.wave1BStage = 9;
+			[self handleWave1BExtensionsChanged];
+		} else {
+			[self.browser dismissContextMenuForTab:self.extTab requestID:reqID];
+		}
+	}
+	if ([type isEqualToString:@"extension_prompt_requested"] &&
+		(self.wave1BStage == 20 || self.wave1BStage == 21)) {
+		uint64_t reqID = [event[@"request_id"] unsignedLongLongValue];
+		NSMutableDictionary *extDict = self.v2Validation[@"wave1b_extensions"];
+		ri_handle primaryProfile = self.profiles.firstObject.unsignedLongLongValue;
+		if (self.wave1BStage == 20) {
+			extDict[@"uninstall_prompt"] = event[@"extension_prompt"] ?: @{};
+			extDict[@"prompt_unexpected_nswindow_count"] = @([self unexpectedWindowClasses].count);
+			extDict[@"uninstall_cancel_status"] =
+				@([self.browser respondExtensionPrompt:reqID decision:RI_EXTENSION_PROMPT_CANCEL]);
+			NSDictionary *stillThere = [self extensionEntryWithID:self.smokeExtensionID
+															 name:nil
+														  profile:primaryProfile
+															  tab:self.testTab];
+			extDict[@"still_installed_after_cancel"] = @(stillThere != nil);
+			self.wave1BStage = 21;
+			extDict[@"uninstall_prompt_2_status"] =
+				@([self.browser uninstallExtension:self.smokeExtensionID
+										showPrompt:YES
+										forProfile:primaryProfile]);
+		} else if (self.wave1BStage == 21) {
+			extDict[@"uninstall_accept_status"] =
+				@([self.browser respondExtensionPrompt:reqID decision:RI_EXTENSION_PROMPT_ACCEPT]);
+			self.wave1BStage = 22;
+			[self handleWave1BExtensionsChanged];
+		}
+	}
 	if ([type isEqualToString:@"navigation_finished"]) {
+		if (self.wave1BStage == 3 && self.extTab != 0 && tab == self.extTab &&
+			[event[@"code"] intValue] == 0 && [event[@"url"] isEqual:self.testURL]) {
+			self.wave1BStage = 4;
+			[self.browser evaluateTab:self.extTab
+							  request:301
+							   script:@"document.documentElement.dataset.riarcMv3Content || ''"];
+		}
 		if (tab == self.activeTab)
 			self.address.stringValue = event[@"url"];
 		if (self.popups[@(tab)] && [event[@"url"] hasSuffix:@"/popup"])
@@ -698,6 +842,15 @@ static NSDictionary *ResultObject(NSString *json) {
 		} else if (request == 271) {
 			self.editableProbeDone = YES;
 			[self maybeFinishWave1AProbes];
+		} else if (request == 301 && self.wave1BStage == 4 && tab == self.extTab) {
+			id decoded = [NSJSONSerialization
+				JSONObjectWithData:[event[@"json"] dataUsingEncoding:NSUTF8StringEncoding]
+						   options:NSJSONReadingFragmentsAllowed
+							 error:nil];
+			NSMutableDictionary *extDict = self.v2Validation[@"wave1b_extensions"];
+			extDict[@"content_script_value"] =
+				[decoded isKindOfClass:NSString.class] ? decoded : @"";
+			[self startWave1BPopupProbe];
 		}
 	}
 	if ([type isEqualToString:@"navigation_policy_requested"]) {
@@ -709,8 +862,8 @@ static NSDictionary *ResultObject(NSString *json) {
 		} else {
 			BOOL knownTab =
 				tab != 0 && ![self.closedTabs containsObject:@(tab)] &&
-				(tab == self.activeTab || tab == self.webuiTab || self.popups[@(tab)] != nil ||
-				 [self.profileTabs.allValues containsObject:@(tab)]);
+				(tab == self.activeTab || tab == self.webuiTab || tab == self.extTab ||
+				 self.popups[@(tab)] != nil || [self.profileTabs.allValues containsObject:@(tab)]);
 			[self.browser
 				respondNavigationPolicy:requestID
 							   decision:knownTab ? RI_NAV_DECISION_ALLOW : RI_NAV_DECISION_CANCEL];
@@ -1368,12 +1521,33 @@ static NSDictionary *ResultObject(NSString *json) {
 		[self maybeFinishWave1AProbes];
 	}
 }
-- (void)finishWebUIProbe {
-	if (self.webuiTab != 0) {
-		ri_handle tab = self.webuiTab;
-		self.webuiTab = 0;
-		[self closeTab:tab];
+- (NSArray<NSString *> *)unexpectedWindowClasses {
+	NSMutableArray<NSString *> *unexpectedClasses = [NSMutableArray array];
+	NSSet<NSWindow *> *knownWindows =
+		[NSSet setWithArray:[@[self.window] arrayByAddingObjectsFromArray:self.popups.allValues]];
+	for (NSWindow *win in [NSApp windows]) {
+		if (![knownWindows containsObject:win]) {
+			[unexpectedClasses addObject:NSStringFromClass(win.class)];
+		}
 	}
+	return unexpectedClasses;
+}
+- (nullable NSDictionary<NSString *, id> *)extensionEntryWithID:(nullable NSString *)extID
+														   name:(nullable NSString *)name
+														profile:(ri_handle)profile
+															tab:(ri_handle)tab {
+	NSArray<NSDictionary<NSString *, id> *> *list = nil;
+	if ([self.browser listExtensionsForProfile:profile tab:tab outList:&list] != RI_OK)
+		return nil;
+	for (NSDictionary<NSString *, id> *entry in list) {
+		if (extID.length > 0 && [entry[@"extension_id"] isEqualToString:extID])
+			return entry;
+		if (name.length > 0 && [entry[@"name"] isEqualToString:name])
+			return entry;
+	}
+	return nil;
+}
+- (void)unregisterRegisteredWindowIfNeeded {
 	if (self.registeredWindow != 0) {
 		ri_handle win = self.registeredWindow;
 		self.registeredWindow = 0;
@@ -1385,15 +1559,383 @@ static NSDictionary *ResultObject(NSString *json) {
 			[self.browser unregisterWindow:win];
 		}
 	}
+}
+- (void)finishWebUIProbe {
+	if (self.webuiTab != 0) {
+		ri_handle tab = self.webuiTab;
+		self.webuiTab = 0;
+		[self closeTab:tab];
+	}
+	uint64_t caps = [self.browser.information[@"capabilities"] unsignedLongLongValue];
+	if ((caps & RI_CAP_EXTENSIONS) == 0 || self.mv3ExtensionPath.length == 0) {
+		[self unregisterRegisteredWindowIfNeeded];
+	}
 	[self maybeFinishWave1AProbes];
 }
 - (void)maybeFinishWave1AProbes {
 	if (self.wave1AStarted && !self.wave1ADone && self.webuiStage == 8 &&
 		self.siteDataClearedDone && self.historyClearedDone && self.editableProbeDone) {
 		self.wave1ADone = YES;
-		self.extendedV2Done = YES;
-		[self writeReportIfReady];
+		uint64_t caps = [self.browser.information[@"capabilities"] unsignedLongLongValue];
+		if ((caps & RI_CAP_EXTENSIONS) != 0 && self.mv3ExtensionPath.length > 0 &&
+			!self.wave1BStarted) {
+			[self startWave1BExtensionProbes];
+		} else {
+			[self unregisterRegisteredWindowIfNeeded];
+			self.extendedV2Done = YES;
+			[self writeReportIfReady];
+		}
 	}
+}
+- (void)startWave1BExtensionProbes {
+	self.wave1BStarted = YES;
+	NSMutableDictionary *extDict = [NSMutableDictionary dictionary];
+	self.v2Validation[@"wave1b_extensions"] = extDict;
+	ri_handle dummyPopup = 0;
+	extDict[@"invalid_profile"] = @([self.browser listExtensionsForProfile:0 tab:0 outList:nil]);
+	extDict[@"invalid_tab"] = @([self.browser invokeExtensionAction:@"abcd"
+															 forTab:0
+														   outPopup:&dummyPopup]);
+	extDict[@"invalid_popup"] = @([self.browser closeExtensionPopup:0]);
+	extDict[@"invalid_prompt_id"] =
+		@([self.browser respondExtensionPrompt:999999 decision:RI_EXTENSION_PROMPT_ACCEPT]);
+	extDict[@"invalid_prompt_decision"] =
+		@([self.browser respondExtensionPrompt:999999 decision:(ri_extension_prompt_decision)99]);
+	extDict[@"invalid_menu_dismiss"] = @([self.browser dismissExtensionActionMenu:999999]);
+
+	ri_handle primaryProfile = self.profiles.firstObject.unsignedLongLongValue;
+	if ([self.storagePhase isEqualToString:@"write"]) {
+		self.wave1BStage = 1;
+		extDict[@"install_status"] =
+			@([self.browser installUnpackedExtensionAtPath:self.mv3ExtensionPath
+												forProfile:primaryProfile]);
+	} else {
+		NSDictionary *entry = [self extensionEntryWithID:nil
+													name:@"RiArc MV3 Smoke Extension"
+												 profile:primaryProfile
+													 tab:self.testTab];
+		extDict[@"installed_after_restart"] = @(entry != nil);
+		if (entry) {
+			self.smokeExtensionID = entry[@"extension_id"] ?: @"";
+			extDict[@"enabled_after_restart"] = entry[@"enabled"] ?: @NO;
+			extDict[@"pinned_after_restart"] = entry[@"pinned"] ?: @NO;
+			extDict[@"pinned_index_after_restart"] = entry[@"pinned_index"] ?: @(-1);
+			self.wave1BStage = 20;
+			extDict[@"uninstall_prompt_1_status"] =
+				@([self.browser uninstallExtension:self.smokeExtensionID
+										showPrompt:YES
+										forProfile:primaryProfile]);
+		} else {
+			[self finishWave1BExtensionProbes];
+		}
+	}
+}
+- (void)handleWave1BExtensionsChanged {
+	if (!self.wave1BStarted || self.wave1BDone || self.profiles.count == 0)
+		return;
+	ri_handle primaryProfile = self.profiles.firstObject.unsignedLongLongValue;
+	ri_handle secondaryProfile =
+		self.profiles.count > 1 ? self.profiles[1].unsignedLongLongValue : 0;
+	NSMutableDictionary *extDict = self.v2Validation[@"wave1b_extensions"];
+	ri_handle queryTab = self.extTab != 0 ? self.extTab : self.testTab;
+	NSDictionary *entry = [self extensionEntryWithID:self.smokeExtensionID
+												name:nil
+											 profile:primaryProfile
+												 tab:queryTab];
+	NSString *badge = entry[@"badge_text"] ?: @"";
+
+	if (self.wave1BStage == 2) {
+		if (!entry || ![badge isEqualToString:@"42"] ||
+			[entry[@"icon_png_size"] unsignedLongLongValue] == 0) {
+			return;
+		}
+		extDict[@"initial_snapshot"] = entry;
+		NSArray<NSDictionary<NSString *, id> *> *secList = nil;
+		if (secondaryProfile != 0) {
+			[self.browser listExtensionsForProfile:secondaryProfile tab:0 outList:&secList];
+		}
+		extDict[@"secondary_count"] = @(secList ? secList.count : 0);
+		extDict[@"pin_status"] = @([self.browser setExtension:self.smokeExtensionID
+													   pinned:YES
+												   forProfile:primaryProfile]);
+		extDict[@"move_pin_status"] = @([self.browser movePinnedExtension:self.smokeExtensionID
+																  toIndex:0
+															   forProfile:primaryProfile]);
+		NSDictionary *pinnedEntry = [self extensionEntryWithID:self.smokeExtensionID
+														  name:nil
+													   profile:primaryProfile
+														   tab:self.testTab];
+		extDict[@"pinned_after_pin"] = pinnedEntry[@"pinned"] ?: @NO;
+		extDict[@"pinned_index_after_pin"] = pinnedEntry[@"pinned_index"] ?: @(-1);
+
+		self.wave1BStage = 3;
+		self.extTab = [self.browser createTabInProfile:primaryProfile URL:self.testURL];
+		[self.browser attachTab:self.testTab toView:nil];
+		[self.browser attachTab:self.extTab toView:self.content];
+		[self.browser setTab:self.extTab visible:YES];
+		[self.browser focusTab:self.extTab];
+		if (self.registeredWindow != 0) {
+			[self.browser syncTabs:@[@(self.testTab), @(self.extTab)]
+						 activeTab:self.extTab
+						 forWindow:self.registeredWindow];
+			[self.browser setWindow:self.registeredWindow active:YES];
+		}
+	} else if (self.wave1BStage == 5) {
+		if ([badge hasPrefix:@"POP:"]) {
+			extDict[@"badge_after_popup"] = badge;
+			self.extPopupBadgeUpdated = YES;
+			[self maybeCloseExtensionPopup];
+		}
+	} else if (self.wave1BStage == 7) {
+		if ([badge isEqualToString:@"MENU:riarc-action-item"]) {
+			extDict[@"badge_after_action_menu"] = badge;
+			[self startWave1BPageContextMenuProbe];
+		}
+	} else if (self.wave1BStage == 9) {
+		if ([badge isEqualToString:@"MENU:riarc-page-item"]) {
+			extDict[@"badge_after_page_menu"] = badge;
+			[self startWave1BCommandsProbe];
+		}
+	} else if (self.wave1BStage == 10) {
+		if ([badge isEqualToString:@"CMD"]) {
+			extDict[@"badge_after_command"] = badge;
+			[self startWave1BOmniboxProbe];
+		}
+	} else if (self.wave1BStage == 11) {
+		if ([badge isEqualToString:@"OMNI:testarg"]) {
+			extDict[@"badge_after_omnibox"] = badge;
+			[self finishWave1BWriteEnableDisableAndCheck];
+		}
+	} else if (self.wave1BStage == 22) {
+		if (!entry) {
+			extDict[@"uninstalled_after_accept"] = @YES;
+			NSArray<NSString *> *unexpected = [self unexpectedWindowClasses];
+			extDict[@"unexpected_nswindow_count"] = @(unexpected.count);
+			extDict[@"unexpected_nswindow_classes"] = unexpected;
+			[self finishWave1BExtensionProbes];
+		}
+	}
+}
+- (void)startWave1BPopupProbe {
+	NSMutableDictionary *extDict = self.v2Validation[@"wave1b_extensions"];
+	self.wave1BStage = 5;
+	self.extPopupResizedTarget = NO;
+	self.extPopupBadgeUpdated = NO;
+	self.extensionPopupContainer = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 440, 300)];
+	[self.window.contentView addSubview:self.extensionPopupContainer];
+	ri_handle popupHandle = 0;
+	extDict[@"invoke_action_status"] = @([self.browser invokeExtensionAction:self.smokeExtensionID
+																	  forTab:self.extTab
+																	outPopup:&popupHandle]);
+	self.extensionPopupHandle = popupHandle;
+	extDict[@"popup_handle_nonzero"] = @(popupHandle != 0);
+}
+- (void)maybeCloseExtensionPopup {
+	if (self.wave1BStage == 5 && self.extPopupResizedTarget && self.extPopupBadgeUpdated &&
+		self.extensionPopupHandle != 0) {
+		self.wave1BStage = 6;
+		NSMutableDictionary *extDict = self.v2Validation[@"wave1b_extensions"];
+		extDict[@"popup_detach_status"] =
+			@([self.browser detachExtensionPopup:self.extensionPopupHandle]);
+		extDict[@"popup_close_status"] =
+			@([self.browser closeExtensionPopup:self.extensionPopupHandle]);
+	}
+}
+- (void)startWave1BActionContextMenuProbe {
+	self.wave1BStage = 7;
+	NSMutableDictionary *extDict = self.v2Validation[@"wave1b_extensions"];
+	NSDictionary<NSString *, id> *menu = nil;
+	extDict[@"action_menu_query_status"] =
+		@([self.browser queryExtensionActionMenu:self.smokeExtensionID
+										  forTab:self.extTab
+										 outMenu:&menu]);
+	NSArray<NSDictionary *> *items = menu[@"items"] ?: @[];
+	extDict[@"action_menu_item_count"] = @(items.count);
+	int32_t customCmdID = FindMenuCommandID(items, @"RiArc Action Item");
+	extDict[@"action_menu_found_custom_item"] = @(customCmdID != 0);
+	uint64_t reqID = [menu[@"request_id"] unsignedLongLongValue];
+	if (customCmdID != 0) {
+		extDict[@"action_menu_execute_status"] =
+			@([self.browser executeExtensionActionMenu:reqID commandID:customCmdID]);
+	} else if (reqID != 0) {
+		[self.browser dismissExtensionActionMenu:reqID];
+	}
+	NSDictionary<NSString *, id> *menu2 = nil;
+	if ([self.browser queryExtensionActionMenu:self.smokeExtensionID
+										forTab:self.extTab
+									   outMenu:&menu2] == RI_OK &&
+		menu2) {
+		extDict[@"action_menu_dismiss_status"] = @(
+			[self.browser dismissExtensionActionMenu:[menu2[@"request_id"] unsignedLongLongValue]]);
+	}
+	[self handleWave1BExtensionsChanged];
+}
+- (void)startWave1BPageContextMenuProbe {
+	self.wave1BStage = 8;
+	NSPoint winPoint =
+		NSMakePoint(self.content.frame.origin.x + 100.0, self.content.frame.origin.y + 100.0);
+	NSView *target = [self.content hitTest:winPoint];
+	if (!target)
+		target = self.content.subviews.firstObject;
+	NSTimeInterval ts = NSProcessInfo.processInfo.systemUptime;
+	NSEvent *down = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown
+									   location:winPoint
+								  modifierFlags:0
+									  timestamp:ts
+								   windowNumber:self.window.windowNumber
+										context:nil
+									eventNumber:1
+									 clickCount:1
+									   pressure:1.0];
+	NSEvent *up = [NSEvent mouseEventWithType:NSEventTypeRightMouseUp
+									 location:winPoint
+								modifierFlags:0
+									timestamp:ts + 0.01
+								 windowNumber:self.window.windowNumber
+									  context:nil
+								  eventNumber:2
+								   clickCount:1
+									 pressure:0.0];
+	[target rightMouseDown:down];
+	[target rightMouseUp:up];
+}
+- (void)startWave1BCommandsProbe {
+	uint64_t caps = [self.browser.information[@"capabilities"] unsignedLongLongValue];
+	if ((caps & RI_CAP_EXTENSION_COMMANDS) == 0) {
+		[self startWave1BOmniboxProbe];
+		return;
+	}
+	self.wave1BStage = 10;
+	ri_handle primaryProfile = self.profiles.firstObject.unsignedLongLongValue;
+	NSMutableDictionary *extDict = self.v2Validation[@"wave1b_extensions"];
+	NSArray<NSDictionary<NSString *, id> *> *cmds = nil;
+	extDict[@"commands_list_status"] =
+		@([self.browser listExtensionCommandsForProfile:primaryProfile outList:&cmds]);
+	for (NSDictionary *c in cmds) {
+		if ([c[@"extension_id"] isEqualToString:self.smokeExtensionID] &&
+			[c[@"command_name"] isEqualToString:@"smoke-cmd"]) {
+			extDict[@"smoke_command"] = c;
+			break;
+		}
+	}
+	extDict[@"command_dispatch_status"] =
+		@([self.browser dispatchExtensionCommand:@"smoke-cmd"
+									 extensionID:self.smokeExtensionID
+									  forProfile:primaryProfile
+										  window:self.registeredWindow]);
+	[self handleWave1BExtensionsChanged];
+}
+- (void)startWave1BOmniboxProbe {
+	uint64_t caps = [self.browser.information[@"capabilities"] unsignedLongLongValue];
+	if ((caps & RI_CAP_EXTENSION_OMNIBOX) == 0) {
+		[self finishWave1BWriteEnableDisableAndCheck];
+		return;
+	}
+	self.wave1BStage = 11;
+	ri_handle primaryProfile = self.profiles.firstObject.unsignedLongLongValue;
+	NSMutableDictionary *extDict = self.v2Validation[@"wave1b_extensions"];
+	ri_handle session = 0;
+	__weak RiarcSample *weak = self;
+	ri_status openStatus = [self.browser
+		openOmnibarInProfile:primaryProfile
+					 handler:^(NSDictionary<NSString *, id> *snapshot) {
+						 RiarcSample *sample = weak;
+						 if (!sample || sample.wave1BStage != 11)
+							 return;
+						 if (![snapshot[@"done"] boolValue])
+							 return;
+						 uint64_t reqID = [snapshot[@"request_id"] unsignedLongLongValue];
+						 if (reqID != 101)
+							 return;
+						 NSMutableDictionary *dict = sample.v2Validation[@"wave1b_extensions"];
+						 if (dict[@"omnibox_accept_status"])
+							 return;
+						 NSArray<NSDictionary *> *cands = snapshot[@"candidates"] ?: @[];
+						 uint64_t chosenID = 0;
+						 for (NSDictionary *c in cands) {
+							 NSString *desc = c[@"description"] ?: @"";
+							 NSString *fill = c[@"fill_into_edit"] ?: @"";
+							 if ([desc containsString:@"RiArc MV3 Smoke Extension"] ||
+								 ([fill hasPrefix:@"rimv3 "] &&
+								  ![c[@"url"] containsString:@"google.com"])) {
+								 chosenID = [c[@"candidate_id"] unsignedLongLongValue];
+								 break;
+							 }
+						 }
+						 dict[@"omnibox_found_candidate"] = @(chosenID != 0);
+						 if (chosenID != 0) {
+							 ri_handle outTab = 0;
+							 dict[@"omnibox_accept_status"] = @([sample.browser
+								 acceptOmnibar:sample.extOmnibarSession
+									generation:[snapshot[@"generation"] unsignedLongLongValue]
+									 candidate:chosenID
+									 targetTab:sample.extTab
+										outTab:&outTab]);
+						 }
+						 ri_handle s = sample.extOmnibarSession;
+						 sample.extOmnibarSession = 0;
+						 dict[@"omnibox_close_status"] = @([sample.browser closeOmnibar:s]);
+					 }
+				  outSession:&session];
+	extDict[@"omnibox_open_status"] = @(openStatus);
+	if (openStatus == RI_OK) {
+		self.extOmnibarSession = session;
+		extDict[@"omnibox_query_status"] = @([self.browser queryOmnibar:session
+																request:101
+																   text:@"rimv3 testarg"
+															  activeTab:self.extTab]);
+	}
+}
+- (void)finishWave1BWriteEnableDisableAndCheck {
+	self.wave1BStage = 12;
+	ri_handle primaryProfile = self.profiles.firstObject.unsignedLongLongValue;
+	NSMutableDictionary *extDict = self.v2Validation[@"wave1b_extensions"];
+	extDict[@"disable_status"] = @([self.browser setExtension:self.smokeExtensionID
+													  enabled:NO
+												   forProfile:primaryProfile]);
+	NSDictionary *disabledEntry = [self extensionEntryWithID:self.smokeExtensionID
+														name:nil
+													 profile:primaryProfile
+														 tab:self.extTab];
+	extDict[@"enabled_after_disable"] = disabledEntry[@"enabled"] ?: @YES;
+	extDict[@"enable_status"] = @([self.browser setExtension:self.smokeExtensionID
+													 enabled:YES
+												  forProfile:primaryProfile]);
+	NSDictionary *enabledEntry = [self extensionEntryWithID:self.smokeExtensionID
+													   name:nil
+													profile:primaryProfile
+														tab:self.extTab];
+	extDict[@"enabled_after_enable"] = enabledEntry[@"enabled"] ?: @NO;
+	extDict[@"pinned_after_enable"] = enabledEntry[@"pinned"] ?: @NO;
+	NSArray<NSString *> *unexpected = [self unexpectedWindowClasses];
+	extDict[@"unexpected_nswindow_count"] = @(unexpected.count);
+	extDict[@"unexpected_nswindow_classes"] = unexpected;
+	[self finishWave1BExtensionProbes];
+}
+- (void)finishWave1BExtensionProbes {
+	if (self.extensionPopupHandle != 0) {
+		ri_handle popup = self.extensionPopupHandle;
+		self.extensionPopupHandle = 0;
+		[self.browser detachExtensionPopup:popup];
+		[self.browser closeExtensionPopup:popup];
+	}
+	[self.extensionPopupContainer removeFromSuperview];
+	self.extensionPopupContainer = nil;
+	if (self.extOmnibarSession != 0) {
+		ri_handle s = self.extOmnibarSession;
+		self.extOmnibarSession = 0;
+		[self.browser closeOmnibar:s];
+	}
+	if (self.extTab != 0) {
+		ri_handle tab = self.extTab;
+		self.extTab = 0;
+		[self closeTab:tab];
+		[self.browser attachTab:self.testTab toView:self.content];
+	}
+	[self unregisterRegisteredWindowIfNeeded];
+	self.wave1BDone = YES;
+	self.extendedV2Done = YES;
+	[self writeReportIfReady];
 }
 - (void)writeReport {
 	if (!self.reportPath)
@@ -1480,6 +2022,23 @@ static NSDictionary *ResultObject(NSString *json) {
 }
 - (void)cleanup {
 	[self.browser setDockMenuProvider:nil];
+	if (self.extensionPopupHandle != 0) {
+		ri_handle popup = self.extensionPopupHandle;
+		self.extensionPopupHandle = 0;
+		[self.browser detachExtensionPopup:popup];
+		[self.browser closeExtensionPopup:popup];
+	}
+	[self.extensionPopupContainer removeFromSuperview];
+	self.extensionPopupContainer = nil;
+	if (self.extOmnibarSession != 0) {
+		[self.browser closeOmnibar:self.extOmnibarSession];
+		self.extOmnibarSession = 0;
+	}
+	if (self.extTab != 0) {
+		ri_handle tab = self.extTab;
+		self.extTab = 0;
+		[self closeTab:tab];
+	}
 	if (self.webuiTab != 0) {
 		ri_handle tab = self.webuiTab;
 		self.webuiTab = 0;

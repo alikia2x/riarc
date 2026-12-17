@@ -589,6 +589,144 @@ class ContractValidatorTests(unittest.TestCase):
         with self.assertRaisesRegex(ContractFailure, "RI_CAP_EDITABLE_STATE"):
             self.verify(bad_edit)
 
+    def test_wave1b_extensions_validate_write_and_verify_phases(self):
+        icon_b64 = base64.b64encode(FAVICON_PNG).decode()
+        write_val = report("write")
+        write_val["sdk"]["capabilities"] = (1 << 33) | (1 << 34) | (1 << 35)
+        write_val["sdk"]["v2_extended_api"] = {"extensions_api": True}
+        write_val["v2_extended_validation"] = {
+            "wave1b_extensions": {
+                "invalid_profile": 2,
+                "invalid_tab": 2,
+                "invalid_popup": 2,
+                "invalid_prompt_id": 7,
+                "invalid_prompt_decision": 1,
+                "invalid_menu_dismiss": 7,
+                "install_status": 0,
+                "install_completed": True,
+                "extension_id": "a" * 32,
+                "initial_snapshot": {
+                    "name": "RiArc MV3 Smoke Extension",
+                    "short_name": "RiArcMV3",
+                    "version": "1.2.3",
+                    "description": "Headless MV3 smoke extension",
+                    "homepage_url": "https://example.com/riarc-mv3",
+                    "enabled": True,
+                    "unpacked": True,
+                    "has_popup": True,
+                    "has_options_page": True,
+                    "action_enabled": True,
+                    "badge_text": "42",
+                    "icon_png_size": len(FAVICON_PNG),
+                    "icon_png_base64": icon_b64,
+                },
+                "secondary_count": 0,
+                "pin_status": 0,
+                "move_pin_status": 0,
+                "pinned_after_pin": True,
+                "pinned_index_after_pin": 0,
+                "content_script_value": "injected",
+                "invoke_action_status": 0,
+                "popup_handle_nonzero": True,
+                "popup_opened": True,
+                "popup_attach_status": 0,
+                "popup_attached_nsview": True,
+                "popup_focus_status": 0,
+                "popup_resized": True,
+                "popup_width": 420,
+                "popup_height": 260,
+                "badge_after_popup": "POP:1",
+                "popup_detach_status": 0,
+                "popup_close_status": 0,
+                "popup_closed": True,
+                "action_menu_query_status": 0,
+                "action_menu_item_count": 5,
+                "action_menu_found_custom_item": True,
+                "action_menu_execute_status": 0,
+                "action_menu_dismiss_status": 0,
+                "badge_after_action_menu": "MENU:riarc-action-item",
+                "page_menu_received": True,
+                "page_menu_found_custom_item": True,
+                "page_menu_execute_status": 0,
+                "badge_after_page_menu": "MENU:riarc-page-item",
+                "commands_list_status": 0,
+                "smoke_command": {
+                    "command_name": "smoke-cmd",
+                    "description": "Run smoke command",
+                    "shortcut": "⌘⇧U",
+                },
+                "command_dispatch_status": 0,
+                "badge_after_command": "CMD",
+                "omnibox_open_status": 0,
+                "omnibox_query_status": 0,
+                "omnibox_found_candidate": True,
+                "omnibox_accept_status": 0,
+                "omnibox_close_status": 0,
+                "badge_after_omnibox": "OMNI:testarg",
+                "disable_status": 0,
+                "enabled_after_disable": False,
+                "enable_status": 0,
+                "enabled_after_enable": True,
+                "pinned_after_enable": True,
+                "unexpected_nswindow_count": 0,
+                "unexpected_nswindow_classes": [],
+            }
+        }
+        summary = self.verify(write_val)
+        self.assertTrue(summary["extensions_verified"])
+        self.assertTrue(summary["extension_commands_verified"])
+        self.assertTrue(summary["extension_omnibox_verified"])
+
+        bad_popup = copy.deepcopy(write_val)
+        bad_popup["v2_extended_validation"]["wave1b_extensions"]["badge_after_popup"] = "POP:0"
+        with self.assertRaisesRegex(ContractFailure, "write-phase"):
+            self.verify(bad_popup)
+
+        bad_omni = copy.deepcopy(write_val)
+        bad_omni["v2_extended_validation"]["wave1b_extensions"]["badge_after_omnibox"] = "WRONG"
+        with self.assertRaisesRegex(ContractFailure, "RI_CAP_EXTENSION_OMNIBOX"):
+            self.verify(bad_omni)
+
+        verify_val = report("verify")
+        verify_val["sdk"]["capabilities"] = (1 << 33) | (1 << 34) | (1 << 35)
+        verify_val["sdk"]["v2_extended_api"] = {"extensions_api": True}
+        verify_val["v2_extended_validation"] = {
+            "wave1b_extensions": {
+                "invalid_profile": 2,
+                "invalid_tab": 2,
+                "invalid_popup": 2,
+                "invalid_prompt_id": 7,
+                "invalid_prompt_decision": 1,
+                "invalid_menu_dismiss": 7,
+                "installed_after_restart": True,
+                "enabled_after_restart": True,
+                "pinned_after_restart": True,
+                "pinned_index_after_restart": 0,
+                "uninstall_prompt_1_status": 0,
+                "uninstall_prompt": {
+                    "kind": 2,
+                    "extension_name": "RiArc MV3 Smoke Extension",
+                    "title": "Remove \"RiArc MV3 Smoke Extension\"?",
+                    "icon_png_size": len(FAVICON_PNG),
+                },
+                "prompt_unexpected_nswindow_count": 0,
+                "uninstall_cancel_status": 0,
+                "still_installed_after_cancel": True,
+                "uninstall_prompt_2_status": 0,
+                "uninstall_accept_status": 0,
+                "uninstalled_after_accept": True,
+                "unexpected_nswindow_count": 0,
+                "unexpected_nswindow_classes": [],
+            }
+        }
+        verify_summary = self.verify(verify_val)
+        self.assertTrue(verify_summary["extensions_verified"])
+
+        bad_pin = copy.deepcopy(verify_val)
+        bad_pin["v2_extended_validation"]["wave1b_extensions"]["pinned_after_restart"] = False
+        with self.assertRaisesRegex(ContractFailure, "verify-phase"):
+            self.verify(bad_pin)
+
 
 if __name__ == "__main__":
     unittest.main()

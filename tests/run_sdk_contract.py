@@ -25,10 +25,10 @@ from typing import Any
 from urllib.parse import urlparse
 
 try:  # Support both direct script execution and importing as tests.run_sdk_contract.
-    from .contract_fixture import ContractFixture
+    from .contract_fixture import ContractFixture, FAVICON_PNG
     from .source_boundary import chromium_include_violations, source_digest
 except ImportError:
-    from contract_fixture import ContractFixture
+    from contract_fixture import ContractFixture, FAVICON_PNG
     from source_boundary import chromium_include_violations, source_digest
 
 
@@ -316,6 +316,9 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
     window_host_verified = False
     navigation_lifecycle_verified = False
     editable_state_verified = False
+    extensions_verified = False
+    extension_commands_verified = False
+    extension_omnibox_verified = False
     v2_api = sdk.get("v2_extended_api")
     v2_val = report.get("v2_extended_validation")
     if capabilities & (1 << 20):
@@ -715,6 +718,130 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
                 or edit.get("after_editable") is not True):
             raise ContractFailure(f"RI_CAP_EDITABLE_STATE probe failed: {edit}")
         editable_state_verified = True
+    if capabilities & (1 << 33):
+        if not isinstance(v2_api, dict) or v2_api.get("extensions_api") is not True:
+            raise ContractFailure("RI_CAP_EXTENSIONS was advertised without exposing all extension APIs")
+        ext = v2_val.get("wave1b_extensions") if isinstance(v2_val, dict) else None
+        if (not isinstance(ext, dict)
+                or ext.get("invalid_profile") != 2
+                or ext.get("invalid_tab") != 2
+                or ext.get("invalid_popup") != 2
+                or ext.get("invalid_prompt_id") != 7
+                or ext.get("invalid_prompt_decision") != 1
+                or ext.get("invalid_menu_dismiss") != 7):
+            raise ContractFailure(f"RI_CAP_EXTENSIONS input/handle validation probe failed: {ext}")
+        if storage_phase == "write":
+            snap = ext.get("initial_snapshot")
+            if (ext.get("install_status") != 0
+                    or ext.get("install_completed") is not True
+                    or not ext.get("extension_id")
+                    or not isinstance(snap, dict)
+                    or snap.get("name") != "RiArc MV3 Smoke Extension"
+                    or snap.get("short_name") != "RiArcMV3"
+                    or snap.get("version") != "1.2.3"
+                    or snap.get("description") != "Headless MV3 smoke extension"
+                    or snap.get("homepage_url") != "https://example.com/riarc-mv3"
+                    or snap.get("enabled") is not True
+                    or snap.get("unpacked") is not True
+                    or snap.get("has_popup") is not True
+                    or snap.get("has_options_page") is not True
+                    or snap.get("action_enabled") is not True
+                    or snap.get("badge_text") != "42"
+                    or ext.get("secondary_count") != 0
+                    or ext.get("pin_status") != 0
+                    or ext.get("move_pin_status") != 0
+                    or ext.get("pinned_after_pin") is not True
+                    or ext.get("pinned_index_after_pin") != 0
+                    or ext.get("content_script_value") != "injected"
+                    or ext.get("invoke_action_status") != 0
+                    or ext.get("popup_handle_nonzero") is not True
+                    or ext.get("popup_opened") is not True
+                    or ext.get("popup_attach_status") != 0
+                    or ext.get("popup_attached_nsview") is not True
+                    or ext.get("popup_focus_status") != 0
+                    or ext.get("popup_resized") is not True
+                    or not (25 <= int(ext.get("popup_width") or 0) <= 800)
+                    or not (25 <= int(ext.get("popup_height") or 0) <= 600)
+                    or ext.get("badge_after_popup") != "POP:1"
+                    or ext.get("popup_detach_status") != 0
+                    or ext.get("popup_close_status") != 0
+                    or ext.get("popup_closed") is not True
+                    or ext.get("action_menu_query_status") != 0
+                    or int(ext.get("action_menu_item_count") or 0) <= 0
+                    or ext.get("action_menu_found_custom_item") is not True
+                    or ext.get("action_menu_execute_status") != 0
+                    or ext.get("action_menu_dismiss_status") != 0
+                    or ext.get("badge_after_action_menu") != "MENU:riarc-action-item"
+                    or ext.get("page_menu_received") is not True
+                    or ext.get("page_menu_found_custom_item") is not True
+                    or ext.get("page_menu_execute_status") != 0
+                    or ext.get("badge_after_page_menu") != "MENU:riarc-page-item"
+                    or ext.get("disable_status") != 0
+                    or ext.get("enabled_after_disable") is not False
+                    or ext.get("enable_status") != 0
+                    or ext.get("enabled_after_enable") is not True
+                    or ext.get("pinned_after_enable") is not True
+                    or ext.get("unexpected_nswindow_count") != 0
+                    or ext.get("unexpected_nswindow_classes") != []):
+                raise ContractFailure(f"Wave 1B MV3 extension write-phase probe failed: {ext}")
+            icon_size = snap.get("icon_png_size")
+            if not isinstance(icon_size, int) or icon_size <= 0:
+                raise ContractFailure(f"Wave 1B extension snapshot omitted PNG icon: {snap}")
+            try:
+                icon_png = base64.b64decode(snap.get("icon_png_base64"), validate=True)
+            except (TypeError, ValueError, binascii.Error) as exc:
+                raise ContractFailure("Wave 1B extension snapshot icon is invalid base64 PNG") from exc
+            if (len(icon_png) != icon_size or len(icon_png) < 33
+                    or not icon_png.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+                    or int.from_bytes(icon_png[16:20], "big") == 0
+                    or int.from_bytes(icon_png[20:24], "big") == 0):
+                raise ContractFailure("Wave 1B extension snapshot icon is not a valid PNG")
+            if capabilities & (1 << 34):
+                cmd = ext.get("smoke_command")
+                if (ext.get("commands_list_status") != 0
+                        or not isinstance(cmd, dict)
+                        or cmd.get("command_name") != "smoke-cmd"
+                        or cmd.get("description") != "Run smoke command"
+                        or not cmd.get("shortcut")
+                        or ext.get("command_dispatch_status") != 0
+                        or ext.get("badge_after_command") != "CMD"):
+                    raise ContractFailure(f"RI_CAP_EXTENSION_COMMANDS probe failed: {ext}")
+                extension_commands_verified = True
+            if capabilities & (1 << 35):
+                if (ext.get("omnibox_open_status") != 0
+                        or ext.get("omnibox_query_status") != 0
+                        or ext.get("omnibox_found_candidate") is not True
+                        or ext.get("omnibox_accept_status") != 0
+                        or ext.get("omnibox_close_status") != 0
+                        or ext.get("badge_after_omnibox") != "OMNI:testarg"):
+                    raise ContractFailure(f"RI_CAP_EXTENSION_OMNIBOX probe failed: {ext}")
+                extension_omnibox_verified = True
+        else:
+            prompt = ext.get("uninstall_prompt")
+            if (ext.get("installed_after_restart") is not True
+                    or ext.get("enabled_after_restart") is not True
+                    or ext.get("pinned_after_restart") is not True
+                    or ext.get("pinned_index_after_restart") != 0
+                    or ext.get("uninstall_prompt_1_status") != 0
+                    or not isinstance(prompt, dict)
+                    or prompt.get("kind") != 2
+                    or prompt.get("extension_name") != "RiArc MV3 Smoke Extension"
+                    or not prompt.get("title")
+                    or int(prompt.get("icon_png_size") or 0) <= 0
+                    or ext.get("prompt_unexpected_nswindow_count") != 0
+                    or ext.get("uninstall_cancel_status") != 0
+                    or ext.get("still_installed_after_cancel") is not True
+                    or ext.get("uninstall_prompt_2_status") != 0
+                    or ext.get("uninstall_accept_status") != 0
+                    or ext.get("uninstalled_after_accept") is not True
+                    or ext.get("unexpected_nswindow_count") != 0
+                    or ext.get("unexpected_nswindow_classes") != []):
+                raise ContractFailure(f"Wave 1B MV3 extension verify-phase probe failed: {ext}")
+            if capabilities & (1 << 34):
+                extension_commands_verified = True
+            if capabilities & (1 << 35):
+                extension_omnibox_verified = True
+        extensions_verified = True
     isolation_events = [e for e, kind in zip(events, kinds) if kind == "profile_isolation"]
     if len(isolation_events) != 1 or _field(isolation_events[0], "passed") is not True:
         raise ContractFailure("same-origin Profile storage isolation did not pass exactly once")
@@ -894,13 +1021,117 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
             "window_host_verified": window_host_verified,
             "navigation_lifecycle_verified": navigation_lifecycle_verified,
             "editable_state_verified": editable_state_verified,
+            "extensions_verified": extensions_verified,
+            "extension_commands_verified": extension_commands_verified,
+            "extension_omnibox_verified": extension_omnibox_verified,
             "navigation_state_verified": True}
+
+
+def write_mv3_smoke_extension(dest_dir: Path) -> Path:
+    """Create a deterministic unpacked MV3 test extension for headless smoke runs."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    (dest_dir / "icon32.png").write_bytes(FAVICON_PNG)
+    manifest = {
+        "manifest_version": 3,
+        "name": "RiArc MV3 Smoke Extension",
+        "short_name": "RiArcMV3",
+        "version": "1.2.3",
+        "description": "Headless MV3 smoke extension",
+        "homepage_url": "https://example.com/riarc-mv3",
+        "icons": {"32": "icon32.png"},
+        "permissions": ["contextMenus", "tabs", "storage"],
+        "host_permissions": ["http://127.0.0.1/*"],
+        "background": {"service_worker": "sw.js"},
+        "content_scripts": [
+            {
+                "matches": ["http://127.0.0.1/*"],
+                "js": ["content.js"],
+                "run_at": "document_end",
+            }
+        ],
+        "action": {
+            "default_title": "RiArc Smoke Action",
+            "default_popup": "popup.html",
+            "default_icon": {"32": "icon32.png"},
+        },
+        "options_page": "options.html",
+        "omnibox": {"keyword": "rimv3"},
+        "commands": {
+            "smoke-cmd": {
+                "suggested_key": {
+                    "default": "Ctrl+Shift+U",
+                    "mac": "Command+Shift+U",
+                },
+                "description": "Run smoke command",
+            }
+        },
+    }
+    (dest_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    (dest_dir / "content.js").write_text(
+        'document.documentElement.dataset.riarcMv3Content = "injected";\n',
+        encoding="utf-8",
+    )
+    (dest_dir / "options.html").write_text(
+        "<!doctype html><html><head><meta charset=utf-8><title>RiArc MV3 Options</title></head>"
+        "<body><h1>Options</h1></body></html>\n",
+        encoding="utf-8",
+    )
+    (dest_dir / "popup.html").write_text(
+        "<!doctype html><html><head><meta charset=utf-8><title>RiArc MV3 Popup</title>"
+        "<style>html,body{margin:0;padding:0;}body{width:320px;height:200px;}</style></head>"
+        "<body><div id='status'>ok</div><script src='popup.js'></script></body></html>\n",
+        encoding="utf-8",
+    )
+    (dest_dir / "popup.js").write_text(
+        "chrome.tabs.query({active: true, currentWindow: true}, (tabs) => {\n"
+        "  document.body.style.width = '420px';\n"
+        "  document.body.style.height = '260px';\n"
+        "  chrome.action.setBadgeText({text: 'POP:' + tabs.length});\n"
+        "});\n",
+        encoding="utf-8",
+    )
+    (dest_dir / "sw.js").write_text(
+        "function initExtension() {\n"
+        "  chrome.contextMenus.removeAll(() => {\n"
+        "    chrome.contextMenus.create({\n"
+        "      id: 'riarc-page-item',\n"
+        "      title: 'RiArc Page Item',\n"
+        "      contexts: ['page']\n"
+        "    }, () => {\n"
+        "      chrome.contextMenus.create({\n"
+        "        id: 'riarc-action-item',\n"
+        "        title: 'RiArc Action Item',\n"
+        "        contexts: ['action']\n"
+        "      }, () => {\n"
+        "        chrome.action.setBadgeBackgroundColor({color: '#123456'});\n"
+        "        chrome.action.setBadgeTextColor({color: '#FFFFFF'});\n"
+        "        chrome.action.setBadgeText({text: '42'});\n"
+        "      });\n"
+        "    });\n"
+        "  });\n"
+        "}\n"
+        "chrome.runtime.onInstalled.addListener(initExtension);\n"
+        "chrome.contextMenus.onClicked.addListener((info) => {\n"
+        "  chrome.action.setBadgeText({text: 'MENU:' + info.menuItemId});\n"
+        "});\n"
+        "chrome.commands.onCommand.addListener((command) => {\n"
+        "  if (command === 'smoke-cmd') {\n"
+        "    chrome.action.setBadgeText({text: 'CMD'});\n"
+        "  }\n"
+        "});\n"
+        "chrome.omnibox.onInputEntered.addListener((text) => {\n"
+        "  chrome.action.setBadgeText({text: 'OMNI:' + text});\n"
+        "});\n",
+        encoding="utf-8",
+    )
+    return dest_dir
 
 
 def run_launch(executable: Path, client: Path, label: str, fixture: ContractFixture,
             user_data_dir: Path, storage_phase: str,
             expected_version: str | None = None,
-            expected_revision: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+            expected_revision: str | None = None,
+            mv3_extension_dir: Path | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     if not executable.exists():
         raise ContractFailure(f"sample executable does not exist: {executable}")
     if not os.access(executable, os.X_OK):
@@ -915,6 +1146,8 @@ def run_launch(executable: Path, client: Path, label: str, fixture: ContractFixt
                    f"--user-data-dir={user_data_dir}", "--no-startup-window",
                    "--no-first-run", "--disable-default-apps", "--use-mock-keychain",
                    "--enable-logging=stderr"]
+        if mv3_extension_dir is not None:
+            command.append(f"--riarc-test-mv3-extension={mv3_extension_dir}")
         try:
             log_file = log_path.open("w", encoding="utf-8")
             process = subprocess.Popen(command, stdout=log_file, stderr=subprocess.STDOUT,
@@ -1004,13 +1237,16 @@ def run_one(executable: Path, client: Path, label: str, fixture: ContractFixture
             expected_revision: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     with tempfile.TemporaryDirectory(prefix="riarc-profile-restart-") as directory:
         user_data_dir = Path(directory) / "profile"
+        mv3_extension_dir = write_mv3_smoke_extension(Path(directory) / "mv3-smoke-ext")
         first_report, first = run_launch(executable, client, label, fixture, user_data_dir,
-                              "write", expected_version, expected_revision)
+                              "write", expected_version, expected_revision,
+                              mv3_extension_dir=mv3_extension_dir)
         disposable_dir = user_data_dir / "Riarc-disposable"
         if first.get("devtools_hosting_verified") and disposable_dir.exists():
             raise ContractFailure(f"closed disposable profile directory was not deleted on disk: {disposable_dir}")
         report, second = run_launch(executable, client, label, fixture, user_data_dir,
-                                    "verify", expected_version, expected_revision)
+                                    "verify", expected_version, expected_revision,
+                                    mv3_extension_dir=mv3_extension_dir)
         if second.get("devtools_hosting_verified") and disposable_dir.exists():
             raise ContractFailure(f"closed disposable profile directory remained on disk after verify: {disposable_dir}")
         for key in ("engine_version", "chromium_revision", "api_version"):
