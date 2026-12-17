@@ -61,7 +61,7 @@ protocol SidebarActionDelegate: AnyObject {
 	func sidebarClearSiteCookies(origin: String)
 	func sidebarOpenSiteSettings(origin: String)
 	func sidebarOpenHistoryURL(_ url: String)
-	func sidebarDeleteHistoryEntry(_ id: UUID)
+	func sidebarDeleteHistoryURL(_ url: String)
 	func sidebarClearHistory()
 	func sidebarZoomIn()
 	func sidebarZoomOut()
@@ -166,7 +166,7 @@ extension SidebarActionDelegate {
 	func sidebarClearSiteCookies(origin: String) {}
 	func sidebarOpenSiteSettings(origin: String) {}
 	func sidebarOpenHistoryURL(_ url: String) {}
-	func sidebarDeleteHistoryEntry(_ id: UUID) {}
+	func sidebarDeleteHistoryURL(_ url: String) {}
 	func sidebarClearHistory() {}
 	func sidebarZoomIn() {}
 	func sidebarZoomOut() {}
@@ -373,7 +373,6 @@ struct SidebarSnapshot {
 	var workspaceItems: [SidebarItemRecord] = []
 	var recentArchives: [ArchiveRecord] = []
 	var downloads: [DownloadRecord] = []
-	var historyEntries: [HistoryEntryRecord] = []
 	var activeSiteOrigin: String? = nil
 	var activeSitePermissions: [SitePermissionRecord] = []
 	var dismissedStackDownloadIDs: Set<UUID> = []
@@ -1073,6 +1072,20 @@ final class SidebarViewModel: ObservableObject {
 		cachedTodayListEntries = SidebarListEntry.group(snapshot.todayNodes)
 	}
 
+	func updateDownloads(_ downloads: [DownloadRecord], dismissedStackDownloadIDs: Set<UUID>) {
+		objectWillChange.send()
+		snapshot.downloads = downloads
+		snapshot.dismissedStackDownloadIDs = dismissedStackDownloadIDs
+		if quickStackItems.isEmpty && isLibraryHoverStackPresented {
+			dismissLibraryHoverStack()
+		}
+	}
+
+	func updateArchives(_ archives: [ArchiveRecord]) {
+		objectWillChange.send()
+		snapshot.recentArchives = archives
+	}
+
 	func update(_ snapshot: SidebarSnapshot) {
 		let previousSnapshot = self.snapshot
 		let previousHistoryToken = self.snapshot.historyPresentationToken
@@ -1561,9 +1574,9 @@ final class SidebarViewModel: ObservableObject {
 		delegate?.sidebarOpenHistoryURL(url)
 	}
 
-	func deleteHistoryEntry(_ id: UUID) {
+	func deleteHistoryURL(_ url: String) {
 		finishDrag()
-		delegate?.sidebarDeleteHistoryEntry(id)
+		delegate?.sidebarDeleteHistoryURL(url)
 	}
 
 	func clearHistory() {
@@ -2375,15 +2388,6 @@ final class SidebarViewModel: ObservableObject {
 		return archives.filter { record in
 			record.title.localizedCaseInsensitiveContains(trimmed)
 				|| record.url.localizedCaseInsensitiveContains(trimmed)
-		}
-	}
-
-	static func filteredHistory(_ entries: [HistoryEntryRecord], matching query: String) -> [HistoryEntryRecord] {
-		let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard !trimmed.isEmpty else { return entries }
-		return entries.filter { entry in
-			entry.title.localizedCaseInsensitiveContains(trimmed)
-				|| entry.url.localizedCaseInsensitiveContains(trimmed)
 		}
 	}
 

@@ -643,28 +643,49 @@ struct DownloadRecord: Identifiable, Equatable, Sendable {
 	}
 }
 
-struct HistoryEntryRecord: Identifiable, Equatable, Sendable {
-	var id: UUID
-	var profileID: UUID
-	var url: String
-	var title: String
-	var visitCount: Int
-	var lastVisitedAt: Date
+struct WorkspacePatchSlice: Equatable, Sendable {
+	var spaces: [SpaceRecord]
+	var items: [SidebarItemRecord]
+	var splitGroups: [SplitGroupRecord]
+	var archives: [ArchiveRecord]
+	var activeSpaceID: UUID?
+	var hasActiveSpaceChange: Bool
+	var collapsedPinnedSpaceIDs: Set<UUID>?
 
 	init(
-		id: UUID = UUID(),
-		profileID: UUID,
-		url: String,
-		title: String,
-		visitCount: Int = 1,
-		lastVisitedAt: Date = Date()
+		spaces: [SpaceRecord] = [],
+		items: [SidebarItemRecord] = [],
+		splitGroups: [SplitGroupRecord] = [],
+		archives: [ArchiveRecord] = [],
+		activeSpaceID: UUID? = nil,
+		hasActiveSpaceChange: Bool = false,
+		collapsedPinnedSpaceIDs: Set<UUID>? = nil
 	) {
-		self.id = id
-		self.profileID = profileID
-		self.url = url
-		self.title = title
-		self.visitCount = visitCount
-		self.lastVisitedAt = lastVisitedAt
+		self.spaces = spaces
+		self.items = items
+		self.splitGroups = splitGroups
+		self.archives = archives
+		self.activeSpaceID = activeSpaceID
+		self.hasActiveSpaceChange = hasActiveSpaceChange
+		self.collapsedPinnedSpaceIDs = collapsedPinnedSpaceIDs
+	}
+
+	var isEmpty: Bool {
+		spaces.isEmpty
+			&& items.isEmpty
+			&& splitGroups.isEmpty
+			&& archives.isEmpty
+			&& !hasActiveSpaceChange
+			&& collapsedPinnedSpaceIDs == nil
+	}
+
+	var referencedProfileIDs: Set<UUID> {
+		var result: Set<UUID> = []
+		for space in spaces { result.insert(space.profileID) }
+		for item in items { result.insert(item.profileID) }
+		for group in splitGroups { result.insert(group.profileID) }
+		for archive in archives { result.insert(archive.profileID) }
+		return result
 	}
 }
 
@@ -699,9 +720,6 @@ struct WorkspaceSnapshot: Equatable, Sendable {
 	var spaces: [SpaceRecord]
 	var items: [SidebarItemRecord]
 	var splitGroups: [SplitGroupRecord]
-	var archives: [ArchiveRecord]
-	var downloads: [DownloadRecord]
-	var historyEntries: [HistoryEntryRecord]
 	var activeSpaceID: UUID?
 	var collapsedPinnedSpaceIDs: Set<UUID>
 	var autoArchiveSchedule: AutoArchiveSchedule
@@ -712,9 +730,6 @@ struct WorkspaceSnapshot: Equatable, Sendable {
 		spaces: [SpaceRecord] = [],
 		items: [SidebarItemRecord] = [],
 		splitGroups: [SplitGroupRecord] = [],
-		archives: [ArchiveRecord] = [],
-		downloads: [DownloadRecord] = [],
-		historyEntries: [HistoryEntryRecord] = [],
 		activeSpaceID: UUID? = nil,
 		collapsedPinnedSpaceIDs: Set<UUID> = [],
 		autoArchiveSchedule: AutoArchiveSchedule = .twelveHours,
@@ -724,9 +739,6 @@ struct WorkspaceSnapshot: Equatable, Sendable {
 		self.spaces = spaces
 		self.items = items
 		self.splitGroups = splitGroups
-		self.archives = archives
-		self.downloads = downloads
-		self.historyEntries = historyEntries
 		self.activeSpaceID = activeSpaceID
 		self.collapsedPinnedSpaceIDs = collapsedPinnedSpaceIDs
 		self.autoArchiveSchedule = autoArchiveSchedule

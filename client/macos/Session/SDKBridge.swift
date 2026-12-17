@@ -409,6 +409,35 @@ struct SDKNavigationStack: Equatable, Sendable {
 	}
 }
 
+struct SDKNavigationData: Equatable, Sendable {
+	let documentEpoch: UInt64
+	let isSameDocument: Bool
+	let isErrorPage: Bool
+	let netErrorCode: Int32
+
+	init(
+		documentEpoch: UInt64 = 0,
+		isSameDocument: Bool = false,
+		isErrorPage: Bool = false,
+		netErrorCode: Int32 = 0
+	) {
+		self.documentEpoch = documentEpoch
+		self.isSameDocument = isSameDocument
+		self.isErrorPage = isErrorPage
+		self.netErrorCode = netErrorCode
+	}
+
+	init?(cData: ri_navigation_data) {
+		guard Int(cData.struct_size) >= MemoryLayout<ri_navigation_data>.size else {
+			return nil
+		}
+		self.documentEpoch = cData.document_epoch
+		self.isSameDocument = cData.is_same_document != 0
+		self.isErrorPage = cData.is_error_page != 0
+		self.netErrorCode = cData.net_error_code
+	}
+}
+
 struct SDKThemeColor: Equatable, Sendable {
 	let hasColor: Bool
 	let r: UInt8
@@ -539,9 +568,13 @@ final class SDKBridge {
 		Self.apiStructHasField(api, keyPath)
 	}
 
-	func hasCapability(_ capability: UInt32) -> Bool {
+	func hasCapability(_ capability: UInt64) -> Bool {
 		guard let reportedCapabilities else { return true }
-		return (reportedCapabilities & UInt64(capability)) != 0
+		return (reportedCapabilities & capability) != 0
+	}
+
+	func hasCapability(_ capability: UInt32) -> Bool {
+		hasCapability(UInt64(capability))
 	}
 
 	var hasDevToolsPanelsAPI: Bool {
@@ -619,8 +652,43 @@ final class SDKBridge {
 		hasPageCaptureAPI && hasCapability(UInt32(RI_CAP_CAPTURE_RESIZE))
 	}
 
+	var hasDockMenuAPI: Bool {
+		hasAPIField(\.set_dock_menu_callback)
+			&& hasCapability(UInt64(RI_CAP_DOCK_MENU))
+			&& api.pointee.set_dock_menu_callback != nil
+	}
+
+	var hasWindowHostAPI: Bool {
+		hasAPIField(\.window_sync_tabs)
+			&& hasCapability(UInt64(RI_CAP_WINDOW_HOST))
+			&& api.pointee.window_register != nil
+			&& api.pointee.window_unregister != nil
+			&& api.pointee.window_set_active != nil
+			&& api.pointee.window_sync_tabs != nil
+	}
+
+	// Extended 64-bit capability constants matching `sdk/include/riarc.h`
+	// (Swift does not import C macros written with `UINT64_C(1) << N`).
+	static let capabilityNavigationLifecycle: UInt64 = 1 << 31
+	static let capabilityEditableState: UInt64 = 1 << 32
+
+	var hasNavigationLifecycleAPI: Bool {
+		guard let reportedCapabilities else { return false }
+		return (reportedCapabilities & Self.capabilityNavigationLifecycle) != 0
+	}
+
+	var hasEditableStateAPI: Bool {
+		hasAPIField(\.tab_is_focused_element_editable)
+			&& (reportedCapabilities.map { ($0 & Self.capabilityEditableState) != 0 } ?? false)
+			&& api.pointee.tab_is_focused_element_editable != nil
+	}
+
 	var hasPendingCaptures: Bool {
 		!pendingCaptures.isEmpty
+	}
+
+	func hasPendingCapture(forTab tab: ri_handle) -> Bool {
+		pendingCaptures.values.contains { $0.tab == tab }
 	}
 
 	static func eventHasField<T>(_ event: ri_event, _ keyPath: KeyPath<ri_event, T>) -> Bool {
@@ -646,6 +714,95 @@ final class SDKBridge {
 			return nil
 		}
 		return SDKThemeColor(cColor: rawColor.pointee)
+	}
+
+	static func navigationData(from event: ri_event) -> SDKNavigationData? {
+		guard eventHasField(event, \.navigation),
+		      let rawData = event.navigation else {
+			return nil
+		}
+		return SDKNavigationData(cData: rawData.pointee)
+	}
+
+	static func faviconPageURL(from event: ri_event) -> String? {
+		guard eventHasField(event, \.page_url),
+		      let cURL = event.page_url else {
+			return nil
+		}
+		let url = String(cString: cURL).trimmingCharacters(in: .whitespacesAndNewlines)
+		return url.isEmpty ? nil : url
+	}
+
+	@discardableResult
+	func setDockMenuCallback(
+		_ callback: ri_dock_menu_callback?,
+		context: UnsafeMutableRawPointer?
+	) -> ri_status {
+		guard hasDockMenuAPI, let fn = api.pointee.set_dock_menu_callback else {
+			return RI_UNSUPPORTED
+		}
+		return fn(callback, context)
+	}
+
+	func registerWindow(
+		profile: ri_handle,
+		nativeWindow: NSWindow
+	) -> (handle: ri_handle, status: ri_status) {
+		guard !isInvalidated else { return (0, RI_NOT_READY) }
+		guard hasWindowHostAPI, let fn = api.pointee.window_register else {
+			return (0, RI_UNSUPPORTED)
+		}
+		var outHandle: ri_handle = 0
+		let windowPtr = Unmanaged.passUnretained(nativeWindow).toOpaque()
+		let status = fn(profile, windowPtr, &outHandle)
+		return (status == RI_OK ? outHandle : 0, status)
+	}
+
+	@discardableResult
+	func unregisterWindow(_ windowHandle: ri_handle) -> ri_status {
+		guard windowHandle != 0 else { return RI_INVALID_HANDLE }
+		guard hasWindowHostAPI, let fn = api.pointee.window_unregister else {
+			return RI_UNSUPPORTED
+		}
+		return fn(windowHandle)
+	}
+
+	@discardableResult
+	func setWindowActive(_ windowHandle: ri_handle, active: Bool) -> ri_status {
+		guard !isInvalidated, windowHandle != 0 else { return RI_NOT_READY }
+		guard hasWindowHostAPI, let fn = api.pointee.window_set_active else {
+			return RI_UNSUPPORTED
+		}
+		return fn(windowHandle, active ? 1 : 0)
+	}
+
+	@discardableResult
+	func syncWindowTabs(
+		_ windowHandle: ri_handle,
+		tabs: [ri_handle],
+		activeTab: ri_handle
+	) -> ri_status {
+		guard !isInvalidated, windowHandle != 0 else { return RI_NOT_READY }
+		guard hasWindowHostAPI, let fn = api.pointee.window_sync_tabs else {
+			return RI_UNSUPPORTED
+		}
+		if tabs.isEmpty {
+			return fn(windowHandle, nil, 0, activeTab)
+		}
+		return tabs.withUnsafeBufferPointer { buffer in
+			fn(windowHandle, buffer.baseAddress, buffer.count, activeTab)
+		}
+	}
+
+	func isFocusedElementEditable(forTab tab: ri_handle) -> Bool? {
+		guard !isInvalidated, tab != 0 else { return nil }
+		guard hasEditableStateAPI, let fn = api.pointee.tab_is_focused_element_editable else {
+			return nil
+		}
+		var isEditable: Int32 = 0
+		let status = fn(tab, &isEditable)
+		guard status == RI_OK else { return nil }
+		return isEditable != 0
 	}
 
 	func queryDevToolsState(forTab tab: ri_handle) -> (state: SDKDevToolsState?, status: ri_status) {

@@ -47,77 +47,18 @@ struct PeekTabState: Equatable {
 	var pendingPermissions: [PendingPermissionPrompt] = []
 }
 
-struct LiveTabRuntimeState {
-	let itemID: UUID
-	let profileID: UUID
-	let handle: ri_handle
-	var canGoBack = false
-	var canGoForward = false
-	var isLoading = false
-	var loadProgress: Double = 0.0
-	var isAudible: Bool = false
-	var isMuted: Bool = false
-	var zoomFactor: Double = 1.0
-	var findState: TabFindState = TabFindState()
-	var pendingPermissions: [PendingPermissionPrompt] = []
-	var faviconRevision: UInt64 = 0
-	var observedPageTitle: ObservedPageTitle?
-	var pageThemeColor: NSColor? = nil
-
-	func observedTitle(matching url: String) -> String? {
-		guard let observedPageTitle, observedPageTitle.url == url, !observedPageTitle.title.isEmpty else {
-			return nil
-		}
-		return observedPageTitle.title
-	}
-}
-
-private struct BoundedFIFOIdentifierSet<ID: Hashable> {
-	let capacity: Int
-	private(set) var values: Set<ID> = []
-	private var order: [ID] = []
-	private var head = 0
-
-	mutating func insert(_ id: ID) {
-		if values.insert(id).inserted {
-			order.append(id)
-		}
-		pruneIfNeeded()
-	}
-
-	@discardableResult
-	mutating func remove(_ id: ID) -> Bool {
-		values.remove(id) != nil
-	}
-
-	mutating func removeAll() {
-		values.removeAll()
-		order.removeAll()
-		head = 0
-	}
-
-	private mutating func pruneIfNeeded() {
-		while values.count > capacity, head < order.count {
-			let oldest = order[head]
-			head += 1
-			values.remove(oldest)
-		}
-		let remainingCount = order.count - head
-		if head >= capacity || remainingCount > capacity * 2 {
-			order = order[head...].filter { values.contains($0) }
-			head = 0
-		}
-	}
-}
-
 enum WindowFullScreenTransitionState: Equatable {
 	case idle
 	case entering
 	case exiting
 }
 
+/// Structural workspace model and derived sidebar/stage queries.
+/// Composes `TabRuntimeRegistry`, `ProfileRuntimeRegistry`, and
+/// `WorkspaceStreamsState` so high-churn runtime updates never invalidate
+/// structural indexes.
 final class WorkspaceSessionState {
-	static let defaultWarmWebViewPoolCapacity = 8
+	static let defaultWarmWebViewPoolCapacity = TabRuntimeRegistry.defaultWarmWebViewPoolCapacity
 
 	private struct VisibleTabCacheKey: Hashable {
 		let spaceID: UUID
@@ -132,6 +73,10 @@ final class WorkspaceSessionState {
 		}
 	}
 
+	let tabRuntime = TabRuntimeRegistry()
+	let profileRuntime = ProfileRuntimeRegistry()
+	let streams = WorkspaceStreamsState()
+
 	private var isInPlaceSnapshotMutation = false
 	private(set) var structureGeneration: UInt64 = 1
 	private var indexesBuiltForGeneration: UInt64 = 0
@@ -142,127 +87,32 @@ final class WorkspaceSessionState {
 	private var splitMemberIndicesByGroupID: [UUID: [Int]] = [:]
 	private var visibleTabIDsCache: [VisibleTabCacheKey: [UUID]] = [:]
 
-	var profileHandles: [UUID: ri_handle] = [:]
-	var profileIDsByHandle: [ri_handle: UUID] = [:]
-	var openingProfileIDs: Set<UUID> = []
-	var readyProfileIDs: Set<UUID> = []
-
-	var omnibarHandles: [UUID: ri_handle] = [:]
-	var faviconStores: [UUID: FaviconStore] = [:]
-	var historyHandles: [UUID: ri_handle] = [:]
+	// Presentation / toolbar tokens
 	var isActiveTabDevToolsOpen: Bool = false
 	var isDeveloperModeEnabled: Bool = false
 	var isCapturingPage: Bool = false
 	var activeSecurityInfo: SDKSecurityInfo? = nil
-	var cachedSecurityInfoByTabHandle: [ri_handle: SDKSecurityInfo] = [:]
-	var legacyDevToolsOpenByTabHandle: [ri_handle: Bool] = [:]
-
-	var devtoolsStatesByTabHandle: [ri_handle: SDKDevToolsState] = [:]
-	var activeDevToolsPanelByTabHandle: [ri_handle: DeveloperModeDevToolsPanel] = [:]
-	var attachedDockedDevToolsHostByTabHandle: [ri_handle: ObjectIdentifier] = [:]
-	var pendingInspectDevToolsHandles: Set<ri_handle> = []
-	var fullscreenTabHandle: ri_handle? = nil
-	var savedSidebarPresentationBeforeFullScreen: SidebarPresentation? = nil
-	var wasWindowFullScreenBeforeHTML5: Bool = false
-	var windowFullScreenTransition: WindowFullScreenTransitionState = .idle
-	var pendingExitWindowFullScreenAfterEnter: Bool = false
-	var pendingEnterWindowFullScreenAfterExit: Bool = false
-
-	var tabHandles: [UUID: ri_handle] = [:]
-	var itemIDsByTabHandle: [ri_handle: UUID] = [:]
-	var liveTabStates: [UUID: LiveTabRuntimeState] = [:]
-	var faviconImagesByItemID: [UUID: NSImage] = [:]
-
-	var pendingNavigations: [ri_handle: String] = [:]
-	var pendingActivationItemIDs: [UUID: UUID] = [:]
-	var pendingOpenURLs: [UUID: [String]] = [:]
-	var pendingScrollRestore: [UUID: SavedScrollPosition] = [:]
-	var downloadRecordIDsBySDKID: [UInt64: UUID] = [:]
-	var downloadTabItemIDsByRecordID: [UUID: UUID] = [:]
-	var downloadProfileIDsByRecordID: [UUID: UUID] = [:]
-	var dismissedStackDownloadIDs: Set<UUID> = []
 	var copiedCleanURLToken: Int = 0
 	var historyPresentationToken: Int = 0
 	var downloadsPresentationToken: Int = 0
 	var libraryPresentationToken: Int = 0
-	private static let maxTrackedIDs = 256
-	private var intentionalClosingTracker = BoundedFIFOIdentifierSet<ri_handle>(capacity: maxTrackedIDs)
-	private var removedSDKDownloadTracker = BoundedFIFOIdentifierSet<UInt64>(capacity: maxTrackedIDs)
-	var activeAttachedHandle: ri_handle?
-	var attachedHandles: Set<ri_handle> = []
-	var attachedHostViewsByHandle: [ri_handle: ObjectIdentifier] = [:]
-	var warmWebViewPoolCapacity: Int = WorkspaceSessionState.defaultWarmWebViewPoolCapacity
-	private(set) var warmPooledHandles: [ri_handle] = []
-	var activePeek: PeekTabState?
 
-	var activePeekTabHandle: ri_handle? { activePeek?.handle }
-
-	func isWarmPooled(_ handle: ri_handle) -> Bool {
-		warmPooledHandles.contains(handle)
+	// Convenience read-through properties backed by cohesive registries
+	var activeAttachedHandle: ri_handle? {
+		get { tabRuntime.activeAttachedHandle }
+		set { tabRuntime.activeAttachedHandle = newValue }
 	}
-
-	func recordWarmPooledHandle(_ handle: ri_handle) {
-		guard handle != 0 else { return }
-		if warmPooledHandles.first == handle {
-			return
-		}
-		warmPooledHandles.removeAll { $0 == handle }
-		warmPooledHandles.insert(handle, at: 0)
+	var attachedHandles: Set<ri_handle> { tabRuntime.attachedHandles }
+	var warmWebViewPoolCapacity: Int {
+		get { tabRuntime.warmWebViewPoolCapacity }
+		set { tabRuntime.warmWebViewPoolCapacity = newValue }
 	}
-
-	@discardableResult
-	func removeWarmPooledHandle(_ handle: ri_handle) -> Bool {
-		guard let idx = warmPooledHandles.firstIndex(of: handle) else { return false }
-		warmPooledHandles.remove(at: idx)
-		return true
+	var warmPooledHandles: [ri_handle] { tabRuntime.warmPooledHandles }
+	var activePeek: PeekTabState? {
+		get { tabRuntime.activePeek }
+		set { tabRuntime.activePeek = newValue }
 	}
-
-	func takeOverflowWarmPooledHandles() -> [ri_handle] {
-		let limit = max(0, warmWebViewPoolCapacity)
-		guard warmPooledHandles.count > limit else { return [] }
-		let evicted = Array(warmPooledHandles[limit...])
-		warmPooledHandles.removeSubrange(limit...)
-		return evicted
-	}
-
-	func takeAllWarmPooledHandles() -> [ri_handle] {
-		let handles = warmPooledHandles
-		warmPooledHandles.removeAll()
-		return handles
-	}
-
-	func clearWarmPooledHandles() {
-		warmPooledHandles.removeAll()
-	}
-
-	var intentionalClosingHandles: Set<ri_handle> { intentionalClosingTracker.values }
-	var removedSDKDownloadIDs: Set<UInt64> { removedSDKDownloadTracker.values }
-
-	func markIntentionalClose(_ handle: ri_handle) {
-		intentionalClosingTracker.insert(handle)
-	}
-
-	@discardableResult
-	func consumeIntentionalClose(_ handle: ri_handle) -> Bool {
-		intentionalClosingTracker.remove(handle)
-	}
-
-	func clearIntentionalClosingHandles() {
-		intentionalClosingTracker.removeAll()
-	}
-
-	func markSDKDownloadRemoved(_ sdkDownloadID: UInt64) {
-		removedSDKDownloadTracker.insert(sdkDownloadID)
-	}
-
-	@discardableResult
-	func finishRemovedSDKDownload(_ sdkDownloadID: UInt64) -> Bool {
-		removedSDKDownloadTracker.remove(sdkDownloadID)
-	}
-
-	func clearRemovedSDKDownloads() {
-		removedSDKDownloadTracker.removeAll()
-	}
+	var activePeekTabHandle: ri_handle? { tabRuntime.activePeekTabHandle }
 
 	private func invalidateStructureCaches() {
 		structureGeneration &+= 1
@@ -341,26 +191,26 @@ final class WorkspaceSessionState {
 
 	var activeOmnibarHandle: ri_handle? {
 		guard let activeSpace else { return nil }
-		return omnibarHandles[activeSpace.profileID]
+		return profileRuntime.omnibarHandle(forProfileID: activeSpace.profileID)
 	}
 
 	var activeFaviconStore: FaviconStore? {
 		guard let activeSpace else { return nil }
-		return faviconStores[activeSpace.profileID]
+		return profileRuntime.faviconStore(forProfileID: activeSpace.profileID)
 	}
 
 	var activeHistoryHandle: ri_handle? {
 		guard let activeSpace else { return nil }
-		return historyHandles[activeSpace.profileID]
+		return profileRuntime.historyHandle(forProfileID: activeSpace.profileID)
 	}
 
 	var isActiveProfileReady: Bool {
 		guard let activeSpace else { return false }
-		return readyProfileIDs.contains(activeSpace.profileID)
+		return profileRuntime.isReady(activeSpace.profileID)
 	}
 
 	func isProfileReady(_ profileID: UUID) -> Bool {
-		readyProfileIDs.contains(profileID)
+		profileRuntime.isReady(profileID)
 	}
 
 	func profile(for id: UUID) -> ProfileRecord? {
@@ -376,12 +226,19 @@ final class WorkspaceSessionState {
 	}
 
 	func item(forHandle handle: ri_handle) -> SidebarItemRecord? {
-		guard let itemID = itemIDsByTabHandle[handle] else { return nil }
+		guard let itemID = tabRuntime.itemID(forHandle: handle) else { return nil }
 		return item(for: itemID)
 	}
 
 	func pageThemeColor(for itemID: UUID) -> NSColor? {
-		liveTabStates[itemID]?.pageThemeColor
+		tabRuntime.runtime(forItemID: itemID)?.pageThemeColor
+	}
+
+	func effectiveDisplayURL(for item: SidebarItemRecord) -> String {
+		if let provisional = tabRuntime.runtime(forItemID: item.id)?.provisionalURL, !provisional.isEmpty {
+			return provisional
+		}
+		return item.effectiveURL ?? ""
 	}
 
 	func space(for id: UUID) -> SpaceRecord? {
@@ -567,6 +424,31 @@ final class WorkspaceSessionState {
 		visibleTabIDs(for: space, includeCollapsedFolders: includeCollapsedFolders).compactMap { item(for: $0) }
 	}
 
+	func orderedLiveTabHandles(forProfile profileID: UUID) -> [ri_handle] {
+		var handles: [ri_handle] = []
+		var seen: Set<ri_handle> = []
+
+		let profileSpaces = snapshot.spaces
+			.filter { $0.profileID == profileID }
+			.sorted { lhs, rhs in
+				if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
+				return lhs.createdAt < rhs.createdAt
+			}
+		for space in profileSpaces {
+			for tab in displayedTabItems(for: space, includeCollapsedFolders: true) {
+				if let handle = tabRuntime.handle(forItemID: tab.id), seen.insert(handle).inserted {
+					handles.append(handle)
+				}
+			}
+		}
+		for runtime in tabRuntime.allRuntimes where runtime.profileID == profileID {
+			if seen.insert(runtime.handle).inserted {
+				handles.append(runtime.handle)
+			}
+		}
+		return handles
+	}
+
 	func sidebarSpaces() -> [SidebarSpaceItem] {
 		let profilesByID = Dictionary(uniqueKeysWithValues: snapshot.profiles.map { ($0.id, $0) })
 		let currentSpaceID = activeSpace?.id
@@ -583,13 +465,17 @@ final class WorkspaceSessionState {
 		}
 	}
 
+	/// Resolves the favicon for an item directly from the bounded per-profile
+	/// `FaviconStore` (with a strictly live-tab override while loaded), avoiding
+	/// any unbounded per-item shadow image cache.
 	func resolvedFavicon(for item: SidebarItemRecord) -> NSImage? {
-		if let live = faviconImagesByItemID[item.id] {
-			return live
+		guard item.kind == .tab else { return nil }
+		if let runtime = tabRuntime.runtime(forItemID: item.id),
+		   let liveIcon = runtime.liveFavicon {
+			return liveIcon
 		}
-		guard item.kind == .tab,
-		      let favStore = faviconStores[item.profileID],
-		      let pageURL = item.effectiveURL,
+		let pageURL = effectiveDisplayURL(for: item)
+		guard let favStore = profileRuntime.faviconStore(forProfileID: item.profileID),
 		      !pageURL.isEmpty,
 		      pageURL != "about:blank" else {
 			return nil
@@ -610,7 +496,7 @@ final class WorkspaceSessionState {
 		)
 		.filter { $0.kind == .tab }
 		.map { item in
-			let runtime = liveTabStates[item.id]
+			let runtime = tabRuntime.runtime(forItemID: item.id)
 			return SidebarFavoriteItem(
 				id: item.id,
 				title: item.displayTitle,
@@ -618,7 +504,7 @@ final class WorkspaceSessionState {
 				anchorURL: item.anchorURL,
 				favicon: resolvedFavicon(for: item),
 				iconName: item.iconName,
-				isLive: tabHandles[item.id] != nil,
+				isLive: runtime != nil,
 				isAwayFromAnchor: item.isAwayFromAnchor,
 				isUnread: item.isUnread,
 				badgeText: item.badgeText,
@@ -652,7 +538,7 @@ final class WorkspaceSessionState {
 			for item in children {
 				guard visited.insert(item.id).inserted else { continue }
 				let childNodes = item.kind == .folder ? buildNodes(parentID: item.id, depth: depth + 1) : []
-				let runtime = item.kind == .tab ? liveTabStates[item.id] : nil
+				let runtime = item.kind == .tab ? tabRuntime.runtime(forItemID: item.id) : nil
 				result.append(
 					SidebarTreeNode(
 						id: item.id,
@@ -665,7 +551,7 @@ final class WorkspaceSessionState {
 						iconName: item.iconName,
 						colorTintHex: item.colorTintHex,
 						isCollapsed: item.isCollapsed,
-						isLive: item.kind == .tab && tabHandles[item.id] != nil,
+						isLive: item.kind == .tab && runtime != nil,
 						isAwayFromAnchor: item.isAwayFromAnchor,
 						isSleeping: item.kind == .tab && item.isSleeping,
 						isAudible: runtime?.isAudible ?? false,
@@ -695,9 +581,9 @@ final class WorkspaceSessionState {
 		let space = activeSpace
 		let currentItem = activeItem
 		let currentItemID = currentItem?.id
-		let activeHandle = currentItemID.flatMap { tabHandles[$0] }
-		let activeRuntime = currentItemID.flatMap { liveTabStates[$0] }
-		let locationURL = currentItem?.effectiveURL ?? ""
+		let activeRuntime = currentItemID.flatMap { tabRuntime.runtime(forItemID: $0) }
+		let activeHandle = activeRuntime?.handle
+		let locationURL = currentItem.map { effectiveDisplayURL(for: $0) } ?? ""
 		let activeSiteOrigin = URLCleaner.normalizedOrigin(for: locationURL)
 		let resolvedSitePermissions = activeSiteOrigin == nil ? [] : activeSitePermissions
 		let activeGroup = activeSplitGroup
@@ -750,26 +636,20 @@ final class WorkspaceSessionState {
 		let profile = activeProfile ?? snapshot.profiles.first
 		let currentItem = activeItem
 		let currentItemID = currentItem?.id
-		let activeHandle = currentItemID.flatMap { tabHandles[$0] }
-		let activeRuntime = currentItemID.flatMap { liveTabStates[$0] }
-		let locationURL = currentItem?.effectiveURL ?? ""
+		let activeRuntime = currentItemID.flatMap { tabRuntime.runtime(forItemID: $0) }
+		let activeHandle = activeRuntime?.handle
+		let locationURL = currentItem.map { effectiveDisplayURL(for: $0) } ?? ""
 		let activeSiteOrigin = URLCleaner.normalizedOrigin(for: locationURL)
 		let recentArchives: [ArchiveRecord]
 		let profileDownloads: [DownloadRecord]
-		let profileHistory: [HistoryEntryRecord]
 		let resolvedSitePermissions: [SitePermissionRecord]
 		if let profileID = profile?.id {
-			recentArchives = Array(snapshot.archives.filter { $0.profileID == profileID }.prefix(WorkspaceStore.snapshotArchiveLimitPerProfile))
-			profileDownloads = DownloadRecord.boundedForSnapshot(
-				snapshot.downloads.filter { $0.profileID == profileID },
-				limit: WorkspaceStore.snapshotDownloadLimitPerProfile
-			)
-			profileHistory = Array(snapshot.historyEntries.filter { $0.profileID == profileID }.prefix(WorkspaceStore.snapshotHistoryLimitPerProfile))
+			recentArchives = streams.archives(forProfile: profileID)
+			profileDownloads = streams.downloads(forProfile: profileID)
 			resolvedSitePermissions = activeSiteOrigin == nil ? [] : activeSitePermissions
 		} else {
 			recentArchives = []
 			profileDownloads = []
-			profileHistory = []
 			resolvedSitePermissions = []
 		}
 
@@ -799,10 +679,9 @@ final class WorkspaceSessionState {
 			workspaceItems: snapshot.items,
 			recentArchives: recentArchives,
 			downloads: profileDownloads,
-			historyEntries: profileHistory,
 			activeSiteOrigin: activeSiteOrigin,
 			activeSitePermissions: resolvedSitePermissions,
-			dismissedStackDownloadIDs: dismissedStackDownloadIDs,
+			dismissedStackDownloadIDs: streams.dismissedStackDownloadIDs,
 			canUndoWorkspace: canUndoWorkspace,
 			undoActionName: undoActionName,
 			locationURL: locationURL,

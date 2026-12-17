@@ -147,12 +147,13 @@ enum WorkspaceArchiveTests {
 			precondition(snapshot.spaces.count == 1 && snapshot.spaces[0].id == spaceID)
 			precondition(snapshot.activeSpaceID == spaceID)
 			precondition(snapshot.items.count == 2)
-			precondition(snapshot.archives.count == 1)
+			let archives = try store.loadArchivesSnapshot(profileIDs: snapshot.profiles.map(\.id))
+			precondition(archives.count == 1)
 
 			let migratedPinned = snapshot.items.first { $0.id == pinnedID }!
 			precondition(!migratedPinned.isSleeping && migratedPinned.savedScrollX == nil && migratedPinned.savedScrollY == nil)
 
-			let migratedArchive = snapshot.archives[0]
+			let migratedArchive = archives[0]
 			precondition(migratedArchive.id == archiveID)
 			precondition(migratedArchive.originalSection == .today && migratedArchive.originalFolderTitle == nil)
 			precondition(migratedArchive.originalSortOrder == 2)
@@ -1798,10 +1799,10 @@ enum WorkspaceArchiveTests {
 		var utcCalendar = Calendar(identifier: .gregorian)
 		utcCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
 		let refDate = utcCalendar.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 14))!
-		let todayEntry = HistoryStreamItem(url: "https://today.example", title: "Today", visitedAt: refDate, visitTimeMicroseconds: 1, visitCount: 1, fallbackRecordID: nil)
-		let yesterdayEntry = HistoryStreamItem(url: "https://yesterday.example", title: "Yesterday", visitedAt: utcCalendar.date(byAdding: .day, value: -1, to: refDate)!, visitTimeMicroseconds: 2, visitCount: 1, fallbackRecordID: nil)
-		let weekEntry = HistoryStreamItem(url: "https://week.example", title: "Week", visitedAt: utcCalendar.date(byAdding: .day, value: -4, to: refDate)!, visitTimeMicroseconds: 3, visitCount: 1, fallbackRecordID: nil)
-		let olderEntry = HistoryStreamItem(url: "https://older.example", title: "Older", visitedAt: utcCalendar.date(byAdding: .day, value: -14, to: refDate)!, visitTimeMicroseconds: 4, visitCount: 1, fallbackRecordID: nil)
+		let todayEntry = HistoryStreamItem(url: "https://today.example", title: "Today", visitedAt: refDate, visitTimeMicroseconds: 1, visitCount: 1)
+		let yesterdayEntry = HistoryStreamItem(url: "https://yesterday.example", title: "Yesterday", visitedAt: utcCalendar.date(byAdding: .day, value: -1, to: refDate)!, visitTimeMicroseconds: 2, visitCount: 1)
+		let weekEntry = HistoryStreamItem(url: "https://week.example", title: "Week", visitedAt: utcCalendar.date(byAdding: .day, value: -4, to: refDate)!, visitTimeMicroseconds: 3, visitCount: 1)
+		let olderEntry = HistoryStreamItem(url: "https://older.example", title: "Older", visitedAt: utcCalendar.date(byAdding: .day, value: -14, to: refDate)!, visitTimeMicroseconds: 4, visitCount: 1)
 		let historySections = SidebarHistoryViewModel.groupByDay([todayEntry, yesterdayEntry, weekEntry, olderEntry], relativeTo: refDate, calendar: utcCalendar)
 		let todayOnly = SidebarHistoryView.filteredSections(historySections, timeRanges: [.today], relativeTo: refDate, calendar: utcCalendar)
 		precondition(todayOnly.flatMap(\.entries).map(\.url) == ["https://today.example"])

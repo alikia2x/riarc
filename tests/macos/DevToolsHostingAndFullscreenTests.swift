@@ -820,7 +820,7 @@ enum DevToolsHostingAndFullscreenTests {
 			)
 			precondition(coordinator.undockedDevToolsWindows[handleBelow] != nil)
 			MockSDK.emitFullscreen(profile: profileHandle, tab: handleBelow, entering: true)
-			precondition(coordinator.state.fullscreenTabHandle == handleBelow)
+			precondition(coordinator.state.tabRuntime.fullscreenTabHandle == handleBelow)
 			precondition(coordinator.layout.isHTML5FullScreen)
 
 			// archiveTabsBelow routes directly through archiveTodayBatch -> unified teardown cleans up DevTools & fullscreen!
@@ -831,12 +831,12 @@ enum DevToolsHostingAndFullscreenTests {
 				"archiveTodayBatch must dismiss undocked DevTools windows without orphaning them"
 			)
 			precondition(
-				coordinator.state.devtoolsStatesByTabHandle[handleBelow] == nil
-					&& coordinator.state.devtoolsStatesByTabHandle[handleInactive] == nil,
+				coordinator.state.tabRuntime.devToolsState(forHandle: handleBelow) == nil
+					&& coordinator.state.tabRuntime.devToolsState(forHandle: handleInactive) == nil,
 				"archiveTodayBatch must clear DevTools state for archived tabs"
 			)
 			precondition(
-				coordinator.state.fullscreenTabHandle == nil && !coordinator.layout.isHTML5FullScreen,
+				coordinator.state.tabRuntime.fullscreenTabHandle == nil && !coordinator.layout.isHTML5FullScreen,
 				"archiveTodayBatch must exit HTML5 fullscreen when archiving the fullscreen tab"
 			)
 		}
@@ -873,14 +873,14 @@ enum DevToolsHostingAndFullscreenTests {
 			// 1. Mid-transition exit race: HTML5 fullscreen enters -> macOS starts entering -> HTML5 exits before didEnter.
 			MockSDK.emitFullscreen(profile: profileHandle, tab: handleA, entering: true)
 			precondition(toggleCallCount == 1)
-			precondition(coordinator.state.windowFullScreenTransition == .entering)
+			precondition(coordinator.state.tabRuntime.windowFullScreenTransition == .entering)
 			coordinator.windowWillEnterFullScreen(Notification(name: NSWindow.willEnterFullScreenNotification, object: coordinator.window))
 
 			MockSDK.emitFullscreen(profile: profileHandle, tab: handleA, entering: false)
 			precondition(!coordinator.layout.isHTML5FullScreen)
-			precondition(coordinator.state.fullscreenTabHandle == nil)
+			precondition(coordinator.state.tabRuntime.fullscreenTabHandle == nil)
 			precondition(
-				coordinator.state.pendingExitWindowFullScreenAfterEnter,
+				coordinator.state.tabRuntime.pendingExitWindowFullScreenAfterEnter,
 				"Exiting HTML5 fullscreen mid-enter must queue native fullscreen exit until didEnter completes"
 			)
 			precondition(toggleCallCount == 1, "Must not call toggleFullScreen mid-transition")
@@ -889,13 +889,13 @@ enum DevToolsHostingAndFullscreenTests {
 			simulatedNativeFullScreen = true
 			coordinator.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: coordinator.window))
 			precondition(toggleCallCount == 2, "windowDidEnterFullScreen must immediately exit native fullscreen for deferred exit")
-			precondition(coordinator.state.windowFullScreenTransition == .exiting)
-			precondition(!coordinator.state.pendingExitWindowFullScreenAfterEnter)
+			precondition(coordinator.state.tabRuntime.windowFullScreenTransition == .exiting)
+			precondition(!coordinator.state.tabRuntime.pendingExitWindowFullScreenAfterEnter)
 
 			coordinator.windowWillExitFullScreen(Notification(name: NSWindow.willExitFullScreenNotification, object: coordinator.window))
 			simulatedNativeFullScreen = false
 			coordinator.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: coordinator.window))
-			precondition(coordinator.state.windowFullScreenTransition == .idle)
+			precondition(coordinator.state.tabRuntime.windowFullScreenTransition == .idle)
 
 			// 2. Mid-exit re-enter race: HTML5 enters while macOS is exiting -> defers enter until didExit completes.
 			toggleCallCount = 0
@@ -903,11 +903,11 @@ enum DevToolsHostingAndFullscreenTests {
 			coordinator.windowWillExitFullScreen(Notification(name: NSWindow.willExitFullScreenNotification, object: coordinator.window))
 			MockSDK.emitFullscreen(profile: profileHandle, tab: handleA, entering: true)
 			precondition(toggleCallCount == 0, "Must not toggle fullscreen mid-exit")
-			precondition(coordinator.state.pendingEnterWindowFullScreenAfterExit)
+			precondition(coordinator.state.tabRuntime.pendingEnterWindowFullScreenAfterExit)
 			simulatedNativeFullScreen = false
 			coordinator.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: coordinator.window))
 			precondition(toggleCallCount == 1, "windowDidExitFullScreen must enter native fullscreen for deferred HTML5 enter")
-			precondition(coordinator.state.fullscreenTabHandle == handleA)
+			precondition(coordinator.state.tabRuntime.fullscreenTabHandle == handleA)
 			simulatedNativeFullScreen = true
 			coordinator.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: coordinator.window))
 			MockSDK.emitFullscreen(profile: profileHandle, tab: handleA, entering: false)
@@ -920,14 +920,14 @@ enum DevToolsHostingAndFullscreenTests {
 			MockSDK.evaluatedScripts.removeAll()
 			MockSDK.exitedFullscreenTabs.removeAll()
 			MockSDK.emitFullscreen(profile: profileHandle, tab: peekHandle, entering: true)
-			precondition(coordinator.state.fullscreenTabHandle == peekHandle && coordinator.layout.isHTML5FullScreen)
+			precondition(coordinator.state.tabRuntime.fullscreenTabHandle == peekHandle && coordinator.layout.isHTML5FullScreen)
 			simulatedNativeFullScreen = true
 			coordinator.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: coordinator.window))
 
 			// User exits macOS fullscreen directly via green button / menu -> windowDidExitFullScreen fires.
 			simulatedNativeFullScreen = false
 			coordinator.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: coordinator.window))
-			precondition(!coordinator.layout.isHTML5FullScreen && coordinator.state.fullscreenTabHandle == nil)
+			precondition(!coordinator.layout.isHTML5FullScreen && coordinator.state.tabRuntime.fullscreenTabHandle == nil)
 			precondition(
 				MockSDK.exitedFullscreenTabs == [peekHandle],
 				"Exiting macOS fullscreen while a Peek tab is in HTML5 fullscreen must invoke tab_exit_fullscreen on the Peek tab"
@@ -1016,7 +1016,7 @@ enum DevToolsHostingAndFullscreenTests {
 			simulatedNativeFullScreen = false
 			coordinator.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: coordinator.window))
 
-			precondition(!coordinator.layout.isHTML5FullScreen && coordinator.state.fullscreenTabHandle == nil)
+			precondition(!coordinator.layout.isHTML5FullScreen && coordinator.state.tabRuntime.fullscreenTabHandle == nil)
 			precondition(MockSDK.exitedFullscreenTabs.isEmpty)
 			precondition(
 				MockSDK.evaluatedScripts.contains { $0.tab == handleA && $0.script.contains("exitFullscreen") },

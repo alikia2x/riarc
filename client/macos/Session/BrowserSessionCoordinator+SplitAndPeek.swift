@@ -97,7 +97,7 @@ extension BrowserSessionCoordinator {
 
 	@discardableResult
 	func openURLInPeek(url: String, profileID: UUID, sourceItemID: UUID?) -> Bool {
-		guard let profileHandle = state.profileHandles[profileID] else { return false }
+		guard let profileHandle = state.profileRuntime.handle(forProfileID: profileID) else { return false }
 		let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !trimmed.isEmpty else { return false }
 
@@ -113,7 +113,7 @@ extension BrowserSessionCoordinator {
 			url: trimmed,
 			title: trimmed
 		)
-		return true
+		return state.activePeekTabHandle == peekHandle
 	}
 
 	func presentPeek(
@@ -131,6 +131,14 @@ extension BrowserSessionCoordinator {
 			commandBarDismiss()
 		}
 
+		let hostPtr = Unmanaged.passUnretained(layout.stage.peekHostView.pageHostView).toOpaque()
+		let attachStatus = api.pointee.tab_attach?(handle, hostPtr) ?? RI_FAILED
+		report(attachStatus, operation: "attach peek tab")
+		guard attachStatus == RI_OK else {
+			closeUncommittedHandle(handle, operation: "close unattached peek tab")
+			return
+		}
+
 		let resolvedTitle = title.isEmpty ? url : title
 		state.activePeek = PeekTabState(
 			handle: handle,
@@ -142,11 +150,9 @@ extension BrowserSessionCoordinator {
 			loadProgress: 0.08
 		)
 		if !url.isEmpty && url != "about:blank" {
-			state.pendingNavigations[handle] = url
+			state.tabRuntime.peekProvisionalURL = url
 		}
 
-		let hostPtr = Unmanaged.passUnretained(layout.stage.peekHostView.pageHostView).toOpaque()
-		report(api.pointee.tab_attach?(handle, hostPtr) ?? RI_FAILED, operation: "attach peek tab")
 		_ = api.pointee.tab_set_visible?(handle, 1)
 		layout.stage.peekHostView.pageHostView.fitContent()
 		_ = api.pointee.tab_focus?(handle)
@@ -161,18 +167,17 @@ extension BrowserSessionCoordinator {
 		if activeContextMenu?.tab == peek.handle {
 			cancelContextMenu()
 		}
-		state.markIntentionalClose(peek.handle)
+		state.tabRuntime.markIntentionalClose(peek.handle)
 		_ = api.pointee.tab_set_visible?(peek.handle, 0)
 		_ = api.pointee.tab_detach?(peek.handle)
 		let closeStatus = api.pointee.tab_close?(peek.handle) ?? RI_FAILED
 		if closeStatus != RI_OK {
-			_ = state.consumeIntentionalClose(peek.handle)
+			_ = state.tabRuntime.consumeIntentionalClose(peek.handle)
 		}
 		scriptTracker.cancelRequests(forTabHandle: peek.handle)
 		sdkBridge.cancelPendingCaptures(forTab: peek.handle)
 		cleanupDevToolsForClosedTab(peek.handle, itemID: nil)
-		state.pendingNavigations.removeValue(forKey: peek.handle)
-		state.activePeek = nil
+		state.tabRuntime.clearActivePeekMetadataOnly()
 		layout.stage.setPeekPresented(false)
 		syncDevToolsHostingForStage()
 		if restoreFocus, let attached = state.activeAttachedHandle {
@@ -205,24 +210,60 @@ extension BrowserSessionCoordinator {
 		case RI_NAVIGATION_STARTED:
 			peek.isLoading = true
 			peek.loadProgress = 0.08
-			peek.pendingPermissions.removeAll()
+			if !sdkBridge.hasNavigationLifecycleAPI {
+				peek.pendingPermissions.removeAll()
+			}
 			if let startedURL = event.url.map({ String(cString: $0) }),
 			   !startedURL.isEmpty,
 			   !(startedURL == "about:blank" && !peek.url.isEmpty && peek.url != "about:blank") {
-				peek.url = startedURL
+				state.tabRuntime.peekProvisionalURL = startedURL
+				if !sdkBridge.hasNavigationLifecycleAPI {
+					peek.url = startedURL
+				}
 				updateUndockedDevToolsTitle(forTab: event.tab, url: startedURL)
 			}
-			scriptTracker.cancelRequests(forTabHandle: event.tab)
+			if !sdkBridge.hasNavigationLifecycleAPI {
+				scriptTracker.cancelRequests(forTabHandle: event.tab)
+			}
 			state.activePeek = peek
+		case RI_NAVIGATION_COMMITTED:
+			let navData = SDKBridge.navigationData(from: event)
+			let isSameDocument = navData?.isSameDocument ?? false
+			if !isSameDocument {
+				peek.pendingPermissions.removeAll()
+				scriptTracker.cancelRequests(forTabHandle: event.tab)
+			}
+			if let committedURL = event.url.map({ String(cString: $0) }),
+			   !committedURL.isEmpty,
+			   !(committedURL == "about:blank" && !peek.url.isEmpty && peek.url != "about:blank") {
+				peek.url = committedURL
+				if state.tabRuntime.peekProvisionalURL == committedURL || !isSameDocument {
+					state.tabRuntime.peekProvisionalURL = nil
+				}
+				updateUndockedDevToolsTitle(forTab: event.tab, url: committedURL)
+			}
+			state.activePeek = peek
+		case RI_NAVIGATION_ABORTED:
+			let abortedURL = event.url.map { String(cString: $0) } ?? ""
+			if abortedURL.isEmpty || state.tabRuntime.peekProvisionalURL == abortedURL {
+				state.tabRuntime.peekProvisionalURL = nil
+				peek.isLoading = false
+				peek.loadProgress = 0.0
+				state.activePeek = peek
+			}
 		case RI_NAVIGATION_FINISHED:
 			peek.isLoading = false
 			peek.loadProgress = 0.0
-			if let finishedURL = event.url.map({ String(cString: $0) }),
+			if !sdkBridge.hasNavigationLifecycleAPI,
+			   event.code != -3,
+			   let finishedURL = event.url.map({ String(cString: $0) }),
 			   !finishedURL.isEmpty,
 			   !(finishedURL == "about:blank" && !peek.url.isEmpty && peek.url != "about:blank") {
 				peek.url = finishedURL
-				state.pendingNavigations.removeValue(forKey: event.tab)
+				state.tabRuntime.peekProvisionalURL = nil
 				updateUndockedDevToolsTitle(forTab: event.tab, url: finishedURL)
+			} else {
+				state.tabRuntime.peekProvisionalURL = nil
 			}
 			if sdkBridge.hasThemeColorAPI {
 				let (queried, status) = sdkBridge.queryThemeColor(forTab: event.tab)
@@ -241,9 +282,12 @@ extension BrowserSessionCoordinator {
 			}
 		case RI_FAVICON_CHANGED:
 			guard SDKBridge.eventHasFaviconFields(event) else { return }
+			let pageURL = SDKBridge.faviconPageURL(from: event) ?? peek.url
+			let iconURL = event.url.map { String(cString: $0) }
+			let favStore = state.profileRuntime.faviconStore(forProfileID: peek.profileID)
 			if let bytes = event.favicon_png, event.favicon_png_size > 0 {
 				let data = Data(bytes: bytes, count: event.favicon_png_size)
-				peek.favicon = NSImage(data: data)
+				peek.favicon = favStore?.ingest(data, pageURL: pageURL, iconURL: iconURL) ?? NSImage(data: data)
 			} else {
 				peek.favicon = nil
 			}
@@ -266,7 +310,7 @@ extension BrowserSessionCoordinator {
 				state.activePeek = peek
 			}
 		case RI_RENDERER_TERMINATED:
-			let wasIntentional = state.consumeIntentionalClose(event.tab)
+			let wasIntentional = state.tabRuntime.consumeIntentionalClose(event.tab)
 			if !wasIntentional {
 				dismissPeek(restoreFocus: true)
 			}
@@ -299,7 +343,7 @@ extension BrowserSessionCoordinator {
 		}()
 		layout.stage.setPeekPresented(
 			true,
-			url: peek.url,
+			url: state.tabRuntime.peekProvisionalURL ?? peek.url,
 			title: peek.title,
 			isLoading: peek.isLoading,
 			loadProgress: peek.loadProgress,
@@ -381,7 +425,7 @@ extension BrowserSessionCoordinator {
 		)
 
 		let isTargetSpaceActive = (state.activeSpace?.id == targetSpace.id)
-		do {
+		let committed = performUndoableMutation(actionTitle: "Open Peek Tab", operation: "promote peek to today tab") {
 			try store.insertAndActivateTodayTabTransaction(
 				item: newItem,
 				targetIndex: targetIndex,
@@ -391,44 +435,28 @@ extension BrowserSessionCoordinator {
 				setSpaceActiveItemOnly: !isTargetSpaceActive,
 				timestamp: createdAt
 			)
-			try reloadSnapshot()
-		} catch {
-			reportStoreError(error, operation: "promote peek to today tab")
-			return nil
 		}
+		guard committed else { return nil }
 
 		if activeContextMenu?.tab == peek.handle {
 			cancelContextMenu()
 		}
 		_ = api.pointee.tab_set_visible?(peek.handle, 0)
 		_ = api.pointee.tab_detach?(peek.handle)
-		state.activePeek = nil
 		layout.stage.setPeekPresented(false)
 
-		state.tabHandles[newItem.id] = peek.handle
-		state.itemIDsByTabHandle[peek.handle] = newItem.id
-		var runtime = LiveTabRuntimeState(itemID: newItem.id, profileID: peek.profileID, handle: peek.handle)
-		runtime.canGoBack = peek.canGoBack
-		runtime.canGoForward = peek.canGoForward
-		runtime.isLoading = peek.isLoading
-		runtime.loadProgress = peek.loadProgress
-		runtime.zoomFactor = peek.zoomFactor
-		runtime.pendingPermissions = peek.pendingPermissions
-		runtime.pageThemeColor = peek.pageThemeColor ?? sdkBridge.themeColor(forTab: peek.handle)
-		state.liveTabStates[newItem.id] = runtime
-		if let favicon = peek.favicon {
-			state.faviconImagesByItemID[newItem.id] = favicon
-		}
-		if state.devtoolsStatesByTabHandle[peek.handle]?.isOpen == true {
-			syncDevToolsExemption(forTab: peek.handle, isOpen: true)
+		if var promoted = state.tabRuntime.promoteActivePeek(toItemID: newItem.id) {
+			if promoted.pageThemeColor == nil, let color = sdkBridge.themeColor(forTab: peek.handle) {
+				promoted.pageThemeColor = color
+				state.tabRuntime.registerLiveTab(promoted)
+			}
+			if promoted.devToolsState?.isOpen == true {
+				syncDevToolsExemption(forTab: peek.handle, isOpen: true)
+			}
 		}
 		exitHTML5FullScreenIfNeeded(forTab: peek.handle)
 
-		if isTargetSpaceActive {
-			syncStageForActiveSelection()
-		} else {
-			syncDevToolsHostingForStage()
-		}
+		reconcileStage()
 		refresh()
 		return state.item(for: newItem.id)
 	}
@@ -482,9 +510,9 @@ extension BrowserSessionCoordinator {
 			return (members.firstIndex(where: { $0.id == anchorItem.id }) ?? (members.count - 1)) + 1
 		}
 
-		let commitResult: WorkspaceStore.SplitPaneCommitResult
-		do {
-			commitResult = try store.createSplitPaneTransaction(
+		let actionTitle = existingGroup == nil ? "Split View" : "Add to Split View"
+		let committed = performUndoableMutation(actionTitle: actionTitle, operation: "promote peek to split") {
+			_ = try store.createSplitPaneTransaction(
 				firstItem: nil,
 				secondItem: newItem,
 				existingGroupID: existingGroup?.id,
@@ -494,53 +522,28 @@ extension BrowserSessionCoordinator {
 				previousActiveItemID: anchorItem.id,
 				timestamp: createdAt
 			)
-			try reloadSnapshot()
-		} catch {
-			reportStoreError(error, operation: "promote peek to split")
-			return nil
 		}
+		guard committed else { return nil }
 
 		if activeContextMenu?.tab == peek.handle {
 			cancelContextMenu()
 		}
 		_ = api.pointee.tab_set_visible?(peek.handle, 0)
 		_ = api.pointee.tab_detach?(peek.handle)
-		state.activePeek = nil
 		layout.stage.setPeekPresented(false)
 
-		state.tabHandles[newItem.id] = peek.handle
-		state.itemIDsByTabHandle[peek.handle] = newItem.id
-		var runtime = LiveTabRuntimeState(itemID: newItem.id, profileID: peek.profileID, handle: peek.handle)
-		runtime.canGoBack = peek.canGoBack
-		runtime.canGoForward = peek.canGoForward
-		runtime.isLoading = peek.isLoading
-		runtime.loadProgress = peek.loadProgress
-		runtime.zoomFactor = peek.zoomFactor
-		runtime.pendingPermissions = peek.pendingPermissions
-		runtime.pageThemeColor = peek.pageThemeColor ?? sdkBridge.themeColor(forTab: peek.handle)
-		state.liveTabStates[newItem.id] = runtime
-		if let favicon = peek.favicon {
-			state.faviconImagesByItemID[newItem.id] = favicon
-		}
-		if state.devtoolsStatesByTabHandle[peek.handle]?.isOpen == true {
-			syncDevToolsExemption(forTab: peek.handle, isOpen: true)
+		if var promoted = state.tabRuntime.promoteActivePeek(toItemID: newItem.id) {
+			if promoted.pageThemeColor == nil, let color = sdkBridge.themeColor(forTab: peek.handle) {
+				promoted.pageThemeColor = color
+				state.tabRuntime.registerLiveTab(promoted)
+			}
+			if promoted.devToolsState?.isOpen == true {
+				syncDevToolsExemption(forTab: peek.handle, isOpen: true)
+			}
 		}
 		exitHTML5FullScreenIfNeeded(forTab: peek.handle)
 
-		if commitResult.createdNewGroup {
-			undoStack.record(.createdSplitGroup(group: commitResult.group, memberIDs: [anchorItem.id, newItem.id]))
-		} else if let prevGroup = commitResult.previousGroup {
-			undoStack.record(
-				.addedItemToSplit(
-					itemID: newItem.id,
-					previousGroup: prevGroup,
-					previousMemberIDs: commitResult.previousMemberIDs,
-					insertionIndex: commitResult.insertionIndex
-				)
-			)
-		}
-
-		syncStageForActiveSelection()
+		reconcileStage()
 		refresh()
 		return state.item(for: newItem.id)
 	}
@@ -556,7 +559,7 @@ extension BrowserSessionCoordinator {
 	func createNewSplitPane(direction: DeveloperModeSplitDirection) -> SidebarItemRecord? {
 		guard state.isActiveProfileReady,
 		      let activeSpace = state.activeSpace,
-		      let profileHandle = state.profileHandles[activeSpace.profileID] else {
+		      let profileHandle = state.profileRuntime.handle(forProfileID: activeSpace.profileID) else {
 			return nil
 		}
 
@@ -609,8 +612,7 @@ extension BrowserSessionCoordinator {
 		report(secondStatus, operation: "create split pane tab")
 		guard secondStatus == RI_OK, secondHandle != 0 else {
 			if let firstHandle = createdFirstHandle {
-				state.markIntentionalClose(firstHandle)
-				_ = api.pointee.tab_close?(firstHandle)
+				closeUncommittedHandle(firstHandle, operation: "close uncommitted first split pane")
 			}
 			return nil
 		}
@@ -645,9 +647,9 @@ extension BrowserSessionCoordinator {
 			return direction.insertsBeforeAnchor ? anchorIndex : (anchorIndex + 1)
 		}
 
-		let commitResult: WorkspaceStore.SplitPaneCommitResult
-		do {
-			commitResult = try store.createSplitPaneTransaction(
+		let actionTitle = existingGroup == nil ? "Split View" : "Add to Split View"
+		let committed = performUndoableMutation(actionTitle: actionTitle, operation: "create split group") {
+			_ = try store.createSplitPaneTransaction(
 				firstItem: pendingFirstItem,
 				secondItem: secondItem,
 				existingGroupID: existingGroup?.id,
@@ -659,53 +661,28 @@ extension BrowserSessionCoordinator {
 				previousActiveItemID: state.activeItem?.id,
 				timestamp: createdAt
 			)
-			try reloadSnapshot()
-		} catch {
+		}
+		guard committed else {
 			if let firstHandle = createdFirstHandle {
-				state.markIntentionalClose(firstHandle)
-				_ = api.pointee.tab_close?(firstHandle)
+				closeUncommittedHandle(firstHandle, operation: "close uncommitted first split pane")
 			}
-			state.markIntentionalClose(secondHandle)
-			_ = api.pointee.tab_close?(secondHandle)
-			reportStoreError(error, operation: "create split group")
+			closeUncommittedHandle(secondHandle, operation: "close uncommitted second split pane")
 			return nil
 		}
 
 		if let firstHandle = createdFirstHandle, let firstItem = pendingFirstItem {
-			state.tabHandles[firstItem.id] = firstHandle
-			state.itemIDsByTabHandle[firstHandle] = firstItem.id
-			state.liveTabStates[firstItem.id] = LiveTabRuntimeState(
-				itemID: firstItem.id,
-				profileID: activeSpace.profileID,
-				handle: firstHandle
-			)
-			state.pendingNavigations[firstHandle] = "about:blank"
+			var rt = LiveTabRuntimeState(itemID: firstItem.id, profileID: activeSpace.profileID, handle: firstHandle)
+			rt.provisionalURL = "about:blank"
+			rt.committedURL = "about:blank"
+			state.tabRuntime.registerLiveTab(rt)
 		}
 
-		state.tabHandles[secondItem.id] = secondHandle
-		state.itemIDsByTabHandle[secondHandle] = secondItem.id
-		state.liveTabStates[secondItem.id] = LiveTabRuntimeState(
-			itemID: secondItem.id,
-			profileID: activeSpace.profileID,
-			handle: secondHandle
-		)
-		state.pendingNavigations[secondHandle] = "about:blank"
+		var secondRT = LiveTabRuntimeState(itemID: secondItem.id, profileID: activeSpace.profileID, handle: secondHandle)
+		secondRT.provisionalURL = "about:blank"
+		secondRT.committedURL = "about:blank"
+		state.tabRuntime.registerLiveTab(secondRT)
 
-		if commitResult.createdNewGroup {
-			let orderedIDs = direction.insertsBeforeAnchor ? [secondItem.id, anchor.id] : [anchor.id, secondItem.id]
-			undoStack.record(.createdSplitGroup(group: commitResult.group, memberIDs: orderedIDs))
-		} else if let prevGroup = commitResult.previousGroup {
-			undoStack.record(
-				.addedItemToSplit(
-					itemID: secondItem.id,
-					previousGroup: prevGroup,
-					previousMemberIDs: commitResult.previousMemberIDs,
-					insertionIndex: commitResult.insertionIndex
-				)
-			)
-		}
-
-		syncStageForActiveSelection()
+		reconcileStage()
 		refresh()
 		return state.item(for: secondItem.id)
 	}
@@ -717,20 +694,14 @@ extension BrowserSessionCoordinator {
 		      records.allSatisfy({ $0.kind == .tab && $0.section != .favorite && $0.spaceID != nil }) else {
 			return nil
 		}
-		do {
-			let group = try store.createSplitGroup(itemIDs: itemIDs, ratios: ratios, createdAt: now())
-			try reloadSnapshot()
-			let orderedIDs = state.splitMembers(for: group.id).map(\.id)
-			undoStack.record(.createdSplitGroup(group: group, memberIDs: orderedIDs))
-			if let activeID = state.activeItem?.id, orderedIDs.contains(activeID) {
-				syncStageForActiveSelection()
-			}
-			refresh()
-			return group
-		} catch {
-			reportStoreError(error, operation: "create split group")
-			return nil
+		var createdGroup: SplitGroupRecord?
+		let committed = performUndoableMutation(actionTitle: "Split View", operation: "create split group") {
+			createdGroup = try store.createSplitGroup(itemIDs: itemIDs, ratios: ratios, createdAt: now())
 		}
+		guard committed, let group = createdGroup else { return nil }
+		reconcileStage()
+		refresh()
+		return group
 	}
 
 	func addItemToSplit(_ itemID: UUID, with targetItemID: UUID, atSlotIndex slotIndex: Int? = nil) {
@@ -750,122 +721,91 @@ extension BrowserSessionCoordinator {
 			      !currentMembers.contains(where: { $0.id == itemID }) else { return }
 		}
 
-		do {
-			var priorMove: CrossSpaceSplitMoveUndo?
-			if dragged.profileID != target.profileID || dragged.spaceID != target.spaceID {
-				if let moveEntry = try performItemMove(
-					dragged,
-					toSection: target.section,
-					spaceID: target.spaceID,
-					parentFolderID: target.parentFolderID,
-					index: nil,
-					targetProfileID: target.profileID,
-					assignAnchorIfMissing: target.section == .pinned,
-					recordUndo: false
-				), case let .movedItem(movedItemID, from, to, prevAnchor, newAnchor, prevSplit) = moveEntry {
-					priorMove = CrossSpaceSplitMoveUndo(
-						itemID: movedItemID,
-						from: from,
-						to: to,
-						previousAnchorURL: prevAnchor,
-						newAnchorURL: newAnchor,
-						previousSplitContext: prevSplit
+		let existingGroup = state.splitGroup(forItem: targetItemID)
+		let actionTitle = existingGroup == nil ? "Split View" : "Add to Split View"
+		let needsCrossProfileReset = (dragged.profileID != target.profileID)
+		let committed = performUndoableMutation(actionTitle: actionTitle, operation: "add item to split") {
+			try store.withTransaction {
+				if dragged.profileID != target.profileID || dragged.spaceID != target.spaceID {
+					try performItemMoveSQLiteOnly(
+						dragged,
+						toSection: target.section,
+						spaceID: target.spaceID,
+						parentFolderID: target.parentFolderID,
+						index: nil,
+						targetProfileID: target.profileID,
+						assignAnchorIfMissing: target.section == .pinned
+					)
+				}
+				if let existingGroup {
+					let currentMembers = state.splitMembers(for: existingGroup.id)
+					let insertionIndex = slotIndex.map { max(0, min($0, currentMembers.count)) } ?? currentMembers.count
+					_ = try store.addItemToSplitGroup(groupID: existingGroup.id, itemID: itemID, at: insertionIndex)
+				} else {
+					let orderedIDs = (slotIndex == 0) ? [itemID, targetItemID] : [targetItemID, itemID]
+					_ = try store.createSplitGroup(
+						itemIDs: orderedIDs,
+						anchorItemID: targetItemID,
+						createdAt: now()
 					)
 				}
 			}
-			if let existingGroup = state.splitGroup(forItem: targetItemID) {
-				let currentMembers = state.splitMembers(for: existingGroup.id)
-				guard currentMembers.count < SplitGroupRecord.maxPaneCount,
-				      !currentMembers.contains(where: { $0.id == itemID }) else { return }
-				let previousMembers = currentMembers.map(\.id)
-				let insertionIndex = slotIndex.map { max(0, min($0, previousMembers.count)) } ?? previousMembers.count
-				_ = try store.addItemToSplitGroup(groupID: existingGroup.id, itemID: itemID, at: insertionIndex)
-				try reloadSnapshot()
-				undoStack.record(
-					.addedItemToSplit(
-						itemID: itemID,
-						previousGroup: existingGroup,
-						previousMemberIDs: previousMembers,
-						insertionIndex: insertionIndex,
-						priorMove: priorMove
-					)
-				)
-			} else {
-				let orderedIDs = (slotIndex == 0) ? [itemID, targetItemID] : [targetItemID, itemID]
-				let group = try store.createSplitGroup(
-					itemIDs: orderedIDs,
-					anchorItemID: targetItemID,
-					createdAt: now()
-				)
-				try reloadSnapshot()
-				undoStack.record(
-					.createdSplitGroup(
-						group: group,
-						memberIDs: orderedIDs,
-						priorMove: priorMove
-					)
-				)
-			}
-			if let activeID = state.activeItem?.id,
-			   let activeGroup = state.splitGroup(forItem: activeID),
-			   state.splitMembers(for: activeGroup.id).contains(where: { $0.id == itemID || $0.id == targetItemID }) {
-				syncStageForActiveSelection()
-			}
-			refresh()
-		} catch {
-			reportStoreError(error, operation: "add item to split")
 		}
+		guard committed else { return }
+		if needsCrossProfileReset {
+			closeLiveHandleOnly(for: itemID)
+		}
+		reconcileStage()
+		refresh()
 	}
 
 	func removeItemFromSplit(_ itemID: UUID) {
 		guard let group = state.splitGroup(forItem: itemID) else { return }
-		let previousMembers = state.splitMembers(for: group.id).map(\.id)
-		do {
+		let previousMembers = state.splitMembers(for: group.id)
+		let title = previousMembers.count <= 2 ? "Unsplit Tabs" : "Remove from Split View"
+		let committed = performUndoableMutation(actionTitle: title, operation: "remove item from split") {
 			try store.removeItemFromSplitGroup(itemID: itemID)
-			try reloadSnapshot()
-			if previousMembers.count <= 2 {
-				undoStack.record(.dissolvedSplitGroup(group: group, memberIDs: previousMembers))
-			} else {
-				undoStack.record(
-					.removedItemFromSplit(
-						itemID: itemID,
-						previousGroup: group,
-						previousMemberIDs: previousMembers
-					)
-				)
-			}
-			syncStageForActiveSelection()
-			refresh()
-		} catch {
-			reportStoreError(error, operation: "remove item from split")
 		}
+		guard committed else { return }
+		reconcileStage()
+		refresh()
 	}
 
 	func unsplitGroup(_ groupID: UUID) {
-		guard let group = state.splitGroup(for: groupID) else { return }
-		let members = state.splitMembers(for: groupID).map(\.id)
-		do {
+		guard state.splitGroup(for: groupID) != nil else { return }
+		let committed = performUndoableMutation(actionTitle: "Unsplit Tabs", operation: "unsplit group") {
 			try store.dissolveSplitGroup(groupID: groupID)
-			try reloadSnapshot()
-			undoStack.record(.dissolvedSplitGroup(group: group, memberIDs: members))
-			syncStageForActiveSelection()
-			refresh()
-		} catch {
-			reportStoreError(error, operation: "unsplit group")
 		}
+		guard committed else { return }
+		reconcileStage()
+		refresh()
 	}
 
-	func updateSplitRatios(groupID: UUID, ratios: [Double]) {
-		do {
-			let updated = try store.updateSplitRatios(groupID: groupID, ratios: ratios)
-			state.updateSplitGroupInMemory(groupID) { $0.ratios = updated.ratios }
-			if state.activeSplitGroup?.id == groupID {
-				syncStagePanesOnly()
+	func updateSplitRatios(groupID: UUID, ratios: [Double], recordUndo: Bool = true) {
+		guard let existing = state.splitGroup(for: groupID) else { return }
+		let count = max(2, state.splitMembers(for: groupID).count)
+		let normalizedNew = SplitGroupRecord.normalizedRatios(ratios, count: count)
+		let normalizedOld = SplitGroupRecord.normalizedRatios(existing.ratios, count: count)
+		let changed = zip(normalizedOld, normalizedNew).contains { abs($0 - $1) > 0.0005 }
+		guard changed else { return }
+		if recordUndo {
+			let committed = performUndoableMutation(actionTitle: "Resize Split View", operation: "update split ratios") {
+				_ = try store.updateSplitRatios(groupID: groupID, ratios: normalizedNew)
 			}
-			refresh()
-		} catch {
-			reportStoreError(error, operation: "update split ratios")
+			guard committed else { return }
+		} else {
+			do {
+				let updated = try store.updateSplitRatios(groupID: groupID, ratios: normalizedNew)
+				state.updateSplitGroupInMemory(groupID) { $0.ratios = updated.ratios }
+			} catch {
+				reportStoreError(error, operation: "update split ratios")
+				return
+			}
 		}
+		if state.activeSplitGroup?.id == groupID {
+			syncStagePanesOnly()
+		}
+		refresh()
 	}
 
 	func updateSplitOrientation(groupID: UUID, orientation: SplitOrientation) {
@@ -873,24 +813,15 @@ extension BrowserSessionCoordinator {
 		      existing.orientation != orientation else {
 			return
 		}
-		let oldOrientation = existing.orientation
-		do {
-			let updated = try store.updateSplitOrientation(groupID: groupID, orientation: orientation)
-			state.updateSplitGroupInMemory(groupID) { $0.orientation = updated.orientation }
-			undoStack.record(
-				.changedSplitOrientation(
-					groupID: groupID,
-					oldOrientation: oldOrientation,
-					newOrientation: updated.orientation
-				)
-			)
-			if state.activeSplitGroup?.id == groupID {
-				syncStagePanesOnly()
-			}
-			refresh()
-		} catch {
-			reportStoreError(error, operation: "update split orientation")
+		let orientationTitle = orientation == .vertical ? "Convert to Vertical Split View" : "Convert to Horizontal Split View"
+		let committed = performUndoableMutation(actionTitle: orientationTitle, operation: "update split orientation") {
+			_ = try store.updateSplitOrientation(groupID: groupID, orientation: orientation)
 		}
+		guard committed else { return }
+		if state.activeSplitGroup?.id == groupID {
+			syncStagePanesOnly()
+		}
+		refresh()
 	}
 
 	func toggleSplitOrientation(groupID: UUID) {
@@ -961,30 +892,18 @@ extension BrowserSessionCoordinator {
 
 	@discardableResult
 	func reorderSplitPane(groupID: UUID, itemID: UUID, toIndex: Int) -> Bool {
-		guard let previousGroup = state.splitGroup(for: groupID) else { return false }
+		guard state.splitGroup(for: groupID) != nil else { return false }
 		let previousMembers = state.splitMembers(for: groupID).map(\.id)
 		guard let currentIndex = previousMembers.firstIndex(of: itemID) else { return false }
 		let clampedTarget = max(0, min(toIndex, previousMembers.count - 1))
 		guard currentIndex != clampedTarget else { return false }
-		do {
-			let updatedGroup = try store.reorderSplitGroup(groupID: groupID, itemID: itemID, toIndex: clampedTarget)
-			try reloadSnapshot()
-			let newMembers = state.splitMembers(for: groupID).map(\.id)
-			undoStack.record(
-				.reorderedSplitGroup(
-					previousGroup: previousGroup,
-					previousMemberIDs: previousMembers,
-					newGroup: updatedGroup,
-					newMemberIDs: newMembers
-				)
-			)
-			syncStageForActiveSelection()
-			refresh()
-			return true
-		} catch {
-			reportStoreError(error, operation: "reorder split pane")
-			return false
+		let committed = performUndoableMutation(actionTitle: "Reorder Split View", operation: "reorder split pane") {
+			_ = try store.reorderSplitGroup(groupID: groupID, itemID: itemID, toIndex: clampedTarget)
 		}
+		guard committed else { return false }
+		reconcileStage()
+		refresh()
+		return true
 	}
 
 	func stageSplitDropContext(for draggedItemID: UUID, dragToken: UUID?) -> StageSplitDropContext? {
@@ -1067,8 +986,8 @@ extension BrowserSessionCoordinator {
 		if state.activeItem?.id != itemID {
 			activateItem(itemID)
 		}
-		guard let handle = state.tabHandles[itemID],
-		      state.liveTabStates[itemID]?.canGoBack == true else {
+		guard let handle = state.tabRuntime.handle(forItemID: itemID),
+		      state.tabRuntime.runtime(forItemID: itemID)?.canGoBack == true else {
 			return
 		}
 		_ = api.pointee.tab_back?(handle)
@@ -1078,8 +997,8 @@ extension BrowserSessionCoordinator {
 		if state.activeItem?.id != itemID {
 			activateItem(itemID)
 		}
-		guard let handle = state.tabHandles[itemID],
-		      state.liveTabStates[itemID]?.canGoForward == true else {
+		guard let handle = state.tabRuntime.handle(forItemID: itemID),
+		      state.tabRuntime.runtime(forItemID: itemID)?.canGoForward == true else {
 			return
 		}
 		_ = api.pointee.tab_forward?(handle)
@@ -1089,8 +1008,8 @@ extension BrowserSessionCoordinator {
 		if state.activeItem?.id != itemID {
 			activateItem(itemID)
 		}
-		guard let handle = state.tabHandles[itemID] else { return }
-		if state.liveTabStates[itemID]?.isLoading == true {
+		guard let handle = state.tabRuntime.handle(forItemID: itemID) else { return }
+		if state.tabRuntime.runtime(forItemID: itemID)?.isLoading == true {
 			_ = api.pointee.tab_stop?(handle)
 		} else {
 			reloadItem(itemID, ignoreCache: false)
@@ -1209,45 +1128,20 @@ extension BrowserSessionCoordinator {
 		focusedItemID: UUID?
 	) -> [StagePaneDescriptor] {
 		members.map { member in
-			let handle = state.tabHandles[member.id]
-			let runtime = state.liveTabStates[member.id]
-			let pendingURL = handle.flatMap { state.pendingNavigations[$0] }
-			let effectiveURL = (pendingURL?.isEmpty == false ? pendingURL : nil) ?? member.effectiveURL ?? ""
+			let runtime = state.tabRuntime.runtime(forItemID: member.id)
+			let effectiveURL = state.effectiveDisplayURL(for: member)
 			return StagePaneDescriptor(
 				itemID: member.id,
 				title: member.displayTitle,
 				urlString: effectiveURL,
 				isFocused: member.id == focusedItemID,
-				hasAttachedWebView: handle != nil,
+				hasAttachedWebView: runtime != nil,
 				canGoBack: runtime?.canGoBack ?? false,
 				canGoForward: runtime?.canGoForward ?? false,
 				isLoading: runtime?.isLoading ?? false,
 				pageThemeColor: runtime?.pageThemeColor
 			)
 		}
-	}
-
-	// MARK: - Stage Multi-Pane Attachment Helpers
-
-	func splitUndoSnapshot(for itemID: UUID) -> SplitUndoSnapshot? {
-		guard let group = state.splitGroup(forItem: itemID) else { return nil }
-		let members = state.splitMembers(for: group.id).map(\.id)
-		guard members.count >= 2 else { return nil }
-		return SplitUndoSnapshot(group: group, orderedMemberIDs: members)
-	}
-
-	func splitUndoSnapshots(for itemIDs: [UUID]) -> [SplitUndoSnapshot] {
-		var seenGroupIDs: Set<UUID> = []
-		var snapshots: [SplitUndoSnapshot] = []
-		for itemID in itemIDs {
-			guard let group = state.splitGroup(forItem: itemID),
-			      seenGroupIDs.insert(group.id).inserted else { continue }
-			let members = state.splitMembers(for: group.id).map(\.id)
-			if members.count >= 2 {
-				snapshots.append(SplitUndoSnapshot(group: group, orderedMemberIDs: members))
-			}
-		}
-		return snapshots
 	}
 
 	func syncStagePanesOnly() {
@@ -1267,155 +1161,5 @@ extension BrowserSessionCoordinator {
 			}
 		}
 		layout.stage.setSplitPanes([], ratios: [], theme: theme)
-	}
-
-	func syncStageForActiveSelection() {
-		syncStagePanesOnly()
-		guard let active = state.activeItem else {
-			detachAllStageHandles()
-			return
-		}
-		if let group = state.activeSplitGroup {
-			let members = state.splitMembers(for: group.id)
-			if members.count >= 2 {
-				let singleHostID = ObjectIdentifier(layout.stage.webHostView)
-				var targetHandles: Set<ri_handle> = []
-				for member in members {
-					guard state.isProfileReady(member.profileID) else { continue }
-					if let handle = ensureLiveHandle(for: member) {
-						state.removeWarmPooledHandle(handle)
-						let hostView = layout.stage.webHostView(for: member.id)
-						attachHandleIfNeeded(handle, to: hostView)
-						_ = api.pointee.tab_set_visible?(handle, 1)
-						hostView.pageHostView.fitContent()
-						targetHandles.insert(handle)
-						if state.liveTabStates[member.id]?.pageThemeColor == nil,
-						   sdkBridge.hasThemeColorAPI,
-						   let queriedColor = sdkBridge.themeColor(forTab: handle) {
-							state.liveTabStates[member.id]?.pageThemeColor = queriedColor
-							layout.stage.setPageThemeColor(queriedColor, for: member.id)
-						} else {
-							layout.stage.setPageThemeColor(state.liveTabStates[member.id]?.pageThemeColor, for: member.id)
-						}
-					}
-				}
-				for oldHandle in Array(state.attachedHandles) where !targetHandles.contains(oldHandle) {
-					let wasInSingleStageHost = (state.attachedHostViewsByHandle[oldHandle] == singleHostID)
-					exitHTML5FullScreenIfNeeded(forTab: oldHandle)
-					_ = api.pointee.tab_set_visible?(oldHandle, 0)
-					state.attachedHandles.remove(oldHandle)
-					state.attachedHostViewsByHandle.removeValue(forKey: oldHandle)
-					if wasInSingleStageHost
-						&& state.itemIDsByTabHandle[oldHandle] != nil
-						&& state.warmWebViewPoolCapacity > 0 {
-						state.recordWarmPooledHandle(oldHandle)
-					} else {
-						_ = api.pointee.tab_detach?(oldHandle)
-					}
-				}
-				evictOverflowWarmPooledHandles()
-				if let focusedHandle = state.tabHandles[active.id], targetHandles.contains(focusedHandle) {
-					state.activeAttachedHandle = focusedHandle
-					_ = api.pointee.tab_focus?(focusedHandle)
-				} else {
-					state.activeAttachedHandle = targetHandles.first
-				}
-				syncDevToolsHostingForStageIfNeeded()
-				return
-			}
-		}
-		if state.isProfileReady(active.profileID), let handle = state.tabHandles[active.id] {
-			switchEngineToLiveHandle(handle)
-		} else if state.isProfileReady(active.profileID) {
-			_ = instantiateAndAttach(active)
-		}
-	}
-
-	func attachHandleIfNeeded(_ handle: ri_handle, to hostView: StageWebHostView) {
-		let hostID = ObjectIdentifier(hostView)
-		if state.attachedHandles.contains(handle) && state.attachedHostViewsByHandle[handle] == hostID {
-			return
-		}
-		let viewPtr = Unmanaged.passUnretained(hostView.pageHostView).toOpaque()
-		report(api.pointee.tab_attach?(handle, viewPtr) ?? RI_FAILED, operation: "attach tab")
-		state.attachedHandles.insert(handle)
-		state.attachedHostViewsByHandle[handle] = hostID
-	}
-
-	func detachHandleFromStage(_ handle: ri_handle) {
-		exitHTML5FullScreenIfNeeded(forTab: handle)
-		_ = api.pointee.tab_set_visible?(handle, 0)
-		_ = api.pointee.tab_detach?(handle)
-		state.attachedHandles.remove(handle)
-		state.attachedHostViewsByHandle.removeValue(forKey: handle)
-		state.removeWarmPooledHandle(handle)
-		if state.activeAttachedHandle == handle {
-			state.activeAttachedHandle = nil
-		}
-		syncDevToolsHostingForStageIfNeeded()
-	}
-
-	func detachAllStageHandles() {
-		if let fsHandle = state.fullscreenTabHandle, fsHandle != state.activePeekTabHandle {
-			exitHTML5FullScreen(forTab: fsHandle)
-		}
-		for handle in state.attachedHandles {
-			_ = api.pointee.tab_set_visible?(handle, 0)
-			_ = api.pointee.tab_detach?(handle)
-		}
-		if let single = state.activeAttachedHandle, !state.attachedHandles.contains(single) {
-			_ = api.pointee.tab_set_visible?(single, 0)
-			_ = api.pointee.tab_detach?(single)
-		}
-		for pooled in state.takeAllWarmPooledHandles() where !state.attachedHandles.contains(pooled) && pooled != state.activeAttachedHandle {
-			_ = api.pointee.tab_detach?(pooled)
-		}
-		state.attachedHandles.removeAll()
-		state.attachedHostViewsByHandle.removeAll()
-		state.activeAttachedHandle = nil
-		syncDevToolsHostingForStageIfNeeded()
-	}
-
-	func ensureLiveHandle(for item: SidebarItemRecord) -> ri_handle? {
-		if let existing = state.tabHandles[item.id] {
-			return existing
-		}
-		guard let profileHandle = state.profileHandles[item.profileID] else { return nil }
-		let wasSleeping = item.isSleeping
-		let savedScroll = item.savedScrollPosition
-		let targetURL = item.effectiveURL.flatMap { $0.isEmpty ? nil : $0 } ?? "about:blank"
-
-		if wasSleeping {
-			do {
-				try store.setTabSleeping(itemID: item.id, isSleeping: false, savedScroll: savedScroll)
-				state.updateItemInMemory(item.id) { $0.isSleeping = false }
-			} catch {
-				reportStoreError(error, operation: "clear sleeping state on wake")
-			}
-		}
-
-		var newHandle: ri_handle = 0
-		let status: ri_status
-		if wasSleeping && targetURL != "about:blank" && api.pointee.tab_navigate != nil {
-			status = "about:blank".withCString { api.pointee.tab_create?(profileHandle, $0, &newHandle) ?? RI_FAILED }
-			if status == RI_OK && newHandle != 0 {
-				let navStatus = targetURL.withCString { api.pointee.tab_navigate?(newHandle, $0) ?? RI_FAILED }
-				report(navStatus, operation: "navigate woken sleeping tab")
-			}
-		} else {
-			status = targetURL.withCString { api.pointee.tab_create?(profileHandle, $0, &newHandle) ?? RI_FAILED }
-		}
-		report(status, operation: "create tab")
-		guard status == RI_OK, newHandle != 0 else { return nil }
-
-		if wasSleeping, let savedScroll {
-			state.pendingScrollRestore[item.id] = savedScroll
-		}
-
-		state.tabHandles[item.id] = newHandle
-		state.itemIDsByTabHandle[newHandle] = item.id
-		state.liveTabStates[item.id] = LiveTabRuntimeState(itemID: item.id, profileID: item.profileID, handle: newHandle)
-		state.pendingNavigations[newHandle] = targetURL
-		return newHandle
 	}
 }

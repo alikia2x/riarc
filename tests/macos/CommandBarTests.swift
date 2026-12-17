@@ -1498,34 +1498,34 @@ enum CommandBarTests {
 			coordinator.commandBarDismiss()
 
 			// 3. Stale per-item favicon cleanup on unload, reset, re-anchor, cross-profile move, clearSiteData, clearHistory, stop.
-			coordinator.state.faviconStores[defaultProfile.id]?.ingest(
+			coordinator.state.profileRuntime.faviconStore(forProfileID: defaultProfile.id)?.ingest(
 				wavwonderPNG,
 				pageURL: "https://docs.example/home",
 				iconURL: "https://docs.example/favicon.ico"
 			)
-			coordinator.state.faviconStores[defaultProfile.id]?.ingest(
+			coordinator.state.profileRuntime.faviconStore(forProfileID: defaultProfile.id)?.ingest(
 				chatgptPNG,
 				pageURL: "https://other.example/away",
 				iconURL: "https://other.example/favicon.ico"
 			)
-			coordinator.state.faviconStores[defaultProfile.id]?.ingest(
+			coordinator.state.profileRuntime.faviconStore(forProfileID: defaultProfile.id)?.ingest(
 				archivePNG,
 				pageURL: "https://mail.example/",
 				iconURL: "https://mail.example/favicon.ico"
 			)
-			let docsAnchorIcon = coordinator.state.faviconStores[defaultProfile.id]!.image(forPageURL: "https://docs.example/home")!
-			let awayIcon = coordinator.state.faviconStores[defaultProfile.id]!.image(forPageURL: "https://other.example/away")!
-			let mailIcon = coordinator.state.faviconStores[defaultProfile.id]!.image(forPageURL: "https://mail.example/")!
+			let docsAnchorIcon = coordinator.state.profileRuntime.faviconStore(forProfileID: defaultProfile.id)!.image(forPageURL: "https://docs.example/home")!
+			let awayIcon = coordinator.state.profileRuntime.faviconStore(forProfileID: defaultProfile.id)!.image(forPageURL: "https://other.example/away")!
+			_ = coordinator.state.profileRuntime.faviconStore(forProfileID: defaultProfile.id)!.image(forPageURL: "https://mail.example/")!
 
-			// Unload pinned tab navigated away -> clears awayIcon and re-hydrates docsAnchorIcon.
-			coordinator.state.faviconImagesByItemID[pinnedTab.id] = awayIcon
+			// Unload pinned tab navigated away -> clears awayIcon and resolves docsAnchorIcon from FaviconStore.
+			coordinator.state.tabRuntime.mutateRuntime(forItemID: pinnedTab.id) { $0.liveFavicon = awayIcon }
 			_ = coordinator.unloadPinnedOrFavoriteItem(pinnedTab.id)
 			precondition(
 				coordinator.faviconImage(for: pinnedTab.id) === docsAnchorIcon,
 				"unloading a pinned tab must clear its navigated-away icon and re-hydrate its anchor icon"
 			)
 
-			// Re-anchor dormant pinned tab to uncached URL -> clears old docsAnchorIcon.
+			// Re-anchor dormant pinned tab to uncached URL -> resolves nil for new URL.
 			coordinator.setItemAnchorURL(pinnedTab.id, anchorURL: "https://brandnew.example/")
 			precondition(
 				coordinator.faviconImage(for: pinnedTab.id) == nil,
@@ -1533,7 +1533,6 @@ enum CommandBarTests {
 			)
 
 			// Reset to anchor clears stale navigated-away icon.
-			coordinator.state.faviconImagesByItemID[pinnedTab.id] = awayIcon
 			coordinator.state.updateItemInMemory(pinnedTab.id) { $0.currentURL = "https://other.example/away" }
 			coordinator.resetItemToAnchor(pinnedTab.id)
 			precondition(
@@ -1541,16 +1540,14 @@ enum CommandBarTests {
 				"resetItemToAnchor must clear the stale navigated-away favicon"
 			)
 
-			// Cross-profile favorite move clears old profile's per-item icon immediately.
-			coordinator.state.faviconImagesByItemID[favTab.id] = mailIcon
+			// Cross-profile favorite move isolates favicons by profile.
 			coordinator.moveFavorite(favTab.id, toProfile: workProfile.id)
 			precondition(
 				coordinator.faviconImage(for: favTab.id) == nil,
 				"moving a favorite cross-profile must clear the previous profile's per-item favicon"
 			)
 
-			// Cross-profile item move clears old profile's per-item icon immediately.
-			coordinator.state.faviconImagesByItemID[pinnedTab.id] = docsAnchorIcon
+			// Cross-profile item move isolates favicons by profile.
 			try! coordinator.moveItem(
 				pinnedTab.id,
 				toSection: .pinned,
@@ -1564,14 +1561,14 @@ enum CommandBarTests {
 			)
 
 			// clearSiteData(origin:) clears origin from FaviconStore and matching per-item icons while preserving other origins.
-			coordinator.state.faviconStores[defaultProfile.id]?.ingest(
+			coordinator.state.profileRuntime.faviconStore(forProfileID: defaultProfile.id)?.ingest(
 				wavwonderPNG,
 				pageURL: "https://keep.example/page",
 				iconURL: "https://keep.example/favicon.ico"
 			)
 			coordinator.clearSiteData(origin: "https://chatgpt.com/some/path")
 			precondition(
-				coordinator.state.faviconStores[defaultProfile.id]?.image(forPageURL: "https://chatgpt.com/", allowOriginFallback: true) == nil,
+				coordinator.state.profileRuntime.faviconStore(forProfileID: defaultProfile.id)?.image(forPageURL: "https://chatgpt.com/", allowOriginFallback: true) == nil,
 				"clearSiteData must evict matching origin from FaviconStore"
 			)
 			precondition(
@@ -1579,13 +1576,13 @@ enum CommandBarTests {
 				"clearSiteData must clear per-item favicon for tabs on the cleared origin"
 			)
 			precondition(
-				coordinator.state.faviconStores[defaultProfile.id]?.image(forPageURL: "https://keep.example/page") != nil,
+				coordinator.state.profileRuntime.faviconStore(forProfileID: defaultProfile.id)?.image(forPageURL: "https://keep.example/page") != nil,
 				"clearSiteData must not evict unrelated origins"
 			)
 
 			// 4. Async Chromium favicon lookup for History and Archives views.
 			let historyModel = coordinator.historyViewModel
-			historyModel.syncContext(profileID: defaultProfile.id, fallbackEntries: [], liveSupported: false)
+			historyModel.syncContext(profileID: defaultProfile.id, liveSupported: false)
 			let histURL = "https://history-async.example/article"
 			precondition(historyModel.cachedFavicon(for: histURL) == nil)
 			historyModel.requestFaviconIfNeeded(for: histURL)
@@ -1628,7 +1625,7 @@ enum CommandBarTests {
 			// clearHistory(for:) clears FaviconStore associations and invalidates History/Archives cached icons.
 			coordinator.clearHistory(for: defaultProfile.id)
 			precondition(
-				coordinator.state.faviconStores[defaultProfile.id]?.image(forPageURL: "https://keep.example/page") == nil,
+				coordinator.state.profileRuntime.faviconStore(forProfileID: defaultProfile.id)?.image(forPageURL: "https://keep.example/page") == nil,
 				"clearHistory must clear FaviconStore cached associations for that profile"
 			)
 			precondition(
@@ -1636,12 +1633,12 @@ enum CommandBarTests {
 				"clearHistory must invalidate History and Archives view cached favicons"
 			)
 
-			// Teardown (stop) clears all per-item favicons.
-			coordinator.state.faviconImagesByItemID[chatgptTab.id] = chatgptIcon
+			// Teardown (stop) clears all live runtimes & favicon stores.
 			coordinator.stop()
 			precondition(
-				coordinator.state.faviconImagesByItemID.isEmpty,
-				"stop() must clear all per-item favicon images on teardown"
+				coordinator.state.tabRuntime.allRuntimes.isEmpty
+					&& coordinator.state.profileRuntime.allSessions.isEmpty,
+				"stop() must clear all live tab runtimes and profile favicon stores on teardown"
 			)
 		}
 	}

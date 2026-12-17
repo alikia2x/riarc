@@ -392,15 +392,18 @@ enum ClientHardeningAndPerfTests {
 			}
 			precondition(coordinator.sidebarView.model.snapshotUpdateCount == updatesAfterStart,
 			             "Rapid in-progress download ticks must be throttled without refreshing sidebar")
-			precondition(!coordinator.pendingThrottledDownloads.isEmpty)
+			precondition(!coordinator.state.streams.pendingThrottledDownloads.isEmpty)
 			let dbDuringThrottle = try! store.loadSnapshotDownloads(profileID: profile.id, limit: 10)
 			precondition(dbDuringThrottle[0].receivedBytes == 100,
 			             "Throttled in-progress ticks must not hammer SQLite before throttle interval elapses")
 
-			// Flushing coalesces all 20 ticks into a single SQLite upsert & single refresh.
+			// Flushing coalesces all 20 ticks into a single SQLite upsert & decoupled stream update.
+			let structGenBeforeFlush = coordinator.state.structureGeneration
 			coordinator.flushPendingDownloadUpdates()
-			precondition(coordinator.pendingThrottledDownloads.isEmpty)
-			precondition(coordinator.sidebarView.model.snapshotUpdateCount == updatesAfterStart + 1)
+			precondition(coordinator.state.streams.pendingThrottledDownloads.isEmpty)
+			precondition(coordinator.state.structureGeneration == structGenBeforeFlush,
+			             "Flushing download progress must not invalidate structural workspace cache")
+			precondition(coordinator.sidebarView.model.snapshot.downloads.first?.receivedBytes == 2100)
 			let dbAfterFlush = try! store.loadSnapshotDownloads(profileID: profile.id, limit: 10)
 			precondition(dbAfterFlush[0].receivedBytes == 2100)
 
@@ -445,7 +448,7 @@ enum ClientHardeningAndPerfTests {
 				fileName: "archive.zip",
 				isPaused: false
 			)
-			precondition(coordinator.pendingThrottledDownloads.isEmpty)
+			precondition(coordinator.state.streams.pendingThrottledDownloads.isEmpty)
 			let dbAfterComplete = try! store.loadSnapshotDownloads(profileID: profile.id, limit: 10)
 			precondition(dbAfterComplete[0].state == .completed && dbAfterComplete[0].receivedBytes == 10_000,
 			             "Terminal download state must flush immediately to SQLite")
@@ -563,7 +566,7 @@ enum ClientHardeningAndPerfTests {
 					targetPath: "/tmp/deinit.bin",
 					fileName: "deinit.bin"
 				)
-				precondition(!coordinator.pendingThrottledDownloads.isEmpty)
+				precondition(!coordinator.state.streams.pendingThrottledDownloads.isEmpty)
 				// Intentionally do NOT call coordinator.stop(); rely on deinit teardown!
 			}
 			precondition(weakCoordinator == nil, "BrowserSessionCoordinator must deallocate cleanly without retain cycles")

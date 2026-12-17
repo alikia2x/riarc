@@ -564,58 +564,23 @@ enum WorkspaceSiteControlsHistoryTests {
 		do {
 			let store = try WorkspaceStore(databaseURL: dbURL)
 			let migrated = try store.loadSnapshot()
-			precondition(migrated.profiles.count == 2 && migrated.items.count == 1 && migrated.downloads.count == 1,
-			             "v3 -> v6 migration must preserve all v3 records cleanly")
-
-			// History CRUD
-			let t1 = Date(timeIntervalSince1970: 1_760_000_100)
-			let t2 = Date(timeIntervalSince1970: 1_760_000_200)
-			let t3 = Date(timeIntervalSince1970: 1_760_000_300)
-			try store.recordHistoryVisit(profileID: profileID, url: "https://Example.COM:443/docs", title: "", visitedAt: t1)
-			try store.recordHistoryVisit(profileID: profileID, url: "https://Example.COM:443/docs", title: "Example Docs", visitedAt: t2)
-			try store.recordHistoryVisit(profileID: profileID, url: "https://Example.COM:443/docs", title: "", visitedAt: t3)
-			try store.recordHistoryVisit(profileID: profileID, url: "https://example.com:8443/admin", title: "Admin Port", visitedAt: t2)
-			try store.recordHistoryVisit(profileID: profileID, url: "https://example.com.evil.org/phish", title: "Evil", visitedAt: t2)
-			try store.recordHistoryVisit(profileID: otherProfileID, url: "https://example.com/docs", title: "Other Profile", visitedAt: t3)
-
-			let allProfileHistory = try store.searchHistory(profileID: profileID, query: "")
-			precondition(allProfileHistory.count == 3)
-			precondition(allProfileHistory[0].url == "https://Example.COM:443/docs")
-			precondition(allProfileHistory[0].visitCount == 3, "repeat visits must increment visit_count")
-			precondition(allProfileHistory[0].title == "Example Docs", "empty title on later visit must preserve existing title")
-
-			try store.updateHistoryTitle(profileID: profileID, url: "https://example.com:8443/admin", title: "Admin Console")
-			let adminSearch = try store.searchHistory(profileID: profileID, query: "console")
-			precondition(adminSearch.count == 1 && adminSearch[0].title == "Admin Console")
-
-			// deleteOriginHistory must match normalized scheme + host + port without touching different port, sibling domain, or other profile.
-			try store.deleteOriginHistory(profileID: profileID, origin: "https://example.com")
-			let remainingAfterOriginDelete = try store.searchHistory(profileID: profileID, query: "")
-			precondition(remainingAfterOriginDelete.count == 2)
-			precondition(remainingAfterOriginDelete.contains { $0.url == "https://example.com:8443/admin" })
-			precondition(remainingAfterOriginDelete.contains { $0.url == "https://example.com.evil.org/phish" })
-			let otherProfileHistoryCount = try store.searchHistory(profileID: otherProfileID, query: "").count
-			precondition(otherProfileHistoryCount == 1)
-
-			try store.deleteHistoryEntry(id: remainingAfterOriginDelete[0].id)
-			let afterSingleDeleteCount = try store.searchHistory(profileID: profileID, query: "").count
-			precondition(afterSingleDeleteCount == 1)
-			try store.clearHistory(profileID: profileID)
-			let afterClearIsEmpty = try store.searchHistory(profileID: profileID, query: "").isEmpty
-			let otherAfterClearCount = try store.searchHistory(profileID: otherProfileID, query: "").count
-			precondition(afterClearIsEmpty)
-			precondition(otherAfterClearCount == 1)
+			let migratedDownloads = try store.loadDownloadsSnapshot(profileIDs: migrated.profiles.map(\.id))
+			precondition(migrated.profiles.count == 2 && migrated.items.count == 1 && migratedDownloads.count == 1,
+			             "v3 -> v9 migration must preserve all active workspace & download records cleanly")
 			store.close()
 
-			// Legacy imported_boosts table and rows remain intact in SQLite for backwards compatibility.
+			// Schema v9 drops dead tables (history_entries, site_permissions, imported_boosts) cleanly.
 			var verifyDB: OpaquePointer?
 			precondition(sqlite3_open_v2(dbURL.path, &verifyDB, SQLITE_OPEN_READONLY, nil) == SQLITE_OK && verifyDB != nil)
 			defer { sqlite3_close_v2(verifyDB) }
-			var boostStmt: OpaquePointer?
-			precondition(sqlite3_prepare_v2(verifyDB, "SELECT COUNT(*) FROM imported_boosts;", -1, &boostStmt, nil) == SQLITE_OK && boostStmt != nil)
-			defer { sqlite3_finalize(boostStmt) }
-			precondition(sqlite3_step(boostStmt) == SQLITE_ROW && sqlite3_column_int64(boostStmt, 0) == 1,
-			             "legacy imported_boosts rows must remain intact across schema migration")
+			for droppedTable in ["history_entries", "site_permissions", "imported_boosts"] {
+				var tableStmt: OpaquePointer?
+				let sql = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '\(droppedTable)';"
+				precondition(sqlite3_prepare_v2(verifyDB, sql, -1, &tableStmt, nil) == SQLITE_OK && tableStmt != nil)
+				defer { sqlite3_finalize(tableStmt) }
+				precondition(sqlite3_step(tableStmt) == SQLITE_ROW && sqlite3_column_int64(tableStmt, 0) == 0,
+				             "schema v9 must drop dead unused table \(droppedTable)")
+			}
 			var stmt: OpaquePointer?
 			precondition(sqlite3_prepare_v2(verifyDB, "SELECT MAX(version) FROM schema_migrations;", -1, &stmt, nil) == SQLITE_OK && stmt != nil)
 			defer { sqlite3_finalize(stmt) }
@@ -633,7 +598,7 @@ enum WorkspaceSiteControlsHistoryTests {
 		defer { try? FileManager.default.removeItem(at: tempDir) }
 		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
 
-		var virtualNow = Date(timeIntervalSince1970: 1_760_001_000)
+		let virtualNow = Date(timeIntervalSince1970: 1_760_001_000)
 		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0, createdAt: virtualNow)
 		var space = SpaceRecord(profileID: profile.id, name: "Personal", sortOrder: 0, createdAt: virtualNow)
 		let tab = SidebarItemRecord(
@@ -670,34 +635,17 @@ enum WorkspaceSiteControlsHistoryTests {
 			SiteControlsMockSDK.emitProfileReady(profile: profileHandle)
 			let tabHandle = coordinator.liveHandle(for: tab.id)!
 
-			// Internal schemes must not be recorded in history.
-			SiteControlsMockSDK.emitNavigationFinished(profile: profileHandle, tab: tabHandle, url: "about:blank")
-			SiteControlsMockSDK.emitNavigationFinished(profile: profileHandle, tab: tabHandle, url: "chrome://settings")
-			SiteControlsMockSDK.emitNavigationFinished(profile: profileHandle, tab: tabHandle, url: "devtools://devtools/bundled/inspector.html")
-			precondition(try! store.searchHistory(profileID: profile.id, query: "").isEmpty,
-			             "about:blank, chrome:, and devtools: must not be recorded in history")
+			// Internal schemes must not qualify as history URLs.
+			precondition(!BrowserSessionCoordinator.shouldRecordHistoryURL("about:blank"))
+			precondition(!BrowserSessionCoordinator.shouldRecordHistoryURL("chrome://settings"))
+			precondition(!BrowserSessionCoordinator.shouldRecordHistoryURL("devtools://devtools/bundled/inspector.html"))
+			precondition(BrowserSessionCoordinator.shouldRecordHistoryURL("file:///tmp/notes.html"))
 
-			// Real HTTP(S) navigation records history and increments visitCount.
+			// Real HTTP(S) navigation updates tab URL & title.
 			let dirtyURL = "https://news.example:8443/story?utm_source=digest&id=42&fbclid=xyz#comments"
 			SiteControlsMockSDK.emitNavigationFinished(profile: profileHandle, tab: tabHandle, url: dirtyURL)
 			SiteControlsMockSDK.emitTitleChanged(profile: profileHandle, tab: tabHandle, url: dirtyURL, title: "Breaking Story")
-
-			virtualNow = virtualNow.addingTimeInterval(30)
-			SiteControlsMockSDK.emitNavigationFinished(profile: profileHandle, tab: tabHandle, url: dirtyURL)
-
-			// file:// navigation is recorded.
-			virtualNow = virtualNow.addingTimeInterval(15)
-			SiteControlsMockSDK.emitNavigationFinished(profile: profileHandle, tab: tabHandle, url: "file:///tmp/notes.html")
-
-			let storedHistory = try! store.searchHistory(profileID: profile.id, query: "")
-			precondition(storedHistory.count == 2)
-			let storyEntry = storedHistory.first { $0.url == dirtyURL }!
-			precondition(storyEntry.title == "Breaking Story")
-			precondition(storyEntry.visitCount == 2)
-			precondition(coordinator.sidebarView.model.snapshot.historyEntries.count == 2)
-
-			// Navigate back to dirtyURL so Copy Clean URL operates on it.
-			SiteControlsMockSDK.emitNavigationFinished(profile: profileHandle, tab: tabHandle, url: dirtyURL)
+			precondition(coordinator.activeItem?.title == "Breaking Story")
 
 			let initialCopiedToken = coordinator.sidebarView.model.snapshot.copiedCleanURLToken
 			coordinator.perform(.copyCleanURL)
@@ -724,20 +672,17 @@ enum WorkspaceSiteControlsHistoryTests {
 			precondition(SiteControlsMockSDK.createdTabURLs.count == countBeforeOpen + 1)
 			precondition(SiteControlsMockSDK.createdTabURLs.last == dirtyURL)
 
-			// Deleting single entry & clearing history updates Chromium HistoryService, store, and snapshot.
-			coordinator.deleteHistoryEntry(storyEntry.id)
+			// Deleting single URL & clearing history forwards directly to Chromium HistoryService.
+			coordinator.deleteHistoryURL(dirtyURL, profileID: profile.id)
 			precondition(
 				SiteControlsMockSDK.deletedHistoryURLs.contains { $0.0 == profileHandle && $0.1 == dirtyURL },
-				"deleteHistoryEntry must forward deleted URL to Chromium HistoryService"
+				"deleteHistoryURL must forward deleted URL to Chromium HistoryService"
 			)
-			precondition(try! store.searchHistory(profileID: profile.id, query: "").count == 1)
 			coordinator.clearHistory()
 			precondition(
 				SiteControlsMockSDK.clearedHistoryProfiles.contains(profileHandle),
 				"clearHistory must invoke Chromium HistoryService / BrowsingDataRemover clear"
 			)
-			precondition(try! store.searchHistory(profileID: profile.id, query: "").isEmpty)
-			precondition(coordinator.sidebarView.model.snapshot.historyEntries.isEmpty)
 		}
 	}
 
@@ -746,7 +691,7 @@ enum WorkspaceSiteControlsHistoryTests {
 		defer { try? FileManager.default.removeItem(at: tempDir) }
 		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
 
-		var virtualNow = Date(timeIntervalSince1970: 1_760_001_500)
+		let virtualNow = Date(timeIntervalSince1970: 1_760_001_500)
 		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0, createdAt: virtualNow)
 		var space = SpaceRecord(profileID: profile.id, name: "Personal", sortOrder: 0, createdAt: virtualNow)
 		let todayTab = SidebarItemRecord(
@@ -776,12 +721,6 @@ enum WorkspaceSiteControlsHistoryTests {
 
 		let store = try! WorkspaceStore(databaseURL: dbURL)
 		try! store.applyImport(profiles: [profile], spaces: [space], items: [todayTab, pinnedTab], setActiveSpaceID: space.id)
-		try! store.recordHistoryVisit(
-			profileID: profile.id,
-			url: "https://anchor.example/docs",
-			title: "Anchor Docs",
-			visitedAt: virtualNow
-		)
 
 		SiteControlsMockSDK.reset()
 		var api = SiteControlsMockSDK.makeAPI()
@@ -794,54 +733,20 @@ enum WorkspaceSiteControlsHistoryTests {
 			SiteControlsMockSDK.emitProfileReady(profile: profileHandle)
 			let todayHandle = coordinator.liveHandle(for: todayTab.id)!
 
-			// 1. Failed navigation (event.code != 0) must not be recorded in history_entries.
-			let failedURL = "https://unreachable.example/missing"
-			SiteControlsMockSDK.emitNavigationStarted(profile: profileHandle, tab: todayHandle, url: failedURL)
-			SiteControlsMockSDK.emitNavigationFinished(profile: profileHandle, tab: todayHandle, url: failedURL, code: -105)
-			let afterFailure = try! store.searchHistory(profileID: profile.id, query: "")
-			precondition(
-				!afterFailure.contains { $0.url == failedURL },
-				"failed navigation with non-zero event.code must not be recorded in history"
-			)
-
-			// 2. Real Chromium sequence: TitleWasSet fires before DidStopLoading (which sends empty event.text).
+			// 1. Observed page title is URL-scoped and cleared on failed navigation.
 			let urlA = "https://site-a.example/one"
-			let urlB = "https://site-b.example/two"
 			SiteControlsMockSDK.emitNavigationStarted(profile: profileHandle, tab: todayHandle, url: urlA)
 			SiteControlsMockSDK.emitTitleChanged(profile: profileHandle, tab: todayHandle, url: urlA, title: "Page A")
 			SiteControlsMockSDK.emitNavigationFinished(profile: profileHandle, tab: todayHandle, url: urlA, code: 0)
+			precondition(coordinator.state.tabRuntime.runtime(forItemID: todayTab.id)?.observedTitle(matching: urlA) == "Page A")
 
-			virtualNow = virtualNow.addingTimeInterval(10)
-			SiteControlsMockSDK.emitNavigationStarted(profile: profileHandle, tab: todayHandle, url: urlB)
-			SiteControlsMockSDK.emitTitleChanged(profile: profileHandle, tab: todayHandle, url: urlB, title: "Page B")
-			SiteControlsMockSDK.emitNavigationFinished(profile: profileHandle, tab: todayHandle, url: urlB, code: 0)
+			// 2. Failed navigation clears stale observedPageTitle.
+			let failedURL = "https://unreachable.example/missing"
+			SiteControlsMockSDK.emitNavigationStarted(profile: profileHandle, tab: todayHandle, url: failedURL)
+			SiteControlsMockSDK.emitNavigationFinished(profile: profileHandle, tab: todayHandle, url: failedURL, code: -105)
+			precondition(coordinator.state.tabRuntime.runtime(forItemID: todayTab.id)?.observedPageTitle == nil)
 
-			let afterB = try! store.searchHistory(profileID: profile.id, query: "")
-			let entryB = afterB.first { $0.url == urlB }!
-			precondition(
-				entryB.title == "Page B",
-				"RI_NAVIGATION_FINISHED with empty event.text must resolve title observed for urlB; got '\(entryB.title)'"
-			)
-
-			// 3. Navigating to urlC without RI_TITLE_CHANGED must not inherit Page B's title.
-			let urlC = "https://site-c.example/three"
-			virtualNow = virtualNow.addingTimeInterval(10)
-			SiteControlsMockSDK.emitNavigationStarted(profile: profileHandle, tab: todayHandle, url: urlC)
-			SiteControlsMockSDK.emitNavigationFinished(profile: profileHandle, tab: todayHandle, url: urlC, code: 0)
-
-			let afterC = try! store.searchHistory(profileID: profile.id, query: "")
-			let entryC = afterC.first { $0.url == urlC }!
-			precondition(
-				entryC.title == "site-c.example",
-				"navigation to urlC without RI_TITLE_CHANGED must use host fallback instead of stale Page B title; got '\(entryC.title)'"
-			)
-
-			// Late RI_TITLE_CHANGED for urlC updates urlC's history title.
-			SiteControlsMockSDK.emitTitleChanged(profile: profileHandle, tab: todayHandle, url: urlC, title: "Page C")
-			let entryCAfterTitle = try! store.searchHistory(profileID: profile.id, query: "").first { $0.url == urlC }!
-			precondition(entryCAfterTitle.title == "Page C")
-
-			// 4. Transient RI_TITLE_CHANGED with about:blank on a pinned tab must not overwrite anchorURL history or item title.
+			// 3. Transient RI_TITLE_CHANGED with about:blank on a pinned tab must not overwrite pinned tab title.
 			coordinator.activateItem(pinnedTab.id)
 			let pinnedHandle = coordinator.liveHandle(for: pinnedTab.id)!
 			SiteControlsMockSDK.emitTitleChanged(profile: profileHandle, tab: pinnedHandle, url: "about:blank", title: "about:blank")
@@ -850,13 +755,6 @@ enum WorkspaceSiteControlsHistoryTests {
 			precondition(
 				pinnedItemAfterBlank.title == "Anchor Docs",
 				"transient about:blank title must not overwrite pinned tab title"
-			)
-			let anchorEntry = try! store.searchHistory(profileID: profile.id, query: "").first {
-				$0.url == "https://anchor.example/docs"
-			}!
-			precondition(
-				anchorEntry.title == "Anchor Docs",
-				"transient about:blank RI_TITLE_CHANGED must not overwrite pinned tab anchorURL history entry; got '\(anchorEntry.title)'"
 			)
 		}
 	}
@@ -902,8 +800,6 @@ enum WorkspaceSiteControlsHistoryTests {
 			items: [appTab, otherTab],
 			setActiveSpaceID: space.id
 		)
-		try! store.recordHistoryVisit(profileID: profile.id, url: "https://app.example/dashboard", title: "App", visitedAt: nowDate)
-		try! store.recordHistoryVisit(profileID: profile.id, url: "https://other.example/home", title: "Other", visitedAt: nowDate)
 
 		SiteControlsMockSDK.reset()
 		var api = SiteControlsMockSDK.makeAPI()
@@ -953,11 +849,11 @@ enum WorkspaceSiteControlsHistoryTests {
 			)
 			coordinator.respondToPermission(requestID: 9003, decision: RI_PERMISSION_DENY)
 
-			// Chromium HostContentSettingsMap is the source of truth for site permissions (no SQLite split-brain).
+			// Chromium HostContentSettingsMap is the sole source of truth for site permissions (no SQLite site_permissions table).
 			var checkDB: OpaquePointer?
 			precondition(sqlite3_open_v2(dbURL.path, &checkDB, SQLITE_OPEN_READONLY, nil) == SQLITE_OK && checkDB != nil)
 			var countStmt: OpaquePointer?
-			precondition(sqlite3_prepare_v2(checkDB, "SELECT COUNT(*) FROM site_permissions;", -1, &countStmt, nil) == SQLITE_OK && countStmt != nil)
+			precondition(sqlite3_prepare_v2(checkDB, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='site_permissions';", -1, &countStmt, nil) == SQLITE_OK && countStmt != nil)
 			precondition(sqlite3_step(countStmt) == SQLITE_ROW && sqlite3_column_int64(countStmt, 0) == 0,
 			             "runtime site permissions must live in Chromium HostContentSettingsMap, not SQLite")
 			sqlite3_finalize(countStmt)
@@ -993,20 +889,13 @@ enum WorkspaceSiteControlsHistoryTests {
 			)
 			precondition(coordinator.sidebarView.model.snapshot.activeSitePermissions.count == 2)
 
-			// Clearing a file:// URL must be a no-op and never wipe local file history.
-			_ = try! store.recordHistoryVisit(profileID: profile.id, url: "file:///tmp/notes.html", title: "Notes")
+			// Clearing a file:// URL must be a no-op.
 			SiteControlsMockSDK.clearedSiteDataCalls.removeAll()
 			coordinator.clearSiteData(origin: "file:///tmp/notes.html")
 			precondition(
 				SiteControlsMockSDK.clearedSiteDataCalls.isEmpty,
 				"clearSiteData must ignore file:// origins"
 			)
-			let historyWithFile = try! store.searchHistory(profileID: profile.id, query: "notes")
-			precondition(
-				historyWithFile.map(\.url) == ["file:///tmp/notes.html"],
-				"clearSiteData on file:// must never delete file:// history entries"
-			)
-			try! store.deleteHistoryEntry(id: historyWithFile[0].id)
 
 			// Zoom appTab to 1.5 before clearing site data.
 			coordinator.setZoomActiveTab(1.5)
@@ -1022,9 +911,6 @@ enum WorkspaceSiteControlsHistoryTests {
 				SiteControlsMockSDK.clearedSiteDataCalls.contains { $0.0 == profileHandle && $0.1 == "https://app.example" },
 				"clearSiteData must invoke Chromium profile_clear_site_data (BrowsingDataRemover)"
 			)
-			let remainingHistory = try! store.searchHistory(profileID: profile.id, query: "")
-			precondition(remainingHistory.map(\.url) == ["https://other.example/home"],
-			             "clearSiteData must clear origin history while preserving other origins")
 			precondition(coordinator.sidebarView.model.snapshot.activeSitePermissions.isEmpty,
 			             "clearSiteData must clear Chromium HostContentSettingsMap origin permissions")
 			precondition(coordinator.runtimeState(for: appTab.id)?.zoomFactor == 1.0,
@@ -1035,47 +921,13 @@ enum WorkspaceSiteControlsHistoryTests {
 				SiteControlsMockSDK.evaluatedScripts.isEmpty,
 				"clearSiteData must use Chromium BrowsingDataRemover instead of JS localStorage.clear()"
 			)
-
-			// Verify clearSiteData refills bounded historyEntries from SQLite when >snapshotHistoryLimitPerProfile entries exist.
-			for i in 0..<WorkspaceStore.snapshotHistoryLimitPerProfile {
-				_ = try! store.recordHistoryVisit(
-					profileID: profile.id,
-					url: "https://keep.example/page/\(i)",
-					title: "Keep \(i)",
-					visitedAt: nowDate.addingTimeInterval(TimeInterval(i + 10))
-				)
-			}
-			_ = try! store.recordHistoryVisit(
-				profileID: profile.id,
-				url: "https://wipe.example/top",
-				title: "Wipe Top",
-				visitedAt: nowDate.addingTimeInterval(1000)
-			)
-			try! coordinator.reloadSnapshot(refreshing: [.history])
-			precondition(coordinator.snapshot.historyEntries.count == WorkspaceStore.snapshotHistoryLimitPerProfile)
-			coordinator.clearSiteData(origin: "https://wipe.example")
-			precondition(
-				coordinator.snapshot.historyEntries.count == WorkspaceStore.snapshotHistoryLimitPerProfile,
-				"clearSiteData must refill bounded historyEntries from SQLite after deleting an origin"
-			)
-			precondition(
-				!coordinator.snapshot.historyEntries.contains(where: { $0.url == "https://wipe.example/top" }),
-				"cleared origin must be absent from refilled historyEntries"
-			)
 		}
 	}
 
 	// MARK: - 5. SidebarViewModel Helpers & Forwarding
 
 	static func testSidebarViewModelHelpersAndForwarding() {
-		let profileID = UUID()
-
-		let h1 = HistoryEntryRecord(profileID: profileID, url: "https://swift.org/blog", title: "Swift Blog")
-		let h2 = HistoryEntryRecord(profileID: profileID, url: "https://example.org", title: "Example")
-		precondition(SidebarViewModel.filteredHistory([h1, h2], matching: "").count == 2)
-		precondition(SidebarViewModel.filteredHistory([h1, h2], matching: "blog").map(\.id) == [h1.id])
-		precondition(SidebarViewModel.filteredHistory([h1, h2], matching: "EXAMPLE").map(\.id) == [h2.id])
-
+		let sampleURL = "https://swift.org/blog"
 		let model = SidebarViewModel()
 		let delegate = MockSidebarActionDelegate()
 		model.delegate = delegate
@@ -1084,8 +936,8 @@ enum WorkspaceSiteControlsHistoryTests {
 		model.setSitePermission(origin: "https://example.com", permissionType: 1, decision: 2)
 		model.resetSitePermission(origin: "https://example.com", permissionType: 1)
 		model.clearSiteData(origin: "https://example.com")
-		model.openHistoryURL(h1.url)
-		model.deleteHistoryEntry(h1.id)
+		model.openHistoryURL(sampleURL)
+		model.deleteHistoryURL(sampleURL)
 		model.clearHistory()
 		model.zoomIn()
 		model.zoomOut()
@@ -1102,8 +954,8 @@ enum WorkspaceSiteControlsHistoryTests {
 		precondition(delegate.setPermissions.count == 1 && delegate.setPermissions[0] == ("https://example.com", 1, 2))
 		precondition(delegate.resetPermissions.count == 1 && delegate.resetPermissions[0] == ("https://example.com", 1))
 		precondition(delegate.clearedSiteDataOrigins == ["https://example.com"])
-		precondition(delegate.openedHistoryURLs == [h1.url])
-		precondition(delegate.deletedHistoryIDs == [h1.id])
+		precondition(delegate.openedHistoryURLs == [sampleURL])
+		precondition(delegate.deletedHistoryURLs == [sampleURL])
 		precondition(delegate.clearedHistoryCount == 1)
 		precondition(delegate.zoomInCount == 1 && delegate.zoomOutCount == 1 && delegate.resetZoomCount == 1)
 		precondition(delegate.findCount == 1 && delegate.printCount == 1 && delegate.toggleDevToolsCount == 1)
@@ -1184,7 +1036,7 @@ enum WorkspaceSiteControlsHistoryTests {
 			historyVM.mutationReloadDebounceInterval = 0
 			precondition(coordinator.historyHandle(for: profileA.id) != nil,
 			             "ready profile must open Chromium history session")
-			precondition(!historyVM.isUsingFallback,
+			precondition(historyVM.isLiveSupported,
 			             "history view model must use live Chromium history stream when history_open is available")
 
 			// Page 1: first 100 entries.
@@ -1210,33 +1062,26 @@ enum WorkspaceSiteControlsHistoryTests {
 			// Background title updates update matching streamed entries in place without wiping loaded pagination pages,
 			// and background navigation notifications while paginated (>1 page) must not reload and wipe loaded pages.
 			let queriesBeforeBackgroundEvents = SiteControlsMockSDK.historyQueries.count
-			coordinator.applyIncrementalHistoryTitleUpdate(
-				profileID: profileA.id,
-				url: "https://history.example/item/250",
-				title: "Swift Deep Archive Entry (Updated)"
+			historyVM.updateTitleInStream(
+				"Swift Deep Archive Entry (Updated)",
+				forURL: "https://history.example/item/250",
+				profileID: profileA.id
 			)
 			precondition(SiteControlsMockSDK.historyQueries.count == queriesBeforeBackgroundEvents,
 			             "background title update must update streamed entries in place without reloading")
 			precondition(historyVM.entries.count == 260)
 			precondition(historyVM.entries.first(where: { $0.url == "https://history.example/item/250" })?.title == "Swift Deep Archive Entry (Updated)")
 
-			let bgEntry = HistoryEntryRecord(
-				profileID: profileA.id,
-				url: "https://background.example/ping",
-				title: "Background Ping",
-				visitCount: 1,
-				lastVisitedAt: referenceNow
-			)
-			coordinator.applyIncrementalHistoryVisit(bgEntry)
+			historyVM.notifyHistoryMutated(profileID: profileA.id)
 			precondition(SiteControlsMockSDK.historyQueries.count == queriesBeforeBackgroundEvents,
 			             "background navigation while paginated must not wipe already-loaded pagination pages")
 			precondition(historyVM.entries.count == 260)
 
 			// Restore original title for the deep-entry open assertion below.
-			coordinator.applyIncrementalHistoryTitleUpdate(
-				profileID: profileA.id,
-				url: "https://history.example/item/250",
-				title: "Swift Deep Archive Entry"
+			historyVM.updateTitleInStream(
+				"Swift Deep Archive Entry",
+				forURL: "https://history.example/item/250",
+				profileID: profileA.id
 			)
 
 			// Opening entry #250 (not in SQLite) preserves its title from Chromium history stream.
@@ -1360,8 +1205,6 @@ enum WorkspaceSiteControlsHistoryTests {
 		let space = SpaceRecord(profileID: profile.id, name: "Personal", sortOrder: 0, createdAt: nowDate)
 		let store = try! WorkspaceStore(databaseURL: dbURL)
 		try! store.applyImport(profiles: [profile], spaces: [space], items: [], setActiveSpaceID: space.id)
-		try! store.recordHistoryVisit(profileID: profile.id, url: "https://swift.org", title: "Swift.org", visitedAt: nowDate)
-		try! store.recordHistoryVisit(profileID: profile.id, url: "https://example.org", title: "Example", visitedAt: nowDate.addingTimeInterval(-86_400))
 
 		SiteControlsMockSDK.reset()
 		var api = SiteControlsMockSDK.makeAPI() // history_open is intentionally nil
@@ -1374,17 +1217,9 @@ enum WorkspaceSiteControlsHistoryTests {
 
 			let historyVM = coordinator.historyViewModel
 			historyVM.setVisible(true)
-			precondition(historyVM.isUsingFallback, "history view model must safely fall back when history_open == nil")
-			precondition(!historyVM.hasMore)
-			precondition(historyVM.entries.count == 2)
-			precondition(historyVM.daySections.count == 2)
-
-			historyVM.updateSearchQuery("swift", immediate: true)
-			precondition(historyVM.entries.map(\.url) == ["https://swift.org"])
-
-			historyVM.deleteEntry(historyVM.entries[0])
-			precondition(historyVM.entries.isEmpty)
-			precondition(try! store.searchHistory(profileID: profile.id, query: "").count == 1)
+			precondition(!historyVM.isLiveSupported,
+			             "history view model must report live stream unavailable when history_open == nil")
+			precondition(!historyVM.hasMore && historyVM.entries.isEmpty && historyVM.daySections.isEmpty)
 		}
 	}
 
@@ -1483,12 +1318,6 @@ enum WorkspaceSiteControlsHistoryTests {
 
 		let store = try! WorkspaceStore(databaseURL: dbURL)
 		try! store.applyImport(profiles: [profile], spaces: [space], items: [siteTab], setActiveSpaceID: space.id)
-		try! store.recordHistoryVisit(
-			profileID: profile.id,
-			url: "https://gemini.google.com/app",
-			title: "Gemini",
-			visitedAt: nowDate
-		)
 
 		SiteControlsMockSDK.reset()
 		var api = SiteControlsMockSDK.makeAPI()
@@ -1516,7 +1345,6 @@ enum WorkspaceSiteControlsHistoryTests {
 			precondition(SiteControlsMockSDK.clearedSiteCookiesCalls.isEmpty)
 			precondition(SiteControlsMockSDK.clearedSiteDataCalls.isEmpty)
 			precondition(coordinator.layout.isToastVisible && coordinator.layout.activeToastMessage == "Cleared Site Cache")
-			precondition(try! store.searchHistory(profileID: profile.id, query: "").count == 1)
 			precondition(viewModel.snapshot.activeSitePermissions.count == 1)
 
 			// Clear Cookies calls profile_clear_site_cookies only and preserves history/permissions.
@@ -1527,7 +1355,6 @@ enum WorkspaceSiteControlsHistoryTests {
 			)
 			precondition(SiteControlsMockSDK.clearedSiteDataCalls.isEmpty)
 			precondition(coordinator.layout.isToastVisible && coordinator.layout.activeToastMessage == "Cleared Site Cookies")
-			precondition(try! store.searchHistory(profileID: profile.id, query: "").count == 1)
 			precondition(viewModel.snapshot.activeSitePermissions.count == 1)
 
 			// Non-HTTP(S) origins are ignored cleanly.

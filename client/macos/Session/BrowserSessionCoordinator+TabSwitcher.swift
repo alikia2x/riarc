@@ -160,7 +160,7 @@ extension BrowserSessionCoordinator {
 		guard let activeSpaceID = state.activeSpace?.id else { return [] }
 		let availableTabs = displayedItems
 		guard availableTabs.count > 1 else { return [] }
-		let liveTabIDs = Set(state.tabHandles.keys)
+		let liveTabIDs = state.tabRuntime.liveItemIDs
 		let recentTabs = tabMRUHistory.resolveRecentTabs(
 			in: activeSpaceID,
 			availableTabs: availableTabs,
@@ -200,7 +200,7 @@ extension BrowserSessionCoordinator {
 				favicon: state.resolvedFavicon(for: item),
 				thumbnail: tabPreviewCache.image(for: item.id),
 				pageThemeColor: state.pageThemeColor(for: item.id),
-				isLive: state.tabHandles[item.id] != nil,
+				isLive: state.tabRuntime.hasLiveTab(forItemID: item.id),
 				isSleeping: item.isSleeping,
 				splitGroupID: splitGroup?.id,
 				splitOrientation: splitGroup?.orientation,
@@ -227,10 +227,23 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
-	// MARK: - NSWindowDelegate Resign / Lifecycle Cleanup
+	// MARK: - NSWindowDelegate Resign / Active / Lifecycle Sync
+
+	func windowDidBecomeKey(_ notification: Notification) {
+		syncWindowHostActiveState()
+	}
+
+	func windowDidBecomeMain(_ notification: Notification) {
+		syncWindowHostActiveState()
+	}
 
 	func windowDidResignKey(_ notification: Notification) {
 		cancelTabSwitcher()
+		syncWindowHostActiveState()
+	}
+
+	func windowDidResignMain(_ notification: Notification) {
+		syncWindowHostActiveState()
 	}
 
 	func windowWillMiniaturize(_ notification: Notification) {
@@ -259,8 +272,11 @@ extension BrowserSessionCoordinator {
 	func cancelBackgroundThumbnailCapture(forTab handle: ri_handle) {
 		pendingThumbnailCaptureTimer?.invalidate()
 		pendingThumbnailCaptureTimer = nil
-		guard let requestID = backgroundThumbnailCaptureRequestIDsByTab.removeValue(forKey: handle) else {
+		guard let requestID = state.tabRuntime.runtime(forHandle: handle)?.backgroundThumbnailCaptureRequestID else {
 			return
+		}
+		state.tabRuntime.mutateRuntime(forHandle: handle) {
+			$0.backgroundThumbnailCaptureRequestID = nil
 		}
 		_ = sdkBridge.cancelCapture(forTab: handle, requestID: requestID)
 	}
@@ -282,14 +298,16 @@ extension BrowserSessionCoordinator {
 		      !isStopped,
 		      hasPageCaptureAPI,
 		      activeUserCaptureRequestIDs.isEmpty,
-		      !sdkBridge.hasPendingCaptures,
 		      let activeItem = state.activeItem,
-		      let handle = state.tabHandles[activeItem.id],
-		      backgroundThumbnailCaptureRequestIDsByTab[handle] == nil,
-		      state.attachedHandles.contains(handle),
+		      let runtime = state.tabRuntime.runtime(forItemID: activeItem.id),
+		      !sdkBridge.hasPendingCapture(forTab: runtime.handle),
+		      runtime.backgroundThumbnailCaptureRequestID == nil,
+		      runtime.isAttached,
 		      recoveryMonitor.state(for: activeItem.id) == .healthy else {
 			return
 		}
+		let handle = runtime.handle
+		let expectedNavGeneration = runtime.navigationGeneration
 		let currentURL = activeItem.effectiveURL ?? ""
 		if !forceRefresh,
 		   let cached = tabPreviewCache.entry(for: activeItem.id),
@@ -321,10 +339,19 @@ extension BrowserSessionCoordinator {
 		let result = sdkBridge.capturePage(tab: handle, options: options) { [weak self] captureResult in
 			completedSynchronously = true
 			guard let self else { return }
-			if self.backgroundThumbnailCaptureRequestIDsByTab[handle] == captureResult.requestID {
-				self.backgroundThumbnailCaptureRequestIDsByTab.removeValue(forKey: handle)
+			self.state.tabRuntime.mutateRuntime(forHandle: handle) { rt in
+				if rt.backgroundThumbnailCaptureRequestID == captureResult.requestID {
+					rt.backgroundThumbnailCaptureRequestID = nil
+				}
 			}
 			guard !self.isStopped, captureResult.isSuccess, !captureResult.pngData.isEmpty else { return }
+			guard let currentRuntime = self.state.tabRuntime.runtime(forItemID: itemID),
+			      currentRuntime.handle == handle,
+			      currentRuntime.navigationGeneration == expectedNavGeneration,
+			      let currentItem = self.state.item(for: itemID),
+			      (currentItem.effectiveURL ?? "") == capturedURL else {
+				return
+			}
 			let pngData = captureResult.pngData
 			let timestamp = self.now()
 			tabSwitcherThumbnailQueue.async { [weak self] in
@@ -336,7 +363,13 @@ extension BrowserSessionCoordinator {
 				)
 				DispatchQueue.main.async { [weak self] in
 					guard let self, !self.isStopped else { return }
-					guard self.state.item(for: itemID) != nil else { return }
+					guard let liveRuntime = self.state.tabRuntime.runtime(forItemID: itemID),
+					      liveRuntime.handle == handle,
+					      liveRuntime.navigationGeneration == expectedNavGeneration,
+					      let liveItem = self.state.item(for: itemID),
+					      (liveItem.effectiveURL ?? "") == capturedURL else {
+						return
+					}
 					let thumb = NSImage(cgImage: cgThumb, size: pointSize)
 					self.tabPreviewCache.store(thumb, for: itemID, url: capturedURL, at: timestamp)
 					self.tabSwitcherController.updateThumbnail(thumb, for: itemID)
@@ -344,7 +377,9 @@ extension BrowserSessionCoordinator {
 			}
 		}
 		if result.status == RI_OK, result.requestID != 0, !completedSynchronously {
-			backgroundThumbnailCaptureRequestIDsByTab[handle] = result.requestID
+			state.tabRuntime.mutateRuntime(forHandle: handle) {
+				$0.backgroundThumbnailCaptureRequestID = result.requestID
+			}
 		}
 	}
 }

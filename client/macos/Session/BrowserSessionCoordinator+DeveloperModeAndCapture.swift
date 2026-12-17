@@ -526,7 +526,7 @@ extension BrowserSessionCoordinator {
 			topBar.isDevToolsOpen = state.isActiveTabDevToolsOpen
 		}
 		let resolvedPanel = state.isActiveTabDevToolsOpen
-			? activeHandle.flatMap { state.activeDevToolsPanelByTabHandle[$0] }
+			? activeHandle.flatMap { state.tabRuntime.activeDevToolsPanel(forHandle: $0) }
 			: nil
 		if topBar.activeDevToolsPanel != resolvedPanel {
 			topBar.activeDevToolsPanel = resolvedPanel

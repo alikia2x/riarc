@@ -127,7 +127,7 @@ enum WorkspaceBrowserParityTests {
 				!timeline.contains("sdk:tab_detach(\(handleA1))"),
 				"same-space live tab switch must keep handleA1 warm-pooled instead of calling tab_detach: \(timeline)"
 			)
-			precondition(coordinator.state.isWarmPooled(handleA1), "outgoing live handle must enter warm pool")
+			precondition(coordinator.state.tabRuntime.isWarmPooled(handleA1), "outgoing live handle must enter warm pool")
 
 			let expectedEngineOps = [
 				"sdk:tab_attach(\(handleA2))",

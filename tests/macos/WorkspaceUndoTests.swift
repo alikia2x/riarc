@@ -49,27 +49,49 @@ enum WorkspaceUndoTests {
 		precondition(!stack.canUndo && !stack.canRedo)
 		precondition(stack.undoActionName == nil && stack.redoActionName == nil)
 
-		let ids = (0..<4).map { _ in UUID() }
-		for (idx, id) in ids.enumerated() {
-			stack.record(.renamedItem(itemID: id, oldTitle: nil, newTitle: "Name \(idx)"))
+		let profileID = UUID()
+		let spaceID = UUID()
+		let makeItemPatch: (Int) -> WorkspaceUndoPatch = { idx in
+			let beforeItem = SidebarItemRecord(profileID: profileID, spaceID: spaceID, section: .today, kind: .tab, title: "Old \(idx)", sortOrder: idx)
+			var afterItem = beforeItem
+			afterItem.customTitle = "Name \(idx)"
+			return WorkspaceUndoPatch(
+				actionName: "Rename Tab",
+				before: WorkspacePatchSlice(items: [beforeItem]),
+				after: WorkspacePatchSlice(items: [afterItem])
+			)
+		}
+		let makeSpacePatch: (String, String) -> WorkspaceUndoPatch = { oldName, newName in
+			let beforeSpace = SpaceRecord(id: spaceID, profileID: profileID, name: oldName, sortOrder: 0)
+			var afterSpace = beforeSpace
+			afterSpace.name = newName
+			return WorkspaceUndoPatch(
+				actionName: "Rename Space",
+				before: WorkspacePatchSlice(spaces: [beforeSpace]),
+				after: WorkspacePatchSlice(spaces: [afterSpace])
+			)
+		}
+
+		for idx in 0..<4 {
+			stack.record(makeItemPatch(idx))
 		}
 
 		precondition(stack.undoCount == 3, "stack must evict oldest entry beyond capacity 3")
 		precondition(stack.canUndo && !stack.canRedo)
-		precondition(stack.undoActionName == "Rename Item")
+		precondition(stack.undoActionName == "Rename Tab")
 
-		var applied: [WorkspaceUndoEntry] = []
+		var applied: [WorkspaceUndoPatch] = []
 		precondition(stack.undo { entry in
 			// Recording while performing undo/redo must be ignored.
-			stack.record(.renamedSpace(spaceID: UUID(), oldName: "A", newName: "B"))
+			stack.record(makeSpacePatch("A", "B"))
 			applied.append(entry)
 			return true
 		})
 		precondition(stack.undoCount == 2 && stack.redoCount == 1)
-		precondition(stack.redoActionName == "Rename Item")
+		precondition(stack.redoActionName == "Rename Tab")
 
 		// Recording a new mutation must clear the redo stack.
-		stack.record(.renamedSpace(spaceID: UUID(), oldName: "Work", newName: "Personal"))
+		stack.record(makeSpacePatch("Work", "Personal"))
 		precondition(!stack.canRedo && stack.redoCount == 0 && stack.undoCount == 3)
 		precondition(stack.undoActionName == "Rename Space")
 
@@ -999,10 +1021,11 @@ enum WorkspaceUndoTests {
 				precondition(coordinator.activeSpace?.id == space1.id)
 				precondition(coordinator.activeSpace?.activeItemID == nil)
 
-				// Undoing keeps attachment clear (not attached to another space).
+				// Undoing restores fav to Favorites and symmetrically restores active selection & attachment in Space 1.
 				precondition(coordinator.undoWorkspaceAction())
 				precondition(coordinator.snapshot.items.first { $0.id == fav.id }?.section == .favorite)
-				precondition(UndoMockSDK.attachedHandle == nil)
+				precondition(coordinator.activeSpace?.id == space1.id && coordinator.activeSpace?.activeItemID == fav.id)
+				precondition(UndoMockSDK.attachedHandle == favHandle)
 
 				// Switch to Space 2, activate s2Pinned, move it to Space 1 while Space 2 is active.
 				coordinator.switchToSpace(space2.id)

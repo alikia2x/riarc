@@ -747,18 +747,21 @@ enum WorkspaceStoreTests {
 			)
 
 			let snapshot = try store.loadSnapshot()
-			let p1SnapshotArchives = snapshot.archives.filter { $0.profileID == p1.id }
-			let p2SnapshotArchives = snapshot.archives.filter { $0.profileID == p2.id }
+			let profileIDs = snapshot.profiles.map(\.id)
+			let snapshotArchives = try store.loadArchivesSnapshot(profileIDs: profileIDs)
+			let p1SnapshotArchives = snapshotArchives.filter { $0.profileID == p1.id }
+			let p2SnapshotArchives = snapshotArchives.filter { $0.profileID == p2.id }
 			precondition(p1SnapshotArchives.count == WorkspaceStore.snapshotArchiveLimitPerProfile,
-			             "loadSnapshot must bound archives per profile to \(WorkspaceStore.snapshotArchiveLimitPerProfile)")
+			             "loadArchivesSnapshot must bound archives per profile to \(WorkspaceStore.snapshotArchiveLimitPerProfile)")
 			precondition(p1SnapshotArchives.first?.title == "Archive \(totalP1Archives - 1)",
 			             "bounded archive snapshot must return newest archives first")
 			precondition(p2SnapshotArchives.count == 1, "per-profile archive cap must not starve other profiles")
 
-			let p1SnapshotDownloads = snapshot.downloads.filter { $0.profileID == p1.id }
-			let p2SnapshotDownloads = snapshot.downloads.filter { $0.profileID == p2.id }
+			let snapshotDownloads = try store.loadDownloadsSnapshot(profileIDs: profileIDs)
+			let p1SnapshotDownloads = snapshotDownloads.filter { $0.profileID == p1.id }
+			let p2SnapshotDownloads = snapshotDownloads.filter { $0.profileID == p2.id }
 			precondition(p1SnapshotDownloads.count == WorkspaceStore.snapshotDownloadLimitPerProfile,
-			             "loadSnapshot must bound downloads per profile to \(WorkspaceStore.snapshotDownloadLimitPerProfile)")
+			             "loadDownloadsSnapshot must bound downloads per profile to \(WorkspaceStore.snapshotDownloadLimitPerProfile)")
 			precondition(p1SnapshotDownloads.contains(where: { $0.id == olderActiveDownload.id }),
 			             "bounded download snapshot must never evict active .inProgress downloads even when older than 200 completed downloads")
 			precondition(p1SnapshotDownloads.first?.fileName == "file-\(totalP1CompletedDownloads - 1).zip",
@@ -768,12 +771,14 @@ enum WorkspaceStoreTests {
 			// Verify WorkspaceSessionState.sidebarSnapshot also never evicts older .inProgress downloads.
 			let sessionState = WorkspaceSessionState()
 			sessionState.snapshot = snapshot
+			sessionState.streams.archives = snapshotArchives
+			sessionState.streams.downloads = snapshotDownloads
 			sessionState.snapshot.activeSpaceID = s1.id
 			let sidebarSnap = sessionState.sidebarSnapshot(animated: false)
 			precondition(sidebarSnap.downloads.contains(where: { $0.id == olderActiveDownload.id }),
 			             "sidebarSnapshot must preserve active .inProgress downloads without truncating them")
 
-			// Verify preserving cold domains skips reloading archives, downloads, and history on hot mutations.
+			// Verify structural loadSnapshot is decoupled from archive churn and loadArchivesSnapshot reloads archives on demand.
 			let newArchive = ArchiveRecord(
 				profileID: p1.id,
 				spaceID: s1.id,
@@ -785,12 +790,12 @@ enum WorkspaceStoreTests {
 			try store.withTransaction {
 				try store.insertArchiveRow(newArchive)
 			}
-			let hotReload = try store.loadSnapshot(preserving: snapshot, refreshing: [])
-			precondition(!hotReload.archives.contains(where: { $0.id == newArchive.id }),
-			             "hot core reload with refreshing: [] must preserve existing cold archives without requerying")
-			let archiveReload = try store.loadSnapshot(preserving: hotReload, refreshing: [.archives])
-			precondition(archiveReload.archives.first(where: { $0.profileID == p1.id })?.id == newArchive.id,
-			             "refreshing: [.archives] must load updated archives")
+			let hotReload = try store.loadSnapshot()
+			precondition(hotReload == snapshot,
+			             "structural loadSnapshot must be unaffected by archive stream writes")
+			let archiveReload = try store.loadArchivesSnapshot(profileIDs: profileIDs)
+			precondition(archiveReload.first(where: { $0.profileID == p1.id })?.id == newArchive.id,
+			             "loadArchivesSnapshot must load updated archives")
 		} catch {
 			preconditionFailure("testBusyTimeoutBoundedSnapshotsAndColdDomainPreservation failed: \(error)")
 		}

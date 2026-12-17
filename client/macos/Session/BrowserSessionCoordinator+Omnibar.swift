@@ -228,7 +228,7 @@ extension BrowserSessionCoordinator {
 				RankedTabCandidate(
 					item: item,
 					spaceName: spaceName,
-					isLive: state.tabHandles[item.id] != nil,
+					isLive: state.tabRuntime.hasLiveTab(forItemID: item.id),
 					recencyDate: item.lastActiveAt ?? item.createdAt,
 					matchTier: matchTier
 				)
@@ -339,14 +339,14 @@ extension BrowserSessionCoordinator {
 		in activeSpace: SpaceRecord
 	) {
 		if state.isProfileReady(activeSpace.profileID),
-		   let profileHandle = state.profileHandles[activeSpace.profileID] {
+		   let profileHandle = state.profileRuntime.handle(forProfileID: activeSpace.profileID) {
 			let createNewTab = newTab || state.activeAttachedHandle == nil
 			if createNewTab {
 				var handle: ri_handle = 0
 				let status = targetURL.withCString { api.pointee.tab_create?(profileHandle, $0, &handle) ?? RI_FAILED }
 				report(status, operation: "create fallback navigation tab")
 				guard status == RI_OK, handle != 0 else { return }
-				insertTodayTab(
+				_ = insertTodayTab(
 					handle: handle,
 					profileID: activeSpace.profileID,
 					sourceItem: nil,
@@ -359,11 +359,11 @@ extension BrowserSessionCoordinator {
 				let status = targetURL.withCString { api.pointee.tab_navigate?(attached, $0) ?? RI_FAILED }
 				report(status, operation: "navigate fallback URL")
 				guard status == RI_OK else { return }
-				state.pendingNavigations[attached] = targetURL
+				state.tabRuntime.setProvisionalURL(targetURL, forHandle: attached)
 			}
 			commandBarDismiss()
 		} else {
-			state.pendingOpenURLs[activeSpace.profileID, default: []].append(targetURL)
+			state.profileRuntime.mutateSession(activeSpace.profileID) { $0.pendingOpenURLs.append(targetURL) }
 			openProfileIfNeeded(activeSpace.profileID)
 			commandBarDismiss()
 		}
@@ -373,7 +373,7 @@ extension BrowserSessionCoordinator {
 		guard let activeSpace = state.activeSpace else { return }
 		let selected = activeOmnibarSelectedSuggestion
 		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-		let hasOmnibarHandle = state.omnibarHandles[activeSpace.profileID] != nil
+		let hasOmnibarHandle = state.profileRuntime.omnibarHandle(forProfileID: activeSpace.profileID) != nil
 		if trimmed.isEmpty && !commandBarEntries.indices.contains(selected) {
 			return
 		}
@@ -425,7 +425,7 @@ extension BrowserSessionCoordinator {
 					}
 					if !Self.isDirectURLInput(trimmed),
 					   state.isActiveProfileReady,
-					   let omnibar = state.omnibarHandles[activeSpace.profileID],
+					   let omnibar = state.profileRuntime.omnibarHandle(forProfileID: activeSpace.profileID),
 					   let searchIndex = suggestions.indices.first(where: { idx in
 					   	guard commandBarEntries.indices.contains(idx),
 					   	      case .omnibar = commandBarEntries[idx] else { return false }
@@ -443,7 +443,7 @@ extension BrowserSessionCoordinator {
 						guard status == RI_OK else { return }
 						let resolvedHandle = handle != 0 ? handle : target
 						if createNewTab {
-							insertTodayTab(
+							_ = insertTodayTab(
 								handle: resolvedHandle,
 								profileID: activeSpace.profileID,
 								sourceItem: nil,
@@ -453,7 +453,7 @@ extension BrowserSessionCoordinator {
 								inBackground: false
 							)
 						} else if !searchURL.isEmpty {
-							state.pendingNavigations[resolvedHandle] = searchURL
+							state.tabRuntime.setProvisionalURL(searchURL, forHandle: resolvedHandle)
 						}
 						commandBarDismiss()
 						return
@@ -473,7 +473,7 @@ extension BrowserSessionCoordinator {
 				}
 
 				guard state.isActiveProfileReady,
-				      let omnibar = state.omnibarHandles[activeSpace.profileID] else { break }
+				      let omnibar = state.profileRuntime.omnibarHandle(forProfileID: activeSpace.profileID) else { break }
 				var handle: ri_handle = 0
 				let createNewTab = newTab || state.activeAttachedHandle == nil
 				let target: ri_handle = createNewTab ? 0 : (state.activeAttachedHandle ?? 0)
@@ -483,7 +483,7 @@ extension BrowserSessionCoordinator {
 
 				let resolvedHandle = handle != 0 ? handle : target
 				if createNewTab {
-					insertTodayTab(
+					_ = insertTodayTab(
 						handle: resolvedHandle,
 						profileID: activeSpace.profileID,
 						sourceItem: nil,
@@ -493,7 +493,7 @@ extension BrowserSessionCoordinator {
 						inBackground: false
 					)
 				} else if !candidateURL.isEmpty {
-					state.pendingNavigations[resolvedHandle] = candidateURL
+					state.tabRuntime.setProvisionalURL(candidateURL, forHandle: resolvedHandle)
 				}
 				commandBarDismiss()
 				return
@@ -1247,12 +1247,12 @@ extension BrowserSessionCoordinator {
 		func resolveKey(_ key: String, lookupURL: String?, itemID: UUID?) {
 			let preferredStore: FaviconStore?
 			if let itemID {
-				if let inMemory = state.faviconImagesByItemID[itemID] {
+				if let inMemory = state.tabRuntime.runtime(forItemID: itemID)?.liveFavicon {
 					deliverFavicon(inMemory, for: key)
 					return
 				}
 				if let item = state.item(for: itemID) {
-					preferredStore = state.faviconStores[item.profileID]
+					preferredStore = state.profileRuntime.faviconStore(forProfileID: item.profileID)
 				} else {
 					preferredStore = nil
 				}

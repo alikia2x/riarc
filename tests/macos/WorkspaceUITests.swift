@@ -1017,11 +1017,11 @@ enum WorkspaceUITests {
 			profiles: [profile, otherProfile],
 			spaces: [space],
 			items: [fav, pinned, today],
-			archives: [archiveActive, archiveOther],
 			activeSpaceID: space.id,
 			autoArchiveSchedule: .twentyFourHours,
 			tabSleepSchedule: .fifteenMinutes
 		)
+		state.streams.archives = [archiveActive, archiveOther]
 
 		let projected = state.sidebarSnapshot(
 			animated: false,
@@ -1470,7 +1470,7 @@ enum WorkspaceUITests {
 					filename: "file.zip",
 					state: RI_DOWNLOAD_IN_PROGRESS
 				)
-				let dlRecordID = coordinator.snapshot.downloads.first!.id
+				let dlRecordID = coordinator.state.streams.downloads.first!.id
 				precondition(coordinator.associatedTabItemID(forDownloadRecordID: dlRecordID) == pinnedTab.id)
 				model.closeItem(id: pinnedTab.id)
 				precondition(model.node(for: pinnedTab.id)?.isLive == false, "unloading live pin must retain dormant pin")
@@ -2601,13 +2601,17 @@ enum WorkspaceUITests {
 					"demoting a Favorite while Space 2 is active must target Space 2, not Space 1"
 				)
 
-				// C. removeFavoriteItem must not push bogus undo entries or crash undo stack.
+				// C. removeFavoriteItem records a single real undoable patch that restores and re-removes cleanly.
 				model.promoteToFavorite(todayA.id)
 				let undoCountBeforeRemove = coordinator.undoStack.undoCount
 				model.removeFavoriteItem(todayA.id)
 				precondition(model.favorites.isEmpty)
-				precondition(coordinator.undoStack.undoCount == undoCountBeforeRemove,
-				             "removeFavoriteItem must not push phantom undo entries")
+				precondition(coordinator.undoStack.undoCount == undoCountBeforeRemove + 1,
+				             "removeFavoriteItem must record one undoable Remove Favorite patch")
+				precondition(coordinator.undoWorkspaceAction())
+				precondition(model.favorites.map(\.id) == [todayA.id])
+				precondition(coordinator.redoWorkspaceAction())
+				precondition(model.favorites.isEmpty)
 
 				// D. Collapsed folder hover preview: real PreferenceKey geometry, auto-focus search field
 				// on open, dynamic height on filter, hover-out dismiss with focus cleanup, and unpinned hide dismiss.

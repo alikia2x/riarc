@@ -992,7 +992,7 @@ enum SettingsAndMenuTests {
 
 			// Escape priority: CommandBar -> FindBar -> Library.
 			coordinator.openFindBar()
-			precondition(coordinator.state.liveTabStates[tab1.id]?.findState.isVisible == true)
+			precondition(coordinator.state.tabRuntime.runtime(forItemID: tab1.id)?.findState.isVisible == true)
 			coordinator.perform(.newTab)
 			precondition(!coordinator.layout.commandBar.isHidden)
 			coordinator.sidebarView.model.openLibrary(tab: .archives)
@@ -1000,11 +1000,11 @@ enum SettingsAndMenuTests {
 
 			precondition(coordinator.handleEscapeKey())
 			precondition(coordinator.layout.commandBar.isHidden
-			             && coordinator.state.liveTabStates[tab1.id]?.findState.isVisible == true
+			             && coordinator.state.tabRuntime.runtime(forItemID: tab1.id)?.findState.isVisible == true
 			             && coordinator.sidebarView.model.isLibraryPresented,
 			             "Escape must dismiss Command Bar before Find Bar and Library")
 			precondition(coordinator.handleEscapeKey())
-			precondition(coordinator.state.liveTabStates[tab1.id]?.findState.isVisible == false
+			precondition(coordinator.state.tabRuntime.runtime(forItemID: tab1.id)?.findState.isVisible == false
 			             && coordinator.sidebarView.model.isLibraryPresented,
 			             "Escape must dismiss Find Bar before Library")
 			precondition(coordinator.handleEscapeKey())
@@ -1318,10 +1318,10 @@ enum SettingsAndMenuTests {
 				reason: .closed
 			)
 			try! store.insertArchiveRow(externalArchive)
-			precondition(!coordinator.snapshot.archives.contains { $0.id == externalArchive.id })
+			precondition(!coordinator.state.streams.archives.contains { $0.id == externalArchive.id })
 			coordinator.sidebarView.model.toggleLibrary(defaultTab: .downloads)
 			precondition(coordinator.sidebarView.model.isLibraryPresented)
-			precondition(coordinator.snapshot.archives.contains { $0.id == externalArchive.id },
+			precondition(coordinator.state.streams.archives.contains { $0.id == externalArchive.id },
 			             "clicking Library button must refresh snapshot from store")
 			coordinator.sidebarView.model.closeLibrary()
 
@@ -1887,6 +1887,7 @@ enum SettingsAndMenuTests {
 			SearchRoutingMockSDK.navigatedURLs.append(urlPtr.map { String(cString: $0) } ?? "")
 			return RI_OK
 		}
+		api.tab_attach = { _, _ in RI_OK }
 		api.omnibar_open = { _, _, _, outHandle in
 			outHandle?.pointee = 900
 			return RI_OK

@@ -8,35 +8,20 @@ struct HistoryStreamItem: Identifiable, Equatable, Hashable {
 	let visitedAt: Date
 	let visitTimeMicroseconds: Int64
 	let visitCount: Int
-	let fallbackRecordID: UUID?
 
 	init(
 		url: String,
 		title: String,
 		visitedAt: Date,
 		visitTimeMicroseconds: Int64,
-		visitCount: Int,
-		fallbackRecordID: UUID? = nil
+		visitCount: Int
 	) {
 		self.url = url
 		self.title = title
 		self.visitedAt = visitedAt
 		self.visitTimeMicroseconds = visitTimeMicroseconds
 		self.visitCount = max(1, visitCount)
-		self.fallbackRecordID = fallbackRecordID
 		self.id = "\(visitTimeMicroseconds)|\(url)"
-	}
-
-	init(fallbackRecord: HistoryEntryRecord) {
-		let micros = Int64((fallbackRecord.lastVisitedAt.timeIntervalSince1970 * 1_000_000.0).rounded())
-		self.init(
-			url: fallbackRecord.url,
-			title: fallbackRecord.title,
-			visitedAt: fallbackRecord.lastVisitedAt,
-			visitTimeMicroseconds: micros,
-			visitCount: fallbackRecord.visitCount,
-			fallbackRecordID: fallbackRecord.id
-		)
 	}
 
 	var displayTitle: String {
@@ -69,7 +54,7 @@ protocol SidebarHistoryDataSource: AnyObject {
 	) -> Bool
 	func cancelHistoryQueries(for profileID: UUID)
 	func openHistoryURL(_ url: String)
-	func deleteHistoryURL(_ url: String, fallbackRecordID: UUID?, profileID: UUID)
+	func deleteHistoryURL(_ url: String, profileID: UUID)
 	func clearHistory(for profileID: UUID)
 	func cachedFavicon(for url: String, profileID: UUID) -> NSImage?
 	func requestFavicon(for url: String, profileID: UUID, completion: @escaping (NSImage?) -> Void)
@@ -85,6 +70,8 @@ protocol SidebarHistoryProvider: AnyObject {
 	var sidebarHistoryViewModel: SidebarHistoryViewModel { get }
 }
 
+/// Drives the History panel directly from Chromium's `HistoryService` as the
+/// single source of truth (no divergent duplicate SQLite history table).
 final class SidebarHistoryViewModel: ObservableObject {
 	static let defaultPageSize: UInt32 = 100
 
@@ -96,7 +83,7 @@ final class SidebarHistoryViewModel: ObservableObject {
 	@Published private(set) var isLoadingInitial: Bool = false
 	@Published private(set) var isLoadingMore: Bool = false
 	@Published private(set) var hasMore: Bool = false
-	@Published private(set) var isUsingFallback: Bool = false
+	@Published private(set) var isLiveSupported: Bool = false
 	@Published private(set) var activeProfileID: UUID?
 	@Published private(set) var faviconsByCanonicalURL: [String: NSImage] = [:]
 
@@ -114,7 +101,6 @@ final class SidebarHistoryViewModel: ObservableObject {
 	private var inFlightIsAppend: Bool = false
 	private var nextEndTimeMicroseconds: Int64 = 0
 	private var seenEntryIDs: Set<String> = []
-	private var fallbackRecords: [HistoryEntryRecord] = []
 	private var isHistoryVisible: Bool = false
 	var isVisible: Bool { isHistoryVisible }
 	var onVisibilityChanged: ((Bool) -> Void)?
@@ -141,10 +127,7 @@ final class SidebarHistoryViewModel: ObservableObject {
 	}
 
 	var canClearHistory: Bool {
-		if isUsingFallback {
-			return !fallbackRecords.isEmpty
-		}
-		return !entries.isEmpty || !trimmedSearchQuery.isEmpty
+		isLiveSupported && (!entries.isEmpty || !trimmedSearchQuery.isEmpty)
 	}
 
 	func setVisible(_ visible: Bool) {
@@ -193,16 +176,10 @@ final class SidebarHistoryViewModel: ObservableObject {
 		searchDebounceWorkItem?.cancel()
 		searchDebounceWorkItem = nil
 
-		if isUsingFallback {
-			lastDispatchedSearchQuery = trimmed
-			applyFallbackEntries()
-			return
-		}
-
 		guard let profileID = activeProfileID,
 		      dataSource?.supportsLiveHistoryQueries(for: profileID) == true else {
 			lastDispatchedSearchQuery = trimmed
-			applyFallbackEntries()
+			clearStreamState()
 			return
 		}
 
@@ -220,15 +197,10 @@ final class SidebarHistoryViewModel: ObservableObject {
 		DispatchQueue.main.asyncAfter(deadline: .now() + searchDebounceInterval, execute: workItem)
 	}
 
-	func syncContext(
-		profileID: UUID?,
-		fallbackEntries: [HistoryEntryRecord],
-		liveSupported: Bool
-	) {
+	func syncContext(profileID: UUID?, liveSupported: Bool) {
 		let profileChanged = (activeProfileID != profileID)
-		let fallbackChanged = (fallbackRecords != fallbackEntries)
-		let transitionedToLive = isUsingFallback && liveSupported
-		let transitionedToFallback = !isUsingFallback && !liveSupported
+		let transitionedToLive = !isLiveSupported && liveSupported
+		let transitionedFromLive = isLiveSupported && !liveSupported
 
 		if profileChanged {
 			searchDebounceWorkItem?.cancel()
@@ -240,9 +212,8 @@ final class SidebarHistoryViewModel: ObservableObject {
 			clearFaviconCache()
 			searchQuery = ""
 			lastDispatchedSearchQuery = ""
-			fallbackRecords = fallbackEntries
 			clearStreamState()
-			isUsingFallback = !liveSupported
+			isLiveSupported = liveSupported
 			if liveSupported {
 				if isHistoryVisible {
 					needsReloadWhenVisible = false
@@ -250,16 +221,13 @@ final class SidebarHistoryViewModel: ObservableObject {
 				} else {
 					needsReloadWhenVisible = true
 				}
-			} else {
-				applyFallbackEntries()
 			}
 			return
 		}
 
-		fallbackRecords = fallbackEntries
+		isLiveSupported = liveSupported
 
 		if transitionedToLive {
-			isUsingFallback = false
 			if isHistoryVisible {
 				needsReloadWhenVisible = false
 				reload()
@@ -267,15 +235,10 @@ final class SidebarHistoryViewModel: ObservableObject {
 				clearStreamState()
 				needsReloadWhenVisible = true
 			}
-		} else if transitionedToFallback {
+		} else if transitionedFromLive {
 			cancelInFlightQuery()
-			isUsingFallback = true
-			applyFallbackEntries()
-		} else if isUsingFallback {
-			if fallbackChanged {
-				applyFallbackEntries()
-			}
-		} else if isHistoryVisible && needsReloadWhenVisible {
+			clearStreamState()
+		} else if liveSupported && isHistoryVisible && needsReloadWhenVisible {
 			needsReloadWhenVisible = false
 			reload()
 		}
@@ -295,12 +258,12 @@ final class SidebarHistoryViewModel: ObservableObject {
 
 		guard let dataSource, dataSource.supportsLiveHistoryQueries(for: profileID) else {
 			cancelInFlightQuery()
-			isUsingFallback = true
-			applyFallbackEntries()
+			isLiveSupported = false
+			clearStreamState()
 			return
 		}
 
-		isUsingFallback = false
+		isLiveSupported = true
 		cancelInFlightQuery()
 
 		let query = trimmedSearchQuery
@@ -325,13 +288,12 @@ final class SidebarHistoryViewModel: ObservableObject {
 				inFlightProfileID = nil
 				isLoadingInitial = false
 			}
-			isUsingFallback = true
-			applyFallbackEntries()
+			clearStreamState()
 		}
 	}
 
 	func loadMore() {
-		guard !isUsingFallback,
+		guard isLiveSupported,
 		      hasMore,
 		      !isLoadingInitial,
 		      !isLoadingMore,
@@ -385,7 +347,7 @@ final class SidebarHistoryViewModel: ObservableObject {
 		inFlightIsAppend = false
 		isLoadingInitial = false
 		isLoadingMore = false
-		isUsingFallback = false
+		isLiveSupported = true
 
 		if !isAppend {
 			var deduplicated: [HistoryStreamItem] = []
@@ -416,12 +378,7 @@ final class SidebarHistoryViewModel: ObservableObject {
 
 	func deleteEntry(_ entry: HistoryStreamItem) {
 		guard let profileID = activeProfileID else { return }
-		removeURLFromStream(entry.url, profileID: profileID)
-		dataSource?.deleteHistoryURL(
-			entry.url,
-			fallbackRecordID: entry.fallbackRecordID,
-			profileID: profileID
-		)
+		dataSource?.deleteHistoryURL(entry.url, profileID: profileID)
 	}
 
 	func removeURLFromStream(_ url: String, profileID: UUID) {
@@ -430,7 +387,6 @@ final class SidebarHistoryViewModel: ObservableObject {
 		guard !trimmed.isEmpty else { return }
 		let beforeCount = entries.count
 		entries.removeAll { $0.url == trimmed }
-		fallbackRecords.removeAll { $0.url == trimmed }
 		if entries.count != beforeCount {
 			seenEntryIDs = Set(entries.map(\.id))
 			rebuildSections()
@@ -439,7 +395,6 @@ final class SidebarHistoryViewModel: ObservableObject {
 
 	func clearHistory() {
 		guard let profileID = activeProfileID else { return }
-		handleHistoryCleared(profileID: profileID)
 		dataSource?.clearHistory(for: profileID)
 	}
 
@@ -451,12 +406,11 @@ final class SidebarHistoryViewModel: ObservableObject {
 		mutationReloadWorkItem = nil
 		cancelInFlightQuery()
 		clearFaviconCache()
-		fallbackRecords.removeAll()
 		clearStreamState()
 	}
 
 	func updateTitleInStream(_ title: String, forURL url: String, profileID: UUID) {
-		guard activeProfileID == profileID, !isUsingFallback else { return }
+		guard activeProfileID == profileID, isLiveSupported else { return }
 		let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !trimmedURL.isEmpty, !title.isEmpty else { return }
 		if !isHistoryVisible {
@@ -471,8 +425,7 @@ final class SidebarHistoryViewModel: ObservableObject {
 				title: title,
 				visitedAt: current.visitedAt,
 				visitTimeMicroseconds: current.visitTimeMicroseconds,
-				visitCount: current.visitCount,
-				fallbackRecordID: current.fallbackRecordID
+				visitCount: current.visitCount
 			)
 			didUpdate = true
 		}
@@ -482,7 +435,7 @@ final class SidebarHistoryViewModel: ObservableObject {
 	}
 
 	func notifyHistoryMutated(profileID: UUID, allowWipingLoadedPages: Bool = false) {
-		guard activeProfileID == profileID, !isUsingFallback else { return }
+		guard activeProfileID == profileID, isLiveSupported else { return }
 		if !isHistoryVisible {
 			needsReloadWhenVisible = true
 			return
@@ -579,7 +532,6 @@ final class SidebarHistoryViewModel: ObservableObject {
 		isLoadingInitial = false
 		isLoadingMore = false
 		clearFaviconCache()
-		fallbackRecords.removeAll()
 		clearStreamState()
 	}
 
@@ -612,18 +564,6 @@ final class SidebarHistoryViewModel: ObservableObject {
 		hasMore = false
 		isLoadingInitial = false
 		isLoadingMore = false
-	}
-
-	private func applyFallbackEntries() {
-		let filtered = SidebarViewModel.filteredHistory(fallbackRecords, matching: searchQuery)
-		let converted = filtered.map(HistoryStreamItem.init(fallbackRecord:))
-		entries = converted
-		seenEntryIDs = Set(converted.map(\.id))
-		nextEndTimeMicroseconds = 0
-		hasMore = false
-		isLoadingInitial = false
-		isLoadingMore = false
-		rebuildSections()
 	}
 
 	private func rebuildSections() {

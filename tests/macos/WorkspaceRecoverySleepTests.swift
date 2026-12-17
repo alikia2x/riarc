@@ -961,20 +961,20 @@ enum WorkspaceRecoverySleepTests {
 
 	static func testIntentionalClosingHandlesBoundedAndConsumed() {
 		let sessionState = WorkspaceSessionState()
-		sessionState.markIntentionalClose(42)
-		precondition(sessionState.intentionalClosingHandles.contains(42))
-		precondition(sessionState.consumeIntentionalClose(42))
-		precondition(!sessionState.intentionalClosingHandles.contains(42))
-		precondition(!sessionState.consumeIntentionalClose(42))
+		sessionState.tabRuntime.markIntentionalClose(42)
+		precondition(sessionState.tabRuntime.intentionalClosingHandles.contains(42))
+		precondition(sessionState.tabRuntime.consumeIntentionalClose(42))
+		precondition(!sessionState.tabRuntime.intentionalClosingHandles.contains(42))
+		precondition(!sessionState.tabRuntime.consumeIntentionalClose(42))
 
 		for handle in ri_handle(100)...ri_handle(500) {
-			sessionState.markIntentionalClose(handle)
+			sessionState.tabRuntime.markIntentionalClose(handle)
 		}
-		precondition(sessionState.intentionalClosingHandles.count == 256,
+		precondition(sessionState.tabRuntime.intentionalClosingHandles.count == 256,
 		             "intentionalClosingHandles must remain bounded at 256")
-		precondition(!sessionState.intentionalClosingHandles.contains(100),
+		precondition(!sessionState.tabRuntime.intentionalClosingHandles.contains(100),
 		             "oldest handles must be pruned once cap is exceeded")
-		precondition(sessionState.intentionalClosingHandles.contains(500),
+		precondition(sessionState.tabRuntime.intentionalClosingHandles.contains(500),
 		             "most recent handles must be retained")
 	}
 

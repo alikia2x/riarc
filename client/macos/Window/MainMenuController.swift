@@ -1269,7 +1269,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		}
 		guard let coordinator else { return [] }
 		let activeProfileID = coordinator.activeProfile?.id
-		let matching = coordinator.snapshot.archives
+		let matching = coordinator.state.streams.archives
 			.filter { activeProfileID == nil || $0.profileID == activeProfileID }
 			.sorted { $0.archivedAt > $1.archivedAt }
 		return Array(matching.prefix(limit))
@@ -1305,7 +1305,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		}
 		guard let coordinator else { return false }
 		let activeProfileID = coordinator.activeProfile?.id
-		return coordinator.snapshot.archives.contains { activeProfileID == nil || $0.profileID == activeProfileID }
+		return coordinator.state.streams.archives.contains { activeProfileID == nil || $0.profileID == activeProfileID }
 	}
 
 	private func targetWindowForStayOnTop() -> NSWindow? {

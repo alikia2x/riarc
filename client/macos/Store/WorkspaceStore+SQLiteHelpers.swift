@@ -18,7 +18,7 @@ extension WorkspaceStore {
 		precondition(Thread.isMainThread, "WorkspaceStore must only be accessed on the main thread.")
 		let depth = transactionDepth
 		if depth == 0 {
-			onBeforeTransaction?()
+			try onBeforeTransaction?()
 			try execute("BEGIN IMMEDIATE;")
 		} else {
 			try execute("SAVEPOINT sp_\(depth);")

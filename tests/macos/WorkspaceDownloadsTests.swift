@@ -281,8 +281,10 @@ enum WorkspaceDownloadsTests {
 			precondition(migratedSnapshot.activeSpaceID == spaceID)
 			precondition(migratedSnapshot.items.count == 1 && migratedSnapshot.items[0].isSleeping)
 			precondition(migratedSnapshot.items[0].savedScrollPosition == SavedScrollPosition(x: 10.0, y: 240.0))
-			precondition(migratedSnapshot.archives.count == 1 && migratedSnapshot.archives[0].originalFolderTitle == "Research")
-			precondition(migratedSnapshot.downloads.isEmpty)
+			let migratedArchives = try store.loadArchivesSnapshot(profileIDs: migratedSnapshot.profiles.map(\.id))
+			let migratedDownloads = try store.loadDownloadsSnapshot(profileIDs: migratedSnapshot.profiles.map(\.id))
+			precondition(migratedArchives.count == 1 && migratedArchives[0].originalFolderTitle == "Research")
+			precondition(migratedDownloads.isEmpty)
 
 			let baseTime = Date(timeIntervalSince1970: 1_760_000_100)
 			let activeRecord = DownloadRecord(
@@ -381,7 +383,8 @@ enum WorkspaceDownloadsTests {
 			// Verify schema_migrations and downloads table/index after reopening.
 			let reopened = try WorkspaceStore(databaseURL: dbURL)
 			let reloaded = try reopened.loadSnapshot()
-			precondition(reloaded.downloads.count == 2)
+			let reloadedDownloads = try reopened.loadDownloadsSnapshot(profileIDs: reloaded.profiles.map(\.id))
+			precondition(reloadedDownloads.count == 2)
 			reopened.close()
 
 			var verifyDB: OpaquePointer?
@@ -734,11 +737,12 @@ enum WorkspaceDownloadsTests {
 			try seedStore.upsertDownload(staleInProgress)
 			try seedStore.upsertDownload(finished)
 
-			// loadSnapshot must stay pure and report the raw persisted .inProgress state.
+			// loadDownloadsSnapshot must stay pure and report the raw persisted .inProgress state.
 			let rawSnapshot = try seedStore.loadSnapshot()
+			let rawDownloads = try seedStore.loadDownloadsSnapshot(profileIDs: rawSnapshot.profiles.map(\.id))
 			precondition(
-				rawSnapshot.downloads.first { $0.id == staleInProgress.id }?.state == .inProgress,
-				"loadSnapshot must remain pure without mutating persisted download rows"
+				rawDownloads.first { $0.id == staleInProgress.id }?.state == .inProgress,
+				"loadDownloadsSnapshot must remain pure without mutating persisted download rows"
 			)
 			seedStore.close()
 

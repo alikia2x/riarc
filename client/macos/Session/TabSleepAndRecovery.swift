@@ -50,6 +50,8 @@ final class JavaScriptRequestTracker {
 		pending.removeValue(forKey: requestID)
 		if code == Int32(RI_OK.rawValue) {
 			entry.completion(.succeeded(text))
+		} else if code == Int32(RI_CANCELLED.rawValue) {
+			entry.completion(.cancelled)
 		} else {
 			entry.completion(.failed(code))
 		}

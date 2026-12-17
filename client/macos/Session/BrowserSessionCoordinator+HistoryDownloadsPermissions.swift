@@ -4,10 +4,10 @@ extension BrowserSessionCoordinator {
 	// MARK: - Downloads
 
 	func cancelDownload(_ id: UUID) {
-		guard let record = state.snapshot.downloads.first(where: { $0.id == id }),
+		guard let record = state.streams.downloads.first(where: { $0.id == id }),
 		      record.state == .inProgress,
 		      let sdkID = record.sdkDownloadID,
-		      state.downloadRecordIDsBySDKID[sdkID] == id else {
+		      state.streams.downloadRecordIDsBySDKID[sdkID] == id else {
 			return
 		}
 		let status = api.pointee.download_cancel?(sdkID) ?? RI_UNSUPPORTED
@@ -15,10 +15,10 @@ extension BrowserSessionCoordinator {
 	}
 
 	func pauseDownload(_ id: UUID) {
-		guard let record = state.snapshot.downloads.first(where: { $0.id == id }),
+		guard let record = state.streams.downloads.first(where: { $0.id == id }),
 		      record.state == .inProgress,
 		      let sdkID = record.sdkDownloadID,
-		      state.downloadRecordIDsBySDKID[sdkID] == id else {
+		      state.streams.downloadRecordIDsBySDKID[sdkID] == id else {
 			return
 		}
 		let status = api.pointee.download_pause?(sdkID) ?? RI_UNSUPPORTED
@@ -26,10 +26,10 @@ extension BrowserSessionCoordinator {
 	}
 
 	func resumeDownload(_ id: UUID) {
-		guard let record = state.snapshot.downloads.first(where: { $0.id == id }),
+		guard let record = state.streams.downloads.first(where: { $0.id == id }),
 		      record.state == .inProgress,
 		      let sdkID = record.sdkDownloadID,
-		      state.downloadRecordIDsBySDKID[sdkID] == id else {
+		      state.streams.downloadRecordIDsBySDKID[sdkID] == id else {
 			return
 		}
 		let status = api.pointee.download_resume?(sdkID) ?? RI_UNSUPPORTED
@@ -37,7 +37,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	func revealDownloadInFinder(_ id: UUID) {
-		guard let record = state.snapshot.downloads.first(where: { $0.id == id }),
+		guard let record = state.streams.downloads.first(where: { $0.id == id }),
 		      !record.targetPath.isEmpty,
 		      FileManager.default.fileExists(atPath: record.targetPath) else {
 			return
@@ -47,7 +47,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	func openDownloadedFile(_ id: UUID) {
-		guard let record = state.snapshot.downloads.first(where: { $0.id == id }),
+		guard let record = state.streams.downloads.first(where: { $0.id == id }),
 		      let url = record.finderDragURL else {
 			return
 		}
@@ -56,31 +56,30 @@ extension BrowserSessionCoordinator {
 
 	func removeDownload(_ id: UUID) {
 		flushPendingDownloadUpdates(performRefresh: false)
-		guard let record = state.snapshot.downloads.first(where: { $0.id == id }) else { return }
-		pendingThrottledDownloads.removeValue(forKey: id)
-		lastDownloadFlushAtByRecordID.removeValue(forKey: id)
+		guard let record = state.streams.downloads.first(where: { $0.id == id }) else { return }
+		state.streams.pendingThrottledDownloads.removeValue(forKey: id)
+		state.streams.lastDownloadFlushAtByRecordID.removeValue(forKey: id)
 		if record.state == .inProgress {
-			if let sdkID = record.sdkDownloadID, state.downloadRecordIDsBySDKID[sdkID] == id {
-				state.markSDKDownloadRemoved(sdkID)
+			if let sdkID = record.sdkDownloadID, state.streams.downloadRecordIDsBySDKID[sdkID] == id {
+				state.streams.markSDKDownloadRemoved(sdkID)
 				cancelDownload(id)
-				state.downloadRecordIDsBySDKID.removeValue(forKey: sdkID)
+				state.streams.downloadRecordIDsBySDKID.removeValue(forKey: sdkID)
 			}
 		}
-		let associatedTabID = state.downloadTabItemIDsByRecordID.removeValue(forKey: id)
-		state.downloadProfileIDsByRecordID.removeValue(forKey: id)
-		state.dismissedStackDownloadIDs.remove(id)
+		let associatedTabID = state.streams.downloadTabItemIDsByRecordID.removeValue(forKey: id)
+		state.streams.downloadProfileIDsByRecordID.removeValue(forKey: id)
+		state.streams.dismissedStackDownloadIDs.remove(id)
 		do {
 			try store.deleteDownload(id: id)
-			state.snapshot.downloads.removeAll { $0.id == id }
 			let refreshed = try store.loadSnapshotDownloads(
 				profileID: record.profileID,
 				limit: WorkspaceStore.snapshotDownloadLimitPerProfile
 			)
-			replaceProfileDownloads(profileID: record.profileID, downloads: refreshed)
+			state.streams.replaceDownloads(forProfile: record.profileID, records: refreshed)
 			if let associatedTabID {
 				syncDownloadExemption(forTabItemID: associatedTabID)
 			}
-			refresh()
+			refreshDownloadsStream()
 		} catch {
 			reportStoreError(error, operation: "remove download")
 		}
@@ -90,65 +89,54 @@ extension BrowserSessionCoordinator {
 		flushPendingDownloadUpdates(performRefresh: false)
 		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else { return }
 		let survivingActiveIDs = Set(
-			state.snapshot.downloads
+			state.streams.downloads
 				.filter { $0.profileID == profileID && $0.state == .inProgress }
 				.map(\.id)
 		)
 		var clearedIDs = Set(
-			state.snapshot.downloads
+			state.streams.downloads
 				.filter { $0.profileID == profileID && $0.state != .inProgress }
 				.map(\.id)
 		)
-		for (recordID, trackedProfileID) in state.downloadProfileIDsByRecordID
+		for (recordID, trackedProfileID) in state.streams.downloadProfileIDsByRecordID
 			where trackedProfileID == profileID && !survivingActiveIDs.contains(recordID) {
 			clearedIDs.insert(recordID)
 		}
 		do {
 			try store.clearCompletedDownloads(profileID: profileID)
-			state.snapshot.downloads.removeAll {
+			state.streams.downloads.removeAll {
 				$0.profileID == profileID && !survivingActiveIDs.contains($0.id)
 			}
-			state.dismissedStackDownloadIDs.subtract(clearedIDs)
+			state.streams.dismissedStackDownloadIDs.subtract(clearedIDs)
 			for recordID in clearedIDs {
-				state.downloadTabItemIDsByRecordID.removeValue(forKey: recordID)
-				state.downloadProfileIDsByRecordID.removeValue(forKey: recordID)
+				state.streams.downloadTabItemIDsByRecordID.removeValue(forKey: recordID)
+				state.streams.downloadProfileIDsByRecordID.removeValue(forKey: recordID)
 			}
-			for (sdkID, recordID) in state.downloadRecordIDsBySDKID where clearedIDs.contains(recordID) {
-				state.downloadRecordIDsBySDKID.removeValue(forKey: sdkID)
+			for (sdkID, recordID) in state.streams.downloadRecordIDsBySDKID where clearedIDs.contains(recordID) {
+				state.streams.downloadRecordIDsBySDKID.removeValue(forKey: sdkID)
 			}
-			refresh()
+			refreshDownloadsStream()
 		} catch {
 			reportStoreError(error, operation: "clear completed downloads")
 		}
 	}
 
 	func dismissDownloadFromStack(_ id: UUID) {
-		guard let record = state.snapshot.downloads.first(where: { $0.id == id }),
+		guard let record = state.streams.downloads.first(where: { $0.id == id }),
 		      record.state != .inProgress else {
 			return
 		}
-		state.downloadProfileIDsByRecordID[id] = record.profileID
-		state.dismissedStackDownloadIDs.insert(id)
-		refresh()
+		state.streams.downloadProfileIDsByRecordID[id] = record.profileID
+		state.streams.dismissedStackDownloadIDs.insert(id)
+		refreshDownloadsStream()
 	}
 
 	func clearDownloadTabAssociations<S: Sequence>(forItemIDs itemIDs: S) where S.Element == UUID {
-		let itemIDSet = Set(itemIDs)
-		guard !itemIDSet.isEmpty else { return }
-		for (recordID, tabID) in state.downloadTabItemIDsByRecordID where itemIDSet.contains(tabID) {
-			state.downloadTabItemIDsByRecordID.removeValue(forKey: recordID)
-		}
+		state.streams.clearDownloadTabAssociations(forItemIDs: itemIDs)
 	}
 
 	func hasActiveDownload(forTabItemID itemID: UUID) -> Bool {
-		let inProgressIDs = Set(
-			state.snapshot.downloads
-				.filter { $0.state == .inProgress }
-				.map(\.id)
-		)
-		return state.downloadTabItemIDsByRecordID.contains { recordID, tabID in
-			tabID == itemID && inProgressIDs.contains(recordID)
-		}
+		state.streams.hasActiveDownload(forTabItemID: itemID)
 	}
 
 	func syncDownloadExemption(forTabItemID itemID: UUID) {
@@ -164,8 +152,8 @@ extension BrowserSessionCoordinator {
 	// MARK: - Tab Browsing Controls (Mute, Find, Zoom, Print, DevTools)
 
 	func toggleMuteItem(_ itemID: UUID) {
-		guard let handle = state.tabHandles[itemID] else { return }
-		var currentMuted: Int32 = (state.liveTabStates[itemID]?.isMuted == true) ? 1 : 0
+		guard let handle = state.tabRuntime.handle(forItemID: itemID) else { return }
+		var currentMuted: Int32 = (state.tabRuntime.runtime(forItemID: itemID)?.isMuted == true) ? 1 : 0
 		if let queryMuted = api.pointee.tab_is_muted {
 			var queried: Int32 = 0
 			if queryMuted(handle, &queried) == RI_OK {
@@ -176,15 +164,15 @@ extension BrowserSessionCoordinator {
 		let status = api.pointee.tab_set_muted?(handle, nextMuted) ?? RI_UNSUPPORTED
 		report(status, operation: "set tab muted")
 		guard status == RI_OK else { return }
-		state.liveTabStates[itemID]?.isMuted = (nextMuted != 0)
+		state.tabRuntime.mutateRuntime(forItemID: itemID) { $0.isMuted = (nextMuted != 0) }
 		refresh()
 	}
 
 	func openFindBar() {
 		guard let activeID = state.activeItem?.id,
-		      state.tabHandles[activeID] != nil,
+		      state.tabRuntime.hasLiveTab(forItemID: activeID),
 		      recoveryMonitor.state(for: activeID) == .healthy else { return }
-		state.liveTabStates[activeID]?.findState.isVisible = true
+		state.tabRuntime.mutateRuntime(forItemID: activeID) { $0.findState.isVisible = true }
 		layout.stage.findModel.pendingFocusRequest = true
 		syncStageOverlays()
 		layout.stage.focusFindBar()
@@ -192,9 +180,9 @@ extension BrowserSessionCoordinator {
 
 	func findInActiveTab(query: String, forward: Bool = true, matchCase: Bool = false, findNext: Bool = false) {
 		guard let activeID = state.activeItem?.id,
-		      let handle = state.tabHandles[activeID],
+		      let handle = state.tabRuntime.handle(forItemID: activeID),
 		      recoveryMonitor.state(for: activeID) == .healthy else { return }
-		var findState = state.liveTabStates[activeID]?.findState ?? TabFindState()
+		var findState = state.tabRuntime.runtime(forItemID: activeID)?.findState ?? TabFindState()
 		findState.isVisible = true
 		findState.query = query
 		findState.matchCase = matchCase
@@ -202,13 +190,13 @@ extension BrowserSessionCoordinator {
 			findState.numberOfMatches = 0
 			findState.activeMatchOrdinal = 0
 			findState.isSearching = false
-			state.liveTabStates[activeID]?.findState = findState
+			state.tabRuntime.mutateRuntime(forItemID: activeID) { $0.findState = findState }
 			_ = api.pointee.tab_stop_find?(handle, 1)
 			syncStageOverlays()
 			return
 		}
 		findState.isSearching = true
-		state.liveTabStates[activeID]?.findState = findState
+		state.tabRuntime.mutateRuntime(forItemID: activeID) { $0.findState = findState }
 		let status = query.withCString {
 			api.pointee.tab_find?(handle, $0, forward ? 1 : 0, matchCase ? 1 : 0, findNext ? 1 : 0) ?? RI_UNSUPPORTED
 		}
@@ -217,29 +205,27 @@ extension BrowserSessionCoordinator {
 	}
 
 	func stopFindInActiveTab(clearSelection: Bool = true) {
-		guard let activeID = state.activeItem?.id, let handle = state.tabHandles[activeID] else { return }
+		guard let activeID = state.activeItem?.id, let handle = state.tabRuntime.handle(forItemID: activeID) else { return }
 		_ = api.pointee.tab_stop_find?(handle, clearSelection ? 1 : 0)
-		if var findState = state.liveTabStates[activeID]?.findState {
-			findState.numberOfMatches = 0
-			findState.activeMatchOrdinal = 0
-			findState.isSearching = false
-			state.liveTabStates[activeID]?.findState = findState
+		state.tabRuntime.mutateRuntime(forItemID: activeID) {
+			$0.findState.numberOfMatches = 0
+			$0.findState.activeMatchOrdinal = 0
+			$0.findState.isSearching = false
 		}
 		syncStageOverlays()
 	}
 
 	func dismissFindBar() {
-		guard let activeID = state.activeItem?.id, let handle = state.tabHandles[activeID] else {
+		guard let activeID = state.activeItem?.id, let handle = state.tabRuntime.handle(forItemID: activeID) else {
 			layout.stage.setFindState(TabFindState())
 			return
 		}
 		_ = api.pointee.tab_stop_find?(handle, 1)
-		if var findState = state.liveTabStates[activeID]?.findState {
-			findState.isVisible = false
-			findState.numberOfMatches = 0
-			findState.activeMatchOrdinal = 0
-			findState.isSearching = false
-			state.liveTabStates[activeID]?.findState = findState
+		state.tabRuntime.mutateRuntime(forItemID: activeID) {
+			$0.findState.isVisible = false
+			$0.findState.numberOfMatches = 0
+			$0.findState.activeMatchOrdinal = 0
+			$0.findState.isSearching = false
 		}
 		syncStageOverlays()
 		if state.activeAttachedHandle == handle {
@@ -248,17 +234,17 @@ extension BrowserSessionCoordinator {
 	}
 
 	private func currentZoomFactor(for itemID: UUID) -> Double {
-		if let handle = state.tabHandles[itemID], let getZoom = api.pointee.tab_get_zoom {
+		if let handle = state.tabRuntime.handle(forItemID: itemID), let getZoom = api.pointee.tab_get_zoom {
 			var queried = 0.0
 			if getZoom(handle, &queried) == RI_OK, queried.isFinite, queried > 0 {
 				return queried
 			}
 		}
-		return state.liveTabStates[itemID]?.zoomFactor ?? 1.0
+		return state.tabRuntime.runtime(forItemID: itemID)?.zoomFactor ?? 1.0
 	}
 
 	func zoomInActiveTab() {
-		guard let activeID = state.activeItem?.id, state.tabHandles[activeID] != nil else { return }
+		guard let activeID = state.activeItem?.id, state.tabRuntime.hasLiveTab(forItemID: activeID) else { return }
 		let current = currentZoomFactor(for: activeID)
 		let epsilon = 0.001
 		let next = Self.zoomSteps.first(where: { $0 > current + epsilon }) ?? (Self.zoomSteps.last ?? 5.0)
@@ -266,7 +252,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	func zoomOutActiveTab() {
-		guard let activeID = state.activeItem?.id, state.tabHandles[activeID] != nil else { return }
+		guard let activeID = state.activeItem?.id, state.tabRuntime.hasLiveTab(forItemID: activeID) else { return }
 		let current = currentZoomFactor(for: activeID)
 		let epsilon = 0.001
 		let prev = Self.zoomSteps.last(where: { $0 < current - epsilon }) ?? (Self.zoomSteps.first ?? 0.25)
@@ -280,11 +266,11 @@ extension BrowserSessionCoordinator {
 	func setZoomActiveTab(_ factor: Double) {
 		guard factor.isFinite, factor > 0,
 		      let activeID = state.activeItem?.id,
-		      let handle = state.tabHandles[activeID] else { return }
+		      let handle = state.tabRuntime.handle(forItemID: activeID) else { return }
 		let status = api.pointee.tab_set_zoom?(handle, factor) ?? RI_UNSUPPORTED
 		report(status, operation: "set tab zoom")
 		guard status == RI_OK else { return }
-		state.liveTabStates[activeID]?.zoomFactor = factor
+		state.tabRuntime.mutateRuntime(forItemID: activeID) { $0.zoomFactor = factor }
 		tabPreviewCache.remove(activeID)
 		scheduleActiveTabThumbnailCapture()
 		refresh()
@@ -297,11 +283,12 @@ extension BrowserSessionCoordinator {
 			peek.pendingPermissions.remove(at: index)
 			state.activePeek = peek
 		} else {
-			for (itemID, var runtime) in state.liveTabStates {
-				if let index = runtime.pendingPermissions.firstIndex(where: { $0.requestID == requestID }) {
-					runtime.pendingPermissions.remove(at: index)
-					state.liveTabStates[itemID] = runtime
-					matchedItemID = itemID
+			for runtime in state.tabRuntime.allRuntimes {
+				if runtime.pendingPermissions.contains(where: { $0.requestID == requestID }) {
+					state.tabRuntime.mutateRuntime(forItemID: runtime.itemID) { rt in
+						rt.pendingPermissions.removeAll { $0.requestID == requestID }
+					}
+					matchedItemID = runtime.itemID
 					break
 				}
 			}
@@ -350,12 +337,12 @@ extension BrowserSessionCoordinator {
 
 	func showDevToolsForActiveTab() {
 		guard let handle = state.activeAttachedHandle else { return }
-		state.pendingInspectDevToolsHandles.remove(handle)
+		state.tabRuntime.setPendingInspectDevTools(false, forHandle: handle)
 		let detached: Int32 = sdkBridge.hasDevToolsHostingAPI ? 0 : 1
 		let status = api.pointee.tab_show_devtools?(handle, detached) ?? RI_UNSUPPORTED
 		report(status, operation: "show devtools")
 		if status == RI_OK {
-			state.legacyDevToolsOpenByTabHandle[handle] = true
+			state.tabRuntime.setLegacyDevToolsOpen(true, forHandle: handle)
 			updateMainMenuValidation()
 			refresh()
 		}
@@ -363,12 +350,12 @@ extension BrowserSessionCoordinator {
 
 	func closeDevToolsForActiveTab() {
 		guard let handle = state.activeAttachedHandle else { return }
-		state.pendingInspectDevToolsHandles.remove(handle)
-		state.activeDevToolsPanelByTabHandle.removeValue(forKey: handle)
+		state.tabRuntime.setPendingInspectDevTools(false, forHandle: handle)
+		state.tabRuntime.setActiveDevToolsPanel(nil, forHandle: handle)
 		let status = api.pointee.tab_close_devtools?(handle) ?? RI_UNSUPPORTED
 		report(status, operation: "close devtools")
 		if status == RI_OK {
-			state.legacyDevToolsOpenByTabHandle[handle] = false
+			state.tabRuntime.setLegacyDevToolsOpen(false, forHandle: handle)
 			updateMainMenuValidation()
 			refresh()
 		}
@@ -376,10 +363,10 @@ extension BrowserSessionCoordinator {
 
 	func inspectElementInActiveTab(x: Int32, y: Int32) {
 		guard let handle = state.activeAttachedHandle else { return }
-		state.pendingInspectDevToolsHandles.remove(handle)
+		state.tabRuntime.setPendingInspectDevTools(false, forHandle: handle)
 		let status = api.pointee.tab_inspect_element_at?(handle, x, y) ?? RI_UNSUPPORTED
 		if status == RI_OK {
-			state.legacyDevToolsOpenByTabHandle[handle] = true
+			state.tabRuntime.setLegacyDevToolsOpen(true, forHandle: handle)
 		}
 		report(status, operation: "inspect element")
 	}
@@ -396,29 +383,25 @@ extension BrowserSessionCoordinator {
 
 	func performDevToolsActionForActiveTab(_ action: SDKDevToolsAction) {
 		guard let handle = state.activeAttachedHandle else { return }
-		if action == .inspect {
-			state.pendingInspectDevToolsHandles.insert(handle)
-		} else {
-			state.pendingInspectDevToolsHandles.remove(handle)
-		}
+		state.tabRuntime.setPendingInspectDevTools(action == .inspect, forHandle: handle)
 		if hasDevToolsPanelsAPI {
 			let status = sdkBridge.performDevToolsAction(action, forTab: handle)
 			report(status, operation: "perform devtools action")
 			if status == RI_OK {
 				switch action {
 				case .showConsole:
-					state.activeDevToolsPanelByTabHandle[handle] = .console
+					state.tabRuntime.setActiveDevToolsPanel(.console, forHandle: handle)
 				case .showNetwork:
-					state.activeDevToolsPanelByTabHandle[handle] = .network
+					state.tabRuntime.setActiveDevToolsPanel(.network, forHandle: handle)
 				case .inspect:
-					state.activeDevToolsPanelByTabHandle[handle] = .inspect
+					state.tabRuntime.setActiveDevToolsPanel(.inspect, forHandle: handle)
 				case .show, .showElements, .toggle:
 					break
 				}
 				updateMainMenuValidation()
 				refresh()
 			} else if action == .inspect {
-				state.pendingInspectDevToolsHandles.remove(handle)
+				state.tabRuntime.setPendingInspectDevTools(false, forHandle: handle)
 			}
 			return
 		}
@@ -426,13 +409,13 @@ extension BrowserSessionCoordinator {
 		case .toggle:
 			toggleDevToolsForActiveTab()
 		case .showConsole:
-			state.activeDevToolsPanelByTabHandle[handle] = .console
+			state.tabRuntime.setActiveDevToolsPanel(.console, forHandle: handle)
 			showDevToolsForActiveTab()
 		case .showNetwork:
-			state.activeDevToolsPanelByTabHandle[handle] = .network
+			state.tabRuntime.setActiveDevToolsPanel(.network, forHandle: handle)
 			showDevToolsForActiveTab()
 		case .inspect:
-			state.activeDevToolsPanelByTabHandle[handle] = .inspect
+			state.tabRuntime.setActiveDevToolsPanel(.inspect, forHandle: handle)
 			showDevToolsForActiveTab()
 		case .show, .showElements:
 			showDevToolsForActiveTab()
@@ -492,21 +475,17 @@ extension BrowserSessionCoordinator {
 	}
 
 	func activeTabSecurityInfo() -> SDKSecurityInfo? {
-		guard let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabHandles[$0.id] }) else {
+		guard let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabRuntime.handle(forItemID: $0.id) }) else {
 			return nil
 		}
 		let info = sdkBridge.securityInfo(forTab: handle)
-		if let info {
-			state.cachedSecurityInfoByTabHandle[handle] = info
-		} else {
-			state.cachedSecurityInfoByTabHandle.removeValue(forKey: handle)
-		}
+		state.tabRuntime.setCachedSecurityInfo(info, forHandle: handle)
 		return info
 	}
 
 	func activeSecurityInfoForRefresh(handle: ri_handle?) -> SDKSecurityInfo? {
 		guard let handle else { return nil }
-		if let cached = state.cachedSecurityInfoByTabHandle[handle] {
+		if let cached = state.tabRuntime.cachedSecurityInfo(forHandle: handle) {
 			return cached
 		}
 		guard isAnySiteControlsSurfaceOpen || state.isDeveloperModeEnabled else {
@@ -514,7 +493,7 @@ extension BrowserSessionCoordinator {
 		}
 		let info = sdkBridge.securityInfo(forTab: handle)
 		if let info {
-			state.cachedSecurityInfoByTabHandle[handle] = info
+			state.tabRuntime.setCachedSecurityInfo(info, forHandle: handle)
 		}
 		return info
 	}
@@ -530,21 +509,21 @@ extension BrowserSessionCoordinator {
 	}
 
 	func activeTabNavigationStack() -> SDKNavigationStack {
-		guard let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabHandles[$0.id] }) else {
+		guard let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabRuntime.handle(forItemID: $0.id) }) else {
 			return .empty
 		}
 		return sdkBridge.navigationStack(forTab: handle)
 	}
 
 	func navigationStack(forItemID itemID: UUID) -> SDKNavigationStack {
-		guard let handle = state.tabHandles[itemID] else {
+		guard let handle = state.tabRuntime.handle(forItemID: itemID) else {
 			return .empty
 		}
 		return sdkBridge.navigationStack(forTab: handle)
 	}
 
 	func goToNavigationIndexInActiveTab(_ index: Int) {
-		guard let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabHandles[$0.id] }) else {
+		guard let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabRuntime.handle(forItemID: $0.id) }) else {
 			return
 		}
 		let status = sdkBridge.goToNavigationIndex(index, forTab: handle)
@@ -555,7 +534,7 @@ extension BrowserSessionCoordinator {
 		if state.activeItem?.id != itemID {
 			activateItem(itemID)
 		}
-		guard let handle = state.tabHandles[itemID] else { return }
+		guard let handle = state.tabRuntime.handle(forItemID: itemID) else { return }
 		let status = sdkBridge.goToNavigationIndex(index, forTab: handle)
 		report(status, operation: "go to navigation index")
 	}
@@ -567,11 +546,26 @@ extension BrowserSessionCoordinator {
 		   let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
 		   hasGranularSiteClearingAPI,
 		   state.isProfileReady(profileID),
-		   let profileHandle = state.profileHandles[profileID] {
+		   let profileHandle = state.profileRuntime.handle(forProfileID: profileID) {
+			let key = PendingSiteClearKey(origin: origin, scope: Int32(RI_SITE_DATA_SCOPE_CACHE.rawValue))
+			if sdkBridge.hasNavigationLifecycleAPI {
+				state.profileRuntime.mutateSession(profileID) {
+					$0.pendingSiteDataReloadsByOriginAndScope[key] = activeID
+				}
+			}
 			let status = origin.withCString { cOrigin in
 				api.pointee.profile_clear_site_cache?(profileHandle, cOrigin) ?? RI_UNSUPPORTED
 			}
 			report(status, operation: "clear Chromium site cache before reload")
+			if sdkBridge.hasNavigationLifecycleAPI {
+				if status == RI_OK {
+					// Wait for async RI_SITE_DATA_CLEARED before hard-reloading the tab.
+					return
+				}
+				state.profileRuntime.mutateSession(profileID) {
+					$0.pendingSiteDataReloadsByOriginAndScope.removeValue(forKey: key)
+				}
+			}
 		}
 		reloadItem(activeID, ignoreCache: true)
 	}
@@ -595,13 +589,29 @@ extension BrowserSessionCoordinator {
 		      let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
 		      hasGranularSiteClearingAPI,
 		      state.isProfileReady(profileID),
-		      let profileHandle = state.profileHandles[profileID] else {
+		      let profileHandle = state.profileRuntime.handle(forProfileID: profileID) else {
 			return
+		}
+		let key = PendingSiteClearKey(origin: origin, scope: Int32(RI_SITE_DATA_SCOPE_COOKIES.rawValue))
+		if sdkBridge.hasNavigationLifecycleAPI {
+			state.profileRuntime.mutateSession(profileID) {
+				$0.pendingSiteDataReloadsByOriginAndScope[key] = activeID
+			}
 		}
 		let status = origin.withCString { cOrigin in
 			api.pointee.profile_clear_site_cookies?(profileHandle, cOrigin) ?? RI_UNSUPPORTED
 		}
 		report(status, operation: "clear Chromium site cookies before reload")
+		if sdkBridge.hasNavigationLifecycleAPI {
+			if status == RI_OK {
+				// Wait for async RI_SITE_DATA_CLEARED before showing toast and reloading.
+				return
+			}
+			state.profileRuntime.mutateSession(profileID) {
+				$0.pendingSiteDataReloadsByOriginAndScope.removeValue(forKey: key)
+			}
+			return
+		}
 		if status == RI_OK {
 			layout.showToast("Cleared Site Cookies")
 		}
@@ -676,7 +686,6 @@ extension BrowserSessionCoordinator {
 	}
 
 	func showHistoryView() {
-		try? reloadSnapshot(refreshing: [.history])
 		state.historyPresentationToken &+= 1
 		refresh()
 		historyViewModel.reload()
@@ -714,7 +723,7 @@ extension BrowserSessionCoordinator {
 			flushPendingDownloadUpdates(performRefresh: false)
 			try? reloadSnapshot(refreshing: [.downloads])
 		case .history:
-			try? reloadSnapshot(refreshing: [.history])
+			break
 		case .archives:
 			try? reloadSnapshot(refreshing: [.archives])
 		case .spaces, .media:
@@ -742,12 +751,9 @@ extension BrowserSessionCoordinator {
 	func refreshActiveSitePermissions() {
 		invalidateActiveSitePermissionsCache()
 		_ = activeSitePermissionsForCurrentTab()
-		if let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabHandles[$0.id] }) {
-			if let info = sdkBridge.securityInfo(forTab: handle) {
-				state.cachedSecurityInfoByTabHandle[handle] = info
-			} else {
-				state.cachedSecurityInfoByTabHandle.removeValue(forKey: handle)
-			}
+		if let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabRuntime.handle(forItemID: $0.id) }) {
+			let info = sdkBridge.securityInfo(forTab: handle)
+			state.tabRuntime.setCachedSecurityInfo(info, forHandle: handle)
 		}
 		refresh()
 	}
@@ -775,7 +781,7 @@ extension BrowserSessionCoordinator {
 		      let queryPermission = api.pointee.profile_get_site_permission,
 		      let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
 		      state.isProfileReady(profileID),
-		      let profileHandle = state.profileHandles[profileID],
+		      let profileHandle = state.profileRuntime.handle(forProfileID: profileID),
 		      let locationURL = state.activeItem?.effectiveURL,
 		      let activeOrigin = URLCleaner.normalizedOrigin(for: locationURL) else {
 			invalidateActiveSitePermissionsCache()
@@ -822,7 +828,7 @@ extension BrowserSessionCoordinator {
 		      let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
 		      let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin),
 		      state.isProfileReady(profileID),
-		      let profileHandle = state.profileHandles[profileID],
+		      let profileHandle = state.profileRuntime.handle(forProfileID: profileID),
 		      let permType = Self.managedPermissionTypes.first(where: { Int32($0.rawValue) == permissionType }) else {
 			return
 		}
@@ -848,7 +854,7 @@ extension BrowserSessionCoordinator {
 		      let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
 		      let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin),
 		      state.isProfileReady(profileID),
-		      let profileHandle = state.profileHandles[profileID],
+		      let profileHandle = state.profileRuntime.handle(forProfileID: profileID),
 		      let permType = Self.managedPermissionTypes.first(where: { Int32($0.rawValue) == permissionType }) else {
 			return
 		}
@@ -866,47 +872,45 @@ extension BrowserSessionCoordinator {
 		      let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin) else { return }
 		if hasSiteDataClearingAPI,
 		   state.isProfileReady(profileID),
-		   let profileHandle = state.profileHandles[profileID] {
+		   let profileHandle = state.profileRuntime.handle(forProfileID: profileID) {
+			if sdkBridge.hasNavigationLifecycleAPI {
+				state.profileRuntime.mutateSession(profileID) {
+					$0.pendingSiteDataOrigins.insert(normalizedOrigin)
+				}
+			}
 			let clearStatus = normalizedOrigin.withCString { cOrigin in
 				api.pointee.profile_clear_site_data?(profileHandle, cOrigin) ?? RI_UNSUPPORTED
 			}
 			report(clearStatus, operation: "clear Chromium site data")
+			if sdkBridge.hasNavigationLifecycleAPI {
+				if clearStatus == RI_OK {
+					// Wait for async RI_SITE_DATA_CLEARED before invalidating caches and reloading UI.
+					return
+				}
+				state.profileRuntime.mutateSession(profileID) {
+					$0.pendingSiteDataOrigins.remove(normalizedOrigin)
+				}
+				return
+			}
 		}
-		do {
-			try store.deleteOriginHistory(profileID: profileID, origin: normalizedOrigin)
-			let refreshed = try store.listHistoryEntries(
-				profileID: profileID,
-				limit: WorkspaceStore.snapshotHistoryLimitPerProfile
-			)
-			replaceProfileHistoryEntries(profileID: profileID, entries: refreshed)
-		} catch {
-			reportStoreError(error, operation: "clear site data")
-			return
-		}
+		finalizeSiteDataCleared(profileID: profileID, normalizedOrigin: normalizedOrigin)
+	}
 
-		for itemID in state.tabHandles.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
-			guard let handle = state.tabHandles[itemID],
-			      let item = state.item(for: itemID),
-			      item.profileID == profileID,
+	private func finalizeSiteDataCleared(profileID: UUID, normalizedOrigin: String) {
+		for runtime in state.tabRuntime.allRuntimes where runtime.profileID == profileID {
+			guard let item = state.item(for: runtime.itemID),
 			      let itemURL = item.effectiveURL,
 			      URLCleaner.normalizedOrigin(for: itemURL) == normalizedOrigin else {
 				continue
 			}
-			let zoomStatus = api.pointee.tab_set_zoom?(handle, 1.0) ?? RI_UNSUPPORTED
+			let zoomStatus = api.pointee.tab_set_zoom?(runtime.handle, 1.0) ?? RI_UNSUPPORTED
 			if zoomStatus == RI_OK {
-				state.liveTabStates[itemID]?.zoomFactor = 1.0
-				tabPreviewCache.remove(itemID)
+				state.tabRuntime.mutateRuntime(forItemID: runtime.itemID) { $0.zoomFactor = 1.0 }
+				tabPreviewCache.remove(runtime.itemID)
 			}
+			state.tabRuntime.mutateRuntime(forItemID: runtime.itemID) { $0.liveFavicon = nil }
 		}
-		state.faviconStores[profileID]?.clearOrigin(normalizedOrigin)
-		for item in state.snapshot.items where item.profileID == profileID {
-			let matchesEffective = item.effectiveURL.flatMap { URLCleaner.normalizedOrigin(for: $0) } == normalizedOrigin
-			let matchesAnchor = item.anchorURL.flatMap { URLCleaner.normalizedOrigin(for: $0) } == normalizedOrigin
-			let matchesCurrent = item.currentURL.flatMap { URLCleaner.normalizedOrigin(for: $0) } == normalizedOrigin
-			if matchesEffective || matchesAnchor || matchesCurrent {
-				state.faviconImagesByItemID.removeValue(forKey: item.id)
-			}
-		}
+		state.profileRuntime.faviconStore(forProfileID: profileID)?.clearOrigin(normalizedOrigin)
 		historyViewModel.invalidateFavicons(forOrigin: normalizedOrigin, profileID: profileID)
 		if profileID == state.activeProfile?.id {
 			layout.sidebar.model.invalidateAsyncFavicons(forOrigin: normalizedOrigin)
@@ -918,19 +922,97 @@ extension BrowserSessionCoordinator {
 		refresh()
 	}
 
+	func handleSiteDataCleared(_ event: ri_event) {
+		guard let profileID = state.profileRuntime.profileID(forHandle: event.profile) else { return }
+		let rawOrigin = event.url.map { String(cString: $0) } ?? ""
+		let normalizedOrigin = URLCleaner.normalizedOrigin(for: rawOrigin) ?? rawOrigin
+		let scope = event.boolean_flag
+		let succeeded = (event.code == Int32(RI_OK.rawValue))
+
+		let key = PendingSiteClearKey(origin: normalizedOrigin, scope: scope)
+		var pendingReloadTabID: UUID?
+		var wasPendingAllOrigin = false
+		state.profileRuntime.mutateSession(profileID) { session in
+			pendingReloadTabID = session.pendingSiteDataReloadsByOriginAndScope.removeValue(forKey: key)
+			if scope == Int32(RI_SITE_DATA_SCOPE_ALL.rawValue) {
+				wasPendingAllOrigin = session.pendingSiteDataOrigins.remove(normalizedOrigin) != nil
+			}
+		}
+
+		guard succeeded else {
+			if let pendingReloadTabID, scope == Int32(RI_SITE_DATA_SCOPE_CACHE.rawValue) {
+				reloadItem(pendingReloadTabID, ignoreCache: true)
+			}
+			return
+		}
+
+		if scope == Int32(RI_SITE_DATA_SCOPE_ALL.rawValue) || wasPendingAllOrigin {
+			finalizeSiteDataCleared(profileID: profileID, normalizedOrigin: normalizedOrigin)
+			return
+		}
+		if scope == Int32(RI_SITE_DATA_SCOPE_CACHE.rawValue) {
+			if let pendingReloadTabID {
+				reloadItem(pendingReloadTabID, ignoreCache: true)
+			} else {
+				layout.showToast("Cleared Site Cache")
+			}
+			return
+		}
+		if scope == Int32(RI_SITE_DATA_SCOPE_COOKIES.rawValue) {
+			layout.showToast("Cleared Site Cookies")
+			if let pendingReloadTabID {
+				reloadItem(pendingReloadTabID, ignoreCache: false)
+			}
+		}
+	}
+
+	func handleHistoryCleared(_ event: ri_event) {
+		guard let profileID = state.profileRuntime.profileID(forHandle: event.profile) else { return }
+		let clearedAll = (event.boolean_flag != 0)
+		let succeeded = (event.code == Int32(RI_OK.rawValue))
+
+		if clearedAll {
+			state.profileRuntime.mutateSession(profileID) { $0.pendingHistoryClear = false }
+			guard succeeded else { return }
+			finalizeHistoryClearedAll(profileID: profileID)
+			return
+		}
+
+		guard succeeded else { return }
+		let deletedURL = event.url.map { String(cString: $0) }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+		historySyncGeneration &+= 1
+		if !deletedURL.isEmpty {
+			historyViewModel.removeURLFromStream(deletedURL, profileID: profileID)
+		} else {
+			historyViewModel.notifyHistoryMutated(profileID: profileID, allowWipingLoadedPages: true)
+		}
+		refresh()
+	}
+
+	private func finalizeHistoryClearedAll(profileID: UUID) {
+		historySyncGeneration &+= 1
+		state.profileRuntime.faviconStore(forProfileID: profileID)?.clearAllCachedAssociations()
+		historyViewModel.invalidateAllFavicons(profileID: profileID)
+		if profileID == state.activeProfile?.id {
+			layout.sidebar.model.invalidateAllAsyncFavicons()
+		}
+		historyViewModel.handleHistoryCleared(profileID: profileID)
+		refresh()
+	}
+
 	func clearSiteCache(origin: String) {
 		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
 		      let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin),
 		      hasGranularSiteClearingAPI,
 		      state.isProfileReady(profileID),
-		      let profileHandle = state.profileHandles[profileID] else {
+		      let profileHandle = state.profileRuntime.handle(forProfileID: profileID) else {
 			return
 		}
 		let status = normalizedOrigin.withCString { cOrigin in
 			api.pointee.profile_clear_site_cache?(profileHandle, cOrigin) ?? RI_UNSUPPORTED
 		}
 		report(status, operation: "clear Chromium site cache")
-		if status == RI_OK {
+		if status == RI_OK && !sdkBridge.hasNavigationLifecycleAPI {
 			layout.showToast("Cleared Site Cache")
 		}
 	}
@@ -940,14 +1022,14 @@ extension BrowserSessionCoordinator {
 		      let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin),
 		      hasGranularSiteClearingAPI,
 		      state.isProfileReady(profileID),
-		      let profileHandle = state.profileHandles[profileID] else {
+		      let profileHandle = state.profileRuntime.handle(forProfileID: profileID) else {
 			return
 		}
 		let status = normalizedOrigin.withCString { cOrigin in
 			api.pointee.profile_clear_site_cookies?(profileHandle, cOrigin) ?? RI_UNSUPPORTED
 		}
 		report(status, operation: "clear Chromium site cookies")
-		if status == RI_OK {
+		if status == RI_OK && !sdkBridge.hasNavigationLifecycleAPI {
 			layout.showToast("Cleared Site Cookies")
 		}
 	}
@@ -955,14 +1037,14 @@ extension BrowserSessionCoordinator {
 	func openSiteSettings(origin: String) {
 		guard let settingsURL = URLCleaner.siteDetailsSettingsURL(for: origin),
 		      let profile = state.activeProfile ?? state.snapshot.profiles.first,
-		      let profileHandle = state.profileHandles[profile.id] else {
+		      let profileHandle = state.profileRuntime.handle(forProfileID: profile.id) else {
 			return
 		}
 		var newHandle: ri_handle = 0
 		let status = settingsURL.withCString { api.pointee.tab_create?(profileHandle, $0, &newHandle) ?? RI_FAILED }
 		report(status, operation: "open site settings")
 		guard status == RI_OK, newHandle != 0 else { return }
-		insertTodayTab(
+		_ = insertTodayTab(
 			handle: newHandle,
 			profileID: profile.id,
 			sourceItem: nil,
@@ -989,18 +1071,14 @@ extension BrowserSessionCoordinator {
 		let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !trimmed.isEmpty,
 		      let profile = state.activeProfile ?? state.snapshot.profiles.first,
-		      let profileHandle = state.profileHandles[profile.id] else { return }
+		      let profileHandle = state.profileRuntime.handle(forProfileID: profile.id) else { return }
 		let streamTitle = historyViewModel.entries.first { $0.url == trimmed }?.title
-		let snapshotTitle = state.snapshot.historyEntries.first {
-			$0.profileID == profile.id && $0.url == trimmed
-		}?.title
-		let matchingTitle = (streamTitle?.isEmpty == false ? streamTitle : nil) ?? snapshotTitle
-		let title = matchingTitle.flatMap { $0.isEmpty ? nil : $0 } ?? trimmed
+		let title = (streamTitle?.isEmpty == false ? streamTitle : nil) ?? trimmed
 		var newHandle: ri_handle = 0
 		let status = trimmed.withCString { api.pointee.tab_create?(profileHandle, $0, &newHandle) ?? RI_FAILED }
 		report(status, operation: "open history URL")
 		guard status == RI_OK, newHandle != 0 else { return }
-		insertTodayTab(
+		_ = insertTodayTab(
 			handle: newHandle,
 			profileID: profile.id,
 			sourceItem: nil,
@@ -1011,71 +1089,22 @@ extension BrowserSessionCoordinator {
 		)
 	}
 
-	func deleteHistoryEntry(_ id: UUID) {
-		let existingEntry = state.snapshot.historyEntries.first(where: { $0.id == id })
-		let entryProfileID = existingEntry?.profileID
-			?? state.activeProfile?.id
-			?? state.snapshot.profiles.first?.id
-		let entryURL = existingEntry?.url
-		if let entryProfileID, let entryURL, !entryURL.isEmpty {
-			deleteHistoryURL(entryURL, fallbackRecordID: id, profileID: entryProfileID)
-			return
-		}
-		do {
-			try store.deleteHistoryEntry(id: id)
-			state.snapshot.historyEntries.removeAll { $0.id == id }
-			if let entryProfileID {
-				let refreshed = try store.listHistoryEntries(
-					profileID: entryProfileID,
-					limit: WorkspaceStore.snapshotHistoryLimitPerProfile
-				)
-				replaceProfileHistoryEntries(profileID: entryProfileID, entries: refreshed)
-			}
-			refresh()
-		} catch {
-			reportStoreError(error, operation: "delete history entry")
-		}
-	}
-
-	func deleteHistoryURL(_ url: String, fallbackRecordID: UUID?, profileID: UUID) {
+	func deleteHistoryURL(_ url: String, profileID: UUID) {
 		let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !trimmedURL.isEmpty else { return }
 		if hasHistoryDeleteURLAPI,
 		   state.isProfileReady(profileID),
-		   let profileHandle = state.profileHandles[profileID] {
+		   let profileHandle = state.profileRuntime.handle(forProfileID: profileID) {
 			let status = trimmedURL.withCString { cURL in
 				api.pointee.profile_delete_history_url?(profileHandle, cURL) ?? RI_UNSUPPORTED
 			}
 			report(status, operation: "delete Chromium history URL")
+			if sdkBridge.hasNavigationLifecycleAPI {
+				// Wait for async RI_HISTORY_CLEARED before mutating history stream UI.
+				return
+			}
 		}
-		do {
-			var idsToDelete: Set<UUID> = []
-			if let fallbackRecordID {
-				idsToDelete.insert(fallbackRecordID)
-			}
-			for entry in state.snapshot.historyEntries where entry.profileID == profileID && entry.url == trimmedURL {
-				idsToDelete.insert(entry.id)
-			}
-			if idsToDelete.isEmpty {
-				let matches = try store.searchHistory(profileID: profileID, query: trimmedURL, limit: 100)
-				for match in matches where match.url == trimmedURL {
-					idsToDelete.insert(match.id)
-				}
-			}
-			for recordID in idsToDelete {
-				try? store.deleteHistoryEntry(id: recordID)
-			}
-			state.snapshot.historyEntries.removeAll {
-				idsToDelete.contains($0.id) || ($0.profileID == profileID && $0.url == trimmedURL)
-			}
-			let refreshed = try store.listHistoryEntries(
-				profileID: profileID,
-				limit: WorkspaceStore.snapshotHistoryLimitPerProfile
-			)
-			replaceProfileHistoryEntries(profileID: profileID, entries: refreshed)
-		} catch {
-			reportStoreError(error, operation: "delete history URL")
-		}
+		historySyncGeneration &+= 1
 		historyViewModel.removeURLFromStream(trimmedURL, profileID: profileID)
 		refresh()
 	}
@@ -1088,27 +1117,22 @@ extension BrowserSessionCoordinator {
 	func clearHistory(for profileID: UUID) {
 		if hasHistoryClearAPI,
 		   state.isProfileReady(profileID),
-		   let profileHandle = state.profileHandles[profileID] {
+		   let profileHandle = state.profileRuntime.handle(forProfileID: profileID) {
+			if sdkBridge.hasNavigationLifecycleAPI {
+				state.profileRuntime.mutateSession(profileID) { $0.pendingHistoryClear = true }
+			}
 			let status = api.pointee.profile_clear_history?(profileHandle) ?? RI_UNSUPPORTED
 			report(status, operation: "clear Chromium history")
+			if sdkBridge.hasNavigationLifecycleAPI {
+				if status == RI_OK {
+					// Wait for async RI_HISTORY_CLEARED before clearing UI & caches.
+					return
+				}
+				state.profileRuntime.mutateSession(profileID) { $0.pendingHistoryClear = false }
+				return
+			}
 		}
-		do {
-			try store.clearHistory(profileID: profileID)
-			state.snapshot.historyEntries.removeAll { $0.profileID == profileID }
-			historySyncGeneration &+= 1
-		} catch {
-			reportStoreError(error, operation: "clear history")
-		}
-		state.faviconStores[profileID]?.clearAllCachedAssociations()
-		for item in state.snapshot.items where item.profileID == profileID && state.tabHandles[item.id] == nil {
-			state.faviconImagesByItemID.removeValue(forKey: item.id)
-		}
-		historyViewModel.invalidateAllFavicons(profileID: profileID)
-		if profileID == state.activeProfile?.id {
-			layout.sidebar.model.invalidateAllAsyncFavicons()
-		}
-		historyViewModel.handleHistoryCleared(profileID: profileID)
-		refresh()
+		finalizeHistoryClearedAll(profileID: profileID)
 	}
 
 	// MARK: - Live Chromium History Sessions
@@ -1123,13 +1147,13 @@ extension BrowserSessionCoordinator {
 
 	@discardableResult
 	func ensureHistorySession(for profileID: UUID) -> ri_handle? {
-		if let existing = state.historyHandles[profileID], existing != 0 {
+		if let existing = state.profileRuntime.historyHandle(forProfileID: profileID), existing != 0 {
 			return existing
 		}
 		guard hasHistorySessionAPI,
 		      let openHistory = api.pointee.history_open,
 		      state.isProfileReady(profileID),
-		      let profileHandle = state.profileHandles[profileID] else {
+		      let profileHandle = state.profileRuntime.handle(forProfileID: profileID) else {
 			return nil
 		}
 		var sessionHandle: ri_handle = 0
@@ -1144,21 +1168,19 @@ extension BrowserSessionCoordinator {
 		}
 		report(status, operation: "open history session")
 		guard status == RI_OK, sessionHandle != 0 else { return nil }
-		state.historyHandles[profileID] = sessionHandle
+		state.profileRuntime.mutateSession(profileID) { $0.historyHandle = sessionHandle }
 		return sessionHandle
 	}
 
 	func syncHistorySessionsAndViewModel(force: Bool = false) {
-		if !state.historyHandles.isEmpty {
-			for (profileID, sessionHandle) in Array(state.historyHandles) {
-				let profileStillOpen = state.profileHandles[profileID] != nil
-				let profileReady = state.isProfileReady(profileID)
-				if !profileStillOpen || !profileReady {
-					state.historyHandles.removeValue(forKey: profileID)
-					historyRequestProfilesByID = historyRequestProfilesByID.filter { $0.value != profileID }
-					if profileStillOpen {
-						_ = api.pointee.history_close?(sessionHandle)
-					}
+		for session in state.profileRuntime.allSessions {
+			guard let sessionHandle = session.historyHandle else { continue }
+			let profileStillOpen = (session.handle != 0)
+			if !profileStillOpen || !session.isReady {
+				state.profileRuntime.mutateSession(session.profileID) { $0.historyHandle = nil }
+				historyRequestProfilesByID = historyRequestProfilesByID.filter { $0.value != session.profileID }
+				if profileStillOpen {
+					_ = api.pointee.history_close?(sessionHandle)
 				}
 			}
 		}
@@ -1166,7 +1188,7 @@ extension BrowserSessionCoordinator {
 		let activeProfileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id
 		let liveSupported: Bool
 		if let activeProfileID, hasHistorySessionAPI, state.isProfileReady(activeProfileID) {
-			if state.historyHandles[activeProfileID] != nil {
+			if state.profileRuntime.historyHandle(forProfileID: activeProfileID) != nil {
 				liveSupported = true
 			} else if force || historyViewModel.isVisible {
 				liveSupported = ensureHistorySession(for: activeProfileID) != nil
@@ -1186,22 +1208,11 @@ extension BrowserSessionCoordinator {
 			return
 		}
 
-		let fallbackEntries: [HistoryEntryRecord]
-		if let activeProfileID, (historyVisible || force || !liveSupported) {
-			fallbackEntries = Array(
-				state.snapshot.historyEntries
-					.filter { $0.profileID == activeProfileID }
-					.prefix(WorkspaceStore.snapshotHistoryLimitPerProfile)
-			)
-		} else {
-			fallbackEntries = []
-		}
 		lastSyncedHistoryProfileID = activeProfileID
 		lastSyncedHistoryGeneration = historySyncGeneration
 		lastSyncedHistoryLiveSupported = liveSupported
 		historyViewModel.syncContext(
 			profileID: activeProfileID,
-			fallbackEntries: fallbackEntries,
 			liveSupported: liveSupported
 		)
 	}
@@ -1209,7 +1220,7 @@ extension BrowserSessionCoordinator {
 	func receiveHistory(_ page: ri_history_page) {
 		guard Int(page.struct_size) >= MemoryLayout<ri_history_page>.size else { return }
 		guard let profileID = historyRequestProfilesByID.removeValue(forKey: page.request_id),
-		      state.historyHandles[profileID] == page.session else {
+		      state.profileRuntime.historyHandle(forProfileID: profileID) == page.session else {
 			return
 		}
 		var items: [HistoryStreamItem] = []
@@ -1239,64 +1250,6 @@ extension BrowserSessionCoordinator {
 			nextEndTimeMicroseconds: page.next_end_time_us,
 			hasMore: page.has_more != 0
 		)
-	}
-
-	// MARK: - Incremental History & Permission Cache Helpers
-
-	func applyIncrementalHistoryTitleUpdate(profileID: UUID, url: String, title: String) {
-		let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard !trimmedURL.isEmpty, !title.isEmpty else { return }
-		historySyncGeneration &+= 1
-		for index in state.snapshot.historyEntries.indices {
-			if state.snapshot.historyEntries[index].profileID == profileID
-				&& state.snapshot.historyEntries[index].url == trimmedURL {
-				state.snapshot.historyEntries[index].title = title
-			}
-		}
-		historyViewModel.updateTitleInStream(title, forURL: trimmedURL, profileID: profileID)
-	}
-
-	func applyIncrementalHistoryVisit(_ entry: HistoryEntryRecord) {
-		historySyncGeneration &+= 1
-		state.snapshot.historyEntries.removeAll {
-			$0.id == entry.id || ($0.profileID == entry.profileID && $0.url == entry.url)
-		}
-		var profileEntries = state.snapshot.historyEntries.filter { $0.profileID == entry.profileID }
-		profileEntries.append(entry)
-		profileEntries.sort {
-			if $0.lastVisitedAt != $1.lastVisitedAt {
-				return $0.lastVisitedAt > $1.lastVisitedAt
-			}
-			return $0.id.uuidString < $1.id.uuidString
-		}
-		if profileEntries.count > WorkspaceStore.snapshotHistoryLimitPerProfile {
-			profileEntries = Array(profileEntries.prefix(WorkspaceStore.snapshotHistoryLimitPerProfile))
-		}
-		replaceProfileHistoryEntries(profileID: entry.profileID, entries: profileEntries)
-		historyViewModel.notifyHistoryMutated(profileID: entry.profileID)
-	}
-
-	func applyIncrementalDownloadUpdate(_ record: DownloadRecord) {
-		var profileDownloads = state.snapshot.downloads.filter {
-			$0.profileID == record.profileID && $0.id != record.id
-		}
-		profileDownloads.append(record)
-		let bounded = DownloadRecord.boundedForSnapshot(
-			profileDownloads,
-			limit: WorkspaceStore.snapshotDownloadLimitPerProfile
-		)
-		replaceProfileDownloads(profileID: record.profileID, downloads: bounded)
-	}
-
-	private func replaceProfileDownloads(profileID: UUID, downloads: [DownloadRecord]) {
-		state.snapshot.downloads.removeAll { $0.profileID == profileID }
-		state.snapshot.downloads.append(contentsOf: downloads)
-	}
-
-	private func replaceProfileHistoryEntries(profileID: UUID, entries: [HistoryEntryRecord]) {
-		historySyncGeneration &+= 1
-		state.snapshot.historyEntries.removeAll { $0.profileID == profileID }
-		state.snapshot.historyEntries.append(contentsOf: entries)
 	}
 }
 
@@ -1340,7 +1293,7 @@ extension BrowserSessionCoordinator: SidebarHistoryDataSource {
 
 	func cancelHistoryQueries(for profileID: UUID) {
 		historyRequestProfilesByID = historyRequestProfilesByID.filter { $0.value != profileID }
-		guard hasHistorySessionAPI, let session = state.historyHandles[profileID] else { return }
+		guard hasHistorySessionAPI, let session = state.profileRuntime.historyHandle(forProfileID: profileID) else { return }
 		let status = api.pointee.history_cancel?(session) ?? RI_UNSUPPORTED
 		if status != RI_OK && status != RI_UNSUPPORTED && status != RI_INVALID_HANDLE {
 			report(status, operation: "cancel Chromium history query")
@@ -1348,11 +1301,11 @@ extension BrowserSessionCoordinator: SidebarHistoryDataSource {
 	}
 
 	func cachedFavicon(for url: String, profileID: UUID) -> NSImage? {
-		state.faviconStores[profileID]?.image(forPageURL: url, allowOriginFallback: true)
+		state.profileRuntime.faviconStore(forProfileID: profileID)?.image(forPageURL: url, allowOriginFallback: true)
 	}
 
 	func requestFavicon(for url: String, profileID: UUID, completion: @escaping (NSImage?) -> Void) {
-		guard let favStore = state.faviconStores[profileID] else {
+		guard let favStore = state.profileRuntime.faviconStore(forProfileID: profileID) else {
 			completion(nil)
 			return
 		}

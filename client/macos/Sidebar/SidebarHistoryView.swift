@@ -78,11 +78,17 @@ struct SidebarHistoryView: View {
 				embedded: embedded
 			)
 		} else {
-			SidebarHistoryFallbackContentView(
-				sidebarModel: model,
-				isPresented: $isPresented,
-				embedded: embedded
-			)
+			VStack(spacing: 6) {
+				Image(systemName: "clock.arrow.circlepath")
+					.font(.system(size: 20))
+					.foregroundColor(.secondary.opacity(0.75))
+				Text("No browsing history")
+					.font(.system(size: 12))
+					.foregroundColor(.secondary)
+			}
+			.padding(12)
+			.frame(width: embedded ? nil : 340)
+			.frame(maxWidth: embedded ? .infinity : nil, minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 320)
 		}
 	}
 }
@@ -304,176 +310,6 @@ private struct SidebarHistoryStreamContentView: View {
 			historyModel.reload()
 		}
 		.onValueChange(of: sidebarModel.snapshot.activeProfile?.id) { _ in
-			selectedTimeRanges.removeAll()
-			isFiltering = false
-		}
-	}
-}
-
-private struct SidebarHistoryFallbackContentView: View {
-	@ObservedObject var sidebarModel: SidebarViewModel
-	@Binding var isPresented: Bool
-	let embedded: Bool
-	@Environment(\.colorScheme) private var colorScheme
-	@State private var searchQuery = ""
-	@State private var isFiltering = false
-	@State private var selectedTimeRanges: Set<HistoryTimeRangeFilter> = []
-
-	private static let timeFormatter: DateFormatter = {
-		let formatter = DateFormatter()
-		formatter.dateStyle = .none
-		formatter.timeStyle = .short
-		return formatter
-	}()
-
-	private var activeTheme: SpaceTheme {
-		sidebarModel.previewedTheme ?? sidebarModel.snapshot.activeTheme
-	}
-
-	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: activeTheme, systemColorScheme: colorScheme)
-	}
-
-	private var primaryInk: Color {
-		embedded ? Color(nsColor: colors.text) : .primary
-	}
-
-	private var secondaryInk: Color {
-		embedded ? Color(nsColor: colors.secondaryText) : .secondary
-	}
-
-	private var daySections: [HistoryDaySection] {
-		let filtered = SidebarViewModel.filteredHistory(
-			sidebarModel.snapshot.historyEntries,
-			matching: searchQuery
-		)
-		let streamItems = filtered.map(HistoryStreamItem.init(fallbackRecord:))
-		return SidebarHistoryView.filteredSections(
-			SidebarHistoryViewModel.groupByDay(streamItems),
-			timeRanges: selectedTimeRanges
-		)
-	}
-
-	private var hasActiveFilters: Bool {
-		!selectedTimeRanges.isEmpty
-	}
-
-	var body: some View {
-		VStack(alignment: .leading, spacing: LibrarySearchFilterBarMetrics.sectionSpacing) {
-			LibrarySearchFilterHeader(
-				searchPlaceholder: "Search History…",
-				filterTitle: "Filter History",
-				filterHelp: "Filter History",
-				searchQuery: $searchQuery,
-				isFiltering: $isFiltering,
-				hasActiveFilters: hasActiveFilters,
-				embedded: embedded,
-				colors: colors
-			) {
-				VStack(alignment: .leading, spacing: 6) {
-					Text("Time Range")
-						.font(.system(size: LibrarySearchFilterBarMetrics.filterSectionLabelFontSize, weight: .semibold))
-						.foregroundColor(secondaryInk)
-
-					ArcWrapLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-						ForEach(HistoryTimeRangeFilter.allCases) { range in
-							let isSelected = selectedTimeRanges.contains(range)
-							LibraryFilterChipButton(
-								isSelected: isSelected,
-								embedded: embedded,
-								colors: colors
-							) {
-								if isSelected {
-									selectedTimeRanges.remove(range)
-								} else {
-									selectedTimeRanges.insert(range)
-								}
-							} label: {
-								Text(range.title)
-									.font(.system(size: LibrarySearchFilterBarMetrics.filterChipFontSize, weight: isSelected ? .semibold : .medium))
-									.foregroundColor(primaryInk)
-							}
-						}
-					}
-				}
-
-				if hasActiveFilters || !sidebarModel.snapshot.historyEntries.isEmpty {
-					HStack(spacing: 8) {
-						if hasActiveFilters {
-							Button("Reset Filters") {
-								selectedTimeRanges.removeAll()
-							}
-							.buttonStyle(.plain)
-							.font(.system(size: 11.5, weight: .medium))
-							.foregroundColor(secondaryInk)
-						}
-						Spacer()
-						if !sidebarModel.snapshot.historyEntries.isEmpty {
-							Button("Clear History") {
-								sidebarModel.clearHistory()
-							}
-							.buttonStyle(.plain)
-							.font(.system(size: 11.5, weight: .medium))
-							.foregroundColor(secondaryInk)
-						}
-					}
-				}
-			}
-
-			if daySections.isEmpty {
-				VStack(spacing: 6) {
-					Image(systemName: "clock.arrow.circlepath")
-						.font(.system(size: 20))
-						.foregroundColor(secondaryInk.opacity(0.75))
-					Text(sidebarModel.snapshot.historyEntries.isEmpty && !hasActiveFilters ? "No browsing history" : "No matching history")
-						.font(.system(size: 12))
-						.foregroundColor(secondaryInk)
-				}
-				.frame(maxWidth: .infinity, minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 320)
-			} else {
-				ScrollView(.vertical) {
-					LazyVStack(alignment: .leading, spacing: 2) {
-						ForEach(Array(daySections.enumerated()), id: \.element.id) { sectionIndex, section in
-							Text(section.title)
-								.font(.system(size: 11, weight: .semibold))
-								.foregroundColor(secondaryInk)
-								.padding(.horizontal, 8)
-								.padding(.top, sectionIndex == 0 ? 2 : 10)
-								.padding(.bottom, 3)
-
-							ForEach(section.entries) { entry in
-								HistoryRowView(
-									entry: entry,
-									favicon: sidebarModel.cachedFavicon(forURL: entry.url),
-									timeDisplay: Self.timeFormatter.string(from: entry.visitedAt),
-									embedded: embedded,
-									colors: colors,
-									onOpen: {
-										sidebarModel.openHistoryURL(entry.url)
-										isPresented = false
-									},
-									onDelete: {
-										if let recordID = entry.fallbackRecordID {
-											sidebarModel.deleteHistoryEntry(recordID)
-										}
-									}
-								)
-								.onAppear {
-									sidebarModel.requestFaviconIfNeeded(forURL: entry.url)
-								}
-							}
-						}
-					}
-					.padding(.bottom, 2)
-				}
-				.frame(minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 320)
-			}
-		}
-		.padding(12)
-		.frame(width: embedded ? nil : 340)
-		.frame(maxWidth: embedded ? .infinity : nil, maxHeight: embedded ? .infinity : nil, alignment: .topLeading)
-		.onValueChange(of: sidebarModel.snapshot.activeProfile?.id) { _ in
-			searchQuery = ""
 			selectedTimeRanges.removeAll()
 			isFiltering = false
 		}

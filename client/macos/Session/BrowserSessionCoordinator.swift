@@ -17,21 +17,16 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var appResignActiveObserver: NSObjectProtocol?
 	var tabSwitcherFlagsMonitor: Any?
 	var pendingThumbnailCaptureTimer: Timer?
-	var backgroundThumbnailCaptureRequestIDsByTab: [ri_handle: UInt64] = [:]
 	var activeUserCaptureRequestIDs: Set<UInt64> = []
 	let tabMRUHistory = TabMRUHistory()
 	let tabPreviewCache = TabPreviewCache()
 	let tabSwitcherController: TabSwitcherController
 	var mainMenuController: MainMenuController?
+	var dockMenuBuilder: DockMenuBuilder?
 	var lastUseBothShortcutPress: (command: BrowserCommand, timestamp: Date)?
 	static let useBothShortcutDoublePressWindow: TimeInterval = 0.65
 	static let downloadProgressThrottleInterval: TimeInterval = 0.25
 	static let defaultActivationPersistenceDebounceInterval: TimeInterval = 0.35
-
-	struct PendingThrottledDownload {
-		let record: DownloadRecord
-		let associatedTabID: UUID?
-	}
 
 	struct PendingActivationPersistence {
 		var activeSpaceID: UUID?
@@ -71,8 +66,6 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var lastSyncedHistoryProfileID: UUID?
 	var lastSyncedHistoryGeneration: UInt64?
 	var lastSyncedHistoryLiveSupported: Bool?
-	var pendingThrottledDownloads: [UUID: PendingThrottledDownload] = [:]
-	var lastDownloadFlushAtByRecordID: [UUID: Date] = [:]
 	private(set) var isStopped = false
 	let developerModeCaptureController = DeveloperModeAndCaptureController()
 	let scriptTracker = JavaScriptRequestTracker()
@@ -80,7 +73,6 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	let recoveryMonitor: TabRecoveryMonitor
 	let historyViewModel: SidebarHistoryViewModel
 	var historyRequestProfilesByID: [UInt64: UUID] = [:]
-	var tabExemptions: [UUID: TabExemptionFlags] = [:]
 
 	enum ActiveOmnibarSurface {
 		case commandBar
@@ -108,7 +100,6 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	let window = ArcWindow()
 	let layout = ArcLayoutContainerView()
 	let showWindow: Bool
-	var undockedDevToolsWindows: [ri_handle: DevToolsWindowController] = [:]
 	var activeContextMenu: ActiveContextMenu?
 	let speechController = ContextSpeechController()
 	var lastRequestedImportSource: ImportSource?
@@ -126,7 +117,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var cachedSitePermissions: [SitePermissionRecord] = []
 	let undoStack = WorkspaceUndoStack()
 
-	// Pluggable hooks for downstream Developer Mode / Capture and Site Controls tracks.
+	// Pluggable hooks for Developer Mode / Capture and Site Controls.
 	var developerModeStateProvider: (() -> Bool)?
 	var onDeveloperModeRefresh: (() -> Void)?
 	var onToggleDeveloperMode: (() -> Void)?
@@ -155,6 +146,14 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var stageRecoveryModel: StageRecoveryOverlayModel { layout.stage.recoveryModel }
 	var stagePermissionModel: StagePermissionBannerModel { layout.stage.permissionModel }
 	var stageFindModel: StageFindBarModel { layout.stage.findModel }
+	var tabExemptions: [UUID: TabExemptionFlags] {
+		get { state.tabRuntime.exemptionsByItemID }
+		set { state.tabRuntime.exemptionsByItemID = newValue }
+	}
+	var undockedDevToolsWindows: [ri_handle: DevToolsWindowController] {
+		get { state.tabRuntime.undockedDevToolsWindows }
+		set { state.tabRuntime.undockedDevToolsWindows = newValue }
+	}
 
 	func hasAPIField<T>(_ keyPath: KeyPath<ri_api_v2, T>) -> Bool {
 		sdkBridge.hasAPIField(keyPath)
@@ -206,53 +205,57 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var hasThemeColorAPI: Bool { sdkBridge.hasThemeColorAPI }
 	var hasOmnibarMetadataAPI: Bool { sdkBridge.hasOmnibarMetadataAPI }
 
-	func liveHandle(for itemID: UUID) -> ri_handle? { state.tabHandles[itemID] }
-	func runtimeState(for itemID: UUID) -> LiveTabRuntimeState? { state.liveTabStates[itemID] }
+	func liveHandle(for itemID: UUID) -> ri_handle? { state.tabRuntime.handle(forItemID: itemID) }
+	func runtimeState(for itemID: UUID) -> LiveTabRuntimeState? { state.tabRuntime.runtime(forItemID: itemID) }
 	func pageThemeColor(for itemID: UUID) -> NSColor? { state.pageThemeColor(for: itemID) }
 	func cachedDevToolsOpen(for handle: ri_handle) -> Bool {
-		if let cached = state.devtoolsStatesByTabHandle[handle] {
+		if let cached = state.tabRuntime.devToolsState(forHandle: handle) {
 			return cached.isOpen
 		}
-		if let legacyCached = state.legacyDevToolsOpenByTabHandle[handle] {
+		if let legacyCached = state.tabRuntime.legacyDevToolsOpen(forHandle: handle) {
 			return legacyCached
 		}
 		return false
 	}
 	func isDevToolsOpen(for handle: ri_handle) -> Bool {
-		if let cached = state.devtoolsStatesByTabHandle[handle] {
+		if let cached = state.tabRuntime.devToolsState(forHandle: handle) {
 			return cached.isOpen
 		}
 		if sdkBridge.hasDevToolsHostingAPI {
 			return false
 		}
 		guard hasDevToolsStateAPI, let query = api.pointee.tab_is_devtools_open else {
-			return state.legacyDevToolsOpenByTabHandle[handle] ?? false
+			return state.tabRuntime.legacyDevToolsOpen(forHandle: handle) ?? false
 		}
 		var open: Int32 = 0
 		let isOpen = query(handle, &open) == RI_OK && open != 0
-		state.legacyDevToolsOpenByTabHandle[handle] = isOpen
+		state.tabRuntime.setLegacyDevToolsOpen(isOpen, forHandle: handle)
 		return isOpen
 	}
 	var isActiveTabDevToolsOpen: Bool {
-		guard let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabHandles[$0.id] }) else {
+		guard let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabRuntime.handle(forItemID: $0.id) }) else {
 			return false
 		}
 		return isDevToolsOpen(for: handle)
 	}
 	var isCachedActiveTabDevToolsOpen: Bool {
-		guard let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabHandles[$0.id] }) else {
+		guard let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabRuntime.handle(forItemID: $0.id) }) else {
 			return false
 		}
 		return cachedDevToolsOpen(for: handle)
 	}
 	func recoveryState(for itemID: UUID) -> TabRecoveryState { recoveryMonitor.state(for: itemID) }
-	func profileHandle(for profileID: UUID) -> ri_handle? { state.profileHandles[profileID] }
-	func omnibarHandle(for profileID: UUID) -> ri_handle? { state.omnibarHandles[profileID] }
-	func historyHandle(for profileID: UUID) -> ri_handle? { state.historyHandles[profileID] }
-	func faviconStore(for profileID: UUID) -> FaviconStore? { state.faviconStores[profileID] }
-	func faviconImage(for itemID: UUID) -> NSImage? { state.faviconImagesByItemID[itemID] }
+	func profileHandle(for profileID: UUID) -> ri_handle? { state.profileRuntime.handle(forProfileID: profileID) }
+	func omnibarHandle(for profileID: UUID) -> ri_handle? { state.profileRuntime.omnibarHandle(forProfileID: profileID) }
+	func historyHandle(for profileID: UUID) -> ri_handle? { state.profileRuntime.historyHandle(forProfileID: profileID) }
+	func windowHostHandle(for profileID: UUID) -> ri_handle? { state.profileRuntime.windowHandle(forProfileID: profileID) }
+	func faviconStore(for profileID: UUID) -> FaviconStore? { state.profileRuntime.faviconStore(forProfileID: profileID) }
+	func faviconImage(for itemID: UUID) -> NSImage? {
+		guard let item = state.item(for: itemID) else { return nil }
+		return state.resolvedFavicon(for: item)
+	}
 	func isProfileReady(_ profileID: UUID) -> Bool { state.isProfileReady(profileID) }
-	func associatedTabItemID(forDownloadRecordID id: UUID) -> UUID? { state.downloadTabItemIDsByRecordID[id] }
+	func associatedTabItemID(forDownloadRecordID id: UUID) -> UUID? { state.streams.downloadTabItemIDsByRecordID[id] }
 
 	convenience init(api: UnsafePointer<ri_api_v2>, showWindow: Bool = true) {
 		do {
@@ -310,10 +313,81 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			self.syncHistorySessionsAndViewModel(force: true)
 		}
 		store.onBeforeTransaction = { [weak self] in
-			self?.flushPendingActivationPersistence()
+			try self?.flushPendingActivationPersistenceThrowing()
 		}
 		layout.sidebar.model.configurePreferences(preferences)
 
+		wireStageCallbacks()
+
+		window.contentView = layout
+		window.preferences = preferences
+		layout.layoutSubtreeIfNeeded()
+		window.placeTrafficLights(in: layout.sidebar)
+		window.commandDelegate = self
+		window.delegate = self
+		layout.sidebar.actionDelegate = self
+		layout.commandBar.delegate = self
+		layout.inlineURLBar.delegate = self
+
+		if !sdkBridge.hasCapability(UInt32(RI_CAP_FAVICON)) {
+			NSLog("RiArc: host SDK lacks RI_CAP_FAVICON; favicon events are unavailable. The host must be built with the current SDK overlay.")
+		}
+
+		_ = api.pointee.set_event_callback?(receiveEvent, Unmanaged.passUnretained(self).toOpaque())
+		installDockMenuProvider()
+
+		do {
+			_ = try? store.markInProgressDownloadsFailed(at: now())
+			state.snapshot = try store.loadSnapshot()
+			if state.snapshot.profiles.isEmpty {
+				try store.bootstrapIfNeeded()
+				state.snapshot = try store.loadSnapshot()
+			}
+			let profileIDs = state.snapshot.profiles.map(\.id)
+			state.streams.archives = try store.loadArchivesSnapshot(profileIDs: profileIDs)
+			state.streams.downloads = try store.loadDownloadsSnapshot(profileIDs: profileIDs)
+			if let activeSpace = state.activeSpace, state.snapshot.activeSpaceID != activeSpace.id {
+				try store.setActiveSpace(id: activeSpace.id)
+				state.snapshot.activeSpaceID = activeSpace.id
+			}
+		} catch {
+			reportStoreError(error, operation: "load workspace snapshot")
+		}
+
+		installDeveloperModeAndCaptureHooks()
+		wireTabSwitcher()
+		if let initialSpaceID = state.activeSpace?.id, let initialActiveID = state.activeItem?.id {
+			tabMRUHistory.recordActivation(initialActiveID, in: initialSpaceID)
+		}
+		refresh()
+
+		if let activeSpace = state.activeSpace {
+			openProfileIfNeeded(activeSpace.profileID)
+		}
+
+		if showWindow {
+			window.makeKeyAndOrderFront(nil)
+			NSApp.activate(ignoringOtherApps: true)
+		}
+		mainMenuController = MainMenuController.install(with: self, preferences: preferences)
+		preferencesObserver = NotificationCenter.default.addObserver(
+			forName: BrowserPreferences.didChangeNotification,
+			object: preferences,
+			queue: .main
+		) { [weak self] _ in
+			self?.refresh()
+		}
+		appResignActiveObserver = NotificationCenter.default.addObserver(
+			forName: NSApplication.didResignActiveNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			self?.cancelTabSwitcher()
+		}
+		start()
+	}
+
+	private func wireStageCallbacks() {
 		layout.stage.recoveryModel.onReload = { [weak self] in
 			guard let self, let activeID = self.state.activeItem?.id else { return }
 			self.reloadItem(activeID, ignoreCache: false)
@@ -334,15 +408,15 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		layout.stage.findModel.onFindNext = { [weak self] forward in
 			guard let self, let activeID = self.state.activeItem?.id else { return }
-			let findState = self.state.liveTabStates[activeID]?.findState ?? TabFindState()
+			let findState = self.state.tabRuntime.runtime(forItemID: activeID)?.findState ?? TabFindState()
 			guard !findState.query.isEmpty else { return }
 			self.findInActiveTab(query: findState.query, forward: forward, matchCase: findState.matchCase, findNext: true)
 		}
 		layout.stage.findModel.onToggleMatchCase = { [weak self] in
 			guard let self, let activeID = self.state.activeItem?.id else { return }
-			var findState = self.state.liveTabStates[activeID]?.findState ?? TabFindState()
+			var findState = self.state.tabRuntime.runtime(forItemID: activeID)?.findState ?? TabFindState()
 			findState.matchCase.toggle()
-			self.state.liveTabStates[activeID]?.findState = findState
+			self.state.tabRuntime.mutateRuntime(forItemID: activeID) { $0.findState = findState }
 			if !findState.query.isEmpty {
 				self.findInActiveTab(query: findState.query, forward: true, matchCase: findState.matchCase, findNext: false)
 			} else {
@@ -398,69 +472,6 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		layout.stage.peekModel.onDismiss = { [weak self] in
 			self?.dismissPeek(restoreFocus: true)
 		}
-
-		window.contentView = layout
-		window.preferences = preferences
-		layout.layoutSubtreeIfNeeded()
-		window.placeTrafficLights(in: layout.sidebar)
-		window.commandDelegate = self
-		window.delegate = self
-		layout.sidebar.actionDelegate = self
-		layout.commandBar.delegate = self
-		layout.inlineURLBar.delegate = self
-
-		if !sdkBridge.hasCapability(UInt32(RI_CAP_FAVICON)) {
-			NSLog("RiArc: host SDK lacks RI_CAP_FAVICON; favicon events are unavailable. The host must be built with the current SDK overlay.")
-		}
-
-		_ = api.pointee.set_event_callback?(receiveEvent, Unmanaged.passUnretained(self).toOpaque())
-
-		do {
-			_ = try? store.markInProgressDownloadsFailed(at: now())
-			state.snapshot = try store.loadSnapshot()
-			if state.snapshot.profiles.isEmpty {
-				try store.bootstrapIfNeeded()
-				state.snapshot = try store.loadSnapshot()
-			}
-			if let activeSpace = state.activeSpace, state.snapshot.activeSpaceID != activeSpace.id {
-				try store.setActiveSpace(id: activeSpace.id)
-				state.snapshot.activeSpaceID = activeSpace.id
-			}
-		} catch {
-			reportStoreError(error, operation: "load workspace snapshot")
-		}
-
-		installDeveloperModeAndCaptureHooks()
-		wireTabSwitcher()
-		if let initialSpaceID = state.activeSpace?.id, let initialActiveID = state.activeItem?.id {
-			tabMRUHistory.recordActivation(initialActiveID, in: initialSpaceID)
-		}
-		refresh()
-
-		if let activeSpace = state.activeSpace {
-			openProfileIfNeeded(activeSpace.profileID)
-		}
-
-		if showWindow {
-			window.makeKeyAndOrderFront(nil)
-			NSApp.activate(ignoringOtherApps: true)
-		}
-		mainMenuController = MainMenuController.install(with: self, preferences: preferences)
-		preferencesObserver = NotificationCenter.default.addObserver(
-			forName: BrowserPreferences.didChangeNotification,
-			object: preferences,
-			queue: .main
-		) { [weak self] _ in
-			self?.refresh()
-		}
-		appResignActiveObserver = NotificationCenter.default.addObserver(
-			forName: NSApplication.didResignActiveNotification,
-			object: nil,
-			queue: .main
-		) { [weak self] _ in
-			self?.cancelTabSwitcher()
-		}
-		start()
 	}
 
 	deinit {
@@ -488,6 +499,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		isStopped = true
 
 		_ = api.pointee.set_event_callback?(nil, nil)
+		uninstallDockMenuProvider()
 		sdkBridge.invalidate()
 
 		if let preferencesObserver {
@@ -501,7 +513,6 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		removeTabSwitcherFlagsMonitor()
 		pendingThumbnailCaptureTimer?.invalidate()
 		pendingThumbnailCaptureTimer = nil
-		backgroundThumbnailCaptureRequestIDsByTab.removeAll()
 		tabSwitcherController.onStateChanged = nil
 		tabSwitcherController.onHUDRevealed = nil
 		tabSwitcherController.onKeyboardSelectionChanged = nil
@@ -542,24 +553,15 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		onShowCertificatePanel = nil
 		onEscapeKey = nil
 
-		if !pendingThrottledDownloads.isEmpty {
+		if !state.streams.pendingThrottledDownloads.isEmpty {
 			flushPendingDownloadUpdates(performRefresh: false)
 		}
-		pendingThrottledDownloads.removeAll()
-		lastDownloadFlushAtByRecordID.removeAll()
 		flushPendingActivationPersistence()
 		store.onBeforeTransaction = nil
 
 		developerModeCaptureController.cleanupStagedCaptures()
 		developerModeCaptureController.reset()
 
-		state.pendingScrollRestore.removeAll()
-		state.downloadRecordIDsBySDKID.removeAll()
-		state.downloadTabItemIDsByRecordID.removeAll()
-		state.downloadProfileIDsByRecordID.removeAll()
-		state.dismissedStackDownloadIDs.removeAll()
-		state.clearRemovedSDKDownloads()
-		tabExemptions.removeAll()
 		undoStack.clear()
 		SettingsWindowController.shared.detachAndClose()
 		mainMenuController = nil
@@ -580,43 +582,25 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			clearCommandBarState()
 		}
 
-		if state.fullscreenTabHandle != nil {
-			state.fullscreenTabHandle = nil
-			state.savedSidebarPresentationBeforeFullScreen = nil
-			state.wasWindowFullScreenBeforeHTML5 = false
+		if state.tabRuntime.fullscreenTabHandle != nil {
 			layout.setHTML5FullScreen(false, targetItemID: nil)
 		}
-		state.windowFullScreenTransition = .idle
-		state.pendingExitWindowFullScreenAfterEnter = false
-		state.pendingEnterWindowFullScreenAfterExit = false
 		closeAllUndockedDevToolsWindows()
 
-		if let peek = state.activePeek {
-			state.markIntentionalClose(peek.handle)
+		if let peek = state.tabRuntime.activePeek {
+			state.tabRuntime.markIntentionalClose(peek.handle)
 			_ = api.pointee.tab_set_visible?(peek.handle, 0)
 			_ = api.pointee.tab_detach?(peek.handle)
 			_ = api.pointee.tab_close?(peek.handle)
-			state.pendingNavigations.removeValue(forKey: peek.handle)
-			state.activePeek = nil
 		}
 
-		for (_, handle) in state.tabHandles {
-			state.markIntentionalClose(handle)
-			_ = api.pointee.tab_close?(handle)
+		for runtime in state.tabRuntime.allRuntimes {
+			state.tabRuntime.markIntentionalClose(runtime.handle)
+			_ = api.pointee.tab_close?(runtime.handle)
 		}
-		state.tabHandles.removeAll()
-		state.itemIDsByTabHandle.removeAll()
-		state.liveTabStates.removeAll()
-		state.pendingNavigations.removeAll()
-		state.pendingActivationItemIDs.removeAll()
-		state.pendingOpenURLs.removeAll()
-		state.clearIntentionalClosingHandles()
-		state.activeAttachedHandle = nil
-		state.attachedHandles.removeAll()
-		state.attachedHostViewsByHandle.removeAll()
-		state.clearWarmPooledHandles()
-		state.cachedSecurityInfoByTabHandle.removeAll()
-		state.legacyDevToolsOpenByTabHandle.removeAll()
+		state.tabRuntime.removeAll()
+		state.streams.removeAll()
+
 		lastAppliedHasActiveTab = nil
 		lastAppliedSpaceTheme = nil
 		invalidateActiveSitePermissionsCache()
@@ -630,39 +614,30 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		layout.stage.setPermissionPrompt(nil, requestingItemID: nil)
 		layout.permissionPopoverController.dismiss()
 		layout.stage.setFindState(TabFindState())
-
-		for (_, favStore) in state.faviconStores {
-			favStore.close()
-		}
-		state.faviconStores.removeAll()
-		state.faviconImagesByItemID.removeAll()
 		layout.sidebar.model.invalidateAllAsyncFavicons()
 
 		historyViewModel.resetForShutdown()
 		historyRequestProfilesByID.removeAll()
-		for (_, historySession) in state.historyHandles {
-			if hasAPIField(\.history_close) {
-				_ = api.pointee.history_close?(historySession)
-			}
-		}
-		state.historyHandles.removeAll()
 		state.isActiveTabDevToolsOpen = false
 		state.isDeveloperModeEnabled = false
 		state.isCapturingPage = false
 		state.activeSecurityInfo = nil
 
-		for (_, omnibar) in state.omnibarHandles {
-			_ = api.pointee.omnibar_close?(omnibar)
+		for session in state.profileRuntime.removeAll() {
+			session.faviconStore?.close()
+			if let historySession = session.historyHandle, hasAPIField(\.history_close) {
+				_ = api.pointee.history_close?(historySession)
+			}
+			if let omnibar = session.omnibarHandle {
+				_ = api.pointee.omnibar_close?(omnibar)
+			}
+			if let windowHandle = session.windowHandle {
+				_ = sdkBridge.unregisterWindow(windowHandle)
+			}
+			if session.handle != 0 {
+				_ = api.pointee.profile_close?(session.handle)
+			}
 		}
-		state.omnibarHandles.removeAll()
-
-		for (_, profile) in state.profileHandles {
-			_ = api.pointee.profile_close?(profile)
-		}
-		state.profileHandles.removeAll()
-		state.profileIDsByHandle.removeAll()
-		state.openingProfileIDs.removeAll()
-		state.readyProfileIDs.removeAll()
 
 		store.close()
 		window.orderOut(nil)
@@ -733,37 +708,70 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		activationPersistenceTimer = timer
 	}
 
-	func flushPendingActivationPersistence() {
+	func flushPendingActivationPersistenceThrowing() throws {
 		activationPersistenceTimer?.invalidate()
 		activationPersistenceTimer = nil
 		guard !isFlushingActivationPersistence, !pendingActivationPersistence.isEmpty else { return }
 		let batch = pendingActivationPersistence
 		pendingActivationPersistence = PendingActivationPersistence()
 		isFlushingActivationPersistence = true
-		var flushFailed = false
 		do {
 			try store.flushActivationUpdates(
 				activeSpaceID: batch.activeSpaceID,
 				activeItemIDBySpaceID: batch.activeItemIDBySpaceID,
 				lastActiveAtByItemID: batch.lastActiveAtByItemID
 			)
+			isFlushingActivationPersistence = false
 		} catch {
-			flushFailed = true
 			pendingActivationPersistence.mergeOlder(batch)
-			reportStoreError(error, operation: "flush activation state")
-		}
-		isFlushingActivationPersistence = false
-		if flushFailed {
+			isFlushingActivationPersistence = false
 			armActivationPersistenceTimerIfNeeded()
+			throw error
+		}
+	}
+
+	func flushPendingActivationPersistence() {
+		do {
+			try flushPendingActivationPersistenceThrowing()
+		} catch {
+			reportStoreError(error, operation: "flush activation state")
 		}
 	}
 
 	func reloadSnapshot(refreshing domains: WorkspaceSnapshotDomains = []) throws {
-		flushPendingActivationPersistence()
-		state.snapshot = try store.loadSnapshot(preserving: state.snapshot, refreshing: domains)
-		if domains.contains(.history) {
-			historySyncGeneration &+= 1
+		try flushPendingActivationPersistenceThrowing()
+		let structural = try store.loadSnapshot()
+		state.snapshot = structural
+		let profileIDs = structural.profiles.map(\.id)
+		let validProfileIDs = Set(profileIDs)
+		state.streams.pruneForValidProfiles(validProfileIDs)
+		if domains.contains(.archives) {
+			state.streams.archives = try store.loadArchivesSnapshot(profileIDs: profileIDs)
 		}
+		if domains.contains(.downloads) {
+			state.streams.downloads = try store.loadDownloadsSnapshot(profileIDs: profileIDs)
+		}
+	}
+
+	func refreshDownloadsStream() {
+		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else {
+			layout.sidebar.model.updateDownloads([], dismissedStackDownloadIDs: state.streams.dismissedStackDownloadIDs)
+			return
+		}
+		let profileDownloads = state.streams.downloads(forProfile: profileID)
+		layout.sidebar.model.updateDownloads(
+			profileDownloads,
+			dismissedStackDownloadIDs: state.streams.dismissedStackDownloadIDs
+		)
+	}
+
+	func refreshArchivesStream() {
+		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else {
+			layout.sidebar.model.updateArchives([])
+			return
+		}
+		let recentArchives = state.streams.archives(forProfile: profileID)
+		layout.sidebar.model.updateArchives(recentArchives)
 	}
 
 	func refresh() {
@@ -776,13 +784,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		let space = state.activeSpace
 		let activeItem = state.activeItem
 		let activeItemID = activeItem?.id
-		let activeHandle = activeItemID.flatMap { state.tabHandles[$0] }
+		let activeHandle = activeItemID.flatMap { state.tabRuntime.handle(forItemID: $0) }
 		state.activeSecurityInfo = activeSecurityInfoForRefresh(handle: activeHandle)
 		syncHistorySessionsAndViewModel(force: false)
 
 		let hasActiveTab = (activeHandle != nil)
 		let hasAttachedWebView = activeHandle.map {
-			state.activeAttachedHandle == $0 || state.attachedHandles.contains($0)
+			state.activeAttachedHandle == $0 || state.tabRuntime.isAttached($0)
 		} ?? false
 		if lastAppliedHasActiveTab != hasActiveTab || layout.presentation.hasActiveTab != hasActiveTab {
 			var p = layout.presentation
@@ -840,7 +848,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		syncActiveTabExemption()
 		let activeItem = state.activeItem
 		let activeItemID = activeItem?.id
-		let activeHandle = activeItemID.flatMap { state.tabHandles[$0] }
+		let activeHandle = activeItemID.flatMap { state.tabRuntime.handle(forItemID: $0) }
 		state.isActiveTabDevToolsOpen = activeHandle.map { cachedDevToolsOpen(for: $0) } ?? false
 		if let developerModeStateProvider {
 			state.isDeveloperModeEnabled = developerModeStateProvider()
@@ -850,7 +858,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 		let hasActiveTab = (activeHandle != nil)
 		let hasAttachedWebView = activeHandle.map {
-			state.activeAttachedHandle == $0 || state.attachedHandles.contains($0)
+			state.activeAttachedHandle == $0 || state.tabRuntime.isAttached($0)
 		} ?? false
 		if lastAppliedHasActiveTab != hasActiveTab || layout.presentation.hasActiveTab != hasActiveTab {
 			var p = layout.presentation
@@ -889,13 +897,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		if layout.usesPerPaneBezelProgress {
 			let paneLoadingStates = Dictionary(
 				uniqueKeysWithValues: state.activeSplitMembers.map { member in
-					(member.id, state.liveTabStates[member.id]?.isLoading ?? false)
+					(member.id, state.tabRuntime.runtime(forItemID: member.id)?.isLoading ?? false)
 				}
 			)
 			layout.updateSplitPaneLoadingStates(paneLoadingStates, animated: animated)
 		} else if layout.stage.isSplitMode {
-			let anyLoading = state.activeSplitMembers.contains { state.liveTabStates[$0.id]?.isLoading == true }
-			let maxProgress = state.activeSplitMembers.compactMap { state.liveTabStates[$0.id]?.loadProgress }.max() ?? 0
+			let anyLoading = state.activeSplitMembers.contains { state.tabRuntime.runtime(forItemID: $0.id)?.isLoading == true }
+			let maxProgress = state.activeSplitMembers.compactMap { state.tabRuntime.runtime(forItemID: $0.id)?.loadProgress }.max() ?? 0
 			layout.updateLoadingProgress(
 				isLoading: anyLoading,
 				progress: maxProgress,
@@ -920,20 +928,19 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		var resolvedPrompt: PendingPermissionPrompt?
 		var requestingItemID: UUID?
-		if let activeID = state.activeItem?.id, state.tabHandles[activeID] != nil {
-			let runtime = state.liveTabStates[activeID]
+		if let activeID = state.activeItem?.id, let runtime = state.tabRuntime.runtime(forItemID: activeID) {
 			let isHealthy = recoveryMonitor.state(for: activeID) == .healthy
-			if let activePrompt = runtime?.pendingPermissions.first {
+			if let activePrompt = runtime.pendingPermissions.first {
 				resolvedPrompt = activePrompt
 				requestingItemID = activeID
 			}
-			layout.stage.setFindState(isHealthy ? (runtime?.findState ?? TabFindState()) : TabFindState())
+			layout.stage.setFindState(isHealthy ? runtime.findState : TabFindState())
 		} else {
 			layout.stage.setFindState(TabFindState())
 		}
 		if resolvedPrompt == nil, state.activeSplitGroup != nil {
-			for member in state.activeSplitMembers where state.tabHandles[member.id] != nil {
-				if let panePrompt = state.liveTabStates[member.id]?.pendingPermissions.first {
+			for member in state.activeSplitMembers {
+				if let panePrompt = state.tabRuntime.runtime(forItemID: member.id)?.pendingPermissions.first {
 					resolvedPrompt = panePrompt
 					requestingItemID = member.id
 					break
@@ -946,7 +953,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 	private func syncRecoveryOverlay() {
 		if let activeID = state.activeItem?.id,
-		   state.tabHandles[activeID] != nil || recoveryMonitor.state(for: activeID) != .healthy {
+		   state.tabRuntime.hasLiveTab(forItemID: activeID) || recoveryMonitor.state(for: activeID) != .healthy {
 			layout.stage.setRecoveryState(recoveryMonitor.state(for: activeID))
 		} else {
 			layout.stage.setRecoveryState(.healthy)
@@ -956,13 +963,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 extension BrowserSessionCoordinator: TabSleepDelegate {
 	func sleepEvaluationSnapshot() -> TabSleepEvaluationSnapshot {
-		let loadingIDs = Set(state.liveTabStates.values.filter(\.isLoading).map(\.itemID))
+		let loadingIDs = Set(state.tabRuntime.allRuntimes.filter(\.isLoading).map(\.itemID))
 		return TabSleepEvaluationSnapshot(
 			schedule: state.snapshot.tabSleepSchedule,
 			activeItemID: state.activeItem?.id,
 			activeAttachedHandle: state.activeAttachedHandle,
 			items: state.snapshot.items,
-			tabHandles: state.tabHandles,
+			tabHandles: state.tabRuntime.tabHandlesByItemID,
 			loadingItemIDs: loadingIDs,
 			exemptions: effectiveExemptions(),
 			recoveryStates: recoveryMonitor.nonHealthyStates
@@ -995,7 +1002,7 @@ extension BrowserSessionCoordinator: TabSleepDelegate {
 	}
 
 	func commitTabSleep(itemID: UUID, tabHandle: ri_handle, savedScroll: SavedScrollPosition?) {
-		guard state.tabHandles[itemID] == tabHandle else { return }
+		guard state.tabRuntime.handle(forItemID: itemID) == tabHandle else { return }
 		do {
 			try store.setTabSleeping(itemID: itemID, isSleeping: true, savedScroll: savedScroll)
 		} catch {
@@ -1027,7 +1034,7 @@ extension BrowserSessionCoordinator: TabSleepDelegate {
 
 extension BrowserSessionCoordinator: TabRecoveryMonitorDelegate {
 	func requestWaitForUnresponsiveTab(itemID: UUID) {
-		guard hasHangMonitorAPI, let handle = state.tabHandles[itemID] else { return }
+		guard hasHangMonitorAPI, let handle = state.tabRuntime.handle(forItemID: itemID) else { return }
 		let status = api.pointee.tab_wait_for_renderer?(handle) ?? RI_UNSUPPORTED
 		if status != RI_UNSUPPORTED && status != RI_INVALID_HANDLE {
 			report(status, operation: "wait for unresponsive renderer")
@@ -1036,11 +1043,11 @@ extension BrowserSessionCoordinator: TabRecoveryMonitorDelegate {
 
 	func recoveryStateDidChange(for itemID: UUID) {
 		if recoveryMonitor.state(for: itemID) != .healthy {
-			if var findState = state.liveTabStates[itemID]?.findState, findState.isVisible {
+			if var findState = state.tabRuntime.runtime(forItemID: itemID)?.findState, findState.isVisible {
 				findState.isVisible = false
 				findState.isSearching = false
-				state.liveTabStates[itemID]?.findState = findState
-				if let handle = state.tabHandles[itemID] {
+				state.tabRuntime.mutateRuntime(forItemID: itemID) { $0.findState = findState }
+				if let handle = state.tabRuntime.handle(forItemID: itemID) {
 					_ = api.pointee.tab_stop_find?(handle, 1)
 				}
 			}
@@ -1053,6 +1060,14 @@ private let receiveEvent: ri_event_callback = { context, event in
 	guard let context, let event else { return }
 	Unmanaged<BrowserSessionCoordinator>.fromOpaque(context).takeUnretainedValue().receive(event.pointee)
 }
+
+private let receiveDockMenu: ri_dock_menu_callback = { context in
+	guard let context else { return nil }
+	let coordinator = Unmanaged<BrowserSessionCoordinator>.fromOpaque(context).takeUnretainedValue()
+	guard let menu = coordinator.buildNativeDockMenu() else { return nil }
+	return Unmanaged.passRetained(menu).toOpaque()
+}
+
 private var coordinator: BrowserSessionCoordinator?
 
 @_cdecl("riarc_client_stop")
@@ -1127,5 +1142,57 @@ public func riarcClientStart(_ api: UnsafePointer<ri_api_v2>?) -> Int32 {
 		RiArcStartup.lastFailureDetail = "Failed to open the RiArc workspace database at \(databaseURL.path): \(error.localizedDescription)"
 		NSLog("RiArc: failed to open workspace store at %@: %@", databaseURL.path, String(describing: error))
 		return 1
+	}
+}
+
+extension BrowserSessionCoordinator {
+	func installDockMenuProvider() {
+		let builder = DockMenuBuilder(
+			snapshotProvider: { [weak self] in
+				guard let self else {
+					return DockMenuBuilder.Snapshot(spaces: [], activeSpaceID: nil)
+				}
+				return DockMenuBuilder.Snapshot(
+					spaces: self.state.snapshot.spaces,
+					activeSpaceID: self.state.activeSpace?.id
+				)
+			},
+			onNewTab: { [weak self] in
+				guard let self, !self.isStopped else { return }
+				self.bringMainWindowToFrontForModal()
+				self.perform(.newTab)
+			},
+			onNewWindow: { [weak self] in
+				guard let self, !self.isStopped else { return }
+				self.bringMainWindowToFrontForModal()
+			},
+			onSelectSpace: { [weak self] spaceID in
+				guard let self, !self.isStopped else { return }
+				self.bringMainWindowToFrontForModal()
+				self.switchToSpace(spaceID)
+			}
+		)
+		dockMenuBuilder = builder
+		if sdkBridge.hasDockMenuAPI {
+			let status = sdkBridge.setDockMenuCallback(
+				receiveDockMenu,
+				context: Unmanaged.passUnretained(self).toOpaque()
+			)
+			if status != RI_UNSUPPORTED {
+				report(status, operation: "register Dock menu callback")
+			}
+		}
+	}
+
+	func uninstallDockMenuProvider() {
+		if sdkBridge.hasDockMenuAPI {
+			_ = sdkBridge.setDockMenuCallback(nil, context: nil)
+		}
+		dockMenuBuilder = nil
+	}
+
+	func buildNativeDockMenu() -> NSMenu? {
+		guard !isStopped else { return nil }
+		return dockMenuBuilder?.buildMenu()
 	}
 }

@@ -100,7 +100,27 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
-	func buildContextMenu(data: ri_context_menu_data, receiver: ContextMenuReceiver) -> NSMenu {
+	func navigationCapabilities(forContextMenuTab tabHandle: ri_handle) -> (canGoBack: Bool, canGoForward: Bool) {
+		if tabHandle != 0 {
+			if let peek = state.activePeek, peek.handle == tabHandle {
+				return (peek.canGoBack, peek.canGoForward)
+			}
+			if let runtime = state.tabRuntime.runtime(forHandle: tabHandle) {
+				return (runtime.canGoBack, runtime.canGoForward)
+			}
+		}
+		if let activeItem = state.activeItem,
+		   let runtime = state.tabRuntime.runtime(forItemID: activeItem.id) {
+			return (runtime.canGoBack, runtime.canGoForward)
+		}
+		return (false, false)
+	}
+
+	func buildContextMenu(
+		data: ri_context_menu_data,
+		receiver: ContextMenuReceiver,
+		tabHandle: ri_handle = 0
+	) -> NSMenu {
 		let menu = NSMenu(title: "Context Menu")
 		menu.autoenablesItems = false
 
@@ -190,11 +210,9 @@ extension BrowserSessionCoordinator {
 		}
 
 		if menu.numberOfItems == 0 {
-			let activeRuntime = state.activeItem.flatMap { state.liveTabStates[$0.id] }
-			let canGoBack = activeRuntime?.canGoBack ?? false
-			let canGoForward = activeRuntime?.canGoForward ?? false
-			addItem(title: "Back", action: RI_CONTEXT_ACTION_BACK, enabled: canGoBack)
-			addItem(title: "Forward", action: RI_CONTEXT_ACTION_FORWARD, enabled: canGoForward)
+			let navCaps = navigationCapabilities(forContextMenuTab: tabHandle)
+			addItem(title: "Back", action: RI_CONTEXT_ACTION_BACK, enabled: navCaps.canGoBack)
+			addItem(title: "Forward", action: RI_CONTEXT_ACTION_FORWARD, enabled: navCaps.canGoForward)
 			addItem(title: "Reload", action: RI_CONTEXT_ACTION_RELOAD, enabled: true)
 			menu.addItem(NSMenuItem.separator())
 			addItem(title: "Select All", action: RI_CONTEXT_ACTION_SELECT_ALL, enabled: true)
@@ -283,14 +301,14 @@ extension BrowserSessionCoordinator {
 		guard tabHandle != 0 else { return false }
 		return tabHandle == state.activePeekTabHandle
 			|| tabHandle == state.activeAttachedHandle
-			|| state.attachedHandles.contains(tabHandle)
+			|| state.tabRuntime.isAttached(tabHandle)
 	}
 
 	func contextMenuAnchorHostView(for tabHandle: ri_handle) -> NSView {
 		if tabHandle != 0 && tabHandle == state.activePeekTabHandle {
 			return layout.stage.peekHostView
 		}
-		if let itemID = state.itemIDsByTabHandle[tabHandle] {
+		if let itemID = state.tabRuntime.itemID(forHandle: tabHandle) {
 			return layout.stage.webHostView(for: itemID)
 		}
 		return layout.stage.webHostView
@@ -334,7 +352,7 @@ extension BrowserSessionCoordinator {
 		let mediaURL = contextData.src_url.map { String(cString: $0) } ?? ""
 		let selectionText = contextData.selection_text.map { String(cString: $0) } ?? ""
 		let receiver = ContextMenuReceiver()
-		let menu = buildContextMenu(data: contextData, receiver: receiver)
+		let menu = buildContextMenu(data: contextData, receiver: receiver, tabHandle: tabHandle)
 
 		let anchor = contextMenuAnchorWindowPoint(
 			for: tabHandle,
@@ -411,12 +429,12 @@ extension BrowserSessionCoordinator {
 				?? state.activeSpace?.profileID
 			if let profileID,
 			   state.isProfileReady(profileID),
-			   let profileHandle = state.profileHandles[profileID] {
+			   let profileHandle = state.profileRuntime.handle(forProfileID: profileID) {
 				var outTab: ri_handle = 0
 				let status = searchURL.withCString { api.pointee.tab_create?(profileHandle, $0, &outTab) ?? RI_FAILED }
 				report(status, operation: "search selected text in new tab")
 				if status == RI_OK, outTab != 0 {
-					insertTodayTab(
+					_ = insertTodayTab(
 						handle: outTab,
 						profileID: profileID,
 						sourceItem: sourceItem,
@@ -439,7 +457,7 @@ extension BrowserSessionCoordinator {
 		}
 		if status != RI_CANCELLED { report(status, operation: "execute context menu action") }
 		if status == RI_OK && action == RI_CONTEXT_ACTION_INSPECT {
-			state.legacyDevToolsOpenByTabHandle[tabHandle] = true
+			state.tabRuntime.setLegacyDevToolsOpen(true, forHandle: tabHandle)
 		}
 		if status == RI_OK && outTab != 0 && outTab != tabHandle {
 			let url: String
@@ -469,7 +487,7 @@ extension BrowserSessionCoordinator {
 						title: title
 					)
 				} else {
-					insertTodayTab(
+					_ = insertTodayTab(
 						handle: outTab,
 						profileID: profileID,
 						sourceItem: sourceItem,
@@ -479,6 +497,8 @@ extension BrowserSessionCoordinator {
 						inBackground: false
 					)
 				}
+			} else {
+				closeUncommittedHandle(outTab, operation: "close context menu tab with unknown profile")
 			}
 		}
 	}

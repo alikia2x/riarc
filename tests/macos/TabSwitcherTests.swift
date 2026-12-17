@@ -856,7 +856,7 @@ enum TabSwitcherTests {
 			var handlesByID: [UUID: ri_handle] = [:]
 			for i in 0..<6 {
 				let handle = MockSwitcherSDK.openPopupTab(url: "https://site\(i).example.com")
-				let itemID = coordinator.state.itemIDsByTabHandle[handle]!
+				let itemID = coordinator.state.tabRuntime.itemID(forHandle: handle)!
 				tabIDs.append(itemID)
 				handlesByID[itemID] = handle
 			}
@@ -1019,7 +1019,7 @@ enum TabSwitcherTests {
 			var tabIDs: [UUID] = []
 			for i in 0..<4 {
 				let handle = MockSwitcherSDK.openPopupTab(url: "https://unwedge\(i).example.com")
-				tabIDs.append(coordinator.state.itemIDsByTabHandle[handle]!)
+				tabIDs.append(coordinator.state.tabRuntime.itemID(forHandle: handle)!)
 			}
 			// Activation order: T0 -> T1 -> T2 -> T3 (MRU = [T3, T2, T1, T0]).
 			for id in tabIDs {
@@ -1086,7 +1086,7 @@ enum TabSwitcherTests {
 			MockSwitcherSDK.emit(RI_PROFILE_READY)
 
 			let handle = MockSwitcherSDK.openPopupTab(url: "https://capture.example.com")
-			let itemID = coordinator.state.itemIDsByTabHandle[handle]!
+			let itemID = coordinator.state.tabRuntime.itemID(forHandle: handle)!
 			coordinator.activateItem(itemID)
 
 			// 1. Background thumbnail capture uses window.backingScaleFactor and tracks requestID per tab.
@@ -1094,7 +1094,7 @@ enum TabSwitcherTests {
 			let expectedScale = Double(coordinator.window.backingScaleFactor > 0 ? coordinator.window.backingScaleFactor : 1.0)
 			precondition(MockSwitcherSDK.capturedScaleFactors.first == expectedScale,
 			             "thumbnail capture must use window.backingScaleFactor (\(expectedScale)), got \(MockSwitcherSDK.capturedScaleFactors)")
-			guard let bgRequestID = coordinator.backgroundThumbnailCaptureRequestIDsByTab[handle] else {
+			guard let bgRequestID = coordinator.state.tabRuntime.runtime(forHandle: handle)?.backgroundThumbnailCaptureRequestID else {
 				preconditionFailure("in-flight background thumbnail requestID must be tracked per tab")
 			}
 
@@ -1102,7 +1102,7 @@ enum TabSwitcherTests {
 			let userCapture = coordinator.captureActiveTabPage(.viewport)
 			precondition(userCapture.status == RI_OK,
 			             "user-triggered Page Capture must cancel background thumbnail first to prevent RI_BUSY (got \(userCapture.status.rawValue))")
-			precondition(coordinator.backgroundThumbnailCaptureRequestIDsByTab[handle] == nil)
+			precondition(coordinator.state.tabRuntime.runtime(forHandle: handle)?.backgroundThumbnailCaptureRequestID == nil)
 			precondition(MockSwitcherSDK.captureEventLog == ["start:\(bgRequestID)", "cancel:\(bgRequestID)", "start:\(userCapture.requestID)"],
 			             "expected cancel before user capture start, got \(MockSwitcherSDK.captureEventLog)")
 			precondition(coordinator.state.isCapturingPage,
@@ -1172,9 +1172,9 @@ enum TabSwitcherTests {
 			// 1. deleteFolder fallback activation records nextLive in Space MRU and purges deleted descendants.
 			let folder = try! coordinator.createFolder(title: "Docs", spaceID: spaceA.id)
 			let hFallback = MockSwitcherSDK.openPopupTab(url: "https://fallback.example.com")
-			let fallbackID = coordinator.state.itemIDsByTabHandle[hFallback]!
+			let fallbackID = coordinator.state.tabRuntime.itemID(forHandle: hFallback)!
 			let hInFolder = MockSwitcherSDK.openPopupTab(url: "https://infolder.example.com")
-			let inFolderID = coordinator.state.itemIDsByTabHandle[hInFolder]!
+			let inFolderID = coordinator.state.tabRuntime.itemID(forHandle: hInFolder)!
 			coordinator.pinItem(inFolderID, parentFolderID: folder.id, index: 0)
 			coordinator.activateItem(inFolderID)
 			precondition(coordinator.activeItem?.id == inFolderID)
@@ -1192,7 +1192,7 @@ enum TabSwitcherTests {
 			// 2. moveFavoriteToProfile fallback activation records nextLive in Space MRU.
 			let profileB = try! coordinator.createProfile(name: "Work")
 			let hFav = MockSwitcherSDK.openPopupTab(url: "https://fav.example.com")
-			let favID = coordinator.state.itemIDsByTabHandle[hFav]!
+			let favID = coordinator.state.tabRuntime.itemID(forHandle: hFav)!
 			coordinator.promoteToFavorite(favID, index: 0)
 			coordinator.activateItem(favID)
 			precondition(coordinator.activeItem?.id == favID)

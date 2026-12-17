@@ -49,26 +49,24 @@ struct WorkspaceSnapshotDomains: OptionSet, Sendable {
 
 	static let archives = WorkspaceSnapshotDomains(rawValue: 1 << 0)
 	static let downloads = WorkspaceSnapshotDomains(rawValue: 1 << 1)
-	static let history = WorkspaceSnapshotDomains(rawValue: 1 << 2)
-	static let all: WorkspaceSnapshotDomains = [.archives, .downloads, .history]
+	static let all: WorkspaceSnapshotDomains = [.archives, .downloads]
 }
 
 /// Synchronous SQLite WAL persistence store for workspace state.
 /// All calls must execute on the main UI thread (`SQLITE_OPEN_NOMUTEX`).
 final class WorkspaceStore {
-	static let currentSchemaVersion = 8
+	static let currentSchemaVersion = 9
 	static let activeSpaceMetaKey = "active_space_id"
 	static let collapsedPinnedSpacesMetaKey = "collapsed_pinned_space_ids"
 	static let autoArchiveScheduleMetaKey = "auto_archive_schedule"
 	static let tabSleepScheduleMetaKey = "tab_sleep_schedule"
 	static let snapshotArchiveLimitPerProfile = 100
 	static let snapshotDownloadLimitPerProfile = 200
-	static let snapshotHistoryLimitPerProfile = 200
 	static let busyTimeoutMilliseconds = 2000
 
 	let databaseURL: URL
 	var onWrite: ((String) -> Void)?
-	var onBeforeTransaction: (() -> Void)?
+	var onBeforeTransaction: (() throws -> Void)?
 	var db: OpaquePointer?
 	var transactionDepth = 0
 	let encoder: JSONEncoder = {
@@ -176,66 +174,10 @@ final class WorkspaceStore {
 	}
 
 	func loadSnapshot() throws -> WorkspaceSnapshot {
-		try loadSnapshot(preserving: nil, refreshing: .all)
-	}
-
-	func loadSnapshot(
-		preserving existing: WorkspaceSnapshot?,
-		refreshing domains: WorkspaceSnapshotDomains
-	) throws -> WorkspaceSnapshot {
 		let profiles = try loadProfiles()
 		let spaces = try loadSpaces()
 		let items = try loadItems()
 		let splitGroups = try loadSplitGroups()
-		let validProfileIDs = Set(profiles.map(\.id))
-
-		let archives: [ArchiveRecord]
-		if existing == nil || domains.contains(.archives) {
-			var loaded: [ArchiveRecord] = []
-			for profile in profiles {
-				loaded.append(
-					contentsOf: try loadArchives(
-						profileID: profile.id,
-						limit: Self.snapshotArchiveLimitPerProfile
-					)
-				)
-			}
-			archives = loaded
-		} else {
-			archives = existing!.archives.filter { validProfileIDs.contains($0.profileID) }
-		}
-
-		let downloads: [DownloadRecord]
-		if existing == nil || domains.contains(.downloads) {
-			var loaded: [DownloadRecord] = []
-			for profile in profiles {
-				loaded.append(
-					contentsOf: try loadSnapshotDownloads(
-						profileID: profile.id,
-						limit: Self.snapshotDownloadLimitPerProfile
-					)
-				)
-			}
-			downloads = loaded
-		} else {
-			downloads = existing!.downloads.filter { validProfileIDs.contains($0.profileID) }
-		}
-
-		let historyEntries: [HistoryEntryRecord]
-		if existing == nil || domains.contains(.history) {
-			var loaded: [HistoryEntryRecord] = []
-			for profile in profiles {
-				loaded.append(
-					contentsOf: try loadHistoryEntries(
-						profileID: profile.id,
-						limit: Self.snapshotHistoryLimitPerProfile
-					)
-				)
-			}
-			historyEntries = loaded
-		} else {
-			historyEntries = existing!.historyEntries.filter { validProfileIDs.contains($0.profileID) }
-		}
 
 		let activeSpaceID = try metaValue(Self.activeSpaceMetaKey).flatMap(UUID.init(uuidString:))
 		let collapsedPinnedSpaceIDs = try loadCollapsedPinnedSpaceIDs()
@@ -248,14 +190,33 @@ final class WorkspaceStore {
 			spaces: spaces,
 			items: items,
 			splitGroups: splitGroups,
-			archives: archives,
-			downloads: downloads,
-			historyEntries: historyEntries,
 			activeSpaceID: activeSpaceID,
 			collapsedPinnedSpaceIDs: collapsedPinnedSpaceIDs,
 			autoArchiveSchedule: autoArchiveSchedule,
 			tabSleepSchedule: tabSleepSchedule
 		)
+	}
+
+	func loadArchivesSnapshot(
+		profileIDs: [UUID],
+		limitPerProfile: Int = WorkspaceStore.snapshotArchiveLimitPerProfile
+	) throws -> [ArchiveRecord] {
+		var loaded: [ArchiveRecord] = []
+		for profileID in profileIDs {
+			loaded.append(contentsOf: try loadArchives(profileID: profileID, limit: limitPerProfile))
+		}
+		return loaded
+	}
+
+	func loadDownloadsSnapshot(
+		profileIDs: [UUID],
+		limitPerProfile: Int = WorkspaceStore.snapshotDownloadLimitPerProfile
+	) throws -> [DownloadRecord] {
+		var loaded: [DownloadRecord] = []
+		for profileID in profileIDs {
+			loaded.append(contentsOf: try loadSnapshotDownloads(profileID: profileID, limit: limitPerProfile))
+		}
+		return loaded
 	}
 
 	func setAutoArchiveSchedule(_ schedule: AutoArchiveSchedule) throws {

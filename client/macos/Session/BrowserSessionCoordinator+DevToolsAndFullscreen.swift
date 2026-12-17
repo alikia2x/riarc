@@ -11,10 +11,10 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		if handle == state.activePeekTabHandle {
 			return layout.stage.peekHostView
 		}
-		guard state.attachedHandles.contains(handle) else {
+		guard state.tabRuntime.isAttached(handle) else {
 			return nil
 		}
-		if let hostID = state.attachedHostViewsByHandle[handle] {
+		if let hostID = state.tabRuntime.attachedHostViewID(forHandle: handle) {
 			if ObjectIdentifier(layout.stage.webHostView) == hostID {
 				return layout.stage.webHostView
 			}
@@ -22,7 +22,7 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 				return pane.webHostView
 			}
 		}
-		if let itemID = state.itemIDsByTabHandle[handle] {
+		if let itemID = state.tabRuntime.itemID(forHandle: handle) {
 			return layout.stage.webHostView(for: itemID)
 		}
 		return nil
@@ -30,10 +30,10 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 
 	func urlStringForTab(_ handle: ri_handle) -> String? {
 		if let peek = state.activePeek, peek.handle == handle {
-			return peek.url
+			return state.tabRuntime.peekProvisionalURL ?? peek.url
 		}
-		if let pending = state.pendingNavigations[handle], !pending.isEmpty {
-			return pending
+		if let provisional = state.tabRuntime.provisionalURL(forHandle: handle), !provisional.isEmpty {
+			return provisional
 		}
 		if let item = state.item(forHandle: handle) {
 			return item.effectiveURL
@@ -42,12 +42,12 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 	}
 
 	func updateUndockedDevToolsTitle(forTab handle: ri_handle, url: String?) {
-		guard let controller = undockedDevToolsWindows[handle] else { return }
+		guard let controller = state.tabRuntime.undockedDevToolsWindows[handle] else { return }
 		controller.updateTitle(forURL: url ?? urlStringForTab(handle))
 	}
 
 	func syncDevToolsExemption(forTab handle: ri_handle, isOpen: Bool) {
-		guard let itemID = state.itemIDsByTabHandle[handle] else { return }
+		guard let itemID = state.tabRuntime.itemID(forHandle: handle) else { return }
 		var flags = tabExemptions[itemID] ?? TabExemptionFlags()
 		if flags.hasOpenDevTools != isOpen {
 			flags.hasOpenDevTools = isOpen
@@ -71,12 +71,12 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		}
 
 		if resolved.isOpen {
-			state.devtoolsStatesByTabHandle[event.tab] = resolved
-			state.legacyDevToolsOpenByTabHandle[event.tab] = true
+			state.tabRuntime.setDevToolsState(resolved, forHandle: event.tab)
+			state.tabRuntime.setLegacyDevToolsOpen(true, forHandle: event.tab)
 		} else {
-			state.devtoolsStatesByTabHandle.removeValue(forKey: event.tab)
-			state.activeDevToolsPanelByTabHandle.removeValue(forKey: event.tab)
-			state.legacyDevToolsOpenByTabHandle[event.tab] = false
+			state.tabRuntime.setDevToolsState(nil, forHandle: event.tab)
+			state.tabRuntime.setActiveDevToolsPanel(nil, forHandle: event.tab)
+			state.tabRuntime.setLegacyDevToolsOpen(false, forHandle: event.tab)
 		}
 		syncDevToolsExemption(forTab: event.tab, isOpen: resolved.isOpen)
 		reconcileDevToolsHosting(forTab: event.tab, state: resolved, activateRequested: false)
@@ -89,7 +89,7 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		let resolved: SDKDevToolsState?
 		if let eventState = SDKBridge.devToolsState(from: event) {
 			resolved = eventState
-		} else if let cached = state.devtoolsStatesByTabHandle[event.tab] {
+		} else if let cached = state.tabRuntime.devToolsState(forHandle: event.tab) {
 			resolved = cached
 		} else if sdkBridge.hasDevToolsHostingAPI {
 			resolved = sdkBridge.devToolsState(forTab: event.tab)
@@ -98,13 +98,13 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		}
 
 		guard let dtState = resolved, dtState.isOpen else { return }
-		state.devtoolsStatesByTabHandle[event.tab] = dtState
+		state.tabRuntime.setDevToolsState(dtState, forHandle: event.tab)
 		syncDevToolsExemption(forTab: event.tab, isOpen: true)
 
 		if dtState.isDocked,
 		   event.tab != state.activePeekTabHandle,
-		   !state.attachedHandles.contains(event.tab),
-		   let itemID = state.itemIDsByTabHandle[event.tab] {
+		   !state.tabRuntime.isAttached(event.tab),
+		   let itemID = state.tabRuntime.itemID(forHandle: event.tab) {
 			activateItem(itemID)
 		}
 		reconcileDevToolsHosting(forTab: event.tab, state: dtState, activateRequested: true)
@@ -117,14 +117,15 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		state dtState: SDKDevToolsState,
 		activateRequested: Bool
 	) {
-		let inspectMode = state.pendingInspectDevToolsHandles.contains(tab)
+		let inspectMode = state.tabRuntime.isPendingInspectDevTools(forHandle: tab)
 
 		if !dtState.isOpen {
-			state.pendingInspectDevToolsHandles.remove(tab)
-			if let controller = undockedDevToolsWindows.removeValue(forKey: tab) {
+			state.tabRuntime.setPendingInspectDevTools(false, forHandle: tab)
+			if let controller = state.tabRuntime.undockedDevToolsWindows.removeValue(forKey: tab) {
 				controller.dismissProgrammatically()
 			}
-			let hadDockedHost = state.attachedDockedDevToolsHostByTabHandle.removeValue(forKey: tab)
+			let hadDockedHost = state.tabRuntime.attachedDockedDevToolsHostID(forHandle: tab)
+			state.tabRuntime.setAttachedDockedDevToolsHostID(nil, forHandle: tab)
 			if sdkBridge.hasDevToolsHostingAPI {
 				_ = sdkBridge.attachDevTools(forTab: tab, to: nil)
 			}
@@ -139,14 +140,16 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		}
 
 		if dtState.isDocked {
-			if let controller = undockedDevToolsWindows.removeValue(forKey: tab) {
+			if let controller = state.tabRuntime.undockedDevToolsWindows.removeValue(forKey: tab) {
 				controller.dismissProgrammatically()
 			}
 			guard let hostView = stageWebHostView(forTab: tab) else {
-				if state.attachedDockedDevToolsHostByTabHandle.removeValue(forKey: tab) != nil,
-				   sdkBridge.hasDevToolsHostingAPI {
-					_ = sdkBridge.setDevToolsVisible(false, forTab: tab)
-					_ = sdkBridge.attachDevTools(forTab: tab, to: nil)
+				if state.tabRuntime.attachedDockedDevToolsHostID(forHandle: tab) != nil {
+					state.tabRuntime.setAttachedDockedDevToolsHostID(nil, forHandle: tab)
+					if sdkBridge.hasDevToolsHostingAPI {
+						_ = sdkBridge.setDevToolsVisible(false, forTab: tab)
+						_ = sdkBridge.attachDevTools(forTab: tab, to: nil)
+					}
 				}
 				return
 			}
@@ -154,15 +157,15 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 			hostView.applyDevToolsState(dtState)
 			if sdkBridge.hasDevToolsHostingAPI {
 				let hostID = ObjectIdentifier(hostView)
-				if state.attachedDockedDevToolsHostByTabHandle[tab] != hostID {
+				if state.tabRuntime.attachedDockedDevToolsHostID(forHandle: tab) != hostID {
 					_ = sdkBridge.attachDevTools(forTab: tab, to: hostView.devtoolsHostView)
-					state.attachedDockedDevToolsHostByTabHandle[tab] = hostID
+					state.tabRuntime.setAttachedDockedDevToolsHostID(hostID, forHandle: tab)
 				}
 				_ = sdkBridge.setDevToolsVisible(true, forTab: tab)
 			}
 
 			if inspectMode {
-				state.pendingInspectDevToolsHandles.remove(tab)
+				state.tabRuntime.setPendingInspectDevTools(false, forHandle: tab)
 				if showWindow && !window.isKeyWindow {
 					window.makeKeyAndOrderFront(nil)
 				}
@@ -179,10 +182,12 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		}
 
 		// Undocked DevTools (with optional Device Mode toolbox inside the tab's host view).
-		if let previousHostID = state.attachedDockedDevToolsHostByTabHandle.removeValue(forKey: tab),
-		   stageWebHostView(forTab: tab).map({ ObjectIdentifier($0) }) != previousHostID {
-			for candidate in layout.stage.allStageWebHostViews where ObjectIdentifier(candidate) == previousHostID {
-				candidate.applyDevToolsState(.closed)
+		if let previousHostID = state.tabRuntime.attachedDockedDevToolsHostID(forHandle: tab) {
+			state.tabRuntime.setAttachedDockedDevToolsHostID(nil, forHandle: tab)
+			if stageWebHostView(forTab: tab).map({ ObjectIdentifier($0) }) != previousHostID {
+				for candidate in layout.stage.allStageWebHostViews where ObjectIdentifier(candidate) == previousHostID {
+					candidate.applyDevToolsState(.closed)
+				}
 			}
 		}
 
@@ -191,13 +196,13 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		}
 
 		guard sdkBridge.hasDevToolsHostingAPI else {
-			state.pendingInspectDevToolsHandles.remove(tab)
+			state.tabRuntime.setPendingInspectDevTools(false, forHandle: tab)
 			return
 		}
 
 		let isNewlyCreated: Bool
 		let controller: DevToolsWindowController
-		if let existing = undockedDevToolsWindows[tab] {
+		if let existing = state.tabRuntime.undockedDevToolsWindows[tab] {
 			controller = existing
 			isNewlyCreated = false
 			controller.updateTitle(forURL: urlStringForTab(tab))
@@ -209,7 +214,7 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 				showWindow: showWindow
 			)
 			created.delegate = self
-			undockedDevToolsWindows[tab] = created
+			state.tabRuntime.undockedDevToolsWindows[tab] = created
 			controller = created
 			isNewlyCreated = true
 			_ = sdkBridge.attachDevTools(forTab: tab, to: controller.devtoolsHostView)
@@ -218,7 +223,7 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		_ = sdkBridge.setDevToolsVisible(true, forTab: tab)
 
 		if inspectMode {
-			state.pendingInspectDevToolsHandles.remove(tab)
+			state.tabRuntime.setPendingInspectDevTools(false, forHandle: tab)
 			controller.present(activate: false, keepBrowserWindowKey: true)
 			if showWindow {
 				window.makeKeyAndOrderFront(nil)
@@ -233,8 +238,7 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 	}
 
 	func syncDevToolsHostingForStageIfNeeded() {
-		if state.devtoolsStatesByTabHandle.isEmpty
-			&& state.attachedDockedDevToolsHostByTabHandle.isEmpty
+		if !state.tabRuntime.hasAnyDevToolsState
 			&& layout.stage.webHostView.devtoolsState == .closed
 			&& layout.stage.peekHostView.devtoolsState == .closed
 			&& !layout.stage.paneViews.contains(where: { $0.webHostView.devtoolsState != .closed }) {
@@ -245,14 +249,14 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 
 	func syncDevToolsHostingForStage() {
 		// 1. Detach docked DevTools whose tab is no longer attached or moved to a different host view.
-		for (tabHandle, attachedHostID) in Array(state.attachedDockedDevToolsHostByTabHandle) {
-			let dtState = state.devtoolsStatesByTabHandle[tabHandle]
+		for (tabHandle, attachedHostID) in state.tabRuntime.allAttachedDockedDevToolsEntries {
+			let dtState = state.tabRuntime.devToolsState(forHandle: tabHandle)
 			let currentHost = stageWebHostView(forTab: tabHandle)
 			let stillDockedInSameHost = (dtState?.isOpen == true)
 				&& (dtState?.isDocked == true)
 				&& currentHost.map({ ObjectIdentifier($0) }) == attachedHostID
 			if !stillDockedInSameHost {
-				state.attachedDockedDevToolsHostByTabHandle.removeValue(forKey: tabHandle)
+				state.tabRuntime.setAttachedDockedDevToolsHostID(nil, forHandle: tabHandle)
 				if sdkBridge.hasDevToolsHostingAPI {
 					_ = sdkBridge.setDevToolsVisible(false, forTab: tabHandle)
 					_ = sdkBridge.attachDevTools(forTab: tabHandle, to: nil)
@@ -262,12 +266,12 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 
 		// 2. Collect StageWebHostViews that currently host a tab needing composite DevTools layout.
 		var activeCompositeHostIDs: Set<ObjectIdentifier> = []
-		var attachedTabs = Array(state.attachedHandles)
+		var attachedTabs = Array(state.tabRuntime.attachedHandles)
 		if let peekHandle = state.activePeekTabHandle {
 			attachedTabs.append(peekHandle)
 		}
 		for handle in attachedTabs {
-			if let dtState = state.devtoolsStatesByTabHandle[handle],
+			if let dtState = state.tabRuntime.devToolsState(forHandle: handle),
 			   dtState.needsCompositeLayout,
 			   let hostView = stageWebHostView(forTab: handle) {
 				activeCompositeHostIDs.insert(ObjectIdentifier(hostView))
@@ -281,19 +285,20 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 
 		// 4. Re-attach / sync composite DevTools layout for currently visible tabs.
 		for handle in attachedTabs {
-			if let dtState = state.devtoolsStatesByTabHandle[handle], dtState.isOpen {
+			if let dtState = state.tabRuntime.devToolsState(forHandle: handle), dtState.isOpen {
 				reconcileDevToolsHosting(forTab: handle, state: dtState, activateRequested: false)
 			}
 		}
 	}
 
 	func cleanupDevToolsForClosedTab(_ handle: ri_handle, itemID: UUID?) {
-		state.devtoolsStatesByTabHandle.removeValue(forKey: handle)
-		state.legacyDevToolsOpenByTabHandle.removeValue(forKey: handle)
-		state.activeDevToolsPanelByTabHandle.removeValue(forKey: handle)
-		state.pendingInspectDevToolsHandles.remove(handle)
-		let previousHostID = state.attachedDockedDevToolsHostByTabHandle.removeValue(forKey: handle)
-		if let controller = undockedDevToolsWindows.removeValue(forKey: handle) {
+		let previousHostID = state.tabRuntime.attachedDockedDevToolsHostID(forHandle: handle)
+		state.tabRuntime.setDevToolsState(nil, forHandle: handle)
+		state.tabRuntime.setLegacyDevToolsOpen(nil, forHandle: handle)
+		state.tabRuntime.setActiveDevToolsPanel(nil, forHandle: handle)
+		state.tabRuntime.setPendingInspectDevTools(false, forHandle: handle)
+		state.tabRuntime.setAttachedDockedDevToolsHostID(nil, forHandle: handle)
+		if let controller = state.tabRuntime.undockedDevToolsWindows.removeValue(forKey: handle) {
 			controller.dismissProgrammatically()
 		}
 		if let itemID, var flags = tabExemptions[itemID], flags.hasOpenDevTools {
@@ -311,16 +316,12 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 	}
 
 	func closeAllUndockedDevToolsWindows() {
-		let controllers = Array(undockedDevToolsWindows.values)
-		undockedDevToolsWindows.removeAll()
+		let controllers = Array(state.tabRuntime.undockedDevToolsWindows.values)
+		state.tabRuntime.undockedDevToolsWindows.removeAll()
 		for controller in controllers {
 			controller.dismissProgrammatically()
 		}
-		state.devtoolsStatesByTabHandle.removeAll()
-		state.legacyDevToolsOpenByTabHandle.removeAll()
-		state.activeDevToolsPanelByTabHandle.removeAll()
-		state.attachedDockedDevToolsHostByTabHandle.removeAll()
-		state.pendingInspectDevToolsHandles.removeAll()
+		state.tabRuntime.clearAllDevToolsState()
 		for hostView in layout.stage.allStageWebHostViews {
 			hostView.applyDevToolsState(.closed)
 		}
@@ -336,7 +337,7 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		}
 		if layout.stage.isSplitMode {
 			for pane in layout.stage.paneViews where pane.webHostView.isDevToolsFirstResponder {
-				return state.tabHandles[pane.itemID]
+				return state.tabRuntime.handle(forItemID: pane.itemID)
 			}
 		}
 		if layout.stage.webHostView.isDevToolsFirstResponder {
@@ -348,7 +349,7 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 	func focusedUndockedDevToolsTabHandle() -> ri_handle? {
 		guard let devWindow = keyWindowProvider() as? DevToolsWindow,
 		      let controller = devWindow.devToolsController,
-		      undockedDevToolsWindows[controller.tabHandle] === controller else {
+		      state.tabRuntime.undockedDevToolsWindows[controller.tabHandle] === controller else {
 			return nil
 		}
 		return controller.tabHandle
@@ -385,17 +386,17 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 
 	func devToolsWindowDidRequestClose(_ controller: DevToolsWindowController) {
 		let handle = controller.tabHandle
-		if undockedDevToolsWindows[handle] === controller {
-			undockedDevToolsWindows.removeValue(forKey: handle)
+		if state.tabRuntime.undockedDevToolsWindows[handle] === controller {
+			state.tabRuntime.undockedDevToolsWindows.removeValue(forKey: handle)
 		}
-		state.pendingInspectDevToolsHandles.remove(handle)
+		state.tabRuntime.setPendingInspectDevTools(false, forHandle: handle)
 		let status = api.pointee.tab_close_devtools?(handle) ?? RI_UNSUPPORTED
 		if status != RI_INVALID_HANDLE && status != RI_UNSUPPORTED {
 			report(status, operation: "close devtools from undocked window")
 		}
 		if !sdkBridge.hasDevToolsHostingAPI {
-			state.devtoolsStatesByTabHandle.removeValue(forKey: handle)
-			state.activeDevToolsPanelByTabHandle.removeValue(forKey: handle)
+			state.tabRuntime.setDevToolsState(nil, forHandle: handle)
+			state.tabRuntime.setActiveDevToolsPanel(nil, forHandle: handle)
 			syncDevToolsExemption(forTab: handle, isOpen: false)
 		}
 		updateMainMenuValidation()
@@ -409,15 +410,15 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 			updateMainMenuValidation()
 			return true
 		case .toggleConsole:
-			state.activeDevToolsPanelByTabHandle[handle] = .console
+			state.tabRuntime.setActiveDevToolsPanel(.console, forHandle: handle)
 			if hasDevToolsPanelsAPI {
 				_ = sdkBridge.performDevToolsAction(.showConsole, forTab: handle)
 			}
 			refresh()
 			return true
 		case .inspectElement:
-			state.activeDevToolsPanelByTabHandle[handle] = .inspect
-			state.pendingInspectDevToolsHandles.insert(handle)
+			state.tabRuntime.setActiveDevToolsPanel(.inspect, forHandle: handle)
+			state.tabRuntime.setPendingInspectDevTools(true, forHandle: handle)
 			if hasDevToolsPanelsAPI {
 				_ = sdkBridge.performDevToolsAction(.inspect, forTab: handle)
 			}
@@ -453,12 +454,12 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 	@discardableResult
 	private func requestWindowFullScreenToggle(entering: Bool) -> Bool {
 		if let customToggle = onToggleWindowFullScreen {
-			state.windowFullScreenTransition = entering ? .entering : .exiting
+			state.tabRuntime.windowFullScreenTransition = entering ? .entering : .exiting
 			customToggle(window)
 			return true
 		}
 		guard showWindow && window.isVisible else { return false }
-		state.windowFullScreenTransition = entering ? .entering : .exiting
+		state.tabRuntime.windowFullScreenTransition = entering ? .entering : .exiting
 		window.toggleFullScreen(nil)
 		return true
 	}
@@ -475,34 +476,34 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 
 	func enterHTML5FullScreen(forTab handle: ri_handle) {
 		let isPeek = (handle == state.activePeekTabHandle)
-		let isAttached = state.attachedHandles.contains(handle) || state.activeAttachedHandle == handle
+		let isAttached = state.tabRuntime.isAttached(handle) || state.activeAttachedHandle == handle
 		guard isPeek || isAttached else { return }
 
-		let alreadyInHTML5 = (state.fullscreenTabHandle != nil)
+		let alreadyInHTML5 = (state.tabRuntime.fullscreenTabHandle != nil)
 		let isNativeFullScreen = isWindowInNativeFullScreen()
 		if !alreadyInHTML5 {
-			state.savedSidebarPresentationBeforeFullScreen = layout.presentation
-			state.wasWindowFullScreenBeforeHTML5 =
+			state.tabRuntime.savedSidebarPresentationBeforeFullScreen = layout.presentation
+			state.tabRuntime.wasWindowFullScreenBeforeHTML5 =
 				isNativeFullScreen
-				&& state.windowFullScreenTransition != .exiting
-				&& !state.pendingExitWindowFullScreenAfterEnter
+				&& state.tabRuntime.windowFullScreenTransition != .exiting
+				&& !state.tabRuntime.pendingExitWindowFullScreenAfterEnter
 		}
-		state.fullscreenTabHandle = handle
-		state.pendingExitWindowFullScreenAfterEnter = false
+		state.tabRuntime.fullscreenTabHandle = handle
+		state.tabRuntime.pendingExitWindowFullScreenAfterEnter = false
 
 		if isAnyOmnibarOpen {
 			commandBarDismiss()
 		}
 		cancelContextMenu()
 
-		let targetItemID = isPeek ? nil : state.itemIDsByTabHandle[handle]
+		let targetItemID = isPeek ? nil : state.tabRuntime.itemID(forHandle: handle)
 		layout.setHTML5FullScreen(true, targetItemID: targetItemID)
 
-		switch state.windowFullScreenTransition {
+		switch state.tabRuntime.windowFullScreenTransition {
 		case .entering:
 			break
 		case .exiting:
-			state.pendingEnterWindowFullScreenAfterExit = true
+			state.tabRuntime.pendingEnterWindowFullScreenAfterExit = true
 		case .idle:
 			if !isNativeFullScreen {
 				requestWindowFullScreenToggle(entering: true)
@@ -511,17 +512,17 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 	}
 
 	func exitHTML5FullScreen(forTab handle: ri_handle? = nil) {
-		guard let currentFullscreenTab = state.fullscreenTabHandle else { return }
+		guard let currentFullscreenTab = state.tabRuntime.fullscreenTabHandle else { return }
 		if let handle, handle != currentFullscreenTab {
 			return
 		}
-		let shouldExitWindowFullScreen = !state.wasWindowFullScreenBeforeHTML5
-		let savedPresentation = state.savedSidebarPresentationBeforeFullScreen
+		let shouldExitWindowFullScreen = !state.tabRuntime.wasWindowFullScreenBeforeHTML5
+		let savedPresentation = state.tabRuntime.savedSidebarPresentationBeforeFullScreen
 
-		state.fullscreenTabHandle = nil
-		state.savedSidebarPresentationBeforeFullScreen = nil
-		state.wasWindowFullScreenBeforeHTML5 = false
-		state.pendingEnterWindowFullScreenAfterExit = false
+		state.tabRuntime.fullscreenTabHandle = nil
+		state.tabRuntime.savedSidebarPresentationBeforeFullScreen = nil
+		state.tabRuntime.wasWindowFullScreenBeforeHTML5 = false
+		state.tabRuntime.pendingEnterWindowFullScreenAfterExit = false
 
 		layout.setHTML5FullScreen(false, targetItemID: nil)
 		if let savedPresentation {
@@ -529,9 +530,9 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 		}
 
 		guard shouldExitWindowFullScreen else { return }
-		switch state.windowFullScreenTransition {
+		switch state.tabRuntime.windowFullScreenTransition {
 		case .entering:
-			state.pendingExitWindowFullScreenAfterEnter = true
+			state.tabRuntime.pendingExitWindowFullScreenAfterEnter = true
 		case .exiting:
 			break
 		case .idle:
@@ -542,14 +543,14 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 	}
 
 	func exitHTML5FullScreenIfNeeded(forTab handle: ri_handle) {
-		if state.fullscreenTabHandle == handle {
+		if state.tabRuntime.fullscreenTabHandle == handle {
 			exitHTML5FullScreen(forTab: handle)
 		}
 	}
 
 	private func exitDOMFullscreenIfLive(forTab handle: ri_handle) {
 		let isPeek = (handle == state.activePeekTabHandle)
-		let itemID = state.itemIDsByTabHandle[handle]
+		let itemID = state.tabRuntime.itemID(forHandle: handle)
 		guard isPeek || itemID != nil else { return }
 		if sdkBridge.exitFullscreen(forTab: handle) != RI_UNSUPPORTED {
 			return
@@ -562,48 +563,48 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 	}
 
 	func windowWillEnterFullScreen(_ notification: Notification) {
-		state.windowFullScreenTransition = .entering
+		state.tabRuntime.windowFullScreenTransition = .entering
 	}
 
 	func windowDidEnterFullScreen(_ notification: Notification) {
 		layout.sidebar.trafficLightHost.endFullScreenTransition()
-		state.windowFullScreenTransition = .idle
-		if state.pendingExitWindowFullScreenAfterEnter {
-			state.pendingExitWindowFullScreenAfterEnter = false
-			if state.fullscreenTabHandle == nil && isWindowInNativeFullScreen() {
+		state.tabRuntime.windowFullScreenTransition = .idle
+		if state.tabRuntime.pendingExitWindowFullScreenAfterEnter {
+			state.tabRuntime.pendingExitWindowFullScreenAfterEnter = false
+			if state.tabRuntime.fullscreenTabHandle == nil && isWindowInNativeFullScreen() {
 				requestWindowFullScreenToggle(entering: false)
 			}
 		}
 	}
 
 	func windowWillExitFullScreen(_ notification: Notification) {
-		state.windowFullScreenTransition = .exiting
+		state.tabRuntime.windowFullScreenTransition = .exiting
 	}
 
 	func windowDidExitFullScreen(_ notification: Notification) {
 		layout.sidebar.trafficLightHost.endFullScreenTransition()
-		state.windowFullScreenTransition = .idle
-		if state.pendingEnterWindowFullScreenAfterExit {
-			state.pendingEnterWindowFullScreenAfterExit = false
-			if state.fullscreenTabHandle != nil && !isWindowInNativeFullScreen() {
+		state.tabRuntime.windowFullScreenTransition = .idle
+		if state.tabRuntime.pendingEnterWindowFullScreenAfterExit {
+			state.tabRuntime.pendingEnterWindowFullScreenAfterExit = false
+			if state.tabRuntime.fullscreenTabHandle != nil && !isWindowInNativeFullScreen() {
 				requestWindowFullScreenToggle(entering: true)
 			}
 			return
 		}
-		guard let fsHandle = state.fullscreenTabHandle else { return }
+		guard let fsHandle = state.tabRuntime.fullscreenTabHandle else { return }
 		exitHTML5FullScreen(forTab: fsHandle)
 		exitDOMFullscreenIfLive(forTab: fsHandle)
 	}
 
 	func windowDidFailToEnterFullScreen(_ window: NSWindow) {
 		layout.sidebar.trafficLightHost.endFullScreenTransition()
-		state.windowFullScreenTransition = .idle
-		state.pendingExitWindowFullScreenAfterEnter = false
+		state.tabRuntime.windowFullScreenTransition = .idle
+		state.tabRuntime.pendingExitWindowFullScreenAfterEnter = false
 	}
 
 	func windowDidFailToExitFullScreen(_ window: NSWindow) {
 		layout.sidebar.trafficLightHost.endFullScreenTransition()
-		state.windowFullScreenTransition = .idle
-		state.pendingEnterWindowFullScreenAfterExit = false
+		state.tabRuntime.windowFullScreenTransition = .idle
+		state.tabRuntime.pendingEnterWindowFullScreenAfterExit = false
 	}
 }

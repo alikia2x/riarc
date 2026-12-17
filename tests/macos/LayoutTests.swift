@@ -47,7 +47,7 @@ final class MockSidebarActionDelegate: SidebarActionDelegate {
 	var resetPermissions: [(origin: String, type: Int32)] = []
 	var clearedSiteDataOrigins: [String] = []
 	var openedHistoryURLs: [String] = []
-	var deletedHistoryIDs: [UUID] = []
+	var deletedHistoryURLs: [String] = []
 	var clearedHistoryCount = 0
 	var zoomInCount = 0
 	var zoomOutCount = 0
@@ -151,8 +151,8 @@ final class MockSidebarActionDelegate: SidebarActionDelegate {
 		openedHistoryURLs.append(url)
 	}
 
-	func sidebarDeleteHistoryEntry(_ id: UUID) {
-		deletedHistoryIDs.append(id)
+	func sidebarDeleteHistoryURL(_ url: String) {
+		deletedHistoryURLs.append(url)
 	}
 
 	func sidebarClearHistory() {
@@ -297,6 +297,7 @@ struct LayoutTests {
 		InstantTabSwitchTests.runAll()
 		TabSwitcherTests.runAll()
 		AppMotionAndToastTests.runAll()
+		Wave2ArchitectureTests.runAll()
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
 	}
