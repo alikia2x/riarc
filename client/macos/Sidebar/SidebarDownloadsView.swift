@@ -275,8 +275,8 @@ struct SidebarDownloadsStackView: View {
 		let appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
 		if activeTheme.style != .default {
 			let resolved = BrowserAppearance.resolveTheme(activeTheme, effectiveAppearance: appearance)
-			if let first = resolved.stops.first {
-				return first.usingColorSpace(.sRGB) ?? first
+			if let base = resolved.solidColor ?? resolved.gradientColors.first {
+				return base.usingColorSpace(.sRGB) ?? base
 			}
 		}
 		return colors.isDark
@@ -516,6 +516,7 @@ private struct QuickStackRowView: View {
 		)
 		.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
 		.modifier(FinderURLDragModifier(url: dragURL))
 		.onAppear {
 			refreshFileMetadata()
@@ -898,6 +899,7 @@ private struct FullDownloadRowView: View {
 		)
 		.contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
 		.modifier(FinderURLDragModifier(url: dragURL))
 		.onAppear {
 			refreshFileMetadata()

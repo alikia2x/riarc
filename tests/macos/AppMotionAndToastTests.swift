@@ -794,5 +794,12 @@ enum AppMotionAndToastTests {
 		precondition(container.stage.peekContainerView.cardView.layer?.animation(forKey: "peekCardTransform") != nil,
 		             "Arc Peek card must preserve its genuine spatial entrance transition")
 		container.stage.setPeekPresented(false)
+
+		// 9. Pointer-hover transitions use a crisp, fast 0.10-0.14s ease-out duration while
+		//    keyboard-driven Command Bar and Ctrl+Tab HUD remain strictly instantaneous.
+		precondition(
+			SidebarAppearance.hoverTransitionDuration >= 0.10 && SidebarAppearance.hoverTransitionDuration <= 0.14,
+			"pointer-hover transition duration must stay crisp (0.10-0.14s), got \(SidebarAppearance.hoverTransitionDuration)"
+		)
 	}
 }

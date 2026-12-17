@@ -469,5 +469,6 @@ private struct ArchiveRowView: View {
 		)
 		.contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
 	}
 }

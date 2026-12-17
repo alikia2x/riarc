@@ -1707,6 +1707,7 @@ private struct EmojiGridCell: View {
 		.buttonStyle(.plain)
 		.focusable(false)
 		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
 	}
 
 	private var cellFill: Color {
@@ -1754,6 +1755,7 @@ private struct SymbolGridCell: View {
 		.buttonStyle(.plain)
 		.focusable(false)
 		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
 		.help(accessibilityTitle)
 		.accessibilityLabel(Text(accessibilityTitle))
 	}

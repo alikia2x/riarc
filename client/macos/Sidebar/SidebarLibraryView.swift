@@ -131,6 +131,7 @@ private struct LibraryRailItemButton: View {
 		.buttonStyle(.plain)
 		.focusable(false)
 		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
 		.accessibilityLabel(Text(tab.title))
 		.accessibilityAddTraits(selected ? .isSelected : [])
 	}
@@ -157,6 +158,7 @@ private struct LibraryBackButton: View {
 		.buttonStyle(.plain)
 		.focusable(false)
 		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
 		.help("Exit Library ⇧⌘L")
 		.accessibilityLabel(Text("Exit Library"))
 	}

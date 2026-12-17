@@ -673,6 +673,7 @@ private struct DeveloperModeToolbarButton<Label: View>: View {
 		.disabled(!enabled)
 		.opacity(enabled ? 1.0 : 0.36)
 		.onHover { isHovered = $0 }
+		.arcHoverTransition(value: isHovered)
 		.arcPillTooltip(tooltip, isHovered: isHovered, enabled: enabled && tooltipEnabled)
 		.accessibilityLabel(Text(accessibilityLabel))
 	}
@@ -753,6 +754,7 @@ struct DeveloperModeTopBarView: View {
 					.buttonStyle(.plain)
 					.focusable(false)
 					.onHover { securityBadgeHovered = $0 }
+					.arcHoverTransition(value: securityBadgeHovered)
 					.arcPillTooltip(
 						ArcTooltipContent(title: "\(model.securityPresentation.label) — Site Controls"),
 						isHovered: securityBadgeHovered,
@@ -794,6 +796,7 @@ struct DeveloperModeTopBarView: View {
 					.buttonStyle(.plain)
 					.focusable(false)
 					.onHover { urlHovered = $0 }
+					.arcHoverTransition(value: urlHovered)
 					.help("Edit URL")
 					.accessibilityLabel(Text("Address: \(model.displayURL)"))
 				}

@@ -989,6 +989,7 @@ private struct SpaceCardColumnView: View {
 			.buttonStyle(.plain)
 			.focusable(false)
 			.onHover { iconHovered = $0 }
+			.arcHoverTransition(value: iconHovered)
 			.help("Change Space Icon")
 			.accessibilityLabel(Text("Change Space Icon for \(space.name)"))
 
@@ -1050,6 +1051,7 @@ private struct SpaceCardColumnView: View {
 			.buttonStyle(.plain)
 			.focusable(false)
 			.onHover { themeButtonHovered = $0 }
+			.arcHoverTransition(value: themeButtonHovered)
 			.arcPillTooltip(
 				ArcTooltipContent(title: "Edit Theme Color"),
 				isHovered: themeButtonHovered && !showingThemePicker,
@@ -1069,6 +1071,7 @@ private struct SpaceCardColumnView: View {
 		)
 		.contentShape(RoundedRectangle(cornerRadius: SpaceCardAppearance.headerCornerRadius, style: .continuous))
 		.onHover { headerHovered = $0 }
+		.arcHoverTransition(value: headerHovered)
 		.padding(.horizontal, 6)
 		.padding(.top, 6)
 		.padding(.bottom, 2)
@@ -1503,6 +1506,7 @@ private struct SpaceCardNodeRow: View {
 		)
 		.contentShape(RoundedRectangle(cornerRadius: SpaceCardAppearance.rowCornerRadius, style: .continuous))
 		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
 	}
 }
 

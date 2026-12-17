@@ -561,5 +561,6 @@ private struct HistoryRowView: View {
 				.fill(hovered ? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)) : Color.clear)
 		)
 		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
 	}
 }

@@ -512,6 +512,7 @@ private struct SiteControlSecurityPill: View {
 			.buttonStyle(.plain)
 			.focusable(false)
 			.onHover { hovered = $0 }
+			.arcHoverTransition(value: hovered)
 			.arcPillTooltip(
 				ArcTooltipContent(title: "View Certificate"),
 				isHovered: hovered,
@@ -545,6 +546,7 @@ private struct SiteControlActionTile: View {
 		.focusable(false)
 		.disabled(!enabled)
 		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
 		.arcPillTooltip(kind.tooltipContent(), isHovered: hovered, enabled: enabled)
 		.accessibilityLabel(Text(kind.accessibilityLabel))
 	}

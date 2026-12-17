@@ -1419,6 +1419,7 @@ private struct SidebarDividerActionButton: View {
 			isHovered = effective
 			onHoverChanged?(effective)
 		}
+		.arcHoverTransition(value: isHovered)
 		.onValueChange(of: isEnabled) { enabled in
 			if !enabled && isHovered {
 				isHovered = false

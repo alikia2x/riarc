@@ -242,6 +242,7 @@ struct ArcModalButton: View {
 		.buttonStyle(.plain)
 		.disabled(!isEnabled)
 		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
 		.accessibilityIdentifier(accessibilityID ?? title)
 	}
 }

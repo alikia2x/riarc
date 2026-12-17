@@ -361,6 +361,7 @@ private struct URLBarTrailingIconButton<Icon: View>: View {
 		.buttonStyle(PlainButtonStyle())
 		.focusable(false)
 		.onHover { hovered = isEnabled && $0 }
+		.arcHoverTransition(value: hovered)
 		.onValueChange(of: isEnabled) { enabled in
 			if !enabled && hovered {
 				hovered = false

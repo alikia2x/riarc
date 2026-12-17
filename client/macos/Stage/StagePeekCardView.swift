@@ -187,6 +187,7 @@ private struct PeekActionButton: View {
 		.buttonStyle(.plain)
 		.focusable(false)
 		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
 	}
 }
 
@@ -214,6 +215,7 @@ private struct PeekIconButton: View {
 		.buttonStyle(.plain)
 		.focusable(false)
 		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
 		.help(help)
 		.accessibilityLabel(Text(accessibilityLabel))
 	}

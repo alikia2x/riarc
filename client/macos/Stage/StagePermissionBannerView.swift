@@ -215,6 +215,7 @@ struct StagePermissionPopoverView: View {
 					.buttonStyle(.plain)
 					.focusable(false)
 					.onHover { notNowHovered = $0 }
+					.arcHoverTransition(value: notNowHovered)
 					.accessibilityLabel(Text("Not Now"))
 
 					Button {
@@ -244,6 +245,7 @@ struct StagePermissionPopoverView: View {
 					.buttonStyle(.plain)
 					.focusable(false)
 					.onHover { allowHovered = $0 }
+					.arcHoverTransition(value: allowHovered)
 					.accessibilityLabel(Text("Allow"))
 				}
 			}

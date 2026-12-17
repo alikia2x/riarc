@@ -72,6 +72,7 @@ struct SidebarSpaceSwitcherView: View {
 					libraryButtonHovered = hovering
 					model.libraryButtonHoverChanged(hovering)
 				}
+				.arcHoverTransition(value: libraryButtonHovered)
 			}
 
 			GeometryReader { proxy in
@@ -615,6 +616,7 @@ private struct SidebarSpaceButton: View {
 		.buttonStyle(PlainButtonStyle())
 		.focusable(false)
 		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
 		.onDrop(
 			of: [SidebarViewModel.dragType],
 			delegate: SidebarSpaceButtonDropDelegate(model: model, spaceID: space.id)

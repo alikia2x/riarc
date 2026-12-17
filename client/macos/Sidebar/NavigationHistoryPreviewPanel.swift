@@ -813,6 +813,7 @@ private struct NavigationHistoryPreviewCardView: View {
 					RoundedRectangle(cornerRadius: 7, style: .continuous)
 						.fill(isHovered ? rowHoverFill : Color.clear)
 				)
+				.arcHoverTransition(value: isHovered)
 				.contentShape(Rectangle())
 				.onHover { hovering in
 					if hovering {

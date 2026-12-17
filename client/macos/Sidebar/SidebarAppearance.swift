@@ -108,7 +108,24 @@ enum SidebarAppearance {
 	}
 }
 
+private struct ArcHoverTransitionModifier<Value: Equatable>: ViewModifier {
+	let value: Value
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+	func body(content: Content) -> some View {
+		content.animation(
+			reduceMotion ? nil : SidebarAppearance.hoverTransitionAnimation(),
+			value: value
+		)
+	}
+}
+
 extension View {
+	/// Applies Arc's crisp 0.12s ease-out pointer hover transition while strictly respecting Reduce Motion.
+	func arcHoverTransition<V: Equatable>(value: V) -> some View {
+		modifier(ArcHoverTransitionModifier(value: value))
+	}
+
 	/// Locks inline sidebar controls (such as plain TextFields) to the resolved
 	/// Axis 2 surface polarity so placeholders, carets, and selection highlights
 	/// remain legible when Axis 1 chrome appearance overrides the sidebar host.

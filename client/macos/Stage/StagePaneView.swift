@@ -404,7 +404,7 @@ final class StagePaneHeaderModel: ObservableObject {
 	}
 
 	var showsReloadButton: Bool {
-		isHoverRevealActive || isLoading
+		isHoverRevealActive
 	}
 
 	var showsSiteControlsButton: Bool {
