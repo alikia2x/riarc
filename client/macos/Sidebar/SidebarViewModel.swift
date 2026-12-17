@@ -642,6 +642,7 @@ final class SidebarViewModel: ObservableObject {
 	@Published private(set) var libraryMediaItems: [LocalMediaItem] = []
 	@Published private(set) var dismissedLocalMediaPaths: Set<String> = []
 	@Published var isCreatingSpace = false
+	@Published var isPlusPopoverPresented = false
 	@Published var previewedTheme: SpaceTheme?
 	@Published var popoverDismissToken: Int = 0
 	@Published private(set) var editThemeRequestToken: Int = 0
@@ -1374,6 +1375,9 @@ final class SidebarViewModel: ObservableObject {
 			collapseFavoritesZoneImmediately()
 		}
 		dismissLibraryHoverStack()
+		if isPlusPopoverPresented {
+			isPlusPopoverPresented = false
+		}
 		if isCreatingSpace {
 			cancelCreateSpace()
 		}
@@ -1383,6 +1387,9 @@ final class SidebarViewModel: ObservableObject {
 	func beginCreateSpace() {
 		finishDrag()
 		dismissLibraryHoverStack()
+		if isPlusPopoverPresented {
+			isPlusPopoverPresented = false
+		}
 		if isLibraryPresented {
 			isLibraryPresented = false
 		}
@@ -2301,6 +2308,9 @@ final class SidebarViewModel: ObservableObject {
 	func dismissAllPopovers() {
 		dismissFolderPreview()
 		dismissLibraryHoverStack()
+		if isPlusPopoverPresented {
+			isPlusPopoverPresented = false
+		}
 		if isLibraryPresented {
 			isLibraryPresented = false
 		}
@@ -2314,6 +2324,9 @@ final class SidebarViewModel: ObservableObject {
 		guard snapshot.activeSpace != nil else { return }
 		dismissFolderPreview()
 		dismissLibraryHoverStack()
+		if isPlusPopoverPresented {
+			isPlusPopoverPresented = false
+		}
 		if isLibraryPresented {
 			isLibraryPresented = false
 		}

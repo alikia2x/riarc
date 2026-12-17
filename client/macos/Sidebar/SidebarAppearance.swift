@@ -12,6 +12,7 @@ enum SidebarAppearance {
 	static let dividerActionFontSize: CGFloat = 11
 	static let dividerRowHeight: CGFloat = 20
 	static let hoverRevealDuration: TimeInterval = 0.16
+	static let hoverTransitionDuration: TimeInterval = 0.12
 	static let favoriteTileHeight: CGFloat = 48
 	static let favoriteIconSize: CGFloat = 16
 	static let favoriteTileRadius: CGFloat = 12
@@ -20,6 +21,10 @@ enum SidebarAppearance {
 
 	static func hoverRevealAnimation() -> Animation {
 		.easeInOut(duration: hoverRevealDuration)
+	}
+
+	static func hoverTransitionAnimation() -> Animation {
+		.easeOut(duration: hoverTransitionDuration)
 	}
 
 	static func hoverRevealOpacity(isVisible: Bool) -> Double {

@@ -24,28 +24,78 @@ struct SidebarView: View {
 							: .move(edge: .leading).combined(with: .opacity)
 					)
 			} else {
-				ZStack(alignment: .bottomLeading) {
-					VStack(spacing: 0) {
-						SidebarHeaderView(model: model)
-						if model.isCreatingSpace {
-							SidebarCreateSpaceView(model: model)
-						} else {
-							SidebarSpaceSlideViewport(model: model)
+				GeometryReader { proxy in
+					ZStack(alignment: .bottomLeading) {
+						VStack(spacing: 0) {
+							SidebarHeaderView(model: model)
+							ZStack {
+								if model.isCreatingSpace {
+									SidebarCreateSpaceView(model: model)
+										.transition(
+											reduceMotion
+												? .identity
+												: .move(edge: .trailing).combined(with: .opacity)
+										)
+								} else {
+									SidebarSpaceSlideViewport(model: model)
+										.transition(
+											reduceMotion
+												? .identity
+												: .move(edge: .leading).combined(with: .opacity)
+										)
+								}
+							}
+							.clipped()
+							.animation(
+								reduceMotion ? nil : SidebarCreateSpaceView.presentationAnimation(),
+								value: model.isCreatingSpace
+							)
+							Color.clear
+								.frame(height: SidebarSpaceSwitcherView.height)
 						}
-						Color.clear
-							.frame(height: SidebarSpaceSwitcherView.height)
-					}
 
-					if model.isLibraryHoverStackPresented
-						&& !model.isCreatingSpace
-						&& !model.quickStackItems.isEmpty {
-						SidebarDownloadsStackView(model: model)
-							.transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 10)))
-					}
+						if model.isLibraryHoverStackPresented
+							&& !model.isCreatingSpace
+							&& !model.quickStackItems.isEmpty {
+							SidebarDownloadsStackView(model: model)
+								.transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 10)))
+						}
 
-					SidebarSpaceSwitcherView(model: model)
+						SidebarSpaceSwitcherView(model: model)
+
+						if model.isPlusPopoverPresented && !model.isCreatingSpace {
+							Color.clear
+								.contentShape(Rectangle())
+								.onTapGesture {
+									if reduceMotion {
+										model.isPlusPopoverPresented = false
+									} else {
+										withAnimation(SidebarPlusActionPopover.transitionAnimation()) {
+											model.isPlusPopoverPresented = false
+										}
+									}
+								}
+								.padding(.bottom, SidebarSpaceSwitcherView.height)
+
+							VStack {
+								Spacer(minLength: 0)
+								HStack {
+									Spacer(minLength: 0)
+									SidebarPlusActionPopover(model: model, sidebarWidth: proxy.size.width)
+								}
+								.padding(.trailing, SidebarAppearance.outerHorizontalPadding)
+								.padding(.bottom, SidebarSpaceSwitcherView.height + 2)
+							}
+							.transition(
+								reduceMotion
+									? .identity
+									: .scale(scale: 0.88, anchor: .bottomTrailing).combined(with: .opacity)
+							)
+						}
+					}
+					.animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: model.isLibraryHoverStackPresented)
+					.animation(reduceMotion ? nil : SidebarPlusActionPopover.transitionAnimation(), value: model.isPlusPopoverPresented)
 				}
-				.animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: model.isLibraryHoverStackPresented)
 				.transition(
 					reduceMotion
 						? .identity

@@ -3803,6 +3803,10 @@ extension BrowserSessionCoordinator {
 		if ArcModalPresenter.cancelActiveModal(in: window) {
 			return true
 		}
+		if layout.sidebar.model.isPlusPopoverPresented {
+			layout.sidebar.model.isPlusPopoverPresented = false
+			return true
+		}
 		if layout.sidebar.model.isCreatingSpace {
 			layout.sidebar.model.cancelCreateSpace()
 			return true

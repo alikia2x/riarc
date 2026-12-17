@@ -2,8 +2,18 @@ import AppKit
 import SwiftUI
 
 struct SidebarCreateSpaceView: View {
+	static let presentationDuration: TimeInterval = 0.28
+
+	static func presentationAnimation() -> Animation {
+		if #available(macOS 14.0, *) {
+			return .spring(duration: presentationDuration, bounce: 0.0)
+		}
+		return .spring(response: presentationDuration, dampingFraction: 1.0)
+	}
+
 	@ObservedObject var model: SidebarViewModel
 	@Environment(\.colorScheme) private var colorScheme
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	@State private var name = ""
 	@State private var selectedIcon = ""
@@ -15,6 +25,8 @@ struct SidebarCreateSpaceView: View {
 	@State private var showingThemePicker = false
 	@State private var iconButtonHovered = false
 	@State private var themeRowHovered = false
+	@State private var createButtonHovered = false
+	@State private var cancelHovered = false
 
 	static func effectiveTheme(previewedTheme: SpaceTheme?, activeTheme: SpaceTheme) -> SpaceTheme {
 		previewedTheme ?? activeTheme
@@ -72,15 +84,12 @@ struct SidebarCreateSpaceView: View {
 	}
 
 	private var inputSurfaceFill: Color {
-		if colors.isDark {
-			return Color.white.opacity(0.085)
-		}
-		return Color.white.opacity(0.72)
+		Color(nsColor: colors.location)
 	}
 
 	private var inputSurfaceBorder: Color {
 		if colors.isDark {
-			return Color.white.opacity(0.08)
+			return Color.white.opacity(0.07)
 		}
 		return Color.black.opacity(0.08)
 	}
@@ -89,22 +98,22 @@ struct SidebarCreateSpaceView: View {
 		VStack(spacing: 14) {
 			FannedSpaceCardsIllustration(theme: draftTheme)
 				.frame(width: 82, height: 54)
-				.padding(.top, 14)
+				.padding(.top, 22)
 				.accessibilityHidden(true)
 
 			VStack(spacing: 5) {
 				Text("Create a Space")
-					.font(.system(size: 16, weight: .bold))
+					.font(.system(size: 16.5, weight: .bold))
 					.foregroundColor(Color(nsColor: colors.text))
 
 				Text("Separate your tabs for life,\nwork, projects, and more.")
-					.font(.system(size: 12.5))
+					.font(.system(size: 13))
 					.foregroundColor(Color(nsColor: colors.secondaryText))
 					.multilineTextAlignment(.center)
 					.lineSpacing(2)
 			}
 
-			VStack(spacing: 10) {
+			VStack(spacing: 8) {
 				HStack(spacing: 8) {
 					Button {
 						showingIconPicker = true
@@ -145,7 +154,7 @@ struct SidebarCreateSpaceView: View {
 					.buttonStyle(.plain)
 					.focusable(false)
 					.onHover { iconButtonHovered = $0 }
-					.help("Choose Space Icon")
+					.animation(reduceMotion ? nil : SidebarAppearance.hoverTransitionAnimation(), value: iconButtonHovered)
 					.accessibilityLabel(Text("Choose Space Icon"))
 					.popover(isPresented: $showingIconPicker, arrowEdge: .bottom) {
 						SidebarIconPickerPopover(
@@ -262,6 +271,7 @@ struct SidebarCreateSpaceView: View {
 				.buttonStyle(.plain)
 				.focusable(false)
 				.onHover { themeRowHovered = $0 }
+				.animation(reduceMotion ? nil : SidebarAppearance.hoverTransitionAnimation(), value: themeRowHovered)
 				.floatingThemePickerPanel(isPresented: $showingThemePicker) {
 					SidebarThemePickerPopover(
 						theme: $draftTheme,
@@ -287,7 +297,7 @@ struct SidebarCreateSpaceView: View {
 						.background(
 							RoundedRectangle(cornerRadius: 10, style: .continuous)
 								.fill(createButtonFill)
-								.opacity(canSubmit ? 1.0 : 0.62)
+								.opacity(canSubmit ? (createButtonHovered ? 0.90 : 1.0) : 0.62)
 						)
 						.overlay(
 							RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -297,6 +307,8 @@ struct SidebarCreateSpaceView: View {
 				}
 				.buttonStyle(.plain)
 				.disabled(!canSubmit)
+				.onHover { createButtonHovered = $0 }
+				.animation(reduceMotion ? nil : SidebarAppearance.hoverTransitionAnimation(), value: createButtonHovered)
 				.keyboardShortcut(.defaultAction)
 
 				Button("Cancel") {
@@ -305,9 +317,11 @@ struct SidebarCreateSpaceView: View {
 				}
 				.buttonStyle(.plain)
 				.font(.system(size: 12.5, weight: .medium))
-				.foregroundColor(Color(nsColor: colors.text).opacity(0.72))
+				.foregroundColor(Color(nsColor: colors.text).opacity(cancelHovered ? 0.95 : 0.72))
+				.onHover { cancelHovered = $0 }
+				.animation(reduceMotion ? nil : SidebarAppearance.hoverTransitionAnimation(), value: cancelHovered)
 			}
-			.padding(.bottom, 6)
+			.padding(.bottom, 10)
 		}
 		.padding(.horizontal, 14)
 		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -384,6 +398,7 @@ private struct CreateSpaceAdaptiveTextField: NSViewRepresentable {
 		let field = AccessibleAdaptiveTextField(frame: .zero)
 		field.isBordered = false
 		field.drawsBackground = false
+		field.backgroundColor = .clear
 		field.focusRingType = .none
 		field.isEditable = true
 		field.isSelectable = true
@@ -511,6 +526,7 @@ private struct CreateSpaceProfilePill: View {
 	let onSelectProfile: (UUID) -> Void
 	let onNewProfile: (NSWindow?) -> Void
 
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
 
 	private var pillFill: Color {
@@ -532,7 +548,7 @@ private struct CreateSpaceProfilePill: View {
 				.foregroundColor(Color(nsColor: colors.secondaryText))
 		}
 		.padding(.horizontal, 9)
-		.frame(height: 24)
+		.frame(height: 22)
 		.background(
 			Capsule(style: .continuous)
 				.fill(pillFill)
@@ -548,6 +564,7 @@ private struct CreateSpaceProfilePill: View {
 			)
 		)
 		.onHover { hovered = $0 }
+		.animation(reduceMotion ? nil : SidebarAppearance.hoverTransitionAnimation(), value: hovered)
 	}
 }
 

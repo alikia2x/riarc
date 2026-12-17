@@ -2820,6 +2820,46 @@ enum WorkspaceUITests {
 			SidebarCreateSpaceView.effectiveTheme(previewedTheme: lightSpaceTheme, activeTheme: darkSpaceTheme) == lightSpaceTheme,
 			"Create a Space must follow previewedTheme once user selects a theme"
 		)
+		precondition(
+			SidebarCreateSpaceView.presentationDuration > 0.15 && SidebarCreateSpaceView.presentationDuration <= 0.35,
+			"Create a Space must define a crisp horizontal slide presentation duration"
+		)
+
+		// 3b. Bottom-right '+' popover stays strictly inside sidebar width, aligns caret over '+'/'×',
+		//     rotates '+' 45deg cleanly without box chrome, and dismisses on beginCreateSpace/dismissAllPopovers.
+		let standardPopoverWidth = SidebarPlusActionPopover.resolvedWidth(sidebarWidth: 280)
+		precondition(
+			standardPopoverWidth == SidebarPlusActionPopover.preferredWidth &&
+			standardPopoverWidth <= 280 - SidebarAppearance.outerHorizontalPadding * 2,
+			"plus popover must fit strictly inside sidebar width without spilling over stage"
+		)
+		let narrowPopoverWidth = SidebarPlusActionPopover.resolvedWidth(sidebarWidth: 220)
+		precondition(
+			narrowPopoverWidth <= 220 - SidebarAppearance.outerHorizontalPadding * 2,
+			"plus popover must clamp cleanly on minimum-width sidebar without overflowing right edge"
+		)
+		let caretX = SidebarPlusActionPopover.resolvedCaretCenterX(popoverWidth: standardPopoverWidth)
+		precondition(
+			abs(caretX - (standardPopoverWidth - 14)) < 0.01,
+			"plus popover bottom-right caret must align directly above the 28pt '+'/'×' button center"
+		)
+		precondition(
+			SidebarPlusActionPopover.plusButtonRotationDegrees(isPresented: false) == 0 &&
+			SidebarPlusActionPopover.plusButtonRotationDegrees(isPresented: true) == 45,
+			"bottom-right '+' button must smoothly rotate 45deg to '×' when popover opens"
+		)
+		precondition(
+			ArcPlusMenuGlyph.allCases == [.newSpace, .newFolder, .newSplit, .newTab],
+			"plus popover must expose Arc-matched icons for New Space, New Folder, New Split, and New Tab"
+		)
+		vm.isPlusPopoverPresented = true
+		vm.beginCreateSpace()
+		precondition(!vm.isPlusPopoverPresented && vm.isCreatingSpace,
+		             "entering Create a Space must dismiss the plus popover")
+		vm.cancelCreateSpace()
+		vm.isPlusPopoverPresented = true
+		vm.dismissAllPopovers()
+		precondition(!vm.isPlusPopoverPresented, "dismissAllPopovers must close the plus popover")
 
 		// 4. FolderPreviewOverlayView automatically focuses search input on hover-open and cleans up/restores focus on dismiss.
 		let testWindow = HeadlessTestWindow(

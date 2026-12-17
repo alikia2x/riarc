@@ -265,6 +265,10 @@ struct SidebarHeaderView: View {
 		.padding(.top, Self.topPadding)
 		.padding(.bottom, Self.bottomPadding)
 		.frame(height: model.isCreatingSpace ? Self.creatingSpaceHeight : Self.height)
+		.animation(
+			reduceMotion ? nil : SidebarCreateSpaceView.presentationAnimation(),
+			value: model.isCreatingSpace
+		)
 		.contentShape(Rectangle())
 		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarHeaderFavoritesTriggerDropDelegate(model: model))
 		.onValueChange(of: model.popoverDismissToken) { _ in
