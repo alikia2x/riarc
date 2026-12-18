@@ -298,6 +298,7 @@ struct LayoutTests {
 		TabSwitcherTests.runAll()
 		AppMotionAndToastTests.runAll()
 		Wave2ArchitectureTests.runAll()
+		ExtensionsUXTests.runAll()
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
 	}
