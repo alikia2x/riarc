@@ -710,6 +710,59 @@ private struct StagePaneHeaderWidthPreferenceKey: PreferenceKey {
 	}
 }
 
+struct StagePaneExtensionsClusterView: View {
+	@ObservedObject var extensionsState: ExtensionsViewState
+	let isHoverRevealActive: Bool
+	let tabHandle: ri_handle
+	let availableWidth: CGFloat
+	let headerTheme: StagePaneHeaderTheme
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+	static func isPopupActive(
+		inPaneTabHandle tabHandle: ri_handle,
+		activePopupExtensionID: String?,
+		activePopupTabHandle: ri_handle
+	) -> Bool {
+		tabHandle != 0 && activePopupExtensionID != nil && activePopupTabHandle == tabHandle
+	}
+
+	var isPopupActiveInPane: Bool {
+		Self.isPopupActive(
+			inPaneTabHandle: tabHandle,
+			activePopupExtensionID: extensionsState.activePopupExtensionID,
+			activePopupTabHandle: extensionsState.activePopupTabHandle
+		)
+	}
+
+	var showPaneExtensions: Bool {
+		isHoverRevealActive || isPopupActiveInPane
+	}
+
+	var body: some View {
+		URLBarPinnedExtensionsView(
+			extensionsState: extensionsState,
+			availableWidth: availableWidth,
+			trailingControlsWidth: 230,
+			isHidden: !showPaneExtensions,
+			tabHandle: tabHandle != 0 ? tabHandle : nil,
+			hoverFill: headerTheme.hoverFill,
+			activeFill: headerTheme.activeFill,
+			fallbackIconColor: headerTheme.primaryInk,
+			buttonSize: ExtensionURLBarLayout.splitPaneButtonSize,
+			spacing: ExtensionURLBarLayout.splitPaneButtonSpacing,
+			cornerRadius: 6,
+			leadingPadding: StagePaneView.headerHorizontalPadding,
+			trailingPadding: StagePaneView.headerHorizontalPadding
+		)
+		.opacity(SidebarAppearance.hoverRevealOpacity(isVisible: showPaneExtensions))
+		.allowsHitTesting(showPaneExtensions)
+		.animation(
+			reduceMotion ? nil : SidebarAppearance.hoverRevealAnimation(),
+			value: showPaneExtensions
+		)
+	}
+}
+
 struct StagePaneHeaderView: View {
 	@ObservedObject var model: StagePaneHeaderModel
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -895,28 +948,12 @@ struct StagePaneHeaderView: View {
 					if let extensionsState = model.sidebarModel?.extensionsState,
 					   !model.isBlankURL,
 					   !model.isEditingURL {
-						let popupActiveInPane = (model.tabHandle != 0 && extensionsState.activePopupTabHandle == model.tabHandle)
-						let showPaneExtensions = model.isHoverRevealActive || popupActiveInPane
-						URLBarPinnedExtensionsView(
+						StagePaneExtensionsClusterView(
 							extensionsState: extensionsState,
+							isHoverRevealActive: model.isHoverRevealActive,
+							tabHandle: model.tabHandle,
 							availableWidth: paneHeaderWidth,
-							trailingControlsWidth: 230,
-							isHidden: !showPaneExtensions,
-							tabHandle: model.tabHandle != 0 ? model.tabHandle : nil,
-							hoverFill: headerTheme.hoverFill,
-							activeFill: headerTheme.activeFill,
-							fallbackIconColor: headerTheme.primaryInk,
-							buttonSize: ExtensionURLBarLayout.splitPaneButtonSize,
-							spacing: ExtensionURLBarLayout.splitPaneButtonSpacing,
-							cornerRadius: 6,
-							leadingPadding: StagePaneView.headerHorizontalPadding,
-							trailingPadding: StagePaneView.headerHorizontalPadding
-						)
-						.opacity(SidebarAppearance.hoverRevealOpacity(isVisible: showPaneExtensions))
-						.allowsHitTesting(showPaneExtensions)
-						.animation(
-							reduceMotion ? nil : SidebarAppearance.hoverRevealAnimation(),
-							value: showPaneExtensions
+							headerTheme: headerTheme
 						)
 					}
 

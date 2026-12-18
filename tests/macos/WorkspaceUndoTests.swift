@@ -18,6 +18,9 @@ enum WorkspaceUndoTests {
 		testUndoTidyTabsIgnoresItemMovedOutOfToday()
 		testUndoRedoSplitOrientationToggle()
 		testDeleteFolderConfirmationModalArchivingUndoRedoAndToast()
+		testUndoRedoPreservesInterveningLiveBrowsingStateOnSurvivingTabs()
+		testWorkspacePatchTwoPassParentChildFolderSwap()
+		testDeleteSpaceUndoRedoPreservesPreExistingArchiveSpaceID()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -1351,6 +1354,234 @@ enum WorkspaceUndoTests {
 			preconditionFailure("testDeleteFolderConfirmationModalArchivingUndoRedoAndToast failed: \(error)")
 		}
 	}
+
+	// MARK: - Test 16: Universal Undo Preserves Intervening Live Browsing State on Surviving Tabs
+
+	static func testUndoRedoPreservesInterveningLiveBrowsingStateOnSurvivingTabs() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+		let tabA = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Initial Page",
+			anchorURL: "https://anchor.example/",
+			currentURL: "https://page1.example/",
+			sortOrder: 0
+		)
+		let tabB = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: space.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Tab B",
+			anchorURL: "https://b.example/",
+			currentURL: "https://b.example/",
+			sortOrder: 1
+		)
+
+		UndoMockSDK.reset()
+		var api = UndoMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space],
+				items: [tabA, tabB],
+				setActiveSpaceID: space.id
+			)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			withUnsafePointer(to: &api) { pointer in
+				var clock = Date(timeIntervalSince1970: 1_700_000_000)
+				let coordinator = BrowserSessionCoordinator(
+					api: pointer,
+					store: store,
+					showWindow: false,
+					now: { clock }
+				)
+				defer { coordinator.stop() }
+				let profileHandle = coordinator.profileHandle(for: profile.id)!
+				UndoMockSDK.emitProfileReady(profile: profileHandle)
+
+				coordinator.activateItem(tabA.id)
+				let handleA = coordinator.liveHandle(for: tabA.id)!
+
+				// Perform unrelated structural action: rename customTitle of tabA.
+				coordinator.renameItem(tabA.id, customTitle: "Renamed Label")
+				precondition(coordinator.snapshot.items.first { $0.id == tabA.id }?.customTitle == "Renamed Label")
+
+				// Now browse live in tabA: commit a new URL, page title, and newer lastActiveAt.
+				clock = clock.addingTimeInterval(120)
+				UndoMockSDK.emitNavigationCommitted(profile: profileHandle, tab: handleA, url: "https://page2.example/article")
+				UndoMockSDK.emitTitleChanged(profile: profileHandle, tab: handleA, title: "Live Article Title", url: "https://page2.example/article")
+
+				// Also put tabB to sleep with a saved scroll position after a structural reorder.
+				coordinator.sidebarMoveItem(tabB.id, before: tabA.id)
+				try! store.setTabSleeping(itemID: tabB.id, isSleeping: true, savedScroll: SavedScrollPosition(x: 12, y: 640))
+				try! coordinator.reloadSnapshot()
+
+				let navCountBeforeUndo = UndoMockSDK.navigatedTabs.count
+
+				// 1. Undo reorder -> tabB keeps sleep & scroll state, tabA keeps page2 & live title!
+				precondition(coordinator.undoWorkspaceAction())
+				let tabBAfterUndo = coordinator.snapshot.items.first { $0.id == tabB.id }!
+				precondition(tabBAfterUndo.isSleeping == true, "Unrelated structural undo must preserve sleep state")
+				precondition(tabBAfterUndo.savedScrollX == 12 && tabBAfterUndo.savedScrollY == 640,
+				             "Unrelated structural undo must preserve saved scroll position")
+
+				// 2. Undo rename -> customTitle reverts to nil, while live URL, title, and lastActiveAt remain intact
+				//    and tab_navigate is NOT called!
+				precondition(coordinator.undoWorkspaceAction())
+				let tabAAfterUndo = coordinator.snapshot.items.first { $0.id == tabA.id }!
+				precondition(tabAAfterUndo.customTitle == nil)
+				precondition(tabAAfterUndo.currentURL == "https://page2.example/article",
+				             "Undo of unrelated rename must preserve intervening currentURL")
+				precondition(tabAAfterUndo.title == "Live Article Title",
+				             "Undo of unrelated rename must preserve intervening title")
+				precondition(tabAAfterUndo.lastActiveAt == clock,
+				             "Undo of unrelated rename must preserve intervening lastActiveAt")
+				precondition(UndoMockSDK.navigatedTabs.count == navCountBeforeUndo,
+				             "Undo of unrelated structural action must NOT navigate live WebContents")
+
+				// 3. Redo rename -> customTitle returns, live browsing state still preserved!
+				precondition(coordinator.redoWorkspaceAction())
+				let tabAAfterRedo = coordinator.snapshot.items.first { $0.id == tabA.id }!
+				precondition(tabAAfterRedo.customTitle == "Renamed Label")
+				precondition(tabAAfterRedo.currentURL == "https://page2.example/article")
+				precondition(tabAAfterRedo.title == "Live Article Title")
+				precondition(UndoMockSDK.navigatedTabs.count == navCountBeforeUndo)
+
+				// 4. By contrast, Reset Tab DOES mutate currentURL, so Undo Reset Tab MUST restore & navigate back!
+				coordinator.resetItemToAnchor(tabA.id)
+				precondition(coordinator.snapshot.items.first { $0.id == tabA.id }?.currentURL == "https://anchor.example/")
+				let navCountBeforeResetUndo = UndoMockSDK.navigatedTabs.count
+				precondition(coordinator.undoWorkspaceAction())
+				precondition(coordinator.snapshot.items.first { $0.id == tabA.id }?.currentURL == "https://page2.example/article")
+				precondition(UndoMockSDK.navigatedTabs.count == navCountBeforeResetUndo + 1)
+				precondition(UndoMockSDK.navigatedTabs.last?.url == "https://page2.example/article")
+			}
+		} catch {
+			preconditionFailure("testUndoRedoPreservesInterveningLiveBrowsingStateOnSurvivingTabs failed: \(error)")
+		}
+	}
+
+	// MARK: - Test 17: Two-Pass Parent-Child Folder Swap in Workspace Patch Application
+
+	static func testWorkspacePatchTwoPassParentChildFolderSwap() {
+		let store = try! WorkspaceStore.inMemory()
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+		let folderA = SidebarItemRecord(profileID: profile.id, spaceID: space.id, parentFolderID: nil, section: .pinned, kind: .folder, title: "Folder A", sortOrder: 0)
+		let folderB = SidebarItemRecord(profileID: profile.id, spaceID: space.id, parentFolderID: folderA.id, section: .pinned, kind: .folder, title: "Folder B", sortOrder: 0)
+		let childTab = SidebarItemRecord(profileID: profile.id, spaceID: space.id, parentFolderID: folderB.id, section: .pinned, kind: .tab, title: "Child", anchorURL: "https://child.example/", sortOrder: 0)
+
+		try! store.applyImport(
+			profiles: [profile],
+			spaces: [space],
+			items: [folderA, folderB, childTab],
+			setActiveSpaceID: space.id
+		)
+
+		// Invert parent-child relationship: before = (A root, B inside A), after = (B root, A inside B).
+		var invertedA = folderA
+		invertedA.parentFolderID = folderB.id
+		var invertedB = folderB
+		invertedB.parentFolderID = nil
+
+		let beforeSlice = WorkspacePatchSlice(items: [folderA, folderB])
+		let afterSlice = WorkspacePatchSlice(items: [invertedA, invertedB])
+
+		// Forward swap (A -> B becomes B -> A) must succeed cleanly without FK conflicts.
+		try! store.applyWorkspacePatch(from: beforeSlice, to: afterSlice)
+		var snap = try! store.loadSnapshot()
+		precondition(snap.items.first { $0.id == folderB.id }?.parentFolderID == nil)
+		precondition(snap.items.first { $0.id == folderA.id }?.parentFolderID == folderB.id)
+		precondition(snap.items.first { $0.id == childTab.id }?.parentFolderID == folderB.id)
+
+		// Reverse swap (B -> A back to A -> B) must also succeed cleanly.
+		try! store.applyWorkspacePatch(from: afterSlice, to: beforeSlice)
+		snap = try! store.loadSnapshot()
+		precondition(snap.items.first { $0.id == folderA.id }?.parentFolderID == nil)
+		precondition(snap.items.first { $0.id == folderB.id }?.parentFolderID == folderA.id)
+		precondition(snap.items.first { $0.id == childTab.id }?.parentFolderID == folderB.id)
+	}
+
+	// MARK: - Test 18: deleteSpace Preserves & Restores Pre-Existing Archive space_id Across Undo/Redo
+
+	static func testDeleteSpaceUndoRedoPreservesPreExistingArchiveSpaceID() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("workspace.sqlite")
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space1 = SpaceRecord(profileID: profile.id, name: "Space 1", sortOrder: 0)
+		let space2 = SpaceRecord(profileID: profile.id, name: "Space 2", sortOrder: 1)
+		let preArchivedTab = SidebarItemRecord(profileID: profile.id, spaceID: space2.id, section: .today, kind: .tab, title: "Old Archived", currentURL: "https://old-archive.example/", sortOrder: 0)
+		let activeTab = SidebarItemRecord(profileID: profile.id, spaceID: space2.id, section: .today, kind: .tab, title: "Active In S2", currentURL: "https://active-s2.example/", sortOrder: 1)
+
+		UndoMockSDK.reset()
+		var api = UndoMockSDK.makeAPI()
+
+		do {
+			let seedStore = try WorkspaceStore(databaseURL: dbURL)
+			try seedStore.applyImport(
+				profiles: [profile],
+				spaces: [space1, space2],
+				items: [preArchivedTab, activeTab],
+				setActiveSpaceID: space2.id
+			)
+			let preExistingArchive = try seedStore.archiveAndDeleteTodayItem(itemID: preArchivedTab.id, reason: .closed)
+			precondition(preExistingArchive.spaceID == space2.id)
+			seedStore.close()
+
+			let store = try WorkspaceStore(databaseURL: dbURL)
+			try withUnsafePointer(to: &api) { pointer in
+				let coordinator = BrowserSessionCoordinator(api: pointer, store: store, showWindow: false)
+				defer { coordinator.stop() }
+				let profileHandle = coordinator.profileHandle(for: profile.id)!
+				UndoMockSDK.emitProfileReady(profile: profileHandle)
+
+				// Delete space2: pre-existing archive's space_id becomes NULL via ON DELETE SET NULL.
+				try coordinator.deleteSpace(space2.id)
+				let archivesAfterDelete = try store.loadAllArchives(profileID: profile.id)
+				let preArchiveAfterDelete = archivesAfterDelete.first { $0.id == preExistingArchive.id }!
+				precondition(preArchiveAfterDelete.spaceID == nil)
+				precondition(archivesAfterDelete.count == 2)
+
+				// Undo deleteSpace: pre-existing archive's space_id MUST be restored to space2.id,
+				// while the newly created deleteSpace archive is removed.
+				precondition(coordinator.undoWorkspaceAction())
+				let archivesAfterUndo = try store.loadAllArchives(profileID: profile.id)
+				precondition(archivesAfterUndo.count == 1)
+				precondition(archivesAfterUndo[0].id == preExistingArchive.id)
+				precondition(archivesAfterUndo[0].spaceID == space2.id,
+				             "Undo of deleteSpace must restore pre-existing archive space_id reference")
+
+				// Redo deleteSpace: space2 is deleted again, pre-existing archive space_id becomes nil again,
+				// and the space's tab archive is re-added.
+				precondition(coordinator.redoWorkspaceAction())
+				let archivesAfterRedo = try store.loadAllArchives(profileID: profile.id)
+				precondition(archivesAfterRedo.count == 2)
+				precondition(archivesAfterRedo.first { $0.id == preExistingArchive.id }?.spaceID == nil)
+
+				// Second undo confirms stability across repeated undo/redo cycles.
+				precondition(coordinator.undoWorkspaceAction())
+				let archivesAfterSecondUndo = try store.loadAllArchives(profileID: profile.id)
+				precondition(archivesAfterSecondUndo.count == 1)
+				precondition(archivesAfterSecondUndo[0].spaceID == space2.id)
+			}
+		} catch {
+			preconditionFailure("testDeleteSpaceUndoRedoPreservesPreExistingArchiveSpaceID failed: \(error)")
+		}
+	}
 }
 
 private enum UndoMockSDK {
@@ -1360,6 +1591,7 @@ private enum UndoMockSDK {
 	static var attachedHandle: ri_handle?
 	static var closedTabs: [ri_handle] = []
 	static var detachedTabs: [ri_handle] = []
+	static var navigatedTabs: [(tab: ri_handle, url: String)] = []
 	static var liveTabs: Set<ri_handle> = []
 	static var createdTabsCount = 0
 	static var failNextClose = false
@@ -1371,6 +1603,7 @@ private enum UndoMockSDK {
 		attachedHandle = nil
 		closedTabs.removeAll()
 		detachedTabs.removeAll()
+		navigatedTabs.removeAll()
 		liveTabs.removeAll()
 		createdTabsCount = 0
 		failNextClose = false
@@ -1383,6 +1616,39 @@ private enum UndoMockSDK {
 		event.profile = profile
 		event.code = Int32(RI_OK.rawValue)
 		withUnsafePointer(to: &event) { callback?(context, $0) }
+	}
+
+	static func emitNavigationCommitted(profile: ri_handle, tab: ri_handle, url: String) {
+		url.withCString { cURL in
+			var nav = ri_navigation_data()
+			nav.struct_size = UInt32(MemoryLayout<ri_navigation_data>.size)
+			nav.document_epoch = 1
+			withUnsafePointer(to: &nav) { navPtr in
+				var event = ri_event()
+				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+				event.type = RI_NAVIGATION_COMMITTED
+				event.profile = profile
+				event.tab = tab
+				event.url = cURL
+				event.navigation = navPtr
+				withUnsafePointer(to: &event) { callback?(context, $0) }
+			}
+		}
+	}
+
+	static func emitTitleChanged(profile: ri_handle, tab: ri_handle, title: String, url: String) {
+		title.withCString { cTitle in
+			url.withCString { cURL in
+				var event = ri_event()
+				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+				event.type = RI_TITLE_CHANGED
+				event.profile = profile
+				event.tab = tab
+				event.text = cTitle
+				event.url = cURL
+				withUnsafePointer(to: &event) { callback?(context, $0) }
+			}
+		}
 	}
 
 	static func makeAPI() -> ri_api_v2 {
@@ -1454,6 +1720,12 @@ private enum UndoMockSDK {
 			return RI_OK
 		}
 		api.tab_focus = { _ in RI_OK }
+		api.tab_navigate = { tab, urlPtr in
+			if let urlPtr {
+				UndoMockSDK.navigatedTabs.append((tab, String(cString: urlPtr)))
+			}
+			return RI_OK
+		}
 		return api
 	}
 }

@@ -3,6 +3,11 @@ import Foundation
 
 protocol StandalonePopupWindowDelegate: AnyObject {
 	func standalonePopupWindowDidRequestClose(_ controller: StandalonePopupWindowController)
+	func standalonePopupWindow(
+		_ controller: StandalonePopupWindowController,
+		didRespondToPermission requestID: UInt64,
+		decision: ri_permission_decision
+	)
 }
 
 final class StandalonePopupWindow: NSWindow {
@@ -56,11 +61,14 @@ final class StandalonePopupWindowController: NSWindowController, NSWindowDelegat
 	let profileID: UUID
 	let isDevToolsInspector: Bool
 	let webHostView = StageWebSubviewHost()
+	let permissionModel = StagePermissionBannerModel()
+	let permissionPopoverController = StagePermissionPopoverController()
 	let showWindow: Bool
 	weak var delegate: StandalonePopupWindowDelegate?
 
 	private(set) var currentURL: String
 	private(set) var currentTitle: String
+	private(set) var pendingPermissions: [PendingPermissionPrompt] = []
 	private(set) var isClosingProgrammatically = false
 	private(set) var didRequestClose = false
 
@@ -100,6 +108,10 @@ final class StandalonePopupWindowController: NSWindowController, NSWindowDelegat
 		super.init(window: popupWindow)
 		popupWindow.delegate = self
 		popupWindow.popupController = self
+		permissionModel.onRespond = { [weak self] requestID, decision in
+			guard let self else { return }
+			self.delegate?.standalonePopupWindow(self, didRespondToPermission: requestID, decision: decision)
+		}
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -137,16 +149,65 @@ final class StandalonePopupWindowController: NSWindowController, NSWindowDelegat
 		window?.title = Self.resolvedWindowTitle(title: currentTitle, urlString: urlString, isDevTools: isDevToolsInspector)
 	}
 
+	func enqueuePermission(_ prompt: PendingPermissionPrompt) {
+		if !pendingPermissions.contains(where: { $0.requestID == prompt.requestID }) {
+			pendingPermissions.append(prompt)
+		}
+		syncPermissionPopover()
+	}
+
+	@discardableResult
+	func removePermission(requestID: UInt64) -> Bool {
+		let before = pendingPermissions.count
+		pendingPermissions.removeAll { $0.requestID == requestID }
+		if pendingPermissions.count != before {
+			syncPermissionPopover()
+			return true
+		}
+		return false
+	}
+
+	func takeAllPendingPermissions() -> [PendingPermissionPrompt] {
+		let pending = pendingPermissions
+		pendingPermissions.removeAll()
+		syncPermissionPopover()
+		return pending
+	}
+
+	func syncPermissionPopover() {
+		let nextPrompt = pendingPermissions.first
+		permissionModel.prompt = nextPrompt
+		let anchorRect = NSRect(
+			x: 16,
+			y: max(0, webHostView.bounds.height - 2),
+			width: 1,
+			height: 1
+		)
+		permissionPopoverController.sync(
+			prompt: nextPrompt,
+			model: permissionModel,
+			anchorView: webHostView,
+			anchorRect: anchorRect,
+			appearance: window?.effectiveAppearance
+		)
+	}
+
 	func present() {
 		didRequestClose = false
 		isClosingProgrammatically = false
 		guard showWindow, let window, NSApp.activationPolicy() != .prohibited else { return }
 		window.makeKeyAndOrderFront(nil)
+		if !pendingPermissions.isEmpty {
+			syncPermissionPopover()
+		}
 	}
 
 	func dismissProgrammatically() {
 		isClosingProgrammatically = true
 		delegate = nil
+		permissionModel.onRespond = nil
+		permissionModel.prompt = nil
+		permissionPopoverController.dismiss()
 		if let popupWindow {
 			popupWindow.popupController = nil
 			popupWindow.delegate = nil

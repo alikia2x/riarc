@@ -3,27 +3,16 @@ import AppKit
 extension BrowserSessionCoordinator {
 	// MARK: - Event Handling
 
-	func handleProfileReady(_ event: ri_event) {
-		guard let profileID = state.profileRuntime.profileID(forHandle: event.profile) else { return }
-		let ready = event.code == Int32(RI_OK.rawValue)
-		guard ready else {
-			state.profileRuntime.markOpenFailed(profileID: profileID, handle: event.profile)
-			_ = api.pointee.profile_close?(event.profile)
-			NSLog("RiArc: profile initialization failed (%d)", event.code)
-			return
-		}
-		state.profileRuntime.markReady(profileID: profileID)
-		invalidateActiveSitePermissionsCache()
-
+	func attachReadyProfileSubsystems(profileID: UUID, profileHandle: ri_handle) {
 		if state.profileRuntime.faviconStore(forProfileID: profileID) == nil {
-			let favStore = faviconStoreFactory(api, event.profile)
+			let favStore = faviconStoreFactory(api, profileHandle)
 			favStore.open()
 			state.profileRuntime.mutateSession(profileID) { $0.faviconStore = favStore }
 		}
 		if state.profileRuntime.omnibarHandle(forProfileID: profileID) == nil {
 			var omnibarHandle: ri_handle = 0
 			let status = api.pointee.omnibar_open?(
-				event.profile,
+				profileHandle,
 				receiveOmnibar,
 				Unmanaged.passUnretained(self).toOpaque(),
 				&omnibarHandle
@@ -35,6 +24,21 @@ extension BrowserSessionCoordinator {
 		}
 		_ = ensureHistorySession(for: profileID)
 		registerWindowHostIfNeeded(forProfile: profileID)
+	}
+
+	func handleProfileReady(_ event: ri_event) {
+		guard let profileID = state.profileRuntime.profileID(forHandle: event.profile) else { return }
+		let ready = event.code == Int32(RI_OK.rawValue)
+		guard ready else {
+			extensionsController.cancelPrompts(forProfileHandle: event.profile)
+			state.profileRuntime.markOpenFailed(profileID: profileID, handle: event.profile)
+			_ = api.pointee.profile_close?(event.profile)
+			NSLog("RiArc: profile initialization failed (%d)", event.code)
+			return
+		}
+		state.profileRuntime.markReady(profileID: profileID)
+		invalidateActiveSitePermissionsCache()
+		attachReadyProfileSubsystems(profileID: profileID, profileHandle: event.profile)
 		historySyncGeneration &+= 1
 
 		hydrateDormantFavicons(for: profileID)
@@ -225,6 +229,9 @@ extension BrowserSessionCoordinator {
 				state.activePeek = peek
 				changed = true
 			}
+		} else if let popupController = standalonePopupWindows[event.tab] {
+			_ = popupController.removePermission(requestID: event.request_id)
+			return
 		} else if let itemID = state.tabRuntime.itemID(forHandle: event.tab) {
 			state.tabRuntime.mutateRuntime(forItemID: itemID) { runtime in
 				let before = runtime.pendingPermissions.count

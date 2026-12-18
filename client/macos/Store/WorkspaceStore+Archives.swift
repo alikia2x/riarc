@@ -410,6 +410,34 @@ extension WorkspaceStore {
 		try stepDone(stmt)
 	}
 
+	func loadArchives(spaceID: UUID) throws -> [ArchiveRecord] {
+		let stmt = try prepare(
+			"""
+			SELECT id, profile_id, space_id, url, title, reason,
+			       original_section, original_parent_folder_id, original_folder_title,
+			       original_sort_order, archived_at
+			FROM archives
+			WHERE space_id = ?
+			ORDER BY archived_at DESC, rowid DESC;
+			"""
+		)
+		defer { sqlite3_finalize(stmt) }
+		bindUUID(stmt, index: 1, value: spaceID)
+
+		var result: [ArchiveRecord] = []
+		while true {
+			let rc = sqlite3_step(stmt)
+			if rc == SQLITE_ROW {
+				result.append(try readArchiveRow(stmt))
+			} else if rc == SQLITE_DONE {
+				break
+			} else {
+				throw lastSQLiteError()
+			}
+		}
+		return result
+	}
+
 	func loadArchives(profileID: UUID?, limit: Int?) throws -> [ArchiveRecord] {
 		var sql = """
 		SELECT id, profile_id, space_id, url, title, reason,

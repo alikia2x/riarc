@@ -246,13 +246,21 @@ struct ExtensionInstallPromptModalView: View {
 
 // MARK: - Arc Extension Uninstall Prompt Modal
 
+final class ExtensionUninstallPromptState: ObservableObject {
+	@Published var isCheckboxChecked: Bool
+
+	init(isCheckboxChecked: Bool = false) {
+		self.isCheckboxChecked = isCheckboxChecked
+	}
+}
+
 struct ExtensionUninstallPromptModalView: View {
 	let request: SDKExtensionPromptRequest
+	@ObservedObject var state: ExtensionUninstallPromptState
 	let onAccept: (Bool) -> Void
 	let onCancel: () -> Void
 
 	@Environment(\.colorScheme) private var colorScheme
-	@State private var checkboxChecked = false
 
 	private var isDark: Bool { colorScheme == .dark }
 
@@ -293,7 +301,7 @@ struct ExtensionUninstallPromptModalView: View {
 				}
 
 				if request.showCheckbox {
-					Toggle(isOn: $checkboxChecked) {
+					Toggle(isOn: $state.isCheckboxChecked) {
 						Text(request.checkboxLabel.isEmpty ? "Report abuse" : request.checkboxLabel)
 							.font(.system(size: 12.5))
 							.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
@@ -317,7 +325,7 @@ struct ExtensionUninstallPromptModalView: View {
 						role: .destructive,
 						keycap: .returnKey,
 						accessibilityID: "extensionUninstallAcceptButton",
-						action: { onAccept(checkboxChecked) }
+						action: { onAccept(request.showCheckbox && state.isCheckboxChecked) }
 					)
 				}
 				.padding(.top, 4)

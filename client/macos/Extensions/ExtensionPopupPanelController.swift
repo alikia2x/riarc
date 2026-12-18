@@ -364,6 +364,7 @@ protocol ExtensionPopupPanelControllerDelegate: AnyObject {
 	func extensionPopupPanelDidDismiss(popupHandle: ri_handle, initiatedBySDK: Bool)
 	func extensionPopupPanelDidRequestInspect(popupHandle: ri_handle)
 	func extensionPopupPanelShouldAllowOutsideDismiss(forClickedWindow clickedWindow: NSWindow?) -> Bool
+	func extensionPopupPanelActiveStageTabHandle() -> ri_handle
 }
 
 final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
@@ -372,6 +373,7 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 	weak var delegate: ExtensionPopupPanelControllerDelegate?
 
 	private(set) var activePopupHandle: ri_handle = 0
+	private(set) var activeProfileHandle: ri_handle = 0
 	private(set) var activeExtensionID: String?
 	private(set) var activeTabHandle: ri_handle = 0
 	private(set) var isInspectedByDevTools = false
@@ -479,6 +481,7 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 		self.chromeBarView = chromeBar
 		self.webHostView = host
 		self.activePopupHandle = event.popupHandle
+		self.activeProfileHandle = event.profileHandle
 		self.activeExtensionID = event.extensionID
 		self.activeTabHandle = event.tabHandle
 		self.currentContentSize = initialContentSize
@@ -551,6 +554,7 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 
 		let closingHandle = activePopupHandle
 		activePopupHandle = 0
+		activeProfileHandle = 0
 		activeExtensionID = nil
 		activeTabHandle = 0
 		isInspectedByDevTools = false
@@ -595,16 +599,44 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 
 	// MARK: - Event Monitors & Screen Helpers
 
+	@discardableResult
+	func handleLocalMouseEvent(_ event: NSEvent) -> NSEvent? {
+		guard isPresented else { return event }
+		guard shouldDismissOnOutsideClick(clickedWindow: event.window) else { return event }
+		if event.type == .leftMouseDown,
+		   !event.modifierFlags.contains(.control),
+		   let activeExtID = activeExtensionID,
+		   let trigger = Self.extensionActionTriggerView(for: event),
+		   trigger.extensionID == activeExtID {
+			let triggerTab = trigger.tabHandle ?? delegate?.extensionPopupPanelActiveStageTabHandle() ?? 0
+			if activeTabHandle == 0 || triggerTab == 0 || triggerTab == activeTabHandle {
+				trigger.suppressNextLeftClick()
+			}
+		}
+		dismiss(initiatedBySDK: false)
+		return event
+	}
+
+	private static func extensionActionTriggerView(for event: NSEvent) -> ExtensionActionTriggerNSView? {
+		guard let contentView = event.window?.contentView else { return nil }
+		let hitPoint = contentView.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+		var current = contentView.hitTest(hitPoint)
+		while let view = current {
+			if let trigger = view as? ExtensionActionTriggerNSView {
+				return trigger
+			}
+			current = view.superview
+		}
+		return nil
+	}
+
 	private func installEventMonitors() {
 		removeEventMonitors()
 		outsideClickMonitor = NSEvent.addLocalMonitorForEvents(
 			matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
 		) { [weak self] event in
-			guard let self, self.isPresented else { return event }
-			if self.shouldDismissOnOutsideClick(clickedWindow: event.window) {
-				self.dismiss(initiatedBySDK: false)
-			}
-			return event
+			guard let self else { return event }
+			return self.handleLocalMouseEvent(event)
 		}
 		globalClickMonitor = NSEvent.addGlobalMonitorForEvents(
 			matching: [.leftMouseDown, .rightMouseDown]

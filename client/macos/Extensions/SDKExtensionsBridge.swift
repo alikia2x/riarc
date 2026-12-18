@@ -517,8 +517,68 @@ enum ExtensionKeyCodeMapper {
 	}
 
 	static func chromiumVKey(forMacKeyCode keyCode: UInt16, charactersIgnoringModifiers: String? = nil) -> Int32? {
-		// Hardware keyCode mapping covers ANSI letters, digits, punctuation, arrows, and F-keys
-		// consistently even when Option or non-ASCII keyboard layouts alter charactersIgnoringModifiers.
+		// 1. Layout-independent control, navigation, and function keys always map from keyCode.
+		switch keyCode {
+		case 36, 76: return 0x0D // Return
+		case 48: return 0x09 // Tab
+		case 49: return 0x20 // Space
+		case 51: return 0x08 // Backspace
+		case 117: return 0x2E // Forward Delete
+		case 53: return 0x1B // Escape
+		case 123: return 0x25 // Left
+		case 126: return 0x26 // Up
+		case 124: return 0x27 // Right
+		case 125: return 0x28 // Down
+		case 115: return 0x24 // Home
+		case 119: return 0x23 // End
+		case 116: return 0x21 // PageUp
+		case 121: return 0x22 // PageDown
+		case 114: return 0x2D // Insert
+		case 122: return 0x70 // F1
+		case 120: return 0x71 // F2
+		case 99: return 0x72 // F3
+		case 118: return 0x73 // F4
+		case 96: return 0x74 // F5
+		case 97: return 0x75 // F6
+		case 98: return 0x76 // F7
+		case 100: return 0x77 // F8
+		case 101: return 0x78 // F9
+		case 109: return 0x79 // F10
+		case 103: return 0x7A // F11
+		case 111: return 0x7B // F12
+		default:
+			break
+		}
+
+		// 2. Respect charactersIgnoringModifiers for ASCII letters, digits, and unshifted
+		// punctuation so non-QWERTY layouts (AZERTY, QWERTZ, Dvorak, Colemak) dispatch
+		// the character on the pressed key rather than the US ANSI hardware position.
+		if let scalar = charactersIgnoringModifiers?.unicodeScalars.first {
+			switch scalar.value {
+			case 0x41...0x5A: // A-Z
+				return Int32(scalar.value)
+			case 0x61...0x7A: // a-z
+				return Int32(scalar.value - 0x20)
+			case 0x30...0x39: // 0-9
+				return Int32(scalar.value)
+			case 0x2C: return 0xBC // ,
+			case 0x2E: return 0xBE // .
+			case 0x2F: return 0xBF // /
+			case 0x3B: return 0xBA // ;
+			case 0x27: return 0xDE // '
+			case 0x5B: return 0xDB // [
+			case 0x5D: return 0xDD // ]
+			case 0x5C: return 0xDC // \
+			case 0x2D: return 0xBD // -
+			case 0x3D: return 0xBB // =
+			case 0x60: return 0xC0 // `
+			default:
+				break
+			}
+		}
+
+		// 3. Fallback to US ANSI hardware keyCode for shifted digits/punctuation (e.g.
+		// Shift+1 -> "!") and non-Latin keyboard layouts (Cyrillic, Greek, Arabic, etc.).
 		switch keyCode {
 		case 0: return 0x41 // A
 		case 11: return 0x42 // B
@@ -556,33 +616,6 @@ enum ExtensionKeyCodeMapper {
 		case 26: return 0x37 // 7
 		case 28: return 0x38 // 8
 		case 25: return 0x39 // 9
-		case 36, 76: return 0x0D // Return
-		case 48: return 0x09 // Tab
-		case 49: return 0x20 // Space
-		case 51: return 0x08 // Backspace
-		case 117: return 0x2E // Forward Delete
-		case 53: return 0x1B // Escape
-		case 123: return 0x25 // Left
-		case 126: return 0x26 // Up
-		case 124: return 0x27 // Right
-		case 125: return 0x28 // Down
-		case 115: return 0x24 // Home
-		case 119: return 0x23 // End
-		case 116: return 0x21 // PageUp
-		case 121: return 0x22 // PageDown
-		case 114: return 0x2D // Insert
-		case 122: return 0x70 // F1
-		case 120: return 0x71 // F2
-		case 99: return 0x72 // F3
-		case 118: return 0x73 // F4
-		case 96: return 0x74 // F5
-		case 97: return 0x75 // F6
-		case 98: return 0x76 // F7
-		case 100: return 0x77 // F8
-		case 101: return 0x78 // F9
-		case 109: return 0x79 // F10
-		case 103: return 0x7A // F11
-		case 111: return 0x7B // F12
 		case 43: return 0xBC // Comma
 		case 47: return 0xBE // Period
 		case 44: return 0xBF // Slash
@@ -595,14 +628,6 @@ enum ExtensionKeyCodeMapper {
 		case 24: return 0xBB // Equal
 		case 50: return 0xC0 // Backquote
 		default:
-			if let scalar = charactersIgnoringModifiers?.uppercased().unicodeScalars.first {
-				if scalar.value >= 0x41 && scalar.value <= 0x5A {
-					return Int32(scalar.value)
-				}
-				if scalar.value >= 0x30 && scalar.value <= 0x39 {
-					return Int32(scalar.value)
-				}
-			}
 			return nil
 		}
 	}
@@ -943,6 +968,7 @@ private let receiveSDKExtensionList: ri_extension_list_callback = { context, lis
 	guard let context, let listPtr else { return }
 	let list = listPtr.pointee
 	guard Int(list.struct_size) >= MemoryLayout<ri_extension_list>.size,
+	      Int(list.item_struct_size) >= MemoryLayout<ri_extension_info>.size,
 	      let rawItems = list.items,
 	      list.count > 0 else {
 		return
@@ -971,6 +997,7 @@ private let receiveSDKExtensionCommandList: ri_extension_command_list_callback =
 	guard let context, let listPtr else { return }
 	let list = listPtr.pointee
 	guard Int(list.struct_size) >= MemoryLayout<ri_extension_command_list>.size,
+	      Int(list.item_struct_size) >= MemoryLayout<ri_extension_command>.size,
 	      let rawItems = list.items,
 	      list.count > 0 else {
 		return

@@ -128,11 +128,16 @@ extension BrowserSessionCoordinator {
 	) -> Bool {
 		let previousSnapshot = state.snapshot
 		let previousSpaceID = state.activeSpace?.id
+		let previousProfileID = state.activeSpace?.profileID
 		let previousItemsByID = Dictionary(uniqueKeysWithValues: previousSnapshot.items.map { ($0.id, $0) })
 
 		let touchesArchives = !source.archives.isEmpty || !target.archives.isEmpty
 		do {
-			try store.applyWorkspacePatch(from: source, to: target)
+			try store.applyWorkspacePatch(
+				from: source,
+				to: target,
+				forceResetBrowsingItemIDs: isRedo ? unloadedItemIDs : []
+			)
 			try reloadSnapshot(refreshing: touchesArchives ? [.archives] : [])
 		} catch {
 			reportStoreError(error, operation: operation)
@@ -140,8 +145,11 @@ extension BrowserSessionCoordinator {
 		}
 
 		reconcileRuntimeAfterWorkspacePatch(
+			source: source,
+			target: target,
 			previousItemsByID: previousItemsByID,
 			previousSpaceID: previousSpaceID,
+			previousProfileID: previousProfileID,
 			isRedo: isRedo,
 			unloadedItemIDs: unloadedItemIDs
 		)
@@ -150,20 +158,29 @@ extension BrowserSessionCoordinator {
 
 	/// Unified post-patch runtime reconciler. Keeps same-profile live tabs
 	/// intact without reloading, closes removed / cross-profile / slept /
-	/// unloaded handles, navigates live tabs whose URL reset/changed, and runs
-	/// the single declarative `reconcileStage()`.
+	/// unloaded handles, navigates live tabs only when the patch mutated their
+	/// URL, and runs the single declarative `reconcileStage()`.
 	private func reconcileRuntimeAfterWorkspacePatch(
+		source: WorkspacePatchSlice,
+		target: WorkspacePatchSlice,
 		previousItemsByID: [UUID: SidebarItemRecord],
 		previousSpaceID: UUID?,
+		previousProfileID: UUID?,
 		isRedo: Bool,
 		unloadedItemIDs: Set<UUID>
 	) {
 		let currentItemsByID = Dictionary(uniqueKeysWithValues: state.snapshot.items.map { ($0.id, $0) })
 		let currentSpaceIDs = Set(state.snapshot.spaces.map(\.id))
+		let sourceItemsByID = Dictionary(uniqueKeysWithValues: source.items.map { ($0.id, $0) })
+		let targetItemsByID = Dictionary(uniqueKeysWithValues: target.items.map { ($0.id, $0) })
 
-		// Clean up tab switcher / overlays if active space changed.
-		if previousSpaceID != state.activeSpace?.id {
+		let activeContextChanged = (previousSpaceID != state.activeSpace?.id)
+			|| (previousProfileID != state.activeSpace?.profileID)
+
+		// Clean up tab switcher / overlays / extension popup if active space or profile changed.
+		if activeContextChanged {
 			cancelContextMenu()
+			dismissExtensionPopupIfPresented()
 			if isAnyOmnibarOpen {
 				commandBarDismiss()
 			}
@@ -216,9 +233,11 @@ extension BrowserSessionCoordinator {
 				continue
 			}
 
-			// If a live tab's currentURL changed (e.g., undo/redo of Reset to Anchor),
-			// navigate the existing live WebContents to the restored URL.
-			if let previous,
+			// Only navigate a surviving live tab when the undone/redone action
+			// actually mutated that tab's URL (e.g. Reset to Anchor).
+			let patchMutatedURL = sourceItemsByID[itemID]?.currentURL != targetItemsByID[itemID]?.currentURL
+			if patchMutatedURL,
+			   let previous,
 			   previous.currentURL != updated.currentURL,
 			   let targetURL = updated.effectiveURL,
 			   !targetURL.isEmpty {
@@ -247,6 +266,10 @@ extension BrowserSessionCoordinator {
 
 		syncWindowHostActiveState()
 		reconcileStage()
+		if activeContextChanged {
+			let isReady = state.activeSpace.map { state.isProfileReady($0.profileID) } ?? false
+			syncExtensionsForActiveContext(forceRefresh: isReady)
+		}
 		refresh()
 	}
 

@@ -108,8 +108,9 @@ struct ExtensionIconWithBadgeView: View {
 
 // MARK: - AppKit Left-Click / Right-Click / Anchor Host
 
-private final class ExtensionActionTriggerNSView: NSView {
+final class ExtensionActionTriggerNSView: NSView {
 	var extensionID: String = ""
+	var tabHandle: ri_handle? = nil
 	var onHoverChanged: ((Bool) -> Void)?
 	var onLeftClick: ((NSView) -> Void)?
 	var onRightClick: ((NSView, NSEvent) -> Void)?
@@ -117,6 +118,7 @@ private final class ExtensionActionTriggerNSView: NSView {
 
 	private var trackingArea: NSTrackingArea?
 	private var isPressed = false
+	private var suppressNextLeftClickOnMouseUp = false
 
 	override init(frame frameRect: NSRect) {
 		super.init(frame: frameRect)
@@ -125,6 +127,13 @@ private final class ExtensionActionTriggerNSView: NSView {
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	/// Suppresses the upcoming mouseUp action invocation when the mouseDown that started
+	/// this click already dismissed the active popup for this same extension button.
+	func suppressNextLeftClick() {
+		suppressNextLeftClickOnMouseUp = true
+		isPressed = false
+	}
 
 	override func updateTrackingAreas() {
 		super.updateTrackingAreas()
@@ -145,6 +154,8 @@ private final class ExtensionActionTriggerNSView: NSView {
 		if window != nil {
 			onAnchorChanged?(extensionID, self)
 		} else {
+			isPressed = false
+			suppressNextLeftClickOnMouseUp = false
 			onHoverChanged?(false)
 			onAnchorChanged?(extensionID, nil)
 		}
@@ -156,19 +167,30 @@ private final class ExtensionActionTriggerNSView: NSView {
 
 	override func mouseExited(with event: NSEvent) {
 		isPressed = false
+		suppressNextLeftClickOnMouseUp = false
 		onHoverChanged?(false)
 	}
 
 	override func mouseDown(with event: NSEvent) {
 		ArcTooltipController.shared.hideImmediately()
 		if event.modifierFlags.contains(.control) {
+			suppressNextLeftClickOnMouseUp = false
 			onRightClick?(self, event)
+			return
+		}
+		if suppressNextLeftClickOnMouseUp {
+			isPressed = false
 			return
 		}
 		isPressed = true
 	}
 
 	override func mouseUp(with event: NSEvent) {
+		if suppressNextLeftClickOnMouseUp {
+			suppressNextLeftClickOnMouseUp = false
+			isPressed = false
+			return
+		}
 		let wasPressed = isPressed
 		isPressed = false
 		guard wasPressed else { return }
@@ -191,6 +213,7 @@ private final class ExtensionActionTriggerNSView: NSView {
 
 private struct ExtensionActionTriggerBridge: NSViewRepresentable {
 	let extensionID: String
+	var tabHandle: ri_handle? = nil
 	let accessibilityLabel: String
 	let onHoverChanged: (Bool) -> Void
 	let onLeftClick: (NSView) -> Void
@@ -217,6 +240,7 @@ private struct ExtensionActionTriggerBridge: NSViewRepresentable {
 			view.onAnchorChanged?(view.extensionID, nil)
 		}
 		view.extensionID = extensionID
+		view.tabHandle = tabHandle
 		view.setAccessibilityLabel(accessibilityLabel)
 		view.onHoverChanged = onHoverChanged
 		view.onLeftClick = onLeftClick
@@ -276,8 +300,9 @@ struct URLBarPinnedExtensionsView: View {
 				ForEach(visibleExtensions) { ext in
 					URLBarPinnedExtensionButton(
 						extensionInfo: ext,
+						tabHandle: tabHandle,
 						iconImage: extensionsState.iconImage(for: ext),
-						isPopupActive: extensionsState.activePopupExtensionID == ext.id,
+						isPopupActive: extensionsState.isPopupActive(forExtensionID: ext.id, tabHandle: tabHandle),
 						buttonSize: buttonSize,
 						cornerRadius: cornerRadius,
 						hoverFill: hoverFill,
@@ -300,6 +325,7 @@ struct URLBarPinnedExtensionsView: View {
 
 private struct URLBarPinnedExtensionButton: View {
 	let extensionInfo: SDKExtensionInfo
+	let tabHandle: ri_handle?
 	let iconImage: NSImage?
 	let isPopupActive: Bool
 	let buttonSize: CGFloat
@@ -328,6 +354,7 @@ private struct URLBarPinnedExtensionButton: View {
 		.overlay(
 			ExtensionActionTriggerBridge(
 				extensionID: extensionInfo.id,
+				tabHandle: tabHandle,
 				accessibilityLabel: extensionInfo.displayTitle,
 				onHoverChanged: { hovered = $0 },
 				onLeftClick: onLeftClick,

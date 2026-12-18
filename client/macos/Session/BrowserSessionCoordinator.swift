@@ -15,6 +15,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var onBringMainWindowToFront: (() -> Void)?
 	private var preferencesObserver: NSObjectProtocol?
 	var appResignActiveObserver: NSObjectProtocol?
+	private var modalDismissObserver: NSObjectProtocol?
 	var tabSwitcherFlagsMonitor: Any?
 	var pendingThumbnailCaptureTimer: Timer?
 	var activeUserCaptureRequestIDs: Set<UInt64> = []
@@ -73,6 +74,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var standalonePopupWindows: [ri_handle: StandalonePopupWindowController] = [:]
 	var extensionAnchorViewsByID: [String: WeakNSViewBox] = [:]
 	var activeExtensionPromptDelayGuard: ExtensionPromptDelayGuard?
+	var activeExtensionUninstallPromptState: ExtensionUninstallPromptState?
 	var extensionPromptAntiClickjackingDelay: TimeInterval = ExtensionPromptDelayGuard.defaultDelay
 	let scriptTracker = JavaScriptRequestTracker()
 	let tabSleepManager: TabSleepManager
@@ -394,6 +396,14 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		) { [weak self] _ in
 			self?.cancelTabSwitcher()
 		}
+		modalDismissObserver = NotificationCenter.default.addObserver(
+			forName: ArcModalPresenter.didDismissNotification,
+			object: window,
+			queue: nil
+		) { [weak self] _ in
+			guard let self, !self.isStopped else { return }
+			self.extensionsController.presentNextQueuedPromptIfNeeded()
+		}
 		start()
 	}
 
@@ -520,6 +530,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			NotificationCenter.default.removeObserver(appResignActiveObserver)
 			self.appResignActiveObserver = nil
 		}
+		if let modalDismissObserver {
+			NotificationCenter.default.removeObserver(modalDismissObserver)
+			self.modalDismissObserver = nil
+		}
 		removeTabSwitcherFlagsMonitor()
 		pendingThumbnailCaptureTimer?.invalidate()
 		pendingThumbnailCaptureTimer = nil
@@ -584,8 +598,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		recoveryMonitor.delegate = nil
 		historyViewModel.onVisibilityChanged = nil
 		historyViewModel.dataSource = nil
-		ArcModalPresenter.dismiss(in: window)
+		ArcModalPresenter.dismiss(in: window, notify: false)
 		activeExtensionPromptDelayGuard = nil
+		activeExtensionUninstallPromptState = nil
 		dismissExtensionPopupIfPresented()
 		closeAllStandalonePopupWindows()
 		extensionsController.shutdown()

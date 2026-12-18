@@ -49,14 +49,16 @@ extension BrowserSessionCoordinator {
 		if state.activePeek?.profileID == profileID {
 			dismissPeek(restoreFocus: false)
 		}
-		if extensionPopupController.isPresented {
-			dismissExtensionPopupIfPresented()
-		}
-		closeStandalonePopupWindows(forProfile: profileID)
-		extensionsController.removeProfileCache(profileID)
 
 		// Validate engine profile_close BEFORE mutating persistence or deleting on-disk data.
 		if let profileHandle = state.profileRuntime.handle(forProfileID: profileID) {
+			if extensionPopupController.isPresented,
+			   extensionPopupController.activeProfileHandle == profileHandle || state.activeProfile?.id == profileID {
+				dismissExtensionPopupIfPresented()
+			}
+			extensionsController.cancelPrompts(forProfileHandle: profileHandle)
+			closeStandalonePopupWindows(forProfile: profileID)
+
 			let profileTabIDs = state.tabRuntime.allRuntimes
 				.filter { $0.profileID == profileID }
 				.map(\.itemID)
@@ -82,11 +84,24 @@ extension BrowserSessionCoordinator {
 			let closeStatus = api.pointee.profile_close?(profileHandle) ?? RI_OK
 			if closeStatus != RI_OK && closeStatus != RI_INVALID_HANDLE && closeStatus != RI_UNSUPPORTED {
 				report(closeStatus, operation: "close profile")
+				if state.isProfileReady(profileID) {
+					attachReadyProfileSubsystems(profileID: profileID, profileHandle: profileHandle)
+				}
+				reconcileStage()
+				syncExtensionsForActiveContext(forceRefresh: state.isProfileReady(profileID))
+				refresh()
 				throw WorkspaceStoreError.invalidInput(
 					"Failed to close profile runtime session (\(closeStatus.rawValue))."
 				)
 			}
+		} else {
+			if extensionPopupController.isPresented && state.activeProfile?.id == profileID {
+				dismissExtensionPopupIfPresented()
+			}
+			closeStandalonePopupWindows(forProfile: profileID)
 		}
+
+		extensionsController.removeProfileCache(profileID)
 
 		_ = state.profileRuntime.removeProfile(profileID)
 		for item in state.items(inProfile: profileID) {
@@ -298,18 +313,26 @@ extension BrowserSessionCoordinator {
 				dismissPeek(restoreFocus: false)
 			}
 			cancelContextMenu()
+			dismissExtensionPopupIfPresented()
 			if isAnyOmnibarOpen {
 				commandBarDismiss()
 			}
 		}
 		cancelTabSwitcher()
 
+		let preExistingSpaceArchives = try store.loadArchives(spaceID: spaceID)
 		_ = try performUndoableMutation(
 			actionName: "Delete Space",
-			touchesArchives: true
+			touchesArchives: true,
+			beforeArchives: preExistingSpaceArchives
 		) {
 			let archivedRecords = try store.deleteSpace(id: spaceID, archivedAt: now())
-			return (archivedRecords, archivedRecords)
+			let detachedPreExisting = preExistingSpaceArchives.map { record -> ArchiveRecord in
+				var copy = record
+				copy.spaceID = nil
+				return copy
+			}
+			return (archivedRecords, detachedPreExisting + archivedRecords)
 		}
 
 		for item in itemsBeforeDelete {
@@ -328,6 +351,7 @@ extension BrowserSessionCoordinator {
 			} else {
 				reconcileStage()
 			}
+			syncExtensionsForActiveContext(forceRefresh: true)
 		}
 		layout.showToast("Space deleted! Use \u{2318}Z to undo.")
 		refresh()
@@ -379,6 +403,7 @@ extension BrowserSessionCoordinator {
 			dismissPeek(restoreFocus: false)
 		}
 		cancelContextMenu()
+		dismissExtensionPopupIfPresented()
 		if isAnyOmnibarOpen {
 			commandBarDismiss()
 		}

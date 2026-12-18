@@ -10,8 +10,13 @@ extension WorkspaceStore {
 
 	/// Applies a symmetric workspace patch (`from` -> `to`) inside a single atomic
 	/// SQLite transaction. All foreign-key dependencies are respected during both
-	/// deletions and upserts.
-	func applyWorkspacePatch(from source: WorkspacePatchSlice, to target: WorkspacePatchSlice) throws {
+	/// deletions and upserts, surviving tab live browsing state is preserved when
+	/// unchanged by the patch, and parent-child folder swaps execute in two passes.
+	func applyWorkspacePatch(
+		from source: WorkspacePatchSlice,
+		to target: WorkspacePatchSlice,
+		forceResetBrowsingItemIDs: Set<UUID> = []
+	) throws {
 		try withTransaction {
 			let existingProfileIDs = Set(try loadProfiles().map(\.id))
 			let requiredProfileIDs = target.referencedProfileIDs
@@ -55,8 +60,19 @@ extension WorkspaceStore {
 				}
 			}
 
-			// 3. Delete removed sidebar items (children before parents so self-FK stays clean).
+			// 3. Detach children of removed items before deleting so ON DELETE CASCADE
+			//    never wipes surviving reparented items, then delete removed items
+			//    children-before-parents.
 			if !removedItemIDs.isEmpty {
+				let detachParentStmt = try prepare("UPDATE sidebar_items SET parent_folder_id = NULL WHERE parent_folder_id = ?;")
+				defer { sqlite3_finalize(detachParentStmt) }
+				for itemID in removedItemIDs {
+					sqlite3_reset(detachParentStmt)
+					sqlite3_clear_bindings(detachParentStmt)
+					bindUUID(detachParentStmt, index: 1, value: itemID)
+					try stepDone(detachParentStmt)
+				}
+
 				let removedItemsByID = Dictionary(uniqueKeysWithValues: source.items.map { ($0.id, $0) })
 				let orderedRemoved = Self.topologicallySortedItems(
 					removedItemIDs.compactMap { removedItemsByID[$0] }
@@ -101,12 +117,54 @@ extension WorkspaceStore {
 				try upsertSplitGroupRow(group)
 			}
 
-			// 7. Upsert target sidebar items in parent-before-child topological order.
-			//    Temporarily clear parent_folder_id if a parent-child swap occurred,
-			//    then apply final parent_folder_id in a second pass when needed.
+			// 7. Upsert target sidebar items in two passes:
+			//    Pass 1 writes every target row with parent_folder_id = NULL (preserving
+			//    subsequent live browsing state on surviving tabs whose browsing fields
+			//    were not mutated by the patch) so parent-child folder inversions never
+			//    hit foreign-key conflicts or temporary parent cycles.
+			//    Pass 2 applies every final non-nil parent_folder_id.
+			let sourceItemsByID = Dictionary(uniqueKeysWithValues: source.items.map { ($0.id, $0) })
 			let orderedTargetItems = Self.topologicallySortedItems(target.items)
+			var pendingParentUpdates: [(itemID: UUID, parentFolderID: UUID)] = []
 			for item in orderedTargetItems {
-				try upsertSidebarItemRow(item)
+				var resolvedItem = item
+				if item.kind == .tab,
+				   !forceResetBrowsingItemIDs.contains(item.id),
+				   let sourceItem = sourceItemsByID[item.id],
+				   let existing = try fetchItem(id: item.id) {
+					if sourceItem.currentURL == item.currentURL {
+						resolvedItem.currentURL = existing.currentURL
+					}
+					if sourceItem.title == item.title {
+						resolvedItem.title = existing.title
+					}
+					if sourceItem.lastActiveAt == item.lastActiveAt {
+						resolvedItem.lastActiveAt = existing.lastActiveAt
+					}
+					if sourceItem.isSleeping == item.isSleeping
+						&& sourceItem.savedScrollX == item.savedScrollX
+						&& sourceItem.savedScrollY == item.savedScrollY {
+						resolvedItem.isSleeping = existing.isSleeping
+						resolvedItem.savedScrollX = existing.savedScrollX
+						resolvedItem.savedScrollY = existing.savedScrollY
+					}
+				}
+				if let finalParentID = resolvedItem.parentFolderID {
+					pendingParentUpdates.append((itemID: resolvedItem.id, parentFolderID: finalParentID))
+					resolvedItem.parentFolderID = nil
+				}
+				try upsertSidebarItemRow(resolvedItem)
+			}
+			if !pendingParentUpdates.isEmpty {
+				let updateParentStmt = try prepare("UPDATE sidebar_items SET parent_folder_id = ? WHERE id = ?;")
+				defer { sqlite3_finalize(updateParentStmt) }
+				for entry in pendingParentUpdates {
+					sqlite3_reset(updateParentStmt)
+					sqlite3_clear_bindings(updateParentStmt)
+					bindUUID(updateParentStmt, index: 1, value: entry.parentFolderID)
+					bindUUID(updateParentStmt, index: 2, value: entry.itemID)
+					try stepDone(updateParentStmt)
+				}
 			}
 
 			// 8. Delete removed spaces after items have been moved/removed.

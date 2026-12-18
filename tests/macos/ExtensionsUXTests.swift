@@ -101,6 +101,13 @@ private enum Wave3MockSDK {
 	static var reloadedTabs: [(tab: ri_handle, ignoreCache: Bool)] = []
 	static var navigatedTabs: [(tab: ri_handle, url: String)] = []
 	static var closedTabs: [ri_handle] = []
+	static var detachedTabs: [ri_handle] = []
+	static var permissionRespondCalls: [(requestID: UInt64, decision: ri_permission_decision)] = []
+	static var profileCloseOrder: [String] = []
+	static var failNextProfileClose = false
+	static var listExtensionsItemStructSizeOverride: UInt32? = nil
+	static var listCommandsItemStructSizeOverride: UInt32? = nil
+	static var nextHistoryHandle: ri_handle = 8000
 	static var omnibarAcceptCalls: [(session: ri_handle, generation: UInt64, candidateID: UInt64, targetTab: ri_handle)] = []
 	static var nextActionMenuRequestID: UInt64 = 900
 	static var invokeActionStatus: ri_status = RI_OK
@@ -117,6 +124,7 @@ private enum Wave3MockSDK {
 			| UInt64(RI_CAP_WINDOW_HOST)
 			| UInt64(RI_CAP_DOWNLOADS)
 			| UInt64(RI_CAP_PERMISSIONS)
+			| UInt64(RI_CAP_PERMISSION_DISMISS)
 			| UInt64(RI_CAP_OMNIBAR_METADATA)
 			| SDKBridge.capabilityNavigationLifecycle
 			| SDKBridge.capabilityEditableState
@@ -158,6 +166,13 @@ private enum Wave3MockSDK {
 		reloadedTabs.removeAll()
 		navigatedTabs.removeAll()
 		closedTabs.removeAll()
+		detachedTabs.removeAll()
+		permissionRespondCalls.removeAll()
+		profileCloseOrder.removeAll()
+		failNextProfileClose = false
+		listExtensionsItemStructSizeOverride = nil
+		listCommandsItemStructSizeOverride = nil
+		nextHistoryHandle = 8000
 		omnibarAcceptCalls.removeAll()
 		nextActionMenuRequestID = 900
 		invokeActionStatus = RI_OK
@@ -206,7 +221,25 @@ private enum Wave3MockSDK {
 			outHandle?.pointee = Wave3MockSDK.nextProfileHandle
 			return RI_OK
 		}
-		api.profile_close = { _ in RI_OK }
+		api.profile_close = { profile in
+			Wave3MockSDK.profileCloseOrder.append("profile:\(profile)")
+			if Wave3MockSDK.failNextProfileClose {
+				Wave3MockSDK.failNextProfileClose = false
+				return RI_BUSY
+			}
+			return RI_OK
+		}
+		api.history_open = { _, _, _, outSession in
+			Wave3MockSDK.nextHistoryHandle += 1
+			outSession?.pointee = Wave3MockSDK.nextHistoryHandle
+			return RI_OK
+		}
+		api.history_query = { _, _, _, _, _ in RI_OK }
+		api.history_cancel = { _ in RI_OK }
+		api.history_close = { session in
+			Wave3MockSDK.profileCloseOrder.append("history:\(session)")
+			return RI_OK
+		}
 		api.window_register = { _, _, outWindow in
 			Wave3MockSDK.nextWindowHandle += 1
 			outWindow?.pointee = Wave3MockSDK.nextWindowHandle
@@ -226,10 +259,18 @@ private enum Wave3MockSDK {
 		}
 		api.tab_close = { tab in
 			Wave3MockSDK.closedTabs.append(tab)
+			Wave3MockSDK.profileCloseOrder.append("tab:\(tab)")
 			return RI_OK
 		}
 		api.tab_attach = { _, _ in RI_OK }
-		api.tab_detach = { _ in RI_OK }
+		api.tab_detach = { tab in
+			Wave3MockSDK.detachedTabs.append(tab)
+			return RI_OK
+		}
+		api.tab_respond_permission = { reqID, decision in
+			Wave3MockSDK.permissionRespondCalls.append((reqID, decision))
+			return RI_OK
+		}
 		api.tab_set_visible = { _, _ in RI_OK }
 		api.tab_focus = { _ in RI_OK }
 		api.tab_resign_focus = { _ in RI_OK }
@@ -453,7 +494,8 @@ private enum Wave3MockSDK {
 		items.withUnsafeBufferPointer { buf in
 			var list = ri_extension_list()
 			list.struct_size = UInt32(MemoryLayout<ri_extension_list>.size)
-			list.item_struct_size = UInt32(MemoryLayout<ri_extension_info>.size)
+			list.item_struct_size = Wave3MockSDK.listExtensionsItemStructSizeOverride
+				?? UInt32(MemoryLayout<ri_extension_info>.size)
 			list.items = buf.baseAddress
 			list.count = buf.count
 			withUnsafePointer(to: &list) { listPtr in
@@ -492,7 +534,8 @@ private enum Wave3MockSDK {
 		items.withUnsafeBufferPointer { buf in
 			var list = ri_extension_command_list()
 			list.struct_size = UInt32(MemoryLayout<ri_extension_command_list>.size)
-			list.item_struct_size = UInt32(MemoryLayout<ri_extension_command>.size)
+			list.item_struct_size = Wave3MockSDK.listCommandsItemStructSizeOverride
+				?? UInt32(MemoryLayout<ri_extension_command>.size)
 			list.items = buf.baseAddress
 			list.count = buf.count
 			withUnsafePointer(to: &list) { listPtr in
@@ -769,6 +812,46 @@ private enum Wave3MockSDK {
 		withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
 	}
 
+	static func emitRendererTerminated(profile: ri_handle, tab: ri_handle, code: Int32 = 1) {
+		var event = ri_event()
+		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+		event.type = RI_RENDERER_TERMINATED
+		event.profile = profile
+		event.tab = tab
+		event.code = code
+		withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
+	}
+
+	static func emitPermissionRequested(
+		profile: ri_handle,
+		tab: ri_handle,
+		requestID: UInt64,
+		permissionType: ri_permission_type,
+		origin: String
+	) {
+		origin.withCString { cOrigin in
+			var event = ri_event()
+			event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+			event.type = RI_PERMISSION_REQUESTED
+			event.profile = profile
+			event.tab = tab
+			event.request_id = requestID
+			event.code = Int32(permissionType.rawValue)
+			event.url = cOrigin
+			withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
+		}
+	}
+
+	static func emitPermissionCancelled(profile: ri_handle, tab: ri_handle, requestID: UInt64) {
+		var event = ri_event()
+		event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+		event.type = RI_PERMISSION_CANCELLED
+		event.profile = profile
+		event.tab = tab
+		event.request_id = requestID
+		withUnsafePointer(to: &event) { eventCallback?(eventContext, $0) }
+	}
+
 	static func emitOpenURLRequested(profile: ri_handle, url: String) {
 		url.withCString { cURL in
 			var event = ri_event()
@@ -836,7 +919,13 @@ enum ExtensionsUXTests {
 		testNativeArcExtensionModalsAntiClickjackingQueueAndReloadPrompt()
 		testAutoPinSettingAndCrxInstallation()
 		testChromeCommandsRoutingRespectingCustomShortcutsAndOmniboxKeywords()
-		print("ExtensionsUXTests: all 10 test groups passed")
+		testModalReplacementCancelsExtensionPromptAndResumesQueue()
+		testProfileRemovalPurgesPromptsAndPreservesStateOnCloseFailure()
+		testToolbarClickToToggleAndSplitViewPerTabScopingObservation()
+		testStandalonePopupRendererTerminationAndPermissionLifecycle()
+		testExtensionIsolationAcrossUndoEmptySpaceAndDeleteSpace()
+		testABIStructSizeBoundsNonQWERTYShortcutsAndUninstallReturnKey()
+		print("ExtensionsUXTests: all 16 test groups passed")
 	}
 
 	// MARK: - Helper Workspace Fixture
@@ -1679,7 +1768,8 @@ enum ExtensionsUXTests {
 			precondition(coordinator.extensionsController.presentedPrompt == nil)
 			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
 
-			// Reload-page modal when siteAccess changes on the active tab.
+			// Changing siteAccess across browsing / RI_EXTENSIONS_CHANGED must NOT trigger
+			// any heuristic reload modal now that the SDK delivers authoritative reload prompts.
 			Wave3MockSDK.extensionsByProfile[p1Handle] = [
 				MockExtensionRecord(
 					id: "ext_site_perm",
@@ -1690,16 +1780,30 @@ enum ExtensionsUXTests {
 			Wave3MockSDK.emitExtensionsChanged(profile: p1Handle, tab: activeTab)
 			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
 
-			// Change site access to ON_SITE and notify -> triggers native reload-page modal.
 			Wave3MockSDK.extensionsByProfile[p1Handle]![0].siteAccess = RI_EXTENSION_SITE_ACCESS_ON_SITE
 			Wave3MockSDK.emitExtensionsChanged(profile: p1Handle, tab: activeTab)
-			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .extensionReloadPage)
+			precondition(!ArcModalPresenter.isPresented(in: coordinator.window),
+			             "siteAccess changes alone must not trigger false-positive heuristic reload modals")
 
-			// Confirm reload modal -> reloads active tab.
+			// Authoritative SDK RI_EXTENSION_PROMPT_RELOAD_PAGE presents native reload-page modal
+			// and resolves through extension_respond_prompt.
+			Wave3MockSDK.emitPromptRequested(
+				profile: p1Handle,
+				tab: activeTab,
+				requestID: 504,
+				kind: RI_EXTENSION_PROMPT_RELOAD_PAGE,
+				extensionID: "ext_site_perm",
+				extensionName: "Dark Reader"
+			)
+			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .extensionPrompt(504))
+			precondition(coordinator.extensionsController.presentedPrompt?.kind == .reloadPage)
+
 			if let overlay = ArcModalPresenter.activeOverlay(in: coordinator.window) {
 				overlay.keyDown(with: returnEvent)
 			}
-			precondition(Wave3MockSDK.reloadedTabs.last?.tab == activeTab)
+			precondition(Wave3MockSDK.promptResolveCalls.last?.requestID == 504)
+			precondition(Wave3MockSDK.promptResolveCalls.last?.decision == RI_EXTENSION_PROMPT_ACCEPT)
+			precondition(!ArcModalPresenter.isPresented(in: coordinator.window))
 		}
 	}
 
@@ -1851,6 +1955,632 @@ enum ExtensionsUXTests {
 			precondition(Wave3MockSDK.omnibarAcceptCalls.count == 1)
 			precondition(Wave3MockSDK.omnibarAcceptCalls[0].candidateID == 42)
 			precondition(Wave3MockSDK.navigatedTabs.count == navCountBefore)
+		}
+	}
+
+	// MARK: - 11. Modal Replacement Cancels Active Extension Prompt & Resumes Queue
+
+	private static func testModalReplacementCancelsExtensionPromptAndResumesQueue() {
+		Wave3MockSDK.reset()
+		let fixture = makeTwoProfileStore()
+		var api = Wave3MockSDK.makeAPI()
+
+		withUnsafePointer(to: &api) { ptr in
+			let coordinator = BrowserSessionCoordinator(api: ptr, store: fixture.store, showWindow: false)
+			defer { coordinator.stop() }
+			let p1Handle = coordinator.profileHandle(for: fixture.p1.id)!
+			Wave3MockSDK.emitProfileReady(profile: p1Handle)
+
+			// Queue two extension prompts (#601 active, #602 queued).
+			Wave3MockSDK.emitPromptRequested(
+				profile: p1Handle,
+				requestID: 601,
+				kind: RI_EXTENSION_PROMPT_INSTALL,
+				extensionID: "ext_displaced_1",
+				extensionName: "Displaced One"
+			)
+			Wave3MockSDK.emitPromptRequested(
+				profile: p1Handle,
+				requestID: 602,
+				kind: RI_EXTENSION_PROMPT_INSTALL,
+				extensionID: "ext_queued_2",
+				extensionName: "Queued Two"
+			)
+			precondition(coordinator.extensionsController.presentedPrompt?.requestID == 601)
+			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .extensionPrompt(601))
+
+			// Replacing the active extension prompt with another modal (Quit Confirmation)
+			// must cleanly cancel #601 in the SDK, keep Quit Confirmation active, and hold #602 queued.
+			coordinator.presentQuitConfirmationModal()
+			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .quitConfirmation,
+			             "Replacing modal must remain active rather than being clobbered by queued prompts")
+			precondition(Wave3MockSDK.promptResolveCalls.count == 1)
+			precondition(Wave3MockSDK.promptResolveCalls[0].requestID == 601)
+			precondition(Wave3MockSDK.promptResolveCalls[0].decision == RI_EXTENSION_PROMPT_CANCEL)
+			precondition(coordinator.extensionsController.presentedPrompt == nil)
+
+			// A third prompt arriving while Quit Confirmation is open queues cleanly without stealing focus.
+			Wave3MockSDK.emitPromptRequested(
+				profile: p1Handle,
+				requestID: 603,
+				kind: RI_EXTENSION_PROMPT_BLOCKED,
+				extensionID: "ext_queued_3",
+				extensionName: "Queued Three"
+			)
+			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .quitConfirmation)
+
+			// Cancelling Quit Confirmation resumes the extension prompt queue cleanly with #602.
+			precondition(ArcModalPresenter.cancelActiveModal(in: coordinator.window))
+			precondition(coordinator.extensionsController.presentedPrompt?.requestID == 602)
+			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .extensionPrompt(602))
+
+			// Resolving #602 advances to #603.
+			coordinator.extensionsController.resolvePrompt(requestID: 602, decision: .cancel)
+			precondition(coordinator.extensionsController.presentedPrompt?.requestID == 603)
+			precondition(ArcModalPresenter.activeModalID(in: coordinator.window) == .extensionPrompt(603))
+		}
+	}
+
+	// MARK: - 12. Profile Removal Purges Prompts, Closes Standalone Popups & Recovers on profile_close Failure
+
+	private static func testProfileRemovalPurgesPromptsAndPreservesStateOnCloseFailure() {
+		Wave3MockSDK.reset()
+		let fixture = makeTwoProfileStore()
+		var api = Wave3MockSDK.makeAPI()
+
+		withUnsafePointer(to: &api) { ptr in
+			let coordinator = BrowserSessionCoordinator(api: ptr, store: fixture.store, showWindow: false)
+			defer { coordinator.stop() }
+			let p1Handle = coordinator.profileHandle(for: fixture.p1.id)!
+			Wave3MockSDK.emitProfileReady(profile: p1Handle)
+
+			coordinator.openProfileIfNeeded(fixture.p2.id)
+			let p2Handle = coordinator.profileHandle(for: fixture.p2.id)!
+			Wave3MockSDK.extensionsByProfile[p2Handle] = [
+				MockExtensionRecord(id: "ext_work_1", name: "Work Ext", pinnedIndex: 0)
+			]
+			Wave3MockSDK.emitProfileReady(profile: p2Handle)
+
+			// Open a standalone popup on p2 and queue prompts belonging to p2 (active + queued) and p1 (queued).
+			Wave3MockSDK.emitPopupCreated(
+				profile: p2Handle,
+				sourceTab: 0,
+				newTab: 9401,
+				url: "chrome-extension://extwork/auth.html",
+				dispositionCode: 2
+			)
+			precondition(coordinator.standalonePopupWindows[9401] != nil)
+
+			Wave3MockSDK.emitPromptRequested(
+				profile: p2Handle,
+				requestID: 701,
+				kind: RI_EXTENSION_PROMPT_INSTALL,
+				extensionID: "ext_p2_active",
+				extensionName: "P2 Active"
+			)
+			Wave3MockSDK.emitPromptRequested(
+				profile: p2Handle,
+				requestID: 702,
+				kind: RI_EXTENSION_PROMPT_PERMISSIONS,
+				extensionID: "ext_p2_queued",
+				extensionName: "P2 Queued"
+			)
+			Wave3MockSDK.emitPromptRequested(
+				profile: p1Handle,
+				requestID: 703,
+				kind: RI_EXTENSION_PROMPT_INSTALL,
+				extensionID: "ext_p1_surviving",
+				extensionName: "P1 Surviving"
+			)
+			precondition(coordinator.extensionsController.presentedPrompt?.requestID == 701)
+
+			// First, simulate profile_close returning RI_BUSY -> deleteProfile must throw,
+			// preserve SQLite profile, keep extension cache intact, and restore runtime subsystems.
+			Wave3MockSDK.failNextProfileClose = true
+			Wave3MockSDK.profileCloseOrder.removeAll()
+			var didThrow = false
+			do {
+				try coordinator.deleteProfile(fixture.p2.id)
+			} catch {
+				didThrow = true
+			}
+			precondition(didThrow, "deleteProfile must throw when profile_close returns RI_BUSY")
+			precondition(coordinator.snapshot.profiles.contains { $0.id == fixture.p2.id })
+			// Standalone popup was closed BEFORE profile_close attempt.
+			let tabCloseIdx = Wave3MockSDK.profileCloseOrder.firstIndex(of: "tab:9401")
+			let profileCloseIdx = Wave3MockSDK.profileCloseOrder.firstIndex(of: "profile:\(p2Handle)")
+			precondition(tabCloseIdx != nil && profileCloseIdx != nil && tabCloseIdx! < profileCloseIdx!,
+			             "Standalone popup must be closed before profile_close")
+			precondition(coordinator.standalonePopupWindows[9401] == nil)
+			// p2 prompts (#701 active and #702 queued) were purged/cancelled, and p1's #703 advanced cleanly.
+			precondition(Wave3MockSDK.promptResolveCalls.contains { $0.requestID == 701 && $0.decision == RI_EXTENSION_PROMPT_CANCEL })
+			precondition(Wave3MockSDK.promptResolveCalls.contains { $0.requestID == 702 && $0.decision == RI_EXTENSION_PROMPT_CANCEL })
+			precondition(coordinator.extensionsController.presentedPrompt?.requestID == 703,
+			             "Unrelated profile p1 prompt #703 must advance after p2 prompts are purged")
+			// Profile p2 runtime subsystems must NOT be left half-destroyed after failed profile_close.
+			precondition(coordinator.state.profileRuntime.windowHandle(forProfileID: fixture.p2.id) != nil,
+			             "windowHandle must be restored after failed profile_close")
+			precondition(coordinator.state.profileRuntime.omnibarHandle(forProfileID: fixture.p2.id) != nil,
+			             "omnibarHandle must be restored after failed profile_close")
+			precondition(coordinator.state.profileRuntime.historyHandle(forProfileID: fixture.p2.id) != nil,
+			             "historyHandle must be restored after failed profile_close")
+			precondition(coordinator.state.profileRuntime.faviconStore(forProfileID: fixture.p2.id) != nil,
+			             "faviconStore must be restored after failed profile_close")
+			precondition(coordinator.extensionsController.cachedExtensions(forProfileID: fixture.p2.id).map(\.id) == ["ext_work_1"],
+			             "extension cache must not be wiped when profile_close fails")
+
+			// Now succeed deleting p2 with another standalone popup open -> closes popup before profile_close and removes cache.
+			Wave3MockSDK.emitPopupCreated(
+				profile: p2Handle,
+				sourceTab: 0,
+				newTab: 9402,
+				url: "chrome-extension://extwork/auth2.html",
+				dispositionCode: 2
+			)
+			Wave3MockSDK.profileCloseOrder.removeAll()
+			try! coordinator.deleteProfile(fixture.p2.id)
+			let tab2Idx = Wave3MockSDK.profileCloseOrder.firstIndex(of: "tab:9402")
+			let prof2Idx = Wave3MockSDK.profileCloseOrder.firstIndex(of: "profile:\(p2Handle)")
+			precondition(tab2Idx != nil && prof2Idx != nil && tab2Idx! < prof2Idx!)
+			precondition(!coordinator.snapshot.profiles.contains { $0.id == fixture.p2.id })
+			precondition(coordinator.extensionsController.cachedExtensions(forProfileID: fixture.p2.id).isEmpty)
+		}
+	}
+
+	// MARK: - 13. Toolbar mouseDown+mouseUp Click-to-Toggle & Split View Per-Tab Popup Scoping/Observation
+
+	private static func testToolbarClickToToggleAndSplitViewPerTabScopingObservation() {
+		Wave3MockSDK.reset()
+		let fixture = makeTwoProfileStore()
+		var api = Wave3MockSDK.makeAPI()
+
+		withUnsafePointer(to: &api) { ptr in
+			let coordinator = BrowserSessionCoordinator(api: ptr, store: fixture.store, showWindow: false)
+			defer { coordinator.stop() }
+			let p1Handle = coordinator.profileHandle(for: fixture.p1.id)!
+			Wave3MockSDK.emitProfileReady(profile: p1Handle)
+			coordinator.activateItem(fixture.tab1.id)
+			let group = coordinator.splitItems([fixture.tab1.id, fixture.tab2.id])
+			precondition(group != nil)
+
+			let tab1Handle = coordinator.state.tabRuntime.handle(forItemID: fixture.tab1.id)!
+			let tab2Handle = coordinator.state.tabRuntime.handle(forItemID: fixture.tab2.id)!
+
+			// Build two ExtensionActionTriggerNSViews (for extA on pane1/tab1 and extA on pane2/tab2)
+			// hosted inside coordinator.window so hitTest works deterministically in headless mode.
+			let hostContainer = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 40))
+			let triggerPane1 = ExtensionActionTriggerNSView(frame: NSRect(x: 10, y: 8, width: 24, height: 24))
+			triggerPane1.extensionID = "ext_toggle"
+			triggerPane1.tabHandle = tab1Handle
+			triggerPane1.onLeftClick = { view in
+				coordinator.extensionsController.viewState.onInvokeAction?("ext_toggle", tab1Handle, view, nil)
+			}
+			let triggerPane2 = ExtensionActionTriggerNSView(frame: NSRect(x: 50, y: 8, width: 24, height: 24))
+			triggerPane2.extensionID = "ext_toggle"
+			triggerPane2.tabHandle = tab2Handle
+			triggerPane2.onLeftClick = { view in
+				coordinator.extensionsController.viewState.onInvokeAction?("ext_toggle", tab2Handle, view, nil)
+			}
+			hostContainer.addSubview(triggerPane1)
+			hostContainer.addSubview(triggerPane2)
+			coordinator.window.contentView?.addSubview(hostContainer)
+			defer { hostContainer.removeFromSuperview() }
+
+			// Open popup for (ext_toggle, tab1Handle).
+			Wave3MockSDK.emitPopupEvent(
+				type: RI_EXTENSION_POPUP_OPENED,
+				profile: p1Handle,
+				tab: tab1Handle,
+				popupHandle: 8901,
+				extensionID: "ext_toggle",
+				width: 320,
+				height: 240
+			)
+			precondition(coordinator.extensionPopupController.isPresented)
+
+			// Verify Split View active-popup highlight is strictly scoped by (extensionID, tabHandle).
+			let extState = coordinator.extensionsController.viewState
+			precondition(extState.isPopupActive(forExtensionID: "ext_toggle", tabHandle: tab1Handle))
+			precondition(!extState.isPopupActive(forExtensionID: "ext_toggle", tabHandle: tab2Handle),
+			             "Pane 2 must NOT highlight when popup is open for Pane 1")
+			precondition(!extState.isPopupActive(forExtensionID: "ext_other", tabHandle: tab1Handle))
+
+			// Verify Split View pane cluster visibility tracks popup state reactively after hover leaves.
+			let headerTheme = StagePaneHeaderTheme.defaultTheme(colors: BrowserColors(isDark: false), isFocused: true)
+			let clusterPane1Open = StagePaneExtensionsClusterView(
+				extensionsState: extState,
+				isHoverRevealActive: false,
+				tabHandle: tab1Handle,
+				availableWidth: 420,
+				headerTheme: headerTheme
+			)
+			let clusterPane2Open = StagePaneExtensionsClusterView(
+				extensionsState: extState,
+				isHoverRevealActive: false,
+				tabHandle: tab2Handle,
+				availableWidth: 420,
+				headerTheme: headerTheme
+			)
+			precondition(clusterPane1Open.isPopupActiveInPane && clusterPane1Open.showPaneExtensions)
+			precondition(!clusterPane2Open.isPopupActiveInPane && !clusterPane2Open.showPaneExtensions)
+
+			// Simulate exact real-world click sequence on triggerPane1:
+			// 1. Local monitor receives leftMouseDown -> dismisses popup AND suppresses re-open on mouseUp.
+			// 2. triggerPane1 receives mouseDown then mouseUp -> MUST NOT call tab_invoke_extension_action.
+			let pane1CenterInWindow = triggerPane1.convert(NSPoint(x: 12, y: 12), to: nil)
+			let mouseDownPane1 = NSEvent.mouseEvent(
+				with: .leftMouseDown,
+				location: pane1CenterInWindow,
+				modifierFlags: [],
+				timestamp: 1.0,
+				windowNumber: coordinator.window.windowNumber,
+				context: nil,
+				eventNumber: 1,
+				clickCount: 1,
+				pressure: 1.0
+			)!
+			let mouseUpPane1 = NSEvent.mouseEvent(
+				with: .leftMouseUp,
+				location: pane1CenterInWindow,
+				modifierFlags: [],
+				timestamp: 1.05,
+				windowNumber: coordinator.window.windowNumber,
+				context: nil,
+				eventNumber: 2,
+				clickCount: 1,
+				pressure: 0.0
+			)!
+			let invokeCountBeforeToggle = Wave3MockSDK.invokeActionCalls.count
+			_ = coordinator.extensionPopupController.handleLocalMouseEvent(mouseDownPane1)
+			triggerPane1.mouseDown(with: mouseDownPane1)
+			triggerPane1.mouseUp(with: mouseUpPane1)
+
+			precondition(!coordinator.extensionPopupController.isPresented,
+			             "Clicking open extension toolbar icon must toggle popup closed")
+			precondition(Wave3MockSDK.invokeActionCalls.count == invokeCountBeforeToggle,
+			             "mouseUp after outside-click mouseDown dismiss must NOT re-open the same popup")
+
+			// After popup closes with hover away, Pane 1's cluster immediately hides.
+			precondition(!clusterPane1Open.isPopupActiveInPane && !clusterPane1Open.showPaneExtensions,
+			             "Pane 1 extension cluster must update when popup closes after hover leaves")
+
+			// A subsequent click on triggerPane1 now invokes the action normally.
+			triggerPane1.mouseDown(with: mouseDownPane1)
+			triggerPane1.mouseUp(with: mouseUpPane1)
+			precondition(Wave3MockSDK.invokeActionCalls.count == invokeCountBeforeToggle + 1)
+			precondition(Wave3MockSDK.invokeActionCalls.last?.tab == tab1Handle)
+
+			// Re-open popup on Pane 1, then click the SAME extension on Pane 2 (different tabHandle):
+			// MUST dismiss Pane 1's popup AND invoke ext_toggle on Pane 2!
+			Wave3MockSDK.emitPopupEvent(
+				type: RI_EXTENSION_POPUP_OPENED,
+				profile: p1Handle,
+				tab: tab1Handle,
+				popupHandle: 8902,
+				extensionID: "ext_toggle",
+				width: 320,
+				height: 240
+			)
+			let pane2CenterInWindow = triggerPane2.convert(NSPoint(x: 12, y: 12), to: nil)
+			let mouseDownPane2 = NSEvent.mouseEvent(
+				with: .leftMouseDown,
+				location: pane2CenterInWindow,
+				modifierFlags: [],
+				timestamp: 2.0,
+				windowNumber: coordinator.window.windowNumber,
+				context: nil,
+				eventNumber: 3,
+				clickCount: 1,
+				pressure: 1.0
+			)!
+			let mouseUpPane2 = NSEvent.mouseEvent(
+				with: .leftMouseUp,
+				location: pane2CenterInWindow,
+				modifierFlags: [],
+				timestamp: 2.05,
+				windowNumber: coordinator.window.windowNumber,
+				context: nil,
+				eventNumber: 4,
+				clickCount: 1,
+				pressure: 0.0
+			)!
+			let invokeBeforePane2 = Wave3MockSDK.invokeActionCalls.count
+			_ = coordinator.extensionPopupController.handleLocalMouseEvent(mouseDownPane2)
+			triggerPane2.mouseDown(with: mouseDownPane2)
+			triggerPane2.mouseUp(with: mouseUpPane2)
+			precondition(Wave3MockSDK.invokeActionCalls.count == invokeBeforePane2 + 1,
+			             "Clicking same extension on a different Split View pane must invoke for that pane")
+			precondition(Wave3MockSDK.invokeActionCalls.last?.tab == tab2Handle)
+
+			// Direct invokeAction on Pane 2 while Pane 1's popup is still open (e.g. via DevTools inspect lock)
+			// must also invoke Pane 2 rather than toggling closed.
+			Wave3MockSDK.emitPopupEvent(
+				type: RI_EXTENSION_POPUP_OPENED,
+				profile: p1Handle,
+				tab: tab1Handle,
+				popupHandle: 8903,
+				extensionID: "ext_toggle",
+				width: 320,
+				height: 240
+			)
+			let invokeBeforeDirect = Wave3MockSDK.invokeActionCalls.count
+			_ = coordinator.extensionsController.invokeAction(extensionID: "ext_toggle", tabHandle: tab2Handle)
+			precondition(Wave3MockSDK.invokeActionCalls.count == invokeBeforeDirect + 1)
+			precondition(Wave3MockSDK.invokeActionCalls.last?.tab == tab2Handle)
+		}
+	}
+
+	// MARK: - 14. Standalone Popup Renderer Termination Cleanup & Permission Handling
+
+	private static func testStandalonePopupRendererTerminationAndPermissionLifecycle() {
+		Wave3MockSDK.reset()
+		let fixture = makeTwoProfileStore()
+		var api = Wave3MockSDK.makeAPI()
+
+		withUnsafePointer(to: &api) { ptr in
+			let coordinator = BrowserSessionCoordinator(api: ptr, store: fixture.store, showWindow: false)
+			defer { coordinator.stop() }
+			let p1Handle = coordinator.profileHandle(for: fixture.p1.id)!
+			Wave3MockSDK.emitProfileReady(profile: p1Handle)
+
+			// 1. Open standalone popup #9501 and test permission request, user Allow, permission cancel, and close-time dismiss.
+			Wave3MockSDK.emitPopupCreated(
+				profile: p1Handle,
+				sourceTab: 0,
+				newTab: 9501,
+				url: "https://oauth.example/login",
+				dispositionCode: 2
+			)
+			let popup1 = coordinator.standalonePopupWindows[9501]!
+
+			Wave3MockSDK.emitPermissionRequested(
+				profile: p1Handle,
+				tab: 9501,
+				requestID: 4001,
+				permissionType: RI_PERMISSION_NOTIFICATIONS,
+				origin: "https://oauth.example"
+			)
+			Wave3MockSDK.emitPermissionRequested(
+				profile: p1Handle,
+				tab: 9501,
+				requestID: 4002,
+				permissionType: RI_PERMISSION_GEOLOCATION,
+				origin: "https://oauth.example"
+			)
+			Wave3MockSDK.emitPermissionRequested(
+				profile: p1Handle,
+				tab: 9501,
+				requestID: 4003,
+				permissionType: RI_PERMISSION_AUDIO_CAPTURE,
+				origin: "https://oauth.example"
+			)
+			precondition(popup1.permissionModel.prompt?.requestID == 4001)
+			precondition(popup1.pendingPermissions.count == 3)
+
+			// User clicks Allow on #4001 -> forwards to SDK and advances popover to #4002.
+			popup1.permissionModel.respondAllow(for: 4001)
+			precondition(Wave3MockSDK.permissionRespondCalls.count == 1)
+			precondition(Wave3MockSDK.permissionRespondCalls[0].requestID == 4001)
+			precondition(Wave3MockSDK.permissionRespondCalls[0].decision == RI_PERMISSION_ALLOW_PERSISTENT)
+			precondition(popup1.permissionModel.prompt?.requestID == 4002)
+
+			// SDK cancels #4002 -> removes cleanly and advances to #4003.
+			Wave3MockSDK.emitPermissionCancelled(profile: p1Handle, tab: 9501, requestID: 4002)
+			precondition(popup1.permissionModel.prompt?.requestID == 4003)
+
+			// Renderer terminates while #4003 is still pending -> dismisses pending permission,
+			// detaches AND closes the SDK tab handle so it never leaks or wedges profile_close.
+			Wave3MockSDK.emitRendererTerminated(profile: p1Handle, tab: 9501, code: 1)
+			precondition(coordinator.standalonePopupWindows[9501] == nil)
+			precondition(Wave3MockSDK.permissionRespondCalls.contains {
+				$0.requestID == 4003 && $0.decision == RI_PERMISSION_DISMISS
+			}, "Closing standalone popup on renderer termination must resolve pending permissions")
+			precondition(Wave3MockSDK.detachedTabs.contains(9501),
+			             "Renderer termination on standalone popup must detach tab handle")
+			precondition(Wave3MockSDK.closedTabs.contains(9501),
+			             "Renderer termination on standalone popup must close SDK tab handle")
+		}
+	}
+
+	// MARK: - 15. Extension Popup & State Isolation Across Undo/Redo, Empty Space, and Space Deletion
+
+	private static func testExtensionIsolationAcrossUndoEmptySpaceAndDeleteSpace() {
+		Wave3MockSDK.reset()
+		let store = try! WorkspaceStore.inMemory()
+		let p1 = ProfileRecord(engineKey: "default", name: "Personal", sortOrder: 0)
+		let p2 = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 1)
+		let s1 = SpaceRecord(profileID: p1.id, name: "Home", sortOrder: 0)
+		let s2 = SpaceRecord(profileID: p2.id, name: "Office Empty", sortOrder: 1)
+		let tab1 = SidebarItemRecord(
+			profileID: p1.id,
+			spaceID: s1.id,
+			section: .today,
+			kind: .tab,
+			title: "Personal Tab",
+			currentURL: "https://personal.example/",
+			sortOrder: 0
+		)
+		try! store.applyImport(profiles: [p1, p2], spaces: [s1, s2], items: [tab1], setActiveSpaceID: s1.id)
+
+		var api = Wave3MockSDK.makeAPI()
+		withUnsafePointer(to: &api) { ptr in
+			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { coordinator.stop() }
+			let p1Handle = coordinator.profileHandle(for: p1.id)!
+			Wave3MockSDK.extensionsByProfile[p1Handle] = [
+				MockExtensionRecord(id: "ext_p1", name: "Personal Ext", pinnedIndex: 0)
+			]
+			Wave3MockSDK.emitProfileReady(profile: p1Handle)
+
+			coordinator.openProfileIfNeeded(p2.id)
+			let p2Handle = coordinator.profileHandle(for: p2.id)!
+			Wave3MockSDK.extensionsByProfile[p2Handle] = [
+				MockExtensionRecord(id: "ext_p2", name: "Work Ext", pinnedIndex: 0)
+			]
+			Wave3MockSDK.emitProfileReady(profile: p2Handle)
+
+			coordinator.activateItem(tab1.id)
+			let tab1Handle = coordinator.state.activeAttachedHandle!
+			precondition(coordinator.extensionsController.viewState.activeProfileID == p1.id)
+			precondition(coordinator.extensionsController.viewState.extensions.map(\.id) == ["ext_p1"])
+
+			// 1. Open extension popup in s1 (p1), then delete active space s1 -> switches to empty space s2 (p2):
+			//    MUST dismiss open popup AND resync extension state to p2 even though s2 is empty!
+			Wave3MockSDK.emitPopupEvent(
+				type: RI_EXTENSION_POPUP_OPENED,
+				profile: p1Handle,
+				tab: tab1Handle,
+				popupHandle: 8951,
+				extensionID: "ext_p1",
+				width: 300,
+				height: 240
+			)
+			precondition(coordinator.extensionPopupController.isPresented)
+
+			try! coordinator.deleteSpace(s1.id)
+			precondition(coordinator.activeSpace?.id == s2.id)
+			precondition(!coordinator.extensionPopupController.isPresented,
+			             "deleteSpace must dismiss open extension popup")
+			precondition(coordinator.extensionsController.viewState.activeProfileID == p2.id,
+			             "Switching to empty space s2 after deleteSpace must resync activeProfileID to p2")
+			precondition(coordinator.extensionsController.viewState.extensions.map(\.id) == ["ext_p2"],
+			             "Empty-space reconciliation must show p2 extensions instead of stale p1 extensions")
+
+			// 2. Open extension popup in s2 (p2), then Undo deleteSpace -> switches back to s1 (p1):
+			//    MUST dismiss p2 popup AND resync extension state back to p1!
+			Wave3MockSDK.emitPopupEvent(
+				type: RI_EXTENSION_POPUP_OPENED,
+				profile: p2Handle,
+				tab: 0,
+				popupHandle: 8952,
+				extensionID: "ext_p2",
+				width: 300,
+				height: 240
+			)
+			precondition(coordinator.extensionPopupController.isPresented)
+			precondition(coordinator.undoWorkspaceAction())
+			precondition(coordinator.activeSpace?.id == s1.id)
+			precondition(!coordinator.extensionPopupController.isPresented,
+			             "Undo changing active space/profile must dismiss open extension popup")
+			precondition(coordinator.extensionsController.viewState.activeProfileID == p1.id)
+			precondition(coordinator.extensionsController.viewState.extensions.map(\.id) == ["ext_p1"])
+
+			// 3. Redo deleteSpace -> switches back to empty s2 (p2) and resyncs extensions to p2.
+			Wave3MockSDK.emitPopupEvent(
+				type: RI_EXTENSION_POPUP_OPENED,
+				profile: p1Handle,
+				tab: coordinator.state.activeAttachedHandle ?? 0,
+				popupHandle: 8953,
+				extensionID: "ext_p1",
+				width: 300,
+				height: 240
+			)
+			precondition(coordinator.redoWorkspaceAction())
+			precondition(coordinator.activeSpace?.id == s2.id)
+			precondition(!coordinator.extensionPopupController.isPresented)
+			precondition(coordinator.extensionsController.viewState.activeProfileID == p2.id)
+			precondition(coordinator.extensionsController.viewState.extensions.map(\.id) == ["ext_p2"])
+		}
+	}
+
+	// MARK: - 16. ABI Struct-Size Bounds Guard, Non-QWERTY Shortcuts & Uninstall Return-Key Checkbox
+
+	private static func testABIStructSizeBoundsNonQWERTYShortcutsAndUninstallReturnKey() {
+		// 1. ABI minimum item_struct_size guard rejects undersized structs safely.
+		Wave3MockSDK.reset()
+		Wave3MockSDK.extensionsByProfile[101] = [
+			MockExtensionRecord(id: "ext_bounds", name: "Bounds Test")
+		]
+		Wave3MockSDK.commandsByProfile[101] = [
+			MockExtensionCommandRecord(
+				extensionID: "ext_bounds",
+				commandName: "_execute_action",
+				description: "Run",
+				shortcut: "Command+Shift+K",
+				isActive: true,
+				isGlobal: false,
+				isActionCommand: true,
+				keyCode: 0x4B,
+				modifiers: UInt32(RI_KEY_MOD_COMMAND | RI_KEY_MOD_SHIFT)
+			)
+		]
+		var api = Wave3MockSDK.makeAPI()
+		withUnsafePointer(to: &api) { ptr in
+			let bridge = SDKBridge(api: ptr)
+			Wave3MockSDK.listExtensionsItemStructSizeOverride = 16
+			Wave3MockSDK.listCommandsItemStructSizeOverride = 16
+			let extRes = bridge.listExtensions(profile: 101)
+			let cmdRes = bridge.listExtensionCommands(profile: 101)
+			precondition(extRes.status == RI_OK && extRes.extensions.isEmpty,
+			             "Undersized ri_extension_info item_struct_size must be ignored safely")
+			precondition(cmdRes.status == RI_OK && cmdRes.commands.isEmpty,
+			             "Undersized ri_extension_command item_struct_size must be ignored safely")
+
+			Wave3MockSDK.listExtensionsItemStructSizeOverride = nil
+			Wave3MockSDK.listCommandsItemStructSizeOverride = nil
+			precondition(bridge.listExtensions(profile: 101).extensions.count == 1)
+			precondition(bridge.listExtensionCommands(profile: 101).commands.count == 1)
+		}
+
+		// 2. Non-QWERTY keyboard layout shortcut mapping respects charactersIgnoringModifiers.
+		// AZERTY: physical keyCode 12 (US Q) -> 'a'; physical keyCode 0 (US A) -> 'q'; keyCode 13 (US W) -> 'z'
+		precondition(ExtensionKeyCodeMapper.chromiumVKey(forMacKeyCode: 12, charactersIgnoringModifiers: "a") == 0x41)
+		precondition(ExtensionKeyCodeMapper.chromiumVKey(forMacKeyCode: 0, charactersIgnoringModifiers: "q") == 0x51)
+		precondition(ExtensionKeyCodeMapper.chromiumVKey(forMacKeyCode: 13, charactersIgnoringModifiers: "Z") == 0x5A)
+		// QWERTZ: physical keyCode 16 (US Y) -> 'z'; physical keyCode 6 (US Z) -> 'y'
+		precondition(ExtensionKeyCodeMapper.chromiumVKey(forMacKeyCode: 16, charactersIgnoringModifiers: "z") == 0x5A)
+		precondition(ExtensionKeyCodeMapper.chromiumVKey(forMacKeyCode: 6, charactersIgnoringModifiers: "y") == 0x59)
+		// Dvorak: physical keyCode 8 (US C) -> 'j'; physical keyCode 38 (US J) -> 'h'
+		precondition(ExtensionKeyCodeMapper.chromiumVKey(forMacKeyCode: 8, charactersIgnoringModifiers: "j") == 0x4A)
+		precondition(ExtensionKeyCodeMapper.chromiumVKey(forMacKeyCode: 38, charactersIgnoringModifiers: "h") == 0x48)
+		// Colemak: physical keyCode 14 (US E) -> 'f'; physical keyCode 37 (US L) -> 'i'
+		precondition(ExtensionKeyCodeMapper.chromiumVKey(forMacKeyCode: 14, charactersIgnoringModifiers: "f") == 0x46)
+		precondition(ExtensionKeyCodeMapper.chromiumVKey(forMacKeyCode: 37, charactersIgnoringModifiers: "i") == 0x49)
+		// Fallback preserved for shifted US digits ("!" on keyCode 18 -> '1') and Cyrillic ("ф" on keyCode 0 -> 'A').
+		precondition(ExtensionKeyCodeMapper.chromiumVKey(forMacKeyCode: 18, charactersIgnoringModifiers: "!") == 0x31)
+		precondition(ExtensionKeyCodeMapper.chromiumVKey(forMacKeyCode: 0, charactersIgnoringModifiers: "ф") == 0x41)
+
+		// 3. Uninstall confirmation modal Return-key respects "Report abuse" checkbox state.
+		Wave3MockSDK.reset()
+		let fixture = makeTwoProfileStore()
+		var uninstallAPI = Wave3MockSDK.makeAPI()
+		withUnsafePointer(to: &uninstallAPI) { ptr in
+			let coordinator = BrowserSessionCoordinator(api: ptr, store: fixture.store, showWindow: false)
+			defer { coordinator.stop() }
+			let p1Handle = coordinator.profileHandle(for: fixture.p1.id)!
+			Wave3MockSDK.emitProfileReady(profile: p1Handle)
+
+			let returnEvent = makeKeyEvent(characters: "\r", modifiers: [], keyCode: 36)
+
+			// Case A: Checkbox checked + Return -> RI_EXTENSION_PROMPT_ACCEPT_WITH_OPTION
+			Wave3MockSDK.emitPromptRequested(
+				profile: p1Handle,
+				requestID: 801,
+				kind: RI_EXTENSION_PROMPT_UNINSTALL,
+				extensionID: "ext_abuse_1",
+				extensionName: "Abusive Ext",
+				checkboxLabel: "Report abuse"
+			)
+			precondition(coordinator.activeExtensionUninstallPromptState != nil)
+			coordinator.activeExtensionUninstallPromptState?.isCheckboxChecked = true
+			ArcModalPresenter.activeOverlay(in: coordinator.window)?.keyDown(with: returnEvent)
+			precondition(Wave3MockSDK.promptResolveCalls.last?.requestID == 801)
+			precondition(Wave3MockSDK.promptResolveCalls.last?.decision == RI_EXTENSION_PROMPT_ACCEPT_WITH_OPTION,
+			             "Return key on uninstall modal with checkbox checked must send ACCEPT_WITH_OPTION")
+
+			// Case B: Checkbox unchecked + Return -> RI_EXTENSION_PROMPT_ACCEPT
+			Wave3MockSDK.emitPromptRequested(
+				profile: p1Handle,
+				requestID: 802,
+				kind: RI_EXTENSION_PROMPT_UNINSTALL,
+				extensionID: "ext_abuse_2",
+				extensionName: "Normal Ext",
+				checkboxLabel: "Report abuse"
+			)
+			precondition(coordinator.activeExtensionUninstallPromptState?.isCheckboxChecked == false)
+			ArcModalPresenter.activeOverlay(in: coordinator.window)?.keyDown(with: returnEvent)
+			precondition(Wave3MockSDK.promptResolveCalls.last?.requestID == 802)
+			precondition(Wave3MockSDK.promptResolveCalls.last?.decision == RI_EXTENSION_PROMPT_ACCEPT)
 		}
 	}
 }

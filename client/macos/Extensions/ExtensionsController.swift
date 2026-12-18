@@ -110,6 +110,14 @@ final class ExtensionsViewState: ObservableObject {
 		}
 	}
 
+	func isPopupActive(forExtensionID extensionID: String, tabHandle: ri_handle?) -> Bool {
+		guard activePopupExtensionID == extensionID else { return false }
+		if let tabHandle, tabHandle != 0 {
+			return activePopupTabHandle == tabHandle
+		}
+		return true
+	}
+
 	func reset() {
 		activeProfileID = nil
 		extensions = []
@@ -149,10 +157,10 @@ protocol ExtensionsControllerDelegate: AnyObject {
 	func extensionsControllerPresentPopup(event: SDKExtensionPopupEvent, anchorScreenRect: NSRect?)
 	func extensionsControllerResizePopup(event: SDKExtensionPopupEvent)
 	func extensionsControllerClosePopup(popupHandle: ri_handle, initiatedBySDK: Bool)
-	func extensionsControllerActivePopupHandle() -> (handle: ri_handle, extensionID: String)?
+	func extensionsControllerActivePopupHandle() -> (handle: ri_handle, extensionID: String, tabHandle: ri_handle)?
+	func extensionsControllerCanPresentPrompt() -> Bool
 	func extensionsControllerPresentPrompt(_ request: SDKExtensionPromptRequest)
 	func extensionsControllerDismissPrompt(requestID: UInt64)
-	func extensionsControllerPresentReloadPagePrompt(_ info: ExtensionReloadPromptInfo)
 	func extensionsControllerDidCompleteInstall(extensionID: String, extensionName: String, profileID: UUID)
 	func extensionsControllerDidFailInstall(message: String, profileID: UUID)
 	func extensionsControllerDidUpdateActiveExtensions()
@@ -164,7 +172,6 @@ final class ExtensionsController {
 		var extensions: [SDKExtensionInfo] = []
 		var commands: [SDKExtensionCommand] = []
 		var lastTabHandle: ri_handle = 0
-		var siteAccessByTabAndExt: [ri_handle: [String: SDKExtensionSiteAccess]] = [:]
 	}
 
 	let sdkBridge: SDKBridge
@@ -244,8 +251,7 @@ final class ExtensionsController {
 			profileHandle: profileHandle,
 			tabHandle: ctx.tabHandle ?? 0,
 			tabURL: ctx.tabURL,
-			splitTabHandles: ctx.splitTabHandles,
-			checkReloadPrompt: false
+			splitTabHandles: ctx.splitTabHandles
 		)
 	}
 
@@ -254,8 +260,7 @@ final class ExtensionsController {
 		profileHandle: ri_handle,
 		tabHandle: ri_handle,
 		tabURL: String? = nil,
-		splitTabHandles: [ri_handle] = [],
-		checkReloadPrompt: Bool = false
+		splitTabHandles: [ri_handle] = []
 	) {
 		guard profileHandle != 0, sdkBridge.hasExtensionsAPI else { return }
 		let (listed, listStatus) = sdkBridge.listExtensions(profile: profileHandle, tab: tabHandle)
@@ -270,36 +275,9 @@ final class ExtensionsController {
 		}
 
 		var cache = cacheByProfileID[profileID] ?? ProfileCache()
-		let previousAccessForTab = (tabHandle != 0) ? cache.siteAccessByTabAndExt[tabHandle] : nil
-
-		var currentAccessForTab: [String: SDKExtensionSiteAccess] = [:]
-		for ext in listed where ext.isEnabled {
-			currentAccessForTab[ext.id] = ext.siteAccess
-		}
-
-		var reloadCandidate: SDKExtensionInfo?
-		if checkReloadPrompt,
-		   tabHandle != 0,
-		   let previousAccessForTab,
-		   let tabURL,
-		   !SidebarHeaderView.isBlankOrEmptyURL(tabURL),
-		   let scheme = URL(string: tabURL)?.scheme?.lowercased(),
-		   scheme == "http" || scheme == "https" {
-			for ext in listed where ext.isEnabled {
-				if let prevAccess = previousAccessForTab[ext.id],
-				   prevAccess != ext.siteAccess {
-					reloadCandidate = ext
-					break
-				}
-			}
-		}
-
 		cache.extensions = listed
 		cache.commands = commands
 		cache.lastTabHandle = tabHandle
-		if tabHandle != 0 {
-			cache.siteAccessByTabAndExt[tabHandle] = currentAccessForTab
-		}
 		cacheByProfileID[profileID] = cache
 
 		if delegate?.extensionsControllerActiveTabContext().profileID == profileID {
@@ -321,22 +299,6 @@ final class ExtensionsController {
 			)
 			delegate?.extensionsControllerDidUpdateActiveExtensions()
 		}
-
-		let hasPendingSDKReloadPromptForTab =
-			(presentedPrompt?.kind == .reloadPage && presentedPrompt?.tabHandle == tabHandle) ||
-			pendingPromptQueue.contains(where: { $0.kind == .reloadPage && $0.tabHandle == tabHandle })
-		if let reloadCandidate, let tabURL, !hasPendingSDKReloadPromptForTab {
-			let host = SidebarHeaderView.displayHost(for: tabURL)
-			delegate?.extensionsControllerPresentReloadPagePrompt(
-				ExtensionReloadPromptInfo(
-					extensionID: reloadCandidate.id,
-					extensionName: reloadCandidate.displayMenuName,
-					iconPNGData: reloadCandidate.iconPNGData,
-					tabHandle: tabHandle,
-					pageHost: host
-				)
-			)
-		}
 	}
 
 	func cachedExtensions(forProfileID profileID: UUID) -> [SDKExtensionInfo] {
@@ -354,10 +316,18 @@ final class ExtensionsController {
 		}
 	}
 
-	func clearTabSiteAccessHistory(forTabHandle tabHandle: ri_handle) {
-		guard tabHandle != 0 else { return }
-		for key in cacheByProfileID.keys {
-			cacheByProfileID[key]?.siteAccessByTabAndExt.removeValue(forKey: tabHandle)
+	func cancelPrompts(forProfileHandle profileHandle: ri_handle) {
+		guard profileHandle != 0 else { return }
+		let matchingQueued = pendingPromptQueue.filter { $0.profileHandle == profileHandle }
+		pendingPromptQueue.removeAll { $0.profileHandle == profileHandle }
+		for req in matchingQueued {
+			_ = sdkBridge.respondExtensionPrompt(requestID: req.requestID, decision: .cancel)
+		}
+		if let active = presentedPrompt, active.profileHandle == profileHandle {
+			presentedPrompt = nil
+			delegate?.extensionsControllerDismissPrompt(requestID: active.requestID)
+			_ = sdkBridge.respondExtensionPrompt(requestID: active.requestID, decision: .cancel)
+			presentNextQueuedPromptIfNeeded()
 		}
 	}
 
@@ -453,17 +423,19 @@ final class ExtensionsController {
 	) -> ri_status {
 		guard sdkBridge.hasExtensionsAPI else { return RI_UNSUPPORTED }
 
-		// Clicking the currently open popup's toolbar icon toggles it closed.
-		if let activePopup = delegate?.extensionsControllerActivePopupHandle(),
-		   activePopup.extensionID == extensionID {
-			delegate?.extensionsControllerClosePopup(popupHandle: activePopup.handle, initiatedBySDK: false)
-			return RI_OK
-		}
-
 		guard let ctx = delegate?.extensionsControllerActiveTabContext(),
 		      let targetTab = explicitTabHandle ?? ctx.tabHandle,
 		      targetTab != 0 else {
 			return RI_NOT_READY
+		}
+
+		// Clicking the currently open popup's toolbar icon for the same (extensionID, tabHandle)
+		// toggles it closed. Clicking the same extension on a different Split View pane switches to that pane.
+		if let activePopup = delegate?.extensionsControllerActivePopupHandle(),
+		   activePopup.extensionID == extensionID,
+		   activePopup.tabHandle == 0 || activePopup.tabHandle == targetTab {
+			delegate?.extensionsControllerClosePopup(popupHandle: activePopup.handle, initiatedBySDK: false)
+			return RI_OK
 		}
 
 		pendingPopupAnchorRect = anchorScreenRect
@@ -657,8 +629,7 @@ final class ExtensionsController {
 			profileHandle: event.profile,
 			tabHandle: tabHandle,
 			tabURL: tabURL,
-			splitTabHandles: splitTabs,
-			checkReloadPrompt: isActiveProfile
+			splitTabHandles: splitTabs
 		)
 	}
 
@@ -704,7 +675,7 @@ final class ExtensionsController {
 			_ = sdkBridge.respondExtensionPrompt(requestID: event.request_id, decision: .cancel)
 			return
 		}
-		if presentedPrompt == nil {
+		if presentedPrompt == nil && delegate?.extensionsControllerCanPresentPrompt() != false {
 			presentedPrompt = request
 			delegate?.extensionsControllerPresentPrompt(request)
 		} else {
@@ -732,12 +703,17 @@ final class ExtensionsController {
 			return
 		}
 		presentedPrompt = nil
+		delegate?.extensionsControllerDismissPrompt(requestID: requestID)
 		_ = sdkBridge.respondExtensionPrompt(requestID: requestID, decision: decision)
 		presentNextQueuedPromptIfNeeded()
 	}
 
-	private func presentNextQueuedPromptIfNeeded() {
-		guard presentedPrompt == nil, !pendingPromptQueue.isEmpty else { return }
+	func presentNextQueuedPromptIfNeeded() {
+		guard presentedPrompt == nil,
+		      !pendingPromptQueue.isEmpty,
+		      delegate?.extensionsControllerCanPresentPrompt() != false else {
+			return
+		}
 		let next = pendingPromptQueue.removeFirst()
 		presentedPrompt = next
 		delegate?.extensionsControllerPresentPrompt(next)
@@ -757,8 +733,7 @@ final class ExtensionsController {
 				profileHandle: event.profile,
 				tabHandle: isActiveProfile ? (ctx?.tabHandle ?? 0) : 0,
 				tabURL: isActiveProfile ? ctx?.tabURL : nil,
-				splitTabHandles: isActiveProfile ? (ctx?.splitTabHandles ?? []) : [],
-				checkReloadPrompt: false
+				splitTabHandles: isActiveProfile ? (ctx?.splitTabHandles ?? []) : []
 			)
 			delegate?.extensionsControllerDidCompleteInstall(
 				extensionID: extID,

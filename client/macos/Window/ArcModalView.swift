@@ -8,7 +8,6 @@ enum ArcModalID: Equatable {
 	case deleteFolder(UUID)
 	case quitConfirmation
 	case extensionPrompt(UInt64)
-	case extensionReloadPage
 }
 
 enum ArcModalKeycap: Equatable {
@@ -528,6 +527,7 @@ final class ArcModalOverlayHostView: NSView {
 	private var presentTimer: Timer?
 	private var dismissTimer: Timer?
 	var onEscape: (() -> Void)?
+	var onDisplacedCancel: (() -> Void)?
 	var onConfirm: (() -> Void)?
 	var canConfirm: (() -> Bool)?
 	var onSecondaryAction: (() -> Void)?
@@ -540,6 +540,7 @@ final class ArcModalOverlayHostView: NSView {
 		initiallyPresented: Bool = true,
 		theme: SpaceTheme = .default,
 		onEscape: @escaping () -> Void,
+		onDisplacedCancel: (() -> Void)? = nil,
 		onConfirm: (() -> Void)? = nil,
 		canConfirm: (() -> Bool)? = nil,
 		onSecondaryAction: (() -> Void)? = nil
@@ -548,6 +549,7 @@ final class ArcModalOverlayHostView: NSView {
 		self.activeTheme = theme
 		self.transitionState = ArcModalTransitionState(isPresented: initiallyPresented)
 		self.onEscape = onEscape
+		self.onDisplacedCancel = onDisplacedCancel
 		self.onConfirm = onConfirm
 		self.canConfirm = canConfirm
 		self.onSecondaryAction = onSecondaryAction
@@ -738,6 +740,7 @@ final class ArcModalOverlayHostView: NSView {
 
 	func detachHandlers() {
 		onEscape = nil
+		onDisplacedCancel = nil
 		onConfirm = nil
 		canConfirm = nil
 		onSecondaryAction = nil
@@ -745,6 +748,8 @@ final class ArcModalOverlayHostView: NSView {
 }
 
 enum ArcModalPresenter {
+	static let didDismissNotification = Notification.Name("ArcModalPresenterDidDismiss")
+
 	@discardableResult
 	static func present<Content: View>(
 		in window: NSWindow,
@@ -758,33 +763,56 @@ enum ArcModalPresenter {
 		content: (@escaping () -> Void) -> Content
 	) -> ArcModalOverlayHostView? {
 		guard let contentView = window.contentView else { return nil }
-		dismiss(in: window, animated: false)
+		let displacedCancels: [() -> Void] = contentView.subviews.compactMap { subview in
+			guard let existing = subview as? ArcModalOverlayHostView, !existing.isDismissing else {
+				return nil
+			}
+			return existing.onDisplacedCancel
+		}
+		dismiss(in: window, animated: false, notify: false)
 
 		weak var overlayRef: ArcModalOverlayHostView?
+		var suppressingDismissNotification = false
+		let notifyIfIdle: () -> Void = { [weak window] in
+			guard let window, !isPresented(in: window) else { return }
+			NotificationCenter.default.post(name: didDismissNotification, object: window)
+		}
 		let dismissOverlay: () -> Void = { [weak window] in
 			if let overlay = overlayRef {
 				overlay.dismiss(animated: true)
 			} else if let window {
-				dismiss(in: window, animated: true)
+				dismiss(in: window, animated: true, notify: false)
+			}
+			if !suppressingDismissNotification {
+				notifyIfIdle()
 			}
 		}
 
 		let handleCancel: () -> Void = {
+			suppressingDismissNotification = true
 			dismissOverlay()
+			suppressingDismissNotification = false
 			onCancel?()
+			notifyIfIdle()
 		}
 
 		let handleConfirm: (() -> Void)? = onConfirm.map { confirm in
 			{
+				suppressingDismissNotification = true
 				dismissOverlay()
+				suppressingDismissNotification = false
 				confirm()
+				notifyIfIdle()
 			}
 		}
 
 		let handleSecondary: (() -> Void)? = onSecondaryAction.map { secondary in
 			{
+				suppressingDismissNotification = true
 				dismissOverlay()
+				suppressingDismissNotification = false
 				secondary()
+				notifyIfIdle()
 			}
 		}
 
@@ -797,6 +825,7 @@ enum ArcModalPresenter {
 			initiallyPresented: !willAnimate,
 			theme: activeTheme,
 			onEscape: handleCancel,
+			onDisplacedCancel: onCancel,
 			onConfirm: handleConfirm,
 			canConfirm: canConfirm,
 			onSecondaryAction: handleSecondary
@@ -815,15 +844,25 @@ enum ArcModalPresenter {
 		if focusOverlayImmediately {
 			window.makeFirstResponder(overlay)
 		}
+		for cancel in displacedCancels {
+			cancel()
+		}
 		return overlay
 	}
 
-	static func dismiss(in window: NSWindow, animated: Bool = true) {
+	static func dismiss(in window: NSWindow, animated: Bool = true, notify: Bool = true) {
 		guard let contentView = window.contentView else { return }
+		var dismissedAnyActive = false
 		for subview in contentView.subviews {
 			if let overlay = subview as? ArcModalOverlayHostView {
+				if !overlay.isDismissing {
+					dismissedAnyActive = true
+				}
 				overlay.dismiss(animated: animated)
 			}
+		}
+		if notify && dismissedAnyActive && !isPresented(in: window) {
+			NotificationCenter.default.post(name: didDismissNotification, object: window)
 		}
 	}
 

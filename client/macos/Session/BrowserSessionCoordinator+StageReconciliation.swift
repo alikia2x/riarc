@@ -15,8 +15,11 @@ extension BrowserSessionCoordinator {
 		      active.kind == .tab,
 		      active.profileID == activeSpace.profileID,
 		      active.section == .favorite || active.spaceID == activeSpace.id else {
+			dismissExtensionPopupIfPresented()
 			detachAllStageHandles()
 			syncAllWindowHostTabs()
+			let isReady = activeSpace.map { state.isProfileReady($0.profileID) } ?? false
+			syncExtensionsForActiveContext(forceRefresh: isReady)
 			return
 		}
 
@@ -25,8 +28,10 @@ extension BrowserSessionCoordinator {
 			state.profileRuntime.mutateSession(active.profileID) {
 				$0.pendingActivationItemID = active.id
 			}
+			dismissExtensionPopupIfPresented()
 			detachAllStageHandles()
 			syncAllWindowHostTabs()
+			syncExtensionsForActiveContext(forceRefresh: false)
 			return
 		}
 
@@ -60,11 +65,15 @@ extension BrowserSessionCoordinator {
 				}
 				syncDevToolsHostingForStageIfNeeded()
 				syncWindowHostTabs(forProfile: active.profileID)
-				if extensionPopupController.isPresented,
-				   let focusedHandle = state.activeAttachedHandle,
-				   extensionPopupController.activeTabHandle != 0,
-				   extensionPopupController.activeTabHandle != focusedHandle {
-					dismissExtensionPopupIfPresented()
+				if extensionPopupController.isPresented {
+					if let focusedHandle = state.activeAttachedHandle {
+						if extensionPopupController.activeTabHandle != 0
+							&& extensionPopupController.activeTabHandle != focusedHandle {
+							dismissExtensionPopupIfPresented()
+						}
+					} else {
+						dismissExtensionPopupIfPresented()
+					}
 				}
 				syncExtensionsForActiveContext(forceRefresh: true)
 				return
@@ -349,7 +358,6 @@ extension BrowserSessionCoordinator {
 		if extensionPopupController.isPresented && extensionPopupController.activeTabHandle == handle {
 			dismissExtensionPopupIfPresented()
 		}
-		extensionsController.clearTabSiteAccessHistory(forTabHandle: handle)
 		state.tabRuntime.markIntentionalClose(handle)
 		let status = api.pointee.tab_close?(handle) ?? RI_FAILED
 		if abortOnCloseFailure {

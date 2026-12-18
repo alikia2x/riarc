@@ -282,6 +282,10 @@ extension BrowserSessionCoordinator {
 		   let index = peek.pendingPermissions.firstIndex(where: { $0.requestID == requestID }) {
 			peek.pendingPermissions.remove(at: index)
 			state.activePeek = peek
+		} else if let popupController = standalonePopupWindows.values.first(where: { controller in
+			controller.pendingPermissions.contains(where: { $0.requestID == requestID })
+		}) {
+			_ = popupController.removePermission(requestID: requestID)
 		} else {
 			for runtime in state.tabRuntime.allRuntimes {
 				if runtime.pendingPermissions.contains(where: { $0.requestID == requestID }) {
