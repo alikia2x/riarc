@@ -7,6 +7,8 @@ enum ArcModalID: Equatable {
 	case deleteSpace(UUID)
 	case deleteFolder(UUID)
 	case quitConfirmation
+	case extensionPrompt(UInt64)
+	case extensionReloadPage
 }
 
 enum ArcModalKeycap: Equatable {
@@ -527,6 +529,7 @@ final class ArcModalOverlayHostView: NSView {
 	private var dismissTimer: Timer?
 	var onEscape: (() -> Void)?
 	var onConfirm: (() -> Void)?
+	var canConfirm: (() -> Bool)?
 	var onSecondaryAction: (() -> Void)?
 	private(set) var hostingView: NSHostingView<AnyView>?
 
@@ -538,6 +541,7 @@ final class ArcModalOverlayHostView: NSView {
 		theme: SpaceTheme = .default,
 		onEscape: @escaping () -> Void,
 		onConfirm: (() -> Void)? = nil,
+		canConfirm: (() -> Bool)? = nil,
 		onSecondaryAction: (() -> Void)? = nil
 	) {
 		self.modalID = modalID
@@ -545,6 +549,7 @@ final class ArcModalOverlayHostView: NSView {
 		self.transitionState = ArcModalTransitionState(isPresented: initiallyPresented)
 		self.onEscape = onEscape
 		self.onConfirm = onConfirm
+		self.canConfirm = canConfirm
 		self.onSecondaryAction = onSecondaryAction
 		super.init(frame: .zero)
 		translatesAutoresizingMaskIntoConstraints = false
@@ -699,7 +704,9 @@ final class ArcModalOverlayHostView: NSView {
 			return
 		}
 		if isPlainReturn(event), !isEditableTextFirstResponder, let onConfirm {
-			onConfirm()
+			if canConfirm?() != false {
+				onConfirm()
+			}
 			return
 		}
 		super.keyDown(with: event)
@@ -711,7 +718,9 @@ final class ArcModalOverlayHostView: NSView {
 			return true
 		}
 		if isPlainReturn(event), !isEditableTextFirstResponder, let onConfirm {
-			onConfirm()
+			if canConfirm?() != false {
+				onConfirm()
+			}
 			return true
 		}
 		return super.performKeyEquivalent(with: event)
@@ -722,7 +731,7 @@ final class ArcModalOverlayHostView: NSView {
 	}
 
 	override func insertNewline(_ sender: Any?) {
-		if let onConfirm {
+		if let onConfirm, canConfirm?() != false {
 			onConfirm()
 		}
 	}
@@ -730,6 +739,7 @@ final class ArcModalOverlayHostView: NSView {
 	func detachHandlers() {
 		onEscape = nil
 		onConfirm = nil
+		canConfirm = nil
 		onSecondaryAction = nil
 	}
 }
@@ -742,6 +752,7 @@ enum ArcModalPresenter {
 		accessibilityIdentifier: String,
 		focusOverlayImmediately: Bool = false,
 		onConfirm: (() -> Void)? = nil,
+		canConfirm: (() -> Bool)? = nil,
 		onSecondaryAction: (() -> Void)? = nil,
 		onCancel: (() -> Void)? = nil,
 		content: (@escaping () -> Void) -> Content
@@ -787,6 +798,7 @@ enum ArcModalPresenter {
 			theme: activeTheme,
 			onEscape: handleCancel,
 			onConfirm: handleConfirm,
+			canConfirm: canConfirm,
 			onSecondaryAction: handleSecondary
 		)
 		overlayRef = overlay
@@ -848,6 +860,9 @@ enum ArcModalPresenter {
 	static func confirmActiveModal(in window: NSWindow) -> Bool {
 		guard let overlay = activeOverlay(in: window), let onConfirm = overlay.onConfirm else {
 			return false
+		}
+		if overlay.canConfirm?() == false {
+			return true
 		}
 		onConfirm()
 		return true
