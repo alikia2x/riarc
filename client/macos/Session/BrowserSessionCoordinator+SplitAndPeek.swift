@@ -78,9 +78,10 @@ extension BrowserSessionCoordinator {
 		sourceItem: SidebarItemRecord?,
 		sourceVisibleURL: String? = nil
 	) -> Bool {
-		// WindowOpenDisposition::NEW_WINDOW (code == 3, Shift-click) opens in Peek when enabled.
+		// WindowOpenDisposition::NEW_WINDOW (code == 3, Shift-click) opens in Peek when enabled
+		// and triggered from an existing tab (extension-initiated windows have sourceItem == nil).
 		if dispositionCode == 3 {
-			return preferences.peekOnShiftClick
+			return sourceItem != nil && preferences.peekOnShiftClick
 		}
 		// target="_blank" (NEW_FOREGROUND_TAB = 0, NEW_BACKGROUND_TAB = 1) on external links
 		// from Pinned or Favorite tabs opens in Peek when enabled.
@@ -1139,7 +1140,8 @@ extension BrowserSessionCoordinator {
 				canGoBack: runtime?.canGoBack ?? false,
 				canGoForward: runtime?.canGoForward ?? false,
 				isLoading: runtime?.isLoading ?? false,
-				pageThemeColor: runtime?.pageThemeColor
+				pageThemeColor: runtime?.pageThemeColor,
+				tabHandle: runtime?.handle ?? 0
 			)
 		}
 	}

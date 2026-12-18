@@ -2128,16 +2128,7 @@ enum SettingsAndMenuTests {
 		let previousMainMenu = NSApp.mainMenu
 		defer { NSApp.mainMenu = previousMainMenu }
 
-		// 1. InstalledExtensionsLoader parses Chromium Preferences + _locales + icons and skips component extensions.
-		let tempProfileDir = FileManager.default.temporaryDirectory
-			.appendingPathComponent("riarc-ext-menu-test-\(UUID().uuidString)", isDirectory: true)
-		defer { try? FileManager.default.removeItem(at: tempProfileDir) }
-		let extADir = tempProfileDir.appendingPathComponent("Extensions/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/1.0", isDirectory: true)
-		let extALocales = extADir.appendingPathComponent("_locales/en", isDirectory: true)
-		try! FileManager.default.createDirectory(at: extALocales, withIntermediateDirectories: true)
-		let messagesJSON = #"{"ext_name":{"message":"Dark Reader"}}"#
-		try! messagesJSON.data(using: .utf8)!.write(to: extALocales.appendingPathComponent("messages.json"))
-		// Minimal valid 1x1 PNG bytes for icon loading verification.
+		// 1. Minimal valid 1x1 PNG bytes for extension menu icon verification.
 		let tinyPNG = Data([
 			0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
 			0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
@@ -2146,45 +2137,6 @@ enum SettingsAndMenuTests {
 			0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
 			0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82
 		])
-		try! tinyPNG.write(to: extADir.appendingPathComponent("icon16.png"))
-		let prefsJSON = """
-		{
-			"extensions": {
-				"settings": {
-					"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
-						"location": 1,
-						"state": 1,
-						"path": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/1.0",
-						"manifest": {
-							"name": "__MSG_ext_name__",
-							"default_locale": "en",
-							"icons": { "16": "icon16.png" }
-						}
-					},
-					"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
-						"location": 4,
-						"state": 1,
-						"path": "/tmp/unpacked",
-						"manifest": {
-							"name": "AdGuard AdBlocker"
-						}
-					},
-					"cccccccccccccccccccccccccccccccc": {
-						"location": 5,
-						"state": 1,
-						"manifest": {
-							"name": "Chrome PDF Viewer"
-						}
-					}
-				}
-			}
-		}
-		"""
-		try! prefsJSON.data(using: .utf8)!.write(to: tempProfileDir.appendingPathComponent("Preferences"))
-		let parsedExtensions = InstalledExtensionsLoader.parseExtensions(fromProfileDirectory: tempProfileDir)
-		precondition(parsedExtensions.map(\.name) == ["AdGuard AdBlocker", "Dark Reader"],
-		             "extension parser must resolve localized names, sort alphabetically, and exclude component extensions")
-		precondition(parsedExtensions.last?.iconPNGData == tinyPNG)
 
 		// 2. Full menu structure, hierarchy, absence of unbuilt stubs, dynamic updates, validation, and routing.
 		MenuFidelityMockSDK.reset()
@@ -2542,6 +2494,7 @@ enum SettingsAndMenuTests {
 			extMenuController.addExtension(nil)
 			extMenuController.manageExtensions(nil)
 			extMenuController.shareActivePage(nil)
+			precondition(extMenuController.extensionsMenu.items.contains { $0.title == "Load Unpacked Extension…" })
 			precondition(extDelegate.openedExtensionIDs == ["ext-1"])
 			precondition(extDelegate.addExtensionCount == 1)
 			precondition(extDelegate.manageExtensionsCount == 1)

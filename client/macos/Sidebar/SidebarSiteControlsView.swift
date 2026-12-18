@@ -74,6 +74,8 @@ enum SiteControlsOverflowAction: Equatable, Hashable, CaseIterable, Identifiable
 	case clearCache
 	case clearCookies
 	case allSiteSettings
+	case manageExtensions
+	case addExtension
 
 	var id: Self { self }
 
@@ -82,6 +84,8 @@ enum SiteControlsOverflowAction: Equatable, Hashable, CaseIterable, Identifiable
 		case .clearCache: return "Clear Cache"
 		case .clearCookies: return "Clear Cookies"
 		case .allSiteSettings: return "All Site Settings…"
+		case .manageExtensions: return "Manage Extensions…"
+		case .addExtension: return "Add Extension…"
 		}
 	}
 }
@@ -327,6 +331,15 @@ struct SidebarSiteControlsView: View {
 					isPresented = false
 					model.capturePage(.fullPage)
 				}
+			}
+
+			if let extensionsState = model.extensionsState {
+				SiteControlsExtensionsSectionView(
+					extensionsState: extensionsState,
+					isDarkSurface: isDarkSurface,
+					onDismissPopover: { isPresented = false },
+					onAddExtension: { model.openAddExtensionPage() }
+				)
 			}
 
 			VStack(alignment: .leading, spacing: 8) {
@@ -809,6 +822,18 @@ private struct SiteControlsOverflowMenuButton: View {
 				} else {
 					model.openHistoryURL(SidebarSiteControlsView.allContentSettingsURL)
 				}
+				isPresented = false
+			}
+
+			Divider()
+
+			Button(SiteControlsOverflowAction.manageExtensions.title) {
+				model.openManageExtensionsPage()
+				isPresented = false
+			}
+
+			Button(SiteControlsOverflowAction.addExtension.title) {
+				model.openAddExtensionPage()
 				isPresented = false
 			}
 		} label: {

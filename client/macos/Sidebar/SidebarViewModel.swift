@@ -596,6 +596,8 @@ final class SidebarViewModel: ObservableObject {
 
 	weak var delegate: SidebarActionDelegate?
 	weak var siteControlsAnchorView: NSView?
+	weak var extensionsState: ExtensionsViewState?
+	var onRegisterExtensionAnchor: ((String, NSView?) -> Void)?
 	private(set) var snapshot = SidebarSnapshot()
 	private(set) var snapshotUpdateCount: Int = 0
 	private(set) var activeSelectionUpdateCount: Int = 0
@@ -2503,9 +2505,18 @@ final class SidebarViewModel: ObservableObject {
 		isEmptyLocation: Bool,
 		isSidebarHovered: Bool,
 		isSiteControlsPresented: Bool,
-		isInteractionActive: Bool = false
+		isInteractionActive: Bool = false,
+		isCommandBarOpen: Bool = false
 	) -> Bool {
-		!isEmptyLocation && (isSidebarHovered || isSiteControlsPresented || isInteractionActive)
+		!isEmptyLocation && !isCommandBarOpen && (isSidebarHovered || isSiteControlsPresented || isInteractionActive)
+	}
+
+	func openAddExtensionPage() {
+		extensionsState?.onOpenAddExtension?()
+	}
+
+	func openManageExtensionsPage() {
+		extensionsState?.onOpenManageExtensions?()
 	}
 
 	static func shouldShowDividerClearButton(

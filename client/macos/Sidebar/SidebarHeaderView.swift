@@ -32,12 +32,18 @@ struct SidebarHeaderView: View {
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var locationHovered = false
 	@State private var showingSiteControls = false
+	@State private var urlBarWidth: CGFloat = 240
+
+	private var isCommandBarOpen: Bool {
+		model.snapshot.commandBarFocusTarget != .none
+	}
 
 	private var showsURLBarTrailingButtons: Bool {
 		SidebarViewModel.shouldShowURLBarTrailingButtons(
 			isEmptyLocation: isEmptyLocation,
 			isSidebarHovered: model.isSidebarHovered,
-			isSiteControlsPresented: showingSiteControls || model.isSiteControlsPresented
+			isSiteControlsPresented: showingSiteControls || model.isSiteControlsPresented,
+			isCommandBarOpen: isCommandBarOpen
 		)
 	}
 
@@ -191,67 +197,98 @@ struct SidebarHeaderView: View {
 					.help(isEmptyLocation ? "Search or Enter URL" : model.snapshot.locationURL)
 
 					if !isEmptyLocation {
-						HStack(spacing: 0) {
-							URLBarTrailingIconButton(
-								arcTooltip: ArcTooltipContent.action(
-									"Copy URL",
-									commandID: "copyCleanURL",
-									fallbackCommand: .copyCleanURL
-								),
-								accessibilityLabel: "Copy Clean URL",
-								isActive: false,
-								isEnabled: showsURLBarTrailingButtons,
-								hoverFill: colors.hover,
-								activeFill: colors.selected,
-								action: { model.copyCleanURL() }
-							) {
-								Image(systemName: "link")
-									.font(.system(size: Self.urlBarLinkIconSize - 1.5, weight: .medium))
-									.foregroundColor(Color(nsColor: colors.urlBarText))
-									.frame(width: Self.urlBarLinkIconSize, height: Self.urlBarLinkIconSize)
-							}
-
-							URLBarTrailingIconButton(
-								arcTooltip: ArcTooltipContent(title: "Site Controls"),
-								accessibilityLabel: "Site Controls",
-								isActive: showingSiteControls,
-								isEnabled: showsURLBarTrailingButtons,
-								hoverFill: colors.hover,
-								activeFill: colors.selected,
-								action: {
-									model.prepareSiteControlsPresentation()
-									showingSiteControls = true
-								}
-							) {
-								ArcSiteControlsIconView(
-									foreground: Color(nsColor: showingSiteControls ? colors.text : colors.urlBarText)
+						HStack(spacing: 2) {
+							if let extensionsState = model.extensionsState {
+								URLBarPinnedExtensionsView(
+									extensionsState: extensionsState,
+									availableWidth: urlBarWidth,
+									trailingControlsWidth: Self.urlBarActionButtonSize * 2 + 4,
+									isHidden: isCommandBarOpen,
+									tabHandle: nil,
+									hoverFill: colors.hover,
+									activeFill: colors.selected,
+									fallbackIconColor: colors.urlBarText,
+									buttonSize: ExtensionURLBarLayout.sidebarButtonSize,
+									spacing: ExtensionURLBarLayout.sidebarButtonSpacing,
+									cornerRadius: Self.urlBarActionButtonCornerRadius,
+									onRegisterAnchor: model.onRegisterExtensionAnchor
 								)
 							}
-							.background(
-								SiteControlsAnchorBridge { anchor in
-									model.siteControlsAnchorView = anchor
+
+							HStack(spacing: 0) {
+								URLBarTrailingIconButton(
+									arcTooltip: ArcTooltipContent.action(
+										"Copy URL",
+										commandID: "copyCleanURL",
+										fallbackCommand: .copyCleanURL
+									),
+									accessibilityLabel: "Copy Clean URL",
+									isActive: false,
+									isEnabled: showsURLBarTrailingButtons,
+									hoverFill: colors.hover,
+									activeFill: colors.selected,
+									action: { model.copyCleanURL() }
+								) {
+									Image(systemName: "link")
+										.font(.system(size: Self.urlBarLinkIconSize - 1.5, weight: .medium))
+										.foregroundColor(Color(nsColor: colors.urlBarText))
+										.frame(width: Self.urlBarLinkIconSize, height: Self.urlBarLinkIconSize)
 								}
-							)
-							.popover(isPresented: $showingSiteControls, arrowEdge: .bottom) {
-								SidebarSiteControlsView(model: model, isPresented: $showingSiteControls)
-									.sidebarPopoverAppearance(for: activeTheme)
+
+								URLBarTrailingIconButton(
+									arcTooltip: ArcTooltipContent(title: "Site Controls"),
+									accessibilityLabel: "Site Controls",
+									isActive: showingSiteControls,
+									isEnabled: showsURLBarTrailingButtons,
+									hoverFill: colors.hover,
+									activeFill: colors.selected,
+									action: {
+										model.prepareSiteControlsPresentation()
+										showingSiteControls = true
+									}
+								) {
+									ArcSiteControlsIconView(
+										foreground: Color(nsColor: showingSiteControls ? colors.text : colors.urlBarText)
+									)
+								}
+								.background(
+									SiteControlsAnchorBridge { anchor in
+										model.siteControlsAnchorView = anchor
+									}
+								)
+								.popover(isPresented: $showingSiteControls, arrowEdge: .bottom) {
+									SidebarSiteControlsView(model: model, isPresented: $showingSiteControls)
+										.sidebarPopoverAppearance(for: activeTheme)
+								}
 							}
+							.fixedSize()
+							.opacity(SidebarAppearance.hoverRevealOpacity(isVisible: showsURLBarTrailingButtons))
+							.animation(
+								allowsHoverRevealAnimation ? SidebarAppearance.hoverRevealAnimation() : nil,
+								value: showsURLBarTrailingButtons
+							)
+							.allowsHitTesting(showsURLBarTrailingButtons)
+							.accessibilityHidden(!showsURLBarTrailingButtons)
 						}
 						.fixedSize()
 						.padding(.leading, 4)
-						.opacity(SidebarAppearance.hoverRevealOpacity(isVisible: showsURLBarTrailingButtons))
-						.animation(
-							allowsHoverRevealAnimation ? SidebarAppearance.hoverRevealAnimation() : nil,
-							value: showsURLBarTrailingButtons
-						)
-						.allowsHitTesting(showsURLBarTrailingButtons)
-						.accessibilityHidden(!showsURLBarTrailingButtons)
 					}
 				}
 				.padding(.leading, Self.urlBarLeadingPadding)
 				.padding(.trailing, isEmptyLocation ? Self.urlBarLeadingPadding : Self.urlBarTrailingPadding)
 				.frame(height: Self.urlBarHeight)
 				.frame(maxWidth: .infinity)
+				.background(
+					GeometryReader { geometry in
+						Color.clear
+							.preference(key: URLBarWidthPreferenceKey.self, value: geometry.size.width)
+					}
+				)
+				.onPreferenceChange(URLBarWidthPreferenceKey.self) { width in
+					if width > 0 && abs(urlBarWidth - width) > 0.5 {
+						urlBarWidth = width
+					}
+				}
 				.background(RoundedRectangle(cornerRadius: Self.urlBarCornerRadius, style: .continuous).fill(Color(nsColor: locationHovered ? colors.locationHover : colors.location)))
 				.clipShape(RoundedRectangle(cornerRadius: Self.urlBarCornerRadius, style: .continuous))
 				.onHover { locationHovered = $0 }
@@ -301,6 +338,16 @@ struct SidebarHeaderView: View {
 			enabled: enabled,
 			arcTooltip: arcTooltip
 		) { model.perform(command) }
+	}
+}
+
+private struct URLBarWidthPreferenceKey: PreferenceKey {
+	static var defaultValue: CGFloat = 240
+	static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+		let next = nextValue()
+		if next > 0 {
+			value = next
+		}
 	}
 }
 

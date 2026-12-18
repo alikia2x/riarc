@@ -14,6 +14,7 @@ enum CommandBarLeadingIcon: Equatable {
 enum CommandBarSuggestionKind: Equatable, Sendable {
 	case web
 	case search
+	case extensionOmnibox(extensionName: String)
 	case archive
 	case switchToTab(spaceName: String?)
 	case action(symbol: String)
@@ -256,6 +257,11 @@ final class CommandBarViewModel: ObservableObject {
 			switch selectedSuggestion.kind {
 			case .search:
 				return .symbol("magnifyingglass")
+			case .extensionOmnibox:
+				if let image = favicon(for: selectedSuggestion.faviconKey) {
+					return .favicon(image)
+				}
+				return .symbol("puzzlepiece.extension")
 			case .action(let symbol):
 				return .symbol(symbol)
 			case .archive:
@@ -499,7 +505,14 @@ final class CommandBarViewModel: ObservableObject {
 		   !text.isEmpty,
 		   next.suggestions.indices.contains(next.selected) {
 			let primary = next.suggestions[next.selected]
-			if primary.kind != .search,
+			let suppressesInline: Bool
+			switch primary.kind {
+			case .search, .extensionOmnibox:
+				suppressesInline = true
+			default:
+				suppressesInline = false
+			}
+			if !suppressesInline,
 			   let computed = CommandBarInlineAutocomplete.suffix(
 				for: text,
 				fillIntoEdit: primary.fillIntoEdit,

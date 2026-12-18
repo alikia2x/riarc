@@ -288,7 +288,7 @@ extension BrowserSessionCoordinator {
 		guard !trimmed.isEmpty else { return false }
 		if let components = URLComponents(string: trimmed),
 		   let scheme = components.scheme?.lowercased(),
-		   ["http", "https", "file", "about", "chrome", "data"].contains(scheme) {
+		   ["http", "https", "file", "about", "chrome", "chrome-extension", "data"].contains(scheme) {
 			return true
 		}
 		if !trimmed.contains(where: \.isWhitespace) {
@@ -314,7 +314,7 @@ extension BrowserSessionCoordinator {
 		guard !trimmed.isEmpty else { return nil }
 		if let components = URLComponents(string: trimmed),
 		   let scheme = components.scheme?.lowercased(),
-		   ["http", "https", "file", "about", "chrome", "data"].contains(scheme) {
+		   ["http", "https", "file", "about", "chrome", "chrome-extension", "data"].contains(scheme) {
 			return trimmed
 		}
 		if !trimmed.contains(where: \.isWhitespace) {
@@ -399,12 +399,12 @@ extension BrowserSessionCoordinator {
 				_ = restoreArchivedTab(archiveID)
 				commandBarDismiss()
 				return
-			case .omnibar(let candidate, let candidateURL, let candidateTitle, let entryIsSearch):
+			case .omnibar(let candidate, let candidateURL, let candidateTitle, let entryIsSearch, let isExtensionOmnibox):
 				let suggestions = activeOmnibarModel.snapshot.suggestions
 				let selectedSuggestion = suggestions.indices.contains(selected) ? suggestions[selected] : nil
-				let isSearchCandidate = entryIsSearch || selectedSuggestion?.kind == .search
+				let isSearchCandidate = !isExtensionOmnibox && (entryIsSearch || selectedSuggestion?.kind == .search)
 				let isRejectedURLCandidate: Bool = {
-					guard rejectedInlineCompletion, !trimmed.isEmpty else { return false }
+					guard !isExtensionOmnibox, rejectedInlineCompletion, !trimmed.isEmpty else { return false }
 					if isSearchCandidate { return false }
 					if Self.isDirectURLInput(trimmed),
 					   let directURL = Self.fallbackNavigationURL(for: trimmed, preferences: preferences),
@@ -434,7 +434,7 @@ extension BrowserSessionCoordinator {
 					   		&& s.title.trimmingCharacters(in: .whitespacesAndNewlines)
 					   			.caseInsensitiveCompare(trimmed) == .orderedSame
 					   }),
-					   case let .omnibar(searchCandidateID, searchURL, searchTitle, _) = commandBarEntries[searchIndex] {
+					   case let .omnibar(searchCandidateID, searchURL, searchTitle, _, _) = commandBarEntries[searchIndex] {
 						var handle: ri_handle = 0
 						let createNewTab = newTab || state.activeAttachedHandle == nil
 						let target: ri_handle = createNewTab ? 0 : (state.activeAttachedHandle ?? 0)
@@ -487,12 +487,12 @@ extension BrowserSessionCoordinator {
 						handle: resolvedHandle,
 						profileID: activeSpace.profileID,
 						sourceItem: nil,
-						url: candidateURL.isEmpty ? nil : candidateURL,
+						url: isExtensionOmnibox ? nil : (candidateURL.isEmpty ? nil : candidateURL),
 						title: candidateTitle.isEmpty ? text : candidateTitle,
 						insertAtTopByDefault: true,
 						inBackground: false
 					)
-				} else if !candidateURL.isEmpty {
+				} else if !isExtensionOmnibox && !candidateURL.isEmpty {
 					state.tabRuntime.setProvisionalURL(candidateURL, forHandle: resolvedHandle)
 				}
 				commandBarDismiss()
@@ -1031,13 +1031,53 @@ extension BrowserSessionCoordinator {
 		var seenTabURLs = Set<String>()
 		let normalizedActiveURL = state.activeItem?.effectiveURL.flatMap { FaviconStore.canonicalURL($0) }
 
+		func extensionOmniboxInfo(for candidate: ParsedOmnibarCandidate) -> (extensionID: String, extensionName: String)? {
+			guard candidate.isSearch,
+			      let components = URLComponents(string: candidate.url),
+			      components.scheme?.lowercased() == "chrome-extension",
+			      let extID = components.host,
+			      !extID.isEmpty else {
+				return nil
+			}
+			let matchedName = extensionsController.viewState.extensions
+				.first(where: { $0.id == extID })?
+				.displayMenuName
+			return (extID, matchedName ?? "Extension")
+		}
+
 		func appendOmnibarCandidate(_ candidate: ParsedOmnibarCandidate, allowDuplicateSearch: Bool) -> Bool {
 			let address = candidate.url
 			let contents = candidate.contents
 			let description = candidate.description
 			let isSearch = candidate.isSearch
-			let title = (isSearch || description.isEmpty) ? contents : description
 			let fillIntoEdit = candidate.fillIntoEdit
+
+			if let extOmnibox = extensionOmniboxInfo(for: candidate) {
+				let title = !contents.isEmpty ? contents : (!description.isEmpty ? description : extOmnibox.extensionName)
+				let detail = (!description.isEmpty && description != title) ? description : ""
+				entries.append(.omnibar(
+					candidateID: candidate.candidateID,
+					url: address,
+					title: title,
+					isSearch: false,
+					isExtensionOmnibox: true
+				))
+				keys.append("extomnibar\n" + address + "\n" + fillIntoEdit + "\n" + title)
+				suggestions.append(
+					CommandBarSuggestion(
+						title: title,
+						detail: detail,
+						kind: .extensionOmnibox(extensionName: extOmnibox.extensionName),
+						faviconKey: "ext:\(extOmnibox.extensionID)",
+						fillIntoEdit: fillIntoEdit.isEmpty ? nil : fillIntoEdit,
+						inlineAutocompletion: nil,
+						matchCategory: candidate.category
+					)
+				)
+				return true
+			}
+
+			let title = (isSearch || description.isEmpty) ? contents : description
 			if !isSearch, let normalized = FaviconStore.canonicalURL(address) {
 				if seenURLs.contains(normalized) {
 					return false
@@ -1245,6 +1285,13 @@ extension BrowserSessionCoordinator {
 		}
 
 		func resolveKey(_ key: String, lookupURL: String?, itemID: UUID?) {
+			if key.hasPrefix("ext:") {
+				let extID = String(key.dropFirst(4))
+				if let extImage = extensionsController.viewState.iconImage(forExtensionID: extID) {
+					deliverFavicon(extImage, for: key)
+				}
+				return
+			}
 			let preferredStore: FaviconStore?
 			if let itemID {
 				if let inMemory = state.tabRuntime.runtime(forItemID: itemID)?.liveFavicon {

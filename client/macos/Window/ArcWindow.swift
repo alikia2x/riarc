@@ -202,6 +202,9 @@ final class ArcWindow: NSWindow {
 			commandDelegate?.perform(command)
 			return true
 		}
+		if event.type == .keyDown, commandDelegate?.handleExtensionShortcutEvent(event) == true {
+			return true
+		}
 		return super.performKeyEquivalent(with: event)
 	}
 

@@ -46,6 +46,10 @@ extension BrowserSessionCoordinator {
 		}
 		var openedQueuedURL = false
 		for url in queuedURLs {
+			if let crxPath = Self.localCrxFilePath(from: url) {
+				_ = installCrxExtension(at: crxPath)
+				continue
+			}
 			var handle: ri_handle = 0
 			let status = url.withCString { api.pointee.tab_create?(event.profile, $0, &handle) ?? RI_FAILED }
 			report(status, operation: "open queued external URL")
@@ -82,11 +86,19 @@ extension BrowserSessionCoordinator {
 				   item.profileID == profileID,
 				   item.section == .favorite || item.spaceID == state.activeSpace?.id {
 					activateItem(targetItemID)
+					syncExtensionsForActiveContext(forceRefresh: true)
 					return
 				}
 				reconcileStage()
 			}
+			syncExtensionsForActiveContext(forceRefresh: true)
 			refresh()
+		} else {
+			extensionsController.refreshProfile(
+				profileID: profileID,
+				profileHandle: event.profile,
+				tabHandle: 0
+			)
 		}
 	}
 
@@ -99,6 +111,17 @@ extension BrowserSessionCoordinator {
 		let sourceItem = event.tab != 0 ? state.item(forHandle: event.tab) : nil
 		let rawURL = event.url.map { String(cString: $0) } ?? ""
 		let title = (rawURL.isEmpty || rawURL == "about:blank") ? "" : rawURL
+		// WindowOpenDisposition::NEW_POPUP (code == 2): standalone native floating popup window
+		// (e.g. chrome.windows.create({type: 'popup'}), window.open popup, or DevTools inspector).
+		if event.code == 2 {
+			_ = presentStandalonePopupWindow(
+				handle: event.related_tab,
+				profileID: profileID,
+				urlString: rawURL,
+				title: title
+			)
+			return
+		}
 		if shouldRoutePopupToPeek(
 			dispositionCode: event.code,
 			targetURL: rawURL,
@@ -114,7 +137,7 @@ extension BrowserSessionCoordinator {
 			)
 			return
 		}
-		let inBackground = event.boolean_flag != 0
+		let inBackground = event.boolean_flag != 0 || event.code == 1
 		_ = insertTodayTab(
 			handle: event.related_tab,
 			profileID: profileID,
@@ -222,6 +245,9 @@ extension BrowserSessionCoordinator {
 			handleProfileReady(event)
 			return
 		}
+		if extensionsController.handleEvent(event) {
+			return
+		}
 		if event.type == RI_SITE_DATA_CLEARED {
 			handleSiteDataCleared(event)
 			return
@@ -305,6 +331,9 @@ extension BrowserSessionCoordinator {
 
 		if event.tab != 0 && event.tab == state.activePeekTabHandle {
 			handlePeekEvent(event)
+			return
+		}
+		if handleStandalonePopupEvent(event) {
 			return
 		}
 
@@ -478,6 +507,9 @@ extension BrowserSessionCoordinator {
 			}
 			if let effective = refreshedItem.effectiveURL {
 				requestCachedFavicon(for: itemID, profileID: refreshedItem.profileID, url: effective)
+			}
+			if itemID == state.activeItem?.id && !isSameDocument {
+				syncExtensionsForActiveContext(forceRefresh: true)
 			}
 		}
 		if event.type == RI_NAVIGATION_ABORTED {
@@ -979,6 +1011,10 @@ extension BrowserSessionCoordinator {
 		      let profileHandle = state.profileRuntime.handle(forProfileID: profileID) else {
 			state.profileRuntime.mutateSession(profileID) { $0.pendingOpenURLs.append(trimmed) }
 			openProfileIfNeeded(profileID)
+			return
+		}
+		if let crxPath = Self.localCrxFilePath(from: trimmed) {
+			_ = installCrxExtension(at: crxPath)
 			return
 		}
 		var handle: ri_handle = 0

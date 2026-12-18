@@ -68,6 +68,12 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var lastSyncedHistoryLiveSupported: Bool?
 	private(set) var isStopped = false
 	let developerModeCaptureController = DeveloperModeAndCaptureController()
+	let extensionsController: ExtensionsController
+	let extensionPopupController: ExtensionPopupPanelController
+	var standalonePopupWindows: [ri_handle: StandalonePopupWindowController] = [:]
+	var extensionAnchorViewsByID: [String: WeakNSViewBox] = [:]
+	var activeExtensionPromptDelayGuard: ExtensionPromptDelayGuard?
+	var extensionPromptAntiClickjackingDelay: TimeInterval = ExtensionPromptDelayGuard.defaultDelay
 	let scriptTracker = JavaScriptRequestTracker()
 	let tabSleepManager: TabSleepManager
 	let recoveryMonitor: TabRecoveryMonitor
@@ -80,7 +86,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	}
 
 	enum CommandBarEntry {
-		case omnibar(candidateID: UInt64, url: String, title: String, isSearch: Bool = false)
+		case omnibar(candidateID: UInt64, url: String, title: String, isSearch: Bool = false, isExtensionOmnibox: Bool = false)
 		case archive(archiveID: UUID, url: String, title: String)
 		case switchToTab(itemID: UUID, title: String, url: String)
 		case action(command: BrowserCommand, title: String)
@@ -288,10 +294,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 	) {
 		self.api = api
-		self.sdkBridge = SDKBridge(api: api)
+		let bridge = SDKBridge(api: api)
+		self.sdkBridge = bridge
 		self.store = store
 		self.showWindow = showWindow
 		self.preferences = preferences
+		self.extensionsController = ExtensionsController(sdkBridge: bridge, preferences: preferences)
+		self.extensionPopupController = ExtensionPopupPanelController(sdkBridge: bridge, showWindow: showWindow)
 		self.faviconStoreFactory = faviconStoreFactory ?? { FaviconStore(api: $0, profile: $1) }
 		self.now = now
 		self.tabSwitcherController = TabSwitcherController(
@@ -316,6 +325,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			try self?.flushPendingActivationPersistenceThrowing()
 		}
 		layout.sidebar.model.configurePreferences(preferences)
+		wireExtensionsRuntime()
 
 		wireStageCallbacks()
 
@@ -575,6 +585,11 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		historyViewModel.onVisibilityChanged = nil
 		historyViewModel.dataSource = nil
 		ArcModalPresenter.dismiss(in: window)
+		activeExtensionPromptDelayGuard = nil
+		dismissExtensionPopupIfPresented()
+		closeAllStandalonePopupWindows()
+		extensionsController.shutdown()
+		extensionAnchorViewsByID.removeAll()
 		cancelContextMenu()
 		if !isDeinit && isAnyOmnibarOpen {
 			commandBarDismiss()

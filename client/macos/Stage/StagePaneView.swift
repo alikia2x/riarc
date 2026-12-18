@@ -149,6 +149,7 @@ struct StagePaneDescriptor: Equatable {
 	let canGoForward: Bool
 	let isLoading: Bool
 	let pageThemeColor: NSColor?
+	let tabHandle: ri_handle
 
 	init(
 		itemID: UUID,
@@ -159,7 +160,8 @@ struct StagePaneDescriptor: Equatable {
 		canGoBack: Bool = false,
 		canGoForward: Bool = false,
 		isLoading: Bool = false,
-		pageThemeColor: NSColor? = nil
+		pageThemeColor: NSColor? = nil,
+		tabHandle: ri_handle = 0
 	) {
 		self.itemID = itemID
 		self.title = title
@@ -170,6 +172,7 @@ struct StagePaneDescriptor: Equatable {
 		self.canGoForward = canGoForward
 		self.isLoading = isLoading
 		self.pageThemeColor = pageThemeColor
+		self.tabHandle = tabHandle
 	}
 
 	var isEmptyOrBlank: Bool {
@@ -339,6 +342,7 @@ final class StagePaneHeaderModel: ObservableObject {
 	@Published var isSplitOptionsMenuOpen: Bool = false
 	@Published var pageThemeColor: NSColor? = nil
 	@Published var headerThemeOverride: StagePaneHeaderTheme? = nil
+	@Published var tabHandle: ri_handle = 0
 
 	weak var sidebarModel: SidebarViewModel?
 	weak var siteControlsAnchorView: NSView?
@@ -696,6 +700,16 @@ private final class StagePaneSplitOptionsNSView: NSView {
 	}
 }
 
+private struct StagePaneHeaderWidthPreferenceKey: PreferenceKey {
+	static var defaultValue: CGFloat = 420
+	static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+		let next = nextValue()
+		if next > 0 {
+			value = next
+		}
+	}
+}
+
 struct StagePaneHeaderView: View {
 	@ObservedObject var model: StagePaneHeaderModel
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -703,6 +717,7 @@ struct StagePaneHeaderView: View {
 	@State private var copiedRecently = false
 	@State private var siteControlsHovered = false
 	@State private var showingSiteControls = false
+	@State private var paneHeaderWidth: CGFloat = 420
 
 	private var headerTheme: StagePaneHeaderTheme {
 		model.resolvedHeaderTheme
@@ -877,6 +892,34 @@ struct StagePaneHeaderView: View {
 				Spacer(minLength: 8)
 
 				HStack(spacing: StagePaneView.toolbarButtonSpacing) {
+					if let extensionsState = model.sidebarModel?.extensionsState,
+					   !model.isBlankURL,
+					   !model.isEditingURL {
+						let popupActiveInPane = (model.tabHandle != 0 && extensionsState.activePopupTabHandle == model.tabHandle)
+						let showPaneExtensions = model.isHoverRevealActive || popupActiveInPane
+						URLBarPinnedExtensionsView(
+							extensionsState: extensionsState,
+							availableWidth: paneHeaderWidth,
+							trailingControlsWidth: 230,
+							isHidden: !showPaneExtensions,
+							tabHandle: model.tabHandle != 0 ? model.tabHandle : nil,
+							hoverFill: headerTheme.hoverFill,
+							activeFill: headerTheme.activeFill,
+							fallbackIconColor: headerTheme.primaryInk,
+							buttonSize: ExtensionURLBarLayout.splitPaneButtonSize,
+							spacing: ExtensionURLBarLayout.splitPaneButtonSpacing,
+							cornerRadius: 6,
+							leadingPadding: StagePaneView.headerHorizontalPadding,
+							trailingPadding: StagePaneView.headerHorizontalPadding
+						)
+						.opacity(SidebarAppearance.hoverRevealOpacity(isVisible: showPaneExtensions))
+						.allowsHitTesting(showPaneExtensions)
+						.animation(
+							reduceMotion ? nil : SidebarAppearance.hoverRevealAnimation(),
+							value: showPaneExtensions
+						)
+					}
+
 					Button {
 						ArcTooltipController.shared.hideImmediately()
 						model.onOpenSiteControls?()
@@ -975,6 +1018,17 @@ struct StagePaneHeaderView: View {
 				.frame(height: 0.5)
 		}
 		.frame(height: StagePaneView.toolbarHeight)
+		.background(
+			GeometryReader { geometry in
+				Color.clear
+					.preference(key: StagePaneHeaderWidthPreferenceKey.self, value: geometry.size.width)
+			}
+		)
+		.onPreferenceChange(StagePaneHeaderWidthPreferenceKey.self) { width in
+			if width > 0 && abs(paneHeaderWidth - width) > 0.5 {
+				paneHeaderWidth = width
+			}
+		}
 		.background(Color(nsColor: headerTheme.backgroundColor))
 		.contentShape(Rectangle())
 		.onHover { hovering in
@@ -1026,6 +1080,7 @@ final class StagePaneView: NSView {
 			isLoading: descriptor.isLoading,
 			pageThemeColor: descriptor.pageThemeColor
 		)
+		self.headerModel.tabHandle = descriptor.tabHandle
 		self.headerHostingView = NSHostingView(rootView: StagePaneHeaderView(model: headerModel))
 		super.init(frame: .zero)
 		wantsLayer = true
@@ -1101,6 +1156,9 @@ final class StagePaneView: NSView {
 		}
 		if headerModel.pageThemeColor != descriptor.pageThemeColor {
 			headerModel.pageThemeColor = descriptor.pageThemeColor
+		}
+		if headerModel.tabHandle != descriptor.tabHandle {
+			headerModel.tabHandle = descriptor.tabHandle
 		}
 		if headerModel.theme != theme {
 			headerModel.theme = theme

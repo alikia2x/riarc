@@ -49,6 +49,11 @@ extension BrowserSessionCoordinator {
 		if state.activePeek?.profileID == profileID {
 			dismissPeek(restoreFocus: false)
 		}
+		if extensionPopupController.isPresented {
+			dismissExtensionPopupIfPresented()
+		}
+		closeStandalonePopupWindows(forProfile: profileID)
+		extensionsController.removeProfileCache(profileID)
 
 		// Validate engine profile_close BEFORE mutating persistence or deleting on-disk data.
 		if let profileHandle = state.profileRuntime.handle(forProfileID: profileID) {
@@ -165,6 +170,7 @@ extension BrowserSessionCoordinator {
 			cancelBackgroundThumbnailCapture(forTab: prevAttached)
 		}
 		cancelContextMenu()
+		dismissExtensionPopupIfPresented()
 		if isAnyOmnibarOpen {
 			commandBarDismiss()
 		}
@@ -183,6 +189,7 @@ extension BrowserSessionCoordinator {
 		}
 		syncWindowHostActiveState()
 		reconcileStage()
+		syncExtensionsForActiveContext(forceRefresh: true)
 		refresh()
 	}
 
@@ -248,6 +255,7 @@ extension BrowserSessionCoordinator {
 				dismissPeek(restoreFocus: false)
 			}
 			cancelContextMenu()
+			dismissExtensionPopupIfPresented()
 			if isAnyOmnibarOpen {
 				commandBarDismiss()
 			}
@@ -255,6 +263,7 @@ extension BrowserSessionCoordinator {
 			if let updated = state.space(for: spaceID) {
 				activateSpaceContext(updated)
 			}
+			syncExtensionsForActiveContext(forceRefresh: true)
 		}
 		refresh()
 	}

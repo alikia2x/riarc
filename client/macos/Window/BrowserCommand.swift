@@ -414,6 +414,7 @@ protocol WindowCommandDelegate: AnyObject {
     func handleEscapeKey() -> Bool
     func handleTabSwitcherEvent(_ event: NSEvent) -> Bool
     func shouldRouteKeyEquivalentToWebView(_ command: BrowserCommand) -> Bool
+    func handleExtensionShortcutEvent(_ event: NSEvent) -> Bool
 }
 
 extension WindowCommandDelegate {
@@ -421,4 +422,5 @@ extension WindowCommandDelegate {
     func handleEscapeKey() -> Bool { false }
     func handleTabSwitcherEvent(_ event: NSEvent) -> Bool { false }
     func shouldRouteKeyEquivalentToWebView(_ command: BrowserCommand) -> Bool { false }
+    func handleExtensionShortcutEvent(_ event: NSEvent) -> Bool { false }
 }

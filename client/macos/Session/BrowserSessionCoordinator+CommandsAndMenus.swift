@@ -261,6 +261,7 @@ extension BrowserSessionCoordinator {
 
 	func prepareForOverlayFocus() {
 		cancelContextMenu()
+		dismissExtensionPopupIfPresented()
 		layout.sidebar.model.dismissAllPopovers()
 		if showWindow {
 			if window.isMiniaturized {
@@ -545,6 +546,10 @@ extension BrowserSessionCoordinator {
 	func handleEscapeKey() -> Bool {
 		if tabSwitcherController.isActive {
 			cancelTabSwitcher()
+			return true
+		}
+		if extensionPopupController.isPresented {
+			dismissExtensionPopupIfPresented()
 			return true
 		}
 		if let onEscapeKey, onEscapeKey() {

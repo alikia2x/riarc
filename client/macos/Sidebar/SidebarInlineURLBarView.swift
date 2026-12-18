@@ -271,6 +271,11 @@ final class SidebarInlineURLBarView: NSView {
 		switch candidate.kind {
 		case .search:
 			return nil
+		case .extensionOmnibox(let extensionName):
+			if !candidate.detail.isEmpty {
+				return candidate.detail
+			}
+			return extensionName.isEmpty ? nil : extensionName
 		case .archive:
 			return candidate.detail.isEmpty ? nil : candidate.detail
 		case .web, .switchToTab:

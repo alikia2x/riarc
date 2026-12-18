@@ -141,6 +141,8 @@ struct CommandBarSuggestionRow: View {
 		switch suggestion.kind {
 		case .archive:
 			return "Archived"
+		case .extensionOmnibox(let extensionName):
+			return extensionName.isEmpty ? "Extension" : extensionName
 		case .switchToTab(let spaceName):
 			guard showsSwitchToTabBadge else { return nil }
 			return spaceName ?? "Switch to Tab"
@@ -153,7 +155,7 @@ struct CommandBarSuggestionRow: View {
 		switch suggestion.kind {
 		case .switchToTab:
 			return showsSwitchToTabBadge
-		case .action, .web, .search, .archive:
+		case .action, .web, .search, .extensionOmnibox, .archive:
 			return false
 		}
 	}
@@ -349,6 +351,8 @@ struct CommandBarSuggestionRow: View {
 			return suggestion.usesClockFallbackIcon ? "clock" : "globe"
 		case .search:
 			return "magnifyingglass"
+		case .extensionOmnibox:
+			return "puzzlepiece.extension"
 		case .archive:
 			return "archivebox"
 		case .switchToTab:

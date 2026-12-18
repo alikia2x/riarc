@@ -5,202 +5,27 @@ struct InstalledExtensionItem: Equatable, Sendable {
 	let name: String
 	let isEnabled: Bool
 	let iconPNGData: Data?
+	let keyEquivalent: String
+	let modifierMaskRawValue: UInt
 
-	init(id: String, name: String, isEnabled: Bool = true, iconPNGData: Data? = nil) {
+	var modifierMask: NSEvent.ModifierFlags {
+		NSEvent.ModifierFlags(rawValue: modifierMaskRawValue)
+	}
+
+	init(
+		id: String,
+		name: String,
+		isEnabled: Bool = true,
+		iconPNGData: Data? = nil,
+		keyEquivalent: String = "",
+		modifierMask: NSEvent.ModifierFlags = []
+	) {
 		self.id = id
 		self.name = name
 		self.isEnabled = isEnabled
 		self.iconPNGData = iconPNGData
-	}
-}
-
-final class InstalledExtensionsLoader {
-	static let shared = InstalledExtensionsLoader()
-
-	private let queue = DispatchQueue(label: "com.riarc.browser.extensions-menu", qos: .utility)
-	private let lock = NSLock()
-	private var cacheByProfileDir: [String: CacheEntry] = [:]
-	private var inFlightProfileDirs: Set<String> = []
-
-	private struct CacheEntry {
-		let modificationDate: Date?
-		let items: [InstalledExtensionItem]
-	}
-
-	func cachedItems(forProfileDirectory profileDirectory: URL) -> [InstalledExtensionItem]? {
-		let key = profileDirectory.standardizedFileURL.path
-		lock.lock()
-		defer { lock.unlock() }
-		return cacheByProfileDir[key]?.items
-	}
-
-	func refreshIfNeeded(
-		forProfileDirectory profileDirectory: URL,
-		onUpdated: @escaping ([InstalledExtensionItem]) -> Void
-	) {
-		let key = profileDirectory.standardizedFileURL.path
-		lock.lock()
-		if inFlightProfileDirs.contains(key) {
-			lock.unlock()
-			return
-		}
-		inFlightProfileDirs.insert(key)
-		let existing = cacheByProfileDir[key]
-		lock.unlock()
-
-		queue.async { [weak self] in
-			guard let self else { return }
-			let prefsURL = profileDirectory.appendingPathComponent("Preferences", isDirectory: false)
-			let currentModDate = (try? FileManager.default.attributesOfItem(atPath: prefsURL.path)[.modificationDate]) as? Date
-
-			if let existing, existing.modificationDate == currentModDate {
-				self.lock.lock()
-				self.inFlightProfileDirs.remove(key)
-				self.lock.unlock()
-				return
-			}
-
-			let parsed = Self.parseExtensions(fromProfileDirectory: profileDirectory)
-			self.lock.lock()
-			self.cacheByProfileDir[key] = CacheEntry(modificationDate: currentModDate, items: parsed)
-			self.inFlightProfileDirs.remove(key)
-			self.lock.unlock()
-
-			DispatchQueue.main.async {
-				onUpdated(parsed)
-			}
-		}
-	}
-
-	static func parseExtensions(fromProfileDirectory profileDirectory: URL) -> [InstalledExtensionItem] {
-		let prefsURL = profileDirectory.appendingPathComponent("Preferences", isDirectory: false)
-		guard let data = try? Data(contentsOf: prefsURL),
-		      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-		      let extensionsRoot = root["extensions"] as? [String: Any],
-		      let settings = extensionsRoot["settings"] as? [String: Any] else {
-			return []
-		}
-
-		let extensionsDir = profileDirectory.appendingPathComponent("Extensions", isDirectory: true)
-		var items: [InstalledExtensionItem] = []
-
-		for (extID, rawEntry) in settings {
-			guard let entry = rawEntry as? [String: Any] else { continue }
-			// Exclude Chromium component extensions (location 5 = component, 10 = external component).
-			if let location = entry["location"] as? Int, location == 5 || location == 10 {
-				continue
-			}
-			guard let manifest = entry["manifest"] as? [String: Any] else { continue }
-			guard let rawName = manifest["name"] as? String else { continue }
-			let trimmedRawName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-			guard !trimmedRawName.isEmpty else { continue }
-
-			let extRootURL = resolvedExtensionRoot(
-				pathValue: entry["path"] as? String,
-				extensionsDir: extensionsDir
-			)
-			let resolvedName = resolveLocalizedManifestName(
-				trimmedRawName,
-				defaultLocale: manifest["default_locale"] as? String,
-				extensionRoot: extRootURL
-			)
-			guard !resolvedName.isEmpty else { continue }
-
-			let state = (entry["state"] as? Int) ?? 1
-			let iconData = loadPreferredExtensionIconData(
-				from: manifest["icons"] as? [String: Any],
-				extensionRoot: extRootURL
-			)
-			items.append(
-				InstalledExtensionItem(
-					id: extID,
-					name: resolvedName,
-					isEnabled: state == 1,
-					iconPNGData: iconData
-				)
-			)
-		}
-
-		items.sort { lhs, rhs in
-			lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
-		}
-		return items
-	}
-
-	private static func resolvedExtensionRoot(pathValue: String?, extensionsDir: URL) -> URL? {
-		guard let pathValue, !pathValue.isEmpty else { return nil }
-		if pathValue.hasPrefix("/") {
-			return URL(fileURLWithPath: pathValue, isDirectory: true)
-		}
-		return extensionsDir.appendingPathComponent(pathValue, isDirectory: true)
-	}
-
-	private static func resolveLocalizedManifestName(
-		_ rawName: String,
-		defaultLocale: String?,
-		extensionRoot: URL?
-	) -> String {
-		guard rawName.hasPrefix("__MSG_"), rawName.hasSuffix("__"), rawName.count > 8 else {
-			return rawName
-		}
-		guard let extensionRoot else { return rawName }
-		let start = rawName.index(rawName.startIndex, offsetBy: 6)
-		let end = rawName.index(rawName.endIndex, offsetBy: -2)
-		let messageKey = String(rawName[start..<end])
-		let localesDir = extensionRoot.appendingPathComponent("_locales", isDirectory: true)
-
-		var candidates: [String] = []
-		if let defaultLocale, !defaultLocale.isEmpty {
-			candidates.append(defaultLocale)
-		}
-		candidates.append(contentsOf: ["en", "en_US", "en_GB"])
-
-		var seen: Set<String> = []
-		for locale in candidates where seen.insert(locale).inserted {
-			let messagesURL = localesDir
-				.appendingPathComponent(locale, isDirectory: true)
-				.appendingPathComponent("messages.json", isDirectory: false)
-			guard let data = try? Data(contentsOf: messagesURL),
-			      let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-				continue
-			}
-			if let matched = dict[messageKey] as? [String: Any],
-			   let msg = matched["message"] as? String,
-			   !msg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-				return msg.trimmingCharacters(in: .whitespacesAndNewlines)
-			}
-			let loweredKey = messageKey.lowercased()
-			for (key, value) in dict where key.lowercased() == loweredKey {
-				if let matched = value as? [String: Any],
-				   let msg = matched["message"] as? String,
-				   !msg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-					return msg.trimmingCharacters(in: .whitespacesAndNewlines)
-				}
-			}
-		}
-		return rawName
-	}
-
-	private static func loadPreferredExtensionIconData(
-		from iconsDict: [String: Any]?,
-		extensionRoot: URL?
-	) -> Data? {
-		guard let iconsDict, let extensionRoot else { return nil }
-		let candidates: [(Int, String)] = iconsDict.compactMap { key, value in
-			guard let size = Int(key), let relPath = value as? String, !relPath.isEmpty else {
-				return nil
-			}
-			return (size, relPath)
-		}
-		guard !candidates.isEmpty else { return nil }
-		let preferred = candidates
-			.filter { $0.0 >= 16 }
-			.min(by: { $0.0 < $1.0 })
-			?? candidates.max(by: { $0.0 < $1.0 })
-		guard let relPath = preferred?.1 else { return nil }
-		let trimmed = relPath.hasPrefix("/") ? String(relPath.dropFirst()) : relPath
-		let iconURL = extensionRoot.appendingPathComponent(trimmed, isDirectory: false)
-		return try? Data(contentsOf: iconURL)
+		self.keyEquivalent = keyEquivalent
+		self.modifierMaskRawValue = modifierMask.rawValue
 	}
 }
 
@@ -220,6 +45,7 @@ protocol MainMenuActionDelegate: AnyObject {
 	func menuOpenExtension(_ extensionID: String)
 	func menuOpenAddExtension()
 	func menuOpenManageExtensions()
+	func menuLoadUnpackedExtension()
 }
 
 extension MainMenuActionDelegate {
@@ -238,6 +64,7 @@ extension MainMenuActionDelegate {
 	func menuOpenExtension(_ extensionID: String) {}
 	func menuOpenAddExtension() {}
 	func menuOpenManageExtensions() {}
+	func menuLoadUnpackedExtension() {}
 }
 
 final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
@@ -247,7 +74,6 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 	private weak var coordinator: BrowserSessionCoordinator?
 	private weak var actionDelegate: MainMenuActionDelegate?
 	private let preferences: BrowserPreferences
-	private let extensionsLoader: InstalledExtensionsLoader
 	private var settingsAdapter: CoordinatorSettingsAdapter?
 	private var preferencesObserver: NSObjectProtocol?
 
@@ -375,13 +201,11 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 	init(
 		coordinator: BrowserSessionCoordinator,
 		actionDelegate: MainMenuActionDelegate? = nil,
-		preferences: BrowserPreferences = .shared,
-		extensionsLoader: InstalledExtensionsLoader = .shared
+		preferences: BrowserPreferences = .shared
 	) {
 		self.coordinator = coordinator
 		self.actionDelegate = actionDelegate
 		self.preferences = preferences
-		self.extensionsLoader = extensionsLoader
 		self.mainMenu = NSMenu(title: "MainMenu")
 		super.init()
 
@@ -895,6 +719,12 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			keyEquivalent: ""
 		)
 		manageExtensionsItem.target = self
+		let loadUnpackedItem = extensions.addItem(
+			withTitle: "Load Unpacked Extension…",
+			action: #selector(loadUnpackedExtension(_:)),
+			keyEquivalent: ""
+		)
+		loadUnpackedItem.target = self
 		self.extensionsMenu = extensions
 		extensionsMenuItem.submenu = extensions
 		mainMenu.addItem(extensionsMenuItem)
@@ -1186,10 +1016,13 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			let item = NSMenuItem(
 				title: ext.name,
 				action: #selector(openDynamicExtension(_:)),
-				keyEquivalent: ""
+				keyEquivalent: ext.keyEquivalent
 			)
 			item.target = self
 			item.representedObject = ext.id
+			if !ext.keyEquivalent.isEmpty {
+				item.keyEquivalentModifierMask = ext.modifierMask
+			}
 			item.image = Self.normalizedExtensionMenuIcon(from: ext.iconPNGData)
 				?? NSImage(systemSymbolName: "puzzlepiece.extension", accessibilityDescription: nil)
 			item.state = .off
@@ -1279,15 +1112,20 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		if let actionDelegate, let provided = actionDelegate.menuInstalledExtensions() {
 			return provided
 		}
-		guard let profile = coordinator?.activeProfile ?? coordinator?.snapshot.profiles.first else {
-			return []
+		guard let coordinator else { return [] }
+		let controller = coordinator.extensionsController
+		let liveExtensions = controller.viewState.enabledExtensions
+		return liveExtensions.map { ext in
+			let shortcut = controller.safeMenuKeyEquivalent(forExtensionID: ext.id)
+			return InstalledExtensionItem(
+				id: ext.id,
+				name: ext.displayMenuName,
+				isEnabled: ext.isEnabled,
+				iconPNGData: ext.iconPNGData.isEmpty ? nil : ext.iconPNGData,
+				keyEquivalent: shortcut?.key ?? "",
+				modifierMask: shortcut?.modifiers ?? []
+			)
 		}
-		let userDataDir = WorkspaceStoragePath.resolveUserDataDirectoryURL()
-		let profileDir = userDataDir.appendingPathComponent("Riarc-\(profile.engineKey)", isDirectory: true)
-		extensionsLoader.refreshIfNeeded(forProfileDirectory: profileDir) { [weak self] _ in
-			self?.rebuildDynamicExtensionsSection()
-		}
-		return extensionsLoader.cachedItems(forProfileDirectory: profileDir) ?? []
 	}
 
 	private func resolvedActiveURLInfo() -> (title: String, url: String)? {
@@ -1382,7 +1220,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			return coordinator?.state.isActiveProfileReady == true || coordinator?.activeSpace != nil
 		case #selector(openDynamicExtension(_:)):
 			return menuItem.representedObject is String
-		case #selector(addExtension(_:)), #selector(manageExtensions(_:)):
+		case #selector(addExtension(_:)), #selector(manageExtensions(_:)), #selector(loadUnpackedExtension(_:)):
 			return actionDelegate != nil || coordinator?.activeSpace != nil
 		case #selector(toggleStayOnTop(_:)):
 			guard let win = targetWindowForStayOnTop() else {
@@ -1530,7 +1368,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			actionDelegate.menuOpenExtension(extensionID)
 			return
 		}
-		coordinator?.openExtensionDetailsPage(extensionID: extensionID)
+		coordinator?.invokeExtensionActionFromMenu(extensionID: extensionID)
 	}
 
 	@objc func addExtension(_ sender: Any?) {
@@ -1547,6 +1385,14 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			return
 		}
 		coordinator?.openManageExtensionsPage()
+	}
+
+	@objc func loadUnpackedExtension(_ sender: Any?) {
+		if let actionDelegate {
+			actionDelegate.menuLoadUnpackedExtension()
+			return
+		}
+		coordinator?.presentLoadUnpackedExtensionPanel()
 	}
 
 	@objc func toggleStayOnTop(_ sender: Any?) {

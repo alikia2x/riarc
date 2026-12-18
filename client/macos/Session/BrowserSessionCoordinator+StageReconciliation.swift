@@ -60,6 +60,13 @@ extension BrowserSessionCoordinator {
 				}
 				syncDevToolsHostingForStageIfNeeded()
 				syncWindowHostTabs(forProfile: active.profileID)
+				if extensionPopupController.isPresented,
+				   let focusedHandle = state.activeAttachedHandle,
+				   extensionPopupController.activeTabHandle != 0,
+				   extensionPopupController.activeTabHandle != focusedHandle {
+					dismissExtensionPopupIfPresented()
+				}
+				syncExtensionsForActiveContext(forceRefresh: true)
 				return
 			}
 		}
@@ -68,7 +75,13 @@ extension BrowserSessionCoordinator {
 		guard let nextHandle = ensureLiveHandle(for: active) else {
 			detachAllStageHandles()
 			syncWindowHostTabs(forProfile: active.profileID)
+			syncExtensionsForActiveContext(forceRefresh: true)
 			return
+		}
+		if extensionPopupController.isPresented,
+		   extensionPopupController.activeTabHandle != 0,
+		   extensionPopupController.activeTabHandle != nextHandle {
+			dismissExtensionPopupIfPresented()
 		}
 		if switchEngineToLiveHandle(nextHandle, focusTab: focusActiveTab) {
 			syncPageThemeColorOnStage(forItemID: active.id, handle: nextHandle)
@@ -76,6 +89,7 @@ extension BrowserSessionCoordinator {
 			detachAllStageHandles()
 		}
 		syncWindowHostTabs(forProfile: active.profileID)
+		syncExtensionsForActiveContext(forceRefresh: true)
 	}
 
 	private func syncPageThemeColorOnStage(forItemID itemID: UUID, handle: ri_handle) {
@@ -332,6 +346,10 @@ extension BrowserSessionCoordinator {
 		if activeContextMenu?.tab == handle {
 			cancelContextMenu()
 		}
+		if extensionPopupController.isPresented && extensionPopupController.activeTabHandle == handle {
+			dismissExtensionPopupIfPresented()
+		}
+		extensionsController.clearTabSiteAccessHistory(forTabHandle: handle)
 		state.tabRuntime.markIntentionalClose(handle)
 		let status = api.pointee.tab_close?(handle) ?? RI_FAILED
 		if abortOnCloseFailure {

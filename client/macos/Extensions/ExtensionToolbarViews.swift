@@ -1,0 +1,516 @@
+import AppKit
+import SwiftUI
+
+// MARK: - Deterministic URL Bar Folding Layout
+
+enum ExtensionURLBarLayout {
+	static let minimumDomainWidth: CGFloat = 76
+	static let sidebarButtonSize: CGFloat = 24
+	static let sidebarButtonSpacing: CGFloat = 2
+	static let splitPaneButtonSize: CGFloat = 24
+	static let splitPaneButtonSpacing: CGFloat = 2
+
+	/// Computes how many pinned extension icons fit in the URL bar without
+	/// starving the domain label. Excess pinned extensions automatically fold
+	/// into Site Controls.
+	static func visiblePinnedCount(
+		availableURLBarWidth: CGFloat,
+		totalPinnedCount: Int,
+		trailingControlsWidth: CGFloat,
+		leadingPadding: CGFloat = SidebarHeaderView.urlBarLeadingPadding,
+		trailingPadding: CGFloat = SidebarHeaderView.urlBarTrailingPadding,
+		buttonSize: CGFloat = sidebarButtonSize,
+		spacing: CGFloat = sidebarButtonSpacing,
+		minimumDomainWidth: CGFloat = minimumDomainWidth
+	) -> Int {
+		guard totalPinnedCount > 0, availableURLBarWidth > 0, buttonSize > 0 else {
+			return 0
+		}
+		let fixedPadding = leadingPadding + trailingPadding + trailingControlsWidth + 4
+		let remainingForExtensions = availableURLBarWidth - fixedPadding - minimumDomainWidth
+		guard remainingForExtensions >= buttonSize else {
+			return 0
+		}
+		let slotWidth = buttonSize + spacing
+		let fitting = Int(floor((remainingForExtensions + spacing) / slotWidth))
+		return min(totalPinnedCount, max(0, fitting))
+	}
+
+	static func shouldShowPinnedExtensions(
+		isBlankURL: Bool,
+		isCommandBarOpen: Bool,
+		pinnedCount: Int
+	) -> Bool {
+		!isBlankURL && !isCommandBarOpen && pinnedCount > 0
+	}
+}
+
+// MARK: - Extension Icon + Badge View
+
+struct ExtensionIconWithBadgeView: View {
+	let extensionInfo: SDKExtensionInfo
+	let iconImage: NSImage?
+	var iconSize: CGFloat = 16
+	var fallbackColor: Color = .secondary
+
+	private var badgeText: String {
+		extensionInfo.badgeText.trimmingCharacters(in: .whitespacesAndNewlines)
+	}
+
+	private var badgeBackground: Color {
+		if let custom = extensionInfo.badgeBackgroundColor {
+			return Color(nsColor: custom)
+		}
+		return Color(red: 0.25, green: 0.36, blue: 0.88)
+	}
+
+	private var badgeForeground: Color {
+		if let custom = extensionInfo.badgeTextColor {
+			return Color(nsColor: custom)
+		}
+		return Color.white
+	}
+
+	var body: some View {
+		ZStack(alignment: .bottomTrailing) {
+			Group {
+				if let iconImage {
+					Image(nsImage: iconImage)
+						.renderingMode(.original)
+						.resizable()
+						.interpolation(.high)
+						.scaledToFit()
+				} else {
+					Image(systemName: "puzzlepiece.extension.fill")
+						.font(.system(size: iconSize * 0.78, weight: .medium))
+						.foregroundColor(fallbackColor)
+				}
+			}
+			.frame(width: iconSize, height: iconSize)
+			.opacity(extensionInfo.isActionEnabled ? 1.0 : 0.45)
+
+			if !badgeText.isEmpty {
+				Text(String(badgeText.prefix(4)))
+					.font(.system(size: 7.5, weight: .bold))
+					.foregroundColor(badgeForeground)
+					.lineLimit(1)
+					.padding(.horizontal, 2.5)
+					.frame(minWidth: 11, minHeight: 10)
+					.background(
+						RoundedRectangle(cornerRadius: 3, style: .continuous)
+							.fill(badgeBackground)
+					)
+					.offset(x: 3, y: 2.5)
+			}
+		}
+	}
+}
+
+// MARK: - AppKit Left-Click / Right-Click / Anchor Host
+
+private final class ExtensionActionTriggerNSView: NSView {
+	var extensionID: String = ""
+	var onHoverChanged: ((Bool) -> Void)?
+	var onLeftClick: ((NSView) -> Void)?
+	var onRightClick: ((NSView, NSEvent) -> Void)?
+	var onAnchorChanged: ((String, NSView?) -> Void)?
+
+	private var trackingArea: NSTrackingArea?
+	private var isPressed = false
+
+	override init(frame frameRect: NSRect) {
+		super.init(frame: frameRect)
+		setAccessibilityElement(true)
+		setAccessibilityRole(.button)
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	override func updateTrackingAreas() {
+		super.updateTrackingAreas()
+		if let trackingArea {
+			removeTrackingArea(trackingArea)
+		}
+		let area = NSTrackingArea(
+			rect: bounds,
+			options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+			owner: self
+		)
+		addTrackingArea(area)
+		trackingArea = area
+	}
+
+	override func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		if window != nil {
+			onAnchorChanged?(extensionID, self)
+		} else {
+			onHoverChanged?(false)
+			onAnchorChanged?(extensionID, nil)
+		}
+	}
+
+	override func mouseEntered(with event: NSEvent) {
+		onHoverChanged?(true)
+	}
+
+	override func mouseExited(with event: NSEvent) {
+		isPressed = false
+		onHoverChanged?(false)
+	}
+
+	override func mouseDown(with event: NSEvent) {
+		ArcTooltipController.shared.hideImmediately()
+		if event.modifierFlags.contains(.control) {
+			onRightClick?(self, event)
+			return
+		}
+		isPressed = true
+	}
+
+	override func mouseUp(with event: NSEvent) {
+		let wasPressed = isPressed
+		isPressed = false
+		guard wasPressed else { return }
+		let local = convert(event.locationInWindow, from: nil)
+		if bounds.contains(local) {
+			onLeftClick?(self)
+		}
+	}
+
+	override func rightMouseDown(with event: NSEvent) {
+		ArcTooltipController.shared.hideImmediately()
+		onRightClick?(self, event)
+	}
+
+	override func accessibilityPerformPress() -> Bool {
+		onLeftClick?(self)
+		return true
+	}
+}
+
+private struct ExtensionActionTriggerBridge: NSViewRepresentable {
+	let extensionID: String
+	let accessibilityLabel: String
+	let onHoverChanged: (Bool) -> Void
+	let onLeftClick: (NSView) -> Void
+	let onRightClick: (NSView, NSEvent) -> Void
+	var onAnchorChanged: ((String, NSView?) -> Void)? = nil
+
+	func makeNSView(context: Context) -> ExtensionActionTriggerNSView {
+		let view = ExtensionActionTriggerNSView(frame: .zero)
+		apply(to: view)
+		return view
+	}
+
+	func updateNSView(_ nsView: ExtensionActionTriggerNSView, context: Context) {
+		apply(to: nsView)
+	}
+
+	static func dismantleNSView(_ nsView: ExtensionActionTriggerNSView, coordinator: ()) {
+		nsView.onHoverChanged?(false)
+		nsView.onAnchorChanged?(nsView.extensionID, nil)
+	}
+
+	private func apply(to view: ExtensionActionTriggerNSView) {
+		if view.extensionID != extensionID && !view.extensionID.isEmpty {
+			view.onAnchorChanged?(view.extensionID, nil)
+		}
+		view.extensionID = extensionID
+		view.setAccessibilityLabel(accessibilityLabel)
+		view.onHoverChanged = onHoverChanged
+		view.onLeftClick = onLeftClick
+		view.onRightClick = onRightClick
+		view.onAnchorChanged = onAnchorChanged
+		if view.window != nil {
+			onAnchorChanged?(extensionID, view)
+		}
+	}
+}
+
+// MARK: - URL Bar & Split View Pinned Extension Icons Cluster
+
+struct URLBarPinnedExtensionsView: View {
+	@ObservedObject var extensionsState: ExtensionsViewState
+	let availableWidth: CGFloat
+	let trailingControlsWidth: CGFloat
+	let isHidden: Bool
+	let tabHandle: ri_handle?
+	let hoverFill: NSColor
+	let activeFill: NSColor
+	let fallbackIconColor: NSColor
+	var buttonSize: CGFloat = ExtensionURLBarLayout.sidebarButtonSize
+	var spacing: CGFloat = ExtensionURLBarLayout.sidebarButtonSpacing
+	var cornerRadius: CGFloat = SidebarHeaderView.urlBarActionButtonCornerRadius
+	var leadingPadding: CGFloat = SidebarHeaderView.urlBarLeadingPadding
+	var trailingPadding: CGFloat = SidebarHeaderView.urlBarTrailingPadding
+	var onRegisterAnchor: ((String, NSView?) -> Void)? = nil
+
+	private var allPinned: [SDKExtensionInfo] {
+		extensionsState.pinnedExtensions(forTabHandle: tabHandle)
+	}
+
+	private var visibleExtensions: [SDKExtensionInfo] {
+		guard ExtensionURLBarLayout.shouldShowPinnedExtensions(
+			isBlankURL: false,
+			isCommandBarOpen: isHidden,
+			pinnedCount: allPinned.count
+		) else {
+			return []
+		}
+		let count = ExtensionURLBarLayout.visiblePinnedCount(
+			availableURLBarWidth: availableWidth,
+			totalPinnedCount: allPinned.count,
+			trailingControlsWidth: trailingControlsWidth,
+			leadingPadding: leadingPadding,
+			trailingPadding: trailingPadding,
+			buttonSize: buttonSize,
+			spacing: spacing
+		)
+		return Array(allPinned.prefix(count))
+	}
+
+	var body: some View {
+		if !visibleExtensions.isEmpty {
+			HStack(spacing: spacing) {
+				ForEach(visibleExtensions) { ext in
+					URLBarPinnedExtensionButton(
+						extensionInfo: ext,
+						iconImage: extensionsState.iconImage(for: ext),
+						isPopupActive: extensionsState.activePopupExtensionID == ext.id,
+						buttonSize: buttonSize,
+						cornerRadius: cornerRadius,
+						hoverFill: hoverFill,
+						activeFill: activeFill,
+						fallbackIconColor: fallbackIconColor,
+						onLeftClick: { anchorView in
+							extensionsState.onInvokeAction?(ext.id, tabHandle, anchorView, nil)
+						},
+						onRightClick: { anchorView, event in
+							extensionsState.onPresentContextMenu?(ext.id, tabHandle, anchorView, event)
+						},
+						onRegisterAnchor: onRegisterAnchor
+					)
+				}
+			}
+			.fixedSize()
+		}
+	}
+}
+
+private struct URLBarPinnedExtensionButton: View {
+	let extensionInfo: SDKExtensionInfo
+	let iconImage: NSImage?
+	let isPopupActive: Bool
+	let buttonSize: CGFloat
+	let cornerRadius: CGFloat
+	let hoverFill: NSColor
+	let activeFill: NSColor
+	let fallbackIconColor: NSColor
+	let onLeftClick: (NSView) -> Void
+	let onRightClick: (NSView, NSEvent) -> Void
+	var onRegisterAnchor: ((String, NSView?) -> Void)? = nil
+
+	@State private var hovered = false
+
+	var body: some View {
+		ExtensionIconWithBadgeView(
+			extensionInfo: extensionInfo,
+			iconImage: iconImage,
+			iconSize: 16,
+			fallbackColor: Color(nsColor: fallbackIconColor)
+		)
+		.frame(width: buttonSize, height: buttonSize)
+		.background(
+			RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+				.fill(Color(nsColor: isPopupActive ? activeFill : (hovered ? hoverFill : .clear)))
+		)
+		.overlay(
+			ExtensionActionTriggerBridge(
+				extensionID: extensionInfo.id,
+				accessibilityLabel: extensionInfo.displayTitle,
+				onHoverChanged: { hovered = $0 },
+				onLeftClick: onLeftClick,
+				onRightClick: onRightClick,
+				onAnchorChanged: onRegisterAnchor
+			)
+		)
+		.arcHoverTransition(value: hovered)
+		.arcPillTooltip(
+			ArcTooltipContent(title: extensionInfo.displayTitle),
+			isHovered: hovered && !isPopupActive,
+			enabled: !isPopupActive
+		)
+	}
+}
+
+// MARK: - Site Controls Extensions Grid Section
+
+struct SiteControlsExtensionsSectionView: View {
+	static let columnsCount = 4
+	static let tileHeight: CGFloat = 36
+	static let tileCornerRadius: CGFloat = 10
+	static let tileSpacing: CGFloat = 8
+
+	@ObservedObject var extensionsState: ExtensionsViewState
+	let isDarkSurface: Bool
+	let onDismissPopover: () -> Void
+	let onAddExtension: () -> Void
+
+	private var enabledExtensions: [SDKExtensionInfo] {
+		extensionsState.enabledExtensions
+	}
+
+	private var gridColumns: [GridItem] {
+		Array(repeating: GridItem(.flexible(), spacing: Self.tileSpacing), count: Self.columnsCount)
+	}
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: 8) {
+			Text("Extensions")
+				.font(.system(size: 13, weight: .semibold))
+				.foregroundColor(.primary)
+
+			LazyVGrid(columns: gridColumns, alignment: .leading, spacing: Self.tileSpacing) {
+				ForEach(enabledExtensions) { ext in
+					SiteControlExtensionTile(
+						extensionInfo: ext,
+						iconImage: extensionsState.iconImage(for: ext),
+						isDarkSurface: isDarkSurface,
+						onLeftClick: { anchorView in
+							let screenRect: NSRect? = anchorView.window.map { win in
+								let rectInWindow = anchorView.convert(anchorView.bounds, to: nil)
+								return win.convertToScreen(rectInWindow)
+							}
+							ArcTooltipController.shared.hideImmediately()
+							onDismissPopover()
+							DispatchQueue.main.async {
+								extensionsState.onInvokeAction?(ext.id, nil, nil, screenRect)
+							}
+						},
+						onRightClick: { anchorView, event in
+							extensionsState.onPresentContextMenu?(ext.id, nil, anchorView, event)
+						}
+					)
+				}
+
+				SiteControlAddExtensionTile(isDarkSurface: isDarkSurface) {
+					ArcTooltipController.shared.hideImmediately()
+					onDismissPopover()
+					onAddExtension()
+				}
+			}
+		}
+	}
+}
+
+private struct SiteControlExtensionTile: View {
+	let extensionInfo: SDKExtensionInfo
+	let iconImage: NSImage?
+	let isDarkSurface: Bool
+	let onLeftClick: (NSView) -> Void
+	let onRightClick: (NSView, NSEvent) -> Void
+
+	@State private var hovered = false
+
+	private var tileFill: Color {
+		if isDarkSurface {
+			return Color.white.opacity(hovered ? 0.18 : 0.11)
+		}
+		return Color.black.opacity(hovered ? 0.13 : 0.08)
+	}
+
+	private var pinBadgeFill: Color {
+		isDarkSurface ? Color.white.opacity(0.92) : Color.black.opacity(0.88)
+	}
+
+	private var pinBadgeForeground: Color {
+		isDarkSurface ? Color.black : Color.white
+	}
+
+	var body: some View {
+		ZStack(alignment: .bottomTrailing) {
+			ExtensionIconWithBadgeView(
+				extensionInfo: extensionInfo,
+				iconImage: iconImage,
+				iconSize: 18,
+				fallbackColor: .primary
+			)
+			.frame(maxWidth: .infinity)
+			.frame(height: SiteControlsExtensionsSectionView.tileHeight)
+			.background(
+				RoundedRectangle(cornerRadius: SiteControlsExtensionsSectionView.tileCornerRadius, style: .continuous)
+					.fill(tileFill)
+			)
+			.overlay(
+				ExtensionActionTriggerBridge(
+					extensionID: extensionInfo.id,
+					accessibilityLabel: extensionInfo.isPinned
+						? "\(extensionInfo.displayTitle), Pinned"
+						: extensionInfo.displayTitle,
+					onHoverChanged: { hovered = $0 },
+					onLeftClick: onLeftClick,
+					onRightClick: onRightClick
+				)
+			)
+			.arcHoverTransition(value: hovered)
+			.arcPillTooltip(
+				ArcTooltipContent(title: extensionInfo.displayTitle),
+				isHovered: hovered,
+				enabled: true
+			)
+
+			if extensionInfo.isPinned {
+				Image(systemName: "pin.fill")
+					.font(.system(size: 8.5, weight: .bold))
+					.foregroundColor(pinBadgeForeground)
+					.rotationEffect(.degrees(45))
+					.frame(width: 16, height: 16)
+					.background(Circle().fill(pinBadgeFill))
+					.offset(x: 3, y: 3)
+					.allowsHitTesting(false)
+					.accessibilityHidden(true)
+			}
+		}
+	}
+}
+
+private struct SiteControlAddExtensionTile: View {
+	let isDarkSurface: Bool
+	let action: () -> Void
+	@State private var hovered = false
+
+	private var tileFill: Color {
+		if isDarkSurface {
+			return Color.white.opacity(hovered ? 0.18 : 0.11)
+		}
+		return Color.black.opacity(hovered ? 0.13 : 0.08)
+	}
+
+	var body: some View {
+		Button(action: action) {
+			Image(systemName: "plus")
+				.font(.system(size: 14, weight: .medium))
+				.foregroundColor(.primary)
+				.frame(maxWidth: .infinity)
+				.frame(height: SiteControlsExtensionsSectionView.tileHeight)
+				.background(
+					RoundedRectangle(cornerRadius: SiteControlsExtensionsSectionView.tileCornerRadius, style: .continuous)
+						.fill(tileFill)
+				)
+				.contentShape(
+					RoundedRectangle(cornerRadius: SiteControlsExtensionsSectionView.tileCornerRadius, style: .continuous)
+				)
+		}
+		.buttonStyle(.plain)
+		.focusable(false)
+		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
+		.arcPillTooltip(
+			ArcTooltipContent(title: "Add Extension"),
+			isHovered: hovered,
+			enabled: true
+		)
+		.accessibilityLabel(Text("Add Extension"))
+	}
+}
