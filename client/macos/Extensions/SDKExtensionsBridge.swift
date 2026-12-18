@@ -254,6 +254,7 @@ enum SDKExtensionPromptKind: Int, Equatable, Hashable, Sendable {
 	case friction = 4
 	case reenable = 5
 	case permissions = 6
+	case reloadPage = 7
 
 	init?(cValue: ri_extension_prompt_kind) {
 		switch cValue {
@@ -263,6 +264,7 @@ enum SDKExtensionPromptKind: Int, Equatable, Hashable, Sendable {
 		case RI_EXTENSION_PROMPT_FRICTION: self = .friction
 		case RI_EXTENSION_PROMPT_REENABLE: self = .reenable
 		case RI_EXTENSION_PROMPT_PERMISSIONS: self = .permissions
+		case RI_EXTENSION_PROMPT_RELOAD_PAGE: self = .reloadPage
 		default: return nil
 		}
 	}
@@ -306,7 +308,7 @@ struct SDKExtensionPromptRequest: Identifiable, Equatable, Sendable {
 		switch kind {
 		case .install, .reenable, .permissions, .friction:
 			return true
-		case .uninstall, .blocked:
+		case .uninstall, .blocked, .reloadPage:
 			return false
 		}
 	}

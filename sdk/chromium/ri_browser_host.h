@@ -153,6 +153,7 @@ public:
 	~SdkTabList() override;
 
 	void AddTab(SdkTabInterface *tab, bool make_active);
+	void AddTabAt(SdkTabInterface *tab, int index, bool make_active);
 	void RemoveTab(SdkTabInterface *tab, TabRemovedReason reason);
 	void SyncTabs(const std::vector<SdkTabInterface *> &ordered_tabs, SdkTabInterface *active_tab);
 	void DetachAllTabs(SdkBrowserHost *fallback_host);

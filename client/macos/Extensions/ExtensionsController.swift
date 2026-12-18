@@ -322,7 +322,10 @@ final class ExtensionsController {
 			delegate?.extensionsControllerDidUpdateActiveExtensions()
 		}
 
-		if let reloadCandidate, let tabURL {
+		let hasPendingSDKReloadPromptForTab =
+			(presentedPrompt?.kind == .reloadPage && presentedPrompt?.tabHandle == tabHandle) ||
+			pendingPromptQueue.contains(where: { $0.kind == .reloadPage && $0.tabHandle == tabHandle })
+		if let reloadCandidate, let tabURL, !hasPendingSDKReloadPromptForTab {
 			let host = SidebarHeaderView.displayHost(for: tabURL)
 			delegate?.extensionsControllerPresentReloadPagePrompt(
 				ExtensionReloadPromptInfo(

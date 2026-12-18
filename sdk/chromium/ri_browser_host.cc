@@ -565,6 +565,10 @@ SdkTabList::~SdkTabList() {
 }
 
 void SdkTabList::AddTab(SdkTabInterface *tab, bool make_active) {
+	AddTabAt(tab, /*index=*/-1, make_active);
+}
+
+void SdkTabList::AddTabAt(SdkTabInterface *tab, int index, bool make_active) {
 	if (!tab)
 		return;
 	if (tab->browser_host() && tab->browser_host() != host_) {
@@ -573,16 +577,31 @@ void SdkTabList::AddTab(SdkTabInterface *tab, bool make_active) {
 	}
 	auto it = std::ranges::find(tabs_, tab);
 	if (it == tabs_.end()) {
-		const int index = static_cast<int>(tabs_.size());
-		tabs_.push_back(tab);
+		const int insert_index = (index < 0 || index >= static_cast<int>(tabs_.size()))
+									 ? static_cast<int>(tabs_.size())
+									 : index;
+		tabs_.insert(tabs_.begin() + insert_index, tab);
+		if (active_index_ != tab_list::kNoTabIndex && active_index_ >= insert_index)
+			++active_index_;
 		tab->SetBrowserHost(host_);
 		tab->NotifyDidInsert();
 		for (auto &observer : observers_)
-			observer.OnTabAdded(*this, tab, index);
+			observer.OnTabAdded(*this, tab, insert_index);
 		if (make_active || active_index_ == tab_list::kNoTabIndex)
-			SetActiveIndexInternal(index);
-	} else if (make_active) {
-		SetActiveIndexInternal(static_cast<int>(std::distance(tabs_.begin(), it)));
+			SetActiveIndexInternal(insert_index);
+	} else {
+		const int current_index = static_cast<int>(std::distance(tabs_.begin(), it));
+		int final_index = current_index;
+		if (index >= 0) {
+			const int clamped = std::clamp(index, 0, static_cast<int>(tabs_.size()) - 1);
+			if (clamped != current_index) {
+				MoveTab(tab->GetHandle(), clamped);
+				final_index = clamped;
+			}
+		}
+		if (make_active) {
+			SetActiveIndexInternal(final_index);
+		}
 	}
 }
 
@@ -731,11 +750,15 @@ void SdkTabList::ActivateTab(tabs::TabHandle tab) {
 		SetActiveIndexInternal(index);
 }
 
-tabs::TabInterface *SdkTabList::OpenTab(const GURL &url, int, bool foreground) {
+tabs::TabInterface *SdkTabList::OpenTab(const GURL &url, int index, bool foreground) {
 	auto &engine = Engine::Get();
 	auto it = engine.profiles.find(host_->profile_handle());
 	if (it == engine.profiles.end() || !it->second.profile)
 		return nullptr;
+	Tab *opener_tab = nullptr;
+	if (auto *active = static_cast<SdkTabInterface *>(GetActiveTab()); active && active->owner()) {
+		opener_tab = active->owner();
+	}
 	const ri_handle new_id = engine.Next();
 	content::WebContents::CreateParams create_params(it->second.profile);
 	create_params.initially_hidden = true;
@@ -743,12 +766,12 @@ tabs::TabInterface *SdkTabList::OpenTab(const GURL &url, int, bool foreground) {
 	auto child = std::make_unique<Tab>(new_id, host_->profile_handle(), std::move(new_contents));
 	auto *child_tab = child.get();
 	engine.tabs.emplace(new_id, std::move(child));
-	AddTab(child_tab->tab_interface(), foreground);
+	AddTabAt(child_tab->tab_interface(), index, foreground);
 	const WindowOpenDisposition disposition = foreground
 												  ? WindowOpenDisposition::NEW_FOREGROUND_TAB
 												  : WindowOpenDisposition::NEW_BACKGROUND_TAB;
-	if (auto *active = static_cast<SdkTabInterface *>(GetActiveTab()); active && active->owner()) {
-		active->owner()->EmitPopupCreated(new_id, url, disposition);
+	if (opener_tab && opener_tab != child_tab) {
+		opener_tab->EmitPopupCreated(new_id, url, disposition);
 	} else {
 		PendingEvent event{
 			RI_POPUP_CREATED, host_->profile_handle(), 0, new_id, 0, foreground ? 0 : 1, {},
@@ -774,7 +797,7 @@ tabs::TabInterface *SdkTabList::GetOpenerForTab(tabs::TabHandle target) {
 	return FindByHandle(it->second);
 }
 
-tabs::TabInterface *SdkTabList::InsertWebContentsAt(int,
+tabs::TabInterface *SdkTabList::InsertWebContentsAt(int index,
 													std::unique_ptr<content::WebContents> contents,
 													bool, std::optional<tab_groups::TabGroupId>) {
 	if (!contents)
@@ -785,7 +808,7 @@ tabs::TabInterface *SdkTabList::InsertWebContentsAt(int,
 	auto child = std::make_unique<Tab>(new_id, host_->profile_handle(), std::move(contents));
 	auto *child_tab = child.get();
 	engine.tabs.emplace(new_id, std::move(child));
-	AddTab(child_tab->tab_interface(), /*make_active=*/false);
+	AddTabAt(child_tab->tab_interface(), index, /*make_active=*/false);
 	PendingEvent event{RI_POPUP_CREATED, host_->profile_handle(), 0, new_id, 0, 1, {}, url.spec()};
 	event.boolean_flag = 1;
 	engine.Emit(std::move(event));

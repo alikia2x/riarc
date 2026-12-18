@@ -236,7 +236,12 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
                for e, k in zip(events[probe_index + 1:barrier_index],
                                kinds[probe_index + 1:barrier_index])):
         raise ContractFailure("survivor callback barrier did not follow the probed tab close")
-    if any(k == "profile_closed" or
+    probe_profiles = {
+        str(_field(e, "profile"))
+        for e in events
+        if str(_field(e, "tab")) in {probe_tab, barrier_tab} and _field(e, "profile") is not None
+    }
+    if any((k == "profile_closed" and str(_field(e, "profile")) in probe_profiles) or
            (k == "tab_closed" and str(_field(e, "tab")) == barrier_tab)
            for e, k in zip(events[:barrier_index], kinds[:barrier_index])):
         raise ContractFailure("Profile or survivor teardown masked tab-close callback cancellation")
@@ -776,6 +781,17 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
                     or ext.get("page_menu_found_custom_item") is not True
                     or ext.get("page_menu_execute_status") != 0
                     or ext.get("badge_after_page_menu") != "MENU:riarc-page-item"
+                    or ext.get("tab_close_popup_invoke_status") != 0
+                    or ext.get("tab_close_popup_handle_nonzero") is not True
+                    or ext.get("tab_close_popup_closed_received") is not True
+                    or ext.get("tab_close_popup_closed_tab") != 0
+                    or ext.get("profile_close_prompt_open_status") != 0
+                    or ext.get("profile_close_prompt_install_status") != 0
+                    or ext.get("profile_close_prompt_uninstall_status") != 0
+                    or ext.get("profile_close_with_pending_prompt_status") != 0
+                    or ext.get("profile_close_stale_prompt_respond_status") != 7
+                    or ext.get("profile_close_prompt_cancelled_received") is not True
+                    or ext.get("profile_close_prompt_cancelled_code") != 7
                     or ext.get("disable_status") != 0
                     or ext.get("enabled_after_disable") is not False
                     or ext.get("enable_status") != 0
@@ -798,13 +814,21 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
                 raise ContractFailure("Wave 1B extension snapshot icon is not a valid PNG")
             if capabilities & (1 << 34):
                 cmd = ext.get("smoke_command")
+                gcmd = ext.get("smoke_global_command")
                 if (ext.get("commands_list_status") != 0
                         or not isinstance(cmd, dict)
                         or cmd.get("command_name") != "smoke-cmd"
                         or cmd.get("description") != "Run smoke command"
                         or not cmd.get("shortcut")
                         or ext.get("command_dispatch_status") != 0
-                        or ext.get("badge_after_command") != "CMD"):
+                        or ext.get("badge_after_command") != "CMD"
+                        or not isinstance(gcmd, dict)
+                        or gcmd.get("command_name") != "smoke-global-cmd"
+                        or gcmd.get("is_global") is not True
+                        or not gcmd.get("shortcut")
+                        or ext.get("global_command_accel_status") != 0
+                        or ext.get("global_command_accel_handled") is not True
+                        or ext.get("badge_after_global_command") != "GCMD"):
                     raise ContractFailure(f"RI_CAP_EXTENSION_COMMANDS probe failed: {ext}")
                 extension_commands_verified = True
             if capabilities & (1 << 35):
@@ -1063,7 +1087,15 @@ def write_mv3_smoke_extension(dest_dir: Path) -> Path:
                     "mac": "Command+Shift+U",
                 },
                 "description": "Run smoke command",
-            }
+            },
+            "smoke-global-cmd": {
+                "suggested_key": {
+                    "default": "Ctrl+Shift+9",
+                    "mac": "Command+Shift+9",
+                },
+                "description": "Run global smoke command",
+                "global": True,
+            },
         },
     }
     (dest_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -1117,6 +1149,8 @@ def write_mv3_smoke_extension(dest_dir: Path) -> Path:
         "chrome.commands.onCommand.addListener((command) => {\n"
         "  if (command === 'smoke-cmd') {\n"
         "    chrome.action.setBadgeText({text: 'CMD'});\n"
+        "  } else if (command === 'smoke-global-cmd') {\n"
+        "    chrome.action.setBadgeText({text: 'GCMD'});\n"
         "  }\n"
         "});\n"
         "chrome.omnibox.onInputEntered.addListener((text) => {\n"

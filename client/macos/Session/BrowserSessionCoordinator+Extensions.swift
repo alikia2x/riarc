@@ -416,6 +416,49 @@ extension BrowserSessionCoordinator: ExtensionsControllerDelegate, ExtensionPopu
 					}
 				)
 			}
+
+		case .reloadPage:
+			if ArcModalPresenter.activeModalID(in: window) == .extensionReloadPage {
+				ArcModalPresenter.dismiss(in: window)
+			}
+			let targetItem = request.tabHandle != 0 ? state.item(forHandle: request.tabHandle) : nil
+			let pageHost = SidebarHeaderView.displayHost(for: targetItem?.effectiveURL ?? "")
+			let extName = request.extensionName.trimmingCharacters(in: .whitespacesAndNewlines)
+			let info = ExtensionReloadPromptInfo(
+				extensionID: request.extensionID,
+				extensionName: extName.isEmpty ? "Extension" : extName,
+				iconPNGData: request.iconPNGData,
+				tabHandle: request.tabHandle,
+				pageHost: pageHost.isEmpty ? "this page" : pageHost
+			)
+			let acceptHandler: () -> Void = { [weak self] in
+				self?.activeExtensionPromptDelayGuard = nil
+				self?.extensionsController.resolvePrompt(requestID: requestID, decision: .accept)
+			}
+			let cancelHandler: () -> Void = { [weak self] in
+				self?.activeExtensionPromptDelayGuard = nil
+				self?.extensionsController.resolvePrompt(requestID: requestID, decision: .cancel)
+			}
+			ArcModalPresenter.present(
+				in: window,
+				id: modalID,
+				accessibilityIdentifier: "extensionReloadPageModalOverlay",
+				focusOverlayImmediately: true,
+				onConfirm: acceptHandler,
+				onCancel: cancelHandler
+			) { dismissOverlay in
+				ExtensionReloadPageModalView(
+					info: info,
+					onReload: {
+						dismissOverlay()
+						acceptHandler()
+					},
+					onCancel: {
+						dismissOverlay()
+						cancelHandler()
+					}
+				)
+			}
 		}
 	}
 

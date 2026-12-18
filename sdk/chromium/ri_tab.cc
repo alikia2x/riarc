@@ -838,8 +838,10 @@ void Tab::DidFinishNavigation(content::NavigationHandle *navigation) {
 	}
 	last_error_ = navigation->GetNetErrorCode();
 	if (navigation->HasCommitted()) {
-		if (!navigation->IsSameDocument())
+		if (!navigation->IsSameDocument()) {
 			CancelPendingPermissions(/*rfh_id=*/std::nullopt, /*emit_cancelled=*/true);
+			CancelReloadPagePromptsForTab(id_);
+		}
 		PendingEvent commit_event{
 			RI_NAVIGATION_COMMITTED,	profile_, id_, 0, 0, navigation->GetNetErrorCode(), {},
 			navigation->GetURL().spec()};
@@ -1286,26 +1288,31 @@ Tab *AdoptExternalTab(ri_handle profile_id, std::unique_ptr<content::WebContents
 	if (prof_it == e.profiles.end() || !prof_it->second.profile)
 		return nullptr;
 	if (!contents) {
-		contents = content::WebContents::Create(
-			content::WebContents::CreateParams(prof_it->second.profile));
+		content::WebContents::CreateParams create_params(prof_it->second.profile);
+		create_params.initially_hidden = true;
+		contents = content::WebContents::Create(create_params);
 	}
 	const ri_handle new_id = e.Next();
 	auto tab = std::make_unique<Tab>(new_id, profile_id, std::move(contents));
 	Tab *raw = tab.get();
 	e.tabs.emplace(new_id, std::move(tab));
 	SdkBrowserHost *host = target_host ? target_host : e.FindActiveOrDefaultBrowserHost(profile_id);
-	if (host && raw->tab_interface()->browser_host() != host) {
+	if (host) {
 		const bool foreground = disposition != WindowOpenDisposition::NEW_BACKGROUND_TAB;
-		host->tab_list()->AddTab(raw->tab_interface(), foreground);
+		if (raw->tab_interface()->browser_host() != host || foreground) {
+			host->tab_list()->AddTab(raw->tab_interface(), foreground);
+		}
 	}
-	e.Emit({RI_POPUP_CREATED,
-			profile_id,
-			opener_tab,
-			new_id,
-			0,
-			PopupDispositionCode(disposition),
-			{},
-			url.is_valid() ? url.spec() : ""});
+	PendingEvent event{RI_POPUP_CREATED,
+					   profile_id,
+					   opener_tab,
+					   new_id,
+					   0,
+					   PopupDispositionCode(disposition),
+					   {},
+					   url.is_valid() ? url.spec() : ""};
+	event.boolean_flag = (disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB) ? 1 : 0;
+	e.Emit(std::move(event));
 	return raw;
 }
 

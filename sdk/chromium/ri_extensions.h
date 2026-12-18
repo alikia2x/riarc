@@ -19,6 +19,7 @@ class WebContents;
 } // namespace content
 
 namespace gfx {
+class Image;
 class ImageSkia;
 } // namespace gfx
 
@@ -50,6 +51,14 @@ void ShowExtensionInstallBlockedDialog(const std::string &extension_id,
 
 void ShowExtensionInstallFrictionDialog(content::WebContents *web_contents,
 										base::OnceCallback<void(bool)> callback);
+
+void ShowExtensionReloadPageDialog(content::WebContents *web_contents,
+								   const std::string &extension_id,
+								   const std::string &extension_name, const std::u16string &title,
+								   const std::u16string &accept_label, const gfx::Image &icon,
+								   base::OnceClosure on_accept);
+
+void CancelExtensionReloadPageDialog(content::WebContents *web_contents);
 
 void OnExtensionInstallSuccess(Profile *profile,
 							   scoped_refptr<const extensions::Extension> extension,

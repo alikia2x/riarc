@@ -10,6 +10,7 @@
 #include "chrome/browser/extensions/extension_uninstall_dialog.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params_utils.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/strings/grit/components_strings.h"
 #include "content/public/browser/devtools_agent_host.h"
@@ -32,6 +33,7 @@
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/image/image_skia_rep.h"
 #include "url/gurl.h"
+#include "url/url_constants.h"
 #include <map>
 #include <memory>
 #include <string>
@@ -75,10 +77,12 @@ struct PendingExtensionPrompt {
 		kUninstall,
 		kBlocked,
 		kFriction,
+		kReloadPage,
 	};
 
 	Kind kind = Kind::kInstall;
 	ri_handle profile_id = 0;
+	ri_handle tab_id = 0;
 
 	// kInstall
 	extensions::ExtensionInstallPromptClient::DoneCallback install_callback;
@@ -92,6 +96,9 @@ struct PendingExtensionPrompt {
 
 	// kFriction
 	base::OnceCallback<void(bool)> friction_callback;
+
+	// kReloadPage
+	base::OnceClosure reload_accept_callback;
 };
 
 std::map<uint64_t, PendingExtensionPrompt> &PendingPrompts() {
@@ -220,6 +227,9 @@ void ResolvePendingPrompt(PendingExtensionPrompt pending, ri_extension_prompt_de
 			if (pending.install_prompt_data)
 				pending.install_prompt_data->OnDialogCanceled();
 		}
+		// Release InstallPromptData before running the callback, which may tear
+		// down the installer and extension state.
+		pending.install_prompt_data.reset();
 		if (pending.install_callback) {
 			std::move(pending.install_callback)
 				.Run(extensions::ExtensionInstallPromptClient::DoneCallbackPayload(result));
@@ -239,6 +249,14 @@ void ResolvePendingPrompt(PendingExtensionPrompt pending, ri_extension_prompt_de
 	case PendingExtensionPrompt::Kind::kFriction: {
 		if (pending.friction_callback)
 			std::move(pending.friction_callback).Run(decision != RI_EXTENSION_PROMPT_CANCEL);
+		break;
+	}
+	case PendingExtensionPrompt::Kind::kReloadPage: {
+		if ((decision == RI_EXTENSION_PROMPT_ACCEPT ||
+			 decision == RI_EXTENSION_PROMPT_ACCEPT_WITH_OPTION) &&
+			pending.reload_accept_callback) {
+			std::move(pending.reload_accept_callback).Run();
+		}
 		break;
 	}
 	}
@@ -277,6 +295,56 @@ void CancelAllPendingExtensionPrompts() {
 	for (auto &[_, pending] : stale) {
 		ResolvePendingPrompt(std::move(pending), RI_EXTENSION_PROMPT_CANCEL);
 	}
+}
+
+void CancelPendingExtensionPromptsMatching(
+	const std::function<bool(const PendingExtensionPrompt &)> &predicate) {
+	auto &prompts = PendingPrompts();
+	std::vector<std::pair<uint64_t, PendingExtensionPrompt>> to_cancel;
+	for (auto it = prompts.begin(); it != prompts.end();) {
+		if (predicate(it->second)) {
+			to_cancel.emplace_back(it->first, std::move(it->second));
+			it = prompts.erase(it);
+		} else {
+			++it;
+		}
+	}
+	auto &e = Engine::Get();
+	for (auto &[req_id, pending] : to_cancel) {
+		if (pending.profile_id != 0) {
+			e.Emit({RI_EXTENSION_PROMPT_CANCELLED,
+					pending.profile_id,
+					pending.tab_id,
+					0,
+					req_id,
+					RI_CANCELLED,
+					{},
+					{}});
+		}
+		ResolvePendingPrompt(std::move(pending), RI_EXTENSION_PROMPT_CANCEL);
+	}
+}
+
+void CancelPendingExtensionPromptsForProfile(ri_handle profile_id) {
+	if (profile_id == 0)
+		return;
+	CancelPendingExtensionPromptsMatching(
+		[profile_id](const PendingExtensionPrompt &p) { return p.profile_id == profile_id; });
+}
+
+void CancelPendingExtensionPromptsForTab(ri_handle tab_id) {
+	if (tab_id == 0)
+		return;
+	CancelPendingExtensionPromptsMatching(
+		[tab_id](const PendingExtensionPrompt &p) { return p.tab_id == tab_id; });
+}
+
+void CancelReloadPagePromptsForTab(ri_handle tab_id) {
+	if (tab_id == 0)
+		return;
+	CancelPendingExtensionPromptsMatching([tab_id](const PendingExtensionPrompt &p) {
+		return p.kind == PendingExtensionPrompt::Kind::kReloadPage && p.tab_id == tab_id;
+	});
 }
 
 ri_status ExtensionRespondPrompt(uint64_t request_id, ri_extension_prompt_decision decision) {
@@ -358,6 +426,7 @@ void ShowExtensionInstallDialog(
 	sdk::PendingExtensionPrompt pending;
 	pending.kind = sdk::PendingExtensionPrompt::Kind::kInstall;
 	pending.profile_id = profile_id;
+	pending.tab_id = tab_id;
 	pending.install_callback = std::move(done_callback);
 	pending.install_prompt_data = std::move(prompt);
 	sdk::PendingPrompts().emplace(req_id, std::move(pending));
@@ -395,6 +464,7 @@ void ShowExtensionInstallBlockedDialog(const std::string &extension_id,
 	sdk::PendingExtensionPrompt pending;
 	pending.kind = sdk::PendingExtensionPrompt::Kind::kBlocked;
 	pending.profile_id = profile_id;
+	pending.tab_id = tab ? tab->id() : 0;
 	pending.blocked_done_callback = std::move(done_callback);
 	sdk::PendingPrompts().emplace(req_id, std::move(pending));
 
@@ -439,6 +509,7 @@ void ShowExtensionInstallFrictionDialog(content::WebContents *web_contents,
 	sdk::PendingExtensionPrompt pending;
 	pending.kind = sdk::PendingExtensionPrompt::Kind::kFriction;
 	pending.profile_id = profile_id;
+	pending.tab_id = tab ? tab->id() : 0;
 	pending.friction_callback = std::move(callback);
 	sdk::PendingPrompts().emplace(req_id, std::move(pending));
 
@@ -457,6 +528,55 @@ void ShowExtensionInstallFrictionDialog(content::WebContents *web_contents,
 		RI_EXTENSION_PROMPT_REQUESTED, profile_id, tab ? tab->id() : 0, 0, req_id, RI_OK, {}, {}};
 	event.extension_prompt = std::move(data);
 	e.Emit(std::move(event));
+}
+
+void ShowExtensionReloadPageDialog(content::WebContents *web_contents,
+								   const std::string &extension_id,
+								   const std::string &extension_name, const std::u16string &title,
+								   const std::u16string &accept_label, const gfx::Image &icon,
+								   base::OnceClosure on_accept) {
+	auto &e = sdk::Engine::Get();
+	Profile *profile =
+		web_contents ? Profile::FromBrowserContext(web_contents->GetBrowserContext()) : nullptr;
+	const ri_handle profile_id = e.FindProfileHandle(profile);
+	sdk::Tab *tab = web_contents ? e.FindTabByContents(web_contents) : nullptr;
+	if (!profile_id || !tab || !e.callback) {
+		return;
+	}
+
+	// Cancel any superseded reload prompt on this tab so duplicate prompts never stack.
+	sdk::CancelReloadPagePromptsForTab(tab->id());
+
+	const uint64_t req_id = e.Next();
+	sdk::PendingExtensionPrompt pending;
+	pending.kind = sdk::PendingExtensionPrompt::Kind::kReloadPage;
+	pending.profile_id = profile_id;
+	pending.tab_id = tab->id();
+	pending.reload_accept_callback = std::move(on_accept);
+	sdk::PendingPrompts().emplace(req_id, std::move(pending));
+
+	sdk::OwnedExtensionPromptData data;
+	data.kind = RI_EXTENSION_PROMPT_RELOAD_PAGE;
+	data.extension_id = extension_id;
+	data.extension_name = extension_name;
+	data.title = base::UTF16ToUTF8(title);
+	data.accept_label = base::UTF16ToUTF8(accept_label);
+	data.cancel_label = base::UTF16ToUTF8(l10n_util::GetStringUTF16(IDS_CANCEL));
+	data.icon_png = sdk::EncodeImagePNG(icon);
+
+	sdk::PendingEvent event{
+		RI_EXTENSION_PROMPT_REQUESTED,		 profile_id, tab->id(), 0, req_id, RI_OK, extension_id,
+		web_contents->GetVisibleURL().spec()};
+	event.extension_prompt = std::move(data);
+	e.Emit(std::move(event));
+}
+
+void CancelExtensionReloadPageDialog(content::WebContents *web_contents) {
+	if (!web_contents)
+		return;
+	if (sdk::Tab *tab = sdk::Engine::Get().FindTabByContents(web_contents)) {
+		sdk::CancelReloadPagePromptsForTab(tab->id());
+	}
 }
 
 void OnExtensionInstallSuccess(Profile *profile,
@@ -507,6 +627,51 @@ base::WeakPtr<content::NavigationHandle> HandleSdkNavigate(NavigateParams *param
 	if (!target_host)
 		return nullptr;
 
+	if (params->disposition == WindowOpenDisposition::SINGLETON_TAB ||
+		params->disposition == WindowOpenDisposition::SWITCH_TO_TAB) {
+		sdk::SdkBrowserHost *matched_host = nullptr;
+		tabs::TabInterface *matched_tab = nullptr;
+		if (params->switch_to_singleton_tab) {
+			if (sdk::Tab *existing = e.FindTabByContents(params->switch_to_singleton_tab);
+				existing && existing->profile() == profile_id && existing->tab_interface()) {
+				matched_tab = existing->tab_interface();
+				matched_host = existing->tab_interface()->browser_host();
+				if (!matched_host)
+					matched_host = target_host;
+			}
+		}
+		if (!matched_tab) {
+			int singleton_index = GetIndexOfExistingTabMatchingURL(target_host, *params);
+			if (singleton_index >= 0) {
+				matched_host = target_host;
+				matched_tab = target_host->tab_list()->GetTab(singleton_index);
+			} else {
+				auto [existing_browser, idx] = GetIndexAndBrowserOfMatchingTab(profile, *params);
+				if (existing_browser && idx >= 0 &&
+					sdk::SdkBrowserHost::IsInstance(existing_browser)) {
+					matched_host = static_cast<sdk::SdkBrowserHost *>(existing_browser);
+					matched_tab = matched_host->tab_list()->GetTab(idx);
+				}
+			}
+		}
+		if (matched_host && matched_tab && matched_tab->GetContents()) {
+			content::WebContents *existing_wc = matched_tab->GetContents();
+			matched_host->tab_list()->ActivateTab(matched_tab->GetHandle());
+			params->browser = matched_host;
+			params->navigated_or_inserted_contents = existing_wc;
+			if (existing_wc->IsCrashed()) {
+				existing_wc->GetController().Reload(content::ReloadType::NORMAL, true);
+				return nullptr;
+			}
+			if (params->path_behavior == NavigateParams::IGNORE_AND_NAVIGATE &&
+				params->url.is_valid() && existing_wc->GetURL() != params->url) {
+				return existing_wc->GetController().LoadURLWithParams(
+					sdk::BuildLoadURLParams(*params));
+			}
+			return nullptr;
+		}
+	}
+
 	if (params->disposition == WindowOpenDisposition::CURRENT_TAB) {
 		content::WebContents *target_wc = params->source_contents;
 		if (!target_wc) {
@@ -555,13 +720,22 @@ BrowserWindowInterface *HandleSdkCreateWindow(Profile *profile, const std::vecto
 
 	const WindowOpenDisposition disposition =
 		is_popup ? WindowOpenDisposition::NEW_POPUP : WindowOpenDisposition::NEW_WINDOW;
-	for (const GURL &url : urls) {
-		sdk::Tab *tab = sdk::AdoptExternalTab(profile_id, nullptr, url, disposition,
+	const std::vector<GURL> effective_urls =
+		urls.empty() ? std::vector<GURL>{GURL(url::kAboutBlankURL)} : urls;
+	sdk::Tab *first_tab = nullptr;
+	for (const GURL &url : effective_urls) {
+		const GURL target_url = url.is_valid() ? url : GURL(url::kAboutBlankURL);
+		sdk::Tab *tab = sdk::AdoptExternalTab(profile_id, nullptr, target_url, disposition,
 											  /*opener_tab=*/0, target_host);
-		if (tab && tab->contents() && url.is_valid()) {
-			tab->contents()->GetController().LoadURL(url, content::Referrer(),
+		if (!first_tab)
+			first_tab = tab;
+		if (tab && tab->contents() && target_url.is_valid()) {
+			tab->contents()->GetController().LoadURL(target_url, content::Referrer(),
 													 ui::PAGE_TRANSITION_LINK, {});
 		}
+	}
+	if (first_tab && first_tab->tab_interface()) {
+		target_host->tab_list()->ActivateTab(first_tab->tab_interface()->GetHandle());
 	}
 	return target_host;
 }

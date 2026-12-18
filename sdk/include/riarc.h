@@ -364,7 +364,8 @@ typedef enum ri_extension_prompt_kind {
 	RI_EXTENSION_PROMPT_BLOCKED = 3,
 	RI_EXTENSION_PROMPT_FRICTION = 4,
 	RI_EXTENSION_PROMPT_REENABLE = 5,
-	RI_EXTENSION_PROMPT_PERMISSIONS = 6
+	RI_EXTENSION_PROMPT_PERMISSIONS = 6,
+	RI_EXTENSION_PROMPT_RELOAD_PAGE = 7
 } ri_extension_prompt_kind;
 
 /* Decisions passed to extension_respond_prompt. */

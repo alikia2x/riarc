@@ -114,6 +114,12 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 @property(nonatomic) BOOL extPopupResizedTarget;
 @property(nonatomic) BOOL extPopupBadgeUpdated;
 @property(nonatomic) ri_handle extOmnibarSession;
+@property(nonatomic) ri_handle extPopupCloseTab;
+@property(nonatomic) ri_handle extTabClosePopupHandle;
+@property(nonatomic) ri_handle extPromptCloseProfile;
+@property(nonatomic) uint64_t extPromptCloseRequestID;
+@property(nonatomic) int32_t smokeGlobalCmdKeyCode;
+@property(nonatomic) uint32_t smokeGlobalCmdModifiers;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *closedTabs;
 @property(nonatomic, copy) NSString *testURL;
 @property(nonatomic, copy) NSString *reportPath;
@@ -315,6 +321,15 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 			profile.unsignedLongLongValue == self.disposableProfile) {
 			self.disposableProfileDone = YES;
 			[self maybeFinishDevToolsHostingProbes];
+		} else if (self.extPromptCloseProfile != 0 &&
+				   profile.unsignedLongLongValue == self.extPromptCloseProfile) {
+			self.wave1BStage = 17;
+			NSMutableDictionary *extDict = self.v2Validation[@"wave1b_extensions"];
+			if (extDict) {
+				extDict[@"profile_close_prompt_install_status"] =
+					@([self.browser installUnpackedExtensionAtPath:self.mv3ExtensionPath
+														forProfile:self.extPromptCloseProfile]);
+			}
 		} else {
 			BOOL first = [profile isEqual:self.profiles.firstObject];
 			ri_handle created =
@@ -535,6 +550,19 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 		self.wave1BStage = 2;
 		[self handleWave1BExtensionsChanged];
 	}
+	if ([type isEqualToString:@"extension_install_completed"] && self.wave1BStage == 17 &&
+		self.extPromptCloseProfile != 0 &&
+		[event[@"profile"] unsignedLongLongValue] == self.extPromptCloseProfile) {
+		NSString *installedID = event[@"text"] ?: @"";
+		self.wave1BStage = 18;
+		NSMutableDictionary *extDict = self.v2Validation[@"wave1b_extensions"];
+		if (extDict) {
+			extDict[@"profile_close_prompt_uninstall_status"] =
+				@([self.browser uninstallExtension:installedID
+										showPrompt:YES
+										forProfile:self.extPromptCloseProfile]);
+		}
+	}
 	if ([type isEqualToString:@"extensions_changed"] && self.wave1BStarted && !self.wave1BDone &&
 		self.profiles.count > 0 &&
 		[event[@"profile"] unsignedLongLongValue] ==
@@ -569,6 +597,21 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 			}
 		}
 	}
+	if ([type isEqualToString:@"extension_popup_opened"] && self.wave1BStage == 14) {
+		NSDictionary *popupData = event[@"extension_popup"];
+		ri_handle popup = [popupData[@"popup"] unsignedLongLongValue];
+		if (popup != 0 && popup == self.extTabClosePopupHandle && self.extPopupCloseTab != 0) {
+			self.wave1BStage = 15;
+			ri_handle closingTab = self.extPopupCloseTab;
+			self.extPopupCloseTab = 0;
+			if (self.registeredWindow != 0) {
+				[self.browser syncTabs:@[@(self.testTab), @(self.extTab)]
+							 activeTab:self.extTab
+							 forWindow:self.registeredWindow];
+			}
+			[self closeTab:closingTab];
+		}
+	}
 	if ([type isEqualToString:@"extension_popup_closed"] && self.wave1BStage == 6) {
 		NSDictionary *popupData = event[@"extension_popup"];
 		ri_handle popup = [popupData[@"popup"] unsignedLongLongValue];
@@ -579,6 +622,17 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 			[self.extensionPopupContainer removeFromSuperview];
 			self.extensionPopupContainer = nil;
 			[self startWave1BActionContextMenuProbe];
+		}
+	}
+	if ([type isEqualToString:@"extension_popup_closed"] && self.wave1BStage == 15) {
+		NSDictionary *popupData = event[@"extension_popup"];
+		ri_handle popup = [popupData[@"popup"] unsignedLongLongValue];
+		if (popup != 0 && popup == self.extTabClosePopupHandle) {
+			NSMutableDictionary *extDict = self.v2Validation[@"wave1b_extensions"];
+			extDict[@"tab_close_popup_closed_received"] = @YES;
+			extDict[@"tab_close_popup_closed_tab"] = @(tab);
+			self.extTabClosePopupHandle = 0;
+			[self startWave1BProfileClosePendingPromptProbe];
 		}
 	}
 	if ([type isEqualToString:@"context_menu_requested"] && self.wave1BStage == 8 &&
@@ -630,7 +684,62 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 			[self handleWave1BExtensionsChanged];
 		}
 	}
+	if ([type isEqualToString:@"extension_prompt_requested"] && self.wave1BStage == 18 &&
+		self.extPromptCloseProfile != 0 &&
+		[event[@"profile"] unsignedLongLongValue] == self.extPromptCloseProfile) {
+		uint64_t reqID = [event[@"request_id"] unsignedLongLongValue];
+		self.extPromptCloseRequestID = reqID;
+		self.wave1BStage = 19;
+		ri_handle closingProfile = self.extPromptCloseProfile;
+		self.extPromptCloseProfile = 0;
+		ri_status closeStatus = [self.browser closeProfile:closingProfile];
+		[self.events addObject:@{
+			@"type": @"profile_closed",
+			@"profile": @(closingProfile),
+			@"code": @(closeStatus)
+		}];
+		ri_status staleRespondStatus =
+			[self.browser respondExtensionPrompt:reqID decision:RI_EXTENSION_PROMPT_ACCEPT];
+		ri_status deleteStatus = [self.browser deleteProfileData:@"ext_prompt_close"];
+		NSMutableDictionary *extDict = self.v2Validation[@"wave1b_extensions"];
+		if (extDict) {
+			extDict[@"profile_close_with_pending_prompt_status"] = @(closeStatus);
+			extDict[@"profile_close_stale_prompt_respond_status"] = @(staleRespondStatus);
+			extDict[@"profile_close_delete_status"] = @(deleteStatus);
+		}
+	}
+	if ([type isEqualToString:@"extension_prompt_cancelled"] && self.wave1BStage == 19 &&
+		self.extPromptCloseRequestID != 0 &&
+		[event[@"request_id"] unsignedLongLongValue] == self.extPromptCloseRequestID) {
+		NSMutableDictionary *extDict = self.v2Validation[@"wave1b_extensions"];
+		if (extDict) {
+			extDict[@"profile_close_prompt_cancelled_received"] = @YES;
+			extDict[@"profile_close_prompt_cancelled_code"] = event[@"code"];
+		}
+		self.extPromptCloseRequestID = 0;
+		[self finishWave1BWriteEnableDisableAndCheck];
+	}
 	if ([type isEqualToString:@"navigation_finished"]) {
+		if (self.wave1BStage == 13 && self.extPopupCloseTab != 0 && tab == self.extPopupCloseTab &&
+			[event[@"code"] intValue] == 0) {
+			if (self.registeredWindow != 0) {
+				[self.browser syncTabs:@[@(self.testTab), @(self.extTab), @(self.extPopupCloseTab)]
+							 activeTab:self.extPopupCloseTab
+							 forWindow:self.registeredWindow];
+				[self.browser setWindow:self.registeredWindow active:YES];
+			}
+			ri_handle tabClosePopup = 0;
+			ri_status invokeStatus = [self.browser invokeExtensionAction:self.smokeExtensionID
+																  forTab:self.extPopupCloseTab
+																outPopup:&tabClosePopup];
+			NSMutableDictionary *extDict = self.v2Validation[@"wave1b_extensions"];
+			if (extDict) {
+				extDict[@"tab_close_popup_invoke_status"] = @(invokeStatus);
+				extDict[@"tab_close_popup_handle_nonzero"] = @(tabClosePopup != 0);
+			}
+			self.extTabClosePopupHandle = tabClosePopup;
+			self.wave1BStage = 14;
+		}
 		if (self.wave1BStage == 3 && self.extTab != 0 && tab == self.extTab &&
 			[event[@"code"] intValue] == 0 && [event[@"url"] isEqual:self.testURL]) {
 			self.wave1BStage = 4;
@@ -1699,12 +1808,30 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 	} else if (self.wave1BStage == 10) {
 		if ([badge isEqualToString:@"CMD"]) {
 			extDict[@"badge_after_command"] = badge;
+			if (self.smokeGlobalCmdKeyCode != 0) {
+				self.wave1BStage = 105;
+				BOOL handled = NO;
+				extDict[@"global_command_accel_status"] =
+					@([self.browser dispatchExtensionAcceleratorKeyCode:self.smokeGlobalCmdKeyCode
+															  modifiers:self.smokeGlobalCmdModifiers
+															 forProfile:primaryProfile
+																 window:self.registeredWindow
+															 outHandled:&handled]);
+				extDict[@"global_command_accel_handled"] = @(handled);
+				[self handleWave1BExtensionsChanged];
+			} else {
+				[self startWave1BOmniboxProbe];
+			}
+		}
+	} else if (self.wave1BStage == 105) {
+		if ([badge isEqualToString:@"GCMD"]) {
+			extDict[@"badge_after_global_command"] = badge;
 			[self startWave1BOmniboxProbe];
 		}
 	} else if (self.wave1BStage == 11) {
 		if ([badge isEqualToString:@"OMNI:testarg"]) {
 			extDict[@"badge_after_omnibox"] = badge;
-			[self finishWave1BWriteEnableDisableAndCheck];
+			[self startWave1BTabClosePopupProbe];
 		}
 	} else if (self.wave1BStage == 22) {
 		if (!entry) {
@@ -1815,7 +1942,11 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 		if ([c[@"extension_id"] isEqualToString:self.smokeExtensionID] &&
 			[c[@"command_name"] isEqualToString:@"smoke-cmd"]) {
 			extDict[@"smoke_command"] = c;
-			break;
+		} else if ([c[@"extension_id"] isEqualToString:self.smokeExtensionID] &&
+				   [c[@"command_name"] isEqualToString:@"smoke-global-cmd"]) {
+			extDict[@"smoke_global_command"] = c;
+			self.smokeGlobalCmdKeyCode = [c[@"key_code"] intValue];
+			self.smokeGlobalCmdModifiers = [c[@"modifiers"] unsignedIntValue];
 		}
 	}
 	extDict[@"command_dispatch_status"] =
@@ -1828,7 +1959,7 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 - (void)startWave1BOmniboxProbe {
 	uint64_t caps = [self.browser.information[@"capabilities"] unsignedLongLongValue];
 	if ((caps & RI_CAP_EXTENSION_OMNIBOX) == 0) {
-		[self finishWave1BWriteEnableDisableAndCheck];
+		[self startWave1BTabClosePopupProbe];
 		return;
 	}
 	self.wave1BStage = 11;
@@ -1886,6 +2017,20 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 															  activeTab:self.extTab]);
 	}
 }
+- (void)startWave1BTabClosePopupProbe {
+	self.wave1BStage = 13;
+	ri_handle primaryProfile = self.profiles.firstObject.unsignedLongLongValue;
+	self.extPopupCloseTab = [self.browser createTabInProfile:primaryProfile URL:self.testURL];
+}
+- (void)startWave1BProfileClosePendingPromptProbe {
+	self.wave1BStage = 16;
+	ri_handle promptProfile = [self.browser openProfile:@"ext_prompt_close"];
+	self.extPromptCloseProfile = promptProfile;
+	NSMutableDictionary *extDict = self.v2Validation[@"wave1b_extensions"];
+	if (extDict) {
+		extDict[@"profile_close_prompt_open_status"] = @(promptProfile != 0 ? RI_OK : RI_FAILED);
+	}
+}
 - (void)finishWave1BWriteEnableDisableAndCheck {
 	self.wave1BStage = 12;
 	ri_handle primaryProfile = self.profiles.firstObject.unsignedLongLongValue;
@@ -1925,6 +2070,16 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 		ri_handle s = self.extOmnibarSession;
 		self.extOmnibarSession = 0;
 		[self.browser closeOmnibar:s];
+	}
+	if (self.extPopupCloseTab != 0) {
+		ri_handle tab = self.extPopupCloseTab;
+		self.extPopupCloseTab = 0;
+		[self closeTab:tab];
+	}
+	if (self.extPromptCloseProfile != 0) {
+		ri_handle prof = self.extPromptCloseProfile;
+		self.extPromptCloseProfile = 0;
+		[self.browser closeProfile:prof];
 	}
 	if (self.extTab != 0) {
 		ri_handle tab = self.extTab;
@@ -2033,6 +2188,16 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 	if (self.extOmnibarSession != 0) {
 		[self.browser closeOmnibar:self.extOmnibarSession];
 		self.extOmnibarSession = 0;
+	}
+	if (self.extPopupCloseTab != 0) {
+		ri_handle tab = self.extPopupCloseTab;
+		self.extPopupCloseTab = 0;
+		[self closeTab:tab];
+	}
+	if (self.extPromptCloseProfile != 0) {
+		ri_handle prof = self.extPromptCloseProfile;
+		self.extPromptCloseProfile = 0;
+		[self.browser closeProfile:prof];
 	}
 	if (self.extTab != 0) {
 		ri_handle tab = self.extTab;

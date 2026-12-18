@@ -649,6 +649,17 @@ class ContractValidatorTests(unittest.TestCase):
                 "page_menu_found_custom_item": True,
                 "page_menu_execute_status": 0,
                 "badge_after_page_menu": "MENU:riarc-page-item",
+                "tab_close_popup_invoke_status": 0,
+                "tab_close_popup_handle_nonzero": True,
+                "tab_close_popup_closed_received": True,
+                "tab_close_popup_closed_tab": 0,
+                "profile_close_prompt_open_status": 0,
+                "profile_close_prompt_install_status": 0,
+                "profile_close_prompt_uninstall_status": 0,
+                "profile_close_with_pending_prompt_status": 0,
+                "profile_close_stale_prompt_respond_status": 7,
+                "profile_close_prompt_cancelled_received": True,
+                "profile_close_prompt_cancelled_code": 7,
                 "commands_list_status": 0,
                 "smoke_command": {
                     "command_name": "smoke-cmd",
@@ -657,6 +668,15 @@ class ContractValidatorTests(unittest.TestCase):
                 },
                 "command_dispatch_status": 0,
                 "badge_after_command": "CMD",
+                "smoke_global_command": {
+                    "command_name": "smoke-global-cmd",
+                    "description": "Run global smoke command",
+                    "shortcut": "⌘⇧9",
+                    "is_global": True,
+                },
+                "global_command_accel_status": 0,
+                "global_command_accel_handled": True,
+                "badge_after_global_command": "GCMD",
                 "omnibox_open_status": 0,
                 "omnibox_query_status": 0,
                 "omnibox_found_candidate": True,
@@ -686,6 +706,21 @@ class ContractValidatorTests(unittest.TestCase):
         bad_omni["v2_extended_validation"]["wave1b_extensions"]["badge_after_omnibox"] = "WRONG"
         with self.assertRaisesRegex(ContractFailure, "RI_CAP_EXTENSION_OMNIBOX"):
             self.verify(bad_omni)
+
+        bad_tab_close_popup = copy.deepcopy(write_val)
+        bad_tab_close_popup["v2_extended_validation"]["wave1b_extensions"]["tab_close_popup_closed_received"] = False
+        with self.assertRaisesRegex(ContractFailure, "write-phase"):
+            self.verify(bad_tab_close_popup)
+
+        bad_profile_close_prompt = copy.deepcopy(write_val)
+        bad_profile_close_prompt["v2_extended_validation"]["wave1b_extensions"]["profile_close_prompt_cancelled_received"] = False
+        with self.assertRaisesRegex(ContractFailure, "write-phase"):
+            self.verify(bad_profile_close_prompt)
+
+        bad_global_cmd = copy.deepcopy(write_val)
+        bad_global_cmd["v2_extended_validation"]["wave1b_extensions"]["global_command_accel_handled"] = False
+        with self.assertRaisesRegex(ContractFailure, "RI_CAP_EXTENSION_COMMANDS"):
+            self.verify(bad_global_cmd)
 
         verify_val = report("verify")
         verify_val["sdk"]["capabilities"] = (1 << 33) | (1 << 34) | (1 << 35)

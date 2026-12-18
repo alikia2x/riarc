@@ -96,6 +96,7 @@ _Static_assert(RI_EXTENSION_PROMPT_BLOCKED == 3, "PROMPT_BLOCKED enum");
 _Static_assert(RI_EXTENSION_PROMPT_FRICTION == 4, "PROMPT_FRICTION enum");
 _Static_assert(RI_EXTENSION_PROMPT_REENABLE == 5, "PROMPT_REENABLE enum");
 _Static_assert(RI_EXTENSION_PROMPT_PERMISSIONS == 6, "PROMPT_PERMISSIONS enum");
+_Static_assert(RI_EXTENSION_PROMPT_RELOAD_PAGE == 7, "PROMPT_RELOAD_PAGE enum");
 _Static_assert(RI_EXTENSION_PROMPT_CANCEL == 0, "PROMPT_CANCEL enum");
 _Static_assert(RI_EXTENSION_PROMPT_ACCEPT == 1, "PROMPT_ACCEPT enum");
 _Static_assert(RI_EXTENSION_PROMPT_ACCEPT_WITH_OPTION == 2, "PROMPT_ACCEPT_WITH_OPTION enum");
@@ -440,6 +441,7 @@ static_assert(RI_CAP_EDITABLE_STATE == (UINT64_C(1) << 32));
 static_assert(RI_CAP_EXTENSIONS == (UINT64_C(1) << 33));
 static_assert(RI_CAP_EXTENSION_COMMANDS == (UINT64_C(1) << 34));
 static_assert(RI_CAP_EXTENSION_OMNIBOX == (UINT64_C(1) << 35));
+static_assert(RI_EXTENSION_PROMPT_RELOAD_PAGE == 7);
 
 int main() {
 	ri_api_v2 api{};

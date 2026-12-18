@@ -151,23 +151,50 @@
            ->GetLastActiveBrowser();
 --- a/chrome/browser/ui/extensions/reload_page_dialog_controller.cc
 +++ b/chrome/browser/ui/extensions/reload_page_dialog_controller.cc
-@@ -10,6 +10,9 @@
+@@ -10,6 +10,10 @@
  #include "base/functional/callback_helpers.h"
  #include "base/strings/utf_string_conversions.h"
  #include "build/build_config.h"
 +#if BUILDFLAG(IS_MAC)
 +#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
++#include "riarc/sdk/chromium/ri_extensions.h"
 +#endif
  #include "chrome/browser/ui/extensions/extension_dialog_utils.h"
  #include "chrome/browser/ui/toolbar/toolbar_action_view_model.h"
  #include "chrome/grit/generated_resources.h"
-@@ -164,6 +167,12 @@ void ReloadPageDialogController::TriggerShow(
+@@ -81,6 +85,11 @@ ReloadPageDialogController::ReloadPageDialogController(
+     : web_contents_(web_contents), browser_context_(browser_context) {}
+ 
+ ReloadPageDialogController::~ReloadPageDialogController() {
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKMode()) {
++    riarc::CancelExtensionReloadPageDialog(web_contents_);
++  }
++#endif
+ #if BUILDFLAG(IS_ANDROID)
+   if (message_ && message_->is_in_queue()) {
+     messages::MessageDispatcherBridge::Get()->DismissMessage(
+@@ -164,6 +173,26 @@ ReloadPageDialogController::AcceptDialogForTesting(bool accept_dialog) {
  }
  
  void ReloadPageDialogController::Show() {
 +#if BUILDFLAG(IS_MAC)
 +  if (riarc::IsSDKMode()) {
-+    OnAcceptSelected();
++    std::string extension_id;
++    std::string extension_name;
++    gfx::Image icon;
++    if (!extensions_info_.empty()) {
++      extension_id = extensions_info_[0].id;
++      extension_name = extensions_info_[0].name;
++      icon = extensions_info_[0].icon;
++    }
++    riarc::ShowExtensionReloadPageDialog(
++        web_contents_, extension_id, extension_name,
++        GetTitle(extensions_info_),
++        l10n_util::GetStringUTF16(IDS_EXTENSION_RELOAD_PAGE_BUBBLE_OK_BUTTON),
++        icon,
++        base::BindOnce(&ReloadPageDialogController::OnAcceptSelected,
++                       weak_ptr_factory_.GetWeakPtr()));
 +    return;
 +  }
 +#endif
@@ -254,12 +281,29 @@
    // with (e.g. if an extension popup attempts to open a PiP window), we should
 --- a/chrome/browser/ui/singleton_tabs.cc
 +++ b/chrome/browser/ui/singleton_tabs.cc
-@@ -52,8 +52,10 @@ void ShowSingletonTabOverwritingNTP(
+@@ -4,6 +4,10 @@
+ 
+ #include "chrome/browser/ui/singleton_tabs.h"
+ 
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
++#endif
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/search/search.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -52,8 +56,16 @@ void ShowSingletonTabOverwritingNTP(
  
  void ShowSingletonTabOverwritingNTP(NavigateParams* params) {
    DCHECK_EQ(params->disposition, WindowOpenDisposition::SINGLETON_TAB);
 -  content::WebContents* contents =
 -      params->browser->GetTabStripModel()->GetActiveWebContents();
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKMode()) {
++    Navigate(params);
++    return;
++  }
++#endif
 +  content::WebContents* contents =
 +      params->browser
 +          ? params->browser->GetTabStripModel()->GetActiveWebContents()
@@ -280,7 +324,7 @@
  #include "chrome/browser/devtools/devtools_window.h"
  #include "chrome/browser/extensions/api/tabs/tabs_constants.h"
  #include "chrome/browser/extensions/api/tabs/windows_util.h"
-@@ -1130,6 +1134,22 @@ ExtensionFunction::ResponseAction WindowsCreateFunction::Run() {
+@@ -1130,6 +1134,55 @@ ExtensionFunction::ResponseAction WindowsCreateFunction::Run() {
    }
  
    // Create a new BrowserWindow if possible.
@@ -289,21 +333,54 @@
 +    const bool is_popup =
 +        window_type == BrowserWindowInterface::TYPE_POPUP ||
 +        !extension_id.empty();
-+    BrowserWindowInterface* sdk_window =
-+        riarc::HandleSdkCreateWindow(window_profile, urls_, is_popup);
++    BrowserWindowInterface* sdk_window = nullptr;
++    if (create_data_ && create_data_->tab_id && urls_.empty() &&
++        source_window && source_window->GetBrowserWindowInterface()) {
++      sdk_window = source_window->GetBrowserWindowInterface();
++    } else {
++      sdk_window =
++          riarc::HandleSdkCreateWindow(window_profile, urls_, is_popup);
++    }
 +    if (!sdk_window) {
 +      return RespondNow(Error(ExtensionTabUtil::kBrowserWindowNotAllowed));
 +    }
-+    return RespondNow(WithArguments(
++    if (sdk_window->GetProfile()->IsOffTheRecord() &&
++        !browser_context()->IsOffTheRecord() &&
++        !include_incognito_information()) {
++      return RespondNow(WithArguments(base::Value()));
++    }
++    base::DictValue window_value =
 +        ExtensionTabUtil::CreateWindowValueForExtension(
 +            *sdk_window, extension(), WindowController::kPopulateTabs,
-+            source_context_type())));
++            source_context_type());
++    if (is_popup) {
++      window_value.Set("type",
++                       api::tabs::ToString(api::tabs::WindowType::kPopup));
++    }
++    if (create_data_) {
++      if (create_data_->left) {
++        window_value.Set("left", window_bounds.x());
++      }
++      if (create_data_->top) {
++        window_value.Set("top", window_bounds.y());
++      }
++      if (create_data_->width) {
++        window_value.Set("width", window_bounds.width());
++      }
++      if (create_data_->height) {
++        window_value.Set("height", window_bounds.height());
++      }
++      if (create_data_->focused) {
++        window_value.Set("focused", *create_data_->focused);
++      }
++    }
++    return RespondNow(WithArguments(std::move(window_value)));
 +  }
 +#endif
    if (GetBrowserWindowCreationStatusForProfile(*window_profile) !=
        BrowserWindowInterface::CreationStatus::kOk) {
      return RespondNow(Error(ExtensionTabUtil::kBrowserWindowNotAllowed));
-@@ -2035,31 +2055,38 @@ bool TabsQueryFunction::MatchesTab(::tabs::TabInterface* candidate_tab,
+@@ -2035,31 +2088,38 @@ bool TabsQueryFunction::MatchesTab(::tabs::TabInterface* candidate_tab,
    }
  
    auto* audible_helper = RecentlyAudibleHelper::FromWebContents(web_contents);
@@ -351,7 +428,7 @@
      return false;
    }
  #endif
-@@ -2708,9 +2735,11 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
+@@ -2708,9 +2768,11 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
  #if !BUILDFLAG(IS_ANDROID)
    if (params->update_properties.auto_discardable) {
      bool state = *params->update_properties.auto_discardable;

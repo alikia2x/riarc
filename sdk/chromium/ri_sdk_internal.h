@@ -715,6 +715,9 @@ void CloseExtensionPopupsForHost(SdkBrowserHost *host);
 void ShutdownExtensionsForProfile(ri_handle profile_id);
 void ShutdownAllExtensions();
 void CancelAllPendingExtensionPrompts();
+void CancelPendingExtensionPromptsForProfile(ri_handle profile_id);
+void CancelPendingExtensionPromptsForTab(ri_handle tab_id);
+void CancelReloadPagePromptsForTab(ri_handle tab_id);
 bool HasPendingExtensionPrompt(uint64_t request_id);
 
 bool DispatchSdkExtensionAccelerator(SdkExtensionKeybindingRegistry *registry, int32_t key_code,

@@ -521,6 +521,8 @@ struct PageExtensionMenuState final : public ui::SimpleMenuModel::Delegate {
 // -----------------------------------------------------------------------------
 
 void CloseExtensionPopupsForTab(ri_handle tab_id) {
+	CancelPendingExtensionPromptsForTab(tab_id);
+
 	std::vector<ri_handle> ids;
 	for (const auto &[id, popup] : LivePopups()) {
 		if (popup->tab_id() == tab_id)
@@ -549,6 +551,11 @@ void CloseExtensionPopupsForHost(SdkBrowserHost *host) {
 }
 
 void ShutdownExtensionsForProfile(ri_handle profile_id) {
+	auto it = Engine::Get().profiles.find(profile_id);
+	if (it != Engine::Get().profiles.end()) {
+		it->second.extension_observer.reset();
+	}
+
 	std::vector<ri_handle> ids;
 	for (const auto &[id, popup] : LivePopups()) {
 		if (popup->profile_id() == profile_id)
@@ -561,10 +568,7 @@ void ShutdownExtensionsForProfile(ri_handle profile_id) {
 		return entry.second->profile_id == profile_id;
 	});
 
-	auto it = Engine::Get().profiles.find(profile_id);
-	if (it != Engine::Get().profiles.end()) {
-		it->second.extension_observer.reset();
-	}
+	CancelPendingExtensionPromptsForProfile(profile_id);
 }
 
 void ShutdownAllExtensions() {

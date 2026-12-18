@@ -182,8 +182,12 @@ void Engine::Emit(PendingEvent event) {
 				const bool popup = value.type == RI_POPUP_CREATED;
 				if (popup && !e.tabs.contains(value.related))
 					return;
+				const bool allow_after_profile_close =
+					value.type == RI_EXTENSION_PROMPT_CANCELLED ||
+					value.type == RI_EXTENSION_POPUP_CLOSED;
 				if (!e.callback || epoch != e.callback_epoch ||
-					(value.profile && !e.profiles.contains(value.profile))) {
+					(!allow_after_profile_close && value.profile &&
+					 !e.profiles.contains(value.profile))) {
 					// A popup not yet handed to a client has no external owner.
 					// Retire it when its queued handoff is cancelled, so
 					// profile_close cannot leak.
@@ -192,7 +196,9 @@ void Engine::Emit(PendingEvent event) {
 					return;
 				}
 				if (!popup && value.tab && !e.tabs.contains(value.tab)) {
-					if (value.type == RI_DOWNLOAD_UPDATED)
+					if (value.type == RI_DOWNLOAD_UPDATED ||
+						value.type == RI_EXTENSION_POPUP_CLOSED ||
+						value.type == RI_EXTENSION_PROMPT_CANCELLED)
 						value.tab = 0;
 					else
 						return;

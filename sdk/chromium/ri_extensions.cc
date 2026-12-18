@@ -492,7 +492,7 @@ protected:
 			return false;
 		return command_service->GetNamedCommands(extension->id(),
 												 extensions::CommandService::ACTIVE,
-												 extensions::CommandService::REGULAR, commands);
+												 extensions::CommandService::ANY_SCOPE, commands);
 	}
 
 	bool RegisterAccelerator(const ui::Accelerator &, const extensions::ExtensionId &,
@@ -900,23 +900,9 @@ ri_status ProfileInstallCrxExtension(ri_handle profile, const char *crx_path) {
 	auto installer = extensions::CrxInstaller::Create(native_profile, std::move(client));
 	installer->set_off_store_install_allow_reason(
 		extensions::CrxInstaller::OffStoreInstallAllowedFromSettingsPage);
-	installer->AddInstallerCallback(base::BindOnce(
-		[](ri_handle profile_id, const std::optional<extensions::CrxInstallError> &error) {
-			auto &eng = Engine::Get();
-			if (!eng.profiles.contains(profile_id))
-				return;
-			if (error.has_value()) {
-				eng.Emit({RI_EXTENSION_INSTALL_FAILED,
-						  profile_id,
-						  0,
-						  0,
-						  0,
-						  RI_FAILED,
-						  base::UTF16ToUTF8(error->message()),
-						  {}});
-			}
-		},
-		profile));
+	// Install success and failure notifications are emitted once via
+	// ExtensionInstallPrompt -> ExtensionInstallUIDesktop ->
+	// riarc::OnExtensionInstallSuccess / riarc::OnExtensionInstallFailure.
 	installer->InstallCrx(base::FilePath(crx_path));
 	return RI_OK;
 }
