@@ -88,6 +88,17 @@ private struct GeneralSettingsPane: View {
 						),
 						isDark: isDark
 					)
+
+					SettingsRowDivider(isDark: isDark)
+
+					SettingsToggleRow(
+						title: "Pin new extensions to Toolbar",
+						isOn: Binding(
+							get: { viewModel.preferences.pinNewExtensionsToToolbar },
+							set: { viewModel.preferences.pinNewExtensionsToToolbar = $0 }
+						),
+						isDark: isDark
+					)
 				}
 
 				SettingsCard(isDark: isDark) {

@@ -379,6 +379,7 @@ final class BrowserPreferences: ObservableObject {
 
 	private enum Key {
 		static let warnBeforeQuitting = "riarc.pref.general.warnBeforeQuitting"
+		static let pinNewExtensionsToToolbar = "riarc.pref.general.pinNewExtensionsToToolbar"
 		static let searchEnginePreset = "riarc.pref.general.searchEnginePreset"
 		static let customSearchEngineURL = "riarc.pref.general.customSearchEngineURL"
 
@@ -402,6 +403,9 @@ final class BrowserPreferences: ObservableObject {
 	// MARK: General
 	@Published var warnBeforeQuitting: Bool {
 		didSet { persistBool(warnBeforeQuitting, forKey: Key.warnBeforeQuitting) }
+	}
+	@Published var pinNewExtensionsToToolbar: Bool {
+		didSet { persistBool(pinNewExtensionsToToolbar, forKey: Key.pinNewExtensionsToToolbar) }
 	}
 	@Published var searchEnginePreset: SearchEnginePreset {
 		didSet { persistString(searchEnginePreset.rawValue, forKey: Key.searchEnginePreset) }
@@ -738,6 +742,7 @@ final class BrowserPreferences: ObservableObject {
 		self.isHydrating = true
 
 		self.warnBeforeQuitting = Self.readBool(userDefaults, key: Key.warnBeforeQuitting, defaultValue: false)
+		self.pinNewExtensionsToToolbar = Self.readBool(userDefaults, key: Key.pinNewExtensionsToToolbar, defaultValue: true)
 		if let rawPreset = userDefaults.string(forKey: Key.searchEnginePreset),
 		   let preset = SearchEnginePreset(rawValue: rawPreset) {
 			self.searchEnginePreset = preset
@@ -1052,11 +1057,27 @@ final class BrowserPreferences: ObservableObject {
 		return defaultCommand
 	}
 
+	func isCustomizedShortcutBinding(_ binding: ShortcutBinding) -> Bool {
+		guard binding.isAssigned else { return false }
+		return customShortcuts.values.contains { $0.isAssigned && $0 == binding }
+	}
+
+	func matchesAnyEffectiveRiArcShortcut(_ binding: ShortcutBinding) -> Bool {
+		guard binding.isAssigned else { return false }
+		for descriptor in Self.defaultShortcutDescriptors {
+			if effectiveBinding(for: descriptor) == binding {
+				return true
+			}
+		}
+		return false
+	}
+
 	// MARK: - Reset All
 
 	func resetAllPreferences() {
 		isHydrating = true
 		warnBeforeQuitting = false
+		pinNewExtensionsToToolbar = true
 		searchEnginePreset = .google
 		customSearchEngineURL = ""
 
@@ -1076,6 +1097,7 @@ final class BrowserPreferences: ObservableObject {
 
 		for key in [
 			Key.warnBeforeQuitting,
+			Key.pinNewExtensionsToToolbar,
 			Key.searchEnginePreset,
 			Key.customSearchEngineURL,
 			Key.peekOnShiftClick,
