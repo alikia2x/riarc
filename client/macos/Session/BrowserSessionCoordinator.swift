@@ -81,6 +81,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	let recoveryMonitor: TabRecoveryMonitor
 	let historyViewModel: SidebarHistoryViewModel
 	var historyRequestProfilesByID: [UInt64: UUID] = [:]
+	var backgroundImportOpenedProfileIDs: Set<UUID> = []
+	var backgroundImportProfileWaiters: [UUID: [(ri_handle?) -> Void]] = [:]
 
 	enum ActiveOmnibarSurface {
 		case commandBar
@@ -519,6 +521,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		isStopped = true
 
 		_ = api.pointee.set_event_callback?(nil, nil)
+		for (_, waiters) in backgroundImportProfileWaiters {
+			for waiter in waiters {
+				waiter(nil)
+			}
+		}
+		backgroundImportProfileWaiters.removeAll()
+		backgroundImportOpenedProfileIDs.removeAll()
 		uninstallDockMenuProvider()
 		sdkBridge.invalidate()
 

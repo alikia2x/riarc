@@ -1,0 +1,477 @@
+import Foundation
+
+/// Deduplicates an `ImportBundle` against existing workspace items and persistent
+/// `import_provenance` rows (with normalized URL fallback). Also supports the
+/// `.intoNewSpace(name:)` mode.
+enum ImportDeduplicator {
+	struct Context {
+		let existingProfiles: [ProfileRecord]
+		let existingSpaces: [SpaceRecord]
+		let existingItems: [SidebarItemRecord]
+		let existingProvenance: [ImportProvenanceRecord]
+		let baseSpaceSortOrder: Int
+
+		init(
+			existingProfiles: [ProfileRecord] = [],
+			existingSpaces: [SpaceRecord] = [],
+			existingItems: [SidebarItemRecord] = [],
+			existingProvenance: [ImportProvenanceRecord] = [],
+			baseSpaceSortOrder: Int = 0
+		) {
+			self.existingProfiles = existingProfiles
+			self.existingSpaces = existingSpaces
+			self.existingItems = existingItems
+			self.existingProvenance = existingProvenance
+			self.baseSpaceSortOrder = baseSpaceSortOrder
+		}
+	}
+
+	struct DeduplicationResult {
+		var bundle: ImportBundle
+		var skippedCount: Int
+	}
+
+	static func apply(
+		bundle rawBundle: ImportBundle,
+		browser: ImportBrowserKind,
+		mode: ImportMode,
+		targetProfileID: UUID?,
+		context: Context
+	) -> DeduplicationResult {
+		switch mode {
+		case let .intoNewSpace(customName):
+			return applyIntoNewSpace(
+				bundle: rawBundle,
+				browser: browser,
+				spaceName: customName,
+				targetProfileID: targetProfileID,
+				context: context
+			)
+		case .mergeSkipDuplicates:
+			return applyMergeSkipDuplicates(
+				bundle: rawBundle,
+				browser: browser,
+				context: context
+			)
+		}
+	}
+
+	// MARK: - Mode: Import into New Space
+
+	private static func applyIntoNewSpace(
+		bundle rawBundle: ImportBundle,
+		browser: ImportBrowserKind,
+		spaceName: String?,
+		targetProfileID: UUID?,
+		context: Context
+	) -> DeduplicationResult {
+		var bundle = rawBundle
+		let resolvedProfileID = targetProfileID
+			?? bundle.spaces.first?.profileID
+			?? bundle.items.first?.profileID
+			?? context.existingProfiles.first?.id
+			?? bundle.profiles.first?.id
+
+		guard let ownerProfileID = resolvedProfileID else {
+			return DeduplicationResult(bundle: bundle, skippedCount: 0)
+		}
+
+		let trimmedName = spaceName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+		let resolvedSpaceName = trimmedName.isEmpty ? "Imported from \(browser.displayName)" : trimmedName
+
+		let newSpace = SpaceRecord(
+			profileID: ownerProfileID,
+			name: resolvedSpaceName,
+			iconName: bundle.spaces.first?.iconName ?? "tray.and.arrow.down",
+			theme: bundle.spaces.first?.theme ?? .default,
+			sortOrder: context.baseSpaceSortOrder
+		)
+
+		var remappedItems: [SidebarItemRecord] = []
+		remappedItems.reserveCapacity(bundle.items.count)
+		var pinnedOrder = 0
+		var todayOrder = 0
+
+		for var item in bundle.items {
+			item.profileID = ownerProfileID
+			if item.section == .favorite {
+				// In "Import into new Space" mode, place favorites into the new space's pinned section
+				// so the existing profile-wide Favorites grid stays untouched.
+				item.section = .pinned
+				item.spaceID = newSpace.id
+				item.parentFolderID = nil
+				item.sortOrder = pinnedOrder
+				pinnedOrder += 1
+			} else if item.section == .pinned {
+				item.spaceID = newSpace.id
+				if item.parentFolderID == nil {
+					item.sortOrder = pinnedOrder
+					pinnedOrder += 1
+				}
+			} else if item.section == .today {
+				item.spaceID = newSpace.id
+				item.parentFolderID = nil
+				item.sortOrder = todayOrder
+				todayOrder += 1
+			}
+			remappedItems.append(item)
+		}
+
+		var remappedSplits: [SplitGroupRecord] = []
+		for var group in bundle.splitGroups {
+			group.profileID = ownerProfileID
+			group.spaceID = newSpace.id
+			remappedSplits.append(group)
+		}
+
+		let oldSpaceIDs = Set(bundle.spaces.map(\.id))
+		let wasCollapsed = !bundle.collapsedPinnedSpaceIDs.isDisjoint(with: oldSpaceIDs)
+		bundle.collapsedPinnedSpaceIDs = wasCollapsed ? [newSpace.id] : []
+
+		bundle.spaces = [newSpace]
+		bundle.items = remappedItems
+		bundle.splitGroups = remappedSplits
+		bundle.activeSpaceID = newSpace.id
+		if let firstActive = bundle.activeItemIDBySpaceID.values.first {
+			bundle.activeItemIDBySpaceID = [newSpace.id: firstActive]
+		} else {
+			bundle.activeItemIDBySpaceID = [:]
+		}
+		bundle.profiles = bundle.profiles.filter { profile in
+			profile.id == ownerProfileID && !context.existingProfiles.contains(where: { $0.id == profile.id })
+		}
+		// Keep archives attached to the new space.
+		bundle.archives = bundle.archives.map { var a = $0; a.profileID = ownerProfileID; a.spaceID = newSpace.id; return a }
+		// Retarget SDK payloads when the caller explicitly selected a target profile.
+		if let explicitTarget = targetProfileID {
+			bundle.profilePayloads = bundle.profilePayloads.map { payload in
+				ImportProfilePayload(
+					sourceProfileKey: payload.sourceProfileKey,
+					sourceProfileDisplayName: payload.sourceProfileDisplayName,
+					targetProfileID: explicitTarget,
+					history: payload.history,
+					favicons: payload.favicons,
+					extensions: payload.extensions,
+					searchEngines: payload.searchEngines,
+					autofillAddresses: payload.autofillAddresses,
+					autofillCards: payload.autofillCards,
+					passwords: payload.passwords,
+					cookies: payload.cookies,
+					categoryFailures: payload.categoryFailures
+				)
+			}
+		}
+		// Tag provenance with the resolved target profile.
+		bundle.provenance = bundle.provenance.map { p in
+			ImportProvenanceRecord(
+				id: p.id,
+				sourceBrowser: p.sourceBrowser,
+				sourceProfile: p.sourceProfile,
+				sourceItemID: p.sourceItemID,
+				normalizedURL: p.normalizedURL,
+				entityKind: p.entityKind,
+				targetID: p.targetID,
+				profileID: ownerProfileID,
+				importedAt: p.importedAt
+			)
+		}
+
+		return DeduplicationResult(bundle: bundle, skippedCount: 0)
+	}
+
+	// MARK: - Mode: Merge / Skip Duplicates (Default)
+
+	private static func applyMergeSkipDuplicates(
+		bundle rawBundle: ImportBundle,
+		browser: ImportBrowserKind,
+		context: Context
+	) -> DeduplicationResult {
+		var bundle = rawBundle
+		var skippedCount = 0
+
+		// Build provenance lookup sets.
+		struct SourceItemKey: Hashable {
+			let browser: String
+			let profile: String
+			let kind: ImportEntityKind
+			let sourceItemID: String
+		}
+		struct URLKey: Hashable {
+			let profileID: UUID
+			let kind: ImportEntityKind
+			let normalizedURL: String
+		}
+
+		var seenSourceKeys: Set<SourceItemKey> = []
+		var seenURLKeys: Set<URLKey> = []
+		var provenanceFolderTargetBySourceKey: [SourceItemKey: UUID] = [:]
+		var provenanceSpaceTargetBySourceKey: [SourceItemKey: UUID] = [:]
+
+		for record in context.existingProvenance {
+			if let srcID = record.sourceItemID, !srcID.isEmpty {
+				let key = SourceItemKey(
+					browser: record.sourceBrowser,
+					profile: record.sourceProfile,
+					kind: record.entityKind,
+					sourceItemID: srcID
+				)
+				seenSourceKeys.insert(key)
+				if record.entityKind == .folder, let tid = record.targetID.flatMap(UUID.init(uuidString:)) {
+					provenanceFolderTargetBySourceKey[key] = tid
+				} else if record.entityKind == .space, let tid = record.targetID.flatMap(UUID.init(uuidString:)) {
+					provenanceSpaceTargetBySourceKey[key] = tid
+				}
+			}
+			if let pid = record.profileID, let normURL = record.normalizedURL, !normURL.isEmpty {
+				seenURLKeys.insert(URLKey(profileID: pid, kind: record.entityKind, normalizedURL: normURL))
+			}
+		}
+
+		// Also seed normalized URL fallback from existing workspace items.
+		var existingTabURLsByProfileAndSection: [String: Set<String>] = [:]
+		let existingSpaceIDSet = Set(context.existingSpaces.map(\.id))
+		let existingItemIDSet = Set(context.existingItems.map(\.id))
+		var existingSpacesByProfileAndName: [String: SpaceRecord] = [:]
+
+		for space in context.existingSpaces {
+			let key = "\(space.profileID.uuidString):\(space.name.lowercased())"
+			if existingSpacesByProfileAndName[key] == nil {
+				existingSpacesByProfileAndName[key] = space
+			}
+		}
+
+		for item in context.existingItems where item.kind == .tab {
+			if let normURL = ImportURLNormalizer.canonicalKey(item.effectiveURL) {
+				let bucketKey = "\(item.profileID.uuidString):\(item.section.rawValue)"
+				existingTabURLsByProfileAndSection[bucketKey, default: []].insert(normURL)
+			}
+		}
+
+		// Map provenance records by targetID for fast lookup.
+		var provByTargetID: [String: ImportProvenanceRecord] = [:]
+		for p in bundle.provenance {
+			if let tid = p.targetID {
+				provByTargetID[tid] = p
+			}
+		}
+
+		// 1. Deduplicate / reuse existing spaces.
+		var keptSpaces: [SpaceRecord] = []
+		var spaceRemap: [UUID: UUID] = [:]
+
+		for space in bundle.spaces {
+			if let prov = provByTargetID[space.id.uuidString],
+			   let srcID = prov.sourceItemID {
+				let srcKey = SourceItemKey(browser: prov.sourceBrowser, profile: prov.sourceProfile, kind: .space, sourceItemID: srcID)
+				if let existingSpaceID = provenanceSpaceTargetBySourceKey[srcKey],
+				   existingSpaceIDSet.contains(existingSpaceID) {
+					spaceRemap[space.id] = existingSpaceID
+					skippedCount += 1
+					continue
+				}
+			}
+			let nameKey = "\(space.profileID.uuidString):\(space.name.lowercased())"
+			if let existingSpace = existingSpacesByProfileAndName[nameKey] {
+				spaceRemap[space.id] = existingSpace.id
+				skippedCount += 1
+				continue
+			}
+			keptSpaces.append(space)
+		}
+
+		// 2. Deduplicate folders first (topologically) so children can reparent into existing folders.
+		var folderRemap: [UUID: UUID] = [:]
+		var keptFolders: [SidebarItemRecord] = []
+		var droppedItemIDs: Set<UUID> = []
+
+		for var folder in bundle.items where folder.kind == .folder {
+			if let oldSpaceID = folder.spaceID, let mappedSpaceID = spaceRemap[oldSpaceID] {
+				folder.spaceID = mappedSpaceID
+			}
+			if let parentID = folder.parentFolderID, let mappedParentID = folderRemap[parentID] {
+				folder.parentFolderID = mappedParentID
+			}
+
+			if let prov = provByTargetID[folder.id.uuidString],
+			   let srcID = prov.sourceItemID {
+				let srcKey = SourceItemKey(browser: prov.sourceBrowser, profile: prov.sourceProfile, kind: .folder, sourceItemID: srcID)
+				if let existingFolderID = provenanceFolderTargetBySourceKey[srcKey],
+				   existingItemIDSet.contains(existingFolderID) {
+					folderRemap[folder.id] = existingFolderID
+					droppedItemIDs.insert(folder.id)
+					skippedCount += 1
+					continue
+				}
+			}
+			// Fallback: match existing folder by (profileID, spaceID, parentFolderID, title).
+			if let existingFolder = context.existingItems.first(where: {
+				$0.kind == .folder
+					&& $0.profileID == folder.profileID
+					&& $0.spaceID == folder.spaceID
+					&& $0.parentFolderID == folder.parentFolderID
+					&& $0.title.caseInsensitiveCompare(folder.title) == .orderedSame
+			}) {
+				folderRemap[folder.id] = existingFolder.id
+				droppedItemIDs.insert(folder.id)
+				skippedCount += 1
+				continue
+			}
+			keptFolders.append(folder)
+		}
+
+		// 3. Deduplicate tabs using exact provenance ID OR normalized URL fallback.
+		var keptTabs: [SidebarItemRecord] = []
+		var newURLsAdded: Set<String> = []
+		var keptFolderIDs = Set(keptFolders.map(\.id))
+		keptFolderIDs.formUnion(existingItemIDSet)
+
+		for var tab in bundle.items where tab.kind == .tab {
+			if let oldSpaceID = tab.spaceID, let mappedSpaceID = spaceRemap[oldSpaceID] {
+				tab.spaceID = mappedSpaceID
+			}
+			if let parentID = tab.parentFolderID, let mappedParentID = folderRemap[parentID] {
+				tab.parentFolderID = mappedParentID
+			}
+			if let parentID = tab.parentFolderID, !keptFolderIDs.contains(parentID) {
+				tab.parentFolderID = nil
+			}
+
+			let entityKind: ImportEntityKind
+			switch tab.section {
+			case .favorite: entityKind = .favorite
+			case .pinned: entityKind = .pinnedTab
+			case .today: entityKind = .todayTab
+			}
+
+			var isDuplicate = false
+			if let prov = provByTargetID[tab.id.uuidString],
+			   let srcID = prov.sourceItemID {
+				let srcKey = SourceItemKey(browser: prov.sourceBrowser, profile: prov.sourceProfile, kind: entityKind, sourceItemID: srcID)
+				if seenSourceKeys.contains(srcKey) {
+					isDuplicate = true
+				}
+			}
+
+			if !isDuplicate, let normURL = ImportURLNormalizer.canonicalKey(tab.effectiveURL) {
+				let urlKey = URLKey(profileID: tab.profileID, kind: entityKind, normalizedURL: normURL)
+				let bucketKey = "\(tab.profileID.uuidString):\(tab.section.rawValue)"
+				if seenURLKeys.contains(urlKey)
+					|| (existingTabURLsByProfileAndSection[bucketKey]?.contains(normURL) == true)
+					|| newURLsAdded.contains("\(bucketKey):\(normURL)") {
+					isDuplicate = true
+				} else {
+					newURLsAdded.insert("\(bucketKey):\(normURL)")
+				}
+			}
+
+			if isDuplicate {
+				droppedItemIDs.insert(tab.id)
+				skippedCount += 1
+				continue
+			}
+
+			keptTabs.append(tab)
+		}
+
+		// 4. Reconcile split groups: keep only groups with >= 2 surviving tabs.
+		var keptTabCountsByGroup: [UUID: Int] = [:]
+		for tab in keptTabs {
+			if let gid = tab.splitGroupID {
+				keptTabCountsByGroup[gid, default: 0] += 1
+			}
+		}
+		var keptSplitGroups: [SplitGroupRecord] = []
+		var validGroupIDs: Set<UUID> = []
+		for var group in bundle.splitGroups {
+			guard let count = keptTabCountsByGroup[group.id], count >= 2 else { continue }
+			if let oldSpaceID = group.spaceID, let mappedSpaceID = spaceRemap[oldSpaceID] {
+				group.spaceID = mappedSpaceID
+			}
+			keptSplitGroups.append(group)
+			validGroupIDs.insert(group.id)
+		}
+		for index in keptTabs.indices {
+			if let gid = keptTabs[index].splitGroupID, !validGroupIDs.contains(gid) {
+				keptTabs[index].splitGroupID = nil
+				keptTabs[index].splitOrder = nil
+			}
+		}
+
+		// 5. Deduplicate archives by provenance ID or normalized URL.
+		var keptArchives: [ArchiveRecord] = []
+		for var archive in bundle.archives {
+			if let oldSpaceID = archive.spaceID, let mappedSpaceID = spaceRemap[oldSpaceID] {
+				archive.spaceID = mappedSpaceID
+			}
+			var isDup = false
+			if let prov = provByTargetID[archive.id.uuidString],
+			   let srcID = prov.sourceItemID {
+				let srcKey = SourceItemKey(browser: prov.sourceBrowser, profile: prov.sourceProfile, kind: .archive, sourceItemID: srcID)
+				if seenSourceKeys.contains(srcKey) { isDup = true }
+			}
+			if !isDup, let normURL = ImportURLNormalizer.canonicalKey(archive.url) {
+				let urlKey = URLKey(profileID: archive.profileID, kind: .archive, normalizedURL: normURL)
+				if seenURLKeys.contains(urlKey) { isDup = true }
+			}
+			if isDup {
+				skippedCount += 1
+			} else {
+				keptArchives.append(archive)
+			}
+		}
+
+		// 6. Keep provenance records only for surviving entities.
+		let survivingIDs = Set(keptSpaces.map(\.id.uuidString))
+			.union(keptFolders.map(\.id.uuidString))
+			.union(keptTabs.map(\.id.uuidString))
+			.union(keptSplitGroups.map(\.id.uuidString))
+			.union(keptArchives.map(\.id.uuidString))
+
+		let keptProvenance = bundle.provenance.filter { record in
+			guard let tid = record.targetID else { return false }
+			return survivingIDs.contains(tid)
+		}
+
+		// 7. Remap activeSpaceID, activeItemIDBySpaceID, and collapsedPinnedSpaceIDs.
+		bundle.spaces = keptSpaces
+		bundle.items = keptFolders + keptTabs
+		bundle.splitGroups = keptSplitGroups
+		bundle.archives = keptArchives
+		bundle.provenance = keptProvenance
+		bundle.duplicateItemsSkipped = skippedCount
+
+		var remappedCollapsed: Set<UUID> = []
+		for spaceID in bundle.collapsedPinnedSpaceIDs {
+			let resolved = spaceRemap[spaceID] ?? spaceID
+			if keptSpaces.contains(where: { $0.id == resolved }) {
+				remappedCollapsed.insert(resolved)
+			}
+		}
+		bundle.collapsedPinnedSpaceIDs = remappedCollapsed
+
+		if let activeSpaceID = bundle.activeSpaceID {
+			if let mapped = spaceRemap[activeSpaceID] {
+				bundle.activeSpaceID = mapped
+			} else if !keptSpaces.contains(where: { $0.id == activeSpaceID }) {
+				bundle.activeSpaceID = keptSpaces.first?.id
+			}
+		}
+
+		var remappedActiveItems: [UUID: UUID] = [:]
+		for (spaceID, itemID) in bundle.activeItemIDBySpaceID {
+			guard !droppedItemIDs.contains(itemID) else { continue }
+			let resolvedSpaceID = spaceRemap[spaceID] ?? spaceID
+			if keptSpaces.contains(where: { $0.id == resolvedSpaceID }) || existingSpaceIDSet.contains(resolvedSpaceID) {
+				remappedActiveItems[resolvedSpaceID] = itemID
+			}
+		}
+		bundle.activeItemIDBySpaceID = remappedActiveItems
+
+		let referencedProfileIDs = Set(bundle.spaces.map(\.profileID)).union(bundle.items.map(\.profileID))
+		bundle.profiles = bundle.profiles.filter { referencedProfileIDs.contains($0.id) }
+
+		// Note: browser parameter retained for clarity / future per-browser rules.
+		_ = browser
+		return DeduplicationResult(bundle: bundle, skippedCount: skippedCount)
+	}
+}

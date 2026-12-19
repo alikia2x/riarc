@@ -400,6 +400,44 @@ extension WorkspaceStore {
 				try stepDone(stmt)
 			}
 		}
+
+		if currentVersion < 10 {
+			try withTransaction {
+				try ensureColumnExists(
+					table: "sidebar_items",
+					column: "is_muted",
+					definition: "INTEGER NOT NULL DEFAULT 0"
+				)
+				try execute(
+					"""
+					CREATE TABLE IF NOT EXISTS import_provenance (
+						id TEXT PRIMARY KEY,
+						source_browser TEXT NOT NULL,
+						source_profile TEXT NOT NULL,
+						source_item_id TEXT,
+						normalized_url TEXT,
+						entity_kind TEXT NOT NULL,
+						target_id TEXT,
+						profile_id TEXT REFERENCES profiles(id) ON DELETE CASCADE,
+						imported_at REAL NOT NULL
+					);
+
+					CREATE INDEX IF NOT EXISTS idx_import_provenance_source_item
+						ON import_provenance(source_browser, source_profile, entity_kind, source_item_id);
+					CREATE INDEX IF NOT EXISTS idx_import_provenance_url
+						ON import_provenance(profile_id, entity_kind, normalized_url);
+					"""
+				)
+
+				let stmt = try prepare(
+					"INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?);"
+				)
+				defer { sqlite3_finalize(stmt) }
+				bindInt(stmt, index: 1, value: 10)
+				bindDate(stmt, index: 2, value: Date())
+				try stepDone(stmt)
+			}
+		}
 	}
 
 	func verifyForeignKeyIntegrity(tables: [String]) throws {

@@ -165,7 +165,6 @@ extension BrowserSessionCoordinator {
 			splitGroups: plan.splitGroups,
 			setActiveSpaceID: plan.activeSpaceID
 		)
-		undoStack.clear()
 		try reloadSnapshot(refreshing: .all)
 
 		if let importedActiveSpaceID = plan.activeSpaceID,

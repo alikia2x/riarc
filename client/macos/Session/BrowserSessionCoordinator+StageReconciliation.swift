@@ -311,6 +311,12 @@ extension BrowserSessionCoordinator {
 		var runtime = LiveTabRuntimeState(itemID: item.id, profileID: item.profileID, handle: newHandle)
 		runtime.provisionalURL = targetURL
 		runtime.committedURL = (targetURL == "about:blank") ? "about:blank" : item.effectiveURL
+		if item.isMuted {
+			let muteStatus = api.pointee.tab_set_muted?(newHandle, 1) ?? RI_UNSUPPORTED
+			if muteStatus == RI_OK {
+				runtime.isMuted = true
+			}
+		}
 		state.tabRuntime.registerLiveTab(runtime)
 		syncWindowHostTabs(forProfile: item.profileID)
 		return newHandle

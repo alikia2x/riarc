@@ -277,6 +277,7 @@ struct LayoutTests {
 		WorkspaceSessionTests.runAll()
 		WorkspaceUITests.runAll()
 		WorkspaceImporterTests.runAll()
+		MultiBrowserImportTests.runAll()
 		WorkspaceArchiveTests.runAll()
 		WorkspaceUndoTests.runAll()
 		WorkspaceRecoverySleepTests.runAll()

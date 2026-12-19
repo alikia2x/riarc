@@ -402,6 +402,7 @@ struct SidebarItemRecord: Identifiable, Codable, Equatable, Sendable {
 	var isSleeping: Bool
 	var splitGroupID: UUID?
 	var splitOrder: Int?
+	var isMuted: Bool
 
 	init(
 		id: UUID = UUID(),
@@ -426,7 +427,8 @@ struct SidebarItemRecord: Identifiable, Codable, Equatable, Sendable {
 		savedScrollY: Double? = nil,
 		isSleeping: Bool = false,
 		splitGroupID: UUID? = nil,
-		splitOrder: Int? = nil
+		splitOrder: Int? = nil,
+		isMuted: Bool = false
 	) {
 		self.id = id
 		self.profileID = profileID
@@ -451,6 +453,7 @@ struct SidebarItemRecord: Identifiable, Codable, Equatable, Sendable {
 		self.isSleeping = isSleeping
 		self.splitGroupID = splitGroupID
 		self.splitOrder = splitOrder
+		self.isMuted = isMuted
 	}
 
 	var savedScrollPosition: SavedScrollPosition? {

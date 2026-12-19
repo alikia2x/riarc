@@ -7,6 +7,8 @@ enum ChromeImporter {
 		let bookmarksURL: URL
 	}
 
+	// MARK: - Legacy Plan API (Preserved for Existing Callers & Tests)
+
 	static func buildPlan(
 		from url: URL,
 		resolver: ProfileImportResolver,
@@ -20,100 +22,15 @@ enum ChromeImporter {
 		var nextSpaceSortOrder = baseSortOrder
 
 		for source in sources {
-			let data: Data
-			do {
-				data = try Data(contentsOf: source.bookmarksURL)
-			} catch {
-				throw WorkspaceImporterError.malformedData(
-					"Unable to read Chrome bookmarks at \(source.bookmarksURL.path): \(error.localizedDescription)"
-				)
-			}
-
-			let json: Any
-			do {
-				json = try JSONSerialization.jsonObject(with: data, options: [])
-			} catch {
-				throw WorkspaceImporterError.malformedData(
-					"Invalid JSON in Chrome bookmarks at \(source.bookmarksURL.path): \(error.localizedDescription)"
-				)
-			}
-
-			guard let root = json as? [String: Any],
-			      let roots = root["roots"] as? [String: Any] else {
-				throw WorkspaceImporterError.malformedData(
-					"Missing roots dictionary in Chrome bookmarks at \(source.bookmarksURL.path)."
-				)
-			}
-
-			let placeholderProfileID = UUID()
-			let spaceName = source.displayName.caseInsensitiveCompare("Default") == .orderedSame
-				? "Chrome"
-				: source.displayName
-			var space = SpaceRecord(
-				profileID: placeholderProfileID,
-				name: spaceName,
-				iconName: "globe",
-				theme: .default,
+			let parsed = try parseBookmarksFile(
+				bookmarksURL: source.bookmarksURL,
+				spaceName: source.displayName.caseInsensitiveCompare("Default") == .orderedSame ? "Chrome" : source.displayName,
 				sortOrder: nextSpaceSortOrder,
-				activeItemID: nil,
-				createdAt: Date()
+				sourceBrowser: ImportBrowserKind.chrome.rawValue,
+				sourceProfile: source.dirKey,
+				recordProvenance: false
 			)
-
-			var profileItems: [SidebarItemRecord] = []
-			var topSortOrder = 0
-
-			if let bookmarkBar = roots["bookmark_bar"] as? [String: Any],
-			   let children = bookmarkBar["children"] as? [[String: Any]] {
-				collectNodes(
-					children,
-					profileID: placeholderProfileID,
-					spaceID: space.id,
-					parentFolderID: nil,
-					startSortOrder: &topSortOrder,
-					into: &profileItems
-				)
-			}
-
-			for (rootKey, fallbackTitle) in [("other", "Other Bookmarks"), ("synced", "Mobile Bookmarks")] {
-				guard let rootNode = roots[rootKey] as? [String: Any],
-				      let children = rootNode["children"] as? [[String: Any]],
-				      !children.isEmpty else {
-					continue
-				}
-				let rawTitle = (rootNode["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-				let folderTitle = rawTitle.isEmpty ? fallbackTitle : rawTitle
-				let folderID = UUID()
-				let folder = SidebarItemRecord(
-					id: folderID,
-					profileID: placeholderProfileID,
-					spaceID: space.id,
-					parentFolderID: nil,
-					section: .pinned,
-					kind: .folder,
-					title: folderTitle,
-					iconName: "folder",
-					isCollapsed: false,
-					sortOrder: topSortOrder,
-					createdAt: parseChromeDate(rootNode["date_added"]) ?? Date()
-				)
-				var nestedStart = 0
-				var nestedItems: [SidebarItemRecord] = []
-				collectNodes(
-					children,
-					profileID: placeholderProfileID,
-					spaceID: space.id,
-					parentFolderID: folderID,
-					startSortOrder: &nestedStart,
-					into: &nestedItems
-				)
-				if !nestedItems.isEmpty {
-					profileItems.append(folder)
-					profileItems.append(contentsOf: nestedItems)
-					topSortOrder += 1
-				}
-			}
-
-			if !profileItems.isEmpty {
+			if !parsed.items.isEmpty {
 				let preferredEngineKey = source.dirKey.caseInsensitiveCompare("Default") == .orderedSame
 					? "default"
 					: source.dirKey
@@ -122,7 +39,9 @@ enum ChromeImporter {
 					preferredEngineKey: preferredEngineKey,
 					displayName: source.displayName
 				)
+				var space = parsed.space
 				space.profileID = profile.id
+				var profileItems = parsed.items
 				for index in profileItems.indices {
 					profileItems[index].profileID = profile.id
 				}
@@ -139,6 +58,231 @@ enum ChromeImporter {
 			items: items,
 			activeSpaceID: spaces.first?.id
 		)
+	}
+
+	// MARK: - Full Multi-Browser Chromium-Family Import Bundle API
+
+	static func buildBundle(
+		browser: ImportBrowserKind,
+		profiles selectedProfiles: [DiscoveredBrowserProfile],
+		selectedCategories: Set<ImportCategory>,
+		resolver: ProfileImportResolver,
+		baseSortOrder: Int,
+		keyCache: ChromiumKeyCache? = nil,
+		allowKeychain: Bool = false,
+		cancellation: ImportCancellationToken? = nil
+	) throws -> ImportBundle {
+		var bundle = ImportBundle()
+		var nextSpaceSortOrder = baseSortOrder
+		let wantBookmarks = selectedCategories.contains(.pinnedTabs)
+			|| selectedCategories.contains(.folders)
+			|| selectedCategories.contains(.spacesAndTabs)
+		let wantSDKCategories = selectedCategories.contains(where: { $0.isSDKCategory })
+
+		for sourceProfile in selectedProfiles {
+			try cancellation?.throwIfCancelled()
+			let preferredEngineKey = sourceProfile.isDefault ? "default" : sourceProfile.directoryBasename
+			let targetProfile = resolver.resolve(
+				sourceKey: "\(browser.rawValue):\(sourceProfile.sourceKey)",
+				preferredEngineKey: preferredEngineKey,
+				displayName: sourceProfile.displayName
+			)
+
+			let bookmarksURL = sourceProfile.profileDirectoryURL.appendingPathComponent("Bookmarks", isDirectory: false)
+			if wantBookmarks && FileManager.default.fileExists(atPath: bookmarksURL.path) {
+				let spaceName = sourceProfile.isDefault ? browser.displayName : sourceProfile.displayName
+				let parsed = try parseBookmarksFile(
+					bookmarksURL: bookmarksURL,
+					spaceName: spaceName,
+					sortOrder: nextSpaceSortOrder,
+					sourceBrowser: browser.rawValue,
+					sourceProfile: sourceProfile.sourceKey,
+					recordProvenance: true
+				)
+				if !parsed.items.isEmpty {
+					var space = parsed.space
+					space.profileID = targetProfile.id
+					var profileItems = parsed.items
+					for index in profileItems.indices {
+						profileItems[index].profileID = targetProfile.id
+					}
+					let prov = parsed.provenance.map { p in
+						ImportProvenanceRecord(
+							id: p.id,
+							sourceBrowser: p.sourceBrowser,
+							sourceProfile: p.sourceProfile,
+							sourceItemID: p.sourceItemID,
+							normalizedURL: p.normalizedURL,
+							entityKind: p.entityKind,
+							targetID: p.targetID,
+							profileID: targetProfile.id,
+							importedAt: p.importedAt
+						)
+					}
+					bundle.spaces.append(space)
+					bundle.items.append(contentsOf: profileItems)
+					bundle.provenance.append(contentsOf: prov)
+					bundle.provenance.append(
+						ImportProvenanceRecord(
+							sourceBrowser: browser.rawValue,
+							sourceProfile: sourceProfile.sourceKey,
+							sourceItemID: "space:\(sourceProfile.sourceKey)",
+							normalizedURL: nil,
+							entityKind: .space,
+							targetID: space.id.uuidString,
+							profileID: targetProfile.id
+						)
+					)
+					if bundle.activeSpaceID == nil {
+						bundle.activeSpaceID = space.id
+					}
+					nextSpaceSortOrder += 1
+				}
+			}
+
+			if wantSDKCategories {
+				let payload = try ArcImporter.readChromiumSDKPayload(
+					for: sourceProfile,
+					targetProfileID: targetProfile.id,
+					browser: browser,
+					selectedCategories: selectedCategories,
+					keyCache: keyCache,
+					allowKeychain: allowKeychain,
+					cancellation: cancellation
+				)
+				bundle.profilePayloads.append(payload)
+			}
+		}
+
+		bundle.profiles = resolver.filterCreatedProfiles(referencedBy: bundle.spaces, items: bundle.items)
+		return bundle
+	}
+
+	// MARK: - Bookmarks Parsing
+
+	private static func parseBookmarksFile(
+		bookmarksURL: URL,
+		spaceName: String,
+		sortOrder: Int,
+		sourceBrowser: String,
+		sourceProfile: String,
+		recordProvenance: Bool
+	) throws -> (space: SpaceRecord, items: [SidebarItemRecord], provenance: [ImportProvenanceRecord]) {
+		let data: Data
+		do {
+			data = try Data(contentsOf: bookmarksURL)
+		} catch {
+			throw WorkspaceImporterError.malformedData(
+				"Unable to read Chrome bookmarks at \(bookmarksURL.path): \(error.localizedDescription)"
+			)
+		}
+
+		let json: Any
+		do {
+			json = try JSONSerialization.jsonObject(with: data, options: [])
+		} catch {
+			throw WorkspaceImporterError.malformedData(
+				"Invalid JSON in Chrome bookmarks at \(bookmarksURL.path): \(error.localizedDescription)"
+			)
+		}
+
+		guard let root = json as? [String: Any],
+		      let roots = root["roots"] as? [String: Any] else {
+			throw WorkspaceImporterError.malformedData(
+				"Missing roots dictionary in Chrome bookmarks at \(bookmarksURL.path)."
+			)
+		}
+
+		let placeholderProfileID = UUID()
+		let space = SpaceRecord(
+			profileID: placeholderProfileID,
+			name: spaceName,
+			iconName: "globe",
+			theme: .default,
+			sortOrder: sortOrder,
+			activeItemID: nil,
+			createdAt: Date()
+		)
+
+		var profileItems: [SidebarItemRecord] = []
+		var provenance: [ImportProvenanceRecord] = []
+		var topSortOrder = 0
+
+		if let bookmarkBar = roots["bookmark_bar"] as? [String: Any],
+		   let children = bookmarkBar["children"] as? [[String: Any]] {
+			collectNodes(
+				children,
+				profileID: placeholderProfileID,
+				spaceID: space.id,
+				parentFolderID: nil,
+				sourceBrowser: sourceBrowser,
+				sourceProfile: sourceProfile,
+				recordProvenance: recordProvenance,
+				startSortOrder: &topSortOrder,
+				into: &profileItems,
+				provenance: &provenance
+			)
+		}
+
+		for (rootKey, fallbackTitle) in [("other", "Other Bookmarks"), ("synced", "Mobile Bookmarks")] {
+			guard let rootNode = roots[rootKey] as? [String: Any],
+			      let children = rootNode["children"] as? [[String: Any]],
+			      !children.isEmpty else {
+				continue
+			}
+			let rawTitle = (rootNode["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+			let folderTitle = rawTitle.isEmpty ? fallbackTitle : rawTitle
+			let folderID = UUID()
+			let folder = SidebarItemRecord(
+				id: folderID,
+				profileID: placeholderProfileID,
+				spaceID: space.id,
+				parentFolderID: nil,
+				section: .pinned,
+				kind: .folder,
+				title: folderTitle,
+				iconName: "folder",
+				isCollapsed: false,
+				sortOrder: topSortOrder,
+				createdAt: ImportTimeConverter.dateFromWebKitRaw(rootNode["date_added"]) ?? Date()
+			)
+			var nestedStart = 0
+			var nestedItems: [SidebarItemRecord] = []
+			var nestedProv: [ImportProvenanceRecord] = []
+			collectNodes(
+				children,
+				profileID: placeholderProfileID,
+				spaceID: space.id,
+				parentFolderID: folderID,
+				sourceBrowser: sourceBrowser,
+				sourceProfile: sourceProfile,
+				recordProvenance: recordProvenance,
+				startSortOrder: &nestedStart,
+				into: &nestedItems,
+				provenance: &nestedProv
+			)
+			if !nestedItems.isEmpty {
+				profileItems.append(folder)
+				profileItems.append(contentsOf: nestedItems)
+				if recordProvenance {
+					provenance.append(
+						ImportProvenanceRecord(
+							sourceBrowser: sourceBrowser,
+							sourceProfile: sourceProfile,
+							sourceItemID: (rootNode["guid"] as? String) ?? (rootNode["id"] as? String) ?? "root:\(rootKey)",
+							normalizedURL: nil,
+							entityKind: .folder,
+							targetID: folderID.uuidString,
+							profileID: placeholderProfileID
+						)
+					)
+					provenance.append(contentsOf: nestedProv)
+				}
+				topSortOrder += 1
+			}
+		}
+
+		return (space, profileItems, provenance)
 	}
 
 	private static func discoverProfileSources(from url: URL, isDirectory: Bool) throws -> [ChromeProfileSource] {
@@ -236,13 +380,18 @@ enum ChromeImporter {
 		profileID: UUID,
 		spaceID: UUID,
 		parentFolderID: UUID?,
+		sourceBrowser: String,
+		sourceProfile: String,
+		recordProvenance: Bool,
 		startSortOrder: inout Int,
-		into output: inout [SidebarItemRecord]
+		into output: inout [SidebarItemRecord],
+		provenance: inout [ImportProvenanceRecord]
 	) {
 		for node in nodes {
 			let type = node["type"] as? String
 			let rawName = (node["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-			let createdAt = parseChromeDate(node["date_added"]) ?? Date()
+			let createdAt = ImportTimeConverter.dateFromWebKitRaw(node["date_added"]) ?? Date()
+			let sourceItemID = (node["guid"] as? String) ?? (node["id"] as? String)
 
 			if type == "folder" {
 				let folderTitle = rawName.isEmpty ? "Untitled Folder" : rawName
@@ -261,6 +410,19 @@ enum ChromeImporter {
 					createdAt: createdAt
 				)
 				output.append(folder)
+				if recordProvenance {
+					provenance.append(
+						ImportProvenanceRecord(
+							sourceBrowser: sourceBrowser,
+							sourceProfile: sourceProfile,
+							sourceItemID: sourceItemID,
+							normalizedURL: nil,
+							entityKind: .folder,
+							targetID: folderID.uuidString,
+							profileID: profileID
+						)
+					)
+				}
 				startSortOrder += 1
 
 				if let children = node["children"] as? [[String: Any]] {
@@ -270,8 +432,12 @@ enum ChromeImporter {
 						profileID: profileID,
 						spaceID: spaceID,
 						parentFolderID: folderID,
+						sourceBrowser: sourceBrowser,
+						sourceProfile: sourceProfile,
+						recordProvenance: recordProvenance,
 						startSortOrder: &childSortOrder,
-						into: &output
+						into: &output,
+						provenance: &provenance
 					)
 				}
 			} else if type == "url" {
@@ -292,25 +458,21 @@ enum ChromeImporter {
 					createdAt: createdAt
 				)
 				output.append(tab)
+				if recordProvenance {
+					provenance.append(
+						ImportProvenanceRecord(
+							sourceBrowser: sourceBrowser,
+							sourceProfile: sourceProfile,
+							sourceItemID: sourceItemID,
+							normalizedURL: ImportURLNormalizer.canonicalKey(resolvedURL),
+							entityKind: .pinnedTab,
+							targetID: tab.id.uuidString,
+							profileID: profileID
+						)
+					)
+				}
 				startSortOrder += 1
 			}
 		}
-	}
-
-	private static func parseChromeDate(_ raw: Any?) -> Date? {
-		let micros: Double?
-		if let str = raw as? String {
-			micros = Double(str)
-		} else if let num = raw as? Double {
-			micros = num
-		} else if let num = raw as? Int64 {
-			micros = Double(num)
-		} else {
-			micros = nil
-		}
-		guard let micros, micros > 0 else { return nil }
-		let unixSeconds = (micros / 1_000_000.0) - 11_644_473_600.0
-		guard unixSeconds > 0 else { return nil }
-		return Date(timeIntervalSince1970: unixSeconds)
 	}
 }

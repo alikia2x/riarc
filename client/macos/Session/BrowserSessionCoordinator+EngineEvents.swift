@@ -33,6 +33,7 @@ extension BrowserSessionCoordinator {
 			extensionsController.cancelPrompts(forProfileHandle: event.profile)
 			state.profileRuntime.markOpenFailed(profileID: profileID, handle: event.profile)
 			_ = api.pointee.profile_close?(event.profile)
+			resolveBackgroundImportWaiters(for: profileID, handle: nil)
 			NSLog("RiArc: profile initialization failed (%d)", event.code)
 			return
 		}
@@ -40,6 +41,7 @@ extension BrowserSessionCoordinator {
 		invalidateActiveSitePermissionsCache()
 		attachReadyProfileSubsystems(profileID: profileID, profileHandle: event.profile)
 		historySyncGeneration &+= 1
+		resolveBackgroundImportWaiters(for: profileID, handle: event.profile)
 
 		hydrateDormantFavicons(for: profileID)
 

@@ -272,8 +272,8 @@ extension WorkspaceStore {
 				color_tint_hex, is_collapsed, is_unread, badge_text,
 				sort_order, created_at, last_active_at,
 				saved_scroll_x, saved_scroll_y, is_sleeping,
-				split_group_id, split_order
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				split_group_id, split_order, is_muted
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				profile_id = excluded.profile_id,
 				space_id = excluded.space_id,
@@ -296,7 +296,8 @@ extension WorkspaceStore {
 				saved_scroll_y = excluded.saved_scroll_y,
 				is_sleeping = excluded.is_sleeping,
 				split_group_id = excluded.split_group_id,
-				split_order = excluded.split_order;
+				split_order = excluded.split_order,
+				is_muted = excluded.is_muted;
 			"""
 		)
 		defer { sqlite3_finalize(stmt) }
@@ -323,6 +324,7 @@ extension WorkspaceStore {
 		bindBool(stmt, index: 21, value: item.isSleeping)
 		bindUUID(stmt, index: 22, value: item.splitGroupID)
 		bindInt(stmt, index: 23, value: item.splitOrder)
+		bindBool(stmt, index: 24, value: item.isMuted)
 		try stepDone(stmt)
 	}
 
