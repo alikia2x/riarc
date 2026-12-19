@@ -157,13 +157,24 @@ final class ProfileImportResolver {
 		return order
 	}
 
-	func filterCreatedProfiles(referencedBy spaces: [SpaceRecord], items: [SidebarItemRecord]) -> [ProfileRecord] {
+	func filterCreatedProfiles(
+		referencedBy spaces: [SpaceRecord],
+		items: [SidebarItemRecord],
+		archives: [ArchiveRecord] = [],
+		profilePayloads: [ImportProfilePayload] = []
+	) -> [ProfileRecord] {
 		var referencedIDs: Set<UUID> = []
 		for space in spaces {
 			referencedIDs.insert(space.profileID)
 		}
 		for item in items {
 			referencedIDs.insert(item.profileID)
+		}
+		for archive in archives {
+			referencedIDs.insert(archive.profileID)
+		}
+		for payload in profilePayloads where payload.hasData {
+			referencedIDs.insert(payload.targetProfileID)
 		}
 		return createdProfiles.filter { referencedIDs.contains($0.id) }
 	}

@@ -338,6 +338,17 @@ enum MultiBrowserImportTests {
 		testProvenanceDeduplicationAndNewSpaceMode()
 		testEndToEndUndoPreservationDormantMutedWakeAndBackgroundProfileLifecycle()
 		testChunkedSDKDispatchAndCancellation()
+		testCookieScopingExpiredTombstoneAndHistoryTransition()
+		testSDKOnlySecondaryProfileArcWithoutSidebarNewSpaceAndRollback()
+		testBridgeInvalidationAndInFlightCancellation()
+		testAutofillOnlyEncryptedCardKeychainRequestAndNotice()
+		testTopologicalFolderDedupAndInBatchArchiveDedup()
+		testLargeFaviconBatchNonRecursive()
+		testMultiProfileFailurePreservationAndAutofillSDKTally()
+		testSafariArchiveEmptyDeflateAndAggregateCap()
+		testFirefoxSpacesAndTabsAndNoFormHistorySynthesis()
+		testExtensionUpdateURLStrictValidation()
+		testSQLiteSnapshotPermissionsAndErrorPropagation()
 	}
 
 	// MARK: - Helpers
@@ -1099,7 +1110,8 @@ enum MultiBrowserImportTests {
 		precondition(payload.history.count == 1 && payload.history[0].visitTimeUS == oldVisitUS)
 		precondition(payload.favicons.count == 1)
 		precondition(payload.cookies.count == 1 && payload.cookies[0].value == "en-US")
-		precondition(payload.autofillAddresses.count == 1 && payload.autofillAddresses[0].emailAddress == "ff@example.org")
+		precondition(payload.cookies[0].domain == ".mozilla.org", "Domain cookie must preserve leading dot")
+		precondition(payload.autofillAddresses.isEmpty, "Unrelated formhistory.sqlite rows must not be synthesized into a merged address")
 	}
 
 	// MARK: - 10. Netscape Bookmarks HTML Parser
@@ -1332,6 +1344,755 @@ enum MultiBrowserImportTests {
 			}
 			precondition(cancelledResult?.cancelled == true)
 			precondition(ImportEngineMockSDK.historyBatches.isEmpty, "Cancelled import must not dispatch SDK batches")
+		}
+	}
+
+	// MARK: - 14. Cookie Scoping, Expired Tombstones & Per-Visit History Transitions
+
+	private enum TransitionCapture {
+		static var transitions: [ri_history_visit_transition] = []
+	}
+
+	static func testCookieScopingExpiredTombstoneAndHistoryTransition() {
+		let dir = makeTempDir("riarc-cookie-history")
+		defer { try? FileManager.default.removeItem(at: dir) }
+
+		let profileDir = dir.appendingPathComponent("Default", isDirectory: true)
+		let nowSec = Int64(Date().timeIntervalSince1970)
+		let futureWebKit = (nowSec + 86_400) * 1_000_000 + ImportTimeConverter.webkitToUnixEpochMicros
+		let preEpochWebKit: Int64 = 1_000_000 // Positive WebKit time, well before Unix epoch (1970)
+		let creationWebKit = (nowSec - 10_000) * 1_000_000 + ImportTimeConverter.webkitToUnixEpochMicros
+
+		createSQLiteDB(at: profileDir.appendingPathComponent("Network/Cookies")) { db in
+			execSQL(db, "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);")
+			execSQL(db, "INSERT INTO meta VALUES ('version', '24');")
+			execSQL(db, "CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, path TEXT, creation_utc INTEGER, expires_utc INTEGER, last_access_utc INTEGER, is_secure INTEGER, is_httponly INTEGER, samesite INTEGER, top_frame_site_key TEXT, has_cross_site_ancestor INTEGER, source_scheme INTEGER);")
+			// Host-only cookie (no leading dot) -> domain must be ""
+			execSQL(db, "INSERT INTO cookies VALUES ('app.example.com', 'sid', 'h1', X'', '/', \(creationWebKit), \(futureWebKit), \(creationWebKit), 1, 1, 1, '', 0, 2);")
+			// Domain cookie (leading dot) -> domain must preserve ".example.com"
+			execSQL(db, "INSERT INTO cookies VALUES ('.example.com', 'pref', 'd1', X'', '/', \(creationWebKit), \(futureWebKit), \(creationWebKit), 1, 0, 2, '', 0, 2);")
+			// __Host- cookie (no leading dot, secure, path "/") -> domain must be ""
+			execSQL(db, "INSERT INTO cookies VALUES ('secure.example.com', '__Host-csrf', 'tok', X'', '/', \(creationWebKit), 0, \(creationWebKit), 1, 1, 2, '', 0, 2);")
+			// Expired tombstone (positive WebKit timestamp <= Unix epoch) -> must be skipped, NOT turned into 0 (session)
+			execSQL(db, "INSERT INTO cookies VALUES ('stale.example.com', 'dead', 'x', X'', '/', \(creationWebKit), \(preEpochWebKit), \(creationWebKit), 0, 0, 1, '', 0, 1);")
+		}
+
+		let mockKeychain = MockKeychainProvider()
+		mockKeychain.secretsByService["Chrome Safe Storage"] = "chrome-secret"
+		let keyCache = ChromiumKeyCache(provider: mockKeychain)
+		defer { keyCache.zeroize() }
+
+		let cookieRes = ChromiumDataImporter.readCookies(in: profileDir, browser: .chrome, keyCache: keyCache)
+		guard case let .success(read) = cookieRes else {
+			preconditionFailure("Expected cookie read success")
+		}
+		precondition(read.entries.count == 3, "Expired tombstone cookie must be skipped (expected 3 live cookies, got \(read.entries.count))")
+		let hostOnly = read.entries.first(where: { $0.name == "sid" })!
+		precondition(hostOnly.domain == "", "Host-only Chromium cookie must pass empty domain, got '\(hostOnly.domain)'")
+		let domainCookie = read.entries.first(where: { $0.name == "pref" })!
+		precondition(domainCookie.domain == ".example.com", "Domain Chromium cookie must preserve leading dot")
+		let __hostCookie = read.entries.first(where: { $0.name == "__Host-csrf" })!
+		precondition(__hostCookie.domain == "" && __hostCookie.expiryTimeUS == 0 && __hostCookie.secure && __hostCookie.path == "/")
+
+		// Firefox cookie scoping (host-only vs domain vs __Host-)
+		let ffCookies = dir.appendingPathComponent("cookies.sqlite")
+		createSQLiteDB(at: ffCookies) { db in
+			execSQL(db, "CREATE TABLE moz_cookies (host TEXT, name TEXT, value TEXT, path TEXT, creationTime INTEGER, expiry INTEGER, lastAccessed INTEGER, isSecure INTEGER, isHttpOnly INTEGER, sameSite INTEGER);")
+			let futureSec = nowSec + 86_400
+			execSQL(db, "INSERT INTO moz_cookies VALUES ('host.example.org', 'a', '1', '/', \(nowSec), \(futureSec), \(nowSec), 1, 0, 1);")
+			execSQL(db, "INSERT INTO moz_cookies VALUES ('.example.org', 'b', '2', '/', \(nowSec), \(futureSec), \(nowSec), 1, 0, 1);")
+			execSQL(db, "INSERT INTO moz_cookies VALUES ('host.example.org', '__Host-c', '3', '/', \(nowSec), 0, \(nowSec), 1, 1, 2);")
+		}
+		let ffRead = try! FirefoxImporter.readCookies(cookiesURL: ffCookies)
+		precondition(ffRead.count == 3)
+		precondition(ffRead.first(where: { $0.name == "a" })!.domain == "", "Firefox host-only cookie must pass empty domain")
+		precondition(ffRead.first(where: { $0.name == "b" })!.domain == ".example.org", "Firefox domain cookie must preserve leading dot")
+		precondition(ffRead.first(where: { $0.name == "__Host-c" })!.domain == "")
+
+		// Chromium per-visit history transition (LINK=0 vs TYPED=1, ignoring cumulative typed_count on link visits)
+		createSQLiteDB(at: profileDir.appendingPathComponent("History")) { db in
+			execSQL(db, "CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER, typed_count INTEGER, hidden INTEGER, last_visit_time INTEGER);")
+			execSQL(db, "CREATE TABLE visits (id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER, transition INTEGER);")
+			execSQL(db, "INSERT INTO urls VALUES (1, 'https://mix.example/', 'Mix', 2, 1, 0, \(futureWebKit));")
+			// 0x30000000 = CHAIN_START | CHAIN_END | LINK (0)
+			execSQL(db, "INSERT INTO visits VALUES (1, 1, \(creationWebKit), \(0x30000000));")
+			// 0x30000001 = CHAIN_START | CHAIN_END | TYPED (1)
+			execSQL(db, "INSERT INTO visits VALUES (2, 1, \(creationWebKit + 1_000_000), \(0x30000001));")
+		}
+		let histEntries = try! ChromiumDataImporter.readHistory(in: profileDir)
+		precondition(histEntries.count == 2)
+		precondition(histEntries.first(where: { $0.transition == .link }) != nil)
+		precondition(histEntries.first(where: { $0.transition == .typed }) != nil)
+
+		TransitionCapture.transitions.removeAll()
+		var api = ImportEngineMockSDK.makeAPI()
+		api.profile_import_history = { profile, reqID, entries, count, cb, ctx in
+			if let entries {
+				for i in 0..<count {
+					TransitionCapture.transitions.append(entries[i].transition)
+				}
+			}
+			var res = ri_import_result(
+				struct_size: UInt32(MemoryLayout<ri_import_result>.size),
+				profile: profile,
+				request_id: reqID,
+				status: RI_OK,
+				imported_count: UInt32(count),
+				skipped_count: 0,
+				failed_count: 0
+			)
+			cb?(ctx, &res)
+			return RI_OK
+		}
+		withUnsafePointer(to: &api) { ptr in
+			let bridge = SDKBridge(api: ptr)
+			defer { bridge.invalidate() }
+			var gotOK = false
+			let st = bridge.importHistory(profile: 1, requestID: 42, entries: histEntries) { res in
+				gotOK = res.status == RI_OK && res.importedCount == 2
+			}
+			precondition(st == RI_OK && gotOK)
+			precondition(TransitionCapture.transitions.contains(RI_HISTORY_VISIT_LINK))
+			precondition(TransitionCapture.transitions.contains(RI_HISTORY_VISIT_TYPED))
+		}
+	}
+
+	// MARK: - 15. SDK-Only Secondary Profile, Arc Without Sidebar, .intoNewSpace Retargeting & Rollback
+
+	private final class FailingWorkspaceHost: ImportHostAdapter {
+		var existingProfiles: [ProfileRecord]
+		var existingSpaces: [SpaceRecord] = []
+		var existingItems: [SidebarItemRecord] = []
+		let sdkBridge: SDKBridge
+		var acquireCalls = 0
+		var shouldFailApply: Bool
+
+		init(existingProfiles: [ProfileRecord], sdkBridge: SDKBridge, shouldFailApply: Bool) {
+			self.existingProfiles = existingProfiles
+			self.sdkBridge = sdkBridge
+			self.shouldFailApply = shouldFailApply
+		}
+
+		func loadExistingProvenance(sourceBrowser: String) throws -> [ImportProvenanceRecord] { [] }
+
+		func applyImportedWorkspaceBundle(_ bundle: ImportBundle, activateSpaceID: UUID?) throws {
+			if shouldFailApply {
+				throw WorkspaceStoreError.invalidInput("Simulated SQLite rollback")
+			}
+			existingProfiles.append(contentsOf: bundle.profiles)
+		}
+
+		func acquireBackgroundProfile(_ profileID: UUID, cancellation: ImportCancellationToken) async -> (handle: ri_handle, openedForImport: Bool)? {
+			acquireCalls += 1
+			return (handle: 777, openedForImport: false)
+		}
+
+		func releaseBackgroundProfile(_ profileID: UUID) {}
+	}
+
+	static func testSDKOnlySecondaryProfileArcWithoutSidebarNewSpaceAndRollback() {
+		let dir = makeTempDir("riarc-sdk-only-profile")
+		defer { try? FileManager.default.removeItem(at: dir) }
+
+		// Arc root WITHOUT StorableSidebar.json, containing only secondary Profile 2 History.
+		let arcRoot = dir.appendingPathComponent("ArcNoSidebar", isDirectory: true)
+		let p2Dir = arcRoot.appendingPathComponent("Profile 2", isDirectory: true)
+		try! writeJSON(["profile": ["info_cache": ["Profile 2": ["name": "Work Arc"]]]], to: arcRoot.appendingPathComponent("Local State"))
+		let nowWebKit = Int64(Date().timeIntervalSince1970 * 1_000_000) + ImportTimeConverter.webkitToUnixEpochMicros
+		createSQLiteDB(at: p2Dir.appendingPathComponent("History")) { db in
+			execSQL(db, "CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER, typed_count INTEGER, hidden INTEGER, last_visit_time INTEGER);")
+			execSQL(db, "CREATE TABLE visits (id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER, transition INTEGER);")
+			execSQL(db, "INSERT INTO urls VALUES (1, 'https://arc-sdk-only.example/', 'Arc History', 1, 0, 0, \(nowWebKit));")
+			execSQL(db, "INSERT INTO visits VALUES (1, 1, \(nowWebKit), 0);")
+		}
+
+		let discovered = BrowserDiscovery.discoverArc(rootURL: arcRoot, cancellation: nil)!
+		let resolver = ProfileImportResolver(existingProfileKeys: [], existingProfiles: [])
+		let bundle = try! ArcImporter.buildBundle(
+			from: arcRoot,
+			profiles: discovered.profiles,
+			selectedCategories: [.history],
+			resolver: resolver,
+			baseSortOrder: 0
+		)
+		precondition(bundle.profiles.count == 1 && bundle.profiles[0].name == "Work Arc",
+		             "SDK-only Arc import without sidebar JSON must preserve newly created secondary profile")
+		precondition(bundle.profilePayloads.count == 1 && bundle.profilePayloads[0].targetProfileID == bundle.profiles[0].id)
+		precondition(bundle.profilePayloads[0].history.count == 1)
+
+		// .intoNewSpace without explicit targetProfileID must retarget ALL SDK payloads to the single persisted profile.
+		let pA = ProfileRecord(engineKey: "default", name: "Main", sortOrder: 0)
+		let pB = ProfileRecord(engineKey: "secondary", name: "Side", sortOrder: 1)
+		let spA = SpaceRecord(profileID: pA.id, name: "Space A", sortOrder: 0)
+		var multi = ImportBundle()
+		multi.profiles = [pA, pB]
+		multi.spaces = [spA]
+		multi.profilePayloads = [
+			ImportProfilePayload(
+				sourceProfileKey: "Default",
+				sourceProfileDisplayName: "Main",
+				targetProfileID: pA.id,
+				history: [ImportedHistoryEntry(url: "https://a.example/", visitTimeUS: 1_700_000_000_000_000)]
+			),
+			ImportProfilePayload(
+				sourceProfileKey: "Profile 2",
+				sourceProfileDisplayName: "Side",
+				targetProfileID: pB.id,
+				history: [ImportedHistoryEntry(url: "https://b.example/", visitTimeUS: 1_700_000_000_000_000)]
+			)
+		]
+		let retargeted = ImportDeduplicator.apply(
+			bundle: multi,
+			browser: .arc,
+			mode: .intoNewSpace(name: "Unified"),
+			targetProfileID: nil,
+			context: ImportDeduplicator.Context()
+		).bundle
+		precondition(retargeted.profiles.count == 1 && retargeted.profiles[0].id == pA.id)
+		precondition(retargeted.profilePayloads.allSatisfy { $0.targetProfileID == pA.id },
+		             ".intoNewSpace must retarget all SDK payloads to the single persisted profile")
+
+		// Workspace persistence rollback must abort SDK imports for unpersisted profiles.
+		ImportEngineMockSDK.reset()
+		var api = ImportEngineMockSDK.makeAPI()
+		let engine = ImportEngine(keychainProvider: MockKeychainProvider())
+		withUnsafePointer(to: &api) { ptr in
+			let bridge = SDKBridge(api: ptr)
+			defer { bridge.invalidate() }
+			let host = MainActor.assumeIsolated {
+				FailingWorkspaceHost(existingProfiles: [], sdkBridge: bridge, shouldFailApply: true)
+			}
+			let req = ImportRequest(browser: discovered, selectedCategories: [.history])
+			var res: ImportResult?
+			runAsync {
+				res = await engine.execute(request: req, host: host)
+			}
+			let acquireCount = MainActor.assumeIsolated { host.acquireCalls }
+			precondition(acquireCount == 0, "SDK import must not open or write to an unpersisted rolled-back profile")
+			precondition(ImportEngineMockSDK.historyBatches.isEmpty, "No SDK history calls allowed after workspace rollback")
+			precondition(res != nil && res!.totalFailed > 0 && res!.createdProfileIDs.isEmpty)
+			if case .failed? = res?.categoryStatuses[.history] {
+				// expected
+			} else {
+				preconditionFailure("Expected .failed status for rolled-back SDK profile import, got \(String(describing: res?.categoryStatuses[.history]))")
+			}
+		}
+	}
+
+	// MARK: - 16. Bridge Invalidation & In-Flight Continuation Cancellation
+
+	private enum HangingImportMock {
+		static var capturedCallback: ri_import_callback?
+		static var capturedContext: UnsafeMutableRawPointer?
+		static var capturedRequestID: UInt64 = 0
+		static var submittedInFlight = false
+		static var cancelToken: ImportCancellationToken?
+	}
+
+	static func testBridgeInvalidationAndInFlightCancellation() {
+		HangingImportMock.capturedCallback = nil
+		HangingImportMock.capturedContext = nil
+		HangingImportMock.capturedRequestID = 0
+
+		var api = ImportEngineMockSDK.makeAPI()
+		api.profile_import_history = { _, reqID, _, _, cb, ctx in
+			HangingImportMock.capturedCallback = cb
+			HangingImportMock.capturedContext = ctx
+			HangingImportMock.capturedRequestID = reqID
+			return RI_OK // Intentionally never fires callback synchronously or asynchronously!
+		}
+
+		withUnsafePointer(to: &api) { ptr in
+			let bridge = SDKBridge(api: ptr)
+			var completionCount = 0
+			var lastStatus: ri_status?
+			let entries = [ImportedHistoryEntry(url: "https://hang.example/", visitTimeUS: 1_700_000_000_000_000)]
+
+			let st = bridge.importHistory(profile: 10, requestID: 99, entries: entries) { res in
+				completionCount += 1
+				lastStatus = res.status
+			}
+			precondition(st == RI_OK && bridge.hasPendingImports)
+
+			// Invalidating the bridge must resolve every pending import continuation with RI_CANCELLED once.
+			bridge.invalidate()
+			precondition(!bridge.hasPendingImports)
+			precondition(completionCount == 1 && lastStatus == RI_CANCELLED)
+
+			// Late callback firing after invalidation must be a harmless no-op (no double completion).
+			var lateResult = ri_import_result(
+				struct_size: UInt32(MemoryLayout<ri_import_result>.size),
+				profile: 10,
+				request_id: 99,
+				status: RI_OK,
+				imported_count: 1,
+				skipped_count: 0,
+				failed_count: 0
+			)
+			HangingImportMock.capturedCallback?(HangingImportMock.capturedContext, &lateResult)
+			precondition(completionCount == 1, "Late SDK callback after invalidate must not double-resolve")
+
+			// New imports after invalidation must reject immediately with RI_NOT_READY.
+			let postSt = bridge.importHistory(profile: 10, requestID: 100, entries: entries) { _ in
+				completionCount += 1
+			}
+			precondition(postSt == RI_NOT_READY && completionCount == 1)
+		}
+
+		// Prompt in-flight chunk cancellation via ImportCancellationToken inside ImportEngine.execute.
+		let dir = makeTempDir("riarc-inflight-cancel")
+		defer { try? FileManager.default.removeItem(at: dir) }
+		let profileDir = dir.appendingPathComponent("Default", isDirectory: true)
+		let nowWebKit = Int64(Date().timeIntervalSince1970 * 1_000_000) + ImportTimeConverter.webkitToUnixEpochMicros
+		createSQLiteDB(at: profileDir.appendingPathComponent("History")) { db in
+			execSQL(db, "CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER, typed_count INTEGER, hidden INTEGER, last_visit_time INTEGER);")
+			execSQL(db, "CREATE TABLE visits (id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER, transition INTEGER);")
+			execSQL(db, "INSERT INTO urls VALUES (1, 'https://inflight.example/', 'Inflight', 1, 0, 0, \(nowWebKit));")
+			execSQL(db, "INSERT INTO visits VALUES (1, 1, \(nowWebKit), 0);")
+		}
+		let chrome = BrowserDiscovery.discoverChromiumFamily(kind: .chrome, rootURL: dir, displayName: "Google Chrome", cancellation: nil)!
+		let engine = ImportEngine(keychainProvider: MockKeychainProvider())
+		let cancelToken = ImportCancellationToken()
+		HangingImportMock.submittedInFlight = false
+		HangingImportMock.cancelToken = cancelToken
+		var hangAPI = ImportEngineMockSDK.makeAPI()
+		hangAPI.profile_import_history = { _, _, _, _, _, _ in
+			HangingImportMock.submittedInFlight = true
+			let token = HangingImportMock.cancelToken
+			DispatchQueue.global().async {
+				token?.cancel()
+			}
+			return RI_OK // Never calls callback; must resolve promptly via cancelToken.cancel()
+		}
+
+		withUnsafePointer(to: &hangAPI) { ptr in
+			let bridge = SDKBridge(api: ptr)
+			defer { bridge.invalidate() }
+			let host = MainActor.assumeIsolated {
+				FailingWorkspaceHost(existingProfiles: [], sdkBridge: bridge, shouldFailApply: false)
+			}
+			var res: ImportResult?
+			runAsync {
+				res = await engine.execute(request: ImportRequest(browser: chrome, selectedCategories: [.history]), host: host, cancellation: cancelToken)
+			}
+			precondition(HangingImportMock.submittedInFlight, "Chunk should have been submitted before cancellation")
+			precondition(res?.cancelled == true, "In-flight hanging chunk must cancel promptly")
+			precondition(!bridge.hasPendingImports, "Pending import must be cleaned up on cancellation")
+		}
+	}
+
+	// MARK: - 17. Autofill-Only Encrypted Payment Card Keychain Request & Notice
+
+	static func testAutofillOnlyEncryptedCardKeychainRequestAndNotice() {
+		let dir = makeTempDir("riarc-autofill-keychain")
+		defer { try? FileManager.default.removeItem(at: dir) }
+
+		let pDir = dir.appendingPathComponent("Default", isDirectory: true)
+		let encCard = encryptChromiumV10(Array("4111222233334444".utf8), password: "chrome-card-secret")
+		createSQLiteDB(at: pDir.appendingPathComponent("Web Data")) { db in
+			execSQL(db, "CREATE TABLE credit_cards (name_on_card TEXT, expiration_month INTEGER, expiration_year INTEGER, card_number_encrypted BLOB, nickname TEXT);")
+			bindBlobAndRun(db, sql: "INSERT INTO credit_cards VALUES ('Grace Hopper', 10, 2030, ?, 'Corp');", blobs: [encCard])
+		}
+
+		let chrome = BrowserDiscovery.discoverChromiumFamily(kind: .chrome, rootURL: dir, displayName: "Google Chrome", cancellation: nil)!
+		let mockKeychain = MockKeychainProvider()
+		mockKeychain.secretsByService["Chrome Safe Storage"] = "chrome-card-secret"
+		let engine = ImportEngine(keychainProvider: mockKeychain)
+		let autofillOnlyReq = ImportRequest(browser: chrome, selectedCategories: [.autofill])
+
+		// Preview must NOT hit Keychain, yet must report requiresKeychainAuthorization = true.
+		var preview: ImportPreviewSummary?
+		runAsync {
+			preview = try? await engine.preview(request: autofillOnlyReq)
+		}
+		precondition(mockKeychain.callCountsByService.isEmpty, "Preview must never touch Keychain")
+		precondition(preview?.requiresKeychainAuthorization == true,
+		             "Autofill-only preview with encrypted cards must report requiresKeychainAuthorization = true")
+
+		// Execute with Autofill-only MUST request Keychain and decrypt the payment card.
+		ImportEngineMockSDK.reset()
+		var api = ImportEngineMockSDK.makeAPI()
+		withUnsafePointer(to: &api) { ptr in
+			let bridge = SDKBridge(api: ptr)
+			defer { bridge.invalidate() }
+			let host = MainActor.assumeIsolated {
+				FailingWorkspaceHost(existingProfiles: [], sdkBridge: bridge, shouldFailApply: false)
+			}
+			var res: ImportResult?
+			runAsync {
+				res = await engine.execute(request: autofillOnlyReq, host: host)
+			}
+			precondition(mockKeychain.callCountsByService["Chrome Safe Storage"] == 1,
+			             "Autofill-only execute with encrypted cards must request Keychain once")
+			precondition(res?.counts.autofillCards == 1)
+			let importedDigits = ImportEngineMockSDK.autofillBatches.flatMap { $0 }.map(\.cardDigits)
+			precondition(importedDigits == ["4111222233334444"])
+		}
+	}
+
+	// MARK: - 18. Topological Folder Deduplication & In-Batch Archive Deduplication
+
+	static func testTopologicalFolderDedupAndInBatchArchiveDedup() {
+		let profile = ProfileRecord(engineKey: "default", name: "Default")
+		let space = SpaceRecord(profileID: profile.id, name: "Work", sortOrder: 0)
+		let existingParent = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .pinned, kind: .folder, title: "Parent")
+		let existingChild = SidebarItemRecord(profileID: profile.id, spaceID: space.id, parentFolderID: existingParent.id, section: .pinned, kind: .folder, title: "Child")
+
+		// Incoming bundle deliberately places CHILD folder BEFORE PARENT folder!
+		let inParent = SidebarItemRecord(profileID: profile.id, spaceID: space.id, section: .pinned, kind: .folder, title: "Parent")
+		let inChild = SidebarItemRecord(profileID: profile.id, spaceID: space.id, parentFolderID: inParent.id, section: .pinned, kind: .folder, title: "Child")
+		let inTab = SidebarItemRecord(profileID: profile.id, spaceID: space.id, parentFolderID: inChild.id, section: .pinned, kind: .tab, title: "Deep Tab", anchorURL: "https://deep.example/")
+
+		let arch1 = ArchiveRecord(profileID: profile.id, spaceID: space.id, url: "https://dup-arch.example/page/", title: "Arch 1", reason: .autoArchived, originalSection: .today)
+		let arch2 = ArchiveRecord(profileID: profile.id, spaceID: space.id, url: "https://dup-arch.example/page#section", title: "Arch 2", reason: .autoArchived, originalSection: .today)
+
+		var raw = ImportBundle()
+		raw.spaces = [space]
+		raw.items = [inChild, inParent, inTab] // child before parent!
+		raw.archives = [arch1, arch2]
+
+		let context = ImportDeduplicator.Context(
+			existingProfiles: [profile],
+			existingSpaces: [space],
+			existingItems: [existingParent, existingChild],
+			existingProvenance: [],
+			baseSpaceSortOrder: 1
+		)
+		let dedup = ImportDeduplicator.apply(bundle: raw, browser: .chrome, mode: .mergeSkipDuplicates, targetProfileID: profile.id, context: context)
+		precondition(dedup.bundle.items.filter { $0.kind == .folder }.isEmpty,
+		             "Child-before-parent folders must be topologically sorted and deduplicated into existing folders")
+		let survivingTab = dedup.bundle.items.first(where: { $0.kind == .tab })!
+		precondition(survivingTab.parentFolderID == existingChild.id,
+		             "Tab inside deduplicated nested folder must reparent to existing child folder")
+		precondition(dedup.bundle.archives.count == 1,
+		             "Duplicate archived tabs within the same import batch must be deduplicated")
+	}
+
+	// MARK: - 19. Non-Recursive Large Favicon Batch (> 1,000 Entries)
+
+	private enum FaviconBatchVerify {
+		static var expectedCount = 0
+		static var receivedCount = 0
+		static var lastByteMatches = false
+	}
+
+	static func testLargeFaviconBatchNonRecursive() {
+		let count = 1_500
+		let entries = (0..<count).map { i in
+			ImportedFaviconEntry(
+				pageURL: "https://fav\(i).example/",
+				iconURL: "https://fav\(i).example/favicon.ico",
+				imageBytes: Data([UInt8(i & 0xFF), 0x50, 0x4E, 0x47])
+			)
+		}
+
+		FaviconBatchVerify.expectedCount = count
+		FaviconBatchVerify.receivedCount = 0
+		FaviconBatchVerify.lastByteMatches = false
+		var api = ImportEngineMockSDK.makeAPI()
+		api.profile_import_favicons = { profile, reqID, cEntries, entryCount, cb, ctx in
+			FaviconBatchVerify.receivedCount = entryCount
+			if let cEntries, entryCount > 0 {
+				let last = cEntries[entryCount - 1]
+				if let bytes = last.image_bytes, last.image_bytes_size == 4 {
+					FaviconBatchVerify.lastByteMatches = bytes[0] == UInt8((FaviconBatchVerify.expectedCount - 1) & 0xFF) && bytes[3] == 0x47
+				}
+			}
+			var res = ri_import_result(
+				struct_size: UInt32(MemoryLayout<ri_import_result>.size),
+				profile: profile,
+				request_id: reqID,
+				status: RI_OK,
+				imported_count: UInt32(entryCount),
+				skipped_count: 0,
+				failed_count: 0
+			)
+			cb?(ctx, &res)
+			return RI_OK
+		}
+
+		withUnsafePointer(to: &api) { ptr in
+			let bridge = SDKBridge(api: ptr)
+			defer { bridge.invalidate() }
+			var gotResult: SDKImportBatchResult?
+			let st = bridge.importFavicons(profile: 1, requestID: 7, entries: entries) { res in
+				gotResult = res
+			}
+			precondition(st == RI_OK)
+			precondition(gotResult?.importedCount == count)
+			precondition(FaviconBatchVerify.receivedCount == count && FaviconBatchVerify.lastByteMatches)
+		}
+	}
+
+	// MARK: - 20. Multi-Profile Failure Status Preservation & Accurate Autofill SDK Result Tally
+
+	private enum MultiProfileAutofillMock {
+		static var historyCallIndex = 0
+	}
+
+	static func testMultiProfileFailurePreservationAndAutofillSDKTally() {
+		let dir = makeTempDir("riarc-multi-profile-merge")
+		defer { try? FileManager.default.removeItem(at: dir) }
+
+		let nowWebKit = Int64(Date().timeIntervalSince1970 * 1_000_000) + ImportTimeConverter.webkitToUnixEpochMicros
+		for name in ["Default", "Profile 1"] {
+			let pDir = dir.appendingPathComponent(name, isDirectory: true)
+			createSQLiteDB(at: pDir.appendingPathComponent("History")) { db in
+				execSQL(db, "CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER, typed_count INTEGER, hidden INTEGER, last_visit_time INTEGER);")
+				execSQL(db, "CREATE TABLE visits (id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER, transition INTEGER);")
+				execSQL(db, "INSERT INTO urls VALUES (1, 'https://\(name.replacingOccurrences(of: " ", with: "")).example/', '\(name)', 1, 0, 0, \(nowWebKit));")
+				execSQL(db, "INSERT INTO visits VALUES (1, 1, \(nowWebKit), 0);")
+			}
+		}
+		let dDir = dir.appendingPathComponent("Default", isDirectory: true)
+		createSQLiteDB(at: dDir.appendingPathComponent("Web Data")) { db in
+			execSQL(db, "CREATE TABLE addresses (guid TEXT PRIMARY KEY);")
+			execSQL(db, "CREATE TABLE address_type_tokens (guid TEXT, type INTEGER, value TEXT);")
+			execSQL(db, "INSERT INTO addresses VALUES ('a1'), ('a2');")
+			execSQL(db, "INSERT INTO address_type_tokens VALUES ('a1', 7, 'Alice'), ('a2', 7, 'Bob');")
+			execSQL(db, "CREATE TABLE credit_cards (name_on_card TEXT, expiration_month INTEGER, expiration_year INTEGER, card_number_encrypted BLOB, nickname TEXT);")
+			bindBlobAndRun(db, sql: "INSERT INTO credit_cards VALUES ('Alice', 1, 2030, ?, 'C1');", blobs: [Data("4111111111111111".utf8)])
+			bindBlobAndRun(db, sql: "INSERT INTO credit_cards VALUES ('Bob', 2, 2030, ?, 'C2');", blobs: [Data("4222222222222222".utf8)])
+		}
+
+		let chrome = BrowserDiscovery.discoverChromiumFamily(kind: .chrome, rootURL: dir, displayName: "Google Chrome", cancellation: nil)!
+		precondition(chrome.profiles.count == 2)
+
+		MultiProfileAutofillMock.historyCallIndex = 0
+		var api = ImportEngineMockSDK.makeAPI()
+		api.profile_import_history = { profile, reqID, _, count, cb, ctx in
+			defer { MultiProfileAutofillMock.historyCallIndex += 1 }
+			// First profile fails completely; second profile succeeds.
+			let status = MultiProfileAutofillMock.historyCallIndex == 0 ? RI_FAILED : RI_OK
+			var res = ri_import_result(
+				struct_size: UInt32(MemoryLayout<ri_import_result>.size),
+				profile: profile,
+				request_id: reqID,
+				status: status,
+				imported_count: status == RI_OK ? UInt32(count) : 0,
+				skipped_count: 0,
+				failed_count: status == RI_OK ? 0 : UInt32(count)
+			)
+			cb?(ctx, &res)
+			return RI_OK
+		}
+		api.profile_import_autofill = { profile, reqID, addrs, addrCount, cards, cardCount, cb, ctx in
+			// Simulate SDK importing only 1 of 2 addresses (1 skipped) and 0 of 2 cards (2 failed).
+			var res = ri_import_result(
+				struct_size: UInt32(MemoryLayout<ri_import_result>.size),
+				profile: profile,
+				request_id: reqID,
+				status: RI_OK,
+				imported_count: addrCount > 0 ? 1 : 0,
+				skipped_count: addrCount > 0 ? 1 : 0,
+				failed_count: cardCount > 0 ? UInt32(cardCount) : 0
+			)
+			cb?(ctx, &res)
+			return RI_OK
+		}
+
+		let engine = ImportEngine(keychainProvider: MockKeychainProvider())
+		withUnsafePointer(to: &api) { ptr in
+			let bridge = SDKBridge(api: ptr)
+			defer { bridge.invalidate() }
+			let host = MainActor.assumeIsolated {
+				FailingWorkspaceHost(existingProfiles: [], sdkBridge: bridge, shouldFailApply: false)
+			}
+			var res: ImportResult?
+			runAsync {
+				res = await engine.execute(request: ImportRequest(browser: chrome, selectedCategories: [.history, .autofill]), host: host)
+			}
+			guard let res else { preconditionFailure("Expected import result") }
+			if case .failed? = res.categoryStatuses[.history] {
+				// expected: profile 1 failure must NOT be overwritten by profile 2 success
+			} else {
+				preconditionFailure("Earlier profile .failed status must be preserved across multi-profile merge, got \(String(describing: res.categoryStatuses[.history]))")
+			}
+			precondition(res.counts.autofillAddresses == 1, "Expected SDK-returned 1 address imported, got \(res.counts.autofillAddresses)")
+			precondition(res.counts.autofillCards == 0, "Expected SDK-returned 0 cards imported, got \(res.counts.autofillCards)")
+			precondition(res.totalFailed >= 3, "Expected >= 3 failed items (1 history + 2 cards), got \(res.totalFailed)")
+		}
+	}
+
+	// MARK: - 21. Safari Archive Empty Raw-Deflate & Aggregate Uncompressed Cap
+
+	static func testSafariArchiveEmptyDeflateAndAggregateCap() {
+		// RFC 1951 canonical empty raw-deflate stream: [0x03, 0x00].
+		var zip = Data()
+		let name = Data("empty.txt".utf8)
+		let emptyRawDeflate = Data([0x03, 0x00])
+		func appendU16(_ v: UInt16) { zip.append(UInt8(v & 0xFF)); zip.append(UInt8((v >> 8) & 0xFF)) }
+		func appendU32(_ v: UInt32) {
+			zip.append(UInt8(v & 0xFF)); zip.append(UInt8((v >> 8) & 0xFF))
+			zip.append(UInt8((v >> 16) & 0xFF)); zip.append(UInt8((v >> 24) & 0xFF))
+		}
+		appendU32(0x04034b50); appendU16(20); appendU16(0); appendU16(8); appendU16(0); appendU16(0); appendU32(0)
+		appendU32(UInt32(emptyRawDeflate.count)); appendU32(0); appendU16(UInt16(name.count)); appendU16(0)
+		zip.append(name); zip.append(emptyRawDeflate)
+		let cdOffset = UInt32(zip.count)
+		appendU32(0x02014b50); appendU16(20); appendU16(20); appendU16(0); appendU16(8); appendU16(0); appendU16(0); appendU32(0)
+		appendU32(UInt32(emptyRawDeflate.count)); appendU32(0); appendU16(UInt16(name.count)); appendU16(0); appendU16(0); appendU16(0); appendU16(0); appendU32(0); appendU32(0)
+		zip.append(name)
+		let cdSize = UInt32(zip.count) - cdOffset
+		appendU32(0x06054b50); appendU16(0); appendU16(0); appendU16(1); appendU16(1); appendU32(cdSize); appendU32(cdOffset); appendU16(0)
+
+		let extracted = try! SafariArchiveReader.readAllEntries(from: zip)
+		precondition(extracted["empty.txt"] == Data(), "Valid empty raw-deflate stream must decompress to empty Data")
+
+		// Enforce aggregate uncompressed size cap across multiple entries.
+		let twoEntryZip = buildTestZip(entries: [
+			("a.txt", Data(repeating: 0x41, count: 600), true),
+			("b.txt", Data(repeating: 0x42, count: 600), true)
+		])
+		do {
+			_ = try SafariArchiveReader.readAllEntries(from: twoEntryZip, maxTotalUncompressedBytes: 1_000)
+			preconditionFailure("Aggregate uncompressed cap must reject archive totaling 1200 > 1000 bytes")
+		} catch SafariArchiveError.archiveTooLarge(1_000) {
+			// expected
+		} catch {
+			preconditionFailure("Expected SafariArchiveError.archiveTooLarge(1000), got \(error)")
+		}
+	}
+
+	// MARK: - 22. Firefox .spacesAndTabs Bookmark Selection & No Bogus Form History Synthesis
+
+	static func testFirefoxSpacesAndTabsAndNoFormHistorySynthesis() {
+		let root = makeTempDir("riarc-ff-spaces")
+		defer { try? FileManager.default.removeItem(at: root) }
+
+		let pDir = root.appendingPathComponent("Profiles/main", isDirectory: true)
+		let visitUS = Int64(Date().timeIntervalSince1970 * 1_000_000)
+		createSQLiteDB(at: pDir.appendingPathComponent("places.sqlite")) { db in
+			execSQL(db, "CREATE TABLE moz_places (id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER, typed INTEGER, hidden INTEGER, last_visit_date INTEGER);")
+			execSQL(db, "CREATE TABLE moz_bookmarks (id INTEGER PRIMARY KEY, type INTEGER, fk INTEGER, parent INTEGER, position INTEGER, title TEXT, dateAdded INTEGER, lastModified INTEGER);")
+			execSQL(db, "INSERT INTO moz_places VALUES (1, 'https://ff-sp.example/', 'FF', 1, 0, 0, \(visitUS));")
+			execSQL(db, "INSERT INTO moz_bookmarks VALUES (1, 2, NULL, 0, 0, '', 0, 0), (3, 2, NULL, 1, 0, 'toolbar', 0, 0), (10, 1, 1, 3, 0, 'FF', \(visitUS), \(visitUS));")
+		}
+		createSQLiteDB(at: pDir.appendingPathComponent("formhistory.sqlite")) { db in
+			execSQL(db, "CREATE TABLE moz_formhistory (fieldname TEXT, value TEXT, timesUsed INTEGER, lastUsed INTEGER);")
+			execSQL(db, "INSERT INTO moz_formhistory VALUES ('email', 'a@b.com', 10, \(visitUS)), ('city', 'Paris', 9, \(visitUS));")
+		}
+		try! "[Profile0]\nName=Main\nIsRelative=1\nPath=Profiles/main\nDefault=1\n"
+			.write(to: root.appendingPathComponent("profiles.ini"), atomically: true, encoding: .utf8)
+
+		let discovered = BrowserDiscovery.discoverFirefox(rootURL: root, cancellation: nil)!
+		precondition(!discovered.profiles[0].availableCategories.contains(.autofill),
+		             "formhistory.sqlite alone must not advertise structured Autofill import")
+
+		let resolver = ProfileImportResolver(existingProfileKeys: [], existingProfiles: [])
+		let bundle = try! FirefoxImporter.buildBundle(
+			from: discovered.profiles,
+			selectedCategories: [.spacesAndTabs],
+			resolver: resolver,
+			baseSortOrder: 0
+		)
+		precondition(bundle.items.contains(where: { $0.anchorURL == "https://ff-sp.example/" }),
+		             "Selecting .spacesAndTabs must read Firefox bookmarks")
+		precondition(FirefoxImporter.readAutofill(in: pDir).addresses.isEmpty)
+
+		// Structured autofill-profiles.json IS imported cleanly.
+		try! writeJSON([
+			"addresses": [["name": "Ada", "email": "ada@example.org", "address-level2": "London"]]
+		], to: pDir.appendingPathComponent("autofill-profiles.json"))
+		let structured = FirefoxImporter.readAutofill(in: pDir)
+		precondition(structured.addresses.count == 1 && structured.addresses[0].fullName == "Ada")
+	}
+
+	// MARK: - 23. Strict Chrome Web Store Extension Update URL Validation
+
+	static func testExtensionUpdateURLStrictValidation() {
+		let dir = makeTempDir("riarc-ext-urls")
+		defer { try? FileManager.default.removeItem(at: dir) }
+
+		let validID = String(repeating: "a", count: 32)
+		let httpID = String(repeating: "b", count: 32)
+		let spoofHostID = String(repeating: "c", count: 32)
+		let portID = String(repeating: "d", count: 32)
+		let userInfoID = String(repeating: "e", count: 32)
+		let customID = String(repeating: "f", count: 32)
+
+		try! writeJSON([
+			"extensions": [
+				"settings": [
+					validID: ["from_webstore": true, "manifest": ["name": "Valid", "update_url": "https://clients2.google.com/service/update2/crx"]],
+					httpID: ["from_webstore": false, "manifest": ["name": "HTTP", "update_url": "http://clients2.google.com/service/update2/crx"]],
+					spoofHostID: ["from_webstore": false, "manifest": ["name": "Spoof", "update_url": "https://evil.example/?u=clients2.google.com/service/update2/crx"]],
+					portID: ["from_webstore": false, "manifest": ["name": "Port", "update_url": "https://clients2.google.com:8443/service/update2/crx"]],
+					userInfoID: ["from_webstore": false, "manifest": ["name": "User", "update_url": "https://user@clients2.google.com/service/update2/crx"]],
+					customID: ["from_webstore": false, "manifest": ["name": "Custom", "update_url": "https://extensions.example/update.xml"]]
+				]
+			]
+		], to: dir.appendingPathComponent("Preferences"))
+
+		let exts = ChromiumDataImporter.readExtensions(in: dir)
+		precondition(exts.count == 1 && exts[0].extensionID == validID,
+		             "Only exact HTTPS Chrome Web Store update URL may pass client parsing, got \(exts.map(\.extensionID))")
+	}
+
+	// MARK: - 24. SQLite Snapshot 0o700 Permissions & Non-Swallowed Cancellation / Read Errors
+
+	static func testSQLiteSnapshotPermissionsAndErrorPropagation() {
+		let dir = makeTempDir("riarc-snapshot-perm")
+		defer { try? FileManager.default.removeItem(at: dir) }
+
+		let dbURL = dir.appendingPathComponent("perm.sqlite")
+		createSQLiteDB(at: dbURL) { db in
+			execSQL(db, "CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (1);")
+		}
+		try! SQLiteSnapshotReader.withSnapshot(of: dbURL) { reader in
+			let attrs = try! FileManager.default.attributesOfItem(atPath: reader.snapshotDirectoryURL.path)
+			let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue ?? -1
+			precondition(perms == 0o700, "Snapshot temp dir must have owner-only 0o700 permissions, got \(String(perms, radix: 8))")
+		}
+
+		// Corrupt History SQLite file must produce a failure/warning instead of a silent empty array in ArcImporter.
+		let corruptProfileDir = dir.appendingPathComponent("Default", isDirectory: true)
+		try! FileManager.default.createDirectory(at: corruptProfileDir, withIntermediateDirectories: true)
+		try! Data("NOT A SQLITE DATABASE".utf8).write(to: corruptProfileDir.appendingPathComponent("History"))
+		let fakeProfile = DiscoveredBrowserProfile(
+			sourceBrowser: .chrome,
+			sourceKey: "Default",
+			directoryBasename: "Default",
+			displayName: "Default",
+			profileDirectoryURL: corruptProfileDir,
+			userDataRootURL: dir,
+			availableCategories: [.history],
+			isDefault: true
+		)
+		let payload = try! ArcImporter.readChromiumSDKPayload(
+			for: fakeProfile,
+			targetProfileID: UUID(),
+			browser: .chrome,
+			selectedCategories: [.history],
+			keyCache: nil,
+			allowKeychain: false,
+			cancellation: nil
+		)
+		if case .failed? = payload.categoryFailures[.history] {
+			// expected
+		} else {
+			preconditionFailure("Corrupt History DB must record .failed category status, got \(String(describing: payload.categoryFailures[.history]))")
+		}
+		precondition(!payload.warnings.isEmpty, "Corrupt History DB must record warning message")
+
+		// Cancellation must be rethrown (not swallowed as empty array).
+		let cancelled = ImportCancellationToken()
+		cancelled.cancel()
+		do {
+			_ = try ArcImporter.readChromiumSDKPayload(
+				for: fakeProfile,
+				targetProfileID: UUID(),
+				browser: .chrome,
+				selectedCategories: [.history],
+				keyCache: nil,
+				allowKeychain: false,
+				cancellation: cancelled
+			)
+			preconditionFailure("Cancelled read must rethrow CancellationError")
+		} catch is CancellationError {
+			// expected
+		} catch {
+			preconditionFailure("Expected CancellationError, got \(error)")
 		}
 	}
 }

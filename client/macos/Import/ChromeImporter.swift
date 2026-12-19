@@ -154,7 +154,12 @@ enum ChromeImporter {
 			}
 		}
 
-		bundle.profiles = resolver.filterCreatedProfiles(referencedBy: bundle.spaces, items: bundle.items)
+		bundle.profiles = resolver.filterCreatedProfiles(
+			referencedBy: bundle.spaces,
+			items: bundle.items,
+			archives: bundle.archives,
+			profilePayloads: bundle.profilePayloads
+		)
 		return bundle
 	}
 

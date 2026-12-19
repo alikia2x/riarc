@@ -69,7 +69,9 @@ enum ImportDeduplicator {
 		let resolvedProfileID = targetProfileID
 			?? bundle.spaces.first?.profileID
 			?? bundle.items.first?.profileID
+			?? bundle.archives.first?.profileID
 			?? context.existingProfiles.first?.id
+			?? bundle.profilePayloads.first(where: { $0.hasData })?.targetProfileID
 			?? bundle.profiles.first?.id
 
 		guard let ownerProfileID = resolvedProfileID else {
@@ -142,24 +144,23 @@ enum ImportDeduplicator {
 		}
 		// Keep archives attached to the new space.
 		bundle.archives = bundle.archives.map { var a = $0; a.profileID = ownerProfileID; a.spaceID = newSpace.id; return a }
-		// Retarget SDK payloads when the caller explicitly selected a target profile.
-		if let explicitTarget = targetProfileID {
-			bundle.profilePayloads = bundle.profilePayloads.map { payload in
-				ImportProfilePayload(
-					sourceProfileKey: payload.sourceProfileKey,
-					sourceProfileDisplayName: payload.sourceProfileDisplayName,
-					targetProfileID: explicitTarget,
-					history: payload.history,
-					favicons: payload.favicons,
-					extensions: payload.extensions,
-					searchEngines: payload.searchEngines,
-					autofillAddresses: payload.autofillAddresses,
-					autofillCards: payload.autofillCards,
-					passwords: payload.passwords,
-					cookies: payload.cookies,
-					categoryFailures: payload.categoryFailures
-				)
-			}
+		// Retarget all SDK payloads consistently to the single persisted target profile.
+		bundle.profilePayloads = bundle.profilePayloads.map { payload in
+			ImportProfilePayload(
+				sourceProfileKey: payload.sourceProfileKey,
+				sourceProfileDisplayName: payload.sourceProfileDisplayName,
+				targetProfileID: ownerProfileID,
+				history: payload.history,
+				favicons: payload.favicons,
+				extensions: payload.extensions,
+				searchEngines: payload.searchEngines,
+				autofillAddresses: payload.autofillAddresses,
+				autofillCards: payload.autofillCards,
+				passwords: payload.passwords,
+				cookies: payload.cookies,
+				categoryFailures: payload.categoryFailures,
+				warnings: payload.warnings
+			)
 		}
 		// Tag provenance with the resolved target profile.
 		bundle.provenance = bundle.provenance.map { p in
@@ -279,12 +280,13 @@ enum ImportDeduplicator {
 			keptSpaces.append(space)
 		}
 
-		// 2. Deduplicate folders first (topologically) so children can reparent into existing folders.
+		// 2. Deduplicate folders topologically (parents before children) so children can reparent into existing folders.
 		var folderRemap: [UUID: UUID] = [:]
 		var keptFolders: [SidebarItemRecord] = []
 		var droppedItemIDs: Set<UUID> = []
 
-		for var folder in bundle.items where folder.kind == .folder {
+		let sortedFolders = topologicallySortedFolders(bundle.items.filter { $0.kind == .folder })
+		for var folder in sortedFolders {
 			if let oldSpaceID = folder.spaceID, let mappedSpaceID = spaceRemap[oldSpaceID] {
 				folder.spaceID = mappedSpaceID
 			}
@@ -397,25 +399,37 @@ enum ImportDeduplicator {
 			}
 		}
 
-		// 5. Deduplicate archives by provenance ID or normalized URL.
+		// 5. Deduplicate archives by provenance ID or normalized URL (both existing and within this batch).
 		var keptArchives: [ArchiveRecord] = []
+		var newArchiveSourceKeys: Set<SourceItemKey> = []
+		var newArchiveURLKeys: Set<URLKey> = []
 		for var archive in bundle.archives {
 			if let oldSpaceID = archive.spaceID, let mappedSpaceID = spaceRemap[oldSpaceID] {
 				archive.spaceID = mappedSpaceID
 			}
 			var isDup = false
+			var currentSourceKey: SourceItemKey?
 			if let prov = provByTargetID[archive.id.uuidString],
 			   let srcID = prov.sourceItemID {
 				let srcKey = SourceItemKey(browser: prov.sourceBrowser, profile: prov.sourceProfile, kind: .archive, sourceItemID: srcID)
-				if seenSourceKeys.contains(srcKey) { isDup = true }
+				currentSourceKey = srcKey
+				if seenSourceKeys.contains(srcKey) || newArchiveSourceKeys.contains(srcKey) {
+					isDup = true
+				}
 			}
+			var currentURLKey: URLKey?
 			if !isDup, let normURL = ImportURLNormalizer.canonicalKey(archive.url) {
 				let urlKey = URLKey(profileID: archive.profileID, kind: .archive, normalizedURL: normURL)
-				if seenURLKeys.contains(urlKey) { isDup = true }
+				currentURLKey = urlKey
+				if seenURLKeys.contains(urlKey) || newArchiveURLKeys.contains(urlKey) {
+					isDup = true
+				}
 			}
 			if isDup {
 				skippedCount += 1
 			} else {
+				if let currentSourceKey { newArchiveSourceKeys.insert(currentSourceKey) }
+				if let currentURLKey { newArchiveURLKeys.insert(currentURLKey) }
 				keptArchives.append(archive)
 			}
 		}
@@ -467,11 +481,46 @@ enum ImportDeduplicator {
 		}
 		bundle.activeItemIDBySpaceID = remappedActiveItems
 
-		let referencedProfileIDs = Set(bundle.spaces.map(\.profileID)).union(bundle.items.map(\.profileID))
+		let referencedProfileIDs = Set(bundle.spaces.map(\.profileID))
+			.union(bundle.items.map(\.profileID))
+			.union(bundle.archives.map(\.profileID))
+			.union(bundle.profilePayloads.filter(\.hasData).map(\.targetProfileID))
 		bundle.profiles = bundle.profiles.filter { referencedProfileIDs.contains($0.id) }
 
 		// Note: browser parameter retained for clarity / future per-browser rules.
 		_ = browser
 		return DeduplicationResult(bundle: bundle, skippedCount: skippedCount)
+	}
+
+	private static func topologicallySortedFolders(_ folders: [SidebarItemRecord]) -> [SidebarItemRecord] {
+		guard folders.count > 1 else { return folders }
+		var folderByID: [UUID: SidebarItemRecord] = [:]
+		folderByID.reserveCapacity(folders.count)
+		for folder in folders {
+			folderByID[folder.id] = folder
+		}
+
+		var ordered: [SidebarItemRecord] = []
+		ordered.reserveCapacity(folders.count)
+		var visited: Set<UUID> = []
+		var visiting: Set<UUID> = []
+
+		func visit(_ folder: SidebarItemRecord) {
+			if visited.contains(folder.id) || visiting.contains(folder.id) {
+				return
+			}
+			visiting.insert(folder.id)
+			if let parentID = folder.parentFolderID, let parent = folderByID[parentID] {
+				visit(parent)
+			}
+			visiting.remove(folder.id)
+			visited.insert(folder.id)
+			ordered.append(folder)
+		}
+
+		for folder in folders {
+			visit(folder)
+		}
+		return ordered
 	}
 }

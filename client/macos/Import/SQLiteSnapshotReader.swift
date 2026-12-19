@@ -79,7 +79,18 @@ final class SQLiteSnapshotReader {
 		let tempDir = fm.temporaryDirectory
 			.appendingPathComponent("riarc-sqlite-snapshot-\(UUID().uuidString)", isDirectory: true)
 		do {
-			try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+			try fm.createDirectory(
+				at: tempDir,
+				withIntermediateDirectories: true,
+				attributes: [.posixPermissions: NSNumber(value: Int16(0o700))]
+			)
+			if Darwin.chmod(tempDir.path, 0o700) != 0 {
+				let err = errno
+				try? fm.removeItem(at: tempDir)
+				throw SQLiteSnapshotError.copyFailed("Failed to set owner-only permissions: \(String(cString: strerror(err)))")
+			}
+		} catch let err as SQLiteSnapshotError {
+			throw err
 		} catch {
 			throw SQLiteSnapshotError.copyFailed(error.localizedDescription)
 		}
@@ -89,29 +100,34 @@ final class SQLiteSnapshotReader {
 		self.snapshotDirectoryURL = tempDir
 		self.snapshotDatabaseURL = destDB
 
+		var copiedHotJournal = false
 		do {
-			try fm.copyItem(at: self.sourceURL, to: destDB)
+			_ = try Self.streamCopyFile(
+				from: self.sourceURL,
+				to: destDB,
+				allowMissingSource: false,
+				isSafariProtectedPath: isSafariProtectedPath
+			)
 			for suffix in Self.sidecarSuffixes {
 				let sidecarSource = URL(fileURLWithPath: self.sourceURL.path + suffix)
-				if fm.fileExists(atPath: sidecarSource.path) {
-					let sidecarDest = URL(fileURLWithPath: destDB.path + suffix)
-					// Best-effort copy for sidecars that may vanish mid-checkpoint.
-					if let sidecarData = try? Data(contentsOf: sidecarSource) {
-						try? sidecarData.write(to: sidecarDest)
-					}
+				let sidecarDest = URL(fileURLWithPath: destDB.path + suffix)
+				let copiedBytes = try Self.streamCopyFile(
+					from: sidecarSource,
+					to: sidecarDest,
+					allowMissingSource: true,
+					isSafariProtectedPath: isSafariProtectedPath
+				)
+				if suffix == "-journal", let copiedBytes, copiedBytes > 0 {
+					copiedHotJournal = true
 				}
 			}
 		} catch {
 			try? fm.removeItem(at: tempDir)
-			let nsError = error as NSError
-			if nsError.domain == NSCocoaErrorDomain &&
-				(nsError.code == NSFileReadNoPermissionError || nsError.code == NSFileWriteNoPermissionError) {
-				throw SQLiteSnapshotError.permissionDenied(
-					self.sourceURL.path,
-					isFullDiskAccessCandidate: isSafariProtectedPath
-				)
-			}
-			throw SQLiteSnapshotError.copyFailed(error.localizedDescription)
+			throw error
+		}
+
+		if copiedHotJournal {
+			try Self.recoverHotJournal(at: destDB, tempDir: tempDir)
 		}
 
 		var handle: OpaquePointer?
@@ -128,6 +144,139 @@ final class SQLiteSnapshotReader {
 
 		self.db = opened
 		sqlite3_busy_timeout(opened, 2000)
+
+		// Probe sqlite_master once so corrupt/non-SQLite files fail at open time
+		// rather than returning silent empty results from hasTable(_:).
+		var probeStmt: OpaquePointer?
+		let probeRC = sqlite3_prepare_v2(opened, "SELECT name FROM sqlite_master LIMIT 1;", -1, &probeStmt, nil)
+		if probeRC != SQLITE_OK {
+			let msg = sqlite3_errmsg(opened).map { String(cString: $0) } ?? "not a valid SQLite database"
+			if let probeStmt {
+				sqlite3_finalize(probeStmt)
+			}
+			closeAndCleanup()
+			throw SQLiteSnapshotError.openFailed(msg)
+		}
+		if let probeStmt {
+			let stepRC = sqlite3_step(probeStmt)
+			sqlite3_finalize(probeStmt)
+			if stepRC != SQLITE_ROW && stepRC != SQLITE_DONE {
+				let msg = sqlite3_errmsg(opened).map { String(cString: $0) } ?? "database read failed"
+				closeAndCleanup()
+				throw SQLiteSnapshotError.openFailed(msg)
+			}
+		}
+	}
+
+	private static func streamCopyFile(
+		from sourceURL: URL,
+		to destURL: URL,
+		allowMissingSource: Bool,
+		isSafariProtectedPath: Bool
+	) throws -> Int64? {
+		let srcFD = Darwin.open(sourceURL.path, O_RDONLY)
+		if srcFD < 0 {
+			let err = errno
+			if allowMissingSource && err == ENOENT {
+				return nil
+			}
+			if err == EPERM || err == EACCES {
+				throw SQLiteSnapshotError.permissionDenied(
+					sourceURL.path,
+					isFullDiskAccessCandidate: isSafariProtectedPath
+				)
+			}
+			if err == ENOENT {
+				throw SQLiteSnapshotError.fileNotFound(sourceURL.path)
+			}
+			throw SQLiteSnapshotError.copyFailed("Failed to open \(sourceURL.lastPathComponent): \(String(cString: strerror(err)))")
+		}
+		defer { Darwin.close(srcFD) }
+
+		let dstFD = Darwin.open(destURL.path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
+		if dstFD < 0 {
+			let err = errno
+			throw SQLiteSnapshotError.copyFailed("Failed to create snapshot file \(destURL.lastPathComponent): \(String(cString: strerror(err)))")
+		}
+		defer { Darwin.close(dstFD) }
+		_ = Darwin.fchmod(dstFD, 0o600)
+
+		let chunkSize = 64 * 1024
+		var buffer = [UInt8](repeating: 0, count: chunkSize)
+		var totalWritten: Int64 = 0
+
+		while true {
+			let bytesRead = buffer.withUnsafeMutableBytes { ptr -> Int in
+				guard let base = ptr.baseAddress else { return 0 }
+				return Darwin.read(srcFD, base, ptr.count)
+			}
+			if bytesRead == 0 {
+				break
+			}
+			if bytesRead < 0 {
+				let err = errno
+				if err == EINTR { continue }
+				if err == EPERM || err == EACCES {
+					throw SQLiteSnapshotError.permissionDenied(
+						sourceURL.path,
+						isFullDiskAccessCandidate: isSafariProtectedPath
+					)
+				}
+				throw SQLiteSnapshotError.copyFailed("Failed to read \(sourceURL.lastPathComponent): \(String(cString: strerror(err)))")
+			}
+
+			var writtenOffset = 0
+			while writtenOffset < bytesRead {
+				let bytesWritten = buffer.withUnsafeBytes { ptr -> Int in
+					guard let base = ptr.baseAddress else { return -1 }
+					return Darwin.write(dstFD, base.advanced(by: writtenOffset), bytesRead - writtenOffset)
+				}
+				if bytesWritten < 0 {
+					let err = errno
+					if err == EINTR { continue }
+					throw SQLiteSnapshotError.copyFailed("Failed to write snapshot file \(destURL.lastPathComponent): \(String(cString: strerror(err)))")
+				}
+				writtenOffset += bytesWritten
+			}
+			totalWritten += Int64(bytesRead)
+		}
+
+		return totalWritten
+	}
+
+	private static func recoverHotJournal(at snapshotDB: URL, tempDir: URL) throws {
+		var recoveryHandle: OpaquePointer?
+		let rwFlags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX
+		let openRC = sqlite3_open_v2(snapshotDB.path, &recoveryHandle, rwFlags, nil)
+		guard openRC == SQLITE_OK, let handle = recoveryHandle else {
+			let msg = recoveryHandle.flatMap { sqlite3_errmsg($0) }.map { String(cString: $0) } ?? "unknown SQLite error"
+			if let recoveryHandle {
+				sqlite3_close_v2(recoveryHandle)
+			}
+			try? FileManager.default.removeItem(at: tempDir)
+			throw SQLiteSnapshotError.openFailed("Failed to recover hot rollback journal: \(msg)")
+		}
+		defer { sqlite3_close_v2(handle) }
+		sqlite3_busy_timeout(handle, 2000)
+
+		var stmt: OpaquePointer?
+		let prepRC = sqlite3_prepare_v2(handle, "SELECT name FROM sqlite_master LIMIT 1;", -1, &stmt, nil)
+		guard prepRC == SQLITE_OK, let stmt else {
+			let msg = sqlite3_errmsg(handle).map { String(cString: $0) } ?? "prepare error"
+			try? FileManager.default.removeItem(at: tempDir)
+			throw SQLiteSnapshotError.openFailed("Failed to recover hot rollback journal: \(msg)")
+		}
+		defer { sqlite3_finalize(stmt) }
+
+		while true {
+			let stepRC = sqlite3_step(stmt)
+			if stepRC == SQLITE_ROW || stepRC == SQLITE_DONE {
+				break
+			}
+			let msg = sqlite3_errmsg(handle).map { String(cString: $0) } ?? "step error"
+			try? FileManager.default.removeItem(at: tempDir)
+			throw SQLiteSnapshotError.openFailed("Failed to recover hot rollback journal: \(msg)")
+		}
 	}
 
 	deinit {

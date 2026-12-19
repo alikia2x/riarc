@@ -546,7 +546,7 @@ private struct ImportWizardConfigureStepView: View {
 							.font(.system(size: 11.5))
 							.foregroundColor(isDark ? Color(red: 0.62, green: 0.70, blue: 1.0) : Color(red: 0.24, green: 0.30, blue: 0.92))
 							.padding(.top, 1)
-						Text("Passwords and Cookies will request macOS Keychain authorization only after you start the import. Previewing never accesses Keychain.")
+						Text("Passwords, Cookies, and encrypted payment cards will request macOS Keychain authorization only after you start the import. Previewing never accesses Keychain.")
 							.font(.system(size: 11.5))
 							.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
 							.lineSpacing(1.5)

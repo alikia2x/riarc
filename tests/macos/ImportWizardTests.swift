@@ -511,6 +511,55 @@ enum ImportWizardTests {
 			precondition(vm.showsKeychainNotice)
 			precondition(vm.previewSummary?.requiresKeychainAuthorization == true)
 			vm.cancelAndCleanup()
+
+			// Autofill-only with encrypted payment card must also show Keychain notice after preview.
+			let afProfileDir = temp.appendingPathComponent("AutofillOnly")
+			try FileManager.default.createDirectory(at: afProfileDir, withIntermediateDirectories: true)
+			let webDB = afProfileDir.appendingPathComponent("Web Data")
+			var wdb: OpaquePointer?
+			precondition(sqlite3_open(webDB.path, &wdb) == SQLITE_OK)
+			sqlite3_exec(wdb, "CREATE TABLE credit_cards (name_on_card TEXT, expiration_month INTEGER, expiration_year INTEGER, card_number_encrypted BLOB, nickname TEXT);", nil, nil, nil)
+			sqlite3_exec(wdb, "INSERT INTO credit_cards VALUES ('Grace', 5, 2030, X'7631300102030405060708090A0B0C0D0E0F10', 'Card');", nil, nil, nil)
+			sqlite3_close(wdb)
+
+			let afProfile = makeProfile(kind: .chrome, key: "Default", name: "Default", categories: [.autofill], dirPath: afProfileDir.path)
+			let afChrome = makeBrowser(kind: .chrome, rootPath: afProfileDir.path, profiles: [afProfile])
+			let afDeps = ImportWizardDependencies(
+				discoverBrowsers: { _ in [afChrome] },
+				recheckSafariAccess: { .accessible },
+				rediscoverSafari: { nil },
+				discoverCustomSource: { _ in afChrome },
+				preview: { req, profiles, spaces, items, prov, cancel in
+					try await engine.preview(
+						request: req,
+						existingProfiles: profiles,
+						existingSpaces: spaces,
+						existingItems: items,
+						existingProvenance: prov,
+						cancellation: cancel
+					)
+				},
+				loadExtensionsPreview: { _ in [] },
+				execute: { _, _, _ in fatalError("unused") },
+				loadExistingProvenance: { _ in [] },
+				existingProfiles: { [] },
+				existingSpaces: { [] },
+				existingItems: { [] },
+				openSystemURL: { _ in true },
+				chooseCustomSourceURL: { _ in nil },
+				observeAppActivation: { _ in nil },
+				removeAppActivationObserver: { _ in }
+			)
+			let afVM = ImportWizardViewModel(dependencies: afDeps)
+			afVM.start()
+			pumpRunLoop(until: { !afVM.isDiscovering })
+			afVM.proceedToConfigure()
+			pumpRunLoop(until: { !afVM.isPreviewLoading && afVM.previewSummary != nil })
+			precondition(keychainSpy.lookupCount == 0, "Autofill-only preview must never touch Keychain")
+			precondition(afVM.selectedCategories == [.autofill])
+			precondition(afVM.previewSummary?.requiresKeychainAuthorization == true)
+			precondition(afVM.showsKeychainNotice, "Autofill-only with encrypted payment cards must display Keychain notice")
+			afVM.cancelAndCleanup()
 		} catch {
 			preconditionFailure("testAsyncPreviewNoKeychainAndStaleGenerationDiscard failed: \(error)")
 		}

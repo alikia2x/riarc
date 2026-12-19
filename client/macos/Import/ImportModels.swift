@@ -264,6 +264,20 @@ struct DiscoveredBrowser: Identifiable, Equatable, Sendable {
 
 // MARK: - Normalized Import Data Payloads
 
+enum ImportedHistoryTransition: Int32, Equatable, Sendable {
+	case unspecified = 0
+	case link = 1
+	case typed = 2
+
+	var cValue: ri_history_visit_transition {
+		switch self {
+		case .unspecified: return RI_HISTORY_VISIT_DEFAULT
+		case .link: return RI_HISTORY_VISIT_LINK
+		case .typed: return RI_HISTORY_VISIT_TYPED
+		}
+	}
+}
+
 struct ImportedHistoryEntry: Equatable, Sendable {
 	let url: String
 	let title: String
@@ -271,6 +285,7 @@ struct ImportedHistoryEntry: Equatable, Sendable {
 	let visitCount: Int32
 	let typedCount: Int32
 	let hidden: Bool
+	let transition: ImportedHistoryTransition
 
 	init(
 		url: String,
@@ -278,7 +293,8 @@ struct ImportedHistoryEntry: Equatable, Sendable {
 		visitTimeUS: Int64,
 		visitCount: Int32 = 1,
 		typedCount: Int32 = 0,
-		hidden: Bool = false
+		hidden: Bool = false,
+		transition: ImportedHistoryTransition = .unspecified
 	) {
 		self.url = url
 		self.title = title
@@ -286,6 +302,7 @@ struct ImportedHistoryEntry: Equatable, Sendable {
 		self.visitCount = max(1, visitCount)
 		self.typedCount = max(0, typedCount)
 		self.hidden = hidden
+		self.transition = transition
 	}
 }
 
@@ -462,6 +479,47 @@ struct ImportProfilePayload: Equatable, Sendable {
 	var passwords: [ImportedPasswordEntry] = []
 	var cookies: [ImportedCookieEntry] = []
 	var categoryFailures: [ImportCategory: ImportCategoryStatus] = [:]
+	var warnings: [String] = []
+
+	var hasData: Bool {
+		!history.isEmpty || !favicons.isEmpty || !extensions.isEmpty
+			|| !searchEngines.isEmpty || !autofillAddresses.isEmpty
+			|| !autofillCards.isEmpty || !passwords.isEmpty || !cookies.isEmpty
+	}
+
+	func hasData(for selectedCategories: Set<ImportCategory>) -> Bool {
+		(selectedCategories.contains(.history) && !history.isEmpty)
+			|| (selectedCategories.contains(.favicons) && !favicons.isEmpty)
+			|| (selectedCategories.contains(.extensions) && !extensions.isEmpty)
+			|| (selectedCategories.contains(.searchEngines) && !searchEngines.isEmpty)
+			|| (selectedCategories.contains(.autofill) && (!autofillAddresses.isEmpty || !autofillCards.isEmpty))
+			|| (selectedCategories.contains(.passwords) && !passwords.isEmpty)
+			|| (selectedCategories.contains(.cookies) && !cookies.isEmpty)
+	}
+
+	func nonEmptyCategories(in selectedCategories: Set<ImportCategory>) -> [ImportCategory] {
+		var result: [ImportCategory] = []
+		if selectedCategories.contains(.history) && !history.isEmpty { result.append(.history) }
+		if selectedCategories.contains(.favicons) && !favicons.isEmpty { result.append(.favicons) }
+		if selectedCategories.contains(.extensions) && !extensions.isEmpty { result.append(.extensions) }
+		if selectedCategories.contains(.searchEngines) && !searchEngines.isEmpty { result.append(.searchEngines) }
+		if selectedCategories.contains(.autofill) && (!autofillAddresses.isEmpty || !autofillCards.isEmpty) { result.append(.autofill) }
+		if selectedCategories.contains(.passwords) && !passwords.isEmpty { result.append(.passwords) }
+		if selectedCategories.contains(.cookies) && !cookies.isEmpty { result.append(.cookies) }
+		return result
+	}
+
+	func itemCount(for selectedCategories: Set<ImportCategory>) -> Int {
+		var total = 0
+		if selectedCategories.contains(.history) { total += history.count }
+		if selectedCategories.contains(.favicons) { total += favicons.count }
+		if selectedCategories.contains(.extensions) { total += extensions.count }
+		if selectedCategories.contains(.searchEngines) { total += searchEngines.count }
+		if selectedCategories.contains(.autofill) { total += autofillAddresses.count + autofillCards.count }
+		if selectedCategories.contains(.passwords) { total += passwords.count }
+		if selectedCategories.contains(.cookies) { total += cookies.count }
+		return total
+	}
 
 	mutating func clearSensitiveData() {
 		for index in passwords.indices {
@@ -633,6 +691,8 @@ struct ImportRequest: Equatable, Sendable {
 final class ImportCancellationToken: @unchecked Sendable {
 	private let lock = NSLock()
 	private var cancelled = false
+	private var handlers: [UInt64: () -> Void] = [:]
+	private var nextHandlerID: UInt64 = 1
 
 	var isCancelled: Bool {
 		lock.lock()
@@ -640,10 +700,44 @@ final class ImportCancellationToken: @unchecked Sendable {
 		return cancelled
 	}
 
+	@discardableResult
+	func onCancel(_ handler: @escaping () -> Void) -> UInt64 {
+		lock.lock()
+		if cancelled {
+			lock.unlock()
+			handler()
+			return 0
+		}
+		let id = nextHandlerID
+		nextHandlerID &+= 1
+		if nextHandlerID == 0 {
+			nextHandlerID = 1
+		}
+		handlers[id] = handler
+		lock.unlock()
+		return id
+	}
+
+	func removeHandler(_ id: UInt64) {
+		guard id != 0 else { return }
+		lock.lock()
+		handlers.removeValue(forKey: id)
+		lock.unlock()
+	}
+
 	func cancel() {
 		lock.lock()
+		guard !cancelled else {
+			lock.unlock()
+			return
+		}
 		cancelled = true
+		let toInvoke = Array(handlers.values)
+		handlers.removeAll()
 		lock.unlock()
+		for handler in toInvoke {
+			handler()
+		}
 	}
 
 	func throwIfCancelled() throws {
@@ -736,5 +830,24 @@ enum ImportURLNormalizer {
 			return false
 		}
 		return scheme == "http" || scheme == "https" || scheme == "file" || scheme == "ftp"
+	}
+
+	static func isAllowedChromeWebstoreUpdateURL(_ raw: String?) -> Bool {
+		guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+		      !trimmed.isEmpty,
+		      let components = URLComponents(string: trimmed),
+		      components.scheme?.lowercased() == "https",
+		      components.user == nil,
+		      components.password == nil,
+		      components.fragment == nil,
+		      let host = components.host?.lowercased(),
+		      host == "clients2.google.com",
+		      components.path == "/service/update2/crx" else {
+			return false
+		}
+		if let port = components.port, port != 443 {
+			return false
+		}
+		return true
 	}
 }

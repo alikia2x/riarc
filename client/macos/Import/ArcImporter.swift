@@ -63,17 +63,41 @@ enum ArcImporter {
 		cancellation: ImportCancellationToken? = nil
 	) throws -> ImportBundle {
 		let selectedKeys = Set(selectedProfiles.map(\.sourceKey))
-		var bundle = try buildWorkspaceBundle(
-			from: rootURL,
-			resolver: resolver,
-			baseSortOrder: baseSortOrder,
-			selectedCategories: selectedCategories,
-			selectedSourceProfileKeys: selectedKeys.isEmpty ? nil : selectedKeys,
-			recordProvenance: true,
-			cancellation: cancellation
-		)
-
+		let wantsSidebarWorkspace = selectedCategories.contains(where: { $0.isWorkspaceCategory && $0 != .archivedTabs })
+		let wantsArchivedTabs = selectedCategories.contains(.archivedTabs)
 		let wantsSDKCategories = selectedCategories.contains(where: { $0.isSDKCategory })
+
+		var bundle = ImportBundle()
+		if wantsSidebarWorkspace {
+			bundle = try buildWorkspaceBundle(
+				from: rootURL,
+				resolver: resolver,
+				baseSortOrder: baseSortOrder,
+				selectedCategories: selectedCategories,
+				selectedSourceProfileKeys: selectedKeys.isEmpty ? nil : selectedKeys,
+				recordProvenance: true,
+				cancellation: cancellation
+			)
+		} else if wantsArchivedTabs {
+			let baseDirectory: URL
+			if let input = try? WorkspaceImporter.resolveInput(rootURL) {
+				baseDirectory = input.isDirectory ? input.url : input.url.deletingLastPathComponent()
+			} else {
+				baseDirectory = rootURL
+			}
+			var archivedProvenance: [ImportProvenanceRecord] = []
+			let archives = loadArchivedTabs(
+				in: baseDirectory,
+				spaceIDMap: [:],
+				defaultProfileID: resolver.createdProfiles.first?.id,
+				resolver: resolver,
+				recordProvenance: true,
+				provenance: &archivedProvenance
+			)
+			bundle.archives = archives
+			bundle.provenance = archivedProvenance
+		}
+
 		if wantsSDKCategories {
 			for profile in selectedProfiles {
 				try cancellation?.throwIfCancelled()
@@ -97,6 +121,15 @@ enum ArcImporter {
 				bundle.profilePayloads.append(payload)
 			}
 		}
+
+		// Filter created profiles AFTER resolving workspace, archive, and SDK target profiles
+		// so newly created secondary or SDK-only profiles are never dropped.
+		bundle.profiles = resolver.filterCreatedProfiles(
+			referencedBy: bundle.spaces,
+			items: bundle.items,
+			archives: bundle.archives,
+			profilePayloads: bundle.profilePayloads
+		)
 
 		return bundle
 	}
@@ -122,11 +155,25 @@ enum ArcImporter {
 
 		if selectedCategories.contains(.history) {
 			try cancellation?.throwIfCancelled()
-			payload.history = (try? ChromiumDataImporter.readHistory(in: dir, cancellation: cancellation)) ?? []
+			do {
+				payload.history = try ChromiumDataImporter.readHistory(in: dir, cancellation: cancellation)
+			} catch is CancellationError {
+				throw CancellationError()
+			} catch {
+				payload.categoryFailures[.history] = .failed(error.localizedDescription)
+				payload.warnings.append("Failed to read history for \(profile.displayName): \(error.localizedDescription)")
+			}
 		}
 		if selectedCategories.contains(.favicons) {
 			try cancellation?.throwIfCancelled()
-			payload.favicons = (try? ChromiumDataImporter.readFavicons(in: dir, cancellation: cancellation)) ?? []
+			do {
+				payload.favicons = try ChromiumDataImporter.readFavicons(in: dir, cancellation: cancellation)
+			} catch is CancellationError {
+				throw CancellationError()
+			} catch {
+				payload.categoryFailures[.favicons] = .failed(error.localizedDescription)
+				payload.warnings.append("Failed to read favicons for \(profile.displayName): \(error.localizedDescription)")
+			}
 		}
 		if selectedCategories.contains(.extensions) {
 			try cancellation?.throwIfCancelled()
@@ -146,6 +193,7 @@ enum ArcImporter {
 			)
 			payload.autofillAddresses = autofill.addresses
 			payload.autofillCards = autofill.cards
+			payload.warnings.append(contentsOf: autofill.warnings)
 		}
 		if allowKeychain, let keyCache, selectedCategories.contains(.passwords) {
 			try cancellation?.throwIfCancelled()
@@ -444,7 +492,8 @@ enum ArcImporter {
 		let activeSpaceID = windowMetadata.focusedSpaceID.flatMap { spaceIDMap[$0] } ?? importedSpaces.first?.id
 		let referencedProfiles = resolver.filterCreatedProfiles(
 			referencedBy: importedSpaces,
-			items: importedItems
+			items: importedItems,
+			archives: bundle.archives
 		)
 
 		bundle.profiles = referencedProfiles

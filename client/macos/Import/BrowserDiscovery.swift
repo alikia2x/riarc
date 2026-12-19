@@ -670,8 +670,7 @@ enum BrowserDiscovery {
 		if fm.fileExists(atPath: profileURL.appendingPathComponent("cookies.sqlite").path) {
 			categories.insert(.cookies)
 		}
-		if fm.fileExists(atPath: profileURL.appendingPathComponent("formhistory.sqlite").path)
-			|| fm.fileExists(atPath: profileURL.appendingPathComponent("autofill-profiles.json").path) {
+		if fm.fileExists(atPath: profileURL.appendingPathComponent("autofill-profiles.json").path) {
 			categories.insert(.autofill)
 		}
 		return categories

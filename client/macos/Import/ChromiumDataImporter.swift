@@ -15,8 +15,11 @@ enum ChromiumDataImporter {
 			var entries: [ImportedHistoryEntry] = []
 
 			if reader.hasTable("visits") {
+				let visitCols = reader.columns(in: "visits")
+				let hasTransition = visitCols.contains("transition")
+				let transitionExpr = hasTransition ? "v.transition" : "-1"
 				let sql = """
-				SELECT u.url, u.title, v.visit_time, u.visit_count, u.typed_count, u.hidden
+				SELECT u.url, u.title, v.visit_time, u.visit_count, u.typed_count, u.hidden, \(transitionExpr)
 				FROM visits v
 				JOIN urls u ON u.id = v.url
 				ORDER BY v.visit_time DESC;
@@ -32,6 +35,15 @@ enum ChromiumDataImporter {
 					let visitCount = SQLiteSnapshotReader.int32(stmt, index: 3)
 					let typedCount = SQLiteSnapshotReader.int32(stmt, index: 4)
 					let hidden = SQLiteSnapshotReader.int32(stmt, index: 5) != 0
+					let rawTransition = SQLiteSnapshotReader.int32(stmt, index: 6)
+					let transition: ImportedHistoryTransition
+					if hasTransition && rawTransition >= 0 {
+						// Chromium core page transition mask (ui::PAGE_TRANSITION_CORE_MASK = 0xFF);
+						// PAGE_TRANSITION_TYPED = 1, PAGE_TRANSITION_LINK = 0.
+						transition = (rawTransition & 0xFF) == 1 ? .typed : .link
+					} else {
+						transition = .unspecified
+					}
 					entries.append(
 						ImportedHistoryEntry(
 							url: url,
@@ -39,7 +51,8 @@ enum ChromiumDataImporter {
 							visitTimeUS: unixMicros,
 							visitCount: max(1, visitCount),
 							typedCount: max(0, typedCount),
-							hidden: hidden
+							hidden: hidden,
+							transition: transition
 						)
 					)
 				}
@@ -186,9 +199,13 @@ enum ChromiumDataImporter {
 				continue
 			}
 			let manifest = meta["manifest"] as? [String: Any]
-			let updateURL = (manifest?["update_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+			let rawUpdateURL = (manifest?["update_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+			let updateURL = (rawUpdateURL?.isEmpty == false) ? rawUpdateURL : nil
+			let isWebstoreURL = updateURL.map { ImportURLNormalizer.isAllowedChromeWebstoreUpdateURL($0) } ?? false
+			if updateURL != nil && !isWebstoreURL {
+				continue
+			}
 			let fromWebstore = (meta["from_webstore"] as? Bool) ?? false
-			let isWebstoreURL = updateURL?.contains("clients2.google.com/service/update2/crx") == true
 			let hasNoCustomPath = (meta["path"] as? String)?.hasPrefix("/") != true
 			guard fromWebstore || isWebstoreURL || hasNoCustomPath else { continue }
 
@@ -198,7 +215,7 @@ enum ChromiumDataImporter {
 			entries.append(
 				ImportedExtensionEntry(
 					extensionID: extID,
-					updateURL: (updateURL?.isEmpty == false) ? updateURL : nil,
+					updateURL: updateURL,
 					isPinned: pinnedIndex != nil,
 					pinnedIndex: pinnedIndex ?? -1,
 					name: name
@@ -296,84 +313,121 @@ enum ChromiumDataImporter {
 		}
 
 		var warnings: [String] = []
-		let result: ([ImportedAutofillAddress], [ImportedAutofillCard]) = (try? SQLiteSnapshotReader.withSnapshot(of: webDataURL) { reader in
-			var addresses: [ImportedAutofillAddress] = []
-			var seenAddressKeys: Set<String> = []
+		let result: ([ImportedAutofillAddress], [ImportedAutofillCard])
+		do {
+			result = try SQLiteSnapshotReader.withSnapshot(of: webDataURL) { reader in
+				var addresses: [ImportedAutofillAddress] = []
+				var seenAddressKeys: Set<String> = []
 
-			// Modern Chromium address tables (`addresses` + `address_type_tokens` and/or `contact_info`).
-			if reader.hasTable("addresses") && reader.hasTable("address_type_tokens") {
-				addresses.append(contentsOf: readTokenizedAddresses(
-					reader: reader,
-					table: "address_type_tokens",
-					idColumn: "guid"
-				))
-			} else if reader.hasTable("contact_info") && reader.hasTable("contact_info_type_tokens") {
-				addresses.append(contentsOf: readTokenizedAddresses(
-					reader: reader,
-					table: "contact_info_type_tokens",
-					idColumn: "guid"
-				))
-			} else if reader.hasTable("autofill_profiles") {
-				addresses.append(contentsOf: readLegacyAutofillProfiles(reader: reader))
-			}
-
-			addresses = addresses.filter { addr in
-				let key = "\(addr.fullName)|\(addr.streetAddress)|\(addr.postalCode)|\(addr.emailAddress)".lowercased()
-				return seenAddressKeys.insert(key).inserted
-			}
-
-			var cards: [ImportedAutofillCard] = []
-			if reader.hasTable("credit_cards") {
-				let keyEntry: ChromiumKeyCache.CacheEntry?
-				if allowKeychainForCards, let keyCache, browser.usesChromiumCrypto {
-					keyEntry = keyCache.key(for: browser)
-				} else {
-					keyEntry = nil
+				// Modern Chromium address tables (`addresses` + `address_type_tokens` and/or `contact_info`).
+				if reader.hasTable("addresses") && reader.hasTable("address_type_tokens") {
+					addresses.append(contentsOf: readTokenizedAddresses(
+						reader: reader,
+						table: "address_type_tokens",
+						idColumn: "guid"
+					))
+				} else if reader.hasTable("contact_info") && reader.hasTable("contact_info_type_tokens") {
+					addresses.append(contentsOf: readTokenizedAddresses(
+						reader: reader,
+						table: "contact_info_type_tokens",
+						idColumn: "guid"
+					))
+				} else if reader.hasTable("autofill_profiles") {
+					addresses.append(contentsOf: readLegacyAutofillProfiles(reader: reader))
 				}
 
-				let cols = reader.columns(in: "credit_cards")
-				let nicknameExpr = cols.contains("nickname") ? "nickname" : "''"
-				let sql = "SELECT name_on_card, expiration_month, expiration_year, card_number_encrypted, \(nicknameExpr) FROM credit_cards;"
-				try reader.query(sql) { stmt in
-					let nameOnCard = SQLiteSnapshotReader.string(stmt, index: 0) ?? ""
-					let expMonth = SQLiteSnapshotReader.int32(stmt, index: 1)
-					let expYear = SQLiteSnapshotReader.int32(stmt, index: 2)
-					let encrypted = SQLiteSnapshotReader.blob(stmt, index: 3) ?? Data()
-					let nickname = SQLiteSnapshotReader.string(stmt, index: 4) ?? ""
+				addresses = addresses.filter { addr in
+					let key = "\(addr.fullName)|\(addr.streetAddress)|\(addr.postalCode)|\(addr.emailAddress)".lowercased()
+					return seenAddressKeys.insert(key).inserted
+				}
 
-					var cardNumber = ""
-					if !encrypted.isEmpty {
-						if ChromiumCrypto.isVersionedEncryptedBlob(encrypted) {
-							if case let .ready(derivedKey) = keyEntry,
-							   let decrypted = try? ChromiumCrypto.decryptString(encrypted, key: derivedKey) {
-								cardNumber = decrypted
+				var cards: [ImportedAutofillCard] = []
+				var skippedEncryptedCards = 0
+				var keyEntry: ChromiumKeyCache.CacheEntry?
+				var didResolveKey = false
+				if reader.hasTable("credit_cards") {
+					let cols = reader.columns(in: "credit_cards")
+					let nicknameExpr = cols.contains("nickname") ? "nickname" : "''"
+					let sql = "SELECT name_on_card, expiration_month, expiration_year, card_number_encrypted, \(nicknameExpr) FROM credit_cards;"
+					try reader.query(sql) { stmt in
+						let nameOnCard = SQLiteSnapshotReader.string(stmt, index: 0) ?? ""
+						let expMonth = SQLiteSnapshotReader.int32(stmt, index: 1)
+						let expYear = SQLiteSnapshotReader.int32(stmt, index: 2)
+						let encrypted = SQLiteSnapshotReader.blob(stmt, index: 3) ?? Data()
+						let nickname = SQLiteSnapshotReader.string(stmt, index: 4) ?? ""
+
+						var cardNumber = ""
+						if !encrypted.isEmpty {
+							if ChromiumCrypto.isVersionedEncryptedBlob(encrypted) {
+								if !didResolveKey {
+									didResolveKey = true
+									if allowKeychainForCards, let keyCache, browser.usesChromiumCrypto {
+										keyEntry = keyCache.key(for: browser)
+									}
+								}
+								if case let .ready(derivedKey) = keyEntry,
+								   let decrypted = try? ChromiumCrypto.decryptString(encrypted, key: derivedKey) {
+									cardNumber = decrypted
+								} else {
+									skippedEncryptedCards += 1
+								}
+							} else if let plain = String(data: encrypted, encoding: .utf8) {
+								cardNumber = plain
 							}
-						} else if let plain = String(data: encrypted, encoding: .utf8) {
-							cardNumber = plain
+						}
+						let digits = cardNumber.filter(\.isNumber)
+						if digits.count >= 12 && digits.count <= 19 {
+							cards.append(
+								ImportedAutofillCard(
+									nameOnCard: nameOnCard,
+									cardNumber: digits,
+									expirationMonth: expMonth,
+									expirationYear: expYear,
+									nickname: nickname
+								)
+							)
 						}
 					}
-					let digits = cardNumber.filter(\.isNumber)
-					if digits.count >= 12 && digits.count <= 19 {
-						cards.append(
-							ImportedAutofillCard(
-								nameOnCard: nameOnCard,
-								cardNumber: digits,
-								expirationMonth: expMonth,
-								expirationYear: expYear,
-								nickname: nickname
-							)
-						)
+					if case let .denied(reason) = keyEntry {
+						warnings.append("Payment cards skipped: \(reason)")
+					} else if case .notFound = keyEntry {
+						warnings.append("Payment cards skipped: Keychain entry not found for \(browser.displayName).")
+					} else if case let .failed(message) = keyEntry {
+						warnings.append("Payment cards skipped: \(message)")
+					} else if skippedEncryptedCards > 0 {
+						if !allowKeychainForCards || keyCache == nil {
+							warnings.append("Skipped \(skippedEncryptedCards) encrypted payment card(s) because Keychain authorization was not requested.")
+						} else {
+							warnings.append("Skipped \(skippedEncryptedCards) payment card(s) that could not be decrypted.")
+						}
 					}
 				}
-				if case let .denied(reason) = keyEntry {
-					warnings.append("Payment cards skipped: \(reason)")
-				}
-			}
 
-			return (addresses, cards)
-		}) ?? ([], [])
+				return (addresses, cards)
+			}
+		} catch {
+			warnings.append("Failed to read autofill data: \(error.localizedDescription)")
+			result = ([], [])
+		}
 
 		return (result.0, result.1, warnings)
+	}
+
+	static func hasEncryptedCreditCards(in profileURL: URL) -> Bool {
+		let webDataURL = profileURL.appendingPathComponent("Web Data", isDirectory: false)
+		guard FileManager.default.fileExists(atPath: webDataURL.path) else { return false }
+		return (try? SQLiteSnapshotReader.withSnapshot(of: webDataURL) { reader in
+			guard reader.hasTable("credit_cards") else { return false }
+			var foundEncrypted = false
+			try reader.query("SELECT card_number_encrypted FROM credit_cards WHERE card_number_encrypted IS NOT NULL AND LENGTH(card_number_encrypted) > 0;") { stmt in
+				if foundEncrypted { return }
+				if let blob = SQLiteSnapshotReader.blob(stmt, index: 0),
+				   ChromiumCrypto.isVersionedEncryptedBlob(blob) {
+					foundEncrypted = true
+				}
+			}
+			return foundEncrypted
+		}) ?? false
 	}
 
 	static func countAutofill(in profileURL: URL) -> (addresses: Int, cards: Int) {
@@ -721,7 +775,18 @@ enum ChromiumDataImporter {
 					let path = SQLiteSnapshotReader.string(stmt, index: 4) ?? "/"
 					let creationUS = ImportTimeConverter.unixMicrosFromWebKitMicros(SQLiteSnapshotReader.int64(stmt, index: 5))
 					let rawExpiry = SQLiteSnapshotReader.int64(stmt, index: 6)
-					let expiryUS = rawExpiry > 0 ? ImportTimeConverter.unixMicrosFromWebKitMicros(rawExpiry) : 0
+					let expiryUS: Int64
+					if rawExpiry == 0 {
+						expiryUS = 0
+					} else {
+						let converted = ImportTimeConverter.unixMicrosFromWebKitMicros(rawExpiry)
+						// Positive (or negative) stored expiry at or before the Unix epoch is an expired tombstone,
+						// not a live session cookie.
+						if converted <= 0 {
+							return
+						}
+						expiryUS = converted
+					}
 					let lastAccessUS = ImportTimeConverter.unixMicrosFromWebKitMicros(SQLiteSnapshotReader.int64(stmt, index: 7))
 					let secure = SQLiteSnapshotReader.int32(stmt, index: 8) != 0
 					let httpOnly = SQLiteSnapshotReader.int32(stmt, index: 9) != 0
@@ -751,6 +816,9 @@ enum ChromiumDataImporter {
 					}
 
 					let cleanHost = hostKey.hasPrefix(".") ? String(hostKey.dropFirst()) : hostKey
+					// Pass an empty domain for host-only cookies (no leading dot) and preserve the leading dot
+					// for domain cookies so host-only cookies are never widened and __Host- cookies succeed.
+					let cookieDomain = hostKey.hasPrefix(".") ? hostKey : ""
 					let useHTTPS = secure || sourceScheme == 2
 					let scheme = useHTTPS ? "https" : "http"
 					let resolvedPath = path.isEmpty ? "/" : path
@@ -769,7 +837,7 @@ enum ChromiumDataImporter {
 							url: cookieURL,
 							name: name,
 							value: finalValue,
-							domain: hostKey,
+							domain: cookieDomain,
 							path: resolvedPath,
 							creationTimeUS: creationUS,
 							expiryTimeUS: expiryUS,

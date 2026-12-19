@@ -39,23 +39,82 @@ struct SDKImportBatchResult: Equatable, Sendable {
 	}
 }
 
-// MARK: - Callback Lifetime Box
+// MARK: - Import Callback Lifetime Registry
 
-private final class SDKImportCallbackBox {
-	let completion: (SDKImportBatchResult) -> Void
+private final class ImportLiveToken: @unchecked Sendable {
+	weak var bridge: SDKBridge?
+	let profile: ri_handle
+	let requestID: UInt64
+	var isCancelled = false
 
-	init(completion: @escaping (SDKImportBatchResult) -> Void) {
-		self.completion = completion
+	init(bridge: SDKBridge, profile: ri_handle, requestID: UInt64) {
+		self.bridge = bridge
+		self.profile = profile
+		self.requestID = requestID
+	}
+}
+
+private enum ImportTokenRegistry {
+	private static let lock = NSLock()
+	private static var nextTokenID: UInt = 1
+	private static var tokens: [UInt: ImportLiveToken] = [:]
+
+	static func register(_ token: ImportLiveToken) -> UInt {
+		lock.lock()
+		defer { lock.unlock() }
+		var id = nextTokenID
+		nextTokenID &+= 1
+		if nextTokenID == 0 {
+			nextTokenID = 1
+		}
+		if id == 0 {
+			id = 1
+			nextTokenID = 2
+		}
+		tokens[id] = token
+		return id
+	}
+
+	static func take(_ tokenID: UInt) -> ImportLiveToken? {
+		lock.lock()
+		defer { lock.unlock() }
+		return tokens.removeValue(forKey: tokenID)
+	}
+
+	static func cancelAndRemove(_ tokenID: UInt) {
+		lock.lock()
+		let removed = tokens.removeValue(forKey: tokenID)
+		removed?.isCancelled = true
+		lock.unlock()
+	}
+
+	static var activeCount: Int {
+		lock.lock()
+		defer { lock.unlock() }
+		return tokens.count
 	}
 }
 
 private let receiveSDKImportResult: ri_import_callback = { context, resultPtr in
 	guard let context else { return }
-	let box = Unmanaged<SDKImportCallbackBox>.fromOpaque(context).takeRetainedValue()
+	let tokenID = UInt(bitPattern: context)
+	guard let token = ImportTokenRegistry.take(tokenID), !token.isCancelled else {
+		return
+	}
+	guard let bridge = token.bridge,
+	      let pending = bridge.takePendingImport(tokenID: tokenID) else {
+		return
+	}
 	if let resultPtr, let parsed = SDKImportBatchResult(cResult: resultPtr.pointee) {
-		box.completion(parsed)
+		pending.completion(parsed)
 	} else {
-		box.completion(SDKImportBatchResult(status: RI_FAILED))
+		pending.completion(
+			SDKImportBatchResult(
+				profile: token.profile,
+				requestID: token.requestID,
+				status: RI_FAILED
+			)
+		)
 	}
 }
 
@@ -108,6 +167,53 @@ extension SDKBridge {
 			&& api.pointee.profile_import_autofill != nil
 	}
 
+	func cancelImportToken(_ tokenID: UInt) {
+		ImportTokenRegistry.cancelAndRemove(tokenID)
+	}
+
+	func cancelPendingImport(requestID: UInt64) {
+		let cancelled = takePendingImports(requestID: requestID)
+		for pending in cancelled {
+			ImportTokenRegistry.cancelAndRemove(pending.tokenID)
+			pending.completion(
+				SDKImportBatchResult(
+					profile: pending.profile,
+					requestID: pending.requestID,
+					status: RI_CANCELLED
+				)
+			)
+		}
+	}
+
+	private func submitTrackedImport(
+		profile: ri_handle,
+		requestID: UInt64,
+		completion: @escaping (SDKImportBatchResult) -> Void,
+		invoke: (UnsafeMutableRawPointer?) -> ri_status
+	) -> ri_status {
+		guard !isBridgeInvalidated else {
+			return RI_NOT_READY
+		}
+		let token = ImportLiveToken(bridge: self, profile: profile, requestID: requestID)
+		let tokenID = ImportTokenRegistry.register(token)
+		guard registerPendingImport(
+			profile: profile,
+			requestID: requestID,
+			tokenID: tokenID,
+			completion: completion
+		) else {
+			ImportTokenRegistry.cancelAndRemove(tokenID)
+			return RI_NOT_READY
+		}
+		let ctx = UnsafeMutableRawPointer(bitPattern: tokenID)
+		let status = invoke(ctx)
+		if status != RI_OK {
+			_ = takePendingImport(tokenID: tokenID)
+			ImportTokenRegistry.cancelAndRemove(tokenID)
+		}
+		return status
+	}
+
 	@discardableResult
 	func importHistory(
 		profile: ri_handle,
@@ -119,6 +225,7 @@ extension SDKBridge {
 		      let fn = api.pointee.profile_import_history else {
 			return RI_UNSUPPORTED
 		}
+		guard !isBridgeInvalidated else { return RI_NOT_READY }
 		if entries.isEmpty {
 			completion(SDKImportBatchResult(profile: profile, requestID: requestID, status: RI_OK))
 			return RI_OK
@@ -133,17 +240,14 @@ extension SDKBridge {
 			c.visit_count = entry.visitCount
 			c.typed_count = entry.typedCount
 			c.hidden = entry.hidden ? 1 : 0
+			c.transition = entry.transition.cValue
 			return c
 		}
-		let box = SDKImportCallbackBox(completion: completion)
-		let ctx = Unmanaged.passRetained(box).toOpaque()
-		let status = cEntries.withUnsafeBufferPointer { buf in
-			fn(profile, requestID, buf.baseAddress, buf.count, receiveSDKImportResult, ctx)
+		return submitTrackedImport(profile: profile, requestID: requestID, completion: completion) { ctx in
+			cEntries.withUnsafeBufferPointer { buf in
+				fn(profile, requestID, buf.baseAddress, buf.count, receiveSDKImportResult, ctx)
+			}
 		}
-		if status != RI_OK {
-			Unmanaged<SDKImportCallbackBox>.fromOpaque(ctx).release()
-		}
-		return status
 	}
 
 	@discardableResult
@@ -157,47 +261,48 @@ extension SDKBridge {
 		      let fn = api.pointee.profile_import_favicons else {
 			return RI_UNSUPPORTED
 		}
+		guard !isBridgeInvalidated else { return RI_NOT_READY }
 		if entries.isEmpty {
 			completion(SDKImportBatchResult(profile: profile, requestID: requestID, status: RI_OK))
 			return RI_OK
 		}
 		let arena = CStringArena()
-		var retainedBuffers: [[UInt8]] = []
-		retainedBuffers.reserveCapacity(entries.count)
+		var totalBytes = 0
+		for entry in entries {
+			totalBytes += entry.imageBytes.count
+		}
+		// Copy all favicon payloads into one contiguous slab so pinning uses O(1) stack depth.
+		let slab = UnsafeMutableRawBufferPointer.allocate(byteCount: max(1, totalBytes), alignment: 1)
+		defer { slab.deallocate() }
+
+		var offset = 0
 		var cEntries: [ri_import_favicon_entry] = []
 		cEntries.reserveCapacity(entries.count)
-
 		for entry in entries {
-			let bytes = Array(entry.imageBytes)
-			retainedBuffers.append(bytes)
+			let byteCount = entry.imageBytes.count
+			let bytePtr: UnsafePointer<UInt8>?
+			if byteCount > 0, let base = slab.baseAddress {
+				let dest = base.advanced(by: offset)
+				entry.imageBytes.copyBytes(to: UnsafeMutableRawBufferPointer(start: dest, count: byteCount))
+				bytePtr = UnsafePointer(dest.assumingMemoryBound(to: UInt8.self))
+				offset += byteCount
+			} else {
+				bytePtr = nil
+			}
 			var c = ri_import_favicon_entry()
 			c.struct_size = UInt32(MemoryLayout<ri_import_favicon_entry>.size)
 			c.page_url = arena.copy(entry.pageURL)
 			c.icon_url = arena.copyOptional(entry.iconURL)
-			c.image_bytes_size = bytes.count
+			c.image_bytes = bytePtr
+			c.image_bytes_size = byteCount
 			cEntries.append(c)
 		}
 
-		let box = SDKImportCallbackBox(completion: completion)
-		let ctx = Unmanaged.passRetained(box).toOpaque()
-		// Keep byte buffers pinned for the synchronous C ABI call (ri_import.cc copies/decodes before returning).
-		func invoke(at index: Int) -> ri_status {
-			if index == retainedBuffers.count {
-				return cEntries.withUnsafeBufferPointer { buf in
-					fn(profile, requestID, buf.baseAddress, buf.count, receiveSDKImportResult, ctx)
-				}
-			}
-			return retainedBuffers[index].withUnsafeBufferPointer { byteBuf in
-				cEntries[index].image_bytes = byteBuf.baseAddress
-				return invoke(at: index + 1)
+		return submitTrackedImport(profile: profile, requestID: requestID, completion: completion) { ctx in
+			cEntries.withUnsafeBufferPointer { buf in
+				fn(profile, requestID, buf.baseAddress, buf.count, receiveSDKImportResult, ctx)
 			}
 		}
-
-		let status = invoke(at: 0)
-		if status != RI_OK {
-			Unmanaged<SDKImportCallbackBox>.fromOpaque(ctx).release()
-		}
-		return status
 	}
 
 	@discardableResult
@@ -211,6 +316,7 @@ extension SDKBridge {
 		      let fn = api.pointee.profile_import_extensions else {
 			return RI_UNSUPPORTED
 		}
+		guard !isBridgeInvalidated else { return RI_NOT_READY }
 		if entries.isEmpty {
 			completion(SDKImportBatchResult(profile: profile, requestID: requestID, status: RI_OK))
 			return RI_OK
@@ -225,15 +331,11 @@ extension SDKBridge {
 			c.pinned_index = entry.pinnedIndex
 			return c
 		}
-		let box = SDKImportCallbackBox(completion: completion)
-		let ctx = Unmanaged.passRetained(box).toOpaque()
-		let status = cEntries.withUnsafeBufferPointer { buf in
-			fn(profile, requestID, buf.baseAddress, buf.count, receiveSDKImportResult, ctx)
+		return submitTrackedImport(profile: profile, requestID: requestID, completion: completion) { ctx in
+			cEntries.withUnsafeBufferPointer { buf in
+				fn(profile, requestID, buf.baseAddress, buf.count, receiveSDKImportResult, ctx)
+			}
 		}
-		if status != RI_OK {
-			Unmanaged<SDKImportCallbackBox>.fromOpaque(ctx).release()
-		}
-		return status
 	}
 
 	@discardableResult
@@ -247,6 +349,7 @@ extension SDKBridge {
 		      let fn = api.pointee.profile_import_passwords else {
 			return RI_UNSUPPORTED
 		}
+		guard !isBridgeInvalidated else { return RI_NOT_READY }
 		if entries.isEmpty {
 			completion(SDKImportBatchResult(profile: profile, requestID: requestID, status: RI_OK))
 			return RI_OK
@@ -268,15 +371,11 @@ extension SDKBridge {
 			c.blocked_by_user = entry.blockedByUser ? 1 : 0
 			return c
 		}
-		let box = SDKImportCallbackBox(completion: completion)
-		let ctx = Unmanaged.passRetained(box).toOpaque()
-		let status = cEntries.withUnsafeBufferPointer { buf in
-			fn(profile, requestID, buf.baseAddress, buf.count, receiveSDKImportResult, ctx)
+		return submitTrackedImport(profile: profile, requestID: requestID, completion: completion) { ctx in
+			cEntries.withUnsafeBufferPointer { buf in
+				fn(profile, requestID, buf.baseAddress, buf.count, receiveSDKImportResult, ctx)
+			}
 		}
-		if status != RI_OK {
-			Unmanaged<SDKImportCallbackBox>.fromOpaque(ctx).release()
-		}
-		return status
 	}
 
 	@discardableResult
@@ -290,6 +389,7 @@ extension SDKBridge {
 		      let fn = api.pointee.profile_import_cookies else {
 			return RI_UNSUPPORTED
 		}
+		guard !isBridgeInvalidated else { return RI_NOT_READY }
 		if entries.isEmpty {
 			completion(SDKImportBatchResult(profile: profile, requestID: requestID, status: RI_OK))
 			return RI_OK
@@ -313,15 +413,11 @@ extension SDKBridge {
 			c.partition_has_cross_site_ancestor = entry.partitionHasCrossSiteAncestor ? 1 : 0
 			return c
 		}
-		let box = SDKImportCallbackBox(completion: completion)
-		let ctx = Unmanaged.passRetained(box).toOpaque()
-		let status = cEntries.withUnsafeBufferPointer { buf in
-			fn(profile, requestID, buf.baseAddress, buf.count, receiveSDKImportResult, ctx)
+		return submitTrackedImport(profile: profile, requestID: requestID, completion: completion) { ctx in
+			cEntries.withUnsafeBufferPointer { buf in
+				fn(profile, requestID, buf.baseAddress, buf.count, receiveSDKImportResult, ctx)
+			}
 		}
-		if status != RI_OK {
-			Unmanaged<SDKImportCallbackBox>.fromOpaque(ctx).release()
-		}
-		return status
 	}
 
 	@discardableResult
@@ -335,6 +431,7 @@ extension SDKBridge {
 		      let fn = api.pointee.profile_import_search_engines else {
 			return RI_UNSUPPORTED
 		}
+		guard !isBridgeInvalidated else { return RI_NOT_READY }
 		if entries.isEmpty {
 			completion(SDKImportBatchResult(profile: profile, requestID: requestID, status: RI_OK))
 			return RI_OK
@@ -351,15 +448,11 @@ extension SDKBridge {
 			c.set_as_default = entry.setAsDefault ? 1 : 0
 			return c
 		}
-		let box = SDKImportCallbackBox(completion: completion)
-		let ctx = Unmanaged.passRetained(box).toOpaque()
-		let status = cEntries.withUnsafeBufferPointer { buf in
-			fn(profile, requestID, buf.baseAddress, buf.count, receiveSDKImportResult, ctx)
+		return submitTrackedImport(profile: profile, requestID: requestID, completion: completion) { ctx in
+			cEntries.withUnsafeBufferPointer { buf in
+				fn(profile, requestID, buf.baseAddress, buf.count, receiveSDKImportResult, ctx)
+			}
 		}
-		if status != RI_OK {
-			Unmanaged<SDKImportCallbackBox>.fromOpaque(ctx).release()
-		}
-		return status
 	}
 
 	@discardableResult
@@ -374,6 +467,7 @@ extension SDKBridge {
 		      let fn = api.pointee.profile_import_autofill else {
 			return RI_UNSUPPORTED
 		}
+		guard !isBridgeInvalidated else { return RI_NOT_READY }
 		if addresses.isEmpty && cards.isEmpty {
 			completion(SDKImportBatchResult(profile: profile, requestID: requestID, status: RI_OK))
 			return RI_OK
@@ -403,25 +497,21 @@ extension SDKBridge {
 			c.nickname = arena.copy(card.nickname)
 			return c
 		}
-		let box = SDKImportCallbackBox(completion: completion)
-		let ctx = Unmanaged.passRetained(box).toOpaque()
-		let status = cAddresses.withUnsafeBufferPointer { addrBuf in
-			cCards.withUnsafeBufferPointer { cardBuf in
-				fn(
-					profile,
-					requestID,
-					addrBuf.isEmpty ? nil : addrBuf.baseAddress,
-					addrBuf.count,
-					cardBuf.isEmpty ? nil : cardBuf.baseAddress,
-					cardBuf.count,
-					receiveSDKImportResult,
-					ctx
-				)
+		return submitTrackedImport(profile: profile, requestID: requestID, completion: completion) { ctx in
+			cAddresses.withUnsafeBufferPointer { addrBuf in
+				cCards.withUnsafeBufferPointer { cardBuf in
+					fn(
+						profile,
+						requestID,
+						addrBuf.isEmpty ? nil : addrBuf.baseAddress,
+						addrBuf.count,
+						cardBuf.isEmpty ? nil : cardBuf.baseAddress,
+						cardBuf.count,
+						receiveSDKImportResult,
+						ctx
+					)
+				}
 			}
 		}
-		if status != RI_OK {
-			Unmanaged<SDKImportCallbackBox>.fromOpaque(ctx).release()
-		}
-		return status
 	}
 }

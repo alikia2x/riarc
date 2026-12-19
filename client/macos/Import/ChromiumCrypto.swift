@@ -142,6 +142,7 @@ enum ChromiumCrypto {
 
 	static func deriveKey(from password: SecureKeyBuffer) throws -> SecureKeyBuffer {
 		var derived = [UInt8](repeating: 0, count: keyLength)
+		defer { zeroizeBytes(&derived) }
 		let status = password.withUnsafeBytes { passPtr -> Int32 in
 			let passBytes = passPtr.bindMemory(to: Int8.self)
 			return salt.withUnsafeBufferPointer { saltPtr in
@@ -159,11 +160,6 @@ enum ChromiumCrypto {
 			}
 		}
 		guard status == kCCSuccess else {
-			derived.withUnsafeMutableBytes { ptr in
-				if let base = ptr.baseAddress, ptr.count > 0 {
-					_ = memset_s(base, ptr.count, 0, ptr.count)
-				}
-			}
 			throw ChromiumCryptoError.keyDerivationFailed(status)
 		}
 		return SecureKeyBuffer(derived)

@@ -104,6 +104,7 @@ enum SafariImporter {
 						} catch is CancellationError {
 							throw CancellationError()
 						} catch {
+							payload.categoryFailures[.history] = .failed(error.localizedDescription)
 							bundle.warnings.append("Failed to read Safari history for \(sourceProfile.displayName): \(error.localizedDescription)")
 						}
 					}
@@ -112,7 +113,16 @@ enum SafariImporter {
 				if wantFavicons {
 					let faviconDir = sourceProfile.profileDirectoryURL.appendingPathComponent("Favicon Cache", isDirectory: true)
 					if FileManager.default.fileExists(atPath: faviconDir.appendingPathComponent("favicons.db").path) {
-						payload.favicons = (try? readFavicons(in: faviconDir, cancellation: cancellation)) ?? []
+						do {
+							payload.favicons = try readFavicons(in: faviconDir, cancellation: cancellation)
+						} catch SQLiteSnapshotError.permissionDenied(_, let isFDA) {
+							bundle.blockedCategories[.favicons] = isFDA ? .fullDiskAccessRequired : .permissionDenied("favicons.db is not readable.")
+						} catch is CancellationError {
+							throw CancellationError()
+						} catch {
+							payload.categoryFailures[.favicons] = .failed(error.localizedDescription)
+							bundle.warnings.append("Failed to read Safari favicons for \(sourceProfile.displayName): \(error.localizedDescription)")
+						}
 					}
 				}
 
@@ -120,7 +130,12 @@ enum SafariImporter {
 			}
 		}
 
-		bundle.profiles = resolver.filterCreatedProfiles(referencedBy: bundle.spaces, items: bundle.items)
+		bundle.profiles = resolver.filterCreatedProfiles(
+			referencedBy: bundle.spaces,
+			items: bundle.items,
+			archives: bundle.archives,
+			profilePayloads: bundle.profilePayloads
+		)
 		return bundle
 	}
 
@@ -219,7 +234,12 @@ enum SafariImporter {
 		}
 
 		bundle.profilePayloads = [payload]
-		bundle.profiles = resolver.filterCreatedProfiles(referencedBy: bundle.spaces, items: bundle.items)
+		bundle.profiles = resolver.filterCreatedProfiles(
+			referencedBy: bundle.spaces,
+			items: bundle.items,
+			archives: bundle.archives,
+			profilePayloads: bundle.profilePayloads
+		)
 		return bundle
 	}
 

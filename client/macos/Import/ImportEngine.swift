@@ -90,6 +90,27 @@ final class ImportEngine: @unchecked Sendable {
 		BrowserDiscovery.recheckSafariAccess(homeDirectory: homeDirectory)
 	}
 
+	func recheckSafariAccessAsync(
+		homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+	) async -> ImportAccessStatus {
+		await withCheckedContinuation { continuation in
+			workerQueue.async {
+				continuation.resume(returning: BrowserDiscovery.recheckSafariAccess(homeDirectory: homeDirectory))
+			}
+		}
+	}
+
+	func rediscoverSafari(
+		homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+	) async -> DiscoveredBrowser {
+		await withCheckedContinuation { continuation in
+			workerQueue.async {
+				let safariRoot = homeDirectory.appendingPathComponent("Library/Safari", isDirectory: true)
+				continuation.resume(returning: BrowserDiscovery.discoverSafari(rootURL: safariRoot))
+			}
+		}
+	}
+
 	func discoverCustomSource(at url: URL) async -> DiscoveredBrowser {
 		await withCheckedContinuation { continuation in
 			workerQueue.async {
@@ -171,6 +192,7 @@ final class ImportEngine: @unchecked Sendable {
 
 		var counts = countsFromBundle(dedup.bundle)
 		var profileCounts: [String: ImportCategoryCounts] = [:]
+		var hasEncryptedCards = false
 
 		// Populate fast read-only estimates for SDK categories (including encrypted DB row counts
 		// without touching Keychain).
@@ -210,6 +232,9 @@ final class ImportEngine: @unchecked Sendable {
 					let af = ChromiumDataImporter.countAutofill(in: dir)
 					pCounts.autofillAddresses = af.addresses
 					pCounts.autofillCards = af.cards
+					if af.cards > 0 && ChromiumDataImporter.hasEncryptedCreditCards(in: dir) {
+						hasEncryptedCards = true
+					}
 				} else if request.browser.kind == .firefox {
 					let af = FirefoxImporter.readAutofill(in: dir)
 					pCounts.autofillAddresses = af.addresses.count
@@ -240,9 +265,11 @@ final class ImportEngine: @unchecked Sendable {
 			counts.cookies += pCounts.cookies
 		}
 
-		let needsKeychain = request.browser.kind.usesChromiumCrypto
-			&& (categories.contains(.passwords) || categories.contains(.cookies))
-			&& (counts.passwords > 0 || counts.cookies > 0)
+		let needsKeychain = request.browser.kind.usesChromiumCrypto && (
+			(categories.contains(.passwords) && counts.passwords > 0)
+			|| (categories.contains(.cookies) && counts.cookies > 0)
+			|| (categories.contains(.autofill) && hasEncryptedCards)
+		)
 
 		return ImportPreviewSummary(
 			browser: request.browser.kind,
@@ -295,10 +322,13 @@ final class ImportEngine: @unchecked Sendable {
 		let keyCache = ChromiumKeyCache(provider: keychainProvider)
 		defer { keyCache.zeroize() }
 
-		let wantsKeychain = request.browser.kind.usesChromiumCrypto
+		let baseWantsKeychain = request.browser.kind.usesChromiumCrypto
 			&& (request.selectedCategories.contains(.passwords) || request.selectedCategories.contains(.cookies))
+		let checkAutofillCardsForKeychain = request.browser.kind.usesChromiumCrypto
+			&& !baseWantsKeychain
+			&& request.selectedCategories.contains(.autofill)
 
-		if wantsKeychain {
+		if baseWantsKeychain {
 			emit(.authorizingKeychain, fraction: 0.05, message: "Requesting \(request.browser.displayName) Keychain authorization...")
 		} else {
 			emit(.readingSource, fraction: 0.05, message: "Reading \(request.browser.displayName) data...")
@@ -310,6 +340,20 @@ final class ImportEngine: @unchecked Sendable {
 			rawBundle = try await withCheckedThrowingContinuation { continuation in
 				workerQueue.async {
 					do {
+						let wantsKeychain: Bool
+						if baseWantsKeychain {
+							wantsKeychain = true
+						} else if checkAutofillCardsForKeychain {
+							let hasEncrypted = selectedProfiles.contains {
+								ChromiumDataImporter.hasEncryptedCreditCards(in: $0.profileDirectoryURL)
+							}
+							wantsKeychain = hasEncrypted
+							if hasEncrypted {
+								emit(.authorizingKeychain, category: nil, profileName: nil, fraction: 0.05, message: "Requesting \(request.browser.displayName) Keychain authorization...")
+							}
+						} else {
+							wantsKeychain = false
+						}
 						let resolver = Self.makeResolver(existingProfiles: existingProfiles, existingItems: existingItems)
 						let parsed = try Self.parseBundleSync(
 							request: request,
@@ -379,6 +423,9 @@ final class ImportEngine: @unchecked Sendable {
 		// Isolate per-category Keychain denials/failures so all other categories proceed cleanly.
 		var totalFailed = 0
 		for payload in rawBundle.profilePayloads {
+			if !payload.warnings.isEmpty {
+				rawBundle.warnings.append(contentsOf: payload.warnings)
+			}
 			for (cat, failureStatus) in payload.categoryFailures {
 				switch failureStatus {
 				case .keychainDenied:
@@ -440,6 +487,7 @@ final class ImportEngine: @unchecked Sendable {
 		var totalSkipped = dedup.skippedCount
 		var createdProfileIDs: [UUID] = []
 
+		var workspacePersistenceFailed = false
 		do {
 			let activateSpaceID = request.activateImportedSpace ? bundle.activeSpaceID : nil
 			try await host.applyImportedWorkspaceBundle(bundle, activateSpaceID: activateSpaceID)
@@ -464,6 +512,8 @@ final class ImportEngine: @unchecked Sendable {
 				statuses[cat] = .completed(imported: catCount, skipped: 0, failed: 0)
 			}
 		} catch {
+			workspacePersistenceFailed = true
+			counts.profiles = 0
 			totalFailed += 1
 			for cat in request.selectedCategories where cat.isWorkspaceCategory && statuses[cat]?.isTerminal != true {
 				statuses[cat] = .failed(error.localizedDescription)
@@ -473,11 +523,8 @@ final class ImportEngine: @unchecked Sendable {
 
 		// Dispatch SDK-backed profile-scoped batch imports (History, Favicons, Extensions,
 		// Search Engines, Autofill, Passwords, Cookies).
-		let activeSDKPayloads = bundle.profilePayloads.filter { payload in
-			!payload.history.isEmpty || !payload.favicons.isEmpty || !payload.extensions.isEmpty
-				|| !payload.searchEngines.isEmpty || !payload.autofillAddresses.isEmpty
-				|| !payload.autofillCards.isEmpty || !payload.passwords.isEmpty || !payload.cookies.isEmpty
-		}
+		let persistedProfileIDs = Set(existingProfiles.map(\.id)).union(createdProfileIDs)
+		let activeSDKPayloads = bundle.profilePayloads.filter { $0.hasData }
 
 		if !activeSDKPayloads.isEmpty && !cancellation.isCancelled {
 			let sdkBridge = await host.sdkBridge
@@ -489,11 +536,25 @@ final class ImportEngine: @unchecked Sendable {
 				let totalPayloads = Double(activeSDKPayloads.count)
 				for (payloadIdx, payload) in activeSDKPayloads.enumerated() {
 					if cancellation.isCancelled { break }
+					guard persistedProfileIDs.contains(payload.targetProfileID) else {
+						let reason = workspacePersistenceFailed
+							? "Skipped browser data import for \(payload.sourceProfileDisplayName) because workspace profile persistence failed."
+							: "Skipped browser data import for \(payload.sourceProfileDisplayName) because the target profile was not persisted."
+						bundle.warnings.append(reason)
+						for cat in payload.nonEmptyCategories(in: request.selectedCategories) {
+							if statuses[cat]?.isTerminal != true {
+								statuses[cat] = .failed(reason)
+							}
+						}
+						totalFailed += payload.itemCount(for: request.selectedCategories)
+						continue
+					}
 					let baseFrac = 0.40 + (Double(payloadIdx) / totalPayloads) * 0.55
 					emit(.openingBackgroundProfile, profileName: payload.sourceProfileDisplayName, fraction: baseFrac, message: "Preparing profile \(payload.sourceProfileDisplayName)...")
 
 					guard let acquired = await host.acquireBackgroundProfile(payload.targetProfileID, cancellation: cancellation) else {
 						if cancellation.isCancelled { break }
+						totalFailed += 1
 						for cat in request.selectedCategories where cat.isSDKCategory && statuses[cat]?.isTerminal != true {
 							statuses[cat] = .failed("Failed to open RiArc profile for browser data import.")
 						}
@@ -510,11 +571,12 @@ final class ImportEngine: @unchecked Sendable {
 							category: .history,
 							profileName: payload.sourceProfileDisplayName,
 							baseFraction: baseFrac,
+							sdkBridge: sdkBridge,
 							cancellation: cancellation,
 							emit: emit
-						) { chunk, done in
+						) { reqID, chunk, done in
 							await self.runOnMain {
-								sdkBridge.importHistory(profile: profileHandle, requestID: self.allocateRequestID(), entries: chunk, completion: done)
+								sdkBridge.importHistory(profile: profileHandle, requestID: reqID, entries: chunk, completion: done)
 							}
 						}
 						mergeCategoryStatus(.history, result: res, into: &statuses, totalImported: &totalImported, totalSkipped: &totalSkipped, totalFailed: &totalFailed)
@@ -529,11 +591,12 @@ final class ImportEngine: @unchecked Sendable {
 							category: .favicons,
 							profileName: payload.sourceProfileDisplayName,
 							baseFraction: baseFrac + 0.08 / totalPayloads,
+							sdkBridge: sdkBridge,
 							cancellation: cancellation,
 							emit: emit
-						) { chunk, done in
+						) { reqID, chunk, done in
 							await self.runOnMain {
-								sdkBridge.importFavicons(profile: profileHandle, requestID: self.allocateRequestID(), entries: chunk, completion: done)
+								sdkBridge.importFavicons(profile: profileHandle, requestID: reqID, entries: chunk, completion: done)
 							}
 						}
 						mergeCategoryStatus(.favicons, result: res, into: &statuses, totalImported: &totalImported, totalSkipped: &totalSkipped, totalFailed: &totalFailed)
@@ -548,11 +611,12 @@ final class ImportEngine: @unchecked Sendable {
 							category: .extensions,
 							profileName: payload.sourceProfileDisplayName,
 							baseFraction: baseFrac + 0.16 / totalPayloads,
+							sdkBridge: sdkBridge,
 							cancellation: cancellation,
 							emit: emit
-						) { chunk, done in
+						) { reqID, chunk, done in
 							await self.runOnMain {
-								sdkBridge.importExtensions(profile: profileHandle, requestID: self.allocateRequestID(), entries: chunk, completion: done)
+								sdkBridge.importExtensions(profile: profileHandle, requestID: reqID, entries: chunk, completion: done)
 							}
 						}
 						mergeCategoryStatus(.extensions, result: res, into: &statuses, totalImported: &totalImported, totalSkipped: &totalSkipped, totalFailed: &totalFailed)
@@ -567,18 +631,19 @@ final class ImportEngine: @unchecked Sendable {
 							category: .searchEngines,
 							profileName: payload.sourceProfileDisplayName,
 							baseFraction: baseFrac + 0.24 / totalPayloads,
+							sdkBridge: sdkBridge,
 							cancellation: cancellation,
 							emit: emit
-						) { chunk, done in
+						) { reqID, chunk, done in
 							await self.runOnMain {
-								sdkBridge.importSearchEngines(profile: profileHandle, requestID: self.allocateRequestID(), entries: chunk, completion: done)
+								sdkBridge.importSearchEngines(profile: profileHandle, requestID: reqID, entries: chunk, completion: done)
 							}
 						}
 						mergeCategoryStatus(.searchEngines, result: res, into: &statuses, totalImported: &totalImported, totalSkipped: &totalSkipped, totalFailed: &totalFailed)
 						counts.searchEngines += res.imported
 					}
 
-					// 5. Autofill (addresses + local payment cards)
+					// 5. Autofill (addresses and local payment cards dispatched separately for exact SDK counts)
 					if request.selectedCategories.contains(.autofill),
 					   (!payload.autofillAddresses.isEmpty || !payload.autofillCards.isEmpty),
 					   !cancellation.isCancelled {
@@ -593,9 +658,9 @@ final class ImportEngine: @unchecked Sendable {
 							cancellation: cancellation,
 							emit: emit
 						)
-						mergeCategoryStatus(.autofill, result: res, into: &statuses, totalImported: &totalImported, totalSkipped: &totalSkipped, totalFailed: &totalFailed)
-						counts.autofillAddresses += payload.autofillAddresses.count
-						counts.autofillCards += payload.autofillCards.count
+						mergeCategoryStatus(.autofill, result: res.tally, into: &statuses, totalImported: &totalImported, totalSkipped: &totalSkipped, totalFailed: &totalFailed)
+						counts.autofillAddresses += res.importedAddresses
+						counts.autofillCards += res.importedCards
 					}
 
 					// 6. Passwords
@@ -613,11 +678,12 @@ final class ImportEngine: @unchecked Sendable {
 							category: .passwords,
 							profileName: payload.sourceProfileDisplayName,
 							baseFraction: baseFrac + 0.40 / totalPayloads,
+							sdkBridge: sdkBridge,
 							cancellation: cancellation,
 							emit: emit
-						) { chunk, done in
+						) { reqID, chunk, done in
 							await self.runOnMain {
-								sdkBridge.importPasswords(profile: profileHandle, requestID: self.allocateRequestID(), entries: chunk, completion: done)
+								sdkBridge.importPasswords(profile: profileHandle, requestID: reqID, entries: chunk, completion: done)
 							}
 						}
 						mergeCategoryStatus(.passwords, result: res, into: &statuses, totalImported: &totalImported, totalSkipped: &totalSkipped, totalFailed: &totalFailed)
@@ -639,11 +705,12 @@ final class ImportEngine: @unchecked Sendable {
 							category: .cookies,
 							profileName: payload.sourceProfileDisplayName,
 							baseFraction: baseFrac + 0.48 / totalPayloads,
+							sdkBridge: sdkBridge,
 							cancellation: cancellation,
 							emit: emit
-						) { chunk, done in
+						) { reqID, chunk, done in
 							await self.runOnMain {
-								sdkBridge.importCookies(profile: profileHandle, requestID: self.allocateRequestID(), entries: chunk, completion: done)
+								sdkBridge.importCookies(profile: profileHandle, requestID: reqID, entries: chunk, completion: done)
 							}
 						}
 						mergeCategoryStatus(.cookies, result: res, into: &statuses, totalImported: &totalImported, totalSkipped: &totalSkipped, totalFailed: &totalFailed)
@@ -707,9 +774,10 @@ final class ImportEngine: @unchecked Sendable {
 		category: ImportCategory,
 		profileName: String,
 		baseFraction: Double,
+		sdkBridge: SDKBridge,
 		cancellation: ImportCancellationToken,
 		emit: (ImportPhase, ImportCategory?, String?, Double, String) -> Void,
-		submit: @escaping ([Entry], @escaping (SDKImportBatchResult) -> Void) async -> ri_status
+		submit: @escaping (UInt64, [Entry], @escaping (SDKImportBatchResult) -> Void) async -> ri_status
 	) async -> CategoryTally {
 		let size = max(1, chunkSize)
 		var tally = CategoryTally()
@@ -722,6 +790,7 @@ final class ImportEngine: @unchecked Sendable {
 			}
 			let end = min(offset + size, entries.count)
 			let chunk = Array(entries[offset..<end])
+			let reqID = allocateRequestID()
 
 			let batchResult: SDKImportBatchResult = await withCheckedContinuation { continuation in
 				var resumed = false
@@ -737,10 +806,24 @@ final class ImportEngine: @unchecked Sendable {
 					continuation.resume(returning: result)
 				}
 
+				let cancelHandlerID = cancellation.onCancel {
+					sdkBridge.cancelPendingImport(requestID: reqID)
+					completeOnce(SDKImportBatchResult(requestID: reqID, status: RI_CANCELLED))
+				}
+
 				Task { @MainActor in
-					let submitStatus = await submit(chunk, completeOnce)
+					if cancellation.isCancelled {
+						cancellation.removeHandler(cancelHandlerID)
+						completeOnce(SDKImportBatchResult(requestID: reqID, status: RI_CANCELLED))
+						return
+					}
+					let submitStatus = await submit(reqID, chunk) { result in
+						cancellation.removeHandler(cancelHandlerID)
+						completeOnce(result)
+					}
 					if submitStatus != RI_OK {
-						completeOnce(SDKImportBatchResult(status: submitStatus, failedCount: chunk.count))
+						cancellation.removeHandler(cancelHandlerID)
+						completeOnce(SDKImportBatchResult(requestID: reqID, status: submitStatus, failedCount: chunk.count))
 					}
 				}
 			}
@@ -770,6 +853,12 @@ final class ImportEngine: @unchecked Sendable {
 		return tally
 	}
 
+	private struct AutofillDispatchResult {
+		var tally = CategoryTally()
+		var importedAddresses = 0
+		var importedCards = 0
+	}
+
 	private func dispatchAutofill(
 		addresses: [ImportedAutofillAddress],
 		cards: [ImportedAutofillCard],
@@ -780,58 +869,77 @@ final class ImportEngine: @unchecked Sendable {
 		sdkBridge: SDKBridge,
 		cancellation: ImportCancellationToken,
 		emit: (ImportPhase, ImportCategory?, String?, Double, String) -> Void
-	) async -> CategoryTally {
-		var tally = CategoryTally()
-		let size = max(1, chunkSize)
-		let maxCount = max(addresses.count, cards.count)
-		var offset = 0
+	) async -> AutofillDispatchResult {
+		var result = AutofillDispatchResult()
 
-		while offset < maxCount {
-			if cancellation.isCancelled {
-				tally.cancelled = true
-				break
-			}
-			let addrChunk = offset < addresses.count ? Array(addresses[offset..<min(offset + size, addresses.count)]) : []
-			let cardChunk = offset < cards.count ? Array(cards[offset..<min(offset + size, cards.count)]) : []
-			let batchResult: SDKImportBatchResult = await withCheckedContinuation { continuation in
-				var resumed = false
-				let lock = NSLock()
-				let completeOnce: (SDKImportBatchResult) -> Void = { result in
-					lock.lock()
-					guard !resumed else { lock.unlock(); return }
-					resumed = true
-					lock.unlock()
-					continuation.resume(returning: result)
-				}
-				Task { @MainActor in
-					let reqID = self.allocateRequestID()
-					let status = sdkBridge.importAutofill(
+		if !addresses.isEmpty {
+			let addrTally = await dispatchChunked(
+				entries: addresses,
+				chunkSize: chunkSize,
+				category: .autofill,
+				profileName: profileName,
+				baseFraction: baseFraction,
+				sdkBridge: sdkBridge,
+				cancellation: cancellation,
+				emit: emit
+			) { reqID, chunk, done in
+				await self.runOnMain {
+					sdkBridge.importAutofill(
 						profile: profileHandle,
 						requestID: reqID,
-						addresses: addrChunk,
-						cards: cardChunk,
-						completion: completeOnce
+						addresses: chunk,
+						cards: [],
+						completion: done
 					)
-					if status != RI_OK {
-						completeOnce(SDKImportBatchResult(status: status, failedCount: addrChunk.count + cardChunk.count))
-					}
 				}
 			}
-			if batchResult.status == RI_OK {
-				tally.imported += batchResult.importedCount
-				tally.skipped += batchResult.skippedCount
-				tally.failed += batchResult.failedCount
-			} else if batchResult.status == RI_CANCELLED {
-				tally.cancelled = true
-				break
-			} else {
-				tally.failed += max(batchResult.failedCount, addrChunk.count + cardChunk.count)
-				tally.errorMessage = "SDK error (\(batchResult.status.rawValue)) importing Autofill."
+			result.importedAddresses += addrTally.imported
+			result.tally.imported += addrTally.imported
+			result.tally.skipped += addrTally.skipped
+			result.tally.failed += addrTally.failed
+			if addrTally.cancelled {
+				result.tally.cancelled = true
+				return result
 			}
-			offset += size
-			emit(.importingBrowserData, .autofill, profileName, baseFraction, "Importing Autofill (\(min(offset, maxCount))/\(maxCount))...")
+			if let err = addrTally.errorMessage {
+				result.tally.errorMessage = err
+			}
 		}
-		return tally
+
+		if !cards.isEmpty && !cancellation.isCancelled {
+			let cardTally = await dispatchChunked(
+				entries: cards,
+				chunkSize: chunkSize,
+				category: .autofill,
+				profileName: profileName,
+				baseFraction: baseFraction,
+				sdkBridge: sdkBridge,
+				cancellation: cancellation,
+				emit: emit
+			) { reqID, chunk, done in
+				await self.runOnMain {
+					sdkBridge.importAutofill(
+						profile: profileHandle,
+						requestID: reqID,
+						addresses: [],
+						cards: chunk,
+						completion: done
+					)
+				}
+			}
+			result.importedCards += cardTally.imported
+			result.tally.imported += cardTally.imported
+			result.tally.skipped += cardTally.skipped
+			result.tally.failed += cardTally.failed
+			if cardTally.cancelled {
+				result.tally.cancelled = true
+			}
+			if let err = cardTally.errorMessage {
+				result.tally.errorMessage = err
+			}
+		}
+
+		return result
 	}
 
 	private func mergeCategoryStatus(
@@ -850,20 +958,38 @@ final class ImportEngine: @unchecked Sendable {
 			statuses[category] = .cancelled
 			return
 		}
-		if let existing = statuses[category], case let .completed(imp, skip, fail) = existing {
+		guard let existing = statuses[category] else {
+			if let err = result.errorMessage, result.imported == 0 {
+				statuses[category] = .failed(err)
+			} else {
+				statuses[category] = .completed(
+					imported: result.imported,
+					skipped: result.skipped,
+					failed: result.failed
+				)
+			}
+			return
+		}
+		switch existing {
+		case .failed, .keychainDenied, .blocked, .cancelled:
+			// Preserve an earlier profile's failure, denial, block, or cancellation status.
+			return
+		case let .completed(imp, skip, fail):
 			statuses[category] = .completed(
 				imported: imp + result.imported,
 				skipped: skip + result.skipped,
 				failed: fail + result.failed
 			)
-		} else if let err = result.errorMessage, result.imported == 0 {
-			statuses[category] = .failed(err)
-		} else {
-			statuses[category] = .completed(
-				imported: result.imported,
-				skipped: result.skipped,
-				failed: result.failed
-			)
+		case .pending, .inProgress, .skipped:
+			if let err = result.errorMessage, result.imported == 0 {
+				statuses[category] = .failed(err)
+			} else {
+				statuses[category] = .completed(
+					imported: result.imported,
+					skipped: result.skipped,
+					failed: result.failed
+				)
+			}
 		}
 	}
 
@@ -962,7 +1088,12 @@ final class ImportEngine: @unchecked Sendable {
 				baseSortOrder: baseSortOrder,
 				selectedCategories: categories
 			)
-			bundle.profiles = resolver.filterCreatedProfiles(referencedBy: bundle.spaces, items: bundle.items)
+			bundle.profiles = resolver.filterCreatedProfiles(
+				referencedBy: bundle.spaces,
+				items: bundle.items,
+				archives: bundle.archives,
+				profilePayloads: bundle.profilePayloads
+			)
 			return bundle
 		case .custom:
 			let detected = BrowserDiscovery.discoverCustomSource(at: request.browser.rootURL)

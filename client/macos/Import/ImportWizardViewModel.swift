@@ -38,7 +38,7 @@ struct ImportWizardSummaryMetrics: Equatable, Sendable {
 
 struct ImportWizardDependencies {
 	let discoverBrowsers: @Sendable (ImportCancellationToken?) async -> [DiscoveredBrowser]
-	let recheckSafariAccess: @Sendable () -> ImportAccessStatus
+	let recheckSafariAccess: @Sendable () async -> ImportAccessStatus
 	let rediscoverSafari: @Sendable () async -> DiscoveredBrowser?
 	let discoverCustomSource: @Sendable (URL) async -> DiscoveredBrowser
 	let preview: @Sendable (
@@ -75,11 +75,10 @@ struct ImportWizardDependencies {
 				await engine.discoverInstalledBrowsers(homeDirectory: homeDirectory, cancellation: cancellation)
 			},
 			recheckSafariAccess: {
-				engine.recheckSafariAccess(homeDirectory: homeDirectory)
+				await engine.recheckSafariAccessAsync(homeDirectory: homeDirectory)
 			},
 			rediscoverSafari: {
-				let safariRoot = homeDirectory.appendingPathComponent("Library/Safari", isDirectory: true)
-				return BrowserDiscovery.discoverSafari(rootURL: safariRoot)
+				await engine.rediscoverSafari(homeDirectory: homeDirectory)
 			},
 			discoverCustomSource: { url in
 				await engine.discoverCustomSource(at: url)
@@ -356,7 +355,13 @@ final class ImportWizardViewModel: ObservableObject {
 
 	var showsKeychainNotice: Bool {
 		guard let browser = selectedBrowser, browser.kind.usesChromiumCrypto else { return false }
-		return selectedCategories.contains(.passwords) || selectedCategories.contains(.cookies)
+		if selectedCategories.contains(.passwords) || selectedCategories.contains(.cookies) {
+			return true
+		}
+		if selectedCategories.contains(.autofill), previewSummary?.requiresKeychainAuthorization == true {
+			return true
+		}
+		return false
 	}
 
 	var effectiveMode: ImportMode {
@@ -606,8 +611,8 @@ final class ImportWizardViewModel: ObservableObject {
 
 	func recheckSafariAccess() async {
 		safariAccessCheckCount += 1
-		let status = dependencies.recheckSafariAccess()
-		guard status.isAccessible else { return }
+		let status = await dependencies.recheckSafariAccess()
+		guard !isCleanedUp, status.isAccessible else { return }
 		guard let updatedSafari = await dependencies.rediscoverSafari(), !isCleanedUp else { return }
 
 		let wasSelected = selectedBrowser?.kind == .safari

@@ -530,11 +530,20 @@ final class SDKBridge {
 		let completion: (SDKCaptureResult) -> Void
 	}
 
+	struct PendingImport {
+		let profile: ri_handle
+		let requestID: UInt64
+		let tokenID: UInt
+		let completion: (SDKImportBatchResult) -> Void
+	}
+
 	let api: UnsafePointer<ri_api_v2>
 	let reportedCapabilities: UInt64?
 
 	private var nextCaptureRequestID: UInt64 = 1
 	private var pendingCaptures: [UInt64: PendingCapture] = [:]
+	private let pendingImportsLock = NSLock()
+	private var pendingImports: [UInt: PendingImport] = [:]
 	private var isInvalidated = false
 
 	init(api: UnsafePointer<ri_api_v2>) {
@@ -685,6 +694,60 @@ final class SDKBridge {
 
 	var hasPendingCaptures: Bool {
 		!pendingCaptures.isEmpty
+	}
+
+	var hasPendingImports: Bool {
+		pendingImportsLock.lock()
+		defer { pendingImportsLock.unlock() }
+		return !pendingImports.isEmpty
+	}
+
+	var isBridgeInvalidated: Bool {
+		pendingImportsLock.lock()
+		defer { pendingImportsLock.unlock() }
+		return isInvalidated
+	}
+
+	@discardableResult
+	func registerPendingImport(
+		profile: ri_handle,
+		requestID: UInt64,
+		tokenID: UInt,
+		completion: @escaping (SDKImportBatchResult) -> Void
+	) -> Bool {
+		pendingImportsLock.lock()
+		defer { pendingImportsLock.unlock() }
+		guard !isInvalidated else { return false }
+		pendingImports[tokenID] = PendingImport(
+			profile: profile,
+			requestID: requestID,
+			tokenID: tokenID,
+			completion: completion
+		)
+		return true
+	}
+
+	@discardableResult
+	func takePendingImport(tokenID: UInt) -> PendingImport? {
+		pendingImportsLock.lock()
+		defer { pendingImportsLock.unlock() }
+		return pendingImports.removeValue(forKey: tokenID)
+	}
+
+	func takePendingImports(requestID: UInt64) -> [PendingImport] {
+		pendingImportsLock.lock()
+		defer { pendingImportsLock.unlock() }
+		let matchingKeys = pendingImports.compactMap { key, value in
+			value.requestID == requestID ? key : nil
+		}
+		var removed: [PendingImport] = []
+		removed.reserveCapacity(matchingKeys.count)
+		for key in matchingKeys {
+			if let entry = pendingImports.removeValue(forKey: key) {
+				removed.append(entry)
+			}
+		}
+		return removed
 	}
 
 	func hasPendingCapture(forTab tab: ri_handle) -> Bool {
@@ -986,8 +1049,16 @@ final class SDKBridge {
 	}
 
 	func invalidate() {
-		guard !isInvalidated else { return }
+		pendingImportsLock.lock()
+		guard !isInvalidated else {
+			pendingImportsLock.unlock()
+			return
+		}
 		isInvalidated = true
+		let remainingImports = Array(pendingImports.values)
+		pendingImports.removeAll()
+		pendingImportsLock.unlock()
+
 		let remaining = pendingCaptures
 		pendingCaptures.removeAll()
 		let cancelFn = hasCancelCaptureAPI ? api.pointee.tab_cancel_capture : nil
@@ -996,6 +1067,17 @@ final class SDKBridge {
 			if let cancelFn {
 				_ = cancelFn(pending.tab, requestID)
 			}
+		}
+
+		for pending in remainingImports {
+			cancelImportToken(pending.tokenID)
+			pending.completion(
+				SDKImportBatchResult(
+					profile: pending.profile,
+					requestID: pending.requestID,
+					status: RI_CANCELLED
+				)
+			)
 		}
 	}
 

@@ -10,7 +10,9 @@ enum FirefoxImporter {
 	) throws -> ImportBundle {
 		var bundle = ImportBundle()
 		var nextSpaceSortOrder = baseSortOrder
-		let wantBookmarks = selectedCategories.contains(.pinnedTabs) || selectedCategories.contains(.folders)
+		let wantBookmarks = selectedCategories.contains(.pinnedTabs)
+			|| selectedCategories.contains(.folders)
+			|| selectedCategories.contains(.spacesAndTabs)
 
 		for profile in profiles {
 			try cancellation?.throwIfCancelled()
@@ -54,33 +56,59 @@ enum FirefoxImporter {
 			}
 
 			if selectedCategories.contains(.history) && FileManager.default.fileExists(atPath: placesURL.path) {
-				payload.history = (try? readHistory(placesURL: placesURL, cancellation: cancellation)) ?? []
+				do {
+					payload.history = try readHistory(placesURL: placesURL, cancellation: cancellation)
+				} catch is CancellationError {
+					throw CancellationError()
+				} catch {
+					payload.categoryFailures[.history] = .failed(error.localizedDescription)
+					payload.warnings.append("Failed to read Firefox history for \(profile.displayName): \(error.localizedDescription)")
+				}
 			}
 
 			if selectedCategories.contains(.favicons) {
 				let faviconsURL = profile.profileDirectoryURL.appendingPathComponent("favicons.sqlite", isDirectory: false)
 				if FileManager.default.fileExists(atPath: faviconsURL.path) {
-					payload.favicons = (try? readFavicons(faviconsURL: faviconsURL, cancellation: cancellation)) ?? []
+					do {
+						payload.favicons = try readFavicons(faviconsURL: faviconsURL, cancellation: cancellation)
+					} catch is CancellationError {
+						throw CancellationError()
+					} catch {
+						payload.categoryFailures[.favicons] = .failed(error.localizedDescription)
+						payload.warnings.append("Failed to read Firefox favicons for \(profile.displayName): \(error.localizedDescription)")
+					}
 				}
 			}
 
 			if selectedCategories.contains(.cookies) {
 				let cookiesURL = profile.profileDirectoryURL.appendingPathComponent("cookies.sqlite", isDirectory: false)
 				if FileManager.default.fileExists(atPath: cookiesURL.path) {
-					payload.cookies = (try? readCookies(cookiesURL: cookiesURL, cancellation: cancellation)) ?? []
+					do {
+						payload.cookies = try readCookies(cookiesURL: cookiesURL, cancellation: cancellation)
+					} catch is CancellationError {
+						throw CancellationError()
+					} catch {
+						payload.categoryFailures[.cookies] = .failed(error.localizedDescription)
+						payload.warnings.append("Failed to read Firefox cookies for \(profile.displayName): \(error.localizedDescription)")
+					}
 				}
 			}
 
 			if selectedCategories.contains(.autofill) {
-				let formHistory = readAutofill(in: profile.profileDirectoryURL)
-				payload.autofillAddresses = formHistory.addresses
-				payload.autofillCards = formHistory.cards
+				let autofill = readAutofill(in: profile.profileDirectoryURL)
+				payload.autofillAddresses = autofill.addresses
+				payload.autofillCards = autofill.cards
 			}
 
 			bundle.profilePayloads.append(payload)
 		}
 
-		bundle.profiles = resolver.filterCreatedProfiles(referencedBy: bundle.spaces, items: bundle.items)
+		bundle.profiles = resolver.filterCreatedProfiles(
+			referencedBy: bundle.spaces,
+			items: bundle.items,
+			archives: bundle.archives,
+			profilePayloads: bundle.profilePayloads
+		)
 		return bundle
 	}
 
@@ -420,6 +448,9 @@ enum FirefoxImporter {
 
 				guard !host.isEmpty, !name.isEmpty else { return }
 				let cleanHost = host.hasPrefix(".") ? String(host.dropFirst()) : host
+				// Pass an empty domain for host-only cookies (no leading dot) and preserve the leading dot
+				// for domain cookies so host-only cookies are never widened and __Host- cookies succeed.
+				let cookieDomain = host.hasPrefix(".") ? host : ""
 				let resolvedPath = path.isEmpty ? "/" : path
 				let url = "\(secure ? "https" : "http")://\(cleanHost)\(resolvedPath)"
 
@@ -436,7 +467,7 @@ enum FirefoxImporter {
 						url: url,
 						name: name,
 						value: value,
-						domain: host,
+						domain: cookieDomain,
 						path: resolvedPath,
 						creationTimeUS: creationUS,
 						expiryTimeUS: expiryUS,
@@ -453,7 +484,7 @@ enum FirefoxImporter {
 		}
 	}
 
-	// MARK: - Form History & Autofill (`formhistory.sqlite` + `autofill-profiles.json`)
+	// MARK: - Structured Autofill (`autofill-profiles.json`)
 
 	static func readAutofill(in profileURL: URL) -> (addresses: [ImportedAutofillAddress], cards: [ImportedAutofillCard]) {
 		var addresses: [ImportedAutofillAddress] = []
@@ -511,56 +542,7 @@ enum FirefoxImporter {
 			}
 		}
 
-		let formHistoryURL = profileURL.appendingPathComponent("formhistory.sqlite", isDirectory: false)
-		if addresses.isEmpty && FileManager.default.fileExists(atPath: formHistoryURL.path) {
-			var valuesByField: [String: String] = [:]
-			try? SQLiteSnapshotReader.withSnapshot(of: formHistoryURL) { reader in
-				guard reader.hasTable("moz_formhistory") else { return }
-				let sql = "SELECT fieldname, value FROM moz_formhistory ORDER BY timesUsed DESC, lastUsed DESC;"
-				try reader.query(sql) { stmt in
-					guard let field = SQLiteSnapshotReader.string(stmt, index: 0)?.lowercased(),
-					      let value = SQLiteSnapshotReader.string(stmt, index: 1)?.trimmingCharacters(in: .whitespacesAndNewlines),
-					      !value.isEmpty else { return }
-					if valuesByField[field] == nil {
-						valuesByField[field] = value
-					}
-				}
-			}
-
-			func pick(_ keys: [String]) -> String {
-				for key in keys {
-					if let v = valuesByField[key], !v.isEmpty { return v }
-				}
-				return ""
-			}
-
-			let fullName = pick(["name", "fullname", "full_name", "full-name", "your-name"])
-			let company = pick(["organization", "company", "company_name"])
-			let street = pick(["street-address", "address", "address1", "street"])
-			let city = pick(["address-level2", "city", "locality"])
-			let state = pick(["address-level1", "state", "region", "province"])
-			let postal = pick(["postal-code", "zip", "zipcode", "postal", "postcode"])
-			let country = pick(["country", "country-code", "country_code"])
-			let phone = pick(["tel", "phone", "telephone", "phone_number"])
-			let email = pick(["email", "e-mail", "email_address"])
-
-			if !fullName.isEmpty || !company.isEmpty || !street.isEmpty || !city.isEmpty || !phone.isEmpty || !email.isEmpty {
-				addresses.append(
-					ImportedAutofillAddress(
-						fullName: fullName,
-						companyName: company,
-						streetAddress: street,
-						city: city,
-						state: state,
-						postalCode: postal,
-						countryCode: country,
-						phoneNumber: phone,
-						emailAddress: email
-					)
-				)
-			}
-		}
-
+		// Do not synthesize addresses from unrelated form history fields (formhistory.sqlite).
 		return (addresses, cards)
 	}
 
