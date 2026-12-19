@@ -310,6 +310,7 @@ final class StagePermissionPopoverController: NSObject {
 	private var popover: NSPopover?
 	private var hostingController: NSHostingController<StagePermissionPopoverView>?
 	private weak var model: StagePermissionBannerModel?
+	private weak var hostedModel: StagePermissionBannerModel?
 	private(set) weak var anchoredView: NSView?
 	private(set) var anchoredRect: NSRect = .zero
 	private(set) var presentedRequestID: UInt64?
@@ -406,6 +407,7 @@ final class StagePermissionPopoverController: NSObject {
 		}
 		showCount += 1
 		installKeyMonitorIfNeeded()
+		scheduleDeferredContentSizeUpdate(for: prompt.requestID)
 	}
 
 	func dismiss() {
@@ -425,9 +427,13 @@ final class StagePermissionPopoverController: NSObject {
 
 	private func ensurePopover(model: StagePermissionBannerModel) -> NSPopover {
 		if let popover, let hostingController {
-			hostingController.rootView = StagePermissionPopoverView(model: model)
+			if self.hostedModel !== model {
+				self.hostedModel = model
+				hostingController.rootView = StagePermissionPopoverView(model: model)
+			}
 			return popover
 		}
+		self.hostedModel = model
 		let hosting = NSHostingController(rootView: StagePermissionPopoverView(model: model))
 		if #available(macOS 13.0, *) {
 			hosting.sizingOptions = .preferredContentSize
@@ -444,12 +450,25 @@ final class StagePermissionPopoverController: NSObject {
 
 	private func updatePopoverContentSize(_ popover: NSPopover) {
 		guard let hostingView = hostingController?.view else { return }
+		hostingView.layoutSubtreeIfNeeded()
 		let fitting = hostingView.fittingSize
 		let width = max(StagePermissionPopoverView.popoverWidth, fitting.width.rounded(.up))
 		let height = max(112, fitting.height.rounded(.up))
 		let size = NSSize(width: width, height: height)
 		if popover.contentSize != size {
 			popover.contentSize = size
+		}
+	}
+
+	private func scheduleDeferredContentSizeUpdate(for requestID: UInt64) {
+		DispatchQueue.main.async { [weak self] in
+			guard let self,
+			      self.presentedRequestID == requestID,
+			      self.isPopoverShown,
+			      let popover = self.popover else {
+				return
+			}
+			self.updatePopoverContentSize(popover)
 		}
 	}
 

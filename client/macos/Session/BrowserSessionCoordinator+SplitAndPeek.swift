@@ -177,6 +177,7 @@ extension BrowserSessionCoordinator {
 		}
 		scriptTracker.cancelRequests(forTabHandle: peek.handle)
 		sdkBridge.cancelPendingCaptures(forTab: peek.handle)
+		cancelWebPlatformState(forTabHandle: peek.handle)
 		cleanupDevToolsForClosedTab(peek.handle, itemID: nil)
 		state.tabRuntime.clearActivePeekMetadataOnly()
 		layout.stage.setPeekPresented(false)
@@ -232,6 +233,7 @@ extension BrowserSessionCoordinator {
 			let isSameDocument = navData?.isSameDocument ?? false
 			if !isSameDocument {
 				peek.pendingPermissions.removeAll()
+				cancelQueuedPromptsForNavigation(tabHandle: event.tab)
 				scriptTracker.cancelRequests(forTabHandle: event.tab)
 			}
 			if let committedURL = event.url.map({ String(cString: $0) }),
@@ -313,6 +315,7 @@ extension BrowserSessionCoordinator {
 		case RI_RENDERER_TERMINATED:
 			let wasIntentional = state.tabRuntime.consumeIntentionalClose(event.tab)
 			if !wasIntentional {
+				cancelWebPlatformState(forTabHandle: event.tab)
 				scriptTracker.cancelRequests(forTabHandle: event.tab)
 				sdkBridge.cancelPendingCaptures(forTab: event.tab)
 				if event.code != Int32(RI_RENDERER_EXIT_NORMAL.rawValue) {

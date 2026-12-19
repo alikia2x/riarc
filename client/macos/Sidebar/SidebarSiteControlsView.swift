@@ -216,11 +216,6 @@ struct SidebarSiteControlsView: View {
 			symbol: "doc.on.clipboard.fill"
 		),
 		SitePermissionDefinition(
-			type: Int32(RI_PERMISSION_DISPLAY_CAPTURE.rawValue),
-			label: "Screen Capture",
-			symbol: "rectangle.inset.filled.and.person.filled"
-		),
-		SitePermissionDefinition(
 			type: Int32(RI_PERMISSION_AUTOMATIC_DOWNLOADS.rawValue),
 			label: "Automatic Downloads",
 			symbol: "arrow.down.circle.fill"

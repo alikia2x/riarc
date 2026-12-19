@@ -538,6 +538,7 @@ extension BrowserSessionCoordinator {
 				}
 			}
 			if !isSameDocument {
+				cancelQueuedPromptsForNavigation(tabHandle: event.tab)
 				cancelBackgroundThumbnailCapture(forTab: event.tab)
 				scriptTracker.cancelRequests(forTabHandle: event.tab)
 				tabSleepManager.cancelProbe(for: itemID)

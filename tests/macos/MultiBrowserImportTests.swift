@@ -2327,6 +2327,30 @@ enum MultiBrowserImportTests {
 		precondition(dedup.bundle.archives[0].spaceID == nil, "Dangling archive spaceID must be cleared to prevent FK rollback")
 		precondition(dedup.bundle.profilePayloads.allSatisfy { $0.targetProfileID == targetProfile.id })
 		precondition(dedup.bundle.activeSpaceID == importedSpace.id, "activeSpaceID must fall back to first kept space")
+
+		// Passing an explicit targetProfileID not yet in existingProfiles must preserve the profile record for persistence.
+		let newTargetID = UUID()
+		let dedupNewTarget = ImportDeduplicator.apply(
+			bundle: bundle,
+			browser: .arc,
+			mode: .mergeSkipDuplicates,
+			targetProfileID: newTargetID,
+			context: ImportDeduplicator.Context(existingProfiles: [])
+		)
+		precondition(dedupNewTarget.bundle.profiles.count == 1 && dedupNewTarget.bundle.profiles[0].id == newTargetID,
+		             "Synthesized target profile record must be kept when targetProfileID is not yet in existingProfiles")
+		precondition(dedupNewTarget.bundle.spaces.allSatisfy { $0.profileID == newTargetID })
+		precondition(dedupNewTarget.bundle.profilePayloads.allSatisfy { $0.targetProfileID == newTargetID })
+
+		let dedupNewSpace = ImportDeduplicator.apply(
+			bundle: bundle,
+			browser: .arc,
+			mode: .intoNewSpace(name: "Fresh"),
+			targetProfileID: newTargetID,
+			context: ImportDeduplicator.Context(existingProfiles: [])
+		)
+		precondition(dedupNewSpace.bundle.profiles.count == 1 && dedupNewSpace.bundle.profiles[0].id == newTargetID,
+		             ".intoNewSpace must keep synthesized target profile record when targetProfileID is not yet in existingProfiles")
 	}
 
 	// MARK: - 28. Coordinator Import Switches Active Space/Profile & Refreshes Sidebar/Archives

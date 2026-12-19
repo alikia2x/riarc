@@ -133,7 +133,7 @@ struct StageCredentialPopoverView: View {
 					.font(.system(size: 11.5))
 					.foregroundColor(secondaryText)
 				Spacer()
-				Text(pw.password.isEmpty ? "••••••••" : String(repeating: "•", count: min(12, max(6, pw.password.count))))
+				Text(pw.maskedPassword)
 					.font(.system(size: 12.5))
 					.foregroundColor(primaryText)
 			}
@@ -250,6 +250,7 @@ struct StageCredentialPopoverView: View {
 final class StageCredentialPopoverController: NSObject {
 	private var popover: NSPopover?
 	private var hostingController: NSHostingController<StageCredentialPopoverView>?
+	private weak var model: StageCredentialPopoverModel?
 	private(set) weak var anchoredView: NSView?
 	private(set) var anchoredRect: NSRect = .zero
 	private(set) var presentedPromptID: String?
@@ -257,6 +258,14 @@ final class StageCredentialPopoverController: NSObject {
 
 	var isPopoverShown: Bool {
 		headlessShown || popover?.isShown == true
+	}
+
+	var popoverContentSize: NSSize {
+		popover?.contentSize ?? .zero
+	}
+
+	var contentViewController: NSViewController? {
+		hostingController
 	}
 
 	func sync(
@@ -291,20 +300,12 @@ final class StageCredentialPopoverController: NSObject {
 		if popover.appearance?.name != appearance?.name {
 			popover.appearance = appearance
 		}
-		if let hostingView = hostingController?.view {
-			let fitting = hostingView.fittingSize
-			let size = NSSize(
-				width: max(StageCredentialPopoverView.popoverWidth, fitting.width.rounded(.up)),
-				height: max(120, fitting.height.rounded(.up))
-			)
-			if popover.contentSize != size {
-				popover.contentSize = size
-			}
-		}
+		updatePopoverContentSize(popover)
 
 		let positioningRect = resolvedRect.isEmpty ? anchorView.bounds : resolvedRect
 		if NSApp.activationPolicy() == .prohibited {
 			headlessShown = true
+			scheduleDeferredContentSizeUpdate(for: prompt.id)
 			return
 		}
 		let edge: NSRectEdge = anchorView.isFlipped ? .maxY : .minY
@@ -315,6 +316,7 @@ final class StageCredentialPopoverController: NSObject {
 		} else {
 			popover.show(relativeTo: positioningRect, of: anchorView, preferredEdge: edge)
 		}
+		scheduleDeferredContentSizeUpdate(for: prompt.id)
 	}
 
 	func dismiss() {
@@ -333,9 +335,13 @@ final class StageCredentialPopoverController: NSObject {
 
 	private func ensurePopover(model: StageCredentialPopoverModel) -> NSPopover {
 		if let popover, let hostingController {
-			hostingController.rootView = StageCredentialPopoverView(model: model)
+			if self.model !== model {
+				self.model = model
+				hostingController.rootView = StageCredentialPopoverView(model: model)
+			}
 			return popover
 		}
+		self.model = model
 		let hosting = NSHostingController(rootView: StageCredentialPopoverView(model: model))
 		if #available(macOS 13.0, *) {
 			hosting.sizingOptions = .preferredContentSize
@@ -347,6 +353,31 @@ final class StageCredentialPopoverController: NSObject {
 		self.hostingController = hosting
 		self.popover = newPopover
 		return newPopover
+	}
+
+	private func updatePopoverContentSize(_ popover: NSPopover) {
+		guard let hostingView = hostingController?.view else { return }
+		hostingView.layoutSubtreeIfNeeded()
+		let fitting = hostingView.fittingSize
+		let size = NSSize(
+			width: max(StageCredentialPopoverView.popoverWidth, fitting.width.rounded(.up)),
+			height: max(120, fitting.height.rounded(.up))
+		)
+		if popover.contentSize != size {
+			popover.contentSize = size
+		}
+	}
+
+	private func scheduleDeferredContentSizeUpdate(for promptID: String) {
+		DispatchQueue.main.async { [weak self] in
+			guard let self,
+			      self.presentedPromptID == promptID,
+			      self.isPopoverShown,
+			      let popover = self.popover else {
+				return
+			}
+			self.updatePopoverContentSize(popover)
+		}
 	}
 
 	deinit {

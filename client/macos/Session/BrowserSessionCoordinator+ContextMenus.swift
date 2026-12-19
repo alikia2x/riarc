@@ -70,6 +70,22 @@ final class ContextSpeechController {
 	}
 }
 
+struct ResolvedContextMenuData {
+	let x: Int32
+	let y: Int32
+	let flags: UInt64
+	let linkURL: String
+	let srcURL: String
+	let selectionText: String
+	let searchProviderName: String
+	let dynamicItems: UnsafePointer<ri_context_menu_item>?
+	let dynamicItemCount: Int
+	let pageURL: String
+	let frameURL: String
+	let misspelledWord: String
+	let dictionarySuggestions: [String]
+}
+
 extension BrowserSessionCoordinator {
 	// MARK: - Context Menus
 
@@ -140,9 +156,11 @@ extension BrowserSessionCoordinator {
 
 	static func contextMenuDataHasField<T>(
 		_ data: ri_context_menu_data,
-		_ keyPath: KeyPath<ri_context_menu_data, T>
+		_ keyPath: KeyPath<ri_context_menu_data, T>,
+		hasExtendedFields: Bool = true
 	) -> Bool {
-		guard let structSizeOffset = MemoryLayout<ri_context_menu_data>.offset(of: \.struct_size),
+		guard hasExtendedFields,
+		      let structSizeOffset = MemoryLayout<ri_context_menu_data>.offset(of: \.struct_size),
 		      Int(data.struct_size) >= structSizeOffset + MemoryLayout<UInt32>.size,
 		      let offset = MemoryLayout<ri_context_menu_data>.offset(of: keyPath) else {
 			return false
@@ -150,31 +168,110 @@ extension BrowserSessionCoordinator {
 		return Int(data.struct_size) >= offset + MemoryLayout<T>.size
 	}
 
+	static func readContextMenuData(
+		from pointer: UnsafePointer<ri_context_menu_data>,
+		hasExtendedFields: Bool
+	) -> ResolvedContextMenuData {
+		let raw = UnsafeRawPointer(pointer)
+		func load<T>(_ keyPath: KeyPath<ri_context_menu_data, T>) -> T {
+			let offset = MemoryLayout<ri_context_menu_data>.offset(of: keyPath)!
+			return raw.load(fromByteOffset: offset, as: T.self)
+		}
+
+		let x = load(\.x)
+		let y = load(\.y)
+		let flags = load(\.flags)
+		let linkURL = load(\.link_url).map { String(cString: $0) } ?? ""
+		let srcURL = load(\.src_url).map { String(cString: $0) } ?? ""
+		let selectionText = load(\.selection_text).map { String(cString: $0) } ?? ""
+		let providerName = load(\.search_provider_name).map { String(cString: $0) } ?? ""
+		let dynamicItems = load(\.dynamic_items)
+		let dynamicItemCount = load(\.dynamic_item_count)
+
+		var pageURL = ""
+		var frameURL = ""
+		var misspelledWord = ""
+		var dictionarySuggestions: [String] = []
+
+		if hasExtendedFields {
+			let structSize = Int(load(\.struct_size))
+			let structSizeEnd = MemoryLayout<ri_context_menu_data>.offset(of: \.struct_size)! + MemoryLayout<UInt32>.size
+			if structSize >= structSizeEnd {
+				func hasField<T>(_ keyPath: KeyPath<ri_context_menu_data, T>) -> Bool {
+					let offset = MemoryLayout<ri_context_menu_data>.offset(of: keyPath)!
+					return structSize >= offset + MemoryLayout<T>.size
+				}
+				if hasField(\.page_url) {
+					pageURL = load(\.page_url).map { String(cString: $0) } ?? ""
+				}
+				if hasField(\.frame_url) {
+					frameURL = load(\.frame_url).map { String(cString: $0) } ?? ""
+				}
+				if hasField(\.misspelled_word) {
+					misspelledWord = load(\.misspelled_word).map { String(cString: $0) } ?? ""
+				}
+				if hasField(\.dictionary_suggestions),
+				   hasField(\.dictionary_suggestion_count),
+				   let suggestionsPtr = load(\.dictionary_suggestions) {
+					let count = load(\.dictionary_suggestion_count)
+					if count > 0 {
+						dictionarySuggestions.reserveCapacity(count)
+						for index in 0..<count {
+							if let rawWord = suggestionsPtr[index] {
+								dictionarySuggestions.append(String(cString: rawWord))
+							}
+						}
+					}
+				}
+			}
+		}
+
+		return ResolvedContextMenuData(
+			x: x,
+			y: y,
+			flags: flags,
+			linkURL: linkURL,
+			srcURL: srcURL,
+			selectionText: selectionText,
+			searchProviderName: providerName,
+			dynamicItems: dynamicItems,
+			dynamicItemCount: dynamicItemCount,
+			pageURL: pageURL,
+			frameURL: frameURL,
+			misspelledWord: misspelledWord,
+			dictionarySuggestions: dictionarySuggestions
+		)
+	}
+
 	func buildContextMenu(
 		data: ri_context_menu_data,
+		receiver: ContextMenuReceiver,
+		tabHandle: ri_handle = 0
+	) -> NSMenu {
+		let hasExtended = sdkBridge.hasSavePageAPI
+		return withUnsafePointer(to: data) { ptr in
+			buildContextMenu(
+				data: Self.readContextMenuData(from: ptr, hasExtendedFields: hasExtended),
+				receiver: receiver,
+				tabHandle: tabHandle
+			)
+		}
+	}
+
+	func buildContextMenu(
+		data: ResolvedContextMenuData,
 		receiver: ContextMenuReceiver,
 		tabHandle: ri_handle = 0
 	) -> NSMenu {
 		let menu = NSMenu(title: "Context Menu")
 		menu.autoenablesItems = false
 
-		let linkURL = data.link_url.map { String(cString: $0) } ?? ""
-		let srcURL = data.src_url.map { String(cString: $0) } ?? ""
-		let selectionText = data.selection_text.map { String(cString: $0) } ?? ""
-		let providerName = data.search_provider_name.map { String(cString: $0) } ?? ""
-		let misspelledWord: String = Self.contextMenuDataHasField(data, \.misspelled_word)
-			? (data.misspelled_word.map { String(cString: $0) } ?? "")
-			: ""
-		var dictionarySuggestions: [String] = []
-		if Self.contextMenuDataHasField(data, \.dictionary_suggestion_count),
-		   let suggestionsPtr = data.dictionary_suggestions,
-		   data.dictionary_suggestion_count > 0 {
-			for index in 0..<data.dictionary_suggestion_count {
-				if let raw = suggestionsPtr[index] {
-					dictionarySuggestions.append(String(cString: raw))
-				}
-			}
-		}
+		let linkURL = data.linkURL
+		let srcURL = data.srcURL
+		let selectionText = data.selectionText
+		let providerName = data.searchProviderName
+		let misspelledWord = data.misspelledWord
+		let dictionarySuggestions = data.dictionarySuggestions
 
 		let flags = data.flags
 		let isEditable = flags & UInt64(RI_CONTEXT_FLAG_EDITABLE) != 0
@@ -402,9 +499,9 @@ extension BrowserSessionCoordinator {
 			}
 		}
 
-		if let dynamicItems = data.dynamic_items, data.dynamic_item_count > 0 {
+		if let dynamicItems = data.dynamicItems, data.dynamicItemCount > 0 {
 			menu.addItem(NSMenuItem.separator())
-			populateDynamicItems(dynamicItems, count: data.dynamic_item_count, into: menu, receiver: receiver)
+			populateDynamicItems(dynamicItems, count: data.dynamicItemCount, into: menu, receiver: receiver)
 		}
 
 		if canInspect {
@@ -518,7 +615,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	func handleContextMenu(event: ri_event) {
-		guard let contextData = event.context_menu?.pointee else {
+		guard let contextDataPtr = event.context_menu else {
 			dismissContextMenuRequest(event.tab, requestID: event.request_id)
 			return
 		}
@@ -529,15 +626,15 @@ extension BrowserSessionCoordinator {
 
 		let tabHandle = event.tab
 		let reqID = event.request_id
-		let linkURL = contextData.link_url.map { String(cString: $0) } ?? ""
-		let mediaURL = contextData.src_url.map { String(cString: $0) } ?? ""
-		let pageURL: String = Self.contextMenuDataHasField(contextData, \.page_url)
-			? (contextData.page_url.map { String(cString: $0) } ?? "")
-			: ""
-		let frameURL: String = Self.contextMenuDataHasField(contextData, \.frame_url)
-			? (contextData.frame_url.map { String(cString: $0) } ?? "")
-			: ""
-		let selectionText = contextData.selection_text.map { String(cString: $0) } ?? ""
+		let contextData = Self.readContextMenuData(
+			from: contextDataPtr,
+			hasExtendedFields: sdkBridge.hasSavePageAPI
+		)
+		let linkURL = contextData.linkURL
+		let mediaURL = contextData.srcURL
+		let pageURL = contextData.pageURL
+		let frameURL = contextData.frameURL
+		let selectionText = contextData.selectionText
 		let receiver = ContextMenuReceiver()
 		let menu = buildContextMenu(data: contextData, receiver: receiver, tabHandle: tabHandle)
 

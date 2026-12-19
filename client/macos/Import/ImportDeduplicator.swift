@@ -140,9 +140,11 @@ enum ImportDeduplicator {
 		} else {
 			bundle.activeItemIDBySpaceID = [:]
 		}
-		bundle.profiles = bundle.profiles.filter { profile in
-			profile.id == ownerProfileID && !context.existingProfiles.contains(where: { $0.id == profile.id })
-		}
+		bundle.profiles = resolvedTargetProfiles(
+			from: bundle.profiles,
+			ownerProfileID: ownerProfileID,
+			existingProfiles: context.existingProfiles
+		)
 		// Keep archives attached to the new space.
 		bundle.archives = bundle.archives.map { var a = $0; a.profileID = ownerProfileID; a.spaceID = newSpace.id; return a }
 		// Retarget all SDK payloads consistently to the single persisted target profile.
@@ -229,9 +231,11 @@ enum ImportDeduplicator {
 					importedAt: p.importedAt
 				)
 			}
-			bundle.profiles = bundle.profiles.filter { profile in
-				profile.id == targetProfileID && !context.existingProfiles.contains(where: { $0.id == profile.id })
-			}
+			bundle.profiles = resolvedTargetProfiles(
+				from: bundle.profiles,
+				ownerProfileID: targetProfileID,
+				existingProfiles: context.existingProfiles
+			)
 		}
 
 		// Build provenance lookup sets.
@@ -540,6 +544,31 @@ enum ImportDeduplicator {
 		// Note: browser parameter retained for clarity / future per-browser rules.
 		_ = browser
 		return DeduplicationResult(bundle: bundle, skippedCount: skippedCount)
+	}
+
+	private static func resolvedTargetProfiles(
+		from profiles: [ProfileRecord],
+		ownerProfileID: UUID,
+		existingProfiles: [ProfileRecord]
+	) -> [ProfileRecord] {
+		if existingProfiles.contains(where: { $0.id == ownerProfileID }) {
+			return []
+		}
+		if let matching = profiles.first(where: { $0.id == ownerProfileID }) {
+			return [matching]
+		}
+		if let seed = profiles.first {
+			return [
+				ProfileRecord(
+					id: ownerProfileID,
+					engineKey: seed.engineKey,
+					name: seed.name,
+					sortOrder: seed.sortOrder,
+					createdAt: seed.createdAt
+				)
+			]
+		}
+		return []
 	}
 
 	private static func topologicallySortedFolders(_ folders: [SidebarItemRecord]) -> [SidebarItemRecord] {

@@ -130,7 +130,7 @@ struct SDKPasswordPrompt: Equatable, Identifiable, Sendable {
 	let kind: SDKPasswordPromptKind
 	let origin: String
 	let username: String
-	let password: String
+	let passwordLength: Int
 	let canNeverSave: Bool
 
 	var id: UInt64 { requestID }
@@ -141,7 +141,7 @@ struct SDKPasswordPrompt: Equatable, Identifiable, Sendable {
 		kind: SDKPasswordPromptKind,
 		origin: String,
 		username: String,
-		password: String = "",
+		passwordLength: Int = 0,
 		canNeverSave: Bool = false
 	) {
 		self.requestID = requestID
@@ -149,7 +149,7 @@ struct SDKPasswordPrompt: Equatable, Identifiable, Sendable {
 		self.kind = kind
 		self.origin = origin
 		self.username = username
-		self.password = password
+		self.passwordLength = max(0, passwordLength)
 		self.canNeverSave = canNeverSave
 	}
 
@@ -162,8 +162,12 @@ struct SDKPasswordPrompt: Equatable, Identifiable, Sendable {
 		self.kind = SDKPasswordPromptKind(cKind: cData.kind)
 		self.origin = cData.origin.map { String(cString: $0) } ?? ""
 		self.username = cData.username.map { String(cString: $0) } ?? ""
-		self.password = cData.password.map { String(cString: $0) } ?? ""
+		self.passwordLength = Int(cData.password_length)
 		self.canNeverSave = cData.can_never_save != 0
+	}
+
+	var maskedPassword: String {
+		passwordLength > 0 ? String(repeating: "•", count: min(12, max(6, passwordLength))) : "••••••••"
 	}
 
 	var displayHost: String {

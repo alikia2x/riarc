@@ -76,12 +76,13 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var lastSyncedDownloadPrefsByProfileID: [UUID: BrowserPreferences.DownloadPrefsSyncSpec] = [:]
 	var pendingAuthRequests: [UInt64: PendingAuthRequest] = [:]
 	var pendingJsDialogs: [UInt64: PendingJsDialogRequest] = [:]
+	var webPlatformModalQueue: [QueuedWebPlatformModal] = []
+	var activeWebPlatformModal: QueuedWebPlatformModal?
 	var pendingBeforeUnloadCloseItemIDs: [ri_handle: UUID] = [:]
-	var pendingBeforeUnloadQuitHandles: Set<ri_handle> = []
+	var pendingBeforeUnloadQuitQueue: [ri_handle] = []
+	var activeBeforeUnloadQuitHandle: ri_handle?
 	var pendingBeforeUnloadBypassHandles: Set<ri_handle> = []
 	var pendingQuitAfterBeforeUnload = false
-	var activeAuthModalRequestID: UInt64?
-	var activeJsDialogModalRequestID: UInt64?
 	let credentialPopoverController = StageCredentialPopoverController()
 	let credentialPopoverModel = StageCredentialPopoverModel()
 	var savePagePanelProvider: (String, String) -> SavePageDestination? = { title, url in
@@ -439,6 +440,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			queue: nil
 		) { [weak self] _ in
 			guard let self, !self.isStopped else { return }
+			self.presentNextWebPlatformModalIfNeeded()
 			self.extensionsController.presentNextQueuedPromptIfNeeded()
 		}
 		start()
