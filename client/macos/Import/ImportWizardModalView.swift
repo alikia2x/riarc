@@ -16,14 +16,19 @@ struct ImportWizardModalView: View {
 			return "Import from another browser"
 		case .configure:
 			let name = viewModel.selectedBrowser?.displayName ?? "Browser"
-			return "Choose what to import from \(name)"
+			return "Import from \(name)"
 		case .importing:
 			let name = viewModel.selectedBrowser?.displayName ?? "Browser"
 			return "Importing from \(name)…"
 		case .summary:
 			switch viewModel.summaryMetrics?.outcome {
 			case .success:
+				if let metrics = viewModel.summaryMetrics, metrics.importedCount == 0 && metrics.skippedDuplicatesCount > 0 {
+					return "Already up to date"
+				}
 				return "Import complete"
+			case .nothingImported:
+				return "Nothing imported"
 			case .partialFailure:
 				return "Import completed with warnings"
 			case .cancelled:
@@ -39,15 +44,31 @@ struct ImportWizardModalView: View {
 	private var headerSubtitle: String {
 		switch viewModel.step {
 		case .sourceSelection:
-			return "Select an installed browser and profile, or choose an export file or custom folder."
+			return "Pick a browser or choose a file to import."
 		case .configure:
 			let count = viewModel.selectedProfiles.count
 			let profileLabel = count == 1 ? (viewModel.selectedProfiles.first?.displayName ?? "1 profile") : "\(count) profiles"
-			return "Importing from \(profileLabel) into RiArc."
+			return "Choose what to bring in from \(profileLabel)."
 		case .importing:
-			return viewModel.progress?.message ?? "Please keep RiArc open while your data is imported."
+			return viewModel.progress?.message ?? "Keep RiArc open until this finishes."
 		case .summary:
-			return "Review what was brought into RiArc."
+			switch viewModel.summaryMetrics?.outcome {
+			case .success:
+				if let metrics = viewModel.summaryMetrics, metrics.importedCount == 0 && metrics.skippedDuplicatesCount > 0 {
+					return "All selected items were already in RiArc."
+				}
+				return "Here's what was imported."
+			case .nothingImported:
+				return "No items were found to import."
+			case .partialFailure:
+				return "Some items couldn't be imported."
+			case .cancelled:
+				return "Your import was cancelled."
+			case .failed:
+				return "Check the details below and try again."
+			case .none:
+				return "Here's what was imported."
+			}
 		}
 	}
 
@@ -60,6 +81,7 @@ struct ImportWizardModalView: View {
 		case .summary:
 			switch viewModel.summaryMetrics?.outcome {
 			case .success: return "checkmark.circle.fill"
+			case .nothingImported: return "info.circle.fill"
 			case .partialFailure: return "exclamationmark.triangle.fill"
 			case .cancelled: return "slash.circle.fill"
 			case .failed: return "xmark.octagon.fill"
@@ -75,6 +97,7 @@ struct ImportWizardModalView: View {
 		case .summary:
 			switch viewModel.summaryMetrics?.outcome {
 			case .success: return Color(red: 0.20, green: 0.78, blue: 0.38)
+			case .nothingImported: return ArcModalPalette.secondaryText(isDark: isDark)
 			case .partialFailure: return Color(red: 0.94, green: 0.62, blue: 0.14)
 			case .cancelled: return ArcModalPalette.secondaryText(isDark: isDark)
 			case .failed: return Color(red: 0.88, green: 0.26, blue: 0.26)
@@ -237,10 +260,10 @@ private struct ImportWizardSourceStepView: View {
 				.background(surfaceBox)
 			} else if viewModel.discoveredBrowsers.isEmpty {
 				VStack(alignment: .leading, spacing: 4) {
-					Text("No installed browsers were detected automatically.")
+					Text("No browsers found")
 						.font(.system(size: 12.5, weight: .medium))
 						.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
-					Text("Choose a browser data folder, a Safari Export archive, or a Bookmarks HTML file below.")
+					Text("Choose a folder, Safari Export, or bookmarks file below.")
 						.font(.system(size: 11.5))
 						.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
 				}
@@ -363,8 +386,8 @@ private struct ImportWizardSourceStepView: View {
 				.frame(maxHeight: 220)
 			}
 
-			if viewModel.isSelectedSafariBlocked {
-				safariPermissionCallout
+			if viewModel.isSelectedBrowserBlocked {
+				browserPermissionCallout
 			}
 
 			if let error = viewModel.manualSourceError, !error.isEmpty {
@@ -383,17 +406,23 @@ private struct ImportWizardSourceStepView: View {
 		}
 	}
 
-	private var safariPermissionCallout: some View {
-		VStack(alignment: .leading, spacing: 8) {
+	private var browserPermissionCallout: some View {
+		let isSafari = viewModel.selectedBrowser?.kind == .safari
+		let browserName = viewModel.selectedBrowser?.displayName ?? "Browser"
+		return VStack(alignment: .leading, spacing: 8) {
 			HStack(alignment: .top, spacing: 8) {
 				Image(systemName: "lock.shield")
 					.font(.system(size: 14, weight: .semibold))
 					.foregroundColor(Color.orange)
 				VStack(alignment: .leading, spacing: 2) {
-					Text("macOS blocks direct access to Safari data")
+					Text("Allow access to \(browserName)")
 						.font(.system(size: 12.5, weight: .semibold))
 						.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
-					Text("Choose a Safari Export archive (.zip) to import right away, or grant Full Disk Access to RiArc in System Settings. RiArc automatically re-checks when you return.")
+					Text(
+						isSafari
+							? "Grant Full Disk Access in System Settings, or choose a Safari Export (.zip)."
+							: "Grant Full Disk Access in System Settings so RiArc can read \(browserName) data."
+					)
 						.font(.system(size: 11.5))
 						.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
 						.lineSpacing(1.5)
@@ -402,21 +431,23 @@ private struct ImportWizardSourceStepView: View {
 			}
 
 			HStack(spacing: 8) {
-				ImportCompactPillButton(
-					title: "Choose Safari Export (.zip)…",
-					symbol: "doc.zipper",
-					isDark: isDark,
-					isProminent: true,
-					accessibilityID: "importWizardSafariExportButton"
-				) {
-					viewModel.pickCustomSource(.safariExportZip)
+				if isSafari {
+					ImportCompactPillButton(
+						title: "Choose Export (.zip)…",
+						symbol: "doc.zipper",
+						isDark: isDark,
+						isProminent: true,
+						accessibilityID: "importWizardSafariExportButton"
+					) {
+						viewModel.pickCustomSource(.safariExportZip)
+					}
 				}
 
 				ImportCompactPillButton(
-					title: "Open Full Disk Access",
+					title: "Open System Settings",
 					symbol: "gearshape",
 					isDark: isDark,
-					isProminent: false,
+					isProminent: !isSafari,
 					accessibilityID: "importWizardOpenFDAButton"
 				) {
 					viewModel.openSafariFullDiskAccessSettings()
@@ -424,9 +455,9 @@ private struct ImportWizardSourceStepView: View {
 
 				Spacer(minLength: 0)
 
-				Button("Re-check") {
+				Button("Try Again") {
 					Task { @MainActor in
-						await viewModel.recheckSafariAccess()
+						await viewModel.recheckSelectedBrowserAccess()
 					}
 				}
 				.buttonStyle(.plain)
@@ -504,16 +535,18 @@ private struct ImportWizardSourceStepView: View {
 
 	private static func subtitle(for browser: DiscoveredBrowser) -> String {
 		if browser.accessStatus.isBlocked {
-			return "Full Disk Access required or use a Safari Export (.zip)"
+			return browser.kind == .safari
+				? "Needs permission or Safari Export (.zip)"
+				: "Needs Full Disk Access"
 		}
 		let count = browser.profiles.count
 		if count == 0 {
-			return "No profiles detected"
+			return "No profiles found"
 		}
 		if count == 1 {
 			return browser.profiles[0].displayName
 		}
-		return "\(count) profiles detected"
+		return "\(count) profiles"
 	}
 }
 
@@ -546,7 +579,7 @@ private struct ImportWizardConfigureStepView: View {
 							.font(.system(size: 11.5))
 							.foregroundColor(isDark ? Color(red: 0.62, green: 0.70, blue: 1.0) : Color(red: 0.24, green: 0.30, blue: 0.92))
 							.padding(.top, 1)
-						Text("Passwords, Cookies, and encrypted payment cards will request macOS Keychain authorization only after you start the import. Previewing never accesses Keychain.")
+						Text("macOS will ask for Keychain access to import passwords, cookies, or payment cards.")
 							.font(.system(size: 11.5))
 							.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
 							.lineSpacing(1.5)
@@ -561,7 +594,7 @@ private struct ImportWizardConfigureStepView: View {
 				}
 
 				if let previewError = viewModel.previewError, !previewError.isEmpty {
-					Text("Preview warning: \(previewError)")
+					Text(previewError)
 						.font(.system(size: 11.5))
 						.foregroundColor(Color.orange)
 						.fixedSize(horizontal: false, vertical: true)
@@ -572,7 +605,7 @@ private struct ImportWizardConfigureStepView: View {
 						Image(systemName: "info.circle")
 							.font(.system(size: 11))
 							.foregroundColor(ArcModalPalette.mutedText(isDark: isDark))
-						Text("\(skipped.formatted()) already imported \(skipped == 1 ? "item" : "items") will be skipped.")
+						Text("\(skipped.formatted()) \(skipped == 1 ? "item is" : "items are") already in RiArc.")
 							.font(.system(size: 11.5))
 							.foregroundColor(ArcModalPalette.mutedText(isDark: isDark))
 					}
@@ -643,7 +676,7 @@ private struct ImportWizardConfigureStepView: View {
 						Image(systemName: "lock.fill")
 							.font(.system(size: 9.5))
 							.foregroundColor(ArcModalPalette.mutedText(isDark: isDark))
-							.help("Requires macOS Keychain authorization when import starts")
+							.help("Uses macOS Keychain")
 					}
 
 					Spacer(minLength: 8)
@@ -720,13 +753,13 @@ private struct ImportWizardConfigureStepView: View {
 
 	private var mappingAndModeSection: some View {
 		VStack(alignment: .leading, spacing: 8) {
-			Text("Destination & Repeat Imports")
+			Text("Destination")
 				.font(.system(size: 11.5, weight: .semibold))
 				.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
 
 			VStack(alignment: .leading, spacing: 10) {
 				HStack(spacing: 10) {
-					Text("Target Profile")
+					Text("Profile")
 						.font(.system(size: 12.5))
 						.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
 					Spacer(minLength: 8)
@@ -737,7 +770,7 @@ private struct ImportWizardConfigureStepView: View {
 							set: { viewModel.setTargetProfileID($0) }
 						)
 					) {
-						Text("New Profile per source profile").tag(UUID?.none)
+						Text("Match or create profiles").tag(UUID?.none)
 						ForEach(viewModel.existingProfilesSnapshot) { profile in
 							Text(profile.name).tag(Optional(profile.id))
 						}
@@ -751,7 +784,7 @@ private struct ImportWizardConfigureStepView: View {
 					.opacity(isDark ? 0.16 : 0.22)
 
 				HStack(spacing: 10) {
-					Text("If items already exist")
+					Text("Duplicates")
 						.font(.system(size: 12.5))
 						.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
 					Spacer(minLength: 8)
@@ -772,8 +805,8 @@ private struct ImportWizardConfigureStepView: View {
 							}
 						)
 					) {
-						Text("Merge & skip duplicates").tag(false)
-						Text("Import into a new Space").tag(true)
+						Text("Skip duplicates").tag(false)
+						Text("Put in a new Space").tag(true)
 					}
 					.labelsHidden()
 					.pickerStyle(.menu)
@@ -894,7 +927,7 @@ private struct ImportWizardSummaryStepView: View {
 						tint: Color(red: 0.20, green: 0.78, blue: 0.38)
 					)
 					summaryStatTile(
-						label: "Duplicates Skipped",
+						label: "Skipped",
 						value: metrics.skippedDuplicatesCount.formatted(),
 						tint: ArcModalPalette.secondaryText(isDark: isDark)
 					)
@@ -937,7 +970,7 @@ private struct ImportWizardSummaryStepView: View {
 
 						if !result.warnings.isEmpty {
 							VStack(alignment: .leading, spacing: 4) {
-								Text("Notes & Warnings")
+								Text("Details")
 									.font(.system(size: 11.5, weight: .semibold))
 									.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
 								ForEach(Array(result.warnings.enumerated()), id: \.offset) { _, warning in
@@ -1068,9 +1101,9 @@ private struct ImportCategoryStatusRowView: View {
 		case .skipped(let reason):
 			return "Skipped: \(reason)"
 		case .blocked:
-			return "Permission required"
+			return "Needs permission"
 		case .keychainDenied:
-			return "Keychain denied"
+			return "Keychain declined"
 		case .failed(let message):
 			return message.isEmpty ? "Failed" : "Failed: \(message)"
 		case .cancelled:

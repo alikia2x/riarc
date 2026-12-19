@@ -51,6 +51,7 @@ enum ImportDeduplicator {
 			return applyMergeSkipDuplicates(
 				bundle: rawBundle,
 				browser: browser,
+				targetProfileID: targetProfileID,
 				context: context
 			)
 		}
@@ -185,10 +186,53 @@ enum ImportDeduplicator {
 	private static func applyMergeSkipDuplicates(
 		bundle rawBundle: ImportBundle,
 		browser: ImportBrowserKind,
+		targetProfileID: UUID?,
 		context: Context
 	) -> DeduplicationResult {
 		var bundle = rawBundle
 		var skippedCount = 0
+
+		// When the user explicitly chose a target profile, retarget every entity and payload
+		// so merge/skip-duplicates operates inside that profile instead of creating new ones.
+		if let targetProfileID {
+			bundle.spaces = bundle.spaces.map { var s = $0; s.profileID = targetProfileID; return s }
+			bundle.items = bundle.items.map { var i = $0; i.profileID = targetProfileID; return i }
+			bundle.splitGroups = bundle.splitGroups.map { var g = $0; g.profileID = targetProfileID; return g }
+			bundle.archives = bundle.archives.map { var a = $0; a.profileID = targetProfileID; return a }
+			bundle.profilePayloads = bundle.profilePayloads.map { payload in
+				ImportProfilePayload(
+					sourceProfileKey: payload.sourceProfileKey,
+					sourceProfileDisplayName: payload.sourceProfileDisplayName,
+					targetProfileID: targetProfileID,
+					history: payload.history,
+					favicons: payload.favicons,
+					extensions: payload.extensions,
+					searchEngines: payload.searchEngines,
+					autofillAddresses: payload.autofillAddresses,
+					autofillCards: payload.autofillCards,
+					passwords: payload.passwords,
+					cookies: payload.cookies,
+					categoryFailures: payload.categoryFailures,
+					warnings: payload.warnings
+				)
+			}
+			bundle.provenance = bundle.provenance.map { p in
+				ImportProvenanceRecord(
+					id: p.id,
+					sourceBrowser: p.sourceBrowser,
+					sourceProfile: p.sourceProfile,
+					sourceItemID: p.sourceItemID,
+					normalizedURL: p.normalizedURL,
+					entityKind: p.entityKind,
+					targetID: p.targetID,
+					profileID: targetProfileID,
+					importedAt: p.importedAt
+				)
+			}
+			bundle.profiles = bundle.profiles.filter { profile in
+				profile.id == targetProfileID && !context.existingProfiles.contains(where: { $0.id == profile.id })
+			}
+		}
 
 		// Build provenance lookup sets.
 		struct SourceItemKey: Hashable {
@@ -400,12 +444,16 @@ enum ImportDeduplicator {
 		}
 
 		// 5. Deduplicate archives by provenance ID or normalized URL (both existing and within this batch).
+		let keptSpaceIDs = Set(keptSpaces.map(\.id))
 		var keptArchives: [ArchiveRecord] = []
 		var newArchiveSourceKeys: Set<SourceItemKey> = []
 		var newArchiveURLKeys: Set<URLKey> = []
 		for var archive in bundle.archives {
-			if let oldSpaceID = archive.spaceID, let mappedSpaceID = spaceRemap[oldSpaceID] {
-				archive.spaceID = mappedSpaceID
+			if let oldSpaceID = archive.spaceID {
+				let mappedSpaceID = spaceRemap[oldSpaceID] ?? oldSpaceID
+				archive.spaceID = (keptSpaceIDs.contains(mappedSpaceID) || existingSpaceIDSet.contains(mappedSpaceID))
+					? mappedSpaceID
+					: nil
 			}
 			var isDup = false
 			var currentSourceKey: SourceItemKey?
@@ -467,8 +515,10 @@ enum ImportDeduplicator {
 			if let mapped = spaceRemap[activeSpaceID] {
 				bundle.activeSpaceID = mapped
 			} else if !keptSpaces.contains(where: { $0.id == activeSpaceID }) {
-				bundle.activeSpaceID = keptSpaces.first?.id
+				bundle.activeSpaceID = keptSpaces.first?.id ?? spaceRemap.values.first ?? keptTabs.compactMap(\.spaceID).first
 			}
+		} else {
+			bundle.activeSpaceID = keptSpaces.first?.id ?? spaceRemap.values.first ?? keptTabs.compactMap(\.spaceID).first
 		}
 
 		var remappedActiveItems: [UUID: UUID] = [:]

@@ -349,6 +349,10 @@ enum MultiBrowserImportTests {
 		testFirefoxSpacesAndTabsAndNoFormHistorySynthesis()
 		testExtensionUpdateURLStrictValidation()
 		testSQLiteSnapshotPermissionsAndErrorPropagation()
+		testRealMacOSArcSplitLayoutAndArchiveSplitSchema()
+		testBlockedChromiumAndFirefoxSurfacePermissionRequired()
+		testMergeModeRespectsTargetProfileAndDanglingArchiveSpace()
+		testCoordinatorImportSwitchesSpaceAndRefreshesSidebarAndArchives()
 	}
 
 	// MARK: - Helpers
@@ -542,9 +546,10 @@ enum MultiBrowserImportTests {
 		}
 
 		let arcRoot = home.appendingPathComponent(ImportBrowserKind.arc.defaultRelativePath!, isDirectory: true)
-		try! writeJSON(["profile": ["info_cache": ["Default": ["name": "Arc Personal"], "Profile 2": ["name": "Arc Engineering"]]]], to: arcRoot.appendingPathComponent("Local State"))
+		let arcUserData = arcRoot.appendingPathComponent("User Data", isDirectory: true)
+		try! writeJSON(["profile": ["info_cache": ["Default": ["name": "Arc Personal"], "Profile 2": ["name": "Arc Engineering"]]]], to: arcUserData.appendingPathComponent("Local State"))
 		try! writeJSON(["sidebar": ["containers": [["global": [:]], ["spaces": [], "items": []]]]], to: arcRoot.appendingPathComponent("StorableSidebar.json"))
-		try! FileManager.default.createDirectory(at: arcRoot.appendingPathComponent("Profile 2"), withIntermediateDirectories: true)
+		try! FileManager.default.createDirectory(at: arcUserData.appendingPathComponent("Profile 2"), withIntermediateDirectories: true)
 
 		let firefoxRoot = home.appendingPathComponent(ImportBrowserKind.firefox.defaultRelativePath!, isDirectory: true)
 		let ffProfile = firefoxRoot.appendingPathComponent("Profiles/abc.default-release", isDirectory: true)
@@ -2093,6 +2098,293 @@ enum MultiBrowserImportTests {
 			// expected
 		} catch {
 			preconditionFailure("Expected CancellationError, got \(error)")
+		}
+	}
+
+	// MARK: - 25. Real macOS Arc Split Layout, Archive source.space._0, and splitView itemWidthFactors
+
+	static func testRealMacOSArcSplitLayoutAndArchiveSplitSchema() {
+		let home = makeTempDir("riarc-arc-split-layout")
+		defer { try? FileManager.default.removeItem(at: home) }
+
+		let arcRoot = home.appendingPathComponent("Library/Application Support/Arc", isDirectory: true)
+		let arcUserData = arcRoot.appendingPathComponent("User Data", isDirectory: true)
+		let defaultDir = arcUserData.appendingPathComponent("Default", isDirectory: true)
+		let profile2Dir = arcUserData.appendingPathComponent("Profile 2", isDirectory: true)
+		try! FileManager.default.createDirectory(at: defaultDir, withIntermediateDirectories: true)
+		try! FileManager.default.createDirectory(at: profile2Dir, withIntermediateDirectories: true)
+
+		try! writeJSON(
+			["profile": ["info_cache": ["Default": ["name": "Personal Arc"], "Profile 2": ["name": "Work Arc"]]]],
+			to: arcUserData.appendingPathComponent("Local State")
+		)
+		try! writeJSON(["roots": ["bookmark_bar": ["children": []]]], to: defaultDir.appendingPathComponent("Bookmarks"))
+		let nowWebKit = Int64(Date().timeIntervalSince1970 * 1_000_000) + ImportTimeConverter.webkitToUnixEpochMicros
+		createSQLiteDB(at: defaultDir.appendingPathComponent("History")) { db in
+			execSQL(db, "CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER, typed_count INTEGER, hidden INTEGER, last_visit_time INTEGER);")
+			execSQL(db, "CREATE TABLE visits (id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER, transition INTEGER);")
+			execSQL(db, "INSERT INTO urls VALUES (1, 'https://history.example/', 'History Page', 1, 0, 0, \(nowWebKit));")
+			execSQL(db, "INSERT INTO visits VALUES (1, 1, \(nowWebKit), 0);")
+		}
+
+		let sidebar: [String: Any] = [
+			"version": 1,
+			"sidebar": [
+				"containers": [
+					["global": [String: Any]()],
+					[
+						"topAppsContainerIDs": [["default": true], "top-def"],
+						"spaces": [
+							"sp-1",
+							[
+								"id": "sp-1",
+								"title": "Main",
+								"profile": ["default": true],
+								"containerIDs": ["pinned", "pin-1", "unpinned", "unpin-1"]
+							],
+							"sp-2",
+							[
+								"id": "sp-2",
+								"title": "Work",
+								"profile": ["custom": ["_0": ["directoryBasename": "Profile 2"]]],
+								"containerIDs": ["pinned", "pin-2", "unpinned", "unpin-2"]
+							]
+						],
+						"items": [
+							"top-def",
+							["id": "top-def", "childrenIds": ["fav-1"], "data": ["itemContainer": [String: Any]()]],
+							"fav-1",
+							["id": "fav-1", "childrenIds": [], "data": ["tab": ["savedURL": "https://fav.example/", "savedTitle": "Fav"]]],
+							"pin-1",
+							["id": "pin-1", "childrenIds": ["sv-1"], "data": ["itemContainer": [String: Any]()]],
+							"sv-1",
+							[
+								"id": "sv-1",
+								"childrenIds": ["sv-a", "sv-b"],
+								"data": [
+									"splitView": [
+										"layoutOrientation": "vertical",
+										"itemWidthFactors": ["sv-b", 0.7, "sv-a", 0.3]
+									]
+								]
+							],
+							"sv-a",
+							["id": "sv-a", "childrenIds": [], "data": ["tab": ["savedURL": "https://a.example/", "savedTitle": "A"]]],
+							"sv-b",
+							["id": "sv-b", "childrenIds": [], "data": ["tab": ["savedURL": "https://b.example/", "savedTitle": "B"]]],
+							"unpin-1",
+							["id": "unpin-1", "childrenIds": ["t-1"], "data": ["itemContainer": [String: Any]()]],
+							"t-1",
+							["id": "t-1", "childrenIds": [], "data": ["tab": ["savedURL": "https://today.example/", "savedTitle": "Today"]]],
+							"pin-2",
+							["id": "pin-2", "childrenIds": ["p-2"], "data": ["itemContainer": [String: Any]()]],
+							"p-2",
+							["id": "p-2", "childrenIds": [], "data": ["tab": ["savedURL": "https://work.example/", "savedTitle": "Work Tab"]]],
+							"unpin-2",
+							["id": "unpin-2", "childrenIds": [], "data": ["itemContainer": [String: Any]()]]
+						]
+					]
+				]
+			]
+		]
+		try! writeJSON(sidebar, to: arcRoot.appendingPathComponent("StorableSidebar.json"))
+
+		let archive: [String: Any] = [
+			"version": 1,
+			"items": [
+				"arch-1",
+				[
+					"archivedAt": 800000000.0,
+					"reason": "manual",
+					"source": ["space": ["_0": "sp-1"]],
+					"sidebarItem": [
+						"id": "arch-1",
+						"data": ["tab": ["savedURL": "https://archived.example/", "savedTitle": "Archived Item"]]
+					]
+				]
+			]
+		]
+		try! writeJSON(archive, to: arcRoot.appendingPathComponent("StorableArchiveItems.json"))
+
+		let discovered = BrowserDiscovery.discoverInstalledBrowsers(homeDirectory: home)
+		guard let arc = discovered.first(where: { $0.kind == .arc }) else {
+			preconditionFailure("Expected Arc to be discovered at ~/Library/Application Support/Arc")
+		}
+		precondition(arc.rootURL.standardizedFileURL == arcRoot.standardizedFileURL)
+		let defaultProfile = arc.profiles.first(where: { $0.directoryBasename == "Default" })!
+		precondition(defaultProfile.displayName == "Personal Arc")
+		precondition(defaultProfile.availableCategories.contains(.spacesAndTabs))
+		precondition(defaultProfile.availableCategories.contains(.archivedTabs))
+		precondition(defaultProfile.availableCategories.contains(.history))
+
+		// Selecting Arc/User Data directly as a custom folder must still locate parent StorableSidebar.json.
+		let viaUserData = BrowserDiscovery.discoverCustomSource(at: arcUserData)
+		precondition(viaUserData.kind == .arc)
+		precondition(viaUserData.rootURL.standardizedFileURL == arcRoot.standardizedFileURL)
+		precondition(viaUserData.availableCategories.contains(.spacesAndTabs))
+
+		let resolver = ProfileImportResolver(existingProfileKeys: [], existingProfiles: [])
+		let bundle = try! ArcImporter.buildBundle(
+			from: arc.rootURL,
+			profiles: arc.profiles,
+			selectedCategories: [.spacesAndTabs, .favorites, .pinnedTabs, .folders, .todayTabs, .splitViews, .archivedTabs, .history],
+			resolver: resolver,
+			baseSortOrder: 0
+		)
+		precondition(bundle.spaces.count == 2)
+		precondition(bundle.profiles.contains(where: { $0.name == "Personal Arc" }))
+		precondition(bundle.profiles.contains(where: { $0.name == "Work Arc" }))
+		precondition(bundle.splitGroups.count == 1)
+		precondition(bundle.splitGroups[0].orientation == .vertical)
+		// Ratios must align with child order [sv-a, sv-b] => [0.3, 0.7] even though itemWidthFactors listed sv-b first.
+		precondition(abs(bundle.splitGroups[0].ratios[0] - 0.3) < 0.01)
+		precondition(abs(bundle.splitGroups[0].ratios[1] - 0.7) < 0.01)
+
+		precondition(bundle.archives.count == 1)
+		let mainSpaceID = bundle.spaces.first(where: { $0.name == "Main" })!.id
+		precondition(bundle.archives[0].spaceID == mainSpaceID, "Archive source.space._0 must map to imported spaceID")
+		precondition(bundle.archives[0].reason == .closed, "Archive reason 'manual' must map to .closed")
+		precondition(bundle.profilePayloads.first(where: { $0.sourceProfileKey == "default" })?.history.count == 1)
+	}
+
+	// MARK: - 26. Permission-Denied Chrome/Firefox/Arc Surface .fullDiskAccessRequired
+
+	static func testBlockedChromiumAndFirefoxSurfacePermissionRequired() {
+		guard geteuid() != 0 else { return }
+		let root = makeTempDir("riarc-blocked-browsers")
+		let chromeDir = root.appendingPathComponent("Chrome", isDirectory: true)
+		let firefoxDir = root.appendingPathComponent("Firefox", isDirectory: true)
+		let arcDir = root.appendingPathComponent("Arc", isDirectory: true)
+		for dir in [chromeDir, firefoxDir, arcDir] {
+			try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+			try! FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: dir.path)
+		}
+		defer {
+			for dir in [chromeDir, firefoxDir, arcDir] {
+				try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+			}
+			try? FileManager.default.removeItem(at: root)
+		}
+
+		let chrome = BrowserDiscovery.discoverChromiumFamily(kind: .chrome, rootURL: chromeDir, displayName: "Google Chrome", cancellation: nil)
+		precondition(chrome?.accessStatus == .fullDiskAccessRequired, "Unreadable Chrome directory must surface .fullDiskAccessRequired")
+
+		let firefox = BrowserDiscovery.discoverFirefox(rootURL: firefoxDir, cancellation: nil)
+		precondition(firefox?.accessStatus == .fullDiskAccessRequired, "Unreadable Firefox directory must surface .fullDiskAccessRequired")
+
+		let arc = BrowserDiscovery.discoverArc(rootURL: arcDir, cancellation: nil)
+		precondition(arc?.accessStatus == .fullDiskAccessRequired, "Unreadable Arc directory must surface .fullDiskAccessRequired")
+	}
+
+	// MARK: - 27. Merge Mode Respects Explicit Target Profile & Guards Dangling Archive SpaceID
+
+	static func testMergeModeRespectsTargetProfileAndDanglingArchiveSpace() {
+		let targetProfile = ProfileRecord(engineKey: "default", name: "My Profile", sortOrder: 0)
+		let otherProfile = ProfileRecord(engineKey: "Profile-2", name: "Secondary", sortOrder: 1)
+		let importedSpace = SpaceRecord(profileID: otherProfile.id, name: "Work", sortOrder: 0)
+		let importedTab = SidebarItemRecord(
+			profileID: otherProfile.id,
+			spaceID: importedSpace.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Docs",
+			anchorURL: "https://docs.example/",
+			sortOrder: 0
+		)
+		let danglingArchive = ArchiveRecord(
+			profileID: otherProfile.id,
+			spaceID: UUID(),
+			url: "https://old.example/",
+			title: "Old",
+			reason: .autoArchived,
+			originalSection: .today
+		)
+		var bundle = ImportBundle()
+		bundle.profiles = [otherProfile]
+		bundle.spaces = [importedSpace]
+		bundle.items = [importedTab]
+		bundle.archives = [danglingArchive]
+		bundle.profilePayloads = [
+			ImportProfilePayload(
+				sourceProfileKey: "Profile 2",
+				sourceProfileDisplayName: "Secondary",
+				targetProfileID: otherProfile.id,
+				history: [ImportedHistoryEntry(url: "https://hist.example/", visitTimeUS: 1_700_000_000_000_000)]
+			)
+		]
+
+		let dedup = ImportDeduplicator.apply(
+			bundle: bundle,
+			browser: .arc,
+			mode: .mergeSkipDuplicates,
+			targetProfileID: targetProfile.id,
+			context: ImportDeduplicator.Context(existingProfiles: [targetProfile])
+		)
+		precondition(dedup.bundle.profiles.isEmpty, "Existing target profile must not be duplicated")
+		precondition(dedup.bundle.spaces.allSatisfy { $0.profileID == targetProfile.id })
+		precondition(dedup.bundle.items.allSatisfy { $0.profileID == targetProfile.id })
+		precondition(dedup.bundle.archives.allSatisfy { $0.profileID == targetProfile.id })
+		precondition(dedup.bundle.archives[0].spaceID == nil, "Dangling archive spaceID must be cleared to prevent FK rollback")
+		precondition(dedup.bundle.profilePayloads.allSatisfy { $0.targetProfileID == targetProfile.id })
+		precondition(dedup.bundle.activeSpaceID == importedSpace.id, "activeSpaceID must fall back to first kept space")
+	}
+
+	// MARK: - 28. Coordinator Import Switches Active Space/Profile & Refreshes Sidebar/Archives
+
+	static func testCoordinatorImportSwitchesSpaceAndRefreshesSidebarAndArchives() {
+		let temp = makeTempDir("riarc-coord-import-visible")
+		defer { try? FileManager.default.removeItem(at: temp) }
+
+		let store = try! WorkspaceStore(databaseURL: temp.appendingPathComponent("workspace.db"))
+		let initialProfile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let initialSpace = SpaceRecord(profileID: initialProfile.id, name: "Empty", sortOrder: 0)
+		try! store.createProfile(initialProfile)
+		try! store.createSpace(initialSpace)
+
+		let importedProfile = ProfileRecord(engineKey: "work", name: "Work", sortOrder: 1)
+		let importedSpace = SpaceRecord(profileID: importedProfile.id, name: "Imported Work", sortOrder: 1)
+		let importedTab = SidebarItemRecord(
+			profileID: importedProfile.id,
+			spaceID: importedSpace.id,
+			section: .pinned,
+			kind: .tab,
+			title: "Imported Tab",
+			anchorURL: "https://imported.example/",
+			sortOrder: 0
+		)
+		let importedArchive = ArchiveRecord(
+			profileID: importedProfile.id,
+			spaceID: importedSpace.id,
+			url: "https://archived.example/",
+			title: "Archived Tab",
+			reason: .closed,
+			originalSection: .today
+		)
+		var bundle = ImportBundle()
+		bundle.profiles = [importedProfile]
+		bundle.spaces = [importedSpace]
+		bundle.items = [importedTab]
+		bundle.archives = [importedArchive]
+		bundle.activeSpaceID = importedSpace.id
+
+		ImportEngineMockSDK.reset()
+		var api = ImportEngineMockSDK.makeAPI()
+		withUnsafePointer(to: &api) { ptr in
+			let coordinator = MainActor.assumeIsolated {
+				BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			}
+			defer { MainActor.assumeIsolated { coordinator.stop() } }
+
+			MainActor.assumeIsolated {
+				try! coordinator.applyImportedWorkspaceBundle(bundle, activateSpaceID: importedSpace.id)
+				precondition(coordinator.state.activeSpace?.id == importedSpace.id, "Import must switch to imported Space")
+				precondition(coordinator.state.activeProfile?.id == importedProfile.id, "Import must switch to imported Profile")
+				let sidebarItems = coordinator.layout.sidebar.model.pinnedNodes
+				precondition(sidebarItems.contains(where: { $0.id == importedTab.id }), "Sidebar must immediately display imported pinned tab")
+				precondition(coordinator.layout.sidebar.model.snapshot.spaces.contains(where: { $0.id == importedSpace.id }), "Sidebar must immediately list imported space")
+				precondition(coordinator.layout.sidebar.model.snapshot.recentArchives.contains(where: { $0.id == importedArchive.id }), "Sidebar archives must immediately contain imported archive")
+				precondition(coordinator.state.streams.archives.contains(where: { $0.id == importedArchive.id }), "Archive stream must immediately contain imported archive")
+			}
 		}
 	}
 }

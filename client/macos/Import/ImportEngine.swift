@@ -329,9 +329,9 @@ final class ImportEngine: @unchecked Sendable {
 			&& request.selectedCategories.contains(.autofill)
 
 		if baseWantsKeychain {
-			emit(.authorizingKeychain, fraction: 0.05, message: "Requesting \(request.browser.displayName) Keychain authorization...")
+			emit(.authorizingKeychain, fraction: 0.05, message: "Waiting for Keychain access…")
 		} else {
-			emit(.readingSource, fraction: 0.05, message: "Reading \(request.browser.displayName) data...")
+			emit(.readingSource, fraction: 0.05, message: "Reading \(request.browser.displayName) data…")
 		}
 
 		let selectedProfiles = request.selectedProfiles
@@ -349,7 +349,7 @@ final class ImportEngine: @unchecked Sendable {
 							}
 							wantsKeychain = hasEncrypted
 							if hasEncrypted {
-								emit(.authorizingKeychain, category: nil, profileName: nil, fraction: 0.05, message: "Requesting \(request.browser.displayName) Keychain authorization...")
+								emit(.authorizingKeychain, category: nil, profileName: nil, fraction: 0.05, message: "Waiting for Keychain access…")
 							}
 						} else {
 							wantsKeychain = false
@@ -489,7 +489,9 @@ final class ImportEngine: @unchecked Sendable {
 
 		var workspacePersistenceFailed = false
 		do {
-			let activateSpaceID = request.activateImportedSpace ? bundle.activeSpaceID : nil
+			let activateSpaceID = request.activateImportedSpace
+				? (bundle.activeSpaceID ?? bundle.spaces.first?.id ?? bundle.items.compactMap(\.spaceID).first)
+				: nil
 			try await host.applyImportedWorkspaceBundle(bundle, activateSpaceID: activateSpaceID)
 			createdProfileIDs = bundle.profiles.map(\.id)
 
@@ -530,7 +532,7 @@ final class ImportEngine: @unchecked Sendable {
 			let sdkBridge = await host.sdkBridge
 			if !sdkBridge.hasBrowserImportAPI {
 				for cat in request.selectedCategories where cat.isSDKCategory && statuses[cat]?.isTerminal != true {
-					statuses[cat] = .skipped(reason: "Engine SDK does not advertise browser import capability.")
+					statuses[cat] = .skipped(reason: "Not supported in this build.")
 				}
 			} else {
 				let totalPayloads = Double(activeSDKPayloads.count)
@@ -538,8 +540,8 @@ final class ImportEngine: @unchecked Sendable {
 					if cancellation.isCancelled { break }
 					guard persistedProfileIDs.contains(payload.targetProfileID) else {
 						let reason = workspacePersistenceFailed
-							? "Skipped browser data import for \(payload.sourceProfileDisplayName) because workspace profile persistence failed."
-							: "Skipped browser data import for \(payload.sourceProfileDisplayName) because the target profile was not persisted."
+							? "Couldn't save profile for \(payload.sourceProfileDisplayName)."
+							: "Target profile for \(payload.sourceProfileDisplayName) wasn't saved."
 						bundle.warnings.append(reason)
 						for cat in payload.nonEmptyCategories(in: request.selectedCategories) {
 							if statuses[cat]?.isTerminal != true {
@@ -550,13 +552,13 @@ final class ImportEngine: @unchecked Sendable {
 						continue
 					}
 					let baseFrac = 0.40 + (Double(payloadIdx) / totalPayloads) * 0.55
-					emit(.openingBackgroundProfile, profileName: payload.sourceProfileDisplayName, fraction: baseFrac, message: "Preparing profile \(payload.sourceProfileDisplayName)...")
+					emit(.openingBackgroundProfile, profileName: payload.sourceProfileDisplayName, fraction: baseFrac, message: "Preparing \(payload.sourceProfileDisplayName)…")
 
 					guard let acquired = await host.acquireBackgroundProfile(payload.targetProfileID, cancellation: cancellation) else {
 						if cancellation.isCancelled { break }
 						totalFailed += 1
 						for cat in request.selectedCategories where cat.isSDKCategory && statuses[cat]?.isTerminal != true {
-							statuses[cat] = .failed("Failed to open RiArc profile for browser data import.")
+							statuses[cat] = .failed("Couldn't open this profile.")
 						}
 						continue
 					}
@@ -837,7 +839,7 @@ final class ImportEngine: @unchecked Sendable {
 				break
 			} else {
 				tally.failed += max(batchResult.failedCount, chunk.count)
-				tally.errorMessage = "SDK error (\(batchResult.status.rawValue)) importing \(category.displayName)."
+				tally.errorMessage = "Couldn't import \(category.displayName)."
 			}
 
 			offset = end

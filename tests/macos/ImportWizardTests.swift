@@ -17,6 +17,7 @@ enum ImportWizardTests {
 		testTargetProfileMappingAndRepeatImportModes()
 		testActiveImportCancellationAndCleanup()
 		testPartialFailureSummaryMetrics()
+		testDefaultActivateImportedSpaceAndNothingImportedOutcome()
 		print("ImportWizardTests passed all checks.")
 	}
 
@@ -865,5 +866,84 @@ enum ImportWizardTests {
 		precondition(metrics.failedItemsCount == 1)
 		precondition(metrics.issueCategoriesCount == 2)
 		vm.cancelAndCleanup()
+	}
+
+	// MARK: - 9. Default Activate Imported Space & Nothing-Imported Outcome
+
+	private static func testDefaultActivateImportedSpaceAndNothingImportedOutcome() {
+		let blockedChrome = makeBrowser(kind: .chrome, rootPath: "/tmp/chrome-blocked", accessStatus: .fullDiskAccessRequired, profiles: [])
+		let deps = ImportWizardDependencies(
+			discoverBrowsers: { _ in [blockedChrome] },
+			recheckSafariAccess: { .accessible },
+			rediscoverSafari: { nil },
+			discoverCustomSource: { _ in blockedChrome },
+			preview: { _, _, _, _, _, _ in
+				ImportPreviewSummary(browser: .chrome, counts: ImportCategoryCounts(), profileCounts: [:], duplicateItemsSkipped: 0, blockedCategories: [:], warnings: [], requiresKeychainAuthorization: false)
+			},
+			loadExtensionsPreview: { _ in [] },
+			execute: { _, _, _ in
+				ImportResult(
+					summary: ImportSummary(profilesCount: 0, spacesCount: 0, favoritesCount: 0, pinnedTabsCount: 0, foldersCount: 0, todayTabsCount: 0),
+					counts: ImportCategoryCounts(),
+					categoryStatuses: [.pinnedTabs: .completed(imported: 0, skipped: 0, failed: 0)],
+					duplicateItemsSkipped: 0,
+					totalImported: 0,
+					totalSkipped: 0,
+					totalFailed: 0,
+					warnings: [],
+					cancelled: false,
+					durationSeconds: 0.05,
+					importedActiveSpaceID: nil,
+					createdProfileIDs: []
+				)
+			},
+			loadExistingProvenance: { _ in [] },
+			existingProfiles: { [] },
+			existingSpaces: { [] },
+			existingItems: { [] },
+			openSystemURL: { _ in true },
+			chooseCustomSourceURL: { _ in nil },
+			observeAppActivation: { _ in nil },
+			removeAppActivationObserver: { _ in }
+		)
+
+		let vm = ImportWizardViewModel(dependencies: deps)
+		precondition(vm.activateImportedSpace, "Import wizard must activate an imported Space by default so results are immediately visible")
+		vm.start()
+		pumpRunLoop(until: { !vm.isDiscovering })
+		precondition(vm.isSelectedBrowserBlocked, "Non-Safari blocked browsers must expose isSelectedBrowserBlocked")
+		precondition(!vm.isSelectedSafariBlocked)
+		precondition(!vm.canProceedFromSource)
+		vm.cancelAndCleanup()
+
+		// Zero imported & zero skipped must report .nothingImported instead of .success.
+		let accessibleProfile = makeProfile(kind: .chrome, key: "Default", name: "Default", categories: [.pinnedTabs])
+		let accessibleChrome = makeBrowser(kind: .chrome, rootPath: "/tmp/chrome-empty", profiles: [accessibleProfile])
+		let emptyDeps = ImportWizardDependencies(
+			discoverBrowsers: { _ in [accessibleChrome] },
+			recheckSafariAccess: { .accessible },
+			rediscoverSafari: { nil },
+			discoverCustomSource: { _ in accessibleChrome },
+			preview: deps.preview,
+			loadExtensionsPreview: { _ in [] },
+			execute: deps.execute,
+			loadExistingProvenance: { _ in [] },
+			existingProfiles: { [] },
+			existingSpaces: { [] },
+			existingItems: { [] },
+			openSystemURL: { _ in true },
+			chooseCustomSourceURL: { _ in nil },
+			observeAppActivation: { _ in nil },
+			removeAppActivationObserver: { _ in }
+		)
+		let emptyVM = ImportWizardViewModel(dependencies: emptyDeps)
+		emptyVM.start()
+		pumpRunLoop(until: { !emptyVM.isDiscovering })
+		emptyVM.proceedToConfigure()
+		pumpRunLoop(until: { !emptyVM.isPreviewLoading })
+		emptyVM.startImport()
+		pumpRunLoop(until: { emptyVM.step == .summary })
+		precondition(emptyVM.summaryMetrics?.outcome == .nothingImported)
+		emptyVM.cancelAndCleanup()
 	}
 }

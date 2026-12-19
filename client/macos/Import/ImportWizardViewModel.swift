@@ -20,6 +20,7 @@ enum ImportCustomPickerKind: Equatable, Sendable {
 
 enum ImportWizardSummaryOutcome: Equatable, Sendable {
 	case success
+	case nothingImported
 	case partialFailure
 	case cancelled
 	case failed
@@ -242,7 +243,7 @@ final class ImportWizardViewModel: ObservableObject {
 	@Published var repeatImportMode: ImportMode = .mergeSkipDuplicates
 	@Published var newSpaceName: String = ""
 	@Published var mapSafariBookmarksBarToPinned = true
-	@Published var activateImportedSpace = false
+	@Published var activateImportedSpace = true
 
 	@Published private(set) var existingProfilesSnapshot: [ProfileRecord] = []
 	@Published private(set) var isPreviewLoading = false
@@ -291,6 +292,11 @@ final class ImportWizardViewModel: ObservableObject {
 	var isSelectedSafariBlocked: Bool {
 		guard let browser = selectedBrowser else { return false }
 		return browser.kind == .safari && browser.accessStatus.isBlocked
+	}
+
+	var isSelectedBrowserBlocked: Bool {
+		guard let browser = selectedBrowser else { return false }
+		return browser.accessStatus.isBlocked
 	}
 
 	var canProceedFromSource: Bool {
@@ -400,6 +406,8 @@ final class ImportWizardViewModel: ObservableObject {
 			outcome = .failed
 		} else if result.totalFailed > 0 || issueCategories > 0 || !result.warnings.isEmpty {
 			outcome = .partialFailure
+		} else if result.totalImported == 0 && result.duplicateItemsSkipped == 0 {
+			outcome = .nothingImported
 		} else {
 			outcome = .success
 		}
@@ -605,8 +613,20 @@ final class ImportWizardViewModel: ObservableObject {
 	func handleApplicationDidBecomeActive() async {
 		guard !isCleanedUp, step == .sourceSelection else { return }
 		let hasBlockedSafari = discoveredBrowsers.contains { $0.kind == .safari && $0.accessStatus.isBlocked }
-		guard isSelectedSafariBlocked || hasBlockedSafari else { return }
-		await recheckSafariAccess()
+		let hasOtherBlockedBrowser = discoveredBrowsers.contains { $0.kind != .safari && $0.accessStatus.isBlocked }
+		if isSelectedSafariBlocked || hasBlockedSafari {
+			await recheckSafariAccess()
+		} else if hasOtherBlockedBrowser {
+			await runDiscovery()
+		}
+	}
+
+	func recheckSelectedBrowserAccess() async {
+		if selectedBrowser?.kind == .safari {
+			await recheckSafariAccess()
+		} else {
+			await runDiscovery()
+		}
 	}
 
 	func recheckSafariAccess() async {

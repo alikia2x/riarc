@@ -35,6 +35,8 @@ extension BrowserSessionCoordinator: ImportHostAdapter {
 			activateSpaceContext(targetSpace)
 		}
 
+		refreshArchivesStream()
+		refreshDownloadsStream()
 		refresh()
 	}
 

@@ -134,6 +134,15 @@ enum BrowserDiscovery {
 				profiles: []
 			)
 		}
+		if standardized.lastPathComponent == "User Data",
+		   fm.fileExists(atPath: standardized.deletingLastPathComponent().appendingPathComponent("StorableSidebar.json").path) {
+			return discoverArc(rootURL: standardized, cancellation: nil) ?? DiscoveredBrowser(
+				kind: .arc,
+				rootURL: standardized,
+				accessStatus: .notFound,
+				profiles: []
+			)
+		}
 		if fm.fileExists(atPath: standardized.appendingPathComponent("profiles.ini").path)
 			|| fm.fileExists(atPath: standardized.appendingPathComponent("places.sqlite").path) {
 			return discoverFirefox(rootURL: standardized, cancellation: nil) ?? DiscoveredBrowser(
@@ -210,15 +219,69 @@ enum BrowserDiscovery {
 		}
 	}
 
+	struct ArcDirectories {
+		let sidebarDirectory: URL
+		let userDataDirectory: URL
+	}
+
+	/// Resolves Arc's split macOS layout (`Arc/` holding `Storable*.json` and
+	/// `Arc/User Data/` holding `Local State` and Chromium profile folders),
+	/// while also supporting a flat directory containing both (e.g. test fixtures).
+	static func resolveArcDirectories(from rootURL: URL) -> ArcDirectories {
+		let fm = FileManager.default
+		let standardized = rootURL.standardizedFileURL
+		let sidebarInRoot = standardized.appendingPathComponent("StorableSidebar.json", isDirectory: false)
+		let userDataChild = standardized.appendingPathComponent("User Data", isDirectory: true)
+		let parent = standardized.deletingLastPathComponent()
+		let sidebarInParent = parent.appendingPathComponent("StorableSidebar.json", isDirectory: false)
+
+		if fm.fileExists(atPath: sidebarInRoot.path) {
+			var isDir: ObjCBool = false
+			let hasUserDataChild = fm.fileExists(atPath: userDataChild.path, isDirectory: &isDir) && isDir.boolValue
+			return ArcDirectories(
+				sidebarDirectory: standardized,
+				userDataDirectory: hasUserDataChild ? userDataChild : standardized
+			)
+		}
+
+		if standardized.lastPathComponent == "User Data",
+		   fm.fileExists(atPath: sidebarInParent.path) {
+			return ArcDirectories(
+				sidebarDirectory: parent,
+				userDataDirectory: standardized
+			)
+		}
+
+		var isDir: ObjCBool = false
+		let hasUserDataChild = fm.fileExists(atPath: userDataChild.path, isDirectory: &isDir) && isDir.boolValue
+		return ArcDirectories(
+			sidebarDirectory: standardized,
+			userDataDirectory: hasUserDataChild ? userDataChild : standardized
+		)
+	}
+
 	static func discoverArc(rootURL: URL, cancellation: ImportCancellationToken?) -> DiscoveredBrowser? {
 		let fm = FileManager.default
-		let sidebarURL = rootURL.appendingPathComponent("StorableSidebar.json", isDirectory: false)
+		let access = probeDirectoryReadAccess(rootURL)
+		if !access.isAccessible {
+			return access == .notFound ? nil : DiscoveredBrowser(
+				kind: .arc,
+				rootURL: rootURL,
+				accessStatus: access,
+				profiles: []
+			)
+		}
+
+		let dirs = resolveArcDirectories(from: rootURL)
+		let sidebarDir = dirs.sidebarDirectory
+		let userDataDir = dirs.userDataDirectory
+		let sidebarURL = sidebarDir.appendingPathComponent("StorableSidebar.json", isDirectory: false)
 		let hasSidebar = fm.fileExists(atPath: sidebarURL.path)
-		let infoCache = readChromiumLocalStateInfoCache(in: rootURL)
+		let infoCache = readChromiumLocalStateInfoCache(in: userDataDir)
 
 		var profileDirs: [String: URL] = [:]
 		if let entries = try? fm.contentsOfDirectory(
-			at: rootURL,
+			at: userDataDir,
 			includingPropertiesForKeys: [.isDirectoryKey],
 			options: [.skipsHiddenFiles]
 		) {
@@ -256,7 +319,7 @@ enum BrowserDiscovery {
 				if let profileDict = spaceDict["profile"] as? [String: Any] {
 					if profileDict["default"] as? Bool == true {
 						sidebarDisplayNames["Default"] = sidebarDisplayNames["Default"] ?? "Default"
-						let defaultDir = rootURL.appendingPathComponent("Default", isDirectory: true)
+						let defaultDir = userDataDir.appendingPathComponent("Default", isDirectory: true)
 						if fm.fileExists(atPath: defaultDir.path) {
 							profileDirs["Default"] = defaultDir
 						}
@@ -265,7 +328,7 @@ enum BrowserDiscovery {
 					          let basename = (inner["directoryBasename"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
 					          !basename.isEmpty {
 						sidebarDisplayNames[basename] = basename
-						let dir = rootURL.appendingPathComponent(basename, isDirectory: true)
+						let dir = userDataDir.appendingPathComponent(basename, isDirectory: true)
 						if fm.fileExists(atPath: dir.path) {
 							profileDirs[basename] = dir
 						}
@@ -274,8 +337,8 @@ enum BrowserDiscovery {
 			}
 		}
 
-		let archiveURL = rootURL.appendingPathComponent("StorableArchiveItems.json", isDirectory: false)
-		let legacyArchiveURL = rootURL.appendingPathComponent("StorableArchive.json", isDirectory: false)
+		let archiveURL = sidebarDir.appendingPathComponent("StorableArchiveItems.json", isDirectory: false)
+		let legacyArchiveURL = sidebarDir.appendingPathComponent("StorableArchive.json", isDirectory: false)
 		if fm.fileExists(atPath: archiveURL.path) || fm.fileExists(atPath: legacyArchiveURL.path) {
 			arcWorkspaceCategories.insert(.archivedTabs)
 		}
@@ -299,7 +362,7 @@ enum BrowserDiscovery {
 		var profiles: [DiscoveredBrowserProfile] = []
 		for dirKey in sortedKeys {
 			if cancellation?.isCancelled == true { break }
-			let profileURL = profileDirs[dirKey] ?? rootURL.appendingPathComponent(dirKey, isDirectory: true)
+			let profileURL = profileDirs[dirKey] ?? userDataDir.appendingPathComponent(dirKey, isDirectory: true)
 			var categories = arcWorkspaceCategories
 			if fm.fileExists(atPath: profileURL.path) {
 				let chromiumCats = detectChromiumProfileCategories(in: profileURL)
@@ -324,7 +387,7 @@ enum BrowserDiscovery {
 					directoryBasename: dirKey,
 					displayName: displayName,
 					profileDirectoryURL: profileURL,
-					userDataRootURL: rootURL,
+					userDataRootURL: sidebarDir,
 					availableCategories: categories,
 					isDefault: dirKey == "Default",
 					lastModified: modificationDate(of: hasSidebar ? sidebarURL : profileURL)
@@ -335,7 +398,7 @@ enum BrowserDiscovery {
 		guard !profiles.isEmpty else { return nil }
 		return DiscoveredBrowser(
 			kind: .arc,
-			rootURL: rootURL,
+			rootURL: sidebarDir,
 			accessStatus: .accessible,
 			profiles: profiles
 		)
@@ -348,6 +411,17 @@ enum BrowserDiscovery {
 		cancellation: ImportCancellationToken?
 	) -> DiscoveredBrowser? {
 		let fm = FileManager.default
+		let access = probeDirectoryReadAccess(rootURL)
+		if !access.isAccessible {
+			return access == .notFound ? nil : DiscoveredBrowser(
+				kind: kind,
+				displayName: displayName,
+				rootURL: rootURL,
+				accessStatus: access,
+				profiles: []
+			)
+		}
+
 		let infoCache = readChromiumLocalStateInfoCache(in: rootURL)
 		var candidateKeys: Set<String> = Set(infoCache.keys)
 
@@ -532,6 +606,16 @@ enum BrowserDiscovery {
 		cancellation: ImportCancellationToken?
 	) -> DiscoveredBrowser? {
 		let fm = FileManager.default
+		let access = probeDirectoryReadAccess(rootURL)
+		if !access.isAccessible {
+			return access == .notFound ? nil : DiscoveredBrowser(
+				kind: .firefox,
+				rootURL: rootURL,
+				accessStatus: access,
+				profiles: []
+			)
+		}
+
 		var profileSpecs: [(key: String, name: String, url: URL, isDefault: Bool)] = []
 		var seenPaths: Set<String> = []
 
@@ -697,6 +781,27 @@ enum BrowserDiscovery {
 			return nil
 		}
 		return name
+	}
+
+	static func probeDirectoryReadAccess(_ directoryURL: URL) -> ImportAccessStatus {
+		let fm = FileManager.default
+		var isDir: ObjCBool = false
+		guard fm.fileExists(atPath: directoryURL.path, isDirectory: &isDir), isDir.boolValue else {
+			return .notFound
+		}
+		do {
+			_ = try fm.contentsOfDirectory(atPath: directoryURL.path)
+			return .accessible
+		} catch {
+			let nsErr = error as NSError
+			if nsErr.domain == NSCocoaErrorDomain && nsErr.code == NSFileReadNoPermissionError {
+				return .fullDiskAccessRequired
+			}
+			if nsErr.domain == NSPOSIXErrorDomain && (nsErr.code == Int(EPERM) || nsErr.code == Int(EACCES)) {
+				return .fullDiskAccessRequired
+			}
+			return .permissionDenied(error.localizedDescription)
+		}
 	}
 
 	static func probeSafariDirectoryAccess(_ safariRoot: URL) -> ImportAccessStatus {

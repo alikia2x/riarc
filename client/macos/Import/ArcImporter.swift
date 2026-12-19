@@ -81,9 +81,10 @@ enum ArcImporter {
 		} else if wantsArchivedTabs {
 			let baseDirectory: URL
 			if let input = try? WorkspaceImporter.resolveInput(rootURL) {
-				baseDirectory = input.isDirectory ? input.url : input.url.deletingLastPathComponent()
+				let rawDir = input.isDirectory ? input.url : input.url.deletingLastPathComponent()
+				baseDirectory = BrowserDiscovery.resolveArcDirectories(from: rawDir).sidebarDirectory
 			} else {
-				baseDirectory = rootURL
+				baseDirectory = BrowserDiscovery.resolveArcDirectories(from: rootURL).sidebarDirectory
 			}
 			var archivedProvenance: [ImportProvenanceRecord] = []
 			let archives = loadArchivedTabs(
@@ -237,13 +238,18 @@ enum ArcImporter {
 		let input = try WorkspaceImporter.resolveInput(url)
 		let sidebarURL: URL
 		let baseDirectory: URL
+		let userDataDirectory: URL
 
 		if input.isDirectory {
-			baseDirectory = input.url
+			let dirs = BrowserDiscovery.resolveArcDirectories(from: input.url)
+			baseDirectory = dirs.sidebarDirectory
+			userDataDirectory = dirs.userDataDirectory
 			sidebarURL = baseDirectory.appendingPathComponent("StorableSidebar.json", isDirectory: false)
 		} else {
 			sidebarURL = input.url
-			baseDirectory = sidebarURL.deletingLastPathComponent()
+			let dirs = BrowserDiscovery.resolveArcDirectories(from: sidebarURL.deletingLastPathComponent())
+			baseDirectory = dirs.sidebarDirectory
+			userDataDirectory = dirs.userDataDirectory
 		}
 
 		guard FileManager.default.fileExists(atPath: sidebarURL.path) else {
@@ -260,7 +266,7 @@ enum ArcImporter {
 			throw WorkspaceImporterError.malformedData("Missing sidebar container in StorableSidebar.json.")
 		}
 
-		let localStateInfo = BrowserDiscovery.readChromiumLocalStateInfoCache(in: baseDirectory)
+		let localStateInfo = BrowserDiscovery.readChromiumLocalStateInfoCache(in: userDataDirectory)
 		let windowMetadata = try loadWindowMetadata(in: baseDirectory)
 		let itemsByID = buildItemsIndex(from: primaryContainer["items"])
 
@@ -286,7 +292,7 @@ enum ArcImporter {
 		if wantFavorites {
 			let topAppsPairs = alternatingPairs(
 				from: primaryContainer["topAppsContainerIDs"],
-				transformKey: { parseProfileSpec($0, baseDirectory: baseDirectory, localStateInfo: localStateInfo) },
+				transformKey: { parseProfileSpec($0, baseDirectory: userDataDirectory, localStateInfo: localStateInfo) },
 				transformValue: { $0 as? String }
 			)
 			for (profileSpec, containerID) in topAppsPairs {
@@ -363,7 +369,7 @@ enum ArcImporter {
 		for (rawKey, spaceDict) in spacePairs {
 			try cancellation?.throwIfCancelled()
 			let rawSpaceID = (spaceDict["id"] as? String) ?? rawKey
-			let profileSpec = parseProfileSpec(spaceDict["profile"], baseDirectory: baseDirectory, localStateInfo: localStateInfo)
+			let profileSpec = parseProfileSpec(spaceDict["profile"], baseDirectory: userDataDirectory, localStateInfo: localStateInfo)
 				?? ProfileSpec(sourceKey: "default", engineKey: "default", displayName: "Default", directoryBasename: "Default")
 			guard isProfileSelected(profileSpec) else { continue }
 
@@ -582,13 +588,22 @@ enum ArcImporter {
 					.orNil(entry["createdAt"] as? Double)
 					.flatMap { ImportTimeConverter.dateFromCocoaSeconds($0) }
 					?? Date()
-				let spaceID = (entry["spaceID"] as? String).flatMap { spaceIDMap[$0] }
+				let rawSpaceID = (entry["spaceID"] as? String)
+					?? ((entry["source"] as? [String: Any])?["space"] as? [String: Any])?["_0"] as? String
+				let spaceID = rawSpaceID.flatMap { spaceIDMap[$0] }
+				let rawReason = (entry["reason"] as? String)?.lowercased()
+				let reason: ArchiveReason
+				switch rawReason {
+				case "manual": reason = .closed
+				case "cleared": reason = .cleared
+				default: reason = .autoArchived
+				}
 				let record = ArchiveRecord(
 					profileID: fallbackProfileID,
 					spaceID: spaceID,
 					url: resolvedURL,
 					title: title.isEmpty ? resolvedURL : title,
-					reason: .autoArchived,
+					reason: reason,
 					originalSection: .today,
 					archivedAt: archivedAt
 				)
@@ -996,7 +1011,7 @@ enum ArcImporter {
 				}
 				let groupedCount = min(splitTabs.count, SplitGroupRecord.maxPaneCount)
 				if wantSplits && groupedCount >= 2 {
-					let ratios = parseSplitRatios(from: splitDict, count: groupedCount)
+					let ratios = parseSplitRatios(from: splitDict, childIDs: Array(splitSourceIDs.prefix(groupedCount)), count: groupedCount)
 					let orientation = parseSplitOrientation(from: splitDict)
 					let group = SplitGroupRecord(
 						profileID: context.profileID,
@@ -1129,7 +1144,7 @@ enum ArcImporter {
 				if section != .favorite && wantSplits {
 					let groupedCount = min(splitTabs.count, SplitGroupRecord.maxPaneCount)
 					if groupedCount >= 2 {
-						let ratios = parseSplitRatios(from: splitDict, count: groupedCount)
+						let ratios = parseSplitRatios(from: splitDict, childIDs: Array(splitChildIDs.prefix(groupedCount)), count: groupedCount)
 						let orientation = parseSplitOrientation(from: splitDict)
 						let group = SplitGroupRecord(
 							profileID: context.profileID,
@@ -1177,11 +1192,25 @@ enum ArcImporter {
 		}
 	}
 
-	private static func parseSplitRatios(from splitDict: [String: Any], count: Int) -> [Double] {
+	private static func parseSplitRatios(from splitDict: [String: Any], childIDs: [String] = [], count: Int) -> [Double] {
+		let itemWidthPairs = alternatingPairs(
+			from: splitDict["itemWidthFactors"],
+			transformKey: { $0 as? String },
+			transformValue: { $0 as? Double }
+		)
+		let orderedWidthValues: [Double]
+		if !childIDs.isEmpty && !itemWidthPairs.isEmpty {
+			let byID = Dictionary(itemWidthPairs, uniquingKeysWith: { first, _ in first })
+			let matched = childIDs.compactMap { byID[$0] }
+			orderedWidthValues = matched.count == count ? matched : itemWidthPairs.map(\.1)
+		} else {
+			orderedWidthValues = itemWidthPairs.map(\.1)
+		}
 		let candidateArrays: [[Double]] = [
 			(splitDict["ratios"] as? [Any])?.compactMap { $0 as? Double } ?? [],
 			(splitDict["paneRatios"] as? [Any])?.compactMap { $0 as? Double } ?? [],
-			(splitDict["fractions"] as? [Any])?.compactMap { $0 as? Double } ?? []
+			(splitDict["fractions"] as? [Any])?.compactMap { $0 as? Double } ?? [],
+			orderedWidthValues
 		]
 		for raw in candidateArrays where raw.count == count {
 			return SplitGroupRecord.normalizedRatios(raw, count: count)
@@ -1196,7 +1225,7 @@ enum ArcImporter {
 		if let isHorizontal = splitDict["isHorizontal"] as? Bool {
 			return isHorizontal ? .horizontal : .vertical
 		}
-		for key in ["orientation", "axis", "layout", "direction", "splitOrientation"] {
+		for key in ["layoutOrientation", "orientation", "axis", "layout", "direction", "splitOrientation"] {
 			if let raw = (splitDict[key] as? String)?.lowercased() {
 				if raw.contains("vert") || raw == "topbottom" || raw == "column" {
 					return .vertical

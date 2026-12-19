@@ -53,7 +53,7 @@ enum ImportBrowserKind: String, CaseIterable, Equatable, Hashable, Sendable, Ide
 	/// Relative path from the user's home directory on macOS for auto-discovered browsers.
 	var defaultRelativePath: String? {
 		switch self {
-		case .arc: return "Library/Application Support/Arc/User Data"
+		case .arc: return "Library/Application Support/Arc"
 		case .chrome: return "Library/Application Support/Google/Chrome"
 		case .chromeBeta: return "Library/Application Support/Google/Chrome Beta"
 		case .chromeCanary: return "Library/Application Support/Google/Chrome Canary"
