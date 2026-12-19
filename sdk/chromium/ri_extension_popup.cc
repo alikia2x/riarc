@@ -224,10 +224,14 @@ public:
 	// content::WebContentsObserver:
 	void RenderFrameHostChanged(content::RenderFrameHost *old_host,
 								content::RenderFrameHost *new_host) override;
+	void PrimaryMainFrameRenderProcessGone(base::TerminationStatus status) override;
+	void WebContentsDestroyed() override;
 
 private:
 	void EnableAutoResizeOnFrame(content::RenderFrameHost *rfh);
 	void OnHostCloseRequested(extensions::ExtensionHost *host);
+	void ReleaseActiveHold();
+	void ScheduleClose(ri_status close_status);
 	void EmitClosedIfNeeded();
 
 	ri_handle popup_id_ = 0;
@@ -236,6 +240,8 @@ private:
 	raw_ptr<Profile> profile_ = nullptr;
 	raw_ptr<SdkBrowserHost> browser_host_ = nullptr;
 	bool holding_browser_active_ = false;
+	bool close_scheduled_ = false;
+	ri_status close_status_ = RI_OK;
 	std::string extension_id_;
 	GURL popup_url_;
 	gfx::Size current_size_{320, 240};
@@ -253,7 +259,13 @@ std::map<ri_handle, std::unique_ptr<SdkExtensionPopup>> &LivePopups() {
 }
 
 void DestroyPopupById(ri_handle popup_id) {
-	LivePopups().erase(popup_id);
+	auto &popups = LivePopups();
+	auto it = popups.find(popup_id);
+	if (it == popups.end())
+		return;
+	std::unique_ptr<SdkExtensionPopup> popup = std::move(it->second);
+	popups.erase(it);
+	popup.reset();
 }
 
 SdkExtensionPopup::SdkExtensionPopup(ri_handle popup_id, ri_handle profile_id, ri_handle tab_id,
@@ -296,10 +308,7 @@ SdkExtensionPopup::~SdkExtensionPopup() {
 		host_->set_view(nullptr);
 		host_.reset();
 	}
-	if (holding_browser_active_ && browser_host_) {
-		holding_browser_active_ = false;
-		browser_host_->DecrementPopupActiveHold();
-	}
+	ReleaseActiveHold();
 	EmitClosedIfNeeded();
 }
 
@@ -319,6 +328,8 @@ void SdkExtensionPopup::Start() {
 }
 
 void SdkExtensionPopup::Attach(void *parent_view) {
+	if (parent_view && close_scheduled_)
+		return;
 	if (content::WebContents *wc = contents()) {
 		platform::AttachWebContentsView(wc, parent_view);
 		if (parent_view) {
@@ -335,12 +346,16 @@ void SdkExtensionPopup::Detach() {
 }
 
 void SdkExtensionPopup::Focus() {
+	if (close_scheduled_)
+		return;
 	if (content::WebContents *wc = contents()) {
 		wc->Focus();
 	}
 }
 
 ri_status SdkExtensionPopup::Inspect() {
+	if (close_scheduled_)
+		return RI_NOT_READY;
 	content::WebContents *wc = contents();
 	if (!wc || !profile_)
 		return RI_NOT_READY;
@@ -353,9 +368,7 @@ ri_status SdkExtensionPopup::Inspect() {
 }
 
 void SdkExtensionPopup::RequestClose() {
-	const ri_handle id = popup_id_;
-	EmitClosedIfNeeded();
-	DestroyPopupById(id);
+	DestroyPopupById(popup_id_);
 }
 
 void SdkExtensionPopup::EnableAutoResizeOnFrame(content::RenderFrameHost *rfh) {
@@ -406,7 +419,38 @@ void SdkExtensionPopup::OnExtensionUnloaded(content::BrowserContext *,
 	}
 }
 
+void SdkExtensionPopup::PrimaryMainFrameRenderProcessGone(base::TerminationStatus status) {
+	const ri_status close_status =
+		(status == base::TERMINATION_STATUS_NORMAL_TERMINATION) ? RI_OK : RI_FAILED;
+	ScheduleClose(close_status);
+}
+
+void SdkExtensionPopup::WebContentsDestroyed() {
+	ScheduleClose(RI_OK);
+}
+
 void SdkExtensionPopup::OnHostCloseRequested(extensions::ExtensionHost *) {
+	ScheduleClose(RI_OK);
+}
+
+void SdkExtensionPopup::ReleaseActiveHold() {
+	if (holding_browser_active_ && browser_host_) {
+		holding_browser_active_ = false;
+		browser_host_->DecrementPopupActiveHold();
+	}
+}
+
+void SdkExtensionPopup::ScheduleClose(ri_status close_status) {
+	if (close_status_ == RI_OK && close_status != RI_OK) {
+		close_status_ = close_status;
+	}
+	ReleaseActiveHold();
+	if (content::WebContents *wc = contents()) {
+		platform::DetachWebContentsView(wc);
+	}
+	if (close_scheduled_)
+		return;
+	close_scheduled_ = true;
 	const ri_handle id = popup_id_;
 	base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
 		FROM_HERE, base::BindOnce(&DestroyPopupById, id));
@@ -416,8 +460,14 @@ void SdkExtensionPopup::EmitClosedIfNeeded() {
 	if (closed_emitted_)
 		return;
 	closed_emitted_ = true;
-	PendingEvent event{
-		RI_EXTENSION_POPUP_CLOSED, profile_id_, tab_id_, popup_id_, 0, RI_OK, extension_id_, {}};
+	PendingEvent event{RI_EXTENSION_POPUP_CLOSED,
+					   profile_id_,
+					   tab_id_,
+					   popup_id_,
+					   0,
+					   close_status_,
+					   extension_id_,
+					   {}};
 	event.extension_popup = OwnedExtensionPopupData{popup_id_, extension_id_, 0, 0};
 	Engine::Get().Emit(std::move(event));
 }

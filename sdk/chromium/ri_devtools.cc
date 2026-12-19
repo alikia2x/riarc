@@ -1575,7 +1575,21 @@ public:
 	void ConnectionReady() override {}
 	void SetOpenNewWindowForPopups(bool) override {}
 	infobars::ContentInfoBarManager *GetInfoBarManager() override { return nullptr; }
-	void RenderProcessGone(bool) override {}
+	void RenderProcessGone(bool /*crashed*/) override {
+		if (bindings_) {
+			auto *raw_bindings = bindings_.get();
+			bindings_ = nullptr;
+			raw_bindings->Detach();
+		}
+		const ri_handle tab_id = inspector_tab_id_;
+		base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+			FROM_HERE, base::BindOnce(
+						   [](ri_handle id) {
+							   if (Tab *tab = Engine::Get().FindTab(id))
+								   tab->Event(RI_CLOSE_REQUESTED);
+						   },
+						   tab_id));
+	}
 	void ShowCertificateViewer(const std::string &) override {}
 	int GetDockStateForLogging() override { return 0; }
 	int GetOpenedByForLogging() override { return 1; }

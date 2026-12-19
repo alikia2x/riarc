@@ -170,7 +170,21 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
 
     events = _events(report)
     kinds = [_event_kind(event) for event in events]
-    if "renderer_terminated" in kinds:
+    v2_val_early = report.get("v2_extended_validation")
+    stab_early = v2_val_early.get("stability") if isinstance(v2_val_early, dict) else None
+    intentional_crash_tab = (
+        str(stab_early.get("crash_tab"))
+        if storage_phase == "write"
+        and isinstance(stab_early, dict)
+        and stab_early.get("crash_tab") not in (None, 0, "0")
+        else None
+    )
+    terminated_events = [e for e, kind in zip(events, kinds) if kind == "renderer_terminated"]
+    unexpected_terminated = [
+        e for e in terminated_events
+        if intentional_crash_tab is None or str(_field(e, "tab")) != intentional_crash_tab
+    ]
+    if unexpected_terminated:
         raise ContractFailure("renderer terminated during the contract run")
     if "callback_after_close" in kinds:
         raise ContractFailure("the SDK delivered a browser callback after its tab was closed")
@@ -960,6 +974,58 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
                 raise ContractFailure(f"Browser import verify-phase restart probe failed: {imp}")
         unlimited_history_verified = True
         browser_import_verified = True
+    stability_verified = False
+    stab = v2_val.get("stability") if isinstance(v2_val, dict) else None
+    if storage_phase == "write" and isinstance(stab, dict):
+        if stab.get("about_menu_validated") is not True:
+            raise ContractFailure(f"About RiArc menu item validation failed in SDK mode: {stab}")
+        recovery = stab.get("post_crash_recovery") or {}
+        perm_res = stab.get("unsupported_permission_result") or {}
+        if (stab.get("profile_open_status") != 0
+                or stab.get("crash_tab_created") is not True
+                or stab.get("pre_crash_page") != "start"
+                or stab.get("crash_nav_status") != 0
+                or stab.get("crash_terminated") is not True
+                or stab.get("crash_exit_reason") not in {2, 3, 4, 5}
+                or stab.get("eval_while_dead_status") != 4
+                or stab.get("crash_reload_status") != 0
+                or recovery.get("page") != "start"
+                or recovery.get("interactive") is not True
+                or len(terminated_events) != 1):
+            raise ContractFailure(f"Renderer crash and recovery probe failed: {stab}")
+        if (stab.get("unsupported_permission_prompt_emitted") is not False
+                or perm_res.get("ready") != "complete"
+                or perm_res.get("midi_state") not in {"rejected", "resolved", "unavailable"}):
+            raise ContractFailure(f"Unsupported permission safety probe failed: {stab}")
+        if (stab.get("churn_tab_cycles") != 10
+                or stab.get("churn_tab_closed_ok") != 10
+                or stab.get("churn_tab_stale_ok") != 10):
+            raise ContractFailure(f"Tab lifecycle churn probe failed: {stab}")
+        if (stab.get("churn_devtools_cycles") != 6
+                or stab.get("churn_devtools_open_ok") != 6
+                or stab.get("churn_devtools_dock_ok") != 12
+                or stab.get("churn_devtools_close_ok") != 6
+                or stab.get("churn_devtools_final_state_status") != 0
+                or stab.get("churn_devtools_final_open") is not False):
+            raise ContractFailure(f"DevTools lifecycle churn probe failed: {stab}")
+        if stab.get("churn_popup_tested") is True:
+            if (stab.get("churn_popup_cycles") != 6
+                    or stab.get("churn_popup_invoke_ok") != 6
+                    or stab.get("churn_popup_attach_ok") != 6
+                    or stab.get("churn_popup_detach_ok") != 6
+                    or stab.get("churn_popup_close_ok") != 6
+                    or stab.get("churn_popup_stale_ok") != 6
+                    or stab.get("churn_popup_opened_events") != 6
+                    or stab.get("churn_popup_closed_events") != 6):
+                raise ContractFailure(f"Extension popup churn probe failed: {stab}")
+        if (stab.get("crash_tab_closed") is not True
+                or stab.get("crash_tab_stale_reload") != 2
+                or stab.get("profile_close_status") != 0
+                or stab.get("profile_stale_close_status") != 2
+                or stab.get("profile_delete_status") != 0
+                or stab.get("unexpected_nswindow_count") != 0):
+            raise ContractFailure(f"Stability teardown or window leak check failed: {stab}")
+        stability_verified = True
     isolation_events = [e for e, kind in zip(events, kinds) if kind == "profile_isolation"]
     if len(isolation_events) != 1 or _field(isolation_events[0], "passed") is not True:
         raise ContractFailure("same-origin Profile storage isolation did not pass exactly once")
@@ -1144,6 +1210,7 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
             "extension_omnibox_verified": extension_omnibox_verified,
             "unlimited_history_verified": unlimited_history_verified,
             "browser_import_verified": browser_import_verified,
+            "stability_verified": stability_verified,
             "navigation_state_verified": True}
 
 
@@ -1423,6 +1490,9 @@ def run_one(executable: Path, client: Path, label: str, fixture: ContractFixture
         disposable_dir = user_data_dir / "Riarc-disposable"
         if first.get("devtools_hosting_verified") and disposable_dir.exists():
             raise ContractFailure(f"closed disposable profile directory was not deleted on disk: {disposable_dir}")
+        stability_dir = user_data_dir / "Riarc-stability"
+        if first.get("stability_verified") and stability_dir.exists():
+            raise ContractFailure(f"closed stability profile directory was not deleted on disk: {stability_dir}")
         report, second = run_launch(executable, client, label, fixture, user_data_dir,
                                     "verify", expected_version, expected_revision,
                                     mv3_extension_dir=mv3_extension_dir)
@@ -1433,6 +1503,7 @@ def run_one(executable: Path, client: Path, label: str, fixture: ContractFixture
         for key in ("engine_version", "chromium_revision", "api_version"):
             if first[key] != second[key]:
                 raise ContractFailure("engine metadata changed across the Profile restart test")
+        second["stability_verified"] = bool(first.get("stability_verified"))
         second["profile_restart_verified"] = True
         second["launches"] = 2
         second["events"] += first["events"]

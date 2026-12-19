@@ -137,17 +137,19 @@
    ProfileManager* profileManager = g_browser_process->profile_manager();
    if (!profileManager) {
      return YES;
-@@ -1585,6 +1619,9 @@ - (BOOL)canOpenNewBrowser {
+@@ -1585,6 +1619,11 @@ - (BOOL)canOpenNewBrowser {
  // Validates menu items in the dock (always) and in the menu bar (if there is no
  // browser).
  - (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)item {
 +  if (riarc::IsSDKMode()) {
-+    return [item action] == @selector(terminate:);
++    SEL action = [item action];
++    return action == @selector(terminate:) ||
++           action == @selector(orderFrontStandardAboutPanel:);
 +  }
    SEL action = [item action];
    BOOL enable = NO;
    // Whether the profile is loaded and opening a new browser window is allowed.
-@@ -2093,6 +2130,9 @@ - (void)application:(NSApplication*)sender openURLs:(NSArray<NSURL*>*)urls {
+@@ -2093,6 +2132,9 @@ - (void)application:(NSApplication*)sender openURLs:(NSArray<NSURL*>*)urls {
  // Show the preferences window, or bring it to the front if it's already
  // visible.
  - (IBAction)showPreferences:(id)sender {
@@ -157,7 +159,7 @@
    // Asynchronously load profile first if needed.
    app_controller_mac::RunInLastProfileSafely(
        base::BindOnce(^(Profile* profile) {
-@@ -2102,6 +2142,9 @@ - (IBAction)showPreferences:(id)sender {
+@@ -2102,6 +2144,9 @@ - (IBAction)showPreferences:(id)sender {
  }
  
  - (IBAction)showPreferencesForProfile:(Profile*)profile {
@@ -167,17 +169,18 @@
    if (!profile) {
      // Failed to load profile, show Profile Picker instead.
      return;
-@@ -2115,6 +2158,9 @@ - (IBAction)showPreferencesForProfile:(Profile*)profile {
+@@ -2115,6 +2160,10 @@ - (IBAction)showPreferencesForProfile:(Profile*)profile {
  }
  
  - (IBAction)orderFrontStandardAboutPanel:(id)sender {
 +  if (riarc::IsSDKMode()) {
++    [NSApp orderFrontStandardAboutPanel:sender];
 +    return;
 +  }
    // Asynchronously load profile first if needed.
    app_controller_mac::RunInLastProfileSafely(
        base::BindOnce(^(Profile* profile) {
-@@ -2124,6 +2170,9 @@ - (IBAction)orderFrontStandardAboutPanel:(id)sender {
+@@ -2124,6 +2173,9 @@ - (IBAction)orderFrontStandardAboutPanel:(id)sender {
  }
  
  - (IBAction)orderFrontStandardAboutPanelForProfile:(Profile*)profile {
@@ -187,7 +190,7 @@
    if (!profile) {
      // Failed to load profile, show Profile Picker instead.
      return;
-@@ -2149,6 +2198,9 @@ - (void)commandFromDock:(id)sender {
+@@ -2149,6 +2201,9 @@ - (void)commandFromDock:(id)sender {
  }
  
  - (NSMenu*)applicationDockMenu:(NSApplication*)sender {
@@ -197,7 +200,7 @@
    NSMenu* dockMenu = [[NSMenu alloc] initWithTitle:@""];
  
    BOOL profilesAdded = [_profileMenuController insertItemsIntoMenu:dockMenu
-@@ -2220,6 +2272,9 @@ - (TabMenuBridge*)tabMenuBridge {
+@@ -2220,6 +2275,9 @@ - (TabMenuBridge*)tabMenuBridge {
  }
  
  - (void)setLastProfile:(Profile*)profile {
@@ -207,7 +210,7 @@
    if (profile == _lastProfile)
      return;
  
-@@ -2428,6 +2483,9 @@ - (void)hideMenuItem:(NSMenuItem*)menuItem {
+@@ -2428,6 +2486,9 @@ - (void)hideMenuItem:(NSMenuItem*)menuItem {
  
  // Updates menu items in the File menu to match the main window.
  - (void)updateMenuItemKeyEquivalents {
@@ -217,7 +220,7 @@
    // If the browser window has tabs, assign ⇧⌘W to "Close Window"
    // and ⌘W to "Close Tab", otherwise hide the "Close Tab" item and
    // assign ⌘W to "Close Window".
-@@ -2524,6 +2582,9 @@ - (void)updateHandoffManagerWithURL:(const GURL&)handoffURL
+@@ -2524,6 +2585,9 @@ - (void)updateHandoffManagerWithURL:(const GURL&)handoffURL
  }
  
  - (void)updateHandoffManager:(content::WebContents*)webContents {
@@ -227,7 +230,7 @@
    if (!_handoffManager)
      _handoffManager = [[HandoffManager alloc] init];
  
-@@ -2568,6 +2629,14 @@ - (void)handoffContentsChanged:(content::WebContents*)webContents {
+@@ -2568,6 +2632,14 @@ - (void)handoffContentsChanged:(content::WebContents*)webContents {
  
  - (void)beginHandlingWebAuthenticationSessionRequest:
      (ASWebAuthenticationSessionRequest*)request {
@@ -242,7 +245,7 @@
    dispatch_async(dispatch_get_main_queue(), ^{
      // Start tracking the pending request, so it's possible to cancel it before
      // the session actually starts.
-@@ -2585,6 +2655,9 @@ - (void)beginHandlingWebAuthenticationSessionRequest:
+@@ -2585,6 +2658,9 @@ - (void)beginHandlingWebAuthenticationSessionRequest:
  
  - (void)cancelWebAuthenticationSessionRequest:
      (ASWebAuthenticationSessionRequest*)request {

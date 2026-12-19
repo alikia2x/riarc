@@ -128,6 +128,22 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 @property(nonatomic) BOOL importCancelCallbackFired;
 @property(nonatomic) NSUInteger importCancelCallbackCount;
 @property(nonatomic, copy, nullable) NSDictionary<NSString *, id> *importCancelCallbackResult;
+@property(nonatomic) BOOL stabilityStarted;
+@property(nonatomic) BOOL stabilityDone;
+@property(nonatomic) NSInteger stabilityStage;
+@property(nonatomic) ri_handle stabilityProfile;
+@property(nonatomic) ri_handle crashTab;
+@property(nonatomic) BOOL crashTerminatedSeen;
+@property(nonatomic) int32_t crashExitReason;
+@property(nonatomic) BOOL unsupportedPermRequestedSeen;
+@property(nonatomic) BOOL stabilityMidiSettled;
+@property(nonatomic) BOOL stabilityChurnDone;
+@property(nonatomic) BOOL stabilityEval504Done;
+@property(nonatomic) NSInteger stabilityExpectedPopups;
+@property(nonatomic, copy, nullable) NSDictionary *stabilityPermResult;
+@property(nonatomic) NSInteger churnPopupOpenedCount;
+@property(nonatomic) NSInteger churnPopupClosedCount;
+@property(nonatomic, strong) NSMutableSet<NSNumber *> *churnPopupHandles;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *closedTabs;
 @property(nonatomic, copy) NSString *testURL;
 @property(nonatomic, copy) NSString *reportPath;
@@ -192,6 +208,7 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 	self.profileTabs = [NSMutableDictionary dictionary];
 	self.profiles = [NSMutableArray array];
 	self.closedTabs = [NSMutableSet set];
+	self.churnPopupHandles = [NSMutableSet set];
 	self.testURL = Argument(@"--riarc-test-url");
 	self.reportPath = Argument(@"--riarc-test-report");
 	self.storagePhase = Argument(@"--riarc-test-storage-phase") ?: @"write";
@@ -341,6 +358,10 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 		} else if (self.importCancelProfile != 0 &&
 				   profile.unsignedLongLongValue == self.importCancelProfile) {
 			[self runImportCancelCloseProbe];
+		} else if (self.stabilityProfile != 0 &&
+				   profile.unsignedLongLongValue == self.stabilityProfile &&
+				   self.stabilityStage == 1) {
+			[self startStabilityCrashProbe];
 		} else {
 			BOOL first = [profile isEqual:self.profiles.firstObject];
 			ri_handle created =
@@ -730,7 +751,65 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 		self.extPromptCloseRequestID = 0;
 		[self finishWave1BWriteEnableDisableAndCheck];
 	}
+	if ([type isEqualToString:@"permission_requested"] && self.stabilityStage == 7 &&
+		self.crashTab != 0 && tab == self.crashTab) {
+		self.unsupportedPermRequestedSeen = YES;
+		uint64_t reqID = [event[@"request_id"] unsignedLongLongValue];
+		[self.browser respondPermission:reqID decision:RI_PERMISSION_DISMISS];
+	}
+	if ([type isEqualToString:@"renderer_terminated"] && self.stabilityStage == 4 &&
+		self.crashTab != 0 && tab == self.crashTab) {
+		[self handleStabilityCrashTerminated:event];
+	}
+	if ([type isEqualToString:@"title_changed"] && self.stabilityStage == 7 &&
+		!self.stabilityMidiSettled && self.crashTab != 0 && tab == self.crashTab) {
+		NSString *title = event[@"title"] ?: @"";
+		if ([title hasPrefix:@"midi-settled:"]) {
+			self.stabilityMidiSettled = YES;
+			[self runStabilityChurnAndFinish];
+		}
+	}
+	if ([type isEqualToString:@"extension_popup_opened"] && self.stabilityStage == 7) {
+		NSDictionary *popupData = event[@"extension_popup"];
+		ri_handle popup = [popupData[@"popup"] unsignedLongLongValue];
+		if (popup != 0) {
+			[self.churnPopupHandles addObject:@(popup)];
+			self.churnPopupOpenedCount += 1;
+		}
+	}
+	if ([type isEqualToString:@"extension_popup_closed"] && self.stabilityStage == 7) {
+		NSDictionary *popupData = event[@"extension_popup"];
+		ri_handle popup = [popupData[@"popup"] unsignedLongLongValue];
+		if (popup != 0 && [self.churnPopupHandles containsObject:@(popup)]) {
+			self.churnPopupClosedCount += 1;
+			[self maybeFinishStabilityProbes];
+		}
+	}
 	if ([type isEqualToString:@"navigation_finished"]) {
+		if (self.stabilityStage == 2 && self.crashTab != 0 && tab == self.crashTab &&
+			[event[@"code"] intValue] == 0) {
+			self.stabilityStage = 3;
+			[self.browser evaluateTab:self.crashTab
+							  request:500
+							   script:@"document.getElementById('page')?.textContent || ''"];
+		}
+		if (self.stabilityStage == 5 && self.crashTab != 0 && tab == self.crashTab &&
+			[event[@"code"] intValue] == 0 && [event[@"url"] containsString:@"/start"]) {
+			self.stabilityStage = 6;
+			[self.browser
+				evaluateTab:self.crashTab
+					request:502
+					 script:@"(() => {"
+							@" const page = document.getElementById('page')?.textContent || '';"
+							@" const btn = document.createElement('button');"
+							@" btn.id = 'riarc-crash-recover';"
+							@" window.__riarcRecovered = false;"
+							@" btn.onclick = () => { window.__riarcRecovered = true; };"
+							@" document.body.appendChild(btn);"
+							@" btn.click();"
+							@" return { page, interactive: window.__riarcRecovered === true };"
+							@"})()"];
+		}
 		if (self.wave1BStage == 13 && self.extPopupCloseTab != 0 && tab == self.extPopupCloseTab &&
 			[event[@"code"] intValue] == 0) {
 			if (self.registeredWindow != 0) {
@@ -987,6 +1066,28 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 			imp[@"cookie_persisted_verify"] =
 				@([cookieStr containsString:@"riarc_imported_cookie=from_import_ok"]);
 			[self continueBrowserImportVerifyAfterCookies];
+		} else if (request == 500 && self.stabilityStage == 3 && tab == self.crashTab) {
+			id decoded = [NSJSONSerialization
+				JSONObjectWithData:[event[@"json"] dataUsingEncoding:NSUTF8StringEncoding]
+						   options:NSJSONReadingFragmentsAllowed
+							 error:nil];
+			NSMutableDictionary *stab = self.v2Validation[@"stability"];
+			stab[@"pre_crash_page"] = [decoded isKindOfClass:NSString.class] ? decoded : @"";
+			stab[@"crash_tab"] = @(self.crashTab);
+			self.stabilityStage = 4;
+			stab[@"crash_nav_status"] = @([self.browser navigateTab:self.crashTab
+																URL:@"chrome://crash"]);
+		} else if (request == 502 && self.stabilityStage == 6 && tab == self.crashTab) {
+			NSMutableDictionary *stab = self.v2Validation[@"stability"];
+			stab[@"post_crash_recovery"] = ResultObject(event[@"json"]);
+			[self startStabilityUnsupportedPermAndChurn];
+		} else if (request == 503 && self.stabilityStage == 7 && tab == self.crashTab) {
+			// Wait for RI_TITLE_CHANGED ("midi-settled:...") emitted when the
+			// unsupported permission promise settles.
+		} else if (request == 504 && self.stabilityStage == 7 && tab == self.crashTab) {
+			self.stabilityPermResult = ResultObject(event[@"json"]);
+			self.stabilityEval504Done = YES;
+			[self maybeFinishStabilityProbes];
 		}
 	}
 	if ([type isEqualToString:@"navigation_policy_requested"]) {
@@ -996,10 +1097,10 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 			[policyURL containsString:@"/abort-probe"]) {
 			[self.browser respondNavigationPolicy:requestID decision:RI_NAV_DECISION_CANCEL];
 		} else {
-			BOOL knownTab =
-				tab != 0 && ![self.closedTabs containsObject:@(tab)] &&
-				(tab == self.activeTab || tab == self.webuiTab || tab == self.extTab ||
-				 self.popups[@(tab)] != nil || [self.profileTabs.allValues containsObject:@(tab)]);
+			BOOL knownTab = tab != 0 && ![self.closedTabs containsObject:@(tab)] &&
+							(tab == self.activeTab || tab == self.webuiTab || tab == self.extTab ||
+							 tab == self.crashTab || self.popups[@(tab)] != nil ||
+							 [self.profileTabs.allValues containsObject:@(tab)]);
 			[self.browser
 				respondNavigationPolicy:requestID
 							   decision:knownTab ? RI_NAV_DECISION_ALLOW : RI_NAV_DECISION_CANCEL];
@@ -2769,6 +2870,251 @@ static NSData *BuildSmokePNGBytes(void) {
 		imp[@"unexpected_nswindow_classes"] = unexpected;
 	}
 	self.browserImportDone = YES;
+	if (!self.stabilityStarted) {
+		[self startStabilityProbes];
+		return;
+	}
+	[self writeReportIfReady];
+}
+- (void)startStabilityProbes {
+	self.stabilityStarted = YES;
+	if (![self.storagePhase isEqualToString:@"write"] || self.profiles.count == 0) {
+		self.stabilityDone = YES;
+		self.extendedV2Done = YES;
+		[self writeReportIfReady];
+		return;
+	}
+	NSMutableDictionary *stab = [NSMutableDictionary dictionary];
+	self.v2Validation[@"stability"] = stab;
+	NSMenuItem *aboutItem =
+		[[NSMenuItem alloc] initWithTitle:@"About RiArc"
+								   action:@selector(orderFrontStandardAboutPanel:)
+							keyEquivalent:@""];
+	id delegate = NSApp.delegate;
+	BOOL validatesAbout =
+		[delegate respondsToSelector:@selector(validateUserInterfaceItem:)] &&
+		[(id<NSUserInterfaceValidations>)delegate validateUserInterfaceItem:aboutItem];
+	stab[@"about_menu_validated"] = @(validatesAbout);
+	self.stabilityStage = 1;
+	self.stabilityProfile = [self.browser openProfile:@"stability"];
+	stab[@"profile_open_status"] = @(self.stabilityProfile != 0 ? RI_OK : RI_FAILED);
+	if (self.stabilityProfile == 0) {
+		self.stabilityDone = YES;
+		self.extendedV2Done = YES;
+		[self writeReportIfReady];
+	}
+}
+- (void)startStabilityCrashProbe {
+	NSMutableDictionary *stab = self.v2Validation[@"stability"];
+	self.crashTab = [self.browser createTabInProfile:self.stabilityProfile URL:self.testURL];
+	stab[@"crash_tab_created"] = @(self.crashTab != 0);
+	if (self.crashTab == 0) {
+		[self finishStabilityProbesWithPermissionResult:@{}];
+		return;
+	}
+	self.stabilityStage = 2;
+}
+- (void)handleStabilityCrashTerminated:(NSDictionary *)event {
+	NSMutableDictionary *stab = self.v2Validation[@"stability"];
+	self.crashTerminatedSeen = YES;
+	self.crashExitReason = [event[@"code"] intValue];
+	stab[@"crash_terminated"] = @YES;
+	stab[@"crash_exit_reason"] = @(self.crashExitReason);
+	stab[@"eval_while_dead_status"] = @([self.browser evaluateTab:self.crashTab
+														  request:501
+														   script:@"1+1"]);
+	self.stabilityStage = 5;
+	stab[@"crash_reload_status"] = @([self.browser reload:self.crashTab]);
+}
+- (void)startStabilityUnsupportedPermAndChurn {
+	self.unsupportedPermRequestedSeen = NO;
+	self.stabilityMidiSettled = NO;
+	self.stabilityChurnDone = NO;
+	self.stabilityEval504Done = NO;
+	self.stabilityExpectedPopups = 0;
+	self.stabilityPermResult = nil;
+	self.churnPopupOpenedCount = 0;
+	self.churnPopupClosedCount = 0;
+	[self.churnPopupHandles removeAllObjects];
+	self.stabilityStage = 7;
+	[self.browser attachTab:self.activeTab toView:nil];
+	[self.browser attachTab:self.crashTab toView:self.content];
+	[self.browser setTab:self.crashTab visible:YES];
+	self.activeTab = self.crashTab;
+	[self.browser
+		evaluateTab:self.crashTab
+			request:503
+			 script:@"(() => {"
+					@" window.__riarcMidiState = 'pending';"
+					@" window.__riarcMidiError = '';"
+					@" const finish = (state, errName) => {"
+					@"   window.__riarcMidiState = state;"
+					@"   window.__riarcMidiError = errName || '';"
+					@"   document.title = 'midi-settled:' + state + ':' + (errName || '');"
+					@" };"
+					@" if (!navigator.requestMIDIAccess) {"
+					@"   finish('unavailable', '');"
+					@"   return 'unavailable';"
+					@" }"
+					@" navigator.requestMIDIAccess({ sysex: true })"
+					@"   .then(() => finish('resolved', ''))"
+					@"   .catch((err) => finish('rejected', (err && err.name) ? String(err.name) : "
+					@"String(err)));"
+					@" return 'started';"
+					@"})()"];
+}
+- (void)runStabilityChurnAndFinish {
+	if (self.stabilityChurnDone)
+		return;
+	self.stabilityChurnDone = YES;
+	[self.browser attachTab:self.crashTab toView:nil];
+	[self.browser attachTab:self.testTab toView:self.content];
+	self.activeTab = self.testTab;
+	NSMutableDictionary *stab = self.v2Validation[@"stability"];
+	NSString *nextURL = [NSURL URLWithString:@"/next"
+							   relativeToURL:[NSURL URLWithString:self.testURL]]
+							.absoluteURL.absoluteString;
+	NSInteger tabCycles = 10;
+	NSInteger tabClosedOK = 0;
+	NSInteger tabStaleOK = 0;
+	for (NSInteger i = 0; i < tabCycles; ++i) {
+		ri_handle t = [self.browser createTabInProfile:self.stabilityProfile URL:self.testURL];
+		if (t == 0)
+			continue;
+		[self.browser navigateTab:t URL:nextURL];
+		[self.browser attachTab:self.activeTab toView:nil];
+		[self.browser attachTab:t toView:self.content];
+		[self.browser setTab:t visible:YES];
+		[self.browser attachTab:t toView:nil];
+		[self.browser attachTab:self.testTab toView:self.content];
+		self.activeTab = self.testTab;
+		ri_status cs = [self.browser closeTab:t];
+		[self.closedTabs addObject:@(t)];
+		[self.events addObject:@{@"type": @"tab_closed", @"tab": @(t), @"code": @(cs)}];
+		ri_status stale = [self.browser reload:t];
+		[self.events
+			addObject:@{@"type": @"closed_handle_rejected", @"tab": @(t), @"code": @(stale)}];
+		if (cs == RI_OK)
+			tabClosedOK += 1;
+		if (stale == RI_INVALID_HANDLE)
+			tabStaleOK += 1;
+	}
+	stab[@"churn_tab_cycles"] = @(tabCycles);
+	stab[@"churn_tab_closed_ok"] = @(tabClosedOK);
+	stab[@"churn_tab_stale_ok"] = @(tabStaleOK);
+
+	const ri_devtools_dock_side sides[4] = {RI_DEVTOOLS_DOCK_RIGHT, RI_DEVTOOLS_DOCK_BOTTOM,
+											RI_DEVTOOLS_DOCK_LEFT, RI_DEVTOOLS_DOCK_UNDOCKED};
+	NSInteger dtCycles = 6;
+	NSInteger dtOpenOK = 0;
+	NSInteger dtDockOK = 0;
+	NSInteger dtCloseOK = 0;
+	for (NSInteger i = 0; i < dtCycles; ++i) {
+		if ([self.browser devtoolsAction:RI_DEVTOOLS_ACTION_SHOW forTab:self.crashTab] == RI_OK)
+			dtOpenOK += 1;
+		if ([self.browser setDevToolsDockSide:sides[i % 4] forTab:self.crashTab] == RI_OK)
+			dtDockOK += 1;
+		if ([self.browser setDevToolsDockSide:sides[(i + 1) % 4] forTab:self.crashTab] == RI_OK)
+			dtDockOK += 1;
+		if ([self.browser closeDevToolsForTab:self.crashTab] == RI_OK)
+			dtCloseOK += 1;
+	}
+	NSDictionary *dtState = nil;
+	ri_status dtStateStatus = [self.browser devtoolsStateForTab:self.crashTab outState:&dtState];
+	stab[@"churn_devtools_cycles"] = @(dtCycles);
+	stab[@"churn_devtools_open_ok"] = @(dtOpenOK);
+	stab[@"churn_devtools_dock_ok"] = @(dtDockOK);
+	stab[@"churn_devtools_close_ok"] = @(dtCloseOK);
+	stab[@"churn_devtools_final_state_status"] = @(dtStateStatus);
+	stab[@"churn_devtools_final_open"] = dtState[@"is_open"] ?: @NO;
+
+	uint64_t caps = [self.browser.information[@"capabilities"] unsignedLongLongValue];
+	BOOL runExtChurn = (caps & RI_CAP_EXTENSIONS) != 0 && self.smokeExtensionID.length > 0;
+	stab[@"churn_popup_tested"] = @(runExtChurn);
+	if (runExtChurn) {
+		NSView *container = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 420, 320)];
+		[self.window.contentView addSubview:container];
+		NSInteger popupCycles = 6;
+		NSInteger popupInvokeOK = 0;
+		NSInteger popupAttachOK = 0;
+		NSInteger popupDetachOK = 0;
+		NSInteger popupCloseOK = 0;
+		NSInteger popupStaleOK = 0;
+		for (NSInteger i = 0; i < popupCycles; ++i) {
+			ri_handle popup = 0;
+			if ([self.browser invokeExtensionAction:self.smokeExtensionID
+											 forTab:self.testTab
+										   outPopup:&popup] == RI_OK &&
+				popup != 0) {
+				popupInvokeOK += 1;
+				if ([self.browser attachExtensionPopup:popup toView:container] == RI_OK)
+					popupAttachOK += 1;
+				if ([self.browser detachExtensionPopup:popup] == RI_OK)
+					popupDetachOK += 1;
+				if ([self.browser closeExtensionPopup:popup] == RI_OK)
+					popupCloseOK += 1;
+				if ([self.browser closeExtensionPopup:popup] == RI_INVALID_HANDLE)
+					popupStaleOK += 1;
+			}
+		}
+		[container removeFromSuperview];
+		stab[@"churn_popup_cycles"] = @(popupCycles);
+		stab[@"churn_popup_invoke_ok"] = @(popupInvokeOK);
+		stab[@"churn_popup_attach_ok"] = @(popupAttachOK);
+		stab[@"churn_popup_detach_ok"] = @(popupDetachOK);
+		stab[@"churn_popup_close_ok"] = @(popupCloseOK);
+		stab[@"churn_popup_stale_ok"] = @(popupStaleOK);
+		self.stabilityExpectedPopups = popupInvokeOK;
+	}
+
+	[self.browser evaluateTab:self.crashTab
+					  request:504
+					   script:@"({ready: document.readyState, "
+							  @"midi_state: window.__riarcMidiState || 'missing', "
+							  @"midi_error: window.__riarcMidiError || ''})"];
+}
+- (void)maybeFinishStabilityProbes {
+	if (self.stabilityStage != 7 || !self.stabilityEval504Done)
+		return;
+	if (self.churnPopupClosedCount < self.stabilityExpectedPopups)
+		return;
+	NSMutableDictionary *stab = self.v2Validation[@"stability"];
+	if ([stab[@"churn_popup_tested"] boolValue]) {
+		stab[@"churn_popup_opened_events"] = @(self.churnPopupOpenedCount);
+		stab[@"churn_popup_closed_events"] = @(self.churnPopupClosedCount);
+	}
+	[self finishStabilityProbesWithPermissionResult:self.stabilityPermResult ?: @{}];
+}
+- (void)finishStabilityProbesWithPermissionResult:(NSDictionary *)permResult {
+	NSMutableDictionary *stab = self.v2Validation[@"stability"];
+	stab[@"unsupported_permission_result"] = permResult ?: @{};
+	stab[@"unsupported_permission_prompt_emitted"] = @(self.unsupportedPermRequestedSeen);
+	if (self.crashTab != 0) {
+		ri_handle tab = self.crashTab;
+		self.crashTab = 0;
+		[self closeTab:tab];
+		stab[@"crash_tab_closed"] = @YES;
+		stab[@"crash_tab_stale_reload"] = @([self.browser reload:tab]);
+	}
+	if (self.stabilityProfile != 0) {
+		ri_handle prof = self.stabilityProfile;
+		self.stabilityProfile = 0;
+		ri_status closeStatus = [self.browser closeProfile:prof];
+		[self.events
+			addObject:@{@"type": @"profile_closed", @"profile": @(prof), @"code": @(closeStatus)}];
+		ri_status staleClose = [self.browser closeProfile:prof];
+		ri_status deleteStatus = [self.browser deleteProfileData:@"stability"];
+		stab[@"profile_close_status"] = @(closeStatus);
+		stab[@"profile_stale_close_status"] = @(staleClose);
+		stab[@"profile_delete_status"] = @(deleteStatus);
+	}
+	[self.browser attachTab:self.testTab toView:self.content];
+	self.activeTab = self.testTab;
+	NSArray<NSString *> *unexpected = [self unexpectedWindowClasses];
+	stab[@"unexpected_nswindow_count"] = @(unexpected.count);
+	stab[@"unexpected_nswindow_classes"] = unexpected;
+	self.stabilityStage = 8;
+	self.stabilityDone = YES;
 	self.extendedV2Done = YES;
 	[self writeReportIfReady];
 }
@@ -2901,6 +3247,16 @@ static NSData *BuildSmokePNGBytes(void) {
 	if (self.importFaviconSession != 0) {
 		[self.browser closeFavicon:self.importFaviconSession];
 		self.importFaviconSession = 0;
+	}
+	if (self.crashTab != 0) {
+		ri_handle tab = self.crashTab;
+		self.crashTab = 0;
+		[self closeTab:tab];
+	}
+	if (self.stabilityProfile != 0) {
+		ri_handle prof = self.stabilityProfile;
+		self.stabilityProfile = 0;
+		[self.browser closeProfile:prof];
 	}
 	if (self.importCancelProfile != 0) {
 		ri_handle prof = self.importCancelProfile;
