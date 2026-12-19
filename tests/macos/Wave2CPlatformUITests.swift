@@ -398,7 +398,8 @@ enum Wave2CPlatformUITests {
 						origin: originPtr,
 						username: userPtr,
 						password: passPtr,
-						can_never_save: 1
+						can_never_save: 1,
+						password_length: 7
 					)
 					withUnsafePointer(to: &data) { ptr in
 						var event = ri_event()

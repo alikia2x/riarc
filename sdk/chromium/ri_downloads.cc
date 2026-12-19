@@ -200,15 +200,22 @@ ri_status ProfileSetDownloadPrefs(ri_handle profile_id, const char *download_dir
 	if (!download_prefs || !prefs)
 		return RI_NOT_READY;
 	if (download_dir) {
-		if (download_dir[0] == '\0' || !base::IsStringUTF8(download_dir))
+		if (!base::IsStringUTF8(download_dir))
 			return RI_INVALID_ARGUMENT;
-		const base::FilePath path = base::FilePath::FromUTF8Unsafe(download_dir);
-		if (!path.IsAbsolute())
-			return RI_INVALID_ARGUMENT;
-		if (download_prefs->IsDownloadPathManaged())
-			return RI_UNSUPPORTED;
-		download_prefs->SetDownloadPath(path);
-		prefs->SetFilePath(prefs::kDownloadDefaultDirectory, path);
+		if (download_dir[0] == '\0') {
+			if (download_prefs->IsDownloadPathManaged())
+				return RI_UNSUPPORTED;
+			prefs->ClearPref(prefs::kDownloadDefaultDirectory);
+			prefs->ClearPref(prefs::kSaveFileDefaultDirectory);
+		} else {
+			const base::FilePath path = base::FilePath::FromUTF8Unsafe(download_dir);
+			if (!path.IsAbsolute())
+				return RI_INVALID_ARGUMENT;
+			if (download_prefs->IsDownloadPathManaged())
+				return RI_UNSUPPORTED;
+			download_prefs->SetDownloadPath(path);
+			prefs->SetFilePath(prefs::kDownloadDefaultDirectory, path);
+		}
 	}
 	if (prompt_for_download >= 0) {
 		prefs->SetBoolean(prefs::kPromptForDownload, prompt_for_download != 0);

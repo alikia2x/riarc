@@ -158,7 +158,7 @@ struct OwnedPasswordPromptData {
 	ri_password_prompt_kind kind = RI_PASSWORD_PROMPT_SAVE;
 	std::string origin;
 	std::string username;
-	std::string password;
+	uint32_t password_length = 0;
 	bool can_never_save = false;
 };
 

@@ -133,6 +133,7 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 @property(nonatomic) BOOL wave2ADone;
 @property(nonatomic) NSInteger wave2AStage;
 @property(nonatomic) ri_handle wave2ATab;
+@property(nonatomic) ri_handle wave2ASourceTab;
 @property(nonatomic, copy) NSString *wave2ADownloadDir;
 @property(nonatomic, copy) NSString *wave2ASavePath;
 @property(nonatomic) BOOL wave2AAlertSeen;
@@ -1134,6 +1135,21 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 								   return;
 							   [s.browser dispatchBeforeUnloadForTab:s.wave2ATab autoCancel:NO];
 						   });
+		} else if (request == 603 && self.wave2AStage == 10 && tab == self.wave2ATab) {
+			id decoded = [NSJSONSerialization
+				JSONObjectWithData:[event[@"json"] dataUsingEncoding:NSUTF8StringEncoding]
+						   options:NSJSONReadingFragmentsAllowed
+							 error:nil];
+			NSMutableDictionary *w2a = self.v2Validation[@"wave2a"];
+			w2a[@"subframe_setup_ok"] =
+				[decoded isKindOfClass:NSNumber.class] ? @([decoded boolValue]) : @NO;
+			[self triggerRightClickInContentAtWebX:340 webY:40];
+		} else if (request == 604 && self.wave2AStage == 11 && tab == self.wave2ATab) {
+			NSDictionary *res = ResultObject(event[@"json"]);
+			NSMutableDictionary *w2a = self.v2Validation[@"wave2a"];
+			w2a[@"reload_frame_main_token"] = res[@"mainToken"] ?: [NSNull null];
+			w2a[@"reload_frame_sub_token"] = res[@"subToken"] ?: [NSNull null];
+			[self startWave2AViewSourceContextMenuProbe];
 		}
 	}
 	if ([type isEqualToString:@"navigation_policy_requested"]) {
@@ -1217,18 +1233,19 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 			[self startWave2AContextMenuProbe];
 		} else if (self.wave2AStage == 9 && [dl[@"file_name"] containsString:@"favicon"]) {
 			self.wave2ASaveLinkDownloadSeen = YES;
-			[self startWave2AViewSourceContextMenuProbe];
+			[self startWave2ASubframeReloadProbe];
 		}
 	}
-	if ([type isEqualToString:@"context_menu_requested"] && self.wave2ATab != 0 &&
-		tab == self.wave2ATab) {
+	if ([type isEqualToString:@"context_menu_requested"] &&
+		((self.wave2ATab != 0 && tab == self.wave2ATab) ||
+		 (self.wave2ASourceTab != 0 && tab == self.wave2ASourceTab))) {
 		NSDictionary *cm = event[@"context_menu"] ?: @{};
 		uint64_t reqID = [event[@"request_id"] unsignedLongLongValue];
 		uint64_t flags = [cm[@"flags"] unsignedLongLongValue];
 		NSString *pageURL = cm[@"page_url"] ?: @"";
 		NSString *frameURL = cm[@"frame_url"] ?: @"";
 		NSMutableDictionary *w2a = self.v2Validation[@"wave2a"];
-		if (self.wave2AStage == 8) {
+		if (self.wave2AStage == 8 && tab == self.wave2ATab) {
 			self.wave2AImageMenuFlagsOK = (flags & RI_CONTEXT_FLAG_CAN_SAVE_IMAGE) != 0 &&
 										  (flags & RI_CONTEXT_FLAG_CAN_COPY_IMAGE) != 0 &&
 										  (flags & RI_CONTEXT_FLAG_CAN_VIEW_SOURCE) != 0 &&
@@ -1259,7 +1276,7 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 							   s.wave2AStage = 9;
 							   [s triggerRightClickInContentAtWebX:200 webY:30];
 						   });
-		} else if (self.wave2AStage == 9) {
+		} else if (self.wave2AStage == 9 && tab == self.wave2ATab) {
 			self.wave2ALinkMenuFlagsOK = (flags & RI_CONTEXT_FLAG_CAN_SAVE_LINK) != 0;
 			w2a[@"link_menu_flags"] = @(flags);
 			ri_status saveLinkStatus =
@@ -1269,7 +1286,35 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 									  dynamicCommandID:0
 												outTab:nil];
 			w2a[@"save_link_status"] = @(saveLinkStatus);
-		} else if (self.wave2AStage == 10) {
+		} else if (self.wave2AStage == 10 && tab == self.wave2ATab) {
+			w2a[@"subframe_menu_is_subframe"] = @((flags & RI_CONTEXT_FLAG_IS_SUBFRAME) != 0);
+			w2a[@"subframe_menu_can_view_source"] =
+				@((flags & RI_CONTEXT_FLAG_CAN_VIEW_SOURCE) != 0);
+			w2a[@"subframe_menu_frame_url"] = frameURL;
+			ri_status reloadFrameStatus =
+				[self.browser executeContextMenuForTab:self.wave2ATab
+											 requestID:reqID
+												action:RI_CONTEXT_ACTION_RELOAD_FRAME
+									  dynamicCommandID:0
+												outTab:nil];
+			w2a[@"reload_frame_status"] = @(reloadFrameStatus);
+			self.wave2AStage = 11;
+			__weak RiarcSample *weakSelf = self;
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(600 * NSEC_PER_MSEC)),
+						   dispatch_get_main_queue(), ^{
+							   RiarcSample *s = weakSelf;
+							   if (!s || s.wave2AStage != 11)
+								   return;
+							   [s.browser
+								   evaluateTab:s.wave2ATab
+									   request:604
+										script:@"({ mainToken: window.__mainReloadToken || null, "
+											   @"subToken: (document.getElementById('sub') && "
+											   @"document.getElementById('sub').contentWindow) ? "
+											   @"(document.getElementById('sub').contentWindow."
+											   @"__subReloadToken || null) : 'missing' })"];
+						   });
+		} else if (self.wave2AStage == 12 && tab == self.wave2ATab) {
 			ri_handle sourceTab = 0;
 			ri_status viewSrcStatus =
 				[self.browser executeContextMenuForTab:self.wave2ATab
@@ -1279,8 +1324,33 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 												outTab:&sourceTab];
 			w2a[@"view_page_source_status"] = @(viewSrcStatus);
 			self.wave2AViewSourceOK = (viewSrcStatus == RI_OK && sourceTab != 0);
-			if (sourceTab != 0)
-				[self closeTab:sourceTab];
+			if (sourceTab == 0) {
+				[self finishWave2AProbes];
+				return;
+			}
+			self.wave2ASourceTab = sourceTab;
+			self.wave2AStage = 13;
+			[self.browser attachTab:self.wave2ATab toView:nil];
+			[self.browser attachTab:sourceTab toView:self.content];
+			[self.browser setTab:sourceTab visible:YES];
+			self.activeTab = sourceTab;
+		} else if (self.wave2AStage == 13 && tab == self.wave2ASourceTab) {
+			w2a[@"view_source_guard_flag_clear"] =
+				@((flags & RI_CONTEXT_FLAG_CAN_VIEW_SOURCE) == 0);
+			ri_handle nestedTab = 0;
+			ri_status nestedStatus =
+				[self.browser executeContextMenuForTab:self.wave2ASourceTab
+											 requestID:reqID
+												action:RI_CONTEXT_ACTION_VIEW_PAGE_SOURCE
+									  dynamicCommandID:0
+												outTab:&nestedTab];
+			w2a[@"view_source_guard_status"] = @(nestedStatus);
+			w2a[@"view_source_guard_nested_tab"] = @(nestedTab);
+			if (nestedTab != 0)
+				[self closeTab:nestedTab];
+			ri_handle srcTab = self.wave2ASourceTab;
+			self.wave2ASourceTab = 0;
+			[self closeTab:srcTab];
 			[self finishWave2AProbes];
 		}
 	}
@@ -1304,7 +1374,8 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 			w2b[@"save_kind"] = @(kind);
 			w2b[@"save_origin"] = p[@"origin"] ?: @"";
 			w2b[@"save_username"] = p[@"username"] ?: @"";
-			w2b[@"save_password"] = p[@"password"] ?: @"";
+			w2b[@"save_has_plaintext_password"] = @(p[@"password"] != nil);
+			w2b[@"save_password_length"] = p[@"password_length"] ?: @(-1);
 			w2b[@"save_can_never_save"] = p[@"can_never_save"] ?: @NO;
 			ri_status acceptStatus =
 				[self.browser respondPasswordPrompt:reqID
@@ -1320,7 +1391,8 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 			w2b[@"update_kind"] = @(kind);
 			w2b[@"update_origin"] = p[@"origin"] ?: @"";
 			w2b[@"update_username"] = p[@"username"] ?: @"";
-			w2b[@"update_password"] = p[@"password"] ?: @"";
+			w2b[@"update_has_plaintext_password"] = @(p[@"password"] != nil);
+			w2b[@"update_password_length"] = p[@"password_length"] ?: @(-1);
 			w2b[@"update_can_never_save"] = p[@"can_never_save"] ?: @NO;
 			ri_status neverStatus = [self.browser respondPasswordPrompt:reqID
 															   decision:RI_PASSWORD_PROMPT_NEVER
@@ -1439,6 +1511,17 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 							   [s triggerRightClickInContentAtWebX:64 webY:64];
 						   });
 		}
+	}
+	if ([type isEqualToString:@"navigation_finished"] && self.wave2ASourceTab != 0 &&
+		tab == self.wave2ASourceTab && self.wave2AStage == 13) {
+		__weak RiarcSample *weakSelf = self;
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(300 * NSEC_PER_MSEC)),
+					   dispatch_get_main_queue(), ^{
+						   RiarcSample *s = weakSelf;
+						   if (!s || s.wave2AStage != 13 || s.wave2ASourceTab == 0)
+							   return;
+						   [s triggerRightClickInContentAtWebX:60 webY:40];
+					   });
 	}
 	if ([type isEqualToString:@"close_requested"])
 		[self closeTab:tab];
@@ -3427,6 +3510,11 @@ static NSData *BuildSmokePNGBytes(void) {
 	NSMutableDictionary *stab = self.v2Validation[@"stability"];
 	stab[@"unsupported_permission_result"] = permResult ?: @{};
 	stab[@"unsupported_permission_prompt_emitted"] = @(self.unsupportedPermRequestedSeen);
+	if (self.wave2ASourceTab != 0) {
+		ri_handle tab = self.wave2ASourceTab;
+		self.wave2ASourceTab = 0;
+		[self closeTab:tab];
+	}
 	if (self.wave2ATab != 0) {
 		ri_handle tab = self.wave2ATab;
 		self.wave2ATab = 0;
@@ -3535,7 +3623,12 @@ static NSData *BuildSmokePNGBytes(void) {
 	NSMutableDictionary *w2a = [NSMutableDictionary dictionary];
 	self.v2Validation[@"wave2a"] = w2a;
 
-	// 1. Profile download prefs round-trip
+	// 1. Profile download prefs round-trip (default -> custom -> nil unchanged -> "" reset)
+	NSString *defaultDlDir = nil;
+	w2a[@"download_prefs_default_status"] = @([self.browser getDownloadPrefsForProfile:primary
+																				outDir:&defaultDlDir
+																			 outPrompt:nil]);
+	w2a[@"download_prefs_default_dir"] = defaultDlDir ?: @"";
 	NSString *argDlDir = Argument(@"--riarc-test-download-dir");
 	NSString *dlDir =
 		argDlDir.length > 0
@@ -3562,9 +3655,24 @@ static NSData *BuildSmokePNGBytes(void) {
 	w2a[@"download_prefs_set_prompt0_status"] = @([self.browser setDownloadPrefsForProfile:primary
 																			   downloadDir:nil
 																		 promptForDownload:0]);
+	NSString *readDirUnchanged = nil;
 	BOOL readPrompt0 = YES;
-	[self.browser getDownloadPrefsForProfile:primary outDir:nil outPrompt:&readPrompt0];
+	[self.browser getDownloadPrefsForProfile:primary
+									  outDir:&readDirUnchanged
+								   outPrompt:&readPrompt0];
+	w2a[@"download_prefs_dir_after_nil"] = readDirUnchanged ?: @"";
 	w2a[@"download_prefs_prompt0"] = @(readPrompt0);
+	w2a[@"download_prefs_reset_status"] = @([self.browser setDownloadPrefsForProfile:primary
+																		 downloadDir:@""
+																   promptForDownload:-1]);
+	NSString *readDirReset = nil;
+	BOOL readPromptReset = YES;
+	w2a[@"download_prefs_get_reset_status"] =
+		@([self.browser getDownloadPrefsForProfile:primary
+											outDir:&readDirReset
+										 outPrompt:&readPromptReset]);
+	w2a[@"download_prefs_dir_after_reset"] = readDirReset ?: @"";
+	w2a[@"download_prefs_prompt_after_reset"] = @(readPromptReset);
 
 	// 2. Expanded permission ContentSettings round-trip (clipboard + auto-downloads)
 	ri_site_permission_setting clipSetting = RI_SITE_PERMISSION_ASK;
@@ -3653,8 +3761,18 @@ static NSData *BuildSmokePNGBytes(void) {
 							 relativeToURL:[NSURL URLWithString:self.testURL]];
 	[self.browser navigateTab:self.wave2ATab URL:mediaURL.absoluteURL.absoluteString];
 }
-- (void)startWave2AViewSourceContextMenuProbe {
+- (void)startWave2ASubframeReloadProbe {
 	self.wave2AStage = 10;
+	[self.browser evaluateTab:self.wave2ATab
+					  request:603
+					   script:@"(function() { window.__mainReloadToken = 'alive'; "
+							  @"var sub = document.getElementById('sub'); "
+							  @"if (!sub || !sub.contentWindow) return false; "
+							  @"sub.contentWindow.__subReloadToken = 'before'; "
+							  @"document.getElementById('txt').focus(); return true; })()"];
+}
+- (void)startWave2AViewSourceContextMenuProbe {
+	self.wave2AStage = 12;
 	[self triggerRightClickInContentAtWebX:30 webY:250];
 }
 - (void)finishWave2AProbes {
@@ -3670,6 +3788,11 @@ static NSData *BuildSmokePNGBytes(void) {
 	w2a[@"link_menu_flags_ok"] = @(self.wave2ALinkMenuFlagsOK);
 	w2a[@"save_link_download_seen"] = @(self.wave2ASaveLinkDownloadSeen);
 	w2a[@"view_page_source_ok"] = @(self.wave2AViewSourceOK);
+	if (self.wave2ASourceTab != 0) {
+		ri_handle tab = self.wave2ASourceTab;
+		self.wave2ASourceTab = 0;
+		[self closeTab:tab];
+	}
 	if (self.wave2ATab != 0) {
 		ri_handle tab = self.wave2ATab;
 		self.wave2ATab = 0;
@@ -3683,7 +3806,7 @@ static NSData *BuildSmokePNGBytes(void) {
 	NSArray<NSString *> *unexpected = [self unexpectedWindowClasses];
 	w2a[@"unexpected_nswindow_count"] = @(unexpected.count);
 	w2a[@"unexpected_nswindow_classes"] = unexpected;
-	self.wave2AStage = 11;
+	self.wave2AStage = 14;
 	self.wave2ADone = YES;
 	if (!self.wave2BDone) {
 		[self startWave2BProbes];
@@ -3893,6 +4016,11 @@ static NSData *BuildSmokePNGBytes(void) {
 	if (self.importFaviconSession != 0) {
 		[self.browser closeFavicon:self.importFaviconSession];
 		self.importFaviconSession = 0;
+	}
+	if (self.wave2ASourceTab != 0) {
+		ri_handle tab = self.wave2ASourceTab;
+		self.wave2ASourceTab = 0;
+		[self closeTab:tab];
 	}
 	if (self.wave2ATab != 0) {
 		ri_handle tab = self.wave2ATab;

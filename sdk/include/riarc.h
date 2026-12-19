@@ -532,7 +532,9 @@ typedef enum ri_password_prompt_decision {
 } ri_password_prompt_decision;
 
 /* Password save/update prompt payload for RI_PASSWORD_PROMPT_REQUESTED.
- * All strings are UTF-8 and borrowed for the duration of the callback. */
+ * Strings are UTF-8 and borrowed for the duration of the callback.
+ * password is left empty by the SDK; password_length reports the code-point
+ * length so hosts can render masked bullets without retaining plaintext. */
 typedef struct ri_password_prompt_data {
 	uint32_t struct_size;
 	ri_password_prompt_kind kind;
@@ -540,6 +542,7 @@ typedef struct ri_password_prompt_data {
 	const char *username;
 	const char *password;
 	int32_t can_never_save;
+	uint32_t password_length;
 } ri_password_prompt_data;
 
 /* Autofill prompt kinds routed through RI_AUTOFILL_PROMPT_REQUESTED. */
@@ -1369,7 +1372,8 @@ typedef struct ri_api_v2 {
 	/* Profile-scoped download directory and prompt preferences (appended for ABI compatibility).
 	 * In profile_get_download_prefs, dir_buffer may be NULL with dir_buffer_size=0 to query the
 	 * required byte length (excluding null terminator) in out_dir_len.
-	 * In profile_set_download_prefs, pass download_dir=NULL to leave the directory unchanged and
+	 * In profile_set_download_prefs, pass download_dir=NULL to leave the directory unchanged,
+	 * download_dir="" to reset to Chromium's default download directory, and
 	 * prompt_for_download < 0 to leave the prompt flag unchanged. */
 	ri_status (*profile_get_download_prefs)(ri_handle profile, char *dir_buffer,
 											size_t dir_buffer_size, size_t *out_dir_len,

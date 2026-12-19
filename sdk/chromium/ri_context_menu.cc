@@ -49,6 +49,18 @@
 #include <utility>
 
 namespace riarc::sdk {
+namespace {
+
+bool IsAllowedSaveLinkURL(const GURL &url) {
+	return url.is_valid() &&
+		   (url.SchemeIsHTTPOrHTTPS() || url.SchemeIsFile() || url.SchemeIs("data"));
+}
+
+bool IsViewSourceEligible(const GURL &url) {
+	return url.is_valid() && !url.SchemeIs(content::kViewSourceScheme);
+}
+
+} // namespace
 
 const ri_context_menu_item *
 MarshalDynamicMenuItems(const std::vector<DynamicContextMenuItem> &items,
@@ -131,14 +143,15 @@ bool Tab::HandleContextMenu(content::RenderFrameHost &render_frame_host,
 	const bool can_save_image = params.has_image_contents &&
 								params.media_type == blink::mojom::ContextMenuDataMediaType::kImage;
 	const bool can_copy_image = params.has_image_contents;
-	const bool can_save_link = params.link_url.is_valid() &&
-							   (params.link_url.SchemeIsHTTPOrHTTPS() ||
-								params.link_url.SchemeIsFile() || params.link_url.SchemeIs("data"));
+	const bool can_save_link = IsAllowedSaveLinkURL(params.link_url);
 	const bool can_save_media = is_media &&
 								(params.media_flags & blink::ContextMenuData::kMediaCanSave) != 0 &&
 								params.src_url.is_valid();
-	const bool can_view_source =
-		params.page_url.is_valid() && !params.page_url.SchemeIs("view-source");
+	const bool tab_can_view_source =
+		contents_->GetController().CanViewSource() &&
+		!contents_->GetVisibleURL().SchemeIs(content::kViewSourceScheme);
+	const bool can_view_source = tab_can_view_source && IsViewSourceEligible(params.page_url) &&
+								 (!params.is_subframe || IsViewSourceEligible(params.frame_url));
 
 	uint64_t flags = 0;
 	if (params.is_editable)
@@ -515,7 +528,7 @@ ri_status Tab::ContextMenuExecute(uint64_t request_id, ri_context_menu_action ac
 				*out_tab = id_;
 			break;
 		}
-		if (!url.is_valid())
+		if (is_link ? !IsAllowedSaveLinkURL(url) : !url.is_valid())
 			return RI_NOT_READY;
 		auto *browser_context = contents_->GetBrowserContext();
 		auto *download_manager = browser_context ? browser_context->GetDownloadManager() : nullptr;
@@ -668,7 +681,8 @@ ri_status Tab::ContextMenuExecute(uint64_t request_id, ri_context_menu_action ac
 	case RI_CONTEXT_ACTION_RELOAD_FRAME: {
 		if (!params.is_subframe)
 			return RI_NOT_READY;
-		contents_->ReloadFocusedFrame();
+		if (!rfh->Reload())
+			return RI_NOT_READY;
 		if (out_tab)
 			*out_tab = id_;
 		break;
@@ -676,8 +690,11 @@ ri_status Tab::ContextMenuExecute(uint64_t request_id, ri_context_menu_action ac
 	case RI_CONTEXT_ACTION_VIEW_FRAME_SOURCE: {
 		if (!out_tab)
 			return RI_INVALID_ARGUMENT;
-		if (!params.frame_url.is_valid())
+		if (!contents_->GetController().CanViewSource() ||
+			contents_->GetVisibleURL().SchemeIs(content::kViewSourceScheme) ||
+			!IsViewSourceEligible(params.frame_url)) {
 			return RI_NOT_READY;
+		}
 		const GURL view_source_url(std::string(content::kViewSourceScheme) + ":" +
 								   params.frame_url.spec());
 		if (!view_source_url.is_valid())
@@ -693,8 +710,11 @@ ri_status Tab::ContextMenuExecute(uint64_t request_id, ri_context_menu_action ac
 	case RI_CONTEXT_ACTION_VIEW_PAGE_SOURCE: {
 		if (!out_tab)
 			return RI_INVALID_ARGUMENT;
-		if (!params.page_url.is_valid())
+		if (!contents_->GetController().CanViewSource() ||
+			contents_->GetVisibleURL().SchemeIs(content::kViewSourceScheme) ||
+			!IsViewSourceEligible(params.page_url)) {
 			return RI_NOT_READY;
+		}
 		const GURL view_source_url(std::string(content::kViewSourceScheme) + ":" +
 								   params.page_url.spec());
 		if (!view_source_url.is_valid())

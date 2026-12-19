@@ -373,8 +373,9 @@ void Engine::Emit(PendingEvent event) {
 					password_prompt_copy.kind = src.kind;
 					password_prompt_copy.origin = src.origin.c_str();
 					password_prompt_copy.username = src.username.c_str();
-					password_prompt_copy.password = src.password.c_str();
+					password_prompt_copy.password = "";
 					password_prompt_copy.can_never_save = src.can_never_save ? 1 : 0;
+					password_prompt_copy.password_length = src.password_length;
 					public_event.password_prompt = &password_prompt_copy;
 				}
 				ri_autofill_prompt_data autofill_prompt_copy{};

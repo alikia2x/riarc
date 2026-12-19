@@ -9,6 +9,16 @@ static std::unordered_set<const void *> &RILiveBrowsers() {
 static NSString *RIString(const char *value) {
 	return value ? ([NSString stringWithUTF8String:value] ?: @"") : @"";
 }
+static uint32_t RICountUTF8CodePoints(const char *value) {
+	if (!value)
+		return 0;
+	uint32_t count = 0;
+	for (const unsigned char *p = (const unsigned char *)value; *p != '\0'; ++p) {
+		if ((*p & 0xC0u) != 0x80u && count < UINT32_MAX)
+			++count;
+	}
+	return count;
+}
 static NSDictionary<NSString *, id> *RIDevToolsStateDict(const ri_devtools_state *state) {
 	return @{
 		@"is_open": @(state->is_open != 0),
@@ -221,26 +231,33 @@ static void RIReceive(void *context, const ri_event *event) {
 		value[@"favicon_png_size"] = @(event->favicon_png_size);
 	}
 	if (event->context_menu != NULL) {
+		const ri_context_menu_data *cm = event->context_menu;
 		NSMutableDictionary *menuDict = [@{
-			@"x": @(event->context_menu->x),
-			@"y": @(event->context_menu->y),
-			@"flags": @(event->context_menu->flags),
-			@"link_url": RIString(event->context_menu->link_url),
-			@"src_url": RIString(event->context_menu->src_url),
-			@"selection_text": RIString(event->context_menu->selection_text),
-			@"dynamic_items": RIMenuItemsArray(event->context_menu->dynamic_items,
-											   event->context_menu->dynamic_item_count)
+			@"x": @(cm->x),
+			@"y": @(cm->y),
+			@"flags": @(cm->flags),
+			@"link_url": RIString(cm->link_url),
+			@"src_url": RIString(cm->src_url),
+			@"selection_text": RIString(cm->selection_text),
+			@"dynamic_items": RIMenuItemsArray(cm->dynamic_items, cm->dynamic_item_count)
 		} mutableCopy];
-		if (event->struct_size >=
-				offsetof(ri_event, color_chooser) + sizeof(event->color_chooser) &&
-			event->context_menu->struct_size >= sizeof(ri_context_menu_data)) {
-			menuDict[@"page_url"] = RIString(event->context_menu->page_url);
-			menuDict[@"frame_url"] = RIString(event->context_menu->frame_url);
-			menuDict[@"misspelled_word"] = RIString(event->context_menu->misspelled_word);
-			NSMutableArray<NSString *> *suggestions =
-				[NSMutableArray arrayWithCapacity:event->context_menu->dictionary_suggestion_count];
-			for (size_t i = 0; i < event->context_menu->dictionary_suggestion_count; ++i) {
-				[suggestions addObject:RIString(event->context_menu->dictionary_suggestions[i])];
+		/* Extended context-menu fields and struct_size exist only on Wave 2A+
+		 * engines (advertising RI_CAP_SAVE_PAGE). Check that capability before
+		 * reading cm->struct_size, then validate struct_size before reading any
+		 * appended fields. */
+		const BOOL hasExtendedMenu =
+			(browser->_capabilities & RI_CAP_SAVE_PAGE) != 0 &&
+			cm->struct_size >= offsetof(ri_context_menu_data, dictionary_suggestion_count) +
+								   sizeof(cm->dictionary_suggestion_count);
+		if (hasExtendedMenu) {
+			menuDict[@"page_url"] = RIString(cm->page_url);
+			menuDict[@"frame_url"] = RIString(cm->frame_url);
+			menuDict[@"misspelled_word"] = RIString(cm->misspelled_word);
+			NSMutableArray<NSString *> *suggestions = [NSMutableArray array];
+			if (cm->dictionary_suggestions != NULL && cm->dictionary_suggestion_count > 0) {
+				for (size_t i = 0; i < cm->dictionary_suggestion_count; ++i) {
+					[suggestions addObject:RIString(cm->dictionary_suggestions[i])];
+				}
 			}
 			menuDict[@"dictionary_suggestions"] = suggestions;
 		}
@@ -333,16 +350,24 @@ static void RIReceive(void *context, const ri_event *event) {
 		const ri_color_chooser_data *c = event->color_chooser;
 		value[@"color_chooser"] = @{@"r": @(c->r), @"g": @(c->g), @"b": @(c->b), @"a": @(c->a)};
 	}
+	const size_t min_password_prompt_size =
+		offsetof(ri_password_prompt_data, can_never_save) +
+		sizeof(((const ri_password_prompt_data *)0)->can_never_save);
 	if (event->struct_size >=
 			offsetof(ri_event, password_prompt) + sizeof(event->password_prompt) &&
 		event->password_prompt != NULL &&
-		event->password_prompt->struct_size >= sizeof(ri_password_prompt_data)) {
+		event->password_prompt->struct_size >= min_password_prompt_size) {
 		const ri_password_prompt_data *p = event->password_prompt;
+		const size_t min_length_size =
+			offsetof(ri_password_prompt_data, password_length) + sizeof(p->password_length);
+		const uint32_t passwordLength = (p->struct_size >= min_length_size)
+											? p->password_length
+											: RICountUTF8CodePoints(p->password);
 		value[@"password_prompt"] = @{
 			@"kind": @(p->kind),
 			@"origin": RIString(p->origin),
 			@"username": RIString(p->username),
-			@"password": RIString(p->password),
+			@"password_length": @(passwordLength),
 			@"can_never_save": @(p->can_never_save != 0)
 		};
 	}

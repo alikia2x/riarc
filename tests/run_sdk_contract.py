@@ -1029,12 +1029,20 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
     wave2a_verified = False
     w2a = v2_val.get("wave2a") if isinstance(v2_val, dict) else None
     if storage_phase == "write" and isinstance(w2a, dict):
-        if (w2a.get("download_prefs_set_prompt1_status") != 0
+        if (w2a.get("download_prefs_default_status") != 0
+                or not w2a.get("download_prefs_default_dir")
+                or w2a.get("download_prefs_set_prompt1_status") != 0
                 or w2a.get("download_prefs_get1_status") != 0
                 or w2a.get("download_prefs_read_dir") != w2a.get("download_prefs_expected_dir")
                 or w2a.get("download_prefs_prompt1") is not True
                 or w2a.get("download_prefs_set_prompt0_status") != 0
-                or w2a.get("download_prefs_prompt0") is not False):
+                or w2a.get("download_prefs_dir_after_nil") != w2a.get("download_prefs_expected_dir")
+                or w2a.get("download_prefs_prompt0") is not False
+                or w2a.get("download_prefs_reset_status") != 0
+                or w2a.get("download_prefs_get_reset_status") != 0
+                or w2a.get("download_prefs_dir_after_reset") != w2a.get("download_prefs_default_dir")
+                or w2a.get("download_prefs_dir_after_reset") == w2a.get("download_prefs_expected_dir")
+                or w2a.get("download_prefs_prompt_after_reset") is not False):
             raise ContractFailure(f"Wave 2A download prefs probe failed: {w2a}")
         if (w2a.get("clipboard_perm_set_status") != 0
                 or w2a.get("clipboard_perm_get_status") != 0
@@ -1071,7 +1079,17 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
                 or w2a.get("link_menu_flags_ok") is not True
                 or w2a.get("save_link_status") != 0
                 or w2a.get("save_link_download_seen") is not True
-                or w2a.get("view_page_source_ok") is not True):
+                or w2a.get("subframe_setup_ok") is not True
+                or w2a.get("subframe_menu_is_subframe") is not True
+                or w2a.get("subframe_menu_can_view_source") is not True
+                or "/popup" not in str(w2a.get("subframe_menu_frame_url") or "")
+                or w2a.get("reload_frame_status") != 0
+                or w2a.get("reload_frame_main_token") != "alive"
+                or w2a.get("reload_frame_sub_token") is not None
+                or w2a.get("view_page_source_ok") is not True
+                or w2a.get("view_source_guard_flag_clear") is not True
+                or w2a.get("view_source_guard_status") != 4
+                or w2a.get("view_source_guard_nested_tab") != 0):
             raise ContractFailure(f"Wave 2A context menu probe failed: {w2a}")
         if (w2a.get("pip_query_status") != 0
                 or w2a.get("pip_initial_state") is not False
@@ -1093,7 +1111,8 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
         if storage_phase == "write":
             if (w2b.get("save_kind") != 0
                     or w2b.get("save_username") != "riarc_user"
-                    or w2b.get("save_password") != "wave2b_secret"
+                    or w2b.get("save_has_plaintext_password") is not False
+                    or w2b.get("save_password_length") != len("wave2b_secret")
                     or w2b.get("save_can_never_save") is not True
                     or w2b.get("save_respond_status") != 0
                     or w2b.get("save_stale_respond_status") != 2
@@ -1105,7 +1124,8 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
         elif storage_phase == "verify":
             if (w2b.get("update_kind") != 1
                     or w2b.get("update_username") != "riarc_user"
-                    or w2b.get("update_password") != "wave2b_updated"
+                    or w2b.get("update_has_plaintext_password") is not False
+                    or w2b.get("update_password_length") != len("wave2b_updated")
                     or w2b.get("update_can_never_save") is not False
                     or w2b.get("update_never_status") != 1
                     or w2b.get("update_dismiss_status") != 0):

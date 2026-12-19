@@ -268,6 +268,8 @@ _Static_assert(offsetof(ri_import_search_engine_entry, struct_size) == 0, "impor
 _Static_assert(offsetof(ri_import_autofill_address, struct_size) == 0, "import_autofill_address struct_size first");
 _Static_assert(offsetof(ri_import_autofill_card, struct_size) == 0, "import_autofill_card struct_size first");
 _Static_assert(offsetof(ri_password_prompt_data, struct_size) == 0, "password_prompt_data struct_size first");
+_Static_assert(offsetof(ri_password_prompt_data, password_length) > offsetof(ri_password_prompt_data, can_never_save),
+               "ri_password_prompt_data.password_length must be appended after can_never_save");
 _Static_assert(offsetof(ri_autofill_prompt_data, struct_size) == 0, "autofill_prompt_data struct_size first");
 _Static_assert(offsetof(ri_event, password_prompt) > offsetof(ri_event, color_chooser),
                "ri_event.password_prompt must be appended after color_chooser");
@@ -706,6 +708,7 @@ static_assert(offsetof(ri_api_v2, tab_respond_auth) > offsetof(ri_api_v2, profil
 static_assert(offsetof(ri_api_v2, profile_set_download_prefs) > offsetof(ri_api_v2, profile_get_download_prefs));
 static_assert(offsetof(ri_api_v2, tab_respond_password_prompt) > offsetof(ri_api_v2, profile_set_download_prefs));
 static_assert(offsetof(ri_api_v2, tab_respond_autofill_prompt) > offsetof(ri_api_v2, tab_respond_password_prompt));
+static_assert(offsetof(ri_password_prompt_data, password_length) > offsetof(ri_password_prompt_data, can_never_save));
 static_assert(offsetof(ri_context_menu_data, dictionary_suggestion_count) > offsetof(ri_context_menu_data, dictionary_suggestions));
 static_assert(RI_CAP_DOCK_MENU == (1u << 29));
 static_assert(RI_CAP_WINDOW_HOST == (1u << 30));

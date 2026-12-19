@@ -32,10 +32,12 @@
 #include "url/gurl.h"
 #include "url/origin.h"
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -110,6 +112,19 @@ void PopulateAddressFields(const autofill::AutofillProfile &profile, const std::
 	data->email_address = base::UTF16ToUTF8(profile.GetInfo(autofill::EMAIL_ADDRESS, locale));
 }
 
+uint32_t CountUTF16CodePoints(std::u16string_view text) {
+	size_t count = 0;
+	for (size_t i = 0; i < text.size(); ++i) {
+		const char16_t ch = text[i];
+		if (ch >= 0xD800 && ch <= 0xDBFF && i + 1 < text.size() && text[i + 1] >= 0xDC00 &&
+			text[i + 1] <= 0xDFFF) {
+			++i;
+		}
+		++count;
+	}
+	return static_cast<uint32_t>(std::min<size_t>(count, std::numeric_limits<uint32_t>::max()));
+}
+
 class SdkAutofillBubble;
 
 std::map<uint64_t, std::unique_ptr<SdkAutofillBubble>> &ActiveAutofillBubbles();
@@ -140,13 +155,15 @@ public:
 		return Register(std::move(bubble));
 	}
 
-	static SdkAutofillBubble *CreateSaveCard(uint64_t request_id, ri_handle profile_id,
-											 ri_handle tab_id, content::WebContents *web_contents,
-											 std::string url, ri_autofill_prompt_kind kind,
-											 autofill::SaveCardBubbleController *controller) {
+	static SdkAutofillBubble *
+	CreateSaveCard(uint64_t request_id, ri_handle profile_id, ri_handle tab_id,
+				   content::WebContents *web_contents, std::string url,
+				   ri_autofill_prompt_kind kind, autofill::SaveCardBubbleController *controller,
+				   base::OnceCallback<void(autofill::PaymentsUiClosedReason)> closed_callback) {
 		auto bubble = std::unique_ptr<SdkAutofillBubble>(new SdkAutofillBubble(
 			request_id, profile_id, tab_id, web_contents, kind, std::move(url)));
 		bubble->save_card_controller_ = controller;
+		bubble->save_card_closed_callback_ = std::move(closed_callback);
 		return Register(std::move(bubble));
 	}
 
@@ -165,9 +182,10 @@ public:
 		if (closing_)
 			return;
 		closing_ = true;
-		// Clear non-owning card controller pointer so teardown cannot invoke a
-		// half-destroyed controller.
+		// Clear non-owning card controller pointer and weak closed callback so
+		// teardown cannot invoke a half-destroyed controller.
 		save_card_controller_ = nullptr;
+		save_card_closed_callback_.Reset();
 		if (emitted_) {
 			emitted_ = false;
 			PendingEvent event{RI_AUTOFILL_PROMPT_CANCELLED,
@@ -225,19 +243,24 @@ public:
 				break;
 			}
 			controller->OnBubbleClosed();
-		} else if (save_card_controller_) {
+		} else if (save_card_controller_ || save_card_closed_callback_) {
 			autofill::SaveCardBubbleController *controller = save_card_controller_;
 			save_card_controller_ = nullptr;
+			auto on_closed = std::move(save_card_closed_callback_);
 			switch (decision) {
 			case RI_AUTOFILL_PROMPT_ACCEPT:
-				controller->OnSaveButton({});
-				controller->OnBubbleClosed(autofill::PaymentsUiClosedReason::kAccepted);
+				if (controller)
+					controller->OnSaveButton({});
+				if (on_closed)
+					std::move(on_closed).Run(autofill::PaymentsUiClosedReason::kAccepted);
 				break;
 			case RI_AUTOFILL_PROMPT_DECLINE:
-				controller->OnBubbleClosed(autofill::PaymentsUiClosedReason::kCancelled);
+				if (on_closed)
+					std::move(on_closed).Run(autofill::PaymentsUiClosedReason::kCancelled);
 				break;
 			case RI_AUTOFILL_PROMPT_DISMISS:
-				controller->OnBubbleClosed(autofill::PaymentsUiClosedReason::kClosed);
+				if (on_closed)
+					std::move(on_closed).Run(autofill::PaymentsUiClosedReason::kClosed);
 				break;
 			}
 		}
@@ -285,6 +308,7 @@ private:
 	std::unique_ptr<autofill::SaveAddressBubbleController> save_address_controller_;
 	std::unique_ptr<autofill::UpdateAddressBubbleController> update_address_controller_;
 	raw_ptr<autofill::SaveCardBubbleController> save_card_controller_ = nullptr;
+	base::OnceCallback<void(autofill::PaymentsUiClosedReason)> save_card_closed_callback_;
 };
 
 std::map<uint64_t, std::unique_ptr<SdkAutofillBubble>> &ActiveAutofillBubbles() {
@@ -380,14 +404,17 @@ public:
 		}
 		const uint64_t request_id = engine.Next();
 		const std::string url = web_contents ? web_contents->GetVisibleURL().spec() : std::string();
-		SdkAutofillBubble *bubble = SdkAutofillBubble::CreateSaveCard(
-			request_id, tab ? tab->profile() : 0, tab ? tab->id() : 0, web_contents, url, kind,
-			controller);
 		const bool is_prompt = bubble_type == autofill::PaymentsBubbleType::kLocalSave ||
 							   bubble_type == autofill::PaymentsBubbleType::kUploadSave ||
 							   bubble_type == autofill::PaymentsBubbleType::kLocalCvcSave ||
 							   bubble_type == autofill::PaymentsBubbleType::kUploadCvcSave;
-		if (!tab || !engine.callback || !is_prompt) {
+		const bool should_present = tab && engine.callback && is_prompt;
+		// Never retain a non-owning SaveCardBubbleController pointer on auto-dismissed
+		// or tabless bubbles; rely on Chromium's weak-ptr-bound closed callback instead.
+		SdkAutofillBubble *bubble = SdkAutofillBubble::CreateSaveCard(
+			request_id, tab ? tab->profile() : 0, tab ? tab->id() : 0, web_contents, url, kind,
+			should_present ? controller : nullptr, controller->GetOnBubbleClosedCallback());
+		if (!should_present) {
 			ScheduleAutoDismiss(request_id);
 			return bubble;
 		}
@@ -677,20 +704,24 @@ ri_status TabRespondPasswordPrompt(uint64_t request_id, ri_password_prompt_decis
 		const std::u16string username =
 			edited_username ? base::UTF8ToUTF16(edited_username) : pending.username_value;
 		prompt.delegate->SavePassword(username, pending.password_value);
-		prompt.delegate->OnBubbleHidden();
+		if (prompt.delegate)
+			prompt.delegate->OnBubbleHidden();
 		break;
 	}
 	case RI_PASSWORD_PROMPT_NEVER:
 		if (state != password_manager::ui::PENDING_PASSWORD_STATE) {
-			prompt.delegate->OnBubbleHidden();
+			if (prompt.delegate)
+				prompt.delegate->OnBubbleHidden();
 			return RI_CANCELLED;
 		}
 		prompt.delegate->NeverSavePassword();
-		prompt.delegate->OnBubbleHidden();
+		if (prompt.delegate)
+			prompt.delegate->OnBubbleHidden();
 		break;
 	case RI_PASSWORD_PROMPT_DISMISS:
 		prompt.delegate->OnNoInteraction();
-		prompt.delegate->OnBubbleHidden();
+		if (prompt.delegate)
+			prompt.delegate->OnBubbleHidden();
 		break;
 	}
 	return RI_OK;
@@ -768,7 +799,7 @@ bool ShowSDKPasswordPrompt(content::WebContents *web_contents,
 	data.kind = kind;
 	data.origin = origin;
 	data.username = base::UTF16ToUTF8(pending.username_value);
-	data.password = base::UTF16ToUTF8(pending.password_value.value());
+	data.password_length = sdk::CountUTF16CodePoints(pending.password_value.value());
 	data.can_never_save = can_never_save;
 
 	sdk::PendingEvent event{RI_PASSWORD_PROMPT_REQUESTED,
