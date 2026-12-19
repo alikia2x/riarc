@@ -910,7 +910,7 @@ extension BrowserSessionCoordinator {
 		let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !trimmed.isEmpty, trimmed.lowercased() != "about:blank" else { return }
 		let output = preferences.stripTrackingParametersOnCopy ? URLCleaner.clean(trimmed) : trimmed
-		copyTextToPasteboard(output)
+		clipboard.writeString(output)
 		layout.showToast(
 			"Copied Link",
 			duration: 2.5,
@@ -929,7 +929,7 @@ extension BrowserSessionCoordinator {
 			url: trimmed,
 			stripTrackingParameters: preferences.stripTrackingParametersOnCopy
 		)
-		copyTextToPasteboard(markdown)
+		clipboard.writeString(markdown)
 		layout.showToast("Copied Markdown Link")
 	}
 
@@ -947,7 +947,7 @@ extension BrowserSessionCoordinator {
 			links.append(output)
 		}
 		guard !links.isEmpty else { return }
-		copyTextToPasteboard(links.joined(separator: "\n"))
+		clipboard.writeString(links.joined(separator: "\n"))
 		layout.showToast(links.count == 1 ? "Copied Link" : "Copied \(links.count) Links")
 	}
 

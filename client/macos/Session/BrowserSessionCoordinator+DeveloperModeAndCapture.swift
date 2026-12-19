@@ -84,8 +84,8 @@ final class DeveloperModeAndCaptureController {
 	static let sharedIOQueue = DispatchQueue(label: "com.riarc.browser.capture-io", qos: .userInitiated)
 
 	let ioQueue: DispatchQueue
+	private let clipboard: ClipboardClient
 	private let stagedFileStore = StagedCaptureFileStore()
-	private var activePasteboardProvider: LazyCapturePasteboardDataProvider?
 
 	private(set) var enabledScopes: Set<DeveloperModeScopeKey> = []
 	private(set) var lastCapturedPNGData: Data?
@@ -101,8 +101,7 @@ final class DeveloperModeAndCaptureController {
 	var portraitPreviewRequestID: UInt64 = 0
 
 	lazy var copyPNGToPasteboard: (Data) -> Void = { [weak self] pngData in
-		let provider = LazyCapturePasteboardDataProvider.writePNG(pngData, to: .general)
-		self?.activePasteboardProvider = provider
+		self?.clipboard.writePNG(pngData)
 	}
 
 	lazy var savePNGToDisk: (Data, String, NSWindow?, @escaping (URL?) -> Void) -> Void = { [ioQueue] pngData, suggestedName, window, completion in
@@ -131,8 +130,12 @@ final class DeveloperModeAndCaptureController {
 		.appendingPathComponent("RiArc-Captures", isDirectory: true)
 	var maxRetainedStagedCaptures: Int = 10
 
-	init(ioQueue: DispatchQueue = DeveloperModeAndCaptureController.sharedIOQueue) {
+	init(
+		ioQueue: DispatchQueue = DeveloperModeAndCaptureController.sharedIOQueue,
+		clipboard: ClipboardClient = SystemClipboardClient()
+	) {
 		self.ioQueue = ioQueue
+		self.clipboard = clipboard
 	}
 
 	static func writePNGToDiskAsync(
@@ -385,7 +388,7 @@ final class DeveloperModeAndCaptureController {
 		lastCapturedPNGData = nil
 		lastCaptureKind = nil
 		lastStagedCaptureURL = nil
-		activePasteboardProvider = nil
+		clipboard.releasePendingProviders()
 		let store = stagedFileStore
 		ioQueue.async {
 			store.fileOrder.removeAll()

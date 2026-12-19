@@ -171,10 +171,16 @@ enum ArcPolishTests {
 
 		var api = ri_api_v2()
 		api.struct_size = UInt32(MemoryLayout<ri_api_v2>.size)
+		let clipboard = IsolatedTestClipboard()
+		defer { clipboard.release() }
 		let coordinator = withUnsafePointer(to: &api) { ptr in
-			BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			BrowserSessionCoordinator(api: ptr, store: store, showWindow: false, clipboard: clipboard)
 		}
 		coordinator.copyCleanURLForActiveTab()
+		precondition(
+			clipboard.string == "https://example.com/post?id=7",
+			"copyCleanURLForActiveTab must write the cleaned URL to the injected pasteboard"
+		)
 		precondition(coordinator.layout.isToastVisible)
 		precondition(coordinator.layout.activeToastMessage == "Copied Current URL")
 		precondition(

@@ -664,7 +664,7 @@ extension BrowserSessionCoordinator {
 	func copyCleanURLForActiveTab() {
 		guard let url = state.activeItem?.effectiveURL, !url.isEmpty else { return }
 		let output = preferences.stripTrackingParametersOnCopy ? URLCleaner.clean(url) : url
-		copyTextToPasteboard(output)
+		clipboard.writeString(output)
 		state.copiedCleanURLToken &+= 1
 		layout.showToast(
 			"Copied Current URL",
@@ -685,7 +685,7 @@ extension BrowserSessionCoordinator {
 			url: rawURL,
 			stripTrackingParameters: stripTrackingParameters ?? preferences.stripTrackingParametersOnCopy
 		)
-		copyTextToPasteboard(markdown)
+		clipboard.writeString(markdown)
 		layout.showToast("Copied Markdown URL")
 	}
 

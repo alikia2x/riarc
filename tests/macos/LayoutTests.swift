@@ -246,6 +246,7 @@ struct LayoutTests {
 	static func main() {
 		let app = NSApplication.shared
 		app.setActivationPolicy(.prohibited)
+		let initialPasteboardChangeCount = NSPasteboard.general.changeCount
 
 		testSidebarPresentation()
 		testExplicitSidebarCollapse()
@@ -301,6 +302,12 @@ struct LayoutTests {
 		AppMotionAndToastTests.runAll()
 		Wave2ArchitectureTests.runAll()
 		ExtensionsUXTests.runAll()
+
+		let finalPasteboardChangeCount = NSPasteboard.general.changeCount
+		precondition(
+			finalPasteboardChangeCount == initialPasteboardChangeCount,
+			"Automated tests must not mutate NSPasteboard.general (changeCount \(initialPasteboardChangeCount) -> \(finalPasteboardChangeCount))"
+		)
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
 	}

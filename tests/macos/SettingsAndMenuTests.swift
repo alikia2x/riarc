@@ -352,7 +352,8 @@ enum SettingsAndMenuTests {
 		defer { NSApp.mainMenu = previousMainMenu }
 
 		var api = makeMinimalSDKAPI()
-		var copiedTexts: [String] = []
+		let clipboard = IsolatedTestClipboard()
+		defer { clipboard.release() }
 		let store = try! WorkspaceStore.inMemory()
 		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
 		let space1 = SpaceRecord(profileID: profile.id, name: "Personal", sortOrder: 0)
@@ -397,7 +398,7 @@ enum SettingsAndMenuTests {
 				api: ptr,
 				store: store,
 				showWindow: false,
-				copyTextToPasteboard: { copiedTexts.append($0) }
+				clipboard: clipboard
 			)
 			defer { coordinator.stop() }
 
@@ -423,7 +424,8 @@ enum SettingsAndMenuTests {
 			precondition(copyMDItem.keyEquivalent == "c" && copyMDItem.keyEquivalentModifierMask == [.command, .option, .shift])
 			precondition(defaultController.validateMenuItem(copyMDItem))
 			defaultController.copyURLAsMarkdown(copyMDItem)
-			precondition(copiedTexts.last == "[RiArc Docs](https://riarc.app/guide?tab=1)")
+			precondition(clipboard.copiedStrings.last == "[RiArc Docs](https://riarc.app/guide?tab=1)")
+			precondition(clipboard.string == "[RiArc Docs](https://riarc.app/guide?tab=1)")
 
 			// Spaces menu shows dynamic Space list with Ctrl+1..2 and active checkmark.
 			defaultController.menuNeedsUpdate(defaultController.spacesMenu)
@@ -600,7 +602,8 @@ enum SettingsAndMenuTests {
 		)
 
 		let currentClock = Date(timeIntervalSince1970: 10_000)
-		var copiedTexts: [String] = []
+		let clipboard = IsolatedTestClipboard()
+		defer { clipboard.release() }
 
 		withUnsafePointer(to: &api) { ptr in
 			let coordinator = BrowserSessionCoordinator(
@@ -609,7 +612,7 @@ enum SettingsAndMenuTests {
 				showWindow: false,
 				preferences: prefs,
 				now: { currentClock },
-				copyTextToPasteboard: { copiedTexts.append($0) }
+				clipboard: clipboard
 			)
 			defer { coordinator.stop() }
 
@@ -622,10 +625,12 @@ enum SettingsAndMenuTests {
 			// 2. .copyURLAsMarkdown obeys preferences.stripTrackingParametersOnCopy.
 			precondition(coordinator.canPerform(.copyURLAsMarkdown))
 			coordinator.perform(.copyURLAsMarkdown)
-			precondition(copiedTexts.last == "[RiArc Docs](https://riarc.app/docs?id=7)")
+			precondition(clipboard.copiedStrings.last == "[RiArc Docs](https://riarc.app/docs?id=7)")
+			precondition(clipboard.string == "[RiArc Docs](https://riarc.app/docs?id=7)")
 			prefs.stripTrackingParametersOnCopy = false
 			coordinator.perform(.copyURLAsMarkdown)
-			precondition(copiedTexts.last == "[RiArc Docs](https://riarc.app/docs?utm_source=test&id=7)")
+			precondition(clipboard.copiedStrings.last == "[RiArc Docs](https://riarc.app/docs?utm_source=test&id=7)")
+			precondition(clipboard.string == "[RiArc Docs](https://riarc.app/docs?utm_source=test&id=7)")
 			prefs.stripTrackingParametersOnCopy = true
 
 			// 3. BrowserPreferences Peek policy checks.
@@ -1205,14 +1210,15 @@ enum SettingsAndMenuTests {
 			setActiveSpaceID: space.id
 		)
 
-		var copiedValues: [String] = []
+		let clipboard = IsolatedTestClipboard()
+		defer { clipboard.release() }
 		withUnsafePointer(to: &api) { ptr in
 			let coordinator = BrowserSessionCoordinator(
 				api: ptr,
 				store: store,
 				showWindow: false,
 				preferences: prefs,
-				copyTextToPasteboard: { copiedValues.append($0) }
+				clipboard: clipboard
 			)
 
 			// 3a. ArcWindow title casing.
@@ -1293,21 +1299,27 @@ enum SettingsAndMenuTests {
 			// 3e. copyItemLink, copyFolderLinks, and copyItemLinkAsMarkdown respect stripTrackingParametersOnCopy.
 			prefs.stripTrackingParametersOnCopy = true
 			coordinator.copyItemLink(tabA.id)
-			precondition(copiedValues.last == "https://example.com/article?id=42")
+			precondition(clipboard.copiedStrings.last == "https://example.com/article?id=42")
+			precondition(clipboard.string == "https://example.com/article?id=42")
 			coordinator.copyFolderLinks(folder.id)
-			precondition(copiedValues.last == "https://example.com/article?id=42")
+			precondition(clipboard.copiedStrings.last == "https://example.com/article?id=42")
+			precondition(clipboard.string == "https://example.com/article?id=42")
 			coordinator.copyItemLinkAsMarkdown(tabA.id)
-			precondition(copiedValues.last == "[Article \\[1\\]](https://example.com/article?id=42)")
+			precondition(clipboard.copiedStrings.last == "[Article \\[1\\]](https://example.com/article?id=42)")
+			precondition(clipboard.string == "[Article \\[1\\]](https://example.com/article?id=42)")
 
 			prefs.stripTrackingParametersOnCopy = false
 			coordinator.copyItemLink(tabA.id)
-			precondition(copiedValues.last == trackedURL,
+			precondition(clipboard.copiedStrings.last == trackedURL,
 			             "copyItemLink must preserve tracking parameters when stripTrackingParametersOnCopy is false")
+			precondition(clipboard.string == trackedURL)
 			coordinator.copyFolderLinks(folder.id)
-			precondition(copiedValues.last == trackedURL,
+			precondition(clipboard.copiedStrings.last == trackedURL,
 			             "copyFolderLinks must preserve tracking parameters when stripTrackingParametersOnCopy is false")
+			precondition(clipboard.string == trackedURL)
 			coordinator.copyItemLinkAsMarkdown(tabA.id)
-			precondition(copiedValues.last == "[Article \\[1\\]](\(trackedURL))")
+			precondition(clipboard.copiedStrings.last == "[Article \\[1\\]](\(trackedURL))")
+			precondition(clipboard.string == "[Article \\[1\\]](\(trackedURL))")
 
 			// 3f. Bottom-left Library button refreshes snapshot from SQLite before showing Library.
 			let externalArchive = ArchiveRecord(

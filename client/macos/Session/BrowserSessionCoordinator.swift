@@ -8,7 +8,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	let faviconStoreFactory: (UnsafePointer<ri_api_v2>, ri_handle) -> FaviconStore
 	let now: () -> Date
 	let preferences: BrowserPreferences
-	let copyTextToPasteboard: (String) -> Void
+	let clipboard: ClipboardClient
 	var keyWindowProvider: () -> NSWindow? = { NSApp?.keyWindow }
 	var isWindowInNativeFullScreenProvider: (() -> Bool)?
 	var onToggleWindowFullScreen: ((NSWindow) -> Void)?
@@ -68,7 +68,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var lastSyncedHistoryGeneration: UInt64?
 	var lastSyncedHistoryLiveSupported: Bool?
 	private(set) var isStopped = false
-	let developerModeCaptureController = DeveloperModeAndCaptureController()
+	let developerModeCaptureController: DeveloperModeAndCaptureController
 	let extensionsController: ExtensionsController
 	let extensionPopupController: ExtensionPopupPanelController
 	var standalonePopupWindows: [ri_handle: StandalonePopupWindowController] = [:]
@@ -293,11 +293,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		tabSwitcherControlKeyPressed: @escaping () -> Bool = {
 			NSEvent.modifierFlags.contains(.control)
 		},
-		copyTextToPasteboard: @escaping (String) -> Void = { text in
-			let pasteboard = NSPasteboard.general
-			pasteboard.clearContents()
-			pasteboard.setString(text, forType: .string)
-		}
+		clipboard: ClipboardClient = SystemClipboardClient()
 	) {
 		self.api = api
 		let bridge = SDKBridge(api: api)
@@ -314,7 +310,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			scheduleTimer: tabSwitcherTimerScheduler,
 			isControlKeyPressed: tabSwitcherControlKeyPressed
 		)
-		self.copyTextToPasteboard = copyTextToPasteboard
+		self.clipboard = clipboard
+		self.developerModeCaptureController = DeveloperModeAndCaptureController(clipboard: clipboard)
 		self.tabSleepManager = TabSleepManager(now: now)
 		self.recoveryMonitor = TabRecoveryMonitor()
 		self.historyViewModel = SidebarHistoryViewModel(now: now)

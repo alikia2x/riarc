@@ -358,7 +358,7 @@ extension BrowserSessionCoordinator {
 	func copyPeekURL() {
 		guard let peek = state.activePeek, !peek.url.isEmpty else { return }
 		let output = preferences.stripTrackingParametersOnCopy ? URLCleaner.clean(peek.url) : peek.url
-		copyTextToPasteboard(output)
+		clipboard.writeString(output)
 		layout.showToast(
 			"Copied Current URL",
 			duration: 2.5,

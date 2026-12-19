@@ -2324,7 +2324,8 @@ enum WorkspaceUITests {
 		var seededExplore = spaceExplore
 		seededExplore.activeItemID = todayTab.id
 
-		var copiedValues: [String] = []
+		let clipboard = IsolatedTestClipboard()
+		defer { clipboard.release() }
 		UIMockSDK.reset()
 		var api = UIMockSDK.makeAPI()
 		do {
@@ -2343,7 +2344,7 @@ enum WorkspaceUITests {
 					api: pointer,
 					store: store,
 					showWindow: false,
-					copyTextToPasteboard: { copiedValues.append($0) }
+					clipboard: clipboard
 				)
 				defer { coordinator.stop() }
 				let pHandle = coordinator.profileHandle(for: profile.id)!
@@ -2369,9 +2370,11 @@ enum WorkspaceUITests {
 
 				// Copy Link & Copy All Links clean tracking parameters
 				model.copyItemLink(todayTab.id)
-				precondition(copiedValues.last == "https://news.example/story")
+				precondition(clipboard.copiedStrings.last == "https://news.example/story")
+				precondition(clipboard.string == "https://news.example/story")
 				model.copyFolderLinks(collapsedFolder.id)
-				precondition(copiedValues.last == "https://design.example/guide\nhttps://type.example/handbook")
+				precondition(clipboard.copiedStrings.last == "https://design.example/guide\nhttps://type.example/handbook")
+				precondition(clipboard.string == "https://design.example/guide\nhttps://type.example/handbook")
 
 				// Change Icon & Edit Pinned URL persist to SQLite and project to SidebarViewModel
 				model.updateItemIcon(favRecord.id, iconName: "sparkles")

@@ -619,7 +619,8 @@ enum WorkspaceSiteControlsHistoryTests {
 
 		SiteControlsMockSDK.reset()
 		var api = SiteControlsMockSDK.makeAPI()
-		var copiedStrings: [String] = []
+		let clipboard = IsolatedTestClipboard()
+		defer { clipboard.release() }
 
 		withUnsafePointer(to: &api) { pointer in
 			let coordinator = BrowserSessionCoordinator(
@@ -627,7 +628,7 @@ enum WorkspaceSiteControlsHistoryTests {
 				store: store,
 				showWindow: false,
 				now: { virtualNow },
-				copyTextToPasteboard: { copiedStrings.append($0) }
+				clipboard: clipboard
 			)
 			defer { coordinator.stop() }
 
@@ -649,8 +650,9 @@ enum WorkspaceSiteControlsHistoryTests {
 
 			let initialCopiedToken = coordinator.sidebarView.model.snapshot.copiedCleanURLToken
 			coordinator.perform(.copyCleanURL)
-			precondition(copiedStrings == ["https://news.example:8443/story?id=42#comments"],
+			precondition(clipboard.copiedStrings == ["https://news.example:8443/story?id=42#comments"],
 			             "Cmd+Shift+C must copy cleaned URL without tracking params")
+			precondition(clipboard.string == "https://news.example:8443/story?id=42#comments")
 			precondition(coordinator.sidebarView.model.snapshot.copiedCleanURLToken == initialCopiedToken + 1)
 			let window = NSApp.windows.first { $0.delegate === coordinator } as! ArcWindow
 			let layout = window.contentView as! ArcLayoutContainerView

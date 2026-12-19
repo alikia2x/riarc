@@ -252,14 +252,15 @@ enum DeveloperModeAndCaptureTests {
 		var api = makeMockAPI()
 		let store = try! WorkspaceStore.inMemory()
 		try! store.bootstrapIfNeeded()
-		var copiedTexts: [String] = []
+		let clipboard = IsolatedTestClipboard()
+		defer { clipboard.release() }
 
 		withUnsafePointer(to: &api) { ptr in
 			let coordinator = BrowserSessionCoordinator(
 				api: ptr,
 				store: store,
 				showWindow: false,
-				copyTextToPasteboard: { copiedTexts.append($0) }
+				clipboard: clipboard
 			)
 			defer { coordinator.stop() }
 			coordinator.layout.frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
@@ -276,7 +277,8 @@ enum DeveloperModeAndCaptureTests {
 
 			// Copy Link, Console, Network, Inspect Element callbacks route cleanly.
 			topBar.onCopyLink?()
-			precondition(copiedTexts.last == "https://www.google.com/")
+			precondition(clipboard.copiedStrings.last == "https://www.google.com/")
+			precondition(clipboard.string == "https://www.google.com/")
 
 			topBar.onToggleConsole?()
 			topBar.onToggleNetwork?()
@@ -440,11 +442,12 @@ enum DeveloperModeAndCaptureTests {
 			.appendingPathComponent("riarc-capture-tests-\(UUID().uuidString)", isDirectory: true)
 		defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-		var copiedPNGs: [Data] = []
+		let clipboard = IsolatedTestClipboard()
+		defer { clipboard.release() }
 		var savedCaptures: [(data: Data, name: String)] = []
 
 		withUnsafePointer(to: &api) { ptr in
-			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false, clipboard: clipboard)
 			defer { coordinator.stop() }
 			coordinator.layout.frame = NSRect(x: 0, y: 0, width: 1000, height: 700)
 			coordinator.layout.layoutSubtreeIfNeeded()
@@ -452,7 +455,6 @@ enum DeveloperModeAndCaptureTests {
 
 			let controller = coordinator.developerModeCaptureController
 			controller.captureStagingDirectory = tempRoot
-			controller.copyPNGToPasteboard = { copiedPNGs.append($0) }
 			controller.savePNGToDisk = { data, suggestedName, _, completion in
 				savedCaptures.append((data: data, name: suggestedName))
 				let outURL = tempRoot.appendingPathComponent("saved-\(suggestedName)")
@@ -488,7 +490,8 @@ enum DeveloperModeAndCaptureTests {
 
 			completeNextCapture(pngData: samplePNG, width: 200, height: 120)
 			flushCaptureIO(controller)
-			precondition(copiedPNGs.count == 1 && copiedPNGs.last == samplePNG)
+			precondition(clipboard.copiedPNGs.count == 1 && clipboard.copiedPNGs.last == samplePNG)
+			precondition(clipboard.pngData == samplePNG)
 			precondition(coordinator.layout.isToastVisible && coordinator.layout.activeToastMessage == "Captured Portion")
 			precondition(coordinator.layout.activeToastShareURL != nil && FileManager.default.fileExists(atPath: coordinator.layout.activeToastShareURL!.path))
 			precondition(coordinator.layout.hasToastSaveAction)
@@ -505,7 +508,8 @@ enum DeveloperModeAndCaptureTests {
 			let fullPagePNG = makeSamplePNG(width: 64, height: 128, color: .systemIndigo)
 			completeNextCapture(pngData: fullPagePNG, width: 64, height: 128)
 			flushCaptureIO(controller)
-			precondition(copiedPNGs.count == 2 && copiedPNGs.last == fullPagePNG)
+			precondition(clipboard.copiedPNGs.count == 2 && clipboard.copiedPNGs.last == fullPagePNG)
+			precondition(clipboard.pngData == fullPagePNG)
 			precondition(coordinator.layout.activeToastMessage == "Captured Full Page")
 
 			// 4. Portrait Mode preview + backdrop selection + Copy PNG & Save PNG.
@@ -526,8 +530,8 @@ enum DeveloperModeAndCaptureTests {
 			flushCaptureIO(controller)
 			flushCaptureIO(controller)
 			precondition(DevModeMockSDK.captureRequests.count == requestCountBeforeCopy)
-			precondition(copiedPNGs.count == 3)
-			let copiedPortraitImage = NSImage(data: copiedPNGs.last!)!
+			precondition(clipboard.copiedPNGs.count == 3)
+			let copiedPortraitImage = NSImage(data: clipboard.pngData!)!
 			precondition(copiedPortraitImage.size.width > 39 && copiedPortraitImage.size.height > 84,
 			             "Composed portrait capture must frame the source image inside a padded backdrop card")
 			precondition(coordinator.layout.activeToastMessage == "Captured Portrait")
