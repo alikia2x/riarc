@@ -24,6 +24,7 @@ extension BrowserSessionCoordinator {
 		}
 		_ = ensureHistorySession(for: profileID)
 		registerWindowHostIfNeeded(forProfile: profileID)
+		syncSearchEngineToProfile(profileID: profileID, profileHandle: profileHandle)
 	}
 
 	func handleProfileReady(_ event: ri_event) {

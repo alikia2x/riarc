@@ -132,7 +132,7 @@ final class DeveloperModeAndCaptureController {
 
 	init(
 		ioQueue: DispatchQueue = DeveloperModeAndCaptureController.sharedIOQueue,
-		clipboard: ClipboardClient = SystemClipboardClient()
+		clipboard: ClipboardClient = DefaultClipboard.make()
 	) {
 		self.ioQueue = ioQueue
 		self.clipboard = clipboard
@@ -165,6 +165,12 @@ final class DeveloperModeAndCaptureController {
 
 	static func waitForSharedIO() {
 		sharedIOQueue.sync {}
+	}
+
+	func hydrateEnabledOrigins(_ origins: Set<String>) {
+		for origin in origins where !origin.isEmpty {
+			enabledScopes.insert(.origin(origin))
+		}
 	}
 
 	func isEnabled(for scope: DeveloperModeScopeKey) -> Bool {
@@ -401,6 +407,7 @@ final class DeveloperModeAndCaptureController {
 
 extension BrowserSessionCoordinator {
 	func installDeveloperModeAndCaptureHooks() {
+		developerModeCaptureController.hydrateEnabledOrigins(preferences.developerModeEnabledOrigins)
 		developerModeStateProvider = { [weak self] in
 			self?.isDeveloperModeEnabledForActiveTab() ?? false
 		}
@@ -507,7 +514,10 @@ extension BrowserSessionCoordinator {
 			return
 		}
 		let scope = DeveloperModeScopeKey.forItem(activeItem)
-		_ = developerModeCaptureController.toggle(scope: scope)
+		let enabled = developerModeCaptureController.toggle(scope: scope)
+		if case .origin(let origin) = scope {
+			preferences.setDeveloperModeEnabled(enabled, forOrigin: origin)
+		}
 		updateMainMenuValidation()
 		refresh()
 	}

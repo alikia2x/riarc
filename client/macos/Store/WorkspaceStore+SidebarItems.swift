@@ -150,6 +150,22 @@ extension WorkspaceStore {
 		}
 	}
 
+	func setTabMuted(itemID: UUID, isMuted: Bool) throws {
+		try withTransaction {
+			guard let existing = try fetchItem(id: itemID) else {
+				throw WorkspaceStoreError.notFound("sidebar item \(itemID.uuidString)")
+			}
+			guard existing.kind == .tab else {
+				throw WorkspaceStoreError.invalidInput("Item \(itemID.uuidString) is not a tab.")
+			}
+			let stmt = try prepare("UPDATE sidebar_items SET is_muted = ? WHERE id = ?;")
+			defer { sqlite3_finalize(stmt) }
+			bindBool(stmt, index: 1, value: isMuted)
+			bindUUID(stmt, index: 2, value: itemID)
+			try stepDone(stmt)
+		}
+	}
+
 	func resetToAnchor(itemID: UUID) throws {
 		try withTransaction {
 			let stmt = try prepare("UPDATE sidebar_items SET current_url = anchor_url WHERE id = ?;")

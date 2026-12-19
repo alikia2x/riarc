@@ -570,7 +570,7 @@ extension BrowserSessionCoordinator {
 			let isPinnedOrFavorite = state.activeItem.map { $0.section == .pinned || $0.section == .favorite } ?? false
 			menuItem.title = isPinnedOrFavorite ? "Unpin Tab" : "Pin Tab"
 		case .toggleMuteTab:
-			let isMuted = state.activeItem.flatMap { state.tabRuntime.runtime(forItemID: $0.id)?.isMuted } ?? false
+			let isMuted = state.activeItem.flatMap { state.tabRuntime.runtime(forItemID: $0.id)?.isMuted ?? $0.isMuted } ?? false
 			menuItem.title = isMuted ? "Unmute Tab" : "Mute Tab"
 			menuItem.state = isMuted ? .on : .off
 		case .toggleDevTools:

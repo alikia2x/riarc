@@ -474,7 +474,9 @@ enum DevToolsHostingAndFullscreenTests {
 			)
 			let undockedController = coordinator.undockedDevToolsWindows[handleA]!
 			precondition(undockedController.window?.minSize == NSSize(width: 400, height: 400))
-			precondition(undockedController.window?.frameAutosaveName == "RiArcDevToolsWindow")
+			precondition(DevToolsWindowController.frameAutosaveName == "RiArcDevToolsWindow")
+			precondition(undockedController.window?.frameAutosaveName == "",
+			             "Headless tests must not bind NSWindow frameAutosaveName to UserDefaults.standard")
 			precondition(undockedController.window?.title == "DevTools - https://example.com/app")
 			precondition(!undockedController.lastPresentedKeyWindow,
 			             "Opt+Cmd+C Inspect with undocked DevTools must keep ArcWindow key")

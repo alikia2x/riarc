@@ -40,7 +40,7 @@ final class DevToolsWindow: NSWindow {
 final class DevToolsWindowController: NSWindowController, NSWindowDelegate {
 	static let defaultContentSize = NSSize(width: 960, height: 680)
 	static let minimumWindowSize = NSSize(width: 400, height: 400)
-	static let frameAutosaveName = "RiArcDevToolsWindow"
+	static let frameAutosaveName = WindowFrameAutosave.devToolsWindowName
 
 	let tabHandle: ri_handle
 	let devtoolsHostView = StageWebSubviewHost()
@@ -69,8 +69,7 @@ final class DevToolsWindowController: NSWindowController, NSWindowDelegate {
 		devWindow.minSize = Self.minimumWindowSize
 		devWindow.isReleasedWhenClosed = false
 		devWindow.title = Self.windowTitle(for: urlString)
-		devWindow.setFrameAutosaveName(Self.frameAutosaveName)
-		if !devWindow.setFrameUsingName(Self.frameAutosaveName) {
+		if !WindowFrameAutosave.apply(to: devWindow, name: Self.frameAutosaveName) {
 			devWindow.center()
 		}
 		devtoolsHostView.frame = NSRect(origin: .zero, size: devWindow.contentLayoutRect.size)

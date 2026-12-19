@@ -320,7 +320,7 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
 		window.collectionBehavior = [.fullScreenNone]
 		window.standardWindowButton(.zoomButton)?.isEnabled = false
 		window.contentView = contentContainer
-		window.setFrameAutosaveName("RiArcSettingsWindow")
+		WindowFrameAutosave.apply(to: window, name: WindowFrameAutosave.settingsWindowName)
 
 		super.init(window: window)
 

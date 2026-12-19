@@ -1391,7 +1391,11 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 
 	@objc func toggleStayOnTop(_ sender: Any?) {
 		guard let win = targetWindowForStayOnTop() else { return }
-		win.level = (win.level == .floating) ? .normal : .floating
+		let nextFloating = (win.level != .floating)
+		win.level = nextFloating ? .floating : .normal
+		if win === coordinator?.window {
+			coordinator?.setWindowStayOnTop(nextFloating)
+		}
 	}
 
 	func presentSettings(tab: SettingsTab?, orderFront: Bool = true) {

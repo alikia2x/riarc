@@ -510,7 +510,7 @@ final class WorkspaceSessionState {
 				badgeText: item.badgeText,
 				isSleeping: item.isSleeping,
 				isAudible: runtime?.isAudible ?? false,
-				isMuted: runtime?.isMuted ?? false,
+				isMuted: runtime?.isMuted ?? item.isMuted,
 				recoveryState: recoveryStates[item.id] ?? .healthy
 			)
 		}
@@ -555,7 +555,7 @@ final class WorkspaceSessionState {
 						isAwayFromAnchor: item.isAwayFromAnchor,
 						isSleeping: item.kind == .tab && item.isSleeping,
 						isAudible: runtime?.isAudible ?? false,
-						isMuted: runtime?.isMuted ?? false,
+						isMuted: runtime?.isMuted ?? item.isMuted,
 						recoveryState: item.kind == .tab ? (recoveryStates[item.id] ?? .healthy) : .healthy,
 						depth: depth,
 						section: section,

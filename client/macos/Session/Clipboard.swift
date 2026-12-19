@@ -1,7 +1,8 @@
 import AppKit
 
 /// Minimal clipboard abstraction for text and captured image writes.
-/// Production uses `NSPasteboard.general`; automated tests inject an isolated pasteboard.
+/// Production uses `NSPasteboard.general`; automated tests redirect `DefaultClipboard.factory`
+/// to an isolated pasteboard and forbid direct `SystemClipboardClient()` construction.
 protocol ClipboardClient: AnyObject {
 	func writeString(_ text: String)
 	func writePNG(_ pngData: Data)
@@ -12,12 +13,29 @@ extension ClipboardClient {
 	func releasePendingProviders() {}
 }
 
+enum DefaultClipboard {
+	static var factory: () -> ClipboardClient = {
+		SystemClipboardClient()
+	}
+
+	static func make() -> ClipboardClient {
+		factory()
+	}
+}
+
 final class SystemClipboardClient: ClipboardClient {
+	static var isDirectSystemPasteboardForbidden = false
+
 	private let pasteboardProvider: () -> NSPasteboard
 	private var activeCaptureProvider: LazyCapturePasteboardDataProvider?
 
-	init(pasteboardProvider: @escaping () -> NSPasteboard = { .general }) {
-		self.pasteboardProvider = pasteboardProvider
+	init(pasteboardProvider: (() -> NSPasteboard)? = nil) {
+		if pasteboardProvider == nil && Self.isDirectSystemPasteboardForbidden {
+			fatalError(
+				"Direct construction of SystemClipboardClient with NSPasteboard.general is forbidden during automated tests. Use DefaultClipboard.make() or inject an isolated pasteboard."
+			)
+		}
+		self.pasteboardProvider = pasteboardProvider ?? { .general }
 	}
 
 	func writeString(_ text: String) {

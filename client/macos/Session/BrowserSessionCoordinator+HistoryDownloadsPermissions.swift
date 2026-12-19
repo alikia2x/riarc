@@ -164,7 +164,14 @@ extension BrowserSessionCoordinator {
 		let status = api.pointee.tab_set_muted?(handle, nextMuted) ?? RI_UNSUPPORTED
 		report(status, operation: "set tab muted")
 		guard status == RI_OK else { return }
-		state.tabRuntime.mutateRuntime(forItemID: itemID) { $0.isMuted = (nextMuted != 0) }
+		let isMuted = (nextMuted != 0)
+		do {
+			try store.setTabMuted(itemID: itemID, isMuted: isMuted)
+		} catch {
+			reportStoreError(error, operation: "persist tab mute state")
+		}
+		state.updateItemInMemory(itemID) { $0.isMuted = isMuted }
+		state.tabRuntime.mutateRuntime(forItemID: itemID) { $0.isMuted = isMuted }
 		refresh()
 	}
 

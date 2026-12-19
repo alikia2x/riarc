@@ -247,6 +247,9 @@ struct LayoutTests {
 		let app = NSApplication.shared
 		app.setActivationPolicy(.prohibited)
 		let initialPasteboardChangeCount = NSPasteboard.general.changeCount
+		let initialAutosaveKeys = snapshotStandardWindowPersistenceKeys()
+		WindowFrameAutosave.autosaveEnabledProvider = { false }
+		TestClipboardEnvironment.install()
 
 		testSidebarPresentation()
 		testExplicitSidebarCollapse()
@@ -302,7 +305,14 @@ struct LayoutTests {
 		AppMotionAndToastTests.runAll()
 		Wave2ArchitectureTests.runAll()
 		ExtensionsUXTests.runAll()
+		StatePersistenceTests.runAll()
 
+		TestClipboardEnvironment.teardown()
+		let finalAutosaveKeys = snapshotStandardWindowPersistenceKeys()
+		precondition(
+			finalAutosaveKeys == initialAutosaveKeys,
+			"Automated tests must not modify UserDefaults.standard window autosave or layout keys"
+		)
 		let finalPasteboardChangeCount = NSPasteboard.general.changeCount
 		precondition(
 			finalPasteboardChangeCount == initialPasteboardChangeCount,
@@ -310,6 +320,15 @@ struct LayoutTests {
 		)
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
+	}
+
+	private static func snapshotStandardWindowPersistenceKeys() -> [String: String] {
+		var snapshot: [String: String] = [:]
+		for (key, value) in UserDefaults.standard.dictionaryRepresentation()
+		where key.hasPrefix("NSWindow Frame ") || key.hasPrefix("riarc.pref.window.") {
+			snapshot[key] = String(describing: value)
+		}
+		return snapshot
 	}
 
 	static func testSidebarPresentation() {

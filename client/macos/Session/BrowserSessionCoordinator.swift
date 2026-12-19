@@ -67,6 +67,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var lastSyncedHistoryProfileID: UUID?
 	var lastSyncedHistoryGeneration: UInt64?
 	var lastSyncedHistoryLiveSupported: Bool?
+	var isRestoringWindowState = false
+	var lastUnzoomedWindowFrameDescriptor: String?
+	var lastSyncedSearchEngineByProfileID: [UUID: BrowserPreferences.SearchEngineSyncSpec] = [:]
+	var nextSearchEngineSyncRequestID: UInt64 = 1
 	private(set) var isStopped = false
 	let developerModeCaptureController: DeveloperModeAndCaptureController
 	let extensionsController: ExtensionsController
@@ -293,7 +297,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		tabSwitcherControlKeyPressed: @escaping () -> Bool = {
 			NSEvent.modifierFlags.contains(.control)
 		},
-		clipboard: ClipboardClient = SystemClipboardClient()
+		clipboard: ClipboardClient = DefaultClipboard.make()
 	) {
 		self.api = api
 		let bridge = SDKBridge(api: api)
@@ -334,6 +338,14 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 		window.contentView = layout
 		window.preferences = preferences
+		restoreWindowState()
+		var initialPresentation = layout.presentation
+		initialPresentation.resize(to: preferences.sidebarWidth)
+		initialPresentation.pinned = preferences.sidebarPinned
+		layout.apply(initialPresentation, animated: false)
+		layout.onSidebarWidthCommitted = { [weak self] width in
+			self?.preferences.setSidebarWidth(width)
+		}
 		layout.layoutSubtreeIfNeeded()
 		window.placeTrafficLights(in: layout.sidebar)
 		window.commandDelegate = self
@@ -382,12 +394,16 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			window.makeKeyAndOrderFront(nil)
 			NSApp.activate(ignoringOtherApps: true)
 		}
+		if preferences.windowZoomed {
+			applyRestoredWindowZoomedState()
+		}
 		mainMenuController = MainMenuController.install(with: self, preferences: preferences)
 		preferencesObserver = NotificationCenter.default.addObserver(
 			forName: BrowserPreferences.didChangeNotification,
 			object: preferences,
 			queue: .main
 		) { [weak self] _ in
+			self?.syncSearchEngineToAllLoadedProfiles()
 			self?.refresh()
 		}
 		appResignActiveObserver = NotificationCenter.default.addObserver(
@@ -517,6 +533,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 	private func teardown(isDeinit: Bool) {
 		guard !isStopped else { return }
+		if !isDeinit {
+			persistCurrentWindowState()
+		}
 		isStopped = true
 
 		_ = api.pointee.set_event_callback?(nil, nil)
@@ -664,6 +683,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		state.activeSecurityInfo = nil
 
 		for session in state.profileRuntime.removeAll() {
+			lastSyncedSearchEngineByProfileID.removeValue(forKey: session.profileID)
 			session.faviconStore?.close()
 			if let historySession = session.historyHandle, hasAPIField(\.history_close) {
 				_ = api.pointee.history_close?(historySession)
@@ -681,6 +701,97 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 		store.close()
 		window.orderOut(nil)
+	}
+
+	// MARK: - Window State & Search Engine Sync
+
+	func restoreWindowState() {
+		isRestoringWindowState = true
+		defer { isRestoringWindowState = false }
+		window.level = preferences.windowStayOnTop ? .floating : .normal
+		let savedDescriptor = preferences.windowFrameDescriptor
+		lastUnzoomedWindowFrameDescriptor = savedDescriptor
+		if let descriptor = savedDescriptor,
+		   let resolved = WindowFramePersistence.resolvedFrame(
+		       from: descriptor,
+		       minSize: window.minSize,
+		       screens: NSScreen.screens.map(\.visibleFrame)
+		   ) {
+			window.setFrame(resolved, display: false)
+		}
+	}
+
+	private func applyRestoredWindowZoomedState() {
+		isRestoringWindowState = true
+		defer { isRestoringWindowState = false }
+		if showWindow, NSApp.activationPolicy() != .prohibited {
+			if !window.isZoomed {
+				window.zoom(nil)
+			}
+		} else if let targetScreen = window.screen ?? NSScreen.main {
+			window.setFrame(targetScreen.visibleFrame, display: false)
+		}
+	}
+
+	func persistCurrentWindowState() {
+		guard !isRestoringWindowState, !isStopped else { return }
+		guard !window.styleMask.contains(.fullScreen), !window.isMiniaturized else { return }
+		let zoomed = window.isZoomed
+		preferences.setWindowZoomed(zoomed)
+		if !zoomed {
+			let descriptor = window.frameDescriptor
+			lastUnzoomedWindowFrameDescriptor = descriptor
+			preferences.setWindowFrameDescriptor(descriptor)
+		} else if let unzoomed = lastUnzoomedWindowFrameDescriptor {
+			preferences.setWindowFrameDescriptor(unzoomed)
+		}
+	}
+
+	func setWindowStayOnTop(_ stayOnTop: Bool) {
+		window.level = stayOnTop ? .floating : .normal
+		preferences.setWindowStayOnTop(stayOnTop)
+	}
+
+	func syncSearchEngineToProfile(profileID: UUID, profileHandle: ri_handle) {
+		guard !isStopped, profileHandle != 0 else { return }
+		let spec = preferences.searchEngineSyncSpec
+		if lastSyncedSearchEngineByProfileID[profileID] == spec {
+			return
+		}
+		let requestID = nextSearchEngineSyncRequestID
+		nextSearchEngineSyncRequestID &+= 1
+		if nextSearchEngineSyncRequestID == 0 {
+			nextSearchEngineSyncRequestID = 1
+		}
+		let entry = ImportedSearchEngineEntry(
+			shortName: spec.name,
+			keyword: spec.keyword,
+			searchURL: spec.searchURL,
+			suggestURL: nil,
+			faviconURL: nil,
+			setAsDefault: true
+		)
+		let status = sdkBridge.importSearchEngines(
+			profile: profileHandle,
+			requestID: requestID,
+			entries: [entry]
+		) { _ in }
+		if status == RI_OK {
+			lastSyncedSearchEngineByProfileID[profileID] = spec
+		} else if status != RI_UNSUPPORTED {
+			report(status, operation: "sync default search engine")
+		}
+	}
+
+	func syncSearchEngineToAllLoadedProfiles() {
+		guard !isStopped else { return }
+		for profile in state.snapshot.profiles {
+			guard state.isProfileReady(profile.id),
+			      let handle = state.profileRuntime.handle(forProfileID: profile.id) else {
+				continue
+			}
+			syncSearchEngineToProfile(profileID: profile.id, profileHandle: handle)
+		}
 	}
 
 	// MARK: - Internal Lifecycle Helpers

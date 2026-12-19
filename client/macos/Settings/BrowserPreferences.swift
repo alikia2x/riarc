@@ -395,6 +395,13 @@ final class BrowserPreferences: ObservableObject {
 		static let customShortcuts = "riarc.pref.shortcuts.customBindings"
 		static let shortcutConflictPriorities = "riarc.pref.shortcuts.conflictPriorities"
 		static let selectedLibraryTab = "riarc.pref.library.selectedTab"
+
+		static let sidebarWidth = "riarc.pref.window.sidebarWidth"
+		static let sidebarPinned = "riarc.pref.window.sidebarPinned"
+		static let windowFrameDescriptor = "riarc.pref.window.frameDescriptor"
+		static let windowZoomed = "riarc.pref.window.zoomed"
+		static let windowStayOnTop = "riarc.pref.window.stayOnTop"
+		static let developerModeEnabledOrigins = "riarc.pref.developerMode.enabledOrigins"
 	}
 
 	private let defaults: UserDefaults
@@ -447,6 +454,14 @@ final class BrowserPreferences: ObservableObject {
 	@Published var selectedLibraryTabRawValue: String {
 		didSet { persistString(selectedLibraryTabRawValue, forKey: Key.selectedLibraryTab) }
 	}
+
+	// MARK: Window, Sidebar, and Developer Mode State
+	private(set) var sidebarWidth: CGFloat
+	private(set) var sidebarPinned: Bool
+	private(set) var windowFrameDescriptor: String?
+	private(set) var windowZoomed: Bool
+	private(set) var windowStayOnTop: Bool
+	private(set) var developerModeEnabledOrigins: Set<String>
 
 	static let defaultShortcutDescriptors: [ShortcutCommandDescriptor] = [
 		ShortcutCommandDescriptor(
@@ -774,7 +789,93 @@ final class BrowserPreferences: ObservableObject {
 		}
 		self.selectedLibraryTabRawValue = userDefaults.string(forKey: Key.selectedLibraryTab) ?? "downloads"
 
+		if let storedWidth = userDefaults.object(forKey: Key.sidebarWidth) as? NSNumber {
+			self.sidebarWidth = Self.clampedSidebarWidth(CGFloat(storedWidth.doubleValue))
+		} else {
+			self.sidebarWidth = SidebarPresentation.defaultWidth
+		}
+		self.sidebarPinned = Self.readBool(userDefaults, key: Key.sidebarPinned, defaultValue: true)
+		self.windowFrameDescriptor = userDefaults.string(forKey: Key.windowFrameDescriptor)
+		self.windowZoomed = Self.readBool(userDefaults, key: Key.windowZoomed, defaultValue: false)
+		self.windowStayOnTop = Self.readBool(userDefaults, key: Key.windowStayOnTop, defaultValue: false)
+		if let origins = userDefaults.stringArray(forKey: Key.developerModeEnabledOrigins) {
+			self.developerModeEnabledOrigins = Set(origins)
+		} else {
+			self.developerModeEnabledOrigins = []
+		}
+
 		self.isHydrating = false
+	}
+
+	private var shouldSkipHeadlessStandardPersistence: Bool {
+		self === Self.shared && !WindowFrameAutosave.isAutosaveEnabled
+	}
+
+	static func clampedSidebarWidth(_ width: CGFloat) -> CGFloat {
+		guard width.isFinite else { return SidebarPresentation.defaultWidth }
+		return min(SidebarPresentation.maximumWidth, max(SidebarPresentation.minimumWidth, width))
+	}
+
+	func setSidebarWidth(_ width: CGFloat) {
+		let clamped = Self.clampedSidebarWidth(width)
+		guard !isHydrating, !shouldSkipHeadlessStandardPersistence else { return }
+		if sidebarWidth != clamped || defaults.object(forKey: Key.sidebarWidth) == nil {
+			sidebarWidth = clamped
+			defaults.set(Double(clamped), forKey: Key.sidebarWidth)
+		}
+	}
+
+	func setSidebarPinned(_ pinned: Bool) {
+		guard !isHydrating, !shouldSkipHeadlessStandardPersistence else { return }
+		if sidebarPinned != pinned || defaults.object(forKey: Key.sidebarPinned) == nil {
+			sidebarPinned = pinned
+			defaults.set(pinned, forKey: Key.sidebarPinned)
+		}
+	}
+
+	func setWindowFrameDescriptor(_ descriptor: String?) {
+		guard !isHydrating, !shouldSkipHeadlessStandardPersistence else { return }
+		let trimmed = descriptor?.trimmingCharacters(in: .whitespacesAndNewlines)
+		let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
+		guard windowFrameDescriptor != normalized || (normalized != nil && defaults.object(forKey: Key.windowFrameDescriptor) == nil) else {
+			return
+		}
+		windowFrameDescriptor = normalized
+		if let normalized {
+			defaults.set(normalized, forKey: Key.windowFrameDescriptor)
+		} else {
+			defaults.removeObject(forKey: Key.windowFrameDescriptor)
+		}
+	}
+
+	func setWindowZoomed(_ zoomed: Bool) {
+		guard !isHydrating, !shouldSkipHeadlessStandardPersistence else { return }
+		if windowZoomed != zoomed || defaults.object(forKey: Key.windowZoomed) == nil {
+			windowZoomed = zoomed
+			defaults.set(zoomed, forKey: Key.windowZoomed)
+		}
+	}
+
+	func setWindowStayOnTop(_ stayOnTop: Bool) {
+		guard !isHydrating, !shouldSkipHeadlessStandardPersistence else { return }
+		if windowStayOnTop != stayOnTop || defaults.object(forKey: Key.windowStayOnTop) == nil {
+			windowStayOnTop = stayOnTop
+			defaults.set(stayOnTop, forKey: Key.windowStayOnTop)
+		}
+	}
+
+	func setDeveloperModeEnabled(_ enabled: Bool, forOrigin origin: String) {
+		guard !isHydrating, !shouldSkipHeadlessStandardPersistence else { return }
+		let normalized = origin.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !normalized.isEmpty else { return }
+		let changed: Bool
+		if enabled {
+			changed = developerModeEnabledOrigins.insert(normalized).inserted
+		} else {
+			changed = developerModeEnabledOrigins.remove(normalized) != nil
+		}
+		guard changed else { return }
+		defaults.set(developerModeEnabledOrigins.sorted(), forKey: Key.developerModeEnabledOrigins)
 	}
 
 	private static func readBool(_ defaults: UserDefaults, key: String, defaultValue: Bool) -> Bool {
@@ -883,6 +984,85 @@ final class BrowserPreferences: ObservableObject {
 			return isCustomSearchEngineURLValid
 		default:
 			return true
+		}
+	}
+
+	struct SearchEngineSyncSpec: Equatable {
+		let name: String
+		let keyword: String
+		let searchURL: String
+	}
+
+	private static func stableCustomSearchKeyword(for template: String, host: String) -> String {
+		var hash: UInt32 = 2166136261
+		for byte in template.utf8 {
+			hash ^= UInt32(byte)
+			hash = hash &* 16777619
+		}
+		let normalizedHost = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+		return String(format: "%@-%08x", normalizedHost.lowercased(), hash)
+	}
+
+	var searchEngineSyncSpec: SearchEngineSyncSpec {
+		switch searchEnginePreset {
+		case .google:
+			return SearchEngineSyncSpec(
+				name: "Google",
+				keyword: "google.com",
+				searchURL: "https://www.google.com/search?q={searchTerms}"
+			)
+		case .duckDuckGo:
+			return SearchEngineSyncSpec(
+				name: "DuckDuckGo",
+				keyword: "duckduckgo.com",
+				searchURL: "https://duckduckgo.com/?q={searchTerms}"
+			)
+		case .bing:
+			return SearchEngineSyncSpec(
+				name: "Bing",
+				keyword: "bing.com",
+				searchURL: "https://www.bing.com/search?q={searchTerms}"
+			)
+		case .brave:
+			return SearchEngineSyncSpec(
+				name: "Brave Search",
+				keyword: "search.brave.com",
+				searchURL: "https://search.brave.com/search?q={searchTerms}"
+			)
+		case .kagi:
+			return SearchEngineSyncSpec(
+				name: "Kagi",
+				keyword: "kagi.com",
+				searchURL: "https://kagi.com/search?q={searchTerms}"
+			)
+		case .ecosia:
+			return SearchEngineSyncSpec(
+				name: "Ecosia",
+				keyword: "ecosia.org",
+				searchURL: "https://www.ecosia.org/search?q={searchTerms}"
+			)
+		case .perplexity:
+			return SearchEngineSyncSpec(
+				name: "Perplexity",
+				keyword: "perplexity.ai",
+				searchURL: "https://www.perplexity.ai/search?q={searchTerms}"
+			)
+		case .custom:
+			let trimmed = customSearchEngineURL.trimmingCharacters(in: .whitespacesAndNewlines)
+			guard Self.isValidCustomSearchEngineURL(trimmed),
+			      let host = URLComponents(string: trimmed.replacingOccurrences(of: "%s", with: "query"))?.host,
+			      !host.isEmpty else {
+				return SearchEngineSyncSpec(
+					name: "Google",
+					keyword: "google.com",
+					searchURL: "https://www.google.com/search?q={searchTerms}"
+				)
+			}
+			return SearchEngineSyncSpec(
+				name: activeSearchEngineDisplayName,
+				keyword: Self.stableCustomSearchKeyword(for: trimmed, host: host),
+				searchURL: trimmed.replacingOccurrences(of: "%s", with: "{searchTerms}")
+			)
 		}
 	}
 

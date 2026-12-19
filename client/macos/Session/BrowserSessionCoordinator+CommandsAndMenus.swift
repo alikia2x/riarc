@@ -267,6 +267,7 @@ extension BrowserSessionCoordinator {
 				layout.inlineURLBar.dismiss()
 			}
 			layout.apply(p)
+			preferences.setSidebarPinned(p.pinned)
 		case .togglePinnedTabsCollapsed:
 			if let spaceID = state.activeSpace?.id {
 				togglePinnedSectionCollapsed(spaceID)
@@ -1585,7 +1586,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	func windowShouldClose(_ sender: NSWindow) -> Bool {
-		_ = api.pointee.request_quit?()
+		requestApplicationQuit()
 		return false
 	}
 }

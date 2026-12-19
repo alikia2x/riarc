@@ -250,7 +250,20 @@ extension BrowserSessionCoordinator {
 		cancelTabSwitcher()
 	}
 
+	func windowDidMove(_ notification: Notification) {
+		persistCurrentWindowState()
+	}
+
+	func windowDidResize(_ notification: Notification) {
+		persistCurrentWindowState()
+	}
+
+	func windowDidEndLiveResize(_ notification: Notification) {
+		persistCurrentWindowState()
+	}
+
 	func windowWillClose(_ notification: Notification) {
+		persistCurrentWindowState()
 		cancelTabSwitcher()
 	}
 

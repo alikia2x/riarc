@@ -60,6 +60,88 @@ enum WindowEditableTextFocusCoordinator {
 	}
 }
 
+enum WindowFrameAutosave {
+	static let mainWindowName = "RiArcBrowserWindow"
+	static let devToolsWindowName = "RiArcDevToolsWindow"
+	static let settingsWindowName = "RiArcSettingsWindow"
+
+	static var autosaveEnabledProvider: () -> Bool = {
+		NSApp?.activationPolicy() != .prohibited
+	}
+
+	static var isAutosaveEnabled: Bool {
+		autosaveEnabledProvider()
+	}
+
+	@discardableResult
+	static func apply(to window: NSWindow, name: String) -> Bool {
+		guard isAutosaveEnabled else {
+			return false
+		}
+		window.setFrameAutosaveName(name)
+		return window.setFrameUsingName(name)
+	}
+}
+
+enum WindowFramePersistence {
+	private static let minimumVisibleOverlap: CGFloat = 64
+
+	static func parseFrameRect(from descriptor: String) -> NSRect? {
+		let tokens = descriptor
+			.trimmingCharacters(in: .whitespacesAndNewlines)
+			.split(whereSeparator: \.isWhitespace)
+		guard tokens.count >= 4,
+		      let x = Double(tokens[0]),
+		      let y = Double(tokens[1]),
+		      let width = Double(tokens[2]),
+		      let height = Double(tokens[3]),
+		      x.isFinite, y.isFinite, width.isFinite, height.isFinite,
+		      width > 0, height > 0 else {
+			return nil
+		}
+		return NSRect(x: x, y: y, width: width, height: height)
+	}
+
+	static func resolvedFrame(
+		from descriptor: String,
+		minSize: NSSize,
+		screens: [NSRect]
+	) -> NSRect? {
+		guard let parsed = parseFrameRect(from: descriptor) else {
+			return nil
+		}
+		var width = max(parsed.width, minSize.width)
+		var height = max(parsed.height, minSize.height)
+		guard !screens.isEmpty else {
+			return NSRect(x: parsed.origin.x, y: parsed.origin.y, width: width, height: height)
+		}
+
+		let rawRect = NSRect(x: parsed.origin.x, y: parsed.origin.y, width: width, height: height)
+		let matchingScreen = screens.first { visible in
+			let intersection = rawRect.intersection(visible)
+			return !intersection.isNull
+				&& intersection.width >= min(minimumVisibleOverlap, visible.width)
+				&& intersection.height >= min(minimumVisibleOverlap, visible.height)
+		}
+
+		let targetScreen = matchingScreen ?? screens[0]
+		width = min(width, targetScreen.width)
+		height = min(height, targetScreen.height)
+		width = max(width, min(minSize.width, targetScreen.width))
+		height = max(height, min(minSize.height, targetScreen.height))
+
+		if matchingScreen != nil {
+			let clampedX = min(max(rawRect.origin.x, targetScreen.minX), targetScreen.maxX - width)
+			let clampedY = min(max(rawRect.origin.y, targetScreen.minY), targetScreen.maxY - height)
+			return NSRect(x: clampedX, y: clampedY, width: width, height: height)
+		}
+
+		let centeredX = targetScreen.midX - width * 0.5
+		let centeredY = targetScreen.midY - height * 0.5
+		return NSRect(x: centeredX, y: centeredY, width: width, height: height)
+	}
+}
+
 final class ArcWindow: NSWindow {
 	weak var commandDelegate: WindowCommandDelegate?
 	var preferences: BrowserPreferences = .shared
@@ -80,8 +162,7 @@ final class ArcWindow: NSWindow {
 		isReleasedWhenClosed = false
 		minSize = NSSize(width: 620, height: 420)
 		collectionBehavior = [.fullScreenPrimary]
-		setFrameAutosaveName("RiarcBrowserWindow")
-		if !setFrameUsingName("RiarcBrowserWindow") { center() }
+		center()
 	}
 
 	override var canBecomeKey: Bool { true }

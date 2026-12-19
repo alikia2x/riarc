@@ -3,10 +3,11 @@ import AppKit
 struct SidebarPresentation: Equatable {
 	static let minimumWidth: CGFloat = 220
 	static let maximumWidth: CGFloat = 420
+	static let defaultWidth: CGFloat = 280
 	static let libraryCompactWidth: CGFloat = 417
 	static let libraryStagePeekSliverWidth: CGFloat = 48
 	static let librarySpacesFallbackWidth: CGFloat = 860
-	var width: CGFloat = 280
+	var width: CGFloat = SidebarPresentation.defaultWidth
 	var pinned = true
 	var hovered = false
 	var hasActiveTab = false
@@ -88,6 +89,10 @@ struct SidebarPresentation: Equatable {
 	}
 
 	mutating func resize(to requestedWidth: CGFloat) {
+		guard requestedWidth.isFinite else {
+			width = Self.defaultWidth
+			return
+		}
 		width = min(Self.maximumWidth, max(Self.minimumWidth, requestedWidth))
 	}
 }

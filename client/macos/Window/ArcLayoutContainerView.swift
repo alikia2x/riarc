@@ -274,6 +274,7 @@ final class ArcLayoutContainerView: NSView {
     private(set) var activeTheme: SpaceTheme = .default
     private var backdropSwipeRecognizer = SpaceSwipeRecognizer()
     private(set) var presentation = SidebarPresentation()
+    var onSidebarWidthCommitted: ((CGFloat) -> Void)?
     private var isResizingSidebar = false
     private var resizeStartWidth: CGFloat?
     private var isDraggingSidebarItem = false
@@ -397,8 +398,12 @@ final class ArcLayoutContainerView: NSView {
         }
         sidebarResizeHandle.onEnd = { [weak self] in
             guard let self else { return }
+            let hadActiveResize = self.resizeStartWidth != nil || self.isResizingSidebar
             self.resizeStartWidth = nil
             self.sidebarResizeInteractionChanged(false)
+            if hadActiveResize {
+                self.onSidebarWidthCommitted?(self.presentation.width)
+            }
         }
         libraryStageDismissOverlay.onClickDismiss = { [weak self] in
             self?.sidebar.model.closeLibrary()
@@ -1658,6 +1663,9 @@ extension ArcLayoutContainerView: SidebarLayoutDelegate {
         var p = presentation
         p.resize(to: width)
         apply(p, animated: false)
+        if !isResizingSidebar {
+            onSidebarWidthCommitted?(p.width)
+        }
     }
 
     func sidebarHoverChanged(_ visible: Bool) {
