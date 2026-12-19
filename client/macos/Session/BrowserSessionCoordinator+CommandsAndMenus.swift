@@ -37,7 +37,7 @@ extension BrowserSessionCoordinator {
 		case .expandCurrentSplit:
 			guard let group = state.activeSplitGroup, state.activeItem != nil else { return false }
 			return state.splitMembers(for: group.id).count >= 2
-		case .toggleSidebar, .quit, .importWorkspace:
+		case .toggleSidebar, .quit, .importWorkspace, .openImportWizard:
 			return true
 		case .togglePinnedTabsCollapsed:
 			guard let spaceID = state.activeSpace?.id else { return false }
@@ -188,64 +188,42 @@ extension BrowserSessionCoordinator {
 
 	func importWorkspace(from source: ImportSource) {
 		lastRequestedImportSource = source
-		guard window.isVisible else { return }
+		presentImportWizard(preselectedBrowser: ImportBrowserKind.fromLegacySource(source))
+	}
 
-		let panel = NSOpenPanel()
-		panel.title = "Import from \(source.displayName)"
-		panel.prompt = "Import"
-		panel.canChooseFiles = true
-		panel.canChooseDirectories = true
-		panel.allowsMultipleSelection = false
-		if let defaultDir = defaultImportDirectory(for: source) {
-			panel.directoryURL = defaultDir
+	func presentImportWizard(
+		preselectedBrowser: ImportBrowserKind? = nil,
+		dependencies: ImportWizardDependencies? = nil
+	) {
+		lastRequestedImportBrowser = preselectedBrowser
+		bringMainWindowToFrontForModal()
+		prepareForOverlayFocus()
+
+		if let existing = ArcModalPresenter.activeOverlay(in: window), existing.modalID == .importWizard {
+			window.makeFirstResponder(existing)
+			return
 		}
 
-		panel.beginSheetModal(for: window) { [weak self] response in
-			guard let self, response == .OK, let selectedURL = panel.url else { return }
-			do {
-				let summary = try self.importWorkspace(from: selectedURL, source: source)
-				self.presentImportSummaryAlert(source: source, summary: summary)
-			} catch {
-				self.presentImportErrorAlert(source: source, error: error)
+		activeImportWizardViewModel?.cancelAndCleanup()
+		let engine = ImportEngine()
+		let resolvedDeps = dependencies ?? ImportWizardDependencies.live(engine: engine, host: self)
+		let viewModel = ImportWizardViewModel(
+			dependencies: resolvedDeps,
+			preselectedBrowserKind: preselectedBrowser
+		)
+		activeImportWizardViewModel = viewModel
+
+		ImportWizardModalPresenter.present(
+			in: window,
+			viewModel: viewModel,
+			onDismiss: { [weak self, weak viewModel] in
+				guard let self else { return }
+				if self.activeImportWizardViewModel === viewModel {
+					self.activeImportWizardViewModel = nil
+				}
 			}
-		}
-	}
-
-	private func defaultImportDirectory(for source: ImportSource) -> URL? {
-		let fm = FileManager.default
-		let home = fm.homeDirectoryForCurrentUser
-		switch source {
-		case .arc:
-			let dir = home.appendingPathComponent("Library/Application Support/Arc/User Data", isDirectory: true)
-			return fm.fileExists(atPath: dir.path) ? dir : nil
-		case .chrome:
-			let dir = home.appendingPathComponent("Library/Application Support/Google/Chrome", isDirectory: true)
-			return fm.fileExists(atPath: dir.path) ? dir : nil
-		case .safari:
-			let plist = home.appendingPathComponent("Library/Safari/Bookmarks.plist", isDirectory: false)
-			if fm.fileExists(atPath: plist.path) {
-				return plist.deletingLastPathComponent()
-			}
-			let dir = home.appendingPathComponent("Library/Safari", isDirectory: true)
-			return fm.fileExists(atPath: dir.path) ? dir : nil
-		}
-	}
-
-	private func presentImportSummaryAlert(source: ImportSource, summary: ImportSummary) {
-		let alert = NSAlert()
-		alert.messageText = "Imported from \(source.displayName)"
-		alert.informativeText = "Imported \(summary.spacesCount) spaces, \(summary.favoritesCount) favorites, \(summary.pinnedTabsCount) pinned tabs, \(summary.foldersCount) folders, and \(summary.todayTabsCount) today tabs."
-		alert.addButton(withTitle: "OK")
-		alert.beginSheetModal(for: window, completionHandler: nil)
-	}
-
-	private func presentImportErrorAlert(source: ImportSource, error: Error) {
-		let alert = NSAlert()
-		alert.alertStyle = .warning
-		alert.messageText = "Failed to Import from \(source.displayName)"
-		alert.informativeText = error.localizedDescription
-		alert.addButton(withTitle: "OK")
-		alert.beginSheetModal(for: window, completionHandler: nil)
+		)
+		viewModel.start()
 	}
 
 	func bringMainWindowToFrontForModal() {
@@ -473,6 +451,8 @@ extension BrowserSessionCoordinator {
 			_ = redoWorkspaceAction()
 		case .importWorkspace(let source):
 			importWorkspace(from: source)
+		case .openImportWizard:
+			presentImportWizard()
 		case .find:
 			openFindBar()
 		case .findNext:

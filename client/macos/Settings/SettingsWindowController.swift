@@ -14,6 +14,7 @@ protocol SettingsActionDelegate: AnyObject {
 	func settingsDeleteProfile(_ profileID: UUID)
 	func settingsOpenInternalURL(_ urlString: String, inProfileID profileID: UUID?)
 	func settingsShortcutsDidChange(_ preferences: BrowserPreferences)
+	func settingsOpenImportWizard()
 }
 
 extension SettingsActionDelegate {
@@ -28,6 +29,7 @@ extension SettingsActionDelegate {
 	func settingsDeleteProfile(_ profileID: UUID) {}
 	func settingsOpenInternalURL(_ urlString: String, inProfileID profileID: UUID?) {}
 	func settingsShortcutsDidChange(_ preferences: BrowserPreferences) {}
+	func settingsOpenImportWizard() {}
 }
 
 final class SettingsViewModel: ObservableObject {
@@ -182,6 +184,10 @@ final class SettingsViewModel: ObservableObject {
 
 	func openSearchSettings() {
 		selectTab(.general)
+	}
+
+	func requestOpenImportWizard() {
+		actionDelegate?.settingsOpenImportWizard()
 	}
 
 	func beginRecordingShortcut(for commandID: String) {

@@ -941,6 +941,7 @@ extension BrowserSessionCoordinator {
 			builtInActions.append((.clearTodayTabs, "Clear Today Tabs", "trash"))
 		}
 		builtInActions.append((.openLibrary, "Open Library", "archivebox"))
+		builtInActions.append((.openImportWizard, "Import from Browser…", "arrow.down.circle"))
 		builtInActions.append((.toggleSidebar, "Toggle Sidebar", "sidebar.left"))
 
 		for action in builtInActions {
@@ -1121,6 +1122,20 @@ extension BrowserSessionCoordinator {
 			primaryCandidateIndex = nil
 		}
 
+		// Surface "Import from Browser…" when the query matches import/browser action keywords.
+		if !trimmedQuery.isEmpty && Self.matchesImportWizardAction(query: trimmedQuery) && entries.count < maxSuggestions {
+			entries.append(.action(command: .openImportWizard, title: "Import from Browser…"))
+			keys.append("action\nImport from Browser…")
+			suggestions.append(
+				CommandBarSuggestion(
+					title: "Import from Browser…",
+					detail: "Bring over data from another browser",
+					kind: .action(symbol: "arrow.down.circle"),
+					faviconKey: nil
+				)
+			)
+		}
+
 		let remainingOmnibarCandidates = omnibarCandidates.enumerated()
 			.filter { $0.offset != primaryCandidateIndex }
 			.map(\.element)
@@ -1254,6 +1269,19 @@ extension BrowserSessionCoordinator {
 			preserveExplicitSelection: matchedSelectedIndex != nil
 		)
 		resolveFavicons(for: suggestions)
+	}
+
+	static func matchesImportWizardAction(query: String) -> Bool {
+		let tokens = query
+			.trimmingCharacters(in: .whitespacesAndNewlines)
+			.lowercased()
+			.split(whereSeparator: \.isWhitespace)
+		guard !tokens.isEmpty else { return false }
+		let keywords = ["import", "browser", "bookmarks", "migrate"]
+		return tokens.allSatisfy { token in
+			guard token.count >= 2 else { return false }
+			return keywords.contains { $0.hasPrefix(token) }
+		}
 	}
 
 	private func resolveFavicons(for suggestions: [CommandBarSuggestion]) {

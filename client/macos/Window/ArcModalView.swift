@@ -8,6 +8,7 @@ enum ArcModalID: Equatable {
 	case deleteFolder(UUID)
 	case quitConfirmation
 	case extensionPrompt(UInt64)
+	case importWizard
 }
 
 enum ArcModalKeycap: Equatable {

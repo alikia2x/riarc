@@ -260,6 +260,25 @@ private struct GeneralSettingsPane: View {
 					}
 					.padding(.horizontal, 14)
 					.padding(.vertical, 12)
+
+					SettingsRowDivider(isDark: isDark)
+
+					HStack(spacing: 12) {
+						VStack(alignment: .leading, spacing: 2) {
+							Text("Import from another browser")
+								.font(.system(size: 13, weight: .regular))
+								.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
+							Text("Bring over Spaces, bookmarks, history, extensions, and more.")
+								.font(.system(size: 11.5))
+								.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
+						}
+						Spacer(minLength: 12)
+						SettingsActionPillButton(title: "Import…", isDark: isDark) {
+							viewModel.requestOpenImportWizard()
+						}
+					}
+					.padding(.horizontal, 14)
+					.padding(.vertical, 11)
 				}
 			}
 			.padding(.horizontal, 28)

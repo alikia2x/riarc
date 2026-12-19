@@ -322,13 +322,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			)
 		)
 
-		let importItem = NSMenuItem(title: "Import From", action: nil, keyEquivalent: "")
-		let importMenu = NSMenu(title: "Import From")
-		for source in ImportSource.allCases {
-			add(.importWorkspace(source), to: importMenu)
-		}
-		importItem.submenu = importMenu
-		appMenu.addItem(importItem)
+		add(.openImportWizard, to: appMenu, titleOverride: "Import From…")
 
 		appMenu.addItem(NSMenuItem.separator())
 
@@ -1472,5 +1466,9 @@ private final class CoordinatorSettingsAdapter: SettingsActionDelegate {
 
 	func settingsShortcutsDidChange(_ preferences: BrowserPreferences) {
 		menuController?.applyShortcutOverrides(from: preferences)
+	}
+
+	func settingsOpenImportWizard() {
+		coordinator?.presentImportWizard()
 	}
 }

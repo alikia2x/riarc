@@ -83,6 +83,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var historyRequestProfilesByID: [UInt64: UUID] = [:]
 	var backgroundImportOpenedProfileIDs: Set<UUID> = []
 	var backgroundImportProfileWaiters: [UUID: [(ri_handle?) -> Void]] = [:]
+	var activeImportWizardViewModel: ImportWizardViewModel?
+	var lastRequestedImportBrowser: ImportBrowserKind?
 
 	enum ActiveOmnibarSurface {
 		case commandBar
@@ -528,6 +530,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		backgroundImportProfileWaiters.removeAll()
 		backgroundImportOpenedProfileIDs.removeAll()
+		activeImportWizardViewModel?.cancelAndCleanup()
+		activeImportWizardViewModel = nil
 		uninstallDockMenuProvider()
 		sdkBridge.invalidate()
 

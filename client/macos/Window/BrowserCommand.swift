@@ -54,6 +54,7 @@ enum BrowserCommand: Equatable {
     case undoWorkspace
     case redoWorkspace
     case importWorkspace(ImportSource)
+    case openImportWizard
     case find
     case findNext
     case findPrevious
@@ -115,6 +116,7 @@ enum BrowserCommand: Equatable {
         case .undoWorkspace: return "Undo"
         case .redoWorkspace: return "Redo"
         case .importWorkspace(let source): return source.displayName
+        case .openImportWizard: return "Import from Browser…"
         case .find: return "Find…"
         case .findNext: return "Find Next"
         case .findPrevious: return "Find Previous"
@@ -174,7 +176,7 @@ enum BrowserCommand: Equatable {
         case .reopenClosedTab: return "T"
         case .undoWorkspace: return "z"
         case .redoWorkspace: return "Z"
-        case .importWorkspace: return ""
+        case .importWorkspace, .openImportWizard: return ""
         case .find: return "f"
         case .findNext: return "g"
         case .findPrevious: return "G"
@@ -222,7 +224,7 @@ enum BrowserCommand: Equatable {
             return [.control, .shift]
         case .separateFromSplit, .expandCurrentSplit, .clearCookiesAndRefresh, .clearCacheAndRefresh,
              .togglePinnedTabsCollapsed, .revealTabInSidebar, .resetPinnedTab, .resetAllTabsInSpace,
-             .newFolder, .newSpace, .toggleMuteTab, .sleepTab, .importWorkspace,
+             .newFolder, .newSpace, .toggleMuteTab, .sleepTab, .importWorkspace, .openImportWizard,
              .showNetworkInspector, .capturePortrait, .toggleSplitOrientation:
             return []
         }
@@ -230,7 +232,7 @@ enum BrowserCommand: Equatable {
 
     var scope: BrowserCommandScope {
         switch self {
-        case .quit, .importWorkspace, .openSettings:
+        case .quit, .importWorkspace, .openImportWizard, .openSettings:
             return .application
         case .newTab, .newSplit, .toggleSplitOrientation, .editLocation, .toggleSidebar,
              .togglePinnedTabsCollapsed, .selectNextTab, .selectPreviousTab, .selectTab,

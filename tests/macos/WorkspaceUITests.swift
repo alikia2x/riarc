@@ -365,10 +365,9 @@ enum WorkspaceUITests {
 					return nil
 				}
 
-				for source in ImportSource.allCases {
-					let item = findMenuItem(title: source.displayName)!
-					precondition(coordinator.validateMenuItem(item))
-				}
+				let importWizardMenuItem = findMenuItem(command: .openImportWizard)!
+				precondition(importWizardMenuItem.title == "Import From…")
+				precondition(coordinator.validateMenuItem(importWizardMenuItem))
 				precondition(findMenuItem(command: .resetPinnedTab) != nil)
 				precondition(findMenuItem(command: .togglePinActiveTab) != nil)
 				let newFolderItem = findMenuItem(command: .newFolder)!
@@ -498,6 +497,9 @@ enum WorkspaceUITests {
 
 				coordinator.perform(.importWorkspace(.arc))
 				precondition(coordinator.lastRequestedImportSource == .arc)
+				precondition(coordinator.lastRequestedImportBrowser == .arc)
+				precondition(ImportWizardModalPresenter.isPresented(in: coordinator.window))
+				coordinator.activeImportWizardViewModel?.finishAndDismiss()
 
 				// Deleting all Spaces must not crash selectSpace(1) validation or execution
 				for spaceID in coordinator.snapshot.spaces.map(\.id) {
