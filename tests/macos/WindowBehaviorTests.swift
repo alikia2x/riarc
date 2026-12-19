@@ -7,6 +7,20 @@ enum WindowBehaviorTests {
 		var performMiniaturizeCount = 0
 		var performCloseCount = 0
 		var simulatedZoomed = false
+		var simulatedFullScreen = false
+
+		override var styleMask: NSWindow.StyleMask {
+			get {
+				var mask = super.styleMask
+				if simulatedFullScreen {
+					mask.insert(.fullScreen)
+				}
+				return mask
+			}
+			set {
+				super.styleMask = newValue
+			}
+		}
 
 		override var isZoomed: Bool {
 			simulatedZoomed
@@ -174,6 +188,7 @@ enum WindowBehaviorTests {
 		testSettingsAndDevToolsDoubleClickContracts()
 		testCmdWClosesWindowWhenEmptyAndPreservesPrecedence()
 		testCmdWOnAuxiliaryWindows()
+		testWindowCornerMaskAndBorderInvariants()
 		print("WindowBehaviorTests passed.")
 	}
 
@@ -627,5 +642,167 @@ enum WindowBehaviorTests {
 		precondition(popupController.window!.performKeyEquivalent(with: popupCmdW))
 		precondition(popupDelegate.closeRequests == 1, "Cmd+W on StandalonePopupWindow must close popup")
 		popupController.dismissProgrammatically()
+	}
+
+	private static func sampleMaskAlphaCorners(of mask: NSImage, size: NSSize) -> (tl: CGFloat, tr: CGFloat, bl: CGFloat, br: CGFloat, center: CGFloat, edges: [CGFloat]) {
+		let w = Int(size.width)
+		let h = Int(size.height)
+		let rep = NSBitmapImageRep(
+			bitmapDataPlanes: nil,
+			pixelsWide: w,
+			pixelsHigh: h,
+			bitsPerSample: 8,
+			samplesPerPixel: 4,
+			hasAlpha: true,
+			isPlanar: false,
+			colorSpaceName: .deviceRGB,
+			bytesPerRow: 0,
+			bitsPerPixel: 0
+		)!
+		NSGraphicsContext.saveGraphicsState()
+		NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+		NSColor.clear.setFill()
+		NSRect(x: 0, y: 0, width: w, height: h).fill()
+		mask.draw(in: NSRect(x: 0, y: 0, width: w, height: h))
+		NSGraphicsContext.restoreGraphicsState()
+		func alpha(_ x: Int, _ y: Int) -> CGFloat {
+			rep.colorAt(x: x, y: y)?.alphaComponent ?? -1
+		}
+		return (
+			tl: alpha(0, 0),
+			tr: alpha(w - 1, 0),
+			bl: alpha(0, h - 1),
+			br: alpha(w - 1, h - 1),
+			center: alpha(w / 2, h / 2),
+			edges: [alpha(w / 2, 0), alpha(w / 2, h - 1), alpha(0, h / 2), alpha(w - 1, h / 2)]
+		)
+	}
+
+	private static func testWindowCornerMaskAndBorderInvariants() {
+		// Verify continuous 9-slice mask cap insets and all 4 corner alphas across OS radii and scales.
+		for radius in [ArcLayoutContainerView.windowCornerRadius, ArcLayoutContainerView.modernWindowCornerRadius] {
+			let expectedCap = ArcLayoutContainerView.windowCornerMaskCapInset(for: radius)
+			for scale: CGFloat in [1.0, 2.0] {
+				let mask = ArcLayoutContainerView.makeWindowCornerMaskImage(cornerRadius: radius, scale: scale)
+				precondition(mask.resizingMode == .stretch, "window corner mask must be stretchable")
+				precondition(mask.capInsets.top == expectedCap &&
+				             mask.capInsets.left == expectedCap &&
+				             mask.capInsets.bottom == expectedCap &&
+				             mask.capInsets.right == expectedCap,
+				             "window corner mask capInsets must cover the full continuous curve")
+				guard let rep = mask.representations.first as? NSBitmapImageRep else {
+					fatalError("expected NSBitmapImageRep backing for window corner mask")
+				}
+				let expectedPixels = Int((mask.size.width * scale).rounded(.up))
+				precondition(rep.pixelsWide == expectedPixels && rep.pixelsHigh == expectedPixels,
+				             "window corner mask backing resolution must match scale factor \(scale)")
+				let sampled = sampleMaskAlphaCorners(of: mask, size: NSSize(width: 400, height: 300))
+				precondition(sampled.tl == 0 && sampled.tr == 0 && sampled.bl == 0 && sampled.br == 0,
+				             "all four outer corners of window mask must be transparent (got \(sampled))")
+				precondition(sampled.center == 1 && sampled.edges.allSatisfy { $0 == 1 },
+				             "window mask center and edge midpoints must be opaque (got \(sampled))")
+			}
+		}
+
+		let window = ArcWindow()
+		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1280, height: 820))
+		window.contentView = container
+		var docked = SidebarPresentation()
+		docked.pinned = true
+		docked.resize(to: 240)
+		container.apply(docked, animated: false)
+		container.applyTheme(.ocean, animated: false)
+		container.layoutSubtreeIfNeeded()
+
+		// Window transparency, shadow, and titlebar style invariants.
+		precondition(!window.isOpaque && window.backgroundColor == .clear && window.hasShadow,
+		             "ArcWindow must remain transparent with native drop shadow")
+		precondition(window.titlebarAppearsTransparent && window.titleVisibility == .hidden &&
+		             window.styleMask.contains(.fullSizeContentView),
+		             "ArcWindow must keep transparent full-size content titlebar")
+
+		let expectedRadius = ArcLayoutContainerView.resolvedWindowCornerRadius(
+			hostCornerRadius: container.superview?.layer?.cornerRadius
+		)
+
+		func assertRoundedChrome(label: String, expectBorderVisible: Bool) {
+			precondition(container.layer?.cornerRadius == 0 && container.layer?.masksToBounds == false,
+			             "\(label): root container must stay unclipped so behind-window vibrancy uses maskImage")
+			precondition(container.background.material == .sidebar &&
+			             container.background.blendingMode == .behindWindow &&
+			             container.background.state == .followsWindowActiveState &&
+			             (container.background.layer?.cornerRadius ?? 0) == 0,
+			             "\(label): backdrop vibrancy invariants violated")
+			guard let mask = container.background.maskImage else {
+				fatalError("\(label): backdrop NSVisualEffectView must have a window corner maskImage")
+			}
+			precondition(mask.resizingMode == .stretch)
+			let sampled = sampleMaskAlphaCorners(of: mask, size: NSSize(width: 200, height: 150))
+			precondition(sampled.tl == 0 && sampled.tr == 0 && sampled.bl == 0 && sampled.br == 0 && sampled.center == 1,
+			             "\(label): backdrop maskImage must clear all four outer corners")
+			precondition(container.tint.layer?.cornerRadius == expectedRadius &&
+			             container.tint.layer?.cornerCurve == .continuous &&
+			             container.tint.layer?.masksToBounds == true,
+			             "\(label): tint layer must clip tint/gradient/noise to continuous window radius")
+			precondition(container.windowBorderView.frame == container.bounds &&
+			             container.windowBorderView.layer?.cornerRadius == expectedRadius &&
+			             container.windowBorderView.layer?.cornerCurve == .continuous &&
+			             container.windowBorderView.layer?.borderWidth == ArcLayoutContainerView.windowBorderWidth &&
+			             container.windowBorderView.layer?.masksToBounds == false &&
+			             container.windowBorderView.isHidden == !expectBorderVisible,
+			             "\(label): window border invariants violated")
+		}
+
+		// 1. Unzoomed state.
+		assertRoundedChrome(label: "unzoomed", expectBorderVisible: true)
+
+		// 2. Zoomed / filled state.
+		if let visibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame {
+			window.setFrame(visibleFrame, display: false)
+			container.layoutSubtreeIfNeeded()
+			precondition(window.isZoomed, "window filled to screen visibleFrame must report isZoomed")
+			assertRoundedChrome(label: "zoomed", expectBorderVisible: true)
+		}
+
+		// 3. Windowed HTML5 fullscreen hides border while preserving corner mask/clipping.
+		container.setHTML5FullScreen(true)
+		container.layoutSubtreeIfNeeded()
+		assertRoundedChrome(label: "windowed HTML5 fullscreen", expectBorderVisible: false)
+		container.setHTML5FullScreen(false)
+		container.layoutSubtreeIfNeeded()
+		assertRoundedChrome(label: "post HTML5 fullscreen", expectBorderVisible: true)
+
+		// 4. Native fullscreen clears corner mask, tint clipping, and border.
+		let fullScreenWindow = TrackingActionWindow(
+			contentRect: NSRect(x: 100, y: 100, width: 1280, height: 820),
+			styleMask: [.titled, .fullSizeContentView, .closable, .miniaturizable, .resizable],
+			backing: .buffered,
+			defer: false
+		)
+		let fullScreenContainer = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1280, height: 820))
+		fullScreenWindow.contentView = fullScreenContainer
+		fullScreenContainer.layoutSubtreeIfNeeded()
+		precondition(fullScreenContainer.background.maskImage != nil && !fullScreenContainer.windowBorderView.isHidden)
+
+		fullScreenWindow.simulatedFullScreen = true
+		fullScreenContainer.syncWindowCornerChrome()
+		fullScreenContainer.layoutSubtreeIfNeeded()
+		precondition(fullScreenContainer.background.maskImage == nil,
+		             "native fullscreen must clear backdrop corner maskImage")
+		precondition(fullScreenContainer.tint.layer?.cornerRadius == 0 && fullScreenContainer.tint.layer?.masksToBounds == false,
+		             "native fullscreen must disable tint corner clipping")
+		precondition(fullScreenContainer.windowBorderView.layer?.cornerRadius == 0 && fullScreenContainer.windowBorderView.isHidden,
+		             "native fullscreen must hide window border and clear corner radius")
+
+		// 5. Exiting native fullscreen restores rounded mask, tint clipping, and border.
+		fullScreenWindow.simulatedFullScreen = false
+		fullScreenContainer.syncWindowCornerChrome()
+		fullScreenContainer.layoutSubtreeIfNeeded()
+		precondition(fullScreenContainer.background.maskImage != nil &&
+		             fullScreenContainer.tint.layer?.cornerRadius == expectedRadius &&
+		             fullScreenContainer.tint.layer?.masksToBounds == true &&
+		             fullScreenContainer.windowBorderView.layer?.cornerRadius == expectedRadius &&
+		             !fullScreenContainer.windowBorderView.isHidden,
+		             "exiting native fullscreen must restore rounded mask, tint clipping, and window border")
 	}
 }

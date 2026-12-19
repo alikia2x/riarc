@@ -568,6 +568,7 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 
 	func windowDidEnterFullScreen(_ notification: Notification) {
 		layout.sidebar.trafficLightHost.endFullScreenTransition()
+		layout.syncWindowCornerChrome()
 		state.tabRuntime.windowFullScreenTransition = .idle
 		if state.tabRuntime.pendingExitWindowFullScreenAfterEnter {
 			state.tabRuntime.pendingExitWindowFullScreenAfterEnter = false
@@ -583,6 +584,7 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 
 	func windowDidExitFullScreen(_ notification: Notification) {
 		layout.sidebar.trafficLightHost.endFullScreenTransition()
+		layout.syncWindowCornerChrome()
 		state.tabRuntime.windowFullScreenTransition = .idle
 		if state.tabRuntime.pendingEnterWindowFullScreenAfterExit {
 			state.tabRuntime.pendingEnterWindowFullScreenAfterExit = false
@@ -598,6 +600,7 @@ extension BrowserSessionCoordinator: DevToolsWindowDelegate {
 
 	func windowDidFailToEnterFullScreen(_ window: NSWindow) {
 		layout.sidebar.trafficLightHost.endFullScreenTransition()
+		layout.syncWindowCornerChrome()
 		state.tabRuntime.windowFullScreenTransition = .idle
 		state.tabRuntime.pendingExitWindowFullScreenAfterEnter = false
 	}

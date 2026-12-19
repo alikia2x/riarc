@@ -205,6 +205,67 @@ final class ArcLayoutContainerView: NSView {
     static let windowCornerRadius: CGFloat = 12
     static let modernWindowCornerRadius: CGFloat = 16
 
+    static func windowCornerMaskCapInset(for cornerRadius: CGFloat) -> CGFloat {
+        ceil(cornerRadius * 1.55) + 1
+    }
+
+    private struct WindowCornerMaskKey: Hashable {
+        let radiusTenths: Int
+        let scaleHundredths: Int
+    }
+
+    private static var windowCornerMaskCache: [WindowCornerMaskKey: NSImage] = [:]
+
+    static func makeWindowCornerMaskImage(cornerRadius: CGFloat, scale: CGFloat) -> NSImage {
+        let resolvedScale = max(1.0, scale)
+        let cap = windowCornerMaskCapInset(for: cornerRadius)
+        let side = cap * 2 + 4
+        let pixelSide = Int((side * resolvedScale).rounded(.up))
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixelSide,
+            pixelsHigh: pixelSide,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )!
+        rep.size = NSSize(width: side, height: side)
+        if let ctx = NSGraphicsContext(bitmapImageRep: rep)?.cgContext {
+            ctx.saveGState()
+            ctx.clear(CGRect(x: 0, y: 0, width: side, height: side))
+            let maskLayer = CALayer()
+            maskLayer.frame = CGRect(x: 0, y: 0, width: side, height: side)
+            maskLayer.backgroundColor = NSColor.black.cgColor
+            maskLayer.cornerRadius = cornerRadius
+            maskLayer.cornerCurve = .continuous
+            maskLayer.contentsScale = resolvedScale
+            maskLayer.render(in: ctx)
+            ctx.restoreGState()
+        }
+        let image = NSImage(size: NSSize(width: side, height: side))
+        image.addRepresentation(rep)
+        image.capInsets = NSEdgeInsets(top: cap, left: cap, bottom: cap, right: cap)
+        image.resizingMode = .stretch
+        return image
+    }
+
+    private static func cachedWindowCornerMaskImage(cornerRadius: CGFloat, scale: CGFloat) -> NSImage {
+        let key = WindowCornerMaskKey(
+            radiusTenths: Int((cornerRadius * 10).rounded()),
+            scaleHundredths: Int((max(1.0, scale) * 100).rounded())
+        )
+        if let cached = windowCornerMaskCache[key] {
+            return cached
+        }
+        let created = makeWindowCornerMaskImage(cornerRadius: cornerRadius, scale: scale)
+        windowCornerMaskCache[key] = created
+        return created
+    }
+
     static func resolvedWindowCornerRadius(
         hostCornerRadius: CGFloat?,
         osMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
@@ -294,8 +355,8 @@ final class ArcLayoutContainerView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        // Titled ArcWindow relies on NSThemeFrame for native window corner rounding;
-        // avoid redundant layer corner-clipping over NSVisualEffectView.
+        // Keep the root container unclipped so behind-window vibrancy is masked solely via
+        // background.maskImage (avoiding CALayer corner halos); tint.layer clips tint/gradient/noise.
         background.material = .sidebar
         background.blendingMode = .behindWindow
         background.state = .followsWindowActiveState
@@ -444,12 +505,55 @@ final class ArcLayoutContainerView: NSView {
         syncStageChromeVisibility()
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncWindowCornerChrome()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        syncWindowCornerChrome()
+    }
+
+    func syncWindowCornerChrome() {
+        let inNativeFullScreen = window?.styleMask.contains(.fullScreen) == true
+        let activeCornerRadius: CGFloat = inNativeFullScreen
+            ? 0
+            : Self.resolvedWindowCornerRadius(hostCornerRadius: superview?.layer?.cornerRadius)
+        let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+        let nextMask = activeCornerRadius > 0
+            ? Self.cachedWindowCornerMaskImage(cornerRadius: activeCornerRadius, scale: scale)
+            : nil
+        if background.maskImage !== nextMask {
+            background.maskImage = nextMask
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let shouldClipTint = activeCornerRadius > 0
+        if tint.layer?.cornerRadius != activeCornerRadius {
+            tint.layer?.cornerRadius = activeCornerRadius
+        }
+        if tint.layer?.cornerCurve != .continuous {
+            tint.layer?.cornerCurve = .continuous
+        }
+        if tint.layer?.masksToBounds != shouldClipTint {
+            tint.layer?.masksToBounds = shouldClipTint
+        }
+        if windowBorderView.layer?.cornerRadius != activeCornerRadius {
+            windowBorderView.layer?.cornerRadius = activeCornerRadius
+        }
+        if windowBorderView.layer?.cornerCurve != .continuous {
+            windowBorderView.layer?.cornerCurve = .continuous
+        }
+        CATransaction.commit()
+        windowBorderView.isHidden = isHTML5FullScreen || inNativeFullScreen
+    }
+
     private func syncStageChromeVisibility() {
         let hideOuterChrome = stage.isSplitMode || isHTML5FullScreen
         stageShadowView.isHidden = hideOuterChrome || stage.showsEmptyBackdrop
         stageBorderView.isHidden = hideOuterChrome
-        let inNativeFullScreen = window?.styleMask.contains(.fullScreen) == true
-        windowBorderView.isHidden = isHTML5FullScreen || inNativeFullScreen
+        syncWindowCornerChrome()
     }
 
     func setHTML5FullScreen(_ active: Bool, targetItemID: UUID? = nil) {
@@ -1593,10 +1697,6 @@ final class ArcLayoutContainerView: NSView {
         )
         if stageBorderView.frame != stageRect { stageBorderView.frame = stageRect }
         if windowBorderView.frame != bounds { windowBorderView.frame = bounds }
-        let resolvedWindowRadius = Self.resolvedWindowCornerRadius(hostCornerRadius: superview?.layer?.cornerRadius)
-        if windowBorderView.layer?.cornerRadius != resolvedWindowRadius {
-            windowBorderView.layer?.cornerRadius = resolvedWindowRadius
-        }
         CATransaction.commit()
         syncStageChromeVisibility()
         if libraryStageDismissOverlay.frame != stageRect { libraryStageDismissOverlay.frame = stageRect }
