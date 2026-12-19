@@ -205,6 +205,80 @@ final class LocalFileMetadataCache {
 	}
 }
 
+// MARK: - Native Overlay Scrollbars
+
+final class ArcOverlayScrollerEnforcerView: NSView {
+	private var styleObserver: NSObjectProtocol?
+
+	static func applyOverlayStyle(to scrollView: NSScrollView) {
+		if scrollView.scrollerStyle != .overlay {
+			scrollView.scrollerStyle = .overlay
+		}
+		if !scrollView.autohidesScrollers {
+			scrollView.autohidesScrollers = true
+		}
+		if scrollView.drawsBackground {
+			scrollView.drawsBackground = false
+		}
+		if scrollView.contentView.drawsBackground {
+			scrollView.contentView.drawsBackground = false
+		}
+	}
+
+	func applyIfPossible() {
+		if let scrollView = enclosingScrollView {
+			Self.applyOverlayStyle(to: scrollView)
+		}
+	}
+
+	override func viewDidMoveToSuperview() {
+		super.viewDidMoveToSuperview()
+		applyIfPossible()
+	}
+
+	override func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		applyIfPossible()
+		if window != nil, styleObserver == nil {
+			styleObserver = NotificationCenter.default.addObserver(
+				forName: NSScroller.preferredScrollerStyleDidChangeNotification,
+				object: nil,
+				queue: .main
+			) { [weak self] _ in
+				self?.applyIfPossible()
+			}
+		} else if window == nil, let styleObserver {
+			NotificationCenter.default.removeObserver(styleObserver)
+			self.styleObserver = nil
+		}
+	}
+
+	deinit {
+		if let styleObserver {
+			NotificationCenter.default.removeObserver(styleObserver)
+		}
+	}
+}
+
+struct ArcOverlayScrollerBridge: NSViewRepresentable {
+	func makeNSView(context: Context) -> ArcOverlayScrollerEnforcerView {
+		let view = ArcOverlayScrollerEnforcerView(frame: .zero)
+		return view
+	}
+
+	func updateNSView(_ nsView: ArcOverlayScrollerEnforcerView, context: Context) {
+		nsView.applyIfPossible()
+	}
+}
+
+extension View {
+	/// Forces the enclosing AppKit NSScrollView to use translucent macOS overlay
+	/// scrollbars instead of a legacy opaque scrollbar track.
+	func arcOverlayScrollbars() -> some View {
+		background(ArcOverlayScrollerBridge().frame(width: 0, height: 0).allowsHitTesting(false))
+	}
+}
+
 // MARK: - QuickLook Thumbnail Cache & View
 
 final class QuickLookThumbnailCache {
@@ -313,6 +387,7 @@ struct QuickLookThumbnailView: View {
 	var size: CGSize = CGSize(width: 32, height: 32)
 	var cornerRadius: CGFloat = 6
 	var fillAspect: Bool = false
+	var fillContainer: Bool = false
 
 	@Environment(\.displayScale) private var displayScale
 	@State private var thumbnail: NSImage?
@@ -321,7 +396,20 @@ struct QuickLookThumbnailView: View {
 	var body: some View {
 		Group {
 			if let thumbnail {
-				if fillAspect {
+				if fillContainer {
+					Color.clear
+						.frame(maxWidth: .infinity)
+						.frame(height: size.height)
+						.overlay(
+							Image(nsImage: thumbnail)
+								.renderingMode(.original)
+								.resizable()
+								.interpolation(.high)
+								.scaledToFill()
+						)
+						.clipped()
+						.clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+				} else if fillAspect {
 					Image(nsImage: thumbnail)
 						.renderingMode(.original)
 						.resizable()
@@ -338,6 +426,18 @@ struct QuickLookThumbnailView: View {
 						.frame(width: size.width, height: size.height)
 						.clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
 				}
+			} else if fillContainer {
+				Color.clear
+					.frame(maxWidth: .infinity)
+					.frame(height: size.height)
+					.overlay(
+						Image(nsImage: fallbackIcon)
+							.renderingMode(.original)
+							.resizable()
+							.interpolation(.high)
+							.scaledToFit()
+							.frame(width: 32, height: 32)
+					)
 			} else {
 				Image(nsImage: fallbackIcon)
 					.renderingMode(.original)
@@ -873,10 +973,10 @@ struct SidebarMediaView: View {
 								.padding(.top, index == 0 ? 2 : 10)
 
 							let columns = [
-								GridItem(.flexible(minimum: 80), spacing: 8),
-								GridItem(.flexible(minimum: 80), spacing: 8)
+								GridItem(.flexible(minimum: 80), spacing: 10),
+								GridItem(.flexible(minimum: 80), spacing: 10)
 							]
-							LazyVGrid(columns: columns, spacing: 8) {
+							LazyVGrid(columns: columns, spacing: 12) {
 								ForEach(section.items) { item in
 									MediaGridTileView(
 										item: item,
@@ -894,6 +994,7 @@ struct SidebarMediaView: View {
 						}
 					}
 					.padding(.bottom, 10)
+					.arcOverlayScrollbars()
 				}
 				.frame(maxWidth: .infinity, maxHeight: .infinity)
 			}
@@ -906,7 +1007,15 @@ struct SidebarMediaView: View {
 	}
 }
 
-private struct MediaGridTileView: View {
+enum LibraryMediaTileMetrics {
+	static let thumbnailHeight: CGFloat = 80
+	static let thumbnailCornerRadius: CGFloat = 8
+	static let thumbnailRequestWidth: CGFloat = 180
+	static let usesLetterboxBackdrop = false
+	static let wrapsTitleInHoverBox = false
+}
+
+struct MediaGridTileView: View {
 	let item: LocalMediaItem
 	let colors: BrowserColors
 	let onOpen: () -> Void
@@ -920,22 +1029,33 @@ private struct MediaGridTileView: View {
 	}
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: 4) {
+		VStack(alignment: .leading, spacing: 5) {
 			ZStack(alignment: .topTrailing) {
 				QuickLookThumbnailView(
 					filePath: item.filePath,
 					fallbackIcon: fallbackIcon,
-					size: CGSize(width: 110, height: 76),
-					cornerRadius: 8,
-					fillAspect: true
+					size: CGSize(
+						width: LibraryMediaTileMetrics.thumbnailRequestWidth,
+						height: LibraryMediaTileMetrics.thumbnailHeight
+					),
+					cornerRadius: LibraryMediaTileMetrics.thumbnailCornerRadius,
+					fillAspect: true,
+					fillContainer: true
 				)
-				.frame(maxWidth: .infinity)
-				.frame(height: 76)
-				.background(
-					RoundedRectangle(cornerRadius: 8, style: .continuous)
-						.fill(Color(nsColor: colors.hover))
+				.overlay(
+					RoundedRectangle(cornerRadius: LibraryMediaTileMetrics.thumbnailCornerRadius, style: .continuous)
+						.fill(hovered ? Color.white.opacity(colors.isDark ? 0.06 : 0.10) : Color.clear)
 				)
-				.clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+				.overlay(
+					RoundedRectangle(cornerRadius: LibraryMediaTileMetrics.thumbnailCornerRadius, style: .continuous)
+						.strokeBorder(
+							colors.isDark
+								? Color.white.opacity(hovered ? 0.24 : 0.11)
+								: Color.black.opacity(hovered ? 0.18 : 0.08),
+							lineWidth: hovered ? 1.0 : 0.5
+						)
+				)
+				.clipShape(RoundedRectangle(cornerRadius: LibraryMediaTileMetrics.thumbnailCornerRadius, style: .continuous))
 
 				if hovered {
 					Button(action: onReveal) {
@@ -945,12 +1065,12 @@ private struct MediaGridTileView: View {
 							.frame(width: 22, height: 22)
 							.background(
 								Circle()
-									.fill(Color.black.opacity(0.62))
+									.fill(Color.black.opacity(0.66))
 							)
 					}
 					.buttonStyle(.plain)
 					.focusable(false)
-					.padding(5)
+					.padding(6)
 					.help("Reveal in Finder")
 				}
 			}
@@ -961,16 +1081,12 @@ private struct MediaGridTileView: View {
 				.lineLimit(1)
 				.truncationMode(.tail)
 		}
-		.padding(4)
-		.background(
-			RoundedRectangle(cornerRadius: 10, style: .continuous)
-				.fill(hovered ? Color(nsColor: colors.hover) : Color.clear)
-		)
-		.contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+		.contentShape(Rectangle())
 		.onTapGesture {
 			onOpen()
 		}
 		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
 		.onDrag {
 			NSItemProvider(contentsOf: item.fileURL) ?? NSItemProvider()
 		}

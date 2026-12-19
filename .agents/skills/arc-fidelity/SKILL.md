@@ -27,3 +27,9 @@ Original macOS Arc is the sole visual and behavioral target for RiArc UI surface
 
 - Never ship temporary stand-ins, stub dialogs, mismatched system controls, hardcoded fake data, degraded fallback chrome, missing icon states, or half-wired interactions.
 - When a native control, icon asset, store capability, or SDK hook is required to replicate Arc faithfully, implement the proper underlying mechanism rather than shipping a placeholder. If a concrete capability gap blocks faithful replication, report the exact blocker and ask the user before scoping anything out.
+
+## 5. User-Facing Microcopy Standard
+
+- Write short, plain, action-oriented copy tailored for normal macOS users, matching Arc's natural consumer tone.
+- Never leak internal engineering rules, implementation mechanics (such as process/WebContents/SQLite/TCC/payload/dry-run jargon), or defensive disclaimers into UI text, modals, tooltips, empty states, or toasts.
+- Prefer direct verbs and concise sentences over multi-sentence caveats or parenthetical developer explanations.

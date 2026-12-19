@@ -64,7 +64,7 @@ struct CreateProfileModalView: View {
 					.font(.system(size: 15.5, weight: .semibold))
 					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
 
-				Text("Profiles make your Spaces truly separate \u{2014} with their own history, saved passwords, extensions, and other browsing data. No more flipping between work and personal accounts!")
+				Text("Give each Space its own history, passwords, extensions, and cookies.")
 					.font(.system(size: 12.5, weight: .regular))
 					.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
 					.lineSpacing(3)
@@ -72,7 +72,7 @@ struct CreateProfileModalView: View {
 			}
 
 			VStack(alignment: .leading, spacing: 10) {
-				Text("What do you want to call this Profile?")
+				Text("Profile name")
 					.font(.system(size: 12.5, weight: .regular))
 					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark).opacity(0.86))
 
@@ -118,9 +118,7 @@ struct CreateProfileModalView: View {
 					Image(systemName: "info.circle")
 						.font(.system(size: 11))
 						.foregroundColor(ArcModalPalette.mutedText(isDark: isDark))
-					(Text("Profiles are ")
-						+ Text("not synced").fontWeight(.semibold)
-						+ Text(" between computers."))
+					Text("Profiles stay on this Mac and aren't synced.")
 						.font(.system(size: 11, weight: .regular))
 						.foregroundColor(ArcModalPalette.mutedText(isDark: isDark))
 				}

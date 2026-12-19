@@ -1285,11 +1285,11 @@ struct DeleteFolderModalView: View {
 				.padding(.bottom, 2)
 
 			VStack(alignment: .leading, spacing: 8) {
-				Text("Are you sure?")
+				Text("Delete this folder?")
 					.font(.system(size: 16, weight: .bold))
 					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
 
-				Text("Deleting this folder will archive the tabs inside it.")
+				Text("Tabs inside will be archived.")
 					.font(.system(size: 13, weight: .regular))
 					.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
 					.lineSpacing(2.5)
@@ -1373,11 +1373,11 @@ struct DeleteSpaceModalView: View {
 			.padding(.bottom, 2)
 
 			VStack(alignment: .leading, spacing: 8) {
-				Text("Delete \u{201C}\(spaceName)\u{201D} Space?")
+				Text("Delete \u{201C}\(spaceName)\u{201D}?")
 					.font(.system(size: 16, weight: .bold))
 					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
 
-				Text("Deleting this Space will close its tabs and remove its pinned items. You can undo this with \u{2318}Z.")
+				Text("Tabs and pinned items in this Space will be removed. Press \u{2318}Z to undo.")
 					.font(.system(size: 12.5, weight: .regular))
 					.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
 					.lineSpacing(2.5)

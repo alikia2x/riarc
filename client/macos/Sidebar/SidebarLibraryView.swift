@@ -2,10 +2,14 @@ import AppKit
 import SwiftUI
 
 struct SidebarLibraryView: View {
-	static let railWidth: CGFloat = 112
-	static let railItemHeight: CGFloat = 78
-	static let railHorizontalPadding: CGFloat = 8
-	static let trafficLightTopClearance: CGFloat = 44
+	static let railWidth: CGFloat = 88
+	static let railItemHeight: CGFloat = 58
+	static let railItemSpacing: CGFloat = 4
+	static let railItemCornerRadius: CGFloat = 10
+	static let railIconSize: CGFloat = 17
+	static let railLabelFontSize: CGFloat = 10.5
+	static let railHorizontalPadding: CGFloat = 6
+	static let trafficLightTopClearance: CGFloat = 40
 
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
@@ -19,21 +23,43 @@ struct SidebarLibraryView: View {
 		SidebarAppearance.adaptiveColors(for: activeTheme, systemColorScheme: colorScheme)
 	}
 
+	static func railSelectedFillColor(isDark: Bool) -> Color {
+		isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.08)
+	}
+
+	static func railHoverFillColor(isDark: Bool) -> Color {
+		isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.045)
+	}
+
 	var body: some View {
 		HStack(spacing: 0) {
 			leftIconRail
 				.frame(width: Self.railWidth)
 				.frame(maxHeight: .infinity)
+				.background(
+					colors.isDark
+						? Color.white.opacity(0.03)
+						: Color.black.opacity(0.025)
+				)
 
 			Rectangle()
-				.fill(Color(nsColor: colors.border).opacity(0.65))
-				.frame(width: 1)
+				.fill(Color(nsColor: colors.border).opacity(0.45))
+				.frame(width: 0.5)
 				.frame(maxHeight: .infinity)
 
 			contentPane
 				.frame(maxWidth: .infinity, maxHeight: .infinity)
 		}
 		.frame(maxWidth: .infinity, maxHeight: .infinity)
+		.background(
+			LinearGradient(
+				colors: colors.isDark
+					? [Color.white.opacity(0.035), Color.clear]
+					: [Color.white.opacity(0.16), Color.clear],
+				startPoint: .top,
+				endPoint: .bottom
+			)
+		)
 	}
 
 	private var leftIconRail: some View {
@@ -41,9 +67,9 @@ struct SidebarLibraryView: View {
 			WindowTitlebarDragArea()
 				.frame(height: Self.trafficLightTopClearance)
 
-			Spacer(minLength: 12)
+			Spacer(minLength: 10)
 
-			VStack(spacing: 12) {
+			VStack(spacing: Self.railItemSpacing) {
 				ForEach(SidebarLibraryTab.railTabs) { tab in
 					LibraryRailItemButton(
 						tab: tab,
@@ -56,7 +82,7 @@ struct SidebarLibraryView: View {
 			}
 			.padding(.horizontal, Self.railHorizontalPadding)
 
-			Spacer(minLength: 12)
+			Spacer(minLength: 10)
 
 			HStack(spacing: 4) {
 				LibraryBackButton(colors: colors) {
@@ -102,31 +128,36 @@ private struct LibraryRailItemButton: View {
 
 	var body: some View {
 		Button(action: action) {
-			VStack(spacing: 7) {
+			VStack(spacing: 4) {
 				Image(systemName: tab.symbol)
-					.font(.system(size: 20, weight: selected ? .semibold : .medium))
+					.font(.system(size: SidebarLibraryView.railIconSize, weight: selected ? .semibold : .regular))
 					.foregroundColor(
 						Color(nsColor: selected ? colors.text : (hovered ? colors.text : colors.secondaryText))
 					)
-					.frame(width: 28, height: 28)
+					.frame(width: 22, height: 22)
 
 				Text(tab.title)
-					.font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+					.font(.system(size: SidebarLibraryView.railLabelFontSize, weight: selected ? .semibold : .medium))
 					.foregroundColor(
 						Color(nsColor: selected ? colors.text : (hovered ? colors.text : colors.secondaryText))
 					)
 					.multilineTextAlignment(.center)
 					.lineLimit(2)
+					.minimumScaleFactor(0.9)
 					.fixedSize(horizontal: false, vertical: true)
 			}
 			.frame(maxWidth: .infinity)
 			.frame(height: SidebarLibraryView.railItemHeight)
-			.padding(.horizontal, 6)
+			.padding(.horizontal, 4)
 			.background(
-				RoundedRectangle(cornerRadius: 12, style: .continuous)
-					.fill(selected ? Color(nsColor: colors.selected) : (hovered ? Color(nsColor: colors.hover) : .clear))
+				RoundedRectangle(cornerRadius: SidebarLibraryView.railItemCornerRadius, style: .continuous)
+					.fill(
+						selected
+							? SidebarLibraryView.railSelectedFillColor(isDark: colors.isDark)
+							: (hovered ? SidebarLibraryView.railHoverFillColor(isDark: colors.isDark) : .clear)
+					)
 			)
-			.contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+			.contentShape(RoundedRectangle(cornerRadius: SidebarLibraryView.railItemCornerRadius, style: .continuous))
 		}
 		.buttonStyle(.plain)
 		.focusable(false)

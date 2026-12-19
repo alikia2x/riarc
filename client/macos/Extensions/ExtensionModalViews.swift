@@ -132,7 +132,7 @@ struct ExtensionInstallPromptModalView: View {
 		switch request.kind {
 		case .install:
 			if !name.isEmpty {
-				return "Add the \u{201C}\(name)\u{201D} extension to RiArc?"
+				return "Add \u{201C}\(name)\u{201D} to RiArc?"
 			}
 			return request.title.isEmpty ? "Add extension to RiArc?" : request.title
 		case .reenable:
@@ -188,7 +188,7 @@ struct ExtensionInstallPromptModalView: View {
 						.fixedSize(horizontal: false, vertical: true)
 
 					if request.permissionWarnings.isEmpty {
-						Text("This extension requires no special permissions.")
+						Text("No special permissions needed.")
 							.font(.system(size: 13.5, weight: .regular))
 							.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
 							.fixedSize(horizontal: false, vertical: true)
@@ -432,7 +432,7 @@ struct ExtensionReloadPageModalView: View {
 						.fixedSize(horizontal: false, vertical: true)
 				}
 
-				Text("Site access settings for \u{201C}\(info.extensionName)\u{201D} were updated. Reload this page for the changes to take effect.")
+				Text("Reload this page to apply changes to \u{201C}\(info.extensionName)\u{201D}.")
 					.font(.system(size: 13))
 					.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
 					.fixedSize(horizontal: false, vertical: true)

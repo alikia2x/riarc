@@ -885,6 +885,23 @@ extension BrowserSessionCoordinator {
 		resolveFavicons(for: suggestions)
 	}
 
+	private func availableBuiltInActions() -> [(command: BrowserCommand, title: String, symbol: String, keywords: [String])] {
+		var builtInActions: [(command: BrowserCommand, title: String, symbol: String, keywords: [String])] = [
+			(.newFolder, "New Folder", "folder.badge.plus", ["new", "folder", "create", "group"])
+		]
+		if let activeItem = state.activeItem, activeItem.kind == .tab {
+			let pinTitle = activeItem.section == .pinned ? "Unpin Tab" : "Pin Tab"
+			builtInActions.append((.togglePinActiveTab, pinTitle, "pin", ["pin", "unpin", "tab"]))
+		}
+		if canPerform(.clearTodayTabs) {
+			builtInActions.append((.clearTodayTabs, "Clear Today Tabs", "trash", ["clear", "today", "tabs", "archive"]))
+		}
+		builtInActions.append((.openLibrary, "Open Library", "archivebox", ["open", "library", "media", "downloads", "archive"]))
+		builtInActions.append((.openImportWizard, "Import from Browser…", "arrow.down.circle", ["import", "browser", "bookmarks", "migrate"]))
+		builtInActions.append((.toggleSidebar, "Toggle Sidebar", "sidebar.left", ["toggle", "sidebar", "hide", "show"]))
+		return builtInActions
+	}
+
 	private func presentZeroQueryEntries(omnibarCandidates: [ParsedOmnibarCandidate] = []) {
 		let previousIndex = activeOmnibarSelectedSuggestion
 		let hadExplicitSelection = presentedQueryID == queryID && activeOmnibarHasExplicitSelection
@@ -925,41 +942,33 @@ extension BrowserSessionCoordinator {
 		}
 
 		// 1. Globally most-recent tabs across all Spaces (excluding active tab).
-		for candidate in rankedTabCandidates(matching: nil).prefix(4) {
+		let isInlinePopup = (activeOmnibarSurface == .inlineURLBar)
+		let zeroQueryTabLimit = isInlinePopup ? 6 : 4
+		for candidate in rankedTabCandidates(matching: nil).prefix(zeroQueryTabLimit) {
 			appendTabEntry(candidate)
 		}
 
-		// 2. Built-in Arc actions.
-		var builtInActions: [(command: BrowserCommand, title: String, symbol: String)] = [
-			(.newFolder, "New Folder", "folder.badge.plus")
-		]
-		if let activeItem = state.activeItem, activeItem.kind == .tab {
-			let pinTitle = activeItem.section == .pinned ? "Unpin Tab" : "Pin Tab"
-			builtInActions.append((.togglePinActiveTab, pinTitle, "pin"))
-		}
-		if canPerform(.clearTodayTabs) {
-			builtInActions.append((.clearTodayTabs, "Clear Today Tabs", "trash"))
-		}
-		builtInActions.append((.openLibrary, "Open Library", "archivebox"))
-		builtInActions.append((.openImportWizard, "Import from Browser…", "arrow.down.circle"))
-		builtInActions.append((.toggleSidebar, "Toggle Sidebar", "sidebar.left"))
-
-		for action in builtInActions {
-			entries.append(.action(command: action.command, title: action.title))
-			keys.append("action\n" + action.title)
-			suggestions.append(
-				CommandBarSuggestion(
-					title: action.title,
-					detail: "",
-					kind: .action(symbol: action.symbol),
-					faviconKey: nil
+		// 2. Built-in actions are shown in Cmd+T Command Bar zero-query only;
+		// the inline URL popup stays focused on open tabs and relevant items.
+		if !isInlinePopup {
+			for action in availableBuiltInActions() {
+				entries.append(.action(command: action.command, title: action.title))
+				keys.append("action\n" + action.title)
+				suggestions.append(
+					CommandBarSuggestion(
+						title: action.title,
+						detail: "",
+						kind: .action(symbol: action.symbol),
+						faviconKey: nil
+					)
 				)
-			)
+			}
 		}
 
-		// 3. Optional trailing omnibar candidates up to 8 total rows.
+		// 3. Optional trailing omnibar candidates up to total cap.
+		let zeroQueryTotalCap = isInlinePopup ? 6 : 8
 		for candidate in omnibarCandidates {
-			guard entries.count < 8 else { break }
+			guard entries.count < zeroQueryTotalCap else { break }
 			let address = candidate.url
 			let contents = candidate.contents
 			let description = candidate.description
@@ -1122,18 +1131,28 @@ extension BrowserSessionCoordinator {
 			primaryCandidateIndex = nil
 		}
 
-		// Surface "Import from Browser…" when the query matches import/browser action keywords.
-		if !trimmedQuery.isEmpty && Self.matchesImportWizardAction(query: trimmedQuery) && entries.count < maxSuggestions {
-			entries.append(.action(command: .openImportWizard, title: "Import from Browser…"))
-			keys.append("action\nImport from Browser…")
-			suggestions.append(
-				CommandBarSuggestion(
-					title: "Import from Browser…",
-					detail: "Bring over data from another browser",
-					kind: .action(symbol: "arrow.down.circle"),
-					faviconKey: nil
+		// Surface matching built-in commands when typing a query.
+		if !trimmedQuery.isEmpty && entries.count < maxSuggestions {
+			for action in availableBuiltInActions() where entries.count < maxSuggestions {
+				let matches: Bool
+				if action.command == .openImportWizard {
+					matches = Self.matchesImportWizardAction(query: trimmedQuery)
+				} else {
+					matches = Self.matchesBuiltInAction(query: trimmedQuery, keywords: action.keywords)
+				}
+				guard matches else { continue }
+				let detail = action.command == .openImportWizard ? "Bring over data from another browser" : ""
+				entries.append(.action(command: action.command, title: action.title))
+				keys.append("action\n" + action.title)
+				suggestions.append(
+					CommandBarSuggestion(
+						title: action.title,
+						detail: detail,
+						kind: .action(symbol: action.symbol),
+						faviconKey: nil
+					)
 				)
-			)
+			}
 		}
 
 		let remainingOmnibarCandidates = omnibarCandidates.enumerated()
@@ -1271,17 +1290,20 @@ extension BrowserSessionCoordinator {
 		resolveFavicons(for: suggestions)
 	}
 
-	static func matchesImportWizardAction(query: String) -> Bool {
+	static func matchesBuiltInAction(query: String, keywords: [String]) -> Bool {
 		let tokens = query
 			.trimmingCharacters(in: .whitespacesAndNewlines)
 			.lowercased()
 			.split(whereSeparator: \.isWhitespace)
 		guard !tokens.isEmpty else { return false }
-		let keywords = ["import", "browser", "bookmarks", "migrate"]
 		return tokens.allSatisfy { token in
 			guard token.count >= 2 else { return false }
 			return keywords.contains { $0.hasPrefix(token) }
 		}
+	}
+
+	static func matchesImportWizardAction(query: String) -> Bool {
+		matchesBuiltInAction(query: query, keywords: ["import", "browser", "bookmarks", "migrate"])
 	}
 
 	private func resolveFavicons(for suggestions: [CommandBarSuggestion]) {

@@ -279,7 +279,7 @@ enum ClientHardeningAndPerfTests {
 					presentFailureAlert: { alerts.append(($0, $1)) }
 				)
 				precondition(badResult != 0)
-				precondition(alerts.count == 1 && alerts[0].message.contains("incompatible"))
+				precondition(alerts.count == 1 && alerts[0].message.contains("isn't compatible"))
 				precondition(MockSDK.quitRequests == 1)
 			}
 		}

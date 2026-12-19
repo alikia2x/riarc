@@ -288,6 +288,7 @@ private struct SidebarHistoryStreamContentView: View {
 						}
 					}
 					.padding(.bottom, 2)
+					.arcOverlayScrollbars()
 				}
 				.frame(minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 320)
 			}

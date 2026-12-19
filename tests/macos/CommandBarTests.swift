@@ -1277,17 +1277,22 @@ enum CommandBarTests {
 		precondition(darkColors.commandSelectionColor(for: zeroIntensity) == darkColors.commandSelection)
 		precondition(lightColors.commandSelectionColor(for: zeroIntensity) == lightColors.commandSelection)
 
-		precondition(SidebarInlineURLBarView.panelRadius == 12 &&
+		precondition(SidebarInlineURLBarView.panelRadius == 14 &&
 		             SidebarInlineURLBarView.panelBorderWidth == 1 &&
-		             SidebarInlineURLBarView.preferredWidth == 500 &&
-		             SidebarInlineURLBarView.inputRowHeight == 40 &&
-		             SidebarInlineURLBarView.suggestionRowHeight == 38 &&
-		             SidebarInlineURLBarView.suggestionRowOuterHeight == 40 &&
-		             SidebarInlineURLBarView.faviconBadgeSize == 22 &&
-		             SidebarInlineURLBarView.faviconBadgeCornerRadius == 6 &&
-		             SidebarInlineURLBarView.inputFontSize == 13.5 &&
-		             SidebarInlineURLBarView.suggestionFontSize == 13.5,
-		             "inline URL bar constants must match compact original Arc popup geometry")
+		             SidebarInlineURLBarView.compactEmptyWidth == 340 &&
+		             SidebarInlineURLBarView.preferredWidth == 520 &&
+		             SidebarInlineURLBarView.inputRowHeight == 46 &&
+		             SidebarInlineURLBarView.inputTopPadding == 4 &&
+		             SidebarInlineURLBarView.suggestionRowHeight == 44 &&
+		             SidebarInlineURLBarView.suggestionRowOuterHeight == 46 &&
+		             SidebarInlineURLBarView.listHorizontalPadding == 10 &&
+		             SidebarInlineURLBarView.listTopPadding == 6 &&
+		             SidebarInlineURLBarView.listBottomPadding == 10 &&
+		             SidebarInlineURLBarView.faviconBadgeSize == 28 &&
+		             SidebarInlineURLBarView.faviconBadgeCornerRadius == 7 &&
+		             SidebarInlineURLBarView.inputFontSize == 14 &&
+		             SidebarInlineURLBarView.suggestionFontSize == 14,
+		             "inline URL bar constants must match original Arc popup proportions")
 		let inputIconCenterX = SidebarInlineURLBarView.inputLeadingPadding + SidebarInlineURLBarView.faviconBadgeSize / 2
 		let candidateBadgeCenterX = SidebarInlineURLBarView.listHorizontalPadding + SidebarInlineURLBarView.rowHorizontalPadding + SidebarInlineURLBarView.faviconBadgeSize / 2
 		precondition(abs(inputIconCenterX - candidateBadgeCenterX) < 0.01,
@@ -1299,23 +1304,119 @@ enum CommandBarTests {
 
 		let inlineBar = SidebarInlineURLBarView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
 		let anchor = NSRect(x: 8, y: 700 - 41 - 36, width: 264, height: 36)
+		inlineBar.show(value: "", theme: .default, anchorRect: anchor)
+		let testFavicon = makeTestPNGImage(color: .systemBlue)
+		let openTabSuggestion = CommandBarSuggestion(
+			title: "Google",
+			detail: "google.com",
+			kind: .switchToTab(spaceName: nil),
+			faviconKey: "https://google.com"
+		)
+		inlineBar.updateSuggestions([
+			openTabSuggestion,
+			CommandBarSuggestion(title: "YouTube", detail: "youtube.com", kind: .switchToTab(spaceName: nil))
+		])
+		inlineBar.setFavicon(testFavicon, for: "https://google.com")
+		precondition(inlineBar.panelFrame.minX == 8 && inlineBar.panelFrame.maxY == anchor.maxY,
+		             "inline URL bar popup must align flush with the URL pill left and top edges")
+		precondition(abs(inlineBar.panelFrame.width - SidebarInlineURLBarView.compactEmptyWidth) < 0.01,
+		             "empty inline URL bar popup must stay compact relative to the sidebar width")
+		precondition(inlineBar.glass.blendingMode == .withinWindow && inlineBar.glass.state == .active,
+		             "inline URL bar must use translucent within-window frosted glass")
+		precondition(inlineBar.panelContent.layer?.borderWidth == 1.0 &&
+		             inlineBar.panelContent.layer?.cornerRadius == 14.0,
+		             "inline URL bar card must render 1pt hairline border and 14pt corner radius")
+		let expectedHeight = SidebarInlineURLBarView.inputTopPadding
+			+ SidebarInlineURLBarView.inputRowHeight
+			+ SidebarInlineURLBarView.listTopPadding
+			+ 2 * SidebarInlineURLBarView.suggestionRowOuterHeight
+			+ SidebarInlineURLBarView.listBottomPadding
+		precondition(abs(inlineBar.panelFrame.height - expectedHeight) < 0.01,
+		             "inline URL bar panel height must match input row + spacing + suggestion rows + bottom padding")
+		if case .favicon(let leadingImage) = inlineBar.model.resolvedLeadingIcon {
+			precondition(leadingImage === testFavicon,
+			             "inline URL bar input leading icon must dynamically mirror highlighted suggestion favicon")
+		} else {
+			preconditionFailure("inline URL bar must keep dynamic leading favicon mirroring highlighted suggestion")
+		}
+		let inlineRow = CommandBarSuggestionRow(
+			model: inlineBar.model,
+			suggestion: openTabSuggestion,
+			index: 0,
+			showsSwitchToTabBadge: true
+		)
+		precondition(inlineRow.trailingBadgeText == "Switch to Tab" && inlineRow.showsArrowBadge,
+		             "inline URL bar open tab rows must show Switch to Tab badge and arrow pill")
+
 		inlineBar.show(value: "https://youtube.com", theme: .ocean, anchorRect: anchor)
 		inlineBar.updateSuggestions([
 			CommandBarSuggestion(title: "YouTube", detail: "youtube.com", kind: .web),
 			CommandBarSuggestion(title: "Google", detail: "google.com", kind: .web)
 		])
-		precondition(inlineBar.panelFrame.minX == 8 && inlineBar.panelFrame.maxY == anchor.maxY,
-		             "inline URL bar popup must align flush with the URL pill left and top edges")
-		precondition(inlineBar.panelContent.layer?.borderWidth == 1.0 &&
-		             inlineBar.panelContent.layer?.cornerRadius == 12.0,
-		             "inline URL bar card must render 1pt hairline border and 12pt corner radius")
-		let expectedHeight = SidebarInlineURLBarView.inputRowHeight
-			+ 2 * SidebarInlineURLBarView.suggestionRowOuterHeight
-			+ SidebarInlineURLBarView.listTopPadding
-			+ SidebarInlineURLBarView.listBottomPadding
-		precondition(abs(inlineBar.panelFrame.height - expectedHeight) < 0.01,
-		             "inline URL bar panel height must match input row + suggestion rows + list padding")
+		precondition(abs(inlineBar.panelFrame.width - SidebarInlineURLBarView.preferredWidth) < 0.01,
+		             "inline URL bar popup must expand to editing width when showing or typing a URL")
 		inlineBar.dismiss()
+
+		// Zero-query inline URL popup excludes sidebar action clutter while keeping commands searchable.
+		precondition(BrowserSessionCoordinator.matchesBuiltInAction(query: "new fol", keywords: ["new", "folder", "create", "group"]),
+		             "built-in actions must remain searchable when typing a query")
+		precondition(BrowserSessionCoordinator.matchesBuiltInAction(query: "lib", keywords: ["open", "library", "media", "downloads", "archive"]),
+		             "Open Library action must match query prefixes")
+		precondition(!BrowserSessionCoordinator.matchesBuiltInAction(query: "a", keywords: ["archive"]),
+		             "single-character queries must not flood suggestions with built-in actions")
+		CommandBarMockSDK.reset()
+		var zeroQueryAPI = CommandBarMockSDK.makeAPI()
+		let zeroQueryStore = try! WorkspaceStore.inMemory()
+		let zeroQueryProfile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let zeroQuerySpace = SpaceRecord(profileID: zeroQueryProfile.id, name: "Personal", sortOrder: 0)
+		let tabA = SidebarItemRecord(
+			profileID: zeroQueryProfile.id,
+			spaceID: zeroQuerySpace.id,
+			section: .today,
+			kind: .tab,
+			title: "Google",
+			currentURL: "https://google.com",
+			sortOrder: 0
+		)
+		let tabB = SidebarItemRecord(
+			profileID: zeroQueryProfile.id,
+			spaceID: zeroQuerySpace.id,
+			section: .today,
+			kind: .tab,
+			title: "YouTube",
+			currentURL: "https://youtube.com",
+			sortOrder: 1
+		)
+		try! zeroQueryStore.applyImport(
+			profiles: [zeroQueryProfile],
+			spaces: [zeroQuerySpace],
+			items: [tabA, tabB],
+			setActiveSpaceID: zeroQuerySpace.id
+		)
+		withUnsafePointer(to: &zeroQueryAPI) { pointer in
+			let zeroQueryCoord = BrowserSessionCoordinator(
+				api: pointer,
+				store: zeroQueryStore,
+				showWindow: false
+			)
+			defer { zeroQueryCoord.stop() }
+			zeroQueryCoord.sidebarOpenInlineURLBar()
+			zeroQueryCoord.commandBarChanged("", cursorUTF8: 0)
+			let inlineZeroQuery = zeroQueryCoord.layout.inlineURLBar.model.snapshot.suggestions
+			precondition(inlineZeroQuery.count == 2 && inlineZeroQuery.allSatisfy {
+				if case .switchToTab = $0.kind { return true }
+				return false
+			}, "empty inline URL bar popup must show open tabs without sidebar action clutter")
+			zeroQueryCoord.commandBarChanged("new fol", cursorUTF8: 7)
+			let inlineFiltered = zeroQueryCoord.layout.inlineURLBar.model.snapshot.suggestions
+			precondition(inlineFiltered.contains { $0.title == "New Folder" },
+			             "typing a command query in inline URL bar must still find built-in actions")
+			zeroQueryCoord.commandBarDismiss()
+		}
+	}
+
+	private static func makeTestPNGImage(color: NSColor) -> NSImage {
+		NSImage(data: makeTestPNG(color: color))!
 	}
 
 	static func testCommandBarAndProfileFaviconIsolationLifecycleAndAsyncHistoryArchives() {

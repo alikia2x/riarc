@@ -1327,7 +1327,7 @@ enum RiArcStartup {
 		let result = startClient(api)
 		guard result != 0 else { return 0 }
 		let detail = lastFailureDetail
-			?? "RiArc could not initialize its workspace database or connect to the browser engine."
+			?? "RiArc couldn't start. Try reopening the app."
 		presentFailureAlert("RiArc Could Not Start", detail)
 		if let api,
 		   SDKBridge.apiStructHasField(api, \.request_quit),
@@ -1357,7 +1357,7 @@ public func riarcClientStart(_ api: UnsafePointer<ri_api_v2>?) -> Int32 {
 	      api.pointee.omnibar_open != nil, api.pointee.omnibar_query != nil,
 	      api.pointee.omnibar_accept != nil, api.pointee.omnibar_cancel != nil,
 	      api.pointee.omnibar_close != nil else {
-		RiArcStartup.lastFailureDetail = "The browser engine API version is incompatible with this RiArc client."
+		RiArcStartup.lastFailureDetail = "This version of RiArc isn't compatible with the installed browser engine."
 		return 1
 	}
 	let databaseURL = WorkspaceStoragePath.resolveDatabaseURL()

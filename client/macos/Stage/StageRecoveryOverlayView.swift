@@ -47,15 +47,15 @@ final class StageRecoveryOverlayModel: ObservableObject {
 			case Int32(RI_RENDERER_EXIT_CRASHED.rawValue):
 				return "This Tab Crashed"
 			case Int32(RI_RENDERER_EXIT_OUT_OF_MEMORY.rawValue):
-				return "Tab Ran Out of Memory"
+				return "Out of Memory"
 			case Int32(RI_RENDERER_EXIT_KILLED.rawValue):
-				return "Tab Process Was Killed"
+				return "This Tab Stopped"
 			case Int32(RI_RENDERER_EXIT_LAUNCH_FAILED.rawValue):
-				return "Tab Failed to Launch"
+				return "Couldn't Open Page"
 			case Int32(RI_RENDERER_EXIT_ABNORMAL.rawValue):
-				return "Tab Exited Abnormally"
+				return "This Tab Stopped"
 			default:
-				return "Tab Stopped Unexpectedly"
+				return "This Tab Stopped"
 			}
 		}
 	}
@@ -65,21 +65,21 @@ final class StageRecoveryOverlayModel: ObservableObject {
 		case .healthy:
 			return ""
 		case .unresponsive:
-			return "This page is not responding to input. You can wait for it to recover, reload it, or close it."
+			return "This page isn't responding. Wait for it, reload, or close it."
 		case .crashed(let reasonCode):
 			switch reasonCode {
 			case Int32(RI_RENDERER_EXIT_CRASHED.rawValue):
-				return "The web page process crashed unexpectedly. Reload the tab to restore it."
+				return "Something went wrong. Reload to try again."
 			case Int32(RI_RENDERER_EXIT_OUT_OF_MEMORY.rawValue):
-				return "The web page used more memory than available and was closed by the system."
+				return "This page ran out of memory. Reload to try again."
 			case Int32(RI_RENDERER_EXIT_KILLED.rawValue):
-				return "The web page process was terminated externally."
+				return "Something stopped this page. Reload to bring it back."
 			case Int32(RI_RENDERER_EXIT_LAUNCH_FAILED.rawValue):
-				return "The web page process could not start."
+				return "This page couldn't load. Reload to try again."
 			case Int32(RI_RENDERER_EXIT_ABNORMAL.rawValue):
-				return "The web page process exited abnormally."
+				return "This page ran into a problem. Reload to try again."
 			default:
-				return "The web page process is no longer running."
+				return "Something went wrong. Reload to try again."
 			}
 		}
 	}

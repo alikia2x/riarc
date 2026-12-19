@@ -277,6 +277,7 @@ struct SidebarRecentArchivesView: View {
 						}
 					}
 					.padding(.bottom, 8)
+					.arcOverlayScrollbars()
 				}
 				.frame(maxWidth: .infinity, maxHeight: embedded ? .infinity : 220)
 				.frame(minHeight: 160)

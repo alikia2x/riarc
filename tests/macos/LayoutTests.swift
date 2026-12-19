@@ -1176,9 +1176,28 @@ struct LayoutTests {
 		             SidebarHeaderView.toolbarNavSymbolSize == 15,
 		             "sidebar header toolbar buttons must preserve 28pt pill size, 7pt corner radius, and bold Arc glyph sizing")
 		precondition(SidebarPresentation.libraryCompactWidth == 417 &&
-		             SidebarLibraryView.railWidth == 112 &&
-		             SidebarLibraryView.railItemHeight == 78,
-		             "Library compact width (417pt), left rail width (112pt), and rail item height (78pt) must match Arc")
+		             SidebarLibraryView.railWidth == 88 &&
+		             SidebarLibraryView.railItemHeight == 58 &&
+		             SidebarLibraryView.railItemSpacing == 4 &&
+		             SidebarLibraryView.railIconSize == 17 &&
+		             SidebarLibraryView.railLabelFontSize == 10.5,
+		             "Library compact width (417pt) and compact left rail proportions must match Arc")
+		precondition(!LibraryMediaTileMetrics.usesLetterboxBackdrop &&
+		             !LibraryMediaTileMetrics.wrapsTitleInHoverBox &&
+		             LibraryMediaTileMetrics.thumbnailHeight == 80 &&
+		             LibraryMediaTileMetrics.thumbnailCornerRadius == 8,
+		             "Library Media tiles must fill rounded thumbnail frames without letterbox or chunky hover wrapper")
+		let legacyScrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+		legacyScrollView.scrollerStyle = .legacy
+		legacyScrollView.autohidesScrollers = false
+		legacyScrollView.drawsBackground = true
+		legacyScrollView.contentView.drawsBackground = true
+		ArcOverlayScrollerEnforcerView.applyOverlayStyle(to: legacyScrollView)
+		precondition(legacyScrollView.scrollerStyle == .overlay &&
+		             legacyScrollView.autohidesScrollers &&
+		             !legacyScrollView.drawsBackground &&
+		             !legacyScrollView.contentView.drawsBackground,
+		             "Library scroll views must use native macOS overlay scrollbars over translucent vibrancy")
 		precondition(SidebarHeaderView.toolbarToURLBarSpacing == 6.5 && SidebarHeaderView.urlBarHeight == 36,
 		             "sidebar header must preserve 6.5pt toolbar-to-URL spacing and 36pt URL capsule height")
 		precondition(SidebarHeaderView.urlBarCornerRadius == 12 &&

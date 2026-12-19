@@ -53,7 +53,7 @@ final class StagePermissionBannerModel: ObservableObject {
 		case Int32(RI_PERMISSION_VIDEO_CAPTURE.rawValue):
 			return "use your camera"
 		default:
-			return "access this permission"
+			return "use this feature"
 		}
 	}
 

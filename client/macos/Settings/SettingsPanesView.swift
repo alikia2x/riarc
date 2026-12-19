@@ -110,7 +110,7 @@ private struct GeneralSettingsPane: View {
 							Image(systemName: "info.circle")
 								.font(.system(size: 11.5))
 								.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
-								.help("Inactive Today tabs older than this interval are moved to the Archive.")
+								.help("Archive inactive tabs after this time.")
 						}
 						Spacer(minLength: 12)
 						Picker(
@@ -207,8 +207,8 @@ private struct GeneralSettingsPane: View {
 
 							Text(
 								showValidationWarning
-									? "Enter an http:// or https:// URL containing %s for the search query."
-									: "Use %s where the search query should appear."
+									? "Use an http:// or https:// URL with %s for your search."
+									: "Use %s where your search goes."
 							)
 							.font(.system(size: 11))
 							.foregroundColor(
@@ -249,7 +249,7 @@ private struct GeneralSettingsPane: View {
 					SettingsRowDivider(isDark: isDark)
 
 					HStack(spacing: 12) {
-						Text("Manage Profiles and Profile browsing data in Profile Settings.")
+						Text("Manage profiles and browsing data in Profiles.")
 							.font(.system(size: 12.5))
 							.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark).opacity(0.88))
 							.fixedSize(horizontal: false, vertical: true)
@@ -300,7 +300,7 @@ private struct ProfilesSettingsPane: View {
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 14) {
-			Text("Profiles help keep your data separate across Spaces \u{2014} like history, logins, cookies, and extensions. You can use any Profile across one or more Spaces.")
+			Text("Keep history, logins, cookies, and extensions separate across Spaces.")
 				.font(.system(size: 12.5))
 				.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark).opacity(0.82))
 				.lineSpacing(2)
@@ -495,7 +495,7 @@ private struct ProfilesSettingsPane: View {
 				}
 
 				if !canOpenSettings {
-					Text("Assign this Profile to a Space to open its browser settings.")
+					Text("Add this profile to a Space to open its settings.")
 						.font(.system(size: 11.5))
 						.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
 						.padding(.leading, 4)
@@ -517,7 +517,7 @@ private struct LinksSettingsPane: View {
 	var body: some View {
 		ScrollView {
 			VStack(alignment: .leading, spacing: 14) {
-				Text("Peek is a way to preview a link without opening a new tab. It's perfect for quickly glancing at a link from a pinned tab, favorite, or article.")
+				Text("Preview links without opening a new tab.")
 					.font(.system(size: 12.5))
 					.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark).opacity(0.84))
 					.lineSpacing(2.5)
@@ -525,7 +525,7 @@ private struct LinksSettingsPane: View {
 
 				SettingsCard(isDark: isDark) {
 					SettingsToggleRow(
-						title: "Open a Peek window when clicking on links with Shift held",
+						title: "Shift-click links to open in Peek",
 						isOn: Binding(
 							get: { viewModel.preferences.peekOnShiftClick },
 							set: { viewModel.preferences.peekOnShiftClick = $0 }
@@ -536,7 +536,7 @@ private struct LinksSettingsPane: View {
 					SettingsRowDivider(isDark: isDark)
 
 					SettingsToggleRow(
-						title: "Open external links from Pinned and Favorite tabs in Peek",
+						title: "Open external links from Pinned & Favorites in Peek",
 						isOn: Binding(
 							get: { viewModel.preferences.peekFromPinnedAndFavorites },
 							set: { viewModel.preferences.peekFromPinnedAndFavorites = $0 }
@@ -547,7 +547,7 @@ private struct LinksSettingsPane: View {
 					SettingsRowDivider(isDark: isDark)
 
 					SettingsToggleRow(
-						title: "Allow expanding Peek directly into Split View",
+						title: "Expand Peek into Split View",
 						isOn: Binding(
 							get: { viewModel.preferences.peekAllowPromoteToSplit },
 							set: { viewModel.preferences.peekAllowPromoteToSplit = $0 }
@@ -558,7 +558,7 @@ private struct LinksSettingsPane: View {
 					SettingsRowDivider(isDark: isDark)
 
 					SettingsToggleRow(
-						title: "Dismiss open Peek window when switching Spaces",
+						title: "Close Peek when switching Spaces",
 						isOn: Binding(
 							get: { viewModel.preferences.dismissPeekOnSpaceSwitch },
 							set: { viewModel.preferences.dismissPeekOnSpaceSwitch = $0 }
@@ -589,7 +589,7 @@ private struct ShortcutsSettingsPane: View {
 						.font(.system(size: 12))
 						.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
 					TextField(
-						"Type a feature name or shortcut (like \"Command\")",
+						"Search shortcuts…",
 						text: $viewModel.shortcutSearchQuery
 					)
 					.textFieldStyle(.plain)
@@ -786,7 +786,7 @@ private struct ShortcutsSettingsPane: View {
 							.font(.system(size: 14, weight: .semibold))
 							.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
 
-						Text("Change shortcuts for your favorite actions, and even choose whether RiArc or a website takes priority.")
+						Text("Customize shortcuts and choose whether RiArc or websites handle them first.")
 							.font(.system(size: 12))
 							.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
 							.lineSpacing(2)
@@ -1125,7 +1125,7 @@ private struct AdvancedSettingsPane: View {
 
 					SettingsIconToggleRow(
 						title: "Clean tracking parameters when copying URLs",
-						subtitle: "Removes common utm_* and referral query parameters for Copy URL and Copy URL as Markdown.",
+						subtitle: "Remove tracking parameters when copying links.",
 						symbolName: "sparkles",
 						badgeColor: Color(red: 0.94, green: 0.24, blue: 0.32),
 						isOn: Binding(

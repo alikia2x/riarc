@@ -5,28 +5,32 @@ final class SidebarInlineURLBarView: NSView {
 	weak var delegate: CommandBarDelegate?
 	var onPresentationChanged: ((Bool) -> Void)?
 	var onOutsideMouseDown: ((NSPoint) -> Void)?
-	static let panelRadius: CGFloat = 12
+	static let panelRadius: CGFloat = 14
 	static let panelBorderWidth: CGFloat = 1
-	static let preferredWidth: CGFloat = 500
-	static let inputRowHeight: CGFloat = 40
-	static let suggestionRowHeight: CGFloat = 38
-	static let suggestionRowOuterHeight: CGFloat = 40
-	static let listHorizontalPadding: CGFloat = 8
-	static let listTopPadding: CGFloat = 2
-	static let listBottomPadding: CGFloat = 8
+	static let compactEmptyWidth: CGFloat = 340
+	static let preferredWidth: CGFloat = 520
+	static let inputRowHeight: CGFloat = 46
+	static let inputTopPadding: CGFloat = 4
+	static let suggestionRowHeight: CGFloat = 44
+	static let suggestionRowOuterHeight: CGFloat = 46
+	static let listHorizontalPadding: CGFloat = 10
+	static let listTopPadding: CGFloat = 6
+	static let listBottomPadding: CGFloat = 10
 	static let rowHorizontalPadding: CGFloat = 10
-	static let rowCornerRadius: CGFloat = 8
-	static let faviconBadgeSize: CGFloat = 22
-	static let faviconBadgeCornerRadius: CGFloat = 6
-	static let faviconImageSize: CGFloat = 15
-	static let inputLeadingPadding: CGFloat = 18
-	static let inputTrailingPadding: CGFloat = 14
-	static let inputIconSize: CGFloat = 16
-	static let inputFontSize: CGFloat = 13.5
-	static let suggestionFontSize: CGFloat = 13.5
+	static let rowCornerRadius: CGFloat = 10
+	static let faviconBadgeSize: CGFloat = 28
+	static let faviconBadgeCornerRadius: CGFloat = 7
+	static let faviconImageSize: CGFloat = 18
+	static let inputLeadingPadding: CGFloat = 20
+	static let inputTrailingPadding: CGFloat = 16
+	static let inputIconSize: CGFloat = 17
+	static let inputFontSize: CGFloat = 14
+	static let suggestionFontSize: CGFloat = 14
 	let model: CommandBarViewModel
 	private let content: NSHostingView<SidebarInlineURLBarContent>
 	private let panel = NSView()
+	let glass = NSVisualEffectView()
+	private let tintView = NSView()
 	let panelContent = NSView()
 	private weak var inputField: NSTextField?
 	private var anchorRect: NSRect?
@@ -60,6 +64,16 @@ final class SidebarInlineURLBarView: NSView {
 		panelContent.layer?.cornerCurve = .continuous
 		panelContent.layer?.borderWidth = Self.panelBorderWidth
 		panel.addSubview(panelContent)
+
+		glass.material = .hudWindow
+		glass.blendingMode = .withinWindow
+		glass.state = .active
+		glass.autoresizingMask = [.width, .height]
+		panelContent.addSubview(glass)
+
+		tintView.wantsLayer = true
+		tintView.autoresizingMask = [.width, .height]
+		panelContent.addSubview(tintView)
 
 		if #available(macOS 13.0, *) { content.sizingOptions = [] }
 		if #available(macOS 13.3, *) { content.safeAreaRegions = [] }
@@ -105,6 +119,8 @@ final class SidebarInlineURLBarView: NSView {
 		let text = value as NSString
 		let editor = window?.firstResponder as? NSTextView
 		let cursor = min(editor?.selectedRange().location ?? text.length, text.length)
+		needsLayout = true
+		layoutSubtreeIfNeeded()
 		delegate?.commandBarChanged(value, cursorUTF8: text.substring(to: cursor).utf8.count)
 	}
 
@@ -133,24 +149,55 @@ final class SidebarInlineURLBarView: NSView {
 		if panelContent.appearance?.name != targetAppearance?.name {
 			panelContent.appearance = targetAppearance
 		}
+		if glass.appearance?.name != targetAppearance?.name {
+			glass.appearance = targetAppearance
+		}
+		if tintView.appearance?.name != targetAppearance?.name {
+			tintView.appearance = targetAppearance
+		}
 		if content.appearance?.name != targetAppearance?.name {
 			content.appearance = targetAppearance
 		}
-		panelContent.layer?.backgroundColor = colors.inlineURLSurface.cgColor
+		panelContent.layer?.backgroundColor = NSColor.clear.cgColor
+		tintView.layer?.backgroundColor = colors.inlineURLSurface.cgColor
 		panelContent.layer?.borderColor = (isDark
-			? NSColor(white: 1.0, alpha: 0.13)
+			? NSColor(white: 1.0, alpha: 0.16)
 			: NSColor(white: 0.0, alpha: 0.12)).cgColor
 		panel.layer?.shadowColor = NSColor.black.cgColor
 		panel.layer?.shadowOpacity = colors.commandShadowOpacity
-		panel.layer?.shadowRadius = 22
+		panel.layer?.shadowRadius = 24
 		panel.layer?.shadowOffset = CGSize(width: 0, height: -8)
+	}
+
+	static func resolvedPanelWidth(
+		forQueryText queryText: String,
+		anchorRect: NSRect?,
+		containerWidth: CGFloat
+	) -> CGFloat {
+		let anchorX = max(8, anchorRect?.minX ?? 8)
+		let maxAvailable = max(240, containerWidth - anchorX - 16)
+		let isEmpty = queryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+		let desiredWidth: CGFloat
+		if isEmpty {
+			let sidebarContextWidth = (anchorRect?.width ?? 264) + 76
+			desiredWidth = min(max(300, sidebarContextWidth), 360)
+		} else {
+			desiredWidth = preferredWidth
+		}
+		return min(desiredWidth, maxAvailable)
 	}
 
 	private func computedListHeight(for size: NSSize) -> CGFloat {
 		let anchorTopY = min(size.height - 12, anchorRect?.maxY ?? max(48, size.height - 48))
+		let availableListHeight = anchorTopY
+			- Self.inputTopPadding
+			- Self.inputRowHeight
+			- Self.listTopPadding
+			- Self.listBottomPadding
+			- 12
 		return min(
 			CGFloat(model.snapshot.suggestions.count) * Self.suggestionRowOuterHeight,
-			max(0, anchorTopY - Self.inputRowHeight - 16)
+			max(0, availableListHeight)
 		)
 	}
 
@@ -173,12 +220,20 @@ final class SidebarInlineURLBarView: NSView {
 		defer { CATransaction.commit() }
 		let anchorX = max(8, anchorRect?.minX ?? 8)
 		let anchorTopY = min(bounds.height - 12, anchorRect?.maxY ?? max(48, bounds.height - 48))
-		let width = min(Self.preferredWidth, max(240, bounds.width - anchorX - 16))
+		let width = Self.resolvedPanelWidth(
+			forQueryText: model.text,
+			anchorRect: anchorRect,
+			containerWidth: bounds.width
+		)
 		let listHeight = computedListHeight(for: bounds.size)
-		let height = Self.inputRowHeight + (model.snapshot.suggestions.isEmpty ? 0 : listHeight + Self.listTopPadding + Self.listBottomPadding)
+		let height = model.snapshot.suggestions.isEmpty
+			? (Self.inputTopPadding + Self.inputRowHeight + Self.inputTopPadding)
+			: (Self.inputTopPadding + Self.inputRowHeight + Self.listTopPadding + listHeight + Self.listBottomPadding)
 		panelFrame = NSRect(x: anchorX, y: max(12, anchorTopY - height), width: width, height: height)
 		panel.frame = panelFrame
 		panelContent.frame = panel.bounds
+		glass.frame = panelContent.bounds
+		tintView.frame = panelContent.bounds
 		content.frame = panelContent.bounds
 		panel.layer?.shadowPath = CGPath(
 			roundedRect: panel.bounds,
@@ -340,6 +395,7 @@ private struct SidebarInlineURLBarContent: View {
 			.padding(.leading, SidebarInlineURLBarView.inputLeadingPadding)
 			.padding(.trailing, SidebarInlineURLBarView.inputTrailingPadding)
 			.frame(height: SidebarInlineURLBarView.inputRowHeight)
+			.padding(.top, SidebarInlineURLBarView.inputTopPadding)
 
 			if !model.snapshot.suggestions.isEmpty {
 				ScrollViewReader { proxy in
@@ -362,7 +418,7 @@ private struct SidebarInlineURLBarContent: View {
 									titleWeightWhenUnselected: .regular,
 									showsSelectedRowBorder: false,
 									showsWhiteIconBackingOnFavicon: true,
-									showsSwitchToTabBadge: false,
+									showsSwitchToTabBadge: true,
 									detailOverride: SidebarInlineURLBarView.disambiguatedDetail(
 										at: index,
 										in: model.snapshot.suggestions
