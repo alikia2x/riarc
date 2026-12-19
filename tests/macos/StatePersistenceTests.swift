@@ -128,6 +128,9 @@ enum StatePersistenceTests {
 		testTabMutePersistsAcrossSleepWakeAndRestart()
 		testDeveloperModePerOriginPersistence()
 		testSearchEnginePersistenceAndSync()
+		testSearchEngineSyncRequestIDIsolationAndRetry()
+		testWindowZoomedStateSurvivesInitialOrderingAndDebounces()
+		testHeadlessStandardDefaultsIsolationAllPrefKeys()
 		testWindowCloseHonorsWarnBeforeQuitting()
 		testStructuralClipboardAndAutosaveIsolation()
 	}
@@ -566,6 +569,231 @@ enum StatePersistenceTests {
 		}
 	}
 
+	static func testSearchEngineSyncRequestIDIsolationAndRetry() {
+		withIsolatedDefaults { _, defaults in
+			withTempDatabase { dbURL in
+				let (profile, _, _) = try! seedWorkspace(at: dbURL)
+				PersistenceMockSDK.reset()
+				var api = PersistenceMockSDK.makeAPI()
+
+				DeferredSearchSyncMock.reset()
+				api.profile_import_search_engines = { profile, requestID, entries, count, cb, ctx in
+					if let entries, count > 0 {
+						for index in 0..<count {
+							let entry = entries[index]
+							PersistenceMockSDK.searchEngineCalls.append(
+								PersistenceMockSDK.SearchEngineCall(
+									profile: profile,
+									shortName: entry.short_name.map { String(cString: $0) } ?? "",
+									keyword: entry.keyword.map { String(cString: $0) } ?? "",
+									searchURL: entry.search_url.map { String(cString: $0) } ?? "",
+									setAsDefault: entry.set_as_default
+								)
+							)
+						}
+					}
+					DeferredSearchSyncMock.searchCalls.append(
+						DeferredSearchSyncMock.Call(profile: profile, requestID: requestID, callback: cb, context: ctx)
+					)
+					return RI_OK
+				}
+				api.profile_import_history = { profile, requestID, _, _, cb, ctx in
+					DeferredSearchSyncMock.historyCalls.append(
+						DeferredSearchSyncMock.Call(profile: profile, requestID: requestID, callback: cb, context: ctx)
+					)
+					return RI_OK
+				}
+
+				withUnsafePointer(to: &api) { ptr in
+					let prefs = BrowserPreferences(userDefaults: defaults)
+					prefs.searchEnginePreset = .duckDuckGo
+					let c = BrowserSessionCoordinator(
+						api: ptr,
+						store: try! WorkspaceStore(databaseURL: dbURL),
+						showWindow: false,
+						preferences: prefs
+					)
+					let profileHandle = c.profileHandle(for: profile.id)!
+					PersistenceMockSDK.emitProfileReady(profileHandle)
+
+					precondition(DeferredSearchSyncMock.searchCalls.count == 1)
+					let firstSync = DeferredSearchSyncMock.searchCalls[0]
+					precondition(firstSync.requestID >= (UInt64(1) << 63),
+					             "Search engine sync must allocate request IDs in disjoint range")
+
+					// Submit a browser import reusing the exact same numeric requestID.
+					var importResultStatus: ri_status?
+					let historyEntry = ImportedHistoryEntry(
+						url: "https://example.com",
+						title: "Example",
+						visitTimeUS: 0,
+						visitCount: 1,
+						typedCount: 0,
+						hidden: false,
+						transition: .link
+					)
+					_ = c.sdkBridge.importHistory(
+						profile: profileHandle,
+						requestID: firstSync.requestID,
+						entries: [historyEntry]
+					) { result in
+						importResultStatus = result.status
+					}
+					precondition(DeferredSearchSyncMock.historyCalls.count == 1)
+
+					// Cancelling the browser import must NOT cancel the search engine sync.
+					c.sdkBridge.cancelPendingImport(requestID: firstSync.requestID)
+					precondition(importResultStatus == RI_CANCELLED,
+					             "Browser import with requestID must cancel")
+					precondition(c.lastSyncedSearchEngineByProfileID[profile.id] == nil,
+					             "Search engine sync must not record success before async completion")
+
+					// Failure completion leaves sync retryable for the same spec.
+					DeferredSearchSyncMock.complete(firstSync, status: RI_FAILED)
+					precondition(c.lastSyncedSearchEngineByProfileID[profile.id] == nil,
+					             "Failed search engine sync must not record last synced spec")
+
+					c.syncSearchEngineToProfile(profileID: profile.id, profileHandle: profileHandle)
+					precondition(DeferredSearchSyncMock.searchCalls.count == 2,
+					             "Failed search engine sync must allow subsequent retry")
+					let secondSync = DeferredSearchSyncMock.searchCalls[1]
+
+					// Cancelled completion also leaves sync retryable.
+					DeferredSearchSyncMock.complete(secondSync, status: RI_CANCELLED)
+					precondition(c.lastSyncedSearchEngineByProfileID[profile.id] == nil,
+					             "Cancelled search engine sync must not record last synced spec")
+
+					c.syncSearchEngineToProfile(profileID: profile.id, profileHandle: profileHandle)
+					precondition(DeferredSearchSyncMock.searchCalls.count == 3,
+					             "Cancelled search engine sync must allow subsequent retry")
+					let thirdSync = DeferredSearchSyncMock.searchCalls[2]
+
+					// Successful completion records spec and deduplicates future calls.
+					DeferredSearchSyncMock.complete(thirdSync, status: RI_OK)
+					precondition(c.lastSyncedSearchEngineByProfileID[profile.id] == prefs.searchEngineSyncSpec,
+					             "OK search engine sync completion must record last synced spec")
+					c.syncSearchEngineToProfile(profileID: profile.id, profileHandle: profileHandle)
+					precondition(DeferredSearchSyncMock.searchCalls.count == 3,
+					             "Succeeded search engine sync must deduplicate identical spec")
+
+					c.stop()
+				}
+			}
+		}
+	}
+
+	static func testWindowZoomedStateSurvivesInitialOrderingAndDebounces() {
+		withIsolatedDefaults { _, defaults in
+			withTempDatabase { dbURL in
+				_ = try! seedWorkspace(at: dbURL)
+				PersistenceMockSDK.reset()
+				var api = PersistenceMockSDK.makeAPI()
+
+				withUnsafePointer(to: &api) { ptr in
+					let prefs = BrowserPreferences(userDefaults: defaults)
+					let unzoomed = "200 200 900 640 0 0 1440 900 "
+					prefs.setWindowFrameDescriptor(unzoomed)
+					prefs.setWindowZoomed(true)
+
+					let c = BrowserSessionCoordinator(
+						api: ptr,
+						store: try! WorkspaceStore(databaseURL: dbURL),
+						showWindow: false,
+						preferences: prefs
+					)
+					precondition(prefs.windowZoomed == true,
+					             "windowZoomed must survive startup restoration without being clobbered")
+					if let targetScreen = c.window.screen ?? NSScreen.main {
+						precondition(c.window.frame == targetScreen.visibleFrame,
+						             "windowZoomed startup must restore window to screen visibleFrame")
+					}
+
+					// Guard against AppKit move/resize notifications firing during restoration.
+					c.isRestoringWindowState = true
+					c.window.setFrame(NSRect(x: 120, y: 120, width: 760, height: 520), display: false)
+					c.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: c.window))
+					c.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: c.window))
+					c.persistCurrentWindowState()
+					precondition(prefs.windowZoomed == true,
+					             "move/resize notifications during restoration must not overwrite windowZoomed")
+					c.isRestoringWindowState = false
+
+					// Continuous move/resize does not write synchronously before live resize end / flush.
+					let screenFrame = (c.window.screen ?? NSScreen.main)?.visibleFrame
+						?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+					let dragFrame = NSRect(
+						x: screenFrame.minX + 100,
+						y: screenFrame.minY + 80,
+						width: min(820, max(c.window.minSize.width, screenFrame.width - 200)),
+						height: min(560, max(c.window.minSize.height, screenFrame.height - 160))
+					)
+					let beforeDragDescriptor = prefs.windowFrameDescriptor
+					c.window.setFrame(dragFrame, display: false)
+					c.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: c.window))
+					c.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: c.window))
+					precondition(prefs.windowFrameDescriptor == beforeDragDescriptor,
+					             "windowDidMove/windowDidResize must debounce instead of writing UserDefaults synchronously")
+
+					c.windowDidEndLiveResize(Notification(name: NSWindow.didEndLiveResizeNotification, object: c.window))
+					let expectedDescriptor = c.window.frameDescriptor.trimmingCharacters(in: .whitespacesAndNewlines)
+					precondition(prefs.windowFrameDescriptor == expectedDescriptor,
+					             "windowDidEndLiveResize must flush updated window frame descriptor")
+
+					c.stop()
+				}
+			}
+		}
+	}
+
+	static func testHeadlessStandardDefaultsIsolationAllPrefKeys() {
+		func snapshotAllRiArcPrefKeys() -> [String: String] {
+			var result: [String: String] = [:]
+			for (key, value) in UserDefaults.standard.dictionaryRepresentation() where key.hasPrefix("riarc.pref.") {
+				result[key] = String(describing: value)
+			}
+			return result
+		}
+
+		let before = snapshotAllRiArcPrefKeys()
+		let shared = BrowserPreferences.shared
+		let prevWarn = shared.warnBeforeQuitting
+		let prevPreset = shared.searchEnginePreset
+		let prevCustomURL = shared.customSearchEngineURL
+		let prevOrigins = shared.developerModeEnabledOrigins
+		let prevLibraryTab = shared.selectedLibraryTabRawValue
+		let prevSidebarWidth = shared.sidebarWidth
+		let prevZoomed = shared.windowZoomed
+		defer {
+			shared.warnBeforeQuitting = prevWarn
+			shared.searchEnginePreset = prevPreset
+			shared.customSearchEngineURL = prevCustomURL
+			for origin in shared.developerModeEnabledOrigins.subtracting(prevOrigins) {
+				shared.setDeveloperModeEnabled(false, forOrigin: origin)
+			}
+			shared.selectedLibraryTabRawValue = prevLibraryTab
+			shared.setSidebarWidth(prevSidebarWidth)
+			shared.setWindowZoomed(prevZoomed)
+			shared.resetShortcut(for: "reload")
+		}
+
+		shared.warnBeforeQuitting = !prevWarn
+		shared.searchEnginePreset = .kagi
+		shared.customSearchEngineURL = "https://isolation.example/?q=%s"
+		shared.selectedLibraryTabRawValue = "history"
+		shared.setDeveloperModeEnabled(true, forOrigin: "https://isolation.example")
+		shared.setSidebarWidth(310)
+		shared.setWindowZoomed(!prevZoomed)
+		shared.setCustomShortcut(ShortcutBinding(keyEquivalent: "r", modifiers: [.command, .option]), for: "reload")
+		shared.setConflictPriority(.preferWebsite, for: "reload")
+		shared.resetShortcut(for: "reload")
+		shared.resetAllShortcuts()
+		shared.resetAllPreferences()
+
+		let after = snapshotAllRiArcPrefKeys()
+		precondition(after == before,
+		             "BrowserPreferences.shared must never write any riarc.pref.* key to UserDefaults.standard in headless tests")
+	}
+
 	static func testWindowCloseHonorsWarnBeforeQuitting() {
 		withIsolatedDefaults { _, defaults in
 			withTempDatabase { dbURL in
@@ -636,6 +864,35 @@ enum StatePersistenceTests {
 				precondition(NSPasteboard.general.changeCount == initialPasteboardCount,
 				             "Default-initialized DeveloperModeAndCaptureController must never mutate NSPasteboard.general")
 			}
+		}
+	}
+}
+
+private enum DeferredSearchSyncMock {
+	struct Call {
+		let profile: ri_handle
+		let requestID: UInt64
+		let callback: ri_import_callback?
+		let context: UnsafeMutableRawPointer?
+	}
+
+	static var searchCalls: [Call] = []
+	static var historyCalls: [Call] = []
+
+	static func reset() {
+		searchCalls.removeAll()
+		historyCalls.removeAll()
+	}
+
+	static func complete(_ call: Call, status: ri_status) {
+		var result = ri_import_result()
+		result.struct_size = UInt32(MemoryLayout<ri_import_result>.size)
+		result.profile = call.profile
+		result.request_id = call.requestID
+		result.status = status
+		result.imported_count = (status == RI_OK) ? 1 : 0
+		withUnsafePointer(to: &result) { ptr in
+			call.callback?(call.context, ptr)
 		}
 	}
 }

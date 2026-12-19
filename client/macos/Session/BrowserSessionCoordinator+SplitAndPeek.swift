@@ -381,9 +381,13 @@ extension BrowserSessionCoordinator {
 		scriptTracker.cancelRequests(forTabHandle: peek.handle)
 		let reloadStatus = api.pointee.tab_reload?(peek.handle, 0) ?? RI_FAILED
 		if reloadStatus == RI_OK {
+			let wasUnresponsive = (peek.recoveryState == .unresponsive)
 			peek.recoveryState = .healthy
 			peek.isLoading = true
 			peek.loadProgress = 0.08
+			if wasUnresponsive {
+				peek.pendingPermissions.removeAll()
+			}
 			state.activePeek = peek
 			syncPeekUI()
 			syncStageOverlays()
@@ -411,6 +415,7 @@ extension BrowserSessionCoordinator {
 		}
 
 		let oldHandle = peek.handle
+		exitHTML5FullScreenIfNeeded(forTab: oldHandle)
 		if activeContextMenu?.tab == oldHandle {
 			cancelContextMenu()
 		}
@@ -437,6 +442,9 @@ extension BrowserSessionCoordinator {
 			recoveryState: .healthy
 		)
 		state.tabRuntime.peekProvisionalURL = (targetURL == "about:blank") ? nil : targetURL
+		if peek.zoomFactor.isFinite, peek.zoomFactor > 0, abs(peek.zoomFactor - 1.0) > 0.001 {
+			_ = api.pointee.tab_set_zoom?(nextHandle, peek.zoomFactor)
+		}
 		_ = api.pointee.tab_set_visible?(nextHandle, 1)
 		layout.stage.peekHostView.pageHostView.fitContent()
 		_ = api.pointee.tab_focus?(nextHandle)

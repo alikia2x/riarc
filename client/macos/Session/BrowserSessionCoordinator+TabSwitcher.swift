@@ -251,11 +251,15 @@ extension BrowserSessionCoordinator {
 	}
 
 	func windowDidMove(_ notification: Notification) {
-		persistCurrentWindowState()
+		if !window.inLiveResize {
+			scheduleWindowStatePersistence()
+		}
 	}
 
 	func windowDidResize(_ notification: Notification) {
-		persistCurrentWindowState()
+		if !window.inLiveResize {
+			scheduleWindowStatePersistence()
+		}
 	}
 
 	func windowDidEndLiveResize(_ notification: Notification) {

@@ -9,6 +9,8 @@ enum DeveloperModeAndCaptureTests {
 		testNativeCapturePortionFullPageAndPortraitSuite()
 		testCaptureBackgroundIOAndLazyPasteboardProvider()
 		testPortraitCaptureComposerBackdrops()
+		testPortraitCaptureCacheGenerationGuard()
+		testDeveloperModeBarStaysDetachedAfterCreateSpaceBackdropDuringHTML5Fullscreen()
 		testContextMenuAnchorsToInspectedViewportInUndockedDeviceMode()
 	}
 
@@ -716,6 +718,59 @@ enum DeveloperModeAndCaptureTests {
 				"Context menu anchor point must account for undocked Device Mode horizontal offset"
 			)
 		}
+	}
+
+	static func testPortraitCaptureCacheGenerationGuard() {
+		let clipboard = IsolatedTestClipboard()
+		defer { clipboard.release() }
+		let controller = DeveloperModeAndCaptureController(clipboard: clipboard)
+		let png1 = makeSamplePNG(width: 12, height: 12, color: .systemRed)
+		let png2 = makeSamplePNG(width: 16, height: 16, color: .systemGreen)
+		let img1 = NSImage(data: png1)!
+		let img2 = NSImage(data: png2)!
+
+		let gen1 = controller.storePortraitCache(tab: 1, url: "https://one.example", image: img1, pngData: png1)
+		let gen2 = controller.storePortraitCache(tab: 2, url: "https://two.example", image: img2, pngData: png2)
+
+		// Stale clear for capture #1 must not wipe capture #2's PNG or preview image.
+		controller.clearPortraitCacheIfCurrent(generation: gen1)
+		precondition(controller.cachedPortraitPNGData == png2,
+		             "stale portrait cache clear must preserve newer capture PNG buffer")
+		precondition(controller.cachedPortraitImage === img2,
+		             "stale portrait cache clear must preserve newer capture preview image")
+
+		// Matching clear wipes both PNG and paired preview image together.
+		controller.clearPortraitCacheIfCurrent(generation: gen2)
+		precondition(controller.cachedPortraitPNGData == nil && controller.cachedPortraitImage == nil,
+		             "current portrait cache clear must clear both PNG buffer and paired cached image")
+	}
+
+	static func testDeveloperModeBarStaysDetachedAfterCreateSpaceBackdropDuringHTML5Fullscreen() {
+		let stage = ContentStageView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+		stage.setDeveloperModeBar(visible: true, animated: false)
+		precondition(stage.developerModeTopBarHostView.superview === stage
+		             && !stage.developerModeTopBarHostView.isHidden
+		             && abs(stage.developerModeTopBarHostView.alphaValue - 1.0) < 0.001,
+		             "Developer Mode bar must be attached and visible when enabled outside fullscreen")
+
+		stage.setHTML5FullScreen(true)
+		precondition(stage.developerModeTopBarHostView.superview == nil
+		             && stage.developerModeTopBarHostView.isHidden
+		             && stage.developerModeTopBarHostView.alphaValue == 0.0,
+		             "Developer Mode bar must detach during HTML5 fullscreen")
+
+		stage.setCreateSpaceBackdrop(visible: true, theme: .default)
+		stage.setCreateSpaceBackdrop(visible: false, theme: .default)
+		precondition(stage.developerModeTopBarHostView.superview == nil
+		             && stage.developerModeTopBarHostView.isHidden
+		             && stage.developerModeTopBarHostView.alphaValue == 0.0,
+		             "dismissing create-space backdrop during HTML5 fullscreen must keep Developer Mode bar detached")
+
+		stage.setHTML5FullScreen(false)
+		precondition(stage.developerModeTopBarHostView.superview === stage
+		             && !stage.developerModeTopBarHostView.isHidden
+		             && abs(stage.developerModeTopBarHostView.alphaValue - 1.0) < 0.001,
+		             "exiting HTML5 fullscreen must re-attach Developer Mode bar cleanly")
 	}
 }
 

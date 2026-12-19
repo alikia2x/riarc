@@ -530,10 +530,16 @@ final class SDKBridge {
 		let completion: (SDKCaptureResult) -> Void
 	}
 
+	enum PendingImportKind: Equatable, Sendable {
+		case browserImport
+		case searchEngineSync
+	}
+
 	struct PendingImport {
 		let profile: ri_handle
 		let requestID: UInt64
 		let tokenID: UInt
+		let kind: PendingImportKind
 		let completion: (SDKImportBatchResult) -> Void
 	}
 
@@ -713,6 +719,7 @@ final class SDKBridge {
 		profile: ri_handle,
 		requestID: UInt64,
 		tokenID: UInt,
+		kind: PendingImportKind = .browserImport,
 		completion: @escaping (SDKImportBatchResult) -> Void
 	) -> Bool {
 		pendingImportsLock.lock()
@@ -722,6 +729,7 @@ final class SDKBridge {
 			profile: profile,
 			requestID: requestID,
 			tokenID: tokenID,
+			kind: kind,
 			completion: completion
 		)
 		return true
@@ -734,11 +742,11 @@ final class SDKBridge {
 		return pendingImports.removeValue(forKey: tokenID)
 	}
 
-	func takePendingImports(requestID: UInt64) -> [PendingImport] {
+	func takePendingImports(requestID: UInt64, kind: PendingImportKind = .browserImport) -> [PendingImport] {
 		pendingImportsLock.lock()
 		defer { pendingImportsLock.unlock() }
 		let matchingKeys = pendingImports.compactMap { key, value in
-			value.requestID == requestID ? key : nil
+			(value.requestID == requestID && value.kind == kind) ? key : nil
 		}
 		var removed: [PendingImport] = []
 		removed.reserveCapacity(matchingKeys.count)

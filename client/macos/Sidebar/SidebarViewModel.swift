@@ -645,6 +645,7 @@ final class SidebarViewModel: ObservableObject {
 	@Published var isCreatingSpace = false
 	@Published var isPlusPopoverPresented = false
 	@Published var previewedTheme: SpaceTheme?
+	private(set) var themePreviewGeneration: UInt64 = 0
 	@Published var popoverDismissToken: Int = 0
 	@Published private(set) var editThemeRequestToken: Int = 0
 	@Published private(set) var renameSpaceRequestToken: Int = 0
@@ -1419,12 +1420,26 @@ final class SidebarViewModel: ObservableObject {
 	}
 
 	func previewTheme(_ theme: SpaceTheme?) {
+		themePreviewGeneration &+= 1
 		previewedTheme = theme
 		delegate?.sidebarPreviewTheme(theme)
 	}
 
+	func scheduleDeferredThemePreviewClear() {
+		let generation = themePreviewGeneration
+		DispatchQueue.main.async { [weak self] in
+			self?.clearPreviewedThemeIfCurrent(generation: generation)
+		}
+	}
+
+	func clearPreviewedThemeIfCurrent(generation: UInt64) {
+		guard themePreviewGeneration == generation else { return }
+		previewTheme(nil)
+	}
+
 	func createSpace(name: String, iconName: String, theme: SpaceTheme, profileID: UUID?, newProfileName: String?) {
 		finishDrag()
+		themePreviewGeneration &+= 1
 		previewedTheme = nil
 		isCreatingSpace = false
 		delegate?.sidebarPreviewTheme(nil)
@@ -1439,6 +1454,7 @@ final class SidebarViewModel: ObservableObject {
 
 	func updateSpaceTheme(_ spaceID: UUID, theme: SpaceTheme, iconName: String? = nil) {
 		finishDrag()
+		themePreviewGeneration &+= 1
 		previewedTheme = nil
 		delegate?.sidebarPreviewTheme(nil)
 		delegate?.sidebarUpdateSpaceTheme(spaceID, theme: theme, iconName: iconName)

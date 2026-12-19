@@ -69,8 +69,10 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var lastSyncedHistoryLiveSupported: Bool?
 	var isRestoringWindowState = false
 	var lastUnzoomedWindowFrameDescriptor: String?
+	var windowStatePersistenceWorkItem: DispatchWorkItem?
 	var lastSyncedSearchEngineByProfileID: [UUID: BrowserPreferences.SearchEngineSyncSpec] = [:]
-	var nextSearchEngineSyncRequestID: UInt64 = 1
+	var inFlightSearchEngineSyncByProfileID: [UUID: (requestID: UInt64, spec: BrowserPreferences.SearchEngineSyncSpec)] = [:]
+	var nextSearchEngineSyncRequestID: UInt64 = UInt64(1) << 63
 	private(set) var isStopped = false
 	let developerModeCaptureController: DeveloperModeAndCaptureController
 	let extensionsController: ExtensionsController
@@ -390,13 +392,16 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			openProfileIfNeeded(activeSpace.profileID)
 		}
 
+		let shouldRestoreZoomed = preferences.windowZoomed
+		isRestoringWindowState = true
 		if showWindow {
 			window.makeKeyAndOrderFront(nil)
 			NSApp.activate(ignoringOtherApps: true)
 		}
-		if preferences.windowZoomed {
+		if shouldRestoreZoomed {
 			applyRestoredWindowZoomedState()
 		}
+		isRestoringWindowState = false
 		mainMenuController = MainMenuController.install(with: self, preferences: preferences)
 		preferencesObserver = NotificationCenter.default.addObserver(
 			forName: BrowserPreferences.didChangeNotification,
@@ -555,6 +560,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		guard !isStopped else { return }
 		if !isDeinit {
 			persistCurrentWindowState()
+		} else {
+			windowStatePersistenceWorkItem?.cancel()
+			windowStatePersistenceWorkItem = nil
 		}
 		isStopped = true
 
@@ -704,6 +712,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 
 		for session in state.profileRuntime.removeAll() {
 			lastSyncedSearchEngineByProfileID.removeValue(forKey: session.profileID)
+			inFlightSearchEngineSyncByProfileID.removeValue(forKey: session.profileID)
 			session.faviconStore?.close()
 			if let historySession = session.historyHandle, hasAPIField(\.history_close) {
 				_ = api.pointee.history_close?(historySession)
@@ -726,8 +735,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	// MARK: - Window State & Search Engine Sync
 
 	func restoreWindowState() {
+		let wasRestoring = isRestoringWindowState
 		isRestoringWindowState = true
-		defer { isRestoringWindowState = false }
+		defer { isRestoringWindowState = wasRestoring }
 		window.level = preferences.windowStayOnTop ? .floating : .normal
 		let savedDescriptor = preferences.windowFrameDescriptor
 		lastUnzoomedWindowFrameDescriptor = savedDescriptor
@@ -742,8 +752,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	}
 
 	private func applyRestoredWindowZoomedState() {
+		let wasRestoring = isRestoringWindowState
 		isRestoringWindowState = true
-		defer { isRestoringWindowState = false }
+		defer { isRestoringWindowState = wasRestoring }
 		if showWindow, NSApp.activationPolicy() != .prohibited {
 			if !window.isZoomed {
 				window.zoom(nil)
@@ -753,7 +764,21 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 	}
 
+	func scheduleWindowStatePersistence() {
+		guard !isRestoringWindowState, !isStopped else { return }
+		windowStatePersistenceWorkItem?.cancel()
+		let workItem = DispatchWorkItem { [weak self] in
+			guard let self else { return }
+			self.windowStatePersistenceWorkItem = nil
+			self.persistCurrentWindowState()
+		}
+		windowStatePersistenceWorkItem = workItem
+		DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: workItem)
+	}
+
 	func persistCurrentWindowState() {
+		windowStatePersistenceWorkItem?.cancel()
+		windowStatePersistenceWorkItem = nil
 		guard !isRestoringWindowState, !isStopped else { return }
 		guard !window.styleMask.contains(.fullScreen), !window.isMiniaturized else { return }
 		let zoomed = window.isZoomed
@@ -775,13 +800,17 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	func syncSearchEngineToProfile(profileID: UUID, profileHandle: ri_handle) {
 		guard !isStopped, profileHandle != 0 else { return }
 		let spec = preferences.searchEngineSyncSpec
-		if lastSyncedSearchEngineByProfileID[profileID] == spec {
+		if let inFlight = inFlightSearchEngineSyncByProfileID[profileID] {
+			if inFlight.spec == spec {
+				return
+			}
+		} else if lastSyncedSearchEngineByProfileID[profileID] == spec {
 			return
 		}
 		let requestID = nextSearchEngineSyncRequestID
 		nextSearchEngineSyncRequestID &+= 1
-		if nextSearchEngineSyncRequestID == 0 {
-			nextSearchEngineSyncRequestID = 1
+		if nextSearchEngineSyncRequestID < (UInt64(1) << 63) {
+			nextSearchEngineSyncRequestID = UInt64(1) << 63
 		}
 		let entry = ImportedSearchEngineEntry(
 			shortName: spec.name,
@@ -791,15 +820,30 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			faviconURL: nil,
 			setAsDefault: true
 		)
+		inFlightSearchEngineSyncByProfileID[profileID] = (requestID: requestID, spec: spec)
 		let status = sdkBridge.importSearchEngines(
 			profile: profileHandle,
 			requestID: requestID,
-			entries: [entry]
-		) { _ in }
-		if status == RI_OK {
-			lastSyncedSearchEngineByProfileID[profileID] = spec
-		} else if status != RI_UNSUPPORTED {
-			report(status, operation: "sync default search engine")
+			entries: [entry],
+			kind: .searchEngineSync
+		) { [weak self] result in
+			guard let self, !self.isStopped else { return }
+			guard self.state.profileRuntime.handle(forProfileID: profileID) == profileHandle else { return }
+			guard self.inFlightSearchEngineSyncByProfileID[profileID]?.requestID == requestID else { return }
+			self.inFlightSearchEngineSyncByProfileID.removeValue(forKey: profileID)
+			if result.status == RI_OK {
+				self.lastSyncedSearchEngineByProfileID[profileID] = spec
+			} else if result.status != RI_UNSUPPORTED && result.status != RI_CANCELLED {
+				self.report(result.status, operation: "sync default search engine")
+			}
+		}
+		if status != RI_OK {
+			if inFlightSearchEngineSyncByProfileID[profileID]?.requestID == requestID {
+				inFlightSearchEngineSyncByProfileID.removeValue(forKey: profileID)
+			}
+			if status != RI_UNSUPPORTED {
+				report(status, operation: "sync default search engine")
+			}
 		}
 	}
 

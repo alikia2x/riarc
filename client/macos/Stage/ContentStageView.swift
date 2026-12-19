@@ -662,10 +662,7 @@ final class ContentStageView: NSView {
 			updateCreateSpaceBackdropAppearance()
 			webHostView.isHidden = true
 			splitContainerView.isHidden = true
-			developerModeTopBarHostView.isHidden = true
-			if developerModeTopBarHostView.superview === self {
-				developerModeTopBarHostView.removeFromSuperview()
-			}
+			syncDeveloperModeBarAttachment()
 			peekContainerView.isHidden = true
 			overlayHostView.isHidden = true
 			setCaptureOverlayActive(false)
@@ -676,17 +673,7 @@ final class ContentStageView: NSView {
 			}
 			webHostView.isHidden = isSplitMode
 			splitContainerView.isHidden = !isSplitMode
-			if developerModeBarProgress > 0.001 {
-				if developerModeTopBarHostView.superview !== self {
-					addSubview(developerModeTopBarHostView, positioned: .below, relativeTo: overlayHostView)
-				}
-				developerModeTopBarHostView.isHidden = false
-			} else {
-				developerModeTopBarHostView.isHidden = true
-				if developerModeTopBarHostView.superview === self {
-					developerModeTopBarHostView.removeFromSuperview()
-				}
-			}
+			syncDeveloperModeBarAttachment()
 			peekContainerView.isHidden = !peekContainerView.model.isPresented
 			overlayHostView.syncVisibilityAndLayout()
 		}

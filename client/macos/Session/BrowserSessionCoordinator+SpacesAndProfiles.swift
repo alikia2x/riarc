@@ -103,6 +103,7 @@ extension BrowserSessionCoordinator {
 
 		extensionsController.removeProfileCache(profileID)
 		lastSyncedSearchEngineByProfileID.removeValue(forKey: profileID)
+		inFlightSearchEngineSyncByProfileID.removeValue(forKey: profileID)
 
 		_ = state.profileRuntime.removeProfile(profileID)
 		for item in state.items(inProfile: profileID) {

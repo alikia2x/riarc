@@ -153,7 +153,10 @@ extension BrowserSessionCoordinator {
 
 	func toggleMuteItem(_ itemID: UUID) {
 		guard let handle = state.tabRuntime.handle(forItemID: itemID) else { return }
-		var currentMuted: Int32 = (state.tabRuntime.runtime(forItemID: itemID)?.isMuted == true) ? 1 : 0
+		let fallbackMuted = state.tabRuntime.runtime(forItemID: itemID)?.isMuted
+			?? state.item(for: itemID)?.isMuted
+			?? false
+		var currentMuted: Int32 = fallbackMuted ? 1 : 0
 		if let queryMuted = api.pointee.tab_is_muted {
 			var queried: Int32 = 0
 			if queryMuted(handle, &queried) == RI_OK {

@@ -885,19 +885,23 @@ final class BrowserPreferences: ObservableObject {
 
 	private func persistBool(_ value: Bool, forKey key: String) {
 		guard !isHydrating else { return }
-		defaults.set(value, forKey: key)
+		if !shouldSkipHeadlessStandardPersistence {
+			defaults.set(value, forKey: key)
+		}
 		postDidChange()
 	}
 
 	private func persistString(_ value: String, forKey key: String) {
 		guard !isHydrating else { return }
-		defaults.set(value, forKey: key)
+		if !shouldSkipHeadlessStandardPersistence {
+			defaults.set(value, forKey: key)
+		}
 		postDidChange()
 	}
 
 	private func persistCustomShortcuts() {
 		guard !isHydrating else { return }
-		if let data = try? JSONEncoder().encode(customShortcuts) {
+		if !shouldSkipHeadlessStandardPersistence, let data = try? JSONEncoder().encode(customShortcuts) {
 			defaults.set(data, forKey: Key.customShortcuts)
 		}
 		postDidChange()
@@ -905,7 +909,7 @@ final class BrowserPreferences: ObservableObject {
 
 	private func persistShortcutConflictPriorities() {
 		guard !isHydrating else { return }
-		if let data = try? JSONEncoder().encode(shortcutConflictPriorities) {
+		if !shouldSkipHeadlessStandardPersistence, let data = try? JSONEncoder().encode(shortcutConflictPriorities) {
 			defaults.set(data, forKey: Key.shortcutConflictPriorities)
 		}
 		postDidChange()
@@ -1176,11 +1180,13 @@ final class BrowserPreferences: ObservableObject {
 		let removedBinding = customShortcuts.removeValue(forKey: commandID) != nil
 		let removedPriority = shortcutConflictPriorities.removeValue(forKey: commandID) != nil
 		guard removedBinding || removedPriority else { return }
-		if removedBinding, let data = try? JSONEncoder().encode(customShortcuts) {
-			defaults.set(data, forKey: Key.customShortcuts)
-		}
-		if removedPriority, let data = try? JSONEncoder().encode(shortcutConflictPriorities) {
-			defaults.set(data, forKey: Key.shortcutConflictPriorities)
+		if !shouldSkipHeadlessStandardPersistence {
+			if removedBinding, let data = try? JSONEncoder().encode(customShortcuts) {
+				defaults.set(data, forKey: Key.customShortcuts)
+			}
+			if removedPriority, let data = try? JSONEncoder().encode(shortcutConflictPriorities) {
+				defaults.set(data, forKey: Key.shortcutConflictPriorities)
+			}
 		}
 		postDidChange()
 	}
@@ -1191,11 +1197,13 @@ final class BrowserPreferences: ObservableObject {
 		guard hadBindings || hadPriorities else { return }
 		customShortcuts.removeAll()
 		shortcutConflictPriorities.removeAll()
-		if hadBindings, let data = try? JSONEncoder().encode(customShortcuts) {
-			defaults.set(data, forKey: Key.customShortcuts)
-		}
-		if hadPriorities, let data = try? JSONEncoder().encode(shortcutConflictPriorities) {
-			defaults.set(data, forKey: Key.shortcutConflictPriorities)
+		if !shouldSkipHeadlessStandardPersistence {
+			if hadBindings, let data = try? JSONEncoder().encode(customShortcuts) {
+				defaults.set(data, forKey: Key.customShortcuts)
+			}
+			if hadPriorities, let data = try? JSONEncoder().encode(shortcutConflictPriorities) {
+				defaults.set(data, forKey: Key.shortcutConflictPriorities)
+			}
 		}
 		postDidChange()
 	}
@@ -1275,23 +1283,25 @@ final class BrowserPreferences: ObservableObject {
 		selectedLibraryTabRawValue = "downloads"
 		isHydrating = false
 
-		for key in [
-			Key.warnBeforeQuitting,
-			Key.pinNewExtensionsToToolbar,
-			Key.searchEnginePreset,
-			Key.customSearchEngineURL,
-			Key.peekOnShiftClick,
-			Key.peekFromPinnedAndFavorites,
-			Key.peekAllowPromoteToSplit,
-			Key.dismissPeekOnSpaceSwitch,
-			Key.hapticFeedbackOnReorder,
-			Key.showFullURLInToolbar,
-			Key.stripTrackingParametersOnCopy,
-			Key.customShortcuts,
-			Key.shortcutConflictPriorities,
-			Key.selectedLibraryTab
-		] {
-			defaults.removeObject(forKey: key)
+		if !shouldSkipHeadlessStandardPersistence {
+			for key in [
+				Key.warnBeforeQuitting,
+				Key.pinNewExtensionsToToolbar,
+				Key.searchEnginePreset,
+				Key.customSearchEngineURL,
+				Key.peekOnShiftClick,
+				Key.peekFromPinnedAndFavorites,
+				Key.peekAllowPromoteToSplit,
+				Key.dismissPeekOnSpaceSwitch,
+				Key.hapticFeedbackOnReorder,
+				Key.showFullURLInToolbar,
+				Key.stripTrackingParametersOnCopy,
+				Key.customShortcuts,
+				Key.shortcutConflictPriorities,
+				Key.selectedLibraryTab
+			] {
+				defaults.removeObject(forKey: key)
+			}
 		}
 		postDidChange()
 	}

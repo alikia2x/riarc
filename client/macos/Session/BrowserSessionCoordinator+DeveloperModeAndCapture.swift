@@ -98,6 +98,7 @@ final class DeveloperModeAndCaptureController {
 	var cachedPortraitSourceURL: String?
 	var cachedPortraitImage: NSImage?
 	var cachedPortraitPNGData: Data?
+	private(set) var portraitCaptureGeneration: UInt64 = 0
 	var portraitPreviewRequestID: UInt64 = 0
 
 	lazy var copyPNGToPasteboard: (Data) -> Void = { [weak self] pngData in
@@ -382,12 +383,37 @@ final class DeveloperModeAndCaptureController {
 		return "\(kind.filenamePrefix)-\(hostSegment)-\(stamp).png"
 	}
 
+	@discardableResult
+	func storePortraitCache(
+		tab: ri_handle,
+		url: String,
+		image: NSImage,
+		pngData: Data
+	) -> UInt64 {
+		portraitCaptureGeneration &+= 1
+		cachedPortraitSourceTab = tab
+		cachedPortraitSourceURL = url
+		cachedPortraitImage = image
+		cachedPortraitPNGData = pngData
+		return portraitCaptureGeneration
+	}
+
 	func clearPortraitCache() {
+		portraitCaptureGeneration &+= 1
 		cachedPortraitSourceTab = nil
 		cachedPortraitSourceURL = nil
 		cachedPortraitImage = nil
 		cachedPortraitPNGData = nil
 		portraitPreviewRequestID = 0
+	}
+
+	func clearPortraitCacheIfCurrent(generation: UInt64) {
+		guard portraitCaptureGeneration == generation else { return }
+		portraitCaptureGeneration &+= 1
+		cachedPortraitSourceTab = nil
+		cachedPortraitSourceURL = nil
+		cachedPortraitImage = nil
+		cachedPortraitPNGData = nil
 	}
 
 	func reset() {
@@ -702,10 +728,12 @@ extension BrowserSessionCoordinator {
 				return
 			}
 			guard self.state.activeAttachedHandle == result.tab else { return }
-			ctrl.cachedPortraitSourceTab = result.tab
-			ctrl.cachedPortraitSourceURL = self.state.activeItem?.effectiveURL ?? urlString
-			ctrl.cachedPortraitImage = image
-			ctrl.cachedPortraitPNGData = result.pngData
+			_ = ctrl.storePortraitCache(
+				tab: result.tab,
+				url: self.state.activeItem?.effectiveURL ?? urlString,
+				image: image,
+				pngData: result.pngData
+			)
 			bar.portraitPreviewImage = image
 		}
 		controller.portraitPreviewRequestID = started.requestID
@@ -745,10 +773,12 @@ extension BrowserSessionCoordinator {
 				return
 			}
 			let rawPNG = result.pngData
-			self.developerModeCaptureController.cachedPortraitSourceTab = result.tab
-			self.developerModeCaptureController.cachedPortraitSourceURL = urlString ?? ""
-			self.developerModeCaptureController.cachedPortraitImage = image
-			self.developerModeCaptureController.cachedPortraitPNGData = rawPNG
+			let captureGeneration = self.developerModeCaptureController.storePortraitCache(
+				tab: result.tab,
+				url: urlString ?? "",
+				image: image,
+				pngData: rawPNG
+			)
 			self.layout.stage.developerModeTopBarModel.portraitPreviewImage = image
 			self.developerModeCaptureController.renderPortraitPNGAsync(
 				fromPNGData: rawPNG,
@@ -757,7 +787,7 @@ extension BrowserSessionCoordinator {
 				guard let self, !self.isStopped else { return }
 				self.deliverCapturedPNG(composedPNG ?? rawPNG, kind: .portrait, urlString: urlString, saveDirectly: saveDirectly)
 				if !self.layout.stage.developerModeTopBarModel.isPortraitPopoverPresented {
-					self.developerModeCaptureController.cachedPortraitPNGData = nil
+					self.developerModeCaptureController.clearPortraitCacheIfCurrent(generation: captureGeneration)
 				}
 			}
 		}

@@ -319,7 +319,7 @@ struct LayoutTests {
 		let finalAutosaveKeys = snapshotStandardWindowPersistenceKeys()
 		precondition(
 			finalAutosaveKeys == initialAutosaveKeys,
-			"Automated tests must not modify UserDefaults.standard window autosave or layout keys"
+			"Automated tests must not modify UserDefaults.standard window autosave or riarc.pref.* keys (before: \(initialAutosaveKeys.keys.sorted()), after: \(finalAutosaveKeys.keys.sorted()))"
 		)
 		let finalPasteboardChangeCount = NSPasteboard.general.changeCount
 		precondition(
@@ -341,7 +341,7 @@ struct LayoutTests {
 	private static func snapshotStandardWindowPersistenceKeys() -> [String: String] {
 		var snapshot: [String: String] = [:]
 		for (key, value) in UserDefaults.standard.dictionaryRepresentation()
-		where key.hasPrefix("NSWindow Frame ") || key.hasPrefix("riarc.pref.window.") {
+		where key.hasPrefix("NSWindow Frame ") || key.hasPrefix("riarc.pref.") {
 			snapshot[key] = String(describing: value)
 		}
 		return snapshot

@@ -171,8 +171,8 @@ extension SDKBridge {
 		ImportTokenRegistry.cancelAndRemove(tokenID)
 	}
 
-	func cancelPendingImport(requestID: UInt64) {
-		let cancelled = takePendingImports(requestID: requestID)
+	func cancelPendingImport(requestID: UInt64, kind: PendingImportKind = .browserImport) {
+		let cancelled = takePendingImports(requestID: requestID, kind: kind)
 		for pending in cancelled {
 			ImportTokenRegistry.cancelAndRemove(pending.tokenID)
 			pending.completion(
@@ -188,6 +188,7 @@ extension SDKBridge {
 	private func submitTrackedImport(
 		profile: ri_handle,
 		requestID: UInt64,
+		kind: PendingImportKind = .browserImport,
 		completion: @escaping (SDKImportBatchResult) -> Void,
 		invoke: (UnsafeMutableRawPointer?) -> ri_status
 	) -> ri_status {
@@ -200,6 +201,7 @@ extension SDKBridge {
 			profile: profile,
 			requestID: requestID,
 			tokenID: tokenID,
+			kind: kind,
 			completion: completion
 		) else {
 			ImportTokenRegistry.cancelAndRemove(tokenID)
@@ -425,6 +427,7 @@ extension SDKBridge {
 		profile: ri_handle,
 		requestID: UInt64,
 		entries: [ImportedSearchEngineEntry],
+		kind: PendingImportKind = .browserImport,
 		completion: @escaping (SDKImportBatchResult) -> Void
 	) -> ri_status {
 		guard hasAPIField(\.profile_import_search_engines),
@@ -448,7 +451,7 @@ extension SDKBridge {
 			c.set_as_default = entry.setAsDefault ? 1 : 0
 			return c
 		}
-		return submitTrackedImport(profile: profile, requestID: requestID, completion: completion) { ctx in
+		return submitTrackedImport(profile: profile, requestID: requestID, kind: kind, completion: completion) { ctx in
 			cEntries.withUnsafeBufferPointer { buf in
 				fn(profile, requestID, buf.baseAddress, buf.count, receiveSDKImportResult, ctx)
 			}

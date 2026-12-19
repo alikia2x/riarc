@@ -12,6 +12,7 @@ private enum StabilityMockSDK {
 	static var attachedHostByTab: [ri_handle: UnsafeMutableRawPointer] = [:]
 	static var reloadCounts: [ri_handle: Int] = [:]
 	static var failReloadForTabs: Set<ri_handle> = []
+	static var zoomByTab: [ri_handle: Double] = [:]
 	static var popupClosed: Set<ri_handle> = []
 
 	static func reset() {
@@ -24,6 +25,7 @@ private enum StabilityMockSDK {
 		attachedHostByTab.removeAll()
 		reloadCounts.removeAll()
 		failReloadForTabs.removeAll()
+		zoomByTab.removeAll()
 		popupClosed.removeAll()
 	}
 
@@ -50,6 +52,35 @@ private enum StabilityMockSDK {
 			}
 		} else {
 			cb(eventContext, &event)
+		}
+	}
+
+	static func emitPopupClosed(
+		profile: ri_handle = 10,
+		tab: ri_handle = 0,
+		popupHandle: ri_handle,
+		extensionID: String,
+		status: Int32
+	) {
+		guard let cb = eventCallback else { return }
+		extensionID.withCString { extIDPtr in
+			var popupInfo = ri_extension_popup_data()
+			popupInfo.struct_size = UInt32(MemoryLayout<ri_extension_popup_data>.size)
+			popupInfo.popup = popupHandle
+			popupInfo.extension_id = extIDPtr
+			popupInfo.width = 0
+			popupInfo.height = 0
+			withUnsafePointer(to: &popupInfo) { popupPtr in
+				var event = ri_event()
+				event.struct_size = UInt32(MemoryLayout<ri_event>.size)
+				event.type = RI_EXTENSION_POPUP_CLOSED
+				event.profile = profile
+				event.tab = tab
+				event.related_tab = popupHandle
+				event.code = status
+				event.extension_popup = popupPtr
+				cb(eventContext, &event)
+			}
 		}
 	}
 
@@ -122,6 +153,11 @@ private enum StabilityMockSDK {
 		}
 		api.tab_evaluate_javascript = { _, _, _ in RI_UNSUPPORTED }
 		api.tab_set_muted = { _, _ in RI_OK }
+		api.tab_set_zoom = { handle, factor in
+			guard StabilityMockSDK.liveTabs.contains(handle) else { return RI_INVALID_HANDLE }
+			StabilityMockSDK.zoomByTab[handle] = factor
+			return RI_OK
+		}
 		api.tab_stop_find = { _, _ in RI_OK }
 		api.tab_wait_for_renderer = { handle in
 			StabilityMockSDK.liveTabs.contains(handle) ? RI_OK : RI_INVALID_HANDLE
@@ -150,6 +186,7 @@ enum ClientStabilityStressTests {
 		testThemeGradientStopEditingEdgeCases()
 		testSafariArchiveReaderMalformedPayloads()
 		testLocalFileMetadataCacheLRUEviction()
+		testLocalFileMetadataCacheRemoveAllIgnoresInFlight()
 		testCaptureBufferPromptRelease()
 		testNavigationHistoryPreviewDismissIdempotency()
 		testSplitViewPerPaneCrashRecoveryAndSiblingIsolation()
@@ -213,18 +250,28 @@ enum ClientStabilityStressTests {
 
 	private static func testSafariArchiveReaderMalformedPayloads() {
 		// Corrupted/truncated zip payloads must throw cleanly, never trap on baseAddress.
-		let garbageInputs: [Data] = [
+		let malformedInputs: [Data] = [
 			Data(),
 			Data([0x50, 0x4b, 0x03, 0x04]),
-			Data([0x50, 0x4b, 0x05, 0x06] + Array(repeating: 0, count: 18)),
 			Data(repeating: 0xFF, count: 64)
 		]
-		for data in garbageInputs {
+		for (index, data) in malformedInputs.enumerated() {
+			var didThrow = false
 			do {
 				_ = try SafariArchiveReader.readAllEntries(from: data)
 			} catch {
-				// Expected error on invalid archive bytes.
+				didThrow = true
 			}
+			precondition(didThrow, "malformed Safari archive payload #\(index) must throw")
+		}
+
+		// Canonical 22-byte empty End of Central Directory record decodes to zero entries.
+		let emptyEOCD = Data([0x50, 0x4b, 0x05, 0x06] + Array(repeating: 0, count: 18))
+		do {
+			let emptyEntries = try SafariArchiveReader.readAllEntries(from: emptyEOCD)
+			precondition(emptyEntries.isEmpty, "valid empty EOCD archive must decode to empty dictionary")
+		} catch {
+			preconditionFailure("valid empty EOCD archive must not throw: \(error)")
 		}
 
 		// Valid zero-byte STORE entry exercises empty slice handling safely.
@@ -297,6 +344,36 @@ enum ClientStabilityStressTests {
 
 		resolveSync(paths[4])
 		precondition(cache.entryCount == 3, "LRU cache must remain bounded after repeated inserts")
+	}
+
+	private static func testLocalFileMetadataCacheRemoveAllIgnoresInFlight() {
+		let suspendedQueue = DispatchQueue(label: "com.riarc.tests.metadata-remove-all")
+		suspendedQueue.suspend()
+		let cache = LocalFileMetadataCache(maxEntries: 8, queue: suspendedQueue)
+		let stalePath = "/tmp/riarc-stale-\(UUID().uuidString).txt"
+		var staleCallbackFired = false
+		cache.resolve(path: stalePath, includeIcon: false) { _ in
+			staleCallbackFired = true
+		}
+
+		// Clear while the resolve is queued and not yet executed.
+		cache.removeAll()
+		suspendedQueue.resume()
+		suspendedQueue.sync {}
+		var drained = false
+		DispatchQueue.main.async { drained = true }
+		let deadline = Date(timeIntervalSinceNow: 2.0)
+		while !drained && Date() < deadline {
+			RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.002))
+		}
+		precondition(drained, "main queue must drain")
+
+		precondition(cache.entryCount == 0,
+		             "removeAll() must prevent in-flight resolves from repopulating the cache")
+		precondition(cache.cachedMetadata(forPath: stalePath) == nil,
+		             "cleared in-flight path must stay absent from cache")
+		precondition(!staleCallbackFired,
+		             "cleared in-flight resolve must not deliver stale callback")
 	}
 
 	private static func testCaptureBufferPromptRelease() {
@@ -433,7 +510,24 @@ enum ClientStabilityStressTests {
 			             && peekContainer.recoveryHostingView.isHidden,
 			             "reloading Peek must clear its in-card error state")
 
-			// Crash again and fail in-place reload -> recreate handle.
+			// Unresponsive Peek with stale permission prompt clears prompt on in-place reload.
+			let stalePermission = PendingPermissionPrompt(
+				requestID: 901,
+				tabHandle: peekHandle1,
+				permissionType: 0,
+				origin: "https://peek.example"
+			)
+			coordinator.state.activePeek?.pendingPermissions = [stalePermission]
+			coordinator.state.activePeek?.recoveryState = .unresponsive
+			peekContainer.model.onReload?()
+			precondition(coordinator.state.activePeek?.recoveryState == .healthy
+			             && coordinator.state.activePeek?.pendingPermissions.isEmpty == true,
+			             "in-place reload of unresponsive Peek must clear stale pending permissions")
+
+			// Crash again while in HTML5 fullscreen with non-default zoom and fail in-place reload -> recreate handle.
+			coordinator.state.activePeek?.zoomFactor = 1.5
+			coordinator.state.tabRuntime.fullscreenTabHandle = peekHandle1
+			coordinator.layout.setHTML5FullScreen(true, targetItemID: nil)
 			StabilityMockSDK.failReloadForTabs.insert(peekHandle1)
 			StabilityMockSDK.emit(
 				RI_RENDERER_TERMINATED,
@@ -445,6 +539,10 @@ enum ClientStabilityStressTests {
 			let peekHandle2 = coordinator.state.activePeek!.handle
 			precondition(peekHandle2 != peekHandle1 && peekContainer.recoveryHostingView.isHidden,
 			             "reloading crashed Peek after reload failure must recreate its WebContents")
+			precondition(coordinator.state.tabRuntime.fullscreenTabHandle == nil,
+			             "recreating crashed Peek tab must exit HTML5 fullscreen state for old handle")
+			precondition(StabilityMockSDK.zoomByTab[peekHandle2] == 1.5,
+			             "recreating crashed Peek tab must re-apply preserved zoomFactor to new handle")
 
 			// Crash and promote -> promoted tab retains crash state cleanly.
 			StabilityMockSDK.emit(
@@ -565,8 +663,18 @@ enum ClientStabilityStressTests {
 						parentWindow: coordinator.window,
 						isDarkAppearance: false
 					)
-					StabilityMockSDK.emit(RI_RENDERER_TERMINATED, tab: popupHandle, code: Int32(RI_RENDERER_EXIT_CRASHED.rawValue))
-					coordinator.extensionPopupController.dismiss(initiatedBySDK: false)
+					StabilityMockSDK.emitPopupClosed(
+						profile: 10,
+						tab: coordinator.state.activeAttachedHandle ?? 0,
+						popupHandle: popupHandle,
+						extensionID: "stress-ext",
+						status: Int32(RI_FAILED.rawValue)
+					)
+					precondition(!coordinator.extensionPopupController.isPresented,
+					             "extension popup must dismiss on RI_EXTENSION_POPUP_CLOSED with failure status")
+					precondition(!StabilityMockSDK.popupClosed.contains(popupHandle),
+					             "SDK-initiated RI_EXTENSION_POPUP_CLOSED must not echo extension_popup_close")
+					_ = ptr.pointee.tab_close?(popupHandle)
 
 					// Sidebar resize (docked and floating) & collapse/expand toggle
 					var pres = coordinator.layout.presentation

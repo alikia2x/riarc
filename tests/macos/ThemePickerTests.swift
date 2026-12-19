@@ -12,6 +12,7 @@ enum ThemePickerTests {
 		testFloatingThemePickerBridgeLifecycleDismissalAndReopenRace()
 		testThemeAccentTintingEmojiDesaturationAndAiryLightEmptyStage()
 		testThreeAxisPolarityAcrossSidebarInputsInsertionMarkersCardsAndChromeOverlays()
+		testDeferredThemePreviewClearDoesNotWipeNewerPreview()
 	}
 
 	private static func angularDistance(_ a: Double, _ b: Double) -> Double {
@@ -947,5 +948,44 @@ enum ThemePickerTests {
 		ArcModalPresenter.dismiss(in: window, animated: false)
 		container.commandBar.dismiss()
 		container.inlineURLBar.dismiss()
+	}
+
+	static func testDeferredThemePreviewClearDoesNotWipeNewerPreview() {
+		func drainMainQueue() {
+			var drained = false
+			DispatchQueue.main.async { drained = true }
+			let deadline = Date(timeIntervalSinceNow: 2.0)
+			while !drained && Date() < deadline {
+				RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.002))
+			}
+			precondition(drained, "main queue must drain")
+		}
+
+		let model = SidebarViewModel()
+		let spy = MockSidebarActionDelegate()
+		model.delegate = spy
+
+		let themeA = SpaceTheme.ocean
+		let themeB = SpaceTheme(
+			style: .solid,
+			colors: [ThemeColorRGBA(red: 0.9, green: 0.2, blue: 0.2, alpha: 1.0)]
+		)
+
+		// Start preview A, schedule deferred clear, then immediately start preview B before drain.
+		model.previewTheme(themeA)
+		model.scheduleDeferredThemePreviewClear()
+		model.previewTheme(themeB)
+		drainMainQueue()
+
+		precondition(model.previewedTheme == themeB,
+		             "stale deferred theme preview clear must not wipe out a newer active preview")
+		precondition(spy.previewedThemes.last == .some(themeB),
+		             "delegate must not receive stale nil clear after newer preview started")
+
+		// A deferred clear scheduled for preview B with no newer preview clears cleanly.
+		model.scheduleDeferredThemePreviewClear()
+		drainMainQueue()
+		precondition(model.previewedTheme == nil,
+		             "current deferred theme preview clear must clear the active preview when no newer preview began")
 	}
 }

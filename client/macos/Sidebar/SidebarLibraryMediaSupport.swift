@@ -18,7 +18,7 @@ final class LocalFileMetadataCache {
 
 	private static let freshnessTTL: TimeInterval = 5.0
 	private let maxEntries: Int
-	private let queue = DispatchQueue(label: "com.riarc.local-file-metadata", qos: .userInitiated)
+	private let queue: DispatchQueue
 	private let lock = NSLock()
 	private struct InFlightRequest {
 		var includeIcon: Bool
@@ -28,9 +28,14 @@ final class LocalFileMetadataCache {
 	private var entries: [String: CachedLocalFileMetadata] = [:]
 	private var accessOrder: [String] = []
 	private var inFlightRequests: [String: InFlightRequest] = [:]
+	private var generation: UInt64 = 0
 
-	init(maxEntries: Int = LocalFileMetadataCache.defaultMaxEntries) {
+	init(
+		maxEntries: Int = LocalFileMetadataCache.defaultMaxEntries,
+		queue: DispatchQueue = DispatchQueue(label: "com.riarc.local-file-metadata", qos: .userInitiated)
+	) {
 		self.maxEntries = max(1, maxEntries)
+		self.queue = queue
 	}
 
 	var entryCount: Int {
@@ -41,8 +46,10 @@ final class LocalFileMetadataCache {
 
 	func removeAll() {
 		lock.lock()
+		generation &+= 1
 		entries.removeAll()
 		accessOrder.removeAll()
+		inFlightRequests.removeAll()
 		lock.unlock()
 	}
 
@@ -130,11 +137,18 @@ final class LocalFileMetadataCache {
 			lock.unlock()
 			return
 		}
+		let requestGeneration = generation
 		inFlightRequests[path] = InFlightRequest(includeIcon: includeIcon, callbacks: [completion])
 		lock.unlock()
 
 		queue.async { [weak self] in
 			guard let self else { return }
+			self.lock.lock()
+			guard self.generation == requestGeneration else {
+				self.lock.unlock()
+				return
+			}
+			self.lock.unlock()
 			let fm = FileManager.default
 			let exists = fm.fileExists(atPath: path)
 			let mtime: TimeInterval
@@ -147,6 +161,10 @@ final class LocalFileMetadataCache {
 					mtime = 0
 				}
 				self.lock.lock()
+				guard self.generation == requestGeneration else {
+					self.lock.unlock()
+					return
+				}
 				let shouldResolveIcon = self.inFlightRequests[path]?.includeIcon ?? includeIcon
 				self.lock.unlock()
 				icon = shouldResolveIcon ? NSWorkspace.shared.icon(forFile: path) : nil
@@ -155,6 +173,10 @@ final class LocalFileMetadataCache {
 				icon = nil
 			}
 			self.lock.lock()
+			guard self.generation == requestGeneration else {
+				self.lock.unlock()
+				return
+			}
 			let needsLateIcon = exists && icon == nil && (self.inFlightRequests[path]?.includeIcon == true)
 			self.lock.unlock()
 			if needsLateIcon {
@@ -167,6 +189,10 @@ final class LocalFileMetadataCache {
 				fetchedAt: Date()
 			)
 			self.lock.lock()
+			guard self.generation == requestGeneration else {
+				self.lock.unlock()
+				return
+			}
 			self.storeLocked(metadata, forPath: path)
 			let callbacks = self.inFlightRequests.removeValue(forKey: path)?.callbacks ?? []
 			self.lock.unlock()

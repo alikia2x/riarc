@@ -248,10 +248,7 @@ struct SidebarSpaceHeaderView: View {
 			renameState.sync(activeSpace: model.snapshot.activeSpace)
 			if showingThemePicker {
 				suppressThemeCommit = true
-				let targetModel = model
-				DispatchQueue.main.async { [weak targetModel] in
-					targetModel?.previewTheme(nil)
-				}
+				model.scheduleDeferredThemePreviewClear()
 			}
 			showingIconPicker = false
 			showingThemePicker = false
@@ -260,10 +257,7 @@ struct SidebarSpaceHeaderView: View {
 		.onValueChange(of: model.popoverDismissToken) { _ in
 			if showingThemePicker {
 				suppressThemeCommit = true
-				let targetModel = model
-				DispatchQueue.main.async { [weak targetModel] in
-					targetModel?.previewTheme(nil)
-				}
+				model.scheduleDeferredThemePreviewClear()
 			}
 			showingIconPicker = false
 			showingThemePicker = false
@@ -283,10 +277,7 @@ struct SidebarSpaceHeaderView: View {
 			guard let space = model.snapshot.activeSpace else { return }
 			if showingThemePicker {
 				suppressThemeCommit = true
-				let targetModel = model
-				DispatchQueue.main.async { [weak targetModel] in
-					targetModel?.previewTheme(nil)
-				}
+				model.scheduleDeferredThemePreviewClear()
 			}
 			showingIconPicker = false
 			showingThemePicker = false

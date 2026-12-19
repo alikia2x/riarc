@@ -121,6 +121,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		actionDelegate: MainMenuActionDelegate? = nil,
 		preferences: BrowserPreferences = .shared
 	) -> MainMenuController {
+		resetShared()
 		let controller = MainMenuController(
 			coordinator: coordinator,
 			actionDelegate: actionDelegate,
