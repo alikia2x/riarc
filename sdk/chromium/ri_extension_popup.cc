@@ -198,9 +198,9 @@ public:
 	content::WebContents *contents() { return host_ ? host_->host_contents() : nullptr; }
 
 	void Start();
-	void Attach(void *parent_view);
+	ri_status Attach(void *parent_view);
 	void Detach();
-	void Focus();
+	ri_status Focus();
 	ri_status Inspect();
 	void RequestClose();
 
@@ -327,9 +327,9 @@ void SdkExtensionPopup::Start() {
 	Engine::Get().Emit(std::move(event));
 }
 
-void SdkExtensionPopup::Attach(void *parent_view) {
+ri_status SdkExtensionPopup::Attach(void *parent_view) {
 	if (parent_view && close_scheduled_)
-		return;
+		return RI_NOT_READY;
 	if (content::WebContents *wc = contents()) {
 		platform::AttachWebContentsView(wc, parent_view);
 		if (parent_view) {
@@ -337,6 +337,7 @@ void SdkExtensionPopup::Attach(void *parent_view) {
 			EnableAutoResizeOnFrame(wc->GetPrimaryMainFrame());
 		}
 	}
+	return RI_OK;
 }
 
 void SdkExtensionPopup::Detach() {
@@ -345,12 +346,13 @@ void SdkExtensionPopup::Detach() {
 	}
 }
 
-void SdkExtensionPopup::Focus() {
+ri_status SdkExtensionPopup::Focus() {
 	if (close_scheduled_)
-		return;
+		return RI_NOT_READY;
 	if (content::WebContents *wc = contents()) {
 		wc->Focus();
 	}
+	return RI_OK;
 }
 
 ri_status SdkExtensionPopup::Inspect() {
@@ -415,7 +417,7 @@ void SdkExtensionPopup::OnExtensionUnloaded(content::BrowserContext *,
 											const extensions::Extension *extension,
 											extensions::UnloadedExtensionReason) {
 	if (extension && extension->id() == extension_id_) {
-		RequestClose();
+		ScheduleClose(RI_OK);
 	}
 }
 
@@ -622,7 +624,9 @@ void ShutdownExtensionsForProfile(ri_handle profile_id) {
 }
 
 void ShutdownAllExtensions() {
-	LivePopups().clear();
+	std::map<ri_handle, std::unique_ptr<SdkExtensionPopup>> popups;
+	popups.swap(LivePopups());
+	popups.clear();
 	ActiveActionMenus().clear();
 	CancelAllPendingExtensionPrompts();
 	for (auto &[_, lease] : Engine::Get().profiles) {
@@ -737,8 +741,7 @@ ri_status ExtensionPopupAttach(ri_handle popup_id, void *parent_view) {
 	auto it = LivePopups().find(popup_id);
 	if (it == LivePopups().end())
 		return RI_INVALID_HANDLE;
-	it->second->Attach(parent_view);
-	return RI_OK;
+	return it->second->Attach(parent_view);
 }
 
 ri_status ExtensionPopupDetach(ri_handle popup_id) {
@@ -757,8 +760,7 @@ ri_status ExtensionPopupFocus(ri_handle popup_id) {
 	auto it = LivePopups().find(popup_id);
 	if (it == LivePopups().end())
 		return RI_INVALID_HANDLE;
-	it->second->Focus();
-	return RI_OK;
+	return it->second->Focus();
 }
 
 ri_status ExtensionPopupClose(ri_handle popup_id) {

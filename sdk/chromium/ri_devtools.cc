@@ -1576,12 +1576,12 @@ public:
 	void SetOpenNewWindowForPopups(bool) override {}
 	infobars::ContentInfoBarManager *GetInfoBarManager() override { return nullptr; }
 	void RenderProcessGone(bool /*crashed*/) override {
+		const ri_handle tab_id = inspector_tab_id_;
 		if (bindings_) {
 			auto *raw_bindings = bindings_.get();
 			bindings_ = nullptr;
 			raw_bindings->Detach();
 		}
-		const ri_handle tab_id = inspector_tab_id_;
 		base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
 			FROM_HERE, base::BindOnce(
 						   [](ri_handle id) {
