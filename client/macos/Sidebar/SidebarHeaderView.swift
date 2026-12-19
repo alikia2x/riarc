@@ -96,7 +96,9 @@ struct SidebarHeaderView: View {
 	var body: some View {
 		VStack(spacing: Self.toolbarToURLBarSpacing) {
 			HStack(spacing: 0) {
-				Color.clear.frame(width: Self.trafficLightClearanceWidth, height: Self.toolbarRowHeight)
+				Color.clear
+					.frame(width: Self.trafficLightClearanceWidth, height: Self.toolbarRowHeight)
+					.overlay(WindowTitlebarDragArea())
 				control(
 					"sidebar.left",
 					command: .toggleSidebar,
@@ -107,7 +109,8 @@ struct SidebarHeaderView: View {
 					)
 				)
 				.padding(.horizontal, -Self.toolbarButtonVisualOverflow)
-				Spacer(minLength: 2)
+				WindowTitlebarDragArea()
+					.frame(minWidth: 2, maxWidth: .infinity, maxHeight: .infinity)
 				if !model.snapshot.isActiveTabInSplitView {
 					HStack(spacing: Self.navControlsSpacing) {
 						SidebarNavigationHistoryButton(
@@ -302,6 +305,22 @@ struct SidebarHeaderView: View {
 		.padding(.top, Self.topPadding)
 		.padding(.bottom, Self.bottomPadding)
 		.frame(height: model.isCreatingSpace ? Self.creatingSpaceHeight : Self.height)
+		.overlay(alignment: .top) {
+			VStack(spacing: 0) {
+				WindowTitlebarDragArea()
+					.frame(height: Self.topPadding)
+				HStack(spacing: 0) {
+					WindowTitlebarDragArea()
+						.frame(width: Self.toolbarHorizontalPadding)
+					Spacer(minLength: 0)
+					WindowTitlebarDragArea()
+						.frame(width: Self.toolbarHorizontalPadding)
+				}
+				.frame(height: Self.toolbarRowHeight)
+				WindowTitlebarDragArea()
+					.frame(height: model.isCreatingSpace ? Self.bottomPadding : Self.toolbarToURLBarSpacing)
+			}
+		}
 		.animation(
 			reduceMotion ? nil : SidebarCreateSpaceView.presentationAnimation(),
 			value: model.isCreatingSpace

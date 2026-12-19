@@ -1,4 +1,165 @@
 import AppKit
+import SwiftUI
+
+enum TitlebarDoubleClickAction: String, Equatable {
+	case maximize = "Maximize"
+	case fill = "Fill"
+	case zoom = "Zoom"
+	case minimize = "Minimize"
+	case doNothing = "None"
+}
+
+enum WindowTitlebarDoubleClick {
+	static let userDefaultsKey = "AppleActionOnDoubleClick"
+
+	static var actionProvider: () -> TitlebarDoubleClickAction = {
+		resolveAction(from: UserDefaults.standard.string(forKey: userDefaultsKey))
+	}
+
+	static func resolveAction(from rawValue: String?) -> TitlebarDoubleClickAction {
+		guard let normalized = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+		      !normalized.isEmpty else {
+			return .maximize
+		}
+		switch normalized.lowercased() {
+		case "maximize":
+			return .maximize
+		case "fill":
+			return .fill
+		case "zoom":
+			return .zoom
+		case "minimize":
+			return .minimize
+		case "none":
+			return .doNothing
+		default:
+			return .maximize
+		}
+	}
+
+	static func canPerformAction(on window: NSWindow) -> Bool {
+		if window.styleMask.contains(.fullScreen) {
+			return false
+		}
+		if let layout = window.contentView as? ArcLayoutContainerView, layout.isHTML5FullScreen {
+			return false
+		}
+		if ArcModalPresenter.isPresented(in: window) {
+			return false
+		}
+		return true
+	}
+
+	@discardableResult
+	static func perform(on window: NSWindow, action: TitlebarDoubleClickAction? = nil) -> Bool {
+		guard canPerformAction(on: window) else {
+			return false
+		}
+		let resolvedAction = action ?? actionProvider()
+		switch resolvedAction {
+		case .maximize, .fill, .zoom:
+			guard window.styleMask.contains(.resizable),
+			      window.standardWindowButton(.zoomButton)?.isEnabled != false else {
+				return false
+			}
+			window.performZoom(nil)
+			return true
+		case .minimize:
+			guard window.styleMask.contains(.miniaturizable),
+			      window.standardWindowButton(.miniaturizeButton)?.isEnabled != false else {
+				return false
+			}
+			window.performMiniaturize(nil)
+			return true
+		case .doNothing:
+			return false
+		}
+	}
+}
+
+struct WindowTitlebarDragHandler {
+	static let doubleClickMoveTolerance: CGFloat = 4.0
+
+	private var doubleClickMouseDownLocation: NSPoint?
+
+	mutating func mouseDown(
+		with event: NSEvent,
+		in window: NSWindow,
+		onSingleClick: (() -> Void)? = nil
+	) {
+		doubleClickMouseDownLocation = nil
+		guard event.type == .leftMouseDown,
+		      event.buttonNumber == 0,
+		      !event.modifierFlags.contains(.control) else {
+			return
+		}
+		onSingleClick?()
+		guard WindowTitlebarDoubleClick.canPerformAction(on: window) else {
+			return
+		}
+		if event.clickCount == 1 {
+			if window.isMovable && window.isVisible && NSApp?.activationPolicy() != .prohibited {
+				window.performDrag(with: event)
+			}
+		} else if event.clickCount == 2 {
+			doubleClickMouseDownLocation = event.locationInWindow
+		}
+	}
+
+	@discardableResult
+	mutating func mouseUp(with event: NSEvent, in window: NSWindow) -> Bool {
+		defer { doubleClickMouseDownLocation = nil }
+		guard event.type == .leftMouseUp,
+		      event.buttonNumber == 0,
+		      event.clickCount == 2,
+		      let downLocation = doubleClickMouseDownLocation else {
+			return false
+		}
+		let dx = event.locationInWindow.x - downLocation.x
+		let dy = event.locationInWindow.y - downLocation.y
+		guard hypot(dx, dy) <= Self.doubleClickMoveTolerance else {
+			return false
+		}
+		return WindowTitlebarDoubleClick.perform(on: window)
+	}
+}
+
+final class WindowTitlebarDragView: NSView {
+	var onMouseDown: (() -> Void)?
+	private var dragHandler = WindowTitlebarDragHandler()
+
+	override var mouseDownCanMoveWindow: Bool { true }
+
+	override func mouseDown(with event: NSEvent) {
+		guard let window else {
+			super.mouseDown(with: event)
+			return
+		}
+		dragHandler.mouseDown(with: event, in: window, onSingleClick: onMouseDown)
+	}
+
+	override func mouseUp(with event: NSEvent) {
+		guard let window else {
+			super.mouseUp(with: event)
+			return
+		}
+		_ = dragHandler.mouseUp(with: event, in: window)
+	}
+}
+
+struct WindowTitlebarDragArea: NSViewRepresentable {
+	var onMouseDown: (() -> Void)? = nil
+
+	func makeNSView(context: Context) -> WindowTitlebarDragView {
+		let view = WindowTitlebarDragView(frame: .zero)
+		view.onMouseDown = onMouseDown
+		return view
+	}
+
+	func updateNSView(_ nsView: WindowTitlebarDragView, context: Context) {
+		nsView.onMouseDown = onMouseDown
+	}
+}
 
 enum WindowEditableTextFocusCoordinator {
 	@discardableResult

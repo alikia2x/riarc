@@ -3,7 +3,7 @@ import AppKit
 extension BrowserSessionCoordinator {
 	// MARK: - Commands, Import & Modals
 
-	private func targetItemID(for targetHandle: ri_handle?) -> UUID? {
+	func targetItemID(for targetHandle: ri_handle?) -> UUID? {
 		if let targetHandle {
 			return state.tabRuntime.itemID(forHandle: targetHandle)
 		}
@@ -43,7 +43,13 @@ extension BrowserSessionCoordinator {
 			guard let spaceID = state.activeSpace?.id else { return false }
 			return state.snapshot.items.contains { $0.spaceID == spaceID && $0.section == .pinned }
 		case .closeTab(let target):
-			return (target == nil && (isAnyOmnibarOpen || state.activePeek != nil)) || targetItemID(for: target) != nil
+			if target == nil {
+				return isAnyOmnibarOpen
+					|| state.activePeek != nil
+					|| targetItemID(for: nil) != nil
+					|| window.styleMask.contains(.closable)
+			}
+			return targetItemID(for: target) != nil
 		case .reload(let target), .reloadIgnoringCache(let target):
 			if targetLiveHandle(for: target) != nil {
 				return true
@@ -343,6 +349,8 @@ extension BrowserSessionCoordinator {
 				dismissPeek(restoreFocus: true)
 			} else if let itemID = targetItemID(for: target) {
 				closeItem(itemID)
+			} else if target == nil, window.styleMask.contains(.closable) {
+				window.performClose(nil)
 			}
 		case .reload(let target):
 			if let itemID = targetItemID(for: target) ?? (target == nil ? state.activeItem?.id : nil) {

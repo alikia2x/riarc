@@ -38,7 +38,7 @@ struct SidebarLibraryView: View {
 
 	private var leftIconRail: some View {
 		VStack(spacing: 0) {
-			Color.clear
+			WindowTitlebarDragArea()
 				.frame(height: Self.trafficLightTopClearance)
 
 			Spacer(minLength: 12)

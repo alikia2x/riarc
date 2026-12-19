@@ -307,7 +307,8 @@ struct LayoutTests {
 			Wave2ArchitectureTests.runAll,
 			ExtensionsUXTests.runAll,
 			StatePersistenceTests.runAll,
-			ClientStabilityStressTests.runAll
+			ClientStabilityStressTests.runAll,
+			WindowBehaviorTests.runAll
 		]
 		for runSuite in suites {
 			resetSharedSingletons()
@@ -1954,7 +1955,8 @@ struct LayoutTests {
 			precondition(validate(.newTab), "New Tab is available when the profile is ready")
 			precondition(validate(.toggleSidebar))
 			precondition(validate(.quit))
-			precondition(!validate(.closeTab()), "Close Tab requires a tab or an open command bar")
+			precondition(validate(.closeTab()) && menuItem(.closeTab()).title == "Close Window",
+			             "Close Tab must act as Close Window when no tab or overlay is open")
 			precondition(!validate(.reload()), "Reload requires an open tab")
 			precondition(!validate(.reloadIgnoringCache()), "Force Reload requires an open tab")
 			precondition(!validate(.selectNextTab), "Switching tabs requires two open tabs")

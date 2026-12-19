@@ -266,6 +266,17 @@ extension BrowserSessionCoordinator {
 		persistCurrentWindowState()
 	}
 
+	func windowShouldZoom(_ window: NSWindow, toFrame newFrame: NSRect) -> Bool {
+		if !window.isZoomed,
+		   !window.styleMask.contains(.fullScreen),
+		   !window.isMiniaturized,
+		   !isRestoringWindowState,
+		   !isStopped {
+			lastUnzoomedWindowFrameDescriptor = window.frameDescriptor
+		}
+		return true
+	}
+
 	func windowWillClose(_ notification: Notification) {
 		persistCurrentWindowState()
 		cancelTabSwitcher()

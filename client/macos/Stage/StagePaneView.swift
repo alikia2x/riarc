@@ -882,7 +882,8 @@ struct StagePaneHeaderView: View {
 				}
 				.layoutPriority(1)
 
-				Spacer(minLength: 8)
+				WindowTitlebarDragArea(onMouseDown: { model.onFocus?() })
+					.frame(minWidth: 8, maxWidth: .infinity, maxHeight: .infinity)
 
 				HStack(spacing: 4) {
 					if !model.isBlankURL {
@@ -942,7 +943,8 @@ struct StagePaneHeaderView: View {
 				}
 				.frame(minWidth: 0)
 
-				Spacer(minLength: 8)
+				WindowTitlebarDragArea(onMouseDown: { model.onFocus?() })
+					.frame(minWidth: 8, maxWidth: .infinity, maxHeight: .infinity)
 
 				HStack(spacing: StagePaneView.toolbarButtonSpacing) {
 					if let extensionsState = model.sidebarModel?.extensionsState,
@@ -1055,6 +1057,24 @@ struct StagePaneHeaderView: View {
 				.frame(height: 0.5)
 		}
 		.frame(height: StagePaneView.toolbarHeight)
+		.overlay {
+			let verticalStripHeight = max(0, (StagePaneView.toolbarHeight - StagePaneView.toolbarButtonSize) * 0.5)
+			VStack(spacing: 0) {
+				WindowTitlebarDragArea(onMouseDown: { model.onFocus?() })
+					.frame(height: verticalStripHeight)
+				HStack(spacing: 0) {
+					WindowTitlebarDragArea(onMouseDown: { model.onFocus?() })
+						.frame(width: StagePaneView.headerHorizontalPadding)
+					Spacer(minLength: 0)
+					WindowTitlebarDragArea(onMouseDown: { model.onFocus?() })
+						.frame(width: StagePaneView.headerHorizontalPadding)
+				}
+				.frame(maxHeight: .infinity)
+				WindowTitlebarDragArea(onMouseDown: { model.onFocus?() })
+					.frame(height: max(0, verticalStripHeight - 0.5))
+			}
+			.padding(.bottom, 0.5)
+		}
 		.background(
 			GeometryReader { geometry in
 				Color.clear

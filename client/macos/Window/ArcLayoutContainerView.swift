@@ -278,6 +278,7 @@ final class ArcLayoutContainerView: NSView {
     private var isResizingSidebar = false
     private var resizeStartWidth: CGFloat?
     private var isDraggingSidebarItem = false
+    private var titlebarDragHandler = WindowTitlebarDragHandler()
     private var dockingProgress: CGFloat = 1
     private var dockingAnimation: SidebarDockingAnimation?
     private var animatedSidebarWidth: CGFloat?
@@ -1316,6 +1317,46 @@ final class ArcLayoutContainerView: NSView {
             }
         }
         super.scrollWheel(with: event)
+    }
+
+    func isPointInTitlebarDragRegion(_ localPoint: NSPoint) -> Bool {
+        guard !isHTML5FullScreen,
+              bounds.contains(localPoint),
+              commandBar.isHidden,
+              inlineURLBar.isHidden else {
+            return false
+        }
+        let windowPoint = convert(localPoint, to: nil)
+        if !folderPreviewOverlay.isHidden && folderPreviewOverlay.containsWindowPoint(windowPoint) {
+            return false
+        }
+        if localPoint.y >= stage.frame.maxY {
+            return true
+        }
+        if presentation.effectiveStageDocked
+            && sidebar.frame.contains(localPoint)
+            && localPoint.y >= bounds.height - SidebarHeaderView.topPadding {
+            return true
+        }
+        return false
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let localPoint = convert(event.locationInWindow, from: nil)
+        if let window, isPointInTitlebarDragRegion(localPoint) {
+            titlebarDragHandler.mouseDown(with: event, in: window)
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let localPoint = convert(event.locationInWindow, from: nil)
+        if let window, isPointInTitlebarDragRegion(localPoint) {
+            _ = titlebarDragHandler.mouseUp(with: event, in: window)
+            return
+        }
+        super.mouseUp(with: event)
     }
 
     func apply(_ presentation: SidebarPresentation, animated: Bool = true) {

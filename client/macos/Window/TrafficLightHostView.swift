@@ -76,6 +76,7 @@ final class TrafficLightHostView: NSView {
 
 	private var buttons: [NSButton] = []
 	private let restingVeilView = TrafficLightRestingVeilView()
+	private var titlebarDragHandler = WindowTitlebarDragHandler()
 	private weak var browserWindow: NSWindow?
 	private var groupTrackingArea: NSTrackingArea?
 	private var windowObservers: [NSObjectProtocol] = []
@@ -276,6 +277,24 @@ final class TrafficLightHostView: NSView {
 		let area = NSTrackingArea(rect: rect, options: options, owner: self, userInfo: nil)
 		addTrackingArea(area)
 		groupTrackingArea = area
+	}
+
+	override var mouseDownCanMoveWindow: Bool { true }
+
+	override func mouseDown(with event: NSEvent) {
+		guard let window else {
+			super.mouseDown(with: event)
+			return
+		}
+		titlebarDragHandler.mouseDown(with: event, in: window)
+	}
+
+	override func mouseUp(with event: NSEvent) {
+		guard let window else {
+			super.mouseUp(with: event)
+			return
+		}
+		_ = titlebarDragHandler.mouseUp(with: event, in: window)
 	}
 
 	override func mouseEntered(with event: NSEvent) {

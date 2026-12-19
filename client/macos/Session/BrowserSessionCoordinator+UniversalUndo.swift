@@ -525,8 +525,10 @@ extension BrowserSessionCoordinator {
 				menuItem.title = "Close Window"
 				return keyWindow.styleMask.contains(.closable)
 			}
-			if let activeItem = state.activeItem,
-			   activeItem.section == .pinned || activeItem.section == .favorite {
+			if !isAnyOmnibarOpen && state.activePeek == nil && targetItemID(for: nil) == nil {
+				menuItem.title = "Close Window"
+			} else if let activeItem = state.activeItem,
+			          activeItem.section == .pinned || activeItem.section == .favorite {
 				menuItem.title = "Close Tab"
 			} else {
 				menuItem.title = "Archive Tab"
