@@ -360,7 +360,16 @@ final class ArcLayoutContainerView: NSView {
         background.material = .sidebar
         background.blendingMode = .behindWindow
         background.state = .followsWindowActiveState
+        background.autoresizingMask = [.width, .height]
         tint.wantsLayer = true
+        tint.autoresizingMask = [.width, .height]
+        let nonAnimatedFrameActions: [String: CAAction] = [
+            "bounds": NSNull(),
+            "position": NSNull(),
+            "frame": NSNull()
+        ]
+        themeGradientLayer.actions = nonAnimatedFrameActions
+        themeNoiseLayer.actions = nonAnimatedFrameActions
         themeGradientLayer.isHidden = true
         themeNoiseLayer.isHidden = true
         themeNoiseLayer.backgroundColor = BrowserAppearance.noisePatternCGColor
@@ -1660,12 +1669,24 @@ final class ArcLayoutContainerView: NSView {
         stageSplitDropOverlay.activate(context: context, theme: activeTheme)
     }
 
-    override func layout() {
-        super.layout()
+    private func syncBackdropLayerFrames() {
         background.frame = bounds
         tint.frame = bounds
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         themeGradientLayer.frame = tint.bounds
         themeNoiseLayer.frame = tint.bounds
+        CATransaction.commit()
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        syncBackdropLayerFrames()
+    }
+
+    override func layout() {
+        super.layout()
+        syncBackdropLayerFrames()
         // Update the native view frame on every tick so Chromium resizes its viewport too.
         // Sidebar transitions only change width. Keep the vertical viewport stable
         // and use whole points to match Chromium's integer viewport coordinates.

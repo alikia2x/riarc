@@ -1149,6 +1149,11 @@ final class StagePaneView: NSView {
 		layer?.cornerCurve = .continuous
 		layer?.masksToBounds = true
 
+		emptyBackdropGradient.actions = [
+			"bounds": NSNull(),
+			"position": NSNull(),
+			"frame": NSNull()
+		]
 		emptyBackdropGradient.startPoint = CGPoint(x: 0, y: 1)
 		emptyBackdropGradient.endPoint = CGPoint(x: 1, y: 0)
 		emptyBackdropGradient.isHidden = true

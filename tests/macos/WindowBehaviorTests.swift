@@ -189,6 +189,7 @@ enum WindowBehaviorTests {
 		testCmdWClosesWindowWhenEmptyAndPreservesPrecedence()
 		testCmdWOnAuxiliaryWindows()
 		testWindowCornerMaskAndBorderInvariants()
+		testWindowResizeAndZoomSyncsAllVisibleViewsAndLayers()
 		print("WindowBehaviorTests passed.")
 	}
 
@@ -804,5 +805,137 @@ enum WindowBehaviorTests {
 		             fullScreenContainer.windowBorderView.layer?.cornerRadius == expectedRadius &&
 		             !fullScreenContainer.windowBorderView.isHidden,
 		             "exiting native fullscreen must restore rounded mask, tint clipping, and window border")
+	}
+
+	private static func testWindowResizeAndZoomSyncsAllVisibleViewsAndLayers() {
+		let initialSize = NSSize(width: 1000, height: 700)
+		let zoomedSize = NSSize(width: 1512, height: 940)
+
+		func verifyResizeScenario(label: String, attachMockWebView: Bool, pinnedSidebar: Bool) {
+			let window = TrackingActionWindow(
+				contentRect: NSRect(origin: NSPoint(x: 40, y: 40), size: initialSize),
+				styleMask: [.titled, .fullSizeContentView, .closable, .miniaturizable, .resizable],
+				backing: .buffered,
+				defer: false
+			)
+			let container = ArcLayoutContainerView(frame: NSRect(origin: .zero, size: initialSize))
+			window.contentView = container
+
+			// Activate a solid dark theme with noise so themeGradientLayer and themeNoiseLayer are visible.
+			let darkTheme = SpaceTheme(
+				style: .solid,
+				colors: [ThemeColorRGBA(red: 0.10, green: 0.10, blue: 0.11, alpha: 1.0)],
+				intensityFactor: 1.0,
+				noiseFactor: 0.05,
+				isVibrant: true,
+				appearance: "dark"
+			)
+			var presentation = container.presentation
+			presentation.pinned = pinnedSidebar
+			presentation.hovered = !pinnedSidebar
+			container.apply(presentation, animated: false)
+			container.applyTheme(darkTheme, animated: false)
+
+			var mockWebView: NSView?
+			if attachMockWebView {
+				let pageView = NSView(frame: container.stage.webHostView.pageHostView.bounds)
+				pageView.wantsLayer = true
+				pageView.autoresizingMask = [.width, .height]
+				container.stage.webHostView.pageHostView.addSubview(pageView)
+				container.stage.setHasAttachedWebView(true)
+				mockWebView = pageView
+			}
+
+			container.layoutSubtreeIfNeeded()
+			CATransaction.flush()
+
+			// Sanity check initial geometry.
+			precondition(container.bounds.size == initialSize, "\(label): initial bounds mismatch")
+			precondition(container.tint.frame.size == initialSize, "\(label): initial tint frame mismatch")
+			precondition(container.themeGradientLayer.frame.size == initialSize, "\(label): initial gradient frame mismatch")
+			precondition(container.themeNoiseLayer.frame.size == initialSize, "\(label): initial noise frame mismatch")
+
+			// Resize/zoom to larger frame and force display + layout pass.
+			window.setContentSize(zoomedSize)
+			window.displayIfNeeded()
+			container.layoutSubtreeIfNeeded()
+
+			let expectedBounds = NSRect(origin: .zero, size: zoomedSize)
+			precondition(container.bounds == expectedBounds, "\(label): zoomed container bounds mismatch")
+			precondition(container.background.frame == expectedBounds, "\(label): background stuck at \(container.background.frame)")
+			precondition(container.tint.frame == expectedBounds, "\(label): tint stuck at \(container.tint.frame)")
+			precondition(container.windowBorderView.frame == expectedBounds, "\(label): windowBorderView stuck at \(container.windowBorderView.frame)")
+			precondition(container.themeGradientLayer.frame == expectedBounds,
+			             "\(label): themeGradientLayer stuck at \(container.themeGradientLayer.frame)")
+			precondition(container.themeNoiseLayer.frame == expectedBounds,
+			             "\(label): themeNoiseLayer stuck at \(container.themeNoiseLayer.frame)")
+
+			for (name, layer) in [
+				("themeGradientLayer", container.themeGradientLayer),
+				("themeNoiseLayer", container.themeNoiseLayer),
+				("sidebar.themeLayer", container.sidebar.themeLayer),
+				("sidebar.noiseLayer", container.sidebar.noiseLayer),
+				("stage.emptyBackdropGradient", container.stage.emptyBackdropGradient)
+			] {
+				let keys = Set(layer.animationKeys() ?? [])
+				let geometryKeys = keys.intersection(["bounds", "position", "frame"])
+				precondition(geometryKeys.isEmpty,
+				             "\(label): \(name) must not carry implicit geometry animation keys after resize (got \(geometryKeys))")
+			}
+
+			// Verify stage and stage chrome views fill the zoomed stage rect.
+			let expectedStageWidth = zoomedSize.width - container.stage.frame.minX - ArcLayoutContainerView.stageInset
+			let expectedStageHeight = zoomedSize.height - ArcLayoutContainerView.stageInset - ArcLayoutContainerView.topStageInset
+			precondition(abs(container.stage.frame.width - expectedStageWidth) < 0.5 &&
+			             abs(container.stage.frame.height - expectedStageHeight) < 0.5,
+			             "\(label): stage frame \(container.stage.frame) did not expand to zoomed size")
+			precondition(container.stageShadowView.frame == container.stage.frame, "\(label): stageShadowView mismatch")
+			precondition(container.stageBorderView.frame == container.stage.frame, "\(label): stageBorderView mismatch")
+
+			if attachMockWebView, let mockWebView {
+				precondition(container.stage.webHostView.frame == container.stage.bounds,
+				             "\(label): webHostView must fill zoomed stage bounds")
+				precondition(mockWebView.frame == container.stage.webHostView.pageHostView.bounds,
+				             "\(label): active webview must fill zoomed pageHostView bounds")
+			} else {
+				precondition(container.stage.emptyBackdropGradient.frame == container.stage.bounds,
+				             "\(label): emptyBackdropGradient must fill zoomed stage bounds")
+			}
+
+			// Verify floating sidebar backdrop layers match shade bounds without animation.
+			if !pinnedSidebar {
+				precondition(container.sidebar.themeLayer.frame == container.sidebar.shade.bounds,
+				             "\(label): floating sidebar themeLayer must match shade bounds")
+				precondition(container.sidebar.noiseLayer.frame == container.sidebar.shade.bounds,
+				             "\(label): floating sidebar noiseLayer must match shade bounds")
+			} else {
+				precondition(container.sidebar.frame.height == zoomedSize.height,
+				             "\(label): docked sidebar must span full zoomed window height")
+			}
+
+			// Assert no full-bleed subview or backdrop sublayer retains the stale pre-zoom size.
+			let fullBleedViews: [(String, NSView)] = [
+				("background", container.background),
+				("tint", container.tint),
+				("windowBorderView", container.windowBorderView),
+				("folderPreviewOverlay", container.folderPreviewOverlay),
+				("inlineURLBar", container.inlineURLBar),
+				("commandBar", container.commandBar),
+				("tabSwitcherHUD", container.tabSwitcherHUD)
+			]
+			for (name, view) in fullBleedViews {
+				precondition(view.frame.size == zoomedSize,
+				             "\(label): \(name) retained stale frame \(view.frame.size) instead of \(zoomedSize)")
+				if let layer = view.layer {
+					precondition(layer.frame.size == zoomedSize,
+					             "\(label): \(name).layer retained stale frame \(layer.frame.size) instead of \(zoomedSize)")
+				}
+			}
+		}
+
+		verifyResizeScenario(label: "empty-stage-docked", attachMockWebView: false, pinnedSidebar: true)
+		verifyResizeScenario(label: "active-tab-docked", attachMockWebView: true, pinnedSidebar: true)
+		verifyResizeScenario(label: "empty-stage-floating", attachMockWebView: false, pinnedSidebar: false)
+		verifyResizeScenario(label: "active-tab-floating", attachMockWebView: true, pinnedSidebar: false)
 	}
 }

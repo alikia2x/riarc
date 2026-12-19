@@ -13,6 +13,21 @@ enum ArcCustomSpaceIcon: String, CaseIterable, Equatable, Sendable {
 	case pizza = "arc.pizza"
 	case skull = "arc.skull"
 
+	/// Resolves canonical `arc.*` icon identifiers as well as legacy wireframe SF Symbol
+	/// names persisted by earlier imports so existing databases render solid-filled Arc icons.
+	static func resolved(from rawName: String) -> ArcCustomSpaceIcon? {
+		if let direct = ArcCustomSpaceIcon(rawValue: rawName) {
+			return direct
+		}
+		switch rawName {
+		case "globe": return .planet
+		case "music.note": return .music
+		case "terminal": return .terminal
+		case "doc.on.doc": return .copy
+		default: return nil
+		}
+	}
+
 	var accessibilityTitle: String {
 		switch self {
 		case .planet: return "Planet"
@@ -306,7 +321,7 @@ struct SidebarSpaceIconView: View {
 	var color: Color = .primary
 
 	private var customIcon: ArcCustomSpaceIcon? {
-		ArcCustomSpaceIcon(rawValue: iconName)
+		ArcCustomSpaceIcon.resolved(from: iconName)
 	}
 
 	private var isSystemSymbol: Bool {

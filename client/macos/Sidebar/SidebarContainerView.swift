@@ -129,9 +129,18 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		addSubview(surface)
 
 		shade.wantsLayer = true
+		shade.autoresizingMask = [.width, .height]
+		surface.autoresizingMask = [.width, .height]
 		shade.layer?.cornerRadius = Self.floatingSurfaceCornerRadius
 		shade.layer?.cornerCurve = .continuous
 		shade.layer?.masksToBounds = true
+		let nonAnimatedFrameActions: [String: CAAction] = [
+			"bounds": NSNull(),
+			"position": NSNull(),
+			"frame": NSNull()
+		]
+		themeLayer.actions = nonAnimatedFrameActions
+		noiseLayer.actions = nonAnimatedFrameActions
 		themeLayer.isHidden = true
 		noiseLayer.isHidden = true
 		noiseLayer.backgroundColor = BrowserAppearance.noisePatternCGColor
@@ -1271,16 +1280,10 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		super.layout()
 		surface.frame = bounds
 		shade.frame = bounds
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
 		themeLayer.frame = shade.bounds
 		noiseLayer.frame = shade.bounds
-		content.frame = bounds
-		layoutSpaceHeaderDropBand()
-		trafficLightHost.frame = NSRect(
-			x: Self.trafficLightHostOriginX,
-			y: bounds.height - Self.trafficLightHostTopInset - Self.trafficLightHostHeight,
-			width: Self.trafficLightHostWidth,
-			height: Self.trafficLightHostHeight
-		)
 		layer?.shadowPath = presentation.effectiveStageDocked
 			? nil
 			: CGPath(
@@ -1289,6 +1292,15 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 				cornerHeight: Self.floatingSurfaceCornerRadius,
 				transform: nil
 			)
+		CATransaction.commit()
+		content.frame = bounds
+		layoutSpaceHeaderDropBand()
+		trafficLightHost.frame = NSRect(
+			x: Self.trafficLightHostOriginX,
+			y: bounds.height - Self.trafficLightHostTopInset - Self.trafficLightHostHeight,
+			width: Self.trafficLightHostWidth,
+			height: Self.trafficLightHostHeight
+		)
 	}
 
 	func apply(_ state: SidebarPresentation, animated: Bool) {

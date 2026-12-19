@@ -578,6 +578,12 @@ final class ContentStageView: NSView {
 			self?.activeStageWebHostView.activePageViewportView
 		}
 
+		let nonAnimatedFrameActions: [String: CAAction] = [
+			"bounds": NSNull(),
+			"position": NSNull(),
+			"frame": NSNull()
+		]
+		emptyBackdropGradient.actions = nonAnimatedFrameActions
 		emptyBackdropGradient.startPoint = CGPoint(x: 0, y: 1)
 		emptyBackdropGradient.endPoint = CGPoint(x: 1, y: 0)
 		emptyBackdropGradient.isHidden = true
@@ -605,6 +611,7 @@ final class ContentStageView: NSView {
 
 		createSpaceBackdropView.wantsLayer = true
 		createSpaceBackdropView.isHidden = true
+		createSpaceBackdropGradient.actions = nonAnimatedFrameActions
 		createSpaceBackdropGradient.startPoint = CGPoint(x: 0, y: 1)
 		createSpaceBackdropGradient.endPoint = CGPoint(x: 1, y: 0)
 		createSpaceBackdropView.layer?.addSublayer(createSpaceBackdropGradient)

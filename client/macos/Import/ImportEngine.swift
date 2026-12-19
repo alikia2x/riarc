@@ -7,6 +7,7 @@ protocol ImportHostAdapter: AnyObject {
 	var existingProfiles: [ProfileRecord] { get }
 	var existingSpaces: [SpaceRecord] { get }
 	var existingItems: [SidebarItemRecord] { get }
+	var existingSplitGroups: [SplitGroupRecord] { get }
 	var sdkBridge: SDKBridge { get }
 
 	func loadExistingProvenance(sourceBrowser: String) throws -> [ImportProvenanceRecord]
@@ -29,6 +30,10 @@ protocol ImportHostAdapter: AnyObject {
 	/// Closes a profile handle opened strictly for background import if it is not
 	/// currently active in any window and has no live tabs.
 	func releaseBackgroundProfile(_ profileID: UUID)
+}
+
+extension ImportHostAdapter {
+	var existingSplitGroups: [SplitGroupRecord] { [] }
 }
 
 // MARK: - Import Engine
@@ -185,6 +190,7 @@ final class ImportEngine: @unchecked Sendable {
 				existingProfiles: existingProfiles,
 				existingSpaces: existingSpaces,
 				existingItems: existingItems,
+				existingSplitGroups: nil,
 				existingProvenance: existingProvenance,
 				baseSpaceSortOrder: baseSortOrder
 			)
@@ -316,6 +322,7 @@ final class ImportEngine: @unchecked Sendable {
 		let existingProfiles = await host.existingProfiles
 		let existingSpaces = await host.existingSpaces
 		let existingItems = await host.existingItems
+		let existingSplitGroups = await host.existingSplitGroups
 		let existingProvenance = (try? await host.loadExistingProvenance(sourceBrowser: request.browser.kind.rawValue)) ?? []
 		let baseSortOrder = (existingSpaces.map(\.sortOrder).max() ?? -1) + 1
 
@@ -452,6 +459,7 @@ final class ImportEngine: @unchecked Sendable {
 				existingProfiles: existingProfiles,
 				existingSpaces: existingSpaces,
 				existingItems: existingItems,
+				existingSplitGroups: existingSplitGroups,
 				existingProvenance: existingProvenance,
 				baseSpaceSortOrder: baseSortOrder
 			)

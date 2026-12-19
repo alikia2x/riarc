@@ -5,6 +5,7 @@ extension BrowserSessionCoordinator: ImportHostAdapter {
 	var existingProfiles: [ProfileRecord] { state.snapshot.profiles }
 	var existingSpaces: [SpaceRecord] { state.snapshot.spaces }
 	var existingItems: [SidebarItemRecord] { state.snapshot.items }
+	var existingSplitGroups: [SplitGroupRecord] { state.snapshot.splitGroups }
 
 	func loadExistingProvenance(sourceBrowser: String) throws -> [ImportProvenanceRecord] {
 		try store.loadImportProvenance(sourceBrowser: sourceBrowser)

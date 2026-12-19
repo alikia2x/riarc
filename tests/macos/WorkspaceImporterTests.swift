@@ -11,6 +11,7 @@ enum WorkspaceImporterTests {
 		testImportErrors()
 		testReviewerRegressionCases()
 		testArcFidelityImportIconsThemesGrainAndEmptyStage()
+		testArcFullWizardPipelineFreshAndReimportRepair()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -1654,6 +1655,234 @@ enum WorkspaceImporterTests {
 			             "6 favorites at standard 240pt sidebar width must lay out 3+3")
 		} catch {
 			preconditionFailure("testArcFidelityImportIconsThemesGrainAndEmptyStage failed: \(error)")
+		}
+	}
+
+	static func testArcFullWizardPipelineFreshAndReimportRepair() {
+		// Verify legacy wireframe icon names resolve to solid-filled Arc icons immediately.
+		precondition(ArcCustomSpaceIcon.resolved(from: "globe") == .planet)
+		precondition(ArcCustomSpaceIcon.resolved(from: "terminal") == .terminal)
+		precondition(ArcCustomSpaceIcon.resolved(from: "doc.on.doc") == .copy)
+		precondition(ArcCustomSpaceIcon.resolved(from: "music.note") == .music)
+		precondition(ArcCustomSpaceIcon.resolved(from: "arc.planet") == .planet)
+		precondition(ArcCustomSpaceIcon.resolved(from: "sparkles") == nil)
+
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+
+		let arcDir = tempDir.appendingPathComponent("Arc", isDirectory: true)
+		try! FileManager.default.createDirectory(at: arcDir, withIntermediateDirectories: true)
+
+		let sidebarPayload: [String: Any] = [
+			"version": 1,
+			"sidebar": [
+				"containers": [
+					["global": [String: Any]()],
+					[
+						"topAppsContainerIDs": [
+							["default": true], "top-default"
+						],
+						"spaces": [
+							"sp-main",
+							[
+								"id": "sp-main", "title": "Main", "profile": ["default": true],
+								"containerIDs": ["pinned", "pin-main", "unpinned", "unpin-main"],
+								"customInfo": [
+									"iconType": ["icon": "planet"],
+									"windowTheme": [
+										"background": [
+											"single": [
+												"_0": [
+													"isVibrant": true,
+													"contentOverBackgroundAppearance": "dark",
+													"style": [
+														"color": [
+															"_0": [
+																"blendedGradient": [
+																	"_0": [
+																		"baseColors": [
+																			["red": 0.2, "green": 0.3, "blue": 0.5, "alpha": 1.0],
+																			["red": 0.4, "green": 0.2, "blue": 0.6, "alpha": 1.0]
+																		],
+																		"modifiers": ["intensityFactor": 0.8, "noiseFactor": 0.1]
+																	]
+																]
+															]
+														]
+													]
+												]
+											]
+										]
+									]
+								]
+							],
+							"sp-dev",
+							[
+								"id": "sp-dev", "title": "Dev", "profile": ["default": true],
+								"containerIDs": ["pinned", "pin-dev", "unpinned", "unpin-dev"],
+								"customInfo": [
+									"iconType": ["icon": "terminal"],
+									"windowTheme": [
+										"background": [
+											"single": [
+												"_0": [
+													"isVibrant": true,
+													"contentOverBackgroundAppearance": "dark",
+													"style": [
+														"color": [
+															"_0": [
+																"blendedSingleColor": [
+																	"_0": [
+																		"color": ["red": 0.15, "green": 0.25, "blue": 0.35, "alpha": 1.0],
+																		"modifiers": ["intensityFactor": 0.75, "noiseFactor": 0.05]
+																	]
+																]
+															]
+														]
+													]
+												]
+											]
+										]
+									]
+								]
+							]
+						],
+						"items": [
+							"top-default", ["id": "top-default", "childrenIds": ["fav-1", "fav-2", "fav-3"], "data": ["itemContainer": [String: Any]()]],
+							"fav-1", ["id": "fav-1", "childrenIds": [], "data": ["tab": ["savedURL": "https://www.google.com/", "savedTitle": "Google"]]],
+							"fav-2", ["id": "fav-2", "childrenIds": [], "data": ["tab": ["savedURL": "https://example.org/", "savedTitle": "Example"]]],
+							"fav-3", ["id": "fav-3", "childrenIds": [], "data": ["tab": ["savedURL": "https://docs.example/", "savedTitle": "Docs"]]],
+							"pin-main", ["id": "pin-main", "childrenIds": ["fld-work", "pin-1"], "data": ["itemContainer": [String: Any]()]],
+							"fld-work", ["id": "fld-work", "title": "Work", "childrenIds": ["pin-in-fld"], "data": ["list": [String: Any]()]],
+							"pin-in-fld", ["id": "pin-in-fld", "childrenIds": [], "data": ["tab": ["savedURL": "https://work.example/", "savedTitle": "Work Tab"]]],
+							"pin-1", ["id": "pin-1", "childrenIds": [], "data": ["tab": ["savedURL": "https://pin1.example/", "savedTitle": "Pin 1"]]],
+							"unpin-main", ["id": "unpin-main", "childrenIds": ["today-1", "today-2"], "data": ["itemContainer": [String: Any]()]],
+							"today-1", ["id": "today-1", "childrenIds": [], "data": ["tab": ["savedURL": "https://today1.example/", "savedTitle": "Today 1"]]],
+							"today-2", ["id": "today-2", "childrenIds": [], "data": ["tab": ["savedURL": "https://today2.example/", "savedTitle": "Today 2"]]],
+							"pin-dev", ["id": "pin-dev", "childrenIds": [], "data": ["itemContainer": [String: Any]()]],
+							"unpin-dev", ["id": "unpin-dev", "childrenIds": ["split-1"], "data": ["itemContainer": [String: Any]()]],
+							"split-1", ["id": "split-1", "childrenIds": ["sp-t1", "sp-t2"], "data": ["splitView": [String: Any]()]],
+							"sp-t1", ["id": "sp-t1", "childrenIds": [], "data": ["tab": ["savedURL": "https://split1.example/", "savedTitle": "Split 1"]]],
+							"sp-t2", ["id": "sp-t2", "childrenIds": [], "data": ["tab": ["savedURL": "https://split2.example/", "savedTitle": "Split 2"]]]
+						]
+					]
+				]
+			]
+		]
+		try! writeJSON(sidebarPayload, to: arcDir.appendingPathComponent("StorableSidebar.json"))
+
+		final class NoOpKeychainProvider: KeychainSecretProvider {
+			func fetchSecret(service: String, account: String) -> KeychainSecretResult {
+				.denied("disabled in headless test")
+			}
+		}
+
+		func runWizardImport(coordinator: BrowserSessionCoordinator, homeDir: URL) -> ImportWizardViewModel {
+			let engine = ImportEngine(keychainProvider: NoOpKeychainProvider())
+			let deps = ImportWizardDependencies.live(engine: engine, host: coordinator, homeDirectory: homeDir)
+			let vm = ImportWizardViewModel(dependencies: deps, preselectedBrowserKind: .arc)
+			let sem1 = DispatchSemaphore(value: 0)
+			Task { @MainActor in
+				await vm.runDiscovery()
+				sem1.signal()
+			}
+			while sem1.wait(timeout: .now()) == .timedOut {
+				RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+			}
+			precondition(vm.canProceedFromSource, "wizard must discover synthetic Arc fixture")
+			vm.proceedToConfigure()
+			vm.startImport()
+			let deadline = Date().addingTimeInterval(10.0)
+			while vm.step != ImportWizardStep.summary && Date() < deadline {
+				RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+			}
+			precondition(vm.step == ImportWizardStep.summary, "wizard import must reach summary step")
+			return vm
+		}
+
+		let fakeHome = tempDir.appendingPathComponent("Home", isDirectory: true)
+		let fakeArcRoot = fakeHome.appendingPathComponent("Library/Application Support/Arc", isDirectory: true)
+		try! FileManager.default.createDirectory(at: fakeArcRoot.deletingLastPathComponent(), withIntermediateDirectories: true)
+		try! FileManager.default.copyItem(at: arcDir, to: fakeArcRoot)
+
+		// Case A: Fresh starter workspace through full wizard pipeline.
+		ImporterMockSDK.reset()
+		var apiA = ImporterMockSDK.makeAPI()
+		withUnsafePointer(to: &apiA) { ptr in
+			let store = try! WorkspaceStore.inMemory()
+			try! store.bootstrapIfNeeded()
+			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { coordinator.stop() }
+
+			let vm = runWizardImport(coordinator: coordinator, homeDir: fakeHome)
+			precondition(vm.result?.cancelled == false && vm.result?.totalFailed == 0)
+			precondition(ImporterMockSDK.createdTabs.isEmpty, "imported tabs must remain dormant")
+
+			let snap = try! store.loadSnapshot()
+			precondition(snap.spaces.map(\.name) == ["Main", "Dev"])
+			precondition(snap.spaces.map(\.iconName) == ["arc.planet", "arc.terminal"])
+			precondition(snap.spaces.allSatisfy { $0.theme.style != .default })
+			precondition(snap.items.filter { $0.section == .favorite }.count == 3)
+			precondition(snap.items.filter { $0.kind == .folder }.count == 1)
+			precondition(snap.items.filter { $0.section == .pinned && $0.kind == .tab }.count == 2)
+			precondition(snap.items.filter { $0.section == .today && $0.kind == .tab }.count == 4)
+			precondition(snap.splitGroups.count == 1)
+
+			let sidebarModel = coordinator.layout.sidebar.model
+			precondition(sidebarModel.snapshot.spaces.map(\.iconName) == ["arc.planet", "arc.terminal"])
+			precondition(sidebarModel.favorites.count == 3)
+			precondition(sidebarModel.pinnedNodes.count == 2)
+			precondition(sidebarModel.todayNodes.count == 2)
+		}
+
+		// Case B: Re-import repair over an existing degraded workspace with legacy wireframe icons,
+		// duplicate Favorites, default themes, and orphaned provenance rows blocking Today/Pinned/Folder items.
+		ImporterMockSDK.reset()
+		var apiB = ImporterMockSDK.makeAPI()
+		withUnsafePointer(to: &apiB) { ptr in
+			let store = try! WorkspaceStore.inMemory()
+			try! store.bootstrapIfNeeded()
+			let baseSnap = try! store.loadSnapshot()
+			let defaultProfile = baseSnap.profiles[0]
+			let legacyMain = SpaceRecord(profileID: defaultProfile.id, name: "Main", iconName: "globe", theme: .default, sortOrder: 1)
+			let legacyDev = SpaceRecord(profileID: defaultProfile.id, name: "Dev", iconName: "terminal", theme: .default, sortOrder: 2)
+			try! store.createSpace(legacyMain)
+			try! store.createSpace(legacyDev)
+			try! store.insertItem(SidebarItemRecord(profileID: defaultProfile.id, spaceID: nil, section: .favorite, kind: .tab, title: "Google", anchorURL: "https://www.google.com/", sortOrder: 0))
+			try! store.insertItem(SidebarItemRecord(profileID: defaultProfile.id, spaceID: nil, section: .favorite, kind: .tab, title: "Google Dup", anchorURL: "http://google.com", sortOrder: 1))
+			try! store.recordImportProvenance([
+				ImportProvenanceRecord(sourceBrowser: "arc", sourceProfile: "default", sourceItemID: "today-1", normalizedURL: "https://today1.example", entityKind: .todayTab, targetID: UUID().uuidString, profileID: defaultProfile.id),
+				ImportProvenanceRecord(sourceBrowser: "arc", sourceProfile: "default", sourceItemID: "today-2", normalizedURL: "https://today2.example", entityKind: .todayTab, targetID: UUID().uuidString, profileID: defaultProfile.id),
+				ImportProvenanceRecord(sourceBrowser: "arc", sourceProfile: "default", sourceItemID: "pin-1", normalizedURL: "https://pin1.example", entityKind: .pinnedTab, targetID: UUID().uuidString, profileID: defaultProfile.id),
+				ImportProvenanceRecord(sourceBrowser: "arc", sourceProfile: "default", sourceItemID: "fld-work", normalizedURL: nil, entityKind: .folder, targetID: UUID().uuidString, profileID: defaultProfile.id),
+				ImportProvenanceRecord(sourceBrowser: "arc", sourceProfile: "default", sourceItemID: "split-1", normalizedURL: nil, entityKind: .splitGroup, targetID: UUID().uuidString, profileID: defaultProfile.id)
+			])
+
+			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { coordinator.stop() }
+
+			let vm = runWizardImport(coordinator: coordinator, homeDir: fakeHome)
+			precondition(vm.result?.cancelled == false && vm.result?.totalFailed == 0)
+
+			let repaired = try! store.loadSnapshot()
+			let mainSpace = repaired.spaces.first { $0.id == legacyMain.id }!
+			let devSpace = repaired.spaces.first { $0.id == legacyDev.id }!
+			precondition(mainSpace.iconName == "arc.planet" && mainSpace.theme.style == .gradient,
+			             "re-import must repair Main space icon and theme")
+			precondition(devSpace.iconName == "arc.terminal" && devSpace.theme.style == .solid,
+			             "re-import must repair Dev space icon and theme")
+			precondition(repaired.items.filter { $0.section == .favorite }.count == 3,
+			             "re-import must deduplicate existing duplicate favorites and add missing ones")
+			precondition(repaired.items.filter { $0.kind == .folder && $0.spaceID == legacyMain.id }.count == 1,
+			             "re-import must restore missing folder despite orphaned provenance")
+			precondition(repaired.items.filter { $0.section == .pinned && $0.kind == .tab && $0.spaceID == legacyMain.id }.count == 2,
+			             "re-import must restore missing pinned tabs despite orphaned provenance")
+			precondition(repaired.items.filter { $0.section == .today && $0.kind == .tab && $0.spaceID == legacyMain.id }.count == 2,
+			             "re-import must restore missing today tabs despite orphaned provenance")
+			precondition(repaired.splitGroups.count == 1,
+			             "re-import must restore missing split group despite orphaned provenance")
+			precondition(coordinator.layout.sidebar.model.favorites.count == 3)
+			precondition(coordinator.layout.sidebar.model.todayNodes.count == 2)
 		}
 	}
 }

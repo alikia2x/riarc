@@ -114,6 +114,35 @@ extension WorkspaceStore {
 				try insertSpaceRow(space)
 			}
 
+			for space in bundle.updatedSpaces {
+				if try spaceExists(id: space.id) {
+					let themeJSON = try encodeTheme(space.theme)
+					let updateStmt = try prepare("UPDATE spaces SET icon_name = ?, theme_json = ? WHERE id = ?;")
+					defer { sqlite3_finalize(updateStmt) }
+					bindString(updateStmt, index: 1, value: space.iconName)
+					bindString(updateStmt, index: 2, value: themeJSON)
+					bindUUID(updateStmt, index: 3, value: space.id)
+					try stepDone(updateStmt)
+				}
+			}
+
+			for duplicateID in bundle.removedDuplicateItemIDs {
+				let clearActiveStmt = try prepare("UPDATE spaces SET active_item_id = NULL WHERE active_item_id = ?;")
+				defer { sqlite3_finalize(clearActiveStmt) }
+				bindUUID(clearActiveStmt, index: 1, value: duplicateID)
+				try stepDone(clearActiveStmt)
+
+				let deleteProvStmt = try prepare("DELETE FROM import_provenance WHERE target_id = ?;")
+				defer { sqlite3_finalize(deleteProvStmt) }
+				bindString(deleteProvStmt, index: 1, value: duplicateID.uuidString)
+				try stepDone(deleteProvStmt)
+
+				let deleteItemStmt = try prepare("DELETE FROM sidebar_items WHERE id = ?;")
+				defer { sqlite3_finalize(deleteItemStmt) }
+				bindUUID(deleteItemStmt, index: 1, value: duplicateID)
+				try stepDone(deleteItemStmt)
+			}
+
 			for replacedID in bundle.replacedSpaceIDs where !seenSpaceIDs.contains(replacedID) {
 				let deleteStmt = try prepare("DELETE FROM spaces WHERE id = ?;")
 				defer { sqlite3_finalize(deleteStmt) }
@@ -177,6 +206,14 @@ extension WorkspaceStore {
 	}
 
 	private func insertImportProvenanceRows(_ records: [ImportProvenanceRecord]) throws {
+		let deleteStaleStmt = try prepare(
+			"""
+			DELETE FROM import_provenance
+			WHERE source_browser = ? AND source_profile = ? AND entity_kind = ? AND source_item_id = ?;
+			"""
+		)
+		defer { sqlite3_finalize(deleteStaleStmt) }
+
 		let stmt = try prepare(
 			"""
 			INSERT OR IGNORE INTO import_provenance (
@@ -188,6 +225,15 @@ extension WorkspaceStore {
 		defer { sqlite3_finalize(stmt) }
 
 		for record in records {
+			if let sourceItemID = record.sourceItemID, !sourceItemID.isEmpty, record.entityKind != .archive {
+				sqlite3_reset(deleteStaleStmt)
+				sqlite3_clear_bindings(deleteStaleStmt)
+				bindString(deleteStaleStmt, index: 1, value: record.sourceBrowser)
+				bindString(deleteStaleStmt, index: 2, value: record.sourceProfile)
+				bindString(deleteStaleStmt, index: 3, value: record.entityKind.rawValue)
+				bindString(deleteStaleStmt, index: 4, value: sourceItemID)
+				try stepDone(deleteStaleStmt)
+			}
 			sqlite3_reset(stmt)
 			sqlite3_clear_bindings(stmt)
 			bindUUID(stmt, index: 1, value: record.id)

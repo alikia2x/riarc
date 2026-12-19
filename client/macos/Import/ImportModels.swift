@@ -540,7 +540,9 @@ struct ImportProfilePayload: Equatable, Sendable {
 struct ImportBundle: Equatable, Sendable {
 	var profiles: [ProfileRecord] = []
 	var spaces: [SpaceRecord] = []
+	var updatedSpaces: [SpaceRecord] = []
 	var replacedSpaceIDs: Set<UUID> = []
+	var removedDuplicateItemIDs: Set<UUID> = []
 	var items: [SidebarItemRecord] = []
 	var splitGroups: [SplitGroupRecord] = []
 	var collapsedPinnedSpaceIDs: Set<UUID> = []

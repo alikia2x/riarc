@@ -1421,7 +1421,7 @@ enum ArcImporter {
 		case "sun": return "sun.max"
 		case "home", "house": return "house"
 		case "folder": return "folder"
-		case "globe", "world": return "globe"
+		case "globe", "world": return "arc.planet"
 		case "compass": return "compass.drawing"
 		case "camera": return "camera"
 		case "video", "film": return "video"

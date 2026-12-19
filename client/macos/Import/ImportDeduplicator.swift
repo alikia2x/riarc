@@ -8,6 +8,7 @@ enum ImportDeduplicator {
 		let existingProfiles: [ProfileRecord]
 		let existingSpaces: [SpaceRecord]
 		let existingItems: [SidebarItemRecord]
+		let existingSplitGroups: [SplitGroupRecord]?
 		let existingProvenance: [ImportProvenanceRecord]
 		let baseSpaceSortOrder: Int
 
@@ -15,12 +16,14 @@ enum ImportDeduplicator {
 			existingProfiles: [ProfileRecord] = [],
 			existingSpaces: [SpaceRecord] = [],
 			existingItems: [SidebarItemRecord] = [],
+			existingSplitGroups: [SplitGroupRecord]? = nil,
 			existingProvenance: [ImportProvenanceRecord] = [],
 			baseSpaceSortOrder: Int = 0
 		) {
 			self.existingProfiles = existingProfiles
 			self.existingSpaces = existingSpaces
 			self.existingItems = existingItems
+			self.existingSplitGroups = existingSplitGroups
 			self.existingProvenance = existingProvenance
 			self.baseSpaceSortOrder = baseSpaceSortOrder
 		}
@@ -253,10 +256,39 @@ enum ImportDeduplicator {
 
 		var seenSourceKeys: Set<SourceItemKey> = []
 		var seenURLKeys: Set<URLKey> = []
+		var liveProvenanceItemIDs: Set<UUID> = []
 		var provenanceFolderTargetBySourceKey: [SourceItemKey: UUID] = [:]
 		var provenanceSpaceTargetBySourceKey: [SourceItemKey: UUID] = [:]
 
+		let existingSpaceIDSet = Set(context.existingSpaces.map(\.id))
+		let existingSpaceByID = Dictionary(uniqueKeysWithValues: context.existingSpaces.map { ($0.id, $0) })
+		let existingItemIDSet = Set(context.existingItems.map(\.id))
+		let existingSplitGroupIDSet = context.existingSplitGroups.map { Set($0.map(\.id)) }
+
 		for record in context.existingProvenance {
+			let targetUUID = record.targetID.flatMap(UUID.init(uuidString:))
+			let isLiveTarget: Bool
+			switch record.entityKind {
+			case .space:
+				isLiveTarget = targetUUID.map { existingSpaceIDSet.contains($0) } ?? (record.targetID == nil)
+			case .folder, .pinnedTab, .todayTab, .favorite:
+				isLiveTarget = targetUUID.map { existingItemIDSet.contains($0) } ?? (record.targetID == nil)
+			case .splitGroup:
+				if let splitIDs = existingSplitGroupIDSet {
+					isLiveTarget = targetUUID.map { splitIDs.contains($0) } ?? (record.targetID == nil)
+				} else {
+					isLiveTarget = true
+				}
+			case .archive:
+				isLiveTarget = true
+			default:
+				isLiveTarget = true
+			}
+			guard isLiveTarget else { continue }
+
+			if let targetUUID, record.entityKind == .favorite || record.entityKind == .pinnedTab || record.entityKind == .todayTab || record.entityKind == .folder {
+				liveProvenanceItemIDs.insert(targetUUID)
+			}
 			if let srcID = record.sourceItemID, !srcID.isEmpty {
 				let key = SourceItemKey(
 					browser: record.sourceBrowser,
@@ -265,9 +297,9 @@ enum ImportDeduplicator {
 					sourceItemID: srcID
 				)
 				seenSourceKeys.insert(key)
-				if record.entityKind == .folder, let tid = record.targetID.flatMap(UUID.init(uuidString:)) {
+				if record.entityKind == .folder, let tid = targetUUID {
 					provenanceFolderTargetBySourceKey[key] = tid
-				} else if record.entityKind == .space, let tid = record.targetID.flatMap(UUID.init(uuidString:)) {
+				} else if record.entityKind == .space, let tid = targetUUID {
 					provenanceSpaceTargetBySourceKey[key] = tid
 				}
 			}
@@ -279,8 +311,6 @@ enum ImportDeduplicator {
 		// Also seed normalized URL fallback from existing workspace items.
 		var existingTabURLsByProfileAndSection: [String: Set<String>] = [:]
 		var existingFavoriteDedupKeysByProfile: [UUID: Set<String>] = [:]
-		let existingSpaceIDSet = Set(context.existingSpaces.map(\.id))
-		let existingItemIDSet = Set(context.existingItems.map(\.id))
 		var existingSpacesByProfileAndName: [String: SpaceRecord] = [:]
 
 		// Detect an untouched starter "Personal" space created by WorkspaceStore.bootstrapIfNeeded()
@@ -297,7 +327,6 @@ enum ImportDeduplicator {
 			}
 			let isStarterAppearance = space.name == "Personal"
 				&& space.iconName == "sparkles"
-				&& space.theme == .default
 				&& !hasProvenance
 			guard isStarterAppearance else { return [] }
 			let hasSpaceItems = context.existingItems.contains { $0.spaceID == space.id }
@@ -334,17 +363,33 @@ enum ImportDeduplicator {
 			}
 		}
 
-		// 1. Deduplicate / reuse existing spaces.
+		// 1. Deduplicate / reuse existing spaces (and refresh icons/themes on Arc re-import).
 		var keptSpaces: [SpaceRecord] = []
+		var updatedSpacesByID: [UUID: SpaceRecord] = [:]
 		var spaceRemap: [UUID: UUID] = [:]
+
+		func recordArcSpaceRefreshIfNeeded(existingSpace: SpaceRecord, incoming: SpaceRecord) {
+			guard browser == .arc else { return }
+			var updated = updatedSpacesByID[existingSpace.id] ?? existingSpace
+			if !incoming.iconName.isEmpty && incoming.iconName != updated.iconName {
+				updated.iconName = incoming.iconName
+			}
+			if incoming.theme.style != .default && incoming.theme != updated.theme {
+				updated.theme = incoming.theme
+			}
+			if updated.iconName != existingSpace.iconName || updated.theme != existingSpace.theme {
+				updatedSpacesByID[existingSpace.id] = updated
+			}
+		}
 
 		for space in bundle.spaces {
 			if let prov = provByTargetID[space.id.uuidString],
 			   let srcID = prov.sourceItemID {
 				let srcKey = SourceItemKey(browser: prov.sourceBrowser, profile: prov.sourceProfile, kind: .space, sourceItemID: srcID)
 				if let existingSpaceID = provenanceSpaceTargetBySourceKey[srcKey],
-				   existingSpaceIDSet.contains(existingSpaceID) {
+				   let existingSpace = existingSpaceByID[existingSpaceID] {
 					spaceRemap[space.id] = existingSpaceID
+					recordArcSpaceRefreshIfNeeded(existingSpace: existingSpace, incoming: space)
 					skippedCount += 1
 					continue
 				}
@@ -352,6 +397,7 @@ enum ImportDeduplicator {
 			let nameKey = "\(space.profileID.uuidString):\(space.name.lowercased())"
 			if let existingSpace = existingSpacesByProfileAndName[nameKey] {
 				spaceRemap[space.id] = existingSpace.id
+				recordArcSpaceRefreshIfNeeded(existingSpace: existingSpace, incoming: space)
 				skippedCount += 1
 				continue
 			}
@@ -474,6 +520,39 @@ enum ImportDeduplicator {
 			keptTabs.append(tab)
 		}
 
+		// 3b. Deduplicate existing duplicate Favorites in affected profiles on Arc re-import.
+		var removedDuplicateItemIDs: Set<UUID> = []
+		if browser == .arc && (!bundle.spaces.isEmpty || bundle.items.contains(where: { $0.section == .favorite })) {
+			var touchedProfileIDs = Set(bundle.spaces.map(\.profileID))
+			touchedProfileIDs.formUnion(bundle.items.map(\.profileID))
+			if let targetProfileID {
+				touchedProfileIDs.insert(targetProfileID)
+			}
+			let existingFavoritesByProfile = Dictionary(
+				grouping: context.existingItems.filter {
+					$0.kind == .tab && $0.section == .favorite && touchedProfileIDs.contains($0.profileID)
+				},
+				by: \.profileID
+			)
+			for (_, favorites) in existingFavoritesByProfile where favorites.count > 1 {
+				let sorted = favorites.sorted { lhs, rhs in
+					let lhsProv = liveProvenanceItemIDs.contains(lhs.id) ? 0 : 1
+					let rhsProv = liveProvenanceItemIDs.contains(rhs.id) ? 0 : 1
+					if lhsProv != rhsProv { return lhsProv < rhsProv }
+					if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
+					if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+					return lhs.id.uuidString < rhs.id.uuidString
+				}
+				var seenKeys: Set<String> = []
+				for fav in sorted {
+					guard let key = ImportURLNormalizer.favoriteComparisonKey(fav.effectiveURL) else { continue }
+					if !seenKeys.insert(key).inserted {
+						removedDuplicateItemIDs.insert(fav.id)
+					}
+				}
+			}
+		}
+
 		// 4. Reconcile split groups: keep only groups with >= 2 surviving tabs.
 		var keptTabCountsByGroup: [UUID: Int] = [:]
 		for tab in keptTabs {
@@ -551,7 +630,9 @@ enum ImportDeduplicator {
 
 		// 7. Remap activeSpaceID, activeItemIDBySpaceID, and collapsedPinnedSpaceIDs.
 		bundle.spaces = keptSpaces
+		bundle.updatedSpaces = updatedSpacesByID.values.sorted { $0.sortOrder < $1.sortOrder }
 		bundle.replacedSpaceIDs = replacedStarterSpaceIDs
+		bundle.removedDuplicateItemIDs = removedDuplicateItemIDs
 		bundle.items = keptFolders + keptTabs
 		bundle.splitGroups = keptSplitGroups
 		bundle.archives = keptArchives
