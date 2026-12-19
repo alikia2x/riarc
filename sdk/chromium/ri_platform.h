@@ -1,8 +1,11 @@
 #ifndef RIARC_SDK_CHROMIUM_RI_PLATFORM_H_
 #define RIARC_SDK_CHROMIUM_RI_PLATFORM_H_
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace content {
 struct ContextMenuParams;
@@ -64,6 +67,7 @@ bool HandleUnhandledKeyboardEvent(content::WebContents *contents,
 void ShowCertificateViewer(content::WebContents *contents, net::X509Certificate *cert);
 void ShowDevToolsContextMenu(content::WebContents *contents,
 							 const content::ContextMenuParams &params);
+std::vector<uint8_t> DecodeImageBytesToPNG(const uint8_t *bytes, size_t size, int max_dimension);
 int RunEngineMain(int argc, const char *const *argv);
 
 } // namespace riarc::platform

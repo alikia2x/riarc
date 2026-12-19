@@ -48,6 +48,9 @@ static NSDictionary<NSString *, id> *RIThemeColorDict(const ri_theme_color *colo
 	NSMutableDictionary<NSNumber *, RICaptureHandler> *_captureHandlers;
 	NSMutableDictionary<NSNumber *, NSNumber *> *_captureTabs;
 	NSMutableDictionary<NSNumber *, RIOmnibarHandler> *_omnibarHandlers;
+	NSMutableDictionary<NSNumber *, RIFaviconHandler> *_faviconHandlers;
+	NSMutableDictionary<NSNumber *, RIHistoryHandler> *_historyHandlers;
+	NSMutableDictionary<NSNumber *, RIImportHandler> *_importHandlers;
 	RIDockMenuProvider _dockMenuProvider;
 	uint64_t _capabilities;
 }
@@ -405,6 +408,71 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 	}
 	handler(dict);
 }
+static void RIReceiveFavicon(void *context, const ri_favicon_result *result) {
+	if (!context || !result || !RILiveBrowsers().count(context))
+		return;
+	RIBrowser *browser = (__bridge RIBrowser *)context;
+	RIFaviconHandler handler = browser->_faviconHandlers[@(result->session)];
+	if (!handler)
+		return;
+	NSString *pngBase64 = @"";
+	if (result->png && result->png_size > 0) {
+		NSData *data = [NSData dataWithBytes:result->png length:result->png_size];
+		pngBase64 = [data base64EncodedStringWithOptions:0] ?: @"";
+	}
+	handler(@{
+		@"session": @(result->session),
+		@"request_id": @(result->request_id),
+		@"page_url": RIString(result->page_url),
+		@"icon_url": RIString(result->icon_url),
+		@"png_size": @(result->png_size),
+		@"png_base64": pngBase64,
+		@"found": @(result->found != 0)
+	});
+}
+static void RIReceiveHistory(void *context, const ri_history_page *page) {
+	if (!context || !page || !RILiveBrowsers().count(context))
+		return;
+	RIBrowser *browser = (__bridge RIBrowser *)context;
+	RIHistoryHandler handler = browser->_historyHandlers[@(page->session)];
+	if (!handler)
+		return;
+	NSMutableArray *entries = [NSMutableArray arrayWithCapacity:page->count];
+	for (size_t i = 0; i < page->count; ++i) {
+		const ri_history_entry *e = &page->entries[i];
+		[entries addObject:@{
+			@"url": RIString(e->url),
+			@"title": RIString(e->title),
+			@"visit_time_us": @(e->visit_time_us),
+			@"visit_count": @(e->visit_count)
+		}];
+	}
+	handler(@{
+		@"session": @(page->session),
+		@"request_id": @(page->request_id),
+		@"entries": entries,
+		@"next_end_time_us": @(page->next_end_time_us),
+		@"has_more": @(page->has_more != 0)
+	});
+}
+static void RIReceiveImport(void *context, const ri_import_result *result) {
+	if (!context || !result || !RILiveBrowsers().count(context))
+		return;
+	RIBrowser *browser = (__bridge RIBrowser *)context;
+	NSNumber *key = @(result->request_id);
+	RIImportHandler handler = browser->_importHandlers[key];
+	if (!handler)
+		return;
+	[browser->_importHandlers removeObjectForKey:key];
+	handler(@{
+		@"profile": @(result->profile),
+		@"request_id": @(result->request_id),
+		@"status": @(result->status),
+		@"imported_count": @(result->imported_count),
+		@"skipped_count": @(result->skipped_count),
+		@"failed_count": @(result->failed_count)
+	});
+}
 - (instancetype)initWithAPI:(const ri_api_v2 *)api {
 	if (!api || api->api_version != RI_API_VERSION_2)
 		return nil;
@@ -413,6 +481,9 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 		_captureHandlers = [NSMutableDictionary dictionary];
 		_captureTabs = [NSMutableDictionary dictionary];
 		_omnibarHandlers = [NSMutableDictionary dictionary];
+		_faviconHandlers = [NSMutableDictionary dictionary];
+		_historyHandlers = [NSMutableDictionary dictionary];
+		_importHandlers = [NSMutableDictionary dictionary];
 		RILiveBrowsers().insert((__bridge const void *)self);
 		ri_sdk_info info = {};
 		info.struct_size = sizeof(info);
@@ -530,6 +601,13 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 			_api->profile_list_extension_commands != NULL &&
 			_api->profile_dispatch_extension_command != NULL &&
 			_api->profile_dispatch_extension_accelerator != NULL;
+		const BOOL hasImportAPI =
+			_api->struct_size >= offsetof(ri_api_v2, profile_import_autofill) +
+									 sizeof(_api->profile_import_autofill) &&
+			_api->profile_import_history != NULL && _api->profile_import_favicons != NULL &&
+			_api->profile_import_extensions != NULL && _api->profile_import_passwords != NULL &&
+			_api->profile_import_cookies != NULL && _api->profile_import_search_engines != NULL &&
+			_api->profile_import_autofill != NULL;
 		_information = @{
 			@"api_version": @(info.api_version),
 			@"engine": RIString(info.engine),
@@ -563,7 +641,8 @@ static void RIReceiveNavigationStack(void *context, const ri_navigation_stack *s
 				@"window_set_active": @(hasWindowSetActive),
 				@"window_sync_tabs": @(hasWindowSyncTabs),
 				@"tab_is_focused_element_editable": @(hasFocusedEditable),
-				@"extensions_api": @(hasExtensionsAPI)
+				@"extensions_api": @(hasExtensionsAPI),
+				@"browser_import_api": @(hasImportAPI)
 			}
 		};
 		if (_api->set_event_callback(RIReceive, (__bridge void *)self) != RI_OK) {
@@ -1326,6 +1405,220 @@ static void RIReceiveExtensionCommands(void *context, const ri_extension_command
 		*outHandled = (handled != 0);
 	return status;
 }
+- (ri_status)openFaviconInProfile:(ri_handle)profile
+						  handler:(RIFaviconHandler)handler
+					   outSession:(ri_handle *)outSession {
+	if (!_api)
+		return RI_NOT_READY;
+	if (!_api->favicon_open)
+		return RI_UNSUPPORTED;
+	if (!handler || !outSession)
+		return RI_INVALID_ARGUMENT;
+	ri_handle session = 0;
+	ri_status status =
+		_api->favicon_open(profile, RIReceiveFavicon, (__bridge void *)self, &session);
+	if (status == RI_OK) {
+		_faviconHandlers[@(session)] = [handler copy];
+		*outSession = session;
+	}
+	return status;
+}
+- (ri_status)queryFavicon:(ri_handle)session request:(uint64_t)request pageURL:(NSString *)pageURL {
+	if (!_api)
+		return RI_NOT_READY;
+	if (!_api->favicon_query)
+		return RI_UNSUPPORTED;
+	return _api->favicon_query(session, request, pageURL.UTF8String);
+}
+- (ri_status)closeFavicon:(ri_handle)session {
+	if (!_api)
+		return RI_NOT_READY;
+	if (!_api->favicon_close)
+		return RI_UNSUPPORTED;
+	[_faviconHandlers removeObjectForKey:@(session)];
+	return _api->favicon_close(session);
+}
+- (ri_status)openHistoryInProfile:(ri_handle)profile
+						  handler:(RIHistoryHandler)handler
+					   outSession:(ri_handle *)outSession {
+	if (!_api)
+		return RI_NOT_READY;
+	if (!_api->history_open)
+		return RI_UNSUPPORTED;
+	if (!handler || !outSession)
+		return RI_INVALID_ARGUMENT;
+	ri_handle session = 0;
+	ri_status status =
+		_api->history_open(profile, RIReceiveHistory, (__bridge void *)self, &session);
+	if (status == RI_OK) {
+		_historyHandlers[@(session)] = [handler copy];
+		*outSession = session;
+	}
+	return status;
+}
+- (ri_status)queryHistory:(ri_handle)session
+				  request:(uint64_t)request
+					query:(nullable NSString *)query
+				endTimeUs:(int64_t)endTimeUs
+				 maxCount:(uint32_t)maxCount {
+	if (!_api)
+		return RI_NOT_READY;
+	if (!_api->history_query)
+		return RI_UNSUPPORTED;
+	return _api->history_query(session, request, query ? query.UTF8String : NULL, endTimeUs,
+							   maxCount);
+}
+- (ri_status)closeHistory:(ri_handle)session {
+	if (!_api)
+		return RI_NOT_READY;
+	if (!_api->history_close)
+		return RI_UNSUPPORTED;
+	[_historyHandlers removeObjectForKey:@(session)];
+	return _api->history_close(session);
+}
+- (ri_status)importHistory:(const ri_import_history_entry *_Nullable)entries
+					 count:(size_t)count
+				forProfile:(ri_handle)profile
+				   request:(uint64_t)request
+				completion:(RIImportHandler)completion {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, profile_import_history) + sizeof(_api->profile_import_history) ||
+		!_api->profile_import_history)
+		return RI_UNSUPPORTED;
+	if (!completion)
+		return RI_INVALID_ARGUMENT;
+	_importHandlers[@(request)] = [completion copy];
+	ri_status status = _api->profile_import_history(profile, request, entries, count,
+													RIReceiveImport, (__bridge void *)self);
+	if (status != RI_OK)
+		[_importHandlers removeObjectForKey:@(request)];
+	return status;
+}
+- (ri_status)importFavicons:(const ri_import_favicon_entry *_Nullable)entries
+					  count:(size_t)count
+				 forProfile:(ri_handle)profile
+					request:(uint64_t)request
+				 completion:(RIImportHandler)completion {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, profile_import_favicons) + sizeof(_api->profile_import_favicons) ||
+		!_api->profile_import_favicons)
+		return RI_UNSUPPORTED;
+	if (!completion)
+		return RI_INVALID_ARGUMENT;
+	_importHandlers[@(request)] = [completion copy];
+	ri_status status = _api->profile_import_favicons(profile, request, entries, count,
+													 RIReceiveImport, (__bridge void *)self);
+	if (status != RI_OK)
+		[_importHandlers removeObjectForKey:@(request)];
+	return status;
+}
+- (ri_status)importExtensions:(const ri_import_extension_entry *_Nullable)entries
+						count:(size_t)count
+				   forProfile:(ri_handle)profile
+					  request:(uint64_t)request
+				   completion:(RIImportHandler)completion {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, profile_import_extensions) +
+								sizeof(_api->profile_import_extensions) ||
+		!_api->profile_import_extensions)
+		return RI_UNSUPPORTED;
+	if (!completion)
+		return RI_INVALID_ARGUMENT;
+	_importHandlers[@(request)] = [completion copy];
+	ri_status status = _api->profile_import_extensions(profile, request, entries, count,
+													   RIReceiveImport, (__bridge void *)self);
+	if (status != RI_OK)
+		[_importHandlers removeObjectForKey:@(request)];
+	return status;
+}
+- (ri_status)importPasswords:(const ri_import_password_entry *_Nullable)entries
+					   count:(size_t)count
+				  forProfile:(ri_handle)profile
+					 request:(uint64_t)request
+				  completion:(RIImportHandler)completion {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, profile_import_passwords) +
+								sizeof(_api->profile_import_passwords) ||
+		!_api->profile_import_passwords)
+		return RI_UNSUPPORTED;
+	if (!completion)
+		return RI_INVALID_ARGUMENT;
+	_importHandlers[@(request)] = [completion copy];
+	ri_status status = _api->profile_import_passwords(profile, request, entries, count,
+													  RIReceiveImport, (__bridge void *)self);
+	if (status != RI_OK)
+		[_importHandlers removeObjectForKey:@(request)];
+	return status;
+}
+- (ri_status)importCookies:(const ri_import_cookie_entry *_Nullable)entries
+					 count:(size_t)count
+				forProfile:(ri_handle)profile
+				   request:(uint64_t)request
+				completion:(RIImportHandler)completion {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, profile_import_cookies) + sizeof(_api->profile_import_cookies) ||
+		!_api->profile_import_cookies)
+		return RI_UNSUPPORTED;
+	if (!completion)
+		return RI_INVALID_ARGUMENT;
+	_importHandlers[@(request)] = [completion copy];
+	ri_status status = _api->profile_import_cookies(profile, request, entries, count,
+													RIReceiveImport, (__bridge void *)self);
+	if (status != RI_OK)
+		[_importHandlers removeObjectForKey:@(request)];
+	return status;
+}
+- (ri_status)importSearchEngines:(const ri_import_search_engine_entry *_Nullable)entries
+						   count:(size_t)count
+					  forProfile:(ri_handle)profile
+						 request:(uint64_t)request
+					  completion:(RIImportHandler)completion {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, profile_import_search_engines) +
+								sizeof(_api->profile_import_search_engines) ||
+		!_api->profile_import_search_engines)
+		return RI_UNSUPPORTED;
+	if (!completion)
+		return RI_INVALID_ARGUMENT;
+	_importHandlers[@(request)] = [completion copy];
+	ri_status status = _api->profile_import_search_engines(profile, request, entries, count,
+														   RIReceiveImport, (__bridge void *)self);
+	if (status != RI_OK)
+		[_importHandlers removeObjectForKey:@(request)];
+	return status;
+}
+- (ri_status)importAutofillAddresses:(const ri_import_autofill_address *_Nullable)addresses
+						addressCount:(size_t)addressCount
+							   cards:(const ri_import_autofill_card *_Nullable)cards
+						   cardCount:(size_t)cardCount
+						  forProfile:(ri_handle)profile
+							 request:(uint64_t)request
+						  completion:(RIImportHandler)completion {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, profile_import_autofill) + sizeof(_api->profile_import_autofill) ||
+		!_api->profile_import_autofill)
+		return RI_UNSUPPORTED;
+	if (!completion)
+		return RI_INVALID_ARGUMENT;
+	_importHandlers[@(request)] = [completion copy];
+	ri_status status =
+		_api->profile_import_autofill(profile, request, addresses, addressCount, cards, cardCount,
+									  RIReceiveImport, (__bridge void *)self);
+	if (status != RI_OK)
+		[_importHandlers removeObjectForKey:@(request)];
+	return status;
+}
 - (void)quit {
 	if (_api)
 		_api->request_quit();
@@ -1357,6 +1650,9 @@ static void RIReceiveExtensionCommands(void *context, const ri_extension_command
 	[_captureHandlers removeAllObjects];
 	[_captureTabs removeAllObjects];
 	[_omnibarHandlers removeAllObjects];
+	[_faviconHandlers removeAllObjects];
+	[_historyHandlers removeAllObjects];
+	[_importHandlers removeAllObjects];
 	_api = nullptr;
 }
 - (void)dealloc {

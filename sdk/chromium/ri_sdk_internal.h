@@ -87,6 +87,10 @@ class ProfileExtensionObserver;
 struct ProfileExtensionObserverDeleter {
 	void operator()(ProfileExtensionObserver *ptr) const;
 };
+class ProfileImportTracker;
+struct ProfileImportTrackerDeleter {
+	void operator()(ProfileImportTracker *ptr) const;
+};
 class RiNavigationPolicyThrottle;
 class SdkBrowserHost;
 class SdkDevToolsSession;
@@ -179,6 +183,7 @@ struct ProfileLease {
 		browsing_data_tracker;
 	std::unique_ptr<SdkBrowserHost> default_browser_host;
 	std::unique_ptr<ProfileExtensionObserver, ProfileExtensionObserverDeleter> extension_observer;
+	std::unique_ptr<ProfileImportTracker, ProfileImportTrackerDeleter> import_tracker;
 };
 
 struct PendingPermissionRequest {
@@ -766,6 +771,32 @@ ri_status ProfileDispatchExtensionCommand(ri_handle profile, ri_handle window,
 										  const char *extension_id, const char *command_name);
 ri_status ProfileDispatchExtensionAccelerator(ri_handle profile, ri_handle window, int32_t key_code,
 											  uint32_t modifiers, int *out_handled);
+
+// Browser import lifecycle & C API handlers
+void ShutdownImportsForProfile(ri_handle profile_id);
+void ShutdownAllImports();
+ri_status ProfileImportHistory(ri_handle profile, uint64_t request_id,
+							   const ri_import_history_entry *entries, size_t count,
+							   ri_import_callback callback, void *context);
+ri_status ProfileImportFavicons(ri_handle profile, uint64_t request_id,
+								const ri_import_favicon_entry *entries, size_t count,
+								ri_import_callback callback, void *context);
+ri_status ProfileImportExtensions(ri_handle profile, uint64_t request_id,
+								  const ri_import_extension_entry *entries, size_t count,
+								  ri_import_callback callback, void *context);
+ri_status ProfileImportPasswords(ri_handle profile, uint64_t request_id,
+								 const ri_import_password_entry *entries, size_t count,
+								 ri_import_callback callback, void *context);
+ri_status ProfileImportCookies(ri_handle profile, uint64_t request_id,
+							   const ri_import_cookie_entry *entries, size_t count,
+							   ri_import_callback callback, void *context);
+ri_status ProfileImportSearchEngines(ri_handle profile, uint64_t request_id,
+									 const ri_import_search_engine_entry *entries, size_t count,
+									 ri_import_callback callback, void *context);
+ri_status ProfileImportAutofill(ri_handle profile, uint64_t request_id,
+								const ri_import_autofill_address *addresses, size_t address_count,
+								const ri_import_autofill_card *cards, size_t card_count,
+								ri_import_callback callback, void *context);
 
 } // namespace riarc::sdk
 

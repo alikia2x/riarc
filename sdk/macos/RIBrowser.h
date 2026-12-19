@@ -4,6 +4,9 @@ NS_ASSUME_NONNULL_BEGIN
 typedef void (^RIEventHandler)(NSDictionary<NSString *, id> *event);
 typedef void (^RICaptureHandler)(NSDictionary<NSString *, id> *result);
 typedef void (^RIOmnibarHandler)(NSDictionary<NSString *, id> *snapshot);
+typedef void (^RIFaviconHandler)(NSDictionary<NSString *, id> *result);
+typedef void (^RIHistoryHandler)(NSDictionary<NSString *, id> *page);
+typedef void (^RIImportHandler)(NSDictionary<NSString *, id> *result);
 typedef NSMenu *_Nullable (^RIDockMenuProvider)(void);
 /* An ObjC facade over the stable C table. This file has no Chromium includes.
  */
@@ -132,6 +135,61 @@ typedef NSMenu *_Nullable (^RIDockMenuProvider)(void);
 									  forProfile:(ri_handle)profile
 										  window:(ri_handle)window
 									  outHandled:(nullable BOOL *)outHandled;
+
+/* Profile favicon & history query sessions */
+- (ri_status)openFaviconInProfile:(ri_handle)profile
+						  handler:(RIFaviconHandler)handler
+					   outSession:(ri_handle *)outSession;
+- (ri_status)queryFavicon:(ri_handle)session request:(uint64_t)request pageURL:(NSString *)pageURL;
+- (ri_status)closeFavicon:(ri_handle)session;
+- (ri_status)openHistoryInProfile:(ri_handle)profile
+						  handler:(RIHistoryHandler)handler
+					   outSession:(ri_handle *)outSession;
+- (ri_status)queryHistory:(ri_handle)session
+				  request:(uint64_t)request
+					query:(nullable NSString *)query
+				endTimeUs:(int64_t)endTimeUs
+				 maxCount:(uint32_t)maxCount;
+- (ri_status)closeHistory:(ri_handle)session;
+
+/* Profile-scoped async batch browser import */
+- (ri_status)importHistory:(const ri_import_history_entry *_Nullable)entries
+					 count:(size_t)count
+				forProfile:(ri_handle)profile
+				   request:(uint64_t)request
+				completion:(RIImportHandler)completion;
+- (ri_status)importFavicons:(const ri_import_favicon_entry *_Nullable)entries
+					  count:(size_t)count
+				 forProfile:(ri_handle)profile
+					request:(uint64_t)request
+				 completion:(RIImportHandler)completion;
+- (ri_status)importExtensions:(const ri_import_extension_entry *_Nullable)entries
+						count:(size_t)count
+				   forProfile:(ri_handle)profile
+					  request:(uint64_t)request
+				   completion:(RIImportHandler)completion;
+- (ri_status)importPasswords:(const ri_import_password_entry *_Nullable)entries
+					   count:(size_t)count
+				  forProfile:(ri_handle)profile
+					 request:(uint64_t)request
+				  completion:(RIImportHandler)completion;
+- (ri_status)importCookies:(const ri_import_cookie_entry *_Nullable)entries
+					 count:(size_t)count
+				forProfile:(ri_handle)profile
+				   request:(uint64_t)request
+				completion:(RIImportHandler)completion;
+- (ri_status)importSearchEngines:(const ri_import_search_engine_entry *_Nullable)entries
+						   count:(size_t)count
+					  forProfile:(ri_handle)profile
+						 request:(uint64_t)request
+					  completion:(RIImportHandler)completion;
+- (ri_status)importAutofillAddresses:(const ri_import_autofill_address *_Nullable)addresses
+						addressCount:(size_t)addressCount
+							   cards:(const ri_import_autofill_card *_Nullable)cards
+						   cardCount:(size_t)cardCount
+						  forProfile:(ri_handle)profile
+							 request:(uint64_t)request
+						  completion:(RIImportHandler)completion;
 - (void)invalidate;
 - (void)stopEvents;
 - (void)quit;

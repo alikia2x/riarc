@@ -181,6 +181,8 @@ enum {
 #define RI_CAP_EXTENSIONS (UINT64_C(1) << 33)
 #define RI_CAP_EXTENSION_COMMANDS (UINT64_C(1) << 34)
 #define RI_CAP_EXTENSION_OMNIBOX (UINT64_C(1) << 35)
+#define RI_CAP_UNLIMITED_HISTORY (UINT64_C(1) << 36)
+#define RI_CAP_BROWSER_IMPORT (UINT64_C(1) << 37)
 
 typedef struct ri_sdk_info {
 	uint32_t struct_size;
@@ -734,6 +736,138 @@ typedef struct ri_extension_command_list {
 typedef void (*ri_extension_command_list_callback)(void *context,
 												   const ri_extension_command_list *list);
 
+/* Async completion result for profile-scoped batch import operations. */
+typedef struct ri_import_result {
+	uint32_t struct_size;
+	ri_handle profile;
+	uint64_t request_id;
+	ri_status status;
+	uint32_t imported_count;
+	uint32_t skipped_count;
+	uint32_t failed_count;
+} ri_import_result;
+typedef void (*ri_import_callback)(void *context, const ri_import_result *result);
+
+/* Single browsing history visit to import into a profile.
+ * visit_time_us is Unix epoch microseconds (UTC) and may be older than 90 days. */
+typedef struct ri_import_history_entry {
+	uint32_t struct_size;
+	const char *url;
+	const char *title;
+	int64_t visit_time_us;
+	int32_t visit_count;
+	int32_t typed_count;
+	int32_t hidden;
+} ri_import_history_entry;
+
+/* Single page favicon to import into Chromium's on-disk FaviconService.
+ * image_bytes may be PNG, ICO, JPEG, WebP, or GIF; the SDK decodes and
+ * re-encodes into crisp favicon bitmaps. icon_url may be NULL or empty to
+ * default to "<origin>/favicon.ico". */
+typedef struct ri_import_favicon_entry {
+	uint32_t struct_size;
+	const char *page_url;
+	const char *icon_url;
+	const uint8_t *image_bytes;
+	size_t image_bytes_size;
+} ri_import_favicon_entry;
+
+/* Single Chrome Web Store extension entry to queue for import into a profile.
+ * extension_id must be a valid 32-character Chrome extension ID.
+ * update_url may be NULL or empty to use the Chrome Web Store update URL.
+ * pinned non-zero restores toolbar pin state; pinned_index >= 0 controls
+ * relative ordering among imported pinned extensions (-1 appends). */
+typedef struct ri_import_extension_entry {
+	uint32_t struct_size;
+	const char *extension_id;
+	const char *update_url;
+	int32_t pinned;
+	int32_t pinned_index;
+} ri_import_extension_entry;
+
+/* Single decrypted credential to import into the profile's PasswordStore.
+ * Timestamps are Unix epoch microseconds (UTC); 0 defaults to current time.
+ * If signon_realm is NULL or empty, it is derived from origin_url's origin. */
+typedef struct ri_import_password_entry {
+	uint32_t struct_size;
+	const char *origin_url;
+	const char *signon_realm;
+	const char *action_url;
+	const char *username_element;
+	const char *username;
+	const char *password_element;
+	const char *password;
+	const char *note;
+	int64_t date_created_us;
+	int64_t date_last_used_us;
+	int32_t blocked_by_user;
+} ri_import_password_entry;
+
+/* Cookie SameSite attribute for profile_import_cookies. */
+typedef enum ri_cookie_same_site {
+	RI_COOKIE_SAME_SITE_UNSPECIFIED = 0,
+	RI_COOKIE_SAME_SITE_NO_RESTRICTION = 1,
+	RI_COOKIE_SAME_SITE_LAX = 2,
+	RI_COOKIE_SAME_SITE_STRICT = 3
+} ri_cookie_same_site;
+
+/* Single normalized cookie to inject into a profile's Network Service CookieManager.
+ * Timestamps are Unix epoch microseconds (UTC); expiry_time_us=0 creates a session cookie.
+ * partition_top_level_site may be NULL or empty for unpartitioned cookies. */
+typedef struct ri_import_cookie_entry {
+	uint32_t struct_size;
+	const char *url;
+	const char *name;
+	const char *value;
+	const char *domain;
+	const char *path;
+	int64_t creation_time_us;
+	int64_t expiry_time_us;
+	int64_t last_access_time_us;
+	int32_t secure;
+	int32_t http_only;
+	ri_cookie_same_site same_site;
+	const char *partition_top_level_site;
+	int32_t partition_has_cross_site_ancestor;
+} ri_import_cookie_entry;
+
+/* Single search engine entry to import into Chromium's TemplateURLService.
+ * keyword and search_url are required (search_url typically contains "{searchTerms}").
+ * set_as_default non-zero requests making this engine the user's default search provider. */
+typedef struct ri_import_search_engine_entry {
+	uint32_t struct_size;
+	const char *short_name;
+	const char *keyword;
+	const char *search_url;
+	const char *suggest_url;
+	const char *favicon_url;
+	int32_t set_as_default;
+} ri_import_search_engine_entry;
+
+/* Single autofill address profile to import into Chromium's AddressDataManager. */
+typedef struct ri_import_autofill_address {
+	uint32_t struct_size;
+	const char *full_name;
+	const char *company_name;
+	const char *street_address;
+	const char *city;
+	const char *state;
+	const char *postal_code;
+	const char *country_code;
+	const char *phone_number;
+	const char *email_address;
+} ri_import_autofill_address;
+
+/* Single local payment card to import into Chromium's PaymentsDataManager. */
+typedef struct ri_import_autofill_card {
+	uint32_t struct_size;
+	const char *name_on_card;
+	const char *card_number;
+	int32_t expiration_month;
+	int32_t expiration_year;
+	const char *nickname;
+} ri_import_autofill_card;
+
 typedef struct ri_api_v2 {
 	uint32_t struct_size;
 	uint32_t api_version;
@@ -971,6 +1105,32 @@ typedef struct ri_api_v2 {
 	ri_status (*profile_dispatch_extension_accelerator)(ri_handle profile, ri_handle window,
 														int32_t key_code, uint32_t modifiers,
 														int *out_handled);
+
+	/* Profile-scoped async batch browser import primitives (appended for ABI compatibility). */
+	ri_status (*profile_import_history)(ri_handle profile, uint64_t request_id,
+										const ri_import_history_entry *entries, size_t count,
+										ri_import_callback callback, void *context);
+	ri_status (*profile_import_favicons)(ri_handle profile, uint64_t request_id,
+										 const ri_import_favicon_entry *entries, size_t count,
+										 ri_import_callback callback, void *context);
+	ri_status (*profile_import_extensions)(ri_handle profile, uint64_t request_id,
+										   const ri_import_extension_entry *entries, size_t count,
+										   ri_import_callback callback, void *context);
+	ri_status (*profile_import_passwords)(ri_handle profile, uint64_t request_id,
+										  const ri_import_password_entry *entries, size_t count,
+										  ri_import_callback callback, void *context);
+	ri_status (*profile_import_cookies)(ri_handle profile, uint64_t request_id,
+										const ri_import_cookie_entry *entries, size_t count,
+										ri_import_callback callback, void *context);
+	ri_status (*profile_import_search_engines)(ri_handle profile, uint64_t request_id,
+											   const ri_import_search_engine_entry *entries,
+											   size_t count, ri_import_callback callback,
+											   void *context);
+	ri_status (*profile_import_autofill)(ri_handle profile, uint64_t request_id,
+										 const ri_import_autofill_address *addresses,
+										 size_t address_count, const ri_import_autofill_card *cards,
+										 size_t card_count, ri_import_callback callback,
+										 void *context);
 } ri_api_v2;
 
 /* Engine entry points */

@@ -1,6 +1,8 @@
 #include "riarc/sdk/chromium/ri_platform.h"
 
 #include "base/apple/bridging.h"
+#include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
@@ -17,6 +19,7 @@
 #include "third_party/blink/public/mojom/context_menu/context_menu.mojom.h"
 #include "url/gurl.h"
 #import <AppKit/AppKit.h>
+#import <ImageIO/ImageIO.h>
 #import <SecurityInterface/SFCertificatePanel.h>
 #include <utility>
 
@@ -524,6 +527,65 @@ void ShowDevToolsContextMenu(content::WebContents *contents,
 		default:
 			break;
 		}
+	}
+}
+
+std::vector<uint8_t> DecodeImageBytesToPNG(const uint8_t *bytes, size_t size, int max_dimension) {
+	if (!bytes || size == 0 || max_dimension <= 0)
+		return {};
+	@autoreleasepool {
+		CFDataRef input = CFDataCreateWithBytesNoCopy(kCFAllocatorDefault, bytes,
+													  static_cast<CFIndex>(size), kCFAllocatorNull);
+		if (!input)
+			return {};
+		CGImageSourceRef source = CGImageSourceCreateWithData(input, nullptr);
+		CFRelease(input);
+		if (!source)
+			return {};
+		if (CGImageSourceGetCount(source) == 0) {
+			CFRelease(source);
+			return {};
+		}
+		CFDictionaryRef options = (__bridge CFDictionaryRef) @{
+			(__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+			(__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
+			(__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @(max_dimension),
+			(__bridge NSString *)kCGImageSourceShouldCache: @NO,
+		};
+		CGImageRef image = CGImageSourceCreateThumbnailAtIndex(source, 0, options);
+		if (!image)
+			image = CGImageSourceCreateImageAtIndex(source, 0, nullptr);
+		CFRelease(source);
+		if (!image)
+			return {};
+		CFMutableDataRef output = CFDataCreateMutable(kCFAllocatorDefault, 0);
+		if (!output) {
+			CGImageRelease(image);
+			return {};
+		}
+		CGImageDestinationRef dest =
+			CGImageDestinationCreateWithData(output, CFSTR("public.png"), 1, nullptr);
+		if (!dest) {
+			CFRelease(output);
+			CGImageRelease(image);
+			return {};
+		}
+		CGImageDestinationAddImage(dest, image, nullptr);
+		const bool ok = CGImageDestinationFinalize(dest);
+		CFRelease(dest);
+		CGImageRelease(image);
+		std::vector<uint8_t> png;
+		if (ok) {
+			const CFIndex length = CFDataGetLength(output);
+			const UInt8 *ptr = CFDataGetBytePtr(output);
+			if (ptr && length > 0) {
+				auto bytes_span =
+					UNSAFE_BUFFERS(base::span<const uint8_t>(ptr, static_cast<size_t>(length)));
+				png.assign(bytes_span.begin(), bytes_span.end());
+			}
+		}
+		CFRelease(output);
+		return png;
 	}
 }
 

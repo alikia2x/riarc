@@ -329,7 +329,8 @@ ri_status Info(ri_sdk_info *info) {
 				 RI_CAP_DEVTOOLS_HOSTING | RI_CAP_PERMISSION_DISMISS | RI_CAP_THEME_COLOR |
 				 RI_CAP_OMNIBAR_METADATA | RI_CAP_CAPTURE_RESIZE | RI_CAP_DOCK_MENU |
 				 RI_CAP_WINDOW_HOST | RI_CAP_NAVIGATION_LIFECYCLE | RI_CAP_EDITABLE_STATE |
-				 RI_CAP_EXTENSIONS | RI_CAP_EXTENSION_COMMANDS | RI_CAP_EXTENSION_OMNIBOX,
+				 RI_CAP_EXTENSIONS | RI_CAP_EXTENSION_COMMANDS | RI_CAP_EXTENSION_OMNIBOX |
+				 RI_CAP_UNLIMITED_HISTORY | RI_CAP_BROWSER_IMPORT,
 			 "chromium",
 			 version_info::GetVersionNumber().data(),
 			 version_info::GetLastChange().data()};
@@ -382,7 +383,7 @@ ri_status OpenProfile(const char *key, ri_handle *out) {
 	const ri_handle id = e.Next();
 	e.profiles.emplace(id, ProfileLease{name, nullptr, nullptr, nullptr,
 										std::make_unique<base::CancelableTaskTracker>(), nullptr,
-										nullptr, nullptr});
+										nullptr, nullptr, nullptr});
 	e.opening_profiles.insert(name);
 	*out = id;
 	manager->CreateProfileAsync(
@@ -434,6 +435,7 @@ ri_status CloseProfile(ri_handle id) {
 				  [id](const auto &entry) { return entry.second->profile_handle() == id; });
 	std::erase_if(e.histories,
 				  [id](const auto &entry) { return entry.second->profile_handle() == id; });
+	ShutdownImportsForProfile(id);
 	ShutdownExtensionsForProfile(id);
 	e.profiles.erase(id);
 	return RI_OK;
@@ -627,6 +629,13 @@ const ri_api_v2 kAPIv2 = [] {
 	api.profile_list_extension_commands = ProfileListExtensionCommands;
 	api.profile_dispatch_extension_command = ProfileDispatchExtensionCommand;
 	api.profile_dispatch_extension_accelerator = ProfileDispatchExtensionAccelerator;
+	api.profile_import_history = ProfileImportHistory;
+	api.profile_import_favicons = ProfileImportFavicons;
+	api.profile_import_extensions = ProfileImportExtensions;
+	api.profile_import_passwords = ProfileImportPasswords;
+	api.profile_import_cookies = ProfileImportCookies;
+	api.profile_import_search_engines = ProfileImportSearchEngines;
+	api.profile_import_autofill = ProfileImportAutofill;
 	return api;
 }();
 
@@ -654,6 +663,7 @@ void ShutdownSDK() {
 	ApplicationEventCallbackChanged(false);
 	SetApplicationDockMenuCallback(nullptr, nullptr);
 	e.CancelAllThrottlesForTab(0);
+	sdk::ShutdownAllImports();
 	sdk::ShutdownAllExtensions();
 	e.favicons.clear();
 	e.histories.clear();
