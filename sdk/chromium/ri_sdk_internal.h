@@ -97,6 +97,11 @@ class SdkDevToolsSession;
 struct SdkDevToolsSessionDeleter {
 	void operator()(SdkDevToolsSession *ptr) const;
 };
+class SdkJavaScriptDialogManager;
+struct SdkJavaScriptDialogManagerDeleter {
+	void operator()(SdkJavaScriptDialogManager *ptr) const;
+};
+class SdkLoginDelegate;
 class SdkPermissionPrompt;
 class SdkTabInterface;
 class Tab;
@@ -123,6 +128,22 @@ struct OwnedExtensionPromptData {
 	std::vector<uint8_t> icon_png;
 	bool show_checkbox = false;
 	std::string checkbox_label;
+};
+
+struct OwnedAuthChallengeData {
+	std::string origin;
+	std::string host;
+	int32_t port = 0;
+	std::string realm;
+	std::string scheme;
+	bool is_proxy = false;
+};
+
+struct OwnedJsDialogData {
+	ri_js_dialog_type type = RI_JS_DIALOG_ALERT;
+	std::string message;
+	std::string default_prompt_text;
+	bool is_reload = false;
 };
 
 struct DynamicContextMenuItem {
@@ -153,6 +174,10 @@ struct PendingEvent {
 	std::string context_menu_selection;
 	std::string context_menu_search_provider;
 	std::vector<DynamicContextMenuItem> context_menu_dynamic_items;
+	std::string context_menu_page_url;
+	std::string context_menu_frame_url;
+	std::string context_menu_misspelled_word;
+	std::vector<std::string> context_menu_dictionary_suggestions;
 	double progress = 0.0;
 	std::optional<ri_find_data> find_result;
 	bool has_download = false;
@@ -169,6 +194,9 @@ struct PendingEvent {
 	std::string page_url;
 	std::optional<OwnedExtensionPopupData> extension_popup;
 	std::optional<OwnedExtensionPromptData> extension_prompt;
+	std::optional<OwnedAuthChallengeData> auth_challenge;
+	std::optional<OwnedJsDialogData> js_dialog;
+	std::optional<ri_color_chooser_data> color_chooser;
 };
 
 struct ProfileLease {
@@ -220,6 +248,11 @@ public:
 	SdkBrowserHost *EnsureDefaultBrowserHost(ri_handle profile_id);
 	void CancelAllThrottlesForTab(ri_handle tab_id);
 	void CancelAllPendingPermissions();
+	void CancelPendingAuthForTab(ri_handle tab_id);
+	void CancelAllPendingAuth();
+	bool HasPendingAuth(uint64_t request_id) const;
+	bool HasPendingJsDialog(uint64_t request_id) const;
+	SdkJavaScriptDialogManager *js_dialog_manager();
 
 	std::map<ri_handle, std::unique_ptr<FaviconSession>> favicons;
 	std::map<ri_handle, std::unique_ptr<HistorySession>> histories;
@@ -235,6 +268,9 @@ public:
 	std::map<uint64_t, raw_ptr<download::DownloadItem>> downloads;
 	std::map<uint64_t, PendingPermissionRequest> pending_permissions;
 	std::map<uint64_t, base::WeakPtr<RiNavigationPolicyThrottle>> pending_navigation_policies;
+	std::map<uint64_t, base::WeakPtr<SdkLoginDelegate>> pending_auth_requests;
+	std::unique_ptr<SdkJavaScriptDialogManager, SdkJavaScriptDialogManagerDeleter>
+		js_dialog_manager_;
 	ri_event_callback callback = nullptr;
 	raw_ptr<void> context = nullptr;
 	uint64_t callback_epoch = 0;
@@ -341,6 +377,10 @@ public:
 								   const blink::mojom::FullscreenOptions &options) override;
 	void ExitFullscreenModeForTab(content::WebContents *web_contents) override;
 	bool IsFullscreenForTabOrPending(const content::WebContents *web_contents) override;
+	using content::WebContentsObserver::BeforeUnloadFired;
+	void BeforeUnloadFired(content::WebContents *tab, bool proceed,
+						   bool *proceed_to_fire_unload) override;
+	void MediaPictureInPictureChanged(bool is_picture_in_picture) override;
 
 	ri_status ShowDevTools(bool detached);
 	ri_status CloseDevTools();
@@ -680,6 +720,25 @@ ri_status UrlSameRegistrableDomain(const char *url_a, const char *url_b, int *sa
 ri_status DownloadCancel(uint64_t download_id);
 ri_status DownloadPause(uint64_t download_id);
 ri_status DownloadResume(uint64_t download_id);
+ri_status ProfileGetDownloadPrefs(ri_handle profile, char *dir_buffer, size_t dir_buffer_size,
+								  size_t *out_dir_len, int32_t *out_prompt_for_download);
+ri_status ProfileSetDownloadPrefs(ri_handle profile, const char *download_dir,
+								  int32_t prompt_for_download);
+
+// HTTP Auth, JS Dialogs, BeforeUnload, Color Chooser, PiP, and Save Page C API handlers
+ri_status TabRespondAuth(uint64_t request_id, int32_t accept, const char *username,
+						 const char *password);
+ri_status TabRespondJsDialog(uint64_t request_id, int32_t accept, const char *prompt_text);
+ri_status TabNeedBeforeUnload(ri_handle tab, int32_t *out_needed);
+ri_status TabDispatchBeforeUnload(ri_handle tab, int32_t auto_cancel);
+ri_status TabRespondColorChooser(uint64_t request_id, int32_t accept, uint8_t r, uint8_t g,
+								 uint8_t b, uint8_t a);
+ri_status TabIsPictureInPicture(ri_handle tab, int32_t *out_is_pip);
+ri_status TabExitPictureInPicture(ri_handle tab);
+ri_status TabSavePage(ri_handle tab, const char *main_file_path, const char *resources_dir,
+					  ri_save_page_type save_type);
+void CancelAllPendingJsDialogs();
+void CancelJsDialogsForContents(content::WebContents *contents, bool reset_state);
 
 // Omnibar C API handlers
 ri_status OmnibarOpen(ri_handle profile, ri_omnibar_callback callback, void *context,

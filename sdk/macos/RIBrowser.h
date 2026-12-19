@@ -55,6 +55,10 @@ typedef NSMenu *_Nullable (^RIDockMenuProvider)(void);
 							   origin:(NSString *)origin
 								 type:(ri_permission_type)type
 						   outSetting:(ri_site_permission_setting *)outSetting;
+- (ri_status)setSitePermissionForProfile:(ri_handle)profile
+								  origin:(NSString *)origin
+									type:(ri_permission_type)type
+								 setting:(ri_site_permission_setting)setting;
 - (ri_status)openOmnibarInProfile:(ri_handle)profile
 						  handler:(RIOmnibarHandler)handler
 					   outSession:(ri_handle *)outSession;
@@ -190,6 +194,34 @@ typedef NSMenu *_Nullable (^RIDockMenuProvider)(void);
 						  forProfile:(ri_handle)profile
 							 request:(uint64_t)request
 						  completion:(RIImportHandler)completion;
+/* Wave 2A web platform capabilities */
+- (ri_status)respondAuth:(uint64_t)requestID
+				  accept:(BOOL)accept
+				username:(nullable NSString *)username
+				password:(nullable NSString *)password;
+- (ri_status)respondJsDialog:(uint64_t)requestID
+					  accept:(BOOL)accept
+				  promptText:(nullable NSString *)promptText;
+- (ri_status)needBeforeUnloadForTab:(ri_handle)tab outNeeded:(nullable BOOL *)outNeeded;
+- (ri_status)dispatchBeforeUnloadForTab:(ri_handle)tab autoCancel:(BOOL)autoCancel;
+- (ri_status)respondColorChooser:(uint64_t)requestID
+						  accept:(BOOL)accept
+							   r:(uint8_t)r
+							   g:(uint8_t)g
+							   b:(uint8_t)b
+							   a:(uint8_t)a;
+- (ri_status)isPictureInPictureForTab:(ri_handle)tab outIsPip:(nullable BOOL *)outIsPip;
+- (ri_status)exitPictureInPictureForTab:(ri_handle)tab;
+- (ri_status)savePageForTab:(ri_handle)tab
+			   mainFilePath:(NSString *)mainFilePath
+			   resourcesDir:(nullable NSString *)resourcesDir
+				   saveType:(ri_save_page_type)saveType;
+- (ri_status)getDownloadPrefsForProfile:(ri_handle)profile
+								 outDir:(NSString *_Nullable *_Nullable)outDir
+							  outPrompt:(nullable BOOL *)outPrompt;
+- (ri_status)setDownloadPrefsForProfile:(ri_handle)profile
+							downloadDir:(nullable NSString *)downloadDir
+					  promptForDownload:(int32_t)promptForDownload;
 - (void)invalidate;
 - (void)stopEvents;
 - (void)quit;

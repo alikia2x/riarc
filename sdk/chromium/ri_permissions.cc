@@ -12,6 +12,7 @@
 #include "chrome/browser/browsing_data/chrome_browsing_data_remover_constants.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
+#include "chrome/browser/media/webrtc/desktop_capture_devices_util.h"
 #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/content_settings/core/browser/content_settings_utils.h"
@@ -34,7 +35,9 @@
 #include "components/permissions/resolvers/permission_prompt_options.h"
 #include "content/public/browser/browsing_data_filter_builder.h"
 #include "content/public/browser/browsing_data_remover.h"
+#include "content/public/browser/desktop_media_id.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
@@ -52,11 +55,23 @@
 namespace riarc::sdk {
 namespace {
 
-constexpr std::array<ri_permission_type, 4> kManagedPermissionTypes = {
+constexpr std::array<ri_permission_type, 16> kManagedPermissionTypes = {
 	RI_PERMISSION_GEOLOCATION,
 	RI_PERMISSION_NOTIFICATIONS,
 	RI_PERMISSION_AUDIO_CAPTURE,
 	RI_PERMISSION_VIDEO_CAPTURE,
+	RI_PERMISSION_CLIPBOARD_READ_WRITE,
+	RI_PERMISSION_AUTOMATIC_DOWNLOADS,
+	RI_PERMISSION_MIDI_SYSEX,
+	RI_PERMISSION_WINDOW_MANAGEMENT,
+	RI_PERMISSION_IDLE_DETECTION,
+	RI_PERMISSION_LOCAL_FONTS,
+	RI_PERMISSION_KEYBOARD_LOCK,
+	RI_PERMISSION_POINTER_LOCK,
+	RI_PERMISSION_LOCAL_NETWORK,
+	RI_PERMISSION_LOOPBACK_NETWORK,
+	RI_PERMISSION_SENSORS,
+	RI_PERMISSION_STORAGE_ACCESS,
 };
 
 std::optional<ContentSettingsType> PermissionContentSettingType(ri_permission_type type) {
@@ -69,6 +84,32 @@ std::optional<ContentSettingsType> PermissionContentSettingType(ri_permission_ty
 		return ContentSettingsType::MEDIASTREAM_MIC;
 	case RI_PERMISSION_VIDEO_CAPTURE:
 		return ContentSettingsType::MEDIASTREAM_CAMERA;
+	case RI_PERMISSION_CLIPBOARD_READ_WRITE:
+		return ContentSettingsType::CLIPBOARD_READ_WRITE;
+	case RI_PERMISSION_DISPLAY_CAPTURE:
+		return std::nullopt;
+	case RI_PERMISSION_AUTOMATIC_DOWNLOADS:
+		return ContentSettingsType::AUTOMATIC_DOWNLOADS;
+	case RI_PERMISSION_MIDI_SYSEX:
+		return ContentSettingsType::MIDI_SYSEX;
+	case RI_PERMISSION_WINDOW_MANAGEMENT:
+		return ContentSettingsType::WINDOW_MANAGEMENT;
+	case RI_PERMISSION_IDLE_DETECTION:
+		return ContentSettingsType::IDLE_DETECTION;
+	case RI_PERMISSION_LOCAL_FONTS:
+		return ContentSettingsType::LOCAL_FONTS;
+	case RI_PERMISSION_KEYBOARD_LOCK:
+		return ContentSettingsType::KEYBOARD_LOCK;
+	case RI_PERMISSION_POINTER_LOCK:
+		return ContentSettingsType::POINTER_LOCK;
+	case RI_PERMISSION_LOCAL_NETWORK:
+		return ContentSettingsType::LOCAL_NETWORK;
+	case RI_PERMISSION_LOOPBACK_NETWORK:
+		return ContentSettingsType::LOOPBACK_NETWORK;
+	case RI_PERMISSION_SENSORS:
+		return ContentSettingsType::SENSORS;
+	case RI_PERMISSION_STORAGE_ACCESS:
+		return ContentSettingsType::STORAGE_ACCESS;
 	default:
 		return std::nullopt;
 	}
@@ -148,10 +189,54 @@ ProfileLease *FindReadyProfileLease(ri_handle profile_id, ri_status *out_status)
 	return &it->second;
 }
 
+bool IsDisplayCaptureRequest(const content::MediaStreamRequest &request) {
+	return request.video_type == blink::mojom::MediaStreamType::DISPLAY_VIDEO_CAPTURE ||
+		   request.video_type == blink::mojom::MediaStreamType::DISPLAY_VIDEO_CAPTURE_THIS_TAB ||
+		   request.video_type == blink::mojom::MediaStreamType::DISPLAY_VIDEO_CAPTURE_SET ||
+		   request.audio_type == blink::mojom::MediaStreamType::DISPLAY_AUDIO_CAPTURE;
+}
+
 void GrantMediaAccess(content::WebContents *contents, const content::MediaStreamRequest &request,
 					  content::MediaResponseCallback callback,
 					  const std::vector<ri_permission_type> &persist_types,
 					  const std::vector<ri_permission_type> &allow_once_types) {
+	if (IsDisplayCaptureRequest(request)) {
+		if (request.video_type == blink::mojom::MediaStreamType::NO_SERVICE) {
+			std::move(callback).Run(blink::mojom::StreamDevicesSet(),
+									blink::mojom::MediaStreamRequestResult::INVALID_STATE, nullptr);
+			return;
+		}
+		auto *main_rfh = contents->GetPrimaryMainFrame();
+		if (!main_rfh) {
+			std::move(callback).Run(blink::mojom::StreamDevicesSet(),
+									blink::mojom::MediaStreamRequestResult::INVALID_STATE, nullptr);
+			return;
+		}
+		// Headless display capture grants this tab's own WebContents surface
+		// without presenting Chromium's Views desktop media picker window.
+		content::DesktopMediaID media_id(
+			content::DesktopMediaID::TYPE_WEB_CONTENTS, content::DesktopMediaID::kNullId,
+			content::WebContentsMediaCaptureId(main_rfh->GetProcess()->GetDeprecatedID(),
+											   main_rfh->GetRoutingID()));
+		const bool capture_audio =
+			request.audio_type == blink::mojom::MediaStreamType::DISPLAY_AUDIO_CAPTURE;
+		media_id.audio_share = capture_audio;
+		GetDevicesForDesktopCapture(
+			contents, media_id, request.video_type, request.audio_type, request.security_origin,
+			capture_audio, request.disable_local_echo, request.suppress_local_audio_playback,
+			request.restrict_own_audio, /*display_notification=*/false, u"RiArc",
+			/*captured_surface_control_active=*/false,
+			base::BindOnce(
+				[](content::MediaResponseCallback cb, blink::mojom::StreamDevices devices,
+				   std::unique_ptr<content::MediaStreamUI> ui) {
+					blink::mojom::StreamDevicesSet devices_set;
+					devices_set.stream_devices.push_back(blink::mojom::StreamDevices::New(devices));
+					std::move(cb).Run(devices_set, blink::mojom::MediaStreamRequestResult::OK,
+									  std::move(ui));
+				},
+				std::move(callback)));
+		return;
+	}
 	HostContentSettingsMap *settings_map = nullptr;
 	if (auto *profile_ptr = Profile::FromBrowserContext(contents->GetBrowserContext()))
 		settings_map = HostContentSettingsMapFactory::GetForProfile(profile_ptr);
@@ -241,6 +326,31 @@ std::optional<ri_permission_type> MapPermissionRequestType(permissions::RequestT
 		return RI_PERMISSION_AUDIO_CAPTURE;
 	case permissions::RequestType::kCameraStream:
 		return RI_PERMISSION_VIDEO_CAPTURE;
+	case permissions::RequestType::kClipboard:
+		return RI_PERMISSION_CLIPBOARD_READ_WRITE;
+	case permissions::RequestType::kMultipleDownloads:
+		return RI_PERMISSION_AUTOMATIC_DOWNLOADS;
+	case permissions::RequestType::kMidiSysex:
+		return RI_PERMISSION_MIDI_SYSEX;
+	case permissions::RequestType::kWindowManagement:
+		return RI_PERMISSION_WINDOW_MANAGEMENT;
+	case permissions::RequestType::kIdleDetection:
+		return RI_PERMISSION_IDLE_DETECTION;
+	case permissions::RequestType::kLocalFonts:
+		return RI_PERMISSION_LOCAL_FONTS;
+	case permissions::RequestType::kKeyboardLock:
+		return RI_PERMISSION_KEYBOARD_LOCK;
+	case permissions::RequestType::kPointerLock:
+		return RI_PERMISSION_POINTER_LOCK;
+	case permissions::RequestType::kLocalNetwork:
+		return RI_PERMISSION_LOCAL_NETWORK;
+	case permissions::RequestType::kLoopbackNetwork:
+		return RI_PERMISSION_LOOPBACK_NETWORK;
+	case permissions::RequestType::kSensors:
+		return RI_PERMISSION_SENSORS;
+	case permissions::RequestType::kStorageAccess:
+	case permissions::RequestType::kTopLevelStorageAccess:
+		return RI_PERMISSION_STORAGE_ACCESS;
 	default:
 		return std::nullopt;
 	}
@@ -492,6 +602,37 @@ void Tab::RequestMediaAccessPermission(content::WebContents *web_contents,
 		request.audio_type == blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE;
 	const bool wants_video =
 		request.video_type == blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE;
+	const bool wants_display = IsDisplayCaptureRequest(request);
+	if (wants_display) {
+		auto &engine = Engine::Get();
+		if (!engine.callback) {
+			std::move(callback).Run(blink::mojom::StreamDevicesSet(),
+									blink::mojom::MediaStreamRequestResult::PERMISSION_DENIED,
+									nullptr);
+			return;
+		}
+		const std::string origin_spec = request.security_origin.spec();
+		PendingPermissionRequest pending;
+		pending.kind = PendingPermissionRequest::Kind::kMediaStream;
+		pending.profile = profile_;
+		pending.tab = id_;
+		pending.request = request;
+		pending.callback = std::move(callback);
+		pending.origin_spec = origin_spec;
+		pending.remaining_types.push_back(RI_PERMISSION_DISPLAY_CAPTURE);
+		const uint64_t request_id = engine.Next();
+		engine.pending_permissions.emplace(request_id, std::move(pending));
+		PendingEvent event{RI_PERMISSION_REQUESTED,
+						   profile_,
+						   id_,
+						   0,
+						   request_id,
+						   static_cast<int>(RI_PERMISSION_DISPLAY_CAPTURE),
+						   {},
+						   origin_spec};
+		engine.Emit(std::move(event));
+		return;
+	}
 	if (!wants_audio && !wants_video) {
 		MediaCaptureDevicesDispatcher::GetInstance()->ProcessMediaAccessRequest(
 			contents_.get(), request, std::move(callback), nullptr);

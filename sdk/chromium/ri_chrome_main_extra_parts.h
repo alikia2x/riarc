@@ -1,15 +1,23 @@
 #ifndef RIARC_CHROME_MAIN_EXTRA_PARTS_H_
 #define RIARC_CHROME_MAIN_EXTRA_PARTS_H_
+#include "base/functional/callback_forward.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include <memory>
+#include <optional>
 #include <vector>
 namespace content {
+class BrowserContext;
 class DevToolsAgentHost;
+class LoginDelegate;
 class NavigationHandle;
 class NavigationThrottleRegistry;
 class WebContents;
 } // namespace content
+namespace net {
+class AuthChallengeInfo;
+class AuthCredentials;
+} // namespace net
 class BrowserWindowInterface;
 class ChromeBrowserMainExtraParts;
 class GURL;
@@ -22,6 +30,10 @@ bool IsSDKMode();
 bool IsSDKWebContents(content::WebContents *contents);
 bool IsSDKBrowserWindow(const BrowserWindowInterface *browser);
 void MaybeAddSDKNavigationThrottles(content::NavigationThrottleRegistry &registry);
+std::unique_ptr<content::LoginDelegate> CreateSDKLoginDelegate(
+	const net::AuthChallengeInfo &auth_info, content::WebContents *web_contents,
+	content::BrowserContext *browser_context, const GURL &url,
+	base::OnceCallback<void(const std::optional<net::AuthCredentials> &)> auth_required_callback);
 base::WeakPtr<content::NavigationHandle> HandleSdkNavigate(NavigateParams *params);
 BrowserWindowInterface *HandleSdkCreateWindow(Profile *profile, const std::vector<GURL> &urls,
 											  bool is_popup);

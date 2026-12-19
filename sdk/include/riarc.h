@@ -76,7 +76,15 @@ typedef enum ri_event_type {
 	RI_EXTENSION_PROMPT_REQUESTED,
 	RI_EXTENSION_PROMPT_CANCELLED,
 	RI_EXTENSION_INSTALL_COMPLETED,
-	RI_EXTENSION_INSTALL_FAILED
+	RI_EXTENSION_INSTALL_FAILED,
+	RI_AUTH_REQUESTED,
+	RI_AUTH_CANCELLED,
+	RI_JS_DIALOG_REQUESTED,
+	RI_JS_DIALOG_CANCELLED,
+	RI_BEFOREUNLOAD_COMPLETED,
+	RI_COLOR_CHOOSER_REQUESTED,
+	RI_COLOR_CHOOSER_CANCELLED,
+	RI_PIP_STATE_CHANGED
 } ri_event_type;
 
 /* Bit flags in ri_event.code for RI_NAV_STATE_CHANGED. */
@@ -106,7 +114,20 @@ typedef enum ri_permission_type {
 	RI_PERMISSION_GEOLOCATION = 1,
 	RI_PERMISSION_NOTIFICATIONS,
 	RI_PERMISSION_AUDIO_CAPTURE,
-	RI_PERMISSION_VIDEO_CAPTURE
+	RI_PERMISSION_VIDEO_CAPTURE,
+	RI_PERMISSION_CLIPBOARD_READ_WRITE,
+	RI_PERMISSION_DISPLAY_CAPTURE,
+	RI_PERMISSION_AUTOMATIC_DOWNLOADS,
+	RI_PERMISSION_MIDI_SYSEX,
+	RI_PERMISSION_WINDOW_MANAGEMENT,
+	RI_PERMISSION_IDLE_DETECTION,
+	RI_PERMISSION_LOCAL_FONTS,
+	RI_PERMISSION_KEYBOARD_LOCK,
+	RI_PERMISSION_POINTER_LOCK,
+	RI_PERMISSION_LOCAL_NETWORK,
+	RI_PERMISSION_LOOPBACK_NETWORK,
+	RI_PERMISSION_SENSORS,
+	RI_PERMISSION_STORAGE_ACCESS
 } ri_permission_type;
 
 /* Permission decisions */
@@ -183,6 +204,12 @@ enum {
 #define RI_CAP_EXTENSION_OMNIBOX (UINT64_C(1) << 35)
 #define RI_CAP_UNLIMITED_HISTORY (UINT64_C(1) << 36)
 #define RI_CAP_BROWSER_IMPORT (UINT64_C(1) << 37)
+#define RI_CAP_HTTP_AUTH (UINT64_C(1) << 38)
+#define RI_CAP_JS_DIALOGS (UINT64_C(1) << 39)
+#define RI_CAP_COLOR_CHOOSER (UINT64_C(1) << 40)
+#define RI_CAP_PICTURE_IN_PICTURE (UINT64_C(1) << 41)
+#define RI_CAP_SAVE_PAGE (UINT64_C(1) << 42)
+#define RI_CAP_DOWNLOAD_PREFS (UINT64_C(1) << 43)
 
 typedef struct ri_sdk_info {
 	uint32_t struct_size;
@@ -217,7 +244,22 @@ typedef enum ri_context_menu_action {
 	RI_CONTEXT_ACTION_COPY_LINK_TO_HIGHLIGHT = 19,
 	RI_CONTEXT_ACTION_PRINT = 20,
 	RI_CONTEXT_ACTION_INSPECT = 21,
-	RI_CONTEXT_ACTION_DYNAMIC = 22
+	RI_CONTEXT_ACTION_DYNAMIC = 22,
+	RI_CONTEXT_ACTION_SAVE_IMAGE_AS = 23,
+	RI_CONTEXT_ACTION_COPY_IMAGE = 24,
+	RI_CONTEXT_ACTION_SAVE_LINK_AS = 25,
+	RI_CONTEXT_ACTION_SAVE_MEDIA_AS = 26,
+	RI_CONTEXT_ACTION_MEDIA_PLAY_PAUSE = 27,
+	RI_CONTEXT_ACTION_MEDIA_MUTE = 28,
+	RI_CONTEXT_ACTION_MEDIA_LOOP = 29,
+	RI_CONTEXT_ACTION_MEDIA_CONTROLS = 30,
+	RI_CONTEXT_ACTION_OPEN_MEDIA_NEW_TAB = 31,
+	RI_CONTEXT_ACTION_MEDIA_TOGGLE_PIP = 32,
+	RI_CONTEXT_ACTION_REPLACE_MISSPELLING = 33,
+	RI_CONTEXT_ACTION_ADD_TO_DICTIONARY = 34,
+	RI_CONTEXT_ACTION_RELOAD_FRAME = 35,
+	RI_CONTEXT_ACTION_VIEW_FRAME_SOURCE = 36,
+	RI_CONTEXT_ACTION_VIEW_PAGE_SOURCE = 37
 } ri_context_menu_action;
 
 /* Bit flags in ri_context_menu_data.flags. */
@@ -233,7 +275,26 @@ enum {
 	RI_CONTEXT_FLAG_CAN_SEARCH_WEB = 1u << 8,
 	RI_CONTEXT_FLAG_CAN_COPY_LINK_TO_HIGHLIGHT = 1u << 9,
 	RI_CONTEXT_FLAG_CAN_PRINT = 1u << 10,
-	RI_CONTEXT_FLAG_CAN_INSPECT = 1u << 11
+	RI_CONTEXT_FLAG_CAN_INSPECT = 1u << 11,
+	RI_CONTEXT_FLAG_CAN_SAVE_IMAGE = 1u << 12,
+	RI_CONTEXT_FLAG_CAN_COPY_IMAGE = 1u << 13,
+	RI_CONTEXT_FLAG_CAN_SAVE_LINK = 1u << 14,
+	RI_CONTEXT_FLAG_CAN_SAVE_MEDIA = 1u << 15,
+	RI_CONTEXT_FLAG_IS_MEDIA = 1u << 16,
+	RI_CONTEXT_FLAG_MEDIA_IS_VIDEO = 1u << 17,
+	RI_CONTEXT_FLAG_MEDIA_IS_AUDIO = 1u << 18,
+	RI_CONTEXT_FLAG_MEDIA_PAUSED = 1u << 19,
+	RI_CONTEXT_FLAG_MEDIA_MUTED = 1u << 20,
+	RI_CONTEXT_FLAG_MEDIA_LOOP = 1u << 21,
+	RI_CONTEXT_FLAG_MEDIA_CONTROLS = 1u << 22,
+	RI_CONTEXT_FLAG_MEDIA_CAN_LOOP = 1u << 23,
+	RI_CONTEXT_FLAG_MEDIA_CAN_TOGGLE_CONTROLS = 1u << 24,
+	RI_CONTEXT_FLAG_MEDIA_CAN_PIP = 1u << 25,
+	RI_CONTEXT_FLAG_MEDIA_IS_PIP = 1u << 26,
+	RI_CONTEXT_FLAG_MEDIA_IN_ERROR = 1u << 27,
+	RI_CONTEXT_FLAG_IS_SUBFRAME = 1u << 28,
+	RI_CONTEXT_FLAG_CAN_VIEW_SOURCE = 1u << 29,
+	RI_CONTEXT_FLAG_SPELLCHECK_ENABLED = 1u << 30
 };
 
 /* Dynamic context menu item types for extension and provider-supplied menus. */
@@ -269,6 +330,13 @@ typedef struct ri_context_menu_data {
 	const char *search_provider_name;
 	const ri_context_menu_item *dynamic_items;
 	size_t dynamic_item_count;
+	/* Extended v2 fields (appended for ABI compatibility). */
+	uint32_t struct_size;
+	const char *page_url;
+	const char *frame_url;
+	const char *misspelled_word;
+	const char *const *dictionary_suggestions;
+	size_t dictionary_suggestion_count;
 } ri_context_menu_data;
 
 /* Find in page result payload */
@@ -398,6 +466,52 @@ typedef struct ri_extension_prompt_data {
 	const char *checkbox_label;
 } ri_extension_prompt_data;
 
+/* HTTP Basic / Digest / Proxy authentication challenge payload for
+ * RI_AUTH_REQUESTED. All strings are borrowed for the duration of the callback. */
+typedef struct ri_auth_challenge_data {
+	uint32_t struct_size;
+	const char *origin;
+	const char *host;
+	int32_t port;
+	const char *realm;
+	const char *scheme;
+	int32_t is_proxy;
+} ri_auth_challenge_data;
+
+/* JavaScript dialog types routed through RI_JS_DIALOG_REQUESTED. */
+typedef enum ri_js_dialog_type {
+	RI_JS_DIALOG_ALERT = 0,
+	RI_JS_DIALOG_CONFIRM = 1,
+	RI_JS_DIALOG_PROMPT = 2,
+	RI_JS_DIALOG_BEFOREUNLOAD = 3
+} ri_js_dialog_type;
+
+/* JavaScript dialog payload for RI_JS_DIALOG_REQUESTED. Strings are borrowed
+ * for the duration of the callback. */
+typedef struct ri_js_dialog_data {
+	uint32_t struct_size;
+	ri_js_dialog_type type;
+	const char *message;
+	const char *default_prompt_text;
+	int32_t is_reload;
+} ri_js_dialog_data;
+
+/* Initial color payload for RI_COLOR_CHOOSER_REQUESTED. Channels are sRGB 0..255. */
+typedef struct ri_color_chooser_data {
+	uint32_t struct_size;
+	uint8_t r;
+	uint8_t g;
+	uint8_t b;
+	uint8_t a;
+} ri_color_chooser_data;
+
+/* Web page save format for tab_save_page. */
+typedef enum ri_save_page_type {
+	RI_SAVE_PAGE_HTML_ONLY = 0,
+	RI_SAVE_PAGE_COMPLETE_HTML = 1,
+	RI_SAVE_PAGE_MHTML = 2
+} ri_save_page_type;
+
 /* Comprehensive event structure */
 typedef struct ri_event {
 	uint32_t struct_size;
@@ -443,6 +557,15 @@ typedef struct ri_event {
 	/* Borrowed structured extension prompt data for
 	 * RI_EXTENSION_PROMPT_REQUESTED. */
 	const ri_extension_prompt_data *extension_prompt;
+
+	/* Borrowed HTTP authentication challenge data for RI_AUTH_REQUESTED. */
+	const ri_auth_challenge_data *auth_challenge;
+
+	/* Borrowed JavaScript dialog data for RI_JS_DIALOG_REQUESTED. */
+	const ri_js_dialog_data *js_dialog;
+
+	/* Borrowed initial color data for RI_COLOR_CHOOSER_REQUESTED. */
+	const ri_color_chooser_data *color_chooser;
 } ri_event;
 
 typedef void (*ri_event_callback)(void *context, const ri_event *event);
@@ -1141,6 +1264,39 @@ typedef struct ri_api_v2 {
 										 size_t address_count, const ri_import_autofill_card *cards,
 										 size_t card_count, ri_import_callback callback,
 										 void *context);
+
+	/* HTTP Basic / Digest / Proxy authentication response (appended for ABI compatibility). */
+	ri_status (*tab_respond_auth)(uint64_t request_id, int32_t accept, const char *username,
+								  const char *password);
+
+	/* JavaScript dialogs and beforeunload handling (appended for ABI compatibility). */
+	ri_status (*tab_respond_js_dialog)(uint64_t request_id, int32_t accept,
+									   const char *prompt_text);
+	ri_status (*tab_need_beforeunload)(ri_handle tab, int32_t *out_needed);
+	ri_status (*tab_dispatch_beforeunload)(ri_handle tab, int32_t auto_cancel);
+
+	/* HTML5 color chooser response (appended for ABI compatibility). */
+	ri_status (*tab_respond_color_chooser)(uint64_t request_id, int32_t accept, uint8_t r,
+										   uint8_t g, uint8_t b, uint8_t a);
+
+	/* HTML5 Picture-in-Picture query and exit (appended for ABI compatibility). */
+	ri_status (*tab_is_picture_in_picture)(ri_handle tab, int32_t *out_is_pip);
+	ri_status (*tab_exit_picture_in_picture)(ri_handle tab);
+
+	/* Save Web Page to disk (appended for ABI compatibility). */
+	ri_status (*tab_save_page)(ri_handle tab, const char *main_file_path, const char *resources_dir,
+							   ri_save_page_type save_type);
+
+	/* Profile-scoped download directory and prompt preferences (appended for ABI compatibility).
+	 * In profile_get_download_prefs, dir_buffer may be NULL with dir_buffer_size=0 to query the
+	 * required byte length (excluding null terminator) in out_dir_len.
+	 * In profile_set_download_prefs, pass download_dir=NULL to leave the directory unchanged and
+	 * prompt_for_download < 0 to leave the prompt flag unchanged. */
+	ri_status (*profile_get_download_prefs)(ri_handle profile, char *dir_buffer,
+											size_t dir_buffer_size, size_t *out_dir_len,
+											int32_t *out_prompt_for_download);
+	ri_status (*profile_set_download_prefs)(ri_handle profile, const char *download_dir,
+											int32_t prompt_for_download);
 } ri_api_v2;
 
 /* Engine entry points */

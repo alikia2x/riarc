@@ -21,6 +21,7 @@
 #import <AppKit/AppKit.h>
 #import <ImageIO/ImageIO.h>
 #import <SecurityInterface/SFCertificatePanel.h>
+#include <cstdlib>
 #include <utility>
 
 extern "C" int ChromeMain(int argc, const char **argv);
@@ -365,13 +366,44 @@ void ResignFocusWebContentsView(content::WebContents *contents) {
 	}
 }
 
+static NSPasteboard *ActivePasteboard() {
+	const char *test_name = std::getenv("RIARC_TEST_PASTEBOARD_NAME");
+	if (test_name && test_name[0] != '\0') {
+		NSString *name = [NSString stringWithUTF8String:test_name];
+		if (name.length > 0) {
+			return [NSPasteboard pasteboardWithName:name];
+		}
+	}
+	return [NSPasteboard generalPasteboard];
+}
+
 void WriteClipboardText(const std::string &text) {
 	if (text.empty())
 		return;
-	NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+	NSPasteboard *pasteboard = ActivePasteboard();
 	[pasteboard clearContents];
 	[pasteboard setString:[NSString stringWithUTF8String:text.c_str()]
 				  forType:NSPasteboardTypeString];
+}
+
+void WriteClipboardImage(const std::vector<uint8_t> &png_bytes) {
+	if (png_bytes.empty())
+		return;
+	@autoreleasepool {
+		NSData *png_data = [NSData dataWithBytes:png_bytes.data() length:png_bytes.size()];
+		if (!png_data || png_data.length == 0)
+			return;
+		NSPasteboard *pasteboard = ActivePasteboard();
+		[pasteboard clearContents];
+		[pasteboard setData:png_data forType:NSPasteboardTypePNG];
+		NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:png_data];
+		if (rep) {
+			NSData *tiff_data = [rep TIFFRepresentation];
+			if (tiff_data && tiff_data.length > 0) {
+				[pasteboard setData:tiff_data forType:NSPasteboardTypeTIFF];
+			}
+		}
+	}
 }
 
 bool CanLookUpSelection(content::RenderFrameHost *rfh) {

@@ -2,6 +2,7 @@
 
 #include "base/base64.h"
 #include "base/containers/span.h"
+#include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
@@ -19,6 +20,7 @@
 #include "chrome/browser/file_select_helper.h"
 #include "chrome/browser/history/history_tab_helper.h"
 #include "chrome/browser/permissions/one_time_permissions_tracker_helper.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/printing/print_view_manager_common.h"
 #include "chrome/browser/printing/printing_init.h"
 #include "chrome/browser/profiles/profile.h"
@@ -27,7 +29,6 @@
 #include "components/blocked_content/popup_blocker_tab_helper.h"
 #include "components/favicon/content/content_favicon_driver.h"
 #include "components/input/native_web_keyboard_event.h"
-#include "components/javascript_dialogs/app_modal_dialog_manager.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/security_state/content/content_utils.h"
 #include "components/security_state/core/security_state.h"
@@ -49,6 +50,7 @@
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
+#include "content/public/browser/save_page_type.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/ssl_status.h"
 #include "content/public/browser/web_contents.h"
@@ -642,11 +644,11 @@ Tab::~Tab() {
 	CancelActiveContextMenu();
 	CancelPendingPermissions();
 	CancelPendingNavigationPolicies();
+	Engine::Get().CancelPendingAuthForTab(id_);
+	CancelJsDialogsForContents(contents_.get(), /*reset_state=*/true);
 	ResetHangState();
 	zoom_subscription_ = {};
 	weak_.InvalidateWeakPtrs();
-	javascript_dialogs::AppModalDialogManager::GetInstance()->CancelDialogs(contents_.get(),
-																			/*reset_state=*/true);
 	if (auto *driver = favicon::ContentFaviconDriver::FromWebContents(contents_.get()))
 		driver->RemoveObserver(this);
 	tab_interface_.reset();
@@ -1045,12 +1047,6 @@ ri_status Tab::WaitForRenderer() {
 	return RI_OK;
 }
 
-content::JavaScriptDialogManager *Tab::GetJavaScriptDialogManager(content::WebContents *source) {
-	if (source != contents_.get())
-		return nullptr;
-	return javascript_dialogs::AppModalDialogManager::GetInstance();
-}
-
 void Tab::RunFileChooser(content::RenderFrameHost *render_frame_host,
 						 scoped_refptr<content::FileSelectListener> listener,
 						 const blink::mojom::FileChooserParams &params) {
@@ -1095,6 +1091,13 @@ void Tab::ExitFullscreenModeForTab(content::WebContents *web_contents) {
 
 bool Tab::IsFullscreenForTabOrPending(const content::WebContents *web_contents) {
 	return web_contents == contents_.get() && is_fullscreen_;
+}
+
+void Tab::MediaPictureInPictureChanged(bool is_picture_in_picture) {
+	PendingEvent event{
+		RI_PIP_STATE_CHANGED, profile_, id_, 0, 0, RI_OK, {}, contents_->GetVisibleURL().spec()};
+	event.boolean_flag = is_picture_in_picture ? 1 : 0;
+	Engine::Get().Emit(std::move(event));
 }
 
 void Tab::RenderFrameDeleted(content::RenderFrameHost *render_frame_host) {
@@ -1789,6 +1792,77 @@ ri_status TabExitFullscreen(ri_handle id) {
 		return RI_INVALID_HANDLE;
 	tab->contents()->ExitFullscreen(/*will_cause_resize=*/false);
 	return RI_OK;
+}
+
+ri_status TabIsPictureInPicture(ri_handle id, int32_t *out_is_pip) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	if (!out_is_pip)
+		return RI_INVALID_ARGUMENT;
+	auto *tab = Engine::Get().FindTab(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	*out_is_pip = (tab->contents()->HasPictureInPictureVideo() ||
+				   tab->contents()->HasPictureInPictureDocument())
+					  ? 1
+					  : 0;
+	return RI_OK;
+}
+
+ri_status TabExitPictureInPicture(ri_handle id) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	auto *tab = Engine::Get().FindTab(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	if (auto *pip_manager = PictureInPictureWindowManager::GetInstance()) {
+		if (pip_manager->GetWebContents() == tab->contents() ||
+			pip_manager->GetChildWebContents() == tab->contents()) {
+			pip_manager->ExitPictureInPicture();
+		}
+	}
+	return RI_OK;
+}
+
+ri_status TabSavePage(ri_handle id, const char *main_file_path, const char *resources_dir,
+					  ri_save_page_type save_type) {
+	if (auto status = Engine::UI(); status != RI_OK)
+		return status;
+	if (!main_file_path || main_file_path[0] == '\0' || !base::IsStringUTF8(main_file_path))
+		return RI_INVALID_ARGUMENT;
+	content::SavePageType mapped_type = content::SAVE_PAGE_TYPE_UNKNOWN;
+	switch (save_type) {
+	case RI_SAVE_PAGE_HTML_ONLY:
+		mapped_type = content::SAVE_PAGE_TYPE_AS_ONLY_HTML;
+		break;
+	case RI_SAVE_PAGE_COMPLETE_HTML:
+		mapped_type = content::SAVE_PAGE_TYPE_AS_COMPLETE_HTML;
+		break;
+	case RI_SAVE_PAGE_MHTML:
+		mapped_type = content::SAVE_PAGE_TYPE_AS_MHTML;
+		break;
+	default:
+		return RI_INVALID_ARGUMENT;
+	}
+	const base::FilePath main_file = base::FilePath::FromUTF8Unsafe(main_file_path);
+	if (!main_file.IsAbsolute())
+		return RI_INVALID_ARGUMENT;
+	base::FilePath dir_path;
+	if (resources_dir && resources_dir[0] != '\0') {
+		if (!base::IsStringUTF8(resources_dir))
+			return RI_INVALID_ARGUMENT;
+		dir_path = base::FilePath::FromUTF8Unsafe(resources_dir);
+		if (!dir_path.IsAbsolute())
+			return RI_INVALID_ARGUMENT;
+	} else if (mapped_type == content::SAVE_PAGE_TYPE_AS_COMPLETE_HTML) {
+		dir_path = base::FilePath(main_file.RemoveExtension().value() + "_files");
+	}
+	auto *tab = Engine::Get().FindTab(id);
+	if (!tab)
+		return RI_INVALID_HANDLE;
+	if (!tab->contents()->IsSavable())
+		return RI_UNSUPPORTED;
+	return tab->contents()->SavePage(main_file, dir_path, mapped_type) ? RI_OK : RI_FAILED;
 }
 
 ri_status TabGetThemeColor(ri_handle id, ri_theme_color *out_color) {

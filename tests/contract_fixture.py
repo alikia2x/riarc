@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
+import base64
 import struct
 import zlib
 
@@ -22,6 +23,33 @@ NEXT_HTML = b"""<!doctype html>
 POPUP_HTML = b"""<!doctype html>
 <html><head><meta charset=utf-8><link rel=icon href=/favicon.png><title>Riarc Fixture Popup</title></head>
 <body><h1 id=page>popup</h1></body></html>"""
+
+AUTH_OK_HTML = b"""<!doctype html>
+<html><head><meta charset=utf-8><title>RiArc Auth OK</title></head>
+<body><h1 id=page>auth-ok</h1></body></html>"""
+
+BEFOREUNLOAD_HTML = b"""<!doctype html>
+<html><head><meta charset=utf-8><title>RiArc BeforeUnload</title></head>
+<body><h1 id=page>beforeunload</h1>
+<script>
+window.addEventListener('beforeunload', function(e) {
+  e.preventDefault();
+  e.returnValue = '';
+});
+</script></body></html>"""
+
+SAVE_PAGE_HTML = b"""<!doctype html>
+<html><head><meta charset=utf-8><title>RiArc Save Page</title></head>
+<body><h1 id=page>save-page-marker</h1><p>Saved cleanly by Wave 2A.</p></body></html>"""
+
+WAVE2A_MEDIA_HTML = b"""<!doctype html>
+<html><head><meta charset=utf-8><title>RiArc Wave 2A Media</title></head>
+<body style="margin:0;padding:0;">
+<img id=img src="/favicon.png" width="128" height="128" style="display:block;position:absolute;left:0;top:0;">
+<a id=lnk href="/favicon.png" style="display:block;position:absolute;left:140px;top:0;width:120px;height:60px;background:#ccc;">download</a>
+<iframe id=sub src="/popup" style="position:absolute;left:280px;top:0;width:120px;height:120px;border:0;"></iframe>
+<textarea id=txt spellcheck="true" style="position:absolute;left:0;top:140px;width:240px;height:60px;">teh</textarea>
+</body></html>"""
 
 
 def _favicon_png() -> bytes:
@@ -42,15 +70,39 @@ class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        route = self.path.split("?", 1)[0]
+        if route in {"/auth", "/auth-cancel"}:
+            expected = "Basic " + base64.b64encode(b"riarc:wave2a").decode("ascii")
+            auth_header = self.headers.get("Authorization", "")
+            if route == "/auth" and auth_header == expected:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(AUTH_OK_HTML)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(AUTH_OK_HTML)
+                return
+            body = b"auth required"
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="RiArc Smoke"')
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         pages = {
             "/": (START_HTML, "text/html; charset=utf-8"),
             "/start": (START_HTML, "text/html; charset=utf-8"),
             "/next": (NEXT_HTML, "text/html; charset=utf-8"),
             "/popup": (POPUP_HTML, "text/html; charset=utf-8"),
+            "/beforeunload": (BEFOREUNLOAD_HTML, "text/html; charset=utf-8"),
+            "/save-page": (SAVE_PAGE_HTML, "text/html; charset=utf-8"),
+            "/wave2a-media": (WAVE2A_MEDIA_HTML, "text/html; charset=utf-8"),
             "/favicon.ico": (FAVICON_PNG, "image/png"),
             "/favicon.png": (FAVICON_PNG, "image/png"),
         }
-        body, content_type = pages.get(self.path.split("?", 1)[0], (b"not found", "text/plain"))
+        body, content_type = pages.get(route, (b"not found", "text/plain"))
         self.send_response(200 if content_type != "text/plain" else 404)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))

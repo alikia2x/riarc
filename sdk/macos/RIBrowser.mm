@@ -138,6 +138,22 @@ static NSString *RIEventTypeName(ri_event_type eventType) {
 		return @"extension_install_completed";
 	case RI_EXTENSION_INSTALL_FAILED:
 		return @"extension_install_failed";
+	case RI_AUTH_REQUESTED:
+		return @"auth_requested";
+	case RI_AUTH_CANCELLED:
+		return @"auth_cancelled";
+	case RI_JS_DIALOG_REQUESTED:
+		return @"js_dialog_requested";
+	case RI_JS_DIALOG_CANCELLED:
+		return @"js_dialog_cancelled";
+	case RI_BEFOREUNLOAD_COMPLETED:
+		return @"beforeunload_completed";
+	case RI_COLOR_CHOOSER_REQUESTED:
+		return @"color_chooser_requested";
+	case RI_COLOR_CHOOSER_CANCELLED:
+		return @"color_chooser_cancelled";
+	case RI_PIP_STATE_CHANGED:
+		return @"pip_state_changed";
 	default:
 		return @"unknown";
 	}
@@ -197,7 +213,7 @@ static void RIReceive(void *context, const ri_event *event) {
 		value[@"favicon_png_size"] = @(event->favicon_png_size);
 	}
 	if (event->context_menu != NULL) {
-		value[@"context_menu"] = @{
+		NSMutableDictionary *menuDict = [@{
 			@"x": @(event->context_menu->x),
 			@"y": @(event->context_menu->y),
 			@"flags": @(event->context_menu->flags),
@@ -206,7 +222,21 @@ static void RIReceive(void *context, const ri_event *event) {
 			@"selection_text": RIString(event->context_menu->selection_text),
 			@"dynamic_items": RIMenuItemsArray(event->context_menu->dynamic_items,
 											   event->context_menu->dynamic_item_count)
-		};
+		} mutableCopy];
+		if (event->struct_size >=
+				offsetof(ri_event, color_chooser) + sizeof(event->color_chooser) &&
+			event->context_menu->struct_size >= sizeof(ri_context_menu_data)) {
+			menuDict[@"page_url"] = RIString(event->context_menu->page_url);
+			menuDict[@"frame_url"] = RIString(event->context_menu->frame_url);
+			menuDict[@"misspelled_word"] = RIString(event->context_menu->misspelled_word);
+			NSMutableArray<NSString *> *suggestions =
+				[NSMutableArray arrayWithCapacity:event->context_menu->dictionary_suggestion_count];
+			for (size_t i = 0; i < event->context_menu->dictionary_suggestion_count; ++i) {
+				[suggestions addObject:RIString(event->context_menu->dictionary_suggestions[i])];
+			}
+			menuDict[@"dictionary_suggestions"] = suggestions;
+		}
+		value[@"context_menu"] = menuDict;
 	}
 	if (event->struct_size >= offsetof(ri_event, devtools) + sizeof(event->devtools) &&
 		event->devtools != NULL && event->devtools->struct_size >= sizeof(ri_devtools_state)) {
@@ -264,6 +294,47 @@ static void RIReceive(void *context, const ri_event *event) {
 			@"icon_png_size": @(p->icon_png_size),
 			@"show_checkbox": @(p->show_checkbox != 0),
 			@"checkbox_label": RIString(p->checkbox_label)
+		};
+	}
+	if (event->struct_size >= offsetof(ri_event, auth_challenge) + sizeof(event->auth_challenge) &&
+		event->auth_challenge != NULL &&
+		event->auth_challenge->struct_size >= sizeof(ri_auth_challenge_data)) {
+		const ri_auth_challenge_data *a = event->auth_challenge;
+		value[@"auth_challenge"] = @{
+			@"origin": RIString(a->origin),
+			@"host": RIString(a->host),
+			@"port": @(a->port),
+			@"realm": RIString(a->realm),
+			@"scheme": RIString(a->scheme),
+			@"is_proxy": @(a->is_proxy != 0)
+		};
+	}
+	if (event->struct_size >= offsetof(ri_event, js_dialog) + sizeof(event->js_dialog) &&
+		event->js_dialog != NULL && event->js_dialog->struct_size >= sizeof(ri_js_dialog_data)) {
+		const ri_js_dialog_data *d = event->js_dialog;
+		value[@"js_dialog"] = @{
+			@"type": @(d->type),
+			@"message": RIString(d->message),
+			@"default_prompt_text": RIString(d->default_prompt_text),
+			@"is_reload": @(d->is_reload != 0)
+		};
+	}
+	if (event->struct_size >= offsetof(ri_event, color_chooser) + sizeof(event->color_chooser) &&
+		event->color_chooser != NULL &&
+		event->color_chooser->struct_size >= sizeof(ri_color_chooser_data)) {
+		const ri_color_chooser_data *c = event->color_chooser;
+		value[@"color_chooser"] = @{@"r": @(c->r), @"g": @(c->g), @"b": @(c->b), @"a": @(c->a)};
+	}
+	if (event->download != NULL) {
+		const ri_download_data *dl = event->download;
+		value[@"download"] = @{
+			@"download_id": @(dl->download_id),
+			@"state": @(dl->state),
+			@"received_bytes": @(dl->received_bytes),
+			@"total_bytes": @(dl->total_bytes),
+			@"target_path": RIString(dl->target_path),
+			@"mime_type": RIString(dl->mime_type),
+			@"file_name": RIString(dl->file_name)
 		};
 	}
 	handler(value);
@@ -923,6 +994,18 @@ static void RIReceiveImport(void *context, const ri_import_result *result) {
 		!_api->profile_get_site_permission)
 		return RI_UNSUPPORTED;
 	return _api->profile_get_site_permission(profile, origin.UTF8String, type, outSetting);
+}
+- (ri_status)setSitePermissionForProfile:(ri_handle)profile
+								  origin:(NSString *)origin
+									type:(ri_permission_type)type
+								 setting:(ri_site_permission_setting)setting {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, profile_set_site_permission) +
+								sizeof(_api->profile_set_site_permission) ||
+		!_api->profile_set_site_permission)
+		return RI_UNSUPPORTED;
+	return _api->profile_set_site_permission(profile, origin.UTF8String, type, setting);
 }
 - (ri_status)openOmnibarInProfile:(ri_handle)profile
 						  handler:(RIOmnibarHandler)handler
@@ -1618,6 +1701,136 @@ static void RIReceiveExtensionCommands(void *context, const ri_extension_command
 	if (status != RI_OK)
 		[_importHandlers removeObjectForKey:@(request)];
 	return status;
+}
+- (ri_status)respondAuth:(uint64_t)requestID
+				  accept:(BOOL)accept
+				username:(nullable NSString *)username
+				password:(nullable NSString *)password {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, tab_respond_auth) + sizeof(_api->tab_respond_auth) ||
+		!_api->tab_respond_auth)
+		return RI_UNSUPPORTED;
+	return _api->tab_respond_auth(requestID, accept ? 1 : 0, username.UTF8String,
+								  password.UTF8String);
+}
+- (ri_status)respondJsDialog:(uint64_t)requestID
+					  accept:(BOOL)accept
+				  promptText:(nullable NSString *)promptText {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, tab_respond_js_dialog) + sizeof(_api->tab_respond_js_dialog) ||
+		!_api->tab_respond_js_dialog)
+		return RI_UNSUPPORTED;
+	return _api->tab_respond_js_dialog(requestID, accept ? 1 : 0, promptText.UTF8String);
+}
+- (ri_status)needBeforeUnloadForTab:(ri_handle)tab outNeeded:(nullable BOOL *)outNeeded {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size <
+			offsetof(ri_api_v2, tab_need_beforeunload) + sizeof(_api->tab_need_beforeunload) ||
+		!_api->tab_need_beforeunload)
+		return RI_UNSUPPORTED;
+	int32_t needed = 0;
+	ri_status status = _api->tab_need_beforeunload(tab, &needed);
+	if (status == RI_OK && outNeeded)
+		*outNeeded = needed != 0;
+	return status;
+}
+- (ri_status)dispatchBeforeUnloadForTab:(ri_handle)tab autoCancel:(BOOL)autoCancel {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, tab_dispatch_beforeunload) +
+								sizeof(_api->tab_dispatch_beforeunload) ||
+		!_api->tab_dispatch_beforeunload)
+		return RI_UNSUPPORTED;
+	return _api->tab_dispatch_beforeunload(tab, autoCancel ? 1 : 0);
+}
+- (ri_status)respondColorChooser:(uint64_t)requestID
+						  accept:(BOOL)accept
+							   r:(uint8_t)r
+							   g:(uint8_t)g
+							   b:(uint8_t)b
+							   a:(uint8_t)a {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, tab_respond_color_chooser) +
+								sizeof(_api->tab_respond_color_chooser) ||
+		!_api->tab_respond_color_chooser)
+		return RI_UNSUPPORTED;
+	return _api->tab_respond_color_chooser(requestID, accept ? 1 : 0, r, g, b, a);
+}
+- (ri_status)isPictureInPictureForTab:(ri_handle)tab outIsPip:(nullable BOOL *)outIsPip {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, tab_is_picture_in_picture) +
+								sizeof(_api->tab_is_picture_in_picture) ||
+		!_api->tab_is_picture_in_picture)
+		return RI_UNSUPPORTED;
+	int32_t isPip = 0;
+	ri_status status = _api->tab_is_picture_in_picture(tab, &isPip);
+	if (status == RI_OK && outIsPip)
+		*outIsPip = isPip != 0;
+	return status;
+}
+- (ri_status)exitPictureInPictureForTab:(ri_handle)tab {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, tab_exit_picture_in_picture) +
+								sizeof(_api->tab_exit_picture_in_picture) ||
+		!_api->tab_exit_picture_in_picture)
+		return RI_UNSUPPORTED;
+	return _api->tab_exit_picture_in_picture(tab);
+}
+- (ri_status)savePageForTab:(ri_handle)tab
+			   mainFilePath:(NSString *)mainFilePath
+			   resourcesDir:(nullable NSString *)resourcesDir
+				   saveType:(ri_save_page_type)saveType {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, tab_save_page) + sizeof(_api->tab_save_page) ||
+		!_api->tab_save_page)
+		return RI_UNSUPPORTED;
+	return _api->tab_save_page(tab, mainFilePath.UTF8String, resourcesDir.UTF8String, saveType);
+}
+- (ri_status)getDownloadPrefsForProfile:(ri_handle)profile
+								 outDir:(NSString *_Nullable *_Nullable)outDir
+							  outPrompt:(nullable BOOL *)outPrompt {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, profile_get_download_prefs) +
+								sizeof(_api->profile_get_download_prefs) ||
+		!_api->profile_get_download_prefs)
+		return RI_UNSUPPORTED;
+	size_t required = 0;
+	int32_t prompt = 0;
+	ri_status status = _api->profile_get_download_prefs(profile, NULL, 0, &required, &prompt);
+	if (status != RI_OK)
+		return status;
+	if (outDir) {
+		std::vector<char> buffer(required + 1, '\0');
+		status = _api->profile_get_download_prefs(profile, buffer.data(), buffer.size(), &required,
+												  &prompt);
+		if (status != RI_OK)
+			return status;
+		*outDir = [NSString stringWithUTF8String:buffer.data()] ?: @"";
+	}
+	if (outPrompt)
+		*outPrompt = prompt != 0;
+	return RI_OK;
+}
+- (ri_status)setDownloadPrefsForProfile:(ri_handle)profile
+							downloadDir:(nullable NSString *)downloadDir
+					  promptForDownload:(int32_t)promptForDownload {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, profile_set_download_prefs) +
+								sizeof(_api->profile_set_download_prefs) ||
+		!_api->profile_set_download_prefs)
+		return RI_UNSUPPORTED;
+	return _api->profile_set_download_prefs(profile, downloadDir.UTF8String, promptForDownload);
 }
 - (void)quit {
 	if (_api)

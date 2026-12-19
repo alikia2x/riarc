@@ -1,0 +1,27 @@
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -54,6 +54,9 @@
+ #include "build/android_buildflags.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
++#endif  // BUILDFLAG(IS_MAC)
+ #include "build/config/chromebox_for_meetings/buildflags.h"  // PLATFORM_CFM
+ #include "chrome/browser/accessibility/caption_settings_dialog.h"
+ #include "chrome/browser/actor/actor_commit_deferring_condition.h"
+@@ -7241,6 +7244,14 @@
+   }
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKMode() && riarc::IsSDKWebContents(web_contents)) {
++    return riarc::CreateSDKLoginDelegate(auth_info, web_contents,
++                                         browser_context, url,
++                                         std::move(auth_required_callback));
++  }
++#endif  // BUILDFLAG(IS_MAC)
++
+   if (!http_auth_coordinator_) {
+     http_auth_coordinator_ = CreateHttpAuthCoordinator();
+   }

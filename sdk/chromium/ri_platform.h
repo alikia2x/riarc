@@ -60,6 +60,7 @@ void *GetWebContentsParentView(content::WebContents *contents);
 bool IsWebContentsViewVisible(content::WebContents *contents);
 void ResignFocusWebContentsView(content::WebContents *contents);
 void WriteClipboardText(const std::string &text);
+void WriteClipboardImage(const std::vector<uint8_t> &png_bytes);
 bool CanLookUpSelection(content::RenderFrameHost *rfh);
 void LookUpSelection(content::RenderFrameHost *rfh);
 bool HandleUnhandledKeyboardEvent(content::WebContents *contents,

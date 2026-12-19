@@ -1,30 +1,51 @@
 #include "riarc/sdk/chromium/ri_sdk_internal.h"
 
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/json/json_writer.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "chrome/browser/download/download_prefs.h"
 #include "chrome/browser/printing/print_view_manager_common.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "chrome/browser/spellchecker/spellcheck_factory.h"
+#include "chrome/browser/spellchecker/spellcheck_service.h"
+#include "components/download/public/common/download_url_parameters.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/shared_highlighting/core/common/disabled_sites.h"
 #include "components/shared_highlighting/core/common/fragment_directives_utils.h"
 #include "components/shared_highlighting/core/common/shared_highlighting_metrics.h"
+#include "components/spellcheck/browser/spellcheck_platform.h"
+#include "components/spellcheck/common/spellcheck_features.h"
+#include "components/spellcheck/spellcheck_buildflags.h"
+#include "content/public/browser/browser_context.h"
+#include "content/public/browser/download_manager.h"
 #include "content/public/browser/page_navigator.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/isolated_world_ids.h"
 #include "content/public/common/referrer.h"
 #include "content/public/common/url_constants.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "net/traffic_annotation/network_traffic_annotation.h"
 #include "printing/buildflags/buildflags.h"
 #include "riarc/sdk/chromium/ri_platform.h"
 #include "services/service_manager/public/cpp/interface_provider.h"
+#include "third_party/blink/public/common/context_menu_data/context_menu_data.h"
 #include "third_party/blink/public/common/context_menu_data/edit_flags.h"
 #include "third_party/blink/public/mojom/context_menu/context_menu.mojom-shared.h"
+#include "third_party/blink/public/mojom/frame/media_player_action.mojom.h"
 #include "third_party/blink/public/mojom/link_to_text/link_to_text.mojom.h"
+#include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/page_transition_types.h"
+#include "ui/gfx/codec/png_codec.h"
+#include "ui/gfx/geometry/point.h"
+#include "ui/gfx/geometry/size.h"
 #include "url/gurl.h"
+#include <cstdlib>
+#include <string>
 #include <utility>
 
 namespace riarc::sdk {
@@ -104,6 +125,21 @@ bool Tab::HandleContextMenu(content::RenderFrameHost &render_frame_host,
 #endif
 	const bool can_inspect = render_frame_host.IsRenderFrameLive();
 
+	const bool is_video = params.media_type == blink::mojom::ContextMenuDataMediaType::kVideo;
+	const bool is_audio = params.media_type == blink::mojom::ContextMenuDataMediaType::kAudio;
+	const bool is_media = is_video || is_audio;
+	const bool can_save_image = params.has_image_contents &&
+								params.media_type == blink::mojom::ContextMenuDataMediaType::kImage;
+	const bool can_copy_image = params.has_image_contents;
+	const bool can_save_link = params.link_url.is_valid() &&
+							   (params.link_url.SchemeIsHTTPOrHTTPS() ||
+								params.link_url.SchemeIsFile() || params.link_url.SchemeIs("data"));
+	const bool can_save_media = is_media &&
+								(params.media_flags & blink::ContextMenuData::kMediaCanSave) != 0 &&
+								params.src_url.is_valid();
+	const bool can_view_source =
+		params.page_url.is_valid() && !params.page_url.SchemeIs("view-source");
+
 	uint64_t flags = 0;
 	if (params.is_editable)
 		flags |= RI_CONTEXT_FLAG_EDITABLE;
@@ -129,11 +165,50 @@ bool Tab::HandleContextMenu(content::RenderFrameHost &render_frame_host,
 		flags |= RI_CONTEXT_FLAG_CAN_PRINT;
 	if (can_inspect)
 		flags |= RI_CONTEXT_FLAG_CAN_INSPECT;
+	if (can_save_image)
+		flags |= RI_CONTEXT_FLAG_CAN_SAVE_IMAGE;
+	if (can_copy_image)
+		flags |= RI_CONTEXT_FLAG_CAN_COPY_IMAGE;
+	if (can_save_link)
+		flags |= RI_CONTEXT_FLAG_CAN_SAVE_LINK;
+	if (can_save_media)
+		flags |= RI_CONTEXT_FLAG_CAN_SAVE_MEDIA;
+	if (is_media)
+		flags |= RI_CONTEXT_FLAG_IS_MEDIA;
+	if (is_video)
+		flags |= RI_CONTEXT_FLAG_MEDIA_IS_VIDEO;
+	if (is_audio)
+		flags |= RI_CONTEXT_FLAG_MEDIA_IS_AUDIO;
+	if ((params.media_flags & blink::ContextMenuData::kMediaPaused) != 0)
+		flags |= RI_CONTEXT_FLAG_MEDIA_PAUSED;
+	if ((params.media_flags & blink::ContextMenuData::kMediaMuted) != 0)
+		flags |= RI_CONTEXT_FLAG_MEDIA_MUTED;
+	if ((params.media_flags & blink::ContextMenuData::kMediaLoop) != 0)
+		flags |= RI_CONTEXT_FLAG_MEDIA_LOOP;
+	if ((params.media_flags & blink::ContextMenuData::kMediaControls) != 0)
+		flags |= RI_CONTEXT_FLAG_MEDIA_CONTROLS;
+	if ((params.media_flags & blink::ContextMenuData::kMediaCanLoop) != 0)
+		flags |= RI_CONTEXT_FLAG_MEDIA_CAN_LOOP;
+	if ((params.media_flags & blink::ContextMenuData::kMediaCanToggleControls) != 0)
+		flags |= RI_CONTEXT_FLAG_MEDIA_CAN_TOGGLE_CONTROLS;
+	if ((params.media_flags & blink::ContextMenuData::kMediaCanPictureInPicture) != 0)
+		flags |= RI_CONTEXT_FLAG_MEDIA_CAN_PIP;
+	if ((params.media_flags & blink::ContextMenuData::kMediaPictureInPicture) != 0)
+		flags |= RI_CONTEXT_FLAG_MEDIA_IS_PIP;
+	if ((params.media_flags & blink::ContextMenuData::kMediaInError) != 0)
+		flags |= RI_CONTEXT_FLAG_MEDIA_IN_ERROR;
+	if (params.is_subframe)
+		flags |= RI_CONTEXT_FLAG_IS_SUBFRAME;
+	if (can_view_source)
+		flags |= RI_CONTEXT_FLAG_CAN_VIEW_SOURCE;
+	if (params.spellcheck_enabled)
+		flags |= RI_CONTEXT_FLAG_SPELLCHECK_ENABLED;
 
 	ri_context_menu_data data{};
 	data.x = params.x;
 	data.y = params.y;
 	data.flags = flags;
+	data.struct_size = sizeof(ri_context_menu_data);
 
 	PendingEvent event{RI_CONTEXT_MENU_REQUESTED, profile_, id_, 0, request_id, RI_OK, {}, {}};
 	event.context_menu_data = data;
@@ -142,6 +217,13 @@ bool Tab::HandleContextMenu(content::RenderFrameHost &render_frame_host,
 	event.context_menu_selection = base::UTF16ToUTF8(params.selection_text);
 	event.context_menu_search_provider = std::move(provider_name);
 	event.context_menu_dynamic_items = active_context_menu_->dynamic_items;
+	event.context_menu_page_url = params.page_url.is_valid() ? params.page_url.spec() : "";
+	event.context_menu_frame_url = params.frame_url.is_valid() ? params.frame_url.spec() : "";
+	event.context_menu_misspelled_word = base::UTF16ToUTF8(params.misspelled_word);
+	event.context_menu_dictionary_suggestions.reserve(params.dictionary_suggestions.size());
+	for (const auto &suggestion : params.dictionary_suggestions) {
+		event.context_menu_dictionary_suggestions.push_back(base::UTF16ToUTF8(suggestion));
+	}
 	event.document_epoch = document_epoch_;
 	Engine::Get().Emit(std::move(event));
 	return true;
@@ -422,6 +504,209 @@ ri_status Tab::ContextMenuExecute(uint64_t request_id, ri_context_menu_action ac
 		if (out_tab)
 			*out_tab = id_;
 		break;
+	case RI_CONTEXT_ACTION_SAVE_IMAGE_AS:
+	case RI_CONTEXT_ACTION_SAVE_MEDIA_AS:
+	case RI_CONTEXT_ACTION_SAVE_LINK_AS: {
+		const bool is_link = action == RI_CONTEXT_ACTION_SAVE_LINK_AS;
+		const GURL &url = is_link ? params.link_url : params.src_url;
+		if (action == RI_CONTEXT_ACTION_SAVE_IMAGE_AS && !url.is_valid()) {
+			rfh->SaveImageAt(params.x, params.y);
+			if (out_tab)
+				*out_tab = id_;
+			break;
+		}
+		if (!url.is_valid())
+			return RI_NOT_READY;
+		auto *browser_context = contents_->GetBrowserContext();
+		auto *download_manager = browser_context ? browser_context->GetDownloadManager() : nullptr;
+		if (!download_manager)
+			return RI_NOT_READY;
+		auto dl_params = rfh->CreateDownloadUrlParameters(url, MISSING_TRAFFIC_ANNOTATION);
+		if (!dl_params)
+			return RI_FAILED;
+		auto referrer = content::Referrer::SanitizeForRequest(
+			url, content::Referrer(params.frame_url.GetAsReferrer(), params.referrer_policy));
+		dl_params->set_referrer(referrer.url);
+		dl_params->set_referrer_policy(
+			content::Referrer::ReferrerPolicyForUrlRequest(referrer.policy));
+		dl_params->set_referrer_encoding(params.frame_charset);
+		if (!params.suggested_filename.empty())
+			dl_params->set_suggested_name(params.suggested_filename);
+		auto *dl_prefs = DownloadPrefs::FromBrowserContext(browser_context);
+		dl_params->set_prompt(dl_prefs && dl_prefs->PromptForDownload());
+		dl_params->set_download_source(download::DownloadSource::CONTEXT_MENU);
+		download_manager->DownloadUrl(std::move(dl_params));
+		if (out_tab)
+			*out_tab = id_;
+		break;
+	}
+	case RI_CONTEXT_ACTION_COPY_IMAGE: {
+		if (!params.has_image_contents)
+			return RI_NOT_READY;
+		const char *test_pb = std::getenv("RIARC_TEST_PASTEBOARD_NAME");
+		const bool test_pasteboard_active = test_pb && test_pb[0] != '\0';
+		if (params.src_url.is_valid()) {
+			contents_->DownloadImageInFrame(
+				rfh->GetGlobalId(), params.src_url, /*is_favicon=*/false, gfx::Size(),
+				/*max_bitmap_size=*/0, /*bypass_cache=*/false,
+				base::BindOnce([](int /*id*/, int /*http_status_code*/, const GURL & /*image_url*/,
+								  const std::vector<SkBitmap> &bitmaps,
+								  const std::vector<gfx::Size> & /*sizes*/) {
+					if (bitmaps.empty() || bitmaps[0].drawsNothing())
+						return;
+					auto png = gfx::PNGCodec::EncodeBGRASkBitmap(bitmaps[0], false);
+					if (png && !png->empty()) {
+						platform::WriteClipboardImage(*png);
+					}
+				}));
+		} else if (!test_pasteboard_active) {
+			rfh->CopyImageAt(params.x, params.y);
+		} else {
+			return RI_UNSUPPORTED;
+		}
+		if (out_tab)
+			*out_tab = id_;
+		break;
+	}
+	case RI_CONTEXT_ACTION_MEDIA_PLAY_PAUSE:
+	case RI_CONTEXT_ACTION_MEDIA_MUTE: {
+		const bool is_play_pause = action == RI_CONTEXT_ACTION_MEDIA_PLAY_PAUSE;
+		const std::string script =
+			"(function(x, y, isPlayPause) {"
+			"  var els = document.elementsFromPoint(x, y);"
+			"  for (var i = 0; i < els.length; ++i) {"
+			"    var el = els[i];"
+			"    if (el && (el.tagName === 'VIDEO' || el.tagName === 'AUDIO')) {"
+			"      if (isPlayPause) { el.paused ? el.play() : el.pause(); }"
+			"      else { el.muted = !el.muted; }"
+			"      return true;"
+			"    }"
+			"  }"
+			"  return false;"
+			"})(" +
+			std::to_string(params.x) + "," + std::to_string(params.y) + "," +
+			(is_play_pause ? "true" : "false") + ");";
+		rfh->ExecuteJavaScriptInIsolatedWorld(base::UTF8ToUTF16(script), base::NullCallback(),
+											  content::ISOLATED_WORLD_ID_CONTENT_END);
+		if (out_tab)
+			*out_tab = id_;
+		break;
+	}
+	case RI_CONTEXT_ACTION_MEDIA_LOOP: {
+		const bool enable = (params.media_flags & blink::ContextMenuData::kMediaLoop) == 0;
+		rfh->ExecuteMediaPlayerActionAtLocation(
+			gfx::Point(params.x, params.y),
+			blink::mojom::MediaPlayerAction(blink::mojom::MediaPlayerActionType::kLoop, enable));
+		if (out_tab)
+			*out_tab = id_;
+		break;
+	}
+	case RI_CONTEXT_ACTION_MEDIA_CONTROLS: {
+		const bool enable = (params.media_flags & blink::ContextMenuData::kMediaControls) == 0;
+		rfh->ExecuteMediaPlayerActionAtLocation(
+			gfx::Point(params.x, params.y),
+			blink::mojom::MediaPlayerAction(blink::mojom::MediaPlayerActionType::kControls,
+											enable));
+		if (out_tab)
+			*out_tab = id_;
+		break;
+	}
+	case RI_CONTEXT_ACTION_MEDIA_TOGGLE_PIP: {
+		const bool enable =
+			(params.media_flags & blink::ContextMenuData::kMediaPictureInPicture) == 0;
+		rfh->ExecuteMediaPlayerActionAtLocation(
+			gfx::Point(params.x, params.y),
+			blink::mojom::MediaPlayerAction(blink::mojom::MediaPlayerActionType::kPictureInPicture,
+											enable));
+		if (out_tab)
+			*out_tab = id_;
+		break;
+	}
+	case RI_CONTEXT_ACTION_OPEN_MEDIA_NEW_TAB: {
+		if (!params.src_url.is_valid())
+			return RI_NOT_READY;
+		if (!out_tab)
+			return RI_INVALID_ARGUMENT;
+		auto navigation = ContextMenuNavigation(params.src_url, params, *rfh,
+												WindowOpenDisposition::NEW_BACKGROUND_TAB);
+		const ri_handle new_id = OpenNewTab(navigation, rfh->GetSiteInstance());
+		if (!new_id)
+			return RI_NOT_READY;
+		*out_tab = new_id;
+		break;
+	}
+	case RI_CONTEXT_ACTION_REPLACE_MISSPELLING: {
+		if (dynamic_command_id < 0 ||
+			static_cast<size_t>(dynamic_command_id) >= params.dictionary_suggestions.size()) {
+			return RI_INVALID_ARGUMENT;
+		}
+		contents_->ReplaceMisspelling(
+			params.dictionary_suggestions[static_cast<size_t>(dynamic_command_id)]);
+		if (out_tab)
+			*out_tab = id_;
+		break;
+	}
+	case RI_CONTEXT_ACTION_ADD_TO_DICTIONARY: {
+		if (params.misspelled_word.empty())
+			return RI_NOT_READY;
+		auto *browser_context = contents_->GetBrowserContext();
+		auto *spellcheck =
+			browser_context ? SpellcheckServiceFactory::GetForContext(browser_context) : nullptr;
+		if (!spellcheck)
+			return RI_NOT_READY;
+		spellcheck->GetCustomDictionary()->AddWord(base::UTF16ToUTF8(params.misspelled_word));
+#if BUILDFLAG(USE_BROWSER_SPELLCHECKER)
+		if (spellcheck::UseBrowserSpellChecker()) {
+			spellcheck_platform::AddWord(spellcheck->platform_spell_checker(),
+										 params.misspelled_word);
+		}
+#endif
+		if (out_tab)
+			*out_tab = id_;
+		break;
+	}
+	case RI_CONTEXT_ACTION_RELOAD_FRAME: {
+		if (!params.is_subframe)
+			return RI_NOT_READY;
+		contents_->ReloadFocusedFrame();
+		if (out_tab)
+			*out_tab = id_;
+		break;
+	}
+	case RI_CONTEXT_ACTION_VIEW_FRAME_SOURCE: {
+		if (!out_tab)
+			return RI_INVALID_ARGUMENT;
+		if (!params.frame_url.is_valid())
+			return RI_NOT_READY;
+		const GURL view_source_url(std::string(content::kViewSourceScheme) + ":" +
+								   params.frame_url.spec());
+		if (!view_source_url.is_valid())
+			return RI_FAILED;
+		auto navigation = ContextMenuNavigation(view_source_url, params, *rfh,
+												WindowOpenDisposition::NEW_BACKGROUND_TAB);
+		const ri_handle new_id = OpenNewTab(navigation, nullptr);
+		if (!new_id)
+			return RI_NOT_READY;
+		*out_tab = new_id;
+		break;
+	}
+	case RI_CONTEXT_ACTION_VIEW_PAGE_SOURCE: {
+		if (!out_tab)
+			return RI_INVALID_ARGUMENT;
+		if (!params.page_url.is_valid())
+			return RI_NOT_READY;
+		const GURL view_source_url(std::string(content::kViewSourceScheme) + ":" +
+								   params.page_url.spec());
+		if (!view_source_url.is_valid())
+			return RI_FAILED;
+		auto navigation = ContextMenuNavigation(view_source_url, params, *rfh,
+												WindowOpenDisposition::NEW_BACKGROUND_TAB);
+		const ri_handle new_id = OpenNewTab(navigation, nullptr);
+		if (!new_id)
+			return RI_NOT_READY;
+		*out_tab = new_id;
+		break;
+	}
 	default:
 		return RI_INVALID_ARGUMENT;
 	}

@@ -112,7 +112,7 @@
      ":active_use_util",
      ":after_startup_task_utils",
      ":bad_message",
-@@ -1261,6 +1277,26 @@
+@@ -1261,6 +1277,27 @@
      "//ui/webui:buildflags",
      "//ui/webui/tracked_element",
    ]
@@ -131,6 +131,7 @@
 +      "//riarc/sdk/chromium/ri_omnibar.cc",
 +      "//riarc/sdk/chromium/ri_favicon.cc",
 +      "//riarc/sdk/chromium/ri_downloads.cc",
++      "//riarc/sdk/chromium/ri_auth_and_dialogs.cc",
 +      "//riarc/sdk/chromium/ri_platform_mac.mm",
 +      "//riarc/sdk/chromium/ri_chrome_main_extra_parts.mm",
 +      "//riarc/sdk/chromium/ri_application_events.mm",

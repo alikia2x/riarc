@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -993,10 +994,9 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
                 or recovery.get("interactive") is not True
                 or len(terminated_events) != 1):
             raise ContractFailure(f"Renderer crash and recovery probe failed: {stab}")
-        if (stab.get("unsupported_permission_prompt_emitted") is not False
-                or perm_res.get("ready") != "complete"
+        if (perm_res.get("ready") != "complete"
                 or perm_res.get("midi_state") not in {"rejected", "resolved", "unavailable"}):
-            raise ContractFailure(f"Unsupported permission safety probe failed: {stab}")
+            raise ContractFailure(f"MIDI sysex permission routing probe failed: {stab}")
         if (stab.get("churn_tab_cycles") != 10
                 or stab.get("churn_tab_closed_ok") != 10
                 or stab.get("churn_tab_stale_ok") != 10):
@@ -1026,6 +1026,61 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
                 or stab.get("unexpected_nswindow_count") != 0):
             raise ContractFailure(f"Stability teardown or window leak check failed: {stab}")
         stability_verified = True
+    wave2a_verified = False
+    w2a = v2_val.get("wave2a") if isinstance(v2_val, dict) else None
+    if storage_phase == "write" and isinstance(w2a, dict):
+        if (w2a.get("download_prefs_set_prompt1_status") != 0
+                or w2a.get("download_prefs_get1_status") != 0
+                or w2a.get("download_prefs_read_dir") != w2a.get("download_prefs_expected_dir")
+                or w2a.get("download_prefs_prompt1") is not True
+                or w2a.get("download_prefs_set_prompt0_status") != 0
+                or w2a.get("download_prefs_prompt0") is not False):
+            raise ContractFailure(f"Wave 2A download prefs probe failed: {w2a}")
+        if (w2a.get("clipboard_perm_set_status") != 0
+                or w2a.get("clipboard_perm_get_status") != 0
+                or w2a.get("clipboard_perm_setting") != 1
+                or w2a.get("auto_dl_perm_set_status") != 0
+                or w2a.get("auto_dl_perm_get_status") != 0
+                or w2a.get("auto_dl_perm_setting") != 2):
+            raise ContractFailure(f"Wave 2A expanded permissions probe failed: {w2a}")
+        if (w2a.get("auth_challenge_realm") != "RiArc Smoke"
+                or w2a.get("auth_challenge_scheme") != "basic"
+                or w2a.get("auth_challenge_is_proxy") is not False
+                or w2a.get("auth_respond_accept_status") != 0
+                or w2a.get("auth_page_text") != "auth-ok"
+                or w2a.get("auth_cancel_seen") is not True
+                or w2a.get("auth_respond_cancel_status") != 0):
+            raise ContractFailure(f"Wave 2A HTTP auth probe failed: {w2a}")
+        dlg_res = w2a.get("js_dialog_eval_result") or {}
+        if (w2a.get("need_beforeunload_status") != 0
+                or w2a.get("need_beforeunload_value") is not True
+                or w2a.get("js_alert_seen") is not True
+                or w2a.get("js_confirm_seen") is not True
+                or w2a.get("js_prompt_seen") is not True
+                or dlg_res.get("c") is not True
+                or dlg_res.get("p") != "wave2a-answer"
+                or w2a.get("beforeunload_stay_seen") is not True
+                or w2a.get("beforeunload_leave_seen") is not True):
+            raise ContractFailure(f"Wave 2A JS dialog / beforeunload probe failed: {w2a}")
+        if (w2a.get("save_page_status") != 0
+                or w2a.get("save_page_file_ok") is not True):
+            raise ContractFailure(f"Wave 2A save page probe failed: {w2a}")
+        if (w2a.get("image_menu_flags_ok") is not True
+                or w2a.get("copy_image_status") != 0
+                or w2a.get("copy_image_pasteboard_ok") is not True
+                or w2a.get("link_menu_flags_ok") is not True
+                or w2a.get("save_link_status") != 0
+                or w2a.get("save_link_download_seen") is not True
+                or w2a.get("view_page_source_ok") is not True):
+            raise ContractFailure(f"Wave 2A context menu probe failed: {w2a}")
+        if (w2a.get("pip_query_status") != 0
+                or w2a.get("pip_initial_state") is not False
+                or w2a.get("pip_exit_status") != 0
+                or w2a.get("color_chooser_cap_set") is not False
+                or w2a.get("color_chooser_respond_status") != 6
+                or w2a.get("unexpected_nswindow_count") != 0):
+            raise ContractFailure(f"Wave 2A PiP / color chooser / window check failed: {w2a}")
+        wave2a_verified = True
     isolation_events = [e for e, kind in zip(events, kinds) if kind == "profile_isolation"]
     if len(isolation_events) != 1 or _field(isolation_events[0], "passed") is not True:
         raise ContractFailure("same-origin Profile storage isolation did not pass exactly once")
@@ -1211,6 +1266,7 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
             "unlimited_history_verified": unlimited_history_verified,
             "browser_import_verified": browser_import_verified,
             "stability_verified": stability_verified,
+            "wave2a_verified": wave2a_verified,
             "navigation_state_verified": True}
 
 
@@ -1345,10 +1401,15 @@ def run_launch(executable: Path, client: Path, label: str, fixture: ContractFixt
                    "--enable-logging=stderr"]
         if mv3_extension_dir is not None:
             command.append(f"--riarc-test-mv3-extension={mv3_extension_dir}")
+        env = os.environ.copy()
+        env["RIARC_TEST_PASTEBOARD_NAME"] = f"com.riarc.smoke.{uuid.uuid4().hex}"
+        download_dir = Path(temp_dir) / "wave2a-downloads"
+        download_dir.mkdir(parents=True, exist_ok=True)
+        command.append(f"--riarc-test-download-dir={download_dir}")
         try:
             log_file = log_path.open("w", encoding="utf-8")
             process = subprocess.Popen(command, stdout=log_file, stderr=subprocess.STDOUT,
-                                       text=True, start_new_session=True)
+                                       text=True, start_new_session=True, env=env)
         except OSError as exc:
             if "log_file" in locals():
                 log_file.close()

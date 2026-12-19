@@ -184,7 +184,9 @@ void Engine::Emit(PendingEvent event) {
 					return;
 				const bool allow_after_profile_close =
 					value.type == RI_EXTENSION_PROMPT_CANCELLED ||
-					value.type == RI_EXTENSION_POPUP_CLOSED;
+					value.type == RI_EXTENSION_POPUP_CLOSED || value.type == RI_AUTH_CANCELLED ||
+					value.type == RI_JS_DIALOG_CANCELLED ||
+					value.type == RI_COLOR_CHOOSER_CANCELLED;
 				if (!e.callback || epoch != e.callback_epoch ||
 					(!allow_after_profile_close && value.profile &&
 					 !e.profiles.contains(value.profile))) {
@@ -198,7 +200,9 @@ void Engine::Emit(PendingEvent event) {
 				if (!popup && value.tab && !e.tabs.contains(value.tab)) {
 					if (value.type == RI_DOWNLOAD_UPDATED ||
 						value.type == RI_EXTENSION_POPUP_CLOSED ||
-						value.type == RI_EXTENSION_PROMPT_CANCELLED)
+						value.type == RI_EXTENSION_PROMPT_CANCELLED ||
+						value.type == RI_AUTH_CANCELLED || value.type == RI_JS_DIALOG_CANCELLED ||
+						value.type == RI_COLOR_CHOOSER_CANCELLED)
 						value.tab = 0;
 					else
 						return;
@@ -215,6 +219,10 @@ void Engine::Emit(PendingEvent event) {
 					return;
 				if (value.type == RI_EXTENSION_PROMPT_REQUESTED &&
 					!HasPendingExtensionPrompt(value.request))
+					return;
+				if (value.type == RI_AUTH_REQUESTED && !e.HasPendingAuth(value.request))
+					return;
+				if (value.type == RI_JS_DIALOG_REQUESTED && !e.HasPendingJsDialog(value.request))
 					return;
 				if ((value.type == RI_FAVICON_CHANGED || value.type == RI_THEME_COLOR_CHANGED) &&
 					e.tabs.at(value.tab)->document_epoch() != value.document_epoch)
@@ -295,6 +303,7 @@ void Engine::Emit(PendingEvent event) {
 				}
 				ri_context_menu_data menu_data{};
 				std::deque<std::vector<ri_context_menu_item>> dynamic_storage;
+				std::vector<const char *> dictionary_suggestions;
 				if (value.context_menu_data) {
 					menu_data = *value.context_menu_data;
 					menu_data.link_url = value.context_menu_link_url.c_str();
@@ -307,7 +316,45 @@ void Engine::Emit(PendingEvent event) {
 					menu_data.dynamic_items =
 						MarshalDynamicMenuItems(value.context_menu_dynamic_items, dynamic_storage);
 					menu_data.dynamic_item_count = value.context_menu_dynamic_items.size();
+					menu_data.struct_size = sizeof(ri_context_menu_data);
+					menu_data.page_url = value.context_menu_page_url.c_str();
+					menu_data.frame_url = value.context_menu_frame_url.c_str();
+					menu_data.misspelled_word = value.context_menu_misspelled_word.c_str();
+					dictionary_suggestions.reserve(
+						value.context_menu_dictionary_suggestions.size());
+					for (const auto &word : value.context_menu_dictionary_suggestions)
+						dictionary_suggestions.push_back(word.c_str());
+					menu_data.dictionary_suggestions =
+						dictionary_suggestions.empty() ? nullptr : dictionary_suggestions.data();
+					menu_data.dictionary_suggestion_count = dictionary_suggestions.size();
 					public_event.context_menu = &menu_data;
+				}
+				ri_auth_challenge_data auth_copy{};
+				if (value.auth_challenge.has_value()) {
+					const auto &src = *value.auth_challenge;
+					auth_copy.struct_size = sizeof(auth_copy);
+					auth_copy.origin = src.origin.c_str();
+					auth_copy.host = src.host.c_str();
+					auth_copy.port = src.port;
+					auth_copy.realm = src.realm.c_str();
+					auth_copy.scheme = src.scheme.c_str();
+					auth_copy.is_proxy = src.is_proxy ? 1 : 0;
+					public_event.auth_challenge = &auth_copy;
+				}
+				ri_js_dialog_data js_dialog_copy{};
+				if (value.js_dialog.has_value()) {
+					const auto &src = *value.js_dialog;
+					js_dialog_copy.struct_size = sizeof(js_dialog_copy);
+					js_dialog_copy.type = src.type;
+					js_dialog_copy.message = src.message.c_str();
+					js_dialog_copy.default_prompt_text = src.default_prompt_text.c_str();
+					js_dialog_copy.is_reload = src.is_reload ? 1 : 0;
+					public_event.js_dialog = &js_dialog_copy;
+				}
+				ri_color_chooser_data color_chooser_copy{};
+				if (value.color_chooser.has_value()) {
+					color_chooser_copy = *value.color_chooser;
+					public_event.color_chooser = &color_chooser_copy;
 				}
 				e.callback(e.context, &public_event);
 			},
@@ -330,7 +377,9 @@ ri_status Info(ri_sdk_info *info) {
 				 RI_CAP_OMNIBAR_METADATA | RI_CAP_CAPTURE_RESIZE | RI_CAP_DOCK_MENU |
 				 RI_CAP_WINDOW_HOST | RI_CAP_NAVIGATION_LIFECYCLE | RI_CAP_EDITABLE_STATE |
 				 RI_CAP_EXTENSIONS | RI_CAP_EXTENSION_COMMANDS | RI_CAP_EXTENSION_OMNIBOX |
-				 RI_CAP_UNLIMITED_HISTORY | RI_CAP_BROWSER_IMPORT,
+				 RI_CAP_UNLIMITED_HISTORY | RI_CAP_BROWSER_IMPORT | RI_CAP_HTTP_AUTH |
+				 RI_CAP_JS_DIALOGS | RI_CAP_PICTURE_IN_PICTURE | RI_CAP_SAVE_PAGE |
+				 RI_CAP_DOWNLOAD_PREFS,
 			 "chromium",
 			 version_info::GetVersionNumber().data(),
 			 version_info::GetLastChange().data()};
@@ -344,6 +393,8 @@ ri_status SetCallback(ri_event_callback callback, void *context) {
 	for (auto &[_, tab] : e.tabs)
 		tab->CancelActiveContextMenu();
 	e.CancelAllPendingPermissions();
+	e.CancelAllPendingAuth();
+	CancelAllPendingJsDialogs();
 	CancelAllPendingExtensionPrompts();
 	e.CancelAllThrottlesForTab(0);
 	++e.callback_epoch;
@@ -637,6 +688,16 @@ const ri_api_v2 kAPIv2 = [] {
 	api.profile_import_cookies = ProfileImportCookies;
 	api.profile_import_search_engines = ProfileImportSearchEngines;
 	api.profile_import_autofill = ProfileImportAutofill;
+	api.tab_respond_auth = TabRespondAuth;
+	api.tab_respond_js_dialog = TabRespondJsDialog;
+	api.tab_need_beforeunload = TabNeedBeforeUnload;
+	api.tab_dispatch_beforeunload = TabDispatchBeforeUnload;
+	api.tab_respond_color_chooser = TabRespondColorChooser;
+	api.tab_is_picture_in_picture = TabIsPictureInPicture;
+	api.tab_exit_picture_in_picture = TabExitPictureInPicture;
+	api.tab_save_page = TabSavePage;
+	api.profile_get_download_prefs = ProfileGetDownloadPrefs;
+	api.profile_set_download_prefs = ProfileSetDownloadPrefs;
 	return api;
 }();
 
@@ -664,6 +725,8 @@ void ShutdownSDK() {
 	ApplicationEventCallbackChanged(false);
 	SetApplicationDockMenuCallback(nullptr, nullptr);
 	e.CancelAllThrottlesForTab(0);
+	e.CancelAllPendingAuth();
+	e.js_dialog_manager_.reset();
 	auto cancelled_imports = sdk::ShutdownAllImports();
 	sdk::ShutdownAllExtensions();
 	e.favicons.clear();

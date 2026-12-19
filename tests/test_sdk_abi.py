@@ -55,6 +55,18 @@ _Static_assert(RI_CAP_UNLIMITED_HISTORY == (UINT64_C(1) << 36),
                "RI_CAP_UNLIMITED_HISTORY bit");
 _Static_assert(RI_CAP_BROWSER_IMPORT == (UINT64_C(1) << 37),
                "RI_CAP_BROWSER_IMPORT bit");
+_Static_assert(RI_CAP_HTTP_AUTH == (UINT64_C(1) << 38),
+               "RI_CAP_HTTP_AUTH bit");
+_Static_assert(RI_CAP_JS_DIALOGS == (UINT64_C(1) << 39),
+               "RI_CAP_JS_DIALOGS bit");
+_Static_assert(RI_CAP_COLOR_CHOOSER == (UINT64_C(1) << 40),
+               "RI_CAP_COLOR_CHOOSER bit");
+_Static_assert(RI_CAP_PICTURE_IN_PICTURE == (UINT64_C(1) << 41),
+               "RI_CAP_PICTURE_IN_PICTURE bit");
+_Static_assert(RI_CAP_SAVE_PAGE == (UINT64_C(1) << 42),
+               "RI_CAP_SAVE_PAGE bit");
+_Static_assert(RI_CAP_DOWNLOAD_PREFS == (UINT64_C(1) << 43),
+               "RI_CAP_DOWNLOAD_PREFS bit");
 
 /* Event enum stability */
 _Static_assert(RI_DEVTOOLS_ACTIVATE_REQUESTED == RI_DEVTOOLS_STATE_CHANGED + 1,
@@ -89,6 +101,64 @@ _Static_assert(RI_EXTENSION_INSTALL_COMPLETED == RI_EXTENSION_PROMPT_CANCELLED +
                "RI_EXTENSION_INSTALL_COMPLETED enum");
 _Static_assert(RI_EXTENSION_INSTALL_FAILED == RI_EXTENSION_INSTALL_COMPLETED + 1,
                "RI_EXTENSION_INSTALL_FAILED enum");
+_Static_assert(RI_AUTH_REQUESTED == RI_EXTENSION_INSTALL_FAILED + 1,
+               "RI_AUTH_REQUESTED enum");
+_Static_assert(RI_AUTH_CANCELLED == RI_AUTH_REQUESTED + 1,
+               "RI_AUTH_CANCELLED enum");
+_Static_assert(RI_JS_DIALOG_REQUESTED == RI_AUTH_CANCELLED + 1,
+               "RI_JS_DIALOG_REQUESTED enum");
+_Static_assert(RI_JS_DIALOG_CANCELLED == RI_JS_DIALOG_REQUESTED + 1,
+               "RI_JS_DIALOG_CANCELLED enum");
+_Static_assert(RI_BEFOREUNLOAD_COMPLETED == RI_JS_DIALOG_CANCELLED + 1,
+               "RI_BEFOREUNLOAD_COMPLETED enum");
+_Static_assert(RI_COLOR_CHOOSER_REQUESTED == RI_BEFOREUNLOAD_COMPLETED + 1,
+               "RI_COLOR_CHOOSER_REQUESTED enum");
+_Static_assert(RI_COLOR_CHOOSER_CANCELLED == RI_COLOR_CHOOSER_REQUESTED + 1,
+               "RI_COLOR_CHOOSER_CANCELLED enum");
+_Static_assert(RI_PIP_STATE_CHANGED == RI_COLOR_CHOOSER_CANCELLED + 1,
+               "RI_PIP_STATE_CHANGED enum");
+
+_Static_assert(RI_PERMISSION_CLIPBOARD_READ_WRITE == RI_PERMISSION_VIDEO_CAPTURE + 1,
+               "RI_PERMISSION_CLIPBOARD_READ_WRITE enum");
+_Static_assert(RI_PERMISSION_DISPLAY_CAPTURE == RI_PERMISSION_CLIPBOARD_READ_WRITE + 1,
+               "RI_PERMISSION_DISPLAY_CAPTURE enum");
+_Static_assert(RI_PERMISSION_AUTOMATIC_DOWNLOADS == RI_PERMISSION_DISPLAY_CAPTURE + 1,
+               "RI_PERMISSION_AUTOMATIC_DOWNLOADS enum");
+_Static_assert(RI_PERMISSION_STORAGE_ACCESS == RI_PERMISSION_SENSORS + 1,
+               "RI_PERMISSION_STORAGE_ACCESS enum");
+
+_Static_assert(RI_CONTEXT_ACTION_SAVE_IMAGE_AS == 23, "SAVE_IMAGE_AS enum");
+_Static_assert(RI_CONTEXT_ACTION_COPY_IMAGE == 24, "COPY_IMAGE enum");
+_Static_assert(RI_CONTEXT_ACTION_SAVE_LINK_AS == 25, "SAVE_LINK_AS enum");
+_Static_assert(RI_CONTEXT_ACTION_SAVE_MEDIA_AS == 26, "SAVE_MEDIA_AS enum");
+_Static_assert(RI_CONTEXT_ACTION_MEDIA_PLAY_PAUSE == 27, "MEDIA_PLAY_PAUSE enum");
+_Static_assert(RI_CONTEXT_ACTION_MEDIA_MUTE == 28, "MEDIA_MUTE enum");
+_Static_assert(RI_CONTEXT_ACTION_MEDIA_LOOP == 29, "MEDIA_LOOP enum");
+_Static_assert(RI_CONTEXT_ACTION_MEDIA_CONTROLS == 30, "MEDIA_CONTROLS enum");
+_Static_assert(RI_CONTEXT_ACTION_OPEN_MEDIA_NEW_TAB == 31, "OPEN_MEDIA_NEW_TAB enum");
+_Static_assert(RI_CONTEXT_ACTION_MEDIA_TOGGLE_PIP == 32, "MEDIA_TOGGLE_PIP enum");
+_Static_assert(RI_CONTEXT_ACTION_REPLACE_MISSPELLING == 33, "REPLACE_MISSPELLING enum");
+_Static_assert(RI_CONTEXT_ACTION_ADD_TO_DICTIONARY == 34, "ADD_TO_DICTIONARY enum");
+_Static_assert(RI_CONTEXT_ACTION_RELOAD_FRAME == 35, "RELOAD_FRAME enum");
+_Static_assert(RI_CONTEXT_ACTION_VIEW_FRAME_SOURCE == 36, "VIEW_FRAME_SOURCE enum");
+_Static_assert(RI_CONTEXT_ACTION_VIEW_PAGE_SOURCE == 37, "VIEW_PAGE_SOURCE enum");
+
+_Static_assert(RI_CONTEXT_FLAG_CAN_SAVE_IMAGE == (1u << 12), "CAN_SAVE_IMAGE flag");
+_Static_assert(RI_CONTEXT_FLAG_CAN_COPY_IMAGE == (1u << 13), "CAN_COPY_IMAGE flag");
+_Static_assert(RI_CONTEXT_FLAG_CAN_SAVE_LINK == (1u << 14), "CAN_SAVE_LINK flag");
+_Static_assert(RI_CONTEXT_FLAG_CAN_SAVE_MEDIA == (1u << 15), "CAN_SAVE_MEDIA flag");
+_Static_assert(RI_CONTEXT_FLAG_IS_MEDIA == (1u << 16), "IS_MEDIA flag");
+_Static_assert(RI_CONTEXT_FLAG_IS_SUBFRAME == (1u << 28), "IS_SUBFRAME flag");
+_Static_assert(RI_CONTEXT_FLAG_CAN_VIEW_SOURCE == (1u << 29), "CAN_VIEW_SOURCE flag");
+_Static_assert(RI_CONTEXT_FLAG_SPELLCHECK_ENABLED == (1u << 30), "SPELLCHECK_ENABLED flag");
+
+_Static_assert(RI_JS_DIALOG_ALERT == 0, "JS_DIALOG_ALERT enum");
+_Static_assert(RI_JS_DIALOG_CONFIRM == 1, "JS_DIALOG_CONFIRM enum");
+_Static_assert(RI_JS_DIALOG_PROMPT == 2, "JS_DIALOG_PROMPT enum");
+_Static_assert(RI_JS_DIALOG_BEFOREUNLOAD == 3, "JS_DIALOG_BEFOREUNLOAD enum");
+_Static_assert(RI_SAVE_PAGE_HTML_ONLY == 0, "SAVE_PAGE_HTML_ONLY enum");
+_Static_assert(RI_SAVE_PAGE_COMPLETE_HTML == 1, "SAVE_PAGE_COMPLETE_HTML enum");
+_Static_assert(RI_SAVE_PAGE_MHTML == 2, "SAVE_PAGE_MHTML enum");
 
 _Static_assert(RI_EXTENSION_SITE_ACCESS_NONE == 0, "SITE_ACCESS_NONE enum");
 _Static_assert(RI_EXTENSION_SITE_ACCESS_ON_CLICK == 1, "SITE_ACCESS_ON_CLICK enum");
@@ -297,6 +367,38 @@ _Static_assert(offsetof(ri_api_v2, profile_import_search_engines) > offsetof(ri_
                "profile_import_search_engines ordering");
 _Static_assert(offsetof(ri_api_v2, profile_import_autofill) > offsetof(ri_api_v2, profile_import_search_engines),
                "profile_import_autofill ordering");
+_Static_assert(offsetof(ri_api_v2, tab_respond_auth) > offsetof(ri_api_v2, profile_import_autofill),
+               "tab_respond_auth ordering");
+_Static_assert(offsetof(ri_api_v2, tab_respond_js_dialog) > offsetof(ri_api_v2, tab_respond_auth),
+               "tab_respond_js_dialog ordering");
+_Static_assert(offsetof(ri_api_v2, tab_need_beforeunload) > offsetof(ri_api_v2, tab_respond_js_dialog),
+               "tab_need_beforeunload ordering");
+_Static_assert(offsetof(ri_api_v2, tab_dispatch_beforeunload) > offsetof(ri_api_v2, tab_need_beforeunload),
+               "tab_dispatch_beforeunload ordering");
+_Static_assert(offsetof(ri_api_v2, tab_respond_color_chooser) > offsetof(ri_api_v2, tab_dispatch_beforeunload),
+               "tab_respond_color_chooser ordering");
+_Static_assert(offsetof(ri_api_v2, tab_is_picture_in_picture) > offsetof(ri_api_v2, tab_respond_color_chooser),
+               "tab_is_picture_in_picture ordering");
+_Static_assert(offsetof(ri_api_v2, tab_exit_picture_in_picture) > offsetof(ri_api_v2, tab_is_picture_in_picture),
+               "tab_exit_picture_in_picture ordering");
+_Static_assert(offsetof(ri_api_v2, tab_save_page) > offsetof(ri_api_v2, tab_exit_picture_in_picture),
+               "tab_save_page ordering");
+_Static_assert(offsetof(ri_api_v2, profile_get_download_prefs) > offsetof(ri_api_v2, tab_save_page),
+               "profile_get_download_prefs ordering");
+_Static_assert(offsetof(ri_api_v2, profile_set_download_prefs) > offsetof(ri_api_v2, profile_get_download_prefs),
+               "profile_set_download_prefs ordering");
+_Static_assert(offsetof(ri_context_menu_data, struct_size) > offsetof(ri_context_menu_data, dynamic_item_count),
+               "ri_context_menu_data struct_size ordering");
+_Static_assert(offsetof(ri_context_menu_data, page_url) > offsetof(ri_context_menu_data, struct_size),
+               "ri_context_menu_data page_url ordering");
+_Static_assert(offsetof(ri_context_menu_data, frame_url) > offsetof(ri_context_menu_data, page_url),
+               "ri_context_menu_data frame_url ordering");
+_Static_assert(offsetof(ri_context_menu_data, misspelled_word) > offsetof(ri_context_menu_data, frame_url),
+               "ri_context_menu_data misspelled_word ordering");
+_Static_assert(offsetof(ri_context_menu_data, dictionary_suggestions) > offsetof(ri_context_menu_data, misspelled_word),
+               "ri_context_menu_data dictionary_suggestions ordering");
+_Static_assert(offsetof(ri_context_menu_data, dictionary_suggestion_count) > offsetof(ri_context_menu_data, dictionary_suggestions),
+               "ri_context_menu_data dictionary_suggestion_count ordering");
 
 /* Verify function pointer signatures match public typedefs */
 static ri_status stub_devtools(ri_handle t, ri_devtools_action a) { (void)t; (void)a; return RI_OK; }
@@ -405,6 +507,33 @@ static ri_status stub_import_autofill(ri_handle p, uint64_t r,
                                       ri_import_callback cb, void *ctx) {
 	(void)p; (void)r; (void)a; (void)na; (void)c; (void)nc; (void)cb; (void)ctx; return RI_OK;
 }
+static ri_status stub_respond_auth(uint64_t r, int32_t a, const char *u, const char *p) {
+	(void)r; (void)a; (void)u; (void)p; return RI_OK;
+}
+static ri_status stub_respond_js_dialog(uint64_t r, int32_t a, const char *t) {
+	(void)r; (void)a; (void)t; return RI_OK;
+}
+static ri_status stub_need_beforeunload(ri_handle t, int32_t *o) {
+	(void)t; (void)o; return RI_OK;
+}
+static ri_status stub_dispatch_beforeunload(ri_handle t, int32_t c) {
+	(void)t; (void)c; return RI_OK;
+}
+static ri_status stub_respond_color_chooser(uint64_t r, int32_t a, uint8_t cr, uint8_t cg,
+                                            uint8_t cb, uint8_t ca) {
+	(void)r; (void)a; (void)cr; (void)cg; (void)cb; (void)ca; return RI_OK;
+}
+static ri_status stub_is_pip(ri_handle t, int32_t *o) { (void)t; (void)o; return RI_OK; }
+static ri_status stub_exit_pip(ri_handle t) { (void)t; return RI_OK; }
+static ri_status stub_save_page(ri_handle t, const char *f, const char *d, ri_save_page_type s) {
+	(void)t; (void)f; (void)d; (void)s; return RI_OK;
+}
+static ri_status stub_get_dl_prefs(ri_handle p, char *b, size_t bs, size_t *ol, int32_t *op) {
+	(void)p; (void)b; (void)bs; (void)ol; (void)op; return RI_OK;
+}
+static ri_status stub_set_dl_prefs(ri_handle p, const char *d, int32_t pr) {
+	(void)p; (void)d; (void)pr; return RI_OK;
+}
 
 int main(void) {
 	ri_api_v2 api = {0};
@@ -458,6 +587,16 @@ int main(void) {
 	api.profile_import_cookies = stub_import_cookies;
 	api.profile_import_search_engines = stub_import_search_engines;
 	api.profile_import_autofill = stub_import_autofill;
+	api.tab_respond_auth = stub_respond_auth;
+	api.tab_respond_js_dialog = stub_respond_js_dialog;
+	api.tab_need_beforeunload = stub_need_beforeunload;
+	api.tab_dispatch_beforeunload = stub_dispatch_beforeunload;
+	api.tab_respond_color_chooser = stub_respond_color_chooser;
+	api.tab_is_picture_in_picture = stub_is_pip;
+	api.tab_exit_picture_in_picture = stub_exit_pip;
+	api.tab_save_page = stub_save_page;
+	api.profile_get_download_prefs = stub_get_dl_prefs;
+	api.profile_set_download_prefs = stub_set_dl_prefs;
 	ri_capture_options cap = {0};
 	cap.struct_size = sizeof(cap);
 	cap.mode = RI_CAPTURE_VIEWPORT;
@@ -515,6 +654,12 @@ static_assert(offsetof(ri_api_v2, profile_import_search_engines) > offsetof(ri_a
 static_assert(offsetof(ri_api_v2, profile_import_autofill) > offsetof(ri_api_v2, profile_import_search_engines));
 static_assert(offsetof(ri_event, extension_popup) > offsetof(ri_event, page_url));
 static_assert(offsetof(ri_event, extension_prompt) > offsetof(ri_event, extension_popup));
+static_assert(offsetof(ri_event, auth_challenge) > offsetof(ri_event, extension_prompt));
+static_assert(offsetof(ri_event, js_dialog) > offsetof(ri_event, auth_challenge));
+static_assert(offsetof(ri_event, color_chooser) > offsetof(ri_event, js_dialog));
+static_assert(offsetof(ri_api_v2, tab_respond_auth) > offsetof(ri_api_v2, profile_import_autofill));
+static_assert(offsetof(ri_api_v2, profile_set_download_prefs) > offsetof(ri_api_v2, profile_get_download_prefs));
+static_assert(offsetof(ri_context_menu_data, dictionary_suggestion_count) > offsetof(ri_context_menu_data, dictionary_suggestions));
 static_assert(RI_CAP_DOCK_MENU == (1u << 29));
 static_assert(RI_CAP_WINDOW_HOST == (1u << 30));
 static_assert(RI_CAP_NAVIGATION_LIFECYCLE == (UINT64_C(1) << 31));
@@ -524,6 +669,12 @@ static_assert(RI_CAP_EXTENSION_COMMANDS == (UINT64_C(1) << 34));
 static_assert(RI_CAP_EXTENSION_OMNIBOX == (UINT64_C(1) << 35));
 static_assert(RI_CAP_UNLIMITED_HISTORY == (UINT64_C(1) << 36));
 static_assert(RI_CAP_BROWSER_IMPORT == (UINT64_C(1) << 37));
+static_assert(RI_CAP_HTTP_AUTH == (UINT64_C(1) << 38));
+static_assert(RI_CAP_JS_DIALOGS == (UINT64_C(1) << 39));
+static_assert(RI_CAP_COLOR_CHOOSER == (UINT64_C(1) << 40));
+static_assert(RI_CAP_PICTURE_IN_PICTURE == (UINT64_C(1) << 41));
+static_assert(RI_CAP_SAVE_PAGE == (UINT64_C(1) << 42));
+static_assert(RI_CAP_DOWNLOAD_PREFS == (UINT64_C(1) << 43));
 static_assert(RI_EXTENSION_PROMPT_RELOAD_PAGE == 7);
 static_assert(RI_COOKIE_SAME_SITE_STRICT == 3);
 
