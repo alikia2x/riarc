@@ -1094,11 +1094,13 @@ final class StagePaneView: NSView {
 	let itemID: UUID
 	let webHostView = StageWebHostView()
 	let headerModel: StagePaneHeaderModel
+	let recoveryModel = StageRecoveryOverlayModel()
 	let emptyBackdropGradient = CAGradientLayer()
 	private(set) var showsEmptyBackdrop: Bool
 	private(set) var isHTML5FullScreen = false
 	private let borderOverlayView = PassThroughChromeView()
 	let headerHostingView: NSHostingView<StagePaneHeaderView>
+	let recoveryHostingView: NSHostingView<StageRecoveryOverlayView>
 	private var mouseDownMonitor: Any?
 
 	var isToolbarVisible: Bool {
@@ -1119,6 +1121,7 @@ final class StagePaneView: NSView {
 		)
 		self.headerModel.tabHandle = descriptor.tabHandle
 		self.headerHostingView = NSHostingView(rootView: StagePaneHeaderView(model: headerModel))
+		self.recoveryHostingView = NSHostingView(rootView: StageRecoveryOverlayView(model: recoveryModel))
 		super.init(frame: .zero)
 		wantsLayer = true
 		autoresizesSubviews = false
@@ -1139,13 +1142,18 @@ final class StagePaneView: NSView {
 
 		if #available(macOS 13.0, *) {
 			headerHostingView.sizingOptions = []
+			recoveryHostingView.sizingOptions = []
 		}
 		if #available(macOS 13.3, *) {
 			headerHostingView.safeAreaRegions = []
+			recoveryHostingView.safeAreaRegions = []
 		}
 		headerHostingView.isHidden = false
+		recoveryHostingView.wantsLayer = true
+		recoveryHostingView.isHidden = true
 
 		addSubview(webHostView)
+		addSubview(recoveryHostingView)
 		addSubview(headerHostingView)
 		addSubview(borderOverlayView)
 		updateAppearance()
@@ -1221,6 +1229,17 @@ final class StagePaneView: NSView {
 		updateAppearance()
 	}
 
+	func setRecoveryState(_ state: TabRecoveryState) {
+		if recoveryModel.state != state {
+			recoveryModel.state = state
+		}
+		let shouldHide = !recoveryModel.isPresented
+		if recoveryHostingView.isHidden != shouldHide {
+			recoveryHostingView.isHidden = shouldHide
+			needsLayout = true
+		}
+	}
+
 	private func syncHeaderChromeAppearance() {
 		let chromeDark = BrowserAppearance.chromeUsesDarkAppearance(
 			for: headerModel.theme,
@@ -1230,9 +1249,15 @@ final class StagePaneView: NSView {
 		if headerModel.colors.isDark != chromeColors.isDark {
 			headerModel.colors = chromeColors
 		}
+		if recoveryModel.colors.isDark != chromeColors.isDark {
+			recoveryModel.colors = chromeColors
+		}
 		let targetAppearance = NSAppearance(named: chromeDark ? .darkAqua : .aqua)
 		if headerHostingView.appearance?.name != targetAppearance?.name {
 			headerHostingView.appearance = targetAppearance
+		}
+		if recoveryHostingView.appearance?.name != targetAppearance?.name {
+			recoveryHostingView.appearance = targetAppearance
 		}
 	}
 
@@ -1329,17 +1354,20 @@ final class StagePaneView: NSView {
 			}
 			return headerHostingView
 		}
+		if recoveryModel.isPresented && !recoveryHostingView.isHidden && recoveryHostingView.frame.contains(localPoint) {
+			return recoveryHostingView.hitTest(localPoint) ?? recoveryHostingView
+		}
 		return webHostView.hitTest(localPoint) ?? webHostView
 	}
 
-	func setHTML5FullScreen(_ active: Bool) {
+	func setHTML5FullScreen(_ active: Bool, layoutNow: Bool = true) {
 		guard isHTML5FullScreen != active else { return }
 		isHTML5FullScreen = active
 		layer?.cornerRadius = active ? 0 : ContentStageView.cornerRadius
 		headerHostingView.isHidden = active
 		borderOverlayView.isHidden = active
 		needsLayout = true
-		if bounds.width > 0 && bounds.height > 0 {
+		if layoutNow && bounds.width > 0 && bounds.height > 0 {
 			layoutSubtreeIfNeeded()
 		}
 	}
@@ -1353,6 +1381,7 @@ final class StagePaneView: NSView {
 		if isHTML5FullScreen {
 			headerHostingView.frame = .zero
 			webHostView.frame = bounds
+			recoveryHostingView.frame = bounds
 			borderOverlayView.frame = bounds
 			return
 		}
@@ -1369,6 +1398,7 @@ final class StagePaneView: NSView {
 			width: bounds.width,
 			height: max(0, bounds.height - barHeight)
 		)
+		recoveryHostingView.frame = webHostView.frame
 		borderOverlayView.frame = bounds
 	}
 

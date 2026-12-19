@@ -78,26 +78,26 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 	private var preferencesObserver: NSObjectProtocol?
 
 	let mainMenu: NSMenu
-	private(set) var fileMenu: NSMenu!
-	private(set) var editMenu: NSMenu!
-	private(set) var viewMenu: NSMenu!
-	private(set) var appearanceMenu: NSMenu!
-	private(set) var developerMenu: NSMenu!
-	private(set) var spacesMenu: NSMenu!
-	private(set) var changeProfileMenu: NSMenu!
-	private(set) var tabsMenu: NSMenu!
-	private(set) var archiveMenu: NSMenu!
-	private(set) var extensionsMenu: NSMenu!
-	private(set) var windowMenu: NSMenu!
-	private(set) var helpMenu: NSMenu!
+	let fileMenu: NSMenu
+	let editMenu: NSMenu
+	let viewMenu: NSMenu
+	let appearanceMenu: NSMenu
+	let developerMenu: NSMenu
+	let spacesMenu: NSMenu
+	let changeProfileMenu: NSMenu
+	let tabsMenu: NSMenu
+	let archiveMenu: NSMenu
+	let extensionsMenu: NSMenu
+	let windowMenu: NSMenu
+	let helpMenu: NSMenu
 
-	private var spacesDynamicStartMarker: NSMenuItem!
-	private var spacesDynamicEndMarker: NSMenuItem!
-	private var archiveDynamicStartMarker: NSMenuItem!
-	private var archiveDynamicEndMarker: NSMenuItem!
-	private var extensionsDynamicStartMarker: NSMenuItem!
-	private var extensionsDynamicEndMarker: NSMenuItem!
-	private var resetPinnedTabMenuItem: NSMenuItem!
+	private let spacesDynamicStartMarker: NSMenuItem
+	private let spacesDynamicEndMarker: NSMenuItem
+	private let archiveDynamicStartMarker: NSMenuItem
+	private let archiveDynamicEndMarker: NSMenuItem
+	private let extensionsDynamicStartMarker: NSMenuItem
+	private let extensionsDynamicEndMarker: NSMenuItem
+	private var resetPinnedTabMenuItem: NSMenuItem
 
 	private struct PrimaryShortcutMenuItem {
 		let item: NSMenuItem
@@ -128,12 +128,8 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		)
 		shared = controller
 		NSApp.mainMenu = controller.mainMenu
-		if let windowMenu = controller.windowMenu {
-			NSApp.windowsMenu = windowMenu
-		}
-		if let helpMenu = controller.helpMenu {
-			NSApp.helpMenu = helpMenu
-		}
+		NSApp.windowsMenu = controller.windowMenu
+		NSApp.helpMenu = controller.helpMenu
 		if let appMenu = controller.mainMenu.items.first?.submenu,
 		   let servicesMenu = appMenu.items.compactMap(\.submenu).first(where: { $0.title == "Services" }) {
 			NSApp.servicesMenu = servicesMenu
@@ -198,6 +194,16 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		return image
 	}
 
+	static func resetShared() {
+		if let existing = shared {
+			if let observer = existing.preferencesObserver {
+				NotificationCenter.default.removeObserver(observer)
+				existing.preferencesObserver = nil
+			}
+			shared = nil
+		}
+	}
+
 	init(
 		coordinator: BrowserSessionCoordinator,
 		actionDelegate: MainMenuActionDelegate? = nil,
@@ -207,6 +213,27 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		self.actionDelegate = actionDelegate
 		self.preferences = preferences
 		self.mainMenu = NSMenu(title: "MainMenu")
+		self.fileMenu = NSMenu(title: "File")
+		self.editMenu = NSMenu(title: "Edit")
+		self.viewMenu = NSMenu(title: "View")
+		self.appearanceMenu = NSMenu(title: "Appearance")
+		self.developerMenu = NSMenu(title: "Developer")
+		self.spacesMenu = NSMenu(title: "Spaces")
+		self.changeProfileMenu = NSMenu(title: "Change Profile")
+		self.tabsMenu = NSMenu(title: "Tabs")
+		self.archiveMenu = NSMenu(title: "Archive")
+		self.extensionsMenu = NSMenu(title: "Extensions")
+		self.windowMenu = NSMenu(title: "Window")
+		self.helpMenu = NSMenu(title: "Help")
+		self.spacesDynamicStartMarker = NSMenuItem.separator()
+		self.spacesDynamicEndMarker = NSMenuItem.separator()
+		self.archiveDynamicStartMarker = NSMenuItem.separator()
+		self.archiveDynamicEndMarker = NSMenuItem.separator()
+		let extStart = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+		extStart.isHidden = true
+		self.extensionsDynamicStartMarker = extStart
+		self.extensionsDynamicEndMarker = NSMenuItem.separator()
+		self.resetPinnedTabMenuItem = NSMenuItem(title: "Reset Pinned Tab", action: nil, keyEquivalent: "")
 		super.init()
 
 		self.settingsAdapter = CoordinatorSettingsAdapter(coordinator: coordinator, menuController: self)
@@ -356,7 +383,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 
 		// 2. File Menu
 		let fileMenuItem = NSMenuItem()
-		let file = NSMenu(title: "File")
+		let file = fileMenu
 		file.delegate = self
 		add(.newTab, to: file, titleOverride: "New Tab…", shortcutID: "newTab")
 		add(.reopenClosedTab, to: file, titleOverride: "Restore Last Closed Tab", shortcutID: "reopenClosedTab")
@@ -393,13 +420,12 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		captureFullPageItem.target = self
 		add(.capturePortrait, to: file, titleOverride: "Capture in Portrait Mode")
 		add(.print, to: file, titleOverride: "Print", shortcutID: "print")
-		self.fileMenu = file
 		fileMenuItem.submenu = file
 		mainMenu.addItem(fileMenuItem)
 
 		// 3. Edit Menu
 		let editMenuItem = NSMenuItem()
-		let edit = NSMenu(title: "Edit")
+		let edit = editMenu
 		add(.undoWorkspace, to: edit, titleOverride: "Undo")
 		add(.redoWorkspace, to: edit, titleOverride: "Redo")
 		edit.addItem(NSMenuItem.separator())
@@ -457,17 +483,16 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		edit.addItem(makeTransformationsMenuItem())
 		edit.addItem(makeSpeechMenuItem())
 
-		self.editMenu = edit
 		editMenuItem.submenu = edit
 		mainMenu.addItem(editMenuItem)
 
 		// 4. View Menu
 		let viewMenuItem = NSMenuItem()
-		let view = NSMenu(title: "View")
+		let view = viewMenu
 		view.delegate = self
 
 		let appearanceItem = NSMenuItem(title: "Appearance", action: nil, keyEquivalent: "")
-		let appearance = NSMenu(title: "Appearance")
+		let appearance = appearanceMenu
 		appearance.delegate = self
 		let appearanceHeader = NSMenuItem(title: "RiArc will use:", action: nil, keyEquivalent: "")
 		appearanceHeader.isEnabled = false
@@ -490,7 +515,6 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			keyEquivalent: ""
 		)
 		darkAppearance.target = self
-		self.appearanceMenu = appearance
 		appearanceItem.submenu = appearance
 		view.addItem(appearanceItem)
 
@@ -537,7 +561,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		view.addItem(NSMenuItem.separator())
 
 		let developerItem = NSMenuItem(title: "Developer", action: nil, keyEquivalent: "")
-		let developer = NSMenu(title: "Developer")
+		let developer = developerMenu
 		add(.viewSource, to: developer, titleOverride: "View Source", shortcutID: "viewSource")
 		add(.toggleDevTools, to: developer, titleOverride: "Developer Tools", shortcutID: "toggleDevTools")
 		add(.inspectElement, to: developer, titleOverride: "Inspect Elements", shortcutID: "inspectElement")
@@ -549,7 +573,6 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			titleOverride: "Turn on Developer Mode for this site",
 			shortcutID: "toggleDeveloperMode"
 		)
-		self.developerMenu = developer
 		developerItem.submenu = developer
 		view.addItem(developerItem)
 
@@ -560,13 +583,12 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			keyEquivalent: "f"
 		)
 		fullScreenItem.keyEquivalentModifierMask = [.command, .control]
-		self.viewMenu = view
 		viewMenuItem.submenu = view
 		mainMenu.addItem(viewMenuItem)
 
 		// 5. Spaces Menu (Dynamic Space List ⌃1..9 + Space Icons + Change Profile)
 		let spacesMenuItem = NSMenuItem()
-		let spaces = NSMenu(title: "Spaces")
+		let spaces = spacesMenu
 		spaces.delegate = self
 		add(.newSpace, to: spaces, titleOverride: "New Space…", shortcutID: "newSpace")
 		let editThemeItem = spaces.addItem(
@@ -582,18 +604,15 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		)
 		renameSpaceItem.target = self
 		let changeProfileItem = NSMenuItem(title: "Change Profile", action: nil, keyEquivalent: "")
-		let changeProfile = NSMenu(title: "Change Profile")
+		let changeProfile = changeProfileMenu
 		changeProfile.delegate = self
-		self.changeProfileMenu = changeProfile
 		changeProfileItem.submenu = changeProfile
 		spaces.addItem(changeProfileItem)
 
 		spaces.addItem(NSMenuItem.separator())
 		add(.selectNextSpace, to: spaces, titleOverride: "Next Space", shortcutID: "selectNextSpace")
 		add(.selectPreviousSpace, to: spaces, titleOverride: "Previous Space", shortcutID: "selectPreviousSpace")
-		spacesDynamicStartMarker = NSMenuItem.separator()
 		spaces.addItem(spacesDynamicStartMarker)
-		spacesDynamicEndMarker = NSMenuItem.separator()
 		spaces.addItem(spacesDynamicEndMarker)
 
 		let manageSpacesItem = spaces.addItem(
@@ -602,13 +621,12 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			keyEquivalent: ""
 		)
 		manageSpacesItem.target = self
-		self.spacesMenu = spaces
 		spacesMenuItem.submenu = spaces
 		mainMenu.addItem(spacesMenuItem)
 
 		// 6. Tabs Menu
 		let tabsMenuItem = NSMenuItem()
-		let tabs = NSMenu(title: "Tabs")
+		let tabs = tabsMenu
 		tabs.delegate = self
 		add(.newTab, to: tabs, titleOverride: "New Tab…", shortcutID: "newTab")
 		add(.togglePinActiveTab, to: tabs, titleOverride: "Pin Tab", shortcutID: "togglePinActiveTab")
@@ -619,7 +637,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			to: tabs,
 			titleOverride: "Next Tab",
 			shortcutID: "selectNextTab",
-			displayDefaultKeyEquivalent: String(UnicodeScalar(NSDownArrowFunctionKey)!),
+			displayDefaultKeyEquivalent: UnicodeScalar(NSDownArrowFunctionKey).map(String.init),
 			displayDefaultModifierMask: [.command, .option]
 		)
 		addAlternate(
@@ -635,7 +653,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			to: tabs,
 			titleOverride: "Previous Tab",
 			shortcutID: "selectPreviousTab",
-			displayDefaultKeyEquivalent: String(UnicodeScalar(NSUpArrowFunctionKey)!),
+			displayDefaultKeyEquivalent: UnicodeScalar(NSUpArrowFunctionKey).map(String.init),
 			displayDefaultModifierMask: [.command, .option]
 		)
 		addAlternate(
@@ -654,13 +672,12 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		add(.clearTodayTabs, to: tabs, titleOverride: "Clear Today", shortcutID: "clearTodayTabs")
 		resetPinnedTabMenuItem = add(.resetPinnedTab, to: tabs, titleOverride: "Reset Pinned Tab")
 		add(.resetAllTabsInSpace, to: tabs, titleOverride: "Reset all tabs in this Space")
-		self.tabsMenu = tabs
 		tabsMenuItem.submenu = tabs
 		mainMenu.addItem(tabsMenuItem)
 
 		// 7. Archive Menu (Navigation + History + Archive + Recent Archived Items)
 		let archiveMenuItem = NSMenuItem()
-		let archive = NSMenu(title: "Archive")
+		let archive = archiveMenu
 		archive.delegate = self
 		add(.back(), to: archive, titleOverride: "Go Back", shortcutID: "back")
 		add(.forward(), to: archive, titleOverride: "Go Forward", shortcutID: "forward")
@@ -678,9 +695,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			keyEquivalent: ""
 		)
 		clearArchiveItem.target = self
-		archiveDynamicStartMarker = NSMenuItem.separator()
 		archive.addItem(archiveDynamicStartMarker)
-		archiveDynamicEndMarker = NSMenuItem.separator()
 		archive.addItem(archiveDynamicEndMarker)
 		let autoArchiveSettingsItem = archive.addItem(
 			withTitle: "Auto-Archive Settings…",
@@ -688,18 +703,14 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			keyEquivalent: ""
 		)
 		autoArchiveSettingsItem.target = self
-		self.archiveMenu = archive
 		archiveMenuItem.submenu = archive
 		mainMenu.addItem(archiveMenuItem)
 
 		// 8. Extensions Menu (Dynamic Installed Extensions + Chrome Web Store / Manage)
 		let extensionsMenuItem = NSMenuItem()
-		let extensions = NSMenu(title: "Extensions")
+		let extensions = extensionsMenu
 		extensions.delegate = self
-		extensionsDynamicStartMarker = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-		extensionsDynamicStartMarker.isHidden = true
 		extensions.addItem(extensionsDynamicStartMarker)
-		extensionsDynamicEndMarker = NSMenuItem.separator()
 		extensions.addItem(extensionsDynamicEndMarker)
 		let addExtensionItem = extensions.addItem(
 			withTitle: "Add Extension…",
@@ -719,13 +730,12 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			keyEquivalent: ""
 		)
 		loadUnpackedItem.target = self
-		self.extensionsMenu = extensions
 		extensionsMenuItem.submenu = extensions
 		mainMenu.addItem(extensionsMenuItem)
 
 		// 9. Window Menu
 		let windowMenuItem = NSMenuItem()
-		let window = NSMenu(title: "Window")
+		let window = windowMenu
 		window.delegate = self
 		let stayOnTopItem = window.addItem(
 			withTitle: "Stay On Top",
@@ -766,13 +776,12 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			action: #selector(NSApplication.arrangeInFront(_:)),
 			keyEquivalent: ""
 		)
-		self.windowMenu = window
 		windowMenuItem.submenu = window
 		mainMenu.addItem(windowMenuItem)
 
 		// 10. Help Menu
 		let helpMenuItem = NSMenuItem()
-		let help = NSMenu(title: "Help")
+		let help = helpMenu
 		let shortcutsHelpItem = help.addItem(
 			withTitle: "Essential Keyboard Shortcuts",
 			action: #selector(openShortcutsSettings(_:)),
@@ -785,7 +794,6 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			keyEquivalent: ""
 		)
 		riArcHelpItem.target = self
-		self.helpMenu = help
 		helpMenuItem.submenu = help
 		mainMenu.addItem(helpMenuItem)
 	}
@@ -871,7 +879,6 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 	}
 
 	private func updateDynamicTabsVisibility() {
-		guard let resetPinnedTabMenuItem else { return }
 		let isPinnedOrFavorite = coordinator?.activeItem.map {
 			$0.section == .pinned || $0.section == .favorite
 		} ?? false
@@ -879,8 +886,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 	}
 
 	func rebuildDynamicSpacesSection() {
-		guard let spacesMenu,
-		      let startIndex = spacesMenu.items.firstIndex(where: { $0 === spacesDynamicStartMarker }),
+		guard let startIndex = spacesMenu.items.firstIndex(where: { $0 === spacesDynamicStartMarker }),
 		      let endIndex = spacesMenu.items.firstIndex(where: { $0 === spacesDynamicEndMarker }),
 		      endIndex > startIndex else {
 			return
@@ -912,7 +918,6 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 	}
 
 	func rebuildDynamicChangeProfileSection() {
-		guard let changeProfileMenu else { return }
 		changeProfileMenu.removeAllItems()
 		let profiles = (coordinator?.snapshot.profiles ?? []).sorted { lhs, rhs in
 			if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
@@ -947,8 +952,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 	}
 
 	func rebuildDynamicArchiveSection() {
-		guard let archiveMenu,
-		      let startIndex = archiveMenu.items.firstIndex(where: { $0 === archiveDynamicStartMarker }),
+		guard let startIndex = archiveMenu.items.firstIndex(where: { $0 === archiveDynamicStartMarker }),
 		      let endIndex = archiveMenu.items.firstIndex(where: { $0 === archiveDynamicEndMarker }),
 		      endIndex > startIndex else {
 			return
@@ -987,8 +991,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 	}
 
 	func rebuildDynamicExtensionsSection() {
-		guard let extensionsMenu,
-		      let startIndex = extensionsMenu.items.firstIndex(where: { $0 === extensionsDynamicStartMarker }),
+		guard let startIndex = extensionsMenu.items.firstIndex(where: { $0 === extensionsDynamicStartMarker }),
 		      let endIndex = extensionsMenu.items.firstIndex(where: { $0 === extensionsDynamicEndMarker }),
 		      endIndex > startIndex else {
 			return

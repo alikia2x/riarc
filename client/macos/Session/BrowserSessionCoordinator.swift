@@ -469,6 +469,15 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		layout.stage.onClosePane = { [weak self] itemID in
 			self?.closePaneFromStage(itemID)
 		}
+		layout.stage.onReloadPaneRecovery = { [weak self] itemID in
+			self?.reloadItem(itemID, ignoreCache: false)
+		}
+		layout.stage.onClosePaneRecovery = { [weak self] itemID in
+			self?.closePaneFromStage(itemID)
+		}
+		layout.stage.onWaitPaneRecovery = { [weak self] itemID in
+			self?.recoveryMonitor.waitForUnresponsiveTab(itemID: itemID)
+		}
 		layout.stage.onCommitSplitRatios = { [weak self] ratios in
 			guard let self, let groupID = self.state.activeSplitGroup?.id else { return }
 			self.updateSplitRatios(groupID: groupID, ratios: ratios)
@@ -496,6 +505,17 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		layout.stage.peekModel.onForward = { [weak self] in
 			self?.navigatePeekForward()
+		}
+		layout.stage.peekModel.onReload = { [weak self] in
+			self?.reloadPeek()
+		}
+		layout.stage.peekModel.onWait = { [weak self] in
+			guard let self, let peekHandle = self.state.activePeek?.handle else { return }
+			guard self.hasHangMonitorAPI else { return }
+			let status = self.api.pointee.tab_wait_for_renderer?(peekHandle) ?? RI_UNSUPPORTED
+			if status != RI_UNSUPPORTED && status != RI_INVALID_HANDLE {
+				self.report(status, operation: "wait for unresponsive peek renderer")
+			}
 		}
 		layout.stage.peekModel.onExpandToTab = { [weak self] in
 			_ = self?.promotePeekToTodayTab()
@@ -1103,6 +1123,19 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	}
 
 	private func syncRecoveryOverlay() {
+		if state.activeSplitGroup != nil && layout.stage.isSplitMode {
+			layout.stage.setRecoveryState(.healthy)
+			var paneStates: [UUID: TabRecoveryState] = [:]
+			for member in state.activeSplitMembers {
+				let memberState = recoveryMonitor.state(for: member.id)
+				if memberState != .healthy {
+					paneStates[member.id] = memberState
+				}
+			}
+			layout.stage.setPaneRecoveryStates(paneStates)
+			return
+		}
+		layout.stage.setPaneRecoveryStates([:])
 		if let activeID = state.activeItem?.id,
 		   state.tabRuntime.hasLiveTab(forItemID: activeID) || recoveryMonitor.state(for: activeID) != .healthy {
 			layout.stage.setRecoveryState(recoveryMonitor.state(for: activeID))

@@ -1457,7 +1457,9 @@ struct ThemePolarRig: Equatable {
 			return
 		}
 
-		let anchor = stops[activeIndex]
+		let safeActiveIndex = stops.indices.contains(activeIndex) ? activeIndex : 0
+		activeIndex = safeActiveIndex
+		let anchor = stops[safeActiveIndex]
 		let seedSaturation = anchor.saturation < 0.12 ? ThemePolarPoint.defaultChromaticSaturation : anchor.saturation
 		let seedLightness = (anchor.lightness < 0.12 || anchor.lightness > 0.94)
 			? fallbackLightness
@@ -1475,8 +1477,8 @@ struct ThemePolarRig: Equatable {
 			return
 		}
 
+		guard let otherIdx = stops.indices.first(where: { $0 != safeActiveIndex }) else { return }
 		if isEvenlySpaced {
-			let otherIdx = stops.indices.first { $0 != activeIndex }!
 			let angle1 = ThemeColorPoint.wrapHue(anchor.clockwiseAngleFraction + 1.0 / 3.0)
 			let angle2 = ThemeColorPoint.wrapHue(anchor.clockwiseAngleFraction + 2.0 / 3.0)
 			stops[otherIdx].hue = ThemePolarPoint.hue(forClockwiseAngleFraction: angle1)
@@ -1491,7 +1493,6 @@ struct ThemePolarRig: Equatable {
 			return
 		}
 
-		let otherIdx = stops.indices.first { $0 != activeIndex }!
 		let existingOffset = ThemeColorPoint.wrapHue(
 			stops[otherIdx].clockwiseAngleFraction - anchor.clockwiseAngleFraction
 		)

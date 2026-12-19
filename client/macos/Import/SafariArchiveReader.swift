@@ -180,10 +180,10 @@ enum SafariArchiveReader {
 			guard compressedSlice.count <= remainingArchiveBudget else {
 				throw SafariArchiveError.archiveTooLarge(maxTotalUncompressedBytes)
 			}
-			if compressedSlice.isEmpty {
+			guard !compressedSlice.isEmpty, let baseAddress = compressedSlice.baseAddress else {
 				return Data()
 			}
-			return Data(bytes: compressedSlice.baseAddress!, count: compressedSlice.count)
+			return Data(bytes: baseAddress, count: compressedSlice.count)
 		case 8: // DEFLATE (raw)
 			if entry.uncompressedSize == 0 && compressedSlice.isEmpty {
 				return Data()
@@ -241,7 +241,10 @@ enum SafariArchiveReader {
 
 			while true {
 				let status = scratch.withUnsafeMutableBufferPointer { dstPtr -> compression_status in
-					stream.dst_ptr = dstPtr.baseAddress!
+					guard let dstBase = dstPtr.baseAddress else {
+						return COMPRESSION_STATUS_ERROR
+					}
+					stream.dst_ptr = dstBase
 					stream.dst_size = dstPtr.count
 					return compression_stream_process(&stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
 				}

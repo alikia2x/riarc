@@ -1031,7 +1031,7 @@ enum SettingsAndMenuTests {
 			let menuController = coordinator.mainMenuController!
 			let newSpaceBinding = ShortcutBinding(keyEquivalent: "n", modifiers: [.command, .option])
 			prefs.setCustomShortcut(newSpaceBinding, for: "newSpace")
-			let spacesMenu = menuController.spacesMenu!
+			let spacesMenu = menuController.spacesMenu
 			let spacesNewSpace = spacesMenu.items.first { ($0.representedObject as? BrowserCommand) == .newSpace }!
 			precondition(spacesNewSpace.keyEquivalent == "n" && spacesNewSpace.keyEquivalentModifierMask == [.command, .option],
 			             "Spaces -> New Space… must receive custom shortcut overrides")
@@ -1268,8 +1268,8 @@ enum SettingsAndMenuTests {
 
 			// 3d. Alternate menu items (Ctrl++, Ctrl+Tab, Shift+Cmd+R) clear when rebound and restore on reset.
 			let menuController = coordinator.mainMenuController!
-			let viewMenu = menuController.viewMenu!
-			let tabsMenu = menuController.tabsMenu!
+			let viewMenu = menuController.viewMenu
+			let tabsMenu = menuController.tabsMenu
 			let splitAlternate = viewMenu.items.first { ($0.representedObject as? BrowserCommand) == .newSplit && $0.isAlternate }!
 			let nextTabPrimary = tabsMenu.items.first { ($0.representedObject as? BrowserCommand) == .selectNextTab && !$0.isAlternate }!
 			let nextTabAlternate = tabsMenu.items.first { ($0.representedObject as? BrowserCommand) == .selectNextTab && $0.isAlternate }!

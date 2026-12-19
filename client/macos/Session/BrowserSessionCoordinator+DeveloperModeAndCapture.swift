@@ -206,7 +206,7 @@ final class DeveloperModeAndCaptureController {
 		let stagingDir = captureStagingDirectory
 		let retentionLimit = maxRetainedStagedCaptures
 		let store = stagedFileStore
-		lastCapturedPNGData = pngData
+		lastCapturedPNGData = nil
 		lastCaptureKind = kind
 
 		ioQueue.async { [weak self] in
@@ -230,6 +230,7 @@ final class DeveloperModeAndCaptureController {
 			}
 			DispatchQueue.main.async {
 				self?.lastStagedCaptureURL = stagedURL
+				self?.lastCapturedPNGData = nil
 				completion?(stagedURL)
 			}
 		}
@@ -655,6 +656,9 @@ extension BrowserSessionCoordinator {
 				) { [weak self] composed in
 					guard let self, !self.isStopped else { return }
 					self.deliverCapturedPNG(composed ?? rawPNG, kind: .portrait, urlString: urlString, saveDirectly: false)
+					if !self.layout.stage.developerModeTopBarModel.isPortraitPopoverPresented {
+						self.developerModeCaptureController.cachedPortraitPNGData = nil
+					}
 				}
 			} else {
 				self.deliverCapturedPNG(result.pngData, kind: kind, urlString: urlString, saveDirectly: false)
@@ -752,6 +756,9 @@ extension BrowserSessionCoordinator {
 			) { [weak self] composedPNG in
 				guard let self, !self.isStopped else { return }
 				self.deliverCapturedPNG(composedPNG ?? rawPNG, kind: .portrait, urlString: urlString, saveDirectly: saveDirectly)
+				if !self.layout.stage.developerModeTopBarModel.isPortraitPopoverPresented {
+					self.developerModeCaptureController.cachedPortraitPNGData = nil
+				}
 			}
 		}
 		if started.status != RI_OK {

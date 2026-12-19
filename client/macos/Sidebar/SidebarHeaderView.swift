@@ -310,13 +310,13 @@ struct SidebarHeaderView: View {
 		.onDrop(of: [SidebarViewModel.dragType], delegate: SidebarHeaderFavoritesTriggerDropDelegate(model: model))
 		.onValueChange(of: model.popoverDismissToken) { _ in
 			showingSiteControls = false
-			NavigationHistoryPreviewController.shared.hideImmediately()
+			NavigationHistoryPreviewController.shared.dismissFromViewUpdate()
 		}
 		.onValueChange(of: model.snapshot.activeItemID) { _ in
-			NavigationHistoryPreviewController.shared.hideImmediately()
+			NavigationHistoryPreviewController.shared.dismissFromViewUpdate()
 		}
 		.onValueChange(of: model.snapshot.locationURL) { _ in
-			NavigationHistoryPreviewController.shared.hideImmediately()
+			NavigationHistoryPreviewController.shared.dismissFromViewUpdate()
 		}
 	}
 

@@ -333,7 +333,10 @@ final class ArcLayoutContainerView: NSView {
             self.layoutBezelProgressView()
             self.syncCommandBarTargetHorizontalBounds()
             if self.stage.permissionModel.isPresented {
-                self.syncPermissionPopover()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.stage.permissionModel.isPresented else { return }
+                    self.syncPermissionPopover()
+                }
             }
         }
         stage.onBackdropVisibilityChanged = { [weak self] in

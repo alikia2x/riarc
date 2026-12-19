@@ -269,7 +269,11 @@ struct SidebarFolderRowView: View {
 		}
 		.onValueChange(of: model.pendingRenameItemID) { pendingID in
 			if pendingID == node.id {
-				model.pendingRenameItemID = nil
+				let targetModel = model
+				DispatchQueue.main.async { [weak targetModel] in
+					guard let targetModel, targetModel.pendingRenameItemID == node.id else { return }
+					targetModel.pendingRenameItemID = nil
+				}
 				beginRename()
 			}
 		}

@@ -1953,9 +1953,20 @@ final class SidebarViewModel: ObservableObject {
 		   let frame = frames[preview.folderID] {
 			let updatedY = frame.midY
 			if abs(updatedY - preview.rowMidYFromTop) > 0.5 {
-				let updated = FolderHoverPreviewAnchor(folderID: preview.folderID, rowMidYFromTop: updatedY)
-				hoveredFolderPreview = updated
-				onFolderPreviewChanged?(updated)
+				let folderID = preview.folderID
+				DispatchQueue.main.async { [weak self] in
+					guard let self,
+					      let current = self.hoveredFolderPreview,
+					      current.folderID == folderID,
+					      let latestFrame = self.folderRowFramesInSidebar[folderID] else {
+						return
+					}
+					let latestY = latestFrame.midY
+					guard abs(latestY - current.rowMidYFromTop) > 0.5 else { return }
+					let updated = FolderHoverPreviewAnchor(folderID: folderID, rowMidYFromTop: latestY)
+					self.hoveredFolderPreview = updated
+					self.onFolderPreviewChanged?(updated)
+				}
 			}
 		}
 	}

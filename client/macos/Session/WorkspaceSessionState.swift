@@ -45,6 +45,7 @@ struct PeekTabState: Equatable {
 	var pageThemeColor: NSColor? = nil
 	var zoomFactor: Double = 1.0
 	var pendingPermissions: [PendingPermissionPrompt] = []
+	var recoveryState: TabRecoveryState = .healthy
 }
 
 enum WindowFullScreenTransitionState: Equatable {

@@ -791,7 +791,7 @@ enum WorkspaceStoragePath {
 
 		let configuredName = (infoDictionary?["CrProductDirName"] as? String)?
 			.trimmingCharacters(in: .whitespacesAndNewlines)
-		let productDirName = (configuredName?.isEmpty == false) ? configuredName! : defaultProductDirName
+		let productDirName = configuredName.flatMap { $0.isEmpty ? nil : $0 } ?? defaultProductDirName
 
 		return appSupport.appendingPathComponent(productDirName, isDirectory: true)
 	}

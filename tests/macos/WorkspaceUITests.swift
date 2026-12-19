@@ -2646,7 +2646,10 @@ enum WorkspaceUITests {
 
 				// Leaving both folder row and preview card dismisses cleanly even while search field was auto-focused.
 				model.folderPreviewCardHoverChanged(false)
-				RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
+				let previewDismissDeadline = Date(timeIntervalSinceNow: 2.0)
+				while (model.hoveredFolderPreview != nil || !layout.folderPreviewOverlay.isHidden) && Date() < previewDismissDeadline {
+					RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+				}
 				precondition(model.hoveredFolderPreview == nil && layout.folderPreviewOverlay.isHidden && !layout.folderPreviewOverlay.isSearchFieldFocused,
 				             "leaving collapsed folder preview must dismiss and release search field focus cleanly")
 
@@ -2778,7 +2781,7 @@ enum WorkspaceUITests {
 		vm.favoritesHeaderDragChanged(active: true)
 		precondition(vm.shouldShowEmptyFavoritesDropZone)
 		vm.favoritesHeaderDragChanged(active: false)
-		let trackingDeadline = Date(timeIntervalSinceNow: 0.25)
+		let trackingDeadline = Date(timeIntervalSinceNow: 2.0)
 		while vm.shouldShowEmptyFavoritesDropZone && Date() < trackingDeadline {
 			RunLoop.main.run(mode: .eventTracking, before: Date(timeIntervalSinceNow: 0.01))
 		}
@@ -2790,7 +2793,7 @@ enum WorkspaceUITests {
 		vm.setDropTarget(.spaceHeader)
 		precondition(vm.shouldShowEmptyFavoritesDropZone && vm.dropTarget == .spaceHeader)
 		vm.clearDropTargetIfMatches { $0 == .spaceHeader }
-		let leaveDeadline = Date(timeIntervalSinceNow: 0.25)
+		let leaveDeadline = Date(timeIntervalSinceNow: 2.0)
 		while vm.shouldShowEmptyFavoritesDropZone && Date() < leaveDeadline {
 			RunLoop.main.run(mode: .eventTracking, before: Date(timeIntervalSinceNow: 0.01))
 		}

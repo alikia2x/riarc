@@ -14,8 +14,10 @@ struct CachedLocalFileMetadata {
 
 final class LocalFileMetadataCache {
 	static let shared = LocalFileMetadataCache()
+	static let defaultMaxEntries = 256
 
 	private static let freshnessTTL: TimeInterval = 5.0
+	private let maxEntries: Int
 	private let queue = DispatchQueue(label: "com.riarc.local-file-metadata", qos: .userInitiated)
 	private let lock = NSLock()
 	private struct InFlightRequest {
@@ -24,7 +26,41 @@ final class LocalFileMetadataCache {
 	}
 
 	private var entries: [String: CachedLocalFileMetadata] = [:]
+	private var accessOrder: [String] = []
 	private var inFlightRequests: [String: InFlightRequest] = [:]
+
+	init(maxEntries: Int = LocalFileMetadataCache.defaultMaxEntries) {
+		self.maxEntries = max(1, maxEntries)
+	}
+
+	var entryCount: Int {
+		lock.lock()
+		defer { lock.unlock() }
+		return entries.count
+	}
+
+	func removeAll() {
+		lock.lock()
+		entries.removeAll()
+		accessOrder.removeAll()
+		lock.unlock()
+	}
+
+	private func recordAccessLocked(_ key: String) {
+		if let idx = accessOrder.firstIndex(of: key) {
+			accessOrder.remove(at: idx)
+		}
+		accessOrder.append(key)
+	}
+
+	private func storeLocked(_ metadata: CachedLocalFileMetadata, forPath key: String) {
+		entries[key] = metadata
+		recordAccessLocked(key)
+		while entries.count > maxEntries, !accessOrder.isEmpty {
+			let evicted = accessOrder.removeFirst()
+			entries.removeValue(forKey: evicted)
+		}
+	}
 
 	static func normalizedPath(_ rawPath: String) -> String {
 		let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -37,7 +73,9 @@ final class LocalFileMetadataCache {
 		guard !path.isEmpty else { return nil }
 		lock.lock()
 		defer { lock.unlock() }
-		return entries[path]
+		guard let value = entries[path] else { return nil }
+		recordAccessLocked(path)
+		return value
 	}
 
 	func cachedIcon(forPath rawPath: String) -> NSImage? {
@@ -49,6 +87,7 @@ final class LocalFileMetadataCache {
 		guard !path.isEmpty else { return }
 		lock.lock()
 		entries.removeValue(forKey: path)
+		accessOrder.removeAll { $0 == path }
 		lock.unlock()
 	}
 
@@ -77,6 +116,7 @@ final class LocalFileMetadataCache {
 		   let cached = entries[path],
 		   Date().timeIntervalSince(cached.fetchedAt) < Self.freshnessTTL,
 		   (!includeIcon || !cached.exists || cached.icon != nil) {
+			recordAccessLocked(path)
 			lock.unlock()
 			DispatchQueue.main.async {
 				completion(cached)
@@ -127,7 +167,7 @@ final class LocalFileMetadataCache {
 				fetchedAt: Date()
 			)
 			self.lock.lock()
-			self.entries[path] = metadata
+			self.storeLocked(metadata, forPath: path)
 			let callbacks = self.inFlightRequests.removeValue(forKey: path)?.callbacks ?? []
 			self.lock.unlock()
 			DispatchQueue.main.async {

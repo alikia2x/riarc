@@ -550,7 +550,7 @@ enum BrowserDiscovery {
 				let isDefault = section["default"] == "1"
 				profileSpecs.append((
 					key: dirName,
-					name: (name?.isEmpty == false) ? name! : dirName,
+					name: name.flatMap { $0.isEmpty ? nil : $0 } ?? dirName,
 					url: profileURL,
 					isDefault: isDefault
 				))

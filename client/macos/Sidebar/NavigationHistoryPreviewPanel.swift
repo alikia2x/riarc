@@ -363,7 +363,74 @@ final class NavigationHistoryPreviewController {
 		hideImmediately()
 	}
 
+	func dismissFromViewUpdate() {
+		let hasPendingWork = showWorkItem != nil || hoverDismissWorkItem != nil
+		let hasState = isVisible
+			|| activeOwnerID != nil
+			|| !pendingEntries.isEmpty
+			|| !activeEntries.isEmpty
+			|| attachedParentWindow != nil
+			|| eventMonitor != nil
+			|| appResignObserver != nil
+			|| windowResignObserver != nil
+			|| windowCloseObserver != nil
+			|| !model.entries.isEmpty
+			|| !model.faviconsByURLKey.isEmpty
+			|| model.hoveredEntryIndex != nil
+		guard hasPendingWork || hasState else { return }
+		generation &+= 1
+		let expectedGeneration = generation
+		showWorkItem?.cancel()
+		showWorkItem = nil
+		hoverDismissWorkItem?.cancel()
+		hoverDismissWorkItem = nil
+		DispatchQueue.main.async { [weak self] in
+			guard let self, self.generation == expectedGeneration else { return }
+			self.hideImmediately()
+		}
+	}
+
+	func resetForTesting() {
+		hideImmediately()
+		if let panel {
+			if let previousParent = attachedParentWindow {
+				previousParent.removeChildWindow(panel)
+			}
+			panel.orderOut(nil)
+			panel.contentViewController = nil
+		}
+		attachedParentWindow = nil
+		hostingController = nil
+		panel = nil
+	}
+
 	func hideImmediately() {
+		let isAlreadyIdle = !isVisible
+			&& activeOwnerID == nil
+			&& pendingEntries.isEmpty
+			&& activeEntries.isEmpty
+			&& activeArrowEdge == nil
+			&& activeSelectHandler == nil
+			&& activeCardFrameInPanel == .zero
+			&& !isAnchorHovered
+			&& !isPopoverHovered
+			&& !isPinnedUntilExplicitDismiss
+			&& requestedFaviconKeys.isEmpty
+			&& showWorkItem == nil
+			&& hoverDismissWorkItem == nil
+			&& model.entries.isEmpty
+			&& model.faviconsByURLKey.isEmpty
+			&& model.hoveredEntryIndex == nil
+			&& model.onSelectEntry == nil
+			&& model.onHoverChanged == nil
+			&& attachedParentWindow == nil
+			&& eventMonitor == nil
+			&& appResignObserver == nil
+			&& windowResignObserver == nil
+			&& windowCloseObserver == nil
+		if isAlreadyIdle {
+			return
+		}
 		generation &+= 1
 		showWorkItem?.cancel()
 		showWorkItem = nil
@@ -380,9 +447,15 @@ final class NavigationHistoryPreviewController {
 		isPopoverHovered = false
 		isPinnedUntilExplicitDismiss = false
 		requestedFaviconKeys.removeAll()
-		model.entries = []
-		model.faviconsByURLKey = [:]
-		model.hoveredEntryIndex = nil
+		if !model.entries.isEmpty {
+			model.entries = []
+		}
+		if !model.faviconsByURLKey.isEmpty {
+			model.faviconsByURLKey = [:]
+		}
+		if model.hoveredEntryIndex != nil {
+			model.hoveredEntryIndex = nil
+		}
 		model.onSelectEntry = nil
 		model.onHoverChanged = nil
 		removeDismissMonitors()

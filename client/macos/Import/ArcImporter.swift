@@ -664,7 +664,7 @@ enum ArcImporter {
 			let prefsName = BrowserDiscovery.readChromiumProfileDisplayName(
 				fromProfileDir: baseDirectory.appendingPathComponent("Default", isDirectory: true)
 			)
-			let displayName = (cachedName?.isEmpty == false) ? cachedName! : ((prefsName?.isEmpty == false) ? prefsName! : "Default")
+			let displayName = [cachedName, prefsName].compactMap { $0 }.first(where: { !$0.isEmpty }) ?? "Default"
 			return ProfileSpec(
 				sourceKey: "default",
 				engineKey: "default",
@@ -680,7 +680,7 @@ enum ArcImporter {
 			let prefsName = BrowserDiscovery.readChromiumProfileDisplayName(
 				fromProfileDir: baseDirectory.appendingPathComponent(basename, isDirectory: true)
 			)
-			let displayName = (cachedName?.isEmpty == false) ? cachedName! : ((prefsName?.isEmpty == false) ? prefsName! : basename)
+			let displayName = [cachedName, prefsName].compactMap { $0 }.first(where: { !$0.isEmpty }) ?? basename
 			return ProfileSpec(
 				sourceKey: "custom:\(basename)",
 				engineKey: basename,

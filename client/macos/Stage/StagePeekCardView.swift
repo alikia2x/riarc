@@ -17,6 +17,8 @@ final class StagePeekCardModel: ObservableObject {
 
 	var onBack: (() -> Void)?
 	var onForward: (() -> Void)?
+	var onReload: (() -> Void)?
+	var onWait: (() -> Void)?
 	var onExpandToTab: (() -> Void)?
 	var onOpenInSplit: (() -> Void)?
 	var onCopyURL: (() -> Void)?
@@ -226,16 +228,19 @@ final class StagePeekContainerView: NSView {
 	static let cardCornerRadius: CGFloat = 12
 
 	let model = StagePeekCardModel()
+	let recoveryModel = StageRecoveryOverlayModel()
 	let peekHostView = StageWebHostView()
 	let cardView = NSView()
 	let cardClipView = NSView()
 	private let topBarHostingView: NSHostingView<StagePeekTopBarView>
+	let recoveryHostingView: NSHostingView<StageRecoveryOverlayView>
 	private(set) var isHTML5FullScreen = false
 	private(set) var isDismissing = false
 	private var animationToken: UInt64 = 0
 
 	override init(frame: NSRect) {
 		self.topBarHostingView = NSHostingView(rootView: StagePeekTopBarView(model: model))
+		self.recoveryHostingView = NSHostingView(rootView: StageRecoveryOverlayView(model: recoveryModel))
 		super.init(frame: frame)
 		wantsLayer = true
 		autoresizesSubviews = false
@@ -260,16 +265,42 @@ final class StagePeekContainerView: NSView {
 
 		if #available(macOS 13.0, *) {
 			topBarHostingView.sizingOptions = []
+			recoveryHostingView.sizingOptions = []
 		}
 		if #available(macOS 13.3, *) {
 			topBarHostingView.safeAreaRegions = []
+			recoveryHostingView.safeAreaRegions = []
+		}
+		recoveryHostingView.wantsLayer = true
+		recoveryHostingView.isHidden = true
+
+		recoveryModel.onReload = { [weak self] in
+			self?.model.onReload?()
+		}
+		recoveryModel.onClose = { [weak self] in
+			self?.model.onDismiss?()
+		}
+		recoveryModel.onWait = { [weak self] in
+			self?.model.onWait?()
 		}
 
 		cardClipView.addSubview(peekHostView)
+		cardClipView.addSubview(recoveryHostingView)
 		cardClipView.addSubview(topBarHostingView)
 		cardView.addSubview(cardClipView)
 		addSubview(cardView)
 		updateAppearance()
+	}
+
+	func setRecoveryState(_ state: TabRecoveryState) {
+		if recoveryModel.state != state {
+			recoveryModel.state = state
+		}
+		let shouldHide = !recoveryModel.isPresented
+		if recoveryHostingView.isHidden != shouldHide {
+			recoveryHostingView.isHidden = shouldHide
+			needsLayout = true
+		}
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -457,6 +488,8 @@ final class StagePeekContainerView: NSView {
 	func updateAppearance() {
 		let colors = BrowserAppearance.colors(for: effectiveAppearance)
 		model.colors = colors
+		recoveryModel.colors = colors
+		recoveryHostingView.appearance = effectiveAppearance
 		layer?.backgroundColor = NSColor.black.withAlphaComponent(colors.isDark ? 0.48 : 0.32).cgColor
 		cardView.layer?.shadowOpacity = colors.commandShadowOpacity
 		cardClipView.layer?.backgroundColor = colors.stage.cgColor
@@ -471,6 +504,9 @@ final class StagePeekContainerView: NSView {
 			let cardPoint = cardClipView.convert(localPoint, from: self)
 			if topBarHostingView.frame.contains(cardPoint) {
 				return topBarHostingView.hitTest(cardPoint) ?? topBarHostingView
+			}
+			if recoveryModel.isPresented && !recoveryHostingView.isHidden && recoveryHostingView.frame.contains(cardPoint) {
+				return recoveryHostingView.hitTest(cardPoint) ?? recoveryHostingView
 			}
 			return peekHostView.hitTest(cardPoint) ?? peekHostView
 		}
@@ -512,6 +548,7 @@ final class StagePeekContainerView: NSView {
 			cardView.layer?.shadowPath = nil
 			topBarHostingView.frame = .zero
 			peekHostView.frame = cardClipView.bounds
+			recoveryHostingView.frame = cardClipView.bounds
 			return
 		}
 		let cardWidth = min(max(320, bounds.width - 36), (bounds.width * 0.82).rounded())
@@ -540,5 +577,6 @@ final class StagePeekContainerView: NSView {
 			width: cardWidth,
 			height: max(0, cardHeight - barHeight)
 		)
+		recoveryHostingView.frame = peekHostView.frame
 	}
 }

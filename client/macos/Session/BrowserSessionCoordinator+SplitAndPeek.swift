@@ -313,9 +313,29 @@ extension BrowserSessionCoordinator {
 		case RI_RENDERER_TERMINATED:
 			let wasIntentional = state.tabRuntime.consumeIntentionalClose(event.tab)
 			if !wasIntentional {
-				dismissPeek(restoreFocus: true)
+				scriptTracker.cancelRequests(forTabHandle: event.tab)
+				sdkBridge.cancelPendingCaptures(forTab: event.tab)
+				if event.code != Int32(RI_RENDERER_EXIT_NORMAL.rawValue) {
+					peek.recoveryState = .crashed(reasonCode: event.code)
+					peek.isLoading = false
+					peek.loadProgress = 0.0
+					peek.pendingPermissions.removeAll()
+					peek.pageThemeColor = nil
+					state.tabRuntime.peekProvisionalURL = nil
+					state.activePeek = peek
+					syncPeekUI()
+					syncStageOverlays()
+				} else {
+					dismissPeek(restoreFocus: true)
+				}
 			}
 			return
+		case RI_RENDERER_UNRESPONSIVE:
+			peek.recoveryState = .unresponsive
+			state.activePeek = peek
+		case RI_RENDERER_RESPONSIVE:
+			peek.recoveryState = .healthy
+			state.activePeek = peek
 		case RI_CLOSE_REQUESTED:
 			dismissPeek(restoreFocus: true)
 			return
@@ -351,8 +371,79 @@ extension BrowserSessionCoordinator {
 			canGoBack: peek.canGoBack,
 			canGoForward: peek.canGoForward,
 			favicon: peek.favicon,
-			canOpenInSplit: canOpenInSplit
+			canOpenInSplit: canOpenInSplit,
+			recoveryState: peek.recoveryState
 		)
+	}
+
+	func reloadPeek() {
+		guard var peek = state.activePeek else { return }
+		scriptTracker.cancelRequests(forTabHandle: peek.handle)
+		let reloadStatus = api.pointee.tab_reload?(peek.handle, 0) ?? RI_FAILED
+		if reloadStatus == RI_OK {
+			peek.recoveryState = .healthy
+			peek.isLoading = true
+			peek.loadProgress = 0.08
+			state.activePeek = peek
+			syncPeekUI()
+			syncStageOverlays()
+			return
+		}
+		report(reloadStatus, operation: "reload peek tab")
+
+		// Process could not be reloaded in place; recreate the Peek WebContents.
+		guard let profileHandle = state.profileRuntime.handle(forProfileID: peek.profileID) else {
+			return
+		}
+		let targetURL = peek.url.isEmpty ? "about:blank" : peek.url
+		var nextHandle: ri_handle = 0
+		let createStatus = targetURL.withCString { api.pointee.tab_create?(profileHandle, $0, &nextHandle) ?? RI_FAILED }
+		report(createStatus, operation: "recreate peek tab")
+		guard createStatus == RI_OK, nextHandle != 0 else {
+			return
+		}
+		let hostPtr = Unmanaged.passUnretained(layout.stage.peekHostView.pageHostView).toOpaque()
+		let attachStatus = api.pointee.tab_attach?(nextHandle, hostPtr) ?? RI_FAILED
+		report(attachStatus, operation: "attach recreated peek tab")
+		guard attachStatus == RI_OK else {
+			closeUncommittedHandle(nextHandle, operation: "close unattached recreated peek tab")
+			return
+		}
+
+		let oldHandle = peek.handle
+		if activeContextMenu?.tab == oldHandle {
+			cancelContextMenu()
+		}
+		state.tabRuntime.markIntentionalClose(oldHandle)
+		_ = api.pointee.tab_set_visible?(oldHandle, 0)
+		_ = api.pointee.tab_detach?(oldHandle)
+		let closeStatus = api.pointee.tab_close?(oldHandle) ?? RI_FAILED
+		if closeStatus != RI_OK {
+			_ = state.tabRuntime.consumeIntentionalClose(oldHandle)
+		}
+		sdkBridge.cancelPendingCaptures(forTab: oldHandle)
+		cleanupDevToolsForClosedTab(oldHandle, itemID: nil)
+
+		state.activePeek = PeekTabState(
+			handle: nextHandle,
+			profileID: peek.profileID,
+			sourceItemID: peek.sourceItemID,
+			url: peek.url,
+			title: peek.title,
+			isLoading: true,
+			loadProgress: 0.08,
+			favicon: peek.favicon,
+			zoomFactor: peek.zoomFactor,
+			recoveryState: .healthy
+		)
+		state.tabRuntime.peekProvisionalURL = (targetURL == "about:blank") ? nil : targetURL
+		_ = api.pointee.tab_set_visible?(nextHandle, 1)
+		layout.stage.peekHostView.pageHostView.fitContent()
+		_ = api.pointee.tab_focus?(nextHandle)
+		syncDevToolsHostingForStage()
+		syncPeekUI()
+		syncStageOverlays()
+		refresh()
 	}
 
 	func copyPeekURL() {
@@ -455,6 +546,14 @@ extension BrowserSessionCoordinator {
 				syncDevToolsExemption(forTab: peek.handle, isOpen: true)
 			}
 		}
+		switch peek.recoveryState {
+		case .crashed(let reasonCode):
+			recoveryMonitor.markCrashed(itemID: newItem.id, reasonCode: reasonCode)
+		case .unresponsive:
+			recoveryMonitor.markUnresponsive(itemID: newItem.id)
+		case .healthy:
+			break
+		}
 		exitHTML5FullScreenIfNeeded(forTab: peek.handle)
 
 		reconcileStage()
@@ -541,6 +640,14 @@ extension BrowserSessionCoordinator {
 			if promoted.devToolsState?.isOpen == true {
 				syncDevToolsExemption(forTab: peek.handle, isOpen: true)
 			}
+		}
+		switch peek.recoveryState {
+		case .crashed(let reasonCode):
+			recoveryMonitor.markCrashed(itemID: newItem.id, reasonCode: reasonCode)
+		case .unresponsive:
+			recoveryMonitor.markUnresponsive(itemID: newItem.id)
+		case .healthy:
+			break
 		}
 		exitHTML5FullScreenIfNeeded(forTab: peek.handle)
 

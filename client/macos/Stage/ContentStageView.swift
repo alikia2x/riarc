@@ -528,6 +528,9 @@ final class ContentStageView: NSView {
 	var onBackPane: ((UUID) -> Void)?
 	var onForwardPane: ((UUID) -> Void)?
 	var onReloadPane: ((UUID) -> Void)?
+	var onReloadPaneRecovery: ((UUID) -> Void)?
+	var onClosePaneRecovery: ((UUID) -> Void)?
+	var onWaitPaneRecovery: ((UUID) -> Void)?
 	var onEditURLPane: ((UUID) -> Void)?
 	var onCopyLinkPane: ((UUID) -> Void)?
 	var onOpenSiteControlsPane: ((UUID) -> Void)?
@@ -712,6 +715,12 @@ final class ContentStageView: NSView {
 		guard overlayHostView.model.state != state else { return }
 		overlayHostView.model.state = state
 		overlayHostView.syncVisibilityAndLayout()
+	}
+
+	func setPaneRecoveryStates(_ statesByItemID: [UUID: TabRecoveryState]) {
+		for pane in paneViews {
+			pane.setRecoveryState(statesByItemID[pane.itemID] ?? .healthy)
+		}
 	}
 
 	func setPermissionPrompt(_ prompt: PendingPermissionPrompt?, requestingItemID: UUID? = nil) {
@@ -1118,6 +1127,15 @@ final class ContentStageView: NSView {
 			pane.headerModel.onShareSplitView = { [weak self] in
 				self?.onShareSplitView?()
 			}
+			pane.recoveryModel.onReload = { [weak self] in
+				self?.onReloadPaneRecovery?(paneID)
+			}
+			pane.recoveryModel.onClose = { [weak self] in
+				self?.onClosePaneRecovery?(paneID)
+			}
+			pane.recoveryModel.onWait = { [weak self] in
+				self?.onWaitPaneRecovery?(paneID)
+			}
 			nextPanes.append(pane)
 		}
 		paneViews = nextPanes
@@ -1205,12 +1223,14 @@ final class ContentStageView: NSView {
 		canGoBack: Bool = false,
 		canGoForward: Bool = false,
 		favicon: NSImage? = nil,
-		canOpenInSplit: Bool = true
+		canOpenInSplit: Bool = true,
+		recoveryState: TabRecoveryState = .healthy
 	) {
 		if !isPresented
 			&& !peekContainerView.model.isPresented
 			&& peekContainerView.superview == nil
 			&& !peekContainerView.isDismissing {
+			peekContainerView.setRecoveryState(.healthy)
 			return
 		}
 		let wasPresented = peekContainerView.model.isPresented && !peekContainerView.isDismissing
@@ -1223,6 +1243,7 @@ final class ContentStageView: NSView {
 		if peekContainerView.model.canGoForward != canGoForward { peekContainerView.model.canGoForward = canGoForward }
 		if peekContainerView.model.favicon !== favicon { peekContainerView.model.favicon = favicon }
 		if peekContainerView.model.canOpenInSplit != canOpenInSplit { peekContainerView.model.canOpenInSplit = canOpenInSplit }
+		peekContainerView.setRecoveryState(isPresented ? recoveryState : .healthy)
 
 		if isPresented {
 			if peekContainerView.superview !== self {
@@ -1330,7 +1351,6 @@ final class ContentStageView: NSView {
 			width: bounds.width,
 			height: max(0, bounds.height - barOccupiedHeight)
 		)
-		syncDeveloperModeBarAttachment()
 		let barFrame = NSRect(
 			x: 0,
 			y: bounds.height - barOccupiedHeight,
@@ -1373,7 +1393,7 @@ final class ContentStageView: NSView {
 			for pane in paneViews {
 				let isTarget = (pane === targetPane)
 				pane.isHidden = !isTarget
-				pane.setHTML5FullScreen(isTarget)
+				pane.setHTML5FullScreen(isTarget, layoutNow: false)
 				if isTarget && pane.frame != containerBounds {
 					pane.frame = containerBounds
 				}
@@ -1385,7 +1405,7 @@ final class ContentStageView: NSView {
 		}
 		for pane in paneViews {
 			if pane.isHidden { pane.isHidden = false }
-			pane.setHTML5FullScreen(false)
+			pane.setHTML5FullScreen(false, layoutNow: false)
 		}
 		for divider in splitDividerViews where divider.isHidden {
 			divider.isHidden = false

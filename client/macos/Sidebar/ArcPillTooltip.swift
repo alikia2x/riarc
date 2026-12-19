@@ -326,6 +326,20 @@ final class ArcTooltipController {
 		hideImmediately()
 	}
 
+	func resetForTesting() {
+		hideImmediately()
+		if let panel {
+			if let parent = attachedParentWindow {
+				parent.removeChildWindow(panel)
+			}
+			panel.orderOut(nil)
+			panel.contentViewController = nil
+		}
+		attachedParentWindow = nil
+		hostingController = nil
+		panel = nil
+	}
+
 	func hideImmediately() {
 		generation &+= 1
 		showWorkItem?.cancel()

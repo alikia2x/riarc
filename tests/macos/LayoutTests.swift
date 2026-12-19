@@ -277,35 +277,43 @@ struct LayoutTests {
 		testBrowserCommandsAndRouting()
 		testContextMenuHandling()
 		testSidebarResizeHandleCancelsDragOnFocusLossAndHide()
-		WorkspaceStoreTests.runAll()
-		WorkspaceSessionTests.runAll()
-		WorkspaceUITests.runAll()
-		WorkspaceImporterTests.runAll()
-		MultiBrowserImportTests.runAll()
-		ImportWizardTests.runAll()
-		WorkspaceArchiveTests.runAll()
-		WorkspaceUndoTests.runAll()
-		WorkspaceRecoverySleepTests.runAll()
-		WorkspaceBrowserParityTests.runAll()
-		WorkspaceDownloadsTests.runAll()
-		WorkspaceSiteControlsHistoryTests.runAll()
-		WorkspaceSplitViewTests.runAll()
-		CommandBarTests.runAll()
-		SidebarDragAndMiddleClickTests.runAll()
-		SettingsAndMenuTests.runAll()
-		ThemePickerTests.runAll()
-		ArcPolishTests.runAll()
-		SDKBridgeV2Tests.runAll()
-		DeveloperModeAndCaptureTests.runAll()
-		SiteControlsAndNavPreviewTests.runAll()
-		DevToolsHostingAndFullscreenTests.runAll()
-		ClientHardeningAndPerfTests.runAll()
-		InstantTabSwitchTests.runAll()
-		TabSwitcherTests.runAll()
-		AppMotionAndToastTests.runAll()
-		Wave2ArchitectureTests.runAll()
-		ExtensionsUXTests.runAll()
-		StatePersistenceTests.runAll()
+		let suites: [() -> Void] = [
+			WorkspaceStoreTests.runAll,
+			WorkspaceSessionTests.runAll,
+			WorkspaceUITests.runAll,
+			WorkspaceImporterTests.runAll,
+			MultiBrowserImportTests.runAll,
+			ImportWizardTests.runAll,
+			WorkspaceArchiveTests.runAll,
+			WorkspaceUndoTests.runAll,
+			WorkspaceRecoverySleepTests.runAll,
+			WorkspaceBrowserParityTests.runAll,
+			WorkspaceDownloadsTests.runAll,
+			WorkspaceSiteControlsHistoryTests.runAll,
+			WorkspaceSplitViewTests.runAll,
+			CommandBarTests.runAll,
+			SidebarDragAndMiddleClickTests.runAll,
+			SettingsAndMenuTests.runAll,
+			ThemePickerTests.runAll,
+			ArcPolishTests.runAll,
+			SDKBridgeV2Tests.runAll,
+			DeveloperModeAndCaptureTests.runAll,
+			SiteControlsAndNavPreviewTests.runAll,
+			DevToolsHostingAndFullscreenTests.runAll,
+			ClientHardeningAndPerfTests.runAll,
+			InstantTabSwitchTests.runAll,
+			TabSwitcherTests.runAll,
+			AppMotionAndToastTests.runAll,
+			Wave2ArchitectureTests.runAll,
+			ExtensionsUXTests.runAll,
+			StatePersistenceTests.runAll,
+			ClientStabilityStressTests.runAll
+		]
+		for runSuite in suites {
+			resetSharedSingletons()
+			runSuite()
+			resetSharedSingletons()
+		}
 
 		TestClipboardEnvironment.teardown()
 		let finalAutosaveKeys = snapshotStandardWindowPersistenceKeys()
@@ -320,6 +328,14 @@ struct LayoutTests {
 		)
 
 		print("All native client layout, interaction, and component tests passed cleanly.")
+	}
+
+	static func resetSharedSingletons() {
+		NavigationHistoryPreviewController.shared.resetForTesting()
+		ArcTooltipController.shared.resetForTesting()
+		MainMenuController.resetShared()
+		LocalFileMetadataCache.shared.removeAll()
+		RunLoop.main.run(until: Date())
 	}
 
 	private static func snapshotStandardWindowPersistenceKeys() -> [String: String] {

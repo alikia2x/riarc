@@ -469,7 +469,7 @@ enum SafariImporter {
 
 		var defaultItems: [SidebarItemRecord] = []
 		var pinnedSortOrder = 0
-		let includeDefault = selectedSourceProfileKeys == nil || selectedSourceProfileKeys!.contains("default")
+		let includeDefault = selectedSourceProfileKeys?.contains("default") ?? true
 
 		let topChildren = root["Children"] as? [[String: Any]] ?? []
 		for child in topChildren {
