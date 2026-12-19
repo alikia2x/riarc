@@ -2276,6 +2276,7 @@ enum SettingsAndMenuTests {
 				"Capture…",
 				"Capture Full Page",
 				"Capture in Portrait Mode",
+				"Save Page As…",
 				"Print"
 			], "File menu titles mismatch: \(fileVisibleTitles)")
 

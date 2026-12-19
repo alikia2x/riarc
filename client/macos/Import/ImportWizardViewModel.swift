@@ -359,16 +359,7 @@ final class ImportWizardViewModel: ObservableObject {
 		return Self.browserDataCategoryOrder.filter { available.contains($0) }
 	}
 
-	var showsKeychainNotice: Bool {
-		guard let browser = selectedBrowser, browser.kind.usesChromiumCrypto else { return false }
-		if selectedCategories.contains(.passwords) || selectedCategories.contains(.cookies) {
-			return true
-		}
-		if selectedCategories.contains(.autofill), previewSummary?.requiresKeychainAuthorization == true {
-			return true
-		}
-		return false
-	}
+	var showsKeychainNotice: Bool { false }
 
 	var effectiveMode: ImportMode {
 		switch repeatImportMode {
@@ -558,16 +549,7 @@ final class ImportWizardViewModel: ObservableObject {
 	}
 
 	private func resetSelectedCategoriesToDefaults(for browser: DiscoveredBrowser) {
-		let available = availableCategoriesForSelection
-		let workspaceDefaults = ImportCategory.defaultWorkspaceCategories.intersection(available)
-		if !workspaceDefaults.isEmpty {
-			selectedCategories = workspaceDefaults
-		} else {
-			selectedCategories = available.filter { !$0.requiresKeychain }
-		}
-		if browser.kind == .safariExport && available.contains(.history) {
-			selectedCategories.insert(.history)
-		}
+		selectedCategories = availableCategoriesForSelection
 	}
 
 	func pickCustomSource(_ kind: ImportCustomPickerKind) {

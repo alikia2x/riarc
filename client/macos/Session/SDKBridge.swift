@@ -686,6 +686,14 @@ final class SDKBridge {
 	// (Swift does not import C macros written with `UINT64_C(1) << N`).
 	static let capabilityNavigationLifecycle: UInt64 = 1 << 31
 	static let capabilityEditableState: UInt64 = 1 << 32
+	static let capabilityHTTPAuth: UInt64 = 1 << 38
+	static let capabilityJsDialogs: UInt64 = 1 << 39
+	static let capabilityColorChooser: UInt64 = 1 << 40
+	static let capabilityPictureInPicture: UInt64 = 1 << 41
+	static let capabilitySavePage: UInt64 = 1 << 42
+	static let capabilityDownloadPrefs: UInt64 = 1 << 43
+	static let capabilityPasswordPrompts: UInt64 = 1 << 44
+	static let capabilityAutofillPrompts: UInt64 = 1 << 45
 
 	var hasNavigationLifecycleAPI: Bool {
 		guard let reportedCapabilities else { return false }
@@ -696,6 +704,52 @@ final class SDKBridge {
 		hasAPIField(\.tab_is_focused_element_editable)
 			&& (reportedCapabilities.map { ($0 & Self.capabilityEditableState) != 0 } ?? false)
 			&& api.pointee.tab_is_focused_element_editable != nil
+	}
+
+	var hasHTTPAuthAPI: Bool {
+		hasAPIField(\.tab_respond_auth)
+			&& hasCapability(Self.capabilityHTTPAuth)
+			&& api.pointee.tab_respond_auth != nil
+	}
+
+	var hasJsDialogsAPI: Bool {
+		hasAPIField(\.tab_dispatch_beforeunload)
+			&& hasCapability(Self.capabilityJsDialogs)
+			&& api.pointee.tab_respond_js_dialog != nil
+			&& api.pointee.tab_need_beforeunload != nil
+			&& api.pointee.tab_dispatch_beforeunload != nil
+	}
+
+	var hasPictureInPictureAPI: Bool {
+		hasAPIField(\.tab_exit_picture_in_picture)
+			&& hasCapability(Self.capabilityPictureInPicture)
+			&& api.pointee.tab_is_picture_in_picture != nil
+			&& api.pointee.tab_exit_picture_in_picture != nil
+	}
+
+	var hasSavePageAPI: Bool {
+		hasAPIField(\.tab_save_page)
+			&& hasCapability(Self.capabilitySavePage)
+			&& api.pointee.tab_save_page != nil
+	}
+
+	var hasDownloadPrefsAPI: Bool {
+		hasAPIField(\.profile_set_download_prefs)
+			&& hasCapability(Self.capabilityDownloadPrefs)
+			&& api.pointee.profile_get_download_prefs != nil
+			&& api.pointee.profile_set_download_prefs != nil
+	}
+
+	var hasPasswordPromptsAPI: Bool {
+		hasAPIField(\.tab_respond_password_prompt)
+			&& hasCapability(Self.capabilityPasswordPrompts)
+			&& api.pointee.tab_respond_password_prompt != nil
+	}
+
+	var hasAutofillPromptsAPI: Bool {
+		hasAPIField(\.tab_respond_autofill_prompt)
+			&& hasCapability(Self.capabilityAutofillPrompts)
+			&& api.pointee.tab_respond_autofill_prompt != nil
 	}
 
 	var hasPendingCaptures: Bool {
@@ -802,6 +856,208 @@ final class SDKBridge {
 		}
 		let url = String(cString: cURL).trimmingCharacters(in: .whitespacesAndNewlines)
 		return url.isEmpty ? nil : url
+	}
+
+	static func authChallenge(from event: ri_event) -> SDKAuthChallenge? {
+		guard eventHasField(event, \.auth_challenge),
+		      let raw = event.auth_challenge else {
+			return nil
+		}
+		return SDKAuthChallenge(cData: raw.pointee)
+	}
+
+	static func jsDialog(from event: ri_event) -> SDKJsDialog? {
+		guard eventHasField(event, \.js_dialog),
+		      let raw = event.js_dialog else {
+			return nil
+		}
+		return SDKJsDialog(cData: raw.pointee)
+	}
+
+	static func passwordPrompt(from event: ri_event) -> SDKPasswordPrompt? {
+		guard eventHasField(event, \.password_prompt),
+		      let raw = event.password_prompt else {
+			return nil
+		}
+		return SDKPasswordPrompt(requestID: event.request_id, tabHandle: event.tab, cData: raw.pointee)
+	}
+
+	static func autofillPrompt(from event: ri_event) -> SDKAutofillPrompt? {
+		guard eventHasField(event, \.autofill_prompt),
+		      let raw = event.autofill_prompt else {
+			return nil
+		}
+		return SDKAutofillPrompt(requestID: event.request_id, tabHandle: event.tab, cData: raw.pointee)
+	}
+
+	@discardableResult
+	func respondAuth(
+		requestID: UInt64,
+		accept: Bool,
+		username: String? = nil,
+		password: String? = nil
+	) -> ri_status {
+		guard !isInvalidated else { return RI_NOT_READY }
+		guard hasHTTPAuthAPI, let fn = api.pointee.tab_respond_auth else {
+			return RI_UNSUPPORTED
+		}
+		if accept {
+			let user = username ?? ""
+			let pass = password ?? ""
+			return user.withCString { cUser in
+				pass.withCString { cPass in
+					fn(requestID, 1, cUser, cPass)
+				}
+			}
+		}
+		return fn(requestID, 0, nil, nil)
+	}
+
+	@discardableResult
+	func respondJsDialog(
+		requestID: UInt64,
+		accept: Bool,
+		promptText: String? = nil
+	) -> ri_status {
+		guard !isInvalidated else { return RI_NOT_READY }
+		guard hasJsDialogsAPI, let fn = api.pointee.tab_respond_js_dialog else {
+			return RI_UNSUPPORTED
+		}
+		if let promptText {
+			return promptText.withCString { cText in
+				fn(requestID, accept ? 1 : 0, cText)
+			}
+		}
+		return fn(requestID, accept ? 1 : 0, nil)
+	}
+
+	func needBeforeUnload(forTab tab: ri_handle) -> Bool {
+		guard !isInvalidated, tab != 0 else { return false }
+		guard hasJsDialogsAPI, let fn = api.pointee.tab_need_beforeunload else {
+			return false
+		}
+		var needed: Int32 = 0
+		guard fn(tab, &needed) == RI_OK else { return false }
+		return needed != 0
+	}
+
+	@discardableResult
+	func dispatchBeforeUnload(forTab tab: ri_handle, autoCancel: Bool = false) -> ri_status {
+		guard !isInvalidated, tab != 0 else { return RI_NOT_READY }
+		guard hasJsDialogsAPI, let fn = api.pointee.tab_dispatch_beforeunload else {
+			return RI_UNSUPPORTED
+		}
+		return fn(tab, autoCancel ? 1 : 0)
+	}
+
+	func isPictureInPicture(forTab tab: ri_handle) -> Bool? {
+		guard !isInvalidated, tab != 0 else { return nil }
+		guard hasPictureInPictureAPI, let fn = api.pointee.tab_is_picture_in_picture else {
+			return nil
+		}
+		var isPiP: Int32 = 0
+		guard fn(tab, &isPiP) == RI_OK else { return nil }
+		return isPiP != 0
+	}
+
+	@discardableResult
+	func exitPictureInPicture(forTab tab: ri_handle) -> ri_status {
+		guard !isInvalidated, tab != 0 else { return RI_NOT_READY }
+		guard hasPictureInPictureAPI, let fn = api.pointee.tab_exit_picture_in_picture else {
+			return RI_UNSUPPORTED
+		}
+		return fn(tab)
+	}
+
+	@discardableResult
+	func savePage(
+		forTab tab: ri_handle,
+		mainFilePath: String,
+		resourcesDir: String?,
+		saveType: ri_save_page_type
+	) -> ri_status {
+		guard !isInvalidated, tab != 0 else { return RI_NOT_READY }
+		guard hasSavePageAPI, let fn = api.pointee.tab_save_page else {
+			return RI_UNSUPPORTED
+		}
+		return mainFilePath.withCString { cMain in
+			if let resourcesDir, !resourcesDir.isEmpty {
+				return resourcesDir.withCString { cRes in
+					fn(tab, cMain, cRes, saveType)
+				}
+			}
+			return fn(tab, cMain, nil, saveType)
+		}
+	}
+
+	func getDownloadPrefs(forProfile profile: ri_handle) -> SDKDownloadPrefs? {
+		guard !isInvalidated, profile != 0 else { return nil }
+		guard hasDownloadPrefsAPI, let fn = api.pointee.profile_get_download_prefs else {
+			return nil
+		}
+		var needed: Int = 0
+		var promptFlag: Int32 = 0
+		let probeStatus = fn(profile, nil, 0, &needed, &promptFlag)
+		guard probeStatus == RI_OK else { return nil }
+		var dir = ""
+		if needed > 0 {
+			var buf = [CChar](repeating: 0, count: needed + 1)
+			var written: Int = 0
+			let status = buf.withUnsafeMutableBufferPointer { ptr in
+				fn(profile, ptr.baseAddress, ptr.count, &written, &promptFlag)
+			}
+			guard status == RI_OK else { return nil }
+			dir = String(cString: buf)
+		}
+		return SDKDownloadPrefs(directory: dir, promptForDownload: promptFlag != 0)
+	}
+
+	@discardableResult
+	func setDownloadPrefs(
+		forProfile profile: ri_handle,
+		downloadDir: String?,
+		promptForDownload: Int32
+	) -> ri_status {
+		guard !isInvalidated, profile != 0 else { return RI_NOT_READY }
+		guard hasDownloadPrefsAPI, let fn = api.pointee.profile_set_download_prefs else {
+			return RI_UNSUPPORTED
+		}
+		if let downloadDir {
+			return downloadDir.withCString { cDir in
+				fn(profile, cDir, promptForDownload)
+			}
+		}
+		return fn(profile, nil, promptForDownload)
+	}
+
+	@discardableResult
+	func respondPasswordPrompt(
+		requestID: UInt64,
+		decision: ri_password_prompt_decision,
+		editedUsername: String? = nil
+	) -> ri_status {
+		guard !isInvalidated else { return RI_NOT_READY }
+		guard hasPasswordPromptsAPI, let fn = api.pointee.tab_respond_password_prompt else {
+			return RI_UNSUPPORTED
+		}
+		if let editedUsername {
+			return editedUsername.withCString { cUser in
+				fn(requestID, decision, cUser)
+			}
+		}
+		return fn(requestID, decision, nil)
+	}
+
+	@discardableResult
+	func respondAutofillPrompt(
+		requestID: UInt64,
+		decision: ri_autofill_prompt_decision
+	) -> ri_status {
+		guard !isInvalidated else { return RI_NOT_READY }
+		guard hasAutofillPromptsAPI, let fn = api.pointee.tab_respond_autofill_prompt else {
+			return RI_UNSUPPORTED
+		}
+		return fn(requestID, decision)
 	}
 
 	@discardableResult

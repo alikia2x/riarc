@@ -37,6 +37,27 @@ final class SettingsViewModel: ObservableObject {
 	weak var actionDelegate: SettingsActionDelegate?
 	var onSelectTab: ((SettingsTab) -> Void)?
 	var onRequestCreateProfileModal: (() -> Void)?
+	var downloadDirectoryPicker: (() -> String?)? = {
+		guard NSApp?.activationPolicy() != .prohibited else { return nil }
+		let panel = NSOpenPanel()
+		panel.title = "Choose Download Location"
+		panel.prompt = "Select"
+		panel.canChooseFiles = false
+		panel.canChooseDirectories = true
+		panel.canCreateDirectories = true
+		panel.allowsMultipleSelection = false
+		return panel.runModal() == .OK ? panel.url?.path : nil
+	}
+
+	func chooseDownloadDirectory() {
+		if let path = downloadDirectoryPicker?(), !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+			preferences.downloadDirectoryPath = path
+		}
+	}
+
+	func resetDownloadDirectory() {
+		preferences.downloadDirectoryPath = ""
+	}
 
 	@Published var selectedTab: SettingsTab = .general
 	@Published var profiles: [ProfileRecord] = []

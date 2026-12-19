@@ -503,17 +503,20 @@ enum ImportWizardTests {
 			let vm = ImportWizardViewModel(dependencies: deps)
 			vm.start()
 			pumpRunLoop(until: { !vm.isDiscovering })
+			precondition(
+				vm.selectedCategories == Set([.pinnedTabs, .folders, .passwords]),
+				"All available categories including passwords must be selected by default"
+			)
 			vm.proceedToConfigure()
-			vm.toggleCategory(.passwords)
 			pumpRunLoop(until: { !vm.isPreviewLoading && vm.previewSummary != nil })
 
 			precondition(keychainSpy.lookupCount == 0, "Dry-run preview must never prompt macOS Keychain")
 			precondition(vm.previewCount(for: .passwords) == 1)
-			precondition(vm.showsKeychainNotice)
+			precondition(!vm.showsKeychainNotice, "Redundant Keychain notice banner must be removed")
 			precondition(vm.previewSummary?.requiresKeychainAuthorization == true)
 			vm.cancelAndCleanup()
 
-			// Autofill-only with encrypted payment card must also show Keychain notice after preview.
+			// Autofill-only with encrypted payment card also hides the redundant Keychain notice.
 			let afProfileDir = temp.appendingPathComponent("AutofillOnly")
 			try FileManager.default.createDirectory(at: afProfileDir, withIntermediateDirectories: true)
 			let webDB = afProfileDir.appendingPathComponent("Web Data")
@@ -559,7 +562,7 @@ enum ImportWizardTests {
 			precondition(keychainSpy.lookupCount == 0, "Autofill-only preview must never touch Keychain")
 			precondition(afVM.selectedCategories == [.autofill])
 			precondition(afVM.previewSummary?.requiresKeychainAuthorization == true)
-			precondition(afVM.showsKeychainNotice, "Autofill-only with encrypted payment cards must display Keychain notice")
+			precondition(!afVM.showsKeychainNotice, "Autofill-only must not display redundant Keychain notice")
 			afVM.cancelAndCleanup()
 		} catch {
 			preconditionFailure("testAsyncPreviewNoKeychainAndStaleGenerationDiscard failed: \(error)")

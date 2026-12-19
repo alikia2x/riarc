@@ -9,6 +9,9 @@ enum ArcModalID: Equatable {
 	case quitConfirmation
 	case extensionPrompt(UInt64)
 	case importWizard
+	case httpAuth(UInt64)
+	case jsDialog(UInt64)
+	case beforeUnload(UInt64)
 }
 
 enum ArcModalKeycap: Equatable {
@@ -1217,6 +1220,7 @@ private struct ArcModalAppIconBadge: View {
 struct QuitConfirmationModalView: View {
 	static let cardWidth: CGFloat = 468
 
+	var activeDownloadCount: Int = 0
 	let onQuitDontAskAgain: () -> Void
 	let onCancel: () -> Void
 	let onQuit: () -> Void
@@ -1232,17 +1236,32 @@ struct QuitConfirmationModalView: View {
 			ArcModalAppIconBadge()
 				.padding(.bottom, 2)
 
-			Text("Quit RiArc?")
-				.font(.system(size: 16, weight: .bold))
-				.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
+			VStack(alignment: .leading, spacing: 6) {
+				Text("Quit RiArc?")
+					.font(.system(size: 16, weight: .bold))
+					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
+
+				if activeDownloadCount > 0 {
+					Text(
+						activeDownloadCount == 1
+							? "1 active download will be cancelled."
+							: "\(activeDownloadCount) active downloads will be cancelled."
+					)
+					.font(.system(size: 12.5))
+					.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
+					.fixedSize(horizontal: false, vertical: true)
+				}
+			}
 
 			HStack(spacing: 8) {
-				ArcModalButton(
-					title: "Quit, and don't ask again",
-					role: .secondary,
-					accessibilityID: "quitModalDontAskAgainButton",
-					action: onQuitDontAskAgain
-				)
+				if activeDownloadCount == 0 {
+					ArcModalButton(
+						title: "Quit, and don't ask again",
+						role: .secondary,
+						accessibilityID: "quitModalDontAskAgainButton",
+						action: onQuitDontAskAgain
+					)
+				}
 
 				Spacer(minLength: 4)
 

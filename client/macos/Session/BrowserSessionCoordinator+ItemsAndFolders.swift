@@ -218,6 +218,9 @@ extension BrowserSessionCoordinator {
 
 	func closeItem(_ itemID: UUID) {
 		guard let item = state.item(for: itemID), item.kind == .tab else { return }
+		if dispatchBeforeUnloadForCloseIfNeeded(itemID: itemID) {
+			return
+		}
 		if item.section == .favorite || item.section == .pinned {
 			_ = unloadPinnedOrFavoriteItem(itemID, recordUndo: true)
 			return

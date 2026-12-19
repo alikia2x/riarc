@@ -225,6 +225,43 @@ private struct GeneralSettingsPane: View {
 				SettingsCard(isDark: isDark) {
 					HStack(spacing: 12) {
 						VStack(alignment: .leading, spacing: 2) {
+							Text("Download location")
+								.font(.system(size: 13))
+								.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))
+							Text(viewModel.preferences.displayDownloadDirectoryName)
+								.font(.system(size: 11.5))
+								.foregroundColor(SettingsSurfacePalette.secondaryText(isDark: isDark))
+								.lineLimit(1)
+								.truncationMode(.middle)
+						}
+						Spacer(minLength: 8)
+						if !viewModel.preferences.downloadDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+							SettingsActionPillButton(title: "Reset", isDark: isDark) {
+								viewModel.resetDownloadDirectory()
+							}
+						}
+						SettingsActionPillButton(title: "Choose…", isDark: isDark) {
+							viewModel.chooseDownloadDirectory()
+						}
+					}
+					.padding(.horizontal, 14)
+					.padding(.vertical, 10)
+
+					SettingsRowDivider(isDark: isDark)
+
+					SettingsToggleRow(
+						title: "Ask where to save each file",
+						isOn: Binding(
+							get: { viewModel.preferences.promptForDownload },
+							set: { viewModel.preferences.promptForDownload = $0 }
+						),
+						isDark: isDark
+					)
+				}
+
+				SettingsCard(isDark: isDark) {
+					HStack(spacing: 12) {
+						VStack(alignment: .leading, spacing: 2) {
 							Text("Default browser")
 								.font(.system(size: 13, weight: .regular))
 								.foregroundColor(SettingsSurfacePalette.primaryText(isDark: isDark))

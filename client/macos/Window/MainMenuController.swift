@@ -420,6 +420,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		)
 		captureFullPageItem.target = self
 		add(.capturePortrait, to: file, titleOverride: "Capture in Portrait Mode")
+		add(.savePage, to: file, titleOverride: "Save Page As…")
 		add(.print, to: file, titleOverride: "Print", shortcutID: "print")
 		fileMenuItem.submenu = file
 		mainMenu.addItem(fileMenuItem)

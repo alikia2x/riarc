@@ -73,6 +73,20 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var lastSyncedSearchEngineByProfileID: [UUID: BrowserPreferences.SearchEngineSyncSpec] = [:]
 	var inFlightSearchEngineSyncByProfileID: [UUID: (requestID: UInt64, spec: BrowserPreferences.SearchEngineSyncSpec)] = [:]
 	var nextSearchEngineSyncRequestID: UInt64 = UInt64(1) << 63
+	var lastSyncedDownloadPrefsByProfileID: [UUID: BrowserPreferences.DownloadPrefsSyncSpec] = [:]
+	var pendingAuthRequests: [UInt64: PendingAuthRequest] = [:]
+	var pendingJsDialogs: [UInt64: PendingJsDialogRequest] = [:]
+	var pendingBeforeUnloadCloseItemIDs: [ri_handle: UUID] = [:]
+	var pendingBeforeUnloadQuitHandles: Set<ri_handle> = []
+	var pendingBeforeUnloadBypassHandles: Set<ri_handle> = []
+	var pendingQuitAfterBeforeUnload = false
+	var activeAuthModalRequestID: UInt64?
+	var activeJsDialogModalRequestID: UInt64?
+	let credentialPopoverController = StageCredentialPopoverController()
+	let credentialPopoverModel = StageCredentialPopoverModel()
+	var savePagePanelProvider: (String, String) -> SavePageDestination? = { title, url in
+		BrowserSessionCoordinator.defaultSavePageDestination(suggestedTitle: title, currentURL: url)
+	}
 	private(set) var isStopped = false
 	let developerModeCaptureController: DeveloperModeAndCaptureController
 	let extensionsController: ExtensionsController
@@ -409,6 +423,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			queue: .main
 		) { [weak self] _ in
 			self?.syncSearchEngineToAllLoadedProfiles()
+			self?.syncDownloadPrefsToAllLoadedProfiles()
 			self?.refresh()
 		}
 		appResignActiveObserver = NotificationCenter.default.addObserver(
@@ -444,6 +459,19 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		layout.stage.permissionModel.onRespond = { [weak self] requestID, decision in
 			self?.respondToPermission(requestID: requestID, decision: decision)
+		}
+		credentialPopoverModel.onRespondPassword = { [weak self] requestID, decision, editedUsername in
+			_ = self?.respondToPasswordPrompt(
+				requestID: requestID,
+				decision: decision,
+				editedUsername: editedUsername
+			)
+		}
+		credentialPopoverModel.onRespondAutofill = { [weak self] requestID, decision in
+			_ = self?.respondToAutofillPrompt(
+				requestID: requestID,
+				decision: decision
+			)
 		}
 		layout.stage.findModel.onQueryChanged = { [weak self] query, matchCase in
 			self?.findInActiveTab(query: query, forward: true, matchCase: matchCase, findNext: false)
@@ -576,6 +604,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		backgroundImportOpenedProfileIDs.removeAll()
 		activeImportWizardViewModel?.cancelAndCleanup()
 		activeImportWizardViewModel = nil
+		cancelAllWebPlatformState()
 		uninstallDockMenuProvider()
 		sdkBridge.invalidate()
 
@@ -1138,6 +1167,8 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		if let peek = state.activePeek {
 			layout.stage.setPermissionPrompt(peek.pendingPermissions.first, requestingItemID: nil)
 			layout.syncPermissionPopover(requestingItemID: nil)
+			credentialPopoverController.dismiss()
+			credentialPopoverModel.setPrompt(nil)
 			layout.stage.setFindState(TabFindState())
 			return
 		}
@@ -1164,6 +1195,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		}
 		layout.stage.setPermissionPrompt(resolvedPrompt, requestingItemID: requestingItemID)
 		layout.syncPermissionPopover(requestingItemID: requestingItemID)
+		syncCredentialPopover(requestingItemID: requestingItemID)
 	}
 
 	private func syncRecoveryOverlay() {

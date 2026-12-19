@@ -66,12 +66,14 @@ struct LiveTabRuntimeState {
 	var committedURL: String? = nil
 	var observedPageTitle: ObservedPageTitle? = nil
 
-	// Media, zoom, find, permissions
+	// Media, zoom, find, permissions, prompts
 	var isAudible: Bool = false
 	var isMuted: Bool = false
+	var isPictureInPicture: Bool = false
 	var zoomFactor: Double = 1.0
 	var findState: TabFindState = TabFindState()
 	var pendingPermissions: [PendingPermissionPrompt] = []
+	var pendingCredentialPrompts: [StageCredentialPrompt] = []
 
 	// Visual / favicon / theme
 	var faviconRevision: UInt64 = 0
@@ -448,15 +450,17 @@ final class TabRuntimeRegistry {
 		forItemID itemID: UUID,
 		clearPendingScroll: Bool = true,
 		clearAudioExemption: Bool = true,
-		clearDevToolsExemption: Bool = true
+		clearDevToolsExemption: Bool = true,
+		clearPictureInPictureExemption: Bool = true
 	) -> RemovedLiveTab? {
 		if clearPendingScroll {
 			pendingScrollRestoreByItemID.removeValue(forKey: itemID)
 		}
-		if clearAudioExemption || clearDevToolsExemption {
+		if clearAudioExemption || clearDevToolsExemption || clearPictureInPictureExemption {
 			if var flags = exemptionsByItemID[itemID] {
 				if clearAudioExemption { flags.isPlayingAudio = false }
 				if clearDevToolsExemption { flags.hasOpenDevTools = false }
+				if clearPictureInPictureExemption { flags.isPictureInPicture = false }
 				if flags == TabExemptionFlags() {
 					exemptionsByItemID.removeValue(forKey: itemID)
 				} else {

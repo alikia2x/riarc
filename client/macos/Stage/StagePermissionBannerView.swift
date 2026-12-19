@@ -37,6 +37,30 @@ final class StagePermissionBannerModel: ObservableObject {
 			return "mic.fill"
 		case Int32(RI_PERMISSION_VIDEO_CAPTURE.rawValue):
 			return "video.fill"
+		case Int32(RI_PERMISSION_CLIPBOARD_READ_WRITE.rawValue):
+			return "doc.on.clipboard.fill"
+		case Int32(RI_PERMISSION_DISPLAY_CAPTURE.rawValue):
+			return "rectangle.inset.filled.and.person.filled"
+		case Int32(RI_PERMISSION_AUTOMATIC_DOWNLOADS.rawValue):
+			return "arrow.down.circle.fill"
+		case Int32(RI_PERMISSION_MIDI_SYSEX.rawValue):
+			return "pianokeys"
+		case Int32(RI_PERMISSION_WINDOW_MANAGEMENT.rawValue):
+			return "macwindow.on.rectangle"
+		case Int32(RI_PERMISSION_IDLE_DETECTION.rawValue):
+			return "moon.zzz.fill"
+		case Int32(RI_PERMISSION_LOCAL_FONTS.rawValue):
+			return "textformat"
+		case Int32(RI_PERMISSION_KEYBOARD_LOCK.rawValue):
+			return "keyboard.fill"
+		case Int32(RI_PERMISSION_POINTER_LOCK.rawValue):
+			return "cursorarrow.click"
+		case Int32(RI_PERMISSION_LOCAL_NETWORK.rawValue), Int32(RI_PERMISSION_LOOPBACK_NETWORK.rawValue):
+			return "network"
+		case Int32(RI_PERMISSION_SENSORS.rawValue):
+			return "gyroscope"
+		case Int32(RI_PERMISSION_STORAGE_ACCESS.rawValue):
+			return "externaldrive.fill"
 		default:
 			return "hand.raised.fill"
 		}
@@ -52,6 +76,32 @@ final class StagePermissionBannerModel: ObservableObject {
 			return "use your microphone"
 		case Int32(RI_PERMISSION_VIDEO_CAPTURE.rawValue):
 			return "use your camera"
+		case Int32(RI_PERMISSION_CLIPBOARD_READ_WRITE.rawValue):
+			return "read and write your clipboard"
+		case Int32(RI_PERMISSION_DISPLAY_CAPTURE.rawValue):
+			return "share your screen"
+		case Int32(RI_PERMISSION_AUTOMATIC_DOWNLOADS.rawValue):
+			return "download multiple files"
+		case Int32(RI_PERMISSION_MIDI_SYSEX.rawValue):
+			return "use your MIDI devices"
+		case Int32(RI_PERMISSION_WINDOW_MANAGEMENT.rawValue):
+			return "manage windows across displays"
+		case Int32(RI_PERMISSION_IDLE_DETECTION.rawValue):
+			return "know when you're actively using this device"
+		case Int32(RI_PERMISSION_LOCAL_FONTS.rawValue):
+			return "use fonts installed on your Mac"
+		case Int32(RI_PERMISSION_KEYBOARD_LOCK.rawValue):
+			return "capture keyboard shortcuts"
+		case Int32(RI_PERMISSION_POINTER_LOCK.rawValue):
+			return "lock your pointer"
+		case Int32(RI_PERMISSION_LOCAL_NETWORK.rawValue):
+			return "find devices on your local network"
+		case Int32(RI_PERMISSION_LOOPBACK_NETWORK.rawValue):
+			return "connect to apps on this device"
+		case Int32(RI_PERMISSION_SENSORS.rawValue):
+			return "use motion sensors"
+		case Int32(RI_PERMISSION_STORAGE_ACCESS.rawValue):
+			return "use cookies and site data"
 		default:
 			return "use this feature"
 		}

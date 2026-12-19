@@ -209,6 +209,71 @@ struct SidebarSiteControlsView: View {
 			type: Int32(RI_PERMISSION_NOTIFICATIONS.rawValue),
 			label: "Notifications",
 			symbol: "bell.fill"
+		),
+		SitePermissionDefinition(
+			type: Int32(RI_PERMISSION_CLIPBOARD_READ_WRITE.rawValue),
+			label: "Clipboard",
+			symbol: "doc.on.clipboard.fill"
+		),
+		SitePermissionDefinition(
+			type: Int32(RI_PERMISSION_DISPLAY_CAPTURE.rawValue),
+			label: "Screen Capture",
+			symbol: "rectangle.inset.filled.and.person.filled"
+		),
+		SitePermissionDefinition(
+			type: Int32(RI_PERMISSION_AUTOMATIC_DOWNLOADS.rawValue),
+			label: "Automatic Downloads",
+			symbol: "arrow.down.circle.fill"
+		),
+		SitePermissionDefinition(
+			type: Int32(RI_PERMISSION_MIDI_SYSEX.rawValue),
+			label: "MIDI Devices",
+			symbol: "pianokeys"
+		),
+		SitePermissionDefinition(
+			type: Int32(RI_PERMISSION_WINDOW_MANAGEMENT.rawValue),
+			label: "Window Management",
+			symbol: "macwindow.on.rectangle"
+		),
+		SitePermissionDefinition(
+			type: Int32(RI_PERMISSION_IDLE_DETECTION.rawValue),
+			label: "Idle Detection",
+			symbol: "moon.zzz.fill"
+		),
+		SitePermissionDefinition(
+			type: Int32(RI_PERMISSION_LOCAL_FONTS.rawValue),
+			label: "Local Fonts",
+			symbol: "textformat"
+		),
+		SitePermissionDefinition(
+			type: Int32(RI_PERMISSION_KEYBOARD_LOCK.rawValue),
+			label: "Keyboard Lock",
+			symbol: "keyboard.fill"
+		),
+		SitePermissionDefinition(
+			type: Int32(RI_PERMISSION_POINTER_LOCK.rawValue),
+			label: "Pointer Lock",
+			symbol: "cursorarrow.click"
+		),
+		SitePermissionDefinition(
+			type: Int32(RI_PERMISSION_LOCAL_NETWORK.rawValue),
+			label: "Local Network",
+			symbol: "network"
+		),
+		SitePermissionDefinition(
+			type: Int32(RI_PERMISSION_LOOPBACK_NETWORK.rawValue),
+			label: "Loopback Network",
+			symbol: "network"
+		),
+		SitePermissionDefinition(
+			type: Int32(RI_PERMISSION_SENSORS.rawValue),
+			label: "Motion Sensors",
+			symbol: "gyroscope"
+		),
+		SitePermissionDefinition(
+			type: Int32(RI_PERMISSION_STORAGE_ACCESS.rawValue),
+			label: "Embedded Content",
+			symbol: "externaldrive.fill"
 		)
 	]
 

@@ -872,10 +872,11 @@ enum WorkspaceSiteControlsHistoryTests {
 			)
 
 			// Opening Site Controls refreshes permissions from Chromium HostContentSettingsMap.
+			let expectedPermissionCount = BrowserSessionCoordinator.managedPermissionTypes.count
 			coordinator.sidebarRefreshSiteControls()
 			precondition(
-				SiteControlsMockSDK.permissionQueryCount == queryCountBeforeRefresh + 4,
-				"opening Site Controls must re-query the 4 managed permissions from Chromium"
+				SiteControlsMockSDK.permissionQueryCount == queryCountBeforeRefresh + expectedPermissionCount,
+				"opening Site Controls must re-query the \(expectedPermissionCount) managed permissions from Chromium"
 			)
 
 			// Site Controls edits write directly to Chromium HostContentSettingsMap.

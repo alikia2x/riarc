@@ -112,6 +112,8 @@ extension BrowserSessionCoordinator {
 			return recoveryMonitor.state(for: activeID) == .healthy
 		case .viewSource:
 			return state.activeSpace != nil && state.isActiveProfileReady && viewableSourceURLForActiveTab() != nil
+		case .savePage:
+			return state.activeAttachedHandle != nil && sdkBridge.hasSavePageAPI
 		case .zoomIn, .zoomOut, .resetZoom,
 		     .toggleMuteTab, .print, .toggleDevTools,
 		     .toggleConsole, .showNetworkInspector, .inspectElement,
@@ -494,6 +496,8 @@ extension BrowserSessionCoordinator {
 			}
 		case .sleepTab:
 			sleepActiveTab()
+		case .savePage:
+			savePageAsForActiveTab()
 		case .print:
 			printActiveTab()
 		case .viewSource:
@@ -1158,7 +1162,7 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
-	func presentQuitConfirmationModal() {
+	func presentQuitConfirmationModal(activeDownloadCount: Int = 0) {
 		bringMainWindowToFrontForModal()
 		if let existing = ArcModalPresenter.activeOverlay(in: window), existing.modalID == .quitConfirmation {
 			window.makeFirstResponder(existing)
@@ -1170,7 +1174,9 @@ extension BrowserSessionCoordinator {
 		}
 		let performQuitDontAskAgain: () -> Void = { [weak self] in
 			guard let self else { return }
-			self.preferences.warnBeforeQuitting = false
+			if activeDownloadCount == 0 {
+				self.preferences.warnBeforeQuitting = false
+			}
 			self.performImmediateQuit()
 		}
 		ArcModalPresenter.present(
@@ -1179,9 +1185,10 @@ extension BrowserSessionCoordinator {
 			accessibilityIdentifier: "quitConfirmationModalOverlay",
 			focusOverlayImmediately: true,
 			onConfirm: performQuit,
-			onSecondaryAction: performQuitDontAskAgain
+			onSecondaryAction: activeDownloadCount == 0 ? performQuitDontAskAgain : nil
 		) { dismissOverlay in
 			QuitConfirmationModalView(
+				activeDownloadCount: activeDownloadCount,
 				onQuitDontAskAgain: {
 					dismissOverlay()
 					performQuitDontAskAgain()
@@ -1197,7 +1204,10 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
-	private func performImmediateQuit() {
+	func performImmediateQuit() {
+		if dispatchBeforeUnloadForQuitIfNeeded() {
+			return
+		}
 		_ = api.pointee.request_quit?()
 	}
 
@@ -1268,8 +1278,9 @@ extension BrowserSessionCoordinator {
 	}
 
 	func requestApplicationQuit() {
-		if preferences.warnBeforeQuitting {
-			presentQuitConfirmationModal()
+		let activeCount = activeDownloadCount
+		if activeCount > 0 || preferences.warnBeforeQuitting {
+			presentQuitConfirmationModal(activeDownloadCount: activeCount)
 			return
 		}
 		performImmediateQuit()

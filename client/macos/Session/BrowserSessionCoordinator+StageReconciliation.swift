@@ -379,6 +379,7 @@ extension BrowserSessionCoordinator {
 		scriptTracker.cancelRequests(forTabHandle: handle)
 		cancelBackgroundThumbnailCapture(forTab: handle)
 		sdkBridge.cancelPendingCaptures(forTab: handle)
+		cancelWebPlatformState(forTabHandle: handle)
 		cleanupDevToolsForClosedTab(handle, itemID: itemID)
 		state.tabRuntime.removeLiveRuntime(
 			forItemID: itemID,

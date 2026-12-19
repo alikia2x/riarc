@@ -63,6 +63,7 @@ enum BrowserCommand: Equatable {
     case resetZoom
     case toggleMuteTab
     case sleepTab
+    case savePage
     case print
     case viewSource
     case toggleDevTools
@@ -125,6 +126,7 @@ enum BrowserCommand: Equatable {
         case .resetZoom: return "Actual Size"
         case .toggleMuteTab: return "Mute / Unmute Tab"
         case .sleepTab: return "Sleep Tab"
+        case .savePage: return "Save Page As…"
         case .print: return "Print…"
         case .viewSource: return "View Source"
         case .toggleDevTools: return "Toggle Developer Tools"
@@ -185,6 +187,7 @@ enum BrowserCommand: Equatable {
         case .resetZoom: return "0"
         case .toggleMuteTab: return ""
         case .sleepTab: return ""
+        case .savePage: return ""
         case .print: return "p"
         case .viewSource: return "u"
         case .toggleDevTools: return "i"
@@ -224,7 +227,7 @@ enum BrowserCommand: Equatable {
             return [.control, .shift]
         case .separateFromSplit, .expandCurrentSplit, .clearCookiesAndRefresh, .clearCacheAndRefresh,
              .togglePinnedTabsCollapsed, .revealTabInSidebar, .resetPinnedTab, .resetAllTabsInSpace,
-             .newFolder, .newSpace, .toggleMuteTab, .sleepTab, .importWorkspace, .openImportWizard,
+             .newFolder, .newSpace, .toggleMuteTab, .sleepTab, .savePage, .importWorkspace, .openImportWizard,
              .showNetworkInspector, .capturePortrait, .toggleSplitOrientation:
             return []
         }
@@ -244,7 +247,7 @@ enum BrowserCommand: Equatable {
              .reload, .reloadIgnoringCache, .clearCookiesAndRefresh, .clearCacheAndRefresh,
              .stop, .back, .forward, .togglePinActiveTab, .resetPinnedTab,
              .find, .findNext, .findPrevious, .zoomIn, .zoomOut, .resetZoom,
-             .toggleMuteTab, .sleepTab, .print, .viewSource, .toggleDevTools,
+             .toggleMuteTab, .sleepTab, .savePage, .print, .viewSource, .toggleDevTools,
              .toggleConsole, .showNetworkInspector, .inspectElement, .toggleDeveloperMode,
              .capturePortion, .capturePortrait, .copyCleanURL, .copyURLAsMarkdown:
             return .tab

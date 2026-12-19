@@ -306,6 +306,7 @@ struct LayoutTests {
 			AppMotionAndToastTests.runAll,
 			Wave2ArchitectureTests.runAll,
 			ExtensionsUXTests.runAll,
+			Wave2CPlatformUITests.runAll,
 			StatePersistenceTests.runAll,
 			ClientStabilityStressTests.runAll,
 			WindowBehaviorTests.runAll

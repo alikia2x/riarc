@@ -10,21 +10,43 @@ struct ActiveContextMenu {
 final class ContextMenuReceiver: NSObject {
 	var selectedAction: ri_context_menu_action = RI_CONTEXT_ACTION_NONE
 	var selectedDynamicCommandID: Int32?
+	var selectedMisspellingIndex: Int32?
 	var selectedOpenInPeek = false
+	var selectedOpenInSplit = false
 	var speechAction: ((Int) -> Void)?
 
 	@objc func handleAction(_ sender: NSMenuItem) {
 		selectedOpenInPeek = false
+		selectedOpenInSplit = false
+		selectedMisspellingIndex = nil
 		selectedAction = ri_context_menu_action(rawValue: UInt32(sender.tag))
 	}
 
 	@objc func handlePeekLinkAction(_ sender: NSMenuItem) {
 		selectedOpenInPeek = true
+		selectedOpenInSplit = false
+		selectedMisspellingIndex = nil
 		selectedAction = RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB
+	}
+
+	@objc func handleOpenLinkInSplitAction(_ sender: NSMenuItem) {
+		selectedOpenInPeek = false
+		selectedOpenInSplit = true
+		selectedMisspellingIndex = nil
+		selectedAction = RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB
+	}
+
+	@objc func handleReplaceMisspellingAction(_ sender: NSMenuItem) {
+		selectedOpenInPeek = false
+		selectedOpenInSplit = false
+		selectedMisspellingIndex = Int32(sender.tag)
+		selectedAction = RI_CONTEXT_ACTION_REPLACE_MISSPELLING
 	}
 
 	@objc func handleDynamicAction(_ sender: NSMenuItem) {
 		selectedOpenInPeek = false
+		selectedOpenInSplit = false
+		selectedMisspellingIndex = nil
 		selectedDynamicCommandID = Int32(sender.tag)
 	}
 
@@ -116,6 +138,18 @@ extension BrowserSessionCoordinator {
 		return (false, false)
 	}
 
+	static func contextMenuDataHasField<T>(
+		_ data: ri_context_menu_data,
+		_ keyPath: KeyPath<ri_context_menu_data, T>
+	) -> Bool {
+		guard let structSizeOffset = MemoryLayout<ri_context_menu_data>.offset(of: \.struct_size),
+		      Int(data.struct_size) >= structSizeOffset + MemoryLayout<UInt32>.size,
+		      let offset = MemoryLayout<ri_context_menu_data>.offset(of: keyPath) else {
+			return false
+		}
+		return Int(data.struct_size) >= offset + MemoryLayout<T>.size
+	}
+
 	func buildContextMenu(
 		data: ri_context_menu_data,
 		receiver: ContextMenuReceiver,
@@ -128,6 +162,20 @@ extension BrowserSessionCoordinator {
 		let srcURL = data.src_url.map { String(cString: $0) } ?? ""
 		let selectionText = data.selection_text.map { String(cString: $0) } ?? ""
 		let providerName = data.search_provider_name.map { String(cString: $0) } ?? ""
+		let misspelledWord: String = Self.contextMenuDataHasField(data, \.misspelled_word)
+			? (data.misspelled_word.map { String(cString: $0) } ?? "")
+			: ""
+		var dictionarySuggestions: [String] = []
+		if Self.contextMenuDataHasField(data, \.dictionary_suggestion_count),
+		   let suggestionsPtr = data.dictionary_suggestions,
+		   data.dictionary_suggestion_count > 0 {
+			for index in 0..<data.dictionary_suggestion_count {
+				if let raw = suggestionsPtr[index] {
+					dictionarySuggestions.append(String(cString: raw))
+				}
+			}
+		}
+
 		let flags = data.flags
 		let isEditable = flags & UInt64(RI_CONTEXT_FLAG_EDITABLE) != 0
 		let canUndo = flags & UInt64(RI_CONTEXT_FLAG_CAN_UNDO) != 0
@@ -141,17 +189,67 @@ extension BrowserSessionCoordinator {
 		let canCopyHighlight = flags & UInt64(RI_CONTEXT_FLAG_CAN_COPY_LINK_TO_HIGHLIGHT) != 0
 		let canPrint = flags & UInt64(RI_CONTEXT_FLAG_CAN_PRINT) != 0
 		let canInspect = flags & UInt64(RI_CONTEXT_FLAG_CAN_INSPECT) != 0
+		let canSaveImage = flags & UInt64(RI_CONTEXT_FLAG_CAN_SAVE_IMAGE) != 0
+		let canCopyImage = flags & UInt64(RI_CONTEXT_FLAG_CAN_COPY_IMAGE) != 0
+		let canSaveLink = flags & UInt64(RI_CONTEXT_FLAG_CAN_SAVE_LINK) != 0
+		let canSaveMedia = flags & UInt64(RI_CONTEXT_FLAG_CAN_SAVE_MEDIA) != 0
+		let isMedia = flags & UInt64(RI_CONTEXT_FLAG_IS_MEDIA) != 0
+		let mediaIsVideo = flags & UInt64(RI_CONTEXT_FLAG_MEDIA_IS_VIDEO) != 0
+		let mediaIsAudio = flags & UInt64(RI_CONTEXT_FLAG_MEDIA_IS_AUDIO) != 0
+		let mediaPaused = flags & UInt64(RI_CONTEXT_FLAG_MEDIA_PAUSED) != 0
+		let mediaMuted = flags & UInt64(RI_CONTEXT_FLAG_MEDIA_MUTED) != 0
+		let mediaLoop = flags & UInt64(RI_CONTEXT_FLAG_MEDIA_LOOP) != 0
+		let mediaControls = flags & UInt64(RI_CONTEXT_FLAG_MEDIA_CONTROLS) != 0
+		let mediaCanLoop = flags & UInt64(RI_CONTEXT_FLAG_MEDIA_CAN_LOOP) != 0
+		let mediaCanToggleControls = flags & UInt64(RI_CONTEXT_FLAG_MEDIA_CAN_TOGGLE_CONTROLS) != 0
+		let mediaCanPiP = flags & UInt64(RI_CONTEXT_FLAG_MEDIA_CAN_PIP) != 0
+		let mediaIsPiP = flags & UInt64(RI_CONTEXT_FLAG_MEDIA_IS_PIP) != 0
+		let mediaInError = flags & UInt64(RI_CONTEXT_FLAG_MEDIA_IN_ERROR) != 0
+		let isSubframe = flags & UInt64(RI_CONTEXT_FLAG_IS_SUBFRAME) != 0
+		let canViewSource = flags & UInt64(RI_CONTEXT_FLAG_CAN_VIEW_SOURCE) != 0
 		let shortSelection = Self.truncatedSelectionTitle(selectionText)
 
-		func addItem(title: String, action: ri_context_menu_action, enabled: Bool = true) {
+		@discardableResult
+		func addItem(
+			title: String,
+			action: ri_context_menu_action,
+			enabled: Bool = true,
+			checked: Bool = false
+		) -> NSMenuItem {
 			let item = NSMenuItem(title: title, action: #selector(ContextMenuReceiver.handleAction(_:)), keyEquivalent: "")
 			item.target = receiver
 			item.tag = Int(action.rawValue)
 			item.isEnabled = enabled
+			item.state = checked ? .on : .off
 			menu.addItem(item)
+			return item
+		}
+
+		if isEditable && !misspelledWord.isEmpty {
+			if !dictionarySuggestions.isEmpty {
+				for (index, suggestion) in dictionarySuggestions.enumerated() {
+					let item = NSMenuItem(
+						title: suggestion,
+						action: #selector(ContextMenuReceiver.handleReplaceMisspellingAction(_:)),
+						keyEquivalent: ""
+					)
+					item.target = receiver
+					item.tag = index
+					item.isEnabled = true
+					item.representedObject = "replaceMisspelling"
+					menu.addItem(item)
+				}
+			} else {
+				let noGuesses = NSMenuItem(title: "No Guesses Found", action: nil, keyEquivalent: "")
+				noGuesses.isEnabled = false
+				menu.addItem(noGuesses)
+			}
+			menu.addItem(NSMenuItem.separator())
+			addItem(title: "Add to Dictionary", action: RI_CONTEXT_ACTION_ADD_TO_DICTIONARY)
 		}
 
 		if canLookUp && !shortSelection.isEmpty {
+			if menu.numberOfItems > 0 { menu.addItem(NSMenuItem.separator()) }
 			addItem(title: "Look Up “\(shortSelection)”", action: RI_CONTEXT_ACTION_LOOK_UP)
 		}
 
@@ -167,17 +265,89 @@ extension BrowserSessionCoordinator {
 			peekItem.representedObject = "peekLink"
 			menu.addItem(peekItem)
 			addItem(title: "Open Link in New Tab", action: RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB)
+			let splitItem = NSMenuItem(
+				title: "Open Link in Split View",
+				action: #selector(ContextMenuReceiver.handleOpenLinkInSplitAction(_:)),
+				keyEquivalent: ""
+			)
+			splitItem.target = receiver
+			splitItem.tag = Int(RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB.rawValue)
+			splitItem.representedObject = "openLinkInSplit"
+			menu.addItem(splitItem)
 			addItem(title: "Open Link", action: RI_CONTEXT_ACTION_OPEN_LINK_CURRENT_TAB)
+			if canSaveLink {
+				addItem(title: "Save Link As…", action: RI_CONTEXT_ACTION_SAVE_LINK_AS)
+			}
 			addItem(title: "Copy Link Address", action: RI_CONTEXT_ACTION_COPY_LINK_ADDRESS)
 		}
 
-		if !srcURL.isEmpty {
+		if isMedia {
 			if menu.numberOfItems > 0 { menu.addItem(NSMenuItem.separator()) }
-			if canOpenImage {
+			let mediaKindLabel = mediaIsAudio && !mediaIsVideo ? "Audio" : "Video"
+			addItem(
+				title: mediaPaused ? "Play" : "Pause",
+				action: RI_CONTEXT_ACTION_MEDIA_PLAY_PAUSE,
+				enabled: !mediaInError
+			)
+			addItem(
+				title: mediaMuted ? "Unmute" : "Mute",
+				action: RI_CONTEXT_ACTION_MEDIA_MUTE,
+				enabled: !mediaInError
+			)
+			if mediaCanLoop {
+				addItem(
+					title: "Loop",
+					action: RI_CONTEXT_ACTION_MEDIA_LOOP,
+					enabled: !mediaInError,
+					checked: mediaLoop
+				)
+			}
+			if mediaCanToggleControls {
+				addItem(
+					title: mediaControls ? "Hide Controls" : "Show Controls",
+					action: RI_CONTEXT_ACTION_MEDIA_CONTROLS,
+					enabled: !mediaInError
+				)
+			}
+			if mediaCanPiP {
+				addItem(
+					title: mediaIsPiP ? "Exit Picture in Picture" : "Picture in Picture",
+					action: RI_CONTEXT_ACTION_MEDIA_TOGGLE_PIP,
+					enabled: !mediaInError,
+					checked: mediaIsPiP
+				)
+			}
+			if !srcURL.isEmpty {
+				menu.addItem(NSMenuItem.separator())
+				addItem(
+					title: "Open \(mediaKindLabel) in New Tab",
+					action: RI_CONTEXT_ACTION_OPEN_MEDIA_NEW_TAB
+				)
+				if canSaveMedia {
+					addItem(title: "Save \(mediaKindLabel) As…", action: RI_CONTEXT_ACTION_SAVE_MEDIA_AS)
+				}
+				addItem(
+					title: "Copy \(mediaKindLabel) Address",
+					action: RI_CONTEXT_ACTION_COPY_IMAGE_ADDRESS
+				)
+			}
+		} else if !srcURL.isEmpty || canSaveImage || canCopyImage {
+			if menu.numberOfItems > 0 { menu.addItem(NSMenuItem.separator()) }
+			if canOpenImage && !srcURL.isEmpty {
 				addItem(title: "Open Image in New Tab", action: RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB)
 			}
-			addItem(title: canOpenImage ? "Copy Image Address" : "Copy Media Address",
-			        action: RI_CONTEXT_ACTION_COPY_IMAGE_ADDRESS)
+			if canSaveImage {
+				addItem(title: "Save Image As…", action: RI_CONTEXT_ACTION_SAVE_IMAGE_AS)
+			}
+			if canCopyImage {
+				addItem(title: "Copy Image", action: RI_CONTEXT_ACTION_COPY_IMAGE)
+			}
+			if !srcURL.isEmpty {
+				addItem(
+					title: canOpenImage ? "Copy Image Address" : "Copy Media Address",
+					action: RI_CONTEXT_ACTION_COPY_IMAGE_ADDRESS
+				)
+			}
 		}
 
 		if isEditable {
@@ -218,6 +388,17 @@ extension BrowserSessionCoordinator {
 			addItem(title: "Select All", action: RI_CONTEXT_ACTION_SELECT_ALL, enabled: true)
 			if canPrint {
 				addItem(title: "Print…", action: RI_CONTEXT_ACTION_PRINT)
+			}
+		}
+
+		if isSubframe || canViewSource {
+			menu.addItem(NSMenuItem.separator())
+			if isSubframe {
+				addItem(title: "Reload Frame", action: RI_CONTEXT_ACTION_RELOAD_FRAME)
+				addItem(title: "View Frame Source", action: RI_CONTEXT_ACTION_VIEW_FRAME_SOURCE)
+			}
+			if canViewSource {
+				addItem(title: "View Page Source", action: RI_CONTEXT_ACTION_VIEW_PAGE_SOURCE)
 			}
 		}
 
@@ -350,6 +531,12 @@ extension BrowserSessionCoordinator {
 		let reqID = event.request_id
 		let linkURL = contextData.link_url.map { String(cString: $0) } ?? ""
 		let mediaURL = contextData.src_url.map { String(cString: $0) } ?? ""
+		let pageURL: String = Self.contextMenuDataHasField(contextData, \.page_url)
+			? (contextData.page_url.map { String(cString: $0) } ?? "")
+			: ""
+		let frameURL: String = Self.contextMenuDataHasField(contextData, \.frame_url)
+			? (contextData.frame_url.map { String(cString: $0) } ?? "")
+			: ""
 		let selectionText = contextData.selection_text.map { String(cString: $0) } ?? ""
 		let receiver = ContextMenuReceiver()
 		let menu = buildContextMenu(data: contextData, receiver: receiver, tabHandle: tabHandle)
@@ -387,6 +574,9 @@ extension BrowserSessionCoordinator {
 		if let selectedDynamic = receiver.selectedDynamicCommandID {
 			action = RI_CONTEXT_ACTION_DYNAMIC
 			dynamicID = selectedDynamic
+		} else if let suggestionIndex = receiver.selectedMisspellingIndex {
+			action = RI_CONTEXT_ACTION_REPLACE_MISSPELLING
+			dynamicID = suggestionIndex
 		} else {
 			action = receiver.selectedAction
 			dynamicID = 0
@@ -404,8 +594,11 @@ extension BrowserSessionCoordinator {
 			dynamicCommandID: dynamicID,
 			linkURL: linkURL,
 			mediaURL: mediaURL,
+			pageURL: pageURL,
+			frameURL: frameURL,
 			selectionText: selectionText,
-			openInPeek: receiver.selectedOpenInPeek
+			openInPeek: receiver.selectedOpenInPeek,
+			openInSplit: receiver.selectedOpenInSplit
 		)
 	}
 
@@ -416,8 +609,11 @@ extension BrowserSessionCoordinator {
 		dynamicCommandID: Int32 = 0,
 		linkURL: String = "",
 		mediaURL: String = "",
+		pageURL: String = "",
+		frameURL: String = "",
 		selectionText: String = "",
-		openInPeek: Bool = false
+		openInPeek: Bool = false,
+		openInSplit: Bool = false
 	) {
 		if action == RI_CONTEXT_ACTION_SEARCH_WEB,
 		   preferences.usesCustomSearchURLRouting,
@@ -463,9 +659,17 @@ extension BrowserSessionCoordinator {
 			let url: String
 			let title: String
 			switch action {
-			case RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB:
+			case RI_CONTEXT_ACTION_OPEN_IMAGE_NEW_TAB, RI_CONTEXT_ACTION_OPEN_MEDIA_NEW_TAB:
 				url = mediaURL
 				title = mediaURL
+			case RI_CONTEXT_ACTION_VIEW_FRAME_SOURCE:
+				let source = frameURL.isEmpty ? "" : "view-source:\(frameURL)"
+				url = source
+				title = source.isEmpty ? "Frame Source" : source
+			case RI_CONTEXT_ACTION_VIEW_PAGE_SOURCE:
+				let source = pageURL.isEmpty ? "" : "view-source:\(pageURL)"
+				url = source
+				title = source.isEmpty ? "Page Source" : source
 			case RI_CONTEXT_ACTION_SEARCH_WEB, RI_CONTEXT_ACTION_DYNAMIC:
 				url = ""
 				title = Self.truncatedSelectionTitle(selectionText)
@@ -486,6 +690,24 @@ extension BrowserSessionCoordinator {
 						url: url,
 						title: title
 					)
+				} else if openInSplit && action == RI_CONTEXT_ACTION_OPEN_LINK_NEW_TAB {
+					if !adoptTabIntoSplitView(
+						handle: outTab,
+						profileID: profileID,
+						sourceItem: sourceItem,
+						url: url,
+						title: title
+					) {
+						_ = insertTodayTab(
+							handle: outTab,
+							profileID: profileID,
+							sourceItem: sourceItem,
+							url: url,
+							title: title,
+							insertAtTopByDefault: true,
+							inBackground: false
+						)
+					}
 				} else {
 					_ = insertTodayTab(
 						handle: outTab,

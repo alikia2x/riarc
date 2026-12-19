@@ -382,6 +382,8 @@ final class BrowserPreferences: ObservableObject {
 		static let pinNewExtensionsToToolbar = "riarc.pref.general.pinNewExtensionsToToolbar"
 		static let searchEnginePreset = "riarc.pref.general.searchEnginePreset"
 		static let customSearchEngineURL = "riarc.pref.general.customSearchEngineURL"
+		static let downloadDirectoryPath = "riarc.pref.general.downloadDirectoryPath"
+		static let promptForDownload = "riarc.pref.general.promptForDownload"
 
 		static let peekOnShiftClick = "riarc.pref.links.peekOnShiftClick"
 		static let peekFromPinnedAndFavorites = "riarc.pref.links.peekFromPinnedAndFavorites"
@@ -419,6 +421,12 @@ final class BrowserPreferences: ObservableObject {
 	}
 	@Published var customSearchEngineURL: String {
 		didSet { persistString(customSearchEngineURL, forKey: Key.customSearchEngineURL) }
+	}
+	@Published var downloadDirectoryPath: String {
+		didSet { persistString(downloadDirectoryPath, forKey: Key.downloadDirectoryPath) }
+	}
+	@Published var promptForDownload: Bool {
+		didSet { persistBool(promptForDownload, forKey: Key.promptForDownload) }
 	}
 
 	// MARK: Links / Peek
@@ -765,6 +773,8 @@ final class BrowserPreferences: ObservableObject {
 			self.searchEnginePreset = .google
 		}
 		self.customSearchEngineURL = userDefaults.string(forKey: Key.customSearchEngineURL) ?? ""
+		self.downloadDirectoryPath = userDefaults.string(forKey: Key.downloadDirectoryPath) ?? ""
+		self.promptForDownload = Self.readBool(userDefaults, key: Key.promptForDownload, defaultValue: false)
 
 		self.peekOnShiftClick = Self.readBool(userDefaults, key: Key.peekOnShiftClick, defaultValue: true)
 		self.peekFromPinnedAndFavorites = Self.readBool(userDefaults, key: Key.peekFromPinnedAndFavorites, defaultValue: true)
@@ -995,6 +1005,24 @@ final class BrowserPreferences: ObservableObject {
 		let name: String
 		let keyword: String
 		let searchURL: String
+	}
+
+	struct DownloadPrefsSyncSpec: Equatable {
+		let directory: String
+		let promptForDownload: Bool
+	}
+
+	var downloadPrefsSyncSpec: DownloadPrefsSyncSpec {
+		DownloadPrefsSyncSpec(
+			directory: downloadDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines),
+			promptForDownload: promptForDownload
+		)
+	}
+
+	var displayDownloadDirectoryName: String {
+		let trimmed = downloadDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return "Downloads" }
+		return (trimmed as NSString).lastPathComponent
 	}
 
 	private static func stableCustomSearchKeyword(for template: String, host: String) -> String {

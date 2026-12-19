@@ -25,6 +25,7 @@ extension BrowserSessionCoordinator {
 		_ = ensureHistorySession(for: profileID)
 		registerWindowHostIfNeeded(forProfile: profileID)
 		syncSearchEngineToProfile(profileID: profileID, profileHandle: profileHandle)
+		syncDownloadPrefsToProfile(profileID: profileID, profileHandle: profileHandle)
 	}
 
 	func handleProfileReady(_ event: ri_event) {
@@ -268,6 +269,46 @@ extension BrowserSessionCoordinator {
 		}
 		if event.type == RI_PERMISSION_CANCELLED {
 			handlePermissionCancelled(event)
+			return
+		}
+		if event.type == RI_AUTH_REQUESTED {
+			handleAuthRequested(event)
+			return
+		}
+		if event.type == RI_AUTH_CANCELLED {
+			handleAuthCancelled(event)
+			return
+		}
+		if event.type == RI_JS_DIALOG_REQUESTED {
+			handleJsDialogRequested(event)
+			return
+		}
+		if event.type == RI_JS_DIALOG_CANCELLED {
+			handleJsDialogCancelled(event)
+			return
+		}
+		if event.type == RI_BEFOREUNLOAD_COMPLETED {
+			handleBeforeUnloadCompleted(event)
+			return
+		}
+		if event.type == RI_PIP_STATE_CHANGED {
+			handlePictureInPictureStateChanged(event)
+			return
+		}
+		if event.type == RI_PASSWORD_PROMPT_REQUESTED {
+			handlePasswordPromptRequested(event)
+			return
+		}
+		if event.type == RI_PASSWORD_PROMPT_CANCELLED {
+			handlePasswordPromptCancelled(event)
+			return
+		}
+		if event.type == RI_AUTOFILL_PROMPT_REQUESTED {
+			handleAutofillPromptRequested(event)
+			return
+		}
+		if event.type == RI_AUTOFILL_PROMPT_CANCELLED {
+			handleAutofillPromptCancelled(event)
 			return
 		}
 		if event.type == RI_NEW_TAB_REQUESTED {
@@ -558,13 +599,17 @@ extension BrowserSessionCoordinator {
 		}
 		if event.type == RI_RENDERER_TERMINATED {
 			var flags = tabExemptions[itemID] ?? TabExemptionFlags()
-			if flags.isPlayingAudio {
+			if flags.isPlayingAudio || flags.isPictureInPicture {
 				flags.isPlayingAudio = false
+				flags.isPictureInPicture = false
 				setTabExemption(flags, for: itemID)
 			}
+			cancelWebPlatformState(forTabHandle: event.tab)
 			state.tabRuntime.mutateRuntime(forItemID: itemID) { runtime in
 				runtime.isAudible = false
+				runtime.isPictureInPicture = false
 				runtime.pendingPermissions.removeAll()
+				runtime.pendingCredentialPrompts.removeAll()
 				runtime.observedPageTitle = nil
 				runtime.provisionalURL = nil
 				runtime.pageThemeColor = nil

@@ -573,42 +573,11 @@ private struct ImportWizardConfigureStepView: View {
 					)
 				}
 
-				if viewModel.showsKeychainNotice {
-					HStack(alignment: .top, spacing: 8) {
-						Image(systemName: "key.fill")
-							.font(.system(size: 11.5))
-							.foregroundColor(isDark ? Color(red: 0.62, green: 0.70, blue: 1.0) : Color(red: 0.24, green: 0.30, blue: 0.92))
-							.padding(.top, 1)
-						Text("macOS will ask for Keychain access to import passwords, cookies, or payment cards.")
-							.font(.system(size: 11.5))
-							.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
-							.lineSpacing(1.5)
-							.fixedSize(horizontal: false, vertical: true)
-					}
-					.padding(10)
-					.frame(maxWidth: .infinity, alignment: .leading)
-					.background(
-						RoundedRectangle(cornerRadius: 8, style: .continuous)
-							.fill((isDark ? Color(red: 0.32, green: 0.38, blue: 0.85) : Color(red: 0.24, green: 0.30, blue: 0.92)).opacity(isDark ? 0.16 : 0.08))
-					)
-				}
-
 				if let previewError = viewModel.previewError, !previewError.isEmpty {
 					Text(previewError)
 						.font(.system(size: 11.5))
 						.foregroundColor(Color.orange)
 						.fixedSize(horizontal: false, vertical: true)
-				}
-
-				if let skipped = viewModel.previewSummary?.duplicateItemsSkipped, skipped > 0 {
-					HStack(spacing: 6) {
-						Image(systemName: "info.circle")
-							.font(.system(size: 11))
-							.foregroundColor(ArcModalPalette.mutedText(isDark: isDark))
-						Text("\(skipped.formatted()) \(skipped == 1 ? "item is" : "items are") already in RiArc.")
-							.font(.system(size: 11.5))
-							.foregroundColor(ArcModalPalette.mutedText(isDark: isDark))
-					}
 				}
 
 				mappingAndModeSection
@@ -671,13 +640,6 @@ private struct ImportWizardConfigureStepView: View {
 					Text(category.displayName)
 						.font(.system(size: 12.5, weight: .medium))
 						.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
-
-					if category.requiresKeychain {
-						Image(systemName: "lock.fill")
-							.font(.system(size: 9.5))
-							.foregroundColor(ArcModalPalette.mutedText(isDark: isDark))
-							.help("Uses macOS Keychain")
-					}
 
 					Spacer(minLength: 8)
 				}

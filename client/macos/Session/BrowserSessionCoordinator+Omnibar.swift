@@ -896,6 +896,9 @@ extension BrowserSessionCoordinator {
 		if canPerform(.clearTodayTabs) {
 			builtInActions.append((.clearTodayTabs, "Clear Today Tabs", "trash", ["clear", "today", "tabs", "archive"]))
 		}
+		if canPerform(.savePage) {
+			builtInActions.append((.savePage, "Save Page As…", "square.and.arrow.down", ["save", "page", "download", "html", "mhtml"]))
+		}
 		builtInActions.append((.openLibrary, "Open Library", "archivebox", ["open", "library", "media", "downloads", "archive"]))
 		builtInActions.append((.openImportWizard, "Import from Browser…", "arrow.down.circle", ["import", "browser", "bookmarks", "migrate"]))
 		builtInActions.append((.toggleSidebar, "Toggle Sidebar", "sidebar.left", ["toggle", "sidebar", "hide", "show"]))
