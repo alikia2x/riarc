@@ -1081,6 +1081,36 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
                 or w2a.get("unexpected_nswindow_count") != 0):
             raise ContractFailure(f"Wave 2A PiP / color chooser / window check failed: {w2a}")
         wave2a_verified = True
+    wave2b_verified = False
+    w2b = v2_val.get("wave2b") if isinstance(v2_val, dict) else None
+    if isinstance(w2b, dict):
+        if (w2b.get("timed_out") is True
+                or w2b.get("create_tab_status") != 0
+                or w2b.get("invalid_password_respond_status") != 2
+                or w2b.get("invalid_autofill_respond_status") != 2
+                or w2b.get("unexpected_nswindow_count") != 0):
+            raise ContractFailure(f"Wave 2B common probe or window check failed: {w2b}")
+        if storage_phase == "write":
+            if (w2b.get("save_kind") != 0
+                    or w2b.get("save_username") != "riarc_user"
+                    or w2b.get("save_password") != "wave2b_secret"
+                    or w2b.get("save_can_never_save") is not True
+                    or w2b.get("save_respond_status") != 0
+                    or w2b.get("save_stale_respond_status") != 2
+                    or w2b.get("cancel_prompt_seen") is not True
+                    or w2b.get("cancel_prompt_username") != "pending_user"
+                    or w2b.get("cancel_event_seen") is not True
+                    or w2b.get("cancel_event_code") != 7):
+                raise ContractFailure(f"Wave 2B password save/cancel probe failed: {w2b}")
+        elif storage_phase == "verify":
+            if (w2b.get("update_kind") != 1
+                    or w2b.get("update_username") != "riarc_user"
+                    or w2b.get("update_password") != "wave2b_updated"
+                    or w2b.get("update_can_never_save") is not False
+                    or w2b.get("update_never_status") != 1
+                    or w2b.get("update_dismiss_status") != 0):
+                raise ContractFailure(f"Wave 2B password update restart probe failed: {w2b}")
+        wave2b_verified = True
     isolation_events = [e for e, kind in zip(events, kinds) if kind == "profile_isolation"]
     if len(isolation_events) != 1 or _field(isolation_events[0], "passed") is not True:
         raise ContractFailure("same-origin Profile storage isolation did not pass exactly once")
@@ -1267,6 +1297,7 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
             "browser_import_verified": browser_import_verified,
             "stability_verified": stability_verified,
             "wave2a_verified": wave2a_verified,
+            "wave2b_verified": wave2b_verified,
             "navigation_state_verified": True}
 
 
@@ -1561,6 +1592,25 @@ def run_one(executable: Path, client: Path, label: str, fixture: ContractFixture
             raise ContractFailure(f"closed disposable profile directory remained on disk after verify: {disposable_dir}")
         if second.get("browser_import_verified"):
             _verify_imported_sqlite_state(user_data_dir / "Riarc-personal")
+        if first.get("wave2b_verified") and second.get("wave2b_verified"):
+            login_db = user_data_dir / "Riarc-personal" / "Login Data"
+            if not login_db.exists():
+                raise ContractFailure(f"Password store database missing after restart: {login_db}")
+            with sqlite3.connect(str(login_db)) as conn:
+                rows = conn.execute(
+                    "SELECT origin_url, username_value FROM logins"
+                ).fetchall()
+            usernames = {u for origin, u in rows if origin.startswith(fixture.base_url)}
+            if "riarc_user" not in usernames:
+                raise ContractFailure(
+                    f"Saved login 'riarc_user' for {fixture.base_url} not found in Login Data: {rows}"
+                )
+            if "pending_user" in usernames:
+                raise ContractFailure(
+                    f"Cancelled login 'pending_user' unexpectedly persisted in Login Data: {rows}"
+                )
+        if second.get("wave2b_verified"):
+            second["wave2b_verified"] = bool(first.get("wave2b_verified"))
         for key in ("engine_version", "chromium_revision", "api_version"):
             if first[key] != second[key]:
                 raise ContractFailure("engine metadata changed across the Profile restart test")

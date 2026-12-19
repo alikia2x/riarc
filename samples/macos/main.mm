@@ -146,6 +146,11 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 @property(nonatomic) BOOL wave2AViewSourceOK;
 @property(nonatomic) BOOL wave2AImageMenuFlagsOK;
 @property(nonatomic) BOOL wave2ALinkMenuFlagsOK;
+@property(nonatomic) BOOL wave2BDone;
+@property(nonatomic) NSInteger wave2BStage;
+@property(nonatomic) ri_handle wave2BTab;
+@property(nonatomic) ri_handle wave2BCancelTab;
+@property(nonatomic) uint64_t wave2BCancelRequestID;
 @property(nonatomic) NSInteger stabilityStage;
 @property(nonatomic) ri_handle stabilityProfile;
 @property(nonatomic) ri_handle crashTab;
@@ -1277,6 +1282,108 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 			if (sourceTab != 0)
 				[self closeTab:sourceTab];
 			[self finishWave2AProbes];
+		}
+	}
+	if ([type isEqualToString:@"password_prompt_requested"] &&
+		((self.wave2BTab != 0 && tab == self.wave2BTab) ||
+		 (self.wave2BCancelTab != 0 && tab == self.wave2BCancelTab))) {
+		NSMutableDictionary *w2b = self.v2Validation[@"wave2b"];
+		NSDictionary *p = event[@"password_prompt"] ?: @{};
+		uint64_t reqID = [event[@"request_id"] unsignedLongLongValue];
+		int kind = [p[@"kind"] intValue];
+		BOOL isVerify = [self.storagePhase isEqualToString:@"verify"];
+		if (!isVerify && self.wave2BStage == 1 && tab == self.wave2BCancelTab) {
+			w2b[@"cancel_prompt_seen"] = @YES;
+			w2b[@"cancel_prompt_username"] = p[@"username"] ?: @"";
+			self.wave2BCancelRequestID = reqID;
+			self.wave2BStage = 2;
+			ri_handle pendingTab = self.wave2BCancelTab;
+			self.wave2BCancelTab = 0;
+			[self closeTab:pendingTab];
+		} else if (!isVerify && self.wave2BStage == 3 && tab == self.wave2BTab) {
+			w2b[@"save_kind"] = @(kind);
+			w2b[@"save_origin"] = p[@"origin"] ?: @"";
+			w2b[@"save_username"] = p[@"username"] ?: @"";
+			w2b[@"save_password"] = p[@"password"] ?: @"";
+			w2b[@"save_can_never_save"] = p[@"can_never_save"] ?: @NO;
+			ri_status acceptStatus =
+				[self.browser respondPasswordPrompt:reqID
+										   decision:RI_PASSWORD_PROMPT_SAVE_OR_UPDATE
+									 editedUsername:nil];
+			ri_status staleStatus = [self.browser respondPasswordPrompt:reqID
+															   decision:RI_PASSWORD_PROMPT_DISMISS
+														 editedUsername:nil];
+			w2b[@"save_respond_status"] = @(acceptStatus);
+			w2b[@"save_stale_respond_status"] = @(staleStatus);
+			[self finishWave2BProbes];
+		} else if (isVerify && self.wave2BStage == 1 && tab == self.wave2BTab) {
+			w2b[@"update_kind"] = @(kind);
+			w2b[@"update_origin"] = p[@"origin"] ?: @"";
+			w2b[@"update_username"] = p[@"username"] ?: @"";
+			w2b[@"update_password"] = p[@"password"] ?: @"";
+			w2b[@"update_can_never_save"] = p[@"can_never_save"] ?: @NO;
+			ri_status neverStatus = [self.browser respondPasswordPrompt:reqID
+															   decision:RI_PASSWORD_PROMPT_NEVER
+														 editedUsername:nil];
+			ri_status dismissStatus = [self.browser respondPasswordPrompt:reqID
+																 decision:RI_PASSWORD_PROMPT_DISMISS
+														   editedUsername:nil];
+			w2b[@"update_never_status"] = @(neverStatus);
+			w2b[@"update_dismiss_status"] = @(dismissStatus);
+			[self finishWave2BProbes];
+		}
+	}
+	if ([type isEqualToString:@"password_prompt_cancelled"] && self.wave2BStage == 2 &&
+		self.wave2BCancelRequestID != 0 &&
+		[event[@"request_id"] unsignedLongLongValue] == self.wave2BCancelRequestID) {
+		NSMutableDictionary *w2b = self.v2Validation[@"wave2b"];
+		w2b[@"cancel_event_seen"] = @YES;
+		w2b[@"cancel_event_code"] = event[@"code"];
+		ri_handle profile = [self.profiles.firstObject unsignedLongLongValue];
+		NSURL *loginURL = [NSURL URLWithString:@"/login"
+								 relativeToURL:[NSURL URLWithString:self.testURL]];
+		ri_handle saveTab = [self.browser createTabInProfile:profile
+														 URL:loginURL.absoluteURL.absoluteString];
+		if (saveTab == 0) {
+			[self finishWave2BProbes];
+			return;
+		}
+		self.wave2BTab = saveTab;
+		self.wave2BStage = 3;
+		[self.browser attachTab:saveTab toView:self.content];
+		[self.browser setTab:saveTab visible:YES];
+		self.activeTab = saveTab;
+	}
+	if ([type isEqualToString:@"navigation_finished"] &&
+		((self.wave2BTab != 0 && tab == self.wave2BTab) ||
+		 (self.wave2BCancelTab != 0 && tab == self.wave2BCancelTab))) {
+		NSString *url = event[@"url"] ?: @"";
+		if ([url hasSuffix:@"/login"]) {
+			BOOL isVerify = [self.storagePhase isEqualToString:@"verify"];
+			BOOL isCancel = (!isVerify && tab == self.wave2BCancelTab);
+			NSString *user = isCancel ? @"pending_user" : @"riarc_user";
+			NSString *pass =
+				isVerify ? @"wave2b_updated" : (isCancel ? @"pending_secret" : @"wave2b_secret");
+			NSString *script =
+				[NSString stringWithFormat:
+							  @"const u=document.getElementById('username');"
+							  @"const p=document.getElementById('password');"
+							  @"u.focus();u.value='';document.execCommand('insertText',false,'%@');"
+							  @"p.focus();p.value='';document.execCommand('insertText',false,'%@');"
+							  @"document.getElementById('submit').click(); true",
+							  user, pass];
+			__weak RiarcSample *weakSelf = self;
+			ri_handle targetTab = tab;
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(250 * NSEC_PER_MSEC)),
+						   dispatch_get_main_queue(), ^{
+							   RiarcSample *s = weakSelf;
+							   if (!s || s.wave2BDone)
+								   return;
+							   if (targetTab != s.wave2BTab && targetTab != s.wave2BCancelTab)
+								   return;
+							   [s triggerLeftClickInContentAtWebX:20 webY:20];
+							   [s.browser evaluateTab:targetTab request:701 script:script];
+						   });
 		}
 	}
 	if ([type isEqualToString:@"navigation_finished"] && self.wave2ATab != 0 &&
@@ -3107,6 +3214,10 @@ static NSData *BuildSmokePNGBytes(void) {
 	self.stabilityStarted = YES;
 	if (![self.storagePhase isEqualToString:@"write"] || self.profiles.count == 0) {
 		self.stabilityDone = YES;
+		if (!self.wave2BDone && [self.storagePhase isEqualToString:@"verify"]) {
+			[self startWave2BProbes];
+			return;
+		}
 		self.extendedV2Done = YES;
 		[self writeReportIfReady];
 		return;
@@ -3574,6 +3685,82 @@ static NSData *BuildSmokePNGBytes(void) {
 	w2a[@"unexpected_nswindow_classes"] = unexpected;
 	self.wave2AStage = 11;
 	self.wave2ADone = YES;
+	if (!self.wave2BDone) {
+		[self startWave2BProbes];
+		return;
+	}
+	self.extendedV2Done = YES;
+	[self writeReportIfReady];
+}
+- (void)startWave2BProbes {
+	NSMutableDictionary *w2b = [NSMutableDictionary dictionary];
+	self.v2Validation[@"wave2b"] = w2b;
+	w2b[@"storage_phase"] = self.storagePhase ?: @"write";
+	ri_handle profile =
+		self.profiles.count > 0 ? [self.profiles.firstObject unsignedLongLongValue] : 0;
+	if (profile == 0 || !self.testURL) {
+		self.wave2BDone = YES;
+		self.extendedV2Done = YES;
+		[self writeReportIfReady];
+		return;
+	}
+	NSURL *loginURL = [NSURL URLWithString:@"/login"
+							 relativeToURL:[NSURL URLWithString:self.testURL]];
+	ri_handle tab = [self.browser createTabInProfile:profile
+												 URL:loginURL.absoluteURL.absoluteString];
+	ri_status createStatus = (tab != 0) ? RI_OK : RI_FAILED;
+	w2b[@"create_tab_status"] = @(createStatus);
+	w2b[@"invalid_password_respond_status"] =
+		@([self.browser respondPasswordPrompt:99999999
+									 decision:RI_PASSWORD_PROMPT_DISMISS
+							   editedUsername:nil]);
+	w2b[@"invalid_autofill_respond_status"] =
+		@([self.browser respondAutofillPrompt:99999999 decision:RI_AUTOFILL_PROMPT_DISMISS]);
+	if (createStatus != RI_OK || tab == 0) {
+		[self finishWave2BProbes];
+		return;
+	}
+	if ([self.storagePhase isEqualToString:@"verify"]) {
+		self.wave2BTab = tab;
+	} else {
+		self.wave2BCancelTab = tab;
+	}
+	self.wave2BStage = 1;
+	[self.browser attachTab:tab toView:self.content];
+	[self.browser setTab:tab visible:YES];
+	self.activeTab = tab;
+	__weak RiarcSample *weakSelf = self;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)),
+				   dispatch_get_main_queue(), ^{
+					   RiarcSample *s = weakSelf;
+					   if (!s || s.wave2BDone)
+						   return;
+					   NSMutableDictionary *d = s.v2Validation[@"wave2b"];
+					   d[@"timed_out"] = @YES;
+					   [s finishWave2BProbes];
+				   });
+}
+- (void)finishWave2BProbes {
+	if (self.wave2BDone)
+		return;
+	NSMutableDictionary *w2b = self.v2Validation[@"wave2b"];
+	if (self.wave2BTab != 0) {
+		ri_handle tab = self.wave2BTab;
+		self.wave2BTab = 0;
+		[self closeTab:tab];
+	}
+	if (self.wave2BCancelTab != 0) {
+		ri_handle tab = self.wave2BCancelTab;
+		self.wave2BCancelTab = 0;
+		[self closeTab:tab];
+	}
+	[self.browser attachTab:self.testTab toView:self.content];
+	self.activeTab = self.testTab;
+	NSArray<NSString *> *unexpected = [self unexpectedWindowClasses];
+	w2b[@"unexpected_nswindow_count"] = @(unexpected.count);
+	w2b[@"unexpected_nswindow_classes"] = unexpected;
+	self.wave2BStage = 4;
+	self.wave2BDone = YES;
 	self.extendedV2Done = YES;
 	[self writeReportIfReady];
 }

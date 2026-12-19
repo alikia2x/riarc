@@ -186,7 +186,9 @@ void Engine::Emit(PendingEvent event) {
 					value.type == RI_EXTENSION_PROMPT_CANCELLED ||
 					value.type == RI_EXTENSION_POPUP_CLOSED || value.type == RI_AUTH_CANCELLED ||
 					value.type == RI_JS_DIALOG_CANCELLED ||
-					value.type == RI_COLOR_CHOOSER_CANCELLED;
+					value.type == RI_COLOR_CHOOSER_CANCELLED ||
+					value.type == RI_PASSWORD_PROMPT_CANCELLED ||
+					value.type == RI_AUTOFILL_PROMPT_CANCELLED;
 				if (!e.callback || epoch != e.callback_epoch ||
 					(!allow_after_profile_close && value.profile &&
 					 !e.profiles.contains(value.profile))) {
@@ -202,7 +204,9 @@ void Engine::Emit(PendingEvent event) {
 						value.type == RI_EXTENSION_POPUP_CLOSED ||
 						value.type == RI_EXTENSION_PROMPT_CANCELLED ||
 						value.type == RI_AUTH_CANCELLED || value.type == RI_JS_DIALOG_CANCELLED ||
-						value.type == RI_COLOR_CHOOSER_CANCELLED)
+						value.type == RI_COLOR_CHOOSER_CANCELLED ||
+						value.type == RI_PASSWORD_PROMPT_CANCELLED ||
+						value.type == RI_AUTOFILL_PROMPT_CANCELLED)
 						value.tab = 0;
 					else
 						return;
@@ -223,6 +227,12 @@ void Engine::Emit(PendingEvent event) {
 				if (value.type == RI_AUTH_REQUESTED && !e.HasPendingAuth(value.request))
 					return;
 				if (value.type == RI_JS_DIALOG_REQUESTED && !e.HasPendingJsDialog(value.request))
+					return;
+				if (value.type == RI_PASSWORD_PROMPT_REQUESTED &&
+					!HasPendingPasswordPrompt(value.request))
+					return;
+				if (value.type == RI_AUTOFILL_PROMPT_REQUESTED &&
+					!HasPendingAutofillPrompt(value.request))
 					return;
 				if ((value.type == RI_FAVICON_CHANGED || value.type == RI_THEME_COLOR_CHANGED) &&
 					e.tabs.at(value.tab)->document_epoch() != value.document_epoch)
@@ -356,6 +366,43 @@ void Engine::Emit(PendingEvent event) {
 					color_chooser_copy = *value.color_chooser;
 					public_event.color_chooser = &color_chooser_copy;
 				}
+				ri_password_prompt_data password_prompt_copy{};
+				if (value.password_prompt.has_value()) {
+					const auto &src = *value.password_prompt;
+					password_prompt_copy.struct_size = sizeof(password_prompt_copy);
+					password_prompt_copy.kind = src.kind;
+					password_prompt_copy.origin = src.origin.c_str();
+					password_prompt_copy.username = src.username.c_str();
+					password_prompt_copy.password = src.password.c_str();
+					password_prompt_copy.can_never_save = src.can_never_save ? 1 : 0;
+					public_event.password_prompt = &password_prompt_copy;
+				}
+				ri_autofill_prompt_data autofill_prompt_copy{};
+				if (value.autofill_prompt.has_value()) {
+					const auto &src = *value.autofill_prompt;
+					autofill_prompt_copy.struct_size = sizeof(autofill_prompt_copy);
+					autofill_prompt_copy.kind = src.kind;
+					autofill_prompt_copy.title = src.title.c_str();
+					autofill_prompt_copy.summary = src.summary.c_str();
+					autofill_prompt_copy.detail = src.detail.c_str();
+					autofill_prompt_copy.accept_label = src.accept_label.c_str();
+					autofill_prompt_copy.decline_label = src.decline_label.c_str();
+					autofill_prompt_copy.full_name = src.full_name.c_str();
+					autofill_prompt_copy.street_address = src.street_address.c_str();
+					autofill_prompt_copy.city = src.city.c_str();
+					autofill_prompt_copy.state = src.state.c_str();
+					autofill_prompt_copy.postal_code = src.postal_code.c_str();
+					autofill_prompt_copy.country_code = src.country_code.c_str();
+					autofill_prompt_copy.phone_number = src.phone_number.c_str();
+					autofill_prompt_copy.email_address = src.email_address.c_str();
+					autofill_prompt_copy.card_holder_name = src.card_holder_name.c_str();
+					autofill_prompt_copy.card_last_four = src.card_last_four.c_str();
+					autofill_prompt_copy.card_network = src.card_network.c_str();
+					autofill_prompt_copy.card_exp_month = src.card_exp_month;
+					autofill_prompt_copy.card_exp_year = src.card_exp_year;
+					autofill_prompt_copy.is_upload_save = src.is_upload_save ? 1 : 0;
+					public_event.autofill_prompt = &autofill_prompt_copy;
+				}
 				e.callback(e.context, &public_event);
 			},
 			std::move(event), epoch));
@@ -379,7 +426,7 @@ ri_status Info(ri_sdk_info *info) {
 				 RI_CAP_EXTENSIONS | RI_CAP_EXTENSION_COMMANDS | RI_CAP_EXTENSION_OMNIBOX |
 				 RI_CAP_UNLIMITED_HISTORY | RI_CAP_BROWSER_IMPORT | RI_CAP_HTTP_AUTH |
 				 RI_CAP_JS_DIALOGS | RI_CAP_PICTURE_IN_PICTURE | RI_CAP_SAVE_PAGE |
-				 RI_CAP_DOWNLOAD_PREFS,
+				 RI_CAP_DOWNLOAD_PREFS | RI_CAP_PASSWORD_PROMPTS | RI_CAP_AUTOFILL_PROMPTS,
 			 "chromium",
 			 version_info::GetVersionNumber().data(),
 			 version_info::GetLastChange().data()};
@@ -395,6 +442,8 @@ ri_status SetCallback(ri_event_callback callback, void *context) {
 	e.CancelAllPendingPermissions();
 	e.CancelAllPendingAuth();
 	CancelAllPendingJsDialogs();
+	CancelAllPendingPasswordPrompts();
+	CancelAllPendingAutofillPrompts();
 	CancelAllPendingExtensionPrompts();
 	e.CancelAllThrottlesForTab(0);
 	++e.callback_epoch;
@@ -487,6 +536,8 @@ ri_status CloseProfile(ri_handle id) {
 	std::erase_if(e.histories,
 				  [id](const auto &entry) { return entry.second->profile_handle() == id; });
 	auto cancelled_imports = ShutdownImportsForProfile(id);
+	CancelPendingPasswordPromptsForProfile(id);
+	CancelPendingAutofillPromptsForProfile(id);
 	ShutdownExtensionsForProfile(id);
 	e.profiles.erase(id);
 	DeliverCancelledImports(std::move(cancelled_imports));
@@ -698,6 +749,8 @@ const ri_api_v2 kAPIv2 = [] {
 	api.tab_save_page = TabSavePage;
 	api.profile_get_download_prefs = ProfileGetDownloadPrefs;
 	api.profile_set_download_prefs = ProfileSetDownloadPrefs;
+	api.tab_respond_password_prompt = TabRespondPasswordPrompt;
+	api.tab_respond_autofill_prompt = TabRespondAutofillPrompt;
 	return api;
 }();
 
@@ -726,6 +779,8 @@ void ShutdownSDK() {
 	SetApplicationDockMenuCallback(nullptr, nullptr);
 	e.CancelAllThrottlesForTab(0);
 	e.CancelAllPendingAuth();
+	sdk::CancelAllPendingPasswordPrompts();
+	sdk::CancelAllPendingAutofillPrompts();
 	e.js_dialog_manager_.reset();
 	auto cancelled_imports = sdk::ShutdownAllImports();
 	sdk::ShutdownAllExtensions();

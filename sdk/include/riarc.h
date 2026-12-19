@@ -84,7 +84,11 @@ typedef enum ri_event_type {
 	RI_BEFOREUNLOAD_COMPLETED,
 	RI_COLOR_CHOOSER_REQUESTED,
 	RI_COLOR_CHOOSER_CANCELLED,
-	RI_PIP_STATE_CHANGED
+	RI_PIP_STATE_CHANGED,
+	RI_PASSWORD_PROMPT_REQUESTED,
+	RI_PASSWORD_PROMPT_CANCELLED,
+	RI_AUTOFILL_PROMPT_REQUESTED,
+	RI_AUTOFILL_PROMPT_CANCELLED
 } ri_event_type;
 
 /* Bit flags in ri_event.code for RI_NAV_STATE_CHANGED. */
@@ -210,6 +214,8 @@ enum {
 #define RI_CAP_PICTURE_IN_PICTURE (UINT64_C(1) << 41)
 #define RI_CAP_SAVE_PAGE (UINT64_C(1) << 42)
 #define RI_CAP_DOWNLOAD_PREFS (UINT64_C(1) << 43)
+#define RI_CAP_PASSWORD_PROMPTS (UINT64_C(1) << 44)
+#define RI_CAP_AUTOFILL_PROMPTS (UINT64_C(1) << 45)
 
 typedef struct ri_sdk_info {
 	uint32_t struct_size;
@@ -512,6 +518,73 @@ typedef enum ri_save_page_type {
 	RI_SAVE_PAGE_MHTML = 2
 } ri_save_page_type;
 
+/* Password prompt kinds routed through RI_PASSWORD_PROMPT_REQUESTED. */
+typedef enum ri_password_prompt_kind {
+	RI_PASSWORD_PROMPT_SAVE = 0,
+	RI_PASSWORD_PROMPT_UPDATE = 1
+} ri_password_prompt_kind;
+
+/* Decisions passed to tab_respond_password_prompt. */
+typedef enum ri_password_prompt_decision {
+	RI_PASSWORD_PROMPT_DISMISS = 0,
+	RI_PASSWORD_PROMPT_SAVE_OR_UPDATE = 1,
+	RI_PASSWORD_PROMPT_NEVER = 2
+} ri_password_prompt_decision;
+
+/* Password save/update prompt payload for RI_PASSWORD_PROMPT_REQUESTED.
+ * All strings are UTF-8 and borrowed for the duration of the callback. */
+typedef struct ri_password_prompt_data {
+	uint32_t struct_size;
+	ri_password_prompt_kind kind;
+	const char *origin;
+	const char *username;
+	const char *password;
+	int32_t can_never_save;
+} ri_password_prompt_data;
+
+/* Autofill prompt kinds routed through RI_AUTOFILL_PROMPT_REQUESTED. */
+typedef enum ri_autofill_prompt_kind {
+	RI_AUTOFILL_PROMPT_SAVE_ADDRESS = 0,
+	RI_AUTOFILL_PROMPT_UPDATE_ADDRESS = 1,
+	RI_AUTOFILL_PROMPT_SAVE_CARD = 2,
+	RI_AUTOFILL_PROMPT_SAVE_CVC = 3
+} ri_autofill_prompt_kind;
+
+/* Decisions passed to tab_respond_autofill_prompt. */
+typedef enum ri_autofill_prompt_decision {
+	RI_AUTOFILL_PROMPT_DISMISS = 0,
+	RI_AUTOFILL_PROMPT_ACCEPT = 1,
+	RI_AUTOFILL_PROMPT_DECLINE = 2
+} ri_autofill_prompt_decision;
+
+/* Autofill address/payment card prompt payload for RI_AUTOFILL_PROMPT_REQUESTED.
+ * All strings are UTF-8 and borrowed for the duration of the callback.
+ * Address fields are populated for SAVE_ADDRESS / UPDATE_ADDRESS; card fields
+ * are populated for SAVE_CARD / SAVE_CVC. */
+typedef struct ri_autofill_prompt_data {
+	uint32_t struct_size;
+	ri_autofill_prompt_kind kind;
+	const char *title;
+	const char *summary;
+	const char *detail;
+	const char *accept_label;
+	const char *decline_label;
+	const char *full_name;
+	const char *street_address;
+	const char *city;
+	const char *state;
+	const char *postal_code;
+	const char *country_code;
+	const char *phone_number;
+	const char *email_address;
+	const char *card_holder_name;
+	const char *card_last_four;
+	const char *card_network;
+	int32_t card_exp_month;
+	int32_t card_exp_year;
+	int32_t is_upload_save;
+} ri_autofill_prompt_data;
+
 /* Comprehensive event structure */
 typedef struct ri_event {
 	uint32_t struct_size;
@@ -566,6 +639,12 @@ typedef struct ri_event {
 
 	/* Borrowed initial color data for RI_COLOR_CHOOSER_REQUESTED. */
 	const ri_color_chooser_data *color_chooser;
+
+	/* Borrowed password save/update prompt data for RI_PASSWORD_PROMPT_REQUESTED. */
+	const ri_password_prompt_data *password_prompt;
+
+	/* Borrowed autofill address/card prompt data for RI_AUTOFILL_PROMPT_REQUESTED. */
+	const ri_autofill_prompt_data *autofill_prompt;
 } ri_event;
 
 typedef void (*ri_event_callback)(void *context, const ri_event *event);
@@ -1297,6 +1376,16 @@ typedef struct ri_api_v2 {
 											int32_t *out_prompt_for_download);
 	ri_status (*profile_set_download_prefs)(ri_handle profile, const char *download_dir,
 											int32_t prompt_for_download);
+
+	/* Password save/update prompt response (appended for ABI compatibility).
+	 * Pass edited_username=NULL to keep the original pending username. */
+	ri_status (*tab_respond_password_prompt)(uint64_t request_id,
+											 ri_password_prompt_decision decision,
+											 const char *edited_username);
+
+	/* Autofill address/payment card prompt response (appended for ABI compatibility). */
+	ri_status (*tab_respond_autofill_prompt)(uint64_t request_id,
+											 ri_autofill_prompt_decision decision);
 } ri_api_v2;
 
 /* Engine entry points */

@@ -43,6 +43,10 @@ class ExtensionBrowserWindowHelper;
 
 namespace riarc::sdk {
 
+class SdkAutofillBubbleHandler;
+struct SdkAutofillBubbleHandlerDeleter {
+	void operator()(SdkAutofillBubbleHandler *ptr) const;
+};
 class SdkBrowserHost;
 class SdkExtensionKeybindingRegistry;
 struct SdkExtensionKeybindingRegistryDeleter {
@@ -303,6 +307,8 @@ private:
 	SessionID session_id_;
 	ui::UnownedUserDataHost unowned_user_data_host_;
 	std::unique_ptr<SdkHeadlessBrowserWindow> window_;
+	std::unique_ptr<SdkAutofillBubbleHandler, SdkAutofillBubbleHandlerDeleter>
+		autofill_bubble_handler_;
 	std::unique_ptr<BrowserInitState> init_state_;
 	std::unique_ptr<BrowserWindowFeatures> features_;
 	std::unique_ptr<TabStripModelDelegate> tab_strip_delegate_;

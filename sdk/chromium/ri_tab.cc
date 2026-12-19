@@ -646,6 +646,8 @@ Tab::~Tab() {
 	CancelPendingNavigationPolicies();
 	Engine::Get().CancelPendingAuthForTab(id_);
 	CancelJsDialogsForContents(contents_.get(), /*reset_state=*/true);
+	CancelPendingPasswordPromptsForTab(id_);
+	CancelPendingAutofillPromptsForTab(id_);
 	ResetHangState();
 	zoom_subscription_ = {};
 	weak_.InvalidateWeakPtrs();

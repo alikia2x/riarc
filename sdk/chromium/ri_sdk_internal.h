@@ -37,6 +37,10 @@ class GURL;
 class Profile;
 class TabListInterface;
 
+namespace autofill {
+class AutofillBubbleHandler;
+} // namespace autofill
+
 namespace content {
 class DevToolsAgentHost;
 class FileSelectListener;
@@ -68,6 +72,10 @@ class QueryResults;
 namespace input {
 struct NativeWebKeyboardEvent;
 } // namespace input
+
+namespace ui {
+class UnownedUserDataHost;
+} // namespace ui
 
 namespace riarc::sdk {
 
@@ -146,6 +154,37 @@ struct OwnedJsDialogData {
 	bool is_reload = false;
 };
 
+struct OwnedPasswordPromptData {
+	ri_password_prompt_kind kind = RI_PASSWORD_PROMPT_SAVE;
+	std::string origin;
+	std::string username;
+	std::string password;
+	bool can_never_save = false;
+};
+
+struct OwnedAutofillPromptData {
+	ri_autofill_prompt_kind kind = RI_AUTOFILL_PROMPT_SAVE_ADDRESS;
+	std::string title;
+	std::string summary;
+	std::string detail;
+	std::string accept_label;
+	std::string decline_label;
+	std::string full_name;
+	std::string street_address;
+	std::string city;
+	std::string state;
+	std::string postal_code;
+	std::string country_code;
+	std::string phone_number;
+	std::string email_address;
+	std::string card_holder_name;
+	std::string card_last_four;
+	std::string card_network;
+	int32_t card_exp_month = 0;
+	int32_t card_exp_year = 0;
+	bool is_upload_save = false;
+};
+
 struct DynamicContextMenuItem {
 	int32_t command_id = 0;
 	ri_context_menu_item_type type = RI_CONTEXT_ITEM_COMMAND;
@@ -197,6 +236,8 @@ struct PendingEvent {
 	std::optional<OwnedAuthChallengeData> auth_challenge;
 	std::optional<OwnedJsDialogData> js_dialog;
 	std::optional<ri_color_chooser_data> color_chooser;
+	std::optional<OwnedPasswordPromptData> password_prompt;
+	std::optional<OwnedAutofillPromptData> autofill_prompt;
 };
 
 struct ProfileLease {
@@ -739,6 +780,24 @@ ri_status TabSavePage(ri_handle tab, const char *main_file_path, const char *res
 					  ri_save_page_type save_type);
 void CancelAllPendingJsDialogs();
 void CancelJsDialogsForContents(content::WebContents *contents, bool reset_state);
+
+// Password save/update and autofill address/card prompt bridge
+class SdkAutofillBubbleHandler;
+struct SdkAutofillBubbleHandlerDeleter;
+std::unique_ptr<SdkAutofillBubbleHandler, SdkAutofillBubbleHandlerDeleter>
+CreateSdkAutofillBubbleHandler(ui::UnownedUserDataHost &unowned_user_data_host);
+autofill::AutofillBubbleHandler *GetSdkAutofillBubbleHandlerPtr(SdkAutofillBubbleHandler *handler);
+bool HasPendingPasswordPrompt(uint64_t request_id);
+bool HasPendingAutofillPrompt(uint64_t request_id);
+void CancelPendingPasswordPromptsForTab(ri_handle tab_id);
+void CancelPendingPasswordPromptsForProfile(ri_handle profile_id);
+void CancelAllPendingPasswordPrompts();
+void CancelPendingAutofillPromptsForTab(ri_handle tab_id);
+void CancelPendingAutofillPromptsForProfile(ri_handle profile_id);
+void CancelAllPendingAutofillPrompts();
+ri_status TabRespondPasswordPrompt(uint64_t request_id, ri_password_prompt_decision decision,
+								   const char *edited_username);
+ri_status TabRespondAutofillPrompt(uint64_t request_id, ri_autofill_prompt_decision decision);
 
 // Omnibar C API handlers
 ri_status OmnibarOpen(ri_handle profile, ri_omnibar_callback callback, void *context,

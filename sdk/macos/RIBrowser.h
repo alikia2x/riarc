@@ -222,6 +222,12 @@ typedef NSMenu *_Nullable (^RIDockMenuProvider)(void);
 - (ri_status)setDownloadPrefsForProfile:(ri_handle)profile
 							downloadDir:(nullable NSString *)downloadDir
 					  promptForDownload:(int32_t)promptForDownload;
+/* Wave 2B headless password and autofill prompt bridges */
+- (ri_status)respondPasswordPrompt:(uint64_t)requestID
+						  decision:(ri_password_prompt_decision)decision
+					editedUsername:(nullable NSString *)editedUsername;
+- (ri_status)respondAutofillPrompt:(uint64_t)requestID
+						  decision:(ri_autofill_prompt_decision)decision;
 - (void)invalidate;
 - (void)stopEvents;
 - (void)quit;

@@ -154,6 +154,14 @@ static NSString *RIEventTypeName(ri_event_type eventType) {
 		return @"color_chooser_cancelled";
 	case RI_PIP_STATE_CHANGED:
 		return @"pip_state_changed";
+	case RI_PASSWORD_PROMPT_REQUESTED:
+		return @"password_prompt_requested";
+	case RI_PASSWORD_PROMPT_CANCELLED:
+		return @"password_prompt_cancelled";
+	case RI_AUTOFILL_PROMPT_REQUESTED:
+		return @"autofill_prompt_requested";
+	case RI_AUTOFILL_PROMPT_CANCELLED:
+		return @"autofill_prompt_cancelled";
 	default:
 		return @"unknown";
 	}
@@ -324,6 +332,47 @@ static void RIReceive(void *context, const ri_event *event) {
 		event->color_chooser->struct_size >= sizeof(ri_color_chooser_data)) {
 		const ri_color_chooser_data *c = event->color_chooser;
 		value[@"color_chooser"] = @{@"r": @(c->r), @"g": @(c->g), @"b": @(c->b), @"a": @(c->a)};
+	}
+	if (event->struct_size >=
+			offsetof(ri_event, password_prompt) + sizeof(event->password_prompt) &&
+		event->password_prompt != NULL &&
+		event->password_prompt->struct_size >= sizeof(ri_password_prompt_data)) {
+		const ri_password_prompt_data *p = event->password_prompt;
+		value[@"password_prompt"] = @{
+			@"kind": @(p->kind),
+			@"origin": RIString(p->origin),
+			@"username": RIString(p->username),
+			@"password": RIString(p->password),
+			@"can_never_save": @(p->can_never_save != 0)
+		};
+	}
+	if (event->struct_size >=
+			offsetof(ri_event, autofill_prompt) + sizeof(event->autofill_prompt) &&
+		event->autofill_prompt != NULL &&
+		event->autofill_prompt->struct_size >= sizeof(ri_autofill_prompt_data)) {
+		const ri_autofill_prompt_data *af = event->autofill_prompt;
+		value[@"autofill_prompt"] = @{
+			@"kind": @(af->kind),
+			@"title": RIString(af->title),
+			@"summary": RIString(af->summary),
+			@"detail": RIString(af->detail),
+			@"accept_label": RIString(af->accept_label),
+			@"decline_label": RIString(af->decline_label),
+			@"full_name": RIString(af->full_name),
+			@"street_address": RIString(af->street_address),
+			@"city": RIString(af->city),
+			@"state": RIString(af->state),
+			@"postal_code": RIString(af->postal_code),
+			@"country_code": RIString(af->country_code),
+			@"phone_number": RIString(af->phone_number),
+			@"email_address": RIString(af->email_address),
+			@"card_holder_name": RIString(af->card_holder_name),
+			@"card_last_four": RIString(af->card_last_four),
+			@"card_network": RIString(af->card_network),
+			@"card_exp_month": @(af->card_exp_month),
+			@"card_exp_year": @(af->card_exp_year),
+			@"is_upload_save": @(af->is_upload_save != 0)
+		};
 	}
 	if (event->download != NULL) {
 		const ri_download_data *dl = event->download;
@@ -1831,6 +1880,27 @@ static void RIReceiveExtensionCommands(void *context, const ri_extension_command
 		!_api->profile_set_download_prefs)
 		return RI_UNSUPPORTED;
 	return _api->profile_set_download_prefs(profile, downloadDir.UTF8String, promptForDownload);
+}
+- (ri_status)respondPasswordPrompt:(uint64_t)requestID
+						  decision:(ri_password_prompt_decision)decision
+					editedUsername:(nullable NSString *)editedUsername {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, tab_respond_password_prompt) +
+								sizeof(_api->tab_respond_password_prompt) ||
+		!_api->tab_respond_password_prompt)
+		return RI_UNSUPPORTED;
+	return _api->tab_respond_password_prompt(requestID, decision, editedUsername.UTF8String);
+}
+- (ri_status)respondAutofillPrompt:(uint64_t)requestID
+						  decision:(ri_autofill_prompt_decision)decision {
+	if (!_api)
+		return RI_NOT_READY;
+	if (_api->struct_size < offsetof(ri_api_v2, tab_respond_autofill_prompt) +
+								sizeof(_api->tab_respond_autofill_prompt) ||
+		!_api->tab_respond_autofill_prompt)
+		return RI_UNSUPPORTED;
+	return _api->tab_respond_autofill_prompt(requestID, decision);
 }
 - (void)quit {
 	if (_api)

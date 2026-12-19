@@ -51,6 +51,20 @@ WAVE2A_MEDIA_HTML = b"""<!doctype html>
 <textarea id=txt spellcheck="true" style="position:absolute;left:0;top:140px;width:240px;height:60px;">teh</textarea>
 </body></html>"""
 
+LOGIN_HTML = b"""<!doctype html>
+<html><head><meta charset=utf-8><title>RiArc Wave 2B Login</title></head>
+<body>
+<form id=login-form method="post" action="/login-submit">
+  <input id=username type="text" name="username" autocomplete="username">
+  <input id=password type="password" name="password" autocomplete="current-password">
+  <button id=submit type="submit">Log in</button>
+</form>
+</body></html>"""
+
+LOGIN_DONE_HTML = b"""<!doctype html>
+<html><head><meta charset=utf-8><title>RiArc Wave 2B Login Done</title></head>
+<body><h1 id=page>login-done</h1></body></html>"""
+
 
 def _favicon_png() -> bytes:
     def chunk(kind: bytes, data: bytes) -> bytes:
@@ -99,6 +113,8 @@ class _Handler(BaseHTTPRequestHandler):
             "/beforeunload": (BEFOREUNLOAD_HTML, "text/html; charset=utf-8"),
             "/save-page": (SAVE_PAGE_HTML, "text/html; charset=utf-8"),
             "/wave2a-media": (WAVE2A_MEDIA_HTML, "text/html; charset=utf-8"),
+            "/login": (LOGIN_HTML, "text/html; charset=utf-8"),
+            "/login-done": (LOGIN_DONE_HTML, "text/html; charset=utf-8"),
             "/favicon.ico": (FAVICON_PNG, "image/png"),
             "/favicon.png": (FAVICON_PNG, "image/png"),
         }
@@ -107,6 +123,25 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        if length > 0:
+            self.rfile.read(length)
+        route = self.path.split("?", 1)[0]
+        if route == "/login-submit":
+            self.send_response(303)
+            self.send_header("Location", "/login-done")
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+        body = b"not found"
+        self.send_response(404)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 

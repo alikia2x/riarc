@@ -67,6 +67,10 @@ _Static_assert(RI_CAP_SAVE_PAGE == (UINT64_C(1) << 42),
                "RI_CAP_SAVE_PAGE bit");
 _Static_assert(RI_CAP_DOWNLOAD_PREFS == (UINT64_C(1) << 43),
                "RI_CAP_DOWNLOAD_PREFS bit");
+_Static_assert(RI_CAP_PASSWORD_PROMPTS == (UINT64_C(1) << 44),
+               "RI_CAP_PASSWORD_PROMPTS bit");
+_Static_assert(RI_CAP_AUTOFILL_PROMPTS == (UINT64_C(1) << 45),
+               "RI_CAP_AUTOFILL_PROMPTS bit");
 
 /* Event enum stability */
 _Static_assert(RI_DEVTOOLS_ACTIVATE_REQUESTED == RI_DEVTOOLS_STATE_CHANGED + 1,
@@ -117,6 +121,14 @@ _Static_assert(RI_COLOR_CHOOSER_CANCELLED == RI_COLOR_CHOOSER_REQUESTED + 1,
                "RI_COLOR_CHOOSER_CANCELLED enum");
 _Static_assert(RI_PIP_STATE_CHANGED == RI_COLOR_CHOOSER_CANCELLED + 1,
                "RI_PIP_STATE_CHANGED enum");
+_Static_assert(RI_PASSWORD_PROMPT_REQUESTED == RI_PIP_STATE_CHANGED + 1,
+               "RI_PASSWORD_PROMPT_REQUESTED enum");
+_Static_assert(RI_PASSWORD_PROMPT_CANCELLED == RI_PASSWORD_PROMPT_REQUESTED + 1,
+               "RI_PASSWORD_PROMPT_CANCELLED enum");
+_Static_assert(RI_AUTOFILL_PROMPT_REQUESTED == RI_PASSWORD_PROMPT_CANCELLED + 1,
+               "RI_AUTOFILL_PROMPT_REQUESTED enum");
+_Static_assert(RI_AUTOFILL_PROMPT_CANCELLED == RI_AUTOFILL_PROMPT_REQUESTED + 1,
+               "RI_AUTOFILL_PROMPT_CANCELLED enum");
 
 _Static_assert(RI_PERMISSION_CLIPBOARD_READ_WRITE == RI_PERMISSION_VIDEO_CAPTURE + 1,
                "RI_PERMISSION_CLIPBOARD_READ_WRITE enum");
@@ -159,6 +171,18 @@ _Static_assert(RI_JS_DIALOG_BEFOREUNLOAD == 3, "JS_DIALOG_BEFOREUNLOAD enum");
 _Static_assert(RI_SAVE_PAGE_HTML_ONLY == 0, "SAVE_PAGE_HTML_ONLY enum");
 _Static_assert(RI_SAVE_PAGE_COMPLETE_HTML == 1, "SAVE_PAGE_COMPLETE_HTML enum");
 _Static_assert(RI_SAVE_PAGE_MHTML == 2, "SAVE_PAGE_MHTML enum");
+_Static_assert(RI_PASSWORD_PROMPT_SAVE == 0, "PASSWORD_PROMPT_SAVE enum");
+_Static_assert(RI_PASSWORD_PROMPT_UPDATE == 1, "PASSWORD_PROMPT_UPDATE enum");
+_Static_assert(RI_PASSWORD_PROMPT_DISMISS == 0, "PASSWORD_PROMPT_DISMISS enum");
+_Static_assert(RI_PASSWORD_PROMPT_SAVE_OR_UPDATE == 1, "PASSWORD_PROMPT_SAVE_OR_UPDATE enum");
+_Static_assert(RI_PASSWORD_PROMPT_NEVER == 2, "PASSWORD_PROMPT_NEVER enum");
+_Static_assert(RI_AUTOFILL_PROMPT_SAVE_ADDRESS == 0, "AUTOFILL_PROMPT_SAVE_ADDRESS enum");
+_Static_assert(RI_AUTOFILL_PROMPT_UPDATE_ADDRESS == 1, "AUTOFILL_PROMPT_UPDATE_ADDRESS enum");
+_Static_assert(RI_AUTOFILL_PROMPT_SAVE_CARD == 2, "AUTOFILL_PROMPT_SAVE_CARD enum");
+_Static_assert(RI_AUTOFILL_PROMPT_SAVE_CVC == 3, "AUTOFILL_PROMPT_SAVE_CVC enum");
+_Static_assert(RI_AUTOFILL_PROMPT_DISMISS == 0, "AUTOFILL_PROMPT_DISMISS enum");
+_Static_assert(RI_AUTOFILL_PROMPT_ACCEPT == 1, "AUTOFILL_PROMPT_ACCEPT enum");
+_Static_assert(RI_AUTOFILL_PROMPT_DECLINE == 2, "AUTOFILL_PROMPT_DECLINE enum");
 
 _Static_assert(RI_EXTENSION_SITE_ACCESS_NONE == 0, "SITE_ACCESS_NONE enum");
 _Static_assert(RI_EXTENSION_SITE_ACCESS_ON_CLICK == 1, "SITE_ACCESS_ON_CLICK enum");
@@ -243,6 +267,12 @@ _Static_assert(offsetof(ri_import_cookie_entry, struct_size) == 0, "import_cooki
 _Static_assert(offsetof(ri_import_search_engine_entry, struct_size) == 0, "import_search_engine_entry struct_size first");
 _Static_assert(offsetof(ri_import_autofill_address, struct_size) == 0, "import_autofill_address struct_size first");
 _Static_assert(offsetof(ri_import_autofill_card, struct_size) == 0, "import_autofill_card struct_size first");
+_Static_assert(offsetof(ri_password_prompt_data, struct_size) == 0, "password_prompt_data struct_size first");
+_Static_assert(offsetof(ri_autofill_prompt_data, struct_size) == 0, "autofill_prompt_data struct_size first");
+_Static_assert(offsetof(ri_event, password_prompt) > offsetof(ri_event, color_chooser),
+               "ri_event.password_prompt must be appended after color_chooser");
+_Static_assert(offsetof(ri_event, autofill_prompt) > offsetof(ri_event, password_prompt),
+               "ri_event.autofill_prompt must be appended after password_prompt");
 _Static_assert(offsetof(ri_event, devtools) > offsetof(ri_event, favicon_png_size),
                "ri_event.devtools must be appended after favicon_png_size");
 _Static_assert(offsetof(ri_event, theme_color) > offsetof(ri_event, devtools),
@@ -387,6 +417,10 @@ _Static_assert(offsetof(ri_api_v2, profile_get_download_prefs) > offsetof(ri_api
                "profile_get_download_prefs ordering");
 _Static_assert(offsetof(ri_api_v2, profile_set_download_prefs) > offsetof(ri_api_v2, profile_get_download_prefs),
                "profile_set_download_prefs ordering");
+_Static_assert(offsetof(ri_api_v2, tab_respond_password_prompt) > offsetof(ri_api_v2, profile_set_download_prefs),
+               "tab_respond_password_prompt ordering");
+_Static_assert(offsetof(ri_api_v2, tab_respond_autofill_prompt) > offsetof(ri_api_v2, tab_respond_password_prompt),
+               "tab_respond_autofill_prompt ordering");
 _Static_assert(offsetof(ri_context_menu_data, struct_size) > offsetof(ri_context_menu_data, dynamic_item_count),
                "ri_context_menu_data struct_size ordering");
 _Static_assert(offsetof(ri_context_menu_data, page_url) > offsetof(ri_context_menu_data, struct_size),
@@ -523,6 +557,13 @@ static ri_status stub_respond_color_chooser(uint64_t r, int32_t a, uint8_t cr, u
                                             uint8_t cb, uint8_t ca) {
 	(void)r; (void)a; (void)cr; (void)cg; (void)cb; (void)ca; return RI_OK;
 }
+static ri_status stub_respond_password_prompt(uint64_t r, ri_password_prompt_decision d,
+                                              const char *u) {
+	(void)r; (void)d; (void)u; return RI_OK;
+}
+static ri_status stub_respond_autofill_prompt(uint64_t r, ri_autofill_prompt_decision d) {
+	(void)r; (void)d; return RI_OK;
+}
 static ri_status stub_is_pip(ri_handle t, int32_t *o) { (void)t; (void)o; return RI_OK; }
 static ri_status stub_exit_pip(ri_handle t) { (void)t; return RI_OK; }
 static ri_status stub_save_page(ri_handle t, const char *f, const char *d, ri_save_page_type s) {
@@ -597,6 +638,8 @@ int main(void) {
 	api.tab_save_page = stub_save_page;
 	api.profile_get_download_prefs = stub_get_dl_prefs;
 	api.profile_set_download_prefs = stub_set_dl_prefs;
+	api.tab_respond_password_prompt = stub_respond_password_prompt;
+	api.tab_respond_autofill_prompt = stub_respond_autofill_prompt;
 	ri_capture_options cap = {0};
 	cap.struct_size = sizeof(cap);
 	cap.mode = RI_CAPTURE_VIEWPORT;
@@ -657,8 +700,12 @@ static_assert(offsetof(ri_event, extension_prompt) > offsetof(ri_event, extensio
 static_assert(offsetof(ri_event, auth_challenge) > offsetof(ri_event, extension_prompt));
 static_assert(offsetof(ri_event, js_dialog) > offsetof(ri_event, auth_challenge));
 static_assert(offsetof(ri_event, color_chooser) > offsetof(ri_event, js_dialog));
+static_assert(offsetof(ri_event, password_prompt) > offsetof(ri_event, color_chooser));
+static_assert(offsetof(ri_event, autofill_prompt) > offsetof(ri_event, password_prompt));
 static_assert(offsetof(ri_api_v2, tab_respond_auth) > offsetof(ri_api_v2, profile_import_autofill));
 static_assert(offsetof(ri_api_v2, profile_set_download_prefs) > offsetof(ri_api_v2, profile_get_download_prefs));
+static_assert(offsetof(ri_api_v2, tab_respond_password_prompt) > offsetof(ri_api_v2, profile_set_download_prefs));
+static_assert(offsetof(ri_api_v2, tab_respond_autofill_prompt) > offsetof(ri_api_v2, tab_respond_password_prompt));
 static_assert(offsetof(ri_context_menu_data, dictionary_suggestion_count) > offsetof(ri_context_menu_data, dictionary_suggestions));
 static_assert(RI_CAP_DOCK_MENU == (1u << 29));
 static_assert(RI_CAP_WINDOW_HOST == (1u << 30));
@@ -675,6 +722,8 @@ static_assert(RI_CAP_COLOR_CHOOSER == (UINT64_C(1) << 40));
 static_assert(RI_CAP_PICTURE_IN_PICTURE == (UINT64_C(1) << 41));
 static_assert(RI_CAP_SAVE_PAGE == (UINT64_C(1) << 42));
 static_assert(RI_CAP_DOWNLOAD_PREFS == (UINT64_C(1) << 43));
+static_assert(RI_CAP_PASSWORD_PROMPTS == (UINT64_C(1) << 44));
+static_assert(RI_CAP_AUTOFILL_PROMPTS == (UINT64_C(1) << 45));
 static_assert(RI_EXTENSION_PROMPT_RELOAD_PAGE == 7);
 static_assert(RI_COOKIE_SAME_SITE_STRICT == 3);
 

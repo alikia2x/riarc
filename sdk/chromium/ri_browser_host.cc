@@ -127,6 +127,9 @@ public:
 	~SdkHeadlessBrowserWindow() override = default;
 
 	void set_is_active(bool active) { active_ = active; }
+	void set_autofill_bubble_handler(autofill::AutofillBubbleHandler *handler) {
+		autofill_bubble_handler_ = handler;
+	}
 
 	// ui::BaseWindow:
 	bool IsActive() const override {
@@ -200,7 +203,9 @@ public:
 	void OnTabDetached(content::WebContents *, bool) override {}
 	gfx::Size GetContentsSize() const override { return GetBounds().size(); }
 	void SetContentsSize(const gfx::Size &size) override { bounds_.set_size(size); }
-	autofill::AutofillBubbleHandler *GetAutofillBubbleHandler() override { return nullptr; }
+	autofill::AutofillBubbleHandler *GetAutofillBubbleHandler() override {
+		return autofill_bubble_handler_;
+	}
 	LocationBar *GetLocationBar() const override { return nullptr; }
 	ui::AcceleratorProvider *GetAcceleratorProvider() override { return nullptr; }
 	void SetFocusToLocationBar(bool) override {}
@@ -290,6 +295,7 @@ protected:
 
 private:
 	platform::WeakNativeWindow native_window_;
+	raw_ptr<autofill::AutofillBubbleHandler> autofill_bubble_handler_ = nullptr;
 	gfx::Rect bounds_{0, 0, 1280, 800};
 	bool visible_ = false;
 	bool active_ = false;
@@ -976,6 +982,9 @@ SdkBrowserHost::SdkBrowserHost(ri_handle window_handle, ri_handle profile_handle
 	  unload_controller_(std::make_unique<UnloadController>(this)),
 	  tab_list_(std::make_unique<SdkTabList>(this, unowned_user_data_host_)) {
 	CHECK(profile_);
+	autofill_bubble_handler_ = CreateSdkAutofillBubbleHandler(unowned_user_data_host_);
+	window_->set_autofill_bubble_handler(
+		GetSdkAutofillBubbleHandlerPtr(autofill_bubble_handler_.get()));
 	{
 		BrowserWindowCreateParams create_params(BrowserWindowInterface::TYPE_NORMAL, *profile_,
 												/*from_user_gesture=*/false);
@@ -1029,6 +1038,8 @@ void SdkBrowserHost::ShutdownHost() {
 	unload_controller_.reset();
 	empty_tab_strip_model_.reset();
 	tab_strip_delegate_.reset();
+	window_->set_autofill_bubble_handler(nullptr);
+	autofill_bubble_handler_.reset();
 	features_.reset();
 	init_state_.reset();
 	window_.reset();

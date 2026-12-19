@@ -21,6 +21,7 @@ class AuthCredentials;
 class BrowserWindowInterface;
 class ChromeBrowserMainExtraParts;
 class GURL;
+class PasswordsModelDelegate;
 class Profile;
 struct NavigateParams;
 struct ri_engine_config;
@@ -34,6 +35,9 @@ std::unique_ptr<content::LoginDelegate> CreateSDKLoginDelegate(
 	const net::AuthChallengeInfo &auth_info, content::WebContents *web_contents,
 	content::BrowserContext *browser_context, const GURL &url,
 	base::OnceCallback<void(const std::optional<net::AuthCredentials> &)> auth_required_callback);
+bool ShowSDKPasswordPrompt(content::WebContents *web_contents,
+						   base::WeakPtr<PasswordsModelDelegate> delegate, bool user_action);
+void HideSDKPasswordPrompt(content::WebContents *web_contents);
 base::WeakPtr<content::NavigationHandle> HandleSdkNavigate(NavigateParams *params);
 BrowserWindowInterface *HandleSdkCreateWindow(Profile *profile, const std::vector<GURL> &urls,
 											  bool is_popup);
