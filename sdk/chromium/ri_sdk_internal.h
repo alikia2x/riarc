@@ -773,8 +773,15 @@ ri_status ProfileDispatchExtensionAccelerator(ri_handle profile, ri_handle windo
 											  uint32_t modifiers, int *out_handled);
 
 // Browser import lifecycle & C API handlers
-void ShutdownImportsForProfile(ri_handle profile_id);
-void ShutdownAllImports();
+struct PendingImportCancellation {
+	ri_handle profile = 0;
+	uint64_t request_id = 0;
+	ri_import_callback callback = nullptr;
+	raw_ptr<void> context = nullptr;
+};
+std::vector<PendingImportCancellation> ShutdownImportsForProfile(ri_handle profile_id);
+std::vector<PendingImportCancellation> ShutdownAllImports();
+void DeliverCancelledImports(std::vector<PendingImportCancellation> cancelled);
 ri_status ProfileImportHistory(ri_handle profile, uint64_t request_id,
 							   const ri_import_history_entry *entries, size_t count,
 							   ri_import_callback callback, void *context);

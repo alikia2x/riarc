@@ -435,9 +435,10 @@ ri_status CloseProfile(ri_handle id) {
 				  [id](const auto &entry) { return entry.second->profile_handle() == id; });
 	std::erase_if(e.histories,
 				  [id](const auto &entry) { return entry.second->profile_handle() == id; });
-	ShutdownImportsForProfile(id);
+	auto cancelled_imports = ShutdownImportsForProfile(id);
 	ShutdownExtensionsForProfile(id);
 	e.profiles.erase(id);
+	DeliverCancelledImports(std::move(cancelled_imports));
 	return RI_OK;
 }
 
@@ -663,7 +664,7 @@ void ShutdownSDK() {
 	ApplicationEventCallbackChanged(false);
 	SetApplicationDockMenuCallback(nullptr, nullptr);
 	e.CancelAllThrottlesForTab(0);
-	sdk::ShutdownAllImports();
+	auto cancelled_imports = sdk::ShutdownAllImports();
 	sdk::ShutdownAllExtensions();
 	e.favicons.clear();
 	e.histories.clear();
@@ -677,6 +678,7 @@ void ShutdownSDK() {
 	e.opening_profiles.clear();
 	e.deleting_profiles.clear();
 	e.downloads.clear();
+	sdk::DeliverCancelledImports(std::move(cancelled_imports));
 }
 
 } // namespace riarc

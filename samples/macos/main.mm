@@ -126,6 +126,8 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 @property(nonatomic) ri_handle importFaviconSession;
 @property(nonatomic) ri_handle importCancelProfile;
 @property(nonatomic) BOOL importCancelCallbackFired;
+@property(nonatomic) NSUInteger importCancelCallbackCount;
+@property(nonatomic, copy, nullable) NSDictionary<NSString *, id> *importCancelCallbackResult;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *closedTabs;
 @property(nonatomic, copy) NSString *testURL;
 @property(nonatomic, copy) NSString *reportPath;
@@ -2181,6 +2183,7 @@ static NSData *BuildSmokePNGBytes(void) {
 	histEntries[0].visit_time_us = visit200Us;
 	histEntries[0].visit_count = 3;
 	histEntries[0].typed_count = 2;
+	histEntries[0].transition = RI_HISTORY_VISIT_DEFAULT;
 
 	histEntries[1].struct_size = sizeof(ri_import_history_entry);
 	histEntries[1].url = "https://riarc-ancient.example/400days";
@@ -2188,6 +2191,7 @@ static NSData *BuildSmokePNGBytes(void) {
 	histEntries[1].visit_time_us = visit400Us;
 	histEntries[1].visit_count = 1;
 	histEntries[1].typed_count = 1;
+	histEntries[1].transition = RI_HISTORY_VISIT_TYPED;
 
 	histEntries[2].struct_size = sizeof(ri_import_history_entry);
 	histEntries[2].url = "not a valid url";
@@ -2382,15 +2386,14 @@ static NSData *BuildSmokePNGBytes(void) {
 	const int64_t nowUs = (int64_t)([[NSDate date] timeIntervalSince1970] * 1000000.0);
 	const int64_t futureUs = nowUs + 7LL * 86400LL * 1000000LL;
 	const int64_t pastUs = nowUs - 3600LL * 1000000LL;
-	NSURL *parsed = [NSURL URLWithString:self.testURL];
-	NSString *host = parsed.host ?: @"127.0.0.1";
 
-	ri_import_cookie_entry cookieEntries[4] = {};
+	ri_import_cookie_entry cookieEntries[6] = {};
+	// Host-only cookie (empty domain parameter) visible on loopback fixture.
 	cookieEntries[0].struct_size = sizeof(ri_import_cookie_entry);
 	cookieEntries[0].url = self.testURL.UTF8String;
 	cookieEntries[0].name = "riarc_imported_cookie";
 	cookieEntries[0].value = "from_import_ok";
-	cookieEntries[0].domain = host.UTF8String;
+	cookieEntries[0].domain = "";
 	cookieEntries[0].path = "/";
 	cookieEntries[0].creation_time_us = nowUs;
 	cookieEntries[0].expiry_time_us = futureUs;
@@ -2399,11 +2402,12 @@ static NSData *BuildSmokePNGBytes(void) {
 	cookieEntries[0].http_only = 0;
 	cookieEntries[0].same_site = RI_COOKIE_SAME_SITE_LAX;
 
+	// Domain cookie (leading dot) scoped across subdomains.
 	cookieEntries[1].struct_size = sizeof(ri_import_cookie_entry);
-	cookieEntries[1].url = "https://secure-import.example/account";
-	cookieEntries[1].name = "riarc_secure_session";
-	cookieEntries[1].value = "strict_secret";
-	cookieEntries[1].domain = "secure-import.example";
+	cookieEntries[1].url = "https://sub.domain-import.example/path";
+	cookieEntries[1].name = "riarc_domain_cookie";
+	cookieEntries[1].value = "domain_ok";
+	cookieEntries[1].domain = ".domain-import.example";
 	cookieEntries[1].path = "/";
 	cookieEntries[1].creation_time_us = nowUs;
 	cookieEntries[1].expiry_time_us = futureUs;
@@ -2412,23 +2416,49 @@ static NSData *BuildSmokePNGBytes(void) {
 	cookieEntries[1].http_only = 1;
 	cookieEntries[1].same_site = RI_COOKIE_SAME_SITE_STRICT;
 
+	// __Host- prefixed secure host-only cookie (empty domain, path="/", secure=1).
 	cookieEntries[2].struct_size = sizeof(ri_import_cookie_entry);
-	cookieEntries[2].url = "https://expired.example/";
-	cookieEntries[2].name = "old_cookie";
-	cookieEntries[2].value = "stale";
-	cookieEntries[2].domain = "expired.example";
+	cookieEntries[2].url = "https://host-prefix.example/";
+	cookieEntries[2].name = "__Host-riarc_token";
+	cookieEntries[2].value = "host_only_secret";
+	cookieEntries[2].domain = "";
 	cookieEntries[2].path = "/";
-	cookieEntries[2].expiry_time_us = pastUs;
+	cookieEntries[2].creation_time_us = nowUs;
+	cookieEntries[2].expiry_time_us = futureUs;
+	cookieEntries[2].last_access_time_us = nowUs;
+	cookieEntries[2].secure = 1;
+	cookieEntries[2].http_only = 1;
+	cookieEntries[2].same_site = RI_COOKIE_SAME_SITE_LAX;
 
+	// Invalid __Host- cookie carrying a leading-dot domain must be rejected.
 	cookieEntries[3].struct_size = sizeof(ri_import_cookie_entry);
-	cookieEntries[3].url = "not-a-url";
-	cookieEntries[3].name = "";
-	cookieEntries[3].value = "bad";
+	cookieEntries[3].url = "https://host-prefix.example/";
+	cookieEntries[3].name = "__Host-bad_domain";
+	cookieEntries[3].value = "must_reject";
+	cookieEntries[3].domain = ".host-prefix.example";
+	cookieEntries[3].path = "/";
+	cookieEntries[3].creation_time_us = nowUs;
+	cookieEntries[3].expiry_time_us = futureUs;
+	cookieEntries[3].last_access_time_us = nowUs;
+	cookieEntries[3].secure = 1;
+
+	cookieEntries[4].struct_size = sizeof(ri_import_cookie_entry);
+	cookieEntries[4].url = "https://expired.example/";
+	cookieEntries[4].name = "old_cookie";
+	cookieEntries[4].value = "stale";
+	cookieEntries[4].domain = "expired.example";
+	cookieEntries[4].path = "/";
+	cookieEntries[4].expiry_time_us = pastUs;
+
+	cookieEntries[5].struct_size = sizeof(ri_import_cookie_entry);
+	cookieEntries[5].url = "not-a-url";
+	cookieEntries[5].name = "";
+	cookieEntries[5].value = "bad";
 
 	__weak RiarcSample *weak = self;
 	imp[@"cookie_submit"] =
 		@([self.browser importCookies:cookieEntries
-								count:4
+								count:6
 						   forProfile:primaryProfile
 							  request:407
 						   completion:^(NSDictionary<NSString *, id> *result) {
@@ -2539,10 +2569,9 @@ static NSData *BuildSmokePNGBytes(void) {
 - (void)runExtensionImportWriteForProfile:(ri_handle)primaryProfile {
 	NSMutableDictionary *imp = self.v2Validation[@"browser_import"];
 	NSString *localUpdateURL = [self.testURL stringByAppendingString:@"?ext_update=1"];
-	ri_import_extension_entry extEntries[3] = {};
+	ri_import_extension_entry extEntries[6] = {};
 	extEntries[0].struct_size = sizeof(ri_import_extension_entry);
 	extEntries[0].extension_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-	extEntries[0].update_url = localUpdateURL.UTF8String;
 	extEntries[0].pinned = 1;
 	extEntries[0].pinned_index = 0;
 
@@ -2550,17 +2579,28 @@ static NSData *BuildSmokePNGBytes(void) {
 	extEntries[1].extension_id = self.smokeExtensionID.length > 0
 									 ? self.smokeExtensionID.UTF8String
 									 : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-	extEntries[1].update_url = localUpdateURL.UTF8String;
 	extEntries[1].pinned = 1;
 	extEntries[1].pinned_index = 1;
 
 	extEntries[2].struct_size = sizeof(ri_import_extension_entry);
-	extEntries[2].extension_id = "invalid-extension-id";
+	extEntries[2].extension_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+	extEntries[2].update_url = localUpdateURL.UTF8String;
+
+	extEntries[3].struct_size = sizeof(ri_import_extension_entry);
+	extEntries[3].extension_id = "cccccccccccccccccccccccccccccccc";
+	extEntries[3].update_url = "https://evil.example/update2/crx";
+
+	extEntries[4].struct_size = sizeof(ri_import_extension_entry);
+	extEntries[4].extension_id = "dddddddddddddddddddddddddddddddd";
+	extEntries[4].update_url = "http://clients2.google.com/service/update2/crx";
+
+	extEntries[5].struct_size = sizeof(ri_import_extension_entry);
+	extEntries[5].extension_id = "invalid-extension-id";
 
 	__weak RiarcSample *weak = self;
 	imp[@"extension_submit"] = @([self.browser
 		importExtensions:extEntries
-				   count:3
+				   count:6
 			  forProfile:primaryProfile
 				 request:413
 			  completion:^(NSDictionary<NSString *, id> *result) {
@@ -2590,15 +2630,21 @@ static NSData *BuildSmokePNGBytes(void) {
 	entry.title = "Cancel Probe";
 	entry.visit_time_us = nowUs;
 	entry.visit_count = 1;
+	self.importCancelCallbackFired = NO;
+	self.importCancelCallbackCount = 0;
+	self.importCancelCallbackResult = nil;
 	__weak RiarcSample *weak = self;
 	ri_status submitStatus = [self.browser importHistory:&entry
 												   count:1
 											  forProfile:cancelProfile
 												 request:414
-											  completion:^(NSDictionary<NSString *, id> *) {
+											  completion:^(NSDictionary<NSString *, id> *result) {
 												  RiarcSample *sample = weak;
-												  if (sample)
-													  sample.importCancelCallbackFired = YES;
+												  if (!sample)
+													  return;
+												  sample.importCancelCallbackFired = YES;
+												  sample.importCancelCallbackCount += 1;
+												  sample.importCancelCallbackResult = result;
 											  }];
 	ri_status closeStatus = [self.browser closeProfile:cancelProfile];
 	[self.events addObject:@{
@@ -2611,17 +2657,11 @@ static NSData *BuildSmokePNGBytes(void) {
 	imp[@"cancel_probe_submit"] = @(submitStatus);
 	imp[@"cancel_probe_close"] = @(closeStatus);
 	imp[@"cancel_probe_delete"] = @(deleteStatus);
-	[NSTimer scheduledTimerWithTimeInterval:0.05
-									repeats:NO
-									  block:^(NSTimer *) {
-										  RiarcSample *sample = weak;
-										  if (!sample)
-											  return;
-										  sample.v2Validation[@"browser_import"]
-															 [@"cancel_probe_callback_fired"] =
-											  @(sample.importCancelCallbackFired);
-										  [sample finishBrowserImportProbes];
-									  }];
+	imp[@"cancel_probe_callback_fired"] = @(self.importCancelCallbackFired);
+	imp[@"cancel_probe_callback_count"] = @(self.importCancelCallbackCount);
+	if (self.importCancelCallbackResult)
+		imp[@"cancel_probe_callback_result"] = self.importCancelCallbackResult;
+	[self finishBrowserImportProbes];
 }
 - (void)startBrowserImportVerifyProbesForProfile:(ri_handle)primaryProfile {
 	__weak RiarcSample *weak = self;

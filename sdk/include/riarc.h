@@ -748,6 +748,15 @@ typedef struct ri_import_result {
 } ri_import_result;
 typedef void (*ri_import_callback)(void *context, const ri_import_result *result);
 
+/* Visit transition hint for ri_import_history_entry. Defaults to a normal link
+ * visit so a URL's cumulative typed_count does not turn every historical visit
+ * into a typed omnibox visit. */
+typedef enum ri_history_visit_transition {
+	RI_HISTORY_VISIT_DEFAULT = 0,
+	RI_HISTORY_VISIT_LINK = 1,
+	RI_HISTORY_VISIT_TYPED = 2
+} ri_history_visit_transition;
+
 /* Single browsing history visit to import into a profile.
  * visit_time_us is Unix epoch microseconds (UTC) and may be older than 90 days. */
 typedef struct ri_import_history_entry {
@@ -758,6 +767,7 @@ typedef struct ri_import_history_entry {
 	int32_t visit_count;
 	int32_t typed_count;
 	int32_t hidden;
+	ri_history_visit_transition transition;
 } ri_import_history_entry;
 
 /* Single page favicon to import into Chromium's on-disk FaviconService.

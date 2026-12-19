@@ -143,6 +143,9 @@ _Static_assert(RI_COOKIE_SAME_SITE_UNSPECIFIED == 0, "COOKIE_SAME_SITE_UNSPECIFI
 _Static_assert(RI_COOKIE_SAME_SITE_NO_RESTRICTION == 1, "COOKIE_SAME_SITE_NO_RESTRICTION enum");
 _Static_assert(RI_COOKIE_SAME_SITE_LAX == 2, "COOKIE_SAME_SITE_LAX enum");
 _Static_assert(RI_COOKIE_SAME_SITE_STRICT == 3, "COOKIE_SAME_SITE_STRICT enum");
+_Static_assert(RI_HISTORY_VISIT_DEFAULT == 0, "HISTORY_VISIT_DEFAULT enum");
+_Static_assert(RI_HISTORY_VISIT_LINK == 1, "HISTORY_VISIT_LINK enum");
+_Static_assert(RI_HISTORY_VISIT_TYPED == 2, "HISTORY_VISIT_TYPED enum");
 
 /* Struct versioning headers */
 _Static_assert(offsetof(ri_devtools_state, struct_size) == 0, "devtools_state struct_size first");
@@ -161,6 +164,8 @@ _Static_assert(offsetof(ri_extension_command, struct_size) == 0, "extension_comm
 _Static_assert(offsetof(ri_extension_command_list, struct_size) == 0, "extension_command_list struct_size first");
 _Static_assert(offsetof(ri_import_result, struct_size) == 0, "import_result struct_size first");
 _Static_assert(offsetof(ri_import_history_entry, struct_size) == 0, "import_history_entry struct_size first");
+_Static_assert(offsetof(ri_import_history_entry, transition) > offsetof(ri_import_history_entry, hidden),
+               "ri_import_history_entry.transition must be appended after hidden");
 _Static_assert(offsetof(ri_import_favicon_entry, struct_size) == 0, "import_favicon_entry struct_size first");
 _Static_assert(offsetof(ri_import_extension_entry, struct_size) == 0, "import_extension_entry struct_size first");
 _Static_assert(offsetof(ri_import_password_entry, struct_size) == 0, "import_password_entry struct_size first");

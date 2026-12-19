@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import signal
 import subprocess
 import sys
@@ -906,6 +907,7 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
             s2 = imp.get("search_engine_dedup") or {}
             a1 = imp.get("autofill_import") or {}
             e1 = imp.get("extension_import") or {}
+            cancel_res = imp.get("cancel_probe_callback_result") or {}
             if (imp.get("history_submit") != 0
                     or h1.get("status") != 0 or h1.get("imported_count") != 2
                     or h1.get("skipped_count") != 0 or h1.get("failed_count") != 1
@@ -919,8 +921,8 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
                     or p1.get("status") != 0 or p1.get("imported_count") != 2
                     or p1.get("failed_count") != 1
                     or imp.get("cookie_submit") != 0
-                    or c1.get("status") != 0 or c1.get("imported_count") != 2
-                    or c1.get("skipped_count") != 1 or c1.get("failed_count") != 1
+                    or c1.get("status") != 0 or c1.get("imported_count") != 3
+                    or c1.get("skipped_count") != 1 or c1.get("failed_count") != 2
                     or imp.get("cookie_visible_write") is not True
                     or imp.get("search_engine_submit") != 0
                     or s1.get("status") != 0 or s1.get("imported_count") != 2
@@ -933,11 +935,13 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
                     or a1.get("skipped_count") != 0 or a1.get("failed_count") != 2
                     or imp.get("extension_submit") != 0
                     or e1.get("status") != 0 or e1.get("imported_count") != 1
-                    or e1.get("skipped_count") != 1 or e1.get("failed_count") != 1
+                    or e1.get("skipped_count") != 1 or e1.get("failed_count") != 4
                     or imp.get("cancel_profile_open") != 0
                     or imp.get("cancel_probe_submit") != 0
                     or imp.get("cancel_probe_close") != 0
-                    or imp.get("cancel_probe_callback_fired") is not False):
+                    or imp.get("cancel_probe_callback_fired") is not True
+                    or imp.get("cancel_probe_callback_count") != 1
+                    or cancel_res.get("status") != 7):
                 raise ContractFailure(f"Browser import write-phase probe failed: {imp}")
         else:
             p_dup = imp.get("password_verify_dedup") or {}
@@ -1358,6 +1362,55 @@ def run_launch(executable: Path, client: Path, label: str, fixture: ContractFixt
             log_file.close()
 
 
+def _verify_imported_sqlite_state(profile_dir: Path) -> None:
+    cookies_db = profile_dir / "Cookies"
+    if not cookies_db.exists():
+        raise ContractFailure(f"Imported Cookies SQLite DB missing: {cookies_db}")
+    with sqlite3.connect(f"file:{cookies_db}?mode=ro", uri=True) as conn:
+        rows = {
+            name: (host_key, path, is_secure, is_httponly)
+            for host_key, name, path, is_secure, is_httponly in conn.execute(
+                "SELECT host_key, name, path, is_secure, is_httponly FROM cookies"
+            )
+        }
+    expected_cookies = {
+        "riarc_imported_cookie": ("127.0.0.1", "/", 0, 0),
+        "riarc_domain_cookie": (".domain-import.example", "/", 1, 1),
+        "__Host-riarc_token": ("host-prefix.example", "/", 1, 1),
+    }
+    for name, expected in expected_cookies.items():
+        actual = rows.get(name)
+        if actual != expected:
+            raise ContractFailure(
+                f"Imported cookie {name} scoping mismatch after restart: expected {expected}, got {actual}"
+            )
+    for rejected in ("__Host-bad_domain", "old_cookie"):
+        if rejected in rows:
+            raise ContractFailure(f"Rejected cookie {rejected} was persisted: {rows[rejected]}")
+
+    history_db = profile_dir / "History"
+    if not history_db.exists():
+        raise ContractFailure(f"Imported History SQLite DB missing: {history_db}")
+    with sqlite3.connect(f"file:{history_db}?mode=ro", uri=True) as conn:
+        history_rows = {}
+        for url, typed_count, transition, inc_score in conn.execute(
+            "SELECT u.url, u.typed_count, v.transition, v.incremented_omnibox_typed_score "
+            "FROM urls u JOIN visits v ON v.url = u.id "
+            "WHERE u.url LIKE 'https://riarc-ancient.example/%'"
+        ):
+            history_rows[url] = (typed_count, transition & 0xFF, inc_score)
+    expected_history = {
+        "https://riarc-ancient.example/200days": (2, 0, 0),
+        "https://riarc-ancient.example/400days": (1, 1, 1),
+    }
+    for url, expected in expected_history.items():
+        actual = history_rows.get(url)
+        if actual != expected:
+            raise ContractFailure(
+                f"Imported history transition mismatch for {url}: expected {expected}, got {actual}"
+            )
+
+
 def run_one(executable: Path, client: Path, label: str, fixture: ContractFixture,
             expected_version: str | None = None,
             expected_revision: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -1375,6 +1428,8 @@ def run_one(executable: Path, client: Path, label: str, fixture: ContractFixture
                                     mv3_extension_dir=mv3_extension_dir)
         if second.get("devtools_hosting_verified") and disposable_dir.exists():
             raise ContractFailure(f"closed disposable profile directory remained on disk after verify: {disposable_dir}")
+        if second.get("browser_import_verified"):
+            _verify_imported_sqlite_state(user_data_dir / "Riarc-personal")
         for key in ("engine_version", "chromium_revision", "api_version"):
             if first[key] != second[key]:
                 raise ContractFailure("engine metadata changed across the Profile restart test")

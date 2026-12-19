@@ -71,8 +71,10 @@
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/image/image_skia_rep.h"
 #include "url/gurl.h"
+#include "url/url_constants.h"
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <list>
 #include <map>
@@ -111,6 +113,16 @@ base::Time TimeFromUnixMicros(int64_t micros) {
 
 bool AllowImportedExtension(const extensions::Extension *extension, content::BrowserContext *) {
 	return extension != nullptr && !extension->is_theme();
+}
+
+bool IsAllowedImportedExtensionUpdateUrl(const GURL &update_url) {
+	if (!update_url.is_valid() || !update_url.SchemeIs(url::kHttpsScheme))
+		return false;
+	if (update_url.has_username() || update_url.has_password() || update_url.has_ref())
+		return false;
+	const GURL store_url = extension_urls::GetDefaultWebstoreUpdateUrl();
+	return update_url.host() == store_url.host() && update_url.path() == store_url.path() &&
+		   update_url.EffectiveIntPort() == store_url.EffectiveIntPort();
 }
 
 net::CookieSameSite ToNetSameSite(ri_cookie_same_site value) {
@@ -193,6 +205,7 @@ struct OwnedHistoryItem {
 	int32_t visit_count = 1;
 	int32_t typed_count = 0;
 	bool hidden = false;
+	bool is_typed_visit = false;
 };
 
 struct OwnedExtensionItem {
@@ -275,10 +288,8 @@ public:
 		: profile_handle_(profile_handle), profile_(profile) {}
 
 	~ProfileImportTracker() {
-		weak_.InvalidateWeakPtrs();
-		task_tracker_.TryCancelAll();
-		template_url_subscriptions_.clear();
-		operations_.clear();
+		auto remaining = DetachAndTakePending();
+		DeliverCancelledImports(std::move(remaining));
 	}
 
 	ri_handle profile_handle() const { return profile_handle_; }
@@ -302,27 +313,53 @@ public:
 
 	void RemoveTemplateURLSubscription(uint64_t id) { template_url_subscriptions_.erase(id); }
 
-	void DeliverResult(uint64_t request_id, ri_status status, uint32_t imported, uint32_t skipped,
-					   uint32_t failed, ri_import_callback callback, void *context) {
-		if (!callback)
+	uint64_t RegisterPending(uint64_t request_id, ri_import_callback callback, void *context) {
+		const uint64_t token = ++next_token_;
+		pending_requests_.emplace(
+			token, PendingImportCancellation{profile_handle_, request_id, callback, context});
+		return token;
+	}
+
+	void CompletePending(uint64_t token, ri_status status, uint32_t imported, uint32_t skipped,
+						 uint32_t failed) {
+		auto it = pending_requests_.find(token);
+		if (it == pending_requests_.end())
+			return;
+		PendingImportCancellation req = std::move(it->second);
+		pending_requests_.erase(it);
+		if (!req.callback)
 			return;
 		ri_import_result result{};
 		result.struct_size = sizeof(result);
-		result.profile = profile_handle_;
-		result.request_id = request_id;
+		result.profile = req.profile;
+		result.request_id = req.request_id;
 		result.status = status;
 		result.imported_count = imported;
 		result.skipped_count = skipped;
 		result.failed_count = failed;
-		callback(context, &result);
+		void *ctx = req.context;
+		req.context = nullptr;
+		req.callback(ctx, &result);
 	}
 
-	void PostResult(uint64_t request_id, ri_status status, uint32_t imported, uint32_t skipped,
-					uint32_t failed, ri_import_callback callback, void *context) {
+	void PostCompletion(uint64_t token, ri_status status, uint32_t imported, uint32_t skipped,
+						uint32_t failed) {
 		base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-			FROM_HERE,
-			base::BindOnce(&ProfileImportTracker::DeliverResult, weak_.GetWeakPtr(), request_id,
-						   status, imported, skipped, failed, callback, context));
+			FROM_HERE, base::BindOnce(&ProfileImportTracker::CompletePending, weak_.GetWeakPtr(),
+									  token, status, imported, skipped, failed));
+	}
+
+	std::vector<PendingImportCancellation> DetachAndTakePending() {
+		weak_.InvalidateWeakPtrs();
+		task_tracker_.TryCancelAll();
+		template_url_subscriptions_.clear();
+		operations_.clear();
+		std::vector<PendingImportCancellation> cancelled;
+		cancelled.reserve(pending_requests_.size());
+		for (auto &[_, req] : pending_requests_)
+			cancelled.push_back(std::move(req));
+		pending_requests_.clear();
+		return cancelled;
 	}
 
 private:
@@ -330,9 +367,11 @@ private:
 	raw_ptr<Profile> profile_ = nullptr;
 	uint64_t next_op_id_ = 0;
 	uint64_t next_sub_id_ = 0;
+	uint64_t next_token_ = 0;
 	base::CancelableTaskTracker task_tracker_;
 	std::map<uint64_t, base::CallbackListSubscription> template_url_subscriptions_;
 	std::map<uint64_t, std::unique_ptr<Operation>> operations_;
+	std::map<uint64_t, PendingImportCancellation> pending_requests_;
 	base::WeakPtrFactory<ProfileImportTracker> weak_{this};
 };
 
@@ -370,11 +409,10 @@ ProfileImportTracker *EnsureImportTracker(ri_handle profile_id, ri_status *out_s
 
 class ImportHistoryDBTask final : public history::HistoryDBTask {
 public:
-	ImportHistoryDBTask(base::WeakPtr<ProfileImportTracker> tracker, uint64_t request_id,
-						std::vector<OwnedHistoryItem> items, uint32_t pre_failed,
-						ri_import_callback callback, void *context)
-		: tracker_(std::move(tracker)), request_id_(request_id), items_(std::move(items)),
-		  failed_(pre_failed), callback_(callback), context_(context) {}
+	ImportHistoryDBTask(base::WeakPtr<ProfileImportTracker> tracker, uint64_t token,
+						std::vector<OwnedHistoryItem> items, uint32_t pre_failed)
+		: tracker_(std::move(tracker)), token_(token), items_(std::move(items)),
+		  failed_(pre_failed) {}
 
 	~ImportHistoryDBTask() override = default;
 
@@ -388,6 +426,8 @@ public:
 		struct CachedUrl {
 			history::URLRow row;
 			std::unordered_set<int64_t> visit_times_internal;
+			bool is_new = false;
+			bool has_added_visit = false;
 			bool modified = false;
 		};
 
@@ -429,7 +469,7 @@ public:
 					}
 					fresh.set_id(added_id);
 					entry.row = fresh;
-					entry.modified = true;
+					entry.is_new = true;
 				}
 				it = cache.emplace(key, std::move(entry)).first;
 			}
@@ -442,24 +482,30 @@ public:
 			}
 
 			const ui::PageTransition transition = ui::PageTransitionFromInt(
-				(item.typed_count > 0 ? ui::PAGE_TRANSITION_TYPED : ui::PAGE_TRANSITION_LINK) |
+				(item.is_typed_visit ? ui::PAGE_TRANSITION_TYPED : ui::PAGE_TRANSITION_LINK) |
 				ui::PAGE_TRANSITION_CHAIN_START | ui::PAGE_TRANSITION_CHAIN_END);
 			history::VisitRow visit_row(state.row.id(), item.visit_time,
 										/*arg_referring_visit=*/0, transition,
 										/*arg_segment_id=*/0,
-										/*arg_incremented_omnibox_typed_score=*/item.typed_count >
-											0,
+										/*arg_incremented_omnibox_typed_score=*/item.is_typed_visit,
 										/*arg_opener_visit=*/0);
 			visit_row.source = history::SOURCE_BROWSED;
 			if (!db->AddVisit(&visit_row)) {
+				if (state.is_new && !state.has_added_visit) {
+					db->DeleteURLRow(state.row.id());
+					cache.erase(it);
+				}
 				++failed_;
 				continue;
 			}
 
+			state.has_added_visit = true;
 			state.visit_times_internal.insert(visit_ticks);
 			state.row.set_visit_count(std::max(state.row.visit_count() + 1, item.visit_count));
-			if (item.typed_count > 0) {
+			if (item.is_typed_visit) {
 				state.row.set_typed_count(std::max(state.row.typed_count() + 1, item.typed_count));
+			} else if (item.typed_count > state.row.typed_count()) {
+				state.row.set_typed_count(item.typed_count);
 			}
 			if (state.row.last_visit().is_null() || item.visit_time >= state.row.last_visit()) {
 				state.row.set_last_visit(item.visit_time);
@@ -483,8 +529,8 @@ public:
 		for (auto &[_, state] : cache) {
 			if (!state.modified)
 				continue;
-			db->UpdateURLRow(state.row.id(), state.row);
-			changed_urls.push_back(state.row);
+			if (db->UpdateURLRow(state.row.id(), state.row))
+				changed_urls.push_back(state.row);
 		}
 
 		if (!changed_urls.empty() || !earliest_visit.is_null()) {
@@ -496,31 +542,27 @@ public:
 	void DoneRunOnMainThread() override {
 		if (!tracker_)
 			return;
-		tracker_->DeliverResult(request_id_, status_, imported_, skipped_, failed_, callback_,
-								context_);
+		tracker_->CompletePending(token_, status_, imported_, skipped_, failed_);
 	}
 
 private:
 	base::WeakPtr<ProfileImportTracker> tracker_;
-	uint64_t request_id_ = 0;
+	uint64_t token_ = 0;
 	std::vector<OwnedHistoryItem> items_;
 	ri_status status_ = RI_OK;
 	uint32_t imported_ = 0;
 	uint32_t skipped_ = 0;
 	uint32_t failed_ = 0;
-	ri_import_callback callback_ = nullptr;
-	raw_ptr<void> context_ = nullptr;
 };
 
 // Lightweight barrier task scheduled after FaviconService::SetFavicons calls so
 // FaviconBackend commits to SQLite before the async completion callback fires.
 class CommitBarrierDBTask final : public history::HistoryDBTask {
 public:
-	CommitBarrierDBTask(base::WeakPtr<ProfileImportTracker> tracker, uint64_t request_id,
-						uint32_t imported, uint32_t skipped, uint32_t failed,
-						ri_import_callback callback, void *context)
-		: tracker_(std::move(tracker)), request_id_(request_id), imported_(imported),
-		  skipped_(skipped), failed_(failed), callback_(callback), context_(context) {}
+	CommitBarrierDBTask(base::WeakPtr<ProfileImportTracker> tracker, uint64_t token,
+						uint32_t imported, uint32_t skipped, uint32_t failed)
+		: tracker_(std::move(tracker)), token_(token), imported_(imported), skipped_(skipped),
+		  failed_(failed) {}
 
 	~CommitBarrierDBTask() override = default;
 
@@ -533,18 +575,15 @@ public:
 	void DoneRunOnMainThread() override {
 		if (!tracker_)
 			return;
-		tracker_->DeliverResult(request_id_, RI_OK, imported_, skipped_, failed_, callback_,
-								context_);
+		tracker_->CompletePending(token_, RI_OK, imported_, skipped_, failed_);
 	}
 
 private:
 	base::WeakPtr<ProfileImportTracker> tracker_;
-	uint64_t request_id_ = 0;
+	uint64_t token_ = 0;
 	uint32_t imported_ = 0;
 	uint32_t skipped_ = 0;
 	uint32_t failed_ = 0;
-	ri_import_callback callback_ = nullptr;
-	raw_ptr<void> context_ = nullptr;
 };
 
 // -----------------------------------------------------------------------------
@@ -555,14 +594,12 @@ class PasswordImportOperation final : public ProfileImportTracker::Operation,
 									  public password_manager::PasswordStoreConsumer {
 public:
 	PasswordImportOperation(base::WeakPtr<ProfileImportTracker> tracker, uint64_t op_id,
-							uint64_t request_id,
+							uint64_t token,
 							scoped_refptr<password_manager::PasswordStoreInterface> store,
 							std::vector<password_manager::StoredCredential> credentials,
-							uint32_t pre_skipped, uint32_t pre_failed, ri_import_callback callback,
-							void *context)
-		: tracker_(std::move(tracker)), op_id_(op_id), request_id_(request_id),
-		  store_(std::move(store)), credentials_(std::move(credentials)), skipped_(pre_skipped),
-		  failed_(pre_failed), callback_(callback), context_(context) {}
+							uint32_t pre_skipped, uint32_t pre_failed)
+		: tracker_(std::move(tracker)), op_id_(op_id), token_(token), store_(std::move(store)),
+		  credentials_(std::move(credentials)), skipped_(pre_skipped), failed_(pre_failed) {}
 
 	~PasswordImportOperation() override { weak_.InvalidateWeakPtrs(); }
 
@@ -615,26 +652,22 @@ private:
 			return;
 		auto tracker = tracker_;
 		const uint64_t op_id = op_id_;
-		const uint64_t request_id = request_id_;
+		const uint64_t token = token_;
 		const uint32_t imported = imported_;
 		const uint32_t skipped = skipped_;
 		const uint32_t failed = failed_;
-		const ri_import_callback callback = callback_;
-		void *context = context_;
 		tracker->RemoveOperation(op_id);
-		tracker->DeliverResult(request_id, status, imported, skipped, failed, callback, context);
+		tracker->CompletePending(token, status, imported, skipped, failed);
 	}
 
 	base::WeakPtr<ProfileImportTracker> tracker_;
 	uint64_t op_id_ = 0;
-	uint64_t request_id_ = 0;
+	uint64_t token_ = 0;
 	scoped_refptr<password_manager::PasswordStoreInterface> store_;
 	std::vector<password_manager::StoredCredential> credentials_;
 	uint32_t imported_ = 0;
 	uint32_t skipped_ = 0;
 	uint32_t failed_ = 0;
-	ri_import_callback callback_ = nullptr;
-	raw_ptr<void> context_ = nullptr;
 	base::WeakPtrFactory<PasswordImportOperation> weak_{this};
 };
 
@@ -645,12 +678,11 @@ private:
 class CookieImportOperation final : public ProfileImportTracker::Operation {
 public:
 	CookieImportOperation(base::WeakPtr<ProfileImportTracker> tracker, uint64_t op_id,
-						  uint64_t request_id, network::mojom::CookieManager *cookie_manager,
-						  size_t pending_count, uint32_t pre_skipped, uint32_t pre_failed,
-						  ri_import_callback callback, void *context)
-		: tracker_(std::move(tracker)), op_id_(op_id), request_id_(request_id),
+						  uint64_t token, network::mojom::CookieManager *cookie_manager,
+						  size_t pending_count, uint32_t pre_skipped, uint32_t pre_failed)
+		: tracker_(std::move(tracker)), op_id_(op_id), token_(token),
 		  cookie_manager_(cookie_manager), remaining_(pending_count), skipped_(pre_skipped),
-		  failed_(pre_failed), callback_(callback), context_(context) {}
+		  failed_(pre_failed) {}
 
 	~CookieImportOperation() override { weak_.InvalidateWeakPtrs(); }
 
@@ -680,26 +712,22 @@ private:
 			return;
 		auto tracker = tracker_;
 		const uint64_t op_id = op_id_;
-		const uint64_t request_id = request_id_;
+		const uint64_t token = token_;
 		const uint32_t imported = imported_;
 		const uint32_t skipped = skipped_;
 		const uint32_t failed = failed_;
-		const ri_import_callback callback = callback_;
-		void *context = context_;
 		tracker->RemoveOperation(op_id);
-		tracker->DeliverResult(request_id, RI_OK, imported, skipped, failed, callback, context);
+		tracker->CompletePending(token, RI_OK, imported, skipped, failed);
 	}
 
 	base::WeakPtr<ProfileImportTracker> tracker_;
 	uint64_t op_id_ = 0;
-	uint64_t request_id_ = 0;
+	uint64_t token_ = 0;
 	raw_ptr<network::mojom::CookieManager> cookie_manager_ = nullptr;
 	size_t remaining_ = 0;
 	uint32_t imported_ = 0;
 	uint32_t skipped_ = 0;
 	uint32_t failed_ = 0;
-	ri_import_callback callback_ = nullptr;
-	raw_ptr<void> context_ = nullptr;
 	base::WeakPtrFactory<CookieImportOperation> weak_{this};
 };
 
@@ -712,13 +740,11 @@ class AutofillImportOperation final : public ProfileImportTracker::Operation,
 									  public autofill::PaymentsDataManager::Observer {
 public:
 	AutofillImportOperation(base::WeakPtr<ProfileImportTracker> tracker, uint64_t op_id,
-							uint64_t request_id, autofill::PersonalDataManager *pdm,
+							uint64_t token, autofill::PersonalDataManager *pdm,
 							std::vector<OwnedAutofillAddress> addresses,
-							std::vector<OwnedAutofillCard> cards, uint32_t pre_failed,
-							ri_import_callback callback, void *context)
-		: tracker_(std::move(tracker)), op_id_(op_id), request_id_(request_id), pdm_(pdm),
-		  addresses_(std::move(addresses)), cards_(std::move(cards)), failed_(pre_failed),
-		  callback_(callback), context_(context) {}
+							std::vector<OwnedAutofillCard> cards, uint32_t pre_failed)
+		: tracker_(std::move(tracker)), op_id_(op_id), token_(token), pdm_(pdm),
+		  addresses_(std::move(addresses)), cards_(std::move(cards)), failed_(pre_failed) {}
 
 	~AutofillImportOperation() override {
 		address_obs_.Reset();
@@ -766,14 +792,12 @@ private:
 
 		auto tracker = tracker_;
 		const uint64_t op_id = op_id_;
-		const uint64_t request_id = request_id_;
+		const uint64_t token = token_;
 		const uint32_t imported = imported_;
 		const uint32_t skipped = skipped_;
 		const uint32_t failed = failed_;
-		const ri_import_callback callback = callback_;
-		void *context = context_;
 		tracker->RemoveOperation(op_id);
-		tracker->PostResult(request_id, RI_OK, imported, skipped, failed, callback, context);
+		tracker->PostCompletion(token, RI_OK, imported, skipped, failed);
 	}
 
 	void ApplyAddresses(autofill::AddressDataManager &adm) {
@@ -872,7 +896,7 @@ private:
 
 	base::WeakPtr<ProfileImportTracker> tracker_;
 	uint64_t op_id_ = 0;
-	uint64_t request_id_ = 0;
+	uint64_t token_ = 0;
 	raw_ptr<autofill::PersonalDataManager> pdm_ = nullptr;
 	std::vector<OwnedAutofillAddress> addresses_;
 	std::vector<OwnedAutofillCard> cards_;
@@ -880,8 +904,6 @@ private:
 	uint32_t imported_ = 0;
 	uint32_t skipped_ = 0;
 	uint32_t failed_ = 0;
-	ri_import_callback callback_ = nullptr;
-	raw_ptr<void> context_ = nullptr;
 	base::ScopedObservation<autofill::AddressDataManager, autofill::AddressDataManager::Observer>
 		address_obs_{this};
 	base::ScopedObservation<autofill::PaymentsDataManager, autofill::PaymentsDataManager::Observer>
@@ -893,8 +915,8 @@ private:
 // -----------------------------------------------------------------------------
 
 void ApplySearchEngines(base::WeakPtr<ProfileImportTracker> tracker, uint64_t sub_id,
-						uint64_t request_id, std::vector<OwnedSearchEngineItem> items,
-						uint32_t pre_failed, ri_import_callback callback, void *context) {
+						uint64_t token, std::vector<OwnedSearchEngineItem> items,
+						uint32_t pre_failed) {
 	if (!tracker)
 		return;
 	if (sub_id != 0)
@@ -902,8 +924,8 @@ void ApplySearchEngines(base::WeakPtr<ProfileImportTracker> tracker, uint64_t su
 
 	TemplateURLService *service = TemplateURLServiceFactory::GetForProfile(tracker->profile());
 	if (!service || !service->loaded()) {
-		tracker->PostResult(request_id, RI_FAILED, 0, 0,
-							pre_failed + static_cast<uint32_t>(items.size()), callback, context);
+		tracker->PostCompletion(token, RI_FAILED, 0, 0,
+								pre_failed + static_cast<uint32_t>(items.size()));
 		return;
 	}
 
@@ -961,16 +983,15 @@ void ApplySearchEngines(base::WeakPtr<ProfileImportTracker> tracker, uint64_t su
 			service->SetUserSelectedDefaultSearchProvider(added);
 	}
 
-	tracker->PostResult(request_id, RI_OK, imported, skipped, failed, callback, context);
+	tracker->PostCompletion(token, RI_OK, imported, skipped, failed);
 }
 
 // -----------------------------------------------------------------------------
 // 6. Extensions Batch Import Helper
 // -----------------------------------------------------------------------------
 
-void ApplyExtensionsImport(base::WeakPtr<ProfileImportTracker> tracker, uint64_t request_id,
-						   std::vector<OwnedExtensionItem> items, uint32_t pre_failed,
-						   ri_import_callback callback, void *context) {
+void ApplyExtensionsImport(base::WeakPtr<ProfileImportTracker> tracker, uint64_t token,
+						   std::vector<OwnedExtensionItem> items, uint32_t pre_failed) {
 	if (!tracker)
 		return;
 	Profile *profile = tracker->profile();
@@ -978,8 +999,8 @@ void ApplyExtensionsImport(base::WeakPtr<ProfileImportTracker> tracker, uint64_t
 	auto *pending = extensions::PendingExtensionManager::Get(profile);
 	auto *extension_prefs = extensions::ExtensionPrefs::Get(profile);
 	if (!registry || !pending || !extension_prefs) {
-		tracker->PostResult(request_id, RI_FAILED, 0, 0,
-							pre_failed + static_cast<uint32_t>(items.size()), callback, context);
+		tracker->CompletePending(token, RI_FAILED, 0, 0,
+								 pre_failed + static_cast<uint32_t>(items.size()));
 		return;
 	}
 
@@ -1055,7 +1076,7 @@ void ApplyExtensionsImport(base::WeakPtr<ProfileImportTracker> tracker, uint64_t
 		}
 	}
 
-	tracker->PostResult(request_id, RI_OK, imported, skipped, failed, callback, context);
+	tracker->CompletePending(token, RI_OK, imported, skipped, failed);
 }
 
 } // namespace
@@ -1064,17 +1085,46 @@ void ApplyExtensionsImport(base::WeakPtr<ProfileImportTracker> tracker, uint64_t
 // Lifecycle cleanup
 // -----------------------------------------------------------------------------
 
-void ShutdownImportsForProfile(ri_handle profile_id) {
+std::vector<PendingImportCancellation> ShutdownImportsForProfile(ri_handle profile_id) {
 	auto &e = Engine::Get();
+	std::unique_ptr<ProfileImportTracker, ProfileImportTrackerDeleter> tracker;
 	auto it = e.profiles.find(profile_id);
 	if (it != e.profiles.end())
-		it->second.import_tracker.reset();
+		tracker = std::move(it->second.import_tracker);
+	if (!tracker)
+		return {};
+	return tracker->DetachAndTakePending();
 }
 
-void ShutdownAllImports() {
+std::vector<PendingImportCancellation> ShutdownAllImports() {
 	auto &e = Engine::Get();
-	for (auto &[_, lease] : e.profiles)
-		lease.import_tracker.reset();
+	std::vector<std::unique_ptr<ProfileImportTracker, ProfileImportTrackerDeleter>> trackers;
+	for (auto &[_, lease] : e.profiles) {
+		if (lease.import_tracker)
+			trackers.push_back(std::move(lease.import_tracker));
+	}
+	std::vector<PendingImportCancellation> cancelled;
+	for (auto &tracker : trackers) {
+		auto batch = tracker->DetachAndTakePending();
+		cancelled.insert(cancelled.end(), std::make_move_iterator(batch.begin()),
+						 std::make_move_iterator(batch.end()));
+	}
+	return cancelled;
+}
+
+void DeliverCancelledImports(std::vector<PendingImportCancellation> cancelled) {
+	for (auto &req : cancelled) {
+		if (!req.callback)
+			continue;
+		ri_import_result result{};
+		result.struct_size = sizeof(result);
+		result.profile = req.profile;
+		result.request_id = req.request_id;
+		result.status = RI_CANCELLED;
+		void *ctx = req.context;
+		req.context = nullptr;
+		req.callback(ctx, &result);
+	}
 }
 
 // -----------------------------------------------------------------------------
@@ -1092,7 +1142,8 @@ ri_status ProfileImportHistory(ri_handle profile, uint64_t request_id,
 		return RI_INVALID_ARGUMENT;
 
 	if (count == 0) {
-		tracker->PostResult(request_id, RI_OK, 0, 0, 0, callback, context);
+		const uint64_t token = tracker->RegisterPending(request_id, callback, context);
+		tracker->PostCompletion(token, RI_OK, 0, 0, 0);
 		return RI_OK;
 	}
 
@@ -1104,12 +1155,16 @@ ri_status ProfileImportHistory(ri_handle profile, uint64_t request_id,
 	std::vector<OwnedHistoryItem> items;
 	items.reserve(count);
 	uint32_t pre_failed = 0;
+	constexpr size_t kMinHistoryEntrySize =
+		offsetof(ri_import_history_entry, hidden) + sizeof(ri_import_history_entry::hidden);
+	constexpr size_t kTransitionHistoryEntrySize =
+		offsetof(ri_import_history_entry, transition) + sizeof(ri_import_history_entry::transition);
 
 	const auto entry_span =
 		UNSAFE_BUFFERS(base::span<const ri_import_history_entry>(entries, count));
 	for (const auto &src : entry_span) {
-		if (src.struct_size < sizeof(ri_import_history_entry) || !src.url ||
-			!base::IsStringUTF8(src.url) || src.visit_time_us <= 0) {
+		if (src.struct_size < kMinHistoryEntrySize || !src.url || !base::IsStringUTF8(src.url) ||
+			src.visit_time_us <= 0) {
 			++pre_failed;
 			continue;
 		}
@@ -1123,6 +1178,16 @@ ri_status ProfileImportHistory(ri_handle profile, uint64_t request_id,
 			++pre_failed;
 			continue;
 		}
+		bool is_typed_visit = false;
+		if (src.struct_size >= kTransitionHistoryEntrySize) {
+			if (src.transition != RI_HISTORY_VISIT_DEFAULT &&
+				src.transition != RI_HISTORY_VISIT_LINK &&
+				src.transition != RI_HISTORY_VISIT_TYPED) {
+				++pre_failed;
+				continue;
+			}
+			is_typed_visit = (src.transition == RI_HISTORY_VISIT_TYPED);
+		}
 		OwnedHistoryItem item;
 		item.url = std::move(parsed);
 		item.title = base::UTF8ToUTF16(title_utf8);
@@ -1130,16 +1195,18 @@ ri_status ProfileImportHistory(ri_handle profile, uint64_t request_id,
 		item.visit_count = std::max<int32_t>(1, src.visit_count);
 		item.typed_count = std::max<int32_t>(0, src.typed_count);
 		item.hidden = src.hidden != 0;
+		item.is_typed_visit = is_typed_visit;
 		items.push_back(std::move(item));
 	}
 
+	const uint64_t token = tracker->RegisterPending(request_id, callback, context);
 	if (items.empty()) {
-		tracker->PostResult(request_id, RI_OK, 0, 0, pre_failed, callback, context);
+		tracker->PostCompletion(token, RI_OK, 0, 0, pre_failed);
 		return RI_OK;
 	}
 
-	auto task = std::make_unique<ImportHistoryDBTask>(
-		tracker->GetWeakPtr(), request_id, std::move(items), pre_failed, callback, context);
+	auto task = std::make_unique<ImportHistoryDBTask>(tracker->GetWeakPtr(), token,
+													  std::move(items), pre_failed);
 	history_service->ScheduleDBTask(FROM_HERE, std::move(task), tracker->task_tracker());
 	return RI_OK;
 }
@@ -1155,7 +1222,8 @@ ri_status ProfileImportFavicons(ri_handle profile, uint64_t request_id,
 		return RI_INVALID_ARGUMENT;
 
 	if (count == 0) {
-		tracker->PostResult(request_id, RI_OK, 0, 0, 0, callback, context);
+		const uint64_t token = tracker->RegisterPending(request_id, callback, context);
+		tracker->PostCompletion(token, RI_OK, 0, 0, 0);
 		return RI_OK;
 	}
 
@@ -1213,15 +1281,16 @@ ri_status ProfileImportFavicons(ri_handle profile, uint64_t request_id,
 		++imported;
 	}
 
+	const uint64_t token = tracker->RegisterPending(request_id, callback, context);
 	if (imported == 0) {
-		tracker->PostResult(request_id, RI_OK, 0, skipped, failed, callback, context);
+		tracker->PostCompletion(token, RI_OK, 0, skipped, failed);
 		return RI_OK;
 	}
 
 	// Barrier task on the HistoryBackend thread ensures all preceding SetFavicons
 	// writes are committed to Favicons SQLite before invoking callback.
-	auto barrier = std::make_unique<CommitBarrierDBTask>(
-		tracker->GetWeakPtr(), request_id, imported, skipped, failed, callback, context);
+	auto barrier = std::make_unique<CommitBarrierDBTask>(tracker->GetWeakPtr(), token, imported,
+														 skipped, failed);
 	history_service->ScheduleDBTask(FROM_HERE, std::move(barrier), tracker->task_tracker());
 	return RI_OK;
 }
@@ -1237,7 +1306,8 @@ ri_status ProfileImportExtensions(ri_handle profile, uint64_t request_id,
 		return RI_INVALID_ARGUMENT;
 
 	if (count == 0) {
-		tracker->PostResult(request_id, RI_OK, 0, 0, 0, callback, context);
+		const uint64_t token = tracker->RegisterPending(request_id, callback, context);
+		tracker->PostCompletion(token, RI_OK, 0, 0, 0);
 		return RI_OK;
 	}
 
@@ -1268,9 +1338,9 @@ ri_status ProfileImportExtensions(ri_handle profile, uint64_t request_id,
 			++pre_failed;
 			continue;
 		}
-		GURL update_url =
-			update_url_str.empty() ? extension_urls::GetWebstoreUpdateUrl() : GURL(update_url_str);
-		if (!update_url.is_valid() || !update_url.SchemeIsHTTPOrHTTPS()) {
+		GURL update_url = update_url_str.empty() ? extension_urls::GetDefaultWebstoreUpdateUrl()
+												 : GURL(update_url_str);
+		if (!IsAllowedImportedExtensionUpdateUrl(update_url)) {
 			++pre_failed;
 			continue;
 		}
@@ -1283,14 +1353,14 @@ ri_status ProfileImportExtensions(ri_handle profile, uint64_t request_id,
 		items.push_back(std::move(item));
 	}
 
+	const uint64_t token = tracker->RegisterPending(request_id, callback, context);
 	if (items.empty()) {
-		tracker->PostResult(request_id, RI_OK, 0, 0, pre_failed, callback, context);
+		tracker->PostCompletion(token, RI_OK, 0, 0, pre_failed);
 		return RI_OK;
 	}
 
-	system->ready().Post(FROM_HERE,
-						 base::BindOnce(&ApplyExtensionsImport, tracker->GetWeakPtr(), request_id,
-										std::move(items), pre_failed, callback, context));
+	system->ready().Post(FROM_HERE, base::BindOnce(&ApplyExtensionsImport, tracker->GetWeakPtr(),
+												   token, std::move(items), pre_failed));
 	return RI_OK;
 }
 
@@ -1305,7 +1375,8 @@ ri_status ProfileImportPasswords(ri_handle profile, uint64_t request_id,
 		return RI_INVALID_ARGUMENT;
 
 	if (count == 0) {
-		tracker->PostResult(request_id, RI_OK, 0, 0, 0, callback, context);
+		const uint64_t token = tracker->RegisterPending(request_id, callback, context);
+		tracker->PostCompletion(token, RI_OK, 0, 0, 0);
 		return RI_OK;
 	}
 
@@ -1389,15 +1460,16 @@ ri_status ProfileImportPasswords(ri_handle profile, uint64_t request_id,
 		credentials.push_back(std::move(cred));
 	}
 
+	const uint64_t token = tracker->RegisterPending(request_id, callback, context);
 	if (credentials.empty()) {
-		tracker->PostResult(request_id, RI_OK, 0, pre_skipped, pre_failed, callback, context);
+		tracker->PostCompletion(token, RI_OK, 0, pre_skipped, pre_failed);
 		return RI_OK;
 	}
 
 	const uint64_t op_id = tracker->AllocateOperationId();
-	auto op = std::make_unique<PasswordImportOperation>(tracker->GetWeakPtr(), op_id, request_id,
+	auto op = std::make_unique<PasswordImportOperation>(tracker->GetWeakPtr(), op_id, token,
 														std::move(store), std::move(credentials),
-														pre_skipped, pre_failed, callback, context);
+														pre_skipped, pre_failed);
 	auto *raw_op = op.get();
 	tracker->StoreOperation(op_id, std::move(op));
 	raw_op->Start();
@@ -1415,7 +1487,8 @@ ri_status ProfileImportCookies(ri_handle profile, uint64_t request_id,
 		return RI_INVALID_ARGUMENT;
 
 	if (count == 0) {
-		tracker->PostResult(request_id, RI_OK, 0, 0, 0, callback, context);
+		const uint64_t token = tracker->RegisterPending(request_id, callback, context);
+		tracker->PostCompletion(token, RI_OK, 0, 0, 0);
 		return RI_OK;
 	}
 
@@ -1501,8 +1574,9 @@ ri_status ProfileImportCookies(ri_handle profile, uint64_t request_id,
 		prepared.emplace_back(std::move(cookie), std::move(source_url));
 	}
 
+	const uint64_t token = tracker->RegisterPending(request_id, callback, context);
 	if (prepared.empty()) {
-		tracker->PostResult(request_id, RI_OK, 0, pre_skipped, pre_failed, callback, context);
+		tracker->PostCompletion(token, RI_OK, 0, pre_skipped, pre_failed);
 		return RI_OK;
 	}
 
@@ -1512,9 +1586,9 @@ ri_status ProfileImportCookies(ri_handle profile, uint64_t request_id,
 		net::CookieOptions::SameSiteCookieContext::MakeInclusive());
 
 	const uint64_t op_id = tracker->AllocateOperationId();
-	auto op = std::make_unique<CookieImportOperation>(tracker->GetWeakPtr(), op_id, request_id,
-													  cookie_manager, prepared.size(), pre_skipped,
-													  pre_failed, callback, context);
+	auto op =
+		std::make_unique<CookieImportOperation>(tracker->GetWeakPtr(), op_id, token, cookie_manager,
+												prepared.size(), pre_skipped, pre_failed);
 	auto weak_op = op->GetWeakPtr();
 	tracker->StoreOperation(op_id, std::move(op));
 
@@ -1537,7 +1611,8 @@ ri_status ProfileImportSearchEngines(ri_handle profile, uint64_t request_id,
 		return RI_INVALID_ARGUMENT;
 
 	if (count == 0) {
-		tracker->PostResult(request_id, RI_OK, 0, 0, 0, callback, context);
+		const uint64_t token = tracker->RegisterPending(request_id, callback, context);
+		tracker->PostCompletion(token, RI_OK, 0, 0, 0);
 		return RI_OK;
 	}
 
@@ -1585,24 +1660,28 @@ ri_status ProfileImportSearchEngines(ri_handle profile, uint64_t request_id,
 		items.push_back(std::move(item));
 	}
 
+	const uint64_t token = tracker->RegisterPending(request_id, callback, context);
 	if (items.empty()) {
-		tracker->PostResult(request_id, RI_OK, 0, 0, pre_failed, callback, context);
+		tracker->PostCompletion(token, RI_OK, 0, 0, pre_failed);
 		return RI_OK;
 	}
 
 	if (service->loaded()) {
 		base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
 			FROM_HERE, base::BindOnce(&ApplySearchEngines, tracker->GetWeakPtr(), /*sub_id=*/0,
-									  request_id, std::move(items), pre_failed, callback, context));
+									  token, std::move(items), pre_failed));
 		return RI_OK;
 	}
 
 	const uint64_t sub_id = tracker->AllocateSubscriptionId();
-	auto sub = service->RegisterOnLoadedCallback(
-		base::BindOnce(&ApplySearchEngines, tracker->GetWeakPtr(), sub_id, request_id,
-					   std::move(items), pre_failed, callback, context));
-	tracker->StoreTemplateURLSubscription(sub_id, std::move(sub));
+	base::WeakPtr<ProfileImportTracker> weak_tracker = tracker->GetWeakPtr();
+	auto sub = service->RegisterOnLoadedCallback(base::BindOnce(
+		&ApplySearchEngines, weak_tracker, sub_id, token, std::move(items), pre_failed));
+	if (sub)
+		tracker->StoreTemplateURLSubscription(sub_id, std::move(sub));
 	service->Load();
+	if (weak_tracker && service->loaded())
+		weak_tracker->RemoveTemplateURLSubscription(sub_id);
 	return RI_OK;
 }
 
@@ -1618,7 +1697,8 @@ ri_status ProfileImportAutofill(ri_handle profile, uint64_t request_id,
 		return RI_INVALID_ARGUMENT;
 
 	if (address_count == 0 && card_count == 0) {
-		tracker->PostResult(request_id, RI_OK, 0, 0, 0, callback, context);
+		const uint64_t token = tracker->RegisterPending(request_id, callback, context);
+		tracker->PostCompletion(token, RI_OK, 0, 0, 0);
 		return RI_OK;
 	}
 
@@ -1699,15 +1779,16 @@ ri_status ProfileImportAutofill(ri_handle profile, uint64_t request_id,
 		owned_cards.push_back(std::move(card));
 	}
 
+	const uint64_t token = tracker->RegisterPending(request_id, callback, context);
 	if (owned_addresses.empty() && owned_cards.empty()) {
-		tracker->PostResult(request_id, RI_OK, 0, 0, pre_failed, callback, context);
+		tracker->PostCompletion(token, RI_OK, 0, 0, pre_failed);
 		return RI_OK;
 	}
 
 	const uint64_t op_id = tracker->AllocateOperationId();
-	auto op = std::make_unique<AutofillImportOperation>(
-		tracker->GetWeakPtr(), op_id, request_id, pdm, std::move(owned_addresses),
-		std::move(owned_cards), pre_failed, callback, context);
+	auto op = std::make_unique<AutofillImportOperation>(tracker->GetWeakPtr(), op_id, token, pdm,
+														std::move(owned_addresses),
+														std::move(owned_cards), pre_failed);
 	auto *raw_op = op.get();
 	tracker->StoreOperation(op_id, std::move(op));
 	raw_op->Start();
