@@ -89,7 +89,7 @@
    _historyMenuBridge->BuildMenu();
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -879,6 +879,15 @@
+@@ -879,6 +879,22 @@
    }
  
    deps = [
@@ -97,15 +97,22 @@
 +    "//components/favicon/content",
 +    "//components/favicon/core",
 +    "//ui/gfx/codec",
++    "//chrome/browser/autofill",
++    "//chrome/browser/password_manager/factories",
 +    "//chrome/browser/profiles:profile",
++    "//components/autofill/core/browser",
++    "//components/crx_file",
++    "//components/history/core/browser",
++    "//components/password_manager/core/browser/password_store:password_store_interface",
 +    "//components/url_formatter",
 +    "//components/search_engines",
 +    "//components/shared_highlighting/core/common",
 +    "//components/zoom",
++    "//extensions/browser/updater",
      ":active_use_util",
      ":after_startup_task_utils",
      ":bad_message",
-@@ -1261,6 +1270,25 @@
+@@ -1261,6 +1277,26 @@
      "//ui/webui:buildflags",
      "//ui/webui/tracked_element",
    ]
@@ -115,6 +122,7 @@
 +      "//riarc/sdk/chromium/ri_extensions.cc",
 +      "//riarc/sdk/chromium/ri_extension_popup.cc",
 +      "//riarc/sdk/chromium/ri_extension_interception.cc",
++      "//riarc/sdk/chromium/ri_import.cc",
 +      "//riarc/sdk/chromium/ri_engine.cc",
 +      "//riarc/sdk/chromium/ri_tab.cc",
 +      "//riarc/sdk/chromium/ri_devtools.cc",

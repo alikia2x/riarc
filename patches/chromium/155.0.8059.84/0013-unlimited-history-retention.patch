@@ -1,0 +1,76 @@
+--- a/components/history/core/browser/expire_history_backend.h
++++ b/components/history/core/browser/expire_history_backend.h
+@@ -119,7 +119,9 @@
+   // Note that this as an absolute time rather than a delta, so the caller
+   // should not save it.
+   base::Time GetCurrentExpirationTime() const {
+-    return base::Time::Now() - expiration_threshold_;
++    return expiration_threshold_.is_max()
++               ? base::Time::Min()
++               : base::Time::Now() - expiration_threshold_;
+   }
+ 
+  private:
+--- a/components/history/core/browser/expire_history_backend.cc
++++ b/components/history/core/browser/expire_history_backend.cc
+@@ -395,6 +395,10 @@
+ 
+   // Remove all readers, just in case this was method was called before.
+   readers_.clear();
++  if (expiration_threshold_.is_max()) {
++    weak_factory_.InvalidateWeakPtrs();
++    return;
++  }
+   // For now, we explicitly add all known readers. If we come up with more
+   // reader types (in case we want to expire different types of visits in
+   // different ways), we can make it be populated by creator/owner of
+--- a/components/history/core/browser/history_backend.h
++++ b/components/history/core/browser/history_backend.h
+@@ -851,6 +851,11 @@
+   // Each visit will have the visit_source type set.
+   void AddPagesWithDetails(const URLRows& info, VisitSource visit_source);
+ 
++  // Commits and broadcasts URL rows inserted or updated by an import DB task,
++  // updating `first_recorded_time_` when older visits were imported.
++  void CommitImportedHistory(const URLRows& changed_urls,
++                             base::Time earliest_visit_time);
++
+ #if defined(UNIT_TEST)
+   HistoryDatabase* db() const { return db_.get(); }
+ 
+--- a/components/history/core/browser/history_backend.cc
++++ b/components/history/core/browser/history_backend.cc
+@@ -1389,8 +1389,8 @@
+   // Get the first item in our database.
+   db_->GetStartDate(&first_recorded_time_);
+ 
+-  // Start expiring old stuff.
+-  expirer_.StartExpiringOldStuff(base::Days(kExpireDaysThreshold));
++  // Retain browsing history indefinitely (explicit user deletion still applies).
++  expirer_.StartExpiringOldStuff(base::TimeDelta::Max());
+ }
+ 
+ void HistoryBackend::CloseAllDatabases() {
+@@ -1624,6 +1624,22 @@
+   ScheduleCommit();
+ }
+ 
++void HistoryBackend::CommitImportedHistory(const URLRows& changed_urls,
++                                           base::Time earliest_visit_time) {
++  if (!db_) {
++    return;
++  }
++  if (!earliest_visit_time.is_null() &&
++      (first_recorded_time_.is_null() ||
++       earliest_visit_time < first_recorded_time_)) {
++    first_recorded_time_ = earliest_visit_time;
++  }
++  if (!changed_urls.empty()) {
++    NotifyURLsModified(changed_urls, /*is_from_expiration=*/false);
++  }
++  Commit();
++}
++
+ bool HistoryBackend::IsExpiredVisitTime(const base::Time& time) const {
+   return time < expirer_.GetCurrentExpirationTime();
+ }
