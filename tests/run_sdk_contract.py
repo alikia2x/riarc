@@ -866,6 +866,96 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
             if capabilities & (1 << 35):
                 extension_omnibox_verified = True
         extensions_verified = True
+    unlimited_history_verified = False
+    browser_import_verified = False
+    if capabilities & (1 << 37):
+        imp = v2_val.get("browser_import") if isinstance(v2_val, dict) else None
+        if not isinstance(imp, dict):
+            raise ContractFailure("RI_CAP_BROWSER_IMPORT advertised without browser_import validation")
+        if (not (capabilities & (1 << 36))
+                or imp.get("invalid_handle_history") != 2
+                or imp.get("unexpected_nswindow_count") != 0
+                or imp.get("unexpected_nswindow_classes") != []):
+            raise ContractFailure(f"RI_CAP_BROWSER_IMPORT base validation failed: {imp}")
+        fav_query = imp.get("favicon_query")
+        if (imp.get("favicon_session_open") != 0
+                or imp.get("favicon_query_submit") != 0
+                or not isinstance(fav_query, dict)
+                or fav_query.get("found") is not True
+                or int(fav_query.get("png_size") or 0) <= 0):
+            raise ContractFailure(f"Dormant favicon resolution failed: {imp}")
+        try:
+            fav_png = base64.b64decode(fav_query.get("png_base64"), validate=True)
+        except (TypeError, ValueError, binascii.Error) as exc:
+            raise ContractFailure("Dormant favicon PNG is invalid base64") from exc
+        if (len(fav_png) != fav_query.get("png_size") or len(fav_png) < 33
+                or not fav_png.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")):
+            raise ContractFailure("Dormant favicon response is not a valid PNG")
+        if (imp.get("history_session_open") != 0
+                or imp.get("history_query_submit") != 0
+                or imp.get("history_query_found_200d") is not True
+                or imp.get("history_query_found_400d") is not True):
+            raise ContractFailure(f"Unlimited history (>180 days) query verification failed: {imp}")
+        if storage_phase == "write":
+            h1 = imp.get("history_first") or {}
+            h2 = imp.get("history_dedup") or {}
+            f1 = imp.get("favicon_import") or {}
+            p1 = imp.get("password_import") or {}
+            c1 = imp.get("cookie_import") or {}
+            s1 = imp.get("search_engine_import") or {}
+            s2 = imp.get("search_engine_dedup") or {}
+            a1 = imp.get("autofill_import") or {}
+            e1 = imp.get("extension_import") or {}
+            if (imp.get("history_submit") != 0
+                    or h1.get("status") != 0 or h1.get("imported_count") != 2
+                    or h1.get("skipped_count") != 0 or h1.get("failed_count") != 1
+                    or imp.get("history_dedup_submit") != 0
+                    or h2.get("status") != 0 or h2.get("imported_count") != 0
+                    or h2.get("skipped_count") != 2 or h2.get("failed_count") != 0
+                    or imp.get("favicon_submit") != 0
+                    or f1.get("status") != 0 or f1.get("imported_count") != 1
+                    or f1.get("failed_count") != 1
+                    or imp.get("password_submit") != 0
+                    or p1.get("status") != 0 or p1.get("imported_count") != 2
+                    or p1.get("failed_count") != 1
+                    or imp.get("cookie_submit") != 0
+                    or c1.get("status") != 0 or c1.get("imported_count") != 2
+                    or c1.get("skipped_count") != 1 or c1.get("failed_count") != 1
+                    or imp.get("cookie_visible_write") is not True
+                    or imp.get("search_engine_submit") != 0
+                    or s1.get("status") != 0 or s1.get("imported_count") != 2
+                    or s1.get("failed_count") != 1
+                    or imp.get("search_engine_dedup_submit") != 0
+                    or s2.get("status") != 0 or s2.get("imported_count") != 0
+                    or s2.get("skipped_count") != 1 or s2.get("failed_count") != 0
+                    or imp.get("autofill_submit") != 0
+                    or a1.get("status") != 0 or a1.get("imported_count") != 2
+                    or a1.get("skipped_count") != 0 or a1.get("failed_count") != 2
+                    or imp.get("extension_submit") != 0
+                    or e1.get("status") != 0 or e1.get("imported_count") != 1
+                    or e1.get("skipped_count") != 1 or e1.get("failed_count") != 1
+                    or imp.get("cancel_profile_open") != 0
+                    or imp.get("cancel_probe_submit") != 0
+                    or imp.get("cancel_probe_close") != 0
+                    or imp.get("cancel_probe_callback_fired") is not False):
+                raise ContractFailure(f"Browser import write-phase probe failed: {imp}")
+        else:
+            p_dup = imp.get("password_verify_dedup") or {}
+            s_dup = imp.get("search_engine_verify_dedup") or {}
+            a_dup = imp.get("autofill_verify_dedup") or {}
+            if (imp.get("cookie_persisted_verify") is not True
+                    or imp.get("password_verify_submit") != 0
+                    or p_dup.get("status") != 0 or p_dup.get("imported_count") != 0
+                    or p_dup.get("skipped_count") != 1
+                    or imp.get("search_engine_verify_submit") != 0
+                    or s_dup.get("status") != 0 or s_dup.get("imported_count") != 0
+                    or s_dup.get("skipped_count") != 1
+                    or imp.get("autofill_verify_submit") != 0
+                    or a_dup.get("status") != 0 or a_dup.get("imported_count") != 0
+                    or a_dup.get("skipped_count") != 2):
+                raise ContractFailure(f"Browser import verify-phase restart probe failed: {imp}")
+        unlimited_history_verified = True
+        browser_import_verified = True
     isolation_events = [e for e, kind in zip(events, kinds) if kind == "profile_isolation"]
     if len(isolation_events) != 1 or _field(isolation_events[0], "passed") is not True:
         raise ContractFailure("same-origin Profile storage isolation did not pass exactly once")
@@ -1048,6 +1138,8 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
             "extensions_verified": extensions_verified,
             "extension_commands_verified": extension_commands_verified,
             "extension_omnibox_verified": extension_omnibox_verified,
+            "unlimited_history_verified": unlimited_history_verified,
+            "browser_import_verified": browser_import_verified,
             "navigation_state_verified": True}
 
 

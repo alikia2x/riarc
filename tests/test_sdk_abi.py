@@ -51,6 +51,10 @@ _Static_assert(RI_CAP_EXTENSION_COMMANDS == (UINT64_C(1) << 34),
                "RI_CAP_EXTENSION_COMMANDS bit");
 _Static_assert(RI_CAP_EXTENSION_OMNIBOX == (UINT64_C(1) << 35),
                "RI_CAP_EXTENSION_OMNIBOX bit");
+_Static_assert(RI_CAP_UNLIMITED_HISTORY == (UINT64_C(1) << 36),
+               "RI_CAP_UNLIMITED_HISTORY bit");
+_Static_assert(RI_CAP_BROWSER_IMPORT == (UINT64_C(1) << 37),
+               "RI_CAP_BROWSER_IMPORT bit");
 
 /* Event enum stability */
 _Static_assert(RI_DEVTOOLS_ACTIVATE_REQUESTED == RI_DEVTOOLS_STATE_CHANGED + 1,
@@ -135,6 +139,10 @@ _Static_assert(RI_SECURITY_STATE_LOCAL == 0, "SECURITY_STATE_LOCAL enum");
 _Static_assert(RI_SECURITY_STATE_SECURE == 1, "SECURITY_STATE_SECURE enum");
 _Static_assert(RI_SECURITY_STATE_MIXED == 2, "SECURITY_STATE_MIXED enum");
 _Static_assert(RI_SECURITY_STATE_INSECURE == 3, "SECURITY_STATE_INSECURE enum");
+_Static_assert(RI_COOKIE_SAME_SITE_UNSPECIFIED == 0, "COOKIE_SAME_SITE_UNSPECIFIED enum");
+_Static_assert(RI_COOKIE_SAME_SITE_NO_RESTRICTION == 1, "COOKIE_SAME_SITE_NO_RESTRICTION enum");
+_Static_assert(RI_COOKIE_SAME_SITE_LAX == 2, "COOKIE_SAME_SITE_LAX enum");
+_Static_assert(RI_COOKIE_SAME_SITE_STRICT == 3, "COOKIE_SAME_SITE_STRICT enum");
 
 /* Struct versioning headers */
 _Static_assert(offsetof(ri_devtools_state, struct_size) == 0, "devtools_state struct_size first");
@@ -151,6 +159,15 @@ _Static_assert(offsetof(ri_extension_list, struct_size) == 0, "extension_list st
 _Static_assert(offsetof(ri_extension_action_menu, struct_size) == 0, "extension_action_menu struct_size first");
 _Static_assert(offsetof(ri_extension_command, struct_size) == 0, "extension_command struct_size first");
 _Static_assert(offsetof(ri_extension_command_list, struct_size) == 0, "extension_command_list struct_size first");
+_Static_assert(offsetof(ri_import_result, struct_size) == 0, "import_result struct_size first");
+_Static_assert(offsetof(ri_import_history_entry, struct_size) == 0, "import_history_entry struct_size first");
+_Static_assert(offsetof(ri_import_favicon_entry, struct_size) == 0, "import_favicon_entry struct_size first");
+_Static_assert(offsetof(ri_import_extension_entry, struct_size) == 0, "import_extension_entry struct_size first");
+_Static_assert(offsetof(ri_import_password_entry, struct_size) == 0, "import_password_entry struct_size first");
+_Static_assert(offsetof(ri_import_cookie_entry, struct_size) == 0, "import_cookie_entry struct_size first");
+_Static_assert(offsetof(ri_import_search_engine_entry, struct_size) == 0, "import_search_engine_entry struct_size first");
+_Static_assert(offsetof(ri_import_autofill_address, struct_size) == 0, "import_autofill_address struct_size first");
+_Static_assert(offsetof(ri_import_autofill_card, struct_size) == 0, "import_autofill_card struct_size first");
 _Static_assert(offsetof(ri_event, devtools) > offsetof(ri_event, favicon_png_size),
                "ri_event.devtools must be appended after favicon_png_size");
 _Static_assert(offsetof(ri_event, theme_color) > offsetof(ri_event, devtools),
@@ -261,6 +278,20 @@ _Static_assert(offsetof(ri_api_v2, profile_dispatch_extension_command) > offseto
                "profile_dispatch_extension_command ordering");
 _Static_assert(offsetof(ri_api_v2, profile_dispatch_extension_accelerator) > offsetof(ri_api_v2, profile_dispatch_extension_command),
                "profile_dispatch_extension_accelerator ordering");
+_Static_assert(offsetof(ri_api_v2, profile_import_history) > offsetof(ri_api_v2, profile_dispatch_extension_accelerator),
+               "profile_import_history ordering");
+_Static_assert(offsetof(ri_api_v2, profile_import_favicons) > offsetof(ri_api_v2, profile_import_history),
+               "profile_import_favicons ordering");
+_Static_assert(offsetof(ri_api_v2, profile_import_extensions) > offsetof(ri_api_v2, profile_import_favicons),
+               "profile_import_extensions ordering");
+_Static_assert(offsetof(ri_api_v2, profile_import_passwords) > offsetof(ri_api_v2, profile_import_extensions),
+               "profile_import_passwords ordering");
+_Static_assert(offsetof(ri_api_v2, profile_import_cookies) > offsetof(ri_api_v2, profile_import_passwords),
+               "profile_import_cookies ordering");
+_Static_assert(offsetof(ri_api_v2, profile_import_search_engines) > offsetof(ri_api_v2, profile_import_cookies),
+               "profile_import_search_engines ordering");
+_Static_assert(offsetof(ri_api_v2, profile_import_autofill) > offsetof(ri_api_v2, profile_import_search_engines),
+               "profile_import_autofill ordering");
 
 /* Verify function pointer signatures match public typedefs */
 static ri_status stub_devtools(ri_handle t, ri_devtools_action a) { (void)t; (void)a; return RI_OK; }
@@ -338,6 +369,37 @@ static ri_status stub_ext_dispatch_cmd(ri_handle p, ri_handle w, const char *id,
 static ri_status stub_ext_dispatch_accel(ri_handle p, ri_handle w, int32_t k, uint32_t m, int *h) {
 	(void)p; (void)w; (void)k; (void)m; (void)h; return RI_OK;
 }
+static ri_status stub_import_history(ri_handle p, uint64_t r, const ri_import_history_entry *e,
+                                     size_t n, ri_import_callback cb, void *ctx) {
+	(void)p; (void)r; (void)e; (void)n; (void)cb; (void)ctx; return RI_OK;
+}
+static ri_status stub_import_favicons(ri_handle p, uint64_t r, const ri_import_favicon_entry *e,
+                                      size_t n, ri_import_callback cb, void *ctx) {
+	(void)p; (void)r; (void)e; (void)n; (void)cb; (void)ctx; return RI_OK;
+}
+static ri_status stub_import_extensions(ri_handle p, uint64_t r, const ri_import_extension_entry *e,
+                                        size_t n, ri_import_callback cb, void *ctx) {
+	(void)p; (void)r; (void)e; (void)n; (void)cb; (void)ctx; return RI_OK;
+}
+static ri_status stub_import_passwords(ri_handle p, uint64_t r, const ri_import_password_entry *e,
+                                       size_t n, ri_import_callback cb, void *ctx) {
+	(void)p; (void)r; (void)e; (void)n; (void)cb; (void)ctx; return RI_OK;
+}
+static ri_status stub_import_cookies(ri_handle p, uint64_t r, const ri_import_cookie_entry *e,
+                                     size_t n, ri_import_callback cb, void *ctx) {
+	(void)p; (void)r; (void)e; (void)n; (void)cb; (void)ctx; return RI_OK;
+}
+static ri_status stub_import_search_engines(ri_handle p, uint64_t r,
+                                            const ri_import_search_engine_entry *e, size_t n,
+                                            ri_import_callback cb, void *ctx) {
+	(void)p; (void)r; (void)e; (void)n; (void)cb; (void)ctx; return RI_OK;
+}
+static ri_status stub_import_autofill(ri_handle p, uint64_t r,
+                                      const ri_import_autofill_address *a, size_t na,
+                                      const ri_import_autofill_card *c, size_t nc,
+                                      ri_import_callback cb, void *ctx) {
+	(void)p; (void)r; (void)a; (void)na; (void)c; (void)nc; (void)cb; (void)ctx; return RI_OK;
+}
 
 int main(void) {
 	ri_api_v2 api = {0};
@@ -384,6 +446,13 @@ int main(void) {
 	api.profile_list_extension_commands = stub_ext_cmds;
 	api.profile_dispatch_extension_command = stub_ext_dispatch_cmd;
 	api.profile_dispatch_extension_accelerator = stub_ext_dispatch_accel;
+	api.profile_import_history = stub_import_history;
+	api.profile_import_favicons = stub_import_favicons;
+	api.profile_import_extensions = stub_import_extensions;
+	api.profile_import_passwords = stub_import_passwords;
+	api.profile_import_cookies = stub_import_cookies;
+	api.profile_import_search_engines = stub_import_search_engines;
+	api.profile_import_autofill = stub_import_autofill;
 	ri_capture_options cap = {0};
 	cap.struct_size = sizeof(cap);
 	cap.mode = RI_CAPTURE_VIEWPORT;
@@ -432,6 +501,13 @@ static_assert(offsetof(ri_api_v2, window_sync_tabs) > offsetof(ri_api_v2, window
 static_assert(offsetof(ri_api_v2, tab_is_focused_element_editable) > offsetof(ri_api_v2, window_sync_tabs));
 static_assert(offsetof(ri_api_v2, profile_list_extensions) > offsetof(ri_api_v2, tab_is_focused_element_editable));
 static_assert(offsetof(ri_api_v2, profile_dispatch_extension_accelerator) > offsetof(ri_api_v2, profile_list_extensions));
+static_assert(offsetof(ri_api_v2, profile_import_history) > offsetof(ri_api_v2, profile_dispatch_extension_accelerator));
+static_assert(offsetof(ri_api_v2, profile_import_favicons) > offsetof(ri_api_v2, profile_import_history));
+static_assert(offsetof(ri_api_v2, profile_import_extensions) > offsetof(ri_api_v2, profile_import_favicons));
+static_assert(offsetof(ri_api_v2, profile_import_passwords) > offsetof(ri_api_v2, profile_import_extensions));
+static_assert(offsetof(ri_api_v2, profile_import_cookies) > offsetof(ri_api_v2, profile_import_passwords));
+static_assert(offsetof(ri_api_v2, profile_import_search_engines) > offsetof(ri_api_v2, profile_import_cookies));
+static_assert(offsetof(ri_api_v2, profile_import_autofill) > offsetof(ri_api_v2, profile_import_search_engines));
 static_assert(offsetof(ri_event, extension_popup) > offsetof(ri_event, page_url));
 static_assert(offsetof(ri_event, extension_prompt) > offsetof(ri_event, extension_popup));
 static_assert(RI_CAP_DOCK_MENU == (1u << 29));
@@ -441,7 +517,10 @@ static_assert(RI_CAP_EDITABLE_STATE == (UINT64_C(1) << 32));
 static_assert(RI_CAP_EXTENSIONS == (UINT64_C(1) << 33));
 static_assert(RI_CAP_EXTENSION_COMMANDS == (UINT64_C(1) << 34));
 static_assert(RI_CAP_EXTENSION_OMNIBOX == (UINT64_C(1) << 35));
+static_assert(RI_CAP_UNLIMITED_HISTORY == (UINT64_C(1) << 36));
+static_assert(RI_CAP_BROWSER_IMPORT == (UINT64_C(1) << 37));
 static_assert(RI_EXTENSION_PROMPT_RELOAD_PAGE == 7);
+static_assert(RI_COOKIE_SAME_SITE_STRICT == 3);
 
 int main() {
 	ri_api_v2 api{};

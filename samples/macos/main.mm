@@ -120,6 +120,12 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 @property(nonatomic) uint64_t extPromptCloseRequestID;
 @property(nonatomic) int32_t smokeGlobalCmdKeyCode;
 @property(nonatomic) uint32_t smokeGlobalCmdModifiers;
+@property(nonatomic) BOOL browserImportStarted;
+@property(nonatomic) BOOL browserImportDone;
+@property(nonatomic) ri_handle importHistorySession;
+@property(nonatomic) ri_handle importFaviconSession;
+@property(nonatomic) ri_handle importCancelProfile;
+@property(nonatomic) BOOL importCancelCallbackFired;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *closedTabs;
 @property(nonatomic, copy) NSString *testURL;
 @property(nonatomic, copy) NSString *reportPath;
@@ -330,6 +336,9 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 					@([self.browser installUnpackedExtensionAtPath:self.mv3ExtensionPath
 														forProfile:self.extPromptCloseProfile]);
 			}
+		} else if (self.importCancelProfile != 0 &&
+				   profile.unsignedLongLongValue == self.importCancelProfile) {
+			[self runImportCancelCloseProbe];
 		} else {
 			BOOL first = [profile isEqual:self.profiles.firstObject];
 			ri_handle created =
@@ -960,6 +969,22 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 			extDict[@"content_script_value"] =
 				[decoded isKindOfClass:NSString.class] ? decoded : @"";
 			[self startWave1BPopupProbe];
+		} else if (request == 410) {
+			NSDictionary *value = ResultObject(event[@"json"]);
+			NSString *cookieStr =
+				[value[@"cookie"] isKindOfClass:NSString.class] ? value[@"cookie"] : @"";
+			NSMutableDictionary *imp = self.v2Validation[@"browser_import"];
+			imp[@"cookie_visible_write"] =
+				@([cookieStr containsString:@"riarc_imported_cookie=from_import_ok"]);
+			[self continueBrowserImportWriteAfterCookies];
+		} else if (request == 411) {
+			NSDictionary *value = ResultObject(event[@"json"]);
+			NSString *cookieStr =
+				[value[@"cookie"] isKindOfClass:NSString.class] ? value[@"cookie"] : @"";
+			NSMutableDictionary *imp = self.v2Validation[@"browser_import"];
+			imp[@"cookie_persisted_verify"] =
+				@([cookieStr containsString:@"riarc_imported_cookie=from_import_ok"]);
+			[self continueBrowserImportVerifyAfterCookies];
 		}
 	}
 	if ([type isEqualToString:@"navigation_policy_requested"]) {
@@ -2089,6 +2114,621 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 	}
 	[self unregisterRegisteredWindowIfNeeded];
 	self.wave1BDone = YES;
+	if (!self.browserImportStarted) {
+		[self startBrowserImportProbes];
+	}
+}
+static NSData *BuildSmokePNGBytes(void) {
+	NSBitmapImageRep *rep =
+		[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+												pixelsWide:16
+												pixelsHigh:16
+											 bitsPerSample:8
+										   samplesPerPixel:4
+												  hasAlpha:YES
+												  isPlanar:NO
+											colorSpaceName:NSCalibratedRGBColorSpace
+											   bytesPerRow:0
+											  bitsPerPixel:0];
+	for (NSInteger y = 0; y < 16; ++y) {
+		for (NSInteger x = 0; x < 16; ++x) {
+			[rep setColor:[NSColor colorWithCalibratedRed:0.2 green:0.5 blue:0.9 alpha:1.0]
+					  atX:x
+						y:y];
+		}
+	}
+	return [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+}
+- (void)startBrowserImportProbes {
+	self.browserImportStarted = YES;
+	uint64_t caps = [self.browser.information[@"capabilities"] unsignedLongLongValue];
+	if ((caps & (RI_CAP_UNLIMITED_HISTORY | RI_CAP_BROWSER_IMPORT)) == 0 ||
+		self.profiles.count == 0) {
+		self.browserImportDone = YES;
+		self.extendedV2Done = YES;
+		[self writeReportIfReady];
+		return;
+	}
+
+	NSMutableDictionary *imp = [NSMutableDictionary dictionary];
+	self.v2Validation[@"browser_import"] = imp;
+	ri_handle primaryProfile = self.profiles.firstObject.unsignedLongLongValue;
+
+	imp[@"invalid_handle_history"] = @([self.browser importHistory:NULL
+															 count:0
+														forProfile:0
+														   request:9000
+														completion:^(NSDictionary *){
+														}]);
+
+	if ([self.storagePhase isEqualToString:@"write"]) {
+		[self startBrowserImportWriteProbesForProfile:primaryProfile];
+	} else {
+		[self startBrowserImportVerifyProbesForProfile:primaryProfile];
+	}
+}
+- (void)startBrowserImportWriteProbesForProfile:(ri_handle)primaryProfile {
+	NSMutableDictionary *imp = self.v2Validation[@"browser_import"];
+	const int64_t nowUs = (int64_t)([[NSDate date] timeIntervalSince1970] * 1000000.0);
+	const int64_t dayUs = 86400LL * 1000000LL;
+	const int64_t visit200Us = nowUs - 200LL * dayUs;
+	const int64_t visit400Us = nowUs - 400LL * dayUs;
+
+	ri_import_history_entry histEntries[3] = {};
+	histEntries[0].struct_size = sizeof(ri_import_history_entry);
+	histEntries[0].url = "https://riarc-ancient.example/200days";
+	histEntries[0].title = "RiArc Ancient 200 Days";
+	histEntries[0].visit_time_us = visit200Us;
+	histEntries[0].visit_count = 3;
+	histEntries[0].typed_count = 2;
+
+	histEntries[1].struct_size = sizeof(ri_import_history_entry);
+	histEntries[1].url = "https://riarc-ancient.example/400days";
+	histEntries[1].title = "RiArc Ancient 400 Days";
+	histEntries[1].visit_time_us = visit400Us;
+	histEntries[1].visit_count = 1;
+	histEntries[1].typed_count = 1;
+
+	histEntries[2].struct_size = sizeof(ri_import_history_entry);
+	histEntries[2].url = "not a valid url";
+	histEntries[2].title = "Invalid";
+	histEntries[2].visit_time_us = 0;
+
+	__weak RiarcSample *weak = self;
+	imp[@"history_submit"] = @([self.browser
+		importHistory:histEntries
+				count:3
+		   forProfile:primaryProfile
+			  request:401
+		   completion:^(NSDictionary<NSString *, id> *result) {
+			   RiarcSample *sample = weak;
+			   if (!sample)
+				   return;
+			   sample.v2Validation[@"browser_import"][@"history_first"] = result;
+			   ri_import_history_entry dupEntries[2] = {};
+			   dupEntries[0].struct_size = sizeof(ri_import_history_entry);
+			   dupEntries[0].url = "https://riarc-ancient.example/200days";
+			   dupEntries[0].title = "RiArc Ancient 200 Days";
+			   dupEntries[0].visit_time_us = visit200Us;
+			   dupEntries[0].visit_count = 3;
+			   dupEntries[0].typed_count = 2;
+			   dupEntries[1].struct_size = sizeof(ri_import_history_entry);
+			   dupEntries[1].url = "https://riarc-ancient.example/400days";
+			   dupEntries[1].title = "RiArc Ancient 400 Days";
+			   dupEntries[1].visit_time_us = visit400Us;
+			   dupEntries[1].visit_count = 1;
+			   dupEntries[1].typed_count = 1;
+			   sample.v2Validation[@"browser_import"][@"history_dedup_submit"] = @([sample.browser
+				   importHistory:dupEntries
+						   count:2
+					  forProfile:primaryProfile
+						 request:402
+					  completion:^(NSDictionary<NSString *, id> *dupResult) {
+						  RiarcSample *s2 = weak;
+						  if (!s2)
+							  return;
+						  s2.v2Validation[@"browser_import"][@"history_dedup"] = dupResult;
+						  [s2 queryImportedHistoryForProfile:primaryProfile
+												  completion:^{
+													  [s2 runFaviconImportWriteForProfile:
+															  primaryProfile];
+												  }];
+					  }]);
+		   }]);
+}
+- (void)queryImportedHistoryForProfile:(ri_handle)primaryProfile completion:(void (^)(void))done {
+	NSMutableDictionary *imp = self.v2Validation[@"browser_import"];
+	ri_handle session = 0;
+	__weak RiarcSample *weak = self;
+	ri_status openStatus = [self.browser
+		openHistoryInProfile:primaryProfile
+					 handler:^(NSDictionary<NSString *, id> *page) {
+						 RiarcSample *sample = weak;
+						 if (!sample)
+							 return;
+						 BOOL found200 = NO;
+						 BOOL found400 = NO;
+						 NSArray<NSDictionary *> *entries = page[@"entries"] ?: @[];
+						 for (NSDictionary *entry in entries) {
+							 NSString *url = entry[@"url"] ?: @"";
+							 if ([url isEqualToString:@"https://riarc-ancient.example/200days"])
+								 found200 = YES;
+							 if ([url isEqualToString:@"https://riarc-ancient.example/400days"])
+								 found400 = YES;
+						 }
+						 NSMutableDictionary *dict = sample.v2Validation[@"browser_import"];
+						 dict[@"history_query_found_200d"] = @(found200);
+						 dict[@"history_query_found_400d"] = @(found400);
+						 dict[@"history_query_count"] = @(entries.count);
+						 ri_handle s = sample.importHistorySession;
+						 sample.importHistorySession = 0;
+						 if (s != 0)
+							 [sample.browser closeHistory:s];
+						 done();
+					 }
+				  outSession:&session];
+	imp[@"history_session_open"] = @(openStatus);
+	if (openStatus == RI_OK) {
+		self.importHistorySession = session;
+		imp[@"history_query_submit"] = @([self.browser queryHistory:session
+															request:403
+															  query:@"riarc-ancient.example"
+														  endTimeUs:0
+														   maxCount:50]);
+	} else {
+		done();
+	}
+}
+- (void)runFaviconImportWriteForProfile:(ri_handle)primaryProfile {
+	NSMutableDictionary *imp = self.v2Validation[@"browser_import"];
+	NSData *png = BuildSmokePNGBytes();
+	const uint8_t badBytes[] = {0x01, 0x02, 0x03, 0x04};
+	ri_import_favicon_entry favEntries[2] = {};
+	favEntries[0].struct_size = sizeof(ri_import_favicon_entry);
+	favEntries[0].page_url = "https://dormant-favorite.example/app";
+	favEntries[0].icon_url = "https://dormant-favorite.example/favicon.png";
+	favEntries[0].image_bytes = (const uint8_t *)png.bytes;
+	favEntries[0].image_bytes_size = png.length;
+
+	favEntries[1].struct_size = sizeof(ri_import_favicon_entry);
+	favEntries[1].page_url = "https://corrupt-favorite.example/";
+	favEntries[1].image_bytes = badBytes;
+	favEntries[1].image_bytes_size = sizeof(badBytes);
+
+	__weak RiarcSample *weak = self;
+	imp[@"favicon_submit"] = @([self.browser
+		importFavicons:favEntries
+				 count:2
+			forProfile:primaryProfile
+			   request:404
+			completion:^(NSDictionary<NSString *, id> *result) {
+				RiarcSample *sample = weak;
+				if (!sample)
+					return;
+				sample.v2Validation[@"browser_import"][@"favicon_import"] = result;
+				[sample
+					queryImportedFaviconForProfile:primaryProfile
+										completion:^{
+											[sample
+												runPasswordImportWriteForProfile:primaryProfile];
+										}];
+			}]);
+}
+- (void)queryImportedFaviconForProfile:(ri_handle)primaryProfile completion:(void (^)(void))done {
+	NSMutableDictionary *imp = self.v2Validation[@"browser_import"];
+	ri_handle session = 0;
+	__weak RiarcSample *weak = self;
+	ri_status openStatus = [self.browser
+		openFaviconInProfile:primaryProfile
+					 handler:^(NSDictionary<NSString *, id> *result) {
+						 RiarcSample *sample = weak;
+						 if (!sample)
+							 return;
+						 sample.v2Validation[@"browser_import"][@"favicon_query"] = result;
+						 ri_handle s = sample.importFaviconSession;
+						 sample.importFaviconSession = 0;
+						 if (s != 0)
+							 [sample.browser closeFavicon:s];
+						 done();
+					 }
+				  outSession:&session];
+	imp[@"favicon_session_open"] = @(openStatus);
+	if (openStatus == RI_OK) {
+		self.importFaviconSession = session;
+		imp[@"favicon_query_submit"] =
+			@([self.browser queryFavicon:session
+								 request:405
+								 pageURL:@"https://dormant-favorite.example/app"]);
+	} else {
+		done();
+	}
+}
+- (void)runPasswordImportWriteForProfile:(ri_handle)primaryProfile {
+	NSMutableDictionary *imp = self.v2Validation[@"browser_import"];
+	ri_import_password_entry pwEntries[3] = {};
+	pwEntries[0].struct_size = sizeof(ri_import_password_entry);
+	pwEntries[0].origin_url = "https://login.riarc-import.example/signin";
+	pwEntries[0].signon_realm = "https://login.riarc-import.example/";
+	pwEntries[0].username = "alice@example.com";
+	pwEntries[0].password = "s3cr3t-pass-one";
+	pwEntries[0].note = "migrated account";
+
+	pwEntries[1].struct_size = sizeof(ri_import_password_entry);
+	pwEntries[1].origin_url = "https://portal.riarc-import.example/auth";
+	pwEntries[1].username = "bob@example.com";
+	pwEntries[1].password = "s3cr3t-pass-two";
+
+	pwEntries[2].struct_size = sizeof(ri_import_password_entry);
+	pwEntries[2].origin_url = "https://invalid.riarc-import.example/";
+	pwEntries[2].username = "empty";
+	pwEntries[2].password = "";
+
+	__weak RiarcSample *weak = self;
+	imp[@"password_submit"] = @([self.browser
+		importPasswords:pwEntries
+				  count:3
+			 forProfile:primaryProfile
+				request:406
+			 completion:^(NSDictionary<NSString *, id> *result) {
+				 RiarcSample *sample = weak;
+				 if (!sample)
+					 return;
+				 sample.v2Validation[@"browser_import"][@"password_import"] = result;
+				 [sample runCookieImportWriteForProfile:primaryProfile];
+			 }]);
+}
+- (void)runCookieImportWriteForProfile:(ri_handle)primaryProfile {
+	NSMutableDictionary *imp = self.v2Validation[@"browser_import"];
+	const int64_t nowUs = (int64_t)([[NSDate date] timeIntervalSince1970] * 1000000.0);
+	const int64_t futureUs = nowUs + 7LL * 86400LL * 1000000LL;
+	const int64_t pastUs = nowUs - 3600LL * 1000000LL;
+	NSURL *parsed = [NSURL URLWithString:self.testURL];
+	NSString *host = parsed.host ?: @"127.0.0.1";
+
+	ri_import_cookie_entry cookieEntries[4] = {};
+	cookieEntries[0].struct_size = sizeof(ri_import_cookie_entry);
+	cookieEntries[0].url = self.testURL.UTF8String;
+	cookieEntries[0].name = "riarc_imported_cookie";
+	cookieEntries[0].value = "from_import_ok";
+	cookieEntries[0].domain = host.UTF8String;
+	cookieEntries[0].path = "/";
+	cookieEntries[0].creation_time_us = nowUs;
+	cookieEntries[0].expiry_time_us = futureUs;
+	cookieEntries[0].last_access_time_us = nowUs;
+	cookieEntries[0].secure = 0;
+	cookieEntries[0].http_only = 0;
+	cookieEntries[0].same_site = RI_COOKIE_SAME_SITE_LAX;
+
+	cookieEntries[1].struct_size = sizeof(ri_import_cookie_entry);
+	cookieEntries[1].url = "https://secure-import.example/account";
+	cookieEntries[1].name = "riarc_secure_session";
+	cookieEntries[1].value = "strict_secret";
+	cookieEntries[1].domain = "secure-import.example";
+	cookieEntries[1].path = "/";
+	cookieEntries[1].creation_time_us = nowUs;
+	cookieEntries[1].expiry_time_us = futureUs;
+	cookieEntries[1].last_access_time_us = nowUs;
+	cookieEntries[1].secure = 1;
+	cookieEntries[1].http_only = 1;
+	cookieEntries[1].same_site = RI_COOKIE_SAME_SITE_STRICT;
+
+	cookieEntries[2].struct_size = sizeof(ri_import_cookie_entry);
+	cookieEntries[2].url = "https://expired.example/";
+	cookieEntries[2].name = "old_cookie";
+	cookieEntries[2].value = "stale";
+	cookieEntries[2].domain = "expired.example";
+	cookieEntries[2].path = "/";
+	cookieEntries[2].expiry_time_us = pastUs;
+
+	cookieEntries[3].struct_size = sizeof(ri_import_cookie_entry);
+	cookieEntries[3].url = "not-a-url";
+	cookieEntries[3].name = "";
+	cookieEntries[3].value = "bad";
+
+	__weak RiarcSample *weak = self;
+	imp[@"cookie_submit"] =
+		@([self.browser importCookies:cookieEntries
+								count:4
+						   forProfile:primaryProfile
+							  request:407
+						   completion:^(NSDictionary<NSString *, id> *result) {
+							   RiarcSample *sample = weak;
+							   if (!sample)
+								   return;
+							   sample.v2Validation[@"browser_import"][@"cookie_import"] = result;
+							   [sample.browser evaluateTab:sample.testTab
+												   request:410
+													script:@"({cookie:document.cookie})"];
+						   }]);
+}
+- (void)continueBrowserImportWriteAfterCookies {
+	ri_handle primaryProfile = self.profiles.firstObject.unsignedLongLongValue;
+	NSMutableDictionary *imp = self.v2Validation[@"browser_import"];
+
+	ri_import_search_engine_entry seEntries[3] = {};
+	seEntries[0].struct_size = sizeof(ri_import_search_engine_entry);
+	seEntries[0].short_name = "RiArc Search";
+	seEntries[0].keyword = "riarcsearch";
+	seEntries[0].search_url = "https://search.riarc.example/?q={searchTerms}";
+	seEntries[0].suggest_url = "https://search.riarc.example/suggest?q={searchTerms}";
+
+	seEntries[1].struct_size = sizeof(ri_import_search_engine_entry);
+	seEntries[1].short_name = "RiArc Docs";
+	seEntries[1].keyword = "riarcdocs";
+	seEntries[1].search_url = "https://docs.riarc.example/search?q={searchTerms}";
+
+	seEntries[2].struct_size = sizeof(ri_import_search_engine_entry);
+	seEntries[2].short_name = "Bad Engine";
+	seEntries[2].keyword = "";
+	seEntries[2].search_url = "not-a-url";
+
+	__weak RiarcSample *weak = self;
+	imp[@"search_engine_submit"] = @([self.browser
+		importSearchEngines:seEntries
+					  count:3
+				 forProfile:primaryProfile
+					request:408
+				 completion:^(NSDictionary<NSString *, id> *result) {
+					 RiarcSample *sample = weak;
+					 if (!sample)
+						 return;
+					 sample.v2Validation[@"browser_import"][@"search_engine_import"] = result;
+					 ri_import_search_engine_entry dupSE = {};
+					 dupSE.struct_size = sizeof(ri_import_search_engine_entry);
+					 dupSE.short_name = "RiArc Search";
+					 dupSE.keyword = "riarcsearch";
+					 dupSE.search_url = "https://search.riarc.example/?q={searchTerms}";
+					 sample.v2Validation[@"browser_import"][@"search_engine_dedup_submit"] =
+						 @([sample.browser
+							 importSearchEngines:&dupSE
+										   count:1
+									  forProfile:primaryProfile
+										 request:409
+									  completion:^(NSDictionary<NSString *, id> *dupResult) {
+										  RiarcSample *s2 = weak;
+										  if (!s2)
+											  return;
+										  s2.v2Validation[@"browser_import"]
+														 [@"search_engine_dedup"] = dupResult;
+										  [s2 runAutofillImportWriteForProfile:primaryProfile];
+									  }]);
+				 }]);
+}
+- (void)runAutofillImportWriteForProfile:(ri_handle)primaryProfile {
+	NSMutableDictionary *imp = self.v2Validation[@"browser_import"];
+	ri_import_autofill_address addrs[2] = {};
+	addrs[0].struct_size = sizeof(ri_import_autofill_address);
+	addrs[0].full_name = "Ada Lovelace";
+	addrs[0].company_name = "Analytical Engines";
+	addrs[0].street_address = "12 St James Square";
+	addrs[0].city = "London";
+	addrs[0].postal_code = "SW1Y 4LB";
+	addrs[0].country_code = "GB";
+	addrs[0].email_address = "ada@riarc.example";
+
+	addrs[1].struct_size = sizeof(ri_import_autofill_address);
+
+	ri_import_autofill_card cards[2] = {};
+	cards[0].struct_size = sizeof(ri_import_autofill_card);
+	cards[0].name_on_card = "Ada Lovelace";
+	cards[0].card_number = "4111 1111 1111 1111";
+	cards[0].expiration_month = 12;
+	cards[0].expiration_year = 2032;
+	cards[0].nickname = "Work Visa";
+
+	cards[1].struct_size = sizeof(ri_import_autofill_card);
+	cards[1].name_on_card = "Invalid";
+	cards[1].card_number = "123";
+
+	__weak RiarcSample *weak = self;
+	imp[@"autofill_submit"] = @([self.browser
+		importAutofillAddresses:addrs
+				   addressCount:2
+						  cards:cards
+					  cardCount:2
+					 forProfile:primaryProfile
+						request:412
+					 completion:^(NSDictionary<NSString *, id> *result) {
+						 RiarcSample *sample = weak;
+						 if (!sample)
+							 return;
+						 sample.v2Validation[@"browser_import"][@"autofill_import"] = result;
+						 [sample runExtensionImportWriteForProfile:primaryProfile];
+					 }]);
+}
+- (void)runExtensionImportWriteForProfile:(ri_handle)primaryProfile {
+	NSMutableDictionary *imp = self.v2Validation[@"browser_import"];
+	NSString *localUpdateURL = [self.testURL stringByAppendingString:@"?ext_update=1"];
+	ri_import_extension_entry extEntries[3] = {};
+	extEntries[0].struct_size = sizeof(ri_import_extension_entry);
+	extEntries[0].extension_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+	extEntries[0].update_url = localUpdateURL.UTF8String;
+	extEntries[0].pinned = 1;
+	extEntries[0].pinned_index = 0;
+
+	extEntries[1].struct_size = sizeof(ri_import_extension_entry);
+	extEntries[1].extension_id = self.smokeExtensionID.length > 0
+									 ? self.smokeExtensionID.UTF8String
+									 : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+	extEntries[1].update_url = localUpdateURL.UTF8String;
+	extEntries[1].pinned = 1;
+	extEntries[1].pinned_index = 1;
+
+	extEntries[2].struct_size = sizeof(ri_import_extension_entry);
+	extEntries[2].extension_id = "invalid-extension-id";
+
+	__weak RiarcSample *weak = self;
+	imp[@"extension_submit"] = @([self.browser
+		importExtensions:extEntries
+				   count:3
+			  forProfile:primaryProfile
+				 request:413
+			  completion:^(NSDictionary<NSString *, id> *result) {
+				  RiarcSample *sample = weak;
+				  if (!sample)
+					  return;
+				  sample.v2Validation[@"browser_import"][@"extension_import"] = result;
+				  sample.importCancelProfile = [sample.browser openProfile:@"import_cancel_probe"];
+				  sample.v2Validation[@"browser_import"][@"cancel_profile_open"] =
+					  @(sample.importCancelProfile != 0 ? RI_OK : RI_FAILED);
+				  if (sample.importCancelProfile == 0) {
+					  [sample finishBrowserImportProbes];
+				  }
+			  }]);
+}
+- (void)runImportCancelCloseProbe {
+	ri_handle cancelProfile = self.importCancelProfile;
+	self.importCancelProfile = 0;
+	if (cancelProfile == 0) {
+		[self finishBrowserImportProbes];
+		return;
+	}
+	const int64_t nowUs = (int64_t)([[NSDate date] timeIntervalSince1970] * 1000000.0);
+	ri_import_history_entry entry = {};
+	entry.struct_size = sizeof(entry);
+	entry.url = "https://cancel-probe.example/visit";
+	entry.title = "Cancel Probe";
+	entry.visit_time_us = nowUs;
+	entry.visit_count = 1;
+	__weak RiarcSample *weak = self;
+	ri_status submitStatus = [self.browser importHistory:&entry
+												   count:1
+											  forProfile:cancelProfile
+												 request:414
+											  completion:^(NSDictionary<NSString *, id> *) {
+												  RiarcSample *sample = weak;
+												  if (sample)
+													  sample.importCancelCallbackFired = YES;
+											  }];
+	ri_status closeStatus = [self.browser closeProfile:cancelProfile];
+	[self.events addObject:@{
+		@"type": @"profile_closed",
+		@"profile": @(cancelProfile),
+		@"code": @(closeStatus)
+	}];
+	ri_status deleteStatus = [self.browser deleteProfileData:@"import_cancel_probe"];
+	NSMutableDictionary *imp = self.v2Validation[@"browser_import"];
+	imp[@"cancel_probe_submit"] = @(submitStatus);
+	imp[@"cancel_probe_close"] = @(closeStatus);
+	imp[@"cancel_probe_delete"] = @(deleteStatus);
+	[NSTimer scheduledTimerWithTimeInterval:0.05
+									repeats:NO
+									  block:^(NSTimer *) {
+										  RiarcSample *sample = weak;
+										  if (!sample)
+											  return;
+										  sample.v2Validation[@"browser_import"]
+															 [@"cancel_probe_callback_fired"] =
+											  @(sample.importCancelCallbackFired);
+										  [sample finishBrowserImportProbes];
+									  }];
+}
+- (void)startBrowserImportVerifyProbesForProfile:(ri_handle)primaryProfile {
+	__weak RiarcSample *weak = self;
+	[self queryImportedHistoryForProfile:primaryProfile
+							  completion:^{
+								  RiarcSample *sample = weak;
+								  if (!sample)
+									  return;
+								  [sample
+									  queryImportedFaviconForProfile:primaryProfile
+														  completion:^{
+															  RiarcSample *s2 = weak;
+															  if (!s2)
+																  return;
+															  [s2.browser
+																  evaluateTab:s2.testTab
+																	  request:411
+																	   script:@"({cookie:document."
+																			  @"cookie})"];
+														  }];
+							  }];
+}
+- (void)continueBrowserImportVerifyAfterCookies {
+	ri_handle primaryProfile = self.profiles.firstObject.unsignedLongLongValue;
+	__weak RiarcSample *weak = self;
+
+	ri_import_password_entry pwDup = {};
+	pwDup.struct_size = sizeof(ri_import_password_entry);
+	pwDup.origin_url = "https://login.riarc-import.example/signin";
+	pwDup.signon_realm = "https://login.riarc-import.example/";
+	pwDup.username = "alice@example.com";
+	pwDup.password = "s3cr3t-pass-one";
+
+	self.v2Validation[@"browser_import"][@"password_verify_submit"] = @([self.browser
+		importPasswords:&pwDup
+				  count:1
+			 forProfile:primaryProfile
+				request:420
+			 completion:^(NSDictionary<NSString *, id> *pwResult) {
+				 RiarcSample *sample = weak;
+				 if (!sample)
+					 return;
+				 sample.v2Validation[@"browser_import"][@"password_verify_dedup"] = pwResult;
+				 ri_import_search_engine_entry seDup = {};
+				 seDup.struct_size = sizeof(ri_import_search_engine_entry);
+				 seDup.short_name = "RiArc Search";
+				 seDup.keyword = "riarcsearch";
+				 seDup.search_url = "https://search.riarc.example/?q={searchTerms}";
+				 sample.v2Validation[@"browser_import"]
+									[@"search_engine_verify_submit"] = @([sample.browser
+					 importSearchEngines:&seDup
+								   count:1
+							  forProfile:primaryProfile
+								 request:421
+							  completion:^(NSDictionary<NSString *, id> *seResult) {
+								  RiarcSample *s2 = weak;
+								  if (!s2)
+									  return;
+								  s2.v2Validation[@"browser_import"]
+												 [@"search_engine_verify_dedup"] = seResult;
+								  ri_import_autofill_address addrDup = {};
+								  addrDup.struct_size = sizeof(ri_import_autofill_address);
+								  addrDup.full_name = "Ada Lovelace";
+								  addrDup.company_name = "Analytical Engines";
+								  addrDup.street_address = "12 St James Square";
+								  addrDup.city = "London";
+								  addrDup.postal_code = "SW1Y 4LB";
+								  addrDup.country_code = "GB";
+								  addrDup.email_address = "ada@riarc.example";
+
+								  ri_import_autofill_card cardDup = {};
+								  cardDup.struct_size = sizeof(ri_import_autofill_card);
+								  cardDup.name_on_card = "Ada Lovelace";
+								  cardDup.card_number = "4111 1111 1111 1111";
+								  cardDup.expiration_month = 12;
+								  cardDup.expiration_year = 2032;
+								  cardDup.nickname = "Work Visa";
+
+								  s2.v2Validation[@"browser_import"]
+												 [@"autofill_verify_submit"] = @([s2.browser
+									  importAutofillAddresses:&addrDup
+												 addressCount:1
+														cards:&cardDup
+													cardCount:1
+												   forProfile:primaryProfile
+													  request:422
+												   completion:^(
+													   NSDictionary<NSString *, id> *afResult) {
+													   RiarcSample *s3 = weak;
+													   if (!s3)
+														   return;
+													   s3.v2Validation[@"browser_import"]
+																	  [@"autofill_verify_dedup"] =
+														   afResult;
+													   [s3 finishBrowserImportProbes];
+												   }]);
+							  }]);
+			 }]);
+}
+- (void)finishBrowserImportProbes {
+	NSMutableDictionary *imp = self.v2Validation[@"browser_import"];
+	if (imp) {
+		NSArray<NSString *> *unexpected = [self unexpectedWindowClasses];
+		imp[@"unexpected_nswindow_count"] = @(unexpected.count);
+		imp[@"unexpected_nswindow_classes"] = unexpected;
+	}
+	self.browserImportDone = YES;
 	self.extendedV2Done = YES;
 	[self writeReportIfReady];
 }
@@ -2213,6 +2853,19 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 		ri_handle win = self.registeredWindow;
 		self.registeredWindow = 0;
 		[self.browser unregisterWindow:win];
+	}
+	if (self.importHistorySession != 0) {
+		[self.browser closeHistory:self.importHistorySession];
+		self.importHistorySession = 0;
+	}
+	if (self.importFaviconSession != 0) {
+		[self.browser closeFavicon:self.importFaviconSession];
+		self.importFaviconSession = 0;
+	}
+	if (self.importCancelProfile != 0) {
+		ri_handle prof = self.importCancelProfile;
+		self.importCancelProfile = 0;
+		[self.browser closeProfile:prof];
 	}
 	if (self.omnibarSession != 0) {
 		[self.browser closeOmnibar:self.omnibarSession];
