@@ -55,7 +55,7 @@ struct SidebarSpaceHeaderView: View {
 	@State private var isMenuOpen = false
 	@State private var renameState = SidebarSpaceRenameState()
 	@State private var showingIconPicker = false
-	@State private var draftIcon = "sparkles"
+	@State private var draftIcon = ""
 	@State private var showingThemePicker = false
 	@State private var draftTheme: SpaceTheme = .default
 	@State private var editingThemeSpaceID: UUID?

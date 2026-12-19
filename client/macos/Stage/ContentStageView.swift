@@ -28,7 +28,7 @@ final class StageWebSubviewHost: NSView {
 
 	override func didAddSubview(_ subview: NSView) {
 		super.didAddSubview(subview)
-		onSubviewsChanged?(!subviews.isEmpty)
+		onSubviewsChanged?(subviews.contains { !$0.isHidden })
 		if subview.autoresizingMask.contains([.width, .height]) {
 			subview.postsFrameChangedNotifications = true
 			frameObservers[ObjectIdentifier(subview)] = NotificationCenter.default.addObserver(
@@ -46,7 +46,7 @@ final class StageWebSubviewHost: NSView {
 			NotificationCenter.default.removeObserver(observer)
 		}
 		super.willRemoveSubview(subview)
-		onSubviewsChanged?(subviews.contains { $0 !== subview })
+		onSubviewsChanged?(subviews.contains { $0 !== subview && !$0.isHidden })
 	}
 
 	override func setFrameSize(_ newSize: NSSize) {
@@ -103,6 +103,12 @@ final class StageWebHostView: NSView {
 			|| subviews.contains { $0 !== pageHostView && $0 !== devtoolsHostView }
 	}
 
+	var hasVisibleWebSubviews: Bool {
+		pageHostView.subviews.contains { !$0.isHidden }
+			|| (!devtoolsHostView.isHidden && devtoolsHostView.subviews.contains { !$0.isHidden })
+			|| subviews.contains { $0 !== pageHostView && $0 !== devtoolsHostView && !$0.isHidden }
+	}
+
 	var isDevToolsFirstResponder: Bool {
 		guard let responder = window?.firstResponder as? NSView else { return false }
 		return responder === devtoolsHostView || responder.isDescendant(of: devtoolsHostView)
@@ -138,11 +144,11 @@ final class StageWebHostView: NSView {
 
 		devtoolsHostView.onSubviewsChanged = { [weak self] _ in
 			guard let self else { return }
-			self.onWebSubviewsChanged?(self.hasAnyWebSubviews)
+			self.onWebSubviewsChanged?(self.hasVisibleWebSubviews)
 		}
 		pageHostView.onSubviewsChanged = { [weak self] _ in
 			guard let self else { return }
-			self.onWebSubviewsChanged?(self.hasAnyWebSubviews)
+			self.onWebSubviewsChanged?(self.hasVisibleWebSubviews)
 			self.fitContent()
 		}
 
@@ -212,7 +218,7 @@ final class StageWebHostView: NSView {
 	override func didAddSubview(_ subview: NSView) {
 		super.didAddSubview(subview)
 		guard subview !== devtoolsHostView && subview !== pageHostView else { return }
-		onWebSubviewsChanged?(hasAnyWebSubviews)
+		onWebSubviewsChanged?(hasVisibleWebSubviews)
 		guard subview.autoresizingMask.contains([.width, .height]) else { return }
 		subview.postsFrameChangedNotifications = true
 		frameObservers[ObjectIdentifier(subview)] = NotificationCenter.default.addObserver(
@@ -230,9 +236,9 @@ final class StageWebHostView: NSView {
 			NotificationCenter.default.removeObserver(observer)
 		}
 		super.willRemoveSubview(subview)
-		let remaining = !pageHostView.subviews.isEmpty
-			|| !devtoolsHostView.subviews.isEmpty
-			|| subviews.contains { $0 !== subview && $0 !== pageHostView && $0 !== devtoolsHostView }
+		let remaining = pageHostView.subviews.contains { !$0.isHidden }
+			|| (!devtoolsHostView.isHidden && devtoolsHostView.subviews.contains { !$0.isHidden })
+			|| subviews.contains { $0 !== subview && $0 !== pageHostView && $0 !== devtoolsHostView && !$0.isHidden }
 		onWebSubviewsChanged?(remaining)
 	}
 
@@ -633,9 +639,11 @@ final class ContentStageView: NSView {
 	}
 
 	func setHasAttachedWebView(_ hasAttached: Bool) {
-		guard hasAttachedWebView != hasAttached else { return }
+		let nextVisibleSubviews = webHostView.hasVisibleWebSubviews
+		guard hasAttachedWebView != hasAttached || hasWebHostSubviews != nextVisibleSubviews else { return }
 		let wasShowingEmpty = showsEmptyBackdrop
 		hasAttachedWebView = hasAttached
+		hasWebHostSubviews = nextVisibleSubviews
 		updateStageBackground()
 		if wasShowingEmpty != showsEmptyBackdrop {
 			onBackdropVisibilityChanged?()
@@ -1260,7 +1268,11 @@ final class ContentStageView: NSView {
 	}
 
 	private func updateStageBackground() {
-		let colors = BrowserAppearance.colors(for: effectiveAppearance)
+		let chromeDark = BrowserAppearance.chromeUsesDarkAppearance(
+			for: activeTheme,
+			effectiveAppearance: effectiveAppearance
+		)
+		let colors = BrowserColors(isDark: chromeDark)
 		let showEmpty = !isCreateSpaceBackdropVisible && !isSplitMode && !hasAttachedWebView && !hasWebHostSubviews
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)

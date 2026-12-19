@@ -912,7 +912,7 @@ enum SidebarIconPickerCatalog {
 			("square.stack.3d.up.fill", "layers stack design"),
 			("arc.database", "database storage sql server coins"),
 			("square.stack.fill", "stack inbox cards collection"),
-			("square.filled.on.square", "copy tabs stack overlap duplicate"),
+			("arc.copy", "copy tabs stack overlap duplicate"),
 			// Row 3
 			("folder.fill", "folder directory files"),
 			("tray.fill", "tray inbox box"),
@@ -924,7 +924,7 @@ enum SidebarIconPickerCatalog {
 			("ellipsis.bubble.fill", "message chat bubble sms"),
 			// Row 4
 			("person.2.fill", "people team group social"),
-			("terminal.fill", "terminal code shell cli dev"),
+			("arc.terminal", "terminal code shell cli dev"),
 			("wrench.and.screwdriver.fill", "tools settings build fix dev"),
 			("square.fill", "square block shape"),
 			("oval.portrait.fill", "oval egg shape"),

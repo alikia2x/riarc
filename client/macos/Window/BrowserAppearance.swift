@@ -377,8 +377,44 @@ enum BrowserAppearance {
 	static func themeBaseAlpha(for theme: SpaceTheme) -> Double {
 		let clampedIntensity = min(1.0, max(0.0, theme.intensityFactor))
 		return theme.isVibrant
-			? (0.84 * clampedIntensity)
+			? (0.87 * clampedIntensity)
 			: (0.94 * clampedIntensity)
+	}
+
+	static func calibratedThemeStopColor(
+		_ rgba: ThemeColorRGBA,
+		theme: SpaceTheme,
+		chromeIsDark: Bool,
+		baseAlpha: CGFloat
+	) -> NSColor {
+		let r = min(1.0, max(0.0, rgba.red))
+		let g = min(1.0, max(0.0, rgba.green))
+		let b = min(1.0, max(0.0, rgba.blue))
+		let a = CGFloat(min(1.0, max(0.0, rgba.alpha))) * baseAlpha
+		let clampedIntensity = min(1.0, max(0.0, theme.intensityFactor))
+
+		// Keep vibrant mid-tone colors rich and saturated on light frosted glass instead of
+		// washing out toward pale beige over bright behind-window NSVisualEffectView material.
+		if theme.isVibrant && !chromeIsDark && clampedIntensity > 0.01 {
+			let hsl = rgbToHSL(r: r, g: g, b: b)
+			if hsl.saturation >= 0.25 && hsl.lightness >= 0.30 && hsl.lightness <= 0.78 {
+				let targetSat = min(0.92, hsl.saturation + 0.08 * clampedIntensity)
+				let targetLightness = max(0.24, hsl.lightness - 0.11 * clampedIntensity)
+				return hslToNSColor(
+					hue: hsl.hue,
+					saturation: targetSat,
+					lightness: targetLightness,
+					alpha: Double(a)
+				)
+			}
+		}
+
+		return NSColor(
+			srgbRed: CGFloat(r),
+			green: CGFloat(g),
+			blue: CGFloat(b),
+			alpha: a
+		)
 	}
 
 	static func backdropTintColor(for theme: SpaceTheme, effectiveAppearance: NSAppearance? = nil) -> NSColor {
@@ -807,13 +843,14 @@ enum BrowserAppearance {
 		}
 
 		let baseAlpha = CGFloat(themeBaseAlpha(for: theme))
+		let chromeIsDark = chromeUsesDarkAppearance(for: theme, effectiveAppearance: effectiveAppearance)
 
 		let nsColors = theme.colors.map { rgba in
-			NSColor(
-				srgbRed: CGFloat(min(1, max(0, rgba.red))),
-				green: CGFloat(min(1, max(0, rgba.green))),
-				blue: CGFloat(min(1, max(0, rgba.blue))),
-				alpha: CGFloat(min(1, max(0, rgba.alpha))) * baseAlpha
+			calibratedThemeStopColor(
+				rgba,
+				theme: theme,
+				chromeIsDark: chromeIsDark,
+				baseAlpha: baseAlpha
 			)
 		}
 
@@ -849,6 +886,10 @@ enum BrowserAppearance {
 		}
 	}
 
+	static func layerNoiseOpacity(for resolvedNoiseOpacity: CGFloat) -> Float {
+		Float(min(0.14, max(0.0, resolvedNoiseOpacity * 0.55)))
+	}
+
 	static func applyTheme(_ resolved: ResolvedSpaceTheme,
 	                       gradientLayer: CAGradientLayer,
 	                       noiseLayer: CALayer,
@@ -868,7 +909,7 @@ enum BrowserAppearance {
 			noiseLayer.contentsScale = targetScale
 		}
 
-		let layerNoiseOpacity = Float(min(1.0, max(0.0, resolved.noiseOpacity * 1.5)))
+		let noiseAlpha = layerNoiseOpacity(for: resolved.noiseOpacity)
 
 		switch resolved.style {
 		case .default:
@@ -883,21 +924,21 @@ enum BrowserAppearance {
 			gradientLayer.startPoint = CGPoint(x: 0, y: 1)
 			gradientLayer.endPoint = CGPoint(x: 1, y: 0)
 			noiseLayer.isHidden = resolved.noiseOpacity <= 0
-			noiseLayer.opacity = layerNoiseOpacity
+			noiseLayer.opacity = noiseAlpha
 		case .gradient:
 			gradientLayer.isHidden = false
 			gradientLayer.colors = resolved.gradientColors.map(\.cgColor)
 			gradientLayer.startPoint = CGPoint(x: 0, y: 1)
 			gradientLayer.endPoint = CGPoint(x: 1, y: 0)
 			noiseLayer.isHidden = resolved.noiseOpacity <= 0
-			noiseLayer.opacity = layerNoiseOpacity
+			noiseLayer.opacity = noiseAlpha
 		}
 
 		CATransaction.commit()
 	}
 
 	static let noiseTileImage: NSImage = {
-		let side = 128
+		let side = 256
 		let half = side / 2
 		let tileSize = NSSize(width: half, height: half)
 		let image = NSImage(size: tileSize)
@@ -917,23 +958,27 @@ enum BrowserAppearance {
 			return image
 		}
 
-		// Deterministic xorshift zero-mean premultiplied monochrome micro-grain
-		// at 2 pixels per point for crisp Retina paper texture without blotching.
+		// Deterministic xorshift zero-mean triangular-distributed monochrome film grain
+		// at 2 pixels per point (128x128pt tile) for subtle velvety matte texture without
+		// visible tile repetition or harsh binary salt-and-pepper speckles.
 		var seed: UInt32 = 0x2545_F491
-		for i in 0..<(side * side) {
+		func nextByte() -> Double {
 			seed ^= seed << 13
 			seed ^= seed >> 17
 			seed ^= seed << 5
-			let alpha = UInt8((seed >> 8) & 0xFF)
-			let isLight = (seed & 1) != 0
-			data2x[i * 2] = isLight ? alpha : 0
+			return Double((seed >> 8) & 0xFF) / 255.0
+		}
+		for i in 0..<(side * side) {
+			let centered = (nextByte() + nextByte()) - 1.0 // Triangular in [-1, 1], mean 0.
+			let alpha = UInt8(min(255.0, max(0.0, (abs(centered) * 255.0).rounded())))
+			data2x[i * 2] = centered >= 0.0 ? alpha : 0
 			data2x[i * 2 + 1] = alpha
 		}
 		rep2x.size = tileSize
 		image.addRepresentation(rep2x)
 
-		// Dedicated 1x representation subsampled from the 2x tile so 1x displays
-		// render stable 1-pixel grain without resampling shimmer on redraws.
+		// Dedicated 1x representation averaged 2x2 from the 2x tile so 1x displays
+		// render smooth velvety matte grain without harsh aliasing.
 		if let rep1x = NSBitmapImageRep(
 			bitmapDataPlanes: nil,
 			pixelsWide: half,
@@ -948,10 +993,15 @@ enum BrowserAppearance {
 		), let data1x = rep1x.bitmapData {
 			for y in 0..<half {
 				for x in 0..<half {
-					let src = (y * 2 * side + x * 2) * 2
+					let i0 = ((y * 2) * side + (x * 2)) * 2
+					let i1 = ((y * 2) * side + (x * 2 + 1)) * 2
+					let i2 = ((y * 2 + 1) * side + (x * 2)) * 2
+					let i3 = ((y * 2 + 1) * side + (x * 2 + 1)) * 2
+					let avgWhite = (Int(data2x[i0]) + Int(data2x[i1]) + Int(data2x[i2]) + Int(data2x[i3])) / 4
+					let avgAlpha = (Int(data2x[i0 + 1]) + Int(data2x[i1 + 1]) + Int(data2x[i2 + 1]) + Int(data2x[i3 + 1])) / 4
 					let dst = (y * half + x) * 2
-					data1x[dst] = data2x[src]
-					data1x[dst + 1] = data2x[src + 1]
+					data1x[dst] = UInt8(avgWhite)
+					data1x[dst + 1] = UInt8(avgAlpha)
 				}
 			}
 			rep1x.size = tileSize

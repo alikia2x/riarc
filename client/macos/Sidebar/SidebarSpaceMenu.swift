@@ -7,6 +7,8 @@ enum ArcCustomSpaceIcon: String, CaseIterable, Equatable, Sendable {
 	case database = "arc.database"
 	case music = "arc.music"
 	case code = "arc.code"
+	case terminal = "arc.terminal"
+	case copy = "arc.copy"
 	case campfire = "arc.campfire"
 	case pizza = "arc.pizza"
 	case skull = "arc.skull"
@@ -18,6 +20,8 @@ enum ArcCustomSpaceIcon: String, CaseIterable, Equatable, Sendable {
 		case .database: return "Database"
 		case .music: return "Music"
 		case .code: return "Code"
+		case .terminal: return "Terminal"
+		case .copy: return "Copy"
 		case .campfire: return "Campfire"
 		case .pizza: return "Pizza"
 		case .skull: return "Skull"
@@ -40,17 +44,53 @@ enum ArcCustomSpaceIcon: String, CaseIterable, Equatable, Sendable {
 
 		switch self {
 		case .planet:
-			// Solid central sphere
-			let sphere = CGRect(x: ox + s * 0.23, y: oy + s * 0.23, width: s * 0.54, height: s * 0.54)
+			// Solid Saturn sphere with tilted orbit ring and crisp front-arc cutout gap.
+			ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+			let sphere = CGRect(x: ox + s * 0.24, y: oy + s * 0.24, width: s * 0.52, height: s * 0.52)
 			ctx.fillEllipse(in: sphere)
-			// Tilted Saturn orbit ring
+
 			ctx.saveGState()
 			ctx.translateBy(x: rect.midX, y: rect.midY)
-			ctx.rotate(by: -0.52)
-			let ringRect = CGRect(x: -s * 0.46, y: -s * 0.145, width: s * 0.92, height: s * 0.29)
-			ctx.setLineWidth(max(1.2, s * 0.105))
-			ctx.strokeEllipse(in: ringRect)
+			ctx.rotate(by: 0.52)
+			let ringRect = CGRect(x: -s * 0.46, y: -s * 0.14, width: s * 0.92, height: s * 0.28)
+			let ringWidth = max(1.15, s * 0.088)
+			// Carve a thin separation band along the front arc so the ring reads distinctly over the sphere.
+			let frontArc = CGMutablePath()
+			frontArc.addArc(
+				center: .zero,
+				radius: 1.0,
+				startAngle: 0.08,
+				endAngle: .pi - 0.08,
+				clockwise: false
+			)
+			var scaleTransform = CGAffineTransform(scaleX: ringRect.width * 0.5, y: ringRect.height * 0.5)
+			if let scaledArc = frontArc.copy(using: &scaleTransform) {
+				ctx.setBlendMode(.clear)
+				ctx.setLineWidth(ringWidth + max(1.1, s * 0.095))
+				ctx.addPath(scaledArc)
+				ctx.strokePath()
+				ctx.setBlendMode(.normal)
+				ctx.setLineWidth(ringWidth)
+				ctx.addPath(scaledArc)
+				ctx.strokePath()
+			}
+			// Back ring ears behind the sphere.
+			ctx.setBlendMode(.normal)
+			let backArc = CGMutablePath()
+			backArc.addArc(
+				center: .zero,
+				radius: 1.0,
+				startAngle: .pi + 0.08,
+				endAngle: .pi * 2.0 - 0.08,
+				clockwise: false
+			)
+			if let scaledBack = backArc.copy(using: &scaleTransform) {
+				ctx.setLineWidth(ringWidth)
+				ctx.addPath(scaledBack)
+				ctx.strokePath()
+			}
 			ctx.restoreGState()
+			ctx.endTransparencyLayer()
 
 		case .shapes:
 			// Back circle (bottom-right)
@@ -84,22 +124,31 @@ enum ArcCustomSpaceIcon: String, CaseIterable, Equatable, Sendable {
 			}
 
 		case .music:
-			// Beamed double eighth notes
+			// Solid beamed double eighth notes with full oval heads and angled beam.
 			let beam = CGMutablePath()
-			beam.move(to: p(0.34, 0.18))
+			beam.move(to: p(0.32, 0.20))
 			beam.addLine(to: p(0.84, 0.10))
-			beam.addLine(to: p(0.84, 0.26))
-			beam.addLine(to: p(0.34, 0.34))
+			beam.addLine(to: p(0.84, 0.27))
+			beam.addLine(to: p(0.32, 0.37))
 			beam.closeSubpath()
 			ctx.addPath(beam)
 			ctx.fillPath()
 
-			let stemWidth = max(1.3, s * 0.105)
-			ctx.fill(CGRect(x: ox + s * 0.34, y: oy + s * 0.24, width: stemWidth, height: s * 0.54))
+			let stemWidth = max(1.3, s * 0.11)
+			ctx.fill(CGRect(x: ox + s * 0.32, y: oy + s * 0.26, width: stemWidth, height: s * 0.52))
 			ctx.fill(CGRect(x: ox + s * 0.84 - stemWidth, y: oy + s * 0.16, width: stemWidth, height: s * 0.52))
 
-			ctx.fillEllipse(in: CGRect(x: ox + s * 0.13, y: oy + s * 0.66, width: s * 0.31, height: s * 0.24))
-			ctx.fillEllipse(in: CGRect(x: ox + s * 0.54, y: oy + s * 0.58, width: s * 0.31, height: s * 0.24))
+			ctx.saveGState()
+			ctx.translateBy(x: ox + s * 0.275, y: oy + s * 0.78)
+			ctx.rotate(by: -0.28)
+			ctx.fillEllipse(in: CGRect(x: -s * 0.165, y: -s * 0.12, width: s * 0.33, height: s * 0.24))
+			ctx.restoreGState()
+
+			ctx.saveGState()
+			ctx.translateBy(x: ox + s * 0.685, y: oy + s * 0.69)
+			ctx.rotate(by: -0.28)
+			ctx.fillEllipse(in: CGRect(x: -s * 0.165, y: -s * 0.12, width: s * 0.33, height: s * 0.24))
+			ctx.restoreGState()
 
 		case .code:
 			// Bold clean angle brackets < >
@@ -117,6 +166,57 @@ enum ArcCustomSpaceIcon: String, CaseIterable, Equatable, Sendable {
 			right.addLine(to: p(0.62, 0.76))
 			ctx.addPath(right)
 			ctx.strokePath()
+
+		case .terminal:
+			// Solid filled rounded square with crisp `>_` cutout matching original macOS Arc.
+			ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+			let box = CGPath(
+				roundedRect: CGRect(x: ox + s * 0.10, y: oy + s * 0.10, width: s * 0.80, height: s * 0.80),
+				cornerWidth: s * 0.20,
+				cornerHeight: s * 0.20,
+				transform: nil
+			)
+			ctx.addPath(box)
+			ctx.fillPath()
+
+			ctx.setBlendMode(.clear)
+			ctx.setLineWidth(max(1.2, s * 0.088))
+			let prompt = CGMutablePath()
+			prompt.move(to: p(0.28, 0.34))
+			prompt.addLine(to: p(0.45, 0.48))
+			prompt.addLine(to: p(0.28, 0.62))
+			ctx.addPath(prompt)
+			ctx.strokePath()
+
+			let cursor = CGMutablePath()
+			cursor.move(to: p(0.50, 0.64))
+			cursor.addLine(to: p(0.69, 0.64))
+			ctx.addPath(cursor)
+			ctx.strokePath()
+			ctx.setBlendMode(.normal)
+			ctx.endTransparencyLayer()
+
+		case .copy:
+			// Solid overlapping rounded squares with crisp gap separating front and back tiles.
+			ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+			let backRect = CGRect(x: ox + s * 0.10, y: oy + s * 0.10, width: s * 0.62, height: s * 0.62)
+			let backPath = CGPath(roundedRect: backRect, cornerWidth: s * 0.16, cornerHeight: s * 0.16, transform: nil)
+			ctx.addPath(backPath)
+			ctx.fillPath()
+
+			let frontRect = CGRect(x: ox + s * 0.28, y: oy + s * 0.28, width: s * 0.62, height: s * 0.62)
+			let gap = max(1.1, s * 0.085)
+			let cutoutRect = frontRect.insetBy(dx: -gap, dy: -gap)
+			let cutoutPath = CGPath(roundedRect: cutoutRect, cornerWidth: s * 0.20, cornerHeight: s * 0.20, transform: nil)
+			ctx.setBlendMode(.clear)
+			ctx.addPath(cutoutPath)
+			ctx.fillPath()
+
+			ctx.setBlendMode(.normal)
+			let frontPath = CGPath(roundedRect: frontRect, cornerWidth: s * 0.16, cornerHeight: s * 0.16, transform: nil)
+			ctx.addPath(frontPath)
+			ctx.fillPath()
+			ctx.endTransparencyLayer()
 
 		case .campfire:
 			// Solid flame body
@@ -221,8 +321,8 @@ struct SidebarSpaceIconView: View {
 				.symbolRenderingMode(.monochrome)
 				.font(.system(size: size, weight: weight))
 				.foregroundColor(color)
-		} else {
-			Text(iconName.isEmpty ? "✨" : iconName)
+		} else if !iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+			Text(iconName)
 				.font(.system(size: size))
 		}
 	}

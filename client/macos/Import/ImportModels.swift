@@ -540,6 +540,7 @@ struct ImportProfilePayload: Equatable, Sendable {
 struct ImportBundle: Equatable, Sendable {
 	var profiles: [ProfileRecord] = []
 	var spaces: [SpaceRecord] = []
+	var replacedSpaceIDs: Set<UUID> = []
 	var items: [SidebarItemRecord] = []
 	var splitGroups: [SplitGroupRecord] = []
 	var collapsedPinnedSpaceIDs: Set<UUID> = []
@@ -811,6 +812,26 @@ enum ImportURLNormalizer {
 		}
 		if let queryItems = components.queryItems, queryItems.isEmpty {
 			components.queryItems = nil
+		}
+		return components.string ?? normalized
+	}
+
+	/// Aggressive URL equivalence key for Favorites deduplication so equivalent
+	/// starter and imported sites (e.g. `https://www.google.com/` vs `https://google.com`
+	/// vs `http://www.google.com/`) never create duplicate Favorite tiles.
+	static func favoriteComparisonKey(_ raw: String?) -> String? {
+		guard let normalized = canonicalKey(raw) else { return nil }
+		guard var components = URLComponents(string: normalized) else {
+			return normalized
+		}
+		if components.scheme == "http" {
+			components.scheme = "https"
+		}
+		if let host = components.host?.lowercased(), host.hasPrefix("www."), host.count > 4 {
+			components.host = String(host.dropFirst(4))
+		}
+		if components.path == "/" {
+			components.path = ""
 		}
 		return components.string ?? normalized
 	}

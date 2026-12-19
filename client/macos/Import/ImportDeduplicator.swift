@@ -278,11 +278,37 @@ enum ImportDeduplicator {
 
 		// Also seed normalized URL fallback from existing workspace items.
 		var existingTabURLsByProfileAndSection: [String: Set<String>] = [:]
+		var existingFavoriteDedupKeysByProfile: [UUID: Set<String>] = [:]
 		let existingSpaceIDSet = Set(context.existingSpaces.map(\.id))
 		let existingItemIDSet = Set(context.existingItems.map(\.id))
 		var existingSpacesByProfileAndName: [String: SpaceRecord] = [:]
 
+		// Detect an untouched starter "Personal" space created by WorkspaceStore.bootstrapIfNeeded()
+		// so Arc workspace imports replace it cleanly and preserve exact Arc Space order, icons, and themes.
+		let untouchedStarterSpaceIDs: Set<UUID> = {
+			guard browser == .arc,
+			      !bundle.spaces.isEmpty,
+			      context.existingSpaces.count == 1,
+			      let space = context.existingSpaces.first else {
+				return []
+			}
+			let hasProvenance = context.existingProvenance.contains { record in
+				record.entityKind == .space && record.targetID.flatMap(UUID.init(uuidString:)) == space.id
+			}
+			let isStarterAppearance = space.name == "Personal"
+				&& space.iconName == "sparkles"
+				&& space.theme == .default
+				&& !hasProvenance
+			guard isStarterAppearance else { return [] }
+			let hasSpaceItems = context.existingItems.contains { $0.spaceID == space.id }
+			return hasSpaceItems ? [] : [space.id]
+		}()
+		var replacedStarterSpaceIDs: Set<UUID> = []
+
 		for space in context.existingSpaces {
+			if untouchedStarterSpaceIDs.contains(space.id) {
+				continue
+			}
 			let key = "\(space.profileID.uuidString):\(space.name.lowercased())"
 			if existingSpacesByProfileAndName[key] == nil {
 				existingSpacesByProfileAndName[key] = space
@@ -293,6 +319,10 @@ enum ImportDeduplicator {
 			if let normURL = ImportURLNormalizer.canonicalKey(item.effectiveURL) {
 				let bucketKey = "\(item.profileID.uuidString):\(item.section.rawValue)"
 				existingTabURLsByProfileAndSection[bucketKey, default: []].insert(normURL)
+			}
+			if item.section == .favorite,
+			   let favKey = ImportURLNormalizer.favoriteComparisonKey(item.effectiveURL) {
+				existingFavoriteDedupKeysByProfile[item.profileID, default: []].insert(favKey)
 			}
 		}
 
@@ -326,6 +356,17 @@ enum ImportDeduplicator {
 				continue
 			}
 			keptSpaces.append(space)
+		}
+
+		// Replace untouched starter "Personal" space when importing Arc spaces so the redundant
+		// empty starter space never sits ahead of imported Arc spaces or strips their icon/theme.
+		if !untouchedStarterSpaceIDs.isEmpty && !keptSpaces.isEmpty {
+			replacedStarterSpaceIDs = untouchedStarterSpaceIDs
+			let remainingExistingSpaces = context.existingSpaces.filter { !replacedStarterSpaceIDs.contains($0.id) }
+			let reindexBase = (remainingExistingSpaces.map(\.sortOrder).max() ?? -1) + 1
+			for index in keptSpaces.indices {
+				keptSpaces[index].sortOrder = reindexBase + index
+			}
 		}
 
 		// 2. Deduplicate folders topologically (parents before children) so children can reparent into existing folders.
@@ -372,6 +413,7 @@ enum ImportDeduplicator {
 		// 3. Deduplicate tabs using exact provenance ID OR normalized URL fallback.
 		var keptTabs: [SidebarItemRecord] = []
 		var newURLsAdded: Set<String> = []
+		var newFavoriteKeysAdded: [UUID: Set<String>] = [:]
 		var keptFolderIDs = Set(keptFolders.map(\.id))
 		keptFolderIDs.formUnion(existingItemIDSet)
 
@@ -405,12 +447,21 @@ enum ImportDeduplicator {
 			if !isDuplicate, let normURL = ImportURLNormalizer.canonicalKey(tab.effectiveURL) {
 				let urlKey = URLKey(profileID: tab.profileID, kind: entityKind, normalizedURL: normURL)
 				let bucketKey = "\(tab.profileID.uuidString):\(tab.section.rawValue)"
+				let favKey = (tab.section == .favorite) ? ImportURLNormalizer.favoriteComparisonKey(tab.effectiveURL) : nil
+				let favDuplicate = favKey.map { key in
+					(existingFavoriteDedupKeysByProfile[tab.profileID]?.contains(key) == true)
+						|| (newFavoriteKeysAdded[tab.profileID]?.contains(key) == true)
+				} ?? false
 				if seenURLKeys.contains(urlKey)
 					|| (existingTabURLsByProfileAndSection[bucketKey]?.contains(normURL) == true)
-					|| newURLsAdded.contains("\(bucketKey):\(normURL)") {
+					|| newURLsAdded.contains("\(bucketKey):\(normURL)")
+					|| favDuplicate {
 					isDuplicate = true
 				} else {
 					newURLsAdded.insert("\(bucketKey):\(normURL)")
+					if let favKey {
+						newFavoriteKeysAdded[tab.profileID, default: []].insert(favKey)
+					}
 				}
 			}
 
@@ -500,6 +551,7 @@ enum ImportDeduplicator {
 
 		// 7. Remap activeSpaceID, activeItemIDBySpaceID, and collapsedPinnedSpaceIDs.
 		bundle.spaces = keptSpaces
+		bundle.replacedSpaceIDs = replacedStarterSpaceIDs
 		bundle.items = keptFolders + keptTabs
 		bundle.splitGroups = keptSplitGroups
 		bundle.archives = keptArchives

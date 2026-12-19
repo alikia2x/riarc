@@ -90,6 +90,7 @@ enum ArcImporter {
 			let archives = loadArchivedTabs(
 				in: baseDirectory,
 				spaceIDMap: [:],
+				spaceProfileIDMap: [:],
 				defaultProfileID: resolver.createdProfiles.first?.id,
 				resolver: resolver,
 				recordProvenance: true,
@@ -364,6 +365,7 @@ enum ArcImporter {
 
 		var importedSpaces: [SpaceRecord] = []
 		var spaceIDMap: [String: UUID] = [:]
+		var spaceProfileIDMap: [String: UUID] = [:]
 		var nextSpaceSortOrder = baseSortOrder
 
 		for (rawKey, spaceDict) in spacePairs {
@@ -398,6 +400,8 @@ enum ArcImporter {
 			importedSpaces.append(spaceRecord)
 			spaceIDMap[rawSpaceID] = spaceRecord.id
 			spaceIDMap[rawKey] = spaceRecord.id
+			spaceProfileIDMap[rawSpaceID] = profile.id
+			spaceProfileIDMap[rawKey] = profile.id
 
 			if windowMetadata.collapsedPinnedSpaceIDs.contains(rawSpaceID)
 				|| windowMetadata.collapsedPinnedSpaceIDs.contains(rawKey) {
@@ -487,6 +491,7 @@ enum ArcImporter {
 			let archives = loadArchivedTabs(
 				in: baseDirectory,
 				spaceIDMap: spaceIDMap,
+				spaceProfileIDMap: spaceProfileIDMap,
 				defaultProfileID: importedSpaces.first?.profileID ?? resolver.createdProfiles.first?.id,
 				resolver: resolver,
 				recordProvenance: recordProvenance,
@@ -516,6 +521,7 @@ enum ArcImporter {
 	private static func loadArchivedTabs(
 		in baseDirectory: URL,
 		spaceIDMap: [String: UUID],
+		spaceProfileIDMap: [String: UUID],
 		defaultProfileID: UUID?,
 		resolver: ProfileImportResolver,
 		recordProvenance: Bool,
@@ -533,22 +539,26 @@ enum ArcImporter {
 				continue
 			}
 
-			var rawEntries: [[String: Any]] = []
+			var rawEntries: [(pairKey: String?, dict: [String: Any])] = []
 			if let items = root["items"] as? [[String: Any]] {
-				rawEntries.append(contentsOf: items)
+				for item in items {
+					rawEntries.append((nil, item))
+				}
 			} else if let items = root["items"] as? [Any] {
-				for (_, val) in alternatingPairs(from: items, transformKey: { $0 as? String }, transformValue: { $0 as? [String: Any] }) {
-					rawEntries.append(val)
+				for (key, val) in alternatingPairs(from: items, transformKey: { $0 as? String }, transformValue: { $0 as? [String: Any] }) {
+					rawEntries.append((key, val))
 				}
 			}
 			if let archivedItems = root["archivedItems"] as? [[String: Any]] {
-				rawEntries.append(contentsOf: archivedItems)
+				for item in archivedItems {
+					rawEntries.append((nil, item))
+				}
 			}
 			if let sidebar = root["sidebar"] as? [String: Any],
 			   let containers = sidebar["containers"] as? [[String: Any]] {
 				for container in containers {
-					for (_, val) in alternatingPairs(from: container["items"], transformKey: { $0 as? String }, transformValue: { $0 as? [String: Any] }) {
-						rawEntries.append(val)
+					for (key, val) in alternatingPairs(from: container["items"], transformKey: { $0 as? String }, transformValue: { $0 as? [String: Any] }) {
+						rawEntries.append((key, val))
 					}
 				}
 			}
@@ -560,14 +570,17 @@ enum ArcImporter {
 				displayName: "Default"
 			).id
 
-			for entry in rawEntries {
-				let rawID = (entry["id"] as? String) ?? ""
+			for (pairKey, entry) in rawEntries {
+				let sidebarItemDict = (entry["sidebarItem"] as? [String: Any]) ?? [:]
+				let rawID = (entry["id"] as? String)
+					?? (sidebarItemDict["id"] as? String)
+					?? pairKey
+					?? ""
 				if !rawID.isEmpty && !seenIDs.insert(rawID).inserted {
 					continue
 				}
 				let dataDict = (entry["data"] as? [String: Any]) ?? entry
 				let tabDict = (dataDict["tab"] as? [String: Any]) ?? dataDict
-				let sidebarItemDict = (entry["sidebarItem"] as? [String: Any]) ?? [:]
 				let nestedTab = (sidebarItemDict["data"] as? [String: Any])?["tab"] as? [String: Any]
 
 				let rawURL = (tabDict["savedURL"] as? String)
@@ -591,15 +604,27 @@ enum ArcImporter {
 				let rawSpaceID = (entry["spaceID"] as? String)
 					?? ((entry["source"] as? [String: Any])?["space"] as? [String: Any])?["_0"] as? String
 				let spaceID = rawSpaceID.flatMap { spaceIDMap[$0] }
-				let rawReason = (entry["reason"] as? String)?.lowercased()
+				let resolvedProfileID = rawSpaceID.flatMap { spaceProfileIDMap[$0] } ?? fallbackProfileID
 				let reason: ArchiveReason
-				switch rawReason {
-				case "manual": reason = .closed
-				case "cleared": reason = .cleared
-				default: reason = .autoArchived
+				if let rawReason = (entry["reason"] as? String)?.lowercased() {
+					switch rawReason {
+					case "manual": reason = .closed
+					case "cleared": reason = .cleared
+					default: reason = .autoArchived
+					}
+				} else if let reasonDict = entry["reason"] as? [String: Any] {
+					if reasonDict["manual"] != nil {
+						reason = .closed
+					} else if reasonDict["cleared"] != nil {
+						reason = .cleared
+					} else {
+						reason = .autoArchived
+					}
+				} else {
+					reason = .autoArchived
 				}
 				let record = ArchiveRecord(
-					profileID: fallbackProfileID,
+					profileID: resolvedProfileID,
 					spaceID: spaceID,
 					url: resolvedURL,
 					title: title.isEmpty ? resolvedURL : title,
@@ -617,7 +642,7 @@ enum ArcImporter {
 							normalizedURL: ImportURLNormalizer.canonicalKey(resolvedURL),
 							entityKind: .archive,
 							targetID: record.id.uuidString,
-							profileID: fallbackProfileID
+							profileID: resolvedProfileID
 						)
 					)
 				}
@@ -1337,9 +1362,16 @@ enum ArcImporter {
 
 	// MARK: - Icons (Full Arc Catalog + Legacy Emoji) & Window Themes
 
+	/// Scales Arc's raw `noiseFactor` (0.0...1.0, commonly 0.05/0.2/0.4) into RiArc's
+	/// calibrated 0.0...0.15 film-grain range without collapsing distinct levels to the ceiling.
+	static func calibratedNoiseFactor(fromArc rawNoise: Double?) -> Double {
+		guard let rawNoise, rawNoise.isFinite, rawNoise > 0 else { return 0.0 }
+		return min(0.15, max(0.0, rawNoise * 0.30))
+	}
+
 	static func parseIconName(from customInfo: [String: Any]?) -> String {
 		guard let iconType = customInfo?["iconType"] as? [String: Any] else {
-			return "sparkles"
+			return ""
 		}
 		if let emoji = iconType["emoji_v2"] as? String, !emoji.isEmpty {
 			return emoji
@@ -1357,15 +1389,16 @@ enum ArcImporter {
 		if let rawIcon = iconType["icon"] as? String, !rawIcon.isEmpty {
 			return mapArcIconName(rawIcon)
 		}
-		return "sparkles"
+		return ""
 	}
 
 	static func mapArcIconName(_ raw: String) -> String {
 		switch raw {
-		// Legacy mappings preserved for existing WorkspaceImporterTests compatibility.
-		case "planet": return "globe"
-		case "musicalNote": return "music.note"
-		// Custom Arc icons supported natively by ArcCustomSpaceIcon.
+		// Solid-filled custom Arc icons matching original macOS Arc.
+		case "planet": return "arc.planet"
+		case "musicalNote": return "arc.music"
+		case "terminal": return "arc.terminal"
+		case "copy": return "arc.copy"
 		case "shapes": return "arc.shapes"
 		case "database": return "arc.database"
 		case "code": return "arc.code"
@@ -1373,8 +1406,6 @@ enum ArcImporter {
 		case "pizza": return "arc.pizza"
 		case "skull": return "arc.skull"
 		// Expanded Arc built-in icon catalog -> SF Symbols.
-		case "terminal": return "terminal"
-		case "copy": return "doc.on.doc"
 		case "sparkles": return "sparkles"
 		case "star": return "star"
 		case "flame", "fire": return "flame"
@@ -1453,11 +1484,11 @@ enum ArcImporter {
 		case "newspaper", "news": return "newspaper"
 		case "rocket": return "paperplane"
 		case "map": return "map"
-		default: return "sparkles"
+		default: return ""
 		}
 	}
 
-	private static func parseTheme(from customInfo: [String: Any]?) -> SpaceTheme {
+	static func parseTheme(from customInfo: [String: Any]?) -> SpaceTheme {
 		guard let windowTheme = customInfo?["windowTheme"] as? [String: Any] else {
 			return .default
 		}
@@ -1466,7 +1497,7 @@ enum ArcImporter {
 		   let single = background["single"] as? [String: Any],
 		   let singleConfig = single["_0"] as? [String: Any] {
 			let isVibrant = (singleConfig["isVibrant"] as? Bool) ?? true
-			let appearance = singleConfig["contentOverBackgroundAppearance"] as? String
+			let explicitAppearance = parseThemeAppearance(singleConfig["contentOverBackgroundAppearance"])
 
 			if let styleDict = singleConfig["style"] as? [String: Any],
 			   let colorWrapper = styleDict["color"] as? [String: Any],
@@ -1477,12 +1508,13 @@ enum ArcImporter {
 						.compactMap(parseRGBA(_:))
 					let modifiers = gradientConfig["modifiers"] as? [String: Any]
 					let intensity = (modifiers?["intensityFactor"] as? Double) ?? 0.7
-					let noise = (modifiers?["noiseFactor"] as? Double) ?? 0.04
+					let noise = calibratedNoiseFactor(fromArc: modifiers?["noiseFactor"] as? Double)
+					let appearance = explicitAppearance ?? parseThemeAppearance(gradientConfig["translucencyStyle"])
 					if !baseColors.isEmpty {
 						return SpaceTheme(
 							style: .gradient,
 							colors: baseColors,
-							intensityFactor: intensity,
+							intensityFactor: min(1.0, max(0.0, intensity)),
 							noiseFactor: noise,
 							isVibrant: isVibrant,
 							appearance: appearance
@@ -1495,11 +1527,12 @@ enum ArcImporter {
 				   let color = parseRGBA(singleColorConfig["color"] as? [String: Any]) {
 					let modifiers = singleColorConfig["modifiers"] as? [String: Any]
 					let intensity = (modifiers?["intensityFactor"] as? Double) ?? 0.7
-					let noise = (modifiers?["noiseFactor"] as? Double) ?? 0.04
+					let noise = calibratedNoiseFactor(fromArc: modifiers?["noiseFactor"] as? Double)
+					let appearance = explicitAppearance ?? parseThemeAppearance(singleColorConfig["translucencyStyle"])
 					return SpaceTheme(
 						style: .solid,
 						colors: [color],
-						intensityFactor: intensity,
+						intensityFactor: min(1.0, max(0.0, intensity)),
 						noiseFactor: noise,
 						isVibrant: isVibrant,
 						appearance: appearance
@@ -1516,13 +1549,24 @@ enum ArcImporter {
 				style: .solid,
 				colors: [fallbackColor],
 				intensityFactor: 0.7,
-				noiseFactor: 0.04,
+				noiseFactor: 0.0,
 				isVibrant: true,
 				appearance: nil
 			)
 		}
 
 		return .default
+	}
+
+	private static func parseThemeAppearance(_ raw: Any?) -> String? {
+		guard let raw = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+		      !raw.isEmpty else {
+			return nil
+		}
+		if raw == "light" || raw == "dark" {
+			return raw
+		}
+		return nil
 	}
 
 	private static func parseRGBA(_ dict: [String: Any]?) -> ThemeColorRGBA? {

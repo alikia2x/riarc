@@ -533,7 +533,7 @@ private struct SidebarSpaceButton: View {
 
 	@State private var hovered = false
 	@State private var showingIconPicker = false
-	@State private var draftIcon = "sparkles"
+	@State private var draftIcon = ""
 	@State private var showingThemePicker = false
 	@State private var draftTheme: SpaceTheme = .default
 	@State private var suppressThemeCommit = false
@@ -593,9 +593,9 @@ private struct SidebarSpaceButton: View {
 					Circle()
 						.fill(
 							Color(nsColor: colors.text)
-								.opacity(activeHighlighted ? 0.88 : ((hovered || isDragDropHovered) ? 0.68 : 0.36))
+								.opacity(activeHighlighted ? 0.90 : ((hovered || isDragDropHovered) ? 0.72 : 0.42))
 						)
-						.frame(width: 5, height: 5)
+						.frame(width: 7.5, height: 7.5)
 				}
 			}
 			.frame(width: 24, height: 24)

@@ -114,6 +114,13 @@ extension WorkspaceStore {
 				try insertSpaceRow(space)
 			}
 
+			for replacedID in bundle.replacedSpaceIDs where !seenSpaceIDs.contains(replacedID) {
+				let deleteStmt = try prepare("DELETE FROM spaces WHERE id = ?;")
+				defer { sqlite3_finalize(deleteStmt) }
+				bindUUID(deleteStmt, index: 1, value: replacedID)
+				try stepDone(deleteStmt)
+			}
+
 			var seenSplitGroupIDs: Set<UUID> = []
 			for splitGroup in bundle.splitGroups {
 				guard seenSplitGroupIDs.insert(splitGroup.id).inserted else {
@@ -160,6 +167,11 @@ extension WorkspaceStore {
 					throw WorkspaceStoreError.notFound("space \(setActiveSpaceID.uuidString)")
 				}
 				try setMetaValue(Self.activeSpaceMetaKey, value: setActiveSpaceID.uuidString)
+			} else if !bundle.replacedSpaceIDs.isEmpty,
+			          let currentActiveID = try metaValue(Self.activeSpaceMetaKey).flatMap(UUID.init(uuidString:)),
+			          bundle.replacedSpaceIDs.contains(currentActiveID),
+			          let fallbackSpaceID = bundle.activeSpaceID ?? bundle.spaces.first?.id {
+				try setMetaValue(Self.activeSpaceMetaKey, value: fallbackSpaceID.uuidString)
 			}
 		}
 	}

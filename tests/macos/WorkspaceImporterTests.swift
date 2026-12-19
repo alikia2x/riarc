@@ -10,6 +10,7 @@ enum WorkspaceImporterTests {
 		testCoordinatorImportEndToEndKeepsTabsDormant()
 		testImportErrors()
 		testReviewerRegressionCases()
+		testArcFidelityImportIconsThemesGrainAndEmptyStage()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -411,7 +412,7 @@ enum WorkspaceImporterTests {
 			precondition(plan.spaces.count == 2)
 			precondition(plan.spaces[0].profileID == existingDefault.id)
 			precondition(plan.spaces[0].sortOrder == 2)
-			precondition(plan.spaces[0].iconName == "globe")
+			precondition(plan.spaces[0].iconName == "arc.planet")
 			precondition(plan.spaces[0].theme.style == .gradient)
 			precondition(plan.spaces[0].theme.colors.count == 2)
 			precondition(plan.spaces[0].theme.appearance == "dark")
@@ -1357,6 +1358,302 @@ enum WorkspaceImporterTests {
 			precondition(threwLocalState, "corrupt Chrome Local State must throw malformedData")
 		} catch {
 			preconditionFailure("Corrupt Chrome Local State setup failed: \(error)")
+		}
+	}
+
+	// MARK: - Arc 1:1 Fidelity Regressions
+
+	static func testArcFidelityImportIconsThemesGrainAndEmptyStage() {
+		// 1. Exact Arc Space iconType mapping with zero bogus sparkles fallback.
+		precondition(ArcImporter.parseIconName(from: ["iconType": ["icon": "planet"]]) == "arc.planet")
+		precondition(ArcImporter.parseIconName(from: ["iconType": ["icon": "musicalNote"]]) == "arc.music")
+		precondition(ArcImporter.parseIconName(from: ["iconType": ["icon": "terminal"]]) == "arc.terminal")
+		precondition(ArcImporter.parseIconName(from: ["iconType": ["icon": "copy"]]) == "arc.copy")
+		precondition(ArcImporter.parseIconName(from: ["iconType": ["emoji_v2": "\u{1F1EC}\u{1F1E7}"]]) == "\u{1F1EC}\u{1F1E7}")
+		precondition(ArcImporter.parseIconName(from: ["iconType": ["emoji": 128640]]) == "\u{1F680}")
+		precondition(ArcImporter.parseIconName(from: [:]) == "", "missing iconType must map to empty string (dot in switcher, no header icon)")
+		precondition(ArcImporter.parseIconName(from: nil) == "", "nil customInfo must map to empty string")
+		precondition(ArcImporter.parseIconName(from: ["iconType": ["icon": "unknownFutureIcon"]]) == "", "unknown icon must never fall back to sparkles")
+		precondition(ArcImporter.parseIconName(from: ["iconType": ["icon": "sparkles"]]) == "sparkles", "explicit sparkles must still be preserved")
+
+		// 2. Solid-filled custom Arc icons render crisp non-empty alpha coverage.
+		for customIcon in [ArcCustomSpaceIcon.planet, .music, .terminal, .copy] {
+			let image = customIcon.renderTemplateNSImage(pointSize: 16)
+			precondition(image.isTemplate, "\(customIcon.rawValue) must render as template image")
+			guard let tiff = image.tiffRepresentation,
+			      let rep = NSBitmapImageRep(data: tiff) else {
+				preconditionFailure("failed to rasterize \(customIcon.rawValue)")
+			}
+			var opaquePixels = 0
+			for y in 0..<rep.pixelsHigh {
+				for x in 0..<rep.pixelsWide {
+					if let color = rep.colorAt(x: x, y: y), color.alphaComponent > 0.5 {
+						opaquePixels += 1
+					}
+				}
+			}
+			let fraction = Double(opaquePixels) / Double(max(1, rep.pixelsWide * rep.pixelsHigh))
+			precondition(fraction >= 0.15, "\(customIcon.rawValue) must render bold solid-filled geometry (opaque fraction=\(fraction))")
+		}
+
+		// 3. Real Arc theme schema parsing (extendedSRGB, translucencyStyle, scaled noiseFactor, palette fallback).
+		let singleTheme = ArcImporter.parseTheme(from: [
+			"windowTheme": [
+				"background": [
+					"single": [
+						"_0": [
+							"isVibrant": true,
+							"contentOverBackgroundAppearance": "light",
+							"style": [
+								"color": [
+									"_0": [
+										"blendedSingleColor": [
+											"_0": [
+												"color": ["red": 0.843, "green": 0.701, "blue": 0.366, "alpha": 1.0, "colorSpace": "extendedSRGB"],
+												"modifiers": ["intensityFactor": 0.8, "overlay": "grain", "noiseFactor": 0.4],
+												"translucencyStyle": "light"
+											]
+										]
+									]
+								]
+							]
+						]
+					]
+				]
+			]
+		])
+		precondition(singleTheme.style == .solid)
+		precondition(singleTheme.appearance == "light")
+		precondition(singleTheme.isVibrant)
+		precondition(abs(singleTheme.intensityFactor - 0.8) < 0.001)
+		precondition(abs(singleTheme.noiseFactor - 0.12) < 0.001, "Arc noiseFactor 0.4 must scale smoothly to 0.12 (got \(singleTheme.noiseFactor))")
+
+		let gradientTheme = ArcImporter.parseTheme(from: [
+			"windowTheme": [
+				"background": [
+					"single": [
+						"_0": [
+							"isVibrant": true,
+							"style": [
+								"color": [
+									"_0": [
+										"blendedGradient": [
+											"_0": [
+												"baseColors": [
+													["red": 0.446, "green": 0.609, "blue": 0.474, "alpha": 1.0, "colorSpace": "extendedSRGB"],
+													["red": 0.628, "green": 0.474, "blue": 0.607, "alpha": 1.0, "colorSpace": "extendedSRGB"]
+												],
+												"modifiers": ["intensityFactor": 0.805, "overlay": "grain", "noiseFactor": 0.2],
+												"translucencyStyle": "light"
+											]
+										]
+									]
+								]
+							]
+						]
+					]
+				]
+			]
+		])
+		precondition(gradientTheme.style == .gradient)
+		precondition(gradientTheme.colors.count == 2)
+		precondition(gradientTheme.appearance == "light", "translucencyStyle must supply appearance fallback when contentOverBackgroundAppearance is absent")
+		precondition(abs(gradientTheme.noiseFactor - 0.06) < 0.001, "Arc noiseFactor 0.2 must scale smoothly to 0.06 (got \(gradientTheme.noiseFactor))")
+
+		let paletteTheme = ArcImporter.parseTheme(from: [
+			"windowTheme": [
+				"primaryColorPalette": [
+					"midTone": ["red": 0.5, "green": 0.4, "blue": 0.3, "alpha": 1.0]
+				]
+			]
+		])
+		precondition(paletteTheme.style == .solid && paletteTheme.noiseFactor == 0.0)
+
+		// 4. Subtle velvety matte film grain calibration bounds.
+		let lightAppearance = NSAppearance(named: .aqua)!
+		let resolvedWarm = BrowserAppearance.resolveTheme(singleTheme, effectiveAppearance: lightAppearance)
+		let maxLayerNoise = BrowserAppearance.layerNoiseOpacity(for: resolvedWarm.noiseOpacity)
+		precondition(maxLayerNoise <= 0.14 && maxLayerNoise > 0.02, "calibrated noise layer opacity must stay subtle (got \(maxLayerNoise))")
+		guard let rep2x = BrowserAppearance.noiseTileImage.representations
+			.compactMap({ $0 as? NSBitmapImageRep })
+			.first(where: { $0.pixelsWide == 256 }) else {
+			preconditionFailure("noiseTileImage must provide a 256x256 @2x representation to avoid visible 64pt tiling")
+		}
+		var signedSum = 0.0
+		var signedSqSum = 0.0
+		let pixelCount = rep2x.pixelsWide * rep2x.pixelsHigh
+		if let data = rep2x.bitmapData {
+			for i in 0..<pixelCount {
+				let white = Double(data[i * 2])
+				let alpha = Double(data[i * 2 + 1])
+				let signed = (white >= alpha * 0.5 ? alpha : -alpha) / 255.0
+				signedSum += signed
+				signedSqSum += signed * signed
+			}
+		}
+		let tileMean = signedSum / Double(pixelCount)
+		let tileRMS = sqrt(max(0, signedSqSum / Double(pixelCount) - tileMean * tileMean))
+		precondition(abs(tileMean) < 0.03, "noise tile must remain zero-mean (mean=\(tileMean))")
+		precondition(tileRMS < 0.50, "triangular-distributed grain tile must be softer than binary salt-and-pepper (rms=\(tileRMS))")
+
+		// Vibrant mid-tone theme on light appearance must stay richer (lower luminance) than raw washed-out tint.
+		let rawOchreLum = BrowserAppearance.relativeLuminance(r: 0.843, g: 0.701, b: 0.366)
+		let calibratedStop = resolvedWarm.solidColor!.usingColorSpace(.sRGB)!
+		let calibratedLum = BrowserAppearance.relativeLuminance(
+			r: Double(calibratedStop.redComponent),
+			g: Double(calibratedStop.greenComponent),
+			b: Double(calibratedStop.blueComponent)
+		)
+		precondition(calibratedLum < rawOchreLum, "light-mode vibrant mid-tone theme must retain rich saturation instead of washing out")
+
+		// 5. Empty stage keeps themed backdrop when hidden warm-pooled webviews are present.
+		let stage = ContentStageView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+		stage.appearance = NSAppearance(named: .darkAqua)
+		stage.applyTheme(singleTheme)
+		let pooledWebView = NSView(frame: stage.bounds)
+		pooledWebView.isHidden = true
+		stage.webHostView.pageHostView.addSubview(pooledWebView)
+		stage.setHasAttachedWebView(false)
+		precondition(stage.showsEmptyBackdrop, "hidden warm-pooled webview must not block empty-stage themed backdrop")
+		precondition(!stage.emptyBackdropGradient.isHidden, "empty backdrop gradient must stay visible when no active tab is attached")
+
+		// 6. Full Arc extraction + starter Favorite deduplication + starter Space replacement + Archive metadata.
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let sidebarPayload: [String: Any] = [
+			"version": 1,
+			"sidebar": [
+				"containers": [
+					["global": [String: Any]()],
+					[
+						"topAppsContainerIDs": [
+							["default": true], "top-default"
+						],
+						"spaces": [
+							"sp-0",
+							[
+								"id": "sp-0", "title": "Personal", "profile": ["default": true],
+								"containerIDs": ["pinned", "pin-0", "unpinned", "unpin-0"],
+								"customInfo": ["iconType": ["icon": "planet"]]
+							],
+							"sp-1",
+							[
+								"id": "sp-1", "title": "Audio", "profile": ["default": true],
+								"containerIDs": ["pinned", "pin-1", "unpinned", "unpin-1"],
+								"customInfo": ["iconType": ["icon": "musicalNote"]]
+							],
+							"sp-2",
+							[
+								"id": "sp-2", "title": "Notes", "profile": ["default": true],
+								"containerIDs": ["pinned", "pin-2", "unpinned", "unpin-2"],
+								"customInfo": [String: Any]()
+							]
+						],
+						"items": [
+							"top-default", ["id": "top-default", "childrenIds": ["fav-google", "fav-example"], "data": ["itemContainer": [String: Any]()]],
+							"fav-google", ["id": "fav-google", "childrenIds": [], "data": ["tab": ["savedURL": "https://www.google.com/", "savedTitle": "Google"]]],
+							"fav-example", ["id": "fav-example", "childrenIds": [], "data": ["tab": ["savedURL": "https://alpha.example/", "savedTitle": "Alpha"]]],
+							"pin-0", ["id": "pin-0", "childrenIds": ["fld-1"], "data": ["itemContainer": [String: Any]()]],
+							"fld-1", ["id": "fld-1", "title": "Projects", "childrenIds": ["pin-tab-1"], "data": ["list": [String: Any]()]],
+							"pin-tab-1", ["id": "pin-tab-1", "childrenIds": [], "data": ["tab": ["savedURL": "https://proj.example/", "savedTitle": "Project"]]],
+							"unpin-0", ["id": "unpin-0", "childrenIds": ["today-0"], "data": ["itemContainer": [String: Any]()]],
+							"today-0", ["id": "today-0", "childrenIds": [], "data": ["tab": ["savedURL": "https://today0.example/", "savedTitle": "Today 0"]]],
+							"pin-1", ["id": "pin-1", "childrenIds": [], "data": ["itemContainer": [String: Any]()]],
+							"unpin-1", ["id": "unpin-1", "childrenIds": [], "data": ["itemContainer": [String: Any]()]],
+							"pin-2", ["id": "pin-2", "childrenIds": [], "data": ["itemContainer": [String: Any]()]],
+							"unpin-2", ["id": "unpin-2", "childrenIds": ["today-2"], "data": ["itemContainer": [String: Any]()]],
+							"today-2", ["id": "today-2", "childrenIds": [], "data": ["tab": ["savedURL": "https://today2.example/", "savedTitle": "Today 2"]]]
+						]
+					]
+				]
+			]
+		]
+		let archivePayload: [String: Any] = [
+			"version": 1,
+			"items": [
+				"arch-pair-1",
+				[
+					"reason": "manual",
+					"archivedAt": 800000500.0,
+					"source": ["space": ["_0": "sp-2"]],
+					"sidebarItem": [
+						"id": "arch-item-1",
+						"title": "Closed Item",
+						"data": ["tab": ["savedURL": "https://archived.example/", "savedTitle": "Archived Page"]]
+					]
+				]
+			]
+		]
+
+		do {
+			try writeJSON(sidebarPayload, to: tempDir.appendingPathComponent("StorableSidebar.json"))
+			try writeJSON(archivePayload, to: tempDir.appendingPathComponent("StorableArchiveItems.json"))
+
+			let store = try WorkspaceStore.inMemory()
+			try store.bootstrapIfNeeded()
+			let initial = try store.loadSnapshot()
+			let defaultProfile = initial.profiles[0]
+			// Seed a starter Favorite using non-www http form to prove equivalence dedup works.
+			try store.insertItem(
+				SidebarItemRecord(
+					profileID: defaultProfile.id,
+					spaceID: nil,
+					section: .favorite,
+					kind: .tab,
+					title: "Google",
+					anchorURL: "http://google.com",
+					sortOrder: 0
+				)
+			)
+			let withStarterFav = try store.loadSnapshot()
+
+			let resolver = ProfileImportResolver(
+				existingProfileKeys: [defaultProfile.engineKey],
+				existingProfiles: withStarterFav.profiles
+			)
+			let rawBundle = try ArcImporter.buildBundle(
+				from: tempDir,
+				profiles: [],
+				selectedCategories: ImportCategory.defaultWorkspaceCategories,
+				resolver: resolver,
+				baseSortOrder: 1
+			)
+			precondition(rawBundle.archives.count == 1)
+			precondition(rawBundle.archives[0].reason == .closed)
+			precondition(rawBundle.provenance.contains { $0.entityKind == .archive && $0.sourceItemID == "archive:arch-item-1" })
+
+			let dedup = ImportDeduplicator.apply(
+				bundle: rawBundle,
+				browser: .arc,
+				mode: .mergeSkipDuplicates,
+				targetProfileID: nil,
+				context: ImportDeduplicator.Context(
+					existingProfiles: withStarterFav.profiles,
+					existingSpaces: withStarterFav.spaces,
+					existingItems: withStarterFav.items,
+					existingProvenance: [],
+					baseSpaceSortOrder: 1
+				)
+			)
+			try store.applyImportBundle(dedup.bundle, setActiveSpaceID: dedup.bundle.activeSpaceID)
+			let final = try store.loadSnapshot()
+
+			// Untouched starter Personal space replaced -> exact Arc count, order, icons!
+			precondition(final.spaces.count == 3, "starter Personal space must be replaced cleanly (got \(final.spaces.count))")
+			precondition(final.spaces.map(\.name) == ["Personal", "Audio", "Notes"])
+			precondition(final.spaces.map(\.iconName) == ["arc.planet", "arc.music", ""])
+			precondition(final.spaces.map(\.sortOrder) == [0, 1, 2])
+
+			// Starter Google favorite deduplicated cleanly against imported https://www.google.com/
+			let favs = final.items.filter { $0.section == .favorite }
+			precondition(favs.count == 2, "equivalent starter Google favorite must not duplicate (got \(favs.count))")
+			precondition(final.items.filter { $0.kind == .folder }.count == 1)
+			precondition(final.items.filter { $0.section == .pinned && $0.kind == .tab }.count == 1)
+			precondition(final.items.filter { $0.section == .today && $0.kind == .tab }.count == 2)
+			precondition(SidebarFavoritesGridView.columnCount(for: 6, containerWidth: 240) == 3,
+			             "6 favorites at standard 240pt sidebar width must lay out 3+3")
+		} catch {
+			preconditionFailure("testArcFidelityImportIconsThemesGrainAndEmptyStage failed: \(error)")
 		}
 	}
 }
