@@ -242,6 +242,21 @@ _Static_assert(RI_HISTORY_VISIT_LINK == 1, "HISTORY_VISIT_LINK enum");
 _Static_assert(RI_HISTORY_VISIT_TYPED == 2, "HISTORY_VISIT_TYPED enum");
 
 /* Struct versioning headers */
+_Static_assert(offsetof(ri_sdk_info, struct_size) == 0, "sdk_info struct_size first");
+_Static_assert(offsetof(ri_sdk_info, api_version) > offsetof(ri_sdk_info, struct_size),
+               "sdk_info api_version order");
+_Static_assert(offsetof(ri_sdk_info, capabilities) > offsetof(ri_sdk_info, api_version),
+               "sdk_info capabilities order");
+_Static_assert(offsetof(ri_sdk_info, engine) > offsetof(ri_sdk_info, capabilities),
+               "sdk_info engine order");
+_Static_assert(offsetof(ri_sdk_info, engine_version) > offsetof(ri_sdk_info, engine),
+               "sdk_info engine_version order");
+_Static_assert(offsetof(ri_sdk_info, engine_revision) > offsetof(ri_sdk_info, engine_version),
+               "sdk_info engine_revision order");
+_Static_assert(offsetof(ri_api_v2, get_info) > offsetof(ri_api_v2, api_version),
+               "api_v2 get_info order");
+_Static_assert(offsetof(ri_api_v2, request_quit) > offsetof(ri_api_v2, tab_evaluate_javascript),
+               "api_v2 request_quit order");
 _Static_assert(offsetof(ri_devtools_state, struct_size) == 0, "devtools_state struct_size first");
 _Static_assert(offsetof(ri_capture_options, struct_size) == 0, "capture_options struct_size first");
 _Static_assert(offsetof(ri_capture_result, struct_size) == 0, "capture_result struct_size first");
@@ -657,6 +672,14 @@ int main(void) {
 #include <cstdint>
 #include "riarc.h"
 
+static_assert(offsetof(ri_sdk_info, struct_size) == 0);
+static_assert(offsetof(ri_sdk_info, api_version) > offsetof(ri_sdk_info, struct_size));
+static_assert(offsetof(ri_sdk_info, capabilities) > offsetof(ri_sdk_info, api_version));
+static_assert(offsetof(ri_sdk_info, engine) > offsetof(ri_sdk_info, capabilities));
+static_assert(offsetof(ri_sdk_info, engine_version) > offsetof(ri_sdk_info, engine));
+static_assert(offsetof(ri_sdk_info, engine_revision) > offsetof(ri_sdk_info, engine_version));
+static_assert(offsetof(ri_api_v2, get_info) > offsetof(ri_api_v2, api_version));
+static_assert(offsetof(ri_api_v2, request_quit) > offsetof(ri_api_v2, tab_evaluate_javascript));
 static_assert(offsetof(ri_event, devtools) > offsetof(ri_event, favicon_png_size));
 static_assert(offsetof(ri_event, theme_color) > offsetof(ri_event, devtools));
 static_assert(offsetof(ri_event, navigation) > offsetof(ri_event, theme_color));

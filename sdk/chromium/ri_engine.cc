@@ -778,6 +778,9 @@ void ShutdownSDK() {
 	++e.callback_epoch;
 	ApplicationEventCallbackChanged(false);
 	SetApplicationDockMenuCallback(nullptr, nullptr);
+	for (auto &[_, tab] : e.tabs)
+		tab->CancelActiveContextMenu();
+	e.CancelAllPendingPermissions();
 	e.CancelAllThrottlesForTab(0);
 	e.CancelAllPendingAuth();
 	sdk::CancelAllPendingPasswordPrompts();
@@ -793,6 +796,16 @@ void ShutdownSDK() {
 	e.windows.clear();
 	e.pending_permissions.clear();
 	e.pending_profile_deletions.clear();
+	for (auto &[_, lease] : e.profiles) {
+		if (lease.profile) {
+			if (PrefService *prefs = lease.profile->GetPrefs())
+				prefs->CommitPendingWrite();
+		}
+	}
+	if (g_browser_process) {
+		if (PrefService *local_state = g_browser_process->local_state())
+			local_state->CommitPendingWrite();
+	}
 	e.profiles.clear();
 	e.opening_profiles.clear();
 	e.deleting_profiles.clear();

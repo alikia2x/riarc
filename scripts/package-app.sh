@@ -17,6 +17,10 @@ product_dir_name="RiArc"
 icon=""
 keychain="${RIARC_CODESIGN_KEYCHAIN:-}"
 provision_profile="${RIARC_PROVISION_PROFILE:-}"
+update_feed_url="${RIARC_UPDATE_FEED_URL:-}"
+update_public_key="${RIARC_UPDATE_PUBLIC_KEY:-}"
+app_short_version="${RIARC_APP_VERSION:-}"
+app_bundle_version="${RIARC_BUNDLE_VERSION:-}"
 notarize="${RIARC_NOTARIZE:-0}"
 notary_profile="${RIARC_NOTARY_PROFILE:-}"
 notary_keychain="${RIARC_NOTARY_KEYCHAIN:-}"
@@ -38,6 +42,9 @@ Usage: scripts/package-app.sh [--engine /path/to/Chromium.app] [--output /path/t
        [--bundle-id com.example.app] [--name "Display Name"] [--product-dir-name RiArc]
        [--icon /path/to/AppIcon.icns] [--keychain /path/to/login.keychain-db]
        [--provision-profile /path/to/embedded.provisionprofile]
+       [--app-version 1.0.0] [--bundle-version 100]
+       [--update-feed-url https://updates.example.com/appcast.xml]
+       [--update-public-key BASE64_ED25519_KEY]
        [--clean] [--if-needed]
        [--notarize --notary-profile PROFILE [--notary-keychain /path/to/keychain]]
        [--spctl]
@@ -307,7 +314,8 @@ clone_bundle() {
 
 rebrand_bundle() {
 	local bundle="$1"
-	python3 - "$bundle" "$bundle_id" "$display_name" "$product_dir_name" "$icon" "$sign_mode" <<'PY'
+	python3 - "$bundle" "$bundle_id" "$display_name" "$product_dir_name" "$icon" "$sign_mode" \
+		"$update_feed_url" "$update_public_key" "$app_short_version" "$app_bundle_version" <<'PY'
 import pathlib
 import plistlib
 import re
@@ -320,6 +328,10 @@ display_name = sys.argv[3]
 product_dir_name = sys.argv[4]
 has_custom_icon = bool(sys.argv[5])
 sign_mode = sys.argv[6]
+update_feed_url = sys.argv[7]
+update_public_key = sys.argv[8]
+app_short_version = sys.argv[9]
+app_bundle_version = sys.argv[10]
 
 url_scheme = re.sub(r"[^a-z0-9]+", "", display_name.lower()) or "riarc"
 removed_utis = {"org.chromium.extension", "org.chromium.shortcut"}
@@ -371,12 +383,19 @@ with outer_plist_path.open("rb") as handle:
     outer_plist = plistlib.load(handle)
 
 source_bundle_id = str(outer_plist.get("CFBundleIdentifier", "org.chromium.Chromium"))
+chromium_version = str(outer_plist.get("CFBundleShortVersionString", "")).strip()
 outer_plist["CFBundleExecutable"] = display_name
 outer_plist["CFBundleName"] = display_name
 outer_plist["CFBundleDisplayName"] = display_name
 outer_plist["CFBundleIdentifier"] = bundle_id
 outer_plist["CrProductDirName"] = product_dir_name
 outer_plist["CFBundleSignature"] = "????"
+if chromium_version:
+    outer_plist["RiArcChromiumVersion"] = chromium_version
+if app_short_version:
+    outer_plist["CFBundleShortVersionString"] = app_short_version
+if app_bundle_version:
+    outer_plist["CFBundleVersion"] = app_bundle_version
 if sign_mode == "release":
     outer_plist["RiarcReleaseBuild"] = True
 else:
@@ -388,6 +407,11 @@ if has_custom_icon:
 for key in list(outer_plist.keys()):
     if key in updater_keys or key.startswith("KSChannelID-"):
         outer_plist.pop(key, None)
+
+if update_feed_url:
+    outer_plist["SUFeedURL"] = update_feed_url
+if update_public_key:
+    outer_plist["SUPublicEDKey"] = update_public_key
 
 url_types = outer_plist.get("CFBundleURLTypes")
 if isinstance(url_types, list):
@@ -628,7 +652,11 @@ compute_package_state() {
 		"$icon" \
 		"$provision_profile" \
 		"$clean_package" \
-		"$if_needed" <<'PY'
+		"$if_needed" \
+		"$update_feed_url" \
+		"$update_public_key" \
+		"$app_short_version" \
+		"$app_bundle_version" <<'PY'
 import hashlib
 import json
 import os
@@ -651,6 +679,10 @@ icon = sys.argv[13]
 provision_profile = sys.argv[14]
 clean_package = sys.argv[15] == "1"
 if_needed = sys.argv[16] == "1"
+update_feed_url = sys.argv[17]
+update_public_key = sys.argv[18]
+app_short_version = sys.argv[19]
+app_bundle_version = sys.argv[20]
 
 
 def sha256_file(path: Path) -> str:
@@ -749,6 +781,10 @@ fingerprint_payload = {
     "product_dir_name": product_dir_name,
     "icon_sha256": sha256_file(Path(icon)) if icon else "",
     "provision_profile_sha256": sha256_file(Path(provision_profile)) if provision_profile else "",
+    "update_feed_url": update_feed_url,
+    "update_public_key": update_public_key,
+    "app_short_version": app_short_version,
+    "app_bundle_version": app_bundle_version,
     "app_entitlements_sha256": sha256_file(ent_app) if ent_app.is_file() else "",
     "helper_jit_entitlements_sha256": sha256_file(ent_jit) if ent_jit.is_file() else "",
     "script_sha256": sha256_file(script_file),
@@ -843,6 +879,10 @@ while (($#)); do
 		--icon) icon="${2:?--icon requires a path}"; shift 2 ;;
 		--keychain) keychain="${2:?--keychain requires a path}"; shift 2 ;;
 		--provision-profile) provision_profile="${2:?--provision-profile requires a path}"; shift 2 ;;
+		--app-version) app_short_version="${2:?--app-version requires a value}"; shift 2 ;;
+		--bundle-version) app_bundle_version="${2:?--bundle-version requires a value}"; shift 2 ;;
+		--update-feed-url) update_feed_url="${2:?--update-feed-url requires a URL}"; shift 2 ;;
+		--update-public-key) update_public_key="${2:?--update-public-key requires a base64 key}"; shift 2 ;;
 		--clean) clean_package=1; shift ;;
 		--if-needed) if_needed=1; shift ;;
 		--notarize) notarize=1; shift ;;
@@ -879,6 +919,38 @@ if [[ -n "$notary_keychain" ]]; then
 		echo "Notary keychain not found: $notary_keychain" >&2
 		exit 2
 	}
+fi
+
+if [[ -n "$update_feed_url" || -n "$update_public_key" ]]; then
+	python3 - "$update_feed_url" "$update_public_key" <<'PY'
+import base64
+import binascii
+import sys
+from urllib.parse import urlparse
+
+feed_url = sys.argv[1]
+public_key = sys.argv[2]
+
+if feed_url:
+    parsed = urlparse(feed_url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        sys.stderr.write(
+            f"RIARC_UPDATE_FEED_URL must be a valid https:// URL (got: {feed_url})\n"
+        )
+        sys.exit(2)
+
+if public_key:
+    try:
+        decoded = base64.b64decode(public_key, validate=True)
+    except (binascii.Error, ValueError):
+        sys.stderr.write("RIARC_UPDATE_PUBLIC_KEY must be valid base64.\n")
+        sys.exit(2)
+    if len(decoded) != 32:
+        sys.stderr.write(
+            f"RIARC_UPDATE_PUBLIC_KEY must decode to a 32-byte Ed25519 public key (got {len(decoded)} bytes).\n"
+        )
+        sys.exit(2)
+PY
 fi
 
 if [[ "$notarize" != "0" && "$notarize" != "1" ]]; then
@@ -929,7 +1001,8 @@ if [[ -n "$icon" && ! -f "$icon" ]]; then
 fi
 
 source_executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$engine/Contents/Info.plist")"
-version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$engine/Contents/Info.plist")"
+chromium_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$engine/Contents/Info.plist")"
+version="${app_short_version:-$chromium_version}"
 [[ -x "$engine/Contents/MacOS/$source_executable" ]] || {
 	echo "Missing engine executable: $engine/Contents/MacOS/$source_executable" >&2
 	exit 2
@@ -1032,6 +1105,13 @@ compute_package_state write "$stamp_file"
 
 echo "Packaged $display_name $version as $output"
 echo "  Bundle identifier: $bundle_id"
+echo "  Chromium version : $chromium_version"
+if [[ -n "$app_bundle_version" ]]; then
+	echo "  Bundle version   : $app_bundle_version"
+fi
+if [[ -n "$update_feed_url" ]]; then
+	echo "  Update feed URL  : $update_feed_url"
+fi
 echo "  Data directory   : ~/Library/Application Support/$product_dir_name"
 echo "  Executable       : $output/Contents/MacOS/$display_name"
 echo "  Package path     : $package_action"
