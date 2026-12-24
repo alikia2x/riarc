@@ -2182,10 +2182,10 @@ enum WorkspaceUITests {
 	}
 
 	static func testBatch3ArcSidebarVisualsFolderPreviewAndContextMenus() {
-		// 1. Adaptive Favorites column count and live drag reflow gap slots
+		// 1. Adaptive Favorites column count (max 3 columns) and live drag reflow gap slots
 		precondition(SidebarFavoritesGridView.columnCount(for: 170) == 2)
 		precondition(SidebarFavoritesGridView.columnCount(for: 240) == 3)
-		precondition(SidebarFavoritesGridView.columnCount(for: 310) == 4)
+		precondition(SidebarFavoritesGridView.columnCount(for: 310) == 3)
 
 		let fav1 = SidebarFavoriteItem(id: UUID(), title: "One", urlString: "https://one.example/")
 		let fav2 = SidebarFavoriteItem(id: UUID(), title: "Two", urlString: "https://two.example/")
@@ -2430,17 +2430,19 @@ enum WorkspaceUITests {
 	}
 
 	static func testSpatialDragProgressionFolderPreviewFixesAndStoreIntegrity() {
-		// 1. Dynamic Favorites column count (full-width for 1-2, 3 cols for 3-6, 4 cols for 7+)
+		// 1. Dynamic Favorites column count (full-width for 1, 2 cols for 2 & 4, max 3 cols for 3, 5+)
 		precondition(SidebarFavoritesGridView.columnCount(for: 1, containerWidth: 240) == 1)
 		precondition(SidebarFavoritesGridView.columnCount(for: 2, containerWidth: 240) == 2)
 		precondition(SidebarFavoritesGridView.columnCount(for: 3, containerWidth: 240) == 3)
 		precondition(SidebarFavoritesGridView.columnCount(for: 6, containerWidth: 240) == 3)
-		precondition(SidebarFavoritesGridView.columnCount(for: 7, containerWidth: 240) == 4,
-		             "7+ favorites at standard sidebar width must reflow from 3 to 4 columns")
+		precondition(SidebarFavoritesGridView.columnCount(for: 7, containerWidth: 240) == 3,
+		             "7+ favorites at standard sidebar width must remain capped at 3 columns")
 		precondition(SidebarFavoritesGridView.columnCount(for: 1, containerWidth: 310) == 1)
 		precondition(SidebarFavoritesGridView.columnCount(for: 2, containerWidth: 310) == 2)
+		precondition(SidebarFavoritesGridView.columnCount(for: 8, containerWidth: 310) == 3,
+		             "8 favorites at wide sidebar width must remain capped at 3 columns")
 
-		// Single grid-level DropDelegate math: 6 existing favorites + 1 external dragged tab = 7 slots (4 cols)
+		// Single grid-level DropDelegate math: 6 existing favorites + 1 external dragged tab = 7 slots (3 cols, 3 rows)
 		let sixFavs = (0..<6).map { idx in
 			SidebarFavoriteItem(id: UUID(), title: "Fav\(idx)", urlString: "https://fav\(idx).example/")
 		}
@@ -2452,8 +2454,9 @@ enum WorkspaceUITests {
 			draggedItemID: externalTabID
 		)
 		precondition(firstSlotTarget == .before(sixFavs[0].id))
+		let sevenSlotFrames = SidebarFavoritesGridView.slotFrames(count: 7, containerWidth: 240)
 		let seventhSlotTarget = SidebarFavoritesGridView.dropTarget(
-			at: CGPoint(x: 150, y: 74),
+			at: CGPoint(x: sevenSlotFrames[6].midX, y: sevenSlotFrames[6].midY),
 			containerWidth: 240,
 			favorites: sixFavs,
 			draggedItemID: externalTabID

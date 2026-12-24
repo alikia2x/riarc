@@ -384,6 +384,8 @@ final class BrowserPreferences: ObservableObject {
 		static let customSearchEngineURL = "riarc.pref.general.customSearchEngineURL"
 		static let downloadDirectoryPath = "riarc.pref.general.downloadDirectoryPath"
 		static let promptForDownload = "riarc.pref.general.promptForDownload"
+		static let automaticallyChecksForUpdates = "riarc.pref.updates.automaticallyChecksForUpdates"
+		static let updateChannel = "riarc.pref.updates.channel"
 
 		static let peekOnShiftClick = "riarc.pref.links.peekOnShiftClick"
 		static let peekFromPinnedAndFavorites = "riarc.pref.links.peekFromPinnedAndFavorites"
@@ -427,6 +429,12 @@ final class BrowserPreferences: ObservableObject {
 	}
 	@Published var promptForDownload: Bool {
 		didSet { persistBool(promptForDownload, forKey: Key.promptForDownload) }
+	}
+	@Published var automaticallyChecksForUpdates: Bool {
+		didSet { persistBool(automaticallyChecksForUpdates, forKey: Key.automaticallyChecksForUpdates) }
+	}
+	@Published var updateChannel: UpdateChannel {
+		didSet { persistString(updateChannel.rawValue, forKey: Key.updateChannel) }
 	}
 
 	// MARK: Links / Peek
@@ -775,6 +783,13 @@ final class BrowserPreferences: ObservableObject {
 		self.customSearchEngineURL = userDefaults.string(forKey: Key.customSearchEngineURL) ?? ""
 		self.downloadDirectoryPath = userDefaults.string(forKey: Key.downloadDirectoryPath) ?? ""
 		self.promptForDownload = Self.readBool(userDefaults, key: Key.promptForDownload, defaultValue: false)
+		self.automaticallyChecksForUpdates = Self.readBool(userDefaults, key: Key.automaticallyChecksForUpdates, defaultValue: true)
+		if let rawChannel = userDefaults.string(forKey: Key.updateChannel),
+		   let channel = UpdateChannel(rawValue: rawChannel) {
+			self.updateChannel = channel
+		} else {
+			self.updateChannel = .stable
+		}
 
 		self.peekOnShiftClick = Self.readBool(userDefaults, key: Key.peekOnShiftClick, defaultValue: true)
 		self.peekFromPinnedAndFavorites = Self.readBool(userDefaults, key: Key.peekFromPinnedAndFavorites, defaultValue: true)
@@ -1296,6 +1311,8 @@ final class BrowserPreferences: ObservableObject {
 		pinNewExtensionsToToolbar = true
 		searchEnginePreset = .google
 		customSearchEngineURL = ""
+		automaticallyChecksForUpdates = true
+		updateChannel = .stable
 
 		peekOnShiftClick = true
 		peekFromPinnedAndFavorites = true
@@ -1317,6 +1334,8 @@ final class BrowserPreferences: ObservableObject {
 				Key.pinNewExtensionsToToolbar,
 				Key.searchEnginePreset,
 				Key.customSearchEngineURL,
+				Key.automaticallyChecksForUpdates,
+				Key.updateChannel,
 				Key.peekOnShiftClick,
 				Key.peekFromPinnedAndFavorites,
 				Key.peekAllowPromoteToSplit,

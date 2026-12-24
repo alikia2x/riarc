@@ -5,6 +5,12 @@ struct SidebarSpaceSwitcherView: View {
 	static let topPadding: CGFloat = 4
 	static let bottomPadding: CGFloat = 8
 	static let height: CGFloat = 40
+	static let spaceButtonSize: CGFloat = 28
+	static let spaceButtonCornerRadius: CGFloat = 8
+	static let spaceButtonSpacing: CGFloat = 2
+	static let spaceButtonStride: CGFloat = spaceButtonSize + spaceButtonSpacing
+	static let spaceIconGlyphSize: CGFloat = 14
+	static let iconlessDotDiameter: CGFloat = 8
 
 	@ObservedObject var model: SidebarViewModel
 	@Environment(\.colorScheme) private var colorScheme
@@ -14,6 +20,10 @@ struct SidebarSpaceSwitcherView: View {
 	@State private var plusButtonHovered = false
 	@State private var renamingSpace: SidebarSpaceItem?
 	@State private var renameDraft = ""
+	@State private var orderedSpaceIDs: [UUID] = []
+	@State private var draggedSpaceID: UUID?
+	@State private var dragBaseTranslationX: CGFloat = 0
+	@State private var dragCurrentOffsetX: CGFloat = 0
 
 	private var activeTheme: SpaceTheme {
 		model.previewedTheme ?? model.snapshot.activeTheme
@@ -32,6 +42,203 @@ struct SidebarSpaceSwitcherView: View {
 
 	static func inactiveSpaceIconSaturation(isActive: Bool) -> Double {
 		isActive ? 1.0 : 0.0
+	}
+
+	struct BarLayout: Equatable {
+		let spacing: CGFloat
+		let itemWidths: [CGFloat]
+		let compactAsDot: [Bool]
+		let dragStride: CGFloat
+	}
+
+	/// Computes non-clipping horizontal slot widths and dot-compression flags for the bottom Space bar.
+	/// Guarantees every Space fits inside `availableWidth` without horizontal scrolling or sliced icons.
+	static func resolvedBarLayout(
+		availableWidth: CGFloat,
+		spaceCount: Int,
+		activeIndex: Int?,
+		hoveredIndex: Int?
+	) -> BarLayout {
+		guard spaceCount > 0 else {
+			return BarLayout(spacing: spaceButtonSpacing, itemWidths: [], compactAsDot: [], dragStride: spaceButtonStride)
+		}
+		let safeWidth = max(1, availableWidth)
+		let count = CGFloat(spaceCount)
+		let gapCount = CGFloat(max(0, spaceCount - 1))
+
+		// Tier 1: Full 28pt buttons fit comfortably.
+		let fullTotal = count * spaceButtonSize + gapCount * spaceButtonSpacing
+		if fullTotal <= safeWidth {
+			return BarLayout(
+				spacing: spaceButtonSpacing,
+				itemWidths: Array(repeating: spaceButtonSize, count: spaceCount),
+				compactAsDot: Array(repeating: false, count: spaceCount),
+				dragStride: spaceButtonStride
+			)
+		}
+
+		// Tier 2: Compress button width down to 20pt while keeping every icon full-featured and unclipped.
+		let minFullIconButtonWidth: CGFloat = 20
+		if count * minFullIconButtonWidth <= safeWidth {
+			let perSlot = safeWidth / count
+			let spacing: CGFloat = perSlot >= 24 ? 1.5 : 0
+			let width = max(minFullIconButtonWidth, min(spaceButtonSize, (safeWidth - gapCount * spacing) / count))
+			return BarLayout(
+				spacing: spacing,
+				itemWidths: Array(repeating: width, count: spaceCount),
+				compactAsDot: Array(repeating: false, count: spaceCount),
+				dragStride: max(16, width + spacing)
+			)
+		}
+
+		// Tier 3: Narrow sidebar / many Spaces — keep ONLY the active Space full-sized and
+		// collapse all inactive Spaces into evenly-spaced dots (matching Original Arc 00:15-00:19)
+		// so hovering across dots never causes horizontal jitter or clipped icons.
+		var fullIndices: Set<Int> = []
+		if let activeIndex, activeIndex >= 0 && activeIndex < spaceCount {
+			fullIndices.insert(activeIndex)
+		}
+		_ = hoveredIndex
+		let fullCount = fullIndices.count
+		let compactCount = spaceCount - fullCount
+		let preferredFullWidth: CGFloat = min(24, safeWidth / max(1, CGFloat(fullCount)))
+		let compactWidth: CGFloat
+		let resolvedFullWidth: CGFloat
+		if compactCount > 0 {
+			let remaining = safeWidth - CGFloat(fullCount) * preferredFullWidth
+			if remaining >= CGFloat(compactCount) * 10 {
+				resolvedFullWidth = preferredFullWidth
+				compactWidth = min(18, remaining / CGFloat(compactCount))
+			} else {
+				let equal = safeWidth / count
+				resolvedFullWidth = equal
+				compactWidth = equal
+			}
+		} else {
+			resolvedFullWidth = safeWidth / count
+			compactWidth = resolvedFullWidth
+		}
+
+		var widths: [CGFloat] = []
+		var dots: [Bool] = []
+		widths.reserveCapacity(spaceCount)
+		dots.reserveCapacity(spaceCount)
+		for idx in 0..<spaceCount {
+			let isFull = fullIndices.contains(idx)
+			widths.append(isFull ? resolvedFullWidth : compactWidth)
+			dots.append(!isFull)
+		}
+		return BarLayout(
+			spacing: 0,
+			itemWidths: widths,
+			compactAsDot: dots,
+			dragStride: max(12, safeWidth / count)
+		)
+	}
+
+	@State private var hoveredSpaceID: UUID?
+	/// Computes the next Space ID ordering for a horizontal drag gesture in the bottom Space switcher bar.
+	static func reorderedSpaceIDs(
+		currentOrder: [UUID],
+		draggedID: UUID,
+		translationX: CGFloat,
+		stride: CGFloat = SidebarSpaceSwitcherView.spaceButtonStride
+	) -> (order: [UUID], stepDelta: Int) {
+		guard stride > 0,
+		      let currentIndex = currentOrder.firstIndex(of: draggedID) else {
+			return (currentOrder, 0)
+		}
+		let rawStep = Int((translationX / stride).rounded())
+		guard rawStep != 0 else { return (currentOrder, 0) }
+		let targetIndex = max(0, min(currentOrder.count - 1, currentIndex + rawStep))
+		guard targetIndex != currentIndex else { return (currentOrder, 0) }
+		var updated = currentOrder
+		let moved = updated.remove(at: currentIndex)
+		updated.insert(moved, at: targetIndex)
+		return (updated, targetIndex - currentIndex)
+	}
+
+	private var displayedSpaces: [SidebarSpaceItem] {
+		let snapshotSpaces = model.snapshot.spaces
+		guard !orderedSpaceIDs.isEmpty else { return snapshotSpaces }
+		let byID = Dictionary(uniqueKeysWithValues: snapshotSpaces.map { ($0.id, $0) })
+		var result: [SidebarSpaceItem] = []
+		result.reserveCapacity(snapshotSpaces.count)
+		var seen: Set<UUID> = []
+		for id in orderedSpaceIDs {
+			if let space = byID[id], seen.insert(id).inserted {
+				result.append(space)
+			}
+		}
+		for space in snapshotSpaces where seen.insert(space.id).inserted {
+			result.append(space)
+		}
+		return result
+	}
+
+	private func syncOrderedSpaceIDs() {
+		guard draggedSpaceID == nil else { return }
+		let snapshotIDs = model.snapshot.spaces.map(\.id)
+		if orderedSpaceIDs != snapshotIDs {
+			orderedSpaceIDs = snapshotIDs
+		}
+	}
+
+	private func handleSpaceDragChanged(spaceID: UUID, translationX: CGFloat, stride: CGFloat = SidebarSpaceSwitcherView.spaceButtonStride) {
+		guard model.snapshot.spaces.count > 1, !model.isCreatingSpace else { return }
+		if draggedSpaceID == nil {
+			SidebarSpaceHoverPillController.shared.hideImmediately()
+			orderedSpaceIDs = model.snapshot.spaces.map(\.id)
+			draggedSpaceID = spaceID
+			dragBaseTranslationX = 0
+			dragCurrentOffsetX = 0
+		}
+		guard draggedSpaceID == spaceID else { return }
+		let relativeOffset = translationX - dragBaseTranslationX
+		let (updated, stepDelta) = Self.reorderedSpaceIDs(
+			currentOrder: orderedSpaceIDs,
+			draggedID: spaceID,
+			translationX: relativeOffset,
+			stride: stride
+		)
+		if stepDelta != 0 {
+			let applyReorder = {
+				orderedSpaceIDs = updated
+			}
+			if reduceMotion {
+				applyReorder()
+			} else {
+				withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) {
+					applyReorder()
+				}
+			}
+			dragBaseTranslationX += CGFloat(stepDelta) * stride
+			if model.snapshot.hapticFeedbackOnReorder {
+				model.performHapticFeedback()
+			}
+		}
+		dragCurrentOffsetX = translationX - dragBaseTranslationX
+	}
+
+	private func handleSpaceDragEnded() {
+		guard draggedSpaceID != nil else { return }
+		let finalOrder = orderedSpaceIDs
+		let originalOrder = model.snapshot.spaces.map(\.id)
+		let finish = {
+			draggedSpaceID = nil
+			dragBaseTranslationX = 0
+			dragCurrentOffsetX = 0
+		}
+		if reduceMotion {
+			finish()
+		} else {
+			withAnimation(.spring(response: 0.20, dampingFraction: 0.88)) {
+				finish()
+			}
+		}
+		if !finalOrder.isEmpty && finalOrder != originalOrder {
+			model.reorderSpaces(finalOrder)
+		}
 	}
 
 	var body: some View {
@@ -76,26 +283,67 @@ struct SidebarSpaceSwitcherView: View {
 			}
 
 			GeometryReader { proxy in
-				ScrollView(.horizontal, showsIndicators: false) {
-					HStack(spacing: 4) {
-						ForEach(model.snapshot.spaces) { space in
-							SidebarSpaceButton(
-								space: space,
-								model: model,
-								colors: colors,
-								onBeginRename: {
-									renameDraft = space.name
-									renamingSpace = space
+				let spaces = displayedSpaces
+				let activeIdx = spaces.firstIndex(where: { $0.isActive })
+				let hoveredIdx = hoveredSpaceID.flatMap { id in spaces.firstIndex(where: { $0.id == id }) }
+				let barLayout = Self.resolvedBarLayout(
+					availableWidth: proxy.size.width,
+					spaceCount: spaces.count,
+					activeIndex: activeIdx,
+					hoveredIndex: hoveredIdx
+				)
+				HStack(spacing: barLayout.spacing) {
+					ForEach(Array(spaces.enumerated()), id: \.element.id) { index, space in
+						let isBeingDragged = draggedSpaceID == space.id
+						let slotWidth = index < barLayout.itemWidths.count ? barLayout.itemWidths[index] : Self.spaceButtonSize
+						let compactDot = index < barLayout.compactAsDot.count ? barLayout.compactAsDot[index] : false
+						SidebarSpaceButton(
+							space: space,
+							spaceIndex: index,
+							slotWidth: slotWidth,
+							compactAsDot: compactDot,
+							model: model,
+							colors: colors,
+							isDraggingSpace: draggedSpaceID != nil,
+							isBeingDragged: isBeingDragged,
+							onHoverChanged: { isHovered in
+								if isHovered {
+									hoveredSpaceID = space.id
+								} else if hoveredSpaceID == space.id {
+									hoveredSpaceID = nil
 								}
-							)
-						}
+							},
+							onBeginRename: {
+								renameDraft = space.name
+								renamingSpace = space
+							}
+						)
+						.offset(x: isBeingDragged ? dragCurrentOffsetX : 0)
+						.scaleEffect(isBeingDragged ? 1.06 : 1.0)
+						.zIndex(isBeingDragged ? 1 : 0)
+						.simultaneousGesture(
+							DragGesture(minimumDistance: 5)
+								.onChanged { value in
+									handleSpaceDragChanged(
+										spaceID: space.id,
+										translationX: value.translation.width,
+										stride: barLayout.dragStride
+									)
+								}
+								.onEnded { _ in
+									handleSpaceDragEnded()
+								}
+						)
 					}
-					.padding(.vertical, 1)
-					.frame(minWidth: proxy.size.width, minHeight: proxy.size.height, alignment: .center)
 				}
+				.frame(width: proxy.size.width, height: proxy.size.height, alignment: .center)
 			}
-			.frame(height: 26)
+			.frame(height: Self.spaceButtonSize + 2)
 			.frame(maxWidth: .infinity)
+			.onAppear { syncOrderedSpaceIDs() }
+			.onValueChange(of: model.snapshot.spaces.map(\.id)) { _ in
+				syncOrderedSpaceIDs()
+			}
 
 			if !model.isCreatingSpace {
 				let plusOpen = model.isPlusPopoverPresented
@@ -527,8 +775,14 @@ private struct SidebarPlusActionRow: View {
 
 private struct SidebarSpaceButton: View {
 	let space: SidebarSpaceItem
+	let spaceIndex: Int
+	let slotWidth: CGFloat
+	let compactAsDot: Bool
 	@ObservedObject var model: SidebarViewModel
 	let colors: BrowserColors
+	let isDraggingSpace: Bool
+	let isBeingDragged: Bool
+	let onHoverChanged: (Bool) -> Void
 	let onBeginRename: () -> Void
 
 	@State private var hovered = false
@@ -559,7 +813,7 @@ private struct SidebarSpaceButton: View {
 	}
 
 	private var buttonBackgroundColor: NSColor {
-		if isDragDropHovered || isPopoverOpen {
+		if isBeingDragged || isDragDropHovered || isPopoverOpen {
 			return colors.selected
 		}
 		return hovered ? colors.hover : .clear
@@ -569,10 +823,18 @@ private struct SidebarSpaceButton: View {
 		if activeHighlighted {
 			return SidebarSpaceSwitcherView.activeSpaceIconNSColor(colors: colors, theme: activeTheme)
 		}
-		if hovered || isDragDropHovered {
-			return colors.text.withAlphaComponent(0.75)
+		if hovered || isDragDropHovered || isBeingDragged {
+			return colors.text.withAlphaComponent(0.88)
 		}
 		return colors.text.withAlphaComponent(0.46)
+	}
+
+	private var hoverPillModel: SidebarSpaceHoverPillModel {
+		SidebarSpaceHoverPillModel(
+			spaceName: space.name,
+			profileName: space.profileName,
+			shortcutKeycaps: SidebarSpaceHoverPillModel.shortcutKeycaps(forSpaceIndex: spaceIndex)
+		)
 	}
 
 	var body: some View {
@@ -580,27 +842,31 @@ private struct SidebarSpaceButton: View {
 			model.selectSpace(space.id)
 		} label: {
 			Group {
-				if hasCustomIcon {
+				if hasCustomIcon && !compactAsDot {
 					SidebarSpaceIconView(
 						iconName: space.iconName,
-						size: 13,
+						size: min(SidebarSpaceSwitcherView.spaceIconGlyphSize, max(11.5, slotWidth - 7)),
 						weight: activeHighlighted ? .bold : .semibold,
 						color: Color(nsColor: customIconNSColor)
 					)
 					.saturation(SidebarSpaceSwitcherView.inactiveSpaceIconSaturation(isActive: activeHighlighted))
-					.opacity(activeHighlighted ? 1.0 : ((hovered || isDragDropHovered) ? 0.80 : 0.50))
+					.opacity(activeHighlighted ? 1.0 : ((hovered || isDragDropHovered || isBeingDragged) ? 0.90 : 0.50))
 				} else {
+					let dotSize: CGFloat = compactAsDot ? min(6.5, max(5, slotWidth - 4)) : SidebarSpaceSwitcherView.iconlessDotDiameter
 					Circle()
 						.fill(
 							Color(nsColor: colors.text)
-								.opacity(activeHighlighted ? 0.90 : ((hovered || isDragDropHovered) ? 0.72 : 0.42))
+								.opacity(activeHighlighted ? 0.92 : ((hovered || isDragDropHovered || isBeingDragged) ? 0.78 : 0.44))
 						)
-						.frame(width: 7.5, height: 7.5)
+						.frame(width: dotSize, height: dotSize)
 				}
 			}
-			.frame(width: 24, height: 24)
+			.frame(
+				width: slotWidth,
+				height: SidebarSpaceSwitcherView.spaceButtonSize
+			)
 			.background(
-				RoundedRectangle(cornerRadius: 7, style: .continuous)
+				RoundedRectangle(cornerRadius: SidebarSpaceSwitcherView.spaceButtonCornerRadius, style: .continuous)
 					.fill(Color(nsColor: buttonBackgroundColor))
 			)
 			.background(
@@ -611,22 +877,26 @@ private struct SidebarSpaceButton: View {
 					)
 				}
 			)
-			.contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+			.contentShape(
+				RoundedRectangle(cornerRadius: SidebarSpaceSwitcherView.spaceButtonCornerRadius, style: .continuous)
+			)
 		}
 		.buttonStyle(PlainButtonStyle())
 		.focusable(false)
-		.onHover { hovered = $0 }
+		.onHover { isHovering in
+			hovered = isHovering
+			onHoverChanged(isHovering)
+		}
 		.arcHoverTransition(value: hovered)
 		.onDrop(
 			of: [SidebarViewModel.dragType],
 			delegate: SidebarSpaceButtonDropDelegate(model: model, spaceID: space.id)
 		)
 		.animation(.easeInOut(duration: 0.12), value: isDragDropHovered)
-		.arcPillTooltip(
-			ArcTooltipContent(title: space.name, subtitle: space.profileName),
+		.sidebarSpaceHoverPill(
+			hoverPillModel,
 			isHovered: hovered,
-			enabled: !model.hasActiveDrag && !isPopoverOpen,
-			placement: .above
+			enabled: !model.hasActiveDrag && !isDraggingSpace && !isPopoverOpen
 		)
 		.accessibilityLabel(Text("\(space.name), \(space.profileName)"))
 		.accessibilityAddTraits(space.isActive ? .isSelected : [])
@@ -776,5 +1046,619 @@ private struct SidebarSpaceButtonDropDelegate: DropDelegate {
 			return false
 		}
 		return model.acceptInProcessDrop(info: info, target: .spaceSwitcher(spaceID))
+	}
+}
+
+// MARK: - Original Arc Space Hover Capsule Pill
+
+struct SidebarSpaceHoverPillModel: Equatable {
+	let spaceName: String
+	let profileName: String
+	let shortcutKeycaps: [String]
+
+	static func shortcutKeycaps(forSpaceIndex index: Int) -> [String] {
+		guard index >= 0 && index < 9 else { return [] }
+		return ["⌃", "\(index + 1)"]
+	}
+}
+
+enum SidebarSpaceHoverPillLayout {
+	static let shadowPadding: CGFloat = 24
+	static let anchorGapY: CGFloat = 8
+	static let maxContentWidth: CGFloat = 340
+	static let maxPanelWidth: CGFloat = maxContentWidth + shadowPadding * 2
+	static let maxProposalHeight: CGFloat = 120
+
+	struct ResolvedPlacement: Equatable {
+		let origin: NSPoint
+		let isAboveAnchor: Bool
+	}
+
+	static func panelPlacement(
+		anchorRectInScreen: NSRect,
+		panelSize: NSSize,
+		visibleScreenFrame: NSRect
+	) -> ResolvedPlacement {
+		let contentWidth = max(1, panelSize.width - shadowPadding * 2)
+		let contentHeight = max(1, panelSize.height - shadowPadding * 2)
+		let safeBounds = visibleScreenFrame.insetBy(dx: 8, dy: 8)
+
+		var contentX = anchorRectInScreen.midX - contentWidth * 0.5
+		contentX = min(max(safeBounds.minX, contentX), max(safeBounds.minX, safeBounds.maxX - contentWidth))
+
+		var isAboveAnchor = true
+		var contentY = anchorRectInScreen.maxY + anchorGapY
+		if contentY + contentHeight > safeBounds.maxY {
+			contentY = anchorRectInScreen.minY - anchorGapY - contentHeight
+			isAboveAnchor = false
+		}
+		contentY = min(max(safeBounds.minY, contentY), max(safeBounds.minY, safeBounds.maxY - contentHeight))
+
+		return ResolvedPlacement(
+			origin: NSPoint(
+				x: (contentX - shadowPadding).rounded(),
+				y: (contentY - shadowPadding).rounded()
+			),
+			isAboveAnchor: isAboveAnchor
+		)
+	}
+
+	static func panelOrigin(
+		anchorRectInScreen: NSRect,
+		panelSize: NSSize,
+		visibleScreenFrame: NSRect
+	) -> NSPoint {
+		panelPlacement(
+			anchorRectInScreen: anchorRectInScreen,
+			panelSize: panelSize,
+			visibleScreenFrame: visibleScreenFrame
+		).origin
+	}
+}
+
+final class SidebarSpaceHoverPillPanel: NSPanel {
+	override var canBecomeKey: Bool { false }
+	override var canBecomeMain: Bool { false }
+
+	override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+		frameRect
+	}
+
+	override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
+		if place != .out && NSApp.activationPolicy() == .prohibited { return }
+		super.order(place, relativeTo: otherWin)
+	}
+}
+
+final class SidebarSpaceHoverPillController {
+	static let shared = SidebarSpaceHoverPillController()
+	static let initialHoverDelay: TimeInterval = 0.14
+
+	private var panel: SidebarSpaceHoverPillPanel?
+	private var hostingController: NSHostingController<SidebarSpaceHoverPillCardView>?
+	private weak var attachedParentWindow: NSWindow?
+	private var activeOwnerID: UUID?
+	private var showWorkItem: DispatchWorkItem?
+	private var generation: UInt64 = 0
+	private var eventMonitor: Any?
+	private var appResignObserver: NSObjectProtocol?
+	private var windowResignObserver: NSObjectProtocol?
+	private var windowCloseObserver: NSObjectProtocol?
+
+	private(set) var activeModel: SidebarSpaceHoverPillModel?
+	private(set) var isVisible = false
+
+	var activePanel: SidebarSpaceHoverPillPanel? {
+		isVisible ? panel : nil
+	}
+
+	func scheduleShow(
+		ownerID: UUID,
+		model: SidebarSpaceHoverPillModel,
+		anchorView: NSView,
+		delay: TimeInterval? = nil,
+		explicitTheme: SpaceTheme? = nil,
+		explicitAppearance: NSAppearance? = nil
+	) {
+		showWorkItem?.cancel()
+		showWorkItem = nil
+		generation &+= 1
+		let expectedGeneration = generation
+		activeOwnerID = ownerID
+		installDismissMonitors(for: anchorView.window)
+
+		let effectiveDelay = delay ?? (isVisible ? 0 : Self.initialHoverDelay)
+		if effectiveDelay <= 0 {
+			presentNow(
+				ownerID: ownerID,
+				model: model,
+				anchorView: anchorView,
+				explicitTheme: explicitTheme,
+				explicitAppearance: explicitAppearance
+			)
+			return
+		}
+
+		let work = DispatchWorkItem { [weak self, weak anchorView] in
+			guard let self,
+			      self.generation == expectedGeneration,
+			      self.activeOwnerID == ownerID,
+			      let anchorView,
+			      let window = anchorView.window,
+			      !anchorView.isHiddenOrHasHiddenAncestor else {
+				return
+			}
+			let pointerInScreen = NSEvent.mouseLocation
+			let pointerInWindow = window.convertPoint(fromScreen: pointerInScreen)
+			let localPoint = anchorView.convert(pointerInWindow, from: nil)
+			guard anchorView.bounds.insetBy(dx: -2, dy: -2).contains(localPoint) else {
+				self.cancelOrHide(ownerID: ownerID)
+				return
+			}
+			self.presentNow(
+				ownerID: ownerID,
+				model: model,
+				anchorView: anchorView,
+				explicitTheme: explicitTheme,
+				explicitAppearance: explicitAppearance
+			)
+		}
+		showWorkItem = work
+		DispatchQueue.main.asyncAfter(deadline: .now() + effectiveDelay, execute: work)
+	}
+
+	func cancelOrHide(ownerID: UUID) {
+		guard activeOwnerID == ownerID else { return }
+		hideImmediately()
+	}
+
+	func resetForTesting() {
+		hideImmediately()
+		if let panel {
+			if let parent = attachedParentWindow {
+				parent.removeChildWindow(panel)
+			}
+			panel.orderOut(nil)
+			panel.contentViewController = nil
+		}
+		attachedParentWindow = nil
+		hostingController = nil
+		panel = nil
+	}
+
+	func hideImmediately() {
+		generation &+= 1
+		showWorkItem?.cancel()
+		showWorkItem = nil
+		activeOwnerID = nil
+		activeModel = nil
+		isVisible = false
+		removeDismissMonitors()
+		if let panel {
+			if let parent = attachedParentWindow {
+				parent.removeChildWindow(panel)
+			}
+			panel.orderOut(nil)
+		}
+		attachedParentWindow = nil
+	}
+
+	private func presentNow(
+		ownerID: UUID,
+		model: SidebarSpaceHoverPillModel,
+		anchorView: NSView,
+		explicitTheme: SpaceTheme? = nil,
+		explicitAppearance: NSAppearance? = nil
+	) {
+		guard let parentWindow = anchorView.window,
+		      !anchorView.isHiddenOrHasHiddenAncestor else {
+			hideImmediately()
+			return
+		}
+		showWorkItem = nil
+		activeOwnerID = ownerID
+		activeModel = model
+
+		let style = ArcTooltipController.resolveTooltipStyle(
+			for: anchorView,
+			explicitTheme: explicitTheme,
+			explicitAppearance: explicitAppearance
+		)
+		let panel = ensurePanel(model: model, style: style)
+		panel.appearance = NSAppearance(named: style.isDark ? .darkAqua : .aqua)
+		guard let hostingController else { return }
+
+		let panelSize = Self.measurePanelSize(for: model, style: style, using: hostingController)
+		let visibleScreen = parentWindow.screen?.visibleFrame
+			?? NSScreen.main?.visibleFrame
+			?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+		let anchorRectInWindow = anchorView.convert(anchorView.bounds, to: nil)
+		let anchorRectInScreen = parentWindow.convertToScreen(anchorRectInWindow)
+		let origin = SidebarSpaceHoverPillLayout.panelOrigin(
+			anchorRectInScreen: anchorRectInScreen,
+			panelSize: panelSize,
+			visibleScreenFrame: visibleScreen
+		)
+
+		panel.level = NSWindow.Level(rawValue: max(NSWindow.Level.popUpMenu.rawValue, parentWindow.level.rawValue + 1))
+		panel.setFrame(NSRect(origin: origin, size: panelSize), display: true)
+		hostingController.view.frame = NSRect(origin: .zero, size: panelSize)
+		hostingController.view.layoutSubtreeIfNeeded()
+		if attachedParentWindow !== parentWindow {
+			if let previousParent = attachedParentWindow {
+				previousParent.removeChildWindow(panel)
+			}
+			parentWindow.addChildWindow(panel, ordered: .above)
+			attachedParentWindow = parentWindow
+		}
+		installDismissMonitors(for: parentWindow)
+		panel.alphaValue = 1.0
+		if NSApp.activationPolicy() != .prohibited {
+			panel.orderFront(nil)
+		}
+		isVisible = true
+	}
+
+	private static func measurePanelSize(
+		for model: SidebarSpaceHoverPillModel,
+		style: BrowserAppearance.ArcTooltipStyle,
+		using hostingController: NSHostingController<SidebarSpaceHoverPillCardView>
+	) -> NSSize {
+		hostingController.rootView = SidebarSpaceHoverPillCardView(model: model, style: style)
+		let proposal = CGSize(
+			width: SidebarSpaceHoverPillLayout.maxPanelWidth,
+			height: SidebarSpaceHoverPillLayout.maxProposalHeight
+		)
+		let measured: CGSize
+		if #available(macOS 13.0, *) {
+			measured = hostingController.sizeThatFits(in: proposal)
+		} else {
+			hostingController.view.layoutSubtreeIfNeeded()
+			measured = hostingController.view.fittingSize
+		}
+		return NSSize(
+			width: max(60, measured.width.rounded(.up)),
+			height: max(36, measured.height.rounded(.up))
+		)
+	}
+
+	private func ensurePanel(
+		model: SidebarSpaceHoverPillModel,
+		style: BrowserAppearance.ArcTooltipStyle
+	) -> SidebarSpaceHoverPillPanel {
+		if let panel {
+			return panel
+		}
+		let controller = NSHostingController(rootView: SidebarSpaceHoverPillCardView(model: model, style: style))
+		if #available(macOS 13.0, *) { controller.sizingOptions = [] }
+		if #available(macOS 13.3, *) { controller.safeAreaRegions = [] }
+
+		let newPanel = SidebarSpaceHoverPillPanel(
+			contentRect: NSRect(origin: .zero, size: NSSize(width: 160, height: 64)),
+			styleMask: [.borderless, .nonactivatingPanel],
+			backing: .buffered,
+			defer: false
+		)
+		newPanel.isOpaque = false
+		newPanel.backgroundColor = .clear
+		newPanel.hasShadow = false
+		newPanel.ignoresMouseEvents = true
+		newPanel.isReleasedWhenClosed = false
+		newPanel.hidesOnDeactivate = true
+		newPanel.animationBehavior = .none
+		newPanel.level = .popUpMenu
+		newPanel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
+		newPanel.contentViewController = controller
+		controller.view.wantsLayer = true
+		if #available(macOS 14.0, *) {
+			controller.view.clipsToBounds = false
+		}
+		controller.view.layer?.backgroundColor = NSColor.clear.cgColor
+		controller.view.layer?.masksToBounds = false
+
+		self.panel = newPanel
+		self.hostingController = controller
+		return newPanel
+	}
+
+	private func installDismissMonitors(for window: NSWindow?) {
+		removeDismissMonitors()
+		eventMonitor = NSEvent.addLocalMonitorForEvents(
+			matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .scrollWheel, .keyDown]
+		) { [weak self] event in
+			self?.hideImmediately()
+			return event
+		}
+		appResignObserver = NotificationCenter.default.addObserver(
+			forName: NSApplication.didResignActiveNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			self?.hideImmediately()
+		}
+		if let window {
+			windowResignObserver = NotificationCenter.default.addObserver(
+				forName: NSWindow.didResignKeyNotification,
+				object: window,
+				queue: .main
+			) { [weak self] _ in
+				self?.hideImmediately()
+			}
+			windowCloseObserver = NotificationCenter.default.addObserver(
+				forName: NSWindow.willCloseNotification,
+				object: window,
+				queue: .main
+			) { [weak self] _ in
+				self?.hideImmediately()
+			}
+		}
+	}
+
+	private func removeDismissMonitors() {
+		if let eventMonitor {
+			NSEvent.removeMonitor(eventMonitor)
+			self.eventMonitor = nil
+		}
+		if let appResignObserver {
+			NotificationCenter.default.removeObserver(appResignObserver)
+			self.appResignObserver = nil
+		}
+		if let windowResignObserver {
+			NotificationCenter.default.removeObserver(windowResignObserver)
+			self.windowResignObserver = nil
+		}
+		if let windowCloseObserver {
+			NotificationCenter.default.removeObserver(windowCloseObserver)
+			self.windowCloseObserver = nil
+		}
+	}
+
+	deinit {
+		hideImmediately()
+	}
+}
+
+struct ArcProfileSmileyGlyph: View {
+	let size: CGFloat
+	let color: Color
+
+	var body: some View {
+		Canvas { context, canvasSize in
+			let s = min(canvasSize.width, canvasSize.height)
+			let ox = (canvasSize.width - s) * 0.5
+			let oy = (canvasSize.height - s) * 0.5
+			let eyeW = max(1.3, s * 0.13)
+			let eyeH = max(3.2, s * 0.31)
+			let leftEye = CGRect(x: ox + s * 0.27, y: oy + s * 0.18, width: eyeW, height: eyeH)
+			let rightEye = CGRect(x: ox + s * 0.73 - eyeW, y: oy + s * 0.18, width: eyeW, height: eyeH)
+			context.fill(Path(roundedRect: leftEye, cornerRadius: eyeW * 0.5), with: .color(color))
+			context.fill(Path(roundedRect: rightEye, cornerRadius: eyeW * 0.5), with: .color(color))
+
+			var smile = Path()
+			smile.move(to: CGPoint(x: ox + s * 0.20, y: oy + s * 0.64))
+			smile.addQuadCurve(
+				to: CGPoint(x: ox + s * 0.80, y: oy + s * 0.64),
+				control: CGPoint(x: ox + s * 0.50, y: oy + s * 0.88)
+			)
+			context.stroke(
+				smile,
+				with: .color(color),
+				style: StrokeStyle(lineWidth: max(1.3, s * 0.125), lineCap: .round)
+			)
+		}
+		.frame(width: size, height: size)
+	}
+}
+
+private struct SidebarSpaceProfileSmileyBadge: View {
+	let isDark: Bool
+	let foreground: Color
+
+	var body: some View {
+		ZStack {
+			Circle()
+				.fill(isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06))
+			ArcProfileSmileyGlyph(size: 11.5, color: foreground)
+		}
+		.frame(width: 16, height: 16)
+	}
+}
+
+private struct SidebarSpaceHoverKeycapView: View {
+	let token: String
+	let style: BrowserAppearance.ArcTooltipStyle
+
+	var body: some View {
+		Text(token)
+			.font(.system(size: 11.5, weight: .semibold))
+			.foregroundColor(Color(nsColor: style.keycapText))
+			.padding(.horizontal, token.count > 1 ? 5 : 0)
+			.frame(minWidth: 21, minHeight: 21)
+			.background(
+				RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+					.fill(
+						LinearGradient(
+							colors: [
+								Color(nsColor: style.keycapTop),
+								Color(nsColor: style.keycapBottom)
+							],
+							startPoint: .top,
+							endPoint: .bottom
+						)
+					)
+			)
+			.overlay(
+				RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+					.strokeBorder(Color(nsColor: style.keycapBorder), lineWidth: 0.85)
+			)
+			.shadow(color: Color.black.opacity(style.isDark ? 0.36 : 0.22), radius: 0.5, x: 0, y: 1.0)
+	}
+}
+
+struct SidebarSpaceHoverPillCardView: View {
+	let model: SidebarSpaceHoverPillModel
+	let style: BrowserAppearance.ArcTooltipStyle
+
+	private var surfaceFill: Color {
+		style.isDark
+			? Color(nsColor: style.background)
+			: Color(.sRGB, red: 0.965, green: 0.968, blue: 0.965, opacity: 0.98)
+	}
+
+	private var borderColor: Color {
+		style.isDark ? Color(nsColor: style.border) : Color.black.opacity(0.08)
+	}
+
+	private var titleColor: Color {
+		style.isDark ? Color(nsColor: style.titleText) : Color.black.opacity(0.90)
+	}
+
+	private var profilePillFill: Color {
+		style.isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.065)
+	}
+
+	private var profileTextColor: Color {
+		style.isDark ? Color(nsColor: style.titleText).opacity(0.86) : Color.black.opacity(0.76)
+	}
+
+	var body: some View {
+		HStack(spacing: 7) {
+			Text(model.spaceName)
+				.font(.system(size: 13, weight: .medium))
+				.foregroundColor(titleColor)
+				.lineLimit(1)
+				.truncationMode(.tail)
+
+			if !model.profileName.isEmpty {
+				HStack(spacing: 4.5) {
+					SidebarSpaceProfileSmileyBadge(
+						isDark: style.isDark,
+						foreground: profileTextColor
+					)
+					Text(model.profileName)
+						.font(.system(size: 12.5, weight: .regular))
+						.foregroundColor(profileTextColor)
+						.lineLimit(1)
+						.truncationMode(.tail)
+				}
+				.padding(.leading, 3.5)
+				.padding(.trailing, 8)
+				.padding(.vertical, 3)
+				.background(
+					Capsule(style: .continuous)
+						.fill(profilePillFill)
+				)
+			}
+
+			if !model.shortcutKeycaps.isEmpty {
+				HStack(spacing: 4) {
+					ForEach(Array(model.shortcutKeycaps.enumerated()), id: \.offset) { _, token in
+						SidebarSpaceHoverKeycapView(token: token, style: style)
+					}
+				}
+				.fixedSize()
+			}
+		}
+		.padding(.leading, 12)
+		.padding(.trailing, model.shortcutKeycaps.isEmpty ? 10 : 7)
+		.padding(.vertical, 5)
+		.fixedSize(horizontal: true, vertical: true)
+		.background(
+			Capsule(style: .continuous)
+				.fill(surfaceFill)
+		)
+		.overlay(
+			Capsule(style: .continuous)
+				.stroke(borderColor, lineWidth: 0.6)
+		)
+		.shadow(
+			color: Color.black.opacity(style.isDark ? 0.44 : 0.18),
+			radius: style.isDark ? 11 : 9,
+			x: 0,
+			y: 4
+		)
+		.padding(SidebarSpaceHoverPillLayout.shadowPadding)
+		.allowsHitTesting(false)
+		.accessibilityHidden(true)
+	}
+}
+
+private final class SidebarSpaceHoverPillAnchorNSView: NSView {
+	let ownerID = UUID()
+	var onDetach: ((UUID) -> Void)?
+
+	override func hitTest(_ point: NSPoint) -> NSView? {
+		nil
+	}
+
+	override func viewWillMove(toWindow newWindow: NSWindow?) {
+		super.viewWillMove(toWindow: newWindow)
+		if newWindow == nil {
+			onDetach?(ownerID)
+		}
+	}
+}
+
+private struct SidebarSpaceHoverPillBridge: NSViewRepresentable {
+	let model: SidebarSpaceHoverPillModel
+	let isHovered: Bool
+	let isEnabled: Bool
+
+	func makeCoordinator() -> Coordinator {
+		Coordinator()
+	}
+
+	func makeNSView(context: Context) -> SidebarSpaceHoverPillAnchorNSView {
+		let view = SidebarSpaceHoverPillAnchorNSView(frame: .zero)
+		view.onDetach = { ownerID in
+			SidebarSpaceHoverPillController.shared.cancelOrHide(ownerID: ownerID)
+		}
+		return view
+	}
+
+	func updateNSView(_ nsView: SidebarSpaceHoverPillAnchorNSView, context: Context) {
+		let shouldShow = isHovered && isEnabled
+		if shouldShow {
+			if !context.coordinator.isActive || context.coordinator.lastModel != model {
+				context.coordinator.isActive = true
+				context.coordinator.lastModel = model
+				SidebarSpaceHoverPillController.shared.scheduleShow(
+					ownerID: nsView.ownerID,
+					model: model,
+					anchorView: nsView
+				)
+			}
+		} else if context.coordinator.isActive {
+			context.coordinator.isActive = false
+			context.coordinator.lastModel = nil
+			SidebarSpaceHoverPillController.shared.cancelOrHide(ownerID: nsView.ownerID)
+		}
+	}
+
+	static func dismantleNSView(_ nsView: SidebarSpaceHoverPillAnchorNSView, coordinator: Coordinator) {
+		coordinator.isActive = false
+		coordinator.lastModel = nil
+		SidebarSpaceHoverPillController.shared.cancelOrHide(ownerID: nsView.ownerID)
+	}
+
+	final class Coordinator {
+		var isActive = false
+		var lastModel: SidebarSpaceHoverPillModel?
+	}
+}
+
+private extension View {
+	func sidebarSpaceHoverPill(
+		_ model: SidebarSpaceHoverPillModel,
+		isHovered: Bool,
+		enabled: Bool = true
+	) -> some View {
+		background(
+			SidebarSpaceHoverPillBridge(
+				model: model,
+				isHovered: isHovered,
+				isEnabled: enabled
+			)
+		)
 	}
 }

@@ -3,12 +3,78 @@ import AppKit
 extension BrowserSessionCoordinator {
 	// MARK: - Event Handling
 
-	func attachReadyProfileSubsystems(profileID: UUID, profileHandle: ri_handle) {
-		if state.profileRuntime.faviconStore(forProfileID: profileID) == nil {
-			let favStore = faviconStoreFactory(api, profileHandle)
-			favStore.open()
-			state.profileRuntime.mutateSession(profileID) { $0.faviconStore = favStore }
+	func faviconCacheDirectories(forProfileID profileID: UUID) -> (diskCache: URL?, chromiumProfile: URL?) {
+		let dbPath = store.databaseURL.path
+		guard !dbPath.isEmpty, dbPath != "/",
+		      let profile = state.snapshot.profiles.first(where: { $0.id == profileID }) else {
+			return (nil, nil)
 		}
+		let userDataDir = store.databaseURL.deletingLastPathComponent()
+		let diskCache = userDataDir
+			.appendingPathComponent("FaviconCache", isDirectory: true)
+			.appendingPathComponent(profile.engineKey, isDirectory: true)
+		let chromiumProfile = userDataDir
+			.appendingPathComponent("Riarc-\(profile.engineKey)", isDirectory: true)
+		return (diskCache, chromiumProfile)
+	}
+
+	@discardableResult
+	func ensureFaviconStore(forProfileID profileID: UUID, profileHandle: ri_handle = 0) -> FaviconStore {
+		if let existing = state.profileRuntime.faviconStore(forProfileID: profileID) {
+			if profileHandle != 0 {
+				existing.attachProfile(profileHandle)
+				existing.open()
+			}
+			return existing
+		}
+		let favStore: FaviconStore
+		if hasCustomFaviconStoreFactory {
+			favStore = faviconStoreFactory(api, profileHandle)
+		} else {
+			let dirs = faviconCacheDirectories(forProfileID: profileID)
+			favStore = FaviconStore(
+				api: api,
+				profile: profileHandle,
+				diskCacheDirectory: dirs.diskCache,
+				chromiumProfileDirectory: dirs.chromiumProfile
+			)
+		}
+		if profileHandle != 0 {
+			favStore.open()
+		}
+		state.profileRuntime.mutateSession(profileID) { $0.faviconStore = favStore }
+		return favStore
+	}
+
+	func preloadStartupFaviconsFromDisk(for profileIDs: [UUID]) {
+		for profileID in profileIDs {
+			let urls = startupFaviconURLs(for: profileID)
+			guard !urls.isEmpty else { continue }
+			let favStore = ensureFaviconStore(forProfileID: profileID)
+			favStore.preloadSynchronously(forPageURLs: urls)
+		}
+	}
+
+	private func startupFaviconURLs(for profileID: UUID) -> [String] {
+		var urls: [String] = []
+		urls.reserveCapacity(64)
+		for item in state.snapshot.items where item.profileID == profileID && item.kind == .tab {
+			let displayURL = state.effectiveDisplayURL(for: item)
+			if !displayURL.isEmpty, displayURL != "about:blank" {
+				urls.append(displayURL)
+			}
+			if let anchorURL = item.anchorURL,
+			   !anchorURL.isEmpty,
+			   anchorURL != "about:blank",
+			   anchorURL != displayURL {
+				urls.append(anchorURL)
+			}
+		}
+		return urls
+	}
+
+	func attachReadyProfileSubsystems(profileID: UUID, profileHandle: ri_handle) {
+		_ = ensureFaviconStore(forProfileID: profileID, profileHandle: profileHandle)
 		if state.profileRuntime.omnibarHandle(forProfileID: profileID) == nil {
 			var omnibarHandle: ri_handle = 0
 			let status = api.pointee.omnibar_open?(

@@ -12,6 +12,9 @@ enum WorkspaceImporterTests {
 		testReviewerRegressionCases()
 		testArcFidelityImportIconsThemesGrainAndEmptyStage()
 		testArcFullWizardPipelineFreshAndReimportRepair()
+		testArcExactSpaceOrderingFreshAndReimport()
+		testImportedTodayTabsWithOldSourceTimestampsSurviveAutoArchive()
+		testSpaceHoverPillGeometrySolidIconsAndDragReorder()
 	}
 
 	private static func makeTempDir() -> URL {
@@ -1883,6 +1886,395 @@ enum WorkspaceImporterTests {
 			             "re-import must restore missing split group despite orphaned provenance")
 			precondition(coordinator.layout.sidebar.model.favorites.count == 3)
 			precondition(coordinator.layout.sidebar.model.todayNodes.count == 2)
+		}
+	}
+
+	static func testArcExactSpaceOrderingFreshAndReimport() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+
+		let arcDir = tempDir.appendingPathComponent("Arc", isDirectory: true)
+		try! FileManager.default.createDirectory(at: arcDir, withIntermediateDirectories: true)
+
+		// Intentionally store container.spaces in scrambled dictionary order while
+		// firebaseSyncState.syncData.orderedSpaceIDs.value encodes the authoritative 1:1 Arc UI order.
+		let spaceEntries: [(id: String, title: String, iconInfo: [String: Any])] = [
+			("sp-planet", "Home", ["iconType": ["icon": "planet"]]),
+			("sp-music", "Audio", ["iconType": ["icon": "musicalNote"]]),
+			("sp-term", "Dev", ["iconType": ["icon": "terminal"]]),
+			("sp-copy", "Docs", ["iconType": ["icon": "copy"]]),
+			("sp-emoji", "UK", ["iconType": ["emoji_v2": "🇬🇧"]]),
+			("sp-dot-1", "Scratch", [:])
+		]
+		let scrambledIndices = [5, 2, 0, 4, 1, 3]
+		var scrambledSpacesArray: [Any] = []
+		for idx in scrambledIndices {
+			let entry = spaceEntries[idx]
+			scrambledSpacesArray.append(entry.id)
+			var spaceDict: [String: Any] = [
+				"id": entry.id,
+				"title": entry.title,
+				"profile": ["default": true],
+				"containerIDs": ["pinned", "p-\(entry.id)", "unpinned", "u-\(entry.id)"]
+			]
+			if !entry.iconInfo.isEmpty {
+				spaceDict["customInfo"] = entry.iconInfo
+			}
+			scrambledSpacesArray.append(spaceDict)
+		}
+
+		let sidebarPayload: [String: Any] = [
+			"version": 1,
+			"sidebar": [
+				"containers": [
+					["global": [:]],
+					[
+						"spaces": scrambledSpacesArray,
+						"items": []
+					]
+				]
+			],
+			"firebaseSyncState": [
+				"syncData": [
+					"orderedSpaceIDs": [
+						"value": spaceEntries.map(\.id),
+						"lastChangeDate": 790000000.0
+					]
+				]
+			]
+		]
+		try! writeJSON(sidebarPayload, to: arcDir.appendingPathComponent("StorableSidebar.json"))
+
+		let expectedNames = ["Home", "Audio", "Dev", "Docs", "UK", "Scratch"]
+		let expectedIcons = ["arc.planet", "arc.music", "arc.terminal", "arc.copy", "🇬🇧", ""]
+
+		// Case 1: Fresh import over starter workspace yields exact 1:1 Arc order & icons.
+		do {
+			let store = try! WorkspaceStore.inMemory()
+			try! store.bootstrapIfNeeded()
+			let snap = try! store.loadSnapshot()
+			let resolver = ProfileImportResolver(
+				existingProfileKeys: Set(snap.profiles.map(\.engineKey)),
+				existingProfiles: snap.profiles
+			)
+			let rawBundle = try! ArcImporter.buildBundle(
+				from: arcDir,
+				profiles: [],
+				selectedCategories: [.spacesAndTabs],
+				resolver: resolver,
+				baseSortOrder: 1
+			)
+			let dedup = ImportDeduplicator.apply(
+				bundle: rawBundle,
+				browser: .arc,
+				mode: .mergeSkipDuplicates,
+				targetProfileID: nil,
+				context: ImportDeduplicator.Context(
+					existingProfiles: snap.profiles,
+					existingSpaces: snap.spaces,
+					existingItems: snap.items,
+					existingProvenance: []
+				)
+			)
+			try! store.applyImportBundle(dedup.bundle, setActiveSpaceID: dedup.bundle.activeSpaceID)
+
+			let after = try! store.loadSnapshot()
+			precondition(after.spaces.map(\.name) == expectedNames,
+			             "fresh Arc import must match exact 1:1 Arc Space order (got \(after.spaces.map(\.name)))")
+			precondition(after.spaces.map(\.iconName) == expectedIcons,
+			             "fresh Arc import must preserve solid icons, emoji, and iconless dot (got \(after.spaces.map(\.iconName)))")
+			precondition(after.spaces.map(\.sortOrder) == [0, 1, 2, 3, 4, 5],
+			             "fresh Arc import must assign contiguous sortOrder 0..5")
+		}
+
+		// Case 2: Re-import over existing workspace with scrambled sortOrders, stale icons, and missing Audio/Docs spaces.
+		do {
+			let store = try! WorkspaceStore.inMemory()
+			try! store.bootstrapIfNeeded()
+			let base = try! store.loadSnapshot()
+			let defaultProfile = base.profiles[0]
+
+			// Seed existing spaces in scrambled order with stale icons (including sparkles on iconless Scratch).
+			let existingScratch = SpaceRecord(profileID: defaultProfile.id, name: "Scratch", iconName: "sparkles", sortOrder: 1)
+			let existingDev = SpaceRecord(profileID: defaultProfile.id, name: "Dev", iconName: "terminal", sortOrder: 2)
+			let existingHome = SpaceRecord(profileID: defaultProfile.id, name: "Home", iconName: "globe", sortOrder: 3)
+			let existingUK = SpaceRecord(profileID: defaultProfile.id, name: "UK", iconName: "🇬🇧", sortOrder: 4)
+			try! store.createSpace(existingScratch)
+			try! store.createSpace(existingDev)
+			try! store.createSpace(existingHome)
+			try! store.createSpace(existingUK)
+
+			let snap = try! store.loadSnapshot()
+			let resolver = ProfileImportResolver(
+				existingProfileKeys: Set(snap.profiles.map(\.engineKey)),
+				existingProfiles: snap.profiles
+			)
+			let rawBundle = try! ArcImporter.buildBundle(
+				from: arcDir,
+				profiles: [],
+				selectedCategories: [.spacesAndTabs],
+				resolver: resolver,
+				baseSortOrder: (snap.spaces.map(\.sortOrder).max() ?? -1) + 1
+			)
+			let dedup = ImportDeduplicator.apply(
+				bundle: rawBundle,
+				browser: .arc,
+				mode: .mergeSkipDuplicates,
+				targetProfileID: nil,
+				context: ImportDeduplicator.Context(
+					existingProfiles: snap.profiles,
+					existingSpaces: snap.spaces,
+					existingItems: snap.items,
+					existingProvenance: []
+				)
+			)
+			try! store.applyImportBundle(dedup.bundle, setActiveSpaceID: dedup.bundle.activeSpaceID)
+
+			let after = try! store.loadSnapshot()
+			let arcPrefix = Array(after.spaces.prefix(expectedNames.count))
+			precondition(arcPrefix.map(\.name) == expectedNames,
+			             "Arc re-import must reorder existing + newly imported spaces to exact 1:1 Arc order (got \(after.spaces.map(\.name)))")
+			precondition(arcPrefix.map(\.iconName) == expectedIcons,
+			             "Arc re-import must refresh legacy/stale icons and clear iconless dot cleanly (got \(arcPrefix.map(\.iconName)))")
+			precondition(arcPrefix.map(\.sortOrder) == [0, 1, 2, 3, 4, 5],
+			             "Arc re-import must persist updated sort_order 0..5 in SQLite")
+			precondition(after.spaces.last?.name == "Personal" && after.spaces.last?.sortOrder == 6,
+			             "non-Arc surviving space must shift cleanly after reordered Arc spaces without sortOrder collision")
+		}
+	}
+
+	static func testSpaceHoverPillGeometrySolidIconsAndDragReorder() {
+		// 1. Symmetric capsule hover pill placement & shortcut keycaps.
+		precondition(SidebarSpaceHoverPillModel.shortcutKeycaps(forSpaceIndex: 0) == ["⌃", "1"])
+		precondition(SidebarSpaceHoverPillModel.shortcutKeycaps(forSpaceIndex: 2) == ["⌃", "3"])
+		precondition(SidebarSpaceHoverPillModel.shortcutKeycaps(forSpaceIndex: 8) == ["⌃", "9"])
+		precondition(SidebarSpaceHoverPillModel.shortcutKeycaps(forSpaceIndex: 9).isEmpty)
+
+		let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+		let anchor = NSRect(x: 200, y: 20, width: 28, height: 28)
+		let pad = SidebarSpaceHoverPillLayout.shadowPadding
+		let panelSize = NSSize(width: 180 + pad * 2, height: 30 + pad * 2)
+		let placed = SidebarSpaceHoverPillLayout.panelPlacement(
+			anchorRectInScreen: anchor,
+			panelSize: panelSize,
+			visibleScreenFrame: screen
+		)
+		precondition(placed.isAboveAnchor, "Space hover pill must appear above the hovered Space icon")
+		let contentOriginX = placed.origin.x + pad
+		let contentOriginY = placed.origin.y + pad
+		let expectedCenteredX = (anchor.midX - 90).rounded()
+		precondition(abs(contentOriginX - expectedCenteredX) <= 1.0,
+		             "Space hover pill must be horizontally centered on the hovered icon")
+		precondition(abs(contentOriginY - (anchor.maxY + SidebarSpaceHoverPillLayout.anchorGapY)) <= 1.0,
+		             "Space hover pill must sit cleanly above the icon with anchorGapY spacing")
+
+		// Edge clamping on far-left Space icon keeps pill inside visible screen safe bounds.
+		let leftAnchor = NSRect(x: 12, y: 20, width: 28, height: 28)
+		let clampedLeft = SidebarSpaceHoverPillLayout.panelPlacement(
+			anchorRectInScreen: leftAnchor,
+			panelSize: panelSize,
+			visibleScreenFrame: screen
+		)
+		precondition(clampedLeft.origin.x + pad >= screen.minX + 8,
+		             "Space hover pill must clamp within left screen safe margin without clipping")
+
+		// Headless controller presentation smoke check.
+		let hostWindow = NSWindow(
+			contentRect: NSRect(x: 100, y: 100, width: 320, height: 400),
+			styleMask: [.titled],
+			backing: .buffered,
+			defer: false
+		)
+		let anchorView = NSView(frame: NSRect(x: 120, y: 16, width: 28, height: 28))
+		hostWindow.contentView?.addSubview(anchorView)
+		let pillModel = SidebarSpaceHoverPillModel(
+			spaceName: "Dev",
+			profileName: "Default",
+			shortcutKeycaps: ["⌃", "3"]
+		)
+		let ownerID = UUID()
+		SidebarSpaceHoverPillController.shared.scheduleShow(
+			ownerID: ownerID,
+			model: pillModel,
+			anchorView: anchorView,
+			delay: 0
+		)
+		precondition(SidebarSpaceHoverPillController.shared.isVisible,
+		             "Space hover pill controller must present synchronously when delay == 0")
+		precondition(SidebarSpaceHoverPillController.shared.activeModel == pillModel)
+		SidebarSpaceHoverPillController.shared.resetForTesting()
+		precondition(!SidebarSpaceHoverPillController.shared.isVisible)
+
+		// 2. Solid Space icon rendering verification (non-empty solid alpha coverage at 14pt/28px).
+		for icon in [ArcCustomSpaceIcon.planet, .music, .terminal, .copy] {
+			let pixelSize = 28
+			var pixels = [UInt8](repeating: 0, count: pixelSize * pixelSize * 4)
+			let colorSpace = CGColorSpaceCreateDeviceRGB()
+			let ctx = CGContext(
+				data: &pixels,
+				width: pixelSize,
+				height: pixelSize,
+				bitsPerComponent: 8,
+				bytesPerRow: pixelSize * 4,
+				space: colorSpace,
+				bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+			)!
+			icon.draw(in: ctx, rect: CGRect(x: 0, y: 0, width: pixelSize, height: pixelSize), fillColor: NSColor.black.cgColor)
+			var solidPixels = 0
+			for i in stride(from: 3, to: pixels.count, by: 4) where pixels[i] > 180 {
+				solidPixels += 1
+			}
+			let coverage = Double(solidPixels) / Double(pixelSize * pixelSize)
+			precondition(coverage >= 0.14 && coverage <= 0.85,
+			             "solid Space icon \(icon.rawValue) must render bold solid fill (coverage=\(coverage))")
+		}
+
+		// 3. Horizontal Space icon drag-to-reorder geometry + SQLite persistence + Universal Undo.
+		let idA = UUID()
+		let idB = UUID()
+		let idC = UUID()
+		let stepRight = SidebarSpaceSwitcherView.reorderedSpaceIDs(
+			currentOrder: [idA, idB, idC],
+			draggedID: idA,
+			translationX: SidebarSpaceSwitcherView.spaceButtonStride * 1.1
+		)
+		precondition(stepRight.order == [idB, idA, idC] && stepRight.stepDelta == 1,
+		             "dragging first Space icon right by one stride must swap with second Space")
+		let stepLeft = SidebarSpaceSwitcherView.reorderedSpaceIDs(
+			currentOrder: [idB, idA, idC],
+			draggedID: idC,
+			translationX: -SidebarSpaceSwitcherView.spaceButtonStride * 2.1
+		)
+		precondition(stepLeft.order == [idC, idB, idA] && stepLeft.stepDelta == -2,
+		             "dragging last Space icon left by two strides must move it to front")
+
+		ImporterMockSDK.reset()
+		var api = ImporterMockSDK.makeAPI()
+		withUnsafePointer(to: &api) { ptr in
+			let store = try! WorkspaceStore.inMemory()
+			try! store.bootstrapIfNeeded()
+			let base = try! store.loadSnapshot()
+			let profileID = base.profiles[0].id
+			let s1 = base.spaces[0]
+			let s2 = SpaceRecord(profileID: profileID, name: "Dev", iconName: "arc.terminal", sortOrder: 1)
+			let s3 = SpaceRecord(profileID: profileID, name: "Docs", iconName: "arc.copy", sortOrder: 2)
+			try! store.createSpace(s2)
+			try! store.createSpace(s3)
+
+			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { coordinator.stop() }
+
+			let targetOrder = [s3.id, s1.id, s2.id]
+			coordinator.layout.sidebar.model.reorderSpaces(targetOrder)
+			let persisted = try! store.loadSnapshot().spaces
+			precondition(persisted.map(\.id) == targetOrder,
+			             "Space switcher drag-reorder must persist new sortOrder in SQLite")
+			precondition(persisted.map(\.sortOrder) == [0, 1, 2])
+
+			precondition(coordinator.undoWorkspaceAction(), "Space switcher drag-reorder must record an undoable action")
+			let undone = try! store.loadSnapshot().spaces
+			precondition(undone.map(\.id) == [s1.id, s2.id, s3.id],
+			             "Universal Undo must revert Space switcher icon drag-reorder cleanly")
+		}
+	}
+
+	static func testImportedTodayTabsWithOldSourceTimestampsSurviveAutoArchive() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+
+		let arcDir = tempDir.appendingPathComponent("Arc", isDirectory: true)
+		try! FileManager.default.createDirectory(at: arcDir, withIntermediateDirectories: true)
+
+		// Source Today tabs with 7-day-old createdAt and timeLastActiveAt timestamps.
+		let sevenDaysAgoCocoa = Date().addingTimeInterval(-7 * 24 * 3600).timeIntervalSinceReferenceDate
+		let sidebarPayload: [String: Any] = [
+			"version": 1,
+			"sidebar": [
+				"containers": [
+					["global": [:]],
+					[
+						"spaces": [
+							"sp-main",
+							[
+								"id": "sp-main",
+								"title": "Main",
+								"profile": ["default": true],
+								"customInfo": ["iconType": ["icon": "planet"]],
+								"containerIDs": ["pinned", "c-pinned", "unpinned", "c-today"]
+							]
+						],
+						"items": [
+							"c-pinned", ["id": "c-pinned", "childrenIds": [], "data": ["itemContainer": [:]]],
+							"c-today", ["id": "c-today", "childrenIds": ["t-old-1", "t-old-2"], "data": ["itemContainer": [:]]],
+							"t-old-1", [
+								"id": "t-old-1",
+								"createdAt": sevenDaysAgoCocoa,
+								"data": ["tab": ["savedTitle": "Old Today 1", "savedURL": "https://old-today-1.example", "timeLastActiveAt": sevenDaysAgoCocoa]]
+							],
+							"t-old-2", [
+								"id": "t-old-2",
+								"createdAt": sevenDaysAgoCocoa,
+								"data": ["tab": ["savedTitle": "Old Today 2", "savedURL": "https://old-today-2.example"]]
+							]
+						]
+					]
+				]
+			]
+		]
+		let windowsPayload: [String: Any] = [
+			"lastFocusedSpaceID": "sp-main",
+			"windows": [[
+				"focusedSpaceID": "sp-main",
+				"itemLastActiveDates": ["t-old-1", sevenDaysAgoCocoa, "t-old-2", sevenDaysAgoCocoa]
+			]]
+		]
+		try! writeJSON(sidebarPayload, to: arcDir.appendingPathComponent("StorableSidebar.json"))
+		try! writeJSON(windowsPayload, to: arcDir.appendingPathComponent("StorableWindows.json"))
+
+		ImporterMockSDK.reset()
+		var api = ImporterMockSDK.makeAPI()
+		withUnsafePointer(to: &api) { ptr in
+			let store = try! WorkspaceStore.inMemory()
+			try! store.bootstrapIfNeeded()
+			let snap = try! store.loadSnapshot()
+			let resolver = ProfileImportResolver(
+				existingProfileKeys: Set(snap.profiles.map(\.engineKey)),
+				existingProfiles: snap.profiles
+			)
+			let rawBundle = try! ArcImporter.buildBundle(
+				from: arcDir,
+				profiles: [],
+				selectedCategories: [.spacesAndTabs],
+				resolver: resolver,
+				baseSortOrder: 1
+			)
+			let dedup = ImportDeduplicator.apply(
+				bundle: rawBundle,
+				browser: .arc,
+				mode: .mergeSkipDuplicates,
+				targetProfileID: nil,
+				context: ImportDeduplicator.Context(
+					existingProfiles: snap.profiles,
+					existingSpaces: snap.spaces,
+					existingItems: snap.items,
+					existingProvenance: []
+				)
+			)
+			try! store.applyImportBundle(dedup.bundle, setActiveSpaceID: dedup.bundle.activeSpaceID)
+
+			let coordinator = BrowserSessionCoordinator(api: ptr, store: store, showWindow: false)
+			defer { coordinator.stop() }
+
+			// Running Auto-Archive sweep immediately after import (default 12h schedule) must NOT delete imported Today tabs.
+			let archivedNow = coordinator.runAutoArchiveSweep(now: Date())
+			precondition(archivedNow.isEmpty,
+			             "newly imported Today tabs with old source timestamps must survive Auto-Archive sweep (archived=\(archivedNow.count))")
+
+			let liveAfterSweep = try! store.loadSnapshot().items.filter { $0.section == .today && $0.kind == .tab }
+			precondition(liveAfterSweep.count == 2,
+			             "both imported Today tabs must remain live in sidebar_items after Auto-Archive sweep (got \(liveAfterSweep.count))")
+			precondition(coordinator.layout.sidebar.model.todayNodes.count == 2,
+			             "both imported Today tabs must remain visible in SidebarViewModel")
 		}
 	}
 }

@@ -210,14 +210,19 @@ enum SidebarDragAndMiddleClickTests {
 		precondition(abs(sixFrames[3].minY - (SidebarAppearance.favoriteTileHeight + SidebarAppearance.favoriteGridSpacing)) < 0.01)
 		let sixHeight = SidebarFavoritesGridView.gridHeight(for: 6, containerWidth: width)
 
-		// 7 tiles -> 4x2 grid (same 2-row height, smooth tile reflow without overlap)
+		// 7 tiles -> 3-column grid (3+3+1 rows, smooth tile reflow without overlap)
 		let sevenFrames = SidebarFavoritesGridView.slotFrames(count: 7, containerWidth: width)
 		precondition(sevenFrames.count == 7)
-		let expectedFourColWidth = (width - 3 * SidebarAppearance.favoriteGridSpacing) / 4
-		precondition(abs(sevenFrames[0].width - expectedFourColWidth) < 0.01)
-		precondition(sevenFrames[3].minY == 0, "4th tile must reflow onto row 0 when expanding from 3x2 to 4x2")
-		precondition(sevenFrames[4].minX == 0, "5th tile must begin row 1 at x = 0")
-		precondition(abs(SidebarFavoritesGridView.gridHeight(for: 7, containerWidth: width) - sixHeight) < 0.01)
+		precondition(abs(sevenFrames[0].width - expectedThreeColWidth) < 0.01)
+		precondition(sevenFrames[0].minY == 0 && sevenFrames[2].minY == 0,
+		             "row 0 must hold at most 3 tiles")
+		precondition(sevenFrames[3].minX == 0 && sevenFrames[3].minY > 0,
+		             "4th tile must begin row 1 at x = 0")
+		precondition(sevenFrames[6].minX == 0 && sevenFrames[6].minY > sevenFrames[3].maxY,
+		             "7th tile must begin row 2 at x = 0")
+		let expectedThreeRowHeight = 3 * SidebarAppearance.favoriteTileHeight + 2 * SidebarAppearance.favoriteGridSpacing
+		precondition(abs(SidebarFavoritesGridView.gridHeight(for: 7, containerWidth: width) - expectedThreeRowHeight) < 0.01)
+		precondition(SidebarFavoritesGridView.gridHeight(for: 7, containerWidth: width) > sixHeight)
 
 		for i in 0..<sevenFrames.count {
 			for j in (i + 1)..<sevenFrames.count {
@@ -242,7 +247,7 @@ enum SidebarDragAndMiddleClickTests {
 	}
 
 	static func testFavoritesGridOneTwoThreeFourColumnLayoutAndDropTargeting() {
-		// 1. Width-based column capacity across all 4 column tiers (1, 2, 3, 4)
+		// 1. Width-based column capacity capped at 3 columns across all sidebar widths
 		precondition(SidebarFavoritesGridView.columnCount(for: 100) == 1,
 		             "ultra-narrow Favorites container (<120pt) must fall back to 1 column")
 		precondition(SidebarFavoritesGridView.columnCount(for: 170) == 2,
@@ -253,47 +258,51 @@ enum SidebarDragAndMiddleClickTests {
 		             "minimum sidebar width (\(minSidebarInnerWidth)pt grid) must cleanly drop to 2 columns")
 		precondition(SidebarFavoritesGridView.columnCount(for: 220) == 3)
 		precondition(SidebarFavoritesGridView.columnCount(for: 252) == 3)
-		precondition(SidebarFavoritesGridView.columnCount(for: 285) == 4)
-		precondition(SidebarFavoritesGridView.columnCount(for: 392) == 4)
+		precondition(SidebarFavoritesGridView.columnCount(for: 285) == 3,
+		             "Favorites grid must never exceed 3 columns at wide widths")
+		precondition(SidebarFavoritesGridView.columnCount(for: 392) == 3,
+		             "Favorites grid must never exceed 3 columns at 392pt inner width")
+		precondition(SidebarFavoritesGridView.columnCount(for: 420) == 3,
+		             "Favorites grid must never exceed 3 columns at 420pt inner width")
 
-		// 2. Item-count + width column matrix across 1/2/3/4 columns
-		for count in 1...8 {
+		// 2. Item-count + width column matrix (max 3 columns across 1..12 items and 220pt..420pt sidebars)
+		for count in 1...12 {
 			precondition(SidebarFavoritesGridView.columnCount(for: count, containerWidth: 100) == 1,
 			             "ultra-narrow width must keep 1 column for count \(count)")
 		}
 		precondition(SidebarFavoritesGridView.columnCount(for: 1, containerWidth: minSidebarInnerWidth) == 1)
-		for count in 2...8 {
+		for count in 2...12 {
 			precondition(SidebarFavoritesGridView.columnCount(for: count, containerWidth: minSidebarInnerWidth) == 2,
 			             "narrow sidebar width must cap Favorites at 2 columns for count \(count)")
 		}
 
-		// Standard sidebar width (240pt): balanced row distribution across counts 1..12
-		// 1->1, 2->2, 3->3, 4->2 (2+2), 5->3 (3+2), 6->3 (3+3), 7->4 (4+3), 8->4 (4+4),
-		// 9->3 (3+3+3), 10->4 (4+4+2), 11->4 (4+4+3), 12->4 (4+4+4)
-		let expectedStandard: [Int: Int] = [
+		// Standard and wide sidebar widths (inner width >= 210pt): max 3 columns with balanced rows
+		// 1->1, 2->2, 3->3, 4->2 (2+2), 5->3 (3+2), 6->3 (3+3), 7->3 (3+3+1), 8->3 (3+3+2),
+		// 9->3 (3+3+3), 10->3 (3+3+3+1), 11->3 (3+3+3+2), 12->3 (3+3+3+3)
+		let expectedBalanced: [Int: Int] = [
 			1: 1, 2: 2, 3: 3, 4: 2, 5: 3, 6: 3,
-			7: 4, 8: 4, 9: 3, 10: 4, 11: 4, 12: 4
+			7: 3, 8: 3, 9: 3, 10: 3, 11: 3, 12: 3
 		]
-		for (count, expectedCols) in expectedStandard {
-			precondition(SidebarFavoritesGridView.columnCount(for: count, containerWidth: 240) == expectedCols,
-			             "standard width (240pt) with \(count) favorites must balance to \(expectedCols) columns")
+		let sidebarWidths: [CGFloat] = [220, 240, 260, 272, 300, 310, 340, 380, 420]
+		for sidebarWidth in sidebarWidths {
+			let innerWidth = sidebarWidth - SidebarFavoritesGridView.horizontalPadding * 2
+			for count in 1...12 {
+				let cols = SidebarFavoritesGridView.columnCount(for: count, containerWidth: innerWidth)
+				precondition(cols <= 3,
+				             "Favorites grid must never exceed 3 columns (sidebar=\(sidebarWidth), count=\(count), got \(cols))")
+				if innerWidth >= SidebarFavoritesGridView.twoColumnMaxWidth {
+					precondition(cols == expectedBalanced[count]!,
+					             "sidebar width \(sidebarWidth)pt with \(count) favorites must balance to \(expectedBalanced[count]!) columns (got \(cols))")
+				}
+			}
 		}
-
-		// Wide sidebar width (310pt): 4 fits in 1 row (4 cols), 5 transitions to 3+2 (3 cols),
-		// 6 stays 3+3 (3 cols), 7..8 use 4 cols, 9 balances to 3+3+3 (3 cols), 10..12 use 4 cols
-		let expectedWide: [Int: Int] = [
-			1: 1, 2: 2, 3: 3, 4: 4, 5: 3, 6: 3,
-			7: 4, 8: 4, 9: 3, 10: 4, 11: 4, 12: 4, 13: 4
-		]
-		for (count, expectedCols) in expectedWide {
-			precondition(SidebarFavoritesGridView.columnCount(for: count, containerWidth: 310) == expectedCols,
-			             "wide width (310pt) with \(count) favorites must balance to \(expectedCols) columns")
-		}
-		// Verify 4->5 transition in wide sidebar drops from 4 columns to 3 columns with aligned 2nd row
+		// Verify 4->5 transition and 8-item layout in wide sidebar (310pt inner width)
 		let wideFourFrames = SidebarFavoritesGridView.slotFrames(count: 4, containerWidth: 310)
 		let wideFiveFrames = SidebarFavoritesGridView.slotFrames(count: 5, containerWidth: 310)
-		precondition(wideFourFrames.allSatisfy { $0.minY == 0 },
-		             "4 favorites in wide sidebar must sit on a single row")
+		let wideEightFrames = SidebarFavoritesGridView.slotFrames(count: 8, containerWidth: 310)
+		precondition(wideFourFrames[0].minY == 0 && wideFourFrames[1].minY == 0 &&
+		             wideFourFrames[2].minY > 0 && wideFourFrames[3].minY == wideFourFrames[2].minY,
+		             "4 favorites in wide sidebar must render as 2+2, never 4 in one row")
 		precondition(wideFiveFrames[0].minY == 0 && wideFiveFrames[1].minY == 0 && wideFiveFrames[2].minY == 0,
 		             "5 favorites in wide sidebar must place 3 tiles in row 1")
 		precondition(wideFiveFrames[3].minY > 0 && wideFiveFrames[4].minY == wideFiveFrames[3].minY &&
@@ -301,22 +310,31 @@ enum SidebarDragAndMiddleClickTests {
 		             abs(wideFiveFrames[4].minX - wideFiveFrames[1].minX) < 0.01 &&
 		             abs(wideFiveFrames[3].width - wideFiveFrames[0].width) < 0.01,
 		             "5 favorites row 2 must left-align 2 tiles matching row 1 column width")
+		precondition(wideEightFrames[0].minY == 0 && wideEightFrames[2].minY == 0 &&
+		             wideEightFrames[3].minY > 0 && wideEightFrames[5].minY == wideEightFrames[3].minY &&
+		             wideEightFrames[6].minY > wideEightFrames[5].maxY && wideEightFrames[7].minY == wideEightFrames[6].minY,
+		             "8 favorites in wide sidebar must render as 3+3+2, never 4+4")
 
-		// 3. Geometry & zero-overlap invariants across counts 1..12 and widths spanning 1/2/3/4 columns
-		let widths: [CGFloat] = [100, minSidebarInnerWidth, 220, 252, 310]
+		// 3. Geometry, max-3-per-row, and zero-overlap invariants across counts 1..12 and widths 100pt..404pt
+		let widths: [CGFloat] = [100, minSidebarInnerWidth, 220, 252, 310, 404]
 		for width in widths {
 			for count in 1...12 {
 				let frames = SidebarFavoritesGridView.slotFrames(count: count, containerWidth: width)
 				let totalHeight = SidebarFavoritesGridView.gridHeight(for: count, containerWidth: width)
 				precondition(frames.count == count)
+				var rowCounts: [Int: Int] = [:]
 				for i in 0..<frames.count {
 					precondition(frames[i].minX >= -0.01 && frames[i].maxX <= width + 0.01)
 					precondition(frames[i].minY >= -0.01 && frames[i].maxY <= totalHeight + 0.01)
+					let rowBucket = Int(round(frames[i].minY))
+					rowCounts[rowBucket, default: 0] += 1
 					for j in (i + 1)..<frames.count {
 						precondition(!frames[i].intersects(frames[j]),
 						             "favorite tiles must never overlap for count=\(count), width=\(width)")
 					}
 				}
+				precondition(rowCounts.values.allSatisfy { $0 <= 3 },
+				             "no Favorites row may ever contain more than 3 tiles (count=\(count), width=\(width), rows=\(rowCounts))")
 			}
 		}
 
@@ -403,7 +421,7 @@ enum SidebarDragAndMiddleClickTests {
 		)
 		precondition(reorderedSlots.map(\.id) == [fav1.id.uuidString, fav2.id.uuidString, fav0.id.uuidString, fav3.id.uuidString])
 
-		// 5. Morphing drag preview reflects 1/2/3/4 column widths cleanly
+		// 5. Morphing drag preview reflects 1/2/3 column widths cleanly and stays capped at 3 columns
 		let oneColDragged = DragPreviewPanelController.metrics(
 			for: .favoriteTile, sidebarWidth: 240, favoriteCount: 1, isDraggedFavorite: true
 		)
@@ -413,17 +431,17 @@ enum SidebarDragAndMiddleClickTests {
 		let threeColTarget = DragPreviewPanelController.metrics(
 			for: .favoriteTile, sidebarWidth: 240, favoriteCount: 2, isDraggedFavorite: false
 		)
-		let fourColTarget = DragPreviewPanelController.metrics(
+		let sevenItemTarget = DragPreviewPanelController.metrics(
 			for: .favoriteTile, sidebarWidth: 240, favoriteCount: 6, isDraggedFavorite: false
 		)
 		precondition(
 			oneColDragged.width > twoColTarget.width
 				&& twoColTarget.width > threeColTarget.width
-				&& threeColTarget.width > fourColTarget.width,
-			"favorite drag preview width must scale monotonically across 1 -> 2 -> 3 -> 4 columns"
+				&& abs(threeColTarget.width - sevenItemTarget.width) < 0.01,
+			"favorite drag preview width must scale across 1 -> 2 -> 3 columns and cap at 3 columns"
 		)
 
-		// 6. Live hosted SidebarContainerView renders 1/2/3/4 column tile geometries accurately
+		// 6. Live hosted SidebarContainerView renders 1/2/3 column tile geometries accurately (never 4 per row)
 		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: 0, y: 0, width: 420, height: 640),
 			styleMask: [.titled, .closable],
@@ -455,11 +473,11 @@ enum SidebarDragAndMiddleClickTests {
 			return items.compactMap { findFavoriteFrame(for: $0.id, in: sidebar) }
 		}
 
-		let allFavs = (0..<7).map { idx in
+		let allFavs = (0..<8).map { idx in
 			SidebarFavoriteItem(id: UUID(), title: "Fav \(idx)", urlString: "https://fav\(idx).example/", isLive: true)
 		}
 
-		// Standard width (272pt sidebar -> 256pt inner grid with 8pt outer padding): 1 -> 1 col, 2 -> 2 cols, 3 -> 3 cols, 4 -> 2x2, 7 -> 4x2
+		// Standard width (272pt sidebar -> 256pt inner grid with 8pt outer padding): 1 -> 1 col, 2 -> 2 cols, 3 -> 3 cols, 4 -> 2x2, 7 -> 3+3+1, 8 -> 3+3+2
 		let liveOne = layoutFavorites(Array(allFavs.prefix(1)), sidebarWidth: 272)
 		precondition(liveOne.count == 1 && abs(liveOne[0].minX - 8) < 1.0 && abs(liveOne[0].width - 256) < 2.0,
 		             "1 favorite must render full-width 1 column with 8pt outer padding (got \(liveOne))")
@@ -481,13 +499,25 @@ enum SidebarDragAndMiddleClickTests {
 			"4 favorites at standard width must render as a 2x2 grid (got \(liveFour))"
 		)
 
-		let liveSeven = layoutFavorites(allFavs, sidebarWidth: 272)
+		let liveSeven = layoutFavorites(Array(allFavs.prefix(7)), sidebarWidth: 272)
 		precondition(
 			liveSeven.count == 7
-				&& abs(liveSeven[0].minY - liveSeven[3].minY) < 1.0
-				&& abs(liveSeven[4].minY - liveSeven[6].minY) < 1.0
-				&& abs(liveSeven[0].minY - liveSeven[4].minY) > 40,
-			"7 favorites at standard width must render as a 4x2 grid (got \(liveSeven))"
+				&& abs(liveSeven[0].minY - liveSeven[2].minY) < 1.0
+				&& abs(liveSeven[3].minY - liveSeven[5].minY) < 1.0
+				&& abs(liveSeven[0].minY - liveSeven[3].minY) > 40
+				&& abs(liveSeven[3].minY - liveSeven[6].minY) > 40,
+			"7 favorites at standard width must render as 3+3+1 (got \(liveSeven))"
+		)
+
+		let liveEight = layoutFavorites(allFavs, sidebarWidth: 272)
+		precondition(
+			liveEight.count == 8
+				&& abs(liveEight[0].minY - liveEight[2].minY) < 1.0
+				&& abs(liveEight[3].minY - liveEight[5].minY) < 1.0
+				&& abs(liveEight[6].minY - liveEight[7].minY) < 1.0
+				&& abs(liveEight[0].minY - liveEight[3].minY) > 40
+				&& abs(liveEight[3].minY - liveEight[6].minY) > 40,
+			"8 favorites at standard width must render as 3+3+2 (got \(liveEight))"
 		)
 
 		// Narrow width (220pt sidebar = minimumWidth -> 204pt grid): 6 favorites must drop to 2 columns
@@ -499,11 +529,24 @@ enum SidebarDragAndMiddleClickTests {
 			"6 favorites at narrowest sidebar width must drop to 2 columns (got \(liveNarrowSix))"
 		)
 
-		// Wide width (340pt sidebar -> 320pt grid): 4 favorites must expand to 4x1
+		// Wide widths (340pt and 420pt sidebar): never exceed 3 columns per row (4 -> 2+2, 8 -> 3+3+2)
 		let liveWideFour = layoutFavorites(Array(allFavs.prefix(4)), sidebarWidth: 340)
 		precondition(
-			liveWideFour.count == 4 && abs(liveWideFour[0].minY - liveWideFour[3].minY) < 1.0,
-			"4 favorites at wide sidebar width must render in a single 4-column row (got \(liveWideFour))"
+			liveWideFour.count == 4
+				&& abs(liveWideFour[0].minY - liveWideFour[1].minY) < 1.0
+				&& abs(liveWideFour[2].minY - liveWideFour[3].minY) < 1.0
+				&& abs(liveWideFour[0].minY - liveWideFour[2].minY) > 40,
+			"4 favorites at wide sidebar width must render as 2x2, never 4 in one row (got \(liveWideFour))"
+		)
+		let liveWideEight = layoutFavorites(allFavs, sidebarWidth: 420)
+		precondition(
+			liveWideEight.count == 8
+				&& abs(liveWideEight[0].minY - liveWideEight[2].minY) < 1.0
+				&& abs(liveWideEight[3].minY - liveWideEight[5].minY) < 1.0
+				&& abs(liveWideEight[6].minY - liveWideEight[7].minY) < 1.0
+				&& abs(liveWideEight[0].minY - liveWideEight[3].minY) > 40
+				&& abs(liveWideEight[3].minY - liveWideEight[6].minY) > 40,
+			"8 favorites at 420pt sidebar width must render as 3+3+2, never 4+4 (got \(liveWideEight))"
 		)
 	}
 
@@ -2023,7 +2066,7 @@ enum SidebarDragAndMiddleClickTests {
 		precondition(resolvedFav1.mode == .landOnItem(itemID: fav1.id, style: .favoriteTile, cornerRadius: SidebarAppearance.favoriteTileRadius, depth: 0))
 		assertRectsClose(resolvedFav1.frameInScreen, hostedFav1, tolerance: 1.5, "1-col Favorite landing rect must match hosted tile")
 
-		// 2. Multi-column Favorites (2, 3, and 4 columns) all resolve exact tile rects.
+		// 2. Multi-column Favorites (2 and 3 columns, multi-row) all resolve exact tile rects.
 		let fav2 = SidebarFavoriteItem(id: UUID(), title: "Mail", urlString: "https://mail.example/", isLive: true)
 		let fav3 = SidebarFavoriteItem(id: UUID(), title: "Chat", urlString: "https://chat.example/", isLive: true)
 		let fav4 = SidebarFavoriteItem(id: UUID(), title: "Cal", urlString: "https://cal.example/", isLive: true)

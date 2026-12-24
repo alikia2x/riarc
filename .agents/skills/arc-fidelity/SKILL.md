@@ -33,3 +33,8 @@ Original macOS Arc is the sole visual and behavioral target for RiArc UI surface
 - Write short, plain, action-oriented copy tailored for normal macOS users, matching Arc's natural consumer tone.
 - Never leak internal engineering rules, implementation mechanics (such as process/WebContents/SQLite/TCC/payload/dry-run jargon), or defensive disclaimers into UI text, modals, tooltips, empty states, or toasts.
 - Prefer direct verbs and concise sentences over multi-sentence caveats or parenthetical developer explanations.
+
+## 6. Visual Verification of UI, Layout, and Icon Work
+
+- Automated unit tests cannot verify visual quality or Arc fidelity. Never assert layout numbers, spacing constants, colors, or copy strings in unit tests as a substitute for visual checks.
+- Verify UI, layout, and icon changes against original Arc reference screenshots via rendered output: inspect headless offscreen 2x Retina PNGs directly with `read_file` when running headless, or perform live app verification.

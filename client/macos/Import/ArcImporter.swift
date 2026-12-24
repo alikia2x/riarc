@@ -356,12 +356,8 @@ enum ArcImporter {
 			}
 		}
 
-		// Spaces & their pinned/today containers
-		let spacePairs = alternatingPairs(
-			from: primaryContainer["spaces"],
-			transformKey: { $0 as? String },
-			transformValue: { $0 as? [String: Any] }
-		)
+		// Spaces & their pinned/today containers (respecting Arc's authoritative space order).
+		let spacePairs = orderedSpacePairs(from: root, primaryContainer: primaryContainer)
 
 		var importedSpaces: [SpaceRecord] = []
 		var spaceIDMap: [String: UUID] = [:]
@@ -689,6 +685,90 @@ enum ArcImporter {
 
 	private static func stringArray(_ raw: Any?) -> [String] {
 		(raw as? [Any])?.compactMap { $0 as? String } ?? []
+	}
+
+	/// Extracts Space pairs from `primaryContainer["spaces"]` and orders them according to
+	/// Arc's authoritative ordered Space ID list when present (`orderedSpaceIDs` / `spaceIDs`
+	/// on the container, `firebaseSyncState.syncData.orderedSpaceIDs.value`, or
+	/// `sidebarSyncState.container.value.orderedSpaceIDs`).
+	/// When an external ordered list only covers a subset of spaces (e.g. synced-only spaces),
+	/// only those matched slots are permuted in-place so unsynced local spaces keep their positions.
+	static func orderedSpacePairs(
+		from root: [String: Any],
+		primaryContainer: [String: Any]
+	) -> [(String, [String: Any])] {
+		let rawPairs = alternatingPairs(
+			from: primaryContainer["spaces"],
+			transformKey: { $0 as? String },
+			transformValue: { $0 as? [String: Any] }
+		)
+		guard rawPairs.count > 1 else { return rawPairs }
+
+		let pairIDs = rawPairs.map { ($0.1["id"] as? String) ?? $0.0 }
+		let pairIDSet = Set(pairIDs)
+
+		let containerOrderedIDs = stringArray(primaryContainer["orderedSpaceIDs"])
+		let containerSpaceIDs = stringArray(primaryContainer["spaceIDs"])
+
+		let fbSyncData = (root["firebaseSyncState"] as? [String: Any])?["syncData"] as? [String: Any]
+		let fbOrderedDict = fbSyncData?["orderedSpaceIDs"] as? [String: Any]
+		let fbOrderedIDs = stringArray(fbOrderedDict?["value"])
+		let fbChangeDate = fbOrderedDict?["lastChangeDate"] as? Double ?? -.infinity
+
+		let ssSync = root["sidebarSyncState"] as? [String: Any]
+		let ssContainer = (ssSync?["container"] as? [String: Any])?["value"] as? [String: Any]
+		let ssOrderedIDs = stringArray(ssContainer?["orderedSpaceIDs"])
+		let ssSyncDate = ssSync?["lastSuccessfulSyncDate"] as? Double ?? -.infinity
+
+		let chosenOrder: [String]
+		if !containerOrderedIDs.isEmpty {
+			chosenOrder = containerOrderedIDs
+		} else if !containerSpaceIDs.isEmpty {
+			chosenOrder = containerSpaceIDs
+		} else {
+			let fbMatches = fbOrderedIDs.filter { pairIDSet.contains($0) }.count
+			let ssMatches = ssOrderedIDs.filter { pairIDSet.contains($0) }.count
+			if fbMatches >= 2 && ssMatches >= 2 {
+				if fbMatches != ssMatches {
+					chosenOrder = fbMatches > ssMatches ? fbOrderedIDs : ssOrderedIDs
+				} else {
+					chosenOrder = fbChangeDate >= ssSyncDate ? fbOrderedIDs : ssOrderedIDs
+				}
+			} else if fbMatches >= 2 {
+				chosenOrder = fbOrderedIDs
+			} else if ssMatches >= 2 {
+				chosenOrder = ssOrderedIDs
+			} else {
+				return rawPairs
+			}
+		}
+
+		var rankByID: [String: Int] = [:]
+		for (index, id) in chosenOrder.enumerated() where rankByID[id] == nil {
+			rankByID[id] = index
+		}
+
+		var matchedSlotIndices: [Int] = []
+		var matchedPairs: [(rank: Int, originalIndex: Int, pair: (String, [String: Any]))] = []
+		for (idx, pair) in rawPairs.enumerated() {
+			let spaceID = (pair.1["id"] as? String) ?? pair.0
+			if let rank = rankByID[spaceID] ?? rankByID[pair.0] {
+				matchedSlotIndices.append(idx)
+				matchedPairs.append((rank: rank, originalIndex: idx, pair: pair))
+			}
+		}
+		guard matchedPairs.count >= 2 else { return rawPairs }
+
+		matchedPairs.sort { lhs, rhs in
+			if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
+			return lhs.originalIndex < rhs.originalIndex
+		}
+
+		var result = rawPairs
+		for (slotPos, targetIndex) in matchedSlotIndices.enumerated() {
+			result[targetIndex] = matchedPairs[slotPos].pair
+		}
+		return result
 	}
 
 	// MARK: - Profiles, Containers, and Windows

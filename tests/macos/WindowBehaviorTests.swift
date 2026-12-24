@@ -190,6 +190,7 @@ enum WindowBehaviorTests {
 		testCmdWOnAuxiliaryWindows()
 		testWindowCornerMaskAndBorderInvariants()
 		testWindowResizeAndZoomSyncsAllVisibleViewsAndLayers()
+		testStartupWindowRestorationFrameAtPresentationAndUnzoom()
 		print("WindowBehaviorTests passed.")
 	}
 
@@ -937,5 +938,168 @@ enum WindowBehaviorTests {
 		verifyResizeScenario(label: "active-tab-docked", attachMockWebView: true, pinnedSidebar: true)
 		verifyResizeScenario(label: "empty-stage-floating", attachMockWebView: false, pinnedSidebar: false)
 		verifyResizeScenario(label: "active-tab-floating", attachMockWebView: true, pinnedSidebar: false)
+	}
+
+	private static func testStartupWindowRestorationFrameAtPresentationAndUnzoom() {
+		let originalProvider = WindowTitlebarDoubleClick.actionProvider
+		defer { WindowTitlebarDoubleClick.actionProvider = originalProvider }
+		WindowTitlebarDoubleClick.actionProvider = { .maximize }
+
+		// Multi-screen target screen selection for zoomed startup.
+		let primaryScreen = NSRect(x: 0, y: 25, width: 1440, height: 875)
+		let secondaryScreen = NSRect(x: 1440, y: 0, width: 1920, height: 1055)
+		let secondaryUnzoomed = NSRect(x: 1600, y: 120, width: 1000, height: 700)
+		precondition(
+			WindowFramePersistence.targetScreenFrame(for: secondaryUnzoomed, screens: [primaryScreen, secondaryScreen]) == secondaryScreen,
+			"zoomed startup must pick the screen containing the saved unzoomed frame"
+		)
+		let disconnectedUnzoomed = NSRect(x: 4000, y: 120, width: 1000, height: 700)
+		precondition(
+			WindowFramePersistence.targetScreenFrame(for: disconnectedUnzoomed, screens: [primaryScreen, secondaryScreen]) == primaryScreen,
+			"zoomed startup for an offscreen saved frame must fall back to the primary screen"
+		)
+
+		let screens = NSScreen.screens.map(\.visibleFrame)
+		guard let visibleFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else {
+			return
+		}
+		let savedUnzoomedFrame = NSRect(
+			x: visibleFrame.minX + 90,
+			y: visibleFrame.minY + 70,
+			width: min(920, max(620, visibleFrame.width - 180)),
+			height: min(640, max(420, visibleFrame.height - 140))
+		)
+		let expectedUnzoomedFrame = WindowFramePersistence.resolvedFrame(
+			from: savedUnzoomedFrame,
+			minSize: NSSize(width: 620, height: 420),
+			screens: screens
+		)
+		let savedDescriptor = "\(Int(savedUnzoomedFrame.origin.x)) \(Int(savedUnzoomedFrame.origin.y)) \(Int(savedUnzoomedFrame.width)) \(Int(savedUnzoomedFrame.height))"
+
+		// 1. Zoomed startup: window is already at screen visibleFrame before makeKeyAndOrderFront,
+		//    and unzooming via titlebar double-click restores the saved unzoomed frame.
+		do {
+			let (defaults, suiteName) = makeIsolatedDefaults()
+			defer { defaults.removePersistentDomain(forName: suiteName) }
+			let prefs = BrowserPreferences(userDefaults: defaults)
+			prefs.setWindowFrameDescriptor(savedDescriptor)
+			prefs.setWindowZoomed(true)
+
+			MockWindowSDK.reset()
+			var api = MockWindowSDK.makeAPI()
+			let store = try! WorkspaceStore.inMemory()
+			withUnsafePointer(to: &api) { ptr in
+				let coordinator = BrowserSessionCoordinator(
+					api: ptr,
+					store: store,
+					showWindow: true,
+					preferences: prefs
+				)
+				defer { coordinator.stop() }
+
+				let window = coordinator.window
+				let layout = coordinator.layout
+				let expectedZoomedFrame = WindowFramePersistence.targetScreenFrame(
+					for: expectedUnzoomedFrame,
+					screens: screens
+				) ?? visibleFrame
+
+				precondition(window.frameAtPresentation == expectedZoomedFrame,
+				             "zoomed startup must present window already at final zoomed frame (got \(String(describing: window.frameAtPresentation)), expected \(expectedZoomedFrame))")
+				precondition(window.frame == expectedZoomedFrame,
+				             "zoomed startup window frame must match screen visibleFrame")
+				precondition(layout.bounds.size == expectedZoomedFrame.size,
+				             "zoomed startup layout must already match zoomed frame size")
+				precondition(window.isZoomed, "zoomed startup window must report isZoomed")
+				precondition(coordinator.lastUnzoomedWindowFrameDescriptor == savedDescriptor,
+				             "zoomed startup must preserve lastUnzoomedWindowFrameDescriptor")
+				precondition(prefs.windowZoomed && prefs.windowFrameDescriptor == savedDescriptor,
+				             "zoomed startup must not clobber persisted zoom or unzoomed frame prefs")
+
+				// First titlebar double-click unzooms directly to the saved unzoomed frame.
+				let topBezelPoint = NSPoint(x: layout.bounds.midX, y: layout.bounds.height - 4)
+				layout.mouseDown(with: makeMouseEvent(.leftMouseDown, at: topBezelPoint, in: window, clickCount: 2))
+				layout.mouseUp(with: makeMouseEvent(.leftMouseUp, at: topBezelPoint, in: window, clickCount: 2))
+				precondition(!window.isZoomed, "titlebar double-click after zoomed startup must unzoom window")
+				precondition(window.frame == expectedUnzoomedFrame,
+				             "unzooming after zoomed startup must restore saved unzoomed frame (got \(window.frame), expected \(expectedUnzoomedFrame))")
+				coordinator.persistCurrentWindowState()
+				precondition(!prefs.windowZoomed, "persisting after unzoom must clear windowZoomed")
+
+				// Re-zooming and unzooming again continues to round-trip cleanly.
+				layout.layoutSubtreeIfNeeded()
+				let unzoomedTopBezel = NSPoint(x: layout.bounds.midX, y: layout.bounds.height - 4)
+				layout.mouseDown(with: makeMouseEvent(.leftMouseDown, at: unzoomedTopBezel, in: window, clickCount: 2))
+				layout.mouseUp(with: makeMouseEvent(.leftMouseUp, at: unzoomedTopBezel, in: window, clickCount: 2))
+				precondition(window.isZoomed && window.frame == expectedZoomedFrame,
+				             "re-zooming after restored unzoom must return to visibleFrame")
+
+				layout.layoutSubtreeIfNeeded()
+				let reZoomedTopBezel = NSPoint(x: layout.bounds.midX, y: layout.bounds.height - 4)
+				layout.mouseDown(with: makeMouseEvent(.leftMouseDown, at: reZoomedTopBezel, in: window, clickCount: 2))
+				layout.mouseUp(with: makeMouseEvent(.leftMouseUp, at: reZoomedTopBezel, in: window, clickCount: 2))
+				precondition(!window.isZoomed && window.frame == expectedUnzoomedFrame,
+				             "unzooming a second time must still restore the unzoomed frame")
+			}
+		}
+
+		// 2. Zoomed startup with no saved frame descriptor still presents zoomed and unzooms cleanly.
+		do {
+			let (defaults, suiteName) = makeIsolatedDefaults()
+			defer { defaults.removePersistentDomain(forName: suiteName) }
+			let prefs = BrowserPreferences(userDefaults: defaults)
+			prefs.setWindowZoomed(true)
+
+			MockWindowSDK.reset()
+			var api = MockWindowSDK.makeAPI()
+			let store = try! WorkspaceStore.inMemory()
+			withUnsafePointer(to: &api) { ptr in
+				let coordinator = BrowserSessionCoordinator(
+					api: ptr,
+					store: store,
+					showWindow: true,
+					preferences: prefs
+				)
+				defer { coordinator.stop() }
+
+				let window = coordinator.window
+				let expectedZoomedFrame = (window.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? visibleFrame
+				precondition(window.frameAtPresentation == expectedZoomedFrame,
+				             "zoomed startup without saved descriptor must present at screen visibleFrame")
+				precondition(window.isZoomed)
+
+				window.performZoom(nil)
+				precondition(!window.isZoomed, "unzooming without saved descriptor must restore default unzoomed frame")
+				precondition(window.frame != expectedZoomedFrame)
+			}
+		}
+
+		// 3. Unzoomed startup: window is already at the saved unzoomed frame at presentation time.
+		do {
+			let (defaults, suiteName) = makeIsolatedDefaults()
+			defer { defaults.removePersistentDomain(forName: suiteName) }
+			let prefs = BrowserPreferences(userDefaults: defaults)
+			prefs.setWindowFrameDescriptor(savedDescriptor)
+			prefs.setWindowZoomed(false)
+
+			MockWindowSDK.reset()
+			var api = MockWindowSDK.makeAPI()
+			let store = try! WorkspaceStore.inMemory()
+			withUnsafePointer(to: &api) { ptr in
+				let coordinator = BrowserSessionCoordinator(
+					api: ptr,
+					store: store,
+					showWindow: true,
+					preferences: prefs
+				)
+				defer { coordinator.stop() }
+
+				let window = coordinator.window
+				precondition(window.frameAtPresentation == expectedUnzoomedFrame,
+				             "unzoomed startup must present window at saved unzoomed frame (got \(String(describing: window.frameAtPresentation)), expected \(expectedUnzoomedFrame))")
+				precondition(window.frame == expectedUnzoomedFrame)
+				precondition(!window.isZoomed)
+			}
+		}
 	}
 }

@@ -31,6 +31,7 @@ struct InstalledExtensionItem: Equatable, Sendable {
 
 protocol MainMenuActionDelegate: AnyObject {
 	func menuOpenSettings(tab: SettingsTab?)
+	func menuCheckForUpdates()
 	func menuCopyURLAsMarkdown()
 	func menuSelectSpace(_ spaceID: UUID)
 	func menuRestoreArchivedTab(_ archiveID: UUID)
@@ -50,6 +51,7 @@ protocol MainMenuActionDelegate: AnyObject {
 
 extension MainMenuActionDelegate {
 	func menuOpenSettings(tab: SettingsTab?) {}
+	func menuCheckForUpdates() {}
 	func menuCopyURLAsMarkdown() {}
 	func menuSelectSpace(_ spaceID: UUID) {}
 	func menuRestoreArchivedTab(_ archiveID: UUID) {}
@@ -203,6 +205,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			}
 			shared = nil
 		}
+		AppUpdaterController.shared.resetForTesting()
 	}
 
 	init(
@@ -238,6 +241,26 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		super.init()
 
 		self.settingsAdapter = CoordinatorSettingsAdapter(coordinator: coordinator, menuController: self)
+		let resolvedVersionInfo = AppVersionInfo.resolve(api: coordinator.api)
+		let coordinatorAPI = coordinator.api
+		let installDelegate = MacOSUpdateInstallDelegate(
+			onPrepareForRelaunch: { [weak coordinator] in
+				coordinator?.stop()
+			},
+			onRequestTermination: {
+				if SDKBridge.apiStructHasField(coordinatorAPI, \.request_quit),
+				   let requestQuit = coordinatorAPI.pointee.request_quit {
+					_ = requestQuit()
+				} else {
+					NSApp?.terminate(nil)
+				}
+			}
+		)
+		AppUpdaterController.shared.configure(
+			versionInfo: resolvedVersionInfo,
+			installDelegate: installDelegate
+		)
+		AppUpdaterController.shared.startAutomaticChecksIfNeeded()
 		buildMenus()
 		applyShortcutOverrides(from: preferences)
 		rebuildDynamicSpacesSection()
@@ -332,6 +355,12 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
 			keyEquivalent: ""
 		)
+		let checkForUpdatesItem = appMenu.addItem(
+			withTitle: "Check for Updates…",
+			action: #selector(checkForUpdates(_:)),
+			keyEquivalent: ""
+		)
+		checkForUpdatesItem.target = self
 		appMenu.addItem(NSMenuItem.separator())
 
 		let settingsItem = appMenu.addItem(
@@ -1159,6 +1188,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			     #selector(openGeneralSettings(_:)),
 			     #selector(openProfilesSettings(_:)),
 			     #selector(openShortcutsSettings(_:)),
+			     #selector(checkForUpdates(_:)),
 			     #selector(openHelp(_:)):
 				return true
 			default:
@@ -1232,6 +1262,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		     #selector(openGeneralSettings(_:)),
 		     #selector(openProfilesSettings(_:)),
 		     #selector(openShortcutsSettings(_:)),
+		     #selector(checkForUpdates(_:)),
 		     #selector(openHelp(_:)):
 			return true
 		default:
@@ -1241,6 +1272,15 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 
 	@objc func openSettings(_ sender: Any?) {
 		presentSettings(tab: nil)
+	}
+
+	@objc func checkForUpdates(_ sender: Any?) {
+		if let actionDelegate {
+			actionDelegate.menuCheckForUpdates()
+			return
+		}
+		presentSettings(tab: .general)
+		SettingsWindowController.shared.viewModel.checkForUpdates()
 	}
 
 	@objc func openGeneralSettings(_ sender: Any?) {
@@ -1479,5 +1519,10 @@ private final class CoordinatorSettingsAdapter: SettingsActionDelegate {
 
 	func settingsOpenImportWizard() {
 		coordinator?.presentImportWizard()
+	}
+
+	func settingsVersionInfo() -> AppVersionInfo? {
+		guard let coordinator else { return nil }
+		return AppVersionInfo.resolve(api: coordinator.api)
 	}
 }

@@ -18,6 +18,7 @@ enum ImportWizardTests {
 		testActiveImportCancellationAndCleanup()
 		testPartialFailureSummaryMetrics()
 		testDefaultActivateImportedSpaceAndNothingImportedOutcome()
+		testBrowserBrandSilhouetteIconsAndHeadlessRendering()
 		print("ImportWizardTests passed all checks.")
 	}
 
@@ -948,5 +949,80 @@ enum ImportWizardTests {
 		pumpRunLoop(until: { emptyVM.step == .summary })
 		precondition(emptyVM.summaryMetrics?.outcome == .nothingImported)
 		emptyVM.cancelAndCleanup()
+	}
+
+	// MARK: - 10. Monochrome Browser Brand Silhouette Icons & Headless Rendering
+
+	private static func testBrowserBrandSilhouetteIconsAndHeadlessRendering() {
+		// Every ImportBrowserKind must map to its expected monochrome brand silhouette glyph.
+		precondition(ImportBrowserBrandGlyphKind(browserKind: .arc) == .arc)
+		precondition(ImportBrowserBrandGlyphKind(browserKind: .chrome) == .chrome)
+		precondition(ImportBrowserBrandGlyphKind(browserKind: .chromeBeta) == .chrome)
+		precondition(ImportBrowserBrandGlyphKind(browserKind: .chromeCanary) == .chrome)
+		precondition(ImportBrowserBrandGlyphKind(browserKind: .chromium) == .chrome)
+		precondition(ImportBrowserBrandGlyphKind(browserKind: .safari) == .safari)
+		precondition(ImportBrowserBrandGlyphKind(browserKind: .safariExport) == .safari)
+		precondition(ImportBrowserBrandGlyphKind(browserKind: .firefox) == .firefox)
+		precondition(ImportBrowserBrandGlyphKind(browserKind: .brave) == .brave)
+		precondition(ImportBrowserBrandGlyphKind(browserKind: .edge) == .edge)
+		precondition(ImportBrowserBrandGlyphKind(browserKind: .vivaldi) == .vivaldi)
+		precondition(ImportBrowserBrandGlyphKind(browserKind: .htmlBookmarks) == .htmlBookmarks)
+		precondition(ImportBrowserBrandGlyphKind(browserKind: .custom) == .customFolder)
+
+		// Every vector silhouette must produce a non-empty, well-bounded path inside a 24x24 optical box.
+		let box = CGRect(x: 0, y: 0, width: 24, height: 24)
+		for kind in ImportBrowserKind.allCases {
+			let shape = ImportBrowserBrandShape(kind: kind)
+			let path = shape.path(in: box)
+			precondition(!path.isEmpty, "Brand silhouette path for \(kind.rawValue) must not be empty")
+			let bounds = path.boundingRect
+			precondition(bounds.width >= 10 && bounds.height >= 10, "Brand silhouette for \(kind.rawValue) must fill optical box proportionally")
+			precondition(
+				bounds.minX >= -0.5 && bounds.minY >= -0.5 && bounds.maxX <= 24.5 && bounds.maxY <= 24.5,
+				"Brand silhouette for \(kind.rawValue) must stay within optical bounds (got \(bounds))"
+			)
+		}
+
+		// Zero-size rect must safely return an empty path without NaN.
+		precondition(ImportBrowserBrandShape(kind: .arc).path(in: .zero).isEmpty)
+
+		// Distinct major browser families must generate distinct vector geometries.
+		let majorKinds: [ImportBrowserKind] = [.arc, .chrome, .safari, .firefox, .brave, .edge, .vivaldi, .htmlBookmarks, .custom]
+		let renderedBounds = Set(majorKinds.map { kind -> String in
+			let r = ImportBrowserBrandShape(kind: kind).path(in: box).boundingRect
+			return "\(Int((r.minX * 10).rounded())),\(Int((r.minY * 10).rounded())),\(Int((r.width * 10).rounded())),\(Int((r.height * 10).rounded()))"
+		})
+		precondition(renderedBounds.count >= 6, "Major browser silhouettes must have distinct vector geometry")
+
+		// Headless render across sourceSelection, configure, and summary with multiple browsers.
+		let browsers: [DiscoveredBrowser] = [
+			makeBrowser(kind: .arc, rootPath: "/tmp/arc-glyph", profiles: [makeProfile(kind: .arc, key: "default", name: "Default", categories: [.pinnedTabs])]),
+			makeBrowser(kind: .chrome, rootPath: "/tmp/chrome-glyph", profiles: [makeProfile(kind: .chrome, key: "Default", name: "Default", categories: [.pinnedTabs])]),
+			makeBrowser(kind: .safari, rootPath: "/tmp/safari-glyph", profiles: [makeProfile(kind: .safari, key: "default", name: "Default", categories: [.pinnedTabs])]),
+			makeBrowser(kind: .firefox, rootPath: "/tmp/firefox-glyph", profiles: [makeProfile(kind: .firefox, key: "default", name: "Default", categories: [.pinnedTabs])]),
+			makeBrowser(kind: .brave, rootPath: "/tmp/brave-glyph", profiles: [makeProfile(kind: .brave, key: "Default", name: "Default", categories: [.pinnedTabs])]),
+			makeBrowser(kind: .edge, rootPath: "/tmp/edge-glyph", profiles: [makeProfile(kind: .edge, key: "Default", name: "Default", categories: [.pinnedTabs])]),
+			makeBrowser(kind: .vivaldi, rootPath: "/tmp/vivaldi-glyph", profiles: [makeProfile(kind: .vivaldi, key: "Default", name: "Default", categories: [.pinnedTabs])]),
+			makeBrowser(kind: .custom, rootPath: "/tmp/custom-glyph", profiles: [makeProfile(kind: .custom, key: "custom", name: "Custom", categories: [.pinnedTabs])])
+		]
+
+		let vm = ImportWizardViewModel(dependencies: makeStubDependencies(browsers: browsers))
+		let window = ArcWindow()
+		window.setContentSize(NSSize(width: 900, height: 640))
+		let overlay = ImportWizardModalPresenter.present(in: window, viewModel: vm)
+		precondition(overlay != nil)
+		vm.start()
+		pumpRunLoop(until: { !vm.isDiscovering && vm.selectedBrowser != nil })
+		overlay?.layoutSubtreeIfNeeded()
+
+		vm.proceedToConfigure()
+		pumpRunLoop(until: { !vm.isPreviewLoading && vm.previewSummary != nil })
+		overlay?.layoutSubtreeIfNeeded()
+
+		vm.startImport()
+		pumpRunLoop(until: { vm.step == .summary })
+		overlay?.layoutSubtreeIfNeeded()
+
+		vm.finishAndDismiss()
 	}
 }

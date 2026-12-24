@@ -390,6 +390,12 @@ struct SidebarIconButton: View {
 }
 
 struct SidebarFavicon: View {
+	static let restingFallbackSymbol = "globe"
+	static let restingFallbackOpacity: Double = 0.55
+	static let restingFallbackWeight: Font.Weight = .regular
+	static let favoriteRestingSymbolSize: CGFloat = 15
+	static let tabRestingSymbolSize: CGFloat = 13
+
 	let image: NSImage?
 	let fallback: String
 	let tint: NSColor
@@ -405,8 +411,8 @@ struct SidebarFavicon: View {
 					.clipShape(RoundedRectangle(cornerRadius: 4))
 			} else {
 				Image(systemName: fallback)
-					.font(.system(size: 13.5))
-					.foregroundColor(Color(nsColor: tint))
+					.font(.system(size: Self.tabRestingSymbolSize, weight: Self.restingFallbackWeight))
+					.foregroundColor(Color(nsColor: tint).opacity(Self.restingFallbackOpacity))
 			}
 		}
 		.frame(width: 16, height: 16)

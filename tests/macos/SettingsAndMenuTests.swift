@@ -16,6 +16,8 @@ enum SettingsAndMenuTests {
 		testShortcutsDetailKeycapsPriorityAndGeneralSettingsRouting()
 		testSearchEngineSettingsAndEndToEndOmnibarRouting()
 		testOriginalArcMenuBarFidelityDynamicUpdatesAndRouting()
+		testSoftwareUpdateMenuSettingsAndPreferencesIntegration()
+		AppUpdaterTests.runAll()
 	}
 
 	private static func makeIsolatedDefaults() -> (UserDefaults, String) {
@@ -306,6 +308,7 @@ enum SettingsAndMenuTests {
 		var archives: [ArchiveRecord]
 		var hasActiveURL = true
 		var openedSettingsTabs: [SettingsTab?] = []
+		var checkForUpdatesCount = 0
 		var selectedSpaceIDs: [UUID] = []
 		var restoredArchiveIDs: [UUID] = []
 		var copyMarkdownCount = 0
@@ -318,6 +321,7 @@ enum SettingsAndMenuTests {
 		}
 
 		func menuOpenSettings(tab: SettingsTab?) { openedSettingsTabs.append(tab) }
+		func menuCheckForUpdates() { checkForUpdatesCount += 1 }
 		func menuCopyURLAsMarkdown() { copyMarkdownCount += 1 }
 		func menuSelectSpace(_ spaceID: UUID) { selectedSpaceIDs.append(spaceID) }
 		func menuRestoreArchivedTab(_ archiveID: UUID) { restoredArchiveIDs.append(archiveID) }
@@ -2527,6 +2531,92 @@ enum SettingsAndMenuTests {
 
 			// Help menu has Essential Keyboard Shortcuts.
 			precondition(menu.helpMenu.items.contains { $0.title == "Essential Keyboard Shortcuts" })
+		}
+	}
+
+	// MARK: - 13. Software Update Menu, Preferences & Settings Integration
+
+	private enum UpdateMenuMockSDK {
+		static let engineName = strdup("chromium")!
+		static let engineVersion = strdup("155.0.8059.84")!
+	}
+
+	static func testSoftwareUpdateMenuSettingsAndPreferencesIntegration() {
+		let (defaults, suiteName) = makeIsolatedDefaults()
+		defer { defaults.removePersistentDomain(forName: suiteName) }
+		let prefs = BrowserPreferences(userDefaults: defaults)
+
+		// 1. Update preferences default, persist across reload, and reset cleanly.
+		precondition(prefs.automaticallyChecksForUpdates == true)
+		precondition(prefs.updateChannel == .stable)
+
+		prefs.automaticallyChecksForUpdates = false
+		prefs.updateChannel = .beta
+
+		let reloaded = BrowserPreferences(userDefaults: defaults)
+		precondition(reloaded.automaticallyChecksForUpdates == false)
+		precondition(reloaded.updateChannel == .beta)
+
+		reloaded.resetAllPreferences()
+		precondition(reloaded.automaticallyChecksForUpdates == true)
+		precondition(reloaded.updateChannel == .stable)
+
+		// 2. RiArc > Check for Updates… appears directly after About RiArc and routes to delegate.
+		let previousMainMenu = NSApp.mainMenu
+		defer { NSApp.mainMenu = previousMainMenu }
+
+		var api = makeMinimalSDKAPI()
+		api.get_info = { outInfo in
+			guard let outInfo else { return RI_INVALID_ARGUMENT }
+			outInfo.pointee.struct_size = UInt32(MemoryLayout<ri_sdk_info>.size)
+			outInfo.pointee.api_version = RI_API_VERSION_2
+			outInfo.pointee.engine = UnsafePointer(UpdateMenuMockSDK.engineName)
+			outInfo.pointee.engine_version = UnsafePointer(UpdateMenuMockSDK.engineVersion)
+			return RI_OK
+		}
+
+		let store = try! WorkspaceStore.inMemory()
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0)
+		let space = SpaceRecord(profileID: profile.id, name: "Personal", sortOrder: 0)
+		try! store.applyImport(profiles: [profile], spaces: [space], items: [], setActiveSpaceID: space.id)
+
+		withUnsafePointer(to: &api) { ptr in
+			let coordinator = BrowserSessionCoordinator(
+				api: ptr,
+				store: store,
+				showWindow: false,
+				preferences: prefs
+			)
+			defer { coordinator.stop() }
+
+			let mockDelegate = MockMenuActionDelegate(spaces: [space], activeSpaceID: space.id, archives: [])
+			let menuController = MainMenuController.install(
+				with: coordinator,
+				actionDelegate: mockDelegate,
+				preferences: prefs
+			)
+			let appMenu = menuController.mainMenu.items[0].submenu!
+			let visibleAppTitles = appMenu.items.filter { !$0.isSeparatorItem }.map(\.title)
+			precondition(visibleAppTitles.count >= 2 && visibleAppTitles[0] == "About RiArc" && visibleAppTitles[1] == "Check for Updates…",
+			             "Check for Updates… must appear immediately after About RiArc in RiArc menu")
+			let checkItem = appMenu.items.first { $0.title == "Check for Updates…" }!
+			precondition(menuController.validateMenuItem(checkItem))
+			menuController.checkForUpdates(checkItem)
+			precondition(mockDelegate.checkForUpdatesCount == 1)
+
+			// 3. AppUpdaterController.shared picks up live Chromium version from ri_sdk_info.
+			precondition(AppUpdaterController.shared.versionInfo.chromiumVersion == "155.0.8059.84")
+			precondition(AppUpdaterController.shared.versionInfo.displayChromiumVersion == "Chromium 155.0.8059.84")
+
+			// 4. SettingsWindowController renders General pane with Software Update section cleanly.
+			let isolatedUpdater = AppUpdaterController(
+				preferences: prefs,
+				versionInfo: AppVersionInfo(appVersion: "1.0.0", buildVersion: "100", chromiumVersion: "155.0.8059.84")
+			)
+			let settingsController = SettingsWindowController(preferences: prefs, updater: isolatedUpdater)
+			settingsController.selectTab(.general, animated: false)
+			settingsController.window?.contentView?.layoutSubtreeIfNeeded()
+			precondition(settingsController.viewModel.updater.versionInfo.chromiumVersion == "155.0.8059.84")
 		}
 	}
 }

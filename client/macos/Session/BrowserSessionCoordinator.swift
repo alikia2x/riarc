@@ -6,6 +6,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	let store: WorkspaceStore
 	let state = WorkspaceSessionState()
 	let faviconStoreFactory: (UnsafePointer<ri_api_v2>, ri_handle) -> FaviconStore
+	let hasCustomFaviconStoreFactory: Bool
 	let now: () -> Date
 	let preferences: BrowserPreferences
 	let clipboard: ClipboardClient
@@ -324,6 +325,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		self.preferences = preferences
 		self.extensionsController = ExtensionsController(sdkBridge: bridge, preferences: preferences)
 		self.extensionPopupController = ExtensionPopupPanelController(sdkBridge: bridge, showWindow: showWindow)
+		self.hasCustomFaviconStoreFactory = (faviconStoreFactory != nil)
 		self.faviconStoreFactory = faviconStoreFactory ?? { FaviconStore(api: $0, profile: $1) }
 		self.now = now
 		self.tabSwitcherController = TabSwitcherController(
@@ -401,20 +403,19 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		if let initialSpaceID = state.activeSpace?.id, let initialActiveID = state.activeItem?.id {
 			tabMRUHistory.recordActivation(initialActiveID, in: initialSpaceID)
 		}
+		preloadStartupFaviconsFromDisk(for: state.snapshot.profiles.map(\.id))
 		refresh()
 
 		if let activeSpace = state.activeSpace {
 			openProfileIfNeeded(activeSpace.profileID)
 		}
 
-		let shouldRestoreZoomed = preferences.windowZoomed
 		isRestoringWindowState = true
 		if showWindow {
 			window.makeKeyAndOrderFront(nil)
-			NSApp.activate(ignoringOtherApps: true)
-		}
-		if shouldRestoreZoomed {
-			applyRestoredWindowZoomedState()
+			if NSApp.activationPolicy() != .prohibited {
+				NSApp.activate(ignoringOtherApps: true)
+			}
 		}
 		isRestoringWindowState = false
 		mainMenuController = MainMenuController.install(with: self, preferences: preferences)
@@ -772,26 +773,27 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		window.level = preferences.windowStayOnTop ? .floating : .normal
 		let savedDescriptor = preferences.windowFrameDescriptor
 		lastUnzoomedWindowFrameDescriptor = savedDescriptor
-		if let descriptor = savedDescriptor,
-		   let resolved = WindowFramePersistence.resolvedFrame(
-		       from: descriptor,
-		       minSize: window.minSize,
-		       screens: NSScreen.screens.map(\.visibleFrame)
-		   ) {
-			window.setFrame(resolved, display: false)
+		let screens = NSScreen.screens.map(\.visibleFrame)
+		let resolvedUnzoomed = savedDescriptor.flatMap {
+			WindowFramePersistence.resolvedFrame(
+				from: $0,
+				minSize: window.minSize,
+				screens: screens
+			)
 		}
-	}
-
-	private func applyRestoredWindowZoomedState() {
-		let wasRestoring = isRestoringWindowState
-		isRestoringWindowState = true
-		defer { isRestoringWindowState = wasRestoring }
-		if showWindow, NSApp.activationPolicy() != .prohibited {
-			if !window.isZoomed {
-				window.zoom(nil)
+		if preferences.windowZoomed {
+			let targetVisibleFrame = resolvedUnzoomed.flatMap {
+				WindowFramePersistence.targetScreenFrame(for: $0, screens: screens)
+			} ?? (window.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+			if let targetVisibleFrame {
+				window.pendingUnzoomedRestoreFrame = resolvedUnzoomed ?? window.frame
+				window.setFrame(targetVisibleFrame, display: false)
+				return
 			}
-		} else if let targetScreen = window.screen ?? NSScreen.main {
-			window.setFrame(targetScreen.visibleFrame, display: false)
+		}
+		window.pendingUnzoomedRestoreFrame = nil
+		if let resolvedUnzoomed {
+			window.setFrame(resolvedUnzoomed, display: false)
 		}
 	}
 

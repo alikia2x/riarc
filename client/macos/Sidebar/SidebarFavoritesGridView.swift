@@ -35,7 +35,6 @@ struct SidebarFavoritesGridView: View {
 	static let emptyDropZoneHeight: CGFloat = 96
 	static let oneColumnMaxWidth: CGFloat = 120
 	static let twoColumnMaxWidth: CGFloat = 210
-	static let fourColumnMinWidth: CGFloat = 285
 
 	static func slotFrames(count: Int, containerWidth: CGFloat) -> [CGRect] {
 		guard count > 0 else { return [] }
@@ -71,9 +70,6 @@ struct SidebarFavoritesGridView: View {
 		if containerWidth < twoColumnMaxWidth {
 			return 2
 		}
-		if containerWidth >= fourColumnMinWidth {
-			return 4
-		}
 		return gridColumnCount
 	}
 
@@ -83,8 +79,7 @@ struct SidebarFavoritesGridView: View {
 		if widthCapacity <= 1 || itemCount == 1 {
 			return 1
 		}
-		let effectiveMaxColumns = (widthCapacity == 3 && itemCount >= 7) ? 4 : widthCapacity
-		let minRows = (itemCount + effectiveMaxColumns - 1) / effectiveMaxColumns
+		let minRows = (itemCount + widthCapacity - 1) / widthCapacity
 		return max(1, (itemCount + minRows - 1) / minRows)
 	}
 
@@ -421,17 +416,6 @@ private struct SidebarFavoriteTileView: View {
 		return item.urlString
 	}
 
-	private var monogram: String {
-		let source = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
-		if let first = source.first {
-			return String(first).uppercased()
-		}
-		if let hostFirst = hostDisplay.first {
-			return String(hostFirst).uppercased()
-		}
-		return "?"
-	}
-
 	private var activeBorderRingGradient: AngularGradient {
 		AngularGradient(
 			colors: activeAccentPalette.resolvedBorderGradientColors(isDarkSurface: colors.isDark),
@@ -497,16 +481,13 @@ private struct SidebarFavoriteTileView: View {
 								width: SidebarAppearance.favoriteIconSize,
 								height: SidebarAppearance.favoriteIconSize
 							)
-					} else if !item.title.isEmpty || !hostDisplay.isEmpty {
-						Text(monogram)
-							.font(.system(size: 13, weight: .semibold, design: .rounded))
-							.foregroundColor(Color(nsColor: isHighlightedActive ? colors.activeTabText : colors.text))
-							.frame(width: 22, height: 22)
-							.background(Circle().fill(Color(nsColor: colors.hover)))
 					} else {
-						Image(systemName: "globe")
-							.font(.system(size: 15))
-							.foregroundColor(Color(nsColor: colors.tabIcon))
+						Image(systemName: SidebarFavicon.restingFallbackSymbol)
+							.font(.system(size: SidebarFavicon.favoriteRestingSymbolSize, weight: SidebarFavicon.restingFallbackWeight))
+							.foregroundColor(
+								Color(nsColor: isHighlightedActive ? colors.activeTabSecondaryText : colors.tabIcon)
+									.opacity(SidebarFavicon.restingFallbackOpacity)
+							)
 					}
 				}
 				.opacity(isDraggedPlaceholder ? 0.0 : 1.0)

@@ -280,6 +280,7 @@ struct LayoutTests {
 		let suites: [() -> Void] = [
 			WorkspaceStoreTests.runAll,
 			WorkspaceSessionTests.runAll,
+			FaviconPreloadTests.runAll,
 			WorkspaceUITests.runAll,
 			WorkspaceImporterTests.runAll,
 			MultiBrowserImportTests.runAll,

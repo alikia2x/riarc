@@ -84,14 +84,17 @@ struct SidebarCreateSpaceView: View {
 	}
 
 	private var inputSurfaceFill: Color {
-		Color(nsColor: colors.location)
+		if colors.isDark {
+			return Color.white.opacity(0.10)
+		}
+		return Color(.sRGB, white: 0.985, opacity: 0.96)
 	}
 
 	private var inputSurfaceBorder: Color {
 		if colors.isDark {
-			return Color.white.opacity(0.07)
+			return Color.white.opacity(0.13)
 		}
-		return Color.black.opacity(0.08)
+		return Color.black.opacity(0.11)
 	}
 
 	var body: some View {
@@ -121,18 +124,18 @@ struct SidebarCreateSpaceView: View {
 						Group {
 							if selectedIcon.isEmpty {
 								Image(systemName: "plus")
-									.font(.system(size: 11, weight: .medium))
+									.font(.system(size: 10.5, weight: .medium))
 									.foregroundColor(Color(nsColor: iconButtonHovered ? colors.text : colors.secondaryText))
-									.frame(width: 22, height: 22)
+									.frame(width: 20, height: 20)
 									.background(
-										RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+										RoundedRectangle(cornerRadius: 5, style: .continuous)
 											.fill(iconButtonHovered ? Color(nsColor: colors.hover) : Color.clear)
 									)
 									.overlay(
-										RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+										RoundedRectangle(cornerRadius: 5, style: .continuous)
 											.strokeBorder(
-												Color(nsColor: colors.secondaryText).opacity(iconButtonHovered ? 0.85 : 0.55),
-												style: StrokeStyle(lineWidth: 1, dash: [2.5, 2])
+												Color(nsColor: colors.secondaryText).opacity(iconButtonHovered ? 0.85 : 0.62),
+												style: StrokeStyle(lineWidth: 0.9, dash: [2.2, 2.0])
 											)
 									)
 							} else {
@@ -142,14 +145,14 @@ struct SidebarCreateSpaceView: View {
 									weight: .semibold,
 									color: Color(nsColor: colors.text)
 								)
-								.frame(width: 22, height: 22)
+								.frame(width: 20, height: 20)
 								.background(
-									RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+									RoundedRectangle(cornerRadius: 5, style: .continuous)
 										.fill(Color(nsColor: iconButtonHovered ? colors.selected : colors.hover))
 								)
 							}
 						}
-						.contentShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+						.contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
 					}
 					.buttonStyle(.plain)
 					.focusable(false)
@@ -194,14 +197,15 @@ struct SidebarCreateSpaceView: View {
 				)
 				.overlay(
 					RoundedRectangle(cornerRadius: 10, style: .continuous)
-						.strokeBorder(inputSurfaceBorder, lineWidth: 0.5)
+						.strokeBorder(inputSurfaceBorder, lineWidth: 0.75)
 				)
 
 				HStack(spacing: 8) {
-					Image(systemName: "face.smiling")
-						.font(.system(size: 13.5))
-						.foregroundColor(Color(nsColor: colors.secondaryText))
-						.frame(width: 20)
+					ArcProfileSmileyGlyph(
+						size: 14,
+						color: Color(nsColor: colors.secondaryText)
+					)
+					.frame(width: 20)
 
 					Text("Profile")
 						.font(.system(size: 13, weight: .semibold))
@@ -242,7 +246,7 @@ struct SidebarCreateSpaceView: View {
 					showingThemePicker = true
 				} label: {
 					HStack(spacing: 8) {
-						Image(systemName: "paintbrush.fill")
+						Image(systemName: "paintbrush.pointed.fill")
 							.font(.system(size: 12.5))
 							.foregroundColor(Color(nsColor: colors.secondaryText))
 							.frame(width: 20)

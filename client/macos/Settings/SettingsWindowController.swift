@@ -15,6 +15,7 @@ protocol SettingsActionDelegate: AnyObject {
 	func settingsOpenInternalURL(_ urlString: String, inProfileID profileID: UUID?)
 	func settingsShortcutsDidChange(_ preferences: BrowserPreferences)
 	func settingsOpenImportWizard()
+	func settingsVersionInfo() -> AppVersionInfo?
 }
 
 extension SettingsActionDelegate {
@@ -30,10 +31,12 @@ extension SettingsActionDelegate {
 	func settingsOpenInternalURL(_ urlString: String, inProfileID profileID: UUID?) {}
 	func settingsShortcutsDidChange(_ preferences: BrowserPreferences) {}
 	func settingsOpenImportWizard() {}
+	func settingsVersionInfo() -> AppVersionInfo? { nil }
 }
 
 final class SettingsViewModel: ObservableObject {
 	let preferences: BrowserPreferences
+	let updater: AppUpdaterController
 	weak var actionDelegate: SettingsActionDelegate?
 	var onSelectTab: ((SettingsTab) -> Void)?
 	var onRequestCreateProfileModal: (() -> Void)?
@@ -73,13 +76,45 @@ final class SettingsViewModel: ObservableObject {
 
 	private var cancellables: Set<AnyCancellable> = []
 
-	init(preferences: BrowserPreferences = .shared) {
+	init(
+		preferences: BrowserPreferences = .shared,
+		updater: AppUpdaterController? = nil
+	) {
 		self.preferences = preferences
+		if let updater {
+			self.updater = updater
+		} else if preferences === BrowserPreferences.shared {
+			self.updater = .shared
+		} else {
+			self.updater = AppUpdaterController(preferences: preferences)
+		}
 		preferences.objectWillChange
 			.sink { [weak self] _ in
 				self?.objectWillChange.send()
 			}
 			.store(in: &cancellables)
+		self.updater.objectWillChange
+			.sink { [weak self] _ in
+				self?.objectWillChange.send()
+			}
+			.store(in: &cancellables)
+	}
+
+	func checkForUpdates() {
+		updater.checkForUpdates(userInitiated: true)
+	}
+
+	func downloadAvailableUpdate() {
+		updater.downloadAvailableUpdate()
+	}
+
+	func cancelUpdateDownload() {
+		updater.cancelDownload()
+	}
+
+	@discardableResult
+	func installAndRelaunchUpdate() -> Bool {
+		updater.installAndRelaunch()
 	}
 
 	var selectedProfile: ProfileRecord? {
@@ -117,6 +152,9 @@ final class SettingsViewModel: ObservableObject {
 		}
 		autoArchiveSchedule = delegate.settingsAutoArchiveSchedule()
 		tabSleepSchedule = delegate.settingsTabSleepSchedule()
+		if let versionInfo = delegate.settingsVersionInfo() {
+			updater.configure(versionInfo: versionInfo)
+		}
 		if let selectedProfileID, profiles.contains(where: { $0.id == selectedProfileID }) {
 			// Keep current selection.
 		} else {
@@ -309,9 +347,12 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate, NSW
 		}
 	}
 
-	init(preferences: BrowserPreferences = .shared) {
+	init(
+		preferences: BrowserPreferences = .shared,
+		updater: AppUpdaterController? = nil
+	) {
 		self.preferences = preferences
-		self.viewModel = SettingsViewModel(preferences: preferences)
+		self.viewModel = SettingsViewModel(preferences: preferences, updater: updater)
 		self.hostingView = NSHostingView(rootView: SettingsRootView(viewModel: viewModel))
 		self.toolbar = NSToolbar(identifier: Self.toolbarIdentifier)
 

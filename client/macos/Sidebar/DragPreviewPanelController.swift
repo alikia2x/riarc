@@ -1190,18 +1190,12 @@ private struct DragPreviewCardView: View {
 				.scaledToFit()
 				.clipShape(RoundedRectangle(cornerRadius: isFavoriteTile ? 4.5 : 4, style: .continuous))
 		} else {
-			let monogram = descriptor.title.trimmingCharacters(in: .whitespacesAndNewlines)
-				.first.map { String($0).uppercased() } ?? "•"
-			ZStack {
-				Image(systemName: "globe")
-					.font(.system(size: 13.5))
-					.foregroundColor(Color(nsColor: iconTint))
-					.opacity(isFavoriteTile ? 0 : 1)
-				Text(monogram)
-					.font(.system(size: 14, weight: .semibold, design: .rounded))
-					.foregroundColor(inkColor)
-					.opacity(isFavoriteTile ? 1 : 0)
-			}
+			Image(systemName: SidebarFavicon.restingFallbackSymbol)
+				.font(.system(
+					size: isFavoriteTile ? SidebarFavicon.favoriteRestingSymbolSize : SidebarFavicon.tabRestingSymbolSize,
+					weight: SidebarFavicon.restingFallbackWeight
+				))
+				.foregroundColor(Color(nsColor: iconTint).opacity(SidebarFavicon.restingFallbackOpacity))
 		}
 	}
 

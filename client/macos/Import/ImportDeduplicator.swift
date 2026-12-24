@@ -363,21 +363,25 @@ enum ImportDeduplicator {
 			}
 		}
 
-		// 1. Deduplicate / reuse existing spaces (and refresh icons/themes on Arc re-import).
+		// 1. Deduplicate / reuse existing spaces (and refresh icons/themes/order on Arc re-import).
 		var keptSpaces: [SpaceRecord] = []
 		var updatedSpacesByID: [UUID: SpaceRecord] = [:]
 		var spaceRemap: [UUID: UUID] = [:]
+		var orderedArcTargetSpaceIDs: [UUID] = []
+		var seenArcTargetSpaceIDs: Set<UUID> = []
 
 		func recordArcSpaceRefreshIfNeeded(existingSpace: SpaceRecord, incoming: SpaceRecord) {
 			guard browser == .arc else { return }
 			var updated = updatedSpacesByID[existingSpace.id] ?? existingSpace
-			if !incoming.iconName.isEmpty && incoming.iconName != updated.iconName {
+			if incoming.iconName != updated.iconName {
 				updated.iconName = incoming.iconName
 			}
 			if incoming.theme.style != .default && incoming.theme != updated.theme {
 				updated.theme = incoming.theme
 			}
-			if updated.iconName != existingSpace.iconName || updated.theme != existingSpace.theme {
+			if updated.iconName != existingSpace.iconName
+				|| updated.theme != existingSpace.theme
+				|| updated.sortOrder != existingSpace.sortOrder {
 				updatedSpacesByID[existingSpace.id] = updated
 			}
 		}
@@ -390,6 +394,9 @@ enum ImportDeduplicator {
 				   let existingSpace = existingSpaceByID[existingSpaceID] {
 					spaceRemap[space.id] = existingSpaceID
 					recordArcSpaceRefreshIfNeeded(existingSpace: existingSpace, incoming: space)
+					if browser == .arc && seenArcTargetSpaceIDs.insert(existingSpaceID).inserted {
+						orderedArcTargetSpaceIDs.append(existingSpaceID)
+					}
 					skippedCount += 1
 					continue
 				}
@@ -398,16 +405,61 @@ enum ImportDeduplicator {
 			if let existingSpace = existingSpacesByProfileAndName[nameKey] {
 				spaceRemap[space.id] = existingSpace.id
 				recordArcSpaceRefreshIfNeeded(existingSpace: existingSpace, incoming: space)
+				if browser == .arc && seenArcTargetSpaceIDs.insert(existingSpace.id).inserted {
+					orderedArcTargetSpaceIDs.append(existingSpace.id)
+				}
 				skippedCount += 1
 				continue
 			}
 			keptSpaces.append(space)
+			if browser == .arc && seenArcTargetSpaceIDs.insert(space.id).inserted {
+				orderedArcTargetSpaceIDs.append(space.id)
+			}
 		}
 
 		// Replace untouched starter "Personal" space when importing Arc spaces so the redundant
 		// empty starter space never sits ahead of imported Arc spaces or strips their icon/theme.
 		if !untouchedStarterSpaceIDs.isEmpty && !keptSpaces.isEmpty {
 			replacedStarterSpaceIDs = untouchedStarterSpaceIDs
+		}
+
+		// Reconcile exact 1:1 Arc Space ordering across both newly imported and matched existing spaces.
+		if browser == .arc && !orderedArcTargetSpaceIDs.isEmpty {
+			var assignedSortOrderBySpaceID: [UUID: Int] = [:]
+			for (index, spaceID) in orderedArcTargetSpaceIDs.enumerated() {
+				assignedSortOrderBySpaceID[spaceID] = index
+			}
+
+			let trailingExistingSpaces = context.existingSpaces
+				.filter { !replacedStarterSpaceIDs.contains($0.id) && assignedSortOrderBySpaceID[$0.id] == nil }
+				.sorted { lhs, rhs in
+					if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
+					if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+					return lhs.id.uuidString < rhs.id.uuidString
+				}
+			var nextTrailingOrder = orderedArcTargetSpaceIDs.count
+			for trailingSpace in trailingExistingSpaces {
+				assignedSortOrderBySpaceID[trailingSpace.id] = nextTrailingOrder
+				nextTrailingOrder += 1
+			}
+
+			for index in keptSpaces.indices {
+				if let assigned = assignedSortOrderBySpaceID[keptSpaces[index].id] {
+					keptSpaces[index].sortOrder = assigned
+				}
+			}
+
+			for existingSpace in context.existingSpaces where !replacedStarterSpaceIDs.contains(existingSpace.id) {
+				guard let assigned = assignedSortOrderBySpaceID[existingSpace.id] else { continue }
+				var updated = updatedSpacesByID[existingSpace.id] ?? existingSpace
+				updated.sortOrder = assigned
+				if updated.iconName != existingSpace.iconName
+					|| updated.theme != existingSpace.theme
+					|| updated.sortOrder != existingSpace.sortOrder {
+					updatedSpacesByID[existingSpace.id] = updated
+				}
+			}
+		} else if !replacedStarterSpaceIDs.isEmpty {
 			let remainingExistingSpaces = context.existingSpaces.filter { !replacedStarterSpaceIDs.contains($0.id) }
 			let reindexBase = (remainingExistingSpaces.map(\.sortOrder).max() ?? -1) + 1
 			for index in keptSpaces.indices {

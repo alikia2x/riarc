@@ -271,19 +271,22 @@ enum WindowFramePersistence {
 		guard let parsed = parseFrameRect(from: descriptor) else {
 			return nil
 		}
-		var width = max(parsed.width, minSize.width)
-		var height = max(parsed.height, minSize.height)
+		return resolvedFrame(from: parsed, minSize: minSize, screens: screens)
+	}
+
+	static func resolvedFrame(
+		from rect: NSRect,
+		minSize: NSSize,
+		screens: [NSRect]
+	) -> NSRect {
+		var width = max(rect.width, minSize.width)
+		var height = max(rect.height, minSize.height)
 		guard !screens.isEmpty else {
-			return NSRect(x: parsed.origin.x, y: parsed.origin.y, width: width, height: height)
+			return NSRect(x: rect.origin.x, y: rect.origin.y, width: width, height: height)
 		}
 
-		let rawRect = NSRect(x: parsed.origin.x, y: parsed.origin.y, width: width, height: height)
-		let matchingScreen = screens.first { visible in
-			let intersection = rawRect.intersection(visible)
-			return !intersection.isNull
-				&& intersection.width >= min(minimumVisibleOverlap, visible.width)
-				&& intersection.height >= min(minimumVisibleOverlap, visible.height)
-		}
+		let rawRect = NSRect(x: rect.origin.x, y: rect.origin.y, width: width, height: height)
+		let matchingScreen = matchingScreenFrame(for: rawRect, in: screens)
 
 		let targetScreen = matchingScreen ?? screens[0]
 		width = min(width, targetScreen.width)
@@ -301,11 +304,31 @@ enum WindowFramePersistence {
 		let centeredY = targetScreen.midY - height * 0.5
 		return NSRect(x: centeredX, y: centeredY, width: width, height: height)
 	}
+
+	static func targetScreenFrame(
+		for frame: NSRect?,
+		screens: [NSRect]
+	) -> NSRect? {
+		guard !screens.isEmpty else { return nil }
+		guard let frame else { return screens[0] }
+		return matchingScreenFrame(for: frame, in: screens) ?? screens[0]
+	}
+
+	private static func matchingScreenFrame(for rect: NSRect, in screens: [NSRect]) -> NSRect? {
+		screens.first { visible in
+			let intersection = rect.intersection(visible)
+			return !intersection.isNull
+				&& intersection.width >= min(minimumVisibleOverlap, visible.width)
+				&& intersection.height >= min(minimumVisibleOverlap, visible.height)
+		}
+	}
 }
 
 final class ArcWindow: NSWindow {
 	weak var commandDelegate: WindowCommandDelegate?
 	var preferences: BrowserPreferences = .shared
+	var pendingUnzoomedRestoreFrame: NSRect?
+	private(set) var frameAtPresentation: NSRect?
 
 	init() {
 		super.init(
@@ -350,8 +373,32 @@ final class ArcWindow: NSWindow {
 	}
 
 	override func makeKeyAndOrderFront(_ sender: Any?) {
+		if frameAtPresentation == nil {
+			frameAtPresentation = frame
+		}
 		if NSApp.activationPolicy() == .prohibited { return }
 		super.makeKeyAndOrderFront(sender)
+	}
+
+	override func zoom(_ sender: Any?) {
+		if isZoomed, let restoreFrame = pendingUnzoomedRestoreFrame {
+			let resolvedTarget = WindowFramePersistence.resolvedFrame(
+				from: restoreFrame,
+				minSize: minSize,
+				screens: NSScreen.screens.map(\.visibleFrame)
+			)
+			if delegate?.windowShouldZoom?(self, toFrame: resolvedTarget) == false {
+				return
+			}
+			pendingUnzoomedRestoreFrame = nil
+			let shouldAnimate = isVisible && NSApp?.activationPolicy() != .prohibited
+			setFrame(resolvedTarget, display: true, animate: shouldAnimate)
+			return
+		}
+		if !isZoomed {
+			pendingUnzoomedRestoreFrame = nil
+		}
+		super.zoom(sender)
 	}
 
 	override func addChildWindow(_ childWin: NSWindow, ordered place: NSWindow.OrderingMode) {

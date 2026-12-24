@@ -46,6 +46,10 @@ Tests guard externally visible behavior and provide a safety net for future refa
 - Meaningful business contracts:
   Test descriptions must clearly describe the scenario and expected outcome, acting as readable specifications of system behavior.
   Do not write tautological assertions that only re-verify compiler types, and do not introduce ad-hoc test suites or arbitrary AST/regex scanners masquerading as architectural tests.
+- Never mutate existing test assertions to make a code edit pass:
+  Do not modify, weaken, or delete an existing test assertion simply to make a code change pass. If an existing test fails after a code edit, treat the code edit as a regression unless the user explicitly changed that requirement. Any modified or removed existing assertion must be flagged and justified during independent review.
+- No UI-metric or copy mirror tests:
+  Do not write tautological tests that mirror hardcoded layout constants, spacing numbers, colors, or UI copy strings. Restrict automated tests strictly to external behavioral invariants: data persistence, migrations, crash and cancellation safety, C ABI layout, system clipboard and `UserDefaults.standard` isolation, and non-trivial logic regressions.
 
 ### No Ad-hoc Solutions
 - Unless explicitly requested by the user, do not introduce one-off scripts, ad-hoc validation tools, temporary monkey-patches, or arbitrary regex scanners to bypass or plaster over architectural issues.

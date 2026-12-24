@@ -117,11 +117,12 @@ extension WorkspaceStore {
 			for space in bundle.updatedSpaces {
 				if try spaceExists(id: space.id) {
 					let themeJSON = try encodeTheme(space.theme)
-					let updateStmt = try prepare("UPDATE spaces SET icon_name = ?, theme_json = ? WHERE id = ?;")
+					let updateStmt = try prepare("UPDATE spaces SET icon_name = ?, theme_json = ?, sort_order = ? WHERE id = ?;")
 					defer { sqlite3_finalize(updateStmt) }
 					bindString(updateStmt, index: 1, value: space.iconName)
 					bindString(updateStmt, index: 2, value: themeJSON)
-					bindUUID(updateStmt, index: 3, value: space.id)
+					sqlite3_bind_int(updateStmt, 3, Int32(space.sortOrder))
+					bindUUID(updateStmt, index: 4, value: space.id)
 					try stepDone(updateStmt)
 				}
 			}
@@ -158,7 +159,12 @@ extension WorkspaceStore {
 				try insertSplitGroupRow(splitGroup)
 			}
 
-			for item in try topologicallySortedItems(bundle.items) {
+			let importTimestamp = Date()
+			for var item in try topologicallySortedItems(bundle.items) {
+				if item.kind == .tab && item.section == .today {
+					// Ensure every imported Today tab starts its Auto-Archive window at import time.
+					item.lastActiveAt = max(item.lastActiveAt ?? importTimestamp, importTimestamp)
+				}
 				try validateItemContainer(
 					itemID: item.id,
 					profileID: item.profileID,
