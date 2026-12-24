@@ -10,9 +10,18 @@ struct SidebarLibraryView: View {
 	static let railLabelFontSize: CGFloat = 10.5
 	static let railHorizontalPadding: CGFloat = 6
 	static let trafficLightTopClearance: CGFloat = 40
+	static let displayedRailTabs: [SidebarLibraryTab] = [
+		.media,
+		.downloads,
+		.spaces,
+		.archives,
+		.history,
+	]
 
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
+	var historyModelOverride: SidebarHistoryViewModel? = nil
+	var initialHistoryFilterState: HistoryBrowserFilterState? = nil
 	@Environment(\.colorScheme) private var colorScheme
 
 	private var activeTheme: SpaceTheme {
@@ -67,22 +76,16 @@ struct SidebarLibraryView: View {
 			WindowTitlebarDragArea()
 				.frame(height: Self.trafficLightTopClearance)
 
-			Spacer(minLength: 10)
+			Spacer(minLength: 6)
 
-			VStack(spacing: Self.railItemSpacing) {
-				ForEach(SidebarLibraryTab.railTabs) { tab in
-					LibraryRailItemButton(
-						tab: tab,
-						selected: model.selectedLibraryTab == tab,
-						colors: colors
-					) {
-						model.selectedLibraryTab = tab
-					}
+			ViewThatFits(in: .vertical) {
+				railTabStack
+				ScrollView(.vertical, showsIndicators: false) {
+					railTabStack
 				}
 			}
-			.padding(.horizontal, Self.railHorizontalPadding)
 
-			Spacer(minLength: 10)
+			Spacer(minLength: 6)
 
 			HStack(spacing: 4) {
 				LibraryBackButton(colors: colors) {
@@ -96,6 +99,21 @@ struct SidebarLibraryView: View {
 		}
 	}
 
+	private var railTabStack: some View {
+		VStack(spacing: Self.railItemSpacing) {
+			ForEach(Self.displayedRailTabs) { tab in
+				LibraryRailItemButton(
+					tab: tab,
+					selected: model.selectedLibraryTab == tab,
+					colors: colors
+				) {
+					model.selectedLibraryTab = tab
+				}
+			}
+		}
+		.padding(.horizontal, Self.railHorizontalPadding)
+	}
+
 	private var contentPane: some View {
 		ZStack {
 			switch model.selectedLibraryTab {
@@ -107,10 +125,21 @@ struct SidebarLibraryView: View {
 			case .spaces:
 				SidebarSpacesCardSwitcherView(model: model, isPresented: $isPresented)
 			case .archives:
-				SidebarRecentArchivesView(model: model, isPresented: $isPresented, embedded: true)
+				SidebarRecentArchivesView(
+					model: model,
+					isPresented: $isPresented,
+					embedded: true,
+					historyModelOverride: historyModelOverride
+				)
 					.id(model.snapshot.activeProfile?.id)
 			case .history:
-				SidebarHistoryView(model: model, isPresented: $isPresented, embedded: true)
+				SidebarHistoryView(
+					model: model,
+					isPresented: $isPresented,
+					embedded: true,
+					historyModel: historyModelOverride,
+					initialFilterState: initialHistoryFilterState
+				)
 					.id(model.snapshot.activeProfile?.id)
 			}
 		}

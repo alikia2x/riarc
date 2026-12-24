@@ -416,6 +416,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		let file = fileMenu
 		file.delegate = self
 		add(.newTab, to: file, titleOverride: "New Tab…", shortcutID: "newTab")
+		add(.newLittleArc, to: file, titleOverride: "New Little Arc Window", shortcutID: "newLittleArc")
 		add(.reopenClosedTab, to: file, titleOverride: "Restore Last Closed Tab", shortcutID: "reopenClosedTab")
 		file.addItem(NSMenuItem.separator())
 		add(.editLocation, to: file, titleOverride: "Open Command Bar", shortcutID: "editLocation")

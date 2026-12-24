@@ -319,7 +319,7 @@ enum WorkspaceUITests {
 		precondition(BrowserCommand(event: makeEvent("n", .command, 45)) == nil)
 		precondition(BrowserCommand(event: makeEvent("K", [.command, .shift], 40)) == .clearTodayTabs)
 		precondition(BrowserCommand(event: makeEvent("J", [.command, .shift], 38)) == .showDownloads)
-		precondition(BrowserCommand(event: makeEvent("n", [.command, .option], 45)) == nil)
+		precondition(BrowserCommand(event: makeEvent("n", [.command, .option], 45)) == .newLittleArc)
 		precondition(BrowserCommand(event: makeEvent("m", [.command, .option], 46)) == nil)
 
 		let tempDir = makeTempDir()

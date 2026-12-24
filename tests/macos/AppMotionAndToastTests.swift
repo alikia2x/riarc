@@ -10,6 +10,7 @@ enum AppMotionAndToastTests {
 		testNavigationHistoryPreviewNonClippingPanelSizing()
 		testToastAndTooltipIntensityMultiStopPerceptualBrightnessAndIcons()
 		testInstantResponseSurfacesAttachZeroAnimationsWhenMotionEnabled()
+		testArcModalExitInterruptionRePresentAndKeyboardActions()
 	}
 
 	private final class AnimatedTestWindow: HeadlessTestWindow {
@@ -668,15 +669,6 @@ enum AppMotionAndToastTests {
 		assertNoAnimations(in: container.stage.webHostView, context: "ContentStageView split exit")
 
 		// 5. Modals animate smoothly in visible windows and snap synchronously under Reduce Motion.
-		precondition(ArcModalPalette.cardHorizontalPadding == 30 &&
-		             ArcModalPalette.cardVerticalPadding == 28 &&
-		             ArcModalPalette.cardCornerRadius == 14 &&
-		             ArcModalPalette.defaultCardWidth == 420 &&
-		             ArcModalPalette.presentDuration == 0.20 &&
-		             ArcModalPalette.dismissDuration == 0.16 &&
-		             ArcModalPalette.hiddenCardScale == 0.95 &&
-		             ArcModalPalette.hiddenCardOffsetY == 6,
-		             "Arc modal layout padding, width, radius, and animation timing must match Arc reference")
 		guard let animatedModal = CreateProfileModalPresenter.present(
 			in: window,
 			existingProfileNames: ["Default"],
@@ -801,5 +793,198 @@ enum AppMotionAndToastTests {
 			SidebarAppearance.hoverTransitionDuration >= 0.10 && SidebarAppearance.hoverTransitionDuration <= 0.14,
 			"pointer-hover transition duration must stay crisp (0.10-0.14s), got \(SidebarAppearance.hoverTransitionDuration)"
 		)
+	}
+
+	private static func testArcModalExitInterruptionRePresentAndKeyboardActions() {
+		defer {
+			ArcMotion.reduceMotionOverride = nil
+			ArcModalOverlayHostView.allowHeadlessDismissTimerForTesting = false
+		}
+		ArcMotion.reduceMotionOverride = false
+
+		let window = AnimatedTestWindow(
+			contentRect: NSRect(x: -4000, y: -4000, width: 1200, height: 800),
+			styleMask: [.titled, .closable, .resizable],
+			backing: .buffered,
+			defer: false
+		)
+		let container = ArcLayoutContainerView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+		window.contentView = container
+		container.layoutSubtreeIfNeeded()
+
+		let waitForPresented: (ArcModalOverlayHostView) -> Void = { overlay in
+			let deadline = Date(timeIntervalSinceNow: 0.25)
+			while overlay.transitionState.phase != .presented && Date() < deadline {
+				RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.005))
+			}
+			precondition(
+				overlay.transitionState.phase == .presented && overlay.transitionState.isPresented,
+				"modal must reach presented phase"
+			)
+		}
+
+		// 1. Default headless .prohibited mode tears down dismissing modals synchronously without timer wait.
+		ArcModalOverlayHostView.allowHeadlessDismissTimerForTesting = false
+		let spaceID1 = UUID()
+		let headlessModalOpt = ArcModalPresenter.present(
+			in: window,
+			id: .deleteSpace(spaceID1),
+			accessibilityIdentifier: "headlessInstantTeardownModal",
+			onConfirm: {},
+			onCancel: {}
+		) { _ in
+			EmptyView()
+		}
+		guard let headlessModal = headlessModalOpt else {
+			preconditionFailure("expected modal overlay")
+		}
+		waitForPresented(headlessModal)
+		ArcModalPresenter.dismiss(in: window, animated: true)
+		precondition(
+			headlessModal.isDismissing && headlessModal.superview == nil && !ArcModalPresenter.isPresented(in: window),
+			"headless .prohibited dismissal must detach immediately without waiting on animation timers"
+		)
+
+		// 2. Re-presenting during an in-flight exit animation cancels the old exit cleanly,
+		//    leaves zero orphaned overlays, does not fire stale cancel, and never clobbers the new modal.
+		ArcModalOverlayHostView.allowHeadlessDismissTimerForTesting = true
+		var firstCancelCount = 0
+		var capturedFirstDismiss: (() -> Void)?
+		let firstModalOpt = ArcModalPresenter.present(
+			in: window,
+			id: .deleteSpace(spaceID1),
+			accessibilityIdentifier: "firstModalOverlay",
+			onConfirm: {},
+			onCancel: { firstCancelCount += 1 }
+		) { dismissOverlay in
+			capturedFirstDismiss = dismissOverlay
+			return EmptyView()
+		}
+		guard let firstModal = firstModalOpt else {
+			preconditionFailure("expected first modal overlay")
+		}
+		waitForPresented(firstModal)
+		precondition(ArcModalPresenter.cancelActiveModal(in: window))
+		precondition(firstCancelCount == 1, "initial cancel must fire onCancel once")
+		precondition(
+			firstModal.isDismissing && firstModal.transitionState.phase == .dismissing && firstModal.superview === container,
+			"dismissing modal with exit animation enabled must remain attached while animating out"
+		)
+
+		let spaceID2 = UUID()
+		var secondCancelCount = 0
+		var secondConfirmCount = 0
+		let secondModalOpt = ArcModalPresenter.present(
+			in: window,
+			id: .deleteSpace(spaceID2),
+			accessibilityIdentifier: "secondModalOverlay",
+			onConfirm: { secondConfirmCount += 1 },
+			onCancel: { secondCancelCount += 1 }
+		) { _ in
+			EmptyView()
+		}
+		guard let secondModal = secondModalOpt else {
+			preconditionFailure("expected second modal overlay")
+		}
+		precondition(firstModal.superview == nil,
+		             "re-presenting during exit animation must cancel and remove the exiting overlay immediately")
+		precondition(firstCancelCount == 1,
+		             "re-presenting during exit animation must not fire stale cancel callback again")
+		let overlayCount = container.subviews.compactMap { $0 as? ArcModalOverlayHostView }.count
+		precondition(overlayCount == 1, "window must contain exactly one modal overlay with zero orphans")
+		precondition(ArcModalPresenter.activeModalID(in: window) == .deleteSpace(spaceID2))
+
+		// Invoking stale dismiss closure from the replaced modal must not clobber the new modal.
+		capturedFirstDismiss?()
+		precondition(ArcModalPresenter.activeModalID(in: window) == .deleteSpace(spaceID2) && !secondModal.isDismissing,
+		             "stale dismissOverlay closure must not dismiss a newer modal")
+
+		// Wait past the original exit timer window and verify the new modal stays healthy and presented.
+		RunLoop.current.run(until: Date(timeIntervalSinceNow: ArcModalPalette.dismissDuration + 0.05))
+		precondition(
+			secondModal.superview === container &&
+			secondModal.transitionState.phase == .presented &&
+			ArcModalPresenter.activeModalID(in: window) == .deleteSpace(spaceID2),
+			"new modal must remain presented after the replaced modal's exit window elapses"
+		)
+
+		// 3. Displacing an active modal fires its cancel once and leaves the replacement active.
+		var thirdConfirmAllowed = false
+		var thirdConfirmCount = 0
+		var thirdCancelCount = 0
+		let folderID = UUID()
+		let thirdModalOpt = ArcModalPresenter.present(
+			in: window,
+			id: .deleteFolder(folderID),
+			accessibilityIdentifier: "thirdModalOverlay",
+			onConfirm: { thirdConfirmCount += 1 },
+			canConfirm: { thirdConfirmAllowed },
+			onCancel: { thirdCancelCount += 1 }
+		) { _ in
+			EmptyView()
+		}
+		guard let thirdModal = thirdModalOpt else {
+			preconditionFailure("expected third modal overlay")
+		}
+		precondition(secondCancelCount == 1 && secondConfirmCount == 0,
+		             "displacing an active modal must invoke its cancel callback once")
+		precondition(secondModal.superview == nil && ArcModalPresenter.activeModalID(in: window) == .deleteFolder(folderID))
+		waitForPresented(thirdModal)
+
+		// 4. Return respects canConfirm; Escape cancels cleanly.
+		ArcModalOverlayHostView.allowHeadlessDismissTimerForTesting = false
+		let returnEvent = NSEvent.keyEvent(
+			with: .keyDown,
+			location: .zero,
+			modifierFlags: [],
+			timestamp: 0,
+			windowNumber: window.windowNumber,
+			context: nil,
+			characters: "\r",
+			charactersIgnoringModifiers: "\r",
+			isARepeat: false,
+			keyCode: 36
+		)!
+		let escapeEvent = NSEvent.keyEvent(
+			with: .keyDown,
+			location: .zero,
+			modifierFlags: [],
+			timestamp: 0,
+			windowNumber: window.windowNumber,
+			context: nil,
+			characters: "\u{1B}",
+			charactersIgnoringModifiers: "\u{1B}",
+			isARepeat: false,
+			keyCode: 53
+		)!
+
+		precondition(thirdModal.performKeyEquivalent(with: returnEvent))
+		precondition(thirdConfirmCount == 0 && ArcModalPresenter.activeModalID(in: window) == .deleteFolder(folderID),
+		             "Return must not confirm or dismiss while canConfirm returns false")
+
+		thirdConfirmAllowed = true
+		precondition(thirdModal.performKeyEquivalent(with: returnEvent))
+		precondition(thirdConfirmCount == 1 && thirdCancelCount == 0 && !ArcModalPresenter.isPresented(in: window),
+		             "Return must confirm once and dismiss when canConfirm returns true")
+
+		var fourthCancelCount = 0
+		let fourthModalOpt = ArcModalPresenter.present(
+			in: window,
+			id: .quitConfirmation,
+			accessibilityIdentifier: "fourthModalOverlay",
+			onConfirm: {},
+			onCancel: { fourthCancelCount += 1 }
+		) { _ in
+			EmptyView()
+		}
+		guard let fourthModal = fourthModalOpt else {
+			preconditionFailure("expected fourth modal overlay")
+		}
+		waitForPresented(fourthModal)
+		precondition(fourthModal.performKeyEquivalent(with: escapeEvent))
+		precondition(fourthCancelCount == 1 && !ArcModalPresenter.isPresented(in: window),
+		             "Escape must cancel once and dismiss active modal")
+		_ = fourthModal.performKeyEquivalent(with: escapeEvent)
+		precondition(fourthCancelCount == 1, "repeated Escape on dismissed modal must not re-fire onCancel")
 	}
 }

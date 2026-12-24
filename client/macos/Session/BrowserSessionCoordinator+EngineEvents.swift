@@ -141,6 +141,9 @@ extension BrowserSessionCoordinator {
 				}
 			}
 		}
+		if drainPendingExternalRoutes(forProfileID: profileID, profileHandle: event.profile) {
+			openedQueuedURL = true
+		}
 
 		if state.activeSpace?.profileID == profileID {
 			if isAnyOmnibarOpen {
@@ -227,7 +230,7 @@ extension BrowserSessionCoordinator {
 		let decision: ri_navigation_policy_decision
 		if event.tab != 0,
 		   !state.tabRuntime.intentionalClosingHandles.contains(event.tab),
-		   event.tab == state.activePeekTabHandle {
+		   (event.tab == state.activePeekTabHandle || isLittleArcTabHandle(event.tab)) {
 			decision = RI_NAV_DECISION_ALLOW
 		} else if event.tab != 0,
 		          !state.tabRuntime.intentionalClosingHandles.contains(event.tab),
@@ -299,6 +302,8 @@ extension BrowserSessionCoordinator {
 				state.activePeek = peek
 				changed = true
 			}
+		} else if handleLittleArcPermissionCancelled(event) {
+			return
 		} else if let popupController = standalonePopupWindows[event.tab] {
 			_ = popupController.removePermission(requestID: event.request_id)
 			return
@@ -389,13 +394,12 @@ extension BrowserSessionCoordinator {
 			return
 		}
 		if event.type == RI_OPEN_URL_REQUESTED {
-			if showWindow {
-				window.makeKeyAndOrderFront(nil)
-				NSApp.activate(ignoringOtherApps: true)
-			}
 			if let rawURL = event.url.map({ String(cString: $0) })?.trimmingCharacters(in: .whitespacesAndNewlines),
 			   !rawURL.isEmpty {
 				openExternalURL(rawURL)
+			} else if showWindow {
+				window.makeKeyAndOrderFront(nil)
+				NSApp.activate(ignoringOtherApps: true)
 			}
 			return
 		}
@@ -448,6 +452,9 @@ extension BrowserSessionCoordinator {
 
 		if event.tab != 0 && event.tab == state.activePeekTabHandle {
 			handlePeekEvent(event)
+			return
+		}
+		if handleLittleArcEvent(event) {
 			return
 		}
 		if handleStandalonePopupEvent(event) {
@@ -1125,33 +1132,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	func openExternalURL(_ urlString: String) {
-		let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard !trimmed.isEmpty,
-		      let targetSpace = state.activeSpace ?? state.snapshot.spaces.first else { return }
-		let profileID = targetSpace.profileID
-		guard state.isProfileReady(profileID),
-		      let profileHandle = state.profileRuntime.handle(forProfileID: profileID) else {
-			state.profileRuntime.mutateSession(profileID) { $0.pendingOpenURLs.append(trimmed) }
-			openProfileIfNeeded(profileID)
-			return
-		}
-		if let crxPath = Self.localCrxFilePath(from: trimmed) {
-			_ = installCrxExtension(at: crxPath)
-			return
-		}
-		var handle: ri_handle = 0
-		let status = trimmed.withCString { api.pointee.tab_create?(profileHandle, $0, &handle) ?? RI_FAILED }
-		report(status, operation: "open external URL")
-		guard status == RI_OK, handle != 0 else { return }
-		_ = insertTodayTab(
-			handle: handle,
-			profileID: profileID,
-			sourceItem: nil,
-			url: trimmed,
-			title: trimmed,
-			insertAtTopByDefault: true,
-			inBackground: false
-		)
+		routeExternalURL(urlString)
 	}
 
 	static func shouldRecordHistoryURL(_ rawURL: String) -> Bool {

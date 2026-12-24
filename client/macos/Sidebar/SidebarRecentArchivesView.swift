@@ -32,11 +32,16 @@ enum ArchiveCloseKindFilter: String, CaseIterable, Identifiable, Equatable, Send
 }
 
 struct SidebarRecentArchivesView: View {
+	static let crossSearchArchiveThreshold = 3
+
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
 	var embedded: Bool = false
+	var historyModelOverride: SidebarHistoryViewModel? = nil
+	var initialSearchQuery: String = ""
 	@Environment(\.colorScheme) private var colorScheme
 	@State private var searchQuery = ""
+	@State private var didApplyInitialQuery = false
 	@State private var isFiltering = false
 	@State private var selectedCloseKinds: Set<ArchiveCloseKindFilter> = []
 	@State private var selectedSpaceIDs: Set<UUID> = []
@@ -96,6 +101,39 @@ struct SidebarRecentArchivesView: View {
 			}
 			return true
 		}
+	}
+
+	static func shouldShowHistoryCrossSearch(
+		query: String,
+		matchingArchiveCount: Int
+	) -> Bool {
+		!query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+			&& matchingArchiveCount <= crossSearchArchiveThreshold
+	}
+
+	static func crossSearchHistoryEntries(
+		from historyEntries: [HistoryStreamItem],
+		matching query: String,
+		excludingArchives archives: [ArchiveRecord],
+		limit: Int = 8
+	) -> [HistoryStreamItem] {
+		let parsed = HistorySearchQuery.parse(query)
+		guard !parsed.isEmpty, limit > 0 else { return [] }
+		let excludedKeys = Set(archives.map { HistoryURLNormalizer.canonicalKey(for: $0.url) })
+		var seenKeys: Set<String> = []
+		var results: [HistoryStreamItem] = []
+
+		for entry in historyEntries {
+			guard parsed.matches(entry) else { continue }
+			let key = HistoryURLNormalizer.canonicalKey(for: entry.url)
+			guard !excludedKeys.contains(key), seenKeys.insert(key).inserted else { continue }
+			results.append(entry)
+			if results.count >= limit {
+				break
+			}
+		}
+
+		return results
 	}
 
 	static func groupByDate(
@@ -192,10 +230,14 @@ struct SidebarRecentArchivesView: View {
 		)
 	}
 
+	private var activeSearchQuery: String {
+		didApplyInitialQuery ? searchQuery : (searchQuery.isEmpty ? initialSearchQuery : searchQuery)
+	}
+
 	private var filteredArchives: [ArchiveRecord] {
 		Self.filteredArchives(
 			model.snapshot.recentArchives,
-			matching: searchQuery,
+			matching: activeSearchQuery,
 			closeKinds: selectedCloseKinds,
 			spaceIDs: selectedSpaceIDs
 		)
@@ -213,9 +255,20 @@ struct SidebarRecentArchivesView: View {
 		model.delegate as? SidebarHistoryProvider
 	}
 
+	private var resolvedHistoryModel: SidebarHistoryViewModel? {
+		historyModelOverride ?? historyProvider?.sidebarHistoryViewModel
+	}
+
+	private var showsHistoryCrossSearch: Bool {
+		Self.shouldShowHistoryCrossSearch(
+			query: activeSearchQuery,
+			matchingArchiveCount: filteredArchives.count
+		)
+	}
+
 	private func cachedFavicon(for url: String) -> NSImage? {
 		model.cachedFavicon(forURL: url)
-			?? historyProvider?.sidebarHistoryViewModel.cachedFavicon(for: url)
+			?? resolvedHistoryModel?.cachedFavicon(for: url)
 	}
 
 	var body: some View {
@@ -233,7 +286,7 @@ struct SidebarRecentArchivesView: View {
 				filterDrawerBody
 			}
 
-			if dateSections.isEmpty {
+			if dateSections.isEmpty && !showsHistoryCrossSearch {
 				VStack(spacing: 8) {
 					Image(systemName: "archivebox")
 						.font(.system(size: 24))
@@ -247,33 +300,66 @@ struct SidebarRecentArchivesView: View {
 			} else {
 				ScrollView(.vertical) {
 					LazyVStack(alignment: .leading, spacing: 2) {
-						ForEach(Array(dateSections.enumerated()), id: \.element.id) { sectionIndex, section in
-							Text(section.title)
-								.font(.system(size: 11.5, weight: .semibold))
-								.foregroundColor(secondaryInk)
-								.padding(.horizontal, 6)
-								.padding(.top, sectionIndex == 0 ? 2 : 12)
-								.padding(.bottom, 4)
+						if dateSections.isEmpty {
+							HStack(spacing: 6) {
+								Image(systemName: "archivebox")
+									.font(.system(size: 12))
+									.foregroundColor(secondaryInk.opacity(0.75))
+								Text("No matching archived tabs")
+									.font(.system(size: 11.5, weight: .medium))
+									.foregroundColor(secondaryInk)
+							}
+							.padding(.horizontal, 8)
+							.padding(.vertical, 8)
+						} else {
+							ForEach(Array(dateSections.enumerated()), id: \.element.id) { sectionIndex, section in
+								Text(section.title)
+									.font(.system(size: 11.5, weight: .semibold))
+									.foregroundColor(secondaryInk)
+									.padding(.horizontal, 6)
+									.padding(.top, sectionIndex == 0 ? 2 : 12)
+									.padding(.bottom, 4)
 
-							ForEach(section.archives) { record in
-								ArchiveRowView(
-									record: record,
-									favicon: cachedFavicon(for: record.url),
-									displayURL: Self.cleanDisplayURL(for: record.url),
-									embedded: embedded,
-									colors: colors,
-									onRestore: {
-										model.restoreArchivedTab(record.id)
-										isPresented = false
-									},
-									onDelete: {
-										model.deleteArchive(record.id)
+								ForEach(section.archives) { record in
+									ArchiveRowView(
+										record: record,
+										favicon: cachedFavicon(for: record.url),
+										displayURL: Self.cleanDisplayURL(for: record.url),
+										embedded: embedded,
+										colors: colors,
+										onRestore: {
+											model.restoreArchivedTab(record.id)
+											isPresented = false
+										},
+										onDelete: {
+											model.deleteArchive(record.id)
+										}
+									)
+									.onAppear {
+										model.requestFaviconIfNeeded(forURL: record.url)
 									}
-								)
-								.onAppear {
-									model.requestFaviconIfNeeded(forURL: record.url)
 								}
 							}
+						}
+
+						if showsHistoryCrossSearch, let historyModel = resolvedHistoryModel {
+							ArchivesHistoryCrossSearchSection(
+								sidebarModel: model,
+								historyModel: historyModel,
+								query: activeSearchQuery,
+								matchingArchives: filteredArchives,
+								embedded: embedded,
+								colors: colors,
+								onOpenHistoryEntry: { entry in
+									model.openHistoryURL(entry.url)
+									isPresented = false
+								},
+								onOpenInHistoryTab: {
+									let query = activeSearchQuery
+									historyModel.updateSearchQuery(query, immediate: true)
+									model.selectedLibraryTab = .history
+								}
+							)
 						}
 					}
 					.padding(.bottom, 8)
@@ -286,6 +372,14 @@ struct SidebarRecentArchivesView: View {
 		.padding(12)
 		.frame(width: embedded ? nil : 340)
 		.frame(maxWidth: embedded ? .infinity : nil, maxHeight: embedded ? .infinity : nil)
+		.onAppear {
+			if !didApplyInitialQuery {
+				didApplyInitialQuery = true
+				if !initialSearchQuery.isEmpty && searchQuery.isEmpty {
+					searchQuery = initialSearchQuery
+				}
+			}
+		}
 		.onValueChange(of: model.snapshot.activeProfile?.id) { _ in
 			searchQuery = ""
 			selectedCloseKinds.removeAll()
@@ -375,6 +469,168 @@ struct SidebarRecentArchivesView: View {
 				Spacer()
 			}
 		}
+	}
+}
+
+private struct ArchivesHistoryCrossSearchSection: View {
+	@ObservedObject var sidebarModel: SidebarViewModel
+	@ObservedObject var historyModel: SidebarHistoryViewModel
+	let query: String
+	let matchingArchives: [ArchiveRecord]
+	let embedded: Bool
+	let colors: BrowserColors
+	let onOpenHistoryEntry: (HistoryStreamItem) -> Void
+	let onOpenInHistoryTab: () -> Void
+
+	@State private var visibilityToken: UUID?
+
+	private static let shortDateFormatter: DateFormatter = {
+		let formatter = DateFormatter()
+		formatter.dateFormat = "MMM d"
+		return formatter
+	}()
+
+	private var secondaryInk: Color {
+		embedded ? Color(nsColor: colors.secondaryText) : .secondary
+	}
+
+	private var matchingHistoryEntries: [HistoryStreamItem] {
+		SidebarRecentArchivesView.crossSearchHistoryEntries(
+			from: historyModel.entries,
+			matching: query,
+			excludingArchives: matchingArchives
+		)
+	}
+
+	var body: some View {
+		Group {
+			if !matchingHistoryEntries.isEmpty {
+				VStack(alignment: .leading, spacing: 4) {
+					Rectangle()
+						.fill(Color(nsColor: colors.border).opacity(0.45))
+						.frame(height: 0.5)
+						.padding(.horizontal, 6)
+						.padding(.top, 10)
+						.padding(.bottom, 6)
+
+					HStack(spacing: 6) {
+						Image(systemName: "clock.arrow.circlepath")
+							.font(.system(size: 10.5, weight: .semibold))
+							.foregroundColor(secondaryInk)
+						Text("From Browsing History")
+							.font(.system(size: 11, weight: .semibold))
+							.foregroundColor(secondaryInk)
+						Spacer()
+						Button(action: onOpenInHistoryTab) {
+							HStack(spacing: 2) {
+								Text("View in History")
+									.font(.system(size: 10.5, weight: .medium))
+								Image(systemName: "arrow.right")
+									.font(.system(size: 9, weight: .semibold))
+							}
+							.foregroundColor(secondaryInk)
+						}
+						.buttonStyle(.plain)
+						.focusable(false)
+					}
+					.padding(.horizontal, 6)
+					.padding(.bottom, 2)
+
+					ForEach(matchingHistoryEntries) { entry in
+						ArchivesCrossSearchHistoryRowView(
+							entry: entry,
+							favicon: historyModel.cachedFavicon(for: entry.url),
+							displayURL: SidebarRecentArchivesView.cleanDisplayURL(for: entry.url),
+							dateLabel: Self.shortDateFormatter.string(from: entry.visitedAt),
+							embedded: embedded,
+							colors: colors,
+							onOpen: {
+								onOpenHistoryEntry(entry)
+							}
+						)
+						.onAppear {
+							historyModel.requestFaviconIfNeeded(for: entry.url)
+						}
+					}
+				}
+			}
+		}
+		.onAppear {
+			if historyModel.entries.isEmpty && visibilityToken == nil {
+				visibilityToken = historyModel.acquireVisibilityToken()
+			}
+		}
+		.onDisappear {
+			if let token = visibilityToken {
+				visibilityToken = nil
+				historyModel.releaseVisibilityToken(token)
+			}
+		}
+	}
+}
+
+private struct ArchivesCrossSearchHistoryRowView: View {
+	let entry: HistoryStreamItem
+	let favicon: NSImage?
+	let displayURL: String
+	let dateLabel: String
+	let embedded: Bool
+	let colors: BrowserColors
+	let onOpen: () -> Void
+
+	@State private var hovered = false
+
+	private var primaryInk: Color {
+		embedded ? Color(nsColor: colors.text) : .primary
+	}
+
+	private var secondaryInk: Color {
+		embedded ? Color(nsColor: colors.secondaryText) : .secondary
+	}
+
+	var body: some View {
+		HStack(spacing: 9) {
+			HistoryFaviconView(favicon: favicon, secondaryInk: secondaryInk, size: 15)
+				.frame(width: 22, height: 22)
+
+			VStack(alignment: .leading, spacing: 2) {
+				Text(entry.displayTitle)
+					.font(.system(size: 12, weight: .medium))
+					.foregroundColor(primaryInk)
+					.lineLimit(1)
+					.truncationMode(.tail)
+
+				HStack(spacing: 5) {
+					Text(displayURL)
+						.lineLimit(1)
+						.truncationMode(.tail)
+					Text("·")
+					Text(dateLabel)
+						.lineLimit(1)
+				}
+				.font(.system(size: 10.5))
+				.foregroundColor(secondaryInk)
+			}
+			.frame(maxWidth: .infinity, alignment: .leading)
+
+			if hovered {
+				Image(systemName: "arrow.up.right")
+					.font(.system(size: 11, weight: .medium))
+					.foregroundColor(secondaryInk)
+			}
+		}
+		.padding(.horizontal, 8)
+		.padding(.vertical, 5.5)
+		.background(
+			RoundedRectangle(cornerRadius: 8, style: .continuous)
+				.fill(hovered ? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)) : Color.clear)
+		)
+		.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+		.onTapGesture {
+			onOpen()
+		}
+		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
 	}
 }
 

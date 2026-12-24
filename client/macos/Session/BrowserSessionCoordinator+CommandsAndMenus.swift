@@ -22,7 +22,7 @@ extension BrowserSessionCoordinator {
 
 	func canPerform(_ command: BrowserCommand) -> Bool {
 		switch command {
-		case .newTab, .editLocation:
+		case .newTab, .newLittleArc, .editLocation:
 			return state.activeSpace != nil
 		case .newSplit:
 			guard state.isActiveProfileReady,
@@ -303,6 +303,12 @@ extension BrowserSessionCoordinator {
 				targetHorizontalBounds: nil
 			)
 			refresh()
+		case .newLittleArc:
+			_ = openLittleArc(
+				urlString: nil,
+				preferredProfileID: state.activeSpace?.profileID,
+				preferredSpaceID: state.activeSpace?.id
+			)
 		case .newSplit:
 			if createNewSplitPane() != nil {
 				perform(.editLocation)

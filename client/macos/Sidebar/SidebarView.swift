@@ -24,6 +24,7 @@ struct SidebarView: View {
 							: .move(edge: .leading).combined(with: .opacity)
 					)
 			} else {
+				let miniPlayerItem = model.isCreatingSpace ? nil : model.miniPlayerItem
 				GeometryReader { proxy in
 					ZStack(alignment: .bottomLeading) {
 						VStack(spacing: 0) {
@@ -50,8 +51,22 @@ struct SidebarView: View {
 								reduceMotion ? nil : SidebarCreateSpaceView.presentationAnimation(),
 								value: model.isCreatingSpace
 							)
+							if miniPlayerItem != nil {
+								Color.clear
+									.frame(height: SidebarMiniPlayerView.restingSlotHeight)
+							}
 							Color.clear
 								.frame(height: SidebarSpaceSwitcherView.height)
+						}
+
+						if let miniPlayerItem {
+							SidebarMiniPlayerView(model: model, item: miniPlayerItem)
+								.padding(.bottom, SidebarSpaceSwitcherView.height + SidebarMiniPlayerView.bottomSpacing)
+								.transition(
+									reduceMotion
+										? .identity
+										: .move(edge: .bottom).combined(with: .opacity)
+								)
 						}
 
 						if model.isLibraryHoverStackPresented
@@ -93,6 +108,7 @@ struct SidebarView: View {
 							)
 						}
 					}
+					.animation(reduceMotion ? nil : SidebarMiniPlayerView.visibilityAnimation(), value: miniPlayerItem?.itemID)
 					.animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: model.isLibraryHoverStackPresented)
 					.animation(reduceMotion ? nil : SidebarPlusActionPopover.transitionAnimation(), value: model.isPlusPopoverPresented)
 				}

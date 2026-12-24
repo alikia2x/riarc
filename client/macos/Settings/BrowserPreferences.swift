@@ -391,6 +391,8 @@ final class BrowserPreferences: ObservableObject {
 		static let peekFromPinnedAndFavorites = "riarc.pref.links.peekFromPinnedAndFavorites"
 		static let peekAllowPromoteToSplit = "riarc.pref.links.peekAllowPromoteToSplit"
 		static let dismissPeekOnSpaceSwitch = "riarc.pref.links.dismissPeekOnSpaceSwitch"
+		static let externalLinkDefaultDestination = "riarc.pref.links.externalLinkDefaultDestination"
+		static let airTrafficControlRules = "riarc.pref.links.airTrafficControlRules"
 
 		static let hapticFeedbackOnReorder = "riarc.pref.advanced.hapticFeedbackOnReorder"
 		static let showFullURLInToolbar = "riarc.pref.advanced.showFullURLInToolbar"
@@ -437,7 +439,7 @@ final class BrowserPreferences: ObservableObject {
 		didSet { persistString(updateChannel.rawValue, forKey: Key.updateChannel) }
 	}
 
-	// MARK: Links / Peek
+	// MARK: Links / Peek / Air Traffic Control
 	@Published var peekOnShiftClick: Bool {
 		didSet { persistBool(peekOnShiftClick, forKey: Key.peekOnShiftClick) }
 	}
@@ -449,6 +451,12 @@ final class BrowserPreferences: ObservableObject {
 	}
 	@Published var dismissPeekOnSpaceSwitch: Bool {
 		didSet { persistBool(dismissPeekOnSpaceSwitch, forKey: Key.dismissPeekOnSpaceSwitch) }
+	}
+	@Published var externalLinkDefaultDestination: ExternalLinkDefaultDestination {
+		didSet { persistString(externalLinkDefaultDestination.rawValue, forKey: Key.externalLinkDefaultDestination) }
+	}
+	@Published var airTrafficControlRules: [AirTrafficControlRule] {
+		didSet { persistAirTrafficControlRules() }
 	}
 
 	// MARK: Advanced
@@ -598,6 +606,13 @@ final class BrowserPreferences: ObservableObject {
 			actionDescription: "Creates a new Pinned folder in the current Space.",
 			defaultBinding: .unassigned,
 			command: .newFolder
+		),
+		ShortcutCommandDescriptor(
+			id: "newLittleArc",
+			title: "New Little Arc Window",
+			actionDescription: "Opens a lightweight Little Arc floating window for quick browsing.",
+			defaultBinding: ShortcutBinding(keyEquivalent: "n", modifiers: [.command, .option]),
+			command: .newLittleArc
 		),
 		ShortcutCommandDescriptor(
 			id: "newSpace",
@@ -795,6 +810,18 @@ final class BrowserPreferences: ObservableObject {
 		self.peekFromPinnedAndFavorites = Self.readBool(userDefaults, key: Key.peekFromPinnedAndFavorites, defaultValue: true)
 		self.peekAllowPromoteToSplit = Self.readBool(userDefaults, key: Key.peekAllowPromoteToSplit, defaultValue: true)
 		self.dismissPeekOnSpaceSwitch = Self.readBool(userDefaults, key: Key.dismissPeekOnSpaceSwitch, defaultValue: true)
+		if let rawDestination = userDefaults.string(forKey: Key.externalLinkDefaultDestination),
+		   let destination = ExternalLinkDefaultDestination(rawValue: rawDestination) {
+			self.externalLinkDefaultDestination = destination
+		} else {
+			self.externalLinkDefaultDestination = .activeSpace
+		}
+		if let data = userDefaults.data(forKey: Key.airTrafficControlRules),
+		   let decoded = try? JSONDecoder().decode([AirTrafficControlRule].self, from: data) {
+			self.airTrafficControlRules = decoded
+		} else {
+			self.airTrafficControlRules = []
+		}
 
 		self.hapticFeedbackOnReorder = Self.readBool(userDefaults, key: Key.hapticFeedbackOnReorder, defaultValue: true)
 		self.showFullURLInToolbar = Self.readBool(userDefaults, key: Key.showFullURLInToolbar, defaultValue: false)
@@ -938,6 +965,51 @@ final class BrowserPreferences: ObservableObject {
 			defaults.set(data, forKey: Key.shortcutConflictPriorities)
 		}
 		postDidChange()
+	}
+
+	private func persistAirTrafficControlRules() {
+		guard !isHydrating else { return }
+		if !shouldSkipHeadlessStandardPersistence, let data = try? JSONEncoder().encode(airTrafficControlRules) {
+			defaults.set(data, forKey: Key.airTrafficControlRules)
+		}
+		postDidChange()
+	}
+
+	// MARK: - Air Traffic Control Rules
+
+	func addAirTrafficControlRule(_ rule: AirTrafficControlRule) {
+		var normalized = rule
+		normalized.pattern = AirTrafficControlMatcher.normalizedPattern(rule.pattern)
+		guard AirTrafficControlMatcher.isValidPattern(normalized.pattern) else { return }
+		airTrafficControlRules.append(normalized)
+	}
+
+	func updateAirTrafficControlRule(_ rule: AirTrafficControlRule) {
+		var normalized = rule
+		normalized.pattern = AirTrafficControlMatcher.normalizedPattern(rule.pattern)
+		guard AirTrafficControlMatcher.isValidPattern(normalized.pattern),
+		      let index = airTrafficControlRules.firstIndex(where: { $0.id == normalized.id }) else {
+			return
+		}
+		airTrafficControlRules[index] = normalized
+	}
+
+	func removeAirTrafficControlRule(id: UUID) {
+		airTrafficControlRules.removeAll { $0.id == id }
+	}
+
+	func setAirTrafficControlRuleEnabled(_ enabled: Bool, id: UUID) {
+		guard let index = airTrafficControlRules.firstIndex(where: { $0.id == id }) else { return }
+		guard airTrafficControlRules[index].isEnabled != enabled else { return }
+		airTrafficControlRules[index].isEnabled = enabled
+	}
+
+	func moveAirTrafficControlRule(id: UUID, offset: Int) {
+		guard let index = airTrafficControlRules.firstIndex(where: { $0.id == id }) else { return }
+		let targetIndex = max(0, min(airTrafficControlRules.count - 1, index + offset))
+		guard targetIndex != index else { return }
+		let moved = airTrafficControlRules.remove(at: index)
+		airTrafficControlRules.insert(moved, at: targetIndex)
 	}
 
 	private func postDidChange() {
@@ -1318,6 +1390,8 @@ final class BrowserPreferences: ObservableObject {
 		peekFromPinnedAndFavorites = true
 		peekAllowPromoteToSplit = true
 		dismissPeekOnSpaceSwitch = true
+		externalLinkDefaultDestination = .activeSpace
+		airTrafficControlRules = []
 
 		hapticFeedbackOnReorder = true
 		showFullURLInToolbar = false
@@ -1340,6 +1414,8 @@ final class BrowserPreferences: ObservableObject {
 				Key.peekFromPinnedAndFavorites,
 				Key.peekAllowPromoteToSplit,
 				Key.dismissPeekOnSpaceSwitch,
+				Key.externalLinkDefaultDestination,
+				Key.airTrafficControlRules,
 				Key.hapticFeedbackOnReorder,
 				Key.showFullURLInToolbar,
 				Key.stripTrackingParametersOnCopy,

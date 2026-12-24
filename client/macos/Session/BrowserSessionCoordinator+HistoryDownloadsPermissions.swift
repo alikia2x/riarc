@@ -168,6 +168,10 @@ extension BrowserSessionCoordinator {
 		report(status, operation: "set tab muted")
 		guard status == RI_OK else { return }
 		let isMuted = (nextMuted != 0)
+		let existingRuntime = state.tabRuntime.runtime(forItemID: itemID)
+		let existingItem = state.item(for: itemID)
+		let wasAudibleOrControlled = (existingRuntime?.isAudible ?? false)
+			|| (miniPlayerTracker.currentItem?.itemID == itemID)
 		do {
 			try store.setTabMuted(itemID: itemID, isMuted: isMuted)
 		} catch {
@@ -175,6 +179,19 @@ extension BrowserSessionCoordinator {
 		}
 		state.updateItemInMemory(itemID) { $0.isMuted = isMuted }
 		state.tabRuntime.mutateRuntime(forItemID: itemID) { $0.isMuted = isMuted }
+		if let existingItem {
+			let resolvedURL = state.tabRuntime.runtime(forItemID: itemID)?.committedURL
+				?? existingItem.effectiveURL
+				?? ""
+			miniPlayerTracker.recordMuteToggle(
+				itemID: itemID,
+				handle: handle,
+				profileID: existingItem.profileID,
+				urlString: resolvedURL,
+				nextMuted: isMuted,
+				wasAudibleOrControlled: wasAudibleOrControlled
+			)
+		}
 		refresh()
 	}
 
@@ -498,6 +515,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	func activeSecurityInfoForRefresh(handle: ri_handle?) -> SDKSecurityInfo? {
+		reconcileMiniPlayerState()
 		guard let handle else { return nil }
 		if let cached = state.tabRuntime.cachedSecurityInfo(forHandle: handle) {
 			return cached
@@ -1353,5 +1371,163 @@ extension BrowserSessionCoordinator: SidebarSpacesDataProvider {
 				todayNodes: state.sidebarTreeNodes(for: record, section: .today, recoveryStates: recoveryStates)
 			)
 		}
+	}
+}
+
+// MARK: - Sidebar Mini Media Player
+
+private var miniPlayerTrackerAssociationKey: UInt8 = 0
+
+extension BrowserSessionCoordinator: SidebarMiniPlayerDelegate {
+	var miniPlayerTracker: SidebarMiniPlayerTracker {
+		if let existing = objc_getAssociatedObject(self, &miniPlayerTrackerAssociationKey) as? SidebarMiniPlayerTracker {
+			return existing
+		}
+		let created = SidebarMiniPlayerTracker()
+		objc_setAssociatedObject(
+			self,
+			&miniPlayerTrackerAssociationKey,
+			created,
+			.OBJC_ASSOCIATION_RETAIN_NONATOMIC
+		)
+		return created
+	}
+
+	var miniPlayerItem: SidebarMiniPlayerItem? {
+		miniPlayerTracker.currentItem
+	}
+
+	func reconcileMiniPlayerState() {
+		let activeProfileID = state.activeProfile?.id
+			?? state.activeSpace?.profileID
+			?? state.snapshot.profiles.first?.id
+		let activeItemID = state.activeItem?.id
+		let spacesByID = Dictionary(uniqueKeysWithValues: state.snapshot.spaces.map { ($0.id, $0) })
+		var candidates: [SidebarMiniPlayerCandidate] = []
+		candidates.reserveCapacity(state.tabRuntime.allRuntimes.count)
+		for runtime in state.tabRuntime.allRuntimes {
+			guard let item = state.item(for: runtime.itemID), item.kind == .tab else { continue }
+			let resolvedURL = runtime.committedURL ?? item.effectiveURL ?? ""
+			let observedTitle = runtime.observedTitle(matching: resolvedURL)
+			let resolvedTitle = observedTitle ?? item.displayTitle
+			let spaceName = item.spaceID.flatMap { spacesByID[$0]?.name }
+			candidates.append(
+				SidebarMiniPlayerCandidate(
+					itemID: item.id,
+					handle: runtime.handle,
+					profileID: item.profileID,
+					spaceID: item.spaceID,
+					spaceName: spaceName,
+					title: resolvedTitle,
+					urlString: resolvedURL,
+					favicon: state.resolvedFavicon(for: item),
+					isAudible: runtime.isAudible,
+					isMuted: runtime.isMuted,
+					isPictureInPicture: runtime.isPictureInPicture,
+					lastActiveAt: item.lastActiveAt
+				)
+			)
+		}
+		miniPlayerTracker.reconcile(
+			activeProfileID: activeProfileID,
+			activeItemID: activeItemID,
+			candidates: candidates
+		)
+	}
+
+	func sidebarMiniPlayerItem() -> SidebarMiniPlayerItem? {
+		miniPlayerTracker.currentItem
+	}
+
+	func sidebarMiniPlayerActivateTab(_ itemID: UUID) {
+		activateItem(itemID)
+	}
+
+	func sidebarMiniPlayerPerform(_ action: SidebarMiniPlayerAction, forItemID itemID: UUID) {
+		guard let runtime = state.tabRuntime.runtime(forItemID: itemID),
+		      let item = state.item(for: itemID),
+		      item.kind == .tab else {
+			return
+		}
+		let handle = runtime.handle
+		let resolvedURL = runtime.committedURL ?? item.effectiveURL ?? ""
+
+		switch action {
+		case .togglePlayPause:
+			let currentlyPlaying = miniPlayerTracker.currentItem?.itemID == itemID
+				? (miniPlayerTracker.currentItem?.isPlaying ?? runtime.isAudible)
+				: runtime.isAudible
+			miniPlayerTracker.recordPlayPauseIntent(
+				itemID: itemID,
+				handle: handle,
+				profileID: item.profileID,
+				urlString: resolvedURL,
+				currentlyPlaying: currentlyPlaying
+			)
+			let script = SidebarMiniPlayerMediaScript.togglePlayPauseScript(preferPause: currentlyPlaying)
+			_ = evaluateJavaScript(tabHandle: handle, itemID: itemID, script: script) { [weak self] outcome in
+				guard let self,
+				      case .succeeded(let payload) = outcome,
+				      let reportedPlaying = SidebarMiniPlayerMediaScript.parseReportedPlaybackState(from: payload) else {
+					return
+				}
+				guard self.state.tabRuntime.handle(forItemID: itemID) == handle else { return }
+				self.miniPlayerTracker.applyPlayPauseScriptResult(
+					itemID: itemID,
+					handle: handle,
+					reportedPlaying: reportedPlaying
+				)
+				self.refresh()
+			}
+			refresh()
+
+		case .previousTrack:
+			miniPlayerTracker.recordTrackControl(
+				itemID: itemID,
+				handle: handle,
+				profileID: item.profileID,
+				urlString: resolvedURL
+			)
+			_ = evaluateJavaScript(
+				tabHandle: handle,
+				itemID: itemID,
+				script: SidebarMiniPlayerMediaScript.previousTrackScript
+			) { _ in }
+			refresh()
+
+		case .nextTrack:
+			miniPlayerTracker.recordTrackControl(
+				itemID: itemID,
+				handle: handle,
+				profileID: item.profileID,
+				urlString: resolvedURL
+			)
+			_ = evaluateJavaScript(
+				tabHandle: handle,
+				itemID: itemID,
+				script: SidebarMiniPlayerMediaScript.nextTrackScript
+			) { _ in }
+			refresh()
+
+		case .togglePictureInPicture:
+			if runtime.isPictureInPicture {
+				_ = exitPictureInPicture(forItemID: itemID)
+				return
+			}
+			_ = evaluateJavaScript(
+				tabHandle: handle,
+				itemID: itemID,
+				script: SidebarMiniPlayerMediaScript.togglePictureInPictureScript
+			) { _ in }
+		}
+	}
+
+	func sidebarMiniPlayerToggleMute(_ itemID: UUID) {
+		toggleMuteItem(itemID)
+	}
+
+	func sidebarMiniPlayerCloseTab(_ itemID: UUID) {
+		miniPlayerTracker.recordTabClosed(itemID)
+		closeItem(itemID)
 	}
 }

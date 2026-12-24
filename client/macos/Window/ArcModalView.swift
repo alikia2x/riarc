@@ -26,47 +26,51 @@ enum ArcModalButtonRole: Equatable {
 }
 
 enum ArcModalPalette {
-	static let cardHorizontalPadding: CGFloat = 30
-	static let cardVerticalPadding: CGFloat = 28
-	static let cardCornerRadius: CGFloat = 14
+	static let cardHorizontalPadding: CGFloat = 24
+	static let cardVerticalPadding: CGFloat = 24
+	static let cardCornerRadius: CGFloat = 16
 	static let defaultCardWidth: CGFloat = 420
-	static let presentDuration: TimeInterval = 0.20
-	static let dismissDuration: TimeInterval = 0.16
-	static let hiddenCardScale: CGFloat = 0.95
-	static let hiddenCardOffsetY: CGFloat = 6
+	static let presentDuration: TimeInterval = 0.22
+	static let dismissDuration: TimeInterval = 0.19
+	static let enterCardScale: CGFloat = 0.97
+	static let exitCardScale: CGFloat = 0.98
+	static let enterCardOffsetY: CGFloat = -16
+	static let exitCardOffsetY: CGFloat = -14
+	static let hiddenCardScale: CGFloat = enterCardScale
+	static let hiddenCardOffsetY: CGFloat = enterCardOffsetY
 
 	static func backdropFill(isDark: Bool) -> Color {
-		Color.black.opacity(isDark ? 0.42 : 0.24)
+		Color.black.opacity(isDark ? 0.42 : 0.22)
 	}
 
 	static func cardFill(isDark: Bool) -> Color {
 		isDark
-			? Color(red: 0.094, green: 0.110, blue: 0.192)
-			: Color(red: 0.985, green: 0.988, blue: 1.0)
+			? Color(red: 0.114, green: 0.125, blue: 0.184)
+			: Color(red: 0.976, green: 0.982, blue: 0.992)
 	}
 
 	static func cardBorder(isDark: Bool) -> Color {
 		isDark
-			? Color.white.opacity(0.11)
-			: Color.black.opacity(0.09)
+			? Color.white.opacity(0.12)
+			: Color.black.opacity(0.08)
 	}
 
 	static func primaryText(isDark: Bool) -> Color {
-		isDark ? Color.white.opacity(0.95) : Color(white: 0.10)
+		isDark ? Color.white.opacity(0.95) : Color(red: 0.04, green: 0.05, blue: 0.07)
 	}
 
 	static func secondaryText(isDark: Bool) -> Color {
-		isDark ? Color.white.opacity(0.72) : Color(white: 0.36)
+		isDark ? Color.white.opacity(0.70) : Color(red: 0.243, green: 0.247, blue: 0.294)
 	}
 
 	static func mutedText(isDark: Bool) -> Color {
-		isDark ? Color.white.opacity(0.50) : Color(white: 0.48)
+		isDark ? Color.white.opacity(0.50) : Color(white: 0.46)
 	}
 
 	static func inputBoxFill(isDark: Bool) -> Color {
 		isDark
-			? Color.white.opacity(0.03)
-			: Color.black.opacity(0.035)
+			? Color.white.opacity(0.04)
+			: Color.white
 	}
 
 	static func inputBoxBorder(isDark: Bool) -> Color {
@@ -77,41 +81,48 @@ enum ArcModalPalette {
 
 	static func secondaryButtonFill(isDark: Bool, hovered: Bool) -> Color {
 		if isDark {
-			return Color(red: 0.18, green: 0.20, blue: 0.37).opacity(hovered ? 0.96 : 0.78)
+			return Color.white.opacity(hovered ? 0.16 : 0.10)
 		}
-		return Color.black.opacity(hovered ? 0.10 : 0.06)
+		return hovered ? Color(red: 0.960, green: 0.965, blue: 0.975) : Color.white
 	}
 
 	static func secondaryButtonBorder(isDark: Bool, hovered: Bool) -> Color {
 		if isDark {
-			return Color(red: 0.46, green: 0.49, blue: 0.88).opacity(hovered ? 0.54 : 0.34)
+			return Color.white.opacity(hovered ? 0.26 : 0.16)
 		}
-		return Color.black.opacity(hovered ? 0.14 : 0.09)
+		return Color.black.opacity(hovered ? 0.22 : 0.14)
 	}
 
 	static func primaryButtonFill(isDark: Bool, hovered: Bool) -> Color {
 		if isDark {
-			return Color(red: 0.25, green: 0.30, blue: 0.98).opacity(hovered ? 1.0 : 0.94)
+			return Color(red: 0.27, green: 0.33, blue: 1.0).opacity(hovered ? 1.0 : 0.94)
 		}
-		return Color(red: 0.24, green: 0.30, blue: 0.92).opacity(hovered ? 1.0 : 0.95)
+		return Color(red: 0.24, green: 0.30, blue: 0.96).opacity(hovered ? 1.0 : 0.96)
 	}
 
 	static func primaryButtonBorder(isDark: Bool, enabled: Bool) -> Color {
 		if isDark {
-			return Color(red: 0.58, green: 0.62, blue: 1.0).opacity(enabled ? 0.46 : 0.14)
+			return Color.white.opacity(enabled ? 0.22 : 0.08)
 		}
-		return Color.white.opacity(enabled ? 0.20 : 0.08)
+		return Color.black.opacity(enabled ? 0.10 : 0.05)
 	}
 
 	static func destructiveButtonFill(isDark: Bool, hovered: Bool) -> Color {
 		if isDark {
-			return Color(red: 0.86, green: 0.22, blue: 0.25).opacity(hovered ? 1.0 : 0.92)
+			return hovered
+				? Color(red: 0.97, green: 0.27, blue: 0.15)
+				: Color(red: 0.92, green: 0.22, blue: 0.11)
 		}
-		return Color(red: 0.82, green: 0.19, blue: 0.22).opacity(hovered ? 1.0 : 0.94)
+		return hovered
+			? Color(red: 0.87, green: 0.18, blue: 0.06)
+			: Color(red: 0.957, green: 0.216, blue: 0.071)
 	}
 
 	static func destructiveButtonBorder(isDark: Bool, enabled: Bool) -> Color {
-		Color(red: 1.0, green: 0.58, blue: 0.58).opacity(enabled ? (isDark ? 0.38 : 0.24) : 0.10)
+		if isDark {
+			return Color.white.opacity(enabled ? 0.18 : 0.08)
+		}
+		return Color(red: 0.78, green: 0.13, blue: 0.03).opacity(enabled ? 0.28 : 0.10)
 	}
 }
 
@@ -125,40 +136,41 @@ struct ArcKeycapHintPill: View {
 			switch keycap {
 			case .escape:
 				Text("ESC")
-					.font(.system(size: 9.5, weight: .semibold, design: .rounded))
+					.font(.system(size: 9.5, weight: .bold))
+					.tracking(0.2)
 					.foregroundColor(
 						onAccentSurface
-							? Color.white.opacity(0.94)
-							: (isDark ? Color.white.opacity(0.78) : Color(white: 0.30))
+							? Color.white.opacity(0.96)
+							: (isDark ? Color.white.opacity(0.84) : Color(red: 0.30, green: 0.31, blue: 0.35))
 					)
-					.padding(.horizontal, 5.5)
-					.frame(height: 18)
+					.padding(.horizontal, 6)
+					.frame(height: 20)
 			case .returnKey:
 				Image(systemName: "return")
-					.font(.system(size: 9.5, weight: .semibold))
+					.font(.system(size: 10, weight: .semibold))
 					.foregroundColor(
 						onAccentSurface
-							? Color.white.opacity(0.95)
-							: (isDark ? Color.white.opacity(0.78) : Color(white: 0.30))
+							? Color.white
+							: (isDark ? Color.white.opacity(0.84) : Color(red: 0.30, green: 0.31, blue: 0.35))
 					)
-					.frame(width: 22, height: 18)
+					.frame(width: 26, height: 20)
 			}
 		}
 		.background(
 			RoundedRectangle(cornerRadius: 4.5, style: .continuous)
 				.fill(
 					onAccentSurface
-						? Color.white.opacity(0.16)
-						: (isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.08))
+						? Color.white.opacity(0.14)
+						: (isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.095))
 				)
 		)
 		.overlay(
 			RoundedRectangle(cornerRadius: 4.5, style: .continuous)
 				.strokeBorder(
 					onAccentSurface
-						? Color.white.opacity(0.32)
-						: (isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.08)),
-					lineWidth: 0.75
+						? Color.white.opacity(0.42)
+						: (isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.04)),
+					lineWidth: onAccentSurface ? 0.95 : 0.5
 				)
 		)
 	}
@@ -188,7 +200,7 @@ struct ArcModalButton: View {
 		case .secondary:
 			return ArcModalPalette.primaryText(isDark: isDark).opacity(isEnabled ? 0.94 : 0.48)
 		case .primary, .destructive:
-			return Color.white.opacity(isEnabled ? 0.98 : 0.56)
+			return Color.white.opacity(isEnabled ? 1.0 : 0.56)
 		}
 	}
 
@@ -214,14 +226,26 @@ struct ArcModalButton: View {
 		}
 	}
 
+	private var buttonShadowColor: Color {
+		guard isEnabled else { return .clear }
+		switch role {
+		case .secondary:
+			return Color.black.opacity(isDark ? 0.18 : 0.05)
+		case .primary:
+			return Color(red: 0.24, green: 0.30, blue: 0.96).opacity(isDark ? 0.22 : 0.14)
+		case .destructive:
+			return Color(red: 0.957, green: 0.216, blue: 0.071).opacity(isDark ? 0.22 : 0.14)
+		}
+	}
+
 	var body: some View {
 		Button {
 			guard isEnabled else { return }
 			action()
 		} label: {
-			HStack(spacing: 7) {
+			HStack(spacing: 8) {
 				Text(title)
-					.font(.system(size: 12.5, weight: onAccentSurface ? .semibold : .medium))
+					.font(.system(size: 13, weight: onAccentSurface ? .semibold : .medium))
 					.foregroundColor(foregroundColor)
 					.lineLimit(1)
 					.fixedSize(horizontal: true, vertical: false)
@@ -231,18 +255,20 @@ struct ArcModalButton: View {
 						.opacity(isEnabled ? 1.0 : 0.54)
 				}
 			}
-			.padding(.horizontal, 12)
-			.frame(height: 34)
+			.padding(.leading, 13)
+			.padding(.trailing, keycap == nil ? 13 : 9)
+			.frame(height: 36)
 			.background(
-				RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+				RoundedRectangle(cornerRadius: 8, style: .continuous)
 					.fill(fillColor)
 					.opacity(isEnabled ? 1.0 : 0.48)
+					.shadow(color: buttonShadowColor, radius: 1, x: 0, y: 0.75)
 			)
 			.overlay(
-				RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-					.strokeBorder(borderColor, lineWidth: 0.85)
+				RoundedRectangle(cornerRadius: 8, style: .continuous)
+					.strokeBorder(borderColor, lineWidth: 0.9)
 			)
-			.contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+			.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 		}
 		.buttonStyle(.plain)
 		.disabled(!isEnabled)
@@ -252,17 +278,30 @@ struct ArcModalButton: View {
 	}
 }
 
+enum ArcModalTransitionPhase: Equatable {
+	case entering
+	case presented
+	case dismissing
+}
+
 final class ArcModalTransitionState: ObservableObject {
 	static let alwaysVisible = ArcModalTransitionState(isPresented: true)
 
+	@Published var phase: ArcModalTransitionPhase
 	@Published var isPresented: Bool
 	@Published var animatesTransitions: Bool
 	@Published var resolvedColorScheme: ColorScheme?
 
 	init(isPresented: Bool, animatesTransitions: Bool = false, resolvedColorScheme: ColorScheme? = nil) {
+		self.phase = isPresented ? .presented : .entering
 		self.isPresented = isPresented
 		self.animatesTransitions = animatesTransitions
 		self.resolvedColorScheme = resolvedColorScheme
+	}
+
+	func setPhase(_ newPhase: ArcModalTransitionPhase) {
+		phase = newPhase
+		isPresented = (newPhase == .presented)
 	}
 }
 
@@ -302,9 +341,35 @@ private struct ArcModalCardAnimatedShell<Content: View>: View {
 		transitionState.animatesTransitions && !reduceMotion && !ArcMotion.shouldReduceMotion
 	}
 
+	private var isVisiblePhase: Bool {
+		transitionState.phase == .presented
+	}
+
+	private var cardScale: CGFloat {
+		switch transitionState.phase {
+		case .entering:
+			return ArcModalPalette.enterCardScale
+		case .presented:
+			return 1.0
+		case .dismissing:
+			return ArcModalPalette.exitCardScale
+		}
+	}
+
+	private var cardOffsetY: CGFloat {
+		switch transitionState.phase {
+		case .entering:
+			return ArcModalPalette.enterCardOffsetY
+		case .presented:
+			return 0
+		case .dismissing:
+			return ArcModalPalette.exitCardOffsetY
+		}
+	}
+
 	private var cardAnimation: Animation? {
 		guard shouldAnimate else { return nil }
-		if transitionState.isPresented {
+		if isVisiblePhase {
 			if #available(macOS 14.0, *) {
 				return .spring(duration: ArcModalPalette.presentDuration, bounce: 0.0)
 			}
@@ -315,7 +380,7 @@ private struct ArcModalCardAnimatedShell<Content: View>: View {
 
 	private var backdropAnimation: Animation? {
 		guard shouldAnimate else { return nil }
-		return transitionState.isPresented
+		return isVisiblePhase
 			? .easeOut(duration: ArcModalPalette.presentDuration)
 			: .easeInOut(duration: ArcModalPalette.dismissDuration)
 	}
@@ -328,14 +393,15 @@ private struct ArcModalCardAnimatedShell<Content: View>: View {
 			ZStack {
 				ArcModalPalette.backdropFill(isDark: isDark)
 					.ignoresSafeArea()
-					.opacity(transitionState.isPresented ? 1.0 : 0.0)
-					.animation(backdropAnimation, value: transitionState.isPresented)
+					.opacity(isVisiblePhase ? 1.0 : 0.0)
+					.animation(backdropAnimation, value: transitionState.phase)
 					.contentShape(Rectangle())
 					.onTapGesture {
+						guard transitionState.phase != .dismissing else { return }
 						onBackdropCancel()
 					}
 
-				VStack(alignment: .leading, spacing: 16) {
+				VStack(alignment: .leading, spacing: 18) {
 					content()
 				}
 				.padding(.horizontal, ArcModalPalette.cardHorizontalPadding)
@@ -344,16 +410,18 @@ private struct ArcModalCardAnimatedShell<Content: View>: View {
 				.background(
 					RoundedRectangle(cornerRadius: ArcModalPalette.cardCornerRadius, style: .continuous)
 						.fill(ArcModalPalette.cardFill(isDark: isDark))
+						.shadow(color: Color.black.opacity(isDark ? 0.32 : 0.07), radius: 3, x: 0, y: 1.5)
+						.shadow(color: Color.black.opacity(isDark ? 0.38 : 0.12), radius: 14, x: 0, y: 8)
+						.shadow(color: Color.black.opacity(isDark ? 0.44 : 0.16), radius: 32, x: 0, y: 16)
 				)
 				.overlay(
 					RoundedRectangle(cornerRadius: ArcModalPalette.cardCornerRadius, style: .continuous)
-						.strokeBorder(ArcModalPalette.cardBorder(isDark: isDark), lineWidth: 0.85)
+						.strokeBorder(ArcModalPalette.cardBorder(isDark: isDark), lineWidth: 0.75)
 				)
-				.shadow(color: Color.black.opacity(isDark ? 0.46 : 0.20), radius: 28, x: 0, y: 12)
-				.scaleEffect(transitionState.isPresented ? 1.0 : ArcModalPalette.hiddenCardScale)
-				.offset(y: transitionState.isPresented ? 0 : ArcModalPalette.hiddenCardOffsetY)
-				.opacity(transitionState.isPresented ? 1.0 : 0.0)
-				.animation(cardAnimation, value: transitionState.isPresented)
+				.scaleEffect(cardScale)
+				.offset(y: cardOffsetY)
+				.opacity(isVisiblePhase ? 1.0 : 0.0)
+				.animation(cardAnimation, value: transitionState.phase)
 			}
 			.frame(maxWidth: .infinity, maxHeight: .infinity)
 		}
@@ -524,6 +592,11 @@ private final class ArcModalAccessibleField: NSTextField {
 }
 
 final class ArcModalOverlayHostView: NSView {
+	/// Headless tests (`NSApp.activationPolicy() == .prohibited`) tear down dismissing overlays
+	/// synchronously by default so automated tests never block on animation timers.
+	/// Dedicated exit-animation interruption tests may opt in temporarily via this flag.
+	static var allowHeadlessDismissTimerForTesting = false
+
 	let modalID: ArcModalID
 	let transitionState: ArcModalTransitionState
 	private(set) var isDismissing = false
@@ -536,6 +609,11 @@ final class ArcModalOverlayHostView: NSView {
 	var canConfirm: (() -> Bool)?
 	var onSecondaryAction: (() -> Void)?
 	private(set) var hostingView: NSHostingView<AnyView>?
+
+	deinit {
+		presentTimer?.invalidate()
+		dismissTimer?.invalidate()
+	}
 
 	init<Content: View>(
 		modalID: ArcModalID,
@@ -582,6 +660,16 @@ final class ArcModalOverlayHostView: NSView {
 	func applyTheme(_ theme: SpaceTheme) {
 		activeTheme = theme
 		syncChromeAppearance()
+	}
+
+	override func viewWillMove(toSuperview newSuperview: NSView?) {
+		super.viewWillMove(toSuperview: newSuperview)
+		if newSuperview == nil {
+			presentTimer?.invalidate()
+			presentTimer = nil
+			dismissTimer?.invalidate()
+			dismissTimer = nil
+		}
 	}
 
 	override func viewDidMoveToSuperview() {
@@ -633,18 +721,18 @@ final class ArcModalOverlayHostView: NSView {
 		let animate = ArcMotion.shouldAnimate(window: window, animated: animated)
 		if animate {
 			transitionState.animatesTransitions = false
-			transitionState.isPresented = false
+			transitionState.setPhase(.entering)
 			let timer = Timer(timeInterval: 0.001, repeats: false) { [weak self] _ in
 				guard let self, !self.isDismissing else { return }
 				self.presentTimer = nil
 				self.transitionState.animatesTransitions = true
-				self.transitionState.isPresented = true
+				self.transitionState.setPhase(.presented)
 			}
 			presentTimer = timer
 			RunLoop.main.add(timer, forMode: .common)
 		} else {
 			transitionState.animatesTransitions = false
-			transitionState.isPresented = true
+			transitionState.setPhase(.presented)
 		}
 	}
 
@@ -661,12 +749,17 @@ final class ArcModalOverlayHostView: NSView {
 			}
 			return
 		}
+		let wasVisible = transitionState.phase == .presented
 		isDismissing = true
 		detachHandlers()
-		let animate = ArcMotion.shouldAnimate(window: window, animated: animated)
+		let isHeadlessProhibited = NSApp?.activationPolicy() == .prohibited
+			&& !Self.allowHeadlessDismissTimerForTesting
+		let animate = wasVisible
+			&& !isHeadlessProhibited
+			&& ArcMotion.shouldAnimate(window: window, animated: animated)
 		if animate {
 			transitionState.animatesTransitions = true
-			transitionState.isPresented = false
+			transitionState.setPhase(.dismissing)
 			let timer = Timer(timeInterval: ArcModalPalette.dismissDuration + 0.02, repeats: false) { [weak self] _ in
 				guard let self else { return }
 				self.dismissTimer = nil
@@ -680,7 +773,7 @@ final class ArcModalOverlayHostView: NSView {
 			dismissTimer?.invalidate()
 			dismissTimer = nil
 			transitionState.animatesTransitions = false
-			transitionState.isPresented = false
+			transitionState.setPhase(.dismissing)
 			if superview != nil {
 				removeFromSuperview()
 			}
@@ -781,18 +874,16 @@ enum ArcModalPresenter {
 			guard let window, !isPresented(in: window) else { return }
 			NotificationCenter.default.post(name: didDismissNotification, object: window)
 		}
-		let dismissOverlay: () -> Void = { [weak window] in
-			if let overlay = overlayRef {
-				overlay.dismiss(animated: true)
-			} else if let window {
-				dismiss(in: window, animated: true, notify: false)
-			}
+		let dismissOverlay: () -> Void = {
+			guard let overlay = overlayRef, !overlay.isDismissing else { return }
+			overlay.dismiss(animated: true)
 			if !suppressingDismissNotification {
 				notifyIfIdle()
 			}
 		}
 
 		let handleCancel: () -> Void = {
+			guard let overlay = overlayRef, !overlay.isDismissing else { return }
 			suppressingDismissNotification = true
 			dismissOverlay()
 			suppressingDismissNotification = false
@@ -802,6 +893,7 @@ enum ArcModalPresenter {
 
 		let handleConfirm: (() -> Void)? = onConfirm.map { confirm in
 			{
+				guard let overlay = overlayRef, !overlay.isDismissing else { return }
 				suppressingDismissNotification = true
 				dismissOverlay()
 				suppressingDismissNotification = false
@@ -812,6 +904,7 @@ enum ArcModalPresenter {
 
 		let handleSecondary: (() -> Void)? = onSecondaryAction.map { secondary in
 			{
+				guard let overlay = overlayRef, !overlay.isDismissing else { return }
 				suppressingDismissNotification = true
 				dismissOverlay()
 				suppressingDismissNotification = false
@@ -857,7 +950,7 @@ enum ArcModalPresenter {
 	static func dismiss(in window: NSWindow, animated: Bool = true, notify: Bool = true) {
 		guard let contentView = window.contentView else { return }
 		var dismissedAnyActive = false
-		for subview in contentView.subviews {
+		for subview in Array(contentView.subviews) {
 			if let overlay = subview as? ArcModalOverlayHostView {
 				if !overlay.isDismissing {
 					dismissedAnyActive = true
@@ -1175,43 +1268,113 @@ struct EditPinnedURLModalView: View {
 	}
 }
 
-// MARK: - Shared App Icon Badge
+// MARK: - Shared Brand Mark Badge
 
 private struct ArcModalAppIconBadge: View {
-	private var appIconImage: NSImage? {
-		guard let icon = NSApp?.applicationIconImage, icon.size.width > 0 else {
+	@Environment(\.colorScheme) private var colorScheme
+
+	private var customBundledAppIcon: NSImage? {
+		guard Bundle.main.bundleURL.pathExtension == "app",
+		      Bundle.main.path(forResource: "app", ofType: "icns") != nil,
+		      let icon = NSApp?.applicationIconImage,
+		      icon.size.width > 0 else {
 			return nil
 		}
 		return icon
 	}
 
 	var body: some View {
-		if let appIconImage {
-			Image(nsImage: appIconImage)
+		if let customBundledAppIcon {
+			Image(nsImage: customBundledAppIcon)
 				.resizable()
 				.interpolation(.high)
 				.scaledToFit()
 				.frame(width: 40, height: 40)
 				.clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 		} else {
-			ZStack {
-				RoundedRectangle(cornerRadius: 10, style: .continuous)
-					.fill(
-						LinearGradient(
-							colors: [
-								Color(red: 0.34, green: 0.40, blue: 0.98),
-								Color(red: 0.86, green: 0.38, blue: 0.68)
-							],
-							startPoint: .topLeading,
-							endPoint: .bottomTrailing
-						)
-					)
-					.frame(width: 40, height: 40)
-				Image(systemName: "safari.fill")
-					.font(.system(size: 20, weight: .semibold))
-					.foregroundColor(.white)
-			}
+			ArcModalRibbonBrandMark(isDark: colorScheme == .dark)
+				.frame(width: 40, height: 40)
 		}
+	}
+}
+
+private struct ArcModalRibbonBrandMark: View {
+	let isDark: Bool
+
+	private func drawStrokes(in context: inout GraphicsContext, size: CGSize, strokeWidth: CGFloat, asBacking: Bool) {
+		let w = size.width
+		let h = size.height
+
+		var rightStroke = Path()
+		rightStroke.move(to: CGPoint(x: w * 0.50, y: h * 0.21))
+		rightStroke.addLine(to: CGPoint(x: w * 0.66, y: h * 0.78))
+
+		var leftStroke = Path()
+		leftStroke.move(to: CGPoint(x: w * 0.50, y: h * 0.21))
+		leftStroke.addLine(to: CGPoint(x: w * 0.28, y: h * 0.78))
+
+		var waveStroke = Path()
+		waveStroke.move(to: CGPoint(x: w * 0.20, y: h * 0.54))
+		waveStroke.addCurve(
+			to: CGPoint(x: w * 0.80, y: h * 0.34),
+			control1: CGPoint(x: w * 0.38, y: h * 0.74),
+			control2: CGPoint(x: w * 0.68, y: h * 0.66)
+		)
+
+		let style = StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round)
+
+		if asBacking {
+			let backing = isDark ? Color.white.opacity(0.95) : Color.white
+			context.stroke(leftStroke, with: .color(backing), style: style)
+			context.stroke(waveStroke, with: .color(backing), style: style)
+			context.stroke(rightStroke, with: .color(backing), style: style)
+		} else {
+			context.stroke(
+				leftStroke,
+				with: .linearGradient(
+					Gradient(colors: [
+						Color(red: 0.16, green: 0.22, blue: 0.86),
+						Color(red: 0.12, green: 0.09, blue: 0.58)
+					]),
+					startPoint: CGPoint(x: w * 0.48, y: h * 0.22),
+					endPoint: CGPoint(x: w * 0.26, y: h * 0.80)
+				),
+				style: style
+			)
+			context.stroke(
+				waveStroke,
+				with: .linearGradient(
+					Gradient(colors: [
+						Color(red: 0.18, green: 0.28, blue: 0.94),
+						Color(red: 0.96, green: 0.45, blue: 0.45)
+					]),
+					startPoint: CGPoint(x: w * 0.20, y: h * 0.54),
+					endPoint: CGPoint(x: w * 0.80, y: h * 0.34)
+				),
+				style: style
+			)
+			context.stroke(
+				rightStroke,
+				with: .linearGradient(
+					Gradient(colors: [
+						Color(red: 0.96, green: 0.35, blue: 0.37),
+						Color(red: 0.94, green: 0.41, blue: 0.44)
+					]),
+					startPoint: CGPoint(x: w * 0.50, y: h * 0.20),
+					endPoint: CGPoint(x: w * 0.68, y: h * 0.80)
+				),
+				style: style
+			)
+		}
+	}
+
+	var body: some View {
+		Canvas { context, size in
+			drawStrokes(in: &context, size: size, strokeWidth: 11.5, asBacking: true)
+			drawStrokes(in: &context, size: size, strokeWidth: 6.8, asBacking: false)
+		}
+		.shadow(color: Color.black.opacity(isDark ? 0.36 : 0.14), radius: 3.5, x: 0, y: 2)
+		.accessibilityHidden(true)
 	}
 }
 
@@ -1354,56 +1517,24 @@ struct DeleteSpaceModalView: View {
 		colorScheme == .dark
 	}
 
-	private var trimmedIcon: String {
-		iconName.trimmingCharacters(in: .whitespacesAndNewlines)
-	}
-
-	private var badgeFillColor: Color {
-		if let first = theme.colors.first {
-			return Color(red: first.red, green: first.green, blue: first.blue)
-		}
-		return Color(red: 0.86, green: 0.22, blue: 0.25)
-	}
-
 	var body: some View {
 		ArcModalCard(width: ArcModalPalette.defaultCardWidth, onBackdropCancel: onCancel) {
-			ZStack {
-				RoundedRectangle(cornerRadius: 11, style: .continuous)
-					.fill(badgeFillColor.opacity(isDark ? 0.28 : 0.16))
-					.frame(width: 40, height: 40)
-					.overlay(
-						RoundedRectangle(cornerRadius: 11, style: .continuous)
-							.strokeBorder(badgeFillColor.opacity(isDark ? 0.55 : 0.35), lineWidth: 1)
-					)
+			ArcModalAppIconBadge()
+				.padding(.bottom, 4)
 
-				if !trimmedIcon.isEmpty {
-					SidebarSpaceIconView(
-						iconName: trimmedIcon,
-						size: 18,
-						weight: .semibold,
-						color: ArcModalPalette.primaryText(isDark: isDark)
-					)
-				} else {
-					Image(systemName: "trash")
-						.font(.system(size: 17, weight: .semibold))
-						.foregroundColor(Color(red: 0.94, green: 0.32, blue: 0.34))
-				}
-			}
-			.padding(.bottom, 2)
-
-			VStack(alignment: .leading, spacing: 8) {
-				Text("Delete \u{201C}\(spaceName)\u{201D}?")
-					.font(.system(size: 16, weight: .bold))
+			VStack(alignment: .leading, spacing: 9) {
+				Text("Delete your \u{201C}\(spaceName)\u{201D} Space?")
+					.font(.system(size: 16.5, weight: .semibold))
 					.foregroundColor(ArcModalPalette.primaryText(isDark: isDark))
 
-				Text("Tabs and pinned items in this Space will be removed. Press \u{2318}Z to undo.")
-					.font(.system(size: 12.5, weight: .regular))
+				Text("This will archive all the tabs and folders inside it.")
+					.font(.system(size: 13, weight: .regular))
 					.foregroundColor(ArcModalPalette.secondaryText(isDark: isDark))
 					.lineSpacing(2.5)
 					.fixedSize(horizontal: false, vertical: true)
 			}
 
-			HStack(spacing: 8) {
+			HStack(spacing: 10) {
 				Spacer(minLength: 0)
 
 				ArcModalButton(
@@ -1415,14 +1546,14 @@ struct DeleteSpaceModalView: View {
 				)
 
 				ArcModalButton(
-					title: "Delete Space",
+					title: "Delete",
 					role: .destructive,
 					keycap: .returnKey,
 					accessibilityID: "deleteSpaceModalConfirmButton",
 					action: onDelete
 				)
 			}
-			.padding(.top, 6)
+			.padding(.top, 12)
 		}
 	}
 }

@@ -18,6 +18,7 @@ enum SettingsAndMenuTests {
 		testOriginalArcMenuBarFidelityDynamicUpdatesAndRouting()
 		testSoftwareUpdateMenuSettingsAndPreferencesIntegration()
 		AppUpdaterTests.runAll()
+		LittleArcAndATCTests.runAll()
 	}
 
 	private static func makeIsolatedDefaults() -> (UserDefaults, String) {
@@ -2260,7 +2261,7 @@ enum SettingsAndMenuTests {
 			}
 			let flatTitles = Set(allMenuTitles(in: menu.mainMenu))
 			for forbiddenStub in [
-				"New Window", "Blank Window", "New Incognito Window", "New Little Arc Window",
+				"New Window", "Blank Window", "New Incognito Window",
 				"New Note", "New Easel", "Cast", "View Easels & Notes…", "View Boosts…",
 				"Allow JavaScript from Apple Events"
 			] {
@@ -2271,6 +2272,7 @@ enum SettingsAndMenuTests {
 			let fileVisibleTitles = menu.fileMenu.items.filter { !$0.isSeparatorItem && !$0.isAlternate }.map(\.title)
 			precondition(fileVisibleTitles == [
 				"New Tab…",
+				"New Little Arc Window",
 				"Restore Last Closed Tab",
 				"Open Command Bar",
 				"New Profile",

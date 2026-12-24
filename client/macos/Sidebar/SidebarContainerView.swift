@@ -61,7 +61,13 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	private var windowResignKeyObserver: NSObjectProtocol?
 	private var windowBecomeKeyObserver: NSObjectProtocol?
 	private var pointer = SidebarPointerTracker()
-	private var swipeRecognizer = SpaceSwipeRecognizer()
+	private var swipeController = InteractiveSpaceSwipeController()
+	private let swipeClipLayer = CALayer()
+	private let swipeOutgoingLayer = CALayer()
+	private let swipeIncomingLayer = CALayer()
+	private var swipeAnimationGeneration: UInt64 = 0
+	private var isAnimatingSwipeTransition = false
+	private(set) var liveSwipeTranslationX: CGFloat = 0
 	private var scrollMonitor: Any?
 	private var lastMonitoredScrollTimestamp: TimeInterval?
 	private var middleClickMonitor: Any?
@@ -157,6 +163,25 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		if #available(macOS 13.3, *) { content.safeAreaRegions = [] }
 		addSubview(content)
 		addSubview(trafficLightHost)
+
+		let nonAnimatedSwipeActions: [String: CAAction] = [
+			"bounds": NSNull(),
+			"position": NSNull(),
+			"frame": NSNull(),
+			"transform": NSNull(),
+			"contents": NSNull(),
+			"hidden": NSNull()
+		]
+		swipeClipLayer.masksToBounds = true
+		swipeClipLayer.isHidden = true
+		swipeClipLayer.actions = nonAnimatedSwipeActions
+		swipeOutgoingLayer.actions = nonAnimatedSwipeActions
+		swipeIncomingLayer.actions = nonAnimatedSwipeActions
+		swipeOutgoingLayer.contentsGravity = .resize
+		swipeIncomingLayer.contentsGravity = .resize
+		swipeClipLayer.addSublayer(swipeOutgoingLayer)
+		swipeClipLayer.addSublayer(swipeIncomingLayer)
+		layer?.addSublayer(swipeClipLayer)
 
 		model.onSpaceHeaderFrameChanged = { [weak self] _ in
 			self?.updateSpaceHeaderDropBand(animated: false)
@@ -394,6 +419,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			removeScrollMonitor()
 			removeMiddleClickMonitor()
 			removeDragEventMonitor()
+			cancelLiveSpaceSwipe(resetController: true)
 			model.setSidebarHovered(false)
 			pendingDrag = nil
 			model.setLandingHiddenItemID(nil)
@@ -1235,6 +1261,9 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			}
 			let localPoint = self.convert(event.locationInWindow, from: nil)
 			guard self.bounds.contains(localPoint) else { return event }
+			if self.isPointInAuxiliaryOverlay?(event.locationInWindow) == true {
+				return event
+			}
 			self.lastMonitoredScrollTimestamp = event.timestamp
 			if self.processScrollSwipe(event) {
 				return nil
@@ -1259,21 +1288,279 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		super.scrollWheel(with: event)
 	}
 
+	var isHorizontalSpaceSwipeActive: Bool {
+		swipeController.isTrackingHorizontal || isAnimatingSwipeTransition
+	}
+
 	@discardableResult
 	func processScrollSwipe(_ event: NSEvent) -> Bool {
-		guard !model.isLibraryPresented else { return false }
-		guard event.hasPreciseScrollingDeltas else { return false }
-		guard let direction = swipeRecognizer.process(
+		processScrollSwipe(
 			deltaX: event.scrollingDeltaX,
 			deltaY: event.scrollingDeltaY,
 			phase: event.phase,
 			momentumPhase: event.momentumPhase,
-			timestamp: event.timestamp
-		) else {
+			timestamp: event.timestamp,
+			hasPreciseScrollingDeltas: event.hasPreciseScrollingDeltas
+		)
+	}
+
+	@discardableResult
+	func processScrollSwipe(
+		deltaX: CGFloat,
+		deltaY: CGFloat,
+		phase: NSEvent.Phase,
+		momentumPhase: NSEvent.Phase = [],
+		timestamp: TimeInterval,
+		hasPreciseScrollingDeltas: Bool = true
+	) -> Bool {
+		guard !model.isLibraryPresented,
+		      !model.isCreatingSpace,
+		      !model.hasActiveDrag,
+		      hasPreciseScrollingDeltas else {
+			if isHorizontalSpaceSwipeActive {
+				cancelLiveSpaceSwipe(resetController: true)
+			}
 			return false
 		}
-		model.perform(direction == .next ? .selectNextSpace : .selectPreviousSpace)
-		return true
+
+		let spaces = model.snapshot.spaces
+		guard spaces.count > 1 else {
+			if isHorizontalSpaceSwipeActive {
+				cancelLiveSpaceSwipe(resetController: true)
+			}
+			return false
+		}
+
+		let currentIndex = model.snapshot.activeSpaceID.flatMap { activeID in
+			spaces.firstIndex(where: { $0.id == activeID })
+		} ?? 0
+		let canSwipePrevious = currentIndex > 0
+		let canSwipeNext = currentIndex + 1 < spaces.count
+		let viewportWidth = max(1, bounds.width)
+
+		let output = swipeController.process(
+			deltaX: deltaX,
+			deltaY: deltaY,
+			phase: phase,
+			momentumPhase: momentumPhase,
+			timestamp: timestamp,
+			viewportWidth: viewportWidth,
+			canSwipePrevious: canSwipePrevious,
+			canSwipeNext: canSwipeNext
+		)
+
+		switch output {
+		case .ignored:
+			return false
+		case .consumedIdle:
+			return true
+		case .tracking(let offsetX):
+			applyLiveSwipeTracking(offsetX: offsetX)
+			return true
+		case .snapBack(let fromOffsetX, let velocityX):
+			animateSwipeSnapBack(fromOffsetX: fromOffsetX, velocityX: velocityX)
+			return true
+		case .commit(let direction, let fromOffsetX, let velocityX):
+			let targetIndex = (direction == .next) ? (currentIndex + 1) : (currentIndex - 1)
+			guard spaces.indices.contains(targetIndex) else {
+				animateSwipeSnapBack(fromOffsetX: fromOffsetX, velocityX: velocityX)
+				return true
+			}
+			commitLiveSwipe(
+				toSpaceID: spaces[targetIndex].id,
+				direction: direction,
+				fromOffsetX: fromOffsetX,
+				velocityX: velocityX
+			)
+			return true
+		}
+	}
+
+	private var swipeViewportBandRect: NSRect {
+		let bottom = SidebarSpaceSwitcherView.height
+		let top = max(bottom, bounds.height - SidebarHeaderView.height)
+		return NSRect(x: 0, y: bottom, width: bounds.width, height: max(0, top - bottom))
+	}
+
+	private var allowsLiveSwipeLayerAnimation: Bool {
+		window?.isVisible == true
+			&& NSApp?.activationPolicy() != .prohibited
+			&& !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+			&& swipeViewportBandRect.width > 1
+			&& swipeViewportBandRect.height > 1
+	}
+
+	private func captureViewportBandImage() -> CGImage? {
+		let band = swipeViewportBandRect
+		guard band.width > 1, band.height > 1 else { return nil }
+		content.layoutSubtreeIfNeeded()
+		guard let rep = content.bitmapImageRepForCachingDisplay(in: band) else { return nil }
+		content.cacheDisplay(in: band, to: rep)
+		return rep.cgImage
+	}
+
+	private func applyContentViewportMask(hidingBand band: NSRect) {
+		guard let contentLayer = content.layer else { return }
+		let maskLayer = CAShapeLayer()
+		maskLayer.frame = contentLayer.bounds
+		let path = CGMutablePath()
+		// Keep bottom Space switcher and top header visible while Space body glides.
+		if band.minY > 0 {
+			path.addRect(CGRect(x: 0, y: 0, width: contentLayer.bounds.width, height: band.minY))
+		}
+		if contentLayer.bounds.height > band.maxY {
+			path.addRect(CGRect(
+				x: 0,
+				y: band.maxY,
+				width: contentLayer.bounds.width,
+				height: contentLayer.bounds.height - band.maxY
+			))
+		}
+		maskLayer.path = path
+		maskLayer.fillColor = NSColor.black.cgColor
+		contentLayer.mask = maskLayer
+	}
+
+	private func applyLiveSwipeTracking(offsetX: CGFloat) {
+		if isAnimatingSwipeTransition {
+			swipeAnimationGeneration &+= 1
+			isAnimatingSwipeTransition = false
+			swipeOutgoingLayer.removeAllAnimations()
+			swipeIncomingLayer.removeAllAnimations()
+		}
+		liveSwipeTranslationX = offsetX
+
+		guard allowsLiveSwipeLayerAnimation else { return }
+		let band = swipeViewportBandRect
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		if swipeClipLayer.isHidden {
+			swipeClipLayer.frame = band
+			swipeOutgoingLayer.frame = CGRect(origin: .zero, size: band.size)
+			swipeIncomingLayer.isHidden = true
+			swipeIncomingLayer.contents = nil
+			swipeOutgoingLayer.contentsScale = window?.backingScaleFactor ?? 2.0
+			swipeOutgoingLayer.contents = captureViewportBandImage()
+			applyContentViewportMask(hidingBand: band)
+			swipeClipLayer.isHidden = false
+		}
+		swipeOutgoingLayer.transform = CATransform3DMakeTranslation(offsetX, 0, 0)
+		CATransaction.commit()
+	}
+
+	private func animateSwipeSnapBack(fromOffsetX: CGFloat, velocityX: CGFloat) {
+		guard allowsLiveSwipeLayerAnimation, !swipeClipLayer.isHidden else {
+			cancelLiveSpaceSwipe(resetController: false)
+			return
+		}
+		swipeAnimationGeneration &+= 1
+		let generation = swipeAnimationGeneration
+		isAnimatingSwipeTransition = true
+		liveSwipeTranslationX = 0
+
+		let spring = SidebarSpaceSlideViewport.snapSpringAnimation(
+			from: fromOffsetX,
+			to: 0,
+			initialVelocityPointsPerSecond: velocityX
+		)
+		CATransaction.begin()
+		CATransaction.setCompletionBlock { [weak self] in
+			guard let self, self.swipeAnimationGeneration == generation else { return }
+			self.finishLiveSwipeVisualCleanup()
+		}
+		CATransaction.setDisableActions(true)
+		swipeOutgoingLayer.transform = CATransform3DIdentity
+		CATransaction.setDisableActions(false)
+		swipeOutgoingLayer.add(spring, forKey: "spaceSwipeSnapBack")
+		CATransaction.commit()
+	}
+
+	private func commitLiveSwipe(
+		toSpaceID targetSpaceID: UUID,
+		direction: SpaceSwipeDirection,
+		fromOffsetX: CGFloat,
+		velocityX: CGFloat
+	) {
+		let shouldAnimate = allowsLiveSwipeLayerAnimation && !swipeClipLayer.isHidden
+		let band = swipeViewportBandRect
+		let width = max(1, band.width)
+
+		// Synchronize Space switch through SidebarActionDelegate.
+		model.selectSpace(targetSpaceID)
+
+		guard shouldAnimate else {
+			cancelLiveSpaceSwipe(resetController: false)
+			return
+		}
+
+		// Cancel SwiftUI's secondary from-0 slide so the incoming Space glides seamlessly
+		// from the finger's exact release position with zero visual jump or double-slide.
+		model.clearActiveSpaceSlide()
+		content.layer?.mask = nil
+		content.layoutSubtreeIfNeeded()
+		let incomingImage = captureViewportBandImage()
+		applyContentViewportMask(hidingBand: band)
+
+		swipeAnimationGeneration &+= 1
+		let generation = swipeAnimationGeneration
+		isAnimatingSwipeTransition = true
+		liveSwipeTranslationX = 0
+
+		let outgoingTargetX: CGFloat = (direction == .next) ? -width : width
+		let incomingStartX: CGFloat = fromOffsetX + ((direction == .next) ? width : -width)
+
+		let outgoingSpring = SidebarSpaceSlideViewport.snapSpringAnimation(
+			from: fromOffsetX,
+			to: outgoingTargetX,
+			initialVelocityPointsPerSecond: velocityX
+		)
+		let incomingSpring = SidebarSpaceSlideViewport.snapSpringAnimation(
+			from: incomingStartX,
+			to: 0,
+			initialVelocityPointsPerSecond: velocityX
+		)
+
+		CATransaction.begin()
+		CATransaction.setCompletionBlock { [weak self] in
+			guard let self, self.swipeAnimationGeneration == generation else { return }
+			self.finishLiveSwipeVisualCleanup()
+		}
+		CATransaction.setDisableActions(true)
+		swipeIncomingLayer.frame = CGRect(origin: .zero, size: band.size)
+		swipeIncomingLayer.contentsScale = window?.backingScaleFactor ?? 2.0
+		swipeIncomingLayer.contents = incomingImage
+		swipeIncomingLayer.isHidden = false
+		swipeOutgoingLayer.transform = CATransform3DMakeTranslation(outgoingTargetX, 0, 0)
+		swipeIncomingLayer.transform = CATransform3DIdentity
+		CATransaction.setDisableActions(false)
+		swipeOutgoingLayer.add(outgoingSpring, forKey: "spaceSwipeCommitOutgoing")
+		swipeIncomingLayer.add(incomingSpring, forKey: "spaceSwipeCommitIncoming")
+		CATransaction.commit()
+	}
+
+	private func finishLiveSwipeVisualCleanup() {
+		isAnimatingSwipeTransition = false
+		liveSwipeTranslationX = 0
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		swipeOutgoingLayer.removeAllAnimations()
+		swipeIncomingLayer.removeAllAnimations()
+		swipeOutgoingLayer.transform = CATransform3DIdentity
+		swipeIncomingLayer.transform = CATransform3DIdentity
+		swipeOutgoingLayer.contents = nil
+		swipeIncomingLayer.contents = nil
+		swipeIncomingLayer.isHidden = true
+		swipeClipLayer.isHidden = true
+		content.layer?.mask = nil
+		CATransaction.commit()
+	}
+
+	func cancelLiveSpaceSwipe(resetController: Bool = true) {
+		swipeAnimationGeneration &+= 1
+		if resetController {
+			swipeController.reset()
+		}
+		finishLiveSwipeVisualCleanup()
 	}
 
 	override func layout() {

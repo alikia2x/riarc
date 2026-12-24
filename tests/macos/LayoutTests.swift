@@ -310,7 +310,10 @@ struct LayoutTests {
 			Wave2CPlatformUITests.runAll,
 			StatePersistenceTests.runAll,
 			ClientStabilityStressTests.runAll,
-			WindowBehaviorTests.runAll
+			WindowBehaviorTests.runAll,
+			MiniPlayerTests.runAll,
+			HistoryLibraryTests.runAll,
+			InlineURLAndSwipeTests.runAll
 		]
 		for runSuite in suites {
 			resetSharedSingletons()

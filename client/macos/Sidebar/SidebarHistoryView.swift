@@ -1,6 +1,8 @@
 import AppKit
 import SwiftUI
 
+// MARK: - Legacy Time Range Filter (Preserved for Existing Consumers)
+
 enum HistoryTimeRangeFilter: String, CaseIterable, Identifiable, Equatable, Sendable {
 	case today
 	case yesterday
@@ -40,11 +42,753 @@ enum HistoryTimeRangeFilter: String, CaseIterable, Identifiable, Equatable, Send
 	}
 }
 
+// MARK: - Advanced History Domain Models & Engine
+
+enum HistoryViewMode: String, CaseIterable, Identifiable, Equatable, Sendable {
+	case byDate
+	case bySite
+
+	var id: String { rawValue }
+
+	var title: String {
+		switch self {
+		case .byDate: return "By Date"
+		case .bySite: return "By Site"
+		}
+	}
+
+	var symbol: String {
+		switch self {
+		case .byDate: return "calendar"
+		case .bySite: return "globe"
+		}
+	}
+}
+
+enum HistoryDateRangePreset: String, CaseIterable, Identifiable, Equatable, Sendable {
+	case all
+	case today
+	case past7Days
+	case past30Days
+	case thisYear
+
+	var id: String { rawValue }
+
+	var title: String {
+		switch self {
+		case .all: return "All"
+		case .today: return "Today"
+		case .past7Days: return "7 Days"
+		case .past30Days: return "30 Days"
+		case .thisYear: return "This Year"
+		}
+	}
+
+	var expandedTitle: String {
+		switch self {
+		case .all: return "All History"
+		case .today: return "Today"
+		case .past7Days: return "Past 7 Days"
+		case .past30Days: return "Past 30 Days"
+		case .thisYear: return "This Year"
+		}
+	}
+
+	func matches(
+		_ date: Date,
+		relativeTo referenceDate: Date = Date(),
+		calendar: Calendar = .current
+	) -> Bool {
+		switch self {
+		case .all:
+			return true
+		case .today:
+			let todayStart = calendar.startOfDay(for: referenceDate)
+			return calendar.startOfDay(for: date) >= todayStart
+		case .past7Days:
+			let todayStart = calendar.startOfDay(for: referenceDate)
+			let threshold = calendar.date(byAdding: .day, value: -7, to: todayStart) ?? todayStart
+			return calendar.startOfDay(for: date) >= threshold
+		case .past30Days:
+			let todayStart = calendar.startOfDay(for: referenceDate)
+			let threshold = calendar.date(byAdding: .day, value: -30, to: todayStart) ?? todayStart
+			return calendar.startOfDay(for: date) >= threshold
+		case .thisYear:
+			return calendar.component(.year, from: date) == calendar.component(.year, from: referenceDate)
+		}
+	}
+}
+
+enum HistoryURLNormalizer {
+	static func canonicalKey(for rawURL: String) -> String {
+		let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return "" }
+		guard var components = URLComponents(string: trimmed) else {
+			return trimmed.lowercased()
+		}
+		if let scheme = components.scheme {
+			components.scheme = scheme.lowercased()
+		}
+		if let host = components.host {
+			components.host = host.lowercased()
+		}
+		if components.path == "/" {
+			components.path = ""
+		} else if components.path.hasSuffix("/") && components.path.count > 1 {
+			components.path = String(components.path.dropLast())
+		}
+		return components.string ?? trimmed.lowercased()
+	}
+
+	static func normalizedDomain(for rawInput: String) -> String {
+		let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return "" }
+
+		var candidate = trimmed
+		if let url = URL(string: candidate), let host = url.host, !host.isEmpty {
+			candidate = host
+		} else if !candidate.contains("://"),
+		          let url = URL(string: "https://\(candidate)"),
+		          let host = url.host,
+		          !host.isEmpty {
+			candidate = host
+		} else {
+			if let slash = candidate.firstIndex(of: "/") {
+				candidate = String(candidate[..<slash])
+			}
+			if let colon = candidate.firstIndex(of: ":") {
+				candidate = String(candidate[..<colon])
+			}
+		}
+
+		var lower = candidate.lowercased()
+		if lower.hasPrefix("www.") && lower.count > 4 {
+			lower = String(lower.dropFirst(4))
+		}
+		while lower.hasSuffix(".") {
+			lower.removeLast()
+		}
+		return lower
+	}
+
+	static func domainMatches(host: String, filter: String) -> Bool {
+		let normalizedHost = normalizedDomain(for: host)
+		let normalizedFilter = normalizedDomain(for: filter)
+		guard !normalizedHost.isEmpty, !normalizedFilter.isEmpty else { return false }
+		return normalizedHost == normalizedFilter || normalizedHost.hasSuffix(".\(normalizedFilter)")
+	}
+}
+
+struct HistorySearchQuery: Equatable, Sendable {
+	let rawQuery: String
+	let siteFilters: [String]
+	let textTerms: [String]
+
+	var primarySiteFilter: String? {
+		siteFilters.first
+	}
+
+	var textQuery: String {
+		textTerms.joined(separator: " ")
+	}
+
+	var isEmpty: Bool {
+		siteFilters.isEmpty && textTerms.isEmpty
+	}
+
+	static func parse(_ raw: String) -> HistorySearchQuery {
+		let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else {
+			return HistorySearchQuery(rawQuery: raw, siteFilters: [], textTerms: [])
+		}
+
+		var sites: [String] = []
+		var seenSites: Set<String> = []
+		var terms: [String] = []
+
+		for token in trimmed.split(whereSeparator: \.isWhitespace) {
+			let word = String(token)
+			let lower = word.lowercased()
+			if lower.hasPrefix("site:") {
+				let rawDomain = String(word.dropFirst("site:".count))
+				let normalized = HistoryURLNormalizer.normalizedDomain(for: rawDomain)
+				if !normalized.isEmpty && seenSites.insert(normalized).inserted {
+					sites.append(normalized)
+				}
+			} else {
+				terms.append(word)
+			}
+		}
+
+		return HistorySearchQuery(
+			rawQuery: raw,
+			siteFilters: sites,
+			textTerms: terms
+		)
+	}
+
+	func effectiveSiteFilters(selectedSite: String?) -> [String] {
+		var combined = siteFilters
+		if let selectedSite {
+			let normalized = HistoryURLNormalizer.normalizedDomain(for: selectedSite)
+			if !normalized.isEmpty && !combined.contains(normalized) {
+				combined.append(normalized)
+			}
+		}
+		return combined
+	}
+
+	/// Produces a query string compatible with Chromium's HistoryService text search
+	/// (stripping the `site:` operator prefix so multi-year entries match on disk).
+	func backendQuery(selectedSite: String?) -> String {
+		var parts: [String] = []
+		var seen: Set<String> = []
+		for site in effectiveSiteFilters(selectedSite: selectedSite) {
+			if seen.insert(site.lowercased()).inserted {
+				parts.append(site)
+			}
+		}
+		for term in textTerms {
+			let lower = term.lowercased()
+			if seen.insert(lower).inserted {
+				parts.append(term)
+			}
+		}
+		return parts.joined(separator: " ")
+	}
+
+	func matches(_ entry: HistoryStreamItem, selectedSite: String? = nil) -> Bool {
+		let sites = effectiveSiteFilters(selectedSite: selectedSite)
+		if !sites.isEmpty {
+			let entryHost = HistoryURLNormalizer.normalizedDomain(for: entry.url)
+			for site in sites {
+				if !HistoryURLNormalizer.domainMatches(host: entryHost, filter: site) {
+					return false
+				}
+			}
+		}
+
+		if !textTerms.isEmpty {
+			let haystackTitle = entry.title.lowercased()
+			let haystackURL = entry.url.lowercased()
+			for term in textTerms {
+				let needle = term.lowercased()
+				if !haystackTitle.contains(needle) && !haystackURL.contains(needle) {
+					return false
+				}
+			}
+		}
+
+		return true
+	}
+}
+
+struct HistoryArchivedMatch: Equatable {
+	let archive: ArchiveRecord
+	let spaceName: String?
+	let spaceIconName: String
+	let spaceTheme: SpaceTheme?
+
+	var badgeLabel: String {
+		if let spaceName, !spaceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+			return spaceName
+		}
+		return "Archived"
+	}
+}
+
+struct HistoryVisitCluster: Identifiable, Equatable {
+	let id: String
+	let domain: String
+	let entries: [HistoryStreamItem]
+
+	var latestEntry: HistoryStreamItem {
+		entries[0]
+	}
+
+	var latestVisitedAt: Date {
+		entries[0].visitedAt
+	}
+
+	var pageCount: Int {
+		entries.count
+	}
+
+	var uniqueURLCount: Int {
+		Set(entries.map { HistoryURLNormalizer.canonicalKey(for: $0.url) }).count
+	}
+
+	var totalVisits: Int {
+		entries.reduce(0) { $0 + $1.visitCount }
+	}
+}
+
+enum HistoryTimelineNode: Identifiable, Equatable {
+	case entry(HistoryStreamItem)
+	case cluster(HistoryVisitCluster)
+
+	var id: String {
+		switch self {
+		case .entry(let item):
+			return "entry:\(item.id)"
+		case .cluster(let cluster):
+			return "cluster:\(cluster.id)"
+		}
+	}
+
+	var entries: [HistoryStreamItem] {
+		switch self {
+		case .entry(let item):
+			return [item]
+		case .cluster(let cluster):
+			return cluster.entries
+		}
+	}
+}
+
+struct HistoryDateTimelineSection: Identifiable, Equatable {
+	let id: String
+	let title: String
+	let sortKey: Date
+	let isMonthBucket: Bool
+	let nodes: [HistoryTimelineNode]
+
+	var flattenedEntries: [HistoryStreamItem] {
+		nodes.flatMap(\.entries)
+	}
+
+	var totalEntryCount: Int {
+		nodes.reduce(0) { $0 + $1.entries.count }
+	}
+}
+
+struct HistorySiteGroup: Identifiable, Equatable {
+	let id: String
+	let domain: String
+	let entries: [HistoryStreamItem]
+	let totalVisitCount: Int
+	let latestVisitedAt: Date
+
+	var pageCount: Int {
+		entries.count
+	}
+}
+
+struct PendingHistorySiteDeletion: Identifiable, Equatable {
+	let domain: String
+	let entries: [HistoryStreamItem]
+
+	var id: String { domain }
+	var count: Int { entries.count }
+}
+
+struct HistorySelectionState: Equatable {
+	var selectedIDs: Set<String> = []
+	var anchorID: String? = nil
+
+	var isEmpty: Bool {
+		selectedIDs.isEmpty
+	}
+
+	var count: Int {
+		selectedIDs.count
+	}
+
+	func contains(_ entryID: String) -> Bool {
+		selectedIDs.contains(entryID)
+	}
+
+	/// Handles click with modifier flags. Returns `true` if handled as a multi-select
+	/// action (`Cmd+Click` or `Shift+Click`), or `false` if this is a normal click that
+	/// should open the item.
+	mutating func handleClick(
+		entryID: String,
+		modifiers: NSEvent.ModifierFlags,
+		orderedVisibleIDs: [String]
+	) -> Bool {
+		let isShift = modifiers.contains(.shift)
+		let isCommand = modifiers.contains(.command)
+		guard isShift || isCommand else {
+			return false
+		}
+
+		if isShift {
+			if let anchor = anchorID,
+			   let anchorIndex = orderedVisibleIDs.firstIndex(of: anchor),
+			   let targetIndex = orderedVisibleIDs.firstIndex(of: entryID) {
+				let lower = min(anchorIndex, targetIndex)
+				let upper = max(anchorIndex, targetIndex)
+				if !isCommand {
+					selectedIDs.removeAll()
+				}
+				for index in lower...upper {
+					selectedIDs.insert(orderedVisibleIDs[index])
+				}
+			} else {
+				selectedIDs.insert(entryID)
+				anchorID = entryID
+			}
+			return true
+		}
+
+		// Cmd+Click toggles single entry without discarding existing selection.
+		if selectedIDs.contains(entryID) {
+			selectedIDs.remove(entryID)
+		} else {
+			selectedIDs.insert(entryID)
+		}
+		anchorID = entryID
+		return true
+	}
+
+	mutating func toggle(_ entryID: String) {
+		if selectedIDs.contains(entryID) {
+			selectedIDs.remove(entryID)
+		} else {
+			selectedIDs.insert(entryID)
+		}
+		anchorID = entryID
+	}
+
+	mutating func clear() {
+		selectedIDs.removeAll()
+		anchorID = nil
+	}
+
+	mutating func prune(keeping validIDs: Set<String>) {
+		selectedIDs.formIntersection(validIDs)
+		if let anchor = anchorID, !validIDs.contains(anchor) {
+			anchorID = nil
+		}
+	}
+}
+
+enum HistoryBrowserEngine {
+	private struct BucketKey: Hashable {
+		let id: String
+		let title: String
+		let sortKey: Date
+		let isMonthBucket: Bool
+	}
+
+	static func filterEntries(
+		_ entries: [HistoryStreamItem],
+		query: HistorySearchQuery,
+		selectedSite: String? = nil,
+		dateRange: HistoryDateRangePreset = .all,
+		relativeTo referenceDate: Date = Date(),
+		calendar: Calendar = .current
+	) -> [HistoryStreamItem] {
+		entries.filter { entry in
+			guard dateRange.matches(entry.visitedAt, relativeTo: referenceDate, calendar: calendar) else {
+				return false
+			}
+			return query.matches(entry, selectedSite: selectedSite)
+		}
+	}
+
+	static func buildTimelineSections(
+		_ entries: [HistoryStreamItem],
+		collapseSameDomainRuns: Bool = true,
+		minimumClusterSize: Int = 2,
+		relativeTo referenceDate: Date = Date(),
+		calendar: Calendar = .current
+	) -> [HistoryDateTimelineSection] {
+		guard !entries.isEmpty else { return [] }
+
+		let todayStart = calendar.startOfDay(for: referenceDate)
+		let yesterdayStart = calendar.date(byAdding: .day, value: -1, to: todayStart) ?? todayStart
+		let earlierWeekStart = calendar.date(byAdding: .day, value: -7, to: todayStart) ?? todayStart
+
+		let monthFormatter = DateFormatter()
+		monthFormatter.calendar = calendar
+		monthFormatter.timeZone = calendar.timeZone
+		monthFormatter.locale = Locale(identifier: "en_US_POSIX")
+		monthFormatter.dateFormat = "MMMM yyyy"
+
+		var bucketOrder: [BucketKey] = []
+		var entriesByBucket: [BucketKey: [HistoryStreamItem]] = [:]
+
+		for entry in entries {
+			let entryDay = calendar.startOfDay(for: entry.visitedAt)
+			let key: BucketKey
+			if entryDay >= todayStart {
+				key = BucketKey(id: "today", title: "Today", sortKey: todayStart, isMonthBucket: false)
+			} else if entryDay >= yesterdayStart {
+				key = BucketKey(id: "yesterday", title: "Yesterday", sortKey: yesterdayStart, isMonthBucket: false)
+			} else if entryDay >= earlierWeekStart {
+				key = BucketKey(id: "earlier-this-week", title: "Earlier This Week", sortKey: earlierWeekStart, isMonthBucket: false)
+			} else {
+				let comps = calendar.dateComponents([.year, .month], from: entryDay)
+				let monthStart = calendar.date(from: comps) ?? entryDay
+				let title = monthFormatter.string(from: monthStart)
+				let year = comps.year ?? 0
+				let month = comps.month ?? 0
+				key = BucketKey(
+					id: String(format: "month-%04d-%02d", year, month),
+					title: title,
+					sortKey: monthStart,
+					isMonthBucket: true
+				)
+			}
+
+			if entriesByBucket[key] == nil {
+				bucketOrder.append(key)
+				entriesByBucket[key] = [entry]
+			} else {
+				entriesByBucket[key]?.append(entry)
+			}
+		}
+
+		let effectiveMinCluster = max(2, minimumClusterSize)
+		return bucketOrder.compactMap { key in
+			guard let bucketEntries = entriesByBucket[key], !bucketEntries.isEmpty else { return nil }
+			let nodes = collapseSameDomainRuns
+				? clusterConsecutiveVisits(bucketEntries, sectionID: key.id, minimumClusterSize: effectiveMinCluster)
+				: bucketEntries.map(HistoryTimelineNode.entry)
+			return HistoryDateTimelineSection(
+				id: key.id,
+				title: key.title,
+				sortKey: key.sortKey,
+				isMonthBucket: key.isMonthBucket,
+				nodes: nodes
+			)
+		}
+	}
+
+	static func clusterConsecutiveVisits(
+		_ entries: [HistoryStreamItem],
+		sectionID: String,
+		minimumClusterSize: Int = 2
+	) -> [HistoryTimelineNode] {
+		guard !entries.isEmpty else { return [] }
+		let threshold = max(2, minimumClusterSize)
+		var nodes: [HistoryTimelineNode] = []
+		var index = 0
+
+		while index < entries.count {
+			let first = entries[index]
+			let domain = HistoryURLNormalizer.normalizedDomain(for: first.url)
+			guard !domain.isEmpty else {
+				nodes.append(.entry(first))
+				index += 1
+				continue
+			}
+
+			var runEnd = index + 1
+			while runEnd < entries.count,
+			      HistoryURLNormalizer.normalizedDomain(for: entries[runEnd].url) == domain {
+				runEnd += 1
+			}
+
+			let runLength = runEnd - index
+			if runLength >= threshold {
+				let slice = Array(entries[index..<runEnd])
+				let cluster = HistoryVisitCluster(
+					id: "\(sectionID)|\(domain)|\(first.id)",
+					domain: domain,
+					entries: slice
+				)
+				nodes.append(.cluster(cluster))
+			} else {
+				for itemIndex in index..<runEnd {
+					nodes.append(.entry(entries[itemIndex]))
+				}
+			}
+
+			index = runEnd
+		}
+
+		return nodes
+	}
+
+	static func buildSiteGroups(_ entries: [HistoryStreamItem]) -> [HistorySiteGroup] {
+		guard !entries.isEmpty else { return [] }
+		var grouped: [String: [HistoryStreamItem]] = [:]
+
+		for entry in entries {
+			let domain = HistoryURLNormalizer.normalizedDomain(for: entry.url)
+			let key = domain.isEmpty ? entry.hostDisplay.lowercased() : domain
+			guard !key.isEmpty else { continue }
+			grouped[key, default: []].append(entry)
+		}
+
+		return grouped.map { domain, items in
+			let sortedItems = items.sorted { lhs, rhs in
+				if lhs.visitedAt != rhs.visitedAt {
+					return lhs.visitedAt > rhs.visitedAt
+				}
+				return lhs.visitTimeMicroseconds > rhs.visitTimeMicroseconds
+			}
+			let totalVisits = sortedItems.reduce(0) { $0 + $1.visitCount }
+			let latest = sortedItems.first?.visitedAt ?? .distantPast
+			return HistorySiteGroup(
+				id: domain,
+				domain: domain,
+				entries: sortedItems,
+				totalVisitCount: totalVisits,
+				latestVisitedAt: latest
+			)
+		}.sorted { lhs, rhs in
+			if lhs.pageCount != rhs.pageCount {
+				return lhs.pageCount > rhs.pageCount
+			}
+			if lhs.totalVisitCount != rhs.totalVisitCount {
+				return lhs.totalVisitCount > rhs.totalVisitCount
+			}
+			if lhs.latestVisitedAt != rhs.latestVisitedAt {
+				return lhs.latestVisitedAt > rhs.latestVisitedAt
+			}
+			return lhs.domain < rhs.domain
+		}
+	}
+
+	static func archiveLookup(
+		archives: [ArchiveRecord],
+		spaces: [SidebarSpaceItem]
+	) -> [String: HistoryArchivedMatch] {
+		guard !archives.isEmpty else { return [:] }
+		let spacesByID = Dictionary(uniqueKeysWithValues: spaces.map { ($0.id, $0) })
+		var result: [String: HistoryArchivedMatch] = [:]
+
+		for record in archives {
+			let key = HistoryURLNormalizer.canonicalKey(for: record.url)
+			guard !key.isEmpty else { continue }
+			if let existing = result[key], existing.archive.archivedAt >= record.archivedAt {
+				continue
+			}
+			let space = record.spaceID.flatMap { spacesByID[$0] }
+			result[key] = HistoryArchivedMatch(
+				archive: record,
+				spaceName: space?.name,
+				spaceIconName: space?.iconName ?? "",
+				spaceTheme: space?.theme
+			)
+		}
+
+		return result
+	}
+
+	static func entriesForDomain(
+		_ domain: String,
+		in entries: [HistoryStreamItem]
+	) -> [HistoryStreamItem] {
+		let normalized = HistoryURLNormalizer.normalizedDomain(for: domain)
+		guard !normalized.isEmpty else { return [] }
+		return entries.filter { entry in
+			HistoryURLNormalizer.domainMatches(host: entry.url, filter: normalized)
+		}
+	}
+
+	static func deleteEntries(
+		_ entries: [HistoryStreamItem],
+		from historyModel: SidebarHistoryViewModel
+	) {
+		var seenURLs: Set<String> = []
+		for entry in entries where seenURLs.insert(entry.url).inserted {
+			historyModel.deleteEntry(entry)
+		}
+	}
+}
+
+// MARK: - Shared UI Filter State (Handed Off Between Compact Library & Expanded Full View)
+
+final class HistoryBrowserFilterState: ObservableObject {
+	@Published var rawSearchText: String
+	@Published var dateRange: HistoryDateRangePreset
+	@Published var selectedSiteFilter: String?
+	@Published var viewMode: HistoryViewMode
+	@Published var expandedClusterIDs: Set<String>
+	@Published var expandedSiteDomains: Set<String>
+	@Published var selection: HistorySelectionState
+	@Published var pendingSiteDeletion: PendingHistorySiteDeletion?
+	@Published var confirmingClearAll: Bool
+
+	init(
+		rawSearchText: String = "",
+		dateRange: HistoryDateRangePreset = .all,
+		selectedSiteFilter: String? = nil,
+		viewMode: HistoryViewMode = .byDate,
+		expandedClusterIDs: Set<String> = [],
+		expandedSiteDomains: Set<String> = [],
+		selection: HistorySelectionState = HistorySelectionState(),
+		pendingSiteDeletion: PendingHistorySiteDeletion? = nil,
+		confirmingClearAll: Bool = false
+	) {
+		self.rawSearchText = rawSearchText
+		self.dateRange = dateRange
+		self.selectedSiteFilter = selectedSiteFilter
+		self.viewMode = viewMode
+		self.expandedClusterIDs = expandedClusterIDs
+		self.expandedSiteDomains = expandedSiteDomains
+		self.selection = selection
+		self.pendingSiteDeletion = pendingSiteDeletion
+		self.confirmingClearAll = confirmingClearAll
+	}
+
+	var parsedQuery: HistorySearchQuery {
+		HistorySearchQuery.parse(rawSearchText)
+	}
+
+	var activeSiteBadge: String? {
+		if let selectedSiteFilter, !selectedSiteFilter.isEmpty {
+			return selectedSiteFilter
+		}
+		return parsedQuery.primarySiteFilter
+	}
+
+	var hasActiveFilters: Bool {
+		dateRange != .all || selectedSiteFilter != nil || !parsedQuery.siteFilters.isEmpty
+	}
+
+	func applySiteFilter(_ rawDomain: String) {
+		let normalized = HistoryURLNormalizer.normalizedDomain(for: rawDomain)
+		guard !normalized.isEmpty else { return }
+		selectedSiteFilter = normalized
+		pendingSiteDeletion = nil
+	}
+
+	func clearSiteFilter() {
+		selectedSiteFilter = nil
+		let parsed = parsedQuery
+		if !parsed.siteFilters.isEmpty {
+			rawSearchText = parsed.textQuery
+		}
+		pendingSiteDeletion = nil
+	}
+
+	func resetFilters() {
+		dateRange = .all
+		selectedSiteFilter = nil
+		let parsed = parsedQuery
+		if !parsed.siteFilters.isEmpty {
+			rawSearchText = parsed.textQuery
+		}
+		selection.clear()
+		pendingSiteDeletion = nil
+		confirmingClearAll = false
+	}
+
+	func resetForProfileChange() {
+		rawSearchText = ""
+		dateRange = .all
+		selectedSiteFilter = nil
+		expandedClusterIDs.removeAll()
+		expandedSiteDomains.removeAll()
+		selection.clear()
+		pendingSiteDeletion = nil
+		confirmingClearAll = false
+	}
+}
+
+// MARK: - Sidebar History View
+
 struct SidebarHistoryView: View {
 	@ObservedObject var model: SidebarViewModel
 	@Binding var isPresented: Bool
 	var embedded: Bool = false
 	var historyModel: SidebarHistoryViewModel? = nil
+	var initialFilterState: HistoryBrowserFilterState? = nil
 
 	static func filteredSections(
 		_ sections: [HistoryDaySection],
@@ -75,7 +819,8 @@ struct SidebarHistoryView: View {
 				sidebarModel: model,
 				historyModel: liveModel,
 				isPresented: $isPresented,
-				embedded: embedded
+				embedded: embedded,
+				filterState: initialFilterState ?? HistoryBrowserFilterState(rawSearchText: liveModel.searchQuery)
 			)
 		} else {
 			VStack(spacing: 6) {
@@ -98,15 +843,24 @@ private struct SidebarHistoryStreamContentView: View {
 	@ObservedObject var historyModel: SidebarHistoryViewModel
 	@Binding var isPresented: Bool
 	let embedded: Bool
+	@StateObject var filterState: HistoryBrowserFilterState
 	@Environment(\.colorScheme) private var colorScheme
+	@FocusState private var isSearchFocused: Bool
 	@State private var visibilityToken: UUID?
-	@State private var isFiltering = false
-	@State private var selectedTimeRanges: Set<HistoryTimeRangeFilter> = []
+	@State private var hostWindow: NSWindow?
+	@State private var expandHovered = false
+	@State private var menuHovered = false
 
 	private static let timeFormatter: DateFormatter = {
 		let formatter = DateFormatter()
 		formatter.dateStyle = .none
 		formatter.timeStyle = .short
+		return formatter
+	}()
+
+	private static let shortDateFormatter: DateFormatter = {
+		let formatter = DateFormatter()
+		formatter.dateFormat = "MMM d"
 		return formatter
 	}()
 
@@ -126,180 +880,103 @@ private struct SidebarHistoryStreamContentView: View {
 		embedded ? Color(nsColor: colors.secondaryText) : .secondary
 	}
 
-	private var filteredDaySections: [HistoryDaySection] {
-		SidebarHistoryView.filteredSections(
-			historyModel.daySections,
-			timeRanges: selectedTimeRanges
+	private var parsedQuery: HistorySearchQuery {
+		filterState.parsedQuery
+	}
+
+	private var filteredEntries: [HistoryStreamItem] {
+		HistoryBrowserEngine.filterEntries(
+			historyModel.entries,
+			query: parsedQuery,
+			selectedSite: filterState.selectedSiteFilter,
+			dateRange: filterState.dateRange
 		)
 	}
 
-	private var hasActiveFilters: Bool {
-		!selectedTimeRanges.isEmpty
+	private var shouldCollapseSameDomainRuns: Bool {
+		filterState.selectedSiteFilter == nil && parsedQuery.siteFilters.isEmpty
+	}
+
+	private var timelineSections: [HistoryDateTimelineSection] {
+		HistoryBrowserEngine.buildTimelineSections(
+			filteredEntries,
+			collapseSameDomainRuns: shouldCollapseSameDomainRuns
+		)
+	}
+
+	private var siteGroups: [HistorySiteGroup] {
+		HistoryBrowserEngine.buildSiteGroups(filteredEntries)
+	}
+
+	private var archivedLookup: [String: HistoryArchivedMatch] {
+		HistoryBrowserEngine.archiveLookup(
+			archives: sidebarModel.snapshot.recentArchives,
+			spaces: sidebarModel.snapshot.spaces
+		)
+	}
+
+	private var visibleOrderedEntryIDs: [String] {
+		switch filterState.viewMode {
+		case .byDate:
+			var ids: [String] = []
+			for section in timelineSections {
+				for node in section.nodes {
+					switch node {
+					case .entry(let entry):
+						ids.append(entry.id)
+					case .cluster(let cluster):
+						if filterState.expandedClusterIDs.contains(cluster.id) {
+							ids.append(contentsOf: cluster.entries.map(\.id))
+						}
+					}
+				}
+			}
+			return ids
+		case .bySite:
+			var ids: [String] = []
+			for group in siteGroups where filterState.expandedSiteDomains.contains(group.domain) {
+				ids.append(contentsOf: group.entries.map(\.id))
+			}
+			return ids
+		}
 	}
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: LibrarySearchFilterBarMetrics.sectionSpacing) {
-			LibrarySearchFilterHeader(
-				searchPlaceholder: "Search History…",
-				filterTitle: "Filter History",
-				filterHelp: "Filter History",
-				searchQuery: $historyModel.searchQuery,
-				isFiltering: $isFiltering,
-				hasActiveFilters: hasActiveFilters,
-				embedded: embedded,
-				colors: colors,
-				onClearSearch: {
-					historyModel.updateSearchQuery("", immediate: true)
-				}
-			) {
-				VStack(alignment: .leading, spacing: 6) {
-					Text("Time Range")
-						.font(.system(size: LibrarySearchFilterBarMetrics.filterSectionLabelFontSize, weight: .semibold))
-						.foregroundColor(secondaryInk)
+		VStack(alignment: .leading, spacing: 8) {
+			searchHeaderBar
+			modeAndProfileRow
+			dateRangeFilterStrip
 
-					ArcWrapLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-						ForEach(HistoryTimeRangeFilter.allCases) { range in
-							let isSelected = selectedTimeRanges.contains(range)
-							LibraryFilterChipButton(
-								isSelected: isSelected,
-								embedded: embedded,
-								colors: colors
-							) {
-								if isSelected {
-									selectedTimeRanges.remove(range)
-								} else {
-									selectedTimeRanges.insert(range)
-								}
-							} label: {
-								Text(range.title)
-									.font(.system(size: LibrarySearchFilterBarMetrics.filterChipFontSize, weight: isSelected ? .semibold : .medium))
-									.foregroundColor(primaryInk)
-							}
-						}
-					}
-				}
-
-				if hasActiveFilters || historyModel.canClearHistory {
-					HStack(spacing: 8) {
-						if hasActiveFilters {
-							Button("Reset Filters") {
-								selectedTimeRanges.removeAll()
-							}
-							.buttonStyle(.plain)
-							.font(.system(size: 11.5, weight: .medium))
-							.foregroundColor(secondaryInk)
-						}
-						Spacer()
-						if historyModel.canClearHistory {
-							Button("Clear History") {
-								historyModel.clearHistory()
-							}
-							.buttonStyle(.plain)
-							.font(.system(size: 11.5, weight: .medium))
-							.foregroundColor(secondaryInk)
-						}
-					}
-				}
-			}
-			.onValueChange(of: historyModel.searchQuery) { newValue in
-				historyModel.updateSearchQuery(newValue)
+			if let activeSite = filterState.activeSiteBadge {
+				activeSiteFilterBanner(domain: activeSite)
 			}
 
-			if historyModel.isLoadingInitial && historyModel.entries.isEmpty {
-				VStack(spacing: 8) {
-					ProgressView()
-						.controlSize(.small)
-					Text("Loading history...")
-						.font(.system(size: 12))
-						.foregroundColor(secondaryInk)
-				}
-				.frame(maxWidth: .infinity, minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 320)
-			} else if filteredDaySections.isEmpty {
-				VStack(spacing: 6) {
-					Image(systemName: "clock.arrow.circlepath")
-						.font(.system(size: 20))
-						.foregroundColor(secondaryInk.opacity(0.75))
-					Text(historyModel.trimmedSearchQuery.isEmpty && !hasActiveFilters ? "No browsing history" : "No matching history")
-						.font(.system(size: 12))
-						.foregroundColor(secondaryInk)
-				}
-				.frame(maxWidth: .infinity, minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 320)
-			} else {
-				ScrollView(.vertical) {
-					LazyVStack(alignment: .leading, spacing: 2) {
-						ForEach(Array(filteredDaySections.enumerated()), id: \.element.id) { sectionIndex, section in
-							Text(section.title)
-								.font(.system(size: 11, weight: .semibold))
-								.foregroundColor(secondaryInk)
-								.padding(.horizontal, 8)
-								.padding(.top, sectionIndex == 0 ? 2 : 10)
-								.padding(.bottom, 3)
-
-							ForEach(section.entries) { entry in
-								HistoryRowView(
-									entry: entry,
-									favicon: historyModel.cachedFavicon(for: entry.url),
-									timeDisplay: Self.timeFormatter.string(from: entry.visitedAt),
-									embedded: embedded,
-									colors: colors,
-									onOpen: {
-										historyModel.openEntry(entry)
-										isPresented = false
-									},
-									onDelete: {
-										historyModel.deleteEntry(entry)
-									}
-								)
-								.onAppear {
-									historyModel.requestFaviconIfNeeded(for: entry.url)
-								}
-							}
-						}
-
-						if historyModel.isLoadingMore {
-							HStack(spacing: 6) {
-								ProgressView()
-									.controlSize(.small)
-								Text("Loading older history...")
-									.font(.system(size: 11.5))
-									.foregroundColor(secondaryInk)
-							}
-							.frame(maxWidth: .infinity)
-							.padding(.vertical, 8)
-						} else if historyModel.hasMore {
-							Button {
-								historyModel.loadMore()
-							} label: {
-								Text("Load More")
-									.font(.system(size: 11.5, weight: .medium))
-									.foregroundColor(secondaryInk)
-									.frame(maxWidth: .infinity)
-									.padding(.vertical, 6)
-							}
-							.buttonStyle(.plain)
-							.background(
-								RoundedRectangle(cornerRadius: 6)
-									.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.04))
-							)
-							.padding(.top, 6)
-							.onAppear {
-								historyModel.loadMore()
-							}
-						}
-					}
-					.padding(.bottom, 2)
-					.arcOverlayScrollbars()
-				}
-				.frame(minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 320)
+			if let pending = filterState.pendingSiteDeletion {
+				siteDeletionConfirmationCard(pending)
+			} else if filterState.confirmingClearAll {
+				clearAllConfirmationCard
 			}
+
+			if !filterState.selection.isEmpty {
+				selectionActionBar
+			}
+
+			historyListArea
 		}
 		.padding(12)
-		.frame(width: embedded ? nil : 340)
+		.frame(width: embedded ? nil : 360)
 		.frame(maxWidth: embedded ? .infinity : nil, maxHeight: embedded ? .infinity : nil, alignment: .topLeading)
+		.background(HistoryHostWindowReader { window in
+			hostWindow = window
+		})
 		.onAppear {
 			if visibilityToken == nil {
 				visibilityToken = historyModel.acquireVisibilityToken()
 			}
+			if !historyModel.searchQuery.isEmpty && filterState.rawSearchText.isEmpty {
+				filterState.rawSearchText = historyModel.searchQuery
+			}
+			focusSearchFieldIfInteractive()
 		}
 		.onDisappear {
 			if let token = visibilityToken {
@@ -309,22 +986,732 @@ private struct SidebarHistoryStreamContentView: View {
 		}
 		.onValueChange(of: sidebarModel.snapshot.historyPresentationToken) { _ in
 			historyModel.reload()
+			focusSearchFieldIfInteractive()
 		}
 		.onValueChange(of: sidebarModel.snapshot.activeProfile?.id) { _ in
-			selectedTimeRanges.removeAll()
-			isFiltering = false
+			filterState.resetForProfileChange()
+		}
+		.onValueChange(of: filterState.rawSearchText) { _ in
+			syncBackendSearchQuery(immediate: false)
+		}
+		.onValueChange(of: filterState.selectedSiteFilter) { _ in
+			syncBackendSearchQuery(immediate: true)
+		}
+		.onValueChange(of: historyModel.entries.count) { _ in
+			filterState.selection.prune(keeping: Set(historyModel.entries.map(\.id)))
+		}
+	}
+
+	// MARK: - Top Search + Expand Bar
+
+	private var searchHeaderBar: some View {
+		HStack(spacing: 6) {
+			HStack(spacing: 7) {
+				Image(systemName: "magnifyingglass")
+					.font(.system(size: 13, weight: .semibold))
+					.foregroundColor(secondaryInk)
+
+				TextField("Search history or site:domain.com", text: $filterState.rawSearchText)
+					.textFieldStyle(.plain)
+					.font(.system(size: 13))
+					.foregroundColor(primaryInk)
+					.focused($isSearchFocused)
+
+				if !filterState.rawSearchText.isEmpty {
+					Button {
+						filterState.rawSearchText = ""
+						syncBackendSearchQuery(immediate: true)
+					} label: {
+						Image(systemName: "xmark.circle.fill")
+							.font(.system(size: 12))
+							.foregroundColor(secondaryInk)
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.accessibilityLabel(Text("Clear Search"))
+				}
+			}
+			.padding(.horizontal, 10)
+			.frame(height: 34)
+			.background(
+				RoundedRectangle(cornerRadius: 10, style: .continuous)
+					.fill(embedded ? Color(nsColor: colors.location) : Color(nsColor: .controlBackgroundColor))
+			)
+			.sidebarSurfaceColorScheme(isDark: colors.isDark, when: embedded)
+
+			Button {
+				StageFullHistoryWindowController.shared.present(
+					sidebarModel: sidebarModel,
+					historyModel: historyModel,
+					filterState: filterState,
+					relativeTo: hostWindow
+				)
+			} label: {
+				Image(systemName: "arrow.up.left.and.arrow.down.right")
+					.font(.system(size: 12.5, weight: .medium))
+					.foregroundColor(expandHovered ? primaryInk : secondaryInk)
+					.frame(width: 34, height: 34)
+					.background(
+						RoundedRectangle(cornerRadius: 10, style: .continuous)
+							.fill(
+								expandHovered
+									? (embedded ? Color(nsColor: colors.selected) : Color.primary.opacity(0.10))
+									: (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06))
+							)
+					)
+			}
+			.buttonStyle(.plain)
+			.focusable(false)
+			.onHover { expandHovered = $0 }
+			.help("Expand History")
+			.accessibilityLabel(Text("Expand History"))
+		}
+	}
+
+	// MARK: - View Mode Segmented Control & Profile Indicator
+
+	private var modeAndProfileRow: some View {
+		HStack(spacing: 6) {
+			HStack(spacing: 2) {
+				ForEach(HistoryViewMode.allCases) { mode in
+					let selected = filterState.viewMode == mode
+					Button {
+						filterState.viewMode = mode
+					} label: {
+						HStack(spacing: 4) {
+							Image(systemName: mode.symbol)
+								.font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+							Text(mode.title)
+								.font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+						}
+						.foregroundColor(selected ? primaryInk : secondaryInk)
+						.padding(.horizontal, 9)
+						.padding(.vertical, 4.5)
+						.background(
+							RoundedRectangle(cornerRadius: 7, style: .continuous)
+								.fill(
+									selected
+										? (embedded ? Color(nsColor: colors.selected) : Color.primary.opacity(0.12))
+										: Color.clear
+								)
+						)
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+				}
+			}
+			.padding(2)
+			.background(
+				RoundedRectangle(cornerRadius: 9, style: .continuous)
+					.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.05))
+			)
+
+			Spacer(minLength: 4)
+
+			if sidebarModel.snapshot.profiles.count > 1,
+			   let profileName = sidebarModel.snapshot.activeProfile?.name,
+			   !profileName.isEmpty {
+				HStack(spacing: 3) {
+					Image(systemName: "person.crop.circle")
+						.font(.system(size: 10))
+					Text(profileName)
+						.font(.system(size: 10.5, weight: .medium))
+						.lineLimit(1)
+				}
+				.foregroundColor(secondaryInk)
+				.padding(.horizontal, 7)
+				.padding(.vertical, 3.5)
+				.background(
+					Capsule(style: .continuous)
+						.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.05))
+				)
+			}
+
+			Menu {
+				Button("Expand History Window") {
+					StageFullHistoryWindowController.shared.present(
+						sidebarModel: sidebarModel,
+						historyModel: historyModel,
+						filterState: filterState,
+						relativeTo: hostWindow
+					)
+				}
+				if filterState.hasActiveFilters {
+					Button("Reset Filters") {
+						filterState.resetFilters()
+					}
+				}
+				if historyModel.canClearHistory {
+					Divider()
+					Button("Clear All History…", role: .destructive) {
+						filterState.pendingSiteDeletion = nil
+						filterState.confirmingClearAll = true
+					}
+				}
+			} label: {
+				Image(systemName: "ellipsis")
+					.font(.system(size: 12, weight: .medium))
+					.foregroundColor(menuHovered ? primaryInk : secondaryInk)
+					.frame(width: 24, height: 24)
+					.background(
+						RoundedRectangle(cornerRadius: 6, style: .continuous)
+							.fill(menuHovered ? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.08)) : .clear)
+					)
+			}
+			.menuStyle(.borderlessButton)
+			.menuIndicator(.hidden)
+			.fixedSize()
+			.onHover { menuHovered = $0 }
+			.help("History Options")
+		}
+	}
+
+	// MARK: - Low-Friction Time Range Pills
+
+	private var dateRangeFilterStrip: some View {
+		ScrollView(.horizontal, showsIndicators: false) {
+			HStack(spacing: 5) {
+				ForEach(HistoryDateRangePreset.allCases) { preset in
+					let selected = filterState.dateRange == preset
+					Button {
+						filterState.dateRange = preset
+					} label: {
+						Text(preset.title)
+							.font(.system(size: 11, weight: selected ? .semibold : .medium))
+							.foregroundColor(selected ? primaryInk : secondaryInk)
+							.padding(.horizontal, 9)
+							.padding(.vertical, 4)
+							.background(
+								Capsule(style: .continuous)
+									.fill(
+										selected
+											? (embedded ? Color(nsColor: colors.selected) : Color.accentColor.opacity(0.20))
+											: (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.05))
+									)
+							)
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+				}
+			}
+			.padding(.vertical, 1)
+		}
+	}
+
+	private func activeSiteFilterBanner(domain: String) -> some View {
+		let siteEntries = HistoryBrowserEngine.entriesForDomain(domain, in: historyModel.entries)
+		return HStack(spacing: 6) {
+			HStack(spacing: 4) {
+				Image(systemName: "globe")
+					.font(.system(size: 10.5, weight: .medium))
+				Text(domain)
+					.font(.system(size: 11, weight: .semibold))
+					.lineLimit(1)
+				Button {
+					filterState.clearSiteFilter()
+				} label: {
+					Image(systemName: "xmark.circle.fill")
+						.font(.system(size: 11))
+				}
+				.buttonStyle(.plain)
+				.focusable(false)
+				.accessibilityLabel(Text("Clear site filter"))
+			}
+			.foregroundColor(primaryInk)
+			.padding(.horizontal, 8)
+			.padding(.vertical, 4)
+			.background(
+				Capsule(style: .continuous)
+					.fill(embedded ? Color(nsColor: colors.selected) : Color.accentColor.opacity(0.18))
+			)
+
+			Spacer(minLength: 4)
+
+			if !siteEntries.isEmpty {
+				Button {
+					requestSiteDeletion(domain: domain)
+				} label: {
+					Text("Delete site (\(siteEntries.count))")
+						.font(.system(size: 10.5, weight: .medium))
+						.foregroundColor(Color.red.opacity(colors.isDark ? 0.90 : 0.85))
+				}
+				.buttonStyle(.plain)
+				.focusable(false)
+			}
+		}
+	}
+
+	private func siteDeletionConfirmationCard(_ pending: PendingHistorySiteDeletion) -> some View {
+		VStack(alignment: .leading, spacing: 7) {
+			Text("Delete \(pending.count) \(pending.count == 1 ? "visit" : "visits") from \(pending.domain)?")
+				.font(.system(size: 11.5, weight: .semibold))
+				.foregroundColor(primaryInk)
+			HStack(spacing: 6) {
+				Button("Cancel") {
+					filterState.pendingSiteDeletion = nil
+				}
+				.buttonStyle(.plain)
+				.focusable(false)
+				.font(.system(size: 11, weight: .medium))
+				.foregroundColor(secondaryInk)
+				.padding(.horizontal, 9)
+				.padding(.vertical, 4)
+				.background(
+					RoundedRectangle(cornerRadius: 6, style: .continuous)
+						.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06))
+				)
+
+				Button("Delete \(pending.count) \(pending.count == 1 ? "Visit" : "Visits")") {
+					HistoryBrowserEngine.deleteEntries(pending.entries, from: historyModel)
+					let deletedIDs = Set(pending.entries.map(\.id))
+					filterState.selection.selectedIDs.subtract(deletedIDs)
+					filterState.pendingSiteDeletion = nil
+				}
+				.buttonStyle(.plain)
+				.focusable(false)
+				.font(.system(size: 11, weight: .semibold))
+				.foregroundColor(.white)
+				.padding(.horizontal, 9)
+				.padding(.vertical, 4)
+				.background(
+					RoundedRectangle(cornerRadius: 6, style: .continuous)
+						.fill(Color.red.opacity(0.88))
+				)
+
+				Spacer(minLength: 0)
+			}
+		}
+		.padding(9)
+		.background(
+			RoundedRectangle(cornerRadius: 9, style: .continuous)
+				.fill(Color.red.opacity(colors.isDark ? 0.16 : 0.09))
+		)
+	}
+
+	private var clearAllConfirmationCard: some View {
+		VStack(alignment: .leading, spacing: 7) {
+			Text("Clear all browsing history for this profile?")
+				.font(.system(size: 11.5, weight: .semibold))
+				.foregroundColor(primaryInk)
+			HStack(spacing: 6) {
+				Button("Cancel") {
+					filterState.confirmingClearAll = false
+				}
+				.buttonStyle(.plain)
+				.focusable(false)
+				.font(.system(size: 11, weight: .medium))
+				.foregroundColor(secondaryInk)
+				.padding(.horizontal, 9)
+				.padding(.vertical, 4)
+				.background(
+					RoundedRectangle(cornerRadius: 6, style: .continuous)
+						.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06))
+				)
+
+				Button("Clear History") {
+					historyModel.clearHistory()
+					filterState.selection.clear()
+					filterState.confirmingClearAll = false
+				}
+				.buttonStyle(.plain)
+				.focusable(false)
+				.font(.system(size: 11, weight: .semibold))
+				.foregroundColor(.white)
+				.padding(.horizontal, 9)
+				.padding(.vertical, 4)
+				.background(
+					RoundedRectangle(cornerRadius: 6, style: .continuous)
+						.fill(Color.red.opacity(0.88))
+				)
+
+				Spacer(minLength: 0)
+			}
+		}
+		.padding(9)
+		.background(
+			RoundedRectangle(cornerRadius: 9, style: .continuous)
+				.fill(Color.red.opacity(colors.isDark ? 0.16 : 0.09))
+		)
+	}
+
+	private var selectionActionBar: some View {
+		HStack(spacing: 8) {
+			Text("\(filterState.selection.count) selected")
+				.font(.system(size: 11, weight: .semibold))
+				.foregroundColor(primaryInk)
+
+			Spacer(minLength: 4)
+
+			Button("Clear") {
+				filterState.selection.clear()
+			}
+			.buttonStyle(.plain)
+			.focusable(false)
+			.font(.system(size: 11, weight: .medium))
+			.foregroundColor(secondaryInk)
+
+			Button("Delete") {
+				deleteSelectedEntries()
+			}
+			.buttonStyle(.plain)
+			.focusable(false)
+			.font(.system(size: 11, weight: .semibold))
+			.foregroundColor(.white)
+			.padding(.horizontal, 9)
+			.padding(.vertical, 3.5)
+			.background(
+				RoundedRectangle(cornerRadius: 6, style: .continuous)
+					.fill(Color.red.opacity(0.88))
+			)
+		}
+		.padding(.horizontal, 9)
+		.padding(.vertical, 6)
+		.background(
+			RoundedRectangle(cornerRadius: 8, style: .continuous)
+				.fill(embedded ? Color(nsColor: colors.selected) : Color.accentColor.opacity(0.14))
+		)
+	}
+
+	// MARK: - Main History List
+
+	@ViewBuilder
+	private var historyListArea: some View {
+		if historyModel.isLoadingInitial && historyModel.entries.isEmpty {
+			VStack(spacing: 8) {
+				ProgressView()
+					.controlSize(.small)
+				Text("Loading history…")
+					.font(.system(size: 12))
+					.foregroundColor(secondaryInk)
+			}
+			.frame(maxWidth: .infinity, minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 320)
+		} else if filteredEntries.isEmpty {
+			VStack(spacing: 8) {
+				Image(systemName: "clock.arrow.circlepath")
+					.font(.system(size: 20))
+					.foregroundColor(secondaryInk.opacity(0.75))
+				Text(
+					filterState.rawSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !filterState.hasActiveFilters
+						? "No browsing history"
+						: "No matching history"
+				)
+				.font(.system(size: 12, weight: .medium))
+				.foregroundColor(secondaryInk)
+
+				if filterState.hasActiveFilters {
+					Button("Reset Filters") {
+						filterState.resetFilters()
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.font(.system(size: 11.5, weight: .medium))
+					.foregroundColor(primaryInk)
+					.padding(.horizontal, 10)
+					.padding(.vertical, 5)
+					.background(
+						RoundedRectangle(cornerRadius: 7, style: .continuous)
+							.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06))
+					)
+				}
+
+				if historyModel.hasMore {
+					Button("Load Older History") {
+						historyModel.loadMore()
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.font(.system(size: 11.5, weight: .medium))
+					.foregroundColor(secondaryInk)
+				}
+			}
+			.frame(maxWidth: .infinity, minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 320)
+		} else {
+			ScrollView(.vertical) {
+				LazyVStack(alignment: .leading, spacing: 2) {
+					switch filterState.viewMode {
+					case .byDate:
+						byDateContent
+					case .bySite:
+						bySiteContent
+					}
+
+					paginationFooter
+				}
+				.padding(.bottom, 4)
+				.arcOverlayScrollbars()
+			}
+			.frame(minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 340)
+		}
+	}
+
+	@ViewBuilder
+	private var byDateContent: some View {
+		ForEach(Array(timelineSections.enumerated()), id: \.element.id) { sectionIndex, section in
+			HStack {
+				Text(section.title)
+					.font(.system(size: 11, weight: .semibold))
+					.foregroundColor(secondaryInk)
+				Spacer()
+				Text("\(section.totalEntryCount)")
+					.font(.system(size: 10, weight: .medium))
+					.foregroundColor(secondaryInk.opacity(0.75))
+			}
+			.padding(.horizontal, 8)
+			.padding(.top, sectionIndex == 0 ? 2 : 10)
+			.padding(.bottom, 3)
+
+			ForEach(section.nodes) { node in
+				switch node {
+				case .entry(let entry):
+					historyEntryRow(entry, showDateInTimestamp: section.isMonthBucket)
+				case .cluster(let cluster):
+					HistoryVisitClusterView(
+						cluster: cluster,
+						isExpanded: filterState.expandedClusterIDs.contains(cluster.id),
+						favicon: historyModel.cachedFavicon(for: cluster.latestEntry.url),
+						timeDisplay: formattedTimestamp(for: cluster.latestVisitedAt, includeDate: section.isMonthBucket),
+						embedded: embedded,
+						colors: colors,
+						onToggleExpand: {
+							if filterState.expandedClusterIDs.contains(cluster.id) {
+								filterState.expandedClusterIDs.remove(cluster.id)
+							} else {
+								filterState.expandedClusterIDs.insert(cluster.id)
+							}
+						},
+						onFilterDomain: {
+							filterState.applySiteFilter(cluster.domain)
+						},
+						onDeleteSite: {
+							requestSiteDeletion(domain: cluster.domain)
+						}
+					)
+					.onAppear {
+						historyModel.requestFaviconIfNeeded(for: cluster.latestEntry.url)
+					}
+
+					if filterState.expandedClusterIDs.contains(cluster.id) {
+						HStack(alignment: .top, spacing: 6) {
+							RoundedRectangle(cornerRadius: 1)
+								.fill(Color(nsColor: colors.border).opacity(0.55))
+								.frame(width: 1.5)
+								.padding(.leading, 14)
+								.padding(.vertical, 4)
+
+							VStack(alignment: .leading, spacing: 1) {
+								ForEach(cluster.entries) { entry in
+									historyEntryRow(entry, showDateInTimestamp: section.isMonthBucket, compactHost: true)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	@ViewBuilder
+	private var bySiteContent: some View {
+		ForEach(siteGroups) { group in
+			let isExpanded = filterState.expandedSiteDomains.contains(group.domain)
+			HistorySiteGroupRowView(
+				group: group,
+				isExpanded: isExpanded,
+				favicon: group.entries.first.flatMap { historyModel.cachedFavicon(for: $0.url) },
+				latestTimeDisplay: formattedTimestamp(for: group.latestVisitedAt, includeDate: true),
+				embedded: embedded,
+				colors: colors,
+				onToggleExpand: {
+					if isExpanded {
+						filterState.expandedSiteDomains.remove(group.domain)
+					} else {
+						filterState.expandedSiteDomains.insert(group.domain)
+					}
+				},
+				onFilterDomain: {
+					filterState.applySiteFilter(group.domain)
+				},
+				onDeleteSite: {
+					requestSiteDeletion(domain: group.domain)
+				}
+			)
+			.onAppear {
+				if let first = group.entries.first {
+					historyModel.requestFaviconIfNeeded(for: first.url)
+				}
+			}
+
+			if isExpanded {
+				HStack(alignment: .top, spacing: 6) {
+					RoundedRectangle(cornerRadius: 1)
+						.fill(Color(nsColor: colors.border).opacity(0.55))
+						.frame(width: 1.5)
+						.padding(.leading, 14)
+						.padding(.vertical, 4)
+
+					VStack(alignment: .leading, spacing: 1) {
+						ForEach(group.entries) { entry in
+							historyEntryRow(entry, showDateInTimestamp: true, compactHost: true)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	@ViewBuilder
+	private var paginationFooter: some View {
+		if historyModel.isLoadingMore {
+			HStack(spacing: 6) {
+				ProgressView()
+					.controlSize(.small)
+				Text("Loading older history…")
+					.font(.system(size: 11.5))
+					.foregroundColor(secondaryInk)
+			}
+			.frame(maxWidth: .infinity)
+			.padding(.vertical, 8)
+		} else if historyModel.hasMore {
+			Button {
+				historyModel.loadMore()
+			} label: {
+				Text("Load Older History")
+					.font(.system(size: 11.5, weight: .medium))
+					.foregroundColor(secondaryInk)
+					.frame(maxWidth: .infinity)
+					.padding(.vertical, 6)
+			}
+			.buttonStyle(.plain)
+			.focusable(false)
+			.background(
+				RoundedRectangle(cornerRadius: 7, style: .continuous)
+					.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.04))
+			)
+			.padding(.top, 6)
+			.onAppear {
+				historyModel.loadMore()
+			}
+		}
+	}
+
+	private func historyEntryRow(
+		_ entry: HistoryStreamItem,
+		showDateInTimestamp: Bool,
+		compactHost: Bool = false
+	) -> some View {
+		let canonical = HistoryURLNormalizer.canonicalKey(for: entry.url)
+		let archivedMatch = archivedLookup[canonical]
+		let domain = HistoryURLNormalizer.normalizedDomain(for: entry.url)
+
+		return HistoryRowView(
+			entry: entry,
+			domain: domain,
+			favicon: historyModel.cachedFavicon(for: entry.url),
+			timeDisplay: formattedTimestamp(for: entry.visitedAt, includeDate: showDateInTimestamp),
+			archivedMatch: archivedMatch,
+			isSelected: filterState.selection.contains(entry.id),
+			compactHost: compactHost,
+			embedded: embedded,
+			colors: colors,
+			onClick: { modifiers in
+				if filterState.selection.handleClick(
+					entryID: entry.id,
+					modifiers: modifiers,
+					orderedVisibleIDs: visibleOrderedEntryIDs
+				) {
+					return
+				}
+				historyModel.openEntry(entry)
+				isPresented = false
+			},
+			onFilterDomain: {
+				if !domain.isEmpty {
+					filterState.applySiteFilter(domain)
+				}
+			},
+			onRestoreArchive: {
+				if let match = archivedMatch {
+					sidebarModel.restoreArchivedTab(match.archive.id)
+					isPresented = false
+				}
+			},
+			onCopyLink: {
+				DefaultClipboard.make().writeString(entry.url)
+			},
+			onToggleSelect: {
+				filterState.selection.toggle(entry.id)
+			},
+			onDelete: {
+				filterState.selection.selectedIDs.remove(entry.id)
+				historyModel.deleteEntry(entry)
+			},
+			onDeleteSite: {
+				if !domain.isEmpty {
+					requestSiteDeletion(domain: domain)
+				}
+			}
+		)
+		.onAppear {
+			historyModel.requestFaviconIfNeeded(for: entry.url)
+		}
+	}
+
+	// MARK: - Actions & Helpers
+
+	private func formattedTimestamp(for date: Date, includeDate: Bool) -> String {
+		if includeDate {
+			return "\(Self.shortDateFormatter.string(from: date)) · \(Self.timeFormatter.string(from: date))"
+		}
+		return Self.timeFormatter.string(from: date)
+	}
+
+	private func syncBackendSearchQuery(immediate: Bool) {
+		let backend = parsedQuery.backendQuery(selectedSite: filterState.selectedSiteFilter)
+		if historyModel.searchQuery != backend || immediate {
+			historyModel.updateSearchQuery(backend, immediate: immediate)
+		}
+	}
+
+	private func requestSiteDeletion(domain: String) {
+		let normalized = HistoryURLNormalizer.normalizedDomain(for: domain)
+		guard !normalized.isEmpty else { return }
+		let matching = HistoryBrowserEngine.entriesForDomain(normalized, in: historyModel.entries)
+		guard !matching.isEmpty else { return }
+		filterState.confirmingClearAll = false
+		filterState.pendingSiteDeletion = PendingHistorySiteDeletion(
+			domain: normalized,
+			entries: matching
+		)
+	}
+
+	private func deleteSelectedEntries() {
+		let selectedIDs = filterState.selection.selectedIDs
+		guard !selectedIDs.isEmpty else { return }
+		let matching = historyModel.entries.filter { selectedIDs.contains($0.id) }
+		HistoryBrowserEngine.deleteEntries(matching, from: historyModel)
+		filterState.selection.clear()
+	}
+
+	private func focusSearchFieldIfInteractive() {
+		guard NSApp?.activationPolicy() != .prohibited else { return }
+		DispatchQueue.main.async {
+			isSearchFocused = true
 		}
 	}
 }
 
-private struct HistoryRowView: View {
-	let entry: HistoryStreamItem
+// MARK: - Reusable History Row, Cluster & Site Group Views
+
+struct HistoryVisitClusterView: View {
+	let cluster: HistoryVisitCluster
+	let isExpanded: Bool
 	let favicon: NSImage?
 	let timeDisplay: String
 	let embedded: Bool
 	let colors: BrowserColors
-	let onOpen: () -> Void
-	let onDelete: () -> Void
+	let onToggleExpand: () -> Void
+	let onFilterDomain: () -> Void
+	let onDeleteSite: () -> Void
 
 	@State private var hovered = false
 
@@ -338,19 +1725,267 @@ private struct HistoryRowView: View {
 
 	var body: some View {
 		HStack(spacing: 8) {
-			Group {
-				if let favicon {
-					Image(nsImage: favicon)
-						.resizable()
-						.interpolation(.high)
-						.frame(width: 14, height: 14)
-						.clipShape(RoundedRectangle(cornerRadius: 3))
-				} else {
-					Image(systemName: "globe")
-						.font(.system(size: 11.5))
-						.foregroundColor(secondaryInk.opacity(0.75))
-						.frame(width: 14, height: 14)
+			Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+				.font(.system(size: 9.5, weight: .semibold))
+				.foregroundColor(secondaryInk)
+				.frame(width: 10)
+
+			HistoryFaviconView(favicon: favicon, secondaryInk: secondaryInk, size: 15)
+
+			VStack(alignment: .leading, spacing: 2) {
+				HStack(spacing: 6) {
+					Text(cluster.domain)
+						.font(.system(size: 12.5, weight: .semibold))
+						.foregroundColor(primaryInk)
+						.lineLimit(1)
+						.truncationMode(.tail)
+
+					Text("\(cluster.pageCount) pages")
+						.font(.system(size: 10, weight: .semibold))
+						.foregroundColor(secondaryInk)
+						.fixedSize(horizontal: true, vertical: false)
+						.padding(.horizontal, 6)
+						.padding(.vertical, 1.5)
+						.background(
+							Capsule(style: .continuous)
+								.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.07))
+						)
+
+					Spacer(minLength: 4)
+
+					if !hovered {
+						Text(timeDisplay)
+							.font(.system(size: 10.5))
+							.foregroundColor(secondaryInk)
+							.lineLimit(1)
+					}
 				}
+
+				Text(cluster.latestEntry.displayTitle)
+					.font(.system(size: 10.5))
+					.foregroundColor(secondaryInk)
+					.lineLimit(1)
+					.truncationMode(.tail)
+			}
+			.frame(maxWidth: .infinity, alignment: .leading)
+
+			if hovered {
+				HStack(spacing: 4) {
+					Button(action: onFilterDomain) {
+						Image(systemName: "line.3.horizontal.decrease")
+							.font(.system(size: 11, weight: .medium))
+							.foregroundColor(secondaryInk)
+							.frame(width: 22, height: 22)
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.help("Only show \(cluster.domain)")
+
+					Button(action: onDeleteSite) {
+						Image(systemName: "trash")
+							.font(.system(size: 11.5))
+							.foregroundColor(secondaryInk)
+							.frame(width: 22, height: 22)
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.help("Delete all from \(cluster.domain)")
+				}
+			}
+		}
+		.padding(.horizontal, 8)
+		.padding(.vertical, 6)
+		.background(
+			RoundedRectangle(cornerRadius: 8, style: .continuous)
+				.fill(
+					isExpanded
+						? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.055))
+						: (hovered ? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)) : Color.clear)
+				)
+		)
+		.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+		.onTapGesture {
+			onToggleExpand()
+		}
+		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
+		.contextMenu {
+			Button(isExpanded ? "Collapse Group" : "Expand Group") {
+				onToggleExpand()
+			}
+			Button("Only Show \(cluster.domain)") {
+				onFilterDomain()
+			}
+			Divider()
+			Button("Delete All from \(cluster.domain)…", role: .destructive) {
+				onDeleteSite()
+			}
+		}
+	}
+}
+
+struct HistorySiteGroupRowView: View {
+	let group: HistorySiteGroup
+	let isExpanded: Bool
+	let favicon: NSImage?
+	let latestTimeDisplay: String
+	let embedded: Bool
+	let colors: BrowserColors
+	let onToggleExpand: () -> Void
+	let onFilterDomain: () -> Void
+	let onDeleteSite: () -> Void
+
+	@State private var hovered = false
+
+	private var primaryInk: Color {
+		embedded ? Color(nsColor: colors.text) : .primary
+	}
+
+	private var secondaryInk: Color {
+		embedded ? Color(nsColor: colors.secondaryText) : .secondary
+	}
+
+	var body: some View {
+		HStack(spacing: 8) {
+			Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+				.font(.system(size: 9.5, weight: .semibold))
+				.foregroundColor(secondaryInk)
+				.frame(width: 10)
+
+			HistoryFaviconView(favicon: favicon, secondaryInk: secondaryInk, size: 15)
+
+			VStack(alignment: .leading, spacing: 2) {
+				HStack(spacing: 6) {
+					Text(group.domain)
+						.font(.system(size: 12.5, weight: .semibold))
+						.foregroundColor(primaryInk)
+						.lineLimit(1)
+						.truncationMode(.tail)
+
+					Text("\(group.pageCount) \(group.pageCount == 1 ? "page" : "pages")")
+						.font(.system(size: 10, weight: .semibold))
+						.foregroundColor(secondaryInk)
+						.fixedSize(horizontal: true, vertical: false)
+						.padding(.horizontal, 6)
+						.padding(.vertical, 1.5)
+						.background(
+							Capsule(style: .continuous)
+								.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.07))
+						)
+
+					Spacer(minLength: 4)
+				}
+
+				Text(latestTimeDisplay)
+					.font(.system(size: 10.5))
+					.foregroundColor(secondaryInk)
+					.lineLimit(1)
+			}
+			.frame(maxWidth: .infinity, alignment: .leading)
+
+			if hovered {
+				HStack(spacing: 4) {
+					Button(action: onFilterDomain) {
+						Image(systemName: "line.3.horizontal.decrease")
+							.font(.system(size: 11, weight: .medium))
+							.foregroundColor(secondaryInk)
+							.frame(width: 22, height: 22)
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.help("Only show \(group.domain)")
+
+					Button(action: onDeleteSite) {
+						Image(systemName: "trash")
+							.font(.system(size: 11.5))
+							.foregroundColor(secondaryInk)
+							.frame(width: 22, height: 22)
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.help("Delete all from \(group.domain)")
+				}
+			}
+		}
+		.padding(.horizontal, 8)
+		.padding(.vertical, 6)
+		.background(
+			RoundedRectangle(cornerRadius: 8, style: .continuous)
+				.fill(
+					isExpanded
+						? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.055))
+						: (hovered ? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)) : Color.clear)
+				)
+		)
+		.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+		.onTapGesture {
+			onToggleExpand()
+		}
+		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
+		.contextMenu {
+			Button(isExpanded ? "Collapse Site" : "Expand Site") {
+				onToggleExpand()
+			}
+			Button("Only Show \(group.domain)") {
+				onFilterDomain()
+			}
+			Divider()
+			Button("Delete All from \(group.domain)…", role: .destructive) {
+				onDeleteSite()
+			}
+		}
+	}
+}
+
+struct HistoryRowView: View {
+	let entry: HistoryStreamItem
+	let domain: String
+	let favicon: NSImage?
+	let timeDisplay: String
+	let archivedMatch: HistoryArchivedMatch?
+	let isSelected: Bool
+	let compactHost: Bool
+	let embedded: Bool
+	let colors: BrowserColors
+	var showFullURL: Bool = false
+	let onClick: (NSEvent.ModifierFlags) -> Void
+	let onFilterDomain: () -> Void
+	let onRestoreArchive: () -> Void
+	let onCopyLink: () -> Void
+	let onToggleSelect: () -> Void
+	let onDelete: () -> Void
+	let onDeleteSite: () -> Void
+
+	@State private var hovered = false
+
+	private var primaryInk: Color {
+		embedded ? Color(nsColor: colors.text) : .primary
+	}
+
+	private var secondaryInk: Color {
+		embedded ? Color(nsColor: colors.secondaryText) : .secondary
+	}
+
+	private var rowFill: Color {
+		if isSelected {
+			return embedded ? Color(nsColor: colors.selected) : Color.accentColor.opacity(0.18)
+		}
+		if hovered {
+			return embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)
+		}
+		return .clear
+	}
+
+	var body: some View {
+		HStack(spacing: 8) {
+			if isSelected {
+				Image(systemName: "checkmark.circle.fill")
+					.font(.system(size: 13.5, weight: .semibold))
+					.foregroundColor(Color.accentColor)
+					.frame(width: 15, height: 15)
+			} else {
+				HistoryFaviconView(favicon: favicon, secondaryInk: secondaryInk, size: 15)
 			}
 
 			VStack(alignment: .leading, spacing: 2) {
@@ -360,44 +1995,194 @@ private struct HistoryRowView: View {
 					.lineLimit(1)
 					.truncationMode(.tail)
 
-				HStack(spacing: 6) {
-					if !entry.hostDisplay.isEmpty {
-						Text(entry.hostDisplay)
+				HStack(spacing: 5) {
+					if !compactHost, !domain.isEmpty {
+						Button(action: onFilterDomain) {
+							Text(showFullURL ? SidebarRecentArchivesView.cleanDisplayURL(for: entry.url) : domain)
+								.font(.system(size: 10.5, weight: .medium))
+								.foregroundColor(secondaryInk)
+								.lineLimit(1)
+								.truncationMode(.tail)
+						}
+						.buttonStyle(.plain)
+						.focusable(false)
+						.help("Filter to \(domain)")
+					} else if showFullURL {
+						Text(SidebarRecentArchivesView.cleanDisplayURL(for: entry.url))
+							.font(.system(size: 10.5))
+							.foregroundColor(secondaryInk)
 							.lineLimit(1)
 							.truncationMode(.tail)
 					}
+
 					Text(timeDisplay)
+						.font(.system(size: 10.5))
+						.foregroundColor(secondaryInk.opacity(0.85))
 						.lineLimit(1)
+
+					if let archivedMatch {
+						Button(action: onRestoreArchive) {
+							HStack(spacing: 3) {
+								if !archivedMatch.spaceIconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+									SidebarSpaceIconView(
+										iconName: archivedMatch.spaceIconName,
+										size: 9.5,
+										weight: .medium,
+										color: primaryInk
+									)
+								} else {
+									Image(systemName: "archivebox")
+										.font(.system(size: 9, weight: .semibold))
+								}
+								Text(archivedMatch.badgeLabel)
+									.font(.system(size: 9.5, weight: .semibold))
+									.lineLimit(1)
+							}
+							.foregroundColor(primaryInk.opacity(0.88))
+							.fixedSize(horizontal: true, vertical: false)
+							.padding(.horizontal, 5.5)
+							.padding(.vertical, 1.5)
+							.background(
+								Capsule(style: .continuous)
+									.fill(
+										archivedMatch.spaceTheme.map { SidebarAppearance.swatchColor(for: $0).opacity(colors.isDark ? 0.28 : 0.18) }
+											?? (embedded ? Color(nsColor: colors.selected) : Color.primary.opacity(0.08))
+									)
+							)
+						}
+						.buttonStyle(.plain)
+						.focusable(false)
+						.help("Restore archived tab in \(archivedMatch.badgeLabel)")
+					}
 				}
-				.font(.system(size: 10.5))
-				.foregroundColor(secondaryInk)
 			}
 			.frame(maxWidth: .infinity, alignment: .leading)
 			.contentShape(Rectangle())
 			.onTapGesture {
-				onOpen()
+				let modifiers = NSApp?.currentEvent?.modifierFlags ?? []
+				onClick(modifiers)
 			}
 
 			if hovered {
-				Button {
-					onDelete()
-				} label: {
-					Image(systemName: "trash")
-						.font(.system(size: 12))
-						.foregroundColor(secondaryInk)
+				HStack(spacing: 4) {
+					Button(action: onCopyLink) {
+						Image(systemName: "link")
+							.font(.system(size: 11.5, weight: .medium))
+							.foregroundColor(secondaryInk)
+							.frame(width: 21, height: 21)
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.help("Copy Link")
+					.accessibilityLabel(Text("Copy Link for \(entry.displayTitle)"))
+
+					Button(action: onDelete) {
+						Image(systemName: "trash")
+							.font(.system(size: 11.5))
+							.foregroundColor(secondaryInk)
+							.frame(width: 21, height: 21)
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.help("Delete History Entry")
+					.accessibilityLabel(Text("Delete \(entry.displayTitle)"))
 				}
-				.buttonStyle(.borderless)
-				.help("Delete History Entry")
-				.accessibilityLabel(Text("Delete \(entry.displayTitle)"))
 			}
 		}
 		.padding(.horizontal, 8)
 		.padding(.vertical, 6)
 		.background(
-			RoundedRectangle(cornerRadius: 7)
-				.fill(hovered ? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)) : Color.clear)
+			RoundedRectangle(cornerRadius: 8, style: .continuous)
+				.fill(rowFill)
 		)
 		.onHover { hovered = $0 }
 		.arcHoverTransition(value: hovered)
+		.contextMenu {
+			Button("Open") {
+				onClick([])
+			}
+			Button("Copy Link") {
+				onCopyLink()
+			}
+			if !domain.isEmpty {
+				Button("Only Show \(domain)") {
+					onFilterDomain()
+				}
+			}
+			if let archivedMatch {
+				Button("Restore Archived Tab (\(archivedMatch.badgeLabel))") {
+					onRestoreArchive()
+				}
+			}
+			Divider()
+			Button(isSelected ? "Deselect" : "Select") {
+				onToggleSelect()
+			}
+			Button("Delete", role: .destructive) {
+				onDelete()
+			}
+			if !domain.isEmpty {
+				Button("Delete All from \(domain)…", role: .destructive) {
+					onDeleteSite()
+				}
+			}
+		}
+	}
+}
+
+struct HistoryFaviconView: View {
+	let favicon: NSImage?
+	let secondaryInk: Color
+	let size: CGFloat
+
+	var body: some View {
+		Group {
+			if let favicon {
+				Image(nsImage: favicon)
+					.resizable()
+					.interpolation(.high)
+					.frame(width: size, height: size)
+					.clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+			} else {
+				Image(systemName: "globe")
+					.font(.system(size: size - 2.5))
+					.foregroundColor(secondaryInk.opacity(0.75))
+					.frame(width: size, height: size)
+			}
+		}
+	}
+}
+
+struct HistoryHostWindowReader: NSViewRepresentable {
+	let onWindowChanged: (NSWindow?) -> Void
+
+	func makeNSView(context: Context) -> WindowObserverNSView {
+		let view = WindowObserverNSView()
+		view.onWindowChanged = onWindowChanged
+		return view
+	}
+
+	func updateNSView(_ nsView: WindowObserverNSView, context: Context) {
+		nsView.onWindowChanged = onWindowChanged
+		if nsView.window !== nsView.lastReportedWindow {
+			nsView.lastReportedWindow = nsView.window
+			DispatchQueue.main.async {
+				onWindowChanged(nsView.window)
+			}
+		}
+	}
+
+	final class WindowObserverNSView: NSView {
+		var onWindowChanged: ((NSWindow?) -> Void)?
+		weak var lastReportedWindow: NSWindow?
+
+		override func viewDidMoveToWindow() {
+			super.viewDidMoveToWindow()
+			lastReportedWindow = window
+			let currentWindow = window
+			DispatchQueue.main.async { [weak self] in
+				self?.onWindowChanged?(currentWindow)
+			}
+		}
 	}
 }

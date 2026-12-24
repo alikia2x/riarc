@@ -1,0 +1,1050 @@
+import AppKit
+import SwiftUI
+
+struct SidebarMiniPlayerItem {
+	let itemID: UUID
+	let profileID: UUID
+	let spaceID: UUID?
+	let spaceName: String?
+	let title: String
+	let urlString: String
+	let favicon: NSImage?
+	let isPlaying: Bool
+	let isMuted: Bool
+	let isPictureInPicture: Bool
+
+	var displayTitle: String {
+		let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+		if !trimmed.isEmpty {
+			return trimmed
+		}
+		if let host = URL(string: urlString)?.host, !host.isEmpty {
+			return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+		}
+		return "Media"
+	}
+}
+
+enum SidebarMiniPlayerAction: Equatable {
+	case togglePlayPause
+	case previousTrack
+	case nextTrack
+	case togglePictureInPicture
+}
+
+protocol SidebarMiniPlayerDelegate: AnyObject {
+	func sidebarMiniPlayerItem() -> SidebarMiniPlayerItem?
+	func sidebarMiniPlayerActivateTab(_ itemID: UUID)
+	func sidebarMiniPlayerPerform(_ action: SidebarMiniPlayerAction, forItemID itemID: UUID)
+	func sidebarMiniPlayerToggleMute(_ itemID: UUID)
+	func sidebarMiniPlayerCloseTab(_ itemID: UUID)
+}
+
+enum SidebarMiniPlayerMediaScript {
+	private static let collectMediaElementsJS = """
+	function collectMedia(root, out) {
+		if (!root) return;
+		var nodes = [];
+		try {
+			nodes = root.querySelectorAll('video, audio');
+		} catch (e) {}
+		for (var i = 0; i < nodes.length; i++) {
+			out.push(nodes[i]);
+		}
+		var all = [];
+		try {
+			all = root.querySelectorAll('*');
+		} catch (e) {}
+		for (var j = 0; j < all.length; j++) {
+			var el = all[j];
+			if (el.shadowRoot) {
+				collectMedia(el.shadowRoot, out);
+			}
+			if (el.tagName === 'IFRAME') {
+				try {
+					if (el.contentDocument) {
+						collectMedia(el.contentDocument, out);
+					}
+				} catch (e) {}
+			}
+		}
+	}
+	function isUsableMedia(el) {
+		return Boolean(el && (el.readyState > 0 || el.currentSrc || el.getAttribute('src') || el.srcObject));
+	}
+	function mediaArea(el) {
+		try {
+			var rect = el.getBoundingClientRect();
+			return Math.max(0, rect.width) * Math.max(0, rect.height);
+		} catch (e) {
+			return 0;
+		}
+	}
+	function pickPrimaryMedia(list) {
+		if (!list.length) return null;
+		var playing = list.filter(function(el) { return !el.paused && !el.ended; });
+		if (playing.length) {
+			playing.sort(function(a, b) { return mediaArea(b) - mediaArea(a); });
+			return playing[0];
+		}
+		var usable = list.filter(isUsableMedia);
+		var pool = usable.length ? usable : list;
+		pool.sort(function(a, b) {
+			var aStarted = a.currentTime > 0 ? 1 : 0;
+			var bStarted = b.currentTime > 0 ? 1 : 0;
+			if (aStarted !== bStarted) return bStarted - aStarted;
+			if (a.readyState !== b.readyState) return b.readyState - a.readyState;
+			return mediaArea(b) - mediaArea(a);
+		});
+		return pool[0];
+	}
+	function isClickableButton(btn) {
+		if (!btn) return false;
+		if (btn.disabled) return false;
+		if (btn.getAttribute && btn.getAttribute('aria-disabled') === 'true') return false;
+		try {
+			var style = window.getComputedStyle(btn);
+			if (style.display === 'none' || style.visibility === 'hidden') return false;
+		} catch (e) {}
+		return true;
+	}
+	function clickFirstMatchingSelector(selectors) {
+		for (var i = 0; i < selectors.length; i++) {
+			var matches = [];
+			try {
+				matches = document.querySelectorAll(selectors[i]);
+			} catch (e) {}
+			for (var j = 0; j < matches.length; j++) {
+				var btn = matches[j];
+				if (isClickableButton(btn)) {
+					btn.click();
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+	"""
+
+	static func togglePlayPauseScript(preferPause: Bool? = nil) -> String {
+		let preferLiteral: String
+		switch preferPause {
+		case .some(true): preferLiteral = "true"
+		case .some(false): preferLiteral = "false"
+		case .none: preferLiteral = "null"
+		}
+		return """
+		(function() {
+			try {
+				\(collectMediaElementsJS)
+				var preferPause = \(preferLiteral);
+				var media = [];
+				collectMedia(document, media);
+				var playing = media.filter(function(el) { return !el.paused && !el.ended; });
+				if (playing.length > 0 && preferPause !== false) {
+					for (var i = 0; i < playing.length; i++) {
+						try { playing[i].pause(); } catch (e) {}
+					}
+					return JSON.stringify({ ok: true, state: 'paused', count: playing.length });
+				}
+				var target = pickPrimaryMedia(media);
+				if (target) {
+					if (preferPause === true) {
+						try { target.pause(); } catch (e) {}
+						return JSON.stringify({ ok: true, state: 'paused', count: 1 });
+					}
+					try {
+						var res = target.play();
+						if (res && typeof res.catch === 'function') {
+							res.catch(function() {});
+						}
+					} catch (e) {}
+					return JSON.stringify({ ok: true, state: 'playing', count: 1 });
+				}
+				var fallbackClicked = clickFirstMatchingSelector([
+					'[data-testid="control-button-playpause"]',
+					'.ytp-play-button',
+					'.bpx-player-ctrl-play',
+					'.playControl',
+					'button[aria-label="Pause"]',
+					'button[aria-label="Play"]'
+				]);
+				return JSON.stringify({ ok: fallbackClicked, state: preferPause === true ? 'paused' : 'playing', fallback: true });
+			} catch (e) {
+				return JSON.stringify({ ok: false });
+			}
+		})()
+		"""
+	}
+
+	static let previousTrackScript: String = """
+	(function() {
+		try {
+			\(collectMediaElementsJS)
+			var clicked = clickFirstMatchingSelector([
+				'[data-testid="control-button-skip-back"]',
+				'ytmusic-player-bar .previous-button',
+				'.ytp-prev-button',
+				'.bpx-player-ctrl-prev',
+				'.bilibili-player-video-btn-prev',
+				'.skipControl__previous',
+				'amp-chrome-player .playback-controls__previous',
+				'button[aria-label*="Previous track" i]',
+				'button[aria-label*="Previous video" i]',
+				'button[aria-label="Previous" i]'
+			]);
+			if (clicked) {
+				return JSON.stringify({ ok: true, method: 'button' });
+			}
+			var media = [];
+			collectMedia(document, media);
+			var usable = media.filter(isUsableMedia);
+			var pool = usable.length ? usable : media;
+			var active = pickPrimaryMedia(pool);
+			if (!active) {
+				return JSON.stringify({ ok: false });
+			}
+			var idx = pool.indexOf(active);
+			if (idx > 0 && active.currentTime <= 3) {
+				try { active.pause(); } catch (e) {}
+				var prev = pool[idx - 1];
+				try { prev.currentTime = 0; } catch (e) {}
+				try {
+					var res = prev.play();
+					if (res && typeof res.catch === 'function') {
+						res.catch(function() {});
+					}
+				} catch (e) {}
+				return JSON.stringify({ ok: true, method: 'previous-element' });
+			}
+			try { active.currentTime = 0; } catch (e) {}
+			return JSON.stringify({ ok: true, method: 'restart' });
+		} catch (e) {
+			return JSON.stringify({ ok: false });
+		}
+	})()
+	"""
+
+	static let nextTrackScript: String = """
+	(function() {
+		try {
+			\(collectMediaElementsJS)
+			var clicked = clickFirstMatchingSelector([
+				'[data-testid="control-button-skip-forward"]',
+				'ytmusic-player-bar .next-button',
+				'.ytp-next-button',
+				'.bpx-player-ctrl-next',
+				'.bilibili-player-video-btn-next',
+				'.skipControl__next',
+				'amp-chrome-player .playback-controls__next',
+				'button[aria-label*="Next track" i]',
+				'button[aria-label*="Next video" i]',
+				'button[aria-label="Next" i]'
+			]);
+			if (clicked) {
+				return JSON.stringify({ ok: true, method: 'button' });
+			}
+			var media = [];
+			collectMedia(document, media);
+			var usable = media.filter(isUsableMedia);
+			var pool = usable.length ? usable : media;
+			var active = pickPrimaryMedia(pool);
+			if (!active) {
+				return JSON.stringify({ ok: false });
+			}
+			var idx = pool.indexOf(active);
+			if (idx >= 0 && idx + 1 < pool.length) {
+				try { active.pause(); } catch (e) {}
+				var next = pool[idx + 1];
+				try { next.currentTime = 0; } catch (e) {}
+				try {
+					var res = next.play();
+					if (res && typeof res.catch === 'function') {
+						res.catch(function() {});
+					}
+				} catch (e) {}
+				return JSON.stringify({ ok: true, method: 'next-element' });
+			}
+			if (isFinite(active.duration) && active.duration > 0) {
+				try {
+					active.currentTime = Math.min(active.duration, active.currentTime + 10);
+				} catch (e) {}
+				return JSON.stringify({ ok: true, method: 'seek-forward' });
+			}
+			return JSON.stringify({ ok: false });
+		} catch (e) {
+			return JSON.stringify({ ok: false });
+		}
+	})()
+	"""
+
+	static let togglePictureInPictureScript: String = """
+	(function() {
+		try {
+			if (document.pictureInPictureElement && typeof document.exitPictureInPicture === 'function') {
+				Promise.resolve(document.exitPictureInPicture()).catch(function() {});
+				return JSON.stringify({ ok: true, pip: false });
+			}
+			\(collectMediaElementsJS)
+			var media = [];
+			collectMedia(document, media);
+			var videos = media.filter(function(el) { return el.tagName === 'VIDEO'; });
+			var target = pickPrimaryMedia(videos);
+			if (target && typeof target.requestPictureInPicture === 'function' && !target.disablePictureInPicture) {
+				Promise.resolve(target.requestPictureInPicture()).catch(function() {});
+				return JSON.stringify({ ok: true, pip: true });
+			}
+			return JSON.stringify({ ok: false });
+		} catch (e) {
+			return JSON.stringify({ ok: false });
+		}
+	})()
+	"""
+
+	static func parseReportedPlaybackState(from payload: String?) -> Bool? {
+		guard let payload,
+		      let data = payload.data(using: .utf8),
+		      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+		      let ok = object["ok"] as? Bool, ok,
+		      let state = object["state"] as? String else {
+			return nil
+		}
+		if state == "playing" {
+			return true
+		}
+		if state == "paused" {
+			return false
+		}
+		return nil
+	}
+}
+
+struct SidebarMiniPlayerCandidate {
+	let itemID: UUID
+	let handle: ri_handle
+	let profileID: UUID
+	let spaceID: UUID?
+	let spaceName: String?
+	let title: String
+	let urlString: String
+	let favicon: NSImage?
+	let isAudible: Bool
+	let isMuted: Bool
+	let isPictureInPicture: Bool
+	let lastActiveAt: Date?
+}
+
+final class SidebarMiniPlayerTracker {
+	private struct RetainedMedia {
+		let itemID: UUID
+		let handle: ri_handle
+		let profileID: UUID
+		var capturedURL: String
+		var isPausedByUser: Bool
+		var isRetainedForMute: Bool
+		var isAwaitingPlayback: Bool
+		var sequence: UInt64
+	}
+
+	private var sequenceCounter: UInt64 = 0
+	private var becameAudibleSeqByItemID: [UUID: UInt64] = [:]
+	private var lastControlledSeqByItemID: [UUID: UInt64] = [:]
+	private var lastKnownHandleByItemID: [UUID: ri_handle] = [:]
+	private var previouslyAudibleItemIDs: Set<UUID> = []
+	private var retained: RetainedMedia?
+	private(set) var currentItem: SidebarMiniPlayerItem?
+
+	private func nextSequence() -> UInt64 {
+		sequenceCounter &+= 1
+		return sequenceCounter
+	}
+
+	func reconcile(
+		activeProfileID: UUID?,
+		activeItemID: UUID?,
+		candidates: [SidebarMiniPlayerCandidate]
+	) {
+		let liveCandidatesByID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.itemID, $0) })
+		let liveIDs = Set(liveCandidatesByID.keys)
+
+		// Prune closed/recreated handles.
+		for (itemID, previousHandle) in lastKnownHandleByItemID {
+			if liveCandidatesByID[itemID]?.handle != previousHandle {
+				becameAudibleSeqByItemID.removeValue(forKey: itemID)
+				lastControlledSeqByItemID.removeValue(forKey: itemID)
+				previouslyAudibleItemIDs.remove(itemID)
+				if retained?.itemID == itemID {
+					retained = nil
+				}
+			}
+		}
+		becameAudibleSeqByItemID = becameAudibleSeqByItemID.filter { liveIDs.contains($0.key) }
+		lastControlledSeqByItemID = lastControlledSeqByItemID.filter { liveIDs.contains($0.key) }
+		previouslyAudibleItemIDs = previouslyAudibleItemIDs.intersection(liveIDs)
+		lastKnownHandleByItemID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.itemID, $0.handle) })
+
+		// Track audible transitions across all live tabs.
+		for candidate in candidates {
+			let wasAudible = previouslyAudibleItemIDs.contains(candidate.itemID)
+			if candidate.isAudible {
+				previouslyAudibleItemIDs.insert(candidate.itemID)
+				if !wasAudible || becameAudibleSeqByItemID[candidate.itemID] == nil {
+					becameAudibleSeqByItemID[candidate.itemID] = nextSequence()
+				}
+				if !wasAudible,
+				   var currentRetained = retained,
+				   currentRetained.itemID == candidate.itemID,
+				   currentRetained.handle == candidate.handle {
+					currentRetained.isPausedByUser = false
+					currentRetained.isAwaitingPlayback = false
+					currentRetained.capturedURL = candidate.urlString
+					retained = currentRetained
+				}
+			} else {
+				previouslyAudibleItemIDs.remove(candidate.itemID)
+			}
+		}
+
+		// Validate retained entry against live tab state.
+		if let currentRetained = retained {
+			guard let candidate = liveCandidatesByID[currentRetained.itemID],
+			      candidate.handle == currentRetained.handle else {
+				retained = nil
+				reconcileResolvedItem(
+					activeProfileID: activeProfileID,
+					activeItemID: activeItemID,
+					candidates: candidates,
+					liveCandidatesByID: liveCandidatesByID
+				)
+				return
+			}
+			let urlChanged = !currentRetained.capturedURL.isEmpty
+				&& !candidate.urlString.isEmpty
+				&& candidate.urlString != currentRetained.capturedURL
+			if urlChanged && !candidate.isAudible {
+				retained = nil
+			} else if !candidate.isAudible {
+				let keepForPause = currentRetained.isPausedByUser
+				let keepForPendingPlay = currentRetained.isAwaitingPlayback
+				let keepForMute = currentRetained.isRetainedForMute && candidate.isMuted
+				if !keepForPause && !keepForPendingPlay && !keepForMute {
+					retained = nil
+				}
+			}
+		}
+
+		reconcileResolvedItem(
+			activeProfileID: activeProfileID,
+			activeItemID: activeItemID,
+			candidates: candidates,
+			liveCandidatesByID: liveCandidatesByID
+		)
+	}
+
+	private func reconcileResolvedItem(
+		activeProfileID: UUID?,
+		activeItemID: UUID?,
+		candidates: [SidebarMiniPlayerCandidate],
+		liveCandidatesByID: [UUID: SidebarMiniPlayerCandidate]
+	) {
+		guard let activeProfileID else {
+			currentItem = nil
+			return
+		}
+
+		let audibleInProfile = candidates.filter {
+			$0.profileID == activeProfileID && $0.isAudible && !$0.isPictureInPicture
+		}
+
+		if !audibleInProfile.isEmpty {
+			let selected: SidebarMiniPlayerCandidate
+			if let activeItemID,
+			   let activeAudible = audibleInProfile.first(where: { $0.itemID == activeItemID }) {
+				selected = activeAudible
+				// Bump recency while active so switching to a silent tab keeps this tab in the Mini Player.
+				let activeRank = max(
+					becameAudibleSeqByItemID[activeItemID] ?? 0,
+					lastControlledSeqByItemID[activeItemID] ?? 0
+				)
+				let highestOtherRank = audibleInProfile
+					.filter { $0.itemID != activeItemID }
+					.map { max(becameAudibleSeqByItemID[$0.itemID] ?? 0, lastControlledSeqByItemID[$0.itemID] ?? 0) }
+					.max() ?? 0
+				if activeRank <= highestOtherRank {
+					becameAudibleSeqByItemID[activeItemID] = nextSequence()
+				}
+			} else {
+				selected = audibleInProfile.max(by: { lhs, rhs in
+					let lhsRank = max(becameAudibleSeqByItemID[lhs.itemID] ?? 0, lastControlledSeqByItemID[lhs.itemID] ?? 0)
+					let rhsRank = max(becameAudibleSeqByItemID[rhs.itemID] ?? 0, lastControlledSeqByItemID[rhs.itemID] ?? 0)
+					if lhsRank != rhsRank {
+						return lhsRank < rhsRank
+					}
+					let lhsDate = lhs.lastActiveAt ?? .distantPast
+					let rhsDate = rhs.lastActiveAt ?? .distantPast
+					if lhsDate != rhsDate {
+						return lhsDate < rhsDate
+					}
+					return lhs.itemID.uuidString < rhs.itemID.uuidString
+				})!
+			}
+
+			if let currentRetained = retained, currentRetained.itemID != selected.itemID {
+				retained = nil
+			}
+			let effectivePlaying: Bool
+			if let currentRetained = retained,
+			   currentRetained.itemID == selected.itemID,
+			   currentRetained.handle == selected.handle,
+			   currentRetained.isPausedByUser {
+				effectivePlaying = false
+			} else {
+				effectivePlaying = true
+			}
+			currentItem = makeItem(from: selected, isPlaying: effectivePlaying)
+			return
+		}
+
+		// No currently audible tab in this profile; fall back to recently controlled tab if valid.
+		if let currentRetained = retained,
+		   currentRetained.profileID == activeProfileID,
+		   let candidate = liveCandidatesByID[currentRetained.itemID],
+		   candidate.handle == currentRetained.handle,
+		   !candidate.isPictureInPicture {
+			let isPlaying = !currentRetained.isPausedByUser && (currentRetained.isAwaitingPlayback || currentRetained.isRetainedForMute)
+			currentItem = makeItem(from: candidate, isPlaying: isPlaying)
+			return
+		}
+
+		currentItem = nil
+	}
+
+	private func makeItem(from candidate: SidebarMiniPlayerCandidate, isPlaying: Bool) -> SidebarMiniPlayerItem {
+		SidebarMiniPlayerItem(
+			itemID: candidate.itemID,
+			profileID: candidate.profileID,
+			spaceID: candidate.spaceID,
+			spaceName: candidate.spaceName,
+			title: candidate.title,
+			urlString: candidate.urlString,
+			favicon: candidate.favicon,
+			isPlaying: isPlaying,
+			isMuted: candidate.isMuted,
+			isPictureInPicture: candidate.isPictureInPicture
+		)
+	}
+
+	func recordPlayPauseIntent(
+		itemID: UUID,
+		handle: ri_handle,
+		profileID: UUID,
+		urlString: String,
+		currentlyPlaying: Bool
+	) {
+		let seq = nextSequence()
+		lastControlledSeqByItemID[itemID] = seq
+		let wasRetainedForMute = (retained?.itemID == itemID && retained?.handle == handle)
+			? (retained?.isRetainedForMute ?? false)
+			: false
+		retained = RetainedMedia(
+			itemID: itemID,
+			handle: handle,
+			profileID: profileID,
+			capturedURL: urlString,
+			isPausedByUser: currentlyPlaying,
+			isRetainedForMute: wasRetainedForMute,
+			isAwaitingPlayback: !currentlyPlaying,
+			sequence: seq
+		)
+	}
+
+	func applyPlayPauseScriptResult(itemID: UUID, handle: ri_handle, reportedPlaying: Bool) {
+		guard var currentRetained = retained,
+		      currentRetained.itemID == itemID,
+		      currentRetained.handle == handle else {
+			return
+		}
+		currentRetained.isPausedByUser = !reportedPlaying
+		currentRetained.isAwaitingPlayback = reportedPlaying
+		retained = currentRetained
+	}
+
+	func recordTrackControl(
+		itemID: UUID,
+		handle: ri_handle,
+		profileID: UUID,
+		urlString: String
+	) {
+		let seq = nextSequence()
+		lastControlledSeqByItemID[itemID] = seq
+		if var currentRetained = retained,
+		   currentRetained.itemID == itemID,
+		   currentRetained.handle == handle {
+			currentRetained.sequence = seq
+			currentRetained.capturedURL = urlString
+			retained = currentRetained
+		} else {
+			retained = RetainedMedia(
+				itemID: itemID,
+				handle: handle,
+				profileID: profileID,
+				capturedURL: urlString,
+				isPausedByUser: false,
+				isRetainedForMute: false,
+				isAwaitingPlayback: true,
+				sequence: seq
+			)
+		}
+	}
+
+	func recordMuteToggle(
+		itemID: UUID,
+		handle: ri_handle,
+		profileID: UUID,
+		urlString: String,
+		nextMuted: Bool,
+		wasAudibleOrControlled: Bool
+	) {
+		let seq = nextSequence()
+		if nextMuted {
+			guard wasAudibleOrControlled else { return }
+			lastControlledSeqByItemID[itemID] = seq
+			if var currentRetained = retained,
+			   currentRetained.itemID == itemID,
+			   currentRetained.handle == handle {
+				currentRetained.isRetainedForMute = true
+				currentRetained.sequence = seq
+				retained = currentRetained
+			} else {
+				retained = RetainedMedia(
+					itemID: itemID,
+					handle: handle,
+					profileID: profileID,
+					capturedURL: urlString,
+					isPausedByUser: false,
+					isRetainedForMute: true,
+					isAwaitingPlayback: false,
+					sequence: seq
+				)
+			}
+		} else if var currentRetained = retained,
+		          currentRetained.itemID == itemID,
+		          currentRetained.handle == handle {
+			currentRetained.isRetainedForMute = false
+			if !currentRetained.isPausedByUser && !currentRetained.isAwaitingPlayback {
+				retained = nil
+			} else {
+				retained = currentRetained
+			}
+		}
+	}
+
+	func recordTabClosed(_ itemID: UUID) {
+		becameAudibleSeqByItemID.removeValue(forKey: itemID)
+		lastControlledSeqByItemID.removeValue(forKey: itemID)
+		lastKnownHandleByItemID.removeValue(forKey: itemID)
+		previouslyAudibleItemIDs.remove(itemID)
+		if retained?.itemID == itemID {
+			retained = nil
+		}
+		if currentItem?.itemID == itemID {
+			currentItem = nil
+		}
+	}
+}
+
+extension SidebarViewModel {
+	var miniPlayerItem: SidebarMiniPlayerItem? {
+		if let miniDelegate = delegate as? SidebarMiniPlayerDelegate {
+			return miniDelegate.sidebarMiniPlayerItem()
+		}
+		return fallbackMiniPlayerItemFromSnapshot()
+	}
+
+	private func fallbackMiniPlayerItemFromSnapshot() -> SidebarMiniPlayerItem? {
+		let profileID = snapshot.activeProfile?.id ?? snapshot.activeSpace?.profileID ?? UUID()
+		let spaceID = snapshot.activeSpaceID
+		let spaceName = snapshot.activeSpace?.name
+		if let fav = snapshot.favorites.first(where: { $0.isAudible }) {
+			return SidebarMiniPlayerItem(
+				itemID: fav.id,
+				profileID: profileID,
+				spaceID: nil,
+				spaceName: spaceName,
+				title: fav.title,
+				urlString: fav.urlString,
+				favicon: fav.favicon,
+				isPlaying: true,
+				isMuted: fav.isMuted,
+				isPictureInPicture: false
+			)
+		}
+		func findAudibleNode(in nodes: [SidebarTreeNode]) -> SidebarTreeNode? {
+			for node in nodes {
+				if node.kind == .tab && node.isAudible {
+					return node
+				}
+				if !node.children.isEmpty, let nested = findAudibleNode(in: node.children) {
+					return nested
+				}
+			}
+			return nil
+		}
+		if let node = findAudibleNode(in: snapshot.pinnedNodes) ?? findAudibleNode(in: snapshot.todayNodes) {
+			return SidebarMiniPlayerItem(
+				itemID: node.id,
+				profileID: profileID,
+				spaceID: spaceID,
+				spaceName: spaceName,
+				title: node.title,
+				urlString: node.urlString ?? "",
+				favicon: node.favicon,
+				isPlaying: true,
+				isMuted: node.isMuted,
+				isPictureInPicture: false
+			)
+		}
+		return nil
+	}
+
+	func miniPlayerActivateTab(_ itemID: UUID) {
+		if let miniDelegate = delegate as? SidebarMiniPlayerDelegate {
+			miniDelegate.sidebarMiniPlayerActivateTab(itemID)
+		} else {
+			selectItem(id: itemID)
+		}
+	}
+
+	func miniPlayerPerform(_ action: SidebarMiniPlayerAction, forItemID itemID: UUID) {
+		(delegate as? SidebarMiniPlayerDelegate)?.sidebarMiniPlayerPerform(action, forItemID: itemID)
+	}
+
+	func miniPlayerToggleMute(_ itemID: UUID) {
+		if let miniDelegate = delegate as? SidebarMiniPlayerDelegate {
+			miniDelegate.sidebarMiniPlayerToggleMute(itemID)
+		} else {
+			toggleMute(itemID)
+		}
+	}
+
+	func miniPlayerCloseTab(_ itemID: UUID) {
+		if let miniDelegate = delegate as? SidebarMiniPlayerDelegate {
+			miniDelegate.sidebarMiniPlayerCloseTab(itemID)
+		} else {
+			closeItem(id: itemID)
+		}
+	}
+}
+
+struct SidebarMiniPlayerView: View {
+	static let restingHeight: CGFloat = 36
+	static let headerHeight: CGFloat = 30
+	static let topSpacing: CGFloat = 6
+	static let bottomSpacing: CGFloat = 4
+	static let restingSlotHeight: CGFloat = restingHeight + topSpacing + bottomSpacing
+	static let cornerRadius: CGFloat = 10
+	static let horizontalPadding: CGFloat = SidebarAppearance.outerHorizontalPadding
+
+	static func visibilityAnimation() -> Animation {
+		if #available(macOS 14.0, *) {
+			return .spring(duration: 0.22, bounce: 0.0)
+		}
+		return .spring(response: 0.22, dampingFraction: 1.0)
+	}
+
+	static func expandAnimation() -> Animation {
+		if #available(macOS 14.0, *) {
+			return .spring(duration: 0.20, bounce: 0.0)
+		}
+		return .spring(response: 0.20, dampingFraction: 1.0)
+	}
+
+	@ObservedObject var model: SidebarViewModel
+	let item: SidebarMiniPlayerItem
+	var forceExpandedForPreview: Bool = false
+
+	@Environment(\.colorScheme) private var colorScheme
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+	@State private var isCardHovered = false
+
+	private var activeTheme: SpaceTheme {
+		model.previewedTheme ?? model.snapshot.activeTheme
+	}
+
+	private var colors: BrowserColors {
+		SidebarAppearance.adaptiveColors(for: activeTheme, systemColorScheme: colorScheme)
+	}
+
+	private var isExpanded: Bool {
+		forceExpandedForPreview || isCardHovered
+	}
+
+	private var cardFill: Color {
+		if colors.isDark {
+			return Color(nsColor: NSColor(srgbRed: 0.045, green: 0.040, blue: 0.052, alpha: 0.94))
+		}
+		return Color(nsColor: NSColor(srgbRed: 0.985, green: 0.980, blue: 0.975, alpha: 0.98))
+	}
+
+	private var cardBorder: Color {
+		colors.isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.055)
+	}
+
+	private var cardShadow: Color {
+		colors.isDark ? Color.black.opacity(0.28) : Color.black.opacity(0.11)
+	}
+
+	private var titleColor: Color {
+		colors.isDark
+			? Color(nsColor: NSColor(white: 0.92, alpha: 0.94))
+			: Color(nsColor: NSColor(white: 0.12, alpha: 0.92))
+	}
+
+	private var iconRestingColor: NSColor {
+		colors.isDark
+			? NSColor(white: 0.68, alpha: 1.0)
+			: NSColor(white: 0.38, alpha: 1.0)
+	}
+
+	private var iconHoverColor: NSColor {
+		colors.isDark
+			? NSColor(white: 0.96, alpha: 1.0)
+			: NSColor(white: 0.14, alpha: 1.0)
+	}
+
+	private var controlHoverFill: NSColor {
+		colors.isDark
+			? NSColor(white: 1.0, alpha: 0.14)
+			: NSColor(white: 0.0, alpha: 0.08)
+	}
+
+	var body: some View {
+		let cardShape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+
+		VStack(spacing: 0) {
+			if isExpanded {
+				HStack(spacing: 4) {
+					Button {
+						model.miniPlayerActivateTab(item.itemID)
+					} label: {
+						Text(item.displayTitle)
+							.font(.system(size: 12.5, weight: .medium))
+							.foregroundColor(titleColor)
+							.lineLimit(1)
+							.truncationMode(.tail)
+							.frame(maxWidth: .infinity, alignment: .leading)
+							.contentShape(Rectangle())
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.accessibilityLabel(Text("Switch to \(item.displayTitle)"))
+
+					HStack(spacing: 2) {
+						MiniPlayerControlButton(
+							symbol: "pip",
+							label: "Picture in Picture",
+							restingColor: iconRestingColor,
+							hoverColor: iconHoverColor,
+							hoverFill: controlHoverFill,
+							symbolSize: 12.5,
+							symbolWeight: .medium,
+							buttonSize: 24,
+							cornerRadius: 6
+						) {
+							model.miniPlayerPerform(.togglePictureInPicture, forItemID: item.itemID)
+						}
+
+						MiniPlayerControlButton(
+							symbol: "xmark",
+							label: "Close Media Tab",
+							restingColor: iconRestingColor,
+							hoverColor: iconHoverColor,
+							hoverFill: controlHoverFill,
+							symbolSize: 11.5,
+							symbolWeight: .medium,
+							buttonSize: 24,
+							cornerRadius: 6
+						) {
+							model.miniPlayerCloseTab(item.itemID)
+						}
+					}
+				}
+				.padding(.top, 2)
+				.padding(.leading, 12)
+				.padding(.trailing, 6)
+				.frame(height: Self.headerHeight)
+				.transition(
+					reduceMotion
+						? .identity
+						: .opacity.combined(with: .move(edge: .bottom))
+				)
+			}
+
+			HStack(spacing: 0) {
+				MiniPlayerFaviconButton(
+					favicon: item.favicon,
+					title: item.displayTitle,
+					tint: iconRestingColor,
+					hoverFill: controlHoverFill
+				) {
+					model.miniPlayerActivateTab(item.itemID)
+				}
+
+				Spacer(minLength: 4)
+
+				HStack(spacing: 14) {
+					MiniPlayerControlButton(
+						symbol: "backward.end.fill",
+						label: "Previous Track",
+						restingColor: iconRestingColor,
+						hoverColor: iconHoverColor,
+						hoverFill: controlHoverFill,
+						symbolSize: 12.5,
+						symbolWeight: .semibold,
+						buttonSize: 28,
+						cornerRadius: 6
+					) {
+						model.miniPlayerPerform(.previousTrack, forItemID: item.itemID)
+					}
+
+					MiniPlayerControlButton(
+						symbol: item.isPlaying ? "pause.fill" : "play.fill",
+						label: item.isPlaying ? "Pause" : "Play",
+						restingColor: iconRestingColor,
+						hoverColor: iconHoverColor,
+						hoverFill: controlHoverFill,
+						symbolSize: 13.5,
+						symbolWeight: .semibold,
+						buttonSize: 28,
+						cornerRadius: 6
+					) {
+						model.miniPlayerPerform(.togglePlayPause, forItemID: item.itemID)
+					}
+
+					MiniPlayerControlButton(
+						symbol: "forward.end.fill",
+						label: "Next Track",
+						restingColor: iconRestingColor,
+						hoverColor: iconHoverColor,
+						hoverFill: controlHoverFill,
+						symbolSize: 12.5,
+						symbolWeight: .semibold,
+						buttonSize: 28,
+						cornerRadius: 6
+					) {
+						model.miniPlayerPerform(.nextTrack, forItemID: item.itemID)
+					}
+				}
+
+				Spacer(minLength: 4)
+
+				MiniPlayerControlButton(
+					symbol: item.isMuted ? "speaker.slash.fill" : "speaker.wave.3.fill",
+					label: item.isMuted ? "Unmute" : "Mute",
+					restingColor: iconRestingColor,
+					hoverColor: iconHoverColor,
+					hoverFill: controlHoverFill,
+					symbolSize: 13,
+					symbolWeight: .medium,
+					buttonSize: 28,
+					cornerRadius: 6
+				) {
+					model.miniPlayerToggleMute(item.itemID)
+				}
+			}
+			.padding(.horizontal, 6)
+			.frame(height: Self.restingHeight)
+		}
+		.frame(maxWidth: .infinity)
+		.clipShape(cardShape)
+		.background(
+			cardShape
+				.fill(cardFill)
+				.shadow(color: cardShadow, radius: colors.isDark ? 6 : 5, x: 0, y: 1.5)
+		)
+		.overlay(
+			cardShape
+				.strokeBorder(cardBorder, lineWidth: 0.5)
+		)
+		.contentShape(cardShape)
+		.onTapGesture {
+			model.miniPlayerActivateTab(item.itemID)
+		}
+		.onHover { hovering in
+			if reduceMotion {
+				isCardHovered = hovering
+			} else {
+				withAnimation(Self.expandAnimation()) {
+					isCardHovered = hovering
+				}
+			}
+		}
+		.animation(reduceMotion ? nil : Self.expandAnimation(), value: isExpanded)
+		.padding(.horizontal, Self.horizontalPadding)
+	}
+}
+
+private struct MiniPlayerFaviconButton: View {
+	let favicon: NSImage?
+	let title: String
+	let tint: NSColor
+	let hoverFill: NSColor
+	let action: () -> Void
+
+	@State private var hovered = false
+
+	var body: some View {
+		let pillShape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+		Button(action: action) {
+			SidebarFavicon(image: favicon, fallback: SidebarFavicon.restingFallbackSymbol, tint: tint)
+				.frame(width: 28, height: 28)
+				.contentShape(pillShape)
+		}
+		.buttonStyle(.plain)
+		.focusable(false)
+		.background(
+			pillShape
+				.fill(hovered ? Color(nsColor: hoverFill) : .clear)
+		)
+		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
+		.accessibilityLabel(Text("Switch to \(title)"))
+		.help("Switch to \(title)")
+	}
+}
+
+private struct MiniPlayerControlButton: View {
+	let symbol: String
+	let label: String
+	let restingColor: NSColor
+	let hoverColor: NSColor
+	let hoverFill: NSColor
+	let symbolSize: CGFloat
+	let symbolWeight: Font.Weight
+	let buttonSize: CGFloat
+	let cornerRadius: CGFloat
+	let action: () -> Void
+
+	@State private var hovered = false
+
+	var body: some View {
+		let pillShape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+		Button(action: action) {
+			Image(systemName: symbol)
+				.font(.system(size: symbolSize, weight: symbolWeight))
+				.foregroundColor(Color(nsColor: hovered ? hoverColor : restingColor))
+				.frame(width: buttonSize, height: buttonSize)
+				.contentShape(pillShape)
+		}
+		.buttonStyle(.plain)
+		.focusable(false)
+		.background(
+			pillShape
+				.fill(hovered ? Color(nsColor: hoverFill) : .clear)
+		)
+		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
+		.accessibilityLabel(Text(label))
+		.help(label)
+	}
+}

@@ -1134,6 +1134,51 @@ extension BrowserSessionCoordinator {
 			primaryCandidateIndex = nil
 		}
 
+		let matchedSpaces = trimmedQuery.isEmpty
+			? []
+			: Self.rankedSpaceMatches(
+				for: trimmedQuery,
+				spaces: state.snapshot.spaces,
+				activeSpaceID: state.activeSpace?.id
+			)
+		var includedSpaceIDs = Set<UUID>()
+		func appendFocusSpace(_ match: RankedSpaceMatch) {
+			guard entries.count < maxSuggestions, includedSpaceIDs.insert(match.space.id).inserted else { return }
+			let actionTitle = "Focus on \(match.space.name)"
+			entries.append(.action(command: .selectSpace(match.oneBasedIndex), title: actionTitle))
+			keys.append("focus-space\n" + match.space.id.uuidString)
+			suggestions.append(
+				CommandBarSuggestion(
+					title: actionTitle,
+					detail: "",
+					kind: .action(symbol: "arrow.right"),
+					faviconKey: SidebarInlineURLBarView.encodeFocusSpacePayload(match.space)
+				)
+			)
+		}
+
+		let remainingOmnibarCandidates = omnibarCandidates.enumerated()
+			.filter { $0.offset != primaryCandidateIndex }
+			.map(\.element)
+
+		// When the query strongly matches a Space name (e.g. "wavwon" -> "WavWonder"),
+		// place the primary search fallback (if present) then promote "Focus on [Space]"
+		// right behind it, matching original Arc's inline URL bar ranking.
+		var consumedSearchFallbackIndex: Int?
+		let hasStrongSpaceMatch = matchedSpaces.first?.isStrongPrefix == true
+		if hasStrongSpaceMatch {
+			if let primaryIdx = primaryCandidateIndex, !omnibarCandidates[primaryIdx].isSearch,
+			   let searchIdx = remainingOmnibarCandidates.firstIndex(where: { $0.isSearch }),
+			   entries.count < maxSuggestions {
+				if appendOmnibarCandidate(remainingOmnibarCandidates[searchIdx], allowDuplicateSearch: false) {
+					consumedSearchFallbackIndex = searchIdx
+				}
+			}
+			if let topSpace = matchedSpaces.first {
+				appendFocusSpace(topSpace)
+			}
+		}
+
 		// Surface matching built-in commands when typing a query.
 		if !trimmedQuery.isEmpty && entries.count < maxSuggestions {
 			for action in availableBuiltInActions() where entries.count < maxSuggestions {
@@ -1158,12 +1203,15 @@ extension BrowserSessionCoordinator {
 			}
 		}
 
-		let remainingOmnibarCandidates = omnibarCandidates.enumerated()
-			.filter { $0.offset != primaryCandidateIndex }
+		let unconsumedOmnibarCandidates: [ParsedOmnibarCandidate] = remainingOmnibarCandidates.enumerated()
+			.filter { $0.offset != consumedSearchFallbackIndex }
 			.map(\.element)
 
-		let initialTabCap = remainingOmnibarCandidates.isEmpty
-			? max(0, maxSuggestions - entries.count)
+		let hasTrailingSpaceMatch = !matchedSpaces.isEmpty && !hasStrongSpaceMatch
+		let reservedForTrailingSpace = hasTrailingSpaceMatch ? 1 : 0
+
+		let initialTabCap = unconsumedOmnibarCandidates.isEmpty
+			? max(0, maxSuggestions - reservedForTrailingSpace - entries.count)
 			: min(matchedTabs.count, 3)
 
 		func appendMatchedTab(_ candidate: RankedTabCandidate, limit: Int) {
@@ -1196,18 +1244,18 @@ extension BrowserSessionCoordinator {
 		}
 
 		let reservedForArchive = selectedArchive != nil ? 1 : 0
-		let tabSlotLimit = min(entries.count + initialTabCap, maxSuggestions - reservedForArchive)
+		let tabSlotLimit = min(entries.count + initialTabCap, maxSuggestions - reservedForArchive - reservedForTrailingSpace)
 		for candidate in matchedTabs {
 			guard entries.count < tabSlotLimit else { break }
 			appendMatchedTab(candidate, limit: tabSlotLimit)
 		}
 
-		let remainingForOmnibar = max(0, maxSuggestions - entries.count)
+		let remainingForOmnibar = max(0, maxSuggestions - reservedForTrailingSpace - entries.count)
 		let omnibarPreviewLimit = max(0, remainingForOmnibar - 1)
 		let selectedArchiveDuplicatedInPreview: Bool
 		if let selectedArchive, let normalized = FaviconStore.canonicalURL(selectedArchive.url) {
 			selectedArchiveDuplicatedInPreview = seenURLs.contains(normalized)
-				|| remainingOmnibarCandidates.prefix(omnibarPreviewLimit).contains { candidate in
+				|| unconsumedOmnibarCandidates.prefix(omnibarPreviewLimit).contains { candidate in
 					!candidate.isSearch
 						&& FaviconStore.canonicalURL(candidate.url) == normalized
 				}
@@ -1219,17 +1267,25 @@ extension BrowserSessionCoordinator {
 			: remainingForOmnibar
 
 		var addedOmnibar = 0
-		for candidate in remainingOmnibarCandidates {
-			guard addedOmnibar < omnibarLimit, entries.count < maxSuggestions else { break }
+		for candidate in unconsumedOmnibarCandidates {
+			guard addedOmnibar < omnibarLimit, entries.count < maxSuggestions - reservedForTrailingSpace else { break }
 			if appendOmnibarCandidate(candidate, allowDuplicateSearch: false) {
 				addedOmnibar += 1
 			}
 		}
 
-		// Fill any remaining slots with additional matched tabs before trailing archives.
+		// Fill any remaining slots with additional matched tabs before trailing spaces/archives.
 		let reserveSlotForArchive = (selectedArchive != nil && !selectedArchiveDuplicatedInPreview) ? 1 : 0
-		for candidate in matchedTabs where entries.count < maxSuggestions - reserveSlotForArchive {
-			appendMatchedTab(candidate, limit: maxSuggestions - reserveSlotForArchive)
+		let remainingTabLimit = max(0, maxSuggestions - reserveSlotForArchive - reservedForTrailingSpace)
+		for candidate in matchedTabs where entries.count < remainingTabLimit {
+			appendMatchedTab(candidate, limit: remainingTabLimit)
+		}
+
+		if hasTrailingSpaceMatch, let topSpace = matchedSpaces.first {
+			appendFocusSpace(topSpace)
+		}
+		for extraSpace in matchedSpaces.dropFirst() where entries.count < maxSuggestions - reserveSlotForArchive {
+			appendFocusSpace(extraSpace)
 		}
 
 		var needsReservedSlotForSelectedArchive = false
@@ -1293,6 +1349,57 @@ extension BrowserSessionCoordinator {
 		resolveFavicons(for: suggestions)
 	}
 
+	struct RankedSpaceMatch: Equatable {
+		let space: SpaceRecord
+		let oneBasedIndex: Int
+		let score: Int
+		let isStrongPrefix: Bool
+	}
+
+	static func rankedSpaceMatches(
+		for query: String,
+		spaces: [SpaceRecord],
+		activeSpaceID: UUID?
+	) -> [RankedSpaceMatch] {
+		let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+		guard trimmed.count >= 2 else { return [] }
+		var matches: [RankedSpaceMatch] = []
+		for (offset, space) in spaces.enumerated() {
+			guard space.id != activeSpaceID else { continue }
+			let nameLower = space.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+			guard !nameLower.isEmpty else { continue }
+			let score: Int
+			let isStrongPrefix: Bool
+			if nameLower.hasPrefix(trimmed) {
+				score = 3
+				let coverage = Double(trimmed.count) / Double(max(1, nameLower.count))
+				isStrongPrefix = trimmed.count >= 4 || coverage >= 0.45
+			} else if nameLower.split(whereSeparator: \.isWhitespace).contains(where: { $0.hasPrefix(trimmed) }) {
+				score = 2
+				isStrongPrefix = trimmed.count >= 4
+			} else if trimmed.count >= 3 && nameLower.contains(trimmed) {
+				score = 1
+				isStrongPrefix = false
+			} else {
+				continue
+			}
+			matches.append(
+				RankedSpaceMatch(
+					space: space,
+					oneBasedIndex: offset + 1,
+					score: score,
+					isStrongPrefix: isStrongPrefix
+				)
+			)
+		}
+		return matches.sorted { lhs, rhs in
+			if lhs.score != rhs.score { return lhs.score > rhs.score }
+			if lhs.isStrongPrefix != rhs.isStrongPrefix { return lhs.isStrongPrefix }
+			if lhs.space.sortOrder != rhs.space.sortOrder { return lhs.space.sortOrder < rhs.space.sortOrder }
+			return lhs.oneBasedIndex < rhs.oneBasedIndex
+		}
+	}
+
 	static func matchesBuiltInAction(query: String, keywords: [String]) -> Bool {
 		let tokens = query
 			.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1338,6 +1445,9 @@ extension BrowserSessionCoordinator {
 		}
 
 		func resolveKey(_ key: String, lookupURL: String?, itemID: UUID?) {
+			if key.hasPrefix(SidebarInlineURLBarView.focusSpaceKeyPrefix) {
+				return
+			}
 			if key.hasPrefix("ext:") {
 				let extID = String(key.dropFirst(4))
 				if let extImage = extensionsController.viewState.iconImage(forExtensionID: extID) {

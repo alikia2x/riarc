@@ -22,6 +22,7 @@ enum BrowserCommandScope: Equatable {
 
 enum BrowserCommand: Equatable {
     case newTab
+    case newLittleArc
     case newSplit
     case closeSplitPane
     case separateFromSplit
@@ -85,6 +86,7 @@ enum BrowserCommand: Equatable {
     var title: String {
         switch self {
         case .newTab: return "New Tab"
+        case .newLittleArc: return "New Little Arc Window"
         case .newSplit: return "New Split"
         case .closeSplitPane: return "Close this Split Pane"
         case .separateFromSplit: return "Separate Page from Split View"
@@ -150,6 +152,7 @@ enum BrowserCommand: Equatable {
     var keyEquivalent: String {
         switch self {
         case .newTab: return "t"
+        case .newLittleArc: return "n"
         case .newSplit: return "="
         case .closeSplitPane: return "-"
         case .separateFromSplit, .expandCurrentSplit: return ""
@@ -219,7 +222,7 @@ enum BrowserCommand: Equatable {
             return [.command, .shift]
         case .copyURLAsMarkdown:
             return [.command, .option, .shift]
-        case .selectPreviousSpace, .selectNextSpace, .viewSource, .toggleDevTools, .toggleConsole, .inspectElement:
+        case .newLittleArc, .selectPreviousSpace, .selectNextSpace, .viewSource, .toggleDevTools, .toggleConsole, .inspectElement:
             return [.command, .option]
         case .selectNextTab, .selectSpace, .toggleDeveloperMode:
             return .control
@@ -237,7 +240,7 @@ enum BrowserCommand: Equatable {
         switch self {
         case .quit, .importWorkspace, .openImportWizard, .openSettings:
             return .application
-        case .newTab, .newSplit, .toggleSplitOrientation, .editLocation, .toggleSidebar,
+        case .newTab, .newLittleArc, .newSplit, .toggleSplitOrientation, .editLocation, .toggleSidebar,
              .togglePinnedTabsCollapsed, .selectNextTab, .selectPreviousTab, .selectTab,
              .revealTabInSidebar, .selectSpace, .selectPreviousSpace, .selectNextSpace,
              .resetAllTabsInSpace, .clearTodayTabs, .newFolder, .newSpace, .reopenClosedTab,
@@ -255,7 +258,7 @@ enum BrowserCommand: Equatable {
     }
 
     private static let shortcuts: [Self] = [
-        .newTab, .newSplit, .closeSplitPane, .editLocation, .closeTab(), .reload(), .reloadIgnoringCache(),
+        .newTab, .newLittleArc, .newSplit, .closeSplitPane, .editLocation, .closeTab(), .reload(), .reloadIgnoringCache(),
         .stop(), .back(), .forward(), .toggleSidebar, .togglePinActiveTab,
         .clearTodayTabs, .reopenClosedTab, .undoWorkspace, .redoWorkspace,
         .find, .findNext, .findPrevious, .zoomIn, .zoomOut, .resetZoom,

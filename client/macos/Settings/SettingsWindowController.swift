@@ -173,6 +173,88 @@ final class SettingsViewModel: ObservableObject {
 		spaces.filter { $0.profileID == profileID }.count
 	}
 
+	func space(for spaceID: UUID) -> SpaceRecord? {
+		spaces.first(where: { $0.id == spaceID })
+	}
+
+	func profileName(for profileID: UUID) -> String? {
+		profiles.first(where: { $0.id == profileID })?.name
+	}
+
+	var defaultAirTrafficControlDestination: AirTrafficControlDestination {
+		if let firstSpace = spaces.first {
+			return .space(firstSpace.id)
+		}
+		return .littleArc(profileID: nil)
+	}
+
+	func displayTitle(for destination: AirTrafficControlDestination) -> String {
+		switch destination {
+		case .space(let spaceID):
+			guard let target = space(for: spaceID) else {
+				return "Deleted Space"
+			}
+			if profiles.count > 1,
+			   let profile = profileName(for: target.profileID),
+			   profile.caseInsensitiveCompare(target.name) != .orderedSame {
+				return "\(target.name) (\(profile))"
+			}
+			return target.name
+		case .littleArc(let profileID):
+			if let profileID, profiles.count > 1, let profile = profileName(for: profileID) {
+				return "Little Arc (\(profile))"
+			}
+			return "Little Arc"
+		}
+	}
+
+	@discardableResult
+	func addAirTrafficControlRule(
+		pattern: String,
+		destination: AirTrafficControlDestination
+	) -> AirTrafficControlRule? {
+		let normalized = AirTrafficControlMatcher.normalizedPattern(pattern)
+		guard AirTrafficControlMatcher.isValidPattern(normalized) else { return nil }
+		let rule = AirTrafficControlRule(
+			pattern: normalized,
+			destination: destination,
+			isEnabled: true
+		)
+		preferences.addAirTrafficControlRule(rule)
+		return rule
+	}
+
+	@discardableResult
+	func updateAirTrafficControlRule(
+		id: UUID,
+		pattern: String,
+		destination: AirTrafficControlDestination,
+		isEnabled: Bool
+	) -> Bool {
+		let normalized = AirTrafficControlMatcher.normalizedPattern(pattern)
+		guard AirTrafficControlMatcher.isValidPattern(normalized) else { return false }
+		let updated = AirTrafficControlRule(
+			id: id,
+			pattern: normalized,
+			destination: destination,
+			isEnabled: isEnabled
+		)
+		preferences.updateAirTrafficControlRule(updated)
+		return true
+	}
+
+	func removeAirTrafficControlRule(id: UUID) {
+		preferences.removeAirTrafficControlRule(id: id)
+	}
+
+	func setAirTrafficControlRuleEnabled(_ enabled: Bool, id: UUID) {
+		preferences.setAirTrafficControlRuleEnabled(enabled, id: id)
+	}
+
+	func moveAirTrafficControlRule(id: UUID, offset: Int) {
+		preferences.moveAirTrafficControlRule(id: id, offset: offset)
+	}
+
 	func setAutoArchiveSchedule(_ schedule: AutoArchiveSchedule) {
 		autoArchiveSchedule = schedule
 		actionDelegate?.settingsSetAutoArchiveSchedule(schedule)
