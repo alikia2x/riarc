@@ -101,7 +101,6 @@ if ((skip_chromium == 0)); then
 	fi
 	args_file="$repo/config/args.gn"
 	gn_args="$(cat "$args_file")"
-	gn_args+=$'\n'"mac_sdk_path = \"//$sdk_path\""
 	gn_bin="$source/out/Riarc/gn"
 	[[ -x "$gn_bin" ]] || { echo "Pinned source-built GN is missing: $gn_bin" >&2; exit 1; }
 	export PATH="$(dirname "$gn_bin"):$PATH"

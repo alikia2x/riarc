@@ -10,27 +10,27 @@
     "requiredCommands": ["git", "python3", "clang", "clang++", "ninja", "gn", "autoninja", "gclient"]
   },
   "officialChromiumResources": {
-    "sourceVersion": "155.0.8059.84",
+    "sourceVersion": "159.0.8154.113",
     "from": "DEPS and third_party/devtools-frontend/src/DEPS at the pinned Chromium source revision",
-      "installCommand": "scripts/prepare-source.sh --source /external/chromium/src --version 155.0.8059.84",
+    "installCommand": "scripts/prepare-source.sh --source /external/chromium/src --version 159.0.8154.113",
     "macArm64": {
       "clang": {
-        "revision": "llvmorg-24-init-7747-g62397f8b-27",
-        "sha256": "b1d5d53f8dba60834fc3287ff53276fbed4273eee6a8f31a1ff7825f91db77c1",
-        "sizeBytes": 47539924
+        "revision": "llvmorg-24-init-17044-gc3223914-1",
+        "sha256": "f9294be515a0096120c497bdb70374e3846baa244f039a68444ff44899510c74",
+        "sizeBytes": 45274068
       },
       "cpythonCipd": "version:3@3.11.9.chromium.38",
       "rust": {
-        "revision": "1edd55dcfcd573872c727fa3e086369a71661ee0-1-llvmorg-24-init-7747-g62397f8b",
-        "sha256": "35435e060b8ab5c3d53eee81ca2ac36116c176f81b357acf425ccb53d4dfebd9",
-        "sizeBytes": 248298456
+        "revision": "96a18bf5ffa2b24f9cf3d1c731a9eb121c1acad9-4-llvmorg-24-init-17044-gc3223914",
+        "sha256": "8f8ede3cef573e9bc70382c2f863668eafbb1ab44cfc02a14a5263c7c15013db",
+        "sizeBytes": 259507944
       },
       "rustLibclang": {
-        "revision": "1edd55dcfcd573872c727fa3e086369a71661ee0-1-llvmorg-24-init-7747-g62397f8b",
-        "url": "https://storage.googleapis.com/chromium-browser-clang/Mac_arm64/rust-libclang-1edd55dcfcd573872c727fa3e086369a71661ee0-1-llvmorg-24-init-7747-g62397f8b.tar.xz",
-        "objectName": "Mac_arm64/rust-libclang-1edd55dcfcd573872c727fa3e086369a71661ee0-1-llvmorg-24-init-7747-g62397f8b.tar.xz",
-        "sha256": "e25987c48c069da46e7f5d9af3e8f2cd72da36e5f0ab4c40bf1eb890ee83f5de",
-        "sizeBytes": 20693412
+        "revision": "96a18bf5ffa2b24f9cf3d1c731a9eb121c1acad9-4-llvmorg-24-init-17044-gc3223914",
+        "url": "https://storage.googleapis.com/chromium-browser-clang/Mac_arm64/rust-libclang-96a18bf5ffa2b24f9cf3d1c731a9eb121c1acad9-4-llvmorg-24-init-17044-gc3223914.tar.xz",
+        "objectName": "Mac_arm64/rust-libclang-96a18bf5ffa2b24f9cf3d1c731a9eb121c1acad9-4-llvmorg-24-init-17044-gc3223914.tar.xz",
+        "sha256": "47e232e3e635f84d41ddaa5d949ae312b813c8dfaf64264ffc424e7f44763839",
+        "sizeBytes": 20996496
       },
       "node": {
         "url": "https://storage.googleapis.com/chromium-nodejs/6661e9b9bd7df6b45daf506c82d06d303597cb27",

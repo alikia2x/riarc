@@ -1,0 +1,10 @@
+--- a/third_party/blink/renderer/bindings/BUILD.gn
++++ b/third_party/blink/renderer/bindings/BUILD.gn
+@@ -177,6 +177,7 @@
+     if (blink_enable_generated_code_formatting) {
+       args += [ "--format_generated_files" ]
+     }
++    args += [ "--single_process" ]
+     args += invoker.targets
+ 
+     deps = [ ":web_idl_database" ]

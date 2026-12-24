@@ -398,6 +398,7 @@ public:
 		case autofill::PaymentsBubbleType::kUploadInProgress:
 		case autofill::PaymentsBubbleType::kManageCards:
 		case autofill::PaymentsBubbleType::kUploadComplete:
+		case autofill::PaymentsBubbleType::kUploadCardholderNameUpdate:
 		case autofill::PaymentsBubbleType::kInactive:
 			// Informational / non-prompt bubbles are auto-dismissed headlessly.
 			break;

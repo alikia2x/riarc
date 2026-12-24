@@ -445,7 +445,8 @@ private:
 			if (session_)
 				session_->OnSetIsDocked(is_docked);
 		}
-		void OpenInNewTab(const std::string &url) override {
+		void OpenInNewTab(const std::string &url,
+						  const std::optional<std::string> & /*initiator_id*/) override {
 			if (session_)
 				session_->OnOpenInNewTab(url);
 		}
@@ -894,9 +895,9 @@ private:
 			fixed_url = GURL(url::kAboutBlankURL);
 		}
 		content::OpenURLParams params = content::OpenURLParams::CreateBrowserInitiated(
-			fixed_url, WindowOpenDisposition::NEW_FOREGROUND_TAB, ui::PAGE_TRANSITION_LINK);
+			fixed_url, WindowOpenDisposition::kNewForegroundTab, ui::PAGE_TRANSITION_LINK);
 		tab_->OpenNewTab(content::NavigationController::LoadURLParams(params), nullptr, {},
-						 WindowOpenDisposition::NEW_FOREGROUND_TAB);
+						 WindowOpenDisposition::kNewForegroundTab);
 	}
 
 	void OnOpenSearchResultsInNewTab(const std::string &query) {
@@ -1551,12 +1552,13 @@ public:
 		if (bindings_)
 			bindings_->CallClientMethod("DevToolsAPI", "setDockSide", base::Value("undocked"));
 	}
-	void OpenInNewTab(const std::string &url_str) override {
+	void OpenInNewTab(const std::string &url_str,
+					  const std::optional<std::string> & /*initiator_id*/) override {
 		GURL url(url_str);
 		if (!url.is_valid())
 			return;
 		Tab *tab = AdoptExternalTab(profile_id_, nullptr, url,
-									WindowOpenDisposition::NEW_FOREGROUND_TAB, inspector_tab_id_);
+									WindowOpenDisposition::kNewForegroundTab, inspector_tab_id_);
 		if (tab && tab->contents()) {
 			tab->contents()->GetController().LoadURL(url, content::Referrer(),
 													 ui::PAGE_TRANSITION_LINK, {});
@@ -1633,7 +1635,7 @@ ri_handle OpenDevToolsTabForAgentHost(Profile *profile,
 		return 0;
 	content::WebContents *inspected_wc = is_worker ? nullptr : agent_host->GetWebContents();
 	Tab *inspector_tab = AdoptExternalTab(profile_id, std::move(inspector_wc), url,
-										  WindowOpenDisposition::NEW_POPUP);
+										  WindowOpenDisposition::kNewPopup);
 	if (!inspector_tab)
 		return 0;
 	bindings->SetDelegate(

@@ -52,6 +52,11 @@ export DEPOT_TOOLS_UPDATE=0
 export VPYTHON_BYPASS="manually managed python"
 export PATH="$(dirname "$python_bin"):$depot_tools:${PATH}"
 export NINJA="${RIARC_NINJA_BIN:-$(command -v ninja || true)}"
+if [[ -z "$NINJA" ]]; then
+	for candidate in /opt/homebrew/opt/ninja/bin/ninja /usr/local/opt/ninja/bin/ninja; do
+		if [[ -x "$candidate" ]]; then NINJA="$candidate"; break; fi
+	done
+fi
 [[ -n "$NINJA" ]] || { echo "ninja not found; install the pinned host tools or add ninja to PATH" >&2; exit 2; }
 
 "$python_bin" "$repo/scripts/install-pinned-tools.py" "$source" \
@@ -66,7 +71,9 @@ echo "Preparing the Chromium-pinned clang and Mach-O inspection tools"
 gn_bin="$source/out/Riarc/gn"
 if [[ ! -x "$gn_bin" ]]; then
 	echo "Bootstrapping GN from the official Chromium source archive"
-	(cd "$source" && "$python_bin" tools/gn/bootstrap/bootstrap.py \
+	(cd "$source" && CC=/usr/bin/clang CXX=/usr/bin/clang++ AR=/usr/bin/ar \
+		CXXFLAGS="-Wno-error=unused-variable" \
+		"$python_bin" tools/gn/bootstrap/bootstrap.py \
 		--output out/Riarc/gn --build-path out/Riarc --jobs "$jobs" \
 		--skip-generate-buildfiles)
 fi

@@ -1,0 +1,187 @@
+--- a/build/config/apple/sdk_info.py
++++ b/build/config/apple/sdk_info.py
+@@ -6,6 +6,7 @@
+ import argparse
+ import doctest
+ import itertools
++import json
+ import os
+ import plistlib
+ import re
+@@ -208,6 +209,57 @@
+     )
+ 
+ 
++
++def ResolveHermeticMacSDK():
++    """Returns (sdk_path, metadata) when a hermetic macOS SDK is provisioned."""
++    candidates = []
++    env_sdk = os.environ.get('RIARC_HERMETIC_SDK_PATH')
++    if env_sdk:
++        candidates.append(env_sdk)
++    candidates.append(os.path.join(os.getcwd(), 'sdk', 'MacOSX.sdk'))
++    for candidate in candidates:
++        if not candidate:
++            continue
++        resolved_sdk = os.path.realpath(candidate).rstrip('/')
++        plist_path = os.path.join(
++            resolved_sdk, 'System/Library/CoreServices/SystemVersion.plist'
++        )
++        metadata_path = os.path.join(
++            os.path.dirname(resolved_sdk), 'riarc-sdk-metadata.json'
++        )
++        if os.path.isfile(plist_path) and os.path.isfile(metadata_path):
++            with open(metadata_path, 'r', encoding='utf-8') as f:
++                return resolved_sdk, json.load(f)
++    return None, None
++
++
++def FillHermeticSDKPathAndVersion(settings, hermetic_sdk, metadata):
++    """Fills macOS SDK settings from the hermetic snapshot and manifest."""
++    settings['sdk_path'] = hermetic_sdk
++    settings['sdk_version'] = metadata['sdkVersion']
++    settings['sdk_build'] = metadata['sdkBuildVersion']
++    platform_path = metadata.get('sdkPlatformPath', '').rstrip('/')
++    if not platform_path or not os.path.isdir(platform_path):
++        platform_path = (
++            subprocess.check_output(
++                ['xcrun', '-sdk', 'macosx', '--show-sdk-platform-path']
++            )
++            .decode('UTF-8')
++            .strip()
++            .rstrip('/')
++        )
++    settings['sdk_platform_path'] = platform_path
++    toolchains_path = metadata.get('toolchainsPath', '').rstrip('/')
++    if not toolchains_path or not os.path.isdir(toolchains_path):
++        toolchains_path = os.path.join(
++            subprocess.check_output(['xcode-select', '-print-path'])
++            .decode('UTF-8')
++            .strip(),
++            'Toolchains/XcodeDefault.xctoolchain',
++        )
++    settings['toolchains_path'] = toolchains_path
++
++
+ def CreateXcodeSymlinkAt(src, dst, root_build_dir):
+     """Create symlink to Xcode directory at target location."""
+ 
+@@ -286,16 +338,36 @@
+         os.environ['DEVELOPER_DIR'] = args.developer_dir
+ 
+     settings = {}
++    hermetic_sdk, hermetic_meta = (
++        ResolveHermeticMacSDK()
++        if args.platform == 'macosx' and not args.developer_dir
++        else (None, None)
++    )
+     if args.get_machine_info:
+-        FillMachineOSBuild(settings, args.developer_dir)
+-    FillXcodeVersion(settings, args.developer_dir)
++        if hermetic_meta:
++            settings['machine_os_build'] = hermetic_meta['machineOSBuild']
++        else:
++            FillMachineOSBuild(settings, args.developer_dir)
++    if hermetic_meta:
++        settings['xcode_version'] = hermetic_meta['xcodeVersion']
++        settings['xcode_version_int'] = hermetic_meta['xcodeVersionInt']
++        if hermetic_meta.get('xcodeVersionVerbatim'):
++            settings['xcode_version_verbatim'] = hermetic_meta[
++                'xcodeVersionVerbatim'
++            ]
++        settings['xcode_build'] = hermetic_meta['xcodeBuild']
++    else:
++        FillXcodeVersion(settings, args.developer_dir)
+     if args.get_sdk_info:
+-        FillSDKPathAndVersion(
+-            settings,
+-            args.platform,
+-            settings['xcode_version'],
+-            args.developer_dir,
+-        )
++        if hermetic_sdk and hermetic_meta:
++            FillHermeticSDKPathAndVersion(settings, hermetic_sdk, hermetic_meta)
++        else:
++            FillSDKPathAndVersion(
++                settings,
++                args.platform,
++                settings['xcode_version'],
++                args.developer_dir,
++            )
+ 
+     for key in sorted(settings):
+         value = settings[key]
+--- a/build/mac/find_sdk.py
++++ b/build/mac/find_sdk.py
+@@ -21,6 +21,7 @@
+ 10.14
+ """
+ 
++import json
+ import os
+ import plistlib
+ import re
+@@ -41,6 +42,30 @@
+ def parse_version(version_str):
+     """'10.6' => [10, 6]"""
+     return [int(s) for s in re.findall(r'(\d+)', version_str)]
++
++
++
++def ResolveHermeticMacSDK():
++    """Returns (sdk_path, metadata) when a hermetic macOS SDK is provisioned."""
++    candidates = []
++    env_sdk = os.environ.get('RIARC_HERMETIC_SDK_PATH')
++    if env_sdk:
++        candidates.append(env_sdk)
++    candidates.append(os.path.join(os.getcwd(), 'sdk', 'MacOSX.sdk'))
++    for candidate in candidates:
++        if not candidate:
++            continue
++        resolved_sdk = os.path.realpath(candidate).rstrip('/')
++        plist_path = os.path.join(
++            resolved_sdk, 'System/Library/CoreServices/SystemVersion.plist'
++        )
++        metadata_path = os.path.join(
++            os.path.dirname(resolved_sdk), 'riarc-sdk-metadata.json'
++        )
++        if os.path.isfile(plist_path) and os.path.isfile(metadata_path):
++            with open(metadata_path, 'r', encoding='utf-8') as f:
++                return resolved_sdk, json.load(f)
++    return None, None
+ 
+ 
+ def main():
+@@ -70,6 +95,32 @@
+     if len(args) != 1:
+         parser.error('Please specify a minimum SDK version')
+     min_sdk_version = args[0]
++
++    hermetic_sdk, hermetic_meta = ResolveHermeticMacSDK()
++    if hermetic_sdk and hermetic_meta:
++        sdk_version = str(hermetic_meta['sdkVersion'])
++        if parse_version(sdk_version) < parse_version(min_sdk_version):
++            raise Exception(
++                f'Hermetic SDK {sdk_version} is below minimum {min_sdk_version}'
++            )
++        if options.print_sdk_path:
++            print(hermetic_sdk)
++        if options.print_bin_path:
++            bin_path = hermetic_meta.get('macBinPath', '')
++            if not bin_path or not os.path.isdir(bin_path):
++                dev_dir = (
++                    subprocess.check_output(['xcode-select', '-print-path'])
++                    .decode('UTF-8')
++                    .rstrip()
++                )
++                bin_path = os.path.join(
++                    dev_dir, 'Toolchains/XcodeDefault.xctoolchain/usr/bin/'
++                )
++            print(bin_path)
++        if options.print_sdk_build:
++            print(str(hermetic_meta['sdkBuildVersion']))
++        print(sdk_version)
++        return 0
+ 
+     job = subprocess.Popen(
+         ['xcode-select', '-print-path'],

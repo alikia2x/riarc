@@ -1,0 +1,381 @@
+--- a/chrome/browser/chrome_browser_main_mac.mm
++++ b/chrome/browser/chrome_browser_main_mac.mm
+@@ -51,6 +51,7 @@
+ #include "ui/base/resource/resource_handle.h"
+ #include "ui/native_theme/native_theme_mac.h"
+ #include "ui/views/cocoa/native_widget_mac_ns_window_host.h"
++#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
+ 
+ // ChromeBrowserMainPartsMac ---------------------------------------------------
+ 
+@@ -159,10 +160,12 @@ int ChromeBrowserMainPartsMac::PreCreateThreads() {
+   AppController* app_controller = AppController.sharedController;
+   CHECK_NE(nil, NSApp.delegate);
+ 
+-  chrome::BuildMainMenu(NSApp, app_controller,
+-                        l10n_util::GetStringUTF16(IDS_PRODUCT_NAME),
+-                        /*is_pwa=*/false,
+-                        /*is_rtl=*/base::i18n::IsRTL());
++  if (!riarc::IsSDKMode()) {
++    chrome::BuildMainMenu(NSApp, app_controller,
++                          l10n_util::GetStringUTF16(IDS_PRODUCT_NAME),
++                          /*is_pwa=*/false,
++                          /*is_rtl=*/base::i18n::IsRTL());
++  }
+   [app_controller mainMenuCreated];
+ 
+   return content::RESULT_CODE_NORMAL_EXIT;
+@@ -171,6 +174,9 @@ int ChromeBrowserMainPartsMac::PreCreateThreads() {
+ void ChromeBrowserMainPartsMac::PreProfileInit() {
+   ChromeBrowserMainPartsPosix::PreProfileInit();
+ 
++  if (riarc::IsSDKMode()) {
++    return;
++  }
+   // This is called here so that the app shim socket is only created after
+   // taking the singleton lock.
+   g_browser_process->platform_part()->app_shim_listener()->Init();
+--- a/chrome/browser/app_controller_mac.mm
++++ b/chrome/browser/app_controller_mac.mm
+@@ -810,12 +810,14 @@ + (AppController*)sharedController {
+     // -[NSMenu cr_menuItemForKeyEquivalentEvent:] lives in /content, but
+     // we need to execute special update code before the search begins.
+     // Setting this block gives us the hook we need.
+-    [NSMenu cr_setMenuItemForKeyEquivalentEventPreSearchBlock:^{
+-      // We avoid calling -[NSMenuDelegate menuNeedsUpdate:] on each submenu's
+-      // delegate as that can be slow. Instead, we update the relevant
+-      // NSMenuItems.
+-      [AppController.sharedController updateMenuItemKeyEquivalents];
+-    }];
++    if (!riarc::IsSDKMode()) {
++      [NSMenu cr_setMenuItemForKeyEquivalentEventPreSearchBlock:^{
++        // We avoid calling -[NSMenuDelegate menuNeedsUpdate:] on each submenu's
++        // delegate as that can be slow. Instead, we update the relevant
++        // NSMenuItems.
++        [AppController.sharedController updateMenuItemKeyEquivalents];
++      }];
++    }
+ 
+     // Create a keep-alive to keep the application running so it doesn't go away
+     // when all the browser windows get closed. This is done as early as
+@@ -897,6 +899,14 @@ - (NSMenuItem*)shiftCmdWMenuItem {
+ // the profile is loaded or any preferences have been registered). Defer any
+ // user-data initialization until -applicationDidFinishLaunching:.
+ - (void)mainMenuCreated {
++  if (riarc::IsSDKMode()) {
++    [NSWorkspace.sharedWorkspace.notificationCenter
++        addObserver:self
++           selector:@selector(willPowerOff:)
++               name:NSWorkspaceWillPowerOffNotification
++             object:nil];
++    return;
++  }
+   NSNotificationCenter* notificationCenter = NSNotificationCenter.defaultCenter;
+   [notificationCenter
+       addObserver:self
+@@ -932,10 +942,20 @@ - (void)unregisterEventHandlers {
+ - (void)applicationWillFinishLaunching:(NSNotification*)notification {
+   NSWindow.allowsAutomaticWindowTabbing = NO;
+ 
++  if (riarc::IsSDKMode()) {
++    return;
++  }
+   [self initShareMenu];
+ }
+ 
+ - (void)tryToTerminateApplication {
++  if (riarc::IsSDKMode()) {
++    if (!browser_shutdown::IsTryingToQuit()) {
++      chrome::OnClosingAllBrowsers(true);
++      chrome::CloseAllBrowsersAndQuit();
++    }
++    return;
++  }
+   if ([self confirmQuitIfNeeded] == ConfirmQuitResultAborted) {
+     return;
+   }
+@@ -1008,6 +1027,9 @@ - (void)allowApplicationToTerminate {
+ }
+ 
+ - (ConfirmQuitResult)confirmQuitIfNeeded {
++  if (riarc::IsSDKMode()) {
++    return ConfirmQuitResultNotPrompted;
++  }
+   // If there are no windows, quit immediately.
+   if (!GetLastActiveBrowserWindowInterfaceWithAnyProfile() &&
+       !AppWindowRegistryUtil::IsAppWindowVisibleInAnyProfile(0)) {
+@@ -1124,6 +1146,9 @@ - (void)windowDidResignKey:(NSNotification*)notify {
+ }
+ 
+ - (void)windowDidBecomeMain:(NSNotification*)notify {
++  if (riarc::IsSDKMode()) {
++    return;
++  }
+   BrowserWindowInterface* browser =
+       GlobalBrowserCollection::GetInstance()->FindBrowserWithWindow(
+           gfx::NativeWindow([notify object]));
+@@ -1294,6 +1319,12 @@ - (void)resetKeepAliveWhileHidden {
+ // This is called after profiles have been loaded and preferences registered.
+ // It is safe to access the default profile here.
+ - (void)applicationDidFinishLaunching:(NSNotification*)notify {
++  if (riarc::IsSDKMode()) {
++    [self registerServicesMenuTypesTo:[notify object]];
++    _startupComplete = YES;
++    [self openStartupUrls];
++    return;
++  }
+   if (g_browser_process->browser_policy_connector()
+           ->chrome_browser_cloud_management_controller()
+           ->IsEnterpriseStartupDialogShowing()) {
+@@ -1422,6 +1453,9 @@ - (BOOL)userWillWaitForInProgressDownloads:(int)downloadCount {
+ // user to see if we should continue to exit (and thus cancel the downloads), or
+ // if we should wait.
+ - (BOOL)shouldQuitWithInProgressDownloads {
++  if (riarc::IsSDKMode()) {
++    return YES;
++  }
+   ProfileManager* profileManager = g_browser_process->profile_manager();
+   if (!profileManager) {
+     return YES;
+@@ -1585,6 +1619,11 @@ - (BOOL)canOpenNewBrowser {
+ // Validates menu items in the dock (always) and in the menu bar (if there is no
+ // browser).
+ - (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)item {
++  if (riarc::IsSDKMode()) {
++    SEL action = [item action];
++    return action == @selector(terminate:) ||
++           action == @selector(orderFrontStandardAboutPanel:);
++  }
+   SEL action = [item action];
+   BOOL enable = NO;
+   // Whether the profile is loaded and opening a new browser window is allowed.
+@@ -2093,6 +2132,9 @@ - (void)application:(NSApplication*)sender openURLs:(NSArray<NSURL*>*)urls {
+ // Show the preferences window, or bring it to the front if it's already
+ // visible.
+ - (IBAction)showPreferences:(id)sender {
++  if (riarc::IsSDKMode()) {
++    return;
++  }
+   // Asynchronously load profile first if needed.
+   app_controller_mac::RunInLastProfileSafely(
+       base::BindOnce(^(Profile* profile) {
+@@ -2102,6 +2144,9 @@ - (IBAction)showPreferences:(id)sender {
+ }
+ 
+ - (IBAction)showPreferencesForProfile:(Profile*)profile {
++  if (riarc::IsSDKMode()) {
++    return;
++  }
+   if (!profile) {
+     // Failed to load profile, show Profile Picker instead.
+     return;
+@@ -2115,6 +2160,10 @@ - (IBAction)showPreferencesForProfile:(Profile*)profile {
+ }
+ 
+ - (IBAction)orderFrontStandardAboutPanel:(id)sender {
++  if (riarc::IsSDKMode()) {
++    [NSApp orderFrontStandardAboutPanel:sender];
++    return;
++  }
+   // Asynchronously load profile first if needed.
+   app_controller_mac::RunInLastProfileSafely(
+       base::BindOnce(^(Profile* profile) {
+@@ -2124,6 +2173,9 @@ - (IBAction)orderFrontStandardAboutPanel:(id)sender {
+ }
+ 
+ - (IBAction)orderFrontStandardAboutPanelForProfile:(Profile*)profile {
++  if (riarc::IsSDKMode()) {
++    return;
++  }
+   if (!profile) {
+     // Failed to load profile, show Profile Picker instead.
+     return;
+@@ -2149,6 +2201,9 @@ - (void)commandFromDock:(id)sender {
+ }
+ 
+ - (NSMenu*)applicationDockMenu:(NSApplication*)sender {
++  if (riarc::IsSDKMode()) {
++    return riarc::BuildApplicationDockMenu();
++  }
+   NSMenu* dockMenu = [[NSMenu alloc] initWithTitle:@""];
+ 
+   BOOL profilesAdded = [_profileMenuController insertItemsIntoMenu:dockMenu
+@@ -2220,6 +2275,9 @@ - (TabMenuBridge*)tabMenuBridge {
+ }
+ 
+ - (void)setLastProfile:(Profile*)profile {
++  if (riarc::IsSDKMode()) {
++    return;
++  }
+   if (profile == _lastProfile)
+     return;
+ 
+@@ -2428,6 +2486,9 @@ - (void)hideMenuItem:(NSMenuItem*)menuItem {
+ 
+ // Updates menu items in the File menu to match the main window.
+ - (void)updateMenuItemKeyEquivalents {
++  if (riarc::IsSDKMode()) {
++    return;
++  }
+   // If the browser window has tabs, assign ⇧⌘W to "Close Window"
+   // and ⌘W to "Close Tab", otherwise hide the "Close Tab" item and
+   // assign ⌘W to "Close Window".
+@@ -2524,6 +2585,9 @@ - (void)updateHandoffManagerWithURL:(const GURL&)handoffURL
+ }
+ 
+ - (void)updateHandoffManager:(content::WebContents*)webContents {
++  if (riarc::IsSDKMode()) {
++    return;
++  }
+   if (!_handoffManager)
+     _handoffManager = [[HandoffManager alloc] init];
+ 
+@@ -2568,6 +2632,14 @@ - (void)handoffContentsChanged:(content::WebContents*)webContents {
+ 
+ - (void)beginHandlingWebAuthenticationSessionRequest:
+     (ASWebAuthenticationSessionRequest*)request {
++  if (riarc::IsSDKMode()) {
++    NSError* error = [NSError
++        errorWithDomain:ASWebAuthenticationSessionErrorDomain
++                   code:ASWebAuthenticationSessionErrorCodeCanceledLogin
++               userInfo:nil];
++    [request cancelWithError:error];
++    return;
++  }
+   dispatch_async(dispatch_get_main_queue(), ^{
+     // Start tracking the pending request, so it's possible to cancel it before
+     // the session actually starts.
+@@ -2585,6 +2658,9 @@ - (void)beginHandlingWebAuthenticationSessionRequest:
+ 
+ - (void)cancelWebAuthenticationSessionRequest:
+     (ASWebAuthenticationSessionRequest*)request {
++  if (riarc::IsSDKMode()) {
++    return;
++  }
+   dispatch_async(dispatch_get_main_queue(), ^{
+     if (NSUUID* key = request.UUID;
+         [GetPendingWebAuthRequests() objectForKey:key]) {
+--- a/chrome/browser/ui/views/profiles/profile_picker_view.cc
++++ b/chrome/browser/ui/views/profiles/profile_picker_view.cc
+@@ -19,6 +19,9 @@
+ #include "base/time/time.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
++#endif
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/feature_engagement/tracker_factory.h"
+@@ -161,6 +164,11 @@ void ProfilePicker::Show(Params&& params) {
+ 
+ // static
+ void ProfilePicker::Show(Params&& params) {
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKMode()) {
++    return;
++  }
++#endif
+   // Re-open with new params if necessary.
+   if (g_profile_picker_view && g_profile_picker_view->MaybeReopen(params)) {
+     return;
+--- a/chrome/browser/ui/browser_window/internal/create_browser_window_non_android.cc
++++ b/chrome/browser/ui/browser_window/internal/create_browser_window_non_android.cc
+@@ -13,6 +13,10 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser.h"
+ #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
++#endif
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "components/session_manager/core/session_manager.h"
+@@ -139,6 +143,11 @@ BrowserWindowInterface* CreateBrowserWindow(
+ 
+ BrowserWindowInterface* CreateBrowserWindow(
+     BrowserWindowCreateParams create_params) {
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKMode()) {
++    return nullptr;
++  }
++#endif
+   CHECK_EQ(BrowserWindowInterface::CreationStatus::kOk,
+            GetBrowserWindowCreationStatusForProfile(*create_params.profile));
+ 
+@@ -166,6 +175,11 @@ void CreateBrowserWindow(
+ 
+ BrowserWindowInterface::CreationStatus GetBrowserWindowCreationStatusForProfile(
+     Profile& profile) {
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKMode()) {
++    return BrowserWindowInterface::CreationStatus::kErrorProfileUnsuitable;
++  }
++#endif
+   if (!g_browser_process || g_browser_process->IsShuttingDown()) {
+     return BrowserWindowInterface::CreationStatus::kErrorShuttingDown;
+   }
+--- a/chrome/browser/ui/browser.cc
++++ b/chrome/browser/ui/browser.cc
+@@ -17,6 +17,10 @@
+ #include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
++#endif
+ #include "base/functional/callback_helpers.h"
+ #include "base/location.h"
+ #include "base/logging.h"
+@@ -231,6 +235,11 @@ BrowserWindowInterface* BrowserWindowInterface::FromSessionID(
+ 
+ // static
+ Browser* Browser::Create(BrowserWindowCreateParams params) {
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKMode()) {
++    return nullptr;
++  }
++#endif
+   // If this is failing, a caller is trying to create a browser when creation is
+   // not possible, e.g. using the wrong profile or during shutdown. The caller
+   // should handle this; see e.g. crbug.com/40154317 and crbug.com/40798999.
+--- a/chrome/browser/ui/views/frame/browser_window_factory.cc
++++ b/chrome/browser/ui/views/frame/browser_window_factory.cc
+@@ -5,6 +5,9 @@
+ #include <memory>
+ 
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
++#endif
+ #include "chrome/browser/ui/browser_window_deleter.h"
+ #include "chrome/browser/ui/fullscreen/browser_window_fullscreen_controller.h"
+ #include "chrome/browser/ui/views/frame/browser_native_widget_factory.h"
+@@ -32,6 +35,10 @@ std::unique_ptr<BrowserWindow, BrowserWindowDeleter>
+ BrowserWindow::CreateBrowserWindow(BrowserWindowInterface* browser,
+                                    bool user_gesture,
+                                    bool in_tab_dragging) {
++#if BUILDFLAG(IS_MAC)
++  CHECK(!riarc::IsSDKMode())
++      << "Stock Chrome BrowserWindow creation is forbidden in RiArc SDK mode.";
++#endif
+   if (webui_browser::IsWebUIBrowserEnabled() &&
+       browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL) {
+     return std::unique_ptr<BrowserWindow, BrowserWindowDeleter>(
+--- a/chrome/browser/ui/cocoa/status_icons/status_tray_mac.mm
++++ b/chrome/browser/ui/cocoa/status_icons/status_tray_mac.mm
+@@ -7,8 +7,12 @@
+ #include <memory>
+ #include <utility>
+ 
+ #include "chrome/browser/ui/cocoa/status_icons/status_icon_mac.h"
++#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
+ 
+ std::unique_ptr<StatusTray> StatusTray::Create() {
++  if (riarc::IsSDKMode()) {
++    return nullptr;
++  }
+   return std::make_unique<StatusTrayMac>();
+ }

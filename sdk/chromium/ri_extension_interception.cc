@@ -627,8 +627,8 @@ base::WeakPtr<content::NavigationHandle> HandleSdkNavigate(NavigateParams *param
 	if (!target_host)
 		return nullptr;
 
-	if (params->disposition == WindowOpenDisposition::SINGLETON_TAB ||
-		params->disposition == WindowOpenDisposition::SWITCH_TO_TAB) {
+	if (params->disposition == WindowOpenDisposition::kSingletonTab ||
+		params->disposition == WindowOpenDisposition::kSwitchToTab) {
 		sdk::SdkBrowserHost *matched_host = nullptr;
 		tabs::TabInterface *matched_tab = nullptr;
 		if (params->switch_to_singleton_tab) {
@@ -672,7 +672,7 @@ base::WeakPtr<content::NavigationHandle> HandleSdkNavigate(NavigateParams *param
 		}
 	}
 
-	if (params->disposition == WindowOpenDisposition::CURRENT_TAB) {
+	if (params->disposition == WindowOpenDisposition::kCurrentTab) {
 		content::WebContents *target_wc = params->source_contents;
 		if (!target_wc) {
 			if (tabs::TabInterface *active = target_host->GetActiveTabInterface())
@@ -719,7 +719,7 @@ BrowserWindowInterface *HandleSdkCreateWindow(Profile *profile, const std::vecto
 		return nullptr;
 
 	const WindowOpenDisposition disposition =
-		is_popup ? WindowOpenDisposition::NEW_POPUP : WindowOpenDisposition::NEW_WINDOW;
+		is_popup ? WindowOpenDisposition::kNewPopup : WindowOpenDisposition::kNewWindow;
 	const std::vector<GURL> effective_urls =
 		urls.empty() ? std::vector<GURL>{GURL(url::kAboutBlankURL)} : urls;
 	sdk::Tab *first_tab = nullptr;

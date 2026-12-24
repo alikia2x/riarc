@@ -16,19 +16,30 @@
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/values.h"
+#include "chrome/browser/autocomplete/shortcuts_backend_factory.h"
+#include "chrome/browser/content_settings/page_specific_content_settings_delegate.h"
+#include "chrome/browser/extensions/app_tab_helper.h"
+#include "chrome/browser/extensions/tab_helper.h"
 #include "chrome/browser/favicon/favicon_utils.h"
 #include "chrome/browser/file_select_helper.h"
 #include "chrome/browser/history/history_tab_helper.h"
+#include "chrome/browser/password_manager/chrome_password_manager_client.h"
 #include "chrome/browser/permissions/one_time_permissions_tracker_helper.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/printing/print_view_manager_common.h"
 #include "chrome/browser/printing/printing_init.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/sessions/session_tab_helper_factory.h"
+#include "chrome/browser/ui/autofill/autofill_client_provider.h"
+#include "chrome/browser/ui/autofill/autofill_client_provider_factory.h"
 #include "chrome/browser/ui/omnibox/chrome_omnibox_client.h"
-#include "chrome/browser/ui/tab_helpers.h"
-#include "components/blocked_content/popup_blocker_tab_helper.h"
+#include "chrome/browser/ui/passwords/manage_passwords_ui_controller.h"
+#include "chrome/browser/ui/prefs/prefs_tab_helper.h"
+#include "components/content_settings/browser/page_specific_content_settings.h"
 #include "components/favicon/content/content_favicon_driver.h"
+#include "components/infobars/content/content_infobar_manager.h"
 #include "components/input/native_web_keyboard_event.h"
+#include "components/omnibox/browser/shortcuts_backend.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/security_state/content/content_utils.h"
 #include "components/security_state/core/security_state.h"
@@ -92,11 +103,11 @@ namespace {
 
 int PopupDispositionCode(WindowOpenDisposition disposition) {
 	switch (disposition) {
-	case WindowOpenDisposition::NEW_BACKGROUND_TAB:
+	case WindowOpenDisposition::kNewBackgroundTab:
 		return 1;
-	case WindowOpenDisposition::NEW_POPUP:
+	case WindowOpenDisposition::kNewPopup:
 		return 2;
-	case WindowOpenDisposition::NEW_WINDOW:
+	case WindowOpenDisposition::kNewWindow:
 		return 3;
 	default:
 		return 0;
@@ -605,16 +616,32 @@ Tab::Tab(ri_handle id, ri_handle profile, std::unique_ptr<content::WebContents> 
 		default_host->tab_list()->AddTab(tab_interface_.get(), /*make_active=*/false);
 	}
 	contents_->SetDelegate(this);
-	TabHelpers::AttachTabHelpers(contents_.get());
-	// Re-apply SDK delegate and prompt overrides after standard tab helpers, and
-	// remove Chrome's Views-coupled popup blocker so the native client remains
-	// the authoritative handler for RI_POPUP_CREATED.
-	contents_->RemoveUserData(blocked_content::PopupBlockerTabHelper::UserDataKey());
-	contents_->SetDelegate(this);
+	CreateSessionServiceTabHelper(contents_.get());
+	zoom::ZoomController::CreateForWebContents(contents_.get());
+	infobars::ContentInfoBarManager::CreateForWebContents(contents_.get());
+	if (auto *native_profile = Profile::FromBrowserContext(contents_->GetBrowserContext())) {
+		auto &autofill_client_provider =
+			autofill::AutofillClientProviderFactory::GetForProfile(native_profile);
+		autofill_client_provider.CreateClientForWebContents(contents_.get());
+		if (!autofill_client_provider.uses_platform_autofill()) {
+			ChromePasswordManagerClient::CreateForWebContents(contents_.get());
+		}
+	}
+	if (!content_settings::PageSpecificContentSettings::GetDelegateForWebContents(
+			contents_.get())) {
+		content_settings::PageSpecificContentSettings::CreateForWebContents(
+			contents_.get(),
+			std::make_unique<PageSpecificContentSettingsDelegate>(contents_.get()));
+	}
+	extensions::TabHelper::CreateForWebContents(contents_.get());
+	PrefsTabHelper::CreateForWebContents(contents_.get());
+	app_tab_helper_ = std::make_unique<extensions::AppTabHelper>(*tab_interface_, contents_.get());
+	manage_passwords_ui_controller_ =
+		std::make_unique<ManagePasswordsUIController>(*tab_interface_, contents_.get());
 	if (!HistoryTabHelper::FromWebContents(contents_.get()))
 		HistoryTabHelper::CreateForWebContents(contents_.get());
-	if (!OneTimePermissionsTrackerHelper::FromWebContents(contents_.get()))
-		OneTimePermissionsTrackerHelper::CreateForWebContents(contents_.get());
+	one_time_permissions_tracker_ =
+		std::make_unique<OneTimePermissionsTrackerHelper>(contents_.get());
 	if (!permissions::PermissionRequestManager::FromWebContents(contents_.get()))
 		permissions::PermissionRequestManager::CreateForWebContents(contents_.get());
 	InstallSdkPermissionPromptFactory(contents_.get(), profile_, id_);
@@ -637,6 +664,9 @@ Tab::Tab(ri_handle id, ri_handle profile, std::unique_ptr<content::WebContents> 
 
 Tab::~Tab() {
 	CloseExtensionPopupsForTab(id_);
+	manage_passwords_ui_controller_.reset();
+	app_tab_helper_.reset();
+	one_time_permissions_tracker_.reset();
 	++devtools_generation_;
 	devtools_session_.reset();
 	pending_crash_cancelled_captures_.clear();
@@ -694,7 +724,7 @@ void Tab::EmitPopupCreated(ri_handle child_id, const GURL &url, WindowOpenDispos
 	PendingEvent event{
 		RI_POPUP_CREATED, profile_, id_, child_id, 0, PopupDispositionCode(disposition), {},
 		url.spec()};
-	event.boolean_flag = (disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB) ? 1 : 0;
+	event.boolean_flag = (disposition == WindowOpenDisposition::kNewBackgroundTab) ? 1 : 0;
 	Engine::Get().Emit(std::move(event));
 }
 
@@ -834,10 +864,12 @@ void Tab::DidFinishNavigation(content::NavigationHandle *navigation) {
 	}
 	if (accepted_match_ && navigation->GetNavigationId() == accepted_navigation_) {
 		if (navigation->HasCommitted() && !navigation->IsErrorPage() &&
-			navigation->GetNetErrorCode() == 0)
-			ChromeOmniboxClient::OnSuccessfulNavigation(
-				Profile::FromBrowserContext(contents_->GetBrowserContext()), accepted_text_,
-				*accepted_match_);
+			navigation->GetNetErrorCode() == 0) {
+			if (auto shortcuts_backend = ShortcutsBackendFactory::GetForProfileIfExists(
+					Profile::FromBrowserContext(contents_->GetBrowserContext()))) {
+				shortcuts_backend->AddOrUpdateShortcut(accepted_text_, *accepted_match_);
+			}
+		}
 		accepted_match_.reset();
 	}
 	last_error_ = navigation->GetNetErrorCode();
@@ -1123,23 +1155,17 @@ void Tab::FindInPage(const char *query, bool forward, bool match_case, bool find
 		contents_->StopFinding(content::STOP_FIND_ACTION_CLEAR_SELECTION);
 		return;
 	}
-	if (next_find_request_id_ == std::numeric_limits<int>::max())
-		next_find_request_id_ = 1;
-	else
-		++next_find_request_id_;
-	const int req_id = next_find_request_id_;
 	auto options = blink::mojom::FindOptions::New();
 	options->forward = forward;
 	options->match_case = match_case;
 	options->new_session = !find_next;
 	options->find_match = true;
-	contents_->Find(req_id, base::UTF8ToUTF16(query), std::move(options), false);
+	contents_->Find(base::UTF8ToUTF16(query), std::move(options), false,
+					[this](int request_id) { next_find_request_id_ = request_id; });
 }
 
-void Tab::FindReply(content::WebContents *web_contents, int request_id, int number_of_matches,
-					const gfx::Rect &, int active_match_ordinal, bool final_update) {
-	if (web_contents != contents_.get())
-		return;
+void Tab::DidReceiveFindReply(int request_id, int number_of_matches, const gfx::Rect &,
+							  int active_match_ordinal, bool final_update) {
 	PendingEvent event{RI_FIND_RESULT,
 					   profile_,
 					   id_,
@@ -1167,7 +1193,7 @@ Tab::OpenURLFromTab(content::WebContents *source, const content::OpenURLParams &
 	if (source && source != contents_.get())
 		return nullptr;
 	switch (params.disposition) {
-	case WindowOpenDisposition::CURRENT_TAB: {
+	case WindowOpenDisposition::kCurrentTab: {
 		auto weak = weak_.GetWeakPtr();
 		auto handle = contents_->GetController().LoadURLWithParams(
 			content::NavigationController::LoadURLParams(params));
@@ -1175,10 +1201,10 @@ Tab::OpenURLFromTab(content::WebContents *source, const content::OpenURLParams &
 			std::move(callback).Run(*handle);
 		return weak && handle ? weak->contents_.get() : nullptr;
 	}
-	case WindowOpenDisposition::NEW_BACKGROUND_TAB:
-	case WindowOpenDisposition::NEW_FOREGROUND_TAB:
-	case WindowOpenDisposition::NEW_POPUP:
-	case WindowOpenDisposition::NEW_WINDOW: {
+	case WindowOpenDisposition::kNewBackgroundTab:
+	case WindowOpenDisposition::kNewForegroundTab:
+	case WindowOpenDisposition::kNewPopup:
+	case WindowOpenDisposition::kNewWindow: {
 		const ri_handle new_id =
 			OpenNewTab(content::NavigationController::LoadURLParams(params),
 					   params.source_site_instance.get(), std::move(callback), params.disposition);
@@ -1303,7 +1329,7 @@ Tab *AdoptExternalTab(ri_handle profile_id, std::unique_ptr<content::WebContents
 	e.tabs.emplace(new_id, std::move(tab));
 	SdkBrowserHost *host = target_host ? target_host : e.FindActiveOrDefaultBrowserHost(profile_id);
 	if (host) {
-		const bool foreground = disposition != WindowOpenDisposition::NEW_BACKGROUND_TAB;
+		const bool foreground = disposition != WindowOpenDisposition::kNewBackgroundTab;
 		if (raw->tab_interface()->browser_host() != host || foreground) {
 			host->tab_list()->AddTab(raw->tab_interface(), foreground);
 		}
@@ -1316,7 +1342,7 @@ Tab *AdoptExternalTab(ri_handle profile_id, std::unique_ptr<content::WebContents
 					   PopupDispositionCode(disposition),
 					   {},
 					   url.is_valid() ? url.spec() : ""};
-	event.boolean_flag = (disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB) ? 1 : 0;
+	event.boolean_flag = (disposition == WindowOpenDisposition::kNewBackgroundTab) ? 1 : 0;
 	e.Emit(std::move(event));
 	return raw;
 }

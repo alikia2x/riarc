@@ -24,7 +24,15 @@
       "tag": "156.0.8078.48",
       "commit": "d0c02bfad08ec92a6ffcf989e53cd995e6381a4c",
       "role": "adjacent-milestone-validation"
+    },
+    "159.0.8154.113": {
+      "milestone": 159,
+      "tag": "159.0.8154.113",
+      "commit": "d5259508ce2741a8a95a777bc5322901f84ffbf2",
+      "sourceArchive": "https://commondatastorage.googleapis.com/chromium-browser-official/chromium-159.0.8154.113-lite.tar.xz",
+      "sourceArchiveSha256": "6248d775156777571ae91deea670242da0027395bdf8368a52bdfc774a7d3e6d",
+      "role": "latest-stable-upgrade"
     }
   },
-  "default": "155.0.8059.84"
+  "default": "159.0.8154.113"
 }

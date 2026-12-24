@@ -349,7 +349,6 @@ std::optional<ri_permission_type> MapPermissionRequestType(permissions::RequestT
 	case permissions::RequestType::kSensors:
 		return RI_PERMISSION_SENSORS;
 	case permissions::RequestType::kStorageAccess:
-	case permissions::RequestType::kTopLevelStorageAccess:
 		return RI_PERMISSION_STORAGE_ACCESS;
 	default:
 		return std::nullopt;
@@ -1068,8 +1067,8 @@ ri_status ProfileClearSiteData(ri_handle profile_id, const char *origin) {
 		options.max_count = 0;
 		options.duplicate_policy = history::QueryOptions::REMOVE_ALL_DUPLICATES;
 		options.policy_for_404_visits = history::VisitQuery404sPolicy::kInclude404s;
-		options.host_only = true;
-		const std::u16string query_text = base::UTF8ToUTF16(origin_url->host());
+		options.hostname_suffix = origin_url->host();
+		const std::u16string query_text;
 		const url::Origin target_origin = url::Origin::Create(*origin_url);
 		history_service->QueryHistory(
 			query_text, options,

@@ -1,0 +1,503 @@
+--- a/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
++++ b/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
+@@ -12,6 +12,11 @@
+ #include "base/i18n/message_formatter.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
++#include "riarc/sdk/chromium/ri_extensions.h"
++#endif
+ #include "chrome/browser/extensions/extension_install_prompt.h"
+ #include "chrome/browser/extensions/extension_install_prompt_show_params.h"
+ #include "chrome/browser/picture_in_picture/picture_in_picture_input_protector.h"
+@@ -87,6 +92,13 @@ void ShowExtensionInstallDialogImpl(
+     ExtensionInstallPrompt::DoneCallback done_callback,
+     std::unique_ptr<InstallPromptData> prompt) {
+   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKMode()) {
++    riarc::ShowExtensionInstallDialog(
++        std::move(show_params), std::move(done_callback), std::move(prompt));
++    return;
++  }
++#endif
+ 
+   // If the dialog has to be parented to WebContents, force activate the
+   // contents. See crbug.com/40059470.
+--- a/chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc
++++ b/chrome/browser/ui/extensions/extension_uninstall_dialog_impl.cc
+@@ -7,6 +7,11 @@
+ 
+ #include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
++#include "riarc/sdk/chromium/ri_extensions.h"
++#endif
+ #include "chrome/browser/extensions/extension_uninstall_dialog.h"
+ #include "chrome/browser/ui/extensions/extension_dialog_utils.h"
+ #include "chrome/grit/generated_resources.h"
+@@ -163,6 +168,11 @@ std::unique_ptr<extensions::ExtensionUninstallDialog>
+ extensions::ExtensionUninstallDialog::Create(Profile* profile,
+                                              gfx::NativeWindow parent,
+                                              Delegate* delegate) {
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKMode()) {
++    return riarc::CreateSdkExtensionUninstallDialog(profile, parent, delegate);
++  }
++#endif
+   return std::make_unique<ExtensionUninstallDialogImpl>(profile, parent,
+                                                         delegate);
+ }
+--- a/chrome/browser/ui/extensions/extension_install_blocked_dialog.cc
++++ b/chrome/browser/ui/extensions/extension_install_blocked_dialog.cc
+@@ -3,6 +3,11 @@
+ // found in the LICENSE file.
+ 
+ #include "base/strings/utf_string_conversions.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
++#include "riarc/sdk/chromium/ri_extensions.h"
++#endif
+ #include "chrome/browser/ui/dialogs/browser_dialogs.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/strings/grit/components_strings.h"
+@@ -28,6 +33,14 @@ void ShowExtensionInstallBlockedDialog(
+     content::WebContents* web_contents,
+     base::OnceClosure done_callback) {
+   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKMode()) {
++    riarc::ShowExtensionInstallBlockedDialog(
++        extension_id, extension_name, custom_error_message, icon, web_contents,
++        std::move(done_callback));
++    return;
++  }
++#endif
+ 
+   ui::DialogModel::Builder dialog_builder;
+   dialog_builder
+--- a/chrome/browser/ui/extensions/extension_install_friction_dialog.cc
++++ b/chrome/browser/ui/extensions/extension_install_friction_dialog.cc
+@@ -7,6 +7,11 @@
+ #include "base/functional/callback.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/metrics/histogram_functions.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
++#include "riarc/sdk/chromium/ri_extensions.h"
++#endif
+ #include "chrome/browser/ui/extensions/extension_dialog_utils.h"
+ #include "chrome/common/url_constants.h"
+ #include "chrome/grit/generated_resources.h"
+@@ -107,6 +112,12 @@ DEFINE_ELEMENT_IDENTIFIER_VALUE(kExtensionInstallFrictionLearnMoreLink);
+ void ShowExtensionInstallFrictionDialog(
+     content::WebContents* web_contents,
+     base::OnceCallback<void(bool)> callback) {
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKMode()) {
++    riarc::ShowExtensionInstallFrictionDialog(web_contents, std::move(callback));
++    return;
++  }
++#endif
+   auto dialog_delegate_unique =
+       std::make_unique<ExtensionInstallFrictionDialogDelegate>(
+           web_contents, std::move(callback));
+--- a/chrome/browser/ui/extensions/extension_install_ui_desktop.cc
++++ b/chrome/browser/ui/extensions/extension_install_ui_desktop.cc
+@@ -12,6 +12,10 @@
+ #include "base/scoped_observation.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
++#include "riarc/sdk/chromium/ri_extensions.h"
++#endif
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/infobars/browser_infobar_manager.h"
+ #include "chrome/browser/infobars/infobar_features.h"
+@@ -123,6 +127,13 @@ void ExtensionInstallUIDesktop::OnInstallSuccess(
+     return;
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKMode()) {
++    riarc::OnExtensionInstallSuccess(profile(), std::move(extension), icon);
++    return;
++  }
++#endif
++
+   if (!profile()) {
+     // TODO(zelidrag): Figure out what exact conditions cause crash
+     // http://crbug.com/40293301 and write browser test to cover it.
+@@ -186,6 +197,13 @@ void ExtensionInstallUIDesktop::OnInstallFailure(
+     return;
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKMode()) {
++    riarc::OnExtensionInstallFailure(profile(), error);
++    return;
++  }
++#endif
++
+   BrowserWindowInterface* const browser =
+       ProfileBrowserCollection::GetForProfile(profile())
+           ->GetLastActiveBrowser();
+--- a/chrome/browser/ui/extensions/reload_page_dialog_controller.cc
++++ b/chrome/browser/ui/extensions/reload_page_dialog_controller.cc
+@@ -10,6 +10,10 @@
+ #include "base/functional/callback_helpers.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
++#include "riarc/sdk/chromium/ri_extensions.h"
++#endif
+ #include "chrome/browser/ui/extensions/extension_dialog_utils.h"
+ #include "chrome/browser/ui/toolbar/toolbar_action_view_model.h"
+ #include "chrome/grit/generated_resources.h"
+@@ -81,6 +85,11 @@ ReloadPageDialogController::ReloadPageDialogController(
+     : web_contents_(web_contents), browser_context_(browser_context) {}
+ 
+ ReloadPageDialogController::~ReloadPageDialogController() {
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKMode()) {
++    riarc::CancelExtensionReloadPageDialog(web_contents_);
++  }
++#endif
+ #if BUILDFLAG(IS_ANDROID)
+   if (message_ && message_->is_in_queue()) {
+     messages::MessageDispatcherBridge::Get()->DismissMessage(
+@@ -164,6 +173,26 @@ ReloadPageDialogController::AcceptDialogForTesting(bool accept_dialog) {
+ }
+ 
+ void ReloadPageDialogController::Show() {
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKMode()) {
++    std::string extension_id;
++    std::string extension_name;
++    gfx::Image icon;
++    if (!extensions_info_.empty()) {
++      extension_id = extensions_info_[0].id;
++      extension_name = extensions_info_[0].name;
++      icon = extensions_info_[0].icon;
++    }
++    riarc::ShowExtensionReloadPageDialog(
++        web_contents_, extension_id, extension_name,
++        GetTitle(extensions_info_),
++        l10n_util::GetStringUTF16(IDS_EXTENSION_RELOAD_PAGE_BUBBLE_OK_BUTTON),
++        icon,
++        base::BindOnce(&ReloadPageDialogController::OnAcceptSelected,
++                       weak_ptr_factory_.GetWeakPtr()));
++    return;
++  }
++#endif
+ #if BUILDFLAG(IS_ANDROID)
+   message_ = std::make_unique<messages::MessageWrapper>(
+       messages::MessageIdentifier::RELOAD_PAGE,
+--- a/chrome/browser/extensions/extension_context_menu_model.cc
++++ b/chrome/browser/extensions/extension_context_menu_model.cc
+@@ -549,13 +549,14 @@ void ExtensionContextMenuModel::ExecuteCommand(int command_id,
+                                     : ExtensionUsageAction::kUnpinned);
+ #if !BUILDFLAG(IS_ANDROID)
+       if (visible) {
+-        ui::ElementContext context =
+-            BrowserElements::From(browser_)->GetContext();
+-        ui::TrackedElement* const browser_element =
+-            ui::ElementTracker::GetElementTracker()->GetUniqueElement(
+-                kBrowserViewElementId, context);
+-        if (browser_element) {
+-          ui::ElementTracker::GetFrameworkDelegate()->NotifyCustomEvent(
+-              browser_element, kExtensionsMenuPinExtensionsEventId);
++        if (auto* browser_elements = BrowserElements::From(browser_)) {
++          ui::ElementContext context = browser_elements->GetContext();
++          ui::TrackedElement* const browser_element =
++              ui::ElementTracker::GetElementTracker()->GetUniqueElement(
++                  kBrowserViewElementId, context);
++          if (browser_element) {
++            ui::ElementTracker::GetFrameworkDelegate()->NotifyCustomEvent(
++                browser_element, kExtensionsMenuPinExtensionsEventId);
++          }
+         }
+       }
+ #endif
+--- a/chrome/browser/extensions/api/extension_action/extension_action_api.cc
++++ b/chrome/browser/extensions/api/extension_action/extension_action_api.cc
+@@ -16,6 +16,11 @@
+ #include "base/metrics/histogram_functions.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/stringprintf.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
++#include "riarc/sdk/chromium/ri_extensions.h"
++#endif
+ #include "chrome/browser/extensions/browser_window_util.h"
+ #include "chrome/browser/extensions/extension_action_dispatcher.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+@@ -140,6 +145,12 @@ bool OpenPopupInBrowser(BrowserWindowInterface& browser,
+                         const Extension& extension,
+                         std::string* error,
+                         ShowPopupCallback callback) {
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKBrowserWindow(&browser)) {
++    return riarc::OpenExtensionPopupForAPI(browser, extension, error,
++                                           std::move(callback));
++  }
++#endif
+ #if !BUILDFLAG(IS_ANDROID)
+   // On Android, the extension toolbar exists if and only if ExtensionsContainer
+   // exists, so the check below is sufficient.
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -19,6 +19,9 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
++#endif
+ #include "chrome/browser/apps/app_service/web_contents_app_id_utils.h"
+ #include "chrome/browser/apps/link_capturing/link_capturing_tab_data.h"
+ #include "chrome/browser/browser_about_handler.h"
+@@ -689,6 +692,12 @@ base::WeakPtr<content::NavigationHandle> Navigate(NavigateParams* params) {
+     return nullptr;
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKMode()) {
++    return riarc::HandleSdkNavigate(params);
++  }
++#endif
++
+   // Picture-in-picture browser windows must have a source contents in order for
+   // the window to function correctly. If we have no source contents to work
+   // with (e.g. if an extension popup attempts to open a PiP window), we should
+--- a/chrome/browser/ui/singleton_tabs.cc
++++ b/chrome/browser/ui/singleton_tabs.cc
+@@ -4,6 +4,10 @@
+ 
+ #include "chrome/browser/ui/singleton_tabs.h"
+ 
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
++#endif
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/search/search.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -52,8 +56,16 @@ void ShowSingletonTabOverwritingNTP(
+ 
+ void ShowSingletonTabOverwritingNTP(NavigateParams* params) {
+   CHECK_EQ(params->disposition, ui::mojom::WindowOpenDisposition::kSingletonTab,
+            base::NotFatalUntil::M162);
+-  content::WebContents* contents =
+-      params->browser->GetTabStripModel()->GetActiveWebContents();
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKMode()) {
++    Navigate(params);
++    return;
++  }
++#endif
++  content::WebContents* contents =
++      params->browser
++          ? params->browser->GetTabStripModel()->GetActiveWebContents()
++          : nullptr;
+   if (contents) {
+     const GURL& contents_url = contents->GetVisibleURL();
+     if (contents_url == chrome::ChromeUINewTabURLAsGURL() ||
+--- a/chrome/browser/extensions/api/tabs/windows_api.cc
++++ b/chrome/browser/extensions/api/tabs/windows_api.cc
+@@ -17,6 +17,10 @@
+ #include "base/time/time.h"
+ #include "base/types/expected.h"
+ #include "base/types/optional_util.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
++#endif
+ #include "chrome/browser/devtools/devtools_window.h"
+ #include "chrome/browser/extensions/api/tabs/tabs_constants.h"
+ #include "chrome/browser/extensions/api/tabs/tabs_util.h"
+@@ -648,6 +652,55 @@ ExtensionFunction::ResponseAction WindowsCreateFunction::Run() {
+   }
+ 
+   // Create a new BrowserWindow if possible.
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKMode()) {
++    const bool is_popup =
++        window_type == BrowserWindowInterface::TYPE_POPUP ||
++        !extension_id.empty();
++    BrowserWindowInterface* sdk_window = nullptr;
++    if (create_data_ && create_data_->tab_id && urls_.empty() &&
++        source_window && source_window->GetBrowserWindowInterface()) {
++      sdk_window = source_window->GetBrowserWindowInterface();
++    } else {
++      sdk_window =
++          riarc::HandleSdkCreateWindow(window_profile, urls_, is_popup);
++    }
++    if (!sdk_window) {
++      return RespondNow(Error(ExtensionTabUtil::kBrowserWindowNotAllowed));
++    }
++    if (sdk_window->GetProfile()->IsOffTheRecord() &&
++        !browser_context()->IsOffTheRecord() &&
++        !include_incognito_information()) {
++      return RespondNow(WithArguments(base::Value()));
++    }
++    base::DictValue window_value =
++        ExtensionTabUtil::CreateWindowValueForExtension(
++            *sdk_window, extension(), WindowController::kPopulateTabs,
++            source_context_type());
++    if (is_popup) {
++      window_value.Set("type",
++                       api::tabs::ToString(api::tabs::WindowType::kPopup));
++    }
++    if (create_data_) {
++      if (create_data_->left) {
++        window_value.Set("left", window_bounds.x());
++      }
++      if (create_data_->top) {
++        window_value.Set("top", window_bounds.y());
++      }
++      if (create_data_->width) {
++        window_value.Set("width", window_bounds.width());
++      }
++      if (create_data_->height) {
++        window_value.Set("height", window_bounds.height());
++      }
++      if (create_data_->focused) {
++        window_value.Set("focused", *create_data_->focused);
++      }
++    }
++    return RespondNow(WithArguments(std::move(window_value)));
++  }
++#endif
+   if (GetBrowserWindowCreationStatusForProfile(*window_profile) !=
+       BrowserWindowInterface::CreationStatus::kOk) {
+     return RespondNow(Error(ExtensionTabUtil::kBrowserWindowNotAllowed));
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -793,23 +793,27 @@ bool TabsQueryFunction::MatchesTab(::tabs::TabInterface* candidate_tab,
+   auto* tab_lifecycle_unit_external =
+       resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
+           web_contents);
+ 
+   // TODO(https://crbug.com/505306735): Add support (or appropriately handle)
+   // tab freezing, discarding, and auto-discarding on desktop android.
+-  if (!MatchesBool(query_info_.frozen,
+-                   tab_lifecycle_unit_external->GetTabState() ==
+-                       ::mojom::LifecycleUnitState::FROZEN)) {
++  const bool is_frozen = tab_lifecycle_unit_external &&
++                         tab_lifecycle_unit_external->GetTabState() ==
++                             ::mojom::LifecycleUnitState::FROZEN;
++  if (!MatchesBool(query_info_.frozen, is_frozen)) {
+     return false;
+   }
+ 
+-  if (!MatchesBool(query_info_.discarded,
+-                   tab_lifecycle_unit_external->GetTabState() ==
+-                       ::mojom::LifecycleUnitState::DISCARDED)) {
++  const bool is_discarded = tab_lifecycle_unit_external &&
++                            tab_lifecycle_unit_external->GetTabState() ==
++                                ::mojom::LifecycleUnitState::DISCARDED;
++  if (!MatchesBool(query_info_.discarded, is_discarded)) {
+     return false;
+   }
+ 
+-  if (!MatchesBool(query_info_.auto_discardable,
+-                   tab_lifecycle_unit_external->IsAutoDiscardable())) {
++  const bool is_auto_discardable =
++      !tab_lifecycle_unit_external ||
++      tab_lifecycle_unit_external->IsAutoDiscardable();
++  if (!MatchesBool(query_info_.auto_discardable, is_auto_discardable)) {
+     return false;
+   }
+ #endif
+@@ -1490,9 +1493,11 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
+ #if !BUILDFLAG(IS_ANDROID)
+   if (params->update_properties.auto_discardable) {
+     bool state = *params->update_properties.auto_discardable;
+-    resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
+-        original_contents)
+-        ->SetAutoDiscardable(state);
++    if (auto* tab_lifecycle_unit_external =
++            resource_coordinator::TabLifecycleUnitExternal::FromWebContents(
++                original_contents)) {
++      tab_lifecycle_unit_external->SetAutoDiscardable(state);
++    }
+   }
+ #endif
+ 
+--- a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
++++ b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
+@@ -2189,8 +2189,10 @@ ExtensionFunction::ResponseAction DeveloperPrivateOpenDevToolsFunction::Run() {
+   }
+ 
+   TabStripModel* tab_strip = browser->GetTabStripModel();
+-  tab_strip->ActivateTabAt(tab_strip->GetIndexOfWebContents(
+-      web_contents));  // Not through direct user gesture.
++  int tab_index = tab_strip->GetIndexOfWebContents(web_contents);
++  if (tab_index != TabStripModel::kNoTab) {
++    tab_strip->ActivateTabAt(tab_index);  // Not through direct user gesture.
++  }
+ #endif                 // BUILDFLAG(ENABLE_EXTENSIONS)
+   return RespondNow(NoArguments());
+ }
+--- a/chrome/browser/devtools/devtools_window.cc
++++ b/chrome/browser/devtools/devtools_window.cc
+@@ -24,6 +24,10 @@
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/time/time.h"
+ #include "base/values.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "riarc/sdk/chromium/ri_chrome_main_extra_parts.h"
++#endif
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/certificate_viewer.h"
+ #include "chrome/browser/devtools/aida_client.h"
+@@ -666,6 +670,12 @@ void DevToolsWindow::OpenDevToolsWindowForWorker(
+     Profile* profile,
+     const scoped_refptr<DevToolsAgentHost>& worker_agent,
+     DevToolsOpenedByAction opened_by) {
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKMode()) {
++    riarc::HandleSdkOpenDevToolsForAgentHost(profile, worker_agent);
++    return;
++  }
++#endif
+   DevToolsWindow* window = FindDevToolsWindow(worker_agent.get());
+   if (!window) {
+     base::RecordAction(base::UserMetricsAction("DevTools_InspectWorker"));
+@@ -776,6 +786,12 @@ void DevToolsWindow::OpenDevToolsWindowForFrame(
+     Profile* profile,
+     const scoped_refptr<content::DevToolsAgentHost>& agent_host,
+     DevToolsOpenedByAction opened_by) {
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKMode()) {
++    riarc::HandleSdkOpenDevToolsForAgentHost(profile, agent_host);
++    return;
++  }
++#endif
+   DevToolsWindow* window = FindDevToolsWindow(agent_host.get());
+   if (!window) {
+     window = DevToolsWindow::Create(
+@@ -873,6 +889,12 @@ void DevToolsWindow::ToggleDevToolsWindow(
+     const std::string& settings,
+     DevToolsOpenedByAction toggled_by,
+     const content::DevToolsManagerDelegate::DevToolsOptions& devtools_options) {
++#if BUILDFLAG(IS_MAC)
++  if (riarc::IsSDKMode()) {
++    riarc::HandleSdkOpenDevToolsForWebContents(inspected_web_contents, profile);
++    return;
++  }
++#endif
+   scoped_refptr<DevToolsAgentHost> agent(
+       DevToolsAgentHost::GetOrCreateForTab(inspected_web_contents));
+   DevToolsWindow* window = FindDevToolsWindow(agent.get());

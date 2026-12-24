@@ -1,0 +1,12 @@
+--- a/chrome/app/framework.order
++++ b/chrome/app/framework.order
+@@ -26,6 +26,9 @@
+ # Entry point from the app mode loader.
+ _ChromeAppModeStart_v8
+ 
++# Entry point for the RiArc client executable.
++_ri_engine_run
++
+ # Entry point for the web app shortcut copier.
+ _ChromeWebAppShortcutCopierMain
+ 

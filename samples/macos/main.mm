@@ -1436,26 +1436,88 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 			NSString *user = isCancel ? @"pending_user" : @"riarc_user";
 			NSString *pass =
 				isVerify ? @"wave2b_updated" : (isCancel ? @"pending_secret" : @"wave2b_secret");
-			NSString *script =
-				[NSString stringWithFormat:
-							  @"const u=document.getElementById('username');"
-							  @"const p=document.getElementById('password');"
-							  @"u.focus();u.value='';document.execCommand('insertText',false,'%@');"
-							  @"p.focus();p.value='';document.execCommand('insertText',false,'%@');"
-							  @"document.getElementById('submit').click(); true",
-							  user, pass];
+			NSString *focusScript =
+				[NSString stringWithFormat:@"const u=document.getElementById('username');"
+										   @"const p=document.getElementById('password');"
+										   @"u.focus();u.value='%@';p.focus();p.value=''; true",
+										   user];
 			__weak RiarcSample *weakSelf = self;
 			ri_handle targetTab = tab;
-			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(250 * NSEC_PER_MSEC)),
-						   dispatch_get_main_queue(), ^{
-							   RiarcSample *s = weakSelf;
-							   if (!s || s.wave2BDone)
-								   return;
-							   if (targetTab != s.wave2BTab && targetTab != s.wave2BCancelTab)
-								   return;
-							   [s triggerLeftClickInContentAtWebX:20 webY:20];
-							   [s.browser evaluateTab:targetTab request:701 script:script];
-						   });
+			dispatch_after(
+				dispatch_time(DISPATCH_TIME_NOW, (int64_t)(250 * NSEC_PER_MSEC)),
+				dispatch_get_main_queue(), ^{
+					RiarcSample *s = weakSelf;
+					if (!s || s.wave2BDone)
+						return;
+					if (targetTab != s.wave2BTab && targetTab != s.wave2BCancelTab)
+						return;
+					[s.browser focusTab:targetTab];
+					[s triggerLeftClickInContentAtWebX:200 webY:120];
+					dispatch_after(
+						dispatch_time(DISPATCH_TIME_NOW, (int64_t)(80 * NSEC_PER_MSEC)),
+						dispatch_get_main_queue(), ^{
+							RiarcSample *s1 = weakSelf;
+							if (!s1 || s1.wave2BDone)
+								return;
+							if (targetTab != s1.wave2BTab && targetTab != s1.wave2BCancelTab)
+								return;
+							[s1.browser evaluateTab:targetTab request:701 script:focusScript];
+							dispatch_after(
+								dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_MSEC)),
+								dispatch_get_main_queue(), ^{
+									RiarcSample *s2 = weakSelf;
+									if (!s2 || s2.wave2BDone)
+										return;
+									if (targetTab != s2.wave2BTab &&
+										targetTab != s2.wave2BCancelTab)
+										return;
+									NSPoint winPoint =
+										NSMakePoint(s2.content.frame.origin.x + 20.0,
+													s2.content.frame.origin.y + 20.0);
+									NSView *target = [s2.content hitTest:winPoint]
+														 ?: s2.content.subviews.lastObject;
+									if ([target conformsToProtocol:@protocol(NSTextInputClient)]) {
+										[(id<NSTextInputClient>)target
+												  insertText:pass
+											replacementRange:NSMakeRange(NSNotFound, 0)];
+									} else {
+										NSTimeInterval ts = NSProcessInfo.processInfo.systemUptime;
+										for (NSUInteger i = 0; i < pass.length; ++i) {
+											NSString *ch =
+												[pass substringWithRange:NSMakeRange(i, 1)];
+											NSEvent *kd = [NSEvent
+														   keyEventWithType:NSEventTypeKeyDown
+																   location:NSZeroPoint
+															  modifierFlags:0
+																  timestamp:ts + (double)i * 0.002
+															   windowNumber:s2.window.windowNumber
+																	context:nil
+																 characters:ch
+												charactersIgnoringModifiers:ch
+																  isARepeat:NO
+																	keyCode:0];
+											[target keyDown:kd];
+										}
+									}
+									dispatch_after(
+										dispatch_time(DISPATCH_TIME_NOW,
+													  (int64_t)(120 * NSEC_PER_MSEC)),
+										dispatch_get_main_queue(), ^{
+											RiarcSample *s3 = weakSelf;
+											if (!s3 || s3.wave2BDone)
+												return;
+											if (targetTab != s3.wave2BTab &&
+												targetTab != s3.wave2BCancelTab)
+												return;
+											[s3.browser
+												evaluateTab:targetTab
+													request:702
+													 script:@"document.getElementById('submit')."
+															@"click(); true"];
+										});
+								});
+						});
+				});
 		}
 	}
 	if ([type isEqualToString:@"navigation_finished"] && self.wave2ATab != 0 &&

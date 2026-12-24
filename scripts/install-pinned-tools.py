@@ -39,7 +39,8 @@ def install_node(source, downloads):
     archive = downloads / f"node-{object_name}.tar.gz"
     output_dir = source / "third_party/node/mac_arm64"
     executable = output_dir / "node-darwin-arm64/bin/node"
-    if executable.is_file():
+    marker = output_dir / ".riarc-package-sha256"
+    if executable.is_file() and marker.is_file() and marker.read_text().strip() == node["sha256"]:
         print(f"Node already installed: {executable}")
         return
     downloads.mkdir(parents=True, exist_ok=True)
@@ -52,6 +53,8 @@ def install_node(source, downloads):
     else:
         if archive.stat().st_size != node["sizeBytes"]:
             raise RuntimeError("Cached Chromium-pinned Node archive has the wrong size")
+    if output_dir.exists():
+        shutil.rmtree(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     with tarfile.open(archive, "r:gz") as tar:
         members = tar.getmembers()
@@ -66,6 +69,7 @@ def install_node(source, downloads):
         tar.extractall(output_dir, members=members)
     if not executable.is_file():
         raise RuntimeError(f"Node archive did not provide expected binary: {executable}")
+    marker.write_text(node["sha256"] + "\n")
     print(f"Installed Chromium-pinned Node at {executable}")
 
 

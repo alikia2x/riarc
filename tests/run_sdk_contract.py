@@ -1544,6 +1544,10 @@ def run_launch(executable: Path, client: Path, label: str, fixture: ContractFixt
 def _verify_imported_sqlite_state(profile_dir: Path) -> None:
     cookies_db = profile_dir / "Cookies"
     if not cookies_db.exists():
+        network_cookies_db = profile_dir / "Network" / "Cookies"
+        if network_cookies_db.exists():
+            cookies_db = network_cookies_db
+    if not cookies_db.exists():
         raise ContractFailure(f"Imported Cookies SQLite DB missing: {cookies_db}")
     with sqlite3.connect(f"file:{cookies_db}?mode=ro", uri=True) as conn:
         rows = {

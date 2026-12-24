@@ -377,7 +377,7 @@ ri_status Tab::ContextMenuExecute(uint64_t request_id, ri_context_menu_action ac
 		if (!params.link_url.is_valid())
 			return RI_NOT_READY;
 		auto navigation = ContextMenuNavigation(params.link_url, params, *rfh,
-												WindowOpenDisposition::CURRENT_TAB);
+												WindowOpenDisposition::kCurrentTab);
 		// Starting navigation invalidates the active request synchronously.
 		FinishContextMenu(true);
 		contents_->GetController().LoadURLWithParams(navigation);
@@ -394,7 +394,7 @@ ri_status Tab::ContextMenuExecute(uint64_t request_id, ri_context_menu_action ac
 		if (!out_tab)
 			return RI_INVALID_ARGUMENT;
 		auto navigation =
-			ContextMenuNavigation(url, params, *rfh, WindowOpenDisposition::NEW_BACKGROUND_TAB);
+			ContextMenuNavigation(url, params, *rfh, WindowOpenDisposition::kNewBackgroundTab);
 		const ri_handle new_id = OpenNewTab(navigation, rfh->GetSiteInstance());
 		if (!new_id)
 			return RI_NOT_READY;
@@ -431,7 +431,7 @@ ri_status Tab::ContextMenuExecute(uint64_t request_id, ri_context_menu_action ac
 		if (!search_url.is_valid())
 			return RI_NOT_READY;
 		auto navigation = ContextMenuNavigation(search_url, params, *rfh,
-												WindowOpenDisposition::NEW_FOREGROUND_TAB);
+												WindowOpenDisposition::kNewForegroundTab);
 		const ri_handle new_id = OpenNewTab(navigation, rfh->GetSiteInstance());
 		if (!new_id)
 			return RI_NOT_READY;
@@ -641,7 +641,7 @@ ri_status Tab::ContextMenuExecute(uint64_t request_id, ri_context_menu_action ac
 		if (!out_tab)
 			return RI_INVALID_ARGUMENT;
 		auto navigation = ContextMenuNavigation(params.src_url, params, *rfh,
-												WindowOpenDisposition::NEW_BACKGROUND_TAB);
+												WindowOpenDisposition::kNewBackgroundTab);
 		const ri_handle new_id = OpenNewTab(navigation, rfh->GetSiteInstance());
 		if (!new_id)
 			return RI_NOT_READY;
@@ -700,7 +700,7 @@ ri_status Tab::ContextMenuExecute(uint64_t request_id, ri_context_menu_action ac
 		if (!view_source_url.is_valid())
 			return RI_FAILED;
 		auto navigation = ContextMenuNavigation(view_source_url, params, *rfh,
-												WindowOpenDisposition::NEW_BACKGROUND_TAB);
+												WindowOpenDisposition::kNewBackgroundTab);
 		const ri_handle new_id = OpenNewTab(navigation, nullptr);
 		if (!new_id)
 			return RI_NOT_READY;
@@ -720,7 +720,7 @@ ri_status Tab::ContextMenuExecute(uint64_t request_id, ri_context_menu_action ac
 		if (!view_source_url.is_valid())
 			return RI_FAILED;
 		auto navigation = ContextMenuNavigation(view_source_url, params, *rfh,
-												WindowOpenDisposition::NEW_BACKGROUND_TAB);
+												WindowOpenDisposition::kNewBackgroundTab);
 		const ri_handle new_id = OpenNewTab(navigation, nullptr);
 		if (!new_id)
 			return RI_NOT_READY;

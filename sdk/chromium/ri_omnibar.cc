@@ -29,41 +29,41 @@ ri_omnibar_match_category ClassifyOmnibarMatchCategory(const AutocompleteMatch &
 	if (AutocompleteMatch::IsSearchType(match.type))
 		return RI_OMNIBAR_CATEGORY_SEARCH;
 	switch (match.type) {
-	case AutocompleteMatchType::BOOKMARK_TITLE:
+	case omnibox::AutocompleteMatchType::kBookmarkTitle:
 		return RI_OMNIBAR_CATEGORY_BOOKMARK;
-	case AutocompleteMatchType::HISTORY_URL:
-	case AutocompleteMatchType::HISTORY_TITLE:
-	case AutocompleteMatchType::HISTORY_BODY:
-	case AutocompleteMatchType::HISTORY_KEYWORD:
-	case AutocompleteMatchType::HISTORY_CLUSTER:
-	case AutocompleteMatchType::HISTORY_EMBEDDINGS:
-	case AutocompleteMatchType::HISTORY_EMBEDDINGS_ANSWER:
+	case omnibox::AutocompleteMatchType::kHistoryUrl:
+	case omnibox::AutocompleteMatchType::kHistoryTitle:
+	case omnibox::AutocompleteMatchType::kHistoryBody:
+	case omnibox::AutocompleteMatchType::kHistoryKeyword:
+	case omnibox::AutocompleteMatchType::kHistoryCluster:
+	case omnibox::AutocompleteMatchType::kHistoryEmbeddings:
+	case omnibox::AutocompleteMatchType::kHistoryEmbeddingsAnswer:
 		return RI_OMNIBAR_CATEGORY_HISTORY;
-	case AutocompleteMatchType::URL_WHAT_YOU_TYPED:
-	case AutocompleteMatchType::NAVSUGGEST:
-	case AutocompleteMatchType::NAVSUGGEST_PERSONALIZED:
-	case AutocompleteMatchType::TILE_NAVSUGGEST:
-	case AutocompleteMatchType::CLIPBOARD_URL:
-	case AutocompleteMatchType::OPEN_TAB:
-	case AutocompleteMatchType::TILE_MOST_VISITED_SITE:
+	case omnibox::AutocompleteMatchType::kUrlWhatYouTyped:
+	case omnibox::AutocompleteMatchType::kNavsuggest:
+	case omnibox::AutocompleteMatchType::kNavsuggestPersonalized:
+	case omnibox::AutocompleteMatchType::kTileNavsuggest:
+	case omnibox::AutocompleteMatchType::kClipboardUrl:
+	case omnibox::AutocompleteMatchType::kOpenTab:
+	case omnibox::AutocompleteMatchType::kTileMostVisitedSite:
 		return RI_OMNIBAR_CATEGORY_URL;
 	default:
 		break;
 	}
 	if (match.provider) {
 		switch (match.provider->type()) {
-		case AutocompleteProvider::TYPE_BOOKMARK:
+		case AutocompleteProvider::Type::kBookmark:
 			return RI_OMNIBAR_CATEGORY_BOOKMARK;
-		case AutocompleteProvider::TYPE_HISTORY_URL:
-		case AutocompleteProvider::TYPE_HISTORY_QUICK:
-		case AutocompleteProvider::TYPE_HISTORY_FUZZY:
-		case AutocompleteProvider::TYPE_HISTORY_CLUSTER_PROVIDER:
-		case AutocompleteProvider::TYPE_HISTORY_EMBEDDINGS:
-		case AutocompleteProvider::TYPE_SHORTCUTS:
+		case AutocompleteProvider::Type::kHistoryUrl:
+		case AutocompleteProvider::Type::kHistoryQuick:
+		case AutocompleteProvider::Type::kHistoryFuzzy:
+		case AutocompleteProvider::Type::kHistoryClusterProvider:
+		case AutocompleteProvider::Type::kHistoryEmbeddings:
+		case AutocompleteProvider::Type::kShortcuts:
 			return RI_OMNIBAR_CATEGORY_HISTORY;
-		case AutocompleteProvider::TYPE_SEARCH:
-		case AutocompleteProvider::TYPE_ON_DEVICE_HEAD:
-		case AutocompleteProvider::TYPE_VOICE_SUGGEST:
+		case AutocompleteProvider::Type::kSearch:
+		case AutocompleteProvider::Type::kOnDeviceHead:
+		case AutocompleteProvider::Type::kVoiceSuggest:
 			return RI_OMNIBAR_CATEGORY_SEARCH;
 		default:
 			break;
@@ -89,10 +89,12 @@ OmnibarSession::OmnibarSession(ri_handle id, ri_handle profile, Profile *native_
 							},
 							id));
 	AutocompleteControllerConfig config;
-	config.provider_types =
-		AutocompleteProvider::TYPE_HISTORY_URL | AutocompleteProvider::TYPE_HISTORY_QUICK |
-		AutocompleteProvider::TYPE_SEARCH | AutocompleteProvider::TYPE_KEYWORD |
-		AutocompleteProvider::TYPE_SHORTCUTS | AutocompleteProvider::TYPE_BOOKMARK;
+	config.provider_types = static_cast<int>(AutocompleteProvider::Type::kHistoryUrl) |
+							static_cast<int>(AutocompleteProvider::Type::kHistoryQuick) |
+							static_cast<int>(AutocompleteProvider::Type::kSearch) |
+							static_cast<int>(AutocompleteProvider::Type::kKeyword) |
+							static_cast<int>(AutocompleteProvider::Type::kShortcuts) |
+							static_cast<int>(AutocompleteProvider::Type::kBookmark);
 	controller = std::make_unique<AutocompleteController>(std::move(client), config);
 	controller->AddObserver(this);
 }
@@ -283,11 +285,11 @@ ri_status OmnibarAccept(ri_handle id, uint64_t generation, uint64_t candidate, r
 			AutocompleteInput::SplitKeywordFromInput(match.fill_into_edit, true, &remaining_input);
 			const std::string extension_input =
 				(match.provider &&
-				 match.provider->type() == AutocompleteProvider::TYPE_UNSCOPED_EXTENSION)
+				 match.provider->type() == AutocompleteProvider::Type::kUnscopedExtension)
 					? base::UTF16ToUTF8(match.fill_into_edit)
 					: base::UTF16ToUTF8(remaining_input);
 			extensions::ExtensionOmniboxEventRouter::OnInputEntered(
-				tab->contents(), ext_id, extension_input, WindowOpenDisposition::CURRENT_TAB);
+				tab->contents(), ext_id, extension_input, WindowOpenDisposition::kCurrentTab);
 			session.Cancel();
 			*out = target;
 			return RI_OK;

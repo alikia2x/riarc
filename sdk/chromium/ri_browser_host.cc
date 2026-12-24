@@ -110,6 +110,7 @@ public:
 		if (on_approved)
 			std::move(on_approved).Run(source);
 	}
+	bool IsTabClosable(const tabs::TabInterface *) const override { return true; }
 
 private:
 	raw_ptr<BrowserWindowInterface> browser_ = nullptr;
@@ -258,8 +259,7 @@ public:
 		return nullptr;
 	}
 	void ShowAvatarBubbleFromAvatarButton(bool) override {}
-	void MaybeShowProfileSwitchIPH() override {}
-	void MaybeShowSupervisedUserProfileSignInIPH() override {}
+	PinnedToolbarActions *GetPinnedToolbarActions() override { return nullptr; }
 	void ShowHatsDialog(const std::string &, const std::optional<std::string> &,
 						const std::optional<uint64_t>, base::OnceClosure, base::OnceClosure,
 						const SurveyBitsData &, const SurveyStringData &) override {}
@@ -773,9 +773,8 @@ tabs::TabInterface *SdkTabList::OpenTab(const GURL &url, int index, bool foregro
 	auto *child_tab = child.get();
 	engine.tabs.emplace(new_id, std::move(child));
 	AddTabAt(child_tab->tab_interface(), index, foreground);
-	const WindowOpenDisposition disposition = foreground
-												  ? WindowOpenDisposition::NEW_FOREGROUND_TAB
-												  : WindowOpenDisposition::NEW_BACKGROUND_TAB;
+	const WindowOpenDisposition disposition = foreground ? WindowOpenDisposition::kNewForegroundTab
+														 : WindowOpenDisposition::kNewBackgroundTab;
 	if (opener_tab && opener_tab != child_tab) {
 		opener_tab->EmitPopupCreated(new_id, url, disposition);
 	} else {
@@ -903,6 +902,10 @@ std::optional<tab_groups::TabGroupVisualData>
 SdkTabList::GetTabGroupVisualData(tab_groups::TabGroupId) {
 	return std::nullopt;
 }
+std::optional<split_tabs::SplitTabVisualData>
+SdkTabList::GetSplitTabVisualData(split_tabs::SplitTabId) {
+	return std::nullopt;
+}
 gfx::Range SdkTabList::GetTabGroupTabIndices(tab_groups::TabGroupId) {
 	return gfx::Range(0, 0);
 }
@@ -911,7 +914,8 @@ SdkTabList::CreateTabGroup(const std::vector<tabs::TabHandle> &) {
 	return std::nullopt;
 }
 std::optional<split_tabs::SplitTabId>
-SdkTabList::CreateSplit(const std::vector<tabs::TabHandle> &) {
+SdkTabList::CreateSplit(const std::vector<tabs::TabHandle> &,
+						const split_tabs::SplitTabVisualData &) {
 	return std::nullopt;
 }
 void SdkTabList::SetTabGroupVisualData(tab_groups::TabGroupId,
@@ -1140,14 +1144,14 @@ base::WeakPtr<BrowserWindowInterface> SdkBrowserHost::GetWeakPtr() {
 content::WebContents *
 SdkBrowserHost::OpenURL(const content::OpenURLParams &params,
 						base::OnceCallback<void(content::NavigationHandle &)> callback) {
-	if (params.disposition == WindowOpenDisposition::CURRENT_TAB) {
+	if (params.disposition == WindowOpenDisposition::kCurrentTab) {
 		if (auto *active = static_cast<SdkTabInterface *>(tab_list_->GetActiveTab());
 			active && active->owner()) {
 			return active->owner()->OpenURLFromTab(active->GetContents(), params,
 												   std::move(callback));
 		}
 	}
-	const bool foreground = params.disposition != WindowOpenDisposition::NEW_BACKGROUND_TAB;
+	const bool foreground = params.disposition != WindowOpenDisposition::kNewBackgroundTab;
 	if (auto *tab = tab_list_->OpenTab(params.url, tab_list_->GetTabCount(), foreground)) {
 		return tab->GetContents();
 	}

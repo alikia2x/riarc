@@ -34,6 +34,11 @@
 #include <vector>
 
 class GURL;
+namespace extensions {
+class AppTabHelper;
+}
+class ManagePasswordsUIController;
+class OneTimePermissionsTrackerHelper;
 class Profile;
 class TabListInterface;
 
@@ -443,8 +448,8 @@ public:
 	void EmitDevToolsActivateRequested(const ri_devtools_state &state);
 
 	void FindInPage(const char *query, bool forward, bool match_case, bool find_next);
-	void FindReply(content::WebContents *web_contents, int request_id, int number_of_matches,
-				   const gfx::Rect &, int active_match_ordinal, bool final_update) override;
+	void DidReceiveFindReply(int request_id, int number_of_matches, const gfx::Rect &,
+							 int active_match_ordinal, bool final_update) override;
 
 	void RequestMediaAccessPermission(content::WebContents *web_contents,
 									  const content::MediaStreamRequest &request,
@@ -526,6 +531,9 @@ private:
 	void ResetHangState();
 
 	std::unique_ptr<ContextMenuRequest> active_context_menu_;
+	std::unique_ptr<OneTimePermissionsTrackerHelper> one_time_permissions_tracker_;
+	std::unique_ptr<extensions::AppTabHelper> app_tab_helper_;
+	std::unique_ptr<ManagePasswordsUIController> manage_passwords_ui_controller_;
 	ri_handle id_;
 	ri_handle profile_;
 	std::optional<AutocompleteMatch> accepted_match_;

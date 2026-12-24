@@ -480,7 +480,7 @@ public:
 		if (extensions::Command::IsActionRelatedCommand(command_name)) {
 			return TriggerActionCommand(extension_id);
 		}
-		CommandExecuted(extension_id, command_name);
+		CommandExecuted(extension_id, command_name, ui::Accelerator());
 		return true;
 	}
 
