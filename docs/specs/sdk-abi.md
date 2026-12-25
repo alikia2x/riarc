@@ -1,256 +1,172 @@
-# SDK Interface Specification (C ABI & Arc Capabilities)
+# SDK Interface Specification (C ABI)
 
-This document specifies the stable C Application Binary Interface (ABI) exported by the riarc Chromium SDK and consumed by the native AppKit client.
+- DocType: reference
+- Reviewed: false
+- Updated: 2026-12-25
 
-All C header definitions reside in `sdk/include/riarc.h`.
-Indentation standard: Real tabs (`\t`), 4-column tab width.
+The RiArc browser engine exports a versioned C Application Binary Interface (ABI) defined in `sdk/include/riarc.h` and consumed by the native macOS client.
+
+Indentation standard in `sdk/include/riarc.h`: real tabs (`\t`) with 4-column tab width.
 
 ## Architecture and Versioning Strategy
 
-The boundary maintains a strict separation:
-1. Chromium C++ types (`content::WebContents*`, `Profile*`) never cross into client code.
-2. The client interacts solely with opaque 64-bit integer handles (`ri_handle`), plain structs, and versioned function tables.
-3. ABI v2 (`RI_API_VERSION_2 2u`) is the single supported interface. Unsupported version requests return null.
-4. Kernel upgrade acceptance freezes the v2 header, native client, and test fixture.
+The C ABI boundary enforces four invariants:
 
-The current v2 implementation supports profile lifecycle, native view attachment
-and detachment, visibility, focus, navigation, script evaluation, live favicon
-events, profile favicon cache lookup, and application quit. Optional operations
-without an implementation are null in the function table. The feature
-descriptions below describe the remaining interface design.
+1. Engine C++ types never cross into client code.
+2. Clients interact exclusively through opaque 64-bit integer handles (`ri_handle`), plain C structs, and versioned function tables.
+3. ABI v2 (`RI_API_VERSION_2`, value `2u`) is the single supported interface. Requests for unsupported versions return `NULL`.
+4. Structs that grow across ABI v2 revisions carry a `struct_size` field and append new fields at the end. Callers zero-initialize caller-supplied structs, set `struct_size = sizeof(...)`, and check capability bits in `ri_sdk_info.capabilities` before calling optional features.
 
-## Types and Capabilities
-
-### Handles and Return Codes
-- `ri_handle`: Monotonically increasing 64-bit identifier. Never recycled within a process lifetime.
-- `ri_status`:
-  - `RI_OK (0)`: Operation accepted and succeeded.
-  - `RI_INVALID_ARGUMENT (1)`: Null pointer or invalid value.
-  - `RI_INVALID_HANDLE (2)`: Handle does not exist or has been closed.
-  - `RI_WRONG_THREAD (3)`: Invoked outside the main UI thread.
-  - `RI_NOT_READY (4)`: Subsystem or target not initialized.
-  - `RI_BUSY (5)`: Profile has open tabs or operation is pending.
-  - `RI_UNSUPPORTED (6)`: Feature not supported by this build.
-  - `RI_CANCELLED (7)`: User or system cancelled.
-  - `RI_FAILED (8)`: Underlying engine failure.
-
-### Capability Flags (`ri_sdk_info.capabilities`)
-- `RI_CAP_NATIVE_VIEW`: Can attach Cocoa NSView.
-- `RI_CAP_PERSISTENT_PROFILES`: Isolated on-disk profiles.
-- `RI_CAP_NAVIGATION`: Full navigation, history, and reload.
-- `RI_CAP_JAVASCRIPT`: Isolated-world script execution.
-- `RI_CAP_POPUP_CONTENTS`: Opener-preserving popup adoption.
-- `RI_CAP_APPLICATION_EVENTS`: Dock reopen, URL launch events.
-- `RI_CAP_FAVICON`: Favicon bitmap/URL extraction and profile cache lookup.
-- `RI_CAP_AUDIO_MONITOR`: Tab audio playback state detection.
-- `RI_CAP_MUTING`: Per-tab audio muting.
-- `RI_CAP_FIND_IN_PAGE`: In-page search with match counts.
-- `RI_CAP_DOWNLOADS`: Download lifecycle delegation.
-- `RI_CAP_PERMISSIONS`: Native permission prompts (Camera, Mic, Location).
-- `RI_CAP_CONTEXT_MENU`: Native NSMenu context menu delegation.
-- `RI_CAP_DEVTOOLS`: Chrome DevTools inspection.
-- `RI_CAP_ZOOM`: Page scale and zoom control.
-- `RI_CAP_NAVIGATION_POLICY`: Interception of departing cross-origin links for Peek.
-
-## Arc Workflow Feature Mapping
-
-### 1. Visual Indicators and Loading State
-- Event `RI_FAVICON_CHANGED`: Chromium's `ContentFaviconDriver` loads icons through the tab's profile and favicon cache. The event supplies the icon URL in `url` and borrowed PNG bytes in `favicon_png` / `favicon_png_size`. The PNG encodes the driver's 2x representation when available and falls back to 1x. Empty bytes clear the icon on document changes or removal. Clients copy bytes during the callback; they do not download favicon URLs themselves. Closing a tab or changing its document generation invalidates queued icon events.
-- Functions `favicon_open`, `favicon_query`, `favicon_cancel`, and `favicon_close`: Read icons already associated with a page URL in the profile's Chromium favicon database. The query path performs no network request and does not require a live `WebContents`, so omnibar history rows and dormant pinned tabs can resolve icons. See the Favicon Cache Service section.
-- Event `RI_LOAD_PROGRESS_CHANGED`: Delivers normalized progress from 0.0 to 1.0 via `event->progress`.
-- Event `RI_NAV_STATE_CHANGED`: Supplies the bit flags `RI_NAV_CAN_GO_BACK`, `RI_NAV_CAN_GO_FORWARD`, and `RI_NAV_IS_LOADING` in `event->code`. The SDK publishes changes to history availability and loading state, including same-document navigation. Clients retain the state per tab and show the active tab's state in the sidebar controls.
-- Function `tab_stop`: Halts ongoing page loading.
-
-### 2. Audio Indicators and Tab Muting
-- Event `RI_AUDIO_STATE_CHANGED`: Fired when a tab starts or stops emitting sound. Enables animated equalizer icons in the sidebar.
-- Functions `tab_set_muted` and `tab_is_muted`: Allows one-click muting of noisy background tabs.
-
-### 3. Peek and Little Arc (Navigation Policy Interception)
-When clicking a link inside a Pinned Tab that leads outside the pinned anchor domain, Arc presents the destination inside a modal Peek card rather than navigating in-place.
-- Event `RI_NAVIGATION_POLICY_REQUESTED`: Emitted before navigation commits.
-- Function `tab_respond_navigation_policy(request_id, decision)`:
-  - `RI_NAV_DECISION_ALLOW`: Proceeds with in-place navigation.
-  - `RI_NAV_DECISION_CANCEL`: Aborts the navigation.
-  - `RI_NAV_DECISION_OPEN_IN_NEW_TAB`: Opens destination as an unpinned Today tab.
-  - `RI_NAV_DECISION_OPEN_IN_PEEK`: Client spawns an overlay Peek card to render the target.
-
-### 4. Native Context Menus
-Clients present native OS menus (AppKit `NSMenu` on macOS) rather than Chromium Views menus.
-- Event `RI_CONTEXT_MENU_REQUESTED`: Delivers `request_id`, web-view-relative top-left DIP coordinates (`x`, `y`), unified capability and editing bitmask (`flags`), validated `link_url`, media `src_url`, `selection_text`, `search_provider_name`, and dynamic `ri_context_menu_item` tree (`dynamic_items`, `dynamic_item_count`).
-- The client presents a native context menu (on macOS using `NSMenu.popUpContextMenu` for automatic system Services integration and native Speech controls) and completes every request once via `tab_context_menu_execute(tab, request_id, action, dynamic_command_id, &out_tab)` (handling built-in actions and `RI_CONTEXT_ACTION_DYNAMIC` items) or `tab_context_menu_dismiss(tab, request_id)`.
-- Function `tab_execute_edit_command(tab, "Undo" | "Redo" | "Cut" | "Copy" | "Paste" | "PasteAndMatchStyle" | "Delete" | "SelectAll" | "Unselect")`: Dispatches standard editing actions back to the focused `WebContents`.
-
-### 5. Find in Page
-- Function `tab_find(tab, query, forward, match_case, find_next)`: Starts or advances in-page search.
-- Event `RI_FIND_RESULT`: Returns `number_of_matches`, `active_match_ordinal`, and `final_update`.
-- Function `tab_stop_find(tab, clear_selection)`: Dismisses search highlighting.
-
-### 6. Native Permission Requests
-- Event `RI_PERMISSION_REQUESTED`: Relays site requests for Camera, Microphone, Geolocation, or Notifications.
-- Function `tab_respond_permission(request_id, decision)`: Responds with `ALLOW_ONCE`, `ALLOW_PERSISTENT`, or `DENY`.
-
-### 7. Download Management
-- Event `RI_DOWNLOAD_UPDATED`: Streams progress (`received_bytes`, `total_bytes`), target path, MIME type, and state (`IN_PROGRESS`, `COMPLETED`, `CANCELLED`, `FAILED`).
-- Functions `download_pause`, `download_resume`, `download_cancel`: Controls active downloads.
-
-### 8. DevTools and Zoom
-- Functions `tab_show_devtools`, `tab_close_devtools`, `tab_inspect_element_at`: Opens detached or docked Chrome DevTools for developer inspection.
-- Functions `tab_set_zoom` and `tab_get_zoom`: Controls page scale (Cmd + / Cmd -).
-
-## Function Table Definitions
-
-### ABI v2 Complete Arc Suite (`ri_api_v2`)
-```c
-typedef struct ri_api_v2 {
-	uint32_t struct_size;
-	uint32_t api_version;
-
-	/* Runtime and events */
-	ri_status (*get_info)(ri_sdk_info* info);
-	ri_status (*set_event_callback)(ri_event_callback callback, void* context);
-
-	/* Profile management */
-	ri_status (*profile_open)(const char* profile_key, ri_handle* profile);
-	ri_status (*profile_close)(ri_handle profile);
-
-	/* Tab lifecycle and view hierarchy */
-	ri_status (*tab_create)(ri_handle profile, const char* url, ri_handle* tab);
-	ri_status (*tab_close)(ri_handle tab);
-	ri_status (*tab_attach)(ri_handle tab, void* parent_view);
-	ri_status (*tab_detach)(ri_handle tab);
-	ri_status (*tab_set_visible)(ri_handle tab, int visible);
-	ri_status (*tab_focus)(ri_handle tab);
-	ri_status (*tab_resign_focus)(ri_handle tab);
-
-	/* Navigation controls */
-	ri_status (*tab_navigate)(ri_handle tab, const char* url);
-	ri_status (*tab_stop)(ri_handle tab);
-	ri_status (*tab_reload)(ri_handle tab, int ignore_cache);
-	ri_status (*tab_back)(ri_handle tab);
-	ri_status (*tab_forward)(ri_handle tab);
-
-	/* Audio and muting */
-	ri_status (*tab_set_muted)(ri_handle tab, int muted);
-	ri_status (*tab_is_muted)(ri_handle tab, int* muted);
-
-	/* Navigation policy (Peek link routing) */
-	ri_status (*tab_respond_navigation_policy)(uint64_t request_id,
-											  ri_navigation_policy_decision decision);
-
-	/* Find in page */
-	ri_status (*tab_find)(ri_handle tab,
-						  const char* query,
-						  int forward,
-						  int match_case,
-						  int find_next);
-	ri_status (*tab_stop_find)(ri_handle tab, int clear_selection);
-
-	/* Context menu commands */
-	ri_status (*tab_execute_edit_command)(ri_handle tab, const char* command);
-
-	/* Permissions */
-	ri_status (*tab_respond_permission)(uint64_t request_id,
-										ri_permission_decision decision);
-
-	/* Downloads */
-	ri_status (*download_cancel)(uint64_t download_id);
-	ri_status (*download_pause)(uint64_t download_id);
-	ri_status (*download_resume)(uint64_t download_id);
-
-	/* Page zoom */
-	ri_status (*tab_set_zoom)(ri_handle tab, double factor);
-	ri_status (*tab_get_zoom)(ri_handle tab, double* factor);
-
-	/* DevTools */
-	ri_status (*tab_show_devtools)(ri_handle tab, int detached);
-	ri_status (*tab_close_devtools)(ri_handle tab);
-	ri_status (*tab_inspect_element_at)(ri_handle tab, int x, int y);
-
-	/* JavaScript evaluation */
-	ri_status (*tab_evaluate_javascript)(ri_handle tab,
-										 uint64_t request_id,
-										 const char* script);
-
-	/* Application */
-	ri_status (*request_quit)(void);
-
-	/* Profile-scoped omnibar */
-	ri_status (*omnibar_open)(ri_handle profile, ri_omnibar_callback callback, void *context,
-							  ri_handle *session);
-	ri_status (*omnibar_close)(ri_handle session);
-	ri_status (*omnibar_query)(ri_handle session, uint64_t request_id, const char *text,
-							   size_t cursor_utf8, ri_handle active_tab);
-	ri_status (*omnibar_cancel)(ri_handle session);
-	ri_status (*omnibar_accept)(ri_handle session, uint64_t generation, uint64_t candidate_id,
-								ri_handle target_tab, ri_handle *out_tab);
-
-	/* Profile-scoped favicon cache lookup */
-	ri_status (*favicon_open)(ri_handle profile, ri_favicon_callback callback, void *context,
-							  ri_handle *session);
-	ri_status (*favicon_close)(ri_handle session);
-	ri_status (*favicon_query)(ri_handle session, uint64_t request_id, const char *page_url);
-	ri_status (*favicon_cancel)(ri_handle session);
-
-	/* Context menu commands and request completion */
-	ri_status (*tab_context_menu_execute)(ri_handle tab, uint64_t request_id,
-										  ri_context_menu_action action, int32_t dynamic_command_id,
-										  ri_handle *out_tab);
-	ri_status (*tab_context_menu_dismiss)(ri_handle tab, uint64_t request_id);
-} ri_api_v2;
-```
-
-## Engine Entry Points
+### Engine Entry Points
 
 ```c
-/* Versioned function table retrieval */
-const void* ri_get_api_versioned(uint32_t requested_version);
+const void *ri_get_api_versioned(uint32_t requested_version);
 
-/* Forward engine startup */
 typedef struct ri_engine_config {
 	uint32_t struct_size;
 	int argc;
-	const char* const* argv;
-	void (*on_engine_ready)(void* context, const ri_api_v2* api);
-	void (*on_engine_shutdown)(void* context);
-	void* context;
+	const char *const *argv;
+	void (*on_engine_ready)(void *context, const ri_api_v2 *api);
+	void (*on_engine_shutdown)(void *context);
+	void *context;
 } ri_engine_config;
 
-ri_status ri_engine_run(const ri_engine_config* config);
+ri_status ri_engine_run(const ri_engine_config *config);
+
+typedef int (*ri_client_start_v2_fn)(const ri_api_v2 *api);
+typedef void (*ri_client_stop_fn)(void);
 ```
 
-The client executable owns `main()` and calls `ri_engine_run` once on the main thread. The call blocks for the lifetime of the browser. `on_engine_ready` fires after browser services are available and receives the versioned table; the client creates its windows from that callback. `on_engine_shutdown` fires while the engine is still alive, immediately before SDK teardown.
+The client executable owns `main()` and calls `ri_engine_run` once on the main thread. The call blocks for the lifetime of the browser. `on_engine_ready` fires once browser services are ready and delivers the `ri_api_v2` function table. `on_engine_shutdown` fires while the engine is still alive, immediately before SDK teardown. The host-started callbacks (`ri_client_start_v2_fn`, `ri_client_stop_fn`) support contract-test dylib injection in non-release builds.
+
+## Handles, Status Codes, and Capabilities
+
+### Handles and Return Codes
+
+- `ri_handle`: Monotonically increasing 64-bit identifier (`uint64_t`), never recycled within a process lifetime. Zero indicates an absent handle.
+- `ri_status`:
+  - `RI_OK` (`0`): Operation accepted and succeeded.
+  - `RI_INVALID_ARGUMENT` (`1`): Null pointer, invalid `struct_size`, or out-of-range value.
+  - `RI_INVALID_HANDLE` (`2`): Handle or request ID does not exist or has been closed.
+  - `RI_WRONG_THREAD` (`3`): Invoked outside the main UI thread.
+  - `RI_NOT_READY` (`4`): Subsystem or target profile is not initialized.
+  - `RI_BUSY` (`5`): Profile has open tabs or windows, or a conflicting lifecycle operation is pending.
+  - `RI_UNSUPPORTED` (`6`): Feature is not supported on this platform or build.
+  - `RI_CANCELLED` (`7`): Operation cancelled by user or host.
+  - `RI_FAILED` (`8`): Underlying engine failure.
+- `ri_renderer_exit_reason`: Delivered in `ri_event.code` for `RI_RENDERER_TERMINATED` (`RI_RENDERER_EXIT_UNKNOWN`, `RI_RENDERER_EXIT_NORMAL`, `RI_RENDERER_EXIT_ABNORMAL`, `RI_RENDERER_EXIT_CRASHED`, `RI_RENDERER_EXIT_KILLED`, `RI_RENDERER_EXIT_OUT_OF_MEMORY`, `RI_RENDERER_EXIT_LAUNCH_FAILED`).
+
+### SDK Info and Capability Flags (`ri_sdk_info.capabilities`)
+
+`get_info` populates `ri_sdk_info` with `api_version`, the 64-bit `capabilities` bitmask, and engine identification strings (`engine`, `engine_version`, `engine_revision`). The table below lists every capability bit defined in `sdk/include/riarc.h`.
+
+| Bit Range | Capability Flags | Feature Area |
+| :--- | :--- | :--- |
+| 0 to 6 | `RI_CAP_NATIVE_VIEW`, `RI_CAP_PERSISTENT_PROFILES`, `RI_CAP_NAVIGATION`, `RI_CAP_JAVASCRIPT`, `RI_CAP_POPUP_CONTENTS`, `RI_CAP_APPLICATION_EVENTS`, `RI_CAP_FAVICON` | Core hosting, profiles, navigation, isolated JS, popups, app events, favicons |
+| 7 to 15 | `RI_CAP_AUDIO_MONITOR`, `RI_CAP_MUTING`, `RI_CAP_FIND_IN_PAGE`, `RI_CAP_DOWNLOADS`, `RI_CAP_PERMISSIONS`, `RI_CAP_CONTEXT_MENU`, `RI_CAP_DEVTOOLS`, `RI_CAP_ZOOM`, `RI_CAP_NAVIGATION_POLICY` | Audio state, muting, find, downloads, permissions, context menus, DevTools, zoom, Peek policy |
+| 16 to 24 | `RI_CAP_SITE_DATA`, `RI_CAP_HISTORY`, `RI_CAP_HANG_MONITOR`, `RI_CAP_PUBLIC_SUFFIX`, `RI_CAP_DEVTOOLS_PANELS`, `RI_CAP_PAGE_CAPTURE`, `RI_CAP_SECURITY_INFO`, `RI_CAP_NAVIGATION_STACK`, `RI_CAP_DEVTOOLS_HOSTING` | Site data, paginated history, hang monitor, PSL domain match, targeted DevTools panels, capture, TLS security, nav stack, native DevTools hosting |
+| 25 to 32 | `RI_CAP_PERMISSION_DISMISS`, `RI_CAP_THEME_COLOR`, `RI_CAP_OMNIBAR_METADATA`, `RI_CAP_CAPTURE_RESIZE`, `RI_CAP_DOCK_MENU`, `RI_CAP_WINDOW_HOST`, `RI_CAP_NAVIGATION_LIFECYCLE`, `RI_CAP_EDITABLE_STATE` | Permission dismiss, theme colors, omnibar categories/inline completion, GPU capture resize, Dock menu, headless window host, nav commit/abort events, focused editable query |
+| 33 to 37 | `RI_CAP_EXTENSIONS`, `RI_CAP_EXTENSION_COMMANDS`, `RI_CAP_EXTENSION_OMNIBOX`, `RI_CAP_UNLIMITED_HISTORY`, `RI_CAP_BROWSER_IMPORT` | MV3 extensions, `chrome.commands`, extension omnibox, unlimited history retention, async batch browser import |
+| 38 to 45 | `RI_CAP_HTTP_AUTH`, `RI_CAP_JS_DIALOGS`, `RI_CAP_COLOR_CHOOSER`, `RI_CAP_PICTURE_IN_PICTURE`, `RI_CAP_SAVE_PAGE`, `RI_CAP_DOWNLOAD_PREFS`, `RI_CAP_PASSWORD_PROMPTS`, `RI_CAP_AUTOFILL_PROMPTS` | HTTP auth, JS dialogs and `beforeunload`, color chooser, Picture-in-Picture, Save Web Page, download prefs, password and autofill prompts |
+
+On macOS, the engine uses its built-in in-page color picker, omits `RI_CAP_COLOR_CHOOSER` from `ri_sdk_info.capabilities`, and returns `RI_UNSUPPORTED` from `tab_respond_color_chooser`. All other 45 capability flags are advertised.
+
+## Event Catalog (`ri_event` and `ri_event_type`)
+
+Events are delivered asynchronously on the main UI thread via `ri_event_callback(void *context, const ri_event *event)`. Common fields on `ri_event` include `struct_size`, `type`, `profile`, `tab`, `related_tab`, `request_id`, `code`, `text`, `url`, `progress`, `boolean_flag`, `page_url`, and typed payload pointers.
+
+The table below groups all `ri_event_type` values and their payload structs.
+
+| Category | Event Types | Payload Fields |
+| :--- | :--- | :--- |
+| Core lifecycle | `RI_PROFILE_READY`, `RI_TITLE_CHANGED`, `RI_SCRIPT_RESULT`, `RI_POPUP_CREATED`, `RI_RENDERER_TERMINATED`, `RI_CLOSE_REQUESTED` | `profile`, `tab`, `related_tab`, `request_id`, `code`, `text`, `url` |
+| Application events | `RI_APP_REOPEN_REQUESTED`, `RI_OPEN_URL_REQUESTED`, `RI_NEW_TAB_REQUESTED`, `RI_NEW_WINDOW_REQUESTED` | `url` (for `RI_OPEN_URL_REQUESTED`) |
+| Navigation and loading | `RI_NAVIGATION_STARTED`, `RI_NAVIGATION_FINISHED`, `RI_NAVIGATION_COMMITTED`, `RI_NAVIGATION_ABORTED`, `RI_LOAD_PROGRESS_CHANGED`, `RI_NAV_STATE_CHANGED` | `progress` (0.0 to 1.0), `code` (`RI_NAV_CAN_GO_BACK`, `RI_NAV_CAN_GO_FORWARD`, `RI_NAV_IS_LOADING`), `navigation` (`ri_navigation_data`) |
+| Visual and media | `RI_FAVICON_CHANGED`, `RI_THEME_COLOR_CHANGED`, `RI_AUDIO_STATE_CHANGED`, `RI_FULLSCREEN_CHANGED`, `RI_PIP_STATE_CHANGED` | `favicon_png` and `favicon_png_size`, `page_url`, `theme_color` (`ri_theme_color`), `boolean_flag` |
+| Interactive routing | `RI_NAVIGATION_POLICY_REQUESTED`, `RI_CONTEXT_MENU_REQUESTED`, `RI_FIND_RESULT`, `RI_ZOOM_CHANGED`, `RI_RENDERER_UNRESPONSIVE`, `RI_RENDERER_RESPONSIVE` | `request_id`, `context_menu` (`ri_context_menu_data`), `find_result` (`ri_find_data`), `progress` (zoom factor) |
+| Permissions and downloads | `RI_PERMISSION_REQUESTED`, `RI_PERMISSION_CANCELLED`, `RI_DOWNLOAD_UPDATED`, `RI_SITE_DATA_CLEARED`, `RI_HISTORY_CLEARED` | `code` (`ri_permission_type`), `download` (`ri_download_data`), `boolean_flag` (`ri_site_data_scope`) |
+| DevTools | `RI_DEVTOOLS_STATE_CHANGED`, `RI_DEVTOOLS_ACTIVATE_REQUESTED` | `devtools` (`ri_devtools_state`) |
+| MV3 extensions | `RI_EXTENSIONS_CHANGED`, `RI_EXTENSION_POPUP_OPENED`, `RI_EXTENSION_POPUP_RESIZED`, `RI_EXTENSION_POPUP_CLOSED`, `RI_EXTENSION_PROMPT_REQUESTED`, `RI_EXTENSION_PROMPT_CANCELLED`, `RI_EXTENSION_INSTALL_COMPLETED`, `RI_EXTENSION_INSTALL_FAILED` | `extension_popup` (`ri_extension_popup_data`), `extension_prompt` (`ri_extension_prompt_data`), `text` |
+| Web platform prompts | `RI_AUTH_REQUESTED`, `RI_AUTH_CANCELLED`, `RI_JS_DIALOG_REQUESTED`, `RI_JS_DIALOG_CANCELLED`, `RI_BEFOREUNLOAD_COMPLETED`, `RI_COLOR_CHOOSER_REQUESTED`, `RI_COLOR_CHOOSER_CANCELLED`, `RI_PASSWORD_PROMPT_REQUESTED`, `RI_PASSWORD_PROMPT_CANCELLED`, `RI_AUTOFILL_PROMPT_REQUESTED`, `RI_AUTOFILL_PROMPT_CANCELLED` | `auth_challenge` (`ri_auth_challenge_data`), `js_dialog` (`ri_js_dialog_data`), `color_chooser` (`ri_color_chooser_data`), `password_prompt` (`ri_password_prompt_data`), `autofill_prompt` (`ri_autofill_prompt_data`), `boolean_flag` |
+
+## Feature Contracts
+
+### Navigation, Security, Theme Color, and Page Capture
+
+- Navigation controls (`tab_navigate`, `tab_stop`, `tab_reload`, `tab_back`, `tab_forward`) report progress via `RI_LOAD_PROGRESS_CHANGED`, history and loading flags via `RI_NAV_STATE_CHANGED`, and commit/abort details (document epoch, same-document flag, error page flag, network error code) via `RI_NAVIGATION_COMMITTED` and `RI_NAVIGATION_ABORTED`.
+- `tab_get_navigation_stack` invokes `ri_navigation_stack_callback` synchronously with the tab's authoritative back/forward entries (`ri_navigation_entry`), and `tab_go_to_navigation_index` jumps directly to a stack index.
+- `tab_get_security_info` invokes `ri_security_info_callback` synchronously with `ri_security_info` (`ri_security_state`, certificate status flags, subject/issuer names, validity timestamps, and DER-encoded `ri_der_certificate` chain).
+- `tab_get_theme_color` and `RI_THEME_COLOR_CHANGED` deliver `ri_theme_color` containing the effective resolved sRGB color along with separate page meta theme-color and main-frame background channels.
+- `tab_capture_page` captures viewports (`RI_CAPTURE_VIEWPORT`, with optional DIP clip rectangle and GPU-side `target_pixel_width` / `target_pixel_height` downscaling), full pages (`RI_CAPTURE_FULL_PAGE`), or mobile portrait frames (`RI_CAPTURE_PORTRAIT`), delivering borrowed PNG bytes in `ri_capture_result`. `tab_cancel_capture` cancels an in-flight capture (`request_id=0` cancels any active capture on the tab).
+
+### Headless Window Host Registration
+
+- `window_register`, `window_unregister`, `window_set_active`, and `window_sync_tabs` mirror native client windows and ordered tab lists into the engine without creating engine-owned OS windows.
+- `set_dock_menu_callback` registers a `ri_dock_menu_callback` returning a `+1` retained platform menu object cast to `void *`, or `NULL` to restore the standard Dock menu.
+
+### Navigation Policy (Peek) and Context Menus
+
+- `RI_NAVIGATION_POLICY_REQUESTED` fires before cross-origin navigations commit. Clients complete each request with `tab_respond_navigation_policy(request_id, decision)` using `RI_NAV_DECISION_ALLOW`, `RI_NAV_DECISION_CANCEL`, `RI_NAV_DECISION_OPEN_IN_NEW_TAB`, or `RI_NAV_DECISION_OPEN_IN_PEEK`.
+- `RI_CONTEXT_MENU_REQUESTED` supplies top-left DIP coordinates (`x`, `y`), the 64-bit capability/media/spellcheck flag mask (`RI_CONTEXT_FLAG_*`), link/media/page/frame URLs, selection text, search provider name, misspelled word and dictionary suggestions, and a recursive `ri_context_menu_item` tree for dynamic extension items.
+- Clients complete every context menu request once via `tab_context_menu_execute(tab, request_id, action, dynamic_command_id, &out_tab)` (covering built-in `ri_context_menu_action` values and `RI_CONTEXT_ACTION_DYNAMIC`) or `tab_context_menu_dismiss(tab, request_id)`.
+- `tab_execute_edit_command` dispatches standard edit and print commands (`"Undo"`, `"Redo"`, `"Cut"`, `"Copy"`, `"Paste"`, `"PasteAndMatchStyle"`, `"Delete"`, `"SelectAll"`, `"Unselect"`, `"Print"`). `tab_is_focused_element_editable` queries whether the tab's active DOM element accepts text input.
+
+### Permissions, Site Data, Downloads, and Save Page
+
+- `RI_PERMISSION_REQUESTED` relays requests across 17 `ri_permission_type` values (geolocation, notifications, audio/video/display capture, clipboard, automatic downloads, MIDI sysex, window management, idle detection, local fonts, keyboard/pointer lock, local/loopback network, sensors, storage access). Clients respond with `tab_respond_permission` (`RI_PERMISSION_DENY`, `RI_PERMISSION_ALLOW_ONCE`, `RI_PERMISSION_ALLOW_PERSISTENT`, `RI_PERMISSION_DISMISS`).
+- `profile_get_site_permission` and `profile_set_site_permission` read and update stored per-origin permissions (`RI_SITE_PERMISSION_ASK`, `RI_SITE_PERMISSION_ALLOW`, `RI_SITE_PERMISSION_BLOCK`).
+- `profile_clear_site_data`, `profile_clear_site_cache`, and `profile_clear_site_cookies` clear origin storage and emit `RI_SITE_DATA_CLEARED` with `ri_site_data_scope`.
+- `RI_DOWNLOAD_UPDATED` streams `ri_download_data` (`download_id`, `ri_download_state`, byte counts, target path, MIME type, file name). `download_pause`, `download_resume`, and `download_cancel` control active downloads. `profile_get_download_prefs` and `profile_set_download_prefs` read and configure the profile download directory and ask-where-to-save preference.
+- `tab_save_page` writes the active document to disk in `RI_SAVE_PAGE_HTML_ONLY`, `RI_SAVE_PAGE_COMPLETE_HTML`, or `RI_SAVE_PAGE_MHTML` format.
+
+### Native DevTools Hosting
+
+- `tab_show_devtools`, `tab_close_devtools`, `tab_inspect_element_at`, `tab_is_devtools_open`, and `tab_devtools_action` (`RI_DEVTOOLS_ACTION_TOGGLE`, `SHOW`, `SHOW_CONSOLE`, `SHOW_NETWORK`, `SHOW_ELEMENTS`, `INSPECT`) control DevTools lifecycle and panel selection.
+- `tab_get_devtools_state`, `tab_attach_devtools`, `tab_set_devtools_visible`, `tab_focus_devtools`, `tab_devtools_set_dock_side` (`RI_DEVTOOLS_DOCK_UNDOCKED`, `RIGHT`, `BOTTOM`, `LEFT`), and `tab_devtools_execute_edit_command` embed the DevTools view directly inside native client containers while reporting inspected content bounds via `ri_devtools_state`.
+
+### Profile Services: Omnibar, Favicon Cache, and Paginated History
+
+- **Omnibar (`omnibar_open`, `omnibar_close`, `omnibar_query`, `omnibar_cancel`, `omnibar_accept`)**: Profile-scoped asynchronous completion sessions. Queries accept UTF-8 text, a cursor byte offset at a Unicode scalar boundary, and an optional active tab. Snapshots (`ri_omnibar_snapshot`) carry monotonic `generation` numbers and `ri_omnibar_candidate` rows with destination URL, contents, description, `fill_into_edit`, `is_default`, `is_search`, `inline_autocompletion`, and `ri_omnibar_match_category` (`OTHER`, `URL`, `HISTORY`, `BOOKMARK`, `SEARCH`). `omnibar_accept` validates snapshot generation and navigates `target_tab` (or creates a new tab when `target_tab` is 0).
+- **Favicon Cache (`favicon_open`, `favicon_close`, `favicon_query`, `favicon_cancel`)**: Independent asynchronous lookups against the profile's on-disk favicon database without network fetches or live tabs. `ri_favicon_result` returns `found=1` with borrowed PNG bytes or `found=0` on a cache miss. Live tabs also emit `RI_FAVICON_CHANGED` with `url` (icon URL), `page_url` (committed page URL), and borrowed PNG bytes (empty bytes clear the icon).
+- **Paginated History (`history_open`, `history_close`, `history_query`, `history_cancel`, `profile_delete_history_url`, `profile_clear_history`)**: Queries profile browsing history in pages (`ri_history_page`, `ri_history_entry` with UTC microsecond timestamps) with optional text filtering and cursor pagination (`end_time_us`, `next_end_time_us`, `has_more`). `url_same_registrable_domain` compares two URLs against the Public Suffix List.
+
+### MV3 Extensions
+
+- Management: `profile_list_extensions` delivers `ri_extension_list` (`ri_extension_info` with ID, metadata, badge text/colors, `RI_EXTENSION_FLAG_*` bitmask, `pinned_index`, `ri_extension_site_access`, and PNG icon bytes). Profiles support pinning (`profile_set_extension_pinned`, `profile_move_pinned_extension`), enabling/disabling (`profile_set_extension_enabled`), uninstalling (`profile_uninstall_extension`), and installing unpacked directories or CRX archives (`profile_install_unpacked_extension`, `profile_install_crx_extension`).
+- Actions and headless popups: `tab_invoke_extension_action` invokes an extension action and returns an opaque popup handle if a popup opens. `extension_popup_attach`, `extension_popup_detach`, `extension_popup_focus`, `extension_popup_close`, and `extension_popup_inspect` host popup views inside native popovers alongside `RI_EXTENSION_POPUP_OPENED`, `RESIZED`, and `CLOSED`.
+- Action menus, prompts, and shortcuts: `tab_query_extension_action_menu`, `extension_action_menu_execute`, and `extension_action_menu_dismiss` present extension right-click menus using `ri_context_menu_item` trees. `extension_respond_prompt` answers `RI_EXTENSION_PROMPT_REQUESTED` (`INSTALL`, `UNINSTALL`, `BLOCKED`, `FRICTION`, `REENABLE`, `PERMISSIONS`, `RELOAD_PAGE`). `profile_list_extension_commands`, `profile_dispatch_extension_command`, and `profile_dispatch_extension_accelerator` expose and invoke `chrome.commands` bindings (`RI_KEY_MOD_*`).
+
+### Async Batch Browser Import
+
+`profile_import_history`, `profile_import_favicons`, `profile_import_extensions`, `profile_import_passwords`, `profile_import_cookies`, `profile_import_search_engines`, and `profile_import_autofill` accept structured arrays (`ri_import_*`) and report asynchronous completion counts (`imported_count`, `skipped_count`, `failed_count`, `status`) via `ri_import_callback` (`ri_import_result`).
+
+### Web Platform Prompts and Controls
+
+- **HTTP Authentication**: `RI_AUTH_REQUESTED` supplies `ri_auth_challenge_data` (origin, host, port, realm, scheme, `is_proxy`). Clients respond via `tab_respond_auth`.
+- **JavaScript Dialogs and Beforeunload**: `RI_JS_DIALOG_REQUESTED` supplies `ri_js_dialog_data` (`ALERT`, `CONFIRM`, `PROMPT`, `BEFOREUNLOAD`). Clients respond via `tab_respond_js_dialog`. `tab_need_beforeunload` and `tab_dispatch_beforeunload` coordinate tab close confirmation and emit `RI_BEFOREUNLOAD_COMPLETED`.
+- **Picture-in-Picture and Fullscreen**: `RI_PIP_STATE_CHANGED`, `tab_is_picture_in_picture`, `tab_exit_picture_in_picture`, `RI_FULLSCREEN_CHANGED`, and `tab_exit_fullscreen` track and exit HTML5 media states.
+- **Password and Autofill Prompts**: `RI_PASSWORD_PROMPT_REQUESTED` delivers `ri_password_prompt_data` (`SAVE`, `UPDATE`, origin, username, `password_length` without exposing plaintext) answered via `tab_respond_password_prompt` (`DISMISS`, `SAVE_OR_UPDATE`, `NEVER`). `RI_AUTOFILL_PROMPT_REQUESTED` delivers `ri_autofill_prompt_data` (`SAVE_ADDRESS`, `UPDATE_ADDRESS`, `SAVE_CARD`, `SAVE_CVC`) answered via `tab_respond_autofill_prompt` (`DISMISS`, `ACCEPT`, `DECLINE`).
+
+## Function Table (`ri_api_v2`)
+
+The complete `ri_api_v2` dispatch table is defined in `sdk/include/riarc.h`. The table below summarizes each function group and its entry points.
+
+| Group | Functions |
+| :--- | :--- |
+| Runtime and application | `get_info`, `set_event_callback`, `set_dock_menu_callback`, `request_quit` |
+| Profiles and browsing data | `profile_open`, `profile_close`, `profile_delete_data`, `profile_get_site_permission`, `profile_set_site_permission`, `profile_clear_site_data`, `profile_clear_site_cache`, `profile_clear_site_cookies`, `profile_delete_history_url`, `profile_clear_history`, `profile_get_download_prefs`, `profile_set_download_prefs` |
+| Window host | `window_register`, `window_unregister`, `window_set_active`, `window_sync_tabs` |
+| Tab lifecycle and view | `tab_create`, `tab_close`, `tab_attach`, `tab_detach`, `tab_set_visible`, `tab_focus`, `tab_resign_focus`, `tab_wait_for_renderer`, `tab_is_focused_element_editable`, `tab_evaluate_javascript`, `tab_execute_edit_command` |
+| Navigation, security, media | `tab_navigate`, `tab_stop`, `tab_reload`, `tab_back`, `tab_forward`, `tab_get_navigation_stack`, `tab_go_to_navigation_index`, `tab_get_security_info`, `tab_get_theme_color`, `tab_set_muted`, `tab_is_muted`, `tab_set_zoom`, `tab_get_zoom`, `tab_exit_fullscreen`, `tab_is_picture_in_picture`, `tab_exit_picture_in_picture`, `tab_save_page`, `url_same_registrable_domain` |
+| Policy, find, menus, dialogs | `tab_respond_navigation_policy`, `tab_find`, `tab_stop_find`, `tab_context_menu_execute`, `tab_context_menu_dismiss`, `tab_respond_permission`, `download_cancel`, `download_pause`, `download_resume`, `tab_respond_auth`, `tab_respond_js_dialog`, `tab_need_beforeunload`, `tab_dispatch_beforeunload`, `tab_respond_color_chooser`, `tab_respond_password_prompt`, `tab_respond_autofill_prompt` |
+| DevTools and capture | `tab_show_devtools`, `tab_close_devtools`, `tab_inspect_element_at`, `tab_is_devtools_open`, `tab_devtools_action`, `tab_get_devtools_state`, `tab_attach_devtools`, `tab_set_devtools_visible`, `tab_focus_devtools`, `tab_devtools_set_dock_side`, `tab_devtools_execute_edit_command`, `tab_capture_page`, `tab_cancel_capture` |
+| Omnibar, favicon, history | `omnibar_open`, `omnibar_close`, `omnibar_query`, `omnibar_cancel`, `omnibar_accept`, `favicon_open`, `favicon_close`, `favicon_query`, `favicon_cancel`, `history_open`, `history_close`, `history_query`, `history_cancel` |
+| MV3 extensions | `profile_list_extensions`, `profile_set_extension_pinned`, `profile_move_pinned_extension`, `profile_set_extension_enabled`, `profile_uninstall_extension`, `profile_install_unpacked_extension`, `profile_install_crx_extension`, `tab_invoke_extension_action`, `extension_popup_attach`, `extension_popup_detach`, `extension_popup_focus`, `extension_popup_close`, `extension_popup_inspect`, `tab_query_extension_action_menu`, `extension_action_menu_execute`, `extension_action_menu_dismiss`, `extension_respond_prompt`, `profile_list_extension_commands`, `profile_dispatch_extension_command`, `profile_dispatch_extension_accelerator` |
+| Batch browser import | `profile_import_history`, `profile_import_favicons`, `profile_import_extensions`, `profile_import_passwords`, `profile_import_cookies`, `profile_import_search_engines`, `profile_import_autofill` |
 
 ## Threading and Memory Guarantees
 
-1. Main UI Thread Invariant: All functions and callbacks run on the main AppKit thread.
-2. Borrowed String Lifetime: Strings in `ri_event` are borrowed and valid only during the callback.
-3. Monotonic Invalidation: Closing a tab immediately invalidates its handle and drops queued tasks for that handle.
-
-Favicon PNG bytes follow the same callback lifetime as strings. Native clients copy them before returning.
-
-## Omnibar Service
-
-`ri_api_v2` contains navigation and profile-scoped omnibar operations in a single table. The native browser and sample use `riarc_client_start_v2`. The function table is developed together with its clients.
-
-`omnibar_open` binds a callback and context to a ready profile. `omnibar_query` accepts a caller request ID, UTF-8 text, a cursor byte offset at a Unicode scalar boundary, and an optional active tab from the same profile. Chromium owns URL classification, default search-engine resolution, provider ranking, and search suggestions. Queries supersede previous queries. SDK delivery captures the request ID and cancellation epoch, coalesces queued updates to the newest generation, and excludes candidates without a valid navigation destination. The native client independently rejects results for older requests and generations. Callbacks are always asynchronous on the main UI thread; payload strings and arrays are borrowed until callback return.
-
-A snapshot identifies its session, request, and monotonically increasing generation. Candidate IDs are valid only in the latest delivered snapshot of the current query. `omnibar_accept` validates that identity and navigates an existing same-profile tab, or creates one when target is zero. It preserves Chromium transitions and POST search data. Successful committed navigation updates shortcut ranking. Cancellation, session closure, and profile closure invalidate queued results and candidate identities. Profile closure still requires all tabs to be closed.
-
-The native command bar uses a persistent SwiftUI hosting view for its text field, candidate rows, and scrolling over an AppKit glass panel with rounded clipping and shadow. It displays up to six ranked candidates and supports arrow-key selection, Return, mouse selection, and Escape. Its top-center anchor is one third of the content viewport height from the top; result growth extends downward, with a scrolling list when vertical space is limited. Website rows distinguish titles from domains, and search rows use the search classification supplied by Chromium. Typing preserves the displayed list until a new snapshot replaces it as a batch; empty intermediate snapshots do not collapse the list. The displayed rows retain their appearance while awaiting replacement and cannot execute candidates from an older query. It waits for the first result when Return arrives before asynchronous delivery. SDK tabs attach Chromium's HistoryTabHelper; the version-pinned history eligibility patch recognizes SDK-managed contents while preserving Chromium history recording, titles, redirects, and private-profile policies.
-
-The initial snapshot exposes destination, contents, description, edit text, default eligibility, and Chromium search-type classification. The native client resolves website-row icons through the profile favicon service using the candidate URL; icons are not embedded in snapshots. Classification spans, inline completion, candidate deletion, zero-input recommendations, native command matching, and persistent sidebar-item matching are not exposed by this version.
-
-## Favicon Cache Service
-
-Favicon storage is split between Chromium and the native client. Chromium owns the persistent per-profile favicon database and writes icons as page visits commit. The native client owns an in-memory cache of decoded `NSImage` objects and the page-to-icon associations used by the sidebar, address field, and command bar. The client never creates a second on-disk icon database and never fetches `/favicon.ico` or a third-party icon service itself.
-
-- `favicon_open` binds a callback and context to a ready profile. The session reads that profile's favicon database only.
-- `favicon_query` accepts a caller request ID and a valid page URL. Each request is independent; the service does not supersede earlier requests because the command bar can resolve several candidates at once.
-- `ri_favicon_result` identifies the session, request, page URL, and icon URL. `found=1` accompanies borrowed PNG bytes; `found=0` reports a cache miss, not a failure.
-- Callbacks are asynchronous on the main UI thread. Results posted after `favicon_cancel`, `favicon_close`, or profile closure are discarded.
-- A page URL maps to an icon URL, and an icon URL maps to one decoded image. Multiple pages that reference the same icon share the image object. Queries must not be collapsed to a bare host name because paths on one site can publish different icons.
-- The client validates the session-bound profile, page URL, request identity, and current row identity before applying a late result. An icon that arrives after the row or tab changed is cached but not attached to the new destination.
-
-Live tab icons continue to arrive through `RI_FAVICON_CHANGED`. The SDK populates the event's icon URL from the committed navigation entry, including when it republishes a retained icon after same-document navigation. The client stores decoded images by icon URL and updates the page association from the tab's current URL. Empty bytes remove the page association but do not evict an image still referenced by other pages. Negative lookups are cached briefly to avoid repeated database reads while a page has no icon.
-
-The cache is profile-scoped and bounded by decoded pixel cost, not PNG byte size. Closing a profile releases its decoded images, page associations, negative entries, and in-flight requests. Closing a live tab does not evict the page icon; dormant sidebar items can retrieve the same association without instantiating a `WebContents`.
+1. Main UI thread invariant: Every API function and callback executes on the main UI thread. Calling an API function from another thread returns `RI_WRONG_THREAD`.
+2. Borrowed payload lifetime: All strings, byte buffers (`favicon_png`, `png`, `icon_png`, `der`), and struct arrays passed to callbacks are borrowed until the callback returns. Clients copy any data retained beyond the callback.
+3. Monotonic invalidation: Closing a tab, window, query session, or profile immediately invalidates its handle, cancels pending interactive requests, and suppresses queued events for that handle. Replacing the event callback advances the callback epoch and drops stale queued events.
+4. Profile teardown order: `profile_close` returns `RI_BUSY` while any tab or registered window still belongs to that profile. `profile_delete_data` returns `RI_BUSY` while a profile with that key is open or opening.

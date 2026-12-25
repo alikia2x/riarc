@@ -2,16 +2,16 @@
 
 - DocType: reference
 - Reviewed: false
-- Updated: 2026-11-26
+- Updated: 2026-12-25
 
 Active roadmaps and multi-step implementation plans live in this directory.
 
 ## Conventions
 
 - Mark every plan with `DocType: plan` and `Status: Draft` or `Status: Planned`.
-- Separate **Current State** from **Planned Direction** and **Open Decisions**.
+- Separate Current State from Planned Direction and Open Decisions.
 - Keep step-by-step execution checklists in commits or issue trackers so plan documents stay readable as direction evolves.
 
 ## Active Plans
 
-- [RiArc Roadmap](roadmap.md) outlines current capabilities and six phased milestones benchmarked against Arc and Yab.
+- [RiArc Roadmap](roadmap.md) tracks the current codebase state (Chromium `159.0.8154.113`, SQLite schema v10, completed Milestones 1 through 3, Split View, Peek, Little Arc, Air Traffic Control, Tab Switcher, MV3 Extensions, Page Capture, Library and unlimited History, Multi-Browser Import, Web Platform Wave 2A/2B, Mini Player, and Software Updates) across seven phased milestones benchmarked against Arc and Yab.

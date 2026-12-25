@@ -1,79 +1,119 @@
-# Product Specification: Arc Workflow and Interaction Model
+# Product Model Specification
 
-This document defines the functional behavior, data state machine, and interaction specifications for the native client.
+- DocType: reference
+- Reviewed: false
+- Updated: 2026-12-25
+
+RiArc separates durable workspace organization from runtime browser tabs and defines consistent rules for sidebar entities, multi-pane views, link routing, and SQLite persistence.
 
 ## Core Entity State Machine
 
-The product hierarchy separates persistent user organization from ephemeral browser tabs:
+The workspace hierarchy separates persistent user organization from ephemeral browser tabs:
 
-```text
-Profile (Independent cookie and storage identity)
- └── Space (Work context, visual theme, sidebar tree)
-      ├── Favorites (Global or top-grid pinned items)
-      ├── Pinned Tabs and Folders (Durable bookmark-tab hybrid)
-      └── Today Tabs (Unpinned, ephemeral browsing queue)
-```
+- **Profile**: Independent cookie, cache, history, password, autofill, and extension storage identity (`ProfileRecord`).
+- **Space**: Named work context belonging to a Profile with a custom icon, `SpaceTheme` visual styling, active selection, and sidebar tree (`SpaceRecord`). Multiple Spaces can share one Profile.
+- **Favorites**: Profile-wide stationary top grid shared across all Spaces of the same Profile (`SidebarSection.favorites`).
+- **Pinned Tabs and Folders**: Durable bookmark-tab hybrids (`SidebarSection.pinned`) organized into nested Folders (`SidebarItemKind.folder`).
+- **Today Tabs**: Ephemeral browsing queue (`SidebarSection.today`) subject to Auto-Archive and Clear.
+- **Split Group**: Persisted multi-pane layout (`SplitGroupRecord`) binding two or more sidebar items within a Space with a horizontal or vertical `SplitOrientation` and normalized pane ratios.
+- **Archive**: Snapshot of closed, cleared, or auto-archived Today tabs (`ArchiveRecord`) preserving the original Space, section, parent folder, and sort order for restoration.
+- **Download**: Persistent record of profile downloads (`DownloadRecord`) tracking file path, source URL, byte progress, MIME type, and state.
+- **Import Provenance**: Deduplication ledger (`import_provenance`) tracking source browser, source profile, source item ID, and normalized URL for idempotent re-imports.
 
 ### Item and Live Tab Decoupling
 
-| Entity | Durability | Underlying Engine Attachment | Lifecycle |
-|---|---|---|---|
-| Pinned Tab | Permanent (SQLite) | `ri_handle?` (0 if dormant) | Never disappears on close (Cmd+W). Closing releases memory; clicking lazily instantiates. |
-| Folder | Permanent (SQLite) | None (Pure container) | Organizes Pinned Tabs and subfolders. Collapsing hides children without unloading them. |
-| Today Tab | Ephemeral | Active `ri_handle` | Regular browsing tab. Closing removes it from sidebar and stores it in Recent Archives. |
+The table below maps each workspace entity to its persistence scope, runtime engine attachment, and lifecycle rules.
+
+| Entity | Durability | Engine Attachment | Lifecycle |
+| :--- | :--- | :--- | :--- |
+| Favorite | Permanent (SQLite, per Profile) | Optional `ri_handle` (0 if dormant) | Shared across Spaces in the Profile. Closing unloads the live tab while keeping the tile. |
+| Pinned Tab | Permanent (SQLite, per Space) | Optional `ri_handle` (0 if dormant) | Closing releases memory and resets to dormant. Clicking instantiates `anchorURL`. |
+| Folder | Permanent (SQLite, per Space) | None | Organizes Pinned Tabs and subfolders. Collapsing hides children without unloading live tabs. |
+| Today Tab | Ephemeral (SQLite until archived) | Active `ri_handle` (0 if sleeping) | Closing or Auto-Archive removes it from the sidebar and records an Archive entry. |
+| Split Group | Permanent while panes remain | One `ri_handle` per active pane | Combines member tabs into one sidebar row and a split stage layout. Dissolves when reduced to one pane. |
+| Archive | Permanent (SQLite, per Profile) | None | Searchable in Recent Archives, Library, and Command Bar. Restores to original Space and position. |
 
 ### URL Semantics for Pinned Tabs
 
 Every Pinned Tab maintains two distinct URL properties:
+
 1. `anchorURL`: The fixed reference URL established when the item was pinned.
-2. `currentURL`: The page URL currently being navigated within the live tab.
+2. `currentURL`: The page URL active within the live tab.
 
 Behavioral rules:
-- Navigating within a pinned tab changes `currentURL`, but leaves `anchorURL` untouched.
-- Double-clicking the pin icon or selecting "Reset to Anchor" navigates back to `anchorURL`.
-- Closing the page (Cmd+W) destroys the live web view, clears `currentURL`, and resets state to dormant. The next click opens `anchorURL`.
-- "Replace Pinned URL" explicitly updates `anchorURL` to the current page location.
+
+- Navigating within a Pinned Tab updates `currentURL` and leaves `anchorURL` unchanged.
+- Clicking the away-from-anchor indicator or selecting Reset to Anchor navigates back to `anchorURL`.
+- Closing the page (Cmd+W) destroys the live web view, clears `currentURL`, and marks the item dormant. The next selection opens `anchorURL`.
+- Selecting Replace Pinned URL updates `anchorURL` to the active page location.
+- Mute state (`is_muted`), saved scroll coordinates (`saved_scroll_x`, `saved_scroll_y`), and sleep state (`is_sleeping`) persist on the sidebar item record so woken or reopened tabs restore audio and scroll state.
 
 ## Interaction Specifications
 
 ### Borderless Content Stage and Theme
 
-- The native window has no traditional macOS title bar or top tab strip.
-- Web content is housed inside a dedicated stage with rounded corners (corner radius: 10pt) and an inset margin (8–10pt) revealing the Space's theme background.
-- The background renders a subtle dynamic gradient or glass material (`NSVisualEffectView`) tied to the active Space.
+- The native window omits the traditional macOS title bar and top tab strip.
+- Web content sits inside a dedicated stage with rounded corners (10pt corner radius) and an inset margin (8 to 10pt) revealing the active Space theme.
+- The background renders a dynamic solid, gradient, or translucent glass material (`SpaceTheme`) tied to the active Space.
 
-### Compact Mode (Zen-Style Immersive Sidebar)
+### Compact Mode and Floating Sidebar
 
-Pinned State (Cmd+S toggle):
-- The sidebar sits alongside the content stage in a standard horizontal split.
+Pinned state (toggled with Cmd+S):
 
-Compact / Auto-Hide State:
-- The sidebar collapses to 0pt width; the content stage expands to occupy the entire window.
-- Moving the cursor to the left window edge (tracking area threshold: 4pt) smoothly slides the sidebar in as a floating overlay (`CASpringAnimation`).
-- Zero-reflow invariant: The floating overlay hovers above the web view. It does not resize or reflow the underlying NSView, avoiding jank or layout thrashing.
-- Sticky hover invariant: The overlay must not dismiss if the user is actively typing, navigating menus, dragging an item, or interacting with an autocomplete popup.
+- The sidebar sits alongside the content stage in a resizable horizontal split.
+
+Compact or auto-hide state:
+
+- The sidebar collapses to 0pt width and the content stage expands to occupy the window.
+- Moving the cursor to the left window edge (4pt tracking threshold) slides the sidebar in as a floating overlay.
+- Zero-reflow invariant: The floating overlay hovers above the web view without resizing or reflowing the underlying content view.
+- Sticky hover invariant: The overlay remains open while the user types, interacts with menus or popovers, drags an item, or navigates autocomplete results.
+
+### Split View
+
+- Two or more tabs within a Space can be arranged side by side horizontally or vertically inside the content stage (`StagePaneView`).
+- Member tabs render as a combined row in the sidebar and share a `SplitGroupRecord` storing `orientation` and pane `ratios_json`.
+- Users create splits by dragging a tab onto the left, right, top, or bottom edge of the stage (`StageSplitDropOverlayView`) or from sidebar and menu commands.
+- Each pane maintains its own navigation focus, find bar, and security state while sharing the Space context.
 
 ### Command Bar (Cmd+T and Cmd+L)
 
-Pressing Cmd+T (New Tab) or Cmd+L (Focus Location) summons a centered modal panel.
-Capabilities:
-- Direct URL entry and search engine queries.
-- Fuzzy-search over open tabs, pinned tabs, and browsing history.
-- Action commands (Switch Space, New Folder, Clear Unpinned Tabs).
-- Dismissing via Esc cleanly restores focus to the previously active web view.
+Pressing Cmd+T (New Tab) or Cmd+L (Focus Location) opens a centered modal panel over the content stage.
 
-### Peek Modal Windows
+- Supports direct URL entry, search engine queries, Chromium omnibar completions, and extension omnibox keywords.
+- Merges local archive matches with profile-scoped omnibar results and resolves website favicons from the profile favicon cache.
+- Dismissing with Esc restores focus to the active web view.
 
-When clicking an external link from a Pinned Tab (or holding Shift while clicking):
-- Rather than navigating in-place or opening an unpinned tab in the sidebar, the browser presents a centered modal Peek Card.
-- The Peek card floats over the active page with a dimmed backdrop.
-- Pressing Esc or clicking outside dismisses and destroys the Peek view immediately.
-- An action button ("Open in Today Tabs") converts the Peek view into a regular tab in the sidebar.
+### Peek Modal Previews
+
+Clicking a cross-origin link from a Favorite or Pinned Tab, or holding Shift while clicking a link, presents a centered modal Peek card over the dimmed parent page (`StagePeekCardView`).
+
+- Intercepted before commit through the SDK navigation policy contract.
+- Pressing Esc or clicking outside dismisses and destroys the Peek view.
+- Selecting Open in Today Tabs promotes the live web view into a regular Today tab without reloading.
+
+### Little Arc and Air Traffic Control
+
+- External links from other macOS applications and quick-lookup commands can open in a floating Little Arc window (`LittleArcWindowController`).
+- A Little Arc window can be dismissed back to the calling application or promoted into any Space without reloading the page.
+- Air Traffic Control rules (`AirTrafficControlRule`) match URL patterns to route external links either into a designated Space or into a Little Arc window for a chosen Profile.
+
+### Recent-Tab Switcher HUD
+
+- Pressing Ctrl+Tab opens a centered MRU switcher HUD (`TabSwitcherHUDView`) displaying recent tabs with live downscaled thumbnails and favicons.
+- Releasing Ctrl switches directly to the highlighted tab without rearranging the sidebar tree.
+
+### Sidebar Surfaces and Native Web Platform Prompts
+
+- **Mini Player**: A translucent footer card (`SidebarMiniPlayerView`) surfaces background audio or video playback across Spaces with play/pause, previous/next track, mute, Picture-in-Picture, and jump-to-tab controls.
+- **Library and Unlimited History**: The Library view (`SidebarLibraryView`) and full History view (`StageFullHistoryView`) unify Archives, Downloads, captured media, and paginated Chromium browsing history without a 90-day expiration limit.
+- **Native Prompts and Capture**: Permission requests, HTTP authentication challenges, JavaScript dialogs, `beforeunload` confirmations, password save/update prompts, autofill address/card prompts, extension install/uninstall prompts, and viewport/full-page/portrait page capture render as native AppKit or SwiftUI overlays on the stage.
 
 ## Data Persistence and Recovery
 
-1. Storage Engine: SQLite with Write-Ahead Logging (WAL).
-2. Crash Resilience:
-   - Every sidebar reorganization (moving pins, creating folders, renaming) is committed synchronously in an SQLite transaction.
-   - On application startup, the entire sidebar tree is restored immediately from SQLite.
-   - Only the single active tab is instantiated into Chromium; all other tabs remain dormant until explicitly clicked. Cold startup with 500 pinned tabs instantiates only 1 renderer process.
+1. **Storage engine**: Workspace metadata uses SQLite schema v10 (`client/macos/Store/WorkspaceStore+Migrations.swift`) with Write-Ahead Logging (WAL) and foreign-key enforcement enabled.
+2. **Engine-backed browser data**: Browsing history, site permissions, cookies, passwords, autofill profiles, and MV3 extensions live in Chromium's profile storage rather than being mirrored into workspace SQLite tables.
+3. **Crash resilience and cold startup**:
+   - Every sidebar mutation (moving pins, creating folders, renaming, editing splits, archiving) commits synchronously inside an SQLite transaction.
+   - On launch, the complete sidebar tree restores immediately from SQLite.
+   - Only the active tab (or active Split Group panes) instantiates into Chromium on cold startup. All other pinned and favorite tabs remain dormant until selected.
