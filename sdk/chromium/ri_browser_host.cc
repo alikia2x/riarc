@@ -19,6 +19,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
 #include "chrome/browser/ui/unload_controller.h"
 #include "components/input/native_web_keyboard_event.h"
+#include "components/sessions/content/session_tab_helper.h"
 #include "components/tab_groups/tab_group_visual_data.h"
 #include "content/public/browser/eye_dropper.h"
 #include "content/public/browser/keyboard_event_processing_result.h"
@@ -337,6 +338,11 @@ SdkTabInterface::~SdkTabInterface() {
 
 void SdkTabInterface::SetBrowserHost(SdkBrowserHost *host) {
 	browser_host_ = host;
+	if (host && contents_) {
+		if (auto *session_helper = sessions::SessionTabHelper::FromWebContents(contents_)) {
+			session_helper->SetWindowID(host->GetSessionID());
+		}
+	}
 }
 
 void SdkTabInterface::SetActivated(bool activated) {

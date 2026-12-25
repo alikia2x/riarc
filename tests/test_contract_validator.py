@@ -636,6 +636,7 @@ class ContractValidatorTests(unittest.TestCase):
                 "popup_width": 420,
                 "popup_height": 260,
                 "badge_after_popup": "POP:1",
+                "tabs_events_title": "TABS_EVENTS_OK",
                 "popup_detach_status": 0,
                 "popup_close_status": 0,
                 "popup_closed": True,
@@ -701,6 +702,11 @@ class ContractValidatorTests(unittest.TestCase):
         bad_popup["v2_extended_validation"]["wave1b_extensions"]["badge_after_popup"] = "POP:0"
         with self.assertRaisesRegex(ContractFailure, "write-phase"):
             self.verify(bad_popup)
+
+        bad_tabs_events = copy.deepcopy(write_val)
+        bad_tabs_events["v2_extended_validation"]["wave1b_extensions"]["tabs_events_title"] = "TABS_EVENTS_BAD"
+        with self.assertRaisesRegex(ContractFailure, "write-phase"):
+            self.verify(bad_tabs_events)
 
         bad_omni = copy.deepcopy(write_val)
         bad_omni["v2_extended_validation"]["wave1b_extensions"]["badge_after_omnibox"] = "WRONG"

@@ -784,6 +784,7 @@ def verify_report(report: dict[str, Any], label: str, expected_url: str,
                     or not (25 <= int(ext.get("popup_width") or 0) <= 800)
                     or not (25 <= int(ext.get("popup_height") or 0) <= 600)
                     or ext.get("badge_after_popup") != "POP:1"
+                    or ext.get("tabs_events_title") != "TABS_EVENTS_OK"
                     or ext.get("popup_detach_status") != 0
                     or ext.get("popup_close_status") != 0
                     or ext.get("popup_closed") is not True
@@ -1333,7 +1334,7 @@ def write_mv3_smoke_extension(dest_dir: Path) -> Path:
         "description": "Headless MV3 smoke extension",
         "homepage_url": "https://example.com/riarc-mv3",
         "icons": {"32": "icon32.png"},
-        "permissions": ["contextMenus", "tabs", "storage"],
+        "permissions": ["contextMenus", "tabs", "storage", "webNavigation"],
         "host_permissions": ["http://127.0.0.1/*"],
         "background": {"service_worker": "sw.js"},
         "content_scripts": [
@@ -1388,11 +1389,54 @@ def write_mv3_smoke_extension(dest_dir: Path) -> Path:
         "chrome.tabs.query({active: true, currentWindow: true}, (tabs) => {\n"
         "  document.body.style.width = '420px';\n"
         "  document.body.style.height = '260px';\n"
-        "  chrome.action.setBadgeText({text: 'POP:' + tabs.length});\n"
+        "  chrome.runtime.sendMessage({type: 'getTabEvents'}, (ev) => {\n"
+        "    const ok = Boolean(\n"
+        "      ev && ev.created >= 1 && ev.updated >= 1 && ev.activated >= 1 &&\n"
+        "      ev.webNav >= 1 && ev.validWindowId === true &&\n"
+        "      tabs.length === 1 && tabs[0].windowId > 0 && typeof tabs[0].audible === 'boolean'\n"
+        "    );\n"
+        "    const title = ok ? 'TABS_EVENTS_OK' : ('TABS_EVENTS_BAD:' + JSON.stringify({ev, tabsCount: tabs.length}));\n"
+        "    chrome.action.setTitle({title}, () => {\n"
+        "      chrome.action.setBadgeText({text: 'POP:' + tabs.length});\n"
+        "    });\n"
+        "  });\n"
         "});\n",
         encoding="utf-8",
     )
     (dest_dir / "sw.js").write_text(
+        "const tabEvents = {\n"
+        "  created: 0,\n"
+        "  updated: 0,\n"
+        "  activated: 0,\n"
+        "  removed: 0,\n"
+        "  webNav: 0,\n"
+        "  validWindowId: false,\n"
+        "};\n"
+        "chrome.tabs.onCreated.addListener((tab) => {\n"
+        "  tabEvents.created += 1;\n"
+        "  if (tab && typeof tab.windowId === 'number' && tab.windowId > 0) {\n"
+        "    tabEvents.validWindowId = true;\n"
+        "  }\n"
+        "});\n"
+        "chrome.tabs.onUpdated.addListener(() => {\n"
+        "  tabEvents.updated += 1;\n"
+        "});\n"
+        "chrome.tabs.onActivated.addListener(() => {\n"
+        "  tabEvents.activated += 1;\n"
+        "});\n"
+        "chrome.tabs.onRemoved.addListener(() => {\n"
+        "  tabEvents.removed += 1;\n"
+        "});\n"
+        "chrome.webNavigation.onCommitted.addListener((details) => {\n"
+        "  if (details && details.frameId === 0) {\n"
+        "    tabEvents.webNav += 1;\n"
+        "  }\n"
+        "});\n"
+        "chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {\n"
+        "  if (msg && msg.type === 'getTabEvents') {\n"
+        "    sendResponse(tabEvents);\n"
+        "  }\n"
+        "});\n"
         "function initExtension() {\n"
         "  chrome.contextMenus.removeAll(() => {\n"
         "    chrome.contextMenus.create({\n"

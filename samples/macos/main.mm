@@ -2399,6 +2399,7 @@ static int32_t FindMenuCommandID(NSArray<NSDictionary *> *items, NSString *needl
 	} else if (self.wave1BStage == 5) {
 		if ([badge hasPrefix:@"POP:"]) {
 			extDict[@"badge_after_popup"] = badge;
+			extDict[@"tabs_events_title"] = entry[@"action_title"] ?: @"";
 			self.extPopupBadgeUpdated = YES;
 			[self maybeCloseExtensionPopup];
 		}

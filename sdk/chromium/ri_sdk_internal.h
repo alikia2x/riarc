@@ -40,6 +40,7 @@ class AppTabHelper;
 class ManagePasswordsUIController;
 class OneTimePermissionsTrackerHelper;
 class Profile;
+class RecentlyAudibleHelper;
 class TabListInterface;
 
 namespace autofill {
@@ -534,6 +535,7 @@ private:
 	std::unique_ptr<OneTimePermissionsTrackerHelper> one_time_permissions_tracker_;
 	std::unique_ptr<extensions::AppTabHelper> app_tab_helper_;
 	std::unique_ptr<ManagePasswordsUIController> manage_passwords_ui_controller_;
+	std::unique_ptr<RecentlyAudibleHelper> recently_audible_helper_;
 	ri_handle id_;
 	ri_handle profile_;
 	std::optional<AutocompleteMatch> accepted_match_;

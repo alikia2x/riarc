@@ -18,6 +18,7 @@
 #include "base/values.h"
 #include "chrome/browser/autocomplete/shortcuts_backend_factory.h"
 #include "chrome/browser/content_settings/page_specific_content_settings_delegate.h"
+#include "chrome/browser/extensions/api/web_navigation/web_navigation_tab_observer.h"
 #include "chrome/browser/extensions/app_tab_helper.h"
 #include "chrome/browser/extensions/tab_helper.h"
 #include "chrome/browser/favicon/favicon_utils.h"
@@ -35,6 +36,7 @@
 #include "chrome/browser/ui/omnibox/chrome_omnibox_client.h"
 #include "chrome/browser/ui/passwords/manage_passwords_ui_controller.h"
 #include "chrome/browser/ui/prefs/prefs_tab_helper.h"
+#include "chrome/browser/ui/recently_audible_helper.h"
 #include "components/content_settings/browser/page_specific_content_settings.h"
 #include "components/favicon/content/content_favicon_driver.h"
 #include "components/infobars/content/content_infobar_manager.h"
@@ -68,6 +70,8 @@
 #include "content/public/common/isolated_world_ids.h"
 #include "content/public/common/referrer.h"
 #include "content/public/common/stop_find_action.h"
+#include "extensions/browser/view_type_utils.h"
+#include "extensions/common/mojom/view_type.mojom.h"
 #include "net/base/url_util.h"
 #include "net/cert/cert_status_flags.h"
 #include "net/cert/x509_certificate.h"
@@ -612,9 +616,6 @@ Tab::Tab(ri_handle id, ri_handle profile, std::unique_ptr<content::WebContents> 
 	  contents_(std::move(contents)) {
 	Engine::Get().contents_to_tab[contents_.get()] = this;
 	tab_interface_ = std::make_unique<SdkTabInterface>(this, contents_.get());
-	if (auto *default_host = Engine::Get().EnsureDefaultBrowserHost(profile_)) {
-		default_host->tab_list()->AddTab(tab_interface_.get(), /*make_active=*/false);
-	}
 	contents_->SetDelegate(this);
 	CreateSessionServiceTabHelper(contents_.get());
 	zoom::ZoomController::CreateForWebContents(contents_.get());
@@ -633,11 +634,19 @@ Tab::Tab(ri_handle id, ri_handle profile, std::unique_ptr<content::WebContents> 
 			contents_.get(),
 			std::make_unique<PageSpecificContentSettingsDelegate>(contents_.get()));
 	}
+	if (extensions::GetViewType(contents_.get()) == extensions::mojom::ViewType::kInvalid) {
+		extensions::SetViewType(contents_.get(), extensions::mojom::ViewType::kTabContents);
+	}
+	extensions::WebNavigationTabObserver::CreateForWebContents(contents_.get());
 	extensions::TabHelper::CreateForWebContents(contents_.get());
 	PrefsTabHelper::CreateForWebContents(contents_.get());
 	app_tab_helper_ = std::make_unique<extensions::AppTabHelper>(*tab_interface_, contents_.get());
 	manage_passwords_ui_controller_ =
 		std::make_unique<ManagePasswordsUIController>(*tab_interface_, contents_.get());
+	if (!RecentlyAudibleHelper::FromWebContents(contents_.get())) {
+		recently_audible_helper_ =
+			std::make_unique<RecentlyAudibleHelper>(*tab_interface_, contents_.get());
+	}
 	if (!HistoryTabHelper::FromWebContents(contents_.get()))
 		HistoryTabHelper::CreateForWebContents(contents_.get());
 	one_time_permissions_tracker_ =
@@ -660,10 +669,22 @@ Tab::Tab(ri_handle id, ri_handle profile, std::unique_ptr<content::WebContents> 
 		zoom_subscription_ = zoom_map->AddZoomLevelChangedCallback(
 			base::BindRepeating(&Tab::OnZoomLevelChanged, weak_.GetWeakPtr()));
 	}
+	// Register in the tab list only after all tab helpers (SessionTabHelper,
+	// ZoomController, ContentFaviconDriver, RecentlyAudibleHelper, etc.) exist,
+	// because TabListInterface observers such as TabsEventRouter inspect them
+	// synchronously inside OnTabAdded.
+	if (auto *default_host = Engine::Get().EnsureDefaultBrowserHost(profile_)) {
+		default_host->tab_list()->AddTab(tab_interface_.get(), /*make_active=*/false);
+	}
 }
 
 Tab::~Tab() {
 	CloseExtensionPopupsForTab(id_);
+	if (tab_interface_ && tab_interface_->browser_host()) {
+		tab_interface_->browser_host()->tab_list()->RemoveTab(tab_interface_.get(),
+															  TabRemovedReason::kDeleted);
+	}
+	recently_audible_helper_.reset();
 	manage_passwords_ui_controller_.reset();
 	app_tab_helper_.reset();
 	one_time_permissions_tracker_.reset();
