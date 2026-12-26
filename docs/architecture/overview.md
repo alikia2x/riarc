@@ -2,7 +2,7 @@
 
 - DocType: explanation
 - Reviewed: false
-- Updated: 2026-12-25
+- Updated: 2026-12-27
 
 RiArc embeds Chromium as a headless rendering and browser-services engine inside a native Swift and AppKit macOS application behind a single C ABI boundary (`sdk/include/riarc.h`).
 
@@ -70,7 +70,7 @@ AppKit owns windows, stage hosting, resize tracking, and modal presentation. Swi
 | `Sidebar/` | `SidebarContainerView` (`NSHostingView<SidebarView>`), `SidebarViewModel`, Favorites grid, folder and tab lists, Space switcher, Downloads, Recent Archives, History, Library, Site Controls, and `SidebarMiniPlayerView` |
 | `CommandBar/` | `CommandBarView`, `CommandBarContent`, and `CommandBarViewModel` backed by Chromium omnibar and local archive search |
 | `Session/` | `BrowserSessionCoordinator` and extensions, `SDKBridge`, `ProfileRuntimeRegistry`, `TabRuntimeRegistry`, `FaviconStore`, `TabLifecyclePolicies`, `TabSleepAndRecovery`, `TabMRUHistory`, `WorkspaceUndoManager`, `URLCleaner`, and `DockMenuBuilder` |
-| `Store/` | `WorkspaceStore` (SQLite schema v10 in WAL mode) and `WorkspaceModels` |
+| `Store/` | `WorkspaceStore` (SQLite schema v11 in WAL mode) and `WorkspaceModels` |
 | `Extensions/` | `ExtensionsController`, `SDKExtensionsBridge`, `ExtensionPopupPanelController`, `ExtensionActionMenuBuilder`, `ExtensionModalViews`, `ExtensionToolbarViews`, and `StandalonePopupWindowController` |
 | `Import/` | `ImportEngine`, `ImportWizardModalView`, `SDKImportBridge`, and Arc, Chrome, Safari, Firefox, and HTML bookmark importers |
 | `LittleArc/` | `LittleArcWindowController` and `LittleArcWindowView` for floating external-link windows |

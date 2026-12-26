@@ -2,7 +2,7 @@
 
 - DocType: reference
 - Reviewed: false
-- Updated: 2026-12-25
+- Updated: 2026-12-27
 
 RiArc separates durable workspace organization from runtime browser tabs and defines consistent rules for sidebar entities, multi-pane views, link routing, and SQLite persistence.
 
@@ -111,7 +111,7 @@ Clicking a cross-origin link from a Favorite or Pinned Tab, or holding Shift whi
 
 ## Data Persistence and Recovery
 
-1. **Storage engine**: Workspace metadata uses SQLite schema v10 (`client/macos/Store/WorkspaceStore+Migrations.swift`) with Write-Ahead Logging (WAL) and foreign-key enforcement enabled.
+1. **Storage engine**: Workspace metadata uses SQLite schema v11 (`client/macos/Store/WorkspaceStore+Migrations.swift`) with Write-Ahead Logging (WAL) and foreign-key enforcement enabled.
 2. **Engine-backed browser data**: Browsing history, site permissions, cookies, passwords, autofill profiles, and MV3 extensions live in Chromium's profile storage rather than being mirrored into workspace SQLite tables.
 3. **Crash resilience and cold startup**:
    - Every sidebar mutation (moving pins, creating folders, renaming, editing splits, archiving) commits synchronously inside an SQLite transaction.

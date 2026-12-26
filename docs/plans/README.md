@@ -2,7 +2,7 @@
 
 - DocType: reference
 - Reviewed: false
-- Updated: 2026-12-25
+- Updated: 2026-12-27
 
 Active roadmaps and multi-step implementation plans live in this directory.
 
@@ -14,4 +14,4 @@ Active roadmaps and multi-step implementation plans live in this directory.
 
 ## Active Plans
 
-- [RiArc Roadmap](roadmap.md) tracks the current codebase state (Chromium `159.0.8154.113`, SQLite schema v10, completed Milestones 1 through 3, Split View, Peek, Little Arc, Air Traffic Control, Tab Switcher, MV3 Extensions, Page Capture, Library and unlimited History, Multi-Browser Import, Web Platform Wave 2A/2B, Mini Player, and Software Updates) across seven phased milestones benchmarked against Arc and Yab.
+- [RiArc Roadmap](roadmap.md) tracks the current codebase state (Chromium `159.0.8154.113`, SQLite schema v11, completed Milestones 1 through 3, Split View, Peek, Little Arc, Air Traffic Control, Tab Switcher, MV3 Extensions, Page Capture, Library and unlimited History, Multi-Browser Import, Web Platform Wave 2A/2B, Mini Player, and Software Updates) across seven phased milestones benchmarked against Arc and Yab.
