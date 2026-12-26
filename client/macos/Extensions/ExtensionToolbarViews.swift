@@ -7,8 +7,8 @@ enum ExtensionURLBarLayout {
 	static let minimumDomainWidth: CGFloat = 76
 	static let sidebarButtonSize: CGFloat = 24
 	static let sidebarButtonSpacing: CGFloat = 2
-	static let splitPaneButtonSize: CGFloat = 24
-	static let splitPaneButtonSpacing: CGFloat = 2
+	static let splitPaneButtonSize: CGFloat = 26
+	static let splitPaneButtonSpacing: CGFloat = 8
 
 	/// Computes how many pinned extension icons fit in the URL bar without
 	/// starving the domain label. Excess pinned extensions automatically fold

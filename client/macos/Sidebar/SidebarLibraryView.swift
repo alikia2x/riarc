@@ -219,7 +219,6 @@ private struct LibraryBackButton: View {
 		.focusable(false)
 		.onHover { hovered = $0 }
 		.arcHoverTransition(value: hovered)
-		.help("Exit Library ⇧⌘L")
 		.accessibilityLabel(Text("Exit Library"))
 	}
 }

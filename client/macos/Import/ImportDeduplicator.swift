@@ -313,24 +313,47 @@ enum ImportDeduplicator {
 		var existingFavoriteDedupKeysByProfile: [UUID: Set<String>] = [:]
 		var existingSpacesByProfileAndName: [String: SpaceRecord] = [:]
 
+		let arcSpaceProvenanceIDs = Set(
+			context.existingProvenance
+				.filter { $0.entityKind == .space && $0.sourceBrowser == ImportBrowserKind.arc.rawValue }
+				.compactMap { $0.targetID.flatMap(UUID.init(uuidString:)) }
+		)
+		let hasExistingArcSpaces = !arcSpaceProvenanceIDs.isEmpty
+		let earliestArcSpaceCreatedAt = context.existingSpaces
+			.filter { arcSpaceProvenanceIDs.contains($0.id) }
+			.map(\.createdAt)
+			.min()
+
 		// Detect an untouched starter "Personal" space created by WorkspaceStore.bootstrapIfNeeded()
-		// so Arc workspace imports replace it cleanly and preserve exact Arc Space order, icons, and themes.
+		// so Arc workspace imports replace it cleanly both on fresh import (single starter space)
+		// and on re-import over an already Arc-imported workspace where the empty starter remained.
 		let untouchedStarterSpaceIDs: Set<UUID> = {
-			guard browser == .arc,
-			      !bundle.spaces.isEmpty,
-			      context.existingSpaces.count == 1,
-			      let space = context.existingSpaces.first else {
+			guard browser == .arc, !bundle.spaces.isEmpty else {
 				return []
 			}
-			let hasProvenance = context.existingProvenance.contains { record in
-				record.entityKind == .space && record.targetID.flatMap(UUID.init(uuidString:)) == space.id
+			let candidateSpaces: [SpaceRecord]
+			if context.existingSpaces.count == 1 {
+				candidateSpaces = context.existingSpaces
+			} else if hasExistingArcSpaces, let earliestArcSpaceCreatedAt {
+				candidateSpaces = context.existingSpaces.filter { $0.createdAt <= earliestArcSpaceCreatedAt }
+			} else {
+				return []
 			}
-			let isStarterAppearance = space.name == "Personal"
-				&& space.iconName == "sparkles"
-				&& !hasProvenance
-			guard isStarterAppearance else { return [] }
-			let hasSpaceItems = context.existingItems.contains { $0.spaceID == space.id }
-			return hasSpaceItems ? [] : [space.id]
+			var ids: Set<UUID> = []
+			for space in candidateSpaces {
+				let hasProvenance = context.existingProvenance.contains { record in
+					record.entityKind == .space && record.targetID.flatMap(UUID.init(uuidString:)) == space.id
+				}
+				let isStarterAppearance = space.name == "Personal"
+					&& space.iconName == "sparkles"
+					&& !hasProvenance
+				guard isStarterAppearance else { continue }
+				let hasSpaceItems = context.existingItems.contains { $0.spaceID == space.id }
+				if !hasSpaceItems {
+					ids.insert(space.id)
+				}
+			}
+			return ids
 		}()
 		var replacedStarterSpaceIDs: Set<UUID> = []
 
@@ -369,6 +392,7 @@ enum ImportDeduplicator {
 		var spaceRemap: [UUID: UUID] = [:]
 		var orderedArcTargetSpaceIDs: [UUID] = []
 		var seenArcTargetSpaceIDs: Set<UUID> = []
+		var backfilledSpaceProvenance: [ImportProvenanceRecord] = []
 
 		func recordArcSpaceRefreshIfNeeded(existingSpace: SpaceRecord, incoming: SpaceRecord) {
 			guard browser == .arc else { return }
@@ -376,7 +400,7 @@ enum ImportDeduplicator {
 			if incoming.iconName != updated.iconName {
 				updated.iconName = incoming.iconName
 			}
-			if incoming.theme.style != .default && incoming.theme != updated.theme {
+			if incoming.theme != updated.theme {
 				updated.theme = incoming.theme
 			}
 			if updated.iconName != existingSpace.iconName
@@ -405,6 +429,26 @@ enum ImportDeduplicator {
 			if let existingSpace = existingSpacesByProfileAndName[nameKey] {
 				spaceRemap[space.id] = existingSpace.id
 				recordArcSpaceRefreshIfNeeded(existingSpace: existingSpace, incoming: space)
+				if let prov = provByTargetID[space.id.uuidString],
+				   let srcID = prov.sourceItemID, !srcID.isEmpty {
+					let srcKey = SourceItemKey(browser: prov.sourceBrowser, profile: prov.sourceProfile, kind: .space, sourceItemID: srcID)
+					if provenanceSpaceTargetBySourceKey[srcKey] == nil {
+						backfilledSpaceProvenance.append(
+							ImportProvenanceRecord(
+								id: prov.id,
+								sourceBrowser: prov.sourceBrowser,
+								sourceProfile: prov.sourceProfile,
+								sourceItemID: prov.sourceItemID,
+								normalizedURL: prov.normalizedURL,
+								entityKind: prov.entityKind,
+								targetID: existingSpace.id.uuidString,
+								profileID: existingSpace.profileID,
+								importedAt: prov.importedAt
+							)
+						)
+						provenanceSpaceTargetBySourceKey[srcKey] = existingSpace.id
+					}
+				}
 				if browser == .arc && seenArcTargetSpaceIDs.insert(existingSpace.id).inserted {
 					orderedArcTargetSpaceIDs.append(existingSpace.id)
 				}
@@ -417,10 +461,10 @@ enum ImportDeduplicator {
 			}
 		}
 
-		// Replace untouched starter "Personal" space when importing Arc spaces so the redundant
-		// empty starter space never sits ahead of imported Arc spaces or strips their icon/theme.
-		if !untouchedStarterSpaceIDs.isEmpty && !keptSpaces.isEmpty {
-			replacedStarterSpaceIDs = untouchedStarterSpaceIDs
+		// Replace untouched starter "Personal" space when importing or re-importing Arc spaces
+		// so the redundant empty starter space never sits ahead of imported Arc spaces.
+		if !untouchedStarterSpaceIDs.isEmpty && !orderedArcTargetSpaceIDs.isEmpty {
+			replacedStarterSpaceIDs = untouchedStarterSpaceIDs.subtracting(orderedArcTargetSpaceIDs)
 		}
 
 		// Reconcile exact 1:1 Arc Space ordering across both newly imported and matched existing spaces.
@@ -678,7 +722,7 @@ enum ImportDeduplicator {
 		let keptProvenance = bundle.provenance.filter { record in
 			guard let tid = record.targetID else { return false }
 			return survivingIDs.contains(tid)
-		}
+		} + backfilledSpaceProvenance
 
 		// 7. Remap activeSpaceID, activeItemIDBySpaceID, and collapsedPinnedSpaceIDs.
 		bundle.spaces = keptSpaces

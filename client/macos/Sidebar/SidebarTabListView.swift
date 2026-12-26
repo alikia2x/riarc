@@ -639,6 +639,7 @@ struct SidebarTabRowView: View {
 								: .clear
 						)
 						.padding(-3)
+						.arcHoverTransition(value: faviconHovered)
 				)
 				.contentShape(Rectangle())
 				.onHover { inside in

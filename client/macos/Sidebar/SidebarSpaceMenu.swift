@@ -59,9 +59,10 @@ enum ArcCustomSpaceIcon: String, CaseIterable, Equatable, Sendable {
 
 		switch self {
 		case .planet:
-			// Bold solid Saturn sphere with clean tilted orbit ring and crisp front-arc cutout gap.
+			// Solid Saturn sphere with a tilted elliptical ring: pure negative-space slit across
+			// the lower-left face and crisp outer ring ears matching original macOS Arc.
 			ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-			let sphereDiameter = s * 0.60
+			let sphereDiameter = s * 0.62
 			let sphere = CGRect(
 				x: rect.midX - sphereDiameter * 0.5,
 				y: rect.midY - sphereDiameter * 0.5,
@@ -72,44 +73,46 @@ enum ArcCustomSpaceIcon: String, CaseIterable, Equatable, Sendable {
 
 			ctx.saveGState()
 			ctx.translateBy(x: rect.midX, y: rect.midY)
-			ctx.rotate(by: 0.50)
+			ctx.rotate(by: 0.52)
 			let ringHalfW = s * 0.49
 			let ringHalfH = s * 0.145
-			let ringWidth = max(1.3, s * 0.105)
+			let ringWidth = max(1.15, s * 0.088)
+			let cutoutWidth = max(1.25, s * 0.092)
 			var scaleTransform = CGAffineTransform(scaleX: ringHalfW, y: ringHalfH)
 
-			// Front arc crossing over the sphere with a crisp separation gap.
+			// Front arc cuts a single clean negative-space gap across the lower face of the sphere.
 			let frontArc = CGMutablePath()
 			frontArc.addArc(
 				center: .zero,
 				radius: 1.0,
-				startAngle: 0.04,
-				endAngle: .pi - 0.04,
+				startAngle: 0.0,
+				endAngle: .pi,
 				clockwise: false
 			)
-			if let scaledArc = frontArc.copy(using: &scaleTransform) {
+			if let scaledFront = frontArc.copy(using: &scaleTransform) {
 				ctx.setBlendMode(.clear)
-				ctx.setLineWidth(ringWidth + max(1.15, s * 0.095))
-				ctx.addPath(scaledArc)
-				ctx.strokePath()
-				ctx.setBlendMode(.normal)
-				ctx.setLineWidth(ringWidth)
-				ctx.addPath(scaledArc)
+				ctx.setLineWidth(cutoutWidth)
+				ctx.addPath(scaledFront)
 				ctx.strokePath()
 			}
-			// Back ring ears behind the sphere.
-			ctx.setBlendMode(.normal)
-			let backArc = CGMutablePath()
-			backArc.addArc(
-				center: .zero,
-				radius: 1.0,
-				startAngle: .pi + 0.04,
-				endAngle: .pi * 2.0 - 0.04,
-				clockwise: false
-			)
-			if let scaledBack = backArc.copy(using: &scaleTransform) {
+			ctx.restoreGState()
+
+			// Outer ring ears clipped outside the sphere so the interior slit stays pure negative space.
+			ctx.saveGState()
+			let outerClip = CGMutablePath()
+			outerClip.addRect(rect.insetBy(dx: -s, dy: -s))
+			outerClip.addEllipse(in: sphere.insetBy(dx: -s * 0.012, dy: -s * 0.012))
+			ctx.addPath(outerClip)
+			ctx.clip(using: .evenOdd)
+
+			ctx.translateBy(x: rect.midX, y: rect.midY)
+			ctx.rotate(by: 0.52)
+			let fullRing = CGMutablePath()
+			fullRing.addEllipse(in: CGRect(x: -1.0, y: -1.0, width: 2.0, height: 2.0))
+			if let scaledRing = fullRing.copy(using: &scaleTransform) {
+				ctx.setBlendMode(.normal)
 				ctx.setLineWidth(ringWidth)
-				ctx.addPath(scaledBack)
+				ctx.addPath(scaledRing)
 				ctx.strokePath()
 			}
 			ctx.restoreGState()
@@ -511,13 +514,27 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 	private static func applyButtonAppearance(
 		_ button: NSButton,
 		foreground: NSColor,
-		hoverFill: NSColor
+		hoverFill: NSColor,
+		animated: Bool = false
 	) {
 		let image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "Space Options")
 		let config = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold)
 		button.image = image?.withSymbolConfiguration(config)
 		button.contentTintColor = foreground
-		button.layer?.backgroundColor = hoverFill.cgColor
+		if let layer = button.layer {
+			let targetColor = hoverFill.cgColor
+			if animated,
+			   !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+			   layer.backgroundColor != targetColor {
+				let animation = CABasicAnimation(keyPath: "backgroundColor")
+				animation.fromValue = layer.presentation()?.backgroundColor ?? layer.backgroundColor ?? NSColor.clear.cgColor
+				animation.toValue = targetColor
+				animation.duration = SidebarAppearance.hoverTransitionDuration
+				animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+				layer.add(animation, forKey: "hoverFill")
+			}
+			layer.backgroundColor = targetColor
+		}
 		button.toolTip = nil
 		button.setAccessibilityLabel("Space Options")
 	}
@@ -545,7 +562,7 @@ struct SpaceMenuOptionsButton: NSViewRepresentable {
 		context.coordinator.currentProfileID = currentProfileID
 		context.coordinator.canDeleteSpace = canDeleteSpace
 		context.coordinator.showsManageSpaces = showsManageSpaces
-		Self.applyButtonAppearance(nsView, foreground: foreground, hoverFill: hoverFill)
+		Self.applyButtonAppearance(nsView, foreground: foreground, hoverFill: hoverFill, animated: true)
 	}
 
 	@available(macOS 13.0, *)

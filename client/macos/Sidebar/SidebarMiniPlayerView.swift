@@ -781,17 +781,17 @@ struct SidebarMiniPlayerView: View {
 
 	private var cardFill: Color {
 		if colors.isDark {
-			return Color(nsColor: NSColor(srgbRed: 0.045, green: 0.040, blue: 0.052, alpha: 0.94))
+			return Color(nsColor: NSColor(srgbRed: 0.145, green: 0.142, blue: 0.160, alpha: 0.94))
 		}
 		return Color(nsColor: NSColor(srgbRed: 0.985, green: 0.980, blue: 0.975, alpha: 0.98))
 	}
 
 	private var cardBorder: Color {
-		colors.isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.055)
+		colors.isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.055)
 	}
 
 	private var cardShadow: Color {
-		colors.isDark ? Color.black.opacity(0.28) : Color.black.opacity(0.11)
+		colors.isDark ? Color.black.opacity(0.38) : Color.black.opacity(0.11)
 	}
 
 	private var titleColor: Color {
@@ -1009,7 +1009,6 @@ private struct MiniPlayerFaviconButton: View {
 		.onHover { hovered = $0 }
 		.arcHoverTransition(value: hovered)
 		.accessibilityLabel(Text("Switch to \(title)"))
-		.help("Switch to \(title)")
 	}
 }
 
@@ -1045,6 +1044,5 @@ private struct MiniPlayerControlButton: View {
 		.onHover { hovered = $0 }
 		.arcHoverTransition(value: hovered)
 		.accessibilityLabel(Text(label))
-		.help(label)
 	}
 }

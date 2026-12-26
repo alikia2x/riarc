@@ -1333,11 +1333,15 @@ enum CommandBarTests {
 			+ SidebarInlineURLBarView.listBottomPadding
 		precondition(abs(inlineBar.panelFrame.height - expectedHeight) < 0.01,
 		             "inline URL bar panel height must match input row + spacing + suggestion rows + bottom padding")
+		precondition(inlineBar.model.resolvedLeadingIcon == .symbol("magnifyingglass"),
+		             "empty un-navigated inline URL bar must display magnifyingglass instead of row 0 favicon")
+		inlineBar.model.moveSelection(by: 1)
+		inlineBar.model.moveSelection(by: -1)
 		if case .favicon(let leadingImage) = inlineBar.model.resolvedLeadingIcon {
 			precondition(leadingImage === testFavicon,
-			             "inline URL bar input leading icon must dynamically mirror highlighted suggestion favicon")
+			             "inline URL bar input leading icon must dynamically mirror highlighted suggestion favicon after explicit selection")
 		} else {
-			preconditionFailure("inline URL bar must keep dynamic leading favicon mirroring highlighted suggestion")
+			preconditionFailure("inline URL bar must keep dynamic leading favicon mirroring highlighted suggestion after explicit selection")
 		}
 		let inlineRow = CommandBarSuggestionRow(
 			model: inlineBar.model,

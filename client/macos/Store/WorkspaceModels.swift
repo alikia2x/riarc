@@ -139,7 +139,7 @@ struct SpaceRecord: Identifiable, Codable, Equatable, Sendable {
 		id: UUID = UUID(),
 		profileID: UUID,
 		name: String,
-		iconName: String = "sparkles",
+		iconName: String = "",
 		theme: SpaceTheme = .default,
 		sortOrder: Int = 0,
 		activeItemID: UUID? = nil,

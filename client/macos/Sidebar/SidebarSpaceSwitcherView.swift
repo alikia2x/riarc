@@ -10,7 +10,7 @@ struct SidebarSpaceSwitcherView: View {
 	static let spaceButtonSpacing: CGFloat = 2
 	static let spaceButtonStride: CGFloat = spaceButtonSize + spaceButtonSpacing
 	static let spaceIconGlyphSize: CGFloat = 14
-	static let iconlessDotDiameter: CGFloat = 8
+	static let iconlessDotDiameter: CGFloat = 6.5
 
 	@ObservedObject var model: SidebarViewModel
 	@Environment(\.colorScheme) private var colorScheme
@@ -247,15 +247,16 @@ struct SidebarSpaceSwitcherView: View {
 				Button {
 					model.toggleLibrary()
 				} label: {
-					Image(systemName: "archivebox")
-						.font(.system(size: 14.5, weight: .semibold))
-						.foregroundColor(Color(nsColor: libraryButtonHovered ? colors.text : colors.toolbarIcon))
-						.frame(width: 28, height: 28)
-						.background(
-							RoundedRectangle(cornerRadius: 8, style: .continuous)
-								.fill(libraryButtonHovered ? Color(nsColor: colors.hover) : .clear)
-						)
-						.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+					ArcLibraryIconView(
+						size: 16,
+						color: Color(nsColor: libraryButtonHovered ? colors.text : colors.toolbarIcon)
+					)
+					.frame(width: 28, height: 28)
+					.background(
+						RoundedRectangle(cornerRadius: 8, style: .continuous)
+							.fill(libraryButtonHovered ? Color(nsColor: colors.hover) : .clear)
+					)
+					.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 				}
 				.buttonStyle(.plain)
 				.focusable(false)
@@ -357,7 +358,7 @@ struct SidebarSpaceSwitcherView: View {
 					}
 				} label: {
 					Image(systemName: "plus")
-						.font(.system(size: 14.5, weight: .semibold))
+						.font(.system(size: 15, weight: .medium))
 						.rotationEffect(
 							.degrees(SidebarPlusActionPopover.plusButtonRotationDegrees(isPresented: plusOpen))
 						)
@@ -425,6 +426,113 @@ struct SidebarSpaceSwitcherView: View {
 		renamingSpace = nil
 		guard !trimmed.isEmpty, trimmed != space.name else { return }
 		model.renameSpace(space.id, name: trimmed)
+	}
+}
+
+struct ArcLibraryIconView: View {
+	let size: CGFloat
+	let color: Color
+
+	static func draw(in ctx: CGContext, rect: CGRect, fillColor: CGColor) {
+		let s = min(rect.width, rect.height)
+		let ox = rect.midX - s * 0.5
+		let oy = rect.midY - s * 0.5
+		let p = { (x: CGFloat, y: CGFloat) -> CGPoint in
+			CGPoint(x: ox + x * s, y: oy + y * s)
+		}
+
+		ctx.saveGState()
+		ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+		ctx.setFillColor(fillColor)
+
+		// Solid storage box with flat top edge, rounded bottom corners, and pill handle cutout.
+		let boxLeft = ox + s * 0.14
+		let boxTop = oy + s * 0.50
+		let boxWidth = s * 0.72
+		let boxHeight = s * 0.42
+		let boxRight = boxLeft + boxWidth
+		let boxBottom = boxTop + boxHeight
+		let topR = s * 0.04
+		let botR = s * 0.13
+
+		let box = CGMutablePath()
+		box.move(to: CGPoint(x: boxLeft + topR, y: boxTop))
+		box.addLine(to: CGPoint(x: boxRight - topR, y: boxTop))
+		box.addQuadCurve(to: CGPoint(x: boxRight, y: boxTop + topR), control: CGPoint(x: boxRight, y: boxTop))
+		box.addLine(to: CGPoint(x: boxRight, y: boxBottom - botR))
+		box.addQuadCurve(to: CGPoint(x: boxRight - botR, y: boxBottom), control: CGPoint(x: boxRight, y: boxBottom))
+		box.addLine(to: CGPoint(x: boxLeft + botR, y: boxBottom))
+		box.addQuadCurve(to: CGPoint(x: boxLeft, y: boxBottom - botR), control: CGPoint(x: boxLeft, y: boxBottom))
+		box.addLine(to: CGPoint(x: boxLeft, y: boxTop + topR))
+		box.addQuadCurve(to: CGPoint(x: boxLeft + topR, y: boxTop), control: CGPoint(x: boxLeft, y: boxTop))
+		box.closeSubpath()
+		ctx.addPath(box)
+		ctx.fillPath()
+
+		// Pill handle cutout near the top center of the box.
+		ctx.setBlendMode(.clear)
+		let slotRect = CGRect(
+			x: rect.midX - s * 0.135,
+			y: boxTop + s * 0.055,
+			width: s * 0.27,
+			height: s * 0.095
+		)
+		let slotPath = CGPath(
+			roundedRect: slotRect,
+			cornerWidth: slotRect.height * 0.42,
+			cornerHeight: slotRect.height * 0.42,
+			transform: nil
+		)
+		ctx.addPath(slotPath)
+		ctx.fillPath()
+		ctx.setBlendMode(.normal)
+
+		// Three solid geometric items popping out above the box gap (matching original macOS Arc).
+		// Left peeking shape: tilted wave/ribbon card with raised peak.
+		let leftShape = CGMutablePath()
+		leftShape.move(to: p(0.08, 0.36))
+		leftShape.addLine(to: p(0.08, 0.31))
+		leftShape.addLine(to: p(0.21, 0.26))
+		leftShape.addLine(to: p(0.30, 0.11))
+		leftShape.addQuadCurve(to: p(0.35, 0.11), control: p(0.325, 0.075))
+		leftShape.addLine(to: p(0.42, 0.25))
+		leftShape.addLine(to: p(0.56, 0.24))
+		leftShape.addQuadCurve(to: p(0.58, 0.30), control: p(0.60, 0.26))
+		leftShape.addLine(to: p(0.51, 0.37))
+		leftShape.addQuadCurve(to: p(0.46, 0.39), control: p(0.49, 0.39))
+		leftShape.addLine(to: p(0.11, 0.39))
+		leftShape.addQuadCurve(to: p(0.08, 0.36), control: p(0.08, 0.39))
+		leftShape.closeSubpath()
+		ctx.addPath(leftShape)
+		ctx.fillPath()
+
+		// Center-right floating dot.
+		ctx.fillEllipse(in: CGRect(x: ox + s * 0.565, y: oy + s * 0.045, width: s * 0.125, height: s * 0.125))
+
+		// Right peeking tilted triangle.
+		let rightTri = CGMutablePath()
+		rightTri.move(to: p(0.71, 0.22))
+		rightTri.addQuadCurve(to: p(0.75, 0.22), control: p(0.73, 0.19))
+		rightTri.addLine(to: p(0.90, 0.31))
+		rightTri.addQuadCurve(to: p(0.88, 0.36), control: p(0.92, 0.34))
+		rightTri.addLine(to: p(0.73, 0.38))
+		rightTri.addQuadCurve(to: p(0.69, 0.34), control: p(0.69, 0.38))
+		rightTri.closeSubpath()
+		ctx.addPath(rightTri)
+		ctx.fillPath()
+
+		ctx.endTransparencyLayer()
+		ctx.restoreGState()
+	}
+
+	var body: some View {
+		Canvas { context, canvasSize in
+			let resolved = BrowserAppearance.resolveSRGB(NSColor(color))
+			context.withCGContext { cgContext in
+				Self.draw(in: cgContext, rect: CGRect(origin: .zero, size: canvasSize), fillColor: resolved.cgColor)
+			}
+		}
+		.frame(width: size, height: size)
 	}
 }
 
@@ -823,10 +931,7 @@ private struct SidebarSpaceButton: View {
 		if activeHighlighted {
 			return SidebarSpaceSwitcherView.activeSpaceIconNSColor(colors: colors, theme: activeTheme)
 		}
-		if hovered || isDragDropHovered || isBeingDragged {
-			return colors.text.withAlphaComponent(0.88)
-		}
-		return colors.text.withAlphaComponent(0.46)
+		return colors.text
 	}
 
 	private var hoverPillModel: SidebarSpaceHoverPillModel {
@@ -850,9 +955,9 @@ private struct SidebarSpaceButton: View {
 						color: Color(nsColor: customIconNSColor)
 					)
 					.saturation(SidebarSpaceSwitcherView.inactiveSpaceIconSaturation(isActive: activeHighlighted))
-					.opacity(activeHighlighted ? 1.0 : ((hovered || isDragDropHovered || isBeingDragged) ? 0.90 : 0.50))
+					.opacity(activeHighlighted ? 1.0 : ((hovered || isDragDropHovered || isBeingDragged) ? 0.88 : 0.44))
 				} else {
-					let dotSize: CGFloat = compactAsDot ? min(6.5, max(5, slotWidth - 4)) : SidebarSpaceSwitcherView.iconlessDotDiameter
+					let dotSize: CGFloat = compactAsDot ? min(5.5, max(4.5, slotWidth - 4)) : SidebarSpaceSwitcherView.iconlessDotDiameter
 					Circle()
 						.fill(
 							Color(nsColor: colors.text)

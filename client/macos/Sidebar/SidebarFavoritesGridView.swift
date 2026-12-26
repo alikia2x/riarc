@@ -520,7 +520,6 @@ private struct SidebarFavoriteTileView: View {
 						.buttonStyle(.plain)
 						.focusable(false)
 						.background(SidebarNoDragRegion())
-						.help(item.isMuted ? "Unmute Tab" : "Mute Tab")
 						.accessibilityLabel(Text(item.isMuted ? "Unmute Tab" : "Mute Tab"))
 						.padding(3)
 					}

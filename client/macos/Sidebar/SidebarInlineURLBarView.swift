@@ -900,10 +900,15 @@ private struct InlineURLBarSuggestionRow: View {
 				.lineLimit(1)
 
 			HStack(spacing: 5) {
-				if NSImage(systemSymbolName: payload.iconName, accessibilityDescription: nil) != nil {
-					Image(systemName: payload.iconName)
-						.font(.system(size: 11, weight: .semibold))
-						.foregroundColor(spaceDotColor)
+				let trimmedIcon = payload.iconName.trimmingCharacters(in: .whitespacesAndNewlines)
+				if !trimmedIcon.isEmpty {
+					SidebarSpaceIconView(
+						iconName: trimmedIcon,
+						size: 11,
+						weight: .semibold,
+						color: spaceDotColor
+					)
+					.frame(minWidth: 12, minHeight: 13)
 				} else {
 					Circle()
 						.fill(spaceDotColor)

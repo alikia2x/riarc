@@ -67,7 +67,14 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	private let swipeIncomingLayer = CALayer()
 	private var swipeAnimationGeneration: UInt64 = 0
 	private var isAnimatingSwipeTransition = false
+	private var swipePreviewDirection: SpaceSwipeDirection?
+	private(set) var swipePreviewTargetSpaceID: UUID?
+	private var swipePreviewIncomingImage: CGImage?
 	private(set) var liveSwipeTranslationX: CGFloat = 0
+
+	var isSwipeIncomingLayerVisible: Bool {
+		!swipeIncomingLayer.isHidden
+	}
 	private var scrollMonitor: Any?
 	private var lastMonitoredScrollTimestamp: TimeInterval?
 	private var middleClickMonitor: Any?
@@ -1377,7 +1384,8 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	}
 
 	private var swipeViewportBandRect: NSRect {
-		let bottom = SidebarSpaceSwitcherView.height
+		let miniPlayerReserve: CGFloat = (model.miniPlayerItem != nil) ? SidebarMiniPlayerView.restingSlotHeight : 0
+		let bottom = SidebarSpaceSwitcherView.height + miniPlayerReserve
 		let top = max(bottom, bounds.height - SidebarHeaderView.height)
 		return NSRect(x: 0, y: bottom, width: bounds.width, height: max(0, top - bottom))
 	}
@@ -1421,6 +1429,186 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		contentLayer.mask = maskLayer
 	}
 
+	private func adjacentSpace(for direction: SpaceSwipeDirection) -> SidebarSpaceItem? {
+		let spaces = model.snapshot.spaces
+		guard spaces.count > 1 else { return nil }
+		let currentIndex = model.snapshot.activeSpaceID.flatMap { activeID in
+			spaces.firstIndex(where: { $0.id == activeID })
+		} ?? 0
+		let targetIndex = (direction == .next) ? (currentIndex + 1) : (currentIndex - 1)
+		guard spaces.indices.contains(targetIndex) else { return nil }
+		return spaces[targetIndex]
+	}
+
+	private func buildAdjacentSpaceTreeNodes(
+		for targetSpace: SidebarSpaceItem,
+		section: SidebarSection
+	) -> [SidebarTreeNode] {
+		let sectionItems = model.snapshot.workspaceItems
+			.filter {
+				$0.profileID == targetSpace.profileID
+					&& $0.spaceID == targetSpace.id
+					&& $0.section == section
+			}
+			.sorted(by: WorkspaceSessionState.sortComparator)
+		let childrenByParent = Dictionary(grouping: sectionItems, by: \.parentFolderID)
+		var visited: Set<UUID> = []
+
+		func buildNodes(parentID: UUID?, depth: Int) -> [SidebarTreeNode] {
+			guard let children = childrenByParent[parentID] else { return [] }
+			var result: [SidebarTreeNode] = []
+			for item in children {
+				guard visited.insert(item.id).inserted else { continue }
+				let childNodes = item.kind == .folder ? buildNodes(parentID: item.id, depth: depth + 1) : []
+				let urlForIcon = item.effectiveURL ?? item.anchorURL ?? ""
+				let favicon = (item.kind == .tab && !urlForIcon.isEmpty) ? model.cachedFavicon(forURL: urlForIcon) : nil
+				result.append(
+					SidebarTreeNode(
+						id: item.id,
+						kind: item.kind,
+						title: item.displayTitle,
+						customTitle: item.customTitle,
+						urlString: item.effectiveURL,
+						anchorURL: item.anchorURL,
+						favicon: favicon,
+						iconName: item.iconName,
+						colorTintHex: item.colorTintHex,
+						isCollapsed: item.isCollapsed,
+						isLive: false,
+						isAwayFromAnchor: item.isAwayFromAnchor,
+						isSleeping: item.kind == .tab && item.isSleeping,
+						isAudible: false,
+						isMuted: item.isMuted,
+						recoveryState: .healthy,
+						depth: depth,
+						section: section,
+						splitGroupID: item.splitGroupID,
+						splitOrder: item.splitOrder,
+						createdAt: item.createdAt,
+						lastActiveAt: item.lastActiveAt,
+						children: childNodes
+					)
+				)
+			}
+			return result
+		}
+
+		return buildNodes(parentID: nil, depth: 0)
+	}
+
+	private func buildAdjacentSpaceSnapshot(for targetSpace: SidebarSpaceItem) -> SidebarSnapshot {
+		let previewData: SpaceCardPreviewData? = (model.delegate is SidebarSpacesDataProvider)
+			? model.spaceCardPreviews().first(where: { $0.space.id == targetSpace.id })
+			: nil
+		let favorites: [SidebarFavoriteItem]
+		if targetSpace.profileID == model.snapshot.activeProfile?.id {
+			favorites = model.snapshot.favorites
+		} else {
+			favorites = model.snapshot.workspaceItems
+				.filter {
+					$0.profileID == targetSpace.profileID
+						&& $0.section == .favorite
+						&& $0.spaceID == nil
+						&& $0.parentFolderID == nil
+						&& $0.kind == .tab
+				}
+				.sorted(by: WorkspaceSessionState.sortComparator)
+				.map { item in
+					let urlForIcon = item.effectiveURL ?? item.anchorURL ?? ""
+					let favicon = urlForIcon.isEmpty ? nil : model.cachedFavicon(forURL: urlForIcon)
+					return SidebarFavoriteItem(
+						id: item.id,
+						title: item.displayTitle,
+						urlString: item.effectiveURL ?? "",
+						anchorURL: item.anchorURL,
+						favicon: favicon,
+						iconName: item.iconName,
+						isLive: false,
+						isAwayFromAnchor: item.isAwayFromAnchor,
+						isUnread: item.isUnread,
+						badgeText: item.badgeText,
+						isSleeping: item.isSleeping,
+						isAudible: false,
+						isMuted: item.isMuted,
+						recoveryState: .healthy
+					)
+				}
+		}
+
+		let pinnedNodes = previewData?.pinnedNodes ?? buildAdjacentSpaceTreeNodes(for: targetSpace, section: .pinned)
+		let todayNodes = previewData?.todayNodes ?? buildAdjacentSpaceTreeNodes(for: targetSpace, section: .today)
+		let targetProfile = model.snapshot.profiles.first(where: { $0.id == targetSpace.profileID })
+		let targetSpaceRecord = SpaceRecord(
+			id: targetSpace.id,
+			profileID: targetSpace.profileID,
+			name: targetSpace.name,
+			iconName: targetSpace.iconName,
+			theme: targetSpace.theme,
+			sortOrder: 0
+		)
+		var snapshot = model.snapshot
+		snapshot.activeItemID = previewData?.activeItemID
+		snapshot.activeSelectedItemIDs = previewData?.activeItemID.map { [$0] } ?? []
+		snapshot.activeSpace = targetSpaceRecord
+		snapshot.activeProfile = targetProfile ?? snapshot.activeProfile
+		snapshot.activeSpaceID = targetSpace.id
+		snapshot.activeTheme = targetSpace.theme
+		snapshot.favorites = favorites
+		snapshot.pinnedNodes = pinnedNodes
+		snapshot.todayNodes = todayNodes
+		snapshot.animated = false
+		return snapshot
+	}
+
+	func captureAdjacentSpaceBandImage(for targetSpace: SidebarSpaceItem) -> CGImage? {
+		let band = swipeViewportBandRect
+		guard band.width > 1, band.height > 1 else { return nil }
+		let previewModel = SidebarViewModel(frozenSnapshot: buildAdjacentSpaceSnapshot(for: targetSpace))
+		previewModel.delegate = actionDelegate
+		let previewView = VStack(spacing: 0) {
+			SidebarFavoritesGridView(model: previewModel, availableWidth: band.width)
+			SidebarSpaceHeaderView(model: previewModel)
+			SidebarTabListView(model: previewModel)
+				.padding(.top, 2)
+		}
+		.frame(width: band.width, height: band.height, alignment: .top)
+		.clipped()
+
+		let hosting = NSHostingView(rootView: previewView)
+		hosting.frame = NSRect(origin: .zero, size: band.size)
+		hosting.appearance = BrowserAppearance.visualEffectAppearance(for: targetSpace.theme)
+			?? content.appearance
+			?? effectiveAppearance
+		if #available(macOS 13.0, *) { hosting.sizingOptions = [] }
+		if #available(macOS 13.3, *) { hosting.safeAreaRegions = [] }
+		hosting.layoutSubtreeIfNeeded()
+
+		let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+		let pixelWidth = max(1, Int(ceil(band.width * scale)))
+		let pixelHeight = max(1, Int(ceil(band.height * scale)))
+		let bitmapRep: NSBitmapImageRep?
+		if let scaledRep = NSBitmapImageRep(
+			bitmapDataPlanes: nil,
+			pixelsWide: pixelWidth,
+			pixelsHigh: pixelHeight,
+			bitsPerSample: 8,
+			samplesPerPixel: 4,
+			hasAlpha: true,
+			isPlanar: false,
+			colorSpaceName: .deviceRGB,
+			bytesPerRow: 0,
+			bitsPerPixel: 0
+		) {
+			scaledRep.size = hosting.bounds.size
+			bitmapRep = scaledRep
+		} else {
+			bitmapRep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds)
+		}
+		guard let rep = bitmapRep else { return nil }
+		hosting.cacheDisplay(in: hosting.bounds, to: rep)
+		return rep.cgImage
+	}
+
 	private func applyLiveSwipeTracking(offsetX: CGFloat) {
 		if isAnimatingSwipeTransition {
 			swipeAnimationGeneration &+= 1
@@ -1430,6 +1618,15 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		}
 		liveSwipeTranslationX = offsetX
 
+		let direction: SpaceSwipeDirection? = (offsetX < 0) ? .next : (offsetX > 0 ? .previous : nil)
+		let targetSpace = direction.flatMap { adjacentSpace(for: $0) }
+		let directionChanged = (direction != swipePreviewDirection) || (targetSpace?.id != swipePreviewTargetSpaceID)
+		if directionChanged {
+			swipePreviewDirection = direction
+			swipePreviewTargetSpaceID = targetSpace?.id
+			swipePreviewIncomingImage = nil
+		}
+
 		guard allowsLiveSwipeLayerAnimation else { return }
 		let band = swipeViewportBandRect
 		CATransaction.begin()
@@ -1437,14 +1634,27 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		if swipeClipLayer.isHidden {
 			swipeClipLayer.frame = band
 			swipeOutgoingLayer.frame = CGRect(origin: .zero, size: band.size)
-			swipeIncomingLayer.isHidden = true
-			swipeIncomingLayer.contents = nil
 			swipeOutgoingLayer.contentsScale = window?.backingScaleFactor ?? 2.0
 			swipeOutgoingLayer.contents = captureViewportBandImage()
 			applyContentViewportMask(hidingBand: band)
 			swipeClipLayer.isHidden = false
 		}
 		swipeOutgoingLayer.transform = CATransform3DMakeTranslation(offsetX, 0, 0)
+
+		if let direction, let targetSpace {
+			if swipePreviewIncomingImage == nil {
+				swipePreviewIncomingImage = captureAdjacentSpaceBandImage(for: targetSpace)
+				swipeIncomingLayer.frame = CGRect(origin: .zero, size: band.size)
+				swipeIncomingLayer.contentsScale = window?.backingScaleFactor ?? 2.0
+				swipeIncomingLayer.contents = swipePreviewIncomingImage
+			}
+			let incomingOffsetX = offsetX + ((direction == .next) ? band.width : -band.width)
+			swipeIncomingLayer.transform = CATransform3DMakeTranslation(incomingOffsetX, 0, 0)
+			swipeIncomingLayer.isHidden = (swipePreviewIncomingImage == nil)
+		} else {
+			swipeIncomingLayer.isHidden = true
+			swipeIncomingLayer.contents = nil
+		}
 		CATransaction.commit()
 	}
 
@@ -1458,11 +1668,23 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		isAnimatingSwipeTransition = true
 		liveSwipeTranslationX = 0
 
-		let spring = SidebarSpaceSlideViewport.snapSpringAnimation(
+		let bandWidth = max(1, swipeViewportBandRect.width)
+		let outgoingSpring = SidebarSpaceSlideViewport.snapSpringAnimation(
 			from: fromOffsetX,
 			to: 0,
 			initialVelocityPointsPerSecond: velocityX
 		)
+		let animateIncoming = !swipeIncomingLayer.isHidden && swipePreviewDirection != nil
+		let incomingTargetX: CGFloat = (swipePreviewDirection == .next) ? bandWidth : -bandWidth
+		let incomingStartX: CGFloat = fromOffsetX + incomingTargetX
+		let incomingSpring = animateIncoming
+			? SidebarSpaceSlideViewport.snapSpringAnimation(
+				from: incomingStartX,
+				to: incomingTargetX,
+				initialVelocityPointsPerSecond: velocityX
+			)
+			: nil
+
 		CATransaction.begin()
 		CATransaction.setCompletionBlock { [weak self] in
 			guard let self, self.swipeAnimationGeneration == generation else { return }
@@ -1470,8 +1692,14 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		}
 		CATransaction.setDisableActions(true)
 		swipeOutgoingLayer.transform = CATransform3DIdentity
+		if let incomingTarget = animateIncoming ? CATransform3DMakeTranslation(incomingTargetX, 0, 0) : nil {
+			swipeIncomingLayer.transform = incomingTarget
+		}
 		CATransaction.setDisableActions(false)
-		swipeOutgoingLayer.add(spring, forKey: "spaceSwipeSnapBack")
+		swipeOutgoingLayer.add(outgoingSpring, forKey: "spaceSwipeSnapBack")
+		if let incomingSpring {
+			swipeIncomingLayer.add(incomingSpring, forKey: "spaceSwipeIncomingSnapBack")
+		}
 		CATransaction.commit()
 	}
 
@@ -1484,6 +1712,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		let shouldAnimate = allowsLiveSwipeLayerAnimation && !swipeClipLayer.isHidden
 		let band = swipeViewportBandRect
 		let width = max(1, band.width)
+		let cachedIncomingImage = (swipePreviewTargetSpaceID == targetSpaceID) ? swipePreviewIncomingImage : nil
 
 		// Synchronize Space switch through SidebarActionDelegate.
 		model.selectSpace(targetSpaceID)
@@ -1496,10 +1725,15 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		// Cancel SwiftUI's secondary from-0 slide so the incoming Space glides seamlessly
 		// from the finger's exact release position with zero visual jump or double-slide.
 		model.clearActiveSpaceSlide()
-		content.layer?.mask = nil
-		content.layoutSubtreeIfNeeded()
-		let incomingImage = captureViewportBandImage()
-		applyContentViewportMask(hidingBand: band)
+		let incomingImage: CGImage?
+		if let cachedIncomingImage {
+			incomingImage = cachedIncomingImage
+		} else {
+			content.layer?.mask = nil
+			content.layoutSubtreeIfNeeded()
+			incomingImage = captureViewportBandImage()
+			applyContentViewportMask(hidingBand: band)
+		}
 
 		swipeAnimationGeneration &+= 1
 		let generation = swipeAnimationGeneration
@@ -1541,6 +1775,9 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	private func finishLiveSwipeVisualCleanup() {
 		isAnimatingSwipeTransition = false
 		liveSwipeTranslationX = 0
+		swipePreviewDirection = nil
+		swipePreviewTargetSpaceID = nil
+		swipePreviewIncomingImage = nil
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
 		swipeOutgoingLayer.removeAllAnimations()

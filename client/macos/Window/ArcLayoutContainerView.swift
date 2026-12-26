@@ -333,7 +333,6 @@ final class ArcLayoutContainerView: NSView {
     var hasToastSaveAction: Bool { activeToastSaveAction != nil }
     var isToastAutoDismissTimerActive: Bool { toastTimer?.isValid == true }
     private(set) var activeTheme: SpaceTheme = .default
-    private var backdropSwipeRecognizer = SpaceSwipeRecognizer()
     private(set) var presentation = SidebarPresentation()
     var onSidebarWidthCommitted: ((CGFloat) -> Void)?
     private var isResizingSidebar = false
@@ -1414,20 +1413,44 @@ final class ArcLayoutContainerView: NSView {
         applyTheme(activeTheme, animated: false)
     }
 
+    @discardableResult
+    func processBackdropScrollSwipe(
+        at localPoint: NSPoint,
+        deltaX: CGFloat,
+        deltaY: CGFloat,
+        phase: NSEvent.Phase,
+        momentumPhase: NSEvent.Phase = [],
+        timestamp: TimeInterval,
+        hasPreciseScrollingDeltas: Bool = true
+    ) -> Bool {
+        // Preserve WebContentsViewCocoa horizontal scrolling/navigation inside stage.
+        guard !stage.frame.contains(localPoint),
+              hasPreciseScrollingDeltas,
+              (!presentation.visible || !sidebar.frame.contains(localPoint)) else {
+            return false
+        }
+        return sidebar.processScrollSwipe(
+            deltaX: deltaX,
+            deltaY: deltaY,
+            phase: phase,
+            momentumPhase: momentumPhase,
+            timestamp: timestamp,
+            hasPreciseScrollingDeltas: hasPreciseScrollingDeltas
+        )
+    }
+
     override func scrollWheel(with event: NSEvent) {
         let localPoint = convert(event.locationInWindow, from: nil)
-        // Preserve WebContentsViewCocoa horizontal scrolling/navigation inside stage.
-        if !stage.frame.contains(localPoint), event.hasPreciseScrollingDeltas {
-            if let direction = backdropSwipeRecognizer.process(
-                deltaX: event.scrollingDeltaX,
-                deltaY: event.scrollingDeltaY,
-                phase: event.phase,
-                momentumPhase: event.momentumPhase,
-                timestamp: event.timestamp
-            ) {
-                sidebar.model.perform(direction == .next ? .selectNextSpace : .selectPreviousSpace)
-                return
-            }
+        if processBackdropScrollSwipe(
+            at: localPoint,
+            deltaX: event.scrollingDeltaX,
+            deltaY: event.scrollingDeltaY,
+            phase: event.phase,
+            momentumPhase: event.momentumPhase,
+            timestamp: event.timestamp,
+            hasPreciseScrollingDeltas: event.hasPreciseScrollingDeltas
+        ) {
+            return
         }
         super.scrollWheel(with: event)
     }
@@ -1679,17 +1702,7 @@ final class ArcLayoutContainerView: NSView {
         CATransaction.commit()
     }
 
-    override func resizeSubviews(withOldSize oldSize: NSSize) {
-        super.resizeSubviews(withOldSize: oldSize)
-        syncBackdropLayerFrames()
-    }
-
-    override func layout() {
-        super.layout()
-        syncBackdropLayerFrames()
-        // Update the native view frame on every tick so Chromium resizes its viewport too.
-        // Sidebar transitions only change width. Keep the vertical viewport stable
-        // and use whole points to match Chromium's integer viewport coordinates.
+    private func syncPrimaryLayoutFrames() {
         let inset = Self.stageInset
         let topInset = Self.topStageInset
         let targetSidebarWidth = presentation.effectiveWidth(containerWidth: bounds.width > 0 ? bounds.width : nil)
@@ -1705,9 +1718,22 @@ final class ArcLayoutContainerView: NSView {
             stageRect = NSRect(x: leading, y: inset, width: max(0, bounds.width - leading - inset),
                                height: max(0, bounds.height - inset - topInset))
         }
-        if stage.frame != stageRect { stage.frame = stageRect }
+        let sidebarOriginX: CGFloat = presentation.effectiveStageDocked ? 0 : inset
+        let sidebarOriginY: CGFloat = presentation.effectiveStageDocked ? 0 : inset
+        let sidebarTopInset: CGFloat = presentation.effectiveStageDocked ? 0 : inset
+        let sidebarRect = NSRect(
+            x: sidebarOriginX,
+            y: sidebarOriginY,
+            width: activeSidebarWidth,
+            height: max(0, bounds.height - sidebarOriginY - sidebarTopInset)
+        )
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        syncBackdropLayerFrames()
+        // Update the native view frame synchronously so Chromium resizes its viewport without lag.
+        // Sidebar transitions only change width. Keep the vertical viewport stable
+        // and use whole points to match Chromium's integer viewport coordinates.
+        if stage.frame != stageRect { stage.frame = stageRect }
         if stageShadowView.frame != stageRect { stageShadowView.frame = stageRect }
         stageShadowView.layer?.masksToBounds = false
         stageShadowView.layer?.shadowPath = CGPath(
@@ -1718,20 +1744,23 @@ final class ArcLayoutContainerView: NSView {
         )
         if stageBorderView.frame != stageRect { stageBorderView.frame = stageRect }
         if windowBorderView.frame != bounds { windowBorderView.frame = bounds }
-        CATransaction.commit()
-        syncStageChromeVisibility()
         if libraryStageDismissOverlay.frame != stageRect { libraryStageDismissOverlay.frame = stageRect }
-        syncLibraryStageDismissOverlay()
         if stageSplitDropOverlay.frame != stageRect { stageSplitDropOverlay.frame = stageRect }
-        let sidebarOriginX: CGFloat = presentation.effectiveStageDocked ? 0 : inset
-        let sidebarOriginY: CGFloat = presentation.effectiveStageDocked ? 0 : inset
-        let sidebarTopInset: CGFloat = presentation.effectiveStageDocked ? 0 : inset
-        sidebar.frame = NSRect(
-            x: sidebarOriginX,
-            y: sidebarOriginY,
-            width: activeSidebarWidth,
-            height: max(0, bounds.height - sidebarOriginY - sidebarTopInset)
-        )
+        if sidebar.frame != sidebarRect { sidebar.frame = sidebarRect }
+        CATransaction.commit()
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        syncPrimaryLayoutFrames()
+        sidebar.updatePresentationGeometry()
+    }
+
+    override func layout() {
+        super.layout()
+        syncPrimaryLayoutFrames()
+        syncStageChromeVisibility()
+        syncLibraryStageDismissOverlay()
         sidebar.updatePresentationGeometry()
         updateSidebarResizeHandleLayout()
         folderPreviewOverlay.frame = bounds

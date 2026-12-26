@@ -400,7 +400,6 @@ struct SidebarIconButton: View {
 				.arcPillTooltip(arcTooltip, isHovered: hovered, enabled: enabled, placement: tooltipPlacement)
 		} else {
 			button
-				.help(label)
 		}
 	}
 }

@@ -438,6 +438,264 @@ extension WorkspaceStore {
 				try stepDone(stmt)
 			}
 		}
+
+		if currentVersion < 11 {
+			try withTransaction {
+				try repairPreV11ImportedWorkspaceState()
+
+				let stmt = try prepare(
+					"INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?);"
+				)
+				defer { sqlite3_finalize(stmt) }
+				bindInt(stmt, index: 1, value: 11)
+				bindDate(stmt, index: 2, value: Date())
+				try stepDone(stmt)
+			}
+		}
+	}
+
+	private func repairPreV11ImportedWorkspaceState() throws {
+		// 1. Deduplicate duplicate Favorites per profile using normalized URL keys.
+		let provenancedItemIDs = try loadProvenancedTargetIDs(entityKinds: ["favorite"])
+		let favStmt = try prepare(
+			"""
+			SELECT id, profile_id, anchor_url, current_url, sort_order, created_at
+			FROM sidebar_items
+			WHERE section = 'favorite' AND kind = 'tab'
+			ORDER BY profile_id ASC, sort_order ASC, created_at ASC, id ASC;
+			"""
+		)
+		defer { sqlite3_finalize(favStmt) }
+		struct FavRow {
+			let id: String
+			let profileID: String
+			let url: String?
+			let sortOrder: Int
+			let createdAt: Double
+		}
+		var favsByProfile: [String: [FavRow]] = [:]
+		while true {
+			let rc = sqlite3_step(favStmt)
+			if rc == SQLITE_ROW {
+				guard let id = columnString(favStmt, index: 0),
+				      let profileID = columnString(favStmt, index: 1),
+				      let sortOrder = columnInt(favStmt, index: 4) else {
+					continue
+				}
+				let anchorURL = columnString(favStmt, index: 2)
+				let currentURL = columnString(favStmt, index: 3)
+				let createdAt = sqlite3_column_double(favStmt, 5)
+				favsByProfile[profileID, default: []].append(
+					FavRow(
+						id: id,
+						profileID: profileID,
+						url: anchorURL ?? currentURL,
+						sortOrder: sortOrder,
+						createdAt: createdAt
+					)
+				)
+			} else if rc == SQLITE_DONE {
+				break
+			} else {
+				throw lastSQLiteError()
+			}
+		}
+
+		for (_, rows) in favsByProfile where rows.count > 1 {
+			let ranked = rows.sorted { lhs, rhs in
+				let lhsProv = provenancedItemIDs.contains(lhs.id) ? 0 : 1
+				let rhsProv = provenancedItemIDs.contains(rhs.id) ? 0 : 1
+				if lhsProv != rhsProv { return lhsProv < rhsProv }
+				if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
+				if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+				return lhs.id < rhs.id
+			}
+			var seenKeys: Set<String> = []
+			var duplicateIDs: [String] = []
+			var keptIDs: [String] = []
+			for row in ranked {
+				guard let key = ImportURLNormalizer.favoriteComparisonKey(row.url) else {
+					keptIDs.append(row.id)
+					continue
+				}
+				if seenKeys.insert(key).inserted {
+					keptIDs.append(row.id)
+				} else {
+					duplicateIDs.append(row.id)
+				}
+			}
+			guard !duplicateIDs.isEmpty else { continue }
+			let clearActiveStmt = try prepare("UPDATE spaces SET active_item_id = NULL WHERE active_item_id = ?;")
+			defer { sqlite3_finalize(clearActiveStmt) }
+			let deleteProvStmt = try prepare("DELETE FROM import_provenance WHERE target_id = ?;")
+			defer { sqlite3_finalize(deleteProvStmt) }
+			let deleteItemStmt = try prepare("DELETE FROM sidebar_items WHERE id = ?;")
+			defer { sqlite3_finalize(deleteItemStmt) }
+			for dupID in duplicateIDs {
+				sqlite3_reset(clearActiveStmt)
+				sqlite3_clear_bindings(clearActiveStmt)
+				bindString(clearActiveStmt, index: 1, value: dupID)
+				try stepDone(clearActiveStmt)
+
+				sqlite3_reset(deleteProvStmt)
+				sqlite3_clear_bindings(deleteProvStmt)
+				bindString(deleteProvStmt, index: 1, value: dupID)
+				try stepDone(deleteProvStmt)
+
+				sqlite3_reset(deleteItemStmt)
+				sqlite3_clear_bindings(deleteItemStmt)
+				bindString(deleteItemStmt, index: 1, value: dupID)
+				try stepDone(deleteItemStmt)
+			}
+			let reindexStmt = try prepare("UPDATE sidebar_items SET sort_order = ? WHERE id = ?;")
+			defer { sqlite3_finalize(reindexStmt) }
+			for (idx, keptID) in keptIDs.enumerated() {
+				sqlite3_reset(reindexStmt)
+				sqlite3_clear_bindings(reindexStmt)
+				bindInt(reindexStmt, index: 1, value: idx)
+				bindString(reindexStmt, index: 2, value: keptID)
+				try stepDone(reindexStmt)
+			}
+		}
+
+		// 2. Inspect spaces for uncalibrated noiseFactor (> 0.15), stale "sparkles" on Arc-imported
+		//    spaces, and an untouched empty starter "Personal" space preceding Arc-imported spaces.
+		let arcSpaceIDs = try loadProvenancedTargetIDs(entityKinds: ["space"], sourceBrowser: "arc")
+		let allProvenancedSpaceIDs = try loadProvenancedTargetIDs(entityKinds: ["space"])
+		struct SpaceMigrationRow {
+			let id: String
+			let name: String
+			let iconName: String
+			let themeJSON: String
+			let sortOrder: Int
+			let createdAt: Double
+			let itemCount: Int
+		}
+		let spaceStmt = try prepare(
+			"""
+			SELECT s.id, s.name, s.icon_name, s.theme_json, s.sort_order, s.created_at,
+			       (SELECT COUNT(*) FROM sidebar_items si WHERE si.space_id = s.id)
+			FROM spaces s
+			ORDER BY s.sort_order ASC, s.created_at ASC, s.id ASC;
+			"""
+		)
+		defer { sqlite3_finalize(spaceStmt) }
+		var spaceRows: [SpaceMigrationRow] = []
+		while true {
+			let rc = sqlite3_step(spaceStmt)
+			if rc == SQLITE_ROW {
+				guard let id = columnString(spaceStmt, index: 0),
+				      let name = columnString(spaceStmt, index: 1),
+				      let iconName = columnString(spaceStmt, index: 2),
+				      let themeJSON = columnString(spaceStmt, index: 3),
+				      let sortOrder = columnInt(spaceStmt, index: 4),
+				      let itemCount = columnInt(spaceStmt, index: 6) else {
+					continue
+				}
+				spaceRows.append(
+					SpaceMigrationRow(
+						id: id,
+						name: name,
+						iconName: iconName,
+						themeJSON: themeJSON,
+						sortOrder: sortOrder,
+						createdAt: sqlite3_column_double(spaceStmt, 5),
+						itemCount: itemCount
+					)
+				)
+			} else if rc == SQLITE_DONE {
+				break
+			} else {
+				throw lastSQLiteError()
+			}
+		}
+
+		let updateThemeStmt = try prepare("UPDATE spaces SET theme_json = ? WHERE id = ?;")
+		defer { sqlite3_finalize(updateThemeStmt) }
+		let clearIconStmt = try prepare("UPDATE spaces SET icon_name = '' WHERE id = ?;")
+		defer { sqlite3_finalize(clearIconStmt) }
+		for row in spaceRows {
+			if let data = row.themeJSON.data(using: .utf8),
+			   var theme = try? decoder.decode(SpaceTheme.self, from: data),
+			   theme.noiseFactor > 0.15 {
+				theme.noiseFactor = min(0.15, max(0.0, theme.noiseFactor * 0.30))
+				if let encoded = try? encodeTheme(theme) {
+					sqlite3_reset(updateThemeStmt)
+					sqlite3_clear_bindings(updateThemeStmt)
+					bindString(updateThemeStmt, index: 1, value: encoded)
+					bindString(updateThemeStmt, index: 2, value: row.id)
+					try stepDone(updateThemeStmt)
+				}
+			}
+
+			if arcSpaceIDs.contains(row.id) && row.iconName == "sparkles" {
+				sqlite3_reset(clearIconStmt)
+				sqlite3_clear_bindings(clearIconStmt)
+				bindString(clearIconStmt, index: 1, value: row.id)
+				try stepDone(clearIconStmt)
+			}
+		}
+
+		if !arcSpaceIDs.isEmpty,
+		   let earliestArcCreatedAt = spaceRows.filter({ arcSpaceIDs.contains($0.id) }).map(\.createdAt).min() {
+			var removedStarterIDs: Set<String> = []
+			let deleteSpaceStmt = try prepare("DELETE FROM spaces WHERE id = ?;")
+			defer { sqlite3_finalize(deleteSpaceStmt) }
+			for row in spaceRows
+			where row.name == "Personal"
+				&& row.iconName == "sparkles"
+				&& row.itemCount == 0
+				&& !allProvenancedSpaceIDs.contains(row.id)
+				&& row.createdAt <= earliestArcCreatedAt {
+				sqlite3_reset(deleteSpaceStmt)
+				sqlite3_clear_bindings(deleteSpaceStmt)
+				bindString(deleteSpaceStmt, index: 1, value: row.id)
+				try stepDone(deleteSpaceStmt)
+				removedStarterIDs.insert(row.id)
+			}
+			if !removedStarterIDs.isEmpty {
+				let currentActive = try metaValue(Self.activeSpaceMetaKey)
+				if let currentActive, removedStarterIDs.contains(currentActive),
+				   let fallbackID = spaceRows.first(where: { !removedStarterIDs.contains($0.id) && arcSpaceIDs.contains($0.id) })?.id
+					?? spaceRows.first(where: { !removedStarterIDs.contains($0.id) })?.id {
+					try setMetaValue(Self.activeSpaceMetaKey, value: fallbackID)
+				}
+			}
+		}
+	}
+
+	private func loadProvenancedTargetIDs(entityKinds: [String], sourceBrowser: String? = nil) throws -> Set<String> {
+		guard !entityKinds.isEmpty else { return [] }
+		let placeholders = Array(repeating: "?", count: entityKinds.count).joined(separator: ", ")
+		var sql = "SELECT target_id FROM import_provenance WHERE target_id IS NOT NULL AND entity_kind IN (\(placeholders))"
+		if sourceBrowser != nil {
+			sql += " AND source_browser = ?"
+		}
+		sql += ";"
+		let stmt = try prepare(sql)
+		defer { sqlite3_finalize(stmt) }
+		var index: Int32 = 1
+		for kind in entityKinds {
+			bindString(stmt, index: index, value: kind)
+			index += 1
+		}
+		if let sourceBrowser {
+			bindString(stmt, index: index, value: sourceBrowser)
+		}
+		var result: Set<String> = []
+		while true {
+			let rc = sqlite3_step(stmt)
+			if rc == SQLITE_ROW {
+				if let targetID = columnString(stmt, index: 0) {
+					result.insert(targetID)
+				}
+			} else if rc == SQLITE_DONE {
+				break
+			} else {
+				throw lastSQLiteError()
+			}
+		}
+		return result
 	}
 
 	func verifyForeignKeyIntegrity(tables: [String]) throws {

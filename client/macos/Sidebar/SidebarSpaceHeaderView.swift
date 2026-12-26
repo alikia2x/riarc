@@ -171,6 +171,7 @@ struct SidebarSpaceHeaderView: View {
 						)
 						.frame(width: Self.ellipsisButtonSize, height: Self.ellipsisButtonSize)
 						.onHover { ellipsisHovered = $0 }
+						.arcHoverTransition(value: ellipsisHovered)
 					}
 				}
 				.padding(.leading, SidebarAppearance.outerHorizontalPadding + 10)

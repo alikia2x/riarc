@@ -472,6 +472,7 @@ private struct StagePaneToolbarButton: View {
 	let foreground: NSColor
 	let hoverFill: NSColor
 	let enabled: Bool
+	var buttonWidth: CGFloat = StagePaneView.toolbarButtonSize
 	let action: () -> Void
 
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -485,7 +486,7 @@ private struct StagePaneToolbarButton: View {
 			Image(systemName: symbol)
 				.font(.system(size: symbolSize, weight: symbolWeight))
 				.foregroundColor(Color(nsColor: foreground))
-				.frame(width: StagePaneView.toolbarButtonSize, height: StagePaneView.toolbarButtonSize)
+				.frame(width: buttonWidth, height: StagePaneView.toolbarButtonSize)
 				.background(
 					RoundedRectangle(cornerRadius: 6, style: .continuous)
 						.fill(Color(nsColor: isHovered && enabled ? hoverFill : .clear))
@@ -885,7 +886,7 @@ struct StagePaneHeaderView: View {
 				WindowTitlebarDragArea(onMouseDown: { model.onFocus?() })
 					.frame(minWidth: 8, maxWidth: .infinity, maxHeight: .infinity)
 
-				HStack(spacing: 4) {
+				HStack(spacing: 0) {
 					if !model.isBlankURL {
 						StagePaneToolbarButton(
 							symbol: copiedRecently ? "checkmark" : "link",
@@ -899,7 +900,8 @@ struct StagePaneHeaderView: View {
 							symbolWeight: .medium,
 							foreground: headerTheme.secondaryInk,
 							hoverFill: headerTheme.hoverFill,
-							enabled: true
+							enabled: true,
+							buttonWidth: 20
 						) {
 							model.onCopyLink?()
 							copiedRecently = true
@@ -923,7 +925,7 @@ struct StagePaneHeaderView: View {
 								.lineLimit(1)
 								.truncationMode(.tail)
 						}
-						.padding(.horizontal, 8)
+						.padding(.horizontal, 5)
 						.frame(height: StagePaneView.toolbarButtonSize)
 						.background(
 							RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -1397,34 +1399,51 @@ final class StagePaneView: NSView {
 		}
 	}
 
-	override func layout() {
-		super.layout()
+	private func syncSubtreeFrames() {
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
 		emptyBackdropGradient.frame = bounds
-		CATransaction.commit()
 		if isHTML5FullScreen {
-			headerHostingView.frame = .zero
-			webHostView.frame = bounds
-			recoveryHostingView.frame = bounds
-			borderOverlayView.frame = bounds
+			if headerHostingView.frame != .zero { headerHostingView.frame = .zero }
+			if webHostView.frame != bounds { webHostView.frame = bounds }
+			if recoveryHostingView.frame != bounds { recoveryHostingView.frame = bounds }
+			if borderOverlayView.frame != bounds { borderOverlayView.frame = bounds }
+			CATransaction.commit()
 			return
 		}
 		let barHeight = min(Self.toolbarHeight, bounds.height)
-		headerHostingView.frame = NSRect(
+		let headerRect = NSRect(
 			x: 0,
 			y: max(0, bounds.height - barHeight),
 			width: bounds.width,
 			height: barHeight
 		)
-		webHostView.frame = NSRect(
+		let webRect = NSRect(
 			x: 0,
 			y: 0,
 			width: bounds.width,
 			height: max(0, bounds.height - barHeight)
 		)
-		recoveryHostingView.frame = webHostView.frame
-		borderOverlayView.frame = bounds
+		if headerHostingView.frame != headerRect { headerHostingView.frame = headerRect }
+		if webHostView.frame != webRect { webHostView.frame = webRect }
+		if recoveryHostingView.frame != webRect { recoveryHostingView.frame = webRect }
+		if borderOverlayView.frame != bounds { borderOverlayView.frame = bounds }
+		CATransaction.commit()
+	}
+
+	override func setFrameSize(_ newSize: NSSize) {
+		super.setFrameSize(newSize)
+		syncSubtreeFrames()
+	}
+
+	override func resizeSubviews(withOldSize oldSize: NSSize) {
+		super.resizeSubviews(withOldSize: oldSize)
+		syncSubtreeFrames()
+	}
+
+	override func layout() {
+		super.layout()
+		syncSubtreeFrames()
 	}
 
 	deinit {

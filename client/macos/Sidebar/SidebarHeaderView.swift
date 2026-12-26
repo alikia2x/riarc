@@ -197,7 +197,6 @@ struct SidebarHeaderView: View {
 					.buttonStyle(PlainButtonStyle())
 					.focusable(false)
 					.accessibilityLabel(Text("Address: " + location))
-					.help(isEmptyLocation ? "Search or Enter URL" : model.snapshot.locationURL)
 
 					if !isEmptyLocation {
 						HStack(spacing: 2) {

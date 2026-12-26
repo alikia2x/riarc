@@ -503,15 +503,16 @@ final class ImportEngine: @unchecked Sendable {
 			try await host.applyImportedWorkspaceBundle(bundle, activateSpaceID: activateSpaceID)
 			createdProfileIDs = bundle.profiles.map(\.id)
 
-			let workspaceImportedCount = bundle.spaces.count + bundle.items.count + bundle.splitGroups.count + bundle.archives.count
+			let workspaceRepairedCount = bundle.updatedSpaces.count + bundle.replacedSpaceIDs.count + bundle.removedDuplicateItemIDs.count
+			let workspaceImportedCount = bundle.spaces.count + bundle.items.count + bundle.splitGroups.count + bundle.archives.count + workspaceRepairedCount
 			totalImported += workspaceImportedCount
 
 			for cat in request.selectedCategories where cat.isWorkspaceCategory {
 				if statuses[cat]?.isTerminal == true { continue }
 				let catCount: Int
 				switch cat {
-				case .spacesAndTabs: catCount = bundle.spaces.count + bundle.items.count
-				case .favorites: catCount = bundle.items.filter { $0.section == .favorite }.count
+				case .spacesAndTabs: catCount = bundle.spaces.count + bundle.items.count + bundle.updatedSpaces.count + bundle.replacedSpaceIDs.count
+				case .favorites: catCount = bundle.items.filter { $0.section == .favorite }.count + bundle.removedDuplicateItemIDs.count
 				case .pinnedTabs: catCount = bundle.items.filter { $0.section == .pinned && $0.kind == .tab }.count
 				case .folders: catCount = bundle.items.filter { $0.kind == .folder }.count
 				case .todayTabs: catCount = bundle.items.filter { $0.section == .today && $0.kind == .tab }.count

@@ -13,6 +13,8 @@ enum WorkspaceImporterTests {
 		testArcFidelityImportIconsThemesGrainAndEmptyStage()
 		testArcFullWizardPipelineFreshAndReimportRepair()
 		testArcExactSpaceOrderingFreshAndReimport()
+		testArcReimportReplacesStarterClearsSparklesAndOrders()
+		testV10ToV11MigrationRepairsImportedWorkspaceState()
 		testImportedTodayTabsWithOldSourceTimestampsSurviveAutoArchive()
 		testSpaceHoverPillGeometrySolidIconsAndDragReorder()
 	}
@@ -2041,6 +2043,389 @@ enum WorkspaceImporterTests {
 			precondition(after.spaces.last?.name == "Personal" && after.spaces.last?.sortOrder == 6,
 			             "non-Arc surviving space must shift cleanly after reordered Arc spaces without sortOrder collision")
 		}
+	}
+
+	static func testArcReimportReplacesStarterClearsSparklesAndOrders() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+
+		let arcDir = tempDir.appendingPathComponent("Arc", isDirectory: true)
+		try! FileManager.default.createDirectory(at: arcDir, withIntermediateDirectories: true)
+
+		let spaceEntries: [(id: String, title: String, iconInfo: [String: Any])] = [
+			("arc-s0", "Home", ["iconType": ["icon": "planet"]]),
+			("arc-s1", "Audio", ["iconType": ["icon": "musicalNote"]]),
+			("arc-s2", "Dev", ["iconType": ["icon": "terminal"]]),
+			("arc-s3", "Docs", ["iconType": ["icon": "copy"]]),
+			("arc-s4", "Region", ["iconType": ["emoji_v2": "🇬🇧"]]),
+			("arc-s5", "ExtraOne", [:]),
+			("arc-s6", "ExtraTwo", [:]),
+			("arc-s7", "ExtraThree", [:])
+		]
+		var spacesArray: [Any] = []
+		for entry in spaceEntries.reversed() {
+			spacesArray.append(entry.id)
+			var spaceDict: [String: Any] = [
+				"id": entry.id,
+				"title": entry.title,
+				"profile": ["default": true],
+				"containerIDs": ["pinned", "p-\(entry.id)", "unpinned", "u-\(entry.id)"]
+			]
+			if !entry.iconInfo.isEmpty {
+				spaceDict["customInfo"] = entry.iconInfo
+			}
+			spacesArray.append(spaceDict)
+		}
+
+		// Newer firebaseSyncState covers all 8 spaces while older sidebarSyncState covers only 3.
+		let sidebarPayload: [String: Any] = [
+			"version": 1,
+			"sidebar": [
+				"containers": [
+					["global": [:]],
+					["spaces": spacesArray, "items": []]
+				]
+			],
+			"firebaseSyncState": [
+				"syncData": [
+					"orderedSpaceIDs": [
+						"value": spaceEntries.map(\.id),
+						"lastChangeDate": 810000000.0
+					]
+				]
+			],
+			"sidebarSyncState": [
+				"lastSuccessfulSyncDate": 760000000.0,
+				"container": [
+					"value": [
+						"orderedSpaceIDs": ["arc-s2", "arc-s1", "arc-s0"]
+					]
+				]
+			]
+		]
+		try! writeJSON(sidebarPayload, to: arcDir.appendingPathComponent("StorableSidebar.json"))
+
+		let expectedNames = spaceEntries.map(\.title)
+		let expectedIcons = ["arc.planet", "arc.music", "arc.terminal", "arc.copy", "🇬🇧", "", "", ""]
+
+		// SpaceRecord defaults iconName to "" so iconless Spaces never silently gain "sparkles".
+		let defaultIconSpace = SpaceRecord(profileID: UUID(), name: "Bare")
+		precondition(defaultIconSpace.iconName.isEmpty,
+		             "SpaceRecord default iconName must be empty rather than sparkles")
+
+		// Re-import over a workspace mirroring an older import:
+		// - untouched starter "Personal" at sort=0 (active, created earlier, no provenance, no items)
+		// - legacy Arc space "Audio" at sort=1 with no provenance row
+		// - remaining 7 Arc spaces with provenance, scrambled sort_order, and stale "sparkles" on iconless spaces
+		let store = try! WorkspaceStore.inMemory()
+		let tBootstrap = Date(timeIntervalSince1970: 1_700_000_000)
+		let tLegacy = Date(timeIntervalSince1970: 1_700_100_000)
+		let tImported = Date(timeIntervalSince1970: 1_700_500_000)
+		let tUserAfter = Date(timeIntervalSince1970: 1_700_900_000)
+
+		let defaultProfile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0, createdAt: tBootstrap)
+		try! store.createProfile(defaultProfile)
+
+		let starter = SpaceRecord(
+			profileID: defaultProfile.id,
+			name: "Personal",
+			iconName: "sparkles",
+			theme: SpaceTheme(
+				style: .solid,
+				colors: [ThemeColorRGBA(red: 0.2, green: 0.3, blue: 0.4, alpha: 1.0)],
+				intensityFactor: 1.0,
+				noiseFactor: 0.02
+			),
+			sortOrder: 0,
+			createdAt: tBootstrap
+		)
+		let legacyAudio = SpaceRecord(
+			profileID: defaultProfile.id,
+			name: "Audio",
+			iconName: "arc.music",
+			theme: .default,
+			sortOrder: 1,
+			createdAt: tLegacy
+		)
+		try! store.createSpace(starter)
+		try! store.createSpace(legacyAudio)
+		try! store.setActiveSpace(id: starter.id)
+
+		let importedSeeds: [(srcID: String, title: String, icon: String, sort: Int)] = [
+			("arc-s0", "Home", "arc.planet", 3),
+			("arc-s2", "Dev", "arc.terminal", 5),
+			("arc-s3", "Docs", "arc.copy", 6),
+			("arc-s4", "Region", "🇬🇧", 7),
+			("arc-s5", "ExtraOne", "sparkles", 8),
+			("arc-s6", "ExtraTwo", "sparkles", 9),
+			("arc-s7", "ExtraThree", "sparkles", 10)
+		]
+		var seededProvenance: [ImportProvenanceRecord] = []
+		for seed in importedSeeds {
+			let sp = SpaceRecord(
+				profileID: defaultProfile.id,
+				name: seed.title,
+				iconName: seed.icon,
+				theme: seed.srcID == "arc-s4" ? .ocean : .default,
+				sortOrder: seed.sort,
+				createdAt: tImported
+			)
+			try! store.createSpace(sp)
+			seededProvenance.append(
+				ImportProvenanceRecord(
+					sourceBrowser: ImportBrowserKind.arc.rawValue,
+					sourceProfile: "default",
+					sourceItemID: "space:\(seed.srcID)",
+					normalizedURL: nil,
+					entityKind: .space,
+					targetID: sp.id.uuidString,
+					profileID: defaultProfile.id,
+					importedAt: tImported
+				)
+			)
+		}
+		try! store.recordImportProvenance(seededProvenance)
+
+		let snap = try! store.loadSnapshot()
+		let resolver = ProfileImportResolver(
+			existingProfileKeys: Set(snap.profiles.map(\.engineKey)),
+			existingProfiles: snap.profiles
+		)
+		let rawBundle = try! ArcImporter.buildBundle(
+			from: arcDir,
+			profiles: [],
+			selectedCategories: [.spacesAndTabs],
+			resolver: resolver,
+			baseSortOrder: (snap.spaces.map(\.sortOrder).max() ?? -1) + 1
+		)
+		let prov = try! store.loadImportProvenance(sourceBrowser: ImportBrowserKind.arc.rawValue)
+		let dedup = ImportDeduplicator.apply(
+			bundle: rawBundle,
+			browser: .arc,
+			mode: .mergeSkipDuplicates,
+			targetProfileID: nil,
+			context: ImportDeduplicator.Context(
+				existingProfiles: snap.profiles,
+				existingSpaces: snap.spaces,
+				existingItems: snap.items,
+				existingProvenance: prov
+			)
+		)
+		try! store.applyImportBundle(dedup.bundle)
+
+		let after = try! store.loadSnapshot()
+		precondition(after.spaces.map(\.name) == expectedNames,
+		             "re-import must remove untouched starter Personal and restore exact Arc order (got \(after.spaces.map(\.name)))")
+		precondition(after.spaces.map(\.iconName) == expectedIcons,
+		             "re-import must clear stale sparkles on iconless Spaces (got \(after.spaces.map(\.iconName)))")
+		precondition(after.spaces.map(\.sortOrder) == [0, 1, 2, 3, 4, 5, 6, 7],
+		             "re-import must compact sort_order to 0..7 (got \(after.spaces.map(\.sortOrder)))")
+		precondition(after.spaces[1].id == legacyAudio.id,
+		             "re-import must merge legacy prov=0 Audio space in place without creating a duplicate")
+		let provAfter = try! store.loadImportProvenance(sourceBrowser: ImportBrowserKind.arc.rawValue)
+		precondition(provAfter.contains(where: {
+			$0.entityKind == .space && $0.sourceItemID == "space:arc-s1" && $0.targetID == legacyAudio.id.uuidString
+		}), "re-import must attach Arc provenance to matched legacy prov=0 Space")
+		precondition(after.activeSpaceID != starter.id && after.activeSpaceID == after.spaces.first?.id,
+		             "active_space_id must move off the replaced starter Space")
+		let regionSpace = after.spaces.first(where: { $0.name == "Region" })
+		precondition(regionSpace?.theme == .default,
+		             "Arc re-import must reset stale Space theme when incoming Arc Space uses default theme")
+
+		// A user-created empty Personal space added after the Arc import must survive a subsequent re-import.
+		let userPersonal = SpaceRecord(
+			profileID: defaultProfile.id,
+			name: "Personal",
+			iconName: "sparkles",
+			theme: .default,
+			sortOrder: 8,
+			createdAt: tUserAfter
+		)
+		try! store.createSpace(userPersonal)
+		let snap2 = try! store.loadSnapshot()
+		let resolver2 = ProfileImportResolver(
+			existingProfileKeys: Set(snap2.profiles.map(\.engineKey)),
+			existingProfiles: snap2.profiles
+		)
+		let rawBundle2 = try! ArcImporter.buildBundle(
+			from: arcDir,
+			profiles: [],
+			selectedCategories: [.spacesAndTabs],
+			resolver: resolver2,
+			baseSortOrder: 9
+		)
+		let prov2 = try! store.loadImportProvenance(sourceBrowser: ImportBrowserKind.arc.rawValue)
+		let dedup2 = ImportDeduplicator.apply(
+			bundle: rawBundle2,
+			browser: .arc,
+			mode: .mergeSkipDuplicates,
+			targetProfileID: nil,
+			context: ImportDeduplicator.Context(
+				existingProfiles: snap2.profiles,
+				existingSpaces: snap2.spaces,
+				existingItems: snap2.items,
+				existingProvenance: prov2
+			)
+		)
+		try! store.applyImportBundle(dedup2.bundle)
+		let after2 = try! store.loadSnapshot()
+		precondition(after2.spaces.contains(where: { $0.id == userPersonal.id }),
+		             "user-created Personal space added after Arc import must not be deleted on re-import")
+		precondition(after2.spaces.last?.id == userPersonal.id && after2.spaces.last?.sortOrder == 8,
+		             "surviving post-import Personal space must remain after Arc spaces")
+	}
+
+	static func testV10ToV11MigrationRepairsImportedWorkspaceState() {
+		let tempDir = makeTempDir()
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+		let dbURL = tempDir.appendingPathComponent("legacy-v10.sqlite")
+
+		let store = try! WorkspaceStore(databaseURL: dbURL)
+		let tBootstrap = Date(timeIntervalSince1970: 1_700_000_000)
+		let tImported = Date(timeIntervalSince1970: 1_700_500_000)
+		let tUserAfter = Date(timeIntervalSince1970: 1_700_900_000)
+
+		let profile = ProfileRecord(engineKey: "default", name: "Default", sortOrder: 0, createdAt: tBootstrap)
+		try! store.createProfile(profile)
+
+		let starter = SpaceRecord(
+			profileID: profile.id,
+			name: "Personal",
+			iconName: "sparkles",
+			theme: SpaceTheme(
+				style: .solid,
+				colors: [ThemeColorRGBA(red: 0.25, green: 0.25, blue: 0.3, alpha: 1.0)],
+				intensityFactor: 1.0,
+				noiseFactor: 0.02
+			),
+			sortOrder: 0,
+			createdAt: tBootstrap
+		)
+		let arcHome = SpaceRecord(
+			profileID: profile.id,
+			name: "Home",
+			iconName: "arc.planet",
+			theme: SpaceTheme(
+				style: .solid,
+				colors: [ThemeColorRGBA(red: 0.8, green: 0.6, blue: 0.2, alpha: 1.0)],
+				intensityFactor: 0.8,
+				noiseFactor: 0.40
+			),
+			sortOrder: 1,
+			createdAt: tImported
+		)
+		let arcIconless = SpaceRecord(
+			profileID: profile.id,
+			name: "Scratch",
+			iconName: "sparkles",
+			theme: .default,
+			sortOrder: 2,
+			createdAt: tImported
+		)
+		let userPersonal = SpaceRecord(
+			profileID: profile.id,
+			name: "Personal",
+			iconName: "sparkles",
+			theme: .default,
+			sortOrder: 3,
+			createdAt: tUserAfter
+		)
+		try! store.createSpace(starter)
+		try! store.createSpace(arcHome)
+		try! store.createSpace(arcIconless)
+		try! store.createSpace(userPersonal)
+		try! store.setActiveSpace(id: starter.id)
+
+		let dupFavOld = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: nil,
+			section: .favorite,
+			kind: .tab,
+			title: "Example Dup",
+			anchorURL: "https://www.example.com/",
+			sortOrder: 0,
+			createdAt: tBootstrap
+		)
+		let favProvenanced = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: nil,
+			section: .favorite,
+			kind: .tab,
+			title: "Example Kept",
+			anchorURL: "https://example.com",
+			sortOrder: 1,
+			createdAt: tImported
+		)
+		let favOther = SidebarItemRecord(
+			profileID: profile.id,
+			spaceID: nil,
+			section: .favorite,
+			kind: .tab,
+			title: "Other",
+			anchorURL: "https://other.example.org",
+			sortOrder: 2,
+			createdAt: tImported
+		)
+		try! store.insertItem(dupFavOld)
+		try! store.insertItem(favProvenanced)
+		try! store.insertItem(favOther)
+
+		try! store.recordImportProvenance([
+			ImportProvenanceRecord(
+				sourceBrowser: ImportBrowserKind.arc.rawValue,
+				sourceProfile: "default",
+				sourceItemID: "space:home",
+				normalizedURL: nil,
+				entityKind: .space,
+				targetID: arcHome.id.uuidString,
+				profileID: profile.id,
+				importedAt: tImported
+			),
+			ImportProvenanceRecord(
+				sourceBrowser: ImportBrowserKind.arc.rawValue,
+				sourceProfile: "default",
+				sourceItemID: "space:scratch",
+				normalizedURL: nil,
+				entityKind: .space,
+				targetID: arcIconless.id.uuidString,
+				profileID: profile.id,
+				importedAt: tImported
+			),
+			ImportProvenanceRecord(
+				sourceBrowser: ImportBrowserKind.arc.rawValue,
+				sourceProfile: "default",
+				sourceItemID: "fav:example",
+				normalizedURL: "example.com",
+				entityKind: .favorite,
+				targetID: favProvenanced.id.uuidString,
+				profileID: profile.id,
+				importedAt: tImported
+			)
+		])
+
+		// Roll schema_migrations back to v10 so reopening triggers the v11 migration.
+		try! store.execute("DELETE FROM schema_migrations WHERE version >= 11;")
+		store.close()
+
+		let reopened = try! WorkspaceStore(databaseURL: dbURL)
+		defer { reopened.close() }
+		let migrated = try! reopened.loadSnapshot()
+
+		precondition(migrated.spaces.map(\.id) == [arcHome.id, arcIconless.id, userPersonal.id],
+		             "v11 migration must delete untouched pre-import starter Personal and keep Arc + post-import Personal")
+		precondition(migrated.activeSpaceID == arcHome.id,
+		             "v11 migration must move active_space_id off the deleted starter Space")
+		let homeAfter = migrated.spaces.first(where: { $0.id == arcHome.id })!
+		precondition(abs(homeAfter.theme.noiseFactor - 0.12) < 0.001,
+		             "v11 migration must calibrate uncalibrated noiseFactor > 0.15 (got \(homeAfter.theme.noiseFactor))")
+		let scratchAfter = migrated.spaces.first(where: { $0.id == arcIconless.id })!
+		precondition(scratchAfter.iconName.isEmpty,
+		             "v11 migration must clear stale sparkles icon on Arc-imported iconless Space")
+		let favsAfter = migrated.items.filter { $0.section == .favorite && $0.kind == .tab }
+		precondition(favsAfter.map(\.id) == [favProvenanced.id, favOther.id],
+		             "v11 migration must deduplicate Favorites preferring provenanced rows")
+		precondition(favsAfter.map(\.sortOrder) == [0, 1],
+		             "v11 migration must compact Favorite sort_order after removing duplicates")
 	}
 
 	static func testSpaceHoverPillGeometrySolidIconsAndDragReorder() {

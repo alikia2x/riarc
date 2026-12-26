@@ -247,7 +247,7 @@ final class CommandBarViewModel: ObservableObject {
 
 	var resolvedLeadingIcon: CommandBarLeadingIcon {
 		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-		if trimmed.isEmpty && newTab && !snapshot.explicitSelection {
+		if trimmed.isEmpty && !snapshot.explicitSelection {
 			return .symbol("magnifyingglass")
 		}
 		if !snapshot.pending,

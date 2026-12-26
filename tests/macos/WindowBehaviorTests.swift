@@ -352,9 +352,10 @@ enum WindowBehaviorTests {
 			precondition(prefs.windowFrameDescriptor == movedDescriptor,
 			             "zooming must preserve the latest unzoomed frame descriptor before zoom")
 
-			// Double-clicking again restores the moved frame cleanly and clears windowZoomed.
-			layout.mouseDown(with: makeMouseEvent(.leftMouseDown, at: topBezelPoint, in: window, clickCount: 2))
-			layout.mouseUp(with: makeMouseEvent(.leftMouseUp, at: topBezelPoint, in: window, clickCount: 2))
+			// Double-clicking again on the zoomed window's top bezel restores the moved frame cleanly and clears windowZoomed.
+			let zoomedTopBezelPoint = NSPoint(x: layout.bounds.midX, y: layout.bounds.height - 4)
+			layout.mouseDown(with: makeMouseEvent(.leftMouseDown, at: zoomedTopBezelPoint, in: window, clickCount: 2))
+			layout.mouseUp(with: makeMouseEvent(.leftMouseUp, at: zoomedTopBezelPoint, in: window, clickCount: 2))
 			precondition(!window.isZoomed, "second double-click must restore unzoomed ArcWindow")
 			precondition(window.frame == movedFrame,
 			             "restored frame must match pre-zoom frame (got \(window.frame), expected \(movedFrame))")

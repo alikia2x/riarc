@@ -559,14 +559,25 @@ enum BrowserAppearance {
 				return tinted.count == 1 ? [tinted[0], tinted[0]] : tinted
 			}
 
-			let paperBase: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.985, 0.985, 0.992)
-			let themeWeight: CGFloat = 0.22 * clampedIntensity
-			let alpha: CGFloat = (theme.isVibrant ? 0.40 : 0.56) * clampedIntensity
+			let paperBase: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.94, 0.94, 0.95)
+			let themeWeight: CGFloat = min(1.0, 0.80 * clampedIntensity)
+			let alpha: CGFloat = (theme.isVibrant ? 0.56 : 0.66) * clampedIntensity
 			let tinted = theme.colors.map { rgba in
-				NSColor(
-					srgbRed: paperBase.r * (1 - themeWeight) + CGFloat(min(1, max(0, rgba.red))) * themeWeight,
-					green: paperBase.g * (1 - themeWeight) + CGFloat(min(1, max(0, rgba.green))) * themeWeight,
-					blue: paperBase.b * (1 - themeWeight) + CGFloat(min(1, max(0, rgba.blue))) * themeWeight,
+				let calibrated = calibratedThemeStopColor(
+					rgba,
+					theme: theme,
+					chromeIsDark: false,
+					baseAlpha: 1.0
+				).usingColorSpace(.sRGB) ?? NSColor(
+					srgbRed: CGFloat(min(1, max(0, rgba.red))),
+					green: CGFloat(min(1, max(0, rgba.green))),
+					blue: CGFloat(min(1, max(0, rgba.blue))),
+					alpha: 1.0
+				)
+				return NSColor(
+					srgbRed: paperBase.r * (1 - themeWeight) + calibrated.redComponent * themeWeight,
+					green: paperBase.g * (1 - themeWeight) + calibrated.greenComponent * themeWeight,
+					blue: paperBase.b * (1 - themeWeight) + calibrated.blueComponent * themeWeight,
 					alpha: alpha
 				).cgColor
 			}

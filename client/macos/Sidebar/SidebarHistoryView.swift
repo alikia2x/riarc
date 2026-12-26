@@ -1063,6 +1063,7 @@ private struct SidebarHistoryStreamContentView: View {
 			.buttonStyle(.plain)
 			.focusable(false)
 			.onHover { expandHovered = $0 }
+			.arcHoverTransition(value: expandHovered)
 			.help("Expand History")
 			.accessibilityLabel(Text("Expand History"))
 		}
@@ -1162,6 +1163,7 @@ private struct SidebarHistoryStreamContentView: View {
 			.menuIndicator(.hidden)
 			.fixedSize()
 			.onHover { menuHovered = $0 }
+			.arcHoverTransition(value: menuHovered)
 			.help("History Options")
 		}
 	}
