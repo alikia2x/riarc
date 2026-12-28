@@ -3,7 +3,18 @@ import SwiftUI
 
 struct SidebarFolderRowView: View {
 	let node: SidebarTreeNode
-	@ObservedObject var model: SidebarViewModel
+	let model: SidebarViewModel
+	private let precomputedTheme: SpaceTheme?
+	private let precomputedColors: BrowserColors?
+	private let precomputedDropTarget: SidebarDropTarget?
+	private let precomputedIsDraggedSource: Bool?
+	private let precomputedIsHiddenForLanding: Bool?
+	private let precomputedIsPreviewing: Bool?
+	private let precomputedPendingRename: Bool?
+	private let precomputedPopoverDismissToken: Int?
+	private let precomputedInsertionStrokeColor: Color?
+	private let precomputedHasActiveDrag: Bool?
+	private let precomputedAllowsAnimation: Bool?
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -14,12 +25,42 @@ struct SidebarFolderRowView: View {
 	@State private var draftIcon = ""
 	@State private var draftColorHex: String?
 
+	init(
+		node: SidebarTreeNode,
+		model: SidebarViewModel,
+		theme: SpaceTheme? = nil,
+		colors: BrowserColors? = nil,
+		dropTarget: SidebarDropTarget? = nil,
+		isDraggedSource: Bool? = nil,
+		isHiddenForLanding: Bool? = nil,
+		isPreviewing: Bool? = nil,
+		isPendingRename: Bool? = nil,
+		popoverDismissToken: Int? = nil,
+		insertionStrokeColor: Color? = nil,
+		hasActiveDrag: Bool? = nil,
+		allowsAnimation: Bool? = nil
+	) {
+		self.node = node
+		self.model = model
+		self.precomputedTheme = theme
+		self.precomputedColors = colors
+		self.precomputedDropTarget = dropTarget
+		self.precomputedIsDraggedSource = isDraggedSource
+		self.precomputedIsHiddenForLanding = isHiddenForLanding
+		self.precomputedIsPreviewing = isPreviewing
+		self.precomputedPendingRename = isPendingRename
+		self.precomputedPopoverDismissToken = popoverDismissToken
+		self.precomputedInsertionStrokeColor = insertionStrokeColor
+		self.precomputedHasActiveDrag = hasActiveDrag
+		self.precomputedAllowsAnimation = allowsAnimation
+	}
+
 	private var activeTheme: SpaceTheme {
-		model.previewedTheme ?? model.snapshot.activeTheme
+		precomputedTheme ?? model.previewedTheme ?? model.snapshot.activeTheme
 	}
 
 	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: activeTheme, systemColorScheme: colorScheme)
+		precomputedColors ?? SidebarAppearance.adaptiveColors(for: activeTheme, systemColorScheme: colorScheme)
 	}
 
 	private var customTintColor: NSColor? {
@@ -30,20 +71,41 @@ struct SidebarFolderRowView: View {
 		customTintColor ?? colors.tabIcon
 	}
 
+	private var resolvedDropTarget: SidebarDropTarget? {
+		precomputedDropTarget ?? model.dropTarget
+	}
+
 	private var isDropIntoTarget: Bool {
-		model.dropTarget == .intoFolder(node.id)
+		resolvedDropTarget == .intoFolder(node.id)
 	}
 
 	private var isDraggedSource: Bool {
-		model.isItemDragged(node.id)
+		precomputedIsDraggedSource ?? model.isItemDragged(node.id)
 	}
 
 	private var isHiddenForLanding: Bool {
-		model.isItemHiddenForDragLanding(node.id)
+		precomputedIsHiddenForLanding ?? model.isItemHiddenForDragLanding(node.id)
 	}
 
 	private var isPreviewingThisFolder: Bool {
-		model.hoveredFolderPreview?.folderID == node.id
+		precomputedIsPreviewing ?? (model.hoveredFolderPreview?.folderID == node.id)
+	}
+
+	private var allowsRowAnimation: Bool {
+		if let precomputedAllowsAnimation {
+			return !reduceMotion && precomputedAllowsAnimation
+		}
+		return !reduceMotion
+			&& !model.isFrozenSnapshot
+			&& !model.isSpaceSlideActive
+	}
+
+	private var pendingRenameMatches: Bool {
+		precomputedPendingRename ?? (model.pendingRenameItemID == node.id)
+	}
+
+	private var effectivePopoverDismissToken: Int {
+		precomputedPopoverDismissToken ?? model.popoverDismissToken
 	}
 
 	private var isPinnedFolder: Bool {
@@ -60,15 +122,12 @@ struct SidebarFolderRowView: View {
 				SidebarSpaceIconView(
 					iconName: customIcon,
 					size: 14,
-					weight: .regular,
+					weight: .semibold,
 					color: Color(nsColor: tintNSColor)
 				)
 				.frame(width: 17, height: 16)
 			} else {
-				let allowsFolderAnimation = !reduceMotion
-					&& !model.isFrozenSnapshot
-					&& !model.isSpaceSlideActive
-					&& model.snapshot.animated
+				let allowsFolderAnimation = allowsRowAnimation && model.snapshot.animated
 				ArcFolderIconView(
 					isOpen: !node.isCollapsed,
 					colors: colors,
@@ -84,8 +143,8 @@ struct SidebarFolderRowView: View {
 				SidebarInlineRenameTextField(
 					text: $draftTitle,
 					placeholder: "Folder Name",
-					font: .systemFont(ofSize: SidebarAppearance.tabTitleFontSize, weight: .regular),
-					textColor: colors.tabTitleText,
+					font: .systemFont(ofSize: SidebarAppearance.tabTitleFontSize, weight: .bold),
+					textColor: colors.text,
 					selectionFillColor: colors.commandSelectionColor(for: activeTheme),
 					selectionTextColor: colors.commandSelectionTextColor(for: activeTheme),
 					onCommit: { commitRename() },
@@ -94,8 +153,8 @@ struct SidebarFolderRowView: View {
 				.frame(height: 20)
 			} else {
 				Text(displayTitle)
-					.font(.system(size: SidebarAppearance.tabTitleFontSize, weight: .regular))
-					.foregroundColor(Color(nsColor: colors.tabTitleText))
+					.font(.system(size: SidebarAppearance.tabTitleFontSize, weight: .bold))
+					.foregroundColor(Color(nsColor: colors.text))
 					.lineLimit(1)
 					.truncationMode(.tail)
 			}
@@ -103,7 +162,7 @@ struct SidebarFolderRowView: View {
 			Spacer(minLength: 0)
 		}
 		.opacity(isDraggedSource ? 0.30 : 1.0)
-		.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isDraggedSource)
+		.animation(allowsRowAnimation ? .easeInOut(duration: 0.12) : nil, value: isDraggedSource)
 		.accessibilityLabel(Text("\(displayTitle), \(node.isCollapsed ? "collapsed" : "expanded")"))
 		.padding(.leading, 10 + CGFloat(node.depth) * SidebarAppearance.folderIndentWidth)
 		.padding(.trailing, 8)
@@ -118,7 +177,7 @@ struct SidebarFolderRowView: View {
 							: Color(nsColor: (hovered || isPreviewingThisFolder) ? colors.hover : .clear))
 				)
 				.animation(
-					reduceMotion ? nil : .easeInOut(duration: 0.12),
+					allowsRowAnimation ? .easeInOut(duration: 0.12) : nil,
 					value: hovered || isPreviewingThisFolder || isDropIntoTarget || isDraggedSource
 				)
 		)
@@ -147,7 +206,7 @@ struct SidebarFolderRowView: View {
 		}
 		.onHover { inside in
 			hovered = inside
-			if !isRenaming && !showingAppearance {
+			if node.isCollapsed && !isRenaming && !showingAppearance {
 				model.folderRowHoverChanged(
 					folderID: node.id,
 					isCollapsed: node.isCollapsed,
@@ -262,13 +321,13 @@ struct SidebarFolderRowView: View {
 			}
 		}
 		.onAppear {
-			if model.pendingRenameItemID == node.id {
+			if pendingRenameMatches {
 				model.pendingRenameItemID = nil
 				beginRename()
 			}
 		}
-		.onValueChange(of: model.pendingRenameItemID) { pendingID in
-			if pendingID == node.id {
+		.onValueChange(of: pendingRenameMatches) { shouldRename in
+			if shouldRename {
 				let targetModel = model
 				DispatchQueue.main.async { [weak targetModel] in
 					guard let targetModel, targetModel.pendingRenameItemID == node.id else { return }
@@ -277,26 +336,45 @@ struct SidebarFolderRowView: View {
 				beginRename()
 			}
 		}
-		.onValueChange(of: model.popoverDismissToken) { _ in
+		.onValueChange(of: effectivePopoverDismissToken) { _ in
 			showingAppearance = false
 		}
 		.padding(.vertical, SidebarAppearance.rowSpacing / 2)
 		.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
 		.contentShape(Rectangle())
-		.onDrop(
-			of: [SidebarViewModel.dragType],
-			delegate: SidebarFolderDropDelegate(model: model, nodeID: node.id)
+		.modifier(
+			ConditionalSidebarDropModifier(enabled: precomputedHasActiveDrag ?? model.hasActiveDrag) {
+				SidebarFolderDropDelegate(model: model, nodeID: node.id)
+			}
 		)
 		.overlay(
-			SidebarInsertionMarker(visible: model.dropTarget == .before(node.id), colors: colors, theme: activeTheme)
-				.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
-				.offset(y: -3.25),
+			Group {
+				if resolvedDropTarget == .before(node.id) {
+					SidebarInsertionMarker(
+						visible: true,
+						colors: colors,
+						theme: activeTheme,
+						strokeColorOverride: precomputedInsertionStrokeColor
+					)
+					.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
+					.offset(y: -3.25)
+				}
+			},
 			alignment: .top
 		)
 		.overlay(
-			SidebarInsertionMarker(visible: model.dropTarget == .after(node.id), colors: colors, theme: activeTheme)
-				.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
-				.offset(y: 3.25),
+			Group {
+				if resolvedDropTarget == .after(node.id) {
+					SidebarInsertionMarker(
+						visible: true,
+						colors: colors,
+						theme: activeTheme,
+						strokeColorOverride: precomputedInsertionStrokeColor
+					)
+					.padding(.horizontal, SidebarAppearance.outerHorizontalPadding)
+					.offset(y: 3.25)
+				}
+			},
 			alignment: .bottom
 		)
 	}

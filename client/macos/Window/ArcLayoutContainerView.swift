@@ -343,6 +343,7 @@ final class ArcLayoutContainerView: NSView {
     private var dockingAnimation: SidebarDockingAnimation?
     private var animatedSidebarWidth: CGFloat?
     private var libraryAnimation: SidebarDockingAnimation?
+    private var lastStageShadowPathSize: CGSize = .zero
     var isLibraryTransitionAnimating: Bool { libraryAnimation != nil }
     private var isClosingLibraryFromApply = false
     private(set) var isHTML5FullScreen = false
@@ -1533,17 +1534,16 @@ final class ArcLayoutContainerView: NSView {
                 dockingAnimation = nil
                 if allowAnimation {
                     let start = dockingProgress
-                    let animation = SidebarDockingAnimation(update: { [weak self] progress in
+                    let animation = SidebarDockingAnimation(hostView: self, update: { [weak self] progress in
                         guard let self else { return }
                         self.dockingProgress = start + (targetDocking - start) * progress
-                        self.needsLayout = true
-                        self.layoutSubtreeIfNeeded()
+                        self.applyAnimatedLayoutStep()
                     }, onEnd: { [weak self] finished in
                         guard let self, self.dockingAnimation === finished else { return }
                         self.dockingAnimation = nil
                         self.dockingProgress = self.presentation.effectiveStageDocked ? 1 : 0
-                        self.needsLayout = true
-                        self.layoutSubtreeIfNeeded()
+                        self.applyAnimatedLayoutStep()
+                        self.window?.invalidateCursorRects(for: self.sidebarResizeHandle)
                     })
                     dockingAnimation = animation
                     animation.start()
@@ -1556,22 +1556,21 @@ final class ArcLayoutContainerView: NSView {
                 libraryAnimation = nil
                 if allowAnimation && bounds.width > 0 {
                     let startWidth = previousWidth
-                    let animation = SidebarDockingAnimation(duration: 0.24, update: { [weak self] progress in
+                    let animation = SidebarDockingAnimation(hostView: self, duration: 0.24, update: { [weak self] progress in
                         guard let self else { return }
                         let latestTarget = self.presentation.effectiveWidth(
                             containerWidth: self.bounds.width > 0 ? self.bounds.width : nil
                         )
                         self.animatedSidebarWidth = startWidth + (latestTarget - startWidth) * progress
-                        self.needsLayout = true
-                        self.layoutSubtreeIfNeeded()
+                        self.applyAnimatedLayoutStep()
                     }, onEnd: { [weak self] finished in
                         guard let self, self.libraryAnimation === finished else { return }
                         self.libraryAnimation = nil
                         self.animatedSidebarWidth = self.presentation.effectiveWidth(
                             containerWidth: self.bounds.width > 0 ? self.bounds.width : nil
                         )
-                        self.needsLayout = true
-                        self.layoutSubtreeIfNeeded()
+                        self.applyAnimatedLayoutStep()
+                        self.window?.invalidateCursorRects(for: self.sidebarResizeHandle)
                     })
                     libraryAnimation = animation
                     animation.start()
@@ -1693,13 +1692,30 @@ final class ArcLayoutContainerView: NSView {
     }
 
     private func syncBackdropLayerFrames() {
-        background.frame = bounds
-        tint.frame = bounds
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        themeGradientLayer.frame = tint.bounds
-        themeNoiseLayer.frame = tint.bounds
-        CATransaction.commit()
+        if background.frame != bounds { background.frame = bounds }
+        if tint.frame != bounds { tint.frame = bounds }
+        let tintBounds = tint.bounds
+        if themeGradientLayer.frame != tintBounds || themeNoiseLayer.frame != tintBounds {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if themeGradientLayer.frame != tintBounds { themeGradientLayer.frame = tintBounds }
+            if themeNoiseLayer.frame != tintBounds { themeNoiseLayer.frame = tintBounds }
+            CATransaction.commit()
+        }
+    }
+
+    private func applyAnimatedLayoutStep() {
+        syncPrimaryLayoutFrames()
+        updateSidebarResizeHandleLayout(invalidateCursorRects: false)
+        if isBezelProgressActive || usesPerPaneBezelProgress {
+            layoutBezelProgressView()
+        }
+        if isToastVisible {
+            layoutToastView()
+        }
+        if stage.permissionModel.isPresented {
+            syncPermissionPopover()
+        }
     }
 
     private func syncPrimaryLayoutFrames() {
@@ -1735,13 +1751,15 @@ final class ArcLayoutContainerView: NSView {
         // and use whole points to match Chromium's integer viewport coordinates.
         if stage.frame != stageRect { stage.frame = stageRect }
         if stageShadowView.frame != stageRect { stageShadowView.frame = stageRect }
-        stageShadowView.layer?.masksToBounds = false
-        stageShadowView.layer?.shadowPath = CGPath(
-            roundedRect: stageShadowView.bounds,
-            cornerWidth: ContentStageView.cornerRadius,
-            cornerHeight: ContentStageView.cornerRadius,
-            transform: nil
-        )
+        if stageShadowView.bounds.size != lastStageShadowPathSize {
+            lastStageShadowPathSize = stageShadowView.bounds.size
+            stageShadowView.layer?.shadowPath = CGPath(
+                roundedRect: stageShadowView.bounds,
+                cornerWidth: ContentStageView.cornerRadius,
+                cornerHeight: ContentStageView.cornerRadius,
+                transform: nil
+            )
+        }
         if stageBorderView.frame != stageRect { stageBorderView.frame = stageRect }
         if windowBorderView.frame != bounds { windowBorderView.frame = bounds }
         if libraryStageDismissOverlay.frame != stageRect { libraryStageDismissOverlay.frame = stageRect }
@@ -1763,14 +1781,14 @@ final class ArcLayoutContainerView: NSView {
         syncLibraryStageDismissOverlay()
         sidebar.updatePresentationGeometry()
         updateSidebarResizeHandleLayout()
-        folderPreviewOverlay.frame = bounds
+        if folderPreviewOverlay.frame != bounds { folderPreviewOverlay.frame = bounds }
         if let anchor = sidebar.model.hoveredFolderPreview {
             syncFolderPreviewOverlay(anchor)
         }
         layoutBezelProgressView()
-        inlineURLBar.frame = bounds
-        commandBar.frame = bounds
-        tabSwitcherHUD.frame = bounds
+        if inlineURLBar.frame != bounds { inlineURLBar.frame = bounds }
+        if commandBar.frame != bounds { commandBar.frame = bounds }
+        if tabSwitcherHUD.frame != bounds { tabSwitcherHUD.frame = bounds }
         if !commandBar.isHidden {
             syncCommandBarTargetHorizontalBounds()
         }
@@ -1780,7 +1798,7 @@ final class ArcLayoutContainerView: NSView {
         layoutToastView()
     }
 
-    private func updateSidebarResizeHandleLayout() {
+    private func updateSidebarResizeHandleLayout(invalidateCursorRects: Bool = true) {
         let shouldShow = !isHTML5FullScreen
             && !presentation.libraryPresented
             && presentation.visible
@@ -1804,7 +1822,9 @@ final class ArcLayoutContainerView: NSView {
         )
         if sidebarResizeHandle.frame != nextFrame || visibilityChanged {
             sidebarResizeHandle.frame = nextFrame
-            window?.invalidateCursorRects(for: sidebarResizeHandle)
+            if invalidateCursorRects || visibilityChanged {
+                window?.invalidateCursorRects(for: sidebarResizeHandle)
+            }
         }
     }
 
@@ -1816,15 +1836,102 @@ final class ArcLayoutContainerView: NSView {
     }
 }
 
-private final class SidebarDockingAnimation: NSAnimation, NSAnimationDelegate {
+private final class SidebarDockingAnimation: NSObject {
+    private let duration: TimeInterval
     private let update: (CGFloat) -> Void
     private let onEnd: ((SidebarDockingAnimation) -> Void)?
+    private weak var hostView: NSView?
+    private var displayLinkStorage: AnyObject?
+    private var fallbackAnimation: NSAnimation?
+    private var startTime: CFTimeInterval = 0
+    private var isStopped = false
 
     init(
+        hostView: NSView? = nil,
         duration: TimeInterval = 0.28,
         update: @escaping (CGFloat) -> Void,
         onEnd: ((SidebarDockingAnimation) -> Void)? = nil
     ) {
+        self.hostView = hostView
+        self.duration = max(0.01, duration)
+        self.update = update
+        self.onEnd = onEnd
+        super.init()
+    }
+
+    func start() {
+        isStopped = false
+        if #available(macOS 14.0, *),
+           let hostView,
+           hostView.window?.isVisible == true {
+            startTime = CACurrentMediaTime()
+            let link = hostView.displayLink(target: self, selector: #selector(handleDisplayLink(_:)))
+            if #available(macOS 15.0, *) {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            }
+            link.add(to: .main, forMode: .common)
+            displayLinkStorage = link
+            return
+        }
+        let fallback = FallbackDockingNSAnimation(duration: duration, update: { [weak self] value in
+            guard let self, !self.isStopped else { return }
+            self.update(value)
+        }, onEnd: { [weak self] in
+            guard let self, !self.isStopped else { return }
+            self.isStopped = true
+            self.fallbackAnimation = nil
+            self.onEnd?(self)
+        })
+        fallbackAnimation = fallback
+        fallback.start()
+    }
+
+    func stop() {
+        isStopped = true
+        if #available(macOS 14.0, *), let link = displayLinkStorage as? CADisplayLink {
+            link.invalidate()
+        }
+        displayLinkStorage = nil
+        fallbackAnimation?.stop()
+        fallbackAnimation = nil
+    }
+
+    func applyStep(_ progress: CGFloat) {
+        stop()
+        let clamped = min(max(progress, 0), 1)
+        let eased = ArcMotion.criticallyDampedProgress(at: clamped, omega: 6.5)
+        update(eased)
+        if clamped >= 1 {
+            onEnd?(self)
+        }
+    }
+
+    @available(macOS 14.0, *)
+    @objc private func handleDisplayLink(_ link: CADisplayLink) {
+        guard !isStopped else {
+            link.invalidate()
+            return
+        }
+        let elapsed = CACurrentMediaTime() - startTime
+        let linear = CGFloat(min(1.0, max(0.0, elapsed / duration)))
+        let eased = ArcMotion.criticallyDampedProgress(at: linear, omega: 6.5)
+        update(eased)
+        if linear >= 1.0 {
+            stop()
+            onEnd?(self)
+        }
+    }
+
+    deinit {
+        stop()
+    }
+}
+
+private final class FallbackDockingNSAnimation: NSAnimation, NSAnimationDelegate {
+    private let update: (CGFloat) -> Void
+    private let onEnd: () -> Void
+
+    init(duration: TimeInterval, update: @escaping (CGFloat) -> Void, onEnd: @escaping () -> Void) {
         self.update = update
         self.onEnd = onEnd
         super.init(duration: duration, animationCurve: .easeInOut)
@@ -1839,16 +1946,8 @@ private final class SidebarDockingAnimation: NSAnimation, NSAnimationDelegate {
         didSet { update(CGFloat(currentValue)) }
     }
 
-    func applyStep(_ progress: CGFloat) {
-        stop()
-        currentProgress = NSAnimation.Progress(progress)
-        if progress >= 1 {
-            animationDidEnd(self)
-        }
-    }
-
     func animationDidEnd(_ animation: NSAnimation) {
-        onEnd?(self)
+        onEnd()
     }
 }
 

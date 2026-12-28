@@ -10,7 +10,7 @@ struct SidebarSpaceSwitcherView: View {
 	static let spaceButtonSpacing: CGFloat = 2
 	static let spaceButtonStride: CGFloat = spaceButtonSize + spaceButtonSpacing
 	static let spaceIconGlyphSize: CGFloat = 14
-	static let iconlessDotDiameter: CGFloat = 6.5
+	static let iconlessDotDiameter: CGFloat = 7.5
 
 	@ObservedObject var model: SidebarViewModel
 	@Environment(\.colorScheme) private var colorScheme
@@ -18,8 +18,6 @@ struct SidebarSpaceSwitcherView: View {
 
 	@State private var libraryButtonHovered = false
 	@State private var plusButtonHovered = false
-	@State private var renamingSpace: SidebarSpaceItem?
-	@State private var renameDraft = ""
 	@State private var orderedSpaceIDs: [UUID] = []
 	@State private var draggedSpaceID: UUID?
 	@State private var dragBaseTranslationX: CGFloat = 0
@@ -37,7 +35,27 @@ struct SidebarSpaceSwitcherView: View {
 		colors: BrowserColors,
 		theme: SpaceTheme
 	) -> NSColor {
-		colors.themeAccentColor(for: theme) ?? colors.text
+		guard let accent = colors.themeAccentColor(for: theme) else {
+			return colors.text.withAlphaComponent(colors.isDark ? 0.90 : 0.72)
+		}
+		// Harmonize muted low-saturation themes (such as sage/slate) so the bottom-bar active
+		// icon keeps Original Arc's deep restrained tone instead of an over-saturated accent,
+		// while leaving vibrant themes at their full derived theme accent.
+		if let rep = BrowserAppearance.representativeThemeRGB(for: theme) {
+			let raw = NSColor(srgbRed: CGFloat(rep.r), green: CGFloat(rep.g), blue: CGFloat(rep.b), alpha: 1.0)
+			var rawHue: CGFloat = 0, rawSat: CGFloat = 0, rawBri: CGFloat = 0, rawAlpha: CGFloat = 1
+			raw.getHue(&rawHue, saturation: &rawSat, brightness: &rawBri, alpha: &rawAlpha)
+			if rawSat < 0.32 {
+				let srgb = accent.usingColorSpace(.sRGB) ?? accent
+				var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+				srgb.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+				let harmonizedSat: CGFloat = min(s, max(rawSat * 1.95, 0.26))
+				let harmonizedBri: CGFloat = colors.isDark ? min(b, 0.84) : min(b, 0.445)
+				return NSColor(hue: h, saturation: harmonizedSat, brightness: harmonizedBri, alpha: 1.0)
+					.usingColorSpace(.sRGB) ?? accent
+			}
+		}
+		return accent
 	}
 
 	static func inactiveSpaceIconSaturation(isActive: Bool) -> Double {
@@ -248,8 +266,8 @@ struct SidebarSpaceSwitcherView: View {
 					model.toggleLibrary()
 				} label: {
 					ArcLibraryIconView(
-						size: 16,
-						color: Color(nsColor: libraryButtonHovered ? colors.text : colors.toolbarIcon)
+						size: 16.5,
+						color: Color(nsColor: libraryButtonHovered ? colors.text.withAlphaComponent(colors.isDark ? 0.95 : 0.85) : colors.toolbarIcon)
 					)
 					.frame(width: 28, height: 28)
 					.background(
@@ -315,8 +333,7 @@ struct SidebarSpaceSwitcherView: View {
 								}
 							},
 							onBeginRename: {
-								renameDraft = space.name
-								renamingSpace = space
+								model.requestRenameSpace(space.id)
 							}
 						)
 						.offset(x: isBeingDragged ? dragCurrentOffsetX : 0)
@@ -358,11 +375,11 @@ struct SidebarSpaceSwitcherView: View {
 					}
 				} label: {
 					Image(systemName: "plus")
-						.font(.system(size: 15, weight: .medium))
+						.font(.system(size: 14.5, weight: .medium))
 						.rotationEffect(
 							.degrees(SidebarPlusActionPopover.plusButtonRotationDegrees(isPresented: plusOpen))
 						)
-						.foregroundColor(Color(nsColor: (plusOpen || plusButtonHovered) ? colors.text : colors.toolbarIcon))
+						.foregroundColor(Color(nsColor: (plusOpen || plusButtonHovered) ? colors.text.withAlphaComponent(colors.isDark ? 0.95 : 0.85) : colors.toolbarIcon))
 						.frame(width: 28, height: 28)
 						.background(
 							RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -387,45 +404,10 @@ struct SidebarSpaceSwitcherView: View {
 			of: [SidebarViewModel.dragType],
 			delegate: SidebarSpaceSwitcherFooterDropDelegate(model: model)
 		)
-		.popover(item: $renamingSpace, arrowEdge: .top) { space in
-			VStack(alignment: .leading, spacing: 8) {
-				Text("Rename Space")
-					.font(.system(size: 12, weight: .semibold))
-				SidebarInlineRenameTextField(
-					text: $renameDraft,
-					placeholder: "Space Name",
-					font: .systemFont(ofSize: 13),
-					textColor: colors.text,
-					selectionFillColor: colors.commandSelectionColor(for: activeTheme),
-					selectionTextColor: colors.commandSelectionTextColor(for: activeTheme),
-					isBordered: true,
-					commitOnFocusLoss: false,
-					onCommit: { commitSpaceRename(space) },
-					onCancel: { renamingSpace = nil }
-				)
-				.frame(width: 190, height: 22)
-				HStack {
-					Spacer()
-					Button("Cancel") { renamingSpace = nil }
-					Button("Save") { commitSpaceRename(space) }
-						.keyboardShortcut(.defaultAction)
-				}
-			}
-			.padding(10)
-			.sidebarPopoverAppearance(for: activeTheme)
-		}
 		.animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: model.snapshot.activeSpaceID)
 		.onValueChange(of: model.popoverDismissToken) { _ in
 			model.isPlusPopoverPresented = false
-			renamingSpace = nil
 		}
-	}
-
-	private func commitSpaceRename(_ space: SidebarSpaceItem) {
-		let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-		renamingSpace = nil
-		guard !trimmed.isEmpty, trimmed != space.name else { return }
-		model.renameSpace(space.id, name: trimmed)
 	}
 }
 
@@ -442,18 +424,22 @@ struct ArcLibraryIconView: View {
 		}
 
 		ctx.saveGState()
+		let layerAlpha = fillColor.alpha
+		let opaqueFill = fillColor.copy(alpha: 1.0) ?? fillColor
+		ctx.setAlpha(layerAlpha)
 		ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-		ctx.setFillColor(fillColor)
+		ctx.setFillColor(opaqueFill)
 
-		// Solid storage box with flat top edge, rounded bottom corners, and pill handle cutout.
-		let boxLeft = ox + s * 0.14
-		let boxTop = oy + s * 0.50
-		let boxWidth = s * 0.72
-		let boxHeight = s * 0.42
+		// Solid storage box with crisp flat top edge, rounded bottom corners, and pill handle cutout
+		// matching original macOS Arc (27×33px / 13.5×16.5pt).
+		let boxLeft = ox + s * 0.16
+		let boxTop = oy + s * 0.49
+		let boxWidth = s * 0.68
+		let boxHeight = s * 0.45
 		let boxRight = boxLeft + boxWidth
 		let boxBottom = boxTop + boxHeight
-		let topR = s * 0.04
-		let botR = s * 0.13
+		let topR = s * 0.045
+		let botR = s * 0.145
 
 		let box = CGMutablePath()
 		box.move(to: CGPoint(x: boxLeft + topR, y: boxTop))
@@ -472,15 +458,15 @@ struct ArcLibraryIconView: View {
 		// Pill handle cutout near the top center of the box.
 		ctx.setBlendMode(.clear)
 		let slotRect = CGRect(
-			x: rect.midX - s * 0.135,
-			y: boxTop + s * 0.055,
-			width: s * 0.27,
+			x: rect.midX - s * 0.155,
+			y: boxTop + s * 0.068,
+			width: s * 0.31,
 			height: s * 0.095
 		)
 		let slotPath = CGPath(
 			roundedRect: slotRect,
-			cornerWidth: slotRect.height * 0.42,
-			cornerHeight: slotRect.height * 0.42,
+			cornerWidth: slotRect.height * 0.45,
+			cornerHeight: slotRect.height * 0.45,
 			transform: nil
 		)
 		ctx.addPath(slotPath)
@@ -488,35 +474,35 @@ struct ArcLibraryIconView: View {
 		ctx.setBlendMode(.normal)
 
 		// Three solid geometric items popping out above the box gap (matching original macOS Arc).
-		// Left peeking shape: tilted wave/ribbon card with raised peak.
+		// Left peeking shape: smooth soft-cornered ribbon/mountain silhouette.
 		let leftShape = CGMutablePath()
-		leftShape.move(to: p(0.08, 0.36))
-		leftShape.addLine(to: p(0.08, 0.31))
-		leftShape.addLine(to: p(0.21, 0.26))
-		leftShape.addLine(to: p(0.30, 0.11))
-		leftShape.addQuadCurve(to: p(0.35, 0.11), control: p(0.325, 0.075))
-		leftShape.addLine(to: p(0.42, 0.25))
-		leftShape.addLine(to: p(0.56, 0.24))
-		leftShape.addQuadCurve(to: p(0.58, 0.30), control: p(0.60, 0.26))
-		leftShape.addLine(to: p(0.51, 0.37))
-		leftShape.addQuadCurve(to: p(0.46, 0.39), control: p(0.49, 0.39))
-		leftShape.addLine(to: p(0.11, 0.39))
-		leftShape.addQuadCurve(to: p(0.08, 0.36), control: p(0.08, 0.39))
+		leftShape.move(to: p(0.09, 0.36))
+		leftShape.addQuadCurve(to: p(0.11, 0.29), control: p(0.075, 0.31))
+		leftShape.addLine(to: p(0.24, 0.26))
+		leftShape.addLine(to: p(0.28, 0.15))
+		leftShape.addQuadCurve(to: p(0.35, 0.15), control: p(0.315, 0.10))
+		leftShape.addLine(to: p(0.40, 0.26))
+		leftShape.addLine(to: p(0.53, 0.26))
+		leftShape.addQuadCurve(to: p(0.56, 0.31), control: p(0.585, 0.27))
+		leftShape.addLine(to: p(0.50, 0.38))
+		leftShape.addQuadCurve(to: p(0.45, 0.40), control: p(0.48, 0.40))
+		leftShape.addLine(to: p(0.13, 0.40))
+		leftShape.addQuadCurve(to: p(0.09, 0.36), control: p(0.09, 0.40))
 		leftShape.closeSubpath()
 		ctx.addPath(leftShape)
 		ctx.fillPath()
 
 		// Center-right floating dot.
-		ctx.fillEllipse(in: CGRect(x: ox + s * 0.565, y: oy + s * 0.045, width: s * 0.125, height: s * 0.125))
+		ctx.fillEllipse(in: CGRect(x: ox + s * 0.56, y: oy + s * 0.06, width: s * 0.125, height: s * 0.125))
 
-		// Right peeking tilted triangle.
+		// Right peeking soft rounded triangle.
 		let rightTri = CGMutablePath()
-		rightTri.move(to: p(0.71, 0.22))
-		rightTri.addQuadCurve(to: p(0.75, 0.22), control: p(0.73, 0.19))
-		rightTri.addLine(to: p(0.90, 0.31))
-		rightTri.addQuadCurve(to: p(0.88, 0.36), control: p(0.92, 0.34))
-		rightTri.addLine(to: p(0.73, 0.38))
-		rightTri.addQuadCurve(to: p(0.69, 0.34), control: p(0.69, 0.38))
+		rightTri.move(to: p(0.71, 0.23))
+		rightTri.addQuadCurve(to: p(0.76, 0.23), control: p(0.735, 0.195))
+		rightTri.addLine(to: p(0.87, 0.32))
+		rightTri.addQuadCurve(to: p(0.85, 0.38), control: p(0.90, 0.36))
+		rightTri.addLine(to: p(0.73, 0.39))
+		rightTri.addQuadCurve(to: p(0.69, 0.35), control: p(0.69, 0.39))
 		rightTri.closeSubpath()
 		ctx.addPath(rightTri)
 		ctx.fillPath()
@@ -942,12 +928,21 @@ private struct SidebarSpaceButton: View {
 		)
 	}
 
+	private var isEmojiIcon: Bool {
+		guard hasCustomIcon else { return false }
+		if ArcCustomSpaceIcon.resolved(from: space.iconName) != nil { return false }
+		return NSImage(systemSymbolName: space.iconName, accessibilityDescription: nil) == nil
+	}
+
 	var body: some View {
 		Button {
 			model.selectSpace(space.id)
 		} label: {
 			Group {
 				if hasCustomIcon && !compactAsDot {
+					let inactiveOpacity = isEmojiIcon
+						? (colors.isDark ? 0.58 : 0.50)
+						: (colors.isDark ? 0.38 : 0.28)
 					SidebarSpaceIconView(
 						iconName: space.iconName,
 						size: min(SidebarSpaceSwitcherView.spaceIconGlyphSize, max(11.5, slotWidth - 7)),
@@ -955,13 +950,13 @@ private struct SidebarSpaceButton: View {
 						color: Color(nsColor: customIconNSColor)
 					)
 					.saturation(SidebarSpaceSwitcherView.inactiveSpaceIconSaturation(isActive: activeHighlighted))
-					.opacity(activeHighlighted ? 1.0 : ((hovered || isDragDropHovered || isBeingDragged) ? 0.88 : 0.44))
+					.opacity(activeHighlighted ? 1.0 : ((hovered || isDragDropHovered || isBeingDragged) ? 0.88 : inactiveOpacity))
 				} else {
 					let dotSize: CGFloat = compactAsDot ? min(5.5, max(4.5, slotWidth - 4)) : SidebarSpaceSwitcherView.iconlessDotDiameter
 					Circle()
 						.fill(
-							Color(nsColor: colors.text)
-								.opacity(activeHighlighted ? 0.92 : ((hovered || isDragDropHovered || isBeingDragged) ? 0.78 : 0.44))
+							Color(nsColor: activeHighlighted ? customIconNSColor : colors.text)
+								.opacity(activeHighlighted ? 0.92 : ((hovered || isDragDropHovered || isBeingDragged) ? 0.72 : (colors.isDark ? 0.38 : 0.28)))
 						)
 						.frame(width: dotSize, height: dotSize)
 				}

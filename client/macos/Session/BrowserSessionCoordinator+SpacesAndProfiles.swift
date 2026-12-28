@@ -182,6 +182,11 @@ extension BrowserSessionCoordinator {
 			refresh()
 			return
 		}
+		if let editor = window.firstResponder as? NSTextView,
+		   let field = (editor.delegate as AnyObject?) as? SidebarInlineRenameTextField.InlineRenameNSTextField,
+		   field.isDescendant(of: layout.sidebar) {
+			window.makeFirstResponder(nil)
+		}
 		let previousProfileID = state.activeSpace?.profileID
 		if let prevAttached = state.activeAttachedHandle {
 			cancelBackgroundThumbnailCapture(forTab: prevAttached)

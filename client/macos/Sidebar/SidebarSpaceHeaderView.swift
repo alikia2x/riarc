@@ -45,13 +45,16 @@ struct SidebarSpaceRenameState: Equatable {
 struct SidebarSpaceHeaderView: View {
 	static let rowHeight: CGFloat = 36
 	static let titleFontSize: CGFloat = 12.5
+	static let doneButtonFontSize: CGFloat = 11.5
 	static let ellipsisButtonSize: CGFloat = 24
 
 	@ObservedObject var model: SidebarViewModel
+	var isOutgoingTransition: Bool = false
 	@Environment(\.colorScheme) private var colorScheme
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var hovered = false
 	@State private var ellipsisHovered = false
+	@State private var doneHovered = false
 	@State private var isMenuOpen = false
 	@State private var renameState = SidebarSpaceRenameState()
 	@State private var showingIconPicker = false
@@ -104,6 +107,12 @@ struct SidebarSpaceHeaderView: View {
 		)
 	}
 
+	static func inlineSelectionFillColor(for colors: BrowserColors) -> NSColor {
+		colors.isDark
+			? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.18)
+			: NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.14)
+	}
+
 	private var shouldShowEllipsis: Bool {
 		!renameState.isRenaming && !model.hasActiveDrag && (hovered || isMenuOpen || showingIconPicker || showingThemePicker)
 	}
@@ -122,14 +131,30 @@ struct SidebarSpaceHeaderView: View {
 							.font(.system(size: 11.5, weight: .bold))
 							.foregroundColor(Color(nsColor: colors.spaceHeaderText))
 							.frame(width: 16, height: 16)
+							.contentShape(Rectangle())
+							.onTapGesture {
+								if !renameState.isRenaming {
+									model.togglePinnedSectionCollapsed(space.id)
+								}
+							}
 					} else if hasPinnedItems && hovered && !renameState.isRenaming {
 						Image(systemName: "chevron.down")
 							.font(.system(size: 11.5, weight: .bold))
 							.foregroundColor(Color(nsColor: colors.spaceHeaderText))
 							.frame(width: 16, height: 16)
+							.contentShape(Rectangle())
+							.onTapGesture {
+								model.togglePinnedSectionCollapsed(space.id)
+							}
 					} else if !space.iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
 						SidebarSpaceIconView(iconName: space.iconName, size: 13, weight: .semibold, color: iconColor(for: space))
 							.frame(width: 16, height: 16)
+							.contentShape(Rectangle())
+							.onTapGesture {
+								if hasPinnedItems && !renameState.isRenaming {
+									model.togglePinnedSectionCollapsed(space.id)
+								}
+							}
 					}
 
 					if renameState.isRenaming {
@@ -138,12 +163,14 @@ struct SidebarSpaceHeaderView: View {
 							placeholder: "Space Name",
 							font: .systemFont(ofSize: Self.titleFontSize, weight: .semibold),
 							textColor: colors.text,
-							selectionFillColor: colors.commandSelectionColor(for: activeTheme),
-							selectionTextColor: colors.commandSelectionTextColor(for: activeTheme),
+							selectionFillColor: Self.inlineSelectionFillColor(for: colors),
+							selectionTextColor: colors.text,
+							isBordered: false,
+							commitOnFocusLoss: true,
 							onCommit: { commitRename(space) },
-							onCancel: { renameState.cancel() }
+							onCancel: { cancelRename() }
 						)
-						.frame(height: 20)
+						.frame(height: 18)
 						.id(space.id)
 					} else {
 						Text(space.name)
@@ -151,12 +178,49 @@ struct SidebarSpaceHeaderView: View {
 							.foregroundColor(Color(nsColor: isSpaceHeaderDropTarget ? colors.text : colors.spaceHeaderText))
 							.lineLimit(1)
 							.truncationMode(.tail)
+							.contentShape(Rectangle())
 							.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isSpaceHeaderDropTarget)
+							.gesture(
+								TapGesture(count: 2)
+									.onEnded {
+										guard !isOutgoingTransition, !renameState.isRenaming else { return }
+										beginRename(space)
+									}
+									.exclusively(
+										before: TapGesture(count: 1).onEnded {
+											if hasPinnedItems && !renameState.isRenaming {
+												model.togglePinnedSectionCollapsed(space.id)
+											}
+										}
+									)
+							)
 					}
 
 					Spacer(minLength: 4)
+						.contentShape(Rectangle())
+						.onTapGesture {
+							if hasPinnedItems && !renameState.isRenaming {
+								model.togglePinnedSectionCollapsed(space.id)
+							}
+						}
 
-					if shouldShowEllipsis {
+					if renameState.isRenaming {
+						Button {
+							commitRename(space)
+						} label: {
+							Text("Done")
+								.font(.system(size: Self.doneButtonFontSize, weight: .semibold))
+								.foregroundColor(Color(nsColor: doneHovered ? colors.text : colors.spaceHeaderText))
+								.padding(.horizontal, 4)
+								.padding(.vertical, 2)
+								.contentShape(Rectangle())
+						}
+						.buttonStyle(.plain)
+						.focusable(false)
+						.onHover { doneHovered = $0 }
+						.arcHoverTransition(value: doneHovered)
+						.accessibilityLabel(Text("Done renaming Space"))
+					} else if shouldShowEllipsis {
 						SpaceMenuOptionsButton(
 							spaceID: space.id,
 							spaceName: space.name,
@@ -186,11 +250,6 @@ struct SidebarSpaceHeaderView: View {
 					}
 				)
 				.contentShape(Rectangle())
-				.onTapGesture {
-					if hasPinnedItems && !renameState.isRenaming {
-						model.togglePinnedSectionCollapsed(space.id)
-					}
-				}
 				.onHover { inside in
 					hovered = inside
 					if !inside {
@@ -245,8 +304,12 @@ struct SidebarSpaceHeaderView: View {
 				}
 			}
 		}
+		.onAppear {
+			consumePendingRenameIfNeeded(for: model.snapshot.activeSpace)
+		}
 		.onValueChange(of: model.snapshot.activeSpace?.id) { _ in
 			renameState.sync(activeSpace: model.snapshot.activeSpace)
+			doneHovered = false
 			if showingThemePicker {
 				suppressThemeCommit = true
 				model.scheduleDeferredThemePreviewClear()
@@ -254,6 +317,7 @@ struct SidebarSpaceHeaderView: View {
 			showingIconPicker = false
 			showingThemePicker = false
 			isMenuOpen = false
+			consumePendingRenameIfNeeded(for: model.snapshot.activeSpace)
 		}
 		.onValueChange(of: model.popoverDismissToken) { _ in
 			if showingThemePicker {
@@ -265,8 +329,8 @@ struct SidebarSpaceHeaderView: View {
 			isMenuOpen = false
 		}
 		.onValueChange(of: model.editThemeRequestToken) { _ in
-			guard let space = model.snapshot.activeSpace else { return }
-			renameState.cancel()
+			guard !isOutgoingTransition, let space = model.snapshot.activeSpace else { return }
+			cancelRename()
 			showingIconPicker = false
 			isMenuOpen = false
 			suppressThemeCommit = false
@@ -274,8 +338,12 @@ struct SidebarSpaceHeaderView: View {
 			draftTheme = space.theme
 			showingThemePicker = true
 		}
+		.onValueChange(of: model.pendingRenameSpaceID) { _ in
+			consumePendingRenameIfNeeded(for: model.snapshot.activeSpace)
+		}
 		.onValueChange(of: model.renameSpaceRequestToken) { _ in
-			guard let space = model.snapshot.activeSpace else { return }
+			guard !isOutgoingTransition, let space = model.snapshot.activeSpace else { return }
+			clearPendingRenameAsync(ifMatches: space.id)
 			if showingThemePicker {
 				suppressThemeCommit = true
 				model.scheduleDeferredThemePreviewClear()
@@ -323,11 +391,45 @@ struct SidebarSpaceHeaderView: View {
 		)
 	}
 
+	private func consumePendingRenameIfNeeded(for space: SpaceRecord?) {
+		guard !isOutgoingTransition,
+		      let space,
+		      model.pendingRenameSpaceID == space.id else {
+			return
+		}
+		clearPendingRenameAsync(ifMatches: space.id)
+		if showingThemePicker {
+			suppressThemeCommit = true
+			model.scheduleDeferredThemePreviewClear()
+		}
+		showingIconPicker = false
+		showingThemePicker = false
+		isMenuOpen = false
+		beginRename(space)
+	}
+
+	private func clearPendingRenameAsync(ifMatches spaceID: UUID) {
+		guard model.pendingRenameSpaceID == spaceID else { return }
+		let targetModel = model
+		DispatchQueue.main.async { [weak targetModel] in
+			guard let targetModel, targetModel.pendingRenameSpaceID == spaceID else { return }
+			targetModel.pendingRenameSpaceID = nil
+		}
+	}
+
 	private func beginRename(_ space: SpaceRecord) {
+		doneHovered = false
 		renameState.begin(space: space)
 	}
 
+	private func cancelRename() {
+		doneHovered = false
+		renameState.cancel()
+	}
+
 	private func commitRename(_ space: SpaceRecord) {
+		doneHovered = false
+		guard renameState.isRenaming else { return }
 		guard let newName = renameState.commitName(for: space) else { return }
 		model.renameSpace(space.id, name: newName)
 	}

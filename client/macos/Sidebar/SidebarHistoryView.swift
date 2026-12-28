@@ -42,7 +42,7 @@ enum HistoryTimeRangeFilter: String, CaseIterable, Identifiable, Equatable, Send
 	}
 }
 
-// MARK: - Advanced History Domain Models & Engine
+// MARK: - History Domain Models & Engine
 
 enum HistoryViewMode: String, CaseIterable, Identifiable, Equatable, Sendable {
 	case byDate
@@ -76,10 +76,10 @@ enum HistoryDateRangePreset: String, CaseIterable, Identifiable, Equatable, Send
 
 	var title: String {
 		switch self {
-		case .all: return "All"
+		case .all: return "All Time"
 		case .today: return "Today"
-		case .past7Days: return "7 Days"
-		case .past30Days: return "30 Days"
+		case .past7Days: return "Past 7 Days"
+		case .past30Days: return "Past 30 Days"
 		case .thisYear: return "This Year"
 		}
 	}
@@ -431,7 +431,6 @@ struct HistorySelectionState: Equatable {
 			return true
 		}
 
-		// Cmd+Click toggles single entry without discarding existing selection.
 		if selectedIDs.contains(entryID) {
 			selectedIDs.remove(entryID)
 		} else {
@@ -691,7 +690,7 @@ enum HistoryBrowserEngine {
 	}
 }
 
-// MARK: - Shared UI Filter State (Handed Off Between Compact Library & Expanded Full View)
+// MARK: - Shared UI Filter State
 
 final class HistoryBrowserFilterState: ObservableObject {
 	@Published var rawSearchText: String
@@ -741,6 +740,10 @@ final class HistoryBrowserFilterState: ObservableObject {
 		dateRange != .all || selectedSiteFilter != nil || !parsedQuery.siteFilters.isEmpty
 	}
 
+	var hasNonDefaultViewOptions: Bool {
+		hasActiveFilters || viewMode != .byDate
+	}
+
 	func applySiteFilter(_ rawDomain: String) {
 		let normalized = HistoryURLNormalizer.normalizedDomain(for: rawDomain)
 		guard !normalized.isEmpty else { return }
@@ -769,6 +772,11 @@ final class HistoryBrowserFilterState: ObservableObject {
 		confirmingClearAll = false
 	}
 
+	func resetAllViewOptions() {
+		viewMode = .byDate
+		resetFilters()
+	}
+
 	func resetForProfileChange() {
 		rawSearchText = ""
 		dateRange = .all
@@ -781,6 +789,32 @@ final class HistoryBrowserFilterState: ObservableObject {
 	}
 }
 
+// MARK: - Shared History Design Metrics
+
+enum HistoryLayoutMetrics {
+	static let headerControlHeight: CGFloat = 36
+	static let headerCornerRadius: CGFloat = 10
+	static let horizontalInset: CGFloat = 12
+	static let scrollTrailingInset: CGFloat = 18
+	static let faviconSlotSize: CGFloat = 20
+	static let faviconSize: CGFloat = 16
+	static let faviconCornerRadius: CGFloat = 4
+	static let rowIconTextSpacing: CGFloat = 10
+	static let rowHorizontalPadding: CGFloat = 8
+	static let rowVerticalPadding: CGFloat = 6.5
+	static let rowCornerRadius: CGFloat = 9
+	static let sectionTopSpacing: CGFloat = 16
+	static let sectionFirstTopSpacing: CGFloat = 8
+	static let sectionBottomSpacing: CGFloat = 5
+	static let scrollFadeHeight: CGFloat = 8
+	static let expandAnimationResponse: Double = 0.26
+	static let expandAnimationDamping: Double = 0.86
+
+	static func expandAnimation(reduceMotion: Bool) -> Animation? {
+		reduceMotion ? nil : .spring(response: expandAnimationResponse, dampingFraction: expandAnimationDamping)
+	}
+}
+
 // MARK: - Sidebar History View
 
 struct SidebarHistoryView: View {
@@ -789,6 +823,7 @@ struct SidebarHistoryView: View {
 	var embedded: Bool = false
 	var historyModel: SidebarHistoryViewModel? = nil
 	var initialFilterState: HistoryBrowserFilterState? = nil
+	var initialFilterPopoverPresented: Bool = false
 
 	static func filteredSections(
 		_ sections: [HistoryDaySection],
@@ -820,15 +855,16 @@ struct SidebarHistoryView: View {
 				historyModel: liveModel,
 				isPresented: $isPresented,
 				embedded: embedded,
-				filterState: initialFilterState ?? HistoryBrowserFilterState(rawSearchText: liveModel.searchQuery)
+				filterState: initialFilterState ?? HistoryBrowserFilterState(rawSearchText: liveModel.searchQuery),
+				initialFilterPopoverPresented: initialFilterPopoverPresented
 			)
 		} else {
-			VStack(spacing: 6) {
+			VStack(spacing: 8) {
 				Image(systemName: "clock.arrow.circlepath")
-					.font(.system(size: 20))
+					.font(.system(size: 22))
 					.foregroundColor(.secondary.opacity(0.75))
-				Text("No browsing history")
-					.font(.system(size: 12))
+				Text("No Browsing History")
+					.font(.system(size: 12.5, weight: .medium))
 					.foregroundColor(.secondary)
 			}
 			.padding(12)
@@ -845,11 +881,29 @@ private struct SidebarHistoryStreamContentView: View {
 	let embedded: Bool
 	@StateObject var filterState: HistoryBrowserFilterState
 	@Environment(\.colorScheme) private var colorScheme
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@FocusState private var isSearchFocused: Bool
 	@State private var visibilityToken: UUID?
 	@State private var hostWindow: NSWindow?
+	@State private var isFilterPopoverPresented: Bool
+	@State private var filterHovered = false
 	@State private var expandHovered = false
-	@State private var menuHovered = false
+
+	init(
+		sidebarModel: SidebarViewModel,
+		historyModel: SidebarHistoryViewModel,
+		isPresented: Binding<Bool>,
+		embedded: Bool,
+		filterState: HistoryBrowserFilterState,
+		initialFilterPopoverPresented: Bool = false
+	) {
+		self.sidebarModel = sidebarModel
+		self.historyModel = historyModel
+		self._isPresented = isPresented
+		self.embedded = embedded
+		self._filterState = StateObject(wrappedValue: filterState)
+		self._isFilterPopoverPresented = State(initialValue: initialFilterPopoverPresented)
+	}
 
 	private static let timeFormatter: DateFormatter = {
 		let formatter = DateFormatter()
@@ -893,14 +947,10 @@ private struct SidebarHistoryStreamContentView: View {
 		)
 	}
 
-	private var shouldCollapseSameDomainRuns: Bool {
-		filterState.selectedSiteFilter == nil && parsedQuery.siteFilters.isEmpty
-	}
-
 	private var timelineSections: [HistoryDateTimelineSection] {
 		HistoryBrowserEngine.buildTimelineSections(
 			filteredEntries,
-			collapseSameDomainRuns: shouldCollapseSameDomainRuns
+			collapseSameDomainRuns: false
 		)
 	}
 
@@ -918,20 +968,7 @@ private struct SidebarHistoryStreamContentView: View {
 	private var visibleOrderedEntryIDs: [String] {
 		switch filterState.viewMode {
 		case .byDate:
-			var ids: [String] = []
-			for section in timelineSections {
-				for node in section.nodes {
-					switch node {
-					case .entry(let entry):
-						ids.append(entry.id)
-					case .cluster(let cluster):
-						if filterState.expandedClusterIDs.contains(cluster.id) {
-							ids.append(contentsOf: cluster.entries.map(\.id))
-						}
-					}
-				}
-			}
-			return ids
+			return timelineSections.flatMap { $0.flattenedEntries.map(\.id) }
 		case .bySite:
 			var ids: [String] = []
 			for group in siteGroups where filterState.expandedSiteDomains.contains(group.domain) {
@@ -941,31 +978,66 @@ private struct SidebarHistoryStreamContentView: View {
 		}
 	}
 
+	private var showsActiveFilterLine: Bool {
+		filterState.hasNonDefaultViewOptions
+	}
+
+	private var profileLabel: String? {
+		guard sidebarModel.snapshot.profiles.count > 1,
+		      let name = sidebarModel.snapshot.activeProfile?.name,
+		      !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+			return nil
+		}
+		return name
+	}
+
 	var body: some View {
-		VStack(alignment: .leading, spacing: 8) {
-			searchHeaderBar
-			modeAndProfileRow
-			dateRangeFilterStrip
+		VStack(alignment: .leading, spacing: 0) {
+			VStack(alignment: .leading, spacing: 8) {
+				searchHeaderBar
 
-			if let activeSite = filterState.activeSiteBadge {
-				activeSiteFilterBanner(domain: activeSite)
-			}
+				if showsActiveFilterLine {
+					activeFilterSummaryLine
+						.transition(.opacity.combined(with: .move(edge: .top)))
+				}
 
-			if let pending = filterState.pendingSiteDeletion {
-				siteDeletionConfirmationCard(pending)
-			} else if filterState.confirmingClearAll {
-				clearAllConfirmationCard
-			}
+				if let pending = filterState.pendingSiteDeletion {
+					siteDeletionConfirmationCard(pending)
+						.transition(.opacity.combined(with: .move(edge: .top)))
+				} else if filterState.confirmingClearAll {
+					clearAllConfirmationCard
+						.transition(.opacity.combined(with: .move(edge: .top)))
+				}
 
-			if !filterState.selection.isEmpty {
-				selectionActionBar
+				if !filterState.selection.isEmpty {
+					selectionActionBar
+						.transition(.opacity.combined(with: .move(edge: .top)))
+				}
 			}
+			.padding(.horizontal, HistoryLayoutMetrics.horizontalInset)
+			.padding(.top, HistoryLayoutMetrics.horizontalInset)
+			.padding(.bottom, 6)
 
 			historyListArea
 		}
-		.padding(12)
 		.frame(width: embedded ? nil : 360)
 		.frame(maxWidth: embedded ? .infinity : nil, maxHeight: embedded ? .infinity : nil, alignment: .topLeading)
+		.animation(
+			reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.88),
+			value: showsActiveFilterLine
+		)
+		.animation(
+			reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.88),
+			value: filterState.selection.isEmpty
+		)
+		.animation(
+			reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.88),
+			value: filterState.confirmingClearAll
+		)
+		.animation(
+			reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.88),
+			value: filterState.pendingSiteDeletion?.id
+		)
 		.background(HistoryHostWindowReader { window in
 			hostWindow = window
 		})
@@ -1002,18 +1074,18 @@ private struct SidebarHistoryStreamContentView: View {
 		}
 	}
 
-	// MARK: - Top Search + Expand Bar
+	// MARK: - Single Calm Header Row
 
 	private var searchHeaderBar: some View {
 		HStack(spacing: 6) {
 			HStack(spacing: 7) {
 				Image(systemName: "magnifyingglass")
-					.font(.system(size: 13, weight: .semibold))
+					.font(.system(size: 13.5, weight: .semibold))
 					.foregroundColor(secondaryInk)
 
-				TextField("Search history or site:domain.com", text: $filterState.rawSearchText)
+				TextField("Search History…", text: $filterState.rawSearchText)
 					.textFieldStyle(.plain)
-					.font(.system(size: 13))
+					.font(.system(size: 13.5))
 					.foregroundColor(primaryInk)
 					.focused($isSearchFocused)
 
@@ -1032,12 +1104,60 @@ private struct SidebarHistoryStreamContentView: View {
 				}
 			}
 			.padding(.horizontal, 10)
-			.frame(height: 34)
+			.frame(height: HistoryLayoutMetrics.headerControlHeight)
 			.background(
-				RoundedRectangle(cornerRadius: 10, style: .continuous)
+				RoundedRectangle(cornerRadius: HistoryLayoutMetrics.headerCornerRadius, style: .continuous)
 					.fill(embedded ? Color(nsColor: colors.location) : Color(nsColor: .controlBackgroundColor))
 			)
 			.sidebarSurfaceColorScheme(isDark: colors.isDark, when: embedded)
+
+			Button {
+				isFilterPopoverPresented.toggle()
+			} label: {
+				ZStack(alignment: .topTrailing) {
+					Image(systemName: "slider.horizontal.3")
+						.font(.system(size: 13, weight: .medium))
+						.foregroundColor(
+							(filterHovered || isFilterPopoverPresented || filterState.hasNonDefaultViewOptions)
+								? primaryInk
+								: secondaryInk
+						)
+						.frame(width: HistoryLayoutMetrics.headerControlHeight, height: HistoryLayoutMetrics.headerControlHeight)
+
+					if filterState.hasNonDefaultViewOptions {
+						Circle()
+							.fill(primaryInk.opacity(0.75))
+							.frame(width: 5, height: 5)
+							.offset(x: -7, y: 7)
+					}
+				}
+				.background(
+					RoundedRectangle(cornerRadius: HistoryLayoutMetrics.headerCornerRadius, style: .continuous)
+						.fill(headerButtonFill(hovered: filterHovered || isFilterPopoverPresented, active: filterState.hasNonDefaultViewOptions))
+				)
+			}
+			.buttonStyle(.plain)
+			.focusable(false)
+			.onHover { filterHovered = $0 }
+			.arcHoverTransition(value: filterHovered)
+			.help("Filter & View Options")
+			.accessibilityLabel(Text("Filter & View Options"))
+			.popover(isPresented: $isFilterPopoverPresented, arrowEdge: .bottom) {
+				HistoryFilterPopoverContent(
+					filterState: filterState,
+					profileName: profileLabel,
+					canClearHistory: historyModel.canClearHistory,
+					colors: colors,
+					onRequestClearAll: {
+						isFilterPopoverPresented = false
+						filterState.pendingSiteDeletion = nil
+						filterState.confirmingClearAll = true
+					},
+					onDismiss: {
+						isFilterPopoverPresented = false
+					}
+				)
+			}
 
 			Button {
 				StageFullHistoryWindowController.shared.present(
@@ -1050,201 +1170,105 @@ private struct SidebarHistoryStreamContentView: View {
 				Image(systemName: "arrow.up.left.and.arrow.down.right")
 					.font(.system(size: 12.5, weight: .medium))
 					.foregroundColor(expandHovered ? primaryInk : secondaryInk)
-					.frame(width: 34, height: 34)
+					.frame(width: HistoryLayoutMetrics.headerControlHeight, height: HistoryLayoutMetrics.headerControlHeight)
 					.background(
-						RoundedRectangle(cornerRadius: 10, style: .continuous)
-							.fill(
-								expandHovered
-									? (embedded ? Color(nsColor: colors.selected) : Color.primary.opacity(0.10))
-									: (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06))
-							)
+						RoundedRectangle(cornerRadius: HistoryLayoutMetrics.headerCornerRadius, style: .continuous)
+							.fill(headerButtonFill(hovered: expandHovered, active: false))
 					)
 			}
 			.buttonStyle(.plain)
 			.focusable(false)
 			.onHover { expandHovered = $0 }
 			.arcHoverTransition(value: expandHovered)
-			.help("Expand History")
-			.accessibilityLabel(Text("Expand History"))
+			.help("Open Full History")
+			.accessibilityLabel(Text("Open Full History"))
 		}
 	}
 
-	// MARK: - View Mode Segmented Control & Profile Indicator
-
-	private var modeAndProfileRow: some View {
-		HStack(spacing: 6) {
-			HStack(spacing: 2) {
-				ForEach(HistoryViewMode.allCases) { mode in
-					let selected = filterState.viewMode == mode
-					Button {
-						filterState.viewMode = mode
-					} label: {
-						HStack(spacing: 4) {
-							Image(systemName: mode.symbol)
-								.font(.system(size: 10.5, weight: selected ? .semibold : .medium))
-							Text(mode.title)
-								.font(.system(size: 11.5, weight: selected ? .semibold : .medium))
-						}
-						.foregroundColor(selected ? primaryInk : secondaryInk)
-						.padding(.horizontal, 9)
-						.padding(.vertical, 4.5)
-						.background(
-							RoundedRectangle(cornerRadius: 7, style: .continuous)
-								.fill(
-									selected
-										? (embedded ? Color(nsColor: colors.selected) : Color.primary.opacity(0.12))
-										: Color.clear
-								)
-						)
-					}
-					.buttonStyle(.plain)
-					.focusable(false)
-				}
-			}
-			.padding(2)
-			.background(
-				RoundedRectangle(cornerRadius: 9, style: .continuous)
-					.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.05))
-			)
-
-			Spacer(minLength: 4)
-
-			if sidebarModel.snapshot.profiles.count > 1,
-			   let profileName = sidebarModel.snapshot.activeProfile?.name,
-			   !profileName.isEmpty {
-				HStack(spacing: 3) {
-					Image(systemName: "person.crop.circle")
-						.font(.system(size: 10))
-					Text(profileName)
-						.font(.system(size: 10.5, weight: .medium))
-						.lineLimit(1)
-				}
-				.foregroundColor(secondaryInk)
-				.padding(.horizontal, 7)
-				.padding(.vertical, 3.5)
-				.background(
-					Capsule(style: .continuous)
-						.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.05))
-				)
-			}
-
-			Menu {
-				Button("Expand History Window") {
-					StageFullHistoryWindowController.shared.present(
-						sidebarModel: sidebarModel,
-						historyModel: historyModel,
-						filterState: filterState,
-						relativeTo: hostWindow
-					)
-				}
-				if filterState.hasActiveFilters {
-					Button("Reset Filters") {
-						filterState.resetFilters()
-					}
-				}
-				if historyModel.canClearHistory {
-					Divider()
-					Button("Clear All History…", role: .destructive) {
-						filterState.pendingSiteDeletion = nil
-						filterState.confirmingClearAll = true
-					}
-				}
-			} label: {
-				Image(systemName: "ellipsis")
-					.font(.system(size: 12, weight: .medium))
-					.foregroundColor(menuHovered ? primaryInk : secondaryInk)
-					.frame(width: 24, height: 24)
-					.background(
-						RoundedRectangle(cornerRadius: 6, style: .continuous)
-							.fill(menuHovered ? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.08)) : .clear)
-					)
-			}
-			.menuStyle(.borderlessButton)
-			.menuIndicator(.hidden)
-			.fixedSize()
-			.onHover { menuHovered = $0 }
-			.arcHoverTransition(value: menuHovered)
-			.help("History Options")
+	private func headerButtonFill(hovered: Bool, active: Bool) -> Color {
+		if active {
+			return embedded ? Color(nsColor: colors.selected) : Color.primary.opacity(0.12)
 		}
+		if hovered {
+			return embedded ? Color(nsColor: colors.selected).opacity(0.8) : Color.primary.opacity(0.10)
+		}
+		return embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)
 	}
 
-	// MARK: - Low-Friction Time Range Pills
+	// MARK: - Conditional Quiet Active Filter Line (Hidden at Rest)
 
-	private var dateRangeFilterStrip: some View {
-		ScrollView(.horizontal, showsIndicators: false) {
-			HStack(spacing: 5) {
-				ForEach(HistoryDateRangePreset.allCases) { preset in
-					let selected = filterState.dateRange == preset
-					Button {
-						filterState.dateRange = preset
-					} label: {
-						Text(preset.title)
-							.font(.system(size: 11, weight: selected ? .semibold : .medium))
-							.foregroundColor(selected ? primaryInk : secondaryInk)
-							.padding(.horizontal, 9)
-							.padding(.vertical, 4)
-							.background(
-								Capsule(style: .continuous)
-									.fill(
-										selected
-											? (embedded ? Color(nsColor: colors.selected) : Color.accentColor.opacity(0.20))
-											: (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.05))
-									)
-							)
-					}
-					.buttonStyle(.plain)
-					.focusable(false)
+	private var activeFilterSummaryLine: some View {
+		HStack(spacing: 10) {
+			if filterState.viewMode == .bySite {
+				quietDismissibleToken("By Site") {
+					filterState.viewMode = .byDate
 				}
 			}
-			.padding(.vertical, 1)
-		}
-	}
 
-	private func activeSiteFilterBanner(domain: String) -> some View {
-		let siteEntries = HistoryBrowserEngine.entriesForDomain(domain, in: historyModel.entries)
-		return HStack(spacing: 6) {
-			HStack(spacing: 4) {
-				Image(systemName: "globe")
-					.font(.system(size: 10.5, weight: .medium))
-				Text(domain)
-					.font(.system(size: 11, weight: .semibold))
-					.lineLimit(1)
-				Button {
+			if filterState.dateRange != .all {
+				quietDismissibleToken(filterState.dateRange.title) {
+					filterState.dateRange = .all
+				}
+			}
+
+			if let site = filterState.activeSiteBadge {
+				quietDismissibleToken(site) {
 					filterState.clearSiteFilter()
-				} label: {
-					Image(systemName: "xmark.circle.fill")
-						.font(.system(size: 11))
 				}
-				.buttonStyle(.plain)
-				.focusable(false)
-				.accessibilityLabel(Text("Clear site filter"))
 			}
-			.foregroundColor(primaryInk)
-			.padding(.horizontal, 8)
-			.padding(.vertical, 4)
-			.background(
-				Capsule(style: .continuous)
-					.fill(embedded ? Color(nsColor: colors.selected) : Color.accentColor.opacity(0.18))
-			)
 
 			Spacer(minLength: 4)
 
-			if !siteEntries.isEmpty {
-				Button {
-					requestSiteDeletion(domain: domain)
-				} label: {
-					Text("Delete site (\(siteEntries.count))")
-						.font(.system(size: 10.5, weight: .medium))
-						.foregroundColor(Color.red.opacity(colors.isDark ? 0.90 : 0.85))
+			if let site = filterState.activeSiteBadge {
+				let siteCount = HistoryBrowserEngine.entriesForDomain(site, in: historyModel.entries).count
+				if siteCount > 0 {
+					Button("Clear Site") {
+						requestSiteDeletion(domain: site)
+					}
+					.buttonStyle(.plain)
+					.focusable(false)
+					.font(.system(size: 11, weight: .medium))
+					.foregroundColor(Color.red.opacity(colors.isDark ? 0.88 : 0.82))
+				}
+			} else {
+				Button("Reset") {
+					if let anim = HistoryLayoutMetrics.expandAnimation(reduceMotion: reduceMotion) {
+						withAnimation(anim) { filterState.resetAllViewOptions() }
+					} else {
+						filterState.resetAllViewOptions()
+					}
 				}
 				.buttonStyle(.plain)
 				.focusable(false)
+				.font(.system(size: 11, weight: .medium))
+				.foregroundColor(secondaryInk)
 			}
 		}
+		.padding(.horizontal, 4)
+		.padding(.top, 1)
 	}
+
+	private func quietDismissibleToken(_ label: String, onDismiss: @escaping () -> Void) -> some View {
+		Button(action: onDismiss) {
+			HStack(spacing: 4) {
+				Text(label)
+					.font(.system(size: 11, weight: .medium))
+					.foregroundColor(primaryInk.opacity(0.85))
+					.lineLimit(1)
+				Image(systemName: "xmark")
+					.font(.system(size: 8.5, weight: .semibold))
+					.foregroundColor(secondaryInk)
+			}
+		}
+		.buttonStyle(.plain)
+		.focusable(false)
+		.help("Remove \(label)")
+	}
+
+	// MARK: - Confirmation & Selection Bars (Only Shown When Active)
 
 	private func siteDeletionConfirmationCard(_ pending: PendingHistorySiteDeletion) -> some View {
-		VStack(alignment: .leading, spacing: 7) {
+		VStack(alignment: .leading, spacing: 8) {
 			Text("Delete \(pending.count) \(pending.count == 1 ? "visit" : "visits") from \(pending.domain)?")
 				.font(.system(size: 11.5, weight: .semibold))
 				.foregroundColor(primaryInk)
@@ -1256,43 +1280,42 @@ private struct SidebarHistoryStreamContentView: View {
 				.focusable(false)
 				.font(.system(size: 11, weight: .medium))
 				.foregroundColor(secondaryInk)
-				.padding(.horizontal, 9)
-				.padding(.vertical, 4)
+				.padding(.horizontal, 10)
+				.padding(.vertical, 4.5)
 				.background(
-					RoundedRectangle(cornerRadius: 6, style: .continuous)
+					RoundedRectangle(cornerRadius: 7, style: .continuous)
 						.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06))
 				)
 
-				Button("Delete \(pending.count) \(pending.count == 1 ? "Visit" : "Visits")") {
+				Button("Delete") {
 					HistoryBrowserEngine.deleteEntries(pending.entries, from: historyModel)
-					let deletedIDs = Set(pending.entries.map(\.id))
-					filterState.selection.selectedIDs.subtract(deletedIDs)
+					filterState.selection.selectedIDs.subtract(Set(pending.entries.map(\.id)))
 					filterState.pendingSiteDeletion = nil
 				}
 				.buttonStyle(.plain)
 				.focusable(false)
 				.font(.system(size: 11, weight: .semibold))
 				.foregroundColor(.white)
-				.padding(.horizontal, 9)
-				.padding(.vertical, 4)
+				.padding(.horizontal, 10)
+				.padding(.vertical, 4.5)
 				.background(
-					RoundedRectangle(cornerRadius: 6, style: .continuous)
+					RoundedRectangle(cornerRadius: 7, style: .continuous)
 						.fill(Color.red.opacity(0.88))
 				)
 
 				Spacer(minLength: 0)
 			}
 		}
-		.padding(9)
+		.padding(10)
 		.background(
-			RoundedRectangle(cornerRadius: 9, style: .continuous)
-				.fill(Color.red.opacity(colors.isDark ? 0.16 : 0.09))
+			RoundedRectangle(cornerRadius: 10, style: .continuous)
+				.fill(Color.red.opacity(colors.isDark ? 0.16 : 0.08))
 		)
 	}
 
 	private var clearAllConfirmationCard: some View {
-		VStack(alignment: .leading, spacing: 7) {
-			Text("Clear all browsing history for this profile?")
+		VStack(alignment: .leading, spacing: 8) {
+			Text("Clear all history for this profile?")
 				.font(.system(size: 11.5, weight: .semibold))
 				.foregroundColor(primaryInk)
 			HStack(spacing: 6) {
@@ -1303,10 +1326,10 @@ private struct SidebarHistoryStreamContentView: View {
 				.focusable(false)
 				.font(.system(size: 11, weight: .medium))
 				.foregroundColor(secondaryInk)
-				.padding(.horizontal, 9)
-				.padding(.vertical, 4)
+				.padding(.horizontal, 10)
+				.padding(.vertical, 4.5)
 				.background(
-					RoundedRectangle(cornerRadius: 6, style: .continuous)
+					RoundedRectangle(cornerRadius: 7, style: .continuous)
 						.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06))
 				)
 
@@ -1319,37 +1342,37 @@ private struct SidebarHistoryStreamContentView: View {
 				.focusable(false)
 				.font(.system(size: 11, weight: .semibold))
 				.foregroundColor(.white)
-				.padding(.horizontal, 9)
-				.padding(.vertical, 4)
+				.padding(.horizontal, 10)
+				.padding(.vertical, 4.5)
 				.background(
-					RoundedRectangle(cornerRadius: 6, style: .continuous)
+					RoundedRectangle(cornerRadius: 7, style: .continuous)
 						.fill(Color.red.opacity(0.88))
 				)
 
 				Spacer(minLength: 0)
 			}
 		}
-		.padding(9)
+		.padding(10)
 		.background(
-			RoundedRectangle(cornerRadius: 9, style: .continuous)
-				.fill(Color.red.opacity(colors.isDark ? 0.16 : 0.09))
+			RoundedRectangle(cornerRadius: 10, style: .continuous)
+				.fill(Color.red.opacity(colors.isDark ? 0.16 : 0.08))
 		)
 	}
 
 	private var selectionActionBar: some View {
 		HStack(spacing: 8) {
 			Text("\(filterState.selection.count) selected")
-				.font(.system(size: 11, weight: .semibold))
+				.font(.system(size: 11.5, weight: .semibold))
 				.foregroundColor(primaryInk)
 
 			Spacer(minLength: 4)
 
-			Button("Clear") {
+			Button("Done") {
 				filterState.selection.clear()
 			}
 			.buttonStyle(.plain)
 			.focusable(false)
-			.font(.system(size: 11, weight: .medium))
+			.font(.system(size: 11.5, weight: .medium))
 			.foregroundColor(secondaryInk)
 
 			Button("Delete") {
@@ -1359,17 +1382,17 @@ private struct SidebarHistoryStreamContentView: View {
 			.focusable(false)
 			.font(.system(size: 11, weight: .semibold))
 			.foregroundColor(.white)
-			.padding(.horizontal, 9)
-			.padding(.vertical, 3.5)
+			.padding(.horizontal, 10)
+			.padding(.vertical, 4)
 			.background(
-				RoundedRectangle(cornerRadius: 6, style: .continuous)
+				RoundedRectangle(cornerRadius: 7, style: .continuous)
 					.fill(Color.red.opacity(0.88))
 			)
 		}
-		.padding(.horizontal, 9)
+		.padding(.horizontal, 10)
 		.padding(.vertical, 6)
 		.background(
-			RoundedRectangle(cornerRadius: 8, style: .continuous)
+			RoundedRectangle(cornerRadius: 9, style: .continuous)
 				.fill(embedded ? Color(nsColor: colors.selected) : Color.accentColor.opacity(0.14))
 		)
 	}
@@ -1382,7 +1405,7 @@ private struct SidebarHistoryStreamContentView: View {
 			VStack(spacing: 8) {
 				ProgressView()
 					.controlSize(.small)
-				Text("Loading history…")
+				Text("Loading History…")
 					.font(.system(size: 12))
 					.foregroundColor(secondaryInk)
 			}
@@ -1390,14 +1413,14 @@ private struct SidebarHistoryStreamContentView: View {
 		} else if filteredEntries.isEmpty {
 			VStack(spacing: 8) {
 				Image(systemName: "clock.arrow.circlepath")
-					.font(.system(size: 20))
-					.foregroundColor(secondaryInk.opacity(0.75))
+					.font(.system(size: 24))
+					.foregroundColor(secondaryInk.opacity(0.7))
 				Text(
 					filterState.rawSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !filterState.hasActiveFilters
-						? "No browsing history"
-						: "No matching history"
+						? "No Browsing History"
+						: "No Matching History"
 				)
-				.font(.system(size: 12, weight: .medium))
+				.font(.system(size: 12.5, weight: .medium))
 				.foregroundColor(secondaryInk)
 
 				if filterState.hasActiveFilters {
@@ -1439,74 +1462,55 @@ private struct SidebarHistoryStreamContentView: View {
 
 					paginationFooter
 				}
-				.padding(.bottom, 4)
+				.padding(.leading, HistoryLayoutMetrics.horizontalInset)
+				.padding(.trailing, HistoryLayoutMetrics.scrollTrailingInset)
+				.padding(.top, 2)
+				.padding(.bottom, 16)
 				.arcOverlayScrollbars()
 			}
-			.frame(minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 340)
+			.mask(historyScrollEdgeFadeMask)
+			.frame(minHeight: embedded ? nil : 180, maxHeight: embedded ? .infinity : 380)
+		}
+	}
+
+	private var historyScrollEdgeFadeMask: some View {
+		VStack(spacing: 0) {
+			LinearGradient(
+				colors: [.clear, .black],
+				startPoint: .top,
+				endPoint: .bottom
+			)
+			.frame(height: HistoryLayoutMetrics.scrollFadeHeight)
+
+			Color.black
+
+			LinearGradient(
+				colors: [.black, .clear],
+				startPoint: .top,
+				endPoint: .bottom
+			)
+			.frame(height: 16)
 		}
 	}
 
 	@ViewBuilder
 	private var byDateContent: some View {
 		ForEach(Array(timelineSections.enumerated()), id: \.element.id) { sectionIndex, section in
-			HStack {
-				Text(section.title)
-					.font(.system(size: 11, weight: .semibold))
-					.foregroundColor(secondaryInk)
-				Spacer()
-				Text("\(section.totalEntryCount)")
-					.font(.system(size: 10, weight: .medium))
-					.foregroundColor(secondaryInk.opacity(0.75))
-			}
-			.padding(.horizontal, 8)
-			.padding(.top, sectionIndex == 0 ? 2 : 10)
-			.padding(.bottom, 3)
+			Text(section.title)
+				.font(.system(size: 11.5, weight: .semibold))
+				.foregroundColor(secondaryInk.opacity(0.9))
+				.padding(.horizontal, HistoryLayoutMetrics.rowHorizontalPadding)
+				.padding(
+					.top,
+					sectionIndex == 0
+						? HistoryLayoutMetrics.sectionFirstTopSpacing
+						: HistoryLayoutMetrics.sectionTopSpacing
+				)
+				.padding(.bottom, HistoryLayoutMetrics.sectionBottomSpacing)
 
 			ForEach(section.nodes) { node in
-				switch node {
-				case .entry(let entry):
+				if case .entry(let entry) = node {
 					historyEntryRow(entry, showDateInTimestamp: section.isMonthBucket)
-				case .cluster(let cluster):
-					HistoryVisitClusterView(
-						cluster: cluster,
-						isExpanded: filterState.expandedClusterIDs.contains(cluster.id),
-						favicon: historyModel.cachedFavicon(for: cluster.latestEntry.url),
-						timeDisplay: formattedTimestamp(for: cluster.latestVisitedAt, includeDate: section.isMonthBucket),
-						embedded: embedded,
-						colors: colors,
-						onToggleExpand: {
-							if filterState.expandedClusterIDs.contains(cluster.id) {
-								filterState.expandedClusterIDs.remove(cluster.id)
-							} else {
-								filterState.expandedClusterIDs.insert(cluster.id)
-							}
-						},
-						onFilterDomain: {
-							filterState.applySiteFilter(cluster.domain)
-						},
-						onDeleteSite: {
-							requestSiteDeletion(domain: cluster.domain)
-						}
-					)
-					.onAppear {
-						historyModel.requestFaviconIfNeeded(for: cluster.latestEntry.url)
-					}
-
-					if filterState.expandedClusterIDs.contains(cluster.id) {
-						HStack(alignment: .top, spacing: 6) {
-							RoundedRectangle(cornerRadius: 1)
-								.fill(Color(nsColor: colors.border).opacity(0.55))
-								.frame(width: 1.5)
-								.padding(.leading, 14)
-								.padding(.vertical, 4)
-
-							VStack(alignment: .leading, spacing: 1) {
-								ForEach(cluster.entries) { entry in
-									historyEntryRow(entry, showDateInTimestamp: section.isMonthBucket, compactHost: true)
-								}
-							}
-						}
-					}
 				}
 			}
 		}
@@ -1520,14 +1524,21 @@ private struct SidebarHistoryStreamContentView: View {
 				group: group,
 				isExpanded: isExpanded,
 				favicon: group.entries.first.flatMap { historyModel.cachedFavicon(for: $0.url) },
-				latestTimeDisplay: formattedTimestamp(for: group.latestVisitedAt, includeDate: true),
+				latestTimeDisplay: formattedShortDate(for: group.latestVisitedAt),
 				embedded: embedded,
 				colors: colors,
 				onToggleExpand: {
-					if isExpanded {
-						filterState.expandedSiteDomains.remove(group.domain)
+					let toggle = {
+						if isExpanded {
+							filterState.expandedSiteDomains.remove(group.domain)
+						} else {
+							filterState.expandedSiteDomains.insert(group.domain)
+						}
+					}
+					if let anim = HistoryLayoutMetrics.expandAnimation(reduceMotion: reduceMotion) {
+						withAnimation(anim) { toggle() }
 					} else {
-						filterState.expandedSiteDomains.insert(group.domain)
+						toggle()
 					}
 				},
 				onFilterDomain: {
@@ -1545,10 +1556,10 @@ private struct SidebarHistoryStreamContentView: View {
 
 			if isExpanded {
 				HStack(alignment: .top, spacing: 6) {
-					RoundedRectangle(cornerRadius: 1)
-						.fill(Color(nsColor: colors.border).opacity(0.55))
-						.frame(width: 1.5)
-						.padding(.leading, 14)
+					RoundedRectangle(cornerRadius: 0.75)
+						.fill(Color(nsColor: colors.border).opacity(0.32))
+						.frame(width: 1.25)
+						.padding(.leading, HistoryLayoutMetrics.rowHorizontalPadding + HistoryLayoutMetrics.faviconSlotSize / 2)
 						.padding(.vertical, 4)
 
 					VStack(alignment: .leading, spacing: 1) {
@@ -1557,6 +1568,7 @@ private struct SidebarHistoryStreamContentView: View {
 						}
 					}
 				}
+				.transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .top)))
 			}
 		}
 	}
@@ -1572,7 +1584,7 @@ private struct SidebarHistoryStreamContentView: View {
 					.foregroundColor(secondaryInk)
 			}
 			.frame(maxWidth: .infinity)
-			.padding(.vertical, 8)
+			.padding(.vertical, 10)
 		} else if historyModel.hasMore {
 			Button {
 				historyModel.loadMore()
@@ -1581,14 +1593,10 @@ private struct SidebarHistoryStreamContentView: View {
 					.font(.system(size: 11.5, weight: .medium))
 					.foregroundColor(secondaryInk)
 					.frame(maxWidth: .infinity)
-					.padding(.vertical, 6)
+					.padding(.vertical, 8)
 			}
 			.buttonStyle(.plain)
 			.focusable(false)
-			.background(
-				RoundedRectangle(cornerRadius: 7, style: .continuous)
-					.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.04))
-			)
 			.padding(.top, 6)
 			.onAppear {
 				historyModel.loadMore()
@@ -1662,9 +1670,13 @@ private struct SidebarHistoryStreamContentView: View {
 
 	private func formattedTimestamp(for date: Date, includeDate: Bool) -> String {
 		if includeDate {
-			return "\(Self.shortDateFormatter.string(from: date)) · \(Self.timeFormatter.string(from: date))"
+			return "\(Self.shortDateFormatter.string(from: date)), \(Self.timeFormatter.string(from: date))"
 		}
 		return Self.timeFormatter.string(from: date)
+	}
+
+	private func formattedShortDate(for date: Date) -> String {
+		Self.shortDateFormatter.string(from: date)
 	}
 
 	private func syncBackendSearchQuery(immediate: Bool) {
@@ -1702,6 +1714,230 @@ private struct SidebarHistoryStreamContentView: View {
 	}
 }
 
+// MARK: - Calm Filter & View Options Popover Content
+
+struct HistoryFilterPopoverContent: View {
+	@ObservedObject var filterState: HistoryBrowserFilterState
+	let profileName: String?
+	let canClearHistory: Bool
+	let colors: BrowserColors
+	var onRequestClearAll: () -> Void
+	var onDismiss: () -> Void = {}
+
+	@Environment(\.colorScheme) private var colorScheme
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+	private var primaryInk: Color {
+		colorScheme == .dark ? Color.white.opacity(0.92) : Color.black.opacity(0.86)
+	}
+
+	private var secondaryInk: Color {
+		colorScheme == .dark ? Color.white.opacity(0.58) : Color.black.opacity(0.52)
+	}
+
+	private var controlFill: Color {
+		colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.055)
+	}
+
+	private var selectedFill: Color {
+		colorScheme == .dark ? Color.white.opacity(0.16) : Color.white.opacity(0.92)
+	}
+
+	private var dividerColor: Color {
+		colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.09)
+	}
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: 10) {
+			// Grouping segmented control
+			VStack(alignment: .leading, spacing: 6) {
+				Text("Group By")
+					.font(.system(size: 11, weight: .semibold))
+					.foregroundColor(secondaryInk)
+					.padding(.horizontal, 8)
+
+				HStack(spacing: 2) {
+					ForEach(HistoryViewMode.allCases) { mode in
+						let selected = filterState.viewMode == mode
+						Button {
+							if let anim = HistoryLayoutMetrics.expandAnimation(reduceMotion: reduceMotion) {
+								withAnimation(anim) { filterState.viewMode = mode }
+							} else {
+								filterState.viewMode = mode
+							}
+						} label: {
+							Text(mode.title)
+								.font(.system(size: 12, weight: selected ? .semibold : .medium))
+								.foregroundColor(selected ? primaryInk : secondaryInk)
+								.frame(maxWidth: .infinity)
+								.padding(.vertical, 5)
+								.background(
+									RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+										.fill(selected ? selectedFill : .clear)
+										.shadow(color: selected && colorScheme == .light ? Color.black.opacity(0.08) : .clear, radius: 1.5, y: 0.5)
+								)
+						}
+						.buttonStyle(.plain)
+						.focusable(false)
+					}
+				}
+				.padding(2.5)
+				.background(
+					RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+						.fill(controlFill)
+				)
+			}
+
+			Divider()
+				.background(dividerColor)
+
+			// Time range checkmark list
+			VStack(alignment: .leading, spacing: 2) {
+				Text("Time Range")
+					.font(.system(size: 11, weight: .semibold))
+					.foregroundColor(secondaryInk)
+					.padding(.horizontal, 8)
+					.padding(.bottom, 2)
+
+				ForEach(HistoryDateRangePreset.allCases) { preset in
+					let selected = filterState.dateRange == preset
+					PopoverMenuRow(
+						title: preset.title,
+						isSelected: selected,
+						primaryInk: primaryInk,
+						secondaryInk: secondaryInk,
+						hoverFill: controlFill
+					) {
+						filterState.dateRange = preset
+						onDismiss()
+					}
+				}
+			}
+
+			if let profileName {
+				Divider()
+					.background(dividerColor)
+
+				HStack(spacing: 7) {
+					Image(systemName: "person.crop.circle")
+						.font(.system(size: 12.5))
+						.foregroundColor(secondaryInk)
+					Text(profileName)
+						.font(.system(size: 12, weight: .medium))
+						.foregroundColor(primaryInk)
+						.lineLimit(1)
+					Spacer()
+					Text("Profile")
+						.font(.system(size: 11))
+						.foregroundColor(secondaryInk.opacity(0.8))
+				}
+				.padding(.horizontal, 8)
+			}
+
+			if filterState.hasNonDefaultViewOptions || canClearHistory {
+				Divider()
+					.background(dividerColor)
+
+				VStack(alignment: .leading, spacing: 2) {
+					if filterState.hasNonDefaultViewOptions {
+						PopoverActionRow(
+							title: "Reset Filters",
+							role: nil,
+							primaryInk: primaryInk,
+							hoverFill: controlFill
+						) {
+							filterState.resetAllViewOptions()
+							onDismiss()
+						}
+					}
+
+					if canClearHistory {
+						PopoverActionRow(
+							title: "Clear All History…",
+							role: .destructive,
+							primaryInk: primaryInk,
+							hoverFill: Color.red.opacity(colorScheme == .dark ? 0.18 : 0.10),
+							action: onRequestClearAll
+						)
+					}
+				}
+			}
+		}
+		.padding(12)
+		.frame(width: 232)
+	}
+}
+
+private struct PopoverMenuRow: View {
+	let title: String
+	let isSelected: Bool
+	let primaryInk: Color
+	let secondaryInk: Color
+	let hoverFill: Color
+	let action: () -> Void
+
+	@State private var hovered = false
+
+	var body: some View {
+		Button(action: action) {
+			HStack(spacing: 8) {
+				Text(title)
+					.font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
+					.foregroundColor(primaryInk)
+				Spacer()
+				if isSelected {
+					Image(systemName: "checkmark")
+						.font(.system(size: 11, weight: .semibold))
+						.foregroundColor(primaryInk.opacity(0.85))
+				}
+			}
+			.padding(.horizontal, 8)
+			.padding(.vertical, 5.5)
+			.background(
+				RoundedRectangle(cornerRadius: 7, style: .continuous)
+					.fill(hovered ? hoverFill : .clear)
+			)
+			.contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+		}
+		.buttonStyle(.plain)
+		.focusable(false)
+		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
+	}
+}
+
+private struct PopoverActionRow: View {
+	let title: String
+	let role: ButtonRole?
+	let primaryInk: Color
+	let hoverFill: Color
+	let action: () -> Void
+
+	@State private var hovered = false
+
+	var body: some View {
+		Button(role: role, action: action) {
+			HStack {
+				Text(title)
+					.font(.system(size: 12.5, weight: .regular))
+					.foregroundColor(role == .destructive ? Color.red.opacity(0.92) : primaryInk)
+				Spacer()
+			}
+			.padding(.horizontal, 8)
+			.padding(.vertical, 5.5)
+			.background(
+				RoundedRectangle(cornerRadius: 7, style: .continuous)
+					.fill(hovered ? hoverFill : .clear)
+			)
+			.contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+		}
+		.buttonStyle(.plain)
+		.focusable(false)
+		.onHover { hovered = $0 }
+		.arcHoverTransition(value: hovered)
+	}
+}
+
 // MARK: - Reusable History Row, Cluster & Site Group Views
 
 struct HistoryVisitClusterView: View {
@@ -1726,86 +1962,57 @@ struct HistoryVisitClusterView: View {
 	}
 
 	var body: some View {
-		HStack(spacing: 8) {
-			Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-				.font(.system(size: 9.5, weight: .semibold))
-				.foregroundColor(secondaryInk)
-				.frame(width: 10)
-
-			HistoryFaviconView(favicon: favicon, secondaryInk: secondaryInk, size: 15)
+		HStack(spacing: HistoryLayoutMetrics.rowIconTextSpacing) {
+			HistoryFaviconView(favicon: favicon, secondaryInk: secondaryInk, size: HistoryLayoutMetrics.faviconSize)
+				.frame(width: HistoryLayoutMetrics.faviconSlotSize, height: HistoryLayoutMetrics.faviconSlotSize)
 
 			VStack(alignment: .leading, spacing: 2) {
-				HStack(spacing: 6) {
-					Text(cluster.domain)
-						.font(.system(size: 12.5, weight: .semibold))
-						.foregroundColor(primaryInk)
-						.lineLimit(1)
-						.truncationMode(.tail)
+				Text(cluster.domain)
+					.font(.system(size: 12.5, weight: .medium))
+					.foregroundColor(primaryInk)
+					.lineLimit(1)
+					.truncationMode(.tail)
 
-					Text("\(cluster.pageCount) pages")
-						.font(.system(size: 10, weight: .semibold))
-						.foregroundColor(secondaryInk)
-						.fixedSize(horizontal: true, vertical: false)
-						.padding(.horizontal, 6)
-						.padding(.vertical, 1.5)
-						.background(
-							Capsule(style: .continuous)
-								.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.07))
-						)
-
-					Spacer(minLength: 4)
-
-					if !hovered {
-						Text(timeDisplay)
-							.font(.system(size: 10.5))
-							.foregroundColor(secondaryInk)
-							.lineLimit(1)
-					}
-				}
-
-				Text(cluster.latestEntry.displayTitle)
-					.font(.system(size: 10.5))
-					.foregroundColor(secondaryInk)
+				Text("\(cluster.pageCount) visits · \(timeDisplay)")
+					.font(.system(size: 11))
+					.foregroundColor(secondaryInk.opacity(0.84))
 					.lineLimit(1)
 					.truncationMode(.tail)
 			}
 			.frame(maxWidth: .infinity, alignment: .leading)
 
-			if hovered {
-				HStack(spacing: 4) {
-					Button(action: onFilterDomain) {
-						Image(systemName: "line.3.horizontal.decrease")
-							.font(.system(size: 11, weight: .medium))
-							.foregroundColor(secondaryInk)
-							.frame(width: 22, height: 22)
-					}
-					.buttonStyle(.plain)
-					.focusable(false)
-					.help("Only show \(cluster.domain)")
-
+			HStack(spacing: 6) {
+				if hovered {
 					Button(action: onDeleteSite) {
-						Image(systemName: "trash")
-							.font(.system(size: 11.5))
+						Image(systemName: "xmark")
+							.font(.system(size: 10, weight: .semibold))
 							.foregroundColor(secondaryInk)
-							.frame(width: 22, height: 22)
+							.frame(width: 20, height: 20)
 					}
 					.buttonStyle(.plain)
 					.focusable(false)
 					.help("Delete all from \(cluster.domain)")
+					.transition(.opacity)
 				}
+
+				Image(systemName: "chevron.right")
+					.font(.system(size: 10, weight: .semibold))
+					.foregroundColor(secondaryInk.opacity(hovered ? 0.85 : 0.55))
+					.rotationEffect(.degrees(isExpanded ? 90 : 0))
+					.frame(width: 14, height: 14)
 			}
 		}
-		.padding(.horizontal, 8)
-		.padding(.vertical, 6)
+		.padding(.horizontal, HistoryLayoutMetrics.rowHorizontalPadding)
+		.padding(.vertical, HistoryLayoutMetrics.rowVerticalPadding)
 		.background(
-			RoundedRectangle(cornerRadius: 8, style: .continuous)
+			RoundedRectangle(cornerRadius: HistoryLayoutMetrics.rowCornerRadius, style: .continuous)
 				.fill(
-					isExpanded
-						? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.055))
-						: (hovered ? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)) : Color.clear)
+					hovered
+						? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06))
+						: Color.clear
 				)
 		)
-		.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+		.contentShape(RoundedRectangle(cornerRadius: HistoryLayoutMetrics.rowCornerRadius, style: .continuous))
 		.onTapGesture {
 			onToggleExpand()
 		}
@@ -1847,79 +2054,62 @@ struct HistorySiteGroupRowView: View {
 		embedded ? Color(nsColor: colors.secondaryText) : .secondary
 	}
 
-	var body: some View {
-		HStack(spacing: 8) {
-			Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-				.font(.system(size: 9.5, weight: .semibold))
-				.foregroundColor(secondaryInk)
-				.frame(width: 10)
+	private var subtitleText: String {
+		let unit = group.pageCount == 1 ? "visit" : "visits"
+		return "\(group.pageCount) \(unit) · \(latestTimeDisplay)"
+	}
 
-			HistoryFaviconView(favicon: favicon, secondaryInk: secondaryInk, size: 15)
+	var body: some View {
+		HStack(spacing: HistoryLayoutMetrics.rowIconTextSpacing) {
+			HistoryFaviconView(favicon: favicon, secondaryInk: secondaryInk, size: HistoryLayoutMetrics.faviconSize)
+				.frame(width: HistoryLayoutMetrics.faviconSlotSize, height: HistoryLayoutMetrics.faviconSlotSize)
 
 			VStack(alignment: .leading, spacing: 2) {
-				HStack(spacing: 6) {
-					Text(group.domain)
-						.font(.system(size: 12.5, weight: .semibold))
-						.foregroundColor(primaryInk)
-						.lineLimit(1)
-						.truncationMode(.tail)
-
-					Text("\(group.pageCount) \(group.pageCount == 1 ? "page" : "pages")")
-						.font(.system(size: 10, weight: .semibold))
-						.foregroundColor(secondaryInk)
-						.fixedSize(horizontal: true, vertical: false)
-						.padding(.horizontal, 6)
-						.padding(.vertical, 1.5)
-						.background(
-							Capsule(style: .continuous)
-								.fill(embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.07))
-						)
-
-					Spacer(minLength: 4)
-				}
-
-				Text(latestTimeDisplay)
-					.font(.system(size: 10.5))
-					.foregroundColor(secondaryInk)
+				Text(group.domain)
+					.font(.system(size: 12.5, weight: .medium))
+					.foregroundColor(primaryInk)
 					.lineLimit(1)
+					.truncationMode(.tail)
+
+				Text(subtitleText)
+					.font(.system(size: 11))
+					.foregroundColor(secondaryInk.opacity(0.84))
+					.lineLimit(1)
+					.truncationMode(.tail)
 			}
 			.frame(maxWidth: .infinity, alignment: .leading)
 
-			if hovered {
-				HStack(spacing: 4) {
-					Button(action: onFilterDomain) {
-						Image(systemName: "line.3.horizontal.decrease")
-							.font(.system(size: 11, weight: .medium))
-							.foregroundColor(secondaryInk)
-							.frame(width: 22, height: 22)
-					}
-					.buttonStyle(.plain)
-					.focusable(false)
-					.help("Only show \(group.domain)")
-
-					Button(action: onDeleteSite) {
-						Image(systemName: "trash")
-							.font(.system(size: 11.5))
-							.foregroundColor(secondaryInk)
-							.frame(width: 22, height: 22)
-					}
-					.buttonStyle(.plain)
-					.focusable(false)
-					.help("Delete all from \(group.domain)")
+			HStack(spacing: 4) {
+				Button(action: onDeleteSite) {
+					Image(systemName: "xmark")
+						.font(.system(size: 10, weight: .semibold))
+						.foregroundColor(secondaryInk)
+						.frame(width: 20, height: 20)
 				}
+				.buttonStyle(.plain)
+				.focusable(false)
+				.opacity(hovered ? 1 : 0)
+				.allowsHitTesting(hovered)
+				.help("Delete all from \(group.domain)")
+
+				Image(systemName: "chevron.right")
+					.font(.system(size: 10, weight: .semibold))
+					.foregroundColor(secondaryInk.opacity(hovered ? 0.85 : 0.55))
+					.rotationEffect(.degrees(isExpanded ? 90 : 0))
+					.frame(width: 14, height: 14)
 			}
 		}
-		.padding(.horizontal, 8)
-		.padding(.vertical, 6)
+		.padding(.horizontal, HistoryLayoutMetrics.rowHorizontalPadding)
+		.padding(.vertical, HistoryLayoutMetrics.rowVerticalPadding)
 		.background(
-			RoundedRectangle(cornerRadius: 8, style: .continuous)
+			RoundedRectangle(cornerRadius: HistoryLayoutMetrics.rowCornerRadius, style: .continuous)
 				.fill(
-					isExpanded
-						? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.055))
-						: (hovered ? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)) : Color.clear)
+					hovered
+						? (embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06))
+						: Color.clear
 				)
 		)
-		.contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+		.contentShape(RoundedRectangle(cornerRadius: HistoryLayoutMetrics.rowCornerRadius, style: .continuous))
 		.onTapGesture {
 			onToggleExpand()
 		}
@@ -1971,130 +2161,118 @@ struct HistoryRowView: View {
 
 	private var rowFill: Color {
 		if isSelected {
-			return embedded ? Color(nsColor: colors.selected) : Color.accentColor.opacity(0.18)
+			return embedded ? Color(nsColor: colors.selected) : Color.accentColor.opacity(0.16)
 		}
 		if hovered {
-			return embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.06)
+			return embedded ? Color(nsColor: colors.hover) : Color.primary.opacity(0.055)
 		}
 		return .clear
 	}
 
+	private var subtitleText: String {
+		var parts: [String] = []
+		if showFullURL {
+			let cleaned = SidebarRecentArchivesView.cleanDisplayURL(for: entry.url)
+			if !cleaned.isEmpty {
+				parts.append(cleaned)
+			}
+		} else if !compactHost, !domain.isEmpty {
+			parts.append(domain)
+		}
+		parts.append(timeDisplay)
+		if showFullURL, let archivedMatch {
+			parts.append("Archived in \(archivedMatch.badgeLabel)")
+		}
+		return parts.joined(separator: " · ")
+	}
+
 	var body: some View {
-		HStack(spacing: 8) {
-			if isSelected {
-				Image(systemName: "checkmark.circle.fill")
-					.font(.system(size: 13.5, weight: .semibold))
-					.foregroundColor(Color.accentColor)
-					.frame(width: 15, height: 15)
-			} else {
-				HistoryFaviconView(favicon: favicon, secondaryInk: secondaryInk, size: 15)
-			}
-
-			VStack(alignment: .leading, spacing: 2) {
-				Text(entry.displayTitle)
-					.font(.system(size: 12.5, weight: .medium))
-					.foregroundColor(primaryInk)
-					.lineLimit(1)
-					.truncationMode(.tail)
-
-				HStack(spacing: 5) {
-					if !compactHost, !domain.isEmpty {
-						Button(action: onFilterDomain) {
-							Text(showFullURL ? SidebarRecentArchivesView.cleanDisplayURL(for: entry.url) : domain)
-								.font(.system(size: 10.5, weight: .medium))
-								.foregroundColor(secondaryInk)
-								.lineLimit(1)
-								.truncationMode(.tail)
-						}
-						.buttonStyle(.plain)
-						.focusable(false)
-						.help("Filter to \(domain)")
-					} else if showFullURL {
-						Text(SidebarRecentArchivesView.cleanDisplayURL(for: entry.url))
-							.font(.system(size: 10.5))
-							.foregroundColor(secondaryInk)
-							.lineLimit(1)
-							.truncationMode(.tail)
-					}
-
-					Text(timeDisplay)
-						.font(.system(size: 10.5))
-						.foregroundColor(secondaryInk.opacity(0.85))
-						.lineLimit(1)
-
-					if let archivedMatch {
-						Button(action: onRestoreArchive) {
-							HStack(spacing: 3) {
-								if !archivedMatch.spaceIconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-									SidebarSpaceIconView(
-										iconName: archivedMatch.spaceIconName,
-										size: 9.5,
-										weight: .medium,
-										color: primaryInk
-									)
-								} else {
-									Image(systemName: "archivebox")
-										.font(.system(size: 9, weight: .semibold))
-								}
-								Text(archivedMatch.badgeLabel)
-									.font(.system(size: 9.5, weight: .semibold))
-									.lineLimit(1)
-							}
-							.foregroundColor(primaryInk.opacity(0.88))
-							.fixedSize(horizontal: true, vertical: false)
-							.padding(.horizontal, 5.5)
-							.padding(.vertical, 1.5)
-							.background(
-								Capsule(style: .continuous)
-									.fill(
-										archivedMatch.spaceTheme.map { SidebarAppearance.swatchColor(for: $0).opacity(colors.isDark ? 0.28 : 0.18) }
-											?? (embedded ? Color(nsColor: colors.selected) : Color.primary.opacity(0.08))
-									)
-							)
-						}
-						.buttonStyle(.plain)
-						.focusable(false)
-						.help("Restore archived tab in \(archivedMatch.badgeLabel)")
-					}
+		ZStack(alignment: .trailing) {
+			HStack(spacing: HistoryLayoutMetrics.rowIconTextSpacing) {
+				if isSelected {
+					Image(systemName: "checkmark.circle.fill")
+						.font(.system(size: 14.5, weight: .semibold))
+						.foregroundColor(primaryInk)
+						.frame(width: HistoryLayoutMetrics.faviconSlotSize, height: HistoryLayoutMetrics.faviconSlotSize)
+				} else {
+					HistoryFaviconView(favicon: favicon, secondaryInk: secondaryInk, size: HistoryLayoutMetrics.faviconSize)
+						.frame(width: HistoryLayoutMetrics.faviconSlotSize, height: HistoryLayoutMetrics.faviconSlotSize)
 				}
+
+				VStack(alignment: .leading, spacing: 2) {
+					Text(entry.displayTitle)
+						.font(.system(size: 12.5, weight: .medium))
+						.foregroundColor(primaryInk)
+						.lineLimit(1)
+						.truncationMode(.tail)
+
+					Text(subtitleText)
+						.font(.system(size: 11))
+						.foregroundColor(secondaryInk.opacity(0.84))
+						.lineLimit(1)
+						.truncationMode(.tail)
+				}
+				.frame(maxWidth: .infinity, alignment: .leading)
+				.mask(
+					Group {
+						if hovered {
+							HStack(spacing: 0) {
+								Color.black
+								LinearGradient(
+									colors: [.black, .clear],
+									startPoint: .leading,
+									endPoint: .trailing
+								)
+								.frame(width: 24)
+								Color.clear
+									.frame(width: showFullURL ? 48 : 26)
+							}
+						} else {
+							Color.black
+						}
+					}
+				)
 			}
-			.frame(maxWidth: .infinity, alignment: .leading)
-			.contentShape(Rectangle())
+			.padding(.horizontal, HistoryLayoutMetrics.rowHorizontalPadding)
+			.padding(.vertical, HistoryLayoutMetrics.rowVerticalPadding)
+			.contentShape(RoundedRectangle(cornerRadius: HistoryLayoutMetrics.rowCornerRadius, style: .continuous))
 			.onTapGesture {
 				let modifiers = NSApp?.currentEvent?.modifierFlags ?? []
 				onClick(modifiers)
 			}
 
 			if hovered {
-				HStack(spacing: 4) {
-					Button(action: onCopyLink) {
-						Image(systemName: "link")
-							.font(.system(size: 11.5, weight: .medium))
-							.foregroundColor(secondaryInk)
-							.frame(width: 21, height: 21)
+				HStack(spacing: 2) {
+					if showFullURL {
+						Button(action: onCopyLink) {
+							Image(systemName: "link")
+								.font(.system(size: 11, weight: .medium))
+								.foregroundColor(secondaryInk)
+								.frame(width: 22, height: 22)
+						}
+						.buttonStyle(.plain)
+						.focusable(false)
+						.help("Copy Link")
+						.accessibilityLabel(Text("Copy Link for \(entry.displayTitle)"))
 					}
-					.buttonStyle(.plain)
-					.focusable(false)
-					.help("Copy Link")
-					.accessibilityLabel(Text("Copy Link for \(entry.displayTitle)"))
 
 					Button(action: onDelete) {
-						Image(systemName: "trash")
-							.font(.system(size: 11.5))
+						Image(systemName: "xmark")
+							.font(.system(size: 10.5, weight: .semibold))
 							.foregroundColor(secondaryInk)
-							.frame(width: 21, height: 21)
+							.frame(width: 22, height: 22)
 					}
 					.buttonStyle(.plain)
 					.focusable(false)
-					.help("Delete History Entry")
-					.accessibilityLabel(Text("Delete \(entry.displayTitle)"))
+					.help("Remove from History")
+					.accessibilityLabel(Text("Remove \(entry.displayTitle)"))
 				}
+				.padding(.trailing, HistoryLayoutMetrics.rowHorizontalPadding)
+				.transition(.opacity)
 			}
 		}
-		.padding(.horizontal, 8)
-		.padding(.vertical, 6)
 		.background(
-			RoundedRectangle(cornerRadius: 8, style: .continuous)
+			RoundedRectangle(cornerRadius: HistoryLayoutMetrics.rowCornerRadius, style: .continuous)
 				.fill(rowFill)
 		)
 		.onHover { hovered = $0 }
@@ -2120,7 +2298,7 @@ struct HistoryRowView: View {
 			Button(isSelected ? "Deselect" : "Select") {
 				onToggleSelect()
 			}
-			Button("Delete", role: .destructive) {
+			Button("Remove from History", role: .destructive) {
 				onDelete()
 			}
 			if !domain.isEmpty {
@@ -2141,14 +2319,16 @@ struct HistoryFaviconView: View {
 		Group {
 			if let favicon {
 				Image(nsImage: favicon)
+					.renderingMode(.original)
 					.resizable()
 					.interpolation(.high)
+					.scaledToFit()
 					.frame(width: size, height: size)
-					.clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+					.clipShape(RoundedRectangle(cornerRadius: HistoryLayoutMetrics.faviconCornerRadius, style: .continuous))
 			} else {
 				Image(systemName: "globe")
-					.font(.system(size: size - 2.5))
-					.foregroundColor(secondaryInk.opacity(0.75))
+					.font(.system(size: size - 2.5, weight: .regular))
+					.foregroundColor(secondaryInk.opacity(0.68))
 					.frame(width: size, height: size)
 			}
 		}

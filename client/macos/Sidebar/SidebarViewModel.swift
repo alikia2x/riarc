@@ -649,6 +649,7 @@ final class SidebarViewModel: ObservableObject {
 	@Published var popoverDismissToken: Int = 0
 	@Published private(set) var editThemeRequestToken: Int = 0
 	@Published private(set) var renameSpaceRequestToken: Int = 0
+	@Published var pendingRenameSpaceID: UUID?
 	@Published private(set) var revealActiveTabRequestToken: Int = 0
 	@Published var pendingRenameItemID: UUID?
 	@Published private(set) var isFavoritesZoneRevealed = false
@@ -1384,6 +1385,9 @@ final class SidebarViewModel: ObservableObject {
 	}
 
 	func selectSpace(_ spaceID: UUID) {
+		if pendingRenameSpaceID != spaceID {
+			pendingRenameSpaceID = nil
+		}
 		if !hasActiveDrag {
 			finishDrag()
 		} else {
@@ -2376,13 +2380,41 @@ final class SidebarViewModel: ObservableObject {
 	}
 
 	func requestRenameActiveSpace() {
-		guard snapshot.activeSpace != nil else { return }
+		guard let activeSpace = snapshot.activeSpace else { return }
 		dismissFolderPreview()
 		dismissLibraryHoverStack()
+		if isPlusPopoverPresented {
+			isPlusPopoverPresented = false
+		}
+		if isCreatingSpace {
+			cancelCreateSpace()
+		}
 		if isLibraryPresented {
 			isLibraryPresented = false
 		}
+		pendingRenameSpaceID = activeSpace.id
 		renameSpaceRequestToken &+= 1
+	}
+
+	func requestRenameSpace(_ spaceID: UUID) {
+		guard snapshot.spaces.contains(where: { $0.id == spaceID }) else { return }
+		dismissFolderPreview()
+		dismissLibraryHoverStack()
+		if isPlusPopoverPresented {
+			isPlusPopoverPresented = false
+		}
+		if isCreatingSpace {
+			cancelCreateSpace()
+		}
+		if isLibraryPresented {
+			isLibraryPresented = false
+		}
+		pendingRenameSpaceID = spaceID
+		if snapshot.activeSpaceID == spaceID {
+			renameSpaceRequestToken &+= 1
+		} else {
+			selectSpace(spaceID)
+		}
 	}
 
 	func requestRevealActiveTab() {

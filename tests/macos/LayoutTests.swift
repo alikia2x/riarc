@@ -315,7 +315,11 @@ struct LayoutTests {
 			HistoryLibraryTests.runAll,
 			InlineURLAndSwipeTests.runAll,
 			StageResizeAndThemeTests.runAll,
-			InlineURLAndSidebarParityTests.runAll
+			InlineURLAndSidebarParityTests.runAll,
+			QuitConfirmationTests.runAll,
+			SpaceIconAndSwitcherTests.runAll,
+			SidebarPerformanceAndFolderTests.runAll,
+			SpaceInlineRenameTests.runAll
 		]
 		for runSuite in suites {
 			resetSharedSingletons()

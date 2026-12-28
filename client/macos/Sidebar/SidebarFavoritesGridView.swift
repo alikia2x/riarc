@@ -156,8 +156,12 @@ struct SidebarFavoritesGridView: View {
 		return slots
 	}
 
+	private var activeTheme: SpaceTheme {
+		model.previewedTheme ?? model.snapshot.activeTheme
+	}
+
 	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: model.previewedTheme ?? model.snapshot.activeTheme, systemColorScheme: colorScheme)
+		SidebarAppearance.adaptiveColors(for: activeTheme, systemColorScheme: colorScheme)
 	}
 
 	private var columnCount: Int {
@@ -260,10 +264,22 @@ struct SidebarFavoritesGridView: View {
 								Group {
 									switch slot {
 									case .item(let favorite, let isDraggedPlaceholder):
+										let isFavActive = model.snapshot.activeItemID == favorite.id
+										let isFavDraggedElsewhere = !isDraggedPlaceholder && model.isItemDragged(favorite.id)
+										let isFavHiddenForLanding = model.isItemHiddenForDragLanding(favorite.id)
+										let isFavHighlighted = !isDraggedPlaceholder && !isFavDraggedElsewhere && isFavActive && model.snapshot.commandBarFocusTarget != .newTab
 										SidebarFavoriteTileView(
 											item: favorite,
 											model: model,
-											isDraggedPlaceholder: isDraggedPlaceholder
+											isDraggedPlaceholder: isDraggedPlaceholder,
+											activeTheme: activeTheme,
+											colors: colors,
+											isActive: isFavActive,
+											isDraggedElsewhere: isFavDraggedElsewhere,
+											isHiddenForLanding: isFavHiddenForLanding,
+											isHighlightedActive: isFavHighlighted,
+											popoverDismissToken: model.popoverDismissToken,
+											allowsRowAnimation: !model.isFrozenSnapshot && !model.isSpaceSlideActive
 										)
 									case .placeholder:
 										SidebarDraggedFavoritePlaceholderTile(
@@ -349,39 +365,22 @@ private enum FavoriteTilePopover: String, Identifiable {
 
 private struct SidebarFavoriteTileView: View {
 	let item: SidebarFavoriteItem
-	@ObservedObject var model: SidebarViewModel
+	let model: SidebarViewModel
 	var isDraggedPlaceholder: Bool = false
-	@Environment(\.colorScheme) private var colorScheme
+	let activeTheme: SpaceTheme
+	let colors: BrowserColors
+	let isActive: Bool
+	let isDraggedElsewhere: Bool
+	let isHiddenForLanding: Bool
+	let isHighlightedActive: Bool
+	let popoverDismissToken: Int
+	let allowsRowAnimation: Bool
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	@State private var hovered = false
 	@State private var activePopover: FavoriteTilePopover?
 	@State private var draftTitle = ""
 	@State private var draftIcon = ""
-
-	private var colors: BrowserColors {
-		SidebarAppearance.adaptiveColors(for: model.previewedTheme ?? model.snapshot.activeTheme, systemColorScheme: colorScheme)
-	}
-
-	private var isActive: Bool {
-		model.snapshot.activeItemID == item.id
-	}
-
-	private var isDraggedElsewhere: Bool {
-		!isDraggedPlaceholder && model.isItemDragged(item.id)
-	}
-
-	private var isHiddenForLanding: Bool {
-		model.isItemHiddenForDragLanding(item.id)
-	}
-
-	private var isHighlightedActive: Bool {
-		!isDraggedPlaceholder && !isDraggedElsewhere && isActive && model.snapshot.commandBarFocusTarget != .newTab
-	}
-
-	private var activeTheme: SpaceTheme {
-		model.previewedTheme ?? model.snapshot.activeTheme
-	}
 
 	private var activeAccentPalette: FavoriteTileAccentPalette {
 		guard isHighlightedActive,
@@ -536,17 +535,18 @@ private struct SidebarFavoriteTileView: View {
 					)
 				activeInteriorTintOverlay
 			}
-			.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: hovered)
-			.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isActive)
-			.animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: isDraggedElsewhere)
+			.animation(
+				(!reduceMotion && allowsRowAnimation) ? .easeInOut(duration: 0.12) : nil,
+				value: (hovered ? 1 : 0) | (isActive ? 2 : 0) | (isDraggedElsewhere ? 4 : 0)
+			)
 		)
-		.shadow(
-			color: (!isDraggedPlaceholder && isHighlightedActive)
-				? Color.black.opacity(colors.isDark ? 0.26 : 0.09)
-				: .clear,
-			radius: (!isDraggedPlaceholder && isHighlightedActive) ? 5 : 0,
-			x: 0,
-			y: (!isDraggedPlaceholder && isHighlightedActive) ? 1.5 : 0
+		.modifier(
+			OptionalRowShadowModifier(
+				enabled: !isDraggedPlaceholder && isHighlightedActive,
+				color: Color.black.opacity(colors.isDark ? 0.26 : 0.09),
+				radius: 5,
+				y: 1.5
+			)
 		)
 		.overlay(
 			Group {
@@ -646,7 +646,7 @@ private struct SidebarFavoriteTileView: View {
 				}
 			)
 		}
-		.onValueChange(of: model.popoverDismissToken) { _ in
+		.onValueChange(of: popoverDismissToken) { _ in
 			activePopover = nil
 		}
 	}

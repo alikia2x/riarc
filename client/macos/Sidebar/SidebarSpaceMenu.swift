@@ -52,17 +52,22 @@ enum ArcCustomSpaceIcon: String, CaseIterable, Equatable, Sendable {
 		}
 
 		ctx.saveGState()
-		ctx.setFillColor(fillColor)
-		ctx.setStrokeColor(fillColor)
+		// Flatten overlapping subpaths at full opacity inside one transparency layer, then composite
+		// once at the caller's alpha so semi-transparent inactive icons never double-blend at joints.
+		let layerAlpha = fillColor.alpha
+		let opaqueFill = fillColor.copy(alpha: 1.0) ?? fillColor
+		ctx.setAlpha(layerAlpha)
+		ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+		ctx.setFillColor(opaqueFill)
+		ctx.setStrokeColor(opaqueFill)
 		ctx.setLineCap(.round)
 		ctx.setLineJoin(.round)
 
 		switch self {
 		case .planet:
 			// Solid Saturn sphere with a tilted elliptical ring: pure negative-space slit across
-			// the lower-left face and crisp outer ring ears matching original macOS Arc.
-			ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-			let sphereDiameter = s * 0.62
+			// the lower-left face and stout rounded outer ears matching original macOS Arc (28×20px / 1.4:1).
+			let sphereDiameter = s * 0.67
 			let sphere = CGRect(
 				x: rect.midX - sphereDiameter * 0.5,
 				y: rect.midY - sphereDiameter * 0.5,
@@ -71,22 +76,25 @@ enum ArcCustomSpaceIcon: String, CaseIterable, Equatable, Sendable {
 			)
 			ctx.fillEllipse(in: sphere)
 
-			ctx.saveGState()
-			ctx.translateBy(x: rect.midX, y: rect.midY)
-			ctx.rotate(by: 0.52)
-			let ringHalfW = s * 0.49
-			let ringHalfH = s * 0.145
-			let ringWidth = max(1.15, s * 0.088)
-			let cutoutWidth = max(1.25, s * 0.092)
+			let ringAngle: CGFloat = 0.52
+			let ringHalfW = s * 0.468
+			let ringHalfH = s * 0.130
+			let ringOffsetY = s * 0.009
+			let ringWidth = max(1.1, s * 0.076)
+			let cutoutWidth = max(1.25, s * 0.090)
 			var scaleTransform = CGAffineTransform(scaleX: ringHalfW, y: ringHalfH)
 
-			// Front arc cuts a single clean negative-space gap across the lower face of the sphere.
+			// Front arc cuts a single crisp negative-space band across the lower-left face.
+			ctx.saveGState()
+			ctx.translateBy(x: rect.midX, y: rect.midY)
+			ctx.rotate(by: ringAngle)
+			ctx.translateBy(x: 0, y: ringOffsetY)
 			let frontArc = CGMutablePath()
 			frontArc.addArc(
 				center: .zero,
 				radius: 1.0,
-				startAngle: 0.0,
-				endAngle: .pi,
+				startAngle: -0.22,
+				endAngle: .pi + 0.22,
 				clockwise: false
 			)
 			if let scaledFront = frontArc.copy(using: &scaleTransform) {
@@ -101,12 +109,13 @@ enum ArcCustomSpaceIcon: String, CaseIterable, Equatable, Sendable {
 			ctx.saveGState()
 			let outerClip = CGMutablePath()
 			outerClip.addRect(rect.insetBy(dx: -s, dy: -s))
-			outerClip.addEllipse(in: sphere.insetBy(dx: -s * 0.012, dy: -s * 0.012))
+			outerClip.addEllipse(in: sphere.insetBy(dx: -s * 0.008, dy: -s * 0.008))
 			ctx.addPath(outerClip)
 			ctx.clip(using: .evenOdd)
 
 			ctx.translateBy(x: rect.midX, y: rect.midY)
-			ctx.rotate(by: 0.52)
+			ctx.rotate(by: ringAngle)
+			ctx.translateBy(x: 0, y: ringOffsetY)
 			let fullRing = CGMutablePath()
 			fullRing.addEllipse(in: CGRect(x: -1.0, y: -1.0, width: 2.0, height: 2.0))
 			if let scaledRing = fullRing.copy(using: &scaleTransform) {
@@ -116,183 +125,205 @@ enum ArcCustomSpaceIcon: String, CaseIterable, Equatable, Sendable {
 				ctx.strokePath()
 			}
 			ctx.restoreGState()
-			ctx.endTransparencyLayer()
 
 		case .shapes:
-			// Back circle (bottom-right)
-			let circle = CGRect(x: ox + s * 0.42, y: oy + s * 0.40, width: s * 0.48, height: s * 0.48)
+			// Back solid circle (bottom-right) with clean negative-space separation behind a front rounded triangle.
+			let circle = CGRect(x: ox + s * 0.44, y: oy + s * 0.42, width: s * 0.44, height: s * 0.44)
 			ctx.fillEllipse(in: circle)
-			// Front rounded triangle (top-left)
+
 			let tri = CGMutablePath()
-			tri.move(to: p(0.36, 0.12))
-			tri.addLine(to: p(0.64, 0.66))
-			tri.addLine(to: p(0.08, 0.66))
+			tri.move(to: p(0.35, 0.14))
+			tri.addLine(to: p(0.61, 0.61))
+			tri.addLine(to: p(0.11, 0.61))
 			tri.closeSubpath()
+
+			ctx.setBlendMode(.clear)
+			ctx.setLineWidth(max(2.0, s * 0.18))
+			ctx.addPath(tri)
+			ctx.strokePath()
+			ctx.addPath(tri)
+			ctx.fillPath()
+
+			ctx.setBlendMode(.normal)
+			ctx.setLineWidth(max(1.0, s * 0.075))
 			ctx.addPath(tri)
 			ctx.fillPath()
 			ctx.addPath(tri)
-			ctx.setLineWidth(max(1.0, s * 0.08))
 			ctx.strokePath()
 
 		case .database:
-			// Three solid stacked cylinder discs
-			let topOval = CGRect(x: ox + s * 0.14, y: oy + s * 0.11, width: s * 0.72, height: s * 0.24)
+			// Three clean stacked cylinder discs with uniform negative-space bands.
+			let topOval = CGRect(x: ox + s * 0.15, y: oy + s * 0.11, width: s * 0.70, height: s * 0.23)
 			ctx.fillEllipse(in: topOval)
-			for bandY in [CGFloat(0.39), CGFloat(0.64)] {
+			for bandY in [CGFloat(0.38), CGFloat(0.62)] {
 				let band = CGMutablePath()
-				band.move(to: p(0.14, bandY))
-				band.addCurve(to: p(0.86, bandY), control1: p(0.32, bandY + 0.13), control2: p(0.68, bandY + 0.13))
-				band.addLine(to: p(0.86, bandY + 0.14))
-				band.addCurve(to: p(0.14, bandY + 0.14), control1: p(0.68, bandY + 0.27), control2: p(0.32, bandY + 0.27))
+				band.move(to: p(0.15, bandY))
+				band.addCurve(to: p(0.85, bandY), control1: p(0.33, bandY + 0.12), control2: p(0.67, bandY + 0.12))
+				band.addLine(to: p(0.85, bandY + 0.145))
+				band.addCurve(to: p(0.15, bandY + 0.145), control1: p(0.67, bandY + 0.265), control2: p(0.33, bandY + 0.265))
 				band.closeSubpath()
 				ctx.addPath(band)
 				ctx.fillPath()
 			}
 
 		case .music:
-			// Bold solid beamed double eighth notes with full tilted oval heads and sturdy angled beam.
+			// Sleek solid beamed double eighth notes with slim stems, gentle angled beam, and tilted oval heads
+			// matching original macOS Arc (20×25px inside a 28×28px canvas).
+			let stemW = max(1.15, s * 0.088)
+			let leftStemX: CGFloat = 0.285
+			let rightStemX: CGFloat = 0.755
 			let beam = CGMutablePath()
-			beam.move(to: p(0.30, 0.18))
-			beam.addLine(to: p(0.84, 0.08))
-			beam.addLine(to: p(0.84, 0.26))
-			beam.addLine(to: p(0.30, 0.36))
+			beam.move(to: p(leftStemX, 0.165))
+			beam.addLine(to: p(rightStemX + stemW / s, 0.095))
+			beam.addLine(to: p(rightStemX + stemW / s, 0.25))
+			beam.addLine(to: p(leftStemX, 0.32))
 			beam.closeSubpath()
 			ctx.addPath(beam)
 			ctx.fillPath()
+			ctx.addPath(beam)
+			ctx.setLineWidth(max(0.55, s * 0.032))
+			ctx.strokePath()
 
-			let stemWidth = max(1.4, s * 0.12)
-			ctx.fill(CGRect(x: ox + s * 0.30, y: oy + s * 0.24, width: stemWidth, height: s * 0.54))
-			ctx.fill(CGRect(x: ox + s * 0.84 - stemWidth, y: oy + s * 0.14, width: stemWidth, height: s * 0.54))
+			ctx.fill(CGRect(x: ox + s * leftStemX, y: oy + s * 0.19, width: stemW, height: s * 0.62))
+			ctx.fill(CGRect(x: ox + s * rightStemX, y: oy + s * 0.12, width: stemW, height: s * 0.61))
 
 			ctx.saveGState()
-			ctx.translateBy(x: ox + s * 0.26, y: oy + s * 0.79)
-			ctx.rotate(by: -0.28)
-			ctx.fillEllipse(in: CGRect(x: -s * 0.175, y: -s * 0.125, width: s * 0.35, height: s * 0.25))
+			ctx.translateBy(x: ox + s * (leftStemX + stemW / s - 0.13), y: oy + s * 0.815)
+			ctx.rotate(by: -0.32)
+			ctx.fillEllipse(in: CGRect(x: -s * 0.135, y: -s * 0.098, width: s * 0.27, height: s * 0.196))
 			ctx.restoreGState()
 
 			ctx.saveGState()
-			ctx.translateBy(x: ox + s * 0.68, y: oy + s * 0.70)
-			ctx.rotate(by: -0.28)
-			ctx.fillEllipse(in: CGRect(x: -s * 0.175, y: -s * 0.125, width: s * 0.35, height: s * 0.25))
+			ctx.translateBy(x: ox + s * (rightStemX + stemW / s - 0.13), y: oy + s * 0.735)
+			ctx.rotate(by: -0.32)
+			ctx.fillEllipse(in: CGRect(x: -s * 0.135, y: -s * 0.098, width: s * 0.27, height: s * 0.196))
 			ctx.restoreGState()
 
 		case .code:
-			// Bold clean angle brackets < >
-			ctx.setLineWidth(max(1.5, s * 0.125))
+			// Crisp angle brackets < > balanced to the same optical weight as other Arc glyphs.
+			ctx.setLineWidth(max(1.3, s * 0.102))
 			let left = CGMutablePath()
-			left.move(to: p(0.38, 0.24))
-			left.addLine(to: p(0.12, 0.50))
-			left.addLine(to: p(0.38, 0.76))
+			left.move(to: p(0.38, 0.25))
+			left.addLine(to: p(0.14, 0.50))
+			left.addLine(to: p(0.38, 0.75))
 			ctx.addPath(left)
 			ctx.strokePath()
 
 			let right = CGMutablePath()
-			right.move(to: p(0.62, 0.24))
-			right.addLine(to: p(0.88, 0.50))
-			right.addLine(to: p(0.62, 0.76))
+			right.move(to: p(0.62, 0.25))
+			right.addLine(to: p(0.86, 0.50))
+			right.addLine(to: p(0.62, 0.75))
 			ctx.addPath(right)
 			ctx.strokePath()
 
 		case .terminal:
-			// Bold solid filled rounded square with crisp `>_` cutout matching original macOS Arc.
-			ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+			// Solid filled rounded square with crisp upper-left `>_` cutout matching original macOS Arc.
 			let box = CGPath(
-				roundedRect: CGRect(x: ox + s * 0.08, y: oy + s * 0.11, width: s * 0.84, height: s * 0.78),
-				cornerWidth: s * 0.20,
-				cornerHeight: s * 0.20,
+				roundedRect: CGRect(x: ox + s * 0.06, y: oy + s * 0.09, width: s * 0.88, height: s * 0.82),
+				cornerWidth: s * 0.175,
+				cornerHeight: s * 0.175,
 				transform: nil
 			)
 			ctx.addPath(box)
 			ctx.fillPath()
 
 			ctx.setBlendMode(.clear)
-			ctx.setLineWidth(max(1.3, s * 0.095))
+			ctx.setLineWidth(max(1.05, s * 0.072))
 			let prompt = CGMutablePath()
-			prompt.move(to: p(0.26, 0.32))
-			prompt.addLine(to: p(0.44, 0.46))
-			prompt.addLine(to: p(0.26, 0.60))
+			prompt.move(to: p(0.22, 0.245))
+			prompt.addLine(to: p(0.365, 0.36))
+			prompt.addLine(to: p(0.22, 0.475))
 			ctx.addPath(prompt)
 			ctx.strokePath()
 
 			let cursor = CGMutablePath()
-			cursor.move(to: p(0.49, 0.61))
-			cursor.addLine(to: p(0.68, 0.61))
+			cursor.move(to: p(0.415, 0.48))
+			cursor.addLine(to: p(0.565, 0.48))
 			ctx.addPath(cursor)
 			ctx.strokePath()
 			ctx.setBlendMode(.normal)
-			ctx.endTransparencyLayer()
 
 		case .copy:
-			// Bold solid overlapping rounded squares with crisp gap separating front and back tiles.
-			ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-			let backRect = CGRect(x: ox + s * 0.08, y: oy + s * 0.08, width: s * 0.66, height: s * 0.66)
-			let backPath = CGPath(roundedRect: backRect, cornerWidth: s * 0.17, cornerHeight: s * 0.17, transform: nil)
+			// Dominant front rounded square with a sleek peeking L-strip back card and crisp negative-space gap
+			// matching original macOS Arc (24×24px inside a 28×28px canvas).
+			let backRect = CGRect(x: ox + s * 0.075, y: oy + s * 0.075, width: s * 0.68, height: s * 0.68)
+			let backPath = CGPath(roundedRect: backRect, cornerWidth: s * 0.165, cornerHeight: s * 0.165, transform: nil)
 			ctx.addPath(backPath)
 			ctx.fillPath()
 
-			let frontRect = CGRect(x: ox + s * 0.26, y: oy + s * 0.26, width: s * 0.66, height: s * 0.66)
-			let gap = max(1.15, s * 0.088)
+			let frontRect = CGRect(x: ox + s * 0.23, y: oy + s * 0.23, width: s * 0.695, height: s * 0.695)
+			let gap = max(0.92, s * 0.068)
 			let cutoutRect = frontRect.insetBy(dx: -gap, dy: -gap)
-			let cutoutPath = CGPath(roundedRect: cutoutRect, cornerWidth: s * 0.21, cornerHeight: s * 0.21, transform: nil)
+			let cutoutPath = CGPath(roundedRect: cutoutRect, cornerWidth: s * 0.195, cornerHeight: s * 0.195, transform: nil)
 			ctx.setBlendMode(.clear)
 			ctx.addPath(cutoutPath)
 			ctx.fillPath()
 
 			ctx.setBlendMode(.normal)
-			let frontPath = CGPath(roundedRect: frontRect, cornerWidth: s * 0.17, cornerHeight: s * 0.17, transform: nil)
+			let frontPath = CGPath(roundedRect: frontRect, cornerWidth: s * 0.165, cornerHeight: s * 0.165, transform: nil)
 			ctx.addPath(frontPath)
 			ctx.fillPath()
-			ctx.endTransparencyLayer()
 
 		case .campfire:
-			// Solid flame body
+			// Smooth solid flame above crisp crossed firewood logs.
 			let flame = CGMutablePath()
-			flame.move(to: p(0.50, 0.08))
-			flame.addCurve(to: p(0.76, 0.54), control1: p(0.67, 0.24), control2: p(0.80, 0.38))
-			flame.addCurve(to: p(0.50, 0.74), control1: p(0.73, 0.68), control2: p(0.62, 0.74))
-			flame.addCurve(to: p(0.24, 0.54), control1: p(0.38, 0.74), control2: p(0.27, 0.68))
-			flame.addCurve(to: p(0.50, 0.08), control1: p(0.20, 0.38), control2: p(0.33, 0.24))
+			flame.move(to: p(0.50, 0.10))
+			flame.addCurve(to: p(0.75, 0.50), control1: p(0.67, 0.25), control2: p(0.78, 0.37))
+			flame.addCurve(to: p(0.50, 0.69), control1: p(0.72, 0.64), control2: p(0.61, 0.69))
+			flame.addCurve(to: p(0.25, 0.50), control1: p(0.39, 0.69), control2: p(0.28, 0.64))
+			flame.addCurve(to: p(0.50, 0.10), control1: p(0.22, 0.37), control2: p(0.33, 0.25))
 			flame.closeSubpath()
 			ctx.addPath(flame)
 			ctx.fillPath()
-			// Crossed firewood logs below
-			ctx.setLineWidth(max(1.4, s * 0.11))
-			ctx.move(to: p(0.18, 0.88))
-			ctx.addLine(to: p(0.82, 0.74))
+
+			// Subtle inner flame cutout for lightness matching solid Arc iconography.
+			ctx.setBlendMode(.clear)
+			let innerFlame = CGMutablePath()
+			innerFlame.move(to: p(0.50, 0.38))
+			innerFlame.addCurve(to: p(0.60, 0.55), control1: p(0.57, 0.44), control2: p(0.61, 0.50))
+			innerFlame.addCurve(to: p(0.50, 0.63), control1: p(0.59, 0.61), control2: p(0.55, 0.63))
+			innerFlame.addCurve(to: p(0.40, 0.55), control1: p(0.45, 0.63), control2: p(0.41, 0.61))
+			innerFlame.addCurve(to: p(0.50, 0.38), control1: p(0.39, 0.50), control2: p(0.43, 0.44))
+			innerFlame.closeSubpath()
+			ctx.addPath(innerFlame)
+			ctx.fillPath()
+			ctx.setBlendMode(.normal)
+
+			ctx.setLineWidth(max(1.25, s * 0.092))
+			ctx.move(to: p(0.19, 0.87))
+			ctx.addLine(to: p(0.81, 0.74))
 			ctx.strokePath()
-			ctx.move(to: p(0.18, 0.74))
-			ctx.addLine(to: p(0.82, 0.88))
+			ctx.move(to: p(0.19, 0.74))
+			ctx.addLine(to: p(0.81, 0.87))
 			ctx.strokePath()
 
 		case .pizza:
-			// Solid pizza slice with crust arc and pepperoni cutouts (even-odd fill)
+			// Clean rounded-crust pizza slice with evenly spaced circular cutouts (even-odd fill).
 			let path = CGMutablePath()
-			path.move(to: p(0.50, 0.90))
-			path.addLine(to: p(0.14, 0.22))
-			path.addQuadCurve(to: p(0.86, 0.22), control: p(0.50, 0.08))
+			path.move(to: p(0.50, 0.89))
+			path.addLine(to: p(0.16, 0.24))
+			path.addQuadCurve(to: p(0.84, 0.24), control: p(0.50, 0.08))
 			path.closeSubpath()
-			// Toppings punched out cleanly with even-odd rule
-			path.addEllipse(in: CGRect(x: ox + s * 0.34, y: oy + s * 0.34, width: s * 0.13, height: s * 0.13))
-			path.addEllipse(in: CGRect(x: ox + s * 0.54, y: oy + s * 0.38, width: s * 0.12, height: s * 0.12))
-			path.addEllipse(in: CGRect(x: ox + s * 0.44, y: oy + s * 0.56, width: s * 0.12, height: s * 0.12))
+			path.addEllipse(in: CGRect(x: ox + s * 0.34, y: oy + s * 0.32, width: s * 0.125, height: s * 0.125))
+			path.addEllipse(in: CGRect(x: ox + s * 0.54, y: oy + s * 0.36, width: s * 0.115, height: s * 0.115))
+			path.addEllipse(in: CGRect(x: ox + s * 0.44, y: oy + s * 0.55, width: s * 0.115, height: s * 0.115))
 			ctx.addPath(path)
 			ctx.fillPath(using: .evenOdd)
 
 		case .skull:
-			// Friendly solid rounded skull with eye sockets & jaw teeth (even-odd fill)
+			// Smooth rounded skull silhouette with balanced eye sockets and teeth notches (even-odd fill).
 			let path = CGMutablePath()
-			path.addRoundedRect(in: CGRect(x: ox + s * 0.14, y: oy + s * 0.12, width: s * 0.72, height: s * 0.58), cornerWidth: s * 0.30, cornerHeight: s * 0.28)
-			path.addRoundedRect(in: CGRect(x: ox + s * 0.27, y: oy + s * 0.62, width: s * 0.46, height: s * 0.24), cornerWidth: s * 0.08, cornerHeight: s * 0.08)
-			// Eye cutouts
-			path.addEllipse(in: CGRect(x: ox + s * 0.26, y: oy + s * 0.35, width: s * 0.18, height: s * 0.18))
-			path.addEllipse(in: CGRect(x: ox + s * 0.56, y: oy + s * 0.35, width: s * 0.18, height: s * 0.18))
-			// Teeth notches
-			path.addRect(CGRect(x: ox + s * 0.41, y: oy + s * 0.74, width: s * 0.055, height: s * 0.13))
-			path.addRect(CGRect(x: ox + s * 0.535, y: oy + s * 0.74, width: s * 0.055, height: s * 0.13))
+			path.addRoundedRect(in: CGRect(x: ox + s * 0.15, y: oy + s * 0.13, width: s * 0.70, height: s * 0.56), cornerWidth: s * 0.29, cornerHeight: s * 0.27)
+			path.addRoundedRect(in: CGRect(x: ox + s * 0.28, y: oy + s * 0.61, width: s * 0.44, height: s * 0.24), cornerWidth: s * 0.08, cornerHeight: s * 0.08)
+			path.addEllipse(in: CGRect(x: ox + s * 0.27, y: oy + s * 0.35, width: s * 0.17, height: s * 0.17))
+			path.addEllipse(in: CGRect(x: ox + s * 0.56, y: oy + s * 0.35, width: s * 0.17, height: s * 0.17))
+			path.addRect(CGRect(x: ox + s * 0.415, y: oy + s * 0.74, width: s * 0.05, height: s * 0.12))
+			path.addRect(CGRect(x: ox + s * 0.535, y: oy + s * 0.74, width: s * 0.05, height: s * 0.12))
 			ctx.addPath(path)
 			ctx.fillPath(using: .evenOdd)
 		}
 
+		ctx.endTransparencyLayer()
 		ctx.restoreGState()
 	}
 
@@ -341,7 +372,7 @@ struct SidebarSpaceIconView: View {
 
 	var body: some View {
 		if let customIcon {
-			ArcCustomSpaceIconView(icon: customIcon, size: size + 1.5, color: color)
+			ArcCustomSpaceIconView(icon: customIcon, size: size, color: color)
 		} else if isSystemSymbol {
 			Image(systemName: iconName)
 				.symbolRenderingMode(.monochrome)
@@ -349,7 +380,7 @@ struct SidebarSpaceIconView: View {
 				.foregroundColor(color)
 		} else if !iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
 			Text(iconName)
-				.font(.system(size: size))
+				.font(.system(size: max(10, size - 1.5)))
 		}
 	}
 }

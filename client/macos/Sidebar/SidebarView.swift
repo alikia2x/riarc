@@ -243,7 +243,7 @@ struct SidebarSpaceSlideViewport: View {
 				if let slide = activeSlide, slide.profileChanged {
 					VStack(spacing: 0) {
 						SidebarFavoritesGridView(model: slide.outgoingModel, availableWidth: width)
-						SidebarSpaceHeaderView(model: slide.outgoingModel)
+						SidebarSpaceHeaderView(model: slide.outgoingModel, isOutgoingTransition: true)
 						SidebarTabListView(model: slide.outgoingModel)
 							.padding(.top, 2)
 					}
@@ -269,7 +269,7 @@ struct SidebarSpaceSlideViewport: View {
 					ZStack(alignment: .top) {
 						if let slide = activeSlide, !slide.profileChanged {
 							VStack(spacing: 0) {
-								SidebarSpaceHeaderView(model: slide.outgoingModel)
+								SidebarSpaceHeaderView(model: slide.outgoingModel, isOutgoingTransition: true)
 								SidebarTabListView(model: slide.outgoingModel)
 									.padding(.top, 2)
 							}

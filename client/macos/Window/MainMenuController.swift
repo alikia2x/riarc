@@ -100,6 +100,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 	private let extensionsDynamicStartMarker: NSMenuItem
 	private let extensionsDynamicEndMarker: NSMenuItem
 	private var resetPinnedTabMenuItem: NSMenuItem
+	private var warnBeforeQuittingMenuItem: NSMenuItem
 
 	private struct PrimaryShortcutMenuItem {
 		let item: NSMenuItem
@@ -238,6 +239,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		self.extensionsDynamicStartMarker = extStart
 		self.extensionsDynamicEndMarker = NSMenuItem.separator()
 		self.resetPinnedTabMenuItem = NSMenuItem(title: "Reset Pinned Tab", action: nil, keyEquivalent: "")
+		self.warnBeforeQuittingMenuItem = NSMenuItem(title: "Warn Before Quitting", action: nil, keyEquivalent: "")
 		super.init()
 
 		self.settingsAdapter = CoordinatorSettingsAdapter(coordinator: coordinator, menuController: self)
@@ -275,6 +277,7 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		) { [weak self] _ in
 			guard let self else { return }
 			self.applyShortcutOverrides(from: self.preferences)
+			self.warnBeforeQuittingMenuItem.state = self.preferences.warnBeforeQuitting ? .on : .off
 		}
 	}
 
@@ -407,6 +410,14 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			keyEquivalent: ""
 		)
 		appMenu.addItem(NSMenuItem.separator())
+		let warnBeforeQuittingItem = appMenu.addItem(
+			withTitle: "Warn Before Quitting",
+			action: #selector(toggleWarnBeforeQuitting(_:)),
+			keyEquivalent: ""
+		)
+		warnBeforeQuittingItem.target = self
+		warnBeforeQuittingItem.state = preferences.warnBeforeQuitting ? .on : .off
+		self.warnBeforeQuittingMenuItem = warnBeforeQuittingItem
 		add(.quit, to: appMenu)
 		appMenuItem.submenu = appMenu
 		mainMenu.addItem(appMenuItem)
@@ -1259,6 +1270,9 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 			}
 			menuItem.state = (win.level == .floating) ? .on : .off
 			return true
+		case #selector(toggleWarnBeforeQuitting(_:)):
+			menuItem.state = preferences.warnBeforeQuitting ? .on : .off
+			return true
 		case #selector(openSettings(_:)),
 		     #selector(openGeneralSettings(_:)),
 		     #selector(openProfilesSettings(_:)),
@@ -1269,6 +1283,11 @@ final class MainMenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 		default:
 			return true
 		}
+	}
+
+	@objc func toggleWarnBeforeQuitting(_ sender: Any?) {
+		preferences.warnBeforeQuitting.toggle()
+		warnBeforeQuittingMenuItem.state = preferences.warnBeforeQuitting ? .on : .off
 	}
 
 	@objc func openSettings(_ sender: Any?) {
