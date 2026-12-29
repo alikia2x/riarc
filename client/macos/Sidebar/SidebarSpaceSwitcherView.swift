@@ -20,8 +20,9 @@ struct SidebarSpaceSwitcherView: View {
 	@State private var plusButtonHovered = false
 	@State private var orderedSpaceIDs: [UUID] = []
 	@State private var draggedSpaceID: UUID?
-	@State private var dragBaseTranslationX: CGFloat = 0
-	@State private var dragCurrentOffsetX: CGFloat = 0
+	@State private var dragStartOriginX: CGFloat = 0
+	@State private var draggedOriginX: CGFloat = 0
+	@GestureState private var isSpaceDragGestureActive = false
 
 	private var activeTheme: SpaceTheme {
 		model.previewedTheme ?? model.snapshot.activeTheme
@@ -155,6 +156,48 @@ struct SidebarSpaceSwitcherView: View {
 	}
 
 	@State private var hoveredSpaceID: UUID?
+
+	static let spaceReorderHysteresisFraction: CGFloat = 0.08
+
+	static func spaceReorderSpringAnimation() -> Animation {
+		if #available(macOS 14.0, *) {
+			return .spring(duration: 0.20, bounce: 0.0)
+		}
+		return .spring(response: 0.20, dampingFraction: 1.0)
+	}
+
+	static func slotOriginsX(
+		availableWidth: CGFloat,
+		layout: BarLayout
+	) -> [CGFloat] {
+		let count = layout.itemWidths.count
+		guard count > 0 else { return [] }
+		let totalWidth = layout.itemWidths.reduce(0, +)
+			+ layout.spacing * CGFloat(max(0, count - 1))
+		var cursorX = max(0, (availableWidth - totalWidth) * 0.5)
+		var origins: [CGFloat] = []
+		origins.reserveCapacity(count)
+		for width in layout.itemWidths {
+			origins.append(cursorX)
+			cursorX += width + layout.spacing
+		}
+		return origins
+	}
+
+	static func clampedDraggedOriginX(
+		startOriginX: CGFloat,
+		translationX: CGFloat,
+		draggedWidth: CGFloat,
+		slotOrigins: [CGFloat],
+		layout: BarLayout
+	) -> CGFloat {
+		let minX = slotOrigins.first ?? 0
+		let lastOrigin = slotOrigins.last ?? minX
+		let lastWidth = layout.itemWidths.last ?? draggedWidth
+		let maxX = max(minX, lastOrigin + lastWidth - draggedWidth)
+		return min(maxX, max(minX, startOriginX + translationX))
+	}
+
 	/// Computes the next Space ID ordering for a horizontal drag gesture in the bottom Space switcher bar.
 	static func reorderedSpaceIDs(
 		currentOrder: [UUID],
@@ -176,20 +219,70 @@ struct SidebarSpaceSwitcherView: View {
 		return (updated, targetIndex - currentIndex)
 	}
 
-	private var displayedSpaces: [SidebarSpaceItem] {
-		let snapshotSpaces = model.snapshot.spaces
-		guard !orderedSpaceIDs.isEmpty else { return snapshotSpaces }
-		let byID = Dictionary(uniqueKeysWithValues: snapshotSpaces.map { ($0.id, $0) })
-		var result: [SidebarSpaceItem] = []
-		result.reserveCapacity(snapshotSpaces.count)
-		var seen: Set<UUID> = []
-		for id in orderedSpaceIDs {
-			if let space = byID[id], seen.insert(id).inserted {
-				result.append(space)
+	/// Slot-geometry reorder with hysteresis in stationary bar coordinates so dragging across
+	/// equal-width or uneven Tier-3 Space slots never oscillates around a midpoint.
+	static func reorderedSpaceIDs(
+		currentOrder: [UUID],
+		draggedID: UUID,
+		draggedCenterX: CGFloat,
+		availableWidth: CGFloat,
+		layout: BarLayout,
+		hysteresisFraction: CGFloat = SidebarSpaceSwitcherView.spaceReorderHysteresisFraction
+	) -> (order: [UUID], stepDelta: Int) {
+		guard currentOrder.count == layout.itemWidths.count,
+		      let currentIndex = currentOrder.firstIndex(of: draggedID) else {
+			return (currentOrder, 0)
+		}
+		let origins = slotOriginsX(availableWidth: availableWidth, layout: layout)
+		guard origins.count == currentOrder.count else { return (currentOrder, 0) }
+		let centers = zip(origins, layout.itemWidths).map { $0 + $1 * 0.5 }
+		var targetIndex = currentIndex
+
+		while targetIndex + 1 < centers.count {
+			let leftCenter = centers[targetIndex]
+			let rightCenter = centers[targetIndex + 1]
+			let mid = (leftCenter + rightCenter) * 0.5
+			let span = max(1, rightCenter - leftCenter)
+			if draggedCenterX > mid + span * hysteresisFraction {
+				targetIndex += 1
+			} else {
+				break
 			}
 		}
-		for space in snapshotSpaces where seen.insert(space.id).inserted {
-			result.append(space)
+
+		if targetIndex == currentIndex {
+			while targetIndex > 0 {
+				let leftCenter = centers[targetIndex - 1]
+				let rightCenter = centers[targetIndex]
+				let mid = (leftCenter + rightCenter) * 0.5
+				let span = max(1, rightCenter - leftCenter)
+				if draggedCenterX < mid - span * hysteresisFraction {
+					targetIndex -= 1
+				} else {
+					break
+				}
+			}
+		}
+
+		guard targetIndex != currentIndex else { return (currentOrder, 0) }
+		var updated = currentOrder
+		let moved = updated.remove(at: currentIndex)
+		updated.insert(moved, at: targetIndex)
+		return (updated, targetIndex - currentIndex)
+	}
+
+	private var resolvedOrderedIDs: [UUID] {
+		let snapshotIDs = model.snapshot.spaces.map(\.id)
+		guard !orderedSpaceIDs.isEmpty else { return snapshotIDs }
+		let valid = Set(snapshotIDs)
+		var result: [UUID] = []
+		result.reserveCapacity(snapshotIDs.count)
+		var seen: Set<UUID> = []
+		for id in orderedSpaceIDs where valid.contains(id) && seen.insert(id).inserted {
+			result.append(id)
+		}
+		for id in snapshotIDs where seen.insert(id).inserted {
+			result.append(id)
 		}
 		return result
 	}
@@ -202,22 +295,43 @@ struct SidebarSpaceSwitcherView: View {
 		}
 	}
 
-	private func handleSpaceDragChanged(spaceID: UUID, translationX: CGFloat, stride: CGFloat = SidebarSpaceSwitcherView.spaceButtonStride) {
+	private func handleSpaceDragChanged(
+		spaceID: UUID,
+		translationX: CGFloat,
+		availableWidth: CGFloat,
+		barLayout: BarLayout,
+		slotOrigins: [CGFloat]
+	) {
 		guard model.snapshot.spaces.count > 1, !model.isCreatingSpace else { return }
 		if draggedSpaceID == nil {
 			SidebarSpaceHoverPillController.shared.hideImmediately()
-			orderedSpaceIDs = model.snapshot.spaces.map(\.id)
+			let initialOrder = resolvedOrderedIDs
+			orderedSpaceIDs = initialOrder
+			let startIndex = initialOrder.firstIndex(of: spaceID) ?? 0
+			dragStartOriginX = startIndex < slotOrigins.count ? slotOrigins[startIndex] : 0
+			draggedOriginX = dragStartOriginX
 			draggedSpaceID = spaceID
-			dragBaseTranslationX = 0
-			dragCurrentOffsetX = 0
 		}
 		guard draggedSpaceID == spaceID else { return }
-		let relativeOffset = translationX - dragBaseTranslationX
+		let currentIndex = orderedSpaceIDs.firstIndex(of: spaceID) ?? 0
+		let draggedWidth = currentIndex < barLayout.itemWidths.count
+			? barLayout.itemWidths[currentIndex]
+			: Self.spaceButtonSize
+		let clampedX = Self.clampedDraggedOriginX(
+			startOriginX: dragStartOriginX,
+			translationX: translationX,
+			draggedWidth: draggedWidth,
+			slotOrigins: slotOrigins,
+			layout: barLayout
+		)
+		draggedOriginX = clampedX
+
 		let (updated, stepDelta) = Self.reorderedSpaceIDs(
 			currentOrder: orderedSpaceIDs,
 			draggedID: spaceID,
-			translationX: relativeOffset,
-			stride: stride
+			draggedCenterX: clampedX + draggedWidth * 0.5,
+			availableWidth: availableWidth,
+			layout: barLayout
 		)
 		if stepDelta != 0 {
 			let applyReorder = {
@@ -226,31 +340,29 @@ struct SidebarSpaceSwitcherView: View {
 			if reduceMotion {
 				applyReorder()
 			} else {
-				withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) {
+				withAnimation(Self.spaceReorderSpringAnimation()) {
 					applyReorder()
 				}
 			}
-			dragBaseTranslationX += CGFloat(stepDelta) * stride
 			if model.snapshot.hapticFeedbackOnReorder {
 				model.performHapticFeedback()
 			}
 		}
-		dragCurrentOffsetX = translationX - dragBaseTranslationX
 	}
 
 	private func handleSpaceDragEnded() {
 		guard draggedSpaceID != nil else { return }
-		let finalOrder = orderedSpaceIDs
+		let finalOrder = resolvedOrderedIDs
 		let originalOrder = model.snapshot.spaces.map(\.id)
 		let finish = {
 			draggedSpaceID = nil
-			dragBaseTranslationX = 0
-			dragCurrentOffsetX = 0
+			dragStartOriginX = 0
+			draggedOriginX = 0
 		}
 		if reduceMotion {
 			finish()
 		} else {
-			withAnimation(.spring(response: 0.20, dampingFraction: 0.88)) {
+			withAnimation(Self.spaceReorderSpringAnimation()) {
 				finish()
 			}
 		}
@@ -302,23 +414,36 @@ struct SidebarSpaceSwitcherView: View {
 			}
 
 			GeometryReader { proxy in
-				let spaces = displayedSpaces
-				let activeIdx = spaces.firstIndex(where: { $0.isActive })
-				let hoveredIdx = hoveredSpaceID.flatMap { id in spaces.firstIndex(where: { $0.id == id }) }
+				let snapshotSpaces = model.snapshot.spaces
+				let orderedIDs = resolvedOrderedIDs
+				let activeSpaceID = model.snapshot.activeSpaceID ?? snapshotSpaces.first(where: { $0.isActive })?.id
+				let activeIdx = activeSpaceID.flatMap { orderedIDs.firstIndex(of: $0) }
+				let hoveredIdx = hoveredSpaceID.flatMap { orderedIDs.firstIndex(of: $0) }
 				let barLayout = Self.resolvedBarLayout(
 					availableWidth: proxy.size.width,
-					spaceCount: spaces.count,
+					spaceCount: orderedIDs.count,
 					activeIndex: activeIdx,
 					hoveredIndex: hoveredIdx
 				)
-				HStack(spacing: barLayout.spacing) {
-					ForEach(Array(spaces.enumerated()), id: \.element.id) { index, space in
+				let slotOrigins = Self.slotOriginsX(
+					availableWidth: proxy.size.width,
+					layout: barLayout
+				)
+				let visualIndexByID = Dictionary(
+					uniqueKeysWithValues: orderedIDs.enumerated().map { ($0.element, $0.offset) }
+				)
+				let allowsSpaceDrag = snapshotSpaces.count > 1 && !model.isCreatingSpace
+				ZStack(alignment: .leading) {
+					ForEach(snapshotSpaces) { space in
+						let visualIndex = visualIndexByID[space.id] ?? 0
 						let isBeingDragged = draggedSpaceID == space.id
-						let slotWidth = index < barLayout.itemWidths.count ? barLayout.itemWidths[index] : Self.spaceButtonSize
-						let compactDot = index < barLayout.compactAsDot.count ? barLayout.compactAsDot[index] : false
+						let slotWidth = visualIndex < barLayout.itemWidths.count ? barLayout.itemWidths[visualIndex] : Self.spaceButtonSize
+						let compactDot = visualIndex < barLayout.compactAsDot.count ? barLayout.compactAsDot[visualIndex] : false
+						let restingOriginX = visualIndex < slotOrigins.count ? slotOrigins[visualIndex] : 0
+						let buttonOriginX = isBeingDragged ? draggedOriginX : restingOriginX
 						SidebarSpaceButton(
 							space: space,
-							spaceIndex: index,
+							spaceIndex: visualIndex,
 							slotWidth: slotWidth,
 							compactAsDot: compactDot,
 							model: model,
@@ -336,31 +461,47 @@ struct SidebarSpaceSwitcherView: View {
 								model.requestRenameSpace(space.id)
 							}
 						)
-						.offset(x: isBeingDragged ? dragCurrentOffsetX : 0)
-						.scaleEffect(isBeingDragged ? 1.06 : 1.0)
+						.offset(x: buttonOriginX)
+						.transaction { transaction in
+							if isBeingDragged {
+								transaction.animation = nil
+							}
+						}
 						.zIndex(isBeingDragged ? 1 : 0)
-						.simultaneousGesture(
-							DragGesture(minimumDistance: 5)
+						.highPriorityGesture(
+							DragGesture(minimumDistance: 5, coordinateSpace: .named("space-switcher-bar"))
+								.updating($isSpaceDragGestureActive) { _, state, _ in
+									state = true
+								}
 								.onChanged { value in
 									handleSpaceDragChanged(
 										spaceID: space.id,
 										translationX: value.translation.width,
-										stride: barLayout.dragStride
+										availableWidth: proxy.size.width,
+										barLayout: barLayout,
+										slotOrigins: slotOrigins
 									)
 								}
 								.onEnded { _ in
 									handleSpaceDragEnded()
-								}
+								},
+							including: allowsSpaceDrag ? .all : .subviews
 						)
 					}
 				}
-				.frame(width: proxy.size.width, height: proxy.size.height, alignment: .center)
+				.frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
+				.coordinateSpace(name: "space-switcher-bar")
 			}
-			.frame(height: Self.spaceButtonSize + 2)
+			.frame(height: Self.spaceButtonSize)
 			.frame(maxWidth: .infinity)
 			.onAppear { syncOrderedSpaceIDs() }
 			.onValueChange(of: model.snapshot.spaces.map(\.id)) { _ in
 				syncOrderedSpaceIDs()
+			}
+			.onValueChange(of: isSpaceDragGestureActive) { active in
+				if !active && draggedSpaceID != nil {
+					handleSpaceDragEnded()
+				}
 			}
 
 			if !model.isCreatingSpace {
@@ -910,7 +1051,7 @@ private struct SidebarSpaceButton: View {
 		if isBeingDragged || isDragDropHovered || isPopoverOpen {
 			return colors.selected
 		}
-		return hovered ? colors.hover : .clear
+		return (!isDraggingSpace && hovered) ? colors.hover : .clear
 	}
 
 	private var customIconNSColor: NSColor {
@@ -936,6 +1077,7 @@ private struct SidebarSpaceButton: View {
 
 	var body: some View {
 		Button {
+			guard !isDraggingSpace else { return }
 			model.selectSpace(space.id)
 		} label: {
 			Group {
@@ -984,8 +1126,14 @@ private struct SidebarSpaceButton: View {
 		.buttonStyle(PlainButtonStyle())
 		.focusable(false)
 		.onHover { isHovering in
-			hovered = isHovering
-			onHoverChanged(isHovering)
+			hovered = !isDraggingSpace && isHovering
+			onHoverChanged(!isDraggingSpace && isHovering)
+		}
+		.onValueChange(of: isDraggingSpace) { dragging in
+			if dragging && hovered {
+				hovered = false
+				onHoverChanged(false)
+			}
 		}
 		.arcHoverTransition(value: hovered)
 		.onDrop(
@@ -1105,7 +1253,7 @@ private struct SidebarSpaceSwitcherFooterDropDelegate: DropDelegate {
 
 	func dropUpdated(info: DropInfo) -> DropProposal? {
 		model.spaceSwitcherFooterDragChanged(active: true)
-		return DropProposal(operation: .move)
+		return DropProposal(operation: .cancel)
 	}
 
 	func dropExited(info: DropInfo) {
@@ -1132,7 +1280,16 @@ private struct SidebarSpaceButtonDropDelegate: DropDelegate {
 
 	func dropUpdated(info: DropInfo) -> DropProposal? {
 		model.spaceSwitcherButtonDragEntered(spaceID: spaceID)
-		return DropProposal(operation: .move)
+		guard let draggedID = model.draggedItemID, model.hasActiveDrag else {
+			return DropProposal(operation: .cancel)
+		}
+		let isFavorite = model.resolvedItemSection(for: draggedID) == .favorite
+		if !isFavorite && model.draggedItemSourceSpaceID == spaceID {
+			return DropProposal(operation: .cancel)
+		}
+		return model.canDrop(draggedID, at: .spaceSwitcher(spaceID))
+			? DropProposal(operation: .move)
+			: DropProposal(operation: .cancel)
 	}
 
 	func dropExited(info: DropInfo) {

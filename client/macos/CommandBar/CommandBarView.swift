@@ -25,8 +25,10 @@ final class CommandBarView: NSView {
 	private let content: NSHostingView<CommandBarContent>
 	private let panel = NSView()
 	let glass = NSVisualEffectView()
+	private let tintView = NSView()
 	private weak var inputField: NSTextField?
 	private var isPreparingShow = false
+	private var lastShadowPathSize: CGSize = .zero
 	private(set) var targetHorizontalBounds: NSRect?
 	private(set) var panelFrame = NSRect.zero
 	var selectedSuggestion: Int { model.snapshot.selected }
@@ -43,23 +45,41 @@ final class CommandBarView: NSView {
 			clipsToBounds = false
 		}
 		layer?.masksToBounds = false
+		layer?.backgroundColor = NSColor.clear.cgColor
 		isHidden = true
 		panel.wantsLayer = true
+		panel.autoresizesSubviews = false
 		if #available(macOS 14.0, *) {
 			panel.clipsToBounds = false
 		}
 		panel.layer?.masksToBounds = false
+		panel.layer?.backgroundColor = NSColor.clear.cgColor
 		glass.material = .popover
 		glass.blendingMode = .withinWindow
 		glass.state = .active
 		glass.maskImage = Self.panelMask
-		glass.autoresizingMask = [.width, .height]
+		glass.autoresizingMask = []
 		panel.addSubview(glass)
-		addSubview(panel)
+
+		tintView.wantsLayer = true
+		tintView.autoresizingMask = []
+		tintView.layer?.cornerRadius = Self.panelRadius
+		tintView.layer?.cornerCurve = .continuous
+		tintView.layer?.masksToBounds = true
+		tintView.layer?.borderWidth = 1
+		panel.addSubview(tintView)
+
 		if #available(macOS 13.0, *) { content.sizingOptions = [] }
 		if #available(macOS 13.3, *) { content.safeAreaRegions = [] }
 		content.wantsLayer = true
-		addSubview(content)
+		content.autoresizingMask = []
+		content.layer?.backgroundColor = NSColor.clear.cgColor
+		content.layer?.isOpaque = false
+		content.layer?.cornerRadius = Self.panelRadius
+		content.layer?.cornerCurve = .continuous
+		content.layer?.masksToBounds = true
+		panel.addSubview(content)
+		addSubview(panel)
 		model.onChange = { [weak self] value in self?.textChanged(value) }
 		model.onSubmit = { [weak self] in
 			guard let self else { return }
@@ -130,13 +150,21 @@ final class CommandBarView: NSView {
 		if glass.appearance?.name != targetAppearance?.name {
 			glass.appearance = targetAppearance
 		}
+		if tintView.appearance?.name != targetAppearance?.name {
+			tintView.appearance = targetAppearance
+		}
 		if content.appearance?.name != targetAppearance?.name {
 			content.appearance = targetAppearance
 		}
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		tintView.layer?.backgroundColor = colors.commandGlassTint.cgColor
+		tintView.layer?.borderColor = colors.commandBorder.cgColor
 		panel.layer?.shadowColor = NSColor.black.cgColor
 		panel.layer?.shadowOpacity = colors.commandShadowOpacity
 		panel.layer?.shadowRadius = 24
 		panel.layer?.shadowOffset = CGSize(width: 0, height: -10)
+		CATransaction.commit()
 	}
 
 	private func computedListHeight(for size: NSSize) -> CGFloat {
@@ -189,15 +217,27 @@ final class CommandBarView: NSView {
 			panelX = bounds.midX - width / 2
 		}
 		panelFrame = NSRect(x: panelX, y: bounds.maxY - top - height, width: width, height: height)
-		panel.frame = panelFrame
-		glass.frame = panel.bounds
-		panel.layer?.shadowPath = CGPath(roundedRect: panel.bounds,
-		                                 cornerWidth: Self.panelRadius,
-		                                 cornerHeight: Self.panelRadius,
-		                                 transform: nil)
-		// The host includes transparent margins so the AppKit shadow is not
-		// clipped to the glass panel's layout bounds.
-		content.frame = panelFrame.insetBy(dx: -48, dy: -48)
+		let innerBounds = NSRect(origin: .zero, size: panelFrame.size)
+		if panel.frame != panelFrame {
+			panel.frame = panelFrame
+		}
+		if glass.frame != innerBounds {
+			glass.frame = innerBounds
+		}
+		if tintView.frame != innerBounds {
+			tintView.frame = innerBounds
+		}
+		if content.frame != innerBounds {
+			content.frame = innerBounds
+		}
+		if lastShadowPathSize != innerBounds.size {
+			lastShadowPathSize = innerBounds.size
+			panel.layer?.shadowPath = CGPath(roundedRect: innerBounds,
+			                                 cornerWidth: Self.panelRadius,
+			                                 cornerHeight: Self.panelRadius,
+			                                 transform: nil)
+		}
+		content.layoutSubtreeIfNeeded()
 	}
 
 	override func hitTest(_ point: NSPoint) -> NSView? {

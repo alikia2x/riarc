@@ -1480,15 +1480,12 @@ enum SidebarDragAndMiddleClickTests {
 		let morphedScale = DragPreviewPanelController.resolvedScale(for: .morphedTile, isLifted: true)
 		let splitScale = DragPreviewPanelController.resolvedScale(for: .splitTarget, isLifted: true)
 
-		precondition(standardScale < 1.0 && standardScale >= 0.90,
-		             "standard reorder drag proxy must stay sleek and never bloat above 1.0 (got \(standardScale))")
-		precondition(folderScale < standardScale && compactScale < folderScale,
-		             "drag proxy must scale down cleanly for folder and Space header drop zones (std=\(standardScale), folder=\(folderScale), compact=\(compactScale))")
-		precondition(compactScale >= 0.58 && compactScale <= 0.70,
-		             "Space header drag proxy must scale cleanly into ~0.64x range (got \(compactScale))")
-		precondition(abs(morphedScale - 1.0) < 0.001,
-		             "morphed Favorite tile preview must render at exact 1.0 tile scale")
-		precondition(splitScale < 1.0 && splitScale >= 0.85)
+		precondition(abs(standardScale - 1.0) < 0.001
+			&& abs(folderScale - 1.0) < 0.001
+			&& abs(compactScale - 1.0) < 0.001
+			&& abs(morphedScale - 1.0) < 0.001
+			&& abs(splitScale - 1.0) < 0.001,
+			"drag preview must keep steady 1.0 scale across all sidebar drop zones without shrinking/growing oscillation")
 
 		let window = HeadlessTestWindow(
 			contentRect: NSRect(x: -4000, y: -4000, width: 420, height: 640),
@@ -1502,11 +1499,15 @@ enum SidebarDragAndMiddleClickTests {
 		defer { window.orderOut(nil) }
 
 		let fav = SidebarFavoriteItem(id: UUID(), title: "Mail", urlString: "https://mail.example/", isLive: true)
-		let folder = SidebarTreeNode(id: UUID(), kind: .folder, title: "Work", section: .pinned)
+		let childTab = SidebarTreeNode(id: UUID(), kind: .tab, title: "Child", urlString: "https://child.example/", isLive: false, depth: 1, section: .pinned)
+		let folder1 = SidebarTreeNode(id: UUID(), kind: .folder, title: "Folder 1", isCollapsed: true, section: .pinned, children: [childTab])
+		let folder2 = SidebarTreeNode(id: UUID(), kind: .folder, title: "Folder 2", isCollapsed: true, section: .pinned)
+		let folder3 = SidebarTreeNode(id: UUID(), kind: .folder, title: "Folder 3", isCollapsed: true, section: .pinned)
 		let tabA = SidebarTreeNode(id: UUID(), kind: .tab, title: "Alpha", urlString: "https://a.example/", isLive: true, section: .today)
 		let tabB = SidebarTreeNode(id: UUID(), kind: .tab, title: "Beta", urlString: "https://b.example/", isLive: true, section: .today)
-		sidebar.update(makeSnapshot(favorites: [fav], pinned: [folder], today: [tabA, tabB]))
+		sidebar.update(makeSnapshot(favorites: [fav], pinned: [folder1, folder2, folder3], today: [tabA, tabB]))
 
+		// 1. Tab drag preserves steady 1.0 scale across Space Header, Folders, Favorites, Split, and reorder targets.
 		let token = sidebar.beginProgrammaticNativeDrag(
 			itemID: tabA.id,
 			sourceFrameInWindow: NSRect(x: 10, y: 300, width: 220, height: 36),
@@ -1516,34 +1517,103 @@ enum SidebarDragAndMiddleClickTests {
 		precondition(token != nil)
 		precondition(sidebar.dragPreviewController.currentStyle == .tabPill)
 		precondition(sidebar.dragPreviewController.currentScaleContext == .standard)
+		precondition(abs(sidebar.dragPreviewController.currentCardScale - 1.0) < 0.001)
 
 		sidebar.model.setDropTarget(.spaceHeader)
 		precondition(sidebar.dragPreviewController.currentStyle == .tabPill)
-		precondition(sidebar.dragPreviewController.currentScaleContext == .compactDropZone,
-		             "dragging over Space header must transition drag proxy to compactDropZone scale")
-		precondition(abs(sidebar.dragPreviewController.currentCardScale - compactScale) < 0.01)
+		precondition(sidebar.dragPreviewController.currentScaleContext == .standard,
+		             "dragging over Space header must keep steady standard scale context without shrinking")
+		precondition(abs(sidebar.dragPreviewController.currentCardScale - 1.0) < 0.001)
 
-		sidebar.model.setDropTarget(.intoFolder(folder.id))
+		sidebar.model.setDropTarget(.intoFolder(folder1.id))
 		precondition(sidebar.dragPreviewController.currentStyle == .tabPill)
-		precondition(sidebar.dragPreviewController.currentScaleContext == .intoFolder,
-		             "dragging into a folder must transition drag proxy to intoFolder scale")
-		precondition(abs(sidebar.dragPreviewController.currentCardScale - folderScale) < 0.01)
+		precondition(sidebar.dragPreviewController.currentScaleContext == .standard,
+		             "dragging over a folder must keep steady standard scale context without shrinking")
+		precondition(abs(sidebar.dragPreviewController.currentCardScale - 1.0) < 0.001)
 
 		sidebar.model.setDropTarget(.before(fav.id))
 		precondition(sidebar.dragPreviewController.currentStyle == .favoriteTile)
-		precondition(sidebar.dragPreviewController.currentScaleContext == .morphedTile,
-		             "dragging into Favorites must morph preview to favoriteTile at morphedTile scale")
-		precondition(abs(sidebar.dragPreviewController.currentCardScale - morphedScale) < 0.01)
+		precondition(sidebar.dragPreviewController.currentScaleContext == .morphedTile)
+		precondition(abs(sidebar.dragPreviewController.currentCardScale - 1.0) < 0.001)
 
 		sidebar.model.setDropTarget(.splitWith(tabB.id))
 		precondition(sidebar.dragPreviewController.currentStyle == .splitHalf)
 		precondition(sidebar.dragPreviewController.currentScaleContext == .splitTarget)
+		precondition(abs(sidebar.dragPreviewController.currentCardScale - 1.0) < 0.001)
 
 		sidebar.model.setDropTarget(.before(tabB.id))
 		precondition(sidebar.dragPreviewController.currentStyle == .tabPill)
 		precondition(sidebar.dragPreviewController.currentScaleContext == .standard)
-		precondition(abs(sidebar.dragPreviewController.currentCardScale - standardScale) < 0.01)
+		precondition(abs(sidebar.dragPreviewController.currentCardScale - 1.0) < 0.001)
 
+		sidebar.completeNativeDragSession(committed: false, hideImmediately: true)
+
+		// 2. Folder drag across Space Header -> 3 Folders -> gaps -> Divider -> invalid zones (Favorites/Today/self/descendant)
+		//    must keep constant .folderPill style, steady 1.0 scale, zero grab-offset drift, and no duplicate haptic across equivalent sibling seams.
+		var hapticCount = 0
+		sidebar.model.performHapticFeedback = { hapticCount += 1 }
+		let folderToken = sidebar.beginProgrammaticNativeDrag(
+			itemID: folder1.id,
+			sourceFrameInWindow: NSRect(x: 10, y: 420, width: 220, height: 36),
+			grabPointInWindow: NSPoint(x: 150, y: 438),
+			currentCursorInScreen: NSPoint(x: -3800, y: -3700)
+		)
+		precondition(folderToken != nil)
+		let initialFolderOffset = sidebar.dragPreviewController.targetGrabOffsetInScreen
+
+		let folderSweepTargets: [SidebarDropTarget?] = [
+			nil, // Favorites (invalid for folder)
+			.spaceHeader,
+			.before(folder2.id),
+			.intoFolder(folder2.id),
+			.after(folder2.id),
+			.before(folder3.id), // same physical seam as .after(folder2)
+			.intoFolder(folder3.id),
+			.after(folder3.id),
+			.endOfSection(.pinned, parentFolderID: nil),
+			nil // Today / + New Tab (invalid for folder)
+		]
+		var hapticsBeforeEquivalentSeam = 0
+		for (index, target) in folderSweepTargets.enumerated() {
+			if index == 5 {
+				hapticsBeforeEquivalentSeam = hapticCount
+			}
+			sidebar.model.setDropTarget(target)
+			precondition(sidebar.dragPreviewController.currentStyle == .folderPill,
+			             "dragged folder must stay folderPill across sweep step \(index)")
+			precondition(abs(sidebar.dragPreviewController.currentCardScale - 1.0) < 0.001,
+			             "dragged folder must stay steady 1.0 scale across sweep step \(index)")
+			precondition(abs(sidebar.dragPreviewController.targetGrabOffsetInScreen.width - initialFolderOffset.width) < 0.5,
+			             "dragged folder grab offset must not drift laterally across sweep step \(index)")
+			if index == 5 {
+				precondition(hapticCount == hapticsBeforeEquivalentSeam,
+				             "crossing directly from .after(folder2) to .before(folder3) must not fire a duplicate haptic")
+			}
+		}
+		precondition(!sidebar.model.canDrop(folder1.id, at: .intoFolder(folder1.id)))
+		precondition(!sidebar.model.canDrop(folder1.id, at: .before(childTab.id)))
+		precondition(!sidebar.model.canDrop(folder1.id, at: .before(fav.id)))
+		precondition(!sidebar.model.canDrop(folder1.id, at: .before(tabA.id)))
+		precondition(!sidebar.model.canDrop(folder1.id, at: .endOfSection(.today, parentFolderID: nil)))
+		sidebar.completeNativeDragSession(committed: false, hideImmediately: true)
+
+		// 3. Dragged Favorite tile that enters the tab list must not flash back to .favoriteTile on transient dropTarget == nil gaps.
+		let favToken = sidebar.beginProgrammaticNativeDrag(
+			itemID: fav.id,
+			sourceFrameInWindow: NSRect(x: 10, y: 540, width: 72, height: 48),
+			grabPointInWindow: NSPoint(x: 46, y: 564),
+			currentCursorInScreen: NSPoint(x: -3800, y: -3700)
+		)
+		precondition(favToken != nil)
+		precondition(sidebar.dragPreviewController.currentStyle == .favoriteTile)
+		sidebar.model.setDropTarget(.spaceHeader)
+		precondition(sidebar.dragPreviewController.currentStyle == .tabPill)
+		sidebar.model.setDropTarget(nil)
+		precondition(sidebar.dragPreviewController.currentStyle == .tabPill,
+		             "transient dropTarget == nil after leaving Favorites must not flash dragged Favorite back to favoriteTile")
+		sidebar.model.setDropTarget(.before(fav.id))
+		precondition(sidebar.dragPreviewController.currentStyle == .favoriteTile,
+		             "re-entering Favorites must cleanly morph dragged Favorite back to favoriteTile")
 		sidebar.completeNativeDragSession(committed: false, hideImmediately: true)
 	}
 

@@ -1564,6 +1564,17 @@ enum ArcImporter {
 		case "newspaper", "news": return "newspaper"
 		case "rocket": return "paperplane"
 		case "map": return "map"
+		case "medical": return "asterisk"
+		case "albums": return "square.stack.fill"
+		case "fileTrayFull": return "tray.fill"
+		case "egg": return "oval.portrait.fill"
+		case "ellipse": return "circle.fill"
+		case "bag": return "basket.fill"
+		case "restaurant": return "fork.knife"
+		case "barbell": return "dumbbell.fill"
+		case "receipt": return "scroll.fill"
+		case "thumbsUp": return "hand.thumbsup.fill"
+		case "train": return "tram.fill"
 		default: return ""
 		}
 	}

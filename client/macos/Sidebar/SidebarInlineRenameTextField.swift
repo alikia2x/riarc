@@ -56,7 +56,13 @@ struct SidebarInlineRenameTextField: NSViewRepresentable {
 		field.isBezeled = isBordered
 		field.bezelStyle = isBordered ? .roundedBezel : .squareBezel
 		field.drawsBackground = isBordered
+		field.backgroundColor = isBordered ? .textBackgroundColor : .clear
 		field.focusRingType = isBordered ? .default : .none
+		if !isBordered {
+			field.wantsLayer = true
+			field.layer?.backgroundColor = NSColor.clear.cgColor
+			field.layer?.isOpaque = false
+		}
 		field.isEditable = true
 		field.isSelectable = true
 		field.font = font
@@ -166,6 +172,9 @@ struct SidebarInlineRenameTextField: NSViewRepresentable {
 
 		func controlTextDidChange(_ obj: Notification) {
 			guard let field = obj.object as? NSTextField else { return }
+			if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() {
+				return
+			}
 			parent.text = field.stringValue
 			applyCurrentStyle(to: field)
 		}

@@ -173,5 +173,78 @@ enum SpaceIconAndSwitcherTests {
 		)
 		precondition(moved.order == [ids[0], ids[2], ids[3], ids[1]] && moved.stepDelta == 2)
 		precondition(Set(moved.order).count == ids.count)
+
+		// Stationary-bar slot-geometry reorder: clamping, hysteresis anti-oscillation, and Tier 3 unequal widths.
+		let availableWidth: CGFloat = 180
+		let layout = SidebarSpaceSwitcherView.resolvedBarLayout(
+			availableWidth: availableWidth,
+			spaceCount: ids.count,
+			activeIndex: 0,
+			hoveredIndex: nil
+		)
+		let origins = SidebarSpaceSwitcherView.slotOriginsX(availableWidth: availableWidth, layout: layout)
+		precondition(origins.count == ids.count)
+		let barMinX = origins[0]
+		let barMaxOrigin = origins[3]
+		let clampedOriginLeft = SidebarSpaceSwitcherView.clampedDraggedOriginX(
+			startOriginX: origins[0],
+			translationX: -200,
+			draggedWidth: layout.itemWidths[0],
+			slotOrigins: origins,
+			layout: layout
+		)
+		let clampedOriginRight = SidebarSpaceSwitcherView.clampedDraggedOriginX(
+			startOriginX: origins[0],
+			translationX: 400,
+			draggedWidth: layout.itemWidths[0],
+			slotOrigins: origins,
+			layout: layout
+		)
+		precondition(abs(clampedOriginLeft - barMinX) < 0.01 && abs(clampedOriginRight - barMaxOrigin) < 0.01,
+		             "dragged Space icon origin must stay strictly clamped within Space bar slot bounds")
+
+		// Dragging right past slot 0/1 midpoint + hysteresis swaps once; hovering right back at midpoint must NOT ping-pong.
+		let center0 = origins[0] + layout.itemWidths[0] * 0.5
+		let center1 = origins[1] + layout.itemWidths[1] * 0.5
+		let midpoint01 = (center0 + center1) * 0.5
+		let justPastMid = SidebarSpaceSwitcherView.reorderedSpaceIDs(
+			currentOrder: ids,
+			draggedID: ids[0],
+			draggedCenterX: midpoint01 + 0.5,
+			availableWidth: availableWidth,
+			layout: layout
+		)
+		precondition(justPastMid.stepDelta == 0 && justPastMid.order == ids,
+		             "hysteresis must hold order steady right at the midpoint")
+
+		let swappedRight = SidebarSpaceSwitcherView.reorderedSpaceIDs(
+			currentOrder: ids,
+			draggedID: ids[0],
+			draggedCenterX: midpoint01 + 4.0,
+			availableWidth: availableWidth,
+			layout: layout
+		)
+		precondition(swappedRight.stepDelta == 1 && swappedRight.order == [ids[1], ids[0], ids[2], ids[3]],
+		             "crossing midpoint + hysteresis must advance Space cleanly by one slot")
+
+		let jitterAtMidAfterSwap = SidebarSpaceSwitcherView.reorderedSpaceIDs(
+			currentOrder: swappedRight.order,
+			draggedID: ids[0],
+			draggedCenterX: midpoint01,
+			availableWidth: availableWidth,
+			layout: layout
+		)
+		precondition(jitterAtMidAfterSwap.stepDelta == 0 && jitterAtMidAfterSwap.order == swappedRight.order,
+		             "cursor jitter around the midpoint after swapping must never ping-pong Space back")
+
+		let swappedBackLeft = SidebarSpaceSwitcherView.reorderedSpaceIDs(
+			currentOrder: swappedRight.order,
+			draggedID: ids[0],
+			draggedCenterX: midpoint01 - 4.0,
+			availableWidth: availableWidth,
+			layout: layout
+		)
+		precondition(swappedBackLeft.stepDelta == -1 && swappedBackLeft.order == ids,
+		             "dragging deliberately left past midpoint - hysteresis must restore original slot")
 	}
 }

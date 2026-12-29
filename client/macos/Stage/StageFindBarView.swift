@@ -39,7 +39,11 @@ private struct FindInputTextField: NSViewRepresentable {
 		let field = NSTextField(frame: .zero)
 		field.isBordered = false
 		field.drawsBackground = false
+		field.backgroundColor = .clear
 		field.focusRingType = .none
+		field.wantsLayer = true
+		field.layer?.backgroundColor = NSColor.clear.cgColor
+		field.layer?.isOpaque = false
 		field.font = .systemFont(ofSize: 13)
 		field.placeholderString = "Find in page"
 		field.textColor = textColor
@@ -57,8 +61,12 @@ private struct FindInputTextField: NSViewRepresentable {
 		if nsView.textColor != textColor {
 			nsView.textColor = textColor
 		}
-		if nsView.stringValue != text {
+		let isComposing = (nsView.currentEditor() as? NSTextView)?.hasMarkedText() == true
+		if !isComposing, nsView.stringValue != text {
 			nsView.stringValue = text
+		}
+		if let editor = nsView.currentEditor() as? NSTextView {
+			CommandBarInputField.configureFieldEditor(editor, for: nsView)
 		}
 		consumePendingFocusIfNeeded(nsView)
 	}
@@ -67,14 +75,20 @@ private struct FindInputTextField: NSViewRepresentable {
 		guard consumeFocusRequest() else { return }
 		if let window = field.window, !field.isHiddenOrHasHiddenAncestor {
 			window.makeFirstResponder(field)
-			field.currentEditor()?.selectAll(nil)
+			if let editor = field.currentEditor() as? NSTextView {
+				CommandBarInputField.configureFieldEditor(editor, for: field)
+				editor.selectAll(nil)
+			}
 		} else {
 			DispatchQueue.main.async { [weak field] in
 				guard let field,
 				      let window = field.window,
 				      !field.isHiddenOrHasHiddenAncestor else { return }
 				window.makeFirstResponder(field)
-				field.currentEditor()?.selectAll(nil)
+				if let editor = field.currentEditor() as? NSTextView {
+					CommandBarInputField.configureFieldEditor(editor, for: field)
+					editor.selectAll(nil)
+				}
 			}
 		}
 	}
@@ -86,14 +100,26 @@ private struct FindInputTextField: NSViewRepresentable {
 			self.parent = parent
 		}
 
+		func controlTextDidBeginEditing(_ obj: Notification) {
+			guard let field = obj.object as? NSTextField,
+			      let editor = field.currentEditor() as? NSTextView else { return }
+			CommandBarInputField.configureFieldEditor(editor, for: field)
+		}
+
 		func controlTextDidChange(_ obj: Notification) {
 			guard let field = obj.object as? NSTextField else { return }
+			if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() {
+				return
+			}
 			let value = field.stringValue
 			parent.text = value
 			parent.onTextChanged(value)
 		}
 
 		func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+			if textView.hasMarkedText() {
+				return false
+			}
 			if commandSelector == #selector(NSResponder.insertNewline(_:)) {
 				let isShift = NSApp.currentEvent?.modifierFlags.contains(.shift) ?? false
 				parent.onSubmit(!isShift)

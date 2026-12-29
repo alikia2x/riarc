@@ -361,6 +361,7 @@ struct SidebarTabListView: View {
 					model: model,
 					colors: resolvedColors,
 					theme: resolvedTheme,
+					strokeColorOverride: insertionStrokeColor,
 					hasActiveDragOverride: rowContext.hasActiveDrag
 				)
 				.transition(Self.listRowTransition(animated: allowsAnimation))
@@ -711,10 +712,11 @@ struct SidebarTabRowView: View {
 				? NSColor(white: 1.0, alpha: 0.05)
 				: NSColor(white: 0.0, alpha: 0.04)
 		}
+		let effectiveHovered = hovered && !effectiveHasActiveDrag
 		if isHighlightedActive {
-			return hovered ? colors.activeTabHoverFill : colors.activeTabFill
+			return effectiveHovered ? colors.activeTabHoverFill : colors.activeTabFill
 		}
-		return hovered ? colors.hover : .clear
+		return effectiveHovered ? colors.hover : .clear
 	}
 
 	private var isSplitDropTarget: Bool {
@@ -1676,10 +1678,10 @@ private struct SidebarSplitRowDropDelegate: DropDelegate {
 		model.hasActiveDrag || info.hasItemsConforming(to: [SidebarViewModel.dragType])
 	}
 
-	func dropEntered(info: DropInfo) { updateTarget(info) }
+	func dropEntered(info: DropInfo) { _ = updateTarget(info) }
 
 	func dropUpdated(info: DropInfo) -> DropProposal? {
-		updateTarget(info)
+		guard updateTarget(info) else { return DropProposal(operation: .cancel) }
 		return DropProposal(operation: .move)
 	}
 
@@ -1700,8 +1702,11 @@ private struct SidebarSplitRowDropDelegate: DropDelegate {
 		return model.acceptInProcessDrop(info: info, target: target)
 	}
 
-	private func updateTarget(_ info: DropInfo) {
-		model.setDropTarget(resolvedTarget(info))
+	@discardableResult
+	private func updateTarget(_ info: DropInfo) -> Bool {
+		let resolved = resolvedTarget(info)
+		model.setDropTarget(resolved)
+		return resolved != nil
 	}
 
 	private func resolvedTarget(_ info: DropInfo) -> SidebarDropTarget? {
@@ -1783,6 +1788,7 @@ struct SidebarSectionDividerRow: View {
 	@ObservedObject var model: SidebarViewModel
 	let colors: BrowserColors
 	var theme: SpaceTheme = .default
+	var strokeColorOverride: Color? = nil
 	var hasActiveDragOverride: Bool? = nil
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var isClearButtonHovered = false
@@ -1890,7 +1896,8 @@ struct SidebarSectionDividerRow: View {
 			SidebarInsertionMarker(
 				visible: model.dropTarget == .endOfSection(.pinned, parentFolderID: nil),
 				colors: colors,
-				theme: theme
+				theme: theme,
+				strokeColorOverride: strokeColorOverride
 			)
 			.padding(.horizontal, SidebarAppearance.outerHorizontalPadding),
 			alignment: .center
@@ -2111,10 +2118,10 @@ private struct SidebarTabDropDelegate: DropDelegate {
 		model.hasActiveDrag || info.hasItemsConforming(to: [SidebarViewModel.dragType])
 	}
 
-	func dropEntered(info: DropInfo) { updateTarget(info) }
+	func dropEntered(info: DropInfo) { _ = updateTarget(info) }
 
 	func dropUpdated(info: DropInfo) -> DropProposal? {
-		updateTarget(info)
+		guard updateTarget(info) else { return DropProposal(operation: .cancel) }
 		return DropProposal(operation: .move)
 	}
 
@@ -2134,8 +2141,11 @@ private struct SidebarTabDropDelegate: DropDelegate {
 		return model.acceptInProcessDrop(info: info, target: insertion)
 	}
 
-	private func updateTarget(_ info: DropInfo) {
-		model.setDropTarget(resolvedTarget(info))
+	@discardableResult
+	private func updateTarget(_ info: DropInfo) -> Bool {
+		let resolved = resolvedTarget(info)
+		model.setDropTarget(resolved)
+		return resolved != nil
 	}
 
 	private func resolvedTarget(_ info: DropInfo) -> SidebarDropTarget? {
@@ -2159,11 +2169,11 @@ private struct SidebarSectionEndDropDelegate: DropDelegate {
 	}
 
 	func dropEntered(info: DropInfo) {
-		updateTarget()
+		_ = updateTarget()
 	}
 
 	func dropUpdated(info: DropInfo) -> DropProposal? {
-		updateTarget()
+		guard updateTarget() else { return DropProposal(operation: .cancel) }
 		return DropProposal(operation: .move)
 	}
 
@@ -2176,12 +2186,14 @@ private struct SidebarSectionEndDropDelegate: DropDelegate {
 		return model.acceptInProcessDrop(info: info, target: target)
 	}
 
-	private func updateTarget() {
+	@discardableResult
+	private func updateTarget() -> Bool {
 		if let draggedID = model.draggedItemID, model.canDrop(draggedID, at: target) {
 			model.setDropTarget(target)
-		} else {
-			model.clearDropTargetIfMatches { $0 == target }
+			return true
 		}
+		model.clearDropTargetIfMatches { $0 == target }
+		return false
 	}
 }
 
@@ -2193,11 +2205,11 @@ private struct SidebarNewTabRowDropDelegate: DropDelegate {
 	}
 
 	func dropEntered(info: DropInfo) {
-		updateTarget()
+		_ = updateTarget()
 	}
 
 	func dropUpdated(info: DropInfo) -> DropProposal? {
-		guard updateTarget() else { return DropProposal(operation: .forbidden) }
+		guard updateTarget() else { return DropProposal(operation: .cancel) }
 		return DropProposal(operation: .move)
 	}
 

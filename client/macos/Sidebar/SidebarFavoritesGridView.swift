@@ -677,7 +677,7 @@ private struct FavoriteGridDropDelegate: DropDelegate {
 	}
 
 	func dropUpdated(info: DropInfo) -> DropProposal? {
-		guard model.isDraggedItemTab else { return DropProposal(operation: .forbidden) }
+		guard model.isDraggedItemTab else { return DropProposal(operation: .cancel) }
 		updateTarget(info)
 		return DropProposal(operation: .move)
 	}

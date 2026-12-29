@@ -399,7 +399,7 @@ private struct SidebarHeaderFavoritesTriggerDropDelegate: DropDelegate {
 	}
 
 	func dropUpdated(info: DropInfo) -> DropProposal? {
-		guard model.isDraggedItemTab else { return DropProposal(operation: .forbidden) }
+		guard model.isDraggedItemTab else { return DropProposal(operation: .cancel) }
 		model.favoritesHeaderDragChanged(active: true)
 		return DropProposal(operation: .move)
 	}

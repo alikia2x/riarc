@@ -366,6 +366,10 @@ struct SidebarSpaceIconView: View {
 		ArcCustomSpaceIcon.resolved(from: iconName)
 	}
 
+	private var hasDedicatedVectorGlyph: Bool {
+		ArcSpaceIconGlyphRenderer.hasDedicatedVectorGlyph(for: iconName)
+	}
+
 	private var isSystemSymbol: Bool {
 		NSImage(systemSymbolName: iconName, accessibilityDescription: nil) != nil
 	}
@@ -373,6 +377,20 @@ struct SidebarSpaceIconView: View {
 	var body: some View {
 		if let customIcon {
 			ArcCustomSpaceIconView(icon: customIcon, size: size, color: color)
+		} else if hasDedicatedVectorGlyph {
+			Canvas { context, canvasSize in
+				let nsColor = NSColor(color)
+				let resolved = BrowserAppearance.resolveSRGB(nsColor)
+				context.withCGContext { cgContext in
+					ArcSpaceIconGlyphRenderer.draw(
+						iconName: iconName,
+						in: cgContext,
+						rect: CGRect(origin: .zero, size: canvasSize),
+						fillColor: resolved.cgColor
+					)
+				}
+			}
+			.frame(width: size, height: size)
 		} else if isSystemSymbol {
 			Image(systemName: iconName)
 				.symbolRenderingMode(.monochrome)

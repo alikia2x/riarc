@@ -112,6 +112,10 @@ struct SidebarFolderRowView: View {
 		node.section == .pinned
 	}
 
+	private var effectiveHasActiveDrag: Bool {
+		precomputedHasActiveDrag ?? model.hasActiveDrag
+	}
+
 	private var displayTitle: String {
 		node.title.isEmpty ? "Folder" : node.title
 	}
@@ -174,11 +178,11 @@ struct SidebarFolderRowView: View {
 						? (colors.isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.04))
 						: (isDropIntoTarget
 							? (colors.isDark ? Color.white.opacity(0.26) : Color.black.opacity(0.14))
-							: Color(nsColor: (hovered || isPreviewingThisFolder) ? colors.hover : .clear))
+							: Color(nsColor: (!effectiveHasActiveDrag && (hovered || isPreviewingThisFolder)) ? colors.hover : .clear))
 				)
 				.animation(
 					allowsRowAnimation ? .easeInOut(duration: 0.12) : nil,
-					value: hovered || isPreviewingThisFolder || isDropIntoTarget || isDraggedSource
+					value: (!effectiveHasActiveDrag && (hovered || isPreviewingThisFolder)) || isDropIntoTarget || isDraggedSource
 				)
 		)
 		.background(
@@ -411,10 +415,10 @@ private struct SidebarFolderDropDelegate: DropDelegate {
 		model.hasActiveDrag || info.hasItemsConforming(to: [SidebarViewModel.dragType])
 	}
 
-	func dropEntered(info: DropInfo) { updateTarget(info) }
+	func dropEntered(info: DropInfo) { _ = updateTarget(info) }
 
 	func dropUpdated(info: DropInfo) -> DropProposal? {
-		updateTarget(info)
+		guard updateTarget(info) else { return DropProposal(operation: .cancel) }
 		return DropProposal(operation: .move)
 	}
 
@@ -436,9 +440,12 @@ private struct SidebarFolderDropDelegate: DropDelegate {
 		return model.acceptInProcessDrop(info: info, target: target)
 	}
 
-	private func updateTarget(_ info: DropInfo) {
+	@discardableResult
+	private func updateTarget(_ info: DropInfo) -> Bool {
 		let halfSpacing = SidebarAppearance.rowSpacing / 2
 		let fraction = min(1, max(0, (info.location.y - halfSpacing) / SidebarAppearance.rowHeight))
-		model.setDropTarget(model.target(for: nodeID, verticalFraction: fraction))
+		let resolved = model.target(for: nodeID, verticalFraction: fraction)
+		model.setDropTarget(resolved)
+		return resolved != nil
 	}
 }

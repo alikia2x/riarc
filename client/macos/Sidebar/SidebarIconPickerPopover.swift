@@ -54,39 +54,18 @@ enum SidebarEmojiCategory: String, CaseIterable, Identifiable {
 
 enum SidebarSymbolCategory: String, CaseIterable, Identifiable {
 	case featured
-	case productivity
-	case tech
-	case communication
-	case media
-	case nature
-	case travel
-	case lifestyle
 
 	var id: String { rawValue }
 
 	var title: String {
 		switch self {
-		case .featured: return "Featured"
-		case .productivity: return "Work & Organization"
-		case .tech: return "Code & Tech"
-		case .communication: return "Communication"
-		case .media: return "Media & Design"
-		case .nature: return "Nature & Weather"
-		case .travel: return "Travel & Places"
-		case .lifestyle: return "Objects & Lifestyle"
+		case .featured: return "Icons"
 		}
 	}
 
 	var barSymbol: String {
 		switch self {
 		case .featured: return "star"
-		case .productivity: return "briefcase"
-		case .tech: return "terminal"
-		case .communication: return "bubble.left"
-		case .media: return "paintpalette"
-		case .nature: return "leaf"
-		case .travel: return "airplane"
-		case .lifestyle: return "gift"
 		}
 	}
 }
@@ -109,11 +88,15 @@ struct SidebarSymbolEntry: Identifiable, Hashable {
 
 enum SidebarIconPickerCatalog {
 	static func isValidSystemSymbol(_ name: String) -> Bool {
-		guard !name.isEmpty else { return false }
-		if ArcCustomSpaceIcon(rawValue: name) != nil {
+		let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return false }
+		if ArcCustomSpaceIcon.resolved(from: trimmed) != nil {
 			return true
 		}
-		return NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil
+		if ArcSpaceIconCatalog.entry(for: trimmed) != nil {
+			return true
+		}
+		return NSImage(systemSymbolName: trimmed, accessibilityDescription: nil) != nil
 	}
 
 	static func containsEmojiScalar(_ text: String) -> Bool {
@@ -161,7 +144,16 @@ enum SidebarIconPickerCatalog {
 		var results: [SidebarSymbolEntry] = []
 		var seen = Set<String>()
 
-		// Direct lookup of any valid macOS SF Symbol name.
+		for entry in validatedSymbols {
+			if seen.contains(entry.name) { continue }
+			let normalizedName = entry.name.replacingOccurrences(of: ".", with: " ")
+			let haystack = "\(entry.name) \(normalizedName) \(entry.keywords)"
+			if tokens.allSatisfy({ haystack.contains($0) }) {
+				seen.insert(entry.name)
+				results.append(entry)
+			}
+		}
+
 		var directCandidates: [String] = [lowered]
 		if tokens.count > 1 {
 			let dotJoined = tokens.joined(separator: ".")
@@ -175,15 +167,6 @@ enum SidebarIconPickerCatalog {
 			results.append(SidebarSymbolEntry(name: candidate, keywords: candidate, category: .featured))
 		}
 
-		for entry in validatedSymbols {
-			if seen.contains(entry.name) { continue }
-			let normalizedName = entry.name.replacingOccurrences(of: ".", with: " ")
-			let haystack = "\(entry.name) \(normalizedName) \(entry.keywords) \(entry.category.title.lowercased())"
-			if tokens.allSatisfy({ haystack.contains($0) }) {
-				seen.insert(entry.name)
-				results.append(entry)
-			}
-		}
 		return results
 	}
 
@@ -192,23 +175,23 @@ enum SidebarIconPickerCatalog {
 	}
 
 	static func symbols(in category: SidebarSymbolCategory) -> [SidebarSymbolEntry] {
-		symbolsByCategory[category] ?? []
+		switch category {
+		case .featured:
+			return validatedSymbols
+		}
 	}
 
 	private static let emojisByCategory: [SidebarEmojiCategory: [SidebarEmojiEntry]] = {
 		Dictionary(grouping: allEmojis, by: \.category)
 	}()
 
-	private static let symbolsByCategory: [SidebarSymbolCategory: [SidebarSymbolEntry]] = {
-		Dictionary(grouping: validatedSymbols, by: \.category)
-	}()
-
 	static let validatedSymbols: [SidebarSymbolEntry] = {
-		var seen = Set<String>()
-		return rawSymbols.filter { entry in
-			guard !seen.contains(entry.name), isValidSystemSymbol(entry.name) else { return false }
-			seen.insert(entry.name)
-			return true
+		ArcSpaceIconCatalog.all.map { entry in
+			SidebarSymbolEntry(
+				name: entry.token,
+				keywords: "\(entry.title.lowercased()) \(entry.arcName.lowercased()) \(entry.keywords)",
+				category: .featured
+			)
 		}
 	}()
 
@@ -889,344 +872,32 @@ enum SidebarIconPickerCatalog {
 			("🇪🇺", "european union eu europe flag")
 		])
 	}()
+}
 
-	private static let rawSymbols: [SidebarSymbolEntry] = {
-		func make(_ category: SidebarSymbolCategory, _ pairs: [(String, String)]) -> [SidebarSymbolEntry] {
-			pairs.map { SidebarSymbolEntry(name: $0.0, keywords: $0.1, category: category) }
-		}
-		return make(.featured, [
-			// Row 1 - Exact 8x7 original macOS Arc solid Space icon set
-			("star.fill", "star favorite featured"),
-			("bookmark.fill", "bookmark save read later"),
-			("heart.fill", "heart love favorite personal"),
-			("flag.fill", "flag goal milestone mark"),
-			("bolt.fill", "bolt lightning fast power energy"),
-			("triangle.fill", "triangle shape delta"),
-			("asterisk", "asterisk star wild"),
-			("bell.fill", "bell notify alert"),
-			// Row 2
-			("lightbulb.fill", "idea lightbulb insight creative"),
-			("arc.shapes", "shapes geometry design creative triangle circle"),
-			("square.grid.2x2.fill", "grid apps dashboard workspace"),
-			("circle.grid.3x3.fill", "dots grid keypad apps"),
-			("square.stack.3d.up.fill", "layers stack design"),
-			("arc.database", "database storage sql server coins"),
-			("square.stack.fill", "stack inbox cards collection"),
-			("arc.copy", "copy tabs stack overlap duplicate"),
-			// Row 3
-			("folder.fill", "folder directory files"),
-			("tray.fill", "tray inbox box"),
-			("calendar", "calendar schedule date event"),
-			("envelope.fill", "mail email inbox message"),
-			("checkmark.square.fill", "checkbox todo task done"),
-			("doc.fill", "document file page note"),
-			("book.fill", "book read library study"),
-			("ellipsis.bubble.fill", "message chat bubble sms"),
-			// Row 4
-			("person.2.fill", "people team group social"),
-			("arc.terminal", "terminal code shell cli dev"),
-			("wrench.and.screwdriver.fill", "tools settings build fix dev"),
-			("square.fill", "square block shape"),
-			("oval.portrait.fill", "oval egg shape"),
-			("circle.fill", "circle dot shape"),
-			("moon.fill", "moon night dark sleep"),
-			("sun.max.fill", "sun day light bright"),
-			// Row 5
-			("arc.planet", "planet saturn space explore universe"),
-			("leaf.fill", "leaf nature eco plant"),
-			("cloud.fill", "cloud sync weather sky"),
-			("pawprint.fill", "paw pet animal dog cat"),
-			("basket.fill", "basket bag shop store shopping"),
-			("gift.fill", "gift present reward"),
-			("bed.double.fill", "bed sleep home rest"),
-			("fork.knife", "food dining restaurant eat"),
-			// Row 6
-			("dumbbell.fill", "gym fitness workout health"),
-			("airplane", "airplane travel flight trip"),
-			("arc.music", "music song audio melody notes fun"),
-			("paintpalette.fill", "art design paint color creative"),
-			("video.fill", "video camera movie call"),
-			("bandage.fill", "health medical bandage"),
-			("arc.code", "code html programming brackets dev"),
-			("baseball.fill", "baseball sports ball"),
-			// Row 7
-			("cloud", "cloud outline sky"),
-			("map.fill", "map location travel guide"),
-			("arc.campfire", "campfire fire outdoor camp flame"),
-			("arc.pizza", "pizza food slice lunch"),
-			("arc.skull", "skull pirate spooky game"),
-			("scroll.fill", "scroll receipt notes document"),
-			("hand.thumbsup.fill", "thumbs up like approve"),
-			("tram.fill", "train transit subway commute")
-		]) + make(.productivity, [
-			("sparkles", "sparkles magic ai default"),
-			("briefcase.fill", "briefcase work job business"),
-			("globe", "globe web internet world"),
-			("bag.fill", "bag shop store shopping"),
-			("flame.fill", "flame fire hot trending"),
-			("music.note", "music single note audio"),
-			("chevron.left.forwardslash.chevron.right", "code slash html programming"),
-			("archivebox.fill", "archive storage box"),
-			("tray.2.fill", "trays inbox organize"),
-			("folder.badge.plus", "new folder"),
-			("doc.text.fill", "text document article"),
-			("doc.richtext.fill", "rich document layout"),
-			("doc.on.doc.fill", "documents copy"),
-			("note.text", "note memo"),
-			("list.bullet", "list tasks outline"),
-			("list.bullet.clipboard.fill", "clipboard checklist"),
-			("checklist", "checklist tasks todo"),
-			("checkmark.circle.fill", "done complete verified"),
-			("pin.fill", "pin tack important"),
-			("paperclip", "attach clip"),
-			("link", "link url chain"),
-			("tag.fill", "tag label price"),
-			("clock.fill", "clock time schedule"),
-			("alarm.fill", "alarm wake timer"),
-			("timer", "timer stopwatch"),
-			("hourglass", "hourglass wait time"),
-			("chart.bar.fill", "bar chart metrics"),
-			("chart.line.uptrend.xyaxis", "growth chart stocks"),
-			("tablecells.fill", "spreadsheet table grid"),
-			("building.2.fill", "company office corporate"),
-			("building.columns.fill", "bank institution government"),
-			("creditcard.fill", "credit card finance pay"),
-			("banknote.fill", "cash money budget"),
-			("dollarsign.circle.fill", "dollar finance money"),
-			("graduationcap.fill", "school university study"),
-			("books.vertical.fill", "library books reading"),
-			("book.closed.fill", "book notebook"),
-			("newspaper.fill", "news press media"),
-			("magazine.fill", "magazine reading"),
-			("eyeglasses", "reading research review"),
-			("magnifyingglass", "search find lookup"),
-			("slider.horizontal.3", "settings controls preferences"),
-			("gearshape.fill", "settings gear config"),
-			("gearshape.2.fill", "system settings gears"),
-			("lock.fill", "lock private secure"),
-			("key.fill", "key password secret"),
-			("shield.fill", "shield security protect"),
-			("checkmark.shield.fill", "verified security safe"),
-			("bell.badge.fill", "notification unread"),
-			("megaphone.fill", "announce marketing"),
-			("target", "goal target focus"),
-			("scope", "focus precision target"),
-			("rosette", "award badge quality"),
-			("trophy.fill", "trophy win goal"),
-			("medal.fill", "medal achievement")
-		]) + make(.tech, [
-			("laptopcomputer", "laptop macbook computer"),
-			("desktopcomputer", "desktop imac monitor"),
-			("display", "monitor screen"),
-			("macbook", "macbook laptop"),
-			("iphone", "phone mobile ios"),
-			("ipad", "tablet ipad"),
-			("applewatch", "watch wearable"),
-			("keyboard.fill", "keyboard type input"),
-			("computermouse.fill", "mouse pointer"),
-			("cpu.fill", "cpu processor chip hardware"),
-			("memorychip.fill", "ram memory chip"),
-			("internaldrive.fill", "disk drive storage"),
-			("externaldrive.fill", "external drive backup"),
-			("server.rack", "server backend infrastructure"),
-			("network", "network internet mesh"),
-			("wifi", "wifi wireless internet"),
-			("antenna.radiowaves.left.and.right", "signal radio broadcast"),
-			("dot.radiowaves.left.and.right", "wireless stream"),
-			("icloud.fill", "cloud sync backup"),
-			("externaldrive.connected.to.line.below.fill", "nas remote storage"),
-			("hammer.fill", "build compile xcode"),
-			("wrench.fill", "wrench repair utility"),
-			("screwdriver.fill", "screwdriver hardware"),
-			("curlybraces", "json code braces"),
-			("chevron.left.slash.chevron.right", "code tags"),
-			("command", "command shortcut mac"),
-			("option", "option key mac"),
-			("power", "power switch"),
-			("battery.100", "battery charge"),
-			("bolt.horizontal.fill", "fast transfer sync"),
-			("qrcode", "qr code scan"),
-			("barcode", "barcode scan"),
-			("ladybug.fill", "bug debug qa"),
-			("ant.fill", "bug ant debug"),
-			("testtube.2", "experiment lab test"),
-			("flask.fill", "science chemistry lab"),
-			("atom", "atom react physics science"),
-			("function", "math function formula"),
-			("sum", "math sum total"),
-			("number", "hashtag number channel"),
-			("wand.and.stars", "magic ai auto"),
-			("brain.head.profile", "ai ml intelligence"),
-			("cube.fill", "3d package container"),
-			("cube.transparent", "3d wireframe model"),
-			("shippingbox.fill", "package release build"),
-			("flowchart.fill", "workflow diagram architecture"),
-			("point.3.connected.trianglepath.dotted", "graph nodes network"),
-			("opticaldisc.fill", "disc media software")
-		]) + make(.communication, [
-			("bubble.left.fill", "chat comment reply"),
-			("bubble.left.and.bubble.right.fill", "conversation forum discuss"),
-			("quote.bubble.fill", "quote review testimonial"),
-			("ellipsis.bubble.fill", "typing chat message"),
-			("phone.fill", "phone call contact"),
-			("video.bubble.left.fill", "video chat call"),
-			("envelope.open.fill", "mail read inbox"),
-			("paperplane.fill", "send telegram share"),
-			("at", "mention email handle"),
-			("person.fill", "person profile user"),
-			("person.crop.circle.fill", "avatar account profile"),
-			("person.3.fill", "team community group"),
-			("person.badge.key.fill", "admin access"),
-			("hand.wave.fill", "hello welcome wave"),
-			("hand.raised.fill", "stop attention hand"),
-			("hands.sparkles.fill", "celebrate thanks"),
-			("heart.text.square.fill", "health feedback note"),
-			("star.bubble.fill", "review rating"),
-			("exclamationmark.bubble.fill", "alert report"),
-			("questionmark.circle.fill", "help faq support"),
-			("info.circle.fill", "info about details"),
-			("lifepreserver.fill", "support help rescue"),
-			("mic.fill", "microphone voice podcast"),
-			("waveform", "voice audio sound"),
-			("speaker.wave.2.fill", "audio sound volume"),
-			("bell.and.waves.left.and.right.fill", "ring alert"),
-			("shareplay", "share collaborate together"),
-			("rectangle.connected.to.line.below", "broadcast share"),
-			("globe.americas.fill", "world americas"),
-			("globe.europe.africa.fill", "world europe africa"),
-			("globe.asia.australia.fill", "world asia pacific"),
-			("translate", "language translate")
-		]) + make(.media, [
-			("play.fill", "play video start"),
-			("play.rectangle.fill", "youtube video stream"),
-			("film.fill", "film cinema movie"),
-			("tv.fill", "tv television show"),
-			("popcorn.fill", "movies cinema watch"),
-			("ticket.fill", "ticket show event"),
-			("camera.fill", "camera photography"),
-			("photo.fill", "photo image gallery"),
-			("photo.on.rectangle.angled", "photos album"),
-			("sparkles.rectangle.stack.fill", "memories gallery"),
-			("paintbrush.fill", "brush design art"),
-			("paintbrush.pointed.fill", "fine art draw"),
-			("pencil", "pencil write sketch"),
-			("pencil.and.outline", "edit draft"),
-			("highlighter", "highlight mark"),
-			("lasso", "select design"),
-			("eyedropper", "color picker"),
-			("swatchpalette.fill", "colors swatches theme"),
-			("wand.and.rays", "magic retouch"),
-			("crop", "crop edit photo"),
-			("camera.filters", "filters color"),
-			("music.note.list", "playlist music"),
-			("music.quarternote.3", "music album"),
-			("headphones", "headphones listen podcast"),
-			("hifispeaker.fill", "speaker stereo"),
-			("guitars.fill", "guitar band music"),
-			("pianokeys", "piano music"),
-			("theatermasks.fill", "theater drama arts"),
-			("gamecontroller.fill", "gaming console play"),
-			("dice.fill", "board games luck"),
-			("puzzlepiece.fill", "puzzle extension plugin"),
-			("puzzlepiece.extension.fill", "extension addon")
-		]) + make(.nature, [
-			("sun.horizon.fill", "sunrise sunset morning"),
-			("sunrise.fill", "sunrise dawn"),
-			("sunset.fill", "sunset dusk"),
-			("moon.stars.fill", "night stars astronomy"),
-			("cloud.sun.fill", "partly cloudy weather"),
-			("cloud.rain.fill", "rain weather"),
-			("cloud.bolt.fill", "storm thunder lightning"),
-			("cloud.snow.fill", "snow winter"),
-			("wind", "wind breeze air"),
-			("snowflake", "snow ice winter"),
-			("rainbow", "rainbow colorful"),
-			("drop.fill", "water drop liquid"),
-			("humidity.fill", "water humidity"),
-			("thermometer.medium", "temperature weather"),
-			("tornado", "storm weather"),
-			("hurricane", "cyclone weather"),
-			("tree.fill", "tree forest park"),
-			("carrot.fill", "vegetable food"),
-			("camera.macro", "flower macro nature"),
-			("allergens", "pollen nature"),
-			("hare.fill", "rabbit fast animal"),
-			("tortoise.fill", "turtle slow animal"),
-			("bird.fill", "bird fly nature"),
-			("fish.fill", "fish ocean sea"),
-			("lizard.fill", "lizard reptile"),
-			("cat.fill", "cat pet"),
-			("dog.fill", "dog pet"),
-			("mountain.2.fill", "mountains hike outdoor"),
-			("water.waves", "ocean sea waves"),
-			("fossil.shell.fill", "shell beach")
-		]) + make(.travel, [
-			("airplane.departure", "flight depart travel"),
-			("airplane.arrival", "flight arrive travel"),
-			("car.2.fill", "traffic cars drive"),
-			("bus.fill", "bus transit"),
-			("bicycle", "bike cycle ride"),
-			("scooter", "scooter commute"),
-			("ferry.fill", "ferry boat sea"),
-			("sailboat.fill", "sailing yacht ocean"),
-			("fuelpump.fill", "gas station fuel"),
-			("ev.charger.fill", "electric vehicle charge"),
-			("parkingsign.circle.fill", "parking car"),
-			("mappin.and.ellipse", "location pin place"),
-			("location.fill", "gps navigate arrow"),
-			("location.north.line.fill", "compass north"),
-			("safari.fill", "compass explore web"),
-			("signpost.right.fill", "direction guide"),
-			("binoculars.fill", "explore scout watch"),
-			("suitcase.fill", "luggage trip vacation"),
-			("suitcase.rolling.fill", "travel luggage"),
-			("backpack.fill", "backpack hike school"),
-			("tent.fill", "camping outdoor"),
-			("beach.umbrella.fill", "beach summer vacation"),
-			("house.fill", "home house"),
-			("house.lodge.fill", "cabin retreat"),
-			("building.fill", "building city"),
-			("storefront.fill", "shop store local"),
-			("cart.fill", "shopping cart ecommerce"),
-			("basket.fill", "groceries basket")
-		]) + make(.lifestyle, [
-			("cup.and.saucer.fill", "coffee cafe tea"),
-			("mug.fill", "mug hot drink"),
-			("wineglass.fill", "wine bar drink"),
-			("birthday.cake.fill", "cake celebrate birthday"),
-			("takeoutbag.and.cup.and.straw.fill", "takeout food lunch"),
-			("frying.pan.fill", "cooking recipe kitchen"),
-			("carrot", "healthy food"),
-			("heart.circle.fill", "health wellness"),
-			("figure.walk", "walk fitness"),
-			("figure.run", "run jog cardio"),
-			("figure.mind.and.body", "yoga meditate zen"),
-			("figure.hiking", "hike trail"),
-			("sportscourt.fill", "sports court"),
-			("soccerball", "soccer football"),
-			("basketball.fill", "basketball"),
-			("tennisball.fill", "tennis"),
-			("football.fill", "football"),
-			("volleyball.fill", "volleyball"),
-			("tshirt.fill", "fashion clothes"),
-			("shoeprints.fill", "steps walk"),
-			("crown.fill", "king queen vip"),
-			("diamond.fill", "diamond gem luxury"),
-			("seal.fill", "badge stamp"),
-			("hexagon.fill", "hexagon shape"),
-			("pentagon.fill", "pentagon shape"),
-			("octagon.fill", "octagon shape"),
-			("capsule.fill", "capsule pill shape"),
-			("rhombus.fill", "rhombus shape"),
-			("infinity", "infinity endless"),
-			("command.circle.fill", "command shortcuts"),
-			("lamp.desk.fill", "desk study workspace"),
-			("sofa.fill", "living room relax"),
-			("chair.lounge.fill", "relax chair"),
-			("washer.fill", "home chores"),
-			("umbrella.fill", "umbrella rain")
-		])
-	}()
+// MARK: - Popover Layout Metrics (1:1 Original Arc CustomInfoPickerConstants)
+
+enum SidebarIconPickerLayout {
+	static let popoverWidth: CGFloat = 272
+
+	// Icon tab: 8x7 fixed grid matching Original Arc (`30x30` cells, `2pt` gap).
+	// Width check: 8 * 30 + 7 * 2 = 254pt; 272 - 254 = 18pt (9pt horizontal margin per side).
+	static let iconColumns: Int = ArcSpaceIconCatalog.columns
+	static let iconRows: Int = ArcSpaceIconCatalog.rows
+	static let iconCellSize: CGFloat = 30
+	static let iconSpacing: CGFloat = 2
+	static let iconGlyphSize: CGFloat = 15
+	static let iconHorizontalPadding: CGFloat = 9
+	static let iconGridWidth: CGFloat = CGFloat(iconColumns) * iconCellSize + CGFloat(iconColumns - 1) * iconSpacing
+	static let iconGridHeight: CGFloat = CGFloat(iconRows) * iconCellSize + CGFloat(iconRows - 1) * iconSpacing
+
+	// Emoji tab: 7-column scrollable grid with native AppKit hit-testing.
+	// Width check: 7 * 34 + 6 * 2 = 250pt; 272 - 250 = 22pt (11pt horizontal margin per side).
+	static let emojiColumns: Int = 7
+	static let emojiCellSize: CGFloat = 34
+	static let emojiSpacing: CGFloat = 2
+	static let emojiScrollHeight: CGFloat = 214
+	static let emojiGridWidth: CGFloat = CGFloat(emojiColumns) * emojiCellSize + CGFloat(emojiColumns - 1) * emojiSpacing
+	static let emojiHorizontalInset: CGFloat = (popoverWidth - emojiGridWidth) * 0.5
 }
 
 struct SidebarIconPickerPopover: View {
@@ -1243,7 +914,8 @@ struct SidebarIconPickerPopover: View {
 	@State private var activeTab: SidebarIconPickerTab
 	@State private var searchQuery = ""
 	@State private var activeEmojiCategory: SidebarEmojiCategory = .smileys
-	@State private var activeSymbolCategory: SidebarSymbolCategory = .featured
+	@State private var emojiScrollTarget: SidebarEmojiCategory?
+	@State private var emojiScrollRequestID: Int = 0
 
 	init(
 		selectedIcon: Binding<String>,
@@ -1264,6 +936,7 @@ struct SidebarIconPickerPopover: View {
 		self.onSelect = onSelect
 		self.onReset = onReset
 		self.onTintChange = onTintChange
+
 		let resolvedInitial: SidebarIconPickerTab
 		if let initialTab {
 			resolvedInitial = initialTab
@@ -1291,86 +964,44 @@ struct SidebarIconPickerPopover: View {
 		SidebarIconPickerCatalog.searchEmojis(query: searchQuery)
 	}
 
-	private var filteredSymbols: [SidebarSymbolEntry] {
-		SidebarIconPickerCatalog.searchSymbols(query: searchQuery)
-	}
-
-	private let emojiColumns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 7)
-	private let symbolColumns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 8)
-
 	var body: some View {
 		VStack(spacing: 0) {
 			headerBar
-				.padding(.top, 12)
-				.padding(.horizontal, 12)
-				.padding(.bottom, 10)
-
-			searchBar
-				.padding(.horizontal, 12)
+				.padding(.top, 10)
+				.padding(.horizontal, 10)
 				.padding(.bottom, 8)
 
 			if activeTab == .emoji {
+				emojiSearchBar
+					.padding(.horizontal, 10)
+					.padding(.bottom, 6)
 				emojiGridBody
 			} else {
-				symbolGridBody
+				iconGridBody
 			}
 
 			if let colorTintHex {
 				Divider()
 					.opacity(0.6)
 				folderTintBar(selection: colorTintHex)
-					.padding(.horizontal, 12)
+					.padding(.horizontal, 10)
 					.padding(.vertical, 8)
 			}
 		}
-		.frame(width: 294)
+		.frame(width: SidebarIconPickerLayout.popoverWidth)
 	}
 
 	private var headerBar: some View {
 		ZStack {
-			HStack(spacing: 0) {
+			Picker("", selection: $activeTab) {
 				ForEach(SidebarIconPickerTab.allCases, id: \.self) { tab in
-					let selected = activeTab == tab
-					Button {
-						activeTab = tab
-					} label: {
-						Text(tab.title)
-							.font(.system(size: 13, weight: selected ? .semibold : .medium))
-							.foregroundColor(
-								selected
-									? .white
-									: Color.primary.opacity(isDarkSurface ? 0.86 : 0.78)
-							)
-							.frame(width: 68, height: 28)
-							.background(
-								RoundedRectangle(cornerRadius: 7, style: .continuous)
-									.fill(
-										selected
-											? Color(red: 0.05, green: 0.50, blue: 1.0)
-											: Color.clear
-									)
-							)
-							.overlay(
-								RoundedRectangle(cornerRadius: 7, style: .continuous)
-									.strokeBorder(
-										selected
-											? Color(red: 0.25, green: 0.65, blue: 1.0).opacity(0.55)
-											: Color.clear,
-										lineWidth: 1.5
-									)
-							)
-							.contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-					}
-					.buttonStyle(.plain)
-					.focusable(false)
-					.accessibilityLabel(Text(tab.title))
+					Text(tab.title).tag(tab)
 				}
 			}
-			.padding(2)
-			.background(
-				RoundedRectangle(cornerRadius: 9, style: .continuous)
-					.fill(Color.primary.opacity(isDarkSurface ? 0.14 : 0.08))
-			)
+			.pickerStyle(.segmented)
+			.labelsHidden()
+			.controlSize(.regular)
+			.frame(width: 132)
 
 			if showsReset {
 				HStack {
@@ -1387,30 +1018,47 @@ struct SidebarIconPickerPopover: View {
 				}
 			}
 		}
+		.frame(height: 22)
 	}
 
-	private var searchBar: some View {
+	private var iconGridBody: some View {
+		ArcIconPickerGridRepresentable(
+			entries: ArcSpaceIconCatalog.all,
+			selectedToken: ArcSpaceIconCatalog.canonicalToken(for: selectedIcon),
+			isDarkSurface: isDarkSurface,
+			onSelect: { token in
+				selectedIcon = token
+				onSelect(token)
+			}
+		)
+		.frame(
+			width: SidebarIconPickerLayout.iconGridWidth,
+			height: SidebarIconPickerLayout.iconGridHeight
+		)
+		.padding(.horizontal, SidebarIconPickerLayout.iconHorizontalPadding)
+		.padding(.top, 2)
+		.padding(.bottom, 10)
+	}
+
+	private var emojiSearchBar: some View {
 		HStack(spacing: 6) {
 			Image(systemName: "magnifyingglass")
-				.font(.system(size: 12.5, weight: .medium))
+				.font(.system(size: 12, weight: .medium))
 				.foregroundColor(.secondary)
 
-			TextField(
-				activeTab == .emoji ? "Search" : "Search icons or SF Symbol...",
-				text: $searchQuery
-			)
-			.textFieldStyle(.plain)
-			.font(.system(size: 13))
-			.onSubmit {
-				commitTopSearchResult()
-			}
+			TextField("Search", text: $searchQuery)
+				.textFieldStyle(.plain)
+				.font(.system(size: 12.5))
+				.onSubmit {
+					commitTopEmojiSearchResult()
+				}
 
 			if !searchQuery.isEmpty {
 				Button {
 					searchQuery = ""
 				} label: {
 					Image(systemName: "xmark.circle.fill")
-						.font(.system(size: 12))
+						.font(.system(size: 11.5))
 						.foregroundColor(.secondary.opacity(0.8))
 				}
 				.buttonStyle(.plain)
@@ -1418,208 +1066,113 @@ struct SidebarIconPickerPopover: View {
 				.accessibilityLabel(Text("Clear Search"))
 			}
 		}
-		.padding(.horizontal, 9)
-		.frame(height: 30)
+		.padding(.horizontal, 8)
+		.frame(height: 28)
 		.background(
-			RoundedRectangle(cornerRadius: 8, style: .continuous)
-				.fill(isDarkSurface ? Color.black.opacity(0.32) : Color.black.opacity(0.06))
+			RoundedRectangle(cornerRadius: 7, style: .continuous)
+				.fill(isDarkSurface ? Color.black.opacity(0.30) : Color.black.opacity(0.06))
 		)
 		.overlay(
-			RoundedRectangle(cornerRadius: 8, style: .continuous)
+			RoundedRectangle(cornerRadius: 7, style: .continuous)
 				.strokeBorder(Color.primary.opacity(isDarkSurface ? 0.10 : 0.08), lineWidth: 0.5)
 		)
 	}
 
 	private var emojiGridBody: some View {
-		ScrollViewReader { proxy in
-			VStack(spacing: 0) {
-				ScrollView(.vertical) {
-					if trimmedQuery.isEmpty {
-						LazyVStack(alignment: .leading, spacing: 8) {
-							ForEach(SidebarEmojiCategory.allCases) { category in
-								let entries = SidebarIconPickerCatalog.emojis(in: category)
-								VStack(alignment: .leading, spacing: 4) {
-									if category != .smileys {
-										Text(category.title)
-											.font(.system(size: 11, weight: .semibold))
-											.foregroundColor(.secondary)
-											.padding(.horizontal, 4)
-											.padding(.top, 4)
-									}
-									LazyVGrid(columns: emojiColumns, spacing: 3) {
-										ForEach(entries) { entry in
-											EmojiGridCell(
-												emoji: entry.emoji,
-												isSelected: selectedIcon == entry.emoji,
-												isDarkSurface: isDarkSurface
-											) {
-												selectedIcon = entry.emoji
-												onSelect(entry.emoji)
-											}
-										}
-									}
-								}
-								.id(category.id)
-							}
-						}
-						.padding(.horizontal, 10)
-						.padding(.vertical, 4)
-					} else if filteredEmojis.isEmpty {
-						emptySearchState(message: "No matching emojis")
-					} else {
-						LazyVGrid(columns: emojiColumns, spacing: 3) {
-							ForEach(filteredEmojis) { entry in
-								EmojiGridCell(
-									emoji: entry.emoji,
-									isSelected: selectedIcon == entry.emoji,
-									isDarkSurface: isDarkSurface
-								) {
-									selectedIcon = entry.emoji
-									onSelect(entry.emoji)
-								}
-							}
-						}
-						.padding(.horizontal, 10)
-						.padding(.vertical, 4)
-					}
+		VStack(spacing: 0) {
+			if !trimmedQuery.isEmpty && filteredEmojis.isEmpty {
+				VStack(spacing: 6) {
+					Image(systemName: "magnifyingglass")
+						.font(.system(size: 18, weight: .regular))
+						.foregroundColor(.secondary.opacity(0.6))
+					Text("No matching emojis")
+						.font(.system(size: 12))
+						.foregroundColor(.secondary)
 				}
-				.frame(height: 220)
+				.frame(maxWidth: .infinity)
+				.frame(height: SidebarIconPickerLayout.emojiScrollHeight)
+			} else {
+				ArcEmojiPickerGridRepresentable(
+					sections: emojiSections,
+					selectedEmoji: selectedIcon,
+					isDarkSurface: isDarkSurface,
+					scrollTargetCategory: emojiScrollTarget,
+					scrollRequestID: emojiScrollRequestID,
+					onVisibleCategoryChange: { category in
+						if activeEmojiCategory != category {
+							activeEmojiCategory = category
+						}
+					},
+					onSelect: { emoji in
+						selectedIcon = emoji
+						onSelect(emoji)
+					}
+				)
+				.frame(
+					width: SidebarIconPickerLayout.popoverWidth,
+					height: SidebarIconPickerLayout.emojiScrollHeight
+				)
+			}
 
-				if trimmedQuery.isEmpty {
-					Divider()
-						.opacity(0.6)
-					HStack(spacing: 2) {
-						ForEach(SidebarEmojiCategory.allCases) { category in
-							let isActive = activeEmojiCategory == category
-							Button {
-								activeEmojiCategory = category
-								withAnimation(.easeInOut(duration: 0.16)) {
-									proxy.scrollTo(category.id, anchor: .top)
-								}
-							} label: {
-								Image(systemName: category.barSymbol)
-									.font(.system(size: 13.5, weight: isActive ? .semibold : .regular))
-									.foregroundColor(
-										isActive
-											? Color.primary
-											: Color.secondary.opacity(0.85)
-									)
-									.frame(maxWidth: .infinity)
-									.frame(height: 28)
-									.background(
-										RoundedRectangle(cornerRadius: 6, style: .continuous)
-											.fill(isActive ? Color.primary.opacity(isDarkSurface ? 0.14 : 0.09) : Color.clear)
-									)
-									.contentShape(Rectangle())
-							}
-							.buttonStyle(.plain)
-							.focusable(false)
-							.help(category.title)
-							.accessibilityLabel(Text(category.title))
+			if trimmedQuery.isEmpty {
+				Divider()
+					.opacity(0.6)
+				HStack(spacing: 2) {
+					ForEach(SidebarEmojiCategory.allCases) { category in
+						let isActive = activeEmojiCategory == category
+						Button {
+							activeEmojiCategory = category
+							emojiScrollTarget = category
+							emojiScrollRequestID += 1
+						} label: {
+							Image(systemName: category.barSymbol)
+								.font(.system(size: 13, weight: isActive ? .semibold : .regular))
+								.foregroundColor(
+									isActive
+										? Color.primary
+										: Color.secondary.opacity(0.85)
+								)
+								.frame(maxWidth: .infinity)
+								.frame(height: 26)
+								.background(
+									RoundedRectangle(cornerRadius: 6, style: .continuous)
+										.fill(
+											isActive
+												? Color.primary.opacity(isDarkSurface ? 0.14 : 0.09)
+												: Color.clear
+										)
+								)
+								.contentShape(Rectangle())
 						}
+						.buttonStyle(.plain)
+						.focusable(false)
+						.help(category.title)
+						.accessibilityLabel(Text(category.title))
 					}
-					.padding(.horizontal, 8)
-					.padding(.vertical, 6)
 				}
+				.padding(.horizontal, 8)
+				.padding(.vertical, 5)
 			}
 		}
 	}
 
-	private var symbolGridBody: some View {
-		ScrollViewReader { proxy in
-			VStack(spacing: 0) {
-				ScrollView(.vertical) {
-					if trimmedQuery.isEmpty {
-						LazyVStack(alignment: .leading, spacing: 8) {
-							ForEach(SidebarSymbolCategory.allCases) { category in
-								let entries = SidebarIconPickerCatalog.symbols(in: category)
-								if !entries.isEmpty {
-									VStack(alignment: .leading, spacing: 4) {
-										if category != .featured {
-											Text(category.title)
-												.font(.system(size: 11, weight: .semibold))
-												.foregroundColor(.secondary)
-												.padding(.horizontal, 4)
-												.padding(.top, 4)
-										}
-										LazyVGrid(columns: symbolColumns, spacing: 2) {
-											ForEach(entries) { entry in
-												SymbolGridCell(
-													symbolName: entry.name,
-													isSelected: selectedIcon == entry.name,
-													isDarkSurface: isDarkSurface
-												) {
-													selectedIcon = entry.name
-													onSelect(entry.name)
-												}
-											}
-										}
-									}
-									.id(category.id)
-								}
-							}
-						}
-						.padding(.horizontal, 10)
-						.padding(.vertical, 4)
-					} else if filteredSymbols.isEmpty {
-						emptySearchState(message: "No matching icons")
-					} else {
-						LazyVGrid(columns: symbolColumns, spacing: 2) {
-							ForEach(filteredSymbols) { entry in
-								SymbolGridCell(
-									symbolName: entry.name,
-									isSelected: selectedIcon == entry.name,
-									isDarkSurface: isDarkSurface
-								) {
-									selectedIcon = entry.name
-									onSelect(entry.name)
-								}
-							}
-						}
-						.padding(.horizontal, 10)
-						.padding(.vertical, 4)
-					}
-				}
-				.frame(height: 242)
-
-				if trimmedQuery.isEmpty {
-					Divider()
-						.opacity(0.6)
-					HStack(spacing: 2) {
-						ForEach(SidebarSymbolCategory.allCases) { category in
-							let isActive = activeSymbolCategory == category
-							Button {
-								activeSymbolCategory = category
-								withAnimation(.easeInOut(duration: 0.16)) {
-									proxy.scrollTo(category.id, anchor: .top)
-								}
-							} label: {
-								Image(systemName: category.barSymbol)
-									.font(.system(size: 13, weight: isActive ? .semibold : .regular))
-									.foregroundColor(
-										isActive
-											? Color.primary
-											: Color.secondary.opacity(0.85)
-									)
-									.frame(maxWidth: .infinity)
-									.frame(height: 28)
-									.background(
-										RoundedRectangle(cornerRadius: 6, style: .continuous)
-											.fill(isActive ? Color.primary.opacity(isDarkSurface ? 0.14 : 0.09) : Color.clear)
-									)
-									.contentShape(Rectangle())
-							}
-							.buttonStyle(.plain)
-							.focusable(false)
-							.help(category.title)
-							.accessibilityLabel(Text(category.title))
-						}
-					}
-					.padding(.horizontal, 8)
-					.padding(.vertical, 6)
-				}
+	private var emojiSections: [ArcEmojiGridSection] {
+		if trimmedQuery.isEmpty {
+			return SidebarEmojiCategory.allCases.map { category in
+				ArcEmojiGridSection(
+					category: category,
+					title: category == .smileys ? nil : category.title,
+					emojis: SidebarIconPickerCatalog.emojis(in: category).map(\.emoji)
+				)
 			}
 		}
+		return [
+			ArcEmojiGridSection(
+				category: .smileys,
+				title: nil,
+				emojis: filteredEmojis.map(\.emoji)
+			)
+		]
 	}
 
 	private func folderTintBar(selection: Binding<String?>) -> some View {
@@ -1661,112 +1214,639 @@ struct SidebarIconPickerPopover: View {
 		}
 	}
 
-	private func emptySearchState(message: String) -> some View {
-		VStack(spacing: 6) {
-			Image(systemName: "magnifyingglass")
-				.font(.system(size: 18, weight: .regular))
-				.foregroundColor(.secondary.opacity(0.6))
-			Text(message)
-				.font(.system(size: 12))
-				.foregroundColor(.secondary)
-		}
-		.frame(maxWidth: .infinity)
-		.frame(height: 180)
+	private func commitTopEmojiSearchResult() {
+		guard !trimmedQuery.isEmpty, let first = filteredEmojis.first else { return }
+		selectedIcon = first.emoji
+		onSelect(first.emoji)
+	}
+}
+
+// MARK: - Native AppKit 8x7 Space Icon Grid (1:1 Pixel-Exact Hover & Click Tracking)
+
+private struct ArcIconPickerGridRepresentable: NSViewRepresentable {
+	let entries: [ArcSpaceIconCatalog.Entry]
+	let selectedToken: String
+	let isDarkSurface: Bool
+	let onSelect: (String) -> Void
+
+	func makeNSView(context: Context) -> ArcIconPickerGridNSView {
+		let view = ArcIconPickerGridNSView(frame: CGRect(
+			x: 0,
+			y: 0,
+			width: SidebarIconPickerLayout.iconGridWidth,
+			height: SidebarIconPickerLayout.iconGridHeight
+		))
+		view.entries = entries
+		view.selectedToken = selectedToken
+		view.isDarkSurface = isDarkSurface
+		view.onSelect = onSelect
+		return view
 	}
 
-	private func commitTopSearchResult() {
-		guard !trimmedQuery.isEmpty else { return }
-		if activeTab == .emoji, let first = filteredEmojis.first {
-			selectedIcon = first.emoji
-			onSelect(first.emoji)
-		} else if activeTab == .icon, let first = filteredSymbols.first {
-			selectedIcon = first.name
-			onSelect(first.name)
+	func updateNSView(_ nsView: ArcIconPickerGridNSView, context: Context) {
+		nsView.entries = entries
+		nsView.selectedToken = selectedToken
+		nsView.isDarkSurface = isDarkSurface
+		nsView.onSelect = onSelect
+		nsView.needsDisplay = true
+	}
+}
+
+/// Flipped AppKit grid view that owns drawing, hover tracking, and click hit-testing from
+/// the exact same cell geometry so cursor coordinates and hover highlights never drift
+/// inside macOS `NSPopover` containers.
+private final class ArcIconPickerGridNSView: NSView {
+	var entries: [ArcSpaceIconCatalog.Entry] = [] {
+		didSet {
+			if entries != oldValue {
+				needsDisplay = true
+			}
+		}
+	}
+	var selectedToken: String = "" {
+		didSet {
+			if selectedToken != oldValue {
+				needsDisplay = true
+			}
+		}
+	}
+	var isDarkSurface: Bool = false {
+		didSet {
+			if isDarkSurface != oldValue {
+				needsDisplay = true
+			}
+		}
+	}
+	var onSelect: ((String) -> Void)?
+
+	private var hoveredIndex: Int? {
+		didSet {
+			if hoveredIndex != oldValue {
+				updateToolTipForHoveredIndex()
+				needsDisplay = true
+			}
+		}
+	}
+	private var pressedIndex: Int? {
+		didSet {
+			if pressedIndex != oldValue {
+				needsDisplay = true
+			}
+		}
+	}
+	private var trackingArea: NSTrackingArea?
+
+	override var isFlipped: Bool { true }
+
+	override var intrinsicContentSize: NSSize {
+		NSSize(
+			width: SidebarIconPickerLayout.iconGridWidth,
+			height: SidebarIconPickerLayout.iconGridHeight
+		)
+	}
+
+	override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+		true
+	}
+
+	override func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		refreshHoverFromCurrentPointer()
+	}
+
+	override func updateTrackingAreas() {
+		super.updateTrackingAreas()
+		if let existing = trackingArea {
+			removeTrackingArea(existing)
+		}
+		let area = NSTrackingArea(
+			rect: .zero,
+			options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+			owner: self,
+			userInfo: nil
+		)
+		addTrackingArea(area)
+		trackingArea = area
+		refreshHoverFromCurrentPointer()
+	}
+
+	override func mouseEntered(with event: NSEvent) {
+		updateHover(with: event)
+	}
+
+	override func mouseMoved(with event: NSEvent) {
+		updateHover(with: event)
+	}
+
+	override func mouseExited(with event: NSEvent) {
+		hoveredIndex = nil
+	}
+
+	override func mouseDown(with event: NSEvent) {
+		let point = convert(event.locationInWindow, from: nil)
+		let index = iconIndex(at: point)
+		pressedIndex = index
+		hoveredIndex = index
+	}
+
+	override func mouseDragged(with event: NSEvent) {
+		updateHover(with: event)
+	}
+
+	override func mouseUp(with event: NSEvent) {
+		let point = convert(event.locationInWindow, from: nil)
+		let releaseIndex = iconIndex(at: point)
+		let startedIndex = pressedIndex
+		pressedIndex = nil
+		hoveredIndex = releaseIndex
+
+		guard let target = releaseIndex, target == startedIndex, entries.indices.contains(target) else {
+			return
+		}
+		onSelect?(entries[target].token)
+	}
+
+	private func updateHover(with event: NSEvent) {
+		let point = convert(event.locationInWindow, from: nil)
+		hoveredIndex = iconIndex(at: point)
+	}
+
+	private func refreshHoverFromCurrentPointer() {
+		guard let window else {
+			hoveredIndex = nil
+			return
+		}
+		let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+		hoveredIndex = iconIndex(at: point)
+	}
+
+	private func updateToolTipForHoveredIndex() {
+		if let idx = hoveredIndex, entries.indices.contains(idx) {
+			toolTip = entries[idx].title
+		} else {
+			toolTip = nil
+		}
+	}
+
+	private func cellRect(at index: Int) -> CGRect {
+		let cols = SidebarIconPickerLayout.iconColumns
+		let cell = SidebarIconPickerLayout.iconCellSize
+		let gap = SidebarIconPickerLayout.iconSpacing
+		let row = index / cols
+		let col = index % cols
+		return CGRect(
+			x: CGFloat(col) * (cell + gap),
+			y: CGFloat(row) * (cell + gap),
+			width: cell,
+			height: cell
+		)
+	}
+
+	private func iconIndex(at point: CGPoint) -> Int? {
+		guard bounds.contains(point) else { return nil }
+		let cols = SidebarIconPickerLayout.iconColumns
+		let cell = SidebarIconPickerLayout.iconCellSize
+		let gap = SidebarIconPickerLayout.iconSpacing
+		let stride = cell + gap
+
+		let col = Int(floor(point.x / stride))
+		let row = Int(floor(point.y / stride))
+		guard col >= 0, col < cols, row >= 0 else { return nil }
+
+		let index = row * cols + col
+		guard entries.indices.contains(index) else { return nil }
+		return cellRect(at: index).contains(point) ? index : nil
+	}
+
+	override func draw(_ dirtyRect: NSRect) {
+		guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+
+		let selectedFill: CGColor = isDarkSurface
+			? NSColor.white.withAlphaComponent(0.24).cgColor
+			: NSColor.black.withAlphaComponent(0.14).cgColor
+		let hoverFill: CGColor = isDarkSurface
+			? NSColor.white.withAlphaComponent(0.14).cgColor
+			: NSColor.black.withAlphaComponent(0.08).cgColor
+		let pressedFill: CGColor = isDarkSurface
+			? NSColor.white.withAlphaComponent(0.20).cgColor
+			: NSColor.black.withAlphaComponent(0.12).cgColor
+
+		let activeGlyphColor: CGColor = isDarkSurface
+			? NSColor.white.withAlphaComponent(0.96).cgColor
+			: NSColor.black.withAlphaComponent(0.88).cgColor
+		let idleGlyphColor: CGColor = isDarkSurface
+			? NSColor.white.withAlphaComponent(0.86).cgColor
+			: NSColor.black.withAlphaComponent(0.72).cgColor
+
+		let glyphSize = SidebarIconPickerLayout.iconGlyphSize
+
+		for (index, entry) in entries.enumerated() {
+			let rect = cellRect(at: index)
+			guard rect.intersects(dirtyRect) else { continue }
+
+			let isSelected = !selectedToken.isEmpty && entry.token == selectedToken
+			let isHovered = hoveredIndex == index
+			let isPressed = pressedIndex == index && isHovered
+
+			let fillColor: CGColor?
+			if isSelected {
+				fillColor = selectedFill
+			} else if isPressed {
+				fillColor = pressedFill
+			} else if isHovered {
+				fillColor = hoverFill
+			} else {
+				fillColor = nil
+			}
+
+			if let fillColor {
+				let bgPath = CGPath(roundedRect: rect, cornerWidth: 6, cornerHeight: 6, transform: nil)
+				ctx.setFillColor(fillColor)
+				ctx.addPath(bgPath)
+				ctx.fillPath()
+			}
+
+			let glyphRect = CGRect(
+				x: rect.midX - glyphSize * 0.5,
+				y: rect.midY - glyphSize * 0.5,
+				width: glyphSize,
+				height: glyphSize
+			)
+			ArcSpaceIconGlyphRenderer.draw(
+				iconName: entry.token,
+				in: ctx,
+				rect: glyphRect,
+				fillColor: (isSelected || isHovered) ? activeGlyphColor : idleGlyphColor
+			)
 		}
 	}
 }
 
-private struct EmojiGridCell: View {
-	let emoji: String
-	let isSelected: Bool
-	let isDarkSurface: Bool
-	let action: () -> Void
-	@State private var hovered = false
+// MARK: - Native AppKit Scrollable Emoji Grid (1:1 Pixel-Exact Hover & Click Tracking)
 
-	var body: some View {
-		Button(action: action) {
-			Text(emoji)
-				.font(.system(size: 22))
-				.frame(width: 34, height: 34)
-				.background(
-					RoundedRectangle(cornerRadius: 7, style: .continuous)
-						.fill(cellFill)
+private struct ArcEmojiGridSection: Equatable {
+	let category: SidebarEmojiCategory
+	let title: String?
+	let emojis: [String]
+}
+
+private struct ArcEmojiPickerGridRepresentable: NSViewRepresentable {
+	let sections: [ArcEmojiGridSection]
+	let selectedEmoji: String
+	let isDarkSurface: Bool
+	let scrollTargetCategory: SidebarEmojiCategory?
+	let scrollRequestID: Int
+	let onVisibleCategoryChange: (SidebarEmojiCategory) -> Void
+	let onSelect: (String) -> Void
+
+	func makeCoordinator() -> Coordinator {
+		Coordinator()
+	}
+
+	func makeNSView(context: Context) -> NSScrollView {
+		let scrollView = NSScrollView(frame: CGRect(
+			x: 0,
+			y: 0,
+			width: SidebarIconPickerLayout.popoverWidth,
+			height: SidebarIconPickerLayout.emojiScrollHeight
+		))
+		scrollView.drawsBackground = false
+		scrollView.hasVerticalScroller = true
+		scrollView.hasHorizontalScroller = false
+		scrollView.autohidesScrollers = true
+		scrollView.scrollerStyle = .overlay
+		scrollView.contentView.postsBoundsChangedNotifications = true
+
+		let documentView = ArcEmojiGridDocumentNSView(frame: scrollView.bounds)
+		documentView.isDarkSurface = isDarkSurface
+		documentView.selectedEmoji = selectedEmoji
+		documentView.onSelect = onSelect
+		documentView.updateSections(sections, viewportWidth: SidebarIconPickerLayout.popoverWidth)
+		scrollView.documentView = documentView
+
+		context.coordinator.attach(
+			scrollView: scrollView,
+			documentView: documentView,
+			onVisibleCategoryChange: onVisibleCategoryChange
+		)
+		return scrollView
+	}
+
+	func updateNSView(_ scrollView: NSScrollView, context: Context) {
+		guard let documentView = scrollView.documentView as? ArcEmojiGridDocumentNSView else { return }
+		context.coordinator.onVisibleCategoryChange = onVisibleCategoryChange
+		documentView.isDarkSurface = isDarkSurface
+		documentView.selectedEmoji = selectedEmoji
+		documentView.onSelect = onSelect
+		documentView.updateSections(sections, viewportWidth: SidebarIconPickerLayout.popoverWidth)
+
+		if context.coordinator.lastHandledScrollRequestID != scrollRequestID {
+			context.coordinator.lastHandledScrollRequestID = scrollRequestID
+			if let category = scrollTargetCategory,
+			   let targetY = documentView.sectionTopY(for: category) {
+				let maxScrollY = max(0, documentView.frame.height - scrollView.contentView.bounds.height)
+				let clampedY = min(max(0, targetY), maxScrollY)
+				scrollView.contentView.scroll(to: CGPoint(x: 0, y: clampedY))
+				scrollView.reflectScrolledClipView(scrollView.contentView)
+				documentView.refreshHoverFromCurrentPointer()
+			}
+		}
+	}
+
+	final class Coordinator: NSObject {
+		private weak var scrollView: NSScrollView?
+		private weak var documentView: ArcEmojiGridDocumentNSView?
+		var onVisibleCategoryChange: ((SidebarEmojiCategory) -> Void)?
+		var lastHandledScrollRequestID: Int = 0
+		private var observer: NSObjectProtocol?
+
+		func attach(
+			scrollView: NSScrollView,
+			documentView: ArcEmojiGridDocumentNSView,
+			onVisibleCategoryChange: @escaping (SidebarEmojiCategory) -> Void
+		) {
+			self.scrollView = scrollView
+			self.documentView = documentView
+			self.onVisibleCategoryChange = onVisibleCategoryChange
+			observer = NotificationCenter.default.addObserver(
+				forName: NSView.boundsDidChangeNotification,
+				object: scrollView.contentView,
+				queue: .main
+			) { [weak self] _ in
+				self?.handleClipBoundsChanged()
+			}
+		}
+
+		deinit {
+			if let observer {
+				NotificationCenter.default.removeObserver(observer)
+			}
+		}
+
+		private func handleClipBoundsChanged() {
+			guard let scrollView, let documentView else { return }
+			documentView.refreshHoverFromCurrentPointer()
+			let topY = scrollView.contentView.bounds.minY + 12
+			if let category = documentView.category(atY: topY) {
+				onVisibleCategoryChange?(category)
+			}
+		}
+	}
+}
+
+private final class ArcEmojiGridDocumentNSView: NSView {
+	private struct HeaderLayout {
+		let category: SidebarEmojiCategory
+		let title: String
+		let rect: CGRect
+		let sectionTopY: CGFloat
+	}
+
+	private struct CellLayout {
+		let emoji: String
+		let rect: CGRect
+	}
+
+	private var sections: [ArcEmojiGridSection] = []
+	private var headerLayouts: [HeaderLayout] = []
+	private var sectionRanges: [(category: SidebarEmojiCategory, minY: CGFloat, maxY: CGFloat)] = []
+	private var cellLayouts: [CellLayout] = []
+
+	var selectedEmoji: String = "" {
+		didSet {
+			if selectedEmoji != oldValue {
+				needsDisplay = true
+			}
+		}
+	}
+	var isDarkSurface: Bool = false {
+		didSet {
+			if isDarkSurface != oldValue {
+				needsDisplay = true
+			}
+		}
+	}
+	var onSelect: ((String) -> Void)?
+
+	private var hoveredCellIndex: Int? {
+		didSet {
+			if hoveredCellIndex != oldValue {
+				needsDisplay = true
+			}
+		}
+	}
+	private var pressedCellIndex: Int? {
+		didSet {
+			if pressedCellIndex != oldValue {
+				needsDisplay = true
+			}
+		}
+	}
+	private var trackingArea: NSTrackingArea?
+
+	override var isFlipped: Bool { true }
+
+	override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+		true
+	}
+
+	func updateSections(_ newSections: [ArcEmojiGridSection], viewportWidth: CGFloat) {
+		guard newSections != sections || abs(frame.width - viewportWidth) > 0.5 else { return }
+		sections = newSections
+		rebuildLayout(viewportWidth: viewportWidth)
+		refreshHoverFromCurrentPointer()
+		needsDisplay = true
+	}
+
+	func sectionTopY(for category: SidebarEmojiCategory) -> CGFloat? {
+		sectionRanges.first(where: { $0.category == category })?.minY
+	}
+
+	func category(atY y: CGFloat) -> SidebarEmojiCategory? {
+		for range in sectionRanges {
+			if y >= range.minY && y < range.maxY {
+				return range.category
+			}
+		}
+		return sectionRanges.last?.category
+	}
+
+	override func updateTrackingAreas() {
+		super.updateTrackingAreas()
+		if let existing = trackingArea {
+			removeTrackingArea(existing)
+		}
+		let area = NSTrackingArea(
+			rect: .zero,
+			options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+			owner: self,
+			userInfo: nil
+		)
+		addTrackingArea(area)
+		trackingArea = area
+		refreshHoverFromCurrentPointer()
+	}
+
+	override func mouseEntered(with event: NSEvent) {
+		updateHover(with: event)
+	}
+
+	override func mouseMoved(with event: NSEvent) {
+		updateHover(with: event)
+	}
+
+	override func mouseExited(with event: NSEvent) {
+		hoveredCellIndex = nil
+	}
+
+	override func mouseDown(with event: NSEvent) {
+		let point = convert(event.locationInWindow, from: nil)
+		let idx = cellIndex(at: point)
+		pressedCellIndex = idx
+		hoveredCellIndex = idx
+	}
+
+	override func mouseDragged(with event: NSEvent) {
+		updateHover(with: event)
+	}
+
+	override func mouseUp(with event: NSEvent) {
+		let point = convert(event.locationInWindow, from: nil)
+		let releaseIdx = cellIndex(at: point)
+		let startedIdx = pressedCellIndex
+		pressedCellIndex = nil
+		hoveredCellIndex = releaseIdx
+
+		guard let target = releaseIdx, target == startedIdx, cellLayouts.indices.contains(target) else {
+			return
+		}
+		onSelect?(cellLayouts[target].emoji)
+	}
+
+	func refreshHoverFromCurrentPointer() {
+		guard let window else {
+			hoveredCellIndex = nil
+			return
+		}
+		let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+		guard visibleRect.contains(point) else {
+			hoveredCellIndex = nil
+			return
+		}
+		hoveredCellIndex = cellIndex(at: point)
+	}
+
+	private func updateHover(with event: NSEvent) {
+		let point = convert(event.locationInWindow, from: nil)
+		guard visibleRect.contains(point) else {
+			hoveredCellIndex = nil
+			return
+		}
+		hoveredCellIndex = cellIndex(at: point)
+	}
+
+	private func rebuildLayout(viewportWidth: CGFloat) {
+		headerLayouts.removeAll(keepingCapacity: true)
+		sectionRanges.removeAll(keepingCapacity: true)
+		cellLayouts.removeAll(keepingCapacity: true)
+
+		let cols = SidebarIconPickerLayout.emojiColumns
+		let cell = SidebarIconPickerLayout.emojiCellSize
+		let gap = SidebarIconPickerLayout.emojiSpacing
+		let originX = SidebarIconPickerLayout.emojiHorizontalInset
+
+		var y: CGFloat = 4
+		for section in sections {
+			let startY = y
+			if let title = section.title {
+				y += 4
+				let headerRect = CGRect(x: originX + 2, y: y, width: viewportWidth - originX * 2, height: 18)
+				headerLayouts.append(HeaderLayout(category: section.category, title: title, rect: headerRect, sectionTopY: startY))
+				y += 22
+			}
+			for (idx, emoji) in section.emojis.enumerated() {
+				let row = idx / cols
+				let col = idx % cols
+				let rect = CGRect(
+					x: originX + CGFloat(col) * (cell + gap),
+					y: y + CGFloat(row) * (cell + gap),
+					width: cell,
+					height: cell
 				)
-				.contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+				cellLayouts.append(CellLayout(emoji: emoji, rect: rect))
+			}
+			let rowCount = (section.emojis.count + cols - 1) / cols
+			if rowCount > 0 {
+				y += CGFloat(rowCount) * cell + CGFloat(max(0, rowCount - 1)) * gap + 6
+			}
+			sectionRanges.append((category: section.category, minY: startY, maxY: y))
 		}
-		.buttonStyle(.plain)
-		.focusable(false)
-		.onHover { hovered = $0 }
-		.arcHoverTransition(value: hovered)
+		y += 4
+		frame = CGRect(x: 0, y: 0, width: viewportWidth, height: max(y, SidebarIconPickerLayout.emojiScrollHeight))
 	}
 
-	private var cellFill: Color {
-		if isSelected {
-			return Color.accentColor.opacity(0.24)
+	private func cellIndex(at point: CGPoint) -> Int? {
+		for (index, cell) in cellLayouts.enumerated() where cell.rect.contains(point) {
+			return index
 		}
-		if hovered {
-			return Color.primary.opacity(isDarkSurface ? 0.14 : 0.08)
-		}
-		return .clear
-	}
-}
-
-private struct SymbolGridCell: View {
-	let symbolName: String
-	let isSelected: Bool
-	let isDarkSurface: Bool
-	let action: () -> Void
-	@State private var hovered = false
-
-	private var accessibilityTitle: String {
-		if let custom = ArcCustomSpaceIcon(rawValue: symbolName) {
-			return custom.accessibilityTitle
-		}
-		return symbolName.replacingOccurrences(of: ".", with: " ")
+		return nil
 	}
 
-	var body: some View {
-		Button(action: action) {
-			SidebarSpaceIconView(
-				iconName: symbolName,
-				size: 16,
-				weight: .semibold,
-				color: isDarkSurface
-					? Color.white.opacity(isSelected || hovered ? 0.98 : 0.92)
-					: Color.black.opacity(isSelected || hovered ? 0.90 : 0.78)
+	override func draw(_ dirtyRect: NSRect) {
+		guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+
+		let headerColor = isDarkSurface
+			? NSColor.white.withAlphaComponent(0.55)
+			: NSColor.black.withAlphaComponent(0.50)
+		let headerAttrs: [NSAttributedString.Key: Any] = [
+			.font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+			.foregroundColor: headerColor,
+		]
+		for header in headerLayouts where header.rect.intersects(dirtyRect) {
+			(header.title as NSString).draw(in: header.rect, withAttributes: headerAttrs)
+		}
+
+		let selectedFill: CGColor = NSColor.controlAccentColor.withAlphaComponent(0.24).cgColor
+		let hoverFill: CGColor = isDarkSurface
+			? NSColor.white.withAlphaComponent(0.14).cgColor
+			: NSColor.black.withAlphaComponent(0.08).cgColor
+		let pressedFill: CGColor = isDarkSurface
+			? NSColor.white.withAlphaComponent(0.20).cgColor
+			: NSColor.black.withAlphaComponent(0.12).cgColor
+
+		let emojiFont = NSFont.systemFont(ofSize: 21)
+		let emojiAttrs: [NSAttributedString.Key: Any] = [.font: emojiFont]
+
+		for (index, cell) in cellLayouts.enumerated() where cell.rect.intersects(dirtyRect) {
+			let isSelected = !selectedEmoji.isEmpty && cell.emoji == selectedEmoji
+			let isHovered = hoveredCellIndex == index
+			let isPressed = pressedCellIndex == index && isHovered
+
+			let bgColor: CGColor?
+			if isSelected {
+				bgColor = selectedFill
+			} else if isPressed {
+				bgColor = pressedFill
+			} else if isHovered {
+				bgColor = hoverFill
+			} else {
+				bgColor = nil
+			}
+
+			if let bgColor {
+				let path = CGPath(roundedRect: cell.rect, cornerWidth: 7, cornerHeight: 7, transform: nil)
+				ctx.setFillColor(bgColor)
+				ctx.addPath(path)
+				ctx.fillPath()
+			}
+
+			let str = cell.emoji as NSString
+			let sz = str.size(withAttributes: emojiAttrs)
+			let drawPoint = CGPoint(
+				x: cell.rect.midX - sz.width * 0.5,
+				y: cell.rect.midY - sz.height * 0.5
 			)
-			.frame(width: 32, height: 32)
-			.background(
-				RoundedRectangle(cornerRadius: 7, style: .continuous)
-					.fill(cellFill)
-			)
-			.contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+			str.draw(at: drawPoint, withAttributes: emojiAttrs)
 		}
-		.buttonStyle(.plain)
-		.focusable(false)
-		.onHover { hovered = $0 }
-		.arcHoverTransition(value: hovered)
-		.help(accessibilityTitle)
-		.accessibilityLabel(Text(accessibilityTitle))
-	}
-
-	private var cellFill: Color {
-		if isSelected {
-			return isDarkSurface ? Color.white.opacity(0.24) : Color.black.opacity(0.14)
-		}
-		if hovered {
-			return isDarkSurface ? Color.white.opacity(0.14) : Color.black.opacity(0.08)
-		}
-		return .clear
 	}
 }

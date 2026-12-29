@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 enum ArcModalID: Equatable {
@@ -33,28 +34,33 @@ enum ArcModalPalette {
 	static let cardVerticalPadding: CGFloat = 28
 	static let cardCornerRadius: CGFloat = 16
 	static let defaultCardWidth: CGFloat = 440
-	static let presentDuration: TimeInterval = 0.18
-	static let dismissDuration: TimeInterval = 0.15
-	static let enterCardScale: CGFloat = 0.96
-	static let exitCardScale: CGFloat = 0.98
-	static let enterCardOffsetY: CGFloat = -4
-	static let exitCardOffsetY: CGFloat = -2
+	static let presentDuration: TimeInterval = 0.25
+	static let presentCardFadeDuration: TimeInterval = 0.14
+	static let dismissDuration: TimeInterval = 0.25
+	static let enterCardScale: CGFloat = 1.0
+	static let exitCardScale: CGFloat = 1.0
+	static let enterCardOffsetY: CGFloat = -32
+	static let exitCardOffsetY: CGFloat = -32
 	static let hiddenCardScale: CGFloat = enterCardScale
 	static let hiddenCardOffsetY: CGFloat = enterCardOffsetY
 
 	static func backdropFill(isDark: Bool) -> Color {
-		Color.black.opacity(isDark ? 0.42 : 0.22)
+		Color.black.opacity(isDark ? 0.42 : 0.24)
+	}
+
+	static func backdropNSColor(isDark: Bool) -> NSColor {
+		NSColor.black.withAlphaComponent(isDark ? 0.42 : 0.24)
 	}
 
 	static func cardFill(isDark: Bool) -> Color {
 		isDark
-			? Color(red: 0.114, green: 0.125, blue: 0.184)
+			? Color(red: 0.082, green: 0.110, blue: 0.184)
 			: Color(red: 0.976, green: 0.982, blue: 0.992)
 	}
 
 	static func cardBorder(isDark: Bool) -> Color {
 		isDark
-			? Color.white.opacity(0.12)
+			? Color(red: 0.210, green: 0.225, blue: 0.295)
 			: Color.black.opacity(0.08)
 	}
 
@@ -84,28 +90,36 @@ enum ArcModalPalette {
 
 	static func secondaryButtonFill(isDark: Bool, hovered: Bool) -> Color {
 		if isDark {
-			return Color.white.opacity(hovered ? 0.16 : 0.10)
+			return hovered
+				? Color(red: 0.235, green: 0.235, blue: 0.435)
+				: Color(red: 0.188, green: 0.188, blue: 0.361)
 		}
 		return hovered ? Color(red: 0.960, green: 0.965, blue: 0.975) : Color.white
 	}
 
 	static func secondaryButtonBorder(isDark: Bool, hovered: Bool) -> Color {
 		if isDark {
-			return Color.white.opacity(hovered ? 0.26 : 0.16)
+			return hovered
+				? Color(red: 0.490, green: 0.490, blue: 0.740)
+				: Color(red: 0.396, green: 0.392, blue: 0.612)
 		}
 		return Color.black.opacity(hovered ? 0.22 : 0.14)
 	}
 
 	static func primaryButtonFill(isDark: Bool, hovered: Bool) -> Color {
 		if isDark {
-			return Color(red: 0.27, green: 0.33, blue: 1.0).opacity(hovered ? 1.0 : 0.94)
+			return hovered
+				? Color(red: 0.245, green: 0.275, blue: 1.0)
+				: Color(red: 0.200, green: 0.224, blue: 0.945)
 		}
 		return Color(red: 0.24, green: 0.30, blue: 0.96).opacity(hovered ? 1.0 : 0.96)
 	}
 
 	static func primaryButtonBorder(isDark: Bool, enabled: Bool) -> Color {
 		if isDark {
-			return Color.white.opacity(enabled ? 0.22 : 0.08)
+			return enabled
+				? Color(red: 0.353, green: 0.365, blue: 1.0)
+				: Color.white.opacity(0.08)
 		}
 		return Color.black.opacity(enabled ? 0.10 : 0.05)
 	}
@@ -146,6 +160,8 @@ struct ArcKeycapHintPill: View {
 							? Color.white.opacity(0.96)
 							: (isDark ? Color.white.opacity(0.84) : Color(red: 0.30, green: 0.31, blue: 0.35))
 					)
+					.lineLimit(1)
+					.fixedSize(horizontal: true, vertical: false)
 					.padding(.horizontal, 6)
 					.frame(height: 20)
 			case .returnKey:
@@ -163,16 +179,16 @@ struct ArcKeycapHintPill: View {
 			RoundedRectangle(cornerRadius: 4.5, style: .continuous)
 				.fill(
 					onAccentSurface
-						? Color.white.opacity(0.14)
-						: (isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.095))
+						? Color.white.opacity(0.16)
+						: (isDark ? Color(red: 0.306, green: 0.294, blue: 0.463) : Color.black.opacity(0.095))
 				)
 		)
 		.overlay(
 			RoundedRectangle(cornerRadius: 4.5, style: .continuous)
 				.strokeBorder(
 					onAccentSurface
-						? Color.white.opacity(0.42)
-						: (isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.04)),
+						? Color.white.opacity(0.45)
+						: (isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.04)),
 					lineWidth: onAccentSurface ? 0.95 : 0.5
 				)
 		)
@@ -294,12 +310,19 @@ final class ArcModalTransitionState: ObservableObject {
 	@Published var isPresented: Bool
 	@Published var animatesTransitions: Bool
 	@Published var resolvedColorScheme: ColorScheme?
+	let usesNativeLayerAnimation: Bool
 
-	init(isPresented: Bool, animatesTransitions: Bool = false, resolvedColorScheme: ColorScheme? = nil) {
+	init(
+		isPresented: Bool,
+		animatesTransitions: Bool = false,
+		resolvedColorScheme: ColorScheme? = nil,
+		usesNativeLayerAnimation: Bool = false
+	) {
 		self.phase = isPresented ? .presented : .entering
 		self.isPresented = isPresented
 		self.animatesTransitions = animatesTransitions
 		self.resolvedColorScheme = resolvedColorScheme
+		self.usesNativeLayerAnimation = usesNativeLayerAnimation
 	}
 
 	func setPhase(_ newPhase: ArcModalTransitionPhase) {
@@ -340,26 +363,19 @@ private struct ArcModalCardAnimatedShell<Content: View>: View {
 	@ViewBuilder let content: () -> Content
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-	private var shouldAnimate: Bool {
-		transitionState.animatesTransitions && !reduceMotion && !ArcMotion.shouldReduceMotion
+	private var shouldAnimateSwiftUI: Bool {
+		!transitionState.usesNativeLayerAnimation
+			&& transitionState.animatesTransitions
+			&& !reduceMotion
+			&& !ArcMotion.shouldReduceMotion
 	}
 
 	private var isVisiblePhase: Bool {
-		transitionState.phase == .presented
-	}
-
-	private var cardScale: CGFloat {
-		switch transitionState.phase {
-		case .entering:
-			return ArcModalPalette.enterCardScale
-		case .presented:
-			return 1.0
-		case .dismissing:
-			return ArcModalPalette.exitCardScale
-		}
+		transitionState.usesNativeLayerAnimation || transitionState.phase == .presented
 	}
 
 	private var cardOffsetY: CGFloat {
+		guard !transitionState.usesNativeLayerAnimation else { return 0 }
 		switch transitionState.phase {
 		case .entering:
 			return ArcModalPalette.enterCardOffsetY
@@ -370,22 +386,29 @@ private struct ArcModalCardAnimatedShell<Content: View>: View {
 		}
 	}
 
-	private var cardAnimation: Animation? {
-		guard shouldAnimate else { return nil }
-		if isVisiblePhase {
-			if #available(macOS 14.0, *) {
-				return .spring(duration: ArcModalPalette.presentDuration, bounce: 0.0)
-			}
-			return .spring(response: ArcModalPalette.presentDuration, dampingFraction: 1.0)
-		}
-		return .easeInOut(duration: ArcModalPalette.dismissDuration)
+	private var cardSlideAnimation: Animation? {
+		guard shouldAnimateSwiftUI else { return nil }
+		return .easeInOut(
+			duration: transitionState.phase == .presented
+				? ArcModalPalette.presentDuration
+				: ArcModalPalette.dismissDuration
+		)
+	}
+
+	private var cardOpacityAnimation: Animation? {
+		guard shouldAnimateSwiftUI else { return nil }
+		return transitionState.phase == .presented
+			? .easeOut(duration: ArcModalPalette.presentCardFadeDuration)
+			: .easeInOut(duration: ArcModalPalette.dismissDuration)
 	}
 
 	private var backdropAnimation: Animation? {
-		guard shouldAnimate else { return nil }
-		return isVisiblePhase
-			? .easeOut(duration: ArcModalPalette.presentDuration)
-			: .easeInOut(duration: ArcModalPalette.dismissDuration)
+		guard shouldAnimateSwiftUI else { return nil }
+		return .easeInOut(
+			duration: transitionState.phase == .presented
+				? ArcModalPalette.presentDuration
+				: ArcModalPalette.dismissDuration
+		)
 	}
 
 	var body: some View {
@@ -394,15 +417,21 @@ private struct ArcModalCardAnimatedShell<Content: View>: View {
 				? min(width, max(280, geometry.size.width - 32))
 				: width
 			ZStack {
-				ArcModalPalette.backdropFill(isDark: isDark)
-					.ignoresSafeArea()
-					.opacity(isVisiblePhase ? 1.0 : 0.0)
-					.animation(backdropAnimation, value: transitionState.phase)
-					.contentShape(Rectangle())
-					.onTapGesture {
-						guard transitionState.phase != .dismissing else { return }
-						onBackdropCancel()
+				Group {
+					if transitionState.usesNativeLayerAnimation {
+						Color.clear
+					} else {
+						ArcModalPalette.backdropFill(isDark: isDark)
+							.opacity(isVisiblePhase ? 1.0 : 0.0)
+							.animation(backdropAnimation, value: transitionState.phase)
 					}
+				}
+				.ignoresSafeArea()
+				.contentShape(Rectangle())
+				.onTapGesture {
+					guard transitionState.phase != .dismissing else { return }
+					onBackdropCancel()
+				}
 
 				VStack(alignment: .leading, spacing: 20) {
 					content()
@@ -413,18 +442,18 @@ private struct ArcModalCardAnimatedShell<Content: View>: View {
 				.background(
 					RoundedRectangle(cornerRadius: ArcModalPalette.cardCornerRadius, style: .continuous)
 						.fill(ArcModalPalette.cardFill(isDark: isDark))
-						.shadow(color: Color.black.opacity(isDark ? 0.32 : 0.07), radius: 3, x: 0, y: 1.5)
-						.shadow(color: Color.black.opacity(isDark ? 0.38 : 0.12), radius: 14, x: 0, y: 8)
-						.shadow(color: Color.black.opacity(isDark ? 0.44 : 0.16), radius: 32, x: 0, y: 16)
+						.shadow(color: Color.black.opacity(isDark ? 0.34 : 0.07), radius: 3, x: 0, y: 1.5)
+						.shadow(color: Color.black.opacity(isDark ? 0.40 : 0.12), radius: 14, x: 0, y: 8)
+						.shadow(color: Color.black.opacity(isDark ? 0.46 : 0.16), radius: 32, x: 0, y: 16)
 				)
 				.overlay(
 					RoundedRectangle(cornerRadius: ArcModalPalette.cardCornerRadius, style: .continuous)
 						.strokeBorder(ArcModalPalette.cardBorder(isDark: isDark), lineWidth: 0.75)
 				)
-				.scaleEffect(cardScale)
-				.offset(y: cardOffsetY)
 				.opacity(isVisiblePhase ? 1.0 : 0.0)
-				.animation(cardAnimation, value: transitionState.phase)
+				.animation(cardOpacityAnimation, value: transitionState.phase)
+				.offset(y: cardOffsetY)
+				.animation(cardSlideAnimation, value: transitionState.phase)
 			}
 			.frame(maxWidth: .infinity, maxHeight: .infinity)
 		}
@@ -611,6 +640,7 @@ final class ArcModalOverlayHostView: NSView {
 	var onConfirm: (() -> Void)?
 	var canConfirm: (() -> Bool)?
 	var onSecondaryAction: (() -> Void)?
+	private let backdropView: NSView
 	private(set) var hostingView: NSHostingView<AnyView>?
 
 	deinit {
@@ -632,21 +662,37 @@ final class ArcModalOverlayHostView: NSView {
 	) {
 		self.modalID = modalID
 		self.activeTheme = theme
-		self.transitionState = ArcModalTransitionState(isPresented: initiallyPresented)
+		self.transitionState = ArcModalTransitionState(
+			isPresented: initiallyPresented,
+			usesNativeLayerAnimation: true
+		)
 		self.onEscape = onEscape
 		self.onDisplacedCancel = onDisplacedCancel
 		self.onConfirm = onConfirm
 		self.canConfirm = canConfirm
 		self.onSecondaryAction = onSecondaryAction
+		self.backdropView = NSView(frame: .zero)
 		super.init(frame: .zero)
 		translatesAutoresizingMaskIntoConstraints = false
 		wantsLayer = true
 		setAccessibilityIdentifier(accessibilityIdentifier)
 
+		backdropView.translatesAutoresizingMaskIntoConstraints = false
+		backdropView.wantsLayer = true
+		addSubview(backdropView)
+		NSLayoutConstraint.activate([
+			backdropView.leadingAnchor.constraint(equalTo: leadingAnchor),
+			backdropView.trailingAnchor.constraint(equalTo: trailingAnchor),
+			backdropView.topAnchor.constraint(equalTo: topAnchor),
+			backdropView.bottomAnchor.constraint(equalTo: bottomAnchor)
+		])
+
 		let wrapped = ArcModalAppearanceBridge(transitionState: transitionState, content: rootView)
 			.environment(\.arcModalTransitionState, transitionState)
 		let hosting = NSHostingView(rootView: AnyView(wrapped))
 		hosting.translatesAutoresizingMaskIntoConstraints = false
+		hosting.wantsLayer = true
+		hosting.layer?.backgroundColor = NSColor.clear.cgColor
 		addSubview(hosting)
 		NSLayoutConstraint.activate([
 			hosting.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -656,6 +702,11 @@ final class ArcModalOverlayHostView: NSView {
 		])
 		self.hostingView = hosting
 		syncChromeAppearance()
+		if initiallyPresented {
+			applyPresentedLayerPose()
+		} else {
+			applyHiddenLayerPose()
+		}
 	}
 
 	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -707,6 +758,140 @@ final class ArcModalOverlayHostView: NSView {
 		if hostingView?.appearance?.name != targetAppearance?.name {
 			hostingView?.appearance = targetAppearance
 		}
+		backdropView.layer?.backgroundColor = ArcModalPalette.backdropNSColor(isDark: isDark).cgColor
+	}
+
+	private func sheetHiddenTransform(for cardLayer: CALayer, visualOffsetY: CGFloat) -> CATransform3D {
+		let superlayerFlipped = cardLayer.superlayer?.isGeometryFlipped ?? isFlipped
+		let ty = superlayerFlipped ? visualOffsetY : -visualOffsetY
+		return CATransform3DMakeTranslation(0, ty, 0)
+	}
+
+	private func applyHiddenLayerPose() {
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		backdropView.layer?.removeAllAnimations()
+		backdropView.layer?.opacity = 0.0
+		if let cardLayer = hostingView?.layer {
+			cardLayer.removeAllAnimations()
+			cardLayer.opacity = 0.0
+			cardLayer.transform = sheetHiddenTransform(
+				for: cardLayer,
+				visualOffsetY: ArcModalPalette.enterCardOffsetY
+			)
+		}
+		CATransaction.commit()
+	}
+
+	private func applyPresentedLayerPose() {
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		backdropView.layer?.removeAllAnimations()
+		backdropView.layer?.opacity = 1.0
+		if let cardLayer = hostingView?.layer {
+			cardLayer.removeAllAnimations()
+			cardLayer.opacity = 1.0
+			cardLayer.transform = CATransform3DIdentity
+		}
+		CATransaction.commit()
+	}
+
+	private func runEnterLayerAnimation() {
+		let easeInOut = CAMediaTimingFunction(name: .easeInEaseOut)
+		let easeOut = CAMediaTimingFunction(name: .easeOut)
+
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		if let backdropLayer = backdropView.layer {
+			backdropLayer.removeAnimation(forKey: "modalBackdropOpacity")
+			backdropLayer.opacity = 1.0
+			let backdropFade = ArcMotion.basicAnimation(
+				keyPath: "opacity",
+				duration: ArcModalPalette.presentDuration,
+				fromValue: NSNumber(value: 0.0),
+				toValue: NSNumber(value: 1.0),
+				timingFunction: easeInOut
+			)
+			backdropLayer.add(backdropFade, forKey: "modalBackdropOpacity")
+		}
+		if let cardLayer = hostingView?.layer {
+			let startTransform = sheetHiddenTransform(
+				for: cardLayer,
+				visualOffsetY: ArcModalPalette.enterCardOffsetY
+			)
+			cardLayer.removeAnimation(forKey: "modalCardTransform")
+			cardLayer.removeAnimation(forKey: "modalCardOpacity")
+			cardLayer.transform = CATransform3DIdentity
+			cardLayer.opacity = 1.0
+
+			let slideAnim = ArcMotion.basicAnimation(
+				keyPath: "transform",
+				duration: ArcModalPalette.presentDuration,
+				fromValue: NSValue(caTransform3D: startTransform),
+				toValue: NSValue(caTransform3D: CATransform3DIdentity),
+				timingFunction: easeInOut
+			)
+			let fadeAnim = ArcMotion.basicAnimation(
+				keyPath: "opacity",
+				duration: ArcModalPalette.presentCardFadeDuration,
+				fromValue: NSNumber(value: 0.0),
+				toValue: NSNumber(value: 1.0),
+				timingFunction: easeOut
+			)
+			cardLayer.add(slideAnim, forKey: "modalCardTransform")
+			cardLayer.add(fadeAnim, forKey: "modalCardOpacity")
+		}
+		CATransaction.commit()
+	}
+
+	private func runExitLayerAnimation() {
+		let easeInOut = CAMediaTimingFunction(name: .easeInEaseOut)
+
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		if let backdropLayer = backdropView.layer {
+			let currentOpacity = backdropLayer.presentation()?.opacity ?? backdropLayer.opacity
+			backdropLayer.removeAnimation(forKey: "modalBackdropOpacity")
+			backdropLayer.opacity = 0.0
+			let backdropFade = ArcMotion.basicAnimation(
+				keyPath: "opacity",
+				duration: ArcModalPalette.dismissDuration,
+				fromValue: NSNumber(value: currentOpacity),
+				toValue: NSNumber(value: 0.0),
+				timingFunction: easeInOut
+			)
+			backdropLayer.add(backdropFade, forKey: "modalBackdropOpacity")
+		}
+		if let cardLayer = hostingView?.layer {
+			let currentOpacity = cardLayer.presentation()?.opacity ?? cardLayer.opacity
+			let currentTransform = cardLayer.presentation()?.transform ?? cardLayer.transform
+			let endTransform = sheetHiddenTransform(
+				for: cardLayer,
+				visualOffsetY: ArcModalPalette.exitCardOffsetY
+			)
+			cardLayer.removeAnimation(forKey: "modalCardTransform")
+			cardLayer.removeAnimation(forKey: "modalCardOpacity")
+			cardLayer.transform = endTransform
+			cardLayer.opacity = 0.0
+
+			let slideAnim = ArcMotion.basicAnimation(
+				keyPath: "transform",
+				duration: ArcModalPalette.dismissDuration,
+				fromValue: NSValue(caTransform3D: currentTransform),
+				toValue: NSValue(caTransform3D: endTransform),
+				timingFunction: easeInOut
+			)
+			let fadeAnim = ArcMotion.basicAnimation(
+				keyPath: "opacity",
+				duration: ArcModalPalette.dismissDuration,
+				fromValue: NSNumber(value: currentOpacity),
+				toValue: NSNumber(value: 0.0),
+				timingFunction: easeInOut
+			)
+			cardLayer.add(slideAnim, forKey: "modalCardTransform")
+			cardLayer.add(fadeAnim, forKey: "modalCardOpacity")
+		}
+		CATransaction.commit()
 	}
 
 	override var acceptsFirstResponder: Bool { !isDismissing }
@@ -725,17 +910,20 @@ final class ArcModalOverlayHostView: NSView {
 		if animate {
 			transitionState.animatesTransitions = false
 			transitionState.setPhase(.entering)
+			applyHiddenLayerPose()
 			let timer = Timer(timeInterval: 0.001, repeats: false) { [weak self] _ in
 				guard let self, !self.isDismissing else { return }
 				self.presentTimer = nil
 				self.transitionState.animatesTransitions = true
 				self.transitionState.setPhase(.presented)
+				self.runEnterLayerAnimation()
 			}
 			presentTimer = timer
 			RunLoop.main.add(timer, forMode: .common)
 		} else {
 			transitionState.animatesTransitions = false
 			transitionState.setPhase(.presented)
+			applyPresentedLayerPose()
 		}
 	}
 
@@ -763,6 +951,7 @@ final class ArcModalOverlayHostView: NSView {
 		if animate {
 			transitionState.animatesTransitions = true
 			transitionState.setPhase(.dismissing)
+			runExitLayerAnimation()
 			let timer = Timer(timeInterval: ArcModalPalette.dismissDuration + 0.02, repeats: false) { [weak self] _ in
 				guard let self else { return }
 				self.dismissTimer = nil
@@ -1384,7 +1573,7 @@ private struct ArcModalRibbonBrandMark: View {
 // MARK: - Quit RiArc Confirmation Modal
 
 struct QuitConfirmationModalView: View {
-	static let cardWidth: CGFloat = 468
+	static let cardWidth: CGFloat = 484
 
 	var activeDownloadCount: Int = 0
 	let onQuitDontAskAgain: () -> Void

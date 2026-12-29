@@ -215,17 +215,10 @@ final class DragPreviewPanelController {
 		for scaleContext: SidebarDragPreviewScaleContext,
 		isLifted: Bool = true
 	) -> CGFloat {
+		_ = isLifted
 		switch scaleContext {
-		case .standard:
-			return isLifted ? 0.94 : 0.98
-		case .compactDropZone:
-			return 0.64
-		case .intoFolder:
-			return 0.74
-		case .morphedTile:
+		case .standard, .compactDropZone, .intoFolder, .morphedTile, .splitTarget:
 			return 1.0
-		case .splitTarget:
-			return 0.92
 		}
 	}
 
@@ -385,14 +378,14 @@ final class DragPreviewPanelController {
 			}
 		}
 
-		let isCompactScaled = scaleContext == .compactDropZone || scaleContext == .intoFolder
+		_ = scaleContext
 		let shadowOpacity: Double = isLifted
-			? (isDark ? (isCompactScaled ? 0.34 : 0.42) : (isCompactScaled ? 0.14 : 0.18))
+			? (isDark ? 0.40 : 0.17)
 			: (isLanding ? (isDark ? 0.14 : 0.06) : (isDark ? 0.24 : 0.10))
 		let shadowRadius: CGFloat = isLifted
-			? (style == .favoriteTile ? 14 : (isCompactScaled ? 9 : 12))
+			? (style == .favoriteTile ? 14 : 12)
 			: (isLanding ? 3 : 6)
-		let shadowY: CGFloat = isLifted ? (isCompactScaled ? 4 : 6) : (isLanding ? 1 : 2)
+		let shadowY: CGFloat = isLifted ? 6 : (isLanding ? 1 : 2)
 		return DragPreviewSurfaceAppearance(
 			fillColor: floatingFill,
 			borderColor: floatingBorder,
@@ -1210,7 +1203,7 @@ private struct DragPreviewCardView: View {
 				SidebarSpaceIconView(
 					iconName: customIcon,
 					size: 14,
-					weight: .regular,
+					weight: .semibold,
 					color: Color(nsColor: iconTint)
 				)
 				.frame(width: 17, height: 16)
@@ -1223,7 +1216,7 @@ private struct DragPreviewCardView: View {
 			}
 
 			Text(descriptor.title.isEmpty ? "Folder" : descriptor.title)
-				.font(.system(size: 13, weight: .medium))
+				.font(.system(size: SidebarAppearance.tabTitleFontSize, weight: .bold))
 				.foregroundColor(textColor)
 				.lineLimit(1)
 				.truncationMode(.tail)

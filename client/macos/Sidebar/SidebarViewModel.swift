@@ -720,6 +720,7 @@ final class SidebarViewModel: ObservableObject {
 	private var spaceSlideGeneration: UInt64 = 0
 	private var isDragInFavoritesHeader = false
 	private var isDragInFavoritesGrid = false
+	private var hasExitedFavoritesZoneDuringDrag = false
 	private var isDragInSpaceSwitcherFooter = false
 	private var isPointerInPreviewCard = false
 	private var isFolderPreviewSearchFocused = false
@@ -880,14 +881,7 @@ final class SidebarViewModel: ObservableObject {
 		case .splitHalf:
 			return .splitTarget
 		case .tabPill, .folderPill:
-			switch dropTarget {
-			case .spaceHeader:
-				return .compactDropZone
-			case .intoFolder:
-				return .intoFolder
-			default:
-				return .standard
-			}
+			return .standard
 		}
 	}
 
@@ -930,13 +924,16 @@ final class SidebarViewModel: ObservableObject {
 		if isFavoritesZoneRevealed {
 			return .favoriteTile
 		}
-		if let draggedItemID, favorite(for: draggedItemID) != nil {
+		if !hasExitedFavoritesZoneDuringDrag, let draggedItemID, favorite(for: draggedItemID) != nil {
 			return .favoriteTile
 		}
 		return .tabPill
 	}
 
 	func setDraggingOverStage(_ overStage: Bool) {
+		if overStage {
+			hasExitedFavoritesZoneDuringDrag = true
+		}
 		if isDraggingOverStage != overStage {
 			isDraggingOverStage = overStage
 		}
@@ -2691,6 +2688,7 @@ final class SidebarViewModel: ObservableObject {
 		dropTarget = nil
 		isDragInFavoritesHeader = false
 		isDragInFavoritesGrid = false
+		hasExitedFavoritesZoneDuringDrag = false
 		isFavoritesZoneRevealed = false
 		isDraggingOverStage = false
 		clearSpaceSwitcherDragState()
@@ -2734,23 +2732,58 @@ final class SidebarViewModel: ObservableObject {
 				clearSpaceSwitcherDragState()
 			}
 		}
-		if let target, !isFavoritesDropTarget(target) {
-			// Keep an already-revealed empty Favorites drop zone open while hovering
-			// a sidebar drop target so Space header and rows below never jump 120pt upward.
-			favoritesZoneCollapseTimer?.invalidate()
-			favoritesZoneCollapseTimer = nil
-			isDragInFavoritesHeader = false
-			isDragInFavoritesGrid = false
-			if !favorites.isEmpty {
-				collapseFavoritesZoneImmediately()
+		if let target {
+			if isFavoritesDropTarget(target) {
+				hasExitedFavoritesZoneDuringDrag = false
+			} else {
+				hasExitedFavoritesZoneDuringDrag = true
+				// Keep an already-revealed empty Favorites drop zone open while hovering
+				// a sidebar drop target so Space header and rows below never jump 120pt upward.
+				favoritesZoneCollapseTimer?.invalidate()
+				favoritesZoneCollapseTimer = nil
+				isDragInFavoritesHeader = false
+				isDragInFavoritesGrid = false
+				if !favorites.isEmpty {
+					collapseFavoritesZoneImmediately()
+				}
 			}
 		}
 		if dropTarget != target {
+			let previousTarget = dropTarget
 			dropTarget = target
-			if target != nil && hasActiveDrag {
+			if let target, hasActiveDrag, !areEquivalentGapTargets(previousTarget, target) {
 				triggerReorderHapticIfEnabled()
 			}
 		}
+	}
+
+	private func areEquivalentGapTargets(_ lhs: SidebarDropTarget?, _ rhs: SidebarDropTarget?) -> Bool {
+		guard let lhs, let rhs, lhs != rhs else { return false }
+		switch (lhs, rhs) {
+		case (.after(let a), .before(let b)), (.before(let b), .after(let a)):
+			return isImmediateSiblingPair(firstID: a, secondID: b)
+		default:
+			return false
+		}
+	}
+
+	private func isImmediateSiblingPair(firstID: UUID, secondID: UUID) -> Bool {
+		func scan(_ siblings: [SidebarTreeNode]) -> Bool {
+			for index in siblings.indices {
+				let current = siblings[index]
+				if current.id == firstID {
+					if current.kind == .folder && !current.isCollapsed && !current.children.isEmpty {
+						return false
+					}
+					return index + 1 < siblings.count && siblings[index + 1].id == secondID
+				}
+				if !current.children.isEmpty && scan(current.children) {
+					return true
+				}
+			}
+			return false
+		}
+		return scan(snapshot.pinnedNodes) || scan(snapshot.todayNodes)
 	}
 
 	func spaceSwitcherFooterDragChanged(active: Bool) {
@@ -2897,6 +2930,7 @@ final class SidebarViewModel: ObservableObject {
 		if active {
 			guard isDraggedItemTab else { return }
 			clearSpaceSwitcherDragState()
+			hasExitedFavoritesZoneDuringDrag = false
 			isDragInFavoritesHeader = true
 			favoritesZoneCollapseTimer?.invalidate()
 			favoritesZoneCollapseTimer = nil
@@ -2915,6 +2949,7 @@ final class SidebarViewModel: ObservableObject {
 	func revealEmptyFavoritesFromTopEdge() {
 		guard favorites.isEmpty, isDraggedItemTab else { return }
 		clearSpaceSwitcherDragState()
+		hasExitedFavoritesZoneDuringDrag = false
 		favoritesZoneCollapseTimer?.invalidate()
 		favoritesZoneCollapseTimer = nil
 		if !isFavoritesZoneRevealed {
@@ -2928,6 +2963,7 @@ final class SidebarViewModel: ObservableObject {
 	func favoritesGridDragUpdated(target: SidebarDropTarget?) {
 		guard isDraggedItemTab else { return }
 		clearSpaceSwitcherDragState()
+		hasExitedFavoritesZoneDuringDrag = false
 		isDragInFavoritesGrid = true
 		favoritesZoneCollapseTimer?.invalidate()
 		favoritesZoneCollapseTimer = nil
@@ -3325,6 +3361,7 @@ final class SidebarViewModel: ObservableObject {
 	func finishDrag() {
 		collapseFavoritesZoneImmediately()
 		clearSpaceSwitcherDragState()
+		hasExitedFavoritesZoneDuringDrag = false
 		draggedItemID = nil
 		draggedItemKind = nil
 		draggedItemSection = nil

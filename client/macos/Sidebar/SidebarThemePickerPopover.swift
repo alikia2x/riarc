@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 struct SidebarThemePickerPopover: View {
@@ -828,9 +829,11 @@ final class ThemePickerFrostedGlassView: NSVisualEffectView {
 		if appearance?.name != target?.name {
 			appearance = target
 		}
-		if let panel = window as? FloatingThemePickerPanel,
-		   panel.appearance?.name != target?.name {
-			panel.appearance = target
+		if let panel = window as? FloatingThemePickerPanel {
+			if panel.appearance?.name != target?.name {
+				panel.appearance = target
+			}
+			panel.updateShadowAppearance(isDark: isDarkAppearance)
 		}
 	}
 }
@@ -879,11 +882,149 @@ enum FloatingThemePickerLayout {
 	}
 }
 
+enum FloatingThemePickerMotion {
+	// Measured at 60fps from original macOS Arc Theme Color panel:
+	// Blooms from leading sidebar edge (0.10 -> 1.014 peak at ~217ms -> 1.000 settle at ~380ms)
+	// and collapses back into the same leading anchor (1.00 -> 0.08 over 180ms).
+	static let enterSpring = ArcSpringSpec(stiffness: 560, damping: 37.5, mass: 1.0)
+	static let enterInitialScale: CGFloat = 0.10
+	static let enterFadeDuration: CFTimeInterval = 0.16
+	static let exitTargetScale: CGFloat = 0.08
+	static let exitDuration: CFTimeInterval = 0.18
+	static let panelPadding: CGFloat = 28
+	static let defaultAnchorYFractionFromBottom: CGFloat = 0.435
+
+	static func anchorPointInCard(
+		anchorFrameInScreen: CGRect,
+		cardFrameInScreen: CGRect,
+		cardBounds: CGRect,
+		isGeometryFlipped: Bool
+	) -> CGPoint {
+		let anchorOnTrailingEdge = !anchorFrameInScreen.isEmpty
+			&& cardFrameInScreen.maxX <= anchorFrameInScreen.midX
+		let anchorX: CGFloat = anchorOnTrailingEdge ? cardBounds.width : 0.0
+		let fractionFromBottom: CGFloat
+		if !anchorFrameInScreen.isEmpty && cardFrameInScreen.height > 1 {
+			let raw = (anchorFrameInScreen.midY - cardFrameInScreen.minY) / cardFrameInScreen.height
+			fractionFromBottom = min(0.82, max(0.18, raw))
+		} else {
+			fractionFromBottom = defaultAnchorYFractionFromBottom
+		}
+		let anchorY = isGeometryFlipped
+			? cardBounds.height * (1.0 - fractionFromBottom)
+			: cardBounds.height * fractionFromBottom
+		return CGPoint(x: anchorX, y: anchorY)
+	}
+}
+
+private final class FloatingThemePickerStageView: NSView {
+	weak var cardView: NSView?
+
+	override init(frame frameRect: NSRect) {
+		super.init(frame: frameRect)
+		wantsLayer = true
+		layer?.backgroundColor = NSColor.clear.cgColor
+		layer?.masksToBounds = false
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	override func hitTest(_ point: NSPoint) -> NSView? {
+		guard let cardView else { return nil }
+		let localPoint = convert(point, from: superview)
+		guard cardView.frame.contains(localPoint) else { return nil }
+		return super.hitTest(point)
+	}
+}
+
+private final class FloatingThemePickerCardContainerView: NSView {
+	private let shadowHostLayer = CALayer()
+	private let shadowLayer = CALayer()
+	private let shadowCutoutMask = CAShapeLayer()
+
+	override init(frame frameRect: NSRect) {
+		super.init(frame: frameRect)
+		wantsLayer = true
+		layer?.backgroundColor = NSColor.clear.cgColor
+		layer?.masksToBounds = false
+		configureShadowLayer()
+	}
+
+	required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+	private func configureShadowLayer() {
+		shadowHostLayer.backgroundColor = NSColor.clear.cgColor
+		shadowHostLayer.masksToBounds = false
+		shadowLayer.backgroundColor = NSColor.clear.cgColor
+		shadowLayer.masksToBounds = false
+		shadowLayer.shadowColor = NSColor.black.cgColor
+		shadowLayer.shadowRadius = 14
+		shadowLayer.shadowOffset = CGSize(width: 0, height: -4)
+		shadowCutoutMask.fillRule = .evenOdd
+		shadowHostLayer.addSublayer(shadowLayer)
+		shadowHostLayer.mask = shadowCutoutMask
+		layer?.addSublayer(shadowHostLayer)
+		updateShadowStyle(isDark: false)
+		updateShadowGeometry()
+	}
+
+	func updateShadowStyle(isDark: Bool) {
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		shadowLayer.shadowOpacity = isDark ? 0.42 : 0.22
+		CATransaction.commit()
+	}
+
+	override func layout() {
+		super.layout()
+		updateShadowGeometry()
+	}
+
+	override func setFrameSize(_ newSize: NSSize) {
+		super.setFrameSize(newSize)
+		updateShadowGeometry()
+	}
+
+	private func updateShadowGeometry() {
+		let cardRect = bounds
+		let pad = FloatingThemePickerMotion.panelPadding
+		let hostFrame = cardRect.insetBy(dx: -pad, dy: -pad)
+		let innerCardRect = CGRect(x: pad, y: pad, width: cardRect.width, height: cardRect.height)
+		let cornerRadius = SidebarThemePickerPopover.panelCornerRadius
+
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		shadowHostLayer.frame = hostFrame
+		shadowLayer.frame = shadowHostLayer.bounds
+		let cardPath = CGPath(
+			roundedRect: innerCardRect,
+			cornerWidth: cornerRadius,
+			cornerHeight: cornerRadius,
+			transform: nil
+		)
+		shadowLayer.shadowPath = cardPath
+
+		// Even-odd mask on the padded host layer restricts the drop shadow strictly outside
+		// the card silhouette so it never clips at card edges or darkens the frosted glass.
+		let cutoutPath = CGMutablePath()
+		cutoutPath.addRect(shadowHostLayer.bounds)
+		cutoutPath.addPath(cardPath)
+		shadowCutoutMask.frame = shadowHostLayer.bounds
+		shadowCutoutMask.path = cutoutPath
+		CATransaction.commit()
+	}
+}
+
 final class FloatingThemePickerPanel: NSPanel {
 	var onDismissRequest: (() -> Void)?
+	fileprivate weak var shadowContainerView: FloatingThemePickerCardContainerView?
 
 	override var canBecomeKey: Bool { true }
 	override var canBecomeMain: Bool { false }
+
+	func updateShadowAppearance(isDark: Bool) {
+		shadowContainerView?.updateShadowStyle(isDark: isDark)
+	}
 
 	override func cancelOperation(_ sender: Any?) {
 		onDismissRequest?()
@@ -941,7 +1082,7 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 
 	static func dismantleNSView(_ nsView: FloatingThemePickerAnchorView, coordinator: Coordinator) {
 		nsView.onWindowChanged = nil
-		coordinator.dismissPanel(updateBinding: false)
+		coordinator.dismissPanel(updateBinding: false, animated: false)
 	}
 
 	final class Coordinator {
@@ -950,7 +1091,12 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 		var isPresentedBinding: Binding<Bool>
 		weak var anchorView: FloatingThemePickerAnchorView?
 		private var panel: FloatingThemePickerPanel?
+		private var cardContainer: FloatingThemePickerCardContainerView?
 		private var hostingView: NSHostingView<PanelContent>?
+		private var activeAnchorPointInCard: CGPoint = .zero
+		private var exitingPanel: FloatingThemePickerPanel?
+		private weak var exitingParentWindow: NSWindow?
+		private var exitDismissTimer: Timer?
 		private var localMouseMonitor: Any?
 		private var resignObserver: NSObjectProtocol?
 		private weak var attachedParentWindow: NSWindow?
@@ -963,7 +1109,8 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 		}
 
 		deinit {
-			dismissPanel(updateBinding: false)
+			teardownExitingPanel()
+			dismissPanel(updateBinding: false, animated: false)
 		}
 
 		static func resolvedPanelSize(for fittingSize: CGSize) -> CGSize {
@@ -986,8 +1133,9 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 		private func handleAnchorWindowChanged(_ newWindow: NSWindow?) {
 			if newWindow == nil {
 				pendingContentBuilder = nil
+				teardownExitingPanel()
 				if panel != nil {
-					dismissPanel(updateBinding: false)
+					dismissPanel(updateBinding: false, animated: false)
 				}
 				return
 			}
@@ -1005,14 +1153,20 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 				if isAwaitingDismissalSync {
 					return
 				}
-				if let hostingView, let panel {
+				if let hostingView, let panel, let cardContainer {
 					hostingView.rootView = content()
 					let targetSize = Self.resolvedPanelSize(for: hostingView.fittingSize)
-					if panel.frame.size != targetSize {
+					let pad = FloatingThemePickerMotion.panelPadding
+					let paddedSize = CGSize(
+						width: targetSize.width + pad * 2,
+						height: targetSize.height + pad * 2
+					)
+					if panel.frame.size != paddedSize {
 						var frame = panel.frame
-						frame.size = targetSize
+						frame.size = paddedSize
 						panel.setFrame(frame, display: true)
-						panel.invalidateShadow()
+						cardContainer.frame = CGRect(x: pad, y: pad, width: targetSize.width, height: targetSize.height)
+						hostingView.frame = cardContainer.bounds
 					}
 				} else {
 					presentPanel(content: content(), deferredBuilder: content)
@@ -1022,8 +1176,21 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 				pendingContentBuilder = nil
 				presentationGeneration &+= 1
 				if panel != nil {
-					dismissPanel(updateBinding: false)
+					dismissPanel(updateBinding: false, animated: true)
 				}
+			}
+		}
+
+		private func teardownExitingPanel() {
+			exitDismissTimer?.invalidate()
+			exitDismissTimer = nil
+			if let stalePanel = exitingPanel {
+				let staleParent = exitingParentWindow
+				exitingPanel = nil
+				exitingParentWindow = nil
+				staleParent?.removeChildWindow(stalePanel)
+				stalePanel.orderOut(nil)
+				stalePanel.contentView = nil
 			}
 		}
 
@@ -1032,6 +1199,7 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 				pendingContentBuilder = deferredBuilder ?? { content }
 				return
 			}
+			teardownExitingPanel()
 			pendingContentBuilder = nil
 			isAwaitingDismissalSync = false
 			presentationGeneration &+= 1
@@ -1043,7 +1211,6 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 			hosting.wantsLayer = true
 			hosting.layer?.backgroundColor = NSColor.clear.cgColor
 			let panelSize = Self.resolvedPanelSize(for: hosting.fittingSize)
-			hosting.frame = CGRect(origin: .zero, size: panelSize)
 
 			let anchorInWindow = anchorView.convert(anchorView.bounds, to: nil)
 			let anchorInScreen = parentWindow.convertToScreen(anchorInWindow)
@@ -1055,45 +1222,118 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 				?? NSScreen.main?.visibleFrame
 				?? CGRect(x: 0, y: 0, width: 1440, height: 900)
 
-			let origin = FloatingThemePickerLayout.panelOrigin(
+			let visualOrigin = FloatingThemePickerLayout.panelOrigin(
 				anchorFrameInScreen: anchorInScreen,
 				sidebarFrameInScreen: sidebarInScreen,
 				windowFrameInScreen: parentWindow.frame,
 				panelSize: panelSize,
 				visibleScreenFrame: visibleScreen
 			)
+			let visualCardFrame = CGRect(origin: visualOrigin, size: panelSize)
+			let pad = FloatingThemePickerMotion.panelPadding
+			let paddedRect = CGRect(
+				x: visualOrigin.x - pad,
+				y: visualOrigin.y - pad,
+				width: panelSize.width + pad * 2,
+				height: panelSize.height + pad * 2
+			)
+
+			let stageView = FloatingThemePickerStageView(frame: CGRect(origin: .zero, size: paddedRect.size))
+			let cardContainer = FloatingThemePickerCardContainerView(
+				frame: CGRect(x: pad, y: pad, width: panelSize.width, height: panelSize.height)
+			)
+			hosting.frame = cardContainer.bounds
+			hosting.autoresizingMask = [.width, .height]
+			cardContainer.addSubview(hosting)
+			stageView.cardView = cardContainer
+			stageView.addSubview(cardContainer)
 
 			let panel = FloatingThemePickerPanel(
-				contentRect: CGRect(origin: origin, size: panelSize),
+				contentRect: paddedRect,
 				styleMask: [.borderless],
 				backing: .buffered,
 				defer: false
 			)
 			panel.isOpaque = false
 			panel.backgroundColor = .clear
-			panel.hasShadow = true
+			panel.hasShadow = false
 			panel.isMovable = false
 			panel.isMovableByWindowBackground = false
 			panel.animationBehavior = .none
 			panel.level = .popUpMenu
 			panel.collectionBehavior = [.transient, .ignoresCycle]
 			panel.acceptsMouseMovedEvents = true
-			panel.contentView = hosting
+			panel.shadowContainerView = cardContainer
+			panel.contentView = stageView
 			panel.onDismissRequest = { [weak self] in
-				self?.dismissPanel(updateBinding: true)
+				self?.dismissPanel(updateBinding: true, animated: true)
 			}
 
+			let isFlipped = cardContainer.layer?.isGeometryFlipped ?? false
+			let anchorPointInCard = FloatingThemePickerMotion.anchorPointInCard(
+				anchorFrameInScreen: anchorInScreen,
+				cardFrameInScreen: visualCardFrame,
+				cardBounds: cardContainer.bounds,
+				isGeometryFlipped: isFlipped
+			)
+
 			self.panel = panel
+			self.cardContainer = cardContainer
 			self.hostingView = hosting
+			self.activeAnchorPointInCard = anchorPointInCard
 			self.attachedParentWindow = parentWindow
 			installMonitors()
+
+			let shouldAnimate = NSApp.activationPolicy() != .prohibited
+				&& ArcMotion.shouldAnimate(window: parentWindow, animated: true)
 
 			panel.alphaValue = 1.0
 			parentWindow.addChildWindow(panel, ordered: .above)
 			if NSApp.activationPolicy() != .prohibited {
 				panel.makeKeyAndOrderFront(nil)
 			}
-			panel.invalidateShadow()
+			stageView.layoutSubtreeIfNeeded()
+
+			if shouldAnimate, let cardLayer = cardContainer.layer {
+				let startTransform = ArcMotion.anchoredTransform(
+					bounds: cardLayer.bounds,
+					currentAnchor: cardLayer.anchorPoint,
+					anchorPointInLayer: anchorPointInCard,
+					scale: FloatingThemePickerMotion.enterInitialScale,
+					visualOffset: .zero,
+					isGeometryFlipped: cardLayer.isGeometryFlipped
+				)
+				CATransaction.begin()
+				CATransaction.setDisableActions(true)
+				cardLayer.removeAnimation(forKey: "themePickerTransform")
+				cardLayer.removeAnimation(forKey: "themePickerOpacity")
+				cardLayer.transform = CATransform3DIdentity
+				cardLayer.opacity = 1.0
+
+				let scaleAnim = ArcMotion.springAnimation(
+					keyPath: "transform",
+					spec: FloatingThemePickerMotion.enterSpring,
+					fromValue: NSValue(caTransform3D: startTransform),
+					toValue: NSValue(caTransform3D: CATransform3DIdentity)
+				)
+				let fadeAnim = ArcMotion.basicAnimation(
+					keyPath: "opacity",
+					duration: FloatingThemePickerMotion.enterFadeDuration,
+					fromValue: NSNumber(value: 0.0),
+					toValue: NSNumber(value: 1.0),
+					timingFunction: CAMediaTimingFunction(name: .easeOut)
+				)
+				cardLayer.add(scaleAnim, forKey: "themePickerTransform")
+				cardLayer.add(fadeAnim, forKey: "themePickerOpacity")
+				CATransaction.commit()
+			} else if let cardLayer = cardContainer.layer {
+				CATransaction.begin()
+				CATransaction.setDisableActions(true)
+				cardLayer.removeAllAnimations()
+				cardLayer.transform = CATransform3DIdentity
+				cardLayer.opacity = 1.0
+				CATransaction.commit()
+			}
 		}
 
 		private func findSidebarAncestor(from view: NSView) -> NSView? {
@@ -1114,7 +1354,12 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 			) { [weak self] event in
 				guard let self, let panel = self.panel else { return event }
 				if event.window !== panel {
-					self.dismissPanel(updateBinding: true)
+					self.dismissPanel(updateBinding: true, animated: true)
+				} else if let cardContainer = self.cardContainer {
+					let pointInCard = cardContainer.convert(event.locationInWindow, from: nil)
+					if !cardContainer.bounds.contains(pointInCard) {
+						self.dismissPanel(updateBinding: true, animated: true)
+					}
 				}
 				return event
 			}
@@ -1123,7 +1368,7 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 				object: nil,
 				queue: .main
 			) { [weak self] _ in
-				self?.dismissPanel(updateBinding: true)
+				self?.dismissPanel(updateBinding: true, animated: true)
 			}
 		}
 
@@ -1138,7 +1383,7 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 			}
 		}
 
-		func dismissPanel(updateBinding: Bool) {
+		func dismissPanel(updateBinding: Bool, animated: Bool = true) {
 			removeMonitors()
 			pendingContentBuilder = nil
 			presentationGeneration &+= 1
@@ -1150,14 +1395,75 @@ private struct FloatingThemePickerPanelBridge<PanelContent: View>: NSViewReprese
 				isAwaitingDismissalSync = false
 			}
 			let closingPanel = panel
+			let closingCard = cardContainer
 			let closingParent = attachedParentWindow
+			let closingAnchor = activeAnchorPointInCard
 			attachedParentWindow = nil
+			cardContainer = nil
 			hostingView = nil
 			panel = nil
+
 			if let closingPanel {
-				closingParent?.removeChildWindow(closingPanel)
-				closingPanel.orderOut(nil)
-				closingPanel.contentView = nil
+				closingPanel.onDismissRequest = nil
+				let isHeadlessProhibited = NSApp.activationPolicy() == .prohibited
+				let shouldAnimateExit = animated
+					&& !isHeadlessProhibited
+					&& ArcMotion.shouldAnimate(window: closingParent, animated: true)
+					&& closingCard?.layer != nil
+				if shouldAnimateExit, let cardLayer = closingCard?.layer {
+					teardownExitingPanel()
+					closingPanel.ignoresMouseEvents = true
+					let currentTransform = cardLayer.presentation()?.transform ?? cardLayer.transform
+					let currentOpacity = cardLayer.presentation()?.opacity ?? cardLayer.opacity
+					let endTransform = ArcMotion.anchoredTransform(
+						bounds: cardLayer.bounds,
+						currentAnchor: cardLayer.anchorPoint,
+						anchorPointInLayer: closingAnchor,
+						scale: FloatingThemePickerMotion.exitTargetScale,
+						visualOffset: .zero,
+						isGeometryFlipped: cardLayer.isGeometryFlipped
+					)
+
+					CATransaction.begin()
+					CATransaction.setDisableActions(true)
+					cardLayer.removeAnimation(forKey: "themePickerTransform")
+					cardLayer.removeAnimation(forKey: "themePickerOpacity")
+					cardLayer.transform = endTransform
+					cardLayer.opacity = 0.0
+
+					let scaleAnim = ArcMotion.basicAnimation(
+						keyPath: "transform",
+						duration: FloatingThemePickerMotion.exitDuration,
+						fromValue: NSValue(caTransform3D: currentTransform),
+						toValue: NSValue(caTransform3D: endTransform),
+						timingFunction: ArcMotion.dismissTimingFunction
+					)
+					let fadeAnim = ArcMotion.basicAnimation(
+						keyPath: "opacity",
+						duration: FloatingThemePickerMotion.exitDuration,
+						fromValue: NSNumber(value: currentOpacity),
+						toValue: NSNumber(value: 0.0),
+						timingFunction: ArcMotion.dismissTimingFunction
+					)
+					cardLayer.add(scaleAnim, forKey: "themePickerTransform")
+					cardLayer.add(fadeAnim, forKey: "themePickerOpacity")
+					CATransaction.commit()
+
+					exitingPanel = closingPanel
+					exitingParentWindow = closingParent
+					let timer = Timer(
+						timeInterval: FloatingThemePickerMotion.exitDuration + 0.02,
+						repeats: false
+					) { [weak self] _ in
+						self?.teardownExitingPanel()
+					}
+					exitDismissTimer = timer
+					RunLoop.main.add(timer, forMode: .common)
+				} else {
+					closingParent?.removeChildWindow(closingPanel)
+					closingPanel.orderOut(nil)
+					closingPanel.contentView = nil
+				}
 			}
 			if needsBindingUpdate {
 				DispatchQueue.main.async { [weak self] in

@@ -197,6 +197,9 @@ final class SidebarFolderPreviewOverlayView: NSView {
 		let hosting = NSHostingView(rootView: SidebarFolderPreviewCardView(model: previewModel))
 		if #available(macOS 13.0, *) { hosting.sizingOptions = [] }
 		if #available(macOS 13.3, *) { hosting.safeAreaRegions = [] }
+		hosting.wantsLayer = true
+		hosting.layer?.backgroundColor = NSColor.clear.cgColor
+		hosting.layer?.isOpaque = false
 		panelContent.addSubview(hosting)
 		content = hosting
 	}
@@ -624,7 +627,11 @@ private struct FolderPreviewSearchField: NSViewRepresentable {
 		field.isBordered = false
 		field.isBezeled = false
 		field.drawsBackground = false
+		field.backgroundColor = .clear
 		field.focusRingType = .none
+		field.wantsLayer = true
+		field.layer?.backgroundColor = NSColor.clear.cgColor
+		field.layer?.isOpaque = false
 		field.font = .systemFont(ofSize: 13.5, weight: .regular)
 		field.lineBreakMode = .byTruncatingTail
 		field.usesSingleLineMode = true
@@ -652,8 +659,12 @@ private struct FolderPreviewSearchField: NSViewRepresentable {
 				context.coordinator.parent.onFocusChanged(true)
 			}
 		}
-		if nsView.stringValue != text {
+		let isComposing = (nsView.currentEditor() as? NSTextView)?.hasMarkedText() == true
+		if !isComposing, nsView.stringValue != text {
 			nsView.stringValue = text
+		}
+		if let editor = nsView.currentEditor() as? NSTextView {
+			CommandBarInputField.configureFieldEditor(editor, for: nsView)
 		}
 		updateField(nsView)
 	}
@@ -671,6 +682,10 @@ private struct FolderPreviewSearchField: NSViewRepresentable {
 		}
 
 		func controlTextDidBeginEditing(_ obj: Notification) {
+			if let field = obj.object as? NSTextField,
+			   let editor = field.currentEditor() as? NSTextView {
+				CommandBarInputField.configureFieldEditor(editor, for: field)
+			}
 			parent.onFocusChanged(true)
 		}
 
@@ -680,10 +695,16 @@ private struct FolderPreviewSearchField: NSViewRepresentable {
 
 		func controlTextDidChange(_ obj: Notification) {
 			guard let field = obj.object as? NSTextField else { return }
+			if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() {
+				return
+			}
 			parent.text = field.stringValue
 		}
 
 		func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+			if textView.hasMarkedText() {
+				return false
+			}
 			if commandSelector == #selector(NSResponder.moveDown(_:)) {
 				parent.onMoveSelection(1)
 				return true

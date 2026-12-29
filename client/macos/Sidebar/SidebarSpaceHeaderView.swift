@@ -459,7 +459,7 @@ private struct SidebarSpaceHeaderDropDelegate: DropDelegate {
 	}
 
 	func dropUpdated(info: DropInfo) -> DropProposal? {
-		guard updateTarget(info) else { return DropProposal(operation: .forbidden) }
+		guard updateTarget(info) else { return DropProposal(operation: .cancel) }
 		return DropProposal(operation: .move)
 	}
 

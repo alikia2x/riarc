@@ -60,8 +60,7 @@ final class SidebarInlineURLBarView: NSView {
 	private weak var inputField: NSTextField?
 	private var anchorRect: NSRect?
 	private(set) var panelFrame = NSRect.zero
-	private var lastAnimatedWidth: CGFloat?
-	private var isPerformingInitialShowLayout = false
+	private var lastShadowPathSize: CGSize = .zero
 	private var inlineSuffixCancellable: AnyCancellable?
 
 	var selectedSuggestion: Int { model.snapshot.selected }
@@ -235,17 +234,21 @@ final class SidebarInlineURLBarView: NSView {
 			clipsToBounds = false
 		}
 		layer?.masksToBounds = false
+		layer?.backgroundColor = NSColor.clear.cgColor
 		isHidden = true
 
 		panel.wantsLayer = true
+		panel.autoresizesSubviews = false
 		if #available(macOS 14.0, *) {
 			panel.clipsToBounds = false
 		}
 		panel.layer?.masksToBounds = false
+		panel.layer?.backgroundColor = NSColor.clear.cgColor
 		addSubview(panel)
 
 		panelContent.wantsLayer = true
-		panelContent.layer?.masksToBounds = true
+		panelContent.autoresizesSubviews = false
+		panelContent.layer?.masksToBounds = false
 		panelContent.layer?.cornerRadius = Self.panelRadius
 		panelContent.layer?.cornerCurve = .continuous
 		panelContent.layer?.borderWidth = Self.panelBorderWidth
@@ -254,15 +257,26 @@ final class SidebarInlineURLBarView: NSView {
 		glass.material = .hudWindow
 		glass.blendingMode = .withinWindow
 		glass.state = .active
-		glass.autoresizingMask = [.width, .height]
+		glass.maskImage = Self.panelMask
+		glass.autoresizingMask = []
 		panelContent.addSubview(glass)
 
 		tintView.wantsLayer = true
-		tintView.autoresizingMask = [.width, .height]
+		tintView.autoresizingMask = []
+		tintView.layer?.cornerRadius = Self.panelRadius
+		tintView.layer?.cornerCurve = .continuous
+		tintView.layer?.masksToBounds = true
 		panelContent.addSubview(tintView)
 
 		if #available(macOS 13.0, *) { content.sizingOptions = [] }
 		if #available(macOS 13.3, *) { content.safeAreaRegions = [] }
+		content.wantsLayer = true
+		content.autoresizingMask = []
+		content.layer?.backgroundColor = NSColor.clear.cgColor
+		content.layer?.isOpaque = false
+		content.layer?.cornerRadius = Self.panelRadius
+		content.layer?.cornerCurve = .continuous
+		content.layer?.masksToBounds = true
 		panelContent.addSubview(content)
 		model.onChange = { [weak self] value in self?.textChanged(value) }
 		model.onSubmit = { [weak self] in
@@ -287,7 +301,6 @@ final class SidebarInlineURLBarView: NSView {
 			if isHidden {
 				model.isPresented = false
 				hoverState.hoveredIndex = nil
-				lastAnimatedWidth = nil
 			}
 			if oldValue != isHidden {
 				onPresentationChanged?(!isHidden)
@@ -444,51 +457,37 @@ final class SidebarInlineURLBarView: NSView {
 			? (Self.inputTopPadding + Self.inputRowHeight + Self.inputTopPadding)
 			: (Self.inputTopPadding + Self.inputRowHeight + Self.listTopPadding + listHeight + Self.listBottomPadding)
 		let nextFrame = NSRect(x: anchorX, y: max(12, anchorTopY - height), width: width, height: height)
-		let previousWidth = lastAnimatedWidth
-		let shouldAnimateWidth = !isPerformingInitialShowLayout
-			&& !isHidden
-			&& previousWidth != nil
-			&& abs((previousWidth ?? width) - width) > 1.0
-			&& window?.isVisible == true
-			&& NSApp?.activationPolicy() != .prohibited
-			&& !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-
 		panelFrame = nextFrame
-		lastAnimatedWidth = width
 
-		if shouldAnimateWidth {
-			NSAnimationContext.runAnimationGroup { context in
-				context.duration = 0.16
-				context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-				context.allowsImplicitAnimation = true
-				panel.animator().frame = nextFrame
-				panelContent.animator().frame = NSRect(origin: .zero, size: nextFrame.size)
-				glass.animator().frame = NSRect(origin: .zero, size: nextFrame.size)
-				tintView.animator().frame = NSRect(origin: .zero, size: nextFrame.size)
-				content.animator().frame = NSRect(origin: .zero, size: nextFrame.size)
-			}
-			panel.layer?.shadowPath = CGPath(
-				roundedRect: NSRect(origin: .zero, size: nextFrame.size),
-				cornerWidth: Self.panelRadius,
-				cornerHeight: Self.panelRadius,
-				transform: nil
-			)
-		} else {
-			CATransaction.begin()
-			CATransaction.setDisableActions(true)
-			defer { CATransaction.commit() }
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		defer { CATransaction.commit() }
+		let innerBounds = NSRect(origin: .zero, size: nextFrame.size)
+		if panel.frame != nextFrame {
 			panel.frame = nextFrame
-			panelContent.frame = panel.bounds
-			glass.frame = panelContent.bounds
-			tintView.frame = panelContent.bounds
-			content.frame = panelContent.bounds
+		}
+		if panelContent.frame != innerBounds {
+			panelContent.frame = innerBounds
+		}
+		if glass.frame != innerBounds {
+			glass.frame = innerBounds
+		}
+		if tintView.frame != innerBounds {
+			tintView.frame = innerBounds
+		}
+		if content.frame != innerBounds {
+			content.frame = innerBounds
+		}
+		if lastShadowPathSize != innerBounds.size {
+			lastShadowPathSize = innerBounds.size
 			panel.layer?.shadowPath = CGPath(
-				roundedRect: panel.bounds,
+				roundedRect: innerBounds,
 				cornerWidth: Self.panelRadius,
 				cornerHeight: Self.panelRadius,
 				transform: nil
 			)
 		}
+		content.layoutSubtreeIfNeeded()
 	}
 
 	override func hitTest(_ point: NSPoint) -> NSView? {
@@ -513,17 +512,14 @@ final class SidebarInlineURLBarView: NSView {
 	) {
 		CATransaction.begin()
 		CATransaction.setDisableActions(true)
-		isPerformingInitialShowLayout = true
 		self.anchorRect = anchorRect
 		hoverState.hoveredIndex = nil
-		lastAnimatedWidth = nil
 		isHidden = false
 		model.show(newTab: newTab, text: value, favicon: favicon, theme: theme)
 		updateAppearance()
 		syncListHeight()
 		needsLayout = true
 		layoutSubtreeIfNeeded()
-		isPerformingInitialShowLayout = false
 		CATransaction.commit()
 		focusInput(initialValue: value)
 		delegate?.commandBarChanged(value, cursorUTF8: value.utf8.count)
@@ -581,6 +577,20 @@ final class SidebarInlineURLBarView: NSView {
 		model.reset()
 		CATransaction.commit()
 	}
+
+	private static let panelMask: NSImage = {
+		let radius = SidebarInlineURLBarView.panelRadius
+		let side = radius * 2 + 4
+		let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+			NSColor.black.setFill()
+			NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+			return true
+		}
+		let cap = radius + 1
+		image.capInsets = NSEdgeInsets(top: cap, left: cap, bottom: cap, right: cap)
+		image.resizingMode = .stretch
+		return image
+	}()
 
 	static func disambiguatedDetail(at index: Int, in suggestions: [CommandBarSuggestion]) -> String? {
 		guard suggestions.indices.contains(index) else { return nil }

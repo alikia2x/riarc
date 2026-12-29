@@ -135,12 +135,9 @@ struct CommandBarContent: View {
 				.frame(height: model.listHeight)
 				.padding(.horizontal, 9)
 				.padding(.top, 6.5)
-				.padding(.bottom, 10)
+				.padding(.bottom, 8)
 			}
 		}
-		.background(RoundedRectangle(cornerRadius: CommandBarView.panelRadius, style: .continuous).fill(Color(nsColor: colors.commandGlassTint)))
-		.overlay(RoundedRectangle(cornerRadius: CommandBarView.panelRadius, style: .continuous).strokeBorder(Color(nsColor: colors.commandBorder), lineWidth: 1))
-		.padding(48)
 		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 		.transaction { $0.animation = nil }
 	}

@@ -24,13 +24,38 @@ struct CommandBarInputField: NSViewRepresentable {
 	let onCancel: () -> Void
 	var onFieldReady: ((NSTextField) -> Void)? = nil
 
+	static func configureFieldEditor(
+		_ editor: NSTextView,
+		for field: NSTextField,
+		disableTextAssistance: Bool = true
+	) {
+		editor.drawsBackground = field.drawsBackground
+		editor.backgroundColor = field.drawsBackground
+			? (field.backgroundColor ?? .textBackgroundColor)
+			: .clear
+		if disableTextAssistance {
+			editor.isAutomaticSpellingCorrectionEnabled = false
+			editor.isAutomaticTextCompletionEnabled = false
+			editor.isContinuousSpellCheckingEnabled = false
+			editor.isGrammarCheckingEnabled = false
+			editor.isAutomaticQuoteSubstitutionEnabled = false
+			editor.isAutomaticDashSubstitutionEnabled = false
+			editor.isAutomaticTextReplacementEnabled = false
+			if #available(macOS 15.0, *) {
+				editor.inlinePredictionType = .no
+			}
+		}
+	}
+
 	static func applySelectionStyle(
 		to field: NSTextField,
 		textColor: NSColor,
 		selectionFillColor: NSColor,
-		selectionTextColor: NSColor
+		selectionTextColor: NSColor,
+		disableTextAssistance: Bool = true
 	) {
 		guard let editor = field.currentEditor() as? NSTextView else { return }
+		configureFieldEditor(editor, for: field, disableTextAssistance: disableTextAssistance)
 		editor.selectedTextAttributes = [
 			.backgroundColor: selectionFillColor,
 			.foregroundColor: selectionTextColor
@@ -72,7 +97,11 @@ struct CommandBarInputField: NSViewRepresentable {
 		let field = NSTextField(frame: .zero)
 		field.isBordered = false
 		field.drawsBackground = false
+		field.backgroundColor = .clear
 		field.focusRingType = .none
+		field.wantsLayer = true
+		field.layer?.backgroundColor = NSColor.clear.cgColor
+		field.layer?.isOpaque = false
 		field.isEditable = true
 		field.isSelectable = true
 		field.font = font
@@ -122,31 +151,72 @@ struct CommandBarInputField: NSViewRepresentable {
 		let isComposing = (nsView.currentEditor() as? NSTextView)?.hasMarkedText() == true
 		let displayedText = text + inlineCompletionSuffix
 		if !isComposing {
-			let needsTextUpdate = (nsView.stringValue != displayedText)
-			if needsTextUpdate {
-				context.coordinator.isApplyingProgrammaticUpdate = true
-				nsView.stringValue = displayedText
-				context.coordinator.isApplyingProgrammaticUpdate = false
-			}
-			if !inlineCompletionSuffix.isEmpty,
-			   let editor = nsView.currentEditor() as? NSTextView {
-				let desiredSelection = NSRange(
-					location: (text as NSString).length,
-					length: (inlineCompletionSuffix as NSString).length
-				)
-				if needsTextUpdate || context.coordinator.lastInlineSuffix != inlineCompletionSuffix {
+			if let editor = nsView.currentEditor() as? NSTextView {
+				let currentString = editor.string
+				let needsTextUpdate = (currentString != displayedText)
+				let suffixChanged = (context.coordinator.lastInlineSuffix != inlineCompletionSuffix)
+				let desiredSelection: NSRange?
+				if !inlineCompletionSuffix.isEmpty, (needsTextUpdate || suffixChanged) {
+					desiredSelection = NSRange(
+						location: (text as NSString).length,
+						length: (inlineCompletionSuffix as NSString).length
+					)
+				} else if needsTextUpdate,
+				          inlineCompletionSuffix.isEmpty,
+				          !context.coordinator.lastInlineSuffix.isEmpty {
+					let endPos = (displayedText as NSString).length
+					let clampedLocation = min(editor.selectedRange.location, endPos)
+					desiredSelection = NSRange(location: clampedLocation, length: 0)
+				} else {
+					desiredSelection = nil
+				}
+				if needsTextUpdate || desiredSelection != nil {
 					context.coordinator.isApplyingProgrammaticUpdate = true
-					editor.selectedRange = desiredSelection
+					CATransaction.begin()
+					CATransaction.setDisableActions(true)
+					if needsTextUpdate, let storage = editor.textStorage {
+						let currentNS = currentString as NSString
+						let prefixNS = text as NSString
+						let typingAttrs: [NSAttributedString.Key: Any] = [
+							.font: font,
+							.foregroundColor: textColor
+						]
+						storage.beginEditing()
+						if currentNS.length >= prefixNS.length,
+						   currentNS.substring(to: prefixNS.length) == text {
+							let replaceRange = NSRange(
+								location: prefixNS.length,
+								length: currentNS.length - prefixNS.length
+							)
+							storage.replaceCharacters(
+								in: replaceRange,
+								with: NSAttributedString(string: inlineCompletionSuffix, attributes: typingAttrs)
+							)
+						} else {
+							storage.replaceCharacters(
+								in: NSRange(location: 0, length: currentNS.length),
+								with: NSAttributedString(string: displayedText, attributes: typingAttrs)
+							)
+						}
+						storage.endEditing()
+						editor.typingAttributes = typingAttrs
+						if let desiredSelection {
+							editor.selectedRange = desiredSelection
+						}
+					} else {
+						if needsTextUpdate {
+							editor.string = displayedText
+						}
+						if let desiredSelection {
+							editor.selectedRange = desiredSelection
+						}
+					}
+					CATransaction.commit()
 					context.coordinator.isApplyingProgrammaticUpdate = false
 				}
-			} else if needsTextUpdate,
-			          inlineCompletionSuffix.isEmpty,
-			          !context.coordinator.lastInlineSuffix.isEmpty,
-			          let editor = nsView.currentEditor() as? NSTextView {
-				let endPos = (displayedText as NSString).length
-				let clampedLocation = min(editor.selectedRange.location, endPos)
+			} else if nsView.stringValue != displayedText {
 				context.coordinator.isApplyingProgrammaticUpdate = true
-				editor.selectedRange = NSRange(location: clampedLocation, length: 0)
+				nsView.stringValue = displayedText
 				context.coordinator.isApplyingProgrammaticUpdate = false
 			}
 			context.coordinator.lastInlineSuffix = inlineCompletionSuffix
@@ -263,8 +333,24 @@ struct CommandBarInputField: NSViewRepresentable {
 
 			let clampedLocation = min(currentRange.location, typedLength)
 			isApplyingProgrammaticUpdate = true
-			field.stringValue = parent.text
-			editor.selectedRange = NSRange(location: clampedLocation, length: 0)
+			CATransaction.begin()
+			CATransaction.setDisableActions(true)
+			if let storage = editor.textStorage {
+				let suffixRange = NSRange(
+					location: typedLength,
+					length: max(0, (editor.string as NSString).length - typedLength)
+				)
+				if suffixRange.length > 0 {
+					storage.beginEditing()
+					storage.deleteCharacters(in: suffixRange)
+					storage.endEditing()
+				}
+				editor.selectedRange = NSRange(location: clampedLocation, length: 0)
+			} else {
+				field.stringValue = parent.text
+				editor.selectedRange = NSRange(location: clampedLocation, length: 0)
+			}
+			CATransaction.commit()
 			lastInlineSuffix = ""
 			isApplyingProgrammaticUpdate = false
 			parent.onClearInlineCompletion?()
@@ -335,6 +421,10 @@ struct CommandBarInputField: NSViewRepresentable {
 			guard !isApplyingProgrammaticUpdate,
 			      let field = obj.object as? NSTextField else { return }
 			if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() {
+				if !parent.inlineCompletionSuffix.isEmpty || !lastInlineSuffix.isEmpty {
+					lastInlineSuffix = ""
+					parent.onClearInlineCompletion?()
+				}
 				return
 			}
 			let wasDelete = pendingDeleteCommand

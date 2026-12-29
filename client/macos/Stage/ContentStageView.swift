@@ -357,6 +357,8 @@ final class StageOverlayHostView: NSView {
 				hostingView.clipsToBounds = false
 			}
 			hostingView.layer?.masksToBounds = false
+			hostingView.layer?.backgroundColor = NSColor.clear.cgColor
+			hostingView.layer?.isOpaque = false
 			if #available(macOS 13.0, *) {
 				if let hosting = hostingView as? NSHostingView<StageRecoveryOverlayView> {
 					hosting.sizingOptions = []
@@ -458,7 +460,12 @@ final class StageOverlayHostView: NSView {
 	}
 
 	private func layoutCards() {
-		recoveryHostingView.frame = bounds
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
+		defer { CATransaction.commit() }
+		if recoveryHostingView.frame != bounds {
+			recoveryHostingView.frame = bounds
+		}
 
 		if findModel.shouldRenderContent {
 			let pad = StageFindBarView.shadowPadding
@@ -468,10 +475,15 @@ final class StageOverlayHostView: NSView {
 			let x = max(14, bounds.width - width - 14)
 			let y = max(14, bounds.height - height - 14)
 			findBarFrame = NSRect(x: x, y: y, width: width, height: height)
-			findHostingView.frame = findBarFrame.insetBy(dx: -pad, dy: -pad)
+			let targetFrame = findBarFrame.insetBy(dx: -pad, dy: -pad)
+			if findHostingView.frame != targetFrame {
+				findHostingView.frame = targetFrame
+			}
 		} else {
 			findBarFrame = .zero
-			findHostingView.frame = .zero
+			if findHostingView.frame != .zero {
+				findHostingView.frame = .zero
+			}
 		}
 	}
 }

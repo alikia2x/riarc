@@ -344,8 +344,12 @@ private struct ImportWizardSourceStepView: View {
 				.padding(14)
 				.background(surfaceBox)
 			} else {
-				ScrollView {
-					VStack(spacing: 6) {
+				ImportModalScrollContainer(
+					maxHeight: viewModel.isSelectedBrowserBlocked ? 212 : 292,
+					isDark: isDark,
+					showsBottomDividerWhenOverflowing: true
+				) {
+					VStack(spacing: 8) {
 						ForEach(viewModel.discoveredBrowsers) { browser in
 							let isSelected = viewModel.selectedBrowserID == browser.id
 							VStack(alignment: .leading, spacing: 0) {
@@ -391,17 +395,17 @@ private struct ImportWizardSourceStepView: View {
 										}
 									}
 									.padding(.horizontal, 12)
-									.padding(.vertical, 9)
+									.padding(.vertical, 10)
 									.contentShape(Rectangle())
 								}
 								.buttonStyle(.plain)
 
-								if isSelected && browser.accessStatus.isAccessible && !browser.profiles.isEmpty {
+								if isSelected && browser.accessStatus.isAccessible && browser.profiles.count > 1 {
 									Divider()
 										.opacity(isDark ? 0.18 : 0.28)
 										.padding(.horizontal, 12)
 
-									VStack(alignment: .leading, spacing: 4) {
+									VStack(alignment: .leading, spacing: 2) {
 										ForEach(browser.profiles) { profile in
 											let checked = viewModel.selectedProfileIDs.contains(profile.id)
 											Button {
@@ -425,14 +429,14 @@ private struct ImportWizardSourceStepView: View {
 															.foregroundColor(ArcModalPalette.mutedText(isDark: isDark))
 													}
 												}
-												.padding(.vertical, 3)
+												.padding(.vertical, 2.5)
 												.contentShape(Rectangle())
 											}
 											.buttonStyle(.plain)
 										}
 									}
-									.padding(.horizontal, 16)
-									.padding(.vertical, 8)
+									.padding(.horizontal, 14)
+									.padding(.vertical, 6)
 								}
 							}
 							.background(
@@ -454,9 +458,7 @@ private struct ImportWizardSourceStepView: View {
 							)
 						}
 					}
-					.padding(.vertical, 1)
 				}
-				.frame(maxHeight: 220)
 			}
 
 			if viewModel.isSelectedBrowserBlocked {
@@ -619,7 +621,11 @@ private struct ImportWizardConfigureStepView: View {
 	let isDark: Bool
 
 	var body: some View {
-		ScrollView {
+		ImportModalScrollContainer(
+			maxHeight: 330,
+			isDark: isDark,
+			showsBottomDividerWhenOverflowing: true
+		) {
 			VStack(alignment: .leading, spacing: 12) {
 				if !viewModel.availableWorkspaceCategories.isEmpty {
 					categorySection(
@@ -644,9 +650,7 @@ private struct ImportWizardConfigureStepView: View {
 
 				mappingAndModeSection
 			}
-			.padding(.vertical, 1)
 		}
-		.frame(maxHeight: 330)
 	}
 
 	private func categorySection(title: String, categories: [ImportCategory]) -> some View {
@@ -909,7 +913,7 @@ private struct ImportWizardProgressStepView: View {
 				}
 			}
 
-			ScrollView {
+			ImportModalScrollContainer(maxHeight: 240, isDark: isDark) {
 				VStack(spacing: 0) {
 					ForEach(Array(viewModel.orderedProgressCategories.enumerated()), id: \.element.id) { index, category in
 						if index > 0 {
@@ -930,7 +934,6 @@ private struct ImportWizardProgressStepView: View {
 						.strokeBorder(ArcModalPalette.inputBoxBorder(isDark: isDark), lineWidth: 0.85)
 				)
 			}
-			.frame(maxHeight: 240)
 		}
 	}
 }
@@ -966,7 +969,7 @@ private struct ImportWizardSummaryStepView: View {
 			}
 
 			if let result = viewModel.result {
-				ScrollView {
+				ImportModalScrollContainer(maxHeight: 240, isDark: isDark) {
 					VStack(alignment: .leading, spacing: 10) {
 						let ordered = (ImportWizardViewModel.workspaceCategoryOrder + ImportWizardViewModel.browserDataCategoryOrder)
 							.filter { result.categoryStatuses[$0] != nil }
@@ -1012,9 +1015,7 @@ private struct ImportWizardSummaryStepView: View {
 							)
 						}
 					}
-					.padding(.vertical, 1)
 				}
-				.frame(maxHeight: 240)
 			}
 		}
 	}
@@ -1203,627 +1204,66 @@ private struct ImportCompactPillButton: View {
 	}
 }
 
-// MARK: - Monochrome Browser Brand Silhouette Icons
+// MARK: - Bounded Scroll Container
 
-enum ImportBrowserBrandGlyphKind: Equatable, Hashable, CaseIterable {
-	case arc
-	case chrome
-	case safari
-	case firefox
-	case brave
-	case edge
-	case vivaldi
-	case htmlBookmarks
-	case customFolder
+private struct ImportModalScrollContentHeightKey: PreferenceKey {
+	static var defaultValue: CGFloat = 0
 
-	init(browserKind: ImportBrowserKind) {
-		switch browserKind {
-		case .arc:
-			self = .arc
-		case .chrome, .chromeBeta, .chromeCanary, .chromium:
-			self = .chrome
-		case .safari, .safariExport:
-			self = .safari
-		case .firefox:
-			self = .firefox
-		case .brave:
-			self = .brave
-		case .edge:
-			self = .edge
-		case .vivaldi:
-			self = .vivaldi
-		case .htmlBookmarks:
-			self = .htmlBookmarks
-		case .custom:
-			self = .customFolder
-		}
+	static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+		value = max(value, nextValue())
 	}
 }
 
-struct ImportBrowserBrandShape: Shape {
-	let glyph: ImportBrowserBrandGlyphKind
+private struct ImportModalScrollContainer<Content: View>: View {
+	let maxHeight: CGFloat
+	let isDark: Bool
+	var showsBottomDividerWhenOverflowing: Bool = false
+	@ViewBuilder let content: () -> Content
 
-	init(kind: ImportBrowserKind) {
-		self.glyph = ImportBrowserBrandGlyphKind(browserKind: kind)
+	@State private var measuredContentHeight: CGFloat = 0
+
+	private var isOverflowing: Bool {
+		measuredContentHeight > maxHeight + 0.5
 	}
 
-	init(glyph: ImportBrowserBrandGlyphKind) {
-		self.glyph = glyph
+	private var resolvedHeight: CGFloat? {
+		guard measuredContentHeight > 0 else { return nil }
+		return min(measuredContentHeight, maxHeight)
 	}
-
-	func path(in rect: CGRect) -> Path {
-		let side = min(rect.width, rect.height)
-		guard side > 0 else { return Path() }
-		let scale = side / 24.0
-		let originX = rect.midX - side * 0.5
-		let originY = rect.midY - side * 0.5
-
-		var rawPath: Path
-		switch glyph {
-		case .arc:
-			rawPath = Self.arcPath()
-		case .chrome:
-			rawPath = Self.chromePath()
-		case .safari:
-			rawPath = Self.safariPath()
-		case .firefox:
-			rawPath = Self.firefoxPath()
-		case .brave:
-			rawPath = Self.bravePath()
-		case .edge:
-			rawPath = Self.edgePath()
-		case .vivaldi:
-			rawPath = Self.vivaldiPath()
-		case .htmlBookmarks:
-			rawPath = Self.htmlBookmarksPath()
-		case .customFolder:
-			rawPath = Self.customFolderPath()
-		}
-
-		let transform = CGAffineTransform(translationX: originX, y: originY)
-			.scaledBy(x: scale, y: scale)
-		return rawPath.applying(transform)
-	}
-
-	// Stylized Arc "A" arch brand silhouette on a 24x24 grid.
-	private static func arcPath() -> Path {
-		var p = Path()
-
-		// Outer arch and sweeping legs
-		p.move(to: CGPoint(x: 12.0, y: 2.3))
-		p.addCurve(
-			to: CGPoint(x: 20.9, y: 19.3),
-			control1: CGPoint(x: 15.6, y: 2.3),
-			control2: CGPoint(x: 18.8, y: 9.8)
-		)
-		p.addCurve(
-			to: CGPoint(x: 19.6, y: 21.3),
-			control1: CGPoint(x: 21.3, y: 20.4),
-			control2: CGPoint(x: 20.7, y: 21.3)
-		)
-		p.addLine(to: CGPoint(x: 17.5, y: 21.3))
-		p.addCurve(
-			to: CGPoint(x: 16.0, y: 20.1),
-			control1: CGPoint(x: 16.7, y: 21.3),
-			control2: CGPoint(x: 16.3, y: 20.8)
-		)
-		p.addCurve(
-			to: CGPoint(x: 12.0, y: 15.4),
-			control1: CGPoint(x: 15.0, y: 17.1),
-			control2: CGPoint(x: 13.7, y: 15.4)
-		)
-		p.addCurve(
-			to: CGPoint(x: 8.0, y: 20.1),
-			control1: CGPoint(x: 10.3, y: 15.4),
-			control2: CGPoint(x: 9.0, y: 17.1)
-		)
-		p.addCurve(
-			to: CGPoint(x: 6.5, y: 21.3),
-			control1: CGPoint(x: 7.7, y: 20.8),
-			control2: CGPoint(x: 7.3, y: 21.3)
-		)
-		p.addLine(to: CGPoint(x: 4.4, y: 21.3))
-		p.addCurve(
-			to: CGPoint(x: 3.1, y: 19.3),
-			control1: CGPoint(x: 3.3, y: 21.3),
-			control2: CGPoint(x: 2.7, y: 20.4)
-		)
-		p.addCurve(
-			to: CGPoint(x: 12.0, y: 2.3),
-			control1: CGPoint(x: 5.2, y: 9.8),
-			control2: CGPoint(x: 8.4, y: 2.3)
-		)
-		p.closeSubpath()
-
-		// Inner upper arch aperture (cutout via even-odd fill)
-		p.move(to: CGPoint(x: 12.0, y: 6.9))
-		p.addCurve(
-			to: CGPoint(x: 14.8, y: 12.6),
-			control1: CGPoint(x: 13.4, y: 6.9),
-			control2: CGPoint(x: 14.4, y: 10.2)
-		)
-		p.addCurve(
-			to: CGPoint(x: 9.2, y: 12.6),
-			control1: CGPoint(x: 13.2, y: 11.8),
-			control2: CGPoint(x: 10.8, y: 11.8)
-		)
-		p.addCurve(
-			to: CGPoint(x: 12.0, y: 6.9),
-			control1: CGPoint(x: 9.6, y: 10.2),
-			control2: CGPoint(x: 10.6, y: 6.9)
-		)
-		p.closeSubpath()
-
-		return p
-	}
-
-	// Concentric circle + 3-spoke tangent wheel silhouette for Chrome / Chromium family.
-	private static func chromePath() -> Path {
-		var p = Path()
-		let center = CGPoint(x: 12.0, y: 12.0)
-		let outerR: CGFloat = 10.2
-		let ringR: CGFloat = 5.0
-		let dotR: CGFloat = 3.6
-		let gap: CGFloat = 1.1
-
-		// Center core dot
-		p.addEllipse(in: CGRect(
-			x: center.x - dotR,
-			y: center.y - dotR,
-			width: dotR * 2,
-			height: dotR * 2
-		))
-
-		// Three 120-degree tangent petals
-		let twoPiThirds = CGFloat.pi * 2.0 / 3.0
-		let innerShiftAngle = acos((ringR - gap) / ringR)
-		let outerLeadAngle = acos((ringR - gap) / outerR)
-		let outerTrailAngle = acos(ringR / outerR)
-
-		for k in 0..<3 {
-			let thetaTrail = -CGFloat.pi / 2.0 + CGFloat(k) * twoPiThirds
-			let thetaLead = thetaTrail - twoPiThirds
-
-			let pInnerStart = CGPoint(
-				x: center.x + ringR * cos(thetaLead + innerShiftAngle),
-				y: center.y + ringR * sin(thetaLead + innerShiftAngle)
-			)
-			let pOuterStart = CGPoint(
-				x: center.x + outerR * cos(thetaLead + outerLeadAngle),
-				y: center.y + outerR * sin(thetaLead + outerLeadAngle)
-			)
-			let pInnerEnd = CGPoint(
-				x: center.x + ringR * cos(thetaTrail),
-				y: center.y + ringR * sin(thetaTrail)
-			)
-
-			p.move(to: pInnerStart)
-			p.addLine(to: pOuterStart)
-			p.addArc(
-				center: center,
-				radius: outerR,
-				startAngle: .radians(Double(thetaLead + outerLeadAngle)),
-				endAngle: .radians(Double(thetaTrail + outerTrailAngle)),
-				clockwise: false
-			)
-			p.addLine(to: pInnerEnd)
-			p.addArc(
-				center: center,
-				radius: ringR,
-				startAngle: .radians(Double(thetaTrail)),
-				endAngle: .radians(Double(thetaLead + innerShiftAngle)),
-				clockwise: true
-			)
-			p.closeSubpath()
-		}
-
-		return p
-	}
-
-	// Monochrome Safari compass dial and tilted two-tone needle silhouette.
-	private static func safariPath() -> Path {
-		var p = Path()
-		let center = CGPoint(x: 12.0, y: 12.0)
-
-		// Outer compass ring (even-odd hollow ring)
-		let outerR: CGFloat = 10.2
-		let innerR: CGFloat = 8.65
-		p.addEllipse(in: CGRect(x: center.x - outerR, y: center.y - outerR, width: outerR * 2, height: outerR * 2))
-		p.addEllipse(in: CGRect(x: center.x - innerR, y: center.y - innerR, width: innerR * 2, height: innerR * 2))
-
-		// Four crisp cardinal ticks protruding inward
-		p.addRect(CGRect(x: 11.45, y: 3.1, width: 1.1, height: 1.85))
-		p.addRect(CGRect(x: 11.45, y: 19.05, width: 1.1, height: 1.85))
-		p.addRect(CGRect(x: 3.1, y: 11.45, width: 1.85, height: 1.1))
-		p.addRect(CGRect(x: 19.05, y: 11.45, width: 1.85, height: 1.1))
-
-		// Tilted diamond compass needle pointing NE
-		p.move(to: CGPoint(x: 17.35, y: 6.65))
-		p.addLine(to: CGPoint(x: 13.75, y: 13.75))
-		p.addLine(to: CGPoint(x: 6.65, y: 17.35))
-		p.addLine(to: CGPoint(x: 10.25, y: 10.25))
-		p.closeSubpath()
-
-		// Hollow SW half of the needle for Safari's iconic contrast
-		p.move(to: CGPoint(x: 8.6, y: 15.4))
-		p.addLine(to: CGPoint(x: 11.0, y: 11.0))
-		p.addLine(to: CGPoint(x: 13.0, y: 13.0))
-		p.closeSubpath()
-
-		return p
-	}
-
-	// Recognizable Firefox curling fox-and-globe silhouette.
-	private static func firefoxPath() -> Path {
-		var p = Path()
-
-		// Outer sweeping fox tail, tufted right flame, and curling head with ears & snout
-		p.move(to: CGPoint(x: 20.9, y: 8.6))
-		p.addCurve(
-			to: CGPoint(x: 19.3, y: 4.5),
-			control1: CGPoint(x: 20.5, y: 6.9),
-			control2: CGPoint(x: 19.9, y: 5.5)
-		)
-		p.addCurve(
-			to: CGPoint(x: 16.4, y: 2.3),
-			control1: CGPoint(x: 18.4, y: 3.4),
-			control2: CGPoint(x: 17.5, y: 2.7)
-		)
-		// Sweeping flame tail tip curving inward
-		p.addCurve(
-			to: CGPoint(x: 17.2, y: 6.4),
-			control1: CGPoint(x: 17.1, y: 3.8),
-			control2: CGPoint(x: 17.5, y: 5.1)
-		)
-		p.addCurve(
-			to: CGPoint(x: 14.8, y: 8.6),
-			control1: CGPoint(x: 16.9, y: 7.5),
-			control2: CGPoint(x: 16.0, y: 8.2)
-		)
-		// Inner curve around the globe on the right and bottom
-		p.addCurve(
-			to: CGPoint(x: 16.9, y: 12.5),
-			control1: CGPoint(x: 16.1, y: 9.5),
-			control2: CGPoint(x: 16.9, y: 10.9)
-		)
-		p.addCurve(
-			to: CGPoint(x: 11.9, y: 17.2),
-			control1: CGPoint(x: 16.9, y: 15.2),
-			control2: CGPoint(x: 14.7, y: 17.2)
-		)
-		p.addCurve(
-			to: CGPoint(x: 7.5, y: 12.4),
-			control1: CGPoint(x: 9.2, y: 17.2),
-			control2: CGPoint(x: 7.5, y: 15.1)
-		)
-		// Fox snout reaching inward over the globe
-		p.addCurve(
-			to: CGPoint(x: 10.4, y: 9.3),
-			control1: CGPoint(x: 7.5, y: 10.6),
-			control2: CGPoint(x: 8.8, y: 9.6)
-		)
-		p.addCurve(
-			to: CGPoint(x: 13.4, y: 7.9),
-			control1: CGPoint(x: 11.6, y: 9.0),
-			control2: CGPoint(x: 12.8, y: 8.5)
-		)
-		p.addCurve(
-			to: CGPoint(x: 10.2, y: 5.4),
-			control1: CGPoint(x: 12.6, y: 6.7),
-			control2: CGPoint(x: 11.5, y: 5.8)
-		)
-		// Pointed left ear and head crown
-		p.addCurve(
-			to: CGPoint(x: 8.3, y: 2.5),
-			control1: CGPoint(x: 9.4, y: 4.5),
-			control2: CGPoint(x: 8.8, y: 3.4)
-		)
-		p.addCurve(
-			to: CGPoint(x: 5.1, y: 4.8),
-			control1: CGPoint(x: 6.8, y: 2.9),
-			control2: CGPoint(x: 5.8, y: 3.8)
-		)
-		p.addCurve(
-			to: CGPoint(x: 2.3, y: 12.2),
-			control1: CGPoint(x: 3.2, y: 6.9),
-			control2: CGPoint(x: 2.3, y: 9.4)
-		)
-		p.addCurve(
-			to: CGPoint(x: 12.1, y: 21.8),
-			control1: CGPoint(x: 2.3, y: 17.6),
-			control2: CGPoint(x: 6.6, y: 21.8)
-		)
-		p.addCurve(
-			to: CGPoint(x: 21.7, y: 12.2),
-			control1: CGPoint(x: 17.6, y: 21.8),
-			control2: CGPoint(x: 21.7, y: 17.5)
-		)
-		p.addCurve(
-			to: CGPoint(x: 20.9, y: 8.6),
-			control1: CGPoint(x: 21.7, y: 10.9),
-			control2: CGPoint(x: 21.4, y: 9.6)
-		)
-		p.closeSubpath()
-
-		// Inner globe nestled inside the curling fox
-		p.addEllipse(in: CGRect(x: 9.3, y: 10.1, width: 5.6, height: 5.6))
-
-		return p
-	}
-
-	// Recognizable Brave faceted lion-shield silhouette.
-	private static func bravePath() -> Path {
-		var p = Path()
-
-		// Symmetrical outer lion-shield contour
-		p.move(to: CGPoint(x: 12.0, y: 2.4))
-		p.addLine(to: CGPoint(x: 15.4, y: 3.4))
-		p.addLine(to: CGPoint(x: 18.3, y: 2.9))
-		p.addLine(to: CGPoint(x: 19.4, y: 5.6))
-		p.addLine(to: CGPoint(x: 20.8, y: 7.7))
-		p.addLine(to: CGPoint(x: 19.6, y: 13.8))
-		p.addLine(to: CGPoint(x: 17.4, y: 17.8))
-		p.addLine(to: CGPoint(x: 12.0, y: 21.7))
-		p.addLine(to: CGPoint(x: 6.6, y: 17.8))
-		p.addLine(to: CGPoint(x: 4.4, y: 13.8))
-		p.addLine(to: CGPoint(x: 3.2, y: 7.7))
-		p.addLine(to: CGPoint(x: 4.6, y: 5.6))
-		p.addLine(to: CGPoint(x: 5.7, y: 2.9))
-		p.addLine(to: CGPoint(x: 8.6, y: 3.4))
-		p.closeSubpath()
-
-		// Left geometric brow and eye cutout
-		p.move(to: CGPoint(x: 6.8, y: 8.6))
-		p.addLine(to: CGPoint(x: 10.6, y: 9.9))
-		p.addLine(to: CGPoint(x: 9.7, y: 11.6))
-		p.addLine(to: CGPoint(x: 7.3, y: 10.4))
-		p.closeSubpath()
-
-		// Right geometric brow and eye cutout
-		p.move(to: CGPoint(x: 17.2, y: 8.6))
-		p.addLine(to: CGPoint(x: 16.7, y: 10.4))
-		p.addLine(to: CGPoint(x: 14.3, y: 11.6))
-		p.addLine(to: CGPoint(x: 13.4, y: 9.9))
-		p.closeSubpath()
-
-		// Nose bridge and triangular lion snout cutout
-		p.move(to: CGPoint(x: 12.0, y: 11.4))
-		p.addLine(to: CGPoint(x: 14.2, y: 14.2))
-		p.addLine(to: CGPoint(x: 12.0, y: 17.4))
-		p.addLine(to: CGPoint(x: 9.8, y: 14.2))
-		p.closeSubpath()
-
-		return p
-	}
-
-	// Recognizable Microsoft Edge wave-swirl silhouette.
-	private static func edgePath() -> Path {
-		var p = Path()
-
-		// Sweeping modern Edge wave cresting over the top and curling clockwise
-		p.move(to: CGPoint(x: 20.8, y: 16.4))
-		p.addCurve(
-			to: CGPoint(x: 11.7, y: 21.8),
-			control1: CGPoint(x: 19.1, y: 19.9),
-			control2: CGPoint(x: 15.7, y: 21.8)
-		)
-		p.addCurve(
-			to: CGPoint(x: 2.2, y: 12.1),
-			control1: CGPoint(x: 6.2, y: 21.8),
-			control2: CGPoint(x: 2.2, y: 17.6)
-		)
-		p.addCurve(
-			to: CGPoint(x: 12.1, y: 2.2),
-			control1: CGPoint(x: 2.2, y: 6.5),
-			control2: CGPoint(x: 6.6, y: 2.2)
-		)
-		p.addCurve(
-			to: CGPoint(x: 21.8, y: 11.4),
-			control1: CGPoint(x: 17.6, y: 2.2),
-			control2: CGPoint(x: 21.8, y: 6.2)
-		)
-		// Breaking wave crest curling inward on the right
-		p.addCurve(
-			to: CGPoint(x: 17.4, y: 15.2),
-			control1: CGPoint(x: 21.8, y: 13.7),
-			control2: CGPoint(x: 19.9, y: 15.2)
-		)
-		p.addCurve(
-			to: CGPoint(x: 13.0, y: 13.6),
-			control1: CGPoint(x: 15.6, y: 15.2),
-			control2: CGPoint(x: 14.0, y: 14.5)
-		)
-		// Vortex center curl sweeping up-left and down-right
-		p.addCurve(
-			to: CGPoint(x: 15.2, y: 10.9),
-			control1: CGPoint(x: 14.2, y: 13.1),
-			control2: CGPoint(x: 15.2, y: 12.1)
-		)
-		p.addCurve(
-			to: CGPoint(x: 11.7, y: 7.8),
-			control1: CGPoint(x: 15.2, y: 9.1),
-			control2: CGPoint(x: 13.7, y: 7.8)
-		)
-		p.addCurve(
-			to: CGPoint(x: 7.6, y: 12.1),
-			control1: CGPoint(x: 9.3, y: 7.8),
-			control2: CGPoint(x: 7.6, y: 9.6)
-		)
-		p.addCurve(
-			to: CGPoint(x: 12.7, y: 17.5),
-			control1: CGPoint(x: 7.6, y: 15.3),
-			control2: CGPoint(x: 9.8, y: 17.5)
-		)
-		p.addCurve(
-			to: CGPoint(x: 19.3, y: 15.7),
-			control1: CGPoint(x: 15.2, y: 17.5),
-			control2: CGPoint(x: 17.5, y: 16.8)
-		)
-		p.addCurve(
-			to: CGPoint(x: 20.8, y: 16.4),
-			control1: CGPoint(x: 20.1, y: 15.2),
-			control2: CGPoint(x: 21.1, y: 15.8)
-		)
-		p.closeSubpath()
-
-		return p
-	}
-
-	// Recognizable Vivaldi rounded-squircle badge with stylized "V" cutout.
-	private static func vivaldiPath() -> Path {
-		var p = Path()
-
-		// Outer rounded squircle
-		p.addRoundedRect(
-			in: CGRect(x: 2.5, y: 2.5, width: 19.0, height: 19.0),
-			cornerSize: CGSize(width: 5.2, height: 5.2)
-		)
-
-		// Stylized curved "V" cutout (even-odd fill)
-		p.move(to: CGPoint(x: 7.4, y: 7.2))
-		p.addCurve(
-			to: CGPoint(x: 9.5, y: 8.2),
-			control1: CGPoint(x: 8.3, y: 7.0),
-			control2: CGPoint(x: 9.1, y: 7.4)
-		)
-		p.addLine(to: CGPoint(x: 12.1, y: 13.8))
-		p.addCurve(
-			to: CGPoint(x: 14.8, y: 10.8),
-			control1: CGPoint(x: 13.6, y: 13.4),
-			control2: CGPoint(x: 14.9, y: 12.2)
-		)
-		p.addCurve(
-			to: CGPoint(x: 14.3, y: 8.1),
-			control1: CGPoint(x: 14.7, y: 9.8),
-			control2: CGPoint(x: 14.1, y: 9.0)
-		)
-		p.addCurve(
-			to: CGPoint(x: 16.6, y: 7.1),
-			control1: CGPoint(x: 14.6, y: 7.2),
-			control2: CGPoint(x: 15.7, y: 6.7)
-		)
-		p.addCurve(
-			to: CGPoint(x: 17.5, y: 9.8),
-			control1: CGPoint(x: 17.5, y: 7.6),
-			control2: CGPoint(x: 17.9, y: 8.7)
-		)
-		p.addLine(to: CGPoint(x: 13.4, y: 17.4))
-		p.addCurve(
-			to: CGPoint(x: 10.6, y: 17.4),
-			control1: CGPoint(x: 12.8, y: 18.4),
-			control2: CGPoint(x: 11.2, y: 18.4)
-		)
-		p.addLine(to: CGPoint(x: 6.4, y: 9.4))
-		p.addCurve(
-			to: CGPoint(x: 7.4, y: 7.2),
-			control1: CGPoint(x: 5.9, y: 8.4),
-			control2: CGPoint(x: 6.5, y: 7.4)
-		)
-		p.closeSubpath()
-
-		return p
-	}
-
-	// Clean monochrome bookmark-document glyph for Bookmarks HTML imports.
-	private static func htmlBookmarksPath() -> Path {
-		var p = Path()
-
-		// Rounded bookmark ribbon silhouette
-		p.move(to: CGPoint(x: 6.2, y: 3.0))
-		p.addLine(to: CGPoint(x: 17.8, y: 3.0))
-		p.addCurve(
-			to: CGPoint(x: 19.6, y: 4.8),
-			control1: CGPoint(x: 18.8, y: 3.0),
-			control2: CGPoint(x: 19.6, y: 3.8)
-		)
-		p.addLine(to: CGPoint(x: 19.6, y: 20.5))
-		p.addCurve(
-			to: CGPoint(x: 18.0, y: 21.1),
-			control1: CGPoint(x: 19.6, y: 21.2),
-			control2: CGPoint(x: 18.7, y: 21.6)
-		)
-		p.addLine(to: CGPoint(x: 12.0, y: 16.8))
-		p.addLine(to: CGPoint(x: 6.0, y: 21.1))
-		p.addCurve(
-			to: CGPoint(x: 4.4, y: 20.5),
-			control1: CGPoint(x: 5.3, y: 21.6),
-			control2: CGPoint(x: 4.4, y: 21.2)
-		)
-		p.addLine(to: CGPoint(x: 4.4, y: 4.8))
-		p.addCurve(
-			to: CGPoint(x: 6.2, y: 3.0),
-			control1: CGPoint(x: 4.4, y: 3.8),
-			control2: CGPoint(x: 5.2, y: 3.0)
-		)
-		p.closeSubpath()
-
-		// Clean horizontal bookmark lines cutout
-		p.addRoundedRect(
-			in: CGRect(x: 8.0, y: 7.4, width: 8.0, height: 1.5),
-			cornerSize: CGSize(width: 0.75, height: 0.75)
-		)
-		p.addRoundedRect(
-			in: CGRect(x: 8.0, y: 10.6, width: 5.4, height: 1.5),
-			cornerSize: CGSize(width: 0.75, height: 0.75)
-		)
-
-		return p
-	}
-
-	// Clean monochrome folder glyph for custom directory imports.
-	private static func customFolderPath() -> Path {
-		var p = Path()
-
-		p.move(to: CGPoint(x: 4.2, y: 4.8))
-		p.addLine(to: CGPoint(x: 9.4, y: 4.8))
-		p.addCurve(
-			to: CGPoint(x: 11.0, y: 5.6),
-			control1: CGPoint(x: 10.1, y: 4.8),
-			control2: CGPoint(x: 10.6, y: 5.1)
-		)
-		p.addLine(to: CGPoint(x: 12.2, y: 7.1))
-		p.addLine(to: CGPoint(x: 19.8, y: 7.1))
-		p.addCurve(
-			to: CGPoint(x: 21.6, y: 8.9),
-			control1: CGPoint(x: 20.8, y: 7.1),
-			control2: CGPoint(x: 21.6, y: 7.9)
-		)
-		p.addLine(to: CGPoint(x: 21.6, y: 17.8))
-		p.addCurve(
-			to: CGPoint(x: 19.8, y: 19.6),
-			control1: CGPoint(x: 21.6, y: 18.8),
-			control2: CGPoint(x: 20.8, y: 19.6)
-		)
-		p.addLine(to: CGPoint(x: 4.2, y: 19.6))
-		p.addCurve(
-			to: CGPoint(x: 2.4, y: 17.8),
-			control1: CGPoint(x: 3.2, y: 19.6),
-			control2: CGPoint(x: 2.4, y: 18.8)
-		)
-		p.addLine(to: CGPoint(x: 2.4, y: 6.6))
-		p.addCurve(
-			to: CGPoint(x: 4.2, y: 4.8),
-			control1: CGPoint(x: 2.4, y: 5.6),
-			control2: CGPoint(x: 3.2, y: 4.8)
-		)
-		p.closeSubpath()
-
-		return p
-	}
-}
-
-struct ImportBrowserBrandIconView: View {
-	let kind: ImportBrowserKind
-	var glyphSize: CGFloat = 20
-	var boxSize: CGFloat = 24
-	let foregroundColor: Color
 
 	var body: some View {
-		ImportBrowserBrandShape(kind: kind)
-			.fill(foregroundColor, style: FillStyle(eoFill: true, antialiased: true))
-			.frame(width: glyphSize, height: glyphSize)
-			.frame(width: boxSize, height: boxSize)
-			.accessibilityHidden(true)
+		VStack(spacing: 0) {
+			ScrollView(.vertical, showsIndicators: isOverflowing) {
+				content()
+					.padding(.top, 2)
+					.padding(.bottom, 4)
+					.background(
+						GeometryReader { proxy in
+							Color.clear.preference(
+								key: ImportModalScrollContentHeightKey.self,
+								value: proxy.size.height
+							)
+						}
+					)
+					.padding(.trailing, isOverflowing ? 10 : 0)
+			}
+			.padding(.trailing, isOverflowing ? -10 : 0)
+			.frame(height: resolvedHeight)
+			.frame(maxHeight: maxHeight)
+			.onPreferenceChange(ImportModalScrollContentHeightKey.self) { height in
+				let rounded = ceil(height)
+				if abs(rounded - measuredContentHeight) > 0.5 {
+					measuredContentHeight = rounded
+				}
+			}
+
+			if showsBottomDividerWhenOverflowing && isOverflowing {
+				Rectangle()
+					.fill(isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.08))
+					.frame(height: 0.75)
+					.padding(.top, 2)
+			}
+		}
 	}
 }
 
