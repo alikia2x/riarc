@@ -2,7 +2,7 @@
 
 - DocType: reference
 - Reviewed: false
-- Updated: 2026-12-27
+- Updated: 2026-12-29
 
 RiArc separates durable workspace organization from runtime browser tabs and defines consistent rules for sidebar entities, multi-pane views, link routing, and SQLite persistence.
 
@@ -53,7 +53,7 @@ Behavioral rules:
 ### Borderless Content Stage and Theme
 
 - The native window omits the traditional macOS title bar and top tab strip.
-- Web content sits inside a dedicated stage with rounded corners (10pt corner radius) and an inset margin (8 to 10pt) revealing the active Space theme.
+- Web content sits inside a dedicated stage with rounded corners (6pt corner radius) and an inset margin (8pt) revealing the active Space theme.
 - The background renders a dynamic solid, gradient, or translucent glass material (`SpaceTheme`) tied to the active Space.
 
 ### Compact Mode and Floating Sidebar
@@ -65,7 +65,7 @@ Pinned state (toggled with Cmd+S):
 Compact or auto-hide state:
 
 - The sidebar collapses to 0pt width and the content stage expands to occupy the window.
-- Moving the cursor to the left window edge (4pt tracking threshold) slides the sidebar in as a floating overlay.
+- Moving the cursor to the left window edge (10pt bezel or top-left corner zone) slides the sidebar in as a 5pt-inset floating overlay.
 - Zero-reflow invariant: The floating overlay hovers above the web view without resizing or reflowing the underlying content view.
 - Sticky hover invariant: The overlay remains open while the user types, interacts with menus or popovers, drags an item, or navigates autocomplete results.
 
