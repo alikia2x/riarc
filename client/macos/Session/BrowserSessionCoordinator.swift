@@ -3,6 +3,9 @@ import AppKit
 final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarActionDelegate, CommandBarDelegate, NSWindowDelegate, NSMenuItemValidation {
 	let appCore: AppCore
 	let primaryWindowID = WindowID()
+	let windowManager: WindowManager
+	let primaryWindowSession: WindowSession
+	var eventWindowRouter: EventWindowRouter { appCore.eventWindowRouter }
 	var api: UnsafePointer<ri_api_v2> { appCore.api }
 	var sdkBridge: SDKBridge { appCore.sdkBridge }
 	var store: WorkspaceStore { appCore.store }
@@ -440,6 +443,16 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		)
 		self.appCore = core
 		self.showWindow = showWindow
+		let manager = WindowManager(appCore: core)
+		self.windowManager = manager
+		self.primaryWindowSession = WindowSession(
+			id: primaryWindowID,
+			appCore: core,
+			window: window,
+			layout: layout,
+			showWindow: showWindow,
+			managesStageChromeDirectly: false
+		)
 		self.tabSwitcherController = TabSwitcherController(
 			revealDelay: tabSwitcherRevealDelay,
 			scheduleTimer: tabSwitcherTimerScheduler,
@@ -515,6 +528,24 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			try workspaceController.loadInitialWorkspace()
 		} catch {
 			reportStoreError(error, operation: "load workspace snapshot")
+		}
+		primaryWindowSession.viewport.seedFromSnapshot(state.snapshot)
+		windowManager.registerSession(primaryWindowSession, makeActive: true)
+		windowManager.onOpenURL = { [weak self] url, _ in
+			guard let self, !self.isStopped else { return }
+			self.openExternalURL(url)
+		}
+		windowManager.onNewTab = { [weak self] _, _ in
+			guard let self, !self.isStopped else { return }
+			self.perform(.newTab)
+		}
+		windowManager.onReopen = { [weak self] in
+			guard let self, !self.isStopped else { return }
+			self.bringMainWindowToFrontForModal()
+		}
+		windowManager.onRequestQuitConfirmation = { [weak self] in
+			guard let self, !self.isStopped else { return }
+			self.perform(.quit)
 		}
 
 		installDeveloperModeAndCaptureHooks()
@@ -857,6 +888,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		state.activeSecurityInfo = nil
 
 		appCore.windowTabPartitioner.unregisterAll()
+		windowManager.shutdown(closeAuxiliaryWindows: false)
 		for session in state.profileRuntime.removeAll() {
 			lastSyncedSearchEngineByProfileID.removeValue(forKey: session.profileID)
 			inFlightSearchEngineSyncByProfileID.removeValue(forKey: session.profileID)

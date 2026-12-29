@@ -99,6 +99,10 @@ final class WindowTabPartitioner {
 		activeProfileByWindowID[windowID]
 	}
 
+	func activeWindowID(forProfile profileID: UUID) -> WindowID? {
+		activeHostByProfileID[profileID]
+	}
+
 	func registeredWindowIDs(forProfile profileID: UUID) -> [WindowID] {
 		windowHandles
 			.filter { $0.key.profileID == profileID }

@@ -44,6 +44,11 @@ final class TestSDKHost {
 		let visible: Bool
 	}
 
+	struct DevToolsAttachCall: Equatable {
+		let tab: ri_handle
+		let parentViewID: ObjectIdentifier?
+	}
+
 	struct EditCommandCall: Equatable {
 		let tab: ri_handle
 		let command: String
@@ -172,6 +177,9 @@ final class TestSDKHost {
 	private(set) var zoomByTab: [ri_handle: Double] = [:]
 	private(set) var editCommands: [EditCommandCall] = []
 	private(set) var exitedFullscreenTabs: [ri_handle] = []
+	private(set) var devtoolsAttachCalls: [DevToolsAttachCall] = []
+	private(set) var devtoolsVisibilityCalls: [VisibilityCall] = []
+	private(set) var devtoolsClosedTabs: [ri_handle] = []
 	private(set) var quitRequestCount = 0
 
 	private(set) var windowProfiles: [ri_handle: ri_handle] = [:]
@@ -226,6 +234,9 @@ final class TestSDKHost {
 		forwardTabs.removeAll()
 		editCommands.removeAll()
 		exitedFullscreenTabs.removeAll()
+		devtoolsAttachCalls.removeAll()
+		devtoolsVisibilityCalls.removeAll()
+		devtoolsClosedTabs.removeAll()
 		quitRequestCount = 0
 		registeredWindows.removeAll()
 		unregisteredWindows.removeAll()
@@ -625,6 +636,46 @@ final class TestSDKHost {
 			let host = TestSDKHost.requireActiveHost()
 			guard host.liveTabs.contains(handle) else { return RI_INVALID_HANDLE }
 			host.exitedFullscreenTabs.append(handle)
+			return RI_OK
+		}
+		api.tab_get_devtools_state = { handle, outState in
+			let host = TestSDKHost.requireActiveHost()
+			guard host.liveTabs.contains(handle), let outState else { return RI_INVALID_HANDLE }
+			outState.pointee.struct_size = UInt32(MemoryLayout<ri_devtools_state>.size)
+			return RI_OK
+		}
+		api.tab_attach_devtools = { handle, parentPtr in
+			let host = TestSDKHost.requireActiveHost()
+			guard host.liveTabs.contains(handle) else { return RI_INVALID_HANDLE }
+			let viewID = parentPtr.map { ObjectIdentifier(Unmanaged<NSView>.fromOpaque($0).takeUnretainedValue()) }
+			host.devtoolsAttachCalls.append(DevToolsAttachCall(tab: handle, parentViewID: viewID))
+			return RI_OK
+		}
+		api.tab_set_devtools_visible = { handle, visible in
+			let host = TestSDKHost.requireActiveHost()
+			guard host.liveTabs.contains(handle) else { return RI_INVALID_HANDLE }
+			host.devtoolsVisibilityCalls.append(VisibilityCall(tab: handle, visible: visible != 0))
+			return RI_OK
+		}
+		api.tab_focus_devtools = { handle in
+			let host = TestSDKHost.requireActiveHost()
+			guard host.liveTabs.contains(handle) else { return RI_INVALID_HANDLE }
+			return RI_OK
+		}
+		api.tab_devtools_set_dock_side = { handle, _ in
+			let host = TestSDKHost.requireActiveHost()
+			guard host.liveTabs.contains(handle) else { return RI_INVALID_HANDLE }
+			return RI_OK
+		}
+		api.tab_devtools_execute_edit_command = { handle, _ in
+			let host = TestSDKHost.requireActiveHost()
+			guard host.liveTabs.contains(handle) else { return RI_INVALID_HANDLE }
+			return RI_OK
+		}
+		api.tab_close_devtools = { handle in
+			let host = TestSDKHost.requireActiveHost()
+			guard host.liveTabs.contains(handle) else { return RI_INVALID_HANDLE }
+			host.devtoolsClosedTabs.append(handle)
 			return RI_OK
 		}
 		api.tab_is_focused_element_editable = { handle, outEditable in

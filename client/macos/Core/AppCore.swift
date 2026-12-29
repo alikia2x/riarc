@@ -8,6 +8,8 @@ import Foundation
 final class AppCore {
 	let engineGateway: EngineGateway
 	let windowTabPartitioner: WindowTabPartitioner
+	let eventWindowRouter: EventWindowRouter
+	weak var windowRouter: AppWindowRouting?
 	let store: WorkspaceStore
 	let state: WorkspaceSessionState
 	let preferences: BrowserPreferences
@@ -40,8 +42,10 @@ final class AppCore {
 	) {
 		let gateway = EngineGateway(api: api)
 		let sessionState = WorkspaceSessionState()
+		let partitioner = WindowTabPartitioner(gateway: gateway)
 		self.engineGateway = gateway
-		self.windowTabPartitioner = WindowTabPartitioner(gateway: gateway)
+		self.windowTabPartitioner = partitioner
+		self.eventWindowRouter = EventWindowRouter(windowTabPartitioner: partitioner, state: sessionState)
 		self.store = store
 		self.state = sessionState
 		self.preferences = preferences
@@ -202,6 +206,8 @@ final class AppCore {
 	func shutdown() {
 		guard !isShutdown else { return }
 		isShutdown = true
+		windowRouter = nil
+		eventWindowRouter.queryProvider = nil
 		downloadsHistoryService.shutdown(flushPendingDownloads: true)
 		workspaceController.shutdown()
 		tabLifecycleService.shutdown()
