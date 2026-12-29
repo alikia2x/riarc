@@ -401,7 +401,8 @@ struct LayoutTests {
 		TestSuiteEntry(name: "StagePeekLittleArcParityTests", run: StagePeekLittleArcParityTests.runAll),
 		TestSuiteEntry(name: "LibraryMiniPlayerParityTests", run: LibraryMiniPlayerParityTests.runAll),
 		TestSuiteEntry(name: "CommandBarMenusSettingsParityTests", run: CommandBarMenusSettingsParityTests.runAll),
-		TestSuiteEntry(name: "Phase1ArchitectureTests", run: Phase1ArchitectureTests.runAll)
+		TestSuiteEntry(name: "Phase1ArchitectureTests", run: Phase1ArchitectureTests.runAll),
+		TestSuiteEntry(name: "Phase2ASpaceBarAndDropTests", run: Phase2ASpaceBarAndDropTests.runAll)
 	]
 
 	static func main() {

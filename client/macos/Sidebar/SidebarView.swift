@@ -76,8 +76,6 @@ struct SidebarView: View {
 								.transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 10)))
 						}
 
-						SidebarSpaceSwitcherView(model: model)
-
 						if model.isPlusPopoverPresented && !model.isCreatingSpace {
 							Color.clear
 								.contentShape(Rectangle())
@@ -130,9 +128,6 @@ struct SidebarView: View {
 		}
 		.onPreferenceChange(SpaceHeaderFramePreferenceKey.self) { frame in
 			model.updateSpaceHeaderFrame(frame)
-		}
-		.onPreferenceChange(SpaceSwitcherButtonFramePreferenceKey.self) { frames in
-			model.updateSpaceSwitcherButtonFrames(frames)
 		}
 		.onPreferenceChange(SidebarTabListContentOriginPreferenceKey.self) { minY in
 			model.updateTabListScrollOffset(minY)

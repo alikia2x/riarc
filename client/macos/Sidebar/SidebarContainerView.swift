@@ -44,6 +44,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	}
 	let model: SidebarViewModel
 	let trafficLightHost = TrafficLightHostView()
+	let spaceBarView = SpaceBarView()
 	let dragPreviewController = DragPreviewPanelController()
 	var onDragSessionChanged: ((UUID?, UUID?) -> Void)?
 	private let content: NSHostingView<SidebarView>
@@ -188,6 +189,8 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		// AppKit owns the full sidebar frame; SwiftUI must not add a titlebar inset.
 		if #available(macOS 13.3, *) { content.safeAreaRegions = [] }
 		addSubview(content)
+		spaceBarView.bind(model: model)
+		addSubview(spaceBarView)
 		addSubview(trafficLightHost)
 
 		let nonAnimatedSwipeActions: [String: CAAction] = [
@@ -244,6 +247,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			applyTheme(snapshot.activeTheme, animated: snapshot.animated)
 		}
 		model.update(snapshot)
+		spaceBarView.syncFromModel()
 		scheduleAdjacentSwipeWarmup()
 	}
 
@@ -257,6 +261,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		if content.appearance?.name != targetEffectAppearance?.name {
 			content.appearance = targetEffectAppearance
 		}
+		spaceBarView.updateTheme(theme, effectiveAppearance: targetEffectAppearance ?? effectiveAppearance)
 		let backdropTint = BrowserAppearance.backdropTintColor(for: theme, effectiveAppearance: effectiveAppearance)
 		shade.layer?.backgroundColor = backdropTint.cgColor
 		let resolved = BrowserAppearance.resolveTheme(theme, effectiveAppearance: effectiveAppearance)
@@ -287,6 +292,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		if content.appearance?.name != targetEffectAppearance?.name {
 			content.appearance = targetEffectAppearance
 		}
+		spaceBarView.updateTheme(activeTheme, effectiveAppearance: targetEffectAppearance ?? effectiveAppearance)
 		let backdropTint = BrowserAppearance.backdropTintColor(for: activeTheme, effectiveAppearance: effectiveAppearance)
 		shade.layer?.backgroundColor = backdropTint.cgColor
 		let resolved = BrowserAppearance.resolveTheme(activeTheme, effectiveAppearance: effectiveAppearance)
@@ -308,6 +314,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		layer?.borderWidth = 0
 		layer?.shadowOpacity = usesDockedSurface ? 0 : colors.floatingShadowOpacity
 		trafficLightHost.updateTheme(theme, effectiveAppearance: effectiveAppearance)
+		spaceBarView.updateTheme(theme, effectiveAppearance: BrowserAppearance.visualEffectAppearance(for: theme) ?? effectiveAppearance)
 		updateSpaceHeaderDropBandColor()
 	}
 
@@ -1954,6 +1961,11 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		}
 		updateSidebarShadowPathIfNeeded()
 		if content.frame != bounds { content.frame = bounds }
+		let spaceBarFrame = NSRect(x: 0, y: 0, width: bounds.width, height: SpaceBarView.height)
+		if spaceBarView.frame != spaceBarFrame {
+			spaceBarView.frame = spaceBarFrame
+		}
+		spaceBarView.layoutSubtreeIfNeeded()
 		layoutSpaceHeaderDropBand()
 		let trafficLightFrame = NSRect(
 			x: Self.trafficLightHostOriginX,

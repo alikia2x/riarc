@@ -1,0 +1,242 @@
+import AppKit
+
+// MARK: - Pure-AppKit Space Drag-to-Reorder & NSDraggingDestination
+
+extension SpaceBarView {
+	override func mouseDown(with event: NSEvent) {
+		let trackPoint = spacesTrackView.convert(event.locationInWindow, from: nil)
+		guard spacesTrackView.bounds.contains(trackPoint),
+		      let hitSlot = slotView(atTrackPoint: trackPoint) else {
+			super.mouseDown(with: event)
+			return
+		}
+		if event.modifierFlags.contains(.control) {
+			if let menu = menuController.buildSpaceContextMenu(for: hitSlot.spaceID, anchorView: hitSlot, in: self) {
+				NSMenu.popUpContextMenu(menu, with: event, for: hitSlot)
+			}
+			return
+		}
+		mouseDownSpaceID = hitSlot.spaceID
+		mouseDownTrackX = trackPoint.x
+		draggedSpaceID = nil
+		SidebarSpaceHoverPillController.shared.hideImmediately()
+	}
+
+	override func mouseDragged(with event: NSEvent) {
+		guard let pressedID = mouseDownSpaceID else {
+			super.mouseDragged(with: event)
+			return
+		}
+		let trackPoint = spacesTrackView.convert(event.locationInWindow, from: nil)
+		let translationX = trackPoint.x - mouseDownTrackX
+		if draggedSpaceID == nil {
+			guard abs(translationX) >= Self.spaceDragStartThreshold,
+			      canReorderSpaces else {
+				return
+			}
+			beginSpaceReorderDrag(spaceID: pressedID)
+		}
+		updateSpaceReorderDrag(translationX: translationX)
+	}
+
+	override func mouseUp(with event: NSEvent) {
+		guard let pressedID = mouseDownSpaceID else {
+			super.mouseUp(with: event)
+			return
+		}
+		mouseDownSpaceID = nil
+		if draggedSpaceID != nil {
+			endSpaceReorderDrag(commit: true)
+		} else {
+			model?.selectSpace(pressedID)
+		}
+	}
+
+	var canReorderSpaces: Bool {
+		guard let model else { return false }
+		return model.snapshot.spaces.count > 1 && !model.isCreatingSpace
+	}
+
+	func slotView(atTrackPoint point: NSPoint) -> SpaceBarSlotView? {
+		for slot in currentSlotFrames {
+			if slot.frame.contains(point), let view = slotViewsByID[slot.spaceID] {
+				return view
+			}
+		}
+		return nil
+	}
+
+	/// Programmatic entry point for Space drag-to-reorder (also used by deterministic unit tests).
+	@discardableResult
+	func beginSpaceReorderDrag(spaceID: UUID) -> Bool {
+		guard canReorderSpaces,
+		      let slot = currentSlotFrames.first(where: { $0.spaceID == spaceID }) else {
+			return false
+		}
+		SidebarSpaceHoverPillController.shared.hideImmediately()
+		hoveredSpaceID = nil
+		for view in slotViewsByID.values {
+			view.setHovered(false, animated: false)
+		}
+		draggedSpaceID = spaceID
+		let trackWidth = max(1, spacesTrackView.bounds.width)
+		let lockedWidth = min(Self.spaceButtonSize, trackWidth)
+		// Center the locked 28pt dragged icon on the clicked slot's center, clamped strictly inside the bar.
+		let origins = Self.slotOriginsX(availableWidth: trackWidth, layout: currentBarLayout)
+		let centeredStart = slot.frame.midX - lockedWidth * 0.5
+		dragStartSlotOriginX = Self.clampedDraggedOriginX(
+			desiredOriginX: centeredStart,
+			draggedWidth: lockedWidth,
+			trackWidth: trackWidth,
+			slotOrigins: origins,
+			layout: currentBarLayout
+		)
+		draggedOriginX = dragStartSlotOriginX
+		if let draggedView = slotViewsByID[spaceID] {
+			spacesTrackView.addSubview(draggedView, positioned: .above, relativeTo: nil)
+		}
+		layoutSubviewsAndSlots(animatedSiblings: false)
+		syncSlotViewsAppearance()
+		return true
+	}
+
+	func updateSpaceReorderDrag(translationX: CGFloat) {
+		guard let draggedID = draggedSpaceID else { return }
+		let trackWidth = max(1, spacesTrackView.bounds.width)
+		let lockedWidth = min(Self.spaceButtonSize, trackWidth)
+		let activeSpaceID = model?.snapshot.activeSpaceID
+			?? model?.snapshot.spaces.first(where: \.isActive)?.id
+		let (layout, _) = Self.computeSlotFrames(
+			orderedSpaceIDs: orderedSpaceIDs,
+			activeSpaceID: activeSpaceID,
+			availableWidth: trackWidth
+		)
+		let origins = Self.slotOriginsX(availableWidth: trackWidth, layout: layout)
+		let clampedX = Self.clampedDraggedOriginX(
+			desiredOriginX: dragStartSlotOriginX + translationX,
+			draggedWidth: lockedWidth,
+			trackWidth: trackWidth,
+			slotOrigins: origins,
+			layout: layout
+		)
+		draggedOriginX = clampedX
+
+		let (updated, stepDelta) = Self.reorderedSpaceIDsDynamic(
+			currentOrder: orderedSpaceIDs,
+			activeSpaceID: activeSpaceID,
+			draggedID: draggedID,
+			draggedCenterX: clampedX + lockedWidth * 0.5,
+			availableWidth: trackWidth
+		)
+		if stepDelta != 0 {
+			orderedSpaceIDs = updated
+			layoutSubviewsAndSlots(animatedSiblings: true)
+			if model?.snapshot.hapticFeedbackOnReorder == true {
+				model?.performHapticFeedback()
+			}
+		} else {
+			layoutSubviewsAndSlots(animatedSiblings: false)
+		}
+	}
+
+	func endSpaceReorderDrag(commit: Bool) {
+		guard draggedSpaceID != nil else { return }
+		let finalOrder = orderedSpaceIDs
+		let originalOrder = model?.snapshot.spaces.map(\.id) ?? []
+		draggedSpaceID = nil
+		dragStartSlotOriginX = 0
+		draggedOriginX = 0
+		if !commit {
+			orderedSpaceIDs = originalOrder
+		}
+		layoutSubviewsAndSlots(animatedSiblings: true)
+		syncSlotViewsAppearance()
+		if commit && !finalOrder.isEmpty && finalOrder != originalOrder {
+			model?.reorderSpaces(finalOrder)
+		}
+	}
+
+	func cancelSpaceReorderDrag(commit: Bool) {
+		mouseDownSpaceID = nil
+		endSpaceReorderDrag(commit: commit)
+	}
+
+	// MARK: - NSDraggingDestination (Tab & Folder Drops onto Space Icons)
+
+	override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+		handleItemDragUpdated(atWindowPoint: sender.draggingLocation)
+	}
+
+	override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+		handleItemDragUpdated(atWindowPoint: sender.draggingLocation)
+	}
+
+	override func draggingExited(_ sender: NSDraggingInfo?) {
+		handleItemDragExited()
+	}
+
+	override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+		true
+	}
+
+	override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+		handleItemDragPerform(atWindowPoint: sender.draggingLocation)
+	}
+
+	/// Evaluates and updates Space Bar drop targeting for an active sidebar item drag.
+	@discardableResult
+	func handleItemDragUpdated(atWindowPoint locationInWindow: NSPoint) -> NSDragOperation {
+		guard let model, model.hasActiveDrag, let draggedID = model.draggedItemID else {
+			return []
+		}
+		model.spaceSwitcherFooterDragChanged(active: true)
+		let trackPoint = spacesTrackView.convert(locationInWindow, from: nil)
+		let hitSpaceID = slotView(atTrackPoint: trackPoint)?.spaceID
+
+		if let prevID = activeDragDropHoveredSpaceID, prevID != hitSpaceID {
+			model.spaceSwitcherButtonDragExited(spaceID: prevID)
+		}
+		activeDragDropHoveredSpaceID = hitSpaceID
+		syncSlotViewsAppearance()
+
+		guard let spaceID = hitSpaceID else {
+			return []
+		}
+		model.spaceSwitcherButtonDragEntered(spaceID: spaceID)
+		let isFavorite = model.resolvedItemSection(for: draggedID) == .favorite
+		if !isFavorite && model.draggedItemSourceSpaceID == spaceID {
+			return []
+		}
+		return model.canDrop(draggedID, at: .spaceSwitcher(spaceID)) ? .move : []
+	}
+
+	func handleItemDragExited() {
+		if let prevID = activeDragDropHoveredSpaceID {
+			model?.spaceSwitcherButtonDragExited(spaceID: prevID)
+			activeDragDropHoveredSpaceID = nil
+		}
+		model?.spaceSwitcherFooterDragChanged(active: false)
+		syncSlotViewsAppearance()
+	}
+
+	@discardableResult
+	func handleItemDragPerform(atWindowPoint locationInWindow: NSPoint) -> Bool {
+		defer {
+			activeDragDropHoveredSpaceID = nil
+			model?.spaceSwitcherFooterDragChanged(active: false)
+			syncSlotViewsAppearance()
+		}
+		guard let model, model.hasActiveDrag, let draggedID = model.draggedItemID else {
+			return false
+		}
+		let trackPoint = spacesTrackView.convert(locationInWindow, from: nil)
+		guard let spaceID = slotView(atTrackPoint: trackPoint)?.spaceID else {
+			return false
+		}
+		let isFavorite = model.resolvedItemSection(for: draggedID) == .favorite
+		if !isFavorite && model.draggedItemSourceSpaceID == spaceID {
+			return false
+		}
+		return model.performInProcessDrop(target: .spaceSwitcher(spaceID))
+	}
+}
