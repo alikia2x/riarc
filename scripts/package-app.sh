@@ -21,6 +21,7 @@ update_feed_url="${RIARC_UPDATE_FEED_URL:-}"
 update_public_key="${RIARC_UPDATE_PUBLIC_KEY:-}"
 app_short_version="${RIARC_APP_VERSION:-}"
 app_bundle_version="${RIARC_BUNDLE_VERSION:-}"
+min_system_version="${RIARC_MACOS_DEPLOYMENT_TARGET:-14.0}"
 notarize="${RIARC_NOTARIZE:-0}"
 notary_profile="${RIARC_NOTARY_PROFILE:-}"
 notary_keychain="${RIARC_NOTARY_KEYCHAIN:-}"
@@ -315,7 +316,8 @@ clone_bundle() {
 rebrand_bundle() {
 	local bundle="$1"
 	python3 - "$bundle" "$bundle_id" "$display_name" "$product_dir_name" "$icon" "$sign_mode" \
-		"$update_feed_url" "$update_public_key" "$app_short_version" "$app_bundle_version" <<'PY'
+		"$update_feed_url" "$update_public_key" "$app_short_version" "$app_bundle_version" \
+		"$min_system_version" <<'PY'
 import pathlib
 import plistlib
 import re
@@ -332,6 +334,7 @@ update_feed_url = sys.argv[7]
 update_public_key = sys.argv[8]
 app_short_version = sys.argv[9]
 app_bundle_version = sys.argv[10]
+min_system_version = sys.argv[11]
 
 url_scheme = re.sub(r"[^a-z0-9]+", "", display_name.lower()) or "riarc"
 removed_utis = {"org.chromium.extension", "org.chromium.shortcut"}
@@ -390,6 +393,8 @@ outer_plist["CFBundleDisplayName"] = display_name
 outer_plist["CFBundleIdentifier"] = bundle_id
 outer_plist["CrProductDirName"] = product_dir_name
 outer_plist["CFBundleSignature"] = "????"
+if min_system_version:
+    outer_plist["LSMinimumSystemVersion"] = min_system_version
 if chromium_version:
     outer_plist["RiArcChromiumVersion"] = chromium_version
 if app_short_version:
@@ -656,7 +661,8 @@ compute_package_state() {
 		"$update_feed_url" \
 		"$update_public_key" \
 		"$app_short_version" \
-		"$app_bundle_version" <<'PY'
+		"$app_bundle_version" \
+		"$min_system_version" <<'PY'
 import hashlib
 import json
 import os
@@ -683,6 +689,7 @@ update_feed_url = sys.argv[17]
 update_public_key = sys.argv[18]
 app_short_version = sys.argv[19]
 app_bundle_version = sys.argv[20]
+min_system_version = sys.argv[21]
 
 
 def sha256_file(path: Path) -> str:
@@ -785,6 +792,7 @@ fingerprint_payload = {
     "update_public_key": update_public_key,
     "app_short_version": app_short_version,
     "app_bundle_version": app_bundle_version,
+    "min_system_version": min_system_version,
     "app_entitlements_sha256": sha256_file(ent_app) if ent_app.is_file() else "",
     "helper_jit_entitlements_sha256": sha256_file(ent_jit) if ent_jit.is_file() else "",
     "script_sha256": sha256_file(script_file),

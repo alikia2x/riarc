@@ -11,7 +11,7 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$repo/build"
 
 target_arch="${RIARC_TARGET_ARCH:-$(uname -m)}"
-deployment_target="${RIARC_MACOS_DEPLOYMENT_TARGET:-13.0}"
+deployment_target="${RIARC_MACOS_DEPLOYMENT_TARGET:-14.0}"
 build_config="${RIARC_BUILD_CONFIG:-}"
 target_mode="all"
 clean_cache=0
@@ -21,10 +21,10 @@ usage() {
 	cat <<'EOF'
 Usage: scripts/build-client.sh [--release | --debug] [--all | --app-only | --dylib-only | --tests]
        [--target all|app|dylib|tests] [--clean] [--jobs N]
-       [--deployment-target 13.0] [--arch arm64]
+       [--deployment-target 14.0] [--arch arm64]
 
 Build the native macOS RiArc client artifacts or Swift layout tests.
-Targets macOS 13.0 by default.
+Targets macOS 14.0 by default.
   - Debug mode (default): parallel batched incremental Swift compilation into an
     invalidated object cache under build/.swift-cache, sharing compiled objects
     between build/libRiarc.dylib and build/RiArc and skipping dsymutil.

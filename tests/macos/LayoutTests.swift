@@ -243,14 +243,87 @@ class HeadlessTestWindow: NSWindow {
 
 @main
 struct LayoutTests {
-	static func main() {
-		let app = NSApplication.shared
-		app.setActivationPolicy(.prohibited)
-		let initialPasteboardChangeCount = NSPasteboard.general.changeCount
-		let initialAutosaveKeys = snapshotStandardWindowPersistenceKeys()
-		WindowFrameAutosave.autosaveEnabledProvider = { false }
-		TestClipboardEnvironment.install()
+	struct TestSuiteEntry {
+		let name: String
+		let run: () -> Void
+	}
 
+	private struct CLIOptions {
+		var listOnly = false
+		var showHelp = false
+		var suites: [String] = []
+		var filters: [String] = []
+	}
+
+	private static func parseCLIOptions(_ arguments: [String]) -> CLIOptions {
+		var options = CLIOptions()
+		var index = 1
+		while index < arguments.count {
+			let arg = arguments[index]
+			switch arg {
+			case "--list":
+				options.listOnly = true
+				index += 1
+			case "--suite":
+				guard index + 1 < arguments.count else {
+					fputs("Error: --suite requires a suite name.\n", stderr)
+					printUsage(to: stderr)
+					exit(2)
+				}
+				options.suites.append(arguments[index + 1])
+				index += 2
+			case "--filter":
+				guard index + 1 < arguments.count else {
+					fputs("Error: --filter requires a substring.\n", stderr)
+					printUsage(to: stderr)
+					exit(2)
+				}
+				options.filters.append(arguments[index + 1])
+				index += 2
+			case "-h", "--help":
+				options.showHelp = true
+				index += 1
+			default:
+				if arg.hasPrefix("--suite=") {
+					let value = String(arg.dropFirst("--suite=".count))
+					guard !value.isEmpty else {
+						fputs("Error: --suite requires a suite name.\n", stderr)
+						printUsage(to: stderr)
+						exit(2)
+					}
+					options.suites.append(value)
+					index += 1
+				} else if arg.hasPrefix("--filter=") {
+					let value = String(arg.dropFirst("--filter=".count))
+					guard !value.isEmpty else {
+						fputs("Error: --filter requires a substring.\n", stderr)
+						printUsage(to: stderr)
+						exit(2)
+					}
+					options.filters.append(value)
+					index += 1
+				} else {
+					fputs("Error: unknown argument '\(arg)'.\n", stderr)
+					printUsage(to: stderr)
+					exit(2)
+				}
+			}
+		}
+		return options
+	}
+
+	private static func printUsage(to stream: UnsafeMutablePointer<FILE>) {
+		let usage = """
+		Usage: riarc-layout-tests [--list] [--suite <name>]... [--filter <substring>]... [--help]
+		  --list                List all available test suites and exit.
+		  --suite <name>        Run only suites matching <name> (case-insensitive, repeatable).
+		  --filter <substring>  Run only suites whose name contains <substring> (case-insensitive, repeatable).
+		  --help, -h            Show this help message and exit.
+		"""
+		fputs(usage + "\n", stream)
+	}
+
+	private static func runCoreLayoutTests() {
 		testSidebarPresentation()
 		testExplicitSidebarCollapse()
 		testPointerTracker()
@@ -277,57 +350,101 @@ struct LayoutTests {
 		testBrowserCommandsAndRouting()
 		testContextMenuHandling()
 		testSidebarResizeHandleCancelsDragOnFocusLossAndHide()
-		let suites: [() -> Void] = [
-			WorkspaceStoreTests.runAll,
-			WorkspaceSessionTests.runAll,
-			FaviconPreloadTests.runAll,
-			WorkspaceUITests.runAll,
-			WorkspaceImporterTests.runAll,
-			MultiBrowserImportTests.runAll,
-			ImportWizardTests.runAll,
-			WorkspaceArchiveTests.runAll,
-			WorkspaceUndoTests.runAll,
-			WorkspaceRecoverySleepTests.runAll,
-			WorkspaceBrowserParityTests.runAll,
-			WorkspaceDownloadsTests.runAll,
-			WorkspaceSiteControlsHistoryTests.runAll,
-			WorkspaceSplitViewTests.runAll,
-			CommandBarTests.runAll,
-			SidebarDragAndMiddleClickTests.runAll,
-			SettingsAndMenuTests.runAll,
-			ThemePickerTests.runAll,
-			ArcPolishTests.runAll,
-			SDKBridgeV2Tests.runAll,
-			DeveloperModeAndCaptureTests.runAll,
-			SiteControlsAndNavPreviewTests.runAll,
-			DevToolsHostingAndFullscreenTests.runAll,
-			ClientHardeningAndPerfTests.runAll,
-			InstantTabSwitchTests.runAll,
-			TabSwitcherTests.runAll,
-			AppMotionAndToastTests.runAll,
-			Wave2ArchitectureTests.runAll,
-			ExtensionsUXTests.runAll,
-			Wave2CPlatformUITests.runAll,
-			StatePersistenceTests.runAll,
-			ClientStabilityStressTests.runAll,
-			WindowBehaviorTests.runAll,
-			MiniPlayerTests.runAll,
-			HistoryLibraryTests.runAll,
-			InlineURLAndSwipeTests.runAll,
-			StageResizeAndThemeTests.runAll,
-			InlineURLAndSidebarParityTests.runAll,
-			QuitConfirmationTests.runAll,
-			SpaceIconAndSwitcherTests.runAll,
-			SidebarPerformanceAndFolderTests.runAll,
-			SpaceInlineRenameTests.runAll,
-			ArcChromeSidebarParityTests.runAll,
-			StagePeekLittleArcParityTests.runAll,
-			LibraryMiniPlayerParityTests.runAll,
-			CommandBarMenusSettingsParityTests.runAll
-		]
-		for runSuite in suites {
+	}
+
+	private static let registeredSuites: [TestSuiteEntry] = [
+		TestSuiteEntry(name: "LayoutTests", run: runCoreLayoutTests),
+		TestSuiteEntry(name: "TestSDKHostTests", run: TestSDKHostTests.runAll),
+		TestSuiteEntry(name: "WorkspaceStoreTests", run: WorkspaceStoreTests.runAll),
+		TestSuiteEntry(name: "WorkspaceSessionTests", run: WorkspaceSessionTests.runAll),
+		TestSuiteEntry(name: "FaviconPreloadTests", run: FaviconPreloadTests.runAll),
+		TestSuiteEntry(name: "WorkspaceUITests", run: WorkspaceUITests.runAll),
+		TestSuiteEntry(name: "WorkspaceImporterTests", run: WorkspaceImporterTests.runAll),
+		TestSuiteEntry(name: "MultiBrowserImportTests", run: MultiBrowserImportTests.runAll),
+		TestSuiteEntry(name: "ImportWizardTests", run: ImportWizardTests.runAll),
+		TestSuiteEntry(name: "WorkspaceArchiveTests", run: WorkspaceArchiveTests.runAll),
+		TestSuiteEntry(name: "WorkspaceUndoTests", run: WorkspaceUndoTests.runAll),
+		TestSuiteEntry(name: "WorkspaceRecoverySleepTests", run: WorkspaceRecoverySleepTests.runAll),
+		TestSuiteEntry(name: "WorkspaceBrowserParityTests", run: WorkspaceBrowserParityTests.runAll),
+		TestSuiteEntry(name: "WorkspaceDownloadsTests", run: WorkspaceDownloadsTests.runAll),
+		TestSuiteEntry(name: "WorkspaceSiteControlsHistoryTests", run: WorkspaceSiteControlsHistoryTests.runAll),
+		TestSuiteEntry(name: "WorkspaceSplitViewTests", run: WorkspaceSplitViewTests.runAll),
+		TestSuiteEntry(name: "CommandBarTests", run: CommandBarTests.runAll),
+		TestSuiteEntry(name: "SidebarDragAndMiddleClickTests", run: SidebarDragAndMiddleClickTests.runAll),
+		TestSuiteEntry(name: "SettingsAndMenuTests", run: SettingsAndMenuTests.runAll),
+		TestSuiteEntry(name: "ThemePickerTests", run: ThemePickerTests.runAll),
+		TestSuiteEntry(name: "ArcPolishTests", run: ArcPolishTests.runAll),
+		TestSuiteEntry(name: "SDKBridgeV2Tests", run: SDKBridgeV2Tests.runAll),
+		TestSuiteEntry(name: "DeveloperModeAndCaptureTests", run: DeveloperModeAndCaptureTests.runAll),
+		TestSuiteEntry(name: "SiteControlsAndNavPreviewTests", run: SiteControlsAndNavPreviewTests.runAll),
+		TestSuiteEntry(name: "DevToolsHostingAndFullscreenTests", run: DevToolsHostingAndFullscreenTests.runAll),
+		TestSuiteEntry(name: "ClientHardeningAndPerfTests", run: ClientHardeningAndPerfTests.runAll),
+		TestSuiteEntry(name: "InstantTabSwitchTests", run: InstantTabSwitchTests.runAll),
+		TestSuiteEntry(name: "TabSwitcherTests", run: TabSwitcherTests.runAll),
+		TestSuiteEntry(name: "AppMotionAndToastTests", run: AppMotionAndToastTests.runAll),
+		TestSuiteEntry(name: "Wave2ArchitectureTests", run: Wave2ArchitectureTests.runAll),
+		TestSuiteEntry(name: "ExtensionsUXTests", run: ExtensionsUXTests.runAll),
+		TestSuiteEntry(name: "Wave2CPlatformUITests", run: Wave2CPlatformUITests.runAll),
+		TestSuiteEntry(name: "StatePersistenceTests", run: StatePersistenceTests.runAll),
+		TestSuiteEntry(name: "ClientStabilityStressTests", run: ClientStabilityStressTests.runAll),
+		TestSuiteEntry(name: "WindowBehaviorTests", run: WindowBehaviorTests.runAll),
+		TestSuiteEntry(name: "MiniPlayerTests", run: MiniPlayerTests.runAll),
+		TestSuiteEntry(name: "HistoryLibraryTests", run: HistoryLibraryTests.runAll),
+		TestSuiteEntry(name: "InlineURLAndSwipeTests", run: InlineURLAndSwipeTests.runAll),
+		TestSuiteEntry(name: "StageResizeAndThemeTests", run: StageResizeAndThemeTests.runAll),
+		TestSuiteEntry(name: "InlineURLAndSidebarParityTests", run: InlineURLAndSidebarParityTests.runAll),
+		TestSuiteEntry(name: "QuitConfirmationTests", run: QuitConfirmationTests.runAll),
+		TestSuiteEntry(name: "SpaceIconAndSwitcherTests", run: SpaceIconAndSwitcherTests.runAll),
+		TestSuiteEntry(name: "SidebarPerformanceAndFolderTests", run: SidebarPerformanceAndFolderTests.runAll),
+		TestSuiteEntry(name: "SpaceInlineRenameTests", run: SpaceInlineRenameTests.runAll),
+		TestSuiteEntry(name: "ArcChromeSidebarParityTests", run: ArcChromeSidebarParityTests.runAll),
+		TestSuiteEntry(name: "StagePeekLittleArcParityTests", run: StagePeekLittleArcParityTests.runAll),
+		TestSuiteEntry(name: "LibraryMiniPlayerParityTests", run: LibraryMiniPlayerParityTests.runAll),
+		TestSuiteEntry(name: "CommandBarMenusSettingsParityTests", run: CommandBarMenusSettingsParityTests.runAll)
+	]
+
+	static func main() {
+		let options = parseCLIOptions(CommandLine.arguments)
+		if options.showHelp {
+			printUsage(to: stdout)
+			return
+		}
+		if options.listOnly {
+			for suite in registeredSuites {
+				print(suite.name)
+			}
+			return
+		}
+
+		let isFiltered = !options.suites.isEmpty || !options.filters.isEmpty
+		let selectedSuites: [TestSuiteEntry]
+		if !isFiltered {
+			selectedSuites = registeredSuites
+		} else {
+			let requestedSuites = Set(options.suites.map { $0.lowercased() })
+			let loweredFilters = options.filters.map { $0.lowercased() }
+			selectedSuites = registeredSuites.filter { suite in
+				let loweredName = suite.name.lowercased()
+				let matchesSuite = requestedSuites.isEmpty || requestedSuites.contains(loweredName)
+				let matchesFilter = loweredFilters.isEmpty || loweredFilters.contains { loweredName.contains($0) }
+				return matchesSuite && matchesFilter
+			}
+			if selectedSuites.isEmpty {
+				fputs("Error: no test suites matched the given --suite/--filter criteria. Pass --list to view available suites.\n", stderr)
+				exit(2)
+			}
+		}
+
+		let app = NSApplication.shared
+		app.setActivationPolicy(.prohibited)
+		let initialPasteboardChangeCount = NSPasteboard.general.changeCount
+		let initialAutosaveKeys = snapshotStandardWindowPersistenceKeys()
+		WindowFrameAutosave.autosaveEnabledProvider = { false }
+		TestClipboardEnvironment.install()
+
+		for suite in selectedSuites {
 			resetSharedSingletons()
-			runSuite()
+			suite.run()
 			resetSharedSingletons()
 		}
 
@@ -343,7 +460,12 @@ struct LayoutTests {
 			"Automated tests must not mutate NSPasteboard.general (changeCount \(initialPasteboardChangeCount) -> \(finalPasteboardChangeCount))"
 		)
 
-		print("All native client layout, interaction, and component tests passed cleanly.")
+		if isFiltered {
+			let names = selectedSuites.map(\.name).joined(separator: ", ")
+			print("Passed \(selectedSuites.count) test suite(s): \(names).")
+		} else {
+			print("All native client layout, interaction, and component tests passed cleanly.")
+		}
 	}
 
 	static func resetSharedSingletons() {

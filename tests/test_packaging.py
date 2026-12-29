@@ -145,6 +145,7 @@ class PackagingUpdateMetadataTests(unittest.TestCase):
             plist = plistlib.loads((output_app / "Contents/Info.plist").read_bytes())
             self.assertEqual(plist["CFBundleShortVersionString"], "1.2.3")
             self.assertEqual(plist["CFBundleVersion"], "123")
+            self.assertEqual(plist["LSMinimumSystemVersion"], "14.0")
             self.assertEqual(plist["RiArcChromiumVersion"], "155.0.8059.84")
             self.assertEqual(plist["SUFeedURL"], feed_url)
             self.assertEqual(plist["SUPublicEDKey"], ed_pub_b64)
