@@ -403,7 +403,8 @@ struct LayoutTests {
 		TestSuiteEntry(name: "CommandBarMenusSettingsParityTests", run: CommandBarMenusSettingsParityTests.runAll),
 		TestSuiteEntry(name: "Phase1ArchitectureTests", run: Phase1ArchitectureTests.runAll),
 		TestSuiteEntry(name: "Phase2ASpaceBarAndDropTests", run: Phase2ASpaceBarAndDropTests.runAll),
-		TestSuiteEntry(name: "Phase2BFavoritesAndHeaderTests", run: Phase2BFavoritesAndHeaderTests.runAll)
+		TestSuiteEntry(name: "Phase2BFavoritesAndHeaderTests", run: Phase2BFavoritesAndHeaderTests.runAll),
+		TestSuiteEntry(name: "Phase2COutlineAndDrawerTests", run: Phase2COutlineAndDrawerTests.runAll)
 	]
 
 	static func main() {

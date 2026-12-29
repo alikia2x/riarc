@@ -217,6 +217,14 @@ final class ArcLayoutContainerView: NSView {
 				theme: self.activeTheme
 			)
 		}
+		sidebar.onSpaceSwipeActiveChanged = { [weak self] active in
+			guard let self else { return }
+			if active {
+				self.overlayController.acquireSidebarAutoHideLock(.spaceSwipe)
+			} else {
+				self.overlayController.releaseSidebarAutoHideLock(.spaceSwipe)
+			}
+		}
 		sidebar.model.onFolderPreviewChanged = { [weak self] anchor in
 			guard let self else { return }
 			self.overlayController.syncFolderPreviewOverlay(

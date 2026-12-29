@@ -334,7 +334,19 @@ final class SidebarFolderPreviewOverlayView: NSView {
 	func containsWindowPoint(_ pointInWindow: NSPoint) -> Bool {
 		guard !isHidden else { return false }
 		let local = convert(pointInWindow, from: nil)
-		return panelFrame.insetBy(dx: -8, dy: -8).contains(local)
+		if panelFrame.insetBy(dx: -8, dy: -8).contains(local) {
+			return true
+		}
+		let apexY = bounds.height - anchorMidYFromTop
+		let apex = NSPoint(x: max(0, anchorX - 24), y: apexY)
+		let cardTopLeft = NSPoint(x: panelFrame.minX, y: panelFrame.maxY)
+		let cardBottomLeft = NSPoint(x: panelFrame.minX, y: panelFrame.minY)
+		return FolderHoverBridgeGeometry.isPointInBridgeTriangle(
+			point: local,
+			apex: apex,
+			cardTopLeft: cardTopLeft,
+			cardBottomLeft: cardBottomLeft
+		)
 	}
 
 	private func capturePreviousFirstResponder(_ candidate: NSResponder?) {

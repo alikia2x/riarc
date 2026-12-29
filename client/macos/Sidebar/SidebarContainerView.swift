@@ -47,6 +47,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	let spaceBarView = SpaceBarView()
 	let dragPreviewController = DragPreviewPanelController()
 	var onDragSessionChanged: ((UUID?, UUID?) -> Void)?
+	var onSpaceSwipeActiveChanged: ((Bool) -> Void)?
 	private let content: NSHostingView<SidebarView>
 
 	let surface = NSVisualEffectView()
@@ -1743,6 +1744,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 			swipeIncomingLayer.removeAllAnimations()
 		}
 		liveSwipeTranslationX = offsetX
+		onSpaceSwipeActiveChanged?(true)
 
 		let direction: SpaceSwipeDirection? = (offsetX < 0) ? .next : (offsetX > 0 ? .previous : nil)
 		let targetSpace = direction.flatMap { adjacentSpace(for: $0) }
@@ -1900,6 +1902,7 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 	}
 
 	private func finishLiveSwipeVisualCleanup() {
+		let wasActive = isAnimatingSwipeTransition || abs(liveSwipeTranslationX) > 0.01 || !swipeClipLayer.isHidden
 		isAnimatingSwipeTransition = false
 		liveSwipeTranslationX = 0
 		swipePreviewDirection = nil
@@ -1917,6 +1920,9 @@ final class SidebarContainerView: NSView, NSDraggingSource {
 		swipeClipLayer.isHidden = true
 		content.layer?.mask = nil
 		CATransaction.commit()
+		if wasActive {
+			onSpaceSwipeActiveChanged?(false)
+		}
 	}
 
 	func cancelLiveSpaceSwipe(resetController: Bool = true) {
