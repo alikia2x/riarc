@@ -31,7 +31,6 @@ final class SidebarInlineURLBarView: NSView {
 	static let panelBorderWidth: CGFloat = 1
 	static let compactEmptyWidth: CGFloat = 340
 	static let preferredWidth: CGFloat = 720
-	private var visibilityAnimationToken: UInt64 = 0
 	static let inputRowHeight: CGFloat = 48
 	static let inputTopPadding: CGFloat = 4
 	static let suggestionRowHeight: CGFloat = 46
@@ -526,101 +525,8 @@ final class SidebarInlineURLBarView: NSView {
 		layoutSubtreeIfNeeded()
 		isPerformingInitialShowLayout = false
 		CATransaction.commit()
-		animatePanelPresentation(visible: true)
 		focusInput(initialValue: value)
 		delegate?.commandBarChanged(value, cursorUTF8: value.utf8.count)
-	}
-
-	private func animatePanelPresentation(visible: Bool, completion: (() -> Void)? = nil) {
-		visibilityAnimationToken &+= 1
-		let expectedToken = visibilityAnimationToken
-		guard let layer = panel.layer else {
-			completion?()
-			return
-		}
-		guard ArcMotion.shouldAnimate(window: window) else {
-			CATransaction.begin()
-			CATransaction.setDisableActions(true)
-			layer.removeAnimation(forKey: "inlineURLBarOpacity")
-			layer.removeAnimation(forKey: "inlineURLBarTransform")
-			layer.opacity = visible ? 1.0 : 0.0
-			layer.transform = CATransform3DIdentity
-			CATransaction.commit()
-			completion?()
-			return
-		}
-		let startTransform = ArcMotion.anchoredTransform(
-			bounds: panel.bounds,
-			currentAnchor: layer.anchorPoint,
-			visualAnchor: .topLeading,
-			scale: 0.97,
-			visualOffset: CGSize(width: 0, height: -4),
-			isGeometryFlipped: layer.isGeometryFlipped
-		)
-		CATransaction.begin()
-		if let completion {
-			CATransaction.setCompletionBlock { [weak self] in
-				guard let self, self.visibilityAnimationToken == expectedToken else { return }
-				completion()
-			}
-		}
-		layer.removeAnimation(forKey: "inlineURLBarOpacity")
-		layer.removeAnimation(forKey: "inlineURLBarTransform")
-		if visible {
-			layer.opacity = 1.0
-			layer.transform = CATransform3DIdentity
-			layer.add(
-				ArcMotion.basicAnimation(
-					keyPath: "opacity",
-					duration: 0.14,
-					fromValue: Float(0.0),
-					toValue: Float(1.0),
-					timingFunction: ArcMotion.fadeInTimingFunction
-				),
-				forKey: "inlineURLBarOpacity"
-			)
-			layer.add(
-				ArcMotion.springAnimation(
-					keyPath: "transform",
-					spec: ArcMotion.overlayPopIn,
-					fromValue: NSValue(caTransform3D: startTransform),
-					toValue: NSValue(caTransform3D: CATransform3DIdentity)
-				),
-				forKey: "inlineURLBarTransform"
-			)
-		} else {
-			let endTransform = ArcMotion.anchoredTransform(
-				bounds: panel.bounds,
-				currentAnchor: layer.anchorPoint,
-				visualAnchor: .topLeading,
-				scale: 0.98,
-				visualOffset: CGSize(width: 0, height: -3),
-				isGeometryFlipped: layer.isGeometryFlipped
-			)
-			layer.opacity = 0.0
-			layer.transform = endTransform
-			layer.add(
-				ArcMotion.basicAnimation(
-					keyPath: "opacity",
-					duration: 0.11,
-					fromValue: layer.presentation()?.opacity ?? Float(1.0),
-					toValue: Float(0.0),
-					timingFunction: ArcMotion.dismissTimingFunction
-				),
-				forKey: "inlineURLBarOpacity"
-			)
-			layer.add(
-				ArcMotion.basicAnimation(
-					keyPath: "transform",
-					duration: 0.11,
-					fromValue: NSValue(caTransform3D: layer.presentation()?.transform ?? CATransform3DIdentity),
-					toValue: NSValue(caTransform3D: endTransform),
-					timingFunction: ArcMotion.dismissTimingFunction
-				),
-				forKey: "inlineURLBarTransform"
-			)
-		}
-		CATransaction.commit()
 	}
 
 	private func focusInput(initialValue: String) {
@@ -659,40 +565,21 @@ final class SidebarInlineURLBarView: NSView {
 	}
 
 	func dismiss() {
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
 		hoverState.hoveredIndex = nil
+		isHidden = true
+		CATransaction.commit()
 		delegate?.commandBarDismiss()
-		guard ArcMotion.shouldAnimate(window: window), !isHidden else {
-			animatePanelPresentation(visible: false)
-			isHidden = true
-			return
-		}
-		animatePanelPresentation(visible: false) { [weak self] in
-			guard let self else { return }
-			self.isHidden = true
-			if let layer = self.panel.layer {
-				CATransaction.begin()
-				CATransaction.setDisableActions(true)
-				layer.opacity = 1.0
-				layer.transform = CATransform3DIdentity
-				CATransaction.commit()
-			}
-		}
 	}
 
 	func hideSilently() {
-		visibilityAnimationToken &+= 1
+		CATransaction.begin()
+		CATransaction.setDisableActions(true)
 		hoverState.hoveredIndex = nil
-		if let layer = panel.layer {
-			CATransaction.begin()
-			CATransaction.setDisableActions(true)
-			layer.removeAnimation(forKey: "inlineURLBarOpacity")
-			layer.removeAnimation(forKey: "inlineURLBarTransform")
-			layer.opacity = 1.0
-			layer.transform = CATransform3DIdentity
-			CATransaction.commit()
-		}
 		isHidden = true
 		model.reset()
+		CATransaction.commit()
 	}
 
 	static func disambiguatedDetail(at index: Int, in suggestions: [CommandBarSuggestion]) -> String? {

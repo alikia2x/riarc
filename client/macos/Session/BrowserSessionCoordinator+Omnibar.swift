@@ -558,9 +558,7 @@ extension BrowserSessionCoordinator {
 		}
 		layout.commandBarTargetPaneItemID = nil
 		layout.stage.setEditingURLPane(nil)
-		if !layout.commandBar.isDismissAnimating {
-			layout.commandBar.isHidden = true
-		}
+		layout.commandBar.isHidden = true
 		layout.inlineURLBar.isHidden = true
 		if let attached = state.activeAttachedHandle {
 			_ = api.pointee.tab_focus?(attached)

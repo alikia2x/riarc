@@ -593,34 +593,38 @@ enum AppMotionAndToastTests {
 		window.contentView = container
 		container.layoutSubtreeIfNeeded()
 
-		// 1. Command Bar opens, updates candidates, and dismisses instantaneously with zero layer animations.
+		// 1. Command Bar opens, updates candidates, and dismisses instantaneously with zero layer animations
+		//    and zero full-window dimmed backdrop scrim (matching original Arc).
 		container.commandBar.show(newTab: true, value: "")
-		precondition(!container.commandBar.isHidden)
+		precondition(!container.commandBar.isHidden && container.commandBar.model.isPresented)
+		precondition(container.commandBar.layer?.backgroundColor == nil
+		             || container.commandBar.layer?.backgroundColor?.alpha == 0,
+		             "CommandBarView must not paint a dimmed full-window backdrop scrim")
+		for subview in container.commandBar.subviews where subview.frame == container.commandBar.bounds {
+			let alpha = subview.layer?.backgroundColor?.alpha ?? 0
+			precondition(alpha == 0,
+			             "CommandBarView must not overlay a dimmed full-window backdrop scrim (got alpha \(alpha))")
+		}
 		assertNoAnimations(in: container.commandBar, context: "CommandBarView show")
 		container.commandBar.updateSuggestions([
 			CommandBarSuggestion(title: "Example", detail: "example.com", isSearch: false)
 		])
 		assertNoAnimations(in: container.commandBar, context: "CommandBarView updateSuggestions")
 		container.commandBar.dismiss()
-		precondition(container.commandBar.isHidden)
+		precondition(container.commandBar.isHidden && !container.commandBar.model.isPresented,
+		             "CommandBarView must dismiss synchronously without lingering exit animation")
 		assertNoAnimations(in: container.commandBar, context: "CommandBarView dismiss")
 
-		// 2. Inline URL Bar animates enter/exit when visible and Reduce Motion is off,
-		//    and stays instantaneous when Reduce Motion is enabled.
+		// 2. Inline URL Bar opens and dismisses instantaneously with zero enter/exit fade or scale animations.
 		container.inlineURLBar.show(value: "https://example.com")
 		precondition(!container.inlineURLBar.isHidden)
+		assertNoAnimations(in: container.inlineURLBar, context: "SidebarInlineURLBarView show")
 		container.inlineURLBar.dismiss()
-		ArcMotion.reduceMotionOverride = true
-		container.inlineURLBar.show(value: "https://example.com")
-		precondition(!container.inlineURLBar.isHidden)
-		assertNoAnimations(in: container.inlineURLBar, context: "SidebarInlineURLBarView show (Reduce Motion)")
-		container.inlineURLBar.dismiss()
-		precondition(container.inlineURLBar.isHidden)
-		assertNoAnimations(in: container.inlineURLBar, context: "SidebarInlineURLBarView dismiss (Reduce Motion)")
-		ArcMotion.reduceMotionOverride = false
+		precondition(container.inlineURLBar.isHidden,
+		             "SidebarInlineURLBarView must dismiss synchronously without lingering fade")
+		assertNoAnimations(in: container.inlineURLBar, context: "SidebarInlineURLBarView dismiss")
 
-		// 3. Ctrl+Tab switcher HUD animates enter/exit when visible and Reduce Motion is off,
-		//    and stays instantaneous when Reduce Motion is enabled.
+		// 3. Ctrl+Tab switcher HUD opens, cycles selection, and dismisses instantaneously.
 		let makeItem: (String, String) -> TabSwitcherItem = { title, url in
 			TabSwitcherItem(
 				id: UUID(),
@@ -643,25 +647,14 @@ enum AppMotionAndToastTests {
 		]
 		container.tabSwitcherHUD.update(items: switcherItems, selectedIndex: 1, theme: .default, visible: true)
 		precondition(!container.tabSwitcherHUD.isHidden && container.tabSwitcherHUD.panelFrame != .zero)
-		let enterKeys = container.tabSwitcherHUD.subviews.first?.layer?.animationKeys() ?? []
-		precondition(!enterKeys.isEmpty,
-		             "TabSwitcherHUDView must animate enter when visible and Reduce Motion is off")
+		assertNoAnimations(in: container.tabSwitcherHUD, context: "TabSwitcherHUDView show")
 		container.tabSwitcherHUD.update(items: switcherItems, selectedIndex: 2, theme: .default, visible: true)
 		precondition(container.tabSwitcherHUD.model.selectedIndex == 2)
-		container.tabSwitcherHUD.update(items: [], selectedIndex: 0, theme: .default, visible: false)
-		let exitKeys = container.tabSwitcherHUD.subviews.first?.layer?.animationKeys() ?? []
-		precondition(!exitKeys.isEmpty,
-		             "TabSwitcherHUDView must animate exit when visible and Reduce Motion is off")
-
-		ArcMotion.reduceMotionOverride = true
-		container.tabSwitcherHUD.update(items: switcherItems, selectedIndex: 1, theme: .default, visible: true)
-		precondition(!container.tabSwitcherHUD.isHidden && container.tabSwitcherHUD.panelFrame != .zero)
-		assertNoAnimations(in: container.tabSwitcherHUD, context: "TabSwitcherHUDView show (Reduce Motion)")
+		assertNoAnimations(in: container.tabSwitcherHUD, context: "TabSwitcherHUDView cycle")
 		container.tabSwitcherHUD.update(items: [], selectedIndex: 0, theme: .default, visible: false)
 		precondition(container.tabSwitcherHUD.isHidden && container.tabSwitcherHUD.panelFrame == .zero,
-		             "Ctrl+Tab switcher must dismiss synchronously when Reduce Motion is on")
-		assertNoAnimations(in: container.tabSwitcherHUD, context: "TabSwitcherHUDView dismiss (Reduce Motion)")
-		ArcMotion.reduceMotionOverride = false
+		             "Ctrl+Tab switcher must dismiss synchronously with zero lingering fade")
+		assertNoAnimations(in: container.tabSwitcherHUD, context: "TabSwitcherHUDView dismiss")
 
 		// 4. Find Bar and Split Panes respond instantaneously without scale/fade overlays.
 		var findState = TabFindState()

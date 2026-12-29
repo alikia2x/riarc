@@ -467,39 +467,8 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 		host.fitContent()
 
 		if showWindow && NSApp.activationPolicy() != .prohibited {
-			if ArcMotion.shouldReduceMotion {
-				popupPanel.alphaValue = 1.0
-				popupPanel.makeKeyAndOrderFront(nil)
-			} else if let layer = container.layer {
-				popupPanel.alphaValue = 0.0
-				let startTransform = ArcMotion.anchoredTransform(
-					bounds: container.bounds,
-					currentAnchor: layer.anchorPoint,
-					visualAnchor: .topCenter,
-					scale: 0.96,
-					visualOffset: CGSize(width: 0, height: -4),
-					isGeometryFlipped: layer.isGeometryFlipped
-				)
-				layer.transform = startTransform
-				popupPanel.makeKeyAndOrderFront(nil)
-				NSAnimationContext.runAnimationGroup { context in
-					context.duration = 0.15
-					context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-					popupPanel.animator().alphaValue = 1.0
-				}
-				layer.transform = CATransform3DIdentity
-				layer.add(
-					ArcMotion.springAnimation(
-						keyPath: "transform",
-						spec: ArcMotion.overlayPopIn,
-						fromValue: NSValue(caTransform3D: startTransform),
-						toValue: NSValue(caTransform3D: CATransform3DIdentity)
-					),
-					forKey: "popupPopIn"
-				)
-			} else {
-				popupPanel.makeKeyAndOrderFront(nil)
-			}
+			popupPanel.alphaValue = 1.0
+			popupPanel.makeKeyAndOrderFront(nil)
 			installEventMonitors()
 		}
 		_ = sdkBridge.focusExtensionPopup(event.popupHandle)
@@ -576,19 +545,8 @@ final class ExtensionPopupPanelController: NSObject, NSWindowDelegate {
 		if let popupPanel = panel {
 			popupPanel.onRequestDismiss = nil
 			popupPanel.delegate = nil
-			if showWindow && NSApp.activationPolicy() != .prohibited && !ArcMotion.shouldReduceMotion && !initiatedBySDK {
-				NSAnimationContext.runAnimationGroup({ context in
-					context.duration = 0.11
-					context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-					popupPanel.animator().alphaValue = 0.0
-				}, completionHandler: {
-					popupPanel.orderOut(nil)
-					popupPanel.close()
-				})
-			} else {
-				popupPanel.orderOut(nil)
-				popupPanel.close()
-			}
+			popupPanel.orderOut(nil)
+			popupPanel.close()
 		}
 		panel = nil
 		containerView = nil
