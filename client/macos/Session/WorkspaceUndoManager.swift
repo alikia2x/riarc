@@ -10,17 +10,23 @@ struct WorkspaceUndoPatch: Equatable, Sendable {
 	/// the forward action (used to close live handles symmetrically on redo even
 	/// when a dormant pinned/favorite tab already had `currentURL == nil`).
 	var unloadedItemIDs: Set<UUID>
+	/// Window that initiated this workspace mutation so multi-window Undo/Redo
+	/// restores active space/tab selection only in the originating window while
+	/// sibling windows reconcile their viewports independently via `WorkspaceDelta`.
+	var originatingWindowID: WindowID?
 
 	init(
 		actionName: String,
 		before: WorkspacePatchSlice,
 		after: WorkspacePatchSlice,
-		unloadedItemIDs: Set<UUID> = []
+		unloadedItemIDs: Set<UUID> = [],
+		originatingWindowID: WindowID? = nil
 	) {
 		self.actionName = actionName
 		self.before = before
 		self.after = after
 		self.unloadedItemIDs = unloadedItemIDs
+		self.originatingWindowID = originatingWindowID
 	}
 
 	var isEmpty: Bool {
@@ -31,13 +37,40 @@ struct WorkspaceUndoPatch: Equatable, Sendable {
 		before.referencedProfileIDs.union(after.referencedProfileIDs)
 	}
 
+	/// Returns `true` when `windowID` should restore selection state encoded in
+	/// this patch (`originatingWindowID == nil` applies to single-window callers).
+	func shouldRestoreSelection(in windowID: WindowID) -> Bool {
+		originatingWindowID == nil || originatingWindowID == windowID
+	}
+
+	/// Returns the target selection state to apply in `windowID` when undoing
+	/// (`isRedo == false`) or redoing (`isRedo == true`), or `nil` for sibling
+	/// windows that must preserve their independent viewport selection.
+	func restoredSelection(
+		for windowID: WindowID,
+		isRedo: Bool
+	) -> (activeSpaceID: UUID?, hasActiveSpaceChange: Bool, activeItemBySpaceID: [UUID: UUID?])? {
+		guard shouldRestoreSelection(in: windowID) else { return nil }
+		let targetSlice = isRedo ? after : before
+		var activeItems: [UUID: UUID?] = [:]
+		for space in targetSlice.spaces {
+			activeItems[space.id] = space.activeItemID
+		}
+		return (
+			activeSpaceID: targetSlice.activeSpaceID,
+			hasActiveSpaceChange: targetSlice.hasActiveSpaceChange,
+			activeItemBySpaceID: activeItems
+		)
+	}
+
 	static func diff(
 		actionName: String,
 		before: WorkspaceSnapshot,
 		after: WorkspaceSnapshot,
 		beforeArchives: [ArchiveRecord] = [],
 		afterArchives: [ArchiveRecord] = [],
-		unloadedItemIDs: Set<UUID> = []
+		unloadedItemIDs: Set<UUID> = [],
+		originatingWindowID: WindowID? = nil
 	) -> WorkspaceUndoPatch {
 		let beforeSpacesByID = Dictionary(uniqueKeysWithValues: before.spaces.map { ($0.id, $0) })
 		let afterSpacesByID = Dictionary(uniqueKeysWithValues: after.spaces.map { ($0.id, $0) })
@@ -117,7 +150,8 @@ struct WorkspaceUndoPatch: Equatable, Sendable {
 			actionName: actionName,
 			before: beforeSlice,
 			after: afterSlice,
-			unloadedItemIDs: unloadedItemIDs
+			unloadedItemIDs: unloadedItemIDs,
+			originatingWindowID: originatingWindowID
 		)
 	}
 }

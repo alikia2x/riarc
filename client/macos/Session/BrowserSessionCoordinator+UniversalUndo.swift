@@ -16,24 +16,15 @@ extension BrowserSessionCoordinator {
 		recordUndo: Bool = true,
 		mutation: () throws -> (result: T, afterArchives: [ArchiveRecord])
 	) throws -> T {
-		try flushPendingActivationPersistenceThrowing()
-		let beforeSnapshot = state.snapshot
-		let output = try store.withTransaction {
-			try mutation()
-		}
-		try reloadSnapshot(refreshing: touchesArchives ? [.archives] : [])
-		if recordUndo {
-			let patch = WorkspaceUndoPatch.diff(
-				actionName: actionName,
-				before: beforeSnapshot,
-				after: state.snapshot,
-				beforeArchives: beforeArchives,
-				afterArchives: output.afterArchives,
-				unloadedItemIDs: unloadedItemIDs
-			)
-			undoStack.record(patch)
-		}
-		return output.result
+		try workspaceController.performUndoableMutation(
+			actionName: actionName,
+			originatingWindowID: primaryWindowID,
+			touchesArchives: touchesArchives,
+			beforeArchives: beforeArchives,
+			unloadedItemIDs: unloadedItemIDs,
+			recordUndo: recordUndo,
+			mutation: mutation
+		)
 	}
 
 	@discardableResult
@@ -43,16 +34,12 @@ extension BrowserSessionCoordinator {
 		recordUndo: Bool = true,
 		mutation: () throws -> T
 	) throws -> T {
-		try performUndoableMutation(
+		try workspaceController.performUndoableMutation(
 			actionName: actionName,
-			touchesArchives: false,
-			beforeArchives: [],
+			originatingWindowID: primaryWindowID,
 			unloadedItemIDs: unloadedItemIDs,
 			recordUndo: recordUndo,
-			mutation: {
-				let value = try mutation()
-				return (value, [])
-			}
+			mutation: mutation
 		)
 	}
 
@@ -67,8 +54,9 @@ extension BrowserSessionCoordinator {
 		mutation: () throws -> Void
 	) -> Bool {
 		do {
-			try performUndoableMutation(
+			try workspaceController.performUndoableMutation(
 				actionName: actionTitle,
+				originatingWindowID: primaryWindowID,
 				touchesArchives: touchesArchives,
 				beforeArchives: beforeArchives,
 				unloadedItemIDs: unloadedItemIDs,
@@ -87,13 +75,15 @@ extension BrowserSessionCoordinator {
 
 	@discardableResult
 	func undoWorkspaceAction() -> Bool {
-		let didUndo = undoStack.undo { patch in
-			applyWorkspaceUndoPatch(
-				from: patch.after,
-				to: patch.before,
+		let didUndo = workspaceController.undo { result in
+			self.reconcileRuntimeAfterWorkspacePatch(
+				source: result.source,
+				target: result.target,
+				previousItemsByID: Dictionary(uniqueKeysWithValues: result.previousSnapshot.items.map { ($0.id, $0) }),
+				previousSpaceID: result.previousSpaceID,
+				previousProfileID: result.previousProfileID,
 				isRedo: false,
-				unloadedItemIDs: patch.unloadedItemIDs,
-				operation: "undo \(patch.actionName)"
+				unloadedItemIDs: result.patch.unloadedItemIDs
 			)
 		}
 		if !didUndo {
@@ -104,56 +94,21 @@ extension BrowserSessionCoordinator {
 
 	@discardableResult
 	func redoWorkspaceAction() -> Bool {
-		let didRedo = undoStack.redo { patch in
-			applyWorkspaceUndoPatch(
-				from: patch.before,
-				to: patch.after,
+		let didRedo = workspaceController.redo { result in
+			self.reconcileRuntimeAfterWorkspacePatch(
+				source: result.source,
+				target: result.target,
+				previousItemsByID: Dictionary(uniqueKeysWithValues: result.previousSnapshot.items.map { ($0.id, $0) }),
+				previousSpaceID: result.previousSpaceID,
+				previousProfileID: result.previousProfileID,
 				isRedo: true,
-				unloadedItemIDs: patch.unloadedItemIDs,
-				operation: "redo \(patch.actionName)"
+				unloadedItemIDs: result.patch.unloadedItemIDs
 			)
 		}
 		if !didRedo {
 			refresh()
 		}
 		return didRedo
-	}
-
-	private func applyWorkspaceUndoPatch(
-		from source: WorkspacePatchSlice,
-		to target: WorkspacePatchSlice,
-		isRedo: Bool,
-		unloadedItemIDs: Set<UUID>,
-		operation: String
-	) -> Bool {
-		let previousSnapshot = state.snapshot
-		let previousSpaceID = state.activeSpace?.id
-		let previousProfileID = state.activeSpace?.profileID
-		let previousItemsByID = Dictionary(uniqueKeysWithValues: previousSnapshot.items.map { ($0.id, $0) })
-
-		let touchesArchives = !source.archives.isEmpty || !target.archives.isEmpty
-		do {
-			try store.applyWorkspacePatch(
-				from: source,
-				to: target,
-				forceResetBrowsingItemIDs: isRedo ? unloadedItemIDs : []
-			)
-			try reloadSnapshot(refreshing: touchesArchives ? [.archives] : [])
-		} catch {
-			reportStoreError(error, operation: operation)
-			return false
-		}
-
-		reconcileRuntimeAfterWorkspacePatch(
-			source: source,
-			target: target,
-			previousItemsByID: previousItemsByID,
-			previousSpaceID: previousSpaceID,
-			previousProfileID: previousProfileID,
-			isRedo: isRedo,
-			unloadedItemIDs: unloadedItemIDs
-		)
-		return true
 	}
 
 	/// Unified post-patch runtime reconciler. Keeps same-profile live tabs

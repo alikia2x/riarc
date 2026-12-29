@@ -5,28 +5,21 @@ extension BrowserSessionCoordinator {
 
 	@discardableResult
 	func createProfile(name: String, engineKey: String? = nil) throws -> ProfileRecord {
-		let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard !trimmed.isEmpty else {
-			throw WorkspaceStoreError.invalidInput("Profile name must not be empty.")
-		}
-		let existingKeys = Set(state.snapshot.profiles.map(\.engineKey))
-		let resolvedKey: String
-		if let engineKey, ProfileKeySanitizer.isValid(engineKey), !existingKeys.contains(engineKey) {
-			resolvedKey = engineKey
-		} else {
-			resolvedKey = ProfileKeySanitizer.sanitize(engineKey ?? trimmed, existingKeys: existingKeys)
-		}
-		let sortOrder = (state.snapshot.profiles.map(\.sortOrder).max() ?? -1) + 1
-		let record = ProfileRecord(engineKey: resolvedKey, name: trimmed, sortOrder: sortOrder)
-		try store.createProfile(record)
-		try reloadSnapshot()
+		let record = try workspaceController.createProfile(
+			name: name,
+			engineKey: engineKey,
+			originatingWindowID: primaryWindowID
+		)
 		refresh()
 		return record
 	}
 
 	func renameProfile(_ profileID: UUID, name: String) throws {
-		try store.renameProfile(id: profileID, name: name)
-		try reloadSnapshot()
+		try workspaceController.renameProfile(
+			profileID,
+			name: name,
+			originatingWindowID: primaryWindowID
+		)
 		refresh()
 	}
 
@@ -154,23 +147,15 @@ extension BrowserSessionCoordinator {
 		iconName: String = "sparkles",
 		theme: SpaceTheme = .default
 	) throws -> SpaceRecord {
-		let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard !trimmed.isEmpty else {
-			throw WorkspaceStoreError.invalidInput("Space name must not be empty.")
-		}
-		let sortOrder = (state.snapshot.spaces.map(\.sortOrder).max() ?? -1) + 1
-		let record = SpaceRecord(
+		let created = try workspaceController.createSpace(
 			profileID: profileID,
-			name: trimmed,
+			name: name,
 			iconName: iconName,
 			theme: theme,
-			sortOrder: sortOrder
+			originatingWindowID: primaryWindowID
 		)
-		try performUndoableMutation(actionName: "Create Space") {
-			try store.createSpace(record)
-		}
 		refresh()
-		return state.space(for: record.id) ?? record
+		return created
 	}
 
 	func switchToSpace(_ spaceID: UUID) {
@@ -178,7 +163,7 @@ extension BrowserSessionCoordinator {
 		previewingTheme = nil
 		layout.sidebar.model.previewedTheme = nil
 		layout.sidebar.model.isCreatingSpace = false
-		guard let nextSpace = state.space(for: spaceID) else { return }
+		guard state.space(for: spaceID) != nil else { return }
 		if state.activePeek != nil && preferences.dismissPeekOnSpaceSwitch {
 			dismissPeek(restoreFocus: false)
 		}
@@ -192,7 +177,6 @@ extension BrowserSessionCoordinator {
 		   field.isDescendant(of: layout.sidebar) {
 			window.makeFirstResponder(nil)
 		}
-		let previousProfileID = state.activeSpace?.profileID
 		if let prevAttached = state.activeAttachedHandle {
 			cancelBackgroundThumbnailCapture(forTab: prevAttached)
 		}
@@ -202,17 +186,17 @@ extension BrowserSessionCoordinator {
 			commandBarDismiss()
 		}
 
-		// Model-first update, then declarative stage reconciliation so split pane
-		// themes, window host focus, and attached handles stay synchronized.
-		state.setActiveSpaceIDInMemory(spaceID)
-		scheduleActivationPersistence(activeSpaceID: spaceID)
-		if let activeInNextSpace = state.space(for: spaceID)?.activeItemID {
+		guard let outcome = workspaceController.switchActiveSpace(spaceID, originatingWindowID: primaryWindowID),
+		      outcome.didChange else {
+			refresh()
+			return
+		}
+		if let activeInNextSpace = outcome.nextSpace.activeItemID {
 			tabMRUHistory.recordActivation(activeInNextSpace, in: spaceID)
 		}
-
-		openProfileIfNeeded(nextSpace.profileID)
-		if previousProfileID != nextSpace.profileID, state.isProfileReady(nextSpace.profileID) {
-			hydrateDormantFavicons(for: nextSpace.profileID)
+		openProfileIfNeeded(outcome.nextSpace.profileID)
+		if outcome.previousProfileID != outcome.nextSpace.profileID, state.isProfileReady(outcome.nextSpace.profileID) {
+			hydrateDormantFavicons(for: outcome.nextSpace.profileID)
 		}
 		syncWindowHostActiveState()
 		reconcileStage()
@@ -221,32 +205,19 @@ extension BrowserSessionCoordinator {
 	}
 
 	func renameSpace(_ spaceID: UUID, name: String) throws {
-		guard var space = state.space(for: spaceID) else {
-			throw WorkspaceStoreError.notFound("space \(spaceID.uuidString)")
-		}
-		let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard !trimmed.isEmpty else {
-			throw WorkspaceStoreError.invalidInput("Space name must not be empty.")
-		}
-		guard space.name != trimmed else { return }
-		space.name = trimmed
-		try performUndoableMutation(actionName: "Rename Space") {
-			try store.updateSpace(space)
+		guard try workspaceController.renameSpace(spaceID, name: name, originatingWindowID: primaryWindowID) else {
+			return
 		}
 		refresh()
 	}
 
 	func updateSpaceTheme(_ spaceID: UUID, theme: SpaceTheme, iconName: String? = nil) throws {
-		guard var space = state.space(for: spaceID) else {
-			throw WorkspaceStoreError.notFound("space \(spaceID.uuidString)")
-		}
-		let resolvedIcon = iconName ?? space.iconName
-		guard space.theme != theme || space.iconName != resolvedIcon else { return }
-		space.theme = theme
-		space.iconName = resolvedIcon
-		try performUndoableMutation(actionName: "Change Space Theme") {
-			try store.updateSpace(space)
-		}
+		guard try workspaceController.updateSpaceTheme(
+			spaceID,
+			theme: theme,
+			iconName: iconName,
+			originatingWindowID: primaryWindowID
+		) else { return }
 		if state.activeSpace?.id == spaceID {
 			syncStagePanesOnly()
 		}
@@ -254,20 +225,13 @@ extension BrowserSessionCoordinator {
 	}
 
 	func reassignSpaceProfile(_ spaceID: UUID, to profileID: UUID) throws {
-		guard var space = state.space(for: spaceID) else {
-			throw WorkspaceStoreError.notFound("space \(spaceID.uuidString)")
-		}
-		let oldProfileID = space.profileID
-		guard oldProfileID != profileID else { return }
-		let spaceItems = state.items(inSpace: spaceID)
-		space.activeItemID = nil
-		space.profileID = profileID
+		guard let result = try workspaceController.reassignSpaceProfile(
+			spaceID,
+			to: profileID,
+			originatingWindowID: primaryWindowID
+		) else { return }
 
-		try performUndoableMutation(actionName: "Change Space Profile") {
-			try store.updateSpace(space)
-		}
-
-		for item in spaceItems {
+		for item in result.spaceItems {
 			closeLiveHandleOnly(for: item.id)
 			state.profileRuntime.clearPendingActivationItem(item.id)
 			state.tabRuntime.exemptionsByItemID.removeValue(forKey: item.id)
@@ -286,7 +250,7 @@ extension BrowserSessionCoordinator {
 			if isAnyOmnibarOpen {
 				commandBarDismiss()
 			}
-			state.profileRuntime.mutateSession(oldProfileID) { $0.pendingActivationItemID = nil }
+			state.profileRuntime.mutateSession(result.oldProfileID) { $0.pendingActivationItemID = nil }
 			if let updated = state.space(for: spaceID) {
 				activateSpaceContext(updated)
 			}
@@ -296,21 +260,10 @@ extension BrowserSessionCoordinator {
 	}
 
 	func reorderSpaces(orderedSpaceIDs: [UUID]) throws {
-		let existingIDs = state.snapshot.spaces.map(\.id)
-		let existingSet = Set(existingIDs)
-		var sanitized: [UUID] = []
-		var seen: Set<UUID> = []
-		for id in orderedSpaceIDs where existingSet.contains(id) && !seen.contains(id) {
-			sanitized.append(id)
-			seen.insert(id)
-		}
-		for id in existingIDs where !seen.contains(id) {
-			sanitized.append(id)
-		}
-		guard sanitized != existingIDs else { return }
-		try performUndoableMutation(actionName: "Reorder Spaces") {
-			try store.reorderSpaces(profileID: nil, orderedSpaceIDs: sanitized)
-		}
+		guard try workspaceController.reorderSpaces(
+			orderedSpaceIDs: orderedSpaceIDs,
+			originatingWindowID: primaryWindowID
+		) else { return }
 		refresh()
 	}
 
@@ -318,7 +271,6 @@ extension BrowserSessionCoordinator {
 		guard state.space(for: spaceID) != nil else {
 			throw WorkspaceStoreError.notFound("space \(spaceID.uuidString)")
 		}
-		let itemsBeforeDelete = state.items(inSpace: spaceID)
 		let wasActiveSpace = state.activeSpace?.id == spaceID
 		if wasActiveSpace {
 			if state.activePeek != nil {
@@ -332,22 +284,8 @@ extension BrowserSessionCoordinator {
 		}
 		cancelTabSwitcher()
 
-		let preExistingSpaceArchives = try store.loadArchives(spaceID: spaceID)
-		_ = try performUndoableMutation(
-			actionName: "Delete Space",
-			touchesArchives: true,
-			beforeArchives: preExistingSpaceArchives
-		) {
-			let archivedRecords = try store.deleteSpace(id: spaceID, archivedAt: now())
-			let detachedPreExisting = preExistingSpaceArchives.map { record -> ArchiveRecord in
-				var copy = record
-				copy.spaceID = nil
-				return copy
-			}
-			return (archivedRecords, detachedPreExisting + archivedRecords)
-		}
-
-		for item in itemsBeforeDelete {
+		let deletion = try workspaceController.deleteSpace(spaceID, originatingWindowID: primaryWindowID)
+		for item in deletion.itemsBeforeDelete {
 			closeLiveHandleOnly(for: item.id)
 			state.profileRuntime.clearPendingActivationItem(item.id)
 			state.tabRuntime.exemptionsByItemID.removeValue(forKey: item.id)
@@ -371,43 +309,14 @@ extension BrowserSessionCoordinator {
 
 	@discardableResult
 	func turnFolderIntoSpace(_ folderID: UUID) -> SpaceRecord? {
-		guard let folder = state.item(for: folderID),
-		      folder.kind == .folder,
-		      folder.section == .pinned,
-		      let sourceSpace = folder.spaceID.flatMap({ state.space(for: $0) }) ?? state.activeSpace else {
+		let newSpace: SpaceRecord?
+		do {
+			newSpace = try workspaceController.turnFolderIntoSpace(folderID, originatingWindowID: primaryWindowID)
+		} catch {
+			reportStoreError(error, operation: "turn folder into space")
 			return nil
 		}
-		let spaceIcon: String
-		if let custom = folder.iconName, !custom.isEmpty, custom != "folder" {
-			spaceIcon = custom
-		} else {
-			spaceIcon = "sparkles"
-		}
-		let folderTitle = folder.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-		let resolvedName = folderTitle.isEmpty ? "New Space" : folderTitle
-		let directChildren = state.containerSiblings(
-			profileID: folder.profileID,
-			section: .pinned,
-			spaceID: folder.spaceID,
-			parentFolderID: folder.id
-		)
-		let nextSortOrder = (state.snapshot.spaces.map(\.sortOrder).max() ?? -1) + 1
-		let newSpace = SpaceRecord(
-			profileID: folder.profileID,
-			name: resolvedName,
-			iconName: spaceIcon,
-			theme: sourceSpace.theme,
-			sortOrder: nextSortOrder
-		)
-		let committed = performUndoableMutation(actionTitle: "Turn Folder into Space", operation: "turn folder into space") {
-			try store.turnFolderIntoSpaceTransaction(
-				folderID: folder.id,
-				newSpace: newSpace,
-				directChildIDs: directChildren.map(\.id)
-			)
-			try store.setActiveSpace(id: newSpace.id)
-		}
-		guard committed else { return nil }
+		guard let newSpace else { return nil }
 		previewingTheme = nil
 		layout.sidebar.model.previewedTheme = nil
 		layout.sidebar.model.isCreatingSpace = false
@@ -430,101 +339,24 @@ extension BrowserSessionCoordinator {
 
 	@discardableResult
 	func exportSpaceIntoFolder(_ sourceSpaceID: UUID, targetSpaceID: UUID) -> SidebarItemRecord? {
-		guard sourceSpaceID != targetSpaceID,
-		      let sourceSpace = state.space(for: sourceSpaceID),
-		      let targetSpace = state.space(for: targetSpaceID),
-		      sourceSpace.profileID == targetSpace.profileID else {
+		guard let sourceSpace = state.space(for: sourceSpaceID),
+		      let targetSpace = state.space(for: targetSpaceID) else {
 			return nil
 		}
-		let createdAt = now()
-		let targetSiblings = state.containerSiblings(
-			profileID: targetSpace.profileID,
-			section: .pinned,
-			spaceID: targetSpace.id,
-			parentFolderID: nil
-		)
-		let rootFolder = SidebarItemRecord(
-			profileID: targetSpace.profileID,
-			spaceID: targetSpace.id,
-			parentFolderID: nil,
-			section: .pinned,
-			kind: .folder,
-			title: sourceSpace.name,
-			iconName: "folder",
-			isCollapsed: false,
-			sortOrder: targetSiblings.count,
-			createdAt: createdAt
-		)
-
-		var descendants: [SidebarItemRecord] = []
-
-		func collectChildren(
-			sourceSection: SidebarSection,
-			fromParentID: UUID?,
-			intoFolderID: UUID,
-			startingSortOrder: Int
-		) -> Int {
-			let children = state.containerSiblings(
-				profileID: sourceSpace.profileID,
-				section: sourceSection,
-				spaceID: sourceSpace.id,
-				parentFolderID: fromParentID
+		let rootFolder: SidebarItemRecord?
+		do {
+			rootFolder = try workspaceController.exportSpaceIntoFolder(
+				sourceSpaceID,
+				targetSpaceID: targetSpaceID,
+				originatingWindowID: primaryWindowID
 			)
-			var nextSortOrder = startingSortOrder
-			for child in children {
-				let resolvedAnchorURL: String? = child.kind == .tab
-					? (child.anchorURL?.isEmpty == false ? child.anchorURL : child.effectiveURL)
-					: nil
-				let copied = SidebarItemRecord(
-					profileID: targetSpace.profileID,
-					spaceID: targetSpace.id,
-					parentFolderID: intoFolderID,
-					section: .pinned,
-					kind: child.kind,
-					title: child.title,
-					customTitle: child.customTitle,
-					anchorURL: resolvedAnchorURL,
-					currentURL: child.kind == .tab ? child.effectiveURL : nil,
-					iconName: child.iconName,
-					colorTintHex: child.colorTintHex,
-					isCollapsed: child.isCollapsed,
-					sortOrder: nextSortOrder,
-					createdAt: createdAt,
-					lastActiveAt: createdAt
-				)
-				nextSortOrder += 1
-				descendants.append(copied)
-				if child.kind == .folder {
-					_ = collectChildren(
-						sourceSection: sourceSection,
-						fromParentID: child.id,
-						intoFolderID: copied.id,
-						startingSortOrder: 0
-					)
-				}
-			}
-			return nextSortOrder
+		} catch {
+			reportStoreError(error, operation: "export space into folder")
+			return nil
 		}
-
-		let nextRootOrder = collectChildren(
-			sourceSection: .pinned,
-			fromParentID: nil,
-			intoFolderID: rootFolder.id,
-			startingSortOrder: 0
-		)
-		_ = collectChildren(
-			sourceSection: .today,
-			fromParentID: nil,
-			intoFolderID: rootFolder.id,
-			startingSortOrder: nextRootOrder
-		)
-
-		let committed = performUndoableMutation(actionTitle: "Export Space to Folder", operation: "export space into folder") {
-			try store.insertSubtreeTransaction(root: rootFolder, descendants: descendants)
-		}
-		guard committed else { return nil }
+		guard let rootFolder else { return nil }
 		layout.showToast("Exported \"\(sourceSpace.name)\" into \(targetSpace.name)")
 		refresh()
-		return state.item(for: rootFolder.id) ?? rootFolder
+		return rootFolder
 	}
 }

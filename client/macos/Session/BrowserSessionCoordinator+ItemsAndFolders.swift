@@ -45,35 +45,20 @@ extension BrowserSessionCoordinator {
 		}
 
 		// Model-first update, then single declarative stage reconciliation.
-		let previousActiveItemID = state.activeItem?.id
-		let activeTimestamp = now()
-		if didChangeSpace {
-			state.setActiveSpaceIDInMemory(targetSpace.id)
-		}
-		var touchedItemIDs: [UUID] = [item.id]
-		if let previousActiveItemID, previousActiveItemID != item.id {
-			state.updateItemInMemory(previousActiveItemID) { $0.lastActiveAt = activeTimestamp }
-			touchedItemIDs.append(previousActiveItemID)
-		}
-		state.updateSpaceInMemory(targetSpace.id) { $0.activeItemID = item.id }
-		state.updateItemInMemory(item.id) { $0.lastActiveAt = activeTimestamp }
-		tabMRUHistory.recordActivation(item.id, in: targetSpace.id)
-		scheduleActivationPersistence(
-			activeSpaceID: didChangeSpace ? targetSpace.id : nil,
-			activeItemSpaceID: targetSpace.id,
-			activeItemID: item.id,
-			lastActiveItemIDs: touchedItemIDs,
-			at: activeTimestamp
-		)
+		guard let activation = workspaceController.activateItemInModel(
+			itemID,
+			originatingWindowID: primaryWindowID
+		) else { return }
+		tabMRUHistory.recordActivation(activation.item.id, in: activation.targetSpace.id)
 
-		if didChangeSpace {
+		if activation.didChangeSpace {
 			syncWindowHostActiveState()
 		}
 		reconcileStage()
 
 		if hadReadyLiveHandle {
 			scheduleActiveTabThumbnailCapture()
-			if !didChangeSpace && !clearedThemePreview && !hadDormantSplitMember && lastAppliedSpaceTheme == targetSpace.theme {
+			if !activation.didChangeSpace && !clearedThemePreview && !hadDormantSplitMember && lastAppliedSpaceTheme == targetSpace.theme {
 				refreshForActiveTabSwitch(syncSplitPanes: targetSplitGroup != nil || previousSplitGroup != nil)
 			} else {
 				refresh()
@@ -184,36 +169,32 @@ extension BrowserSessionCoordinator {
 	}
 
 	func replaceItemAnchorURL(_ itemID: UUID) {
-		guard let item = state.item(for: itemID),
-		      item.kind == .tab,
-		      item.section == .favorite || item.section == .pinned,
-		      let current = item.currentURL,
-		      !current.isEmpty,
-		      current != item.anchorURL else { return }
-		let committed = performUndoableMutation(actionTitle: "Replace Anchor URL", operation: "replace anchor URL") {
-			try store.replaceAnchorURL(itemID: itemID)
+		guard let item = state.item(for: itemID) else { return }
+		do {
+			guard let current = try workspaceController.replaceItemAnchorURL(
+				itemID,
+				originatingWindowID: primaryWindowID
+			) else { return }
+			if !state.tabRuntime.hasLiveTab(forItemID: itemID) {
+				requestCachedFavicon(for: itemID, profileID: item.profileID, url: current)
+			}
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "replace anchor URL")
 		}
-		guard committed else { return }
-		if !state.tabRuntime.hasLiveTab(forItemID: itemID) {
-			requestCachedFavicon(for: itemID, profileID: item.profileID, url: current)
-		}
-		refresh()
 	}
 
 	func renameItem(_ itemID: UUID, customTitle: String?) {
-		guard let item = state.item(for: itemID) else { return }
-		let normalized: String?
-		if let customTitle, !customTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-			normalized = customTitle
-		} else {
-			normalized = nil
+		do {
+			guard try workspaceController.renameItem(
+				itemID,
+				customTitle: customTitle,
+				originatingWindowID: primaryWindowID
+			) else { return }
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "rename item")
 		}
-		guard item.customTitle != normalized else { return }
-		let committed = performUndoableMutation(actionTitle: "Rename Tab", operation: "rename item") {
-			try store.renameItem(itemID: itemID, customTitle: customTitle)
-		}
-		guard committed else { return }
-		refresh()
 	}
 
 	func closeItem(_ itemID: UUID) {
@@ -561,20 +542,7 @@ extension BrowserSessionCoordinator {
 	}
 
 	func renameFolder(_ folderID: UUID, title: String) throws {
-		guard let folder = state.item(for: folderID), folder.kind == .folder else {
-			throw WorkspaceStoreError.notFound("folder \(folderID.uuidString)")
-		}
-		try performUndoableMutation(actionName: "Rename Folder") {
-			if folder.customTitle != nil {
-				try store.renameItem(itemID: folderID, customTitle: nil)
-			}
-			try store.updateFolderAppearance(
-				itemID: folderID,
-				title: title,
-				iconName: folder.iconName,
-				colorTintHex: folder.colorTintHex
-			)
-		}
+		_ = try workspaceController.renameFolder(folderID, title: title, originatingWindowID: primaryWindowID)
 		refresh()
 	}
 
@@ -585,20 +553,14 @@ extension BrowserSessionCoordinator {
 		colorTintHex: String? = nil,
 		overrideColorTint: Bool = false
 	) throws {
-		guard let folder = state.item(for: folderID), folder.kind == .folder else {
-			throw WorkspaceStoreError.notFound("folder \(folderID.uuidString)")
-		}
-		let resolvedTitle = title ?? folder.title
-		let resolvedIcon = iconName ?? folder.iconName
-		let resolvedTint = overrideColorTint ? colorTintHex : (colorTintHex ?? folder.colorTintHex)
-		try performUndoableMutation(actionName: "Edit Folder") {
-			try store.updateFolderAppearance(
-				itemID: folderID,
-				title: resolvedTitle,
-				iconName: resolvedIcon,
-				colorTintHex: resolvedTint
-			)
-		}
+		_ = try workspaceController.updateFolderAppearance(
+			folderID,
+			title: title,
+			iconName: iconName,
+			colorTintHex: colorTintHex,
+			overrideColorTint: overrideColorTint,
+			originatingWindowID: primaryWindowID
+		)
 		refresh()
 	}
 
@@ -744,29 +706,20 @@ extension BrowserSessionCoordinator {
 	}
 
 	func toggleFolderCollapsed(_ folderID: UUID) {
-		guard let folder = state.item(for: folderID), folder.kind == .folder else { return }
-		let nextCollapsed = !folder.isCollapsed
 		do {
-			try store.setFolderCollapsed(itemID: folderID, isCollapsed: nextCollapsed)
-			state.updateItemInMemory(folderID) { $0.isCollapsed = nextCollapsed }
-			refresh()
+			if try workspaceController.toggleFolderCollapsed(folderID, originatingWindowID: primaryWindowID) {
+				refresh()
+			}
 		} catch {
 			reportStoreError(error, operation: "toggle folder collapsed")
 		}
 	}
 
 	func togglePinnedSectionCollapsed(_ spaceID: UUID) {
-		guard state.space(for: spaceID) != nil else { return }
-		var nextSet = state.snapshot.collapsedPinnedSpaceIDs
-		if nextSet.contains(spaceID) {
-			nextSet.remove(spaceID)
-		} else {
-			nextSet.insert(spaceID)
-		}
 		do {
-			try store.setCollapsedPinnedSpaceIDs(nextSet)
-			state.snapshot.collapsedPinnedSpaceIDs = nextSet
-			refresh()
+			if try workspaceController.togglePinnedSectionCollapsed(spaceID, originatingWindowID: primaryWindowID) {
+				refresh()
+			}
 		} catch {
 			reportStoreError(error, operation: "toggle pinned section collapsed")
 		}
@@ -978,48 +931,40 @@ extension BrowserSessionCoordinator {
 	}
 
 	func setAllFoldersCollapsed(_ collapsed: Bool) {
-		guard let spaceID = state.activeSpace?.id else { return }
-		let folders = state.snapshot.items.filter {
-			$0.spaceID == spaceID && $0.kind == .folder && $0.isCollapsed != collapsed
-		}
-		guard !folders.isEmpty else { return }
 		do {
-			for folder in folders {
-				try store.setFolderCollapsed(itemID: folder.id, isCollapsed: collapsed)
-				state.updateItemInMemory(folder.id) { $0.isCollapsed = collapsed }
+			if try workspaceController.setAllFoldersCollapsed(collapsed, originatingWindowID: primaryWindowID) {
+				refresh()
 			}
-			refresh()
 		} catch {
 			reportStoreError(error, operation: collapsed ? "collapse all folders" : "expand all folders")
 		}
 	}
 
 	func updateItemIcon(_ itemID: UUID, iconName: String?) {
-		guard let item = state.item(for: itemID) else { return }
-		let normalized = iconName?.trimmingCharacters(in: .whitespacesAndNewlines)
-		let resolved = (normalized?.isEmpty == false) ? normalized : nil
-		guard item.iconName != resolved else { return }
-		let committed = performUndoableMutation(actionTitle: "Change Icon", operation: "update item icon") {
-			try store.setItemIcon(itemID: itemID, iconName: iconName)
+		do {
+			if try workspaceController.updateItemIcon(itemID, iconName: iconName, originatingWindowID: primaryWindowID) {
+				refresh()
+			}
+		} catch {
+			reportStoreError(error, operation: "update item icon")
 		}
-		guard committed else { return }
-		refresh()
 	}
 
 	func setItemAnchorURL(_ itemID: UUID, anchorURL: String) {
-		guard let item = state.item(for: itemID),
-		      item.kind == .tab,
-		      item.section == .favorite || item.section == .pinned else { return }
-		guard let resolvedURL = EditPinnedURLModalView.validatedURL(anchorURL),
-		      resolvedURL != item.anchorURL else { return }
-		let committed = performUndoableMutation(actionTitle: "Edit URL", operation: "set item anchor URL") {
-			try store.setItemAnchorURL(itemID: itemID, anchorURL: resolvedURL)
+		guard let item = state.item(for: itemID) else { return }
+		do {
+			guard let resolvedURL = try workspaceController.setItemAnchorURL(
+				itemID,
+				anchorURL: anchorURL,
+				originatingWindowID: primaryWindowID
+			) else { return }
+			if !state.tabRuntime.hasLiveTab(forItemID: itemID) || state.item(for: itemID)?.currentURL == nil {
+				requestCachedFavicon(for: itemID, profileID: item.profileID, url: resolvedURL)
+			}
+			refresh()
+		} catch {
+			reportStoreError(error, operation: "set item anchor URL")
 		}
-		guard committed else { return }
-		if !state.tabRuntime.hasLiveTab(forItemID: itemID) || state.item(for: itemID)?.currentURL == nil {
-			requestCachedFavicon(for: itemID, profileID: item.profileID, url: resolvedURL)
-		}
-		refresh()
 	}
 
 	@discardableResult
@@ -1416,17 +1361,12 @@ extension BrowserSessionCoordinator {
 	// MARK: - Auto-Archive, Clear, Tidy & Restore
 
 	func setTabExemption(_ flags: TabExemptionFlags, for itemID: UUID) {
-		if flags == TabExemptionFlags() {
-			tabExemptions.removeValue(forKey: itemID)
-		} else {
-			tabExemptions[itemID] = flags
-		}
+		tabLifecycleService.setTabExemption(flags, for: itemID)
 	}
 
 	func setAutoArchiveSchedule(_ schedule: AutoArchiveSchedule) {
 		do {
-			try store.setAutoArchiveSchedule(schedule)
-			state.snapshot.autoArchiveSchedule = schedule
+			try workspaceController.setAutoArchiveSchedule(schedule, originatingWindowID: primaryWindowID)
 			refresh()
 		} catch {
 			reportStoreError(error, operation: "set auto-archive schedule")
@@ -1435,8 +1375,7 @@ extension BrowserSessionCoordinator {
 
 	func setTabSleepSchedule(_ schedule: TabSleepSchedule) {
 		do {
-			try store.setTabSleepSchedule(schedule)
-			state.snapshot.tabSleepSchedule = schedule
+			try workspaceController.setTabSleepSchedule(schedule, originatingWindowID: primaryWindowID)
 			refresh()
 		} catch {
 			reportStoreError(error, operation: "set tab sleep schedule")
@@ -1657,11 +1596,8 @@ extension BrowserSessionCoordinator {
 		guard let targetSpaceID = spaceID ?? state.activeSpace?.id else {
 			return nil
 		}
-		let groups = TidyTabsOrganizer.organize(items: state.snapshot.items, spaceID: targetSpaceID)
 		do {
-			let result = try performUndoableMutation(actionName: "Tidy Tabs") {
-				try store.tidyTodayTabs(spaceID: targetSpaceID, groups: groups)
-			}
+			let result = try workspaceController.tidyTodayTabs(in: targetSpaceID, originatingWindowID: primaryWindowID)
 			if state.activeSpace?.id == targetSpaceID {
 				reconcileStage()
 			}
@@ -1676,30 +1612,17 @@ extension BrowserSessionCoordinator {
 	@discardableResult
 	func restoreArchivedTab(_ archiveID: UUID) -> SidebarItemRecord? {
 		do {
-			guard let beforeArchive = try store.fetchArchive(id: archiveID) else {
-				return nil
-			}
-			let restored = try performUndoableMutation(
-				actionName: "Reopen Tab",
-				touchesArchives: true,
-				beforeArchives: [beforeArchive]
-			) {
-				let item = try store.restoreArchivedItem(archiveID: archiveID)
-				if let spaceID = item.spaceID {
-					try store.setActiveItem(spaceID: spaceID, itemID: item.id)
-					if state.activeSpace?.id != spaceID {
-						try store.setActiveSpace(id: spaceID)
-					}
-				}
-				return (item, [])
-			}
+			guard let restored = try workspaceController.restoreArchivedTab(
+				archiveID,
+				originatingWindowID: primaryWindowID
+			) else { return nil }
 			if let spaceID = restored.spaceID {
 				tabMRUHistory.recordActivation(restored.id, in: spaceID)
 			}
 			syncWindowHostActiveState()
 			reconcileStage()
 			refresh()
-			return state.item(for: restored.id) ?? restored
+			return restored
 		} catch {
 			reportStoreError(error, operation: "restore archived tab")
 			return nil
@@ -1727,7 +1650,7 @@ extension BrowserSessionCoordinator {
 			return []
 		}
 		do {
-			return try store.searchArchives(profileID: profileID, query: query, limit: limit)
+			return try workspaceController.searchArchives(profileID: profileID, query: query, limit: limit)
 		} catch {
 			reportStoreError(error, operation: "search archives")
 			return []
@@ -1736,17 +1659,10 @@ extension BrowserSessionCoordinator {
 
 	func deleteArchive(_ archiveID: UUID) {
 		do {
-			guard let existing = try store.fetchArchive(id: archiveID) else { return }
-			_ = try performUndoableMutation(
-				actionName: "Delete Archive",
-				touchesArchives: true,
-				beforeArchives: [existing]
-			) {
-				try store.deleteArchive(archiveID: archiveID)
-				return ((), [])
+			if try workspaceController.deleteArchive(archiveID, originatingWindowID: primaryWindowID) {
+				refreshArchivesStream()
+				refresh()
 			}
-			refreshArchivesStream()
-			refresh()
 		} catch {
 			reportStoreError(error, operation: "delete archive")
 		}
@@ -1755,18 +1671,10 @@ extension BrowserSessionCoordinator {
 	func clearArchives() {
 		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else { return }
 		do {
-			let beforeArchives = try store.loadAllArchives(profileID: profileID)
-			guard !beforeArchives.isEmpty else { return }
-			_ = try performUndoableMutation(
-				actionName: "Clear Archives",
-				touchesArchives: true,
-				beforeArchives: beforeArchives
-			) {
-				try store.clearArchives(profileID: profileID)
-				return ((), [])
+			if try workspaceController.clearArchives(profileID: profileID, originatingWindowID: primaryWindowID) {
+				refreshArchivesStream()
+				refresh()
 			}
-			refreshArchivesStream()
-			refresh()
 		} catch {
 			reportStoreError(error, operation: "clear archives")
 		}
@@ -1854,29 +1762,10 @@ extension BrowserSessionCoordinator {
 	}
 
 	func syncActiveTabExemption() {
-		var activeIDs = Set(state.activeSplitItems.map(\.id))
-		if let activeID = state.activeItem?.id {
-			activeIDs.insert(activeID)
-		}
-		for key in Array(tabExemptions.keys) {
-			guard var flags = tabExemptions[key] else { continue }
-			let shouldBeActive = activeIDs.contains(key)
-			if flags.isActiveTab != shouldBeActive {
-				flags.isActiveTab = shouldBeActive
-				if flags == TabExemptionFlags() {
-					tabExemptions.removeValue(forKey: key)
-				} else {
-					tabExemptions[key] = flags
-				}
-			}
-		}
-		for activeID in activeIDs {
-			var flags = tabExemptions[activeID] ?? TabExemptionFlags()
-			if !flags.isActiveTab {
-				flags.isActiveTab = true
-				tabExemptions[activeID] = flags
-			}
-		}
+		tabLifecycleService.syncActiveTabExemption(
+			activeItemID: state.activeItem?.id,
+			activeSplitItemIDs: state.activeSplitItems.map(\.id)
+		)
 	}
 
 	func effectiveExemptions() -> [UUID: TabExemptionFlags] {

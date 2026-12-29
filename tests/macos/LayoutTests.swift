@@ -407,7 +407,8 @@ struct LayoutTests {
 		TestSuiteEntry(name: "Phase2COutlineAndDrawerTests", run: Phase2COutlineAndDrawerTests.runAll),
 		TestSuiteEntry(name: "Phase2DDragCoordinatorTests", run: Phase2DDragCoordinatorTests.runAll),
 		TestSuiteEntry(name: "Phase3AEngineAndPartitionerTests", run: Phase3AEngineAndPartitionerTests.runAll),
-		TestSuiteEntry(name: "Phase3BControllersTests", run: Phase3BControllersTests.runAll)
+		TestSuiteEntry(name: "Phase3BControllersTests", run: Phase3BControllersTests.runAll),
+		TestSuiteEntry(name: "Phase3BServicesTests", run: Phase3BServicesTests.runAll)
 	]
 
 	static func main() {

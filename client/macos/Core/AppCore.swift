@@ -2,18 +2,27 @@ import AppKit
 import Foundation
 
 /// Process-scoped runtime root owning `EngineGateway`, `WindowTabPartitioner`,
-/// and core persistence/preference dependencies underneath the shrinking
-/// `BrowserSessionCoordinator` facade.
+/// `WorkspaceController`, `TabLifecycleService`, `DownloadsHistoryService`,
+/// `SiteControlsService`, `FaviconService`, and feature controllers underneath
+/// the shrinking `BrowserSessionCoordinator` facade.
 final class AppCore {
 	let engineGateway: EngineGateway
 	let windowTabPartitioner: WindowTabPartitioner
+	let store: WorkspaceStore
+	let state: WorkspaceSessionState
+	let preferences: BrowserPreferences
+	let clipboard: ClipboardClient
+	let now: () -> Date
+
+	let workspaceController: WorkspaceController
+	let tabLifecycleService: TabLifecycleService
+	let downloadsHistoryService: DownloadsHistoryService
+	let siteControlsService: SiteControlsService
+	let faviconService: FaviconService
 	let omnibarController: OmnibarController
 	let splitAndPeekController: SplitAndPeekController
 	let webPlatformModalController: WebPlatformModalController
 	let extensionService: ExtensionService
-	let store: WorkspaceStore
-	let preferences: BrowserPreferences
-	let now: () -> Date
 
 	private(set) var isShutdown = false
 
@@ -24,23 +33,64 @@ final class AppCore {
 		api: UnsafePointer<ri_api_v2>,
 		store: WorkspaceStore,
 		preferences: BrowserPreferences = .shared,
+		clipboard: ClipboardClient = DefaultClipboard.make(),
+		faviconStoreFactory: ((UnsafePointer<ri_api_v2>, ri_handle) -> FaviconStore)? = nil,
 		showWindow: Bool = true,
 		now: @escaping () -> Date = Date.init
 	) {
 		let gateway = EngineGateway(api: api)
+		let sessionState = WorkspaceSessionState()
 		self.engineGateway = gateway
 		self.windowTabPartitioner = WindowTabPartitioner(gateway: gateway)
+		self.store = store
+		self.state = sessionState
+		self.preferences = preferences
+		self.clipboard = clipboard
+		self.now = now
+
+		let workspace = WorkspaceController(store: store, state: sessionState, now: now)
+		let tabLifecycle = TabLifecycleService(
+			engineGateway: gateway,
+			tabRuntime: sessionState.tabRuntime,
+			now: now
+		)
+		let downloadsHistory = DownloadsHistoryService(
+			engineGateway: gateway,
+			store: store,
+			state: sessionState,
+			preferences: preferences,
+			now: now
+		)
+		let siteControls = SiteControlsService(
+			engineGateway: gateway,
+			state: sessionState,
+			tabLifecycleService: tabLifecycle,
+			preferences: preferences,
+			clipboard: clipboard,
+			now: now
+		)
+		let favicons = FaviconService(
+			engineGateway: gateway,
+			store: store,
+			state: sessionState,
+			faviconStoreFactory: faviconStoreFactory
+		)
+		let splitAndPeek = SplitAndPeekController(engineGateway: gateway, preferences: preferences)
+		sessionState.tabRuntime.splitAndPeekController = splitAndPeek
+
+		self.workspaceController = workspace
+		self.tabLifecycleService = tabLifecycle
+		self.downloadsHistoryService = downloadsHistory
+		self.siteControlsService = siteControls
+		self.faviconService = favicons
 		self.omnibarController = OmnibarController(engineGateway: gateway, preferences: preferences)
-		self.splitAndPeekController = SplitAndPeekController(engineGateway: gateway, preferences: preferences)
+		self.splitAndPeekController = splitAndPeek
 		self.webPlatformModalController = WebPlatformModalController(engineGateway: gateway)
 		self.extensionService = ExtensionService(
 			engineGateway: gateway,
 			preferences: preferences,
 			showWindow: showWindow
 		)
-		self.store = store
-		self.preferences = preferences
-		self.now = now
 	}
 
 	// MARK: - Engine Event Routing & Re-Entrancy
@@ -152,6 +202,10 @@ final class AppCore {
 	func shutdown() {
 		guard !isShutdown else { return }
 		isShutdown = true
+		downloadsHistoryService.shutdown(flushPendingDownloads: true)
+		workspaceController.shutdown()
+		tabLifecycleService.shutdown()
+		siteControlsService.shutdown()
 		omnibarController.clearState()
 		splitAndPeekController.reset()
 		windowTabPartitioner.unregisterAll()

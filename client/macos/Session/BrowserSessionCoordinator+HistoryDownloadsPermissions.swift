@@ -4,131 +4,35 @@ extension BrowserSessionCoordinator {
 	// MARK: - Downloads
 
 	func cancelDownload(_ id: UUID) {
-		guard let record = state.streams.downloads.first(where: { $0.id == id }),
-		      record.state == .inProgress,
-		      let sdkID = record.sdkDownloadID,
-		      state.streams.downloadRecordIDsBySDKID[sdkID] == id else {
-			return
-		}
-		let status = api.pointee.download_cancel?(sdkID) ?? RI_UNSUPPORTED
-		report(status, operation: "cancel download")
+		downloadsHistoryService.cancelDownload(id)
 	}
 
 	func pauseDownload(_ id: UUID) {
-		guard let record = state.streams.downloads.first(where: { $0.id == id }),
-		      record.state == .inProgress,
-		      let sdkID = record.sdkDownloadID,
-		      state.streams.downloadRecordIDsBySDKID[sdkID] == id else {
-			return
-		}
-		let status = api.pointee.download_pause?(sdkID) ?? RI_UNSUPPORTED
-		report(status, operation: "pause download")
+		downloadsHistoryService.pauseDownload(id)
 	}
 
 	func resumeDownload(_ id: UUID) {
-		guard let record = state.streams.downloads.first(where: { $0.id == id }),
-		      record.state == .inProgress,
-		      let sdkID = record.sdkDownloadID,
-		      state.streams.downloadRecordIDsBySDKID[sdkID] == id else {
-			return
-		}
-		let status = api.pointee.download_resume?(sdkID) ?? RI_UNSUPPORTED
-		report(status, operation: "resume download")
+		downloadsHistoryService.resumeDownload(id)
 	}
 
 	func revealDownloadInFinder(_ id: UUID) {
-		guard let record = state.streams.downloads.first(where: { $0.id == id }),
-		      !record.targetPath.isEmpty,
-		      FileManager.default.fileExists(atPath: record.targetPath) else {
-			return
-		}
-		let url = URL(fileURLWithPath: record.targetPath)
-		NSWorkspace.shared.activateFileViewerSelecting([url])
+		downloadsHistoryService.revealDownloadInFinder(id)
 	}
 
 	func openDownloadedFile(_ id: UUID) {
-		guard let record = state.streams.downloads.first(where: { $0.id == id }),
-		      let url = record.finderDragURL else {
-			return
-		}
-		NSWorkspace.shared.open(url)
+		downloadsHistoryService.openDownloadedFile(id)
 	}
 
 	func removeDownload(_ id: UUID) {
-		flushPendingDownloadUpdates(performRefresh: false)
-		guard let record = state.streams.downloads.first(where: { $0.id == id }) else { return }
-		state.streams.pendingThrottledDownloads.removeValue(forKey: id)
-		state.streams.lastDownloadFlushAtByRecordID.removeValue(forKey: id)
-		if record.state == .inProgress {
-			if let sdkID = record.sdkDownloadID, state.streams.downloadRecordIDsBySDKID[sdkID] == id {
-				state.streams.markSDKDownloadRemoved(sdkID)
-				cancelDownload(id)
-				state.streams.downloadRecordIDsBySDKID.removeValue(forKey: sdkID)
-			}
-		}
-		let associatedTabID = state.streams.downloadTabItemIDsByRecordID.removeValue(forKey: id)
-		state.streams.downloadProfileIDsByRecordID.removeValue(forKey: id)
-		state.streams.dismissedStackDownloadIDs.remove(id)
-		do {
-			try store.deleteDownload(id: id)
-			let refreshed = try store.loadSnapshotDownloads(
-				profileID: record.profileID,
-				limit: WorkspaceStore.snapshotDownloadLimitPerProfile
-			)
-			state.streams.replaceDownloads(forProfile: record.profileID, records: refreshed)
-			if let associatedTabID {
-				syncDownloadExemption(forTabItemID: associatedTabID)
-			}
-			refreshDownloadsStream()
-		} catch {
-			reportStoreError(error, operation: "remove download")
-		}
+		downloadsHistoryService.removeDownload(id)
 	}
 
 	func clearCompletedDownloads() {
-		flushPendingDownloadUpdates(performRefresh: false)
-		guard let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id else { return }
-		let survivingActiveIDs = Set(
-			state.streams.downloads
-				.filter { $0.profileID == profileID && $0.state == .inProgress }
-				.map(\.id)
-		)
-		var clearedIDs = Set(
-			state.streams.downloads
-				.filter { $0.profileID == profileID && $0.state != .inProgress }
-				.map(\.id)
-		)
-		for (recordID, trackedProfileID) in state.streams.downloadProfileIDsByRecordID
-			where trackedProfileID == profileID && !survivingActiveIDs.contains(recordID) {
-			clearedIDs.insert(recordID)
-		}
-		do {
-			try store.clearCompletedDownloads(profileID: profileID)
-			state.streams.downloads.removeAll {
-				$0.profileID == profileID && !survivingActiveIDs.contains($0.id)
-			}
-			state.streams.dismissedStackDownloadIDs.subtract(clearedIDs)
-			for recordID in clearedIDs {
-				state.streams.downloadTabItemIDsByRecordID.removeValue(forKey: recordID)
-				state.streams.downloadProfileIDsByRecordID.removeValue(forKey: recordID)
-			}
-			for (sdkID, recordID) in state.streams.downloadRecordIDsBySDKID where clearedIDs.contains(recordID) {
-				state.streams.downloadRecordIDsBySDKID.removeValue(forKey: sdkID)
-			}
-			refreshDownloadsStream()
-		} catch {
-			reportStoreError(error, operation: "clear completed downloads")
-		}
+		downloadsHistoryService.clearCompletedDownloads(forProfileID: nil)
 	}
 
 	func dismissDownloadFromStack(_ id: UUID) {
-		guard let record = state.streams.downloads.first(where: { $0.id == id }),
-		      record.state != .inProgress else {
-			return
-		}
-		state.streams.downloadProfileIDsByRecordID[id] = record.profileID
-		state.streams.dismissedStackDownloadIDs.insert(id)
-		refreshDownloadsStream()
+		downloadsHistoryService.dismissDownloadFromStack(id)
 	}
 
 	func clearDownloadTabAssociations<S: Sequence>(forItemIDs itemIDs: S) where S.Element == UUID {
@@ -261,29 +165,19 @@ extension BrowserSessionCoordinator {
 	}
 
 	private func currentZoomFactor(for itemID: UUID) -> Double {
-		if let handle = state.tabRuntime.handle(forItemID: itemID), let getZoom = api.pointee.tab_get_zoom {
-			var queried = 0.0
-			if getZoom(handle, &queried) == RI_OK, queried.isFinite, queried > 0 {
-				return queried
-			}
-		}
-		return state.tabRuntime.runtime(forItemID: itemID)?.zoomFactor ?? 1.0
+		siteControlsService.currentZoomFactor(for: itemID)
 	}
 
 	func zoomInActiveTab() {
 		guard let activeID = state.activeItem?.id, state.tabRuntime.hasLiveTab(forItemID: activeID) else { return }
 		let current = currentZoomFactor(for: activeID)
-		let epsilon = 0.001
-		let next = Self.zoomSteps.first(where: { $0 > current + epsilon }) ?? (Self.zoomSteps.last ?? 5.0)
-		setZoomActiveTab(next)
+		setZoomActiveTab(siteControlsService.nextZoomInFactor(from: current))
 	}
 
 	func zoomOutActiveTab() {
 		guard let activeID = state.activeItem?.id, state.tabRuntime.hasLiveTab(forItemID: activeID) else { return }
 		let current = currentZoomFactor(for: activeID)
-		let epsilon = 0.001
-		let prev = Self.zoomSteps.last(where: { $0 < current - epsilon }) ?? (Self.zoomSteps.first ?? 0.25)
-		setZoomActiveTab(prev)
+		setZoomActiveTab(siteControlsService.nextZoomOutFactor(from: current))
 	}
 
 	func resetZoomActiveTab() {
@@ -291,14 +185,8 @@ extension BrowserSessionCoordinator {
 	}
 
 	func setZoomActiveTab(_ factor: Double) {
-		guard factor.isFinite, factor > 0,
-		      let activeID = state.activeItem?.id,
-		      let handle = state.tabRuntime.handle(forItemID: activeID) else { return }
-		let status = api.pointee.tab_set_zoom?(handle, factor) ?? RI_UNSUPPORTED
-		report(status, operation: "set tab zoom")
-		guard status == RI_OK else { return }
-		state.tabRuntime.mutateRuntime(forItemID: activeID) { $0.zoomFactor = factor }
-		tabPreviewCache.remove(activeID)
+		guard let activeID = state.activeItem?.id else { return }
+		guard siteControlsService.setZoom(factor, forItemID: activeID) else { return }
 		scheduleActiveTabThumbnailCapture()
 		refresh()
 	}
@@ -765,33 +653,15 @@ extension BrowserSessionCoordinator {
 		}
 	}
 
-	static let managedPermissionTypes: [ri_permission_type] = [
-		RI_PERMISSION_GEOLOCATION,
-		RI_PERMISSION_NOTIFICATIONS,
-		RI_PERMISSION_AUDIO_CAPTURE,
-		RI_PERMISSION_VIDEO_CAPTURE,
-		RI_PERMISSION_CLIPBOARD_READ_WRITE,
-		RI_PERMISSION_AUTOMATIC_DOWNLOADS,
-		RI_PERMISSION_MIDI_SYSEX,
-		RI_PERMISSION_WINDOW_MANAGEMENT,
-		RI_PERMISSION_IDLE_DETECTION,
-		RI_PERMISSION_LOCAL_FONTS,
-		RI_PERMISSION_KEYBOARD_LOCK,
-		RI_PERMISSION_POINTER_LOCK,
-		RI_PERMISSION_LOCAL_NETWORK,
-		RI_PERMISSION_LOOPBACK_NETWORK,
-		RI_PERMISSION_SENSORS,
-		RI_PERMISSION_STORAGE_ACCESS
-	]
+	static let managedPermissionTypes: [ri_permission_type] = SiteControlsService.managedPermissionTypes
 
 	func invalidateActiveSitePermissionsCache() {
-		cachedSitePermissionsKey = nil
-		cachedSitePermissions = []
+		siteControlsService.invalidateActiveSitePermissionsCache()
 	}
 
 	func refreshActiveSitePermissions() {
-		invalidateActiveSitePermissionsCache()
-		_ = activeSitePermissionsForCurrentTab()
+		siteControlsService.invalidateActiveSitePermissionsCache()
+		_ = siteControlsService.activeSitePermissionsForCurrentTab()
 		if let handle = state.activeAttachedHandle ?? state.activeItem.flatMap({ state.tabRuntime.handle(forItemID: $0.id) }) {
 			let info = sdkBridge.securityInfo(forTab: handle)
 			state.tabRuntime.setCachedSecurityInfo(info, forHandle: handle)
@@ -800,111 +670,27 @@ extension BrowserSessionCoordinator {
 	}
 
 	func activeSitePermissionsForRefresh() -> [SitePermissionRecord] {
-		guard hasSitePermissionsAPI,
-		      let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
-		      state.isProfileReady(profileID),
-		      let locationURL = state.activeItem?.effectiveURL,
-		      let activeOrigin = URLCleaner.normalizedOrigin(for: locationURL) else {
-			return []
-		}
-		let key = ActiveSitePermissionsCacheKey(profileID: profileID, origin: activeOrigin)
-		if cachedSitePermissionsKey == key {
-			return cachedSitePermissions
-		}
-		guard isAnySiteControlsSurfaceOpen else {
-			return []
-		}
-		return activeSitePermissionsForCurrentTab()
+		siteControlsService.activeSitePermissionsForRefresh(isSiteControlsOpen: isAnySiteControlsSurfaceOpen)
 	}
 
 	func activeSitePermissionsForCurrentTab() -> [SitePermissionRecord] {
-		guard hasSitePermissionsAPI,
-		      let queryPermission = api.pointee.profile_get_site_permission,
-		      let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
-		      state.isProfileReady(profileID),
-		      let profileHandle = state.profileRuntime.handle(forProfileID: profileID),
-		      let locationURL = state.activeItem?.effectiveURL,
-		      let activeOrigin = URLCleaner.normalizedOrigin(for: locationURL) else {
-			invalidateActiveSitePermissionsCache()
-			return []
-		}
-		let key = ActiveSitePermissionsCacheKey(profileID: profileID, origin: activeOrigin)
-		if cachedSitePermissionsKey == key {
-			return cachedSitePermissions
-		}
-		let timestamp = now()
-		var records: [SitePermissionRecord] = []
-		activeOrigin.withCString { cOrigin in
-			for permType in Self.managedPermissionTypes {
-				var setting = RI_SITE_PERMISSION_ASK
-				let status = queryPermission(profileHandle, cOrigin, permType, &setting)
-				guard status == RI_OK else { continue }
-				let rawDecision: Int32
-				switch setting {
-				case RI_SITE_PERMISSION_ALLOW:
-					rawDecision = Int32(RI_PERMISSION_ALLOW_PERSISTENT.rawValue)
-				case RI_SITE_PERMISSION_BLOCK:
-					rawDecision = Int32(RI_PERMISSION_DENY.rawValue)
-				default:
-					continue
-				}
-				records.append(
-					SitePermissionRecord(
-						profileID: profileID,
-						origin: activeOrigin,
-						permissionType: Int32(permType.rawValue),
-						decision: rawDecision,
-						updatedAt: timestamp
-					)
-				)
-			}
-		}
-		cachedSitePermissionsKey = key
-		cachedSitePermissions = records
-		return records
+		siteControlsService.activeSitePermissionsForCurrentTab()
 	}
 
 	func setSitePermission(origin: String, permissionType: Int32, decision: Int32) {
-		guard hasSitePermissionsAPI,
-		      let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
-		      let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin),
-		      state.isProfileReady(profileID),
-		      let profileHandle = state.profileRuntime.handle(forProfileID: profileID),
-		      let permType = Self.managedPermissionTypes.first(where: { Int32($0.rawValue) == permissionType }) else {
-			return
-		}
-		let setting: ri_site_permission_setting
-		if decision == Int32(RI_PERMISSION_ALLOW_PERSISTENT.rawValue) {
-			setting = RI_SITE_PERMISSION_ALLOW
-		} else if decision == Int32(RI_PERMISSION_DENY.rawValue) {
-			setting = RI_SITE_PERMISSION_BLOCK
-		} else {
-			setting = RI_SITE_PERMISSION_ASK
-		}
-		let status = normalizedOrigin.withCString { cOrigin in
-			api.pointee.profile_set_site_permission?(profileHandle, cOrigin, permType, setting) ?? RI_UNSUPPORTED
-		}
-		report(status, operation: "set site permission")
-		invalidateActiveSitePermissionsCache()
-		_ = activeSitePermissionsForCurrentTab()
+		guard siteControlsService.setSitePermission(
+			origin: origin,
+			permissionType: permissionType,
+			decision: decision
+		) else { return }
 		refresh()
 	}
 
 	func resetSitePermission(origin: String, permissionType: Int32) {
-		guard hasSitePermissionsAPI,
-		      let profileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id,
-		      let normalizedOrigin = URLCleaner.normalizedOrigin(for: origin),
-		      state.isProfileReady(profileID),
-		      let profileHandle = state.profileRuntime.handle(forProfileID: profileID),
-		      let permType = Self.managedPermissionTypes.first(where: { Int32($0.rawValue) == permissionType }) else {
-			return
-		}
-		let status = normalizedOrigin.withCString { cOrigin in
-			api.pointee.profile_set_site_permission?(profileHandle, cOrigin, permType, RI_SITE_PERMISSION_ASK) ?? RI_UNSUPPORTED
-		}
-		report(status, operation: "reset site permission")
-		invalidateActiveSitePermissionsCache()
-		_ = activeSitePermissionsForCurrentTab()
+		guard siteControlsService.resetSitePermission(
+			origin: origin,
+			permissionType: permissionType
+		) else { return }
 		refresh()
 	}
 
@@ -938,20 +724,11 @@ extension BrowserSessionCoordinator {
 	}
 
 	private func finalizeSiteDataCleared(profileID: UUID, normalizedOrigin: String) {
-		for runtime in state.tabRuntime.allRuntimes where runtime.profileID == profileID {
-			guard let item = state.item(for: runtime.itemID),
-			      let itemURL = item.effectiveURL,
-			      URLCleaner.normalizedOrigin(for: itemURL) == normalizedOrigin else {
-				continue
-			}
-			let zoomStatus = api.pointee.tab_set_zoom?(runtime.handle, 1.0) ?? RI_UNSUPPORTED
-			if zoomStatus == RI_OK {
-				state.tabRuntime.mutateRuntime(forItemID: runtime.itemID) { $0.zoomFactor = 1.0 }
-				tabPreviewCache.remove(runtime.itemID)
-			}
-			state.tabRuntime.mutateRuntime(forItemID: runtime.itemID) { $0.liveFavicon = nil }
-		}
-		state.profileRuntime.faviconStore(forProfileID: profileID)?.clearOrigin(normalizedOrigin)
+		siteControlsService.resetZoomAndFaviconForClearedOrigin(
+			profileID: profileID,
+			normalizedOrigin: normalizedOrigin
+		)
+		faviconService.clearOrigin(normalizedOrigin, profileID: profileID)
 		historyViewModel.invalidateFavicons(forOrigin: normalizedOrigin, profileID: profileID)
 		if profileID == state.activeProfile?.id {
 			layout.sidebar.model.invalidateAsyncFavicons(forOrigin: normalizedOrigin)
@@ -964,75 +741,36 @@ extension BrowserSessionCoordinator {
 	}
 
 	func handleSiteDataCleared(_ event: EngineEvent) {
-		guard let profileID = state.profileRuntime.profileID(forHandle: event.profile) else { return }
-		let rawOrigin = event.url ?? ""
-		let normalizedOrigin = URLCleaner.normalizedOrigin(for: rawOrigin) ?? rawOrigin
-		let scope = event.booleanFlag
-		let succeeded = (event.code == Int32(RI_OK.rawValue))
-
-		let key = PendingSiteClearKey(origin: normalizedOrigin, scope: scope)
-		var pendingReloadTabID: UUID?
-		var wasPendingAllOrigin = false
-		state.profileRuntime.mutateSession(profileID) { session in
-			pendingReloadTabID = session.pendingSiteDataReloadsByOriginAndScope.removeValue(forKey: key)
-			if scope == Int32(RI_SITE_DATA_SCOPE_ALL.rawValue) {
-				wasPendingAllOrigin = session.pendingSiteDataOrigins.remove(normalizedOrigin) != nil
-			}
-		}
-
-		guard succeeded else {
-			if let pendingReloadTabID, scope == Int32(RI_SITE_DATA_SCOPE_CACHE.rawValue) {
-				reloadItem(pendingReloadTabID, ignoreCache: true)
-			}
+		switch siteControlsService.handleSiteDataCleared(event) {
+		case .none:
 			return
-		}
-
-		if scope == Int32(RI_SITE_DATA_SCOPE_ALL.rawValue) || wasPendingAllOrigin {
+		case .finalizeAllDataCleared(let profileID, let normalizedOrigin):
 			finalizeSiteDataCleared(profileID: profileID, normalizedOrigin: normalizedOrigin)
-			return
-		}
-		if scope == Int32(RI_SITE_DATA_SCOPE_CACHE.rawValue) {
-			if let pendingReloadTabID {
-				reloadItem(pendingReloadTabID, ignoreCache: true)
-			} else {
-				layout.showToast("Cleared Site Cache")
+		case .reloadTab(let itemID, let ignoreCache, let toastMessage):
+			if let toastMessage {
+				layout.showToast(toastMessage)
 			}
-			return
-		}
-		if scope == Int32(RI_SITE_DATA_SCOPE_COOKIES.rawValue) {
-			layout.showToast("Cleared Site Cookies")
-			if let pendingReloadTabID {
-				reloadItem(pendingReloadTabID, ignoreCache: false)
-			}
+			reloadItem(itemID, ignoreCache: ignoreCache)
+		case .showToast(let message):
+			layout.showToast(message)
 		}
 	}
 
 	func handleHistoryCleared(_ event: EngineEvent) {
-		guard let profileID = state.profileRuntime.profileID(forHandle: event.profile) else { return }
-		let clearedAll = (event.booleanFlag != 0)
-		let succeeded = (event.code == Int32(RI_OK.rawValue))
-
-		if clearedAll {
-			state.profileRuntime.mutateSession(profileID) { $0.pendingHistoryClear = false }
-			guard succeeded else { return }
-			finalizeHistoryClearedAll(profileID: profileID)
-			return
-		}
-
-		guard succeeded else { return }
-		let deletedURL = event.url?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-		historySyncGeneration &+= 1
-		if !deletedURL.isEmpty {
-			historyViewModel.removeURLFromStream(deletedURL, profileID: profileID)
-		} else {
-			historyViewModel.notifyHistoryMutated(profileID: profileID, allowWipingLoadedPages: true)
-		}
-		refresh()
+		downloadsHistoryService.handleHistoryCleared(
+			event,
+			onFinalizeClearedAll: { [weak self] profileID in
+				self?.finalizeHistoryClearedAll(profileID: profileID)
+			},
+			onDidMutate: { [weak self] in
+				self?.refresh()
+			}
+		)
 	}
 
 	private func finalizeHistoryClearedAll(profileID: UUID) {
 		historySyncGeneration &+= 1
-		state.profileRuntime.faviconStore(forProfileID: profileID)?.clearAllCachedAssociations()
+		faviconService.clearAllCachedAssociations(profileID: profileID)
 		historyViewModel.invalidateAllFavicons(profileID: profileID)
 		if profileID == state.activeProfile?.id {
 			layout.sidebar.model.invalidateAllAsyncFavicons()
@@ -1186,118 +924,27 @@ extension BrowserSessionCoordinator {
 	// MARK: - Live Chromium History Sessions
 
 	var hasHistorySessionAPI: Bool {
-		hasAPIField(\.history_cancel)
-			&& api.pointee.history_open != nil
-			&& api.pointee.history_close != nil
-			&& api.pointee.history_query != nil
-			&& api.pointee.history_cancel != nil
+		downloadsHistoryService.hasHistorySessionAPI
 	}
 
 	@discardableResult
 	func ensureHistorySession(for profileID: UUID) -> ri_handle? {
-		if let existing = state.profileRuntime.historyHandle(forProfileID: profileID), existing != 0 {
-			return existing
-		}
-		guard hasHistorySessionAPI,
-		      let openHistory = api.pointee.history_open,
-		      state.isProfileReady(profileID),
-		      let profileHandle = state.profileRuntime.handle(forProfileID: profileID) else {
-			return nil
-		}
-		var sessionHandle: ri_handle = 0
-		let status = openHistory(
-			profileHandle,
-			receiveHistoryPage,
-			Unmanaged.passUnretained(self).toOpaque(),
-			&sessionHandle
+		downloadsHistoryService.ensureHistorySession(
+			for: profileID,
+			callback: receiveHistoryPage,
+			context: Unmanaged.passUnretained(self).toOpaque()
 		)
-		if status == RI_UNSUPPORTED {
-			return nil
-		}
-		report(status, operation: "open history session")
-		guard status == RI_OK, sessionHandle != 0 else { return nil }
-		state.profileRuntime.mutateSession(profileID) { $0.historyHandle = sessionHandle }
-		return sessionHandle
 	}
 
 	func syncHistorySessionsAndViewModel(force: Bool = false) {
-		for session in state.profileRuntime.allSessions {
-			guard let sessionHandle = session.historyHandle else { continue }
-			let profileStillOpen = (session.handle != 0)
-			if !profileStillOpen || !session.isReady {
-				state.profileRuntime.mutateSession(session.profileID) { $0.historyHandle = nil }
-				historyRequestProfilesByID = historyRequestProfilesByID.filter { $0.value != session.profileID }
-				if profileStillOpen {
-					_ = api.pointee.history_close?(sessionHandle)
-				}
-			}
-		}
-
-		let activeProfileID = state.activeProfile?.id ?? state.snapshot.profiles.first?.id
-		let liveSupported: Bool
-		if let activeProfileID, hasHistorySessionAPI, state.isProfileReady(activeProfileID) {
-			if state.profileRuntime.historyHandle(forProfileID: activeProfileID) != nil {
-				liveSupported = true
-			} else if force || historyViewModel.isVisible {
-				liveSupported = ensureHistorySession(for: activeProfileID) != nil
-			} else {
-				liveSupported = false
-			}
-		} else {
-			liveSupported = false
-		}
-
-		let historyVisible = historyViewModel.isVisible
-		if !force
-			&& !historyVisible
-			&& activeProfileID == lastSyncedHistoryProfileID
-			&& historySyncGeneration == lastSyncedHistoryGeneration
-			&& liveSupported == lastSyncedHistoryLiveSupported {
-			return
-		}
-
-		lastSyncedHistoryProfileID = activeProfileID
-		lastSyncedHistoryGeneration = historySyncGeneration
-		lastSyncedHistoryLiveSupported = liveSupported
-		historyViewModel.syncContext(
-			profileID: activeProfileID,
-			liveSupported: liveSupported
+		downloadsHistoryService.syncHistorySessionsAndViewModel(
+			force: force,
+			ensureSession: { ensureHistorySession(for: $0) }
 		)
 	}
 
 	func receiveHistory(_ page: ri_history_page) {
-		guard Int(page.struct_size) >= MemoryLayout<ri_history_page>.size else { return }
-		guard let profileID = historyRequestProfilesByID.removeValue(forKey: page.request_id),
-		      state.profileRuntime.historyHandle(forProfileID: profileID) == page.session else {
-			return
-		}
-		var items: [HistoryStreamItem] = []
-		if let entriesPtr = page.entries, page.count > 0 {
-			items.reserveCapacity(page.count)
-			let buffer = UnsafeBufferPointer(start: entriesPtr, count: page.count)
-			for entry in buffer {
-				let url = entry.url.map { String(cString: $0) } ?? ""
-				guard !url.isEmpty else { continue }
-				let title = entry.title.map { String(cString: $0) } ?? ""
-				let visitDate = Date(timeIntervalSince1970: Double(entry.visit_time_us) / 1_000_000.0)
-				items.append(
-					HistoryStreamItem(
-						url: url,
-						title: title,
-						visitedAt: visitDate,
-						visitTimeMicroseconds: entry.visit_time_us,
-						visitCount: Int(entry.visit_count)
-					)
-				)
-			}
-		}
-		historyViewModel.receiveHistoryPage(
-			profileID: profileID,
-			requestID: page.request_id,
-			entries: items,
-			nextEndTimeMicroseconds: page.next_end_time_us,
-			hasMore: page.has_more != 0
-		)
+		downloadsHistoryService.receiveHistory(page)
 	}
 }
 
@@ -1320,44 +967,26 @@ extension BrowserSessionCoordinator: SidebarHistoryDataSource {
 		endTimeMicroseconds: Int64,
 		maxCount: UInt32
 	) -> Bool {
-		guard hasHistorySessionAPI,
-		      let queryFn = api.pointee.history_query,
-		      let session = ensureHistorySession(for: profileID) else {
-			return false
-		}
-		historyRequestProfilesByID[requestID] = profileID
-		let status = query.withCString { cQuery in
-			queryFn(session, requestID, cQuery, endTimeMicroseconds, maxCount)
-		}
-		if status != RI_OK {
-			historyRequestProfilesByID.removeValue(forKey: requestID)
-			if status != RI_UNSUPPORTED {
-				report(status, operation: "query Chromium history")
-			}
-			return false
-		}
-		return true
+		downloadsHistoryService.queryHistory(
+			requestID: requestID,
+			profileID: profileID,
+			query: query,
+			endTimeMicroseconds: endTimeMicroseconds,
+			maxCount: maxCount,
+			ensureSession: { ensureHistorySession(for: $0) }
+		)
 	}
 
 	func cancelHistoryQueries(for profileID: UUID) {
-		historyRequestProfilesByID = historyRequestProfilesByID.filter { $0.value != profileID }
-		guard hasHistorySessionAPI, let session = state.profileRuntime.historyHandle(forProfileID: profileID) else { return }
-		let status = api.pointee.history_cancel?(session) ?? RI_UNSUPPORTED
-		if status != RI_OK && status != RI_UNSUPPORTED && status != RI_INVALID_HANDLE {
-			report(status, operation: "cancel Chromium history query")
-		}
+		downloadsHistoryService.cancelHistoryQueries(for: profileID)
 	}
 
 	func cachedFavicon(for url: String, profileID: UUID) -> NSImage? {
-		state.profileRuntime.faviconStore(forProfileID: profileID)?.image(forPageURL: url, allowOriginFallback: true)
+		faviconService.cachedFavicon(for: url, profileID: profileID)
 	}
 
 	func requestFavicon(for url: String, profileID: UUID, completion: @escaping (NSImage?) -> Void) {
-		guard let favStore = state.profileRuntime.faviconStore(forProfileID: profileID) else {
-			completion(nil)
-			return
-		}
-		favStore.requestImage(forPageURL: url, allowOriginFallback: true, completion: completion)
+		faviconService.requestFavicon(for: url, profileID: profileID, completion: completion)
 	}
 }
 

@@ -3,21 +3,25 @@ import AppKit
 final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarActionDelegate, CommandBarDelegate, NSWindowDelegate, NSMenuItemValidation {
 	let appCore: AppCore
 	let primaryWindowID = WindowID()
-	let api: UnsafePointer<ri_api_v2>
-	let sdkBridge: SDKBridge
-	let store: WorkspaceStore
+	var api: UnsafePointer<ri_api_v2> { appCore.api }
+	var sdkBridge: SDKBridge { appCore.sdkBridge }
+	var store: WorkspaceStore { appCore.store }
+	var state: WorkspaceSessionState { appCore.state }
+	var now: () -> Date { appCore.now }
+	var preferences: BrowserPreferences { appCore.preferences }
+	var clipboard: ClipboardClient { appCore.clipboard }
 	var engineGateway: EngineGateway { appCore.engineGateway }
 	var windowTabPartitioner: WindowTabPartitioner { appCore.windowTabPartitioner }
+	var workspaceController: WorkspaceController { appCore.workspaceController }
+	var tabLifecycleService: TabLifecycleService { appCore.tabLifecycleService }
+	var downloadsHistoryService: DownloadsHistoryService { appCore.downloadsHistoryService }
+	var siteControlsService: SiteControlsService { appCore.siteControlsService }
+	var faviconService: FaviconService { appCore.faviconService }
 	var omnibarController: OmnibarController { appCore.omnibarController }
 	var splitAndPeekController: SplitAndPeekController { appCore.splitAndPeekController }
 	var webPlatformModalController: WebPlatformModalController { appCore.webPlatformModalController }
 	var extensionService: ExtensionService { appCore.extensionService }
-	let state = WorkspaceSessionState()
-	let faviconStoreFactory: (UnsafePointer<ri_api_v2>, ri_handle) -> FaviconStore
-	let hasCustomFaviconStoreFactory: Bool
-	let now: () -> Date
-	let preferences: BrowserPreferences
-	let clipboard: ClipboardClient
+
 	var keyWindowProvider: () -> NSWindow? = { NSApp?.keyWindow }
 	var isWindowInNativeFullScreenProvider: (() -> Bool)?
 	var onToggleWindowFullScreen: ((NSWindow) -> Void)?
@@ -27,75 +31,112 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	private var modalDismissObserver: NSObjectProtocol?
 	var tabSwitcherFlagsMonitor: Any?
 	var pendingThumbnailCaptureTimer: Timer?
-	var activeUserCaptureRequestIDs: Set<UInt64> = []
-	let tabMRUHistory = TabMRUHistory()
-	let tabPreviewCache = TabPreviewCache()
 	let tabSwitcherController: TabSwitcherController
 	var mainMenuController: MainMenuController?
 	var dockMenuBuilder: DockMenuBuilder?
 	var lastUseBothShortcutPress: (command: BrowserCommand, timestamp: Date)?
 	static let useBothShortcutDoublePressWindow: TimeInterval = 0.65
-	static let downloadProgressThrottleInterval: TimeInterval = 0.25
-	static let defaultActivationPersistenceDebounceInterval: TimeInterval = 0.35
+	static let downloadProgressThrottleInterval: TimeInterval = DownloadsHistoryService.downloadProgressThrottleInterval
+	static let defaultActivationPersistenceDebounceInterval: TimeInterval = WorkspaceController.defaultActivationPersistenceDebounceInterval
 
-	struct PendingActivationPersistence {
-		var activeSpaceID: UUID?
-		var activeItemIDBySpaceID: [UUID: UUID?] = [:]
-		var lastActiveAtByItemID: [UUID: Date] = [:]
+	typealias PendingActivationPersistence = WorkspacePendingActivationPersistence
+	typealias ActiveSitePermissionsCacheKey = SitePermissionsCacheKey
 
-		var isEmpty: Bool {
-			activeSpaceID == nil && activeItemIDBySpaceID.isEmpty && lastActiveAtByItemID.isEmpty
-		}
-
-		mutating func mergeOlder(_ older: PendingActivationPersistence) {
-			if activeSpaceID == nil {
-				activeSpaceID = older.activeSpaceID
-			}
-			for (spaceID, itemID) in older.activeItemIDBySpaceID {
-				if activeItemIDBySpaceID.index(forKey: spaceID) == nil {
-					activeItemIDBySpaceID[spaceID] = itemID
-				}
-			}
-			for (itemID, date) in older.lastActiveAtByItemID {
-				if let existing = lastActiveAtByItemID[itemID] {
-					lastActiveAtByItemID[itemID] = max(existing, date)
-				} else {
-					lastActiveAtByItemID[itemID] = date
-				}
-			}
-		}
-	}
-
-	var autoArchiveTimer: Timer?
-	var downloadFlushTimer: Timer?
-	var activationPersistenceTimer: Timer?
-	var activationPersistenceDebounceInterval: TimeInterval = BrowserSessionCoordinator.defaultActivationPersistenceDebounceInterval
-	var pendingActivationPersistence = PendingActivationPersistence()
-	private var isFlushingActivationPersistence = false
-	var historySyncGeneration: UInt64 = 0
-	var lastSyncedHistoryProfileID: UUID?
-	var lastSyncedHistoryGeneration: UInt64?
-	var lastSyncedHistoryLiveSupported: Bool?
 	var isRestoringWindowState = false
 	var lastUnzoomedWindowFrameDescriptor: String?
 	var windowStatePersistenceWorkItem: DispatchWorkItem?
-	var lastSyncedSearchEngineByProfileID: [UUID: BrowserPreferences.SearchEngineSyncSpec] = [:]
-	var inFlightSearchEngineSyncByProfileID: [UUID: (requestID: UInt64, spec: BrowserPreferences.SearchEngineSyncSpec)] = [:]
-	var nextSearchEngineSyncRequestID: UInt64 = UInt64(1) << 63
-	var lastSyncedDownloadPrefsByProfileID: [UUID: BrowserPreferences.DownloadPrefsSyncSpec] = [:]
 	private(set) var isStopped = false
-	let developerModeCaptureController: DeveloperModeAndCaptureController
-	let scriptTracker = JavaScriptRequestTracker()
-	let tabSleepManager: TabSleepManager
-	let recoveryMonitor: TabRecoveryMonitor
-	let historyViewModel: SidebarHistoryViewModel
-	var historyRequestProfilesByID: [UInt64: UUID] = [:]
 	var backgroundImportOpenedProfileIDs: Set<UUID> = []
 	var backgroundImportProfileWaiters: [UUID: [(ri_handle?) -> Void]] = [:]
 	var activeImportWizardViewModel: ImportWizardViewModel?
 	var lastRequestedImportBrowser: ImportBrowserKind?
 
-	// MARK: - Forwarding Properties to Extracted Core Controllers
+	// MARK: - Forwarding Properties to Extracted Core Controllers & Services
+
+	var faviconStoreFactory: (UnsafePointer<ri_api_v2>, ri_handle) -> FaviconStore {
+		faviconService.faviconStoreFactory
+	}
+	var hasCustomFaviconStoreFactory: Bool {
+		faviconService.hasCustomFaviconStoreFactory
+	}
+	var activeUserCaptureRequestIDs: Set<UInt64> {
+		get { siteControlsService.activeUserCaptureRequestIDs }
+		set { siteControlsService.activeUserCaptureRequestIDs = newValue }
+	}
+	var tabMRUHistory: TabMRUHistory { tabLifecycleService.tabMRUHistory }
+	var tabPreviewCache: TabPreviewCache { tabLifecycleService.tabPreviewCache }
+	var scriptTracker: JavaScriptRequestTracker { tabLifecycleService.scriptTracker }
+	var tabSleepManager: TabSleepManager { tabLifecycleService.tabSleepManager }
+	var recoveryMonitor: TabRecoveryMonitor { tabLifecycleService.recoveryMonitor }
+	var developerModeCaptureController: DeveloperModeAndCaptureController {
+		siteControlsService.developerModeCaptureController
+	}
+	var historyViewModel: SidebarHistoryViewModel { downloadsHistoryService.historyViewModel }
+	var historyRequestProfilesByID: [UInt64: UUID] {
+		get { downloadsHistoryService.historyRequestProfilesByID }
+		set { downloadsHistoryService.historyRequestProfilesByID = newValue }
+	}
+	var autoArchiveTimer: Timer? {
+		get { downloadsHistoryService.autoArchiveTimer }
+		set { downloadsHistoryService.autoArchiveTimer = newValue }
+	}
+	var downloadFlushTimer: Timer? {
+		get { downloadsHistoryService.downloadFlushTimer }
+		set { downloadsHistoryService.downloadFlushTimer = newValue }
+	}
+	var activationPersistenceTimer: Timer? {
+		get { workspaceController.activationPersistenceTimer }
+		set { workspaceController.activationPersistenceTimer = newValue }
+	}
+	var activationPersistenceDebounceInterval: TimeInterval {
+		get { workspaceController.activationPersistenceDebounceInterval }
+		set { workspaceController.activationPersistenceDebounceInterval = newValue }
+	}
+	var pendingActivationPersistence: PendingActivationPersistence {
+		get { workspaceController.pendingActivationPersistence }
+		set { workspaceController.pendingActivationPersistence = newValue }
+	}
+	var historySyncGeneration: UInt64 {
+		get { downloadsHistoryService.historySyncGeneration }
+		set { downloadsHistoryService.historySyncGeneration = newValue }
+	}
+	var lastSyncedHistoryProfileID: UUID? {
+		get { downloadsHistoryService.lastSyncedHistoryProfileID }
+		set { downloadsHistoryService.lastSyncedHistoryProfileID = newValue }
+	}
+	var lastSyncedHistoryGeneration: UInt64? {
+		get { downloadsHistoryService.lastSyncedHistoryGeneration }
+		set { downloadsHistoryService.lastSyncedHistoryGeneration = newValue }
+	}
+	var lastSyncedHistoryLiveSupported: Bool? {
+		get { downloadsHistoryService.lastSyncedHistoryLiveSupported }
+		set { downloadsHistoryService.lastSyncedHistoryLiveSupported = newValue }
+	}
+	var lastSyncedSearchEngineByProfileID: [UUID: BrowserPreferences.SearchEngineSyncSpec] {
+		get { siteControlsService.lastSyncedSearchEngineByProfileID }
+		set { siteControlsService.lastSyncedSearchEngineByProfileID = newValue }
+	}
+	var inFlightSearchEngineSyncByProfileID: [UUID: (requestID: UInt64, spec: BrowserPreferences.SearchEngineSyncSpec)] {
+		get { siteControlsService.inFlightSearchEngineSyncByProfileID }
+		set { siteControlsService.inFlightSearchEngineSyncByProfileID = newValue }
+	}
+	var nextSearchEngineSyncRequestID: UInt64 {
+		get { siteControlsService.nextSearchEngineSyncRequestID }
+		set { siteControlsService.nextSearchEngineSyncRequestID = newValue }
+	}
+	var lastSyncedDownloadPrefsByProfileID: [UUID: BrowserPreferences.DownloadPrefsSyncSpec] {
+		get { downloadsHistoryService.lastSyncedDownloadPrefsByProfileID }
+		set { downloadsHistoryService.lastSyncedDownloadPrefsByProfileID = newValue }
+	}
+	var cachedSitePermissionsKey: ActiveSitePermissionsCacheKey? {
+		get { siteControlsService.cachedSitePermissionsKey }
+		set { siteControlsService.cachedSitePermissionsKey = newValue }
+	}
+	var cachedSitePermissions: [SitePermissionRecord] {
+		get { siteControlsService.cachedSitePermissions }
+		set { siteControlsService.cachedSitePermissions = newValue }
+	}
+	var undoStack: WorkspaceUndoStack { workspaceController.undoStack }
 
 	typealias ActiveOmnibarSurface = OmnibarSurface
 	typealias CommandBarEntry = OmnibarEntry
@@ -223,15 +264,6 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var lastFullSidebarRefreshStructureGeneration: UInt64 = 0
 	var previewingTheme: SpaceTheme?
 
-	struct ActiveSitePermissionsCacheKey: Equatable {
-		let profileID: UUID
-		let origin: String
-	}
-
-	var cachedSitePermissionsKey: ActiveSitePermissionsCacheKey?
-	var cachedSitePermissions: [SitePermissionRecord] = []
-	let undoStack = WorkspaceUndoStack()
-
 	// Pluggable hooks for Developer Mode / Capture and Site Controls.
 	var developerModeStateProvider: (() -> Bool)?
 	var onDeveloperModeRefresh: (() -> Void)?
@@ -243,10 +275,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	var onEscapeKey: (() -> Bool)?
 	var onStopHooks: [() -> Void] = []
 
-	static let zoomSteps: [Double] = [
-		0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0,
-		1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0
-	]
+	static let zoomSteps: [Double] = SiteControlsService.zoomSteps
 
 	var snapshot: WorkspaceSnapshot { state.snapshot }
 	var activeSpace: SpaceRecord? { state.activeSpace }
@@ -404,32 +433,38 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 			api: api,
 			store: store,
 			preferences: preferences,
+			clipboard: clipboard,
+			faviconStoreFactory: faviconStoreFactory,
 			showWindow: showWindow,
 			now: now
 		)
 		self.appCore = core
-		self.api = core.api
-		let bridge = core.sdkBridge
-		self.sdkBridge = bridge
-		self.store = store
 		self.showWindow = showWindow
-		self.preferences = preferences
-		self.hasCustomFaviconStoreFactory = (faviconStoreFactory != nil)
-		self.faviconStoreFactory = faviconStoreFactory ?? { FaviconStore(api: $0, profile: $1) }
-		self.now = now
 		self.tabSwitcherController = TabSwitcherController(
 			revealDelay: tabSwitcherRevealDelay,
 			scheduleTimer: tabSwitcherTimerScheduler,
 			isControlKeyPressed: tabSwitcherControlKeyPressed
 		)
-		self.clipboard = clipboard
-		self.developerModeCaptureController = DeveloperModeAndCaptureController(clipboard: clipboard)
-		self.tabSleepManager = TabSleepManager(now: now)
-		self.recoveryMonitor = TabRecoveryMonitor()
-		self.historyViewModel = SidebarHistoryViewModel(now: now)
 		super.init()
 
-		state.tabRuntime.splitAndPeekController = core.splitAndPeekController
+		core.workspaceController.onStoreError = { [weak self] error, op in
+			self?.reportStoreError(error, operation: op)
+		}
+		core.downloadsHistoryService.onReportStatus = { [weak self] status, op in
+			self?.report(status, operation: op)
+		}
+		core.downloadsHistoryService.onReportStoreError = { [weak self] error, op in
+			self?.reportStoreError(error, operation: op)
+		}
+		core.downloadsHistoryService.onSyncDownloadExemption = { [weak self] tabID in
+			self?.syncDownloadExemption(forTabItemID: tabID)
+		}
+		core.downloadsHistoryService.onRefreshDownloadsStream = { [weak self] in
+			self?.refreshDownloadsStream()
+		}
+		core.siteControlsService.onReportStatus = { [weak self] status, op in
+			self?.report(status, operation: op)
+		}
 		core.extensionService.extensionsController.defaultWindowID = primaryWindowID
 		core.webPlatformModalController.isStoppedProvider = { [weak self] in self?.isStopped ?? true }
 		core.webPlatformModalController.onPrepareForOverlayFocus = { [weak self] in self?.prepareForOverlayFocus() }
@@ -477,19 +512,7 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		installDockMenuProvider()
 
 		do {
-			_ = try? store.markInProgressDownloadsFailed(at: now())
-			state.snapshot = try store.loadSnapshot()
-			if state.snapshot.profiles.isEmpty {
-				try store.bootstrapIfNeeded()
-				state.snapshot = try store.loadSnapshot()
-			}
-			let profileIDs = state.snapshot.profiles.map(\.id)
-			state.streams.archives = try store.loadArchivesSnapshot(profileIDs: profileIDs)
-			state.streams.downloads = try store.loadDownloadsSnapshot(profileIDs: profileIDs)
-			if let activeSpace = state.activeSpace, state.snapshot.activeSpaceID != activeSpace.id {
-				try store.setActiveSpace(id: activeSpace.id)
-				state.snapshot.activeSpaceID = activeSpace.id
-			}
+			try workspaceController.loadInitialWorkspace()
 		} catch {
 			reportStoreError(error, operation: "load workspace snapshot")
 		}
@@ -670,12 +693,9 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	}
 
 	func start() {
-		autoArchiveTimer?.invalidate()
-		let timer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
+		downloadsHistoryService.startAutoArchiveTimer { [weak self] in
 			_ = self?.runAutoArchiveSweep()
 		}
-		timer.tolerance = 10.0
-		autoArchiveTimer = timer
 		tabSleepManager.start()
 	}
 
@@ -924,53 +944,11 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 	}
 
 	func syncSearchEngineToProfile(profileID: UUID, profileHandle: ri_handle) {
-		guard !isStopped, profileHandle != 0 else { return }
-		let spec = preferences.searchEngineSyncSpec
-		if let inFlight = inFlightSearchEngineSyncByProfileID[profileID] {
-			if inFlight.spec == spec {
-				return
-			}
-		} else if lastSyncedSearchEngineByProfileID[profileID] == spec {
-			return
-		}
-		let requestID = nextSearchEngineSyncRequestID
-		nextSearchEngineSyncRequestID &+= 1
-		if nextSearchEngineSyncRequestID < (UInt64(1) << 63) {
-			nextSearchEngineSyncRequestID = UInt64(1) << 63
-		}
-		let entry = ImportedSearchEngineEntry(
-			shortName: spec.name,
-			keyword: spec.keyword,
-			searchURL: spec.searchURL,
-			suggestURL: nil,
-			faviconURL: nil,
-			setAsDefault: true
+		siteControlsService.syncSearchEngineToProfile(
+			profileID: profileID,
+			profileHandle: profileHandle,
+			isStopped: { [weak self] in self?.isStopped ?? true }
 		)
-		inFlightSearchEngineSyncByProfileID[profileID] = (requestID: requestID, spec: spec)
-		let status = sdkBridge.importSearchEngines(
-			profile: profileHandle,
-			requestID: requestID,
-			entries: [entry],
-			kind: .searchEngineSync
-		) { [weak self] result in
-			guard let self, !self.isStopped else { return }
-			guard self.state.profileRuntime.handle(forProfileID: profileID) == profileHandle else { return }
-			guard self.inFlightSearchEngineSyncByProfileID[profileID]?.requestID == requestID else { return }
-			self.inFlightSearchEngineSyncByProfileID.removeValue(forKey: profileID)
-			if result.status == RI_OK {
-				self.lastSyncedSearchEngineByProfileID[profileID] = spec
-			} else if result.status != RI_UNSUPPORTED && result.status != RI_CANCELLED {
-				self.report(result.status, operation: "sync default search engine")
-			}
-		}
-		if status != RI_OK {
-			if inFlightSearchEngineSyncByProfileID[profileID]?.requestID == requestID {
-				inFlightSearchEngineSyncByProfileID.removeValue(forKey: profileID)
-			}
-			if status != RI_UNSUPPORTED {
-				report(status, operation: "sync default search engine")
-			}
-		}
 	}
 
 	func syncSearchEngineToAllLoadedProfiles() {
@@ -1001,97 +979,26 @@ final class BrowserSessionCoordinator: NSObject, WindowCommandDelegate, SidebarA
 		lastActiveItemIDs: [UUID] = [],
 		at timestamp: Date? = nil
 	) {
-		if let activeSpaceID {
-			pendingActivationPersistence.activeSpaceID = activeSpaceID
-		}
-		if let activeItemSpaceID {
-			pendingActivationPersistence.activeItemIDBySpaceID[activeItemSpaceID] = activeItemID
-		}
-		if let timestamp {
-			for itemID in lastActiveItemIDs {
-				pendingActivationPersistence.lastActiveAtByItemID[itemID] = timestamp
-			}
-		}
-		guard !pendingActivationPersistence.isEmpty else { return }
-		activationPersistenceTimer?.invalidate()
-		activationPersistenceTimer = nil
 		guard !isStopped else { return }
-		if activationPersistenceDebounceInterval <= 0 {
-			flushPendingActivationPersistence()
-			return
-		}
-		let timer = Timer(
-			timeInterval: activationPersistenceDebounceInterval,
-			repeats: false
-		) { [weak self] _ in
-			self?.flushPendingActivationPersistence()
-		}
-		timer.tolerance = min(0.05, activationPersistenceDebounceInterval * 0.25)
-		RunLoop.main.add(timer, forMode: .common)
-		activationPersistenceTimer = timer
-	}
-
-	private func armActivationPersistenceTimerIfNeeded() {
-		guard !isStopped,
-		      activationPersistenceDebounceInterval > 0,
-		      !pendingActivationPersistence.isEmpty else {
-			return
-		}
-		activationPersistenceTimer?.invalidate()
-		let timer = Timer(
-			timeInterval: activationPersistenceDebounceInterval,
-			repeats: false
-		) { [weak self] _ in
-			self?.flushPendingActivationPersistence()
-		}
-		timer.tolerance = min(0.05, activationPersistenceDebounceInterval * 0.25)
-		RunLoop.main.add(timer, forMode: .common)
-		activationPersistenceTimer = timer
+		workspaceController.scheduleActivationPersistence(
+			activeSpaceID: activeSpaceID,
+			activeItemSpaceID: activeItemSpaceID,
+			activeItemID: activeItemID,
+			lastActiveItemIDs: lastActiveItemIDs,
+			at: timestamp
+		)
 	}
 
 	func flushPendingActivationPersistenceThrowing() throws {
-		activationPersistenceTimer?.invalidate()
-		activationPersistenceTimer = nil
-		guard !isFlushingActivationPersistence, !pendingActivationPersistence.isEmpty else { return }
-		let batch = pendingActivationPersistence
-		pendingActivationPersistence = PendingActivationPersistence()
-		isFlushingActivationPersistence = true
-		do {
-			try store.flushActivationUpdates(
-				activeSpaceID: batch.activeSpaceID,
-				activeItemIDBySpaceID: batch.activeItemIDBySpaceID,
-				lastActiveAtByItemID: batch.lastActiveAtByItemID
-			)
-			isFlushingActivationPersistence = false
-		} catch {
-			pendingActivationPersistence.mergeOlder(batch)
-			isFlushingActivationPersistence = false
-			armActivationPersistenceTimerIfNeeded()
-			throw error
-		}
+		try workspaceController.flushPendingActivationPersistenceThrowing()
 	}
 
 	func flushPendingActivationPersistence() {
-		do {
-			try flushPendingActivationPersistenceThrowing()
-		} catch {
-			reportStoreError(error, operation: "flush activation state")
-		}
+		workspaceController.flushPendingActivationPersistence()
 	}
 
 	func reloadSnapshot(refreshing domains: WorkspaceSnapshotDomains = []) throws {
-		try flushPendingActivationPersistenceThrowing()
-		let structural = try store.loadSnapshot()
-		state.snapshot = structural
-		let profileIDs = structural.profiles.map(\.id)
-		let validProfileIDs = Set(profileIDs)
-		state.streams.pruneForValidProfiles(validProfileIDs)
-		if domains.contains(.archives) {
-			state.streams.archives = try store.loadArchivesSnapshot(profileIDs: profileIDs)
-		}
-		if domains.contains(.downloads) {
-			state.streams.downloads = try store.loadDownloadsSnapshot(profileIDs: profileIDs)
-		}
+		try workspaceController.reloadSnapshot(refreshing: domains)
 	}
 
 	func refreshDownloadsStream() {

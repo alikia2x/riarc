@@ -4,9 +4,7 @@ extension BrowserSessionCoordinator {
 	// MARK: - Active Downloads & Modal Queue Forwarding
 
 	var activeDownloadCount: Int {
-		state.streams.downloads.reduce(0) { count, record in
-			count + (record.state == .inProgress ? 1 : 0)
-		}
+		downloadsHistoryService.activeDownloadCount
 	}
 
 	var activeAuthModalRequestID: UInt64? {
@@ -230,19 +228,13 @@ extension BrowserSessionCoordinator {
 	// MARK: - Picture-in-Picture
 
 	func handlePictureInPictureStateChanged(_ event: EngineEvent) {
-		guard let itemID = state.tabRuntime.itemID(forHandle: event.tab) else { return }
-		let isPiP = event.booleanFlag != 0
-		var flags = tabExemptions[itemID] ?? TabExemptionFlags()
-		flags.isPictureInPicture = isPiP
-		setTabExemption(flags, for: itemID)
-		state.tabRuntime.mutateRuntime(forItemID: itemID) { $0.isPictureInPicture = isPiP }
+		guard siteControlsService.handlePictureInPictureStateChanged(event) else { return }
 		refresh()
 	}
 
 	@discardableResult
 	func exitPictureInPicture(forItemID itemID: UUID) -> ri_status {
-		guard let handle = state.tabRuntime.handle(forItemID: itemID) else { return RI_INVALID_HANDLE }
-		return sdkBridge.exitPictureInPicture(forTab: handle)
+		siteControlsService.exitPictureInPicture(forItemID: itemID)
 	}
 
 	// MARK: - Save Page As
@@ -311,23 +303,15 @@ extension BrowserSessionCoordinator {
 	// MARK: - Download Prefs Sync
 
 	func syncDownloadPrefsToProfile(profileID: UUID, profileHandle: ri_handle) {
-		guard !isStopped, profileHandle != 0, sdkBridge.hasDownloadPrefsAPI else { return }
-		let spec = preferences.downloadPrefsSyncSpec
-		guard lastSyncedDownloadPrefsByProfileID[profileID] != spec else { return }
-		let status = sdkBridge.setDownloadPrefs(
-			forProfile: profileHandle, downloadDir: spec.directory,
-			promptForDownload: spec.promptForDownload ? 1 : 0
+		downloadsHistoryService.syncDownloadPrefsToProfile(
+			profileID: profileID,
+			profileHandle: profileHandle,
+			isStopped: isStopped
 		)
-		if status == RI_OK { lastSyncedDownloadPrefsByProfileID[profileID] = spec }
 	}
 
 	func syncDownloadPrefsToAllLoadedProfiles() {
-		guard !isStopped, sdkBridge.hasDownloadPrefsAPI else { return }
-		for profile in state.snapshot.profiles {
-			guard state.isProfileReady(profile.id),
-			      let handle = state.profileRuntime.handle(forProfileID: profile.id) else { continue }
-			syncDownloadPrefsToProfile(profileID: profile.id, profileHandle: handle)
-		}
+		downloadsHistoryService.syncDownloadPrefsToAllLoadedProfiles(isStopped: isStopped)
 	}
 
 	// MARK: - Context Menu Open Link in Split View

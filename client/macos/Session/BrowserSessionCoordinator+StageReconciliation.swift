@@ -126,7 +126,7 @@ extension BrowserSessionCoordinator {
 			cancelBackgroundThumbnailCapture(forTab: oldHandle)
 			exitHTML5FullScreenIfNeeded(forTab: oldHandle)
 			_ = api.pointee.tab_set_visible?(oldHandle, 0)
-			state.tabRuntime.markDetached(oldHandle)
+			tabLifecycleService.markDetached(oldHandle)
 			if wasInSingleStageHost
 				&& state.tabRuntime.itemID(forHandle: oldHandle) != nil
 				&& state.warmWebViewPoolCapacity > 0 {
@@ -150,7 +150,7 @@ extension BrowserSessionCoordinator {
 		guard status == RI_OK else {
 			return false
 		}
-		state.tabRuntime.markAttached(handle, to: hostID)
+		tabLifecycleService.markAttached(handle, to: hostID)
 		return true
 	}
 
@@ -202,7 +202,7 @@ extension BrowserSessionCoordinator {
 			let wasInSingleStageHost = (state.tabRuntime.attachedHostViewID(forHandle: outgoing) == singleHostID)
 			cancelBackgroundThumbnailCapture(forTab: outgoing)
 			_ = api.pointee.tab_set_visible?(outgoing, 0)
-			state.tabRuntime.markDetached(outgoing)
+			tabLifecycleService.markDetached(outgoing)
 			if wasInSingleStageHost
 				&& state.tabRuntime.itemID(forHandle: outgoing) != nil
 				&& state.warmWebViewPoolCapacity > 0 {
@@ -212,8 +212,7 @@ extension BrowserSessionCoordinator {
 			}
 		}
 
-		state.tabRuntime.markAttached(nextHandle, to: singleHostID)
-		state.activeAttachedHandle = nextHandle
+		tabLifecycleService.markAttached(nextHandle, to: singleHostID, isActive: true)
 		evictOverflowWarmPooledHandles()
 		syncDevToolsHostingForStageIfNeeded()
 		return true
@@ -224,7 +223,7 @@ extension BrowserSessionCoordinator {
 		cancelBackgroundThumbnailCapture(forTab: handle)
 		_ = api.pointee.tab_set_visible?(handle, 0)
 		_ = api.pointee.tab_detach?(handle)
-		state.tabRuntime.markDetached(handle)
+		tabLifecycleService.markDetached(handle)
 		state.tabRuntime.removeWarmPooledHandle(handle)
 		syncDevToolsHostingForStageIfNeeded()
 	}
@@ -274,10 +273,10 @@ extension BrowserSessionCoordinator {
 	/// insertion fails so no orphaned WebContents leaks in the engine.
 	func closeUncommittedHandle(_ handle: ri_handle, operation: String = "close uncommitted tab") {
 		guard handle != 0 else { return }
-		state.tabRuntime.markIntentionalClose(handle)
+		tabLifecycleService.markIntentionalClose(handle)
 		let status = api.pointee.tab_close?(handle) ?? RI_FAILED
 		if status != RI_OK {
-			_ = state.tabRuntime.consumeIntentionalClose(handle)
+			_ = tabLifecycleService.consumeIntentionalClose(handle)
 			report(status, operation: operation)
 		}
 	}
@@ -327,7 +326,7 @@ extension BrowserSessionCoordinator {
 				runtime.isMuted = true
 			}
 		}
-		state.tabRuntime.registerLiveTab(runtime)
+		tabLifecycleService.registerLiveTab(runtime)
 		syncWindowHostTabs(forProfile: item.profileID)
 		return newHandle
 	}
@@ -374,16 +373,16 @@ extension BrowserSessionCoordinator {
 		if extensionPopupController.isPresented && extensionPopupController.activeTabHandle == handle {
 			dismissExtensionPopupIfPresented()
 		}
-		state.tabRuntime.markIntentionalClose(handle)
+		tabLifecycleService.markIntentionalClose(handle)
 		let status = api.pointee.tab_close?(handle) ?? RI_FAILED
 		if abortOnCloseFailure {
 			report(status, operation: operation)
 			guard status == RI_OK else {
-				_ = state.tabRuntime.consumeIntentionalClose(handle)
+				_ = tabLifecycleService.consumeIntentionalClose(handle)
 				return LiveTabTeardownResult(closedHandle: handle, wasAttached: wasAttached, succeeded: false)
 			}
 		} else if status != RI_OK {
-			_ = state.tabRuntime.consumeIntentionalClose(handle)
+			_ = tabLifecycleService.consumeIntentionalClose(handle)
 		}
 
 		scriptTracker.cancelRequests(forTabHandle: handle)
@@ -391,8 +390,9 @@ extension BrowserSessionCoordinator {
 		sdkBridge.cancelPendingCaptures(forTab: handle)
 		cancelWebPlatformState(forTabHandle: handle)
 		cleanupDevToolsForClosedTab(handle, itemID: itemID)
-		state.tabRuntime.removeLiveRuntime(
+		tabLifecycleService.removeLiveRuntime(
 			forItemID: itemID,
+			wasAttached: wasAttached,
 			clearPendingScroll: true,
 			clearAudioExemption: clearAudioExemption,
 			clearDevToolsExemption: true
